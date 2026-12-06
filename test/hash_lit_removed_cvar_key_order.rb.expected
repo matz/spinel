@@ -1,1 +1,5 @@
-raised ran=false
+lit ran=false
+aset ran=false
+store ran=false
+rebind orig=1 other=nil
+rebind_val res=2 orig2=2 other2=nil

@@ -5211,8 +5211,7 @@ else {
          set. */
       int tk = -1;
       int key_u = nt_paren_single(nt, key);
-      int k_cvar_rm = key_u >= 0 && nt_kind(nt, key_u) == NK_ClassVariableReadNode &&
-                      cvar_removed_somewhere(c, nt_str(nt, key_u, "name"));
+      int k_cvar_rm = hash_key_removed_cvar(c, key);
       int krb = ty_is_hash(ht) && read_rebound_by(c, key, val);
       /* (a key that is a shared String slot's read is held as its handle:
          the value may change that String in place before it rebinds the

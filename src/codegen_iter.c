@@ -6137,8 +6137,12 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
 
   /* n.upto(m) / n.downto(m) { [|i|] ... } -- a fresh temp drives the loop and
      the block param (if any) is rebound from it each iteration, like n.times.
-     A blockless-param form (`1.upto(5) { body }`) must still run the body. */
-  if ((is_bounded_int_step(name)) && rt == TY_INT) {
+     A blockless-param form (`1.upto(5) { body }`) must still run the body.
+     A receiver typed Bignum (an Integer the program also gives one past the
+     word, `pass(3)` beside `pass(2**64)`) counts in the same sp_int counter:
+     sp_bigint_walk_recv takes its value once. */
+  int big_recv = rt == TY_BIGINT && repr_of(c, recv).kind != RK_BOXED;
+  if ((is_bounded_int_step(name)) && (rt == TY_INT || big_recv)) {
     int up = sp_streq(name, "upto");
     int args = nt_ref(nt, id, "arguments");
     int argc = 0;
@@ -6146,7 +6150,7 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
     if (args >= 0) argv = nt_arr(nt, args, "arguments", &argc);
     if (argc != 1) return 0;
     Buf lo; memset(&lo, 0, sizeof lo);
-    if (!emit_scalar_recv_maybe_nil(c, recv, name, &lo)) emit_expr(c, recv, &lo);
+    if (big_recv || !emit_scalar_recv_maybe_nil(c, recv, name, &lo)) emit_expr(c, recv, &lo);
     /* a limit of a kind that never compares with an Integer (a String, a
        Symbol, nil, true, a container, ...) is CRuby's comparison
        ArgumentError, raised once the receiver and the limit are evaluated
@@ -6176,6 +6180,30 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
     }
     else emit_expr(c, argv[0], &hi);
     int ti = ++g_tmp;
+    /* a Bignum receiver: it is taken first, then the limit, both once.
+       Whether the walk has a value is read against the limit as it came,
+       before a Bignum one is held at the word's end below: a Bignum limit
+       by sp_bigint_cmp, a Float one as a Float, and an Integer one lies
+       behind a receiver past the word on that receiver's side. */
+    int tbr = 0;
+    if (big_recv) {
+      TyKind ht = repr_of(c, argv[0]).as_ty;
+      int big_hi = repr_of(c, argv[0]).kind != RK_BOXED && ht == TY_BIGINT;
+      int tr = ++g_tmp, tl = ++g_tmp, tc = ++g_tmp;
+      tbr = ++g_tmp;
+      emit_indent(b, indent);
+      buf_printf(b, "sp_Bigint *_t%d = %s;\n", tr, lo.p ? lo.p : "NULL");
+      emit_indent(b, indent);
+      buf_printf(b, "%s _t%d = %s;\n", big_hi ? "sp_Bigint *" : ht == TY_FLOAT ? "sp_float" : "sp_int", tl, hi.p ? hi.p : "0");
+      emit_indent(b, indent);
+      buf_printf(b, "int _t%d; sp_int _t%d = sp_bigint_walk_recv(_t%d, ", tbr, tc, tr);
+      if (big_hi) buf_printf(b, "sp_bigint_cmp(_t%d, _t%d) %s 0", tl, tr, up ? ">=" : "<=");
+      else if (ht == TY_FLOAT) buf_printf(b, "_t%d %s sp_bigint_to_double(_t%d)", tl, up ? ">=" : "<=", tr);
+      else buf_printf(b, "(sp_bigint_sign(_t%d) > 0) != %d", tr, up);
+      buf_printf(b, ", &_t%d);\n", tbr);
+      free(lo.p); memset(&lo, 0, sizeof lo); buf_printf(&lo, "_t%d", tc);
+      free(hi.p); memset(&hi, 0, sizeof hi); buf_printf(&hi, "_t%d", tl);
+    }
     /* a Bignum limit is held at the word's end on its side
        (sp_bigint_walk_limit): one behind the counter walks nothing, and one
        ahead of it walks to the word's end, where the next value is past the
@@ -6197,7 +6225,7 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
        Float limit keeps its type, as the comparison below reads it. Ruby
        evaluates the receiver first, so a receiver that is no literal is
        taken before the limit: `(n = 4).upto(n)` counts from 4 to 4. */
-    if (!tbw && nt_kind(nt, argv[0]) != NK_IntegerNode) {
+    if (!tbw && !tbr && nt_kind(nt, argv[0]) != NK_IntegerNode) {
       if (nt_kind(nt, recv) != NK_IntegerNode) {
         int tr = ++g_tmp;
         emit_indent(b, indent);
@@ -6224,7 +6252,9 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
     emit_indent(b, indent);
     if (repr_of(c, argv[0]).as_ty == TY_FLOAT) {
       buf_printf(b, "for (sp_int _t%d = ", ti); buf_puts(b, lo.p);
-      buf_printf(b, "; _t%d %s ", ti, up ? "<=" : ">="); buf_puts(b, hi.p);
+      buf_puts(b, "; ");
+      if (tbr) buf_printf(b, "_t%d >= 0 && ", tbr);
+      buf_printf(b, "_t%d %s ", ti, up ? "<=" : ">="); buf_puts(b, hi.p);
       buf_printf(b, "; _t%d%s) {\n", ti, up ? "++" : "--");
     }
     else {
@@ -6235,6 +6265,7 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
       buf_printf(b, "for (sp_int _t%d = ", ti); buf_puts(b, lo.p);
       buf_printf(b, ", _t%d = ", tg);
       if (tbw) buf_printf(b, "_t%d >= 0 && ", tbw);
+      if (tbr) buf_printf(b, "_t%d >= 0 && ", tbr);
       buf_printf(b, "_t%d %s ", ti, up ? "<=" : ">="); buf_puts(b, hi.p);
       buf_printf(b, "; _t%d; _t%d = sp_int_loop_next(&_t%d, ", tg, tg, ti); buf_puts(b, hi.p);
       buf_printf(b, ", %s)", up ? "1" : "-1");

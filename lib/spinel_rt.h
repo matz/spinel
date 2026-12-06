@@ -3155,6 +3155,16 @@ static SP_UNUSED sp_int sp_bigint_walk_limit(sp_Bigint *b, int up, int *where) {
   *where = pos == !!up ? 1 : -1;
   return pos ? (sp_int)INTPTR_MAX : (sp_int)INTPTR_MIN;
 }
+/* A Bignum receiver of an upto or downto, as the counter's sp_int (*where
+   0). One past the word walks nothing where its limit lies behind it
+   (*where -1); one whose walk has a value would yield a value past the
+   Integer slot, the conversion's RangeError. */
+static SP_UNUSED sp_int sp_bigint_walk_recv(sp_Bigint *b, int walks, int *where) {
+  *where = 0;
+  if (sp_bigint_fits_int(b)) return (sp_int)sp_bigint_to_int(b);
+  if (!walks) { *where = -1; return 0; }
+  return sp_bigint_arg_int_chk(b);
+}
 /* The counter of an upto or downto stood at the word's end with its Bignum
    limit still ahead: the next value is past the Integer slot */
 static SP_UNUSED int sp_int_walk_past(int up) {

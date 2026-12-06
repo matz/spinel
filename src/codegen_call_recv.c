@@ -20289,6 +20289,19 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
     return 1;
   }
   if (recv >= 0 && rt == TY_POLY && emit_poly_str_upto(c, id, b)) return 1;
+  /* start_with? and end_with? with no candidate answer false on a String and
+     on a Symbol alike, and raise NoMethodError on any other value: the String
+     face below refused a Symbol */
+  if (recv >= 0 && rt == TY_POLY && argc == 0 && (sp_streq(name, "start_with?") || sp_streq(name, "end_with?")) &&
+      !user_defines_or_reads(c, name)) {
+    int boxed = repr_of(c, id).kind == RK_BOXED, tv = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tv);
+    emit_boxed(c, recv, b);
+    buf_printf(b, "; %s(sp_rbval_is_string(_t%d) || _t%d.tag == SP_TAG_SYM) ? 0 : "
+                  "(sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)), 0)%s; })",
+               boxed ? "sp_box_bool(" : "(sp_bool)(", tv, tv, name, tv, ")");
+    return 1;
+  }
   /* The face table (types.h): unbox the receiver to the kind that owns the
      name, retype the receiver node and re-enter the same call, so the typed
      emitter IS the implementation and the inference, which answered under

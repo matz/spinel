@@ -20,3 +20,8 @@ show { sw("abc", "b", "a") { :unused } }
 show { ew("abc", "c") { :unused } }
 show { "abc".start_with?("a") { :unused } }
 show { :abc.end_with?("c") { :unused } }
+def bare(t) = t.start_with?
+show { bare(mk(1)) }
+show { bare(mk(0)) }
+show { bare(nil) }
+show { ew(5) }

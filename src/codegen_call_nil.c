@@ -176,7 +176,7 @@ int emit_fold_recv_hold(Compiler *c, int id, int recv, Buf *b) {
     return 0;
   }
   int t = ++g_tmp;
-  emit_ctype(c, rt, b); buf_printf(b, " _t%d = (", t); emit_expr(c, recv, b); buf_puts(b, "); ");
+  emit_bytes_ctype(c, rt, b); buf_printf(b, " _t%d = (", t); emit_expr(c, recv, b); buf_puts(b, "); ");
   return t;
 }
 void emit_fold_recv_test(Compiler *c, int id, int t, Buf *b) {
@@ -598,7 +598,7 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
          The receiver too, whose NULL handle is nil to the test below. One
          nothing runs after keeps its bytes.) */
       if (hstr) buf_puts(b, "sp_String *");
-      else if (ko) buf_puts(b, oint_ctype(ty[i])); else emit_ctype(c, ty[i], b);
+      else if (ko) buf_puts(b, oint_ctype(ty[i])); else emit_bytes_ctype(c, ty[i], b);
       if (hstr)
         buf_printf(b, " _t%d = %s;", t, ob.p);
       else
@@ -963,7 +963,7 @@ static int emit_nil_answer_call(Compiler *c, int id, Buf *b) {
   nil_target_recv_text(c, r, rtext, &rb);
   Buf vb; memset(&vb, 0, sizeof vb);
   buf_printf(&vb, "(%s) == NULL ? ", rb.p ? rb.p : "0");
-  if (rp.kind == RK_BOXED && repr_of(c, id).kind != RK_BOXED) emit_boxed_text(c, repr_as_ty(c, id), ans ? ans : "0", &vb);
+  if (rp.kind == RK_BOXED && repr_of(c, id).kind != RK_BOXED) emit_boxed_bytes_text(c, repr_as_ty(c, id), ans ? ans : "0", &vb);
   else buf_puts(&vb, ans ? ans : "0");
   buf_printf(&vb, " : %s", cb.p ? cb.p : "");
   if (g_pre && g_pre->len > pre0) {
@@ -1077,7 +1077,7 @@ static int emit_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
     Buf pv; memset(&pv, 0, sizeof pv);
     if (boxed) buf_puts(&pv, "sp_box_nil()");
     else if (want.kind == RK_PTR && c_type_name(want.as_ty) == NULL && !ty_is_object(want.as_ty)) buf_puts(&pv, default_value_from_compiler(c, want.as_ty));
-    else if (want.kind == RK_PTR) { buf_puts(&pv, "(("); emit_ctype(c, want.as_ty, &pv); buf_puts(&pv, ")NULL)"); }
+    else if (want.kind == RK_PTR) { buf_puts(&pv, "(("); emit_bytes_ctype(c, want.as_ty, &pv); buf_puts(&pv, ")NULL)"); }
     else buf_puts(&pv, default_value_from_compiler(c, want.as_ty));
     buf_printf(&nb, "(sp_exc_stage_recv(sp_box_nil()), sp_raise_cls(\"NoMethodError\", \"%s method '%s' called for nil\"), %s)",
                cvis == SP_VIS_PROTECTED ? "protected" : "private", nt_str(nt, id, "name"), pv.p);
@@ -1197,9 +1197,10 @@ static int emit_onum_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
     buf_printf(&nv, "((void)(%s), %s)", nb.p,
                nil_method_zero(c, id, want));
   else if (want.kind == RK_BOXED) emit_boxed_ret_call(c, s, nb.p, &nv);
-  else emit_coerce_text_h(c, id, repr_method_ret_ty(s), repr_method_ret_is_handle(s),
-                          want.as_ty, native_handle_wanted(c, id),
-                          CO_HOLD, nb.p, "an Object method result", &nv);
+  else { TyKind mr_ = repr_method_ret_ty(s); int nh_ = native_handle_wanted(c, id);
+    if (mr_ == TY_STRING && want.as_ty == TY_STRING && !nh_) buf_printf(&nv, "sp_strbuf_read(%s)", nb.p);
+    else if (want.as_ty == TY_STRING && !nh_) emit_coerce_bytes_text(c, id, mr_, want.as_ty, CO_HOLD, nb.p, "an Object method result", &nv);
+    else emit_coerce_text(c, id, mr_, want.as_ty, CO_HOLD, nb.p, "an Object method result", &nv); }
   Buf rb; memset(&rb, 0, sizeof rb);
   if (boxed) emit_expr(c, r, &rb);
   else emit_oint_expr(c, r, repr_as_ty(c, r), &rb);

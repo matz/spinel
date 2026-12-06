@@ -24,9 +24,3 @@ test/alias_date_compare_without_coercion.rb
 # a count of a method call as it is; promote boxes the call's Integer, so
 # the C does not build (sp_RbVal into sp_int).
 test/lazy_chain_in_instance_eval_block.rb
-
-# A bare super's parameters are not bound into the parent method's: under
-# promote the fixpoint makes the child's parameter the general Array from
-# an ivar widened late and the parent's stays typed, so the C does not
-# build (sp_PolyArray into sp_FloatArray).
-test/late_ivar_widen_keeps_bare_super_param.rb

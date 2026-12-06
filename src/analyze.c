@@ -49218,6 +49218,33 @@ static void an_phase_proc_returns(Compiler *c) {
             }
           }
         }
+        /* (9b) a bare super hands the method's parameters on as they are,
+           with no argument (9) reads: the parameter of the method it reaches
+           that takes a poly array now is one too, else the super passed a
+           general Array where a typed one is taken (the C did not build).
+           A parameter the parent mutates widens as (9) has it, with every
+           other call's argument for it. */
+        NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, id) {
+          Scope *ss = comp_scope_of(c, id);
+          if (!ss || ss->class_id < 0 || !ss->name || comp_super_is_class_new(c, id)) continue;
+          int smi = cplan_super_target(c, id, ss, NULL);
+          if (smi < 0) continue;
+          Scope *pm = &c->scopes[smi];
+          for (int j = 0; j < pm->nparams; j++) {
+            if (!pm->pnames[j]) continue;
+            LocalVar *pv = scope_local(pm, pm->pnames[j]);
+            if (!pv || pv->rbs_seeded || !PW_TYPED_ARR(pv->type)) continue;
+            int own = zsuper_param_source(c, ss, pm, j);
+            if (own < 0 || own >= ss->nparams || own == ss->rest_idx || !ss->pnames[own]) continue;
+            LocalVar *src = scope_local(ss, ss->pnames[own]);
+            if (!src || src->type != TY_POLY_ARRAY) continue;
+            if (pw_scope_mutates_param(c, smi, pm->pnames[j])) {
+              if (!pw_mutated_param_args(c, &ix, smi, pm, j, 0)) continue;
+              pw_mutated_param_args(c, &ix, smi, pm, j, 1);
+            }
+            lv_set_type(pv, TY_POLY_ARRAY); changed = 1;
+          }
+        }
         /* (9a) a parameter the callee answers as it is (`def ia(a) = a`)
            hands the caller its argument back, which the caller may change
            in place: a typed-array local passed to it widens with it, so the

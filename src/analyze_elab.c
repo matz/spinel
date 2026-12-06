@@ -6446,7 +6446,8 @@ static const char *lr_mix_hook(int kind) {
 static void lr_mix_event(ElabRec *x, int cls, int node, int arg, int mod, int kind) {
   LoadRecord *r = x->r;
   const char *hook = lr_mix_hook(kind);
-  if (x->unplaced || !r->walk || !hook || cls < LR_MAIN || !lr_named(x->c, hook)) return;
+  if (x->unplaced || !r->walk || !hook || !lr_named(x->c, hook)) return;
+  if (cls < LR_MAIN && !(cls == LR_UNKNOWN_CLASS && nt_ref(x->c->nt, node, "receiver") >= 0)) return;
   if (cls == LR_MAIN && kind != LR_INCLUDE && kind != LR_EXTEND) return;
   if (cls == LR_MAIN && kind == LR_INCLUDE && nt_ref(x->c->nt, node, "receiver") >= 0) return;
   r->ev = lr_grow(r->ev, &r->cev, r->nev, sizeof *r->ev);
@@ -6748,9 +6749,21 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
       x->c->nautoloads) {
     if (!x->unplaced) lr_place_ref(x->r, nt, recv, x->cur, 0);
     if (elab_autoload_read(x->c, recv)) {
-      int ac = lr_autoload_const_class(x->c, recv);
-      if (ac >= 0) cls = ac;
-      else if (x->r->walk) x->r->auto_mixin_retry = 1;
+      int ac2 = lr_autoload_const_class(x->c, recv);
+      if (ac2 >= 0) cls = ac2;
+      else if (x->r->walk) {
+        x->r->auto_mixin_retry = 1;
+        /* Queue hook events now while the walk is active (lr_record_again has
+           no walk), so `HeaderTop.include(M)` still fires `M.included(HeaderTop)`. */
+        if (!nested && !may && fs == LR_FS_NONE) {
+          for (int j = 0; j < ac; j++) {
+            int i = ac - 1 - j;
+            int m = lr_class_ref_at(x->c, av[i], NULL);
+            if (m >= 0 && comp_class_is_module(x->c, &x->c->classes[m]))
+              lr_mix_event(x, LR_UNKNOWN_CLASS, node, av[i], m, lr_mix_kind(nt, node, nm, 0));
+          }
+        }
+      }
     }
   }
   /* `singleton_class.attr_reader :x` in a class or module body: an attr of
@@ -17484,6 +17497,19 @@ static void lr_mark_hook_cref(NodeTable *nt, int node, int hook_frame) {
 static void lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
   NodeTable *nt = (NodeTable *)c->nt;
   const LrDef *d = NULL;
+  if (v->cls == LR_UNKNOWN_CLASS && v->mod >= 0 && v->mod < c->nclasses) {
+    /* Explicit-receiver mixin on an autoloaded receiver not yet walked:
+       dispatch `M.__send__(:hook, Recv)` when M's hook is live at p. */
+    int arecv = nt_ref(nt, node, "receiver");
+    if (arecv < 0 || !lr_hook_live(c, v->mod, v->name, p, NULL)) return;
+    int call = lr_hook_call(c, node, nt_clone_subtree(nt, v->arg), v->name, nt_clone_subtree(nt, arecv), NULL);
+    nt_node_set_int(nt, call, "class_recv", 1);
+    nt_pass_flag_set(nt, call, NT_PF_EVENT_HOOK);
+    int *ids = sp_xmalloc(sizeof(int));
+    ids[0] = call;
+    lr_span_add(out, ids, 1, NULL, NULL);
+    return;
+  }
   if (v->cls < LR_MAIN || v->cls >= c->nclasses || v->mod >= c->nclasses) return;
   int is_main = v->cls == LR_MAIN;
   int main_ext = is_main && v->mix - 1 == LR_EXTEND;
@@ -17666,7 +17692,9 @@ int elab_fire_after(Compiler *c, int list, int j) {
   for (int i = first; i < r->nev; i++) {
     LrEvent *v = &r->ev[i];
     if (v->mix) {   /* a mixin's: the module's hook, after the mixin (lr_fire_mixin) */
-      if ((body || nt_int(nt, node, "mixin_by_record", 0) || v->cls == LR_MAIN) && v->stmt == e && v->node == node)
+      if ((body || nt_int(nt, node, "mixin_by_record", 0) || v->cls == LR_MAIN ||
+           (v->cls == LR_UNKNOWN_CLASS && nt_ref(nt, node, "receiver") >= 0)) &&
+          v->stmt == e && v->node == node)
         lr_fire_mixin(c, v, node, frame, p, &mix);
       continue;
     }

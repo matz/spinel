@@ -25572,7 +25572,8 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       if (!class_is_exc_subclass(c, i)) continue;
       const char *cn0 = class_ruby_name(c, i);
       if (!cn0) cn0 = c->classes[i].name;
-      if (!cn0 || !c->classes[i].name || sp_streq(cn0, c->classes[i].name)) continue;
+      if (!cn0 || !c->classes[i].name || sp_streq(cn0, c->classes[i].name) ||
+          is_exc_name(c->classes[i].name) || is_builtin_class_name(c->classes[i].name)) continue;
       buf_printf(b, "  if(!strcmp(cls,\"%s\"))return ((sp_Class){%d});\n", c->classes[i].name, i);
     }
     buf_puts(b, "  return ((sp_Class){-1, cls});\n}\n");

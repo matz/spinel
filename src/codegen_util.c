@@ -7703,19 +7703,37 @@ static int tmc_body_includes(const Compiler *c, int k, int mod) {
     }
   return 0;
 }
-static int tmc_includes(const Compiler *c, int k, int mod, int depth) {
-  if (k < 0 || k >= c->nclasses || depth > 16) return 0;
-  if (tmc_body_includes(c, k, mod)) return 1;
-  const ClassInfo *ci = &c->classes[k];
-  for (int m = 0; m < ci->nincluded_mods; m++) {
-    int x = ci->included_mods[m];
-    if (x == mod || tmc_includes(c, x, mod, depth + 1)) return 1;
+static int tmc_includes(const Compiler *c, int k, int mod) {
+  if (k < 0 || k >= c->nclasses || mod < 0 || mod >= c->nclasses) return 0;
+  unsigned char sbuf[256];
+  int wbuf[256];
+  unsigned char *seen = c->nclasses <= 256 ? (memset(sbuf, 0, (size_t)c->nclasses), sbuf) : sp_xcalloc((size_t)c->nclasses, 1);
+  int *work = c->nclasses <= 256 ? wbuf : sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
+  int top = 0, found = 0;
+  seen[k] = 1;
+  work[top++] = k;
+  while (top > 0 && !found) {
+    int cur = work[--top];
+    if (tmc_body_includes(c, cur, mod)) { found = 1; break; }
+    const ClassInfo *ci = &c->classes[cur];
+    for (int m = 0; m < ci->nincluded_mods; m++) {
+      int x = ci->included_mods[m];
+      if (x == mod) { found = 1; break; }
+      if (x >= 0 && x < c->nclasses && !seen[x]) { seen[x] = 1; work[top++] = x; }
+    }
+    if (found) break;
+    /* through a module this class includes by statement */
+    for (int x = 0; x < c->nclasses; x++)
+      if (x != cur && x != mod && !seen[x] &&
+          comp_class_is_module((Compiler *)c, (ClassInfo *)&c->classes[x]) &&
+          tmc_body_includes(c, cur, x)) {
+        seen[x] = 1;
+        work[top++] = x;
+      }
   }
-  /* through a module this class includes by statement */
-  for (int x = 0; x < c->nclasses; x++)
-    if (x != k && x != mod && comp_class_is_module((Compiler *)c, (ClassInfo *)&c->classes[x]) &&
-        tmc_body_includes(c, k, x) && tmc_includes(c, x, mod, depth + 1)) return 1;
-  return 0;
+  if (seen != sbuf) free(seen);
+  if (work != wbuf) free(work);
+  return found;
 }
 /* Is program module `cn` among the ancestors of the builtin class `self_cls`
    by way of a program reopening of it or of a builtin ancestor (`class Hash;
@@ -7735,7 +7753,7 @@ static int tmc_prog_module_in_builtin(Compiler *c, const char *self_cls, int mod
   chain[n++] = "Kernel";
   for (int i = 0; i < n; i++) {
     int k = comp_builtin_class_named(c, chain[i]);
-    if (k >= 0 && tmc_includes(c, k, mod, 0)) return 1;
+    if (k >= 0 && tmc_includes(c, k, mod)) return 1;
   }
   return 0;
 }
@@ -7746,7 +7764,7 @@ int builtin_reopen_includes_module(Compiler *c, int mod) {
   for (int k = 0; k < c->nclasses; k++) {
     const char *n = c->classes[k].name;
     if (!n || builtin_class_id(n) == 0) continue;
-    if (tmc_includes(c, k, mod, 0)) return 1;
+    if (tmc_includes(c, k, mod)) return 1;
   }
   return 0;
 }

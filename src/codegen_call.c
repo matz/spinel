@@ -22262,15 +22262,31 @@ static const char *respond_to_builtin_class(TyKind rt) {
 /* Does class or module k mix in a builtin module (Enumerable), itself or
    through a module of the program it mixes in? Such a module's methods
    are in no table of the program. */
-static int mixes_in_builtin_module(Compiler *c, int k, int depth) {
-  int n = 0;
-  const LrMixin *mx = elab_class_mixins(c, k, &n);
-  for (int i = 0; i < n; i++) {
-    int m = elab_mixin_module(c, &mx[i]);
-    if (m < 0 || m >= c->nclasses || c->classes[m].is_builtin_const) return 1;
-    if (m != k && depth < 16 && mixes_in_builtin_module(c, m, depth + 1)) return 1;
+static int mixes_in_builtin_module(Compiler *c, int k) {
+  if (k < 0 || k >= c->nclasses) return 0;
+  int n0 = 0;
+  const LrMixin *mx0 = elab_class_mixins(c, k, &n0);
+  if (n0 == 0) return 0;
+  unsigned char sbuf[256];
+  int wbuf[256];
+  unsigned char *seen = c->nclasses <= 256 ? (memset(sbuf, 0, (size_t)c->nclasses), sbuf) : sp_xcalloc((size_t)c->nclasses, 1);
+  int *work = c->nclasses <= 256 ? wbuf : sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
+  int top = 0, found = 0;
+  seen[k] = 1;
+  work[top++] = k;
+  while (top > 0 && !found) {
+    int cur = work[--top];
+    int n = n0;
+    const LrMixin *mx = cur == k ? mx0 : elab_class_mixins(c, cur, &n);
+    for (int i = 0; i < n; i++) {
+      int m = elab_mixin_module(c, &mx[i]);
+      if (m < 0 || m >= c->nclasses || c->classes[m].is_builtin_const) { found = 1; break; }
+      if (!seen[m]) { seen[m] = 1; work[top++] = m; }
+    }
   }
-  return 0;
+  if (seen != sbuf) free(seen);
+  if (work != wbuf) free(work);
+  return found;
 }
 /* Whether a respond_to? probe's yes for `qm` on a builtin `rt` value has no
    basis: CRuby's surface for the value's class lacks the name and no class
@@ -22325,7 +22341,7 @@ static int rt_probe_unfounded(Compiler *c, int id, TyKind rt, const char *qm) {
     if (call_target(c, -1, k, RESPOND_TO_MISSING_NAME, CT_METHODS, NULL) >= 0) return 0;
     const char *al = comp_resolve_alias(c, k, qm);
     if (al && !sp_streq(al, qm)) return 0;
-    if (mixes_in_builtin_module(c, k, 0)) return 0;
+    if (mixes_in_builtin_module(c, k)) return 0;
   }
   return 1;
 }

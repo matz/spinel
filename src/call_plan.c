@@ -19725,21 +19725,47 @@ static int guard_history_entry(Compiler *c, const struct VerEntry *history, int 
 /* Does a builtin module that class k mixes in on the side sg, or a module
    of the program it mixes in, and so on, have a method `name` in CRuby's
    tables? */
-static int other_mixins_answer(Compiler *c, int k, int sg, const char *name, int certain, int depth) {
-  int nmx = 0;
-  const LrMixin *mx = elab_class_mixins(c, k, &nmx);
-  for (int j = 0; j < nmx; j++) {
-    int r = mx[j].ref;
+static int other_mixins_answer(Compiler *c, int k, int sg, const char *name, int certain) {
+  if (k < 0 || k >= c->nclasses) return 0;
+  int nmx0 = 0;
+  const LrMixin *mx0 = elab_class_mixins(c, k, &nmx0);
+  if (nmx0 == 0) return 0;
+  unsigned char sbuf[256];
+  int wbuf[256];
+  unsigned char *seen = c->nclasses <= 256 ? (memset(sbuf, 0, (size_t)c->nclasses), sbuf) : sp_xcalloc((size_t)c->nclasses, 1);
+  int *work = c->nclasses <= 256 ? wbuf : sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
+  int top = 0, found = 0;
+  if (!sg) seen[k] = 1;
+  for (int j = 0; j < nmx0; j++) {
+    if (!(sg ? mx0[j].kind == LR_EXTEND : mx0[j].kind == LR_INCLUDE || mx0[j].kind == LR_PREPEND)) continue;
+    int r = mx0[j].ref;
     NodeKind rk = r >= 0 ? nt_kind(c->nt, r) : NK_NilNode;
-    if (!(sg ? mx[j].kind == LR_EXTEND : mx[j].kind == LR_INCLUDE || mx[j].kind == LR_PREPEND)) continue;
-    if (mx[j].mod >= 0 && depth < 16 && other_mixins_answer(c, mx[j].mod, 0, name, certain, depth + 1)) return 1;
+    int m = mx0[j].mod;
     /* a module of the program by a builtin's name reopens it (a library's
        `module Enumerable`): the builtin's methods are still there */
-    const char *mn = mx[j].mod >= 0 ? c->classes[mx[j].mod].name :
+    const char *mn = m >= 0 && m < c->nclasses ? c->classes[m].name :
       (nt_is_const_ref_kind(rk)) ? nt_str(c->nt, r, "name") : NULL;
-    if (mn && builtin_method_answers(mn, name, 0, certain)) return 1;
+    if (mn && builtin_method_answers(mn, name, 0, certain)) { found = 1; break; }
+    if (m >= 0 && m < c->nclasses && !seen[m]) { seen[m] = 1; work[top++] = m; }
   }
-  return 0;
+  while (top > 0 && !found) {
+    int cur = work[--top];
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, cur, &nmx);
+    for (int j = 0; j < nmx; j++) {
+      if (!(mx[j].kind == LR_INCLUDE || mx[j].kind == LR_PREPEND)) continue;
+      int r = mx[j].ref;
+      NodeKind rk = r >= 0 ? nt_kind(c->nt, r) : NK_NilNode;
+      int m = mx[j].mod;
+      const char *mn = m >= 0 && m < c->nclasses ? c->classes[m].name :
+        (nt_is_const_ref_kind(rk)) ? nt_str(c->nt, r, "name") : NULL;
+      if (mn && builtin_method_answers(mn, name, 0, certain)) { found = 1; break; }
+      if (m >= 0 && m < c->nclasses && !seen[m]) { seen[m] = 1; work[top++] = m; }
+    }
+  }
+  if (seen != sbuf) free(seen);
+  if (work != wbuf) free(work);
+  return found;
 }
 /* The superclass step of a chain the parents are not resolved for yet
    (resolve_parents runs after the aliases are registered): the record's */
@@ -19806,7 +19832,7 @@ static int other_answers(Compiler *c, int cls, int sg, const char *name, int cer
   for (int k = cls; k >= 0; k = other_super(c, k)) {
     /* (a `class Class` reopening is registered as the module Class__reopen) */
     if ((tab && builtin_method_answers(k == comp_core_class(c, CORE_CLASS_REOPEN) ? "Class" : c->classes[k].name, name, sg, certain)) ||
-        (tab && other_mixins_answer(c, k, sg, name, certain, 0))) return 1;
+        (tab && other_mixins_answer(c, k, sg, name, certain))) return 1;
   }
   if (sg) return elab_record_cmethod(c, cls, name);
   char wb[256];

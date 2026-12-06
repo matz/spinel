@@ -8196,29 +8196,65 @@ static int lr_class_has_descendant(LrBodyModIdx *ix, Compiler *c, int cls) {
   lr_body_idx_ensure_desc(ix, c);
   return cls >= 0 && cls < ix->nc && ix->has_desc[cls];
 }
-/* Do modules m1 and m2 (including modules they mix in) share any instance method name? */
+static int lr_seen_has_method(const ANameHash *seen, const ANameHash *seen_w, const char *nm) {
+  if (!nm) return 0;
+  if (seen->n > 0 && anh_has(seen, nm)) return 1;
+  if (seen_w->n > 0) {
+    size_t len = strlen(nm);
+    if (len > 1 && nm[len - 1] == '=' && len < 260) {
+      char base[260];
+      memcpy(base, nm, len - 1);
+      base[len - 1] = '\0';
+      if (anh_has(seen_w, base)) return 1;
+    }
+  }
+  return 0;
+}
+/* Do modules m1 and m2 (including modules they mix in) share any instance method or accessor name? */
 static int lr_mods_overlap_methods(LrBodyModIdx *ix, Compiler *c, int m1, int m2) {
   if (m1 < 0 || m1 >= c->nclasses || m2 < 0 || m2 >= c->nclasses) return 0;
   lr_body_idx_ensure_scopes(ix, c);
+  lr_body_idx_ensure_hist(ix, c);
   lr_memo_reset(&ix->m1); lr_memo_reset(&ix->m2);
   lr_mod_closure(c, m1, 0, &ix->m1);
   lr_mod_closure(c, m2, 0, &ix->m2);
-  ANameHash seen = { 0 };
+  LoadRecord *r = c->lrec;
+  ANameHash seen = { 0 }, seen_w = { 0 };
   for (int i = 0; i < ix->m1.n; i++) {
     int m = ix->m1.slots[i].key;
     if (m < 0 || m >= ix->nc) continue;
+    const ClassInfo *ki = &c->classes[m];
     for (int s = ix->ov_head[m]; s >= 0; s = ix->ov_next[s]) anh_add(&seen, c->scopes[s].name);
+    for (int hi = ix->acc_head[m]; hi >= 0; hi = ix->acc_next[hi]) anh_add(&seen, r->hist[hi].name);
+    for (int hi = ix->hdef_head[m]; hi >= 0; hi = ix->hdef_next[hi]) anh_add(&seen, r->hist[hi].name);
+    for (int ri = 0; ri < ki->nreaders; ri++) if (ki->readers[ri]) anh_add(&seen, ki->readers[ri]);
+    for (int wi = 0; wi < ki->nwriters; wi++) if (ki->writers[wi]) anh_add(&seen_w, ki->writers[wi]);
   }
   int hit = 0;
-  if (seen.n > 0) {
+  if (seen.n > 0 || seen_w.n > 0) {
     for (int i = 0; i < ix->m2.n && !hit; i++) {
       int m = ix->m2.slots[i].key;
       if (m < 0 || m >= ix->nc) continue;
-      for (int s = ix->ov_head[m]; s >= 0; s = ix->ov_next[s])
-        if (anh_has(&seen, c->scopes[s].name)) { hit = 1; break; }
+      const ClassInfo *ki = &c->classes[m];
+      for (int s = ix->ov_head[m]; s >= 0 && !hit; s = ix->ov_next[s])
+        if (lr_seen_has_method(&seen, &seen_w, c->scopes[s].name)) hit = 1;
+      for (int hi = ix->acc_head[m]; hi >= 0 && !hit; hi = ix->acc_next[hi])
+        if (lr_seen_has_method(&seen, &seen_w, r->hist[hi].name)) hit = 1;
+      for (int hi = ix->hdef_head[m]; hi >= 0 && !hit; hi = ix->hdef_next[hi])
+        if (lr_seen_has_method(&seen, &seen_w, r->hist[hi].name)) hit = 1;
+      for (int ri = 0; ri < ki->nreaders && !hit; ri++)
+        if (lr_seen_has_method(&seen, &seen_w, ki->readers[ri])) hit = 1;
+      for (int wi = 0; wi < ki->nwriters && !hit; wi++) {
+        const char *wb = ki->writers[wi];
+        if (!wb) continue;
+        if (seen_w.n > 0 && anh_has(&seen_w, wb)) { hit = 1; break; }
+        char wn[260];
+        if (seen.n > 0 && snprintf(wn, sizeof wn, "%s=", wb) < (int)sizeof wn && anh_has(&seen, wn)) hit = 1;
+      }
     }
   }
   anh_free(&seen);
+  anh_free(&seen_w);
   return hit;
 }
 /* Do modules m1 and m2 share any module in their include/prepend closure? */

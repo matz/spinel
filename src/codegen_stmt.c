@@ -5022,6 +5022,22 @@ static void emit_pm_find_rest(Compiler *c, int id, const char *name, TyKind pt, 
 static void pm_bind_lhs(Compiler *c, int node, const char *lnm, Buf *b) {
   pm_bind_lhs_scope(c, comp_scope_of(c, node), lnm, b);
 }
+/* Runtime membership check for a typed value whose builtin class conditionally
+   mixes in the queried module (`ty_matches_class(...) < 0`). */
+static void emit_runtime_class_match_tmp(Compiler *c, TyKind pt, int t, int cls_node, Buf *b) {
+  g_needs_class_machinery = 1;
+  buf_puts(b, "sp_poly_is_a(");
+  if (t == g_pm_sentinel_t && oint_kind(pt)) buf_printf(b, "%s(_o%d)", oint_box(pt), t);
+  else {
+    char ref[24];
+    snprintf(ref, sizeof ref, "_t%d", t);
+    emit_boxed_text(c, pt, ref, b);
+  }
+  buf_puts(b, ", ");
+  emit_expr(c, cls_node, b);
+  buf_puts(b, ")");
+}
+
 static int emit_pm_cond_subj(Compiler *c, int pat, int t, TyKind pt, int subj, Buf *b);
 int emit_pm_cond(Compiler *c, int pat, int t, TyKind pt, Buf *b) {
   return emit_pm_cond_subj(c, pat, t, pt, -1, b);
@@ -5221,7 +5237,8 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
       else { buf_puts(b, "!"); emit_slot_truthy(pt, ref, b); }
       return 1;
     }
-    buf_printf(b, "%d", yes > 0 ? 1 : 0);
+    if (yes < 0) emit_runtime_class_match_tmp(c, pt, t, pat, b);
+    else buf_printf(b, "%d", yes > 0 ? 1 : 0);
     return 1;
   }
   /* alternation `a | b`: either side matches */
@@ -5414,7 +5431,7 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
           int ck2 = const_node_class_index(c, classpat);
           int custom_eqq = ck2 >= 0 && call_target(c, classpat, ck2, "===", CT_CMETHOD, NULL) >= 0;
           if (custom_eqq) { prior_effect = 1; continue; }
-          if (!prior_effect && cn2 && ty_matches_class(c, et2, cn2, ck2, 0) <= 0 &&
+          if (!prior_effect && cn2 && ty_matches_class(c, et2, cn2, ck2, 0) == 0 &&
               !(et2 == TY_STRING && sp_streq(cn2, "NilClass") && ty_matches_class(c, TY_NIL, cn2, ck2, 0) == 1))
             class_mismatch = 1;
         } else if (subtree_has_side_effect(c, pn2)) {
@@ -5620,8 +5637,21 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
       }
       else {
         const char *cn = pm_class_name(c, classpat);
-        if (cn && ty_matches_class(c, hvt, cn, const_node_class_index(c, classpat), 0) <= 0) {
+        int ym = cn ? ty_matches_class(c, hvt, cn, const_node_class_index(c, classpat), 0) : 1;
+        if (ym == 0) {
           emit_indent(hs, hi); buf_printf(hs, "_t%d = 0;\n", hcond);
+        }
+        else if (ym < 0) {
+          int vtmp = ++g_tmp;
+          emit_indent(hs, hi);
+          buf_puts(hs, "{ ");
+          emit_ctype(c, hvt, hs);
+          buf_printf(hs, " _t%d = sp_%sHash_get(_t%d, ", vtmp, hn, t);
+          emit_hash_key(c, key, ty_hash_key(pt), hs); buf_puts(hs, "); ");
+          Buf vc; memset(&vc, 0, sizeof vc);
+          emit_runtime_class_match_tmp(c, hvt, vtmp, classpat, &vc);
+          buf_printf(hs, "_t%d = _t%d && (%s); }\n", hcond, hcond, vc.p ? vc.p : "1");
+          free(vc.p);
         }
       }
     }
@@ -8577,7 +8607,8 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
           else if (cn2 && emit_when_scalar_class(c, pt, cn2, const_node_class_index(c, conds[j]), t, b)) { }
           else if (cn2) {
             int yes = ty_matches_class(c, pt, cn2, const_node_class_index(c, conds[j]), 0);
-            buf_printf(b, "%d", yes > 0 ? 1 : 0);
+            if (yes < 0) emit_runtime_class_match_tmp(c, pt, t, conds[j], b);
+            else buf_printf(b, "%d", yes > 0 ? 1 : 0);
           }
           else {
           if (emit_when_typed_test(c, conds[j], t, pt, b)) { }
@@ -8987,7 +9018,11 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
           buf_printf(b, "(_t%d %s)", t, sp_streq(cn2, "TrueClass") ? "!= 0" : "== 0");
         }
         else if (cn2 && emit_when_scalar_class(c, pt, cn2, const_node_class_index(c, conds[j]), t, b)) { }
-        else if (cn2) { int yes = ty_matches_class(c, pt, cn2, const_node_class_index(c, conds[j]), 0); buf_printf(b, "%d", yes > 0 ? 1 : 0); }
+        else if (cn2) {
+          int yes = ty_matches_class(c, pt, cn2, const_node_class_index(c, conds[j]), 0);
+          if (yes < 0) emit_runtime_class_match_tmp(c, pt, t, conds[j], b);
+          else buf_printf(b, "%d", yes > 0 ? 1 : 0);
+        }
         else {
         if (emit_when_typed_test(c, conds[j], t, pt, b)) { }
         else if (comp_ntype(c, conds[j]) == TY_PROC &&

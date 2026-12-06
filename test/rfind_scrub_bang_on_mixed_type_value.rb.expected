@@ -1,0 +1,13 @@
+Enumerator
+2
+[2, 1, 3]
+2
+Enumerator
+3
+"undefined method 'rfind' for an instance of String"
+"ok"
+"a<ff>b"
+"a<ff>b"
+"both of block and replacement given"
+"c*d"
+"undefined method 'scrub!' for an instance of Symbol"

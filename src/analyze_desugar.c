@@ -23683,7 +23683,7 @@ static int stored_enum_write(Compiler *c, int id, int n0) {
   static const char *const meths[] = {
     "map", "collect", "select", "filter", "find_all", "reject", "sort_by", "group_by",
     "min_by", "max_by", "find", "detect", "flat_map", "collect_concat", "filter_map",
-    "partition", "take_while", "drop_while", "find_index", "index", "rindex", "minmax_by", "reverse_each", "each_entry", "gsub", "gsub!", NULL };
+    "partition", "take_while", "drop_while", "find_index", "index", "rindex", "rfind", "minmax_by", "reverse_each", "each_entry", "gsub", "gsub!", NULL };
   NodeTable *nt = (NodeTable *)c->nt;
   int x = nt_ref(nt, id, "receiver");
   const char *nm = key_name(c, id), *vn = key_name(c, x);
@@ -24537,23 +24537,45 @@ int desugar_scrub_bang_block(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
     if (!nm || !sp_streq(nm, "scrub!") || recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     TyKind rt = infer_type(c, recv);
-    if (rt != TY_STRING) continue;
+    /* a value of more than one type: the same where it is a String, and
+       scrub! as written (without the block, which only a String's runs)
+       where it is not, CRuby's NoMethodError for the receiver's class --
+       unless the program makes a scrub! of its own, which may take it */
+    int poly = rt == TY_POLY && !program_makes_method(nt, n0, "scrub!");
+    if (rt != TY_STRING && !poly) continue;
     int argc = 0; const int *av0 = call_args(nt, id, &argc);
     if (argc > 1 || (argc == 1 && nt_is_nonpos_arg_kind(nt_kind(nt, av0[0])))) continue;
     int arg = argc ? av0[0] : -1;
     int encl = c->nscope[id];
     if (encl < 0 || encl >= c->nscopes) continue;
     int base = nt->count;
-    char tn[64];
+    char tn[64], an[64];
     snprintf(tn, sizeof tn, "_spsb%s", comp_node_tag(c, id));
+    snprintf(an, sizeof an, "_spsa%s", comp_node_tag(c, id));
     scope_local_intern(&c->scopes[encl], tn);
-    int hold = hwi_lwrite(nt, tn, recv, -1);
+    int stmts[3], ns = 0;
+    stmts[ns++] = hwi_lwrite(nt, tn, recv, -1);
+    /* (the argument is read by both arms: held once, after the receiver) */
+    if (poly && argc) {
+      scope_local_intern(&c->scopes[encl], an);
+      stmts[ns++] = hwi_lwrite(nt, an, arg, -1);
+      arg = hwi_lread(nt, an);
+    }
     int scrub = spl_call(nt, hwi_lread(nt, tn), "scrub", &arg, argc, blk);
     int repl = spl_call(nt, hwi_lread(nt, tn), "replace", &scrub, 1, -1);
-    int stmts[2] = { hold, repl };
+    if (poly) {
+      int arg2 = argc ? hwi_lread(nt, an) : -1;
+      int as_written = spl_call(nt, hwi_lread(nt, tn), "scrub!", &arg2, argc, -1);
+      int cr = nt_new_node(nt, "ConstantReadNode");
+      nt_node_set_str(nt, cr, "name", "String");
+      int test = spl_call(nt, hwi_lread(nt, tn), "is_a?", &cr, 1, -1);
+      nt_mark_builtin_call(nt, test);
+      repl = disp_choose(nt, test, repl, as_written);
+    }
+    stmts[ns++] = repl;
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
     int body = nt_new_node(nt, "StatementsNode");
-    nt_node_set_arr(nt, body, "body", stmts, 2);
+    nt_node_set_arr(nt, body, "body", stmts, ns);
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", body);
     comp_grow_node_arrays(c);
@@ -25241,14 +25263,15 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
        known only at run time takes the same arm as with_object: the builtin
        when it is an Array, the call as written for anything else (a class's
        own rfind, or the NoMethodError); a receiver typed as anything but an
-       Array is left as written. */
+       Array is left as written. Blockless too: the builtin's answers the
+       Enumerator. */
     const char *wo_cls = "Enumerator";
     if (name && sp_streq(name, "rfind")) {
       int rfr = nt_ref(nt, id, "receiver");
       TyKind rft = rfr >= 0 ? infer_type(c, rfr) : TY_UNKNOWN;
       int rf_lit = rfr >= 0 && nt_kind(nt, rfr) == NK_ArrayNode;
       if (rft == TY_POLY && !nt_int(nt, id, "enum_wo_own", 0) &&
-          nt_ref(nt, id, "block") >= 0 && builtin_enum_name_index("rfind") >= 0) {
+          builtin_enum_name_index("rfind") >= 0) {
         bname = "rfind"; wo_arm = 1; wo_cls = "Array";
       }
       else if (!ty_is_array(rft) && !rf_lit) continue;

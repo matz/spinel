@@ -2777,6 +2777,17 @@ else {
             if (bargs >= 0) nt_arr(nt, bargs, "arguments", &bn2);
             if (bn2 == 0 && poly_blk_prearm_name(name)) return 1; }
         }
+        /* A class that has the name only as a reader (`attr_reader :min`) opens the dispatch as well, and
+           its builtin pre-arm stages the same proc (emit_poly_dispatch_block): the name's candidates count
+           a reader, where the loop above sees only a method. Asked of every class, as the loop is, not of
+           the classes this receiver holds: the pre-arm is staged whichever class opened the dispatch. */
+        { int rargs = nt_ref(nt, id, "arguments");
+          int rn = 0, npc = 0;
+          if (rargs >= 0) nt_arr(nt, rargs, "arguments", &rn);
+          if (rn == 0 && poly_blk_prearm_name(name)) {
+            comp_poly_candidates(c, name, &npc);
+            if (npc > 0) return 1;
+          } }
       }
     }
   }

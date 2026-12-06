@@ -566,7 +566,48 @@ static int ct_held(const CtEnv *e, Mv m, const char *except) {
   return 0;
 }
 
+/* does value m hold String object str, itself or inside an Array or Hash
+   (past a depth or a number of containers, it may) */
+static int ct_mv_has_str(Mv m, const char *str, int depth, int *budget) {
+  if (m.k == MV_STR) return m.s == str;
+  if (m.k != MV_ARR && m.k != MV_HASH) return 0;
+  if (depth > 16 || --*budget < 0) return 1;
+  int n = m.k == MV_HASH ? 2 * m.n : m.n;
+  for (int i = 0; i < n; i++) if (ct_mv_has_str(m.a[i], str, depth + 1, budget)) return 1;
+  return 0;
+}
+/* does a local of the frame running (other than `except`) or an instance
+   variable of self the run knows hold String object str, itself or in a
+   container */
+static int ct_str_held(const CtEnv *e, const char *str, const char *except) {
+  for (int i = 0; i < e->nloc; i++) {
+    int budget = 4096;
+    if (e->loc[i].v.k == CT_VALUE && !(except && strcmp(e->loc[i].name, except) == 0) &&
+        ct_mv_has_str(e->loc[i].v.mv, str, 0, &budget)) return 1;
+  }
+  for (int i = 0; i < e->nivar; i++) {
+    int budget = 4096;
+    if (e->ivar[i].v.k == CT_VALUE && ct_mv_has_str(e->ivar[i].v.mv, str, 0, &budget)) return 1;
+  }
+  return 0;
+}
+/* is v a String the caller holds too: one object, which a fresh literal of
+   its bytes would not be */
+static int ct_val_str_held(const CtEnv *e, CtVal v) {
+  return v.k == CT_VALUE && v.mv.k == MV_STR && ct_str_held(e, v.mv.s, NULL);
+}
+
 static void ct_param_holder(CtEnv *e, int param, const char *name, CtVal v) {
+  /* (a String no one else holds, one the caller made for the call
+     (`attribute("#{name}_id")`): the statements the caller keeps write it
+     afresh, as ct_local_made writes a String local, `+"bytes"`) */
+  if (e->self_macro && v.k == CT_VALUE && v.mv.k == MV_STR && !v.mv.frozen && !v.shared && !ct_str_held(e, v.mv.s, name)) {
+    CtFx *f = ct_fx(e, CT_FX_LOCAL, param);
+    f->name = ct_strdup(name);
+    f->val = v;
+    ct_fx_snap(e, f);
+    return;
+  }
   /* (a default naming a parameter before it, `b: a`: one object, which two
      literals would not be; the frame's locals are the parameters bound so far) */
   if (!e->self_macro || v.k != CT_VALUE || (v.mv.k != MV_ARR && v.mv.k != MV_HASH) || v.shared || ct_held(e, v.mv, name)) return;
@@ -669,8 +710,8 @@ static int ct_run_macro_as(const NodeTable *nt, CtEnv *e, int call, int def, CtV
      the one object, which a literal in the callee's statements would not
      be (ct_param_holder leaves it unpromoted; a kept read of it then
      declines the form) */
-  for (int i = 0; i < np; i++) pv[i].shared |= ct_held(e, pv[i].mv, NULL);
-  for (int i = 0; i < nk; i++) kv[i].shared |= ct_held(e, kv[i].mv, NULL);
+  for (int i = 0; i < np; i++) pv[i].shared |= ct_held(e, pv[i].mv, NULL) || ct_val_str_held(e, pv[i]);
+  for (int i = 0; i < nk; i++) kv[i].shared |= ct_held(e, kv[i].mv, NULL) || ct_val_str_held(e, kv[i]);
   CtLocal *saved = sp_xmalloc(sizeof *saved * (size_t)(e->nloc + 1));
   int nsaved = e->nloc, caller = e->frame;
   memcpy(saved, e->loc, sizeof *saved * (size_t)nsaved);

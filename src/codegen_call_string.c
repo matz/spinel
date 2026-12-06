@@ -2007,7 +2007,7 @@ static void str_mut_value_answer(Compiler *c, const BopCtx *x, const StrMutOp *o
     char tn[24];
     snprintf(tn, sizeof tn, "_t%d", o->t);
     if (wbox || ty_is_unknown_or_void(w.as_ty)) buf_puts(b, tn);
-    else emit_unbox_text(c, w.as_ty, tn, b);
+    else emit_unbox_bytes_text(c, w.as_ty, tn, b);
   }
   else if (wbox) emit_boxed(c, o->node, b);
   else if (w.handle) emit_strbuf_handle_of(c, o->node, b);

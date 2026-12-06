@@ -867,7 +867,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         if (nexec) emit_yield_proc_call(c, id, t, b, g_indent, 1);
         else {
           buf_printf(&eb, "sp_penum_call1(%s, _t%d)", ref, tr);
-          if (t_repr.kind == RK_BOXED || t == TY_UNKNOWN) buf_puts(b, eb.p); else emit_unbox_text(c, t, eb.p, b);
+          if (t_repr.kind == RK_BOXED || t == TY_UNKNOWN) buf_puts(b, eb.p); else emit_unbox_bytes_text(c, t, eb.p, b);
         }
         g_yield_proc_ref = sv;
         view_unbind(sv_nargov);
@@ -2564,7 +2564,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
         buf_printf(&pb3, ") : sp_poly_case_eq_val(_t%d, ", tp3);
         buf_puts(&pb3, ab3.p ? ab3.p : "sp_box_nil()"); free(ab3.p); }
       buf_puts(&pb3, "); })");
-      emit_unbox_text(c, repr_of(c, id).as_ty, pb3.p ? pb3.p : "sp_box_nil()", b);
+      emit_unbox_bytes_text(c, repr_of(c, id).as_ty, pb3.p ? pb3.p : "sp_box_nil()", b);
       free(pb3.p);
       return 1;
     }
@@ -3082,7 +3082,7 @@ static int emit_bivar_table_op(Compiler *c, const BopCtx *x, char op, Buf *b) {
   }
   else snprintf(res, sizeof res, "sp_bivar_get(_t%d, _k%d)", tv, tv);
   Repr rp = repr_of(c, id);
-  if (rp.kind != RK_BOXED && rp.kind != RK_NONE) emit_unbox_text(c, rp.as_ty, res, b);
+  if (rp.kind != RK_BOXED && rp.kind != RK_NONE) emit_unbox_bytes_text(c, rp.as_ty, res, b);
   else buf_puts(b, res);
   buf_puts(b, "; })");
   return 1;

@@ -414,7 +414,7 @@ int emit_op_hash_fetch(Compiler *c, const BopCtx *x, Buf *b) {
   if (repr_of(c, argv[0]).kind == RK_BOXED && kt != TY_POLY && (kt == TY_STRING || kt == TY_SYMBOL)) {
     tb = ++g_tmp;
     buf_printf(b, "; sp_RbVal _t%d = ", tb); emit_boxed(c, argv[0], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); %s _t%d = ({ sp_RbVal _hk = _t%d; ", tb, c_type_name(kt), tk, tb);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); %s _t%d = ({ sp_RbVal _hk = _t%d; ", tb, c_bytes_type_name(kt), tk, tb);
     if (kt == TY_STRING) buf_puts(b, "sp_rbval_string_bytes(_hk); })");
     else buf_puts(b, "_hk.tag == SP_TAG_SYM ? (sp_sym)_hk.v.i : (sp_sym)-1; })");
   }
@@ -482,7 +482,7 @@ static int hash_typed_val_may_nil(Compiler *c, int recv, TyKind rt) {
 static void emit_hash_compact_pair(Compiler *c, int recv, TyKind rt, int th, int tf, int ti, Buf *b) {
   const char *hn = ty_hash_cname(rt);
   int vn = hash_int_vals_nil(c, recv, rt), tk = ++g_tmp;
-  buf_printf(b, " %s _t%d = _t%d->order[_t%d]; if (", c_type_name(ty_hash_key(rt)), tk, th, ti);
+  buf_printf(b, " %s _t%d = _t%d->order[_t%d]; if (", c_bytes_type_name(ty_hash_key(rt)), tk, th, ti);
   if (vn) buf_printf(b, "!sp_%sHash_vget(_t%d, _t%d).nil", hn, th, tk);
   else buf_printf(b, "sp_%sHash_get%s(_t%d, _t%d)", hn, typed_elem_store_sfx(rt), th, tk);
   buf_puts(b, ") "); emit_hash_entry_copy(rt, vn, tf, th, tk, b); buf_puts(b, " }");
@@ -740,7 +740,7 @@ int emit_op_hash_merge_bang_many(Compiler *c, const BopCtx *x, Buf *b) {
     int to = ++g_tmp, ti = ++g_tmp, tk = ++g_tmp;
     buf_printf(b, " %s _t%d = ", c_type_name(rt), to); emit_expr(c, argv[ai], b); buf_puts(b, ";");
     buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {", ti, ti, to, ti);
-    buf_printf(b, " %s _t%d = _t%d->order[_t%d];", c_type_name(kt), tk, to, ti);
+    buf_printf(b, " %s _t%d = _t%d->order[_t%d];", c_bytes_type_name(kt), tk, to, ti);
     int mvn = ty_hash_val(rt) == TY_INT && hash_vals_nullable(c, recv);   /* with its nil (D3b-ii) */
     buf_puts(b, " "); emit_hash_entry_copy(rt, mvn, tr, to, tk, b); buf_puts(b, " }");
   }

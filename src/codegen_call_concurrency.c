@@ -374,7 +374,7 @@ int emit_poly_queue_timeout(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   }
   Repr wr = repr_of(c, id);
   if (wr.kind == RK_BOXED) buf_puts(b, qv.p);
-  else emit_unbox_text(c, wr.as_ty, qv.p, b);
+  else emit_unbox_bytes_text(c, wr.as_ty, qv.p, b);
   buf_puts(b, "; })");
   free(qv.p);
   return 1;

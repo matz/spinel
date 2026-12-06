@@ -169,7 +169,7 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
       }
       else if (!r) {
         size_t mark = b->len;
-        if (rface) emit_expr_face(c, x->recv, TY_STRING, b);
+        if (rface) emit_expr_bytes(c, x->recv, TY_STRING, b);
         else emit_expr(c, x->recv, b);
         r = strndup(b->p ? b->p + mark : "", b->len - mark);
       }

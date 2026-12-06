@@ -3967,8 +3967,11 @@ static SP_NOINLINE SP_COLD SP_UNUSED void sp_frange_iter_raise(sp_FloatRange r, 
 static SP_NOINLINE SP_COLD SP_UNUSED void sp_frange_count_raise(sp_FloatRange r, sp_RbVal n, int take) {
   /* range_first refuses a beginless Range before it reads the count */
   if (!take && (r.omitted & SP_FRANGE_NO_BEGIN)) sp_raise_cls("RangeError", "cannot get the first element of beginless range");
-  if (sp_poly_arg_int_chk(n) < 0)
+  sp_int k = sp_poly_arg_int_chk(n);
+  if (k < 0)
     sp_raise_cls("ArgumentError", take ? "attempt to take negative size" : "negative array size (or size too big)");
+  /* first(n) makes its Array of n before it walks (range_first) */
+  if (!take && k > SP_ARY_MAX_SIZE) sp_ary_size_too_big();
   sp_frange_iter_raise(r, 0);
 }
 /* take(n) on a Float Range: [] for 0, which takes nothing, else the raise */

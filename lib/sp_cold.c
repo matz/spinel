@@ -6560,6 +6560,8 @@ sp_StrArray *sp_srange_first_n(sp_RbVal box, sp_int n, int take) {
   const char *cur = sp_srange_first(r), *last = sp_srange_last(r);
   SP_GC_ROOT_STR(cur); SP_GC_ROOT_STR(last);
   if (n < 0) sp_raise_cls("ArgumentError", take ? "attempt to take negative size" : "negative array size (or size too big)");
+  /* first(n) makes its Array of n before it walks (range_first) */
+  if (!take && n > SP_ARY_MAX_SIZE) sp_ary_size_too_big();
   if (!cur) {
     if (take) sp_raise_cls("TypeError", "can't iterate from NilClass");
     sp_raise_cls("RangeError", "cannot get the first element of beginless range");

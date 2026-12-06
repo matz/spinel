@@ -1,0 +1,16 @@
+#<ArgumentError: array size too big>
+#<ArgumentError: array size too big>
+#<ArgumentError: array size too big>
+#<ArgumentError: array size too big>
+#<ArgumentError: array size too big>
+[1, 2, 3]
+#<ArgumentError: array size too big>
+[1, 2, 3]
+#<ArgumentError: array size too big>
+[1, 2, 3]
+#<ArgumentError: array size too big>
+#<ArgumentError: array size too big>
+#<ArgumentError: negative array size (or size too big)>
+#<ArgumentError: attempt to take negative size>
+[1, 2, 3]
+#<ArgumentError: array size too big>

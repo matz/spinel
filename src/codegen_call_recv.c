@@ -15341,6 +15341,12 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
           int ts9 = ++g_tmp, tn9 = ++g_tmp, ti9 = ++g_tmp, to9 = ++g_tmp;
           buf_printf(b, "({ sp_int _t%d = ", ts9); emit_int_expr(c, lo9, b);
           buf_printf(b, "; sp_int _t%d = ", tn9); emit_int_expr(c, argv[0], b);
+          /* the count is checked before the walk, and first(n) makes its
+             Array of n first (range_first) */
+          if (sp_streq(name, "first"))
+            buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative array size (or size too big)\");"
+                          " if (_t%d > SP_ARY_MAX_SIZE) sp_ary_size_too_big()", tn9, tn9);
+          else buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"attempt to take negative size\")", tn9);
           buf_printf(b, "; sp_IntArray *_t%d = sp_IntArray_new(); SP_GC_ROOT(_t%d);"
                         " for (sp_int _t%d = 0; _t%d < _t%d; _t%d++)"
                         " sp_IntArray_push(_t%d, _t%d + _t%d); _t%d; })",
@@ -15601,6 +15607,8 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
                         " sp_int _t%d = ", t, tn);
           emit_int_expr(c, argv[0], b);   /* first(nil) is CRuby's TypeError */
           buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative array size (or size too big)\");", tn);
+          /* the Array of n is made before the walk (range_first) */
+          buf_printf(b, " if (_t%d > SP_ARY_MAX_SIZE) sp_ary_size_too_big();", tn);
           buf_printf(b, " sp_IntArray *_t%d = sp_IntArray_new(); SP_GC_ROOT(_t%d);", tf, tf);
           buf_printf(b, " sp_int _t%d = sp_range_count(_t%d); sp_int _t%d = sp_range_step(_t%d);"
                         " for (sp_int _i%d = 0; _i%d < _t%d && _i%d < _t%d; _i%d++)"

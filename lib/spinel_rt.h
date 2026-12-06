@@ -4348,6 +4348,9 @@ static SP_UNUSED sp_int sp_range_count_open(sp_Range r, int is_size) {
    2**63 + 1, past the word, and CRuby answers the Bignum. Computed in 128
    bits; a count that fits is the Integer. */
 sp_RbVal sp_range_count_v(sp_Range r, int is_size);
+/* Range#first(n) boxed, for --int-overflow=promote: an endless range walks
+   on past 2**63 - 1 into Bignums, as CRuby does */
+sp_PolyArray *sp_range_first_n_v(sp_Range r, sp_int n);
 /* A boxed Float Range's readers, as the typed ones answer: an Integer end
    (the literal 1.5..5) reads back as one, an open side raises or is nil. */
 static SP_UNUSED sp_RbVal sp_frange_box_bound(sp_FloatRange r, sp_ofloat x, int int_bit) {

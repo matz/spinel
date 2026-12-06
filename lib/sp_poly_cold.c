@@ -7268,6 +7268,23 @@ sp_RbVal sp_rand_poly(sp_Random *g, sp_RbVal v, int kernel) {
   return sp_box_nil();
 }
 
+sp_PolyArray *sp_range_first_n_v(sp_Range r, sp_int n) {
+  sp_int s = sp_range_step(r), cnt = sp_range_count(r);
+  sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);
+  sp_int k = cnt > n ? n : cnt;
+  for (sp_int i = 0; i < k; i++) sp_PolyArray_push(a, sp_box_int(r.first + i * s));
+  if (r.noend && s > 0 && n > cnt) {
+    /* the elements past the word, each one step on from the last */
+    sp_Bigint *v = sp_bigint_new_int((int64_t)(r.first + (cnt - 1) * s)); SP_GC_ROOT(v);
+    sp_Bigint *by = sp_bigint_new_int((int64_t)s); SP_GC_ROOT(by);
+    for (sp_int i = cnt; i < n; i++) {
+      v = sp_bigint_add(v, by);
+      sp_PolyArray_push(a, sp_box_bigint(v));
+    }
+  }
+  return a;
+}
+
 sp_RbVal sp_range_count_v(sp_Range r, int is_size) {
   if (r.nobeg && is_size) sp_raise_cls("TypeError", "can't iterate from NilClass");
   /* the boxed answer holds the Float CRuby counts an open range with */

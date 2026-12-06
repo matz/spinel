@@ -10230,6 +10230,18 @@ static int infer_promote_reducer(Compiler *c, int id, TyKind rt, TyKind *out) {
     *out = TY_POLY;
     return 1;
   }
+  /* a Range's first(n): an endless one walks past 2**63 - 1 into Bignums,
+     so only a literal with an end (which stops inside the word) keeps the
+     Integer Array */
+  if (rt == TY_RANGE && argc == 1 && sp_streq(name, "first")) {
+    int rn = nt_paren_single(nt, recv);
+    if (rn >= 0 && nt_kind(nt, rn) == NK_RangeNode) {
+      int hi = nt_ref(nt, rn, "right");
+      if (hi >= 0 && nt_kind(nt, hi) != NK_NilNode && infer_type(c, hi) == TY_INT) return 0;
+    }
+    *out = TY_POLY_ARRAY;
+    return 1;
+  }
   if (sp_streq(name, "sum")) {
     if (argc > 1) return 0;
     if (argc == 1) { if (infer_type(c, argv[0]) != TY_INT) return 0; seed = argv[0]; }

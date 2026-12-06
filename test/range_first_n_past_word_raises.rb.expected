@@ -1,0 +1,6 @@
+2: [9223372036854775806, 9223372036854775807]
+3: RangeError integer overflow in Range#first
+small: [1, 2, 3]
+bounded: [9223372036854775805, 9223372036854775806, 9223372036854775807]
+wide: [0, 1, 2]
+literal: RangeError integer overflow in Range#first

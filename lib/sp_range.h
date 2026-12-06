@@ -139,6 +139,19 @@ static inline sp_IntArray *sp_range_to_ia(sp_Range r){
   }
   return sp_IntArray_from_range_step(r.first,r.last,s,r.excl);
 }
+/* Range#first(n) of an Integer Range, n checked: the first n elements, or
+   all of them when it has fewer. An endless range walked past 2**63 - 1
+   reaches an Integer the word does not hold, a RangeError (as an
+   overflowing Integer result is in the default mode), where the walk
+   stopped at its sentinel end and answered fewer. */
+static inline sp_IntArray *sp_range_first_n(sp_Range r, sp_int n){
+  sp_int s=sp_range_step(r), cnt=sp_range_count(r);
+  if(r.noend&&s>0&&n>cnt)sp_raise_cls("RangeError","integer overflow in Range#first");
+  if(cnt>n)cnt=n;
+  sp_IntArray *a=sp_IntArray_new(); SP_GC_ROOT(a);
+  for(sp_int i=0;i<cnt;i++)sp_IntArray_push(a,r.first+i*s);
+  return a;
+}
 /* The first n elements of the range, or all of them when it has fewer:
    what zip reads of a Range argument, which stops at its receiver's size
    (an endless one included, as CRuby's zip takes an infinite enumerator). */

@@ -10126,6 +10126,9 @@ static void container_local_index(ContainerLiterals *out) {
     out->lhead[b] = i;
   }
 }
+/* the name container_local_seen keeps a method's answers under, beside its
+   locals: no local is named so */
+#define CONTAINER_ANSWERS " answers"
 static int container_local_seen(ContainerLiterals *out, int scope, const char *name, int depth) {
   int bounded = -1;
   /* (the bucket's chain runs newest first: the earliest bounded visit is the one replaced, as the scan in order picks) */
@@ -10496,7 +10499,11 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
     /* a call of a method of the program, for the table an element read
        takes a row of: the values the method answers (`def id(v) = v`,
        `id(g)[0][1] += 0.5`: what its callers pass v), a hand-on as an
-       argument's is */
+       argument's is. A method met again with no more depth or levels left
+       than before was walked then, but for the parameters it answers back,
+       which are each call's own: the walk met a chain of methods that
+       answer calls of one another by every path through it, and a Rails
+       program's walk took hours. */
     if (out->builders) {
       int targets[CPT_MAX], ntg = cplan_entries(c, n, targets, CPT_MAX);
       if (ntg > 0) {
@@ -10509,6 +10516,7 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
         for (int t = 0; t < ntg; t++) {
           int lv[16];
           int nl = targets[t] >= 0 ? method_value_leaves_or_nil(c, targets[t], lv, 16) : 0;
+          int walked = nl > 0 && container_local_seen(out, targets[t], CONTAINER_ANSWERS, depth);
           for (int i = 0; i < nl; i++) {
             if (lv[i] == n) continue;
             /* a parameter the method only answers back is this call's own
@@ -10523,7 +10531,7 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
               from = pi >= 0 ? cla_layout_arg(c, n, targets[t], ts, cav, can, pi) : -1;
               if (from >= 0 && from < can) { container_hand_on(c, cav[from], NULL, NULL, out, depth); continue; }
             }
-            container_hand_on(c, lv[i], NULL, NULL, out, depth);
+            if (!walked) container_hand_on(c, lv[i], NULL, NULL, out, depth);
           }
         }
         return;

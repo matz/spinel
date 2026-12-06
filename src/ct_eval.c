@@ -72,6 +72,7 @@ static CtLocal *ct_local(CtEnv *e, const char *name) {
   return NULL;
 }
 
+static int ct_decides_on_rstr(const NodeTable *nt, CtEnv *e, int id);
 static CtVal *ct_lookup(CtEnv *e, const char *name) {
   CtLocal *l = ct_local(e, name);
   return l ? &l->v : NULL;
@@ -141,7 +142,7 @@ void ct_env_free(CtEnv *e) {
   for (int i = 0; i < e->nran; i++) { free((char *)e->ran[i].cls); free((char *)e->ran[i].meth); }
   for (int i = 0; i < e->nrelied; i++) free(e->relied[i].name);
   for (int i = 0; i < e->nesc; i++) free(e->esc[i].into);
-  free(e->esc); free(e->stale);
+  free(e->esc); free(e->stale); free(e->rstr);
   for (int i = 0; i < e->nframes; i++) {
     for (int j = 0; j < e->frames[i].nloc; j++) free(e->frames[i].loc[j].name);
     free(e->frames[i].loc);
@@ -427,14 +428,14 @@ int ct_eval(const NodeTable *nt, CtEnv *e, int node, CtVal *out) {
   }
   case NK_AndNode: case NK_OrNode: {
     Mv l;
-    if (!ct_value(nt, e, nt_ref(nt, node, "left"), &l)) return 0;
+    if (ct_decides_on_rstr(nt, e, nt_ref(nt, node, "left")) || !ct_value(nt, e, nt_ref(nt, node, "left"), &l)) return 0;
     if ((nt_kind(nt, node) == NK_AndNode) != mv_truthy(l)) { out->mv = l; return 1; }
     return ct_eval(nt, e, nt_ref(nt, node, "right"), out);
   }
   case NK_IfNode: {
     /* `c ? a : b`, and an if whose arms are one expression each */
     Mv pv;
-    if (!ct_value(nt, e, nt_ref(nt, node, "predicate"), &pv)) return 0;
+    if (ct_decides_on_rstr(nt, e, nt_ref(nt, node, "predicate")) || !ct_value(nt, e, nt_ref(nt, node, "predicate"), &pv)) return 0;
     int arm = nt_ref(nt, node, "statements");
     if (!mv_truthy(pv)) {
       int el = nt_ref(nt, node, "subsequent");
@@ -1060,7 +1061,7 @@ static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n) {
   case NK_IfNode: case NK_UnlessNode: {
     int is_if = nt_kind(nt, n) == NK_IfNode;
     Mv pv;
-    if (!ct_value(nt, e, nt_ref(nt, n, "predicate"), &pv)) return 0;
+    if (ct_decides_on_rstr(nt, e, nt_ref(nt, n, "predicate")) || !ct_value(nt, e, nt_ref(nt, n, "predicate"), &pv)) return 0;
     if (mv_truthy(pv) == is_if) return ct_exec(nt, e, nt_ref(nt, n, "statements"));
     int el = nt_ref(nt, n, is_if ? "subsequent" : "else_clause");
     if (el < 0) return 1;
@@ -1070,7 +1071,7 @@ static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n) {
   case NK_CaseNode: {
     Mv v;
     int pred = nt_ref(nt, n, "predicate"), wn = 0;
-    if (pred < 0 || !ct_value(nt, e, pred, &v)) return 0;
+    if (pred < 0 || ct_decides_on_rstr(nt, e, n) || !ct_value(nt, e, pred, &v)) return 0;
     const int *ws = nt_arr(nt, n, "conditions", &wn);
     for (int i = 0; i < wn; i++) {
       if (nt_kind(nt, ws[i]) != NK_WhenNode) return 0;
@@ -1202,6 +1203,28 @@ static void ct_local_stale(CtEnv *e, const char *nm) {
   CtVal *v = nm ? ct_lookup(e, nm) : NULL;
   if (v && v->k == CT_VALUE) ct_stale_obj(e, v->mv);
 }
+/* Does node read a local holding a String a statement left as written
+   handed on (CtEnv.rstr)? The run went on knowing the bytes it held
+   before, which that code may have changed (`s << "z"`, a method of the
+   program's appending to its argument): a branch decided on them may not
+   be the one CRuby takes, and is left to run as written. */
+static int ct_decides_on_rstr(const NodeTable *nt, CtEnv *e, int id) {
+  if (id < 0 || !e->nrstr) return 0;
+  if (nt_kind(nt, id) == NK_LocalVariableReadNode) {
+    const char *nm = nt_str(nt, id, "name");
+    CtVal *v = nm ? ct_lookup(e, nm) : NULL;
+    if (v && v->k == CT_VALUE && v->mv.k == MV_STR)
+      for (int i = 0; i < e->nrstr; i++) if (e->rstr[i] == v->mv.s) return 1;
+    return 0;
+  }
+  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) if (ct_decides_on_rstr(nt, e, nt_ref_at(nt, id, i))) return 1;
+  for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
+    int n = 0;
+    const int *v = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++) if (ct_decides_on_rstr(nt, e, v[j])) return 1;
+  }
+  return 0;
+}
 static void ct_escape(CtEnv *e, Mv obj, const char *into, int direct) {
   e->esc = ct_grow(e->esc, &e->cesc, e->nesc + 1, sizeof *e->esc);
   e->esc[e->nesc].obj = obj;
@@ -1312,6 +1335,11 @@ static void ct_residual_takes(const NodeTable *nt, CtEnv *e, int id, CtResCtx x)
   case NK_LocalVariableReadNode: {
     const char *nm = nt_str(nt, id, "name");
     CtVal *v = nm ? ct_lookup(e, nm) : NULL;
+    if (v && v->k == CT_VALUE && v->mv.k == MV_STR && !v->mv.frozen && !x.keep) {
+      e->rstr = ct_grow(e->rstr, &e->crstr, e->nrstr + 1, sizeof *e->rstr);
+      e->rstr[e->nrstr++] = v->mv.s;
+      return;
+    }
     if (!v || v->k != CT_VALUE || (v->mv.k != MV_ARR && v->mv.k != MV_HASH) || x.keep) return;
     if (x.into) ct_escape(e, v->mv, x.into, x.direct);
     else ct_local_stale(e, nm);

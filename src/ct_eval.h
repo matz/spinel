@@ -148,6 +148,10 @@ typedef struct {
      changed (ct_stale_obj), which a caller's local restored after its
      callee ran may hold too (ct_run_macro_as) */
   Mv *stale; int nstale, cstale;
+  /* macro mode: the unfrozen Strings (a frame's local's) a statement left
+     as written handed on, which code running where the call stands may
+     change: the run does not decide a branch on them (ct_decides_on_rstr) */
+  const char **rstr; int nrstr, crstr;
 } CtEnv;
 
 /* the value of expression `node`, 1 when it is known */

@@ -1415,7 +1415,12 @@ static void ct_residual_takes(const NodeTable *nt, CtEnv *e, int id, CtResCtx x)
     int ex = nt_ref(nt, id, k == NK_SplatNode ? "expression" : "value");
     CtVal v;
     in = x; in.direct = 0;
-    if (ct_eval(nt, e, ex, &v) && v.k == CT_VALUE && (v.mv.k == MV_ARR || v.mv.k == MV_HASH) && !mv_holds_container(v.mv)) in.keep = 1;
+    if (ct_eval(nt, e, ex, &v) && v.k == CT_VALUE && (v.mv.k == MV_ARR || v.mv.k == MV_HASH)) {
+      /* (the Strings among the elements are handed on themselves: `Reg.add(*args)` may append to `args[0]`) */
+      int budget = 4096;
+      ct_rstr_add(e, v.mv, 0, &budget);
+      if (!mv_holds_container(v.mv)) in.keep = 1;
+    }
     ct_residual_takes(nt, e, ex, in);
     return;
   }

@@ -156,6 +156,8 @@ struct LoadRecord {
   int *at;                   /* [n] each node's statement; -1 under no file's root */
   unsigned char *bits;       /* [n] LR_* */
   int n, ncap, nregion;
+  int *site_load, nsite_load; /* [nsite_load] by file: the require (a LoadNode) a file the load order places at a require that is no
+                                top-level statement is entered at (elab_site_file, elab_file's nested loads); -1 for any other file */
   signed char *once; int nonce; unsigned long once_of;   /* [nonce] by node, in the call plan's frame: elab_blocks_run_at_once's answer + 1, 0 for not asked yet; of the histories at hgen once_of */
   struct ElabWalk *walk;     /* the registration's walk, while it runs (elab_walk_enter) */
   ANameHash cfirst; struct LrCallSt *cfirst_cs; int cfirst_done;   /* the statements of region 0 that call each name outside a method body, and whether a call is elsewhere (elab_accessor_first), of the nodes below cfirst_done (lr_calls_scan) */
@@ -765,6 +767,7 @@ static void elab_site_file(ElabWalk *w, int id, const ElabPos *pos) {
   if (t < 0 || w->entered[t]) return;
   int share = w->share;
   w->share = 1;
+  if (t < w->r->nsite_load) w->r->site_load[t] = id;
   elab_file(w, t, pos);
   w->share = share;
 }
@@ -987,7 +990,10 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site) {
     int s = w->r->at[v];
     if (s >= 0 && w->r->st[s].top == s) w->r->st[s].rank = w->region == 0 ? (w->share ? w->rank : w->rank++) : -1;
     int t = prog_ordered_load(c, v);
-    if (t >= 0 && !w->entered[t]) elab_file(w, t, site);
+    if (t >= 0 && !w->entered[t]) {
+      if (site && t < w->r->nsite_load) w->r->site_load[t] = v;   /* (a file entered at a require: its loads are entered the same way) */
+      elab_file(w, t, site);
+    }
   }
 }
 
@@ -1011,6 +1017,8 @@ static void elab_points_walk(Compiler *c, int reg) {
   r->n = 0; r->nst = 0; r->nregion = 1;
   lr_chain_bump_gen(r);
   lr_fit(r, nt->count);
+  if (nroots > r->nsite_load) { r->site_load = sp_xrealloc(r->site_load, sizeof(int) * (size_t)nroots); r->nsite_load = nroots; }
+  for (int f = 0; f < r->nsite_load; f++) r->site_load[f] = -1;
   if (reg) r->walk = &w;
   elab_file(&w, 0, NULL);
   for (int f = 1; f < nroots; f++)   /* the files no load places, a region each */
@@ -6447,8 +6455,12 @@ static int lr_runs(Compiler *c, int cls, const char *name, LoadPoint p);
 
 /* Is arg, a mixin's argument the record cannot answer, a constant whose
    module's hook the statement fires where it runs: one in a file the load
-   order does not place (the walk's region is above 0), not a builtin class
-   or module the program leaves alone (which has no hook of the program's) */
+   order does not place (the walk's region is above 0), or one whose
+   definition the record holds but cannot be sure has run where the
+   statement runs (a header in a file placed at a require that may not run,
+   prog_site_places: the statement itself runs only as that require did, so
+   the module is there when it does), not a builtin class or module the
+   program leaves alone (which has no hook of the program's) */
 static int lr_mix_hook_unknown(ElabRec *x, int arg) {
   const NodeTable *nt = x->c->nt;
   if (!x->r->walk || x->r->walk->region <= 0 || !nt_is_const_ref_kind(nt_kind(nt, arg))) return 0;
@@ -10161,11 +10173,31 @@ enum { LR_STOP = ELAB_STOP, LR_ONCE = 2 };
    body nested in a later statement of that list (the same branch has run
    the statement)? Climbs the statements whose bodies hold p's, as deep as
    p is nested. */
+/* The statement of the require a file the load order places at a require that is no top-level statement is
+   entered at (site_load), in the map that is in: -1 for a file placed otherwise. A statement of such a file has run
+   when that require's has (the file's top level runs inside it), so a climb that reaches the file's top goes on
+   from there, and a version in such a file is asked for at that require. */
+static int lr_site_seq(const LoadRecord *r, int f) {
+  int id = f >= 0 && f < r->nsite_load ? r->site_load[f] : -1;
+  return id >= 0 && id < r->n && r->at[id] >= 0 && r->at[id] < r->nst ? r->at[id] : -1;
+}
 static int lr_stmt_dominates(const LoadRecord *r, int node, LoadPoint p) {
   const LrStmt *sv = lr_stmt_of(r, node);
-  if (!sv || sv->region < 0 || sv->list < 0 || p.region != sv->region || p.seq < 0 || p.seq >= r->nst) return 0;
-  for (int x = p.seq; x >= 0; x = r->st[x].up)
-    if (r->st[x].list == sv->list) return x > (int)(sv - r->st);
+  if (!sv || sv->region < 0 || sv->list < 0 || p.region != sv->region || p.seq < 0 || r->nst <= 0) return 0;
+  /* (a point past the last statement recorded, the frontier a hook is asked at as its statement is left: right
+     after that statement, which has run) */
+  int start = p.seq < r->nst ? p.seq : r->nst - 1, after = p.seq >= r->nst;
+  for (int lift = 0; sv && lift < 64; lift++) {
+    for (int x = start, hops = 0; x >= 0 && hops < 4096; hops++) {
+      if (r->st[x].list == sv->list) return x > (int)(sv - r->st) || (after && x == start && x == (int)(sv - r->st));
+      int up = r->st[x].up;
+      if (up < 0) up = lr_site_seq(r, r->st[x].file);
+      x = up;
+    }
+    int seq = lr_site_seq(r, sv->file);
+    sv = seq >= 0 && seq != (int)(sv - r->st) ? &r->st[seq] : NULL;
+    if (sv && (sv->region < 0 || sv->list < 0)) sv = NULL;
+  }
   return 0;
 }
 /* ...and has may version v run when p does: its statement has, and v with
@@ -19512,7 +19544,7 @@ void elab_free(Compiler *c) {
   if (r->bnames) { lr_body_names_free(r->bnames); free(r->bnames); }
   for (int i = 0; i < r->nhdr; i++) free(r->hdr[i].leaf);
   free(r->hdr); free(r->hdr_head);
-  free(r->st); free(r->at); free(r->bits); free(r->dscope); free(r->bown); free(r->ddef); free(r->rend); free(r->rinst); free(r->rentry); free(r->rmade); free(r->ext); free(r->extix); free(r->cread); free(r->once); free(r->nb); free(r->nb_of); free(r->nbh); free(r->nbf); free(r);
+  free(r->st); free(r->at); free(r->bits); free(r->site_load); free(r->dscope); free(r->bown); free(r->ddef); free(r->rend); free(r->rinst); free(r->rentry); free(r->rmade); free(r->ext); free(r->extix); free(r->cread); free(r->once); free(r->nb); free(r->nb_of); free(r->nbh); free(r->nbf); free(r);
   c->lrec = NULL;
 }
 

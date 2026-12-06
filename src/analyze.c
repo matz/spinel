@@ -48653,8 +48653,6 @@ static void an_phase_late_widen(Compiler *c, NodeTypes *promote_before) {
            while `x*2` sees the retyped int). Method params still widen. */
         if (sc->locals[i].is_block_param) continue;
         if (is_bam_recv && sc->locals[i].name && sp_streq(sc->locals[i].name, sc->pnames[0])) continue;
-        /* an unrolled define_method's loop var is its literal, emitted raw */
-        if (sc->dm_subst_name && sc->locals[i].name && sp_streq(sc->locals[i].name, sc->dm_subst_name)) continue;
         if (sc->locals[i].type == TY_INT) lv_set_type(&sc->locals[i], TY_POLY);
       }
     }

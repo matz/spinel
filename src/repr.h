@@ -93,17 +93,10 @@ static inline int repr_is_strbuf(Repr r) {
   return r.kind == RK_PTR && (r.handle || r.strbuf_src != RS_NONE);
 }
 /* Whether a LocalVar slot (local, param, gvar, const) is stored in C as an
-   sp_String * handle: every String slot except unrolled define_method
-   substitutions and RBS-mismatched seeds. */
+   sp_String * handle: every TY_STRING slot holds a handle uniformly. */
 static inline int repr_slot_is_handle(const Compiler *c, const LocalVar *lv) {
-  if (!lv) return 0;
-  if (lv->type != TY_STRING) return 0;
-  if (lv->rbs_seeded && lv->rbs_type != TY_UNKNOWN && lv->rbs_type != TY_STRING) return 0;
-  if (lv->owner >= 0 && lv->owner < c->nscopes) {
-    const Scope *sc = &c->scopes[lv->owner];
-    if (sc->dm_subst_name && lv->name && sp_streq(lv->name, sc->dm_subst_name)) return 0;
-  }
-  return 1;
+  (void)c;
+  return lv && lv->type == TY_STRING;
 }
 static inline int repr_ivar_is_handle(TyKind t) { return t == TY_STRING; }
 static inline int repr_cvar_is_handle(TyKind t) { return t == TY_STRING; }

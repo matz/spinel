@@ -1518,7 +1518,6 @@ CgEmitState g_cg = {
     .emitting_class_id = -1,
     .class_body_id = -1,
     .ie_class_id = -1,
-    .dm_subst_node = -1,
     .inline_recv_class = -1,
   },
   .loop = {
@@ -1577,13 +1576,6 @@ CgEmitState g_cg = {
 /* When set, emit_inline_call_x binds self from this pre-hoisted expression
    instead of re-emitting the receiver node -- used by the poly-receiver block
    dispatch to bind self to a per-arm cast of the boxed receiver (#2448). */
-
-int substituted_local_node(const NodeTable *nt, int node) {
-  if (!g_dm_subst_name || g_dm_subst_node < 0 || nt_kind(nt, node) != NK_LocalVariableReadNode)
-    return -1;
-  const char *name = nt_str(nt, node, "name");
-  return name && sp_streq(name, g_dm_subst_name) ? g_dm_subst_node : -1;
-}
 
 int emit_self_class_body(Compiler *c, int id) {
   if (g_class_body_id < 0 || g_ie_class_id >= 0 || g_ie_nil_ivars || g_ie_rself_on) return -1;
@@ -3741,10 +3733,9 @@ int emit_strbuf_read_ref(Compiler *c, int recv, Buf *b) {
   free(sref.p);
   return 1;
 }
-/* A String is a const char * value, so a String mutator (`<<`, the bang
-   methods, replace/insert/...) is lowered to a reassignment of its receiver:
-   `s = sp_str_append_grow(s, x)`. That needs a receiver whose C form is an
-   lvalue holding the string: a local or ivar, and equally a global, a class
+/* A non-handle String receiver (e.g. a poly-face shadow copy) for a String
+   mutator (bang methods, replace/insert/...) needs an lvalue holding the
+   string: a local or ivar, and equally a global, a class
    variable or a constant (gv_X, cvar_C_X, cst_X). A constant qualifies when
    its read is the plain slot -- the Class.new-guarded read is a conditional
    expression, not an lvalue, and a `klass::NAME` path whose owner is a run-time

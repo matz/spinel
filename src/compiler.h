@@ -692,13 +692,6 @@ typedef struct {
   int bvi_epoch, bvi_depth;
   unsigned char bvi_state;
 
-  /* Compile-time `define_method` unrolling: a method synthesized from
-     `[lits].each { |v| define_method("m_#{v}") { body } }`. Within this
-     method's body a read of `dm_subst_name` is the literal at node
-     `dm_subst_node` (the loop value for this unrolled instance). */
-  char *dm_subst_name;
-  int dm_subst_node;
-
   /* A define_method or define_singleton_method block in a def's body that reads or writes that def's locals
      (scope_env_link): the def's scope index + 1 (0 for none), and the names of those locals (the strings are the
      nodes'). A lookup of one of them in this scope answers the def's own LocalVar (scope_local), which is a heap

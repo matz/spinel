@@ -449,8 +449,6 @@ typedef struct {
   int         ie_rself_on;
   int         ie_discard_value;
   int         ie_nil_ivars;
-  const char *dm_subst_name;
-  int         dm_subst_node;
   const char *inline_recv_expr;
   int         inline_recv_class;
   const char *ctor_self;
@@ -657,8 +655,6 @@ static inline void cg_ie_leave(CgIeGuard s) {
   g_ie_nil_ivars = s.ie_nil_ivars;
   g_ie_rself_on = s.ie_rself_on;
 }
-#define g_dm_subst_name                    (g_cg.self.dm_subst_name)
-#define g_dm_subst_node                    (g_cg.self.dm_subst_node)
 #define g_inline_recv_expr                 (g_cg.self.inline_recv_expr)
 #define g_inline_recv_class                (g_cg.self.inline_recv_class)
 #define g_ctor_self                        (g_cg.self.ctor_self)
@@ -996,9 +992,6 @@ int emit_self_class_body(Compiler *c, int id);
 /* Class id of the scope currently being emitted (-1 if none). Used to resolve
    implicit self calls in included-module methods to the including class. */
 extern int g_scopes_settled;   /* analysis done: scope_is_shadowed caches (codegen_util.c) */
-/* While emitting a compile-time-unrolled define_method body: the loop-var
-   name to substitute and the literal node to emit in its place (-1 = none). */
-int substituted_local_node(const NodeTable *nt, int node);
 /* When inside an instance_eval block, the class id of the receiver (-1 outside).
    Used so InstanceVariableReadNode/WriteNode use g_self->iv_X instead of civ_Toplevel_X. */
 /* Set while emitting an instance_eval/exec splice in statement position: the

@@ -2370,9 +2370,6 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
       in_splat_view = 0;
       return 1;
     }
-    /* compile-time define_method substitution: the loop var IS the literal */
-    int substitute = substituted_local_node(nt, id);
-    if (substitute >= 0) { emit_expr(c, substitute, b); return 1; }
     /* a `return .. if p.nil?`-guarded param read: unbox the poly slot to the
        non-nil type the narrowing pass proved (#1661) */
     TyKind nn = comp_nilnarrow_of(c, id);

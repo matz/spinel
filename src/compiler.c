@@ -790,7 +790,6 @@ void comp_free(Compiler *c) {
     free(sc->alias_of);
     free(sc->shadow_user);
     free(sc->blk_param);
-    free(sc->dm_subst_name);
     free(sc->env_names);
     free_lv_vec(sc->locals, sc->nlocals);
     free(sc->lidx);
@@ -1273,7 +1272,6 @@ Scope *comp_scope_new(Compiler *c, const char *name, int def_node) {
   scope_set_ret_noblock(s, TY_UNKNOWN);
   scope_set_ret_pin_guard(s, -1);
   why_reset(&s->ret_why);
-  s->dm_subst_node = -1;
   scope_link_def(c, s->idx, def_node);
   return s;
 }

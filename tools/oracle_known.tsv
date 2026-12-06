@@ -17,7 +17,7 @@ poly_int_overflow_raises	the .expected is the RangeError of raise mode; in promo
 literal_array_hash_capacity	the test measures the bytes of an Array literal of Integers; in promote mode the Array takes 208 bytes against the limit of 160	-
 masgn_boxed_ivar_slot_mismatch	the .expected is the TypeError of a typed instance variable; in promote mode AOT stores the value, as CRuby does	-
 # Suspects in promote mode of spinel: each passes in raise mode.
-comparable_own_method_self_class	AOT in promote mode: a method that the program adds to Comparable is undefined for a Rational (NoMethodError)	-
-comparable_reopen_rational	AOT in promote mode: a method that the program adds to Comparable is undefined for a Rational (NoMethodError)	-
-late_ivar_widen_keeps_bare_super_param	AOT in promote mode: the generated C does not compile (sp_PolyArray * passed where sp_FloatArray * is expected)	-
-range_boxed_endpoints	AOT in promote mode: a Range of two String ends read from a mixed container raises ArgumentError (bad value for range)	-
+comparable_own_method_self_class	AOT in promote mode: a method that the program adds to Comparable is undefined for a Rational (NoMethodError)	matz/spinel#14051
+comparable_reopen_rational	AOT in promote mode: a method that the program adds to Comparable is undefined for a Rational (NoMethodError)	matz/spinel#14051
+late_ivar_widen_keeps_bare_super_param	AOT in promote mode: the generated C does not compile (sp_PolyArray * passed where sp_FloatArray * is expected)	matz/spinel#14053
+range_boxed_endpoints	AOT in promote mode: a Range of two String ends read from a mixed container raises ArgumentError (bad value for range)	matz/spinel#14052

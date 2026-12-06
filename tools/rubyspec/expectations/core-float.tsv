@@ -4,6 +4,10 @@
 # (make rubyspec-gate); *-BYDESIGN rows are permanent exclusions
 # (docs/limitations.md); the rest record the frontier. Regenerate
 # deliberately, reviewing the diff, never by hand.
+abs_spec__sh001	PASS
+abs_spec__sh002	HARNESS-SKEW
+abs_spec__sh003	PASS
+abs_spec__sh004	PASS
 angle_spec__001	ERROR-BYDESIGN
 arg_spec__001	PASS
 arg_spec__002	FAIL
@@ -16,6 +20,12 @@ arg_spec__008	PASS
 case_compare_spec__001	ERROR-BYDESIGN
 ceil_spec__001	ERROR
 ceil_spec__002	PASS
+ceil_spec__sh001	PASS
+ceil_spec__sh002	PASS
+ceil_spec__sh003	PASS
+ceil_spec__sh004	PASS
+ceil_spec__sh005	PASS
+ceil_spec__sh006	ERROR
 coerce_spec__001	PASS
 comparison_spec__001	PASS
 comparison_spec__002	PASS
@@ -53,6 +63,7 @@ divide_spec__004	PASS
 divide_spec__005	PASS
 divide_spec__006	PASS
 divide_spec__007	PASS
+divide_spec__sh001	HARNESS-SKEW
 divmod_spec__001	PASS
 divmod_spec__002	PASS
 divmod_spec__003	PASS
@@ -93,16 +104,23 @@ float_spec__002	FAIL
 float_spec__003	PASS
 floor_spec__001	ERROR
 floor_spec__002	PASS
+floor_spec__sh001	PASS
+floor_spec__sh002	PASS
+floor_spec__sh003	PASS
+floor_spec__sh004	PASS
+floor_spec__sh005	ERROR
 gt_spec__001	PASS
 gt_spec__002	HARNESS-SKEW
 gt_spec__003	PASS
 gt_spec__004	PASS
 gt_spec__005	PASS
+gt_spec__sh001	HARNESS-SKEW
 gte_spec__001	PASS
 gte_spec__002	HARNESS-SKEW
 gte_spec__003	PASS
 gte_spec__004	PASS
 gte_spec__005	PASS
+gte_spec__sh001	HARNESS-SKEW
 hash_spec__001	PASS
 hash_spec__002	PASS
 infinite_spec__001	PASS
@@ -115,13 +133,16 @@ lt_spec__002	HARNESS-SKEW
 lt_spec__003	PASS
 lt_spec__004	PASS
 lt_spec__005	PASS
+lt_spec__sh001	HARNESS-SKEW
 lte_spec__001	PASS
 lte_spec__002	HARNESS-SKEW
 lte_spec__003	PASS
 lte_spec__004	PASS
 lte_spec__005	PASS
+lte_spec__sh001	HARNESS-SKEW
 magnitude_spec__001	ERROR-BYDESIGN
 minus_spec__001	PASS
+minus_spec__sh001	HARNESS-SKEW
 modulo_spec__001	PASS
 modulo_spec__002	PASS
 modulo_spec__003	PASS
@@ -133,6 +154,7 @@ modulo_spec__008	PASS
 modulo_spec__009	ERROR-BYDESIGN
 multiply_spec__001	PASS
 multiply_spec__002	PASS
+multiply_spec__sh001	HARNESS-SKEW
 nan_spec__001	PASS
 negative_spec__001	PASS
 negative_spec__002	PASS
@@ -155,6 +177,7 @@ numerator_spec__004	PASS
 numerator_spec__005	PASS
 phase_spec__001	ERROR-BYDESIGN
 plus_spec__001	PASS
+plus_spec__sh001	HARNESS-SKEW
 positive_spec__001	PASS
 positive_spec__002	PASS
 positive_spec__003	PASS
@@ -201,6 +224,8 @@ round_spec__022	PASS
 round_spec__023	PASS
 round_spec__024	PASS
 to_f_spec__001	PASS
+to_i_spec__sh001	ERROR
+to_i_spec__sh002	PASS
 to_int_spec__001	ERROR-BYDESIGN
 to_s_spec__001	PASS
 to_s_spec__002	PASS
@@ -225,6 +250,8 @@ to_s_spec__020	PASS
 to_s_spec__021	PASS
 to_s_spec__022	PASS
 truncate_spec__001	PASS
+truncate_spec__sh001	ERROR
+truncate_spec__sh002	PASS
 uminus_spec__001	PASS
 uminus_spec__002	PASS
 uminus_spec__003	PASS

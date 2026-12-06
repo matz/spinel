@@ -4,6 +4,7 @@
 # (make rubyspec-gate); *-BYDESIGN rows are permanent exclusions
 # (docs/limitations.md); the rest record the frontier. Regenerate
 # deliberately, reviewing the diff, never by hand.
+clone_spec__sh001	PASS
 constants_spec__001	HARNESS-SKEW
 constants_spec__002	HARNESS-SKEW
 deconstruct_keys_spec__001	PASS
@@ -31,13 +32,18 @@ dig_spec__006	PASS
 dig_spec__007	FAIL
 dig_spec__008	ERROR
 dup_spec__001	REJECT-BYDESIGN
+dup_spec__sh001	PASS
 each_pair_spec__001	PASS
 each_pair_spec__002	REJECT
 each_pair_spec__003	PASS
 each_pair_spec__004	PASS
+each_pair_spec__sh001	PASS
+each_pair_spec__sh002	REJECT
 each_spec__001	PASS
 each_spec__002	PASS
 each_spec__003	PASS
+each_spec__sh001	PASS
+each_spec__sh002	REJECT
 element_reference_spec__001	PASS
 element_reference_spec__002	PASS
 element_reference_spec__003	PASS
@@ -48,6 +54,16 @@ element_set_spec__001	PASS
 element_set_spec__002	FAIL
 element_set_spec__003	PASS
 eql_spec__001	PASS
+eql_spec__sh001	PASS
+eql_spec__sh002	PASS
+eql_spec__sh003	PASS
+eql_spec__sh004	PASS
+eql_spec__sh005	PASS
+equal_value_spec__sh001	PASS
+equal_value_spec__sh002	PASS
+equal_value_spec__sh003	PASS
+equal_value_spec__sh004	PASS
+equal_value_spec__sh005	PASS
 filter_spec__001	REJECT-BYDESIGN
 hash_spec__001	PASS
 hash_spec__002	PASS
@@ -56,6 +72,7 @@ hash_spec__004	PASS
 hash_spec__005	FAIL
 hash_spec__006	PASS
 hash_spec__007	FAIL
+hash_spec__sh001	PASS
 initialize_spec__001	REJECT-BYDESIGN
 initialize_spec__002	ERROR
 initialize_spec__003	REJECT
@@ -79,6 +96,7 @@ length_spec__001	REJECT-BYDESIGN
 members_spec__001	PASS
 members_spec__002	PASS
 members_spec__003	PASS
+members_spec__sh001	PASS
 new_spec__001	HARNESS-SKEW
 new_spec__002	HARNESS-SKEW
 new_spec__003	HARNESS-SKEW
@@ -117,7 +135,10 @@ select_spec__001	PASS
 select_spec__002	PASS
 select_spec__003	PASS
 select_spec__004	PASS
+select_spec__sh001	PASS
+select_spec__sh002	REJECT
 size_spec__001	PASS
+size_spec__sh001	PASS
 struct_spec__001	PASS
 struct_spec__002	PASS
 struct_spec__003	PASS
@@ -126,6 +147,7 @@ struct_spec__005	PASS
 struct_spec__006	PASS
 struct_spec__007	PASS
 to_a_spec__001	PASS
+to_a_spec__sh001	PASS
 to_h_spec__001	PASS
 to_h_spec__002	PASS
 to_h_spec__003	PASS

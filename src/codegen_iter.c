@@ -6176,13 +6176,28 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
     }
     else emit_expr(c, argv[0], &hi);
     int ti = ++g_tmp;
+    /* a Bignum limit is held at the word's end on its side
+       (sp_bigint_walk_limit): one behind the counter walks nothing, and one
+       ahead of it walks to the word's end, where the next value is past the
+       Integer slot. It is computed once, as the receiver is first. */
+    int tbw = 0;
+    if (repr_of(c, argv[0]).kind != RK_BOXED && repr_of(c, argv[0]).as_ty == TY_BIGINT) {
+      int tr = ++g_tmp, th = ++g_tmp;
+      tbw = ++g_tmp;
+      emit_indent(b, indent);
+      buf_printf(b, "__typeof__(%s) _t%d = %s;\n", lo.p ? lo.p : "0", tr, lo.p ? lo.p : "0");
+      emit_indent(b, indent);
+      buf_printf(b, "int _t%d; sp_int _t%d = sp_bigint_walk_limit(%s, %d, &_t%d);\n", tbw, th, hi.p ? hi.p : "NULL", up, tbw);
+      free(lo.p); memset(&lo, 0, sizeof lo); buf_printf(&lo, "_t%d", tr);
+      free(hi.p); memset(&hi, 0, sizeof hi); buf_printf(&hi, "_t%d", th);
+    }
     /* the limit sits in the loop condition, so one with a side effect, or one
        the block writes (`1.upto(n) { n -= 1 }`), would be re-evaluated every
        round: it is computed once in Ruby. Only a literal stays in place. A
        Float limit keeps its type, as the comparison below reads it. Ruby
        evaluates the receiver first, so a receiver that is no literal is
        taken before the limit: `(n = 4).upto(n)` counts from 4 to 4. */
-    if (nt_kind(nt, argv[0]) != NK_IntegerNode) {
+    if (!tbw && nt_kind(nt, argv[0]) != NK_IntegerNode) {
       if (nt_kind(nt, recv) != NK_IntegerNode) {
         int tr = ++g_tmp;
         emit_indent(b, indent);
@@ -6199,7 +6214,7 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
     /* other arrays read at the counter, in place (hcv_begin): counting up
        from a literal 0 or past it to an Integer limit, in [0, limit + 1) */
     void *hcv = NULL;
-    if (up && p0 && repr_of(c, argv[0]).as_ty != TY_FLOAT && nt_kind(nt, recv) == NK_IntegerNode &&
+    if (up && p0 && !tbw && repr_of(c, argv[0]).as_ty != TY_FLOAT && nt_kind(nt, recv) == NK_IntegerNode &&
         !nt_str(nt, recv, "bigval") && nt_int(nt, recv, "value", -1) >= 0 && hi.p) {
       char utrip[200];
       snprintf(utrip, sizeof utrip, "%s < INTPTR_MAX ? %s + 1 : INTPTR_MAX", hi.p, hi.p);
@@ -6218,9 +6233,13 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
          loop where `_t <= limit; _t++` went past it and round forever */
       int tg = ++g_tmp;
       buf_printf(b, "for (sp_int _t%d = ", ti); buf_puts(b, lo.p);
-      buf_printf(b, ", _t%d = _t%d %s ", tg, ti, up ? "<=" : ">="); buf_puts(b, hi.p);
+      buf_printf(b, ", _t%d = ", tg);
+      if (tbw) buf_printf(b, "_t%d >= 0 && ", tbw);
+      buf_printf(b, "_t%d %s ", ti, up ? "<=" : ">="); buf_puts(b, hi.p);
       buf_printf(b, "; _t%d; _t%d = sp_int_loop_next(&_t%d, ", tg, tg, ti); buf_puts(b, hi.p);
-      buf_printf(b, ", %s)) {\n", up ? "1" : "-1");
+      buf_printf(b, ", %s)", up ? "1" : "-1");
+      if (tbw) buf_printf(b, " || (_t%d > 0 && sp_int_walk_past(%d))", tbw, up);
+      buf_puts(b, ") {\n");
     }
     if (p0) { char ts[32]; snprintf(ts, sizeof ts, "_t%d", ti); emit_iter_param_assign(c, block, p0_orig, p0, TY_INT, ts, b, indent + 1); }
     { char rs_es[32]; snprintf(rs_es, sizeof rs_es, "_t%d", ti);

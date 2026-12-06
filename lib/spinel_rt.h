@@ -3144,6 +3144,23 @@ static SP_UNUSED sp_int sp_bigint_arg_int_chk(sp_Bigint *b) {
   if (!sp_bigint_fits_int(b)) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
   return (sp_int)sp_bigint_to_int(b);
 }
+/* A Bignum limit of an Integer counter's upto or downto, as the counter's
+   sp_int: one past the word is held at the word's end on its side, and
+   *where says whether it lies ahead of the walk (1: the counter runs to the
+   word's end and on past it), behind it (-1: no value is walked) or in the
+   word (0). */
+static SP_UNUSED sp_int sp_bigint_walk_limit(sp_Bigint *b, int up, int *where) {
+  if (sp_bigint_fits_int(b)) { *where = 0; return (sp_int)sp_bigint_to_int(b); }
+  int pos = sp_bigint_sign(b) > 0;
+  *where = pos == !!up ? 1 : -1;
+  return pos ? (sp_int)INTPTR_MAX : (sp_int)INTPTR_MIN;
+}
+/* The counter of an upto or downto stood at the word's end with its Bignum
+   limit still ahead: the next value is past the Integer slot */
+static SP_UNUSED int sp_int_walk_past(int up) {
+  sp_raise_cls("RangeError", up ? "integer overflow in upto" : "integer overflow in downto");
+  return 0;
+}
 /* An Integer base to a Bignum exponent past the word, as int_pow takes it:
    1 and -1 stay exact, 0 is 0 or ZeroDivisionError, and another base is
    "exponent is too large" */

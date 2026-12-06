@@ -163,6 +163,9 @@ void ucall_arm_push(void) { g_ucall_arm_depth++; }
 void ucall_arm_pop(void) { if (g_ucall_arm_depth > 0) g_ucall_arm_depth--; }
 
 void ucall_observe(Compiler *c, int id, int mi, int owner_ci, int add) {
+  /* (the call emit_dedit_site makes a public one's runs the method itself, past the entry the plan binds: its
+     other emission is the plan's, g_dedit_open) */
+  if (id >= 0 && id == g_dedit_open) return;
   if (g_ucall_arm_depth > 0) add = 1;
   const CallPlan *conversion = view_conversion(c, &id);
   if (conversion) {

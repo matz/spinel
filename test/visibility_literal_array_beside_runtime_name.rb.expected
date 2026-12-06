@@ -1,0 +1,8 @@
+[:before, :ja, :jb, true, false]
+[:before, :kc, :kd, true, false]
+[:hidden, NoMethodError, NoMethodError, false, true]
+[:hidden, :kc, :kd, true, false]
+[:by_name, NoMethodError, NoMethodError, false, true]
+[:by_name, NoMethodError, :kd, false, true]
+[:opened, :ja, :jb, true, false]
+[:opened, NoMethodError, :kd, false, true]

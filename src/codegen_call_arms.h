@@ -252,6 +252,10 @@ int emit_dedit_observer(Compiler *c, int id, Buf *b);
 /* ...a call from outside a visibility edit may close, which checks the log ahead of the call (0 where call id is
    none), and whether a call is one CRuby lets reach a private or protected method (self's, a send's) */
 int emit_dedit_site(Compiler *c, int id, Buf *b);
+/* the call emit_dedit_site emits as a public one's, where the log opened its method (-1 outside that arm): its
+   target is the method itself, which the lookup answers without its visibility, not the plan's entry that tests
+   the declared one */
+extern int g_dedit_open;
 int dedit_call_vis_exempt(const NodeTable *nt, int id);
 /* may a call of name nm be refused for its visibility on some class (a private or protected declaration, an undef,
    an alias of it)? */

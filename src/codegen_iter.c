@@ -676,7 +676,8 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   /* the target is the call's plan where its form says the binding;
      otherwise, and under --plan-check as the assertion, the lookup */
   InlineTarget it;
-  int served = inline_target_plan(c, id, name, recv, 0, &it);
+  /* (not the call emit_dedit_site makes a public one's: the method itself, the lookup's, g_dedit_open) */
+  int served = id != g_dedit_open && inline_target_plan(c, id, name, recv, 0, &it);
   if (g_plan_check && served) cplan_served("inline-call");
   if (g_plan_check || !served) {
     InlineTarget ot;

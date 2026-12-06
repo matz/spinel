@@ -44,6 +44,9 @@ typedef struct {
   int *nyblk, *cyblk;
   /* direct subclass adjacency list: cls_head[parent] -> cls_next[child] */
   int *cls_head, *cls_next;
+  /* the program has a visibility edit by a name the run gives (dedit_vis_any): a call from outside may find the
+     method closed where the edit ran */
+  int vis_rt;
 } RF;
 
 static void *rf_xrealloc(void *p, size_t sz) {
@@ -417,6 +420,9 @@ static int rf_call(RF *f, int from_scope, int id, int in_block, int depth) {
      cplan_bare_may_raise) */
   if (cplan_bare_may_raise(c, id) > 0) return 1;
   if (nt_str(nt, id, "vis_enforce")) return 1;
+  /* (a call from outside where a visibility edit by a run-time name may close the method: NoMethodError where the
+     edit ran, emit_dedit_site) */
+  if (f->vis_rt && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && !dedit_call_vis_exempt(nt, id)) return 1;
 
   CallPlan pl = cplan_user(c, id);
   if (pl.dispatch == CP_REFUSE || pl.vis_cell || pl.closed || pl.absent ||
@@ -852,6 +858,7 @@ static void rf_mark_cycles_and_propagate(RF *f) {
 static void rf_collect_env(RF *f) {
   Compiler *c = f->c;
   const NodeTable *nt = f->nt;
+  f->vis_rt = dedit_vis_any(c);
   for (int s = 0; s < f->ns; s++) {
     Scope *sc = &c->scopes[s];
     if (!sc->name) continue;

@@ -14247,7 +14247,8 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
     served = 1;
     if (g_plan_check) cplan_served("conversion");
   }
-  else if (g_nd_call_id >= 0) {
+  /* (not the call emit_dedit_site makes a public one's: the method itself, the lookup's, g_dedit_open) */
+  else if (g_nd_call_id >= 0 && g_nd_call_id != g_dedit_open) {
     const char *cnm = nt_str(nt, g_nd_call_id, "name");
     if (cnm && sp_streq(cnm, name)) {
       dpc = cplan_user(c, g_nd_call_id);

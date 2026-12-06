@@ -8157,6 +8157,16 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
    names that are values, and `singleton_class.define_method(name) {...}`
    with a name that is one. */
 static int dedit_vis_values(Compiler *c, int v, int depth);
+/* Is node v an Array literal whose elements are each a Symbol or String literal (the names a visibility word
+   takes as one Array, known where the code is written)? */
+static int dedit_lit_names(const NodeTable *nt, int v) {
+  if (v < 0 || nt_kind(nt, v) != NK_ArrayNode) return 0;
+  int n = 0; const int *el = nt_arr(nt, v, "elements", &n);
+  if (n < 1 || !el) return 0;
+  for (int i = 0; i < n; i++)
+    if (nt_kind(nt, el[i]) != NK_SymbolNode && nt_kind(nt, el[i]) != NK_StringNode) return 0;
+  return 1;
+}
 int dedit_edit_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
@@ -8186,9 +8196,11 @@ int dedit_edit_call(Compiler *c, int id) {
   for (int i = 0; i < an; i++) {
     NodeKind k = nt_kind(nt, av[i]);
     if (k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode) return 0;
-    if (k != NK_SymbolNode && k != NK_StringNode && k != NK_DefNode) lit = 0;
+    if (k != NK_SymbolNode && k != NK_StringNode && k != NK_DefNode && !(kind == DEDIT_VIS && !send && dedit_lit_names(nt, av[i])))
+      lit = 0;
   }
-  /* (every name a literal, or a def's own (`private def m`): the load record's versions, or its refusal) */
+  /* (every name a literal, a literal Array of them (`private [:a, :b]`), or a def's own (`private def m`): the load
+     record's versions, or its refusal) */
   if (lit) return 0;
   const Scope *s = comp_scope_of(c, id);
   if (!s || !s->is_cmethod || s->class_id < 0) return 0;
@@ -8919,6 +8931,7 @@ static int dedit_site_call(Compiler *c, int id) {
   return recv >= 0 && nm && !is_send_family(nm) && !dedit_call_vis_exempt(nt, id);
 }
 static int g_dedit_site = -1;
+int g_dedit_open = -1;
 /* The class of the caller's self, for a protected method, as call id's site
    reads it: an instance method's, else none (-1) */
 static void dedit_caller(Compiler *c, int id, char *caller, size_t cap) {
@@ -9014,7 +9027,10 @@ int emit_dedit_site(Compiler *c, int id, Buf *b) {
     NodeTable *wnt = (NodeTable *)nt;
     int was = nt_ignore_visibility(nt, id);
     nt_set_ignore_visibility(wnt, id, 1);
+    int svo = g_dedit_open;
+    g_dedit_open = id;
     emit_call(c, id, b);
+    g_dedit_open = svo;
     nt_set_ignore_visibility(wnt, id, was);
     buf_puts(b, " : ");
   }

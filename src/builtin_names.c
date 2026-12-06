@@ -2073,6 +2073,9 @@ int is_symbol_exception_accessor(const char *n) {
 }
 
 int is_boxed_self_class_name(const char *name) {
+  /* (a Range's too, where a Range of another kind reaches the reopening's methods) */
+  extern int g_range_self_boxed;
+  if (g_range_self_boxed && name && sp_streq(name, "Range")) return 1;
   return name && (sp_streq(name, "Object") || sp_streq(name, "Numeric") ||
                   sp_streq(name, "Array") || sp_streq(name, "Hash"));
 }

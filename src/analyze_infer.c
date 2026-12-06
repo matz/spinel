@@ -8080,6 +8080,9 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
     case TY_THREAD: case TY_FIBER: case TY_ENUMERATOR:
     case TY_RANDOM: case TY_IO: case TY_CLASS:
       oc_cn = core_of_type(rt); break;
+    case TY_STR_RANGE: case TY_FLOAT_RANGE:
+      if (g_range_self_boxed) oc_cn = CORE_RANGE;
+      break;
     default: break;
     }
     if (oc_cn >= 0) {
@@ -10919,9 +10922,10 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      for a name it does not know, which typed `t.stamp` as an int slot around
      a String-returning reopen. The scalar reopens (String, Integer, ...) keep
      their place further down, where their rules have long been ordered. */
-  if (recv >= 0 && (rt == TY_RANGE || rt == TY_TIME || rt == TY_IO || rt == TY_CLASS) && !bonly) {
+  int rkind = rt != TY_RANGE && ty_range_reopened(rt);
+  if (recv >= 0 && (rt == TY_RANGE || rkind || rt == TY_TIME || rt == TY_IO || rt == TY_CLASS) && !bonly) {
     int eci = rt == TY_IO ? io_reopen_class(c, id, name)
-            : comp_core_class(c, rt == TY_RANGE ? CORE_RANGE : rt == TY_TIME ? CORE_TIME : CORE_CLASS);
+            : comp_core_class(c, rt == TY_RANGE || rkind ? CORE_RANGE : rt == TY_TIME ? CORE_TIME : CORE_CLASS);
     int emi = eci >= 0 ? call_target(c, id, eci, name, 0, NULL) : -1;
     if (emi >= 0 && rt == TY_IO && io_reopen_ret_mixed(c, id, name)) return an_planned_call_ret(c, id, TY_POLY);
     /* a kind no reopening serves gets the builtin's answer: boxed when the
@@ -12424,8 +12428,13 @@ static TyKind infer_conditional_attr_write(Compiler *c, int id) {
   return v2 >= 0 ? infer_type(c, v2) : TY_UNKNOWN;
 }
 
+int g_range_self_boxed;
+int ty_range_reopened(TyKind t) {
+  return t == TY_RANGE || (g_range_self_boxed && (t == TY_STR_RANGE || t == TY_FLOAT_RANGE));
+}
 TyKind infer_builtin_self(Compiler *c, int self_cls) {
   const char *cn = c->classes[self_cls].name;
+  if (g_range_self_boxed && sp_streq(cn, "Range")) return TY_POLY;
   if (sp_streq(cn, "String"))  return TY_STRING;
   if (sp_streq(cn, "Integer")) return TY_INT;
   if (sp_streq(cn, "Float"))   return TY_FLOAT;

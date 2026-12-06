@@ -52,6 +52,8 @@ static void poly_arm_format_self(Compiler *c, int id, int defcls, int mi, int tv
   else if (is_array_hash_or_object_class(dcn))
     snprintf(call_self, call_sz, "_t%d", tv);
   /* a boxed Time / Range points at the value; the reopen takes it by value (Time by pointer) */
+  else if (sp_streq(dcn, "Range") && repr_self_boxed(c, mi))
+    snprintf(call_self, call_sz, "_t%d", tv);
   else if (is_range_or_time_class(dcn))
     snprintf(call_self, call_sz, sp_streq(dcn, "Time") ? "(sp_%s *)_t%d.v.p" : "*(sp_%s *)_t%d.v.p", dcn, tv);
   /* a boxed thread is the runtime's sp_thread handle (not an sp_Thread struct) */

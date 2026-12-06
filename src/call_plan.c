@@ -433,6 +433,9 @@ static int cplan_reopen_class(TyKind rt) {
   case TY_TIME: case TY_THREAD: case TY_FIBER:
   case TY_ENUMERATOR: case TY_RANDOM: case TY_CLASS:
     return core_of_type(rt);
+  /* (a Range of Strings or Floats, where the reopening's methods take self boxed) */
+  case TY_STR_RANGE: case TY_FLOAT_RANGE:
+    return g_range_self_boxed ? CORE_RANGE : -1;
   default:        return -1;
   }
 }

@@ -13852,9 +13852,10 @@ static int interp_part_of_core(TyKind t, int cn) {
     case CORE_TRUECLASS: case CORE_FALSECLASS: return t == TY_BOOL;
     case CORE_ARRAY: return ty_is_array(t) || ty_is_obj_array(t);
     case CORE_HASH: return ty_is_hash(t);
-    /* an Integer Range only: a method the program defines in Range runs on no
-       other Range (a Float or String part keeps its own conversion) */
-    case CORE_RANGE: return t == TY_RANGE;
+    /* an Integer Range, and one of Floats or Strings where the reopening's
+       methods take self boxed (ty_range_reopened): a part of any other Range
+       keeps its own conversion */
+    case CORE_RANGE: return ty_range_reopened(t);
     case CORE_NILCLASS: return t == TY_NIL;
   }
   return 0;

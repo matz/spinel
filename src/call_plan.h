@@ -46,6 +46,15 @@ typedef enum {
    a reopened Hash's or Range's search among its elements (Enumerable's include?: the Array's over to_a), or none
    (the plan's arm, bsuper) */
 typedef enum { BSP_NONE, BSP_ARRAY, BSP_KERNEL, BSP_PREPENDED, BSP_OBJECT, BSP_ELEMENTS } BsuperPath;
+/* A Range of Strings or Floats reaches a method the program defines in Range: every method of the reopening then
+   takes self boxed (repr_self_boxed), where an Integer Range alone is handed by value. The inference fixpoint
+   latches it at the head of the first round that types such a call (an_latch_range_self_boxed, analyze.c): a
+   literal Range's call is seen before any type is bound, one that flows through a slot on the round its slot is
+   typed. It never swings back. */
+extern int g_range_self_boxed;
+/* Is a value of kind t a Range the program's reopening of Range runs its methods on: an Integer Range, and a Range
+   of Strings or Floats where the methods take self boxed? */
+int ty_range_reopened(TyKind t);
 
 /* which decision refuses it, in the order codegen meets them: the prepasses
    before any emission, then the emitters' own */

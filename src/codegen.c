@@ -14582,7 +14582,7 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
       char self[64];
       if (bi && sp_streq(bn, "Symbol")) snprintf(self, sizeof self, "(sp_sym)v.v.i");
       else if (bi && sp_streq(bn, "Time")) snprintf(self, sizeof self, "(sp_Time *)v.v.p");
-      else if (bi) snprintf(self, sizeof self, "*(sp_Range *)v.v.p");
+      else if (bi && !repr_self_boxed(c, mi)) snprintf(self, sizeof self, "*(sp_Range *)v.v.p");
       /* (a method of Object's, Array's or Hash's -- a subclass of the
          builtin, or any program class, took it from a module included
          there -- takes self boxed, repr_self_boxed: the value as it is;
@@ -19163,7 +19163,7 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
     const char *bcase = NULL, *bself = NULL;
     if (is_builtin_reopen(c->classes[k].name)) {
       if (sp_streq(c->classes[k].name, "Time")) { bcase = "SP_BUILTIN_TIME"; bself = "(sp_Time *)a.v.p"; }
-      else if (sp_streq(c->classes[k].name, "Range")) { bcase = "SP_BUILTIN_RANGE"; bself = "*(sp_Range *)a.v.p"; }
+      else if (sp_streq(c->classes[k].name, "Range")) { bcase = "SP_BUILTIN_RANGE"; bself = g_range_self_boxed ? "a" : "*(sp_Range *)a.v.p"; }
       else continue;
     }
     else if (!c->classes[k].instantiated ||
@@ -19647,7 +19647,7 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
     int str_reopen = 0;
     if (is_builtin_reopen(c->classes[k].name)) {
       if (sp_streq(c->classes[k].name, "Time")) { bcase = "SP_BUILTIN_TIME"; bself = "(sp_Time *)a.v.p"; }
-      else if (sp_streq(c->classes[k].name, "Range")) { bcase = "SP_BUILTIN_RANGE"; bself = "*(sp_Range *)a.v.p"; }
+      else if (sp_streq(c->classes[k].name, "Range")) { bcase = "SP_BUILTIN_RANGE"; bself = g_range_self_boxed ? "a" : "*(sp_Range *)a.v.p"; }
       else if (is_string_class_name(c->classes[k].name)) { bcase = "SP_BUILTIN_STRBUF"; bself = "(sp_String *)a.v.p"; str_reopen = 1; }
       else continue;
     }
@@ -22801,7 +22801,10 @@ static void reject_define_method_runtime_block(Compiler *c) {
 /* A method the program defines in Range (or a module it prepends to
    Range) has a body for an Integer Range alone (sp_Range self): a Range of
    Floats or Strings answered with the builtin method in its place, or
-   raised NoMethodError for a name the builtin lacks. */
+   raised NoMethodError for a name the builtin lacks. Where such a Range
+   reaches one, the reopening's methods take self boxed instead
+   (g_range_self_boxed, which the inference latched); a program whose
+   Ranges are all of Integers keeps the by-value self. */
 static void reject_range_reopen_nonint(Compiler *c) {
   const NodeTable *nt = c->nt;
   int rci = comp_core_class(c, CORE_RANGE);
@@ -22821,6 +22824,11 @@ static void reject_range_reopen_nonint(Compiler *c) {
     /* (the builtin's own method stays in front of an included module's) */
     if (!c->scopes[mi].is_prepend_copy && ml.def_class != rci && builtin_method_known("Range", name)) continue;
     if (c->scopes[mi].is_include_copy && !c->scopes[mi].is_prepend_copy && builtin_method_known("Range", name)) continue;
+    /* (a Range of Strings or Floats runs it with self boxed; one of Times or objects has no boxed route yet, nor
+       has a name CRuby's Range answers itself or through an ancestor, which the typed Range's own emitters still
+       take. One the inference typed only after its fixpoint, too late for the latch, is refused as before) */
+    if (g_range_self_boxed && (rk == TY_STR_RANGE || rk == TY_FLOAT_RANGE) && !builtin_method_known("Range", name) &&
+        core_method_vis("Range", name, 1, NULL) == 0) continue;
     unsupported_feature(c, id, rk == TY_STR_RANGE
       ? "a method the program defines in Range, called on a Range of Strings: only an Integer Range runs it"
       : rk == TY_TIME_RANGE

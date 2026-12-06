@@ -1,0 +1,32 @@
+"a-c"
+["aa", "bb", "cc"]
+true
+false
+"1-3"
+[2, 4, 6]
+false
+"1.5-3.0"
+true
+1.5
+3
+aa
+bb
+2
+4
+Range
+true
+false
+["x", "z"]
+[1, 3]
+"d-f"
+"2-5"
+[1.0, 2.0]
+"a-c"
+"a-c"
+"1-3"
+"1.5-2.5"
+false
+true
+true
+"k-m"
+"4-6"

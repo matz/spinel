@@ -1127,7 +1127,8 @@ int repr_self_boxed(const Compiler *c, int scope) {
   static const int cores[] = { CORE_OBJECT, CORE_NUMERIC, CORE_ARRAY, CORE_HASH };
   for (size_t i = 0; i < sizeof cores / sizeof cores[0]; i++)
     if (s->class_id == comp_core_class(c, cores[i])) return 1;
-  return 0;
+  /* (a Range's too, where a Range of another kind reaches the reopening's methods: g_range_self_boxed) */
+  return g_range_self_boxed && s->class_id == comp_core_class(c, CORE_RANGE);
 }
 
 int repr_self_shared(const Compiler *c, int node) {

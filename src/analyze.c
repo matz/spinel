@@ -2650,8 +2650,8 @@ static int a_block_call_target(Compiler *c, int id, int roots, int *cls, int *cl
     if (ty_is_object(rt)) mi = call_target(c, id, *cls = ty_object_class(rt), name, 0, NULL);
     /* an Array, a Hash or a Range whose class the program reopens with
        the method: the reopen's def is the target */
-    else if (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE)
-      mi = an_reopen_owner(c, id, ty_is_hash(rt) ? CORE_HASH : rt == TY_RANGE ? CORE_RANGE : CORE_ARRAY);
+    else if (ty_is_array(rt) || ty_is_hash(rt) || ty_range_reopened(rt))
+      mi = an_reopen_owner(c, id, ty_is_hash(rt) ? CORE_HASH : ty_range_reopened(rt) ? CORE_RANGE : CORE_ARRAY);
   }
   if (class_recv) *class_recv = ci >= 0;
   if (mi < 0 && roots) {
@@ -46216,6 +46216,45 @@ static void renarrow_snap_free(RenarrowSnap *sn) {
   free(sn->nlv); free(sn->lt); free(sn->lw); free(sn->lj); free(sn->lpin); free(sn->lpw); free(sn->sk); free(sn->sws); free(sn->swn);
 }
 
+/* Does a Range of Strings or Floats reach a method the program defines in Range, by the types inference has so
+   far? A typed receiver of that kind calling a name the reopening answers ahead of the builtin, or a boxed receiver
+   calling one in a program that makes such a Range anywhere. Then every method of the reopening takes self boxed
+   (g_range_self_boxed, call_plan.h). Asked at the head of each round of the fixpoint until it holds: a literal
+   Range's call is seen on the first, before any slot is typed against the by-value self, and one that reaches the
+   call through a slot on the round the slot takes its type. Once seen it holds for the rest of the analysis (a
+   latch): self in the reopening is retyped, and the fixpoint must not swing back. A program that does not reopen
+   Range pays one class lookup a round. */
+static int an_latch_range_self_boxed(Compiler *c) {
+  if (g_range_self_boxed) return 0;
+  int rci = comp_core_class(c, CORE_RANGE);
+  if (rci < 0) return 0;
+  const NodeTable *nt = c->nt;
+  int typed = 0, boxed = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int rv = nt_ref(nt, id, "receiver");
+    const char *name = nt_str(nt, id, "name");
+    if (rv < 0 || !name) continue;
+    /* (the name first: few calls spell a method of the reopening) */
+    if (!srange_reopen_defines(c, id, name)) continue;
+    Scope *sc = comp_scope_of(c, id);
+    if (sc && !sc->reachable) continue;
+    TyKind rk = infer_type(c, rv);
+    /* (a name CRuby's Range answers itself or through an ancestor stays with the typed Range's own emitters) */
+    if ((rk == TY_STR_RANGE || rk == TY_FLOAT_RANGE) && !builtin_method_known("Range", name) &&
+        core_method_vis("Range", name, 1, NULL) == 0) { typed = 1; break; }
+    if (rk == TY_POLY && !cplan_builtin_call(c, id)) boxed = 1;
+  }
+  if (!typed && boxed)
+    for (int n = 0; n < nt->count && !typed; n++) {
+      TyKind t = comp_ntype(c, n);
+      typed = t == TY_STR_RANGE || t == TY_FLOAT_RANGE;
+    }
+  if (!typed) return 0;
+  g_range_self_boxed = 1;
+  comp_touch_global();   /* (self's kind, and the calls that find the reopening: every kept answer goes) */
+  return 1;
+}
+
 static void an_phase_infer_fixpoint(Compiler *c) {
   g_fixpoint_rounds = 0;
   g_fixpoint_capped = 0;
@@ -46234,6 +46273,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     if (iter + 1 > g_fixpoint_rounds) g_fixpoint_rounds = iter + 1;
     g_infer_round = iter + 1;
     int ch = 0;
+    ch |= AN_PASS("an_latch_range_self_boxed", an_latch_range_self_boxed(c));   /* ahead of the round's binding: self of a reopened Range */
     AN_PASS_V("seed_unsupplied_nil_defaults", seed_unsupplied_nil_defaults(c));   /* ahead of the round's binding, every round: the round's reset clears it (#4583) */
     sp_narrow_memo_bump();  /* invalidate per-iteration narrow-helper memo */
     AN_PASS_V("build_ie_map", build_ie_map(c));  /* refresh instance_exec receiver-class map each pass */

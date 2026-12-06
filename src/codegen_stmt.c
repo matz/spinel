@@ -4746,8 +4746,32 @@ static int emit_obj_class_when(Compiler *c, TyKind pt, const char *cn, int pat, 
      builtin one such as Comparable (a module is never a parent) */
   int tcid = pk;
   int is_mod = tcid >= 0 ? comp_class_is_module(c, &c->classes[tcid]) : is_builtin_module_name(cn);
-  if ((tcid >= 0 && (cid == tcid || is_descendant(c, cid, tcid))) ||
-      (is_mod && class_mixes_in(c, cid, tcid >= 0 ? tcid : elab_module_named(c, cn), 0))) {
+  int mod_id = is_mod ? (tcid >= 0 ? tcid : elab_module_named(c, cn)) : -1;
+  if (tcid >= 0 && (cid == tcid || is_descendant(c, cid, tcid))) {
+    emit_obj_live(c, pt, t, b);
+    return 1;
+  }
+  if (is_mod && mod_id >= 0 && module_has_guarded_mixin(c, mod_id)) {
+    const char *acc = comp_ty_value_obj(c, pt) ? "." : "->";
+    if (class_is_exc_subclass(c, cid)) {
+      const char *rn = class_ruby_name(c, mod_id);
+      if (!rn) rn = c->classes[mod_id].name;
+      if (obj_subject_nilable(c, pt)) buf_printf(b, "(_t%d != NULL && sp_exc_is_a((sp_Exception *)_t%d, \"%s\"))", t, t, rn);
+      else buf_printf(b, "sp_exc_is_a((sp_Exception *)_t%d, \"%s\")", t, rn);
+    }
+    else if (c->classes[cid].ary_root > 0) {
+      if (obj_subject_nilable(c, pt))
+        buf_printf(b, "(_t%d != NULL && sp_class_le((sp_Class){%d}, (sp_Class){%d}))", t, cid, mod_id);
+      else
+        buf_printf(b, "sp_class_le((sp_Class){%d}, (sp_Class){%d})", cid, mod_id);
+    }
+    else if (obj_subject_nilable(c, pt))
+      buf_printf(b, "(_t%d != NULL && sp_class_le((sp_Class){_t%d%scls_id}, (sp_Class){%d}))", t, t, acc, mod_id);
+    else
+      buf_printf(b, "sp_class_le((sp_Class){_t%d%scls_id}, (sp_Class){%d})", t, acc, mod_id);
+    return 1;
+  }
+  if (is_mod && class_mixes_in(c, cid, mod_id, 0)) {
     emit_obj_live(c, pt, t, b);
     return 1;
   }
@@ -14718,6 +14742,7 @@ void emit_stmt_tail(Compiler *c, int id, Buf *b, int indent) {
 #endif
   emit_line_directive(c, id, b);
   if (emit_const_recv_stmt_wrap(c, id, b, indent, 1)) return;
+  if (nt_kind(c->nt, id) == NK_CallNode) emit_mixin_arg_reads(c, id, b, indent);
   emit_with_prelude(c, id, b, indent, emit_tail_with_receiver);
 }
 

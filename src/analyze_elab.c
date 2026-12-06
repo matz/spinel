@@ -6975,8 +6975,11 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
       if (nt_kind(nt, av[i]) != NK_SymbolNode) all_syms = 0;
     const LrDef *aown = NULL;
     int aoc = cls;
-    if (is_prog_cls && ok_frame && all_syms &&
-        lr_sg_chain_find(x->c, cls, nm, elab_point_of(x->c, node), &aown, &aoc) != ELAB_YES) {
+    LoadPoint apt = elab_point_of(x->c, node);
+    int has_hook = lr_sg_chain_find(x->c, cls, "method_added", apt, &aown, &aoc) == ELAB_YES ||
+                   lr_sg_chain_find(x->c, cls, "singleton_method_added", apt, &aown, &aoc) == ELAB_YES;
+    if (is_prog_cls && ok_frame && all_syms && !has_hook &&
+        lr_sg_chain_find(x->c, cls, nm, apt, &aown, &aoc) != ELAB_YES) {
       int fbody = lr_frame_body(nt, fnode), fbn = 0;
       const int *fbb = fbody >= 0 ? nt_arr(nt, fbody, "body", &fbn) : NULL;
       for (int i = 0; i < fbn; i++)
@@ -8335,10 +8338,21 @@ static void lr_body_builtin_sclass_mixins(Compiler *c) {
       int st = bb[i];
       const char *leaf = method_body_builtin_sclass_mixin(nt, st);
       if (!leaf) continue;
+      int sc = nt_ref(nt, st, "receiver");
+      int rnode = sc >= 0 ? nt_ref(nt, sc, "receiver") : -1;
       int an = 0;
       const int *av = nt_call_args(nt, st, &an);
       if (an != 1 || !av) continue;
       int e = (st >= 0 && st < r->n && r->at[st] >= 0) ? r->at[st] : (def_id < r->n ? r->at[def_id] : -1);
+      /* A bare builtin name (`Process.singleton_class.prepend(...)`, not
+         `::Process`) resolves lexically first: skip if an enclosing scope
+         defines that constant (e.g. `N::Process`). */
+      if (rnode >= 0 && nt_kind(nt, rnode) == NK_ConstantReadNode) {
+        if (e >= 0) lr_place_ref(r, nt, rnode, e, LR_LATE | LR_BODY);
+        const LrDef *cd = NULL;
+        int co = lr_const_at(c, rnode, leaf, elab_point_of(c, rnode), &cd, LR_KEY_EITHER);
+        if (co != ELAB_NO && (!cd || cd->owner != LR_MAIN)) continue;
+      }
       int mod = -1;
       if (e >= 0) {
         lr_place_ref(r, nt, av[0], e, LR_LATE | LR_BODY);

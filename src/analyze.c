@@ -8283,7 +8283,7 @@ static int desugar_to_enum_size_blocks(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
     if (!nm || (!sp_streq(nm, "to_enum") && !sp_streq(nm, "enum_for")) || nt_int(nt, id, "te_size", 0)) continue;
-    if ((recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     int bp = nt_ref(nt, blk, "parameters");
     if (bp >= 0) {
       if (nt_kind(nt, bp) != NK_BlockParametersNode) continue;
@@ -9558,7 +9558,8 @@ static void synth_to_enum_generators(Compiler *c) {
        blockless branch -- would compile that copy, whose bare `each` has
        no self, and was refused */
     if (m->class_id >= 0 && comp_class_is_module(c, &c->classes[m->class_id])) continue;
-    if (!(m->yields || (m->blk_param && m->blk_param[0]))) continue;
+    /* (a method that never yields still answers an Enumerator over its own
+       run, which is empty) */
     int hit = 0;
     for (int k = 0; k < nnames; k++) if (sp_streq(names[k], m->name)) { hit = 1; break; }
     if (!hit) continue;
@@ -18106,6 +18107,16 @@ static int desugar_to_enum(Compiler *c) {
       int ic = comp_core_class(c, CORE_INTEGER);
       char ihname[160]; snprintf(ihname, sizeof ihname, szb >= 0 ? "__to_sized_enum_%s" : "__to_enum_%s", m);
       if (ic >= 0 && call_target(c, id, ic, ihname, CT_METHODS, NULL) >= 0) reopen_ci = ic;
+    }
+    /* an explicit builtin receiver whose class the program reopens with a
+       yielding m of the name (`[1, 2].to_enum(:pick!)` over an Array#pick!):
+       the helper is the reopening's own, as for self there */
+    if (reopen_ci < 0 && recv >= 0 && !self_recv && !ty_is_object(rt) && rt != TY_POLY) {
+      int ck = core_of_type(rt);
+      int ic = ck >= 0 ? comp_core_class(c, ck) : -1;
+      char ihname[160]; snprintf(ihname, sizeof ihname, szb >= 0 ? "__to_sized_enum_%s" : "__to_enum_%s", m);
+      if (ic >= 0 && is_builtin_reopen(c->classes[ic].name) && call_target(c, id, ic, ihname, CT_METHODS, NULL) >= 0)
+        reopen_ci = ic;
     }
     if (ty_is_object(rt) || toplevel || reopen_ci >= 0) {
       char hname[160]; snprintf(hname, sizeof hname, szb >= 0 ? "__to_sized_enum_%s" : "__to_enum_%s", m);

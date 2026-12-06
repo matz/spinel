@@ -571,6 +571,15 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       else emit_int_expr(c, argv[0], b);
       buf_printf(b, "; sp_bigint_%s(_t%d, _t%d); })", sp_streq(name, "<<") ? "shl" : "shr", tbl, tbr);
     }
+    else if (a0r.kind == RK_BOXED && !a0r.big) {
+      /* a boxed operand may be a program object (its #coerce answers the
+         pair), a Rational or a Complex: the boxed operator, as on the
+         Integer path. sp_poly_as_bigint read such an object as 0. */
+      buf_printf(b, "({ sp_Bigint *_t%d = ", tbl); emit_expr(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", tbl, tbr); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_as_bigint(sp_poly_bitop(sp_box_bigint(_t%d), _t%d, %d)); })",
+                 tbr, tbl, tbr, name[0] == '&' ? 0 : name[0] == '|' ? 1 : 2);
+    }
     else {
       const char *fn = sp_streq(name, "&") ? "and" : sp_streq(name, "|") ? "or" : "xor";
       buf_printf(b, "({ sp_Bigint *_t%d = ", tbl); emit_expr(c, recv, b);

@@ -15651,20 +15651,10 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
           oint_lift_close(c, id, b);
         }
         else if (argc == 1 && sp_streq(name, "last")) {
-          /* last(n): collect up to n elements ending at last */
-          int tf = ++g_tmp, tn = ++g_tmp, ts = ++g_tmp, te = ++g_tmp;
-          buf_printf(b, "({ sp_int _t%d = ", tn); emit_int_expr(c, argv[0], b);
-          buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative array size\");", tn);
-          /* an endless range has no last n elements to walk back from: the
-             loop counted down from INTPTR_MAX and allocated until the process
-             died, where CRuby raises (#3861) */
-          buf_printf(b, " if (_t%d.noend) sp_raise_cls(\"RangeError\","
-                        " \"cannot get the last element of endless range\");", t);
-          buf_printf(b, " sp_int _t%d = _t%d.last - _t%d.excl;", te, t, t);
-          buf_printf(b, " sp_int _t%d = _t%d - _t%d + 1; if (_t%d < _t%d.first) _t%d = _t%d.first;", ts, te, tn, ts, t, ts, t);
-          buf_printf(b, " sp_IntArray *_t%d = sp_IntArray_new(); for (sp_int _i%d = _t%d; _i%d <= _t%d; _i%d++)"
-                        " sp_IntArray_push(_t%d, _i%d); _t%d; })",
-                     tf, tf, ts, tf, te, tf, tf, tf, tf);
+          /* last(n): the last n members, made from the end
+             (sp_range_last_n): a walk up to the last one went round
+             forever for a Range to the word's end */
+          buf_printf(b, "sp_range_last_n(_t%d, ", t); emit_int_expr(c, argv[0], b); buf_puts(b, ")");
         }
         else buf_printf(b, "(_t%d.last)", t);
       }

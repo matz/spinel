@@ -8426,6 +8426,9 @@ sp_RbVal sp_poly_enum_chk(sp_RbVal v, const char *m) {
   if (ft && v.tag == SP_TAG_OBJ && v.v.p &&
       (v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_TIME_RANGE ||
        (v.cls_id == SP_BUILTIN_RANGE && ((sp_Range *)v.v.p)->nobeg))) return v;
+  /* an Integer Range's last(n) reads its members from the end
+     (sp_range_last_n), a beginless one's too */
+  if (!strcmp(m, "last") && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p) return v;
   sp_poly_iter_check(v, m);
   /* first(n) and take(n) run a user object's #each only n far, through the
      Enumerator over it, which the caller reads that far */
@@ -13548,7 +13551,33 @@ int sp_poly_user_include(sp_RbVal recv, sp_RbVal x) {
   return 0;
 }
 
+/* Range#last(n) on an Integer Range, as CRuby's rb_int_range_last answers
+   it: the count is read against the members, and the last n of them are
+   made from the end without listing the Range, which a Range to the word's
+   end could not. An empty Range answers [] before the count is looked at;
+   a beginless one has members without end below it. */
+sp_IntArray *sp_range_last_n(sp_Range r, sp_int n) {
+  if (r.noend) sp_raise_cls("RangeError", "cannot get the last element of endless range");
+  sp_int e = r.last;
+  if (r.excl) {
+    if (e == INTPTR_MIN || (!r.nobeg && e <= r.first)) return sp_IntArray_new();
+    e--;
+  }
+  else if (!r.nobeg && e < r.first) return sp_IntArray_new();
+  if (n < 0) sp_raise_cls("ArgumentError", "negative array size");
+  /* the members less one, as a word: exact for any two ends */
+  if (!r.nobeg && (uintptr_t)n > (uintptr_t)e - (uintptr_t)r.first) n = (sp_int)((uintptr_t)e - (uintptr_t)r.first) + 1;
+  if (n > SP_ARY_MAX_SIZE) sp_ary_size_too_big();
+  sp_IntArray *out = sp_IntArray_new_cap(n);
+  sp_int x = n ? (sp_int)((uintptr_t)e - (uintptr_t)(n - 1)) : 0;
+  for (sp_int i = 0; i < n; i++) out->data[i] = (sp_int)((uintptr_t)x + (uintptr_t)i);
+  out->len = n;
+  return out;
+}
+
 sp_RbVal sp_poly_arr_last_n(sp_RbVal v, sp_int n) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p)
+    return sp_box_poly_array(sp_IntArray_to_poly(sp_range_last_n(*(sp_Range *)v.v.p, n)));
   sp_poly_ary_chk(v, "last", 1);
   if (n < 0) sp_raise_cls("ArgumentError", "negative array size");
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p &&

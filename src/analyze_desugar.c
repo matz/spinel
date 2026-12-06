@@ -38200,6 +38200,25 @@ int desugar_method_missing_why(Compiler *c) {
   return changed;
 }
 
+/* Does the class or module named MN have a superclass or a body holding an
+   include or prepend (their constants are the receiver's own to const_get)? */
+static int cg_mixes_in(const NodeTable *nt, const char *mn, int n0) {
+  for (int m = 0; m < n0; m++) {
+    if (!class_def_opens_cref(nt, m)) continue;
+    const char *nm = class_def_name(nt, m);
+    if (!nm || !sp_streq(nm, mn)) continue;
+    if (nt_kind(nt, m) == NK_ClassNode && nt_ref(nt, m, "superclass") >= 0) return 1;
+    int body = class_def_body(nt, m);
+    int n = 0; const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int k = 0; k < n; k++) {
+      if (nt_kind(nt, st[k]) != NK_CallNode || nt_ref(nt, st[k], "receiver") >= 0) continue;
+      const char *cn = nt_str(nt, st[k], "name");
+      if (cn && (sp_streq(cn, "include") || sp_streq(cn, "prepend"))) return 1;
+    }
+  }
+  return 0;
+}
+
 int desugar_dynamic_const_get(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -38257,6 +38276,10 @@ int desugar_dynamic_const_get(Compiler *c) {
         if (bn && sp_streq(bn, mn) && class_def_body(nt, m) >= 0) first = m;
       }
     if (first < 0) continue;
+    /* a class reads its superclasses' constants and a mixin's too, which a
+       table of its own bodies lacks: desugar_dynamic_const_get_arms has the
+       lookup order */
+    if (cg_mixes_in(nt, mn, n0)) continue;
     int seen = 0;
     for (int k = 0; k < ndone; k++) if (sp_streq(done[k], key)) seen = 1;
     if (!seen) {

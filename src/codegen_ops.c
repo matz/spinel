@@ -184,7 +184,7 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
       p++;
     }
     else if (p[0] == '$' && p[1] == 'S') {
-      if (x->rtext) buf_printf(b, "SP_STR_HDL(%s)", x->rtext);
+      if (x->rtext) buf_printf(b, x->t0 ? "%s" : "sp_strface_h_bytes(%s)", x->rtext);
       else emit_str_form_handle(c, x->recv, b);
       p++;
     }

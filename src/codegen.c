@@ -18251,6 +18251,15 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     Buf eb; memset(&eb, 0, sizeof eb);
     emit_super_blockarg_effect(c, id, &eb);
     if (eb.p) buf_printf(b, "({ %s", eb.p);
+    if (is_builtin_reopen(c->classes[cid].name)) {
+      /* (a reopened Array, Hash or String: the builtin's value, named by its class) */
+      buf_puts(b, "sp_obj_to_s_fallback(");
+      emit_boxed_text(c, infer_builtin_self(c, cid), g_self, b);
+      buf_puts(b, ")");
+      if (eb.p) buf_puts(b, "; })");
+      free(eb.p);
+      return;
+    }
     int vt = comp_ty_value_obj(c, ty_object(cid));
     char obj[96];
     snprintf(obj, sizeof obj, "%s%s", vt ? "&" : "", g_self);

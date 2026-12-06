@@ -1496,7 +1496,13 @@ static int cplan_super_text(Compiler *c, int id, const Scope *s0, const char *bo
   const ClassInfo *ci = &c->classes[s->class_id];
   if (comp_class_is_module(c, ci)) return BSUP_NONE;
   if (builtin_owner_kind(bowner) == BOWN_STRUCT) return BSUP_STRUCT_TEXT;
-  /* (a reopened builtin -- Exception, String, Object -- has its own inspect and to_s behind the program's) */
+  /* (a reopened Array's, Hash's or String's own inspect or to_s is the one the program's replaced: its super is
+     Kernel's, the default text of the value) */
+  int core = is_builtin_reopen(ci->name) ? builtin_core_class_slot(ci->name) : -1;
+  if ((core == CORE_ARRAY || core == CORE_HASH || core == CORE_STRING) && s->class_id == comp_core_class(c, core) &&
+      !s->is_prepend_copy)
+    return BSUP_OBJ_TEXT;
+  /* (any other reopened builtin -- Exception, Object -- keeps the emission it had) */
   if (is_builtin_reopen(ci->name) || ci->is_native_class || ci->nsub_root > 0) return BSUP_NONE;
   return builtin_owner_kind(bowner) == BOWN_KERNEL ? BSUP_OBJ_TEXT : BSUP_NONE;
 }

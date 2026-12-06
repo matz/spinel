@@ -38489,6 +38489,11 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     if (trow >= 0) kwb_optional_split(c, cl, kwt_rows[trow], &kwt_arity[trow], comp_scope_of(c, id));
     if (vob_test && m == 0) {
       int bx = nt_ref(nt, blk, "expression");
+      /* (the method's own `&b`, written nowhere in it, is the caller's block or nil, never false: it is
+         tested as an anonymous one is, by block_given?, which a method no call hands a block answers
+         once for all, where the block's arm of a `b` never given was refused for its yield) */
+      if (bx >= 0 && an_call_blk_is_own_param(c, id) &&
+          !an_block_param_written(c, comp_scope_of(c, id), nt_str(nt, bx, "name"))) bx = -1;
       int test = bx >= 0 ? nt_clone_subtree(nt, bx) : sd_call(nt, "block_given?", -1, NULL, 0);
       int bare = nt_new_node(nt, "CallNode");
       nt_node_set_str(nt, bare, "name", cnm);

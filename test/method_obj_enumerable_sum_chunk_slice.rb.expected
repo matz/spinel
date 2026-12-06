@@ -8,3 +8,11 @@ Enumerable
 [[1, 2], [4, 5], [7]]
 Enumerable
 0
+[[:rest]]
+[]
+[]
+[]
+[[:rest]]
+[]
+[[:req]]
+"#<Method: Hash(Enumerable)#sum(*)>"

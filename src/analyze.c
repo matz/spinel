@@ -48710,6 +48710,18 @@ static void an_phase_late_widen(Compiler *c, NodeTypes *promote_before) {
         if (sc->locals[i].type == TY_INT) lv_set_type(&sc->locals[i], TY_POLY);
       }
     }
+    /* ...but the parameter of a Range#each block whose Range may be endless
+       does widen: the walk goes on past 2**63 - 1 into Bignums */
+    for (int u = comp_kind_first(c, NK_CallNode); u >= 0; u = comp_kind_next(c, u)) {
+      const char *un = nt_str(c->nt, u, "name");
+      int ur = nt_ref(c->nt, u, "receiver"), ub = nt_ref(c->nt, u, "block");
+      if (!un || !sp_streq(un, "each") || ur < 0 || ub < 0 || nt_kind(c->nt, ub) != NK_BlockNode) continue;
+      if (infer_type(c, ur) != TY_RANGE || range_lit_int_end(c, ur)) continue;
+      const char *bp = block_param_name(c, ub, 0);
+      Scope *bsc = bp ? comp_scope_of(c, ub) : NULL;
+      LocalVar *blv = bsc ? scope_local(bsc, bp) : NULL;
+      if (blv && blv->is_block_param && blv->type == TY_INT) lv_set_type(blv, TY_POLY);
+    }
     for (int ci = 0; ci < c->nclasses; ci++) {
       ClassInfo *cl = &c->classes[ci];
       for (int i = 0; i < cl->nivars; i++)

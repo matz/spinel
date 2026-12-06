@@ -6015,19 +6015,31 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
     emit_indent(b, indent);
     buf_printf(b, "sp_Range _t%d = %s;\n", t0, rb0.p ? rb0.p : "");
     free(rb0.p);
+    /* a Range that may be endless walks on past 2**63 - 1, where the
+       walk stopped at its sentinel end: the values are not read, so the
+       walk goes back to its begin (range_lit_int_end tells the others) */
+    int open0 = !range_lit_int_end(c, recv);
     emit_indent(b, indent);
     buf_printf(b, "sp_int _t%d = sp_range_step(_t%d); sp_int _t%d = _t%d.last - (_t%d.excl ? (_t%d > 0 ? 1 : -1) : 0);\n",
                ts0, t0, te0, t0, t0, ts0);
     /* (a beginless Range cannot be enumerated from nil, as with a parameter below) */
     emit_indent(b, indent);
     buf_printf(b, "if (_t%d.nobeg && _t%d > 0) sp_range_nil_begin_raise();\n", t0, ts0);
+    int g0 = 0, wl0 = 0;
+    char lbl0[32] = "";
+    if (open0) { wl0 = ++g_tmp; snprintf(lbl0, sizeof lbl0, "_wl%d", wl0); emit_indent(b, indent); buf_printf(b, "sp_int _t%d;\n", ti0); }
     emit_indent(b, indent);
     { char v[32], f[40], s[32], l[32];
       snprintf(v, sizeof v, "_t%d", ti0); snprintf(f, sizeof f, "_t%d.first", t0);
       snprintf(s, sizeof s, "_t%d", ts0); snprintf(l, sizeof l, "_t%d", te0);
-      emit_range_walk_head(b, indent, v, 1, f, s, l); }
+      if (open0) g0 = emit_range_walk_head_at(b, indent, v, 0, f, s, l, lbl0);
+      else emit_range_walk_head(b, indent, v, 1, f, s, l); }
     emit_loop_body(c, body, b, indent + 1);
     emit_indent(b, indent); buf_puts(b, "}\n");
+    if (open0) {
+      emit_indent(b, indent);
+      buf_printf(b, "if (!_g%d && _t%d.noend && _t%d > 0) { _g%d = 1; goto %s; }\n", g0, t0, ts0, g0, lbl0);
+    }
     return 1;
   }
   if (sp_streq(name, "each") && rt == TY_RANGE && p0) {
@@ -6095,9 +6107,20 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
     /* Direction-aware bounds: a descending range (n.downto(m)) walks by its
        negative step, which the plain ascending loop would skip entirely. */
     int ts = ++g_tmp, te = ++g_tmp;
+    /* A Range that may be endless (range_lit_int_end) walks on past 2**63 -
+       1, where the walk stopped at its sentinel end, the last value an
+       exclusive one never reached: a boxed parameter takes the Integers
+       past the word as an Integer result there does (the Bignums of
+       promote, a RangeError of the default mode), and any other parameter,
+       which cannot hold them, raises the RangeError past its last value. */
+    int open = !range_lit_int_end(c, recv);
     emit_indent(b, indent);
-    buf_printf(b, "sp_int _t%d = sp_range_step(_t%d); sp_int _t%d = _t%d.last - (_t%d.excl ? (_t%d > 0 ? 1 : -1) : 0);\n",
-               ts, t, te, t, t, ts);
+    if (open)
+      buf_printf(b, "sp_int _t%d = sp_range_step(_t%d); sp_int _t%d = _t%d.noend ? INTPTR_MAX : _t%d.last - (_t%d.excl ? (_t%d > 0 ? 1 : -1) : 0);\n",
+                 ts, t, te, t, t, t, ts);
+    else
+      buf_printf(b, "sp_int _t%d = sp_range_step(_t%d); sp_int _t%d = _t%d.last - (_t%d.excl ? (_t%d > 0 ? 1 : -1) : 0);\n",
+                 ts, t, te, t, t, ts);
     /* a beginless Range held in a variable or built at run time cannot be
        enumerated from nil, as the literal `(..3).each` above refuses; it
        walked up from INTPTR_MIN, whose first value read back as nil */
@@ -6107,15 +6130,38 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
        drives the walk and the param is rebound from it */
     if (clv && (clv->type == TY_POLY || (clv->type == TY_INT && slot_is_oint(clv)))) {
       int tc = ++g_tmp;
+      int pbox = open && clv->type == TY_POLY;
+      int g = 0, wl = 0, tpv = 0;
+      char lbl[32] = "";
+      if (open) { emit_indent(b, indent); buf_printf(b, "sp_int _t%d;\n", tc); }
+      if (pbox) {
+        /* the value past the word, nil until the walk gets there */
+        tpv = ++g_tmp; wl = ++g_tmp; snprintf(lbl, sizeof lbl, "_wl%d", wl);
+        emit_indent(b, indent); buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", tpv, tpv);
+      }
       emit_indent(b, indent);
       { char v[32], f[40], s[32], l[32];
         snprintf(v, sizeof v, "_t%d", tc); snprintf(f, sizeof f, "_t%d.first", t);
         snprintf(s, sizeof s, "_t%d", ts); snprintf(l, sizeof l, "_t%d", te);
-        emit_range_walk_head(b, indent, v, 1, f, s, l); }
+        if (open) g = emit_range_walk_head_at(b, indent, v, 0, f, s, l, pbox ? lbl : NULL);
+        else emit_range_walk_head(b, indent, v, 1, f, s, l); }
       emit_indent(b, indent + 1);
-      buf_printf(b, "lv_%s = %s(_t%d);\n", p0, clv->type == TY_POLY ? "sp_box_int" : "sp_oint_of", tc);
+      if (pbox)
+        buf_printf(b, "lv_%s = _t%d.tag == SP_TAG_NIL ? sp_box_int(_t%d) : (_t%d = sp_poly_add(_t%d, sp_box_int(_t%d)));\n",
+                   p0, tpv, tc, tpv, tpv, ts);
+      else
+        buf_printf(b, "lv_%s = %s(_t%d);\n", p0, clv->type == TY_POLY ? "sp_box_int" : "sp_oint_of", tc);
       emit_loop_body(c, body, b, indent + 1);
       emit_indent(b, indent); buf_puts(b, "}\n");
+      if (pbox) {
+        emit_indent(b, indent);
+        buf_printf(b, "if (!_g%d && _t%d.noend && _t%d > 0) { if (_t%d.tag == SP_TAG_NIL) _t%d = sp_box_int(INTPTR_MAX); _g%d = 1; goto %s; }\n",
+                   g, t, ts, tpv, tpv, g, lbl);
+      }
+      else if (open) {
+        emit_indent(b, indent);
+        buf_printf(b, "if (!_g%d && _t%d.noend && _t%d > 0) sp_raise_cls(\"RangeError\", \"integer overflow in Range#each\");\n", g, t, ts);
+      }
       return 1;
     }
     /* other arrays read at the counter, in place (hcv_begin): an ascending
@@ -6125,12 +6171,17 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
              ts, t, t, te, te);
     char rbic[300]; snprintf(rbic, sizeof rbic, "lv_%s", p0);
     void *hcv = hcv_begin(c, id, body, block, p0_orig, rbic, rtrip, -1, 0, &b);
+    int g = 0;
     { Buf v; memset(&v, 0, sizeof v); char f[40], s[32], l[32];
       buf_printf(&v, "lv_%s", p0); snprintf(f, sizeof f, "_t%d.first", t);
       snprintf(s, sizeof s, "_t%d", ts); snprintf(l, sizeof l, "_t%d", te);
-      emit_range_walk_head(b, indent, v.p, 0, f, s, l); free(v.p); }
+      g = emit_range_walk_head_at(b, indent, v.p, 0, f, s, l, NULL); free(v.p); }
     emit_loop_body(c, body, b, indent + 1);
     emit_indent(b, indent); buf_puts(b, "}\n");
+    if (open) {
+      emit_indent(b, indent);
+      buf_printf(b, "if (!_g%d && _t%d.noend && _t%d > 0) sp_raise_cls(\"RangeError\", \"integer overflow in Range#each\");\n", g, t, ts);
+    }
     hcv_end(c, hcv, indent);
     return 1;
   }

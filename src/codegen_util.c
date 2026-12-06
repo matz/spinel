@@ -8664,13 +8664,22 @@ int ivar_node_slot(Compiler *c, int node, int *cid, int *iv) {
    head, else the guard is declared on its own line first. */
 void emit_range_walk_head(Buf *b, int indent, const char *var, int decl, const char *first,
                           const char *step, const char *last) {
+  (void)emit_range_walk_head_at(b, indent, var, decl, first, step, last, NULL);
+}
+/* ...with its guard, which the loop leaves 0 only when the walk ran to its
+   last value (a break leaves it set), and a `label` before the `for` (decl
+   0 only) that a walk of an endless range goes back to past the word */
+int emit_range_walk_head_at(Buf *b, int indent, const char *var, int decl, const char *first,
+                            const char *step, const char *last, const char *label) {
   int g = ++g_tmp;
   if (!decl) { emit_indent(b, indent); buf_printf(b, "sp_int _g%d = (%s > 0 ? %s <= %s : %s >= %s);\n", g, step, first, last, first, last); emit_indent(b, indent); }
+  if (label && !decl) buf_printf(b, "%s: ", label);
   buf_printf(b, "for (%s%s = %s", decl ? "sp_int " : "", var, first);
   if (decl) buf_printf(b, ", _g%d = (%s > 0 ? %s <= %s : %s >= %s)", g, step, var, last, var, last);
   buf_printf(b, "; _g%d; _g%d = (%s > 0 ? (uintptr_t)(%s) - (uintptr_t)(%s) >= (uintptr_t)(%s)"
                 " : (uintptr_t)(%s) - (uintptr_t)(%s) >= (uintptr_t)0 - (uintptr_t)(%s)), %s = _g%d ? %s + %s : %s) {\n",
              g, g, step, last, var, step, var, last, step, var, g, var, step, var);
+  return g;
 }
 
 /* An Integer literal as a C constant. INT64_MIN has no literal of its own:

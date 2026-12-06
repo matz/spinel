@@ -2489,6 +2489,20 @@ int range_lit_endless(Compiler *c, int recv) { return range_lit_endless_x(c, rec
 /* the same for Range#each, which walks an Integer begin up to Float::INFINITY
    as it does an endless one (a step would yield Floats) */
 int range_lit_endless_each(Compiler *c, int recv) { return range_lit_endless_x(c, recv, 1); }
+/* A literal Range with an Integer end, written as the receiver or held by a
+   local whose only assignment it is: a walk of it stops inside the word.
+   (Any other Range may be endless, which walks on past 2**63 - 1.) */
+int range_lit_int_end(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  int rnode = nt_paren_single(nt, recv);
+  if (rnode >= 0 && nt_kind(nt, rnode) != NK_RangeNode) {
+    int sl = local_sole_range_node(c, rnode);
+    if (sl >= 0) rnode = sl;
+  }
+  if (rnode < 0 || nt_kind(nt, rnode) != NK_RangeNode) return 0;
+  int hi = nt_ref(nt, rnode, "right");
+  return hi >= 0 && nt_kind(nt, hi) != NK_NilNode && infer_type(c, hi) == TY_INT;
+}
 
 static int range_each_is_external(Compiler *c, int id) {
   const NodeTable *nt = c->nt;

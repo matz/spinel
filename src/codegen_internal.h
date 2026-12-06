@@ -3935,6 +3935,8 @@ void emit_member_cmp_text(Compiler *c, ClassInfo *ci, int i, const char *fn,
 /* the head of a Range walk that stops at the ends of sp_int (see codegen_util.c) */
 void emit_range_walk_head(Buf *b, int indent, const char *var, int decl, const char *first,
                           const char *step, const char *last);
+int emit_range_walk_head_at(Buf *b, int indent, const char *var, int decl, const char *first,
+                            const char *step, const char *last, const char *label);
 /* a global's / class-level ivar's / cvar's static is an sp_oint */
 int gvar_is_oint(Compiler *c, const LocalVar *g);
 int civ_is_oint(Compiler *c, int cid, int iv);

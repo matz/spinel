@@ -2824,11 +2824,26 @@ int comp_shadowed_body(Compiler *c, int class_id, int is_cm, int def_node, int *
   return -1;
 }
 
+/* the copy class_id holds of an inherited class method `name` whose def node
+   is def_node behind the copy an extend of class_id makes of the name
+   (`__inc <n> m`, cmethod_copy_behind_extend): a call the record finds
+   ahead of the extend runs it, with class_id as self; -1 for none */
+static int sm_version_behind_extend(Compiler *c, int class_id, const char *name, int def_node) {
+  int ix;
+  for (int s = sm_def_first(c, def_node, class_id, &ix); s >= 0; s = ix ? c->def_owners.next[s] : comp_def_older(c, s)) {
+    const Scope *k = &c->scopes[s];
+    if (k->shadow == SHADOW_INC && k->is_cmethod_copy && !k->origin_module_ci && !k->is_extend_copy && k->name &&
+        sm_owns(c, s, class_id, 1) && sp_streq(comp_scope_user_name(k), name)) return s;
+  }
+  return -1;
+}
+
 int comp_method_version(Compiler *c, int class_id, const char *name, int is_cm, int def_node, int *def_class) {
   int mi = -1, dc = class_id;
   if (class_id < 0) mi = sm_version(c, -1, name, 0, def_node);
   else for (; dc >= 0; dc = c->classes[dc].parent)
-    if ((mi = sm_version(c, dc, name, is_cm, def_node)) >= 0) break;
+    if ((mi = sm_version(c, dc, name, is_cm, def_node)) >= 0 ||
+        (is_cm && name && def_node >= 0 && (mi = sm_version_behind_extend(c, dc, name, def_node)) >= 0)) break;
   if (mi < 0) {
     dc = class_id;
     if (class_id < 0) mi = sm_version_renamed(c, -1, 0, def_node);

@@ -4085,7 +4085,6 @@ void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends) {
   int last_ref_param = -1, lazy_before = 0;
   for (int i = 0; i < s->nlocals; i++) {
     LocalVar *lv = &s->locals[i];
-    if (s->dm_subst_name && lv->name && sp_streq(lv->name, s->dm_subst_name)) continue;
     if (param_holds_ref(c, s, lv)) last_ref_param = i;
   }
   Buf late; memset(&late, 0, sizeof late);

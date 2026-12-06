@@ -24290,17 +24290,10 @@ static int spl_time_zone_both(Compiler *c, int id, int recv, const int *fields, 
   nt_node_set_ref(nt, pn, "body", body);
   return pn;
 }
-/* The arms of desugar_builtin_splat_forward for the counts lo..hi, one call
-   per `rest.size` (blk on each, or by block_given? where own), and CRuby's
-   ArgumentError, worded by lo_exp / hi_exp, for any other size. The arms
-   run up to top, past hi where the call counts only when its Enumerator is
-   walked. */
-static int spl_chain(Compiler *c, int id, int recv, const char *rest, int lo, int hi, int top, const char *lo_exp,
-                     const char *hi_exp, int tkw, int blk, int own) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  const char *nm = nt_str(nt, id, "name");
-  int tkeys = nm && sp_streq(nm, "transform_keys");
-  /* the arms, innermost last: CRuby's ArgumentError for any other size */
+/* CRuby's ArgumentError for a `rest.size` no arm of
+   desugar_builtin_splat_forward takes, worded by lo_exp (a size below lo,
+   where there is one) / hi_exp. */
+static int spl_arity_raise(NodeTable *nt, const char *rest, int lo, const char *lo_exp, const char *hi_exp) {
   int tail = -1;
   for (int e = 0; e < 2; e++) {
     const char *exp = e ? lo_exp : hi_exp;
@@ -24323,6 +24316,20 @@ static int spl_chain(Compiler *c, int id, int recv, const char *rest, int lo, in
       tail = disp_choose(nt, lt, rz, tail);
     }
   }
+  return tail;
+}
+/* The arms of desugar_builtin_splat_forward for the counts lo..hi, one call
+   per `rest.size` (blk on each, or by block_given? where own), and CRuby's
+   ArgumentError, worded by lo_exp / hi_exp, for any other size (`other`,
+   where the caller gives the node that answers those). The arms run up to
+   top, past hi where the call counts only when its Enumerator is walked. */
+static int spl_chain(Compiler *c, int id, int recv, const char *rest, int lo, int hi, int top, const char *lo_exp,
+                     const char *hi_exp, int tkw, int blk, int own, int other) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int tkeys = nm && sp_streq(nm, "transform_keys");
+  /* the arms, innermost last: CRuby's ArgumentError for any other size */
+  int tail = other >= 0 ? other : spl_arity_raise(nt, rest, lo, lo_exp, hi_exp);
   for (int k = top; k >= lo; k--) {
     int ka[SPL_MAX_ARITY + 1];
     for (int i = 0; i < k; i++) { int ix = hwi_new_int(nt, i); ka[i] = spl_call(nt, hwi_lread(nt, rest), "[]", &ix, 1, -1); }
@@ -24495,9 +24502,48 @@ int an_call_blk_is_own_param(Compiler *c, int id) {
   return bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode && nt_str(nt, bx, "name") &&
          sp_streq(nt_str(nt, bx, "name"), ms->blk_param);
 }
+/* The local h of a call's keyword operand `**h`, where that is all of it. */
+static const char *spl_kwsplat_local(const NodeTable *nt, int kh) {
+  int en = 0;
+  if (nt_kind(nt, kh) != NK_KeywordHashNode) return NULL;
+  const int *el = nt_arr(nt, kh, "elements", &en);
+  if (en != 1 || nt_kind(nt, el[0]) != NK_AssocSplatNode) return NULL;
+  int v = nt_ref(nt, el[0], "value");
+  return v >= 0 && nt_kind(nt, v) == NK_LocalVariableReadNode ? nt_str(nt, v, "name") : NULL;
+}
+/* The counts lo..hi a builtin `nm` takes with a block, over every builtin
+   class the boxed receiver recv of call id may hold (the class facts) that
+   has the method: 1 where each of them takes the same counts with a block
+   as without, at most SPL_MAX_ARITY, and the program defines no method of
+   the name, which the value might be an object of. Those classes, at most
+   SPL_BOXED_CLASSES (a value of more keeps its splat), into cls. held are
+   the builtin classes a boxed value of the program is ever an instance of
+   (dsend_poly_builtin_classes). */
+#define SPL_BOXED_CLASSES 8
+static int spl_boxed_counts(Compiler *c, int id, int recv, const char *nm, const char *const *held, int nheld,
+                            int *lo, int *hi, const char **cls, int *ncls) {
+  const char *own[64];
+  if (recv_may_reach_program_method(c, id, TY_POLY, nm)) return 0;
+  int no = builtin_recv_owner_classes(nm, own, 64), n = 0;
+  for (int k = 0; k < no; k++) {
+    int core = builtin_core_class_slot(own[k]), in = 0;
+    for (int j = 0; j < nheld && !in; j++) in = sp_streq(held[j], own[k]);
+    if (!in || (core >= 0 && !cls_fact_may_hold_builtin(c, recv, core))) continue;
+    int l = 0, h = 0, bl = 0, bh = 0; const char *le = NULL, *he = NULL;
+    if (n >= SPL_BOXED_CLASSES || !builtin_class_arity_spec(own[k], nm, &l, &h, &le, &he) ||
+        !builtin_class_arity_spec_blk(own[k], nm, &bl, &bh, &le, &he) || !he || l != bl || h != bh || h > SPL_MAX_ARITY)
+      return 0;
+    if (!n || l < *lo) *lo = l;
+    if (!n || h > *hi) *hi = h;
+    cls[n++] = own[k];
+  }
+  *ncls = n;
+  return n > 0;
+}
 int desugar_builtin_splat_forward(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
+  const char *held[16]; int nheld = -1;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
@@ -24511,11 +24557,16 @@ int desugar_builtin_splat_forward(Compiler *c) {
     /* (Time.new's keywords after the splat, `Time.new(*fields, in: z)`: the
        arm desugar_builtin_kwsplat makes of `Time.new(*fields, **h)`) */
     int tkw = an == 2 && sp_streq(nm, "new") && spl_time_keywords(nt, av[1]) ? av[1] : -1;
-    if ((an != 1 && tkw < 0) || nt_kind(nt, av[0]) != NK_SplatNode) continue;
+    /* (the method's own `**kw` after the splat, a delegator's `t.m(*args,
+       **kw, &block)`: on a boxed receiver, below) */
+    const char *kwn = an == 2 && tkw < 0 && !nt_int(nt, id, "spl_kw_kept", 0) ? spl_kwsplat_local(nt, av[1]) : NULL;
+    if ((an != 1 && tkw < 0 && !kwn) || nt_kind(nt, av[0]) != NK_SplatNode) continue;
     int sv = nt_ref(nt, av[0], "expression");
     if (sv < 0 || nt_kind(nt, sv) != NK_LocalVariableReadNode) continue;
     const char *rest = nt_str(nt, sv, "name");
     Scope *ms = comp_scope_of(c, id);
+    if (kwn && (!ms || ms->kwrest_idx < 0 || ms->kwrest_idx >= ms->nparams || !ms->pnames ||
+                !ms->pnames[ms->kwrest_idx] || !sp_streq(ms->pnames[ms->kwrest_idx], kwn))) continue;
     /* Time.new takes the fields one by one: a splatted Array local
        (`Time.new(*fields)`) was read whole as the year. (Time's other
        makers, at, utc, local, gm and mktime, read a splat as it is.) */
@@ -24545,12 +24596,20 @@ int desugar_builtin_splat_forward(Compiler *c) {
                     : rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE ? "Range"
                     : ty_is_object(rt) && comp_ary_is_time(c, ty_object_class(rt)) &&
                       cplan_builtin_call(c, id) ? "Time" : NULL;
-    if (!cls && !tnew) continue;
     /* CRuby's own counts (builtin_arity.inc, dumped from ruby itself); Time.new's,
        which it does not list, as CRuby's message gives them */
     int lo = 0, hi = 0; const char *lo_exp = NULL, *hi_exp = NULL;
+    /* a boxed receiver's call with a block (a delegator's `t.sort(*args,
+       &block)` over a value of several builtin classes): the counts of the
+       classes it may hold, each arm a call of fixed arguments the boxed
+       routes serve with a block, where the splat's had none */
+    const char *bcls[SPL_BOXED_CLASSES]; int nbcls = 0;
+    int boxed = !cls && !tnew && blk >= 0 && rt == TY_POLY && !g_infer_optimistic;
+    if (boxed && nheld < 0) nheld = dsend_poly_builtin_classes(c, held, 16);
+    boxed = boxed && spl_boxed_counts(c, id, recv, nm, held, nheld, &lo, &hi, bcls, &nbcls);
+    if ((!cls && !tnew && !boxed) || (kwn && !boxed)) continue;
     if (tnew) { lo = 0; hi = 7; hi_exp = "0..7"; }
-    else if (!builtin_class_arity_spec(cls, nm, &lo, &hi, &lo_exp, &hi_exp) && !(hi < 0 && lo_exp) &&
+    else if (!boxed && !builtin_class_arity_spec(cls, nm, &lo, &hi, &lo_exp, &hi_exp) && !(hi < 0 && lo_exp) &&
              /* (a count the probe could not prove without a block, where the
                 blockless call answers an Enumerator that checks it only once
                 run (rfind, permutation): the block's counts, which it did
@@ -24563,7 +24622,7 @@ int desugar_builtin_splat_forward(Compiler *c) {
     if (!tnew && hi < 0 && !hi_exp && lo_exp && sscanf(lo_exp, "%d..%d", &lm, &hm) == 2 && lm == lo && hm >= lo) {
       hi = hm; hi_exp = lo_exp;
     }
-    if (!tnew && (hi > SPL_MAX_ARITY || !hi_exp)) continue;
+    if (!tnew && !boxed && (hi > SPL_MAX_ARITY || !hi_exp)) continue;
     int base = nt->count;
     /* the receiver held once, where reading it again could answer another */
     int hold = -1;
@@ -24581,23 +24640,54 @@ int desugar_builtin_splat_forward(Compiler *c) {
        block, which its caller may not give, picks the chain by
        block_given? */
     int blo = lo, bhi = hi; const char *blo_exp = lo_exp, *bhi_exp = hi_exp;
-    if (blk >= 0 && !tnew && (!builtin_class_arity_spec_blk(cls, nm, &blo, &bhi, &blo_exp, &bhi_exp) ||
+    if (blk >= 0 && !tnew && !boxed && (!builtin_class_arity_spec_blk(cls, nm, &blo, &bhi, &blo_exp, &bhi_exp) ||
                               bhi > SPL_MAX_ARITY || !bhi_exp)) {
       blo = lo; bhi = hi; blo_exp = lo_exp; bhi_exp = hi_exp;
     }
-    int bsame = blo == lo && bhi == hi && sp_streq(bhi_exp, hi_exp) &&
-                (lo_exp ? blo_exp && sp_streq(blo_exp, lo_exp) : !blo_exp);
+    int bsame = boxed || (blo == lo && bhi == hi && sp_streq(bhi_exp, hi_exp) &&
+                (lo_exp ? blo_exp && sp_streq(blo_exp, lo_exp) : !blo_exp));
     /* (a builtin that counts only when its Enumerator is walked takes the
        counts past its own too, blockless: each is that Enumerator) */
-    int walked = !tnew && builtin_counts_when_walked(cls, nm);
+    int walked = !tnew && !boxed && builtin_counts_when_walked(cls, nm);
+    /* (any other size of a boxed receiver's raises as the value's own
+       class does: the ArgumentError of each class that has the method, by
+       `t.is_a?(C)`, and for a value of any other class the blockless call,
+       its NoMethodError) */
+    int other = -1;
+    if (boxed) {
+      int ka[SPL_MAX_ARITY + 1];
+      for (int i = 0; i < lo; i++) { int ix = hwi_new_int(nt, i); ka[i] = spl_call(nt, hwi_lread(nt, rest), "[]", &ix, 1, -1); }
+      other = spl_arm(nt, id, recv, ka, lo, -1);
+      an_blockless_arm_name(nt, other, id);
+      for (int k = nbcls - 1; k >= 0; k--) {
+        int l = 0, h = 0; const char *le = NULL, *he = NULL;
+        (void)builtin_class_arity_spec_blk(bcls[k], nm, &l, &h, &le, &he);
+        int cr = ast_const_read(nt, bcls[k]);
+        int test = spl_call(nt, nt_clone_subtree(nt, recv), "is_a?", &cr, 1, -1);
+        nt_mark_builtin_call(nt, test);
+        other = disp_choose(nt, test, spl_arity_raise(nt, rest, l, le, he), other);
+      }
+    }
     int tail;
     if (blk < 0 || bsame)
-      tail = spl_chain(c, id, recv, rest, lo, hi, walked && (blk < 0 || own) ? SPL_MAX_ARITY : hi, lo_exp, hi_exp, tkw, blk, own);
-    else if (!own) tail = spl_chain(c, id, recv, rest, blo, bhi, bhi, blo_exp, bhi_exp, tkw, blk, 0);
+      tail = spl_chain(c, id, recv, rest, lo, hi, walked && (blk < 0 || own) ? SPL_MAX_ARITY : hi, lo_exp, hi_exp, tkw, blk, own, other);
+    else if (!own) tail = spl_chain(c, id, recv, rest, blo, bhi, bhi, blo_exp, bhi_exp, tkw, blk, 0, -1);
     else {
-      int with = spl_chain(c, id, recv, rest, blo, bhi, bhi, blo_exp, bhi_exp, tkw, blk, 0);
-      int without = spl_chain(c, id, recv, rest, lo, hi, walked ? SPL_MAX_ARITY : hi, lo_exp, hi_exp, tkw, -1, 0);
+      int with = spl_chain(c, id, recv, rest, blo, bhi, bhi, blo_exp, bhi_exp, tkw, blk, 0, -1);
+      int without = spl_chain(c, id, recv, rest, lo, hi, walked ? SPL_MAX_ARITY : hi, lo_exp, hi_exp, tkw, -1, 0, -1);
       tail = disp_choose(nt, spl_call(nt, -1, "block_given?", NULL, 0, -1), with, without);
+    }
+    /* (the method's own `**kw` passes nothing where it is empty, as CRuby
+       builds the call: the arms are that call's, and one with keywords is
+       the call as it was) */
+    if (kwn) {
+      int an2 = 0; const int *av2 = nt_call_args(nt, id, &an2);
+      int rest_op = av2[0], kw_op = av2[1];
+      int ka[2] = { nt_clone_subtree(nt, rest_op), nt_clone_subtree(nt, kw_op) };
+      int kept = spl_arm(nt, id, recv, ka, 2, nt_clone_subtree(nt, blk));
+      spl_keep_send_rule(nt, id, kept);
+      nt_node_set_int(nt, kept, "spl_kw_kept", 1);
+      tail = disp_choose(nt, spl_call(nt, hwi_lread(nt, kwn), "empty?", NULL, 0, -1), tail, kept);
     }
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
     int body = nt_new_node(nt, "StatementsNode");
@@ -24622,6 +24712,16 @@ int desugar_builtin_splat_forward(Compiler *c) {
          (lr_unplaced), which places them there */
       nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);
     }
+    /* (a boxed receiver's arm `t.max(a[0], &b)` is max(n) with a block,
+       which the load stage's lowering serves, by sort, and no boxed route
+       does: the lowering is asked at the arm, as at a written one) */
+    if (boxed && (sp_streq(nm, "max") || sp_streq(nm, "min")))
+      for (int j = base, n1 = nt->count; j < n1; j++) {
+        int jn = 0;
+        if (nt_kind(nt, j) != NK_CallNode || !nt_str(nt, j, "name") || !sp_streq(nt_str(nt, j, "name"), nm)) continue;
+        (void)nt_call_args(nt, j, &jn);
+        if (nt_ref(nt, j, "block") >= 0 && jn == 1) lower_row_visit_at(c, LW_ENUM_CHAIN_SHAPES, j);
+      }
     changed = 1;
   }
   return changed;

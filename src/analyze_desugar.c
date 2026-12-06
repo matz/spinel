@@ -2216,82 +2216,6 @@ static int ied_block_defs(const NodeTable *nt, int id, const int **stmts, int *n
    becomes the class_eval reopening those defs register through. Any other
    instance_eval whose block defines a method is refused: the method would
    land on no singleton the program can name. */
-/* `class << self; def extended(base) ... end; end` in a class or module body: the hook as `def self.extended`,
-   right after the singleton class block. The walk's firing of a hook finds a
-   hook as a def on self, and missed this spelling, so `extend Basic` never ran version_gem's
-   `base.extend(Api)`. */
-int desugar_sclass_hooks(Compiler *c) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0;
-  for (int owner = 0; owner < n0; owner++) {
-    NodeKind ok = nt_kind(nt, owner);
-    if (!nt_is_class_or_mod_kind(ok)) continue;
-    int body = nt_ref(nt, owner, "body");
-    if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
-    int n = 0; const int *st = nt_arr(nt, body, "body", &n);
-    int hooked = 0;
-    for (int i = 0; i < n && !hooked; i++) {
-      int sc = st[i];
-      if (nt_kind(nt, sc) != NK_SingletonClassNode || nt_kind(nt, nt_ref(nt, sc, "expression")) != NK_SelfNode) continue;
-      int sb = nt_ref(nt, sc, "body"), m = 0;
-      const int *ss = sb >= 0 && nt_kind(nt, sb) == NK_StatementsNode ? nt_arr(nt, sb, "body", &m) : NULL;
-      for (int j = 0; j < m; j++) {
-        const char *dn = nt_kind(nt, ss[j]) == NK_DefNode && nt_ref(nt, ss[j], "receiver") < 0 ? nt_str(nt, ss[j], "name") : NULL;
-        if (dn && (sp_streq(dn, "included") || sp_streq(dn, "extended") || sp_streq(dn, "prepended"))) hooked = 1;
-      }
-    }
-    if (!hooked) continue;
-    int *out = sp_xmalloc(sizeof(int) * (size_t)(2 * n + 1));
-    int no = 0;
-    for (int i = 0; i < n; i++) {
-      int sc = st[i];
-      out[no++] = sc;
-      if (nt_kind(nt, sc) != NK_SingletonClassNode || nt_kind(nt, nt_ref(nt, sc, "expression")) != NK_SelfNode) continue;
-      int sb = nt_ref(nt, sc, "body"), m = 0;
-      if (sb < 0 || nt_kind(nt, sb) != NK_StatementsNode) continue;
-      const int *ss = nt_arr(nt, sb, "body", &m);
-      int *keep = sp_xmalloc(sizeof(int) * (size_t)(m + 1)), *moved = sp_xmalloc(sizeof(int) * (size_t)(m + 1));
-      char *hidden = sp_xcalloc((size_t)(m + 1), 1);
-      int nk = 0, nm = 0, priv = 0;
-      for (int j = 0; j < m; j++) {
-        /* a bare `private` / `public` / `protected` sets the section the defs after it fall in */
-        if (nt_kind(nt, ss[j]) == NK_CallNode && nt_ref(nt, ss[j], "receiver") < 0 && nt_ref(nt, ss[j], "arguments") < 0) {
-          const char *vn = nt_str(nt, ss[j], "name");
-          if (vn && sp_streq(vn, "private")) priv = 1;
-          else if (vn && (sp_streq(vn, "public") || sp_streq(vn, "protected"))) priv = 0;
-        }
-        const char *dn = nt_kind(nt, ss[j]) == NK_DefNode && nt_ref(nt, ss[j], "receiver") < 0 ? nt_str(nt, ss[j], "name") : NULL;
-        if (dn && (sp_streq(dn, "included") || sp_streq(dn, "extended") || sp_streq(dn, "prepended"))) { hidden[nm] = (char)priv; moved[nm++] = ss[j]; }
-        else keep[nk++] = ss[j];
-      }
-      if (nm) {
-        nt_node_set_arr(nt, sb, "body", keep, nk);
-        for (int j = 0; j < nm; j++) {
-          nt_node_set_ref(nt, moved[j], "receiver", fwd_new_node_like(nt, moved[j], "SelfNode"));
-          out = sp_xrealloc(out, sizeof(int) * (size_t)(no + n + 2 * nm + 1));
-          out[no++] = moved[j];
-          /* (not public: the section that held it kept the hook private, as `private_class_method` does here) */
-          if (hidden[j]) {
-            int call = fwd_new_node_like(nt, moved[j], "CallNode"), args = fwd_new_node_like(nt, moved[j], "ArgumentsNode");
-            int sym = fwd_new_node_like(nt, moved[j], "SymbolNode");
-            nt_node_set_str(nt, sym, "value", nt_str(nt, moved[j], "name"));
-            nt_node_set_arr(nt, args, "arguments", &sym, 1);
-            nt_node_set_str(nt, call, "name", "private_class_method");
-            nt_node_set_ref(nt, call, "arguments", args);
-            out[no++] = call;
-          }
-        }
-        changed = 1;
-      }
-      free(keep); free(moved); free(hidden);
-      st = nt_arr(nt, body, "body", &n);
-    }
-    nt_node_set_arr(nt, body, "body", out, no);
-    free(out);
-  }
-  return changed;
-}
-
 /* `Socket::Constants::SOL_SOCKET` (excon's socket options): CRuby's Socket::Constants holds the same constants
    Socket does, so the read is `Socket::SOL_SOCKET`, which the run time's table answers (sp_sock_const). */
 int desugar_socket_constants(Compiler *c) {
@@ -19021,25 +18945,35 @@ static int ee_hook_extends_enumerable(const NodeTable *nt, const int *parent, in
       if (!sp_streq(own, mk)) continue;
       int bn = 0; const int *bb = ee_body_list(nt, m, &bn);
       for (int j = 0; j < bn; j++) {
-        int d = bb[j], dr = nt_kind(nt, d) == NK_DefNode ? nt_ref(nt, d, "receiver") : -1;
-        if (dr < 0 || nt_kind(nt, dr) != NK_SelfNode || !nt_str(nt, d, "name") || !sp_streq(nt_str(nt, d, "name"), hook)) continue;
-        int ps = nt_ref(nt, d, "parameters"), rn = 0;
-        const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
-        const char *pn = rn == 1 ? nt_str(nt, rq[0], "name") : NULL;
-        int hb = nt_ref(nt, d, "body"), hn = 0;
-        const int *hs = hb >= 0 && nt_kind(nt, hb) == NK_StatementsNode ? nt_arr(nt, hb, "body", &hn) : NULL;
-        if (!pn) continue;
-        for (int q = 0; q < hn; q++) {
-          int s = hs[q], sr = nt_kind(nt, s) == NK_CallNode ? nt_ref(nt, s, "receiver") : -1;
-          const char *sn = nt_kind(nt, s) == NK_CallNode ? nt_str(nt, s, "name") : NULL;
-          int blk = sn ? nt_ref(nt, s, "block") : -1, eb = sn ? class_eval_block(nt, s) : -1;
-          if (!sn || sr < 0 || nt_kind(nt, sr) != NK_LocalVariableReadNode || !nt_str(nt, sr, "name") ||
-              !sp_streq(nt_str(nt, sr, "name"), pn)) continue;
-          if (sp_streq(sn, "extend") && blk < 0 && ee_args_enumerable(nt, s)) return 1;
-          if (eb >= 0 && nt_ref(nt, eb, "parameters") < 0) {
-            int kb = nt_ref(nt, eb, "body"), kn = 0;
-            const int *ks = kb >= 0 && nt_kind(nt, kb) == NK_StatementsNode ? nt_arr(nt, kb, "body", &kn) : NULL;
-            for (int z = 0; z < kn; z++) if (ee_extends_enumerable(nt, ks[z], 0)) return 1;
+        int item = bb[j], sn = 0;
+        const int *sv = NULL;
+        if (nt_kind(nt, item) == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, item, "expression")) == NK_SelfNode) {
+          int sb = nt_ref(nt, item, "body");
+          sv = sb >= 0 && nt_kind(nt, sb) == NK_StatementsNode ? nt_arr(nt, sb, "body", &sn) : NULL;
+        }
+        for (int k = -1; k < sn; k++) {
+          int d = k < 0 ? item : sv[k];
+          if (nt_kind(nt, d) != NK_DefNode || !nt_str(nt, d, "name") || !sp_streq(nt_str(nt, d, "name"), hook)) continue;
+          int dr = nt_ref(nt, d, "receiver");
+          if (k < 0 ? (dr < 0 || nt_kind(nt, dr) != NK_SelfNode) : dr >= 0) continue;
+          int ps = nt_ref(nt, d, "parameters"), rn = 0;
+          const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+          const char *pn = rn == 1 ? nt_str(nt, rq[0], "name") : NULL;
+          int hb = nt_ref(nt, d, "body"), hn = 0;
+          const int *hs = hb >= 0 && nt_kind(nt, hb) == NK_StatementsNode ? nt_arr(nt, hb, "body", &hn) : NULL;
+          if (!pn) continue;
+          for (int q = 0; q < hn; q++) {
+            int s = hs[q], sr = nt_kind(nt, s) == NK_CallNode ? nt_ref(nt, s, "receiver") : -1;
+            const char *snm = nt_kind(nt, s) == NK_CallNode ? nt_str(nt, s, "name") : NULL;
+            int blk = snm ? nt_ref(nt, s, "block") : -1, eb = snm ? class_eval_block(nt, s) : -1;
+            if (!snm || sr < 0 || nt_kind(nt, sr) != NK_LocalVariableReadNode || !nt_str(nt, sr, "name") ||
+                !sp_streq(nt_str(nt, sr, "name"), pn)) continue;
+            if (sp_streq(snm, "extend") && blk < 0 && ee_args_enumerable(nt, s)) return 1;
+            if (eb >= 0 && nt_ref(nt, eb, "parameters") < 0) {
+              int kb = nt_ref(nt, eb, "body"), kn = 0;
+              const int *ks = kb >= 0 && nt_kind(nt, kb) == NK_StatementsNode ? nt_arr(nt, kb, "body", &kn) : NULL;
+              for (int z = 0; z < kn; z++) if (ee_extends_enumerable(nt, ks[z], 0)) return 1;
+            }
           }
         }
       }
@@ -31651,12 +31585,33 @@ static int scm_lift_attr_value(Compiler *c, NodeTable *nt, const int *parent, in
   return 1;
 }
 
+/* Is DefNode `d` a module mixin hook that lr_fire_mixin splices:
+   `def self.included/extended/prepended` in a module body, or
+   `def included/extended/prepended` inside `class << self` (in a module)
+   or `class << M`? */
+static int an_is_spliced_hook_def(const NodeTable *nt, const int *parent, int d) {
+  if (d < 0 || nt_kind(nt, d) != NK_DefNode) return 0;
+  const char *dn = nt_str(nt, d, "name");
+  if (!dn || (!sp_streq(dn, "included") && !sp_streq(dn, "extended") && !sp_streq(dn, "prepended"))) return 0;
+  int dr = nt_ref(nt, d, "receiver");
+  int holder = parent[d], owner = holder >= 0 ? parent[holder] : -1;
+  if (dr >= 0) return nt_kind(nt, dr) == NK_SelfNode && owner >= 0 && nt_kind(nt, owner) == NK_ModuleNode;
+  if (owner < 0 || nt_kind(nt, owner) != NK_SingletonClassNode) return 0;
+  int ex = nt_ref(nt, owner, "expression");
+  if (ex >= 0 && nt_kind(nt, ex) == NK_SelfNode) {
+    int sh = parent[owner], mod = sh >= 0 ? parent[sh] : -1;
+    return mod >= 0 && nt_kind(nt, mod) == NK_ModuleNode;
+  }
+  return ex >= 0 && nt_is_const_ref_kind(nt_kind(nt, ex));
+}
+
 /* Is node b the literal block of a class_eval, class_exec, module_eval or
    module_exec whose statements run in a class or module body, with that
    class as self? One with no receiver (or self) that is a statement of a
    class or module body; or a module's hook, `def self.included(base)`
-   (extended, prepended) whose body states `base.class_eval do ... end`,
-   which the walk splices into each including class's body as it fires the hook. */
+   (or `class << self; def included(base)` / extended / prepended) whose body
+   states `base.class_eval do ... end`, which the walk splices into each
+   including class's body as it fires the hook. */
 static int scm_body_eval_block(const NodeTable *nt, const int *parent, int b) {
   if (b < 0 || nt_kind(nt, b) != NK_BlockNode || nt_ref(nt, b, "parameters") >= 0) return 0;
   int call = parent[b];
@@ -31666,16 +31621,11 @@ static int scm_body_eval_block(const NodeTable *nt, const int *parent, int b) {
   if (st < 0 || nt_kind(nt, st) != NK_StatementsNode || owner < 0) return 0;
   if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode)
     return nt_is_class_or_mod_kind(nt_kind(nt, owner));
-  if (nt_kind(nt, rv) != NK_LocalVariableReadNode || nt_kind(nt, owner) != NK_DefNode) return 0;
-  const char *dn = nt_str(nt, owner, "name");
-  int dr = nt_ref(nt, owner, "receiver");
-  if (!dn || dr < 0 || nt_kind(nt, dr) != NK_SelfNode ||
-      (!sp_streq(dn, "included") && !sp_streq(dn, "extended") && !sp_streq(dn, "prepended"))) return 0;
+  if (nt_kind(nt, rv) != NK_LocalVariableReadNode || !an_is_spliced_hook_def(nt, parent, owner)) return 0;
   int ps = nt_ref(nt, owner, "parameters"), nr = 0;
   const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &nr) : NULL;
   const char *pn = nr == 1 ? nt_str(nt, rq[0], "name") : NULL;
-  int holder = parent[owner], mod = holder >= 0 ? parent[holder] : -1;
-  return pn && sp_streq(pn, nt_str(nt, rv, "name")) && mod >= 0 && nt_kind(nt, mod) == NK_ModuleNode;
+  return pn && sp_streq(pn, nt_str(nt, rv, "name"));
 }
 
 /* `x.singleton_class.<m>(...)` as statement id of the statements st (the
@@ -32018,23 +31968,20 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
         self_class = rnm && sp_streq(rnm, "class") && nt_ref(nt, recv, "arguments") < 0 &&
                      (rr < 0 || nt_kind(nt, rr) == NK_SelfNode);
       }
-      /* `base.class_eval do def m; end end` in a module's `self.included(base)`
-         or `self.extended(base)` hook: base is the including class, which the
-         walk's splice of the hook substitutes at the include site,
-         so the defs land on that class; leave the call for it */
+      /* `base.class_eval do def m; end end` in a module's mixin hook
+         (`def self.included(base)` or `class << self; def included(base)`):
+         base is the including class, which the walk's splice of the hook
+         substitutes at the include site, so the defs land on that class;
+         leave the call for it */
       int hook_base = 0;
       if (rk0 == NK_LocalVariableReadNode) {
         const char *bn = nt_str(nt, recv, "name");
         int d = parent[id];
         while (d >= 0 && nt_kind(nt, d) != NK_DefNode) d = parent[d];
-        if (d >= 0 && bn) {
-          const char *dn = nt_str(nt, d, "name");
-          int dr = nt_ref(nt, d, "receiver");
+        if (d >= 0 && bn && an_is_spliced_hook_def(nt, parent, d)) {
           int ps = nt_ref(nt, d, "parameters");
           int rn = 0; const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
-          hook_base = dn && (sp_streq(dn, "included") || sp_streq(dn, "extended")) &&
-                      dr >= 0 && nt_kind(nt, dr) == NK_SelfNode && rn == 1 &&
-                      nt_str(nt, rq[0], "name") && sp_streq(nt_str(nt, rq[0], "name"), bn);
+          hook_base = rn == 1 && nt_str(nt, rq[0], "name") && sp_streq(nt_str(nt, rq[0], "name"), bn);
         }
       }
       if (rk0 != NK_ConstantReadNode && rk0 != NK_ConstantPathNode && rk0 != NK_SelfNode &&
@@ -32239,44 +32186,120 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
 }
 
 
-/* Does the body of module node `m`, the one that defines the hook, define
-   singleton method `meth` (`def self.meth`, `module_function def meth`, or
-   `def meth` in its `class << self`, a visibility call around it or not)?
-   Only that body: another module of the same last name in another namespace
-   is not the hook's self. */
-static int incl_mod_singleton(const NodeTable *nt, int m, const char *meth) {
-  {
-    int body = class_def_body(nt, m);
-    int n = 0; const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
-    for (int k = 0; k < n; k++) {
-      int d = st[k], sn = 0;
-      const int *sv = NULL;
-      if (nt_kind(nt, d) == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, d, "expression")) == NK_SelfNode) {
-        int sb = nt_ref(nt, d, "body");
-        sv = sb >= 0 ? nt_arr(nt, sb, "body", &sn) : NULL;
-      }
-      for (int j = -1; j < sn; j++) {
-        int e = fwd_body_def(nt, j < 0 ? d : sv[j]);
-        if (e < 0 || !nt_str(nt, e, "name") || !sp_streq(nt_str(nt, e, "name"), meth)) continue;
-        int r = nt_ref(nt, e, "receiver");
-        const char *wrap = j < 0 && e != d ? nt_str(nt, d, "name") : NULL;
-        if (j >= 0 ? r < 0
-                   : (r >= 0 && nt_kind(nt, r) == NK_SelfNode) || (wrap && sp_streq(wrap, "module_function")))
-          return 1;
-      }
-    }
+/* (InclSubst, what the cloned hook body is rewritten with, is in
+   analyze_internal.h: the walk splices a hook at elab_fire_after) */
+
+/* Build a rooted ConstantPathNode chain (`::A::B::C`) from Ruby path `name`.
+   If `target >= 0`, writes the leaf directly onto `target` (preserving its
+   location, allocating only ancestor segments — never an orphan root).
+   If `target < 0`, allocates the leaf node like `like` and returns its id.
+   Returns -1 without allocating if `name` is not a valid constant path. */
+static int incl_build_const_path(NodeTable *nt, int target, int like, const char *name) {
+  if (!name || name[0] < 'A' || name[0] > 'Z') return -1;
+  for (const char *p = name; p && *p; ) {
+    const char *q = strstr(p, "::");
+    size_t len = q ? (size_t)(q - p) : strlen(p);
+    if (!len || p[0] < 'A' || p[0] > 'Z') return -1;
+    p = q ? q + 2 : NULL;
   }
-  return 0;
+  int k = -1;
+  for (const char *p = name; p && *p; ) {
+    const char *q = strstr(p, "::");
+    size_t len = q ? (size_t)(q - p) : strlen(p);
+    char *seg = strndup(p, len);
+    if (!seg) return -1;
+    int n;
+    if (!q && target >= 0) {
+      nt_node_reset_keep_loc(nt, target, "ConstantPathNode");
+      n = target;
+    } else {
+      n = fwd_new_node_like(nt, like, "ConstantPathNode");
+    }
+    if (n < 0) { free(seg); return -1; }
+    nt_node_set_str(nt, n, "name", seg);
+    nt_node_set_ref(nt, n, "parent", k);
+    free(seg);
+    k = n;
+    p = q ? q + 2 : NULL;
+  }
+  return k;
 }
 
-/* (InclSubst, what the cloned hook body is rewritten with, is in
-   analyze_internal.h: the walk splices a hook too, elab_fire_after) */
+/* Clone `is`'s module reference as a fresh receiver node (rooted path when
+   `is->mod_rooted` and the module has a Ruby name, else a clone of `is->mod`). */
+static int incl_make_mod_node(Compiler *c, NodeTable *nt, int like, const InclSubst *is) {
+  if (is->mod_rooted && is->mod_cls >= 0 && is->mod_cls < c->nclasses &&
+      !c->classes[is->mod_cls].is_anon_struct && !c->classes[is->mod_cls].is_singleton_of) {
+    int n = incl_build_const_path(nt, -1, like, class_ruby_name(c, is->mod_cls));
+    if (n >= 0) return n;
+  }
+  return nt_clone_subtree(nt, is->mod);
+}
+
+/* Overwrite `node` in place with a copy of `src` (preserving `node`'s source
+   location). Clones only `parent` when `src` is a ConstantPathNode, never
+   allocating an abandoned root clone in NodeTable. */
+static void incl_replace_node(NodeTable *nt, int node, int src) {
+  if (src < 0) { nt_node_reset_keep_loc(nt, node, "SelfNode"); return; }
+  NodeKind sk = nt_kind(nt, src);
+  const char *ty = nt_type(nt, src);
+  const char *nm = nt_key_name(nt, src);
+  char *nm_copy = nm ? sp_xstrdup(nm) : NULL;
+  int par = sk == NK_ConstantPathNode ? nt_ref(nt, src, "parent") : -1;
+  int par_clone = par >= 0 ? nt_clone_subtree(nt, par) : -1;
+  long long ldepth = sk == NK_LocalVariableReadNode ? nt_int(nt, src, "depth", -1) : -1;
+  nt_node_reset_keep_loc(nt, node, ty);
+  if (nm_copy) { nt_node_set_str(nt, node, "name", nm_copy); free(nm_copy); }
+  if (sk == NK_ConstantPathNode) nt_node_set_ref(nt, node, "parent", par_clone);
+  if (ldepth >= 0) nt_node_set_int(nt, node, "depth", ldepth);
+}
+
+/* Overwrite `node` in place with `is`'s module reference (zero orphan root). */
+static void incl_replace_with_mod(Compiler *c, NodeTable *nt, int node, const InclSubst *is) {
+  if (is->mod_rooted && is->mod_cls >= 0 && is->mod_cls < c->nclasses &&
+      !c->classes[is->mod_cls].is_anon_struct && !c->classes[is->mod_cls].is_singleton_of) {
+    if (incl_build_const_path(nt, node, node, class_ruby_name(c, is->mod_cls)) >= 0) return;
+  }
+  incl_replace_node(nt, node, is->mod);
+}
+
+/* Read-only identity / naming / type queries on the hook's `base` parameter:
+   these work identically on a runtime Class/Module value (so by themselves
+   they do not force a hook to be spliced into a reopening, incl_hook_acts_on_param)
+   and must keep their receiver when spliced (incl_subst, e.g. `base == Foo`
+   becomes `C == Foo`, never bare `==`). */
+static int incl_param_identity_query(const char *nm) {
+  return nm && (sp_streq(nm, "name") || sp_streq(nm, "to_s") || sp_streq(nm, "inspect") ||
+                sp_streq(nm, "==") || sp_streq(nm, "!=") || sp_streq(nm, "===") ||
+                sp_streq(nm, "<") || sp_streq(nm, "<=") || sp_streq(nm, ">") || sp_streq(nm, ">=") ||
+                sp_streq(nm, "<=>") || sp_streq(nm, "equal?") || sp_streq(nm, "eql?") ||
+                sp_streq(nm, "hash") || sp_streq(nm, "object_id") || sp_streq(nm, "frozen?") ||
+                sp_streq(nm, "nil?") || sp_streq(nm, "is_a?") || sp_streq(nm, "kind_of?") ||
+                sp_streq(nm, "instance_of?") || is_class_query(nm));
+}
+
+/* All introspection queries on `base` whose receiver must be preserved during
+   hook splicing (so `base.name`, `base == Foo`, `base.ancestors`,
+   `base.const_get(:X)` become `C.<m>` rather than stripping `base.`).
+   Superset of incl_param_identity_query: the class-table readers here
+   (ancestors, superclass, instance_methods, const_get, ...) still count as
+   acting on `base` in incl_hook_acts_on_param so a hook reading them gets
+   the concrete class constant via splicing when needed. */
+static int incl_param_introspect(const char *nm) {
+  return incl_param_identity_query(nm) ||
+         (nm && (sp_streq(nm, "ancestors") || sp_streq(nm, "superclass") ||
+                 sp_streq(nm, "included_modules") || sp_streq(nm, "subclasses") ||
+                 sp_streq(nm, "descendants") || sp_streq(nm, "instance_methods") ||
+                 sp_streq(nm, "public_instance_methods") || sp_streq(nm, "private_instance_methods") ||
+                 sp_streq(nm, "protected_instance_methods") || sp_streq(nm, "const_get") ||
+                 sp_streq(nm, "const_defined?") || sp_streq(nm, "constants")));
+}
 
 /* `note(x)` -> `M.__send__(:note, x)`: a receiverless call of the module's
    own singleton method, which self (the module) answers in the hook.
    __send__, as the method may be private. */
-static void incl_call_on_mod(NodeTable *nt, int node, const InclSubst *is) {
-  int recv = nt_clone_subtree(nt, is->mod);
+static void incl_call_on_mod(Compiler *c, NodeTable *nt, int node, const InclSubst *is) {
+  int recv = incl_make_mod_node(c, nt, node, is);
   int sym = fwd_new_node_like(nt, node, "SymbolNode");
   if (recv < 0 || sym < 0) return;
   nt_node_set_str(nt, sym, "value", nt_str(nt, node, "name"));
@@ -32306,29 +32329,26 @@ static void incl_call_on_mod(NodeTable *nt, int node, const InclSubst *is) {
    ivar, `M.instance_variable_get(:@x)` / `M.instance_variable_set(:@x, v)`,
    which desugar_const_ivar_access gives the module's slot. Spliced into the
    includer's body as it was, it was the includer's. */
-static void incl_mod_ivar(NodeTable *nt, int node, const InclSubst *is) {
+static void incl_mod_ivar(Compiler *c, NodeTable *nt, int node, const InclSubst *is) {
   NodeKind k = nt_kind(nt, node);
   char iv[256];
   snprintf(iv, sizeof iv, "%s", nt_str(nt, node, "name") ? nt_str(nt, node, "name") : "");
   int v = k == NK_InstanceVariableWriteNode ? nt_ref(nt, node, "value") : -1;
-  int line = (int)nt_int(nt, node, "node_line", 0), file = (int)nt_int(nt, node, "node_file", 0);
   int sym = fwd_new_node_like(nt, node, "SymbolNode");
   nt_node_set_str(nt, sym, "value", iv);
   /* the module as the include names it (`include Outer::Ext` too) */
-  int recv = nt_clone_subtree(nt, is->mod);
+  int recv = incl_make_mod_node(c, nt, node, is);
   int av[2] = { sym, v };
   int args = fwd_new_node_like(nt, node, "ArgumentsNode");
   nt_node_set_arr(nt, args, "arguments", av, v >= 0 ? 2 : 1);
-  nt_node_reset(nt, node, "CallNode");
+  nt_node_reset_keep_loc(nt, node, "CallNode");
   nt_node_set_str(nt, node, "name", v >= 0 ? "instance_variable_set" : "instance_variable_get");
   nt_node_set_ref(nt, node, "receiver", recv);
   nt_node_set_ref(nt, node, "arguments", args);
   nt_node_set_ref(nt, node, "block", -1);
-  if (line) nt_node_set_int(nt, node, "node_line", line);
-  if (file) nt_node_set_int(nt, node, "node_file", file);
 }
 
-void incl_subst(const Compiler *c, NodeTable *nt, int node, const InclSubst *is, int self_mod) {
+void incl_subst(Compiler *c, NodeTable *nt, int node, const InclSubst *is, int self_mod) {
   if (node < 0) return;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_DefNode || class_def_opens_frame(nt, node)) return;
@@ -32340,7 +32360,7 @@ void incl_subst(const Compiler *c, NodeTable *nt, int node, const InclSubst *is,
   }
   if (self_mod && is->mod >= 0 && (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableReadNode)) {
     if (k == NK_InstanceVariableWriteNode) incl_subst(c, nt, nt_ref(nt, node, "value"), is, self_mod);
-    incl_mod_ivar(nt, node, is);
+    incl_mod_ivar(c, nt, node, is);
     return;
   }
   int blk = -1, blk_self_mod = self_mod;
@@ -32351,21 +32371,15 @@ void incl_subst(const Compiler *c, NodeTable *nt, int node, const InclSubst *is,
     if (cm && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
         (is_eval_exec_family(cm) || sp_streq(cm, "define_method") ||
          sp_streq(cm, "define_singleton_method"))) blk_self_mod = 0;
-    /* the module's own introspection reads the class: `base.name` */
-    int introspect = cm && (sp_streq(cm, "name") || sp_streq(cm, "to_s") || sp_streq(cm, "inspect") ||
-                            sp_streq(cm, "ancestors") || sp_streq(cm, "superclass") ||
-                            sp_streq(cm, "instance_methods") || sp_streq(cm, "const_get"));
     if ((r < 0 || nt_kind(nt, r) == NK_SelfNode) && self_mod && cm &&
-        incl_mod_singleton(nt, is->hook_mod, cm))
-      incl_call_on_mod(nt, node, is);
-    else if (r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode && !introspect &&
+        elab_has_singleton_method(c, is->mod_cls, cm, is->p))
+      incl_call_on_mod(c, nt, node, is);
+    else if (r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode && !incl_param_introspect(cm) &&
              nt_str(nt, r, "name") && sp_streq(nt_str(nt, r, "name"), is->param)) {
-      /* `base.class` keeps its receiver, which becomes the class below:
-         bare, `class` is the keyword. So does a writer, `base.x = v`: the
-         class's own singleton accessor (or `def self.x=`) answers
-         `Base.x = v` in the body, where a bare `x=(v)` named a method no
-         class has. */
-      if (!sp_streq(cm, "class") && !nt_int(nt, node, "attr_write", 0)) nt_node_set_ref(nt, node, "receiver", -1);
+      /* a writer (`base.x = v`) keeps its receiver, which becomes the class
+         below: the class's own singleton accessor answers `Base.x = v` in
+         the body, where a bare `x=(v)` named a method no class has. */
+      if (!nt_int(nt, node, "attr_write", 0)) nt_node_set_ref(nt, node, "receiver", -1);
     }
   }
   /* the hook's super reaches Module#included, #extended or #prepended,
@@ -32383,33 +32397,12 @@ void incl_subst(const Compiler *c, NodeTable *nt, int node, const InclSubst *is,
     return;
   }
   if (k == NK_SelfNode && self_mod) {
-    int line = (int)nt_int(nt, node, "node_line", 0);
-    int file = (int)nt_int(nt, node, "node_file", 0);
-    int cp = nt_clone_subtree(nt, is->mod);
-    if (cp < 0) return;
-    nt_node_reset(nt, node, nt_type(nt, cp));
-    nt_node_set_str(nt, node, "name", key_name(c, cp));
-    nt_node_set_ref(nt, node, "parent", nt_ref(nt, cp, "parent"));
-    if (line) nt_node_set_int(nt, node, "node_line", line);
-    if (file) nt_node_set_int(nt, node, "node_file", file);
+    incl_replace_with_mod(c, nt, node, is);
     return;
   }
   if (k == NK_LocalVariableReadNode && nt_str(nt, node, "name") &&
       sp_streq(nt_str(nt, node, "name"), is->param)) {
-    if (is->cls_node >= 0) {   /* (as self becomes the module above) */
-      int line = (int)nt_int(nt, node, "node_line", 0), file = (int)nt_int(nt, node, "node_file", 0);
-      int cp = nt_clone_subtree(nt, is->cls_node);
-      if (cp < 0) return;
-      nt_node_reset(nt, node, nt_type(nt, cp));
-      nt_node_set_str(nt, node, "name", key_name(c, cp));
-      nt_node_set_ref(nt, node, "parent", nt_ref(nt, cp, "parent"));
-      if (line) nt_node_set_int(nt, node, "node_line", line);
-      if (file) nt_node_set_int(nt, node, "node_file", file);
-      return;
-    }
-    if (!is->cls) { nt_node_reset(nt, node, "SelfNode"); return; }
-    nt_node_reset(nt, node, "ConstantReadNode");
-    nt_node_set_str(nt, node, "name", is->cls);
+    incl_replace_node(nt, node, is->cls_node);
     return;
   }
   if (k == NK_SingletonClassNode) {
@@ -32526,7 +32519,7 @@ void incl_detach_shell(NodeTable *nt, int node, const int *out, int no) {
 /* Does the hook body hold a `return` that leaves the hook? Spliced into the
    class body it would end the program instead. A `def`, a lambda or a
    define_method block is a method of its own: its `return` stays inside. */
-int incl_hook_returns(const NodeTable *nt, int node) {
+static int incl_hook_returns(const NodeTable *nt, int node) {
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_ReturnNode) return 1;
@@ -32612,9 +32605,7 @@ int incl_hook_acts_on_param(const NodeTable *nt, int node, const char *param) {
   if (k == NK_CallNode) {
     int r = nt_ref(nt, node, "receiver");
     const char *cn = nt_str(nt, node, "name"), *rn = r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode ? nt_str(nt, r, "name") : NULL;
-    if (rn && param && sp_streq(rn, param) &&
-        !(cn && (sp_streq(cn, "name") || sp_streq(cn, "to_s") || sp_streq(cn, "inspect") || sp_streq(cn, "==") ||
-                 sp_streq(cn, "!=") || sp_streq(cn, "equal?") || sp_streq(cn, "hash") || is_class_query(cn))))
+    if (rn && param && sp_streq(rn, param) && !incl_param_identity_query(cn))
       return 1;
   }
   int nr = nt_num_refs(nt, node);
@@ -32632,36 +32623,14 @@ int incl_hook_acts_on_param(const NodeTable *nt, int node, const char *param) {
 
 /* Is the hook body called as the method it is, rather than spliced? One
    with a `return`; and one that names the module's own ivar and makes
-   nothing of the includer, which a called method could not make. */
-int incl_hook_called(const NodeTable *nt, int body, const char *param) {
-  return incl_hook_returns(nt, body) || (incl_hook_own_ivar(nt, body) && !incl_hook_acts_on_param(nt, body, param));
-}
-
-
-
-/* The text of constant path `node` (`A::B`, a leading `::` kept) into buf. */
-static void incl_path_text(const NodeTable *nt, int node, char *buf, size_t cap) {
-  const char *nm = nt_str(nt, node, "name");
-  if (nt_kind(nt, node) != NK_ConstantPathNode) { snprintf(buf, cap, "%s", nm ? nm : "?"); return; }
-  int par = nt_ref(nt, node, "parent");
-  char head[512] = "";
-  if (par >= 0) incl_path_text(nt, par, head, sizeof head);
-  snprintf(buf, cap, "%s::%s", head, nm ? nm : "?");
-}
-
-/* The qualified name of class or module node `m` (`Outer::Ext`): the
-   enclosing class and module paths, outermost first, then its own; a path
-   written from the root (`module ::Ext`) stands alone. */
-static void incl_qualified(const NodeTable *nt, const int *parent, int m, char *buf, size_t cap) {
-  char own[512];
-  incl_path_text(nt, nt_ref(nt, m, "constant_path"), own, sizeof own);
-  if (own[0] == ':') { snprintf(buf, cap, "%s", own + 2); return; }
-  int a = parent[m];
-  while (a >= 0 && !class_def_opens_cref(nt, a)) a = parent[a];
-  if (a < 0) { snprintf(buf, cap, "%s", own); return; }
-  char outer[1024];
-  incl_qualified(nt, parent, a, outer, sizeof outer);
-  snprintf(buf, cap, "%s::%s", outer, own);
+   nothing of the includer, which a called method could not make.
+   `acts_known` is 0 or 1 when the caller already ran incl_hook_acts_on_param,
+   or -1 to compute it lazily only if the hook touches its own ivars. */
+int incl_hook_called(const NodeTable *nt, int body, const char *param, int acts_known) {
+  if (incl_hook_returns(nt, body)) return 1;
+  if (acts_known == 1) return 0;
+  if (!incl_hook_own_ivar(nt, body)) return 0;
+  return !(acts_known == 0 ? 0 : (param && incl_hook_acts_on_param(nt, body, param)));
 }
 
 /* ---- Object's and Module's methods on self in a class body ----
@@ -32839,7 +32808,8 @@ static int cb_give_self(Compiler *c, NodeTable *nt, int node, const char *builti
    body: a bare Object or Module method among them has the class for self,
    as one written in the body has (cb_walk_give_self gave it at
    the class's header). */
-int incl_give_self(Compiler *c, NodeTable *nt, int node, const char *cname) {
+int incl_give_self(Compiler *c, NodeTable *nt, int node, int cls) {
+  const char *cname = cls >= 0 && cls < c->nclasses && !c->classes[cls].is_anon_struct ? c->classes[cls].name : NULL;
   return cb_give_self(c, nt, node, NULL, 0, cname, 0);
 }
 
@@ -38914,12 +38884,29 @@ int desugar_const_ivar_access(Compiler *c) {
     int m = mn ? civ_target_body(nt, mn) : -1, body = class_def_body(nt, mod), bn = 0;
     const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
     for (int j = 0; m >= 0 && j < bn; j++) {
-      int d = bb[j], dr = nt_kind(nt, d) == NK_DefNode ? nt_ref(nt, d, "receiver") : -1;
-      const char *dn = dr >= 0 ? nt_str(nt, d, "name") : NULL;
-      if (!dn || nt_kind(nt, dr) != NK_SelfNode ||
-          (!sp_streq(dn, "included") && !sp_streq(dn, "extended") && !sp_streq(dn, "prepended"))) continue;
-      int hb = nt_ref(nt, d, "body");   /* (read before the accessors are added: the add may move the body's array) */
-      if (civ_hook_ivars(nt, m, hb)) { changed = 1; bb = nt_arr(nt, body, "body", &bn); }
+      int item = bb[j], sn = 0;
+      const int *sv = NULL;
+      if (nt_kind(nt, item) == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, item, "expression")) == NK_SelfNode) {
+        int sb = nt_ref(nt, item, "body");
+        sv = sb >= 0 && nt_kind(nt, sb) == NK_StatementsNode ? nt_arr(nt, sb, "body", &sn) : NULL;
+      }
+      for (int k = -1; k < sn; k++) {
+        int d = k < 0 ? item : sv[k];
+        if (nt_kind(nt, d) != NK_DefNode) continue;
+        int dr = nt_ref(nt, d, "receiver");
+        if (k < 0 ? (dr < 0 || nt_kind(nt, dr) != NK_SelfNode) : dr >= 0) continue;
+        const char *dn = nt_str(nt, d, "name");
+        if (!dn || (!sp_streq(dn, "included") && !sp_streq(dn, "extended") && !sp_streq(dn, "prepended"))) continue;
+        int hb = nt_ref(nt, d, "body");   /* (read before the accessors are added: the add may move the body's array) */
+        if (civ_hook_ivars(nt, m, hb)) {
+          changed = 1;
+          bb = nt_arr(nt, body, "body", &bn);
+          if (k >= 0) {
+            int sb = nt_ref(nt, item, "body");
+            sv = sb >= 0 && nt_kind(nt, sb) == NK_StatementsNode ? nt_arr(nt, sb, "body", &sn) : NULL;
+          }
+        }
+      }
     }
   }
   for (int id = 0; id < n0; id++) {
@@ -44598,11 +44585,18 @@ static int bib_walk(Compiler *c, int n, const char *cn) {
   NodeKind k = nt_kind(nt, n);
   if (nt_is_module_body_kind(k)) return 0;
   if (k == NK_DefNode && nt_ref(nt, n, "receiver") >= 0) return 0;
-  if (nt_is_block_kind(k)) return 0;
-  int changed = 0;
-  if (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0) {
+  int changed = 0, skip_blk = -1;
+  if (k == NK_CallNode) {
     const char *nm = nt_str(nt, n, "name");
-    if (nm && builtin_instance_method_known(cn, nm) && !builtin_instance_method_known("Object", nm) &&
+    int r = nt_ref(nt, n, "receiver");
+    int blk = nt_ref(nt, n, "block");
+    /* A block passed to a self-rebinding call (instance_eval, class_eval,
+       define_method, Class.new, ...) runs under a different `self`, so do
+       not rewrite bare calls inside it; ordinary iterator/closure blocks
+       keep `self` (and block-param shadowing is already LocalVariableReadNode). */
+    const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && is_block_self_call(rn, nm)) skip_blk = blk;
+    if (r < 0 && nm && builtin_instance_method_known(cn, nm) && !builtin_instance_method_known("Object", nm) &&
         !bib_user_defines(c, cn, nm)) {
       int self = nt_new_node(nt, "SelfNode");
       nt_node_set_int(nt, self, "node_line", nt_int(nt, n, "node_line", 0));
@@ -44614,7 +44608,7 @@ static int bib_walk(Compiler *c, int n, const char *cn) {
   }
   int nr = nt_num_refs(nt, n); int refs[64]; if (nr > 64) nr = 64;
   for (int j = 0; j < nr; j++) refs[j] = nt_ref_at(nt, n, j);
-  for (int j = 0; j < nr; j++) changed |= bib_walk(c, refs[j], cn);
+  for (int j = 0; j < nr; j++) if (refs[j] != skip_blk) changed |= bib_walk(c, refs[j], cn);
   for (int j = 0; j < nt->nodes[n].na; j++) {
     int an = nt->nodes[n].a[j].n;
     if (an <= 0) continue;

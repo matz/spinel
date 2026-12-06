@@ -10163,6 +10163,12 @@ static int container_local_seen(ContainerLiterals *out, int scope, const char *n
   }
   return 0;
 }
+/* The same for the call `call`, whose answers the walk follows
+   (container_literals, a call of a method of the program): kept among the
+   locals' visits under a scope no local has, one per call node. */
+static int container_call_seen(ContainerLiterals *out, int call, int depth) {
+  return container_local_seen(out, -2 - call, "", depth);
+}
 
 /* The container literals local `nm` of scope sc can hold (container_literals,
    a local's read): its writes' values, and for a method's parameter what its
@@ -10494,6 +10500,12 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
     if (out->builders) {
       int targets[CPT_MAX], ntg = cplan_entries(c, n, targets, CPT_MAX);
       if (ntg > 0) {
+        /* each call once per walk, as each local is: what a call's answers
+           hand on is the call's own (its targets, their answers, its
+           arguments), so a visit another one bounds adds no literal. A
+           chain of methods answering calls was otherwise followed once
+           per path to each call */
+        if (container_call_seen(out, n, depth)) return;
         for (int t = 0; t < ntg; t++) {
           int lv[16];
           int nl = targets[t] >= 0 ? method_value_leaves_or_nil(c, targets[t], lv, 16) : 0;

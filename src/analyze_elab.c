@@ -298,7 +298,7 @@ struct LoadRecord {
   /* lr_const_seen's and lr_const_final's facts of every written name (lr_final_index), and what they are of */
   struct LrFinal { const char *name; int writes, headers, next; unsigned char unseen, removed; } *fin; int nfin, cfin, *fin_head;
   struct { int builds, nst; long entries; const int *at; unsigned ver; unsigned long edits; } fin_of;
-  unsigned char fin_calls;   /* ...1 when a remove_const or a send names no name the record reads: no name is final */
+  unsigned char fin_calls;   /* ...1 when a remove_const names no name the record reads: no name is final */
   int runs_of, runs_ncls, nrun, *rend;  /* lr_run_points: the build/classes/hgen its bits are of, how many statements run code, each region's end */
   unsigned long runs_hgen;
   int *rinst;                /* ...from which statement on an object of each class may exist (lr_rta) */
@@ -18135,13 +18135,17 @@ static void lr_final_index(Compiler *c) {
       if (e < 0 || r->st[e].region != 0) f->unseen = 1;
     }
   }
-  /* a remove_const, a literal const_set/autoload (not ordered by the record),
-     and a send of a name the record cannot read */
+  /* a remove_const, and a literal const_set/autoload (not ordered by the
+     record). A send of a name the record cannot read is left out: one of two
+     or more arguments, or a splat, may be a const_set or an autoload, and
+     elab_consts_by_value takes that for a write of any name (lr_const_seen);
+     the one constant writer of fewer, remove_const, Spinel's dispatch of a
+     computed name does not reach (it raises NoMethodError) */
   NT_FOREACH_KIND(nt, NK_CallNode, n) {
     int ac = 0, a = 0;
     const int *av = call_args(nt, n, &ac);
     const char *m = call_sent_name(nt, n, &a);
-    if (!m) { r->fin_calls = 1; continue; }
+    if (!m) continue;
     if (is_const_set_name(m) || is_autoload_name(m)) {
       const char *k = lr_call_const_name(nt, n, 1);
       if (k) {

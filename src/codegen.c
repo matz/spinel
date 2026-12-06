@@ -4212,11 +4212,11 @@ static void cm_self_cls_visit(Compiler *c, CmSelfClsWalk *w, int si) {
       if (cplan_rt_site(c, s->class_id) && nt_kind(c->nt, nid) == NK_CallNode && nt_ref(c->nt, nid, "receiver") < 0 &&
           (is_new_name(nt_str(c->nt, nid, "name")) || allocate_on_own_class(c, nid) >= 0)) { ans = 1; break; }
       NodeKind ty_k = nt_kind(c->nt, nid);
+      /* a method-table edit by a run-time name edits the class it is called on (dedit_edit_call) */
+      if (ty_k == NK_CallNode && dedit_edit_call(c, nid)) { ans = 1; break; }
       if (ty_k == NK_CallNode && nt_ref(c->nt, nid, "receiver") < 0) {
         const char *nm = nt_str(c->nt, nid, "name");
         if (nm && sp_streq(nm, "name")) ans = 1;
-        /* an undef_method or remove_method by a run-time name edits the class it is called on (dedit_edit_call) */
-        else if (dedit_edit_call(c, nid)) ans = 1;
         /* a bare call to a class method that reads its receiving class
            hands it this one's */
         else if (nm) {

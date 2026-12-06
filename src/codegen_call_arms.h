@@ -232,8 +232,12 @@ int refl_md_dynamic_used(Compiler *c);
    the call (1 an undef, 2 a remove), whether the program has one, the run's side (the edit log and the
    method_defined? table's reader of it, written after sp_class_ancestors), and the call's code (0 where it is none
    of them) */
+enum { DEDIT_UNDEF = 1, DEDIT_REMOVE, DEDIT_VIS };
 int dedit_edit_call(Compiler *c, int id);
 int dedit_edit_used(Compiler *c);
+/* the call cplan_runtime_send_what asks as master did, ignoring the log's visibility edit (dedit_refuse_unsupported) */
+extern int g_dedit_send_refusal;
+const char *cplan_runtime_send_refused(Compiler *c, int id);   /* master's words for a send whose name is a value, or NULL */
 void emit_dedit_runtime(Compiler *c, Buf *b);
 int emit_dedit_undef(Compiler *c, int id, Buf *b);
 /* ...the sites it reaches: whether the program has one (read where the code
@@ -244,6 +248,10 @@ int emit_dedit_undef(Compiler *c, int id, Buf *b);
 int dedit_on(Compiler *c);
 void emit_dedit_entry(Compiler *c, const Scope *s, const char *self, int spliced, Buf *b);
 int emit_dedit_observer(Compiler *c, int id, Buf *b);
+/* ...a call from outside a visibility edit may close, which checks the log ahead of the call (0 where call id is
+   none), and whether a call is one CRuby lets reach a private or protected method (self's, a send's) */
+int emit_dedit_site(Compiler *c, int id, Buf *b);
+int dedit_call_vis_exempt(const NodeTable *nt, int id);
 void emit_dedit_late(Compiler *c, Buf *b);
 /* The version cells the method_defined? table's guarded rows read, each
    passed to keep: none where the table is not written (ver_cells_settle) */

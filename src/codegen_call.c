@@ -26605,6 +26605,10 @@ static int call_vis_exempt(const NodeTable *nt, int id, int recv) {
          nt_int(nt, id, "dyn_arm", 0) || nt_ignore_visibility(nt, id);
 }
 
+/* See codegen_call_arms.h. */
+int dedit_call_vis_exempt(const NodeTable *nt, int id) {
+  return !nt_str(nt, id, "vis_enforce") && call_vis_exempt(nt, id, nt_ref(nt, id, "receiver"));
+}
 /* --plan-check: a call refused for its visibility binds no method */
 int emit_vis_refusal(Compiler *c, int id, Buf *b) {
   int r = emit_vis_refusal_x(c, id, b, 0, -1);
@@ -33241,6 +33245,8 @@ static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
 }
 
 void emit_call(Compiler *c, int id, Buf *b) {
+  /* a call from outside where a visibility edit by a run-time name may close the method (emit_dedit_site) */
+  if (emit_dedit_site(c, id, b)) return;
   if (emit_call_builtin_split_arm(c, id, b)) return;
   if (upl_call_site(c, id)) {
     int sv = g_upl_wrapped;
@@ -33424,6 +33430,9 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
      its raise (dm_name): the plan's refusal, where the method it is in can
      run (a macro form expands it for no name) */
   if (nt_str(c->nt, id, "dm_name")) refuse_from_plan(c, id, CRF_LIMIT, "refuse-limit");
+  /* a method-table edit by a name the run gives past an undef or a remove (emit_dedit_undef; theirs are
+     emit_call_kernel_arms') */
+  if (dedit_edit_call(c, id) >= DEDIT_VIS && emit_dedit_undef(c, id, b)) return;
   if (emit_call_recv_held_first(c, id, b)) return;
   if (g_plan_check) ucall_emitted(id);
   if (g_repr_check) repr_check_ask(c, id);

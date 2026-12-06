@@ -1,0 +1,17 @@
+["alpha", "alpha"]
+NoMethodError: private method 'alpha' called for an instance of Base
+NoMethodError: private method 'alpha' called for an instance of Kid
+"alpha"
+[false, false]
+[true, false, true]
+NoMethodError: private method 'beta' called for an instance of Base
+"kid beta"
+NoMethodError: protected method 'gamma' called for an instance of Base
+"gamma"
+NoMethodError: protected method 'gamma' called for an instance of Base
+[true, true]
+"alpha"
+"alpha"
+NoMethodError: private method 'alpha' called for an instance of Kid
+"alpha"
+undefined method 'missing' for class 'Base'

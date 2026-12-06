@@ -1,0 +1,4 @@
+"hi"
+"hi from inside"
+NoMethodError: private method 'hi' called for an instance of Crate
+[true, true]

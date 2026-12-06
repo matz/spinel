@@ -2802,6 +2802,10 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/unsupported_node_kind.rb:10: warning: regex literal in condition
 spinel: test/reject/unsupported_node_kind.rb:5: unsupported condition (non-bool): FlipFlopNode at test/reject/unsupported_node_kind.rb:5:8
 spinel: 1 refusal, nothing written
+== test/reject/visibility_runtime_name_attr.rb [default] rc=1
+spinel: test/reject/visibility_runtime_name_attr.rb:7: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `send`) recv=SelfNode/ty48 argc=2 arg0ty7
+== test/reject/visibility_runtime_name_attr.rb [promote] rc=1
+spinel: test/reject/visibility_runtime_name_attr.rb:7: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `send`) recv=SelfNode/ty48 argc=2 arg0ty7
 == test/reject/writer_hold_when_split_declines.rb [default] rc=1
 spinel: test/reject/writer_hold_when_split_declines.rb:75: undefined method 'title' for a Class: no class in the program defines a class method 'title' (NoMethodError)
 spinel: 1 refusal, nothing written

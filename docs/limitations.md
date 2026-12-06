@@ -877,6 +877,19 @@ the member:
   are references (a builtin's, a module's), takes other C types, another
   visibility, optional, keyword or block arguments, or yields, or where the
   program has a `method_removed`; the call returns nil, not the class.
+  `private(name)`, `public(name)` or `protected(name)` of the same shape, or a
+  `send(visibility, name)` whose visibility is a value each of whose sources
+  spells one of the three (a literal, a local, a method's answer), sets the
+  method's visibility in the class the call runs on: a call of it from
+  outside there and below raises NoMethodError in CRuby's words (a protected
+  one answers a caller whose self is of the class), a call from inside runs
+  it, a subclass's own definition keeps its visibility, the reflective calls
+  answer the visibility the run gave, and a name no method has raises
+  NameError. Where a name it may give is one the log cannot serve (the
+  shapes refused for the undef, a call from outside on a receiver that is
+  not a program object, a `&.` or `&:name` call of it, or `instance_methods`
+  in the program), a `send` form master refused is refused, and any other
+  raises NotImplementedError where it runs; the call returns nil.
 - **`String#then` / `#yield_self` with a callable block** -- a non-literal
   `&proc` is refused in both builds: the builtin emitter cannot invoke it while
   preserving its returned String's identity. Use a literal block. Literal blocks,

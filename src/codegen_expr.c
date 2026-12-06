@@ -2039,6 +2039,8 @@ void emit_expr(Compiler *c, int id, Buf *b) {
   if (emit_const_class_call_wrap(c, id, b, emit_expr)) return;
   /* a respond_to? or its kin where a run-time undef may take the name */
   if (emit_dedit_observer(c, id, b)) return;
+  /* a method-table edit by a name the run gives past an undef or a remove (emit_dedit_undef), ahead of a send's arms */
+  if (dedit_edit_call(c, id) >= DEDIT_VIS && emit_dedit_undef(c, id, b)) return;
   /* --defer-refusals: an identity Set's value checked where it arrives */
   /* an argument of a call re-emitted as its builtin sees the reopenings */
   if (g_io_skip_reopen && id != g_io_skip_node) {

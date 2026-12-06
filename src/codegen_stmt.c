@@ -18382,6 +18382,14 @@ static int emit_alias_absent(Compiler *c, int id, Buf *b, int indent) {
 static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, NodeKind ty_k) {
   refuse_prepass_at_emit(c, id);
   if (ty_k != NK_CallNode) return 0;
+  /* a method-table edit by a name the run gives past an undef or a remove (emit_dedit_undef) */
+  if (dedit_edit_call(c, id) >= DEDIT_VIS) {
+    Buf eb; memset(&eb, 0, sizeof eb);
+    int ok = emit_dedit_undef(c, id, &eb);
+    if (ok) { emit_indent(b, indent); buf_printf(b, "(void)%s;\n", eb.p); }
+    free(eb.p);
+    if (ok) return 1;
+  }
   /* `include M` that runs the class's own `def self.include` (the load
      record marks it, with the definition it finds there): a method that
      may reach a builtin mixin itself (a super, another mixin call, a bound

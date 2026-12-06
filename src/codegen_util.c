@@ -7673,48 +7673,27 @@ int eq_family(TyKind t) {
 /* The modules class index k includes, by the `include` statements of its
    bodies as written (a module with no methods transplants nothing, so the
    analysis's included_mods misses it) and by what the analysis recorded. */
-static int tmc_body_includes(const Compiler *c, int k, int mod) {
-  const NodeTable *nt = c->nt;
-  const char *kn = c->classes[k].name, *mn = c->classes[mod].name;
-  if (!kn || !mn) return 0;
-  int ndk = 0; const NodeKind *dk = class_def_kinds(&ndk);
-  for (int dh = 0; dh < ndk; dh++)
-    for (int m = comp_kind_first((Compiler *)c, dk[dh]); m >= 0; m = comp_kind_next((Compiler *)c, m)) {
-      if (nt_kind(nt, m) != dk[dh] || !class_def_opens_frame(nt, m)) continue;
-      const char *cn = class_def_key(c, m);
-      if (!cn || !sp_streq(cn, kn)) continue;
-      int body = class_def_body(nt, m), bn = 0;
-      const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
-      for (int i = 0; i < bn; i++) {
-        if (nt_kind(nt, bb[i]) != NK_CallNode || nt_ref(nt, bb[i], "receiver") >= 0) continue;
-        const char *cl = nt_str(nt, bb[i], "name");
-        if (!cl || !sp_streq(cl, "include")) continue;
-        int an; const int *av = nt_call_args(nt, bb[i], &an);
-        for (int a = 0; a < an; a++) {
-          NodeKind ak = nt_kind(nt, av[a]);
-          if (nt_is_const_ref_kind(ak)) {
-            int aci = const_node_class_index((Compiler *)c, av[a]);
-            if (aci >= 0) { if (aci == mod) return 1; continue; }
-          }
-          const char *an2 = nt_kind_is_constant(ak) ? nt_str(nt, av[a], "name") : NULL;
-          if (an2 && sp_streq(an2, mn)) return 1;
-        }
-      }
-    }
-  return 0;
-}
+/* Is module `mod` included or prepended by class/module `k`, directly or
+   through another mixed-in module? Consults the load record as well as
+   analysis's included_mods / prepended_mods. */
 static int tmc_includes(const Compiler *c, int k, int mod, int depth) {
   if (k < 0 || k >= c->nclasses || depth > 16) return 0;
-  if (tmc_body_includes(c, k, mod)) return 1;
+  int nmx = 0;
+  const LrMixin *mx = elab_class_mixins((Compiler *)c, k, &nmx);
+  for (int i = 0; i < nmx; i++) {
+    if (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) continue;
+    int x = elab_mixin_module((Compiler *)c, &mx[i]);
+    if (x == mod || (x >= 0 && tmc_includes(c, x, mod, depth + 1))) return 1;
+  }
   const ClassInfo *ci = &c->classes[k];
   for (int m = 0; m < ci->nincluded_mods; m++) {
     int x = ci->included_mods[m];
     if (x == mod || tmc_includes(c, x, mod, depth + 1)) return 1;
   }
-  /* through a module this class includes by statement */
-  for (int x = 0; x < c->nclasses; x++)
-    if (x != k && x != mod && comp_class_is_module((Compiler *)c, (ClassInfo *)&c->classes[x]) &&
-        tmc_body_includes(c, k, x) && tmc_includes(c, x, mod, depth + 1)) return 1;
+  for (int m = 0; m < ci->nprepended_mods; m++) {
+    int x = ci->prepended_mods[m];
+    if (x == mod || tmc_includes(c, x, mod, depth + 1)) return 1;
+  }
   return 0;
 }
 /* Is program module `cn` among the ancestors of the builtin class `self_cls`

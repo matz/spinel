@@ -24656,8 +24656,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
               for (int j = 0; j < nout; j++) if (out[j] == m) { dup = 1; if (anc_ran_earlier(c, fr_at[nfr], out_at[j])) out_at[j] = fr_at[nfr]; }
               if (!dup) { out = sp_xrealloc(out, sizeof(int) * (size_t)(nout + 1)); out_at = sp_xrealloc(out_at, sizeof(int) * (size_t)(nout + 1)); out_at[nout] = fr_at[nfr]; out[nout++] = m; }
               /* (a module's prepend that may not run goes in front of it where it ran, behind its cell:
-                 anc_closed_guards; one that surely runs is an include of the module's includers already,
-                 desugar_module_prepends) */
+                 anc_closed_guards; one that surely runs is in included_mods already via body_mixins) */
               for (int j = 0; m >= 0 && m < c->nclasses && j < cls_npreps[m]; j++) {
                 int pm = cls_preps[m][j], pdup = 0;
                 if (!cls_prep_g[m] || !cls_prep_g[m][j]) continue;

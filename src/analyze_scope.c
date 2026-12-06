@@ -2843,7 +2843,7 @@ const NodeKind *class_def_module_kinds(int *n) {
 static Compiler *g_read_key_c;
 void scope_read_keys_from(Compiler *c) { g_read_key_c = c; }
 static const char *read_key_name(const NodeTable *nt, int read) {
-  if (g_read_key_c && qualify_reads_pending() && !nt_str(nt, read, "qc_name")) {
+  if (g_read_key_c && qualify_reads_pending()) {
     int core = -1, ci = elab_class_ref_at(g_read_key_c, read, &core);
     if (ci >= 0 && core < 0) return g_read_key_c->classes[ci].name;
   }
@@ -2937,11 +2937,10 @@ int mixin_stmt_args(const NodeTable *nt, int st, int *prepend, const int **av) {
 }
 
 /* The constant name a definition writes: its path's last name (a header's
-   C spelling, which the qualify passes may have renamed); NULL for none. */
+   C spelling, which elab_prov_apply may have set as qc_name); NULL for none. */
 const char *class_def_name(const NodeTable *nt, int def_node) {
   int cp = class_def_path(nt, def_node);
-  const char *q = cp >= 0 ? nt_str(nt, cp, "qc_name") : NULL;
-  return q ? q : cp >= 0 ? nt_key_name(nt, cp) : NULL;
+  return cp >= 0 ? nt_key_name(nt, cp) : NULL;
 }
 
 /* ...when the definition writes it as a plain constant (`class X`,
@@ -2950,28 +2949,15 @@ const char *class_def_name(const NodeTable *nt, int def_node) {
 const char *class_def_bare_name(const NodeTable *nt, int def_node) {
   int cp = class_def_path(nt, def_node);
   NodeKind k = cp >= 0 ? nt_kind(nt, cp) : NK_NONE;
-  const char *q = cp >= 0 ? nt_str(nt, cp, "qc_name") : NULL;
-  return k == NK_ConstantReadNode || k == NK_ConstantWriteNode ? (q ? q : nt_key_name(nt, cp)) : NULL;
+  return k == NK_ConstantReadNode || k == NK_ConstantWriteNode ? nt_key_name(nt, cp) : NULL;
 }
 
 /* See analyze.h. */
-/* the class definition def_node opened, where the qualify pass named it, as
-   the load record holds it */
-static const char *class_def_opened_name(const Compiler *c, int def_node) {
-  int cp = class_def_path(c->nt, def_node);
-  if (!c->lrec || cp < 0 || !nt_str(c->nt, cp, "qc_name")) return NULL;
-  int ci = elab_header_class(c, def_node, NULL, NULL);
-  const char *cn = ci >= 0 && ci < c->nclasses ? c->classes[ci].name : NULL;
-  return cn;
-}
 const char *class_def_key(const Compiler *c, int def_node) {
-  const char *cn = class_def_opened_name(c, def_node);
-  return cn ? cn : class_def_name(c->nt, def_node);
+  return class_def_name(c->nt, def_node);
 }
 const char *class_def_bare_key(const Compiler *c, int def_node) {
-  const char *bn = class_def_bare_name(c->nt, def_node);
-  const char *cn = bn ? class_def_opened_name(c, def_node) : NULL;
-  return cn ? cn : bn;
+  return class_def_bare_name(c->nt, def_node);
 }
 
 /* The body a definition's statements go in, set by a pass that rebuilds
@@ -4364,6 +4350,22 @@ static void sg_transplant_module(Compiler *c, int mod_ci, int newci) {
      transplanted and nothing said the synthesized subclass was a member
      (#4080). */
   class_note_included_mod(c, newci, mod_ci);
+  if (mod_ci >= 0 && mod_ci < c->nclasses && newci >= 0 && newci < c->nclasses) {
+    ClassInfo *mod = &c->classes[mod_ci];
+    ClassInfo *dst = &c->classes[newci];
+    for (int r = 0; r < mod->nreaders; r++) {
+      char ivname[256];
+      snprintf(ivname, sizeof ivname, "@%s", mod->readers[r]);
+      comp_ivar_intern(dst, ivname, IVS_INST);
+      comp_add_reader(dst, mod->readers[r]);
+    }
+    for (int w = 0; w < mod->nwriters; w++) {
+      char ivname[256];
+      snprintf(ivname, sizeof ivname, "@%s", mod->writers[w]);
+      comp_ivar_intern(dst, ivname, IVS_INST);
+      comp_add_writer(dst, mod->writers[w]);
+    }
+  }
   int snap = c->nscopes;
   for (int ms = 0; ms < snap; ms++) {
     Scope *src = &c->scopes[ms];
@@ -8184,8 +8186,7 @@ static void check_class_redeclarations(Compiler *c) {
     if (!nt_is_class_or_mod_kind(k)) continue;
     int cp = nt_ref(nt, id, "constant_path");
     /* (the name qualify keys a colliding header by, else the one written) */
-    const char *nm = cp >= 0 && nt_str(nt, cp, "qc_name") ? nt_str(nt, cp, "qc_name")
-                   : cp >= 0 ? key_name(c, cp) : nt_str(nt, id, "name");
+    const char *nm = cp >= 0 ? key_name(c, cp) : nt_str(nt, id, "name");
     /* registered before any skip below: a qualified or unnamed-skip
        declaration still counts as an earlier one, as the scan it replaces
        counted every declaration ahead of this node */
@@ -9648,9 +9649,8 @@ static int rtm_singleton_reach(Compiler *c) {
    them: statement by statement, a call's arguments the last first, `include
    A, B` as `include B` then `include A` (elab_class_mixins). An include or
    an extend of a module that prepends others brings those right after it,
-   the front one last, as desugar_module_prepends writes the call
-   (`include M` where M prepends P is `include P, M`). *n of them; the
-   caller frees the array. */
+   the front one last (`include M` where M prepends P acts as `include P, M`).
+   *n of them; the caller frees the array. */
 static BodyMix *body_mixins(Compiler *c, int ci, int body, unsigned kinds, int *n) {
   int nmx = 0, nb = 0, k = 0, cap = 0, open = -1;
   const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
@@ -10718,8 +10718,50 @@ static int extend_cells_set(Compiler *c, int ci, int mod, int list, int stmt, in
   return first;
 }
 static int cmethod_reaches_class_ivar(Compiler *c, int mi, int def_cls, int depth);
+/* Materialize attr_reader/attr_writer entries on an extended module as
+   instance defs on the module (once per module), so extend_class_with
+   transplants them onto the extending class's singleton side with full
+   support for guards, super chains, subclass specialization, and civ
+   sharing. */
+static void ensure_module_attr_defs(Compiler *c, int mod_id) {
+  if (mod_id < 0 || mod_id >= c->nclasses) return;
+  ClassInfo *mod = &c->classes[mod_id];
+  if (!mod->nreaders && !mod->nwriters) return;
+  NodeTable *nt = (NodeTable *)c->nt;
+  for (int w = 0; w < 2; w++) {
+    int n = w ? mod->nwriters : mod->nreaders;
+    for (int i = 0; i < n; i++) {
+      const char *base = w ? mod->writers[i] : mod->readers[i];
+      if (!base) continue;
+      char mn[260];
+      snprintf(mn, sizeof mn, "%s%s", base, w ? "=" : "");
+      if (comp_method_in_class(c, mod_id, mn) >= 0) continue;
+      int anode = elab_accessor_node(c, mod_id, mn);
+      int loc = anode >= 0 ? anode : (mod->def_node >= 0 ? mod->def_node : 0);
+      int def = attr_as_def(nt, loc, base, w);
+      if (def < 0) continue;
+      comp_grow_node_arrays(c);
+      int psc = (loc >= 0 && loc < c->node_cap && c->nscope[loc] >= 0) ? c->nscope[loc] : 0;
+      int e = c->nscopes;
+      walk_scope(c, def, psc, mod_id);
+      if (e < c->nscopes && c->scopes[e].def_node == def) {
+        c->scopes[e].is_transplanted_source = 1;
+        if (anode >= 0) {
+          int owner = anode < c->node_cap && c->node_cbody[anode] >= 0 ? c->node_cbody[anode] : mod_id;
+          if (owner == mod_id) {
+            ElabEntry ee = { .cls = mod_id, .sg = 0, .kind = w ? LR_WRITER : LR_READER, .node = anode, .name = mn };
+            elab_attr_scope(c, &ee, e);
+          }
+        }
+      }
+      mod = &c->classes[mod_id];
+    }
+  }
+}
+
 static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int prepend, int plain, int *cells, int body_ext) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
+  ensure_module_attr_defs(c, mod_id);
   int did_clone = 0;
   int snap = c->nscopes;
   int *made = sp_xcalloc((size_t)(snap > 0 ? snap : 1), sizeof(int));
@@ -11008,66 +11050,6 @@ static int module_prepend_list(Compiler *c, int mod_id, int *out, int max) {
   return n;
 }
 
-/* A module that prepends another is mixed in with the prepended one in
-   front of it: `include M` where M prepends P is `include P, M` (the same
-   ancestors, [P, M]), and so is `extend M`. Written as that, the includes
-   and extends copy P's methods ahead of M's, and P's `super` reaches M's.
-   Left to register_prepends, which runs after both, the prepend reached
-   only M's own methods, after they had been copied: an includer compiled a
-   `super` into a body it never got, and an extender, Class reopened with a
-   prepend among them, ran without the prepended method. register_includes
-   and register_extends take the mixins from the load record and bring the
-   prepended modules themselves (body_mixins); the rewrite is for the
-   passes that still read the calls' arguments (an_module_tree,
-   an_enum_reaches_v, among others). */
-void desugar_module_prepends(Compiler *c) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  int any = 0;
-  for (int m = 0; m < c->nclasses && !any; m++) {
-    int one;
-    any = module_prepend_list(c, m, &one, 1) > 0;
-  }
-  if (!any) return;
-  int count = nt->count;
-  for (int s = 0; s < count; s++) {
-    if (nt_kind(nt, s) != NK_CallNode || nt_ref(nt, s, "receiver") >= 0) continue;
-    const char *nm = nt_str(nt, s, "name");
-    if (!nm || (!sp_streq(nm, "include") && !sp_streq(nm, "extend"))) continue;
-    int anode = nt_ref(nt, s, "arguments");
-    int an = 0;
-    const int *args = anode >= 0 ? nt_arr(nt, anode, "arguments", &an) : NULL;
-    if (an == 0) continue;
-    int cap = an + 64, nn = 0, changed = 0;
-    int *nargs = sp_xmalloc(sizeof(int) * (size_t)cap);
-    for (int j = 0; j < an; j++) {
-      int a = args[j];
-      NodeKind ak = nt_kind(nt, a);
-      const char *mn = nt_is_const_ref_kind(ak) ? nt_str(nt, a, "name") : NULL;
-      int pre[64];
-      int np = module_prepend_list(c, mn ? const_node_class_index(c, a) : -1, pre, 64);
-      if (nn + np + 1 > cap) {
-        cap = nn + np + 1 + an;
-        nargs = sp_xrealloc(nargs, sizeof(int) * (size_t)cap);
-      }
-      for (int q = 0; q < np; q++) {
-        /* the prepended module, named as a constant the include's own
-           scope reads */
-        int base = nt->count;
-        int cr = ast_const_read(nt, c->classes[pre[q]].name);
-        nt_node_set_int(nt, cr, "node_line", nt_int(nt, a, "node_line", 0));
-        nt_node_set_int(nt, cr, "node_file", nt_int(nt, a, "node_file", 0));
-        nt_node_set_int(nt, cr, "node_col", nt_int(nt, a, "node_col", 0));
-        comp_stamp_nodes_from(c, base, a);
-        nargs[nn++] = cr;
-        changed = 1;
-      }
-      nargs[nn++] = a;
-    }
-    if (changed) nt_node_set_arr(nt, anode, "arguments", nargs, nn);
-    free(nargs);
-  }
-}
-
 /* Conditional non-body `extend` / singleton `prepend` calls that may not run
    carry their own ancestry cell (`mixin_anc_cell`), matching
    `mixin_ancestry_cells` for `include`/`prepend`, so leaf classes that also
@@ -11271,7 +11253,7 @@ void register_extends(Compiler *c) {
    if (cls_mod >= 0 && (ci == cls_mod || class_is_root(c, ci))) {
      did_clone |= extend_class_with(c, ci, cls_mod, 0, 0, 0, NULL, 0);
      /* `class Class; prepend P; end`: P in front of the reopening, as an
-        `extend` of it would put it (see desugar_module_prepends) */
+        `extend` of it would put it (see body_mixins) */
      int pre[64];
      int np = module_prepend_list(c, cls_mod, pre, 64);
      for (int q = np - 1; q >= 0; q--) did_clone |= extend_class_with(c, ci, pre[q], 0, 0, 0, NULL, 0);

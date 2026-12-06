@@ -2154,6 +2154,24 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/retry_in_ensure.rb:12: Invalid retry (SyntaxError)
 == test/reject/retry_in_ensure.rb [promote] rc=1
 spinel: test/reject/retry_in_ensure.rb:12: Invalid retry (SyntaxError)
+== test/reject/ruby_engine_guard_alias_export.rb [default] rc=1
+spinel: test/reject/ruby_engine_guard_alias_export.rb:8: unsupported call: node N (CallNode `class_eval`) recv=ConstantReadNode/ty48 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/ruby_engine_guard_alias_export.rb [promote] rc=1
+spinel: test/reject/ruby_engine_guard_alias_export.rb:8: unsupported call: node N (CallNode `class_eval`) recv=ConstantReadNode/ty48 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/ruby_engine_guard_parallel_assign.rb [default] rc=1
+spinel: test/reject/ruby_engine_guard_parallel_assign.rb:8: unsupported multiple assignment constant target: node N (MultiWriteNode)
+spinel: 1 refusal, nothing written
+== test/reject/ruby_engine_guard_parallel_assign.rb [promote] rc=1
+spinel: test/reject/ruby_engine_guard_parallel_assign.rb:8: unsupported multiple assignment constant target: node N (MultiWriteNode)
+spinel: 1 refusal, nothing written
+== test/reject/ruby_engine_guard_singleton_hook.rb [default] rc=1
+spinel: test/reject/ruby_engine_guard_singleton_hook.rb:3: unsupported call: node N (CallNode `define_method`) recv=LocalVariableReadNode/ty48 argc=1 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/ruby_engine_guard_singleton_hook.rb [promote] rc=1
+spinel: test/reject/ruby_engine_guard_singleton_hook.rb:3: unsupported call: node N (CallNode `define_method`) recv=LocalVariableReadNode/ty48 argc=1 arg0ty7
+spinel: 1 refusal, nothing written
 == test/reject/runtime_condition_def_initialize_in_block.rb [default] rc=1
 spinel: test/reject/runtime_condition_def_initialize_in_block.rb:7: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
 spinel: 1 refusal, nothing written

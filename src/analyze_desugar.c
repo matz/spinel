@@ -44753,7 +44753,7 @@ int desugar_included_self_class(Compiler *c, int body, const char *cn) {
 static struct {
   const Compiler *c;
   const NodeTable *nt;
-  unsigned sgen, sidx_gen, shape;
+  unsigned shape;
   int nclasses, done_mod, done_cls;
   ANameHash mod_names;
   ANameHash cls_names;
@@ -44774,11 +44774,12 @@ static void bib_reset(void) {
 }
 
 static int bib_user_defines(Compiler *c, const char *cn, const char *nm) {
-  unsigned sgen = c->scope_edit_gen, sidx = comp_scope_index_gen(), shape = comp_class_shape_gen();
-  if (g_bib.c != c || g_bib.nt != c->nt || g_bib.sgen != sgen || g_bib.sidx_gen != sidx ||
-      g_bib.shape != shape || g_bib.nclasses != c->nclasses || g_bib.done_mod > c->nscopes) {
+  unsigned shape = comp_class_shape_gen();
+  if (g_bib.c != c || g_bib.nt != c->nt || g_bib.shape != shape ||
+      g_bib.nclasses != c->nclasses || g_bib.done_mod > c->nscopes ||
+      c->scope_min_dirty < g_bib.done_mod) {
     bib_reset();
-    g_bib.c = c; g_bib.nt = c->nt; g_bib.sgen = sgen; g_bib.sidx_gen = sidx;
+    g_bib.c = c; g_bib.nt = c->nt;
     g_bib.shape = shape; g_bib.nclasses = c->nclasses;
   }
   for (int k = g_bib.done_mod; k < c->nscopes; k++) {
@@ -44788,7 +44789,6 @@ static int bib_user_defines(Compiler *c, const char *cn, const char *nm) {
       anh_add(&g_bib.mod_names, sp_xstrdup(s->name));
   }
   g_bib.done_mod = c->nscopes;
-  if (anh_has(&g_bib.mod_names, nm)) return 1;
   if (!g_bib.cn || !sp_streq(g_bib.cn, cn)) {
     bib_clear_hash(&g_bib.cls_names);
     free(g_bib.cn); g_bib.cn = sp_xstrdup(cn);
@@ -44802,7 +44802,8 @@ static int bib_user_defines(Compiler *c, const char *cn, const char *nm) {
       anh_add(&g_bib.cls_names, sp_xstrdup(s->name));
   }
   g_bib.done_cls = c->nscopes;
-  return anh_has(&g_bib.cls_names, nm);
+  c->scope_min_dirty = c->nscopes;
+  return anh_has(&g_bib.mod_names, nm) || anh_has(&g_bib.cls_names, nm);
 }
 static int bib_walk(Compiler *c, int n, const char *cn) {
   NodeTable *nt = (NodeTable *)c->nt;

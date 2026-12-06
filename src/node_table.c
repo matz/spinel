@@ -2166,6 +2166,8 @@ void nt_swap_nodes(NodeTable *nt, int a, int b) {
   /* a scope that moved is the declaration its locals name by its new number */
   if (nt_is_decl_scope(nt_kind(nt, b))) decl_follow(nt, b, a, b);
   if (nt_is_decl_scope(nt_kind(nt, a))) decl_follow(nt, a, b, a);
+  if (nt_is_const_ref_or_hdr_kind((NodeKind)nt->nodes[a].kind) ||
+      nt_is_const_ref_or_hdr_kind((NodeKind)nt->nodes[b].kind)) nt->const_ver++;
   nt->version++; nt->edits++;
   nt_low_touch(nt, a); nt_low_touch(nt, b);
   nt_sof_touch(nt, a); nt_sof_touch(nt, b);

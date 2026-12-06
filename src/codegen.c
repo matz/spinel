@@ -13320,7 +13320,7 @@ static void emit_struct_default_inspect(Compiler *c, ClassInfo *ci, int cid, con
   if (ci->nmembers > 0 && anon_now) {
     char fb[96]; snprintf(fb, sizeof fb, "sp_class_display((sp_Class){%d, NULL})", cid);
     buf_printf(b, "  if (sp_poly_recur_seen(SP_POLY_RECUR_INSPECT, self, NULL))\n"
-                  "    return SP_STR_HDL(sp_sprintf(SPL(\"#<%s %%s:...>\"), %s%s));\n"
+                  "    return sp_strface_h_bytes(sp_sprintf(SPL(\"#<%s %%s:...>\"), %s%s));\n"
                   "  int _rcm = sp_poly_recur_push(SP_POLY_RECUR_INSPECT, self, NULL);\n",
                ci->is_data ? "data" : "struct", rt_name ? "_anm" : "_anm ? _anm : ", rt_name ? "" : fb);
   }
@@ -23112,7 +23112,7 @@ static void ext_generate_cruby_shim(Compiler *c) {
     "    if (ei != rb_utf8_encindex() && ei != rb_usascii_encindex() && ei != rb_ascii8bit_encindex())\n"
     "      rb_raise(rb_eArgError, \"string encoding %%s cannot cross into the compiled kernel (UTF-8 or binary only)\", rb_enc_name(rb_enc_get(v))); }\n"
     "  return sp_str_from_bytes(RSTRING_PTR(v), (size_t)RSTRING_LEN(v));\n}\n"
-    "static sp_String *spx_in_strh(VALUE v) { return SP_STR_HDL(spx_in_str(v)); }\n"
+    "static sp_String *spx_in_strh(VALUE v) { return sp_strface_h_bytes(spx_in_str(v)); }\n"
     "static sp_IntArray *spx_in_int_array(VALUE v) {\n"
     "  if (!RB_TYPE_P(v, T_ARRAY)) rb_raise(rb_eTypeError, \"no implicit conversion of %%s into Array\", rb_obj_classname(v));\n"
     "  { long n = RARRAY_LEN(v); sp_IntArray *a = sp_IntArray_new(); SP_GC_ROOT(a);\n"

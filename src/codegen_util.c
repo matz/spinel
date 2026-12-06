@@ -4091,7 +4091,7 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
     emit_expr(c, recv, &rb3);
     g_ivg_box_node = sv3;
     int fit = rb3.p != NULL;
-    if (fit) buf_printf(b, "SP_STR_HDL(%s)", rb3.p);   /* (one representation: of either face) */
+    if (fit) buf_printf(b, "sp_strface_h_box(%s)", rb3.p);
     free(rb3.p);
     return fit;
   }
@@ -5107,7 +5107,7 @@ void emit_coerce_text_h(Compiler *c, int node, TyKind from, int from_h, TyKind s
                         const char *text, const char *what, Buf *b) {
   /* (one representation: bytes into a handle slot are the String the
      handle names: a payload view's owner, a new handle over other bytes) */
-  if (slot == TY_STRING && slot_h && from == TY_STRING && !from_h && text) { buf_printf(b, "SP_STR_HDL(%s)", text); return; }
+  if (slot == TY_STRING && slot_h && from == TY_STRING && !from_h && text) { buf_printf(b, "sp_strface_h_bytes(%s)", text); return; }
   /* the form is repr_coerce_text_form_h's (repr.c) */
   switch (repr_coerce_text_form_h(c, node, from, from_h, slot, slot_h, how)) {
   case CF_FIT:
@@ -5204,7 +5204,8 @@ void emit_expr_face_h(Compiler *c, int node, TyKind t, int handle, Buf *b) {
     return;
   }
   if (t == TY_STRING) {
-    buf_puts(b, handle ? "SP_STR_HDL(" : "SP_STR_B(");
+    if (handle) { emit_strbuf_handle_of(c, node, b); return; }
+    buf_puts(b, "SP_STR_B(");
     emit_expr(c, node, b);
     buf_puts(b, ")");
     return;

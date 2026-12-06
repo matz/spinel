@@ -1586,7 +1586,7 @@ void emit_native_string_handle(Compiler *c, int v, Buf *b) {
 void emit_strbuf_handle_of(Compiler *c, int v, Buf *b) {
   int held = ran_first_handle(v);
   if (held < 0) held = ran_first_handle(nt_paren_single(c->nt, v));
-  if (held >= 0) { buf_printf(b, "SP_STR_HDL(_t%d)", held); return; }
+  if (held >= 0) { buf_printf(b, "_t%d", held); return; }
   /* (one representation: a node an emitter has bound to a temp of either
      face ran there; emitting it again would run its statements twice. The
      handle is the temp's: itself, or the owner of the view it holds.) */
@@ -1614,7 +1614,7 @@ void emit_strbuf_handle_of(Compiler *c, int v, Buf *b) {
     int vp = nt_paren_single(c->nt, v);
     if (repr_boxed_reader_handle(c, vp) && repr_of(c, vp).ty == TY_STRING) {
       int sv = view_push(c, vp, TY_POLY);
-      buf_puts(b, "SP_STR_HDL(");
+      buf_puts(b, "sp_strface_h_box(");
       emit_expr(c, vp, b);
       buf_puts(b, ")");
       view_pop(c, sv);
@@ -1739,7 +1739,7 @@ int strbuf_call_result_nil_check(Compiler *c, const char *name, int recv, Buf *o
     return 1;
   }
   int t = ++g_tmp;
-  buf_printf(out, "({ sp_String *_t%d = SP_STR_HDL(%s); if (SP_UNLIKELY(!_t%d)) "
+  buf_printf(out, "({ sp_String *_t%d = %s; if (SP_UNLIKELY(!_t%d)) "
              "sp_nil_recv_raise(\"%s\"); _t%d; })",
              t, rb.p, t, name, t);
   free(rb.p);
@@ -1838,7 +1838,7 @@ int emit_recv_route_handle(Compiler *c, int id, int recv, Buf *b) {
        expression anyway; the caller roots its own temp of the value while
        the mutator can allocate (emit_route_recv_root) */
     int t = ++g_tmp;
-    buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s); if (SP_UNLIKELY(!_t%d)) "
+    buf_printf(b, "({ sp_String *_t%d = %s; if (SP_UNLIKELY(!_t%d)) "
                "sp_nil_recv_raise(\"%s\"); _t%d; })",
                t, hb.p, t, nt_str(c->nt, id, "name"), t);
   }
@@ -3029,7 +3029,7 @@ void emit_strbuf_ivar_plus(Compiler *c, int value, const char *ref, Buf *b) {
   Buf *sv_pre = g_pre; g_pre = &vpre;
   emit_op_assign_str_rhs(c, value, 1, &vval);   /* (strict: a non-String operand raises TypeError, as `+` does) */
   g_pre = sv_pre;
-  buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d); ", th, ref, th);
+  buf_printf(b, "({ sp_String *_t%d = %s; SP_GC_ROOT(_t%d); ", th, ref, th);
   buf_drain_to(&vpre, b);
   buf_printf(b, "const char *_t%d = %s; SP_GC_ROOT_STR(_t%d); sp_String_new_fresh(sp_str_plus(_t%d ? sp_String_cstr(_t%d) : NULL, _t%d)); })",
              tb, vval.p ? vval.p : "NULL", tb, th, th, tb);
@@ -3099,7 +3099,7 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
       return;
     }
     int th = ++g_tmp, tr = ++g_tmp;
-    buf_printf(b, "%s = ({ sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d); const char *_t%d = ", lval, th, lval, th, tr);
+    buf_printf(b, "%s = ({ sp_String *_t%d = %s; SP_GC_ROOT(_t%d); const char *_t%d = ", lval, th, lval, th, tr);
     emit_op_assign_str_rhs(c, v, 1, b);
     buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_String_new_fresh(sp_str_plus(_t%d ? sp_String_cstr(_t%d) : NULL, _t%d)); });\n",
                tr, th, th, tr);
@@ -5581,7 +5581,7 @@ static void emit_pm_elem_bind(Compiler *c, LocalVar *plv, const char *k, TyKind 
     if (is_poly) {
       int te = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = %s; sp_poly_is_strbuf(_t%d) ? (sp_String *)_t%d.v.p : "
-                    "sp_rbval_is_string(_t%d) ? SP_STR_HDL(sp_rbval_string_bytes(_t%d)) : (sp_String *)NULL; })",
+                    "sp_rbval_is_string(_t%d) ? sp_strface_h_bytes(sp_rbval_string_bytes(_t%d)) : (sp_String *)NULL; })",
                  te, gx, te, te, te, te);
     }
     else buf_printf(b, "SP_STR_HDL(%s)", gx);
@@ -6308,7 +6308,7 @@ static int pm_subject_handle(Compiler *c, int pred, TyKind pt, int indent, Buf *
     return -1;
   int th = ++g_tmp;
   emit_indent(b, indent);
-  buf_printf(b, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", th, sref.p, th);
+  buf_printf(b, "sp_String *_t%d = %s; SP_GC_ROOT(_t%d);\n", th, sref.p, th);
   free(sref.p);
   return th;
 }
@@ -15027,7 +15027,7 @@ void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
       else if (po && (ty_is_nil_or_void(at))) buf_puts(&vb, oint_nil(pt));
       else if (po && ty_is_numeric(at)) buf_printf(&vb, "%s(%s)", oint_of(pt), src);
       else if (hread) buf_printf(&vb, "sp_strbuf_read(%s)", src);
-      else if (wrap) buf_printf(&vb, "SP_STR_HDL(%s)", src);
+      else if (wrap) buf_printf(&vb, "sp_strface_h_bytes(%s)", src);
       else if (pt == TY_POLY && !ty_is_untyped(at)) emit_boxed_text_h(c, at, at_h, src, &vb);
       else if (at == TY_POLY && !ty_is_untyped(pt)) emit_unbox_text_h(c, pt, wa.pt_h, src, &vb);
       else buf_puts(&vb, src);
@@ -15103,7 +15103,7 @@ void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
     else if (flift) emit_writer_arm_lifted(c, at, ivt, src, back_tv, b);
     else if (ivt == TY_POLY && at != TY_POLY) emit_boxed_text_h(c, at, at_h, src, b);
     else if (at == TY_POLY && ivt != TY_POLY) emit_unbox_text_h(c, ivt, wa.ivt_h, src, b);
-    else if (hwrap) buf_printf(b, "SP_STR_HDL(%s)", src);
+    else if (hwrap) buf_printf(b, "sp_strface_h_bytes(%s)", src);
     else { emit_obj_upcast_prefix(c, ivt, at, b); buf_puts(b, src); }
     /* and its assigned mark (ivar_set_mark) */
     const char *m = iv >= 0 ? ivar_set_mark(c, k, ivn, opn, "->", mk, sizeof mk) : NULL;
@@ -17057,9 +17057,6 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
           /* typed target from a poly tuple (known multi-value return) */
           emit_unbox_text_h(c, ltt, ltt_h, gx, b);
         }
-        /* a mutable-String local holds an sp_String *: wrap a String
-           element, as the single write and the tuple path do */
-        else if (ltt_h && elem == TY_STRING) buf_printf(b, "SP_STR_HDL(%s)", gx);
         else buf_puts(b, gx);
         buf_puts(b, ";\n");
       }
@@ -17093,7 +17090,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         }
         /* a String field from a String Array: the element's handle, as
            for a local above */
-        else if (ivt_h && elem == TY_STRING) buf_printf(b, "SP_STR_HDL(%s)", get_expr);
+        else if (ivt_h && elem == TY_STRING) buf_printf(b, "sp_StrArray_get_e(_t%d, %dLL)", tarr, i);
         else buf_puts(b, get_expr);
         buf_puts(b, ";\n");
       }
@@ -19194,7 +19191,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     holder_slot_buf(c, &h, &ref);
     emit_indent(b, indent);
     if (h.r.handle && op && sp_streq(op, "+")) {
-      buf_printf(b, "%s = SP_STR_HDL(sp_str_concat(SP_STR_B(%s), ", ref.p, ref.p);
+      buf_printf(b, "%s = sp_strface_h_bytes(sp_str_concat(sp_strbuf_read(%s), ", ref.p, ref.p);
       emit_str_expr(c, v, b); buf_puts(b, "));\n");
     }
     else if (ct == TY_STRING && op && sp_streq(op, "+")) {
@@ -20015,7 +20012,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
       if (acc[0] == '-') { char twn[32]; snprintf(twn, sizeof twn, "_t%d", trecv); emit_frozen_obj_guard(c, ty_object_class(rt), twn, b); }
       if (ivs) {
         /* a new String: the concatenation's bytes, in the slot's face */
-        buf_printf(b, "_t%d%siv_%s = SP_STR_HDL(sp_str_concat(SP_STR_B(_t%d%siv_%s), ",
+        buf_printf(b, "_t%d%siv_%s = sp_strface_h_bytes(sp_str_concat(sp_strbuf_read(_t%d%siv_%s), ",
                    trecv, acc, iv_c(rn), trecv, acc, iv_c(rn));
         emit_poly_unboxed(c, val, rhst, "sp_poly_to_s(", b);
         buf_puts(b, "));\n");
@@ -20226,7 +20223,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
         emit_frozen_obj_guard(c, k, "_o", b);
         if (ivs) {
           /* a new String: the concatenation's bytes, in the slot's face */
-          buf_printf(b, "_o->iv_%s = SP_STR_HDL(sp_str_concat(SP_STR_B(_o->iv_%s), ", iv_c(rn), iv_c(rn));
+          buf_printf(b, "_o->iv_%s = sp_strface_h_bytes(sp_str_concat(sp_strbuf_read(_o->iv_%s), ", iv_c(rn), iv_c(rn));
           emit_poly_unboxed(c, val, rhst, "sp_poly_to_s(", b);
           buf_puts(b, ")); break; }\n");
         }
@@ -20528,8 +20525,8 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     /* (a String constant holds the handle; `+=` makes a new String, whose
        handle it then holds) */
     if (ch.r.handle && op && sp_streq(op, "+")) {
-      char cref[300]; snprintf(cref, sizeof cref, "SP_STR_B(cst_%s)", nm);
-      buf_printf(b, "cst_%s = SP_STR_HDL(", nm);
+      char cref[300]; snprintf(cref, sizeof cref, "sp_strbuf_read(cst_%s)", nm);
+      buf_printf(b, "cst_%s = sp_strface_h_bytes(", nm);
       emit_str_op_assign_concat(c, cref, v, b); buf_puts(b, ");\n");
     }
     /* the other kinds take the arms a global's `op=` does */
@@ -21447,10 +21444,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
         if (g_ie_res_poly) emit_boxed(c, nv[0], b);
         /* a next that leaves a block read as the handle */
         else if (g_ie_next_handle) {
-          /* (one representation: the slot is the handle; a value of either face is adopted) */
-          buf_puts(b, "SP_STR_HDL(");
-          emit_expr(c, nv[0], b);
-          buf_puts(b, ")");
+          emit_strbuf_handle_of(c, nv[0], b);
         }
         /* (one representation: a bytes slot takes a value of either face as its bytes) */
         else if (g_ie_next_ty == TY_STRING) { buf_puts(b, "SP_STR_B("); emit_expr(c, nv[0], b); buf_puts(b, ")"); }
@@ -23342,7 +23336,7 @@ static int str_mutate_reassign_arms(Compiler *c, Buf *b, int indent, const NodeT
           /* the argument, then the freeze, then a nil argument's TypeError,
              as CRuby checks them: a nil one was taken as nothing to do */
           int taR = ++g_tmp;
-          buf_printf(b, "{ sp_String *_t%d = SP_STR_HDL(%s); const char *_t%d = ", tbR, srefR2.p, taR);
+          buf_printf(b, "{ sp_String *_t%d = %s; const char *_t%d = ", tbR, srefR2.p, taR);
           /* (one representation: its bytes, whatever the face; an object converts through its #to_str) */
           if (ty_is_object(repr_of(c, argv[0]).as_ty)) emit_str_expr(c, argv[0], b);
           else emit_expr_face(c, argv[0], TY_STRING, b);
@@ -23351,7 +23345,7 @@ static int str_mutate_reassign_arms(Compiler *c, Buf *b, int indent, const NodeT
           free(srefR2.p);
           return 1;
         }
-        buf_printf(b, "{ sp_String *_t%d = SP_STR_HDL(%s); ", tbR, srefR2.p);
+        buf_printf(b, "{ sp_String *_t%d = %s; ", tbR, srefR2.p);
         free(srefR2.p);
         int taP = str_mut_arg_first(c, argv[0], b);
         buf_printf(b, "sp_String_set_bin(_t%d, sp_str_prepend_concat(", tbR);
@@ -23392,7 +23386,7 @@ static int str_mutate_reassign_arms(Compiler *c, Buf *b, int indent, const NodeT
         const char *base3 = sp_streq(name, "delete_prefix!") ? "delete_prefix" : "delete_suffix";
         int tbD = ++g_tmp;
         emit_indent(b, indent);
-        buf_printf(b, "{ sp_String *_t%d = SP_STR_HDL(%s); ", tbD, srefD.p);
+        buf_printf(b, "{ sp_String *_t%d = %s; ", tbD, srefD.p);
         free(srefD.p);
         int taD = str_mut_arg_first(c, argv[0], b);
         buf_printf(b, "sp_String_set_bin(_t%d, sp_str_%s(sp_String_cstr(_t%d), ", tbD, base3, tbD);
@@ -23471,7 +23465,7 @@ static int strbuf_recv_hold(Compiler *c, int recv, const char *name, int argc, c
   if (!hold) return 0;
   int t = ++g_tmp;
   emit_indent(b, indent);
-  buf_printf(b, "{ sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", t, sref->p, t);
+  buf_printf(b, "{ sp_String *_t%d = %s; SP_GC_ROOT(_t%d);\n", t, sref->p, t);
   sref->len = 0;
   if (sref->p) sref->p[0] = 0;
   buf_printf(sref, "_t%d", t);
@@ -23800,7 +23794,7 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
       if (nchain > 0 && strbuf_slot_text(c, cur, &srefC)) {
         int tbC = ++g_tmp;
         emit_indent(b, indent);
-        buf_printf(b, "{ sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", tbC, srefC.p, tbC);
+        buf_printf(b, "{ sp_String *_t%d = %s; SP_GC_ROOT(_t%d);\n", tbC, srefC.p, tbC);
         for (int j = nchain - 1; j >= 0; j--) {
           /* (the statements a link puts ahead of itself, a block's
              `xs.map { ... }.join`, run here, after the links before it, as
@@ -23846,7 +23840,7 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
           if (at != TY_INT && strbuf_slot_text(c, arg, &sbuf)) {
             int ts = ++g_tmp;
             emit_indent(b, indent);
-            buf_printf(b, "{ sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", ts, sbuf.p, ts);
+            buf_printf(b, "{ sp_String *_t%d = %s; SP_GC_ROOT(_t%d);\n", ts, sbuf.p, ts);
             free(sbuf.p);
             emit_indent(b, indent + 1);
             emit_expr(c, cur, b); buf_puts(b, " = sp_str_append_grow_n(");
@@ -23916,10 +23910,10 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
           /* a slot that can be nil (`x = a[5]; x.upcase!`) raises
              NoMethodError, where the transform read through NULL */
           if (!recv_never_nil(c, recv))
-            buf_printf(b, "{ sp_String *_t%d = SP_STR_HDL(%s); if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"%s\"); sp_String_set_bin(_t%d, sp_str_%s(sp_String_cstr(_t%d))); }\n",
+            buf_printf(b, "{ sp_String *_t%d = %s; if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"%s\"); sp_String_set_bin(_t%d, sp_str_%s(sp_String_cstr(_t%d))); }\n",
                        tbS, srefS.p, tbS, name, tbS, base, tbS);
           else
-          buf_printf(b, "{ sp_String *_t%d = SP_STR_HDL(%s); sp_String_set_bin(_t%d, sp_str_%s(sp_String_cstr(_t%d))); }\n",
+          buf_printf(b, "{ sp_String *_t%d = %s; sp_String_set_bin(_t%d, sp_str_%s(sp_String_cstr(_t%d))); }\n",
                      tbS, srefS.p, tbS, base, tbS);
           free(srefS.p);
           return 1;
@@ -23965,7 +23959,7 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
            replacement share, which the receiver takes with the bytes; tr!
            and delete! leave it the receiver's) */
         int sub_enc = sp_streq(abase, "gsub") || sp_streq(abase, "sub");
-        buf_printf(b, "{ sp_String *_t%d = SP_STR_HDL(%s); sp_String_set_bin%s(_t%d, ",
+        buf_printf(b, "{ sp_String *_t%d = %s; sp_String_set_bin%s(_t%d, ",
                    tbA, srefA.p, sub_enc ? "_enc" : "", tbA);
         free(srefA.p);
         emit_expr(c, id, b);

@@ -5934,12 +5934,16 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
        length or moved its bytes raises, as rb_str_scan does) */
     int live = sc_re >= 0;
     char sc_get[96], sc_get_e[96];
-    Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
-    if (!live) iter_hold_built_str_recv(c, recv, sc_argv, 1, &rb, b, indent);
+    Buf rb; memset(&rb, 0, sizeof rb);
+    if (live) emit_strbuf_handle_of(c, recv, &rb);
+    else {
+      emit_expr(c, recv, &rb);
+      iter_hold_built_str_recv(c, recv, sc_argv, 1, &rb, b, indent);
+    }
     emit_indent(b, indent);
     if (live) {
       int th = ++g_tmp;
-      buf_printf(b, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", th, rb.p ? rb.p : "NULL", th);
+      buf_printf(b, "sp_String *_t%d = %s; SP_GC_ROOT(_t%d);\n", th, rb.p ? rb.p : "NULL", th);
       emit_indent(b, indent);
       buf_printf(b, "sp_re_scan_it _t%d; sp_re_scan_begin(&_t%d, _t%d);\n", tm, tm, th);
       emit_indent(b, indent);
@@ -5947,7 +5951,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
       emit_indent(b, indent);
       buf_printf(b, "while ((_t%d = sp_re_scan_next(sp_re_pat_%d, &_t%d)) != NULL) {\n", ti, sc_re, tm);
       snprintf(sc_get, sizeof sc_get, "_t%d", ti);
-      snprintf(sc_get_e, sizeof sc_get_e, "SP_STR_HDL(_t%d)", ti);
+      snprintf(sc_get_e, sizeof sc_get_e, "sp_strface_h_bytes(_t%d)", ti);
     }
     else {
     if (sc_re >= 0)

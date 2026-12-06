@@ -7259,9 +7259,8 @@ sp_RbVal sp_rand_poly(sp_Random *g, sp_RbVal v, int kernel) {
 
 sp_RbVal sp_range_count_v(sp_Range r, int is_size) {
   if (r.nobeg && is_size) sp_raise_cls("TypeError", "can't iterate from NilClass");
-  if (r.nobeg || r.noend)
-    sp_raise_cls("NotImplementedError", is_size ? "Range#size of an endless Range is Infinity, which spinel answers only for a range literal"
-                                                 : "Range#count of a beginless or endless Range is Infinity, which spinel answers only for a range literal");
+  /* the boxed answer holds the Float CRuby counts an open range with */
+  if (r.nobeg || r.noend) return sp_box_float(HUGE_VAL);
   /* in unsigned 64 bits, which every target has (an -m32 build has no
      __int128): the distance between the ends, over the step, plus one */
   sp_int s = sp_range_step(r);

@@ -4342,7 +4342,7 @@ static SP_UNUSED sp_int sp_range_count_open(sp_Range r, int is_size) {
   if (r.nobeg || r.noend)
     sp_raise_cls("NotImplementedError", is_size ? "Range#size of an endless Range is Infinity, which spinel answers only for a range literal"
                                                  : "Range#count of a beginless or endless Range is Infinity, which spinel answers only for a range literal");
-  return sp_range_count(r);
+  return sp_range_count_ck(r, is_size ? "size" : "count");
 }
 /* The same count boxed, for --int-overflow=promote: (-2**63..0).count is
    2**63 + 1, past the word, and CRuby answers the Bignum. Computed in 128
@@ -4771,7 +4771,7 @@ static sp_int sp_poly_range_count_ck(sp_Range r, const char *m) {
   if (r.nobeg) sp_raise_cls("TypeError", "can't iterate from NilClass");
   if (r.noend)
     sp_raise_cls("NotImplementedError", sp_sprintf("Range#%s of an endless Range is Infinity, which spinel answers only where the range's kind is known", m));
-  return sp_range_count(r);
+  return sp_range_count_ck(r, m);
 }
 /* #size on a boxed receiver: a count, or nil for the receivers whose size is
    none (an Enumerator without one, a String Range) */

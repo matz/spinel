@@ -99,6 +99,16 @@ static inline sp_int sp_range_count(sp_Range r){
   uintptr_t q=sp_range_span(r,s)/sp_range_ustep(s);
   return q>=(uintptr_t)INTPTR_MAX?INTPTR_MAX:(sp_int)q+1;
 }
+/* ...and as an Integer answer (Range#size, #count): a count past 2**63-1
+   is the overflow of an Integer result, a RangeError, where the saturated
+   count was a wrong answer. A Bignum answer is sp_range_count_v's. */
+static inline sp_int sp_range_count_ck(sp_Range r, const char *m){
+  sp_int s=sp_range_step(r);
+  if(sp_range_none(r,s))return 0;
+  uintptr_t q=sp_range_span(r,s)/sp_range_ustep(s);
+  if(q>=(uintptr_t)INTPTR_MAX)sp_raise_cls("RangeError",strcmp(m,"size")==0?"integer overflow in Range#size":"integer overflow in Range#count");
+  return (sp_int)q+1;
+}
 /* The width of Integer#[lo..last]'s bit field, as sp_int_bit_range reads it:
    last - lo + 1 bits (one fewer for an exclusive end); every bit from lo up
    (-1) for an endless range or one whose end is below lo, as CRuby reads

@@ -1,0 +1,6 @@
+size: RangeError integer overflow in Range#size
+count: RangeError integer overflow in Range#count
+wide size: RangeError integer overflow in Range#size
+one less: RangeError integer overflow in Range#size
+fits: 9223372036854775807
+literal: RangeError integer overflow in Range#size

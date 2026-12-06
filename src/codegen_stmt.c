@@ -20265,6 +20265,17 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     buf_puts(b, ");\n");
     return 1;
   }
+  /* `$/ = s`: the default line separator (sp_rs) the readers and chomp
+     take; nil or a String, another class raises */
+  if (ty_k == NK_GlobalVariableWriteNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "$/")) {
+    int v = nt_ref(nt, id, "value");
+    TyKind vt = v >= 0 ? comp_ntype(c, v) : TY_UNKNOWN;
+    emit_indent(b, indent);
+    if (vt == TY_STRING) { buf_puts(b, "sp_rs_store("); emit_expr(c, v, b); buf_puts(b, ");\n"); }
+    else if (vt == TY_NIL) { buf_puts(b, "(void)("); emit_expr(c, v, b); buf_puts(b, "); sp_rs_store(NULL);\n"); }
+    else { buf_puts(b, "sp_rs_store_poly("); if (v >= 0) emit_boxed(c, v, b); else buf_puts(b, "sp_box_nil()"); buf_puts(b, ");\n"); }
+    return 1;
+  }
   /* `$\ = s`: the slot Kernel#print appends (sp_ors). nil or a String; another class raises */
   if (ty_k == NK_GlobalVariableWriteNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "$\\")) {
     int v = nt_ref(nt, id, "value");

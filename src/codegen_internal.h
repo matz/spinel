@@ -1268,7 +1268,7 @@ int bigl_shift_text(Compiler *c, int call, char *out, size_t cap);
    unused runtime machinery (symbol table, class names, object dispatch, regex,
    Marshal, threading, finalizers, signal traps, sp_tu_init). */
 typedef struct {
-  int uses_symbols, uses_marshal, uses_program_name, uses_regex, uses_argv, uses_ors;
+  int uses_symbols, uses_marshal, uses_program_name, uses_regex, uses_argv, writes_rs, uses_ors;
   int uses_threads, uses_thread_current, uses_finalizers, uses_traps, uses_ensure;
   int reads_match_regs;
   int emit_sym_rt, tu_poly_values, emit_class_names, emit_obj_dispatch;
@@ -1291,6 +1291,7 @@ static inline void cg_prog_flags_reset(void) {
 #define g_uses_ors                (g_cgp.uses_ors)
 #define g_uses_regex              (g_cgp.uses_regex)
 #define g_uses_argv               (g_cgp.uses_argv)
+#define g_writes_rs               (g_cgp.writes_rs)   /* the program assigns $/ (sp_rs) */
 #define g_uses_threads            (g_cgp.uses_threads)
 #define g_uses_thread_current     (g_cgp.uses_thread_current)
 #define g_uses_finalizers         (g_cgp.uses_finalizers)

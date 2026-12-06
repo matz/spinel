@@ -31,8 +31,8 @@ static void emit_io_readlines_args(Compiler *c, const char *r, const int *pos, i
   }
   /* nil answers Kernel#readlines, which is private */
   buf_printf(b, "sp_bool _t%d = %s; if (!_t%d) sp_raise_cls(\"NoMethodError\", "
-                "\"private method 'readlines' called for nil\"); const char *_t%d = \"\\n\"; sp_int _t%d = 0; ",
-             tc, chomp, tf, ts, tl);
+                "\"private method 'readlines' called for nil\"); const char *_t%d = %s; sp_int _t%d = 0; ",
+             tc, chomp, tf, ts, g_writes_rs ? "sp_rs_default()" : "\"\\n\"", tl);
   if (np == 1)
     buf_printf(b, "if (sp_poly_nil_p(_t%d)) _t%d = NULL;\n"
                   "else if (sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d)) _t%d = sp_poly_arg_str_chk(_t%d);\n"
@@ -1486,7 +1486,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
                         "(sp_StrArray *)0", np);
         }
         else if (np) emit_io_readlines_args(c, tio, pos, np, kc.p ? kc.p : "0", b);
-        else buf_printf(b, "sp_File_readlines_sep(_t%d, \"\\n\", %s)", tio2, kc.p ? kc.p : "0");
+        else buf_printf(b, "sp_File_readlines_sep(_t%d, %s, %s)", tio2, g_writes_rs ? "sp_rs_default()" : "\"\\n\"", kc.p ? kc.p : "0");
         buf_puts(b, "; })");
         free(kc.p);
       }
@@ -2314,7 +2314,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
       else if (rsep < 0 && (!rchomp.p || sp_streq(rchomp.p, "0"))) buf_printf(b, "sp_File_readlines(%s)", r);
       else {
         buf_printf(b, "sp_File_readlines_sep(%s, ", r);
-        if (rsep >= 0) emit_expr(c, rsep, b); else buf_puts(b, "\"\\n\"");
+        if (rsep >= 0) emit_expr(c, rsep, b); else buf_puts(b, g_writes_rs ? "sp_rs_default()" : "\"\\n\"");
         buf_printf(b, ", %s)", rchomp.p ? rchomp.p : "0");
       }
       free(rchomp.p); free(rb.p); return 1;

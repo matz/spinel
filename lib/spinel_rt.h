@@ -1509,6 +1509,11 @@ extern sp_Argf sp_argf_obj;
 #else
 sp_Argf sp_argf_obj = {NULL, 0, NULL};   /* type in sp_argf.h */
 #endif
+/* `$/` (sp_alloc.h): written only by a program that assigns it */
+#ifndef SPINEL_EXT_HOST
+const char *sp_rs = NULL;
+int sp_rs_set = 0;
+#endif
 /* ENV's one object (sp_argf.h) */
 #ifndef SPINEL_EXT_HOST
 sp_env_object sp_env_obj = {0};
@@ -1603,6 +1608,7 @@ static void sp_re_mark_globals(void) {
      as are not heap strings, and sp_mark_string skips those. */
   SP_GLB_PHASE("globals:program-name");
   sp_mark_string(sp_program_name);
+  sp_mark_string(sp_rs);
   sp_mark_string(sp_ors);
   SP_GLB_PHASE("globals");
 #undef SP_GLB_PHASE
@@ -3343,6 +3349,17 @@ static inline const char *sp_program_name_of_poly(sp_RbVal v) {
      name) */
   if (v.tag == SP_TAG_CLASS || v.tag == SP_TAG_ENCODING) sp_raise_no_str_conversion(v);
   return sp_program_name_of(sp_poly_arg_str_chk(v));
+}
+/* `$/ = v` (sp_rs): nil, or a String, kept as a frozen copy of an unfrozen
+   one as CRuby's is; another class raises TypeError before the store. */
+static inline void sp_rs_store(const char *s) {
+  sp_rs = !s || sp_str_is_frozen_val(s) ? s : sp_str_frozen_copy(s);
+  sp_rs_set = 1;
+}
+static inline void sp_rs_store_poly(sp_RbVal v) {
+  if (sp_poly_nil_p(v)) { sp_rs_store(NULL); return; }
+  if (!sp_rbval_is_string(v)) sp_raise_cls("TypeError", "value of $/ must be String");
+  sp_rs_store(sp_poly_arg_str_chk(v));
 }
 /* A native binding retaining a String accepts the same implicit conversion
    as a strict text argument and keeps the object the conversion returns. */
@@ -9664,7 +9681,7 @@ sp_int sp_io_lines_count(sp_File *io, int has_x, sp_RbVal x);
    the program's overflow mode compiles) */
 static SP_UNUSED sp_RbVal sp_io_lines_sum(sp_File *io, sp_RbVal acc) {SP_GC_ROOT(io); SP_GC_ROOT_RBVAL(acc);
   const char *line = NULL; SP_GC_ROOT_STR(line);
-  while ((line = sp_File_gets_sep(io, SPL("\n"), 0, 0)) != NULL)
+  while ((line = sp_File_gets_sep(io, sp_rs_default(), 0, 0)) != NULL)
     acc = sp_poly_add(acc, sp_box_str_new(line));
   return acc;
 }

@@ -3191,6 +3191,16 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     /* `$g = v` as a value: ({ <the write>; gv_g; }) -- the statement form
        builds the slot's value, and the slot is the expression's value */
     const char *nm = nt_str(nt, id, "name");
+    /* `$/ = s` as a value: the String, which $/ holds a frozen copy of */
+    if (nm && sp_streq(nm, "$/")) {
+      int rv = nt_ref(nt, id, "value");
+      if (rv >= 0 && comp_ntype(c, rv) == TY_STRING) {
+        int rt = ++g_tmp;
+        buf_printf(b, "({ const char *_t%d = ", rt); emit_expr(c, rv, b);
+        buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_rs_store(_t%d); _t%d; })", rt, rt, rt);
+        return 1;
+      }
+    }
     /* `$0 = v` as a value: the program name after the write */
     if (nm && is_program_name_global(nm)) {
       /* a String value is the expression's value; $0 holds a frozen copy */
@@ -3389,7 +3399,10 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       else buf_puts(b, base);
       return 1;
     }
-    if (nm && sp_streq(nm, "$/")) { emit_str_literal(b, "\n"); return 1; }
+    if (nm && sp_streq(nm, "$/")) {
+      if (g_writes_rs) buf_puts(b, "sp_rs_default()"); else emit_str_literal(b, "\n");
+      return 1;
+    }
     if (nm && sp_streq(nm, "$?")) { buf_puts(b, "sp_last_process_status()"); return 1; }
     if (nm && sp_streq(nm, "$$")) { buf_puts(b, "((sp_int)getpid())"); return 1; }
     if (nm && (is_program_name_global(nm))) { buf_puts(b, "sp_program_name"); return 1; }

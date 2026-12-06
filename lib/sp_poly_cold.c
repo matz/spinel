@@ -238,11 +238,20 @@ static sp_bool sp_string_line_chomp(sp_RbVal keywords) {
   return chomp;
 }
 
+/* A line walk given no separator takes `$/` once a program assigned one:
+   it runs as one given that String, or nil (the whole text). */
+static void sp_string_line_rs(sp_RbVal *separator, sp_int *argc) {
+  if (*argc || !sp_rs_set) return;
+  *separator = sp_rs ? sp_box_str_new(sp_rs) : sp_box_nil();
+  *argc = 1;
+}
+
 sp_StrArray *sp_poly_string_lines(sp_RbVal receiver, sp_RbVal separator,
                                 sp_RbVal keywords, sp_int argc, const char *method) {
   SP_GC_ROOT_RBVAL(receiver);
   SP_GC_ROOT_RBVAL(separator);
   SP_GC_ROOT_RBVAL(keywords);
+  sp_string_line_rs(&separator, &argc);
   if (!sp_poly_face_str_ok(receiver)) sp_raise_poly_nomethod(method, receiver);
   if (argc > 1) sp_raise_arity(argc, 0, 1, NULL);
   sp_bool chomp = sp_string_line_chomp(keywords);
@@ -276,6 +285,7 @@ static sp_File *sp_string_line_io(sp_RbVal v) {
 
 void sp_string_line_begin(sp_StringLineWalk *walk, sp_RbVal receiver, sp_RbVal separator,
                           sp_RbVal keywords, sp_int argc, const char *method) {
+  sp_string_line_rs(&separator, &argc);
   sp_File *io = sp_string_line_io(receiver);
   if (io) {
     if (argc > 1) sp_raise_arity(argc, 0, 1, NULL);
@@ -331,17 +341,21 @@ static void sp_string_line_scan(void *p) {
 static void sp_string_line_gen(sp_Fiber *f) {
   sp_StringLineCap *cap = (sp_StringLineCap *)f->user_data;
   SP_GC_ROOT(cap);
-  if (cap->argc > 1) sp_raise_arity(cap->argc, 0, 1, NULL);
+  sp_RbVal separator = cap->separator;
+  sp_int argc = cap->argc;
+  SP_GC_ROOT_RBVAL(separator);
+  sp_string_line_rs(&separator, &argc);
+  if (argc > 1) sp_raise_arity(argc, 0, 1, NULL);
   sp_bool chomp = sp_string_line_chomp(cap->keywords);
   sp_File *io = sp_string_line_io(cap->receiver);
   if (io) {
-    const char *sep = cap->argc && sp_poly_nil_p(cap->separator) ? NULL
-                    : cap->argc ? sp_poly_arg_str_chk(cap->separator) : SPL("\n");
+    const char *sep = argc && sp_poly_nil_p(separator) ? NULL
+                    : argc ? sp_poly_arg_str_chk(separator) : SPL("\n");
     SP_GC_ROOT_STR(sep);
     for (const char *line; (line = sp_File_gets_sep(io, sep, 0, chomp));)
       sp_Fiber_yield(sp_box_obj(sp_String_new_shared(line), SP_BUILTIN_STRBUF));
   }
-  else if (cap->argc && sp_poly_nil_p(cap->separator)) {
+  else if (argc && sp_poly_nil_p(separator)) {
     sp_Fiber_yield(cap->receiver);
   }
   else {
@@ -353,8 +367,8 @@ static void sp_string_line_gen(sp_Fiber *f) {
       text = sp_str_dup(text);
       const char *sep = SPL("\n");
       SP_GC_ROOT_STR(sep);
-      if (cap->argc) {
-        sep = sp_poly_arg_str_chk(cap->separator);
+      if (argc) {
+        sep = sp_poly_arg_str_chk(separator);
         sep = sp_str_dup(sep);
       }
       size_t offset = 0;
@@ -377,6 +391,7 @@ sp_Enumerator *sp_poly_string_line_enum(sp_RbVal receiver, sp_RbVal separator,
      to its start, with the separator and chomp it was given */
   if (io) {
     if (argc > 1) sp_raise_arity(argc, 0, 1, NULL);
+    sp_string_line_rs(&separator, &argc);
     sp_bool chomp = sp_string_line_chomp(keywords);
     const char *sep = argc && sp_poly_nil_p(separator) ? NULL : argc ? sp_str_dup(sp_poly_arg_str_chk(separator)) : SPL("\n");
     return sp_io_line_enumerator(io, sep, chomp);
@@ -4426,7 +4441,7 @@ SP_NORETURN SP_COLD void sp_raise_poly_msg_h_cz(void *cz, sp_RbVal v, sp_RbVal m
 sp_int sp_io_lines_count(sp_File *io, int has_x, sp_RbVal x) {SP_GC_ROOT(io); SP_GC_ROOT_RBVAL(x);
   const char *line = NULL; SP_GC_ROOT_STR(line);
   sp_int n = 0;
-  while ((line = sp_File_gets_sep(io, SPL("\n"), 0, 0)) != NULL)
+  while ((line = sp_File_gets_sep(io, sp_rs_default(), 0, 0)) != NULL)
     if (!has_x || sp_poly_rb_equal(sp_box_str_new(line), x)) n++;
   return n;
 }
@@ -9072,6 +9087,7 @@ sp_int sp_int_clamp_range_ck(sp_int v, sp_Range r) {
 
 const char *sp_File_gets(sp_File *f) {
   SP_GC_ROOT(f);   /* `File.new(path).gets` holds the File nowhere else */
+  if (sp_rs_set) return sp_File_gets_sep(f, sp_rs, 0, 0);   /* an assigned `$/` */
   SP_IO_OPEN(f);
   sp_io_check_readable(f);
   if (!sp_io_wait_readable(f)) return NULL;

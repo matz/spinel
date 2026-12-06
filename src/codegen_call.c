@@ -35717,7 +35717,8 @@ static void gets_sep_arg_texts_impl(Compiler *c, const int *argv, int argc, int 
     if (hb) conv_hold_end(tmp);
     buf_puts(lim, optional ? "sp_poly_gets_olim(" : "sp_poly_gets_lim("); emit_expr(c, gpoly, lim); buf_puts(lim, ")");
   }
-  else if (gsep >= 0) emit_str_expr_sep(c, gsep, sep); else buf_puts(sep, "(&(\"\\xff\\n\")[1])");
+  else if (gsep >= 0) emit_str_expr_sep(c, gsep, sep);
+  else buf_puts(sep, g_writes_rs ? "sp_rs_default()" : "(&(\"\\xff\\n\")[1])");   /* `$/` */
   if (glim >= 0 && repr_of(c, glim).kind == RK_BOXED) {
     /* a boxed limit: nil is no limit, anything else an Integer argument */
     int tl = ++g_tmp;
@@ -35795,8 +35796,8 @@ void emit_io_line_read(Compiler *c, const char *name, const char *r, const int *
     int tr = ++g_tmp, tn = ++g_tmp;
     buf_printf(b, "({ sp_File *_t%d = %s; SP_GC_ROOT(_t%d); sp_oint _t%d = ", tr, r, tr, tn);
     emit_oint_expr(c, glone, TY_INT, b);
-    buf_printf(b, "; sp_File_%s(_t%d, _t%d.nil ? NULL : \"\\n\", _t%d, %s); })",
-               io_line_reader(name, 1), tr, tn, tn, k.p);
+    buf_printf(b, "; sp_File_%s(_t%d, _t%d.nil ? NULL : %s, _t%d, %s); })",
+               io_line_reader(name, 1), tr, tn, g_writes_rs ? "sp_rs_default()" : "\"\\n\"", tn, k.p);
   }
   else
     buf_printf(b, "sp_File_%s(%s, %s, %s, %s)", io_line_reader(name, optional), r, s.p, l.p, k.p);

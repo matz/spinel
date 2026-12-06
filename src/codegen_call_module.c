@@ -725,7 +725,7 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       if (csep >= 0 || (chomp.p && !sp_streq(chomp.p, "0") && !sp_streq(chomp.p, "1"))) {
         buf_puts(b, "sp_file_readlines_sep(");
         emit_path_expr(c, argv[0], b); buf_puts(b, ", ");
-        if (csep >= 0) emit_str_expr(c, csep, b); else buf_puts(b, "\"\\n\"");
+        if (csep >= 0) emit_str_expr(c, csep, b); else buf_puts(b, g_writes_rs ? "sp_rs_default()" : "\"\\n\"");
         buf_printf(b, ", %s)", chomp.p ? chomp.p : "0");
         free(chomp.p); return 1;
       }

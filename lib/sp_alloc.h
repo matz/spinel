@@ -871,6 +871,13 @@ static inline sp_RbVal sp_PolyArray_get_m(sp_PolyArray *a, sp_int i) { if (SP_UN
    used by lib/sp_cold.c's sp_gc_stat. Pure textual move (still static
    inline / object-like macro), no codegen change. ---- */
 #define SPL(s) (&("\xff" s)[1])
+/* `$/`, the default line separator of gets, readline(s), each_line, lines
+   and chomp. Only a program that assigns $/ writes these (spinel_rt.h holds
+   them): sp_rs_set stays 0 until then, and sp_rs is the assigned String,
+   or NULL for nil (read to the end, chomp nothing). */
+extern const char *sp_rs;
+extern int sp_rs_set;
+static inline const char *sp_rs_default(void) { return sp_rs_set ? sp_rs : SPL("\n"); }
 /* A String handle's payload (0xfd) is frozen when its owning handle is: the
    header's `next` is that handle (sp_fd_own), whose GC header has the bit.
    A Hash keeps a frozen handle's payload as its key (sp_hash_key_str). */

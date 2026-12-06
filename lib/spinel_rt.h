@@ -14911,8 +14911,19 @@ static sp_Enumerator *sp_enum_int_cmp_raise_lazy(sp_RbVal lim) {
 typedef struct { sp_int first; sp_int step; } sp_endless_range_cap;
 static void sp_endless_range_gen(sp_Fiber *f) {
   sp_endless_range_cap *cap = (sp_endless_range_cap *)f->user_data;
-  sp_int v = cap->first;
-  for (;;) { sp_Fiber_yield(sp_box_int(v)); v += cap->step; }
+  /* a step past 2**63 - 1 goes on into Bignums, as CRuby's walk and the
+     arithmetic sequence of an endless step (sp_aseq) do, where the plain
+     add wrapped to -2**63. (The generator runs in the runtime's own
+     translation unit, which knows no overflow mode.) */
+  sp_RbVal v = sp_box_int(cap->first);
+  SP_GC_ROOT_RBVAL(v);
+  for (;;) {
+    sp_int n;
+    sp_Fiber_yield(v);
+    if (v.tag == SP_TAG_INT && !__builtin_add_overflow(v.v.i, cap->step, &n)) v = sp_box_int(n);
+    else v = sp_box_bigint(sp_bigint_add(v.tag == SP_TAG_INT ? sp_bigint_new_int((int64_t)v.v.i) : (sp_Bigint *)v.v.p,
+                                         sp_bigint_new_int((int64_t)cap->step)));
+  }
 }
 /* ...and a Range too long to list (sp_range_long_enum): from `from` to `to`,
    up or down by one, stopping at `to` without stepping past it */

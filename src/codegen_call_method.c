@@ -4272,7 +4272,7 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         } \
         else if (mabi_poly) emit_boxed(c, argv[k], b); \
         else if (aptmp && repr_of(c, argv[k]).as_ty == TY_STRING) \
-          buf_printf(b, "(sp_int)(uintptr_t)SP_STR_HDL(_t%d)", aptmp[k]); \
+          buf_printf(b, one_face_is(aptmp[k], argv[k]) ? "(sp_int)(uintptr_t)_t%d" : "(sp_int)(uintptr_t)sp_strface_h_bytes(_t%d)", aptmp[k]); \
         else EMIT_POLY_CALL_SLOT(k); \
       } while (0)
       /* both arms yield a BOXED result now that the call types poly: the

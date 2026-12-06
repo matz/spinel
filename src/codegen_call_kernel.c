@@ -484,9 +484,10 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
         return 1;
       }
       buf_printf(b, "({ sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d); ", ak, t, ak, t);
-      if (at == TY_STRING) {   /* (a String Array holds the String's handle, of either face) */
-        Buf sb; memset(&sb, 0, sizeof sb); emit_expr(c, av[0], &sb);
-        emit_kind_push(c, b, ak, t, sb.p ? sb.p : "NULL"); free(sb.p);
+      if (at == TY_STRING) {
+        emit_array_entry(b, ak, "push"); buf_printf(b, "(_t%d, ", t);
+        emit_strbuf_handle_of(c, av[0], b);
+        buf_puts(b, ")");
       }
       else {
         emit_elem_entry(b, 0, array_kind_ty(ak), ak, "push", ""); buf_printf(b, "(_t%d, ", t);
@@ -1430,8 +1431,9 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
           LocalVar *clv = csc ? scope_local(csc, bp0) : NULL;
           emit_indent(g_pre, g_indent);
           /* (one representation: in the parameter slot's face) */
-          buf_printf(g_pre, "lv_%s = %s_ctagh%d);\n", rename_local(bp0),
-                     str_slot_face_open(repr_of_slot(c, clv).handle), t);
+          int clh = repr_of_slot(c, clv).handle;
+          buf_printf(g_pre, "lv_%s = %s_ctagh%d%s;\n", rename_local(bp0),
+                     str_handle_face_open(clh), t, str_handle_face_close(clh));
         }
       }
       if (tag_kind >= 0) {

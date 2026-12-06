@@ -8626,7 +8626,7 @@ void emit_kwh_pos_hash(Compiler *c, const PolyKw *kw, int boxed, Buf *out) {
    dispatch did not hold. */
 static void emit_poly_kw_handle(const PolyKw *kw, int e, const char *tn, Buf *pa) {
   if (kw->kwhtmp && kw->kwhtmp[e]) buf_printf(pa, "_t%d", kw->kwhtmp[e]);
-  else buf_printf(pa, "SP_STR_HDL(%s)", tn);
+  else buf_printf(pa, "sp_strface_h_bytes(%s)", tn);
 }
 
 static int emit_poly_kw_param(Compiler *c, Scope *ms, int a, const PolyKw *kw,
@@ -9181,7 +9181,7 @@ int emit_poly_callable_prearm(Compiler *c, const char *name, int argc,
              emit_boxed_text_h(c, atmp_ty[k], atmp_h && atmp_h[k], _tn, &eb); } \
     } \
     else if ((ty_is_string(atmp_ty[k]))) \
-      buf_printf(&eb, "(sp_int)(uintptr_t)SP_STR_HDL(_t%d)", atmp[k]); \
+      buf_printf(&eb, (atmp_h && atmp_h[k]) ? "(sp_int)(uintptr_t)_t%d" : "(sp_int)(uintptr_t)sp_strface_h_bytes(_t%d)", atmp[k]); \
     else PA_SLOT(k); \
   } while (0)
   /* The bound Method may wrap an instance method (self-ful: fn(self, args))
@@ -18514,7 +18514,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           buf_printf(g_pre, "sp_PtrArray_push(_t%d, (void *)(%s));\n", tr, vb.p ? vb.p : "0");
         /* (one representation: the tail may be the handle or its bytes; a String Array holds the handle) */
         else if (tail_hdl) {
-          emit_kind_push(c, g_pre, k, tr, vb.p ? vb.p : "NULL"); buf_puts(g_pre, ";\n");
+          buf_printf(g_pre, "sp_StrArray_push_e(_t%d, %s);\n", tr, vb.p ? vb.p : "(sp_String *)NULL");
         }
         else if (fresh) buf_printf(g_pre, "sp_%sArray_store_fresh(_t%d, _t%d, %s);\n", k, tr, ti, vb.p ? vb.p : "");
         else { buf_printf(g_pre, "sp_%sArray_push%s(_t%d, %s);\n", k, tail_o ? "_nilable" : nil_store_sfx(c, k, bb[bn - 1]), tr, vb.p ? vb.p : ""); }
@@ -18547,9 +18547,11 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         int fh = array_fill_boxes_handle(c, id, argv[1]);
         /* an Integer or Float fill value that can be nil is held as its oint */
         int fo = is_numeric_literal_tag(k) && *nil_store_sfx(c, k, argv[1]);
+        int fill_str_h = !fh && !fo && ar.elem == TY_STRING && sp_streq(k, "Str");
         Buf vb; memset(&vb, 0, sizeof vb);
         if (fh) emit_boxed(c, argv[1], &vb);
         else if (fo) emit_oint_expr(c, argv[1], ty_array_elem(at), &vb);
+        else if (fill_str_h) emit_strbuf_handle_of(c, argv[1], &vb);
         else vb = expr_buf(c, argv[1]);
         emit_indent(g_pre, g_indent);
         if (ar.elem == TY_POLY) {
@@ -18576,8 +18578,8 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         }
         /* (one representation: a String Array is filled with the one
            String's handle, the same object in every slot, as CRuby's is) */
-        else if (ar.elem == TY_STRING && sp_streq(k, "Str")) {
-          buf_printf(g_pre, "sp_String *_t%d = SP_STR_HDL(%s)", tv, vb.p ? vb.p : "NULL");
+        else if (fill_str_h) {
+          buf_printf(g_pre, "sp_String *_t%d = %s", tv, vb.p ? vb.p : "NULL");
         }
         else {
           emit_ctype(c, ar.elem, g_pre);
@@ -30731,8 +30733,9 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     if (copy[i] || i == elem_at) { memset(&opb[i], 0, sizeof opb[i]); memset(&opp[i], 0, sizeof opp[i]); }
   for (; !operands_last && rendered < nb && ok; rendered++) {
     if (copy[rendered] || rendered == elem_at) continue;
-    render_operand(c, node[rendered], fresh[rendered],
-                   operand_binds_handle(c, node[rendered], harg) || hdl[rendered] || sh[rendered],
+    int rh = operand_binds_handle(c, node[rendered], harg) || hdl[rendered] || sh[rendered] ||
+             (ty_h[rendered] && repr_of(c, node[rendered]).kind != RK_BOXED);
+    render_operand(c, node[rendered], fresh[rendered], rh,
                    oo[rendered], &opb[rendered], &opp[rendered]);
     if (text_is_raise_token(opb[rendered].p) && !operand_raises(c, node[rendered])) ok = 0;
   }
@@ -30750,7 +30753,9 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
         continue;
       }
       if (i == elem_at) {
-        render_operand(c, node[i], fresh[i], operand_binds_handle(c, node[i], harg) || hdl[i] || sh[i],
+        int rh = operand_binds_handle(c, node[i], harg) || hdl[i] || sh[i] ||
+                 (ty_h[i] && repr_of(c, node[i]).kind != RK_BOXED);
+        render_operand(c, node[i], fresh[i], rh,
                        oo[i], &opb[i], &opp[i]);
         if (text_is_raise_token(opb[i].p) && !operand_raises(c, node[i])) ok = 0;
       }
@@ -30812,8 +30817,9 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     if (observable < 2 && !nheld && g_conv_emitted == conv_mark) ok = 0;
     for (; operands_last && rendered < nb && ok; rendered++) {
       if (copy[rendered] || rendered == elem_at) continue;
-      render_operand(c, node[rendered], fresh[rendered],
-                     operand_binds_handle(c, node[rendered], harg) || hdl[rendered] || sh[rendered],
+      int rh = operand_binds_handle(c, node[rendered], harg) || hdl[rendered] || sh[rendered] ||
+               (ty_h[rendered] && repr_of(c, node[rendered]).kind != RK_BOXED);
+      render_operand(c, node[rendered], fresh[rendered], rh,
                      oo[rendered], &opb[rendered], &opp[rendered]);
       if (text_is_raise_token(opb[rendered].p) && !operand_raises(c, node[rendered])) ok = 0;
     }
@@ -30854,9 +30860,9 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     }
     if (!oo[i] && ty[i] == TY_STRING && !ty_h[i] && opb[i].p)
       buf_printf(b, hdl[i] ? "sp_String * _t%d = %s; " : "__auto_type _t%d = (%s); ", tmp[i], opb[i].p);
-    /* (and a handle temp takes a text of either face as the handle) */
+    /* (and a handle temp was rendered as its handle, or unboxed from a box) */
     else if (!oo[i] && ty_h[i] && opb[i].p)
-      buf_printf(b, repr_of(c, node[i]).kind == RK_BOXED ? "sp_String * _t%d = sp_poly_as_strbuf(%s); " : "sp_String * _t%d = SP_STR_HDL(%s); ",
+      buf_printf(b, repr_of(c, node[i]).kind == RK_BOXED ? "sp_String * _t%d = sp_poly_as_strbuf(%s); " : "sp_String * _t%d = %s; ",
                  tmp[i], opb[i].p);
     else {
     if (oo[i]) buf_puts(b, oint_ctype(ty[i])); else emit_ctype(c, ty[i], b);
@@ -31758,13 +31764,13 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
       /* (a reader whose box is the handle, repr_boxed_reader_handle, is read
          with the handle demanded) */
       if (!got && nt_kind(nt, node[i]) == NK_CallNode && repr_boxed_reader_handle(c, node[i])) {
-        emit_expr(c, node[i], &hb);
+        emit_strbuf_handle_of(c, node[i], &hb);
         got = hb.p != NULL;
       }
       if (got) {
         int t = ++g_tmp;
         buf_puts(b, lead);
-        buf_printf(b, "sp_String *_t%d = SP_STR_HDL(%s);", t, hb.p);
+        buf_printf(b, "sp_String *_t%d = %s;", t, hb.p);
         if (later_alloc) buf_printf(b, " SP_GC_ROOT(_t%d);", t);
         buf_puts(b, *lead ? "\n" : " ");
         free(hb.p);
@@ -31783,7 +31789,10 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
        a TypeError for nil, where CRuby has found the receiver has no such
        method first */
     int ko = oint_kind(ty[i]) && (poly_index_key_oint(c, id, node[i]) || ((test || boxed) && node[i] != r && node_is_oint(c, node[i])));
-    render_operand(c, node[i], 0, 0, ko, &ob, &op);
+    int want_hstr = !ko && ty[i] == TY_STRING &&
+                    (rest_runs || later_operand_runs(c, node, n, -1, i) ||
+                     nt_kind(c->nt, node[i]) == NK_CallNode);
+    render_operand(c, node[i], 0, want_hstr, ko, &ob, &op);
     if (op.p) buf_puts(b, op.p);
     buf_puts(b, lead);
     if (ty[i] == TY_NIL) {
@@ -31808,25 +31817,17 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
       buf_puts(b, *lead ? "" : " ");
     else {
       t = ++g_tmp;
-      /* (one representation: a String operand of either face beside a
-         later argument that runs is held as its handle, as a slot's is
-         above, and read from it where the arms use it: its bytes held as
-         they came were a view of the payload that argument can move by
-         growing the String, or change in place. The receiver too, whose
-         NULL handle is nil to the test below. One nothing runs after
-         keeps its bytes.) */
-      hstr = !ko && ob.p && ty[i] == TY_STRING &&
-             (rest_runs || later_operand_runs(c, node, n, -1, i) ||
-              /* a call answers its String as the handle when the callee is
-                 spliced in: held as one too, where a bytes temp took the
-                 handle for its bytes */
-              nt_kind(c->nt, node[i]) == NK_CallNode);
+      /* (one representation: a String operand beside a later argument that
+         runs is rendered and held as its handle, and read from it where the
+         arms use it: its bytes held as they came were a view of the payload
+         that argument can move by growing the String, or change in place.
+         The receiver too, whose NULL handle is nil to the test below. One
+         nothing runs after keeps its bytes.) */
+      hstr = want_hstr && ob.p;
       if (hstr) buf_puts(b, "sp_String *");
       else if (ko) buf_puts(b, oint_ctype(ty[i])); else emit_ctype(c, ty[i], b);
-      /* (one representation: the handle temp takes a value of either face,
-         a boxed value's to_s answering bytes included) */
       if (hstr)
-        buf_printf(b, " _t%d = SP_STR_HDL(%s);", t, ob.p);
+        buf_printf(b, " _t%d = %s;", t, ob.p);
       else
       buf_printf(b, " _t%d = %s;", t, ob.p ? ob.p : ko ? oint_nil(ty[i]) : default_value_from_compiler(c, ty[i]));
       int la = node[i] == r ? recv_alloc : later_alloc;
@@ -35641,7 +35642,7 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
         buf_printf(g_pre, "%s(%s)", oint_unbox(ret), xb.p ? xb.p : "sp_box_nil()");
         free(xb.p);
       }
-      else if (vty == ret && ret == TY_STRING) buf_printf(g_pre, "%s(%s)", trh ? "SP_STR_HDL" : "SP_STR_B", vt);
+      else if (vty == ret && ret == TY_STRING) buf_printf(g_pre, trh ? "%s" : "SP_STR_B(%s)", vt);
       else if (vty == ret) buf_puts(g_pre, vt);
       else if (ret == TY_POLY_ARRAY && array_to_poly_fn(vty)) buf_printf(g_pre, "%s(%s)", array_to_poly_fn(vty), vt);
       /* (an arm that answered its oint is boxed with its nil) */
@@ -35705,7 +35706,7 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, "_t%d = %s(%s);\n", tr, oint_unbox(ret), xb.p ? xb.p : "sp_box_nil()");
       free(xb.p);
     }
-    else if (keep && vty == ret && ret == TY_STRING && vb.p) buf_printf(g_pre, "_t%d = %s(%s);\n", tr, trh ? "SP_STR_HDL" : "SP_STR_B", vb.p);
+    else if (keep && vty == ret && ret == TY_STRING && vb.p) buf_printf(g_pre, trh ? "_t%d = %s;\n" : "_t%d = SP_STR_B(%s);\n", tr, vb.p);
     else if (keep && vty == ret && vb.p) buf_printf(g_pre, "_t%d = %s;\n", tr, vb.p);
     else if (keep && ret == TY_POLY_ARRAY && array_to_poly_fn(vty) && vb.p)
       buf_printf(g_pre, "_t%d = %s(%s);\n", tr, array_to_poly_fn(vty), vb.p);

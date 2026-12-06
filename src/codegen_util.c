@@ -2288,29 +2288,8 @@ int emit_typed_elem_coerce(Compiler *c, int node, TyKind rt, const char *what, B
   TyKind et = typed_elem_kind(rt), from = TY_UNKNOWN;
   if (typed_elem_is_handle(rt) && repr_coerce_plan(c, node, et, CO_HOLD, &from) == CF_FIT &&
       (ty_is_string(from))) {
-    if (!arg_ran_first(node, 0) && repr_native_call_handle(c, node)) {
-      emit_native_string_handle(c, node, b);
-      return 1;
-    }
-    if (repr_of(c, node).kind != RK_BOXED && one_str_elem_call(c, node, TY_UNKNOWN)) {
-      strh_elem_handle_text(c, node, b);
-      return 1;
-    }
-    /* A read of a String slot (an ivar, a global, a class variable, a
-       constant) is stored as that slot's own handle, the String itself: a
-       copy of its bytes would be a second String that a change through the
-       element does not reach. A read that ran first (the operand order)
-       is the String it read then, held in its temp: a later operand may
-       have rebound the slot since (`a.push(@s, (@s = +"z"; "w"))`). */
-    int vn = nt_paren_single(c->nt, node);
-    NodeKind vk = nt_kind(c->nt, vn);
-    int held = ran_first_handle(node);
-    if (held < 0) held = ran_first_handle(vn);
-    if (held >= 0) { buf_printf(b, "_t%d", held); return 1; }
-    if (repr_slot_read_kind(vk) && !arg_ran_first(node, 0) && !arg_ran_first(vn, 0) &&
-        strbuf_var_handle(c, vn, b)) return 1;
-    emit_expr(c, node, b);
-    return 0;
+    emit_strbuf_handle_of(c, node, b);
+    return 1;
   }
   emit_coerce(c, node, et, CO_HOLD, what, b);
   return 0;
@@ -3907,21 +3886,22 @@ void strh_elem_handle_text(Compiler *c, int v, Buf *b) {
   /* (a read an emitter has bound to a temp of its own is that temp, in the
      face its binder chose; the binder names the node it was handed, the
      read or the parentheses around it) */
-  int bound = 0;
-  for (int i = g_n_argov - 1; i >= 0 && !bound; i--) bound = g_argov_node[i] == call || g_argov_node[i] == v;
-  if (!bound && recv >= 0 && typed_elem_is_handle(repr_of(c, recv).as_ty) &&
+  int bound = -1;
+  for (int i = g_n_argov - 1; i >= 0 && bound < 0; i--)
+    if (g_argov_node[i] == call || g_argov_node[i] == v) bound = i;
+  if (bound >= 0) {
+    emit_argov_handle(bound, b);
+  }
+  else if (recv >= 0 && typed_elem_is_handle(repr_of(c, recv).as_ty) &&
       one_str_elem_call(c, call, TY_UNKNOWN)) {
-    /* a read of an Array, or of a Hash's value, that holds the handle, as
-       written (no sequence in parentheses), is the element as the
-       container holds it: the read's own text (typed_elem_read_raw) */
+    /* a read of an Array, or of a Hash's value, that holds the handle is the
+       element as the container holds it: the read's own text (typed_elem_read_raw) */
     g_one_elem_raw = call;
     emit_expr(c, call, b);
   }
   else {
-    /* (a read in a parenthesised sequence, or a temp an emitter bound it
-       to, of either face; the handle is its owner, SP_STR_HDL) */
     g_one_elem_raw = v;
-    buf_puts(b, "SP_STR_HDL(");
+    buf_puts(b, "sp_strface_h_bytes(");
     emit_expr(c, v, b);
     buf_puts(b, ")");
   }
@@ -4093,26 +4073,6 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
     int fit = rb3.p != NULL;
     if (fit) buf_printf(b, "sp_strface_h_box(%s)", rb3.p);
     free(rb3.p);
-    return fit;
-  }
-  if (strbuf_call_reads_handle(c, recv) &&
-      !((repr_string_conversion_operand(c, recv) >= 0 || repr_boxed_to_s_operand(c, recv) >= 0))) {
-    if (!b) return 1;
-    Buf rb2; memset(&rb2, 0, sizeof rb2);
-    /* (what the read put ahead of the statement goes with
-       a declined read, or the call runs there and again where it is read) */
-    Buf *pre = g_pre;
-    size_t pre_mark = pre ? pre->len : 0;
-    emit_expr(c, recv, &rb2);
-    int fit = rb2.p != NULL;
-    /* (one representation: the read can be of any face, the box's, the
-       bytes' or the handle's) */
-    if (fit) buf_printf(b, "SP_STR_HDL(%s)", rb2.p);
-    else if (pre && g_pre == pre && pre->len > pre_mark) {
-      pre->len = pre_mark;
-      pre->p[pre_mark] = '\0';
-    }
-    free(rb2.p);
     return fit;
   }
   /* a constant read off a Class value (`k::BUF`) holding the handle: the

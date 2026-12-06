@@ -1534,10 +1534,9 @@ typedef struct LrHist { int a, b; unsigned hash; char *name; LrDef *v; int n, ca
 /* sup: the superclass the first header naming one names, as resolved
    there (has_sup); LR_UNKNOWN_CLASS when it is not a class the record knows */
 typedef struct LrClass { LrOpen *open; int nopen, copen; LrMixin *mix; int nmix, cmix, sup, sup_ref; unsigned char has_sup, unheld, vconst, auto_computed; } LrClass;   /* vconst: a header in a value wrote its constant (lr_nested_header) */   /* unheld: the module is mixed onto a receiver the record holds no class of (an object, `o.extend M`) */
-/* LR_NEW: a header's entity names a new class; LR_LATER_ALIAS: one an
-   alias written after it reopens until N2b; LR_BUILTIN: it reopens a
+/* LR_NEW: a header's entity names a new class; LR_BUILTIN: it reopens a
    builtin, the class registration names (LrHeader.want) */
-enum { LR_BUCKETS = 4096, LR_MAIN = -1, LR_UNKNOWN_CLASS = -2, LR_LATER = -3, LR_NEW = -4, LR_LATER_ALIAS = -5, LR_BUILTIN = -6 };
+enum { LR_BUCKETS = 4096, LR_MAIN = -1, LR_UNKNOWN_CLASS = -2, LR_LATER = -3, LR_NEW = -4, LR_BUILTIN = -6 };
 
 /* The program's reopening of core class k (CORE_*) registered so far:
    LR_UNKNOWN_CLASS before its header */
@@ -7687,9 +7686,9 @@ static int lr_const_ref_final(Compiler *c, int ref) {
   return 0;
 }
 /* Does module mod (or any module it includes/prepends) contain a member that
-   cannot be lowered through a class-side link cell on cls: attr_*, alias,
-   method_missing/respond_to_missing?, a builtin Class method override, an
-   own def self.m calling super, or an open class-side history on cls? */
+   cannot be lowered through a class-side link cell on cls: conditional attr_*,
+   alias, method_missing/respond_to_missing?, a builtin Class method override,
+   an own def self.m calling super, or an open class-side history on cls? */
 static int lr_mod_blocks_body_extend(Compiler *c, int cls, int mod) {
   LrModMemo cl;
   lr_memo_init(&cl);
@@ -7698,13 +7697,22 @@ static int lr_mod_blocks_body_extend(Compiler *c, int cls, int mod) {
   for (int k = 0; !blocked && k < cl.n; k++) {
     int m = cl.slots[k].key;
     const ClassInfo *ki = &c->classes[m];
-    if (ki->nreaders || ki->nwriters || ki->naliases) { blocked = 1; break; }
+    if (ki->naliases) { blocked = 1; break; }
     for (int i = 0; r && i < r->nhist && !blocked; i++) {
       const LrHist *h = &r->hist[i];
       if (h->a != m || h->b != 0) continue;
       for (int j = 0; j < h->n; j++) {
         LrKind kd = h->v[j].kind;
-        if (kd == LR_READER || kd == LR_WRITER || kd == LR_ALIAS) { blocked = 1; break; }
+        if (kd == LR_ALIAS) { blocked = 1; break; }
+        if (kd == LR_READER || kd == LR_WRITER) {
+          if (h->v[j].may || h->v[j].unplaced || !h->name ||
+              is_method_missing_name(h->name) || cplan_class_builtin_has(c, cls, h->name) ||
+              lr_cls_has_own_cmethod_super(c, cls, h->name)) { blocked = 1; break; }
+          const LrHist *ch = lr_hist(r, cls, 1, h->name, 0);
+          for (int q = 0; ch && q < ch->n; q++)
+            if (ch->v[q].body || ch->v[q].may || ch->v[q].unplaced) { blocked = 1; break; }
+          if (blocked) break;
+        }
       }
     }
     for (int s = 0; !blocked && s < c->nscopes; s++) {
@@ -7744,7 +7752,23 @@ static int lr_class_has_descendant(Compiler *c, int cls) {
   }
   return 0;
 }
-/* Do modules m1 and m2 (including modules they mix in) share any instance method name? */
+static int lr_memo_has_inst_method(Compiler *c, const LrModMemo *cl, const char *name) {
+  for (int t = 0; t < c->nscopes; t++) {
+    const Scope *tc = &c->scopes[t];
+    if ((!tc->is_cmethod || tc->is_module_function) && tc->name &&
+        lr_memo_find(cl, tc->class_id) >= 0 && sp_streq(tc->name, name))
+      return 1;
+  }
+  LoadRecord *r = c->lrec;
+  for (int i = 0; r && i < r->nhist; i++) {
+    const LrHist *h = &r->hist[i];
+    if (h->b != 0 || !h->name || !sp_streq(h->name, name) || lr_memo_find(cl, h->a) < 0) continue;
+    for (int j = 0; j < h->n; j++)
+      if (h->v[j].kind == LR_DEF || h->v[j].kind == LR_READER || h->v[j].kind == LR_WRITER) return 1;
+  }
+  return 0;
+}
+/* Do modules m1 and m2 (including modules they mix in) share any instance method or accessor name? */
 static int lr_mods_overlap_methods(Compiler *c, int m1, int m2) {
   if (m1 < 0 || m1 >= c->nclasses || m2 < 0 || m2 >= c->nclasses) return 0;
   LrModMemo c1, c2;
@@ -7754,13 +7778,18 @@ static int lr_mods_overlap_methods(Compiler *c, int m1, int m2) {
   int hit = 0;
   for (int s = 0; s < c->nscopes && !hit; s++) {
     const Scope *sc = &c->scopes[s];
-    if ((!sc->is_cmethod || sc->is_module_function) && sc->name && lr_memo_find(&c1, sc->class_id) >= 0) {
-      for (int t = 0; t < c->nscopes; t++) {
-        const Scope *tc = &c->scopes[t];
-        if ((!tc->is_cmethod || tc->is_module_function) && tc->name &&
-            lr_memo_find(&c2, tc->class_id) >= 0 && sp_streq(sc->name, tc->name)) { hit = 1; break; }
+    if ((!sc->is_cmethod || sc->is_module_function) && sc->name && lr_memo_find(&c1, sc->class_id) >= 0)
+      hit = lr_memo_has_inst_method(c, &c2, sc->name);
+  }
+  LoadRecord *r = c->lrec;
+  for (int i = 0; !hit && r && i < r->nhist; i++) {
+    const LrHist *h = &r->hist[i];
+    if (h->b != 0 || !h->name || lr_memo_find(&c1, h->a) < 0) continue;
+    for (int j = 0; j < h->n; j++)
+      if (h->v[j].kind == LR_READER || h->v[j].kind == LR_WRITER) {
+        hit = lr_memo_has_inst_method(c, &c2, h->name);
+        break;
       }
-    }
   }
   lr_memo_free(&c1); lr_memo_free(&c2);
   return hit;
@@ -12957,8 +12986,7 @@ static void lr_rta_any(LrRta *t) {
 /* The key of constant read `read` while the walk runs (read_key_name's,
    in the record's own terms) */
 static const char *lr_read_key(Compiler *c, int read) {
-  const NodeTable *nt = c->nt;
-  if (qualify_reads_pending() && !nt_str(nt, read, "qc_name")) {
+  if (qualify_reads_pending()) {
     int core = -1, ci = lr_class_ref_at(c, read, &core);
     if (ci >= 0 && core < 0) return c->classes[ci].name;
   }
@@ -16226,21 +16254,6 @@ int elab_lexical_header(const NodeTable *nt, const int *par, int id) {
   return -1;
 }
 
-static int lr_later_alias(Compiler *c, int owner, const char *name) {
-  LoadRecord *r = c->lrec;
-  const NodeTable *nt = c->nt;
-  const int *par = NULL;
-  for (int i = lr_srcw_next(r, nt, name, -1, 0); i >= 0; i = lr_srcw_next(r, nt, name, i, 0)) {
-    int w = r->srcw[i].node, in = LR_MAIN;
-    if (nt_kind(nt, w) != NK_ConstantWriteNode || !sp_streq(lr_written_name(nt, w), name)) continue;
-    if (!par) par = comp_parent_map(c);
-    int a = elab_lexical_header(nt, par, w);
-    if (a >= 0) in = nt_kind(nt, a) == NK_SingletonClassNode ? LR_UNKNOWN_CLASS : elab_header_class(c, a, NULL, NULL);
-    if (in == owner) return w;
-  }
-  return -1;
-}
-
 /* As the scope walk reaches class or module header `node`, which stands
    at *pos, before registration opens its class: its entity, (owner, leaf).
    `class X` names X in the class whose body is its lexical scope (a
@@ -16314,7 +16327,6 @@ int elab_header_entity(Compiler *c, int node, const ElabPos *pos) {
   if (h->want == LR_NEW && (h->owner == LR_MAIN || h->owner == comp_core_class(c, CORE_OBJECT)) &&
       (is_builtin_class_name(h->leaf) || is_builtin_module_name(h->leaf)))
     h->want = LR_BUILTIN;
-  if (h->verdict == ELAB_NO && (h->found = lr_later_alias(c, h->owner, h->leaf)) >= 0) h->want = LR_LATER_ALIAS;
   return h->found >= 0 && nt_kind(nt, h->found) == NK_ConstantWriteNode ? h->found : -1;
 }
 
@@ -16380,7 +16392,6 @@ void elab_header_opened(Compiler *c, int node, int cls, int made) {
   if (core >= 0) r->core[core] = cls + 1;
   if (!r->check || !r->walk || !h->leaf) return;
   NodeKind fk = h->found >= 0 ? nt_kind(c->nt, h->found) : NK_NilNode;
-  if (h->want == LR_LATER_ALIAS) { lr_family(r, "class header, alias written after it (until N2b)")->asked++; return; }
   if (h->want < 0 && h->want != LR_NEW && h->want != LR_BUILTIN) {
     lr_family(r, h->found >= 0 && !nt_is_class_or_mod_kind(fk) ? "class header, alias" : "class header, not known")->asked++;
     return;
@@ -21181,19 +21192,7 @@ int elab_class_super_owner(Compiler *c, int cls, int own, const char *name, int 
 
 /* See analyze.h. */
 const char *key_name(const Compiler *c, int n) {
-  const NodeTable *nt = c->nt;
   int ec = comp_node_explicit_class(c, n);
   if (ec >= 0 && c->classes[ec].name) return c->classes[ec].name;
-  /* a class or module header the qualify pass named: the class the header
-     opened, as the load record holds it (the name the class was given) */
-  if (c->lrec && n >= 0 && nt_str(nt, n, "qc_name")) {
-    const int *par = comp_parent_map((Compiler *)c);
-    int h = n < nt->count ? par[n] : -1;
-    NodeKind hk = h >= 0 ? nt_kind(nt, h) : NK_ProgramNode;
-    if ((nt_is_class_or_mod_kind(hk)) && nt_ref(nt, h, "constant_path") == n) {
-      int ci = elab_header_class(c, h, NULL, NULL);
-      if (ci >= 0 && ci < c->nclasses && c->classes[ci].name) return c->classes[ci].name;
-    }
-  }
-  return nt_key_name(nt, n);
+  return nt_key_name(c->nt, n);
 }

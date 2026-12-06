@@ -8894,30 +8894,26 @@ int an_class_includes_enumerable(Compiler *c, int ci) {
    asks it once per call site; an_class_includes_enumerable alone sees only
    a class whose own body includes Enumerable. */
 static int an_enum_reaches_v(Compiler *c, int ci, unsigned char *seen) {
-  const NodeTable *nt = c->nt;
   if (ci < 0 || ci >= c->nclasses || seen[ci]) return 0;
   seen[ci] = 1;
   for (int cur = ci; cur >= 0 && cur < c->nclasses; cur = c->classes[cur].parent) {
     if (an_class_includes_enumerable(c, cur)) return 1;
-    for (int id = 0; id < nt->count; id++) {
-      if (!class_def_opens_frame(nt, id)) continue;
-      if (elab_header_class(c, id, NULL, NULL) != cur) continue;
-      int body = class_def_body(nt, id);
-      int bn = 0; const int *stmts = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-      for (int s2 = 0; s2 < bn; s2++) {
-        if (nt_kind(nt, stmts[s2]) != NK_CallNode || nt_ref(nt, stmts[s2], "receiver") >= 0) continue;
-        const char *nm = nt_str(nt, stmts[s2], "name");
-        if (!nm || !sp_streq(nm, "include")) continue;
-        int an; const int *aa = nt_call_args(nt, stmts[s2], &an);
-        for (int j = 0; j < an; j++) {
-          const char *mn = nt_str(nt, aa[j], "name");
-          if (!mn) continue;
-          if (sp_streq(mn, "Enumerable")) return 1;
-          int mi = const_node_class_index(c, aa[j]);
-          if (mi >= 0 && an_enum_reaches_v(c, mi, seen)) return 1;
-        }
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, cur, &nmx);
+    for (int i = 0; i < nmx; i++) {
+      if (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) continue;
+      if (mx[i].ref >= 0) {
+        const char *mn = key_name(c, mx[i].ref);
+        if (mn && sp_streq(mn, "Enumerable")) return 1;
       }
+      int mi = elab_mixin_module(c, &mx[i]);
+      if (mi >= 0 && an_enum_reaches_v(c, mi, seen)) return 1;
     }
+    const ClassInfo *kc = &c->classes[cur];
+    for (int i = 0; i < kc->nincluded_mods; i++)
+      if (an_enum_reaches_v(c, kc->included_mods[i], seen)) return 1;
+    for (int i = 0; i < kc->nprepended_mods; i++)
+      if (an_enum_reaches_v(c, kc->prepended_mods[i], seen)) return 1;
     if (c->classes[cur].parent == cur) break;
   }
   return 0;
@@ -44251,8 +44247,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_ALIAS_METHOD_VALUES);       /* r = alias_method :a, :b -> alias_method :a, :b; r = :a */
   AN_STEP_V("desugar_ext_forwarders", desugar_ext_forwarders(c));               /* --ext-class: def m(a = 1, *r) gets forwarders of fixed arguments */
   AN_STEP_V("desugar_send_aliases", desugar_send_aliases(c));                 /* alias send_action send -> def send_action(*a, **k, &b) = __send__(*a, **k, &b) */
-  AN_STEP_V("desugar_inherited_aliases", desugar_inherited_aliases(c));         /* alias_method :next, :builtin_m on a chain rooted at Array, Hash or String -> a forwarding def, until such an alias binds from the record */
-  lower_run(c, &lc, LW_BODY_INHERITED_ALIAS);      /* ...and as a row, for an alias the walk splices into a body */
+  lower_run(c, &lc, LW_BODY_INHERITED_ALIAS);      /* alias_method :next, :builtin_m on a chain rooted at Array, Hash or String -> a forwarding def */
   AN_STEP_V("desugar_readers_over_inherited_defs", desugar_readers_over_inherited_defs(c)); /* def r in Base; attr_reader :r in Sub < Base -> Sub: def r = @r */
   lower_run(c, &lc, LW_REASSIGNED_BLOCK_PARAMS);   /* |p| p = other -> |P_<slot>| p = P_<slot>; p = other */
   AN_STEP_V("desugar_sclass_hooks", desugar_sclass_hooks(c));                 /* class << self; def extended(b) -> def self.extended(b) */
@@ -44261,8 +44256,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_self_eval_block_args", desugar_self_eval_block_args(c));       /* instance_eval(&b) / K.class_eval(&b) in def self.m -> self.instance_eval(&b) */
   desugar_class_reopen(c);               /* class Class / Class.class_eval -> a module */
   AN_STEP_V("desugar_inline_struct_blocks", desugar_inline_struct_blocks(c));      /* Struct.new(:x) { .. } -> (__spinel_struct_1 = Struct.new(:x) { .. }) */
-  AN_STEP_V("desugar_singleton_class_meta", desugar_singleton_class_meta(c));      /* Foo.singleton_class.attr_accessor :a -> class << Foo; attr_accessor :a; end */
-  lower_run(c, &lc, LW_BODY_SINGLETON_CLASS_META);   /* ...and as a row, for a statement the walk splices into a body */
+  lower_run(c, &lc, LW_BODY_SINGLETON_CLASS_META);   /* Foo.singleton_class.attr_accessor :a -> class << Foo; attr_accessor :a; end */
   lower_run(c, &lc, LW_CLASS_BODY_VALUES);         /* x = class A; def k; end -> x = (class A; def k; end; :k) */
   /* Class.new(B) do..end held by no constant -> an anonymous class, a body
      the host grafts (its class_eval "<text>") and lowers as a class body;
@@ -44287,18 +44281,18 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_builtin_reopen_const_reads", desugar_builtin_reopen_const_reads(c));  /* class Integer; X = 3; def m = X -> Integer::X */
   AN_STEP_V("desugar_json_parse_core", desugar_json_parse_core(c));   /* JSON.parse(s[, core opts]) -> JSON.__parse_core(...) */
   AN_STEP_V("desugar_builtin_qualified_const_reads", desugar_builtin_qualified_const_reads(c));  /* include JSON; rescue ParserError -> JSON::ParserError */
-  AN_STEP_V("desugar_builtin_reopen_self_calls", desugar_builtin_reopen_self_calls(c));  /* class Hash; def m = each {..} -> self.each */
-  lower_run(c, &lc, LW_BUILTIN_REOPEN_SELF_CALLS);  /* ...and as a row, for a def the walk splices into a reopening (a hook's class_eval) */
-  AN_STEP_V("desugar_builtin_ivars", desugar_builtin_ivars(c));              /* class Array; def m = @x -> self.__bivar_get(:@x) */
-  lower_run(c, &lc, LW_BUILTIN_IVARS);  /* ...and as a row, for a def the walk splices into a reopening (a hook's class_eval) */
+  AN_STEP_V("desugar_builtin_reopen_self_calls", desugar_builtin_reopen_self_calls(c));  /* module-host half: module M mixed into one builtin class */
+  lower_run(c, &lc, LW_BUILTIN_REOPEN_SELF_CALLS);  /* class Hash; def m = each {..} -> self.each (and spliced defs) */
+  AN_STEP_V("desugar_builtin_ivars", desugar_builtin_ivars(c));              /* reflective check, attr_*, and module-host ivars */
+  lower_run(c, &lc, LW_BUILTIN_IVARS);  /* class Array; def m = @x -> self.__bivar_get(:@x) (and spliced defs) */
+  AN_STEP_V("desugar_builtin_ivars_subclasses", desugar_builtin_ivars_subclasses(c)); /* subclasses sharing builtin ivar table */
   AN_STEP_V("desugar_object_method_builtin_overrides", desugar_object_method_builtin_overrides(c)); /* Hash#m + Object#m -> Object#m branching on self */
   AN_STEP_V("desugar_builtin_reopen_methods", desugar_builtin_reopen_methods(c));     /* class Hash; def m -> Object#m guarded by is_a?(Hash) */
   lower_run(c, &lc, LW_BODY_SELF_IVAR_ACCESS);      /* instance_variable_set(:@x, v) on self in a class body -> @x = v */
-  AN_STEP_V("desugar_const_ivar_access", desugar_const_ivar_access(c));          /* C.instance_variable_set(:@x, v) -> C.__spinel_civset_x(v) */
-  lower_run(c, &lc, LW_CONST_IVAR_CALL);            /* ...and as a row, for a call the walk splices into a body */
+  AN_STEP_V("desugar_const_ivar_access", desugar_const_ivar_access(c));          /* module hook ivar access */
+  lower_run(c, &lc, LW_CONST_IVAR_CALL);            /* C.instance_variable_set(:@x, v) -> C.__spinel_civset_x(v) */
   AN_STEP_V("desugar_class_eval_ivars", desugar_class_eval_ivars(c));           /* C.class_eval { @x = v } -> C.class_eval { C.__spinel_civset_x(v) } */
   AN_STEP_V("desugar_body_ivars", desugar_body_ivars(c));                 /* module-body @x read / in a block -> Mod.__spinel_civget_x */
-  AN_STEP_V("desugar_extended_module_attrs", desugar_extended_module_attrs(c));
   lower_run(c, &lc, LW_BLK_PARAM_WRITES);           /* `blk = proc {}` on a &blk param -> a fresh local */
   lower_run(c, &lc, LW_REST_PARAM_WRITES);          /* `args = args.first` on a *args param -> a fresh local */
   lower_run(c, &lc, LW_YIELD_IN_CLOSURE);           /* `yield` inside proc { } -> blk.call(...) */
@@ -44494,7 +44488,6 @@ static void an_phase_class_structure(Compiler *c) {
   refuse_readonly_global_write(c);
   inherit_members(c);
   reject_dynamic_mixin_args(c);
-  AN_STEP_V("desugar_module_prepends", desugar_module_prepends(c));
   register_alias_methods(c, 1);   /* ...a module's, before the includes copy its methods */
   AN_STEP_V("register_includes", register_includes(c));
   register_include_attrs(c);

@@ -4066,34 +4066,46 @@ static int dyn_holder_named(Compiler *c, const char *nm) {
 }
 /* Does class or module a have b among its ancestors: a superclass, or a
    module a class of the chain (or such a module) includes? */
-static int dyn_holder_reaches_d(Compiler *c, int a, int b, int depth) {
-  if (depth > 32) return 0;
-  for (int k = a, steps = 0; k >= 0 && k < c->nclasses && steps < 64; k = dyn_holder_parent(c, k), steps++) {
-    if (k != a && k == b) return 1;
+static int dyn_holder_reaches(Compiler *c, int a, int b) {
+  if (a < 0 || a >= c->nclasses || b < 0 || b >= c->nclasses || a == b) return 0;
+  unsigned char sbuf[256];
+  int wbuf[256];
+  unsigned char *seen = c->nclasses <= 256 ? (memset(sbuf, 0, (size_t)c->nclasses), sbuf) : sp_xcalloc((size_t)c->nclasses, 1);
+  int *work = c->nclasses <= 256 ? wbuf : sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
+  int top = 0, found = 0;
+  seen[a] = 1;
+  work[top++] = a;
+  const NodeTable *nt = c->nt;
+  while (top > 0 && !found) {
+    int k = work[--top];
+    int p = dyn_holder_parent(c, k);
+    if (p == b) { found = 1; break; }
+    if (p >= 0 && p < c->nclasses && !seen[p]) { seen[p] = 1; work[top++] = p; }
     const ClassInfo *ci = &c->classes[k];
     for (int i = 0; i < ci->nincluded_mods; i++) {
       int m = ci->included_mods[i];
-      if (m == b || (m >= 0 && m != k && dyn_holder_reaches_d(c, m, b, depth + 1))) return 1;
+      if (m == b) { found = 1; break; }
+      if (m >= 0 && m < c->nclasses && !seen[m]) { seen[m] = 1; work[top++] = m; }
     }
+    if (found) break;
     /* (and an `include M` its body writes, before the include lists are made) */
-    const NodeTable *nt = c->nt;
     int body = ci->def_node >= 0 ? nt_ref(nt, ci->def_node, "body") : -1, bn = 0;
     const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
-    for (int j = 0; j < bn; j++) {
+    for (int j = 0; j < bn && !found; j++) {
       if (nt_kind(nt, bb[j]) != NK_CallNode || nt_ref(nt, bb[j], "receiver") >= 0 ||
           !sp_streq(nt_str(nt, bb[j], "name"), "include")) continue;
       int an; const int *av = nt_call_args(nt, bb[j], &an);
       for (int x = 0; x < an; x++) {
         const char *mn = nt_str(nt, av[x], "name");
         int m = mn ? dyn_holder_named(c, mn) : -1;
-        if (m == b || (m >= 0 && m != k && dyn_holder_reaches_d(c, m, b, depth + 1))) return 1;
+        if (m == b) { found = 1; break; }
+        if (m >= 0 && m < c->nclasses && !seen[m]) { seen[m] = 1; work[top++] = m; }
       }
     }
   }
-  return 0;
-}
-static int dyn_holder_reaches(Compiler *c, int a, int b) {
-  return a >= 0 && b >= 0 && a != b && dyn_holder_reaches_d(c, a, b, 0);
+  if (seen != sbuf) free(seen);
+  if (work != wbuf) free(work);
+  return found;
 }
 /* The ancestors of every class and module, in CRuby's lookup order, for
    the value-path arms below. Built once per compile from the bodies of

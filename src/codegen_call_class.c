@@ -583,14 +583,16 @@ static int refl_explicit_vis(const ClassInfo *k, const char *m) {
    as core_method_vis answers. For what k's own super reaches (`above`), past
    k's own builtin method, and with no visibility the program gives its own
    methods, which emit_super's lookup answers for. */
-static int refl_builtin_vis_in(Compiler *c, int k, const char *m, int depth, int above, int own, const char **owner) {
+static int refl_builtin_vis_in(Compiler *c, int k, const char *m, int above, int own, const char **owner, unsigned char *seen) {
+  if (k < 0 || k >= c->nclasses || (seen && seen[k])) return 0;
+  if (seen && !above) seen[k] = 1;
   const ClassInfo *ki = &c->classes[k];
   int v = own ? refl_explicit_vis(ki, m) : 0;
   if (v) return v;
   if (ki->is_builtin_const && ki->enclosing_class < 0 && (v = core_method_vis(ki->name, m, above ? 2 : 1, owner)) != 0)
     return v;
-  for (int j = 0; j < ki->nincluded_mods && depth < 16; j++)
-    if ((v = refl_builtin_vis_in(c, ki->included_mods[j], m, depth + 1, 0, own, owner)) != 0) return v;
+  for (int j = 0; j < ki->nincluded_mods; j++)
+    if ((v = refl_builtin_vis_in(c, ki->included_mods[j], m, 0, own, owner, seen)) != 0) return v;
   for (int j = 0; j < ki->nincluded_mod_names; j++)
     if ((v = core_method_vis(ki->included_mod_names[j], m, 1, owner)) != 0) return v;
   return 0;
@@ -599,10 +601,19 @@ static int refl_builtin_vis_in(Compiler *c, int k, const char *m, int depth, int
 /* refl_builtin_vis's walk of ci's chain, with the visibilities the program
    gives its classes' methods (own) or without */
 static int refl_builtin_vis_walk(Compiler *c, int ci, const char *m, int inherit, int own, const char **owner) {
+  int has_mods = 0;
+  for (int k = ci; k >= 0; k = c->classes[k].parent)
+    if (c->classes[k].nincluded_mods > 0) { has_mods = 1; break; }
+  unsigned char sbuf[256];
+  unsigned char *seen = !has_mods ? NULL :
+    c->nclasses <= 256 ? (memset(sbuf, 0, (size_t)c->nclasses), sbuf) : sp_xcalloc((size_t)c->nclasses, 1);
+  int v = 0;
   for (int k = ci; k >= 0; k = c->classes[k].parent) {
-    int v = refl_builtin_vis_in(c, k, m, 0, inherit == 2 && k == ci, own, owner);
-    if (v) return v;
+    v = refl_builtin_vis_in(c, k, m, inherit == 2 && k == ci, own, owner, seen);
+    if (v) break;
   }
+  if (seen && seen != sbuf) free(seen);
+  if (v) return v;
   const char *sup = refl_builtin_root(c, ci);
   return !sup ? 0 : !*sup ? -1 : core_method_vis(sup, m, 1, owner);
 }

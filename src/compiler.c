@@ -4666,17 +4666,18 @@ static int mixin_reaches(Compiler *c, int k, int what, const char *name) {
   free(seen);
   return r;
 }
-static int mixin_level_walk(Compiler *c, int id, int k, const char *name, int own_enum, int comparable, int depth) {
+static int mixin_level_walk_from(Compiler *c, int id, int k, const char *name, int own_enum, int comparable, unsigned char *seen) {
   ClassInfo *ci = &c->classes[k];
+  seen[k] = 1;
   /* A prepended module's method precedes its includes. Its transplanted
      scope records the module whose own lookup supplies that order. */
   if (comparable && ci->cmp_prepended == 2) {
     /* (the copy the prepend made: its module, the walk's next level) */
     int mi = comp_name_responder(c, k, name, CT_OWN);
-    if (mi >= 0 && c->scopes[mi].is_prepend_copy && depth < c->nclasses) {
+    if (mi >= 0 && c->scopes[mi].is_prepend_copy) {
       int m = c->scopes[mi].origin_module_ci - 1;
-      if (m >= 0 && m != k) {
-        int r = mixin_level_walk(c, id, m, name, own_enum, comparable, depth + 1);
+      if (m >= 0 && m < c->nclasses && !seen[m]) {
+        int r = mixin_level_walk_from(c, id, m, name, own_enum, comparable, seen);
         if (r) return r;
       }
     }
@@ -4690,10 +4691,24 @@ static int mixin_level_walk(Compiler *c, int id, int k, const char *name, int ow
     if (at >= 0 && j == at - 1) return 2;
     if (j < 0) return 0;
     int m = ci->included_mods[j];
-    if (m < 0 || m >= c->nclasses || m == k || depth >= (comparable ? c->nclasses : 16)) continue;
-    int r = mixin_level_walk(c, id, m, name, own_enum, comparable, depth + 1);
+    if (m < 0 || m >= c->nclasses || seen[m]) continue;
+    int r = mixin_level_walk_from(c, id, m, name, own_enum, comparable, seen);
     if (r) return r;
   }
+}
+static int mixin_level_walk(Compiler *c, int id, int k, const char *name, int own_enum, int comparable) {
+  const ClassInfo *ci = &c->classes[k];
+  if (ci->nincluded_mods == 0 && !(comparable && ci->cmp_prepended == 2)) {
+    if (comparable ? ci->cmp_prepended == 1 : ci->enum_prepended) return 2;
+    if (cplan_level_answers(c, id, k, name)) return 1;
+    int pos = comparable ? ci->cmp_inc_at : ci->enum_inc_at;
+    return own_enum && pos == 1 ? 2 : 0;
+  }
+  unsigned char sbuf[256];
+  unsigned char *seen = c->nclasses <= 256 ? (memset(sbuf, 0, (size_t)c->nclasses), sbuf) : sp_xcalloc((size_t)c->nclasses, 1);
+  int r = mixin_level_walk_from(c, id, k, name, own_enum, comparable, seen);
+  if (seen != sbuf) free(seen);
+  return r;
 }
 static int mixin_answers_first(Compiler *c, int id, int cid, const char *name, int comparable) {
   /* the table's answer at the call: the program's method or reader anywhere in the chain, whatever its visibility (a
@@ -4729,7 +4744,7 @@ static int mixin_answers_first(Compiler *c, int id, int cid, const char *name, i
   }
   n = 0;
   for (int k = cid; k >= 0 && k < c->nclasses && n < 256; k = c->classes[k].parent, n++) {
-    int r = mixin_level_walk(c, at, k, name, k == top, comparable, 0);
+    int r = mixin_level_walk(c, at, k, name, k == top, comparable);
     if (r) return r == 2;
     if (k == c->classes[k].parent) break;
   }
@@ -7552,16 +7567,36 @@ int class_recv_is_dynamic(Compiler *c, int recv) {
 
 /* Is module k module m, or does m (a class or a module) mix it in: include it, or with prepends prepend it too,
    through m's own mixins? */
-static int comp_mixes_in_at(Compiler *c, int m, int k, int prepends, int depth) {
+int comp_mixes_in(Compiler *c, int m, int k, int prepends) {
   if (m == k) return 1;
-  if (m < 0 || m >= c->nclasses || depth > 16) return 0;
-  const ClassInfo *mi = &c->classes[m];
-  for (int i = 0; i < mi->nincluded_mods; i++) if (comp_mixes_in_at(c, mi->included_mods[i], k, prepends, depth + 1)) return 1;
-  for (int i = 0; prepends && i < mi->nprepended_mods; i++)
-    if (comp_mixes_in_at(c, mi->prepended_mods[i], k, prepends, depth + 1)) return 1;
-  return 0;
+  if (m < 0 || m >= c->nclasses || k < 0 || k >= c->nclasses) return 0;
+  const ClassInfo *m0 = &c->classes[m];
+  if (m0->nincluded_mods == 0 && (!prepends || m0->nprepended_mods == 0)) return 0;
+  unsigned char sbuf[256];
+  int wbuf[256];
+  unsigned char *seen = c->nclasses <= 256 ? (memset(sbuf, 0, (size_t)c->nclasses), sbuf) : sp_xcalloc((size_t)c->nclasses, 1);
+  int *work = c->nclasses <= 256 ? wbuf : sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
+  int top = 0, found = 0;
+  seen[m] = 1;
+  work[top++] = m;
+  while (top > 0 && !found) {
+    int cur = work[--top];
+    const ClassInfo *mi = &c->classes[cur];
+    for (int i = 0; i < mi->nincluded_mods; i++) {
+      int nxt = mi->included_mods[i];
+      if (nxt == k) { found = 1; break; }
+      if (nxt >= 0 && nxt < c->nclasses && !seen[nxt]) { seen[nxt] = 1; work[top++] = nxt; }
+    }
+    for (int i = 0; !found && prepends && i < mi->nprepended_mods; i++) {
+      int nxt = mi->prepended_mods[i];
+      if (nxt == k) { found = 1; break; }
+      if (nxt >= 0 && nxt < c->nclasses && !seen[nxt]) { seen[nxt] = 1; work[top++] = nxt; }
+    }
+  }
+  if (seen != sbuf) free(seen);
+  if (work != wbuf) free(work);
+  return found;
 }
-int comp_mixes_in(Compiler *c, int m, int k, int prepends) { return comp_mixes_in_at(c, m, k, prepends, 0); }
 /* Does module `mod` -- or a module including it -- take part in class `ci`'s
    singleton ancestors, through an `extend` of `ci` or of a superclass? Then
    `ci.is_a?(mod)` is true. */

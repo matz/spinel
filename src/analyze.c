@@ -10163,16 +10163,21 @@ static int sym_proc_yield_block(Compiler *c, int lam, int lblk) {
 /* `recv.max(n) { }` (or min's) where the program defs an instance method of
    the name: the call may reach that method, which the lowering to sort
    below would take from it. The call becomes
-     recv.is_a?(Array) && !recv.is_a?(K1) && ... ? <the copy lowered> : <the call>
-   for the classes and modules K1, ... whose bodies def it (an Array
-   subclass's own method runs as its class's), and the copy is answered for
-   the lowering; the call kept is marked (minmax_kept) and left to the
-   dispatch. A def at the top level is Object's, below Array's own, and
-   asks nothing. -1 leaves the call to the lowering as it stands (no such
-   def, or an Array literal for the receiver), -2 leaves it alone: a def
-   in Array's own reopening, a singleton's or one not in a class body
-   answers for every Array. A receiver other than a variable, self or a
-   constant is read once, into a local the tests and the calls read. */
+     recv.is_a?(Enumerable) && !(defined?(K1) && recv.is_a?(K1)) && ...
+       ? <the copy lowered> : <the call>
+   for the classes and modules K1, ... whose bodies def it (a subclass's
+   own method runs as its class's), each named by its path from the top,
+   and the copy is answered for the lowering; the call kept is marked
+   (minmax_kept) and left to the dispatch. Any Enumerable but those (a
+   Range, a Hash, a Set, an Enumerator) runs Enumerable's max, which the
+   copy is; a K not yet defined where the call runs holds nothing. A def
+   in a `K = Class.new do` (Module.new's, Struct.new's) block is K's. A def
+   at the top level is Object's, below the builtins' own, and asks
+   nothing. -1 leaves the call to the lowering as it stands (no such def,
+   or an Array literal for the receiver), -2 leaves it alone: a def in
+   Array's own reopening, a singleton's or one in another block answers
+   for every Array. A receiver other than a variable, self or a constant is
+   read once, into a local the tests and the calls read. */
 /* `pred ? then : other` (other -1: no else) for the lowerings below */
 static int minmax_if(NodeTable *nt, int pred, int then, int other) {
   int ifn = nt_new_node(nt, "IfNode");
@@ -10184,6 +10189,38 @@ static int minmax_if(NodeTable *nt, int pred, int then, int other) {
     nt_node_set_ref(nt, ifn, "subsequent", els);
   }
   return ifn;
+}
+/* The class or module body around node n (par's), -1 at the top level, -2
+   past a def, a singleton class or a block, where no path names it. */
+static int minmax_nesting(NodeTable *nt, const int *par, int n) {
+  int q = par[n];
+  while (q >= 0 && nt_kind(nt, q) != NK_ClassNode && nt_kind(nt, q) != NK_ModuleNode) {
+    NodeKind qk = nt_kind(nt, q);
+    if (qk == NK_DefNode || qk == NK_SingletonClassNode || nt_is_block_kind(qk) || qk == NK_LambdaNode) return -2;
+    q = par[q];
+  }
+  return q;
+}
+/* The path from the top to the constant cp written at node at (par's):
+   `class A; class B` is A::B, a cp under `::` is its own. A copy; -1 for a
+   nesting no path names. */
+static int minmax_owner_path(NodeTable *nt, const int *par, int at, int cp) {
+  NodeKind k = nt_kind(nt, cp);
+  if (k == NK_ConstantPathNode && nt_ref(nt, cp, "parent") < 0) return nt_clone_subtree(nt, cp);
+  if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) return -1;
+  int pc;
+  if (k == NK_ConstantReadNode) {
+    int q = minmax_nesting(nt, par, at);
+    if (q == -2) return -1;
+    if (q < 0) return nt_clone_subtree(nt, cp);
+    pc = minmax_owner_path(nt, par, q, nt_ref(nt, q, "constant_path"));
+  }
+  else pc = minmax_owner_path(nt, par, at, nt_ref(nt, cp, "parent"));   /* (A::B: A under the nesting's path) */
+  if (pc < 0) return -1;
+  int n = nt_new_node(nt, "ConstantPathNode");
+  nt_node_set_str(nt, n, "name", nt_str(nt, cp, "name"));
+  nt_node_set_ref(nt, n, "parent", pc);
+  return n;
 }
 static int minmax_n_branch(Compiler *c, LowerCtx *lc, int id, int recv, const char *nm) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -10199,11 +10236,29 @@ static int minmax_n_branch(Compiler *c, LowerCtx *lc, int id, int recv, const ch
            nt_kind(nt, p) != NK_SingletonClassNode && nt_kind(nt, p) != NK_DefNode &&
            nt_kind(nt, p) != NK_BlockNode && nt_kind(nt, p) != NK_LambdaNode) p = par[p];
     if (p < 0) continue;
+    if (no == 16) return -2;
+    if (nt_kind(nt, p) == NK_BlockNode) {
+      /* (`K = Class.new do def max`: K's) */
+      int call = par[p], w = call >= 0 ? par[call] : -1;
+      int r = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_ref(nt, call, "receiver") : -1;
+      const char *cn = r >= 0 ? nt_str(nt, call, "name") : NULL;
+      const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+      if (!cn || !sp_streq(cn, "new") || nt_ref(nt, call, "block") != p || !rn ||
+          !(sp_streq(rn, "Class") || sp_streq(rn, "Module") || sp_streq(rn, "Struct")) ||
+          w < 0 || nt_kind(nt, w) != NK_ConstantWriteNode || nt_ref(nt, w, "value") != call)
+        return -2;
+      int path = minmax_owner_path(nt, par, w, ast_const_read(nt, nt_str(nt, w, "name")));
+      if (path < 0) return -2;
+      owners[no++] = path;
+      continue;
+    }
     if (nt_kind(nt, p) != NK_ClassNode && nt_kind(nt, p) != NK_ModuleNode) return -2;
     int cp = nt_ref(nt, p, "constant_path");
-    if (cp < 0 || no == 16) return -2;
+    if (cp < 0) return -2;
     if (nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(nt_str(nt, cp, "name"), "Array")) return -2;
-    owners[no++] = cp;
+    int path = minmax_owner_path(nt, par, p, cp);
+    if (path < 0) return -2;
+    owners[no++] = path;
   }
   if (!any) return -1;
   NodeKind rk = nt_kind(nt, recv);
@@ -10218,13 +10273,23 @@ static int minmax_n_branch(Compiler *c, LowerCtx *lc, int id, int recv, const ch
     nt_node_set_ref(nt, lowered, "receiver", ast_lvar_read(nt, hn));
     nt_node_set_ref(nt, kept, "receiver", ast_lvar_read(nt, hn));
   }
-  int ary = nt_new_node(nt, "ConstantReadNode");
-  nt_node_set_str(nt, ary, "name", "Array");
-  int cond = ast_call_args(nt, held ? ast_lvar_write(nt, hn, recv) : nt_clone_subtree(nt, recv), "is_a?", &ary, 1);
+  int enm = ast_const_read(nt, "Enumerable");
+  int cond = ast_call_args(nt, held ? ast_lvar_write(nt, hn, recv) : nt_clone_subtree(nt, recv), "is_a?", &enm, 1);
   for (int k = 0; k < no; k++) {
     int kc = nt_clone_subtree(nt, owners[k]);
     int rd = held ? ast_lvar_read(nt, hn) : nt_clone_subtree(nt, recv);
-    int not = ast_call(nt, ast_call_args(nt, rd, "is_a?", &kc, 1), "!", -1);
+    /* (each name along the path asked, the outermost first: A::B
+       before A is defined holds nothing) */
+    int is = ast_call_args(nt, rd, "is_a?", &kc, 1);
+    for (int q = owners[k]; q >= 0; q = nt_kind(nt, q) == NK_ConstantPathNode ? nt_ref(nt, q, "parent") : -1) {
+      int def = nt_new_node(nt, "DefinedNode");
+      nt_node_set_ref(nt, def, "value", nt_clone_subtree(nt, q));
+      int both = nt_new_node(nt, "AndNode");
+      nt_node_set_ref(nt, both, "left", def);
+      nt_node_set_ref(nt, both, "right", is);
+      is = both;
+    }
+    int not = ast_call(nt, ast_paren(nt, ast_stmts(nt, &is, 1)), "!", -1);
     int both = nt_new_node(nt, "AndNode");
     nt_node_set_ref(nt, both, "left", cond);
     nt_node_set_ref(nt, both, "right", not);

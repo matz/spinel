@@ -2653,6 +2653,9 @@ static int a_call_lifts_block(Compiler *c, int id) {
   const char *name = nt_str(nt, id, "name");
   if (!name) return 0;
   int recv = nt_ref(nt, id, "receiver");
+  /* (not left to the program-method checks below: the boxed dispatch makes a forward's block a proc though no class defines the name) */
+  { int fb = nt_ref(nt, id, "block");
+    if (recv >= 0 && fb >= 0 && nt_int(nt, fb, "fwd_made", 0) && infer_type(c, recv) == TY_POLY) return 1; }
   /* a literal block on a first-class proc's .call is lifted onto the
      _sp_proc_blk side-channel as a real proc (#2648), so its captures need
      cells exactly like any other escaping block */

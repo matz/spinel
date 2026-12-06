@@ -1,0 +1,2 @@
+NotImplementedError: spinel: a class-body macro defined method `todo_id`, but a statement it left to run changed the String naming it; a define_method whose name changes so is not supported
+["todo_id!"]

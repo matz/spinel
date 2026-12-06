@@ -1076,7 +1076,7 @@ static void ct_ivar_forget(CtEnv *e, const char *name) {
   if (name) ct_env_ivar_set(e, name, v);
 }
 /* a method that reads its receiver and changes nothing of it */
-static int ct_readonly_call(const char *nm) {
+int ct_readonly_call(const char *nm) {
   static const char *const R[] = {
     "[]", "fetch", "key?", "has_key?", "include?", "member?", "dig", "empty?", "size", "length", "count", "keys", "values",
     "any?", "none?", "all?", "to_h", "to_a", "merge", "slice", "except", "first", "last", "each", "each_pair", "each_with_index",

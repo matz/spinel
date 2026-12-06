@@ -69,6 +69,14 @@ end
 # with a require replaced by a comment silently does not run.
 $missing = 0
 
+def top_level_start?(line)
+  return false if line.length == 0
+  c = line[0]
+  return false if c == " " || c == "\t" || c == "#" || c == "}" || c == ")" || c == "]" || c == "."
+  return false if line == "end" || line.start_with?("end ", "end.", "end)")
+  true
+end
+
 def inline(real, from, out, seen)
   seen.each { |p| return if p == real }
   seen.push(real)
@@ -79,11 +87,24 @@ def inline(real, from, out, seen)
   end
   out.push("# >>> " + real)
   text = File.read(real)
+  top = out.length
   text.split("\n").each { |line|
     t = require_target(line)
-    if t.length > 0
+    if t.length > 0 && line.start_with?(" ", "\t")
+      # Not in place: Ruby loads it at the top level, and a reopened `class A` inside `class A` would be A::A.
+      hoisted = []
+      inline(resolve(real, t), real, hoisted, seen)
+      k = 0
+      while k < hoisted.length
+        out.insert(top + k, hoisted[k])
+        k += 1
+      end
+      top += hoisted.length
+    elsif t.length > 0
       inline(resolve(real, t), real, out, seen)
+      top = out.length
     else
+      top = out.length if top_level_start?(line)
       out.push(line)
     end
   }

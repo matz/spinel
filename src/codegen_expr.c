@@ -5720,6 +5720,10 @@ static int rescue_mod_expr_diverges(Compiler *c, int id, int e, TyKind rt, Repr 
   case VP1_NODE:
     e_yields = is_yield_or_blk_param_call(c, one);
     e_nil = nt_kind(nt, one) == NK_NilNode || loop_answers_nil(c, one);   /* a loop runs, then answers nil */
+    /* a conditional answering nil (`(x if c)` beside a nil-answering x, a
+       missing else) is one too, as its inference judged it */
+    if (!e_nil && (nt_kind(nt, one) == NK_IfNode || nt_kind(nt, one) == NK_UnlessNode || nt_kind(nt, one) == NK_CaseNode))
+      e_nil = rescue_try_answers_nil(c, one);
     e_val = one;
     break;
   case VP1_NIL: e_nil = 1; break;

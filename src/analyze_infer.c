@@ -1283,6 +1283,35 @@ int loop_answers_nil(Compiler *c, int v) {
          !loop_has_valued_break(c, nt_ref(nt, v, "predicate"));
 }
 
+/* Does the try e of a rescue modifier, typed nil, answer that nil on some
+   path rather than only diverge? A value position of it -- through an if's,
+   unless's or case's arms and a plain begin, so `(x if c)` and
+   `(c ? x : y)` are asked arm by arm -- that is nil by absence (a missing
+   else, `()`), a literal nil, a while or until with no `break v`
+   (loop_answers_nil), a yield (or a `blk.call`) whose block answers nil, a
+   read of an ivar nothing sets (ivar_never_set_in), or a call that reaches
+   a method of the program's (call_reaches_program_method: one answering
+   such a read, or a literal nil). Any other nil-typed position is taken as
+   one that diverges (a raise the folder has turned into a call); a walk
+   that gives up answers yes, the boxed join. */
+typedef struct { Compiler *c; int hit; } RmodNilWalk;
+static int rmod_nil_leaf(const VpLeaf *l, void *ud) {
+  RmodNilWalk *w = (RmodNilWalk *)ud;
+  const NodeTable *nt = w->c->nt;
+  int n = l->node;
+  if (l->kind == VPK_NIL || l->kind == VPK_GAVE_UP) w->hit = 1;
+  else if (l->kind == VPK_EXPR)
+    w->hit = is_yield_or_blk_param_call(w->c, n) || nt_kind(nt, n) == NK_NilNode || loop_answers_nil(w->c, n) ||
+             nt_kind(nt, n) == NK_InstanceVariableReadNode ||
+             (nt_kind(nt, n) == NK_CallNode && call_reaches_program_method(w->c, n));
+  return w->hit;
+}
+int rescue_try_answers_nil(Compiler *c, int e) {
+  RmodNilWalk w = { c, 0 };
+  if (e >= 0) for_each_value_position(c->nt, e, VPS_IF | VPS_UNLESS | VPS_CASE | VPS_BEGIN_PLAIN, rmod_nil_leaf, &w);
+  return w.hit;
+}
+
 /* Does loop statement `node` never complete normally: `while true` or
    `until false` (a `begin ... end while true` too) with no `break` of its
    own? It is left only by a `return`, a raise or a throw, so it answers no
@@ -14006,28 +14035,12 @@ TyKind infer_uncached(Compiler *c, int id) {
        (#3130). Answer the boxed union until the try resolves; if it never
        does (the NoMethodError gate's raise-all token), poly still holds the
        rescue arm's value correctly. */
-    /* a yield (or a `blk.call`) whose block answers nil is a value, nil beside the rescue's:
-       the join the arms of an `if` make (a slot that cannot hold a nil, a
-       Range or a bool, is boxed). Any other nil-typed expression is taken
-       as one that diverges (a raise the folder has turned into a call).
-       Empty parentheses, a literal nil, a while or until with no `break v`
-       (loop_answers_nil), a read of an ivar nothing sets
-       (ivar_never_set_in) and a call that reaches a method of the
-       program's (call_reaches_program_method: one answering such a read,
-       or a literal nil) also carry a nil value: a Range or boolean rescue
-       arm took that nil as its own `0..0`/false. */
-    if (et == TY_NIL && !ty_is_unknown_or_void(rt) && e >= 0) {
-      int one;
-      switch (vp_one(nt, e, VPS_BEGIN_PLAIN | VP_PARENS_ONLY, &one)) {
-      case VP1_NODE:
-        if (is_yield_or_blk_param_call(c, one) || nt_kind(nt, one) == NK_NilNode || loop_answers_nil(c, one) ||
-            nt_kind(nt, one) == NK_InstanceVariableReadNode ||
-            (nt_kind(nt, one) == NK_CallNode && call_reaches_program_method(c, one))) return ty_unify(et, rt);
-        break;
-      case VP1_NIL: return ty_unify(et, rt);
-      case VP1_MANY: break;
-      }
-    }
+    /* a try that answers its nil (rescue_try_answers_nil: a literal nil, a
+       loop, a yield whose block answers nil, `(x if c)`, ...) is a value,
+       nil beside the rescue's: the join the arms of an `if` make (a slot
+       that cannot hold a nil, a Range or a bool, is boxed). A Range or
+       boolean rescue arm took that nil as its own `0..0`/false. */
+    if (et == TY_NIL && !ty_is_unknown_or_void(rt) && rescue_try_answers_nil(c, e)) return ty_unify(et, rt);
     if (ty_is_nil_or_void(et)) return rt;
     if (et == TY_UNKNOWN) {
       /* an empty container carries a value; the union of the two arms is poly */

@@ -1638,6 +1638,9 @@ int block_has_top_break(Compiler *c, int node);
 /* A `break v` that leaves the loop whose body (or predicate) is `root`. */
 int loop_has_valued_break(Compiler *c, int root);
 int loop_answers_nil(Compiler *c, int v);
+/* A rescue modifier's nil-typed try that answers its nil on some path
+   (analyze_infer.c): one of its value positions does. */
+int rescue_try_answers_nil(Compiler *c, int e);
 /* A `while true` / `until false` with no break of its own: it never
    completes normally, so it answers no value. */
 int loop_never_completes(Compiler *c, int node);

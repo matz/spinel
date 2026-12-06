@@ -25676,7 +25676,11 @@ static TyKind hash_want_join(TyKind cur, TyKind want) {
   TyKind ck = ty_hash_key(cur), wk = ty_hash_key(want);
   int ckeyed = ck == TY_SYMBOL || ck == TY_STRING || ck == TY_INT;
   int wkeyed = wk == TY_SYMBOL || wk == TY_STRING || wk == TY_INT;
-  if (cur == want || ck == wk || !ckeyed || !wkeyed) return cur;
+  if (cur == want || ck == wk) return cur;
+  /* a boxed or other-kinded key (a later round typed it) is held only by the
+     poly-keyed variant, which the String-keyed one chosen earlier cannot */
+  if (want == TY_POLY_POLY_HASH && ckeyed) return want;
+  if (!ckeyed || !wkeyed) return cur;
   return TY_POLY_POLY_HASH;
 }
 /* The empty Hash literal node `n` can only answer: through parentheses, a

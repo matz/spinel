@@ -1,8 +1,9 @@
 # A class only an unreached method builds still types the code that is
-# reached: Frag.matches? runs for the call on an unknown receiver once Frag
-# is named, and its parameter is the Sel that Frag.parse and Z.go hand it,
-# though neither runs. The direct call it makes of Sel#kind is written, and
-# Sel's instance side with it (#10592).
+# reached: Frag.matches? runs for the call on an unknown receiver (what
+# Marshal.load gives back may be any object) once Frag is named, and its
+# parameter is the Sel that Frag.parse and Z.go hand it, though neither runs.
+# The direct call it makes of Sel#kind is written, and Sel's instance side
+# with it (#10592).
 # present: sp_Sel_kind
 class Sel
   def initialize(k)
@@ -36,6 +37,6 @@ class Entry
   end
 end
 
-list = [Entry.new]
-p list[0].matches?("x")
+entry = Marshal.load(Marshal.dump(Entry.new))
+p entry.matches?("x")
 p Frag.name

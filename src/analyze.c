@@ -560,9 +560,10 @@ static int cn_counted(const ANameHash *cn_set, const char *nm, int on_instance) 
 /* Does a call by name reach scope t: not a replaced version, and for a call
    on an instance not a class method (a module function is one an instance
    can run) */
+static int cr_extend_only_method(Compiler *c, int t);
 static int cr_name_reaches(Compiler *c, int t, int on_instance) {
   const Scope *sc = &c->scopes[t];
-  return !sc->replaced && (!on_instance || !sc->is_cmethod || sc->is_module_function);
+  return !sc->replaced && (!on_instance || ((!sc->is_cmethod || sc->is_module_function) && !cr_extend_only_method(c, t)));
 }
 
 /* Is scope t a method an alias of class ci's names: an instance method
@@ -808,6 +809,13 @@ static int cr_live_slot_read(CrLive *lv, int r) {
 }
 
 static void cr_live_collect(CrLive *lv, int s, int id, int cls, int persist);
+/* On the settled types (the typed pass), does call `id`'s receiver hold no
+   Class object that answers `call` (cr_recv_holds_no_answering_class) -- so
+   its call reaches an instance method, never a class's singleton method of
+   the name (`@proxy.config_param(..)` beside a macro of the name)? */
+static int cr_live_recv_instance(CrLive *lv, int id, const char *call) {
+  return lv->typed && call && call[0] && cr_recv_holds_no_answering_class(lv->c, id, call);
+}
 /* The event of a call whose name is `call` (the code at `id`, a CallNode, in
    scope s with self the class `cls` or -1): on a class constant, on self, or
    on a value the program may hold a class in. Answers the receiver node a
@@ -844,7 +852,7 @@ static int cr_live_call_event(CrLive *lv, int s, int id, const char *call, int c
   else if (rk == NK_CallNode && !sc->is_cmethod && sc->class_id >= 0 && sp_streq(nt_str(nt, r, "name"), "class") &&
            nt_ref(nt, r, "receiver") >= 0 && nt_kind(nt, nt_ref(nt, r, "receiver")) == NK_SelfNode)
     cr_live_add(lv, s, CR_SELF_CALL, NULL, call, sc->class_id, 0);
-  else if (r >= 0 || s == 0 || cplan_root_scope(c, s))
+  else if ((r >= 0 || s == 0 || cplan_root_scope(c, s)) && !cr_live_recv_instance(lv, id, call))
     cr_live_add(lv, s, CR_DYN_CALL, NULL, call, -1, 0);
   return skip;
 }
@@ -1210,6 +1218,12 @@ static void cr_live_scope(CrLive *lv, int s, char **calls, int ncalls) {
    to a later pass. */
 static Compiler *g_cr_live_owner;
 static ANameHash g_cr_live_dyn, g_cr_live_adm;
+/* The typed pass names its dynamic calls afresh (cr_live_recv_instance
+   tells an instance receiver from one that may hold a class): a name the
+   untyped passes admitted on every class for a receiver they could not
+   type does not hold there. What the earlier passes opened (live_sides,
+   g_cr_live_adm) stays open. */
+static ANameHash g_cr_live_dyn_typed;
 
 static void cr_live_begin(CrLive *lv, Compiler *c, int *queue, int *qtail) {
   memset(lv, 0, sizeof *lv);
@@ -1370,6 +1384,35 @@ static int cr_module_extended(Compiler *c, int mod, int depth) {
   return 0;
 }
 
+/* Is scope t an instance method of a module that classes extend and that
+   nothing includes or prepends (no class or module, nor the top level, nor
+   a class by a name the table did not resolve): the extenders run it as
+   their class methods, and a `obj.extend(M)` runs a copy in the object's
+   singleton class, so no call on an instance runs this scope
+   (`ClassMethods#config_param`, beside a `Proxy#config_param` an
+   instance's call reaches by name) */
+static int cr_extend_only_method(Compiler *c, int t) {
+  const Scope *sc = &c->scopes[t];
+  int mod = sc->class_id;
+  if (sc->is_cmethod || sc->is_module_function || sc->is_include_copy || sc->is_extend_copy || mod < 0 ||
+      mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod]) || !cr_module_extended(c, mod, 0))
+    return 0;
+  const char *mn = c->classes[mod].name, *leaf = mn ? strrchr(mn, ':') : NULL;
+  leaf = leaf ? leaf + 1 : mn;
+  for (int i = 0; i < c->ntoplevel_includes; i++) if (c->toplevel_includes[i] == mod) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    for (int j = 0; j < ci->nincluded_mods; j++) if (ci->included_mods[j] == mod) return 0;
+    for (int j = 0; j < ci->nprepended_mods; j++) if (ci->prepended_mods[j] == mod) return 0;
+    for (int j = 0; j < ci->nincluded_mod_names; j++) {
+      const char *in = ci->included_mod_names[j], *il = in ? strrchr(in, ':') : NULL;
+      il = il ? il + 1 : in;
+      if (!il || !leaf || sp_streq(il, leaf)) return 0;
+    }
+  }
+  return 1;
+}
+
 /* Can scope `t` answer a call made on a class or module: a class method, a
    module_function, or an instance method of a module some class extends. An
    instance method of a class, or of a module nothing extends, cannot. */
@@ -1485,6 +1528,12 @@ void compute_reachable(Compiler *c, int typed) {
   CrLive lv;
   cr_live_begin(&lv, c, queue, &qtail);
   lv.typed = typed == 2;
+  if (lv.typed) {
+    for (int i = 0; i < g_cr_live_dyn_typed.n; i++) free((char *)g_cr_live_dyn_typed.key[i]);
+    anh_free(&g_cr_live_dyn_typed);
+    memset(&g_cr_live_dyn_typed, 0, sizeof g_cr_live_dyn_typed);
+    lv.dyn = &g_cr_live_dyn_typed;
+  }
   ic_begin(c, typed);
   if (typed == 2) { g_cr_typed = &c->ic->class_only; cplan_targets_drop(); }
   else { g_cr_untyped = &c->ic->class_only; cr_literal_locals_build(c); }
@@ -1608,7 +1657,7 @@ void compute_reachable(Compiler *c, int typed) {
           if(_t>=0 && _t!=_r && !c->scopes[_t].replaced && !c->scopes[_t].reachable) cr_live_reach(&lv, _t); } } } } \
     else if(_mn && _mn[0]=='\x03'){ if(!anh_has(&cn_set,_mn) && !anh_has(&cn_set,_mn+1)){ CN_ADD(_mn); \
       for(int _t=SN_FIRST(_mn+1);_t>=0;_t=sn_link[_t]) \
-        if((!c->scopes[_t].is_cmethod || c->scopes[_t].is_module_function) && !c->scopes[_t].replaced && !c->scopes[_t].reachable) \
+        if(cr_name_reaches(c, _t, 1) && !c->scopes[_t].reachable) \
           cr_live_reach(&lv, _t); } } \
     else if(_mn && _mn[0]=='\x05'){ if(!anh_has(&cn_set,_mn) && !anh_has(&cn_set,_mn+1)){ CN_ADD(_mn); \
       for(int _t=SN_FIRST(_mn+1);_t>=0;_t=sn_link[_t]) \

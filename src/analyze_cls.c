@@ -3654,6 +3654,12 @@ static void cf_call_known(CF *f, int v, int pidx, int recv_el, const char *nm, c
       if (cm < 0 && f->mod[kc] && (!k_flags || bn_dyn_ver || (k_flags[kc] & 1))) { int mm = call_target(c, v, kc, nm, 0, NULL); if (mm >= 0 && CF_UT(mm)) continue; }
       if (cf_class_has_natives(f, kc)) { cf_native_class_answer(f, v, kc, nm, argc); continue; }
       if (f->poison[kc] && cf_poison_class_call(f, v, c->classes[kc].name, nm, argv, argc, blk)) continue;
+      /* Module#name with no class method of the name: a String, or nil
+         (which the fact does not track) -- no Class object, as any
+         builtin's answer may be (cf_bv_set): `map[self.name] = proxy`
+         made every value the Hash gave out a possible Class object, and a
+         call on it a possible class method's */
+      if (argc == 0 && blk < 0 && sp_streq(nm, "name")) { cf_add_set(f, v, cf_bv_nil_set(f, CORE_STRING)); continue; }
       builtin = 1;
       continue;
     }

@@ -5,7 +5,7 @@ name = "sqlite3"
 # `require "sqlite3"` -- sqlite3-ruby 2.9.5 (vendored,
 # BSD-3-Clause, LICENSE), its C extension compiled from source against the
 # system libsqlite3 (pkg-config sqlite3) by the C extension layer (#7210).
-# The bundled Database skips read-only connections in the fork tracker:
+# Fork tracking skips read-only connections and removes writable ones on close.
 # Spinel's WeakRef retains its target while the tracker holds the reference.
 # The HAVE_* flags are what the gem's extconf.rb sets for a libsqlite3 of
 # 3.39 or later and the Ruby C API this layer provides, less the two of

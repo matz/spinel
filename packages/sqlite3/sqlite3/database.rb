@@ -195,6 +195,15 @@ module SQLite3
       end
     end
 
+    alias_method :close_native, :close
+    private :close_native
+
+    def close
+      close_native
+      ForkSafety.untrack(self) unless @readonly
+      self
+    end
+
     # call-seq: db.encoding
     #
     # Fetch the encoding set on this database

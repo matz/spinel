@@ -38502,6 +38502,92 @@ static void splat_printf_as_format(Compiler *c, int id, const int *argv, int arg
   comp_stamp_nodes_from(c, base, id);
   comp_node_set_class(c, kr, comp_class_ref_from_core(c, CORE_KERNEL));
 }
+/* `r.none?(*a) { }` (any?, all?, one?) whose length dispatch declined, a
+   method of the program of the name taking a rest: an empty list is the
+   block's form and any other the pattern's, where CRuby leaves the block
+   unused. The block's form is the call of its own a written one is, so
+     (t = r; s = [*a]; s.empty? ? t.none? { } : t.none?(*s) { })
+   the second call marked qsplat_nonempty: a builtin value's arm per count
+   there is the pattern's (emit_poly_builtin_default_spread), and the
+   program's method takes the list and the block as written. Left whole,
+   no builtin arm took the block and a Hash's none? raised NoMethodError. */
+static int quant_splat_block_split(Compiler *c, int id, const int *argv, int argc, int ex) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *cnm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+  if (!cnm || !is_quantifier(cnm) || argc != 1 || nt_kind(nt, argv[0]) != NK_SplatNode || recv < 0 || blk < 0 ||
+      nt_safe_nav(nt, id) || nt_int(nt, id, "qsplat_nonempty", 0) || !an_user_defines_method(c, cnm)) return 0;
+  /* (a `&` operand that runs code runs once, after the list: left whole) */
+  if (nt_kind(nt, blk) == NK_BlockArgumentNode) {
+    int bx = nt_ref(nt, blk, "expression");
+    NodeKind bk = bx >= 0 ? nt_kind(nt, bx) : NK_NilNode;
+    if (bk != NK_LocalVariableReadNode && bk != NK_NilNode && bk != NK_SymbolNode) return 0;
+  }
+  else if (nt_kind(nt, blk) != NK_BlockNode) return 0;
+  Scope *sc = comp_scope_of(c, id);
+  int base = nt->count, encl = c->nscope[id];
+  int pre[3], npre = 0;
+  int frecv = nt_int(nt, recv, "fact_like", 0) ? (int)nt_int(nt, recv, "fact_like", 0) - 1 : recv;
+  if (!splat_leaf_node(nt, recv) || nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv)))
+    recv = sd_hold(c, nt, sc, id, "sqr", -1, recv, pre, &npre);
+  /* (the method's own rest, which its body never assigns, is an Array read as it is) */
+  int own_rest = ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode &&
+                 comp_scope_rest_param_is(sc, nt_str(nt, ex, "name")) &&
+                 !comp_lvw_any_sc(c, (int)(sc - c->scopes), nt_str(nt, ex, "name"));
+  int lst = own_rest ? ex : sd_hold(c, nt, sc, id, "sqa", -1, ast_array(nt, &argv[0], 1), pre, &npre);
+  int empty = sd_bcall(nt, "empty?", nt_clone_subtree(nt, lst), NULL, 0);
+  int fwd_own = (nt_kind(nt, blk) == NK_BlockNode && nt_int(nt, blk, "fwd_yield", 0)) || an_call_blk_is_own_param(c, id);
+  int arms[2];
+  for (int k = 0; k < 2; k++) {
+    int cl = nt_new_node(nt, "CallNode");
+    nt_node_set_str(nt, cl, "name", cnm);
+    if (nt_str(nt, id, "send_blind")) nt_node_set_str(nt, cl, "send_blind", "1");
+    if (nt_str(nt, id, "vis_enforce")) nt_node_set_str(nt, cl, "vis_enforce", "1");
+    nt_node_set_int(nt, cl, "dyn_arm", nt_int(nt, id, "dyn_arm", 0));
+    nt_node_set_ref(nt, cl, "receiver", spl_recv_clone(c, nt, recv, frecv));
+    nt_node_set_ref(nt, cl, "block", k == 0 ? blk : nt_clone_subtree(nt, blk));
+    if (k == 0) {
+      nt_node_set_ref(nt, cl, "arguments", -1);
+      /* the block's form is the call the site's copy of the Enumerable
+         method serves */
+      int cp = (int)nt_int(nt, id, "enum_copy", -1);
+      if (cp >= 0) {
+        nt_node_set_int(nt, cl, "enum_copy", cp);
+        if (nt_int(nt, cp, "enum_site", -1) == id) nt_node_set_int(nt, cp, "enum_site", cl);
+      }
+      enum_send_copy_take(nt, cl);
+    }
+    else {
+      int spn = nt_new_node(nt, "SplatNode");
+      nt_node_set_ref(nt, spn, "expression", nt_clone_subtree(nt, lst));
+      int an = nt_new_node(nt, "ArgumentsNode");
+      nt_node_set_arr(nt, an, "arguments", &spn, 1);
+      nt_node_set_ref(nt, cl, "arguments", an);
+      nt_node_set_int(nt, cl, "qsplat_nonempty", 1);
+    }
+    /* (the method's own block handed on, nil where its caller gave none:
+       the call is then the blockless one, as CRuby makes `r.none?(&nil)`,
+       where the literal a forward became yielded to no block) */
+    if (fwd_own) {
+      int bare = nt_clone_subtree(nt, cl);
+      nt_node_set_ref(nt, bare, "block", -1);
+      an_blockless_arm_name(nt, bare, id);
+      cl = sd_if(nt, sd_call(nt, "block_given?", -1, NULL, 0), cl, bare);
+    }
+    arms[k] = cl;
+  }
+  pre[npre++] = sd_if(nt, empty, arms[0], arms[1]);
+  int paren = ast_paren(nt, ast_stmts(nt, pre, npre));
+  /* the call becomes a transparent alias of the conditional's value */
+  nt_set_itself_call(nt, id);
+  nt_node_set_ref(nt, id, "receiver", paren);
+  nt_node_set_ref(nt, id, "block", -1);
+  nt_node_set_ref(nt, id, "arguments", -1);
+  comp_stamp_new_scope(c, base, encl);
+  /* (the pattern's call spreads its list as any splat call does) */
+  expand_static_splat_args(c, base, nt->count);
+  return 1;
+}
 void expand_static_splat_args(Compiler *c, int from, int count) {
   NodeTable *nt = (NodeTable *)c->nt;
   MtabMark mt_pass = mtab_mark(c);
@@ -38599,12 +38685,14 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     else {
       /* any other operand's length is the run time's: dispatch on it, or
          leave the call as it stands */
-      if (!keep_splat) splat_dispatch_on_length(c, id, argv, argc, sp_at, ex, NULL);
+      if (!keep_splat && !splat_dispatch_on_length(c, id, argv, argc, sp_at, ex, NULL))
+        quant_splat_block_split(c, id, argv, argc, ex);
       continue;
     }
     if (keep_splat && n < 0) continue;
     int n_static = n >= 0;
     if (n < 0 && splat_dispatch_on_length(c, id, argv, argc, sp_at, ex, NULL)) continue;
+    if (n < 0 && quant_splat_block_split(c, id, argv, argc, ex)) continue;
     /* the optional-argument builtins added for the dispatch keep their old
        unexpanded form where it declines */
     if (n < 0 && !listed) continue;

@@ -1,0 +1,36 @@
+false
+false
+false
+false
+false
+true
+"wrong number of arguments (given 2, expected 0..1)"
+false
+true
+false
+false
+true
+true
+true
+false
+true
+true
+true
+"wrong number of arguments (given 2, expected 0..1)"
+false
+true
+false
+true
+false
+[:picky, 1]
+[:picky, 0]
+[:picky, 0]
+[:any, [Integer]]
+[:any, []]
+[:any, []]
+[:picky, 2]
+[:picky, 0]
+[:picky, 1]
+[:picky, 0]
+[:any, []]
+[:any, [Array]]

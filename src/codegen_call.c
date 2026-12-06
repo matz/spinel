@@ -1403,11 +1403,20 @@ int poly_block_call_needs_dispatch(Compiler *c, int id) {
      yielding method's own body (`@a.each { |x| yield x }`), which is inlined
      at its call sites. A proc form is the exception: there the block is a real
      parameter and the lifted proc captures it. */
+  /* (a predicate a class owns with a method that takes no block, `def
+     none?(*) = :picky`, is that method's for the class's instances, as the
+     loops below are not: the dispatch has the builtin's arm for the others
+     (emit_poly_builtin_default_at), whose loop runs the block in place, and
+     the class's arm hands it none, so a yield in the block stays where it is) */
+  int quant = is_quantifier(name);
   { int blk = nt_ref(nt, id, "block");
     int bb = blk >= 0 ? nt_ref(nt, blk, "body") : -1;
     Scope *es = comp_scope_of(c, id);
     if (bb >= 0 && proc_body_has_yield(c, bb) &&
-        !(es && (es->is_proc_form || es->is_lowered_yield))) return 0; }
+        !(es && (es->is_proc_form || es->is_lowered_yield))) {
+      if (!quant) return 0;
+      quant = 2;   /* only a class's method that takes no block */
+    } }
   /* Only a class the receiver can hold: an IO::Buffer the program makes
      elsewhere (its `each` yields) sent every boxed Hash's `each` in the
      program through a proc, where the walk bounds them to builtins. For
@@ -1415,7 +1424,7 @@ int poly_block_call_needs_dispatch(Compiler *c, int id) {
      either, as the dispatch has no arm for it (comp_poly_candidates_at);
      the other names keep it, whose element loops differ from the
      dispatch's walk on a receiver the block changes (reverse_each). */
-  int nk = 0;
+  int nk = 0, owned = 0;
   const int *ks = poly_recv_classes(c, id, &nk);
   for (int i = 0; i < (ks ? nk : c->nclasses); i++) {
     int k = ks ? ks[i] : i;
@@ -1424,9 +1433,11 @@ int poly_block_call_needs_dispatch(Compiler *c, int id) {
     int mi = call_target(c, id, k, name, 0, NULL);
     if (mi < 0) continue;
     Scope *m = &c->scopes[mi];
-    if (m->yields || (m->blk_param && m->blk_param[0])) return 1;
+    int takes = m->yields || (m->blk_param && m->blk_param[0]);
+    if (takes && quant == 2) return 0;
+    if (takes || quant) owned = 1;
   }
-  return 0;
+  return owned;
 }
 
 /* Whether a `&.` call has yet to pass through its nil guard (the guard on
@@ -9608,6 +9619,11 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
      with the splat, which no count's builtin reads, and raised NoMethodError
      for an Array. Not the key-list readers, which read the list themselves) */
   int uni = universal_object_method(name) || pred, lo = 0, hi = 2;
+  /* (a predicate's counts are the builtin's: a count past them is CRuby's
+     ArgumentError, where an arm for it was some class's emitter, an Array's
+     none? given two raising NoMethodError) */
+  int pspan = pred && builtin_name_arity_span(name, 0, &lo, &hi) && hi >= 0 && hi <= 2 && lo <= hi;
+  if (pred && !pspan) { lo = 0; hi = 2; }
   /* (a boxed Array slot takes each count's Array answer as one:
      `o.take(*a)` beside a class's own take answering an Array) */
   if (!uni && ((ret != TY_POLY && ret != TY_POLY_ARRAY) || poly_splat_keyed(name) || !builtin_name_arity_span(name, 0, &lo, &hi) || hi < 0 || hi > 2 || lo > hi))
@@ -9621,7 +9637,10 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
   /* (a forwarded `&b` too, a local, to a reader that leaves it unused) */
   int bx = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
   int blk_unused = bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode && builtin_read_ignores_block(name);
-  if (blk >= 0 && (nt_kind(nt, blk) != NK_BlockArgumentNode || (!anon_forward_ref(nt, bx) && !blk_unused))) return 0;
+  /* (a predicate's list that is not empty, quant_splat_block_split: the
+     pattern's form at every count, where the block goes unused) */
+  int pat_only = pred && nt_int(nt, id, "qsplat_nonempty", 0);
+  if (blk >= 0 && !pat_only && (nt_kind(nt, blk) != NK_BlockArgumentNode || (!anon_forward_ref(nt, bx) && !blk_unused))) return 0;
   int sargs = nt_ref(nt, id, "arguments");
   int el[2];
   for (int k = 0; k < 2; k++) {
@@ -9636,7 +9655,7 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
   for (int n = 1; n < 3; n++) nt_node_set_arr(nt, an[n], "arguments", el, n);
   Buf arms; memset(&arms, 0, sizeof arms);
   int any = 0;
-  for (int n = lo; n <= hi; n++) {
+  for (int n = pat_only && lo < 1 ? 1 : lo; n <= hi; n++) {
     /* the text conversions with no argument: the runtime's own answer for
        the value (re-entered, the emission folds the empty forward) */
     if (n == 0 && (sp_streq(name, "inspect") || sp_streq(name, "to_s")) &&
@@ -9683,7 +9702,7 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
     }
   }
   buf_puts(b, arms.p);
-  if (uni)
+  if (uni && !pspan)
     buf_printf(b, " sp_raise_cls(\"ArgumentError\", sp_sprintf(\"wrong number of arguments (given %%lld) for %s\","
                   " (long long)_t%d->len)); break;", name, atmp[0]);
   /* (CRuby's message for a count outside the counts the builtins take) */
@@ -9960,7 +9979,9 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
                 /* (and the searches given the value to find, which CRuby
                    reads in place of the block: `x.count(3) { }`) */
                 (argc > 0 && (sp_streq(name, "count") || sp_streq(name, "index") ||
-                              sp_streq(name, "find_index") || sp_streq(name, "rindex")))); }
+                              sp_streq(name, "find_index") || sp_streq(name, "rindex") ||
+                              /* (and the predicates' pattern: `x.none?(Array) { }`) */
+                              is_quantifier(name)))); }
   /* a block call without arguments takes the builtin's arm only for the
      in-place mutators, which answer the receiver (or nil), and the Array
      iterators the analysis types boxed beside a class's method of the name
@@ -9970,11 +9991,13 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
      (a count, a truth value) is not of the type the analysis recorded for
      the builtin, and their arm did not build. Every value's methods that
      hand the block the receiver (iter_hands_recv: tap, then) answer it or
-     the block's value, the type the analysis records, checked below. */
+     the block's value, the type the analysis records, checked below. The
+     predicates' loop answers a Boolean, boxed into a call answering a box
+     (a class's own `none?` beside a Hash's). */
   const BuiltinOp *row = cplan_builtin_op_row(c, id, BOP_BOXED_FALLBACK, name, 0, NULL);
   int gathered = row && (row->flags & BOPF_ARGV);
   if (nt_ref(nt, id, "block") >= 0 && argc == 0 && !omit_block && !gathered && !iter_hands_recv(name) &&
-      !((poly_block_mutator_name(name) || poly_ary_blk_default_name(name, 0)) &&
+      !((poly_block_mutator_name(name) || poly_ary_blk_default_name(name, 0) || is_quantifier(name)) &&
         (ret == TY_POLY || comp_value_dropped(c, id))) &&
       /* (an in-place mutator the analysis typed as the boxed Array it
          answers, `v.map! { }` on an Array is_a? narrows out of a box: the

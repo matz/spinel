@@ -3440,8 +3440,11 @@ TyKind infer_call(Compiler *c, int id) {
   /* the class arm of a builtin's receiver test (`__r.is_a?(K) ? __r.m { }
      : ...`, enum_own) answers what the classes' own methods answer, as the
      emitter dispatches it: typed as the builtin (any? is a Boolean), a
-     truthy String from `def any? = @v` read as false (#4952) */
-  if (nt_int(c->nt, id, "enum_own", 0)) {
+     truthy String from `def any? = @v` read as false (#4952). Not the
+     builtin's answer alone (an_builtin_answer), which the dispatch's builtin
+     arm takes: a Hash's `none? { }` loop beside a class's `none?` answering
+     a Symbol was read as the box and assigned its Boolean to the slot. */
+  if (!an_builtin_only &&nt_int(c->nt, id, "enum_own", 0)) {
     /* a receiver typed since as an Array (`nested = a.map.with_index { }`)
        is no class's instance: with a block the arm is Array's own loop, as
        the emitter emits it, and answers what that answers */

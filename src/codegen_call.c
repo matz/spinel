@@ -20579,6 +20579,19 @@ static void emit_array_repeat_count(Compiler *c, int node, Buf *b) {
   buf_puts(b, "sp_poly_ary_offset("); emit_boxed(c, node, b); buf_puts(b, ", 1)");
 }
 
+/* The count of Array#* checked: negative is "negative argument", and one
+   whose result would pass the largest Array is "argument too big"
+   (sp_ary_times_chk; an empty receiver repeats nothing however large the
+   count). A literal count below 2**31 cannot reach that bound with an
+   Array that fits in memory, and keeps the plain negative check. */
+void emit_array_repeat_chk(Compiler *c, int node, int tn, int ta, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, node) == NK_IntegerNode && !nt_str(nt, node, "bigval") &&
+      nt_int(nt, node, "value", -1) >= 0 && nt_int(nt, node, "value", -1) < 2147483648LL)
+    buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative argument\");", tn);
+  else buf_printf(b, "; _t%d = sp_ary_times_chk(_t%d, _t%d->len);", tn, tn, ta);
+}
+
 static void emit_string_add_bytes(Compiler *c, int recv, int arg, Buf *b) {
   const NodeTable *nt = c->nt;
   /* `str + <non-string>` is a TypeError in CRuby (no implicit conversion);
@@ -20687,12 +20700,12 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
     if (rt == TY_POLY_ARRAY) {
       buf_printf(b, "({ sp_PolyArray *_t%d = ", ta); emit_expr(c, recv, b);
       buf_printf(b, "; SP_GC_ROOT(_t%d); sp_int _t%d = ", ta, tn); emit_array_repeat_count(c, argv[0], b);
-      buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative argument\");"
-                    " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);"
+      emit_array_repeat_chk(c, argv[0], tn, ta, b);
+      buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);"
                     " for (sp_int _t%d = 0; _t%d < _t%d; _t%d++)"
                     " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++)"
                     " sp_PolyArray_push(_t%d, _t%d->data[_t%d]); _t%d; })",
-                 tn, tr, tr,
+                 tr, tr,
                  ti, ti, tn, ti,
                  tj, tj, ta, tj,
                  tr, ta, tj, tr);
@@ -20708,34 +20721,34 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
       char nf[64] = "";
       if ((ty_is_num_array(rt)) && !typed_array_lit_flag_free(c, recv)) {
         /* each element copied with its nil */
-        buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative argument\");"
-                      " sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d);"
+        emit_array_repeat_chk(c, argv[0], tn, ta, b);
+        buf_printf(b, " sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d);"
                       " for (sp_int _t%d = 0; _t%d < _t%d; _t%d++)"
                       " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++)"
                       " sp_%sArray_push_o(_t%d, sp_%sArray_oget(_t%d, _t%d)); _t%d; })",
-                   tn, k, tr, k, tr,
+                   k, tr, k, tr,
                    ti, ti, tn, ti,
                    tj, tj, ta, tj,
                    k, tr, k, ta, tj, tr);
       }
       else if (has_start) {
-        buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative argument\");"
-                      " sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d);"
+        emit_array_repeat_chk(c, argv[0], tn, ta, b);
+        buf_printf(b, " sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d);"
                       " for (sp_int _t%d = 0; _t%d < _t%d; _t%d++)"
                       " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++)"
                       " sp_%sArray_push(_t%d, _t%d->data[_t%d->start + _t%d]);%s _t%d; })",
-                   tn, k, tr, k, tr,
+                   k, tr, k, tr,
                    ti, ti, tn, ti,
                    tj, tj, ta, tj,
                    k, tr, ta, ta, tj, nf, tr);
       }
       else {
-        buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative argument\");"
-                      " sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d);"
+        emit_array_repeat_chk(c, argv[0], tn, ta, b);
+        buf_printf(b, " sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d);"
                       " for (sp_int _t%d = 0; _t%d < _t%d; _t%d++)"
                       " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++)"
                       " sp_%sArray_push%s(_t%d, _t%d->data[_t%d]);%s _t%d; })",
-                   tn, k, tr, k, tr,
+                   k, tr, k, tr,
                    ti, ti, tn, ti,
                    tj, tj, ta, tj,
                    k, typed_elem_store_sfx(rt), tr, ta, tj, nf, tr);

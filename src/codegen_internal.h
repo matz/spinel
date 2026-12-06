@@ -2326,6 +2326,7 @@ void ty_traits_render(const char *cell, const char *expr, Buf *b);
 const char *raise_tail_value_c(Compiler *c, TyKind t);
 const char *raise_tail_value_node(Compiler *c, int id);
 const char *array_times_type_error(TyKind at);
+void emit_array_repeat_chk(Compiler *c, int node, int tn, int ta, Buf *b);
 void emit_bigint_operand_ext(Compiler *c, int node, Buf *b);
 int bigint_operand_allocates(Compiler *c, int node, int lit_ok);
 void emit_bigint_call_held(Compiler *c, const char *open, const int *nodes, int n,

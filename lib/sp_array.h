@@ -106,6 +106,15 @@ static inline sp_int sp_ary_new_size_chk(sp_int n) {
   if (n > SP_ARY_MAX_SIZE) sp_ary_size_too_big();
   return n;
 }
+/* An Array#* count: negative is "negative argument", and one whose result
+   would pass the largest Array is "argument too big". An empty receiver
+   repeats nothing, so its count is 0 however large it was. */
+static inline sp_int sp_ary_times_chk(sp_int n, sp_int len) {
+  if (n < 0) sp_raise_cls("ArgumentError", "negative argument");
+  if (len == 0) return 0;
+  if (n > SP_ARY_MAX_SIZE / len) sp_raise_cls("ArgumentError", "argument too big");
+  return n;
+}
 
 /* ============================ sp_IntArray ============================ */
 /* `frozen` rides in the struct (not the GC header) so the hot push /

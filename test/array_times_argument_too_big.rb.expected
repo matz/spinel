@@ -1,0 +1,11 @@
+#<ArgumentError: argument too big>
+#<ArgumentError: argument too big>
+#<ArgumentError: argument too big>
+[]
+#<ArgumentError: argument too big>
+[]
+#<ArgumentError: argument too big>
+[]
+[1, 2, 1, 2]
+#<ArgumentError: argument too big>
+#<ArgumentError: argument too big>

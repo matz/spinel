@@ -8023,6 +8023,7 @@ static sp_PolyArray *sp_poly_array_repeat(sp_RbVal a, sp_int n) {
   sp_PolyArray *src = sp_poly_to_poly_array(a); SP_GC_ROOT(src);
   sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
   sp_int len = src ? src->len : 0;
+  n = sp_ary_times_chk(n, len);
   for (sp_int k = 0; k < n; k++)
     for (sp_int i = 0; i < len; i++) sp_PolyArray_push(r, src->data[i]);
   return r;

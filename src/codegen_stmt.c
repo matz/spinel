@@ -2579,11 +2579,11 @@ int emit_array_op_assign(Compiler *c, const char *lval, TyKind t,
     buf_printf(b, "{ sp_%sArray *_t%d = %s; sp_int _t%d = ", k, ta, src, tn);
     buf_puts(b, rb.p ? rb.p : "");
     free(rb.p);
-    buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative argument\");"
-                  " sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d);"
+    emit_array_repeat_chk(c, v, tn, ta, b);
+    buf_printf(b, " sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d);"
                   " for (sp_int _t%d = 0; _t%d < _t%d; _t%d++)"
                   " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++)",
-               tn, k, tr, k, tr, ti, ti, tn, ti, tj, tj, ta, tj);
+               k, tr, k, tr, ti, ti, tn, ti, tj, tj, ta, tj);
     /* the repeated elements carry the receiver's nils */
     if (ty_is_num_array(t))
       buf_printf(b, " sp_%sArray_push_o(_t%d, sp_%sArray_oget(_t%d, _t%d));", k, tr, k, ta, tj);

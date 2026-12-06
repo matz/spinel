@@ -16947,7 +16947,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         emit_elem_entry(b, 0, rat0, rk0, "push", nil_store_sfx(c, rk0, value)); buf_printf(b, "(_t%d, ", tr0);
         if (rat0 == TY_POLY_ARRAY) emit_boxed(c, value, b);
         else if (sp_streq(rk0, "Int") || sp_streq(rk0, "Float")) emit_elem_store_value(c, rk0, value, b);
-        else if (typed_elem_is_handle(rat0)) emit_strbuf_handle_of(c, value, b);
+        else if (typed_elem_is_handle(rat0)) emit_typed_elem_value(c, value, rat0, b);
         else { Buf ev = expr_buf(c, value); emit_typed_elem_hold(c, value, rat0, ev.p ? ev.p : "NULL", b); free(ev.p); }
         buf_puts(b, ");\n");
       }
@@ -23147,15 +23147,9 @@ static void emit_hash_store_val(Compiler *c, int val, TyKind rt, Buf *b) {
      path does. */
   TyKind hvt = ty_hash_val(rt);
   int vboxed = repr_of(c, val).kind == RK_BOXED;
-  /* a String value is held as its handle (elem_held, emit_typed_elem_value);
-     a boxed one is unboxed first, as below */
-  if (typed_elem_is_handle(rt) && vboxed) {
-    Buf v; memset(&v, 0, sizeof v);
-    buf_puts(&v, "sp_poly_hval_s("); emit_expr(c, val, &v); buf_puts(&v, ")");
-    emit_typed_elem_hold(c, val, rt, v.p ? v.p : "", b);
-    free(v.p);
-  }
-  else if (typed_elem_is_handle(rt)) emit_typed_elem_value(c, val, rt, b);
+  /* a String value is held as its handle (elem_held, emit_typed_elem_value),
+     which unboxes a boxed value via sp_poly_hval_s before taking its handle */
+  if (typed_elem_is_handle(rt)) emit_typed_elem_value(c, val, rt, b);
   else if (vboxed && hvt == TY_STRING) { buf_puts(b, "sp_poly_hval_s("); emit_expr(c, val, b); buf_puts(b, ")"); }
   else if (vboxed && hvt == TY_INT) { buf_puts(b, "sp_poly_hval_i("); emit_expr(c, val, b); buf_puts(b, ")"); }
   else if (vboxed && hvt == TY_FLOAT) { buf_puts(b, "sp_poly_hval_f("); emit_expr(c, val, b); buf_puts(b, ")"); }

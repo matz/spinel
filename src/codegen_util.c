@@ -2189,9 +2189,17 @@ void emit_typed_elem_value(Compiler *c, int node, TyKind rt, Buf *b) {
   Buf v; memset(&v, 0, sizeof v);
   int is_held = 0;
   if (vr.kind == RK_BOXED && (et == TY_INT || et == TY_FLOAT || et == TY_STRING)) {
-    buf_printf(&v, "sp_poly_elem_%s(", et == TY_INT ? "i" : et == TY_FLOAT ? "f" : "s");
-    emit_expr(c, node, &v);
-    buf_puts(&v, ")");
+    if (et == TY_STRING && typed_elem_is_handle(rt)) {
+      buf_puts(&v, ty_is_hash(rt) ? "sp_poly_hval_s(" : "sp_poly_elem_e(");
+      emit_expr(c, node, &v);
+      buf_puts(&v, ")");
+      is_held = !ty_is_hash(rt);
+    }
+    else {
+      buf_printf(&v, "sp_poly_elem_%s(", et == TY_INT ? "i" : et == TY_FLOAT ? "f" : "s");
+      emit_expr(c, node, &v);
+      buf_puts(&v, ")");
+    }
   }
   /* An untyped value that never arrives -- an unresolved call's raise token,
      a call to a method that answers no value -- is coerced for its raise, as

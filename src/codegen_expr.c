@@ -7093,7 +7093,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
         buf_printf(b, " if (%s_t%d) { ", is_or2 ? "!" : "", tc2);
         Buf rvb; memset(&rvb, 0, sizeof rvb);
         Buf *svp = g_pre; g_pre = b;
-        emit_strbuf_handle_of(c, iv, &rvb);
+        emit_typed_elem_value(c, iv, irt, &rvb);
         g_pre = svp;
         buf_printf(b, "_t%d = %s", tc2, rvb.p ? rvb.p : "(sp_String *)NULL");
         free(rvb.p);

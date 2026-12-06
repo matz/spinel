@@ -26751,49 +26751,105 @@ static TyKind irt_returns_hash(Compiler *c, int s, const IrtCtx *x, int *boxed) 
    a value that is no Array are no other form (the latter is a false seed,
    the trusted case). Anything not followed, or too deep, may be. A value
    not typed yet is taken as none for now: the next round asks again. */
-static int arr_src_param(Compiler *c, Scope *sc, const char *nm, TyKind seed, int depth);
-static int arr_box_other_form(Compiler *c, int v, TyKind seed, int depth);
-typedef struct { Compiler *c; TyKind seed; int root, depth; } ArrBoxWalk;
+typedef struct {
+  uint64_t *tab;
+  int n, cap;
+  uint64_t small[16];
+} ArrBoxSeen;
+static int arr_box_seen_add(ArrBoxSeen *s, uint64_t key) {
+  if (!s->cap) {
+    for (int i = 0; i < s->n; i++) if (s->small[i] == key) return 1;
+    if (s->n < (int)(sizeof s->small / sizeof *s->small)) { s->small[s->n++] = key; return 0; }
+    int ncap = 64;
+    uint64_t *ntab = sp_xcalloc((size_t)ncap, sizeof *ntab);
+    for (int i = 0; i < s->n; i++) {
+      uint64_t k = s->small[i];
+      unsigned h = (unsigned)((k ^ (k >> 30)) * 0xbf58476d1ce4e5b9ULL) & (unsigned)(ncap - 1);
+      while (ntab[h]) h = (h + 1) & (unsigned)(ncap - 1);
+      ntab[h] = k;
+    }
+    s->tab = ntab; s->cap = ncap;
+  }
+  if (s->n * 2 >= s->cap) {
+    int ncap = s->cap * 2;
+    uint64_t *ntab = sp_xcalloc((size_t)ncap, sizeof *ntab);
+    for (int i = 0; i < s->cap; i++) {
+      uint64_t k = s->tab[i];
+      if (!k) continue;
+      unsigned h = (unsigned)((k ^ (k >> 30)) * 0xbf58476d1ce4e5b9ULL) & (unsigned)(ncap - 1);
+      while (ntab[h]) h = (h + 1) & (unsigned)(ncap - 1);
+      ntab[h] = k;
+    }
+    free(s->tab); s->tab = ntab; s->cap = ncap;
+  }
+  unsigned mask = (unsigned)(s->cap - 1);
+  unsigned h = (unsigned)((key ^ (key >> 30)) * 0xbf58476d1ce4e5b9ULL) & mask;
+  while (s->tab[h]) {
+    if (s->tab[h] == key) return 1;
+    h = (h + 1) & mask;
+  }
+  s->tab[h] = key;
+  s->n++;
+  return 0;
+}
+static int arr_src_param_w(Compiler *c, Scope *sc, const char *nm, TyKind seed, int depth, ArrBoxSeen *seen);
+static int arr_box_other_form_w(Compiler *c, int v, TyKind seed, int depth, ArrBoxSeen *seen);
+typedef struct { Compiler *c; TyKind seed; int root, depth; ArrBoxSeen *seen; } ArrBoxWalk;
 static int arr_box_other_leaf(const VpLeaf *lf, void *ud) {
   ArrBoxWalk *w = ud;
   if (lf->kind == VPK_NIL) return 0;
   if (lf->kind != VPK_EXPR || lf->node == w->root) return 1;
-  return arr_box_other_form(w->c, lf->node, w->seed, w->depth + 1);
+  return arr_box_other_form_w(w->c, lf->node, w->seed, w->depth + 1, w->seen);
 }
-static int arr_box_other_form(Compiler *c, int v, TyKind seed, int depth) {
+static int arr_box_other_form_w(Compiler *c, int v, TyKind seed, int depth, ArrBoxSeen *seen) {
   const NodeTable *nt = c->nt;
   if (v < 0) return 0;
   if (depth > 12) return 1;
   TyKind t = infer_type(c, v);
   if (ty_is_array(t)) return t != seed;
   if (t != TY_POLY) return 0;
+  if (arr_box_seen_add(seen, (1ULL << 60) | (uint64_t)(unsigned)v)) return 0;
   switch (nt_kind(nt, v)) {
   case NK_ParenthesesNode: case NK_StatementsNode: case NK_ElseNode: case NK_IfNode: case NK_UnlessNode:
   case NK_CaseNode: case NK_CaseMatchNode: case NK_BeginNode: case NK_RescueModifierNode:
   case NK_OrNode: case NK_AndNode: {
-    ArrBoxWalk w = { c, seed, v, depth };
+    ArrBoxWalk w = { c, seed, v, depth, seen };
     return for_each_value_position(nt, v, VPS_ALL | VP_AND_LEFT, arr_box_other_leaf, &w);
   }
   case NK_LocalVariableReadNode: {
     Scope *sc = comp_scope_of(c, v);
     const char *nm = nt_str(nt, v, "name");
     if (!sc || !nm) return 1;
+    LocalVar *lv = scope_local(sc, nm);
     int si = (int)(sc - c->scopes);
+    if (lv && lv->owner >= 0 && lv->owner < c->nscopes) {
+      int osi = lv->owner;
+      int oli = (int)(lv - c->scopes[osi].locals);
+      uint64_t lkey = osi == si
+          ? ((2ULL << 60) | ((uint64_t)(unsigned)osi << 28) | (uint64_t)(unsigned)oli)
+          : (si < (1 << 20) && osi < (1 << 20) && oli < (1 << 20)
+             ? ((6ULL << 60) | ((uint64_t)(unsigned)si << 40) | ((uint64_t)(unsigned)osi << 20) | (uint64_t)(unsigned)oli)
+             : 0);
+      if (lkey && arr_box_seen_add(seen, lkey)) return 0;
+    }
     for (int w = comp_lvw_first_sc(c, si, nm); w >= 0; w = comp_lvw_next_sc(c, w)) {
       NodeKind k = nt_kind(nt, w);
       if (k == NK_LocalVariableOperatorWriteNode) return 1;
       if ((k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode) &&
           nt_str(nt, w, "name") && sp_streq(nt_str(nt, w, "name"), nm) && comp_scope_of(c, w) == sc &&
-          arr_box_other_form(c, nt_ref(nt, w, "value"), seed, depth + 1)) return 1;
+          arr_box_other_form_w(c, nt_ref(nt, w, "value"), seed, depth + 1, seen)) return 1;
     }
-    LocalVar *lv = scope_local(sc, nm);
-    if (lv && lv->is_param) return lv->is_block_param ? 1 : arr_src_param(c, sc, nm, seed, depth + 1);
+    if (lv && lv->is_param) return lv->is_block_param ? 1 : arr_src_param_w(c, sc, nm, seed, depth + 1, seen);
     return 0;
   }
   case NK_InstanceVariableReadNode: {
     const char *nm = nt_str(nt, v, "name");
     int cls = comp_ivar_owner(c, v);
     if (!nm || cls < 0) return 1;
+    ClassInfo *ci = &c->classes[cls];
+    int ivi = comp_ivar_index(ci, nm);
+    if (ivi >= 0 && arr_box_seen_add(seen, (5ULL << 60) | ((uint64_t)(unsigned)cls << 28) | (uint64_t)(unsigned)ivi))
+      return 0;
     static const NodeKind wk[] = { NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode,
                                    NK_InstanceVariableAndWriteNode, NK_InstanceVariableOperatorWriteNode };
     for (int k = 0; k < 4; k++)
@@ -26801,11 +26857,10 @@ static int arr_box_other_form(Compiler *c, int v, TyKind seed, int depth) {
         const char *wn = nt_str(nt, w, "name");
         if (!wn || !sp_streq(wn, nm) || comp_ivar_owner(c, w) != cls) continue;
         if (wk[k] == NK_InstanceVariableOperatorWriteNode) return 1;
-        if (arr_box_other_form(c, nt_ref(nt, w, "value"), seed, depth + 1)) return 1;
+        if (arr_box_other_form_w(c, nt_ref(nt, w, "value"), seed, depth + 1, seen)) return 1;
       }
     /* a writer the class declares, or a reflective set, writes it from
        outside: not followed */
-    const ClassInfo *ci = &c->classes[cls];
     for (int w = 0; w < ci->nwriters; w++) if (sp_streq(ci->writers[w], nm + 1)) return 1;
     NT_FOREACH_KIND(nt, NK_CallNode, cn) {
       const char *n2 = nt_str(nt, cn, "name");
@@ -26821,7 +26876,7 @@ static int arr_box_other_form(Compiler *c, int v, TyKind seed, int depth) {
       const char *wn = const_key_at(c, w);
       if (!wn || !sp_streq(wn, nm)) continue;
       saw = 1;
-      if (arr_box_other_form(c, nt_ref(nt, w, "value"), seed, depth + 1)) return 1;
+      if (arr_box_other_form_w(c, nt_ref(nt, w, "value"), seed, depth + 1, seen)) return 1;
     }
     return !saw;
   }
@@ -26829,20 +26884,21 @@ static int arr_box_other_form(Compiler *c, int v, TyKind seed, int depth) {
     int tg[CPT_MAX], n = cplan_targets(c, v, tg, CPT_MAX);
     if (n <= 0) return 1;
     for (int i = 0; i < n; i++) {
+      if (arr_box_seen_add(seen, (3ULL << 60) | (uint64_t)(unsigned)tg[i])) continue;
       Scope *m = &c->scopes[tg[i]];
       if (m->yields || m->is_proc_form) return 1;
       int last = scope_body_last(c, tg[i]);
-      if (last < 0 || arr_box_other_form(c, last, seed, depth + 1)) return 1;
+      if (last < 0 || arr_box_other_form_w(c, last, seed, depth + 1, seen)) return 1;
       if (comp_scope_index_is_frozen()) {
         for (int r = comp_ret_first(c, tg[i]); r >= 0; r = comp_ret_next(c, r)) {
           int rn; const int *rv = nt_call_args(nt, r, &rn);
-          if (rn != 1 || arr_box_other_form(c, rv[0], seed, depth + 1)) return 1;
+          if (rn != 1 || arr_box_other_form_w(c, rv[0], seed, depth + 1, seen)) return 1;
         }
       } else {
         NT_FOREACH_KIND(nt, NK_ReturnNode, r) {
           if (comp_scope_of(c, r) != m) continue;
           int rn; const int *rv = nt_call_args(nt, r, &rn);
-          if (rn != 1 || arr_box_other_form(c, rv[0], seed, depth + 1)) return 1;
+          if (rn != 1 || arr_box_other_form_w(c, rv[0], seed, depth + 1, seen)) return 1;
         }
       }
     }
@@ -26852,16 +26908,24 @@ static int arr_box_other_form(Compiler *c, int v, TyKind seed, int depth) {
     return 1;
   }
 }
+static int arr_box_other_form(Compiler *c, int v, TyKind seed, int depth) {
+  ArrBoxSeen seen = {0};
+  int r = arr_box_other_form_w(c, v, seed, depth, &seen);
+  free(seen.tab);
+  return r;
+}
 /* A parameter's sources: the arguments its calls hand it (a call of the
    method's name with that many positional arguments and no splat or
    keywords; `new` for initialize, on a constant naming the class or one
    below it) and its default. */
-static int arr_src_param(Compiler *c, Scope *sc, const char *nm, TyKind seed, int depth) {
+static int arr_src_param_w(Compiler *c, Scope *sc, const char *nm, TyKind seed, int depth, ArrBoxSeen *seen) {
   const NodeTable *nt = c->nt;
   int pj = -1;
   for (int j = 0; j < sc->nparams; j++) if (sc->pnames[j] && sp_streq(sc->pnames[j], nm)) pj = j;
   if (pj < 0 || pj == sc->rest_idx || pj == sc->kwrest_idx || !sc->name || sc->def_node < 0) return 1;
-  if (sc->pdefault && sc->pdefault[pj] >= 0 && arr_box_other_form(c, sc->pdefault[pj], seed, depth)) return 1;
+  if (arr_box_seen_add(seen, (4ULL << 60) | ((uint64_t)(unsigned)(sc - c->scopes) << 28) | (uint64_t)(unsigned)pj))
+    return 0;
+  if (sc->pdefault && sc->pdefault[pj] >= 0 && arr_box_other_form_w(c, sc->pdefault[pj], seed, depth, seen)) return 1;
   int is_init = sp_streq(sc->name, "initialize") && sc->class_id >= 0 && !sc->is_cmethod;
   int saw = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, cn) {
@@ -26887,7 +26951,7 @@ static int arr_src_param(Compiler *c, Scope *sc, const char *nm, TyKind seed, in
     }
     if (pj >= argc) continue;
     saw = 1;
-    if (arr_box_other_form(c, argv[pj], seed, depth)) return 1;
+    if (arr_box_other_form_w(c, argv[pj], seed, depth, seen)) return 1;
   }
   /* (a super into an initialize: not followed) */
   if (is_init) {

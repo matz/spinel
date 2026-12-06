@@ -1741,7 +1741,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     if (ty_is_unknown_or_void(got)) { got = rdt; got_h = rdt_h; }
     if (rnil && rdt == TY_POLY) buf_printf(b, "(%s, sp_box_nil())", rb.p ? rb.p : "");
     else if (got == rdt && got_h == rdt_h) buf_puts(b, rb.p ? rb.p : "");
-    else if (rdt == TY_POLY) emit_boxed_text(c, got, rb.p ? rb.p : "", b);
+    else if (rdt == TY_POLY) emit_boxed_text_h(c, got, got_h, rb.p ? rb.p : "", b);
     else emit_unbox_text_h(c, rdt, rdt_h, rb.p ? rb.p : "", b);
     free(rb.p);
   }
@@ -1778,7 +1778,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     /* a boxed answer takes the reader's oint whole: its nil boxes as nil, not 0 */
     else if (ro && !wo && want == TY_POLY && rdt != TY_POLY) buf_printf(b, "%s(_t%d)", oint_box(rdt), tv);
     else if (rdt == want && !rdt_h) buf_puts(b, sv);
-    else if (want == TY_POLY) emit_boxed_text(c, rdt, sv, b);
+    else if (want == TY_POLY) emit_boxed_text_h(c, rdt, rdt_h, sv, b);
     /* (one-String mode: the other face of the same String) */
     else if (rdt_h && want == TY_STRING) buf_printf(b, "SP_STR_B(%s)", sv);
     /* nil-preserving: the reader can answer nil, and this arm is exactly the
@@ -1880,7 +1880,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     }
     if (wo) buf_printf(b, "%s(", oint_of(want));
     if (vt == want && !vt_h) buf_puts(b, sw);
-    else if (want == TY_POLY) emit_boxed_text(c, vt, sw, b);
+    else if (want == TY_POLY) emit_boxed_text_h(c, vt, vt_h, sw, b);
     else if (vt_h && want == TY_STRING) buf_printf(b, "SP_STR_B(%s)", sw);
     else emit_unbox_text(c, want, sw, b);
     if (wo) buf_puts(b, ")");
@@ -3963,7 +3963,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
           Buf rhs; memset(&rhs, 0, sizeof rhs);
           if (boxed) {
             char ex[256]; snprintf(ex, sizeof ex, "cst_%s", ckey[i]);
-            emit_boxed_text(c, cty[i], ex, &rhs);
+            emit_boxed_text_h(c, cty[i], repr_of_slot(c, clv[i]).handle, ex, &rhs);
           }
           else buf_printf(&rhs, "%scst_%s", slot ? "&" : "", ckey[i]);
           /* a constant not assigned yet is as missing as one the class lacks */

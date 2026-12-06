@@ -1945,7 +1945,8 @@ int prog_node_in_dropped_file(Compiler *c, int node) {
    file f's top level before the site under top-level statement S does? Not one that is a statement of f's own
    (f is loaded before any of them runs), nor one in a file only f's top level loads (at any depth, by the
    loads placed so far); any other runs no earlier than the top-level statement T holding it, so not before S
-   when both are in the order and T comes after S. Otherwise it may: f keeps its own region. Asked of the
+   when both are in the order and T comes after S (in S itself it may run ahead of the site). Otherwise it may:
+   f keeps its own region. Asked of the
    loads the program runs (seen). */
 static int prog_open_may_run_first(const Compiler *c, const int *parent, const unsigned char *seen, const int *pos,
                                    int f, int S) {
@@ -1963,7 +1964,7 @@ static int prog_open_may_run_first(const Compiler *c, const int *parent, const u
     }
     if (through) continue;
     int T = prog_top_stmt_of(c, parent, o);
-    if (T < 0 || S < 0 || !pos || pos[T] < 0 || pos[S] < 0 || pos[T] < pos[S]) return 1;
+    if (T < 0 || S < 0 || !pos || pos[T] < 0 || pos[S] < 0 || pos[T] <= pos[S]) return 1;
   }
   return 0;
 }

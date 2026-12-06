@@ -332,7 +332,7 @@ int builtin_read_ignores_block(const char *nm) {
   static const char *const names[] = { "take", "slice", "first", "last", "drop", "values_at",
     "pack", "at", "dig", "include?", "join", "delete!", "squeeze", "squeeze!", "bytesplice", "match?",
     "fdiv", "quo", "div", "divmod", "modulo", "remainder",
-    "insert", NULL };
+    "insert", "to_s", "inspect", "digits", "to_r", NULL };
   for (int k = 0; nm && names[k]; k++) if (sp_streq(nm, names[k])) return 1;
   return 0;
 }

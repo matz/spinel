@@ -10,6 +10,7 @@
 #include "call_plan.h"
 #include "method_table_check.h"
 #include "codegen_internal.h"
+#include "value_origin.h"
 #include "value_pos.h"
 
 typedef struct {
@@ -1919,42 +1920,71 @@ typedef struct { int fid, ln; const char *nm; } SeedIvarReport;
    a call reaches (each of their values); 0 when it cannot tell. The left of
    a `||` answers only when truthy and the left of a `&&` only when falsy
    (VPR_*): an operand that cannot be that never is the value. */
-static int seed_value_only(Compiler *c, int v, int falsy, int depth) {
+static int seed_value_only_rec(Compiler *c, int v, int falsy, int depth, VoMemo *memo) {
   const NodeTable *nt = c->nt;
-  if (v < 0 || depth > 8) return 0;
+  if (v < 0) return 0;
+  VoFrame fr;
+  VoProbe pr = vo_pred_enter(memo, vo_key_node_sub(v, falsy), depth, &fr);
+  if (pr != VOR_EXPLORE) return pr;
+  int r = 0;
   switch (nt_kind(nt, v)) {
   case NK_NilNode: case NK_FalseNode:
-    return falsy;
+    r = falsy;
+    break;
   case NK_TrueNode:
-    return !falsy;
+    r = !falsy;
+    break;
   /* `a || b` is a when truthy and b when not; `a && b` is a when falsy and
      b when not */
   case NK_OrNode:
-    return falsy ? seed_value_only(c, nt_ref(nt, v, "left"), 1, depth + 1) &&
-                   seed_value_only(c, nt_ref(nt, v, "right"), 1, depth + 1)
-                 : seed_value_only(c, nt_ref(nt, v, "left"), 0, depth + 1) ||
-                   seed_value_only(c, nt_ref(nt, v, "right"), 0, depth + 1);
+    r = falsy ? seed_value_only_rec(c, nt_ref(nt, v, "left"), 1, depth + 1, memo) &&
+                seed_value_only_rec(c, nt_ref(nt, v, "right"), 1, depth + 1, memo)
+              : seed_value_only_rec(c, nt_ref(nt, v, "left"), 0, depth + 1, memo) ||
+                seed_value_only_rec(c, nt_ref(nt, v, "right"), 0, depth + 1, memo);
+    break;
   case NK_AndNode:
-    return falsy ? seed_value_only(c, nt_ref(nt, v, "right"), 1, depth + 1)
-                 : seed_value_only(c, nt_ref(nt, v, "left"), 0, depth + 1) &&
-                   seed_value_only(c, nt_ref(nt, v, "right"), 0, depth + 1);
+    r = falsy ? seed_value_only_rec(c, nt_ref(nt, v, "right"), 1, depth + 1, memo)
+              : seed_value_only_rec(c, nt_ref(nt, v, "left"), 0, depth + 1, memo) &&
+                seed_value_only_rec(c, nt_ref(nt, v, "right"), 0, depth + 1, memo);
+    break;
   case NK_CallNode: {
     int ms[CPT_MAX], nm = cplan_targets(c, v, ms, CPT_MAX);
-    if (nm <= 0) return 0;
+    if (nm <= 0) break;
+    r = 1;
     for (int i = 0; i < nm; i++) {
+      VoFrame mfr;
+      VoProbe mp = vo_pred_enter(memo, (VoKey){ VOK_METHOD, ms[i], falsy, NULL }, depth, &mfr);
+      if (mp != VOR_EXPLORE) {
+        if (!mp) { r = 0; break; }
+        continue;
+      }
       int vals[64];
       /* a path that answers nil adds no value to the falsy walk, and ends
          the other: it is nil */
       int n = falsy ? method_value_leaves_or_nil(c, ms[i], vals, 64) : method_value_leaves(c, ms[i], vals, 64);
-      if (n < 0 || (!falsy && n == 0)) return 0;
-      for (int j = 0; j < n; j++)
-        if (!seed_value_only(c, vals[j], falsy, depth + 1)) return 0;
+      int mr = 1;
+      if (n < 0 || (!falsy && n == 0)) mr = 0;
+      else {
+        for (int j = 0; j < n; j++)
+          if (!seed_value_only_rec(c, vals[j], falsy, depth + 1, memo)) { mr = 0; break; }
+      }
+      if (!vo_pred_leave(memo, &mfr, mr)) { r = 0; break; }
     }
-    return 1;
+    break;
   }
   default:
-    return 0;
+    r = 0;
+    break;
   }
+  return vo_pred_leave(memo, &fr, r);
+}
+
+static int seed_value_only(Compiler *c, int v, int falsy) {
+  VoMemo memo;
+  vo_memo_init_pred(&memo, 8, /*absorb=*/1, /*capped_val=*/0, /*cycle_val=*/0);
+  int r = seed_value_only_rec(c, v, falsy, 0, &memo);
+  vo_memo_free(&memo);
+  return r;
 }
 /* The method the parameter check takes call id to reach: a receiverless
    call as its own scope reaches it (a sibling class method inside a class
@@ -2461,8 +2491,8 @@ static void strict_rbs_check_returns(Compiler *c) {
     const char *by = inline_pin_at_method(c, sc, -1);
     for (int k = 0; k < nsites; k++) {
       if (reach[k] == (VPR_TRUTHY | VPR_FALSY)) continue;
-      if (reach[k] == VPR_FALSY && (infer_type(c, sites[k]) != TY_BOOL || seed_value_only(c, sites[k], 0, 0))) continue;
-      if (reach[k] == VPR_TRUTHY && seed_value_only(c, sites[k], 1, 0)) continue;
+      if (reach[k] == VPR_FALSY && (infer_type(c, sites[k]) != TY_BOOL || seed_value_only(c, sites[k], 0))) continue;
+      if (reach[k] == VPR_TRUTHY && seed_value_only(c, sites[k], 1)) continue;
       { int lit = sites[k];
         if (nt_kind(nt, lit) == NK_StatementsNode) {
           int bn2 = 0; const int *bb2 = nt_arr(nt, lit, "body", &bn2);
@@ -2780,8 +2810,8 @@ void check_seed_contradictions(Compiler *c) {
          falsy answers nil fits every slot, so only a false, a Boolean,
          can contradict. */
       if (reach[k] == (VPR_TRUTHY | VPR_FALSY)) continue;
-      if (reach[k] == VPR_FALSY && (infer_type(c, sites[k]) != TY_BOOL || seed_value_only(c, sites[k], 0, 0))) continue;
-      if (reach[k] == VPR_TRUTHY && seed_value_only(c, sites[k], 1, 0)) continue;
+      if (reach[k] == VPR_FALSY && (infer_type(c, sites[k]) != TY_BOOL || seed_value_only(c, sites[k], 0))) continue;
+      if (reach[k] == VPR_TRUTHY && seed_value_only(c, sites[k], 1)) continue;
       /* An EMPTY container literal carries a default kind, not evidence: a
          bare `{}` reads as the String-keyed variant and so contradicted every
          Symbol-keyed seed, though it has no keys to disagree about and the

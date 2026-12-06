@@ -663,6 +663,29 @@ wrap makes every operand a call of a user method, so a finding says that
 the call, given such operands, runs them out of order, not that the
 program as written answers wrong.
 
+## boundary_probe
+
+`ruby tools/boundary_probe.rb [-j N] [--mode default|promote|both] [--ops RE]
+[--seed S] [--out DIR] [--timeout SEC] [--keep]` hunts wrong answers at the
+edges of the values: it applies the builtin operations of its table
+(Integer, Float, Math, format, String, Array, Hash, Range, the Integer
+walks) to boundary values (Integers at 31, 32, 62 and 64 bits and past
+them, signed zeros, NaN, the infinities and subnormals, empty, multibyte
+and binary Strings, empty and nested containers, empty, endless, beginless
+and exclusive Ranges), with the operands handed through an identity method
+(and for the core Integer operations, the Float conversions and the walks
+also written as literals), plus near-edge Integer pairs from a fixed seed.
+It runs them under ruby and under spinel in each mode (default and
+`--int-overflow=promote`) and reports each case whose answer differs as a
+`wrong-answer`, `wrong-exception`, `crash` or `build-failure`; a refusal
+(`refused`) and, in the default mode, a `RangeError` for an Integer past the
+word (`range`, docs/int-overflow.md) are counted apart and are not wrong
+answers. The summary groups them by mode, kind and operation with a minimal
+program for each (`build/boundary-probe/summary.txt`,
+`<mode>/<kind>/<operation>.rb`). On 943a3aae a run of both modes (10,746
+cases in 90 programs) takes 5 minutes at `-j4`. Like the other probes it is
+run by hand, with ruby 4.0, not a gate.
+
 ## Cost tools: repr_diff, c_costs, alloc_diff
 
 A change can keep every answer right and still make programs slower: a

@@ -36870,7 +36870,7 @@ static int mm_value_may_be_nil(Compiler *c, int n, int depth) {
   const NodeTable *nt = c->nt;
   if (n < 0 || depth > 6) return 0;
   NodeKind k = nt_kind(nt, n);
-  if (k == NK_NilNode) return 1;
+  if (k == NK_NilNode || loop_answers_nil(c, n)) return 1;
   if (k == NK_LocalVariableReadNode) {
     const char *vn = nt_str(nt, n, "name");
     int scope = n < nt->count ? c->nscope[n] : -1;

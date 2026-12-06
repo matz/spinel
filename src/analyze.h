@@ -1635,6 +1635,9 @@ int reduce_tail_from_acc(Compiler *c, int tail, const char *accp, TyKind seed);
    `break` that binds to the enclosing block -- i.e. not captured by a nested
    loop or block-bearing call. */
 int block_has_top_break(Compiler *c, int node);
+/* A `break v` that leaves the loop whose body (or predicate) is `root`. */
+int loop_has_valued_break(Compiler *c, int root);
+int loop_answers_nil(Compiler *c, int v);
 /* A `while true` / `until false` with no break of its own: it never
    completes normally, so it answers no value. */
 int loop_never_completes(Compiler *c, int node);

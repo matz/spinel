@@ -1,0 +1,7 @@
+[:nil_method, NoMethodError, "undefined method 'x' for nil"]
+true
+[:loop_method, NoMethodError, "undefined method 'x' for nil"]
+true
+7
+[:nil_method_str, TypeError, "no implicit conversion of nil into String"]
+[:loop_method_str, TypeError, "no implicit conversion of nil into String"]

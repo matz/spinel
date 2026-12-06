@@ -1245,6 +1245,43 @@ int block_has_top_break(Compiler *c, int node) {
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (block_has_top_break(c, _ch)) return 1; }
   return 0;
 }
+/* True if `root` contains a `break <value>` that binds to the enclosing loop
+   (not one inside a nested loop, block, lambda, or def/class/module scope, which
+   capture their own break -- but a break in a block-bearing call's receiver or
+   arguments does bind to the loop, so those are still traversed). A valued break
+   makes the loop's value the break value rather than nil: without one a while
+   or until answers nil (infer_uncached), and codegen gives a loop in value
+   position a result slot only for one. */
+int loop_has_valued_break(Compiler *c, int root) {
+  if (root < 0) return 0;
+  const NodeTable *nt = c->nt;
+  const char *ty = nt_type(nt, root);
+  NodeKind k = nt_kind(nt, root);
+  if (ty) {
+    if (k == NK_BreakNode) {
+      int a = nt_ref(nt, root, "arguments");
+      int an = 0;
+      if (a >= 0) nt_arr(nt, a, "arguments", &an);
+      return an > 0;
+    }
+    if (nt_is_loop_kind(k) ||
+        nt_is_callable_kind(k) ||
+        nt_is_module_body_kind(k))
+      return 0;
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (loop_has_valued_break(c, _ch)) return 1; }
+  return 0;
+}
+
+/* Does node v, a while or until with no `break v` of its own in its body or
+   predicate, answer nil? Its type is TY_NIL (infer_uncached), and the nil
+   facts take it as they take a `nil` literal. */
+int loop_answers_nil(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  return v >= 0 && nt_is_while_or_until_kind(nt_kind(nt, v)) &&
+         !loop_has_valued_break(c, nt_ref(nt, v, "statements")) &&
+         !loop_has_valued_break(c, nt_ref(nt, v, "predicate"));
+}
 
 /* Does loop statement `node` never complete normally: `while true` or
    `until false` (a `begin ... end while true` too) with no `break` of its
@@ -13116,8 +13153,13 @@ TyKind infer_uncached(Compiler *c, int id) {
   if (nk == NK_TrueNode || nk == NK_LoadNode) return TY_BOOL;   /* a require answers true or false */
   if (nk == NK_FalseNode)               return TY_BOOL;
   if (nk == NK_NilNode)                 return TY_NIL;
-  /* A while/until loop in value position evaluates to nil (a valued `break`
-     is a separate gap); type it as poly so the slot holds a boxed nil. */
+  /* A while/until loop evaluates to nil, unless a `break v` leaves it with
+     v (a separate gap: such a loop stays poly, the slot holding a boxed
+     nil or v). Typed nil, a method ending in one answers nil as one ending
+     in `nil` does, and is a void function where no caller reads it. A
+     `for` answers its receiver, and stays poly. */
+  if (loop_answers_nil(c, id))
+    return TY_NIL;
   if (nt_is_loop_kind(nk)) return TY_POLY;
   if (nk == NK_RangeNode) {
     /* infer the bounds so codegen can tell an int range from a string range */
@@ -13968,16 +14010,17 @@ TyKind infer_uncached(Compiler *c, int id) {
        the join the arms of an `if` make (a slot that cannot hold a nil, a
        Range or a bool, is boxed). Any other nil-typed expression is taken
        as one that diverges (a raise the folder has turned into a call).
-       Empty parentheses, a literal nil, a read of an ivar nothing sets
+       Empty parentheses, a literal nil, a while or until with no `break v`
+       (loop_answers_nil), a read of an ivar nothing sets
        (ivar_never_set_in) and a call that reaches a method of the
        program's (call_reaches_program_method: one answering such a read,
        or a literal nil) also carry a nil value: a Range or boolean rescue
        arm took that nil as its own `0..0`/false. */
     if (et == TY_NIL && !ty_is_unknown_or_void(rt) && e >= 0) {
       int one;
-      switch (vp_one(nt, e, VPS_NONE | VP_PARENS_ONLY, &one)) {
+      switch (vp_one(nt, e, VPS_BEGIN_PLAIN | VP_PARENS_ONLY, &one)) {
       case VP1_NODE:
-        if (is_yield_or_blk_param_call(c, one) || nt_kind(nt, one) == NK_NilNode ||
+        if (is_yield_or_blk_param_call(c, one) || nt_kind(nt, one) == NK_NilNode || loop_answers_nil(c, one) ||
             nt_kind(nt, one) == NK_InstanceVariableReadNode ||
             (nt_kind(nt, one) == NK_CallNode && call_reaches_program_method(c, one))) return ty_unify(et, rt);
         break;

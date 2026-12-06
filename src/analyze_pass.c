@@ -28356,7 +28356,16 @@ static int cr_collect_node(Compiler *c, const NodeTable *nt, int id,
       class_arm = nt_str(nt, r, "name") && const_node_class_index(c, r) >= 0;
   }
   if (k0 == NK_CallNode && nm && names[0] == nm && !class_arm && nt_int(nt, id, "dyn_arm", 0) > 0) {
-    snprintf(arm_name, sizeof arm_name, "\x02%s", nm);
+    /* (an arm on a receiver typed as an instance of one of the program's
+       classes, whose class fact holds no Class object that answers the
+       name, runs an instance's method, as a literal-name call there does
+       below: not a class's macro of the name, which "\x02" admits on every
+       class the program names. Only such a receiver: the emitter's switch
+       over a Class value's classes, `c.class.send(nm)`, is not the class
+       fact's set, and may call a class method this would leave unreached) */
+    int r_arm = nt_ref(nt, id, "receiver");
+    int inst_arm = g_cr_typed && r_arm >= 0 && ty_is_object(comp_ntype(c, r_arm)) && cr_recv_holds_no_answering_class(c, id, nm);
+    snprintf(arm_name, sizeof arm_name, inst_arm ? "\x03%s" : "\x02%s", nm);
     names[0] = arm_name;
   }
   /* `K.new(...).m`: Class#new answers an instance of K (initialize cannot

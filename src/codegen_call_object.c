@@ -1070,7 +1070,9 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
             if (is_exec) {
               if (p < iac) {
                 int ve = !pdecl ? effect_view_open(c, iav[p]) : -1;
-                if (ppoly) emit_boxed(c, iav[p], g_pre); else emit_expr(c, iav[p], g_pre);
+                if (ppoly) emit_boxed(c, iav[p], g_pre);
+                else if (pdecl && repr_of_slot(c, plv).handle) emit_strbuf_handle_of(c, iav[p], g_pre);
+                else emit_expr(c, iav[p], g_pre);
                 effect_view_close(c, ve);
               }
               else emit_ie_param_default(c, plv ? plv->type : TY_POLY, g_pre);

@@ -24772,7 +24772,7 @@ int desugar_builtin_splat_forward(Compiler *c) {
        classes it may hold, each arm a call of fixed arguments the boxed
        routes serve with a block, where the splat's had none */
     const char *bcls[SPL_BOXED_CLASSES]; int nbcls = 0;
-    int boxed = !cls && !tnew && blk >= 0 && rt == TY_POLY && !g_infer_optimistic;
+    int boxed = !cls && !tnew && blk >= 0 && rt == TY_POLY && !g_infer_optimistic && !nt_int(nt, id, "spl_boxed_kept", 0);
     if (boxed && nheld < 0) nheld = dsend_poly_builtin_classes(c, held, 16);
     boxed = boxed && spl_boxed_counts(c, id, recv, nm, held, nheld, &lo, &hi, bcls, &nbcls);
     if ((!cls && !tnew && !boxed) || (kwn && !boxed)) continue;
@@ -24844,6 +24844,20 @@ int desugar_builtin_splat_forward(Compiler *c) {
       int with = spl_chain(c, id, recv, rest, blo, bhi, bhi, blo_exp, bhi_exp, tkw, blk, 0, -1);
       int without = spl_chain(c, id, recv, rest, lo, hi, walked ? SPL_MAX_ARITY : hi, lo_exp, hi_exp, tkw, -1, 0, -1);
       tail = disp_choose(nt, spl_call(nt, -1, "block_given?", NULL, 0, -1), with, without);
+    }
+    /* (an empty rest into a boxed receiver's any?, all?, none? or one? is
+       the call as it was: it walks the value's own each, a generator's to
+       its first decisive item, with the block or without, where the arms
+       would hand the block to the predicate's Enumerable copy, which keeps
+       it as a Proc, and a method forwarding its block there could no longer
+       be spliced at its callers) */
+    if (boxed && lo == 0 && (sp_streq(nm, "any?") || sp_streq(nm, "all?") || sp_streq(nm, "none?") || sp_streq(nm, "one?"))) {
+      int an3 = 0; const int *av3 = nt_call_args(nt, id, &an3);
+      int keep_args[1] = { nt_clone_subtree(nt, av3[0]) };
+      int kept = spl_arm(nt, id, recv, keep_args, 1, nt_clone_subtree(nt, blk));
+      spl_keep_send_rule(nt, id, kept);
+      nt_node_set_int(nt, kept, "spl_boxed_kept", 1);
+      tail = disp_choose(nt, spl_call(nt, hwi_lread(nt, rest), "empty?", NULL, 0, -1), kept, tail);
     }
     /* (the method's own `**kw` passes nothing where it is empty, as CRuby
        builds the call: the arms are that call's, and one with keywords is

@@ -211,23 +211,146 @@ def one_line_operand?(rhs)
   depth.zero?
 end
 
+# ---- shared examples ----
+# ruby/spec writes much of its surface as mspec shared examples: a `describe
+# :name, shared: true` body (most in shared/*.rb, which a spec file
+# require_relative's) that a spec runs with `it_behaves_like :name, meth,
+# obj`, binding @method and @object for it as mspec does. Each such call
+# where an example could start is replaced, as the scan reaches it, by the
+# lines (shared_expansion)
+#
+#   describe "name" do
+#     before :each do
+#       @method = meth
+#       @object = obj
+#     end
+#     <the shared body, @method replaced by meth>
+#   end
+#
+# @method is replaced by its literal too, so `obj.send(@method, ...)` is a
+# send of a literal name. A call inside a shared body expands as well (up to
+# SHARED_DEPTH deep), one inside an inline shared describe does not. The
+# examples an expansion gives are named <file>__shNNN, apart from the
+# <file>__NNN of the file's own examples, whose names and programs do not
+# move: a helper a shared body defines and the fixtures a shared file loads
+# go only into the shared examples, the scan leaves an expansion with the
+# describes it entered it with, and the inline shared describes stay where
+# they are (extracted as before, though mspec never runs them there).
+SHARED_DEPTH = 4
+$shared_cache = {}      # path -> [{name => body}, files it require_relative's]
+
+def shared_call_name(node)
+  return nil unless node.is_a?(Prism::CallNode) && node.receiver.nil? && node.arguments
+  a = node.arguments.arguments.first
+  a.is_a?(Prism::SymbolNode) || a.is_a?(Prism::StringNode) ? a.unescaped : nil
+end
+
+def shared_describe?(node)
+  node.is_a?(Prism::CallNode) && node.name == :describe && node.block && shared_call_name(node) &&
+    node.arguments.arguments.any? { |a| a.is_a?(Prism::KeywordHashNode) && a.slice.match?(/\bshared:\s*true/) }
+end
+
+# The shared describes the file at path defines, and those of the files it
+# require_relative's, transitively: [{name => body text}, the fixture files
+# those files load].
+def shared_describes(path, seen = {})
+  return [{}, []] if seen[path] || !File.file?(path) || File.basename(path) == "spec_helper.rb"
+  seen[path] = true
+  found, reqs = $shared_cache[path] ||= begin
+    src = File.read(path)
+    own = {}
+    rq = []
+    walk = lambda do |node|
+      if shared_describe?(node)
+        body = node.block.body
+        own[shared_call_name(node)] =
+          body ? (" " * body.location.start_column) + src.byteslice(body.location.start_offset, body.location.length) : ""
+        return
+      end
+      if node.is_a?(Prism::CallNode) && node.receiver.nil? && node.name == :require_relative &&
+         node.arguments&.arguments&.first.is_a?(Prism::StringNode)
+        rq << File.expand_path(node.arguments.arguments.first.unescaped.delete_suffix(".rb") + ".rb", File.dirname(path))
+      end
+      node.compact_child_nodes.each { |c| walk.(c) }
+    end
+    res = Prism.parse(src)
+    walk.(res.value) if res.success?
+    [own, rq]
+  end
+  all = {}
+  fixtures = []
+  reqs.each do |r|
+    if r.include?("/fixtures/")
+      fixtures << r
+    else
+      f, x = shared_describes(r, seen)
+      all.merge!(f)
+      fixtures.concat(x)
+    end
+  end
+  [all.merge(found), fixtures]
+end
+
+# The lines an `it_behaves_like` call (the statement `src`) stands for when
+# it names a describe of `shared`, else nil.
+def shared_expansion(src, shared)
+  res = Prism.parse(src)
+  return nil unless res.success?
+  stmts = res.value.statements.body
+  node = stmts.first
+  return nil unless stmts.size == 1 && node.is_a?(Prism::CallNode) && node.name == :it_behaves_like
+  name = shared_call_name(node) or return nil
+  body = shared[name] or return nil
+  args = node.arguments.arguments
+  meth = args[1]&.slice
+  obj = args[2]&.slice
+  body = body.gsub(/@method\b(?!\s*=[^=~])/) { meth } if meth
+  out = +"describe #{name.dump} do\n"
+  if meth || obj
+    out << "before :each do\n"
+    out << "@method = #{meth}\n" if meth
+    out << "@object = #{obj}\n" if obj
+    out << "end\n"
+  end
+  out << body.chomp << "\nend\n"
+  out.lines
+end
+
 total = 0
 fx_src = {}             # fixture path -> source, read once per run
 Dir.glob(GLOB, base: SPEC_DIR).sort.each do |rel|
   path = File.join(SPEC_DIR, rel)
   base = rel.delete_suffix(".rb").tr("/", "-")
   lines = File.readlines(path)
+  shared, sh_fixture_paths = lines.any? { |l| l.include?("it_behaves_like") } ? shared_describes(path) : [{}, []]
+  orig = (1..lines.size).to_a   # the spec file's line each line stands for
+  depth = [0] * lines.size      # how many expansions deep each line is
 
   prelude = []          # top-level lines outside any block
   stack = []            # open blocks: {kind:, desc:, befores:[], afters:[], skip:}
   example = nil         # {desc:, body:[], line:}
   collecting = nil      # :before / :after -> currently filling that list
   n_in_file = 0
+  n_shared = 0          # the examples of the expanded it_behaves_like calls
+  sh_prelude = []       # the helpers a shared body defines: its examples' alone
   fixtures = []         # fixture files the spec loads, in load order
   fx_seen = {}
+  sh_fixtures = nil     # those and the shared files' fixtures
 
   block_open = /\b(do|\{)\s*(\|[^|]*\|)?\s*$/
-  lines.each_with_index do |raw, ln|
+  ln = -1
+  exp_open = []                 # [last line, stack] of each expansion being read
+  while (ln += 1) < lines.size
+    # past an expansion's lines the scan is where it was before them: a
+    # shared body whose blocks it tracks wrongly must not unbalance the
+    # spec file's own describes
+    while (e = exp_open.last) && ln > e[0]
+      exp_open.pop
+      stack = e[1]
+      example = nil
+      collecting = nil
+    end
+    raw = lines[ln]
     line = raw.chomp
     s = line.strip.sub(/\A(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^"'])*?\bdo\K\s+#.*/, "")
     if !example && stack.empty? && s =~ /\Arequire_relative\s+["']([^"']*fixtures\/[^"']+)["']/
@@ -236,6 +359,22 @@ Dir.glob(GLOB, base: SPEC_DIR).sort.each do |rel|
     end
     next if s.start_with?("require_relative", "require ")
 
+    # an it_behaves_like in a describe where an example could start: the
+    # shared body's lines take its place (not in an inline shared describe,
+    # which mspec runs only where it is used)
+    if !example && !collecting && !stack.empty? && s =~ /\Ait_behaves_like\b/ && !shared.empty? &&
+       depth[ln] < SHARED_DEPTH && stack.none? { |b| b[:skip] || b[:template] }
+      n = (1..[6, lines.size - ln].min).find { |k| Prism.parse(lines[ln, k].join).success? }
+      exp = n && shared_expansion(lines[ln, n].join, shared)
+      if exp
+        lines[ln + 1, n - 1] = exp
+        orig[ln + 1, n - 1] = [orig[ln]] * exp.size
+        depth[ln + 1, n - 1] = [depth[ln] + 1] * exp.size
+        exp_open << [ln + exp.size, stack.dup]
+        next
+      end
+    end
+
     if example
       # inside an it block: track nesting depth via do/end pairs
       if s =~ /^(it|describe|context)\b/ && false; end
@@ -243,20 +382,27 @@ Dir.glob(GLOB, base: SPEC_DIR).sort.each do |rel|
       if s == "end" || s =~ /^end\b/
         if example[:depth].zero?
           # emit
+          in_shared = example[:shared]
+          pre = prelude
+          fxs = fixtures
+          if in_shared
+            pre = prelude + sh_prelude
+            sh_fixtures ||= (fixtures + sh_fixture_paths.flat_map { |fx| fixture_files(fx, fx_seen.dup) }).uniq
+            fxs = sh_fixtures
+          end
           out = +""
           out << LITE << "\n"
           out << "scratch_pad = nil\n"
-          unless fixtures.empty?
-            text = prelude.join + stack.map { |b| b[:befores].join + b[:afters].join }.join + example[:body].join
-            fixtures.each { |fx| out << fixture_text(fx_src[fx] ||= File.read(fx), text) << "\n" }
+          unless fxs.empty?
+            text = pre.join + stack.map { |b| b[:befores].join + b[:afters].join }.join + example[:body].join
+            fxs.each { |fx| out << fixture_text(fx_src[fx] ||= File.read(fx), text) << "\n" }
           end
-          out << prelude.join
+          out << pre.join
           stack.each { |b| out << b[:befores].join }
           out << example[:body].join
           stack.reverse_each { |b| out << b[:afters].join }
           out << "\nputs \"MSPEC-DONE pass=\#{$spec_pass} fail=\#{$spec_fail}\"\n"
-          n_in_file += 1
-          name = format("%s__%03d", base, n_in_file)
+          name = in_shared ? format("%s__sh%03d", base, n_shared += 1) : format("%s__%03d", base, n_in_file += 1)
           desc = (stack.map { |b| b[:desc] } + [example[:desc]]).compact.join(" ")
           File.write(File.join(OUT_DIR, name + ".rb"),
                      "# #{rel}:#{example[:line]} -- #{desc}\n" + out)
@@ -277,7 +423,8 @@ Dir.glob(GLOB, base: SPEC_DIR).sort.each do |rel|
     case s
     when /^(describe|context)\b(.*)/ 
       desc = s[/["'](.*?)["']/, 1]
-      stack << { kind: "describe", desc: desc, befores: [], afters: [], skip: skip }
+      stack << { kind: "describe", desc: desc, befores: [], afters: [], skip: skip,
+                 template: s.match?(/\bshared:\s*true\b/) }
     when /^(ruby_version_is|ruby_bug)\b(.*?)do\s*$/
       stack << { kind: $1, desc: nil, befores: [], afters: [], skip: skip || !version_guard_active?($1, $2) }
     when /^platform_is_not\b.*do\s*$/
@@ -295,7 +442,7 @@ Dir.glob(GLOB, base: SPEC_DIR).sort.each do |rel|
       end
     when /^it\s+["'](.*?)["']\s+do\s*$/
       unless skip
-        example = { desc: $1, body: [], depth: 0, line: ln + 1 }
+        example = { desc: $1, body: [], depth: 0, line: orig[ln], shared: depth[ln] > 0 }
       else
         stack << { kind: "skipped-it", desc: nil, befores: [], afters: [], skip: true }
       end
@@ -304,21 +451,22 @@ Dir.glob(GLOB, base: SPEC_DIR).sort.each do |rel|
         collecting = nil
       else
         closed = stack.pop
-        prelude << raw if closed && closed[:helper] && !closed[:skip]
+        (depth[ln] > 0 ? sh_prelude : prelude) << raw if closed && closed[:helper] && !closed[:skip]
       end
     else
       if collecting
         (collecting == :before ? stack.last[:befores] : stack.last[:afters]) << rewrite(raw) unless skip || stack.empty?
       elsif stack.empty?
-        prelude << rewrite(raw) unless s.empty? || s.start_with?("#")
+        (depth[ln] > 0 ? sh_prelude : prelude) << rewrite(raw) unless s.empty? || s.start_with?("#")
       end
       # helper definitions inside a describe: take complete def/class blocks
       # only; stray expression fragments would corrupt the prelude.
+      helpers = depth[ln] > 0 ? sh_prelude : prelude
       if !collecting && !stack.empty? && s =~ /^(def|class|module)\b/
         stack << { kind: "helper", desc: nil, befores: [], afters: [], skip: skip, helper: true }
-        prelude << rewrite(raw) unless skip
+        helpers << rewrite(raw) unless skip
       elsif !collecting && !stack.empty? && stack.last[:helper] && !skip
-        prelude << rewrite(raw)
+        helpers << rewrite(raw)
       end
     end
   end

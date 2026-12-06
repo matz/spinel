@@ -1,0 +1,33 @@
+[:index, TypeError, "no implicit conversion from nil to integer"]
+[:index_call, TypeError, "no implicit conversion from nil to integer"]
+6
+[:times, TypeError, "no implicit conversion from nil to integer"]
+[:array_new, TypeError, "no implicit conversion from nil to integer"]
+[:first, TypeError, "no implicit conversion from nil to integer"]
+[:round, TypeError, "no implicit conversion from nil to integer"]
+[:center, TypeError, "no implicit conversion from nil to integer"]
+[:rotate, TypeError, "no implicit conversion from nil to integer"]
+[:fetch, TypeError, "no implicit conversion from nil to integer"]
+[:take, TypeError, "no implicit conversion from nil to integer"]
+[:insert, TypeError, "no implicit conversion from nil to integer"]
+[:oint_answer, TypeError, "no implicit conversion from nil to integer"]
+6
+[:plus, TypeError, "no implicit conversion of nil into String"]
+[:plus_call, TypeError, "no implicit conversion of nil into String"]
+"id:s1"
+[:start_with, TypeError, "no implicit conversion of nil into String"]
+[:include, TypeError, "no implicit conversion of nil into String"]
+[:index_of, TypeError, "no implicit conversion of nil into String"]
+[:count, TypeError, "no implicit conversion of nil into String"]
+[:handle_answer, TypeError, "no implicit conversion of nil into String"]
+"id:b3"
+"ab"
+"as1b"
+["a", "b"]
+[:basename, TypeError, "no implicit conversion of nil into String"]
+"p1"
+[:file_join, TypeError, "no implicit conversion of nil into String"]
+[:boxed_path, TypeError, "no implicit conversion of nil into String"]
+"c3"
+[:reader, TypeError, "no implicit conversion of nil into String"]
+6

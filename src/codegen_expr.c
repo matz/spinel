@@ -2032,6 +2032,8 @@ static int emit_promote_rat_exact(Compiler *c, int id, Buf *b) {
 void emit_expr(Compiler *c, int id, Buf *b) {
   if (b == g_pre && g_pre) { emit_into_pre_line(c, emit_expr, id); return; }
   if (emit_const_class_call_wrap(c, id, b, emit_expr)) return;
+  /* a respond_to? or its kin where a run-time undef may take the name */
+  if (emit_dedit_observer(c, id, b)) return;
   /* --defer-refusals: an identity Set's value checked where it arrives */
   /* an argument of a call re-emitted as its builtin sees the reopenings */
   if (g_io_skip_reopen && id != g_io_skip_node) {
@@ -3399,6 +3401,8 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       else buf_puts(b, base);
       return 1;
     }
+    if (nm && sp_streq(nm, "$-i")) { buf_puts(b, "sp_argf_inplace"); return 1; }
+    if (nm && sp_streq(nm, "$\\")) { buf_puts(b, g_uses_ors ? "sp_ors" : "((const char *)NULL)"); return 1; }
     if (nm && sp_streq(nm, "$/")) {
       if (g_writes_rs) buf_puts(b, "sp_rs_default()"); else emit_str_literal(b, "\n");
       return 1;

@@ -1074,7 +1074,7 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
         if (sp_streq(name, "puts")) emit_puts_one(c, argv[k], b, 0);
         else emit_print_one(c, argv[k], b, 0);
       }
-      if (g_uses_ors && argc > 0 && sp_streq(name, "print")) buf_puts(b, " sp_print_ors();");
+      if (g_uses_ors && sp_streq(name, "print")) buf_puts(b, " sp_print_ors();");
     }
     buf_puts(b, " sp_box_nil(); })");
     return 1;
@@ -1726,6 +1726,7 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
   if ((is_remove_method_name(name) || is_undef_method_name(name)) &&
       emit_body_remove_undef(c, id, b, 0, 1))
     return 1;
+  if ((is_undef_method_name(name) || is_remove_method_name(name)) && emit_dedit_undef(c, id, b)) return 1;
 
   return 0;
 }

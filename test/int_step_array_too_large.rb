@@ -1,9 +1,11 @@
-# spinel: not-cruby -- CRuby answers a lazy sequence here (its size, its first elements), which spinel does not have.
+# spinel: not-cruby -- CRuby builds the Array of a blockless step's to_a however long, where spinel refuses it; a Rational receiver's step is no lazy sequence here.
 # spinel: int64
-# The array a blockless Integer#step builds refuses a span past 2**30 elements
-# with RangeError, as Range#step's does (and the Float form's), rather than
-# pushing until memory runs out: the sp_int form, and the boxed form a
-# Rational receiver takes. A small span still builds its array.
+# The array a blockless Integer#step's to_a builds refuses a span past 2**30
+# elements with RangeError, as Range#step's does (and the Float form's),
+# rather than pushing until memory runs out: the sp_int form, and the boxed
+# form a Rational receiver takes. A small span still builds its array. The
+# Integer sequence itself is lazy: its size and its first elements are read
+# off it without the Array.
 n = ARGV.size
 a = -5000000000000000000 - n
 b = 5000000000000000000 + n

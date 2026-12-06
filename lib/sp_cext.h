@@ -71,6 +71,7 @@ sp_cext_arena_mark sp_cext_arena_enter(void);
 sp_cext_arena_mark sp_cext_arena_snapshot(void);
 void sp_cext_arena_restore(sp_cext_arena_mark mark);
 size_t sp_cext_handle_count(void);
+size_t sp_cext_handle_capacity(void);
 void sp_cext_mark_roots(void);
 void sp_cext_sweep_handles(int full);
 

@@ -8,6 +8,12 @@ abs_spec__001	PASS
 ceil_spec__001	PASS
 ceil_spec__002	PASS
 ceil_spec__003	PASS
+ceil_spec__sh001	PASS
+ceil_spec__sh002	PASS
+ceil_spec__sh003	PASS
+ceil_spec__sh004	PASS
+ceil_spec__sh005	PASS
+ceil_spec__sh006	ERROR
 comparison_spec__001	PASS
 comparison_spec__002	PASS
 comparison_spec__003	PASS
@@ -41,6 +47,7 @@ divide_spec__005	PASS
 divide_spec__006	PASS
 divide_spec__007	PASS
 divide_spec__008	PASS
+divide_spec__sh001	HARNESS-SKEW
 divmod_spec__001	PASS
 divmod_spec__002	PASS
 divmod_spec__003	PASS
@@ -79,6 +86,11 @@ exponent_spec__024	PASS
 floor_spec__001	PASS
 floor_spec__002	PASS
 floor_spec__003	PASS
+floor_spec__sh001	PASS
+floor_spec__sh002	PASS
+floor_spec__sh003	PASS
+floor_spec__sh004	PASS
+floor_spec__sh005	ERROR
 hash_spec__001	PASS
 inspect_spec__001	PASS
 integer_spec__001	PASS
@@ -91,6 +103,7 @@ minus_spec__002	HARNESS-SKEW
 minus_spec__003	PASS
 minus_spec__004	PASS
 minus_spec__005	PASS
+minus_spec__sh001	HARNESS-SKEW
 modulo_spec__001	PASS
 modulo_spec__002	PASS
 modulo_spec__003	PASS
@@ -100,12 +113,14 @@ multiply_spec__002	HARNESS-SKEW
 multiply_spec__003	PASS
 multiply_spec__004	PASS
 multiply_spec__005	PASS
+multiply_spec__sh001	HARNESS-SKEW
 numerator_spec__001	ERROR
 plus_spec__001	HARNESS-SKEW
 plus_spec__002	HARNESS-SKEW
 plus_spec__003	PASS
 plus_spec__004	PASS
 plus_spec__005	PASS
+plus_spec__sh001	HARNESS-SKEW
 quo_spec__001	ERROR-BYDESIGN
 rational_spec__001	PASS
 rational_spec__002	PASS

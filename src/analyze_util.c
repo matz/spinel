@@ -6622,6 +6622,25 @@ int comp_method_is_private_helper(Compiler *c, int cid, const char *m) {
    with a computed name: they are implementation detail with no CRuby
    counterpart. Matched by exact name, or by the definition's mark, so a
    user-defined `__foo` stays visible. */
+/* Is scope si, named m, the method a define_method or
+   define_singleton_method call makes (its def_node, a parsed call), named
+   by that call: its first argument a Symbol or String literal of m? */
+static int dm_names_scope(Compiler *c, int si, const char *m) {
+  const NodeTable *nt = c->nt;
+  int d = c->scopes[si].def_node;
+  if (d < 0 || d >= c->parsed_nodes || nt_kind(nt, d) != NK_CallNode) return 0;
+  const char *cn = nt_str(nt, d, "name");
+  if (!cn || !(sp_streq(cn, "define_method") || sp_streq(cn, "define_singleton_method"))) return 0;
+  int an = 0; const int *av = nt_call_args(nt, d, &an);
+  if (an < 1 || !av) return 0;
+  NodeKind k = nt_kind(nt, av[0]);
+  if (k == NK_SymbolNode || k == NK_StringNode) {
+    const char *v = nt_str(nt, av[0], "unescaped");
+    if (!v) v = nt_str(nt, av[0], k == NK_SymbolNode ? "value" : "content");
+    return v && sp_streq(v, m);
+  }
+  return 0;
+}
 int name_is_synth_method(Compiler *c, const char *m) {
   if (!m) return 0;
   if (comp_name_is_private_helper(c, m)) return 1;
@@ -6665,9 +6684,15 @@ int name_is_synth_method(Compiler *c, const char *m) {
   if (strncmp(m, "__enum_s_", 9) == 0)
     for (int si = an_scopes_named_first(c, m); si >= 0; si = an_scopes_named_next(c, m, si))
       if (c->scopes[si].def_node >= 0 && nt_int(c->nt, c->scopes[si].def_node, "enum_stream", 0)) return 1;
-  /* `m#pf`, the proc-form clone of a yielding method: `#` is never part of a
-     Ruby method name */
-  if (strchr(m, '#')) return 1;
+  /* `m#pf`, the proc-form clone of a yielding method, and the compiler's
+     other names with a `#`: no `def` can spell one. A define_method can
+     (`define_method(:"test_a#b")`): a method whose scope a define_method
+     call of that literal name makes is the program's (dm_names_scope) */
+  if (strchr(m, '#')) {
+    for (int si = an_scopes_named_first(c, m); si >= 0; si = an_scopes_named_next(c, m, si))
+      if (dm_names_scope(c, si, m)) return 0;
+    return 1;
+  }
   /* `__to_enum_<m>`, the Enumerator generator for `to_enum(:m)`
      (synth_to_enum_generators): it shares the DefNode of the method it
      wraps, which a user method of that name never does */

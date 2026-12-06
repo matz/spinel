@@ -29,6 +29,10 @@ case_compare_spec__001	ERROR-BYDESIGN
 clone_spec__001	REJECT
 clone_spec__002	PASS
 clone_spec__003	REJECT
+clone_spec__sh001	PASS
+clone_spec__sh002	REJECT
+clone_spec__sh003	REJECT
+clone_spec__sh004	HARNESS-SKEW
 compose_spec__001	PASS
 compose_spec__002	PASS
 compose_spec__003	ERROR
@@ -44,6 +48,10 @@ compose_spec__012	PASS
 compose_spec__013	PASS
 compose_spec__014	PASS
 compose_spec__015	FAIL
+compose_spec__sh001	FAIL
+compose_spec__sh002	FAIL
+compose_spec__sh003	FAIL
+compose_spec__sh004	FAIL
 curry_spec__001	FAIL
 curry_spec__002	FAIL
 curry_spec__003	PASS
@@ -73,6 +81,10 @@ curry_spec__026	PASS
 dup_spec__001	REJECT
 dup_spec__002	PASS
 dup_spec__003	REJECT
+dup_spec__sh001	PASS
+dup_spec__sh002	REJECT
+dup_spec__sh003	REJECT
+dup_spec__sh004	HARNESS-SKEW
 element_reference_spec__001	ERROR-BYDESIGN
 eql_spec__001	ERROR-BYDESIGN
 equal_value_spec__001	ERROR-BYDESIGN

@@ -40,7 +40,9 @@ Dir.mktmpdir("poly-cold") do |dir|
    "-DSP_TU_BIVAR_USER"].each do |flag|
     o = File.join(dir, "m.o")
     run(env, *cc, "-O2", "-w", "-c", *flag.split, *inc, src, "-o", o)
-    text = run(env, "objdump", "-d", "--no-show-raw-insn", o).lines.drop(3).join
+    # -r prints each relocation's symbol: an x86-64 call to another function
+    # is otherwise `call <next instruction>`, the same for every target
+    text = run(env, "objdump", "-dr", "--no-show-raw-insn", o).lines.drop(3).join
     digests[flag] = Digest::MD5.hexdigest(text)
   end
   if digests.values.uniq.size != 1

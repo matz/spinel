@@ -457,6 +457,24 @@ static void emit_p_one(Compiler *c, int arg, Buf *b, int indent) {
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_puts_line(sp_poly_inspect(_t%d)); }\n", tb, tb);
     return;
   }
+  /* a Hash where the program reopens Hash#inspect: printed boxed, which runs that method
+     (sp_hash_user_inspect), rooted for the call */
+  if (ty_is_hash(t) && hash_user_inspect_mi(c) >= 0) {
+    int tb = ++g_tmp;
+    emit_indent(b, indent);
+    buf_printf(b, "{ sp_RbVal _t%d = ", tb); emit_boxed(c, arg, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_puts_line(sp_poly_inspect(_t%d)); }\n", tb, tb);
+    return;
+  }
+  /* a String where the program reopens String#inspect: printed boxed, which runs that method
+     (sp_str_user_inspect), rooted for the call */
+  if (t == TY_STRING && string_user_inspect_mi(c) >= 0) {
+    int tb = ++g_tmp;
+    emit_indent(b, indent);
+    buf_printf(b, "{ sp_RbVal _t%d = ", tb); emit_boxed(c, arg, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_puts_line(sp_poly_inspect(_t%d)); }\n", tb, tb);
+    return;
+  }
   /* an element-less hash construct ({} / Hash.new / Hash.new(default)) that no
      key usage narrowed stays TY_UNKNOWN; box it (emit_boxed carries the
      default) and inspect through the poly path. */
@@ -1009,7 +1027,7 @@ int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent) {
   }
   if (sp_streq(name, "print")) {
     for (int k = 0; k < argc; k++) emit_print_one(c, argv[k], b, indent);
-    if (g_uses_ors && argc > 0) { emit_indent(b, indent); buf_puts(b, "sp_print_ors();\n"); }
+    if (g_uses_ors) { emit_indent(b, indent); buf_puts(b, "sp_print_ors();\n"); }
     return 1;
   }
   if (is_inspect_print(name)) {
@@ -4021,11 +4039,15 @@ static int emit_poly_class_when_value(Compiler *c, int cond_id, const char *tmp,
     buf_printf(b, "(%s.tag == SP_TAG_BOOL && %s.v.b)", tmp, tmp);
   else if (sp_streq(cn, "FalseClass"))
     buf_printf(b, "(%s.tag == SP_TAG_BOOL && !%s.v.b)", tmp, tmp);
-  else if (sp_streq(cn, "Numeric"))
+  else if (sp_streq(cn, "Numeric")) {
     buf_printf(b, "(%s.tag == SP_TAG_INT || %s.tag == SP_TAG_FLT || %s.tag == SP_TAG_BIGINT || "
                   "(%s.tag == SP_TAG_OBJ && (%s.cls_id == SP_BUILTIN_RATIONAL || "
-                  "%s.cls_id == SP_BUILTIN_BIG_RATIONAL || %s.cls_id == SP_BUILTIN_COMPLEX)))",
+                  "%s.cls_id == SP_BUILTIN_BIG_RATIONAL || %s.cls_id == SP_BUILTIN_COMPLEX))",
                tmp, tmp, tmp, tmp, tmp, tmp, tmp);
+    /* (and a program's Numeric subclass, BigDecimal) */
+    emit_numeric_subclass_arms(c, tmp, 0, b);
+    buf_puts(b, ")");
+  }
   /* The value types below have a builtin cls_id but no entry in the class
      table, so the user-class arm at the end found nothing and emitted a
      constant false: `when Rational` simply never matched (#3959). */
@@ -7896,6 +7918,12 @@ static int when_builtin_value_const(Compiler *c, int cond) {
 
 static int emit_when_scalar_class(Compiler *c, TyKind pt, const char *cn, int mod, int t, Buf *b) {
   if (emit_io_kind_when(pt, cn, t, b)) return 1;
+  /* an Enumerator's subclass (Chain, Product, ArithmeticSequence) is one
+     runtime object told apart by its flag, as is_a? asks it */
+  if (pt == TY_ENUMERATOR && builtin_enumerator_flag_field(cn)) {
+    buf_printf(b, "(_t%d && _t%d->%s)", t, t, builtin_enumerator_flag_field(cn));
+    return 1;
+  }
   if (pt != TY_INT && pt != TY_FLOAT && pt != TY_STRING) return 0;
   int yes = ty_matches_class(c, pt, cn, mod, 0);
   int nilcls = sp_streq(cn, "NilClass") && ty_matches_class(c, TY_NIL, cn, mod, 0) == 1;
@@ -20267,6 +20295,15 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
   }
   /* `$/ = s`: the default line separator (sp_rs) the readers and chomp
      take; nil or a String, another class raises */
+  /* `$-i = s` (-i): ARGF's in-place edit, the backup suffix (sp_argf_inplace) */
+  if (ty_k == NK_GlobalVariableWriteNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "$-i")) {
+    int v = nt_ref(nt, id, "value");
+    TyKind vt = v >= 0 ? comp_ntype(c, v) : TY_UNKNOWN;
+    emit_indent(b, indent);
+    if (vt == TY_STRING) { buf_puts(b, "sp_argf_inplace_store("); emit_expr(c, v, b); buf_puts(b, ");\n"); }
+    else { buf_puts(b, "(void)("); if (v >= 0) emit_expr_for_effect(c, v, b); else buf_puts(b, "0"); buf_puts(b, "); sp_argf_inplace_store(NULL);\n"); }
+    return 1;
+  }
   if (ty_k == NK_GlobalVariableWriteNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "$/")) {
     int v = nt_ref(nt, id, "value");
     TyKind vt = v >= 0 ? comp_ntype(c, v) : TY_UNKNOWN;

@@ -2073,6 +2073,9 @@ int is_symbol_exception_accessor(const char *n) {
 }
 
 int is_boxed_self_class_name(const char *name) {
+  /* (a Range's too, where a Range of another kind reaches the reopening's methods) */
+  extern int g_range_self_boxed;
+  if (g_range_self_boxed && name && sp_streq(name, "Range")) return 1;
   return name && (sp_streq(name, "Object") || sp_streq(name, "Numeric") ||
                   sp_streq(name, "Array") || sp_streq(name, "Hash"));
 }
@@ -3090,6 +3093,7 @@ const char *builtin_enumerator_flag_field(const char *cls) {
   if (!cls) return NULL;
   if (strcmp(cls, "Enumerator::Chain") == 0) return "is_chain";
   if (strcmp(cls, "Enumerator::Product") == 0) return "is_product";
+  if (strcmp(cls, "Enumerator::ArithmeticSequence") == 0) return "is_aseq";
   return NULL;
 }
 
@@ -3925,7 +3929,8 @@ int is_enum_item_helper(const char *n) { return n && sp_streq(n, "__enum_item");
 /* The receiverless calls the compiler writes for itself and codegen emits by name (no Kernel row holds them) */
 int is_codegen_intrinsic_name(const char *n) {
   return is_enum_helper_name(n) || (n && (sp_streq(n, "__exc_class") || sp_streq(n, "__rself_bound") ||
-                                       sp_streq(n, "__enum_chain") || sp_streq(n, "__enum_chain_of")));
+                                       sp_streq(n, "__enum_chain") || sp_streq(n, "__enum_chain_of") ||
+                                       sp_streq(n, "__aseq_step")));
 }
 /* The calls by which a method body changes what the load record holds:
    ones that define, undefine or set methods, constants or variables, mix

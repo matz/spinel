@@ -1,0 +1,14 @@
+[:cond, :each_twice, :hidden, :hide, :"test_a#b", :test_plain, :twice]
+[:cond, :each_twice, :hidden, :hide, :"test_a#b", :test_plain, :twice]
+1
+true
+true
+true
+false
+[:"test_a#b"]
+[:"s#m"]
+true
+9
+2
+4
+6

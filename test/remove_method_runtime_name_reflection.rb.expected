@@ -1,0 +1,14 @@
+[10, 110, :cbar, :cbaz, 3, :pbar]
+:ok
+[2, 102]
+[true, false, [:bar, :baz, :qux]]
+NameError: method 'foo' not defined in C
+["baz"]
+NoMethodError: undefined method 'baz' for an instance of C
+[false, false]
+:ok
+NameError: method 'bar' not defined in C
+NoMethodError: undefined method 'bar' for an instance of C
+["qux"]
+NoMethodError: undefined method 'qux' for an instance of C
+NameError: method 'bar' not defined in D

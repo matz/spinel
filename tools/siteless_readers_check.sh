@@ -119,6 +119,8 @@ src/codegen.c:obj_to_json_guarded
 src/codegen.c:obj_to_json_root
 src/codegen.c:obj_to_json_in_chain
 src/codegen.c:array_user_inspect_mi
+src/codegen.c:string_user_inspect_mi
+src/codegen.c:hash_user_inspect_mi
 src/codegen_call_class.c:emit_refl_im_params
 src/analyze_util.c:class_value_bind_call_target
 src/call_plan.c:cplan_to_ary_entries

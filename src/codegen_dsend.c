@@ -95,6 +95,8 @@ static int dt_def_ok(Compiler *c, int k, int side) {
 }
 
 /* Does a builtin answer the name, on some value or on some class value? */
+static int dt_builtin_name(Compiler *c, const char *n);
+int dsend_builtin_name(Compiler *c, const char *n) { return dt_builtin_name(c, n); }
 static int dt_builtin_name(Compiler *c, const char *n) {
   int lo = 0, hi = -1;
   if (core_method_name_any(n) || core_class_value_name_any(n) || builtin_every_object_answers(n, 1) ||

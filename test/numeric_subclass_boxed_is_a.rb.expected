@@ -1,0 +1,19 @@
+true
+true
+true
+true
+[true, true, false, true, :num]
+[true, true, false, false, :num]
+[true, true, false, false, :int]
+[true, true, false, false, :num]
+[false, false, false, false, :str]
+[false, false, false, false, :other]
+[false, false, false, false, :other]
+[true, true, false, false, :num]
+true
+false
+true
+true
+false
+false
+false

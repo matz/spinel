@@ -388,8 +388,10 @@ int call_ignored_block_drops(Compiler *c, int id) {
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
-  if (recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || !builtin_read_ignores_block(name)) return 0;
-  int bx = nt_ref(nt, blk, "expression");
+  if (recv < 0 || blk < 0 || !builtin_read_ignores_block(name)) return 0;
+  /* (a block written at the call is never run by such a reader) */
+  if (nt_kind(nt, blk) != NK_BlockArgumentNode && nt_kind(nt, blk) != NK_BlockNode) return 0;
+  int bx = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
   if (bx >= 0 && nt_kind(nt, bx) != NK_LocalVariableReadNode && nt_kind(nt, bx) != NK_NilNode) return 0;
   /* (a local of another type converts by its to_proc, or raises TypeError,
      before the builtin runs; the method's own `&b` is a Proc or nil. insert
@@ -2464,7 +2466,7 @@ int range_lit_float_end(Compiler *c, int recv) {
 
 /* An endless literal Range with a begin (`(1..)`, `(1.0...)`), written as
    the receiver or held by a local whose only assignment it is. */
-int range_lit_endless(Compiler *c, int recv) {
+static int range_lit_endless_x(Compiler *c, int recv, int inf) {
   const NodeTable *nt = c->nt;
   int rnode = recv;
   for (int g = 0; g < 8 && rnode >= 0 && nt_kind(nt, rnode) == NK_ParenthesesNode; g++) {
@@ -2476,9 +2478,17 @@ int range_lit_endless(Compiler *c, int recv) {
     int sl = local_sole_range_node(c, rnode);
     if (sl >= 0) rnode = sl;
   }
+  if (rnode >= 0 && nt_kind(nt, rnode) == NK_RangeNode && nt_ref(nt, rnode, "left") >= 0 &&
+      inf && infer_end_is_float_inf(c, nt_ref(nt, rnode, "right")) &&
+      infer_type(c, nt_ref(nt, rnode, "left")) == TY_INT)
+    return 1;
   return rnode >= 0 && nt_kind(nt, rnode) == NK_RangeNode &&
          nt_ref(nt, rnode, "left") >= 0 && nt_ref(nt, rnode, "right") < 0;
 }
+int range_lit_endless(Compiler *c, int recv) { return range_lit_endless_x(c, recv, 0); }
+/* the same for Range#each, which walks an Integer begin up to Float::INFINITY
+   as it does an endless one (a step would yield Floats) */
+int range_lit_endless_each(Compiler *c, int recv) { return range_lit_endless_x(c, recv, 1); }
 
 static int range_each_is_external(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
@@ -3438,8 +3448,11 @@ TyKind infer_call(Compiler *c, int id) {
   /* the class arm of a builtin's receiver test (`__r.is_a?(K) ? __r.m { }
      : ...`, enum_own) answers what the classes' own methods answer, as the
      emitter dispatches it: typed as the builtin (any? is a Boolean), a
-     truthy String from `def any? = @v` read as false (#4952) */
-  if (nt_int(c->nt, id, "enum_own", 0)) {
+     truthy String from `def any? = @v` read as false (#4952). Not the
+     builtin's answer alone (an_builtin_answer), which the dispatch's builtin
+     arm takes: a Hash's `none? { }` loop beside a class's `none?` answering
+     a Symbol was read as the box and assigned its Boolean to the slot. */
+  if (!an_builtin_only &&nt_int(c->nt, id, "enum_own", 0)) {
     /* a receiver typed since as an Array (`nested = a.map.with_index { }`)
        is no class's instance: with a block the arm is Array's own loop, as
        the emitter emits it, and answers what that answers */
@@ -6092,6 +6105,8 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
     if (sp_streq(name, "step")) {
       /* step with a block walks the range and returns self */
       if (nt_ref(nt, id, "block") >= 0) { *out = rt; return 1; }
+      /* read as itself, it is an Enumerator::ArithmeticSequence (desugar_arith_seq_step) */
+      if (!face_active() && an_step_answers_aseq(c, id)) { *out = TY_ENUMERATOR; return 1; }
       /* an endless one is walked as it is read: an Enumerator (sp_range_endless_step) */
       if (argc <= 1 && range_lit_endless(c, recv)) { *out = TY_ENUMERATOR; return 1; }
       /* a Rational step yields boxed Rational/Integer values */
@@ -6110,7 +6125,7 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
     if (is_quantifier(name)) { *out = TY_BOOL; return 1; }
     /* an endless one cannot materialize: walked as it is read, like step */
     if (sp_streq(name, "each") && nt_ref(nt, id, "block") < 0)
-      { *out = (range_each_is_external(c, id) || range_lit_endless(c, recv)) ? TY_ENUMERATOR : TY_INT_ARRAY; return 1; }
+      { *out = (range_each_is_external(c, id) || range_lit_endless_each(c, recv)) ? TY_ENUMERATOR : TY_INT_ARRAY; return 1; }
     if ((is_each_window(name)) &&
         argc == 1 && nt_ref(nt, id, "block") < 0) { *out = TY_ENUMERATOR; return 1; }
     if ((is_endpoint_query(name)) && argc == 1) { *out = TY_INT_ARRAY; return 1; }
@@ -6427,6 +6442,8 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
   if (recv >= 0 && rt == TY_FLOAT && sp_streq(name, "step") && nt_ref(nt, id, "block") >= 0) { *out = TY_FLOAT; return 1; }
   if (recv >= 0 && rt == TY_BIGINT && sp_streq(name, "step") && nt_ref(nt, id, "block") >= 0) { *out = TY_BIGINT; return 1; }   /* #4779 */
   if (recv >= 0 && ty_is_numeric(rt) && sp_streq(name, "step") && nt_ref(nt, id, "block") < 0) {
+    /* read as itself, it is an Enumerator::ArithmeticSequence (desugar_arith_seq_step) */
+    if (!face_active() && an_step_answers_aseq(c, id)) { *out = TY_ENUMERATOR; return 1; }
     int sc; const int *sv = nt_call_args(nt, id, &sc);
     int isf = (rt == TY_FLOAT) || (sc >= 1 && infer_type(c, sv[0]) == TY_FLOAT) ||
               (sc >= 2 && infer_type(c, sv[1]) == TY_FLOAT);
@@ -8063,6 +8080,9 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
     case TY_THREAD: case TY_FIBER: case TY_ENUMERATOR:
     case TY_RANDOM: case TY_IO: case TY_CLASS:
       oc_cn = core_of_type(rt); break;
+    case TY_STR_RANGE: case TY_FLOAT_RANGE:
+      if (g_range_self_boxed) oc_cn = CORE_RANGE;
+      break;
     default: break;
     }
     if (oc_cn >= 0) {
@@ -9538,6 +9558,12 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
   if (recv >= 0 && ty_is_array(rt) && argc == 0 && is_each_name(name) && an_fwd_block_is_named_param(c, id) &&
       an_fwd_block_never_nil(c, id))
     { *out = rt; return 1; }
+  /* (each kept with its splat, `s.length > 0 ? r.each(*s, &b) : r.each(&b)`
+     (desugar_iter_splat_args), in the copy of a method inlined at a call
+     with a block: the walk answers boxed, as the empty splat's arm does) */
+  if (recv >= 0 && rt == TY_POLY && argc > 0 && is_each_name(name) && nt_int(nt, id, "isp_kept", 0) &&
+      nt_ref(nt, id, "block") >= 0)
+    { *out = TY_POLY; return 1; }
   if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_call_has_block_arg(nt, id) &&
       (is_each_name(name) || (poly_enum_op_for(name) && iter_boxed_answers_recv(name) && cplan_driver_answers_boxed(c, id))))
     { *out = TY_POLY; return 1; }
@@ -9586,7 +9612,11 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
             read as a Hash and the chained inspect was handed an sp_RbVal,
             a C error (#4485) */
          sp_streq(name, "each_pair") || sp_streq(name, "each_key") ||
-         sp_streq(name, "each_value")))
+         sp_streq(name, "each_value") ||
+         /* a String's chars, bytes, codepoints and grapheme_clusters
+            answer the String they walked, which the box holds */
+         ((sp_streq(name, "chars") || sp_streq(name, "bytes") || sp_streq(name, "codepoints") ||
+           sp_streq(name, "grapheme_clusters")) && !an_user_defines_or_reads(c, name))))
       { *out = TY_POLY; return 1; }
     if (ty_is_hash(rt) &&
         (sp_streq(name, "each_value") || sp_streq(name, "each_key") ||
@@ -10228,6 +10258,8 @@ static int infer_enum_desugar_call(const NodeTable *nt, int id, const char *name
   if (argc == 2 && an_builtin_enum_item_call(nt, id)) { *out = TY_POLY; return 1; }
   /* (__enum_pairs(pairs, receiver, memo): a blockless each_with_object's) */
   if (argc == 3 && sp_streq(name, "__enum_pairs")) { *out = TY_ENUMERATOR; return 1; }
+  /* (__aseq_step(recv, limit, step): a blockless step's Enumerator::ArithmeticSequence) */
+  if (argc == 3 && sp_streq(name, "__aseq_step")) { *out = TY_ENUMERATOR; return 1; }
   if (argc != 1) return 0;
   if (sp_streq(name, "__enum_chain_of") || sp_streq(name, "__enum_pairs")) { *out = TY_ENUMERATOR; return 1; }
   if (sp_streq(name, "__enum_count_int")) { *out = TY_INT; return 1; }
@@ -10890,9 +10922,10 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      for a name it does not know, which typed `t.stamp` as an int slot around
      a String-returning reopen. The scalar reopens (String, Integer, ...) keep
      their place further down, where their rules have long been ordered. */
-  if (recv >= 0 && (rt == TY_RANGE || rt == TY_TIME || rt == TY_IO || rt == TY_CLASS) && !bonly) {
+  int rkind = rt != TY_RANGE && ty_range_reopened(rt);
+  if (recv >= 0 && (rt == TY_RANGE || rkind || rt == TY_TIME || rt == TY_IO || rt == TY_CLASS) && !bonly) {
     int eci = rt == TY_IO ? io_reopen_class(c, id, name)
-            : comp_core_class(c, rt == TY_RANGE ? CORE_RANGE : rt == TY_TIME ? CORE_TIME : CORE_CLASS);
+            : comp_core_class(c, rt == TY_RANGE || rkind ? CORE_RANGE : rt == TY_TIME ? CORE_TIME : CORE_CLASS);
     int emi = eci >= 0 ? call_target(c, id, eci, name, 0, NULL) : -1;
     if (emi >= 0 && rt == TY_IO && io_reopen_ret_mixed(c, id, name)) return an_planned_call_ret(c, id, TY_POLY);
     /* a kind no reopening serves gets the builtin's answer: boxed when the
@@ -12395,8 +12428,13 @@ static TyKind infer_conditional_attr_write(Compiler *c, int id) {
   return v2 >= 0 ? infer_type(c, v2) : TY_UNKNOWN;
 }
 
+int g_range_self_boxed;
+int ty_range_reopened(TyKind t) {
+  return t == TY_RANGE || (g_range_self_boxed && (t == TY_STR_RANGE || t == TY_FLOAT_RANGE));
+}
 TyKind infer_builtin_self(Compiler *c, int self_cls) {
   const char *cn = c->classes[self_cls].name;
+  if (g_range_self_boxed && sp_streq(cn, "Range")) return TY_POLY;
   if (sp_streq(cn, "String"))  return TY_STRING;
   if (sp_streq(cn, "Integer")) return TY_INT;
   if (sp_streq(cn, "Float"))   return TY_FLOAT;
@@ -12956,6 +12994,8 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
   case BSUP_SELF: return repr_self_boxed(c, (int)(s - c->scopes)) ? TY_POLY : ty_object(s->class_id);
   case BSUP_KERNEL_ROW: return bop_result(comp_super_kernel_row(c, s, uname, id), BOP_KERNEL);
   case BSUP_NATIVE_CTOR: return TY_NIL;
+  /* (Module's and Class's definition hooks answer nil: `super` in an `included` that also answers a Proc or an Array) */
+  case BSUP_CORE_HOOK: return TY_NIL;
   case BSUP_NATIVE: {
     int sa = nt_ref(c->nt, id, "arguments"), sac = 0;
     if (sa >= 0) (void)nt_arr(c->nt, sa, "arguments", &sac);
@@ -13367,6 +13407,8 @@ TyKind infer_uncached(Compiler *c, int id) {
     }
     /* predefined punctuation globals: $/ defaults to "\n"; $! / $; / $, read nil */
     if (nm && sp_streq(nm, "$/")) return TY_STRING;
+    if (nm && sp_streq(nm, "$\\")) return TY_STRING;
+    if (nm && sp_streq(nm, "$-i")) return TY_STRING;   /* nil (NULL) unless -i or a write set it */   /* nil (NULL) until assigned */
     /* the Process::Status of the last child waited for, NULL (nil) before
        any; it was an Integer, and `$?.exitstatus` raised NoMethodError */
     if (nm && sp_streq(nm, "$?")) return TY_PROCESS_STATUS;

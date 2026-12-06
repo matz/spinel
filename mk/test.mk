@@ -261,7 +261,7 @@ TEST_PCH_OPT := $(if $(filter-out -O% -Wno-% -ffp-contract=off -g -g0 -g1 -g2 -g
 # inputs can share a header, even if the driver accepts other spellings.
 TEST_LOCAL_CFLAGS := -O | -O[0-3] | -Og | -Os | -Oz | -Ofast | \
   -g | -g[0-3] | -D?* | -U?* | -std=* | -Wall | -Wextra | -Werror | -Werror=* | -Wno-* | \
-  -ffp-contract=* | -ffunction-sections | -fdata-sections | -Ilib/win32
+  -ffp-contract=* | -fbracket-depth=* | -ffunction-sections | -fdata-sections | -Ilib/win32
 TEST_INDIRECT_OPTS := @* | --* | -specs | -specs=* | \
   -I* | -F* | -i* | -vfsoverlay* | --sysroot* | -resource-dir* | -B* | \
   -fmodule-file* | -fmodule-map-file* | -Xclang | -Xpreprocessor | -Xlinker | -Wp,*
@@ -285,6 +285,16 @@ SP_LIB_HDRS := $(wildcard lib/*.h) $(PLATFORM_HDRS)
 
 .PHONY: test-pch
 test-pch: $(TEST_PCHS)
+
+# A flag TEST_WARN_SUPPRESS adds that TEST_LOCAL_CFLAGS does not list turns the
+# PCH and the result cache off for every test, with no message. Only the flags
+# this file adds per compiler are checked: CC and CFLAGS are the user's.
+.PHONY: test-pch-flags-check
+test-pch-flags-check:
+	@for arg in $(TEST_WARN_SUPPRESS); do \
+	  case "$$arg" in ($(TEST_LOCAL_CFLAGS)) ;; (*) \
+	    echo "test-pch-flags-check: TEST_WARN_SUPPRESS has $$arg, which TEST_LOCAL_CFLAGS does not list; add it there if it reads no file"; exit 1;; esac; \
+	done
 
 $(PCH_ROOT)/nopoly/spinel_rt.h.gch: PCH_TU_DEFINE := -DSP_TU_NO_POLY_RENDER=1
 $(PCH_ROOT)/novalues/spinel_rt.h.gch: PCH_TU_DEFINE := -DSP_TU_NO_POLY_VALUES=1
@@ -487,7 +497,7 @@ tree-walk-stack-test: $(SPINEL)
 
 test-run: tree-walk-stack-test
 
-test: lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT) cext-header-test cext-gc-test cext-exceptions-test cext-recorder-test cext-compiler-test cext-threads-test concat-repr-test
+test: test-pch-flags-check lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT) cext-header-test cext-gc-test cext-exceptions-test cext-recorder-test cext-compiler-test cext-threads-test concat-repr-test
 	@if [ -z "$(TIMEOUT_BIN)" ]; then \
 	  echo "WARNING: no 'timeout'/'gtimeout' on PATH -- tests run with NO time limit."; \
 	  echo "         A hanging test will hang this run until the CI job's own limit."; \
@@ -504,7 +514,7 @@ test-run: int-min-test timing-test signal-default-test source-marker-test magic-
 # C-side legs: what a 32-bit target runs (`make test-corpus CC='cc -m32'`),
 # whose CRuby extension leg and rbs tooling have no 32-bit toolchain to
 # build against.
-test-corpus: lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT)
+test-corpus: test-pch-flags-check lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT)
 	+@$(MAKE) --no-print-directory clean-test-results
 	+@$(MAKE) $(TEST_JOBS) --no-print-directory test-corpus-summary
 .PHONY: test-corpus-results
@@ -1230,11 +1240,6 @@ reject-test: string-minus-reject-test $(SPINEL)
 	  echo "reject-test: FAIL (a redo with no label for it compiled)"; ok=0; \
 	else grep -q "redo in this block" "$$tmp/rui.out" || \
 	  { echo "reject-test: FAIL (a redo with no label rejected without saying why)"; sed -n 1,5p "$$tmp/rui.out"; ok=0; }; fi; \
-	t=test/reject/instance_exec_untraced_proc_param.rb; \
-	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/iup.c" >"$$tmp/iup.out" 2>&1; then \
-	  echo "reject-test: FAIL (instance_exec of an untraceable proc parameter compiled)"; ok=0; \
-	else grep -q "proc parameter some call site hands a value" "$$tmp/iup.out" || \
-	  { echo "reject-test: FAIL (an untraceable proc parameter rejected without saying why)"; sed -n 1,5p "$$tmp/iup.out"; ok=0; }; fi; \
 	t=test/reject/class_body_block_next.rb; \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/cbn.c" >"$$tmp/cbn.out" 2>&1; then \
 	  echo "reject-test: FAIL (a next in a class body block compiled)"; ok=0; \
@@ -1496,7 +1501,7 @@ reject-test: string-minus-reject-test $(SPINEL)
 	t=test/reject/unsupported_node_kind.rb; \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/unk.c" >"$$tmp/unk.out" 2>&1; then \
 	  echo "reject-test: FAIL (a flip-flop compiled)"; ok=0; \
-	else grep -qF "FlipFlopNode at $$t:5:8" "$$tmp/unk.out" && grep -qF "MatchLastLineNode at $$t:10:8" "$$tmp/unk.out" || \
+	else grep -qF "FlipFlopNode at $$t:5:8" "$$tmp/unk.out" || \
 	  { echo "reject-test: FAIL (an unsupported node kind refused without naming it)"; sed -n 1,5p "$$tmp/unk.out"; ok=0; }; fi; \
 	for t in $(shell grep -l '^\# spinel: reject-time-parse: ' test/reject/*.rb); do \
 	  why=$$(sed -n 's/^# spinel: reject-time-parse: //p' "$$t"); \

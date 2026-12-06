@@ -8761,8 +8761,32 @@ int step_kw_own_method(Compiler *c, int id) {
   return !num || comp_builtin_kind_reopen_mi(c, id, rt, "step") >= 0;
 }
 
+/* How a step call's keyword form was written, for the arithmetic sequence
+   it may answer (the SP_ASEQ_* bits of lib/sp_enum.h, 0x80 saying the form
+   is recorded): read off the arguments before step_kw_positional lowers
+   them to the positional (limit, step). */
+static int step_kw_written_form(const NodeTable *nt, int args) {
+  int ac = 0; const int *av = nt_arr(nt, args, "arguments", &ac);
+  if (ac < 1 || nt_kind(nt, av[ac - 1]) != NK_KeywordHashNode) return 0;
+  int form = 0x80 | (ac - 1), en = 0;
+  const int *els = nt_arr(nt, av[ac - 1], "elements", &en);
+  for (int i = 0; i < en; i++) {
+    int key = nt_kind(nt, els[i]) == NK_AssocNode ? nt_ref(nt, els[i], "key") : -1;
+    const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+    if (!kn) continue;
+    if (sp_streq(kn, "to")) form |= 0x04;
+    else if (sp_streq(kn, "by")) {
+      /* (by: nil is the default step: nothing of it reaches the sequence) */
+      if (nt_kind(nt, nt_ref(nt, els[i], "value")) == NK_NilNode) continue;
+      form |= 0x08 | ((form & 0x04) ? 0 : 0x10);
+    }
+  }
+  return form;
+}
+
 void step_kw_positional(Compiler *c, NodeTable *nt, int id, int args, int to_v, int by_v, int by_first) {
   int sc = c->nscope[id], base = nt->count;
+  nt_node_set_int(nt, id, "aseq_form", step_kw_written_form(nt, args));
   Scope *scp = comp_scope_of(c, id);
   /* by: nil is the default step, where a positional nil step raises (and
      so is a by: that holds nil at run time: step_by marks the call) */
@@ -8897,6 +8921,122 @@ int desugar_step_kwargs(Compiler *c) {
     }
     if (other || (to_v < 0 && by_v < 0) || step_kw_own_method(c, id)) continue;
     step_kw_positional(c, nt, id, args, to_v, by_v, by_first);
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
+/* The methods that read a blockless step's values and answer the same for
+   the Array of them as for the arithmetic sequence itself: a step that is
+   the receiver of one keeps the typed Array it always was, which no reader
+   can tell from the sequence. Anything else (a local, an argument, #class,
+   #inspect, #each's own answer) sees the sequence. */
+static int step_values_consumer(const char *n) {
+  static const char *const names[] = {
+    "to_a", "entries", "map", "collect", "select", "filter", "reject", "sum", "min", "max", "minmax",
+    "count", "include?", "member?", "reduce", "inject", "find", "detect", "any?", "all?", "none?", "one?",
+    "zip", "to_set", "sort", "sort_by", "take", "take_while", "drop", "drop_while", "flat_map",
+    "collect_concat", "filter_map", "each_with_object", "uniq", "tally", "group_by", "partition",
+    "find_index", NULL };
+  /* (not first and last: the sequence answers them off its begin and end
+     as written, an Integer begin where a Float step's values are Floats) */
+  if (!n) return 0;
+  for (int i = 0; names[i]; i++) if (sp_streq(n, names[i])) return 1;
+  return 0;
+}
+
+/* Mark each step (or `range % n`) call that is written as the receiver of a
+   step_values_consumer: `1.step(10, 3).map { }`. Read off the tree as the
+   program wrote it, so a later rewrite of the consumer keeps the mark. */
+int mark_step_values_use(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const calls_of[] = { "step", "%", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);
+  if (!ncalls) { free(calls); return 0; }
+  const int *par = nt_parents(nt);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") < 0 || nt_int(nt, id, "step_vals", 0)) continue;
+    int p = par ? par[id] : -1;
+    if (p < 0 || p >= nt->count) continue;
+    /* (`for i in 1.step(9, 2)` walks the values too) */
+    if (nt_kind(nt, p) == NK_ForNode && nt_ref(nt, p, "collection") == id) { nt_node_set_int(nt, id, "step_vals", 1); continue; }
+    if (nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != id) continue;
+    if (!step_values_consumer(nt_str(nt, p, "name"))) continue;
+    /* (a nil step is the sequence's default step of 1) */
+    { int ac; const int *av = nt_call_args(nt, id, &ac);
+      if (ac == 2 && nt_kind(nt, av[1]) == NK_NilNode) continue; }
+    nt_node_set_int(nt, id, "step_vals", 1);
+  }
+  free(calls);
+  return 0;
+}
+
+/* Is call `id` a blockless Integer#step, Float#step or Range#step that
+   answers an Enumerator::ArithmeticSequence: a number or an Integer or
+   Float Range as the receiver, numbers (or a nil limit) as the arguments,
+   and its value not read by a step_values_consumer alone. Decided on the
+   call as written, so inference and desugar_arith_seq_step agree. */
+int an_step_answers_aseq(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (!nm || !sp_streq(nm, "step") || recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) return 0;
+  if (nt_int(nt, id, "step_vals", 0)) return 0;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
+  if (argc > 2 || nt_argv_kwh(nt, argv, argc) >= 0) return 0;
+  TyKind rt = infer_type(c, recv);
+  int range = rt == TY_RANGE || rt == TY_FLOAT_RANGE;
+  if (!range && rt != TY_INT && rt != TY_FLOAT && rt != TY_BIGINT) return 0;
+  if (range && argc > 1) return 0;
+  for (int i = 0; i < argc; i++) {
+    TyKind at = infer_type(c, argv[i]);
+    if (nt_kind(nt, argv[i]) == NK_SplatNode) return 0;
+    /* (a Rational limit or step keeps the boxed walk it had) */
+    if (at == TY_INT || at == TY_FLOAT || at == TY_BIGINT) continue;
+    /* (a nil limit is the endless walk, a nil step the default one) */
+    if (!range && nt_kind(nt, argv[i]) == NK_NilNode) continue;
+    return 0;
+  }
+  return 1;
+}
+
+/* A blockless n.step(limit, step), range.step(n) or range % n whose value
+   is read as itself (an_step_answers_aseq) -> __aseq_step(recv, a0, a1):
+   the Enumerator::ArithmeticSequence, built from the receiver and the
+   arguments as written (nil for one left out). The call's `aseq_form` says
+   how it was written, for #inspect. Not a program's own step. */
+int desugar_arith_seq_step(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  /* on the settled types: a receiver the fixpoint has typed a number or a
+     Range so far may yet widen (a Range of the program's objects, a boxed
+     value), and the rewritten call has no arm for what it widened to */
+  if (g_infer_optimistic) return 0;
+  static const char *const calls_of[] = { "step", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (!an_step_answers_aseq(c, id)) continue;
+    if (infer_type(c, id) != TY_ENUMERATOR || cplan_user(c, id).mi >= 0) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    TyKind rt = infer_type(c, recv);
+    int argc; const int *argv = nt_call_args(nt, id, &argc);
+    int form = nt_int(nt, id, "aseq_form", 0);
+    form = form ? (form & 0x7f) : argc;
+    if (rt == TY_RANGE || rt == TY_FLOAT_RANGE) form |= 0x20 | (nt_int(nt, id, "step_pct", 0) ? 0x40 : 0);
+    int base = nt->count, sc = c->nscope[id];
+    int na[3] = { recv, argc > 0 ? argv[0] : -1, argc > 1 ? argv[1] : -1 };
+    for (int i = 1; i < 3; i++) if (na[i] < 0) na[i] = nt_new_node(nt, "NilNode");
+    int nargs = nt_new_node(nt, "ArgumentsNode");
+    nt_node_set_arr(nt, nargs, "arguments", na, 3);
+    nt_node_set_ref(nt, id, "receiver", -1);
+    nt_node_set_str(nt, id, "name", "__aseq_step");
+    nt_node_set_ref(nt, id, "arguments", nargs);
+    nt_node_set_int(nt, id, "aseq_form", form);
+    comp_stamp_new_scope(c, base, sc);
     changed = 1;
   }
   free(calls);
@@ -12087,7 +12227,27 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         for (int k = 0; k < nrn; k++) { if (!anh_has(&answers, rn[k])) anh_add(&answers, rn[k]); else free(rn[k]); }
         free(rn);
       }
-      else if ((ty_is_untyped(rt)) && !dsn_all_names(c, &all, &nall, &all_seen, &all_any))
+      /* (a receiver that is a builtin's, or a boxed one that may hold some: those classes' names, `RANGE = { in:
+         :cover? }` read for `range.public_send(RANGE[:in], v)`) */
+      else if (builtin_class_of_type(rt) || ty_is_untyped(rt)) {
+        const char *bh[16]; int nbh = 0;
+        if (builtin_class_of_type(rt)) bh[nbh++] = builtin_class_of_type(rt);
+        else {
+          if (nheld < 0) nheld = dsend_poly_builtin_classes(c, held, 16);
+          for (int k = 0; k < nheld; k++) {
+            int core = builtin_core_class_slot(held[k]);
+            if (core < 0 || cls_fact_may_hold_builtin(c, recv, core)) bh[nbh++] = held[k];
+          }
+        }
+        for (int k = 0; k < nbh; k++) {
+          char **bn = NULL; int nbn = 0, bcap = 0; ANameHash bs; memset(&bs, 0, sizeof bs);
+          dsend_add_builtin_names(c, bh[k], &bn, &nbn, &bcap, &bs);
+          for (int j = 0; j < nbn; j++) { if (!anh_has(&answers, bn[j])) anh_add(&answers, bn[j]); else free(bn[j]); }
+          free(bn);
+          anh_free(&bs);
+        }
+      }
+      if (!ty_is_object(rt) && ty_is_untyped(rt) && !dsn_all_names(c, &all, &nall, &all_seen, &all_any))
         for (int d = 0; d < c->nclasses; d++) {
           if (comp_class_is_module(c, &c->classes[d])) continue;
           char **rn = NULL; int nrn = dsend_receiver_names(c, d, 0, &rn);
@@ -13692,9 +13852,10 @@ static int interp_part_of_core(TyKind t, int cn) {
     case CORE_TRUECLASS: case CORE_FALSECLASS: return t == TY_BOOL;
     case CORE_ARRAY: return ty_is_array(t) || ty_is_obj_array(t);
     case CORE_HASH: return ty_is_hash(t);
-    /* an Integer Range only: a method the program defines in Range runs on no
-       other Range (a Float or String part keeps its own conversion) */
-    case CORE_RANGE: return t == TY_RANGE;
+    /* an Integer Range, and one of Floats or Strings where the reopening's
+       methods take self boxed (ty_range_reopened): a part of any other Range
+       keeps its own conversion */
+    case CORE_RANGE: return ty_range_reopened(t);
     case CORE_NILCLASS: return t == TY_NIL;
   }
   return 0;
@@ -14089,6 +14250,37 @@ int desugar_argv_global(Compiler *c) {
     nt_replace_child(nt, parent[g], g, r);
     comp_stamp_scope_from(c, mark, g);
     changed = 1;
+  }
+  free(parent);
+  return changed;
+}
+/* A regexp literal as a condition (`if /re/`) matches $_: `/re/ =~ $_`. The
+   parser marks the literal (last_line); the mark moves to the call's receiver
+   as cleared, so the literal is wrapped once. */
+int desugar_match_last_line(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, *parent = NULL;
+  static const NodeKind kinds[] = { NK_RegularExpressionNode, NK_InterpolatedRegularExpressionNode };
+  for (int ki = 0; ki < 2; ki++) {
+    NT_FOREACH_KIND(nt, kinds[ki], g) {
+      if (!nt_int(nt, g, "last_line", 0)) continue;
+      if (!parent) parent = an_parent_map(nt);
+      if (!parent || parent[g] < 0) continue;
+      int mark = nt->count;
+      int rd = fwd_new_node_like(nt, g, "GlobalVariableReadNode");
+      nt_node_set_str(nt, rd, "name", "$_");
+      int ar[1] = { rd }, args = fwd_new_node_like(nt, g, "ArgumentsNode"), call = fwd_new_node_like(nt, g, "CallNode");
+      nt_node_set_arr(nt, args, "arguments", ar, 1);
+      nt_node_set_str(nt, call, "name", "=~");
+      nt_node_set_ref(nt, call, "receiver", g);
+      nt_node_set_ref(nt, call, "arguments", args);
+      nt_node_set_ref(nt, call, "block", -1);
+      nt_node_set_int(nt, g, "last_line", 0);
+      nt_replace_child(nt, parent[g], g, call);
+      comp_stamp_scope_from(c, mark, g);
+      changed = 1;
+      parent[g] = call;
+    }
   }
   free(parent);
   return changed;
@@ -16131,6 +16323,8 @@ static int fwd_method_called_blockless(Compiler *c, Scope *ms) {
     if (ty_is_object(ut) && ms->class_id >= 0 &&
         (ty_object_class(ut) == ms->class_id || is_descendant(c, ty_object_class(ut), ms->class_id)))
       return 1;
+    /* (a builtin's value reaches a method the program adds to a builtin class: `"s".try(:chars)` to Object#try) */
+    if (!ty_is_object(ut) && ms->class_id >= 0 && c->classes[ms->class_id].core_slot >= 0) return 1;
   }
   return 0;
 }
@@ -17443,6 +17637,28 @@ static int fwd_poly_split_on_array(Compiler *c, int id, int recv, const char *na
   return 1;
 }
 
+/* `n.step(limit, by, &b)`, or a Range's `step(n, &b)`, with b the block of
+   the method holding it, where the method is also called without one: the
+   call keeps its `&b` form (no row of step takes a forwarded callable), and
+   with no block to hand on it walked nothing and answered its receiver.
+   It becomes `block_given? ? <the call> : n.step(limit, by)`, whose
+   blockless arm answers the arithmetic sequence, as CRuby's does. The
+   block argument is marked so the call is split once. */
+static int fwd_step_own_block(Compiler *c, int id, int blk, int ex) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (!name || !sp_streq(name, "step") || recv < 0 || nt_safe_nav(nt, id) || nt_int(nt, blk, "step_blk_split", 0)) return 0;
+  Scope *ms = comp_scope_of(c, id);
+  if (!ms || !ms->name || !(ex < 0 || fwd_own_named_block(c, id, ex))) return 0;
+  TyKind rt = infer_type(c, recv);
+  if (rt != TY_INT && rt != TY_FLOAT && rt != TY_BIGINT && rt != TY_RANGE && rt != TY_FLOAT_RANGE) return 0;
+  if (cplan_user(c, id).mi >= 0 || !fwd_method_called_blockless(c, ms)) return 0;
+  nt_node_set_int(nt, blk, "step_blk_split", 1);
+  fwd_branch_on_block_given(c, id);
+  return 1;
+}
+
 int desugar_value_callable_forwards(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -17457,6 +17673,7 @@ int desugar_value_callable_forwards(Compiler *c) {
     int blk = nt_call_block_arg(nt, id);
     if (blk < 0) continue;
     int ex = nt_ref(nt, blk, "expression");
+    if (fwd_step_own_block(c, id, blk, ex)) { changed = 1; continue; }
     /* An anonymous `&` (`def each(&) = @items.each(&)`) forwards the method's
        own block, which the inline path splices at every caller: the method
        is marked yielding, and the builtin loop that consumes the forward
@@ -17767,7 +17984,11 @@ int desugar_value_callable_forwards(Compiler *c) {
       (void)dv; (void)dn;
       pty[0] = TY_POLY;   /* (the emitters bind the parameter boxed) */
     }
-    else if (rt == TY_STRING && fwd_str_listing_iter(name) && !recv_may_reach_program_method(c, id, rt, name)) {
+    else if (((rt == TY_STRING && fwd_str_listing_iter(name)) ||
+              /* (a boxed receiver's too, where its arm walks the String in the box, iter_boxed_str_block_arm:
+                 `public_send(*args, &block)` reaching chars) */
+              (rt == TY_POLY && nt_ref(nt, id, "arguments") < 0 && fwd_str_listing_iter(name) && !sp_streq(name, "lines"))) &&
+             !recv_may_reach_program_method(c, id, rt, name)) {
       /* String#chars, bytes, lines, codepoints and grapheme_clusters with a
          block call it with each element and answer the receiver. Their
          emitters run a literal block's body, and refused the `&b` form. */
@@ -26818,10 +27039,24 @@ static int bx_copy_self_free(Compiler *c, int copy) {
    method the program adds to `module Comparable` (bx_own) takes them; the
    gaps in desugar_builtin_scalar_calls are the builtins/ generic's own
    body. A builtin method of the receiver's class with the name answers
-   before Comparable's, as in CRuby. The receiver's class name, or NULL. */
-static const char *bx_cmp_own_class(Compiler *c, int id, int bx, int copy, TyKind rt, const char *name) {
+   before Comparable's, as in CRuby. The receiver's class name, or NULL.
+   A boxed receiver that is a Rational (--int-overflow=promote holds one
+   boxed, an_rat_value) is a Rational's: the dispatch of a boxed value has
+   no arm for Comparable's methods. So is the self of a copy a call on
+   such a Rational was rewritten onto (bx_self_rat), which a call in the
+   copy reads as `__self`. */
+static int bx_boxed_rat_recv(Compiler *c, int id, int recv) {
+  const NodeTable *nt = c->nt;
+  if (an_rat_value(c, recv)) return 1;
+  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) return 0;
+  const char *rn = nt_str(nt, recv, "name");
+  int in_copy = (int)nt_int(nt, id, "bx_in_copy", -1);
+  return rn && sp_streq(rn, "__self") && in_copy >= 0 && nt_int(nt, in_copy, "bx_self_rat", 0);
+}
+static const char *bx_cmp_own_class(Compiler *c, int id, int bx, int copy, int recv, TyKind rt, const char *name) {
   const NodeTable *nt = c->nt;
   if (bx != SP_BX_COMPARABLE || copy < 0 || !name) return NULL;
+  if (rt == TY_POLY && bx_boxed_rat_recv(c, id, recv)) rt = TY_RATIONAL;
   if (!nt_int(nt, (int)nt_int(nt, copy, "bx_def", -1), "bx_own", 0)) return NULL;
   const char *cls = ty_is_string(rt) ? "String" : rt == TY_SYMBOL ? "Symbol"
                   : rt == TY_TIME ? "Time" : rt == TY_RATIONAL ? "Rational" : rt == TY_COMPLEX ? "Complex" : NULL;
@@ -26864,12 +27099,13 @@ static int bx_revert_widened(Compiler *c, int id) {
   TyKind rt = infer_type(c, rv[0]);
   const char *bname = nt_str(nt, id, "bx_name");
   if ((bx_recv_concrete(bx, rt) && !bx_bigint_direct(nt, bx, rt, bname, rn - 1, copy)) ||
-      bx_cmp_own_class(c, id, bx, copy, rt, bname))
+      bx_cmp_own_class(c, id, bx, copy, rv[0], rt, bname))
     return 0;
   nt_node_set_ref(nt, id, "receiver", rv[0]);
   nt_node_set_ref(nt, id, "arguments", (int)nt_int(nt, id, "bx_args", -1));
   nt_node_set_str(nt, id, "name", nt_str(nt, id, "bx_name"));
   nt_pass_flag_clear(nt, id, NT_PF_BX_DONE);
+  if (copy >= 0) nt_node_set_int(nt, copy, "bx_self_rat", 0);
   nt_node_set_int(nt, id, "bx_copy", -1);
   return 1;
 }
@@ -26952,6 +27188,116 @@ static int bx_bignum_arm_call(Compiler *c, int id, int bx, int copy, TyKind rt) 
   return 1;
 }
 
+/* A boxed receiver of a method the program adds to `module Comparable`
+   may be an Integer, a Float, a String, a Symbol, a Time, a Rational or a
+   Complex at run time, each of which is Comparable: the dispatch of a boxed
+   value has no arm for the module's method (its def takes a module's
+   object), so CRuby's answer was a NoMethodError. Of those classes, the
+   ones that reach the method as a typed receiver of the class does
+   (bx_recv_concrete, bx_cmp_own_class: no builtin method of the class or
+   of Numeric, and no method of the program's in them, answers first) take
+   the call's copy:
+     (__cmprecv = recv; __cmprecv.is_a?(Integer) || ... ? <copy>(__cmprecv, args) : __cmprecv.m(args))
+   the call as written answering any other value (an object of the
+   program's that includes Comparable, by its dispatch). 1 when rewritten. */
+static int bx_cmp_boxed_split(Compiler *c, int id, int copy, int recv, const char *name) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!name || nt_ref(nt, id, "block") >= 0) return 0;
+  if (!nt_int(nt, (int)nt_int(nt, copy, "bx_def", -1), "bx_own", 0)) return 0;
+  const char *gn = nt_str(nt, copy, "name");
+  if (!gn || call_target(c, id, -1, gn, CT_TOP, NULL) < 0) return 0;
+  { int od = (int)nt_int(nt, copy, "bx_orig_def", 0) - 1;
+    if (od >= 0 && cplan_runs_before_def_node(c, id, od)) return 0; }
+  int args = nt_ref(nt, id, "arguments");
+  int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  if (!bx_args_fit_copy(nt, copy, av, an)) return 0;
+  static const struct { const char *cls; TyKind t; } rows[] = {
+    { "Integer", TY_INT }, { "Float", TY_FLOAT }, { "String", TY_STRING }, { "Symbol", TY_SYMBOL },
+    { "Time", TY_TIME }, { "Rational", TY_RATIONAL }, { "Complex", TY_COMPLEX } };
+  const char *take[8]; int ntake = 0;
+  for (unsigned r = 0; r < sizeof rows / sizeof rows[0]; r++) {
+    if (rows[r].t == TY_INT || rows[r].t == TY_FLOAT) {
+      /* (as desugar_builtin_scalar_calls has a typed one: a builtin method
+         of the class or of Numeric, or the program's own of the class's
+         chain, answers first) */
+      if (core_method_vis(rows[r].cls, name, 0, NULL) > 0 || core_method_vis("Numeric", name, 0, NULL) > 0) continue;
+      int cci = comp_builtin_class_named(c, rows[r].cls);
+      if (cci >= 0 && call_target(c, id, cci, name, 0, NULL) >= 0) continue;
+      int nmi = comp_builtin_class_named(c, "Numeric");
+      int mi = nmi >= 0 ? call_target(c, id, nmi, name, CT_METHODS, NULL) : -1;
+      if (mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
+          !nt_int(nt, c->scopes[mi].def_node, "node_bi", 0)) continue;
+    }
+    else if (!bx_cmp_own_class(c, id, SP_BX_COMPARABLE, copy, recv, rows[r].t, name)) continue;
+    /* (a method of the program's in the class's chain answers first, as
+       desugar_builtin_scalar_calls asks a typed receiver's class) */
+    int cci = comp_builtin_class_named(c, rows[r].cls);
+    if (cci >= 0 && call_target(c, id, cci, name, 0, NULL) >= 0) continue;
+    take[ntake++] = rows[r].cls;
+  }
+  if (ntake == 0) return 0;
+  int base = nt->count, encl = c->nscope[id];
+  char rn[64]; snprintf(rn, sizeof rn, "__cmprecv_%s", comp_node_tag(c, id));
+  /* the call as written, on the receiver's local: a copy of it, its
+     arguments with it, and no copy of its own any more */
+  nt_node_set_ref(nt, id, "receiver", -1);
+  int gen = nt_clone_subtree(nt, id);
+  nt_node_set_ref(nt, id, "receiver", recv);
+  if (gen < 0) return 0;
+  int w = nt_new_node(nt, "LocalVariableWriteNode");
+  int genr = nt_new_node(nt, "LocalVariableReadNode");
+  int ownr = nt_new_node(nt, "LocalVariableReadNode");
+  int own = nt_new_node(nt, "CallNode");
+  int oargs = nt_new_node(nt, "ArgumentsNode");
+  int ifn = nt_new_node(nt, "IfNode");
+  int ts = nt_new_node(nt, "StatementsNode");
+  int es = nt_new_node(nt, "StatementsNode");
+  int eln = nt_new_node(nt, "ElseNode");
+  int body = nt_new_node(nt, "StatementsNode");
+  if (w < 0 || genr < 0 || ownr < 0 || own < 0 || oargs < 0 || ifn < 0 || ts < 0 || es < 0 || eln < 0 || body < 0) return 0;
+  int pred = -1;
+  for (int k = 0; k < ntake; k++) {
+    int ia = enum_is_a_named(c, rn, take[k]);
+    if (ia < 0) return 0;
+    if (pred < 0) { pred = ia; continue; }
+    int orn = nt_new_node(nt, "OrNode");
+    if (orn < 0) return 0;
+    nt_node_set_ref(nt, orn, "left", pred); nt_node_set_ref(nt, orn, "right", ia);
+    pred = orn;
+  }
+  nt_node_set_str(nt, w, "name", rn); nt_node_set_int(nt, w, "depth", 0);
+  nt_node_set_ref(nt, w, "value", recv);
+  nt_node_set_str(nt, genr, "name", rn); nt_node_set_int(nt, genr, "depth", 0);
+  nt_node_set_str(nt, ownr, "name", rn); nt_node_set_int(nt, ownr, "depth", 0);
+  nt_node_set_ref(nt, gen, "receiver", genr);
+  nt_node_set_int(nt, gen, "bx_copy", -1);
+  int *na = (int *)malloc(sizeof(int) * (size_t)(an + 1));
+  if (!na) return 0;
+  na[0] = ownr; for (int j = 0; j < an; j++) na[j + 1] = av[j];
+  nt_node_set_arr(nt, oargs, "arguments", na, an + 1);
+  free(na);
+  nt_node_set_str(nt, own, "name", gn);
+  nt_node_set_ref(nt, own, "arguments", oargs);
+  nt_node_set_int(nt, own, "node_line", nt_int(nt, id, "node_line", 0));
+  nt_node_set_arr(nt, ts, "body", &own, 1);
+  nt_node_set_arr(nt, es, "body", &gen, 1);
+  nt_node_set_ref(nt, eln, "statements", es);
+  nt_node_set_ref(nt, ifn, "predicate", pred);
+  nt_node_set_ref(nt, ifn, "statements", ts);
+  nt_node_set_ref(nt, ifn, "subsequent", eln);
+  int stmts[2] = { w, ifn };
+  nt_node_set_arr(nt, body, "body", stmts, 2);
+  nt_node_set_type(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  nt_node_set_ref(nt, id, "receiver", -1);
+  nt_node_set_ref(nt, id, "arguments", -1);
+  nt_node_set_int(nt, id, "bx_copy", -1);
+  Scope *sc = comp_scope_of(c, id);
+  if (sc) scope_local_intern(sc, rn);
+  comp_stamp_new_scope(c, base, encl);
+  return 1;
+}
+
 int desugar_builtin_scalar_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int any_names = 0;
@@ -26995,9 +27341,13 @@ int desugar_builtin_scalar_calls(Compiler *c) {
     if (nt_safe_nav(nt, id)) continue;
     int cargc = 0; nt_call_args(nt, id, &cargc);
     int ok = bx_recv_concrete(bx, rt) && !bx_bigint_direct(nt, bx, rt, name, cargc, copy);
-    const char *cmp_cls = ok ? NULL : bx_cmp_own_class(c, id, bx, copy, rt, name);
+    const char *cmp_cls = ok ? NULL : bx_cmp_own_class(c, id, bx, copy, recv, rt, name);
     if (cmp_cls) ok = 1;
     if (!ok) changed |= bx_bignum_arm_call(c, id, bx, copy, rt);
+    if (!ok && bx == SP_BX_COMPARABLE && rt == TY_POLY && bx_cmp_boxed_split(c, id, copy, recv, name)) {
+      changed = 1;
+      continue;
+    }
     if (bx == SP_BX_COMPARABLE) {
       /* Integer/Bignum/Float only, narrower than builtins/comparable.rb's
          own surface suggests. Two SEPARATE pre-existing gaps rule the
@@ -27086,6 +27436,8 @@ int desugar_builtin_scalar_calls(Compiler *c) {
     nt_node_set_ref(nt, id, "arguments", nargs);
     nt_node_set_ref(nt, id, "receiver", -1);
     nt_node_set_str(nt, id, "name", gn);
+    /* (a boxed Rational's copy: the calls on its self are a Rational's too) */
+    if (cmp_cls && rt == TY_POLY) nt_node_set_int(nt, copy, "bx_self_rat", 1);
     comp_stamp_new_scope(c, base, encl);
     changed = 1;
   }
@@ -33319,15 +33671,22 @@ int desugar_self_eval_block_args(Compiler *c) {
 
 /* `raise NoMethodError.new("undefined method 'nm' for <the receiver>", :nm, [], receiver: self) unless ::Module === self`,
    the receiver described as CRuby does (nil, an instance of Integer) */
-static int cvce_module_guard(Compiler *c, NodeTable *nt, int like, const char *nm) {
+/* (with recv >= 0, a copy of recv in place of self) */
+static int cvce_module_guard(Compiler *c, NodeTable *nt, int like, const char *nm, int recv) {
   char head[128];
   snprintf(head, sizeof head, "undefined method '%s' for ", nm);
-  int rc = disp_raise_no_method_recv_desc(c, nm, head, 0, 0);
+  int rc;
+  if (recv < 0) rc = disp_raise_no_method_recv_desc(c, nm, head, 0, 0);
+  else {
+    int em = ast_str(nt, head);
+    nt_node_set_int(nt, em, "disp_recv_desc", 1);
+    rc = disp_raise_parts(c, nm, em, nt_clone_subtree(nt, recv), nt_new_node(nt, "ArrayNode"), 0, 0);
+  }
   nt_mark_builtin_call(nt, rc);
   int mod = fwd_new_node_like(nt, like, "ConstantPathNode");
   nt_node_set_str(nt, mod, "name", "Module");
   nt_node_set_ref(nt, mod, "parent", -1);
-  int self = fwd_new_node_like(nt, like, "SelfNode");
+  int self = recv >= 0 ? nt_clone_subtree(nt, recv) : fwd_new_node_like(nt, like, "SelfNode");
   int q = fwd_new_node_like(nt, like, "CallNode"), qa = fwd_new_node_like(nt, like, "ArgumentsNode");
   nt_node_set_arr(nt, qa, "arguments", &self, 1);
   nt_node_set_str(nt, q, "name", "===");
@@ -33375,16 +33734,60 @@ static int cvce_program_makes_classes(Compiler *c) {
    left as it was). A program with a method of its own of either name keeps
    its calls, and so does a program with a class a Class.new makes
    (cvce_program_makes_classes). Runs in the fixpoint, once the receiver's
-   type has settled. */
+   type has settled.
+   A Proc handed as `&pr` takes the other names as well, as on self
+   (desugar_self_eval_block_args): the analysis runs it on the value at run
+   time (ie_untraced_site). On a value that may be no Module the call
+   becomes `(raise NoMethodError unless ::Module === r; r.instance_eval(&pr))`,
+   for a receiver and a Proc read from variables, whose reads run nothing
+   the test could go ahead of. */
+/* Does a block or a lambda of the program, one a Proc may be made of, hold
+   a `def`, an `alias` or an `undef`, which lands elsewhere under
+   class_eval than under instance_eval? The blocks a class builder or an
+   eval form runs where they stand (`Struct.new do def m ... end`) are not
+   such Procs. */
+static int cvce_proc_may_define(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_LambdaNode, l) if (sce_defines(nt, nt_ref(nt, l, "body"))) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int blk = nt_ref(nt, id, "block");
+    const char *nm = nt_str(nt, id, "name");
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !nm) continue;
+    if (is_new_name(nm) || sp_streq(nm, "define") || is_class_eval_family(nm) || is_instance_eval_family(nm)) continue;
+    if (sce_defines(nt, nt_ref(nt, blk, "body"))) return 1;
+  }
+  return 0;
+}
+static int cvce_block_arg(Compiler *c, NodeTable *nt, int id, const char *to, TyKind rt) {
+  const char *nm = nt_str(nt, id, "name");
+  int r = nt_ref(nt, id, "receiver"), x = nt_ref(nt, nt_ref(nt, id, "block"), "expression");
+  if (x < 0 || infer_type(c, x) != TY_PROC) return 0;
+  if (rt == TY_CLASS) { nt_node_set_str(nt, id, "name", to); return 1; }
+  NodeKind rk = nt_kind(nt, r), xk = nt_kind(nt, x);
+  if ((rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode) ||
+      (xk != NK_LocalVariableReadNode && xk != NK_InstanceVariableReadNode)) return 0;
+  int base = nt->count;
+  int g = cvce_module_guard(c, nt, id, nm, r);
+  int call = fwd_new_node_like(nt, id, "CallNode");
+  fwd_move_call(c, id, call, "ParenthesesNode");
+  nt_node_set_str(nt, call, "name", to);
+  int body[2] = { g, call };
+  nt_node_set_ref(nt, id, "body", ast_stmts(nt, body, 2));
+  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+  for (int j = base; j < nt->count; j++)
+    if (line > 0 && nt_int(nt, j, "node_line", 0) == 0) { nt_node_set_int(nt, j, "node_line", line); nt_node_set_int(nt, j, "node_file", file); }
+  comp_grow_node_arrays(c);
+  comp_stamp_scope_from(c, base, id);
+  return 1;
+}
 int desugar_class_value_class_eval(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0;
+  int n0 = nt->count, changed = 0, proc_defs = -1;
   for (int id = comp_kind_first(c, NK_CallNode); id >= 0 && id < n0; id = comp_kind_next(c, id)) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !is_class_eval_family(nm) || nt_safe_nav(nt, id)) continue;
     int r = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
-    if (r < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    if (r < 0 || blk < 0 || (nt_kind(nt, blk) != NK_BlockNode && nt_kind(nt, blk) != NK_BlockArgumentNode)) continue;
     NodeKind rk = nt_kind(nt, r);
     if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode && rk != NK_GlobalVariableReadNode &&
         rk != NK_ClassVariableReadNode && rk != NK_CallNode) continue;
@@ -33392,6 +33795,18 @@ int desugar_class_value_class_eval(Compiler *c) {
     if (a >= 0) nt_arr(nt, a, "arguments", &an);
     /* (an eval form with arguments takes a String) */
     if (!exec && an > 0) continue;
+    if (nt_kind(nt, blk) == NK_BlockArgumentNode) {
+      const char *to = exec ? "instance_exec" : "instance_eval";
+      if (program_defines_name(nt, n0, nm) || program_defines_name(nt, n0, to)) continue;
+      TyKind rt = infer_type(c, r);
+      if ((rt != TY_CLASS && rt != TY_POLY) || cvce_program_makes_classes(c)) continue;
+      if (proc_defs < 0) proc_defs = cvce_proc_may_define(nt);
+      if (proc_defs) continue;
+      /* (an exec form's arguments would run after the test) */
+      if (rt == TY_POLY && an > 0) continue;
+      changed |= cvce_block_arg(c, nt, id, to, rt);
+      continue;
+    }
     int body = nt_ref(nt, blk, "body");
     if (sce_defines(nt, body)) continue;
     const char *to = exec ? "instance_exec" : "instance_eval";
@@ -33404,7 +33819,7 @@ int desugar_class_value_class_eval(Compiler *c) {
       int bn = 0;
       const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
       if (body >= 0 && !bb) continue;
-      int g = cvce_module_guard(c, nt, id, nm);
+      int g = cvce_module_guard(c, nt, id, nm, -1);
       int *nb = sp_xmalloc(sizeof(int) * ((size_t)bn + 1));
       nb[0] = g;
       for (int i = 0; i < bn; i++) nb[i + 1] = bb[i];
@@ -36661,6 +37076,20 @@ int desugar_missing_method_calls(Compiler *c) {
     }
     else {
       NodeKind rk = nt_kind(nt, r);
+      /* (`self.m` in a class method's own body: self is a Class, the class
+         the method runs for or one below it, never an object an instance
+         method_missing answers, as for a bare call there above. A reopened
+         runtime class's self is any value to the facts, cf_open_self) */
+      if (rk == NK_SelfNode && ie_block_self_class_of(c, id) < 0) {
+        Scope *ss = comp_scope_of(c, id);
+        int in_blk = 0;
+        for (int d = parent[id]; d >= 0 && !in_blk; d = parent[d]) {
+          NodeKind dk = nt_kind(nt, d);
+          if (dk == NK_DefNode) break;
+          in_blk = dk == NK_BlockNode || dk == NK_LambdaNode;
+        }
+        if (ss && ss->is_cmethod && ss->def_node >= 0 && !in_blk) continue;
+      }
       reread = rk == NK_SelfNode || rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode;
       /* (an object of the program's, or a box that may hold one) */
       TyKind rt = infer_type(c, r);

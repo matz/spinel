@@ -426,7 +426,7 @@ static int emit_isa_runtime_flag_class(Compiler *c, const NodeTable *nt, const c
         builtin_core_class_slot(eq) == CORE_ENUMERATOR) {
       int te = ++g_tmp;
       buf_printf(b, "({ sp_Enumerator *_t%d = ", te); emit_expr(c, recv, b);
-      buf_printf(b, "; (sp_bool)(_t%d && !_t%d->is_chain && !_t%d->is_product); })", te, te, te);
+      buf_printf(b, "; (sp_bool)(_t%d && !_t%d->is_chain && !_t%d->is_product && !_t%d->is_aseq); })", te, te, te, te);
       return 1;
     }
   }

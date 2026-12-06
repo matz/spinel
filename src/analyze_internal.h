@@ -1357,6 +1357,9 @@ int desugar_toplevel_instance_exec(Compiler *c);
 int desugar_ie_stored_block_self_recv(Compiler *c);   /* instance method: instance_exec(&<stored>) -> self.instance_exec */
 int desugar_binding_lvget(Compiler *c);
 int desugar_step_kwargs(Compiler *c);
+int mark_step_values_use(Compiler *c);
+int an_step_answers_aseq(Compiler *c, int id);
+int desugar_arith_seq_step(Compiler *c);
 int desugar_defined_method_call(Compiler *c);
 int desugar_respond_to_flag(Compiler *c);
 int desugar_respond_to_missing(Compiler *c);
@@ -1365,6 +1368,7 @@ int desugar_call_op_write(Compiler *c);
 int desugar_program_name_op_write(Compiler *c);
 int desugar_gets_sets_lastline(Compiler *c);
 int desugar_argv_global(Compiler *c);
+int desugar_match_last_line(Compiler *c);
 int desugar_reopened_op_write(Compiler *c);
 int desugar_array_at(Compiler *c);
 int desugar_unused_block_arg(Compiler *c);

@@ -433,6 +433,9 @@ static int cplan_reopen_class(TyKind rt) {
   case TY_TIME: case TY_THREAD: case TY_FIBER:
   case TY_ENUMERATOR: case TY_RANDOM: case TY_CLASS:
     return core_of_type(rt);
+  /* (a Range of Strings or Floats, where the reopening's methods take self boxed) */
+  case TY_STR_RANGE: case TY_FLOAT_RANGE:
+    return g_range_self_boxed ? CORE_RANGE : -1;
   default:        return -1;
   }
 }
@@ -1496,7 +1499,13 @@ static int cplan_super_text(Compiler *c, int id, const Scope *s0, const char *bo
   const ClassInfo *ci = &c->classes[s->class_id];
   if (comp_class_is_module(c, ci)) return BSUP_NONE;
   if (builtin_owner_kind(bowner) == BOWN_STRUCT) return BSUP_STRUCT_TEXT;
-  /* (a reopened builtin -- Exception, String, Object -- has its own inspect and to_s behind the program's) */
+  /* (a reopened Array's, Hash's or String's own inspect or to_s is the one the program's replaced: its super is
+     Kernel's, the default text of the value) */
+  int core = is_builtin_reopen(ci->name) ? builtin_core_class_slot(ci->name) : -1;
+  if ((core == CORE_ARRAY || core == CORE_HASH || core == CORE_STRING) && s->class_id == comp_core_class(c, core) &&
+      !s->is_prepend_copy)
+    return BSUP_OBJ_TEXT;
+  /* (any other reopened builtin -- Exception, Object -- keeps the emission it had) */
   if (is_builtin_reopen(ci->name) || ci->is_native_class || ci->nsub_root > 0) return BSUP_NONE;
   return builtin_owner_kind(bowner) == BOWN_KERNEL ? BSUP_OBJ_TEXT : BSUP_NONE;
 }
@@ -1973,7 +1982,7 @@ static int cplan_object_self_path(Compiler *c, int cls, int behind, const char *
 /* Is name an Enumerable method that Array defines itself too, whose Enumerable version answers an Array as Array's
    own does, and which takes no block (a bare super would hand on the caller's)? */
 static int array_enum_super_same(const char *name) {
-  static const char *const names[] = { "first", "take", "drop", NULL };
+  static const char *const names[] = { "first", "take", "drop", "include?", "member?", NULL };
   for (int k = 0; names[k]; k++) if (sp_streq(name, names[k])) return 1;
   return 0;
 }
@@ -2014,6 +2023,12 @@ static BsuperPath cplan_super_path(Compiler *c, int id, const Scope *s, const Sc
   if (self && !st->is_prepend_copy && slot == CORE_ARRAY && array_enum_super_same(uname) &&
       cplan_object_args_spelled(c, id, s, uname, bowner))
     return BSP_OBJECT;
+  /* a reopened Hash's or Range's include? or member?: its super is Enumerable's, which looks among the elements each
+     gives (a Hash's pairs, not its keys): the Array's method over the builtin's to_a (BSP_ELEMENTS) */
+  if (self && !st->is_prepend_copy && (slot == CORE_HASH || slot == CORE_RANGE) &&
+      (sp_streq(uname, "include?") || sp_streq(uname, "member?")) && cplan_super_argc(c, id, s) == 1 &&
+      !(cplan_super_args_shape(c, id, s) & SAS_SPLAT) && cplan_object_args_spelled(c, id, s, uname, bowner))
+    return BSP_ELEMENTS;
   /* (Array's initialize and initialize_copy are rewrite_array_subclass_super's) */
   return comp_ary_root(c, st->class_id) >= 0 && !is_initialize_family(uname) && comp_arysub_builtin_name(c, id, st->class_id, uname) ? BSP_ARRAY : BSP_NONE;
 }
@@ -13993,6 +14008,20 @@ static int body_extend_consts_ready(Compiler *c, int id) {
     if (!body_extend_const_ref_ready(c, av[i], 0)) return 0;
   return ac > 0;
 }
+/* undef_method's and remove_method's limits, as feature_limit words them;
+   codegen refuses a run-time undef or remove in the same words where its
+   names reach a method the run's log cannot take away
+   (dedit_refuse_unsupported) */
+static const char undef_method_why[] =
+  "Module#undef_method is not supported by AOT compilation: methods are resolved "
+  "statically and compiled to direct C calls, so there is no runtime method table to "
+  "undefine an entry in (see docs/limitations.md)";
+static const char remove_method_why[] =
+  "Module#remove_method is supported as a statement of a class or module body; one in a "
+  "block, a method or on a class held in a value is not yet (see docs/limitations.md)";
+const char *cplan_undef_method_why(void) { return undef_method_why; }
+const char *cplan_remove_method_why(void) { return remove_method_why; }
+
 static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *buf, size_t cap) {
   *stop = 1;
   *lx = LX_NONE;
@@ -14109,13 +14138,8 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
       "to a per-object method table, which direct C calls have no room for -- the same "
       "limit as define_singleton_method. Define methods in the class body instead "
       "(see docs/limitations.md)" },
-    { "remove_method",
-      "Module#remove_method is supported as a statement of a class or module body; one in a "
-      "block, a method or on a class held in a value is not yet (see docs/limitations.md)" },
-    { "undef_method",
-      "Module#undef_method is not supported by AOT compilation: methods are resolved "
-      "statically and compiled to direct C calls, so there is no runtime method table to "
-      "undefine an entry in (see docs/limitations.md)" },
+    { "remove_method", remove_method_why },
+    { "undef_method", undef_method_why },
     { "set_trace_func",
       "set_trace_func is not supported by AOT compilation: it requires an interpreter "
       "loop to hook, and compiled code has no such loop (see docs/limitations.md)" },
@@ -14141,6 +14165,9 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
     int rc = -1, rsg = 0;
     if (elab_body_call_version(c, id, &rc, &rsg) >= 0) hit = -1;
   }
+  /* an undef_method or remove_method a class method runs on self with a name the run gives: the run's edit log
+     (dedit_edit_call) */
+  if (hit >= 0 && (is_undef_method_name(name) || is_remove_method_name(name)) && dedit_edit_call(c, id)) hit = -1;
   /* a method-body `extend` / `self.extend` lowered via class-side link cells
      when its return value is unused and every early constant argument has a
      runtime presence guard */
@@ -18304,6 +18331,15 @@ static int ver_copy_unmet(Compiler *c, const ElabVersion *v, int into, int sg, c
   return into >= 0 && mod >= 0 && mod != into && comp_class_is_module(c, &c->classes[mod]) &&
          !elab_version_met(c, into, sg, name, v->v->node);
 }
+/* An entry's else arm that is a class's own constructor (ver_named_else: a bare `new`), on a class under a core
+   class whose instances its own are (an Array's, a Hash's, a String's, a Time's: comp_ary_root): that core class's
+   construction on an instance of the class, as a bare `new` written in its class method is (the early rewrite,
+   an_rewrite_array_subclass_new, which ran before the entry was made). Once the entry's scope holds it. */
+static void ver_else_core_ctor(Compiler *c, int cls, int sg, const char *name, int els) {
+  if (!sg || cls < 0 || els < 0 || !name || !is_new_name(name) || comp_ary_root(c, cls) < 0) return;
+  if (nt_kind(c->nt, els) != NK_CallNode || nt_ref(c->nt, els, "receiver") >= 0 || !sp_streq(nt_str(c->nt, els, "name"), name)) return;
+  an_rewrite_array_subclass_new(c, els);
+}
 static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, int into, int sg, const char *name, int mi, int ar, int mm,
                           int face, int *absent, int *finds, int *anyform) {
   ElabVersion vs[VER_MAX_ARMS];
@@ -18356,9 +18392,11 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
      past all of them, as without one. Versions of more than one visibility ask it with none, -1: what lies past
      them is found whatever theirs, but a method behind them that answers only for their visibility, super's
      or a reader's, is not told, and the last is kept; on a builtin's chain too for initialize, whose builtin
-     answer ver_named_kind gives: ver_init_else_kind) */
+     answer ver_named_kind gives: ver_init_else_kind, and for a class's `new`, whose else arm is the class's own
+     constructor, a core class's under it too) */
   if (q && nd && (vis || !ct_versioned_string_reader(c, rcls, sg, name)) &&
       (!ver_builtin_chain(c, rcls, sg, name, ar, blk) || (!sg && is_initialize_name(name)) ||
+       (sg && is_new_name(name) && rcls >= 0 && !comp_class_is_module(c, &c->classes[rcls])) ||
        (!sg && vs[nd - 1].v->may && !builtin_object_method_known(name) && !builtin_instance_name_known(name)) ||
        (!sg && is_method_missing_method(name) && class_is_blank_slate(c, rcls))))
     kind = ver_named_kind(q, rcls, sg, name, dto, nd, vs[nd - 1].hist, vis ? vs[0].v->vis : -1, ar, blk, mm, 0);
@@ -18403,6 +18441,7 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
       arm[k].stmt = 1 + call;
     }
   int e = ver_entry_emit(c, into, sg, name, ar, blk, spliced, arm, to, face ? avis : NULL, na, fallback, els, 0);
+  if (e >= 0) ver_else_core_ctor(c, into, sg, name, els);
   if (e >= 0 && els >= 0 && (kind == VK_BASIC_MM || priv_else)) {
     nt_node_set_int((NodeTable *)c->nt, c->scopes[e].def_node, "vk_basic_mm", 1);
     if (kind == VK_BASIC_MM) {
@@ -19482,6 +19521,7 @@ static void ver_named_make(Compiler *c, const VerNamed *w) {
   static const char *const at[] = { "node_line", "node_file", "node_col" };
   for (int i = 0; i < 3; i++) nt_node_set_int(nt, els, at[i], nt_int(nt, like, at[i], 0));
   int e = ver_entry_emit(c, w->cls, w->sg, w->name, w->ar, w->blk, spliced, arm, to, NULL, w->refuse ? 0 : nv, last, els, 0);
+  if (e >= 0 && !w->refuse) ver_else_core_ctor(c, w->cls, w->sg, w->name, els);
   c->scopes[e].entry = ENTRY_NAMED;
   if (!w->refuse && w->els == VK_BASIC_MM) {
     nt_node_set_int(nt, c->scopes[e].def_node, "vk_basic_mm", 1);

@@ -1,0 +1,25 @@
+"a"
+"b"
+"ab"
+97
+98
+"ab"
+97
+98
+"ab"
+"a"
+"b"
+"ab"
+undefined method 'chars' for an instance of Array
+undefined method 'bytes' for an instance of Array
+undefined method 'codepoints' for an instance of Array
+"x"
+"y"
+"xy"
+120
+121
+"xy"
+"x"
+"y"
+2
+undefined method 'chars' for an instance of Integer

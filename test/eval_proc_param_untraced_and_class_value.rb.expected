@@ -1,0 +1,16 @@
+[5, "A7"]
+["A7", 7, 5]
+A
+7
+Object
+7
+A
+"A7"
+A
+[A, 3]
+A
+42
+"undefined method 'class_eval' for an instance of A"
+"undefined method 'class_eval' for nil"
+"A7"
+2

@@ -1,0 +1,38 @@
+"cmp"
+"cmp"
+"cmp"
+"cmp"
+"cmp"
+"cmp"
+"cmp"
+"num"
+"num"
+"num"
+"num"
+"num"
+["ker", "obj"]
+["ker", "obj"]
+["ker", "obj"]
+["ker", "obj"]
+["ker", "obj"]
+["ker", "obj"]
+["ker", "obj"]
+["ker", "obj"]
+"enum"
+"enum"
+"enum"
+["num", ["num", "num"]]
+["str", ["str", "str"]]
+["num", ["num", "num"]]
+["cmp", ["cmp", "cmp"]]
+["num", ["num", "num"]]
+["cmp", ["cmp", "cmp"]]
+["num", ["num", "num"]]
+true
+"cmp zero?"
+true
+[true, true, true]
+true
+"num"
+"str"
+"cmp"

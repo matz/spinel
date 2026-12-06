@@ -94,6 +94,7 @@
   X(FIBER, "Fiber", -179, BC_CLASS) \
   X(MATCHDATA, "MatchData", -180, BC_CLASS) \
   X(ENCODING, "Encoding", 0, BC_CLASS | BC_TAGGED) \
+  X(ENUMERATOR_ARITHMETICSEQUENCE, "Enumerator::ArithmeticSequence", 0, BC_CLASS) \
   X(ENUMERATOR_CHAIN, "Enumerator::Chain", 0, BC_CLASS) \
   X(ENUMERATOR_LAZY, "Enumerator::Lazy", 0, BC_CLASS) \
   X(ENUMERATOR_PRODUCT, "Enumerator::Product", 0, BC_CLASS) \

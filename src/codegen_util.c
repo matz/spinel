@@ -4633,6 +4633,16 @@ static int const_class_slot_held(Compiler *c, int id, int r) {
          const_path_on_class_value(c, r, repr_of(c, nt_ref(nt, r, "parent")).as_ty) &&
          repr_is_strbuf(repr_of(c, r)) && !sb_shadowed_reader(c, r);
 }
+/* Is constant read r one of a constant that may be unset and that names one
+   class wherever it is set (`CX = Leaf if cond`)? A call on it is planned
+   on that class and names it without reading the constant, so the read's
+   presence test runs ahead of the call (const_recv_hold); a constant of
+   more than one class is read by its call, which tests it there. */
+static int const_unset_alias_recv(Compiler *c, int r) {
+  if (!const_has_flag(comp_const_at(c, r)) || const_node_class_index(c, r) < 0) return 0;
+  int core = -1;
+  return elab_class_ref_at(c, r, &core) >= 0 || elab_class_ref_one(c, r) >= 0;
+}
 /* A call on a flagged constant read through a receiver that runs (`pick::BUF
    << "y"`): the receiver and the flag test run once, into a pointer to the
    slot, and the call reads and writes through it (the lowering of a String
@@ -4646,7 +4656,9 @@ static int const_recv_hold(Compiler *c, int id, Buf *b, int *holds_slot, int stm
   if (holds_slot) *holds_slot = 0;
   /* Class receivers can be folded away by constructors and reflection. */
   if (r >= 0 && an_const_read_keeps_class(c, r) && const_value_recv(c, r) < 0 &&
-      !view_const_read_done(c, r) && (!an_const_read_is_value(c, r) || cplan_const_user(c, id, r, 0).mi >= 0) && emit_const_read_stmt(c, r, b, 0)) {
+      !view_const_read_done(c, r) &&
+      (!an_const_read_is_value(c, r) || cplan_const_user(c, id, r, 0).mi >= 0 || const_unset_alias_recv(c, r)) &&
+      emit_const_read_stmt(c, r, b, 0)) {
     return view_push_const_read(c, r);
   }
   if (r < 0 || nt_kind(nt, r) != NK_ConstantPathNode || view_const_slot(c, r)) return -1;

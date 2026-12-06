@@ -15365,7 +15365,7 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
     if (sp_streq(name, "each") && block < 0) {  /* external enumerator, or to_a materialize */
       int t = ++g_tmp;
       /* an endless range is walked as it is read: the step-1 Enumerator */
-      if (repr_of(c, id).as_ty == TY_ENUMERATOR && range_lit_endless(c, recv)) {
+      if (repr_of(c, id).as_ty == TY_ENUMERATOR && range_lit_endless_each(c, recv)) {
         buf_printf(b, "({ sp_Range _t%d = ", t); emit_expr(c, recv, b);
         buf_printf(b, "; sp_range_endless_step(sp_box_int(_t%d.first), sp_box_int(1)); })", t);
         return 1;
@@ -16499,8 +16499,10 @@ static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, 
     }
     /* (one representation: a String answer keeps the face the typed
        emitter gave it, which the consumer reads through the face macros) */
+    /* (a String answer and a user object, whose C type c_type_name does
+       not carry, take the type of the call) */
     else buf_printf(val, "({ %s _t%d = %s; %s; _t%d; })",
-                    (ty_is_string(nat)) ? "__auto_type" : c_type_name(nat),
+                    ty_is_string(nat) || !c_type_name(nat) ? "__auto_type" : c_type_name(nat),
                     tr, call, wb.p, tr);
     free(wb.p);
   }
@@ -16787,6 +16789,7 @@ int face_args_misfit(Compiler *c, int id, unsigned kind) {
    raises the NoMethodError the call raised before. Answers 0 when no arm
    survives, and the call falls through to the arms after this one. */
 static int g_endless_step_node = -1;   /* the boxed step re-entering the face (endless Range check above) */
+static int g_aseq_step_node = -1;      /* the boxed step re-entering its own emission (arithmetic sequence check) */
 static int emit_face_switch(Compiler *c, int id, unsigned own, Buf *b) {
   const NodeTable *nt = c->nt;
   char name[128];   /* kept, not borrowed: an arm's re-entry may rename the node (see emit_face_arm) */
@@ -20305,6 +20308,43 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
        whose Range arm materializes and cannot fill an endless one; any other
        receiver takes the face as before. The argument is read in either
        branch, so only one without effects. */
+    /* A blockless step(limit), step(limit, by) or `% n` on a boxed receiver,
+       read as itself (not by a step_values_consumer): a number, or an Integer
+       or Float Range, answers the Enumerator::ArithmeticSequence
+       (sp_aseq_boxed_step), asked at run time ahead of the face; any other
+       receiver takes the face as before. The receiver and the arguments are
+       read once, into the prelude, in the order written. Not a call the plan
+       gives a method of the program's. */
+    if (kinds && (sp_streq(name, "step") || sp_streq(name, "%")) && (argc == 1 || argc == 2) && !has_blk &&
+        g_aseq_step_node != id && !nt_int(nt, id, "step_vals", 0) && nt_argv_kwh(nt, argv, argc) < 0 &&
+        cplan_user(c, id).dispatch == CP_NONE &&
+        nt_kind(nt, argv[0]) != NK_SplatNode && (argc < 2 || nt_kind(nt, argv[1]) != NK_SplatNode) &&
+        repr_of(c, id).kind == RK_BOXED) {
+      int tv = ++g_tmp, tr = ++g_tmp;
+      int form = (int)nt_int(nt, id, "aseq_form", 0);
+      form = form ? (form & 0x7f) : argc;
+      if (sp_streq(name, "%") || nt_int(nt, id, "step_pct", 0)) form |= 0x40;
+      /* (the re-entry reads them there) */
+      tv = hold_operand_pre(c, recv, TY_POLY, 1, tv, 1);
+      int slot = view_bind_temp(recv, tv);
+      for (int k = 0; k < argc; k++) hold_and_bind_pre(c, argv[k], 1);
+      int sv = g_aseq_step_node; g_aseq_step_node = id;
+      Buf fb; memset(&fb, 0, sizeof fb);
+      Buf ab; memset(&ab, 0, sizeof ab);
+      int ok = emit_poly_call(c, id, &fb);
+      g_aseq_step_node = sv;
+      emit_boxed(c, argv[0], &ab);
+      buf_puts(&ab, ", ");
+      if (argc > 1) emit_boxed(c, argv[1], &ab); else buf_puts(&ab, "sp_box_nil()");
+      view_unbind(slot);
+      if (ok) {
+        buf_printf(b, "({ sp_RbVal _t%d; if (!sp_aseq_boxed_step(_t%d, %s, %d, &_t%d)) _t%d = %s; _t%d; })",
+                   tr, tv, ab.p ? ab.p : "", form, tr, tr, fb.p ? fb.p : "sp_box_nil()", tr);
+        free(fb.p); free(ab.p);
+        return 1;
+      }
+      free(fb.p); free(ab.p);
+    }
     /* (`r % n` is Range#step(n) by another name) */
     if (kinds && (kinds & (kinds - 1)) && (sp_streq(name, "step") || sp_streq(name, "%")) && argc == 1 && !has_blk &&
         g_endless_step_node != id && !subtree_has_side_effect(c, argv[0]) &&
@@ -21290,6 +21330,9 @@ static void emit_native_object_protocol_text(Compiler *c, const char *name, TyKi
   else if (rt == TY_EXCEPTION && !is_eql && !is_equal) fn = "sp_exc_eq";
   else if (rt == TY_IO && !is_eql && !is_equal) fn = "sp_io_eq";
   else if (rt == TY_MATCHDATA && !is_eql && !is_equal) fn = "sp_MatchData_eq";
+  /* (two arithmetic sequences by their begin, end, step and exclude_end?;
+     any other Enumerator only to itself) */
+  else if (rt == TY_ENUMERATOR && !is_equal) fn = "sp_aseq_eq";
   int t = ++g_tmp;
   /* receiver, then operand, into temps; then the test (negated for !=) */
   buf_printf(b, "({ %s _t%d = %s; ", cty, t, r);

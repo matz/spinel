@@ -169,3 +169,34 @@ gen_dyn_const 24 > "$tmp/dc24.rb"
 dca=$(measure_total "$tmp/dc12.rb" "$tmp/dc12.c")
 dcb=$(measure_total "$tmp/dc24.rb" "$tmp/dc24.c")
 check_ratio "dynamic diamond constant-candidate compile work" "$dca" "$dcb" 6.00
+
+# A diamond whose includes are all under a run-time condition: the guard of
+# the module at the bottom, in each module above it, joins each include that
+# hands it on under that include's own condition, so a guard written out in
+# full held two copies of the level below and doubled per level (14x the C
+# per four levels). The work counts do not see the text, so this leg
+# compares the bytes of the C: the guards of the n^2 pairs of modules, each
+# of a bounded size (anc_guard_named), 3.2x at 2x the depth.
+gen_cond_diamond() {
+  n=$1
+  printf 'module KLeaf; end\nmodule KOther; end\n'
+  printf 'module KA0; include KLeaf if ARGV.size == 0; end\n'
+  printf 'module KB0; include KOther if ARGV.size > 5; end\n'
+  i=1
+  while [ "$i" -le "$n" ]; do
+    prev=$((i - 1))
+    printf 'module KA%s; include KA%s if ARGV.size < 3; include KB%s if ARGV.size < 4; end\n' "$i" "$prev" "$prev"
+    printf 'module KB%s; include KA%s if ARGV.size < 2; include KB%s if ARGV.size < 5; end\n' "$i" "$prev" "$prev"
+    i=$((i + 1))
+  done
+  printf 'class KTop; include KA%s if ARGV.size < 6; end\n' "$n"
+  printf 'p KTop.include?(KLeaf), KTop.include?(KOther), KTop.ancestors.size\n'
+}
+
+gen_cond_diamond 12 > "$tmp/cd12.rb"
+gen_cond_diamond 24 > "$tmp/cd24.rb"
+measure_total "$tmp/cd12.rb" "$tmp/cd12.c" > /dev/null
+measure_total "$tmp/cd24.rb" "$tmp/cd24.c" > /dev/null
+cda=$(wc -c < "$tmp/cd12.c")
+cdb=$(wc -c < "$tmp/cd24.c")
+check_ratio "all-conditional diamond C bytes" "$cda" "$cdb" 4.50

@@ -228,6 +228,23 @@ int reopened_owns(Compiler *c, int id, const char *cls, const char *name);
 int bool_side_responds(Compiler *c, int id, const char *qm, int include_all, int foldable, int *ta, int *fa);
 int private_answer_overridden(Compiler *c, const char *qm, TyKind rt);
 int refl_md_dynamic_used(Compiler *c);
+/* An undef_method or remove_method a class method runs on self with a name the run gives (codegen_call_class.c):
+   the call (1 an undef, 2 a remove), whether the program has one, the run's side (the edit log and the
+   method_defined? table's reader of it, written after sp_class_ancestors), and the call's code (0 where it is none
+   of them) */
+int dedit_edit_call(Compiler *c, int id);
+int dedit_edit_used(Compiler *c);
+void emit_dedit_runtime(Compiler *c, Buf *b);
+int emit_dedit_undef(Compiler *c, int id, Buf *b);
+/* ...the sites it reaches: whether the program has one (read where the code
+   is written), a guarded method's entry check (spliced: into a call, which
+   cannot hand a removed method's call on), an observer call that reads the
+   log (0 where call id is none), and sp_dedit_supported, written after the
+   program's code */
+int dedit_on(Compiler *c);
+void emit_dedit_entry(Compiler *c, const Scope *s, const char *self, int spliced, Buf *b);
+int emit_dedit_observer(Compiler *c, int id, Buf *b);
+void emit_dedit_late(Compiler *c, Buf *b);
 /* The version cells the method_defined? table's guarded rows read, each
    passed to keep: none where the table is not written (ver_cells_settle) */
 void refl_md_table_cells(Compiler *c, void (*keep)(Compiler *, const char *));

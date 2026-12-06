@@ -79,17 +79,18 @@ class Delegator < BasicObject
   #
   # Handles the magic of delegation through +__getobj__+.
   #
-  # spinel: no ruby2_keywords (keywords forward with the splat as they are)
-  def method_missing(m, *args, &block)
+  # spinel: keywords are taken as **kw and passed on as keywords, where 0.6.1
+  # marks the method ruby2_keywords
+  def method_missing(m, *args, **kw, &block)
     r = true
     target = self.__getobj__ {r = false}
 
     if r && target_respond_to?(target, m, false)
-      target.__send__(m, *args, &block)
+      target.__send__(m, *args, **kw, &block)
     # spinel: no Kernel.instance_method(m).bind_call(self, ...) fallback (an
     # UnboundMethod bound at run time): a name the target lacks raises
     else
-      super(m, *args, &block)
+      super(m, *args, **kw, &block)
     end
   end
 
@@ -339,10 +340,10 @@ class SimpleDelegator < Delegator
 end
 
 def Delegator.delegating_block(mid) # :nodoc:
-  lambda do |*args, &block|
+  lambda do |*args, **kw, &block|
     target = self.__getobj__
-    target.__send__(mid, *args, &block)
-  end # spinel: no .ruby2_keywords on the proc
+    target.__send__(mid, *args, **kw, &block)
+  end # spinel: keywords as **kw, where 0.6.1 calls .ruby2_keywords on the proc
 end
 
 #

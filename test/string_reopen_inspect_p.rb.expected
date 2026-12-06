@@ -1,0 +1,25 @@
+S"abc"
+[S"a", S"b"]
+{S"k" => S"v", s: S"t"}
+#<struct P name=S"st", n=2>
+#<Foo:XX @s=S"iv", @n=1>
+S"pp"
+[S"x"]
+S"abc"
+[S"q", :r, nil, 1.5]
+S"s"
+S"S\"s\""
+:sym
+nil
+1
+S"mutable"
+plain
+[S"e"]
+S"a\nb"
+S"late"
+S"poly"
+3
+S"a"
+S"b"
+S"ret"
+ret

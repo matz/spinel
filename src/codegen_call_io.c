@@ -2465,7 +2465,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
       int is_puts = sp_streq(name, "puts");
       /* An empty `print` (argc == 0, not puts) would emit an empty `({ })`,
          which is not a valid statement-expression; skip the block entirely. */
-      if (argc > 0 || is_puts) {
+      if (argc > 0 || is_puts || g_uses_ors) {
         emit_indent(g_pre, g_indent);
         buf_puts(g_pre, "({ ");
         for (int k = 0; k < argc; k++) {
@@ -2589,9 +2589,13 @@ int emit_call_handle_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       int tf = ++g_tmp, tl = ++g_tmp;
       buf_printf(b, "({ int _t%d = ", tf);
       emit_kw_flag(c, chomp_kw, b);
-      buf_printf(b, "; const char *_t%d = sp_argf_gets(); SP_GC_ROOT_STR(_t%d);"
-                    " _t%d && _t%d && sp_str_byte_len(_t%d) > 0 && _t%d[sp_str_byte_len(_t%d) - 1] == '\\n'"
-                    " ? sp_str_chomp(_t%d) : _t%d; })", tl, tl, tl, tf, tl, tl, tl, tl, tl);
+      if (g_writes_rs)   /* (the separator it read by, an assigned `$/`) */
+        buf_printf(b, "; const char *_t%d = sp_argf_gets(); SP_GC_ROOT_STR(_t%d); _t%d ? sp_gets_chomp_rs(_t%d) : _t%d; })",
+                   tl, tl, tf, tl, tl);
+      else
+        buf_printf(b, "; const char *_t%d = sp_argf_gets(); SP_GC_ROOT_STR(_t%d);"
+                      " _t%d && _t%d && sp_str_byte_len(_t%d) > 0 && _t%d[sp_str_byte_len(_t%d) - 1] == '\\n'"
+                      " ? sp_str_chomp(_t%d) : _t%d; })", tl, tl, tl, tf, tl, tl, tl, tl, tl);
       return 1;
     }
     if (is_line_read(name)) { buf_puts(b, "sp_argf_gets()"); return 1; }

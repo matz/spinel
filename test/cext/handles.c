@@ -185,8 +185,12 @@ int main(void) {
         sp_RbVal v = sp_cext_rbval(many[i]);
         assert(*(long *)v.v.p == i && sp_cext_value(v) == many[i]);
     }
+    size_t grown = sp_cext_handle_capacity();
     sp_cext_arena_restore(outer);
     for (int i = 0; i < 256; ++i) sp_gc_collect();
     assert(sp_cext_handle_count() == 1); /* the Ruby-rooted object above */
+    sp_gc_full_next = 1;
+    sp_gc_collect();
+    assert(sp_cext_handle_capacity() < grown);
     puts("cext-gc-test: pass");
 }

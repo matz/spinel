@@ -10718,6 +10718,7 @@ static int extend_cells_set(Compiler *c, int ci, int mod, int list, int stmt, in
   return first;
 }
 static int cmethod_reaches_class_ivar(Compiler *c, int mi, int def_cls, int depth);
+static int cmethod_copy_behind_extend(Compiler *c, int mi, int def_cls, int ci, const char *name);
 static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int prepend, int plain, int *cells, int body_ext) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   int did_clone = 0;
@@ -10838,11 +10839,18 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
     }
     else if (!ver && !gver && cells && c->classes[ci].parent >= 0 &&
              (behind_mi = comp_cmethod_in_chain(c, c->classes[ci].parent, src->name, NULL)) >= 0 &&
-             !(body_ext && cmethod_reaches_class_ivar(c, behind_mi, c->scopes[behind_mi].class_id, 0)))
+             !(body_ext && cmethod_reaches_class_ivar(c, behind_mi, c->scopes[behind_mi].class_id, 0))) {
       /* no class method of the class's own, but one it inherits: until the
          reopening's statement has run, a call reaches that one, which the
          copy's super reaches */
       guard = prepend_cell(c, &cells[cell_owner]);
+      /* (one that reads class-level @ivars, ci's when it runs with self ci: ci's copy of it, behind the name) */
+      if (cmethod_reaches_class_ivar(c, behind_mi, c->scopes[behind_mi].class_id, 0)) {
+        int cp = cmethod_copy_behind_extend(c, behind_mi, c->scopes[behind_mi].class_id, ci, src->name);
+        if (cp >= 0) behind_mi = cp;
+        src = &c->scopes[ms];
+      }
+    }
     else if (!ver && !gver && cells && body_ext) {
       /* method-body extend with no class method behind it, or an inherited one that reads class-level @ivars
          (which are ci's when it runs with self ci): a super stand-in so the guard entry's else arm raises
@@ -11884,6 +11892,24 @@ static void specialize_cmethod_for(Compiler *c, int mi, const char *as, int def_
   if (!cell && comp_cmethod_in_class(c, ci, as) >= 0) return;
   cmethod_copy_into(c, mi, as, def_cls, ci, cell, behind);
 }
+/* ...behind the copy an extend of ci makes of `name`, for a call that runs ahead of the extend: under a hidden
+   name of ci's (`__inc <n> m`), which the call reaches by the inherited method's version (comp_method_version)
+   or the guard entry's else arm, as an earlier extend's copy a later one renames (mixin_copies_rename). Once
+   made, ci keeps it. Its index, -1 for none */
+static int cmethod_copy_behind_extend(Compiler *c, int mi, int def_cls, int ci, const char *name) {
+  int def = c->scopes[mi].def_node;
+  for (int s = 0; s < c->nscopes; s++)
+    if (c->scopes[s].class_id == ci && c->scopes[s].is_cmethod && c->scopes[s].def_node == def &&
+        c->scopes[s].shadow == SHADOW_INC && sp_streq(comp_scope_user_name(&c->scopes[s]), name)) return s;
+  char hidden[256], user[256];
+  snprintf(user, sizeof user, "%s", name);
+  snprintf(hidden, sizeof hidden, "__inc %d %s", c->classes[ci].prep_shadow_count++, user);
+  int at = c->nscopes;
+  cmethod_copy_into(c, mi, hidden, def_cls, ci, 0, -1);
+  if (c->nscopes <= at || c->scopes[at].class_id != ci || c->scopes[at].def_node != def) return -1;
+  comp_scope_set_shadow(c, at, SHADOW_INC, user);
+  return at;
+}
 /* ...the copy itself, as `as`, whatever ci holds of that name: a later
    version of a module's method an extend copies is a version of the
    earlier one's copy (mixin_prev_version) */
@@ -12302,7 +12328,15 @@ void specialize_inherited_cls_new(Compiler *c) {
       if (sp_streq(mname, "new")) continue;
       if (call_target(c, id, ci, mname, CT_OWN | CT_CMETHOD, NULL) >= 0) continue;  /* defined on ci */
       MethodLookup ml = { .def_class = -1 };
-      int mi = call_target(c, id, ci, mname, CT_CMETHOD, &ml), def_cls = ml.def_class;
+      int mi = call_target(c, id, ci, mname, CT_CMETHOD, &ml), def_cls = ml.def_class, ext = -1;
+      /* (a copy an extend of ci makes, which the ask of ci's own above found the call ahead of: the method ci
+         inherits answers the call, as the parent's ask at the call tells) */
+      if (mi >= 0 && def_cls == ci && c->scopes[mi].is_extend_copy && !c->scopes[mi].mixin_guarded &&
+          c->classes[ci].parent >= 0) {
+        ext = mi;
+        ml = (MethodLookup){ .def_class = -1 };
+        mi = call_target(c, id, c->classes[ci].parent, mname, CT_CMETHOD, &ml); def_cls = ml.def_class;
+      }
       if (mi < 0 || def_cls == ci) continue;                   /* not inherited */
       /* The nearest inherited copy may itself be a fresh specialization built
          this pass for an INTERMEDIATE subclass (index >= snap); specializing
@@ -12321,7 +12355,8 @@ void specialize_inherited_cls_new(Compiler *c) {
       /* Clone mi for ci and, transitively, the inherited intermediates it reaches
          (#1451). nscopes growth below stands in for the old did_clone flag. */
       comp_scope_batch_end();
-      specialize_cmethod_for(c, mi, NULL, def_cls, ci, 0, -1);
+      if (ext >= 0) cmethod_copy_behind_extend(c, mi, def_cls, ci, c->scopes[ext].name);
+      else specialize_cmethod_for(c, mi, NULL, def_cls, ci, 0, -1);
       comp_scope_batch_begin(c);
     }
   }
@@ -13949,6 +13984,11 @@ static void pivs_each_pair(Compiler *c, const int *av, int ac, char *set, int de
       if (nt_kind(c->nt, ev[e]) == NK_AssocNode) pivs_value(c, nt_ref(c->nt, ev[e], "value"), set, depth + 1);
   }
 }
+/* Is class k the program's reopening of Hash or Array, whose instance
+   methods' self a Hash origins query follows to their callers' receivers? */
+static int pivs_reopen_self_class(Compiler *c, int k) {
+  return k >= 0 && (sp_streq(c->classes[k].name, "Hash") || sp_streq(c->classes[k].name, "Array"));
+}
 /* Positional parameter `pn` of method scope `s` (a required one or an
    optional one ahead of any rest), rebound nowhere: the argument each call
    of the method's name passes there, or its default. A Symbol of the name
@@ -14122,6 +14162,16 @@ static int pivs_param(Compiler *c, Scope *s, const char *pn, char *set, int dept
     if (!pn) {
       int r = nt_ref(nt, u, "receiver");
       Scope *us = comp_scope_of(c, u);
+      /* (a receiverless call in another instance method of the same
+         reopened Hash or Array has that method's self, its callers'
+         receivers; in the method itself, the same self) */
+      if (r < 0 && us && us->class_id >= 0 && us->class_id == s->class_id && !us->is_cmethod &&
+          c->pivs->hash_mode == 1 && pivs_reopen_self_class(c, s->class_id)) {
+        if (us == s || !us->reachable) continue;
+        if (depth > 8) return 0;
+        if (!pivs_param(c, us, NULL, set, depth + 1, 0)) return 0;
+        continue;
+      }
       if (r < 0 && us && us->class_id >= 0) return 0;
       if ((nt_is_const_ref_kind(nt_kind(nt, r))) &&
           const_node_class_index(c, r) >= 0) continue;
@@ -14688,6 +14738,11 @@ static int pivs_value_walk(Compiler *c, int v, char *set, int depth) {
       if (!s || s->is_cmethod || s->class_id < 0) return 0;
       /* Object's boxed self is not bounded by the recorded class parents. */
       if (is_object_root(c->classes[s->class_id].name))
+        return !s->reachable || pivs_param(c, s, NULL, set, depth, 0);
+      /* A reopened Hash's or Array's self, in a Hash origins query, is the
+         Hash or Array each call of the method's name has as its receiver:
+         a store through self widens those as one through a parameter does */
+      if (c->pivs->hash_mode == 1 && pivs_reopen_self_class(c, s->class_id))
         return !s->reachable || pivs_param(c, s, NULL, set, depth, 0);
       for (int k = 0; k < c->nclasses; k++)
         if (k == s->class_id || is_descendant(c, k, s->class_id)) set[k] = 1;
@@ -15576,6 +15631,13 @@ static int infer_struct_aset_call(Compiler *c, int id, NilWrites *writes, Struct
   return changed;
 }
 
+/* A replace through another box keeps its run-time conversion into the
+   typed original; through a reopened Hash's self it widens the callers'
+   Hashes, as transform_keys! there is `replace(transform_keys { })`. */
+static int replace_off_self(const NodeTable *nt, int id, int recv) {
+  const char *nm = nt_str(nt, id, "name");
+  return nm && sp_streq(nm, "replace") && nt_kind(nt, recv) != NK_SelfNode;
+}
 /* A store through a bounded box types the original Hashes, so every alias
    observes the store. An unbounded answer changes no Hash. The store
    decides from settled types: until the re-narrow it is only noted as held
@@ -15586,7 +15648,11 @@ static int infer_hash_aset_call(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver"), a = nt_ref(nt, id, "arguments"), ac = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
   if (recv < 0 || infer_type(c, recv) != TY_POLY) return 0;
-  int merge = is_hash_merge_bang(nt_str(nt, id, "name")), known = 0;
+  if (replace_off_self(nt, id, recv)) return 0;
+  /* (replace splices the other Hash's keys and values in, as a merge! does:
+     transform_keys! is `replace(transform_keys { })`) */
+  const char *anm = nt_str(nt, id, "name");
+  int merge = is_hash_merge_bang(anm) || (anm && sp_streq(anm, "replace")), known = 0;
   if (merge) {
     if (ac < 1 || nt_ref(nt, id, "block") >= 0) return 0;
     for (int i = 0; i < ac; i++) {
@@ -15689,7 +15755,7 @@ int infer_ivar_types(Compiler *c) {
         if (cn) {
           char sb[256];
           keep = sp_streq(cn, "instance_variable_set") || is_store_alias(cn) ||
-                 is_hash_merge_bang(cn) ||
+                 is_hash_merge_bang(cn) || sp_streq(cn, "replace") ||
                  (nt_ref(nt, id, "receiver") >= 0 && setter_base_name(cn, sb, sizeof sb));
         }
       }
@@ -15934,7 +16000,7 @@ int infer_ivar_types(Compiler *c) {
         if (infer_struct_aset_call(c, id, &nilw, &aset)) changed = 1;
         continue;
       }
-      if (is_hash_merge_bang(nt_str(nt, id, "name"))) {
+      if (is_hash_merge_bang(nt_str(nt, id, "name")) || sp_streq(nt_str(nt, id, "name"), "replace")) {
         if (infer_hash_aset_call(c, id)) changed = 1;
         continue;
       }

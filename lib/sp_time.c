@@ -359,6 +359,19 @@ static sp_Time sp_timev_civil_dz(int64_t y, int64_t mo, int64_t d, int64_t h, in
   return sp_timev_new(y, mo, d, h, mi, sec);
 }
 
+/* The time of a string Time.new reads, after the date: one blank or one
+   `T`, then HH:MM:SS with two digits each, as CRuby takes it. The length
+   read, or 0 when p is not that shape. */
+static int sp_time_str_hms(const char *p, int *h, int *mi, int *sec) {
+  if (*p != ' ' && *p != 'T') return 0;
+  p++;
+  for (int i = 0; i < 8; i++)
+    if (i == 2 || i == 5 ? p[i] != ':' : !(p[i] >= '0' && p[i] <= '9')) return 0;
+  *h = (p[0] - '0') * 10 + (p[1] - '0');
+  *mi = (p[3] - '0') * 10 + (p[4] - '0');
+  *sec = (p[6] - '0') * 10 + (p[7] - '0');
+  return 9;
+}
 static sp_Time sp_timev_parse_dz(const char *s, int dz, int64_t doff) {SP_GC_ROOT_STR(s);
   const char *sp_sprintf(const char *fmt, ...);  /* generated TU */
   int y, mo, d, h, mi, sec, n = 0;
@@ -380,8 +393,10 @@ static sp_Time sp_timev_parse_dz(const char *s, int dz, int64_t doff) {SP_GC_ROO
   const char *p = s + n;
   if (*p == 0)
     sp_raise_cls("ArgumentError", "no time information");
-  n = 0;
-  if (sscanf(p, " %2d:%2d:%2d%n", &h, &mi, &sec, &n) != 3 || n == 0)
+  /* the date and the time are apart by one blank, or by one `T`
+     ("2001-02-03T04:05:06", ISO 8601), as CRuby 3.3 and later read them */
+  n = sp_time_str_hms(p, &h, &mi, &sec);
+  if (n == 0)
     sp_raise_cls("ArgumentError", sp_sprintf("can't parse: \"%s\"", s));
   p += n;
   int32_t nsec = 0;
@@ -428,8 +443,8 @@ int sp_time_str_has_zone(const char *s) {
   int y, mo, d, h, mi, sec, n = 0;
   if (!s || sscanf(s, "%4d-%2d-%2d%n", &y, &mo, &d, &n) != 3 || n == 0) return 0;
   const char *p = s + n;
-  n = 0;
-  if (sscanf(p, " %2d:%2d:%2d%n", &h, &mi, &sec, &n) != 3 || n == 0) return 0;
+  n = sp_time_str_hms(p, &h, &mi, &sec);
+  if (n == 0) return 0;
   p += n;
   if (*p == '.') { p++; while (*p >= '0' && *p <= '9') p++; }
   while (*p == ' ') p++;

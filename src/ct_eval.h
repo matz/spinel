@@ -179,4 +179,7 @@ void ct_env_ran(CtEnv *e, const char *cls, const char *meth);
    with the effects that ran so far before it */
 void ct_env_free(CtEnv *e);
 
+/* is nm a method that reads its receiver and changes nothing of it */
+int ct_readonly_call(const char *nm);
+
 #endif

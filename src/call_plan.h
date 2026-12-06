@@ -43,8 +43,18 @@ typedef enum {
 
 /* The call path a super into a builtin is lowered to (CallPlan.bpath): an Array, Hash, String or Time subclass's
    own, a Kernel module function's bare call, a module prepended into a builtin, a plain class's Object method,
-   or none (the plan's arm, bsuper) */
-typedef enum { BSP_NONE, BSP_ARRAY, BSP_KERNEL, BSP_PREPENDED, BSP_OBJECT } BsuperPath;
+   a reopened Hash's or Range's search among its elements (Enumerable's include?: the Array's over to_a), or none
+   (the plan's arm, bsuper) */
+typedef enum { BSP_NONE, BSP_ARRAY, BSP_KERNEL, BSP_PREPENDED, BSP_OBJECT, BSP_ELEMENTS } BsuperPath;
+/* A Range of Strings or Floats reaches a method the program defines in Range: every method of the reopening then
+   takes self boxed (repr_self_boxed), where an Integer Range alone is handed by value. The inference fixpoint
+   latches it at the head of the first round that types such a call (an_latch_range_self_boxed, analyze.c): a
+   literal Range's call is seen before any type is bound, one that flows through a slot on the round its slot is
+   typed. It never swings back. */
+extern int g_range_self_boxed;
+/* Is a value of kind t a Range the program's reopening of Range runs its methods on: an Integer Range, and a Range
+   of Strings or Floats where the methods take self boxed? */
+int ty_range_reopened(TyKind t);
 
 /* which decision refuses it, in the order codegen meets them: the prepasses
    before any emission, then the emitters' own */
@@ -1277,6 +1287,10 @@ CallPlan cplan_refuse(Compiler *c, int id);
 /* the documented-limit family: the node's message or NULL; *stop 0 when
    a limit down the receiver chain is the one to report */
 const char *cplan_feature_why(Compiler *c, int id, int *stop, char *buf, size_t cap);
+/* Module#undef_method's and Module#remove_method's limits in feature_limit's words (codegen's refusal of a
+   run-time undef or remove says the same) */
+const char *cplan_undef_method_why(void);
+const char *cplan_remove_method_why(void);
 int cplan_record_sclass_early(Compiler *c, int id);
 
 /* The plan of the same call read in a context the node does not carry

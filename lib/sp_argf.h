@@ -16,6 +16,9 @@ extern sp_Argv sp_argv;               /* defined in the generated TU */
 
 typedef struct { FILE *cur; int started; const char *fname; } sp_Argf;
 extern sp_Argf sp_argf_obj;            /* defined in the generated TU */
+/* `$-i` (-i): ARGF edits the files it reads in place, the suffix of each
+   backup ("" for none); NULL, the default, reads them as they are */
+extern const char *sp_argf_inplace;
 
 /* ENV: the process environment has no state of its own to hold; the object
    is what the ENV value points at, so that it has an identity, can share a

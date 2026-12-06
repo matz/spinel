@@ -1,0 +1,11 @@
+["hi a", "hi b", "hello c"]
+conf: x
+base: y
+["hello a", "hello b"]
+base: x
+base: z
+NoMethodError: undefined method 'gone' for an instance of Conf
+[false, false, false]
+NoMethodError: undefined method 'gone' for an instance of Conf
+NoMethodError: undefined method 'gone' for an instance of Conf
+NameError: method 'greet' not defined in Sub

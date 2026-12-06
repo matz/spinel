@@ -17349,7 +17349,11 @@ int elab_class_provisional(const Compiler *c, int k) {
    reopen by its name: a class that goes by its own name, or a provisional
    one the walk gave cname under the same owner (a provisional class goes
    by its leaf, which classes of other owners share); with no owner the
-   record holds, any of them. The lowest index, as comp_class_index answers */
+   record holds, any of them for a bare name (a body the load phase never
+   places), and none for a path (`module Holder::Leaf`, Holder a value the
+   record does not follow): the path names a namespace, and a class of
+   another one that shares the leaf is not the one it opens. The lowest
+   index, as comp_class_index answers */
 static int elab_prov_index(Compiler *c, int cp, const char *cname, int owner, int encl) {
   int ci = -1;
   int rel_path = 0, resolved_owner = owner;
@@ -17396,9 +17400,10 @@ static int elab_prov_index(Compiler *c, int cp, const char *cname, int owner, in
         ci = k; break;
       }
   }
+  int pathed = cp >= 0 && nt_kind(c->nt, cp) == NK_ConstantPathNode && nt_ref(c->nt, cp, "parent") >= 0;
   for (int i = anh_find(&g_prov_names, cname); i >= 0; i = g_prov_names.next[i])
     if (sp_streq(g_prov_names.key[i], cname) &&
-        (resolved_owner == LR_UNKNOWN_CLASS || g_prov_owner[i] == resolved_owner) &&
+        (resolved_owner == LR_UNKNOWN_CLASS ? !pathed : g_prov_owner[i] == resolved_owner) &&
         (ci < 0 || g_prov_cls[i] < ci)) ci = g_prov_cls[i];
   return ci;
 }

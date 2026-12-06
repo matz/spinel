@@ -461,6 +461,12 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
   buf_printf(b, "; sp_int _k%d = ", tv);
   emit_poly_dispatch_key(c, tv, 1, 1, 0, b);
   buf_puts(b, "; ");
+  /* a name that is a private method of the value's class (a private to_s):
+     _h is set, and sp_poly_responds_builtin below is not called for it */
+  int hides = 0;
+  for (int k = 0; k < c->nclasses && !hides; k++)
+    if (!comp_class_is_module(c, &c->classes[k]) && rtr_lists(c, k)->priv) hides = 1;
+  if (hides) buf_printf(b, "sp_bool _h%d = 0; ", tv);
   if (guarded.p) {
     buf_puts(b, guarded.p);
     free(guarded.p);
@@ -480,7 +486,9 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
       buf_printf(b, " case %d: _r%d = ", k, tv);
       if (pub) buf_printf(b, "sp_str_in_list(_n%d, (const char *const[]){%sNULL}) || ", tv, pub);
       if (priv) buf_printf(b, "(_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL})) || ", tv, tv, priv);
-      buf_puts(b, "0; break;");
+      buf_puts(b, "0;");
+      if (priv) buf_printf(b, " _h%d = !_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL});", tv, tv, tv, priv);
+      buf_puts(b, " break;");
     }
   }
   /* a builtin value, or an object of a class with no names of its own,
@@ -551,7 +559,8 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
     }
   }
   buf_puts(b, "NULL})");
-  buf_printf(b, ")) || sp_poly_responds_builtin(_t%d, _n%d)", tv, tv);
+  if (hides) buf_printf(b, ")) || (!_h%d && sp_poly_responds_builtin(_t%d, _n%d))", tv, tv, tv);
+  else buf_printf(b, ")) || sp_poly_responds_builtin(_t%d, _n%d)", tv, tv);
   /* a class value: Class's surface, a `class Class` reopening's methods
      and its own class methods */
   class_value_responds_runtime(tv, b);

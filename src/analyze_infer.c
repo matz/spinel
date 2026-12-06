@@ -299,7 +299,7 @@ static int g_infer_blv_pin = 0;
 
 #define SP_NMEMO_SZ 16384
 static unsigned g_narrow_gen = 1;
-static struct { unsigned gen; long key; signed char val; } g_nmemo[SP_NMEMO_SZ];
+static struct { unsigned gen; uint64_t key; signed char val; } g_nmemo[SP_NMEMO_SZ];
 /* A user class owns this name as a method, a class method, or an attr / Struct
    / Data reader. The poly String shortcuts must decline to the general dispatch
    when it does, or a reader named after a String method answers that method's
@@ -1116,20 +1116,22 @@ int hv_value_class(Compiler *c, int recv) {
   }
   return h->cls;
 }
-static long narrow_key(int which, int cid, const char *ivname) {
-  unsigned long h = 1469598103934665603UL ^ (unsigned)which;
-  h = (h * 1099511628211UL) ^ (unsigned)cid;
-  for (const char *p = ivname; p && *p; p++) h = (h * 1099511628211UL) ^ (unsigned char)*p;
-  return (long)(h & 0x7fffffffffffffffUL);
+/* (the key is the whole 64-bit hash, which the table compares in place of the triple: in a 32-bit `long` two
+   triples met, `(5, 10891, "")` and `(3, 9401, "")` among them, and one took the other's answer) */
+static uint64_t narrow_key(int which, int cid, const char *ivname) {
+  uint64_t h = UINT64_C(1469598103934665603) ^ (unsigned)which;
+  h = (h * UINT64_C(1099511628211)) ^ (unsigned)cid;
+  for (const char *p = ivname; p && *p; p++) h = (h * UINT64_C(1099511628211)) ^ (unsigned char)*p;
+  return h & UINT64_C(0x7fffffffffffffff);
 }
-static int narrow_memo_get(long key, int *hit) {
-  unsigned slot = (unsigned)((unsigned long)key % SP_NMEMO_SZ);
+static int narrow_memo_get(uint64_t key, int *hit) {
+  unsigned slot = (unsigned)(key % SP_NMEMO_SZ);
   if (g_nmemo[slot].gen == g_narrow_gen && g_nmemo[slot].key == key) { *hit = 1; return g_nmemo[slot].val; }
   *hit = 0; return 0;
 }
-static void narrow_memo_put(long key, int val) {
+static void narrow_memo_put(uint64_t key, int val) {
   if (an_pure_reads) return;
-  unsigned slot = (unsigned)((unsigned long)key % SP_NMEMO_SZ);
+  unsigned slot = (unsigned)(key % SP_NMEMO_SZ);
   g_nmemo[slot].gen = g_narrow_gen; g_nmemo[slot].key = key; g_nmemo[slot].val = (signed char)val;
 }
 
@@ -1748,7 +1750,7 @@ static int ivar_array_elems_int_returning_impl(Compiler *c, int cid, const char 
    for the enclosing class. The index types don't matter (they may themselves be
    poly mid-fixpoint); the result type follows from the table's element kinds. */
 static int ivar_array_elems_int_returning(Compiler *c, int cid, const char *ivname) {
-  long k = narrow_key(0, cid, ivname);
+  uint64_t k = narrow_key(0, cid, ivname);
   int hit; int v = narrow_memo_get(k, &hit);
   if (hit) return v;
   v = ivar_array_elems_int_returning_impl(c, cid, ivname);
@@ -2127,7 +2129,7 @@ static void ivar_nodes_index(const NodeTable *nt) {
    about again while its scan runs (an index read of it) answers no. A nested
    scan that met either answers on that footing and is not memoized: the
    outermost scan's answer is the one kept. */
-static struct { long k; int cid; const char *iv; } g_allint_scan[32];
+static struct { uint64_t k; int cid; const char *iv; } g_allint_scan[32];
 static int g_allint_depth, g_allint_cycle;
 static int an_scanned_row_read(Compiler *c, int cid, int n) {
   for (int i = 0; i < g_allint_depth; i++)
@@ -2277,7 +2279,7 @@ static int ivar_array_elems_all_int_array_impl(Compiler *c, int cid, const char 
    element is an int array yields an int array (not a boxed poly). Returns the
    ivar name via *out_iv for codegen, or NULL. */
 static int ivar_array_elems_all_int_array(Compiler *c, int cid, const char *ivname) {
-  long k = narrow_key(1, cid, ivname);
+  uint64_t k = narrow_key(1, cid, ivname);
   int hit; int v = narrow_memo_get(k, &hit);
   if (hit) return v;
   for (int i = 0; i < g_allint_depth; i++)
@@ -2351,7 +2353,7 @@ static int const_array_elems_all_int_array_impl(Compiler *c, const char *cname) 
 }
 
 int const_array_elems_all_int_array(Compiler *c, const char *cname) {
-  long k = narrow_key(2, 0, cname);
+  uint64_t k = narrow_key(2, 0, cname);
   int hit; int v = narrow_memo_get(k, &hit);
   if (hit) return v;
   v = const_array_elems_all_int_array_impl(c, cname);
@@ -4890,7 +4892,7 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
   if (found && !an_builtin_only && !an_pure_reads && r == TY_POLY && recv >= 0 &&
       c->poly_builtin_ty && id < c->node_cap && c->poly_builtin_ty[id] == TY_UNKNOWN &&
       (nat_found || an_user_defines_or_reads(c, name))) {
-    long pk = narrow_key(4, id, "");
+    uint64_t pk = narrow_key(4, id, "");
     int phit; (void)narrow_memo_get(pk, &phit);
     if (!phit) {
       TyKind pbt = an_builtin_answer(c, id);
@@ -4910,7 +4912,7 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
        tree 2 asks of 87,033 saw it change mid-iteration (TY_ENUMERATOR then
        TY_UNKNOWN, for one name).  The memo pins the first answer, so those
        take the earlier one.  It changed no output on either app measured. */
-    long bk = narrow_key(3, id, "");
+    uint64_t bk = narrow_key(3, id, "");
     int bhit; int bcached = narrow_memo_get(bk, &bhit);
     TyKind bt;
     /* A cached answer is trusted only while it says "no disagreement",
@@ -5259,7 +5261,7 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
      otherwise be widened for good. */
   if (!found && npc > 0 && !an_builtin_only && !g_infer_optimistic && recv >= 0 &&
       nt_ref(nt, id, "block") < 0 && (nat_found || an_user_defines_or_reads(c, name))) {
-    long uk = narrow_key(5, id, "");
+    uint64_t uk = narrow_key(5, id, "");
     int uhit; int ucached = narrow_memo_get(uk, &uhit);
     TyKind ubt = uhit ? (TyKind)ucached : an_builtin_answer(c, id);
     if (!uhit) narrow_memo_put(uk, (int)ubt);

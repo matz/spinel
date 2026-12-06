@@ -1251,17 +1251,37 @@ int is_class_const(const NodeTable *nt, int id) {
          nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "Class");
 }
 
+/* A `class Module` reopening (the builtin's, not a module of the program's own named so), or -1 */
+int module_reopen_class(Compiler *c) {
+  int k = comp_core_class(c, CORE_MODULE);
+  return k >= 0 && sp_streq(c->classes[k].name, "Module") && c->classes[k].enclosing_class < 0 ? k : -1;
+}
+/* ...a method the program adds to Class, or to Module, on a builtin class
+   constant (a builtin module's, Module's alone): the reopening's own copy,
+   which register_extends makes on it, as on each class and module of the
+   program's */
 int class_reopen_cmethod(Compiler *c, int call, int recv, const char *name) {
-  int cm = comp_core_class(c, CORE_CLASS_REOPEN);
-  if (cm < 0 || !name) return -1;
+  int cm = comp_core_class(c, CORE_CLASS_REOPEN), mm = module_reopen_class(c);
+  if ((cm < 0 && mm < 0) || !name) return -1;
+  int is_mod = 0;
   if (recv >= 0) {
     NodeKind rk = nt_kind(c->nt, recv);
     const char *cn = nt_is_const_ref_kind(rk) ? nt_str(c->nt, recv, "name") : NULL;
     int ci = cn ? const_node_class_index(c, recv) : -1;
-    if (!cn || !builtin_class_id(cn) || is_builtin_module_name(cn) ||
-        (ci >= 0 && call_target(c, call, ci, name, CT_CMETHOD, NULL) >= 0)) return -1;
+    if (!cn || !builtin_class_id(cn) || (ci >= 0 && call_target(c, call, ci, name, CT_CMETHOD, NULL) >= 0)) return -1;
+    is_mod = is_builtin_module_name(cn);
   }
-  return call_target(c, call, cm, name, CT_OWN | CT_CMETHOD, NULL);
+  int r = cm >= 0 && !is_mod ? call_target(c, call, cm, name, CT_OWN | CT_CMETHOD, NULL) : -1;
+  return r >= 0 || mm < 0 ? r : call_target(c, call, mm, name, CT_OWN | CT_CMETHOD, NULL);
+}
+/* Is scope si the Class reopening's or the Module reopening's own copy of
+   one of its methods (the one a builtin class or module constant runs,
+   class_reopen_cmethod)? */
+int class_reopen_own_cmethod(Compiler *c, int si) {
+  if (si < 0 || si >= c->nscopes || !c->scopes[si].is_cmethod || !c->scopes[si].name) return 0;
+  int k = c->scopes[si].class_id;
+  if (k < 0 || (k != comp_core_class(c, CORE_CLASS_REOPEN) && k != module_reopen_class(c))) return 0;
+  return call_target(c, -1, k, c->scopes[si].name, CT_OWN | CT_CMETHOD, NULL) == si;
 }
 
 static int is_class_eval_name(const char *nm) {
@@ -11266,7 +11286,7 @@ void register_extends(Compiler *c) {
   int did_clone = 0;
   cell_writes_defer(c);
   extend_ancestry_cells(c);
-  int cls_mod = comp_core_class(c, CORE_CLASS_REOPEN);
+  int cls_mod = comp_core_class(c, CORE_CLASS_REOPEN), mod_mod = module_reopen_class(c);
   int nseen = 0, nuncond = 0, capseen = 8;
   int *seen = sp_xmalloc(sizeof(int) * (size_t)capseen);
   int *uncond_seen = sp_xmalloc(sizeof(int) * (size_t)capseen);
@@ -11276,7 +11296,18 @@ void register_extends(Compiler *c) {
    /* Class's own methods first: a module the class extends sits in front
       of Class among the singleton's ancestors, so its copies, made after,
       take the place of these */
-   if (cls_mod >= 0 && (ci == cls_mod || class_is_root(c, ci))) {
+   /* Module's methods first, behind Class's: every class and module is a
+      Module, so a reopening's methods answer on each of them (the class
+      value's, which its subclasses inherit, and each module's) */
+   if (mod_mod >= 0 && (ci == mod_mod || ci == cls_mod || class_is_root(c, ci) ||
+                        (comp_class_is_module(c, &c->classes[ci]) && !sp_streq(c->classes[ci].name, CLASS_REOPEN_NAME)))) {
+     did_clone |= extend_class_with(c, ci, mod_mod, 0, 0, 0, NULL, 0);
+     int pre[64];
+     int np = module_prepend_list(c, mod_mod, pre, 64);
+     for (int q = np - 1; q >= 0; q--) did_clone |= extend_class_with(c, ci, pre[q], 0, 0, 0, NULL, 0);
+   }
+   /* (not the Module reopening itself: its copies stand for a builtin module's, class_reopen_cmethod) */
+   if (cls_mod >= 0 && (ci == cls_mod || (class_is_root(c, ci) && ci != mod_mod))) {
      did_clone |= extend_class_with(c, ci, cls_mod, 0, 0, 0, NULL, 0);
      /* `class Class; prepend P; end`: P in front of the reopening, as an
         `extend` of it would put it (see desugar_module_prepends) */

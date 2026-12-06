@@ -2444,8 +2444,11 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p) {
   NodeKind rk = nt_kind(nt, recv);
   TyKind rt = comp_ntype(c, recv);
   /* a Class reopen's own method answers a class value first, as the
-     inference arm for Range / Time / IO / Class receivers does */
-  if (rt == TY_CLASS) {
+     inference arm for Range / Time / IO / Class receivers does (not a
+     builtin module's, which is no Class: a Module reopening's answers it,
+     class_reopen_cmethod) */
+  if (rt == TY_CLASS && !(nt_is_const_ref_kind(rk) && is_builtin_module_name(nt_str(nt, recv, "name")) &&
+                          const_node_class_index(c, recv) < 0)) {
     int kci = comp_core_class(c, CORE_CLASS);
     int kmi = kci >= 0 ? call_target(c, id, kci, name, 0, NULL) : -1;
     if (kmi >= 0) { cplan_set(p, kmi, kci, UC_REOPEN, CP_DIRECT); return; }

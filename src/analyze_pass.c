@@ -28327,8 +28327,11 @@ static int cr_collect_node(Compiler *c, const NodeTable *nt, int id,
     int k = cn ? const_node_class_index(c, r) : -1;
     MethodLookup ml = { .def_class = -1 };
     int mi = k >= 0 ? call_target(c, id, k, nm, CT_CMETHOD, &ml) : -1;
+    /* (a method the program adds to Class or Module, on a builtin class or module constant: the reopening's own copy) */
+    int rmi = mi < 0 && cn ? class_reopen_cmethod(c, id, r, nm) : -1;
+    if (rmi >= 0) { snprintf(resolved, sizeof resolved, "\x01%d", rmi); names[0] = resolved; }
     /* (a call the plan compiles to the accessor's slot reaches nothing, nor does the builtin's own method of the name) */
-    if (cplan_sg_slot_call(c, id, k, nm, mi) || (mi < 0 && ml.kind == ML_BUILTIN)) names[0] = NULL;
+    else if (cplan_sg_slot_call(c, id, k, nm, mi) || (mi < 0 && ml.kind == ML_BUILTIN)) names[0] = NULL;
     else if (mi >= 0) { snprintf(resolved, sizeof resolved, "\x01%d", mi); names[0] = resolved; }
   }
   /* a call on main that finds main's own method reaches that one, not an

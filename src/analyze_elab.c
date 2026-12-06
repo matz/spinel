@@ -15186,12 +15186,14 @@ static int lr_call_point(Compiler *c, int id, int cls, LoadPoint *p) {
                                          .shape = comp_class_shape_gen(), .hgen = r->hgen, .st = st, .p = *p, .ok = ok };
   return ok;
 }
-/* A class-side ask of the Class reopening that finds none on its
-   singleton: the tables' side holds the reopening's class methods as its
-   instance methods (its own and its modules'), which every class answers,
-   so its instance side's answer at p; ELAB_NO for any other class */
+/* A class-side ask of the Class reopening (or the Module reopening) that
+   finds none on its singleton: the tables' side holds the reopening's class
+   methods as its instance methods (its own and its modules'), which every
+   class (every class and module) answers, so its instance side's answer at
+   p; ELAB_NO for any other class */
 static int lr_class_reopen_side(Compiler *c, int cls, int sg, const char *name, LoadPoint p) {
-  return sg && cls >= 0 && cls == comp_core_class(c, CORE_CLASS_REOPEN) ? elab_method_at(c, cls, name, 0, p, NULL) : ELAB_NO;
+  return sg && cls >= 0 && (cls == comp_core_class(c, CORE_CLASS_REOPEN) || cls == module_reopen_class(c))
+             ? elab_method_at(c, cls, name, 0, p, NULL) : ELAB_NO;
 }
 /* Is a none at call id's point p its answer: no method_missing may answer
    it (mm), no code the record cannot follow or supply it cannot order may

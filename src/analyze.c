@@ -14682,14 +14682,35 @@ static int pin_arg_position_hash_new(Compiler *c) {
    the same name shadows it; a bare call needs at least one argument (the Math
    functions are all n-ary), so a receiverless niladic call is never touched. */
 
-/* Does a zero-argument fork call resolve to the original Kernel function? */
-static int kernel_fork_call(Compiler *c, int id, int recv) {
-  const NodeTable *nt = c->nt;
-  if (!is_fork_name(nt_str(nt, id, "name")) || tf_call_argc(nt, id) != 0 || nt_int(nt, id, "rt_probe", 0)) return 0;
-  if (recv < 0) return !cplan_kernel_owned_in_tree(c, id);
-  if (!nt_is_const_ref_kind(nt_kind(nt, recv))) return 0;
-  const char *owner = key_name(c, recv);
-  return owner && (sp_streq(owner, "Process") || sp_streq(owner, "Kernel")) && cplan_const_user(c, id, recv, 1).mi < 0;
+/* Once user overrides have their own dispatch arms, lower Kernel's fork
+   to the Ruby dispatcher. Explicit Kernel calls and the fallback of a
+   subclass split are both marked kernel_recv. */
+static int desugar_fork_hook(Compiler *c) {
+  int process_class = comp_builtin_class_named(c, "Process");
+  if (process_class < 0 || comp_cmethod_in_class(c, process_class, "__sp_kernel_fork") < 0) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!is_fork_name(nt_str(nt, id, "name")) || tf_call_argc(nt, id) != 0 || nt_int(nt, id, "rt_probe", 0)) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0) {
+      if (!nt_int(nt, id, "kernel_recv", 0) && cplan_kernel_owned_in_tree(c, id)) continue;
+    } else {
+      if (!nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
+      const char *owner = key_name(c, recv);
+      if (!owner || !(sp_streq(owner, "Process") || sp_streq(owner, "Kernel")) || cplan_const_user(c, id, recv, 1).mi >= 0) continue;
+    }
+    int process = nt_new_node(nt, "ConstantPathNode");
+    nt_node_set_str(nt, process, "name", "Process");
+    nt_node_set_ref(nt, id, "receiver", process);
+    nt_node_set_str(nt, id, "name", "__sp_kernel_fork");
+    nt_set_vcall(nt, id, 0);
+    nt_clear_builtin_call(nt, id);
+    nt_node_set_int(nt, id, "kernel_recv", 0);
+    nt_set_ignore_visibility(nt, id, 1);
+    changed = 1;
+  }
+  return changed;
 }
 
 /* `Kernel.puts x` / `Kernel.exit(1)` / `Kernel.format(...)`: Kernel's module
@@ -14705,21 +14726,8 @@ static int kernel_fork_call(Compiler *c, int id, int recv) {
 static int desugar_kernel_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
-  int process_class = comp_builtin_class_named(c, "Process");
-  int fork_hook = process_class >= 0 && comp_cmethod_in_class(c, process_class, "__sp_kernel_fork") >= 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int recv = nt_ref(nt, id, "receiver");
-    /* Process._fork is overridable. A call that resolves to Kernel's fork
-       goes through the Ruby dispatcher when its boot library was loaded. */
-    if (fork_hook && kernel_fork_call(c, id, recv)) {
-      int process = nt_new_node(nt, "ConstantPathNode");
-      nt_node_set_str(nt, process, "name", "Process");
-      nt_node_set_ref(nt, id, "receiver", process);
-      nt_node_set_str(nt, id, "name", "__sp_kernel_fork");
-      nt_set_ignore_visibility(nt, id, 1);
-      changed = 1;
-      continue;
-    }
     if (recv < 0) continue;
     NodeKind rk = nt_kind(nt, recv);
     if (rk != NK_ConstantReadNode) continue;
@@ -46207,6 +46215,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_missing_method_calls", desugar_missing_method_calls(c));   /* proxy.m(a) no method answers -> proxy.method_missing(:m, a) */
     ch |= AN_PASS("desugar_missing_cvalue_calls", desugar_missing_cvalue_calls(c));   /* v.m(a) on Class values none answers, one with a class-side hook -> v.method_missing(:m, a) */
     ch |= AN_PASS("desugar_bare_kernel_split", desugar_bare_kernel_split(c));       /* format(a) only subclasses define -> (self.is_a?(D) ? self.format(a) : format(a)) */
+    ch |= AN_PASS("desugar_fork_hook", desugar_fork_hook(c));
     ch |= AN_PASS("desugar_dynamic_send", desugar_dynamic_send(c));             /* recv.send(var, a) -> static name dispatch */
     ch |= AN_PASS("desugar_dynamic_method", desugar_dynamic_method(c));
     ch |= AN_PASS("mark_kept_blocks", an_mark_kept_blocks(c));               /* a block its typed target keeps */

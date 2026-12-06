@@ -3748,7 +3748,7 @@ static int guard_chain(Compiler *c, int mi, int *to, DispArm *arm, char sel[][32
 static int super_through_guard(Compiler *c, int t) {
   const Scope *m = &c->scopes[t];
   if (m->mixin_conditional || (m->mixin_guarded && !comp_guard_named(m))) return 1;
-  if (!m->shadow_user || m->mixin_guarded || m->super_behind || m->entry ||
+  if (!m->shadow_user || m->origin_module_ci || m->mixin_guarded || m->super_behind || m->entry ||
       !ct_version_named(c, m->shadow_user)) return 0;
   int to[VER_MAX_ARMS + 1];
   return guard_chain(c, t, to, NULL, NULL) > 1;

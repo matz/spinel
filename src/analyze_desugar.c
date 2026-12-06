@@ -36209,6 +36209,7 @@ int desugar_bare_kernel_split(Compiler *c) {
     int on = nt_clone_subtree(nt, id), off = nt_clone_subtree(nt, id);
     nt_node_set_ref(nt, on, "receiver", fwd_new_node_like(nt, id, "SelfNode"));
     nt_set_ignore_visibility(nt, on, 1);
+    nt_set_vcall(nt, on, 0);   /* the subclass arm now has an explicit self */
     nt_node_set_int(nt, on, "bare_kernel_split", 1);
     nt_node_set_int(nt, off, "kernel_recv", 1);
     nt_node_set_int(nt, off, "bare_kernel_split", 1);

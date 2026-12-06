@@ -32,11 +32,10 @@ module SQLite3
 
       def discard # :nodoc:
         warned = @suppress
-        @databases.each do |ref|
-          next unless ref.weakref_alive?
+        @databases.each do |db|
+          next unless db.weakref_alive?
 
           begin
-            db = ref.__getobj__
             unless db.closed? || db.readonly?
               unless warned
                 # If you are here, you may want to read

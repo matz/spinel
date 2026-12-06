@@ -1,17 +1,13 @@
 # frozen_string_literal: true
 
-# WeakRef as CRuby's weakref.rb has it, with weakref_alive?, __getobj__ and
-# RefError. Two differences. CRuby's collector may recycle the object once
-# nothing else refers to it, after which the reference raises RefError;
-# Spinel's hands out no weak references, so the object lives as long as its
-# WeakRef and weakref_alive? is always true. And CRuby's WeakRef is a
-# Delegator, forwarding every other call to the object through
-# method_missing, which Spinel does not dispatch (docs/limitations.md): read
-# the object with __getobj__ and call it.
-class WeakRef
+require "delegate"
+
+# Spinel retains the target for the lifetime of its WeakRef because the
+# collector does not yet provide weak references.
+class WeakRef < Delegator
   VERSION = "0.1.4"
 
-  class RefError < StandardError
+  class RefError < ::StandardError
   end
 
   def initialize(orig)

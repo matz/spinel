@@ -18483,8 +18483,10 @@ static int bw_answers_of_elems(TyKind rt, const char *nm, int argc, int hb) {
     default: return 0;
     }
   }
+  /* (its answer as the receiver's kind resolves it: blockless combination's
+     tuples on a typed Array are an Enumerator whose source is the receiver) */
   const BuiltinOp *op = bop_find(bop_family_of(rt), nm, argc, 0);
-  if (!op || op->result == TY_ENUMERATOR || op->result == TY_UNKNOWN) return 0;
+  if (!op || op->result == TY_UNKNOWN || bop_native_result(op, rt) == TY_ENUMERATOR) return 0;
   switch (bop_share(bop_family_of(rt), nm)) {
   case BSH_PURE: case BSH_ELEM: case BSH_ELEM_N: case BSH_SUM: case BSH_SUB: case BSH_MERGE:
   case BSH_ITER_SEL: case BSH_ITER_FIND: case BSH_ITER_SUB:

@@ -638,9 +638,28 @@ void nt_const_id_clear(NodeTable *nt) {
     memset(nt->const_id, 0, sizeof(int) * (size_t)nt->const_id_cap);
 }
 
+void nt_note_dropped_target(NodeTable *nt, int target) {
+  if (!nt || target < 0) return;
+  if (nt->ndropped_targets == nt->cdropped_targets) {
+    int nc = nt->cdropped_targets ? nt->cdropped_targets * 2 : 8;
+    int *grown = realloc(nt->dropped_targets, sizeof(int) * (size_t)nc);
+    if (!grown) nt_oom();
+    nt->dropped_targets = grown;
+    nt->cdropped_targets = nc;
+  }
+  nt->dropped_targets[nt->ndropped_targets++] = target;
+  nt->const_ver++;
+}
+
 void nt_truncate(NodeTable *nt, int count) {
   if (count < nt->elab_mark) nt->elab_touched = 1;
   if (count < 0 || count >= nt->count) return;
+  if (nt->ndropped_targets) {
+    int w = 0;
+    for (int i = 0; i < nt->ndropped_targets; i++)
+      if (nt->dropped_targets[i] < count) nt->dropped_targets[w++] = nt->dropped_targets[i];
+    nt->ndropped_targets = w;
+  }
   if (nt->pass_flags && count < nt->pass_flags_cap) {
     int hi = nt->count < nt->pass_flags_cap ? nt->count : nt->pass_flags_cap;
     if (hi > count) memset(nt->pass_flags + count, 0, sizeof(unsigned) * (size_t)(hi - count));
@@ -1560,6 +1579,7 @@ static void node_set_int(NodeTable *nt, int id, const char *key, long long val) 
       nd->cmask |= bit;
       nd->cflags = (unsigned short)((nd->cflags & ~bit) | nv);
       nt->edits++;
+      if (bit == NT_CF_ROOT_ANCHORED) nt->const_ver++;
     }
     return;
   }
@@ -1829,6 +1849,7 @@ void nt_free(NodeTable *nt) {
   free(nt->nodes);
   free(nt->pass_flags);
   free(nt->const_id);
+  free(nt->dropped_targets);
   nki_drop(nt);
   free(nt->kind_gen);
   for (int i = 0; i < nt->nkind_retired; i++) free(nt->kind_retired[i]);
@@ -2133,6 +2154,10 @@ void nt_swap_nodes(NodeTable *nt, int a, int b) {
     int cid = nt->const_id[a];
     nt->const_id[a] = nt->const_id[b];
     nt->const_id[b] = cid;
+  }
+  for (int i = 0; i < nt->ndropped_targets; i++) {
+    if (nt->dropped_targets[i] == a) nt->dropped_targets[i] = b;
+    else if (nt->dropped_targets[i] == b) nt->dropped_targets[i] = a;
   }
   if (nt->nodes[a].kind != nt->nodes[b].kind) {
     pm_flags_on_retype(nt, a, (NodeKind)nt->nodes[b].kind, (NodeKind)nt->nodes[a].kind);

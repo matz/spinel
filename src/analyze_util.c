@@ -170,7 +170,7 @@ static const ANameHash *const_pairs_of(Compiler *c) {
     NT_FOREACH_KIND(nt, writes[i], w) path_const_write(c, nt, nt_ref(nt, w, "target"), &p->keys);
   NT_FOREACH_KIND(nt, NK_ConstantPathTargetNode, t) path_const_write(c, nt, t, &p->keys);
   /* a self-alias write the desugaring dropped (desugar_constant_path_self_alias) */
-  NT_FOREACH_KIND(nt, NK_NilNode, d) path_const_write(c, nt, (int)nt_int(nt, d, "dropped_target", -1), &p->keys);
+  for (int i = 0; i < nt->ndropped_targets; i++) path_const_write(c, nt, nt->dropped_targets[i], &p->keys);
   p->nt = nt; p->ver = nt->version; p->edits = nt->edits; p->count = nt->count;
   return &p->keys;
 }
@@ -1056,10 +1056,7 @@ static int const_node_class_index_tree(Compiler *c, int id) {
   if (nt_kind(nt, id) == NK_ConstantPathNode) {
     int par = nt_ref(nt, id, "parent");
     if (par >= 0 && !nt_is_const_ref_kind(nt_kind(nt, par))) {
-      if (key && comp_class_c_name_exists(c, key)) {
-        for (int j = 0; j < c->nclasses; j++)
-          if (c->classes[j].name && sp_streq(c->classes[j].name, key)) { k = j; break; }
-      }
+      if (key) k = comp_class_c_name_lookup(c, key);
     } else if (par >= 0) {
       /* Resolve through `par`'s resolved class (handling nested namespaces like
          `App::Host` shadowing top-level `::Host` as well as parent aliases like
@@ -1101,10 +1098,7 @@ static int const_node_class_index_tree(Compiler *c, int id) {
     }
   }
   if (k < 0 && key) k = comp_class_at_ruby_path(c, key);
-  if (k < 0 && key && comp_class_c_name_exists(c, key)) {
-    for (int j = 0; j < c->nclasses; j++)
-      if (c->classes[j].name && sp_streq(c->classes[j].name, key)) { k = j; break; }
-  }
+  if (k < 0 && key) k = comp_class_c_name_lookup(c, key);
   /* a class alias the alias table resolves (`K = k`, k holding a Class.new);
      a path's only where its scope holds the alias (a builtin's, `class
      Exception; EA = Al2; end` read as ArgumentError::EA, among them) */
@@ -1133,10 +1127,7 @@ static int const_node_class_index_tree(Compiler *c, int id) {
   /* (a parent the lexical lookup does not find, Outer::Deep read in a
      class whose own Outer lacks Deep: the class of that C name, so the
      membership check below still answers the miss) */
-  if (pk2 < 0 && comp_class_c_name_exists(c, pn)) {
-    for (int j = 0; j < c->nclasses; j++)
-      if (c->classes[j].name && sp_streq(c->classes[j].name, pn)) { pk2 = j; break; }
-  }
+  if (pk2 < 0) pk2 = comp_class_c_name_lookup(c, pn);
   if (is_object_class_name(pn) && (pk2 < 0 || !comp_class_in_namespace(c, pk2))) return k;
   /* (a builtin scope the program never reopened has no class entry,
      String::Foo) */
@@ -1216,12 +1207,37 @@ static int class_leaf_is(Compiler *c, int j, const char *leaf) {
    AS::JSON::Encoding)? The enclosing body and the classes around it stand
    for the lexical scopes. Without the class-body map, any nested `leaf`
    counts. */
+static int *encl_head, *encl_next, encl_cap, encl_nclasses;
+static const Compiler *encl_c;
+static unsigned encl_pgen;
+
+static void ensure_encl_children(const Compiler *c) {
+  unsigned pgen = comp_class_path_gen();
+  if (encl_c == c && encl_nclasses == c->nclasses && encl_pgen == pgen) return;
+  int nc = c->nclasses;
+  if (nc > encl_cap) {
+    int cap = encl_cap ? encl_cap : 64;
+    while (cap < nc) cap *= 2;
+    encl_head = sp_xrealloc(encl_head, sizeof(int) * (size_t)cap);
+    encl_next = sp_xrealloc(encl_next, sizeof(int) * (size_t)cap);
+    encl_cap = cap;
+  }
+  for (int i = 0; i < nc; i++) encl_head[i] = -1;
+  for (int j = nc - 1; j >= 0; j--) {
+    int e = c->classes[j].enclosing_class;
+    if (e >= 0 && e < nc) { encl_next[j] = encl_head[e]; encl_head[e] = j; }
+    else encl_next[j] = -1;
+  }
+  encl_c = c; encl_nclasses = nc; encl_pgen = pgen;
+}
+
 static int lexically_sees_nested(Compiler *c, int id, const char *leaf) {
   if (!c->node_cbody || id >= c->node_cap) return program_nests_class_named(c, leaf);
+  ensure_encl_children(c);
   int d = 0;
   for (int k = c->node_cbody[id]; k >= 0 && k < c->nclasses && d < 64; k = c->classes[k].enclosing_class, d++) {
-    for (int j = 0; j < c->nclasses; j++)
-      if (c->classes[j].enclosing_class == k && class_leaf_is(c, j, leaf)) return 1;
+    for (int j = encl_head[k]; j >= 0; j = encl_next[j])
+      if (class_leaf_is(c, j, leaf)) return 1;
     /* (or a constant of that name the namespace writes, `IO = Flags` in App) */
     if (program_writes_const_in(c, c->classes[k].name, leaf)) return 1;
   }
@@ -1406,8 +1422,8 @@ static struct ConstWrites *const_writes_of(Compiler *c) {
       }
     NT_FOREACH_KIND(nt, NK_ConstantPathTargetNode, t) cw_add(cw, 1, const_key_at(c, t), t);
     /* a self-alias write the desugaring dropped keeps its target */
-    NT_FOREACH_KIND(nt, NK_NilNode, d) {
-      int t = (int)nt_int(nt, d, "dropped_target", -1);
+    for (int i = 0; i < nt->ndropped_targets; i++) {
+      int t = nt->dropped_targets[i];
       if (t >= 0) cw_add(cw, 1, nt_str(nt, t, "name"), t);
     }
   }
@@ -2628,13 +2644,11 @@ int const_class_value_only(Compiler *c, int node) {
    BasicObject, which every class inherits? Then the builtin reader, and its
    arity, is not what a call reaches. */
 static int prog_owns_class_name_reader(Compiler *c, int id, const char *nm) {
-  for (int k = 0; k < c->nclasses; k++) {
-    const char *n = c->classes[k].name;
-    int core = n ? builtin_core_class_slot(n) : -1;
-    if ((core == CORE_MODULE || core == CORE_CLASS) && call_target(c, id, k, nm, CT_METHODS, NULL) >= 0) return 1;
-    if ((core == CORE_OBJECT || core == CORE_BASIC_OBJECT) && call_target(c, id, k, nm, CT_CMETHOD, NULL) >= 0)
-      return 1;
-  }
+  int k;
+  if ((k = comp_core_class(c, CORE_MODULE)) >= 0 && call_target(c, id, k, nm, CT_METHODS, NULL) >= 0) return 1;
+  if ((k = comp_core_class(c, CORE_CLASS)) >= 0 && call_target(c, id, k, nm, CT_METHODS, NULL) >= 0) return 1;
+  if ((k = comp_core_class(c, CORE_OBJECT)) >= 0 && call_target(c, id, k, nm, CT_CMETHOD, NULL) >= 0) return 1;
+  if ((k = comp_core_class(c, CORE_BASIC_OBJECT)) >= 0 && call_target(c, id, k, nm, CT_CMETHOD, NULL) >= 0) return 1;
   return 0;
 }
 /* ...and do these arguments give Module#name / to_s / inspect a count the

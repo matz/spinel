@@ -17402,6 +17402,14 @@ int desugar_value_callable_forwards(Compiler *c) {
                             the builtin, which its subclass's method answers for) */
                          ((ty_is_array(rt) || rt == TY_RANGE) && sp_streq(name, "each_with_index") &&
                           !an_enum_prog_method(c, name) && !cplan_builtin_call(c, id)) ||
+                         /* (and an arm of a run-time-name send to the predicates written in
+                            Ruby: the arm hands any? the forward's literal block, so its own
+                            block_given? is true where the method that forwards had none, and
+                            a blockless any? yielded to no block; the branch on that method's
+                            block keeps the blockless call blockless) */
+                         (nt_int(nt, id, "dyn_arm", 0) &&
+                          (sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") || sp_streq(name, "one?")) &&
+                          (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY)) ||
                          fwd_array_new_call(nt, id);
     if (blk_nilable && !blockless_form) continue;
     /* Hash `each`/`each_pair` yields the [k,v] pair, forwarded as a single array

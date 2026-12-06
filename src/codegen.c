@@ -20396,6 +20396,16 @@ static int exc_has_reopen_initialize(Compiler *c);
 /* Emit the static regex-literal globals and, when g_re_init_needed, the
    sp_tu_init() that installs the symbol/regex/class/global-mark hooks and
    compiles the literals at startup. */
+static int program_has_guarded_exc_mixin(Compiler *c) {
+  if (!c->n_prepend_cells) return 0;
+  int has_exc = 0;
+  for (int i = 0; i < c->nclasses && !has_exc; i++)
+    if (class_is_exc_subclass(c, i)) has_exc = 1;
+  if (!has_exc) return 0;
+  for (int i = 0; i < c->nclasses; i++)
+    if (module_has_guarded_mixin(c, i)) return 1;
+  return 0;
+}
 static void emit_regex_section(Compiler *c, Buf *b) {
   for (int i = 0; i < g_re_count; i++) {
     buf_printf(b, "static mrb_regexp_pattern *sp_re_pat_%d;\n", i);
@@ -20602,7 +20612,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  sp_exc_ivar_get_fn = sp_exc_ivar_get;\n");
   if (exc_ivar_classes(c))
     buf_puts(b, "  sp_user_exc_layout_fn = sp_user_exc_layout;\n  sp_user_exc_ivinit_fn = sp_user_exc_ivinit;\n");
-  if (g_needs_class_machinery)
+  if (g_needs_class_machinery) {
     buf_puts(b, "  sp_user_exc_parent_fn = sp_user_exc_parent;\n"
                 "  sp_user_exc_modules_fn = sp_user_exc_modules;\n"
                 "  SP_INSTALL_HOOK(sp_poly_is_a_hook, sp_poly_is_a);\n"
@@ -20610,6 +20620,9 @@ static void emit_regex_section(Compiler *c, Buf *b) {
                 "  sp_class_cmp_fn = sp_class_cmp_rv;\n"
                 "  sp_class_kind_of_name_fn = sp_class_kind_of_name;\n"
                 "  sp_class_is_module_fn = sp_class_is_module_val;\n");
+    if (program_has_guarded_exc_mixin(c))
+      buf_puts(b, "  sp_user_exc_mod_match_fn = sp_user_exc_mod_match;\n");
+  }
   /* an unoptimised build runs its fibers on 1 MB stacks (see g_opt_level);
      SPINEL_FIBER_STACK in the environment still wins */
   if (g_opt_level < 2)
@@ -21935,7 +21948,7 @@ static int program_needs_class_machinery(Compiler *c) {
     if (c->classes[k].is_singleton_of ||
         class_is_exc_subclass(c, k) || class_is_exc_reopen(c, k) ||
         c->classes[k].nincluded_mods > 0 || c->classes[k].nextended_mods > 0 ||
-        c->classes[k].nincluded_mod_names > 0) return 1;
+        c->classes[k].nincluded_mod_names > 0 || module_has_guarded_mixin(c, k)) return 1;
   /* a boxed value unboxed into a class's slot is checked against the class
      chain (sp_poly_unbox_cls): a class beside any poly, Array or Hash type
      keeps the bank */
@@ -24093,6 +24106,77 @@ static int anc_plain_mixin_of(Compiler *c, const LrMixin *mx, int nmx, int kind,
    module's own guard of it; any of them is (||), and NULL where one of
    them brings it under no condition. busy: a module whose guards are being
    built (a cycle takes its modules as brought) */
+/* Guard under which module d's prepend chain brings module m (sets *hit = 1
+   if brought; returns NULL for unconditional). Uses cycle-safe memoization
+   (state: 0 unvisited, 1 on stack, 2 done) so arbitrarily deep acyclic chains
+   never truncate into unconditional ancestry. */
+static char *anc_prep_brings_guard_rec(Compiler *c, int d, int m, int **incs, const int *nincs,
+                                       int **preps, const int *npreps, char ***pg, char ***g,
+                                       unsigned char *state, signed char *mhit, char **mgrd, int *hit, int *saw_busy) {
+  if (d < 0 || d >= c->nclasses) return NULL;
+  if (state[d] == 1) { if (saw_busy) *saw_busy = 1; return NULL; }
+  if (state[d] == 2) {
+    if (mhit[d]) *hit = 1;
+    return mgrd[d] ? sp_xstrdup(mgrd[d]) : NULL;
+  }
+  state[d] = 1;
+  char *acc = NULL;
+  int any = 0, local_busy = 0;
+  for (int j = 0; j < npreps[d]; j++) {
+    int p = preps[d][j];
+    if (p < 0 || p >= c->nclasses || p == d) continue;
+    const char *own = pg[d] ? pg[d][j] : NULL;
+    char *inner = NULL;
+    int sub_hit = (p == m);
+    if (!sub_hit) {
+      for (int r = 0; r < nincs[p]; r++)
+        if (incs[p][r] == m) { sub_hit = 1; inner = g[p] && g[p][r] ? sp_xstrdup(g[p][r]) : NULL; break; }
+      if (!(sub_hit && !inner)) {
+        int prep_hit = 0;
+        char *prep_inner = anc_prep_brings_guard_rec(c, p, m, incs, nincs, preps, npreps, pg, g, state, mhit, mgrd, &prep_hit, &local_busy);
+        if (prep_hit) {
+          if (!sub_hit) { sub_hit = 1; inner = prep_inner; }
+          else if (!prep_inner) { free(inner); inner = NULL; }
+          else { inner = anc_guard_or(inner, prep_inner); free(prep_inner); }
+        }
+        else free(prep_inner);
+      }
+    }
+    if (!sub_hit) continue;
+    char *t = anc_guard_and(own, inner);
+    free(inner);
+    any = 1;
+    if (!t) { free(acc); acc = NULL; break; }
+    acc = acc ? anc_guard_or(acc, t) : sp_xstrdup(t);
+    free(t);
+  }
+  if (any) *hit = 1;
+  /* A partial result that encountered an active cycle node depends on the
+     current stack and must not be cached as final for other search contexts. */
+  if (local_busy && !(any && !acc)) {
+    state[d] = 0;
+    if (saw_busy) *saw_busy = 1;
+    return acc;
+  }
+  state[d] = 2;
+  mhit[d] = (signed char)any;
+  mgrd[d] = acc;
+  return acc ? sp_xstrdup(acc) : NULL;
+}
+static char *anc_prep_brings_guard(Compiler *c, int d, int m, int **incs, const int *nincs,
+                                   int **preps, const int *npreps, char ***pg, char ***g, int *hit) {
+  if (d < 0 || d >= c->nclasses) return NULL;
+  unsigned char *state = sp_xcalloc((size_t)c->nclasses, 1);
+  signed char *mhit = sp_xcalloc((size_t)c->nclasses, 1);
+  char **mgrd = sp_xcalloc((size_t)c->nclasses, sizeof(char *));
+  int saw_busy = 0;
+  char *res = anc_prep_brings_guard_rec(c, d, m, incs, nincs, preps, npreps, pg, g, state, mhit, mgrd, hit, &saw_busy);
+  for (int i = 0; i < c->nclasses; i++) free(mgrd[i]);
+  free(mgrd);
+  free(mhit);
+  free(state);
+  return res;
+}
 static void anc_closed_guards(Compiler *c, int ci, int **dir, char ***dg, const int *nd, int **incs, const int *nincs,
                               int **preps, const int *npreps, char ***pg, char ***g, unsigned char *busy) {
   if (g[ci] || busy[ci]) return;
@@ -24101,21 +24185,36 @@ static void anc_closed_guards(Compiler *c, int ci, int **dir, char ***dg, const 
     int d = dir[ci][q];
     if (d >= 0 && d < c->nclasses && d != ci) anc_closed_guards(c, d, dir, dg, nd, incs, nincs, preps, npreps, pg, g, busy);
   }
+  for (int q = 0; q < npreps[ci]; q++) {
+    int p = preps[ci][q];
+    if (p >= 0 && p < c->nclasses && p != ci) anc_closed_guards(c, p, dir, dg, nd, incs, nincs, preps, npreps, pg, g, busy);
+  }
   char **out = sp_xcalloc((size_t)nincs[ci] + 1, sizeof(char *));
   for (int e = 0; e < nincs[ci]; e++) {
     int m = incs[ci][e], any = 0, plain = 0;
     char *acc = NULL;
     for (int q = 0; q < nd[ci] && !plain; q++) {
-      int d = dir[ci][q], r = -1, pj = -1;
+      int d = dir[ci][q], r = -1, phit = 0;
       const char *own = dg[ci] ? dg[ci][q] : NULL;
       int mod = d >= 0 && d < c->nclasses && d != ci;
+      char *pgd = NULL, *inner = NULL;
       if (d != m) {
         for (int j = 0; mod && j < nincs[d] && r < 0; j++) if (incs[d][j] == m) r = j;
-        /* (a prepend of d's that may not run, in front of it in the closure) */
-        for (int j = 0; mod && r < 0 && j < npreps[d] && pj < 0; j++) if (preps[d][j] == m && pg[d] && pg[d][j]) pj = j;
-        if (r < 0 && pj < 0) continue;
+        const char *ig = r >= 0 && g[d] ? g[d][r] : NULL;
+        if (mod && (r < 0 || ig))
+          pgd = anc_prep_brings_guard(c, d, m, incs, nincs, preps, npreps, pg, g, &phit);
+        if (r < 0 && !phit) { free(pgd); continue; }
+        if (r >= 0 && phit) {
+          inner = (ig && pgd) ? anc_guard_or(sp_xstrdup(ig), pgd) : NULL;
+        } else if (r >= 0) {
+          inner = ig ? sp_xstrdup(ig) : NULL;
+        } else {
+          inner = pgd ? sp_xstrdup(pgd) : NULL;
+        }
       }
-      char *t = anc_guard_and(own, r >= 0 && g[d] ? g[d][r] : pj >= 0 ? pg[d][pj] : NULL);
+      free(pgd);
+      char *t = anc_guard_and(own, inner);
+      free(inner);
       any = 1;
       if (!t) { plain = 1; break; }
       acc = acc ? anc_guard_or(acc, t) : sp_xstrdup(t);
@@ -24788,7 +24887,10 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
         int *seen = sp_xcalloc((size_t)c->nclasses, sizeof(int));
         seen[ci] = 1;
         /* frame: (class index, next include position) */
-        int fr_ci[128], fr_q[128], fr_at[128]; int nfr = 0;
+        int fr_cap = 128, nfr = 0;
+        int *fr_ci = sp_xmalloc(sizeof(int) * (size_t)fr_cap);
+        int *fr_q = sp_xmalloc(sizeof(int) * (size_t)fr_cap);
+        int *fr_at = sp_xmalloc(sizeof(int) * (size_t)fr_cap);
         fr_ci[nfr] = ci; fr_q[nfr] = 0; fr_at[nfr] = -1; nfr++;
         while (nfr > 0) {
           int cur = fr_ci[nfr - 1]; int q = fr_q[nfr - 1];
@@ -24797,16 +24899,21 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
             if (nfr > 0) { int m = cur; int dup = 0;
               for (int j = 0; j < nout; j++) if (out[j] == m) { dup = 1; if (anc_ran_earlier(c, fr_at[nfr], out_at[j])) out_at[j] = fr_at[nfr]; }
               if (!dup) { out = sp_xrealloc(out, sizeof(int) * (size_t)(nout + 1)); out_at = sp_xrealloc(out_at, sizeof(int) * (size_t)(nout + 1)); out_at[nout] = fr_at[nfr]; out[nout++] = m; }
-              /* (a module's prepend that may not run goes in front of it where it ran, behind its cell:
-                 anc_closed_guards; one that surely runs is an include of the module's includers already,
-                 desugar_module_prepends) */
-              for (int j = 0; m >= 0 && m < c->nclasses && j < cls_npreps[m]; j++) {
-                int pm = cls_preps[m][j], pdup = 0;
-                if (!cls_prep_g[m] || !cls_prep_g[m][j]) continue;
-                for (int x = 0; x < nout && !pdup; x++) pdup = out[x] == pm;
-                if (pdup) continue;
-                out = sp_xrealloc(out, sizeof(int) * (size_t)(nout + 1)); out_at = sp_xrealloc(out_at, sizeof(int) * (size_t)(nout + 1));
-                out_at[nout] = fr_at[nfr]; out[nout++] = pm;
+              /* (a module's prepends go in front of it in the closure, behind
+                 their cells if guarded; also covers guarded includes of M where
+                 desugar_module_prepends did not expand K.include(M)) */
+              int mat = fr_at[nfr];
+              for (int j = cls_npreps[m] - 1; m >= 0 && m < c->nclasses && j >= 0; j--) {
+                int pm = cls_preps[m][j];
+                if (pm < 0 || pm >= c->nclasses || seen[pm]) continue;
+                seen[pm] = 1;
+                if (nfr >= fr_cap) {
+                  fr_cap *= 2;
+                  fr_ci = sp_xrealloc(fr_ci, sizeof(int) * (size_t)fr_cap);
+                  fr_q = sp_xrealloc(fr_q, sizeof(int) * (size_t)fr_cap);
+                  fr_at = sp_xrealloc(fr_at, sizeof(int) * (size_t)fr_cap);
+                }
+                fr_ci[nfr] = pm; fr_q[nfr] = 0; fr_at[nfr] = mat; nfr++;
               } }
             continue;
           }
@@ -24819,7 +24926,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
             if (!dup) { out = sp_xrealloc(out, sizeof(int) * (size_t)(nout + 1)); out_at = sp_xrealloc(out_at, sizeof(int) * (size_t)(nout + 1)); out_at[nout] = top; out[nout++] = m; }
             continue;
           }
-          if (m >= c->nclasses || nfr >= 128) continue;
+          if (m >= c->nclasses) continue;
           if (seen[m]) {
             /* (reached again on a path that ran earlier: walked again with the earlier node) */
             int j = 0;
@@ -24828,8 +24935,15 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
             out_at[j] = top;
           }
           seen[m] = 1;
+          if (nfr >= fr_cap) {
+            fr_cap *= 2;
+            fr_ci = sp_xrealloc(fr_ci, sizeof(int) * (size_t)fr_cap);
+            fr_q = sp_xrealloc(fr_q, sizeof(int) * (size_t)fr_cap);
+            fr_at = sp_xrealloc(fr_at, sizeof(int) * (size_t)fr_cap);
+          }
           fr_ci[nfr] = m; fr_q[nfr] = 0; fr_at[nfr] = top; nfr++;
         }
+        free(fr_ci); free(fr_q); free(fr_at);
         free(seen);
         closed[ci] = out; closed_at[ci] = out_at; nclosed[ci] = nout;
       }
@@ -25085,12 +25199,19 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       "    return ((sp_Class){-116});\n"
       "  default: return ((sp_Class){-116});\n"
       "  }\n}\n"
-      /* a boxed exception walks its name chain (Errno::ENOENT -> SystemCallError
-         -> StandardError), and a name-backed class (SystemCallError, Errno::*,
-         OpenStruct) matches by name -- both are invisible to the cls_id walk */
+      /* a boxed exception walks its program class's cell-aware ancestry first
+         (so conditional/method-body includes on E < StandardError are observed)
+         and then falls back to its name chain (Errno::ENOENT -> SystemCallError
+         -> StandardError); a name-backed class matches by name */
+      "static sp_Class sp_user_exc_class(const char *cls) SP_UNUSED;\n"
       "static int sp_poly_is_a(sp_RbVal obj,sp_Class klass){\n"
-      "  if (obj.tag == SP_TAG_OBJ && obj.cls_id == SP_BUILTIN_EXCEPTION)\n"
+      "  if (obj.tag == SP_TAG_OBJ && obj.cls_id == SP_BUILTIN_EXCEPTION) {\n"
+      "    if (obj.v.p && ((sp_Exception *)obj.v.p)->cls_name) {\n"
+      "      sp_Class _ec = sp_user_exc_class(((sp_Exception *)obj.v.p)->cls_name);\n"
+      "      if (_ec.cls_id >= 0 && sp_class_le(_ec, klass)) return 1;\n"
+      "    }\n"
       "    return sp_poly_kind_of_builtin(obj, sp_class_to_s(klass));\n"
+      "  }\n"
       "  if (klass.name) return sp_poly_is_a_named(obj, sp_class_val_display(sp_box_class(klass)), 0);\n");
     /* a class value is also an instance of the modules it (or a superclass)
        extends, its singleton's ancestors: one arm per such class. The arms
@@ -25278,16 +25399,22 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
        dispatch on the id takes for one of the program's classes. */
     buf_puts(b, "static sp_Class sp_user_exc_class(const char *cls) SP_UNUSED;\n");
     buf_puts(b, "static sp_Class sp_user_exc_class(const char *cls){\n");
+    /* Prefer exact qualified-name matches across all exception classes before
+       falling back to leaf-name aliases, so a top-level `E` is never shadowed
+       by an earlier nested `A::E`. */
     for (int i = 0; any && i < c->nclasses; i++) {
       if (!class_is_exc_subclass(c, i)) continue;
       const char *cn0 = class_ruby_name(c, i);
       if (!cn0) cn0 = c->classes[i].name;
       if (!cn0) continue;
-      char *cn = sp_xstrdup(cn0);
-      buf_printf(b, "  if(!strcmp(cls,\"%s\"))return ((sp_Class){%d});\n", cn, i);
-      if (c->classes[i].name && !sp_streq(cn, c->classes[i].name))
-        buf_printf(b, "  if(!strcmp(cls,\"%s\"))return ((sp_Class){%d});\n", c->classes[i].name, i);
-      free(cn);
+      buf_printf(b, "  if(!strcmp(cls,\"%s\"))return ((sp_Class){%d});\n", cn0, i);
+    }
+    for (int i = 0; any && i < c->nclasses; i++) {
+      if (!class_is_exc_subclass(c, i)) continue;
+      const char *cn0 = class_ruby_name(c, i);
+      if (!cn0) cn0 = c->classes[i].name;
+      if (!cn0 || !c->classes[i].name || sp_streq(cn0, c->classes[i].name)) continue;
+      buf_printf(b, "  if(!strcmp(cls,\"%s\"))return ((sp_Class){%d});\n", c->classes[i].name, i);
     }
     buf_puts(b, "  return ((sp_Class){-1, cls});\n}\n");
     /* The modules each exception class includes, for the module-aware match.
@@ -25327,6 +25454,21 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       }
     }
     buf_puts(b, "  return 0;\n}\n");
+    if (program_has_guarded_exc_mixin(c)) {
+      buf_puts(b, "static int sp_user_exc_mod_match(const char *cls, const char *target){\n"
+                  "  sp_Class _ec = sp_user_exc_class(cls);\n"
+                  "  if (_ec.cls_id < 0) return 0;\n");
+      for (int mi = 0; mi < c->nclasses; mi++) {
+        if (!module_has_guarded_mixin(c, mi)) continue;
+        const char *mn = class_ruby_name(c, mi);
+        if (!mn) mn = c->classes[mi].name;
+        if (!mn) continue;
+        char *mdup = sp_xstrdup(mn);
+        buf_printf(b, "  if(!strcmp(target,\"%s\"))return sp_class_le(_ec,((sp_Class){%d}));\n", mdup, mi);
+        free(mdup);
+      }
+      buf_puts(b, "  return 0;\n}\n");
+    }
   }
   }  /* if (g_needs_class_machinery) */
 }

@@ -1154,7 +1154,8 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
            (not a passed-on block's `break`, which leaves the method it was
            given to: the method's value does not hold it) */
         NodeKind ie_tk = ie_bn > 0 ? nt_kind(nt, ie_bb[ie_bn - 1]) : NK_NilNode;
-        if (ie_tk == NK_NextNode || (ie_tk == NK_BreakNode && !nt_call_has_block_arg(nt, id))) last_as_stmt = 1;
+        if (ie_tk == NK_NextNode || (ie_tk == NK_BreakNode && !nt_call_has_block_arg(nt, id)) ||
+            (ie_tk == NK_CallNode && elab_body_mixin_guarded(c, ie_bb[ie_bn - 1]))) last_as_stmt = 1;
         int upto = last_as_stmt ? ie_bn : ie_bn - 1;
         int saved_discard = g_ie_discard_value; g_ie_discard_value = 0;
         /* A break/next that binds to the splice (not a nested loop) needs a C

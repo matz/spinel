@@ -9654,9 +9654,13 @@ static int rtm_singleton_reach(Compiler *c) {
 static BodyMix *body_mixins(Compiler *c, int ci, int body, unsigned kinds, int *n) {
   int nmx = 0, nb = 0, k = 0, cap = 0, open = -1;
   const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
-  const LrOpen *ob = nmx && body >= 0 ? elab_class_bodies(c, ci, &nb) : NULL;
-  for (int b = 0; b < nb && open < 0; b++)
-    if (ob[b].body == body) open = ob[b].node;
+  const LrOpen *ob = nmx ? elab_class_bodies(c, ci, &nb) : NULL;
+  if (body < 0) {
+    if (nb > 0 && ob[0].body < 0) open = ob[0].node;
+  } else {
+    for (int b = 0; b < nb && open < 0; b++)
+      if (ob[b].body == body) open = ob[b].node;
+  }
   int foreign = 0;
   if (open < 0 && nmx && body >= 0 && (open = elab_foreign_mixin_open(c, ci, body)) >= 0) foreign = 1;
   BodyMix *v = NULL;
@@ -9753,6 +9757,7 @@ static int include_late_stmt(Compiler *c, int ci, int body, int *unplaced) {
   const NodeTable *nt = c->nt;
   int nb = 0;
   *unplaced = 0;
+  if (body < 0) return -1;
   const LrOpen *ob = elab_class_bodies(c, ci, &nb);
   int fl = foreign_late_stmt(c, ci, body, ob, nb);
   if (fl >= 0) {
@@ -9807,6 +9812,13 @@ static int mixin_cond_late_stmt(Compiler *c, int ci, int body) {
 static int mixin_body_late_stmt(Compiler *c, int ci, int body) {
   int nb = 0, f, rank;
   const LrOpen *ob = elab_class_bodies(c, ci, &nb);
+  if (body < 0) {
+    if (nb > 0 && ob[0].body < 0) {
+      elab_top_place(c, ob[0].node, &f, &rank);
+      return f >= 0 ? ob[0].node : -1;
+    }
+    return -1;
+  }
   for (int k = 0; k < nb; k++) {
     if (ob[k].body != body) continue;
     elab_top_place(c, ob[k].node, &f, &rank);
@@ -10249,6 +10261,7 @@ void register_includes(Compiler *c) {
   ElabBody *bo = elab_all_bodies(c, &nb);
   int *remaining = sp_xcalloc((size_t)c->nclasses, sizeof(int));
   char *done = sp_xcalloc((size_t)(nb > 0 ? nb : 1), 1);
+  char *seen_empty = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
   for (int b = 0; b < nb; b++) remaining[bo[b].cls]++;
   int left = nb;
   while (left > 0) {
@@ -10261,19 +10274,29 @@ void register_includes(Compiler *c) {
         if (!done[b2] && bo[b2].cls == bo[b].cls) ready = 0;
       if (ready) ready = body_mixin_dependencies_ready(c, bo[b].cls, bo[b].body, remaining);
       if (!ready) continue;
-      process_include_body(c, bo[b].cls, bo[b].body);
+      int skip_empty = 0;
+      if (bo[b].body < 0) {
+        if (seen_empty[bo[b].cls]) skip_empty = 1;
+        else seen_empty[bo[b].cls] = 1;
+      }
+      if (!skip_empty) process_include_body(c, bo[b].cls, bo[b].body);
       done[b] = 1; remaining[bo[b].cls]--; left--; progress = 1;
     }
     if (!progress) {   /* a cycle: take the first body left */
       for (int b = 0; b < nb; b++) {
         if (done[b]) continue;
-        process_include_body(c, bo[b].cls, bo[b].body);
+        int skip_empty = 0;
+        if (bo[b].body < 0) {
+          if (seen_empty[bo[b].cls]) skip_empty = 1;
+          else seen_empty[bo[b].cls] = 1;
+        }
+        if (!skip_empty) process_include_body(c, bo[b].cls, bo[b].body);
         done[b] = 1; remaining[bo[b].cls]--; left--;
         break;
       }
     }
   }
-  free(bo); free(remaining); free(done);
+  free(bo); free(remaining); free(done); free(seen_empty);
   mixin_ancestry_cells(c);
   cell_writes_flush(c);
   /* What the program adds to Struct or Data by reopening it, every
@@ -12613,6 +12636,7 @@ static int prepend_after_call(Compiler *c, int ci, int body) {
 static int prepend_late_stmt(Compiler *c, int ci, int body, int nested, int string_readers) {
   const NodeTable *nt = c->nt;
   int nb = 0;
+  if (body < 0) return -1;
   const LrOpen *ob = elab_class_bodies(c, ci, &nb);
   int fl = foreign_late_stmt(c, ci, body, ob, nb);
   if (fl >= 0) return fl;
@@ -12953,9 +12977,16 @@ void register_prepends(Compiler *c) {
   g_list_has_c = c;
   cell_writes_defer(c);
   ElabBody *bo = elab_all_bodies(c, &nb);
+  char *seen_empty = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
   c->an.inc_did_clone = 0;
-  for (int b = 0; b < nb; b++) process_prepend_body(c, bo[b].cls, bo[b].body);
-  free(bo);
+  for (int b = 0; b < nb; b++) {
+    if (bo[b].body < 0) {
+      if (seen_empty[bo[b].cls]) continue;
+      seen_empty[bo[b].cls] = 1;
+    }
+    process_prepend_body(c, bo[b].cls, bo[b].body);
+  }
+  free(bo); free(seen_empty);
   cell_writes_flush(c);
   /* the cloned bodies introduced new local nodes, as the include clone's do */
   if (c->an.inc_did_clone) register_locals(c);

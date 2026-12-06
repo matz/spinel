@@ -800,7 +800,7 @@ static int emit_kernel_io_split(Compiler *c, int id, Buf *b, const NodeTable *nt
     TyKind at0 = putc ? repr_of(c, argv[0]).as_ty : TY_UNKNOWN;
     if (putc && boxed[0] && r.kind == RK_BOXED) buf_puts(b, held0);
     else if (putc && boxed[0]) emit_unbox_bytes_text(c, r.as_ty, held0, b);
-    else if (putc && r.kind == RK_BOXED) emit_boxed_text_h(c, at0, at0 == TY_STRING, held0, b);
+    else if (putc && r.kind == RK_BOXED) emit_boxed_text(c, at0, held0, b);
     else if (putc && at0 == TY_STRING && !native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id))
       buf_printf(b, "sp_strbuf_read(%s)", held0);
     else if (putc) buf_puts(b, held0);
@@ -1240,7 +1240,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           else if (boxed_path) {
             char dp[64];
             snprintf(dp, sizeof dp, "%s((sp_Dir *)_t%d.v.p)", dirfn, tdr);
-            emit_boxed_text(c, TY_STRING, dp, b);
+            emit_boxed_bytes_text(c, TY_STRING, dp, b);
             buf_puts(b, " : ");
           }
           else buf_printf(b, "%s((sp_Dir *)_t%d.v.p) : ", dirfn, tdr);
@@ -1321,7 +1321,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           snprintf(call, sizeof call, "%s(_t%d)", rfn, tio2);
           TyKind k = sp_streq(name, "readchar") ? TY_STRING
                    : sp_streq(name, "readbyte") || sp_streq(name, "lineno") ? TY_INT : TY_BOOL;
-          if (res.kind == RK_BOXED) emit_boxed_text(c, k, call, b); else buf_puts(b, call);
+          if (res.kind == RK_BOXED) emit_boxed_bytes_text(c, k, call, b); else buf_puts(b, call);
           buf_puts(b, "; })");
         }
         else if (sp_streq(name, "ungetbyte") || sp_streq(name, "ungetc")) {
@@ -1468,7 +1468,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       else if (boxed_path) {
         char fp[48];
         snprintf(fp, sizeof fp, "sp_File_path(_t%d)", tio2);
-        emit_boxed_text(c, TY_STRING, fp, b);
+        emit_boxed_bytes_text(c, TY_STRING, fp, b);
         buf_puts(b, "; })");
       }
       else if (is_path_reader(name))

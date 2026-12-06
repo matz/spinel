@@ -443,7 +443,7 @@ int emit_op_hash_fetch(Compiler *c, const BopCtx *x, Buf *b) {
   buf_puts(b, "), sp_raise_key_not_found(");
   if (tb >= 0) buf_printf(b, "_t%d", tb);
   else if (ks[0]) buf_printf(b, "%s(_t%d)", oint_box(kt), tk);
-  else emit_boxed_text(c, kt, keytmp, b);
+  else emit_boxed_bytes_text(c, kt, keytmp, b);
   buf_printf(b, "), %s); })", miss_v);
   if (rd) buf_puts(b, ")");
   return 1;
@@ -650,7 +650,7 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
     buf_puts(b, ";");
   }
   else if (held) {
-    buf_puts(b, " "); emit_ctype(c, at, b); buf_printf(b, " _t%d = ", tv); emit_expr(c, argv[0], b); buf_puts(b, ";");
+    buf_puts(b, " "); emit_bytes_ctype(c, at, b); buf_printf(b, " _t%d = ", tv); emit_expr(c, argv[0], b); buf_puts(b, ";");
     if (needs_root(at)) { buf_puts(b, " "); emit_gc_root_tmp(c, at, tv, b); }
   }
   else if (is_nil) { buf_puts(b, " (void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, ");"); }
@@ -667,7 +667,7 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
     if (is_nil) buf_puts(b, "sp_box_nil()");
     else if (ohold) buf_printf(b, "%s(%s)", at == TY_FLOAT ? "sp_box_ofloat" : "sp_box_oint", av);
     else if (str_default) buf_printf(b, "sp_box_nullable_obj(%s, SP_BUILTIN_STRBUF)", av);
-    else if (held) emit_boxed_text(c, at, av, b); else emit_boxed(c, argv[0], b);
+    else if (held) emit_boxed_bytes_text(c, at, av, b); else emit_boxed(c, argv[0], b);
     if (is_nil) buf_puts(b, ";");
     else buf_printf(b, "; sp_gc_wb((void *)_t%d); }", t);
   }
@@ -695,7 +695,7 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
     else {
       buf_printf(b, " if (_t%d) { _t%d->default_nil = 0; _t%d->default_v = ", t, t, t);
       if (held && at == TY_POLY) buf_printf(b, "sp_poly_hval_i(%s)", av);
-      else if (str_default) emit_coerce_text_h(c, argv[0], TY_STRING, 1, TY_INT, 0, CO_HOLD, av, "a Hash default", b);
+      else if (str_default) emit_coerce_text(c, argv[0], TY_STRING, TY_INT, CO_HOLD, av, "a Hash default", b);
       else if (held) emit_coerce_text(c, argv[0], at, TY_INT, CO_HOLD, av, "a Hash default", b);
       else emit_coerce(c, argv[0], TY_INT, CO_HOLD, "a Hash default", b);
       buf_puts(b, "; }");
@@ -707,8 +707,8 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
     if (is_nil) buf_puts(b, "NULL");
     else if (str_default) buf_puts(b, av);
     else if (held && at == TY_POLY) buf_printf(b, "sp_strface_h_bytes(sp_poly_hval_s(%s))", av);
-    else if (held) { buf_puts(b, "sp_strface_h_bytes("); emit_coerce_text(c, argv[0], at, TY_STRING, CO_HOLD, av, "a Hash default", b); buf_puts(b, ")"); }
-    else { buf_puts(b, "sp_strface_h_bytes("); emit_coerce(c, argv[0], TY_STRING, CO_HOLD, "a Hash default", b); buf_puts(b, ")"); }
+    else if (held) emit_coerce_text(c, argv[0], at, TY_STRING, CO_HOLD, av, "a Hash default", b);
+    else emit_coerce(c, argv[0], TY_STRING, CO_HOLD, "a Hash default", b);
     if (is_nil) buf_puts(b, ";");
     else buf_printf(b, "; sp_gc_wb((void *)_t%d); }", t);
   }
@@ -826,7 +826,7 @@ int emit_op_hash_delete(Compiler *c, const BopCtx *x, Buf *b) {
     TyKind ht = typed_elem_held(rt);
     int hh = typed_elem_is_handle(rt);
     buf_printf(b, "; %s _t%d = sp_%sHash_has_key%s(_t%d, _t%d) ? sp_%sHash_get%s%s(_t%d, _t%d) : %s;",
-               c_type_name_h(ht, hh), tv, hn, ks, th, tk, hn, ks, typed_elem_store_sfx(rt), th, tk,
+               (hh ? c_type_name(ht) : c_bytes_type_name(ht)), tv, hn, ks, th, tk, hn, ks, typed_elem_store_sfx(rt), th, tk,
                vt == TY_POLY ? "sp_box_nil()" : hh ? "NULL" : default_value_from_compiler(c, vt));
   }
   buf_printf(b, " sp_%sHash_delete%s(_t%d, _t%d); ", hn, ks, th, tk);
@@ -1355,7 +1355,7 @@ int emit_call_hash_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       TyKind dt = dtr.as_ty;
       int t = ++g_tmp;
       buf_puts(b, "({ ");
-      emit_ctype(c, dtr.kind == RK_BOXED ? TY_POLY : dt, b);
+      emit_bytes_ctype(c, dtr.kind == RK_BOXED ? TY_POLY : dt, b);
       buf_printf(b, " _t%d = ", t);
       emit_expr(c, dn, b);
       buf_puts(b, "; ");
@@ -1366,7 +1366,7 @@ int emit_call_hash_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           buf_puts(b, "(void)("); emit_boxed(c, argv[a], b); buf_puts(b, "); ");
           char dv[24]; snprintf(dv, sizeof dv, "_t%d", t);
           buf_printf(b, "sp_PolyArray_push(_t%d, ", ta);
-          if (dtr.kind == RK_BOXED) buf_puts(b, dv); else emit_boxed_text(c, dt, dv, b);
+          if (dtr.kind == RK_BOXED) buf_puts(b, dv); else emit_boxed_bytes_text(c, dt, dv, b);
           buf_puts(b, "); ");
         }
         buf_printf(b, "_t%d; })", ta);
@@ -1385,7 +1385,7 @@ int emit_call_hash_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     TyKind vt = repr_of(c, argv[0]).as_ty;
     int t = ++g_tmp;
     buf_puts(b, "({ ");
-    emit_ctype(c, vt, b);
+    emit_bytes_ctype(c, vt, b);
     buf_printf(b, " _t%d = ", t);
     emit_expr(c, argv[0], b);
     buf_printf(b, "; _t%d; })", t);

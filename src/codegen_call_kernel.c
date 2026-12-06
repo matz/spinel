@@ -2047,7 +2047,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         /* the default is an argument: it evaluates whether or not the
            variable is set, before the lookup */
         if (argc >= 2) {
-          buf_puts(b, "; "); emit_ctype_h(c, fpoly ? TY_POLY : TY_STRING, fhandle, b);
+          buf_puts(b, "; "); if (fhandle) emit_ctype(c, fpoly ? TY_POLY : TY_STRING, b); else emit_bytes_ctype(c, fpoly ? TY_POLY : TY_STRING, b);
           buf_printf(b, " _t%d = ", td);
           if (fhandle) emit_strbuf_handle_of(c, argv[1], b);
           else if (fpoly) emit_boxed(c, argv[1], b);
@@ -2057,7 +2057,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         /* the name is checked after the default evaluates, as CRuby does */
         buf_printf(b, "; const char *_t%d = getenv(%s_t%d%s); ", tk, env_str_checked(c, argv[0]) ? "sp_env_chk(" : "",
                    tky, env_str_checked(c, argv[0]) ? ", 0)" : "");
-        emit_ctype_h(c, fpoly ? TY_POLY : TY_STRING, fhandle, b);
+        if (fhandle) emit_ctype(c, fpoly ? TY_POLY : TY_STRING, b); else emit_bytes_ctype(c, fpoly ? TY_POLY : TY_STRING, b);
         buf_printf(b, " _t%d = _t%d ? ", tv, tk);
         if (fhandle) buf_printf(b, "sp_String_new_shared(sp_env_str(_t%d)) : ", tk);
         else if (fpoly) buf_printf(b, "sp_box_str_new(sp_env_str(_t%d)) : ", tk);

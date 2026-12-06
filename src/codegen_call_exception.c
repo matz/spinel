@@ -46,7 +46,7 @@ static void emit_exc_own_render(Compiler *c, int id, int recv, int xcm, const Ca
   emit_exc_own_render_raw(c, id, recv, xcm, plan, &call);
   Repr r = repr_of(c, id);
   if (r.kind == RK_BOXED) buf_puts(b, call.p);
-  else emit_unbox_text_h(c, r.as_ty, native_handle_wanted(c, id) || call_lifted_reads_bytes(c, id), call.p, b);
+  else if (native_handle_wanted(c, id) || call_lifted_reads_bytes(c, id)) emit_unbox_text(c, r.as_ty, call.p, b); else emit_unbox_bytes_text(c, r.as_ty, call.p, b);
   free(call.p);
 }
 
@@ -57,7 +57,7 @@ static void emit_exc_answer(Compiler *c, int id, const char *box, Buf *b) {
   TyKind t = r.as_ty;
   if (r.kind == RK_BOXED) buf_puts(b, box);
   else if (oint_kind(t) && node_is_oint(c, id)) buf_printf(b, "%s(%s)", oint_unbox(t), box);
-  else emit_unbox_text_h(c, t, h, box, b);
+  else if (h) emit_unbox_text(c, t, box, b); else emit_unbox_bytes_text(c, t, box, b);
 }
 
 /* A written send can pass arguments and a block to a Ruby override.
@@ -625,7 +625,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
           emit_args_filled(c, mi, nt_ref(nt, id, "arguments"), ", ", &cb);
           buf_puts(&cb, ")");
           TyKind mrt = (TyKind)c->scopes[mi].ret;
-          if (xpoly && mrt != TY_POLY) emit_boxed_text_h(c, mrt, repr_method_ret_is_handle(&c->scopes[mi]), cb.p, b);
+          if (xpoly && mrt != TY_POLY) emit_boxed_text(c, mrt, cb.p, b);
           else if (xread && repr_method_ret_is_handle(&c->scopes[mi])) buf_printf(b, "sp_strbuf_read(%s)", cb.p);
           else buf_puts(b, cb.p);
           free(cb.p);

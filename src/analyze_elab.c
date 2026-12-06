@@ -9058,6 +9058,14 @@ static int lr_hist_may_dominates(const LoadRecord *r, const LrHist *h, LoadPoint
   }
   return 0;
 }
+/* Does history h hold a version whose statement the record cannot tell has run where a call of the name does: one in
+   a body the walk does not place (a class body in a lambda or a proc), one under a run-time condition, or one a method
+   body makes? */
+static int lr_hist_unsure_version(const LrHist *h) {
+  for (int j = 0; j < h->n; j++)
+    if (h->v[j].kind <= LR_REMOVE && (h->v[j].unplaced || h->v[j].may || h->v[j].body)) return 1;
+  return 0;
+}
 /* Is the late bit asked of history h of x's name, one of nh histories
    that hold a version (lr_late_make)? */
 static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) {
@@ -9094,6 +9102,7 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) 
   if (str_reader || beside || lr_body_word_of(h)) return 1;
   if (cside)
     return bop_class_answers(x->name, 0, 0) || elab_record_cmethod(c, h->a, x->name) || is_definition_hook_name(x->name) ||
+           (is_new_name(x->name) && !comp_class_is_module(c, &c->classes[h->a]) && lr_hist_unsure_version(h)) ||
            !(builtin_object_method_known(x->name) || core_class_value_answers("Module#", x->name) ||
              (!comp_class_is_module(c, &c->classes[h->a]) &&
               (core_class_value_answers("Class#", x->name) || builtin_class_id_answers(class_builtin_parent(c, h->a), x->name, 1))));
@@ -9147,7 +9156,11 @@ static int lr_list_may_list(Compiler *c, int id, int a) {
    of a record class's own builtin (elab_record_cmethod), whose entry's
    else arm calls that builtin (VK_BUILTIN), or of a definition hook
    (singleton_method_added is Object's too), whose else arm is the core's
-   no-op (VK_NOOP). The ask is of
+   no-op (VK_NOOP), or of a class's `new` holding a def the record cannot
+   tell has run where a call does (lr_hist_unsure_version: one a lambda's
+   class body, a method body or a run-time condition makes), whose else arm
+   is the class's constructor (VK_BUILTIN): the def's cell tells at run time
+   which of the two a `new` reaches. The ask is of
    the name's shape, not one call's; each entry asks again at its own
    arity and keeps the table's answer where the builtin does not take it.
    Multi-history names are asked on both sides (including `super` sites

@@ -1918,10 +1918,40 @@ typedef struct { int fid, ln; const char *nm; } SeedIvarReport;
    neither (not falsy)? Read off the literals, the operators and the methods
    a call reaches (each of their values); 0 when it cannot tell. The left of
    a `||` answers only when truthy and the left of a `&&` only when falsy
-   (VPR_*): an operand that cannot be that never is the value. */
-static int seed_value_only(Compiler *c, int v, int falsy, int depth) {
+   (VPR_*): an operand that cannot be that never is the value.
+   Target methods are memoized per query (tracking whether a 0 result hit the
+   depth cap or a cycle) so branching call/logical DAGs stay O(V + E). */
+typedef struct {
+  int mi;                /* scope index */
+  unsigned char state;   /* 1=active, 2=ans 1, 3=ans 0 */
+  signed char cap_depth; /* -1 if uncapped (valid at any depth), else min depth capped */
+} SeedOnlyMemo;
+typedef struct {
+  SeedOnlyMemo *items;
+  int n, cap, capped;
+  SeedOnlyMemo small[16];
+} SeedOnlyCtx;
+static SeedOnlyMemo *seed_only_slot(SeedOnlyCtx *ctx, int mi, int create) {
+  for (int i = 0; i < ctx->n; i++) if (ctx->items[i].mi == mi) return &ctx->items[i];
+  if (!create) return NULL;
+  if (!ctx->items) {
+    ctx->items = ctx->small;
+    ctx->cap = (int)(sizeof ctx->small / sizeof *ctx->small);
+  } else if (ctx->n == ctx->cap) {
+    int ncap = ctx->cap * 2;
+    SeedOnlyMemo *larger = sp_xmalloc(sizeof *larger * (size_t)ncap);
+    memcpy(larger, ctx->items, sizeof *larger * (size_t)ctx->n);
+    if (ctx->items != ctx->small) free(ctx->items);
+    ctx->items = larger; ctx->cap = ncap;
+  }
+  SeedOnlyMemo *e = &ctx->items[ctx->n++];
+  e->mi = mi; e->state = 0; e->cap_depth = 127;
+  return e;
+}
+static int seed_value_only_w(Compiler *c, int v, int falsy, int depth, SeedOnlyCtx *ctx) {
   const NodeTable *nt = c->nt;
-  if (v < 0 || depth > 8) return 0;
+  if (v < 0) return 0;
+  if (depth > 8) { ctx->capped = 1; return 0; }
   switch (nt_kind(nt, v)) {
   case NK_NilNode: case NK_FalseNode:
     return falsy;
@@ -1930,31 +1960,57 @@ static int seed_value_only(Compiler *c, int v, int falsy, int depth) {
   /* `a || b` is a when truthy and b when not; `a && b` is a when falsy and
      b when not */
   case NK_OrNode:
-    return falsy ? seed_value_only(c, nt_ref(nt, v, "left"), 1, depth + 1) &&
-                   seed_value_only(c, nt_ref(nt, v, "right"), 1, depth + 1)
-                 : seed_value_only(c, nt_ref(nt, v, "left"), 0, depth + 1) ||
-                   seed_value_only(c, nt_ref(nt, v, "right"), 0, depth + 1);
+    return falsy ? seed_value_only_w(c, nt_ref(nt, v, "left"), 1, depth + 1, ctx) &&
+                   seed_value_only_w(c, nt_ref(nt, v, "right"), 1, depth + 1, ctx)
+                 : seed_value_only_w(c, nt_ref(nt, v, "left"), 0, depth + 1, ctx) ||
+                   seed_value_only_w(c, nt_ref(nt, v, "right"), 0, depth + 1, ctx);
   case NK_AndNode:
-    return falsy ? seed_value_only(c, nt_ref(nt, v, "right"), 1, depth + 1)
-                 : seed_value_only(c, nt_ref(nt, v, "left"), 0, depth + 1) &&
-                   seed_value_only(c, nt_ref(nt, v, "right"), 0, depth + 1);
+    return falsy ? seed_value_only_w(c, nt_ref(nt, v, "right"), 1, depth + 1, ctx)
+                 : seed_value_only_w(c, nt_ref(nt, v, "left"), 0, depth + 1, ctx) &&
+                   seed_value_only_w(c, nt_ref(nt, v, "right"), 0, depth + 1, ctx);
   case NK_CallNode: {
     int ms[CPT_MAX], nm = cplan_targets(c, v, ms, CPT_MAX);
     if (nm <= 0) return 0;
     for (int i = 0; i < nm; i++) {
-      int vals[64];
+      SeedOnlyMemo *e = seed_only_slot(ctx, ms[i], 1);
+      if (e->state == 1) { ctx->capped = 1; return 0; }
+      if (e->state == 2) continue;
+      if (e->state == 3 && e->cap_depth <= depth) {
+        if (e->cap_depth >= 0) ctx->capped = 1;
+        return 0;
+      }
+      e->state = 1;
+      int prev_cap = ctx->capped; ctx->capped = 0;
+      int vals[64], ok = 1;
       /* a path that answers nil adds no value to the falsy walk, and ends
          the other: it is nil */
       int n = falsy ? method_value_leaves_or_nil(c, ms[i], vals, 64) : method_value_leaves(c, ms[i], vals, 64);
-      if (n < 0 || (!falsy && n == 0)) return 0;
-      for (int j = 0; j < n; j++)
-        if (!seed_value_only(c, vals[j], falsy, depth + 1)) return 0;
+      if (n < 0 || (!falsy && n == 0)) ok = 0;
+      for (int j = 0; ok && j < n; j++)
+        if (!seed_value_only_w(c, vals[j], falsy, depth + 1, ctx)) ok = 0;
+      int sub_cap = ctx->capped; ctx->capped = prev_cap | sub_cap;
+      e = seed_only_slot(ctx, ms[i], 0);
+      if (e) {
+        if (ok) { e->state = 2; e->cap_depth = -1; }
+        else {
+          e->state = 3;
+          if (!sub_cap) e->cap_depth = -1;
+          else if (depth < e->cap_depth) e->cap_depth = (signed char)depth;
+        }
+      }
+      if (!ok) return 0;
     }
     return 1;
   }
   default:
     return 0;
   }
+}
+static int seed_value_only(Compiler *c, int v, int falsy, int depth) {
+  SeedOnlyCtx ctx = {0};
+  int r = seed_value_only_w(c, v, falsy, depth, &ctx);
+  if (ctx.items && ctx.items != ctx.small) free(ctx.items);
+  return r;
 }
 /* The method the parameter check takes call id to reach: a receiverless
    call as its own scope reaches it (a sibling class method inside a class

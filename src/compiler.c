@@ -1503,14 +1503,15 @@ static char *sp_class_c_name(const Compiler *c, const char *name) {
    gives it, so each class is linked as it is made, and the chains are
    relinked, ascending, when the classes outgrow the buckets. */
 static int class_hash_find(const Compiler *c, const char *name) {
-  if (!c->class_buckets) return -1;
+  if (!c->class_buckets || !name) return -1;
+  int best = -1;
   for (int i = c->class_head[sp_strhash(name) % (unsigned)c->class_buckets]; i >= 0; i = c->class_next[i])
-    if (sp_streq(c->classes[i].name, name)) return i;
-  return -1;
+    if (c->classes[i].name && sp_streq(c->classes[i].name, name)) best = i;
+  return best;
 }
 static void class_hash_link(Compiler *c, int i) {
   const char *n = c->classes[i].name;
-  if (!n || class_hash_find(c, n) >= 0) return;
+  if (!n) return;
   unsigned b = sp_strhash(n) % (unsigned)c->class_buckets;
   c->class_next[i] = c->class_head[b];
   c->class_head[b] = i;
@@ -1740,7 +1741,14 @@ int comp_any_computed_ivar_set(Compiler *c) {
 }
 
 int comp_class_c_name_exists(Compiler *c, const char *name) {
-  return c && name && class_hash_find(c, name) >= 0;
+  if (!c || !name || !c->class_buckets) return 0;
+  for (int i = c->class_head[sp_strhash(name) % (unsigned)c->class_buckets]; i >= 0; i = c->class_next[i])
+    if (c->classes[i].name && sp_streq(c->classes[i].name, name)) return 1;
+  return 0;
+}
+
+int comp_class_c_name_lookup(const Compiler *c, const char *name) {
+  return c && name ? class_hash_find(c, name) : -1;
 }
 
 int comp_class_mangled_name_exists(Compiler *c, const char *mangled) {

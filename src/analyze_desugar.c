@@ -3744,6 +3744,7 @@ int desugar_constant_path_self_alias(Compiler *c) {
        holds the constant (program_writes_const_in, const_writes_of) */
     nt_node_reset(nt, id, "NilNode");
     nt_node_set_int(nt, id, "dropped_target", tgt);   /* a number, not a ref: the walkers stay out of it */
+    nt_note_dropped_target(nt, tgt);
     changed = 1;
   }
   return changed;
@@ -44747,16 +44748,61 @@ int desugar_included_self_class(Compiler *c, int body, const char *cn) {
 
 /* Whether the program defines instance method `nm` in the reopened builtin
    cn or in a module (which may be mixed into it): the bare call is left to
-   the ordinary resolution then. */
+   the ordinary resolution then. Incrementally cached in ANameHash tables so
+   repeated checks while walking cloned module methods stay O(1). */
+static struct {
+  const Compiler *c;
+  const NodeTable *nt;
+  unsigned sgen, sidx_gen, shape;
+  int nclasses, done_mod, done_cls;
+  ANameHash mod_names;
+  ANameHash cls_names;
+  char *cn;
+} g_bib;
+
+static void bib_clear_hash(ANameHash *h) {
+  for (int i = 0; i < h->n; i++) free((char *)h->key[i]);
+  anh_free(h);
+  memset(h, 0, sizeof *h);
+}
+
+static void bib_reset(void) {
+  bib_clear_hash(&g_bib.mod_names);
+  bib_clear_hash(&g_bib.cls_names);
+  free(g_bib.cn); g_bib.cn = NULL;
+  g_bib.done_mod = g_bib.done_cls = 0;
+}
+
 static int bib_user_defines(Compiler *c, const char *cn, const char *nm) {
-  for (int k = 0; k < c->nscopes; k++) {
-    const Scope *s = &c->scopes[k];
-    if (s->is_cmethod || !s->name || s->def_node < 0 || !sp_streq(s->name, nm)) continue;
-    if (s->class_id < 0 || s->class_id >= c->nclasses) continue;
-    ClassInfo *k2 = &c->classes[s->class_id];
-    if (comp_class_is_module(c, k2) || (k2->name && sp_streq(k2->name, cn))) return 1;
+  unsigned sgen = c->scope_edit_gen, sidx = comp_scope_index_gen(), shape = comp_class_shape_gen();
+  if (g_bib.c != c || g_bib.nt != c->nt || g_bib.sgen != sgen || g_bib.sidx_gen != sidx ||
+      g_bib.shape != shape || g_bib.nclasses != c->nclasses || g_bib.done_mod > c->nscopes) {
+    bib_reset();
+    g_bib.c = c; g_bib.nt = c->nt; g_bib.sgen = sgen; g_bib.sidx_gen = sidx;
+    g_bib.shape = shape; g_bib.nclasses = c->nclasses;
   }
-  return 0;
+  for (int k = g_bib.done_mod; k < c->nscopes; k++) {
+    const Scope *s = &c->scopes[k];
+    if (s->is_cmethod || !s->name || s->def_node < 0 || s->class_id < 0 || s->class_id >= c->nclasses) continue;
+    if (comp_class_is_module(c, &c->classes[s->class_id]) && !anh_has(&g_bib.mod_names, s->name))
+      anh_add(&g_bib.mod_names, sp_xstrdup(s->name));
+  }
+  g_bib.done_mod = c->nscopes;
+  if (anh_has(&g_bib.mod_names, nm)) return 1;
+  if (!g_bib.cn || !sp_streq(g_bib.cn, cn)) {
+    bib_clear_hash(&g_bib.cls_names);
+    free(g_bib.cn); g_bib.cn = sp_xstrdup(cn);
+    g_bib.done_cls = 0;
+  }
+  for (int k = g_bib.done_cls; k < c->nscopes; k++) {
+    const Scope *s = &c->scopes[k];
+    if (s->is_cmethod || !s->name || s->def_node < 0 || s->class_id < 0 || s->class_id >= c->nclasses) continue;
+    ClassInfo *k2 = &c->classes[s->class_id];
+    if (k2->name && sp_streq(k2->name, cn) && !anh_has(&g_bib.cls_names, s->name))
+      anh_add(&g_bib.cls_names, sp_xstrdup(s->name));
+  }
+  g_bib.done_cls = c->nscopes;
+  return anh_has(&g_bib.cls_names, nm);
 }
 static int bib_walk(Compiler *c, int n, const char *cn) {
   NodeTable *nt = (NodeTable *)c->nt;

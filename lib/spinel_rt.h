@@ -16700,19 +16700,22 @@ static sp_RbVal sp_penum_call1(sp_Proc *blk, sp_RbVal v);
    (a send handing on a method's `&b` that holds nil), the item itself */
 #define SP_PENUM_TEST(blk, v) ((blk) ? sp_penum_call1((blk), (v)) : (v))
 /* delete(key) { |k| } on a boxed Hash or Array: the block answers a key
-   that was not there */
+   that was not there. Any other value's delete leaves the block unused
+   (a String's, which makes a new String, a Set's) */
+#define SP_POLY_DELETE_CALLS_BLK(v) \
+  ((v).tag == SP_TAG_OBJ && (sp_poly_is_hash_kind((v).cls_id) || sp_poly_is_array_kind((v).cls_id)))
 static sp_RbVal sp_poly_delete_key_blk(sp_RbVal recv, sp_RbVal key, sp_Proc *blk) {
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(key); SP_GC_ROOT(blk);
-  sp_int before = sp_poly_length(recv);
+  sp_int before = SP_POLY_DELETE_CALLS_BLK(recv) ? sp_poly_length(recv) : 0;
   sp_RbVal r = sp_poly_delete_key(recv, key);
-  if (sp_poly_length(recv) < before || !blk) return r;
+  if (!SP_POLY_DELETE_CALLS_BLK(recv) || sp_poly_length(recv) < before || !blk) return r;
   return sp_penum_call1(blk, key);
 }
 static sp_RbVal sp_poly_delete_key_blk_bytes(sp_RbVal recv, sp_RbVal key, sp_Proc *blk) {
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(key); SP_GC_ROOT(blk);
-  sp_int before = sp_poly_length(recv);
+  sp_int before = SP_POLY_DELETE_CALLS_BLK(recv) ? sp_poly_length(recv) : 0;
   sp_RbVal r = sp_poly_delete_key_bytes(recv, key);
-  if (sp_poly_length(recv) < before || !blk) return r;
+  if (!SP_POLY_DELETE_CALLS_BLK(recv) || sp_poly_length(recv) < before || !blk) return r;
   return sp_penum_call1(blk, key);
 }
 static sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk);

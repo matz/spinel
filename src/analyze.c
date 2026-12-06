@@ -38053,8 +38053,14 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   /* a spec name that takes none is one of these too (`each`, `map`: the
      `&b` a Method's wrapper or a delegator forwards rides its one arm) */
   int none = !odyn && !spec && ctor < 0 && hi == 0;
+  /* (delete's too, on its arm of one argument: Array's and Hash's call
+     the block for a key they miss there, and String's, the only delete of
+     more, leaves it unused at any count, so the other arms are the
+     blockless call, where `t.delete(*a, &b)` on a value of more than one
+     of them was refused) */
+  int del_blk = sp_streq(cnm, "delete");
   if (blk >= 0 && !subst && nt_kind(nt, blk) == NK_BlockArgumentNode &&
-      (sp_streq(cnm, "[]") || sp_streq(cnm, "slice") || sp_streq(cnm, "fetch") || none ||
+      (sp_streq(cnm, "[]") || sp_streq(cnm, "slice") || sp_streq(cnm, "fetch") || none || del_blk ||
        builtin_ignores_block_at(c, id, cnm))) {
     int bx = nt_ref(nt, blk, "expression");
     if (bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode) fwd_blk = 1;
@@ -38463,7 +38469,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
        `center(*a)` arms of a pinned `__bam_` wrapper) */
     if (cplan_pin_scope(c, id) >= 0) cplan_ver_pin(c, cl, cplan_pin_scope(c, id));
     nt_node_set_ref(nt, cl, "receiver", spl_recv_clone(c, nt, recv, frecv));
-    nt_node_set_ref(nt, cl, "block", fwd_blk ? nt_clone_subtree(nt, blk) :
+    nt_node_set_ref(nt, cl, "block", fwd_blk && !(del_blk && m != 1) ? nt_clone_subtree(nt, blk) :
                                      vob ? (m == 0 ? blk : vob_test && bxl ? nt_clone_subtree(nt, blk) : -1) :
                                      blk >= 0 && (m == 1 || odyn || ctor >= 0) ?
                                      (bxh >= 0 ? nt_clone_subtree(nt, blk) : blk) : -1);

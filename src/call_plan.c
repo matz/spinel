@@ -7195,7 +7195,40 @@ PresenceKind presence_at(Compiler *c, int id, int cls, unsigned side, const char
    subclass) reaches only BasicObject's. The class table keeps these roots
    apart from cid's own chain; each root's entry, visibility and the record's
    answer at the call come from the call plan (presence_at). */
-int root_reopen_method_vis(Compiler *c, int id, int cid, const char *qm) {
+/* Does a value of builtin class bcls (NULL: none, a program object) reach Object's method qm that
+   desugar_builtin_reopen_methods moved from a reopening of a guard class (the def's "mo_guard" mark)?
+   Every reader of such a method asks here, so they agree. */
+/* Is Object's method qm one that desugar_builtin_reopen_methods moved from a guard class's reopening? */
+int root_guard_marked(Compiler *c, const char *qm) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  int mi = oc >= 0 ? call_target(c, -1, oc, qm, CT_OWN, NULL) : -1;
+  int d = mi >= 0 ? c->scopes[mi].def_node : -1;
+  return d >= 0 && nt_str(c->nt, d, "mo_guard") != NULL;
+}
+int root_guard_admits(Compiler *c, int k, const char *qm, const char *bcls) {
+  int mi = call_target(c, -1, k, qm, CT_METHODS, NULL);
+  int d = mi >= 0 ? c->scopes[mi].def_node : -1;
+  const char *g = d >= 0 ? nt_str(c->nt, d, "mo_guard") : NULL;
+  if (!g) return 1;
+  if (!bcls) return 0;
+  const char *anc = core_class_ancestors(bcls);
+  for (const char *e = g; *e;) {
+    size_t n = strcspn(e, ",");
+    char one[32];
+    snprintf(one, sizeof one, "%.*s", (int)n, e);
+    if (sp_streq(bcls, one) || core_ancestry_contains(anc, one)) return 1;
+    e += n + (e[n] == ',');
+  }
+  return 0;
+}
+/* Is the method qm that program class cid's chain reaches Object's, moved from a guard class's reopening, so that an
+   instance of cid is not one of its receivers? */
+int root_guard_hides(Compiler *c, int cid, const char *qm) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  return oc >= 0 && call_target(c, -1, cid, qm, CT_METHODS, NULL) == call_target(c, -1, oc, qm, CT_METHODS, NULL) &&
+         !root_guard_admits(c, oc, qm, refl_builtin_root(c, cid));
+}
+int root_reopen_method_vis(Compiler *c, int id, int cid, const char *qm, const char *bcls) {
   static const int roots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, -1 };
   int blank = cid >= 0 && class_is_blank_slate(c, cid);
   for (int u = 0; roots[u] >= 0; u++) {
@@ -7206,7 +7239,10 @@ int root_reopen_method_vis(Compiler *c, int id, int cid, const char *qm) {
     CplanPresence pr;
     PresenceKind pk = presence_at(c, id, k, CT_REACH, qm, &pr);
     if (pr.undef) return -1;
-    if (pk != PR_ABSENT && pr.table) return pr.vis;
+    if (pk != PR_ABSENT && pr.table) {
+      if (cid >= 0) bcls = refl_builtin_root(c, cid);
+      return root_guard_admits(c, k, qm, bcls) ? pr.vis : -1;
+    }
   }
   return -1;
 }
@@ -7253,6 +7289,8 @@ int cplan_obj_responds(Compiler *c, int cid, const char *qm, int id) {
   { int bi = 0; const char *bn = comp_resolve_alias_ex(c, cid, qm, NULL, &bi);
     if (bi == 3 && !sp_streq(bn, qm)) return 2; }
   int found = pk != PR_ABSENT && pr.table;
+  /* (Object's own entry, reached through the chain, is a guard class's method: no program object's) */
+  if (found && root_guard_hides(c, cid, qm)) found = 0;
   /* an Array (Hash) subclass instance answers Array's (Hash's) names (#7449) */
   if (!found && comp_ty_ary_root(c, ty_object(cid)) >= 0 && comp_arysub_builtin_name(c, -1, cid, qm)) return 2;
   /* Both a native class and its subclasses answer the public bindings.
@@ -7276,7 +7314,7 @@ int cplan_obj_responds(Compiler *c, int cid, const char *qm, int id) {
      the chain does not reach (the class table keeps them apart): the
      root's, by its visibility there */
   if (!found) {
-    int rv = root_reopen_method_vis(c, id, cid, qm);
+    int rv = root_reopen_method_vis(c, id, cid, qm, NULL);
     /* ...or by the top level's def, Object's method from where the call runs (the chain of a class with no
        explicit superclass ends before it); not for a blank slate, which has no Object */
     if (rv < 0 && id >= 0 && !class_is_blank_slate(c, cid)) {
@@ -7409,7 +7447,7 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
     /* a boxed receiver: the classes whose cells answer */
     out->form = PRL_BOXED;
     for (int k = 0; k < c->nclasses; k++)
-      if (presence_at(c, id, k, CT_REACH, qm, &pr) == PR_CELLS && cplan_presence_cells(c, id, k, CT_REACH, qm, mask, &cs))
+      if (!root_guard_hides(c, k, qm) && presence_at(c, id, k, CT_REACH, qm, &pr) == PR_CELLS && cplan_presence_cells(c, id, k, CT_REACH, qm, mask, &cs))
         presence_arm(c, out, k, &cs, -1);
   }
   else {
@@ -7454,7 +7492,7 @@ int cplan_class_value_root_vis(Compiler *c, int id, int ci, const char *cls, con
   if (cls && builtin_cmethod_known(cls, qm)) return -1;
   /* (a reopened Kernel's module function is the module's own: desugar_kernel_reopen marks it) */
   if (cls && builtin_core_class_slot(cls) == CORE_KERNEL && elab_main_history_marked(c, qm, "kernel_mf")) return -1;
-  int v = root_reopen_method_vis(c, id, -1, qm);
+  int v = root_reopen_method_vis(c, id, -1, qm, "Class");
   return v >= 0 ? v : cplan_top_def_vis(c, id, qm);
 }
 /* Does class k's class method qm, which its table holds (pr), count for a
@@ -17889,6 +17927,7 @@ int cplan_nil_program_responds(Compiler *c, int call, const char *name, int incl
         return cplan_top_def_vis(c, call, name) == SP_VIS_PUBLIC ? 1 : ia;
       continue;
     }
+    if (owners[i] == CORE_OBJECT && !root_guard_admits(c, k, name, "NilClass")) continue;
     return cplan_method_vis(c, call, k, name, 0, NULL) == SP_VIS_PUBLIC ? 1 : ia;
   }
   return -1;

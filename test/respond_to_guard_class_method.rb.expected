@@ -1,0 +1,31 @@
+false
+false
+false
+false
+false
+true
+true
+true
+false
+false
+[false, false, true, false, false, false, false]
+[false, false, true, false, false, false, true]
+(1/4)
+[:half_of, [false, false, false, false, false, true, false, false, false, false, false]]
+[:twin, [false, false, false, false, false, true, true, false, false, false, false]]
+[:rx_m, [false, false, false, false, false, false, false, true, false, false, false]]
+[:pr_m, [false, false, false, false, false, false, false, false, true, false, false]]
+[:dt_m, [false, false, false, false, false, false, false, false, false, true, true]]
+[:dtt_m, [false, false, false, false, false, false, false, false, false, false, true]]
+[:cx_m, [false, false, false, false, false, false, true, false, false, false, false]]
+[:shared, [false, false, false, false, false, true, false, false, false, true, true]]
+true
+false
+true
+true
+false
+true
+false
+true
+true
+true

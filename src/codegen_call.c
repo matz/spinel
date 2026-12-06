@@ -22465,6 +22465,7 @@ static int rt_probe_unfounded(Compiler *c, int id, TyKind rt, const char *qm) {
        before it had a row here (the probe's); the kinds that had one keep
        theirs. */
     int owns = call_target(c, id, k, qm, CT_REACH, NULL) >= 0;
+    if (owns && k == comp_core_class(c, CORE_OBJECT) && !root_guard_admits(c, k, qm, cls)) owns = 0;
     if (!owns && (rt != TY_BOOL || call_target(c, -1, k, RESPOND_TO_MISSING_NAME, CT_METHODS, NULL) < 0)) continue;
     if (core_ancestry_contains(anc, kn) || core_ancestry_contains(false_anc, kn)) return 0;
     if (!owns) continue;
@@ -37490,7 +37491,7 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
       !ty_is_untyped(rt)) {
     int bv = rt == TY_BOOL, rv = -1;
     const int cores[2] = { bv ? CORE_TRUECLASS : builtin_class_of_type(rt) ? core_of_type(rt) : -1, bv ? CORE_FALSECLASS : -1 };
-    if (cores[0] >= 0) rv = root_reopen_method_vis(c, id, -1, qm);
+    if (cores[0] >= 0) rv = root_reopen_method_vis(c, id, -1, qm, core_class_name(cores[0]));
     /* ...or by the top level's def, Object's method from where it runs */
     if (cores[0] >= 0 && rv < 0 && !builtin_method_known(core_class_name(cores[0]), qm)) rv = cplan_top_def_vis(c, id, qm);
     for (int i = 0; i < 2 && rv >= 0 && cores[i] >= 0; i++) {

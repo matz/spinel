@@ -1,0 +1,17 @@
+[0, 4]
+12
+nil
+"s:shape"
+"sq/shape"
+12
+nil
+undefined method 'each_side' for an instance of Sq
+undefined method 'label' for an instance of Shape
+undefined method 'label' for an instance of Sq
+"shape"
+undefined method 'name' for an instance of Sq
+undefined method 'name' for an instance of Sq
+undefined method 'area' for an instance of Shape
+undefined method 'area' for an instance of Shape
+super: no superclass method 'kind' for an instance of Sq
+undefined method 'kind' for an instance of Shape

@@ -8143,13 +8143,29 @@ int dedit_undef_used(Compiler *c) {
   NT_FOREACH_KIND(c->nt, NK_CallNode, id) if (dedit_undef_call(c, id)) return 1;
   return 0;
 }
+/* ---- the sites a run-time undef reaches ----
+
+   An instance method of a program class whose self is a pointer to its
+   object (dedit_guard_scope) is guarded: each such method's name has a cell
+   (sp_dedit_c) that an undef of the name sets, and the method's entry reads
+   the log once its cell is set (sp_dedit_check), so a call compiled to a
+   direct C call, a send's arm, a super and a `&:name` raise NoMethodError
+   where the undef took the method away from the receiver's class or from a
+   class between it and the method's own. A respond_to?, a literal
+   method_defined? and an instance_methods on a receiver read plainly read
+   the log where they run (emit_dedit_observer). Every other code that names
+   a method (method, alias_method, a lister of an object's methods, ...)
+   keeps the name from a run-time undef: one raises NotImplementedError for
+   it (sp_dedit_supported, written after the program's code, once the sites
+   that read the log are known). A name the program's code reaches in no way
+   is free as well, with no cell. */
+
 /* Does a call of name nm observe the method a literal argument names (or
-   every method, where its name is a value)? */
+   every method, where its name is a value), unless the site reads the log? */
 static int dedit_observer_call(const char *nm) {
   static const char *const obs[] = {
     "respond_to?", "method", "public_method", "singleton_method", "instance_method", "public_instance_method",
-    "send", "__send__", "public_send", "alias_method", "remove_method", "define_method", "try", "try!",
-    /* (a literal name the plan answers where the program is compiled, not from the table) */
+    "alias_method", "remove_method", "define_method", "try", "try!",
     "method_defined?", "public_method_defined?", "protected_method_defined?", "private_method_defined?", NULL };
   for (int i = 0; obs[i]; i++) if (sp_streq(nm, obs[i])) return 1;
   return 0;
@@ -8162,32 +8178,360 @@ static int dedit_lister_call(const char *nm) {
   for (int i = 0; lst[i]; i++) if (sp_streq(nm, lst[i])) return 1;
   return 0;
 }
+/* ...or runs the method a name the run gives names */
+static int dedit_sender_call(const char *nm) {
+  return sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send");
+}
 static void dedit_note(ANameHash *h, const char *n) {
   if (n && !anh_has(h, n)) anh_add(h, sp_xstrdup(n));
 }
-/* The free names into out: each instance method the program defines that
-   none of its code observes (see dedit_undef_call). 0 where its code
-   observes every name. */
-static int dedit_free_names(Compiler *c, ReflNames *out) {
+static int dedit_hook_name(Compiler *c, const char *n) {
+  return is_initialize_hook_name(n) || is_definition_hook_name(n) || is_basic_object_hook_name(n) ||
+         is_object_hook_name(n) || is_hook_protocol_name(n) || name_is_synth_method(c, n) ||
+         sp_streq(n, "method_missing") || sp_streq(n, "respond_to_missing?");
+}
+
+/* The state of one emission: whether the program has a run-time undef, the
+   guarded names (sorted, a cell each), and the observer sites that read the
+   log (dedit_read). */
+static struct {
+  Compiler *c;
+  int used;
+  char **names;
+  int nnames;
+  unsigned char *read;
+  int nread;
+} g_de;
+/* A scope's Ruby name: a clone's (a proc form's `m#pf`) is its source's */
+static const char *dedit_ruby_name(const char *n, char *buf, size_t sz) {
+  const char *h = n ? strchr(n, '#') : NULL;
+  if (!h) return n;
+  snprintf(buf, sz, "%.*s", (int)(h - n), n);
+  return buf;
+}
+static int dedit_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+/* Is instance method s guarded (see above)? */
+static int dedit_guard_scope(Compiler *c, const Scope *s) {
+  char nm[256];
+  if (!s->name || s->class_id < 0 || s->is_cmethod || s->cs_synth ||
+      dedit_hook_name(c, dedit_ruby_name(s->name, nm, sizeof nm)))
+    return 0;
+  const ClassInfo *k = &c->classes[s->class_id];
+  if (k->is_value_type || k->is_singleton_of || k->is_native_class || is_builtin_reopen(k->name) ||
+      comp_class_is_module(c, k))
+    return 0;
+  Buf t; memset(&t, 0, sizeof t);
+  emit_method_self_ctype(c, s, &t);
+  char want[256];
+  snprintf(want, sizeof want, "sp_%s *", k->c_name);
+  int ok = t.p && sp_streq(t.p, want);
+  free(t.p);
+  return ok;
+}
+static void dedit_settle(Compiler *c) {
+  if (g_de.c == c) return;
+  for (int i = 0; i < g_de.nnames; i++) free(g_de.names[i]);
+  free(g_de.names); free(g_de.read);
+  memset(&g_de, 0, sizeof g_de);
+  g_de.c = c;
+  g_de.used = dedit_undef_used(c);
+  if (!g_de.used) return;
+  g_de.nread = c->nt->count;
+  g_de.read = (unsigned char *)sp_xcalloc((size_t)g_de.nread + 1, 1);
+  ANameHash h; memset(&h, 0, sizeof h);
+  /* (a method_missing would answer a call the undef takes: no name is guarded) */
+  for (int s = 0; s < c->nscopes; s++)
+    if (c->scopes[s].name && !c->scopes[s].is_cmethod &&
+        (sp_streq(c->scopes[s].name, "method_missing") || sp_streq(c->scopes[s].name, "respond_to_missing?")))
+      return;
+  for (int s = 0; s < c->nscopes; s++) {
+    char nm[256];
+    if (dedit_guard_scope(c, &c->scopes[s])) dedit_note(&h, dedit_ruby_name(c->scopes[s].name, nm, sizeof nm));
+  }
+  g_de.names = (char **)sp_xcalloc((size_t)h.n + 1, sizeof(char *));
+  for (int i = 0; i < h.n; i++) g_de.names[g_de.nnames++] = (char *)h.key[i];
+  anh_free(&h);
+  qsort(g_de.names, (size_t)g_de.nnames, sizeof(char *), dedit_cmp);
+}
+/* Does the program have a run-time undef? Read where the code is written. */
+int dedit_on(Compiler *c) {
+  dedit_settle(c);
+  return g_de.used;
+}
+/* The cell of guarded name n, or -1 */
+static int dedit_cell(Compiler *c, const char *n) {
+  dedit_settle(c);
+  if (!n || !g_de.nnames) return -1;
+  char **hit = (char **)bsearch(&n, g_de.names, (size_t)g_de.nnames, sizeof(char *), dedit_cmp);
+  return hit ? (int)(hit - g_de.names) : -1;
+}
+/* See codegen_call_arms.h. */
+void emit_dedit_entry(Compiler *c, const Scope *s, const char *self, Buf *b) {
+  if (!dedit_on(c) || !dedit_guard_scope(c, s)) return;
+  char nb[256];
+  const char *nm = dedit_ruby_name(s->name, nb, sizeof nb);
+  int i = dedit_cell(c, nm);
+  if (i < 0) return;
+  buf_printf(b, "  if (SP_UNLIKELY(sp_dedit_c[%d])) sp_dedit_check((void *)%s, (%s)->cls_id, %d, \"", i, self, self, s->class_id);
+  emit_c_escaped(b, nm);
+  buf_puts(b, "\");\n");
+}
+
+/* Is node id read where it runs, with no effect of its own (so reading it twice reads one value)? */
+static int dedit_plain(Compiler *c, int id) {
+  NodeKind k = nt_kind(c->nt, id);
+  return k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_SelfNode ||
+         k == NK_ConstantReadNode || k == NK_ConstantPathNode || k == NK_SymbolNode || k == NK_StringNode;
+}
+/* Name argument a as a C string into b: 0 where it is not a Symbol or a String */
+static int dedit_emit_name(Compiler *c, int a, Buf *b) {
   const NodeTable *nt = c->nt;
-  ANameHash seen;
-  memset(&seen, 0, sizeof seen);
-  int all = 0;
-  for (int id = 0; id < nt->count && !all; id++) {
+  if (nt_kind(nt, a) == NK_SymbolNode || nt_kind(nt, a) == NK_StringNode) {
+    const char *v = nt_str(nt, a, nt_kind(nt, a) == NK_SymbolNode ? "value" : "content");
+    if (!v) return 0;
+    buf_puts(b, "\""); emit_c_escaped(b, v); buf_puts(b, "\"");
+    return 1;
+  }
+  Repr r = repr_of(c, a);
+  if (r.kind == RK_BOXED || r.as_ty == TY_POLY) {
+    buf_puts(b, "sp_sym_to_s_frozen(sp_thread_local_key("); emit_boxed(c, a, b); buf_puts(b, "))");
+    return 1;
+  }
+  if (r.as_ty == TY_SYMBOL) { buf_puts(b, "sp_sym_to_s_frozen("); emit_expr(c, a, b); buf_puts(b, ")"); return 1; }
+  if (r.as_ty == TY_STRING && !r.handle) { buf_puts(b, "("); emit_expr(c, a, b); buf_puts(b, ")"); return 1; }
+  return 0;
+}
+/* The literal truth of node id (true 1, false 0), absent (-1) 1, else -1 */
+static int dedit_flag_arg(Compiler *c, int id) {
+  if (id < 0) return 1;
+  NodeKind k = nt_kind(c->nt, id);
+  return k == NK_TrueNode ? 1 : k == NK_FalseNode ? 0 : -1;
+}
+/* The class whose methods observer call id reads, as an sp_Class expression
+   into cb, and a test that the receiver is one into gb ("1" where it always
+   is): 0 where the receiver is not read plainly */
+static int dedit_observer_class(Compiler *c, int id, int on_class, Buf *cb, Buf *gb) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  const Scope *s = comp_scope_of(c, id);
+  if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+    if (!s || s->class_id < 0) return 0;
+    if (on_class) {
+      if (!s->is_cmethod || !g_self) return 0;
+      buf_puts(cb, g_self); buf_puts(gb, "1");
+      return 1;
+    }
+    if (s->is_cmethod || !dedit_guard_scope(c, s)) return 0;
+    buf_puts(cb, "((sp_Class){self->cls_id, NULL})"); buf_puts(gb, "1");
+    return 1;
+  }
+  if (!dedit_plain(c, recv)) return 0;
+  Repr r = repr_of(c, recv);
+  if (on_class) {
+    if (r.kind == RK_BOXED || r.as_ty != TY_CLASS) return 0;
+    emit_expr(c, recv, cb); buf_puts(gb, "1");
+    return 1;
+  }
+  if (r.kind == RK_BOXED || r.as_ty == TY_POLY) {
+    buf_puts(cb, "sp_poly_class_val("); emit_boxed(c, recv, cb); buf_puts(cb, ")");
+    buf_puts(gb, "1");
+    return 1;
+  }
+  if (r.kind == RK_PTR && ty_is_object(r.as_ty) && ty_object_class(r.as_ty) < c->nclasses) {
+    const ClassInfo *k = &c->classes[ty_object_class(r.as_ty)];
+    if (k->is_value_type || k->is_native_class || is_builtin_reopen(k->name)) return 0;
+    buf_puts(cb, "((sp_Class){("); emit_expr(c, recv, cb); buf_puts(cb, ")->cls_id, NULL})");
+    buf_puts(gb, "(("); emit_expr(c, recv, gb); buf_puts(gb, ") != NULL)");
+    return 1;
+  }
+  return 0;
+}
+/* Which observer call id is: 1 respond_to?, 2 a method_defined? kin, 3 an
+   instance_methods kin, 0 none (or a shape that does not read the log) */
+static int dedit_observer_kind(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || nt_ref(nt, id, "block") >= 0) return 0;
+  int an; const int *av = nt_call_args(nt, id, &an);
+  for (int i = 0; av && i < an; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode) return 0;
+  }
+  if (sp_streq(nm, "respond_to?")) return an == 1 && dedit_plain(c, av[0]) ? 1 : 0;
+  if (is_method_defined_query(nm))
+    return (an == 1 || an == 2) && (nt_kind(nt, av[0]) == NK_SymbolNode || nt_kind(nt, av[0]) == NK_StringNode) &&
+           dedit_flag_arg(c, an == 2 ? av[1] : -1) >= 0 ? 2 : 0;
+  if (sp_streq(nm, "instance_methods") || sp_streq(nm, "public_instance_methods"))
+    return an <= 1 && dedit_flag_arg(c, an == 1 ? av[0] : -1) >= 0 ? 3 : 0;
+  return 0;
+}
+static int g_dedit_inner = -1;
+/* See codegen_call_arms.h. */
+int emit_dedit_observer(Compiler *c, int id, Buf *b) {
+  if (id == g_dedit_inner || nt_kind(c->nt, id) != NK_CallNode || !dedit_on(c) || id >= g_de.nread) return 0;
+  int kind = dedit_observer_kind(c, id);
+  if (!kind) return 0;
+  const NodeTable *nt = c->nt;
+  int an; const int *av = nt_call_args(nt, id, &an);
+  Buf cb, gb, nb;
+  memset(&cb, 0, sizeof cb); memset(&gb, 0, sizeof gb); memset(&nb, 0, sizeof nb);
+  int ok = dedit_observer_class(c, id, kind != 1, &cb, &gb);
+  int cell = -2, inh = 1;
+  if (ok && kind != 3) {
+    NodeKind ak = nt_kind(nt, av[0]);
+    if (ak == NK_SymbolNode || ak == NK_StringNode) {
+      cell = dedit_cell(c, nt_str(nt, av[0], ak == NK_SymbolNode ? "value" : "content"));
+      /* (a name no guarded method has: an undef of it is refused where it runs) */
+      if (cell < 0) { free(cb.p); free(gb.p); g_de.read[id] = 1; return 0; }
+    }
+    ok = dedit_emit_name(c, av[0], &nb);
+    if (kind == 2) inh = dedit_flag_arg(c, an == 2 ? av[1] : -1);
+  }
+  else if (ok) inh = dedit_flag_arg(c, an == 1 ? av[0] : -1);
+  int boxed = repr_of(c, id).kind == RK_BOXED;
+  /* (a list held unboxed is not filtered here) */
+  if (kind == 3 && !boxed) ok = 0;
+  if (!ok) { free(cb.p); free(gb.p); free(nb.p); return 0; }
+  g_de.read[id] = 1;
+  int sv = g_dedit_inner;
+  g_dedit_inner = id;
+  if (kind == 3) {
+    buf_printf(b, "sp_dedit_filter(%s, %s, %d, ", gb.p, cb.p, inh);
+    emit_expr(c, id, b);
+    buf_puts(b, ")");
+  }
+  else {
+    if (cell >= 0) buf_printf(b, "((sp_dedit_c[%d] && %s && sp_dedit_taken(%s, %s, %d)) ? ", cell, gb.p, cb.p, nb.p, inh);
+    else buf_printf(b, "((sp_dedit_n && %s && sp_dedit_taken(%s, %s, %d)) ? ", gb.p, cb.p, nb.p, inh);
+    buf_puts(b, boxed ? "sp_box_bool(0) : " : "0 : ");
+    emit_expr(c, id, b);
+    buf_puts(b, ")");
+  }
+  g_dedit_inner = sv;
+  free(cb.p); free(gb.p); free(nb.p);
+  return 1;
+}
+
+/* See codegen_call_arms.h. */
+void emit_dedit_runtime(Compiler *c, Buf *b) {
+  if (!dedit_on(c)) return;
+  buf_puts(b, "typedef struct { sp_int cls; sp_sym sym; } sp_dedit_ent;\n"
+              "static sp_dedit_ent *sp_dedit_log;\n"
+              "static sp_int sp_dedit_n, sp_dedit_cap;\n");
+  buf_printf(b, "static unsigned char sp_dedit_c[%d];\n", g_de.nnames ? g_de.nnames : 1);
+  buf_puts(b, "static int sp_dedit_supported(sp_int cls, const char *n);\n");
+  buf_puts(b, "static int sp_dedit_takes(sp_Class k, sp_sym s) {\n"
+              "  for (sp_int i = 0; i < sp_dedit_n; i++) if (sp_dedit_log[i].cls == k.cls_id && sp_dedit_log[i].sym == s) return 1;\n"
+              "  return 0;\n}\n");
+  /* the log's answer: is the name taken from k, by an undef on k or (inherit)
+     on an ancestor ahead of the name's nearest definition */
+  buf_puts(b, "static int sp_dedit_taken(sp_Class k, const char *name, int inherit) {\n"
+              "  if (!sp_dedit_n || sp_class_sclass_p(k)) return 0;\n"
+              "  sp_sym s = sp_sym_intern(name);\n"
+              "  if (!inherit) return sp_dedit_takes(k, s);\n"
+              "  sp_PolyArray *a = sp_class_ancestors(k);\n"
+              "  for (sp_int i = 0; a && i < a->len; i++) {\n"
+              "    sp_Class x = sp_unbox_class(a->data[i]);\n"
+              "    if (sp_dedit_takes(x, s)) return 1;\n"
+              "    if (sp_refl_method_defined_tab(x, name, 7, 0)) return 0;\n"
+              "  }\n"
+              "  return 0;\n}\n");
+  buf_puts(b, "static int sp_refl_method_defined(sp_Class k, const char *name, int mask, int inherit) {\n"
+              "  if (sp_dedit_taken(k, name, inherit)) return 0;\n"
+              "  return sp_refl_method_defined_tab(k, name, mask, inherit);\n}\n");
+  /* a guarded method's entry once its name's cell is set: the receiver's
+     class and the classes up to the method's own (owner) */
+  buf_puts(b, "SP_COLD SP_NOINLINE static void sp_dedit_check(void *self, sp_int rcls, sp_int owner, const char *name) {\n"
+              "  sp_sym s = sp_sym_intern(name);\n"
+              "  sp_Class cur = {rcls, NULL};\n"
+              "  int sup = 0;\n"
+              "  for (int i = 0; i < 4096 && cur.cls_id >= 0; i++) {\n"
+              "    if (sp_dedit_takes(cur, s)) {\n"
+              "      sp_RbVal v = sp_box_obj(self, (int)rcls);\n"
+              "      if (!sup) sp_raise_nomethod(sp_nomethod_msg(name, v));\n"
+              "      sp_exc_stage_recv(v);\n"
+              "      sp_raise_cls(\"NoMethodError\", sp_sprintf(\"super: no superclass method '%s' for %s\", name, sp_nomethod_recv_desc(v)));\n"
+              "    }\n"
+              "    if (cur.cls_id == owner) return;\n"
+              "    if (sp_refl_method_defined_tab(cur, name, 7, 0)) sup = 1;\n"
+              "    cur = sp_class_superclass(cur);\n"
+              "  }\n}\n");
+  /* an instance_methods' list, less the names the log takes */
+  buf_puts(b, "static sp_RbVal sp_dedit_filter(int is, sp_Class k, int inherit, sp_RbVal v) {\n"
+              "  if (!sp_dedit_n || !is || v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_POLY_ARRAY) return v;\n"
+              "  SP_GC_SAVE();\n"
+              "  sp_PolyArray *a = (sp_PolyArray *)v.v.p;\n"
+              "  SP_GC_ROOT(a);\n"
+              "  sp_int n = 0;\n"
+              "  for (sp_int i = 0; i < a->len; i++) {\n"
+              "    sp_RbVal e = a->data[i];\n"
+              "    if (e.tag == SP_TAG_SYM && sp_dedit_taken(k, sp_sym_to_s((sp_sym)e.v.i), inherit)) continue;\n"
+              "    a->data[n++] = e;\n"
+              "  }\n"
+              "  a->len = n;\n"
+              "  return v;\n}\n");
+  buf_puts(b, "static void sp_dedit_undef(sp_Class k, const char *name) {\n"
+              "  if (!sp_refl_method_defined(k, name, 7, 1))\n"
+              "    sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%s' for %s '%s'\", name, sp_class_is_module_val(k) ? \"module\" : \"class\", sp_class_to_s(k)));\n"
+              "  sp_Class d = k;\n"
+              "  sp_PolyArray *a = sp_class_ancestors(k);\n"
+              "  for (sp_int i = 0; a && i < a->len; i++) {\n"
+              "    sp_Class x = sp_unbox_class(a->data[i]);\n"
+              "    if (sp_refl_method_defined_tab(x, name, 7, 0)) { d = x; break; }\n"
+              "  }\n"
+              "  int cell = sp_dedit_supported(d.cls_id, name);\n"
+              "  if (cell < -1)\n"
+              "    sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"spinel: undef_method of '%s' by a name the run gives, a method the program's code names where it cannot read the run's undefs, is not supported yet (see docs/limitations.md)\", name));\n"
+              "  sp_sym s = sp_sym_intern(name);\n"
+              "  if (sp_dedit_takes(k, s)) return;\n"
+              "  if (cell >= 0) sp_dedit_c[cell] = 1;\n"
+              "  if (sp_dedit_n == sp_dedit_cap) {\n"
+              "    sp_dedit_cap = sp_dedit_cap ? sp_dedit_cap * 2 : 8;\n"
+              "    sp_dedit_log = realloc(sp_dedit_log, sizeof *sp_dedit_log * (size_t)sp_dedit_cap);\n"
+              "    if (!sp_dedit_log) abort();\n"
+              "  }\n"
+              "  sp_dedit_log[sp_dedit_n].cls = k.cls_id;\n"
+              "  sp_dedit_log[sp_dedit_n].sym = s;\n"
+              "  sp_dedit_n++;\n}\n");
+}
+
+/* See codegen_call_arms.h: sp_dedit_supported(cls, name), the cell of the
+   guarded method cls defines (-1 a free name, -2 a name the program's code
+   names where it does not read the log). */
+void emit_dedit_late(Compiler *c, Buf *b) {
+  if (!dedit_on(c)) return;
+  const NodeTable *nt = c->nt;
+  ANameHash seen, obs;
+  memset(&seen, 0, sizeof seen); memset(&obs, 0, sizeof obs);
+  /* every_a: no name is free; every_b: no name is guarded either */
+  int every_a = 0, every_b = 0;
+  for (int id = 0; id < nt->count && !every_b; id++) {
     NodeKind k = nt_kind(nt, id);
+    int read = id < g_de.nread && g_de.read[id];
     if (k == NK_CallNode) {
       const char *nm = nt_str(nt, id, "name");
       if (!nm) continue;
       dedit_note(&seen, nm);
-      if (dedit_lister_call(nm)) all = 1;
-      if (!dedit_observer_call(nm)) continue;
+      if (dedit_lister_call(nm) && !read) every_b = 1;
       int an; const int *av = nt_call_args(nt, id, &an);
+      if (dedit_sender_call(nm)) {
+        for (int i = 0; av && i < an && i < 1; i++) {
+          NodeKind ak = nt_kind(nt, av[i]);
+          if (ak == NK_SymbolNode) dedit_note(&seen, nt_str(nt, av[i], "value"));
+          else if (ak == NK_StringNode) dedit_note(&seen, nt_str(nt, av[i], "content"));
+          else every_a = 1;
+        }
+        continue;
+      }
+      if (!dedit_observer_call(nm)) continue;
       for (int i = 0; av && i < an; i++) {
         NodeKind ak = nt_kind(nt, av[i]);
-        if (ak == NK_SymbolNode) dedit_note(&seen, nt_str(nt, av[i], "value"));
-        else if (ak == NK_StringNode) dedit_note(&seen, nt_str(nt, av[i], "content"));
+        const char *lit = ak == NK_SymbolNode ? nt_str(nt, av[i], "value") : ak == NK_StringNode ? nt_str(nt, av[i], "content") : NULL;
+        if (lit) { dedit_note(&seen, lit); if (!read) dedit_note(&obs, lit); }
         /* (a name the run gives: any method; a method_defined? of one reads the log) */
-        else if ((i == 0 || (i == 1 && sp_streq(nm, "alias_method"))) && !is_method_defined_query(nm)) all = 1;
+        else if ((i == 0 || (i == 1 && sp_streq(nm, "alias_method"))) && !is_method_defined_query(nm) && !read)
+          every_b = 1;
       }
     } else if (k == NK_BlockArgumentNode) {
       int e = nt_ref(nt, id, "expression");
@@ -8197,70 +8541,51 @@ static int dedit_free_names(Compiler *c, ReflNames *out) {
       if (s) dedit_note(&seen, s->name);
     } else if (k == NK_AliasMethodNode) {
       int nn = nt_ref(nt, id, "new_name"), on = nt_ref(nt, id, "old_name");
-      if (nn >= 0 && nt_kind(nt, nn) == NK_SymbolNode) dedit_note(&seen, nt_str(nt, nn, "value"));
-      if (on >= 0 && nt_kind(nt, on) == NK_SymbolNode) dedit_note(&seen, nt_str(nt, on, "value"));
+      if (nn >= 0 && nt_kind(nt, nn) == NK_SymbolNode) { dedit_note(&seen, nt_str(nt, nn, "value")); dedit_note(&obs, nt_str(nt, nn, "value")); }
+      if (on >= 0 && nt_kind(nt, on) == NK_SymbolNode) { dedit_note(&seen, nt_str(nt, on, "value")); dedit_note(&obs, nt_str(nt, on, "value")); }
     }
   }
-  for (int s = 0; !all && s < c->nscopes; s++) {
-    const Scope *sc = &c->scopes[s];
-    const char *n = sc->name;
-    if (!n || sc->class_id < 0 || sc->is_cmethod || anh_has(&seen, n) || is_initialize_hook_name(n) ||
-        is_definition_hook_name(n) || is_basic_object_hook_name(n) || is_object_hook_name(n) ||
-        is_hook_protocol_name(n) || dsend_builtin_name(c, n) || name_is_synth_method(c, n)) continue;
-    if (!refl_names_has(out, n)) refl_note(out, n, 0);
+  buf_puts(b, "static int sp_dedit_supported(sp_int cls, const char *n) {\n");
+  if (!every_b) {
+    /* the guarded methods, by their class */
+    buf_puts(b, "  switch (cls) {\n");
+    for (int k = 0; k < c->nclasses; k++) {
+      int any = 0;
+      for (int s = 0; s < c->nscopes; s++) {
+        const Scope *sc = &c->scopes[s];
+        char nm[256];
+        if (sc->class_id != k || !dedit_guard_scope(c, sc) || strchr(sc->name, '#') ||
+            anh_has(&obs, dedit_ruby_name(sc->name, nm, sizeof nm)))
+          continue;
+        int cell = dedit_cell(c, sc->name);
+        if (cell < 0) continue;
+        if (!any) buf_printf(b, "  case %d:\n", k);
+        any = 1;
+        buf_puts(b, "    if (!strcmp(n, \""); emit_c_escaped(b, sc->name); buf_printf(b, "\")) return %d;\n", cell);
+      }
+      if (any) buf_puts(b, "    break;\n");
+    }
+    buf_puts(b, "  default: break;\n  }\n");
   }
+  if (!every_a && !every_b) {
+    /* the free names: methods the program's code reaches in no way */
+    ANameHash fr; memset(&fr, 0, sizeof fr);
+    for (int s = 0; s < c->nscopes; s++) {
+      const Scope *sc = &c->scopes[s];
+      const char *n = sc->name;
+      if (!n || strchr(n, '#') || sc->class_id < 0 || sc->is_cmethod || anh_has(&seen, n) || anh_has(&fr, n) || dedit_hook_name(c, n) ||
+          dsend_builtin_name(c, n))
+        continue;
+      dedit_note(&fr, n);
+      buf_puts(b, "  if (!strcmp(n, \""); emit_c_escaped(b, n); buf_puts(b, "\")) return -1;\n");
+    }
+    for (int i = 0; i < fr.n; i++) free((char *)fr.key[i]);
+    anh_free(&fr);
+  }
+  buf_puts(b, "  (void)cls; (void)n;\n  return -2;\n}\n");
   for (int i = 0; i < seen.n; i++) free((char *)seen.key[i]);
-  anh_free(&seen);
-  return !all;
-}
-/* See codegen_call_arms.h. */
-void emit_dedit_runtime(Compiler *c, Buf *b) {
-  if (!dedit_undef_used(c)) return;
-  ReflNames fn;
-  memset(&fn, 0, sizeof fn);
-  dedit_free_names(c, &fn);
-  buf_puts(b, "static struct { sp_int cls; sp_sym sym; } *sp_dedit_log;\n"
-              "static sp_int sp_dedit_n, sp_dedit_cap;\n");
-  buf_puts(b, "static int sp_dedit_free_name(const char *n) {\n");
-  for (int i = 0; i < fn.n; i++) {
-    buf_puts(b, "  if (!strcmp(n, \"");
-    emit_c_escaped(b, fn.v[i]);
-    buf_puts(b, "\")) return 1;\n");
-  }
-  buf_puts(b, "  (void)n;\n  return 0;\n}\n");
-  refl_free(&fn);
-  buf_puts(b, "static int sp_dedit_takes(sp_Class k, sp_sym s) {\n"
-              "  for (sp_int i = 0; i < sp_dedit_n; i++) if (sp_dedit_log[i].cls == k.cls_id && sp_dedit_log[i].sym == s) return 1;\n"
-              "  return 0;\n}\n");
-  buf_puts(b, "static int sp_refl_method_defined(sp_Class k, const char *name, int mask, int inherit) {\n"
-              "  if (sp_dedit_n && !sp_class_sclass_p(k)) {\n"
-              "    sp_sym s = sp_sym_intern(name);\n"
-              "    if (!inherit) { if (sp_dedit_takes(k, s)) return 0; }\n"
-              "    else {\n"
-              "      sp_PolyArray *a = sp_class_ancestors(k);\n"
-              "      for (sp_int i = 0; a && i < a->len; i++) {\n"
-              "        sp_Class x = sp_unbox_class(a->data[i]);\n"
-              "        if (sp_dedit_takes(x, s)) return 0;\n"
-              "        if (sp_refl_method_defined_tab(x, name, 7, 0)) break;\n"
-              "      }\n"
-              "    }\n"
-              "  }\n"
-              "  return sp_refl_method_defined_tab(k, name, mask, inherit);\n}\n");
-  buf_puts(b, "static void sp_dedit_undef(sp_Class k, const char *name) {\n"
-              "  if (!sp_refl_method_defined(k, name, 7, 1))\n"
-              "    sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%s' for %s '%s'\", name, sp_class_is_module_val(k) ? \"module\" : \"class\", sp_class_to_s(k)));\n"
-              "  if (!sp_dedit_free_name(name))\n"
-              "    sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"spinel: undef_method of '%s' by a name the run gives, a method the program's code calls or names, is not supported yet (see docs/limitations.md)\", name));\n"
-              "  sp_sym s = sp_sym_intern(name);\n"
-              "  if (sp_dedit_takes(k, s)) return;\n"
-              "  if (sp_dedit_n == sp_dedit_cap) {\n"
-              "    sp_dedit_cap = sp_dedit_cap ? sp_dedit_cap * 2 : 8;\n"
-              "    sp_dedit_log = realloc(sp_dedit_log, sizeof *sp_dedit_log * (size_t)sp_dedit_cap);\n"
-              "    if (!sp_dedit_log) abort();\n"
-              "  }\n"
-              "  sp_dedit_log[sp_dedit_n].cls = k.cls_id;\n"
-              "  sp_dedit_log[sp_dedit_n].sym = s;\n"
-              "  sp_dedit_n++;\n}\n");
+  for (int i = 0; i < obs.n; i++) free((char *)obs.key[i]);
+  anh_free(&seen); anh_free(&obs);
 }
 /* See codegen_call_arms.h. */
 int emit_dedit_undef(Compiler *c, int id, Buf *b) {

@@ -1022,6 +1022,11 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   inl_dflt_leave(sv_dflt);
   /* the call-site code is bound: the body runs under the callee's block context */
   inline_block_ctx_restore(&callee_bc);
+  /* a run-time undef of the name, read as the method's own entry would (emit_dedit_entry) */
+  if (recv_self_deref && sp_streq(recv_self_deref, "->")) emit_dedit_entry(c, &c->scopes[mi], selfbuf, b);
+  else if (!recv_self_deref && recv < 0 && cm_class < 0 && g_self && sp_streq(g_self_deref, "->") &&
+           comp_scope_of(c, id) && !comp_scope_of(c, id)->is_cmethod && comp_scope_of(c, id)->class_id >= 0)
+    emit_dedit_entry(c, &c->scopes[mi], g_self, b);
 
   /* Now switch into the RECEIVER's context for the method BODY. Both the
      self binding and the emitting-class must move together, and only here

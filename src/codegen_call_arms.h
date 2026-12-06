@@ -235,6 +235,14 @@ int dedit_undef_call(Compiler *c, int id);
 int dedit_undef_used(Compiler *c);
 void emit_dedit_runtime(Compiler *c, Buf *b);
 int emit_dedit_undef(Compiler *c, int id, Buf *b);
+/* ...the sites it reaches: whether the program has one (read where the code
+   is written), a guarded method's entry check, an observer call that reads
+   the log (0 where call id is none), and sp_dedit_supported, written after
+   the program's code */
+int dedit_on(Compiler *c);
+void emit_dedit_entry(Compiler *c, const Scope *s, const char *self, Buf *b);
+int emit_dedit_observer(Compiler *c, int id, Buf *b);
+void emit_dedit_late(Compiler *c, Buf *b);
 /* The version cells the method_defined? table's guarded rows read, each
    passed to keep: none where the table is not written (ver_cells_settle) */
 void refl_md_table_cells(Compiler *c, void (*keep)(Compiler *, const char *));

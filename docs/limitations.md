@@ -851,14 +851,18 @@ the member:
   `super`-ed methods, or whose return value is read remain refused.
   `undef_method(name)` in a class method on self (a module's method an
   `extend` copies in too) with a name the run gives undefines it in the class
-  the call runs on: `method_defined?` and its kin with a name the run gives
-  answer false there and below, a subclass's own definition still answers,
-  and a name no method has raises NameError. Where the name is one of a
-  method the program calls, names by a literal to a reflective call
-  (`respond_to?`, `method`, `send`, a literal `method_defined?`), reaches by
-  `super` or `&:name`, or that a builtin answers, or where the program lists
-  methods (`instance_methods`), the undef raises NotImplementedError when it
-  runs; the call returns nil, not the class.
+  the call runs on: a call of the method there and below (direct, with a
+  block, by `send`, `&:name` or `super`) raises NoMethodError,
+  `respond_to?`, `method_defined?` and its kin and `instance_methods` answer
+  without it, a subclass's own definition still answers, and a name no
+  method has raises NameError. The undef raises NotImplementedError when it
+  runs where the method is not an instance method of a class whose objects
+  are references (a module's, a value class's, a reopened builtin's, an
+  `attr_*`), where the program has a `method_missing`, or where the program
+  names the method to `method`, `instance_method`, `alias_method`,
+  `remove_method`, `define_method` or `try`, or to `respond_to?` and its kin
+  on a receiver that is not a plain variable, constant or self, or lists an
+  object's methods (`methods`); the call returns nil, not the class.
 - **`String#then` / `#yield_self` with a callable block** -- a non-literal
   `&proc` is refused in both builds: the builtin emitter cannot invoke it while
   preserving its returned String's identity. Use a literal block. Literal blocks,

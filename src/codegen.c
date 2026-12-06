@@ -8230,6 +8230,8 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
   else emit_method_signature(c, s, b);
   size_t sig_end = b->len;
   buf_puts(b, " {\n");
+  /* a run-time undef of the name, read once one has run (emit_dedit_entry) */
+  emit_dedit_entry(c, s, "self", b);
   /* the program's own #inspect, #to_s or #message, where a pp prints
      through sp_pp_inspect (pp_prints_by_rt): it runs as outside a pp, so its p and inspect
      calls run that method, however it was reached (a Struct member's, an
@@ -27721,6 +27723,7 @@ char *codegen_program(const NodeTable *nt) {
   emit_exc_reinit_dispatch(c, &hooks);
   emit_exc_new_dispatch(c, &hooks);
   emit_dsend_table(c, &hooks);
+  emit_dedit_late(c, &hooks);
   { const char *pdt[] = { g_procs.p, body->p, b.p, hooks.p };
     pd_emit_used(pdt, 4, &g_pd_protos, &g_pd_defs);
     /* and the dispatch bodies pd_emit_used just wrote, which can hold a

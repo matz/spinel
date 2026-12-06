@@ -17344,7 +17344,8 @@ int desugar_value_callable_forwards(Compiler *c) {
        the call runs, as fill's callable is */
     if (ct == TY_PROC && exk == NK_LocalVariableReadNode) {
       LocalVar *xlv = scope_local(comp_scope_of(c, ex), nt_str(nt, ex, "name"));
-      blk_nilable = xlv && xlv->is_block_param;
+      /* (but a bound Method wrapper's `&__bam_b`, in the arm its test proves it given: bam_blk_fwd) */
+      blk_nilable = xlv && xlv->is_block_param && !nt_int(nt, blk, "fwd_non_nil", 0);
     }
     /* an arm of a filter split on a boxed receiver calls the callable once
        per element: a local or an instance variable is read once, into a
@@ -23287,6 +23288,14 @@ static int bi_program_calls_late(const NodeTable *nt, int n0) {
       const char *nm = nt_str(nt, id, "name");
       if (!nm) continue;
       if (sp_streq(nm, "to_proc")) held = nt_ref(nt, id, "receiver");
+      /* (a Method a receiver's `method(:sym)` captures calls sym from the
+         wrapper desugar_builtin_method_obj writes: a name it spells) */
+      else if ((sp_streq(nm, "method") || sp_streq(nm, "instance_method")) && nt_ref(nt, id, "receiver") >= 0) {
+        int mac; const int *mav = nt_call_args(nt, id, &mac);
+        if (mac < 1) continue;
+        if (nt_kind(nt, mav[0]) != NK_SymbolNode && nt_kind(nt, mav[0]) != NK_StringNode) held = mav[0];
+        else { if (late < 1) late = 1; continue; }
+      }
       else if (is_send_family(nm)) {
         int sac; const int *sav = nt_call_args(nt, id, &sac);
         if (sac >= 1 && nt_kind(nt, sav[0]) != NK_SymbolNode && nt_kind(nt, sav[0]) != NK_StringNode) held = sav[0];
@@ -25512,6 +25521,12 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
       if (g_enum_late && lb >= 0 && (nt_kind(nt, lb) != NK_BlockNode || enum_sym_proc_block(nt, lb))) continue; }
     int copy = (int)nt_int(nt, id, "enum_copy", -1);
     if (copy < 0 || copy >= nt->count) continue;   /* no copy was made for this site */
+    /* a call marked the builtin's (a bound Method wrapper's that stands for
+       the builtin, desugar_builtin_method_obj) takes the builtins/
+       definition's copy, which is the builtin's form; a reopening's method
+       is no builtin's, and the call keeps its route */
+    int bi_marked = cplan_builtin_call(c, id) && !nt_int(nt, id, "enum_super", 0);
+    if (bi_marked && (nt_pass_flag(nt, copy, NT_PF_ENUM_PROG_DEF) || nt_int(nt, copy, "enum_own_def", 0))) continue;
     /* a program's `module Enumerable` method is behind the receiver's class:
        an Array's own find_index or take_while, a Hash's own any?, a Range's
        own minmax answer first, as CRuby looks the class up before the
@@ -25848,8 +25863,9 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
     free(na);
     nt_node_set_ref(nt, generic, "receiver", -1);
     { char gnb[256]; snprintf(gnb, sizeof gnb, "%s", gn); nt_node_set_str(nt, generic, "name", gnb); }
-    /* (a lowered super, onto the copy now: its builtin mark kept the program's methods, the copy among them, from it) */
-    if (nt_int(nt, generic, "enum_super", 0)) nt_clear_builtin_call(nt, generic);
+    /* (a lowered super, or a call marked the builtin's (bi_marked), onto the copy now: its builtin mark kept the
+       program's methods, the copy among them, from it) */
+    if (nt_int(nt, generic, "enum_super", 0) || bi_marked) nt_clear_builtin_call(nt, generic);
     /* the own arm: the builtins/ definition's copy of the generic call */
     if (own_arm && own_stmts != -1) {
       int g2 = nt_clone_subtree(nt, generic);

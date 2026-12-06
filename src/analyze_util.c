@@ -5157,7 +5157,12 @@ TyKind yield_value_type(Compiler *c, int mi) {
       }
       TyKind ft = (emi >= 0 && emi != mi) ? yvt_forwarded_value(c, emi) : TY_UNKNOWN;
       if (ft == TY_VOID) ft = TY_NIL;
-      if (ft == TY_UNKNOWN && emi >= 0 && c->scopes[emi].is_proc_form) pf_fwd = 1;
+      /* (and a bound Method's wrapper, desugar_builtin_method_obj, whose
+         `&__bam_b` is the block the Method's call is given: no site of its
+         own types it either) */
+      if (ft == TY_UNKNOWN && emi >= 0 &&
+          (c->scopes[emi].is_proc_form || (c->scopes[emi].def_node >= 0 && nt_str(nt, c->scopes[emi].def_node, "bam_sym"))))
+        pf_fwd = 1;
       if (c->scopes[mi].yields || c->scopes[mi].is_lowered_yield) {
         if (ft != TY_UNKNOWN) { result = ft; break; }
         continue;

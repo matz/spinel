@@ -12395,6 +12395,11 @@ static int desugar_builtin_method_obj(Compiler *c) {
     int bcall = body < 0 ? nt_clone_subtree(nt, call) : -1;
     if (bcall >= 0) {
       nt_node_set_ref(nt, bcall, "block", bam_blk_fwd(nt));
+      /* (a call written after desugar_builtins: the block form of an
+         Enumerable name builtins/enumerable.rb serves, `a.method(:min_by)
+         .call { }`, takes the name's shared copy, as a send's arm does; the
+         blockless lane keeps the builtin's Enumerator) */
+      enum_send_copy_take(nt, bcall);
       int pred = ast_lvar_read(nt, "__bam_b");
       int ts = ast_stmts(nt, &bcall, 1), es = ast_stmts(nt, &call, 1);
       int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");

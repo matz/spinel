@@ -1,9 +1,9 @@
 # A site floor whose Array goes into a local through an attribute reader
-# (`res_p = ctx.resid`) stays general where a blockless combinator on the
-# local (combination, permutation and their repeated forms) answers an
+# (`res_p = ctx.resid`) stays general where `res_p.repeated_permutation(1)` answers an
 # Enumerator: on a typed Array its tuples are an Enumerator whose source is
 # the receiver, a holder of its Array that no edge follows (infer-test
-# checks the C).
+# checks the C). One combinator per test, so another held for a reason of
+# its own cannot keep the Array general.
 class Ctx
   attr_accessor :resid
   def initialize = (@resid = nil)
@@ -35,18 +35,6 @@ class Forest
     walk(@roots[0])
     ctx.resid = @buf
     res_p = ctx.resid
-    en = res_p.combination(1)
-    p en.size
-    p en.to_a.size
-    en = res_p.permutation(1)
-    p en.size
-    p en.to_a.size
-    en = res_p.permutation
-    p en.size
-    p en.to_a.size
-    en = res_p.repeated_combination(1)
-    p en.size
-    p en.to_a.size
     en = res_p.repeated_permutation(1)
     p en.size
     p en.to_a.size

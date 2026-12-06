@@ -329,8 +329,8 @@ void str_read_handle_tmp(Buf *b, int tmp);
    field `h`, String field `e`), written in one place (codegen_str.c) */
 void str_new_handle_open(Buf *b);
 void str_new_handle_close(Buf *b);
-/* The box face of a String value by its representation: SP_STR_BOX, into a
-   rooted temp when the value may allocate (codegen_str.c) */
+/* The box face of a String value by its representation: sp_strface_box_h or
+   sp_box_str_new, into a rooted temp when the value may allocate (codegen_str.c) */
 void emit_str_box_rooted(Compiler *c, int v, Buf *b);
 /* A write in value position (a local's whose slot is a String buffer, any
    other whose slot holds the shared handle) as the handle it writes, into
@@ -357,7 +357,14 @@ int one_str_elem_call(Compiler *c, int v, TyKind rt);
 #define g_one_elem_raw (g_cg.arm.one_elem_raw)   /* the element read emit_expr renders as the handle itself (strh_elem_handle_text) */
 void one_face_mark(int t, int node);   /* temp t holds node's String by face (__auto_type): its bound reads are SP_STR_B */
 int one_face_is(int t, int node);
-static inline const char *str_slot_face_open(int is_handle) { return is_handle ? "SP_STR_HDL(" : "SP_STR_B("; }
+static inline const char *str_handle_face_open(int dst_h) { return dst_h ? "" : "sp_strbuf_read("; }
+static inline const char *str_handle_face_close(int dst_h) { return dst_h ? "" : ")"; }
+static inline const char *str_bytes_face_open(int dst_h) { return dst_h ? "sp_strface_h_bytes(" : ""; }
+static inline const char *str_bytes_face_close(int dst_h) { return dst_h ? ")" : ""; }
+static inline const char *str_face_conv_open(int src_h, int dst_h) {
+  return src_h == dst_h ? "" : dst_h ? "sp_strface_h_bytes(" : "sp_strbuf_read(";
+}
+static inline const char *str_face_conv_close(int src_h, int dst_h) { return src_h == dst_h ? "" : ")"; }
 /* When set, the arms of a boxed `new` (emit_call_new_arms) are only the
    classes it marks: a caller that has already tested the receiver's cls_id
    (emit_boxed_class_aref) keeps the switch to the classes that test admits. */
@@ -1828,9 +1835,6 @@ const char *poly_sink_unbox_fn(TyKind slot);
 const char *token_unbox_fmt(TyKind target);
 /* A node of such a type may hold NULL: not a literal, not self. */
 int node_may_be_null_nil(Compiler *c, int node);
-/* A value stored where a String handle is wanted may be nil: one the
-   never-nil list (ivs_never_nil) does not prove. */
-int stored_value_may_be_nil(Compiler *c, int v);
 /* `fn(recv)` with recv evaluated once, answering nil_c for a NULL recv. */
 void emit_null_guarded_call(Compiler *c, int recv, TyKind rt, const char *fn, const char *nil_c, Buf *b);
 void emit_unbox_text(Compiler *c, TyKind t, const char *expr, Buf *b);
@@ -3162,6 +3166,10 @@ static inline int native_handle_wanted(const Compiler *c, int id) {
   if (id < 0) return 0;
   return g_native_handle_node == id && repr_of(c, id).kind != RK_BOXED;
 }
+/* Whether emit_call_lifted wraps call `id`'s handle result in SP_STR_B(...). */
+static inline int call_lifted_reads_bytes(Compiler *c, int id) {
+  return !native_handle_wanted(c, id) && repr_of(c, id).as_ty == TY_STRING && repr_native_call_handle(c, id);
+}
 int view_push_arm(int pd_skip, int prbd_skip, int builtin_arm);
 /* the arm context with node's native sp_String * handle requested (ArmCtx.native_handle_node; -1 for none), popped by view_pop */
 int view_push_native_handle(int node);
@@ -3230,6 +3238,17 @@ const char *view_held_text(int node);
    Only a ran-first slot takes it. */
 void view_hold(int slot);
 /* ...and the temp is a String handle (an sp_String *), not the bytes. */
+static inline void emit_argov_handle(int slot, Buf *b) {
+  const char *t = g_argov_text[slot];
+  if (g_argov_flag[slot] & ARGOV_HANDLE) { buf_puts(b, t); return; }
+  if (text_diverges(t)) { buf_printf(b, "((void)(%s), (sp_String *)NULL)", t); return; }
+  int ht = -1, n = 0;
+  if (sscanf(t, "sp_strbuf_read(_t%d)%n", &ht, &n) == 1 && t[n] == '\0') {
+    buf_printf(b, "_t%d", ht);
+    return;
+  }
+  buf_printf(b, "sp_strface_h_bytes(%s)", t);
+}
 void view_hold_handle(int slot);
 /* The node's latest binding is held, and its temp is a String handle. */
 int view_held_handle(int node);

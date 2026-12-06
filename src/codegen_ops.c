@@ -184,7 +184,7 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
       p++;
     }
     else if (p[0] == '$' && p[1] == 'S') {
-      if (x->rtext) buf_printf(b, "SP_STR_HDL(%s)", x->rtext);
+      if (x->rtext) buf_printf(b, x->t0 ? "%s" : "sp_strface_h_bytes(%s)", x->rtext);
       else emit_str_form_handle(c, x->recv, b);
       p++;
     }
@@ -722,7 +722,9 @@ int emit_builtin_handle_call(Compiler *c, int id, Buf *b) {
   if (explicit_kernel) { buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), "); }
   Repr r = repr_of(c, id);
   int box = !native_handle_wanted(c, id) && r.kind == RK_BOXED;
-  if (box) buf_puts(b, "SP_STR_BOX(");
+  int wrap_b = !box && !native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id);
+  if (box) buf_puts(b, "sp_strface_box_h(");
+  else if (wrap_b) buf_puts(b, "SP_STR_B(");
   TyKind rt = op->recv == BOP_BOXED_FALLBACK ? TY_POLY : op->recv;
   BopCtx x = { id, recv, argc, rt, op->name, op, NULL, 0 };
   if (!emit_selected_op(c, &x, g_arm.send_split != id, b)) {
@@ -731,7 +733,7 @@ int emit_builtin_handle_call(Compiler *c, int id, Buf *b) {
     view_unwind(mark);
     return 0;
   }
-  if (box) buf_puts(b, ")");
+  if (box || wrap_b) buf_puts(b, ")");
   if (explicit_kernel) buf_puts(b, ")");
   return 1;
 }
@@ -749,7 +751,7 @@ int emit_builtin_boxed_fallback(Compiler *c, int id, int recv, const char *name,
   TyKind result = bop_native_result(op, TY_POLY);
   BopCtx x = { id, recv, argc, TY_POLY, name, op, rtext, 0 };
   if (ret_h ? (slot == TY_STRING && slot_h) : (!slot_h && result == slot)) return emit_selected_op(c, &x, 0, b);
-  if (ret_h) buf_puts(b, slot == TY_POLY ? "SP_STR_BOX(" : "SP_STR_B(");
+  if (ret_h) buf_puts(b, slot == TY_POLY ? "sp_strface_box_h(" : "SP_STR_B(");
   else buf_puts(b, slot_h ? "sp_poly_as_strbuf(" : "sp_poly_to_s(");
   emit_selected_op(c, &x, 0, b);
   buf_puts(b, ")");
@@ -790,7 +792,7 @@ int emit_builtin_op_arm_boxed(Compiler *c, int id, int recv, TyKind rt, const ch
   BopCtx x = { id, recv, argc, rt, name, op, NULL, 0 };
   if (!emit_selected_op(c, &x, 0, &ab)) { free(ab.p); return 0; }
   if (res == TY_POLY) buf_puts(b, ab.p ? ab.p : "sp_box_nil()");
-  else emit_boxed_text(c, res, ab.p ? ab.p : "", b);
+  else emit_boxed_text_h(c, res, bop_returns_handle(op), ab.p ? ab.p : "", b);
   free(ab.p);
   return 1;
 }

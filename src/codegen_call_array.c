@@ -2868,15 +2868,18 @@ static void emit_slice_bang_range_held(Compiler *c, int id, int recv, TyKind rt,
   v = view_push(c, argv[0], TY_INT);
   /* the row that guards no index kind: the Integer index's row states the
      element, and this branch takes the element's nil beside it (oint_box) */
+  TyKind et = ty_array_elem(rt);
+  int sv_raw = g_one_elem_raw;
+  if (et == TY_STRING) g_one_elem_raw = id;
   if (!emit_builtin_op_unguarded(c, id, recv, rt, "slice!", &ab))
     emit_call_array_arms(c, id, &ab, c->nt, "slice!", recv, 1, argv, rt);
+  g_one_elem_raw = sv_raw;
   view_pop(c, v);
   view_unbind(bind);
   view_unbind(rbind);
-  TyKind et = ty_array_elem(rt);
   const char *e = ab.p ? ab.p : "";
   if (rt == TY_POLY_ARRAY) buf_puts(b, e);
-  else if (et == TY_STRING) buf_printf(b, "SP_STR_BOX(%s)", e);
+  else if (et == TY_STRING) buf_printf(b, "sp_strface_box_h(%s)", e);
   else buf_printf(b, "%s(%s)", oint_box(et), e);
   free(ab.p);
   buf_puts(b, "; })");
@@ -3217,7 +3220,7 @@ static int arysub_bind(Compiler *c, int n, TyKind k, int keep, int *held) {
     /* a method a reopening of String adds (keep): self is the instance,
        as in CRuby; the copy made it another String, so `equal?(self)` was
        false and an ivar it kept was written under the copy and lost */
-    if (keep) return view_bind(n, "_t%d", t);
+    if (keep) { int s = view_bind_temp(n, t); view_hold_handle(s); return s; }
     /* (one representation: the read face is the payload itself, which a
        String slot takes back to the instance; the copy is made here, or
        `m.to_s` answered m) */

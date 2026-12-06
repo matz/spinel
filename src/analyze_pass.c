@@ -10048,6 +10048,11 @@ static void container_local_literals(Compiler *c, Scope *sc, const char *nm, Con
    super's) hands a parameter: one level, not one step of the depth. */
 static void container_hand_on(Compiler *c, int arg, Scope *sc, const char *nm, ContainerLiterals *out, int depth) {
   if (out->levels >= HAND_ON_LEVELS) return;
+  /* An argument handed on is walked once from the paths no earlier hand-on
+     bounds (container_local_seen, under a scope index no scope has): callers
+     that pass the same node by many chains of parameters reached it again
+     by each chain, over a million times for one read in a large program. */
+  if (arg >= 0 && container_local_seen(out, -2 - arg, "", depth)) return;
   out->levels++;
   if (arg >= 0) container_literals(c, arg, out, depth);
   else container_local_literals(c, sc, nm, out, depth);

@@ -818,6 +818,9 @@ static void dm_subst_var(NodeTable *nt, int node, const char *nm, int lit) {
     if (nt_kind(nt, ch) == NK_LocalVariableReadNode) {
       const char *rn = nt_str(nt, ch, "name");
       if (rn && sp_streq(rn, nm)) {
+        /* Preserve `defined?(v)` -> `"local-variable"` instead of turning the
+           direct operand into a literal (`"expression"`). */
+        if (k == NK_DefinedNode) continue;
         nt_replace_child(nt, node, ch, nt_clone_subtree(nt, lit));
         continue;
       }

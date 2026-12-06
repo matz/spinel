@@ -864,6 +864,18 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_residual_string_in_an_array.rb [promote] rc=1
 spinel: test/reject/class_macro_residual_string_in_an_array.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_string_local_decides_a_branch.rb [default] rc=1
+spinel: test/reject/class_macro_residual_string_local_decides_a_branch.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_string_local_decides_a_branch.rb [promote] rc=1
+spinel: test/reject/class_macro_residual_string_local_decides_a_branch.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_string_parameter_decides_a_branch.rb [default] rc=1
+spinel: test/reject/class_macro_residual_string_parameter_decides_a_branch.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_string_parameter_decides_a_branch.rb [promote] rc=1
+spinel: test/reject/class_macro_residual_string_parameter_decides_a_branch.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_residual_string_parameter_the_caller_holds.rb [default] rc=1
 spinel: test/reject/class_macro_residual_string_parameter_the_caller_holds.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written

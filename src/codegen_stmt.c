@@ -18839,6 +18839,10 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
               free(vb.p);
               return 1;
             }
+            free(vb.p);
+            /* a protected writer whose owner is below the caller's class: the raise under the test of self, ahead
+               of the store */
+            if (an >= 1) emit_protected_self_closed_ahead(c, id, b, indent);
             if (an >= 1) {
               int rc = ty_object_class(rt);
               char ivn[sizeof base + 1]; snprintf(ivn, sizeof ivn, "@%s", base);

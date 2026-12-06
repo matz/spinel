@@ -14128,6 +14128,8 @@ int desugar_call_op_write(Compiler *c) {
       nt_node_set_str(nt, wc, "name", wname);
       nt_set_attr_write(nt, wc, 1);
       nt_node_set_ref(nt, wc, "arguments", wargs);
+      /* (the halves of one compound write: cplan_protected_pair_open) */
+      nt_node_set_str(nt, rd, "cow_attr", aname); nt_node_set_str(nt, wc, "cow_attr", aname);
       if (held >= 0) { int three[3]; three[0] = tw; three[1] = held; three[2] = wc; nt_node_set_arr(nt, stmts, "body", three, 3); }
       else { int two[2]; two[0] = tw; two[1] = wc; nt_node_set_arr(nt, stmts, "body", two, 2); }
       nt_node_set_type(nt, id, "ParenthesesNode");
@@ -14163,6 +14165,7 @@ int desugar_call_op_write(Compiler *c) {
     nt_node_set_str(nt, id, "name", wname);
     nt_set_attr_write(nt, id, 1);
     nt_node_set_ref(nt, id, "arguments", wargs);
+    nt_node_set_str(nt, rd, "cow_attr", aname); nt_node_set_str(nt, id, "cow_attr", aname);
     comp_stamp_scope_from(c, recv2, id);
     (void)base;
     changed = 1;
@@ -14268,6 +14271,7 @@ int desugar_call_or_write_reopen(Compiler *c) {
     nt_set_attr_write(nt, wc, 1);
     nt_node_set_ref(nt, wc, "arguments", wargs); nt_node_set_ref(nt, wc, "block", -1);
     nt_node_set_int(nt, wc, "node_line", line);
+    nt_node_set_str(nt, rd, "cow_attr", attr); nt_node_set_str(nt, wc, "cow_attr", attr);
     nt_node_set_ref(nt, join, "left", rd); nt_node_set_ref(nt, join, "right", wc);
     { int two[2]; two[0] = tw; two[1] = join; nt_node_set_arr(nt, stmts, "body", two, 2); }
     nt_node_set_type(nt, id, "ParenthesesNode");

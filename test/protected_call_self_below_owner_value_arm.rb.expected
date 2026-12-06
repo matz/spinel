@@ -1,0 +1,4 @@
+Base Lazy: NoMethodError
+Base IO::Buffer: IO::Buffer
+Lazy Lazy: [:lazy, [1]]
+Lazy IO::Buffer: IO::Buffer

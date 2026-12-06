@@ -4020,6 +4020,10 @@ int call_misses_self_method(Compiler *c, int id);   /* codegen_call.c: a self-ca
    the sp_Exception it is, another object with the class its header carries
    (codegen_fold.c) */
 void emit_obj_self_box(Compiler *c, int cid, const char *selfptr, Buf *b);
+/* codegen_call.c: the raise of a call open when self is an instance of a protected method's owner, under the run-time
+   test of self, as a statement ahead of the open form a path ahead of emit_call writes; 1 when written */
+int emit_protected_self_closed_ahead(Compiler *c, int id, Buf *out, int indent);
+extern int g_prot_guard_id;   /* the call whose open form is being written (codegen_call.c) */
 void emit_call_self_boxed(Compiler *c, int id, Buf *b);   /* codegen_call_class.c: the self call id runs on, boxed */
 int ie_arm_self_is_object(Compiler *c);   /* codegen_call_class.c */
 /* node as a plain scalar through its oint form: `sp_oint_val(<oint>, op)`

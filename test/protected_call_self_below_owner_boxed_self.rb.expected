@@ -1,0 +1,5 @@
+Integer probe: NoMethodError
+Float probe: NoMethodError
+Money probe: 3
+Array aprobe: NoMethodError
+Bag aprobe: 2

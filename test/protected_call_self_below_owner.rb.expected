@@ -1,0 +1,11 @@
+true
+true
+[3]
+[4]
+[3]
+protected method 'items' called for an instance of Lazy
+protected method 'items' called for an instance of Lazy
+[2]
+protected method 'items' called for an instance of Lazy
+protected method 'items' called for an instance of Base
+protected method 'items' called for an instance of Lazy

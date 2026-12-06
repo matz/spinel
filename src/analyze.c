@@ -2749,6 +2749,11 @@ else {
          whole call. Reachable only since a yielding method became
          poly-dispatchable at all (#3408). */
       else if (rt == TY_POLY) {
+        /* A bound builtin's wrapper (desugar_builtin_method_obj) hands its `&__bam_b` on, and the forward made a
+           block calling it (desugar_value_callable_forwards): the dispatch materializes that block whether or not
+           a program class's method of the name takes one, so the wrapper's block parameter needs its cell (#13962) */
+        { Scope *ws = comp_scope_of(c, id);
+          if (ws && ws->def_node >= 0 && nt_str(nt, ws->def_node, "bam_sym")) return 1; }
         /* not filtered by `instantiated`: that is decided after this runs, and
            a spurious cell is only a missed optimization */
         for (int k = 0; k < c->nclasses; k++) {

@@ -124,7 +124,7 @@ static int view_bind_v(int node, int oint, const char *fmt, va_list ap) {
     char *end = NULL;
     long tn = strtol(g_argov_text[slot] + 2, &end, 10);
     if (end && *end == '\0' && one_face_is((int)tn, node))
-      n = snprintf(g_argov_text[slot], sizeof g_argov_text[0], "SP_STR_B(_t%ld)", tn);
+      n = snprintf(g_argov_text[slot], sizeof g_argov_text[0], "sp_strbuf_read(_t%ld)", tn);
   }
   if (n < 0 || (size_t)n >= sizeof g_argov_text[0]) {
     fprintf(stderr, "spinel: internal error: a bound node's text is %d bytes, over the %d a slot holds (ARGOV_TEXT_LEN): %.40s...\n",

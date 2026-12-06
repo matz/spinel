@@ -7773,7 +7773,16 @@ static int container_read_holds_computed(Compiler *c, int arg) {
   static const NodeKind wk[] = { NK_ConstantWriteNode, NK_LocalVariableWriteNode, NK_InstanceVariableWriteNode };
   for (int k = 0; k < 3; k++)
     NT_FOREACH_KIND(nt, wk[k], w)
-      if (container_same(c, r, w) && subtree_builds_name(nt, nt_ref(nt, w, "value"), 0)) return 1;
+      if (container_same(c, r, w)) {
+        int wv = nt_ref(nt, w, "value");
+        if (subtree_builds_name(nt, wv, 0)) return 1;
+        /* a local read out of a method's result (`pr = self.class.table[key]`, `pr = proxy(key)[0]`): the
+           names are whatever that method's tables hold, built where this walk does not look */
+        if (wk[k] == NK_LocalVariableWriteNode && wv >= 0 && nt_kind(nt, wv) == NK_CallNode) {
+          int wr = nt_ref(nt, wv, "receiver");
+          if (wr >= 0 && nt_kind(nt, wr) == NK_CallNode && nt_ref(nt, wr, "receiver") >= 0) return 1;
+        }
+      }
   /* ... and the elements stored into it (`X[k] = v`, `X << v`, `X.push(v)`) */
   NT_FOREACH_KIND(nt, NK_CallNode, w) {
     const char *wn = nt_str(nt, w, "name");

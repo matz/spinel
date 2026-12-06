@@ -53,14 +53,16 @@ static void emit_seedless_fold_answer(Compiler *c, int id, TyKind et, int tn, in
 /* A caller of emit_block_value_into that declared `dest` as the oint of an
    Integer / Float value (a `next nil`, a nullable tail) sets this for the
    one call: the tail and every `next v` store their oint form. */
-/* The block's value, of kind t, can be nil: a `next` that answers nil or
-   a tail with an oint form. */
+/* The block's value, of kind t, can be nil: a `next` that answers nil, a
+   tail with an oint form, or a tail whose value is nil (a call to a method
+   that answers nil: `{ next e * 2 if c; done }`, where the value types as
+   t from the `next`) */
 static int bv_value_may_be_nil(Compiler *c, int block, TyKind t) {
   if (!oint_kind(t) || block < 0) return 0;
   int body = nt_ref(c->nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(c->nt, body, "body", &bn) : NULL;
   if (body >= 0 && block_next_may_be_nil(c, body)) return 1;
-  return bn > 0 && node_is_oint(c, bb[bn - 1]);
+  return bn > 0 && (node_is_oint(c, bb[bn - 1]) || repr_of(c, bb[bn - 1]).as_ty == TY_NIL);
 }
 /* Does an `ensure` run inside block body n (not inside a method, class or
    lambda written there)? A value the block answers through one sits in its
@@ -576,22 +578,26 @@ static char *emit_hash_block_eval(Compiler *c, int block, Repr hr, const char *h
   /* a block that always yields nil has TY_NIL/TY_VOID element type, which has
      no C storage (emit_ctype -> void); collect it as a boxed poly nil (#2343). */
   int want_poly = (bret == TY_POLY || bret == TY_NIL || bret == TY_VOID);
-  /* an Integer or Float value that can be nil, where the caller asked */
+  /* an Integer or Float value that can be nil, where the caller asked (the
+     request is this call's: a Hash iterator in the body makes its own) */
   int vo = g_hbe_want_oint && oint_kind(bret) && bb && bn > 0 &&
-           (repr_has_opt(c, bb[bn - 1]) || block_next_may_be_nil(c, body));
-  g_hbe_oint = vo;
+           (repr_has_opt(c, bb[bn - 1]) || bv_value_may_be_nil(c, block, bret));
+  g_hbe_want_oint = 0;
   emit_indent(g_pre, g_indent + 1);
   /* rooted where an `ensure` can run before the store (bv_root_tmp) */
   if (want_poly) { buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil();", tvv); bv_root_tmp(c, block, TY_POLY, tvv, g_pre); }
   else if (vo) buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(bret), tvv, oint_nil(bret));
   else { emit_ctype(c, bret, g_pre); buf_printf(g_pre, " _t%d = %s;", tvv, default_value_from_compiler(c, bret)); bv_root_tmp(c, block, bret, tvv, g_pre); }
   int sv_bvo = g_oint.bv_dest_oint;
-  if (vo) g_oint.bv_dest_oint = 1;
+  if (vo) { g_oint.bv_dest_oint = 1; g_oint.bv_dest_ty = bret; }
   /* (one representation: the slot is the bytes face, bret above; a `next` or
      a tail that reads as the handle is stored as its bytes) */
   if (!want_poly && !vo && bret == TY_STRING) g_oint.bv_dest_ty = TY_STRING;
   emit_block_value_into(c, block, tvvb, want_poly, g_indent + 1);
   g_oint.bv_dest_oint = sv_bvo;
+  /* (answered after the body: a Hash map or select in it read and cleared
+     the flag, and the caller took this oint slot for a plain number) */
+  g_hbe_oint = vo;
   if (ns0 && p0_lv) lv_set_storage_type(p0_lv, p0_sv);
   if (ns1 && p1_lv) lv_set_storage_type(p1_lv, p1_sv);
   if (sri1 >= 0) { if (srn1) g_nren = sri1; else buf_setf(&g_ren_to[sri1], "%s", sro1); }
@@ -713,8 +719,10 @@ int emit_hash_collect_expr(Compiler *c, int id, Buf *b) {
     HASH_VNIL_OF(c, id);
     const char *sfx = nil_store_sfx(c, rk, NIL_STORE_BOXED);
     /* a value that can be nil, read from a hash whose values may be (D3b-ii),
-       is collected as its oint into an array that takes nils */
-    g_hbe_want_oint = sfx[0] && g_hash_vnil;
+       or a block's own nil (a nil tail beside a `next v`), is collected as
+       its oint into an array that takes nils: held as a plain number, the
+       nil went in as 0 */
+    g_hbe_want_oint = sfx[0] != 0;
     char *vb = emit_hash_block_eval(c, block, rr, hn, trecv, ti, block_param_name(c, block, 1) ? 1 : 2, &bret);
     g_hbe_want_oint = 0;
     int vb_o = g_hbe_oint; g_hbe_oint = 0;
@@ -4689,7 +4697,7 @@ static void emit_iter_step_open_body(Compiler *c, int block, int want_poly, int 
       emit_indent(g_pre, indent);
       buf_printf(g_pre, "%s %s = %s;\n", oint_ctype(vt), dst, oint_nil(vt));
       oint_slot_mark(st->slot);
-      g_oint.bv_dest_oint = 1;
+      g_oint.bv_dest_oint = 1; g_oint.bv_dest_ty = vt;
       emit_block_value_into(c, block, dst, 0, indent);
       return;
     }
@@ -6228,7 +6236,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
             if (res_poly_es) { buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil();", tv_es); bv_root_tmp(c, block, TY_POLY, tv_es, g_pre); }
             else if (vo_es) buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(melem_es), tv_es, oint_nil(melem_es));
             else { emit_ctype(c, melem_es, g_pre); buf_printf(g_pre, " _t%d = %s;", tv_es, default_value_from_compiler(c, melem_es)); bv_root_tmp(c, block, melem_es, tv_es, g_pre); }
-            if (vo_es) g_oint.bv_dest_oint = 1;
+            if (vo_es) { g_oint.bv_dest_oint = 1; g_oint.bv_dest_ty = melem_es; }
             emit_block_value_into(c, block, tvb_es, res_poly_es, g_indent + 1);
             emit_indent(g_pre, g_indent + 1);
             if (vo_es) buf_printf(g_pre, "sp_%sArray_push_nilable(_t%d, _t%d);\n", rk_es, tres_es, tv_es);
@@ -6955,7 +6963,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
        the handle, which the String Array holds) */
     else if (elem == TY_STRING) { buf_printf(g_pre, "sp_String *_t%d = NULL;", tv); bv_root_tmp_h(c, block, TY_STRING, 1, tv, g_pre); g_oint.bv_dest_ty = TY_STRING; g_oint.bv_dest_handle = 1; }
     else { emit_ctype(c, elem, g_pre); buf_printf(g_pre, " _t%d = %s;", tv, default_value_from_compiler(c, elem)); bv_root_tmp(c, block, elem, tv, g_pre); }
-    if (vo) g_oint.bv_dest_oint = 1;
+    if (vo) { g_oint.bv_dest_oint = 1; g_oint.bv_dest_ty = elem; }
     emit_block_value_into(c, block, tvbuf, res_poly, innerIndent);
     emit_indent(g_pre, innerIndent);
     if (vo) buf_printf(g_pre, "sp_%sArray_push_nilable(_t%d, _t%d);\n", rk, tres, tv);
@@ -7254,6 +7262,16 @@ int emit_with_index_expr(Compiler *c, int id, Buf *b) {
       emit_indent(g_pre, innerIndent);
       emit_elem_entry(g_pre, 0, array_kind_ty(rk), rk, "push", "_nilable");
       buf_printf(g_pre, "(_t%d, %s);\n", tres, vb.p);
+    }
+    /* a number the step held boxed (a nil tail beside a `next v`) goes into
+       the typed array with its nil, as emit_each_with_index_terminal pushes
+       it: lifted as a plain number, the box did not build */
+    else if (is_map && !res_poly && !is_mapbang && body_ty == TY_POLY &&
+             (sp_streq(rk, "Int") || sp_streq(rk, "Float"))) {
+      emit_indent(g_pre, innerIndent);
+      emit_elem_entry(g_pre, 0, array_kind_ty(rk), rk, "push", "_nilable");
+      buf_printf(g_pre, "(_t%d, %s(%s));\n", tres,
+                 sp_streq(rk, "Float") ? "sp_unbox_ofloat" : "sp_unbox_oint", vb.p ? vb.p : "sp_box_nil()");
     }
     else if (is_map) {
       const char *sfx = nil_store_sfx(c, rk, bb[bn - 1]);

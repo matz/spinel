@@ -24295,16 +24295,21 @@ static int spl_time_zone_both(Compiler *c, int id, int recv, const int *fields, 
   nt_node_set_ref(nt, pn, "body", body);
   return pn;
 }
-/* CRuby's ArgumentError for a `rest.size` no arm of
-   desugar_builtin_splat_forward takes, worded by lo_exp (a size below lo,
-   where there is one) / hi_exp. */
-static int spl_arity_raise(NodeTable *nt, const char *rest, int lo, const char *lo_exp, const char *hi_exp) {
+/* The count read for spl_arity_raise_of: `rest.size`, or a copy of the
+   node size where rest is NULL. */
+static int spl_size_read(NodeTable *nt, const char *rest, int size) {
+  return rest ? spl_call(nt, hwi_lread(nt, rest), "size", NULL, 0, -1) : nt_clone_subtree(nt, size);
+}
+/* CRuby's ArgumentError for a count (`rest.size`, or a copy of size) its
+   lo..hi does not take, worded by lo_exp (a count below lo, where there is
+   one) / hi_exp. */
+static int spl_arity_raise_of(NodeTable *nt, const char *rest, int size, int lo, const char *lo_exp, const char *hi_exp) {
   int tail = -1;
   for (int e = 0; e < 2; e++) {
     const char *exp = e ? lo_exp : hi_exp;
     if (!exp) continue;
     char msg[96]; snprintf(msg, sizeof msg, ", expected %s)", exp);
-    int sz = spl_call(nt, hwi_lread(nt, rest), "size", NULL, 0, -1);
+    int sz = spl_size_read(nt, rest, size);
     int tos = spl_call(nt, sz, "to_s", NULL, 0, -1);
     int pre = nt_new_frozen_str_like(nt, -1, "wrong number of arguments (given ");   /* (the operands of the message `+` builds) */
     int cat1 = spl_call(nt, pre, "+", &tos, 1, -1);
@@ -24316,12 +24321,16 @@ static int spl_arity_raise(NodeTable *nt, const char *rest, int lo, const char *
     if (tail < 0) tail = rz;
     else {   /* too few below lo, too many above hi */
       int lon = hwi_new_int(nt, lo);
-      int sz3 = spl_call(nt, hwi_lread(nt, rest), "size", NULL, 0, -1);
+      int sz3 = spl_size_read(nt, rest, size);
       int lt = spl_call(nt, sz3, "<", &lon, 1, -1);
       tail = disp_choose(nt, lt, rz, tail);
     }
   }
   return tail;
+}
+/* ...for a `rest.size` no arm of desugar_builtin_splat_forward takes */
+static int spl_arity_raise(NodeTable *nt, const char *rest, int lo, const char *lo_exp, const char *hi_exp) {
+  return spl_arity_raise_of(nt, rest, -1, lo, lo_exp, hi_exp);
 }
 /* The arms of desugar_builtin_splat_forward for the counts lo..hi, one call
    per `rest.size` (blk on each, or by block_given? where own), and CRuby's
@@ -24544,6 +24553,137 @@ static int spl_boxed_counts(Compiler *c, int id, int recv, const char *nm, const
   }
   *ncls = n;
   return n > 0;
+}
+/* The node marked key in the subtree of n, or -1. */
+static int spl_find_marked(const NodeTable *nt, int n, const char *key) {
+  if (n < 0) return -1;
+  if (nt_int(nt, n, key, 0)) return n;
+  int ch, r = -1;
+  for (NtChildIter ci = nt_children(nt, n); r < 0 && nt_child_next(nt, &ci, &ch); ) r = spl_find_marked(nt, ch, key);
+  return r;
+}
+/* The call of the first arm of a dispatch on a splat's length
+   (splat_dispatch_on_length), whose count is the fewest: under the test of a
+   block it may be given, the call with the block. */
+static int spl_disp_first_call(const NodeTable *nt, int disp) {
+  int n = disp;
+  for (int d = 0; d < 4 && n >= 0; d++) {
+    if (nt_kind(nt, n) == NK_CallNode) return n;
+    if (nt_kind(nt, n) != NK_IfNode) return -1;
+    int st = nt_ref(nt, n, "statements"), sn = 0;
+    const int *sv = st >= 0 ? nt_arr(nt, st, "body", &sn) : NULL;
+    n = sv && sn == 1 ? sv[0] : -1;
+  }
+  return -1;
+}
+/* The raise splat_dispatch_on_length leaves for a count no arm takes (one
+   ArgumentError, worded by the counts of every builtin class of the name),
+   on a receiver typed boxed: the raise of the value's own class. A class
+   that has the method raises the ArgumentError of its own counts (`first(1,
+   2)`: an Array's "expected 0..1", a Range's "expected 1"), one whose counts
+   have no bound the raise as it was, and a value of any other class the
+   call of the fewest arguments, its NoMethodError, where `"s".first(1, 2)`
+   answered an ArgumentError. A name the program defines, a class of the
+   program's method_missing, or a value of more than SPL_BOXED_CLASSES such
+   classes keeps the raise. */
+int desugar_boxed_splat_arity_raise(Compiler *c) {
+  if (g_infer_optimistic) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  const char *held[16]; int nheld = -1;
+  for (int disp = 0, n0 = nt->count; disp < n0; disp++) {
+    if (!nt_int(nt, disp, "sdl_disp", 0) || nt_kind(nt, disp) != NK_IfNode) continue;
+    int fixed = (int)nt_int(nt, disp, "sdl_disp", 0) - 1;
+    int rz = spl_find_marked(nt, disp, "sdl_raise");
+    int size = rz >= 0 ? spl_find_marked(nt, rz, "sdl_given") : -1;
+    int first = spl_disp_first_call(nt, disp);
+    int recv = first >= 0 ? nt_ref(nt, first, "receiver") : -1;
+    const char *nm = first >= 0 ? nt_str(nt, first, "name") : NULL;
+    if (size < 0 || recv < 0 || !nm || infer_type(c, recv) != TY_POLY) continue;
+    if (recv_may_reach_program_method(c, first, TY_POLY, nm)) continue;
+    const char *own[64];
+    int no = builtin_recv_owner_classes(nm, own, 64);
+    if (no <= 0) continue;
+    if (nheld < 0) nheld = dsend_poly_builtin_classes(c, held, 16);
+    const char *cls[SPL_BOXED_CLASSES]; int ncls = 0, many = 0;
+    for (int k = 0; k < no && !many; k++) {
+      int core = builtin_core_class_slot(own[k]), in = 0;
+      for (int j = 0; j < nheld && !in; j++) in = sp_streq(held[j], own[k]);
+      if (!in || (core >= 0 && !cls_fact_may_hold_builtin(c, recv, core))) continue;
+      if (ncls >= SPL_BOXED_CLASSES) many = 1;
+      else cls[ncls++] = own[k];
+    }
+    if (many) continue;
+    /* (a method_missing of a class the value may be takes the call whole) */
+    int frecv = nt_int(nt, recv, "fact_like", 0) ? (int)nt_int(nt, recv, "fact_like", 0) - 1 : recv;
+    const ClsSet *set = cls_fact_node(c, frecv);
+    int mm = 0;
+    for (int k = 0; k < c->nclasses && !mm; k++) {
+      if (set && !set->all && !cls_set_has(set, k) && c->classes[k].core_slot < 0) continue;
+      mm = cplan_has_method_missing(c, first, k, 0);
+    }
+    if (mm) continue;
+    int base = nt->count;
+    /* the count given: the splat's length past the fixed arguments */
+    int cnt = nt_clone_subtree(nt, size);
+    if (fixed > 0) { int fx = hwi_new_int(nt, fixed); cnt = spl_call(nt, cnt, "+", &fx, 1, -1); }
+    int other = nt_clone_subtree(nt, first);
+    nt_node_set_ref(nt, other, "block", -1);
+    for (int k = ncls - 1; k >= 0; k--) {
+      int l = 0, h = 0; const char *le = NULL, *he = NULL;
+      int bounded = builtin_class_arity_spec(cls[k], nm, &l, &h, &le, &he) && he;
+      int cr = ast_const_read(nt, cls[k]);
+      int test = spl_call(nt, nt_clone_subtree(nt, recv), "is_a?", &cr, 1, -1);
+      nt_mark_builtin_call(nt, test);
+      other = disp_choose(nt, test, bounded ? spl_arity_raise_of(nt, NULL, cnt, l, le, he) : nt_clone_subtree(nt, rz), other);
+    }
+    nt_subtree_blank(nt, cnt);
+    /* (an arm of a count some class of them does not take raises its ArgumentError too, where the boxed
+       route answered NoMethodError: `t.delete(*a)` of two on an Array, which String's delete takes) */
+    for (int arm = disp; arm >= 0 && nt_kind(nt, arm) == NK_IfNode; ) {
+      int pred = nt_ref(nt, arm, "predicate"), pn = 0;
+      const int *pv = pred >= 0 && nt_kind(nt, pred) == NK_CallNode ? nt_call_args(nt, pred, &pn) : NULL;
+      int st = nt_ref(nt, arm, "statements"), sn = 0;
+      const int *sv = st >= 0 ? nt_arr(nt, st, "body", &sn) : NULL;
+      if (!pv || pn != 1 || nt_kind(nt, pv[0]) != NK_IntegerNode || !sv || sn != 1) break;
+      int k = fixed + (int)nt_int(nt, pv[0], "value", 0), body1 = sv[0];
+      for (int q = ncls - 1; q >= 0; q--) {
+        int l = 0, h = 0; const char *le = NULL, *he = NULL;
+        if (!builtin_class_arity_spec(cls[q], nm, &l, &h, &le, &he) || !he || (k >= l && k <= h)) continue;
+        char msg[128];
+        snprintf(msg, sizeof msg, "wrong number of arguments (given %d, expected %s)", k, k < l && le ? le : he);
+        int ae = ast_const_read(nt, "ArgumentError");
+        int rargs[2] = { ae, nt_new_frozen_str_like(nt, -1, msg) };
+        int cr = ast_const_read(nt, cls[q]);
+        int test = spl_call(nt, nt_clone_subtree(nt, recv), "is_a?", &cr, 1, -1);
+        nt_mark_builtin_call(nt, test);
+        body1 = disp_choose(nt, test, spl_call(nt, -1, "raise", rargs, 2, -1), body1);
+      }
+      if (body1 != sv[0]) nt_node_set_arr(nt, st, "body", &body1, 1);
+      int sub = nt_ref(nt, arm, "subsequent");
+      int es = sub >= 0 && nt_kind(nt, sub) == NK_ElseNode ? nt_ref(nt, sub, "statements") : -1;
+      const int *ev = es >= 0 ? nt_arr(nt, es, "body", &sn) : NULL;
+      arm = ev && sn == 1 ? ev[0] : -1;
+    }
+    /* the raise becomes the choice: its old operands leave the program */
+    int ra = nt_ref(nt, rz, "arguments");
+    if (ra >= 0) nt_subtree_blank(nt, ra);
+    nt_node_reset_keep_loc(nt, rz, "ParenthesesNode");
+    int body = nt_new_node(nt, "StatementsNode");
+    nt_node_set_arr(nt, body, "body", &other, 1);
+    nt_node_set_ref(nt, rz, "body", body);
+    long long line = nt_int(nt, disp, "node_line", 0), file = nt_int(nt, disp, "node_file", 0);
+    comp_grow_node_arrays(c);
+    for (int j = base; j < nt->count; j++) {
+      c->nscope[j] = c->nscope[rz];
+      nt_node_set_int(nt, j, "node_line", line);
+      nt_node_set_int(nt, j, "node_file", file);
+      nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);
+    }
+    nt_node_set_int(nt, disp, "sdl_disp", 0);
+    changed = 1;
+  }
+  return changed;
 }
 int desugar_builtin_splat_forward(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;

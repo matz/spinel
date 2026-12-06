@@ -38352,6 +38352,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     }
     emn = sd_if(nt, sd_is_string(nt, recv), t12, t01);
   }
+  int given_n = -1;
   if (!variadic || vlow) {
     /* CRuby's message counts what was given:
        "wrong number of arguments (given " + (a.length + fixed).to_s + msg */
@@ -38360,6 +38361,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     nt_node_set_ref(nt, alen, "block", -1);
     sd_builtin(nt, alen);
     int given = alen;
+    given_n = alen;
     if (fixed > 0) {
       int fl = nt_new_node(nt, "IntegerNode");
       nt_node_set_int(nt, fl, "value", fixed);
@@ -38407,6 +38409,17 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   int eargs = ast_args(nt, ea, 2);
   int arm = ast_call(nt, -1, "raise", eargs);
   nt_node_set_ref(nt, arm, "block", -1);
+  /* (on a boxed receiver the raise is the value's own class's, which
+     desugar_boxed_splat_arity_raise words once the receiver is typed: the
+     counts each class that has the method takes, and for a value of any
+     other class the call's NoMethodError. The marks find the raise, the
+     splat's length and the dispatch, whose first arm takes the fewest) */
+  int arity_marks = given_n >= 0 && recv >= 0 && !odyn && ctor < 0 && nuser == 0 && !idx && variadic != 2 &&
+                    hi - fixed >= (lo - fixed < 0 ? 0 : lo - fixed);
+  if (arity_marks) {
+    nt_node_set_int(nt, arm, "sdl_raise", 1);
+    nt_node_set_int(nt, given_n, "sdl_given", 1);
+  }
   if (variadic == 2) {
     /* any other count keeps the splat call (see splat_builtin_range) */
     int args[32];
@@ -38549,6 +38562,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     nt_node_set_ref(nt, ifn, "subsequent", en);
     arm = ifn;
   }
+  if (arity_marks) nt_node_set_int(nt, arm, "sdl_disp", fixed + 1);
   pre[npre++] = arm;
   int stmts = ast_stmts(nt, pre, npre);
   int paren = ast_paren(nt, stmts);
@@ -46524,6 +46538,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_kernel_array_conv", desugar_kernel_array_conv(c));    /* Array(h) -> Array(h.to_ary) (Hash/String subclass's own) */
     ch |= AN_PASS("desugar_splat_to_a", desugar_splat_to_a(c));               /* [*h] -> [*h.to_a] (Hash, user #to_a) */
     ch |= AN_PASS("desugar_builtin_splat_forward", desugar_builtin_splat_forward(c));    /* @a.m(*args, &blk) on a builtin -> one fixed arity per args.size */
+    ch |= AN_PASS("desugar_boxed_splat_arity_raise", desugar_boxed_splat_arity_raise(c));    /* a splat's count no arm takes, on a boxed receiver -> its class's raise */
     ch |= AN_PASS("desugar_scrub_bang_block", desugar_scrub_bang_block(c));    /* s.scrub!(r) { } -> (t = s; t.replace(t.scrub(r) { })) */
     ch |= AN_PASS("desugar_match_block", desugar_match_block(c));    /* s.match(p) { |m| } -> (t = s.match(p)) && t.then { |m| } */
     ch |= AN_PASS("rewrite_time_maker_class_value", rewrite_time_maker_class_value(c));  /* klass.at(..) on a Class value -> Time's, or a Time subclass's */

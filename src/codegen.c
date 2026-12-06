@@ -20342,7 +20342,8 @@ static void emit_obj_valeq_dispatch(Compiler *c, Buf *b) {
     MethodLookup ml_mi = { .def_class = defcls };
     int mi = call_target(c, -1, k, "==", CT_METHODS | CT_SHARED, &ml_mi);
     defcls = ml_mi.def_class;
-    if (mi < 0 || !c->scopes[mi].reachable || c->scopes[mi].ret != TY_BOOL) continue;
+    /* (a `==` that yields or forwards its block has no function of its own: its calls are inlined) */
+    if (mi < 0 || !c->scopes[mi].reachable || c->scopes[mi].ret != TY_BOOL || !scope_has_callable_symbol(c, mi)) continue;
     Scope *m = &c->scopes[mi];
     int api = arm_arg_param(c, m);
     LocalVar *p = api >= 0 ? scope_local(m, m->pnames[api]) : NULL;

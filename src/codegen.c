@@ -24205,7 +24205,7 @@ static void anc_closed_guards(Compiler *c, int ci, int **dir, char ***dg, const 
   }
   char **out = sp_xcalloc((size_t)nincs[ci] + 1, sizeof(char *));
   for (int e = 0; e < nincs[ci]; e++) {
-    int m = incs[ci][e], any = 0, plain = 0;
+    int m = incs[ci][e], any = 0, plain = 0, skipped_busy = 0;
     char *acc = NULL;
     for (int q = 0; q < nd[ci] && !plain; q++) {
       int d = dir[ci][q], r = -1, phit = 0;
@@ -24213,7 +24213,7 @@ static void anc_closed_guards(Compiler *c, int ci, int **dir, char ***dg, const 
       int mod = d >= 0 && d < c->nclasses && d != ci;
       char *pgd = NULL, *inner = NULL;
       if (d != m) {
-        if (mod && busy[d]) { saw_busy = 1; continue; }
+        if (mod && busy[d]) { saw_busy = 1; skipped_busy = 1; continue; }
         for (int j = 0; mod && j < nincs[d] && r < 0; j++) if (incs[d][j] == m) r = j;
         const char *ig = r >= 0 && g[d] ? g[d][r] : NULL;
         if (mod && (r < 0 || ig))
@@ -24235,7 +24235,8 @@ static void anc_closed_guards(Compiler *c, int ci, int **dir, char ***dg, const 
       acc = acc ? anc_guard_or(acc, t) : sp_xstrdup(t);
       free(t);
     }
-    if (plain || !any) { free(acc); acc = NULL; }
+    if (plain) { free(acc); acc = NULL; }
+    else if (!any) { free(acc); acc = skipped_busy ? sp_xstrdup("0") : NULL; }
     out[e] = anc_guard_named(acc);
   }
   g[ci] = out;
@@ -24505,7 +24506,7 @@ static void emit_cell_gvar_decls(Compiler *c, Buf *b) {
    include-order convention reversed at emission: a module's closure goes right
    before the module, and a module's prepends sit in front of it. */
 static void anc_close_includes(Compiler *c, int **cls_incs, int **cls_inc_at, int *cls_nincs,
-                               int *const *cls_preps, const int *cls_npreps) {
+                               int *const *cls_preps, const int *cls_npreps, char ***cls_prep_g) {
   int **closed = sp_xcalloc((size_t)c->nclasses, sizeof(int *));
   int **closed_at = sp_xcalloc((size_t)c->nclasses, sizeof(int *));
   int  *nclosed = sp_xcalloc((size_t)c->nclasses, sizeof(int));
@@ -24546,8 +24547,9 @@ static void anc_close_includes(Compiler *c, int **cls_incs, int **cls_inc_at, in
               continue;
             }
             if (pm >= c->nclasses || on_stack[pm]) continue;
+            int pguarded = cls_prep_g[m] && cls_prep_g[m][j];
             if (seen[pm]) {
-              if (moved[pm]) continue;
+              if (moved[pm] || pguarded) continue;
               int k = 0; while (k < nout && out[k] != pm) k++;
               if (k == nout) continue;
               int old_at = out_at[k];
@@ -24565,7 +24567,7 @@ static void anc_close_includes(Compiler *c, int **cls_incs, int **cls_inc_at, in
               fr_at = sp_xrealloc(fr_at, sizeof(int) * (size_t)fr_cap);
               fr_prep = sp_xrealloc(fr_prep, (size_t)fr_cap);
             }
-            fr_ci[nfr] = pm; fr_q[nfr] = 0; fr_at[nfr] = mat; fr_prep[nfr] = 1; nfr++;
+            fr_ci[nfr] = pm; fr_q[nfr] = 0; fr_at[nfr] = mat; fr_prep[nfr] = pguarded ? 0 : 1; nfr++;
           } }
         continue;
       }
@@ -25006,7 +25008,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
        (activesupport's concerns include one another this way). Close each
        list transitively, keeping the include-order convention the emission
        below reverses: a module's closure goes right BEFORE the module. */
-    anc_close_includes(c, cls_incs, cls_inc_at, cls_nincs, cls_preps, cls_npreps);
+    anc_close_includes(c, cls_incs, cls_inc_at, cls_nincs, cls_preps, cls_npreps, cls_prep_g);
     cls_inc_g = sp_xcalloc((size_t)c->nclasses, sizeof(char **));
     g_anc_gdefs.len = 0; g_anc_ng = 0;
     {

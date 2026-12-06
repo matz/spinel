@@ -5986,7 +5986,9 @@ sp_int sp_poly_arr_len_ex_slow(sp_RbVal a) {
      none? and one? on a boxed one counted nothing and answered as if empty */
   { sp_PolyArray *fi = sp_enum_finite_items(a); if (fi) return fi->len; }
   switch (a.cls_id) {
-    case SP_BUILTIN_RANGE: { sp_Range *r = (sp_Range *)a.v.p; if (r->noend) return INTPTR_MAX; sp_int n = r->last - r->first + (r->excl ? 0 : 1); return n > 0 ? n : 0; }
+    /* (counted in unsigned, sp_range_count: last - first + 1 wrapped for a
+       range of 2**63 members or more, and the walk took none of them) */
+    case SP_BUILTIN_RANGE: { sp_Range *r = (sp_Range *)a.v.p; if (r->noend) return INTPTR_MAX; return sp_range_count(*r); }
     default:
       /* EVERY hash kind, not just the poly-valued three. sp_poly_each_elem
          renders a pair for all of them, and this length gated the loop: a

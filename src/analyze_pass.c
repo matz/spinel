@@ -14936,6 +14936,53 @@ static int bind_data_new_kwrest(Compiler *c, int call_id, int imi, int dk) {
 
 static int bind_zsuper_params(Compiler *c, int id, Scope *s, Scope *pm);
 
+/* Does the Hash method `mi`, one the program added to Hash, replace its
+   receiver with a Hash that may carry a default block: a `replace(other)` on
+   self whose other is a boxed value or a Hash of boxed values, the variants
+   a default block lives in, and not one built without a block
+   (hash_new_blockless), or a call on self of another such method of Hash.
+   The method takes its receiver boxed, and only the general Hash holds a
+   default block stored through the box. */
+static int hash_method_replaces_self(Compiler *c, int mi, int hci, int depth) {
+  const NodeTable *nt = c->nt;
+  Scope *m = &c->scopes[mi];
+  if (m->body < 0 || depth > 4) return 0;
+  int n = 0, hit = 0;
+  int *ids = nt_subtree_ids((NodeTable *)nt, &m->body, 1, &n);
+  for (int i = 0; i < n && !hit; i++) {
+    int id = ids[i];
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    int r = nt_ref(nt, id, "receiver");
+    if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    const CallPlan p = cplan_user_fresh(c, id);
+    if (p.mi >= 0) {
+      if (p.mi != mi && (p.via == UC_INST || p.via == UC_REOPEN) && p.owner_ci == hci)
+        hit = hash_method_replaces_self(c, p.mi, hci, depth + 1);
+      continue;
+    }
+    int an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    if (!sp_streq(nm, "replace") || an != 1) continue;
+    TyKind ot = infer_type(c, av[0]);
+    hit = (ot == TY_POLY || (ty_is_hash(ot) && ty_hash_val(ot) == TY_POLY)) && !hash_new_blockless(c, av[0]);
+  }
+  free(ids);
+  return hit;
+}
+
+/* A call of such a method on a Hash of a narrower variant: the caller's
+   Hash is the general one, where it is built (widen_arg_hash), so the
+   default block the method stores survives. Returns 1 on a change. */
+static int widen_self_replaced_recv(Compiler *c, int recv, TyKind rt, int mi) {
+  if (recv < 0 || !ty_is_hash(rt) || rt == TY_POLY_POLY_HASH) return 0;
+  int hci = comp_core_class(c, CORE_HASH);
+  if (hci < 0 || c->scopes[mi].class_id != hci || c->scopes[mi].is_cmethod) return 0;
+  if (!hash_method_replaces_self(c, mi, hci, 0)) return 0;
+  return widen_arg_hash(c, recv);
+}
+
 int bind_call_params(Compiler *c, int call_id, int mi) {
   int args = mi >= 0 ? nt_ref(c->nt, call_id, "arguments") : -1;
   int argc = 0;
@@ -18424,7 +18471,11 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       int bci = bc >= 0 && (bc == CORE_RANDOM || bc == CORE_STRING || builtin_class_of_type(rt))
                 ? comp_core_class(c, bc) : -1;
       int bmi = bci >= 0 ? call_target(c, id, bci, name, 0, NULL) : -1;
-      if (bmi >= 0) { changed |= bind_call_params(c, id, bmi); continue; }
+      if (bmi >= 0) {
+        changed |= widen_self_replaced_recv(c, recv, rt, bmi);
+        changed |= bind_call_params(c, id, bmi);
+        continue;
+      }
       /* Without one, the call reaches Object's universal fallback. */
       int ocb = comp_core_class(c, CORE_OBJECT);
       int omb = ocb >= 0 ? call_target(c, id, ocb, name, 0, NULL) : -1;

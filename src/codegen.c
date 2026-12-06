@@ -18953,6 +18953,7 @@ void emit_super_blockarg_effect(Compiler *c, int id, Buf *b) {
 static int emit_super_object_builtin(Compiler *c, int id, Scope *s, const char *uname, BsuperArm barm, Buf *b) {
   Buf vb; memset(&vb, 0, sizeof vb);
   TyKind vt = TY_BOOL;
+  int vh = 0;
   /* a reopening of Object takes self boxed (emit_method_signature), any
      value being its receiver: the arms read that value, not a program
      class's pointer */
@@ -19001,7 +19002,8 @@ static int emit_super_object_builtin(Compiler *c, int id, Scope *s, const char *
     if (!ok) { free(rb.p); return 0; }
     emit_super_blockarg_effect(c, id, &eb);
     vt = bop_native_result(row, BOP_KERNEL);
-    if (eb.p) buf_printf(&vb, "({ %s _r = %s; %s_r; })", bop_returns_handle(row) ? "sp_String *" : c_type_name(vt), rb.p, eb.p);
+    vh = bop_returns_handle(row);
+    if (eb.p) buf_printf(&vb, "({ %s _r = %s; %s_r; })", vh ? "sp_String *" : c_type_name(vt), rb.p, eb.p);
     else buf_printf(&vb, "({ %s; })", rb.p);
     free(rb.p); free(eb.p);
   }
@@ -19022,7 +19024,7 @@ static int emit_super_object_builtin(Compiler *c, int id, Scope *s, const char *
       buf_printf(&vb, "((sp_%s *)%s); })", c->classes[s->class_id].c_name, g_self);
     }
   }
-  if (repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, vt, vb.p, b);
+  if (repr_of(c, id).kind == RK_BOXED) emit_boxed_text_h(c, vt, vh, vb.p, b);
   else buf_puts(b, vb.p);
   free(vb.p);
   free(sb.p);
@@ -19259,13 +19261,13 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
           builtin_core_class_slot(c->classes[cid].name) == CORE_OBJECT) {
         int tv = ++g_tmp;
         buf_printf(b, "({ sp_RbVal _t%d = ", tv);
-        emit_boxed_text(c, infer_builtin_self(c, cid), g_self, b);
+        emit_reopen_self_boxed(c, s, b);
         buf_printf(b, "; sp_poly_is_user_obj(_t%d) ? sp_obj_kernel_inspect(_t%d.cls_id, _t%d.v.p) : sp_obj_to_s_fallback(_t%d); })",
                    tv, tv, tv, tv);
       }
       else {
         buf_puts(b, "sp_obj_to_s_fallback(");
-        emit_boxed_text(c, infer_builtin_self(c, cid), g_self, b);
+        emit_reopen_self_boxed(c, s, b);
         buf_puts(b, ")");
       }
       if (eb.p) buf_puts(b, "; })");

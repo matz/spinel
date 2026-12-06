@@ -38,7 +38,7 @@ static void str_handle_value(Compiler *c, int v, Buf *b) {
     int t = ++g_tmp;
     buf_puts(b, "({ ");
     t = hold_operand(c, v, TY_POLY, 0, t, 1, " ", b);
-    buf_printf(b, "sp_poly_nil_p(_t%d) ? NULL : sp_poly_arg_str_handle(_t%d); })", t, t);
+    buf_printf(b, "sp_poly_arg_str_handle_nil(_t%d); })", t);
     return;
   }
   Buf e; memset(&e, 0, sizeof e);

@@ -2806,6 +2806,11 @@ ENGINE_FOLDS_LIMIT ?= 2.2
 # at N=16). With each call followed once per walk (container_call_seen) the
 # ratio is 1.80x.
 ANSWER_CALL_CHAIN_LIMIT ?= 2.0
+# A 5-way local-assignment diamond of depth N holding a nested integer Array
+# indexed into a local (test/scale/nullable_int_elem_dag.sh), compiled to C at
+# N=3 and N=6. Without memoization in nested_elem_nilable /
+# nullable_int_elem_expr the ratio is 7.63x; with NieWalk it is 1.26x.
+NULLABLE_INT_ELEM_DAG_LIMIT ?= 2.0
 # N receiver uses of a constant that aliases a class, among N classes of other
 # code (test/scale/alias_receivers.sh), compiled at 400 and 800 uses. Each use
 # asks the load record for the class its node names (const_node_class_index).
@@ -3140,6 +3145,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen answer_call_chain 6 acc6.rb; gen answer_call_chain 12 acc12.rb; \
 	acca=$$(sw -c -o "$$tmp/acc6.c" "$$tmp/acc6.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	accb=$$(sw -c -o "$$tmp/acc12.c" "$$tmp/acc12.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen nullable_int_elem_dag 3 nie3.rb; gen nullable_int_elem_dag 6 nie6.rb; \
+	niea=$$(sw -c -o "$$tmp/nie3.c" "$$tmp/nie3.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	nieb=$$(sw -c -o "$$tmp/nie6.c" "$$tmp/nie6.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen ie_forward_chain 2 f2.rb; gen ie_forward_chain 4 f4.rb; \
 	fa=$$(sw -c -o "$$tmp/f2.c" "$$tmp/f2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	fb=$$(sw -c -o "$$tmp/f4.c" "$$tmp/f4.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -3305,6 +3313,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$acca" -v b="$$accb" -v lim="$(ANSWER_CALL_CHAIN_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: the walk from a row store through 2x the methods answering calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (the walk from a row store followed a call once per path to it: see container_call_seen)"; exit 1; }; \
+	awk -v a="$$niea" -v b="$$nieb" -v lim="$(NULLABLE_INT_ELEM_DAG_LIMIT)" 'BEGIN { r = b / a; \
+	  printf "scale-test: nullable_int_elem_expr walk at 2x local-diamond depth is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (nullable_int_elem_expr walked a shared slot once per path: see NieWalk)"; exit 1; }; \
 	awk -v a="$$xa" -v b="$$xb" -v lim="$(SPLICES_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: splice work at 2x the splices is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a splice or a class_eval graft rescanned the program: see host_splice, lower_span and SceConsts)"; exit 1; }; \

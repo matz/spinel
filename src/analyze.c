@@ -30685,46 +30685,156 @@ static int mark_boxed_arrays(Compiler *c) {
   return changed;
 }
 
+/* Per-query visited table for nullable_int_elem_expr / nested_elem_nilable /
+   nullable_elem_mutation so branching call/array/local DAGs stay O(V + E).
+   A key returning 1 short-circuits the whole query; a key returning 0 stores
+   best_depth = -1 when uncapped (permanently 0) or min depth >= 0 when capped. */
+typedef struct {
+  uint64_t key;           /* non-zero tagged key; 0 = empty slot */
+  signed char best_depth;
+  unsigned char active;
+} NieVisit;
+typedef struct {
+  NieVisit *tab;
+  int n, cap, capped;
+  NieVisit small[16];
+} NieWalk;
+static uint64_t nie_nested_loc_key(const Compiler *c, int si, const LocalVar *lv) {
+  if (!lv || lv->owner < 0 || lv->owner >= c->nscopes) return 0;
+  int osi = lv->owner;
+  int oli = (int)(lv - c->scopes[osi].locals);
+  if (osi == si) return (3ULL << 60) | ((uint64_t)(unsigned)osi << 28) | (uint64_t)(unsigned)oli;
+  if (si >= 0 && si < (1 << 20) && osi < (1 << 20) && oli >= 0 && oli < (1 << 20))
+    return (4ULL << 60) | ((uint64_t)(unsigned)si << 40) | ((uint64_t)(unsigned)osi << 20) | (uint64_t)(unsigned)oli;
+  return 0;
+}
+static NieVisit *nie_walk_slot(NieWalk *w, uint64_t key, int create) {
+  if (!w->cap) {
+    for (int i = 0; i < w->n; i++) if (w->small[i].key == key) return &w->small[i];
+    if (!create) return NULL;
+    if (w->n < (int)(sizeof w->small / sizeof *w->small)) {
+      NieVisit *e = &w->small[w->n++];
+      e->key = key; e->best_depth = 127; e->active = 0;
+      return e;
+    }
+    int ncap = 64;
+    NieVisit *ntab = sp_xcalloc((size_t)ncap, sizeof *ntab);
+    for (int i = 0; i < w->n; i++) {
+      uint64_t k = w->small[i].key;
+      unsigned h = (unsigned)((k ^ (k >> 30)) * 0xbf58476d1ce4e5b9ULL) & (unsigned)(ncap - 1);
+      while (ntab[h].key) h = (h + 1) & (unsigned)(ncap - 1);
+      ntab[h] = w->small[i];
+    }
+    w->tab = ntab; w->cap = ncap;
+  }
+  if (create && w->n * 2 >= w->cap) {
+    int ncap = w->cap * 2;
+    NieVisit *ntab = sp_xcalloc((size_t)ncap, sizeof *ntab);
+    for (int i = 0; i < w->cap; i++) {
+      if (!w->tab[i].key) continue;
+      uint64_t k = w->tab[i].key;
+      unsigned h = (unsigned)((k ^ (k >> 30)) * 0xbf58476d1ce4e5b9ULL) & (unsigned)(ncap - 1);
+      while (ntab[h].key) h = (h + 1) & (unsigned)(ncap - 1);
+      ntab[h] = w->tab[i];
+    }
+    free(w->tab); w->tab = ntab; w->cap = ncap;
+  }
+  unsigned mask = (unsigned)(w->cap - 1);
+  unsigned h = (unsigned)((key ^ (key >> 30)) * 0xbf58476d1ce4e5b9ULL) & mask;
+  while (w->tab[h].key) {
+    if (w->tab[h].key == key) return &w->tab[h];
+    h = (h + 1) & mask;
+  }
+  if (!create) return NULL;
+  NieVisit *e = &w->tab[h];
+  e->key = key; e->best_depth = 127; e->active = 0;
+  w->n++;
+  return e;
+}
+static int nie_walk_enter(NieWalk *w, uint64_t key, int depth) {
+  NieVisit *e = nie_walk_slot(w, key, 1);
+  if (e->active) { w->capped = 1; return 0; }
+  if (e->best_depth <= depth) {
+    if (e->best_depth >= 0) w->capped = 1;
+    return 0;
+  }
+  e->active = 1;
+  return 1;
+}
+static void nie_walk_leave(NieWalk *w, uint64_t key, int depth, int res, int sub_cap) {
+  NieVisit *e = nie_walk_slot(w, key, 0);
+  if (!e) return;
+  e->active = 0;
+  if (!res) {
+    if (!sub_cap) e->best_depth = -1;
+    else if (depth < e->best_depth) e->best_depth = (signed char)depth;
+  }
+}
+static int nullable_int_elem_expr_w(Compiler *c, int v, int depth, NieWalk *w);
+static int nullable_elem_mutation_w(Compiler *c, int call, int depth, NieWalk *w) {
+  const NodeTable *nt = c->nt;
+  int from, to, elems;
+  int g = array_mutation_stores(c, call, 1, &from, &to, &elems);
+  if (g) return g > 0;
+  int ca = nt_ref(nt, call, "arguments"); int an = 0;
+  const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
+  for (int k = from; k < to; k++)
+    if (elems ? nullable_int_elem_expr_w(c, av[k], depth + 1, w) : nullable_int_value(c, av[k])) return 1;
+  return 0;
+}
+
 /* One level further in: can an element of a container HELD BY `v` be nil?
    `v` is the outer container -- an array of arrays, a hash whose
    values are arrays, or a slot holding one -- so `v[k][j]` reaches the scalar. */
-static int nested_elem_nilable(Compiler *c, int v, int depth) {
+static int nested_elem_nilable_w(Compiler *c, int v, int depth, NieWalk *w) {
   const NodeTable *nt = c->nt;
-  if (v < 0 || depth > 8) return 0;
-  if (nt_kind(nt, v) == NK_ArrayNode || nt_kind(nt, v) == NK_HashNode) {
-    int en = 0; const int *els = nt_arr(nt, v, "elements", &en);
-    int hash = nt_kind(nt, v) == NK_HashNode;
-    for (int k = 0; els && k < en; k++) {
-      int e = hash ? nt_ref(nt, els[k], "value") : els[k];
-      if (nullable_int_elem_expr(c, e, depth + 1)) return 1;
-    }
-    return 0;
-  }
+  if (v < 0) return 0;
+  if (depth > 8) { w->capped = 1; return 0; }
+  uint64_t key = (2ULL << 60) | (uint64_t)(unsigned)v;
   if (nt_kind(nt, v) == NK_LocalVariableReadNode) {
     Scope *sc = comp_scope_of(c, v);
     const char *nm = nt_str(nt, v, "name");
-    if (!sc || !nm) return 0;
-    for (int id = comp_lvw_first_valued(c, (int)(sc - c->scopes), nm); id >= 0; id = comp_lvw_next_valued(c, id, (int)(sc - c->scopes), nm)) {
-      if (nt_kind(nt, id) != NK_LocalVariableWriteNode) continue;
-      if (nested_elem_nilable(c, nt_ref(nt, id, "value"), depth + 1)) return 1;
+    LocalVar *lv = sc && nm ? scope_local(sc, nm) : NULL;
+    uint64_t lkey = lv ? nie_nested_loc_key(c, (int)(sc - c->scopes), lv) : 0;
+    if (lkey) key = lkey;
+  }
+  if (!nie_walk_enter(w, key, depth)) return 0;
+  int prev_cap = w->capped; w->capped = 0;
+  int res = 0;
+  if (nt_kind(nt, v) == NK_ArrayNode || nt_kind(nt, v) == NK_HashNode) {
+    int en = 0; const int *els = nt_arr(nt, v, "elements", &en);
+    int hash = nt_kind(nt, v) == NK_HashNode;
+    for (int k = 0; els && k < en && !res; k++) {
+      int e = hash ? nt_ref(nt, els[k], "value") : els[k];
+      if (nullable_int_elem_expr_w(c, e, depth + 1, w)) res = 1;
+    }
+  } else if (nt_kind(nt, v) == NK_LocalVariableReadNode) {
+    Scope *sc = comp_scope_of(c, v);
+    const char *nm = nt_str(nt, v, "name");
+    if (sc && nm) {
+      for (int id = comp_lvw_first_valued(c, (int)(sc - c->scopes), nm); id >= 0 && !res; id = comp_lvw_next_valued(c, id, (int)(sc - c->scopes), nm)) {
+        if (nt_kind(nt, id) != NK_LocalVariableWriteNode) continue;
+        if (nested_elem_nilable_w(c, nt_ref(nt, id, "value"), depth + 1, w)) res = 1;
+      }
     }
   }
-  return 0;
+  int sub_cap = w->capped; w->capped = prev_cap | sub_cap;
+  nie_walk_leave(w, key, depth, res, sub_cap);
+  return res;
 }
 
 /* One value position of a conditional or a sequence: the array there is asked
    at the next level. `depth` counts the calls and slots followed, as it did;
    the structure between two of them costs none. A walk that gave up is a
    position that may hold a nil. */
-typedef struct { Compiler *c; int depth; } ElemArms;
+typedef struct { Compiler *c; int depth; NieWalk *w; } ElemArms;
 static int elem_arm(const VpLeaf *leaf, void *ud) {
   ElemArms *a = ud;
   if (leaf->kind == VPK_NIL) return 0;
-  return leaf->kind == VPK_GAVE_UP || nullable_int_elem_expr(a->c, leaf->node, a->depth + 1);
+  return leaf->kind == VPK_GAVE_UP || nullable_int_elem_expr_w(a->c, leaf->node, a->depth + 1, a->w);
 }
-static int nullable_int_elem_expr(Compiler *c, int v, int depth) {
+static int nullable_int_elem_expr_body(Compiler *c, int v, int depth, NieWalk *w) {
   const NodeTable *nt = c->nt;
-  if (v < 0 || depth > 8) return 0;
   if (nt_kind(nt, v) == NK_ArrayNode) {
     int en = 0; const int *els = nt_arr(nt, v, "elements", &en);
     for (int k = 0; els && k < en; k++) if (nullable_int_value(c, els[k])) return 1;
@@ -30748,7 +30858,7 @@ static int nullable_int_elem_expr(Compiler *c, int v, int depth) {
   case NK_ParenthesesNode: case NK_StatementsNode: case NK_ElseNode: case NK_IfNode: case NK_UnlessNode:
   case NK_CaseNode: case NK_CaseMatchNode: case NK_BeginNode: case NK_RescueModifierNode:
   case NK_OrNode: case NK_AndNode: {
-    ElemArms a = { c, depth };
+    ElemArms a = { c, depth, w };
     return for_each_value_position(nt, v, VP_AND_LEFT | VP_BEGIN_BOTH | VPS_ALL, elem_arm, &a);
   }
   default:
@@ -30803,8 +30913,8 @@ static int nullable_int_elem_expr(Compiler *c, int v, int depth) {
     /* a slice (`a[1..]`, `a[i, n]`) is a run of the receiver's own elements,
        as `slice` is; a one-index read is one element, below */
     if (!obj_rc && nm && sp_streq(nm, "[]") && slice_read_call(c, v))
-      return nullable_int_elem_expr(c, rc, depth + 1);
-    if (!obj_rc && elem_preserving_call(nm)) return nullable_int_elem_expr(c, rc, depth + 1);
+      return nullable_int_elem_expr_w(c, rc, depth + 1, w);
+    if (!obj_rc && elem_preserving_call(nm)) return nullable_int_elem_expr_w(c, rc, depth + 1, w);
     /* `a.values_at(i, j)`: an index outside the Array is a nil element of
        the Array it answers, whatever the receiver holds */
     if (!obj_rc && nm && sp_streq(nm, "values_at") && rc >= 0 && ty_is_array(infer_type(c, rc))) return 1;
@@ -30814,32 +30924,49 @@ static int nullable_int_elem_expr(Compiler *c, int v, int depth) {
                           (sp_streq(nm, "Array") && rc < 0))) {
       int ca = nt_ref(nt, v, "arguments"); int an = 0;
       const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
-      if (rc >= 0 && nullable_int_elem_expr(c, rc, depth + 1)) return 1;
-      for (int k = 0; av && k < an; k++) if (nullable_int_elem_expr(c, av[k], depth + 1)) return 1;
+      if (rc >= 0 && nullable_int_elem_expr_w(c, rc, depth + 1, w)) return 1;
+      for (int k = 0; av && k < an; k++) if (nullable_int_elem_expr_w(c, av[k], depth + 1, w)) return 1;
       return 0;
     }
     /* a mutator answers its receiver, which may hold one already or now */
     if (rc >= 0 && !obj_rc && self_mutator_call(nm))
-      return nullable_elem_mutation(c, v, depth + 1) || nullable_int_elem_expr(c, rc, depth + 1);
+      return nullable_elem_mutation_w(c, v, depth + 1, w) || nullable_int_elem_expr_w(c, rc, depth + 1, w);
     /* the value is one ELEMENT of the receiver, and that element is itself the
        container being indexed into (`t[i][j]`, `h[:a][0]`) */
-    if (!obj_rc && elem_returning_call(nm)) return nested_elem_nilable(c, rc, depth + 1);
+    if (!obj_rc && elem_returning_call(nm)) return nested_elem_nilable_w(c, rc, depth + 1, w);
     /* a method returning such an array: its own tail decides */
     if (nm && rc < 0) {
       int mi = call_target(c, v, -1, nm, CT_TOP, NULL);
-      if (mi > 0) return nullable_int_elem_expr(c, scope_body_last(c, mi), depth + 1);
+      if (mi > 0) return nullable_int_elem_expr_w(c, scope_body_last(c, mi), depth + 1, w);
     }
     /* the same through an object receiver (`k.arr`): the method the class
        chain resolves, or the ivar an attr_reader hands out */
     if (nm && rc >= 0) {
       ClassInfo *ci = NULL; int mi = -1;
       int iv = object_call_ivar(c, v, &ci, &mi);
-      if (mi > 0) return nullable_int_elem_expr(c, scope_body_last(c, mi), depth + 1);
+      if (mi > 0) return nullable_int_elem_expr_w(c, scope_body_last(c, mi), depth + 1, w);
       return iv >= 0 && (ci->ivar_nullable_int_elem[iv] & NIE_MARKED);
     }
     return 0;
   }
   return 0;
+}
+static int nullable_int_elem_expr_w(Compiler *c, int v, int depth, NieWalk *w) {
+  if (v < 0) return 0;
+  if (depth > 8) { w->capped = 1; return 0; }
+  uint64_t key = (1ULL << 60) | (uint64_t)(unsigned)v;
+  if (!nie_walk_enter(w, key, depth)) return 0;
+  int prev_cap = w->capped; w->capped = 0;
+  int res = nullable_int_elem_expr_body(c, v, depth, w);
+  int sub_cap = w->capped; w->capped = prev_cap | sub_cap;
+  nie_walk_leave(w, key, depth, res, sub_cap);
+  return res;
+}
+static int nullable_int_elem_expr(Compiler *c, int v, int depth) {
+  NieWalk w = {0};
+  int r = nullable_int_elem_expr_w(c, v, depth, &w);
+  free(w.tab);
+  return r;
 }
 
 /* The receiver-side question for codegen: did analyze see a nil stored into

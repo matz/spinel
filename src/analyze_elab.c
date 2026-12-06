@@ -80,8 +80,11 @@ int g_dump_load_record = 0;
    whether it is in an iterator's block, and surely not reached or not
    known to be reached when its frame's body runs, by the iterators' blocks
    around it (ElabPos.blk, skip, unsure): how far a module_function there
-   reaches (lr_word_reach). */
-typedef struct { int node, file, region, top, rank, depth, frame, last, rep; unsigned char may, partial, fmay, fpartial, kept; int list, up, nrun; unsigned char runs, bmay, blk, skip, unsure; } LrStmt;
+   reaches (lr_word_reach). whole: it runs whenever its file's top level
+   does, at that top level or in a class or module body of such a statement
+   (not in a branch, a loop or a block), which lr_stmt_dominates lifts to
+   the require that loads the file. */
+typedef struct { int node, file, region, top, rank, depth, frame, last, rep; unsigned char may, partial, fmay, fpartial, kept; int list, up, nrun; unsigned char runs, bmay, blk, skip, unsure, whole; } LrStmt;
 
 /* The extent of a body (the record's, from the record alone: syntax and lr_rta's
    own call binding, never types): the code that runs when something else does,
@@ -386,6 +389,9 @@ static int lr_add(ElabWalk *w, int node, ElabPos *pos) {
   int k = r->nst++;
   r->st[k] = (LrStmt){ node, pos->file, w->region, pos->top < 0 ? k : pos->top, -1, pos->depth, pos->frame, w->reg ? INT_MAX : k, pos->rep, pos->may, pos->partial, pos->fmay, pos->fpartial, pos->kept, pos->list, pos->e };
   r->st[k].bmay = pos->bmay; r->st[k].blk = pos->blk; r->st[k].skip = pos->skip; r->st[k].unsure = pos->unsure;
+  { int u = pos->e; NodeKind uk = u >= 0 ? nt_kind(w->c->nt, r->st[u].node) : NK_ProgramNode;
+    r->st[k].whole = u < 0 || ((uk == NK_ClassNode || uk == NK_ModuleNode || uk == NK_SingletonClassNode) &&
+                               r->st[u].whole && r->st[u].file == pos->file); }
   r->at[node] = k; r->placed++;
   pos->e = k; pos->top = r->st[k].top; pos->kind = EP_SPINE;
   /* a class header: a bare Object or Module method in its body is a call on
@@ -10194,7 +10200,9 @@ static int lr_stmt_dominates(const LoadRecord *r, int node, LoadPoint p) {
       if (up < 0) up = lr_site_seq(r, r->st[x].file);
       x = up;
     }
-    int seq = lr_site_seq(r, sv->file);
+    /* (only a statement that runs whenever the file's top level does: not one in a branch of it, a loop or a
+       block, LrStmt.whole) */
+    int seq = sv->whole ? lr_site_seq(r, sv->file) : -1;
     sv = seq >= 0 && seq != (int)(sv - r->st) ? &r->st[seq] : NULL;
     if (sv && (sv->region < 0 || sv->list < 0)) sv = NULL;
   }

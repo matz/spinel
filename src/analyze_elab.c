@@ -17511,7 +17511,8 @@ static void lr_hook_guard_fold(Compiler *c, int body, const char *param, int cls
     /* (a statement that calls anything may have changed the class's table:
        the guards after it ask of a class the record does not show; an
        extend of modules whose extended hook is not live has not) */
-    if (nt_subtree_has_kind(nt, st[i], NK_CallNode) && !lr_hook_plain_extend(c, st[i], param, cls, p)) break;
+    if ((nt_subtree_has_kind(nt, st[i], NK_CallNode) && !lr_hook_plain_extend(c, st[i], param, cls, p)) ||
+        lr_node_has_super(nt, st[i])) break;
   }
 }
 
@@ -17576,11 +17577,21 @@ static void lr_mark_hook_cref(NodeTable *nt, int node, int hook_frame) {
 
 static int lr_hook_super_live(Compiler *c, int mod, const char *hook, LoadPoint p) {
   LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
   const LrClass *k = lr_class(r, mod);
   if (k) {
     for (int i = 0; i < k->nmix; i++) {
       if (k->mix[i].kind != LR_EXTEND) continue;
-      if (k->mix[i].mod < 0) return 1;
+      int b = lr_mixed_before(c, &k->mix[i], p, 0, elab_mixin_may(c, &k->mix[i]));
+      if (b == ELAB_NO) continue;
+      if (k->mix[i].mod < 0) {
+        int ref = k->mix[i].ref;
+        NodeKind rk = ref >= 0 ? nt_kind(nt, ref) : NK_NONE;
+        if ((rk == NK_ConstantReadNode || (rk == NK_ConstantPathNode && nt_ref(nt, ref, "parent") < 0)) &&
+            is_builtin_module_const_name(nt_str(nt, ref, "name")))
+          continue;
+        return 1;
+      }
       if (elab_method_at(c, k->mix[i].mod, hook, 0, p, NULL) != ELAB_NO) return 1;
     }
   }
@@ -19454,16 +19465,19 @@ static int lr_body_cmp(const void *a, const void *b) {
 
 ElabBody *elab_all_bodies(Compiler *c, int *n) {
   LoadRecord *r = elab_fresh(c);
-  int tot = 0, k = 0, nr = 0;
-  for (int ci = 0; ci < c->nclasses; ci++) { int no = 0; elab_class_bodies(c, ci, &no); tot += no + 1; }
-  ElabBody *v = malloc(sizeof *v * (size_t)(tot > 0 ? tot : 1));
-  int (*rest)[3] = sp_xmalloc(sizeof *rest * (size_t)(tot > 0 ? tot : 1));   /* (seq, class, body) */
-  if (!v || !rest) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int vcap = 0, rcap = 0, k = 0, nr = 0;
+  for (int ci = 0; ci < c->nclasses; ci++) { int no = 0; elab_class_bodies(c, ci, &no); vcap += no + 1; }
+  if (vcap < 1) vcap = 1;
+  rcap = vcap;
+  ElabBody *v = sp_xmalloc(sizeof *v * (size_t)vcap);
+  int (*rest)[3] = sp_xmalloc(sizeof *rest * (size_t)rcap);   /* (seq, class, body) */
   for (int ci = 0; ci < c->nclasses; ci++) {
     int no = 0, d = -1, from0 = nr;
     const LrOpen *o = elab_class_bodies(c, ci, &no);
     int dn = c->classes[ci].def_node, own = 0;
     for (int i = 0; i < no; i++) if (o[i].node == dn) { d = i; own = 1; }
+    if (k + no + 1 > vcap) { vcap = (k + no + 1) * 2; v = sp_xrealloc(v, sizeof *v * (size_t)vcap); }
+    if (nr + no > rcap) { rcap = (nr + no) * 2; rest = sp_xrealloc(rest, sizeof *rest * (size_t)rcap); }
     /* every class has its definition's body, an empty one too, also where
        the record holds no opening of it (a class a pass makes) */
     if (!own) v[k++] = (ElabBody){ ci, class_def_body(c->nt, dn) };
@@ -19480,16 +19494,12 @@ ElabBody *elab_all_bodies(Compiler *c, int *n) {
       int fb = lr_frame_body(c->nt, mx[i].open), seen = 0;
       for (int q = from0; q < nr && !seen; q++) seen = rest[q][1] == ci && rest[q][2] == fb;
       if (fb < 0 || seen) continue;
-      if (k + nr >= tot) {
-        tot = (k + nr) * 2 + 4;
-        v = sp_xrealloc(v, sizeof *v * (size_t)tot);
-        rest = sp_xrealloc(rest, sizeof *rest * (size_t)tot);
-      }
+      if (nr >= rcap) { rcap = rcap * 2 + 4; rest = sp_xrealloc(rest, sizeof *rest * (size_t)rcap); }
       rest[nr][0] = r->at[mx[i].node]; rest[nr][1] = ci; rest[nr][2] = fb; nr++;
     }
   }
   qsort(rest, (size_t)nr, sizeof *rest, lr_body_cmp);
-  if (k + nr > tot) v = sp_xrealloc(v, sizeof *v * (size_t)(k + nr));
+  if (k + nr > vcap) v = sp_xrealloc(v, sizeof *v * (size_t)(k + nr));
   for (int i = 0; i < nr; i++) v[k++] = (ElabBody){ rest[i][1], rest[i][2] };
   free(rest);
   *n = k;

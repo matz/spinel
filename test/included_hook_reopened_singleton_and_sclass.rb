@@ -92,6 +92,55 @@ class HostCmpB
   include CmpHook
 end
 
+module ParentHook
+  def included(base)
+    $super_log ||= []
+    $super_log << "parent:#{base.name}"
+  end
+end
+
+module ChildSuperMod
+  extend ParentHook
+  class << self
+    def included(base)
+      $super_log ||= []
+      $super_log << "child:#{base.name}"
+      super
+    end
+  end
+end
+
+class HostSuper
+  include ChildSuperMod
+end
+
+module LateParentHook
+  def included(base)
+    $late_super ||= []
+    $late_super << "late:#{base.name}"
+  end
+end
+
+module LateSuperMod
+  class << self
+    def included(base)
+      $late_super ||= []
+      $late_super << "before:#{base.name}"
+      super
+    end
+  end
+end
+
+class HostLateBefore
+  include LateSuperMod
+end
+
+LateSuperMod.extend(LateParentHook)
+
+class HostLateAfter
+  include LateSuperMod
+end
+
 p $reopened
 p $ext_rec
 p HostPlug.plug_tag
@@ -100,3 +149,5 @@ p SclassPlug.respond_to?(:included)
 p SclassPlug.respond_to?(:included, true)
 p HostTopSclass.top_hi
 p $cmp
+p $super_log
+p $late_super

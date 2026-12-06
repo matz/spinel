@@ -1993,7 +1993,7 @@ static int emit_gsub_block_split(Compiler *c, int id, int recv, Buf *b) {
     buf_printf(g_pre, "_t%d = %s;\n", tres, dval.p ? dval.p : "sp_box_nil()");
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
     char rt[32]; snprintf(rt, sizeof rt, "_t%d", tres);
-    emit_unbox_text(c, repr_of(c, id).as_ty, rt, b);
+    emit_unbox_bytes_text(c, repr_of(c, id).as_ty, rt, b);
   }
   free(spre.p); free(sval.p); free(dpre.p); free(dval.p);
   return ok;
@@ -2530,7 +2530,7 @@ static int emit_sum_block_over(Compiler *c, int id, int recv, int block, Buf *b)
     if (sret == TY_INT || sret == TY_FLOAT || sret == TY_STRING) {
       char accsrc[32]; snprintf(accsrc, sizeof accsrc, "_t%d", tacc);
       buf_puts(b, " ");
-      emit_unbox_text(c, sret, accsrc, b);
+      emit_unbox_bytes_text(c, sret, accsrc, b);
       buf_puts(b, "; })");
     }
     else buf_printf(b, " _t%d; })", tacc);
@@ -3848,7 +3848,7 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
           oint_kept_open(c, id, TY_FLOAT, b); buf_printf(b, "sp_poly_as_float_or_nil(%s)", accs); oint_kept_close(c, id, b);
         }
         else if (wr.kind != RK_BOXED && want != TY_UNKNOWN && is_scalar_ret(want))
-          emit_unbox_text(c, want, accs, b);
+          emit_unbox_bytes_text(c, want, accs, b);
         else
           buf_puts(b, accs);
       }
@@ -4501,7 +4501,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
   /* ...and a boxed accumulator (a seedless fold whose block answers another kind) into the call's own slot */
   else if (acc_ty == TY_POLY && repr_of(c, id).kind != RK_BOXED && repr_of(c, id).as_ty != TY_UNKNOWN) {
     char accn[24]; snprintf(accn, sizeof accn, "_t%d", tacc);
-    emit_unbox_text(c, repr_of(c, id).as_ty, accn, b);
+    emit_unbox_bytes_text(c, repr_of(c, id).as_ty, accn, b);
     buf_puts(b, "; })");
   }
   else buf_printf(b, "_t%d; })", tacc);
@@ -7675,7 +7675,7 @@ int emit_enum_with_index_expr(Compiler *c, int id, Buf *b) {
   Repr kr = repr_of(c, id);
   TyKind kt = kr.as_ty;
   if (kr.kind == RK_BOXED || kt == TY_POLY || kt == TY_UNKNOWN || kt == TY_NIL || kt == TY_VOID) buf_puts(b, kept);
-  else emit_unbox_text(c, kt, kept, b);
+  else emit_unbox_bytes_text(c, kt, kept, b);
   (void)body;
   return 1;
 }

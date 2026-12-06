@@ -3123,7 +3123,7 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
         emit_expr_for_effect(c, bd3[bn3 - 1], &tb);
         buf_puts(&tb, "), sp_box_nil())");
       }
-      else emit_unresolved_coerced(c, bd3[bn3 - 1], want_ty, &tb);
+      else emit_unresolved_coerced_bytes(c, bd3[bn3 - 1], want_ty, &tb);
       cg_pre_leave(svp3);
       /* a slot holding its nil beside the value takes the raise's dummy as
          its nil: the raise never returns */
@@ -4272,7 +4272,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
     buf_puts(&rb, "sp_box_nil()");
   }
   else if (ro) emit_oint_expr(c, recv, et, &rb);
-  else if (et_nil) emit_boxed(c, recv, &rb); else emit_expr_face(c, recv, et, &rb);
+  else if (et_nil) emit_boxed(c, recv, &rb); else emit_expr_bytes(c, recv, et, &rb);
   emit_indent(g_pre, g_indent);
   if (ro) buf_puts(g_pre, oint_ctype(et)); else emit_ctype_h(c, et, et_h, g_pre);
   buf_printf(g_pre, " _t%d = %s;\n", tr, rb.p ? rb.p : ""); free(rb.p);

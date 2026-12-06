@@ -37,7 +37,7 @@ static void emit_bm_legacy_casts_boxed(Compiler *c, int tr, int eargc, const int
         if (pk == TY_NIL) { buf_puts(b, "0"); continue; }
         int hdl = (ty_is_string(pk));   /* (as abi_sig_token says) */
         buf_puts(b, hdl ? "(sp_int)(uintptr_t)sp_strface_h_bytes(" : proc_slot_is_ptr(pk) ? "(sp_int)(uintptr_t)(" : "(sp_int)(");
-        emit_unbox_text(c, pk, tn, b);
+        emit_unbox_bytes_text(c, pk, tn, b);
         buf_puts(b, ")");
       }
       buf_puts(b, ")");
@@ -1839,7 +1839,7 @@ int emit_op_method_receiver(Compiler *c, const BopCtx *x, Buf *b) {
        reads, sp_poly_unbox_cls) */
     if (kr.kind == RK_PTR && ty_is_object(kr.as_ty)) buf_printf(b, "(%s *)%s.v.p", class_ctype(c, ty_object_class(kr.as_ty)), rv);
     else if (kr.kind == RK_BOXED) buf_puts(b, rv);
-    else emit_unbox_text(c, kr.as_ty, rv, b);
+    else emit_unbox_bytes_text(c, kr.as_ty, rv, b);
     buf_puts(b, "; })");
     return 1;
   }
@@ -3776,7 +3776,7 @@ static void emit_main_capture_absent_raise(Compiler *c, int id, Buf *b) {
    Method's fields are read off the value, `.name`) */
 void emit_unread_value(Compiler *c, int id, Buf *b) {
   TyKind at = repr_of(c, id).as_ty;
-  if (repr_of(c, id).kind == RK_PTR && c_type_name(at)) buf_printf(b, "(%s)NULL", c_type_name(at));
+  if (repr_of(c, id).kind == RK_PTR && c_bytes_type_name(at)) buf_printf(b, "(%s)NULL", c_bytes_type_name(at));
   else buf_puts(b, default_value_from_compiler(c, at));
 }
 

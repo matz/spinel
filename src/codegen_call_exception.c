@@ -125,11 +125,13 @@ static int emit_exception_object_accessor(Compiler *c, int id, int recv, const c
     buf_printf(b, "({ sp_Exception *_t%d = ", xt);
     emit_coerce(c, recv, TY_EXCEPTION, CO_HOLD, "an exception accessor receiver", b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_exc_has_acc(_t%d, \"%s\") ? ", xt, xt, name);
-    emit_coerce_text(c, id, bop_native_result(op, TY_EXCEPTION), slot, CO_HOLD, ab.p,
-                     "an exception accessor result", b);
+    emit_coerce_bytes_text(c, id, bop_native_result(op, TY_EXCEPTION), slot, CO_HOLD, ab.p,
+                           "an exception accessor result", b);
     buf_puts(b, " : ");
     if (method_is_void(&c->scopes[xom])) buf_printf(b, "(%s, sp_box_nil())", ob.p);
-    else emit_coerce_text_h(c, id, omr, omr_h, slot, 0, CO_HOLD, ob.p, "an Object method result", b);
+    else if (omr == TY_STRING && omr_h && slot == TY_STRING) buf_printf(b, "sp_strbuf_read(%s)", ob.p);
+    else if (omr == TY_STRING && omr_h && slot == TY_POLY) buf_printf(b, "sp_strface_box_h(%s)", ob.p);
+    else emit_coerce_bytes_text(c, id, omr, slot, CO_HOLD, ob.p, "an Object method result", b);
     buf_puts(b, "; })");
     free(ab.p); free(ob.p);
     return 1;

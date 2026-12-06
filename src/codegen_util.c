@@ -5142,21 +5142,56 @@ void emit_coerce_text(Compiler *c, int node, TyKind from, TyKind slot, int how,
   emit_coerce_text_h(c, node, from, 0, slot, 0, how, text, what, b);
 }
 
+static void emit_coerce_refuse_bytes(Compiler *c, int node, TyKind from, const char *what) {
+  char msg[512];
+  const char *cn = from == TY_BIGINT ? "an Integer past 64 bits"
+                 : from == TY_RATIONAL ? "a Rational" : from == TY_COMPLEX ? "a Complex"
+                 : from == TY_EXCEPTION ? "an Exception" : from == TY_POLY ? "a value of any class"
+                 : from == TY_BOOL ? "true or false" : NULL;
+  const char *rn = cn ? NULL : conv_cls_name_of(c, from);
+  snprintf(msg, sizeof msg, "%s given %s%s, which no conversion keeps in its const char * slot",
+           what, rn ? "a " : "", cn ? cn : rn ? rn : "a value of another class");
+  unsupported_feature(c, node, msg);
+}
+
+void emit_coerce_bytes_text(Compiler *c, int node, TyKind from, TyKind slot, int how,
+                            const char *text, const char *what, Buf *b) {
+  if (slot != TY_STRING) {
+    if (from == TY_STRING && slot == TY_POLY) { emit_boxed_bytes_text(c, from, text, b); return; }
+    emit_coerce_text(c, node, from, slot, how, text, what, b);
+    return;
+  }
+  if (from == TY_STRING || from == TY_UNKNOWN ||
+      (from == TY_NIL && node >= 0 && nt_kind(c->nt, node) == NK_NilNode)) {
+    buf_puts(b, text);
+    return;
+  }
+  if (ty_is_nil_or_void(from)) {
+    buf_printf(b, "((void)(%s), (const char *)NULL)", text);
+    return;
+  }
+  emit_coerce_refuse_bytes(c, node, from, what);
+}
+
+void emit_expr_bytes(Compiler *c, int node, TyKind t, Buf *b) {
+  if (t == TY_STRING && !arg_ran_first(node, 0) && repr_native_call_handle(c, node)) {
+    emit_str_expr(c, node, b);
+    return;
+  }
+  emit_expr(c, node, b);
+}
+
 /* `node` written into a temp an emitter declared with String type `t` and face `handle`.
    Under the one String representation a String node's text can be either
    face whatever its type says (a literal is bytes, a handle slot's read is
    the handle), so the text goes through the face macro of the declared
    type; anything else is the node as it is. */
 void emit_expr_face_h(Compiler *c, int node, TyKind t, int handle, Buf *b) {
-  if (t == TY_STRING && !handle && !arg_ran_first(node, 0) && repr_native_call_handle(c, node)) {
-    emit_str_expr(c, node, b);
-    return;
-  }
   if (t == TY_STRING && handle) { emit_strbuf_handle_of(c, node, b); return; }
-  emit_expr(c, node, b);
+  emit_expr_bytes(c, node, t, b);
 }
 void emit_expr_face(Compiler *c, int node, TyKind t, Buf *b) {
-  emit_expr_face_h(c, node, t, 0, b);
+  emit_expr_bytes(c, node, t, b);
 }
 
 void emit_coerce_h(Compiler *c, int node, TyKind slot, int slot_h, int how, const char *what, Buf *b) {
@@ -5298,6 +5333,49 @@ void emit_coerce_h(Compiler *c, int node, TyKind slot, int slot_h, int how, cons
 }
 void emit_coerce(Compiler *c, int node, TyKind slot, int how, const char *what, Buf *b) {
   emit_coerce_h(c, node, slot, 0, how, what, b);
+}
+
+void emit_coerce_bytes(Compiler *c, int node, TyKind slot, int how, const char *what, Buf *b) {
+  if (slot != TY_STRING) { emit_coerce(c, node, slot, how, what, b); return; }
+  TyKind from = store_value_kind(c, node);
+  if (from == TY_STRING || from == TY_UNKNOWN ||
+      (from == TY_NIL && node >= 0 && nt_kind(c->nt, node) == NK_NilNode)) {
+    NodeKind fit_k = nt_kind(c->nt, node);
+    int cvar_read = fit_k == NK_ClassVariableReadNode;
+    if ((nt_kind_is_constant(fit_k) || cvar_read) && repr_of(c, node).as_ty == TY_UNKNOWN) {
+      Buf t = {0};
+      emit_expr(c, node, &t);
+      const char *tx = t.p ? t.p : "";
+      if (strncmp(past_open_parens(tx), "sp_raise_cls(", 13) == 0)
+        buf_printf(b, "({ (void)%s; (const char *)NULL; })", tx);
+      else buf_puts(b, tx);
+      free(t.p);
+      return;
+    }
+    if (repr_of(c, node).untyped ||
+        (fit_k == NK_CallNode && repr_of(c, node).kind == RK_BOXED)) {
+      Buf t = {0};
+      emit_expr(c, node, &t);
+      const char *tx = t.p ? t.p : "";
+      if (emitted_no_method(past_open_parens(tx))) emit_unresolved_coerced_bytes_text(c, node, TY_STRING, tx, b);
+      else if (strncmp(tx, "((void)(", 8) == 0 && text_diverges(tx))
+        buf_printf(b, "({ (void)%s; (const char *)NULL; })", tx);
+      else buf_puts(b, tx);
+      free(t.p);
+      return;
+    }
+    emit_expr(c, node, b);
+    return;
+  }
+  if (from == TY_POLY && how == CO_HOLD) {
+    const char *fn = prog_has_conv_method(c, node, "to_str", TY_STRING) ? "sp_poly_arg_str" : "sp_poly_to_s";
+    buf_printf(b, "%s(", fn); emit_expr(c, node, b); buf_puts(b, ")");
+    return;
+  }
+  Buf vb = {0};
+  emit_expr(c, node, &vb);
+  emit_coerce_bytes_text(c, node, from, TY_STRING, how, vb.p ? vb.p : "", what, b);
+  free(vb.p);
 }
 
 int local_nil_test(Compiler *c, LocalVar *lv, const char *ref, Buf *out) {
@@ -6520,7 +6598,7 @@ int hash_okey_form(Compiler *c, int key, TyKind kt) {
 /* a lookup site's three parts for such a key: the key temp's C type, the
    op's name suffix, and the key itself */
 const char *hash_key_ctype(Compiler *c, int key, TyKind kt) {
-  return hash_okey_form(c, key, kt) ? "sp_oint" : c_type_name(kt);
+  return hash_okey_form(c, key, kt) ? "sp_oint" : c_bytes_type_name(kt);
 }
 const char *hash_okey_sfx(Compiler *c, int key, TyKind kt) {
   return hash_okey_form(c, key, kt) ? "_okey" : "";

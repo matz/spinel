@@ -1123,7 +1123,7 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
     char tv[16]; snprintf(tv, sizeof tv, "_t%d", t);
     /* a nullable number printed and handed on answers its oint */
     if (oint_kind(at) && node_is_oint(c, id)) buf_printf(b, "%s(%s)", oint_unbox(at), tv);
-    else emit_unbox_text(c, at, tv, b);
+    else emit_unbox_bytes_text(c, at, tv, b);
     buf_puts(b, "; })");
     return 1;
   }
@@ -1245,7 +1245,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
       if (bt == TY_UNKNOWN || bt == TY_NIL) bt = TY_POLY;
       {
         int t = ++g_tmp;
-        emit_indent(g_pre, g_indent); emit_ctype(c, bt, g_pre);
+        emit_indent(g_pre, g_indent); emit_bytes_ctype(c, bt, g_pre);
         buf_printf(g_pre, " _t%d = %s;\n", t,
                    bt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, bt));
         /* rooted like the while form's: a `break <v>` stores it here and then
@@ -1322,7 +1322,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
       int c_oint = oint_kind(bt) && (was_nil_typed || node_is_oint(c, id));
       emit_indent(g_pre, g_indent);
       if (c_oint) buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(bt), t, oint_nil(bt));
-      else { emit_ctype(c, bt, g_pre); buf_printf(g_pre, " _t%d = %s;\n", t, default_value_from_compiler(c, bt)); }
+      else { emit_bytes_ctype(c, bt, g_pre); buf_printf(g_pre, " _t%d = %s;\n", t, default_value_from_compiler(c, bt)); }
       /* the temp holds the value until the surrounding expression reads it,
          past whatever an operand after this one hoists (the begin value's
          temp, emit_expr); in front of the catch, so the landing's watermark
@@ -1484,7 +1484,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
           else if (c_oint) emit_oint_expr(c, last, bt, &cvb);
           else if (bt != TY_POLY && lr.kind == RK_BOXED) {
             Buf ub = {0}; emit_expr(c, last, &ub);
-            emit_unbox_text(c, bt, ub.p ? ub.p : "sp_box_nil()", &cvb);
+            emit_unbox_bytes_text(c, bt, ub.p ? ub.p : "sp_box_nil()", &cvb);
             free(ub.p);
           }
           else emit_expr(c, last, &cvb);
@@ -1507,7 +1507,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
          String thrown as a mutable String's box carries the handle, not the
          bytes, and an Array box may hold another kind */
       if (ptr && !ty_traits_of(bt)) {
-        buf_printf(g_pre, "_t%d = (", t); emit_ctype(c, bt, g_pre);
+        buf_printf(g_pre, "_t%d = (", t); emit_bytes_ctype(c, bt, g_pre);
         buf_printf(g_pre, ")sp_catch_val[sp_catch_top].v.p;\n");
       }
       else if (bt == TY_POLY) {
@@ -1518,7 +1518,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
       }
       else {
         buf_printf(g_pre, "_t%d = ", t);
-        emit_unbox_text(c, bt, "sp_catch_val[sp_catch_top]", g_pre);
+        emit_unbox_bytes_text(c, bt, "sp_catch_val[sp_catch_top]", g_pre);
         buf_puts(g_pre, ";\n");
       }
       emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
@@ -1990,7 +1990,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           }
           else if (dval >= 0) {
             buf_printf(b, "_t%d = ", result);
-            emit_coerce(c, dval, dpoly ? TY_POLY : TY_STRING, CO_HOLD, "an ENV.delete block result", b);
+            emit_coerce_bytes(c, dval, dpoly ? TY_POLY : TY_STRING, CO_HOLD, "an ENV.delete block result", b);
             buf_puts(b, "; ");
           }
           buf_puts(b, "} ");

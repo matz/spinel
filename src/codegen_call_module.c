@@ -2685,7 +2685,7 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         Repr rkr = repr_of(c, id);
         TyKind rk = rkr.as_ty;
         if (rkr.kind == RK_BOXED || rk == TY_UNKNOWN) buf_puts(b, rv.p);
-        else emit_unbox_text(c, rk, rv.p, b);
+        else emit_unbox_bytes_text(c, rk, rv.p, b);
         free(rv.p);
       }
       else if (argc >= 1 && repr_of(c, argv[0]).as_ty == TY_NIL) {

@@ -689,7 +689,7 @@ static int emit_io_timeout_set(Compiler *c, int id, int recv, int value, Buf *b)
     char arg[32]; snprintf(arg, sizeof arg, "_t%d", ta);
     if (result.kind == RK_BOXED) buf_puts(b, arg);
     else if (node_is_oint(c, id)) emit_unbox_nilable_text(c, result.as_ty, arg, b);
-    else emit_unbox_text(c, result.as_ty, arg, b);
+    else emit_unbox_bytes_text(c, result.as_ty, arg, b);
   }
   else if (result.kind == RK_BOXED)
     buf_printf(b, "_t%d", tv);
@@ -799,7 +799,7 @@ static int emit_kernel_io_split(Compiler *c, int id, Buf *b, const NodeTable *nt
     char held0[24]; snprintf(held0, sizeof held0, "_t%d", putc ? held[0] : 0);
     TyKind at0 = putc ? repr_of(c, argv[0]).as_ty : TY_UNKNOWN;
     if (putc && boxed[0] && r.kind == RK_BOXED) buf_puts(b, held0);
-    else if (putc && boxed[0]) emit_unbox_text(c, r.as_ty, held0, b);
+    else if (putc && boxed[0]) emit_unbox_bytes_text(c, r.as_ty, held0, b);
     else if (putc && r.kind == RK_BOXED) emit_boxed_text_h(c, at0, at0 == TY_STRING, held0, b);
     else if (putc && at0 == TY_STRING && !native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id))
       buf_printf(b, "sp_strbuf_read(%s)", held0);
@@ -972,7 +972,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       buf_puts(&eb, "sp_poly_io_codepoint_enum("); emit_boxed(c, recv, &eb);
       buf_printf(&eb, ", %d)", poly_str_iter_enum(c, id));
       if (r.kind == RK_BOXED) buf_puts(b, eb.p);
-      else emit_unbox_text(c, r.as_ty, eb.p, b);
+      else emit_unbox_bytes_text(c, r.as_ty, eb.p, b);
       free(eb.p);
       c->args_in_call = recv;
       return 1;

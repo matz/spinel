@@ -2069,7 +2069,7 @@ int emit_builtin_array_concat(Compiler *c, int id, int recv, TyKind rt, const in
     else if (rt == TY_INT_ARRAY) buf_printf(b, "sp_poly_elem_i(%s)", el.p);
     else if (rt == TY_FLOAT_ARRAY) buf_printf(b, "sp_poly_elem_f(%s)", el.p);
     else if (typed_elem_is_handle(rt)) buf_printf(b, "sp_poly_elem_e(%s)", el.p);   /* (the handle the Array holds) */
-    else emit_unbox_text(c, ty_array_elem(rt), el.p, b);
+    else emit_unbox_bytes_text(c, ty_array_elem(rt), el.p, b);
     free(el.p);
     buf_puts(b, boxed_recv ? " }" : ");");
     if (boxed_bulk) buf_puts(b, " }");
@@ -2625,7 +2625,7 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         else if (coerce_unknown_val) emit_unresolved_coerced(c, argv[1], hvt, &value);
         else if (vheld) emit_typed_elem_value(c, argv[1], rt, &value);
         else if (decl_type == TY_POLY) emit_boxed(c, argv[1], &value);
-        else emit_expr_face(c, argv[1], decl_type, &value);
+        else emit_expr_bytes(c, argv[1], decl_type, &value);
         g_pre = saved_pre;
         if (vpolyo) buf_puts(b, oint_ctype(vpt));
         else if (voset || vboxo) buf_puts(b, "sp_oint"); else emit_ctype_h(c, decl_type, vheld, b);
@@ -2661,7 +2661,7 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         else if (vheld) buf_puts(b, tvn);
         /* (a boxed or an unresolved String value: held as its handle on its way in) */
         else if (typed_elem_is_handle(rt)) emit_typed_elem_hold(c, argv[1], rt, tvn, b);
-        else if (!is_poly_hash) emit_coerce_text(c, argv[1], decl_type, hvt, CO_HOLD, tvn, "a Hash element store", b);
+        else if (!is_poly_hash) emit_coerce_bytes_text(c, argv[1], decl_type, hvt, CO_HOLD, tvn, "a Hash element store", b);
         else buf_printf(b, "_t%d", tv);
         /* For poly-hash receivers the expression returns the boxed value
            (sp_RbVal); for typed-hash receivers return the raw typed value. */
@@ -2739,14 +2739,14 @@ int emit_array_random_kw(Compiler *c, int id, Buf *b, const NodeTable *nt, const
   if (sp_streq(name, "shuffle!")) {
     buf_printf(b, "sp_poly_shuffle_bang_r(_t%d, _t%d); ", ta, tg);
     snprintf(call, sizeof call, "_t%d", ta);
-    emit_unbox_text(c, et, call, b);
+    emit_unbox_bytes_text(c, et, call, b);
   }
   else if (sp_streq(name, "shuffle")) {
     /* the copy keeps the receiver's array kind; a boxed call's slot is a
        poly array */
     if (rt == TY_POLY) snprintf(call, sizeof call, "sp_box_poly_array(sp_poly_to_a_arr(sp_poly_shuffle_r(_t%d, _t%d)))", ta, tg);
     else snprintf(call, sizeof call, "sp_poly_shuffle_r(_t%d, _t%d)", ta, tg);
-    emit_unbox_text(c, et, call, b);
+    emit_unbox_bytes_text(c, et, call, b);
   }
   else {
     if (tn >= 0) snprintf(call, sizeof call, "sp_poly_sample_n_r(_t%d, _t%d, _t%d)", ta, tn, tg);
@@ -2756,7 +2756,7 @@ int emit_array_random_kw(Compiler *c, int id, Buf *b, const NodeTable *nt, const
     /* an element that can be nil (an empty receiver's sample) answers its
        oint where the call is one */
     else if (oint_kind(st) && node_is_oint(c, id)) buf_printf(b, "%s(%s)", oint_unbox(st), call);
-    else emit_unbox_text(c, st, call, b);
+    else emit_unbox_bytes_text(c, st, call, b);
   }
   buf_puts(b, "; })");
   return 1;
@@ -2815,7 +2815,7 @@ void emit_aset_range_held(Compiler *c, int id, int recv, TyKind rt, const int *a
     char tn[32]; snprintf(tn, sizeof tn, "_t%d", tv);
     if (oint_kind(et) && node_is_oint(c, id)) buf_printf(b, "%s(%s)", oint_unbox(et), tn);
     else if (ir.kind == RK_BOXED || it == TY_UNKNOWN) buf_puts(b, tn);
-    else emit_unbox_text(c, it, tn, b);
+    else emit_unbox_bytes_text(c, it, tn, b);
     buf_puts(b, "; })");
     return;
   }

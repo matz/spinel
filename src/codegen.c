@@ -804,6 +804,15 @@ static int emit_exc_own_box(Compiler *c, TyKind t, const char *expr, Buf *b) {
   buf_puts(b, "; })) : sp_box_nil(); })");
   return 1;
 }
+void emit_boxed_bytes_text(Compiler *c, TyKind t, const char *expr, Buf *b) {
+  if (t == TY_STRING) {
+    if (g_plan_check) pa_box_text(t);
+    if (g_repr_check) { rc_text_form = -1; rc_text_ty = t; RCT(RF_STR); }
+    buf_printf(b, "sp_box_str_new(%s)", expr ? expr : "NULL");
+    return;
+  }
+  emit_boxed_text(c, t, expr, b);
+}
 void emit_boxed_text_h(Compiler *c, TyKind t, int handle, const char *expr, Buf *b) {
   if (handle && ty_is_string(t)) {
     if (g_plan_check) pa_box_text(t);
@@ -1401,7 +1410,7 @@ static int emit_obj_conv(Compiler *c, int node, const char *conv, TyKind want,
         emit_obj_conv_call_inline(c, node, t, wdef, wmi, conv, b);
         buf_puts(b, "), sp_raise_cls(\"TypeError\", ");
         emit_str_literal(b, msg);
-        buf_printf(b, "), (%s)0)", c_type_name(want));
+        buf_printf(b, "), (%s)0)", c_bytes_type_name(want));
         return 1;
       }
       unsupported_feature(c, node, msg);
@@ -1426,7 +1435,7 @@ static int emit_obj_conv(Compiler *c, int node, const char *conv, TyKind want,
       emit_expr_for_effect(c, node, b);
       buf_puts(b, "), sp_raise_cls(\"TypeError\", ");
       emit_str_literal(b, msg);
-      buf_printf(b, "), (%s)0)", c_type_name(want));
+      buf_printf(b, "), (%s)0)", c_bytes_type_name(want));
       return 1;
     } }
   snprintf(msg, sizeof msg, "no implicit conversion of %s into %s (%s defines no #%s)",
@@ -2070,7 +2079,7 @@ static void emit_str_expr_ex(Compiler *c, int node, int strict, Buf *b) {
   if (strncmp(past_open_parens(txt), "sp_raise_", 9) == 0)
     buf_printf(b, "((void)(%s), (const char *)NULL)", txt);
   else
-    emit_coerce_text(c, node, store_value_kind(c, node), TY_STRING, CO_HOLD, txt, "a String operand", b);
+    emit_coerce_bytes_text(c, node, store_value_kind(c, node), TY_STRING, CO_HOLD, txt, "a String operand", b);
   free(tmp.p);
 }
 
@@ -2487,6 +2496,37 @@ int emit_unresolved_coerced_text_h(Compiler *c, int node, TyKind target, int han
 
 int emit_unresolved_coerced_text(Compiler *c, int node, TyKind target, const char *txt, Buf *b) {
   return emit_unresolved_coerced_text_h(c, node, target, 0, txt, b);
+}
+
+int emit_unresolved_coerced_bytes_text(Compiler *c, int node, TyKind target, const char *txt, Buf *b) {
+  if (target != TY_STRING) return emit_unresolved_coerced_text(c, node, target, txt, b);
+  int is_tok = emitted_no_method(past_open_parens(txt));
+  int is_cls_tok = strncmp(past_open_parens(txt), "sp_raise_cls(", 13) == 0 ||
+                   (!is_tok && text_diverges(txt));
+  if (is_tok) buf_printf(b, "sp_poly_to_s(%s)", txt);
+  else if (is_cls_tok) {
+    buf_printf(b, "({ (void)%s; (const char *)NULL; })", txt);
+    is_tok = 1;
+  }
+  else if (call_answers_no_value(c, node) || call_never_returns(c, node) ||
+           boxed_dispatch_no_value(c, nt_paren_single(c->nt, node))) {
+    buf_printf(b, "((void)(%s), (const char *)NULL)", txt);
+    is_tok = 1;
+  }
+  else if (untyped_cond_node(c, node)) buf_printf(b, "sp_poly_unbox_s(%s)", txt);
+  else {
+    store_check(c, node, target, "a store of an untyped value", b);
+    buf_puts(b, txt);
+  }
+  return is_tok;
+}
+
+int emit_unresolved_coerced_bytes(Compiler *c, int node, TyKind target, Buf *b) {
+  Buf tmp; memset(&tmp, 0, sizeof tmp);
+  emit_expr(c, node, &tmp);
+  int r = emit_unresolved_coerced_bytes_text(c, node, target, tmp.p ? tmp.p : "", b);
+  free(tmp.p);
+  return r;
 }
 
 /* emit_boxed's box functions: a value boxed as it is (ty_box_fn), and one
@@ -17912,7 +17952,7 @@ static int emit_super_object_builtin(Compiler *c, int id, Scope *s, const char *
     if (!ok) { free(rb.p); return 0; }
     emit_super_blockarg_effect(c, id, &eb);
     vt = bop_native_result(row, BOP_KERNEL);
-    if (eb.p) buf_printf(&vb, "({ %s _r = %s; %s_r; })", bop_returns_handle(row) ? "sp_String *" : c_type_name(vt), rb.p, eb.p);
+    if (eb.p) buf_printf(&vb, "({ %s _r = %s; %s_r; })", bop_returns_handle(row) ? "sp_String *" : c_bytes_type_name(vt), rb.p, eb.p);
     else buf_printf(&vb, "({ %s; })", rb.p);
     free(rb.p); free(eb.p);
   }

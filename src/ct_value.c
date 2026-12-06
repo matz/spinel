@@ -341,6 +341,8 @@ int mv_call(const char *name, Mv r, int argc, Mv a0, Mv *out) {
     if (r.k == MV_ARR || r.k == MV_HASH) return 0;
     if (r.k == MV_STR) { *out = r; return 1; }   /* String#to_s answers the String itself */
     MvBuf b = {0}; mv_to_s(r, &b); *out = mv_str(b.p ? b.p : "", b.len, MV_STR); free(b.p);
+    /* (nil's, true's and false's are each one frozen String CRuby shares) */
+    out->frozen = r.k == MV_NIL || r.k == MV_TRUE || r.k == MV_FALSE;
     return 1;
   }
   case MVOP_TO_SYM:
@@ -350,6 +352,7 @@ int mv_call(const char *name, Mv r, int argc, Mv a0, Mv *out) {
   case MVOP_INSPECT: {
     if (!mv_inspect_exact(r)) return 0;
     MvBuf b = {0}; mv_inspect(r, &b); *out = mv_str(b.p ? b.p : "", b.len, MV_STR); free(b.p);
+    out->frozen = r.k == MV_TRUE || r.k == MV_FALSE;   /* (as their to_s; nil's is a new String) */
     return 1;
   }
   case MVOP_CASE:

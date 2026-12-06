@@ -150,8 +150,10 @@ typedef struct {
   Mv *stale; int nstale, cstale;
   /* macro mode: the unfrozen Strings (a frame's local's) a statement left
      as written handed on, which code running where the call stands may
-     change: the run does not decide a branch on them (ct_decides_on_rstr) */
-  const char **rstr; int nrstr, crstr;
+     change: the run does not decide a branch on them, or on an Array or
+     Hash holding one (ct_decides_on_rstr). rstr_all: an Array or Hash
+     handed on was too deep to look through, so any String may be one */
+  const char **rstr; int nrstr, crstr, rstr_all;
 } CtEnv;
 
 /* the value of expression `node`, 1 when it is known */

@@ -1217,15 +1217,45 @@ static void ct_local_stale(CtEnv *e, const char *nm) {
    handed on (CtEnv.rstr)? The run went on knowing the bytes it held
    before, which that code may have changed (`s << "z"`, a method of the
    program's appending to its argument): a branch decided on them may not
-   be the one CRuby takes, and is left to run as written. */
+   be the one CRuby takes, and is left to run as written. A local holding
+   such a String inside an Array or Hash (`a = [s]; s << "z"; if a[0] ==
+   "ab"`) is read the same way. */
+static int ct_mv_holds_rstr(const CtEnv *e, Mv m) {
+  if (m.k != MV_STR && m.k != MV_ARR && m.k != MV_HASH) return 0;
+  if (e->rstr_all) return 1;
+  for (int i = 0; i < e->nrstr; i++) {
+    int budget = 4096;
+    if (ct_mv_has_str(m, e->rstr[i], 0, &budget)) return 1;
+  }
+  return 0;
+}
+/* remember the unfrozen Strings m is or holds as handed on; past a depth
+   or a number of containers (budget, NULL for a String alone), any String
+   may be among them */
+static void ct_rstr_add(CtEnv *e, Mv m, int depth, int *budget) {
+  if (m.k == MV_STR) {
+    if (m.frozen) return;
+    for (int i = 0; i < e->nrstr; i++) if (e->rstr[i] == m.s) return;
+    e->rstr = ct_grow(e->rstr, &e->crstr, e->nrstr + 1, sizeof *e->rstr);
+    e->rstr[e->nrstr++] = m.s;
+    return;
+  }
+  if (m.k != MV_ARR && m.k != MV_HASH) return;
+  if (!budget || depth > 16 || --*budget < 0) { e->rstr_all = 1; return; }
+  int n = m.k == MV_HASH ? 2 * m.n : m.n;
+  for (int i = 0; i < n; i++) ct_rstr_add(e, m.a[i], depth + 1, budget);
+}
 static int ct_decides_on_rstr(const NodeTable *nt, CtEnv *e, int id) {
-  if (id < 0 || !e->nrstr) return 0;
+  if (id < 0 || (!e->nrstr && !e->rstr_all)) return 0;
   if (nt_kind(nt, id) == NK_LocalVariableReadNode) {
     const char *nm = nt_str(nt, id, "name");
     CtVal *v = nm ? ct_lookup(e, nm) : NULL;
-    if (v && v->k == CT_VALUE && v->mv.k == MV_STR)
-      for (int i = 0; i < e->nrstr; i++) if (e->rstr[i] == v->mv.s) return 1;
-    return 0;
+    return v && v->k == CT_VALUE && ct_mv_holds_rstr(e, v->mv);
+  }
+  if (nt_kind(nt, id) == NK_InstanceVariableReadNode) {
+    const char *nm = nt_str(nt, id, "name");
+    const CtLocal *l = nm ? ct_ivar(e, nm) : NULL;
+    return l && l->v.k == CT_VALUE && ct_mv_holds_rstr(e, l->v.mv);
   }
   for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) if (ct_decides_on_rstr(nt, e, nt_ref_at(nt, id, i))) return 1;
   for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
@@ -1318,7 +1348,10 @@ static void ct_residual_takes(const NodeTable *nt, CtEnv *e, int id, CtResCtx x)
     const CtLocal *l = nm ? ct_ivar(e, nm) : NULL;
     Mv m = l && l->v.k == CT_VALUE ? l->v.mv : mv_undef();
     if (x.keep || !nm) return;
+    if (m.k == MV_STR) ct_rstr_add(e, m, 0, NULL);   /* (a local may hold it too: `@s = s; Reg.add(@s)`) */
     if (m.k == MV_ARR || m.k == MV_HASH) {
+      int budget = 4096;
+      ct_rstr_add(e, m, 0, &budget);
       if (x.into) ct_escape(e, m, x.into, x.direct);
       else ct_stale_obj(e, m);
     }
@@ -1346,11 +1379,12 @@ static void ct_residual_takes(const NodeTable *nt, CtEnv *e, int id, CtResCtx x)
     const char *nm = nt_str(nt, id, "name");
     CtVal *v = nm ? ct_lookup(e, nm) : NULL;
     if (v && v->k == CT_VALUE && v->mv.k == MV_STR && !v->mv.frozen && !x.keep) {
-      e->rstr = ct_grow(e->rstr, &e->crstr, e->nrstr + 1, sizeof *e->rstr);
-      e->rstr[e->nrstr++] = v->mv.s;
+      ct_rstr_add(e, v->mv, 0, NULL);
       return;
     }
     if (!v || v->k != CT_VALUE || (v->mv.k != MV_ARR && v->mv.k != MV_HASH) || x.keep) return;
+    /* (the Strings it holds are handed on with it: `Reg.add(a)` may append to `a[0]`) */
+    { int budget = 4096; ct_rstr_add(e, v->mv, 0, &budget); }
     if (x.into) ct_escape(e, v->mv, x.into, x.direct);
     else ct_local_stale(e, nm);
     return;

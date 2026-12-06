@@ -3985,22 +3985,58 @@ static int ibx_class_of(Compiler *c, int node) {
   Scope *s = comp_scope_of(c, node);
   return s ? s->class_id : -1;
 }
+/* The calls that run a block with a self of their own, which may be an
+   object of any class (`a.instance_eval { @f = x }` in a class apart from
+   a's writes a's @f) */
+static const char *const ibx_rebinders[] = { "instance_eval", "instance_exec", "class_eval", "class_exec",
+  "module_eval", "module_exec", "define_method", "define_singleton_method", NULL };
+/* Is node w inside a block one of them is handed (through any def there:
+   `A.class_eval { def m = (@f = x) }`)? */
+static int ibx_in_rebound_block(Compiler *c, int w) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int n = w, d = 0; n >= 0 && d < nt->count; n = par[n], d++) {
+    int p = par[n];
+    if (nt_kind(nt, n) != NK_BlockNode || p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "block") != n) continue;
+    const char *nm = nt_str(nt, p, "name");
+    for (int k = 0; nm && ibx_rebinders[k]; k++) if (sp_streq(nm, ibx_rebinders[k])) return 1;
+  }
+  return 0;
+}
+/* Is one of them handed a block not written out at it (`a.instance_exec(&pr)`),
+   or none, so a write anywhere may land in any object? */
+static int ibx_rebinder_unseen(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  for (int k = 0; ibx_rebinders[k]; k++)
+    for (int cl = an_calls_named_first(c, ibx_rebinders[k]); cl >= 0; cl = an_calls_named_next(cl)) {
+      int b = nt_ref(nt, cl, "block");
+      if (b < 0 || nt_kind(nt, b) != NK_BlockNode) return 1;
+    }
+  return 0;
+}
+/* Is ivar write w one of a class apart from rc's (ibx_classes_apart), so
+   it writes another ivar -- and not in a rebinding block, whose self may
+   be one of rc's? */
+static int ibx_ivar_write_apart(Compiler *c, int rc, int w) {
+  return ibx_classes_apart(c, rc, ibx_class_of(c, w)) && !ibx_in_rebound_block(c, w);
+}
 /* Does ivar `name`, read at node `at`, only ever hold values that are
    never nil? Every write of that name in the reader's class, its ancestors
    and descendants, and any module, gives such a value, and nothing there
    writes it from outside: no attr_writer / attr_accessor of the name, and
    no instance_variable_set in the program. A class apart from the
-   reader's (ibx_classes_apart) has an ivar of its own. */
+   reader's (ibx_classes_apart) has an ivar of its own, save in a block
+   that runs with a self of its own (ibx_in_rebound_block). */
 static int ibx_ivar_never_nil(Compiler *c, int at, const char *name, int depth) {
   const NodeTable *nt = c->nt;
   if (!name || name[0] != '@' || name[1] == '@') return 0;
-  if (an_calls_named_first(c, "instance_variable_set") >= 0) return 0;
+  if (an_calls_named_first(c, "instance_variable_set") >= 0 || ibx_rebinder_unseen(c)) return 0;
   int rc = ibx_class_of(c, at);
   if (rc < 0) return 0;
   static const char *const writers[] = { "attr_writer", "attr_accessor", NULL };
   for (int k = 0; writers[k]; k++)
     for (int cl = an_calls_named_first(c, writers[k]); cl >= 0; cl = an_calls_named_next(cl)) {
-      if (ibx_classes_apart(c, rc, ibx_class_of(c, cl))) continue;
+      if (ibx_ivar_write_apart(c, rc, cl)) continue;
       int n = 0; const int *av = nt_call_args(nt, cl, &n);
       for (int j = 0; j < n; j++) {
         const char *v = nt_kind(nt, av[j]) == NK_SymbolNode ? nt_str(nt, av[j], "value") : NULL;
@@ -4010,7 +4046,7 @@ static int ibx_ivar_never_nil(Compiler *c, int at, const char *name, int depth) 
   int seen = 0;
   NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w) {
     const char *wn = nt_str(nt, w, "name");
-    if (!wn || !sp_streq(wn, name) || ibx_classes_apart(c, rc, ibx_class_of(c, w))) continue;
+    if (!wn || !sp_streq(wn, name) || ibx_ivar_write_apart(c, rc, w)) continue;
     if (!ibx_never_nil(c, nt_ref(nt, w, "value"), depth + 1)) return 0;
     seen = 1;
   }
@@ -4018,7 +4054,7 @@ static int ibx_ivar_never_nil(Compiler *c, int at, const char *name, int depth) 
                                     NK_InstanceVariableAndWriteNode, NK_InstanceVariableTargetNode };
   for (size_t q = 0; q < sizeof other / sizeof other[0]; q++) NT_FOREACH_KIND(nt, other[q], w) {
     const char *wn = nt_str(nt, w, "name");
-    if (!wn || !sp_streq(wn, name) || ibx_classes_apart(c, rc, ibx_class_of(c, w))) continue;
+    if (!wn || !sp_streq(wn, name) || ibx_ivar_write_apart(c, rc, w)) continue;
     if (other[q] == NK_InstanceVariableOperatorWriteNode && ibx_int_op(c, nt_str(nt, w, "binary_operator"))) continue;
     if (other[q] == NK_InstanceVariableOrWriteNode && ibx_never_nil(c, nt_ref(nt, w, "value"), depth + 1)) continue;
     return 0;
@@ -4068,7 +4104,7 @@ static int ibx_never_nil(Compiler *c, int e, int depth) {
        to such a value (`Mod::X` by its last name too) */
     const char *cn = nt_str(nt, e, "name");
     int seen = 0;
-    if (!cn) return 0;
+    if (!cn || an_calls_named_first(c, "const_set") >= 0) return 0;   /* (`Mod.const_set(:X, v)`) */
     NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
       const char *wn = nt_str(nt, w, "name");
       if (!wn || !sp_streq(wn, cn)) continue;

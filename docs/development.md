@@ -165,8 +165,23 @@ of each class and the reasons of the gaps. See design.md, section 4.
 The oracle does not write `tools/oracle_agree.txt`. Its report shows the
 tests in which the compiled program and Fluxpinel differ.
 
-`tools/oracle_known.tsv` lists the known defects of spinel that the oracle
-finds. The file itself tells when a line can go.
+`tools/oracle_known.tsv` lists the known differences that the oracle
+finds. The file itself tells when a line can go. The oracle fails on a
+test of these classes that the list does not name:
+
+- `aot_differs`
+- `fx_only`
+- `shared_differs`
+- `all_differ`
+
+For such a test, find the cause first. Report a defect of spinel to
+spinel, and add a line with the reason and the report.
+
+A compile by spinel that runs out of time gives the class `aot_timeout`.
+The oracle does not fail on it.
+
+The workflow runs the oracle each week on the master of spinel (the job
+`oracle`).
 
 `tools/oracle_unstable.tsv` lists the tests whose answer under Fluxpinel is
 not stable. The oracle does not run a listed test. Give the reason on the

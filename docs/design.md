@@ -1724,8 +1724,9 @@ it sees growth, for example `10 ** 30`. A walker has no analysis, so it
 cannot make the same choice. In raise mode, 56 tests that Fluxpinel ran gave
 `RangeError` where AOT gave a Bignum.
 
-The corpus follows spinel's own promote lane: it leaves out the tests in
-`RAISE_MODE_PINS` of spinel's Makefile.
+Spinel runs a test with no `promote_` in its name in raise mode only. The
+oracle runs these tests in promote mode too. `tools/oracle_known.tsv` lists
+the tests whose `.expected` holds only in raise mode.
 
 Fluxpinel alone is built in promote mode by default (`INT_OVERFLOW`), so
 `build/fluxpinel` is the binary of the oracle. No code of spinel is in
@@ -1746,9 +1747,10 @@ a typed form, and reaches those functions less. A defect in such a
 function can show in Fluxpinel only.
 
 Fluxpinel does not work around such a defect, as the oracle must show it.
-`tools/oracle_known.tsv` lists the known defects. The oracle counts a
+`tools/oracle_known.tsv` lists the known differences. The oracle counts a
 listed test as `known` while it differs, and as `known_fixed` when it
-agrees again, so that the line can go.
+agrees again, so that the line can go. The oracle fails when Fluxpinel and
+AOT differ on a test that the list does not name.
 
 Some tests of spinel count the collections of its collector. Fluxpinel
 allocates more than compiled code does, and a few live objects more at the

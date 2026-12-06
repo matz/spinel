@@ -4,9 +4,10 @@
 #                             [--int-overflow promote|raise] [--jobs N] [FILE...]
 #
 # Both sides run in one integer overflow mode (default promote). Fluxpinel must
-# be built in that mode. The corpus follows spinel's own lane for the mode:
-# promote leaves out RAISE_MODE_PINS (from spinel's Makefile), raise leaves
-# out promote_*.rb.
+# be built in that mode. Raise mode leaves out promote_*.rb. Promote mode
+# runs every test: spinel itself runs the tests with no promote_ in the
+# name in raise mode only, and tools/oracle_known.tsv lists the ones whose
+# .expected holds only in raise mode.
 #
 # CRuby's answer is the .expected file of each test (spinel snapshots it from
 # CRuby). Fluxpinel runs first. When Fluxpinel runs the program, spinel compiles it and
@@ -27,9 +28,14 @@
 #   fx_missing      a builtin method is missing (FX_TRACE_MISSING)
 #   fx_crash        a signal or a timeout (--timeout SEC, 10 by default)
 #
-# tools/oracle_known.tsv lists the known defects. A listed test that still
-# differs is counted as known, not in its class above. A listed test that
-# agrees is counted as known_fixed: its line can go.
+# A test whose compile by spinel runs out of time is counted as aot_timeout.
+#
+# tools/oracle_known.tsv lists the known differences. A listed test that
+# still differs is counted as known, not in its class above. A listed test
+# that agrees is counted as known_fixed: its line can go.
+#
+# The run fails when a test is in aot_differs, fx_only, shared_differs or
+# all_differ: each one is a suspect in spinel that the list does not name.
 #
 # tools/oracle_unstable.tsv lists the tests whose answer under Fluxpinel is
 # not stable (a count of collections, for one). The oracle does not run them.
@@ -50,7 +56,7 @@ require "fileutils"
 require "optparse"
 require_relative "run_limited"
 
-opts = { jobs: Etc.nprocessors, timeout: 10, compile_timeout: 120, mode: "promote" }
+opts = { jobs: Etc.nprocessors, timeout: 10, compile_timeout: 300, mode: "promote" }
 OptionParser.new do |o|
   o.on("--spinel DIR") { |v| opts[:spinel] = File.expand_path(v) }
   o.on("--int-overflow MODE", %w[promote raise]) { |v| opts[:mode] = v }
@@ -98,13 +104,7 @@ if opts[:regress]
   warn "oracle: #{gone.size} listed tests are no longer in the corpus" unless gone.empty?
   tests -= gone
 end
-if opts[:mode] == "promote"
-  pins = File.read(File.join(SPINEL_DIR, "Makefile"))[/^RAISE_MODE_PINS\s*:=(.*)$/, 1].to_s.split
-  pins = pins.map { |p| File.join(SPINEL_DIR, p) }
-  tests.reject! { |t| pins.include?(t) }
-else
-  tests.reject! { |t| File.basename(t).start_with?("promote_") }
-end
+tests.reject! { |t| File.basename(t).start_with?("promote_") } if opts[:mode] == "raise"
 tests.select! { |t| File.exist?("#{t}.expected") }
 
 # The tests whose answer under Fluxpinel is not stable are out of the corpus,
@@ -192,6 +192,9 @@ def check(test, opts)
 
   bin = File.join(OUT, "bin", name)
   _, cerr, cst = run([File.join(SPINEL_DIR, "spinel"), rel, OVERFLOW_FLAG, "-o", bin], timeout: opts[:compile_timeout])
+  # a compile that ran out of time tells nothing: on a loaded machine, a
+  # large test passes the limit
+  return Result.new(name, :aot_timeout, "the compile took more than #{opts[:compile_timeout]} seconds") if cst == 124
   if cst != 0
     aout = nil
     refusal = cerr.lines.grep(/\S/).last.to_s.strip[0, 160]
@@ -292,7 +295,8 @@ end
 File.write(File.join(OUT, "results.tsv"), results.map { |r| [r.test, r.klass, r.detail].join("\t") }.join("\n") + "\n")
 
 ORDER = %i[agree aot_differs fx_only shared_differs fx_differs all_differ known known_fixed
-           fx_unsupported fx_missing fx_crash skipped].freeze
+           fx_unsupported fx_missing fx_crash aot_timeout skipped].freeze
+SUSPECTS = %i[aot_differs fx_only shared_differs all_differ].freeze
 by = results.group_by(&:klass)
 ran = results.count do |r|
   %i[agree aot_differs fx_only shared_differs fx_differs all_differ known known_fixed].include?(r.klass)
@@ -319,7 +323,7 @@ unless SHADOWED.empty?
   SHADOWED.sort.each { |m, tests| md << "| `#{m}` | #{tests.size} |\n" }
 end
 
-%i[aot_differs fx_only shared_differs fx_differs all_differ known known_fixed fx_crash].each do |k|
+%i[aot_differs fx_only shared_differs fx_differs all_differ known known_fixed fx_crash aot_timeout].each do |k|
   rs = by[k] || []
   next if rs.empty?
   md << "\n## #{k} (#{rs.size})\n\n"
@@ -328,3 +332,10 @@ end
 File.write(File.join(OUT, "report.md"), md)
 puts md.lines.take_while { |l| !l.start_with?("\n## ") && !l.start_with?("## ") }.join
 puts "\nfull report: #{File.join(OUT, 'report.md')}"
+
+suspects = results.select { |r| SUSPECTS.include?(r.klass) }
+suspects.each { |r| puts "oracle: #{r.test}: #{r.klass} #{r.detail}" }
+unless suspects.empty?
+  puts "oracle: #{suspects.size} tests differ and tools/oracle_known.tsv does not list them"
+  exit 1
+end

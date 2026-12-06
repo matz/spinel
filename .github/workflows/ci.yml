@@ -11,7 +11,8 @@ on:
     paths-ignore:
       - 'docs/**'
       - '**.md'
-  # The weekly check of the master of spinel (the job spinel-master)
+  # The weekly checks of the master of spinel (the jobs spinel-master and
+  # oracle)
   schedule:
     - cron: '0 3 * * 1'
   workflow_dispatch:
@@ -184,6 +185,54 @@ jobs:
         with:
           name: regress-cases-spinel-master
           path: build/regress/cases
+          if-no-files-found: ignore
+
+  # The oracle on the master of spinel, with no pin: each test of spinel
+  # under CRuby, Fluxpinel and AOT. The job fails on a difference between
+  # Fluxpinel and AOT that tools/oracle_known.tsv does not name, which is
+  # a suspect in spinel. The report tells the classes of all the tests.
+  oracle:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0"
+
+      - name: Install libffi
+        run: sudo apt-get update && sudo apt-get install -y libffi-dev
+
+      - name: Install the gems of the tests
+        run: make gems
+
+      - name: Fetch and build spinel master
+        run: |
+          git clone -q --depth 1 https://github.com/matz/spinel.git deps/spinel
+          git -C deps/spinel log -1 --format='spinel master: %H %s'
+          make -C deps/spinel deps
+          make -C deps/spinel -j$(nproc)
+
+      - name: Fetch the libraries of IRB
+        run: make libs SPINEL_PIN=0
+
+      - name: Build
+        run: make -j$(nproc) SPINEL_PIN=0
+
+      - name: make oracle
+        run: make oracle SPINEL_PIN=0
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: oracle-report-spinel-master
+          path: |
+            build/oracle/report.md
+            build/oracle/results.tsv
+            build/oracle/cases
           if-no-files-found: ignore
 
   # The blog of Roundhouse with the console (docs/design.md, section 5.4),

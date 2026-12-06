@@ -896,6 +896,12 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_residual_string_in_an_array.rb [promote] rc=1
 spinel: test/reject/class_macro_residual_string_in_an_array.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_string_parameter_the_caller_holds.rb [default] rc=1
+spinel: test/reject/class_macro_residual_string_parameter_the_caller_holds.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_string_parameter_the_caller_holds.rb [promote] rc=1
+spinel: test/reject/class_macro_residual_string_parameter_the_caller_holds.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_residual_string_through_an_alias.rb [default] rc=1
 spinel: test/reject/class_macro_residual_string_through_an_alias.rb:13: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -1349,17 +1355,15 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/define_method_handed_block.rb:7: Module#define_method with `&` of a block or Proc that is not a literal (`&block`, a parameter, a constant, a call's result), or with a Proc or Method passed as its body, is not supported: the defined method's body is known only at run time. Pass a block literal to define_method instead
 spinel: 1 refusal, nothing written
 == test/reject/define_method_implicit_rescue_captured_values.rb [default] rc=1
-spinel: test/reject/define_method_implicit_rescue_captured_values.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: test/reject/define_method_implicit_rescue_captured_values.rb:46: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: test/reject/define_method_implicit_rescue_captured_values.rb:24: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: test/reject/define_method_implicit_rescue_captured_values.rb:63: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 4 refusals, nothing written
+spinel: test/reject/define_method_implicit_rescue_captured_values.rb:33: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/define_method_implicit_rescue_captured_values.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/define_method_implicit_rescue_captured_values.rb:50: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 3 refusals, nothing written
 == test/reject/define_method_implicit_rescue_captured_values.rb [promote] rc=1
-spinel: test/reject/define_method_implicit_rescue_captured_values.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: test/reject/define_method_implicit_rescue_captured_values.rb:46: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: test/reject/define_method_implicit_rescue_captured_values.rb:24: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: test/reject/define_method_implicit_rescue_captured_values.rb:63: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 4 refusals, nothing written
+spinel: test/reject/define_method_implicit_rescue_captured_values.rb:33: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/define_method_implicit_rescue_captured_values.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/define_method_implicit_rescue_captured_values.rb:50: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 3 refusals, nothing written
 == test/reject/define_method_implicit_rescue_scope_queries.rb [default] rc=1
 spinel: test/reject/define_method_implicit_rescue_scope_queries.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written

@@ -395,8 +395,11 @@ static int lr_add(ElabWalk *w, int node, ElabPos *pos) {
   { const NodeTable *nt = w->c->nt;
     int u = pos->e, prev = -1;
     NodeKind uk = u >= 0 ? nt_kind(nt, r->st[u].node) : NK_ProgramNode;
-    /* (the statement before it in its list: the last one recorded since its parent was) */
-    for (int j = k - 1; j >= 0 && j > u && prev < 0; j--)
+    /* (the statement before it in its list: the last one recorded since its
+       parent was, or for a top-level statement, since its file's root was) */
+    int lo = u;
+    if (u < 0 && pos->file >= 0) { int fr = r->at[nt_root(nt, pos->file)]; if (fr >= 0 && fr < k) lo = fr; }
+    for (int j = k - 1; pos->list >= 0 && j > lo && prev < 0; j--)
       if (r->st[j].list == pos->list && r->st[j].up == u && r->st[j].file == pos->file) prev = j;
     r->st[k].nojump = pos->list < 0 || prev < 0 || (r->st[prev].nojump && !lr_jumps(nt, r->st[prev].node));
     r->st[k].whole = r->st[k].nojump &&

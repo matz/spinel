@@ -19775,15 +19775,21 @@ static const char *bw_enum_copy_of(Compiler *c, int mi) {
    desugar_builtins made of one on the receiver `n` (`x.find { }` runs
    `__enum_find__0(x) { }`): its one target is a copy of the builtins/
    definition (bw_enum_copy_of) and `n` its first argument. *argc counts
-   the arguments after the receiver; *hb is whether it has a block. NULL
-   otherwise. */
+   the arguments after the receiver; *hb is whether it has a block: a
+   literal one, or a Symbol's (`&:abs`). NULL otherwise, and for a block
+   passed by value (`&blk`), which may be nil at run time, when the copy
+   answers an Enumerator of the receiver. */
 static const char *bw_enum_copy_call(Compiler *c, int cl, int n, int *argc, int *hb) {
   const NodeTable *nt = c->nt;
   int an, t[CPT_MAX];
   const int *av = nt_call_args(nt, cl, &an);
   if (nt_ref(nt, cl, "receiver") >= 0 || !av || an < 1 || av[0] != n || cplan_targets(c, cl, t, CPT_MAX) != 1) return NULL;
+  int blk = nt_ref(nt, cl, "block");
+  if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode &&
+      !(nt_kind(nt, blk) == NK_BlockArgumentNode && nt_kind(nt, nt_ref(nt, blk, "expression")) == NK_SymbolNode))
+    return NULL;
   *argc = an - 1;
-  *hb = nt_ref(nt, cl, "block") >= 0;
+  *hb = blk >= 0;
   return bw_enum_copy_of(c, t[0]);
 }
 /* Is the call `gen` the core Enumerator's generator (`Enumerator.new { }`):
@@ -20402,7 +20408,10 @@ static int bw_value_safe(BwReads *r, int x) {
      builtin on an Array, without a block, that keeps none of its arguments
      (include?, count) or only their elements (`+`, zip, concat), or answers
      some of its receiver's (`-`): no row of those answers a value it was
-     handed) */
+     handed. One that keeps none compares the argument itself with each
+     element (`e == x`, `x === e`): only where those elements are scalars
+     or Strings (bw_holds_no_array), whose comparison is the builtin's,
+     does it keep none; a program's object's `==` may store it) */
   if (cl >= 0 && r->g->query && nt_ref(nt, cl, "receiver") >= 0 && bw_builtin_call(c, cl)) {
     TyKind at = infer_type(c, n);
     int argc, hb;
@@ -20412,7 +20421,8 @@ static int bw_value_safe(BwReads *r, int x) {
     const BuiltinOp *op = bop_find(bop_family_of(rt), cn, argc, 0);
     if (!op || op->result == TY_UNKNOWN || bop_native_result(op, rt) == TY_ENUMERATOR) return 0;
     int sh = bop_share(bop_family_of(rt), cn);
-    return sh == BSH_PURE || sh == BSH_SUB || sh == BSH_MERGE;
+    if (sh == BSH_PURE) return bw_holds_no_array(ty_array_elem(rt));
+    return sh == BSH_SUB || sh == BSH_MERGE;
   }
   /* an argument of `puts` or `print` (nil), or of `p` (the argument) */
   if (cl >= 0) {

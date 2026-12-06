@@ -13931,11 +13931,18 @@ int desugar_gets_sets_lastline(Compiler *c) {
     if (!nm || (!sp_streq(nm, "gets") && !sp_streq(nm, "readline"))) continue;
     int is_readline = sp_streq(nm, "readline");
     int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0 || nt_ref(nt, id, "block") >= 0) continue;
+    if (nt_ref(nt, id, "block") >= 0) continue;
+    if (recv < 0) {
+      /* a bare gets that reads ARGF's line (comp_bare_gets_is_argf) writes
+         $_ in a frame that reads it; one with arguments is not that call */
+      int gargs = nt_ref(nt, id, "arguments"), gac = 0;
+      if (gargs >= 0) nt_arr(nt, gargs, "arguments", &gac);
+      if (gac != 0 || !comp_bare_gets_is_argf(c, 1)) continue;
+    }
     Scope *sc = comp_scope_of(c, id);
     if (sc && !sc->reachable) continue;
     /* (a readline is written with the receiver's gets: both are its builtins') */
-    if (!lastline_setter_recv(c, id, recv, nm) || (is_readline && !lastline_setter_recv(c, id, recv, "gets")) ||
+    if ((recv >= 0 && (!lastline_setter_recv(c, id, recv, nm) || (is_readline && !lastline_setter_recv(c, id, recv, "gets")))) ||
         !comp_frame_reads_lastline(c, id))
       continue;
     if (!parent) parent = an_parent_map(nt);

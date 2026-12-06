@@ -6292,8 +6292,7 @@ int comp_kind_next(const Compiler *c, int id) {
    symbol or string spelling the name (define_method, a dynamic send,
    attr_reader; not the literal a retargeted send's name was), or a symbol
    built at run time, which may reach the call through include, extend
-   or a reopened Object or Kernel. Nor when it reads `$_`, which Kernel#gets
-   sets and this does not: by name, through a `print` with no arguments (a
+   or a reopened Object or Kernel. Nor when it reads `$_` through a `print` with no arguments (a
    symbol or string spelling `print` counts too), or through a unary `~`. Nor
    when it names BasicObject, whose instances have no Kernel#gets, unless the
    call's self is known to have Kernel (kernel_self: a send whose target is
@@ -6326,10 +6325,6 @@ static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
     else if (nt_is_const_ref_kind(ty_k)) {
       const char *cn = key_name(c, i);
       if (cn && sp_streq(cn, "BasicObject")) blank = BGS_BLANK;
-    }
-    else if (ty_k == NK_GlobalVariableReadNode) {
-      const char *gn = nt_str(nt, i, "name");
-      if (gn && (sp_streq(gn, "$_") || sp_streq(gn, "$LAST_READ_LINE"))) return BGS_OWN;
     }
     else if (ty_k == NK_CallNode) {
       const char *cn = nt_str(nt, i, "name");

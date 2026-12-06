@@ -20384,6 +20384,15 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
         buf_puts(b, lv->type == TY_RANGE ? "(sp_Range){0}" : nil_sentinel(lv->type)); }
     else if (oint_kind(lv->type) && !gvar_is_oint(c, lv) && node_may_be_nil(c, v))
       refuse_nil_store(c, v, lv->type, "a global variable write");
+    /* a nil constant's slot is the Integer carrier emit_globals declares,
+       which its reads never look at: a value other than the literal (a call
+       that answers nil, `X = puts "x"`) runs for its effects and the carrier
+       takes 0, where its own C value (a String's NULL, a box) did not fit */
+    else if (!isg && lv->type == TY_NIL) {
+      buf_puts(b, "((void)(");
+      emit_expr(c, v, b);
+      buf_puts(b, "), 0)");
+    }
     else if (!emit_named_slot_container(c, v, lv, b)) {
       emit_coerce_h(c, v, h.r.as_ty, h.r.handle, CO_HOLD, isg ? "a global variable write" : "a constant write", b);
     }
@@ -20441,10 +20450,19 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     int cvt_h = ch.r.handle;
     /* (a String held of either face, converted at the constant write below) */
     if (val_t >= 0 && cvt_h) buf_printf(b, "__auto_type _t%d = ", val_t);
+    /* (a nil constant's value waits in the carrier's type: `void _t` is no
+       declaration) */
+    else if (val_t >= 0 && cv->type == TY_NIL) buf_printf(b, "sp_int _t%d = ", val_t);
     else if (val_t >= 0) { emit_ctype(c, cvt, b); buf_printf(b, " _t%d = ", val_t); }
     else buf_printf(b, "cst_%s = ", nm);
     if (nt_kind(nt, v) == NK_NilNode)
       buf_puts(b, cvt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, cvt));
+    /* (a nil constant's carrier takes 0 after the value runs, as above) */
+    else if (cv->type == TY_NIL) {
+      buf_puts(b, "((void)(");
+      emit_expr(c, v, b);
+      buf_puts(b, "), 0)");
+    }
     else if (ty_is_string(cvt)) {
       int to = val_t < 0;
       if (to) buf_puts(b, str_slot_face_open(cvt_h));

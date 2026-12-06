@@ -10163,6 +10163,9 @@ static int container_local_seen(ContainerLiterals *out, int scope, const char *n
   }
   return 0;
 }
+/* The scope index of an argument handed on (container_hand_on): below every call's (-2 - call), as no
+   node number reaches it. */
+enum { CONTAINER_HAND_ON_KEY = -(1 << 30) };
 /* The same for the call `call`, whose answers the walk follows
    (container_literals, a call of a method of the program): kept among the
    locals' visits under a scope no local has, one per call node. */
@@ -10179,6 +10182,12 @@ static void container_local_literals(Compiler *c, Scope *sc, const char *nm, Con
    super's) hands a parameter: one level, not one step of the depth. */
 static void container_hand_on(Compiler *c, int arg, Scope *sc, const char *nm, ContainerLiterals *out, int depth) {
   if (out->levels >= HAND_ON_LEVELS) return;
+  /* An argument handed on is walked once from the paths no earlier hand-on
+     bounds (container_local_seen, under a scope index of the hand-ons' own, apart from the
+     scopes' and from container_call_seen's: a call handed on is also followed as a call): callers
+     that pass the same node by many chains of parameters reached it again
+     by each chain, over a million times for one read in a large program. */
+  if (arg >= 0 && container_local_seen(out, CONTAINER_HAND_ON_KEY - arg, "", depth)) return;
   out->levels++;
   if (arg >= 0) container_literals(c, arg, out, depth);
   else container_local_literals(c, sc, nm, out, depth);

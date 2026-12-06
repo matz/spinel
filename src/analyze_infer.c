@@ -9586,7 +9586,11 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
             read as a Hash and the chained inspect was handed an sp_RbVal,
             a C error (#4485) */
          sp_streq(name, "each_pair") || sp_streq(name, "each_key") ||
-         sp_streq(name, "each_value")))
+         sp_streq(name, "each_value") ||
+         /* a String's chars, bytes, codepoints and grapheme_clusters
+            answer the String they walked, which the box holds */
+         ((sp_streq(name, "chars") || sp_streq(name, "bytes") || sp_streq(name, "codepoints") ||
+           sp_streq(name, "grapheme_clusters")) && !an_user_defines_or_reads(c, name))))
       { *out = TY_POLY; return 1; }
     if (ty_is_hash(rt) &&
         (sp_streq(name, "each_value") || sp_streq(name, "each_key") ||

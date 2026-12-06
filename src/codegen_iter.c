@@ -4576,6 +4576,13 @@ int iter_value_answers_recv(Compiler *c, int id) {
         /* a Range of objects' each answers the Range too */
         (sp_streq(name, "each") && nt_ref(nt, id, "block") >= 0 && nt_ref(nt, id, "receiver") >= 0 &&
          repr_of(c, nt_ref(nt, id, "receiver")).as_ty == TY_OBJ_RANGE) ||
+        /* a boxed receiver's chars, bytes, codepoints or grapheme_clusters
+           with a block answers the receiver, as the String's own does
+           (iter_boxed_str_block_arm walks it) */
+        ((sp_streq(name, "chars") || sp_streq(name, "bytes") || sp_streq(name, "codepoints") ||
+          sp_streq(name, "grapheme_clusters")) &&
+         nt_ref(nt, id, "block") >= 0 && nt_ref(nt, id, "receiver") >= 0 &&
+         repr_of(c, nt_ref(nt, id, "receiver")).as_ty == TY_POLY && !user_defines_or_reads(c, name)) ||
         /* a String's upto the Range lowering left (a boxed end or flag, the
            arm of a rest's splat) answers the String */
         (sp_streq(name, "upto") && nt_ref(nt, id, "block") >= 0 && nt_ref(nt, id, "receiver") >= 0 &&

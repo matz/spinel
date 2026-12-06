@@ -46648,13 +46648,53 @@ int desugar_builtin_class_eval(Compiler *c) {
     const int *bb = stmts >= 0 && nt_kind(nt, stmts) == NK_StatementsNode ? nt_arr(nt, stmts, "body", &bn) : NULL;
     if (!bn) continue;
     int *nb = sp_xmalloc(sizeof(int) * (size_t)bn), any = 0;
+    int *gone = sp_xcalloc((size_t)(n0 > 0 ? n0 : 1), sizeof(int));   /* the statements the reopenings replaced */
     for (int i = 0; i < bn; i++) {
       nb[i] = bce_rewrite_stmt(nt, bb[i]);
       any |= nb[i] != bb[i];
+      if (nb[i] != bb[i] && bb[i] < n0) gone[bb[i]] = 1;
     }
     if (any) { nt_node_set_arr(nt, stmts, "body", nb, bn); changed = 1; }
     free(nb);
-    bb = nt_arr(nt, stmts, "body", &bn);
+    /* ...and one that stands as a value, or inside a method or a block, takes the reopening to the program's start and
+       is the Symbol of its last def, as the call's value is (`x = String.class_eval do def hi = 1 end`) */
+    {
+      int *calls = NULL, ncalls = an_calls_named_if(c, is_class_eval_family, n0, &calls);
+      int *hoist = sp_xmalloc(sizeof(int) * (size_t)(ncalls > 0 ? ncalls : 1)), nh = 0;
+      for (int q = 0; q < ncalls; q++) {
+        int st = calls[q], is_mod = 0, an = 0, blk = nt_ref(nt, st, "block");
+        if (nt_kind(nt, st) != NK_CallNode || gone[st] || nt_safe_nav(nt, st)) continue;
+        (void)nt_call_args(nt, st, &an);
+        if (an || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, blk, "parameters") >= 0 || an_block_captures(nt, blk, 0)) continue;
+        int recv = nt_ref(nt, st, "receiver");
+        if (!bce_target(nt, recv, &is_mod)) continue;
+        int body = nt_ref(nt, blk, "body"), bn2 = 0;
+        const int *bb2 = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn2) : NULL;
+        if (!bn2 || nt_kind(nt, bb2[bn2 - 1]) != NK_DefNode || !nt_str(nt, bb2[bn2 - 1], "name")) continue;
+        int ok = 1;
+        for (int i = 0; i < bn2 && ok; i++) ok = bce_definition(nt, bb2[i]);
+        if (!ok) continue;
+        int rn = bce_reopening(nt, st, recv, is_mod, body);
+        if (rn < 0) continue;
+        char dn[256];
+        snprintf(dn, sizeof dn, "%s", nt_str(nt, bb2[bn2 - 1], "name"));
+        nt_node_reset_keep_loc(nt, st, "SymbolNode");
+        nt_node_set_str(nt, st, "value", dn);
+        hoist[nh++] = rn;
+        changed = 1;
+      }
+      free(calls);
+      if (nh) {
+        int *nb2 = sp_xmalloc(sizeof(int) * (size_t)(nh + bn));
+        memcpy(nb2, hoist, sizeof(int) * (size_t)nh);
+        memcpy(nb2 + nh, bb, sizeof(int) * (size_t)bn);
+        nt_node_set_arr(nt, stmts, "body", nb2, nh + bn);
+        free(nb2);
+      }
+      free(hoist);
+      bb = nt_arr(nt, stmts, "body", &bn);
+    }
+    free(gone);
     for (int i = 0; i < bn; i++) {
       int st = bb[i], is_mod = 0;
       if (nt_kind(nt, st) != NK_ModuleNode || !bce_target(nt, nt_ref(nt, st, "constant_path"), &is_mod) || !is_mod) continue;

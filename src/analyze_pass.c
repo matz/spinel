@@ -20055,6 +20055,7 @@ int desugar_class_eval_value(Compiler *c) {
   int changed = 0;
   int n0 = nt->count;
   int *calls, ncalls = an_calls_named_if(c, is_eval_exec_family, n0, &calls);
+  int *parent_map = NULL;
   int own_ie = -1;
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
@@ -20072,13 +20073,47 @@ int desugar_class_eval_value(Compiler *c) {
     if (site < 0 && !nt_is_const_ref_kind(rk)) continue;
     const char *cname = site >= 0 ? c->classes[site].name : key_name(c, recv);
     int rci = site >= 0 ? site : cname ? const_node_class_index(c, recv) : -1;
-    if (rci < 0) continue;
+    /* (a builtin class's own constant: the body runs with it as self, no program class stands for it) */
+    int core_recv = rci < 0 && !ie && site < 0 && cname && const_recv_core_class(c, recv) >= 0;
+    if (rci < 0 && !core_recv) continue;
     if (ie && call_target(c, id, rci, nm, CT_CMETHOD, NULL) >= 0) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     int body = nt_ref(nt, blk, "body");
     if (body < 0) continue;
-    if (nt_subtree_has_kind(nt, body, NK_DefNode)) continue;   /* reopen path */
+    if (nt_subtree_has_kind(nt, body, NK_DefNode)) {   /* reopen path */
+      /* ...whose value, where the call stands as one, is the Symbol of the last def:
+         `(K.class_eval { defs }; :name)`, the call a statement as it is alone */
+      int bn2 = 0;
+      const int *bb2 = nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn2) : NULL;
+      if (ie || !bb2 || bn2 < 1 || nt_kind(nt, bb2[bn2 - 1]) != NK_DefNode || class_eval_reopen_class(c, id, -1) < 0) continue;
+      const char *dn = nt_str(nt, bb2[bn2 - 1], "name");
+      if (!dn) continue;
+      if (!parent_map) parent_map = an_parent_map(nt);
+      int par = parent_map && id < n0 ? parent_map[id] : -1;
+      if (par < 0 || nt_kind(nt, par) == NK_ParenthesesNode) continue;
+      if (nt_kind(nt, par) == NK_StatementsNode) {
+        int pn = 0; const int *pb = nt_arr(nt, par, "body", &pn);
+        if (!pn || pb[pn - 1] != id) continue;
+        int gp = parent_map[par];
+        if (gp >= 0 && nt_kind(nt, gp) == NK_ParenthesesNode) continue;
+        /* (the last statement of a body: the value is the body's, which a program, a class body or a
+           def's unused tail does not read: leave it to the reopen when no def or block takes it) */
+        if (gp < 0 || nt_kind(nt, gp) == NK_ProgramNode || nt_is_class_or_mod_kind(nt_kind(nt, gp))) continue;
+      }
+      int sy = nt_new_node(nt, "SymbolNode"), st = nt_new_node(nt, "StatementsNode"), pr = nt_new_node(nt, "ParenthesesNode");
+      if (sy < 0 || st < 0 || pr < 0) continue;
+      nt_node_set_str(nt, sy, "value", dn);
+      int items[2] = { id, sy };
+      nt_node_set_arr(nt, st, "body", items, 2);
+      nt_node_set_ref(nt, pr, "body", st);
+      nt_replace_child(nt, par, id, pr);
+      comp_grow_node_arrays(c);
+      comp_stamp_nodes_from(c, sy, id);
+      c->nscope[pr] = c->nscope[id]; c->nscope[st] = c->nscope[id];
+      changed = 1;
+      continue;
+    }
     if (ie && (nt_subtree_has_kind(nt, body, NK_AliasMethodNode) || nt_subtree_has_kind(nt, body, NK_UndefNode) ||
                an_subtree_has_ivar(nt, body, 0) || !self_calls_on_class(c, body, rci, 0))) continue;
     /* (a next, break or redo of the block's own binds to no loop once the
@@ -20162,6 +20197,7 @@ int desugar_class_eval_value(Compiler *c) {
     changed = 1;
   }
   free(calls);
+  free(parent_map);
   return changed;
 }
 

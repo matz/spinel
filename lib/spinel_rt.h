@@ -17058,8 +17058,6 @@ static SP_ALWAYS_INLINE inline sp_String *sp_strface_h_bytes(const char *s) {
   }
   return sp_String_new_shared(s);
 }
-static inline const char *sp_strface_b_self(const char *s) { return s; }
-static inline const char *sp_strface_b_of(sp_String *h) { return sp_String_cstr_nil(h); }
 /* bytes held across a block that are a live payload's (a view a bound read
    answered, marker 0xfd, of a handle that is not frozen) are copied: the
    handle can change under the hold (`s.concat(s, s)` reads s after the first
@@ -17073,7 +17071,6 @@ static inline sp_RbVal sp_strface_box_h(sp_String *h) { return h ? sp_box_obj(h,
    be a statement expression of its own with labels in it, and it is as long
    as an emitter made it) */
 /* (a bare 0 an emitter writes for nil is an int to _Generic: the zf arm) */
-static inline const char *sp_strface_zero_b(int z) { (void)z; return NULL; }
 static inline sp_RbVal sp_strface_zero_box(int z) { (void)z; return sp_box_nil(); }
 static inline sp_String *sp_strface_h_box(sp_RbVal v) { return sp_poly_nil_p(v) ? NULL : sp_poly_as_strbuf(v); }
 static inline sp_RbVal sp_strface_box_self(sp_RbVal v) { return v; }
@@ -17081,7 +17078,6 @@ static inline sp_RbVal sp_strface_box_self(sp_RbVal v) { return v; }
    s : NULL` or a raise arm's `(raise, NULL)`, has type void *. */
 #define SP_ONE_FACE(x, hf, bf, zf, rf) ({ __auto_type _sp_fv = (x); \
   _Generic(_sp_fv, sp_String *: hf, sp_RbVal: rf, int: zf, long: zf, long long: zf, default: bf)(_sp_fv); })
-#define SP_STR_B(x) SP_ONE_FACE(x, sp_strface_b_of, sp_strface_b_self, sp_strface_zero_b, sp_strface_b_box)
 /* SP_STR_BOX is what the emitters have left that cannot say a String's face where they box it, each waiting for an arm
    face fact (the plan seen before an arm is emitted is not the plan it is emitted under: an alias, a reopening reached
    late): the builtin default arm of a boxed dispatch (emit_builtin_arm_boxed), the class-value arms

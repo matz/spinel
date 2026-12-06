@@ -2155,7 +2155,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     if (!qm && argc == 1 && sp_streq(nt_str(nt, recv, "name"), "Socket") && sp_feature_required("socket")) {
       TyKind st = repr_as_ty(c, argv[0]);
       buf_puts(b, "sp_sock_const_defined(");
-      if (st == TY_STRING) { buf_puts(b, "SP_STR_B("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
+      if (st == TY_STRING) emit_expr(c, argv[0], b);
       else if (st == TY_SYMBOL) { buf_puts(b, "sp_sym_to_s("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
       else { buf_puts(b, "sp_poly_to_s("); emit_boxed(c, argv[0], b); buf_puts(b, ")"); }
       buf_puts(b, ")");
@@ -3021,7 +3021,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
                callback or a trap could grow the String and free the buffer,
                so elsewhere C reads a copy, as the default mode's read is) */
             else if (!c->ffi_str_raw[argv[ai]] && strbuf_slot_has(c, argv[ai])) {
-              buf_puts(&call_buf, "sp_str_dup(SP_STR_B("); emit_expr(c, argv[ai], &call_buf); buf_puts(&call_buf, "))");
+              buf_puts(&call_buf, "sp_str_dup("); emit_expr(c, argv[ai], &call_buf); buf_puts(&call_buf, ")");
             }
             else {
               /* An UNKNOWN argument lowers to the gate's raise token, an
@@ -5411,7 +5411,7 @@ static int cls_value_object_default(Compiler *c, int id, int recv, const char *n
     free(box.p);
   }
   else if (slot == TY_STRING && !slot_h && repr_of_ret(c, os).handle)
-    buf_printf(b, "SP_STR_B(%s)", cb.p ? cb.p : "");
+    buf_printf(b, "sp_strbuf_read(%s)", cb.p ? cb.p : "");
   else buf_puts(b, cb.p ? cb.p : "");
   if (apre.p && apre.p[0]) buf_puts(b, "; }");
   free(apre.p);
@@ -7922,8 +7922,9 @@ static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTa
      site's slot wants one: nil in that slot's type */
   Repr want_repr = repr_of(c, id);
   TyKind want3 = want_repr.as_ty;
-  /* (emitted as a builtin default arm, the root method's String stays its handle for the box that takes either face) */
-  int want3_h = want3 == TY_STRING && (repr_native_call_handle(c, id) ||
+  /* (a call read as its handle keeps the root method's String handle; emitted as a builtin default arm, too, for the
+     box that takes either face) */
+  int want3_h = want3 == TY_STRING && (native_handle_wanted(c, id) || call_lifted_reads_bytes(c, id) ||
                                        (view_builtin_arm_call(id) && repr_method_ret_is_handle(&c->scopes[mi])));
   int void3 = method_is_void(&c->scopes[mi]) && !ty_is_nil_void_or_unknown(want3);
   if (void3) buf_puts(b, "(");
@@ -7999,6 +8000,8 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         if (oc_mi >= 0) {
           if (core_reopen_calls_proc_form(oc_cn) && emit_reopen_block_call(c, id, recv, oc_mi, NULL, b)) return 1;
           if (g_plan_check) ucall_observe(c, id, oc_mi, oc_ci, 0);
+          int wrap_b = reopen_ret_reads_bytes(c, id, oc_mi);
+          if (wrap_b) buf_puts(b, "sp_strbuf_read(");
           size_t at = b->len;
           /* the method's own name: an alias's call names the method it
              resolved to */
@@ -8007,6 +8010,7 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
           /* a method taking `&block` takes the call's block, or NULL (#7200) */
           emit_callee_block_arg(c, id, &c->scopes[oc_mi], b);
           buf_puts(b, open ? "); })" : ")");
+          if (wrap_b) buf_puts(b, ")");
           return 1;
         }
       }
@@ -8018,11 +8022,14 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       if (hc_mi >= 0 && emit_reopen_block_call(c, id, recv, hc_mi, NULL, b)) return 1;
       if (hc_mi >= 0) {
         if (g_plan_check) ucall_observe(c, id, hc_mi, hc_ci, 0);
+        int wrap_b = reopen_ret_reads_bytes(c, id, hc_mi);
+        if (wrap_b) buf_puts(b, "sp_strbuf_read(");
         size_t at = b->len;
         buf_printf(b, "%s(", mc_method(c, &c->scopes[hc_mi]));
         int open = emit_reopen_recv_args(c, id, hc_mi, recv, 1, NULL, at, b);
         emit_trailing_blk_arg(c, &c->scopes[hc_mi], id, -1, b);
         buf_puts(b, open ? "); })" : ")");
+        if (wrap_b) buf_puts(b, ")");
         return 1;
       }
     }
@@ -8044,11 +8051,14 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
                                (rt == TY_STR_ARRAY) ? "sp_box_str_array" :
                                (rt == TY_FLOAT_ARRAY) ? "sp_box_float_array" : "sp_box_poly_array";
           if (emit_reopen_block_call(c, id, recv, oc_mi2, box_fn, b)) return 1;
+          int wrap_b = reopen_ret_reads_bytes(c, id, oc_mi2);
+          if (wrap_b) buf_puts(b, "sp_strbuf_read(");
           size_t at = b->len;
           buf_printf(b, "%s(", mc_method(c, &c->scopes[oc_mi2]));
           int open = emit_reopen_recv_args(c, id, oc_mi2, recv, 1, box_fn, at, b);
           emit_trailing_blk_arg(c, &c->scopes[oc_mi2], id, -1, b);
           buf_puts(b, open ? "); })" : ")");
+          if (wrap_b) buf_puts(b, ")");
           return 1;
         }
       }

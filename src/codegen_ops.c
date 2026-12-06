@@ -165,16 +165,9 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
   for (const char *p = tmpl; *p; p++) {
     const char *tk = p[0] == '$' && p[1] ? strchr(tnames, p[1]) : NULL;
     if (p[0] == '$' && p[1] == 'r') {
-      /* (one-String mode: a String row's receiver is its bytes face,
-         whichever face its text has -- an `a || b` of handles) */
       int rface = x->rt == TY_STRING;
       if (!r && x->rtext) {
-        /* The ordinary bytes view of a native call has already read
-           its handle. A held temp may still be a handle itself. */
-        int read = rface && x->recv >= 0 && !arg_ran_first(x->recv, 0) &&
-                   repr_as_ty(c, x->recv) == TY_STRING && repr_native_call_handle(c, x->recv);
-        if (rface && !read) { Buf fb; memset(&fb, 0, sizeof fb); buf_printf(&fb, "SP_STR_B(%s)", x->rtext); r = fb.p; }
-        else r = sp_xstrdup(x->rtext);
+        r = sp_xstrdup(x->rtext);
         buf_puts(b, r);
       }
       else if (!r) {
@@ -261,7 +254,7 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
       /* a String Array's element is its handle: the node's text where it
          is the raw read, else the bytes */
       else if (typed_elem_is_handle(x->rt) && !typed_elem_read_raw(x->rt, x->id))
-        buf_puts(b, p[1] == '<' ? "SP_STR_B(" : ")");
+        buf_puts(b, p[1] == '<' ? "sp_strbuf_read(" : ")");
       p++;
     }
     /* `$[` ... `$]`: a row answering the plain value, lifted (sp_oint_of)
@@ -753,7 +746,10 @@ int emit_builtin_handle_call(Compiler *c, int id, Buf *b) {
   if (explicit_kernel) { buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), "); }
   Repr r = repr_of(c, id);
   int box = !native_handle_wanted(c, id) && r.kind == RK_BOXED;
+  /* (the row's handle read as its bytes where the call is: no native handle asked for) */
+  int wrap_b = !box && call_handle_read_as_bytes(c, id);
   if (box) buf_puts(b, "sp_strface_box_h(");
+  else if (wrap_b) buf_puts(b, "sp_strbuf_read(");
   TyKind rt = op->recv == BOP_BOXED_FALLBACK ? TY_POLY : op->recv;
   BopCtx x = { id, recv, argc, rt, op->name, op, NULL, 0 };
   if (!emit_selected_op(c, &x, g_arm.send_split != id, b)) {
@@ -762,7 +758,7 @@ int emit_builtin_handle_call(Compiler *c, int id, Buf *b) {
     view_unwind(mark);
     return 0;
   }
-  if (box) buf_puts(b, ")");
+  if (box || wrap_b) buf_puts(b, ")");
   if (explicit_kernel) buf_puts(b, ")");
   return 1;
 }
@@ -780,7 +776,7 @@ int emit_builtin_boxed_fallback(Compiler *c, int id, int recv, const char *name,
   TyKind result = bop_native_result(op, TY_POLY);
   BopCtx x = { id, recv, argc, TY_POLY, name, op, rtext, 0 };
   if (ret_h ? (slot == TY_STRING && slot_h) : (!slot_h && result == slot)) return emit_selected_op(c, &x, 0, b);
-  if (ret_h) buf_puts(b, slot == TY_POLY ? "sp_strface_box_h(" : "SP_STR_B(");
+  if (ret_h) buf_puts(b, slot == TY_POLY ? "sp_strface_box_h(" : "sp_strbuf_read(");
   else buf_puts(b, slot_h ? "sp_poly_as_strbuf(" : "sp_poly_to_s(");
   emit_selected_op(c, &x, 0, b);
   buf_puts(b, ")");
@@ -836,7 +832,7 @@ int emit_builtin_kernel_dispatch_arm(Compiler *c, int id, const char *name, TyKi
   if (read) {
     Buf arm = {0};
     int emitted = emit_selected_op(c, &x, 0, &arm);
-    if (emitted) buf_printf(b, "SP_STR_B(%s)", arm.p);
+    if (emitted) buf_printf(b, "sp_strbuf_read(%s)", arm.p);
     free(arm.p);
     return emitted;
   }

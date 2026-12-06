@@ -11434,6 +11434,14 @@ static int dsend_recv_local_ok_leaf(const VpLeaf *lf, void *ud) {
   case NK_IntegerNode: case NK_FloatNode: case NK_SymbolNode: case NK_StringNode: case NK_NilNode:
   case NK_TrueNode: case NK_FalseNode:
     return 0;
+  /* (`(w ||= s)`: the variable's old value, a read of it; the value
+     written is a leaf of its own, as a plain write's is) */
+  case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode:
+  case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode:
+  case NK_GlobalVariableOrWriteNode: case NK_GlobalVariableAndWriteNode:
+  case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode:
+    *w->runs = 1;
+    return 0;
   case NK_CallNode: {
     const char *nm = nt_str(w->nt, n, "name");
     *w->runs = 1;
@@ -11455,7 +11463,7 @@ static int dsend_recv_local_ok_leaf(const VpLeaf *lf, void *ud) {
 static int dsend_recv_local_ok(Compiler *c, const NodeTable *nt, int n, int *runs) {
   if (n < 0) return 0;
   DsendLocalOk w = { c, nt, n, runs, 1 };
-  for_each_value_position(nt, n, VPS_ALL | VP_AND_LEFT, dsend_recv_local_ok_leaf, &w);
+  for_each_value_position(nt, n, VPS_ALL | VP_AND_LEFT | VP_WRITES, dsend_recv_local_ok_leaf, &w);
   return w.ok;
 }
 
@@ -12405,8 +12413,12 @@ static int desugar_dynamic_send_inner(Compiler *c) {
        receiver becomes the sequence that sets the local, run ahead of the
        name and the arguments. A receiver whose type is known not to be a
        String or boxed takes none (its arms take no handle from it); one
-       not yet typed does. */
-    if (narm > 0 && (drt == TY_STRING || drt == TY_POLY || drt == TY_UNKNOWN)) {
+       not yet typed does, and so does one typed nil so far: asked ahead
+       of the fixpoint, `(w = o; w = nil if c; w)` names only the nil
+       while o, a parameter, is not typed yet, and its arms shared the
+       sequence itself, whose last value a String arm's handle step
+       rewrote into its own call. */
+    if (narm > 0 && (drt == TY_STRING || drt == TY_POLY || drt == TY_UNKNOWN || drt == TY_NIL)) {
       char tname[64]; snprintf(tname, sizeof tname, "__dsr_%s", comp_node_tag(c, id));
       int tw = nt_new_node(nt, "LocalVariableWriteNode"), tp = nt_new_node(nt, "LocalVariableReadNode");
       int ta = nt_new_node(nt, "LocalVariableReadNode");

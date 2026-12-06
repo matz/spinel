@@ -1808,13 +1808,11 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       TyKind cs_vt = repr_of(c, argv[1]).as_ty;
       Repr cv_r = cv ? repr_of_slot(c, cv) : (Repr){ .kind = RK_NONE, .as_ty = TY_UNKNOWN };
       TyKind cv_st = cv ? cv_r.as_ty : TY_UNKNOWN;
-      /* (one-String mode: a String of the other face, through SP_STR_HDL) */
-      const char *cs_face = !cv ? NULL
-                          : cv_r.handle && cs_vt == TY_STRING ? "SP_STR_HDL(" : NULL;
-      if (cv && cv->type != TY_UNKNOWN && (cs_vt == cv_st || cs_face)) {
-        buf_printf(b, "(cst_%s = %s", cs_key, cs_face ? cs_face : "");
-        emit_expr(c, argv[1], b);
-        if (cs_face) buf_puts(b, ")");
+      int cs_hdl = cv && cv_r.handle && cs_vt == TY_STRING;
+      if (cv && cv->type != TY_UNKNOWN && (cs_vt == cv_st || cs_hdl)) {
+        buf_printf(b, "(cst_%s = ", cs_key);
+        if (cs_hdl) emit_strbuf_handle_of(c, argv[1], b);
+        else emit_expr(c, argv[1], b);
         if (const_has_flag(cv)) buf_printf(b, ", cst_%s__set = 1", cs_key);
         buf_printf(b, ", cst_%s)", cs_key);
         return 1;
@@ -4946,7 +4944,7 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
         buf_printf(b, "(%s = ", ref);
         if (ct == TY_POLY) emit_boxed(c, argv[1], b);
         /* (a slot that holds a String's handle takes the String's) */
-        else if (ct_h) { buf_puts(b, "SP_STR_HDL("); emit_expr(c, argv[1], b); buf_puts(b, ")"); }
+        else if (ct_h) emit_strbuf_handle_of(c, argv[1], b);
         /* (an Integer or Float slot that holds its nil takes the value's oint) */
         else if (cvar_is_oint(c, ccid, cvi)) emit_oint_expr(c, argv[1], ct, b);
         else emit_expr(c, argv[1], b);
@@ -5615,7 +5613,7 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
    a handle (a `.to_s` on it), the handle of that name */
 static int cls_reader_handle_open(Compiler *c, int id, const char *name, Buf *b) {
   if (!native_handle_wanted(c, id)) return 0;
-  buf_puts(b, is_class_name_name(name) ? "SP_STR_HDL(sp_str_frozen_name(" : "SP_STR_HDL((");
+  buf_puts(b, is_class_name_name(name) ? "sp_strface_h_bytes(sp_str_frozen_name(" : "sp_strface_h_bytes((");
   return 1;
 }
 
@@ -6673,7 +6671,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
                          tk9, is_inspect_name(name), tr9, tr9, comp_class_reader_fn(c, name, 1), tk9);
             }
             else if (slot9 == TY_POLY) buf_printf(b, "_t%d = sp_box_str_new(%s); break;", tr9, nb);
-            else if (slot9_h) buf_printf(b, "_t%d = SP_STR_HDL(%s); break;", tr9, nb);
+            else if (slot9_h) buf_printf(b, "_t%d = sp_strface_h_bytes(%s); break;", tr9, nb);
             else buf_printf(b, "_t%d = %s; break;", tr9, nb);
           }
           else if (!rdef9 && is_name_reader(name) &&

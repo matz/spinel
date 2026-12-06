@@ -193,7 +193,7 @@ static void emit_io_line_args_spread(Compiler *c, const int *argv, int argc, int
   if (kwh >= 0) emit_poly_kw_all(c, kwh, th, any, 1, b);
   buf_printf(b, "const char *_t%d = NULL; SP_GC_ROOT_STR(_t%d); ", ls, ls);
   if (who)
-    buf_printf(b, "sp_int _t%d = 0; sp_bool _t%dz = sp_io_line_args(_t%d, &_t%d, &_t%d, \"%s\"); _t%d = SP_STR_BC(_t%d); ",
+    buf_printf(b, "sp_int _t%d = 0; sp_bool _t%dz = sp_io_line_args(_t%d, &_t%d, &_t%d, \"%s\"); _t%d = sp_strface_bc_bytes(_t%d); ",
                ll, ll, tpa, ls, ll, who, ls, ls);
   else
     buf_printf(b, "sp_oint _t%d = sp_io_gets_args(_t%d, &_t%d); ", ll, tpa, ls);
@@ -2542,7 +2542,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
       else {
         Buf esep, elim, echomp; memset(&esep, 0, sizeof esep); memset(&elim, 0, sizeof elim); memset(&echomp, 0, sizeof echomp);
         gets_sep_arg_texts(c, argv, argc, 1, &esep, &elim, &echomp);
-        buf_printf(b, "const char *_t%d = SP_STR_BC(%s); SP_GC_ROOT_STR(_t%d); sp_int _t%d = %s; sp_bool _t%d = %s;",
+        buf_printf(b, "const char *_t%d = sp_strface_bc_bytes(%s); SP_GC_ROOT_STR(_t%d); sp_int _t%d = %s; sp_bool _t%d = %s;",
                    ls, esep.p, ls, ll, elim.p, lc, echomp.p);
         free(esep.p); free(elim.p); free(echomp.p);
         /* an Integer argument is the limit (gets_sep_arg_texts), and 0 is

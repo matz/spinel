@@ -38143,7 +38143,7 @@ static int array_hash_reopen_mi(Compiler *c, int id, TyKind rt, const char *nm, 
 static int emit_array_hash_reopen_call(Compiler *c, int id, int recv, TyKind rt, const char *nm, int keep_handle, Buf *b) {
   int aci = -1, ami = array_hash_reopen_mi(c, id, rt, nm, &aci);
   if (ami < 0) return 0;
-  if (c->scopes[ami].yields && emit_reopen_block_call(c, id, recv, ami, NULL, b)) return 1;
+  if (c->scopes[ami].yields && emit_reopen_block_call(c, id, recv, ami, NULL, b)) return 2;
   if (g_plan_check) ucall_observe(c, id, ami, aci, 0);
   int wrap_b = !keep_handle && repr_method_ret_is_handle(&c->scopes[ami]) &&
                !native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id);
@@ -38568,7 +38568,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
           view_pop(c, pv);
           if (done) {
             const char *t = rb.p ? rb.p : "sp_box_nil()";
-            if (mret == cr.as_ty && !slot_box) buf_puts(b, t);
+            if (done == 2 || (mret == cr.as_ty && !slot_box)) buf_puts(b, t);
             else if (slot_box) { if (mret == TY_POLY) buf_puts(b, t); else emit_boxed_ret_call(c, &c->scopes[lmi], t, b); }
             else emit_unbox_text(c, cr.as_ty, t, b);
             free(rb.p);

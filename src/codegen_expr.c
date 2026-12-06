@@ -7313,7 +7313,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
         buf_printf(b, "sp_String *_t%d = sp_%sHash_get%s%s(_t%d, %s);", tc2, hn, rs, typed_elem_store_sfx(irt), ta2, rk);
         buf_printf(b, " if (%s_t%d) { ", is_or2 ? "!" : "", tc2);
         Buf vpre = {0}, rvb = {0}, *svp = cg_pre_capture(&vpre);
-        emit_strbuf_handle_of(c, iv, &rvb);
+        emit_typed_elem_value(c, iv, irt, &rvb);
         cg_pre_restore(svp);
         buf_drain_to(&vpre, b);
         buf_printf(b, "_t%d = %s", tc2, rvb.p ? rvb.p : "(sp_String *)NULL");

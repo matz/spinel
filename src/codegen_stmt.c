@@ -3077,6 +3077,28 @@ void emit_strbuf_ivar_plus(Compiler *c, int value, const char *ref, Buf *b) {
              tb, vval.p ? vval.p : "NULL", tb, th, th, tb);
   free(vval.p);
 }
+/* Stage the RHS argument for a user-defined compound operator (`x op= rhs`)
+   into a temp in g_pre matching the operator's first parameter representation,
+   rendering the RHS into a side buffer first so any hoisted temps land cleanly
+   ahead of the declaration. */
+static int emit_obj_op_assign_rhs(Compiler *c, Scope *ms, int rhs) {
+  LocalVar *p = ms->nparams >= 1 ? scope_local(ms, ms->pnames[0]) : NULL;
+  Repr pr = p ? repr_of_slot(c, p) : repr_of(c, rhs);
+  TyKind pt = pr.as_ty;
+  int pt_h = pr.handle;
+  int atmp = ++g_tmp;
+  Buf rv; memset(&rv, 0, sizeof rv);
+  if (pt == TY_POLY && repr_of(c, rhs).kind != RK_BOXED) emit_boxed(c, rhs, &rv);
+  else if (pt_h && (ty_is_string(repr_of(c, rhs).as_ty) || repr_of(c, rhs).as_ty == TY_NIL ||
+                    repr_of(c, rhs).kind == RK_BOXED))
+    emit_strbuf_handle_of(c, rhs, &rv);
+  else emit_expr(c, rhs, &rv);
+  emit_indent(g_pre, g_indent);
+  if (pt_h) emit_ctype(c, pt, g_pre); else emit_bytes_ctype(c, pt, g_pre);
+  buf_printf(g_pre, " _t%d = %s;\n", atmp, rv.p ? rv.p : "");
+  free(rv.p);
+  return atmp;
+}
 static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
                               const char *lval) {
   const NodeTable *nt = c->nt;
@@ -3216,17 +3238,8 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
     int mi2 = call_target(c, id, cid2, op, 0, &ml);
     if (mi2 >= 0) {
       Scope *ms2 = &c->scopes[mi2];
-      LocalVar *p2 = ms2->nparams >= 1 ? scope_local(ms2, ms2->pnames[0]) : NULL;
       const char *rd = lv_op_assign_src(c, lval, t, cap, rtn, sizeof rtn);
-      int atmp2 = ++g_tmp;
-      TyKind p2t = p2 ? p2->type : repr_of(c, v).as_ty;
-      emit_indent(g_pre, g_indent);
-      emit_bytes_ctype(c, p2t, g_pre);
-      buf_printf(g_pre, " _t%d = ", atmp2);
-      /* box the rhs when the operator's param widened to poly (promote mode) */
-      if (p2t == TY_POLY && repr_of(c, v).kind != RK_BOXED) emit_boxed(c, v, g_pre);
-      else emit_expr(c, v, g_pre);
-      buf_puts(g_pre, ";\n");
+      int atmp2 = emit_obj_op_assign_rhs(c, ms2, v);
       buf_printf(b, "%s = %s((sp_%s *)%s, _t%d);\n",
                  lval, mc_method(c, ms2),
                  c->classes[ml.def_class].c_name, rd, atmp2);
@@ -7747,6 +7760,15 @@ static int when_boxed_arm_gone(Compiler *c, int cond, int k) {
   return c->classes[k].instantiated &&
          !c->classes[k].is_native_class && !comp_class_is_module(c, &c->classes[k]) && when_eqq_gone(c, cond, k);
 }
+/* Pass a `case` subject `subj` of type `pt` (expression-face bytes for
+   TY_STRING) to a `===` method's first parameter `wp`, adapting to its
+   handle slot or boxing for a poly parameter. */
+static void emit_eqq_subj_arg(Compiler *c, LocalVar *wp, TyKind pt, const char *subj, Buf *b) {
+  int raw = wp && wp->type == pt && pt != TY_POLY;
+  if (raw && pt == TY_STRING && repr_of_slot(c, wp).handle) buf_printf(b, "sp_strface_h_bytes(%s)", subj);
+  else if (raw || pt == TY_POLY) buf_puts(b, subj);
+  else emit_boxed_bytes_text(c, pt, subj, b);
+}
 static void emit_when_boxed_user_arms(Compiler *c, int cond, int t, TyKind pt, int tpw, Buf *b) {
   for (int k = 0; k < c->nclasses; k++) {
     if (when_boxed_arm_gone(c, cond, k)) {
@@ -7773,8 +7795,7 @@ static void emit_when_boxed_user_arms(Compiler *c, int cond, int t, TyKind pt, i
     buf_puts(b, ws->ret == TY_POLY ? "sp_poly_truthy(" : ret_ptr ? "(NULL != " : "(");
     buf_puts(b, mc_method(c, ws));
     buf_printf(b, "((sp_%s *)_t%d.v.p, ", c->classes[wdef].c_name, tpw);
-    if (raw || pt == TY_POLY) buf_printf(b, "_t%d", t);
-    else { char sref[24]; snprintf(sref, sizeof sref, "_t%d", t); emit_boxed_bytes_text(c, pt, sref, b); }
+    { char sref[24]; snprintf(sref, sizeof sref, "_t%d", t); emit_eqq_subj_arg(c, wp, pt, sref, b); }
     buf_puts(b, ")) : ");
   }
 }
@@ -7797,8 +7818,7 @@ int emit_class_cmethod_eqq(Compiler *c, int ci, const char *subj, TyKind pt, int
   Buf cl; memset(&cl, 0, sizeof cl);
   buf_printf(&cl, "%s(", mc_method(c, ws));
   buf_puts(&cl, emit_cmethod_self_cls_arg(c, mi, ci, cls, &cl));
-  if (raw || pt == TY_POLY) buf_puts(&cl, subj);
-  else emit_boxed_bytes_text(c, pt, subj, &cl);
+  emit_eqq_subj_arg(c, wp, pt, subj, &cl);
   /* (the optional parameters take their plain defaults) */
   for (int i = 1; i < ws->nparams; i++) { buf_puts(&cl, ", "); emit_arg_or_default(c, ws, i, -1, &cl); }
   buf_puts(&cl, ")");
@@ -15800,7 +15820,7 @@ static int masgn_el_fresh_array(Compiler *c, int mw, int tgt, TyKind vt, int *ba
 /* Whether target tgt writes into a handle-backed String slot (where unboxing
    a boxed sp_RbVal via sp_poly_as_strbuf can allocate a fresh sp_String). */
 static int masgn_slot_is_handle(Compiler *c, int id, int tgt) {
-  if (nt_kind(c->nt, tgt) == NK_CallTargetNode) return (masgn_attr_slot_type(c, tgt == TY_STRING));
+  if (nt_kind(c->nt, tgt) == NK_CallTargetNode) return masgn_attr_slot_type(c, tgt) == TY_STRING;
   HolderRef h;
   return masgn_holder(c, id, tgt, &h) && h.r.handle;
 }
@@ -19406,25 +19426,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
       int imi = call_target(c, id, icid, op, 0, &ml);
       if (imi >= 0) {
         Scope *ims = &c->scopes[imi];
-        LocalVar *ip = ims->nparams >= 1 ? scope_local(ims, ims->pnames[0]) : NULL;
-        int iatmp = ++g_tmp;
-        int ival = nt_ref(nt, id, "value");
-        Repr ipr = ip ? repr_of_slot(c, ip) : repr_of(c, ival);
-        TyKind ipt = ipr.as_ty;
-        int ipt_h = ipr.handle;
-        /* render the value into a side buffer FIRST: an RHS that is itself a
-           call hoists its own argument temps through g_pre, and emitting it
-           while this declaration line is half-written spliced those
-           statements into the initializer (#4204) */
-        Buf irv; memset(&irv, 0, sizeof irv);
-        /* box the rhs when the operator's param widened to poly (promote mode) */
-        if (ipt == TY_POLY && repr_of(c, ival).kind != RK_BOXED) emit_boxed(c, ival, &irv);
-        else if (ipt_h && ty_is_string(repr_of(c, ival).as_ty)) emit_strbuf_handle_of(c, ival, &irv);
-        else emit_expr(c, ival, &irv);
-        emit_indent(g_pre, g_indent);
-        { if (ipt_h) emit_ctype(c, ipt, g_pre); else emit_bytes_ctype(c, ipt, g_pre); }
-        buf_printf(g_pre, " _t%d = %s;\n", iatmp, irv.p ? irv.p : "");
-        free(irv.p);
+        int iatmp = emit_obj_op_assign_rhs(c, ims, nt_ref(nt, id, "value"));
         buf_printf(b, "%s = %s((sp_%s *)%s, _t%d);\n",
                    ref, mc_method(c, ims),
                    c->classes[ml.def_class].c_name, ref, iatmp);

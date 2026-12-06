@@ -5286,6 +5286,7 @@ void emit_coerce(Compiler *c, int node, TyKind slot, int how, const char *what, 
     Buf vb; memset(&vb, 0, sizeof vb);
     emit_expr(c, node, &vb);
     if (slot == TY_TIME) buf_printf(b, "sp_poly_as_time_chk(%s)", vb.p ? vb.p : "sp_box_nil()");
+    else if (slot == TY_STRING) buf_printf(b, "sp_poly_arg_str_handle_nil(%s)", vb.p ? vb.p : "sp_box_nil()");
     else emit_unbox_nilable_text(c, slot, vb.p ? vb.p : "sp_box_nil()", b);
     free(vb.p);
     RCC(CF_CHECKED_UNBOX);

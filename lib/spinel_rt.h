@@ -3387,6 +3387,9 @@ static SP_INLINE sp_String *sp_poly_arg_str_handle(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0) return sp_poly_arg_str_obj(v);
   return sp_String_new_shared(sp_poly_arg_str_chk(v));
 }
+static SP_INLINE sp_String *sp_poly_arg_str_handle_nil(sp_RbVal v) {
+  return sp_poly_nil_p(v) ? NULL : sp_poly_arg_str_handle(v);
+}
 /* An ENV argument uses the original String or its implicit conversion. */
 sp_RbVal sp_env_store_arg(sp_RbVal value);
 

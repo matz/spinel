@@ -8016,6 +8016,10 @@ int emit_predicate_expr(Compiler *c, int id, Buf *b) {
       if (sp_streq(k, "Str"))
         buf_printf(g_pre, " lv_%s = %ssp_StrArray_get_e(_t%d, _t%d)%s;\n",
                    p0, str_handle_face_open(pbt_h), trecv, ti, str_handle_face_close(pbt_h));
+      else if (rr.elem == TY_POLY) {
+        buf_puts(g_pre, " ");
+        emit_block_param_from_boxed(c, p0, pbt, es_pr, g_pre);
+      }
       else
         buf_printf(g_pre, " lv_%s = %s%s%s;\n",
                    p0, str_bytes_face_open(pbt_h), es_pr, str_bytes_face_close(pbt_h));
@@ -9339,7 +9343,7 @@ void emit_rest_pack_typed(Compiler *c, TyKind at, int from, int pos_argc, const 
     int held = 0;
     const char *esfx = nil_store_sfx(c, k, argv[i]);
     if (esfx[0] && at != TY_STR_ARRAY) emit_elem_store_value(c, k, argv[i], &el);
-    else if (repr_of(c, argv[i]).untyped) emit_unresolved_coerced(c, argv[i], ty_array_elem(at), &el);
+    else if (repr_of(c, argv[i]).untyped) emit_unresolved_coerced_bytes(c, argv[i], ty_array_elem(at), &el);
     else held = emit_typed_elem_coerce(c, argv[i], at, "a rest parameter's element", &el);
     buf_printf(b, " sp_%sArray_push%s(_t%d, ", k, esfx[0] ? esfx : typed_elem_store_sfx(at), t);
     if (esfx[0] || held) buf_puts(b, el.p ? el.p : "");

@@ -6057,7 +6057,7 @@ static void emit_compiler_state_method(Compiler *c, Scope *s, Buf *b) {
     for (int i = 0; i < ci->ncs; i++) {
       const char *nm = ci->cs_names[i], *k = ci->cs_kinds[i];
       buf_printf(b, "  self->iv_%s = ", iv_c(nm));
-      if (sp_streq(k, "str")) emit_str_literal(b, "");
+      if (sp_streq(k, "str")) { buf_puts(b, "sp_strface_h_bytes("); emit_str_literal(b, ""); buf_puts(b, ")"); }
       else if (sp_streq(k, "sa")) buf_puts(b, "sp_StrArray_new()");
       else if (sp_streq(k, "ia")) buf_puts(b, "sp_IntArray_new()");
       else buf_puts(b, "0");
@@ -6075,9 +6075,9 @@ static void emit_compiler_state_method(Compiler *c, Scope *s, Buf *b) {
     for (int i = 0; i < ci->ncs; i++) {
       const char *nm = ci->cs_names[i], *k = ci->cs_kinds[i];
       char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", nm);
-      buf_printf(b, "  lv_buf = sp_%s_ir_emit_%s(self, lv_buf, ", ecn, k);
+      buf_printf(b, "  lv_buf = sp_%s_ir_emit_%s(self, lv_buf, sp_strface_h_bytes(", ecn, k);
       emit_str_literal(b, ivn);
-      buf_printf(b, ", self->iv_%s);\n", iv_c(nm));
+      buf_printf(b, "), self->iv_%s);\n", iv_c(nm));
     }
     buf_puts(b, "  return lv_buf;\n}\n");
   }
@@ -6089,7 +6089,7 @@ static void emit_compiler_state_method(Compiler *c, Scope *s, Buf *b) {
       if (!sp_streq(ci->cs_kinds[i], want)) continue;
       const char *nm = ci->cs_names[i];
       char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", nm);
-      buf_puts(b, "  if (sp_str_eq(lv_name, ");
+      buf_puts(b, "  if (sp_str_eq(sp_strbuf_read(lv_name), ");
       emit_str_literal(b, ivn);
       buf_printf(b, ")) { self->iv_%s = lv_val; }\n", iv_c(nm));
     }

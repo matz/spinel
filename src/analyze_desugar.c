@@ -20,6 +20,14 @@
 #include <limits.h>
 #include <stdlib.h>
 
+/* Does recv, or a call it is made by, carry a block (`y(o) { |v| v }`,
+   `y(o) { |v| [v] }[0]`), or is it a local such a call is written to? */
+static int recv_from_block_call(const NodeTable *nt, int recv) {
+  for (int w = recv; w >= 0 && nt_kind(nt, w) == NK_CallNode; w = nt_ref(nt, w, "receiver"))
+    if (nt_ref(nt, w, "block") >= 0) return 1;
+  return nt_kind(nt, recv) == NK_LocalVariableReadNode;
+}
+
 /* Required-param count of a forwarded callable expression `ex`, or -1 if it
    cannot be determined statically. Chooses the hash-pair calling convention: a
    1-param callable receives the [k,v] pair as one array, a 2-param one is called
@@ -11954,6 +11962,12 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          `const_get` local), and lowered then its only arms were nil's, so
          `pick("A").public_send(name)` raised NoMethodError on A. */
       if ((rt == TY_UNKNOWN || rt == TY_NIL) && g_infer_optimistic) continue;
+      /* A block-carrying call's value is what the method yields back: the
+         types its parameters take widen as the fixpoint reaches the
+         program's other calls (`y(o) { |v| v }` is a String while only
+         a String reaches y, and an object of the program once o does), and a
+         send lowered on the early type had no arm of the later one's. */
+      if (g_infer_optimistic && rt != TY_POLY && !ty_is_object(rt) && recv_from_block_call(nt, recv)) continue;
       no_lit_relower = (!ty_is_untyped(rt) || ndef >= 256);
       if (ty_is_object(rt)) { obj_recv = ty_object_class(rt); nown = dsend_receiver_names(c, obj_recv, 1, &own); }
       else if (ty_is_untyped(rt)) {

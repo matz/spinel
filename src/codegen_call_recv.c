@@ -3992,17 +3992,32 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
   /* fetch_values(i, ...) { |i| fallback }: an out-of-range index takes the
      block's value instead of raising; the mixed result is a poly array. */
   if (sp_streq(name, "fetch_values") && argc >= 1 && nt_ref(nt, id, "block") >= 0 &&
-      nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode) {
+      (nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode ||
+       nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode)) {
     const char *an = (rt == TY_POLY_ARRAY) ? "Poly" : array_kind(rt);
     if (an) {
       int fblk = nt_ref(nt, id, "block");
-      const char *fp0 = block_param_name(c, fblk, 0);
+      int fvarg = nt_kind(nt, fblk) == NK_BlockArgumentNode;
+      const char *fp0 = fvarg ? NULL : block_param_name(c, fblk, 0);
       const char *fp0r = fp0 ? rename_local(fp0) : NULL;
-      int fbody = nt_ref(nt, fblk, "body");
+      int fbody = fvarg ? -1 : nt_ref(nt, fblk, "body");
       int fbn = 0; const int *fbb = fbody >= 0 ? nt_arr(nt, fbody, "body", &fbn) : NULL;
-      int tr = ++g_tmp, to = ++g_tmp;
+      int tr = ++g_tmp, to = ++g_tmp, tpa = -1;
       buf_printf(b, "({ sp_%sArray *_t%d = ", an, tr); emit_expr(c, recv, b);
-      buf_printf(b, "; sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", to, to);
+      /* the receiver is rooted across the fallback calls, as the result is */
+      buf_printf(b, "; SP_GC_ROOT(_t%d); sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", tr, to, to);
+      if (fvarg) {
+        /* a proc handed in (`&b` holding one, or nil): called with each
+           missing index, where a nil one leaves the IndexError */
+        Buf pp; memset(&pp, 0, sizeof pp);
+        int pb = resolve_forwarded_block(c, fblk);
+        const char *fwd = forwarded_real_proc(fblk, pb);
+        if (pb >= 0) { if (!emit_forwarded_proc_arg(c, pb, &pp)) emit_proc_literal(c, pb, &pp); }
+        else buf_puts(&pp, fwd ? fwd : "NULL");
+        tpa = ++g_tmp;
+        buf_printf(b, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", tpa, pp.p ? pp.p : "NULL", tpa);
+        free(pp.p);
+      }
       for (int a = 0; a < argc; a++) {
         int ti = ++g_tmp;
         buf_printf(b, "{ sp_int _t%d = ", ti); emit_int_expr(c, argv[a], b);
@@ -4012,12 +4027,21 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
                    an, tr, ti, ti, ti);
         Buf bind; memset(&bind, 0, sizeof bind);
         if (fp0r) buf_printf(&bind, "lv_%s = _t%d; ", fp0r, ti);
+        if (fvarg) {
+          buf_printf(b, "if (!_t%d) sp_raise_cls(\"IndexError\","
+                        " sp_sprintf(\"index %%lld outside of array bounds: %%lld...%%lld\","
+                        " (long long)_t%d, (long long)-_len, (long long)_len));"
+                        " _sp_proc_poly_args[0] = sp_box_int(_t%d); sp_int _sl[1] = { _t%d };"
+                        " sp_PolyArray_push(_t%d, sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl)); }\nelse { ",
+                     tpa, ti, ti, ti, to, tpa);
+        } else {
         buf_printf(b, "sp_PolyArray_push(_t%d, ", to);
         /* Build the fallback value after binding the missing index; its
            literal setup must stay inside this out-of-range branch. */
         emit_fallback_block_value(c, fbb, fbn, bind.p, 1, "sp_box_nil()", 1, b);
-        free(bind.p);
         buf_puts(b, "); }\nelse { ");
+        }
+        free(bind.p);
         { char getx[96]; typed_elem_getf(getx, sizeof getx, rt, an, "_t%d, _ix", tr);
           buf_printf(b, "sp_PolyArray_push(_t%d, ", to);
           if (rt == TY_POLY_ARRAY) buf_puts(b, getx);
@@ -7501,6 +7525,20 @@ int emit_hash_call(Compiler *c, int id, Buf *b) {
         /* the table is rooted across the keys, as the result already is */
         buf_printf(b, "({ %s _t%d = ", c_type_name(rt), th); emit_recv_rooted(c, recv, th, "SP_GC_ROOT", b);
         buf_printf(b, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", tr, tr);
+        /* a proc handed in (`&b` holding one, or nil): called with each
+           missing key, where a nil one leaves the KeyError */
+        int fvpa = -1;
+        { int fvb0 = is_fetch ? nt_ref(nt, id, "block") : -1;
+          if (fvb0 >= 0 && nt_kind(nt, fvb0) == NK_BlockArgumentNode) {
+            Buf pp; memset(&pp, 0, sizeof pp);
+            int pb = resolve_forwarded_block(c, fvb0);
+            const char *fwd = forwarded_real_proc(fvb0, pb);
+            if (pb >= 0) { if (!emit_forwarded_proc_arg(c, pb, &pp)) emit_proc_literal(c, pb, &pp); }
+            else buf_puts(&pp, fwd ? fwd : "NULL");
+            fvpa = ++g_tmp;
+            buf_printf(b, " sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d);", fvpa, pp.p ? pp.p : "NULL", fvpa);
+            free(pp.p);
+          } }
         for (int a = 0; a < argc; a++) {
           int tk = ++g_tmp, tkb = -1; char okg[40] = "";
           int is_splat = nt_kind(nt, argv[a]) == NK_SplatNode;
@@ -7522,6 +7560,15 @@ int emit_hash_call(Compiler *c, int id, Buf *b) {
             /* a key of a kind the table cannot hold: values_at answers nil,
                fetch_values raises naming the key, boxed once here */
             int fv_blk = nt_ref(nt, id, "block");
+            if (is_fetch && fvpa >= 0) {
+              buf_printf(b, " sp_RbVal _t%d = ", tk); emit_boxed(c, argv[a], b); buf_puts(b, ";");
+              buf_printf(b, " if (_t%d) { _sp_proc_poly_args[0] = _t%d; sp_int _sl[1] = { sp_poly_slot_i(_sp_proc_poly_args[0]) };"
+                            " sp_PolyArray_push(_t%d, sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl)); }"
+                            " else { sp_exc_stage_recv(", fvpa, tk, tr, fvpa);
+              { char htmp[32]; snprintf(htmp, sizeof htmp, "_t%d", th); emit_boxed_text(c, rt, htmp, b); }
+              buf_printf(b, "); sp_raise_key_not_found(_t%d); }", tk);
+              continue;
+            }
             if (is_fetch && fv_blk >= 0) {
               unsupported_feature(c, id, "Hash#fetch_values with a block and a key of another class than the hash's keys");
               return 0;
@@ -7591,6 +7638,13 @@ int emit_hash_call(Compiler *c, int id, Buf *b) {
             char keytmp[32], htmp[32];
             snprintf(keytmp, sizeof keytmp, "_t%d", tk);
             snprintf(htmp, sizeof htmp, "_t%d", th);
+            if (fvpa >= 0) {
+              buf_printf(b, " else if (_t%d) { _sp_proc_poly_args[0] = ", fvpa);
+              if (tkb >= 0) buf_printf(b, "_t%d", tkb);
+              else emit_boxed_text(c, kt, keytmp, b);
+              buf_printf(b, "; sp_int _sl[1] = { sp_poly_slot_i(_sp_proc_poly_args[0]) };"
+                            " sp_PolyArray_push(_t%d, sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl)); }", tr, fvpa);
+            }
             buf_puts(b, " else { sp_exc_stage_recv(");
             emit_boxed_text(c, rt, htmp, b);
             buf_puts(b, "); sp_raise_key_not_found(");

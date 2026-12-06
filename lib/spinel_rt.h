@@ -12097,9 +12097,8 @@ static SP_UNUSED sp_RbVal sp_thread_name_arg(sp_RbVal v) {
   if (s && memchr(s, 0, sp_str_byte_len(s))) sp_raise_cls("ArgumentError", "string contains null byte");
   return sp_box_str_new(sp_program_name_of(s));
 }
-/* The Integer Thread#priority= takes, checked as CRuby's NUM2INT before the
-   clamp to -3..3 */
-static SP_UNUSED sp_int sp_thread_priority_arg(sp_RbVal v) {
+/* CRuby's NUM2INT first converts to an integer, then checks the C int range. */
+static SP_UNUSED sp_int sp_num2int(sp_RbVal v) {
   sp_int n = sp_poly_arg_int_chk(v);
   if (n > 2147483647LL) sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to 'int'", (long long)n));
   if (n < -2147483647LL - 1) sp_raise_cls("RangeError", sp_sprintf("integer %lld too small to convert to 'int'", (long long)n));
@@ -12129,7 +12128,7 @@ static SP_UNUSED sp_RbVal sp_poly_thread_set_abort(sp_RbVal v, sp_RbVal x) {
 static SP_UNUSED sp_RbVal sp_poly_thread_set_priority(sp_RbVal v, sp_RbVal x) {
   sp_thread *t = sp_poly_as_thread(v, "priority=", 1, &x);
   SP_GC_ROOT(t);   /* (across a program's to_int) */
-  sp_Thread_set_priority(t, sp_thread_priority_arg(x));
+  sp_Thread_set_priority(t, sp_num2int(x));
   return x;
 }
 static SP_UNUSED sp_RbVal sp_poly_thread_priority(sp_RbVal v) { return sp_box_int(sp_Thread_get_priority(sp_poly_as_thread(v, "priority", 0, NULL))); }
@@ -16103,14 +16102,25 @@ SP_COLD static int sp_kernel_fork_pid(void) {
    streams are flushed first, as CRuby flushes them before every fork, or
    the child would write the parent's buffered lines again at its end. The
    parent is handed the child's pid. */
-SP_COLD static sp_int sp_kernel_fork_blk(sp_Proc *h) {
-  SP_GC_ROOT(h);   /* across the retry's sleep, where another thread can collect */
-  int pid = sp_kernel_fork_pid();
-  if (pid != 0) return (sp_int)pid;
+SP_COLD static void sp_kernel_fork_child(sp_Proc *h) {
   sp_exc_top = 0; sp_proc_ret_head = NULL; sp_brk_top = 0; sp_catch_top = 0;
   sp_int args[16] = {0};   /* sp_proc_call's fixed slot convention */
   sp_proc_call(h, 0, args);
   exit(sp_at_exit_run(0));
+}
+SP_COLD static sp_int sp_kernel_fork_blk(sp_Proc *h) {
+  SP_GC_ROOT(h);
+  int pid = sp_kernel_fork_pid();
+  if (pid == 0) sp_kernel_fork_child(h);
+  return (sp_int)pid;
+}
+SP_COLD static sp_RbVal sp_kernel_fork_result(sp_RbVal result, sp_Proc *h) {
+  SP_GC_ROOT(h);
+  SP_GC_ROOT_RBVAL(result);
+  sp_int pid = sp_num2int(result);
+  if (pid != 0) return sp_box_int(pid);
+  if (h) sp_kernel_fork_child(h);
+  return sp_box_nil();
 }
 /* Kernel#fork without a block: both processes return from the call, the
    parent with the child's pid and the child with nil, each keeping the

@@ -14587,6 +14587,16 @@ static int pin_arg_position_hash_new(Compiler *c) {
    the same name shadows it; a bare call needs at least one argument (the Math
    functions are all n-ary), so a receiverless niladic call is never touched. */
 
+/* Does a zero-argument fork call resolve to the original Kernel function? */
+static int kernel_fork_call(Compiler *c, int id, int recv) {
+  const NodeTable *nt = c->nt;
+  if (!is_fork_name(nt_str(nt, id, "name")) || tf_call_argc(nt, id) != 0 || nt_int(nt, id, "rt_probe", 0)) return 0;
+  if (recv < 0) return !cplan_kernel_owned_in_tree(c, id);
+  if (!nt_is_const_ref_kind(nt_kind(nt, recv))) return 0;
+  const char *owner = key_name(c, recv);
+  return owner && (sp_streq(owner, "Process") || sp_streq(owner, "Kernel")) && cplan_const_user(c, id, recv, 1).mi < 0;
+}
+
 /* `Kernel.puts x` / `Kernel.exit(1)` / `Kernel.format(...)`: Kernel's module
    functions are callable with the module as an explicit receiver, and mean
    exactly what the bare call means. Nothing served that receiver, so every one
@@ -14600,8 +14610,21 @@ static int pin_arg_position_hash_new(Compiler *c) {
 static int desugar_kernel_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
+  int process_class = comp_builtin_class_named(c, "Process");
+  int fork_hook = process_class >= 0 && comp_cmethod_in_class(c, process_class, "__sp_kernel_fork") >= 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int recv = nt_ref(nt, id, "receiver");
+    /* Process._fork is overridable. A call that resolves to Kernel's fork
+       goes through the Ruby dispatcher when its boot library was loaded. */
+    if (fork_hook && kernel_fork_call(c, id, recv)) {
+      int process = nt_new_node(nt, "ConstantPathNode");
+      nt_node_set_str(nt, process, "name", "Process");
+      nt_node_set_ref(nt, id, "receiver", process);
+      nt_node_set_str(nt, id, "name", "__sp_kernel_fork");
+      nt_set_ignore_visibility(nt, id, 1);
+      changed = 1;
+      continue;
+    }
     if (recv < 0) continue;
     NodeKind rk = nt_kind(nt, recv);
     if (rk != NK_ConstantReadNode) continue;

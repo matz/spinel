@@ -1434,13 +1434,7 @@ int cplan_forwarded_yield_target(Compiler *c, int mi) {
 
 static int super_layer_entry(Compiler *c, int id, int t);
 static int super_guard_entry(Compiler *c, int id, int t);
-/* Does a super whose next method is t run it through t's guard entry: t is
-   a conditional prepend's copy, or an include's guarded copy hidden behind
-   another method of its name (the class's own def, a later include's copy),
-   which only a super reaches (comp_guard_named)? */
-static int super_through_guard(const Scope *t) {
-  return t->mixin_conditional || (t->mixin_guarded && !comp_guard_named(t));
-}
+static int super_through_guard(Compiler *c, int t);
 int cplan_super_target(Compiler *c, int id, const Scope *s0, MethodLookup *ml) {
   const Scope *s = comp_super_site(c, s0);
   const char *shadow = comp_super_shadow(c, s);
@@ -3748,6 +3742,16 @@ static int guard_chain(Compiler *c, int mi, int *to, DispArm *arm, char sel[][32
   to[n++] = mi;
   if (memo) guard_memo_put(&c->guard_memo, asked, to, n);
   return n;
+}
+/* A super may reach guarded mixin copies or a hidden class method whose
+   active definition changes at a later reopening. */
+static int super_through_guard(Compiler *c, int t) {
+  const Scope *m = &c->scopes[t];
+  if (m->mixin_conditional || (m->mixin_guarded && !comp_guard_named(m))) return 1;
+  if (!m->shadow_user || m->mixin_guarded || m->super_behind || m->entry ||
+      !ct_version_named(c, m->shadow_user)) return 0;
+  int to[VER_MAX_ARMS + 1];
+  return guard_chain(c, t, to, NULL, NULL) > 1;
 }
 static int mixin_copy_versions(Compiler *c, int mi, int from, int *to, ElabVersion *vs, int one);
 static int ver_closed_to(int vis, int face);
@@ -18855,7 +18859,7 @@ static int pos_entry(Compiler *c, const Scope *s, int t, int ar, int face) {
    0 for none. */
 int cplan_super_runs(Compiler *c, Scope *s, int *to) {
   int layer = 0, t = cplan_super_target(c, -1, s, NULL), n = t >= 0 ? pos_runs(c, s, t, to, &layer) : 0;
-  if (n && !layer && super_through_guard(&c->scopes[t])) {
+  if (n && !layer && super_through_guard(c, t)) {
     int tail[VER_MAX_ARMS + 1];
     n = guard_chain(c, t, tail, NULL, NULL);
     if (n > VER_MAX_ARMS) n = VER_MAX_ARMS;
@@ -18943,7 +18947,7 @@ int cplan_super_method_target(Compiler *c, int mi) {
   t = from != mi ? pos_next(c, from) : cplan_super_target(c, -1, &c->scopes[mi], NULL);
   /* (a copy the super runs through its guard: the guard's entry, whose arms test the mixin's cells, as the super's
      call takes it: super_guard_entry, with super's raise where the lookup finds none, VF_SUPER) */
-  if (t >= 0 && c->ver_built && super_through_guard(&c->scopes[t]))
+  if (t >= 0 && c->ver_built && super_through_guard(c, t))
     for (int i = 0; i < c->nver_entries; i++)
       if (c->ver_entries[i].guard == VER_ENTRY_GUARD && c->ver_entries[i].from == t + 1 &&
           (c->ver_entries[i].face == VF_NONE || c->ver_entries[i].face == VF_SUPER))
@@ -19012,7 +19016,7 @@ int cplan_super_method_arms(Compiler *c, int mi, int *out, int *tests, int *afte
 int cplan_super_defined_arms(Compiler *c, int sup, int *out, int *tests) {
   Scope *s = comp_scope_of(c, sup);
   int t = s && s->class_id >= 0 && s->name && c->ver_built ? cplan_super_target(c, sup, s, NULL) : -1;
-  if (t >= 0 && super_through_guard(&c->scopes[t])) t = super_guard_entry(c, sup, t);
+  if (t >= 0 && super_through_guard(c, t)) t = super_guard_entry(c, sup, t);
   for (int i = 0; t >= 0 && i < c->nver_entries; i++)
     if (c->ver_entries[i].scope == t && c->ver_entries[i].guard == VER_ENTRY_GUARD) return super_entry_arms(c, t, out, tests);
   return 0;
@@ -19051,7 +19055,7 @@ static int layer_ran_before(Compiler *c, const Scope *s, const Scope *t) {
    raise the super's miss there takes (guard_miss_face) */
 static int super_guard_entry(Compiler *c, int id, int t) {
   const Scope *m = &c->scopes[t];
-  if (!super_through_guard(m)) return -1;
+  if (!super_through_guard(c, t)) return -1;
   int to[VER_MAX_ARMS + 1], n = guard_chain(c, t, to, NULL, NULL);
   int i = ver_entry_ix(c, VER_ENTRY_GUARD, t + 1, m->class_id, m->is_cmethod,
                        comp_scope_user_name(m), ver_call_n(c, id, comp_scope_user_name(m)), guard_miss_face(c, id, t, to, n));
@@ -21440,7 +21444,7 @@ void ver_entries_build(Compiler *c) {
       VerNeed w = { VER_ENTRY_LAYER, m ? m->class_id : -1, m ? m->is_cmethod : 0, t, n ? ver_arity(c, id, to, n) : 0, m ? comp_scope_user_name(m) : NULL,
                     t + 1 };
       if (n && !ver_need_has(c, &o, w)) ver_need_add(&o, w);
-      if (!n && t >= 0 && super_through_guard(&c->scopes[t])) {
+      if (!n && t >= 0 && super_through_guard(c, t)) {
         m = &c->scopes[t];
         int gt[VER_MAX_ARMS + 1], gn = guard_chain(c, t, gt, NULL, NULL);
         w = (VerNeed){ VER_ENTRY_GUARD, m->class_id, m->is_cmethod, t, ver_call_n(c, id, comp_scope_user_name(m)), comp_scope_user_name(m), t + 1,

@@ -17,4 +17,3 @@ end
 NM = ARGV.size > 3 ? :label : :name
 c = Ctl.new
 p c.class.send(NM)
-p Todo.label

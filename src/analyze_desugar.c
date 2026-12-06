@@ -15546,6 +15546,12 @@ static void fwd_drop_spent_anon_block_param(Compiler *c, int id, int n0) {
      leaves only the proc form, whose self is boxed (the wrapper's is a
      PolyArray or a facade pointer) */
   if (nt_str(nt, ms->def_node, "bam_sym")) return;
+  /* the forward is a block that yields now, whether or not the parameter
+     goes with it: one still handed on as itself (`fd(n - 1, &blk)`, a
+     recursive call) keeps it beside the yield, as a body that writes both
+     does. Left unmarked, the method was a function with no block to yield
+     to, and the builtin's blockless arm ran in its place. */
+  ms->yields = 1;
   int named = ms->blk_param[0] != 0;
   for (int j = 0; j < n0; j++) {
     if (comp_scope_of(c, j) != ms) continue;

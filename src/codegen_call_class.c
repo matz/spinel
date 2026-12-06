@@ -9400,6 +9400,8 @@ static int dedit_trace_callers(Compiler *c, const Scope *ms, int i, int rest, AN
   NT_FOREACH_KIND(nt, NK_CallNode, call) {
     const char *cn = nt_str(nt, call, "name");
     if (!cn || !sp_streq(cn, mn)) continue;
+    /* (a call in code that never runs hands the method nothing) */
+    { int cs = c->nscope[call]; if (cs >= 0 && cs < c->nscopes && !comp_scope_may_run(c, cs)) continue; }
     const CallPlan p = cplan_user(c, call);
     if (p.mi < 0 || p.mi >= c->nscopes || c->scopes[p.mi].def_node != ms->def_node) continue;
     int an; const int *av = nt_call_args(nt, call, &an);
@@ -9423,8 +9425,12 @@ static int dedit_trace_elems(Compiler *c, int v, ANameHash *out, int depth) {
       !sp_streq(s->pnames[s->rest_idx], vn))
     return 0;
   /* (a rest parameter no statement of the method rebinds) */
-  for (int id = comp_lvw_first_sc(c, c->nscope[v], vn); id >= 0; id = comp_lvw_next_sc(c, id))
-    if (comp_is_local_write(nt_kind(nt, id)) && !nt_is_param_kind(nt_kind(nt, id))) return 0;
+  /* (by the nodes of its scope: a copy's own, which the index of local writes may not hold) */
+  for (int id = 0; id < nt->count; id++) {
+    if (c->nscope[id] != c->nscope[v] || !comp_is_local_write(nt_kind(nt, id)) || nt_is_param_kind(nt_kind(nt, id))) continue;
+    const char *wn = nt_str(nt, id, "name");
+    if (wn && sp_streq(wn, vn)) return 0;
+  }
   return dedit_trace_callers(c, s, s->rest_idx, 1, out, depth);
 }
 /* local or parameter n */

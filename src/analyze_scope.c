@@ -10857,13 +10857,30 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
     int dm = cells ? mixin_def_module(c, src) : -1;
     int cell_owner = dm >= 0 && dm < c->nclasses ? dm : mod_id;
     char behind[256] = "";
-    if (own >= 0 && !c->scopes[own].is_extend_copy && !prepend) {
+    if (own >= 0 && (!c->scopes[own].is_extend_copy || c->scopes[own].is_extend_copy == 2) && !prepend) {
       extend_alias_refuse_own(c, mod_id, ci, src->name);
       if (!mixin_reached_behind_own(c, ci, 1, own, ms)) continue;
       ClassInfo *cif = &c->classes[ci];
+      /* A singleton prepend (is_extend_copy == 2) sits ahead of both the
+         class's own def and any extended module; walk past any prepends and
+         the class's own def so a later extend inserts right behind them in
+         Ruby's singleton MRO. */
+      int anchor = own;
+      for (int step = 0; step < 32 && c->scopes[anchor].is_extend_copy == 2; step++) {
+        char akey[320];
+        snprintf(akey, sizeof akey, "self.%s", c->scopes[anchor].name);
+        int next = -1;
+        for (int kk = 0; kk < cif->nprep_chain; kk++)
+          if (sp_streq(cif->prep_from[kk], akey)) {
+            next = comp_cmethod_in_class(c, ci, cif->prep_to[kk]);
+            break;
+          }
+        if (next < 0 || c->scopes[next].is_extend_copy == 1) break;
+        anchor = next;
+      }
       char key[320];
       snprintf(behind, sizeof behind, "__inc %d %s", cif->prep_shadow_count++, src->name);
-      snprintf(key, sizeof key, "self.%s", c->scopes[own].name);
+      snprintf(key, sizeof key, "self.%s", c->scopes[anchor].name);
       for (int kk = 0; kk < cif->nprep_chain; kk++)
         if (sp_streq(cif->prep_from[kk], key)) {
           free(cif->prep_from[kk]);
@@ -10871,7 +10888,7 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
           cif->prep_from[kk] = sp_xstrdup(key);
           break;
         }
-      comp_cprep_chain_add(cif, src->name, behind);
+      comp_cprep_chain_add(cif, c->scopes[anchor].name, behind);
       /* aside while the copy takes the name, then back */
       own_name = c->scopes[own].name;
       c->scopes[own].name = sp_xstrdup("\x01own");
@@ -11000,7 +11017,7 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
     src = &c->scopes[ms];  /* realloc-safe */
     { int cp = gver ? vat : comp_cmethod_in_class(c, ci, src->name);
       if (cp >= 0) {
-        c->scopes[cp].is_extend_copy = 1;
+        c->scopes[cp].is_extend_copy = prepend ? 2 : 1;
         if (guard && body_ext) c->scopes[cp].mixin_conditional = 1;
         made[ms] = cp + 1;
       }

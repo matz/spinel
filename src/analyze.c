@@ -27391,116 +27391,6 @@ static int strbuf_any_str_mut(Compiler *c, const char *vn, Scope *vs) {
                                    vs ? (int)(vs - c->scopes) : -1, 0);
   return v && *v == 1;
 }
-/* The class whose C-global ivar slots `self` reads at `node`: Toplevel at
-   top level or in a top-level method, the class in one of its class
-   methods; -1 elsewhere. */
-static int an_static_self(Compiler *c, int node) {
-  Scope *s = comp_scope_of(c, node);
-  if (!s) return -1;
-  if (s->is_cmethod) return s->class_id;
-  if (s->class_id >= 0) return -1;
-  return c->toplevel_class;
-}
-/* The ivar a method of class `sc` (a class method when `cm`, else a
-   top-level method) reads or memoizes (`def buf = (@buf ||= +"")`), owned
-   by the class: the slot a call of it hands out. */
-static const char *an_static_reader_ivar(Compiler *c, int call, int sc, int cm, const char *mn,
-                                         int *defc, char *buf, size_t cap) {
-  if (sc < 0 || !mn) return NULL;
-  MethodLookup ml = { .def_class = sc };
-  int rmi = cm ? call_target(c, call, sc, mn, CT_CMETHOD, &ml) : call_target(c, call, -1, mn, CT_TOP, NULL);
-  if (rmi < 0) return NULL;
-  if (!c->scopes[rmi].is_cmethod && c->scopes[rmi].class_id >= 0) return NULL;
-  const char *ivn = an_memo_reader_ivar(c, rmi);
-  int last = scope_body_last(c, rmi);
-  if (!ivn && last >= 0 && nt_kind(c->nt, last) == NK_InstanceVariableReadNode)
-    ivn = nt_str(c->nt, last, "name");
-  if (!ivn) return NULL;
-  snprintf(buf, cap, "%s", ivn);
-  *defc = ml.def_class;
-  return buf;
-}
-
-/* A reflective read, `obj.instance_variable_get(:@iv)` with a literal name,
-   of an ivar in the layout of a statically typed object's class: the slot
-   it reads (emit_object_ivar_call), as a reader of that ivar hands it out.
-   The ivar's name into buf and *defc the class, else NULL. */
-static const char *an_ivar_get_ivar_of(Compiler *c, int node, int *defc, char *buf, size_t cap) {
-  const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, node, "name");
-  int recv = nt_ref(nt, node, "receiver"), a = nt_ref(nt, node, "arguments"), argc = 0;
-  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &argc) : NULL;
-  if (!nm || recv < 0 || argc != 1 || bop_share_named(BOP_ANY_RECV, nm) != BSH_IVAR_GET) return NULL;
-  NodeKind ak = nt_kind(nt, av[0]);
-  const char *sym = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-  TyKind rt = infer_type(c, recv);
-  if (!sym || sym[0] != '@' || !ty_is_object(rt)) return NULL;
-  int cid = ty_object_class(rt);
-  if (cid < 0 || cid >= c->nclasses || c->classes[cid].is_native_class || call_target(c, node, cid, nm, 0, NULL) >= 0) return NULL;
-  /* (a Struct's members are no ivars of CRuby's: a read answers nil;
-     nor is a class-level ivar the object's) */
-  int iv = comp_inst_ivar_index(&c->classes[cid], sym);
-  if (iv < 0 || (c->classes[cid].is_struct && iv < c->classes[cid].nmembers)) return NULL;
-  snprintf(buf, cap, "%s", sym);
-  *defc = cid;
-  return buf;
-}
-
-/* When `node` is an argument-less reader call (attr or a simple
-   `def m = @iv` method) over an object receiver or implicit self, resolve
-   the backing ivar; so is a reflective read of a literal ivar name
-   (an_ivar_get_ivar_of):
-   returns the ivar name (into buf) and sets *defc, else NULL. */
-static const char *an_reader_ivar_of(Compiler *c, int node, int *defc,
-                                     char *buf, size_t cap) {
-  const NodeTable *nt = c->nt;
-  if (node < 0 || nt_kind(nt, node) != NK_CallNode) return NULL;
-  if (nt_ref(nt, node, "block") >= 0) return NULL;
-  { const char *ig = an_ivar_get_ivar_of(c, node, defc, buf, cap);
-    if (ig) return ig; }
-  { int a2 = nt_ref(nt, node, "arguments"); int an2 = 0;
-    if (a2 >= 0) nt_arr(nt, a2, "arguments", &an2);
-    if (an2 != 0) return NULL; }
-  int rrecv = nt_ref(nt, node, "receiver");
-  int rcid;
-  if (rrecv < 0) {
-    rcid = ie_receiverless_self_class(c, node);
-    if (rcid < 0) {
-      Scope *ns = comp_scope_of(c, node);
-      return an_static_reader_ivar(c, node, an_static_self(c, node), ns && ns->is_cmethod,
-                                   nt_str(nt, node, "name"), defc, buf, cap);
-    }
-  }
-  else {
-    TyKind rrt = infer_type(c, rrecv);
-    if (rrt == TY_CLASS)
-      return an_static_reader_ivar(c, node, class_recv_static_ci(c, rrecv), 1,
-                                   nt_str(nt, node, "name"), defc, buf, cap);
-    if (!ty_is_object(rrt)) return NULL;
-    rcid = ty_object_class(rrt);
-  }
-  const char *mn = nt_str(nt, node, "name");
-  if (!mn) return NULL;
-  *defc = rcid;
-  MethodLookup ml = { .def_class = *defc };
-  int rmi = call_target(c, node, rcid, mn, 0, &ml);
-  if (rmi < 0 && ml.kind == ML_ATTR) {
-    *defc = ml.def_class;
-    snprintf(buf, cap, "@%s", comp_resolve_alias(c, rcid, mn));
-    return buf;
-  }
-  *defc = ml.def_class;
-  if (rmi < 0) return NULL;
-  int last2 = scope_body_last(c, rmi);
-  /* a memoizing `def m = (@iv ||= v)` hands out the slot too */
-  const char *ivn = an_memo_reader_ivar(c, rmi);
-  if (!ivn && last2 >= 0 && nt_kind(nt, last2) == NK_InstanceVariableReadNode)
-    ivn = nt_str(nt, last2, "name");
-  if (!ivn) return NULL;
-  snprintf(buf, cap, "%s", ivn);
-  if (*defc < 0) *defc = c->scopes[rmi].class_id;
-  return buf;
-}
 /* True when some value STORED into container local `contn` is a string: the
    evidence that makes a mutator on an element read out of it a string
    mutation. Without it a name-keyed mutator table cannot tell `out << "x"`
@@ -27935,15 +27825,6 @@ int *an_scope_call_candidates(Compiler *c, Scope *m, int *n) {
   free(run);
   *n = cnt;
   return v;
-}
-
-/* String methods that only READ the receiver's bytes and keep no pointer past
-   the call: the live handle can serve them through sp_String_cstr, with no
-   copy. Deliberately narrow -- nothing here allocates from the pointer or
-   retains it, so no collection can run while an interior pointer is held. */
-static int an_str_read_only_accessor(const char *n) {
-  return sp_streq(n, "getbyte") || sp_streq(n, "bytesize") ||
-         is_len_alias(n) || sp_streq(n, "empty?");
 }
 
 const char *proc_param_name(Compiler *c, int create, int idx);
@@ -28831,61 +28712,6 @@ static int narrow_params_from_arrays(Compiler *c) {
   anh_free(&supern);
   free(off); free(elem); free(ok); free(saw); free(hs); free(hv);
   return any;
-}
-
-/* `obj.reader.equal?(x)` and `x.equal?(obj.reader)` ask whether two names are
-   one object, and a reader that hands out a reading of the slot answers no for
-   an object that IS shared. The in-fixpoint rule beside the container stores
-   marks the argument side, but it cannot see a slot promoted after the
-   fixpoint -- a parameter retained in an ivar becomes a handle below -- so the
-   demand is made again once every promotion has settled.
-
-   Handle demand is tracked separately from the node's semantic type because
-   the emitters pick their arm from the receiver's type, so marking a receiver
-   moves `equal?` off the String surface that answers it. This says only "hand
-   out the handle" (#4363). */
-/* A reader call whose result is only READ hands out the live handle.
-
-   Runs after the handle promotion has converged, because it asks whether the
-   backing slot ended up a shared handle -- it promotes nothing itself, so it
-   changes no representation and no answer, only whether the read copies. */
-static int mark_reader_read_only_operands(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  int changed = 0;
-
-  /* External reader READ (`ctx.buf.getbyte(i)`): the shape above with a
-     read-only accessor in place of the mutator. The unmarked read hands out a
-     fresh copy of the WHOLE string to answer one byte, so a per-row scan is
-     O(len) per row -- a 200 KB buffer read 20_000 times copied 4 GB to read
-     20_000 bytes. The accessor reads through sp_String_cstr and keeps no
-     pointer past the call, so the live handle serves it.
-
-     This rule promotes NOTHING: it only applies where the backing slot is
-     already a shared handle, so it changes no representation and no answer,
-     only the copy. Where the slot is a plain value the read is already a
-     direct one. */
-  NT_FOREACH_KIND(nt, NK_CallNode, ru) {
-    const char *run = nt_str(nt, ru, "name");
-    if (!run || !an_str_read_only_accessor(run)) continue;
-    int rrecv2 = nt_ref(nt, ru, "receiver");
-    if (rrecv2 < 0 || nt_kind(nt, rrecv2) != NK_CallNode) continue;
-    if (c->strbuf_read_raw[rrecv2]) continue;
-    if (nt_ref(nt, rrecv2, "block") >= 0) continue;
-    { int ra = nt_ref(nt, rrecv2, "arguments"); int rac = 0;
-      if (ra >= 0) nt_arr(nt, ra, "arguments", &rac);
-      if (rac != 0) continue; }
-    int robj = nt_ref(nt, rrecv2, "receiver");
-    if (robj < 0) continue;
-    TyKind robt = infer_type(c, robj);
-    if (!ty_is_object(robt)) continue;
-    char ivb5[300]; int defc5 = ty_object_class(robt);
-    const char *ivn5 = an_reader_ivar_of(c, rrecv2, &defc5, ivb5, sizeof ivb5);
-    if (!ivn5 || defc5 < 0) continue;
-    int iv5 = comp_ivar_index(&c->classes[defc5], ivn5);
-    if (iv5 < 0 || !repr_of_ivar(c, defc5, iv5).handle) continue;
-    c->strbuf_read_raw[rrecv2] = 1; changed = 1;
-  }
-  return changed;
 }
 
 /* Can Ruby code run inside a method at a point where the method makes no
@@ -49650,7 +49476,6 @@ static void an_phase_storage(Compiler *c) {
     for (int id = 0; id < c->nt->count; id++) infer_type(c, id);
   }
   free(before_rule.ty);
-  AN_STEP_V("mark_reader_read_only_operands", mark_reader_read_only_operands(c));
 
   /* A `<<` on a local that only ever holds frozen string literals raises
      FrozenError at run time: say so at compile time. */
@@ -49788,8 +49613,7 @@ static void vt_nil_fact_classes(Compiler *c, unsigned char *fact) {
    of them keeps the copy (an_ruby_runs_unseen): `LibC.strlen(s)` copied all of a 1 MB `s` at
    every call. The call's other operands have to be plain reads or literals,
    so nothing runs between the borrow and the call either. Nothing becomes
-   shared that was not; only the read of a handle stops copying, as
-   mark_reader_read_only_operands does for a builtin accessor. */
+   shared that was not; only the FFI argument stops copying. */
 static int native_str_operand_plain(Compiler *c, int a) {
   switch (nt_kind(c->nt, a)) {
   case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_GlobalVariableReadNode:
@@ -49804,7 +49628,7 @@ static int native_str_operand_plain(Compiler *c, int a) {
 /* Is argument a a read of a String slot held as an sp_String * handle? */
 static int native_str_handle_read(Compiler *c, int a) {
   const NodeTable *nt = c->nt;
-  if (c->strbuf_read_raw[a]) return 0;
+  if (c->ffi_str_raw[a]) return 0;
   if (nt_kind(nt, a) == NK_LocalVariableReadNode) {
     const char *ln = nt_str(nt, a, "name");
     LocalVar *lv = ln ? scope_local(comp_scope_of(c, a), ln) : NULL;
@@ -49842,7 +49666,7 @@ static void mark_native_str_operands(Compiler *c) {
     }
     if (!plain || !any) continue;
     for (int i = 0; i < argc; i++)
-      if (native_str_handle_read(c, argv[i])) c->strbuf_read_raw[argv[i]] = 1;
+      if (native_str_handle_read(c, argv[i])) c->ffi_str_raw[argv[i]] = 1;
   }
 }
 

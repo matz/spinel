@@ -10879,7 +10879,7 @@ static int emit_poly_builtin_default_generic(Compiler *c, int id, int recv, cons
    writes it here, in its place; any other's is not observable where it runs.
    One the nil arm's head ran is its temp already (head_held_read): nothing
    is written. Answers the temp the arms read. */
-/* A String argument that hands on a shared handle (strbuf_value_carries),
+/* A String argument that hands on a shared handle,
    for a poly call whose arms may take it: the handle into _t<th>, rooted,
    and the argument's read of it into _t<tn>, as emit_poly_arg_temp
    declares the value the other arms take. */
@@ -12198,12 +12198,10 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
       /* something with an effect has run: a later argument's prelude is held
          in its place (emit_poly_arg_temp) */
       int ran = subtree_has_side_effect(c, recv);
-      Repr svr0 = repr_of(c, id);
-      int setter_handle = is_setter_val && (svr0.handle && repr_write_share(c, id));
       /* a setter read as a String, where a writer changes
          the String it is handed (`(o.a = +"ef").size`): the argument's
          handle too, in its htmp, read once the arm ran */
-      int setter_late = is_setter_val && !setter_handle && rr.as_ty == TY_STRING &&
+      int setter_late = is_setter_val && rr.as_ty == TY_STRING &&
                         user_assign_handle(c, id) && writers_change_param(c, id);
       for (int a = 0; a < pos_argc; a++) {
         atmp[a] = ++g_tmp;
@@ -12234,18 +12232,6 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
            sp_String * (#7305). */
         /* A narrowed read can now take the handle out; its boxed argument
            still hands on the original box, as repr's source records. */
-        /* the right-hand side of an assignment whose value
-           is taken as the handle each arm stores (user_assign_handle) is
-           held as that handle, a new String's included */
-        if (setter_handle && at == TY_STRING && ar.kind != RK_BOXED) {
-          atmp_ty[a] = TY_STRING;
-          atmp_h[a] = 1;
-          buf_printf(b, "sp_String *_t%d = ", atmp[a]);
-          emit_strbuf_handle_of(c, argv[a], b);
-          buf_printf(b, "; SP_GC_ROOT(_t%d); ", atmp[a]);
-          ran |= subtree_has_side_effect(c, argv[a]);
-          continue;
-        }
         int held = poly_arg_held(c, argv[a], at, at_h);
         /* A nil/void/unresolved arg has no concrete C storage (emit_ctype would
            print `void`); hold it as a boxed poly so it can flow into a poly
@@ -12627,10 +12613,8 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
       /* A handle the call is typed a String for answers its bytes, as the
          static receiver's setter does: the handle itself put an sp_String *
          where a const char * is read (a safe-navigation nil arm's NULL). */
-      Repr svr = repr_of(c, id);
       if (!pd_done && setter_late && htmp[0]) buf_printf(b, " sp_strbuf_read(_t%d); })", htmp[0]);
-      else if (!pd_done && is_setter_val && atmp_h[0] && rr.as_ty == TY_STRING &&
-          !(svr.handle && repr_write_share(c, id))) {
+      else if (!pd_done && is_setter_val && atmp_h[0] && rr.as_ty == TY_STRING) {
         char sref[32]; snprintf(sref, sizeof sref, "_t%d", atmp[0]);
         buf_puts(b, " ");
         emit_strbuf_node_read(c, id, sref, b);
@@ -12810,16 +12794,14 @@ int emit_native_share_keeps(Compiler *c, int id, int recv, const NativeMethod *m
   if (m->kind != 0 || !(m->share & NSH_KEEPS) || !m->share_csym || m->rest || m->nargs != 1 ||
       argc != 1)
     return 0;
-  Repr hr = repr_of(c, id);
-  int shr = native_assign_keeps(c, id) != NULL, hv = shr && hr.handle;
+  int shr = native_assign_keeps(c, id) != NULL;
   Buf hb; memset(&hb, 0, sizeof hb);
   buf_printf(&hb, "%s(", m->share_csym);
   emit_expr(c, recv, &hb);
   buf_puts(&hb, ", ");
   emit_strbuf_handle_of(c, argv[0], &hb);
   buf_puts(&hb, ")");
-  if (hv) buf_puts(b, hb.p);
-  else if (shr) emit_native_assign_read(c, id, hb.p, b);
+  if (shr) emit_native_assign_read(c, id, hb.p, b);
   else buf_printf(b, "sp_strbuf_read(%s)", hb.p);
   free(hb.p);
   return 1;
@@ -29436,18 +29418,8 @@ int call_is_field_read(Compiler *c, int id, int *allocates) {
   if (cid < 0 || cid >= c->nclasses || c->classes[cid].is_native_class) return 0;
   MethodLookup ml = { .def_class = -1 };
   if (!call_attr_target(c, -1, cid, nm, 0, &ml)) return 0;
-  int rdc = ml.def_class;
   /* a read that dispatches on the runtime class is a call */
   if (!comp_ty_value_obj(c, rt) && reader_override_ty(c, id, cid, nm) != TY_UNKNOWN) return 0;
-  char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", comp_resolve_alias(c, cid, nm));
-  ClassInfo *owner = &c->classes[rdc >= 0 ? rdc : cid];
-  int iv = comp_ivar_index(owner, ivn);
-  Repr rp = repr_of(c, id);
-  /* (a read whose handle is asked for, native_handle_wanted, answers the
-     field's handle, as one whose node takes the handle does) */
-  if (allocates && iv >= 0 && repr_of_ivar(c, rdc >= 0 ? rdc : cid, iv).handle && !rp.handle &&
-      !native_handle_wanted(c, id) && !(rp.read_raw && decide_node(c->nt, id, "strbuf-raw", NULL)))
-    *allocates = 1;
   return 1;
 }
 
@@ -30093,14 +30065,12 @@ static int operand_hoists_effect(Compiler *c, int node) {
 /* See codegen_internal.h. */
 int operand_allocates_beside(Compiler *c, int v) {
   if (subtree_may_allocate(c, v)) return !subtree_is_pure_read(c, v);
-  int u = nt_paren_single(c->nt, v);
-  if (u >= 0 && repr_of(c, u).read_raw && decide_node(c->nt, u, "strbuf-raw", NULL)) return 0;
   return operand_may_allocate(c, v);
 }
 
 /* Is `v` a String slot's read the renderer can spell (strbuf_slot_has,
    the renderer's capability check), whether or not it ran already? */
-static int string_slot_read(Compiler *c, int v) {
+int string_slot_read(Compiler *c, int v) {
   NodeKind k = nt_kind(c->nt, v);
   if (!repr_var_read_kind(k))
     return 0;
@@ -30109,11 +30079,6 @@ static int string_slot_read(Compiler *c, int v) {
 /* Is `v` a String slot's read (string_slot_read) that has not run yet? */
 static int operand_reads_string_slot(Compiler *c, int v) {
   return !view_head_held(c, v) && !arg_ran_first(v, 0) && string_slot_read(c, v);
-}
-/* See codegen_internal.h. */
-int strbuf_read_copies(Compiler *c, int v) {
-  Repr rp = repr_of(c, v);
-  return string_slot_read(c, v) && !rp.handle && !view_head_held(c, v) && operand_allocates_beside(c, v);
 }
 /* Where the String group (#11506) puts call id's operands o0..on-1, in
    Ruby's order: when one of them is a String slot's read
@@ -30264,7 +30229,7 @@ static void operands_held_for_later(Compiler *c, const int *operand, int nop, in
        has an effect is not asked: `1 / z` raises) */
     if (later && !ran && (i >= has_recv || r.as_ty != TY_POLY) &&
         operand_binds_as_value(nt_kind(c->nt, v)) && !operand_reads_string_slot(c, v) &&
-        (needs_root(r.as_ty) || r.as_ty == TY_POLY) && !r.handle &&
+        (needs_root(r.as_ty) || r.as_ty == TY_POLY) &&
         !repr_frozen_literal_alone(c, v) && operand_allocates_beside(c, v))
       held[i] = 1;
     /* (a read of a Rational, Complex or Range a dispatch boxes copies it
@@ -30618,10 +30583,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     /* ...and any other value (a parenthesized statement, a write, a
        begin) when a String slot's read is held beside it, decided below:
        the read is bound in its place, so the operand is bound too */
-    /* (one whose value is a shared handle keeps its place: the arms read
-       the handle through the node) */
-    if (!bindable && (!operand_binds_as_value(k) ||
-                      repr_of(c, nt_paren_single(c->nt, operand[i])).handle)) {
+    if (!bindable && !operand_binds_as_value(k)) {
       if (unb < 0) unb = i;
       unb_lit = 1;
       obs[i] = 2;
@@ -34086,23 +34048,6 @@ CallPlan implicit_self_plan(Compiler *c, int id, int dispatch_cid) {
   return spl;
 }
 
-/* The slot test is separate so repr can classify the marked read without
-   asking for that read's representation recursively. */
-int strbuf_self_reader_slot(Compiler *c, int id) {
-  int cid = implicit_self_reader_cid(c, id);
-  if (cid < 0) return 0;
-  char ivn[300];
-  snprintf(ivn, sizeof ivn, "@%s", comp_resolve_alias(c, cid, nt_str(c->nt, id, "name")));
-  int ivi = comp_ivar_index(&c->classes[cid], ivn);
-  if (ivi < 0 || !repr_of_ivar(c, cid, ivi).handle) return 0;
-  /* A descendant's method result is not this slot's handle, even when
-     inference gives it the same String type as the reader: the read
-     dispatches on the runtime class, each override's arm answering its own
-     handle (emit_reader_override_handle). */
-  const char *name = nt_str(c->nt, id, "name");
-  return !cplan_overridden(c, cid, name, 0) || reader_override_handle_arms(c, id, cid, name, 0);
-}
-
 /* The type the dispatch for call `id` (mi its method on dispatch_cid)
    answers where the call is typed boxed and the dispatch narrower, which the
    call boxes for its slot; else TY_UNKNOWN. A body emitted for a class
@@ -34181,7 +34126,7 @@ int emit_implicit_self_member(Compiler *c, int id, Buf *b) {
     int rty_h = ivi >= 0 && repr_ivar_is_handle(rty);
     Repr rp = repr_of(c, id);
     int rb_oint = 0;
-    int want_handle = rp.handle || native_handle_wanted(c, id);
+    int want_handle = native_handle_wanted(c, id);
     /* the read as a box, where a subclass overrides the
        reader: each arm boxes its own String (emit_reader_override_handle) */
     if (rty_h && !want_handle && rp.as_ty == TY_POLY && sp_streq(g_self_deref, "->")) {

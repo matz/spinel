@@ -1383,11 +1383,9 @@ typedef struct {
                        child (or the slot's why.node, for a read) that carried the
                        poly in, itself when the poly was born here, -1 when the
                        type is not degraded. Set where ntype is, in infer_type. */
-  unsigned char *strbuf_read_raw;  /* [node_cap] a shared-handle read whose
-                                      only consumer READS the bytes and keeps
-                                      no pointer past the call: emit
-                                      sp_String_cstr, not a whole-string copy.
-                                      The node's TYPE is unchanged (#5745). */
+  unsigned char *ffi_str_raw;  /* [node_cap] a String-slot argument to an FFI
+                                  or native C call that can borrow the live
+                                  buffer directly without copying */
   int args_in_call;     /* the receiver of the call an arm last emitted with
                           every operand a C argument of the one runtime call
                           that raises (sp_poly_add, sp_poly_shl, ...), for
@@ -3385,7 +3383,7 @@ static inline int comp_ntype_snapshot_equal(const Compiler *c, const TyKind *old
 static inline uint64_t comp_node_marks_digest(const Compiler *c, uint64_t h, int n,
                                              uint64_t (*mix)(uint64_t, const void *, size_t)) {
   if (c->norigin) h = mix(h, c->norigin, (size_t)n * sizeof *c->norigin);
-  if (c->strbuf_read_raw) h = mix(h, c->strbuf_read_raw, (size_t)n * sizeof *c->strbuf_read_raw);
+  if (c->ffi_str_raw) h = mix(h, c->ffi_str_raw, (size_t)n * sizeof *c->ffi_str_raw);
   if (c->nilnarrow) h = mix(h, c->nilnarrow, (size_t)n * sizeof *c->nilnarrow);
   if (c->empty_arr_recv) h = mix(h, c->empty_arr_recv, (size_t)n * sizeof *c->empty_arr_recv);
   if (c->empty_hash_recv) h = mix(h, c->empty_hash_recv, (size_t)n * sizeof *c->empty_hash_recv);

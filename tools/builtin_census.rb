@@ -14,6 +14,10 @@
 # one line of counts and the shadows, and exits 1 on a shadow that the list
 # does not name. A listed shadow that the run did not find is a line to
 # remove.
+#
+# The script also reads bop_off.tsv beside MANIFEST: the wrappers that do
+# not compile or link, which the build turns off. It exits 1 on a wrapper
+# that tools/bop_off_known.txt does not name.
 
 manifest, shadowed = ARGV
 abort "usage: builtin_census.rb MANIFEST [SHADOWED]" unless manifest
@@ -43,4 +47,28 @@ new.each do |l|
   puts "census: new shadow #{m} (#{n} tests: #{tests}): remove the hand-written method, or list it in tools/shadowed_known.txt"
 end
 (known.keys - found).each { |m| puts "census: known shadow #{m} not found: remove its line from tools/shadowed_known.txt" } unless lines.empty?
-exit(new.empty? ? 0 : 1)
+
+# The wrappers that the build turned off (bop_off.tsv beside the manifest,
+# from tools/bop_report.rb): a wrapper that tools/bop_off_known.txt does
+# not name fails the census, as its method went away with no notice.
+off_known = {}
+File.readlines(File.join(__dir__, "bop_off_known.txt"), chomp: true).each do |l|
+  next if l.empty? || l.start_with?("#")
+  w, why = l.split("\t", 2)
+  off_known[w] = why.to_s
+end
+off_file = File.join(File.dirname(manifest), "bop_off.tsv")
+new_off = []
+if File.exist?(off_file)
+  off = File.readlines(off_file, chomp: true).reject(&:empty?).map { |l| l.split("\t", 4) }
+  new_off = off.reject { |w,| off_known.key?(w) }
+  puts "census: wrappers off #{off.size} (known #{off.size - new_off.size}, new #{new_off.size})"
+  new_off.each do |w, _id, step, err|
+    puts "census: new wrapper off #{w}: it does not #{step} (#{err})"
+    puts "census:   make tools/bop_gen.c fit the row, or list #{w} in tools/bop_off_known.txt with a reason"
+  end
+  (off_known.keys - off.map(&:first)).each do |w|
+    puts "census: known wrapper #{w} is on again: remove its line from tools/bop_off_known.txt"
+  end
+end
+exit(new.empty? && new_off.empty? ? 0 : 1)

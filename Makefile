@@ -657,7 +657,9 @@ regress: $(BUILD)/fluxpinel
 # methods written by hand against the generated wrappers, and the shadows
 # the last make regress found. A hand-written method that a wrapper of the
 # generated table answers too fails here, unless tools/shadowed_known.txt
-# lists it as work to do.
+# lists it as work to do. A wrapper that the build turned off
+# ($(BUILD)/bop_off.tsv) fails here too, unless tools/bop_off_known.txt
+# lists it.
 census: $(BUILD)/bop_gen_out.c
 	ruby tools/builtin_census.rb $(BUILD)/manifest.tsv $(BUILD)/regress/shadowed.txt
 

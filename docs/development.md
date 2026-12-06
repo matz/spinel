@@ -141,6 +141,11 @@ spinel, so it is fast.
   `tools/shadowed_known.txt` does not list. A listed shadow with a reason
   stays until spinel gives what the reason names; one with no reason is a
   method to remove. `make census` prints the counts of the last run.
+- The census also reads `build/bop_off.tsv`: the generated wrappers that
+  do not compile or link, which the build turns off. It fails on a wrapper
+  that `tools/bop_off_known.txt` does not list, and prints the error of the
+  compiler. Make `tools/bop_gen.c` fit the row. To go on with the wrapper
+  off, add a line with the reason to `tools/bop_off_known.txt`.
 
 ### make agree
 

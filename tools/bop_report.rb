@@ -7,7 +7,9 @@
 #   1. compiles bop_gen_out.c and maps each error to its wrapper,
 #   2. compiles again with the failed wrappers off, and links a program that
 #      references every other wrapper, and maps each undefined reference,
-#   3. prints the counts per receiver family.
+#   3. writes off.flags, which turns the failed wrappers off, and
+#      bop_off.tsv, which names them,
+#   4. prints the counts per receiver family.
 #
 # Set SPINEL (spinel checkout) and FX_TU_DIR (the directory of fx_tu.c).
 # RT_ARCHIVE, RT_CFLAGS and RT_LIBS name the runtime archive that Fluxpinel
@@ -66,7 +68,13 @@ C
 # 1. compile errors
 log, = run("cc", *CFLAGS, "-I#{dir}", "-c", unit, "-o", File.join(dir, "gen.o"))
 File.write(File.join(dir, "compile.log"), log)
-compile_fail = log.scan(/bop_gen_out\.c:(\d+):\d+: error:/).map { |(l)| find.(l.to_i) }.compact.uniq
+# the first error of each wrapper, for bop_off.tsv
+errors = {}
+log.scan(/bop_gen_out\.c:(\d+):\d+: error: (.*)/) do |l, msg|
+  id = find.(l.to_i)
+  errors[id] ||= "bop_gen_out.c:#{l}: #{msg}" if id
+end
+compile_fail = errors.keys
 
 # 2. link errors, with the failed wrappers off
 main_c = File.join(dir, "main.c")
@@ -86,9 +94,22 @@ log, ok = run("cc", *CFLAGS, "-I#{dir}", *offs, "-o", File.join(dir, "link_test"
 File.write(File.join(dir, "link.log"), log)
 link_fail = log.scan(/in function `fx_bop_(\d+)'/).map { |(id)| id.to_i }.uniq
 abort "link failed for another reason; see #{dir}/link.log" if !ok && link_fail.empty?
+cur = nil
+log.each_line do |l|
+  cur = $1.to_i if l =~ /in function `fx_bop_(\d+)'/
+  errors[cur] ||= "undefined reference to #{$1}" if cur && l =~ /undefined reference to `([^']+)'/
+end
 # The flags that turn off every failed wrapper, for a later build.
 File.write(File.join(dir, "off.flags"),
            (compile_fail + link_fail).sort.map { |id| "-DFX_BOP_OFF_#{id}" }.join(" ") + "\n")
+# The same wrappers by name, for tools/builtin_census.rb: the family, the
+# variant and the method, the id, the step that failed and its first error.
+by_id = {}
+rows.each { |r| by_id[r.id] = r if r.status == "gen" }
+File.write(File.join(dir, "bop_off.tsv"), (compile_fail + link_fail).sort.map do |id|
+  r = by_id.fetch(id)
+  ["#{r.recv}/#{r.variant}##{r.name}", id, compile_fail.include?(id) ? "compile" : "link", errors[id].to_s].join("\t") + "\n"
+end.join)
 
 # 3. report
 gen_rows = rows.select { |r| r.status == "gen" }

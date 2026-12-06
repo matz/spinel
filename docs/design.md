@@ -237,6 +237,12 @@ The rules:
 - `make census` prints the counts of the layer: the hand-written methods
   (`FX_IS` sites and prelude defs) and the generated wrappers. The first
   count goes down over time; the second follows spinel.
+- The build turns off a generated wrapper that does not compile or link
+  (`tools/bop_report.rb`), and the method of that wrapper is then
+  undefined. `tools/bop_off_known.txt` lists the wrappers that are off,
+  each with a reason. `tools/builtin_census.rb` fails on a wrapper that
+  is off and that the list does not name, so a change of spinel cannot
+  take a method away with no notice.
 
 ### 3.3 Walker
 

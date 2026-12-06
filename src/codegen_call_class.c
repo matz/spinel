@@ -8941,6 +8941,15 @@ static void dedit_caller(Compiler *c, int id, char *caller, size_t cap) {
     snprintf(caller, cap, "(%s)->cls_id", g_self);
   else snprintf(caller, cap, "-1");
 }
+/* Does the visibility check of call id (emit_dedit_site) read self, as the caller's class? */
+int dedit_site_reads_self(Compiler *c, int id) {
+  if (nt_kind(c->nt, id) != NK_CallNode || nt_ref(c->nt, id, "receiver") < 0 || !dedit_on(c) ||
+      (!DEDIT_HAS(DEDIT_VIS) && !DEDIT_HAS(DEDIT_ALIAS)) || id >= g_de.nread || !dedit_site_call(c, id) ||
+      dedit_cell(c, nt_str(c->nt, id, "name")) < 0)
+    return 0;
+  const Scope *s = comp_scope_of(c, id);
+  return s && !s->is_cmethod && s->class_id >= 0 && dedit_guard_scope(c, s);
+}
 /* See codegen_call_arms.h. */
 void emit_dedit_inline_site(Compiler *c, int id, const char *self, Buf *b) {
   if (!dedit_on(c) || (!DEDIT_HAS(DEDIT_VIS) && !DEDIT_HAS(DEDIT_ALIAS)) || id >= g_de.nread || !dedit_site_call(c, id))

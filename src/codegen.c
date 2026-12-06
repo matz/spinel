@@ -9281,6 +9281,7 @@ int fiber_body_uses_self(Compiler *c, int id) {
       ty_k == NK_InstanceVariableOrWriteNode || ty_k == NK_InstanceVariableAndWriteNode ||
       ty_k == NK_SelfNode) return 1;
   if (ty_k == NK_CallNode && nt_ref(c->nt, id, "receiver") < 0) return 1;
+  if (ty_k == NK_CallNode && dedit_site_reads_self(c, id)) return 1;
   /* A nested block is not skipped: its locals are its own, but its self is
      this body's. Spliced in place it reads self here; lifted to a fiber of
      its own (a Thread inside a Thread) its capture is filled from self
@@ -10189,6 +10190,8 @@ static int proc_body_uses_self(Compiler *c, int id, int class_id) {
   if (ty_k == NK_SelfNode) return 1;
   if (nt_is_ivar_kind(ty_k)) return 1;
   if (nt_is_super_kind(ty_k)) return 1;
+  /* (a call of a name whose visibility a run-time edit may change reads self as the caller's class) */
+  if (ty_k == NK_CallNode && dedit_site_reads_self(c, id)) return 1;
   if (ty_k == NK_CallNode && nt_ref(c->nt, id, "receiver") < 0) {
     const char *nm = nt_str(c->nt, id, "name");
     if (nm && call_target(c, id, class_id, nm, 0, NULL) >= 0) return 1;

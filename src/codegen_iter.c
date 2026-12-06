@@ -1113,6 +1113,8 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     emit_indent(b, din);
     if (ro && !co) buf_printf(b, "%s(_t%d);\n", oint_arg(rt), rtag);
     else if (!ro && co) buf_printf(b, "%s(_t%d);\n", oint_of(rt), rtag);
+    else if (rt_h && !native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id))
+      buf_printf(b, "SP_STR_B(_t%d);\n", rtag);
     else buf_printf(b, "_t%d;\n", rtag);
   }
   else {

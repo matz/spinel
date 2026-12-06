@@ -2330,6 +2330,7 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
   for (int a = 0; a < argc; a++)
     if (poly_arm_reads_arg_temp(c, id, argv[a])) view_bind_temp(argv[a], atmp[a]);
   int va = view_push_arm(id, g_prbd_skip, 1);
+  if (ret == TY_POLY) g_arm.native_handle_node = -1;
   /* the call's own gap is a raise too (ArmCtx.gap_watch) */
   int gap = 0;
   int gw = view_push_gap_watch(id, &gap);
@@ -2421,6 +2422,7 @@ static int cls_value_known_arm(Compiler *c, int id, int k, unsigned unsettled, i
   int sv_tmp = g_tmp;
   int slot = view_bind_temp_read(recv, "sp_unbox_class", tv);
   int va = view_push_arm(id, g_prbd_skip, 1);
+  if (ret == TY_POLY) g_arm.native_handle_node = -1;
   /* the call's own gap is a raise too (ArmCtx.gap_watch) */
   int gap = 0;
   int gw = view_push_gap_watch(id, &gap);
@@ -13603,6 +13605,9 @@ static void emit_reopen_primitive_call(Compiler *c, int id, int ci, int mi, int 
   if ((ci == comp_core_class(c, CORE_STRING) || c->scopes[mi].yields) &&
       emit_reopen_block_call(c, id, recv, mi, NULL, b)) return;
   if (g_plan_check) ucall_observe(c, id, mi, ci, 0);
+  int wrap_b = repr_method_ret_is_handle(&c->scopes[mi]) &&
+               !native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id);
+  if (wrap_b) buf_puts(b, "SP_STR_B(");
   size_t at = b->len;
   int open = 0;
   buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
@@ -13610,6 +13615,7 @@ static void emit_reopen_primitive_call(Compiler *c, int id, int ci, int mi, int 
   else open = emit_reopen_recv_in_order(c, id, mi, recv, 0, NULL, at, b);
   emit_callee_block_arg(c, id, &c->scopes[mi], b);
   buf_puts(b, open ? "); })" : ")");
+  if (wrap_b) buf_puts(b, ")");
 }
 
 /* An implicit call can cross the selected receiver ABI in either direction. */
@@ -33945,13 +33951,17 @@ void emit_dispatch_for_call(Compiler *c, int id, int dispatch_cid, int mi,
   int nullable = 0;
   TyKind nty = dispatch_narrowed_ty(c, id, dispatch_cid, mi, &nullable);
   if (nty == TY_UNKNOWN) {
+    int wrap_b = mi >= 0 && !native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id) &&
+                 dispatch_ret_over(c, dispatch_cid, name, 0, mi, (TyKind)c->scopes[mi].ret, id) == TY_STRING;
+    if (wrap_b) buf_puts(b, "SP_STR_B(");
     emit_dispatch(c, dispatch_cid, name, selfptr, nt_ref(nt, id, "arguments"), nt_ref(nt, id, "block"), b);
+    if (wrap_b) buf_puts(b, ")");
     return;
   }
   Buf db; memset(&db, 0, sizeof db);
   emit_dispatch(c, dispatch_cid, name, selfptr, nt_ref(nt, id, "arguments"), nt_ref(nt, id, "block"), &db);
   if (nullable) buf_printf(b, "%s(%s)", oint_box(nty), db.p ? db.p : "0");
-  else emit_boxed_text(c, nty, db.p ? db.p : "0", b);
+  else emit_boxed_text_h(c, nty, nty == TY_STRING, db.p ? db.p : "0", b);
   free(db.p);
 }
 
@@ -37847,8 +37857,7 @@ void emit_reopen_pf_call(Compiler *c, int id, int pf, int cblk, const char *recv
   if (method_is_void(&c->scopes[pf]))
     buf_printf(b, "(%s, %s)", oc.p, !nh && wr.kind == RK_BOXED ? "sp_box_nil()" : nh ? "NULL" : default_value_from_compiler(c, want));
   /* (an Integer or Float that can be nil is an oint: boxed with its nil) */
-  else if (!nh && wr.kind == RK_BOXED && method_ret_is_oint(&c->scopes[pf])) emit_boxed_ret_call(c, &c->scopes[pf], oc.p, b);
-  else if (!nh && wr.kind == RK_BOXED && pr != TY_POLY) emit_boxed_text(c, pr, oc.p, b);
+  else if (!nh && wr.kind == RK_BOXED && pr != TY_POLY) emit_boxed_ret_call(c, &c->scopes[pf], oc.p, b);
   /* (a boxed answer a call site reads with its nil keeps it: `nil.f { |v| v }` over `yield nil`) */
   else if (!nh && wr.kind == RK_OPT && pr == TY_POLY && oint_kind(want)) buf_printf(b, "%s(%s)", oint_unbox(want), oc.p);
   else if ((nh || wr.kind != RK_BOXED) && pr == TY_POLY && is_scalar_ret(want)) emit_unbox_text_h(c, want, nh, oc.p, b);
@@ -37968,11 +37977,15 @@ static int emit_array_hash_reopen_call(Compiler *c, int id, int recv, TyKind rt,
   if (ami < 0) return 0;
   if (c->scopes[ami].yields && emit_reopen_block_call(c, id, recv, ami, NULL, b)) return 1;
   if (g_plan_check) ucall_observe(c, id, ami, aci, 0);
+  int wrap_b = repr_method_ret_is_handle(&c->scopes[ami]) &&
+               !native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id);
+  if (wrap_b) buf_puts(b, "SP_STR_B(");
   size_t at = b->len;
   buf_printf(b, "%s(", mc_method(c, &c->scopes[ami]));
   int open = emit_reopen_recv_args(c, id, ami, recv, 1, NULL, at, b);
   emit_trailing_blk_arg(c, &c->scopes[ami], id, -1, b);
   buf_puts(b, open ? "); })" : ")");
+  if (wrap_b) buf_puts(b, ")");
   return 1;
 }
 
@@ -38388,7 +38401,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
           if (done) {
             const char *t = rb.p ? rb.p : "sp_box_nil()";
             if (mret == cr.as_ty && !slot_box) buf_puts(b, t);
-            else if (slot_box) { if (mret == TY_POLY) buf_puts(b, t); else emit_boxed_text(c, mret, t, b); }
+            else if (slot_box) { if (mret == TY_POLY) buf_puts(b, t); else emit_boxed_ret_call(c, &c->scopes[lmi], t, b); }
             else emit_unbox_text(c, cr.as_ty, t, b);
             free(rb.p);
             return;

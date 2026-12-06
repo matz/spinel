@@ -1751,8 +1751,7 @@ int strbuf_call_result_nil_check(Compiler *c, const char *name, int recv, Buf *o
    as one expression of any length: the handle a head took of it (a nil
    test's, a `&.` guard's: ran_first_handle), a route's,
    or a call answering its own receiver over a handle that no route or chain
-   arm reads (`id(s).concat(x)`, a bang on one; strbuf_self_route), as the
-   seal takes it (strbuf_flow_value). The receiver runs here once: one that
+   arm reads (`id(s).concat(x)`, a bang on one). The receiver runs here once: one that
    ran already without a handle is none, never run a second time. A route
    that can answer nil raises NoMethodError for call id. 1, or 0 with
    nothing emitted. */
@@ -21914,10 +21913,8 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
       return;
     }
     /* a String value tailing into a box (a boxed return, a proc's value):
-       a String temp would box a copy of a handle arm. The temp is the box,
-       each arm boxed into it as its handle where it has one, and a plain
-       String's box is lifted into a new handle (sp_poly_strbuf_lift) for the
-       box the caller keeps. Lift at the arms, so a frozen literal keeps its
+       a String temp would lose a handle arm's identity. The temp is the box,
+       each arm boxed into it as its handle, so a frozen literal keeps its
        own identity. */
     int share_box = (ty_is_string(rt)) &&
                     (g_result_var ? g_result_poly : g_ret_type == TY_POLY);
@@ -23007,6 +23004,22 @@ int hash_store_hold_boxed_key(Compiler *c, TyKind rt, int key, int value) {
          hash_key_box_beside_alloc(c, ty_hash_key(rt), key, value);
 }
 
+int hash_key_removed_cvar(Compiler *c, int key) {
+  int ku = nt_paren_single(c->nt, key);
+  return ku >= 0 && nt_kind(c->nt, ku) == NK_ClassVariableReadNode &&
+         cvar_removed_somewhere(c, nt_str(c->nt, ku, "name"));
+}
+
+/* Whether a Hash#[]= / Hash#store must stage receiver and key ahead of value
+   (allocation, receiver rebinding, removed class-variable key ordering, or a
+   boxed String key beside code). */
+int hash_store_must_hold(Compiler *c, TyKind rt, int recv, int key, int value) {
+  return subtree_may_allocate(c, recv) || subtree_may_allocate(c, key) ||
+         read_rebound_by(c, recv, value) ||
+         (hash_key_removed_cvar(c, key) && order_runs_code(c, value)) ||
+         hash_store_hold_boxed_key(c, rt, key, value);
+}
+
 /* A String key is an object until insertion. Keep it rooted through the
    value operand and let the store take the bytes it has then. */
 TyKind hold_hash_store_key(Compiler *c, int key, TyKind rt, int temp, Buf *b) {
@@ -23482,8 +23495,7 @@ static int concat_arg_ordered_handle(Compiler *c, int v) {
    String slot, or a value the handle face answers? Staged as that handle,
    not as its bytes. */
 static int concat_arg_is_handle(Compiler *c, int v) {
-  Repr r = repr_of(c, v);
-  return r.handle || r.read_raw || strbuf_slot_has(c, v);
+  return strbuf_slot_has(c, v);
 }
 /* Can staging argument v of a multi-argument concat allocate: its evaluation
    (subtree_may_allocate, unless an ordering ran it already), or its handle?
@@ -24173,8 +24185,7 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
          receiver and key are both reads or plain literals can keep the
          bare call when the value cannot invalidate the key's byte view. */
       emit_indent(b, indent);
-      if (subtree_may_allocate(c, recv) || subtree_may_allocate(c, argv[0]) ||
-          hash_store_hold_boxed_key(c, rt, argv[0], argv[1])) {
+      if (hash_store_must_hold(c, rt, recv, argv[0], argv[1])) {
         int tr = ++g_tmp, tk = ++g_tmp, tv = ++g_tmp;
         buf_printf(b, "{ %s _t%d = ", c_type_name(rt), tr); emit_expr(c, recv, b); buf_puts(b, "; ");
         if (subtree_may_allocate(c, recv) || subtree_has_side_effect(c, argv[0]) || subtree_has_side_effect(c, argv[1])) { emit_gc_root_tmp(c, rt, tr, b); buf_puts(b, " "); }
@@ -24194,15 +24205,15 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
         buf_printf(b, ", _t%d); }\n", tv);
         return 1;
       }
-      /* A key that is a shared String slot's read is a fresh copy, held by
-         nothing until the set roots it: beside a value that allocates, the
-         value is built first, into a rooted temp, and the key read last.
-         CRuby stores the key String as it is at the set, after the value
-         has run, so reading it last is its order too. */
+      /* A key that is a String slot read borrows its live buffer: beside a
+         value that can run code (and mutate the String in place), evaluate
+         the value first and read the key last, in the set itself. CRuby
+         stores the key String as it is at the set, after the value has run,
+         so reading it last is its order too. */
       int tv = -1;
       int vo = hash_store_oset(c, argv[1], rt);
-      if (strbuf_read_copies(c, argv[0]) &&
-          (operand_may_allocate(c, argv[1]) || typed_elem_hold_may_make(c, argv[1], rt))) {
+      if (!view_head_held(c, argv[0]) && string_slot_read(c, argv[0]) &&
+          order_runs_code(c, argv[1])) {
         /* an `_oset` value is the oint emit_hash_store_val writes, a plain
            word the GC does not trace */
         TyKind vt = typed_elem_held(rt);

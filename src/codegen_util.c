@@ -854,26 +854,16 @@ int subtree_may_allocate(Compiler *c, int id) {
   if (subtree_allocates(c, id)) return 1;
   return id >= 0 && !decide_node(c->nt, id, "no-alloc", NULL);
 }
-/* subtree_may_allocate, plus the one allocation the node table cannot show:
-   an ordinary read of a String handle slot renders as a view of the live
-   buffer. The checks are strbuf_slot_text's, without the emission it does,
-   on the read inside any parentheses (`(a) == b`). A node the binder ran
-   into a temp first answers no: reading its temp allocates nothing, though
-   its evaluation did (subtree_may_allocate asks that). */
+/* subtree_may_allocate, excluding a node the binder already ran into a temp:
+   reading its temp allocates nothing, though its evaluation did. Reading a
+   String handle slot (sp_strbuf_read) borrows the live buffer and allocates
+   nothing either. */
 int operand_may_allocate(Compiler *c, int id) {
   int inner = nt_paren_single(c->nt, id);
   /* a node the binder ran into a temp first is read as that temp, which
      allocates nothing, whatever its subtree does */
   if (view_ran_first(id) || (inner >= 0 && view_ran_first(inner))) return 0;
-  if (subtree_may_allocate(c, id)) return 1;
-  id = inner;
-  if (id < 0 || repr_of(c, id).handle) return 0;
-  if (strbuf_local_name(c, id)) return 1;
-  if (repr_self_shared(c, id)) return 1;
-  if (repr_static_read_kind(nt_kind(c->nt, id)) && repr_static_share(c, id)) return 1;
-  if (nt_kind(c->nt, id) != NK_InstanceVariableReadNode) return 0;
-  HolderRef h;
-  return holder_of_node_slot(c, id, &h) && h.idx >= 0 && repr_of_ivar(c, h.cid, h.idx).handle;
+  return subtree_may_allocate(c, id);
 }
 /* True if evaluating the subtree at `id` can be observed by, or can observe,
    a sibling argument's evaluation: any call (a user method, a mutating builtin,
@@ -2343,8 +2333,7 @@ int typed_elem_hold_may_make(Compiler *c, int node, TyKind rt) {
   if (k == NK_NilNode) return 0;
   /* a frozen literal is held as its own static object (strbuf_new_of_text) */
   if (k == NK_StringNode && repr_frozen_literal(c, node)) return 0;
-  int var = repr_var_read_kind(k);
-  return !(var && repr_of(c, node).handle);
+  return 1;
 }
 void emit_local_ref(Compiler *c, int scope_node, const char *name, Buf *b) {
   emit_scope_local_ref(c, scope_node >= 0 ? comp_scope_of(c, scope_node) : NULL, name, b);
@@ -3025,17 +3014,6 @@ static int ivs_never_nil(Compiler *c, int v) {
     default:
       return 0;
   }
-}
-/* May a value stored where a String handle is wanted be nil? Not one the list
-   above proves never is. nil.dup is nil, so a dup is proven only with its
-   receiver. */
-int stored_value_may_be_nil(Compiler *c, int v) {
-  v = nt_paren_single(c->nt, v);
-  if (!node_may_be_null_nil(c, v)) return 0;
-  if (nt_kind(c->nt, v) == NK_ParenthesesNode || !ivs_never_nil(c, v)) return 1;
-  if (nt_kind(c->nt, v) == NK_CallNode && sp_streq(nt_str(c->nt, v, "name"), "dup"))
-    return stored_value_may_be_nil(c, nt_ref(c->nt, v, "receiver"));
-  return 0;
 }
 /* Does the subtree under `n` write ivar `ivn`? Past the depth it follows,
    it answers that it may. */
@@ -3839,33 +3817,6 @@ int sb_shim_args_first(Compiler *c, int id, Buf *pre, int indent) {
   cg_pre_leave(sv_pre);
   return mark;
 }
-/* Does demand-marked call `v` render as a handle itself? A reader call, a
-   container's element read and a call that answers its receiver (`h << x
-   << y`, `h.freeze`) do. A call on a String that makes a new one -- `+"lit"`,
-   `s.dup`, `s + t` -- renders as that String, which the demand marked to be
-   wrapped as a fresh handle where it is stored. */
-int strbuf_marked_yields_handle(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  if (nt_kind(nt, v) != NK_CallNode) return 0;
-  if (repr_call_returns_handle(c, v)) return 1;
-  int r = nt_ref(nt, v, "receiver");
-  TyKind rt = r >= 0 ? repr_of(c, r).as_ty : TY_UNKNOWN;
-  /* A yielding call can inline into the requested handle slot. A field
-     reader can take its handle from the slot it reads. */
-  if (ty_is_object(rt)) {
-    int mi = cplan_user(c, v).mi;
-    if (mi >= 0) return c->scopes[mi].yields || an_memo_reader_ivar(c, mi);
-  }
-  if (!ty_is_string(rt)) return 1;
-  const char *nm = nt_str(nt, v, "name");
-  /* (so does any builtin answering its receiver, whatever
-     its count of arguments, `prepend(a, b)`, and a bang, whose nil the
-     reader of its handle has tested) */
-  return nm && (is_append_concat(nm) || str_self_call(nt, v) ||
-                (nt_ref(nt, v, "block") < 0 &&
-                 (bop_answers_self(TY_STRING, nm, call_plain_argc(c, v), 0) == BOPF_SELF ||
-                  bop_share_self_answer(nm, 0))));
-}
 /* is call n `instance_variable_get(:@x)` (a literal name)
    on a boxed receiver, which an Object or Kernel method's `@x` reads as
    (its self is any class)? Its read is a box holding the handle where the
@@ -3897,10 +3848,6 @@ int strbuf_poly_ivar_mutated(Compiler *c, int n) {
     int iv = comp_ivar_index(&c->classes[k], ivn);
     if (iv >= 0 && (ty_is_string(c->classes[k].ivar_types[iv]))) return 1;
   }
-  return 0;
-}
-int strbuf_call_reads_handle(Compiler *c, int recv) {
-  (void)c; (void)recv;
   return 0;
 }
 /* The handle text of recv's slot, appended to b of any length, and with b
@@ -4087,12 +4034,6 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
   /* a demand-marked reader call typed as the handle (external reader
      mutation, e.g. `subs[0].topic << x`): the emitted read IS the sp_String*
      expression. */
-  /* strbuf_handle_demand is the same demand carried without the type: a mark
-     made after the node-type cache is finalized cannot move the type without
-     moving the call off the surface that dispatches it (see compiler.h). */
-  /* (not a conversion over a String the rule shares, nor a boxed to_s: its
-     String arm reads the bytes, and its route answers the receiver's
-     handle, or the box's) */
   /* (an Object method's `@x` through its boxed self: the handle the box
      holds, read as the box) */
   if (strbuf_poly_ivar_get(c, recv) && strbuf_poly_ivar_mutated(c, recv) && !arg_ran_first(recv, 0)) {
@@ -4104,26 +4045,6 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
     int fit = rb3.p != NULL;
     if (fit) buf_printf(b, "SP_STR_HDL(%s)", rb3.p);   /* (one representation: of either face) */
     free(rb3.p);
-    return fit;
-  }
-  if (strbuf_call_reads_handle(c, recv) &&
-      !((repr_string_conversion_operand(c, recv) >= 0 || repr_boxed_to_s_operand(c, recv) >= 0))) {
-    if (!b) return 1;
-    Buf rb2; memset(&rb2, 0, sizeof rb2);
-    /* (what the read put ahead of the statement goes with
-       a declined read, or the call runs there and again where it is read) */
-    Buf *pre = g_pre;
-    size_t pre_mark = pre ? pre->len : 0;
-    emit_expr(c, recv, &rb2);
-    int fit = rb2.p != NULL;
-    /* (one representation: the read can be of any face, the box's, the
-       bytes' or the handle's) */
-    if (fit) buf_printf(b, "SP_STR_HDL(%s)", rb2.p);
-    else if (pre && g_pre == pre && pre->len > pre_mark) {
-      pre->len = pre_mark;
-      pre->p[pre_mark] = '\0';
-    }
-    free(rb2.p);
     return fit;
   }
   /* a constant read off a Class value (`k::BUF`) holding the handle: the

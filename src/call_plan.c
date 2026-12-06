@@ -16137,10 +16137,7 @@ static void cpoly_prearms_n(Compiler *c, int id, const char *name, int argc, con
 }
 
 /* A String-typed slot may already hold the shared handle. The argument
-   temp keeps that representation so boxed arms keep its identity too. So
-   does a value whose read yields the handle (Repr.handle: a call a handle
-   parameter of one of the arms asked it of): held as the String, the temp
-   was declared the bytes and initialized with the handle. */
+   temp keeps that representation so boxed arms keep its identity too. */
 TyKind cplan_poly_arg_storage(Compiler *c, int id) {
   Repr r = repr_of(c, id);
   if (r.strbuf_src == RS_SLOT_POLY) return TY_POLY;
@@ -16148,7 +16145,7 @@ TyKind cplan_poly_arg_storage(Compiler *c, int id) {
 }
 int cplan_poly_arg_is_handle(Compiler *c, int id) {
   Repr r = repr_of(c, id);
-  return r.strbuf_src != RS_SLOT_POLY && r.as_ty == TY_STRING && (r.strbuf_src == RS_HANDLE || r.handle);
+  return r.strbuf_src == RS_HANDLE && r.as_ty == TY_STRING;
 }
 
 /* The arms the user-class loop of a poly dispatch with arguments writes. */

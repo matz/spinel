@@ -3911,6 +3911,171 @@ static int g_ibx_latched;
    flipped it, so every kept answer goes) */
 static int ibx_latch(void) { comp_touch_global(); return g_ibx_latched = 1; }
 static int is_bit_op_name(const char *n) { return n && (sp_streq(n, "&") || sp_streq(n, "|") || sp_streq(n, "^")); }
+/* An Integer operator whose answer is never nil (one nil's receiver would
+   raise on, or a bit operation, whose nil answer is false or true) */
+static int ibx_int_op_name(const char *n) {
+  static const char *const ops[] = { "+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", "-@", "~", NULL };
+  for (int k = 0; n && ops[k]; k++) if (sp_streq(n, ops[k])) return 1;
+  return 0;
+}
+static int ibx_never_nil(Compiler *c, int e, int depth);
+/* Does local `name`, read at node `at`, only ever hold values that are
+   never nil? Every write of it that may be this one (its own scope's, or
+   any a block writes through) gives such a value; a parameter, a block's
+   parameter or a multiple assignment's target may hold anything. */
+static int ibx_local_never_nil(Compiler *c, int at, const char *name, int depth) {
+  const NodeTable *nt = c->nt;
+  Scope *sc = comp_scope_of(c, at);
+  if (!sc || !name) return 0;
+  LocalVar *lv = scope_local(sc, name);
+  if (!lv || lv->is_block_param) return 0;
+  /* a parameter an RBS signature declares Integer, which holds as the word
+     (no box reached it, and the slot has no nil): what it is handed is an
+     Integer, as declared */
+  int int_param = lv->is_param && lv->rbs_seeded && lv->rbs_type == TY_INT && !lv->nullable_int;
+  if (lv->is_param && !int_param) return 0;
+  int seen = int_param;
+  for (int w = an_local_writes_named_first(c, name); w >= 0; w = an_local_writes_named_next(w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, name)) continue;
+    if (comp_scope_of(c, w) != sc) continue;   /* (a block's write of it is its scope's too) */
+    if (!ibx_never_nil(c, nt_ref(nt, w, "value"), depth + 1)) return 0;
+    seen = 1;
+  }
+  static const NodeKind other[] = { NK_LocalVariableOperatorWriteNode, NK_LocalVariableOrWriteNode,
+                                    NK_LocalVariableAndWriteNode, NK_LocalVariableTargetNode };
+  for (size_t q = 0; q < sizeof other / sizeof other[0]; q++) NT_FOREACH_KIND(nt, other[q], w) {
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, name)) continue;
+    if (comp_scope_of(c, w) != sc) continue;   /* (a block's write of it is its scope's too) */
+    /* (`x op= y` on a local that holds no nil answers an Integer's op, or
+       raises; `x ||= y` keeps x or takes y) */
+    if (other[q] == NK_LocalVariableOperatorWriteNode && ibx_int_op_name(nt_str(nt, w, "binary_operator"))) continue;
+    if (other[q] == NK_LocalVariableOrWriteNode && ibx_never_nil(c, nt_ref(nt, w, "value"), depth + 1)) continue;
+    return 0;
+  }
+  return seen;
+}
+/* Are classes a and b apart -- both classes (no module, which any class
+   may take in), neither an ancestor of the other -- so an instance of one
+   is never one of the other and their ivars of a name are two? */
+static int ibx_classes_apart(Compiler *c, int a, int b) {
+  if (a < 0 || b < 0 || a == b || a >= c->nclasses || b >= c->nclasses) return 0;
+  if (comp_class_is_module(c, &c->classes[a]) || comp_class_is_module(c, &c->classes[b])) return 0;
+  for (int k = c->classes[a].parent, n = 0; k >= 0 && n < 64; k = c->classes[k].parent, n++) if (k == b) return 0;
+  for (int k = c->classes[b].parent, n = 0; k >= 0 && n < 64; k = c->classes[k].parent, n++) if (k == a) return 0;
+  return 1;
+}
+static int ibx_class_of(Compiler *c, int node) {
+  Scope *s = comp_scope_of(c, node);
+  return s ? s->class_id : -1;
+}
+/* Does ivar `name`, read at node `at`, only ever hold values that are
+   never nil? Every write of that name in the reader's class, its ancestors
+   and descendants, and any module, gives such a value, and nothing there
+   writes it from outside: no attr_writer / attr_accessor of the name, and
+   no instance_variable_set in the program. A class apart from the
+   reader's (ibx_classes_apart) has an ivar of its own. */
+static int ibx_ivar_never_nil(Compiler *c, int at, const char *name, int depth) {
+  const NodeTable *nt = c->nt;
+  if (!name || name[0] != '@' || name[1] == '@') return 0;
+  if (an_calls_named_first(c, "instance_variable_set") >= 0) return 0;
+  int rc = ibx_class_of(c, at);
+  if (rc < 0) return 0;
+  static const char *const writers[] = { "attr_writer", "attr_accessor", NULL };
+  for (int k = 0; writers[k]; k++)
+    for (int cl = an_calls_named_first(c, writers[k]); cl >= 0; cl = an_calls_named_next(cl)) {
+      if (ibx_classes_apart(c, rc, ibx_class_of(c, cl))) continue;
+      int n = 0; const int *av = nt_call_args(nt, cl, &n);
+      for (int j = 0; j < n; j++) {
+        const char *v = nt_kind(nt, av[j]) == NK_SymbolNode ? nt_str(nt, av[j], "value") : NULL;
+        if (!v || sp_streq(v, name + 1)) return 0;   /* (a name not written out may be this one) */
+      }
+    }
+  int seen = 0;
+  NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w) {
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, name) || ibx_classes_apart(c, rc, ibx_class_of(c, w))) continue;
+    if (!ibx_never_nil(c, nt_ref(nt, w, "value"), depth + 1)) return 0;
+    seen = 1;
+  }
+  static const NodeKind other[] = { NK_InstanceVariableOperatorWriteNode, NK_InstanceVariableOrWriteNode,
+                                    NK_InstanceVariableAndWriteNode, NK_InstanceVariableTargetNode };
+  for (size_t q = 0; q < sizeof other / sizeof other[0]; q++) NT_FOREACH_KIND(nt, other[q], w) {
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, name) || ibx_classes_apart(c, rc, ibx_class_of(c, w))) continue;
+    if (other[q] == NK_InstanceVariableOperatorWriteNode && ibx_int_op_name(nt_str(nt, w, "binary_operator"))) continue;
+    if (other[q] == NK_InstanceVariableOrWriteNode && ibx_never_nil(c, nt_ref(nt, w, "value"), depth + 1)) continue;
+    return 0;
+  }
+  return seen;
+}
+/* Is expression e never nil, by its form alone: an Integer literal, an
+   Integer operator's answer, a conditional or parentheses of such, a local
+   that holds only such? A bit operation on one cannot meet an index
+   query's nil (an_int_nil_sensitive_use). Shallow on purpose. */
+static int ibx_never_nil(Compiler *c, int e, int depth) {
+  const NodeTable *nt = c->nt;
+  if (e < 0 || depth > 8) return 0;
+  switch (nt_kind(nt, e)) {
+  case NK_IntegerNode: return 1;
+  case NK_ParenthesesNode: return ibx_never_nil(c, nt_ref(nt, e, "body"), depth + 1);
+  case NK_StatementsNode: {
+    int n = 0; const int *b = nt_arr(nt, e, "body", &n);
+    return n > 0 && ibx_never_nil(c, b[n - 1], depth + 1);
+  }
+  case NK_ElseNode: return ibx_never_nil(c, nt_ref(nt, e, "statements"), depth + 1);
+  case NK_IfNode: case NK_UnlessNode: {
+    int els = nt_ref(nt, e, nt_kind(nt, e) == NK_IfNode ? "subsequent" : "else_clause");
+    return els >= 0 && ibx_never_nil(c, nt_ref(nt, e, "statements"), depth + 1) && ibx_never_nil(c, els, depth + 1);
+  }
+  case NK_CallNode: {
+    int r = nt_ref(nt, e, "receiver");
+    /* an ffi_func of an integer return (`Native.width`): the C int it answers */
+    if (r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode) {
+      const char *mn = nt_str(nt, r, "name"), *fn = nt_str(nt, e, "name");
+      for (int k = 0; mn && fn && k < c->n_ffi_funcs; k++) {
+        const FfiFunc *f = &c->ffi_funcs[k];
+        if (f->mod && f->name && f->ret && sp_streq(f->mod, mn) && sp_streq(f->name, fn))
+          return sp_streq(f->ret, "int") || sp_streq(f->ret, "long") || sp_streq(f->ret, "size_t");
+      }
+    }
+    /* (a receiver not typed yet that is itself never nil, `Mod::FLAG | x`,
+       answers an Integer's op as well) */
+    return r >= 0 && ibx_int_op_name(nt_str(nt, e, "name")) &&
+           (comp_ntype(c, r) == TY_INT || ibx_never_nil(c, r, depth + 1));
+  }
+  case NK_LocalVariableReadNode:
+    return ibx_local_never_nil(c, e, nt_str(nt, e, "name"), depth);
+  case NK_InstanceVariableReadNode: return ibx_ivar_never_nil(c, e, nt_str(nt, e, "name"), depth);
+  case NK_ConstantReadNode: case NK_ConstantPathNode: {
+    /* every constant of the name, in any namespace (shape alone), is set
+       to such a value (`Mod::X` by its last name too) */
+    const char *cn = nt_str(nt, e, "name");
+    int seen = 0;
+    if (!cn) return 0;
+    NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn || !sp_streq(wn, cn)) continue;
+      if (!ibx_never_nil(c, nt_ref(nt, w, "value"), depth + 1)) return 0;
+      seen = 1;
+    }
+    NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, w) {
+      int tg = nt_ref(nt, w, "target");
+      const char *wn = tg >= 0 ? nt_str(nt, tg, "name") : NULL;
+      if (!wn || sp_streq(wn, cn)) return 0;
+    }
+    static const NodeKind cother[] = { NK_ConstantOperatorWriteNode, NK_ConstantOrWriteNode,
+                                       NK_ConstantAndWriteNode, NK_ConstantTargetNode };
+    for (size_t q = 0; q < sizeof cother / sizeof cother[0]; q++) NT_FOREACH_KIND(nt, cother[q], w) {
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn || sp_streq(wn, cn)) return 0;
+    }
+    return seen;
+  }
+  default: return 0;
+  }
+}
 /* The part no type decides: a `method` call, a method of the program's in
    Integer's chain under a name nil answers, a Symbol naming `& | ^` -- the
    same for a table and its scopes (an_int_nil_sensitive_use) */
@@ -3998,7 +4163,8 @@ static int an_int_nil_sensitive_use(Compiler *c) {
       if (r < 0) continue;
       int n; const int *av = nt_call_args(nt, cl, &n);
       int hit;
-      if (k <= 2) hit = n == 1 && comp_ntype(c, r) == TY_INT;
+      /* (a receiver never nil by its form, `(f ? 1 : 0) | 2`, meets no nil answer) */
+      if (k <= 2) hit = n == 1 && comp_ntype(c, r) == TY_INT && !ibx_never_nil(c, r, 0);
       else if (k == 3) hit = n >= 1 && comp_ntype(c, r) == TY_INT;
       else hit = n == 1 && nt_ref(nt, cl, "block") >= 0 && av && comp_ntype(c, av[0]) == TY_INT &&
                  (comp_ntype(c, r) == TY_INT_ARRAY || comp_ntype(c, r) == TY_FLOAT_ARRAY);
@@ -4008,7 +4174,10 @@ static int an_int_nil_sensitive_use(Compiler *c) {
                                   NK_ClassVariableOperatorWriteNode, NK_GlobalVariableOperatorWriteNode,
                                   NK_IndexOperatorWriteNode, NK_CallOperatorWriteNode, NK_ConstantOperatorWriteNode };
   for (size_t q = 0; q < sizeof opw / sizeof opw[0]; q++) NT_FOREACH_KIND(nt, opw[q], w) {
-    if (is_bit_op_name(nt_str(nt, w, "binary_operator")) && comp_ntype(c, w) == TY_INT)
+    if (is_bit_op_name(nt_str(nt, w, "binary_operator")) && comp_ntype(c, w) == TY_INT &&
+        !(opw[q] == NK_LocalVariableOperatorWriteNode &&
+          ibx_local_never_nil(c, w, nt_str(nt, w, "name"), 0)) &&   /* (`m = 0; m |= X`) */
+        !(opw[q] == NK_InstanceVariableOperatorWriteNode && ibx_ivar_never_nil(c, w, nt_str(nt, w, "name"), 0)))
       return ibx_latch();
   }
   dy_ty = comp_ty_edits; dy_edits = nt->edits; dy_valid = 1;

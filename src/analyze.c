@@ -10728,6 +10728,9 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
         if (top < 0) return;
         int ta = an_interpose_recv_call(c, top, "to_a", -1);
         if (ta < 0) return;
+        /* (the to_a is the call's: a value that has none raises the
+           NoMethodError of max or min, not of to_a) */
+        nt_node_set_str(nt, ta, "hop_name", nm);
         int z0 = ast_int(nt, 0), z1 = ast_int(nt, 0);
         int none = ast_call_args(nt, nt_clone_subtree(nt, ta), "first", &z0, 1);
         int zary = ast_array(nt, &z1, 1);

@@ -17227,9 +17227,15 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       free(rv.p);
       /* to_a itself also answers a Time's fields (sp_poly_to_a_call);
          deconstruct answers MatchData captures, Arrays, and Struct/Data. */
+      /* (a to_a a lowering wrote for a call of its own, max(n) { } as a
+         sort, raises that call's NoMethodError for a value that has none) */
+      const char *hop_nm = sp_streq(name, "to_a") ? nt_str(nt, id, "hop_name") : NULL;
       if (box_cls_fb) buf_puts(b, "sp_box_poly_array(");
       buf_puts(b, sp_streq(name, "to_a") ? "sp_poly_to_a_call(" : "sp_poly_deconstruct_call(");
-      emit_expr(c, recv, b); buf_puts(b, ")");
+      if (hop_nm) buf_puts(b, "sp_poly_enum_chk(");
+      emit_expr(c, recv, b);
+      if (hop_nm) { buf_puts(b, ", "); emit_str_literal(b, hop_nm); buf_puts(b, ")"); }
+      buf_puts(b, ")");
       if (box_cls_fb) buf_puts(b, ")");
       { *out = 1; return 1; }
     }

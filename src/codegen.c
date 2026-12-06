@@ -16008,6 +16008,9 @@ static void emit_inspect_ivar_value(Compiler *c, TyKind t, const char *expr, con
     if (nilt && t != TY_UNKNOWN) buf_printf(b, "(%s ? SPL(\"nil\") : %s(%s))", nilt, fn, expr);
     else buf_printf(b, "%s(%s)", fn, expr);
   }
+  /* (the program's own String#inspect renders it: boxed, sp_poly_inspect's hook) */
+  else if (ty_is_string(t) && string_user_inspect_mi(c) >= 0)
+    buf_printf(b, "(%s ? sp_poly_inspect(sp_box_str_new(sp_String_cstr(%s))) : SPL(\"nil\"))", expr, expr);
   else if (ty_is_string(t)) buf_printf(b, "(%s ? sp_str_inspect(sp_String_cstr(%s)) : SPL(\"nil\"))", expr, expr);
   else if (t == TY_BOOL) buf_printf(b, "(%s ? sp_str_frozen_true : sp_str_frozen_false)", expr);
   else if (t == TY_SYMBOL) buf_printf(b, "sp_sym_inspect(%s)", expr);
@@ -20480,6 +20483,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
      called from main, only when at least one hook applies. */
   /* (the hook sp_tu_init installs is emitted with main, below) */
   if (array_user_inspect_mi(c) >= 0) buf_puts(b, "static const char *sp_array_user_inspect(sp_RbVal v);\n");
+  if (string_user_inspect_mi(c) >= 0) buf_puts(b, "static const char *sp_str_user_inspect(sp_RbVal v);\n");
   /* (the run-time method table's installer, emit_dsend_table) */
   if (dsend_table_used(c)) buf_puts(b, "static void sp_dtab_install(void);\n");
   buf_puts(b, "static void sp_tu_init(void) {\n");
@@ -20541,6 +20545,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
   if (prog_has_cls_user_display(c, "to_s")) buf_puts(b, "  sp_class_user_to_s_fn = sp_class_user_to_s;\n");
   if (prog_has_cls_user_display(c, "inspect")) buf_puts(b, "  sp_class_user_inspect_fn = sp_class_user_inspect;\n");
   if (array_user_inspect_mi(c) >= 0) buf_puts(b, "  sp_array_user_inspect_fn = sp_array_user_inspect;\n");
+  if (string_user_inspect_mi(c) >= 0) buf_puts(b, "  sp_str_user_inspect_fn = sp_str_user_inspect;\n");
   /* A C stack that ran out becomes a catchable SystemStackError: the fault
      handler in the runtime archive cannot reach this TU's exception stack,
      so hand it the raise (see sp_raise_stack_overflow). */
@@ -25997,6 +26002,19 @@ int array_user_inspect_mi(Compiler *c) {
   if (s->nparams > 0 || s->yields || (s->blk_param && s->blk_param[0]) || (TyKind)s->ret != TY_STRING) return -1;
   return mi;
 }
+/* The program's own String#inspect (a reopened String), as array_user_inspect_mi is Array's: its method, or -1 */
+int string_user_inspect_mi(Compiler *c) {
+  int sc = comp_core_class(c, CORE_STRING);
+  if (sc < 0 || !cplan_builtin_overridden(c, "String", "inspect")) return -1;
+  /* (the one hook every `inspect` of a String shares, registered once for the program: no call's question) */
+  mtab_enter(c);
+  int mi = call_target(c, -1, sc, "inspect", CT_METHODS | CT_SHARED, NULL);
+  mtab_leave(c);
+  if (mi < 0) return -1;
+  const Scope *s = &c->scopes[mi];
+  if (s->nparams > 0 || s->yields || (s->blk_param && s->blk_param[0]) || (TyKind)s->ret != TY_STRING || !s->reachable) return -1;
+  return mi;
+}
 /* Does pp print an instance of class cid by the record layout
    (`#<struct S a=1>`, `#<data D v=1>`) and not by the class's own
    #inspect? It does for a Struct or Data class that has its own #inspect:
@@ -26030,6 +26048,11 @@ static void emit_cls_user_display_hooks(Compiler *c, Buf *b) {
      printed boxed (sp_poly_inspect) and by p */
   int ami = array_user_inspect_mi(c);
   if (ami >= 0) buf_printf(b, "static const char *sp_array_user_inspect(sp_RbVal v){return SP_STR_B(%s(v));}\n", mc_method(c, &c->scopes[ami]));
+  /* sp_str_user_inspect: the program's own String#inspect, for a String printed boxed and by p */
+  int smi = string_user_inspect_mi(c);
+  if (smi >= 0)
+    buf_printf(b, "static const char *sp_str_user_inspect(sp_RbVal v){SP_GC_ROOT_RBVAL(v);return SP_STR_B(%s(%s(v)));}\n",
+               mc_method(c, &c->scopes[smi]), repr_self_handle(c, smi) ? "sp_poly_as_strbuf" : "sp_rbval_string_bytes");
   static const char *const nms[] = { "to_s", "inspect", "name" };
   for (int q = 0; q < 3; q++) {
     if (q < 2 ? !prog_has_cls_user_display(c, nms[q]) : !cls_user_name_hook(c)) continue;

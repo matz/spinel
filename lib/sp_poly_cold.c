@@ -619,6 +619,7 @@ const char *(*sp_class_display_fn)(sp_Class);
 sp_RbVal (*sp_class_user_to_s_fn)(sp_Class, int *);
 sp_RbVal (*sp_class_user_inspect_fn)(sp_Class, int *);
 const char *(*sp_array_user_inspect_fn)(sp_RbVal);
+const char *(*sp_str_user_inspect_fn)(sp_RbVal);
 /* set while pp prints: CRuby's pp lays out an Array by its own
    pretty_print, never by the program's Array#inspect. One flag for each
    thread, as each thread can print at the same time. */
@@ -1183,6 +1184,11 @@ const char *sp_pp_inspect(sp_RbVal v) {
 }
 const char *sp_poly_inspect(sp_RbVal v)
 {
+  /* a String, where the program reopens String#inspect (pp prints a String by its inspect too) */
+  if (sp_str_user_inspect_fn && sp_rbval_is_string(v)) {
+    const char *r = sp_str_user_inspect_fn(v);
+    if (r) return r;
+  }
   switch (v.tag) {
     case SP_TAG_INT:  return sp_int_to_s(v.v.i);
     case SP_TAG_FLT:  return sp_float_to_s(v.v.f);

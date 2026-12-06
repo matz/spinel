@@ -2806,6 +2806,11 @@ ENGINE_FOLDS_LIMIT ?= 2.2
 # at N=16). With each call followed once per walk (container_call_seen) the
 # ratio is 1.80x.
 ANSWER_CALL_CHAIN_LIMIT ?= 2.0
+# A 3-way local-assignment diamond of depth N from a pair of proc literals to
+# a `&p` block argument (test/scale/proc_literals_dag.sh), compiled to C at
+# N=6 and N=12. Without memoization in proc_literals_reaching the ratio is
+# 264.24x; with ProcLitState it is 1.20x.
+PROC_LITERALS_DAG_LIMIT ?= 2.0
 # N receiver uses of a constant that aliases a class, among N classes of other
 # code (test/scale/alias_receivers.sh), compiled at 400 and 800 uses. Each use
 # asks the load record for the class its node names (const_node_class_index).
@@ -3140,6 +3145,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen answer_call_chain 6 acc6.rb; gen answer_call_chain 12 acc12.rb; \
 	acca=$$(sw -c -o "$$tmp/acc6.c" "$$tmp/acc6.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	accb=$$(sw -c -o "$$tmp/acc12.c" "$$tmp/acc12.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen proc_literals_dag 6 pld6.rb; gen proc_literals_dag 12 pld12.rb; \
+	plda=$$(sw -c -o "$$tmp/pld6.c" "$$tmp/pld6.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	pldb=$$(sw -c -o "$$tmp/pld12.c" "$$tmp/pld12.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen ie_forward_chain 2 f2.rb; gen ie_forward_chain 4 f4.rb; \
 	fa=$$(sw -c -o "$$tmp/f2.c" "$$tmp/f2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	fb=$$(sw -c -o "$$tmp/f4.c" "$$tmp/f4.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -3305,6 +3313,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$acca" -v b="$$accb" -v lim="$(ANSWER_CALL_CHAIN_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: the walk from a row store through 2x the methods answering calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (the walk from a row store followed a call once per path to it: see container_call_seen)"; exit 1; }; \
+	awk -v a="$$plda" -v b="$$pldb" -v lim="$(PROC_LITERALS_DAG_LIMIT)" 'BEGIN { r = b / a; \
+	  printf "scale-test: proc_literals_reaching walk at 2x local-diamond depth is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (proc_literals_reaching walked a shared local once per path: see ProcLitState)"; exit 1; }; \
 	awk -v a="$$xa" -v b="$$xb" -v lim="$(SPLICES_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: splice work at 2x the splices is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a splice or a class_eval graft rescanned the program: see host_splice, lower_span and SceConsts)"; exit 1; }; \

@@ -16120,49 +16120,164 @@ static int widen_proc_params_poly(Compiler *c, int ref) {
 
 /* The proc literals a block argument's value can be: the literal itself,
    either arm of a conditional, the last statement of parentheses, or any
-   write to the local it reads. Up to `max` are stored in `out`; the count
-   found is returned (it may pass `max`). `depth` counts the writes followed,
-   which bounds a local assigned from itself. */
+   write to the local it reads. Up to `max` unique literals are stored in
+   `out`; `st.n` counts total reaches and visited nodes/locals are memoized
+   with complete-vs-capped depth bounds so branching local/conditional DAGs
+   stay O(V + E) without losing literals when a longer arm hits the cap. */
+typedef struct {
+  uint64_t key;
+  unsigned char state;     /* 1=active, 2=done */
+  unsigned char hits;      /* saturated reach count (0..2) */
+  signed char best_depth;  /* -1=complete (uncapped), else min depth capped */
+} ProcLitSeen;
 typedef struct {
   Compiler *c;
   int *out;
-  int max, n, depth;
+  int max, nout, n, capped;
+  ProcLitSeen *tab;
+  int nseen, cap;
+  ProcLitSeen small[16];
+} ProcLitState;
+typedef struct {
+  ProcLitState *st;
+  int depth;
 } ProcArms;
-static int proc_literals_reaching(Compiler *c, int ref, int *out, int max, int depth);
+static uint64_t proc_loc_key(const Compiler *c, int sc_idx, const LocalVar *lv) {
+  if (!lv || lv->owner < 0 || lv->owner >= c->nscopes) return 0;
+  int osi = lv->owner;
+  int oli = (int)(lv - c->scopes[osi].locals);
+  if (osi == sc_idx) return (2ULL << 60) | ((uint64_t)(unsigned)osi << 28) | (uint64_t)(unsigned)oli;
+  if (sc_idx >= 0 && sc_idx < (1 << 20) && osi < (1 << 20) && oli >= 0 && oli < (1 << 20))
+    return (3ULL << 60) | ((uint64_t)(unsigned)sc_idx << 40) | ((uint64_t)(unsigned)osi << 20) | (uint64_t)(unsigned)oli;
+  return 0;
+}
+static ProcLitSeen *proc_seen_slot(ProcLitState *st, uint64_t key, int create) {
+  if (!st->cap) {
+    for (int i = 0; i < st->nseen; i++) if (st->small[i].key == key) return &st->small[i];
+    if (!create) return NULL;
+    if (st->nseen < (int)(sizeof st->small / sizeof *st->small)) {
+      ProcLitSeen *e = &st->small[st->nseen++];
+      e->key = key; e->state = 0; e->hits = 0; e->best_depth = 127;
+      return e;
+    }
+    int ncap = 64;
+    ProcLitSeen *ntab = sp_xcalloc((size_t)ncap, sizeof *ntab);
+    for (int i = 0; i < st->nseen; i++) {
+      uint64_t k = st->small[i].key;
+      unsigned h = (unsigned)((k ^ (k >> 30)) * 0xbf58476d1ce4e5b9ULL) & (unsigned)(ncap - 1);
+      while (ntab[h].key) h = (h + 1) & (unsigned)(ncap - 1);
+      ntab[h] = st->small[i];
+    }
+    st->tab = ntab; st->cap = ncap;
+  }
+  if (create && st->nseen * 2 >= st->cap) {
+    int ncap = st->cap * 2;
+    ProcLitSeen *ntab = sp_xcalloc((size_t)ncap, sizeof *ntab);
+    for (int i = 0; i < st->cap; i++) {
+      if (!st->tab[i].key) continue;
+      uint64_t k = st->tab[i].key;
+      unsigned h = (unsigned)((k ^ (k >> 30)) * 0xbf58476d1ce4e5b9ULL) & (unsigned)(ncap - 1);
+      while (ntab[h].key) h = (h + 1) & (unsigned)(ncap - 1);
+      ntab[h] = st->tab[i];
+    }
+    free(st->tab); st->tab = ntab; st->cap = ncap;
+  }
+  unsigned mask = (unsigned)(st->cap - 1);
+  unsigned h = (unsigned)((key ^ (key >> 30)) * 0xbf58476d1ce4e5b9ULL) & mask;
+  while (st->tab[h].key) {
+    if (st->tab[h].key == key) return &st->tab[h];
+    h = (h + 1) & mask;
+  }
+  if (!create) return NULL;
+  ProcLitSeen *e = &st->tab[h];
+  e->key = key; e->state = 0; e->hits = 0; e->best_depth = 127;
+  st->nseen++;
+  return e;
+}
+static int proc_literals_reaching_w(ProcLitState *st, int ref, int depth);
 static int proc_arm(const VpLeaf *leaf, void *ud) {
   ProcArms *a = ud;
   if (leaf->kind == VPK_EXPR)
-    a->n += proc_literals_reaching(a->c, leaf->node, a->out + (a->n < a->max ? a->n : a->max),
-                                   a->n < a->max ? a->max - a->n : 0, a->depth + 1);
+    proc_literals_reaching_w(a->st, leaf->node, a->depth + 1);
   return 0;
 }
-static int proc_literals_reaching(Compiler *c, int ref, int *out, int max, int depth) {
+static int proc_literals_reaching_w(ProcLitState *st, int ref, int depth) {
+  Compiler *c = st->c;
   NodeTable *nt = (NodeTable *)c->nt;
-  if (ref < 0 || depth > 16) return 0;
+  if (ref < 0) return 0;
+  if (depth > 16) { st->capped = 1; return 0; }
   NodeKind k = nt_kind(nt, ref);
   if (k == NK_LambdaNode || is_proc_create(c, ref)) {
-    if (max > 0) out[0] = ref;
+    int dup = 0;
+    for (int i = 0; i < st->nout && !dup; i++) dup = st->out[i] == ref;
+    if (!dup && st->nout < st->max) st->out[st->nout++] = ref;
+    st->n++;
     return 1;
   }
-  int n = 0;
   if (k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_CaseMatchNode ||
       k == NK_BeginNode || k == NK_RescueModifierNode || k == NK_OrNode || k == NK_AndNode ||
       k == NK_ParenthesesNode) {
-    ProcArms a = { c, out, max, 0, depth };
+    uint64_t key = (1ULL << 60) | (uint64_t)(unsigned)ref;
+    ProcLitSeen *e = proc_seen_slot(st, key, 1);
+    if (e->state == 1) { st->capped = 1; return 0; }
+    if (e->state == 2 && e->best_depth <= depth) {
+      if (e->best_depth >= 0) st->capped = 1;
+      st->n += e->hits;
+      return e->hits;
+    }
+    e->state = 1;
+    int prev_cap = st->capped; st->capped = 0;
+    int before = st->n;
+    ProcArms a = { st, depth };
     for_each_value_position(nt, ref, VPS_ALL, proc_arm, &a);
-    return a.n;
+    int added = st->n - before;
+    int sub_cap = st->capped; st->capped = prev_cap | sub_cap;
+    e = proc_seen_slot(st, key, 0);
+    if (e) {
+      e->state = 2;
+      e->hits = (unsigned char)(added > 2 ? 2 : added);
+      if (!sub_cap) e->best_depth = -1;
+      else if (depth < e->best_depth) e->best_depth = (signed char)depth;
+    }
+    return added;
   }
   if (k == NK_LocalVariableReadNode) {
     const char *vn = nt_str(nt, ref, "name");
     Scope *sc = vn ? comp_scope_of(c, ref) : NULL;
-    if (!sc) return 0;
+    LocalVar *lv = sc ? scope_local(sc, vn) : NULL;
+    if (!sc || !lv) return 0;
+    uint64_t key = proc_loc_key(c, (int)(sc - c->scopes), lv);
+    ProcLitSeen *e = key ? proc_seen_slot(st, key, 1) : NULL;
+    if (e) {
+      if (e->state == 1) { st->capped = 1; return 0; }
+      if (e->state == 2 && e->best_depth <= depth) {
+        if (e->best_depth >= 0) st->capped = 1;
+        st->n += e->hits;
+        return e->hits;
+      }
+      e->state = 1;
+    }
+    int prev_cap = st->capped; st->capped = 0;
+    int before = st->n;
     for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
       const char *wn = nt_str(nt, w, "name");
       if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != sc) continue;
-      n += proc_literals_reaching(c, nt_ref(nt, w, "value"), out + (n < max ? n : max), n < max ? max - n : 0, depth + 1);
+      proc_literals_reaching_w(st, nt_ref(nt, w, "value"), depth + 1);
     }
+    int added = st->n - before;
+    int sub_cap = st->capped; st->capped = prev_cap | sub_cap;
+    if (key) {
+      e = proc_seen_slot(st, key, 0);
+      if (e) {
+        e->state = 2;
+        e->hits = (unsigned char)(added > 2 ? 2 : added);
+        if (!sub_cap) e->best_depth = -1;
+        else if (depth < e->best_depth) e->best_depth = (signed char)depth;
+      }
+    }
+    return added;
   }
-  return n;
+  return 0;
 }
 
 /* `m(&pr)` where `pr` is one of several proc literals, chosen at run time
@@ -16174,9 +16289,11 @@ static int proc_literals_reaching(Compiler *c, int ref, int *out, int max, int d
 static int widen_reaching_literals_poly(Compiler *c, int bexpr) {
   NodeTable *nt = (NodeTable *)c->nt;
   int lits[16];
-  int nl = proc_literals_reaching(c, bexpr, lits, 16, 0);
-  if (nl < 2) return 0;
-  if (nl > 16) nl = 16;
+  ProcLitState st = { .c = c, .out = lits, .max = 16 };
+  proc_literals_reaching_w(&st, bexpr, 0);
+  free(st.tab);
+  if (st.n < 2) return 0;
+  int nl = st.nout;
   int changed = 0;
   for (int i = 0; i < nl; i++) {
     int body = a_proc_body(c, lits[i]), pn = a_proc_params_node(c, lits[i]);

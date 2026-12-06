@@ -3661,17 +3661,41 @@ static int scope_performs_match(Compiler *c, int si) {
    emission for a cell it owns rather than inherits -- a local DECLARED inside
    a Thread.new block is one cell per thread, and taking it from the capture
    made eight threads share one counter (#4410). */
+static void emit_cell_decl_body(Compiler *c, Scope *s, LocalVar *lv, Buf *b);
+
+/* Does a parameter's incoming value need a root of its own: a reference a
+   collection has to see, in a slot the scope's opening has not rooted (a
+   block parameter is rooted there)? */
+static int param_holds_ref(Compiler *c, Scope *s, LocalVar *lv) {
+  if (!lv->is_param || !lv->name) return 0;
+  if (s && s->blk_param && sp_streq(lv->name, s->blk_param)) return 0;
+  TyKind st = repr_of_slot(c, lv).as_ty;
+  return st == TY_STR_RANGE || ty_gc_rootable(c, st);
+}
+
+/* The incoming value must survive the allocation of its cell: the caller
+   need not hold it (a default an arm of a dispatch fills in, `out = []`,
+   is built in the call's argument list), and a captured parameter skips
+   the ordinary parameter root. Under sharing, a byte String parameter can
+   be a fresh snapshot of the caller's rooted handle, whose root does not
+   hold the snapshot. */
+static void emit_cell_param_root(Compiler *c, Scope *s, LocalVar *lv, Buf *b) {
+  if (!param_holds_ref(c, s, lv)) return;
+  Repr lr = repr_of_slot(c, lv);
+  switch (lr.as_ty) {
+  case TY_POLY: buf_printf(b, "    SP_GC_ROOT_RBVAL(lv_%s);\n", lv->name); break;
+  case TY_STR_RANGE: buf_printf(b, "    SP_GC_ROOT_SRANGE(lv_%s);\n", lv->name); break;
+  case TY_STRING: buf_printf(b, "    %s(lv_%s);\n", lr.handle ? "SP_GC_ROOT" : "SP_GC_ROOT_STR", lv->name); break;
+  default: buf_printf(b, "    SP_GC_ROOT(lv_%s);\n", lv->name); break;
+  }
+}
+
 static void emit_cell_decl(Compiler *c, Scope *s, LocalVar *lv, Buf *b) {
-      /* The incoming value must survive the allocation of its cell.
-         Under sharing, a byte String parameter can be a fresh snapshot of
-         the caller's rooted handle. A captured parameter skips the ordinary
-         parameter root below; the handle's root does not hold its snapshot. */
-      if (lv->is_param && repr_of_slot(c, lv).as_ty == TY_STRING) {
-        char name[512]; snprintf(name, sizeof name, "lv_%s", lv->name);
-        buf_puts(b, "    ");
-        emit_gc_root_var(c, repr_of_slot(c, lv).as_ty, name, b);
-        buf_puts(b, "\n");
-      }
+  emit_cell_param_root(c, s, lv, b);
+  emit_cell_decl_body(c, s, lv, b);
+}
+
+static void emit_cell_decl_body(Compiler *c, Scope *s, LocalVar *lv, Buf *b) {
       /* A cell over an INLINED block's param: the loop emitters bind the plain
          C slot, so declare it too and let the body's opening line copy it into
          the cell (emit_loop_body). */
@@ -3815,6 +3839,10 @@ typedef struct {
   char *eager, *lazy;
 } CDeferCell;
 #define CDEFER_TAG " /* made at capture */"
+/* Where the parameters' declarations end, while the def's C is written
+   (emit_scope_decls puts it; cdefer_finish takes it out): a cell declared
+   ahead of it and made on entry is made here, with every parameter rooted. */
+#define CDEFER_PARAMS_END "    /* cdefer: the parameters end */\n"
 static Scope *g_cdefer_scope = NULL;
 /* the def whose C cdefer_finish will read, while its body is emitted */
 static Scope *g_cdefer_owner = NULL;
@@ -4034,10 +4062,18 @@ static void cdefer_finish(Buf *b, size_t from) {
       }
     free(rea);
     if (bad) {
-      /* on entry, right after the slot's declarations */
+      /* on entry, right after the slot's declarations, or after those of
+         the parameters still to be rooted there (CDEFER_PARAMS_END) */
       Buf t; memset(&t, 0, sizeof t);
-      buf_printf(&t, "\n    %s", g_cdefer_v[k].alloc);
-      buf_insert_at(b, decl_end, t.p);
+      char *pe = strstr(b->p + from, CDEFER_PARAMS_END);
+      if (pe && (size_t)(pe - b->p) > decl_end) {
+        buf_printf(&t, "    %s\n", g_cdefer_v[k].alloc);
+        buf_insert_at(b, (size_t)(pe - b->p), t.p);
+      }
+      else {
+        buf_printf(&t, "\n    %s", g_cdefer_v[k].alloc);
+        buf_insert_at(b, decl_end, t.p);
+      }
       free(t.p);
     }
     else
@@ -4064,6 +4100,8 @@ static void cdefer_finish(Buf *b, size_t from) {
     }
     free(use);
   }
+  char *pe = b->p && from <= b->len ? strstr(b->p + from, CDEFER_PARAMS_END) : NULL;
+  if (pe) buf_erase(b, (size_t)(pe - b->p), strlen(CDEFER_PARAMS_END));
 }
 
 static void cdefer_clear(void) {
@@ -4103,7 +4141,26 @@ void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends) {
     buf_printf(b, "    SP_GC_ROOT(lv_%s);\n", s->blk_param);
   char **volnames = NULL; int nvol = 0, all_vol = 0;
   if (has_begin) begin_volatile_names(c, si, &volnames, &nvol, &all_vol);
+  /* A cell made on entry allocates, and a parameter declared after it is
+     not rooted yet: the caller need not hold an argument (a default an arm
+     of a dispatch fills in, `out = []`, is built in the call's argument
+     list), so that allocation could free it. Such a cell is made once the
+     last parameter holding a reference is rooted: one known here is
+     written to `late`, one cdefer_finish puts back on entry goes to the
+     line CDEFER_PARAMS_END marks. */
+  int last_ref_param = -1, lazy_before = 0;
   for (int i = 0; i < s->nlocals; i++) {
+    LocalVar *lv = &s->locals[i];
+    if (s->dm_subst_name && lv->name && sp_streq(lv->name, s->dm_subst_name)) continue;
+    if (param_holds_ref(c, s, lv)) last_ref_param = i;
+  }
+  Buf late; memset(&late, 0, sizeof late);
+  for (int i = 0; i <= s->nlocals; i++) {
+    if (last_ref_param >= 0 && i == last_ref_param + 1) {
+      if (late.p) buf_puts(b, late.p);
+      if (lazy_before) buf_puts(b, CDEFER_PARAMS_END);
+    }
+    if (i == s->nlocals) break;
     if (ends && i > 0) ends[i - 1] = b->len;
     LocalVar *lv = &s->locals[i];
     /* define_method subst var: replaced inline by the literal, never a C
@@ -4116,7 +4173,14 @@ void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends) {
        scope share storage. A param's incoming value is copied into the cell;
        a body local starts at 0. Int and proc cells supported. */
     if (lv->is_cell) {
-      if (s == g_cdefer_scope && cdefer_local_ok(c, s, lv)) emit_cell_decl_deferred(c, s, lv, b);
+      if (s == g_cdefer_scope && cdefer_local_ok(c, s, lv)) {
+        emit_cell_decl_deferred(c, s, lv, b);
+        if (i < last_ref_param) lazy_before = 1;
+      }
+      else if (i < last_ref_param) {
+        emit_cell_param_root(c, s, lv, b);
+        emit_cell_decl_body(c, s, lv, &late);
+      }
       else emit_cell_decl(c, s, lv, b);
       continue;
     }
@@ -4162,6 +4226,7 @@ void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends) {
     }
   }
   if (ends && s->nlocals > 0) ends[s->nlocals - 1] = b->len;
+  free(late.p);
   free(volnames);
 }
 

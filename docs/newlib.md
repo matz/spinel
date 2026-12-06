@@ -66,7 +66,7 @@ end
 ```c
 Init_calc();
 printf("%d\n", (int)sp_Calc_s_twice(21));
-sp_String *s = sp_Calc_s_shout(SP_STR_HDL(sp_str_from_bytes("hi", 2)));
+sp_String *s = sp_Calc_s_shout(sp_str_from_bytes("hi", 2));
 printf("%s\n", sp_String_cstr(s));
 ```
 

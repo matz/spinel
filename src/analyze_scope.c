@@ -9752,17 +9752,30 @@ static int top_code_runs_between(Compiler *c, int lo, int hi) {
    known to run before it: that statement, from which its copies are
    guarded, as a reopening's are; -1 otherwise */
 static int body_stmt_calls(const NodeTable *nt, int node);
-static int foreign_late_stmt(Compiler *c, int ci, int body, const LrOpen *ob, int nb) {
+static int foreign_late_stmt(Compiler *c, int ci, int body, const LrOpen *ob, int nb, unsigned kinds) {
   if (elab_foreign_mixin_open(c, ci, body) < 0) return -1;
   for (int k = 0; k < nb; k++) if (ob[k].body == body) return -1;
   /* the first of them in the list (the record's list of each statement,
      elab_stmt_list: not a scan of the list, which a top level of N such
-     statements made N^2) */
-  int nmx = 0, s = -1;
+     statements made N^2). When ob[0] exists, pick the earliest matching
+     statement that is not strictly ahead of ob[0] (so an earlier `include`
+     in the same top-level list does not hide a later `Object.prepend`). */
+  int nmx = 0, s = -1, s_after = -1;
   const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
-  for (int j = 0; j < nmx; j++)
-    if (nt_int(c->nt, mx[j].node, "mixin_by_record", 0) && elab_stmt_list(c, mx[j].node, NULL) == body &&
-        (s < 0 || elab_sort_key(c, mx[j].node) < elab_sort_key(c, s))) s = mx[j].node;
+  LoadPoint p0 = nb >= 1 ? elab_point_of(c, ob[0].node) : (LoadPoint){ -1, -1 };
+  for (int j = 0; j < nmx; j++) {
+    if (kinds && !((1u << mx[j].kind) & kinds)) continue;
+    if (!nt_int(c->nt, mx[j].node, "mixin_by_record", 0) || elab_stmt_list(c, mx[j].node, NULL) != body) continue;
+    int nd = mx[j].node;
+    if (s < 0 || elab_sort_key(c, nd) < elab_sort_key(c, s)) s = nd;
+    if (nb >= 1) {
+      LoadPoint p1 = elab_point_of(c, nd);
+      int o = elab_cmp(p0, p1);
+      if (o == PROG_BEFORE || (o == PROG_UNKNOWN && p0.region >= 0 && p1.region >= 0)) {
+        if (s_after < 0 || elab_sort_key(c, nd) < elab_sort_key(c, s_after)) s_after = nd;
+      }
+    }
+  }
   if (s < 0) return -1;
   LoadPoint p1 = elab_point_of(c, s);
   /* A builtin class or module exists before the program starts even with no
@@ -9799,9 +9812,7 @@ static int foreign_late_stmt(Compiler *c, int ci, int body, const LrOpen *ob, in
       return f >= 0 ? s : -1;
     }
   }
-  LoadPoint p0 = elab_point_of(c, ob[0].node);
-  int o = elab_cmp(p0, p1);
-  return o == PROG_BEFORE || (o == PROG_UNKNOWN && p0.region >= 0 && p1.region >= 0) ? s : -1;
+  return s_after;
 }
 static int include_late_stmt(Compiler *c, int ci, int body, int *unplaced) {
   const NodeTable *nt = c->nt;
@@ -9809,7 +9820,7 @@ static int include_late_stmt(Compiler *c, int ci, int body, int *unplaced) {
   *unplaced = 0;
   if (body < 0) return -1;
   const LrOpen *ob = elab_class_bodies(c, ci, &nb);
-  int fl = foreign_late_stmt(c, ci, body, ob, nb);
+  int fl = foreign_late_stmt(c, ci, body, ob, nb, 1u << LR_INCLUDE);
   if (fl >= 0) {
     if (nb < 1 || !comp_class_is_module(c, &c->classes[ci])) return fl;
     int f0, r0, f1, r1;
@@ -10414,7 +10425,7 @@ static void prepend_copy_name(Compiler *c, int mi) {
 static void specialize_cmethod_for(Compiler *c, int mi, const char *as, int def_cls, int ci, int cell, int behind);
 static void cmethod_copy_into(Compiler *c, int mi, const char *as, int def_cls, int ci, int cell, int behind);
 static const char *cm_call_next_name(Compiler *c, int id, int cls, int *it, int raw);
-static int prepend_late_stmt(Compiler *c, int ci, int body, int nested, int string_readers);
+static int prepend_late_stmt(Compiler *c, int ci, int body, int nested, int string_readers, unsigned kinds);
 static int prepend_cell(Compiler *c, int *cell);
 static void prepend_cell_write(Compiler *c, int late, int list, int after, int cell);
 
@@ -11494,7 +11505,7 @@ void register_extends(Compiler *c) {
            record's where it runs: its copies need no guard, foreign_late_stmt) */
         if (!is_body && stmt_late == -2)
           stmt_late = jlate = (sprep || own_bi >= 0 || sclass_open) && body >= 0
-                              ? prepend_late_stmt(c, ci, body, 0, 0) : -1;
+                              ? prepend_late_stmt(c, ci, body, 0, 0, (1u << LR_EXTEND) | (1u << LR_SG_PREPEND)) : -1;
         int guard = jlate >= 0;
         int plain = !guard && !is_body && own_bi > 0 && reopening_may_not_run(c, ob[own_bi].node);
         if (guard && !cells) cells = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), sizeof(int));
@@ -12748,12 +12759,12 @@ static int prepend_after_call(Compiler *c, int ci, int body) {
   for (int i = 0; i < bn && bb[i] != first; i++) if (body_stmt_calls(nt, bb[i])) return 1;
   return 0;
 }
-static int prepend_late_stmt(Compiler *c, int ci, int body, int nested, int string_readers) {
+static int prepend_late_stmt(Compiler *c, int ci, int body, int nested, int string_readers, unsigned kinds) {
   const NodeTable *nt = c->nt;
   int nb = 0;
   if (body < 0) return -1;
   const LrOpen *ob = elab_class_bodies(c, ci, &nb);
-  int fl = foreign_late_stmt(c, ci, body, ob, nb);
+  int fl = foreign_late_stmt(c, ci, body, ob, nb, kinds);
   if (fl >= 0) return fl;
   /* String already exists before the first body that reopens it, even
      when the load record places that body inside a block. */
@@ -12897,9 +12908,9 @@ static int conditional_prepend_cell(Compiler *c, int ci, int mod, int placement)
 
 static void process_prepend_body(Compiler *c, int ci, int body) {
   const NodeTable *nt = c->nt;
-  int ordinary_late = prepend_late_stmt(c, ci, body, 1, 0);
+  int ordinary_late = prepend_late_stmt(c, ci, body, 1, 0, 1u << LR_PREPEND);
   int core_string = ci == comp_core_class(c, CORE_STRING);
-  int reader_late = core_string ? prepend_late_stmt(c, ci, body, 1, 1) : ordinary_late;
+  int reader_late = core_string ? prepend_late_stmt(c, ci, body, 1, 1, 1u << LR_PREPEND) : ordinary_late;
   /* a module's prepend goes wherever the module is mixed in, which brings
      it in front of the module (body_mixins) */
   if (comp_class_is_module(c, &c->classes[ci])) return;

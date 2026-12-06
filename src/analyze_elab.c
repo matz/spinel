@@ -219,7 +219,7 @@ struct LoadRecord {
   unsigned char refl_cell_list;         /* ...a method list the version cells may answer, of any name (list_cells_shape's sides: 1 a class's class-side list, 2 its own instance methods'; 4 a chain's list, list_chain_shape: it answers a body's versions by their cells and the rest by the tables) */
   unsigned char *auto_forms; int nauto_forms;   /* method-table changes and their coverage in the provisional record */
   int *auto_owner; int nauto_owner;               /* placed receiver class + 2, or an LR_AUTO_* state */
-  unsigned char auto_pending, auto_unknown;
+  unsigned char auto_pending, auto_unknown, auto_mixin_retry;
   unsigned char names_any;              /* ...and one it defines by a name the record cannot read */
   /* ...split by its cause: a definition's (a define_method, alias_method or
      attr_* of a computed name, an eval of a String, a send of one of those),
@@ -6644,6 +6644,7 @@ static int lr_foreign_mixin(ElabRec *x, int node, const LrMixin *m, int cls, int
       }
       if (!ok && x->c->nautoloads && lr_const_path_has_autoload(x->c, m->ref)) {
         int am = lr_autoload_const_class(x->c, m->ref);
+        if (am < 0 && x->r->walk) x->r->auto_mixin_retry = 1;
         ok = am >= 0 && am < x->c->nclasses && comp_class_is_module(x->c, &x->c->classes[am]);
       }
     }
@@ -6744,9 +6745,13 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
      `HeaderOuter::Box.include(M)`): resolve to the class the autoloaded file
      defines so the mixin is recorded on it and codegen triggers the autoload. */
   if (mix && cls < LR_MAIN && !sg && recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) &&
-      x->c->nautoloads && elab_autoload_read(x->c, recv)) {
-    int ac = lr_autoload_const_class(x->c, recv);
-    if (ac >= 0) cls = ac;
+      x->c->nautoloads) {
+    if (!x->unplaced) lr_place_ref(x->r, nt, recv, x->cur, 0);
+    if (elab_autoload_read(x->c, recv)) {
+      int ac = lr_autoload_const_class(x->c, recv);
+      if (ac >= 0) cls = ac;
+      else if (x->r->walk) x->r->auto_mixin_retry = 1;
+    }
   }
   /* `singleton_class.attr_reader :x` in a class or module body: an attr of
      the body's singleton, as `class << self; attr_reader :x; end` records */
@@ -6765,6 +6770,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
       if (cls < LR_MAIN && x->c->nautoloads && nt_is_const_ref_kind(nt_kind(nt, in)) && elab_autoload_read(x->c, in)) {
         int ac = lr_autoload_const_class(x->c, in);
         if (ac >= 0) cls = ac;
+        else if (x->r->walk) x->r->auto_mixin_retry = 1;
       }
     }
   }
@@ -6886,6 +6892,8 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
     }
     else if (mix) {
       LrClass *k = lr_class(x->r, cls);
+      if (!x->unplaced && nt_is_const_ref_kind(nt_kind(nt, av[i])))
+        lr_place_ref(x->r, nt, av[i], x->cur, 0);
       /* `extend self` in a module's own body: an extend of the module on
          itself, at its point (CRuby's model: the module's singleton gets
          the module as a mixin) */
@@ -8856,8 +8864,16 @@ void elab_program(Compiler *c, struct HostStep *h) {
     r->unseen = 0;
     if (c->nautoloads) {
       r->runs_of = -1;   /* the retained files can now be entered by autoload */
+      r->auto_mixin_retry = 0;
       lr_record_again(&x);
     }
+  }
+  /* An explicit-receiver mixin whose receiver or module arg triggers an
+     autoload was first recorded while only the entry file had been walked;
+     re-record once all autoloaded files' headers are in r->st. */
+  if (r->auto_mixin_retry) {
+    r->auto_mixin_retry = 0;
+    lr_record_again(&x);
   }
   if (r->check) {   /* the same record made after the walk, as a check */
     lr_check_held(c);
@@ -15449,7 +15465,8 @@ static int lr_chain_open(Compiler *c, int cls) {
     LrClass *k = lr_class(c->lrec, a);
     int dn = c->classes[a].def_node;
     if (k && k->has_sup) { if (lr_later(c, &k->sup, k->sup_ref) < 0) return 1; continue; }
-    if (c->classes[a].parent >= 0 || class_def_is_module(c->nt, dn) || lr_record_class(c, a)) continue;
+    if (c->classes[a].parent >= 0 || (dn < 0 && c->classes[a].core_slot >= 0) ||
+        class_def_is_module(c->nt, dn) || lr_record_class(c, a)) continue;
     if (!class_def_is_class(c->nt, dn) || class_def_super(c->nt, dn) >= 0) return 1;
   }
   return 0;

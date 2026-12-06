@@ -6708,6 +6708,16 @@ static void sp_endless_srange_cap_scan(void *p) {
   sp_endless_srange_cap *cap = (sp_endless_srange_cap *)p;
   sp_gc_mark(cap->first);
 }
+/* the walk of a String (or Symbol) Range by an Integer past the Fixnums:
+   CRuby adds it to the begin, which raises when the walk starts */
+static void sp_srange_plus_int_gen(sp_Fiber *f) {
+  (void)f;
+  sp_raise_cls("TypeError", "no implicit conversion of Integer into String");
+}
+static void sp_ssym_range_plus_int_gen(sp_Fiber *f) {
+  (void)f;
+  sp_raise_cls("NoMethodError", "undefined method '+' for an instance of Symbol");
+}
 static void sp_endless_srange_gen(sp_Fiber *f) {
   sp_endless_srange_cap *cap = (sp_endless_srange_cap *)f->user_data;
   const char *cur = sp_str_dup(cap->first->data);
@@ -6747,17 +6757,25 @@ sp_Enumerator *sp_srange_stepped_enum(sp_RbVal src, sp_int n, const char *label,
   SP_GC_ROOT_RBVAL(src);
   sp_StrRange r = *(sp_StrRange *)src.v.p;
   SP_GC_ROOT_SRANGE(r);
-  if (n <= 0 && r.last) {
-    sp_srange_to_a(r);   /* a beginless range raises its TypeError first */
-    sp_raise_cls("ArgumentError", "step can't be 0");
-  }
+#if INTPTR_MAX > 0x7fffffff
+  /* CRuby walks a String Range by succ only for a Fixnum step; any other
+     Integer is added to the String (or Symbol), which has no such + */
+  int past_fixnum = n > (sp_int)0x3fffffffffffffffLL || n < -(sp_int)0x4000000000000000LL;
+#else
+  int past_fixnum = 0;
+#endif
   sp_Enumerator *e;
-  if (r.last) {
+  if (past_fixnum) e = sp_Enumerator_new_gen(r.sym ? sp_ssym_range_plus_int_gen : sp_srange_plus_int_gen, NULL, sp_box_nil());
+  else if (r.last) {
+    /* (a beginless range raises its TypeError here) */
     sp_StrArray *all = sp_srange_to_a(r);
     SP_GC_ROOT(all);
     sp_StrArray *v = sp_StrArray_new();
     SP_GC_ROOT(v);
-    for (sp_int i = 0; i < sp_StrArray_length(all); i += n) sp_StrArray_push_e(v, sp_StrArray_get_e(all, i));
+    /* a step of 0 or less yields the first member and counts on past every
+       other one, as CRuby's walk does */
+    sp_int by = n > 0 ? n : sp_StrArray_length(all) + 1;
+    for (sp_int i = 0; i < sp_StrArray_length(all); i += by) sp_StrArray_push_e(v, sp_StrArray_get_e(all, i));
     sp_PolyArray *items;
     if (r.sym) {   /* the members of a Range of Symbols are Symbols (the program's interner) */
       items = sp_PolyArray_new();

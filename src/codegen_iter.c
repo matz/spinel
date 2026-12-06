@@ -7923,6 +7923,7 @@ void emit_srange_walk_open(Compiler *c, int recv, int stride, char *elem, size_t
   buf_printf(b, "const char *_t%d = sp_srange_first(_t%d); SP_GC_ROOT_STR(_t%d);\n", tx, tr, tx);
   emit_indent(b, indent);
   buf_printf(b, "if (!_t%d) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\");\n", tx);
+  if (stride >= 0) { emit_indent(b, indent); buf_printf(b, "sp_srange_step_fixnum_chk(_t%d, _t%d.sym);\n", tk, tr); }
   emit_indent(b, indent);
   buf_printf(b, "sp_StrArray *_t%d = _t%d.last ? sp_srange_to_a(_t%d) : NULL; SP_GC_ROOT(_t%d);\n",
              ta, tr, tr, ta);

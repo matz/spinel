@@ -1,0 +1,20 @@
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+["a"]
+["a"]
+["a"]
+["a"]
+["a"]
+[]
+["a"]
+["a"]
+["a", "c", "e"]
+["a", "c", "e"]
+NoMethodError: undefined method '+' for an instance of Symbol
+[:a]
+#<Enumerator: "a".."c":%(4611686018427387904)>
+["a", "c", "e"]
+["a"]
+["a", "c", "e"]
+TypeError: no implicit conversion of Integer into String

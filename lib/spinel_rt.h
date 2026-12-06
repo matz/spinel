@@ -14974,6 +14974,18 @@ sp_Enumerator *sp_loop_enum(void);
    one streams by succ, a bounded one's step members are materialized. */
 sp_Enumerator *sp_srange_endless_enum(sp_RbVal box, sp_int step);
 sp_Enumerator *sp_srange_stepped_enum(sp_RbVal src, sp_int n, const char *label, int written);
+/* A String (or Symbol) Range walks by succ only for a Fixnum step; CRuby
+   adds any other Integer to the begin, which raises */
+static SP_UNUSED void sp_srange_step_fixnum_chk(sp_int n, int sym) {
+#if INTPTR_MAX > 0x7fffffff
+  if (n > (sp_int)0x3fffffffffffffffLL || n < -(sp_int)0x4000000000000000LL) {
+    if (sym) sp_raise_cls("NoMethodError", "undefined method '+' for an instance of Symbol");
+    sp_raise_cls("TypeError", "no implicit conversion of Integer into String");
+  }
+#else
+  (void)n; (void)sym;
+#endif
+}
 /* `v.step` with no argument and no block on a boxed receiver: a step of 1,
    always as an Enumerator. A number or an endless Range walks without end,
    a bounded Integer or Float Range over its members, a String Range by succ;

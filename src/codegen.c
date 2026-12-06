@@ -2044,7 +2044,7 @@ static void emit_str_expr_ex(Compiler *c, int node, int strict, Buf *b) {
   }
   if (emit_nilbool_conv_raise_w(c, node, TY_STRING, !strict, 0, b)) return;
   if (!arg_ran_first(node, 0) && repr_native_call_handle(c, node)) {
-    buf_puts(b, "SP_STR_B(");
+    buf_puts(b, "sp_strbuf_read(");
     emit_native_string_handle(c, node, b);
     buf_puts(b, ")");
     return;
@@ -2069,14 +2069,8 @@ static void emit_str_expr_ex(Compiler *c, int node, int strict, Buf *b) {
      token that says the expression cannot return. */
   if (strncmp(past_open_parens(txt), "sp_raise_", 9) == 0)
     buf_printf(b, "((void)(%s), (const char *)NULL)", txt);
-  else {
-    /* one representation: the operand may be the handle (an element read,
-       a slot) where this wants bytes; SP_STR_B resolves the face on the
-       expression's C type (spinel_rt.h) */
-    buf_puts(b, "SP_STR_B(");
+  else
     emit_coerce_text(c, node, store_value_kind(c, node), TY_STRING, CO_HOLD, txt, "a String operand", b);
-    buf_puts(b, ")");
-  }
   free(tmp.p);
 }
 
@@ -2242,11 +2236,8 @@ void emit_str_cmp_conv(Compiler *c, int node, int tmp, Buf *b) {
 void emit_str_cmp_prologue(Compiler *c, const char *rtxt, int operand,
                            int *tr, int *to, int *ts, Buf *b) {
   *tr = ++g_tmp; *to = ++g_tmp; *ts = ++g_tmp;
-  /* (one representation: the receiver's text may be of either face; it is
-     held as it is and compared through its bytes) */
-  int th = ++g_tmp;
-  buf_printf(b, "({ __auto_type _t%d = (%s); SP_GC_ROOT(_t%d); const char *_t%d = SP_STR_B(_t%d); sp_RbVal _t%d = ",
-             th, rtxt, th, *tr, th, *to);
+  buf_printf(b, "({ const char *_t%d = (%s); SP_GC_ROOT(_t%d); sp_RbVal _t%d = ",
+             *tr, rtxt, *tr, *to);
   emit_boxed(c, operand, b);
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); const char *_t%d = ", *to, *ts);
   emit_str_cmp_conv(c, operand, *to, b);
@@ -2259,15 +2250,8 @@ void emit_str_cmp_prologue(Compiler *c, const char *rtxt, int operand,
    #to_s. The #to_str protocol of the String slots is the wrong one here. */
 void emit_to_s_expr(Compiler *c, int node, Buf *b) {
   TyKind wt = repr_of(c, node).as_ty;
-  /* (one representation: a read of a slot that hands on its live handle,
-     Repr.handle, is the handle, where the payload slot takes the bytes;
-     SP_STR_B resolves the face on the expression's C type. Any other
-     String is the bytes already.) */
   if (wt == TY_STRING) {
-    int hnd = repr_of(c, node).handle;
-    if (hnd) buf_puts(b, "SP_STR_B(");
     emit_expr(c, node, b);
-    if (hnd) buf_puts(b, ")");
     return;
   }
   /* An UNTYPED node is not a boxed value, and emit_boxed renders one as
@@ -9863,7 +9847,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
              A by-value struct tail (`(1..3).each { }` answers its Range) had
              already needed the generic form for the same reason (#3587). */
           Buf rb2 = {0};
-          emit_boxed_text_h(c, lty, lr.handle || (lty == TY_STRING && logic_value_handle(c, last)), vb.p ? vb.p : "", &rb2);
+          emit_boxed_text_h(c, lty, lr.handle, vb.p ? vb.p : "", &rb2);
           buf_puts(pb, rb2.p ? rb2.p : "sp_box_nil()");
           free(rb2.p);
         }
@@ -18154,7 +18138,7 @@ static void emit_super_include_p(Compiler *c, int id, Scope *s, Buf *b) {
 }
 void emit_super(Compiler *c, int id, Buf *b) {
   int read = !native_handle_wanted(c, id) && repr_of(c, id).as_ty == TY_STRING && repr_native_call_handle(c, id);
-  if (read) buf_puts(b, "SP_STR_B(");
+  if (read) buf_puts(b, "sp_strbuf_read(");
   emit_super_value(c, id, b);
   if (read) buf_puts(b, ")");
 }
@@ -18209,9 +18193,9 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     /* (a block argument runs for its effect: the default text takes none) */
     Buf eb; memset(&eb, 0, sizeof eb);
     emit_super_blockarg_effect(c, id, &eb);
-    int want_h = native_handle_wanted(c, id);
+    int want_h = native_handle_wanted(c, id) || call_lifted_reads_bytes(c, id);
     buf_printf(b, "%s%s%ssp_%s_%s(%s%s)%s%s", eb.p ? "({ " : "", eb.p ? eb.p : "",
-               want_h ? "" : "SP_STR_B(", c->classes[cid].c_name,
+               want_h ? "" : "sp_strbuf_read(", c->classes[cid].c_name,
                struct_default_text_fn(c, cid), comp_ty_value_obj(c, ty_object(cid)) ? "&" : "", g_self,
                want_h ? "" : ")", eb.p ? "; })" : "");
     free(eb.p);
@@ -18837,6 +18821,9 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
         emit_super_block_arg(c, id, s, &c->scopes[xm], 1, &call);
         buf_puts(&call, ")");
         if (text) emit_boxed_ret_call(c, &c->scopes[xm], call.p, b);
+        else if (!native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id) &&
+                 repr_method_ret_is_handle(&c->scopes[xm]))
+          buf_printf(b, "sp_strbuf_read(%s)", call.p);
         else buf_puts(b, call.p);
         free(call.p);
         if (q != xn - 1) buf_puts(b, " : ");
@@ -26060,15 +26047,23 @@ static void emit_cls_user_display_hooks(Compiler *c, Buf *b) {
   /* sp_array_user_inspect: the program's own Array#inspect, for an Array
      printed boxed (sp_poly_inspect) and by p */
   int ami = array_user_inspect_mi(c);
-  if (ami >= 0) buf_printf(b, "static const char *sp_array_user_inspect(sp_RbVal v){return SP_STR_B(%s(v));}\n", mc_method(c, &c->scopes[ami]));
+  if (ami >= 0) buf_printf(b, repr_method_ret_is_handle(&c->scopes[ami])
+                              ? "static const char *sp_array_user_inspect(sp_RbVal v){return sp_strbuf_read(%s(v));}\n"
+                              : "static const char *sp_array_user_inspect(sp_RbVal v){return %s(v);}\n",
+                           mc_method(c, &c->scopes[ami]));
   /* sp_str_user_inspect: the program's own String#inspect, for a String printed boxed and by p */
   int smi = string_user_inspect_mi(c);
   if (smi >= 0)
-    buf_printf(b, "static const char *sp_str_user_inspect(sp_RbVal v){SP_GC_ROOT_RBVAL(v);return SP_STR_B(%s(%s(v)));}\n",
+    buf_printf(b, repr_method_ret_is_handle(&c->scopes[smi])
+                  ? "static const char *sp_str_user_inspect(sp_RbVal v){SP_GC_ROOT_RBVAL(v);return sp_strbuf_read(%s(%s(v)));}\n"
+                  : "static const char *sp_str_user_inspect(sp_RbVal v){SP_GC_ROOT_RBVAL(v);return %s(%s(v));}\n",
                mc_method(c, &c->scopes[smi]), repr_self_handle(c, smi) ? "sp_poly_as_strbuf" : "sp_rbval_string_bytes");
   /* sp_hash_user_inspect: the program's own Hash#inspect, for a Hash printed boxed and by p */
   int hmi = hash_user_inspect_mi(c);
-  if (hmi >= 0) buf_printf(b, "static const char *sp_hash_user_inspect(sp_RbVal v){return SP_STR_B(%s(v));}\n", mc_method(c, &c->scopes[hmi]));
+  if (hmi >= 0) buf_printf(b, repr_method_ret_is_handle(&c->scopes[hmi])
+                              ? "static const char *sp_hash_user_inspect(sp_RbVal v){return sp_strbuf_read(%s(v));}\n"
+                              : "static const char *sp_hash_user_inspect(sp_RbVal v){return %s(v);}\n",
+                           mc_method(c, &c->scopes[hmi]));
   static const char *const nms[] = { "to_s", "inspect", "name" };
   for (int q = 0; q < 3; q++) {
     if (q < 2 ? !prog_has_cls_user_display(c, nms[q]) : !cls_user_name_hook(c)) continue;

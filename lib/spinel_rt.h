@@ -17865,8 +17865,6 @@ static SP_ALWAYS_INLINE inline sp_String *sp_strface_h_bytes(const char *s) {
   }
   return sp_String_new_shared(s);
 }
-static inline const char *sp_strface_b_self(const char *s) { return s; }
-static inline const char *sp_strface_b_of(sp_String *h) { return h ? h->data : NULL; }
 /* bytes held across a block that are a live payload's (a view a bound read
    answered, marker 0xfd, of a handle that is not frozen) are copied: the
    handle can change under the hold (`s.concat(s, s)` reads s after the first
@@ -17876,17 +17874,7 @@ static inline const char *sp_strface_bc_bytes(const char *s) {
   return s;
 }
 static inline sp_RbVal sp_strface_box_h(sp_String *h) { return h ? sp_box_obj(h, SP_BUILTIN_STRBUF) : sp_box_nil(); }
-/* (each spells its operand once, in a statement expression: the operand may
-   be a statement expression of its own with labels in it, and it is as long
-   as an emitter made it) */
-/* (a bare 0 an emitter writes for nil is an int to _Generic: the zf arm) */
-static inline const char *sp_strface_zero_b(int z) { (void)z; return NULL; }
 static inline sp_String *sp_strface_h_box(sp_RbVal v) { return sp_poly_nil_p(v) ? NULL : sp_poly_as_strbuf(v); }
-/* (an untyped pointer is bytes: a conditional with a bare NULL arm, `c ?
-   s : NULL` or a raise arm's `(raise, NULL)`, has type void *. */
-#define SP_ONE_FACE(x, hf, bf, zf, rf) ({ __auto_type _sp_fv = (x); \
-  _Generic(_sp_fv, sp_String *: hf, sp_RbVal: rf, int: zf, long: zf, long long: zf, default: bf)(_sp_fv); })
-#define SP_STR_B(x) SP_ONE_FACE(x, sp_strface_b_of, sp_strface_b_self, sp_strface_zero_b, sp_strface_b_box)
 /* A mutator whose receiver is no variable (`String(a[0]) << "!"`): when
    the receiver's bytes are a live payload's view the String is the
    payload's owner, which takes the new bytes, and the answer is its view

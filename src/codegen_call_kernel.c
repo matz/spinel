@@ -630,9 +630,9 @@ int emit_op_kernel_format(Compiler *c, const BopCtx *x, Buf *b) {
      optcarrot-layout-sensitive. Only a format whose representation may be nil
      (repr_of's may_nil) is checked. */
   if (!repr_of(c, av[0]).may_nil)
-    buf_printf(b, "%s(SP_STR_B(_t%d), _t%d)", str_format_fn(c, av[0]), tf, ta);
+    buf_printf(b, "%s(_t%d, _t%d)", str_format_fn(c, av[0]), tf, ta);
   else
-    buf_printf(b, "sp_str_format_polyarr(sp_str_arg_not_nil(SP_STR_B(_t%d)), _t%d)", tf, ta);
+    buf_printf(b, "sp_str_format_polyarr(sp_str_arg_not_nil(_t%d), _t%d)", tf, ta);
   return 1;
   return 0;
 }
@@ -1630,10 +1630,10 @@ int emit_op_kernel_require(Compiler *c, const BopCtx *x, Buf *b) {
   if (require_is_computed(nt, id)) {
     int ac = 0; const int *av = call_args(nt, id, &ac);
     Repr ar = repr_of(c, av[0]);
-    buf_puts(b, "sp_require_search(sp_str_or_empty(SP_STR_B(");
+    buf_puts(b, "sp_require_search(sp_str_or_empty(");
     if (ar.as_ty == TY_STRING) emit_expr(c, av[0], b);
     else { buf_puts(b, "sp_poly_to_s("); emit_boxed(c, av[0], b); buf_puts(b, ")"); }
-    buf_puts(b, ")), sp_load_candidates, sp_nload_candidates, NULL, 0, sp_Kernel_require)");
+    buf_puts(b, "), sp_load_candidates, sp_nload_candidates, NULL, 0, sp_Kernel_require)");
     return 1;
   }
   buf_puts(b, "0");
@@ -2055,8 +2055,8 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           if (fhandle) buf_printf(b, "; SP_GC_ROOT(_t%d)", td);
         }
         /* the name is checked after the default evaluates, as CRuby does */
-        buf_printf(b, "; const char *_t%d = getenv(%s%s_t%d%s%s); ", tk, env_str_checked(c, argv[0]) ? "sp_env_chk(" : "",
-                   "SP_STR_B(", tky, ")", env_str_checked(c, argv[0]) ? ", 0)" : "");
+        buf_printf(b, "; const char *_t%d = getenv(%s_t%d%s); ", tk, env_str_checked(c, argv[0]) ? "sp_env_chk(" : "",
+                   tky, env_str_checked(c, argv[0]) ? ", 0)" : "");
         emit_ctype_h(c, fpoly ? TY_POLY : TY_STRING, fhandle, b);
         buf_printf(b, " _t%d = _t%d ? ", tv, tk);
         if (fhandle) buf_printf(b, "sp_String_new_shared(sp_env_str(_t%d)) : ", tk);

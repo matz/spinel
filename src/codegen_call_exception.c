@@ -46,14 +46,14 @@ static void emit_exc_own_render(Compiler *c, int id, int recv, int xcm, const Ca
   emit_exc_own_render_raw(c, id, recv, xcm, plan, &call);
   Repr r = repr_of(c, id);
   if (r.kind == RK_BOXED) buf_puts(b, call.p);
-  else emit_unbox_text_h(c, r.as_ty, repr_native_call_handle(c, id), call.p, b);
+  else emit_unbox_text_h(c, r.as_ty, native_handle_wanted(c, id) || call_lifted_reads_bytes(c, id), call.p, b);
   free(call.p);
 }
 
 /* Read the Ruby result in the representation selected for this call. */
 static void emit_exc_answer(Compiler *c, int id, const char *box, Buf *b) {
   Repr r = repr_of(c, id);
-  int h = repr_native_call_handle(c, id);
+  int h = native_handle_wanted(c, id) || call_lifted_reads_bytes(c, id);
   TyKind t = r.as_ty;
   if (r.kind == RK_BOXED) buf_puts(b, box);
   else if (oint_kind(t) && node_is_oint(c, id)) buf_printf(b, "%s(%s)", oint_unbox(t), box);
@@ -462,7 +462,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       buf_puts(b, "sp_box_obj(");
       if (hm) buf_puts(b, "sp_exc_attach_msg(");
       buf_printf(b, "sp_exc_exception((sp_Exception *)_t%d.v.p, ", t);
-      if (sm) { buf_puts(b, "sp_exc_msg_given(SP_STR_B("); emit_expr(c, argv[0], b); buf_puts(b, "))"); }
+      if (sm) { buf_puts(b, "sp_exc_msg_given("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
       else buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (&(\"\\xff\")[1]) : sp_exc_msg_given(sp_poly_to_s(_t%d))", ta, ta);
       buf_puts(b, ")");
       if (hm) buf_printf(b, ", %s)", mh.p);
@@ -613,6 +613,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         buf_puts(b, ")); ");
         /* definers that answer different types meet as a boxed value */
         int xpoly = repr_of(c, id).kind == RK_BOXED;
+        int xread = !xpoly && !native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id);
         for (int q = 0; q < xn; q++) {
           int mi = cplan_method_target(c, id, xr[q], name, 0, NULL);
           if (g_plan_check) ucall_observe(c, id, mi, xr[q], 1);   /* one definer's arm */
@@ -623,6 +624,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
           buf_puts(&cb, ")");
           TyKind mrt = (TyKind)c->scopes[mi].ret;
           if (xpoly && mrt != TY_POLY) emit_boxed_text_h(c, mrt, repr_method_ret_is_handle(&c->scopes[mi]), cb.p, b);
+          else if (xread && repr_method_ret_is_handle(&c->scopes[mi])) buf_printf(b, "sp_strbuf_read(%s)", cb.p);
           else buf_puts(b, cb.p);
           free(cb.p);
           if (q != xn - 1) buf_puts(b, " : ");
@@ -704,7 +706,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       emit_exc_result(c, id, name, e, b);
       Repr r = repr_of(c, id);
       if (r.kind == RK_BOXED) buf_puts(b, " : sp_box_str_new(sp_str_frozen_empty))");
-      else if (repr_native_call_handle(c, id))
+      else if (native_handle_wanted(c, id) || call_lifted_reads_bytes(c, id))
         buf_puts(b, " : sp_strface_h_bytes(sp_str_frozen_empty))");
       else if (r.as_ty == TY_STRING) buf_puts(b, " : sp_str_frozen_empty)");
       else buf_printf(b, " : %s)", oint_kind(r.as_ty) && node_is_oint(c, id)
@@ -1197,9 +1199,9 @@ int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b) {
             buf_puts(b, ")");
           }
           else if (repr_of(c, av[1]).as_ty == TY_STRING) {
-            buf_printf(b, "%s\"%s\", sp_exc_msg_given(%s", raise_fn("sp_raise_cls_u"), effn, "SP_STR_B(");
+            buf_printf(b, "%s\"%s\", sp_exc_msg_given(", raise_fn("sp_raise_cls_u"), effn);
             emit_expr(c, av[1], b);
-            buf_puts(b, ")))");
+            buf_puts(b, "))");
           }
           else {
             /* nil is not a message, so the class name answers (#3812) */
@@ -1266,7 +1268,7 @@ int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b) {
           emit_str_form_handle(c, av[0], b);
           buf_puts(b, ")");
         }
-        else { buf_puts(b, raise_fn("sp_raise")); buf_puts(b, "sp_exc_msg_given(SP_STR_B("); emit_expr(c, av[0], b); buf_puts(b, ")))"); }
+        else { buf_puts(b, raise_fn("sp_raise")); buf_puts(b, "sp_exc_msg_given("); emit_expr(c, av[0], b); buf_puts(b, "))"); }
       }
       else if (at == TY_POLY || at == TY_CLASS) {
         /* the runtime value may be a string, an exception object, an exception

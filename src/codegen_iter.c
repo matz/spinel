@@ -295,6 +295,9 @@ int emit_handle_var_ref(Compiler *c, int a, Buf *b) {
      the new String by now (ran_first_handle, as emit_boxed asks it) */
   int th = ran_first_handle(a);
   if (th >= 0) { buf_printf(b, "_t%d", th); return 1; }
+  if (ty_is_string(repr_of(c, a).as_ty))
+    for (int i = g_n_argov - 1; i >= 0; i--)
+      if (g_argov_node[i] == a) { emit_argov_handle(i, b); return 1; }
   return strbuf_slot_text(c, a, b);
 }
 /* Bind an inlined yielding method's parameters from a call's arguments:
@@ -1119,7 +1122,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     if (ro && !co) buf_printf(b, "%s(_t%d);\n", oint_arg(rt), rtag);
     else if (!ro && co) buf_printf(b, "%s(_t%d);\n", oint_of(rt), rtag);
     else if (rt_h && !native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id))
-      buf_printf(b, "SP_STR_B(_t%d);\n", rtag);
+      buf_printf(b, "sp_strbuf_read(_t%d);\n", rtag);
     else buf_printf(b, "_t%d;\n", rtag);
   }
   else {
@@ -2438,6 +2441,7 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
     buf_printf(b, "lv_%s = ", bpr);
     if (poly_splat_tmp >= 0) {
       LocalVar *bl = bsc ? scope_local(bsc, bp) : NULL;
+      if (!bl && bsc) bl = scope_local(bsc, bpr);
       Repr br = bl ? repr_of_slot(c, bl) : (Repr){ .as_ty = TY_UNKNOWN };
       TyKind bt = br.as_ty; int bh = br.handle;
       char psrc[160];
@@ -2456,6 +2460,7 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
          a parameter that is the shared handle takes a handle yielded to it
          itself (yield_splice_handles) */
       LocalVar *bl = bsc ? scope_local(bsc, bp) : NULL;
+      if (!bl && bsc) bl = scope_local(bsc, bpr);
       Buf hb; memset(&hb, 0, sizeof hb);
       if (repr_of_slot(c, bl).handle && emit_handle_var_ref(c, yargs[k], b)) {}
       /* a boxed parameter takes the handle's own box, or nil when the
@@ -2467,6 +2472,7 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
     }
     else {
       LocalVar *bl = scope_local(bsc, bp);
+      if (!bl && bsc) bl = scope_local(bsc, bpr);
       TyKind bt = bl ? bl->type : TY_INT;
       /* a parameter the yield leaves out is nil: an oint slot holds that */
       if (bl && oint_kind(bt) && slot_is_oint(bl)) buf_puts(b, oint_nil(bt));
@@ -4418,7 +4424,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
   else if (is_tap && ro && !node_is_oint(c, id)) buf_printf(b, "%s(_t%d)", oint_arg(et), tr);
   /* (one representation: a then the mode collected as the handle answers
      its bytes face where the node is a String) */
-  else if (!is_tap && !native_handle_wanted(c, id) && repr_of(c, id).as_ty == TY_STRING) buf_printf(b, "SP_STR_B(_t%d)", tres);
+  else if (!is_tap && !native_handle_wanted(c, id) && repr_of(c, id).as_ty == TY_STRING) buf_printf(b, "sp_strbuf_read(_t%d)", tres);
   else buf_printf(b, "_t%d", is_tap ? tr : tres);
   return 1;
 }
@@ -5645,7 +5651,7 @@ static void iter_hold_built_str_recv(Compiler *c, int recv, const int *argv, int
   if (!beside) return;
   int th = ++g_tmp;
   emit_indent(b, indent);
-  buf_printf(b, "const char *_t%d = SP_STR_B(%s); SP_GC_ROOT(_t%d);\n", th, rb->p ? rb->p : "", th);
+  buf_printf(b, "const char *_t%d = %s; SP_GC_ROOT(_t%d);\n", th, rb->p ? rb->p : "", th);
   free(rb->p); memset(rb, 0, sizeof *rb);
   buf_printf(rb, "_t%d", th);
 }
@@ -7845,7 +7851,7 @@ void emit_srange_walk_open(Compiler *c, int recv, int stride, char *elem, size_t
              ti, tk, ti, ta, ti, ta, ti, tk, tk, tx, ta, tx, tn);
   emit_indent(b, indent + 1);
   /* (the typed Array's element is a handle, read as its bytes here) */
-  buf_printf(b, "const char *_t%d = _t%d ? SP_STR_B(sp_StrArray_get%s(_t%d, _t%d)) : _t%d;\n", tc, ta,
+  buf_printf(b, "const char *_t%d = _t%d ? sp_strbuf_read(sp_StrArray_get%s(_t%d, _t%d)) : _t%d;\n", tc, ta,
              typed_elem_store_sfx(TY_STR_ARRAY), ta, ti, tx);
   emit_indent(b, indent + 1);
   buf_printf(b, "if (!_t%d) _t%d = sp_str_succ_n(_t%d, _t%d);\n", ta, tn, tx, tk);

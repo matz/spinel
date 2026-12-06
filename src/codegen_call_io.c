@@ -802,7 +802,7 @@ static int emit_kernel_io_split(Compiler *c, int id, Buf *b, const NodeTable *nt
     else if (putc && boxed[0]) emit_unbox_text(c, r.as_ty, held0, b);
     else if (putc && r.kind == RK_BOXED) emit_boxed_text_h(c, at0, at0 == TY_STRING, held0, b);
     else if (putc && at0 == TY_STRING && !native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id))
-      buf_printf(b, "SP_STR_B(%s)", held0);
+      buf_printf(b, "sp_strbuf_read(%s)", held0);
     else if (putc) buf_puts(b, held0);
     else buf_puts(b, r.kind == RK_BOXED || r.as_ty == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, r.as_ty));
     buf_puts(b, "; })");

@@ -104,12 +104,13 @@ void emit_str_box_rooted(Compiler *c, int v, Buf *b) {
      (`env[node.name]`). */
   int fv = nt_paren_single(c->nt, v), falloc = 0, fd = -1;
   int ran = arg_ran_first(v, 0) || (fv >= 0 && arg_ran_first(fv, 0));
-  if (!ran && fv >= 0 && nt_kind(c->nt, fv) == NK_CallNode && call_is_field_read(c, fv, &falloc) && falloc)
-    fd = view_push_native_handle(fv);
-  int is_h = fd >= 0 || (!ran && logic_value_handle(c, v));
+  int field_h = !ran && fv >= 0 && nt_kind(c->nt, fv) == NK_CallNode && call_is_field_read(c, fv, &falloc) && falloc;
+  int hv = field_h ? fv : (!ran ? logic_value_handle_node(c, v) : -1);
+  if (hv >= 0) fd = view_push_native_handle(hv);
+  int is_h = fd >= 0;
   /* (the field's handle off a receiver that is a pure read allocates
      nothing: no temp) */
-  int temp = (fd >= 0 && subtree_is_pure_read(c, fv)) ? 0 : operand_may_allocate(c, v) ? ++g_tmp : 0;
+  int temp = (field_h && subtree_is_pure_read(c, fv)) ? 0 : operand_may_allocate(c, v) ? ++g_tmp : 0;
   if (temp) buf_printf(b, "({ sp_RbVal _t%d = ", temp);
   buf_puts(b, is_h ? "sp_strface_box_h(" : "sp_box_str_new(");
   emit_expr(c, v, b);

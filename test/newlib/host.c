@@ -15,7 +15,7 @@ static void run(void *p) {
     static char raw[2048];
     for (int i = 0; i < 2048; i++) raw[i] = "\x12\x34\xab\xcd"[i & 3];
     unsigned long acc = 0;
-    for (int r = 0; r < 50; r++) acc += djb(SP_STR_B(sp_NewlibKernel_s_ulaw_decode(sp_String_new_shared(sp_str_from_bytes(raw, 2048)))), 4096);
+    for (int r = 0; r < 50; r++) acc += djb(sp_String_cstr_nil(sp_NewlibKernel_s_ulaw_decode(sp_String_new_shared(sp_str_from_bytes(raw, 2048)))), 4096);
     j->out = acc & 0xffffffffUL;
   } else if (j->which == 1) {
     static const int v[16] = { 0x0F0F, 0x3C3C, 0xFFFF, 0x0000, 0xAAAA, 0x5555, 0x1234, 0x8001,
@@ -23,7 +23,7 @@ static void run(void *p) {
     sp_IntArray *rows = sp_IntArray_new(); SP_GC_ROOT(rows);
     for (int i = 0; i < 16; i++) sp_IntArray_push(rows, v[i]);
     unsigned long acc = 0;
-    for (int r = 0; r < 2000; r++) acc += djb(SP_STR_B(sp_NewlibKernel_s_glyph16(16, 0xF800, 0x001F, rows)), 512);
+    for (int r = 0; r < 2000; r++) acc += djb(sp_String_cstr_nil(sp_NewlibKernel_s_glyph16(16, 0xF800, 0x001F, rows)), 512);
     j->out = acc & 0xffffffffUL;
   } else if (j->which == 2) {
     j->out = (unsigned long)sp_NewlibKernel_s_spin(7, 1000000);

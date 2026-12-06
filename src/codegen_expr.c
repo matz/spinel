@@ -349,9 +349,10 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
           else EMIT_IV();
         }
         else {
-          buf_puts(&conv, "sp_str_or_empty(SP_STR_B(");
+          int read_h = vexpr[0] && vexpr_h;
+          buf_puts(&conv, read_h ? "sp_str_or_empty(sp_strbuf_read(" : "sp_str_or_empty(");
           EMIT_IV();
-          buf_puts(&conv, "))");
+          buf_puts(&conv, read_h ? "))" : ")");
         }
       }
       else if (t == TY_FLOAT) {
@@ -1793,7 +1794,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     else if (rdt == want && !rdt_h) buf_puts(b, sv);
     else if (want == TY_POLY) emit_boxed_text_h(c, rdt, rdt_h, sv, b);
     /* (one-String mode: the other face of the same String) */
-    else if (rdt_h && want == TY_STRING) buf_printf(b, "SP_STR_B(%s)", sv);
+    else if (rdt_h && want == TY_STRING) buf_printf(b, "sp_strbuf_read(%s)", sv);
     /* nil-preserving: the reader can answer nil, and this arm is exactly the
        one taken when it did (`&&=` on a nil attribute). Plain unboxing lands
        on the payload under the tag -- 0 for an int slot, where nil is
@@ -1894,7 +1895,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     if (wo) buf_printf(b, "%s(", oint_of(want));
     if (vt == want && !vt_h) buf_puts(b, sw);
     else if (want == TY_POLY) emit_boxed_text_h(c, vt, vt_h, sw, b);
-    else if (vt_h && want == TY_STRING) buf_printf(b, "SP_STR_B(%s)", sw);
+    else if (vt_h && want == TY_STRING) buf_printf(b, "sp_strbuf_read(%s)", sw);
     else emit_unbox_text(c, want, sw, b);
     if (wo) buf_puts(b, ")");
   }
@@ -2080,26 +2081,6 @@ void emit_expr(Compiler *c, int id, Buf *b) {
     g_rat_box_node = save;
     return;
   }
-  /* One representation: an expression's default face is bytes, and an
-     element read of a typed String container answers the handle
-     (one_str_elem_call), so it is read through SP_STR_B here. An emitter
-     that wants the handle itself asks through strh_elem_handle_text, which
-     names the node in g_one_elem_raw. A sink handed the bytes of a live
-     payload finds its handle again through the payload's owner link
-     (sp_strface_owner), so neither face loses the String's identity. */
-  /* (a node an emitter has bound to a temp reads as that temp, in the face
-     its binder chose) */
-  int one_bound = 0;
-  for (int i = g_n_argov - 1; i >= 0 && !one_bound; i--) if (g_argov_node[i] == id) one_bound = 1;
-  if (!one_bound && id != g_one_elem_raw && one_str_elem_call(c, id, TY_UNKNOWN)) {
-    int save = g_one_elem_raw;
-    g_one_elem_raw = id;
-    buf_puts(b, "SP_STR_B(");
-    emit_expr(c, id, b);
-    buf_puts(b, ")");
-    g_one_elem_raw = save;
-    return;
-  }
   if (g_repr_check) repr_check_ask(c, id);
   g_expr_depth++;
   /* nil out of band: emit_oint_expr asked for the bare sp_oint of this one
@@ -2263,8 +2244,7 @@ static void emit_if_arm_value(Compiler *c, int last, TyKind res, int res_o, int 
   if (res_o && oint_kind(res)) buf_puts(g_pre, le.p ? le.p : oint_nil(res));
   else if (boxed) buf_puts(g_pre, le.p ? le.p : "sp_box_nil()");
   else if (emit_arm_text_as_bigint(res, lt, le.p ? le.p : default_value_from_compiler(c, lt), g_pre)) { }
-  /* (one representation: the arm of either face into the bytes result temp) */
-  else if (le.p && ty_is_string(res)) { buf_puts(g_pre, "SP_STR_B("); buf_puts(g_pre, le.p); buf_puts(g_pre, ")"); }
+  else if (le.p && ty_is_string(res) && lr.kind == RK_BOXED) buf_printf(g_pre, "sp_strface_b_box(%s)", le.p);
   else buf_puts(g_pre, le.p ? le.p : default_value_from_compiler(c, res));
   buf_puts(g_pre, ";\n");
   free(le.p);
@@ -3314,11 +3294,12 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     int ct_h = idx >= 0 && repr_cvar_is_handle(ct);
     Buf ref; memset(&ref, 0, sizeof ref);
     holder_slot_buf(c, &h, &ref);
-    /* (one representation: a handle slot takes the new String in its face,
-       and the op-write expression reads its bytes face) */
+    /* (one representation: a handle slot takes the new String in its face) */
     if (ct_h && op && sp_streq(op, "+")) {
-      buf_printf(b, "({ %s = sp_strface_h_bytes(sp_str_plus(SP_STR_B(%s), ", ref.p, ref.p);
-      emit_str_expr(c, v, b); buf_printf(b, ")); sp_strbuf_read(%s); })", ref.p);
+      buf_printf(b, "({ %s = sp_strface_h_bytes(sp_str_plus(sp_strbuf_read(%s), ", ref.p, ref.p);
+      emit_str_expr(c, v, b); buf_puts(b, ")); ");
+      emit_strbuf_slot_read(c, id, repr_of(c, id), ref.p, b);
+      buf_puts(b, "; })");
     }
     else if (ct == TY_STRING && op && sp_streq(op, "+")) {
       buf_printf(b, "(%s = sp_str_plus(%s, ", ref.p, ref.p);
@@ -5308,7 +5289,7 @@ else {
         emit_strbuf_handle_of(c, nt_paren_single(c->nt, key), g_pre);
         buf_printf(g_pre, "; SP_GC_ROOT(_t%d);\n", th);
         free(kb.p); memset(&kb, 0, sizeof kb);
-        buf_printf(&kb, "SP_STR_B(sp_strbuf_read(_t%d))", th);
+        buf_printf(&kb, "sp_strbuf_read(_t%d)", th);
         krb = 0;
       }
       if (ty_is_hash(ht) && (subtree_may_allocate(c, key) || krb ||
@@ -5536,17 +5517,15 @@ static void emit_ternary_ladder(Compiler *c, int id, TyKind res, int res_o, Buf 
   for (int k = 0; k < n; k++)
     hoists = hoists || buf_nonempty(&a[k].val_pre) || buf_nonempty(&a[k].cond_pre) || node_is_raise(c, a[k].then_node);
   if (!hoists) {
-    const char *fo = res == TY_STRING && !res_o ? "SP_STR_B(" : "";
-    const char *fc = fo[0] ? ")" : "";
     buf_puts(b, "(");
     for (int k = 0; k < n; k++) {
       if (k) buf_puts(b, a[k].cond.p ? a[k].cond.p : "0");
       else emit_arm_cond(c, a[k].pred, a[k].unless, b);
       buf_puts(b, " ? ");
-      buf_printf(b, "%s%s%s", fo, a[k].val.p ? a[k].val.p : "0", fc);
+      buf_puts(b, a[k].val.p ? a[k].val.p : "0");
       buf_puts(b, " : ");
     }
-    buf_printf(b, "%s%s%s)", fo, last_val.p ? last_val.p : "0", fc);
+    buf_printf(b, "%s)", last_val.p ? last_val.p : "0");
   }
   else {
     int tr = ++g_tmp;
@@ -5555,9 +5534,6 @@ static void emit_ternary_ladder(Compiler *c, int id, TyKind res, int res_o, Buf 
     /* braced zero: valid for scalars, pointers, AND by-value structs
        (value-class objects, sp_Range); every branch assigns over it */
     buf_printf(b, " _t%d = {0}; ", tr);
-    /* (one representation: a String arm of either face lands in the bytes result as its view) */
-    const char *fo = res == TY_STRING && !res_o ? "SP_STR_B(" : "";
-    const char *fc = fo[0] ? ")" : "";
     for (int k = 0; k < n; k++) {
       if (k == 0) {
         buf_puts(b, "if (");
@@ -5571,12 +5547,12 @@ static void emit_ternary_ladder(Compiler *c, int id, TyKind res, int res_o, Buf 
       /* a diverging (raise/fail) arm is emitted as a statement; the result
          temp keeps its default (never read, since the arm never returns) */
       if (node_is_raise(c, a[k].then_node)) buf_printf(b, " %s;\n", a[k].val.p ? a[k].val.p : "0");
-      else buf_printf(b, " _t%d = %s%s%s;\n", tr, fo, a[k].val.p ? a[k].val.p : "0", fc);
+      else buf_printf(b, " _t%d = %s;\n", tr, a[k].val.p ? a[k].val.p : "0");
     }
     buf_puts(b, "}\nelse {\n");
     buf_puts(b, last_pre.p ? last_pre.p : "");
     if (node_is_raise(c, last_node)) buf_printf(b, " %s;\n", last_val.p ? last_val.p : "0");
-    else buf_printf(b, " _t%d = %s%s%s;\n", tr, fo, last_val.p ? last_val.p : "0", fc);
+    else buf_printf(b, " _t%d = %s;\n", tr, last_val.p ? last_val.p : "0");
     buf_printf(b, "} _t%d; })", tr);
   }
   for (int k = 0; k < n; k++) { free(a[k].cond.p); free(a[k].cond_pre.p); free(a[k].val.p); free(a[k].val_pre.p); }
@@ -5727,31 +5703,31 @@ static int emit_if_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKi
   return 0;
 }
 /* See codegen_internal.h. */
-int logic_value_handle(Compiler *c, int v) {
+int logic_value_handle_node(Compiler *c, int v) {
   int u = v;
   while (u >= 0) {
     NodeKind uk = nt_kind(c->nt, u);
     if (uk == NK_ParenthesesNode) { u = nt_ref(c->nt, u, "body"); continue; }
     if (uk == NK_StatementsNode) {
       int bn = 0; const int *bb = nt_arr(c->nt, u, "body", &bn);
-      if (bn <= 0) return 0;
+      if (bn <= 0) return -1;
       u = bb[bn - 1];
       continue;
     }
     break;
   }
   NodeKind k = u >= 0 ? nt_kind(c->nt, u) : NK_NONE;
-  if (!nt_is_logical_op_kind(k)) return 0;
+  if (!nt_is_logical_op_kind(k)) return -1;
   int left = nt_ref(c->nt, u, "left"), right = nt_ref(c->nt, u, "right");
   int jump = right >= 0 ? nt_paren_single(c->nt, right) : -1;
   if (jump >= 0 && jump != right && nt_kind(c->nt, jump) == NK_NextNode) jump = right;
   if (jump >= 0 && (nt_kind(c->nt, jump) == NK_ReturnNode ||
                     nt_kind(c->nt, jump) == NK_BreakNode ||
                     nt_kind(c->nt, jump) == NK_NextNode))
-    return 0;
+    return -1;
   Repr lr = repr_of(c, left);
-  return (lr.as_ty == TY_STRING && lr.strbuf_src == RS_HANDLE) &&
-         repr_of(c, u).as_ty == TY_STRING;
+  return ((lr.as_ty == TY_STRING && lr.strbuf_src == RS_HANDLE) &&
+          repr_of(c, u).as_ty == TY_STRING) ? u : -1;
 }
 
 /* Is `node` a call over a boxed receiver that the inference left untyped?
@@ -5996,8 +5972,6 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
     else if (lo) emit_oint_expr(c, left, lt, b);
     else if (lt_hbox) emit_boxed(c, left, b);
     else if (lhandle) emit_strbuf_handle_of(c, left, b);
-    /* (one representation: a String left of either face held as its bytes) */
-    else if (lt == TY_STRING) { buf_puts(b, "SP_STR_B("); emit_unresolved_coerced(c, left, lt, b); buf_puts(b, ")"); }
     else emit_unresolved_coerced(c, left, lt, b);
     free(lunk.p);
     buf_puts(b, "; ");
@@ -6087,17 +6061,15 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
     EMIT_ARM(0, &larm);
     { Buf *sv_pre2 = g_pre; g_pre = &rpre; EMIT_ARM(1, &rarm); g_pre = sv_pre2; }
     #undef EMIT_ARM
-    /* (one representation: a right arm of either face beside a bytes left) */
-    if (!lhandle && !lo && lt == TY_STRING && res == TY_STRING && rarm.p) {
-      Buf hr; memset(&hr, 0, sizeof hr);
-      buf_printf(&hr, "SP_STR_B(%s)", rarm.p);
-      free(rarm.p); rarm = hr;
-    }
+    int read_h = lhandle && ty_is_string(res) && !native_handle_wanted(c, id);
     int rhoists = rpre.p && rpre.p[0];
     if (!rhoists) {
-      buf_printf(b, "%s ? %s : %s; })", tcond.p ? tcond.p : "1",
+      buf_printf(b, "%s%s ? %s : %s%s; })",
+                 read_h ? "sp_strbuf_read(" : "",
+                 tcond.p ? tcond.p : "1",
                  is_and ? (rarm.p ? rarm.p : "0") : (larm.p ? larm.p : "0"),
-                 is_and ? (larm.p ? larm.p : "0") : (rarm.p ? rarm.p : "0"));
+                 is_and ? (larm.p ? larm.p : "0") : (rarm.p ? rarm.p : "0"),
+                 read_h ? ")" : "");
     }
     else {
       /* Right arm hoists: run it inside a real branch so its prelude is scoped
@@ -6109,10 +6081,12 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
       if (lhandle && rres == TY_STRING) buf_puts(b, "sp_String *");
       else emit_res_ctype(c, rres, ro, b);
       buf_printf(b, " _t%d = {0}; if (%s) {\n", tr, tcond.p ? tcond.p : "1");
-      if (is_and) buf_printf(b, "%s_t%d = %s;\n}\nelse { _t%d = %s; } _t%d; })",
-                             rpre.p ? rpre.p : "", tr, rarm.p ? rarm.p : "0", tr, larm.p ? larm.p : "0", tr);
-      else        buf_printf(b, "_t%d = %s;\n}\nelse { %s_t%d = %s; } _t%d; })",
-                             tr, larm.p ? larm.p : "0", rpre.p ? rpre.p : "", tr, rarm.p ? rarm.p : "0", tr);
+      if (is_and) buf_printf(b, "%s_t%d = %s;\n}\nelse { _t%d = %s; } %s_t%d%s; })",
+                             rpre.p ? rpre.p : "", tr, rarm.p ? rarm.p : "0", tr, larm.p ? larm.p : "0",
+                             read_h ? "sp_strbuf_read(" : "", tr, read_h ? ")" : "");
+      else        buf_printf(b, "_t%d = %s;\n}\nelse { %s_t%d = %s; } %s_t%d%s; })",
+                             tr, larm.p ? larm.p : "0", rpre.p ? rpre.p : "", tr, rarm.p ? rarm.p : "0",
+                             read_h ? "sp_strbuf_read(" : "", tr, read_h ? ")" : "");
     }
     free(tcond.p); free(larm.p); free(rarm.p); free(rpre.p);
     return 1;
@@ -6695,7 +6669,7 @@ static void emit_index_or_str_array(Compiler *c, int id, int ir, int idx, int iv
   g_pre = svp;
   buf_printf(b, "_t%d = %s", tc, rvb.p ? rvb.p : "(sp_String *)NULL");
   free(rvb.p);
-  buf_puts(b, "; "); emit_array_entry(b, "Str", "set"); buf_printf(b, "(_t%d, _t%d, _t%d); } SP_STR_B(_t%d); })", ta, tb, tc, tc);
+  buf_puts(b, "; "); emit_array_entry(b, "Str", "set"); buf_printf(b, "(_t%d, _t%d, _t%d); } sp_strbuf_read(_t%d); })", ta, tb, tc, tc);
 }
 
 /* MultiWriteNode as expression: execute the destructuring (side effect),
@@ -7132,7 +7106,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
         buf_printf(b, "_t%d = %s", tc2, rvb.p ? rvb.p : "(sp_String *)NULL");
         free(rvb.p);
         buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", ta2, ta2, hash_box_cls(irt));
-        buf_printf(b, " sp_%sHash_set%s(_t%d, %s, _t%d); } SP_STR_B(_t%d); })", hn, typed_elem_store_sfx(irt), ta2, sk, tc2, tc2);
+        buf_printf(b, " sp_%sHash_set%s(_t%d, %s, _t%d); } sp_strbuf_read(_t%d); })", hn, typed_elem_store_sfx(irt), ta2, sk, tc2, tc2);
       }
       else {
         buf_printf(b, "%s _t%d = sp_%sHash_get%s(_t%d, %s);", c_type_name(vt), tc2, hn, rs, ta2, rk);

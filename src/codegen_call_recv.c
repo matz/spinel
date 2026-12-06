@@ -7659,7 +7659,7 @@ int emit_hash_call(Compiler *c, int id, Buf *b) {
             if (fvpa >= 0) {
               buf_printf(b, " else if (_t%d) { _sp_proc_poly_args[0] = ", fvpa);
               if (tkb >= 0) buf_printf(b, "_t%d", tkb);
-              else emit_boxed_text(c, kt, keytmp, b);
+              else emit_boxed_bytes_text(c, kt, keytmp, b);
               buf_printf(b, "; sp_int _sl[1] = { sp_poly_slot_i(_sp_proc_poly_args[0]) };"
                             " sp_PolyArray_push(_t%d, sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl)); }", tr, fvpa);
             }

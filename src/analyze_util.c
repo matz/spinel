@@ -2099,19 +2099,35 @@ const char *an_literal_name(const NodeTable *nt, int node) {
   return v ? v : nt_str(nt, node, "content");
 }
 /* Does the program alias method `a` or `b` (NULL for none): an `alias` or an `alias_method` whose old name is one of
-   them, or is no literal name (it may be)? The copy an alias makes keeps the method it found. */
+   them, or is no literal name (it may be)? The copy an alias makes keeps the method it found.
+   The old names are read once per table state (g_al_names, and g_al_open where one is no literal): a call plan asks
+   this of several names per definer's call, and a scan of the aliases per ask grew as the aliases times the calls.
+   The set holds while the table's count, version and edits but an int field's are the ones it was read at; no int
+   field decides an alias's old name. */
+static ANameHash g_al_names;
+static const NodeTable *g_al_nt;
+static int g_al_cnt = -1, g_al_open;
+static unsigned g_al_ver;
+static unsigned long g_al_edits;
 int an_aliases_name(Compiler *c, const char *a, const char *b) {
   const NodeTable *nt = c->nt;
-  NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) {
-    const char *o = an_literal_name(nt, nt_ref(nt, id, "old_name"));
-    if (!o || sp_streq(o, a) || (b && sp_streq(o, b))) return 1;
+  if (g_al_nt != nt || g_al_cnt != nt->count || g_al_ver != nt->version || g_al_edits != nt->edits - nt->int_edits) {
+    anh_free(&g_al_names); memset(&g_al_names, 0, sizeof g_al_names);
+    g_al_open = 0;
+    NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) {
+      const char *o = an_literal_name(nt, nt_ref(nt, id, "old_name"));
+      if (!o) g_al_open = 1;
+      else if (!anh_has(&g_al_names, o)) anh_add(&g_al_names, o);
+    }
+    for (int id = an_calls_named_first(c, "alias_method"); id >= 0; id = an_calls_named_next(id)) {
+      int n; const int *av = nt_call_args(nt, id, &n);
+      const char *o = n >= 2 ? an_literal_name(nt, av[1]) : NULL;
+      if (!o) g_al_open = 1;
+      else if (!anh_has(&g_al_names, o)) anh_add(&g_al_names, o);
+    }
+    g_al_nt = nt; g_al_cnt = nt->count; g_al_ver = nt->version; g_al_edits = nt->edits - nt->int_edits;
   }
-  for (int id = an_calls_named_first(c, "alias_method"); id >= 0; id = an_calls_named_next(id)) {
-    int n; const int *av = nt_call_args(nt, id, &n);
-    const char *o = n >= 2 ? an_literal_name(nt, av[1]) : NULL;
-    if (!o || sp_streq(o, a) || (b && sp_streq(o, b))) return 1;
-  }
-  return 0;
+  return g_al_open || (a && anh_has(&g_al_names, a)) || (b && anh_has(&g_al_names, b));
 }
 int an_name_reached(Compiler *c, const char *name, int except) {
   for (int id = an_calls_named_first(c, name); id >= 0; id = an_calls_named_next(id))
@@ -9208,6 +9224,10 @@ void analyze_util_caches_free(const Compiler *c) {
     free(g_cn_first); free(g_cn_next); free(g_cn_last);
     g_cn_first = g_cn_next = g_cn_last = NULL;
     g_cn_cap = 0; g_cn_nt = NULL; g_cn_ver = 0; g_cn_cnt = -1;
+  }
+  if (g_al_nt == c->nt) {
+    anh_free(&g_al_names); memset(&g_al_names, 0, sizeof g_al_names);
+    g_al_nt = NULL; g_al_cnt = -1; g_al_open = 0;
   }
   if (g_ba_nt == c->nt) {
     free(g_ba_ids); g_ba_ids = NULL;

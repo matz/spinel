@@ -2875,10 +2875,16 @@ typedef struct {
   unsigned char has_def, reads_self, is_public, is_private, def_public, sub_public, late_public, seen_def, blocked, ie_called;
 } TpoEntry;
 
+/* The entries by name, each at the index it was added at (desugar_top_public_object's one list, cleared as it
+   starts and ends): the marks ask a name of every call and Symbol of the program, and a scan of the entries per
+   ask grew as the top-level defs times the calls. */
+static ANameHash g_tpo_names;
+static void tpo_names_clear(void) { anh_free(&g_tpo_names); memset(&g_tpo_names, 0, sizeof g_tpo_names); }
+
 static int tpo_find_or_add(TpoEntry **arr, int *n, int *cap, const char *name) {
   if (!name) return -1;
-  for (int i = 0; i < *n; i++)
-    if (sp_streq((*arr)[i].name, name)) return i;
+  int at = anh_find(&g_tpo_names, name);
+  if (at >= 0 && at < *n) return at;
   if (*n == *cap) {
     *cap = *cap ? *cap * 2 : 32;
     *arr = sp_xrealloc(*arr, sizeof **arr * (size_t)*cap);
@@ -2886,14 +2892,15 @@ static int tpo_find_or_add(TpoEntry **arr, int *n, int *cap, const char *name) {
   int idx = (*n)++;
   memset(&(*arr)[idx], 0, sizeof **arr);
   (*arr)[idx].name = name;
+  anh_add(&g_tpo_names, name);
   return idx;
 }
 
 static int tpo_find(const TpoEntry *arr, int n, const char *name) {
+  (void)arr;
   if (!name) return -1;
-  for (int i = 0; i < n; i++)
-    if (sp_streq(arr[i].name, name)) return i;
-  return -1;
+  int at = anh_find(&g_tpo_names, name);
+  return at < n ? at : -1;
 }
 
 /* Object's instance methods receive boxed `sp_RbVal self` rather than a
@@ -3385,11 +3392,12 @@ int desugar_top_public_object(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   TpoEntry *ents = NULL;
   int nent = 0, cap = 0;
+  tpo_names_clear();
   for (int r = 0; r < nt_nroots(nt); r++) {
     int sect = BVIS_PRIVATE;
     tpo_scan_stmts(nt, nt_ref(nt, nt_root(nt, r), "statements"), &sect, 1, &ents, &nent, &cap);
   }
-  if (!nent) { free(ents); return 0; }
+  if (!nent) { free(ents); tpo_names_clear(); return 0; }
   unsigned char *visited = sp_xcalloc((size_t)nt_nroots(nt) + 1, 1);
   for (int r = 0; r < nt_nroots(nt); r++) {
     if (visited[r]) continue;
@@ -3419,13 +3427,13 @@ int desugar_top_public_object(Compiler *c) {
   }
   int any = 0;
   for (int i = 0; i < nent && !any; i++) any = tpo_should_promote(&ents[i]);
-  if (!any) { free(ents); return 0; }
+  if (!any) { free(ents); tpo_names_clear(); return 0; }
   int changed = 0;
   for (int r = 0; r < nt_nroots(nt); r++) {
     int sect = BVIS_PRIVATE;
     changed |= tpo_rewrite_stmts(nt, nt_ref(nt, nt_root(nt, r), "statements"), &sect, 1, ents, nent);
   }
-  free(ents);
+  free(ents); tpo_names_clear();
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }

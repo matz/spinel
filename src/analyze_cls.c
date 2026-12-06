@@ -139,6 +139,7 @@ typedef struct CF {
   unsigned char *protocol;              /* per scope: the runtime may call it with its own arguments */
   unsigned char *dead;                  /* per scope: a protocol method of a runtime module the program never names (cf_mark_dead_protocols) */
   const char **dyn; int ndyn, cdyn;     /* method names a send, a method(:m) or a define_method names */
+  ANameHash dyn_names;                  /* ...as a set: each method asks its name of them, and a scan per ask grew as the names times the methods */
   int dyn_all, all_ivars, has_mm;
   unsigned char *ivr_cls;               /* per class: a computed ivar reflection on self in an instance method of it */
   int *dsend, ndsend, cdsend;   /* (closed) the sends of a computed name, whose receivers' methods they reach (cf_dsend_wake) */
@@ -1414,21 +1415,20 @@ static int cf_super_reaches(CF *f, int t, const int *ch, int n) {
 }
 static int cf_is_dyn(CF *f, const char *name) {
   if (f->dyn_all || f->ndsend) return 1;
-  for (int i = 0; i < f->ndyn; i++) if (sp_streq(f->dyn[i], name)) return 1;
-  return 0;
+  return anh_has(&f->dyn_names, name);
 }
 static int cf_opaque_name(const char *nm);
 /* a method a send of a computed name may call, which no other way of the
    analysis reaches by name: it waits for such a send's receivers */
 static int cf_dyn_by_send(CF *f, const char *name) {
   if (f->dyn_all || !f->ndsend || cf_opaque_name(name)) return 0;
-  for (int i = 0; i < f->ndyn; i++) if (sp_streq(f->dyn[i], name)) return 0;
-  return 1;
+  return !anh_has(&f->dyn_names, name);
 }
 static void cf_dyn_add(CF *f, const char *name) {
   if (!name) return;
   SP_VEC_ENSURE(f->dyn, f->cdyn, f->ndyn + 1, 16);
   f->dyn[f->ndyn++] = name;
+  if (!anh_has(&f->dyn_names, name)) anh_add(&f->dyn_names, name);
 }
 
 /* a method name whose call the analysis cannot follow: its value, and
@@ -6730,7 +6730,7 @@ static void cf_solve(Compiler *c, int directed, int dump_facts) {
   free(f.lv_el); free(f.nlv); free(f.ret_el); free(f.yval_el); free(f.yarg_el); free(f.has_super); free(f.protocol); free(f.dead); free(f.byname); free(f.proto_pend); free(f.dsend); free(f.dsend_pend); free(f.bn_names);
   for (int q = 0; q < CF_PRN; q++) if (f.pr_built) { free(f.pr_mi[q]); free(f.pr_disp[q]); }
   sp_strint_free_owned(&f.okey);
-  free(f.def_mi); free(f.why); free(f.why_el); free(f.usz); free(f.uev); free(f.open); free(f.exec_esc); free(f.exec_blk); free(f.self_el); free(f.own); free(f.desc); free(f.fam); free(f.mod); free(f.ivr_cls); free(f.dyn); free(f.yval_used); free(f.has_native);
+  free(f.def_mi); free(f.why); free(f.why_el); free(f.usz); free(f.uev); free(f.open); free(f.exec_esc); free(f.exec_blk); free(f.self_el); free(f.own); free(f.desc); free(f.fam); free(f.mod); free(f.ivr_cls); free(f.dyn); anh_free(&f.dyn_names); free(f.yval_used); free(f.has_native);
   for (int k = 0; k < f.ent_cap; k++) free((char *)f.ent[k].name);
   free(f.ent);
   for (int k = 0; k < f.bn_cap; k++) if (f.bn[k].name) {

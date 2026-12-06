@@ -1752,8 +1752,9 @@ static int method_never_named(Compiler *c, const char *name) {
   if (!name || sp_streq(name, "initialize") || method_name_implicitly_invoked(name)) return 0;
   if (g_ext_entries && strstr(g_ext_entries, name)) return 0;
   const NodeTable *nt = c->nt;
-  NT_FOREACH_KIND(nt, NK_CallNode, k) {
-    const char *nm = nt_str(nt, k, "name");
+  /* (the calls by name: a scan of every call per method asked grew as the methods times the calls) */
+  for (int k = an_calls_named_first(c, name); k >= 0; k = an_calls_named_next(k)) {
+    const char *nm = nt_kind(nt, k) == NK_CallNode ? nt_str(nt, k, "name") : NULL;
     if (nm && sp_streq(nm, name)) return 0;
   }
   NT_FOREACH_KIND(nt, NK_SymbolNode, k) {

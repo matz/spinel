@@ -17636,6 +17636,28 @@ static int fwd_poly_split_on_array(Compiler *c, int id, int recv, const char *na
   return 1;
 }
 
+/* `n.step(limit, by, &b)`, or a Range's `step(n, &b)`, with b the block of
+   the method holding it, where the method is also called without one: the
+   call keeps its `&b` form (no row of step takes a forwarded callable), and
+   with no block to hand on it walked nothing and answered its receiver.
+   It becomes `block_given? ? <the call> : n.step(limit, by)`, whose
+   blockless arm answers the arithmetic sequence, as CRuby's does. The
+   block argument is marked so the call is split once. */
+static int fwd_step_own_block(Compiler *c, int id, int blk, int ex) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (!name || !sp_streq(name, "step") || recv < 0 || nt_safe_nav(nt, id) || nt_int(nt, blk, "step_blk_split", 0)) return 0;
+  Scope *ms = comp_scope_of(c, id);
+  if (!ms || !ms->name || !(ex < 0 || fwd_own_named_block(c, id, ex))) return 0;
+  TyKind rt = infer_type(c, recv);
+  if (rt != TY_INT && rt != TY_FLOAT && rt != TY_BIGINT && rt != TY_RANGE && rt != TY_FLOAT_RANGE) return 0;
+  if (cplan_user(c, id).mi >= 0 || !fwd_method_called_blockless(c, ms)) return 0;
+  nt_node_set_int(nt, blk, "step_blk_split", 1);
+  fwd_branch_on_block_given(c, id);
+  return 1;
+}
+
 int desugar_value_callable_forwards(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -17650,6 +17672,7 @@ int desugar_value_callable_forwards(Compiler *c) {
     int blk = nt_call_block_arg(nt, id);
     if (blk < 0) continue;
     int ex = nt_ref(nt, blk, "expression");
+    if (fwd_step_own_block(c, id, blk, ex)) { changed = 1; continue; }
     /* An anonymous `&` (`def each(&) = @items.each(&)`) forwards the method's
        own block, which the inline path splices at every caller: the method
        is marked yielding, and the builtin loop that consumes the forward

@@ -27,46 +27,6 @@ static const char *arr_kind(TyKind rt) {
   return rt == TY_POLY_ARRAY ? "Poly" : array_kind(rt);
 }
 
-/* A merged keyword hash copies its entries. The last source of buffer:
-   still owns a value-form String's write-back. The ordinary argument
-   bindings keep every source at the value it had when evaluated. */
-static void emit_pack_kw_writeback(Compiler *c, int kwh, int tr, Buf *b) {
-  const NodeTable *nt = c->nt;
-  int en = 0, close = 0;
-  const int *el = nt_arr(nt, kwh, "elements", &en);
-  int sym = comp_sym_intern(c, "buffer");
-  for (int e = en - 1; e >= 0; e--) {
-    int v = nt_ref(nt, el[e], "value"), key = nt_ref(nt, el[e], "key");
-    if (nt_kind(nt, el[e]) == NK_AssocSplatNode) {
-      int th = hold_operand(c, v, TY_POLY, 1, ++g_tmp, 1, " ", b);
-      buf_printf(b, "if (!sp_poly_nil_p(_t%d) && sp_poly_has_key(_t%d, sp_box_sym((sp_sym)%d))) { sp_poly_set_sym(_t%d, (sp_sym)%d, _t%d); }\nelse { ", th, th, sym, th, sym, tr);
-      close++;
-      continue;
-    }
-    if (nt_kind(nt, key) == NK_SymbolNode && !sp_streq(nt_str(nt, key, "value"), "buffer")) continue;
-    if (nt_kind(nt, key) == NK_StringNode) continue;
-    int dynamic = nt_kind(nt, key) != NK_SymbolNode;
-    if (dynamic) {
-      buf_puts(b, "if (sp_poly_eq("); emit_boxed(c, key, b);
-      buf_printf(b, ", sp_box_sym((sp_sym)%d))) { ", sym);
-    }
-    HolderRef h; Buf ref; char val[32];
-    memset(&ref, 0, sizeof ref);
-    int vslot = nt_paren_single(c->nt, v), rebound = 0;
-    for (int j = e + 1; j < en; j++)
-      rebound |= read_rebound_by(c, v, nt_ref(nt, el[j], "value"));
-    if (!rebound && holder_of_node(c, vslot, &h) && holder_slot_buf(c, &h, &ref) &&
-        (h.r.kind == RK_BOXED || h.r.as_ty == TY_STRING)) {
-      snprintf(val, sizeof val, "_t%d", tr);
-      buf_printf(b, "%s = ", ref.p); emit_unbox_text_h(c, h.r.as_ty, h.r.handle, val, b); buf_puts(b, "; ");
-    }
-    free(ref.p);
-    if (!dynamic) break;
-    buf_puts(b, "}\nelse { "); close++;
-  }
-  while (close-- > 0) buf_puts(b, "} ");
-}
-
 /* A keyword buffer is an operand, then the destination and the answer.
    Keep a carried handle; value slots take the packed bytes back. */
 int emit_op_array_pack_buffer(Compiler *c, const BopCtx *x, Buf *b) {
@@ -110,13 +70,6 @@ int emit_op_array_pack_buffer(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, "sp_RbVal _t%d = sp_box_nullable_obj(%s, SP_BUILTIN_STRBUF); SP_GC_ROOT_RBVAL(_t%d); ", tb, ref.p, tb);
   else if (kh < 0) tb = hold_operand(c, ob, TY_POLY, 1, tb, 1, " ", b);
   buf_printf(b, "sp_RbVal _t%d = sp_poly_pack_buffer(_t%d, _t%d, _t%d); ", tr, ta, tf, tb);
-  if (kh >= 0) {
-    buf_printf(b, "if (!sp_poly_nil_p(_t%d) && !sp_poly_is_strbuf(_t%d)) { SP_GC_ROOT_RBVAL(_t%d); ", tb, tb, tr);
-    if (en == 1 && nt_kind(c->nt, el[0]) == NK_AssocSplatNode)
-      buf_printf(b, "sp_poly_set_sym(_t%d, (sp_sym)%d, _t%d); ", kh, comp_sym_intern(c, "buffer"), tr);
-    else emit_pack_kw_writeback(c, argv[1], tr, b);
-    buf_puts(b, "} ");
-  }
   view_unbind(kwmark);
   if (slot && (h.r.kind == RK_BOXED || h.r.as_ty == TY_STRING)) {
     char val[32]; snprintf(val, sizeof val, "_t%d", tr);

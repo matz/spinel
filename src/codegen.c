@@ -14164,7 +14164,7 @@ static void emit_marshal_unbox_ivar(Compiler *c, TyKind t, Buf *b) {
     return;
   }
   switch (t) {
-    case TY_STRING: buf_puts(b, "(sp_poly_is_strbuf(val) ? (sp_String *)val.v.p : sp_String_new_shared(sp_rbval_string_bytes(val)))"); break;
+    case TY_STRING: buf_puts(b, "(sp_rbval_is_string(val) ? (sp_String *)val.v.p : NULL)"); break;
     case TY_BOOL:   buf_puts(b, "(val.tag == SP_TAG_BOOL ? val.v.b : 0)"); break;
     case TY_SYMBOL: buf_puts(b, "(val.tag == SP_TAG_SYM ? (sp_sym)val.v.i : 0)"); break;
     /* a Bignum whose value fits the inline representation arrives INT-tagged
@@ -19390,7 +19390,7 @@ static int user_dispatch_arg(Compiler *c, Scope *m, int pi, const char *v,
   /* a parameter that is the shared handle: a boxed handle is passed as
      itself, a plain String box as a fresh handle */
   else if (pt == TY_STRING && pr.handle) {
-    snprintf(guard, gsz, "(sp_rbval_is_string(%s) || sp_poly_is_strbuf(%s))", v, v);
+    snprintf(guard, gsz, "sp_rbval_is_string(%s)", v);
     snprintf(arg, asz, "sp_poly_as_strbuf(%s)", v);
   }
   else if (pt == TY_SYMBOL) { snprintf(guard, gsz, "%s.tag == SP_TAG_SYM", v); snprintf(arg, asz, "(sp_sym)%s.v.i", v); }
@@ -23563,7 +23563,7 @@ static void ext_emit_method_thunk(Compiler *c, int ci, int s, Buf *b) {
          String. */
       if (may_nil) buf_printf(b, "%s.tag == SP_TAG_NIL ? NULL : ", ex);
       if (sr.handle)
-        buf_printf(b, "sp_poly_is_strbuf(%s) ? (sp_String *)%s.v.p : sp_String_new_fresh(sp_str_aset_rep(%s))",
+        buf_printf(b, "sp_rbval_is_string(%s) ? (sp_String *)%s.v.p : sp_String_new_fresh(sp_str_aset_rep(%s))",
                    ex, ex, ex);
       else buf_printf(b, "sp_str_aset_rep(%s)", ex);
     }

@@ -1661,8 +1661,8 @@ int emit_op_poly_case_options(Compiler *c, const BopCtx *x, Buf *b) {
           buf_printf(b, "sp_case_opts_is_turkic(%s) ? sp_poly_case_conv(_t%d, _t%d.tag == SP_TAG_SYM ? sp_str_%s_turkic_sym : sp_str_%s_turkic, \"%s\") : ({ ",
                      ol.p, tv, tv, name, name, name);
         }
-        buf_printf(b, "if (sp_rbval_is_string(_t%d) || _t%d.tag == SP_TAG_SYM || sp_poly_is_strbuf(_t%d)) "
-                      "sp_case_opts_check(%s, %s, _t%d); ", tv, tv, tv, ol.p, x->op->arg, tv);
+        buf_printf(b, "if (sp_rbval_is_string(_t%d) || _t%d.tag == SP_TAG_SYM) "
+                      "sp_case_opts_check(%s, %s, _t%d); ", tv, tv, ol.p, x->op->arg, tv);
         free(ol.p);
         free(ta);
       }

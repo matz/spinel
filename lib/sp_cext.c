@@ -128,6 +128,7 @@ void sp_cext_arena_restore(sp_cext_arena_mark mark) {
     arena_depth = mark.depth;
 }
 size_t sp_cext_handle_count(void) { return count; }
+size_t sp_cext_handle_capacity(void) { return capacity; }
 
 void rb_gc_mark(VALUE v) {
     if (SPECIAL_CONST_P(v)) return;
@@ -214,12 +215,19 @@ static int live(sp_cext_handle *h, int full) {
     return h->marked == sp_gc_mark_gen;
 }
 void sp_cext_sweep_handles(int full) {
+    size_t before = count;
     int changed = 0;
     for (size_t i = 0; i < capacity; ++i) if (table[i]) {
         if (!live(table[i], full)) { free(table[i]); table[i] = NULL; --count; changed = 1; }
         else table[i]->marked = 0;
     }
-    if (changed) rehash(capacity);
+    /* Wait for a full collection that starts sparse: a large result just
+       released may be replaced by another. Size for the starting count to
+       leave headroom for the handles allocated between collections. */
+    size_t target = capacity;
+    if (full)
+        while (target > 32 && before <= target / 8) target /= 2;
+    if (changed || target != capacity) rehash(target);
 }
 
 void sp_cext_data_scan(void *object) {

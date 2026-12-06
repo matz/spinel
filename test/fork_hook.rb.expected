@@ -1,0 +1,8 @@
+[:child, :child]
+[0, :parent, :parent]
+[:child, :child, nil]
+7
+[:child, :child]
+[:child, :child, 0]
+:mine
+123

@@ -22225,6 +22225,8 @@ static void scan_prologue_features(Compiler *c) {
       const char *nm = nt_str(nt, i, "name");
       if (nm && sp_streq(nm, "$*")) g_uses_argv = 1;
       else if (nm && (is_program_name_global(nm))) g_uses_program_name = 1;
+      else if (nm && ty_k == NK_GlobalVariableWriteNode && sp_streq(nm, "$/")) g_writes_rs = 1;
+      else if (nm && ty_k == NK_GlobalVariableWriteNode && sp_streq(nm, "$\\")) g_uses_ors = 1;
       else if (nm && (sp_streq(nm, "$~") || sp_streq(nm, "$&") || sp_streq(nm, "$`") ||
                       sp_streq(nm, "$'") || sp_streq(nm, "$+"))) g_reads_match_regs = 1;
     }
@@ -27398,6 +27400,7 @@ char *codegen_program(const NodeTable *nt) {
   unsigned char *loop_callees = root_context_loop_callees(c);
   int cg_prev_s = -1, cg_methods = 0;
   double cg_prev_t = 0;
+  unsigned long long cg_work = nt_work_now();   /* (spinel-work's step, make scale-test) */
   for (int i = 0; i < CG_SLOW_N; i++) cg_slow_s[i] = -1;
   /* Codegen adds temporary nodes and swaps refs/names to reuse emitters, but
      never moves a program statement: hold the load record across cg_methods
@@ -27466,6 +27469,7 @@ char *codegen_program(const NodeTable *nt) {
   }
   elab_hold(c, 0);
   free(loop_callees);
+  nt_work_step("cg_methods", cg_work);
   if (sp_timing_on()) {
     if (cg_prev_s >= 0) cg_slow_note(cg_prev_s, sp_timing_now() - cg_prev_t);
     for (int s = 1; s < c->nscopes; s++)

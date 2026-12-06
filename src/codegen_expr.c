@@ -3191,6 +3191,16 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     /* `$g = v` as a value: ({ <the write>; gv_g; }) -- the statement form
        builds the slot's value, and the slot is the expression's value */
     const char *nm = nt_str(nt, id, "name");
+    /* `$/ = s` as a value: the String, which $/ holds a frozen copy of */
+    if (nm && sp_streq(nm, "$/")) {
+      int rv = nt_ref(nt, id, "value");
+      if (rv >= 0 && comp_ntype(c, rv) == TY_STRING) {
+        int rt = ++g_tmp;
+        buf_printf(b, "({ const char *_t%d = ", rt); emit_expr(c, rv, b);
+        buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_rs_store(_t%d); _t%d; })", rt, rt, rt);
+        return 1;
+      }
+    }
     /* `$0 = v` as a value: the program name after the write */
     if (nm && is_program_name_global(nm)) {
       /* a String value is the expression's value; $0 holds a frozen copy */
@@ -3389,7 +3399,10 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       else buf_puts(b, base);
       return 1;
     }
-    if (nm && sp_streq(nm, "$/")) { emit_str_literal(b, "\n"); return 1; }
+    if (nm && sp_streq(nm, "$/")) {
+      if (g_writes_rs) buf_puts(b, "sp_rs_default()"); else emit_str_literal(b, "\n");
+      return 1;
+    }
     if (nm && sp_streq(nm, "$?")) { buf_puts(b, "sp_last_process_status()"); return 1; }
     if (nm && sp_streq(nm, "$$")) { buf_puts(b, "((sp_int)getpid())"); return 1; }
     if (nm && (is_program_name_global(nm))) { buf_puts(b, "sp_program_name"); return 1; }
@@ -3725,7 +3738,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
     if (nm && sp_streq(nm, "RUBY_REVISION"))    { emit_engine_const_str(c, "sp_str_ruby_revision", "\"a704b7cd95a42cc0cf5f307137bf3aac0285b915\"", b); return 1; }
     if (nm && sp_streq(nm, "RUBY_PATCHLEVEL"))  { buf_puts(b, "((sp_int)0)"); return 1; }
     if (nm && sp_streq(nm, "RUBY_COPYRIGHT"))   { emit_engine_const_str(c, "sp_str_ruby_copyright", "\"ruby - Copyright (C) 1993-2026 Yukihiro Matsumoto\"", b); return 1; }
-    if (nm && sp_streq(nm, "ARGV")) { buf_puts(b, "sp_get_ARGV()"); return 1; }
+    if (nm && sp_streq(nm, "ARGV")) { buf_puts(b, c->argv_type == TY_POLY_ARRAY ? "sp_get_ARGV_poly()" : "sp_get_ARGV()"); return 1; }
     if (nm && sp_streq(nm, "ARGF")) { buf_puts(b, "(&sp_argf_obj)"); return 1; }
     if (nm && is_env_const(nm) && comp_ntype(c, id) == TY_ENV) { buf_puts(b, "(&sp_env_obj)"); return 1; }
     if (nm && sp_streq(nm, "STDOUT")) { buf_puts(b, "sp_io_stdout()"); return 1; }
@@ -4001,7 +4014,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
       return 1;
     }
     if (cpcv && cpcv->type != TY_UNKNOWN) { emit_const_slot_read(c, id, cpcv, nm, slot, 1, b); return 1; }
-    if (nm && sp_streq(nm, "ARGV")) { buf_puts(b, "sp_get_ARGV()"); return 1; }
+    if (nm && sp_streq(nm, "ARGV")) { buf_puts(b, c->argv_type == TY_POLY_ARRAY ? "sp_get_ARGV_poly()" : "sp_get_ARGV()"); return 1; }
     if (nm && sp_streq(nm, "ARGF")) { buf_puts(b, "(&sp_argf_obj)"); return 1; }
     if (nm && is_env_const(nm) && comp_ntype(c, id) == TY_ENV) { buf_puts(b, "(&sp_env_obj)"); return 1; }
     /* well-known module constants */

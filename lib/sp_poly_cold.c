@@ -36,6 +36,26 @@ sp_RbVal sp_main_self(void) {
   return sp_box_obj(m, SP_BUILTIN_OBJECT);
 }
 
+/* ARGV as the general Array (sp_argf.h): the runtime's Strings, boxed once
+   into the Array every read of ARGV then reaches. ARGF takes its next file
+   off its front, as off the Strings' Array: nil leaves *out NULL, which
+   ARGF refuses as it does there, and another value is converted as a
+   String argument is or raises. */
+static int sp_argv_poly_shift_one(sp_strelem *out) {
+  sp_PolyArray *a = (sp_PolyArray *)sp_argv_poly_cache;
+  if (a->len <= 0) return 0;
+  sp_RbVal v = sp_PolyArray_shift(a);
+  *out = sp_poly_nil_p(v) ? NULL : sp_poly_arg_str_handle(v);
+  return 1;
+}
+sp_PolyArray *sp_get_ARGV_poly(void) {
+  if (!sp_argv_poly_cache) {
+    sp_argv_poly_cache = sp_PolyArray_from_str_array(sp_get_ARGV());
+    sp_argv_poly_shift = sp_argv_poly_shift_one;
+  }
+  return (sp_PolyArray *)sp_argv_poly_cache;
+}
+
 sp_int sp_poly_arg_int(sp_RbVal v) { return sp_poly_arg_int_chk(v); }
 sp_String *sp_poly_arg_string(sp_RbVal v) { return sp_poly_arg_str_handle(v); }
 
@@ -218,11 +238,20 @@ static sp_bool sp_string_line_chomp(sp_RbVal keywords) {
   return chomp;
 }
 
+/* A line walk given no separator takes `$/` once a program assigned one:
+   it runs as one given that String, or nil (the whole text). */
+static void sp_string_line_rs(sp_RbVal *separator, sp_int *argc) {
+  if (*argc || !sp_rs_set) return;
+  *separator = sp_rs ? sp_box_str_new(sp_rs) : sp_box_nil();
+  *argc = 1;
+}
+
 sp_StrArray *sp_poly_string_lines(sp_RbVal receiver, sp_RbVal separator,
                                 sp_RbVal keywords, sp_int argc, const char *method) {
   SP_GC_ROOT_RBVAL(receiver);
   SP_GC_ROOT_RBVAL(separator);
   SP_GC_ROOT_RBVAL(keywords);
+  sp_string_line_rs(&separator, &argc);
   if (!sp_poly_face_str_ok(receiver)) sp_raise_poly_nomethod(method, receiver);
   if (argc > 1) sp_raise_arity(argc, 0, 1, NULL);
   sp_bool chomp = sp_string_line_chomp(keywords);
@@ -256,6 +285,7 @@ static sp_File *sp_string_line_io(sp_RbVal v) {
 
 void sp_string_line_begin(sp_StringLineWalk *walk, sp_RbVal receiver, sp_RbVal separator,
                           sp_RbVal keywords, sp_int argc, const char *method) {
+  sp_string_line_rs(&separator, &argc);
   sp_File *io = sp_string_line_io(receiver);
   if (io) {
     if (argc > 1) sp_raise_arity(argc, 0, 1, NULL);
@@ -311,17 +341,21 @@ static void sp_string_line_scan(void *p) {
 static void sp_string_line_gen(sp_Fiber *f) {
   sp_StringLineCap *cap = (sp_StringLineCap *)f->user_data;
   SP_GC_ROOT(cap);
-  if (cap->argc > 1) sp_raise_arity(cap->argc, 0, 1, NULL);
+  sp_RbVal separator = cap->separator;
+  sp_int argc = cap->argc;
+  SP_GC_ROOT_RBVAL(separator);
+  sp_string_line_rs(&separator, &argc);
+  if (argc > 1) sp_raise_arity(argc, 0, 1, NULL);
   sp_bool chomp = sp_string_line_chomp(cap->keywords);
   sp_File *io = sp_string_line_io(cap->receiver);
   if (io) {
-    const char *sep = cap->argc && sp_poly_nil_p(cap->separator) ? NULL
-                    : cap->argc ? sp_poly_arg_str_chk(cap->separator) : SPL("\n");
+    const char *sep = argc && sp_poly_nil_p(separator) ? NULL
+                    : argc ? sp_poly_arg_str_chk(separator) : SPL("\n");
     SP_GC_ROOT_STR(sep);
     for (const char *line; (line = sp_File_gets_sep(io, sep, 0, chomp));)
       sp_Fiber_yield(sp_box_obj(sp_String_new_shared(line), SP_BUILTIN_STRBUF));
   }
-  else if (cap->argc && sp_poly_nil_p(cap->separator)) {
+  else if (argc && sp_poly_nil_p(separator)) {
     sp_Fiber_yield(cap->receiver);
   }
   else {
@@ -333,8 +367,8 @@ static void sp_string_line_gen(sp_Fiber *f) {
       text = sp_str_dup(text);
       const char *sep = SPL("\n");
       SP_GC_ROOT_STR(sep);
-      if (cap->argc) {
-        sep = sp_poly_arg_str_chk(cap->separator);
+      if (argc) {
+        sep = sp_poly_arg_str_chk(separator);
         sep = sp_str_dup(sep);
       }
       size_t offset = 0;
@@ -357,6 +391,7 @@ sp_Enumerator *sp_poly_string_line_enum(sp_RbVal receiver, sp_RbVal separator,
      to its start, with the separator and chomp it was given */
   if (io) {
     if (argc > 1) sp_raise_arity(argc, 0, 1, NULL);
+    sp_string_line_rs(&separator, &argc);
     sp_bool chomp = sp_string_line_chomp(keywords);
     const char *sep = argc && sp_poly_nil_p(separator) ? NULL : argc ? sp_str_dup(sp_poly_arg_str_chk(separator)) : SPL("\n");
     return sp_io_line_enumerator(io, sep, chomp);
@@ -4406,7 +4441,7 @@ SP_NORETURN SP_COLD void sp_raise_poly_msg_h_cz(void *cz, sp_RbVal v, sp_RbVal m
 sp_int sp_io_lines_count(sp_File *io, int has_x, sp_RbVal x) {SP_GC_ROOT(io); SP_GC_ROOT_RBVAL(x);
   const char *line = NULL; SP_GC_ROOT_STR(line);
   sp_int n = 0;
-  while ((line = sp_File_gets_sep(io, SPL("\n"), 0, 0)) != NULL)
+  while ((line = sp_File_gets_sep(io, sp_rs_default(), 0, 0)) != NULL)
     if (!has_x || sp_poly_rb_equal(sp_box_str_new(line), x)) n++;
   return n;
 }
@@ -8506,6 +8541,87 @@ sp_RbVal sp_Fiber_blocking_proc(sp_Proc *blk) {
   return r;
 }
 
+/* Thread.handle_interrupt(mask) { }: the mask, a Hash of a class or module
+   to :immediate, :on_blocking or :never, holds the #raise and #kill of the
+   running thread it names while the block runs (lib/sp_fiber.c). An
+   interrupt it held is raised as the block ends, ahead of any exception the
+   block raised, as CRuby checks its pending interrupts there. */
+sp_RbVal sp_Thread_handle_interrupt_proc(sp_RbVal mask, sp_Proc *blk) {
+  SP_GC_ROOT(blk); SP_GC_ROOT_RBVAL(mask);
+  if (!(mask.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(mask.cls_id)))
+    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_poly_class_name(mask)));
+  sp_PolyArray *pairs = sp_enum_items_from(mask);
+  SP_GC_ROOT(pairs);
+  sp_int n = pairs ? pairs->len : 0;
+  sp_imask m;
+  memset(&m, 0, sizeof m);
+  m.cls = (const char **)calloc((size_t)(n > 0 ? n : 1), sizeof(char *));
+  m.mode = (unsigned char *)calloc((size_t)(n > 0 ? n : 1), 1);
+  if (!m.cls || !m.mode) { free(m.cls); free(m.mode); sp_raise_cls("NoMemoryError", "failed to allocate memory"); }
+  for (sp_int i = 0; i < n; i++) {
+    sp_PolyArray *kv = sp_poly_to_poly_array(sp_PolyArray_get(pairs, i));
+    sp_RbVal k = sp_PolyArray_get(kv, 0), v = sp_PolyArray_get(kv, 1);
+    int mode = -1;
+    if (v.tag == SP_TAG_SYM) {
+      sp_sym s = (sp_sym)v.v.i;
+      if (s == sp_sym_intern("immediate")) mode = SP_IMASK_IMMEDIATE;
+      else if (s == sp_sym_intern("on_blocking")) mode = SP_IMASK_ON_BLOCKING;
+      else if (s == sp_sym_intern("never")) mode = SP_IMASK_NEVER;
+    }
+    if (mode < 0) {
+      for (int j = 0; j < m.n; j++) free((void *)m.cls[j]);
+      free(m.cls); free(m.mode);
+      sp_raise_cls("ArgumentError", "unknown mask signature");
+    }
+    /* (a key that is no class or module names nothing an interrupt is) */
+    if (k.tag != SP_TAG_CLASS) continue;
+    m.cls[m.n] = strdup(sp_class_val_name(k));
+    if (!m.cls[m.n]) continue;
+    m.mode[m.n++] = (unsigned char)mode;
+  }
+  sp_RbVal r = sp_box_nil();
+  SP_GC_ROOT_RBVAL(r);
+  const char *ecls = NULL, *emsg = NULL; void *eobj = NULL; int excf = 0;
+  SP_GC_ROOT_STR(emsg); SP_GC_ROOT(eobj);
+  sp_exc_check_depth();   /* before the push: a raise here leaves no mask behind */
+  sp_fiber_imask_push(&m);
+  sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;
+  sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    /* one pending that this mask lets go is raised as the block starts */
+    sp_fiber_fire_inject_at_check();
+    sp_int slot = 0;
+    _sp_proc_poly_args[0] = sp_box_nil();
+    _sp_proc_poly_ret = sp_box_nil();
+    sp_proc_call(blk, 1, &slot);
+    r = _sp_proc_poly_ret;
+    sp_exc_top--;
+  }
+  else {
+    sp_exc_top--;
+    sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];
+    if (sp_unwind_kind == SP_UNWIND_NONE) {
+      excf = 1; emsg = sp_exc_msg[sp_exc_top]; ecls = sp_exc_cls[sp_exc_top]; eobj = sp_exc_obj[sp_exc_top];
+    }
+  }
+  sp_fiber_imask_pop(&m);
+  for (int j = 0; j < m.n; j++) free((void *)m.cls[j]);
+  free(m.cls); free(m.mode);
+  sp_fiber_fire_inject_at_check();   /* the interrupts the mask held */
+  if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+  if (excf) { sp_pending_exc_obj = eobj; sp_raise_cls(ecls, emsg); }
+  return r;
+}
+
+/* Thread.pending_interrupt?(err = nil): does a #raise or #kill wait for the
+   running thread (one that is a kind of err, a class or module)? */
+sp_bool sp_Thread_pending_interrupt_p(int has_err, sp_RbVal err) {
+  if (!sp_fiber_pending_interrupt(NULL)) return 0;
+  if (!has_err) return 1;
+  if (err.tag != SP_TAG_CLASS) sp_raise_cls("TypeError", "class or module required");
+  return sp_fiber_pending_interrupt(sp_class_val_name(err)) ? 1 : 0;
+}
+
 sp_RbVal sp_builtin_class_aref(int kind, sp_int argc, const sp_RbVal *av)
 {
   if (kind == 'A') {
@@ -8675,6 +8791,23 @@ sp_RbVal sp_class_value_new_fallback_kw(sp_RbVal cls, const char *cn, sp_int arg
   /* keywords spread from empty Hashes are no argument */
   if (!kw || kw->len == 0) return sp_class_value_new_fallback_blk(cls, cn, argc - 1, av, blk);
   if (cn && !strcmp(cn, "Time")) return sp_box_obj(sp_time_new_list_in(argc - 1, av, kw), SP_BUILTIN_TIME);
+  /* String.new(s, capacity: n, encoding: e): capacity is a hint, and the
+     encoding tags the copy, as the static form does */
+  if (cn && !strcmp(cn, "String")) {
+    sp_RbVal r = sp_builtin_class_new('S', argc - 1, av, NULL);
+    SP_GC_ROOT_RBVAL(r);
+    for (sp_int i = 0; i < kw->len; i++) {
+      sp_RbVal k = kw->keys[kw->order[i]], v = kw->vals[kw->order[i]];
+      const char *kn = k.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)k.v.i) : NULL;
+      if (kn && !strcmp(kn, "capacity")) {
+        if (v.tag != SP_TAG_INT && v.tag != SP_TAG_BIGINT)
+          sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", sp_poly_class_name(v)));
+      }
+      else if (kn && !strcmp(kn, "encoding")) sp_String_force_encoding((sp_String *)r.v.p, sp_force_encoding_mode(v));
+      else sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword: %s", sp_poly_inspect(k)));
+    }
+    return r;
+  }
   /* receiver: and key: are keywords of these exceptions' initialize */
   if (cn && !(cls.tag == SP_TAG_CLASS && sp_sclass_id_p(cls.v.i)) && sp_exc_attrs_family(cn))
     return sp_exc_attrs_value_new(cn, argc - 1, av, av[argc - 1]);
@@ -8954,6 +9087,7 @@ sp_int sp_int_clamp_range_ck(sp_int v, sp_Range r) {
 
 const char *sp_File_gets(sp_File *f) {
   SP_GC_ROOT(f);   /* `File.new(path).gets` holds the File nowhere else */
+  if (sp_rs_set) return sp_File_gets_sep(f, sp_rs, 0, 0);   /* an assigned `$/` */
   SP_IO_OPEN(f);
   sp_io_check_readable(f);
   if (!sp_io_wait_readable(f)) return NULL;
@@ -13343,6 +13477,17 @@ sp_Proc *sp_poly_to_proc(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_METHOD)
     return sp_method_to_proc((sp_BoundMethod *)v.v.p);
   sp_raise_cls("TypeError", "callable object is expected");
+  return NULL;
+}
+
+/* Hash#default_proc= with a value of any class: nil clears (NULL), a Proc or
+   Method installs, anything else is CRuby's TypeError */
+sp_Proc *sp_poly_default_proc_arg(sp_RbVal v) {
+  if (v.tag == SP_TAG_NIL) return NULL;
+  if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_PROC || v.cls_id == SP_BUILTIN_CURRY ||
+                              v.cls_id == SP_BUILTIN_METHOD))
+    return sp_poly_to_proc(v);
+  sp_raise_cls("TypeError", sp_sprintf("wrong default_proc type %s (expected Proc)", sp_poly_class_name(v)));
   return NULL;
 }
 

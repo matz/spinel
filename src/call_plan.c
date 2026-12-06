@@ -1434,13 +1434,7 @@ int cplan_forwarded_yield_target(Compiler *c, int mi) {
 
 static int super_layer_entry(Compiler *c, int id, int t);
 static int super_guard_entry(Compiler *c, int id, int t);
-/* Does a super whose next method is t run it through t's guard entry: t is
-   a conditional prepend's copy, or an include's guarded copy hidden behind
-   another method of its name (the class's own def, a later include's copy),
-   which only a super reaches (comp_guard_named)? */
-static int super_through_guard(const Scope *t) {
-  return t->mixin_conditional || (t->mixin_guarded && !comp_guard_named(t));
-}
+static int super_through_guard(Compiler *c, int t);
 int cplan_super_target(Compiler *c, int id, const Scope *s0, MethodLookup *ml) {
   const Scope *s = comp_super_site(c, s0);
   const char *shadow = comp_super_shadow(c, s);
@@ -3748,6 +3742,16 @@ static int guard_chain(Compiler *c, int mi, int *to, DispArm *arm, char sel[][32
   to[n++] = mi;
   if (memo) guard_memo_put(&c->guard_memo, asked, to, n);
   return n;
+}
+/* A super may reach guarded mixin copies or a hidden class method whose
+   active definition changes at a later reopening. */
+static int super_through_guard(Compiler *c, int t) {
+  const Scope *m = &c->scopes[t];
+  if (m->mixin_conditional || (m->mixin_guarded && !comp_guard_named(m))) return 1;
+  if (!m->shadow_user || m->origin_module_ci || m->mixin_guarded || m->super_behind || m->entry ||
+      !ct_version_named(c, m->shadow_user)) return 0;
+  int to[VER_MAX_ARMS + 1];
+  return guard_chain(c, t, to, NULL, NULL) > 1;
 }
 static int mixin_copy_versions(Compiler *c, int mi, int from, int *to, ElabVersion *vs, int one);
 static int ver_closed_to(int vis, int face);
@@ -7527,6 +7531,13 @@ static int user_new_at(Compiler *c, int id, int ci, int *unplaced) {
   const char *nm = nt_int(c->nt, id, "index_ctor", 0) ? "[]" : "new";
   /* (index_ctor marks a record's only: any other class's name is `new`) */
   if (ct_pin_of(c, id) != -1) return call_target(c, id, ci, nm, CT_CMETHOD, NULL);
+  /* (a call the record proves runs before the class's `def self.new` is made takes the builtin constructor itself,
+     not the entry of a late `new`, whose arms would bind its arguments to the def's parameters) */
+  if (!c->classes[ci].is_struct) {
+    int to[VER_MAX_ARMS + 1], tt = call_target(c, -1, ci, nm, CT_CMETHOD, NULL);
+    if (tt >= 0 && c->scopes[tt].entry == ENTRY_NAMED) tt = ver_entry_targets(c, tt, to, NULL) > 0 ? to[0] : -1;
+    if (tt >= 0 && c->scopes[tt].entry == ENTRY_NONE && ct_cmethod_made_at(c, id, ci, nm, tt, NULL) < 0) return -1;
+  }
   int t = call_target(c, id, ci, nm, CT_CMETHOD, NULL);
   if (t < 0 || c->scopes[t].entry != ENTRY_NONE) return t;
   /* The builtin constructor where the record proves the call runs before
@@ -11953,7 +11964,7 @@ static int bare_selves_walk(Compiler *c, int k, int cls_side, int e, int *out, i
     /* (nor on one that would run it through such a copy, made where a call on the class reaches it: no copy, no
        call) */
     { int hn = 0;
-      if (e >= 0 && cls_side && j != k && cmethod_needs_specialization(c, e, j, k, &hn)) continue; }
+      if (e >= 0 && cls_side && j != k && cmethod_needs_specialization_kept(c, e, j, k, &hn)) continue; }
     /* (a builtin class's objects, a reopening's: their methods are the builtin's, which the owner does not hold) */
     if (cplan_builtin_values_class(c, j)) return -1;
     if (n >= cap) return cap + 1;
@@ -13916,16 +13927,32 @@ static const char *cond_def_override_why(int front) {
 /* Does module k of the program, or a module it includes or prepends,
    define an instance method (a builtin's reopening aside, whose methods
    answer through the builtin's own arms)? */
-static int module_brings_methods(Compiler *c, int k, int depth) {
-  if (k < 0 || k >= c->nclasses || depth > 32 || is_builtin_reopen(c->classes[k].name)) return 0;
-  for (int s = 0; s < c->nscopes; s++)
-    if (c->scopes[s].class_id == k && !c->scopes[s].is_cmethod && c->scopes[s].name) return 1;
-  const ClassInfo *ki = &c->classes[k];
-  for (int i = 0; i < ki->nincluded_mods; i++)
-    if (module_brings_methods(c, ki->included_mods[i], depth + 1)) return 1;
-  for (int i = 0; i < ki->nprepended_mods; i++)
-    if (module_brings_methods(c, ki->prepended_mods[i], depth + 1)) return 1;
-  return 0;
+static int module_brings_methods(Compiler *c, int k) {
+  if (k < 0 || k >= c->nclasses) return 0;
+  unsigned char sbuf[128];
+  int wbuf[128];
+  unsigned char *seen = c->nclasses <= 128 ? (memset(sbuf, 0, (size_t)c->nclasses), sbuf) : sp_xcalloc((size_t)c->nclasses, 1);
+  int *work = c->nclasses <= 128 ? wbuf : sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
+  int top = 0, found = 0;
+  if (!is_builtin_reopen(c->classes[k].name)) { seen[k] = 1; work[top++] = k; }
+  while (top > 0 && !found) {
+    int cur = work[--top];
+    for (int s = 0; s < c->nscopes; s++)
+      if (c->scopes[s].class_id == cur && !c->scopes[s].is_cmethod && c->scopes[s].name) { found = 1; break; }
+    if (found) break;
+    const ClassInfo *ki = &c->classes[cur];
+    for (int i = 0; i < ki->nincluded_mods; i++) {
+      int m = ki->included_mods[i];
+      if (m >= 0 && m < c->nclasses && !seen[m] && !is_builtin_reopen(c->classes[m].name)) { seen[m] = 1; work[top++] = m; }
+    }
+    for (int i = 0; i < ki->nprepended_mods; i++) {
+      int m = ki->prepended_mods[i];
+      if (m >= 0 && m < c->nclasses && !seen[m] && !is_builtin_reopen(c->classes[m].name)) { seen[m] = 1; work[top++] = m; }
+    }
+  }
+  if (seen != sbuf) free(seen);
+  if (work != wbuf) free(work);
+  return found;
 }
 /* Does a constant argument of mixin call id name a module of the program
    that brings an instance method (module_brings_methods)? */
@@ -13933,7 +13960,7 @@ static int mixin_args_bring_methods(Compiler *c, int id) {
   int an = 0;
   const int *av = nt_call_args(c->nt, id, &an);
   for (int i = 0; i < an; i++)
-    if (nt_is_const_ref_kind(nt_kind(c->nt, av[i])) && module_brings_methods(c, const_node_class_index(c, av[i]), 0))
+    if (nt_is_const_ref_kind(nt_kind(c->nt, av[i])) && module_brings_methods(c, const_node_class_index(c, av[i])))
       return 1;
   return 0;
 }
@@ -16641,6 +16668,11 @@ int cplan_driver_walks_recv(Compiler *c, int id) {
   return !poly_recv_defines(c, id, "each") && !an_fwd_block_may_be_nil(c, id);
 }
 
+/* (call_plan.h) */
+int cplan_driver_answers_boxed(Compiler *c, int id) {
+  return fwd_typed_ary_to_driver(c, id) || !poly_recv_defines(c, id, "each");
+}
+
 /* (call_plan.h) Only `each`: its inline walk is what sp_poly_enum_proc does
    for the kinds it serves, reading the length at every step. The inline
    forms of reverse_each, each_pair and the rest differ from it on a
@@ -18855,7 +18887,7 @@ static int pos_entry(Compiler *c, const Scope *s, int t, int ar, int face) {
    0 for none. */
 int cplan_super_runs(Compiler *c, Scope *s, int *to) {
   int layer = 0, t = cplan_super_target(c, -1, s, NULL), n = t >= 0 ? pos_runs(c, s, t, to, &layer) : 0;
-  if (n && !layer && super_through_guard(&c->scopes[t])) {
+  if (n && !layer && super_through_guard(c, t)) {
     int tail[VER_MAX_ARMS + 1];
     n = guard_chain(c, t, tail, NULL, NULL);
     if (n > VER_MAX_ARMS) n = VER_MAX_ARMS;
@@ -18943,7 +18975,7 @@ int cplan_super_method_target(Compiler *c, int mi) {
   t = from != mi ? pos_next(c, from) : cplan_super_target(c, -1, &c->scopes[mi], NULL);
   /* (a copy the super runs through its guard: the guard's entry, whose arms test the mixin's cells, as the super's
      call takes it: super_guard_entry, with super's raise where the lookup finds none, VF_SUPER) */
-  if (t >= 0 && c->ver_built && super_through_guard(&c->scopes[t]))
+  if (t >= 0 && c->ver_built && super_through_guard(c, t))
     for (int i = 0; i < c->nver_entries; i++)
       if (c->ver_entries[i].guard == VER_ENTRY_GUARD && c->ver_entries[i].from == t + 1 &&
           (c->ver_entries[i].face == VF_NONE || c->ver_entries[i].face == VF_SUPER))
@@ -19012,7 +19044,7 @@ int cplan_super_method_arms(Compiler *c, int mi, int *out, int *tests, int *afte
 int cplan_super_defined_arms(Compiler *c, int sup, int *out, int *tests) {
   Scope *s = comp_scope_of(c, sup);
   int t = s && s->class_id >= 0 && s->name && c->ver_built ? cplan_super_target(c, sup, s, NULL) : -1;
-  if (t >= 0 && super_through_guard(&c->scopes[t])) t = super_guard_entry(c, sup, t);
+  if (t >= 0 && super_through_guard(c, t)) t = super_guard_entry(c, sup, t);
   for (int i = 0; t >= 0 && i < c->nver_entries; i++)
     if (c->ver_entries[i].scope == t && c->ver_entries[i].guard == VER_ENTRY_GUARD) return super_entry_arms(c, t, out, tests);
   return 0;
@@ -19051,7 +19083,7 @@ static int layer_ran_before(Compiler *c, const Scope *s, const Scope *t) {
    raise the super's miss there takes (guard_miss_face) */
 static int super_guard_entry(Compiler *c, int id, int t) {
   const Scope *m = &c->scopes[t];
-  if (!super_through_guard(m)) return -1;
+  if (!super_through_guard(c, t)) return -1;
   int to[VER_MAX_ARMS + 1], n = guard_chain(c, t, to, NULL, NULL);
   int i = ver_entry_ix(c, VER_ENTRY_GUARD, t + 1, m->class_id, m->is_cmethod,
                        comp_scope_user_name(m), ver_call_n(c, id, comp_scope_user_name(m)), guard_miss_face(c, id, t, to, n));
@@ -19639,8 +19671,11 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
     }
     int own = !sg && w->cls >= 0 && w->ar >= 0 && !bop_kernel_answers(name, -1, 0) && ver_builtin_instance_answers(c, w->cls, name, w->ar);
     int ar = bare ? (str_reader ? string_boxed_reader_arity(name) : 0) : w->ar;
-    int call = sg || own || str_reader ? disp_self_call(nt, name, ar, w->blk)
-                                      : disp_forward_call(nt, name, w->ar, w->blk);
+    /* (a plain class's `new`, without a receiver: the constructor of the class the entry is in, whose instance its
+       value is, as a class method's bare `new` builds) */
+    int ctor = sg && is_new_name(name) && !elab_record_cmethod(c, w->cls, name);
+    int call = (sg && !ctor) || own || str_reader ? disp_self_call(nt, name, ar, w->blk)
+                                                 : disp_forward_call(nt, name, w->ar, w->blk);
     if (str_reader) nt_mark_builtin_call(nt, call);
     ver_pin(c, call, CT_PIN_BUILTIN, 0);
     return bare ? disp_when_fixed_arity(c, call, ar, str_reader && ar > 0) : call;
@@ -19896,6 +19931,9 @@ static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *na
     return VK_BASIC_MM;
   /* (a record class's own builtin takes `*r, **k` passed on too: ar -1) */
   if (sg && cls >= 0 && ((ar >= 0 && bop_class_answers(name, ar, blk)) || elab_record_cmethod(c, cls, name))) return VK_BUILTIN;
+  /* (a class's `new`, asked late only where a def of it may not have run, lr_late_asked: with no version run, the
+     class's constructor, at any count) */
+  if (sg && cls >= 0 && is_new_name(name) && !comp_class_is_module(c, &c->classes[cls])) return VK_BUILTIN;
   /* (an instance-side name a Kernel row answers behind the versions: the row, called without a receiver at ar arguments,
      which it refuses where it takes no such count. A class without Kernel has no row behind them (ver_kernel_row_behind),
      and cplan_other_answers, which reads such a name as Kernel's or Object's, is not asked there (bare). BasicObject's own
@@ -19939,6 +19977,9 @@ static int ver_else_block(Compiler *c, int cls, int sg, int last, int els, const
   if (els == VK_BUILTIN && !sg && cls >= 0 && name && is_tap_alias(name)) return 1;
   if (els == VK_SUPER) t = ver_behind_target(c, cls, sg, name, last);
   else if (els == VK_MM) t = cplan_mm_method(c, -1, cls, sg);
+  /* (the builtin constructor hands its block to the class's initialize) */
+  else if (els == VK_BUILTIN && sg && cls >= 0 && name && is_new_name(name) && !elab_record_cmethod(c, cls, name))
+    t = call_target(c, -1, cls, "initialize", CT_METHODS, NULL);
   return t < 0 || !(c->scopes[t].blk_param || c->scopes[t].yields) ? 0 : c->scopes[t].yields ? 2 : 1;
 }
 /* The else arm of rcls's version entry for a call that may meet no
@@ -21440,7 +21481,7 @@ void ver_entries_build(Compiler *c) {
       VerNeed w = { VER_ENTRY_LAYER, m ? m->class_id : -1, m ? m->is_cmethod : 0, t, n ? ver_arity(c, id, to, n) : 0, m ? comp_scope_user_name(m) : NULL,
                     t + 1 };
       if (n && !ver_need_has(c, &o, w)) ver_need_add(&o, w);
-      if (!n && t >= 0 && super_through_guard(&c->scopes[t])) {
+      if (!n && t >= 0 && super_through_guard(c, t)) {
         m = &c->scopes[t];
         int gt[VER_MAX_ARMS + 1], gn = guard_chain(c, t, gt, NULL, NULL);
         w = (VerNeed){ VER_ENTRY_GUARD, m->class_id, m->is_cmethod, t, ver_call_n(c, id, comp_scope_user_name(m)), comp_scope_user_name(m), t + 1,

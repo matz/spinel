@@ -270,7 +270,7 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
     }
     /* Mutex#synchronize { ... } answers its block's value as well: its oint
        where the block's tail can be nil (`3 if c`, `c ? 3 : nil`) */
-    if (sp_streq(nm, "synchronize") && r >= 0 && rt == TY_MUTEX && an2 == 0 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
+    if (sp_streq(nm, "synchronize") && r >= 0 && (rt == TY_MUTEX || rt == TY_POLY) && an2 == 0 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
       int bb = nt_ref(nt, blk, "body");
       int bn = 0; const int *bs = bb >= 0 ? nt_arr(nt, bb, "body", &bn) : NULL;
       return bn > 0 && (node_has_oint_form_ctx(c, bs[bn - 1], ctx) || nt_kind(nt, bs[bn - 1]) == NK_NilNode);

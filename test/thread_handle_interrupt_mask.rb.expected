@@ -1,0 +1,22 @@
+2
+nil
+false
+false
+after the raise
+true
+true
+false
+true
+rescued held
+false
+rescued inner
+rescued unmasked
+Stop: pending
+false
+["popped", false, true]
+false
+"unknown mask signature"
+"no implicit conversion of Integer into Hash"
+42
+:x
+"boom"

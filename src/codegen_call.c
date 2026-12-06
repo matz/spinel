@@ -7819,7 +7819,8 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || repr_of(c, recv).kind != RK_BOXED || !name) return 0;
-  if (nt_ref(nt, id, "block") >= 0) return 0;
+  /* a block is no bar to a reader that leaves it unused (`public_send(*args, &blk)` reaching to_s) */
+  if (nt_ref(nt, id, "block") >= 0 && !builtin_ignores_block_at(c, id, name)) return 0;
   int argc; const int *argv = call_args(nt, id, &argc);
   if (user_defines_or_reads(c, name)) return 0;   /* a user class owns the name */
 
@@ -9607,7 +9608,9 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
      with the splat, which no count's builtin reads, and raised NoMethodError
      for an Array. Not the key-list readers, which read the list themselves) */
   int uni = universal_object_method(name) || pred, lo = 0, hi = 2;
-  if (!uni && (ret != TY_POLY || poly_splat_keyed(name) || !builtin_name_arity_span(name, 0, &lo, &hi) || hi < 0 || hi > 2 || lo > hi))
+  /* (a boxed Array slot takes each count's Array answer as one:
+     `o.take(*a)` beside a class's own take answering an Array) */
+  if (!uni && ((ret != TY_POLY && ret != TY_POLY_ARRAY) || poly_splat_keyed(name) || !builtin_name_arity_span(name, 0, &lo, &hi) || hi < 0 || hi > 2 || lo > hi))
     return 0;
   if (argc == 2) {
     if (nt_kind(nt, argv[1]) != NK_KeywordHashNode) return 0;
@@ -9973,6 +9976,10 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   if (nt_ref(nt, id, "block") >= 0 && argc == 0 && !omit_block && !gathered && !iter_hands_recv(name) &&
       !((poly_block_mutator_name(name) || poly_ary_blk_default_name(name, 0)) &&
         (ret == TY_POLY || comp_value_dropped(c, id))) &&
+      /* (an in-place mutator the analysis typed as the boxed Array it
+         answers, `v.map! { }` on an Array is_a? narrows out of a box: the
+         arm's answer is checked against it below) */
+      !(poly_block_mutator_name(name) && ret == TY_POLY_ARRAY) &&
       !(is_step_call(name) && ret == TY_POLY)) return 0;
   if (g_pd_skip == id || g_n_argov + argc + 1 > MAX_ARG_OVERRIDE) return 0;
   if (argc > 0 && (!atmp || !atmp_ty)) return 0;
@@ -15032,6 +15039,31 @@ int emit_exc_sub_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp,
   free(av.p);
   return r;
 }
+/* The arm of `k.new(...)` on a class value for String subclass ci with no
+   initialize or `new` of its own: String's `new` builds the String from the
+   boxed arguments (argv_txt: C text of argc of them; kw: the last is the
+   keywords' Hash, capacity: and encoding:), and a blank instance of ci takes
+   its contents, as the constant `S.new("x")` does. The arm had been left out,
+   and the call raised NoMethodError. */
+int emit_strsub_new_arm(Compiler *c, int id, int ci, int argc, const char *pre, const char *argv_txt, int kw, int rt2, Buf *b) {
+  ClassInfo *k = &c->classes[ci];
+  if (!k->ary_str || comp_ary_root(c, ci) < 0 || comp_class_is_module(c, k) || !class_has_ctor(k) ||
+      cplan_new_arm_initialize(c, id, ci) >= 0 || cplan_user_new(c, id, ci) >= 0 || !dynamic_new_may_reach(c, id, ci))
+    return 0;
+  buf_printf(b, "case %d: { %s sp_RbVal _b = ", ci, pre ? pre : "");
+  if (kw) {
+    buf_puts(b, "sp_class_value_new_fallback_kw(sp_box_class(");
+    emit_builtin_class_value(c, "String", b);
+    buf_printf(b, "), \"String\", %d, %s, NULL); ", argc, argv_txt);
+  }
+  else buf_printf(b, "sp_builtin_class_new('S', %d, %s, NULL); ", argc, argv_txt);
+  buf_printf(b, "SP_GC_ROOT_RBVAL(_b); sp_String *_s = (sp_String *)(sp_%s__alloc()); SP_GC_ROOT(_s); "
+                "sp_poly_replace_any(sp_box_nullable_obj((void *)_s, SP_BUILTIN_STRBUF), _b); _t%d = sp_box_obj(_s, ",
+             k->c_name, rt2);
+  arysub_box_id(c, ty_object(ci), b);
+  buf_puts(b, "); } break; ");
+  return 1;
+}
 /* The same arm for `k.new(*args)`: the elements of the spread array `_t<tsa>`
    are the arguments; `pre` makes that array. */
 static int emit_exc_sub_new_arm_splat(Compiler *c, int id, int ci, int tsa, const char *pre, int rt2, Buf *b) {
@@ -15257,6 +15289,27 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
     /* the initialize the plan answers at the site: none before the class
        defines one */
     int initm = cplan_new_arm_initialize(c, id, ci);
+    /* a String subclass with no initialize of its own: String's new takes
+       the positionals and the keywords' Hash, last */
+    if (initm < 0 && spl < 0 && argc > 0 && c->classes[ci].ary_str && !nt_argv_has_splat(nt, argv, argc)) {
+      int plain = 1;
+      for (int a = 0; a < argc; a++) {
+        int ak = nt_kind(nt, argv[a]);
+        if (ak == NK_ForwardingArgumentsNode || ak == NK_BlockArgumentNode || (ak == NK_KeywordHashNode && a != argc - 1)) plain = 0;
+      }
+      if (plain) {
+        int ta = ++g_tmp;
+        Buf pre = {0}, av = {0};
+        buf_printf(&pre, "sp_RbVal _t%d[%d]; ", ta, argc);
+        for (int a = 0; a < argc; a++) {
+          buf_printf(&pre, "_t%d[%d] = ", ta, a); emit_boxed(c, argv[a], &pre); buf_puts(&pre, "; ");
+        }
+        buf_printf(&av, "_t%d", ta);
+        int done = emit_strsub_new_arm(c, id, ci, argc, pre.p, av.p, nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode, rt2, b);
+        free(pre.p); free(av.p);
+        if (done) continue;
+      }
+    }
     /* A Struct or Data class's generated constructor, reached with a sole
        `*args`, a sole keyword hash, or both spread (`k.new(*r, **h)`, as a
        forward passes them on): the arm builds it as the static
@@ -33812,7 +33865,9 @@ int emit_reopen_own_call(Compiler *c, int id, int dispatch_cid, Buf *b) {
   buf_printf(b, "%s(", mc_method(c, m));
   emit_reopen_self_arg(c, id, mi, b);
   emit_args_filled(c, mi, nt_ref(nt, id, "arguments"), ", ", b);
-  if (rob == ROB_PASS) emit_trailing_blk_arg(c, m, id, -1, b);
+  /* (ROB_NONE too: a bare call of a method that takes its block as a
+     parameter passes NULL for it, as the explicit-receiver call does) */
+  if (rob != ROB_DROP) emit_trailing_blk_arg(c, m, id, -1, b);
   buf_puts(b, ")");
   return 1;
 }
@@ -35662,7 +35717,8 @@ static void gets_sep_arg_texts_impl(Compiler *c, const int *argv, int argc, int 
     if (hb) conv_hold_end(tmp);
     buf_puts(lim, optional ? "sp_poly_gets_olim(" : "sp_poly_gets_lim("); emit_expr(c, gpoly, lim); buf_puts(lim, ")");
   }
-  else if (gsep >= 0) emit_str_expr_sep(c, gsep, sep); else buf_puts(sep, "(&(\"\\xff\\n\")[1])");
+  else if (gsep >= 0) emit_str_expr_sep(c, gsep, sep);
+  else buf_puts(sep, g_writes_rs ? "sp_rs_default()" : "(&(\"\\xff\\n\")[1])");   /* `$/` */
   if (glim >= 0 && repr_of(c, glim).kind == RK_BOXED) {
     /* a boxed limit: nil is no limit, anything else an Integer argument */
     int tl = ++g_tmp;
@@ -35740,8 +35796,8 @@ void emit_io_line_read(Compiler *c, const char *name, const char *r, const int *
     int tr = ++g_tmp, tn = ++g_tmp;
     buf_printf(b, "({ sp_File *_t%d = %s; SP_GC_ROOT(_t%d); sp_oint _t%d = ", tr, r, tr, tn);
     emit_oint_expr(c, glone, TY_INT, b);
-    buf_printf(b, "; sp_File_%s(_t%d, _t%d.nil ? NULL : \"\\n\", _t%d, %s); })",
-               io_line_reader(name, 1), tr, tn, tn, k.p);
+    buf_printf(b, "; sp_File_%s(_t%d, _t%d.nil ? NULL : %s, _t%d, %s); })",
+               io_line_reader(name, 1), tr, tn, g_writes_rs ? "sp_rs_default()" : "\"\\n\"", tn, k.p);
   }
   else
     buf_printf(b, "sp_File_%s(%s, %s, %s, %s)", io_line_reader(name, optional), r, s.p, l.p, k.p);

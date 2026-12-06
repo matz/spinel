@@ -814,6 +814,12 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_called_at_run_time.rb [promote] rc=1
 spinel: test/reject/class_macro_called_at_run_time.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_array_holding_a_string.rb [default] rc=1
+spinel: test/reject/class_macro_residual_array_holding_a_string.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_array_holding_a_string.rb [promote] rc=1
+spinel: test/reject/class_macro_residual_array_holding_a_string.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_residual_constant_after_a_const_set_on_self.rb [default] rc=1
 spinel: test/reject/class_macro_residual_constant_after_a_const_set_on_self.rb:11: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
 spinel: test/reject/class_macro_residual_constant_after_a_const_set_on_self.rb:21: warning: uninitialized constant Todo::X: only the top level defines it, which a path through a class or module does not reach (raises NameError when reached)
@@ -845,6 +851,12 @@ spinel: test/reject/class_macro_residual_constant_the_residual_sets.rb:13: Modul
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_residual_constant_the_residual_sets.rb [promote] rc=1
 spinel: test/reject/class_macro_residual_constant_the_residual_sets.rb:13: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_hash_holding_a_string.rb [default] rc=1
+spinel: test/reject/class_macro_residual_hash_holding_a_string.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_hash_holding_a_string.rb [promote] rc=1
+spinel: test/reject/class_macro_residual_hash_holding_a_string.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_residual_string_in_an_array.rb [default] rc=1
 spinel: test/reject/class_macro_residual_string_in_an_array.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)

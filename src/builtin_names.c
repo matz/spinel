@@ -1994,8 +1994,8 @@ int builtin_comparable_owns(const char *cls, const char *m) {
    serve yet, whose capture stays the NameError it was: the wrapper's body
    call found no method (chunk, grep, grep_v, tally, and a Hash's
    collect_concat, drop_while, minmax_by and take_while), did not compile
-   (each_with_object) or was refused (lazy), and chunk_while, slice_when
-   and cycle were not tried. */
+   (each_with_object) or was refused (lazy), and cycle's raises
+   NoMethodError. */
 static const struct { const char *m; int a; } sp_enumerable_arity_tbl[] = {
   { "all?", -1 }, { "any?", -1 }, { "chain", -1 }, { "collect", 0 }, { "compact", 0 }, { "count", -1 },
   { "detect", -1 }, { "drop", 1 }, { "each_cons", 1 }, { "each_entry", -1 }, { "each_slice", 1 },
@@ -2005,6 +2005,7 @@ static const struct { const char *m; int a; } sp_enumerable_arity_tbl[] = {
   { "minmax", 0 }, { "none?", -1 }, { "one?", -1 }, { "partition", 0 }, { "reduce", -1 }, { "reject", 0 },
   { "reverse_each", -1 }, { "select", 0 }, { "slice_after", -1 }, { "slice_before", -1 }, { "sort", 0 },
   { "sort_by", 0 }, { "sum", -1 }, { "take", 1 }, { "to_a", -1 }, { "to_h", -1 }, { "to_set", -1 }, { "uniq", 0 }, { "zip", -1 },
+  { "chunk_while", 0 }, { "slice_when", 0 },
   { NULL, 0 } };
 
 /* Method#arity of one of Enumerable's own methods */

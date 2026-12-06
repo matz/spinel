@@ -97,6 +97,8 @@ is a user guarantee.
 | `Thread#[]` / `#[]=` / `#key?` | fiber-local / thread-local storage by symbol |
 | `Thread.report_on_exception` / `=` and the per-thread accessors | unhandled-exception reporting |
 | `Thread.abort_on_exception` / `=` and the per-thread accessors | an unhandled exception is raised in the main thread too |
+| `Thread.handle_interrupt(mask) { }` | the mask (`Exception => :never`, `:on_blocking`, `:immediate`) holds the running thread's `#raise` and another thread's `#kill` until the block ends |
+| `Thread.pending_interrupt?(err = nil)` | a held `#raise` or `#kill` waits |
 
 `Kernel#sleep` and blocking I/O are **scheduler-aware**: a sleeping or
 I/O-blocked thread frees its OS worker for other green threads instead of

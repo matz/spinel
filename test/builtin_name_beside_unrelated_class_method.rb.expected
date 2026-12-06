@@ -1,0 +1,22 @@
+{a: 1, b: 1}
+{1 => :a, 2 => :b}
+{3 => 6, 4 => 8}
+{report: 1}
+[5, 6]
+[:mm, :take]
+[:page, 1]
+[5]
+[:mm, :take]
+:cm
+:lcm
+:k
+:sandbox
+:first
+:again
+:proxy
+[2, [2]]
+3
+[[1], [[2]]]
+"s"
+:other_map
+:other_collect

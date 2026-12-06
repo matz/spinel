@@ -47,6 +47,9 @@ static const char *const sp_gen_boot_builtins_object_space[] = {
 static const char *const sp_gen_boot_builtins_process_detach[] = {
   "l:__no_waiter_pid", "m:detach", "m:pid"
 };
+static const char *const sp_gen_boot_builtins_process_fork[] = {
+  "l:__sp_kernel_fork", "m:_fork"
+};
 static const char *const sp_gen_boot_builtins_rbconfig[] = {
   "c:RbConfig"
 };
@@ -88,6 +91,7 @@ static const SpBootEntryTable sp_gen_boot_tables[] = {
   { "builtins/numeric", sp_gen_boot_builtins_numeric, 1 },
   { "builtins/object_space", sp_gen_boot_builtins_object_space, 3 },
   { "builtins/process_detach", sp_gen_boot_builtins_process_detach, 3 },
+  { "builtins/process_fork", sp_gen_boot_builtins_process_fork, 2 },
   { "builtins/rbconfig", sp_gen_boot_builtins_rbconfig, 1 },
   { "builtins/system_spawn", sp_gen_boot_builtins_system_spawn, 1 },
   { "builtins/thread_group", sp_gen_boot_builtins_thread_group, 1 },

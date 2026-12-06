@@ -1919,7 +1919,12 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   if (recv >= 0 && sp_streq(name, "default_proc=") && argc == 1 &&
       (repr_hash_is(hrr, TY_STRING, TY_POLY) || repr_hash_is(hrr, TY_SYMBOL, TY_POLY) ||
        repr_hash_is(hrr, TY_POLY, TY_POLY)) &&
-      repr_of(c, argv[0]).as_ty == TY_PROC) {
+      (repr_of(c, argv[0]).as_ty == TY_PROC || repr_of(c, argv[0]).as_ty == TY_POLY ||
+       repr_of(c, argv[0]).kind == RK_BOXED)) {
+    /* a value that is not statically a Proc (nil, or a Proc among other
+       classes): nil clears the default proc, a Proc (or Method) installs,
+       anything else is CRuby's TypeError */
+    int dp_boxed = repr_of(c, argv[0]).as_ty != TY_PROC;
     TyKind hrt = hrr.as_ty;
     const char *hn2 = ty_hash_cname(hrt);
     const char *keyct = hrr.key == TY_SYMBOL ? "sp_sym"
@@ -1938,8 +1943,13 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       dn2, hn2, keyct, kbox, hash_box_cls(hrt));
     int th2 = ++g_tmp, tp2 = ++g_tmp;
     buf_printf(b, "({ sp_%sHash *_t%d = ", hn2, th2); emit_expr(c, recv, b);
-    buf_printf(b, "; sp_Proc *_t%d = ", tp2); emit_expr(c, argv[0], b);
-    buf_printf(b, "; if (_t%d && sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);",
+    int tv2 = ++g_tmp;
+    if (dp_boxed) {
+      buf_printf(b, "; sp_RbVal _t%d = ", tv2); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Proc *_t%d = sp_poly_default_proc_arg(_t%d", tv2, tp2, tv2);
+    }
+    else { buf_printf(b, "; sp_Proc *_t%d = (", tp2); emit_expr(c, argv[0], b); }
+    buf_printf(b, "); if (_t%d && sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);",
                th2, th2, th2, hash_box_cls(hrt));
     /* An assignment's value in Ruby is the RIGHT-HAND SIDE: `h.default_proc
        = p` answers the proc, not the hash, which would land a sp_XHash * in
@@ -1947,10 +1957,12 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     Repr vt2r = repr_of(c, id);
     TyKind vt2 = vt2r.as_ty;
     int ans = (vt2 == TY_PROC || vt2r.kind == RK_BOXED || vt2 == TY_UNKNOWN) ? tp2 : th2;
-    /* (the proc replaces a default value, as CRuby's does) */
-    buf_printf(b, " _t%d->dproc = _sp_hash_dproc_%s; _t%d->dproc_self = (void *)_t%d; _t%d->default_v = sp_box_nil();"
-                  " sp_gc_wb((void *)_t%d); _t%d; })",
-               th2, dn2, th2, tp2, th2, th2, ans);
+    /* (the proc replaces a default value, as CRuby's does; nil clears it) */
+    buf_printf(b, " _t%d->dproc = _t%d ? _sp_hash_dproc_%s : NULL; _t%d->dproc_self = (void *)_t%d; _t%d->default_v = sp_box_nil();"
+                  " sp_gc_wb((void *)_t%d); ",
+               th2, tp2, dn2, th2, tp2, th2, th2);
+    if (dp_boxed && (vt2r.kind == RK_BOXED || vt2 == TY_POLY || vt2 == TY_UNKNOWN)) buf_printf(b, "_t%d; })", tv2);
+    else buf_printf(b, "_t%d; })", ans);
     return 1;
   }
   /* String#[]= (and insert, clear, slice!) change the receiver's String in

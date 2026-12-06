@@ -1,0 +1,23 @@
+"\n"
+"ab"
+"\u0000"
+"ab\u0000"
+"cd\u0000"
+"ef\u0000"
+"ab\u0000cd"
+"ab"
+["ab\u0000", "cd\u0000"]
+"ab\u0000"
+"cd\u0000"
+["ab\u0000", "cd\u0000"]
+"ab\u0000"
+"|"
+true
+["a|", "b|"]
+nil
+"a\nb\n"
+["a\nb"]
+["a\n\n", "b\n"]
+"value of $/ must be String"
+"a"
+["gh\u0000\n", "ij\n", "kl\n"]

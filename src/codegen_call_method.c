@@ -175,6 +175,14 @@ static int scope_method_params(Compiler *c, int mi, MethodParam **out) {
     *out = v;
     return n;
   }
+  /* (not the wrapper's own list: Enumerable's methods are C in CRuby, whose parameters follow the arity, and the facts list none) */
+  int ea;
+  if (sym && own && sp_streq(own, "Enumerable") && builtin_enumerable_arity(sym, &ea)) {
+    for (int i = 0; i < (ea < 0 ? -ea - 1 : ea); i++) method_param_add_n(&v, &n, &cap, "req", NULL, 0);
+    if (ea < 0) method_param_add_n(&v, &n, &cap, "rest", NULL, 0);
+    *out = v;
+    return n;
+  }
   if (mi >= 0 && scope_of_accessor(&c->scopes[mi])) {
     for (int i = 0; i < c->scopes[mi].nparams; i++) method_param_add_n(&v, &n, &cap, "req", NULL, 0);
     *out = v;

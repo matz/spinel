@@ -1495,7 +1495,11 @@ extern sp_Argv sp_argv;
 #else
 sp_Argv sp_argv;   /* type in sp_argf.h; storage here, populated by main() */
 #endif
+/* ARGV as the general Array (sp_argf.h), in lib/sp_poly_cold.c */
+sp_PolyArray *sp_get_ARGV_poly(void);
 static const char *sp_program_name = SPL("");
+/* `$\ = s`: what Kernel#print writes after its arguments; NULL (nil) until assigned */
+static const char *sp_ors = NULL;
 
 /* ARGF: a pseudo-IO that reads the files named in ARGV in sequence, or stdin
    when ARGV is empty (a `-` filename also means stdin). The state is a single
@@ -1504,6 +1508,11 @@ static const char *sp_program_name = SPL("");
 extern sp_Argf sp_argf_obj;
 #else
 sp_Argf sp_argf_obj = {NULL, 0, NULL};   /* type in sp_argf.h */
+#endif
+/* `$/` (sp_alloc.h): written only by a program that assigns it */
+#ifndef SPINEL_EXT_HOST
+const char *sp_rs = NULL;
+int sp_rs_set = 0;
 #endif
 /* ENV's one object (sp_argf.h) */
 #ifndef SPINEL_EXT_HOST
@@ -1599,6 +1608,8 @@ static void sp_re_mark_globals(void) {
      as are not heap strings, and sp_mark_string skips those. */
   SP_GLB_PHASE("globals:program-name");
   sp_mark_string(sp_program_name);
+  sp_mark_string(sp_rs);
+  sp_mark_string(sp_ors);
   SP_GLB_PHASE("globals");
 #undef SP_GLB_PHASE
 }
@@ -3323,11 +3334,32 @@ static inline const char *sp_program_name_of(const char *s) {
   if (!s) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
   return sp_str_is_frozen_val(s) ? s : sp_str_frozen_copy(s);
 }
+/* The value `$\ = v` stores: nil, or a String (a frozen copy of an unfrozen
+   one, held by sp_ors); another class raises TypeError before the store. */
+static inline const char *sp_ors_of(const char *s) {
+  return !s || sp_str_is_frozen_val(s) ? s : sp_str_frozen_copy(s);
+}
+static inline const char *sp_ors_of_poly(sp_RbVal v) {
+  if (sp_poly_nil_p(v)) return NULL;
+  if (!sp_rbval_is_string(v)) sp_raise_cls("TypeError", "value of $\\ must be String");
+  return sp_ors_of(sp_poly_arg_str_chk(v));
+}
 static inline const char *sp_program_name_of_poly(sp_RbVal v) {
   /* (a Class, Module or Encoding, which the String conversion takes by its
      name) */
   if (v.tag == SP_TAG_CLASS || v.tag == SP_TAG_ENCODING) sp_raise_no_str_conversion(v);
   return sp_program_name_of(sp_poly_arg_str_chk(v));
+}
+/* `$/ = v` (sp_rs): nil, or a String, kept as a frozen copy of an unfrozen
+   one as CRuby's is; another class raises TypeError before the store. */
+static inline void sp_rs_store(const char *s) {
+  sp_rs = !s || sp_str_is_frozen_val(s) ? s : sp_str_frozen_copy(s);
+  sp_rs_set = 1;
+}
+static inline void sp_rs_store_poly(sp_RbVal v) {
+  if (sp_poly_nil_p(v)) { sp_rs_store(NULL); return; }
+  if (!sp_rbval_is_string(v)) sp_raise_cls("TypeError", "value of $/ must be String");
+  sp_rs_store(sp_poly_arg_str_chk(v));
 }
 /* A native binding retaining a String accepts the same implicit conversion
    as a strict text argument and keeps the object the conversion returns. */
@@ -8237,6 +8269,13 @@ static void sp_puts_str_line(const char *s) {
 static void sp_print_str_bin(const char *s) {
   if (s) sp_stdout_put(s, sp_str_byte_len(s), 0);
 }
+/* The end of a Kernel#print: `$\`, when the program assigned one. */
+static void sp_print_ors(void) {
+  if (sp_ors) sp_stdout_put(sp_ors, sp_str_byte_len(sp_ors), 0);
+}
+static void sp_File_print_ors(sp_File *f) {
+  if (sp_ors) sp_File_write_bin(f, sp_ors);
+}
 static void sp_poly_print(sp_RbVal v) {
   if (sp_rbval_is_string(v)) { sp_print_str_bin(sp_rbval_string_bytes(v)); return; }
   const char *s = sp_poly_to_s(v);
@@ -9642,7 +9681,7 @@ sp_int sp_io_lines_count(sp_File *io, int has_x, sp_RbVal x);
    the program's overflow mode compiles) */
 static SP_UNUSED sp_RbVal sp_io_lines_sum(sp_File *io, sp_RbVal acc) {SP_GC_ROOT(io); SP_GC_ROOT_RBVAL(acc);
   const char *line = NULL; SP_GC_ROOT_STR(line);
-  while ((line = sp_File_gets_sep(io, SPL("\n"), 0, 0)) != NULL)
+  while ((line = sp_File_gets_sep(io, sp_rs_default(), 0, 0)) != NULL)
     acc = sp_poly_add(acc, sp_box_str_new(line));
   return acc;
 }
@@ -12097,9 +12136,8 @@ static SP_UNUSED sp_RbVal sp_thread_name_arg(sp_RbVal v) {
   if (s && memchr(s, 0, sp_str_byte_len(s))) sp_raise_cls("ArgumentError", "string contains null byte");
   return sp_box_str_new(sp_program_name_of(s));
 }
-/* The Integer Thread#priority= takes, checked as CRuby's NUM2INT before the
-   clamp to -3..3 */
-static SP_UNUSED sp_int sp_thread_priority_arg(sp_RbVal v) {
+/* CRuby's NUM2INT first converts to an integer, then checks the C int range. */
+static SP_UNUSED sp_int sp_num2int(sp_RbVal v) {
   sp_int n = sp_poly_arg_int_chk(v);
   if (n > 2147483647LL) sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to 'int'", (long long)n));
   if (n < -2147483647LL - 1) sp_raise_cls("RangeError", sp_sprintf("integer %lld too small to convert to 'int'", (long long)n));
@@ -12129,7 +12167,7 @@ static SP_UNUSED sp_RbVal sp_poly_thread_set_abort(sp_RbVal v, sp_RbVal x) {
 static SP_UNUSED sp_RbVal sp_poly_thread_set_priority(sp_RbVal v, sp_RbVal x) {
   sp_thread *t = sp_poly_as_thread(v, "priority=", 1, &x);
   SP_GC_ROOT(t);   /* (across a program's to_int) */
-  sp_Thread_set_priority(t, sp_thread_priority_arg(x));
+  sp_Thread_set_priority(t, sp_num2int(x));
   return x;
 }
 static SP_UNUSED sp_RbVal sp_poly_thread_priority(sp_RbVal v) { return sp_box_int(sp_Thread_get_priority(sp_poly_as_thread(v, "priority", 0, NULL))); }
@@ -12641,6 +12679,7 @@ struct sp_Exception_s;
    newly reserve that verb. The list is built by scanning these sources for
    sp_ tokens, comments included, so a comment must not spell one either. */
 static int sp_at_exit_run(int status);
+extern void (*sp_exit_drop_pending_fn)(void);   /* lib/sp_exc.c: set by the scheduler */
 extern int (*sp_at_exit_run_fn)(int);   /* lib/sp_exc.c: the raise's way to the hooks */
 extern int sp_at_exit_armed;            /* lib/sp_exc.c */
 void *sp_exc_ending_obj(const char *cls, const char *msg, void *obj, void *cause);   /* lib/sp_exc.c */
@@ -12658,6 +12697,7 @@ static void sp_raise(const char *msg) { sp_raise_cls("RuntimeError", msg); }
 /* Unwrap a boxed Proc -- one read out of a container (#3655). */
 static sp_Proc *sp_curry_to_proc(sp_Curry *cy);   /* with the curry machinery below */
 sp_Proc *sp_poly_to_proc(sp_RbVal v);
+sp_Proc *sp_poly_default_proc_arg(sp_RbVal v);
 /* The same conversion for a `&callable` ARGUMENT, where nil is not an error:
    `m(&nil)` is CRuby's way of passing no block at all, and a program whose
    block is decided at run time (`m(&(cond ? nil : pr))`) writes exactly that.
@@ -16012,6 +16052,8 @@ static int sp_at_exit_run(int status) {
      it left, or the first hook to inspect or compare that same object is told
      it is already inside it. */
   sp_poly_recur_pop(0);
+  /* A raise still queued for main (one that waited behind the exit) must not come up inside a hook. */
+  if (sp_exit_drop_pending_fn) sp_exit_drop_pending_fn();
   /* The hooks run at termination, where the path that got here has left its own
      raise in the pending slots. Clear them, or the first `raise` inside a hook
      binds the TERMINATING exception instead of its own: sp_raise_cls' recovery
@@ -16103,14 +16145,25 @@ SP_COLD static int sp_kernel_fork_pid(void) {
    streams are flushed first, as CRuby flushes them before every fork, or
    the child would write the parent's buffered lines again at its end. The
    parent is handed the child's pid. */
-SP_COLD static sp_int sp_kernel_fork_blk(sp_Proc *h) {
-  SP_GC_ROOT(h);   /* across the retry's sleep, where another thread can collect */
-  int pid = sp_kernel_fork_pid();
-  if (pid != 0) return (sp_int)pid;
+SP_COLD static void sp_kernel_fork_child(sp_Proc *h) {
   sp_exc_top = 0; sp_proc_ret_head = NULL; sp_brk_top = 0; sp_catch_top = 0;
   sp_int args[16] = {0};   /* sp_proc_call's fixed slot convention */
   sp_proc_call(h, 0, args);
   exit(sp_at_exit_run(0));
+}
+SP_COLD static sp_int sp_kernel_fork_blk(sp_Proc *h) {
+  SP_GC_ROOT(h);
+  int pid = sp_kernel_fork_pid();
+  if (pid == 0) sp_kernel_fork_child(h);
+  return (sp_int)pid;
+}
+SP_COLD static sp_RbVal sp_kernel_fork_result(sp_RbVal result, sp_Proc *h) {
+  SP_GC_ROOT(h);
+  SP_GC_ROOT_RBVAL(result);
+  sp_int pid = sp_num2int(result);
+  if (pid != 0) return sp_box_int(pid);
+  if (h) sp_kernel_fork_child(h);
+  return sp_box_nil();
 }
 /* Kernel#fork without a block: both processes return from the call, the
    parent with the child's pid and the child with nil, each keeping the
@@ -16197,6 +16250,11 @@ sp_RbVal sp_Mutex_synchronize_proc(sp_mutex *m, sp_Proc *blk);
    runs and goes back to what it was after, also when the block raises or
    unwinds (the frame is Mutex#synchronize's above). */
 sp_RbVal sp_Fiber_blocking_proc(sp_Proc *blk);
+/* Thread.handle_interrupt(mask) { } and Thread.pending_interrupt?(err)
+   (lib/sp_poly_cold.c): the mask holds the running thread's #raise and #kill
+   while the block runs, with the frame above */
+sp_RbVal sp_Thread_handle_interrupt_proc(sp_RbVal mask, sp_Proc *blk);
+sp_bool sp_Thread_pending_interrupt_p(int has_err, sp_RbVal err);
 /* ---- Signal.trap proc call ----
    sp_sig_c_handler (lib/sp_cold.c) runs the trap proc inside the signal
    handler, with the signal blocked, so a second delivery waits for the proc
@@ -16667,6 +16725,19 @@ static sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
     return bang ? sp_poly_hash_replace(recv, r, 1) : r;
   }
   if (op == SP_PENUM_TO_H) {
+    /* Hash#to_h yields the key and the value as two values, where map
+       yields the pair as one: a one-parameter block takes the key */
+    if (recv.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(recv.cls_id)) {
+      SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT(blk);
+      sp_PolyArray *hp = sp_PolyArray_new(); SP_GC_ROOT(hp);
+      for (sp_int i = 0; i < sp_poly_length(recv); i++) {   /* the block may change it */
+        sp_RbVal k, v;
+        sp_poly_hash_pair(recv, i, &k, &v);
+        SP_GC_ROOT_RBVAL(k); SP_GC_ROOT_RBVAL(v);
+        sp_PolyArray_push(hp, sp_penum_call2(blk, k, v));
+      }
+      return sp_poly_to_h_val(sp_box_obj(hp, SP_BUILTIN_POLY_ARRAY));
+    }
     sp_RbVal pairs = sp_poly_enum_proc(recv, SP_PENUM_MAP, blk);
     SP_GC_ROOT_RBVAL(pairs);
     return sp_poly_to_h_val(pairs);

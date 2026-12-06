@@ -1,0 +1,11 @@
+"hi a"
+3
+"mm greet [\"b\"]"
+"mm greet [\"c\"]"
+["mm greet [\"d\"]", "plain d"]
+private method 'greet' called for an instance of Plain
+"mm count []"
+3
+"mm each_pair [] with block"
+"mm closed []"
+"closed"

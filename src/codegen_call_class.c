@@ -8275,6 +8275,11 @@ static int dedit_vis_one(Compiler *c, int n, int depth) {
   }
   return 0;
 }
+/* See analyze_internal.h. */
+int dedit_vis_any(Compiler *c) {
+  NT_FOREACH_KIND(c->nt, NK_CallNode, id) if (dedit_edit_call(c, id) == DEDIT_VIS) return 1;
+  return 0;
+}
 int dedit_edit_used(Compiler *c) {
   NT_FOREACH_KIND(c->nt, NK_CallNode, id) if (dedit_edit_call(c, id)) return 1;
   return 0;

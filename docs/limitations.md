@@ -891,9 +891,8 @@ the member:
   a method declared private that an edit opens is called, an alias the
   class body makes afterwards carries the visibility, a def afterwards
   makes the method anew, and `public_method` and the listers of methods
-  answer as the run left them. A call that the edit closes on an object
-  whose class has a `method_missing` raises NoMethodError rather than
-  calling it. The call returns nil.
+  answer as the run left them; a call the edit closes on an object whose
+  class has a `method_missing` goes to it. The call returns nil.
   `alias_method(new_name, old_name)` of the same shape with names the run
   gives is the method it was where both are one variable
   (`alias_method m, m`), refused where the program has a `remove_method`,

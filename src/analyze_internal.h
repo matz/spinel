@@ -1328,6 +1328,10 @@ int disp_super_call(NodeTable *nt, int ar, int blk);
    lib/sp_exc_ctx.h): a call that found no method, a variable-like call's (NameError), a super's. The faces' raise
    kinds are the same (call_plan.c, ver_face_raise) */
 enum { MM_WHY_NONE, MM_WHY_VCALL, MM_WHY_SUPER };
+/* Has the program a visibility edit by a name the run gives (codegen_call_class.c's dedit_edit_call), and is call id
+   one CRuby lets reach a private or protected method (self's, a send's: codegen_call.c)? */
+int dedit_vis_any(Compiler *c);
+int dedit_call_vis_exempt(const NodeTable *nt, int id);
 /* `method_missing(:name, <the forward's arguments>, &blk)`, marked with why (desugar_method_missing_why) */
 int disp_method_missing_call(NodeTable *nt, const char *name, int ar, int blk, int why);
 /* BasicObject#method_missing's fallback raise for a version entry of method_missing (VK_BASIC_MM):

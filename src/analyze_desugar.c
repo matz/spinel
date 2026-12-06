@@ -24815,6 +24815,9 @@ static int enum_is_a_chain(Compiler *c, const char *rn, const int *defcls, const
     if (pr < 0 || cr < 0 || ia < 0 || iaa < 0) return -1;
     nt_node_set_str(nt, pr, "name", rn); nt_node_set_int(nt, pr, "depth", 0);
     nt_node_set_str(nt, cr, "name", c->classes[defcls[k]].name);
+    /* (a class not yet defined has no instance: its test is false, not
+       the NameError a read of its unset constant raises) */
+    nt_node_set_int(nt, cr, "class_test", 1);
     nt_node_set_arr(nt, iaa, "arguments", &cr, 1);
     nt_node_set_str(nt, ia, "name", exact[k] ? "instance_of?" : "is_a?");
     /* the class test itself, never a program's instance_of? of the name */

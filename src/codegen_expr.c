@@ -1451,6 +1451,7 @@ int emit_strbuf_write_handle(Compiler *c, int v, Buf *b) {
   int is_box = wr.kind == RK_BOXED ||
                (nt_kind(c->nt, w) == NK_CallNode && nt_safe_nav(c->nt, w) &&
                 ty_is_nil_void_or_unknown(wr.as_ty));
+  if (wr.handle && !is_box) { emit_expr(c, w, b); return 1; }
   buf_puts(b, is_box ? "sp_strface_h_box(" : "sp_strface_h_bytes(");
   emit_expr(c, w, b);
   buf_puts(b, ")");

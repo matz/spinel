@@ -18047,8 +18047,9 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
         masgn_conv_o(c, gv2->type, gvalt, masgn_nil_el(c, els[i]) ? NULL : ex, b);
       }
       else if (ty_is_string(gv2->type)) {
-        int sh = tmpts_h ? tmpts_h[i] : 0, dh = repr_of_slot(c, gv2).handle;
-        buf_printf(b, "%s_t%d%s", str_face_conv_open(sh, dh), tmps[i], str_face_conv_close(sh, dh));
+        char ex[32]; snprintf(ex, sizeof ex, "_t%d", tmps[i]);
+        masgn_conv_h(c, id, gv2->type, repr_of_slot(c, gv2).handle, gvalt, tmpts_h ? tmpts_h[i] : 0,
+                     masgn_nil_el(c, els[i]) ? NULL : ex, b);
       }
       else buf_printf(b, "_t%d", tmps[i]);
       buf_puts(b, ";\n");

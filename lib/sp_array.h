@@ -92,6 +92,21 @@ static inline uint32_t sp_nil_lo_up(const uint64_t *b, uint32_t lo, sp_int cap) 
    one sized for fewer (a literal's, new_cap's), the buffer `[]` starts with,
    so pushes past it cost one move more than from `[]`; then twice and one. */
 static inline sp_int sp_array_grown_cap(sp_int c){return c<16?16:c*2+1;}
+/* ============================ array sizes ============================ */
+/* The largest Array CRuby makes (ARY_MAX_SIZE, a long's range over a
+   slot's size): a size past it is ArgumentError ("array size too big"),
+   raised before any memory is taken, where the allocation ran out of
+   memory or the fill ran until the process was killed. */
+#define SP_ARY_MAX_SIZE ((sp_int)(INTPTR_MAX / (sp_int)sizeof(void *)))
+SP_COLD SP_NORETURN void sp_ary_size_too_big(void);
+/* An Array.new size: negative is "negative array size", past the largest
+   Array "array size too big" */
+static inline sp_int sp_ary_new_size_chk(sp_int n) {
+  if (n < 0) sp_raise_cls("ArgumentError", "negative array size");
+  if (n > SP_ARY_MAX_SIZE) sp_ary_size_too_big();
+  return n;
+}
+
 /* ============================ sp_IntArray ============================ */
 /* `frozen` rides in the struct (not the GC header) so the hot push /
    []= paths read it from the same cache line as len/cap -- no extra
@@ -116,7 +131,7 @@ static inline void sp_IntArray_push(sp_IntArray*a,sp_int v){if(a->frozen){sp_rai
 /* Array.new(n, v): the buffer is allocated at its final size and filled in
    place, where n pushes grew it from 16 by doubling -- a realloc and a copy
    at every step, and a frozen and a capacity test per element. */
-static sp_IntArray*sp_IntArray_new_fill(sp_int n,sp_int v){if((uintmax_t)n>SIZE_MAX/sizeof(sp_int))sp_oom_die();sp_IntArray*a=sp_IntArray_new_cap(n);for(sp_int i=0;i<n;i++)a->data[i]=v;a->len=n;return a;}
+static sp_IntArray*sp_IntArray_new_fill(sp_int n,sp_int v){if(n>SP_ARY_MAX_SIZE)sp_ary_size_too_big();if((uintmax_t)n>SIZE_MAX/sizeof(sp_int))sp_oom_die();sp_IntArray*a=sp_IntArray_new_cap(n);for(sp_int i=0;i<n;i++)a->data[i]=v;a->len=n;return a;}
 /* An Integer or Float result an iterator fills by index (map, Array.new
    with a block): made at its full length, each value stored into its slot,
    one past the end (the receiver grew in the block) appended, and the
@@ -285,7 +300,7 @@ static void sp_FloatArray_init_embedded(sp_FloatArray*a){a->cap=SP_ARRAY_INIT_CA
 SP_NOINLINE void sp_FloatArray_set_cap(sp_FloatArray *a, sp_int nc);
 static inline void sp_FloatArray_push(sp_FloatArray*a,sp_float v){if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_FLT_ARRAY);return;}sp_int l=SP_ARR_LEN_ONCE(a);if(l>=a->cap)sp_FloatArray_set_cap(a,sp_array_grown_cap(a->cap));a->data[l]=v;a->len=l+1;}
 /* Array.new(n, v): see sp_IntArray_new_fill */
-static sp_FloatArray*sp_FloatArray_new_fill(sp_int n,sp_float v){if((uintmax_t)n>SIZE_MAX/sizeof(sp_float))sp_oom_die();sp_FloatArray*a=sp_FloatArray_new_cap(n);for(sp_int i=0;i<n;i++)a->data[i]=v;a->len=n;return a;}
+static sp_FloatArray*sp_FloatArray_new_fill(sp_int n,sp_float v){if(n>SP_ARY_MAX_SIZE)sp_ary_size_too_big();if((uintmax_t)n>SIZE_MAX/sizeof(sp_float))sp_oom_die();sp_FloatArray*a=sp_FloatArray_new_cap(n);for(sp_int i=0;i<n;i++)a->data[i]=v;a->len=n;return a;}
 /* (as sp_IntArray_new_fresh) */
 static inline sp_FloatArray*sp_FloatArray_new_fresh(sp_int n){sp_FloatArray*a=sp_FloatArray_new_cap(n);a->len=n;return a;}
 static inline void sp_FloatArray_put_fresh(sp_FloatArray*a,sp_int i,sp_float v){if(SP_LIKELY((unsigned long long)i<(unsigned long long)a->len))a->data[i]=v;else sp_FloatArray_push(a,v);}

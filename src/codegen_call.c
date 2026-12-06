@@ -17261,9 +17261,9 @@ static int emit_array_new_from_value(Compiler *c, int arg, int nb_id, Buf *b) {
   buf_printf(g_pre, "if (_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)) _t%d = sp_PolyArray_dup(sp_poly_to_poly_array(_t%d));\n",
              tv, tv, tr, tv);
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "else { sp_int _t%d = sp_poly_arg_int_chk(_t%d); if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative array size\");"
+  buf_printf(g_pre, "else { sp_int _t%d = sp_ary_new_size_chk(sp_poly_arg_int_chk(_t%d));"
                     " _t%d = sp_PolyArray_new(); for (sp_int _i = 0; _i < _t%d; _i++) sp_PolyArray_push(_t%d, sp_box_nil()); }\n",
-             ti, tv, ti, tr, ti, tr);
+             ti, tv, tr, ti, tr);
   buf_printf(b, "_t%d", tr);
   return 1;
 }
@@ -18355,7 +18355,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         free(nb.p);
         emit_indent(g_pre, g_indent);
       }
-      buf_printf(g_pre, "if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative array size\");\n", tn);
+      buf_printf(g_pre, "sp_ary_new_size_chk(_t%d);\n", tn);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new();\n", tr);
       emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", tr);
@@ -18388,7 +18388,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       if (argc >= 1) { buf_printf(g_pre, "sp_int _t%d = ", tn); buf_puts(g_pre, nb.p ? nb.p : "0"); buf_puts(g_pre, ";\n"); }
       else { buf_printf(g_pre, "sp_int _t%d = 0;\n", tn); }
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative array size\");\n", tn);
+      buf_printf(g_pre, "sp_ary_new_size_chk(_t%d);\n", tn);
       free(nb.p);
       /* an Integer or Float result whose values each go in through the
          plain store of its kind (not one that can be nil) is made at its

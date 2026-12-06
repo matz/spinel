@@ -1339,6 +1339,10 @@ SP_NOINLINE void sp_IntArray_fresh_to(sp_IntArray *a, sp_int m, sp_int n) {
   a->len = m;
 }
 
+SP_COLD SP_NORETURN void sp_ary_size_too_big(void) {
+  sp_raise_cls("ArgumentError", "array size too big");
+}
+
 SP_COLD sp_IntArray *sp_IntArray_new_nil(sp_int n) {
   sp_IntArray *a = sp_IntArray_new_fill(n, 0);
   if (n > 0) { SP_NILBITS_NEW_A(a); SP_NILBITS_SET_RANGE_A(a, 0, n); }

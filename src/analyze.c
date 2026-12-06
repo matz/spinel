@@ -38502,6 +38502,17 @@ static void splat_printf_as_format(Compiler *c, int id, const int *argv, int arg
   comp_stamp_nodes_from(c, base, id);
   comp_node_set_class(c, kr, comp_class_ref_from_core(c, CORE_KERNEL));
 }
+/* Does a class call id's receiver may hold answer the name with a method of
+   the program's, as the call's lookup meets it at the site (call_target)? */
+static int quant_recv_class_answers(Compiler *c, int id, const char *name) {
+  int nk = 0;
+  const int *ks = poly_recv_classes(c, id, &nk);
+  for (int i = 0; i < (ks ? nk : c->nclasses); i++) {
+    int k = ks ? ks[i] : i;
+    if (k >= 0 && k < c->nclasses && call_target(c, id, k, name, 0, NULL) >= 0) return 1;
+  }
+  return 0;
+}
 /* `r.none?(*a) { }` (any?, all?, one?) whose length dispatch declined, a
    method of the program of the name taking a rest: an empty list is the
    block's form and any other the pattern's, where CRuby leaves the block
@@ -38516,7 +38527,7 @@ static int quant_splat_block_split(Compiler *c, int id, const int *argv, int arg
   const char *cnm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
   if (!cnm || !is_quantifier(cnm) || argc != 1 || nt_kind(nt, argv[0]) != NK_SplatNode || recv < 0 || blk < 0 ||
-      nt_safe_nav(nt, id) || nt_int(nt, id, "qsplat_nonempty", 0) || !an_user_defines_method(c, cnm)) return 0;
+      nt_safe_nav(nt, id) || nt_int(nt, id, "qsplat_nonempty", 0) || !quant_recv_class_answers(c, id, cnm)) return 0;
   /* (a `&` operand that runs code runs once, after the list: left whole) */
   if (nt_kind(nt, blk) == NK_BlockArgumentNode) {
     int bx = nt_ref(nt, blk, "expression");

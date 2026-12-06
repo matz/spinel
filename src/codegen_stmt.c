@@ -22367,13 +22367,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   /* a value expression: return it (or assign to the begin/rescue result) */
   emit_indent(b, indent);
   emit_tail_lead(b);
-  /* A define_method subst read emits the captured literal, not the (poly)
-     loop-var slot it nominally reads; size the box decision by the literal's
-     type and box the literal node so a poly return slot typechecks. */
-  int is_subst = g_dm_subst_name && g_dm_subst_node >= 0 &&
-                 k == NK_LocalVariableReadNode &&
-                 nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), g_dm_subst_name);
-  Repr vtyr = repr_of(c, is_subst ? g_dm_subst_node : id);
+  Repr vtyr = repr_of(c, id);
   TyKind vty = vtyr.as_ty;
   int nx_empty = tail_next_empty_value(c, id);
   int want_poly = g_result_var ? g_result_poly : (g_ret_type == TY_POLY);
@@ -22407,7 +22401,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   /* a begin read as the handle holds
      its arms' values as handles */
   else if ((g_result_var ? g_result_handle : g_ret_handle) && !want_poly)
-    emit_string_return_value(c, is_subst ? g_dm_subst_node : id, b);
+    emit_string_return_value(c, id, b);
   /* a `next {}` the block's boxed value is: the empty literal boxed as the
      general container of its kind (typed as the `next`, no kind, it boxed
      nil) */
@@ -22416,19 +22410,19 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
     emit_boxed(c, nx_empty, b);
     view_pop(c, vt);
   }
-  else if (want_poly && vtyr.kind != RK_BOXED) emit_boxed(c, is_subst ? g_dm_subst_node : id, b);
-  else if (!g_result_var && emit_ret_hash_widen_conv(c, g_ret_type, vty, is_subst ? g_dm_subst_node : id, b)) { }
+  else if (want_poly && vtyr.kind != RK_BOXED) emit_boxed(c, id, b);
+  else if (!g_result_var && emit_ret_hash_widen_conv(c, g_ret_type, vty, id, b)) { }
   /* (a result variable's slot too: a yield-inlined copy's local is typed
      from the block, `out.push(yield x)` a String Array, where the call's
      slot is the general Array an --rbs `Array[untyped]` return says) */
-  else if (emit_ret_poly_array_conv(c, g_result_var ? g_result_ty : g_ret_type, vty, is_subst ? g_dm_subst_node : id, b)) { }
+  else if (emit_ret_poly_array_conv(c, g_result_var ? g_result_ty : g_ret_type, vty, id, b)) { }
   /* A `loop` whose body leaves only by `return` has no value of its own: it
      types nil, and its emitter answers the boxed StopIteration result. Under
      a nullable pointer return slot (the returns' `sp_PolyArray *` joined
      with that nil) the boxed value was returned as it stood, and the C did
      not compile (#4836). Run it, then answer the slot's nil. */
   else if (!g_result_var && !want_poly && (vty == TY_NIL || vty == TY_UNKNOWN) &&
-           !is_subst && cplan_kernel_loop(c, id)) {
+           cplan_kernel_loop(c, id)) {
     buf_puts(b, "((void)("); emit_expr_for_effect(c, id, b); buf_puts(b, "), ");
     emit_ret_nil(c, g_ret_type, b); buf_puts(b, ")");
   }
@@ -22436,7 +22430,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
      only raises) answers the no-method token, an sp_RbVal, whatever slot the
      method's other returns typed: run it, then answer the slot's nil, which
      is never reached. */
-  else if (!g_result_var && !want_poly && !is_subst && g_ret_type != TY_POLY && g_ret_type != TY_VOID &&
+  else if (!g_result_var && !want_poly && g_ret_type != TY_POLY && g_ret_type != TY_VOID &&
            call_never_returns(c, id)) {
     buf_puts(b, "((void)("); emit_expr_for_effect(c, id, b); buf_puts(b, "), ");
     /* (a by-value object slot takes a struct, as a raising tail's does) */
@@ -22453,7 +22447,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
      not taken for a raising call; so is the empty `[]` / `{}` a `next` that
      is the block's value hands (`next [] if c`), which carries no kind of
      its own: the slot took its kind from the block's other values */
-  else if (g_result_var && !g_result_poly && !is_subst && (vty == TY_UNKNOWN || nx_empty >= 0) &&
+  else if (g_result_var && !g_result_poly && (vty == TY_UNKNOWN || nx_empty >= 0) &&
            (ty_is_array(g_result_ty) || ty_is_hash(g_result_ty)) &&
            emit_empty_container_for_slot(c, nx_empty >= 0 ? nx_empty : id, g_result_ty, b)) { }
   /* A boxed value feeding a typed result slot (an inlined method whose
@@ -22466,7 +22460,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
      yield answers the slot's type already.) Not a bare call that raises
      where it runs (cplan_bare_raises_at): it has no value, and takes the
      diverging tail's arm below. */
-  else if (g_result_var && !g_result_poly && !is_subst && vtyr.kind == RK_BOXED &&
+  else if (g_result_var && !g_result_poly && vtyr.kind == RK_BOXED &&
            (k != NK_YieldNode || yield_block_value_boxed(c)) && !cplan_bare_raises_at(c, id, g_ie_class_id) &&
            g_result_ty != TY_UNKNOWN &&
            !ty_is_nil_or_void(g_result_ty))
@@ -23749,58 +23743,6 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
         free(srefC.p); free(chain); return 1;
       }
       free(srefC.p); }
-    if (nchain > 0 && str_mut_recv_assignable(c, cur)) {
-      /* chain was collected outermost-first; emit left-to-right */
-      for (int j = nchain - 1; j >= 0; j--) {
-        int arg = chain[j];
-        TyKind at = comp_ntype(c, arg);
-        emit_indent(b, indent);
-        buf_puts(b, "sp_str_check_mutable("); emit_expr(c, cur, b); buf_puts(b, ");\n");
-        /* an interpolation appends its parts straight into the string, no
-           intermediate (emit_interp_append); each part is its own statement
-           so the write-barrier pass sees each store */
-        if (nt_kind(nt, arg) == NK_InterpolatedStringNode) {
-          Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, cur, &rb);
-          const char *rs = rb.p ? rb.p : "";
-          char o1[2200], o2[2200];
-          snprintf(o1, sizeof o1, "%s = sp_str_append_grow(%s, ", rs, rs);
-          snprintf(o2, sizeof o2, "%s = sp_str_append_grow_n(%s, ", rs, rs);
-          free(rb.p);
-          if (emit_interp_append(c, arg, o1, o2, b, indent)) continue;
-        }
-        /* a shared-mutable String appends its live bytes by length: the
-           String-position snapshot (sp_str_concat of the contents and "")
-           copied them once before the append copied them again */
-        { Buf sbuf; memset(&sbuf, 0, sizeof sbuf);
-          if (at != TY_INT && strbuf_slot_text(c, arg, &sbuf)) {
-            int ts = ++g_tmp;
-            emit_indent(b, indent);
-            buf_printf(b, "{ sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", ts, sbuf.p, ts);
-            free(sbuf.p);
-            emit_indent(b, indent + 1);
-            emit_expr(c, cur, b); buf_puts(b, " = sp_str_append_grow_n(");
-            emit_expr(c, cur, b); buf_printf(b, ", _t%d ? sp_String_cstr(_t%d) : sp_str_empty, _t%d ? (size_t)_t%d->len : 0);\n", ts, ts, ts, ts);
-            emit_indent(b, indent); buf_puts(b, "}\n");
-            continue;
-          } }
-        emit_indent(b, indent);
-        emit_expr(c, cur, b); buf_puts(b, " = sp_str_append_grow(");
-        emit_expr(c, cur, b); buf_puts(b, ", ");
-        /* the rule the handle arm above shares: an Integer is a codepoint
-           whether typed or boxed. This arm sent a boxed one through
-           sp_poly_to_s, so `s << v` with v holding 19 appended "19" where
-           CRuby appends the byte 19. emit_str_append_arg also keeps the
-           string-slot coercion (emit_str_expr) for a string-typed arg whose
-           value is really the unresolved-call gate's sp_raise_nomethod(...)
-           poly (`s << time_or_nil.strftime(...)`). */
-        { Buf rt; memset(&rt, 0, sizeof rt);
-          emit_expr(c, cur, &rt);
-          emit_str_append_arg_immediate(c, arg, rt.p, b);
-          free(rt.p); }
-        buf_puts(b, ");\n");
-      }
-      free(chain); return 1;
-    }
     /* `<<` onto a frozen string literal raises FrozenError, once the first
        link's argument is evaluated (the later links never run) */
     if (rk == NK_StringNode) {
@@ -23814,15 +23756,6 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
 
   /* in-place string bang methods on an assignable receiver: reassign the
      receiver to the transformed value (value-semantics mutation, like <<). */
-  #define STRBUF_LOCAL_OF(recv_, out_) do { \
-    (out_) = NULL; \
-    if (nt_kind(nt, (recv_)) == NK_LocalVariableReadNode) { \
-      const char *_rn = nt_str(nt, (recv_), "name"); \
-      Scope *_rs = _rn ? comp_scope_of(c, (recv_)) : NULL; \
-      LocalVar *_rl = _rs ? scope_local(_rs, _rn) : NULL; \
-      if (_rl && repr_of_slot(c, _rl).handle) (out_) = _rn; \
-    } \
-  } while (0)
   if ((ty_is_string(rt)) && argc == 0) {
     /* a String bang that takes no argument (ty_str_typed_bang_flags), but
        not the face table's self-answering ones (succ!, next!), which this
@@ -24661,7 +24594,6 @@ static int iow_recv_needs_root(Compiler *c, int id, int recv, Repr rr, int fold)
   if (nt_kind(c->nt, recv) != NK_LocalVariableReadNode) return 1;
   HolderRef h;
   return !holder_of_node(c, recv, &h) || h.r.as_ty != rr.as_ty || h.r.cell != RC_NONE ||
-         substituted_local_node(c->nt, recv) >= 0 ||
          (cg_is_captured(h.name));
 }
 

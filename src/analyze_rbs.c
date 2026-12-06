@@ -2999,10 +2999,7 @@ int reassert_rbs_param_seeds(Compiler *c) {
       LocalVar *lv = &sc->locals[i];
       if (!lv->is_param || !lv->rbs_seeded) continue;
       if (lv->rbs_type == TY_UNKNOWN || lv->type == lv->rbs_type) continue;
-      /* a String the share rule made the handle (share_default_apply): the
-         same Ruby type in its shared C form */
-      if (lv->rbs_type == TY_STRING && lv->type == TY_STRING) continue;
-      /* and a String Hash whose Strings it shares, boxed as their handles */
+      /* a String Hash whose Strings it shares, boxed as their handles */
       if (lv->rbs_type == TY_STR_STR_HASH && lv->type == TY_STR_POLY_HASH) continue;
       lv_set_type(lv, lv->rbs_type);
       changed = 1;

@@ -10349,6 +10349,33 @@ int lower_transform_keys_mapping(Compiler *c, int id, int late) {
         int fa[2] = { kr1, kr2 };
         nt_node_set_arr(nt, fargs, "arguments", fa, 2);
       }
+      if (nt_kind(nt, mnode) != NK_HashNode && nt_kind(nt, mnode) != NK_KeywordHashNode) {
+        /* the mapping is converted as Hash#transform_keys does: a value
+           that is no Hash raises TypeError, not a NoMethodError from fetch */
+        int cargs = ast_args(nt, &mnode, 1);
+        int conv = ast_call(nt, ast_const_read(nt, "Hash"), "try_convert", cargs);
+        int cls = ast_call(nt, nt_clone_subtree(nt, mnode), "class", -1);
+        int nm1 = ast_call(nt, nt_clone_subtree(nt, mnode), "nil?", -1);
+        int nilstr = ast_str(nt, "nil");
+        int ifn = nt_new_node(nt, "IfNode");
+        nt_node_set_ref(nt, ifn, "predicate", nm1);
+        nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &nilstr, 1));
+        int el = nt_new_node(nt, "ElseNode");
+        int clsn = ast_call(nt, cls, "to_s", -1);
+        nt_node_set_ref(nt, el, "statements", ast_stmts(nt, &clsn, 1));
+        nt_node_set_ref(nt, ifn, "subsequent", el);
+        int pre = ast_str(nt, "no implicit conversion of ");
+        int post = ast_str(nt, " into Hash");
+        int a1 = ast_paren(nt, ast_stmts(nt, &ifn, 1));
+        int m1 = ast_call_args(nt, pre, "+", &a1, 1);
+        int m2 = ast_call_args(nt, m1, "+", &post, 1);
+        int rargs[2] = { ast_const_read(nt, "TypeError"), m2 };
+        int rz = ast_call_args(nt, -1, "raise", rargs, 2);
+        int orn = nt_new_node(nt, "OrNode");
+        nt_node_set_ref(nt, orn, "left", conv);
+        nt_node_set_ref(nt, orn, "right", rz);
+        mnode = ast_paren(nt, ast_stmts(nt, &orn, 1));
+      }
       int fetch = ast_call(nt, mnode, "fetch", fargs);
       int vblk = !late && origblk >= 0 && nt_kind(nt, origblk) == NK_BlockArgumentNode ? tk_maybe_nil_block(nt, id, origblk) : -1;
       if (vblk >= 0) origblk = vblk;

@@ -1539,19 +1539,33 @@ module FFI
 
   LIB_SEARCH_DIRS = ["/usr/lib/", "/usr/local/lib/", "/opt/local/lib/", "/opt/homebrew/lib/"]
 
+  def self.__ld_script_path?(reported, tried)
+    # The loader searches for bare names in directories this code does not know.
+    return File.basename(reported) == tried unless tried.include?("/")
+    File.realpath(reported) == File.realpath(tried)
+  rescue SystemCallError
+    false
+  end
+
   # `tried`: the library the failed open was for. The loader's message can
   # carry the path of a dependency instead, whose script is not followed.
   def self.__open_ld_script(err, flags, tried)
     m = /(([^ \t()])+\.so([^ \t:()])*):([ \t])*(invalid ELF header|file too short|invalid file format)/.match(err.to_s)
     return nil unless m && m[1].start_with?("/") && File.file?(m[1])
-    return nil unless File.basename(m[1]) == File.basename(tried)
+    return nil unless __ld_script_path?(m[1], tried)
     script = begin
-      # (a linker script is a few lines; the file may vanish after File.file?)
-      return nil if File.size(m[1]) > 65536
-      File.binread(m[1])
+      # (a linker script is a few lines; the file may vanish after File.file?,
+      # or grow: one descriptor is opened, and 65537 bytes are read at most)
+      f = File.open(m[1], "rb")
+      begin
+        f.read(65537)
+      ensure
+        f.close
+      end
     rescue SystemCallError
       return nil
     end
+    return nil if script.nil? || script.bytesize > 65536
     t = /(?:GROUP|INPUT)\s*\(\s*([^\s)]+)/.match(script)
     # (an absolute target only: a bare name would start a loader search
     # the caller's path did not ask for)

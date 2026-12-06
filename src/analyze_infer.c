@@ -13024,14 +13024,16 @@ static int range_end_no_number(Compiler *c, int node) {
     if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != sc) continue;
     int val = nt_ref(nt, w, "value");
     if (val >= 0 && range_end_nonnum_value(c, val)) return 1;
+    /* (a write whose value holds this end, `w += io.syswrite(s.byteslice(w..))`,
+       is not asked further: its type, and the answer of the method it calls,
+       ask this Range's, which asks it again) */
+    if (val < 0 || range_end_within(nt, node, val)) continue;
     /* an element of a container of boxed values (`lo = a[i]`), or a value
        typed a Float or a String (`lo = 0.5; lo = 1 if c`): the Integer
        representation holds neither */
-    if (val >= 0 && range_end_reads_poly_elem(c, val) && !range_elem_of_int_literal(c, val)) return 1;
-    /* (a write whose value holds this end, `w += io.syswrite(s.byteslice(w..))`,
-       or one met again while a write's type is asked, is not asked: its
-       type asks this Range's, which asks it again) */
-    if (val < 0 || range_end_within(nt, node, val) || range_end_asking) continue;
+    if (range_end_reads_poly_elem(c, val) && !range_elem_of_int_literal(c, val)) return 1;
+    /* (nor is one met again while a write's type is asked) */
+    if (range_end_asking) continue;
     range_end_asking = 1;
     TyKind vt = infer_type(c, val);
     range_end_asking = 0;
@@ -13070,20 +13072,49 @@ static int range_end_block_elem(Compiler *c, int n) {
   }
   return 0;
 }
-static int range_end_reads_poly_elem(Compiler *c, int n) {
+/* Is a value position of the body of the method of scope mi (its answer)
+   such an element read, a literal of no number, or the answer of another
+   such method (`def lo(a) = a[1]`)? depth bounds the methods asked
+   through. */
+static int range_end_reads_poly_elem_d(Compiler *c, int n, int depth);
+typedef struct { Compiler *c; int depth, hit; } RangeEndAnswer;
+static int range_end_answer_leaf(const VpLeaf *lf, void *ud) {
+  RangeEndAnswer *r = ud;
+  if (lf->kind != VPK_EXPR) return 0;
+  RangeEndLeaves nl = { r->c->nt, 0 };
+  if (range_end_nonnum_leaf(lf, &nl) || range_end_reads_poly_elem_d(r->c, lf->node, r->depth)) { r->hit = 1; return 1; }
+  return 0;
+}
+static int range_end_method_answer(Compiler *c, int mi, int depth) {
+  if (mi < 0 || mi >= c->nscopes || c->scopes[mi].def_node < 0) return 0;
+  int body = nt_ref(c->nt, c->scopes[mi].def_node, "body");
+  if (body < 0) return 0;
+  RangeEndAnswer r = { c, depth, 0 };
+  for_each_value_position(c->nt, body, VP_FOLLOW_RETURN | VP_AND_LEFT | VPS_ALL, range_end_answer_leaf, &r);
+  return r.hit;
+}
+static int range_end_reads_poly_elem_d(Compiler *c, int n, int depth) {
   const NodeTable *nt = c->nt;
   if (n < 0 || vp_one(nt, n, VPS_NONE | VP_PARENS_ONLY, &n) != VP1_NODE) return 0;
   if (nt_kind(nt, n) == NK_LocalVariableReadNode) return range_end_block_elem(c, n);
   if (nt_kind(nt, n) != NK_CallNode) return 0;
   const char *nm = nt_str(nt, n, "name");
   int recv = nt_ref(nt, n, "receiver");
-  if (!nm || recv < 0) return 0;
+  if (!nm) return 0;
+  /* the boxed answer of a method of the program, which may be such an
+     element: the method the call's plan binds */
+  if (depth < 4 && infer_type(c, n) == TY_POLY) {
+    CallPlan p = cplan_user_fresh(c, n);
+    if (p.dispatch == CP_DIRECT && range_end_method_answer(c, p.mi, depth + 1)) return 1;
+  }
+  if (recv < 0) return 0;
   if (!sp_streq(nm, "[]") && !sp_streq(nm, "first") && !sp_streq(nm, "last") &&
       !sp_streq(nm, "fetch") && !sp_streq(nm, "dig"))
     return 0;
   TyKind rt = infer_type(c, recv);
   return rt == TY_POLY_ARRAY || (ty_is_hash(rt) && ty_hash_val(rt) == TY_POLY);
 }
+static int range_end_reads_poly_elem(Compiler *c, int n) { return range_end_reads_poly_elem_d(c, n, 0); }
 
 /* The kind of an empty `[]`, or of a bare `Array.new`, which carries no
    element type either, from the use that fixes it (mark_empty_array_operands),

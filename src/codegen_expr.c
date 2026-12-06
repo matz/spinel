@@ -2737,7 +2737,8 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
       if (ivcls2 >= 0 && class_ivar_pinned(&c->classes[ivcls2], nm))
         emit_rbs_checked_text(c, ivt2, nm, _rb.p ? _rb.p : "sp_box_nil()", &_ck);
       else buf_puts(&_ck, _rb.p ? _rb.p : "sp_box_nil()");
-      emit_unbox_text(c, ivt2, _ck.p ? _ck.p : "sp_box_nil()", b);
+      if (ivt2 == TY_STRING) buf_printf(b, "sp_poly_arg_str_handle_nil(%s)", _ck.p ? _ck.p : "sp_box_nil()");
+      else emit_unbox_text(c, ivt2, _ck.p ? _ck.p : "sp_box_nil()", b);
       free(_ck.p);
       free(_rb.p);
     }
@@ -3092,6 +3093,11 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
        value is its read */
     if (h.r.handle) {
       if (nt_kind(nt, v) == NK_NilNode) buf_puts(b, "NULL");
+      else if (repr_of(c, v).kind == RK_BOXED) {
+        Buf vb = expr_buf(c, v);
+        buf_printf(b, "sp_poly_arg_str_handle_nil(%s)", vb.p ? vb.p : "sp_box_nil()");
+        free(vb.p);
+      }
       else emit_strbuf_value(c, v, b);
       emit_cvar_set_flag_after(c, cid, nm, b);
       buf_puts(b, ", ");
@@ -3121,7 +3127,10 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
        parameter reached through a `self.class.x =` dispatch, which boxes
        what it passes) is unboxed into the slot, as an ivar's is */
     else if (repr_of(c, v).kind == RK_BOXED && ct != TY_UNKNOWN) {
-      Buf vb = expr_buf(c, v); emit_unbox_text(c, ct, vb.p ? vb.p : "sp_box_nil()", b); free(vb.p);
+      Buf vb = expr_buf(c, v);
+      if (ct == TY_STRING) buf_printf(b, "sp_poly_arg_str_handle_nil(%s)", vb.p ? vb.p : "sp_box_nil()");
+      else emit_unbox_text(c, ct, vb.p ? vb.p : "sp_box_nil()", b);
+      free(vb.p);
     }
     else emit_coerce(c, v, ct, CO_HOLD, "a class variable write", b);
     emit_cvar_set_flag_after(c, cid, nm, b);

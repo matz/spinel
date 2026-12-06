@@ -7151,8 +7151,12 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         /* ...and the other way: a user `self.new` answers a boxed object
            where the site is typed as the class it builds (#5409) */
         else if (kr == TY_POLY && slot_tr.kind != RK_BOXED && slot_t != TY_UNKNOWN &&
-                 slot_t != TY_VOID && is_scalar_ret(slot_t))
-          emit_unbox_bytes_text(c, slot_t, cb.p ? cb.p : "sp_box_nil()", b);
+                 slot_t != TY_VOID && is_scalar_ret(slot_t)) {
+          if (slot_t == TY_STRING && native_handle_wanted(c, id))
+            emit_unbox_text(c, slot_t, cb.p ? cb.p : "sp_box_nil()", b);
+          else
+            emit_unbox_bytes_text(c, slot_t, cb.p ? cb.p : "sp_box_nil()", b);
+        }
         /* a sibling that only raises (no value) where the site wants one */
         else if (slot_tr.kind == RK_BOXED && method_is_void(ms))
           buf_printf(b, "(%s, sp_box_nil())", cb.p ? cb.p : "0");
@@ -7392,8 +7396,12 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
               !ty_is_nil_or_void(cret))
             emit_boxed_ret_call(c, &c->scopes[defmi], dc, b);
           else if (cret == TY_POLY && wr.kind != RK_BOXED && want != TY_UNKNOWN &&
-                   is_scalar_ret(want) && !ty_is_nil_or_void(want))
-            emit_unbox_bytes_text(c, want, dc, b);
+                   is_scalar_ret(want) && !ty_is_nil_or_void(want)) {
+            if (want == TY_STRING && native_handle_wanted(c, id))
+              emit_unbox_text(c, want, dc, b);
+            else
+              emit_unbox_bytes_text(c, want, dc, b);
+          }
           else buf_puts(b, dc);
           free(dcb.p);
         }

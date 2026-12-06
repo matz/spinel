@@ -19287,6 +19287,11 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
        alias's handle or a fresh one, as a handle local's write does */
     if (h.r.handle) {
       if (nt_kind(nt, v) == NK_NilNode) buf_puts(b, "NULL");
+      else if (repr_of(c, v).kind == RK_BOXED) {
+        Buf vb = expr_buf(c, v);
+        buf_printf(b, "sp_poly_arg_str_handle_nil(%s)", vb.p ? vb.p : "sp_box_nil()");
+        free(vb.p);
+      }
       else emit_strbuf_value(c, v, b);
     }
     /* an Integer or Float class variable some write leaves nil in: its oint */
@@ -19303,7 +19308,10 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     else if (ct == TY_BIGINT && comp_ntype(c, v) != TY_BIGINT) emit_bigint_operand_ext(c, v, b);
     /* a boxed value into a typed slot is unboxed into it (see the value form) */
     else if (repr_of(c, v).kind == RK_BOXED && ct != TY_UNKNOWN) {
-      Buf vb = expr_buf(c, v); emit_unbox_text(c, ct, vb.p ? vb.p : "sp_box_nil()", b); free(vb.p);
+      Buf vb = expr_buf(c, v);
+      if (ct == TY_STRING) buf_printf(b, "sp_poly_arg_str_handle_nil(%s)", vb.p ? vb.p : "sp_box_nil()");
+      else emit_unbox_text(c, ct, vb.p ? vb.p : "sp_box_nil()", b);
+      free(vb.p);
     }
     else emit_coerce(c, v, ct, CO_HOLD, "a class variable write", b);
     buf_puts(b, "; ");
@@ -20515,6 +20523,11 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
        takes an alias's handle, or a fresh one (#6765) */
     if (h.r.handle) {
       if (nt_kind(nt, v) == NK_NilNode) buf_puts(b, "NULL");
+      else if (repr_of(c, v).kind == RK_BOXED) {
+        Buf vb = expr_buf(c, v);
+        buf_printf(b, "sp_poly_arg_str_handle_nil(%s)", vb.p ? vb.p : "sp_box_nil()");
+        free(vb.p);
+      }
       else emit_strbuf_value(c, v, b);
       buf_puts(b, ";\n");
       if (!isg && lv->init_guarded) {
@@ -23458,12 +23471,12 @@ static int str_mutate_reassign_arms(Compiler *c, Buf *b, int indent, const NodeT
              as CRuby checks them: a nil one was taken as nothing to do */
           int taR = ++g_tmp;
           if (ty_is_string(yield_site_type(c, argv[0])) || ty_is_object(repr_of(c, argv[0]).as_ty)) {
-            buf_printf(b, "{ sp_String *_t%d = %s; const char *_t%d = ", tbR, srefR2.p, taR);
+            buf_printf(b, "{ sp_String *_t%d = %s; SP_GC_ROOT(_t%d); const char *_t%d = ", tbR, srefR2.p, tbR, taR);
             emit_str_expr(c, argv[0], b);
             buf_printf(b, "; if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data); "
                           "sp_String_set_bin_enc(_t%d, sp_str_arg_not_nil(_t%d)); }\n", tbR, tbR, tbR, taR);
           } else {
-            buf_printf(b, "{ sp_String *_t%d = %s; sp_RbVal _t%d = ", tbR, srefR2.p, taR);
+            buf_printf(b, "{ sp_String *_t%d = %s; SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", tbR, srefR2.p, tbR, taR);
             emit_boxed(c, argv[0], b);
             buf_puts(b, "; ");
             emit_gc_root_tmp(c, TY_POLY, taR, b);
@@ -23473,7 +23486,7 @@ static int str_mutate_reassign_arms(Compiler *c, Buf *b, int indent, const NodeT
           free(srefR2.p);
           return 1;
         }
-        buf_printf(b, "{ sp_String *_t%d = %s; ", tbR, srefR2.p);
+        buf_printf(b, "{ sp_String *_t%d = %s; SP_GC_ROOT(_t%d); ", tbR, srefR2.p, tbR);
         free(srefR2.p);
         int taP = str_mut_arg_first(c, argv[0], b);
         buf_printf(b, "sp_String_set_bin(_t%d, sp_str_prepend_concat(", tbR);
@@ -23514,7 +23527,7 @@ static int str_mutate_reassign_arms(Compiler *c, Buf *b, int indent, const NodeT
         const char *base3 = sp_streq(name, "delete_prefix!") ? "delete_prefix" : "delete_suffix";
         int tbD = ++g_tmp;
         emit_indent(b, indent);
-        buf_printf(b, "{ sp_String *_t%d = %s; ", tbD, srefD.p);
+        buf_printf(b, "{ sp_String *_t%d = %s; SP_GC_ROOT(_t%d); ", tbD, srefD.p, tbD);
         free(srefD.p);
         int taD = str_mut_arg_first(c, argv[0], b);
         buf_printf(b, "sp_String_set_bin(_t%d, sp_str_%s(sp_String_cstr(_t%d), ", tbD, base3, tbD);

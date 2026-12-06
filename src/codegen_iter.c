@@ -2024,9 +2024,10 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
                jj, P, t_ot, jj, t_ps, jj, rest_tmp);
     char acc[96];
     if (at == TY_POLY_ARRAY) snprintf(acc, sizeof acc, "sp_PolyArray_get(_t%d, _t%d)", t, jj);
+    else if (at == TY_STR_ARRAY) snprintf(acc, sizeof acc, "sp_StrArray_get_e(_t%d, _t%d)", t, jj);
     else snprintf(acc, sizeof acc, "sp_%sArray_get(_t%d, _t%d)", array_kind(at) ? array_kind(at) : "Int", t, jj);
     if (at == TY_POLY_ARRAY) buf_puts(b, acc);
-    else { Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_bytes_text(c, et, acc, &bx); buf_puts(b, bx.p ? bx.p : acc); free(bx.p); }
+    else { Buf bx; memset(&bx, 0, sizeof bx); if (at == TY_STR_ARRAY) emit_boxed_text(c, et, acc, &bx); else emit_boxed_bytes_text(c, et, acc, &bx); buf_puts(b, bx.p ? bx.p : acc); free(bx.p); }
     buf_puts(b, as_expr ? "); " : ");\n");
   }
   /* Post-required params (`|a, *b, c, d|`): bind from the post start index
@@ -2049,6 +2050,7 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
                te, t_ps, qi, te, t, t);
     char acc[96];
     if (at == TY_POLY_ARRAY) snprintf(acc, sizeof acc, "sp_PolyArray_get(_t%d, _t%d)", t, te);
+    else if (at == TY_STR_ARRAY) snprintf(acc, sizeof acc, "sp_StrArray_get_e(_t%d, _t%d)", t, te);
     else snprintf(acc, sizeof acc, "sp_%sArray_get(_t%d, _t%d)", array_kind(at) ? array_kind(at) : "Int", t, te);
     /* a post that holds its nil takes the element with it, nil past the end */
     int qo = ql && oint_kind(qt) && slot_is_oint(ql);
@@ -2057,7 +2059,8 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
       buf_printf(b, "sp_%sArray_oget(_t%d, _t%d)", array_kind(at), t, te);
     else if (qo) buf_printf(b, "%s(%s)", oint_of(qt), acc);
     else if (qt == TY_POLY && !ty_is_untyped(et)) {
-      Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_bytes_text(c, et, acc, &bx);
+      Buf bx; memset(&bx, 0, sizeof bx);
+      if (at == TY_STR_ARRAY) emit_boxed_text(c, et, acc, &bx); else emit_boxed_bytes_text(c, et, acc, &bx);
       buf_puts(b, bx.p ? bx.p : acc); free(bx.p);
     }
     else if (et == TY_POLY && !ty_is_untyped(qt))

@@ -172,3 +172,108 @@ lvl = +"SOL"
 opt = +"OPT"
 val = +"VAL"
 p call_sockopt(sock_list[0], lvl, opt, val)
+
+# 9. Sibling and single-implementation class-method calls returning poly String
+#    consumed as a handle.
+class SibStrBase
+  def self.raw(flag)
+    flag ? +"sib" : 123
+  end
+  # @rbs () -> String
+  def self.take_raw
+    raw(true)
+  end
+  def self.run_sibling
+    s = take_raw
+    s << "!"
+    s
+  end
+end
+
+class SibStrSub < SibStrBase
+end
+
+p SibStrBase.run_sibling
+p SibStrSub.run_sibling
+sib_cls = SibStrSub.new
+s_single = sib_cls.class.take_raw
+s_single << "?"
+p s_single
+
+# 10. Boxed dispatch hoisting defaults for nilable Integer and Float parameters.
+class HoistIntBox
+  def m(seed, a = (Object.new; nil), b = [])
+    [seed, a, b]
+  end
+end
+
+class HoistIntOther
+  def m(seed, a = 1, b = [])
+    [seed, a, b]
+  end
+end
+
+hi = HoistIntBox.new
+hi.m(0, 7)
+hi.m(0, nil)
+p [hi, HoistIntOther.new][0].m(1)
+
+class HoistFltBox
+  def m(seed, a = (Object.new; nil), b = [])
+    [seed, a, b]
+  end
+end
+
+class HoistFltOther
+  def m(seed, a = 1.5, b = [])
+    [seed, a, b]
+  end
+end
+
+hf = HoistFltBox.new
+hf.m(0, 2.5)
+hf.m(0, nil)
+p [hf, HoistFltOther.new][0].m(2)
+
+# 11. Splatting a typed Array[String] into a block with *rest and trailing post
+#     String parameters preserves handle identity.
+def splat_yield_str(arr)
+  yield(*arr)
+end
+
+sp_strs = [+"a", +"b", +"c", +"d"]
+splat_yield_str(sp_strs) do |first, *mid, last|
+  first << "1"
+  mid[0] << "2"
+  last << "3"
+  p [first, mid, last]
+end
+p sp_strs
+
+# 12. String#replace / String#prepend where argument conversion reassigns the
+#     receiver ivar and triggers GC before the write completes.
+class ReplaceReassign
+  attr_reader :s
+  def initialize
+    @s = +"old"
+  end
+  def to_str
+    @s = +"rebound"
+    GC.start
+    300.times { +"alloc_pressure" }
+    GC.start
+    +"replacement"
+  end
+  def run_replace
+    @s.replace(self)
+    @s
+  end
+  def run_prepend
+    @s.prepend(self)
+    @s
+  end
+end
+
+p ReplaceReassign.new.run_replace
+p ReplaceReassign.new.run_prepend
+

@@ -7791,27 +7791,23 @@ static int lr_mods_share_mod(Compiler *c, int m1, int m2) {
    the front of the class's include/prepend zone. */
 static int lr_mod_prep_shares_mod(Compiler *c, int m1, int m2) {
   if (m1 < 0 || m1 >= c->nclasses || m2 < 0 || m2 >= c->nclasses) return 0;
-  unsigned char *s1 = sp_xcalloc((size_t)c->nclasses, 1);
-  unsigned char *sp = sp_xcalloc((size_t)c->nclasses, 1);
-  unsigned char *s2 = sp_xcalloc((size_t)c->nclasses, 1);
-  lr_mod_collect_closure(c, m1, s1);
-  for (int u = 0; u < c->nclasses; u++) {
-    if (!s1[u]) continue;
+  LrModMemo c1, cp, c2;
+  lr_memo_init(&c1); lr_memo_init(&cp); lr_memo_init(&c2);
+  lr_mod_closure(c, m1, 1, &c1);
+  for (int i = 0; i < c1.n; i++) {
+    int u = c1.slots[i].key;
     const LrClass *ku = c->lrec && u + 1 < c->lrec->ncls ? &c->lrec->cls[u + 1] : NULL;
     for (int k = 0; ku && k < ku->nmix; k++) {
       if (ku->mix[k].kind != LR_PREPEND) continue;
       int pm = elab_mixin_module(c, &ku->mix[k]);
-      if (pm >= 0 && pm < c->nclasses) lr_mod_collect_closure(c, pm, sp);
+      if (pm >= 0 && pm < c->nclasses) lr_mod_closure(c, pm, 1, &cp);
     }
   }
-  lr_mod_collect_closure(c, m2, s2);
+  lr_mod_closure(c, m2, 1, &c2);
   int shared = 0;
-  for (int i = 0; i < c->nclasses; i++) {
-    if (sp[i] && s2[i]) { shared = 1; break; }
-  }
-  free(s1);
-  free(sp);
-  free(s2);
+  for (int i = 0; i < cp.n && !shared; i++)
+    if (lr_memo_find(&c2, cp.slots[i].key) >= 0) shared = 1;
+  lr_memo_free(&c1); lr_memo_free(&cp); lr_memo_free(&c2);
   return shared;
 }
 /* Enclosing DefNode around node with no class/module/singleton_class body,

@@ -5557,7 +5557,53 @@ static SP_INLINE sp_int sp_poly_ndigits_f(sp_RbVal v, sp_float f) {
    places) and becomes Integer when n <= 0; an Integer is unchanged for n >= 0
    and rounded to a power of ten for n < 0. Mirrors the scalar Float#round(n)
    codegen path, dispatched on the runtime tag. */
-sp_RbVal sp_poly_round_n(sp_RbVal v, sp_int n);
+static sp_RbVal sp_poly_round_n(sp_RbVal v, sp_int n) {
+  /* Time#round(ndigits) answers a Time rounded to that many fraction digits */
+  if (SP_UNLIKELY(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && v.v.p)) return sp_box_timev(sp_timev_round_to(*(sp_Time *)v.v.p, n, 2));
+  if (v.tag == SP_TAG_FLT) {
+    double x = v.v.f;
+    /* the typed Float#round(n)'s own rounding, which corrects a tie the
+       scaled product fell short of (1.005 * 100 is 100.49999999999999) */
+    if (n > 0) { double r = sp_float_prec_op(x, n, SP_PREC_ROUND);
+      return sp_box_float((x != 0.0 && r == 0.0) ? 0.0 : r); }  /* +0.0 normalize (#3235) */
+    sp_poly_flo_domain_ck(x);
+    double f = pow(10, (double)(-n));
+    return isinf(f) ? sp_box_int(0) : sp_box_f_to_int(round(x / f) * f);
+  }
+  if (v.tag == SP_TAG_INT) {
+    sp_int_round_check_ndigits(n);
+    if (n >= 0) return v;
+    double f = pow(10, (double)(-n));
+    return sp_box_int(isinf(f) ? 0 : (sp_int)(round((double)v.v.i / f) * f));
+  }
+  if (v.tag == SP_TAG_BIGINT) {
+    sp_int_round_check_ndigits(n);
+    if (n >= 0 || !v.v.p) return v;
+    return sp_box_bigint(sp_bigint_round_prec((sp_Bigint *)v.v.p, n, 0));
+  }
+  /* Rational#round(n): a positive precision keeps the Rational, n <= 0 lands
+     on an Integer, matching the typed path. */
+  if (sp_poly_is_rational(v)) {
+    sp_Rational r = sp_poly_as_rational(v);
+    if (n > 0) return sp_box_rational(sp_rational_round_prec(r, n));
+    if (n == 0) return sp_box_int(sp_rational_round_i(r));
+    sp_Rational q = sp_rational_round_prec(r, n);
+    return sp_box_int(q.num / q.den);
+  }
+  /* a big Rational rounds in Bignums: x * 10**n rounded half away from
+     zero, over 10**n for a positive precision, times 10**-n otherwise */
+  if (sp_poly_is_brat(v) && v.v.p) {
+    sp_BigRational *br = (sp_BigRational *)v.v.p;
+    sp_Bigint *scale = sp_bigint_pow(sp_bigint_new_int(10), n > 0 ? n : -n); SP_GC_ROOT(scale);
+    sp_BigRational t;
+    t.num = n > 0 ? sp_bigint_mul(br->num, scale) : br->num; SP_GC_ROOT(t.num);
+    t.den = n > 0 ? br->den : sp_bigint_mul(br->den, scale); SP_GC_ROOT(t.den);
+    sp_Bigint *q = sp_brat_round_b(&t); SP_GC_ROOT(q);
+    if (n > 0) return SP_BRAT_BOX(q, scale);
+    return sp_box_bigint(sp_bigint_mul(q, scale));
+  }
+  sp_raise_poly_nomethod("round", v);
+}
 /* ceil / floor / truncate with a precision on a boxed number: the same
    answers the typed Float and Integer paths give (sp_float_prec_op for a
    positive precision, the power-of-ten form for n <= 0). round(n) keeps its
@@ -12790,7 +12836,45 @@ static double sp_round_half_c(double x, int md) {
   return round(x);
 }
 sp_int sp_int_round_half(sp_int v, sp_int nd, int mode);
-sp_RbVal sp_poly_round_half(sp_RbVal v, sp_int n, sp_RbVal mode);
+static sp_RbVal sp_poly_round_half(sp_RbVal v, sp_int n, sp_RbVal mode) {
+  /* The mode is checked before anything answers: `2.round(0, half: :bogus)`
+     is an ArgumentError in CRuby even though the Integer arm below returns
+     the receiver unchanged. */
+  if (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT)
+    sp_int_round_check_ndigits(n);
+  int md = sp_round_half_code(mode);
+  if (v.tag == SP_TAG_INT) {
+    /* an Integer has a tie to break only below the decimal point, and the
+       typed path's helper already knows the rule (0 even / 1 up / 2 down) */
+    if (n >= 0) return v;
+    return sp_box_int(sp_int_round_half(v.v.i, n, md < 0 ? 1 : md));
+  }
+  /* a Rational was handed to sp_poly_round_n, which rounds half up at every
+     precision: the mode was read, validated and then thrown away. The class
+     follows the digit count as the no-keyword arms choose it. */
+  if (sp_poly_is_rational(v)) {
+    sp_Rational rr = sp_poly_as_rational(v);
+    int rmd = md < 0 ? 1 : md;
+    if (n > 0) return sp_box_rational(sp_rational_round_prec_mode(rr, n, rmd));
+    if (n == 0) return sp_box_int(sp_rational_round_i_mode(rr, rmd));
+    { sp_Rational q = sp_rational_round_prec_mode(rr, n, rmd);
+      return sp_box_int(q.num / q.den); }
+  }
+  if (v.tag != SP_TAG_FLT) return sp_poly_round_n(v, n);
+  double x = v.v.f;
+  if (n > 0) {
+    double f = pow(10, (double)n);
+    if (isinf(f)) return sp_box_float(x);
+    double r = sp_round_half_c(x * f, md) / f;
+    return sp_box_float((x != 0.0 && r == 0.0) ? 0.0 : r);   /* +0.0 normalize */
+  }
+  sp_poly_flo_domain_ck(x);
+  double f = pow(10, (double)(-n));
+  /* sp_box_f_to_int, not sp_float_fit_i: the keyword-less sp_poly_round_n
+     answers a Bignum past the machine word (#4688), and the tie-break mode
+     cannot be what decides whether the same value is representable. */
+  return isinf(f) ? sp_box_int(0) : sp_box_f_to_int(sp_round_half_c(x / f, md) * f);
+}
 /* The value of the Symbol key `name` in the keyword Hash h, nil when h has
    no such key. Another key raises CRuby's ArgumentError, unknown keyword,
    with each such key listed by its inspect. */

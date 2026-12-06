@@ -872,7 +872,7 @@ static const char *sp_poly_to_s_impl(sp_RbVal v, size_t *length)
         case SP_BUILTIN_OPENSTRUCT: return sp_OpenStruct_inspect((struct sp_OpenStruct_s *)v.v.p);
         /* as the typed to_s renders each: an Enumerator and a Random by
            their inspect, ARGF by its name; a boxed one fell through to "" */
-        case SP_BUILTIN_ENUMERATOR: return sp_enum_inspect_boxed(v);
+        case SP_BUILTIN_ENUMERATOR: return sp_enum_to_s((sp_Enumerator *)v.v.p);
         case SP_BUILTIN_RANDOM: if (v.v.p) return sp_Random_inspect((sp_Random *)v.v.p); return SPL("#<Object>");
         case SP_BUILTIN_ARGF: return SPL("ARGF");
         case SP_BUILTIN_ENV: return SPL("ENV");
@@ -11516,6 +11516,23 @@ sp_RbVal sp_enum_value_walk_stop(sp_Enumerator *e, int *ok) {
   }
   *ok = 0;
   return sp_box_nil();
+}
+
+/* Enumerator#first without a count: the first element, nil for none; an
+   arithmetic sequence answers its begin as written (sp_aseq_first) */
+sp_RbVal sp_enum_first(sp_Enumerator *e) {
+  if (!e) return sp_box_nil();
+  if (e->is_aseq) return sp_aseq_first(e);
+  SP_GC_ROOT(e);
+  sp_PolyArray *a = sp_Enumerator_take(e, 1);
+  return a->len > 0 ? a->data[0] : sp_box_nil();
+}
+
+/* to_s is Object's for an arithmetic sequence, the inspect text otherwise */
+const char *sp_enum_to_s(sp_Enumerator *e) {
+  if (e && e->is_aseq)
+    return sp_sprintf("#<Enumerator::ArithmeticSequence:0x%016llx>", (unsigned long long)(uintptr_t)e);
+  return sp_enum_inspect(e);
 }
 
 const char *sp_enum_inspect(sp_Enumerator *e) {

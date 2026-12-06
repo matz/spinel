@@ -513,6 +513,11 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
         buf_puts(&conv, "sp_poly_to_s(sp_box_nullable_obj((void *)(");
         EMIT_IV(); buf_puts(&conv, "), SP_BUILTIN_ADDRINFO))");
       }
+      else if (t == TY_ENUMERATOR) {
+        /* an arithmetic sequence's to_s is Object's, not its inspect */
+        buf_puts(&conv, "sp_enum_to_s((sp_Enumerator *)(");
+        EMIT_IV(); buf_puts(&conv, "))");
+      }
       else if (ty_nullable_builtin_id(t)) {
         /* a reference-backed builtin handle (Proc, Fiber, Thread, ...):
            renders as its #inspect form rather than refusing the interpolation.

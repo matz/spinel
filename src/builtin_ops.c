@@ -1546,6 +1546,8 @@ static const BuiltinOp bop_rows[] = {
   { TY_ENUMERATOR, "size",            0,   0, BF_ANY,      TY_POLY,        BOPE_TEMPLATE, "sp_Enumerator_size(sp_nil_recv_named($r, \"size\"))", 0 },
   { TY_ENUMERATOR, "size",            0, 127, BF_ANY,      TY_POLY,        BOPE_NONE },  /* nil, an Integer or a stored size */
   { TY_ENUMERATOR, "take",            1,   1, BF_ANY,      TY_POLY_ARRAY,  BOPE_TEMPLATE, "sp_Enumerator_take($r, $i0)" },
+  /* bare `first` stops after one element (an infinite one answers); an arithmetic sequence answers its begin as written */
+  { TY_ENUMERATOR, "first",           0,   0, BF_ANY,      TY_POLY,        BOPE_TEMPLATE, "sp_enum_first($r)", 0 },
   { TY_ENUMERATOR, "first",           1,   1, BF_ANY,      TY_POLY_ARRAY,  BOPE_TEMPLATE, "sp_Enumerator_take($r, $i0)" },
   { TY_ENUMERATOR, "drop",            1,   1, BF_NONE,     TY_POLY_ARRAY,  BOPE_NONE },
   { TY_ENUMERATOR, "reject",          0,   0, BF_REQUIRED, TY_POLY_ARRAY,  BOPE_NONE },
@@ -1569,7 +1571,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_ENUMERATOR, "last",            0,   0, BF_ANY,      TY_POLY,        BOPE_TEMPLATE, "sp_aseq_last($r)", 0 },
   { TY_ENUMERATOR, "last",            1,   1, BF_ANY,      TY_POLY_ARRAY,  BOPE_TEMPLATE, "({ sp_Enumerator *_t$t = $r; SP_GC_ROOT(_t$t); sp_aseq_last_n(_t$t, $b0); })" },
   { TY_ENUMERATOR, "hash",            0,   0, BF_ANY,      TY_INT,         BOPE_TEMPLATE, "sp_aseq_hash($r)", 0 },
-  { TY_ENUMERATOR, "to_s",            0,   0, BF_ANY,      TY_STRING,      BOPE_TEMPLATE, "sp_enum_inspect($r)" },
+  { TY_ENUMERATOR, "to_s",            0,   0, BF_ANY,      TY_STRING,      BOPE_TEMPLATE, "sp_enum_to_s($r)" },
 
   /* Time: the result kinds of the calls whose arms render more than the
      receiver (emitted in emit_value_recv_call). Time - Time and Time - poly

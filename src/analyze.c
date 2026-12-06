@@ -16871,31 +16871,6 @@ static int desugar_enum_method_recv(Compiler *c) {
         "sort", "reduce", "inject", "tally", "to_h", "uniq", "reverse",
         "find_index", "index", "join", "compact", "zip", NULL };
       for (int t = 0; term[t]; t++) if (sp_streq(nm, term[t])) { enum_terminal = 1; break; }
-      /* bare `first` returns the single first element, which the materialized
-         enumerator does not lower natively (only the counted first(n) does),
-         so it delegates through the element array too (#2994) */
-      /* bare `first` is `take(1)[0]`: the counted take lowers natively and
-         stops after one element, so an infinite enumerator answers (#3756) */
-      if (sp_streq(nm, "first")) {
-        int fa = nt_ref(nt, id, "arguments"); int fac = 0;
-        if (fa >= 0) nt_arr(nt, fa, "arguments", &fac);
-        if (fac == 0 && rt == TY_ENUMERATOR) {
-          int one = nt_new_node(nt, "IntegerNode");
-          nt_node_set_int(nt, one, "value", 1);
-          int targs = ast_args(nt, &one, 1);
-          if (an_interpose_recv_call(c, id, "take", targs) < 0) continue;
-          int zero = nt_new_node(nt, "IntegerNode");
-          nt_node_set_int(nt, zero, "value", 0);
-          int zargs = ast_args(nt, &zero, 1);
-          nt_node_set_str(nt, id, "name", "[]");
-          nt_node_set_ref(nt, id, "arguments", zargs);
-          comp_grow_node_arrays(c);
-          c->nscope[one] = c->nscope[id]; c->nscope[targs] = c->nscope[id];
-          c->nscope[zero] = c->nscope[id]; c->nscope[zargs] = c->nscope[id];
-          changed = 1;
-          continue;
-        }
-      }
     }
     /* The block of sort / min / max / minmax compares two of an index
        enumerator's [element, index] pairs, not an element and its index, so

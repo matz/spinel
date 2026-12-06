@@ -208,6 +208,8 @@ sp_PolyArray *sp_aseq_last_n(sp_Enumerator *e, sp_RbVal n);
 sp_bool sp_aseq_eq(sp_Enumerator *a, sp_Enumerator *b);
 sp_int sp_aseq_hash(sp_Enumerator *e);
 const char *sp_aseq_inspect(sp_Enumerator *e);
+sp_RbVal sp_enum_first(sp_Enumerator *e);
+const char *sp_enum_to_s(sp_Enumerator *e);
 
 /* Chain and Product implement Enumerable without external cursor methods. */
 static inline sp_bool sp_enum_has_external_cursor(const sp_Enumerator *e) {

@@ -69,12 +69,29 @@ end
 # with a require replaced by a comment silently does not run.
 $missing = 0
 
-def top_level_start?(line)
-  return false if line.length == 0
-  c = line[0]
-  return false if c == " " || c == "\t" || c == "#" || c == "}" || c == ")" || c == "]" || c == "."
-  return false if line == "end" || line.start_with?("end ", "end.", "end)")
-  true
+def indent_of(line)
+  n = 0
+  n += 1 while n < line.length && line[n] == " "
+  n
+end
+
+def body_reopen(line)
+  s = line.strip
+  return nil if !(s.start_with?("class ") || s.start_with?("module "))
+  return nil if s.end_with?(" end") || s.include?("; end")
+  return s if s.start_with?("class <<")
+  i = s.index(" < ")
+  i ? s[0, i] : s
+end
+
+# Not for a body inside an if, a def or a block: closing it there would not reach the top level.
+def class_chain?(indents, ind)
+  k = 0
+  while k < indents.length
+    return false if indents[k] != 2 * k
+    k += 1
+  end
+  ind == 2 * indents.length
 end
 
 def inline(real, from, out, seen)
@@ -87,24 +104,35 @@ def inline(real, from, out, seen)
   end
   out.push("# >>> " + real)
   text = File.read(real)
-  top = out.length
+  open_indents = []
+  open_reopens = []
   text.split("\n").each { |line|
     t = require_target(line)
-    if t.length > 0 && line.start_with?(" ", "\t")
+    ind = indent_of(line)
+    if t.length > 0 && open_indents.length > 0 && class_chain?(open_indents, ind)
       # Not in place: Ruby loads it at the top level, and a reopened `class A` inside `class A` would be A::A.
-      hoisted = []
-      inline(resolve(real, t), real, hoisted, seen)
+      k = open_indents.length - 1
+      while k >= 0
+        out.push(" " * open_indents[k] + "end")
+        k -= 1
+      end
+      inline(resolve(real, t), real, out, seen)
       k = 0
-      while k < hoisted.length
-        out.insert(top + k, hoisted[k])
+      while k < open_indents.length
+        out.push(" " * open_indents[k] + open_reopens[k])
         k += 1
       end
-      top += hoisted.length
     elsif t.length > 0
       inline(resolve(real, t), real, out, seen)
-      top = out.length
     else
-      top = out.length if top_level_start?(line)
+      r = body_reopen(line)
+      if r
+        open_indents.push(ind)
+        open_reopens.push(r)
+      elsif open_indents.length > 0 && ind == open_indents[open_indents.length - 1] && line.strip == "end"
+        open_indents.pop
+        open_reopens.pop
+      end
       out.push(line)
     end
   }

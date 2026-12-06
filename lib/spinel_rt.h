@@ -4657,6 +4657,8 @@ sp_IntArray *sp_MatchData_byteoffset_poly(sp_MatchData *m, sp_RbVal k);
 const char *sp_MatchData_match_poly(sp_MatchData *m, sp_RbVal k);
 sp_RbVal sp_poly_tilde(sp_RbVal v, sp_RbVal lastline);
 sp_PolyArray *sp_poly_deconstruct_call(sp_RbVal v);
+/* Append the groups a Range selects, from either a native or a boxed selector. */
+void sp_MatchData_values_at_range(sp_PolyArray *out, sp_MatchData *m, sp_Range range);
 /* MatchData#values_at's one boxed argument, a Range or a group, pushed onto
    out (sp_poly_cold.c) */
 void sp_MatchData_values_at_push(sp_PolyArray *out, sp_MatchData *m, sp_RbVal k);

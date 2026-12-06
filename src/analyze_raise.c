@@ -198,10 +198,7 @@ static int rf_float_lit(const NodeTable *nt, int id, double *out) {
 /* Is a builtin integer binary op (+, -, *, /, %, >>, etc.) provably non-raising
    on two non-nil TY_INT operands, accounting for --int-overflow=raise|wrap? */
 static int rf_int_binop_may_raise(const NodeTable *nt, const char *nm, int recv, int arg) {
-  if (sp_streq(nm, "==") || sp_streq(nm, "!=") || sp_streq(nm, "<") || sp_streq(nm, ">") ||
-      sp_streq(nm, "<=") || sp_streq(nm, ">=") || sp_streq(nm, "<=>") ||
-      sp_streq(nm, "&") || sp_streq(nm, "|") || sp_streq(nm, "^"))
-    return 0;
+  if (bop_no_raise(TY_INT, nm, 1, TY_INT)) return 0;
   if (sp_streq(nm, "+") || sp_streq(nm, "-") || sp_streq(nm, "*")) {
     if (g_wrap_mode) return 0;
     long long a = 0, b = 0;
@@ -231,11 +228,8 @@ static int rf_int_binop_may_raise(const NodeTable *nt, const char *nm, int recv,
 
 /* Is a builtin float (or mixed int/float) binary op provably non-raising
    on two non-nil numeric operands? */
-static int rf_float_binop_may_raise(const NodeTable *nt, const char *nm, int arg) {
-  if (sp_streq(nm, "+") || sp_streq(nm, "-") || sp_streq(nm, "*") || sp_streq(nm, "/") ||
-      sp_streq(nm, "<") || sp_streq(nm, ">") || sp_streq(nm, "<=") || sp_streq(nm, ">=") ||
-      sp_streq(nm, "==") || sp_streq(nm, "!="))
-    return 0;
+static int rf_float_binop_may_raise(const NodeTable *nt, TyKind rt, const char *nm, TyKind at, int arg) {
+  if (bop_no_raise(rt, nm, 1, at)) return 0;
   if (sp_streq(nm, "%")) {
     long long bi = 0; double bf = 0.0;
     if (rf_small_int_lit(nt, arg, &bi)) return bi == 0;
@@ -260,14 +254,10 @@ static int rf_builtin_call_may_raise(RF *f, int id, const char *nm, int recv, in
 
   /* 0-arg pure predicates / unary ops */
   if (argc == 0) {
-    if (sp_streq(nm, "!")) return 0;
-    if (sp_streq(nm, "nil?")) return 0;
+    if (bop_no_raise(BOP_ANY_RECV, nm, 0, TY_UNKNOWN)) return 0;
     if (rf_may_nil(c, recv, rr)) return 1;
     if (rt == TY_INT) {
-      if (sp_streq(nm, "+@") || sp_streq(nm, "~") || sp_streq(nm, "even?") ||
-          sp_streq(nm, "odd?") || sp_streq(nm, "zero?") || sp_streq(nm, "positive?") ||
-          sp_streq(nm, "negative?") || sp_streq(nm, "to_i") || sp_streq(nm, "to_f"))
-        return 0;
+      if (bop_no_raise(TY_INT, nm, 0, TY_UNKNOWN)) return 0;
       if (sp_streq(nm, "-@") || sp_streq(nm, "abs") || sp_streq(nm, "succ") ||
           sp_streq(nm, "next") || sp_streq(nm, "pred")) {
         if (g_wrap_mode) return 0;
@@ -277,20 +267,16 @@ static int rf_builtin_call_may_raise(RF *f, int id, const char *nm, int recv, in
       return 1;
     }
     if (rt == TY_FLOAT) {
-      if (sp_streq(nm, "-@") || sp_streq(nm, "+@") || sp_streq(nm, "abs") ||
-          sp_streq(nm, "zero?") || sp_streq(nm, "positive?") || sp_streq(nm, "negative?") ||
-          sp_streq(nm, "nan?") || sp_streq(nm, "infinite?") || sp_streq(nm, "finite?") ||
-          sp_streq(nm, "to_f"))
-        return 0;
+      if (bop_no_raise(TY_FLOAT, nm, 0, TY_UNKNOWN)) return 0;
       return 1;
     }
     if ((ty_is_string(rt)) &&
         nt_kind(nt, recv) == NK_StringNode &&
-        (is_len_alias(nm) || sp_streq(nm, "bytesize") || sp_streq(nm, "empty?")))
+        bop_no_raise(TY_STRING, nm, 0, TY_UNKNOWN))
       return 0;
     if ((ty_is_array(rt) || ty_is_obj_array(rt)) &&
         nt_kind(nt, recv) == NK_ArrayNode &&
-        (is_len_alias(nm) || sp_streq(nm, "empty?")))
+        bop_no_raise(BOP_ANY_ARRAY, nm, 0, TY_UNKNOWN))
       return 0;
     return 1;
   }
@@ -300,15 +286,12 @@ static int rf_builtin_call_may_raise(RF *f, int id, const char *nm, int recv, in
     Repr ar = repr_of(c, argv[0]);
     if (ar.kind == RK_NONE || ar.kind == RK_BOXED || ar.big) return 1;
     TyKind at = ar.as_ty;
-    if ((sp_streq(nm, "==") || sp_streq(nm, "!=")) &&
-        (rt == TY_INT || rt == TY_FLOAT || rt == TY_BOOL || rt == TY_SYMBOL || rt == TY_NIL) &&
-        (at == TY_INT || at == TY_FLOAT || at == TY_BOOL || at == TY_SYMBOL || at == TY_NIL))
-      return 0;
+    if (bop_no_raise(rt, nm, 1, at) & BOPF_NO_RAISE_NILOK) return 0;
     if (rf_may_nil(c, recv, rr) || rf_may_nil(c, argv[0], ar)) return 1;
     if (rt == TY_INT && at == TY_INT)
       return rf_int_binop_may_raise(nt, nm, recv, argv[0]);
     if ((ty_is_int_or_float(rt)) && (ty_is_int_or_float(at)))
-      return rf_float_binop_may_raise(nt, nm, argv[0]);
+      return rf_float_binop_may_raise(nt, rt, nm, at, argv[0]);
     return 1;
   }
 
@@ -574,7 +557,7 @@ static int rf_local_op_write(RF *f, int from_scope, int id, int in_block, int de
   if (lr.as_ty == TY_INT && vr.as_ty == TY_INT)
     return rf_int_binop_may_raise(nt, op, -1, val);
   if (lr.as_ty == TY_FLOAT && (ty_is_int_or_float(vr.as_ty)))
-    return rf_float_binop_may_raise(nt, op, val);
+    return rf_float_binop_may_raise(nt, TY_FLOAT, op, vr.as_ty, val);
   return 1;
 }
 

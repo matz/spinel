@@ -684,6 +684,10 @@ static const BuiltinOp bop_rows[] = {
      codegen emits one, so such a name has its codegen rows and a wider
      BOPE_NONE row after them. */
 #define CX_NUM  (BOP_K(TY_COMPLEX) | BOP_K(TY_INT) | BOP_K(TY_FLOAT) | BOP_K(TY_RATIONAL) | BOP_K(TY_POLY))
+/* The operand kinds of the operators analyze_raise.c reads as non-raising (BOPF_NO_RAISE): numbers, and the
+   scalars an == compares */
+#define BOPK_NUMERIC  (BOP_K(TY_INT) | BOP_K(TY_FLOAT))
+#define BOPK_SCALAR5  (BOP_K(TY_INT) | BOP_K(TY_FLOAT) | BOP_K(TY_BOOL) | BOP_K(TY_SYMBOL) | BOP_K(TY_NIL))
 /* the TypeError names the operand as CRuby does (sp_cmperr_desc): a
    special constant (nil, true, false, an Integer, a Float, a Symbol) by its
    inspect, anything else by its class */
@@ -2215,8 +2219,8 @@ static const BuiltinOp bop_rows[] = {
   /* a receiver that can be nil answers as nil does: "" / "nil" / 0.0 / 0 */
   { TY_INT,   "to_s",        0,   0, BF_ANY,      TY_STRING,      BOPE_TEMPLATE, "sp_int_opt_to_s($N)" },
   { TY_INT,   "inspect",     0, 127, BF_ANY,      TY_STRING,      BOPE_TEMPLATE, "sp_int_opt_inspect($N)" },
-  { TY_INT,   "to_f",        0, 127, BF_ANY,      TY_FLOAT,       BOPE_TEMPLATE, "({ sp_oint _t$t = $N; _t$t.nil ? 0.0 : (sp_float)_t$t.v; })" },  /* #4070 */
-  { TY_INT,   "to_i",        0,   0, BF_ANY,      TY_INT,         BOPE_TEMPLATE, "({ sp_oint _t$t = $N; _t$t.nil ? (sp_int)0 : _t$t.v; })" },
+  { TY_INT,   "to_f",        0, 127, BF_ANY,      TY_FLOAT,       BOPE_TEMPLATE, "({ sp_oint _t$t = $N; _t$t.nil ? 0.0 : (sp_float)_t$t.v; })", 0, 0, BOPF_NO_RAISE },  /* #4070 */
+  { TY_INT,   "to_i",        0,   0, BF_ANY,      TY_INT,         BOPE_TEMPLATE, "({ sp_oint _t$t = $N; _t$t.nil ? (sp_int)0 : _t$t.v; })", 0, 0, BOPF_NO_RAISE },
   { TY_INT,   "abs",         0, 127, BF_ANY,      TY_INT,         BOPE_TEMPLATE, "sp_int_abs($r)" },
   /* -@ itself dup clone freeze answer the receiver's own value, which
      nothing emits a call for: the rows state its kind */
@@ -2258,11 +2262,27 @@ static const BuiltinOp bop_rows[] = {
   { TY_INT,   "allbits?",    1,   1, BF_ANY,      TY_BOOL,        BOPE_NONE },
   { TY_INT,   "anybits?",    1,   1, BF_ANY,      TY_BOOL,        BOPE_NONE },
   { TY_INT,   "nobits?",     1,   1, BF_ANY,      TY_BOOL,        BOPE_NONE },
-  { TY_INT,   "even?",       0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "(($r) % 2 == 0)" },
-  { TY_INT,   "odd?",        0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "(($r) % 2 != 0)" },
-  { TY_INT,   "zero?",       0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "(($r) == 0)" },
-  { TY_INT,   "positive?",   0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "(($r) > 0)" },
-  { TY_INT,   "negative?",   0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "(($r) < 0)" },
+  { TY_INT,   "even?",       0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "(($r) % 2 == 0)", 0, 0, BOPF_NO_RAISE },
+  { TY_INT,   "odd?",        0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "(($r) % 2 != 0)", 0, 0, BOPF_NO_RAISE },
+  { TY_INT,   "zero?",       0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "(($r) == 0)", 0, 0, BOPF_NO_RAISE },
+  { TY_INT,   "positive?",   0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "(($r) > 0)", 0, 0, BOPF_NO_RAISE },
+  { TY_INT,   "negative?",   0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "(($r) < 0)", 0, 0, BOPF_NO_RAISE },
+  { TY_INT, "+@", 0, 0, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, 0, 0, BOPF_NO_RAISE },
+  { TY_INT, "~", 0, 0, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, 0, 0, BOPF_NO_RAISE },
+  { TY_INT, "==", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOPK_SCALAR5, 0, BOPF_NO_RAISE_NILOK },
+  { TY_INT, "!=", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOPK_SCALAR5, 0, BOPF_NO_RAISE_NILOK },
+  { TY_INT, "<", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOPK_NUMERIC, 0, BOPF_NO_RAISE },
+  { TY_INT, ">", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOPK_NUMERIC, 0, BOPF_NO_RAISE },
+  { TY_INT, "<=", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOPK_NUMERIC, 0, BOPF_NO_RAISE },
+  { TY_INT, ">=", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOPK_NUMERIC, 0, BOPF_NO_RAISE },
+  { TY_INT, "<=>", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOP_K(TY_INT), 0, BOPF_NO_RAISE },
+  { TY_INT, "&", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOP_K(TY_INT), 0, BOPF_NO_RAISE },
+  { TY_INT, "|", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOP_K(TY_INT), 0, BOPF_NO_RAISE },
+  { TY_INT, "^", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOP_K(TY_INT), 0, BOPF_NO_RAISE },
+  { TY_INT, "+", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOP_K(TY_FLOAT), 0, BOPF_NO_RAISE },
+  { TY_INT, "-", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOP_K(TY_FLOAT), 0, BOPF_NO_RAISE },
+  { TY_INT, "*", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOP_K(TY_FLOAT), 0, BOPF_NO_RAISE },
+  { TY_INT, "/", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOP_K(TY_FLOAT), 0, BOPF_NO_RAISE },
   { TY_INT,   "integer?",    0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "((void)($r), TRUE)" },
   { TY_INT,   "finite?",     0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "((void)($r), TRUE)" },
   { TY_INT,   "real?",       0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "((void)($r), TRUE)" },
@@ -2329,12 +2349,12 @@ static const BuiltinOp bop_rows[] = {
   { TY_FLOAT, "i",           0, 127, BF_ANY,      TY_COMPLEX,     BOPE_TEMPLATE, "((sp_Complex){0.0, ($r), 2})" },
   { TY_FLOAT, "coerce",      1,   1, BF_ANY,      TY_FLOAT_ARRAY, BOPE_NONE },  /* [Float(other), self] */
   { TY_FLOAT, "divmod",      1,   1, BF_ANY,      TY_POLY_ARRAY,  BOPE_NONE },  /* [Integer, Float] */
-  { TY_FLOAT, "infinite?",   0, 127, BF_ANY,      TY_INT,         BOPE_TEMPLATE, "({ sp_float _t$t = ($r); isinf(_t$t) ? sp_oint_of(_t$t > 0 ? 1LL : -1LL) : sp_oint_nil(); })" },  /* nil / 1 / -1 (an sp_oint) */
-  { TY_FLOAT, "nan?",        0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "(isnan($r) != 0)" },
-  { TY_FLOAT, "finite?",     0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "(isfinite($r) != 0)" },
-  { TY_FLOAT, "positive?",   0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "(($r) > 0)" },
-  { TY_FLOAT, "negative?",   0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "(($r) < 0)" },
-  { TY_FLOAT, "zero?",       0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "(($r) == 0.0)" },
+  { TY_FLOAT, "infinite?",   0, 127, BF_ANY,      TY_INT,         BOPE_TEMPLATE, "({ sp_float _t$t = ($r); isinf(_t$t) ? sp_oint_of(_t$t > 0 ? 1LL : -1LL) : sp_oint_nil(); })", 0, 0, BOPF_NO_RAISE },  /* nil / 1 / -1 (an sp_oint) */
+  { TY_FLOAT, "nan?",        0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "(isnan($r) != 0)", 0, 0, BOPF_NO_RAISE },
+  { TY_FLOAT, "finite?",     0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "(isfinite($r) != 0)", 0, 0, BOPF_NO_RAISE },
+  { TY_FLOAT, "positive?",   0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "(($r) > 0)", 0, 0, BOPF_NO_RAISE },
+  { TY_FLOAT, "negative?",   0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "(($r) < 0)", 0, 0, BOPF_NO_RAISE },
+  { TY_FLOAT, "zero?",       0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "(($r) == 0.0)", 0, 0, BOPF_NO_RAISE },
   { TY_FLOAT, "integer?",    0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "((void)($r), FALSE)" },
   { TY_FLOAT, "real?",       0, 127, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "((void)($r), TRUE)" },
   { TY_FLOAT, "nonzero?",    0, 127, BF_ANY,      TY_POLY,        BOPE_TEMPLATE, "({ sp_float _t$t = ($r); _t$t != 0.0 ? sp_box_float(_t$t) : sp_box_nil(); })" },  /* self or nil */
@@ -2345,9 +2365,9 @@ static const BuiltinOp bop_rows[] = {
   { TY_FLOAT, "conjugate",   0, 127, BF_ANY,      TY_FLOAT,       BOPE_TEMPLATE, "($r)" },
   { TY_FLOAT, "next_float",  0, 127, BF_ANY,      TY_FLOAT,       BOPE_TEMPLATE, "nextafter($r, INFINITY)" },
   { TY_FLOAT, "prev_float",  0, 127, BF_ANY,      TY_FLOAT,       BOPE_TEMPLATE, "nextafter($r, -INFINITY)" },
-  { TY_FLOAT, "abs",         0, 127, BF_ANY,      TY_FLOAT,       BOPE_TEMPLATE, "fabs($r)" },
+  { TY_FLOAT, "abs",         0, 127, BF_ANY,      TY_FLOAT,       BOPE_TEMPLATE, "fabs($r)", 0, 0, BOPF_NO_RAISE },
   /* as Integer's -@ itself dup clone freeze above */
-  { TY_FLOAT, "-@",          0,   0, BF_ANY,      TY_FLOAT,       BOPE_NONE },
+  { TY_FLOAT, "-@",          0,   0, BF_ANY,      TY_FLOAT,       BOPE_NONE, NULL, 0, 0, BOPF_NO_RAISE },
   { TY_FLOAT, "itself",      0,   0, BF_ANY,      TY_FLOAT,       BOPE_NONE },
   { TY_FLOAT, "dup",         0,   0, BF_ANY,      TY_FLOAT,       BOPE_NONE },
   { TY_FLOAT, "clone",       0,   0, BF_ANY,      TY_FLOAT,       BOPE_NONE, NULL, 0, 0, BOPF_KEYWORDS },
@@ -2357,7 +2377,26 @@ static const BuiltinOp bop_rows[] = {
   { TY_FLOAT, "modulo",      0, 127, BF_ANY,      TY_FLOAT,       BOPE_NONE },
   { TY_FLOAT, "remainder",   1,   1, BF_ANY,      TY_FLOAT,       BOPE_TEMPLATE, "sp_fremainder($r, $F0)" },
   { TY_FLOAT, "remainder",   0, 127, BF_ANY,      TY_FLOAT,       BOPE_NONE },
-  { TY_FLOAT, "to_f",        0, 127, BF_ANY,      TY_FLOAT,       BOPE_TEMPLATE, "({ sp_ofloat _t$t = $N; _t$t.nil ? 0.0 : _t$t.v; })" },
+  { TY_FLOAT, "to_f",        0, 127, BF_ANY,      TY_FLOAT,       BOPE_TEMPLATE, "({ sp_ofloat _t$t = $N; _t$t.nil ? 0.0 : _t$t.v; })", 0, 0, BOPF_NO_RAISE },
+  { TY_FLOAT, "+@", 0, 0, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, 0, 0, BOPF_NO_RAISE },
+  { TY_FLOAT, "==", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOPK_SCALAR5, 0, BOPF_NO_RAISE_NILOK },
+  { TY_FLOAT, "!=", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOPK_SCALAR5, 0, BOPF_NO_RAISE_NILOK },
+  { TY_FLOAT, "+", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOPK_NUMERIC, 0, BOPF_NO_RAISE },
+  { TY_FLOAT, "-", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOPK_NUMERIC, 0, BOPF_NO_RAISE },
+  { TY_FLOAT, "*", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOPK_NUMERIC, 0, BOPF_NO_RAISE },
+  { TY_FLOAT, "/", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOPK_NUMERIC, 0, BOPF_NO_RAISE },
+  { TY_FLOAT, "<", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOPK_NUMERIC, 0, BOPF_NO_RAISE },
+  { TY_FLOAT, ">", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOPK_NUMERIC, 0, BOPF_NO_RAISE },
+  { TY_FLOAT, "<=", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOPK_NUMERIC, 0, BOPF_NO_RAISE },
+  { TY_FLOAT, ">=", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOPK_NUMERIC, 0, BOPF_NO_RAISE },
+  { TY_BOOL, "==", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOPK_SCALAR5, 0, BOPF_NO_RAISE_NILOK },
+  { TY_BOOL, "!=", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOPK_SCALAR5, 0, BOPF_NO_RAISE_NILOK },
+  { TY_SYMBOL, "==", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOPK_SCALAR5, 0, BOPF_NO_RAISE_NILOK },
+  { TY_SYMBOL, "!=", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOPK_SCALAR5, 0, BOPF_NO_RAISE_NILOK },
+  { TY_NIL, "==", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOPK_SCALAR5, 0, BOPF_NO_RAISE_NILOK },
+  { TY_NIL, "!=", 1, 1, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, BOPK_SCALAR5, 0, BOPF_NO_RAISE_NILOK },
+  { BOP_ANY_RECV, "!", 0, 0, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, 0, 0, BOPF_NO_RAISE_NILOK },
+  { BOP_ANY_RECV, "nil?", 0, 0, BF_ANY, TY_UNKNOWN, BOPE_NONE, NULL, 0, 0, BOPF_NO_RAISE_NILOK },
   { TY_FLOAT, "imag",        0, 127, BF_ANY,      TY_INT,         BOPE_TEMPLATE, "((void)($r), (sp_int)0)" },
   { TY_FLOAT, "imaginary",   0, 127, BF_ANY,      TY_INT,         BOPE_TEMPLATE, "((void)($r), (sp_int)0)" },
   { TY_FLOAT, "rect",        0, 127, BF_ANY,      TY_POLY_ARRAY,  BOPE_TEMPLATE, "({ sp_PolyArray *_t$t = sp_PolyArray_new(); SP_GC_ROOT(_t$t); sp_PolyArray_push(_t$t, sp_box_float($r)); sp_PolyArray_push(_t$t, sp_box_int(0)); _t$t; })" },
@@ -2465,7 +2504,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_STRING, "hex",             0, 127, BF_ANY,      TY_INT,        BOPE_NONE },
   { TY_STRING, "ord",             0,   0, BF_ANY,      TY_INT,        BOPE_TEMPLATE, "sp_str_ord($r)", 0 },
   { TY_STRING, "ord",             0, 127, BF_ANY,      TY_INT,        BOPE_NONE },
-  { TY_STRING, "bytesize",        0, 127, BF_ANY,      TY_INT,        BOPE_TEMPLATE, "sp_str_bytesize_m($r)", 0 },
+  { TY_STRING, "bytesize",        0, 127, BF_ANY,      TY_INT,        BOPE_TEMPLATE, "sp_str_bytesize_m($r)", 0, 0, BOPF_NO_RAISE },
   { TY_STRING, "setbyte",         0, 127, BF_ANY,      TY_INT,        BOPE_NONE },
   { TY_STRING, "getbyte",         0, 127, BF_ANY,      TY_INT,        BOPE_NONE },
   { TY_STRING, "sum",             0,   0, BF_ANY,      TY_INT,        BOPE_TEMPLATE, "({ const char *_t$t = $r; sp_int _t$u = 16; sp_str_sum_bits(_t$t, _t$u); })", 0, 0, BOPF_WALKS_RECV },
@@ -2566,7 +2605,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_STRING, "to_sym",          0, 127, BF_ANY,      TY_SYMBOL,     BOPE_TEMPLATE, "({ const char *_t$t = sp_nil_recv_named($r, \"to_sym\"); sp_sym_intern_n(_t$t, sp_str_byte_len(_t$t)); })", 0, 0, BOPF_WALKS_RECV },  /* as intern */
   { TY_STRING, "to_s",            0, 127, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "({ const char *_t$t = $r; _t$t ? _t$t : sp_str_frozen_empty; })", 0, 0, BOPF_SELF_EXACT | BOPF_BOXED },
   { TY_STRING, "to_str",          0, 127, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "({ const char *_t$t = $r; if (!_t$t) sp_nil_recv(\"to_str\"); _t$t; })", 0, 0, BOPF_SELF_EXACT },
-  { TY_STRING, "empty?",          0, 127, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "sp_str_empty_p($r)", 0 },
+  { TY_STRING, "empty?",          0, 127, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "sp_str_empty_p($r)", 0, 0, BOPF_NO_RAISE },
   { TY_STRING, "include?",        1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "sp_str_include($r, $s0)", 0, 0, BOPF_BOXED | BOPF_WALKS_RECV },
   { TY_STRING, "start_with?",     2, 127, BF_ANY,      TY_BOOL,       BOPE_STR_AFFIX_ANY, NULL, 0 },
   { TY_STRING, "start_with?",     0,   0, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "((void)($r), (sp_bool)0)", 0 },
@@ -2606,8 +2645,8 @@ static const BuiltinOp bop_rows[] = {
   { TY_STRING, ">=",                  1,   1, BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_ARGS_BUILTIN },
   { TY_STRING, "between?",            2,   2, BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_ARGS_BUILTIN },
   { TY_STRING, "hash",                0,   0, BF_ANY,      TY_UNKNOWN,    BOPE_NONE },
-  { TY_STRING, "length",              0,   0, BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_WALKS_RECV },
-  { TY_STRING, "size",                0,   0, BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_WALKS_RECV },
+  { TY_STRING, "length",              0,   0, BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_WALKS_RECV | BOPF_NO_RAISE },
+  { TY_STRING, "size",                0,   0, BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_WALKS_RECV | BOPF_NO_RAISE },
   { TY_STRING, "dup",                 0,   0, BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_COPY_CLASS },
   { TY_STRING, "clone",               0,   0, BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_COPY_CLASS | BOPF_KEYWORDS },
   { TY_STRING, "freeze",              0,   0, BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_SELF },
@@ -2924,8 +2963,8 @@ static const BuiltinOp bop_rows[] = {
   { BOP_ANY_ARRAY, "bsearch",               0, 127, BF_REQUIRED, BOPR_ELEM,     BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },  /* element or nil */
   { BOP_ANY_ARRAY, "bsearch_index",         0, 127, BF_REQUIRED, TY_INT,        BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },  /* index, or nil */
   { BOP_ANY_ARRAY, "at",                    1,   1, BF_ANY,      BOPR_ELEM,     BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },  /* like [i] */
-  { BOP_ANY_ARRAY, "length",                0, 127, BF_ANY,      TY_INT,        BOPE_NONE },
-  { BOP_ANY_ARRAY, "size",                  0, 127, BF_ANY,      TY_INT,        BOPE_NONE },
+  { BOP_ANY_ARRAY, "length",                0, 127, BF_ANY,      TY_INT,        BOPE_NONE, NULL, 0, 0, BOPF_NO_RAISE },
+  { BOP_ANY_ARRAY, "size",                  0, 127, BF_ANY,      TY_INT,        BOPE_NONE, NULL, 0, 0, BOPF_NO_RAISE },
   { BOP_ANY_ARRAY, "count",                 0, 127, BF_ANY,      TY_INT,        BOPE_NONE },
   { BOP_ANY_ARRAY, "first",                 1,   1, BF_ANY,      BOPR_SELF,     BOPE_TEMPLATE, "({ sp_int _t$t = $i0; if (_t$t < 0) sp_raise_cls(\"ArgumentError\", \"negative array size\"); sp_$AArray_slice($r, 0, _t$t); })", 0, 0, BOPF_KEEP_ELEMS },  /* first(n)/last(n): a subarray */
   { BOP_ANY_ARRAY, "last",                  1,   1, BF_ANY,      BOPR_SELF,     BOPE_TEMPLATE, "({ sp_int _t$t = $i0; if (_t$t < 0) sp_raise_cls(\"ArgumentError\", \"negative array size\"); sp_$AArray_slice($r, -_t$t, _t$t); })", 0, 0, BOPF_KEEP_ELEMS },
@@ -2949,7 +2988,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_POLY, "pack",                       2,   2, BF_ANY,      TY_POLY,       BOPE_ARRAY_PACK_BUFFER, NULL, 0, 0, BOPF_KEYWORDS },
   { BOP_ANY_ARRAY, "inspect",               0, 127, BF_ANY,      TY_STRING,     BOPE_NONE },
   { BOP_ANY_ARRAY, "to_s",                  0, 127, BF_ANY,      TY_STRING,     BOPE_NONE },
-  { BOP_ANY_ARRAY, "empty?",                0, 127, BF_ANY,      TY_BOOL,       BOPE_NONE },
+  { BOP_ANY_ARRAY, "empty?",                0, 127, BF_ANY,      TY_BOOL,       BOPE_NONE, NULL, 0, 0, BOPF_NO_RAISE },
   { BOP_ANY_ARRAY, "include?",              0, 127, BF_ANY,      TY_BOOL,       BOPE_NONE },
   { BOP_ANY_ARRAY, "frozen?",               0, 127, BF_ANY,      TY_BOOL,       BOPE_NONE },
   { BOP_ANY_ARRAY, "all?",                  0,   1, BF_ANY,      TY_BOOL,       BOPE_NONE },
@@ -3615,6 +3654,21 @@ static int bop_key_first(TyKind rt, const char *name) {
   }
   return lo;
 }
+/* The no-raise flags of the rows of kind rt for `name` that fit argc and whose first-argument kinds hold argk
+   (TY_UNKNOWN when there is no argument). */
+unsigned bop_no_raise(TyKind rt, const char *name, int argc, TyKind argk) {
+  unsigned fl = 0;
+  if (!name) return 0;
+  for (int i = bop_key_first(rt, name); i < BOP_NROWS; i++) {
+    const BuiltinOp *r = &bop_rows[bop_index[i]];
+    if (bop_cmp_key(rt, name, r) != 0) break;
+    if (!bop_row_fits(r, argc, 0)) continue;
+    if (r->arg0 && (argc < 1 || !(r->arg0 & BOP_K(argk)))) continue;
+    fl |= r->flags & (BOPF_NO_RAISE | BOPF_NO_RAISE_NILOK);
+  }
+  return fl;
+}
+
 const BuiltinOp *bop_find_stage(TyKind rt, const char *name, int argc, int has_block, int spread,
                                 BopArgKind arg_of, const void *ud, int stage) {
   if (!name) return NULL;

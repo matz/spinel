@@ -445,6 +445,12 @@ typedef struct BuiltinOp {
 /* The row's C emitter returns a native String handle (sp_String *) while its
    Ruby result type (`result`) is TY_STRING. */
 #define BOPF_RET_HANDLE 33554432u
+/* The call raises nothing on an operand of a non-nil value (the first argument's kinds, when the row has
+   them, are the ones it holds for): analyze_raise.c reads it to leave out the exception frame. A fact that
+   depends on a value (an overflowing +, a literal divisor) stays in that analysis. */
+#define BOPF_NO_RAISE 67108864u
+/* The call raises nothing whatever its operands, a nil one included (== and !=, nil?, !). */
+#define BOPF_NO_RAISE_NILOK 134217728u
 
 static inline int bop_returns_handle(const BuiltinOp *op) {
   return op && (op->flags & BOPF_RET_HANDLE) != 0;
@@ -545,6 +551,9 @@ const BuiltinOp *bop_kernel_fn(const char *name, int argc, int has_block, int st
 const BuiltinOp *bop_kernel_fn_row(int i);
 /* The flags (BOPF_*) of the row of kind rt for `name`, 0 for none */
 unsigned bop_flags(TyKind rt, const char *name);
+/* BOPF_NO_RAISE / BOPF_NO_RAISE_NILOK of the rows of kind rt for `name` that take argc arguments and an
+   argk first argument (TY_UNKNOWN for none): 0 when no row says the call raises nothing */
+unsigned bop_no_raise(TyKind rt, const char *name, int argc, TyKind argk);
 /* Does `name` on `rt` walk its receiver (BOPF_WALKS_RECV, on any of its rows)? */
 int bop_walks_recv(TyKind rt, const char *name);
 /* Is there a row of `name` whose method takes no keywords in CRuby (a row

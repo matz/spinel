@@ -23985,13 +23985,66 @@ void emit_extend_guard_cond(Compiler *c, int cls, int mod, Buf *b) {
   else buf_puts(b, " && 0");
   if (cells != stack_cells) free(cells);
 }
-/* guard g (freed) or test t */
-static char *anc_guard_or(char *g, const char *t) {
-  size_t n = strlen(g) + strlen(t) + 7;
+/* Is guard s (n bytes) `(X)||(Y)`, as anc_guard_or writes one? X and Y
+   into x, xn, y and yn. */
+static int anc_guard_split(const char *s, size_t n, const char **x, size_t *xn, const char **y, size_t *yn) {
+  if (n < 8 || s[0] != '(' || s[n - 1] != ')') return 0;
+  size_t i = 0;
+  int d = 0;
+  for (; i < n; i++) {
+    if (s[i] == '(') d++;
+    else if (s[i] == ')' && --d == 0) break;
+  }
+  if (i + 4 >= n || s[i + 1] != '|' || s[i + 2] != '|' || s[i + 3] != '(') return 0;
+  size_t j = i + 3;
+  for (d = 0; j < n; j++) {
+    if (s[j] == '(') d++;
+    else if (s[j] == ')' && --d == 0) break;
+  }
+  if (j != n - 1) return 0;
+  *x = s + 1; *xn = i - 1;
+  *y = s + i + 4; *yn = n - 1 - (i + 4);
+  return 1;
+}
+/* Is test t among the tests guard g joins with `||`? */
+static int anc_guard_has(const char *g, size_t gn, const char *t, size_t tn) {
+  const char *x, *y;
+  size_t xn, yn;
+  if (anc_guard_split(g, gn, &x, &xn, &y, &yn)) return anc_guard_has(x, xn, t, tn) || anc_guard_has(y, yn, t, tn);
+  return gn == tn && !memcmp(g, t, tn);
+}
+/* How many of the tests guard t joins guard g has not (all: the number of
+   t's tests into *of) */
+static int anc_guard_news(const char *g, const char *t, size_t tn, int *of) {
+  const char *x, *y;
+  size_t xn, yn;
+  if (anc_guard_split(t, tn, &x, &xn, &y, &yn)) return anc_guard_news(g, x, xn, of) + anc_guard_news(g, y, yn, of);
+  (*of)++;
+  return !anc_guard_has(g, strlen(g), t, tn);
+}
+static char *anc_guard_or_text(char *g, const char *t, size_t tn) {
+  size_t n = strlen(g) + tn + 7;
   char *r = sp_xmalloc(n);
-  snprintf(r, n, "(%s)||(%s)", g, t);
+  snprintf(r, n, "(%s)||(%.*s)", g, (int)tn, t);
   free(g);
   return r;
+}
+/* ...guard g and each test of t's that g has not */
+static char *anc_guard_or_news(char *g, const char *t, size_t tn) {
+  const char *x, *y;
+  size_t xn, yn;
+  if (anc_guard_split(t, tn, &x, &xn, &y, &yn)) return anc_guard_or_news(anc_guard_or_news(g, x, xn), y, yn);
+  return anc_guard_has(g, strlen(g), t, tn) ? g : anc_guard_or_text(g, t, tn);
+}
+/* guard g (freed) or test t. A test g already has is not joined again:
+   two mixins of a module that bring the same modules hand on the same
+   tests, and the module's guard, with each of them twice, doubled per
+   level of such modules. */
+static char *anc_guard_or(char *g, const char *t) {
+  size_t tn = strlen(t);
+  int of = 0, news = anc_guard_news(g, t, tn, &of);
+  if (news == of) return anc_guard_or_text(g, t, tn);
+  return news ? anc_guard_or_news(g, t, tn) : g;
 }
 /* guard a and guard b, a new one (NULL: both NULL, a step under no
    condition) */

@@ -24142,6 +24142,7 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
         tv = ++g_tmp;
         buf_printf(b, "{ %s _t%d = ", vo ? "sp_oint" : c_type_name_h(vt, vh), tv); emit_hash_store_val(c, argv[1], rt, b);
         buf_puts(b, "; ");
+        if (!vo) { emit_gc_root_tmp_h(c, vt, vh, tv, b); buf_puts(b, " "); }
       }
       buf_puts(b, "if (sp_gc_is_frozen("); emit_expr(c, recv, b); buf_puts(b, ")) sp_raise_frozen_hash_at("); emit_expr(c, recv, b); buf_printf(b, ", %s);\n", hash_box_cls(rt));
       emit_indent(b, indent);

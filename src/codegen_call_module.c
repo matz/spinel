@@ -2052,8 +2052,8 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
           if (sym_ok) buf_printf(b, "_t%d.tag == SP_TAG_SYM ? sp_time_s_parse_sym(%s, sp_sym_to_s((sp_sym)_t%d.v.i)) : ", tv, tfn, tv);
           buf_printf(b, "%s(_t%d.tag == SP_TAG_NIL ? (const char *)0 : ", tfn, tv);
           if (sp_streq(tfn, "sp_time_s_httpdate"))
-            buf_printf(b, "(!sp_rbval_is_string(_t%d) && !sp_poly_is_strbuf(_t%d))"
-                          " ? (sp_raise_nomethod(sp_nomethod_msg(\"match?\", _t%d)), (const char *)0) : ", tv, tv, tv);
+            buf_printf(b, "!sp_rbval_is_string(_t%d)"
+                          " ? (sp_raise_nomethod(sp_nomethod_msg(\"match?\", _t%d)), (const char *)0) : ", tv, tv);
           buf_printf(b, "sp_poly_arg_str_chk(_t%d)); })", tv);
         }
         return 1;

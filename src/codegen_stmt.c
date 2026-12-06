@@ -1650,8 +1650,8 @@ int emit_boxed_to_s_handle(Compiler *c, int v, Buf *b) {
   int native = repr_native_call_handle(c, v);
   /* (to_s of a String subclass instance is a new String, #9968) */
   buf_printf(b, is_to_s_name(nt_str(nt, v, "name")) && program_has_strsub(c)
-                ? "sp_poly_is_strbuf(_t%d) ? sp_poly_to_s_strbuf(_t%d) : "
-                : "sp_poly_is_strbuf(_t%d) ? sp_poly_as_strbuf(_t%d) : ", t, t);
+                ? "sp_rbval_is_string(_t%d) ? sp_poly_to_s_strbuf(_t%d) : "
+                : "sp_rbval_is_string(_t%d) ? sp_poly_as_strbuf(_t%d) : ", t, t);
   int sn = nt_safe_nav(nt, v), sn_skip = g_sn_skip;
   if (sn) buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (sp_String *)NULL : ", t);
   if (!native) str_new_handle_open(b);
@@ -4025,7 +4025,7 @@ static int emit_poly_class_when_value(Compiler *c, int cond_id, const char *tmp,
     buf_printf(b, "(%s.tag == SP_TAG_INT || %s.tag == SP_TAG_BIGINT)", tmp, tmp);
   /* a mutable String boxes as its handle; a box with no handle is not one */
   else if (sp_streq(cn, "String"))
-    buf_printf(b, "(sp_rbval_is_string(%s) || (sp_poly_is_strbuf(%s) && %s.v.p))", tmp, tmp, tmp);
+    buf_printf(b, "sp_rbval_is_string(%s)", tmp);
   else if (sp_streq(cn, "Float"))
     buf_printf(b, "%s.tag == SP_TAG_FLT", tmp);
   else if (sp_streq(cn, "Symbol"))
@@ -5580,9 +5580,8 @@ static void emit_pm_elem_bind(Compiler *c, LocalVar *plv, const char *k, TyKind 
   else if (plv && repr_of_slot(c, plv).handle) {
     if (is_poly) {
       int te = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = %s; sp_poly_is_strbuf(_t%d) ? (sp_String *)_t%d.v.p : "
-                    "sp_rbval_is_string(_t%d) ? SP_STR_HDL(sp_rbval_string_bytes(_t%d)) : (sp_String *)NULL; })",
-                 te, gx, te, te, te, te);
+      buf_printf(b, "({ sp_RbVal _t%d = %s; sp_rbval_is_string(_t%d) ? (sp_String *)_t%d.v.p : (sp_String *)NULL; })",
+                 te, gx, te, te);
     }
     else buf_printf(b, "SP_STR_HDL(%s)", gx);
   }

@@ -2433,7 +2433,7 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
                                     " sp_penum_call1(_t%d, sp_box_int(sp_IntArray_get(_t%d, _t%d))); _t%d; })",
                    ta, walk, tv, name, ta, ti, ti, ta, ti, blk_tmp0, ta, ti, tv);
     }
-    buf_printf(b, "if (sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d)) { _t%d = ", tv, tv, tr);
+    buf_printf(b, "if (sp_rbval_is_string(_t%d)) { _t%d = ", tv, tr);
     if (ret == TY_POLY) buf_puts(b, lcall.p);
     else emit_unbox_text(c, ret, lcall.p, b);
     free(lcall.p);
@@ -5191,9 +5191,9 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
         snprintf(on, sizeof on, "_t%d", atmp[1]);
         if (atmp_ty[1] == TY_POLY) buf_puts(&offset, on);
         else emit_poly_temp_boxed(c, T, 1, on, &offset);
-        buf_printf(b, " if (sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d)) {"
+        buf_printf(b, " if (sp_rbval_is_string(_t%d)) {"
                       " sp_oint _t%d = sp_poly_str_index_from_val(_t%d, %s, %s, %d); _t%d = ",
-                   tv, tv, tsi, tv, ab5.p ? ab5.p : "sp_box_nil()", offset.p ? offset.p : "sp_box_nil()",
+                   tv, tsi, tv, ab5.p ? ab5.p : "sp_box_nil()", offset.p ? offset.p : "sp_box_nil()",
                    sp_streq(name, "rindex") ? 1 : 0, tr);
         free(offset.p);
         /* the result slot carries whatever the call was inferred as: a
@@ -5203,9 +5203,9 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
         buf_puts(b, "; break; }");
       }
       else {
-        buf_printf(b, " if (sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d)) {"
+        buf_printf(b, " if (sp_rbval_is_string(_t%d)) {"
                       " sp_oint _t%d = sp_poly_str_index_val(_t%d, %s, %d); _t%d = ",
-                   tv, tv, tsi, tv, ab5.p ? ab5.p : "sp_box_nil()",
+                   tv, tsi, tv, ab5.p ? ab5.p : "sp_box_nil()",
                    sp_streq(name, "rindex") ? 1 : 0, tr);
         if (ret == TY_INT) buf_printf(b, "%s_t%d%s", node_is_oint(c, id) ? "" : "sp_oint_arg(", tsi, node_is_oint(c, id) ? "" : ")");
         else buf_printf(b, "sp_box_oint(_t%d)", tsi);

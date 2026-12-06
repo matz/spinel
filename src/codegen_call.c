@@ -10670,7 +10670,7 @@ static void bi_generic_arity_raise(Compiler *c, const char *name, int rep, int t
    answers (File's rows stand for IO's methods too). */
 #define BI_GENERIC_OWNERS 64
 static void bi_generic_owner_test(const char *cls, const char *name, int tv, Buf *b) {
-  if (sp_streq(cls, "String")) buf_printf(b, "sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d)", tv, tv);
+  if (sp_streq(cls, "String")) buf_printf(b, "sp_rbval_is_string(_t%d)", tv);
   else if (sp_streq(cls, "Integer")) buf_printf(b, "_t%d.tag == SP_TAG_INT || _t%d.tag == SP_TAG_BIGINT", tv, tv);
   else if (sp_streq(cls, "Float")) buf_printf(b, "_t%d.tag == SP_TAG_FLT", tv);
   else if (sp_streq(cls, "Symbol")) buf_printf(b, "_t%d.tag == SP_TAG_SYM", tv);
@@ -11359,7 +11359,7 @@ static int emit_poly_boxed_shared_arg(Compiler *c, const PolyArgs *A, int k, Buf
   TyKind at = A->atmp_ty[k];
   if (!ty_is_string(at)) return 0;
   if (A->htmp && A->htmp[k]) {
-    buf_printf(pa, "sp_box_obj(_t%d, SP_BUILTIN_STRBUF)", A->htmp[k]);
+    buf_printf(pa, "sp_box_nullable_obj(_t%d, SP_BUILTIN_STRBUF)", A->htmp[k]);
     return 1;
   }
   int an = A->argv[k];
@@ -11371,7 +11371,7 @@ static int emit_poly_boxed_shared_arg(Compiler *c, const PolyArgs *A, int k, Buf
   if (poly_other_arg_runs(c, A->argv, A->pos_argc, A->kw ? A->kw->kwh : -1, k)) return 0;
   Buf sref; memset(&sref, 0, sizeof sref);
   if (!strbuf_slot_text(c, an, &sref)) return 0;
-  buf_printf(pa, "sp_box_obj(%s, SP_BUILTIN_STRBUF)", sref.p);
+  buf_printf(pa, "sp_box_nullable_obj(%s, SP_BUILTIN_STRBUF)", sref.p);
   free(sref.p);
   return 1;
 }
@@ -24769,7 +24769,7 @@ static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block
     "String", "Integer", "Float", "Symbol", "Array", "Hash", "Range",
     "NilClass", "TrueClass", "Object" };
   static const char *const TST[POLY_ARITY_BUILTINS] = {
-    "sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d)",
+    "sp_rbval_is_string(_t%d)",
     "_t%d.tag == SP_TAG_INT || _t%d.tag == SP_TAG_BIGINT",
     "_t%d.tag == SP_TAG_FLT && _t%d.tag == SP_TAG_FLT",
     "_t%d.tag == SP_TAG_SYM && _t%d.tag == SP_TAG_SYM",
@@ -33592,12 +33592,9 @@ static void emit_call_unwrapped(Compiler *c, int id, Buf *b) {
         view_pop(c, vc);
         view_pop(c, vn);
         view_pop(c, vr);
-        /* the poly arms answer the box or the String by mutator */
-        Buf vb; memset(&vb, 0, sizeof vb);
-        buf_printf(&vb, "SP_BOX_STR_OR_POLY(%s)", pb.p ? pb.p : "sp_box_nil()");
-        if (cr.kind == RK_BOXED || ct == TY_UNKNOWN) buf_puts(b, vb.p);
-        else emit_unbox_text(c, ct, vb.p, b);
-        free(vb.p);
+        const char *vp = pb.p ? pb.p : "sp_box_nil()";
+        if (cr.kind == RK_BOXED || ct == TY_UNKNOWN) buf_puts(b, vp);
+        else emit_unbox_text(c, ct, vp, b);
         free(pb.p);
         return;
       }
@@ -34644,7 +34641,7 @@ void emit_adapter_arg_boxed(const char *v, char kind, Buf *out) {
   if (kind == 's') {
     buf_printf(out, "({ sp_RbVal _ade = %s; if (!sp_rbval_is_string(_ade))"
                     " sp_raise_typed_elem(_ade, \"String\"); (sp_int)(uintptr_t)"
-                    "(sp_poly_is_strbuf(_ade) ? (sp_String *)_ade.v.p : SP_STR_HDL(sp_rbval_string_bytes(_ade))); })", v);
+                    "(sp_String *)_ade.v.p; })", v);
   }
   else if (kind == 'v') {
     buf_printf(out, "({ sp_RbVal _ade = %s; if (_ade.tag != SP_TAG_INT)"
@@ -34709,7 +34706,7 @@ static void emit_thunk_unbox(Compiler *c, TyKind pt, int pt_h, const char *slot,
     /* (one representation: a String parameter's slot is the handle; a handle's
        box is taken as it is, any other value is checked as a String the way
        the bytes slot's reader checks it) */
-    buf_printf(pb, "(sp_poly_is_strbuf(%s) ? (sp_String *)(%s).v.p : SP_STR_HDL(sp_bm_arg_str(%s)))", slot, slot, slot);
+    buf_printf(pb, "(sp_rbval_is_string(%s) ? (sp_String *)(%s).v.p : SP_STR_HDL(sp_bm_arg_str(%s)))", slot, slot, slot);
     return;
   }
   switch (pt) {

@@ -368,8 +368,8 @@ static void emit_typed_arr_scan(Compiler *c, int id, TyKind rt, int ta, int tv, 
   if (program_defines_elem_eq(c, id, rt)) { buf_puts(b, miss); return; }
   const char *bk = rt == TY_INT_ARRAY ? "SP_BUILTIN_INT_ARRAY" : "SP_BUILTIN_FLT_ARRAY";
   /* a String, Symbol, true, false or nil is never == to a number: no walk */
-  buf_printf(b, "(sp_rbval_is_string(_t%d) || _t%d.tag == SP_TAG_SYM || _t%d.tag == SP_TAG_BOOL || _t%d.tag == SP_TAG_NIL ||"
-                " sp_poly_is_strbuf(_t%d)) ? %s : ", tv, tv, tv, tv, tv, miss);
+  buf_printf(b, "(sp_rbval_is_string(_t%d) || _t%d.tag == SP_TAG_SYM || _t%d.tag == SP_TAG_BOOL || _t%d.tag == SP_TAG_NIL)"
+                " ? %s : ", tv, tv, tv, tv, miss);
   if (program_defines_rational_eq(c, id))
     buf_printf(b, "(sp_poly_is_rational(_t%d) || sp_poly_is_brat(_t%d)) ? %s : ", tv, tv, miss);
   if (inc) buf_printf(b, "sp_poly_arr_include_eq(sp_box_nullable_obj((void *)_t%d, %s), _t%d)", ta, bk, tv);
@@ -11634,7 +11634,7 @@ static void emit_struct_member_value(Compiler *c, TyKind mt, TyKind vt, const ch
     buf_puts(b, "((");
     if (mt == TY_INT) buf_printf(b, "%s.tag == SP_TAG_INT || %s.tag == SP_TAG_NIL", vtxt, vtxt);
     else if (mt == TY_FLOAT) buf_printf(b, "%s.tag == SP_TAG_FLT || %s.tag == SP_TAG_INT || %s.tag == SP_TAG_NIL", vtxt, vtxt, vtxt);
-    else if (str) buf_printf(b, "sp_rbval_is_string(%s) || %s.tag == SP_TAG_NIL || sp_poly_is_strbuf(%s)", vtxt, vtxt, vtxt);
+    else if (str) buf_printf(b, "sp_rbval_is_string(%s) || %s.tag == SP_TAG_NIL", vtxt, vtxt);
     else if (mt == TY_SYMBOL) buf_printf(b, "%s.tag == SP_TAG_SYM", vtxt);
     else if (mt == TY_BOOL) buf_printf(b, "%s.tag == SP_TAG_BOOL", vtxt);
     else if (arr) buf_printf(b, "%s.tag == SP_TAG_NIL || (%s.tag == SP_TAG_OBJ && sp_poly_is_array_kind(%s.cls_id))", vtxt, vtxt, vtxt);
@@ -16610,9 +16610,9 @@ static int emit_poly_str_upto(Compiler *c, int id, Buf *b) {
   int down = nm && sp_streq(nm, "downto");
   emit_indent(g_pre, g_indent);
   if (!down)
-    buf_printf(g_pre, "if (sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d)) { _t%d = 1;"
+    buf_printf(g_pre, "if (sp_rbval_is_string(_t%d)) { _t%d = 1;"
                       " _t%d = sp_StrArray_from_string_range(sp_poly_recv_s(_t%d, \"upto\"), sp_poly_arg_str_chk(_t%d[0]), %s); }\n",
-               tr, tr, tx, ts, tr, tl, ex);
+               tr, tx, ts, tr, tl, ex);
   else buf_puts(g_pre, "if (0) ;\n");
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "else if (_t%d.tag == SP_TAG_INT) { _t%d = 2;", tr, tx);
@@ -17632,10 +17632,10 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     /* (a new String each call, which the program may change in place: its
        bytes are a shared table's, boxed as a new handle, sp_box_str_fresh) */
     buf_printf(b, "; _t%d.tag == SP_TAG_INT ? sp_box_str_fresh(sp_int_chr(_t%d.v.i))"
-                  " : (sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d)) ? sp_box_str_fresh(sp_str_chr(sp_poly_to_s(_t%d)))"
+                  " : sp_rbval_is_string(_t%d) ? sp_box_str_fresh(sp_str_chr(sp_poly_to_s(_t%d)))"
                   " : (_t%d.tag == SP_TAG_BIGINT ? sp_raise_cls(\"RangeError\", \"bignum out of char range\")"
                   " : sp_raise_nomethod(sp_nomethod_msg_args(\"chr\", _t%d, 0, NULL)), sp_box_nil()); })",
-               tvC, tvC, tvC, tvC, tvC, tvC, tvC);
+               tvC, tvC, tvC, tvC, tvC, tvC);
     { *out = 1; return 1; }
   }
   /* poly.bytes / poly.codepoints -> TY_INT_ARRAY, boxed only where the
@@ -19794,21 +19794,13 @@ static void emit_poly_encoding_mutator(Compiler *c, const char *name, int recv, 
     buf_puts(b, "({");
     int ta = encode_hold(c, "sp_RbVal", "SP_GC_ROOT_RBVAL", rv.p ? rv.p : "", recv, argv, argc, tv, &npos, b);
     free(rv.p);
-    buf_printf(b, " if (sp_poly_is_strbuf(_t%d)) { sp_String *_h%d = (sp_String *)_t%d.v.p;"
+    buf_printf(b, " if (!sp_rbval_is_string(_t%d)) sp_raise_poly_nomethod(\"encode!\", _t%d);"
+                  " sp_String *_h%d = (sp_String *)_t%d.v.p;"
                   " if (sp_String_is_immutable(_h%d)) sp_raise_frozen_str(_h%d->data);"
                   " sp_String_encode_into(_h%d, sp_str_encode(sp_String_cstr(_h%d), ",
-               tv, tv, tv, tv, tv, tv, tv);
+               tv, tv, tv, tv, tv, tv, tv, tv);
     emit_encode_args(ta, npos, b);
-    /* a String left unshared has this one slot, which
-       takes new bytes back (as the String receiver's arm) */
-    int slot = encode_bang_slot(c, recv);
-    buf_printf(b, ")); } else { const char *_s%d = sp_poly_recv_s(_t%d, \"encode!\"); sp_str_check_mutable(_s%d);"
-                  " _t%d = sp_box_str_new(%s(_s%d, sp_str_encode(_s%d, ",
-               tv, tv, tv, tv, slot ? "sp_str_encode_slot" : "sp_str_encode_into", tv, tv);
-    emit_encode_args(ta, npos, b);
-    buf_puts(b, ")));");
-    if (slot) { buf_puts(b, " "); emit_expr(c, recv, b); buf_printf(b, " = _t%d;", tv); }
-    buf_printf(b, " } _t%d; })", tv);
+    buf_printf(b, ")); _t%d; })", tv);
     return;
   }
   /* the String receiver's arm on the unboxed value: a `String | nil` slot
@@ -19822,13 +19814,9 @@ static void emit_poly_encoding_mutator(Compiler *c, const char *name, int recv, 
   if (str_force_encoding_computed(c, name, argv, argc)) buf_printf(b, " SP_GC_ROOT_RBVAL(_t%d);", tv);
   int ta = force_encoding_arg_hold(c, name, argv, argc, b);
   char hv[48]; snprintf(hv, sizeof hv, "((sp_String *)_t%d.v.p)", tv);
-  buf_printf(b, " sp_poly_is_strbuf(_t%d) ? (sp_String_force_encoding(%s, ", tv, hv);
+  buf_printf(b, " sp_rbval_is_string(_t%d) ? (sp_String_force_encoding(%s, ", tv, hv);
   emit_strbuf_force_encoding_mode(c, hv, argv, argc, ta, b);
-  buf_printf(b, "), _t%d) : ", tv);
-  char rv[64]; snprintf(rv, sizeof rv, "sp_poly_recv_s(_t%d, \"%s\")", tv, name);
-  buf_puts(b, "sp_box_str_new(");
-  emit_str_force_encoding_held(c, name, rv, argv, argc, ta, b);
-  buf_puts(b, "); })");
+  buf_printf(b, "), _t%d) : (sp_raise_poly_nomethod(\"%s\", _t%d), sp_box_nil()); })", tv, name, tv);
 }
 
 
@@ -20165,9 +20153,9 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
          raised naming `[]` and an Integer answered a bit. The builtin arm
          of a dispatch a user class owning `slice` opened is no user class,
          but any other builtin too (`42.slice(1)`), so it takes the test */
-      buf_printf(b, "(sp_rbval_is_string(_t%d) || _t%d.tag == SP_TAG_SYM || sp_poly_is_strbuf(_t%d) ||"
+      buf_printf(b, "(sp_rbval_is_string(_t%d) || _t%d.tag == SP_TAG_SYM ||"
                     " (_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id))) ? ",
-                 tsv, tsv, tsv, tsv, tsv);
+                 tsv, tsv, tsv, tsv);
       if (g_poly_builtin_arm) {
         /* there the `[]` re-entry below would ask that class's `[]` too
            and find no arm for an Array (#5114) */
@@ -20697,7 +20685,7 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
       int poly_res = repr_of(c, id).elem == TY_POLY;
       int ts = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", ts); emit_boxed(c, recv, b);
-      buf_printf(b, "; (sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d)) ? ", ts, ts);
+      buf_printf(b, "; sp_rbval_is_string(_t%d) ? ", ts);
       if (rli >= 0)
         buf_printf(b, "%s(sp_re_pat_%d, sp_poly_to_s(_t%d))",
                    poly_res ? "sp_re_scan_poly" : "sp_re_scan", rli, ts);
@@ -21021,10 +21009,10 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
     int tu = ++g_tmp, tf = ++g_tmp, fmt = ++g_tmp;
     buf_puts(b, "({ "); tu = hold_operand(c, recv, TY_POLY, 1, tu, 1, " ", b);
     tf = hold_operand(c, argv[0], TY_POLY, 1, tf, 1, " ", b);
-    buf_printf(b, "if (SP_UNLIKELY(!(sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d))))"
+    buf_printf(b, "if (SP_UNLIKELY(!sp_rbval_is_string(_t%d)))"
                   " sp_raise_nomethod(sp_nomethod_msg_args(\"unpack1\", _t%d, 1, &_t%d));"
                   " const char *_t%d = sp_poly_arg_str_chk(_t%d); SP_GC_ROOT_STR(_t%d);"
-                  " sp_str_unpack1(sp_rbval_string_bytes(_t%d), _t%d); })", tu, tu, tu, tf, fmt, tf, fmt, tu, fmt);
+                  " sp_str_unpack1(sp_rbval_string_bytes(_t%d), _t%d); })", tu, tu, tf, fmt, tf, fmt, tu, fmt);
     if (oint_kind(u1t)) { buf_puts(b, ")"); oint_close(c, id, b); }
     return 1;
   }

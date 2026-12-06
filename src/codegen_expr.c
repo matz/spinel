@@ -5208,21 +5208,26 @@ else {
          value's build puts in the prelude too. Its block closes after the
          set. */
       int tk = -1;
+      int key_u = nt_paren_single(nt, key);
+      int k_cvar_rm = key_u >= 0 && nt_kind(nt, key_u) == NK_ClassVariableReadNode &&
+                      cvar_removed_somewhere(c, nt_str(nt, key_u, "name"));
       int krb = ty_is_hash(ht) && read_rebound_by(c, key, val);
       /* (a key that is a shared String slot's read is held as its handle:
          the value may change that String in place before it rebinds the
-         variable, and the set takes the String as it is then) */
-      if (krb && ty_hash_key(ht) == TY_STRING && !view_head_held(c, key) && string_slot_read(c, key)) {
+         variable, and the set takes the String as it is then; a removed cvar
+         key must also be read before val so its NameError fires first) */
+      if ((krb || (k_cvar_rm && order_runs_code(c, val))) && ty_hash_key(ht) == TY_STRING &&
+          !view_head_held(c, key) && string_slot_read(c, key)) {
         int th = ++g_tmp;
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "sp_String *_t%d = ", th);
-        emit_strbuf_handle_of(c, nt_paren_single(c->nt, key), g_pre);
-        buf_printf(g_pre, "; SP_GC_ROOT(_t%d);\n", th);
+        emit_strbuf_handle_of(c, key_u, g_pre);
+        buf_printf(g_pre, "; "); emit_gc_root_tmp_h(c, TY_STRING, 1, th, g_pre); buf_puts(g_pre, "\n");
         free(kb.p); memset(&kb, 0, sizeof kb);
         buf_printf(&kb, "SP_STR_B(sp_strbuf_read(_t%d))", th);
-        krb = 0;
+        krb = 0; k_cvar_rm = 0;
       }
-      if (ty_is_hash(ht) && (subtree_may_allocate(c, key) || krb ||
+      if (ty_is_hash(ht) && (subtree_may_allocate(c, key) || krb || (k_cvar_rm && order_runs_code(c, val)) ||
                              (poly_poly && hash_key_box_beside_alloc(c, ty_hash_key(ht), key, val)))) {
         TyKind kt = ty_hash_key(ht);
         tk = ++g_tmp;

@@ -17074,12 +17074,19 @@ int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
     int nov0 = g_n_argov;
     for (int i = 0; i < argc; i++) {
       if (aref_arg_in_place(nt, argv[i])) continue;
-      TyKind at = repr_of(c, argv[i]).as_ty;
+      Repr ar = repr_of(c, argv[i]);
+      TyKind at = ar.as_ty;
       int ta = ++g_tmp;
-      emit_ctype(c, at, b);
-      buf_printf(b, " _t%d = ", ta); emit_expr(c, argv[i], b); buf_puts(b, "; ");
-      if (ty_gc_rootable(c, at)) { emit_gc_root_tmp(c, at, ta, b); buf_puts(b, " "); }
-      view_bind_temp(argv[i], ta);
+      if (at == TY_STRING && ar.kind != RK_BOXED) {
+        buf_printf(b, "sp_String *_t%d = ", ta); emit_strbuf_handle_of(c, argv[i], b); buf_puts(b, "; ");
+        emit_gc_root_tmp_h(c, TY_STRING, 1, ta, b); buf_puts(b, " ");
+        ran_first_bind_read(argv[i], ta);
+      } else {
+        emit_ctype(c, at, b);
+        buf_printf(b, " _t%d = ", ta); emit_expr(c, argv[i], b); buf_puts(b, "; ");
+        if (ty_gc_rootable(c, at)) { emit_gc_root_tmp(c, at, ta, b); buf_puts(b, " "); }
+        view_bind_temp(argv[i], ta);
+      }
     }
     buf_printf(b, "(_t%d.tag == SP_TAG_CLASS && (%s)) ? ", tsv, ids.p);
     view_bind_temp(recv, tsv);

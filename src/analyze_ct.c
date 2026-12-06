@@ -1727,15 +1727,10 @@ static int ct_reads_holder(const NodeTable *nt, int node, const char *nm, const 
    = [fk]`) -- (a define_method's name, not its block), or come of a frame
    the run entered after it, whose arguments it may have computed from it?
    Then the residual can't share it. */
-static int ct_read_after(const CtBind *b, const char *nm) {
+static int ct_read_str_after(const CtBind *b, const char *nm, const char *str) {
   const CtEnv *e = b->e;
   int at = b->fx ? (int)(b->fx - e->fx) : -1;
   if (at < 0 || at >= e->nfx) return 1;
-  /* (the object the residual reads: the local as it stood where it ran) */
-  const CtLocal *l = ct_frame_local(e, b->fx->frame, nm);
-  int li = l ? (int)(l - e->frames[b->fx->frame].loc) : -1;
-  const CtVal *rv = li >= 0 && li < b->fx->nsnap ? &b->fx->snap[li].v : NULL;
-  const char *str = rv && rv->k == CT_VALUE && rv->mv.k == MV_STR ? rv->mv.s : NULL;
   for (int g = at + 1; g < e->nfx; g++) {
     const CtFx *f = &e->fx[g];
     if (f->frame != b->fx->frame) return 1;
@@ -1751,6 +1746,30 @@ static int ct_read_after(const CtBind *b, const char *nm) {
     }
     if (ct_reads_holder(b->nt, f->site, nm, str, b->fx, &e->frames[b->fx->frame])) return 1;
   }
+  return 0;
+}
+static int ct_read_after(const CtBind *b, const char *nm) {
+  const CtEnv *e = b->e;
+  int at = b->fx ? (int)(b->fx - e->fx) : -1;
+  if (at < 0 || at >= e->nfx) return 1;
+  /* (the object the residual reads: the local as it stood where it ran) */
+  const CtLocal *l = ct_frame_local(e, b->fx->frame, nm);
+  int li = l ? (int)(l - e->frames[b->fx->frame].loc) : -1;
+  const CtVal *rv = li >= 0 && li < b->fx->nsnap ? &b->fx->snap[li].v : NULL;
+  return ct_read_str_after(b, nm, rv && rv->k == CT_VALUE && rv->mv.k == MV_STR ? rv->mv.s : NULL);
+}
+/* A residual that reads an Array or a Hash local hands on the Strings in
+   it too (`grow(box[0])`, `grow_all(box)`, `grow(h[:k])`), which the code
+   may change where it runs. May an effect after the residual have read
+   one of them -- through the container's local, or through a local that
+   held the same String (`fk`)? A frozen literal's String can't change.
+   Past a depth or a number of containers visited, it may. */
+static int ct_container_read_after(const CtBind *b, const char *nm, const Mv *m, int depth, int *budget) {
+  if (m->k == MV_STR) return !(m->frozen && m->lit) && ct_read_str_after(b, nm, m->s);
+  if (m->k != MV_ARR && m->k != MV_HASH) return 0;
+  if (depth > 16 || --*budget < 0) return 1;
+  int n = m->k == MV_HASH ? 2 * m->n : m->n;
+  for (int i = 0; i < n; i++) if (ct_container_read_after(b, nm, &m->a[i], depth + 1, budget)) return 1;
   return 0;
 }
 
@@ -1791,9 +1810,12 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
   /* an Array or a Hash is an object the code may hold or change (`[type,
      kwargs]`, `**kwargs`, `kwargs[:default]`): it reads the local, written
      once in the call's statements -- the object as it stood when the
-     statement ran, so not one a later write of the local replaced */
+     statement ran, so not one a later write of the local replaced. In a
+     residual, not one holding a String the run read after it */
   if ((mv.k == MV_ARR || mv.k == MV_HASH) && !(nt_kind(nt, par) == NK_StatementsNode && gk == NK_EmbeddedStatementsNode)) {
-    if (v->wr != l->wr || v->v.mv.a != l->v.mv.a || !ct_promote(b, l, nm)) return 0;
+    if (v->wr != l->wr || v->v.mv.a != l->v.mv.a || (b->residual && ct_container_read_after(b, nm, &mv, 0, &(int){CT_HOLDS_BUDGET})) ||
+        !ct_promote(b, l, nm))
+      return 0;
     if (b->apply) nt_node_set_str(nt, id, "name", ct_promoted(b, b->frame, nm));
     return 1;
   }

@@ -10213,9 +10213,16 @@ static int array_new_fill_call(Compiler *c, int v) {
 static int container_row_builder(Compiler *c, int call, const char *name, int recv) {
   if (recv < 0 || !name) return 0;
   const NodeTable *nt = c->nt;
-  if (sp_streq(name, "new"))
+  if (sp_streq(name, "new")) {
+    /* a class only the run time knows (`[Array, 1][0].new(2) { [0, 0] }`,
+       `@k.new(2) { [0, 0] }`) may be Array: the call answers a boxed value */
+    if (!nt_is_const_ref_kind(nt_kind(nt, recv))) {
+      TyKind rt = infer_type(c, recv);
+      return (rt == TY_POLY || rt == TY_CLASS) && infer_type(c, call) == TY_POLY;
+    }
     return nt_kind(nt, recv) == NK_ConstantReadNode && sp_streq(nt_str(nt, recv, "name"), "Array") &&
            ty_is_array(infer_type(c, call)) && cplan_const_user(c, call, recv, 1).mi < 0;
+  }
   return (sp_streq(name, "map") || sp_streq(name, "collect")) &&
          ty_is_array(infer_type(c, call)) && cplan_user_fresh(c, call).mi < 0;
 }
@@ -10354,6 +10361,36 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
         (is_object_copy(nm) || sp_streq(nm, "freeze"))) {
       container_literals(c, r, out, depth + 1);
       return;
+    }
+    /* a call of a method of the program, for the table an element read
+       takes a row of: the values the method answers (`def id(v) = v`,
+       `id(g)[0][1] += 0.5`: what its callers pass v), a hand-on as an
+       argument's is */
+    if (out->builders) {
+      int targets[CPT_MAX], ntg = cplan_entries(c, n, targets, CPT_MAX);
+      if (ntg > 0) {
+        for (int t = 0; t < ntg; t++) {
+          int lv[16];
+          int nl = targets[t] >= 0 ? method_value_leaves_or_nil(c, targets[t], lv, 16) : 0;
+          for (int i = 0; i < nl; i++) {
+            if (lv[i] == n) continue;
+            /* a parameter the method only answers back is this call's own
+               argument, not what every caller passes there */
+            int l = value_node_or_self(nt, lv[i]), from = -1;
+            Scope *ts = &c->scopes[targets[t]];
+            const char *ln = l >= 0 && nt_kind(nt, l) == NK_LocalVariableReadNode ? nt_str(nt, l, "name") : NULL;
+            LocalVar *pv = ln && comp_scope_of(c, l) == ts ? scope_local(ts, ln) : NULL;
+            if (pv && pv->is_param && !pv->is_block_param && comp_lvw_first_valued(c, targets[t], ln) < 0) {
+              int pi = -1, can; const int *cav = nt_call_args(nt, n, &can);
+              for (int q = 0; q < ts->nparams && pi < 0; q++) if (ts->pnames[q] && sp_streq(ts->pnames[q], ln)) pi = q;
+              from = pi >= 0 ? cla_layout_arg(c, n, targets[t], ts, cav, can, pi) : -1;
+              if (from >= 0 && from < can) { container_hand_on(c, cav[from], NULL, NULL, out, depth); continue; }
+            }
+            container_hand_on(c, lv[i], NULL, NULL, out, depth);
+          }
+        }
+        return;
+      }
     }
     if (r < 0 || !elem_read || nt_ref(nt, n, "block") >= 0) return;
     container_elem_literals(c, r, out, depth);

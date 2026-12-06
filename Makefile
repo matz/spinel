@@ -3070,6 +3070,19 @@ NULLABLE_ELEM_DAG_LIMIT ?= 2.5
 # deduplication in SrcWalk, array_src_walk revisits each callee 16^N times in
 # check and apply passes; with VoMemo the ratio stays linear.
 SRC_WALK_DAG_LIMIT ?= 2.2
+# N copies of a chain of container reads ending in a send of the last
+# (test/scale/send_container_chain.sh), compiled at N=12 and N=24. The search
+# for a computed name (container_read_holds_computed_at) met each container
+# again by every write of the local that reads it: 13 s at 20 copies, 192 s at
+# 30. With each container searched once per query (g_crh_seen) the work is
+# linear in the copies.
+SEND_CONTAINER_CHAIN_LIMIT ?= 2.6
+# N distinct chains of container reads and N sends through copies of one chain
+# (test/scale/send_container_fanout.sh), compiled at N=50 and N=100. Each send
+# searched every container and each search walked every write, so the compile
+# grew as the cube of N (26 s at 100); the answer for a container is kept for
+# the pass.
+SEND_CONTAINER_FANOUT_LIMIT ?= 3.0
 # N receiver uses of a constant that aliases a class, among N classes of other
 # code (test/scale/alias_receivers.sh), compiled at 400 and 800 uses. Each use
 # asks the load record for the class its node names (const_node_class_index).
@@ -3484,6 +3497,12 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen src_walk_dag 2 swd2.rb; gen src_walk_dag 4 swd4.rb; \
 	swda=$$(sw -c -o "$$tmp/swd2.c" "$$tmp/swd2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	swdb=$$(sw -c -o "$$tmp/swd4.c" "$$tmp/swd4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen send_container_chain 12 scc12.rb; gen send_container_chain 24 scc24.rb; \
+	scca=$$(sw -c -o "$$tmp/scc12.c" "$$tmp/scc12.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	sccb=$$(sw -c -o "$$tmp/scc24.c" "$$tmp/scc24.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen send_container_fanout 50 scf50.rb; gen send_container_fanout 100 scf100.rb; \
+	scfa=$$(sw -c -o "$$tmp/scf50.c" "$$tmp/scf50.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	scfb=$$(sw -c -o "$$tmp/scf100.c" "$$tmp/scf100.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen ie_forward_chain 2 f2.rb; gen ie_forward_chain 4 f4.rb; \
 	fa=$$(sw -c -o "$$tmp/f2.c" "$$tmp/f2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	fb=$$(sw -c -o "$$tmp/f4.c" "$$tmp/f4.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -3693,6 +3712,12 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$swda" -v b="$$swdb" -v lim="$(SRC_WALK_DAG_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: the container-source widening walk through 2x the methods is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (SrcWalk revisited nodes exponentially across paths: see VoMemo)"; exit 1; }; \
+	awk -v a="$$scca" -v b="$$sccb" -v lim="$(SEND_CONTAINER_CHAIN_LIMIT)" 'BEGIN { r = b / a; \
+	  printf "scale-test: the search for a computed send name at 2x the container chains is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (the search for a computed name searched a container once per path to it: see g_crh_seen)"; exit 1; }; \
+	awk -v a="$$scfa" -v b="$$scfb" -v lim="$(SEND_CONTAINER_FANOUT_LIMIT)" 'BEGIN { r = b / a; \
+	  printf "scale-test: the search for a computed send name at 2x the fanned-out container chains is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (the search for a computed name walked every container again for each send: see container_read_holds_computed)"; exit 1; }; \
 	awk -v a="$$xa" -v b="$$xb" -v lim="$(SPLICES_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: splice work at 2x the splices is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a splice or a class_eval graft rescanned the program: see host_splice, lower_span and SceConsts)"; exit 1; }; \

@@ -18828,6 +18828,7 @@ int g_kernel_send_arm = -1;
 
 /* cplan_send_kernel_fn's, and with nilq set, cplan_send_kernel_nil's: a call that re-enters the dispatch over the
    receiver's subclasses answers too, whose default arm takes nil (a box of nil is no arm's class) */
+static int recv_may_lack_kernel(Compiler *c, int recv, const char *nm);
 static int send_kernel_fn_of(Compiler *c, int id, int nilq) {
   const NodeTable *nt = c->nt;
   const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
@@ -18855,7 +18856,7 @@ static int send_kernel_fn_of(Compiler *c, int id, int nilq) {
      Kernel) */
   if (rt == TY_POLY)
     return !builtin_some_class_answers_ahead_of(name, "Object") && (dflt || !an_user_defines_method(c, name)) &&
-           !cplan_self_may_lack_kernel(c, name) && !cplan_root_answers(c, id, BARE_SELF_ANY, name, NULL);
+           !recv_may_lack_kernel(c, recv, name) && !cplan_root_answers(c, id, BARE_SELF_ANY, name, NULL);
   /* (a class or module of the program's named by its constant, `K.send(:format, ...)`: its class side, a singleton
      def, an extended module's or an ancestor's, has no method of the name nor an undef of it (class_side_undef), and Class's chain, or
      Module's, has none by CRuby's tables and the program's methods. Not one below a builtin class, whose singleton
@@ -18890,6 +18891,24 @@ static int send_kernel_fn_of(Compiler *c, int id, int nilq) {
 /* See call_plan.h. */
 int cplan_send_kernel_fn(Compiler *c, int id) { return send_kernel_fn_of(c, id, 0); }
 
+/* May the boxed receiver recv be an instance of a class without Kernel's `name`: a blank slate, or a class that
+   undefines it? A class the receiver's class facts exclude is not one (cplan_self_may_lack_kernel is the same for
+   self, whose class is any). */
+static int recv_may_lack_kernel(Compiler *c, int recv, const char *nm) {
+  for (int k = 0; k < c->nclasses; k++)
+    if ((class_is_blank_slate(c, k) || cplan_undefined(c, k, 0, nm)) && !cls_fact_excludes(c, recv, k)) return 1;
+  int n = 0;
+  const int *ids = nt_nodes_of_kind(c->nt, NK_ConstantReadNode, &n);
+  for (int i = 0; i < n; i++) {
+    if (!is_basic_object_name(nt_str(c->nt, ids[i], "name"))) continue;
+    /* (the superclass of a `class X < BasicObject` is that class's blank slate, which the loop above has) */
+    int is_super = 0, nc = 0;
+    const int *cls = nt_nodes_of_kind(c->nt, NK_ClassNode, &nc);
+    for (int q = 0; q < nc && !is_super; q++) is_super = nt_ref(c->nt, cls[q], "superclass") == ids[i];
+    if (!is_super) return 1;
+  }
+  return 0;
+}
 /* See call_plan.h. */
 int cplan_send_kernel_io_split(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
@@ -18906,7 +18925,7 @@ int cplan_send_kernel_io_split(Compiler *c, int id) {
   int io = comp_builtin_class_named(c, "IO");
   for (int k = 0; io >= 0 && k < c->nclasses; k++)
     if (k != io && is_descendant(c, k, io)) return 0;
-  return !an_user_defines_method(c, name) && !cplan_self_may_lack_kernel(c, name) &&
+  return !an_user_defines_method(c, name) && !recv_may_lack_kernel(c, recv, name) &&
          !cplan_root_answers(c, id, BARE_SELF_ANY, name, NULL);
 }
 

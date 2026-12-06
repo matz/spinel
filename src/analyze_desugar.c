@@ -12417,18 +12417,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       no_lit_relower = (!ty_is_untyped(rt) || ndef >= 256);
       if (ty_is_object(rt)) {
         obj_recv = ty_object_class(rt); nown = dsend_receiver_names(c, obj_recv, 1, &own);
-        /* a send or __send__ reaches Kernel's private functions on any object (`send(names[0], "hello")` with :puts held in a
-           table the program builds): those the program spells as literals are arms too, as a literal name's are */
-        const char *sn0 = nt_str(nt, id, "name");
-        if (sn0 && (sp_streq(sn0, "send") || sp_streq(sn0, "__send__")) && (!class_is_blank_slate(c, obj_recv) || elab_class_includes_kernel(c, obj_recv))) {   /* (public_send raises for a private function; a blank slate has no Kernel unless it includes it) */
-          int cap = nown;
-          for (int k = 0; k < ncand; k++) {
-            if (!anh_has(&c->dsn.lits, cand[k]) || !object_private_method_name(cand[k])) continue;
-            int dup = 0;
-            for (int j = 0; j < nown && !dup; j++) dup = sp_streq(own[j], cand[k]);
-            if (!dup) { SP_VEC_ENSURE(own, cap, nown + 1, 32); own[nown++] = sp_xstrdup(cand[k]); }
-          }
-        }
+        /* (the Kernel functions of a send or __send__ on it: below) */
       }
       else if (ty_is_untyped(rt)) {
         int cap = 0; ANameHash seen; memset(&seen, 0, sizeof seen);
@@ -12543,6 +12532,22 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         if (nown == 0) continue;
       }
       else continue;
+      /* a send or __send__ reaches Kernel's private functions on any object (`send(names[0], "hello")` with :puts held
+         in a table the program builds), so those the program spells as literals are arms too, as a literal name's are:
+         on an object of the program's (not a blank slate, unless it includes Kernel), a receiver of no settled type
+         and a builtin's value. public_send raises for a private function. */
+      { const char *sn0 = nt_str(nt, id, "name");
+        int kern = obj_recv >= 0 ? (!class_is_blank_slate(c, obj_recv) || elab_class_includes_kernel(c, obj_recv))
+                                 : (ty_is_untyped(rt) || builtin_recv);
+        if (kern && sn0 && (sp_streq(sn0, "send") || sp_streq(sn0, "__send__"))) {
+          int cap = nown;
+          for (int k = 0; k < ncand; k++) {
+            if (!anh_has(&c->dsn.lits, cand[k]) || !object_private_method_name(cand[k])) continue;
+            int dup = 0;
+            for (int j = 0; j < nown && !dup; j++) dup = sp_streq(own[j], cand[k]);
+            if (!dup) { SP_VEC_ENSURE(own, cap, nown + 1, 32); own[nown++] = sp_xstrdup(cand[k]); }
+          }
+        } }
       /* An interpolated name fixes part of itself -- `"#{name}="` ends in
          "=" -- and only a name of that shape can be meant: on a receiver
          whose class is not known, the candidates are every class's methods,

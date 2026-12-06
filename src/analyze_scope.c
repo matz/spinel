@@ -10211,9 +10211,7 @@ static void mixin_ancestry_cells(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   for (int ci = 0; ci < c->nclasses; ci++) {
     const ClassInfo *k = &c->classes[ci];
-    /* (a builtin's reopening walks as the builtin, emit_builtin_reopen_mod_arms) */
-    if (!k->name || builtin_class_id(k->name) || is_builtin_reopen_name(k->name) ||
-        is_builtin_module_name(k->name) || sp_streq(k->name, CLASS_REOPEN_NAME)) continue;
+    if (!k->name || sp_streq(k->name, CLASS_REOPEN_NAME)) continue;
     int nmx = 0;
     const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
     for (int i = 0; i < nmx; i++) {

@@ -24112,14 +24112,23 @@ static void emit_builtin_reopen_mod_arms(Compiler *c, int **mods, const int *nmo
     int bid = builtin_class_id(c->classes[ci].name);
     if (bid >= 0) continue;
     buf_printf(b, "        if(cur.cls_id==%d){", bid);
+    char ***guards = incs ? am->prep_g : am->inc_g;
     for (int q = nmods[ci] - 1; q >= 0; q--) {
       int m = mods[ci][q];
       int mb = m < 0 ? m : reopened_builtin_class_id(c, m);
       if (!incs && mb && builtin_chain_has_module(bid, mb)) continue;
       if (!incs && mods_at && super_has_module(c, ci, m, mods_at[ci][q], am)) continue;
+      const char *g = guards && guards[ci] ? guards[ci][q] : NULL;
+      if (g) buf_printf(b, "if(%s){", g);
       emit_anc_mod_step(b, m);
       if (incs && m >= 0)
-        for (int r = nincs[m] - 1; r >= 0; r--) emit_anc_mod_step(b, incs[m][r]);
+        for (int r = nincs[m] - 1; r >= 0; r--) {
+          const char *ig = am->inc_g && am->inc_g[m] ? am->inc_g[m][r] : NULL;
+          if (ig) buf_printf(b, "if(%s){", ig);
+          emit_anc_mod_step(b, incs[m][r]);
+          if (ig) buf_puts(b, "}");
+        }
+      if (g) buf_puts(b, "}");
     }
     buf_puts(b, "}\n");
   }

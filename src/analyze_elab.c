@@ -7752,7 +7752,23 @@ static int lr_class_has_descendant(Compiler *c, int cls) {
   }
   return 0;
 }
-/* Do modules m1 and m2 (including modules they mix in) share any instance method name? */
+static int lr_memo_has_inst_method(Compiler *c, const LrModMemo *cl, const char *name) {
+  for (int t = 0; t < c->nscopes; t++) {
+    const Scope *tc = &c->scopes[t];
+    if ((!tc->is_cmethod || tc->is_module_function) && tc->name &&
+        lr_memo_find(cl, tc->class_id) >= 0 && sp_streq(tc->name, name))
+      return 1;
+  }
+  LoadRecord *r = c->lrec;
+  for (int i = 0; r && i < r->nhist; i++) {
+    const LrHist *h = &r->hist[i];
+    if (h->b != 0 || !h->name || !sp_streq(h->name, name) || lr_memo_find(cl, h->a) < 0) continue;
+    for (int j = 0; j < h->n; j++)
+      if (h->v[j].kind == LR_DEF || h->v[j].kind == LR_READER || h->v[j].kind == LR_WRITER) return 1;
+  }
+  return 0;
+}
+/* Do modules m1 and m2 (including modules they mix in) share any instance method or accessor name? */
 static int lr_mods_overlap_methods(Compiler *c, int m1, int m2) {
   if (m1 < 0 || m1 >= c->nclasses || m2 < 0 || m2 >= c->nclasses) return 0;
   LrModMemo c1, c2;
@@ -7762,13 +7778,18 @@ static int lr_mods_overlap_methods(Compiler *c, int m1, int m2) {
   int hit = 0;
   for (int s = 0; s < c->nscopes && !hit; s++) {
     const Scope *sc = &c->scopes[s];
-    if ((!sc->is_cmethod || sc->is_module_function) && sc->name && lr_memo_find(&c1, sc->class_id) >= 0) {
-      for (int t = 0; t < c->nscopes; t++) {
-        const Scope *tc = &c->scopes[t];
-        if ((!tc->is_cmethod || tc->is_module_function) && tc->name &&
-            lr_memo_find(&c2, tc->class_id) >= 0 && sp_streq(sc->name, tc->name)) { hit = 1; break; }
+    if ((!sc->is_cmethod || sc->is_module_function) && sc->name && lr_memo_find(&c1, sc->class_id) >= 0)
+      hit = lr_memo_has_inst_method(c, &c2, sc->name);
+  }
+  LoadRecord *r = c->lrec;
+  for (int i = 0; !hit && r && i < r->nhist; i++) {
+    const LrHist *h = &r->hist[i];
+    if (h->b != 0 || !h->name || lr_memo_find(&c1, h->a) < 0) continue;
+    for (int j = 0; j < h->n; j++)
+      if (h->v[j].kind == LR_READER || h->v[j].kind == LR_WRITER) {
+        hit = lr_memo_has_inst_method(c, &c2, h->name);
+        break;
       }
-    }
   }
   lr_memo_free(&c1); lr_memo_free(&c2);
   return hit;

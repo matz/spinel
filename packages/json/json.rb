@@ -973,8 +973,10 @@ module JSON
     end
     alias parse load
 
+    # (`self.load`: a receiverless `load` is taken for Kernel#load, a
+    # file the compiler has not seen; this is the Coder's own)
     def load_file(path)
-      load(File.read(path))
+      self.load(File.read(path))
     end
   end
 end

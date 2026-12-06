@@ -2243,6 +2243,21 @@ typedef struct {
     int built, n, raw;
     unsigned gen;
   } shadow;
+  /* Lazy per-scope cache of value-position return leaves (comp_method_leaves,
+     analyze_pass.c). Invalidated O(1) via gen bump when AST/scope shape
+     changes; each entry also verifies m->body matches. Freed in comp_free. */
+  struct {
+    const NodeTable *nt;
+    unsigned version, scope_edit_gen, nscope_rewrites, scope_index_gen, gen;
+    unsigned long edits;
+    int cap;
+    struct MethodLeavesEntry {
+      int *leaves;
+      int n, cap, body;
+      unsigned gen;
+      unsigned char has_nil, failed;
+    } *entries;
+  } method_leaves;
   /* Per-Compiler analysis pass state (yield-value recursion stack and
      pass-level mode flags). */
   struct {

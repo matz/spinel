@@ -2472,7 +2472,6 @@ static int alias_read_kind(NodeKind k) {
          k == NK_GlobalVariableReadNode || k == NK_ClassVariableReadNode || k == NK_ConstantReadNode;
 }
 
-enum { VL_NIL = 1 };
 static int value_leaves_ex(Compiler *c, int n, int *out, int nout, int cap, int opts);
 static int method_has_other_body(Compiler *c, int mi);
 int method_value_leaves_or_nil(Compiler *c, int mi, int *out, int cap);
@@ -10876,31 +10875,104 @@ static int value_leaves(Compiler *c, int n, int *out, int nout, int cap) {
 }
 
 /* The values method scope `mi` answers: its body's, and each `return`'s.
-   The walks that follow a call into its callee ask this once per call they
-   follow, so the returns come from the scope's own chain (comp_ret_first,
-   in node order as the scan was) once scope shape is fixed, instead of a
-   scan of every ReturnNode of the program per question. */
-static int method_value_leaves_ex(Compiler *c, int mi, int *out, int cap, int opts) {
+   Cached lazily per scope on c->method_leaves and invalidated in O(1) when
+   the node table or scope shape changes, so fixpoint rounds and repeated
+   callers pay O(1) per lookup instead of re-walking the AST. */
+typedef struct {
+  const NodeTable *nt;
+  struct MethodLeavesEntry *e;
+} MethodLeafAccum;
+
+static int method_leaf_accum(const VpLeaf *leaf, void *ud) {
+  MethodLeafAccum *a = ud;
+  struct MethodLeavesEntry *e = a->e;
+  if (leaf->kind == VPK_NIL) {
+    e->has_nil = 1;
+    return 0;
+  }
+  if (leaf->kind == VPK_GAVE_UP ||
+      (leaf->kind == VPK_JUMP && nt_kind(a->nt, leaf->node) == NK_ReturnNode)) {
+    e->failed = 1;
+    return 1;
+  }
+  if (e->n == e->cap) {
+    e->cap = e->cap ? e->cap * 2 : 8;
+    e->leaves = sp_xrealloc(e->leaves, sizeof(int) * (size_t)e->cap);
+  }
+  e->leaves[e->n++] = leaf->node;
+  return 0;
+}
+
+static const struct MethodLeavesEntry *comp_method_leaves_entry(Compiler *c, int mi) {
+  if (mi < 0 || mi >= c->nscopes) return NULL;
+  unsigned sigen = comp_scope_index_gen();
+  if (c->method_leaves.nt != c->nt || c->method_leaves.version != c->nt->version ||
+      c->method_leaves.edits != c->nt->edits || c->method_leaves.scope_edit_gen != c->scope_edit_gen ||
+      c->method_leaves.nscope_rewrites != c->nscope_rewrites || c->method_leaves.scope_index_gen != sigen) {
+    c->method_leaves.nt = c->nt;
+    c->method_leaves.version = c->nt->version;
+    c->method_leaves.edits = c->nt->edits;
+    c->method_leaves.scope_edit_gen = c->scope_edit_gen;
+    c->method_leaves.nscope_rewrites = c->nscope_rewrites;
+    c->method_leaves.scope_index_gen = sigen;
+    c->method_leaves.gen++;
+    if (c->method_leaves.gen == 0) {
+      for (int i = 0; i < c->method_leaves.cap; i++) c->method_leaves.entries[i].gen = 0;
+      c->method_leaves.gen = 1;
+    }
+  }
+  if (mi >= c->method_leaves.cap) {
+    int ncap = c->method_leaves.cap ? c->method_leaves.cap : 64;
+    while (ncap <= mi) ncap *= 2;
+    if (ncap < c->nscopes) ncap = c->nscopes;
+    c->method_leaves.entries = sp_xrealloc(c->method_leaves.entries, sizeof(*c->method_leaves.entries) * (size_t)ncap);
+    memset(c->method_leaves.entries + c->method_leaves.cap, 0,
+           sizeof(*c->method_leaves.entries) * (size_t)(ncap - c->method_leaves.cap));
+    c->method_leaves.cap = ncap;
+  }
   Scope *m = &c->scopes[mi];
-  int n = m->body >= 0 ? value_leaves_ex(c, m->body, out, 0, cap, opts) : (opts & VL_NIL) ? 0 : -1;
-  if (comp_scope_index_is_frozen()) {
-    for (int r = comp_ret_first(c, mi); r >= 0 && n >= 0; r = comp_ret_next(c, r))
-      n = value_leaves_ex(c, r, out, n, cap, opts);
-    return n;
+  struct MethodLeavesEntry *e = &c->method_leaves.entries[mi];
+  if (e->gen == c->method_leaves.gen && e->body == m->body) return e;
+  e->n = 0;
+  e->body = m->body;
+  e->has_nil = 0;
+  e->failed = 0;
+  MethodLeafAccum acc = { c->nt, e };
+  if (m->body >= 0) for_each_value_position(c->nt, m->body, VP_FOLLOW_RETURN | VPS_ALL, method_leaf_accum, &acc);
+  else e->has_nil = 1;
+  if (!e->failed) {
+    if (comp_scope_index_is_frozen()) {
+      for (int r = comp_ret_first(c, mi); r >= 0 && !e->failed; r = comp_ret_next(c, r))
+        for_each_value_position(c->nt, r, VP_FOLLOW_RETURN | VPS_ALL, method_leaf_accum, &acc);
+    } else {
+      NT_FOREACH_KIND(c->nt, NK_ReturnNode, r) {
+        if (e->failed) break;
+        if (comp_scope_of(c, r) == m)
+          for_each_value_position(c->nt, r, VP_FOLLOW_RETURN | VPS_ALL, method_leaf_accum, &acc);
+      }
+    }
   }
-  NT_FOREACH_KIND(c->nt, NK_ReturnNode, r) {
-    if (n < 0) break;
-    if (comp_scope_of(c, r) == m) n = value_leaves_ex(c, r, out, n, cap, opts);
-  }
-  return n;
+  e->gen = c->method_leaves.gen;
+  return e;
+}
+
+int comp_method_leaves(Compiler *c, int mi, int *out, int cap, int opts, int *has_nil_out) {
+  const struct MethodLeavesEntry *e = comp_method_leaves_entry(c, mi);
+  if (!e) return -1;
+  if (has_nil_out) *has_nil_out = e->has_nil;
+  if (e->failed) return -1;
+  if (!(opts & VL_NIL) && e->has_nil) return -1;
+  if (e->n > cap) return -1;
+  if (e->n > 0 && out) memcpy(out, e->leaves, sizeof(int) * (size_t)e->n);
+  return e->n;
 }
 int method_value_leaves(Compiler *c, int mi, int *out, int cap) {
-  return method_value_leaves_ex(c, mi, out, cap, 0);
+  return comp_method_leaves(c, mi, out, cap, 0, NULL);
 }
 /* The same, a path that answers nil adding nothing: the expressions whose
    value the method may answer, beside a nil. */
 int method_value_leaves_or_nil(Compiler *c, int mi, int *out, int cap) {
-  return method_value_leaves_ex(c, mi, out, cap, VL_NIL);
+  return comp_method_leaves(c, mi, out, cap, VL_NIL, NULL);
 }
 
 /* Is local `name` of method mi, read as a value, always a `super` that

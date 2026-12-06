@@ -14109,6 +14109,7 @@ static int cext_widen_param_args(Compiler *c, int call, Scope *scope, int pi, Ce
   const int *av = arg >= 0 ? nt_arr(nt, arg, "arguments", &ac) : NULL;
   ArgLayout layout; call_layout(c, scope, av, ac, &layout);
   int actual = layout_plain_arg(c, scope, av, &layout, pi);
+  arg_layout_free(&layout);
   if (actual >= 0) changed |= cext_widen_containers(c, actual, seen);
   else for (int q = 0; q < ac; q++) if (gather_reaches(c, scope, av, ac, 0, q, pi))
     changed |= cext_widen_containers(c, av[q], seen);

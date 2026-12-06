@@ -841,6 +841,12 @@ static int nf_call(NF *f, int v) {
   Compiler *c = f->c;
   const NodeTable *nt = f->nt;
   const char *nm = nt_str(nt, v, "name");
+  /* a call typed nil answers nil, as a `nil` literal does: a method whose
+     value is only nil (`def none = nil`, one ending in a loop), `puts`,
+     `loop { break }`. Beside an object (`c ? Pt.new : none`) that nil
+     reaches the tracked slot the join makes. Not a void call (`raise`, a
+     method that only raises): it answers nothing. */
+  if (comp_ntype(c, v) == TY_NIL) return NFW_NIL;
   /* only a tracked value's nil: the slots it can reach are tracked */
   if (!nf_tracked(f->c, comp_ntype(c, v))) return NFW_NONE;
   if (nt_safe_nav(nt, v)) return NFW_SAFE_NAV;
@@ -1446,8 +1452,10 @@ static int nf_expr_uncached(NF *f, int v) {
     return s && s->is_cmethod && s->name && sp_streq(s->name, "new") ? NFW_NONE : NFW_OPAQUE;
   }
   default:
-    /* a pattern's binding, a loop's value, an operator write's: may be nil
-       where it is tracked */
+    /* a while or until with no `break v` answers nil */
+    if (loop_answers_nil(c, v)) return NFW_NIL;
+    /* a pattern's binding, a valued loop's value, an operator write's: may be
+       nil where it is tracked */
     return nf_tracked(f->c, comp_ntype(c, v)) ? NFW_OPAQUE : NFW_NONE;
   }
 }

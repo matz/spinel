@@ -1,0 +1,21 @@
+not found
+found at 2
+:none
+true
+true
+2
+undefined method 'v' for nil
+9
+NoMethodError: undefined method 'upcase' for nil
+NoMethodError: undefined method 'size' for nil
+NoMethodError: undefined method 'size' for nil
+NoMethodError: undefined method 'first' for nil
+NoMethodError: undefined method 'size' for nil
+NoMethodError: undefined method '[]' for nil
+"sss"
+[3]
+{3 => 3}
+true
+:none
+5
+undefined method 'x' for nil

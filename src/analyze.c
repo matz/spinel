@@ -33058,6 +33058,8 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
      the program: an inference that asks depends on the program) */
   IMEMO_DEP_GLOBAL();
   if (nt_kind(nt, v) == NK_NilNode) return 1;
+  /* a while or until answers nil, where no `break v` leaves it (infer_type) */
+  if (loop_answers_nil(c, v)) return 1;
   /* A conditional, sequence, begin/rescue, logical operator, or tail jump
      answers one of its value positions; any absent arm (other than case/in,
      which raises) yields nil. */
@@ -49736,12 +49738,27 @@ static void an_phase_storage(Compiler *c) {
    node, a method's value, a local or a parameter, or an ivar of the class's
    type whose fact says so. A slot holding `nil | W` encodes nil as the heap
    pointer's NULL, which a by-value struct has no representation for, so
-   such a class keeps its pointer layout. */
+   such a class keeps its pointer layout. A statement whose value is thrown
+   away (an_node_dropped) fills no slot: `begin; D.new; rescue; puts e; end`
+   does not count. One in parentheses still does: the emitter renders the
+   parentheses as an expression, whose arms write the nil into a slot. */
+static int vt_dropped_bare(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (!an_node_dropped(c, id)) return 0;
+  VpUp up;
+  vp_climb(nt, par, id, AN_DROP_CLIMB, &up);
+  for (int n = id; n >= 0; n = par[n]) {
+    if (nt_kind(nt, n) == NK_ParenthesesNode) return 0;
+    if (n == up.node) break;
+  }
+  return 1;
+}
 static void vt_nil_fact_classes(Compiler *c, unsigned char *fact) {
   const NodeTable *nt = c->nt;
   for (int id = 0; id < nt->count; id++) {
     TyKind t = comp_ntype(c, id);
-    if (!ty_is_object(t) || !nil_fact_node(c, id)) continue;
+    if (!ty_is_object(t) || !nil_fact_node(c, id) || vt_dropped_bare(c, id)) continue;
     int q = ty_object_class(t);
     if (q >= 0 && q < c->nclasses) fact[q] = 1;
   }

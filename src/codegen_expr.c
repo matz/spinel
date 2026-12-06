@@ -958,32 +958,6 @@ void emit_int_divisor(Compiler *c, int node, Buf *b) {
   emit_expr(c, node, b);
 }
 
-/* True if `root` contains a `break <value>` that binds to the enclosing loop
-   (not one inside a nested loop, block, lambda, or def/class/module scope, which
-   capture their own break -- but a break in a block-bearing call's receiver or
-   arguments does bind to the loop, so those are still traversed). A valued break
-   makes the loop's value the break value rather than nil; detect it so a loop in
-   value position rejects instead of silently yielding nil. */
-int loop_has_valued_break(Compiler *c, int root) {
-  if (root < 0) return 0;
-  const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, root);
-  NodeKind k = nt_kind(nt, root);
-  if (ty) {
-    if (k == NK_BreakNode) {
-      int a = nt_ref(nt, root, "arguments");
-      int an = 0;
-      if (a >= 0) nt_arr(nt, a, "arguments", &an);
-      return an > 0;
-    }
-    if (nt_is_loop_kind(k) ||
-        nt_is_callable_kind(k) ||
-        nt_is_module_body_kind(k))
-      return 0;
-  }
-  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (loop_has_valued_break(c, _ch)) return 1; }
-  return 0;
-}
 
 /* Kernel's raise never reaches the branch result. Its C form may be void
    or boxed; the result slot has its own representation. */
@@ -5749,10 +5723,14 @@ static int rescue_mod_expr_diverges(Compiler *c, int id, int e, TyKind rt, Repr 
   const NodeTable *nt = c->nt;
   TyKind et = er.as_ty;
   int one, e_yields = 0, e_nil = 0, e_val = e;
-  switch (vp_one(nt, e, VPS_NONE | VP_PARENS_ONLY, &one)) {
+  switch (vp_one(nt, e, VPS_BEGIN_PLAIN | VP_PARENS_ONLY, &one)) {
   case VP1_NODE:
     e_yields = is_yield_or_blk_param_call(c, one);
-    e_nil = nt_kind(nt, one) == NK_NilNode;
+    e_nil = nt_kind(nt, one) == NK_NilNode || loop_answers_nil(c, one);   /* a loop runs, then answers nil */
+    /* a conditional answering nil (`(x if c)` beside a nil-answering x, a
+       missing else) is one too, as its inference judged it */
+    if (!e_nil && (nt_kind(nt, one) == NK_IfNode || nt_kind(nt, one) == NK_UnlessNode || nt_kind(nt, one) == NK_CaseNode))
+      e_nil = rescue_try_answers_nil(c, one);
     e_val = one;
     break;
   case VP1_NIL: e_nil = 1; break;
@@ -5774,7 +5752,11 @@ static void emit_rescue_mod_expr_val(Compiler *c, int e, TyKind rt, Repr er, int
   if (rt == TY_POLY && er.kind != RK_BOXED) emit_boxed(c, e, b);
   else if (res_o) emit_oint_expr(c, e, rt, b);
   else if (hdem) emit_strbuf_handle_of(c, e, b);
-  else if (er.as_ty == TY_NIL && e_nil && nil_value(rt)) emit_ternary_arm_o(c, e, rt, res_o, b);
+  /* (a nil other than the bare literal -- a loop answering nil, a plain
+     begin ending in one -- renders as a boxed nil where it stands: the arm
+     runs it and writes the slot's own nil, as for a typed `if` arm) */
+  else if (er.as_ty == TY_NIL && e_nil && (nil_value(rt) || nt_kind(c->nt, nt_paren_single(c->nt, e)) != NK_NilNode))
+    emit_ternary_arm_o(c, e, rt, res_o, b);
   else emit_expr_slot(c, e, rt, b);
 }
 

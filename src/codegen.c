@@ -1246,18 +1246,18 @@ void conv_hold_end(int tmp) {
    receiver's cast), as the lookup that chose it found it: asked again from
    def, a method the class has only through an alias of an inherited one
    (`alias to_str name` in a subclass) is not there. */
-static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, int mi_c, const char *conv, Buf *b);
-static void emit_obj_conv_call(Compiler *c, int node, TyKind t, int def, int mi, const char *conv, Buf *b) {
+static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, int mi_c, const char *conv, int nil_w, Buf *b);
+static void emit_obj_conv_call(Compiler *c, int node, TyKind t, int def, int mi, const char *conv, int nil_w, Buf *b) {
   int tmp;
   /* an Integer answer needs no root, so #to_int renders inline -- still a
      conversion for the operand-order gate's count */
   if (sp_streq(conv, "to_int")) g_conv_emitted++;
   Buf *hb = sp_streq(conv, "to_int") ? NULL : conv_hold_begin(b, &tmp);
-  if (!hb) { emit_obj_conv_call_inline(c, node, t, def, mi, conv, b); return; }
-  emit_obj_conv_call_inline(c, node, t, def, mi, conv, hb);
+  if (!hb) { emit_obj_conv_call_inline(c, node, t, def, mi, conv, nil_w, b); return; }
+  emit_obj_conv_call_inline(c, node, t, def, mi, conv, nil_w, hb);
   conv_hold_end(tmp);
 }
-static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, int mi_c, const char *conv, Buf *b) {
+static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, int mi_c, const char *conv, int nil_w, Buf *b) {
   /* a boxed answer is judged, not merely read: a conversion that hands back
      something of the wrong kind is CRuby's TypeError, which is what these
      two raise -- the same judgement the bridge row makes for its own half */
@@ -1289,7 +1289,9 @@ static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, 
     unbox = "sp_oint_arg(";
   /* An object that may be nil (a method answering one early and nil
      otherwise) is tested first: CRuby converts nothing for nil. An Integer
-     slot has no nil, so #to_int raises CRuby's TypeError there; #to_str and
+     slot has no nil, so #to_int raises CRuby's TypeError there, in the
+     slot's wording (nil_w, sp_raise_nil_to_int's: emit_int_expr_ex's
+     strict - 1, so Random.urandom's "of nil into Integer"); #to_str and
      #to_path answer a nil String, which the site judges as it judges a
      String that may be nil (`"id:" + s` raises, `join(s)` takes its
      default). The nil takes the answer's C type: a boxed #to_path answer,
@@ -1319,7 +1321,7 @@ static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, 
     buf_puts(b, "); ");
     if (fresh) buf_printf(b, "SP_GC_ROOT(_t%d); ", tr);
     if (may_nil && to_int)
-      buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_raise_cls(\"TypeError\", \"no implicit conversion from nil to integer\"); ", tr);
+      buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_raise_nil_to_int(%d); ", tr, nil_w);
     else if (may_nil) buf_printf(b, "_t%d ? ", tr);
     if (unbox && may_nil) buf_puts(b, unbox);
     buf_printf(b, "%s(_t%d", mc_method(c, &c->scopes[mi_c]), tr);
@@ -1363,7 +1365,7 @@ static int conv_arg_of_cvb_arm(Compiler *c, int node) {
 }
 
 static int emit_obj_conv(Compiler *c, int node, const char *conv, TyKind want,
-                         const char *into, Buf *b) {
+                         const char *into, int nil_w, Buf *b) {
   TyKind t = repr_of(c, node).as_ty;
   if (!ty_is_object(t)) return 0;
   int cid = ty_object_class(t);
@@ -1378,7 +1380,7 @@ static int emit_obj_conv(Compiler *c, int node, const char *conv, TyKind want,
   }
   int mi = obj_conv_method(c, node, t, conv, want, &def);
   if (mi >= 0) {
-    emit_obj_conv_call(c, node, t, def, mi, conv, b);
+    emit_obj_conv_call(c, node, t, def, mi, conv, nil_w, b);
     return 1;
   }
   /* The class is static and settled here, so a missing #to_str / #to_int is
@@ -1415,7 +1417,7 @@ static int emit_obj_conv(Compiler *c, int node, const char *conv, TyKind want,
            one run first, as CRuby evaluates them before converting */
         g_conv_emitted++;
         buf_puts(b, "((void)(");
-        emit_obj_conv_call_inline(c, node, t, wdef, wmi, conv, b);
+        emit_obj_conv_call_inline(c, node, t, wdef, wmi, conv, nil_w, b);
         buf_puts(b, "), sp_raise_cls(\"TypeError\", ");
         emit_str_literal(b, msg);
         buf_printf(b, "), (%s)0)", c_type_name(want));
@@ -1617,7 +1619,7 @@ static void emit_int_expr_ex(Compiler *c, int node, int strict, Buf *b) {
     return;
   }
   if (emit_nilbool_conv_raise_w(c, node, TY_INT, strict == 0, strict > 1 ? strict - 1 : 0, b)) return;
-  if (emit_obj_conv(c, node, "to_int", TY_INT, "Integer", b)) return;
+  if (emit_obj_conv(c, node, "to_int", TY_INT, "Integer", strict > 1 ? strict - 1 : 0, b)) return;
   /* A strict Integer slot fed from a nullable int (a `String#index` miss, an
      ivar written nil, an `Integer?` seed) received the nil as a plain
      sp_int: the arm folded it as a number instead of refusing it the way the
@@ -1869,7 +1871,7 @@ void emit_float_expr(Compiler *c, int node, Buf *b) {
   if (ty_is_object(t) && ty_object_class(t) >= 0 && ty_object_class(t) < c->nclasses &&
       class_is_user_numeric(c, ty_object_class(t)) &&
       comp_method_in_chain(c, ty_object_class(t), "to_f", NULL) >= 0 &&
-      emit_obj_conv(c, node, "to_f", TY_FLOAT, "Float", b))
+      emit_obj_conv(c, node, "to_f", TY_FLOAT, "Float", 0, b))
     return;
   const char *cn = conv_cls_name_of(c, t);
   if (cn && !ty_is_int_or_float(t)) {
@@ -2068,7 +2070,7 @@ static void emit_str_expr_ex(Compiler *c, int node, int strict, Buf *b) {
     buf_puts(b, ")");
     return;
   }
-  if (emit_obj_conv(c, node, "to_str", TY_STRING, "String", b)) return;
+  if (emit_obj_conv(c, node, "to_str", TY_STRING, "String", 0, b)) return;
   /* The unresolved-call gate's sp_raise_nomethod(...) is a side-effecting poly
      value (it raises): coerce it to the const char* slot, keeping the call,
      rather than passing the sp_RbVal through raw (doom's
@@ -2124,7 +2126,7 @@ void emit_path_expr(Compiler *c, int node, Buf *b) {
     int def = -1;
     int mi = obj_conv_method_typed(c, node, t, "to_path", TY_STRING, &def);
     if (mi >= 0) {
-      emit_obj_conv_call(c, node, t, def, mi, "to_path", b);
+      emit_obj_conv_call(c, node, t, def, mi, "to_path", 0, b);
       return;
     }
     MethodLookup pml = { .def_class = -1 };
@@ -2140,7 +2142,7 @@ void emit_path_expr(Compiler *c, int node, Buf *b) {
         int tmp; Buf *hb = conv_hold_begin(b, &tmp);
         Buf *ob = hb ? hb : b;
         buf_puts(ob, "sp_poly_arg_str_chk(");
-        emit_obj_conv_call_inline(c, node, t, def, mi, "to_path", ob);
+        emit_obj_conv_call_inline(c, node, t, def, mi, "to_path", 0, ob);
         buf_puts(ob, ")");
         if (hb) conv_hold_end(tmp);
         return;

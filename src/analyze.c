@@ -32778,6 +32778,19 @@ static int nullable_int_leaf(const VpLeaf *leaf, void *ud) {
 static inline TyKind nn_node_type(Compiler *c, int id) {
   return c->repr_sealed ? comp_ntype(c, id) : infer_type(c, id);
 }
+/* A MatchData offset can carry nil regardless of its selector's form. A
+   boxed call reaches that builtin when its name and arity select this face
+   and the receiver can reach its builtin arm. The rows own the result contract. */
+int an_matchdata_opt_int(Compiler *c, int call, TyKind rt, const char *name, int argc) {
+  if (rt != TY_MATCHDATA && (rt != TY_POLY || ty_poly_handle_face_args(name, argc) != TY_MATCHDATA))
+    return 0;
+  const BuiltinOp *op = bop_find(TY_MATCHDATA, name, argc, nt_ref(c->nt, call, "block") >= 0);
+  if (!op || op->result != TY_INT || !(op->flags & BOPF_MAY_NIL)) return 0;
+  CallPlan plan = c->repr_sealed ? cplan_user(c, call) : cplan_user_fresh(c, call);
+  if (plan.dispatch == CP_NONE) return 1;
+  return rt == TY_POLY && (plan.dispatch == CP_SWITCH || plan.dispatch == CP_PER_ARM) &&
+         cls_fact_may_hold_builtin(c, nt_ref(c->nt, call, "receiver"), CORE_MATCHDATA);
+}
 int nullable_int_value(Compiler *c, int v) {
   return nullable_int_value_for(c, v, -1);
 }
@@ -32985,11 +32998,11 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
         int both = lit >= 0 && nt_kind(nt, lit) == NK_RangeNode && nt_ref(nt, lit, "left") >= 0 && nt_ref(nt, lit, "right") >= 0;
         if ((brt == TY_RANGE || brt == TY_FLOAT_RANGE) && !both) return 1;
       }
-      /* a MatchData's group that took no part in the match has no offset:
-         md.begin(1), md.end(1), md.bytebegin(1), md.byteend(1) are nil */
-      if (br >= 0 && bn && nt_ref(nt, v, "arguments") >= 0 && nn_node_type(c, br) == TY_MATCHDATA &&
-          (sp_streq(bn, "begin") || sp_streq(bn, "end") || sp_streq(bn, "bytebegin") || sp_streq(bn, "byteend")))
-        return 1;
+      if (br >= 0 && bn && nt_ref(nt, v, "arguments") >= 0) {
+        int argc;
+        nt_call_args(nt, v, &argc);
+        if (an_matchdata_opt_int(c, v, nn_node_type(c, br), bn, argc)) return 1;
+      }
     }
     if (nn_call_unboxes_nil(c, v)) return 1;
     if (sg_civ_reader_call(c, v)) return 1;

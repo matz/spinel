@@ -5791,6 +5791,7 @@ static int push_escape_widen(Compiler *c, int id, int recv, int is_push, TyKind 
 typedef struct {
   const char *name;
   int scope, depth, levels;
+  int next;   /* (the next visit of the same hash bucket, -1 at the end) */
 } ContainerLocalVisit;
 /* The levels a value is handed on through, a parameter's callers' or a
    `super`'s arguments: one each, as block_reach counts a block's forwards. */
@@ -5801,6 +5802,7 @@ typedef struct {
   ContainerLocalVisit *locals;
   int nlocals, local_capacity;
   ContainerLocalVisit small_locals[8];
+  int *lhead, lbuckets;   /* (scope, name) -> its visits, once there are many */
   int levels;   /* (the hand-ons the walk is in: container_hand_on) */
   int builders; /* collect the Array constructors whose elements a store reaches */
   int calls;    /* take a row `Array.new(n, v)` builds too (container_block_rows) */
@@ -5809,6 +5811,7 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
 static void free_container_literals(ContainerLiterals *list) {
   if (list->items != list->small) free(list->items);
   if (list->locals != list->small_locals) free(list->locals);
+  free(list->lhead);
 }
 static int value_node_or_self(const NodeTable *nt, int n);
 /* Sets the Hash literals value `v` hands over to `want`. A chain of locals
@@ -10063,13 +10066,32 @@ static void add_container_literal(ContainerLiterals *out, int n, int nodes) {
    together are no one path's; a visit this one bounds is replaced. Keep
    separate visits for an element read's intermediate collection of
    receiver literals. */
+static unsigned container_local_bucket(const ContainerLiterals *out, int scope, const char *name) {
+  return (sp_strhash(name) ^ ((unsigned)scope * 0x9e3779b1u)) & (unsigned)(out->lbuckets - 1);
+}
+static void container_local_index(ContainerLiterals *out) {
+  int nb = 64;
+  while (nb < out->nlocals * 2) nb *= 2;
+  free(out->lhead);
+  out->lhead = sp_xmalloc(sizeof *out->lhead * (size_t)nb);
+  out->lbuckets = nb;
+  for (int b = 0; b < nb; b++) out->lhead[b] = -1;
+  for (int i = 0; i < out->nlocals; i++) {
+    unsigned b = container_local_bucket(out, out->locals[i].scope, out->locals[i].name);
+    out->locals[i].next = out->lhead[b];
+    out->lhead[b] = i;
+  }
+}
 static int container_local_seen(ContainerLiterals *out, int scope, const char *name, int depth) {
   int bounded = -1;
-  for (int i = 0; i < out->nlocals; i++) {
+  /* (the bucket's chain runs newest first: the earliest bounded visit is the one replaced, as the scan in order picks) */
+  for (int i = out->lhead ? out->lhead[container_local_bucket(out, scope, name)] : (out->nlocals ? 0 : -1);
+       i >= 0;
+       i = out->lhead ? out->locals[i].next : (i + 1 < out->nlocals ? i + 1 : -1)) {
     ContainerLocalVisit *visit = &out->locals[i];
     if (visit->scope != scope || !sp_streq(visit->name, name)) continue;
     if (visit->depth <= depth && visit->levels <= out->levels) return 1;
-    if (bounded < 0 && depth <= visit->depth && out->levels <= visit->levels) bounded = i;
+    if ((bounded < 0 || i < bounded) && depth <= visit->depth && out->levels <= visit->levels) bounded = i;
   }
   if (bounded >= 0) {
     out->locals[bounded].depth = depth;
@@ -10087,7 +10109,14 @@ static int container_local_seen(ContainerLiterals *out, int scope, const char *n
     out->locals = larger;
     out->local_capacity = capacity;
   }
-  out->locals[out->nlocals++] = (ContainerLocalVisit){name, scope, depth, out->levels};
+  out->locals[out->nlocals++] = (ContainerLocalVisit){name, scope, depth, out->levels, -1};
+  if (!out->lhead && out->nlocals > 16) container_local_index(out);
+  else if (out->lhead && out->nlocals * 2 > out->lbuckets) container_local_index(out);
+  else if (out->lhead) {
+    unsigned b = container_local_bucket(out, scope, name);
+    out->locals[out->nlocals - 1].next = out->lhead[b];
+    out->lhead[b] = out->nlocals - 1;
+  }
   return 0;
 }
 

@@ -2164,7 +2164,13 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
           buf_printf(g_pre, "%s(%s)", oint_box(et), eltxt.p);
         else if (!tkeep && bp && find_param_is_oint(c, block, block_param_name(c, block, 0), et))
           buf_printf(g_pre, "%s(%s)", oint_box(et), eltxt.p);
-        else emit_boxed_text(c, et, eltxt.p, g_pre);
+        else {
+          Scope *fms = comp_scope_of(c, block);
+          const char *bp0 = block_param_name(c, block, 0);
+          LocalVar *fmlv = fms && bp0 ? scope_local(fms, bp0) : NULL;
+          int el_h = !tkeep && bp && sp_streq(k, "Str") && fmlv && repr_of_slot(c, fmlv).handle;
+          emit_boxed_text_h(c, et, el_h, eltxt.p, g_pre);
+        }
         free(eltxt.p); }
       buf_printf(g_pre, "; _tf%d = 1; break; }\n", tfn);
       free(cb.p);

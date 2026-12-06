@@ -16157,73 +16157,81 @@ static int widen_proc_params_poly(Compiler *c, int ref) {
 }
 
 /* The proc literals a block argument's value can be: the literal itself,
-   either arm of a conditional, the last statement of parentheses, or any
-   write to the local it reads. Up to `max` unique literals are stored in
-   `out`; the count found is returned. */
+   any value position (conditionals, begin/rescue/case, parens, ||/&&), or
+   any plain write to a local it reads. Up to `max` unique literals are
+   stored in `out`; the unique count found is returned. */
 typedef struct {
   Compiler *c;
   int *out;
-  int max, n, multi;
+  int max, n;
 } ProcReachCtx;
-
-static int proc_reach_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
-  (void)w; (void)leaf; (void)depth; (void)ud;
-  return 0;
-}
 
 static VoAction proc_reach_node(VoWalk *w, int ref, int depth, void *ud) {
   (void)w; (void)depth;
   ProcReachCtx *p = ud;
-  const NodeTable *nt = p->c->nt;
-  NodeKind k = nt_kind(nt, ref);
+  NodeKind k = nt_kind(p->c->nt, ref);
   if (k == NK_LambdaNode || is_proc_create(p->c, ref)) {
     for (int i = 0; i < p->n && i < p->max; i++) if (p->out[i] == ref) return VO_STOP_0;
     if (p->n < p->max) p->out[p->n] = ref;
     p->n++;
     return VO_STOP_0;
   }
-  if (k == NK_StatementsNode || k == NK_ElseNode) return VO_STOP_0;
-  NodeKind bk = nt_kind(nt, nt_paren_single(nt, ref));
-  if (bk == NK_IfNode || bk == NK_UnlessNode || bk == NK_CaseNode || bk == NK_CaseMatchNode ||
-      bk == NK_OrNode || bk == NK_AndNode || bk == NK_RescueModifierNode) {
-    p->multi = 1;
-  } else if (k == NK_LocalVariableReadNode && !p->multi) {
-    Scope *sc = comp_scope_of(p->c, ref);
-    const char *nm = nt_str(nt, ref, "name");
-    if (sc && nm) {
-      int si = (int)(sc - p->c->scopes), nw = 0;
-      for (int wi = comp_lvw_first_valued(p->c, si, nm); wi >= 0; wi = comp_lvw_next_valued(p->c, wi, si, nm)) {
-        if (nt_kind(nt, wi) == NK_LocalVariableWriteNode && ++nw >= 2) { p->multi = 1; break; }
-      }
-    }
-  }
   return VO_CONT;
 }
 
-static int proc_literals_reaching(Compiler *c, int ref, int *out, int max, int *multi) {
-  ProcReachCtx ctx = { c, out, max, 0, 0 };
+static int proc_literals_reaching(Compiler *c, int ref, int *out, int max) {
+  ProcReachCtx ctx = { c, out, max, 0 };
   static const VoConfig cfg = {
     .flags = VO_FOLLOW_VP | VO_FOLLOW_LOCALS | VO_LOCAL_PLAIN_ONLY,
     .max_depth = 16,
     .on_node = proc_reach_node,
-    .on_vp_special = proc_reach_vp_special,
   };
   (void)vo_walk_run(c, &cfg, ref, &ctx);
-  if (multi) *multi = ctx.multi;
   return ctx.n;
 }
 
-/* `m(&pr)` where `pr` is one of several proc literals, chosen at run time
-   (`pr = cond ? lambda { |s| ... } : lambda { |s| ... }`): no literal can be
-   spliced, so `m` calls the proc it is handed, and the arguments travel the
-   boxed side-channel. Nothing at the call site types any of the literals'
-   parameters, which then read their argument as the default Integer. Widen
-   them to POLY, as for a proc that may be nil (the call site's own arm). */
+/* True when `ref` resolves along a single straight-line path (a literal,
+   single-expression parentheses, or a chain of single-write non-param
+   locals) to one proc literal with no run-time choice. */
+static int single_static_proc(Compiler *c, int ref) {
+  const NodeTable *nt = c->nt;
+  for (int d = 0; d <= 16 && ref >= 0; d++) {
+    ref = nt_paren_single(nt, ref);
+    NodeKind k = nt_kind(nt, ref);
+    if (k == NK_LambdaNode || is_proc_create(c, ref)) return 1;
+    if (k == NK_LocalVariableReadNode) {
+      Scope *sc = comp_scope_of(c, ref);
+      const char *nm = nt_str(nt, ref, "name");
+      if (!sc || !nm) return 0;
+      LocalVar *lv = scope_local(sc, nm);
+      if (lv && (lv->is_param || lv->is_block_param)) return 0;
+      int si = (int)(sc - c->scopes), val = -1, nw = 0;
+      for (int wi = comp_lvw_first_valued(c, si, nm); wi >= 0; wi = comp_lvw_next_valued(c, wi, si, nm)) {
+        if (++nw > 1 || nt_kind(nt, wi) != NK_LocalVariableWriteNode) return 0;
+        val = nt_ref(nt, wi, "value");
+      }
+      if (nw != 1 || val < 0) return 0;
+      ref = val;
+      continue;
+    }
+    return 0;
+  }
+  return 0;
+}
+
+/* `m(&pr)` where `pr` is not a single static proc literal (chosen at run time
+   across branches/writes, mixed with a non-literal call, or wrapped in a
+   non-trivial expression): no literal can be spliced, so `m` calls the proc
+   it is handed, and the arguments travel the boxed side-channel. Nothing at
+   the call site types any of the literals' parameters, which then read their
+   argument as the default Integer. Widen them to POLY, as for a proc that may
+   be nil (the call site's own arm). */
 static int widen_reaching_literals_poly(Compiler *c, int bexpr) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int lits[16], multi = 0;
-  int nl = proc_literals_reaching(c, bexpr, lits, 16, &multi);
-  if (nl == 0 || (nl < 2 && !multi)) return 0;
+  if (single_static_proc(c, bexpr)) return 0;
+  int lits[16];
+  int nl = proc_literals_reaching(c, bexpr, lits, 16);
+  if (nl == 0) return 0;
   if (nl > 16) nl = 16;
   int changed = 0;
   for (int i = 0; i < nl; i++) {

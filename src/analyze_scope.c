@@ -6175,6 +6175,29 @@ void register_alias_methods(Compiler *c, int modules) {
   mtab_leave(c);
 }
 
+/* Does an undef of name take it from class cls's class side: one on the singleton side of cls or of a superclass, no
+   later definition of the name on that side following it, or one on the instance side of any module (which a class
+   extends, its singleton chain then holding it)? A module's undef is asked of every class alike, which takes a call
+   the undef may not reach as one it does. */
+int class_side_undef(Compiler *c, int cls, const char *name) {
+  int n = 0, hit = 0;
+  ElabEntry *a = elab_entries(c, 1u << LR_UNDEF | 1u << LR_DEF | 1u << LR_DEFINE_METHOD |
+                                 1u << LR_READER | 1u << LR_WRITER | 1u << LR_ALIAS, &n);
+  for (int i = 0; i < n && !hit; i++) {
+    if (a[i].kind != LR_UNDEF || a[i].cls < 0 || a[i].cls >= c->nclasses || !sp_streq(a[i].name, name)) continue;
+    if (!a[i].sg) { hit = comp_class_is_module(c, &c->classes[a[i].cls]); continue; }
+    int on = 0;
+    for (int k = cls; k >= 0 && k < c->nclasses && !on; k = c->classes[k].parent) on = k == a[i].cls;
+    if (!on) continue;
+    int later = 0;
+    for (int j = i + 1; j < n && !later; j++)
+      later = a[j].kind != LR_UNDEF && a[j].cls == a[i].cls && a[j].sg && sp_streq(a[j].name, name);
+    hit = !later;
+  }
+  free(a);
+  return hit;
+}
+
 /* Each class's undefs, from the load record (elab_entries), in the order
    the load phase runs them: a definition of the name on the same class side
    after the undef defines it again (`undef a; def a = 10`), so only an undef

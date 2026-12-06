@@ -36792,10 +36792,11 @@ int desugar_missing_cmethod_calls(Compiler *c) {
        module, Class's for a class (`K.new`, `M.name`, `K.__id__`); a module has no `new`, so `M.new` reaches
        the hook, as in CRuby, and so does a private one (Kernel's `K.puts`, `K.printf`, `K.sleep`): a private
        method called on a receiver is missing to its caller, and CRuby's dispatch hands it to method_missing;
-       a send or __send__ the lowering retargeted (send_blind) reaches the private one too (`K.send(:format, ..)`) */
+       a send or __send__ the lowering retargeted (send_blind) reaches the private one too (`K.send(:format, ..)`),
+       unless an undef on the class side takes the name away (class_side_undef) */
     { const char *own = NULL;
       int vis = core_method_vis(comp_class_is_module(c, &c->classes[k]) ? "Module" : "Class", nm, 1, &own);
-      if (vis == 1 || (vis > 0 && nt_str(nt, id, "send_blind"))) continue; }
+      if (vis == 1 || (vis > 0 && nt_str(nt, id, "send_blind") && !class_side_undef(c, k, nm))) continue; }
     /* (the call's own ask of the plan, as the call would make it: the class side's chain at the call's point,
        not the tables' last definition; an answer for a body the fixpoint has not reached yet is no proof the
        name is missing, and the rewrite is not undone, so the call waits for a later round) */

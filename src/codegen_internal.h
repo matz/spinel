@@ -3512,6 +3512,7 @@ int dsend_table_used(Compiler *c);
 void emit_dsend_table(Compiler *c, Buf *b);
 /* the cells the table's guarded rows read, each handed to keep (call_plan.c's settlement) */
 void dsend_table_cells(Compiler *c, void (*keep)(Compiler *, const char *));
+int dsend_builtin_name(Compiler *c, const char *n);   /* a builtin answers the name, on some value or class value */
 int  emit_object_ivar_defined_computed(Compiler *c, int recv, int cid, int arg, Buf *b);
 int  emit_object_ivar_set_computed(Compiler *c, int id, int recv, int cid, int arg, int value, Buf *b);
 int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKind rt,

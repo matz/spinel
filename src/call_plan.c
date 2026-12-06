@@ -14141,6 +14141,8 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
     int rc = -1, rsg = 0;
     if (elab_body_call_version(c, id, &rc, &rsg) >= 0) hit = -1;
   }
+  /* an undef_method a class method runs on self with a name the run gives: the run's edit log (dedit_undef_call) */
+  if (hit >= 0 && is_undef_method_name(name) && dedit_undef_call(c, id)) hit = -1;
   /* a method-body `extend` / `self.extend` lowered via class-side link cells
      when its return value is unused and every early constant argument has a
      runtime presence guard */

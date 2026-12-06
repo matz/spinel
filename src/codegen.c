@@ -4215,6 +4215,8 @@ static void cm_self_cls_visit(Compiler *c, CmSelfClsWalk *w, int si) {
       if (ty_k == NK_CallNode && nt_ref(c->nt, nid, "receiver") < 0) {
         const char *nm = nt_str(c->nt, nid, "name");
         if (nm && sp_streq(nm, "name")) ans = 1;
+        /* an undef_method by a run-time name edits the class it is called on (dedit_undef_call) */
+        else if (dedit_undef_call(c, nid)) ans = 1;
         /* a bare call to a class method that reads its receiving class
            hands it this one's */
         else if (nm) {
@@ -24851,6 +24853,8 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
                 "  sp_PolyArray *a=sp_PolyArray_new();\n"
                 "  sp_class_anc_walk(c,SP_CLASS_NIL,a);\n"
                 "  return a;\n}\n\n");
+    /* (the log of the undefs by a run-time name, which reads the ancestors) */
+    emit_dedit_runtime(c, b);
     /* Module#included_modules: the ancestors that are modules (#2674). The
        ancestors are id-backed boxes (sp_box_class of a name-less sp_Class), so
        the cls_id rides the int slot. */

@@ -849,6 +849,16 @@ the member:
   `method_defined?`, and `instance_methods` observe the change. Forms targeting
   modules, `method_missing` / hook / captured / builtin-only / plain `attr_*` /
   `super`-ed methods, or whose return value is read remain refused.
+  `undef_method(name)` in a class method on self (a module's method an
+  `extend` copies in too) with a name the run gives undefines it in the class
+  the call runs on: `method_defined?` and its kin with a name the run gives
+  answer false there and below, a subclass's own definition still answers,
+  and a name no method has raises NameError. Where the name is one of a
+  method the program calls, names by a literal to a reflective call
+  (`respond_to?`, `method`, `send`, a literal `method_defined?`), reaches by
+  `super` or `&:name`, or that a builtin answers, or where the program lists
+  methods (`instance_methods`), the undef raises NotImplementedError when it
+  runs; the call returns nil, not the class.
 - **`String#then` / `#yield_self` with a callable block** -- a non-literal
   `&proc` is refused in both builds: the builtin emitter cannot invoke it while
   preserving its returned String's identity. Use a literal block. Literal blocks,

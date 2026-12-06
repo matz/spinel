@@ -228,6 +228,13 @@ int reopened_owns(Compiler *c, int id, const char *cls, const char *name);
 int bool_side_responds(Compiler *c, int id, const char *qm, int include_all, int foldable, int *ta, int *fa);
 int private_answer_overridden(Compiler *c, const char *qm, TyKind rt);
 int refl_md_dynamic_used(Compiler *c);
+/* An undef_method a class method runs on self with a name the run gives (codegen_call_class.c): the call, whether
+   the program has one, the run's side (the edit log and the method_defined? table's reader of it, written after
+   sp_class_ancestors), and the call's code (0 where it is none of them) */
+int dedit_undef_call(Compiler *c, int id);
+int dedit_undef_used(Compiler *c);
+void emit_dedit_runtime(Compiler *c, Buf *b);
+int emit_dedit_undef(Compiler *c, int id, Buf *b);
 /* The version cells the method_defined? table's guarded rows read, each
    passed to keep: none where the table is not written (ver_cells_settle) */
 void refl_md_table_cells(Compiler *c, void (*keep)(Compiler *, const char *));

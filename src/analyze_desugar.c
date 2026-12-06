@@ -36994,7 +36994,7 @@ int desugar_missing_method_calls(Compiler *c) {
     return 0;
   }
   unsigned long long work = nt_work_now();
-  int n0 = nt->count, changed = 0, *parent = NULL, *rsel = NULL, rcap = 0;
+  int n0 = nt->count, changed = 0, *parent = NULL, *rsel = NULL, rcap = 0, pmax = n0;   /* pmax: the nodes the parent map holds (an earlier split makes more) */
   /* (a visibility edit by a name the run gives may close any method to a call from outside, which a class's
      method_missing then takes: dedit_vis_any) */
   int vis_rt = mm_any && dedit_vis_any(c);
@@ -37148,13 +37148,26 @@ int desugar_missing_method_calls(Compiler *c) {
          runtime class's self is any value to the facts, cf_open_self) */
       if (rk == NK_SelfNode && ie_block_self_class_of(c, id) < 0) {
         Scope *ss = comp_scope_of(c, id);
-        int in_blk = 0;
-        for (int d = parent[id]; d >= 0 && !in_blk; d = parent[d]) {
-          NodeKind dk = nt_kind(nt, d);
-          if (dk == NK_DefNode) break;
-          in_blk = dk == NK_BlockNode || dk == NK_LambdaNode;
+        /* (only a class method's own self is asked: an instance method's call is no class value, and takes no climb) */
+        if (ss && ss->is_cmethod && ss->def_node >= 0) {
+          int in_blk = 0;
+          for (int d = parent[id]; d >= 0 && !in_blk; d = parent[d]) {
+            /* (a node an earlier split made is not in the map yet: the map is made again from the tree as it stands, and
+               the climb goes on from the call) */
+            if (d >= pmax) {
+              free(parent);
+              parent = an_parent_map(nt);
+              if (!parent) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+              pmax = nt->count;
+              d = parent[id];
+              if (d < 0) break;
+            }
+            NodeKind dk = nt_kind(nt, d);
+            if (dk == NK_DefNode) break;
+            in_blk = dk == NK_BlockNode || dk == NK_LambdaNode;
+          }
+          if (!in_blk) continue;
         }
-        if (ss && ss->is_cmethod && ss->def_node >= 0 && !in_blk) continue;
       }
       reread = rk == NK_SelfNode || rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode;
       /* (an object of the program's, or a box that may hold one) */

@@ -17201,7 +17201,11 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
          nil's NoMethodError names that call (sp_poly_hop_recv), where its to_a
          answered [] */
       const char *hop_of = NULL;
-      if (sp_streq(name, "to_a") && nt_int(nt, id, "made_to_a", 0)) {
+      /* (a to_a a lowering wrote for a call of its own, max(n) { } as a
+         sort or chain as a concatenation, raises that call's NoMethodError
+         for a value that has none) */
+      const char *hop_nm = sp_streq(name, "to_a") ? nt_str(nt, id, "hop_name") : NULL;
+      if (!hop_nm && sp_streq(name, "to_a") && nt_int(nt, id, "made_to_a", 0)) {
         const int *par = comp_parent_map(c);
         int up = par && id < nt->count ? par[id] : -1;
         if (up >= 0 && nt_kind(nt, up) == NK_CallNode && nt_ref(nt, up, "receiver") == id) hop_of = nt_str(nt, up, "name");
@@ -17227,9 +17231,6 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       free(rv.p);
       /* to_a itself also answers a Time's fields (sp_poly_to_a_call);
          deconstruct answers MatchData captures, Arrays, and Struct/Data. */
-      /* (a to_a a lowering wrote for a call of its own, max(n) { } as a
-         sort, raises that call's NoMethodError for a value that has none) */
-      const char *hop_nm = sp_streq(name, "to_a") ? nt_str(nt, id, "hop_name") : NULL;
       if (box_cls_fb) buf_puts(b, "sp_box_poly_array(");
       buf_puts(b, sp_streq(name, "to_a") ? "sp_poly_to_a_call(" : "sp_poly_deconstruct_call(");
       if (hop_nm) buf_puts(b, "sp_poly_enum_chk(");

@@ -6521,14 +6521,17 @@ static int chain_operand_ok(Compiler *c, int id, int n) {
   return 0;
 }
 
-/* Synthesize `<n>.to_a` (a fresh CallNode), or -1 on node-table OOM. */
-static int chain_mk_to_a(Compiler *c, int n) {
+/* Synthesize `<n>.to_a` (a fresh CallNode), or -1 on node-table OOM. A
+   boxed value with no elements raises the NoMethodError of `hop`, the call
+   CRuby makes of it: chain of the receiver, each of an argument. */
+static int chain_mk_to_a(Compiler *c, int n, const char *hop) {
   NodeTable *nt = (NodeTable *)c->nt;
   int call = nt_new_node(nt, "CallNode");
   if (call < 0) return -1;
   nt_node_set_ref(nt, call, "receiver", n);
   nt_node_set_str(nt, call, "name", "to_a");
   nt_node_set_int(nt, call, "made_to_a", 1);
+  nt_node_set_str(nt, call, "hop_name", hop);
   nt_node_set_ref(nt, call, "arguments", -1);
   nt_node_set_ref(nt, call, "block", -1);
   return call;
@@ -6703,9 +6706,9 @@ int desugar_enumerable_chain(Compiler *c) {
     int saved[32];
     for (int k = 0; k < argc; k++) saved[k] = argv[k];  /* copy before realloc */
     int base = nt->count;
-    int acc = chain_mk_to_a(c, recv);
+    int acc = chain_mk_to_a(c, recv, is_chain ? "chain" : "each");
     for (int k = 0; k < argc && acc >= 0; k++) {
-      int t = chain_mk_to_a(c, saved[k]);
+      int t = chain_mk_to_a(c, saved[k], "each");
       acc = (t >= 0) ? chain_mk_concat(c, acc, t) : -1;
     }
     if (acc < 0) continue;   /* node-table OOM: leave the call alone */

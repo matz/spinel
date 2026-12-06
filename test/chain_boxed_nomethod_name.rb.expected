@@ -1,0 +1,20 @@
+[2, 1]
+[0, 2]
+NoMethodError: undefined method 'chain' for an instance of String
+NoMethodError: undefined method 'each' for an instance of String
+[1, 2, 1]
+[0, 1, 2]
+[[:a, 1], 1]
+[0, [:a, 1]]
+NoMethodError: undefined method 'chain' for nil
+NoMethodError: undefined method 'each' for nil
+NoMethodError: undefined method 'chain' for an instance of Integer
+NoMethodError: undefined method 'each' for an instance of Integer
+NoMethodError: undefined method 'chain' for an instance of Symbol
+NoMethodError: undefined method 'each' for an instance of Symbol
+[7, 8, 1]
+[0, 7, 8]
+[1, 1]
+[0, 1]
+[1, 2, 3]
+NoMethodError: undefined method 'chain' for an instance of String

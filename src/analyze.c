@@ -2679,6 +2679,10 @@ static int a_call_lifts_block(Compiler *c, int id) {
   /* so is Fiber.blocking { }'s, which sp_Fiber_blocking_proc calls */
   if (sp_streq(name, "blocking") && recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
       nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Fiber")) return 1;
+  /* ...and Thread.handle_interrupt(mask) { }'s, which
+     sp_Thread_handle_interrupt_proc calls */
+  if (sp_streq(name, "handle_interrupt") && recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) &&
+      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Thread")) return 1;
   /* (an implicit-self call inside a class method resolves to a CLASS
      method, ahead of a same-named instance method or top-level def, and a
      bare `new` there to the class's initialize; its literal block is lifted

@@ -59,6 +59,7 @@ void sp_fiber_stack_hint(size_t bytes);
 struct sp_fiber_inj{struct sp_fiber_inj*next;const char*cls;const char*msg;void*obj;};
 typedef struct sp_Fiber{sp_fiber_ctx ctx;sp_fiber_ctx caller_ctx;char*stack;size_t stack_size;int state;int transferred;sp_RbVal yielded_value;sp_RbVal resumed_value;void(*body)(struct sp_Fiber*);void*user_data;int saved_exc_top;int saved_catch_top;void*exc_ctx;int raised;const char*raised_cls;const char*raised_msg;void*raised_obj;int inject;int inject_defer;const char*inj_cls;const char*inj_msg;void*inj_obj;struct sp_fiber_inj*inj_qh;struct sp_fiber_inj*inj_qt;/* raises waiting behind the one in the slot, first in first out (sp_fiber_set_raise_inject_behind_exit) */void*storage;void*attrs;/* per-fiber attributes (Fiber.attr_accessor): a table of the fiber's own, never copied into a new fiber as `storage` is */void***saved_roots;int saved_nroots;int saved_roots_cap;struct sp_Fiber*fiber_next;struct sp_Fiber*fiber_prev;struct sp_Fiber*resumer;/* the fiber suspended inside #resume of this one, until it returns: the chain from the running fiber back to the root is what the collector roots; every other suspended fiber lives by reference (#4525) */const char*birth_file;sp_int birth_line;int pass_argc;unsigned char pass_kw;/* the last of those values is the call's keywords (`resume(1, k: 2)`), which a block taking keywords binds by name */unsigned owner;/* id + 1 of the thread that made it (#6110); 0: no owner */struct sp_Fiber*return_to;/* where it goes if it ends after a transfer: the innermost fiber still inside a resume (NULL: the thread's main fiber) */unsigned char thread_main;/* a Thread's own fiber (its main fiber) */unsigned char blocking;/* Fiber.new(blocking: true), or inside Fiber.blocking { } */unsigned char stack_released;/* its stack went back to the cache when its thread ended (sp_fiber_release_stack) *//* how many values the first resume passed (-1: not known), so |a| can tell resume(1, 2) from resume([1, 2]) *//* the Fiber.new site, for #inspect */
   unsigned long long uid;           /* never reused, as an address may be once the Fiber is collected: a Mutex's owner Fiber is this (0: none made) */
+  struct sp_imask *imask;           /* the Thread.handle_interrupt masks it runs inside, innermost first (NULL: none) */
 #ifdef SP_TSAN
   void *tsan_fiber;                 /* __tsan fiber handle for this coroutine */
   struct sp_Fiber *caller_fiber;    /* who switched into us (the swap-out target) */
@@ -160,6 +161,18 @@ void sp_fiber_undefer_inject(void);
 int sp_fiber_inject_deferred(void);
 void sp_fiber_fire_inject_if_pending(void);
 int  sp_fiber_inject_pending(sp_Fiber *f);   /* lock-free acquire peek */
+/* Thread.handle_interrupt: a frame of masks, each a class or module's name and
+   its timing (SP_IMASK_IMMEDIATE, _ON_BLOCKING, _NEVER), pushed on the running
+   fiber for the block's run. A #raise or #kill a mask defers stays pending;
+   the check outside a blocking wait (Thread.pass, a preemption, the block's
+   ends) is sp_fiber_fire_inject_at_check. */
+enum { SP_IMASK_IMMEDIATE = 0, SP_IMASK_ON_BLOCKING = 1, SP_IMASK_NEVER = 2 };
+typedef struct sp_imask { struct sp_imask *prev; int n; const char **cls; unsigned char *mode; } sp_imask;
+void sp_fiber_imask_push(sp_imask *m);
+void sp_fiber_imask_pop(sp_imask *m);
+void sp_fiber_fire_inject_at_check(void);
+int  sp_fiber_imask_defers(int is_kill, const char *cls);   /* would the running fiber's masks hold it, outside a wait? */
+int  sp_fiber_pending_interrupt(const char *err);   /* Thread.pending_interrupt?(err), NULL for any */
 /* The slot held across a park's publication or a delivery's look at its
    target (#8702, see lib/sp_fiber.c). */
 int  sp_fiber_inject_hold(sp_Fiber *f);

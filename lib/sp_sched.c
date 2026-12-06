@@ -3245,7 +3245,7 @@ static void sp_safepoint_preempt(void) {
     sp_recompute_safepoint_flag();
     if (g_worker_cap == 0) sp_sched_pass();
     SCHED_UNLOCK();
-    sp_fiber_fire_inject_if_pending();   /* a #raise one of them aimed at main */
+    sp_fiber_fire_inject_at_check();   /* a #raise one of them aimed at main */
     SCHED_LOCK();
     return;
   }
@@ -3260,7 +3260,7 @@ static void sp_safepoint_preempt(void) {
   g_run_preempted = 1;
   SCHED_UNLOCK();
   sp_sched_switch_out();
-  sp_fiber_fire_inject_if_pending();   /* a #kill/#raise delivered while we were off-cpu */
+  sp_fiber_fire_inject_at_check();   /* a #kill/#raise delivered while we were off-cpu */
   SCHED_LOCK();
 }
 #endif
@@ -3686,7 +3686,7 @@ void sp_Thread_pass(void) {
   if (self == &g_main_thread) {
     sp_sched_pass();   /* one round-robin sweep, then main resumes (not a drain) */
     SCHED_UNLOCK();
-    sp_fiber_fire_inject_if_pending();   /* a #raise one of them aimed at main */
+    sp_fiber_fire_inject_at_check();   /* a #raise one of them aimed at main */
   }
   else {
     /* Yield but stay runnable. Do NOT enqueue ourselves here: a second worker
@@ -3695,7 +3695,7 @@ void sp_Thread_pass(void) {
        requeues us once we are fully off-cpu. */
     SCHED_UNLOCK();
     sp_sched_switch_out();
-    sp_fiber_fire_inject_if_pending();   /* a #kill/#raise delivered while paused */
+    sp_fiber_fire_inject_at_check();   /* a #kill/#raise delivered while paused */
   }
 }
 
@@ -5470,6 +5470,13 @@ static void sp_thread_deliver(sp_thread *t, int is_kill,
                               const char *cls, const char *msg, void *obj) {
   if (t == g_current) {
     if (t == &g_main_thread) return;   /* killing the main thread from itself: unsupported, no-op */
+    /* a raise a Thread.handle_interrupt mask holds waits in the thread's own
+       slot, raised where the mask lets it go (the block's end); a kill of
+       itself is at once, as CRuby's is */
+    if (!is_kill && t->fiber && sp_fiber_imask_defers(0, cls)) {
+      sp_fiber_set_raise_inject(t->fiber, cls, msg, obj);
+      return;
+    }
     if (is_kill) sp_fiber_raise_kill_self();   /* noreturn */
     sp_fiber_reraise(cls, msg, obj);           /* noreturn */
   }

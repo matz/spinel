@@ -16198,6 +16198,11 @@ sp_RbVal sp_Mutex_synchronize_proc(sp_mutex *m, sp_Proc *blk);
    runs and goes back to what it was after, also when the block raises or
    unwinds (the frame is Mutex#synchronize's above). */
 sp_RbVal sp_Fiber_blocking_proc(sp_Proc *blk);
+/* Thread.handle_interrupt(mask) { } and Thread.pending_interrupt?(err)
+   (lib/sp_poly_cold.c): the mask holds the running thread's #raise and #kill
+   while the block runs, with the frame above */
+sp_RbVal sp_Thread_handle_interrupt_proc(sp_RbVal mask, sp_Proc *blk);
+sp_bool sp_Thread_pending_interrupt_p(int has_err, sp_RbVal err);
 /* ---- Signal.trap proc call ----
    sp_sig_c_handler (lib/sp_cold.c) runs the trap proc inside the signal
    handler, with the signal blocked, so a second delivery waits for the proc

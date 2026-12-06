@@ -8506,6 +8506,87 @@ sp_RbVal sp_Fiber_blocking_proc(sp_Proc *blk) {
   return r;
 }
 
+/* Thread.handle_interrupt(mask) { }: the mask, a Hash of a class or module
+   to :immediate, :on_blocking or :never, holds the #raise and #kill of the
+   running thread it names while the block runs (lib/sp_fiber.c). An
+   interrupt it held is raised as the block ends, ahead of any exception the
+   block raised, as CRuby checks its pending interrupts there. */
+sp_RbVal sp_Thread_handle_interrupt_proc(sp_RbVal mask, sp_Proc *blk) {
+  SP_GC_ROOT(blk); SP_GC_ROOT_RBVAL(mask);
+  if (!(mask.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(mask.cls_id)))
+    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_poly_class_name(mask)));
+  sp_PolyArray *pairs = sp_enum_items_from(mask);
+  SP_GC_ROOT(pairs);
+  sp_int n = pairs ? pairs->len : 0;
+  sp_imask m;
+  memset(&m, 0, sizeof m);
+  m.cls = (const char **)calloc((size_t)(n > 0 ? n : 1), sizeof(char *));
+  m.mode = (unsigned char *)calloc((size_t)(n > 0 ? n : 1), 1);
+  if (!m.cls || !m.mode) { free(m.cls); free(m.mode); sp_raise_cls("NoMemoryError", "failed to allocate memory"); }
+  for (sp_int i = 0; i < n; i++) {
+    sp_PolyArray *kv = sp_poly_to_poly_array(sp_PolyArray_get(pairs, i));
+    sp_RbVal k = sp_PolyArray_get(kv, 0), v = sp_PolyArray_get(kv, 1);
+    int mode = -1;
+    if (v.tag == SP_TAG_SYM) {
+      sp_sym s = (sp_sym)v.v.i;
+      if (s == sp_sym_intern("immediate")) mode = SP_IMASK_IMMEDIATE;
+      else if (s == sp_sym_intern("on_blocking")) mode = SP_IMASK_ON_BLOCKING;
+      else if (s == sp_sym_intern("never")) mode = SP_IMASK_NEVER;
+    }
+    if (mode < 0) {
+      for (int j = 0; j < m.n; j++) free((void *)m.cls[j]);
+      free(m.cls); free(m.mode);
+      sp_raise_cls("ArgumentError", "unknown mask signature");
+    }
+    /* (a key that is no class or module names nothing an interrupt is) */
+    if (k.tag != SP_TAG_CLASS) continue;
+    m.cls[m.n] = strdup(sp_class_val_name(k));
+    if (!m.cls[m.n]) continue;
+    m.mode[m.n++] = (unsigned char)mode;
+  }
+  sp_RbVal r = sp_box_nil();
+  SP_GC_ROOT_RBVAL(r);
+  const char *ecls = NULL, *emsg = NULL; void *eobj = NULL; int excf = 0;
+  SP_GC_ROOT_STR(emsg); SP_GC_ROOT(eobj);
+  sp_exc_check_depth();   /* before the push: a raise here leaves no mask behind */
+  sp_fiber_imask_push(&m);
+  sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;
+  sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    /* one pending that this mask lets go is raised as the block starts */
+    sp_fiber_fire_inject_at_check();
+    sp_int slot = 0;
+    _sp_proc_poly_args[0] = sp_box_nil();
+    _sp_proc_poly_ret = sp_box_nil();
+    sp_proc_call(blk, 1, &slot);
+    r = _sp_proc_poly_ret;
+    sp_exc_top--;
+  }
+  else {
+    sp_exc_top--;
+    sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];
+    if (sp_unwind_kind == SP_UNWIND_NONE) {
+      excf = 1; emsg = sp_exc_msg[sp_exc_top]; ecls = sp_exc_cls[sp_exc_top]; eobj = sp_exc_obj[sp_exc_top];
+    }
+  }
+  sp_fiber_imask_pop(&m);
+  for (int j = 0; j < m.n; j++) free((void *)m.cls[j]);
+  free(m.cls); free(m.mode);
+  sp_fiber_fire_inject_at_check();   /* the interrupts the mask held */
+  if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+  if (excf) { sp_pending_exc_obj = eobj; sp_raise_cls(ecls, emsg); }
+  return r;
+}
+
+/* Thread.pending_interrupt?(err = nil): does a #raise or #kill wait for the
+   running thread (one that is a kind of err, a class or module)? */
+sp_bool sp_Thread_pending_interrupt_p(int has_err, sp_RbVal err) {
+  if (!sp_fiber_pending_interrupt(NULL)) return 0;
+  if (!has_err) return 1;
+  if (err.tag != SP_TAG_CLASS) sp_raise_cls("TypeError", "class or module required");
+  return sp_fiber_pending_interrupt(sp_class_val_name(err)) ? 1 : 0;
+}
+
 sp_RbVal sp_builtin_class_aref(int kind, sp_int argc, const sp_RbVal *av)
 {
   if (kind == 'A') {

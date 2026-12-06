@@ -131,6 +131,10 @@ spinel, so it is fast.
 
 - A test that no longer gives the CRuby answer makes the run fail. The run
   prints the name and the first line that differs.
+- For each failed test, the run tells if the test changed in spinel since
+  the list was written. The first line of the list names that commit of
+  spinel. A test that did not change points to the runtime of spinel or
+  to Fluxpinel. A checkout of spinel with no history gives no such line.
 - The outputs of a failed test go to `build/regress/cases/<test>/`.
 - For a test that fails on a missing method, the run prints the state of
   the method (see `make why` below).

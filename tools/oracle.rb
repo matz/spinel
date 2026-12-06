@@ -267,8 +267,30 @@ nshadowed = write_shadowed(shadowed_file)
 
 if opts[:regress]
   bad = results.reject { |r| %i[agree known_fixed].include?(r.klass) }
-  bad.each { |r| puts "regress: #{r.test}: #{r.klass} #{r.detail}" }
+  # The first question on a failed test: did the test change, or did the
+  # code under it? The list names the commit of spinel it was written at,
+  # and git tells the test files that changed since. A checkout with no
+  # history (a shallow clone) gives no answer, and the run prints none.
+  list_rev = File.foreach(opts[:regress]).first(5).join[/spinel: (\h+)/, 1]
+  changed = nil
+  if list_rev && !bad.empty? && system("git", "-C", SPINEL_DIR, "cat-file", "-e", "#{list_rev}^{commit}", err: File::NULL)
+    names = `git -C #{SPINEL_DIR} diff --name-only #{list_rev} -- test/`.lines(chomp: true)
+    changed = names.map { |f| File.basename(f).sub(/\.rb(\..*)?\z/, "") }.uniq
+  end
+  bad.each do |r|
+    puts "regress: #{r.test}: #{r.klass} #{r.detail}"
+    next unless changed
+    if changed.include?(r.test)
+      puts "regress:   the test changed in spinel since the list was written (#{list_rev})"
+    else
+      puts "regress:   the test is as it was at #{list_rev}: the runtime of spinel or Fluxpinel changed"
+    end
+  end
   puts "regress: #{results.size - bad.size} of #{results.size} tests give the CRuby answer"
+  unless bad.empty?
+    puts "regress: to go on, fix Fluxpinel, or run make agree to take the tests off the list " \
+         "and give the reason in the commit message"
+  end
   puts "regress: the outputs are under #{File.join(OUT, 'cases')}" unless bad.empty?
   # A method that went missing: the state of its wrappers tells why.
   missing = bad.select { |r| r.klass == :fx_missing }.map(&:detail).uniq

@@ -45,3 +45,13 @@ class F
 end
 p F.hey
 p F.hi
+
+# With no method_missing, the call raises NoMethodError.
+class N
+  extend Gone
+end
+begin
+  N.hi
+rescue NoMethodError => e
+  puts "NoMethodError #{e.name}"
+end

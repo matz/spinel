@@ -5,3 +5,4 @@
 [:ehook, :lo]
 :aliased
 [:fhook, :hi]
+NoMethodError hi

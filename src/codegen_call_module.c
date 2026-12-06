@@ -725,7 +725,7 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       if (csep >= 0 || (chomp.p && !sp_streq(chomp.p, "0") && !sp_streq(chomp.p, "1"))) {
         buf_puts(b, "sp_file_readlines_sep(");
         emit_path_expr(c, argv[0], b); buf_puts(b, ", ");
-        if (csep >= 0) emit_str_expr(c, csep, b); else buf_puts(b, "\"\\n\"");
+        if (csep >= 0) emit_str_expr(c, csep, b); else buf_puts(b, g_writes_rs ? "sp_rs_default()" : "\"\\n\"");
         buf_printf(b, ", %s)", chomp.p ? chomp.p : "0");
         free(chomp.p); return 1;
       }
@@ -2575,6 +2575,21 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
     if (tcn && sp_streq(tcn, "Thread") && sp_streq(name, "pass") && argc == 0) {
       /* Thread.pass yields the scheduler and evaluates to nil. */
       buf_puts(b, "(sp_Thread_pass(), sp_box_nil())"); return 1;
+    }
+    /* Thread.handle_interrupt(mask) { }: the block, lifted, runs with the
+       mask held on the running fiber (sp_Thread_handle_interrupt_proc) */
+    if (tcn && sp_streq(tcn, "Thread") && sp_streq(name, "handle_interrupt") && argc == 1 && nt_ref(nt, id, "block") >= 0) {
+      int cblk = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
+      int bt = cblk >= 0 ? hoist_block_proc(c, cblk) : -1;
+      if (bt < 0) unsupported(c, id, "Thread.handle_interrupt block form");
+      buf_puts(b, "sp_Thread_handle_interrupt_proc("); emit_boxed(c, argv[0], b);
+      buf_printf(b, ", _t%d)", bt);
+      return 1;
+    }
+    if (tcn && sp_streq(tcn, "Thread") && sp_streq(name, "pending_interrupt?") && argc <= 1) {
+      if (argc == 0) { buf_puts(b, "sp_Thread_pending_interrupt_p(0, sp_box_nil())"); return 1; }
+      buf_puts(b, "sp_Thread_pending_interrupt_p(1, "); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+      return 1;
     }
     if (tcn && sp_streq(tcn, "Thread") && sp_streq(name, "stop") && argc == 0) {
       /* Thread.stop sleeps until #wakeup and evaluates to nil. */

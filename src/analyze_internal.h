@@ -360,6 +360,11 @@ int yield_value_diverges(Compiler *c, int mi);
 int node_is_scope_tail(Compiler *c, int mi, int id);
 TyKind yield_aware_elem_ty(Compiler *c, int node);
 int an_user_defines_method(Compiler *c, const char *name);
+/* Does the program define a method of this name that a Class value may
+   run: any def but an instance method of a program class whose instances
+   are no classes (a class method, a module's, a singleton's, Object's,
+   Module's, Class's, a top-level one, one inside a block)? */
+int an_defines_for_class_value(Compiler *c, const char *name);
 int an_enum_own_find_index(Compiler *c, int id);
 int an_enum_prog_method(Compiler *c, const char *nm);
 /* Can no method of the program take `name`: no def of it or of method_missing, and no alias, define_method, attr_* or Struct / Data member that names it (or names a method only the run time knows)? */
@@ -608,6 +613,7 @@ void rewrite_self_attr_empty_writes(Compiler *c);
 void unmark_referenced_module_sources(Compiler *c);
 void register_extends(Compiler *c);
 int cmethod_needs_specialization(Compiler *c, int mi, int ci, int def_cls, int *has_new);
+int cmethod_needs_specialization_kept(Compiler *c, int mi, int ci, int def_cls, int *has_new);
 void specialize_inherited_cls_new(Compiler *c);
 void register_prepends(Compiler *c);
 void inherit_members(Compiler *c);
@@ -1246,6 +1252,7 @@ int desugar_obj_range_via_a(Compiler *c);
 int desugar_dir_surface(Compiler *c);
 int local_write_binds_value(NodeKind k);
 int desugar_enumerable_chain(Compiler *c);
+int desugar_called_visibility_block(Compiler *c);
 int desugar_implicit_send(Compiler *c);
 int desugar_public_send_recv(Compiler *c);
 int desugar_class_value_builtin_cmethod(Compiler *c);
@@ -1357,6 +1364,7 @@ int desugar_respond_to_probe(Compiler *c);
 int desugar_call_op_write(Compiler *c);
 int desugar_program_name_op_write(Compiler *c);
 int desugar_gets_sets_lastline(Compiler *c);
+int desugar_argv_global(Compiler *c);
 int desugar_reopened_op_write(Compiler *c);
 int desugar_array_at(Compiler *c);
 int desugar_unused_block_arg(Compiler *c);

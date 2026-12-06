@@ -1,0 +1,17 @@
+:hi
+:hi
+:hi
+nil
+[T, 1, 2, 10]
+[Integer, 7, 2, nil]
+NameError
+undefined local variable or method 'never' for an instance of T
+[:hi, 1]
+[:hi, "a"]
+[1, 2]
+["a", 4]
+undefined method 'cmp_never' for an instance of Integer
+6
+[:b, 2]
+[3, [6]]
+[[5]]

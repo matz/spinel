@@ -1,0 +1,7 @@
+[[1], "y", nil, 5, :sym, 1.5]
+[[1], 9, nil, 5, :sym, 1.5]
+[[1], 9, nil, 5, :sym, 1.5, 7, :k]
+[Array, Integer, NilClass, Integer, Symbol, Float, Integer, Symbol]
+"hello\nworld\nfin\n"
+[]
+"no implicit conversion of Integer into String"

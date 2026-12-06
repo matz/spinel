@@ -1685,7 +1685,10 @@ int emit_op_array_fetch_values0(Compiler *c, const BopCtx *x, Buf *b) {
   if (rt == TY_POLY_ARRAY) return 0;
   /* fetch_values with no keys reads nothing: an empty Array */
   if (sp_streq(name, "fetch_values") && argc == 0) {
-    buf_printf(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_printf(b, "), sp_%sArray_new())", k);
+    /* with a block (a literal one, or one handed on as `&b`) the call is
+       typed as the boxed array the fallback values mix into, as its arms
+       that take keys answer */
+    buf_printf(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_printf(b, "), sp_%sArray_new())", block >= 0 ? "Poly" : k);
     return 1;
   }
   return 0;

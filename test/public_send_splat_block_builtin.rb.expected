@@ -1,0 +1,16 @@
+2
+"1"
+"101"
+"false"
+"true"
+""
+"1.5"
+"sym"
+"s"
+[5, 6]
+(65/1)
+"1"
+"\"s\""
+"7"
+"S"
+undefined method 'nope' for an instance of Integer

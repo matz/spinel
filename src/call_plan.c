@@ -7531,6 +7531,13 @@ static int user_new_at(Compiler *c, int id, int ci, int *unplaced) {
   const char *nm = nt_int(c->nt, id, "index_ctor", 0) ? "[]" : "new";
   /* (index_ctor marks a record's only: any other class's name is `new`) */
   if (ct_pin_of(c, id) != -1) return call_target(c, id, ci, nm, CT_CMETHOD, NULL);
+  /* (a call the record proves runs before the class's `def self.new` is made takes the builtin constructor itself,
+     not the entry of a late `new`, whose arms would bind its arguments to the def's parameters) */
+  if (!c->classes[ci].is_struct) {
+    int to[VER_MAX_ARMS + 1], tt = call_target(c, -1, ci, nm, CT_CMETHOD, NULL);
+    if (tt >= 0 && c->scopes[tt].entry == ENTRY_NAMED) tt = ver_entry_targets(c, tt, to, NULL) > 0 ? to[0] : -1;
+    if (tt >= 0 && c->scopes[tt].entry == ENTRY_NONE && ct_cmethod_made_at(c, id, ci, nm, tt, NULL) < 0) return -1;
+  }
   int t = call_target(c, id, ci, nm, CT_CMETHOD, NULL);
   if (t < 0 || c->scopes[t].entry != ENTRY_NONE) return t;
   /* The builtin constructor where the record proves the call runs before
@@ -11957,7 +11964,7 @@ static int bare_selves_walk(Compiler *c, int k, int cls_side, int e, int *out, i
     /* (nor on one that would run it through such a copy, made where a call on the class reaches it: no copy, no
        call) */
     { int hn = 0;
-      if (e >= 0 && cls_side && j != k && cmethod_needs_specialization(c, e, j, k, &hn)) continue; }
+      if (e >= 0 && cls_side && j != k && cmethod_needs_specialization_kept(c, e, j, k, &hn)) continue; }
     /* (a builtin class's objects, a reopening's: their methods are the builtin's, which the owner does not hold) */
     if (cplan_builtin_values_class(c, j)) return -1;
     if (n >= cap) return cap + 1;
@@ -13920,16 +13927,32 @@ static const char *cond_def_override_why(int front) {
 /* Does module k of the program, or a module it includes or prepends,
    define an instance method (a builtin's reopening aside, whose methods
    answer through the builtin's own arms)? */
-static int module_brings_methods(Compiler *c, int k, int depth) {
-  if (k < 0 || k >= c->nclasses || depth > 32 || is_builtin_reopen(c->classes[k].name)) return 0;
-  for (int s = 0; s < c->nscopes; s++)
-    if (c->scopes[s].class_id == k && !c->scopes[s].is_cmethod && c->scopes[s].name) return 1;
-  const ClassInfo *ki = &c->classes[k];
-  for (int i = 0; i < ki->nincluded_mods; i++)
-    if (module_brings_methods(c, ki->included_mods[i], depth + 1)) return 1;
-  for (int i = 0; i < ki->nprepended_mods; i++)
-    if (module_brings_methods(c, ki->prepended_mods[i], depth + 1)) return 1;
-  return 0;
+static int module_brings_methods(Compiler *c, int k) {
+  if (k < 0 || k >= c->nclasses) return 0;
+  unsigned char sbuf[128];
+  int wbuf[128];
+  unsigned char *seen = c->nclasses <= 128 ? (memset(sbuf, 0, (size_t)c->nclasses), sbuf) : sp_xcalloc((size_t)c->nclasses, 1);
+  int *work = c->nclasses <= 128 ? wbuf : sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
+  int top = 0, found = 0;
+  if (!is_builtin_reopen(c->classes[k].name)) { seen[k] = 1; work[top++] = k; }
+  while (top > 0 && !found) {
+    int cur = work[--top];
+    for (int s = 0; s < c->nscopes; s++)
+      if (c->scopes[s].class_id == cur && !c->scopes[s].is_cmethod && c->scopes[s].name) { found = 1; break; }
+    if (found) break;
+    const ClassInfo *ki = &c->classes[cur];
+    for (int i = 0; i < ki->nincluded_mods; i++) {
+      int m = ki->included_mods[i];
+      if (m >= 0 && m < c->nclasses && !seen[m] && !is_builtin_reopen(c->classes[m].name)) { seen[m] = 1; work[top++] = m; }
+    }
+    for (int i = 0; i < ki->nprepended_mods; i++) {
+      int m = ki->prepended_mods[i];
+      if (m >= 0 && m < c->nclasses && !seen[m] && !is_builtin_reopen(c->classes[m].name)) { seen[m] = 1; work[top++] = m; }
+    }
+  }
+  if (seen != sbuf) free(seen);
+  if (work != wbuf) free(work);
+  return found;
 }
 /* Does a constant argument of mixin call id name a module of the program
    that brings an instance method (module_brings_methods)? */
@@ -13937,7 +13960,7 @@ static int mixin_args_bring_methods(Compiler *c, int id) {
   int an = 0;
   const int *av = nt_call_args(c->nt, id, &an);
   for (int i = 0; i < an; i++)
-    if (nt_is_const_ref_kind(nt_kind(c->nt, av[i])) && module_brings_methods(c, const_node_class_index(c, av[i]), 0))
+    if (nt_is_const_ref_kind(nt_kind(c->nt, av[i])) && module_brings_methods(c, const_node_class_index(c, av[i])))
       return 1;
   return 0;
 }
@@ -16643,6 +16666,11 @@ int cplan_reopen_own_block(Compiler *c, int id, int mi) {
 int cplan_driver_walks_recv(Compiler *c, int id) {
   if (fwd_typed_ary_to_driver(c, id)) return 1;
   return !poly_recv_defines(c, id, "each") && !an_fwd_block_may_be_nil(c, id);
+}
+
+/* (call_plan.h) */
+int cplan_driver_answers_boxed(Compiler *c, int id) {
+  return fwd_typed_ary_to_driver(c, id) || !poly_recv_defines(c, id, "each");
 }
 
 /* (call_plan.h) Only `each`: its inline walk is what sp_poly_enum_proc does
@@ -19643,8 +19671,11 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
     }
     int own = !sg && w->cls >= 0 && w->ar >= 0 && !bop_kernel_answers(name, -1, 0) && ver_builtin_instance_answers(c, w->cls, name, w->ar);
     int ar = bare ? (str_reader ? string_boxed_reader_arity(name) : 0) : w->ar;
-    int call = sg || own || str_reader ? disp_self_call(nt, name, ar, w->blk)
-                                      : disp_forward_call(nt, name, w->ar, w->blk);
+    /* (a plain class's `new`, without a receiver: the constructor of the class the entry is in, whose instance its
+       value is, as a class method's bare `new` builds) */
+    int ctor = sg && is_new_name(name) && !elab_record_cmethod(c, w->cls, name);
+    int call = (sg && !ctor) || own || str_reader ? disp_self_call(nt, name, ar, w->blk)
+                                                 : disp_forward_call(nt, name, w->ar, w->blk);
     if (str_reader) nt_mark_builtin_call(nt, call);
     ver_pin(c, call, CT_PIN_BUILTIN, 0);
     return bare ? disp_when_fixed_arity(c, call, ar, str_reader && ar > 0) : call;
@@ -19900,6 +19931,9 @@ static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *na
     return VK_BASIC_MM;
   /* (a record class's own builtin takes `*r, **k` passed on too: ar -1) */
   if (sg && cls >= 0 && ((ar >= 0 && bop_class_answers(name, ar, blk)) || elab_record_cmethod(c, cls, name))) return VK_BUILTIN;
+  /* (a class's `new`, asked late only where a def of it may not have run, lr_late_asked: with no version run, the
+     class's constructor, at any count) */
+  if (sg && cls >= 0 && is_new_name(name) && !comp_class_is_module(c, &c->classes[cls])) return VK_BUILTIN;
   /* (an instance-side name a Kernel row answers behind the versions: the row, called without a receiver at ar arguments,
      which it refuses where it takes no such count. A class without Kernel has no row behind them (ver_kernel_row_behind),
      and cplan_other_answers, which reads such a name as Kernel's or Object's, is not asked there (bare). BasicObject's own
@@ -19943,6 +19977,9 @@ static int ver_else_block(Compiler *c, int cls, int sg, int last, int els, const
   if (els == VK_BUILTIN && !sg && cls >= 0 && name && is_tap_alias(name)) return 1;
   if (els == VK_SUPER) t = ver_behind_target(c, cls, sg, name, last);
   else if (els == VK_MM) t = cplan_mm_method(c, -1, cls, sg);
+  /* (the builtin constructor hands its block to the class's initialize) */
+  else if (els == VK_BUILTIN && sg && cls >= 0 && name && is_new_name(name) && !elab_record_cmethod(c, cls, name))
+    t = call_target(c, -1, cls, "initialize", CT_METHODS, NULL);
   return t < 0 || !(c->scopes[t].blk_param || c->scopes[t].yields) ? 0 : c->scopes[t].yields ? 2 : 1;
 }
 /* The else arm of rcls's version entry for a call that may meet no

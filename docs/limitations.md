@@ -2277,7 +2277,7 @@ $special` is collected first, and a read of `$NEW` anywhere in the program is
 then a read of `$special` (a write of `$NEW`, a write of `$special`).
 `require "English"` works this way.
 
-The specials Spinel refuses to read today (`$@`, `$\`, `$.`, `$>`, `$<`, `$*`)
+The specials Spinel refuses to read today (`$@`, `$\`, `$.`, `$>`, `$<`)
 are refused under their English names too (`$ERROR_POSITION`, `$ORS`, `$NR`,
 `$DEFAULT_OUTPUT`, `$DEFAULT_INPUT`, `$ARGV`). An alias between two ordinary
 globals still shares one storage slot (`register_globals_consts`).

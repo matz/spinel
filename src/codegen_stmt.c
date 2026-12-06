@@ -842,7 +842,7 @@ int emit_output_spilled(Compiler *c, int id, const char *name, int argc, const i
   emit_indent(b, indent + 2);
   /* (a splat of an empty Array that reaches here as the one argument is a bare puts) */
   if (sp_streq(name, "puts"))       buf_printf(b, "%s(sp_box_poly_array(_t%d));\n", p_frozen ? "sp_splat_puts" : "sp_puts_elems", t);
-  else if (sp_streq(name, "print")) buf_printf(b, "sp_splat_print(sp_box_poly_array(_t%d));\n", t);
+  else if (sp_streq(name, "print")) buf_printf(b, "sp_splat_print(sp_box_poly_array(_t%d));%s\n", t, g_uses_ors ? " sp_print_ors();" : "");
   else {
     /* (in a program that freezes an IO: the inspect, then the check, then
        the write, and p checks once more, since p flushes) */
@@ -1007,7 +1007,11 @@ int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent) {
     for (int k = 0; k < argc; k++) emit_puts_one(c, argv[k], b, indent);
     return 1;
   }
-  if (sp_streq(name, "print")) { for (int k = 0; k < argc; k++) emit_print_one(c, argv[k], b, indent); return 1; }
+  if (sp_streq(name, "print")) {
+    for (int k = 0; k < argc; k++) emit_print_one(c, argv[k], b, indent);
+    if (g_uses_ors && argc > 0) { emit_indent(b, indent); buf_puts(b, "sp_print_ors();\n"); }
+    return 1;
+  }
   if (is_inspect_print(name)) {
     for (int k = 0; k < argc; k++) emit_p_one(c, argv[k], b, indent);
     if (io_frozen && sp_streq(name, "p")) { emit_indent(b, indent); buf_puts(b, "sp_io_stdout_check_frozen();\n"); }
@@ -3495,7 +3499,7 @@ int static_isa_cond(Compiler *c, int pred) {
   if (!ty_is_object(rt) && rt != TY_BOOL && rt != TY_QUEUE && rt != TY_UNKNOWN &&
       (is_builtin_class_name(target_name) || is_builtin_module_name(target_name))) {
     NodeKind rnk = nt_kind(nt, recv);
-    if (rnk != NK_LocalVariableReadNode) return -1;
+    if (rnk != NK_LocalVariableReadNode && rnk != NK_InstanceVariableReadNode) return -1;
     /* An IO's handle kind (IO, File, a socket) is told at run time, so only
        a yes of is_a?/kind_of? holds for every handle (`io.is_a?(IO)`, the
        guard io/console's raw/noecho dispatch reads); File or a socket class,
@@ -20261,6 +20265,27 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     buf_puts(b, ");\n");
     return 1;
   }
+  /* `$/ = s`: the default line separator (sp_rs) the readers and chomp
+     take; nil or a String, another class raises */
+  if (ty_k == NK_GlobalVariableWriteNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "$/")) {
+    int v = nt_ref(nt, id, "value");
+    TyKind vt = v >= 0 ? comp_ntype(c, v) : TY_UNKNOWN;
+    emit_indent(b, indent);
+    if (vt == TY_STRING) { buf_puts(b, "sp_rs_store("); emit_expr(c, v, b); buf_puts(b, ");\n"); }
+    else if (vt == TY_NIL) { buf_puts(b, "(void)("); emit_expr(c, v, b); buf_puts(b, "); sp_rs_store(NULL);\n"); }
+    else { buf_puts(b, "sp_rs_store_poly("); if (v >= 0) emit_boxed(c, v, b); else buf_puts(b, "sp_box_nil()"); buf_puts(b, ");\n"); }
+    return 1;
+  }
+  /* `$\ = s`: the slot Kernel#print appends (sp_ors). nil or a String; another class raises */
+  if (ty_k == NK_GlobalVariableWriteNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "$\\")) {
+    int v = nt_ref(nt, id, "value");
+    TyKind vt = v >= 0 ? comp_ntype(c, v) : TY_UNKNOWN;
+    emit_indent(b, indent);
+    if (vt == TY_STRING) { buf_puts(b, "sp_ors = sp_ors_of("); emit_expr(c, v, b); buf_puts(b, ");\n"); }
+    else if (vt == TY_NIL) { buf_puts(b, "(void)("); emit_expr(c, v, b); buf_puts(b, "); sp_ors = NULL;\n"); }
+    else { buf_puts(b, "sp_ors = sp_ors_of_poly("); if (v >= 0) emit_boxed(c, v, b); else buf_puts(b, "sp_box_nil()"); buf_puts(b, ");\n"); }
+    return 1;
+  }
   if (ty_k == NK_GlobalVariableWriteNode || ty_k == NK_ConstantWriteNode) {
     const char *nm = key_name(c, id);
     int isg = ty_k == NK_GlobalVariableWriteNode;
@@ -23274,7 +23299,9 @@ static int str_mutate_reassign_arms(Compiler *c, Buf *b, int indent, const NodeT
              as CRuby checks them: a nil one was taken as nothing to do */
           int taR = ++g_tmp;
           buf_printf(b, "{ sp_String *_t%d = SP_STR_HDL(%s); const char *_t%d = ", tbR, srefR2.p, taR);
-          emit_expr_face(c, argv[0], TY_STRING, b);   /* (one representation: its bytes, whatever the face) */
+          /* (one representation: its bytes, whatever the face; an object converts through its #to_str) */
+          if (ty_is_object(repr_of(c, argv[0]).as_ty)) emit_str_expr(c, argv[0], b);
+          else emit_expr_face(c, argv[0], TY_STRING, b);
           buf_printf(b, "; if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data); "
                         "sp_String_set_bin_enc(_t%d, sp_str_arg_not_nil(_t%d)); }\n", tbR, tbR, tbR, taR);
           free(srefR2.p);

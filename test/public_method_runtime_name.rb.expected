@@ -1,0 +1,9 @@
+"5"
+:to_s
+"AB"
+2
+7
+:pub
+NameError
+:priv
+3

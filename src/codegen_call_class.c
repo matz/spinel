@@ -3888,6 +3888,13 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       if (emit_user_new_arm(c, id, ci, argc, atmp, 1, rt2, kv, b)) continue;
       if (emit_cv_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
       if (emit_exc_sub_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
+      { Buf av = {0};
+        buf_puts(&av, "(sp_RbVal[]){");
+        for (int a = 0; a < argc; a++) buf_printf(&av, "%s_t%d", a ? ", " : "", atmp[a]);
+        buf_puts(&av, "}");
+        int done = emit_strsub_new_arm(c, id, ci, argc, NULL, av.p, 0, rt2, b);
+        free(av.p);
+        if (done) continue; }
       emit_cv_positional_new_arm(c, id, ci, argc, argv, atmp, rt2, &aerr, rtid, b);
     }
     /* A class the switch has no arm for is a program that cannot construct it,
@@ -4107,6 +4114,15 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       if (emit_user_new_arm(c, id, ci, argc, atmp, 1, rt2, kv, b)) continue;
       if (emit_cv_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
       if (emit_exc_sub_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
+      if (argc > 0) {
+        Buf av = {0};
+        buf_puts(&av, "(sp_RbVal[]){");
+        for (int a = 0; a < argc; a++) buf_printf(&av, "%s_t%d", a ? ", " : "", atmp[a]);
+        buf_puts(&av, "}");
+        int done = emit_strsub_new_arm(c, id, ci, argc, NULL, av.p, 0, rt2, b);
+        free(av.p);
+        if (done) continue;
+      }
       int initm = cplan_new_arm_initialize(c, id, ci);
       { char am[256];   /* as in the Class-valued form above */
         if (ctor_arity_error(c, ci, initm, argc, am, sizeof am)) {

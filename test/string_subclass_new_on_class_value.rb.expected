@@ -1,0 +1,27 @@
+"production"
+Inquirer
+true
+"production"
+Inquirer
+true
+10
+"dev"
+Inquirer
+false
+"t"
+Tagged
+"t!"
+"w"
+Tagged
+#<Encoding:UTF-8>
+"\xC3\xA9"
+Tagged
+#<Encoding:BINARY (ASCII-8BIT)>
+"s"
+"abab"
+Own
+""
+Tagged
+"wrong number of arguments (given 2, expected 0..1)"
+"no implicit conversion of Integer into String"
+"no implicit conversion of String into Integer"

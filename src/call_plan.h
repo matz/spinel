@@ -1708,6 +1708,9 @@ int cplan_reopen_own_block(Compiler *c, int id, int mi);
    of the program with an `each` of its own among the values the receiver
    may hold, and is the callable never nil (an_fwd_block_may_be_nil)? */
 int cplan_driver_walks_recv(Compiler *c, int id);
+/* The same, the callable allowed to be nil: the driver then answers an
+   Enumerator, so the call's value is the receiver or that, boxed. */
+int cplan_driver_answers_boxed(Compiler *c, int id);
 /* The re-entry of a call on a poly receiver as an Array call (#2935).
    Computed afresh. */
 PolyPlan cplan_poly_redispatch(Compiler *c, int id);

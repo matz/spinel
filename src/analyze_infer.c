@@ -332,7 +332,7 @@ int builtin_read_ignores_block(const char *nm) {
   static const char *const names[] = { "take", "slice", "first", "last", "drop", "values_at",
     "pack", "at", "dig", "include?", "join", "delete!", "squeeze", "squeeze!", "bytesplice", "match?",
     "fdiv", "quo", "div", "divmod", "modulo", "remainder",
-    "insert", NULL };
+    "insert", "to_s", "inspect", "digits", "to_r", NULL };
   for (int k = 0; nm && names[k]; k++) if (sp_streq(nm, names[k])) return 1;
   return 0;
 }
@@ -5798,6 +5798,8 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         { "Thread",            "abort_on_exception",   0, APR_AC_ANY, 0,             TY_BOOL       },
         { "Thread",            "report_on_exception=", 0, APR_AC_ANY, 0,             TY_POLY       },
         { "Thread",            "abort_on_exception=",  0, APR_AC_ANY, 0,             TY_POLY       },
+        { "Thread",            "handle_interrupt",     1, 1,          ACM_REQ_BLOCK, TY_POLY       },
+        { "Thread",            "pending_interrupt?",   0, 1,          0,             TY_BOOL       },
         { "Queue",             "new",                  0, APR_AC_ANY, 0,             TY_QUEUE      },
         { "SizedQueue",        "new",                  0, APR_AC_ANY, 0,             TY_QUEUE      },
         { "Mutex",             "new",                  0, APR_AC_ANY, 0,             TY_MUTEX      },
@@ -9539,7 +9541,7 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
       an_fwd_block_never_nil(c, id))
     { *out = rt; return 1; }
   if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_call_has_block_arg(nt, id) &&
-      (is_each_name(name) || (poly_enum_op_for(name) && iter_boxed_answers_recv(name) && cplan_driver_walks_recv(c, id))))
+      (is_each_name(name) || (poly_enum_op_for(name) && iter_boxed_answers_recv(name) && cplan_driver_answers_boxed(c, id))))
     { *out = TY_POLY; return 1; }
   /* A block each-family call returns its receiver (each, each_value/each_key/
      each_pair, each_with_index, reverse_each), so the value form composes:
@@ -12096,7 +12098,7 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
       (const_node_class_index(c, id) >= 0 || is_builtin_class_name(nm) ||
        is_builtin_exception_name(nm)))
     { *out = TY_CLASS; return 1; }
-  if (nm && sp_streq(nm, "ARGV")) { *out = TY_STR_ARRAY; return 1; }
+  if (nm && sp_streq(nm, "ARGV")) { IMEMO_DEP_GLOBAL(); *out = c->argv_type; return 1; }
   if (nm && sp_streq(nm, "ARGF")) { *out = TY_ARGF; return 1; }
   /* ENV, unless the program assigns a constant ENV of its own */
   if (nm && is_env_const(nm) && nt_ref(nt, id, "parent") < 0 && !comp_const(c, "ENV")) { *out = TY_ENV; return 1; }
@@ -13442,7 +13444,7 @@ TyKind infer_uncached(Compiler *c, int id) {
     }
     if (is_engine_string_const(nm)) return TY_STRING;
     if (nm && sp_streq(nm, "RUBY_PATCHLEVEL")) return TY_INT;
-    if (nm && sp_streq(nm, "ARGV")) return TY_STR_ARRAY;
+    if (nm && sp_streq(nm, "ARGV")) { IMEMO_DEP_GLOBAL(); return c->argv_type; }
     if (nm && sp_streq(nm, "ARGF")) return TY_ARGF;
     if (nm && is_env_const(nm) && !comp_const(c, "ENV")) return TY_ENV;
     /* STDOUT/STDERR/STDIN are IO handles wrapping the C standard streams, so

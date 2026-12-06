@@ -1268,7 +1268,7 @@ int bigl_shift_text(Compiler *c, int call, char *out, size_t cap);
    unused runtime machinery (symbol table, class names, object dispatch, regex,
    Marshal, threading, finalizers, signal traps, sp_tu_init). */
 typedef struct {
-  int uses_symbols, uses_marshal, uses_program_name, uses_regex, uses_argv;
+  int uses_symbols, uses_marshal, uses_program_name, uses_regex, uses_argv, writes_rs, uses_ors;
   int uses_threads, uses_thread_current, uses_finalizers, uses_traps, uses_ensure;
   int reads_match_regs;
   int emit_sym_rt, tu_poly_values, emit_class_names, emit_obj_dispatch;
@@ -1288,8 +1288,10 @@ static inline void cg_prog_flags_reset(void) {
 #define g_uses_symbols            (g_cgp.uses_symbols)
 #define g_uses_marshal            (g_cgp.uses_marshal)
 #define g_uses_program_name       (g_cgp.uses_program_name)
+#define g_uses_ors                (g_cgp.uses_ors)
 #define g_uses_regex              (g_cgp.uses_regex)
 #define g_uses_argv               (g_cgp.uses_argv)
+#define g_writes_rs               (g_cgp.writes_rs)   /* the program assigns $/ (sp_rs) */
 #define g_uses_threads            (g_cgp.uses_threads)
 #define g_uses_thread_current     (g_cgp.uses_thread_current)
 #define g_uses_finalizers         (g_cgp.uses_finalizers)
@@ -1785,6 +1787,7 @@ int hash_nil_key_stored(Compiler *c, int key, TyKind kt);
 const char *conv_wrong_cls_name(TyKind t);
 const char *conv_cls_name_of(Compiler *c, TyKind t);
 TyKind obj_container_conv(Compiler *c, int op, TyKind t, const char *conv, int *def);   /* the call plan answers it at the call op is passed to */
+void emit_obj_container_conv(Compiler *c, int node, int def, const char *conv, Buf *b);   /* the compiled #to_ary / #to_hash of the defining class on the operand */
 int conv_takes_no_args(Compiler *c, int mi);
 void emit_conv_dflt_args(Compiler *c, int mi, Buf *b);
 void emit_str_pattern_expr(Compiler *c, int node, Buf *b);

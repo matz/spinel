@@ -1298,7 +1298,9 @@ const char *sp_file_join(const char **parts, int n) {
   return r;
 }
 
+sp_StrArray *sp_file_readlines_sep(const char *path, const char *sep, sp_bool chomp);
 sp_StrArray *sp_file_readlines(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
+  if (sp_rs_set) return sp_file_readlines_sep(path, sp_rs, 0);   /* an assigned `$/` */
   sp_StrArray *a = sp_StrArray_new();
   SP_GC_ROOT(a);
   FILE *_fp = fopen(path ? path : "", "r");
@@ -1322,6 +1324,7 @@ sp_StrArray *sp_file_readlines(const char *path) {SP_GC_ROOT_STR(path); sp_file_
 }
 
 sp_StrArray *sp_file_readlines_chomp(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
+  if (sp_rs_set) return sp_file_readlines_sep(path, sp_rs, 1);
   sp_StrArray *a = sp_StrArray_new();
   SP_GC_ROOT(a);
   FILE *_fp = fopen(path ? path : "", "r");
@@ -5051,7 +5054,7 @@ sp_Enumerator *sp_io_each_enumerator(sp_File *io, const char *meth) {SP_GC_ROOT(
   cap->kind = strcmp(meth, "each_byte") == 0 ? SP_IO_EACH_BYTE : strcmp(meth, "each_char") == 0 ? SP_IO_EACH_CHAR
             : strcmp(meth, "each_line") == 0 ? SP_IO_EACH_LINE
             : strcmp(meth, "reverse_each") == 0 ? SP_IO_REVERSE_LINE : SP_IO_EACH_CODEPOINT;
-  cap->sep = SPL("\n");
+  cap->sep = sp_rs_default();
   sp_Enumerator *e = sp_Enumerator_new_gen(sp_io_codepoint_gen, cap, sp_box_nil());
   return sp_enum_with_src(e, sp_box_obj(io, SP_BUILTIN_IO), meth);
 }
@@ -6219,6 +6222,8 @@ sp_int sp_int_pow(sp_int base, sp_int exp) {
 #include "sp_argf.h"
 
 sp_StrArray *sp_argv_array_cache = NULL;
+void *sp_argv_poly_cache = NULL;
+int (*sp_argv_poly_shift)(sp_strelem *out) = NULL;
 
 void *sp_main_obj = NULL;
 
@@ -6329,13 +6334,19 @@ sp_StrArray *sp_get_load_path(void) {
    that does not open raises. With ARGV empty before any file, stdin. */
 int sp_argf_ensure(void) {
   if (sp_argf_obj.cur) return 1;
-  sp_StrArray *av = sp_get_ARGV();
-  if (av->len == 0) {
+  sp_strelem fne = NULL;
+  int more;
+  if (sp_argv_poly_shift) more = sp_argv_poly_shift(&fne);
+  else {
+    sp_StrArray *av = sp_get_ARGV();
+    more = av->len > 0;
+    if (more) fne = sp_StrArray_shift_e(av);
+  }
+  if (!more) {
     if (sp_argf_obj.started) return 0;
     sp_argf_obj.started = 1; sp_argf_obj.cur = stdin; sp_argf_obj.fname = &("\xff" "-")[1];
     return 1;
   }
-  sp_strelem fne = sp_StrArray_shift_e(av);
   SP_GC_ROOT(fne);   /* off the Array now: its bytes live as long as the handle */
   const char *fn = SP_SEB(fne);
   sp_argf_obj.started = 1;
@@ -6347,7 +6358,50 @@ int sp_argf_ensure(void) {
   sp_argf_obj.cur = f;
   return 1;
 }
+/* ARGF's line under another separator than "\n": a String, "" (paragraph
+   mode: a run of blank lines ends a line and is skipped before the next) or
+   NULL (nil: the rest of the file). A line does not run on into the next
+   file, as CRuby's does not. */
+static const char *sp_argf_gets_sep(const char *sep) {
+  int para = sep && sp_str_byte_len(sep) == 0;
+  const char *term = para ? "\n\n" : sep;
+  size_t tl = para ? 2 : sep ? sp_str_byte_len(sep) : 0;
+  for (;;) {
+    if (!sp_argf_ensure()) return NULL;
+    FILE *in = sp_argf_obj.cur;
+    int ch;
+    if (para) {
+      while ((ch = SP_SIG_BLOCKING(getc(in))) == '\n') { }
+      if (ch != EOF) ungetc(ch, in);
+    }
+    size_t cap = 256, len = 0;
+    char *buf = malloc(cap);
+    int ended = 0;
+    while ((ch = SP_SIG_BLOCKING(getc(in))) != EOF) {
+      if (len + 1 >= cap) { cap *= 2; buf = realloc(buf, cap); }
+      buf[len++] = (char)ch;
+      if (tl && len >= tl && (unsigned char)ch == (unsigned char)term[tl - 1] &&
+          memcmp(buf + len - tl, term, tl) == 0) { ended = 1; break; }
+    }
+    if (para && ended) {
+      while ((ch = SP_SIG_BLOCKING(getc(in))) == '\n') { }
+      if (ch != EOF) ungetc(ch, in);
+    }
+    if (len) {
+      char *r = sp_str_alloc_raw(len + 1);
+      memcpy(r, buf, len); r[len] = '\0';
+      free(buf);
+      sp_str_set_len(r, len);
+      if (sp_enc_default_ext_bin) sp_str_mark_binary(r);
+      return r;
+    }
+    free(buf);
+    if (sp_argf_obj.cur && sp_argf_obj.cur != stdin) fclose(sp_argf_obj.cur);
+    sp_argf_obj.cur = NULL;  /* EOF on this stream; advance on next ensure */
+  }
+}
 const char *sp_argf_gets(void) {
+  if (sp_rs_set) return sp_argf_gets_sep(sp_rs);   /* an assigned `$/` */
   /* getline answers the line whole, however long, with its byte count: a
      NUL inside the line neither ends it nor drops what follows (#4927) */
   static char *line = NULL;
@@ -8850,6 +8904,7 @@ void sp_mark_rt_roots(void) {
   SP_RT_PHASE("globals:argv");
   for (sp_int i = 0; i < sp_argv.len; i++) sp_mark_string(sp_argv.data[i]);
   if (sp_argv_array_cache) sp_gc_mark(sp_argv_array_cache);
+  if (sp_argv_poly_cache) sp_gc_mark(sp_argv_poly_cache);
   if (sp_loaded_features_cache) sp_gc_mark(sp_loaded_features_cache);
   if (sp_load_path_cache) sp_gc_mark(sp_load_path_cache);
   if (sp_main_obj) sp_gc_mark(sp_main_obj);   /* top-level self */

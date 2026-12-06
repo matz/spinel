@@ -209,6 +209,7 @@ TyKind masgn_el_lift_from(Compiler *c, int mw, int i);
 TyKind masgn_el_back_kind(Compiler *c, int mw, int i);
 /* Emit a program call in the destination view that takes its native String. */
 void emit_native_string_handle(Compiler *c, int id, Buf *b);
+void emit_native_string_handle_of(Compiler *c, int expr, int target, Buf *b);
 int strbuf_self_reader_slot(Compiler *c, int id);
 int strbuf_poly_ivar_get(Compiler *c, int n);
 #define g_ivg_box_node (g_cg.arm.ivg_box_node)   /* an instance_variable_get emitted as its box (codegen_call_recv.c) */
@@ -259,10 +260,10 @@ int strbuf_var_handle(Compiler *c, int n, Buf *b);
 /* The selected native String result, as a handle or a box. */
 /* `@s + x` as a new String for an ivar held as the shared handle (codegen_stmt.c) */
 void emit_strbuf_ivar_plus(Compiler *c, int value, const char *ref, Buf *b);
-/* one representation: does and/or v (through parentheses) answer its String
-   as the handle its left is, which a reader of the bytes takes through
-   SP_STR_B? (codegen_expr.c) */
-int logic_value_handle(Compiler *c, int v);
+/* Inner logical node (`a || b` / `a && b`, through parentheses/statements)
+   whose value is a String handle when requested via native_handle_wanted, or
+   -1. (codegen_expr.c) */
+int logic_value_handle_node(Compiler *c, int v);
 /* an exception's message argument that reads a variable
    holding the handle, which the exception then holds (exc_msg_handle), or
    is any other String value the plan hands over as a handle, held in a
@@ -329,8 +330,8 @@ void str_read_handle_tmp(Buf *b, int tmp);
    field `h`, String field `e`), written in one place (codegen_str.c) */
 void str_new_handle_open(Buf *b);
 void str_new_handle_close(Buf *b);
-/* The box face of a String value by its representation: SP_STR_BOX, into a
-   rooted temp when the value may allocate (codegen_str.c) */
+/* The box face of a String value by its representation: sp_strface_box_h or
+   sp_box_str_new, into a rooted temp when the value may allocate (codegen_str.c) */
 void emit_str_box_rooted(Compiler *c, int v, Buf *b);
 /* A write in value position (a local's whose slot is a String buffer, any
    other whose slot holds the shared handle) as the handle it writes, into
@@ -357,7 +358,14 @@ int one_str_elem_call(Compiler *c, int v, TyKind rt);
 #define g_one_elem_raw (g_cg.arm.one_elem_raw)   /* the element read emit_expr renders as the handle itself (strh_elem_handle_text) */
 void one_face_mark(int t, int node);   /* temp t holds node's String by face (__auto_type): its bound reads are SP_STR_B */
 int one_face_is(int t, int node);
-static inline const char *str_slot_face_open(int is_handle) { return is_handle ? "SP_STR_HDL(" : "SP_STR_B("; }
+static inline const char *str_handle_face_open(int dst_h) { return dst_h ? "" : "sp_strbuf_read("; }
+static inline const char *str_handle_face_close(int dst_h) { return dst_h ? "" : ")"; }
+static inline const char *str_bytes_face_open(int dst_h) { return dst_h ? "sp_strface_h_bytes(" : ""; }
+static inline const char *str_bytes_face_close(int dst_h) { return dst_h ? ")" : ""; }
+static inline const char *str_face_conv_open(int src_h, int dst_h) {
+  return src_h == dst_h ? "" : dst_h ? "sp_strface_h_bytes(" : "sp_strbuf_read(";
+}
+static inline const char *str_face_conv_close(int src_h, int dst_h) { return src_h == dst_h ? "" : ")"; }
 /* When set, the arms of a boxed `new` (emit_call_new_arms) are only the
    classes it marks: a caller that has already tested the receiver's cls_id
    (emit_boxed_class_aref) keeps the switch to the classes that test admits. */
@@ -1828,9 +1836,6 @@ const char *poly_sink_unbox_fn(TyKind slot);
 const char *token_unbox_fmt(TyKind target);
 /* A node of such a type may hold NULL: not a literal, not self. */
 int node_may_be_null_nil(Compiler *c, int node);
-/* A value stored where a String handle is wanted may be nil: one the
-   never-nil list (ivs_never_nil) does not prove. */
-int stored_value_may_be_nil(Compiler *c, int v);
 /* `fn(recv)` with recv evaluated once, answering nil_c for a NULL recv. */
 void emit_null_guarded_call(Compiler *c, int recv, TyKind rt, const char *fn, const char *nil_c, Buf *b);
 void emit_unbox_text(Compiler *c, TyKind t, const char *expr, Buf *b);
@@ -3162,6 +3167,8 @@ static inline int native_handle_wanted(const Compiler *c, int id) {
   if (id < 0) return 0;
   return g_native_handle_node == id && repr_of(c, id).kind != RK_BOXED;
 }
+/* Whether emit_call_lifted wraps call `id`'s handle result in sp_strbuf_read(...). */
+int call_lifted_reads_bytes(Compiler *c, int id);
 int view_push_arm(int pd_skip, int prbd_skip, int builtin_arm);
 /* the arm context with node's native sp_String * handle requested (ArmCtx.native_handle_node; -1 for none), popped by view_pop */
 int view_push_native_handle(int node);
@@ -3230,6 +3237,18 @@ const char *view_held_text(int node);
    Only a ran-first slot takes it. */
 void view_hold(int slot);
 /* ...and the temp is a String handle (an sp_String *), not the bytes. */
+static inline void emit_argov_handle(int slot, Buf *b) {
+  const char *t = g_argov_text[slot];
+  if (g_argov_flag[slot] & ARGOV_HANDLE) { buf_puts(b, t); return; }
+  if (text_diverges(t)) { buf_printf(b, "((void)(%s), (sp_String *)NULL)", t); return; }
+  int ht = -1, n = 0;
+  if (sscanf(t, "sp_strbuf_read(_t%d)%n", &ht, &n) == 1 && t[n] == '\0') {
+    buf_printf(b, "_t%d", ht);
+    return;
+  }
+  if (text_diverges(t)) { buf_printf(b, "((void)(%s), (sp_String *)NULL)", t); return; }
+  buf_printf(b, "sp_strface_h_bytes(%s)", t);
+}
 void view_hold_handle(int slot);
 /* The node's latest binding is held, and its temp is a String handle. */
 int view_held_handle(int node);

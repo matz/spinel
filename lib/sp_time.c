@@ -297,9 +297,11 @@ int64_t sp_time_zone_arg_off(const char *z, int *is_utc_out) {
   }
   if (n <= -86400 || n >= 86400) sp_raise_cls("ArgumentError", "utc_offset out of range");
   return n;
-invalid:
+invalid: {
+  SP_GC_ROOT_STR(z);
   sp_raise_cls("ArgumentError", sp_sprintf("\"+HH:MM\", \"-HH:MM\", \"UTC\" or \"A\"..\"I\",\"K\"..\"Z\" expected for utc_offset: %s", z));
   return 0;
+}
 }
 
 /* Re-read a Time in the zone the argument names (#3698). */
@@ -568,16 +570,14 @@ const char *sp_timev_strftime(sp_Time t, const char *fmt) { return sp_timev_strf
 /* a program's format String, a NUL among its bytes: CRuby copies one like
    any other byte, where reading it as a C string ended the format there */
 const char *sp_time_strftime_s(const sp_Time *t, const char *fmt) {
+  int bin = sp_str_is_binary(fmt);
   const char *r = sp_timev_strftime_n(*t, fmt, sp_str_byte_len(fmt));
   /* a BINARY format answers a BINARY String, as CRuby's */
-  if (sp_str_is_binary(fmt)) {
-    size_t n = sp_str_byte_len(r);
-    char *b = sp_str_alloc(n); memcpy(b, r, n); sp_str_mark_binary(b);
-    return b;
-  }
+  if (bin) sp_str_mark_binary((char *)r);
   return r;
 }
-static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) {SP_GC_ROOT_STR(fmt);
+static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) {
+  if (!fmt) return sp_str_alloc(0);
   const char *fend = fmt + flen;
   /* is_utc is a 3-state kind, not a flag: kind 2 is a fixed offset whose
      civil fields are the UTC ones shifted by utc_off. Reading it as a
@@ -601,7 +601,13 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
     }
     while (*p == ':') { colon++; p++; }
     int width = -1;
-    if (*p >= '0' && *p <= '9') { width = 0; while (*p >= '0' && *p <= '9') width = width * 10 + (*p++ - '0'); }
+    if (*p >= '0' && *p <= '9') {
+      width = 0;
+      while (*p >= '0' && *p <= '9') {
+        if (width < 1000000) width = width * 10 + (*p - '0');
+        p++;
+      }
+    }
     /* the E / O locale modifiers select an alternative representation the C
        locale does not have, so the unmodified directive is what they mean (#3705) */
     while ((*p == 'E' || *p == 'O') && p[1]) p++;
@@ -611,18 +617,11 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
     char val[128]; val[0] = 0;
     if (d == '%') { val[0] = '%'; val[1] = 0; }
     else if (d == 's') snprintf(val, sizeof val, "%lld", (long long)t.tv_sec);
-    else if (d == 'L') {
-      /* a width on %L asks for that many fractional digits, not left padding
-         of the millisecond count (#3705) */
-      int lw = width > 0 ? width : 3;
+    else if (d == 'L' || d == 'N') {
+      /* a width on %L/%N asks for that many fractional digits, not left
+         padding of the millisecond/nanosecond count (#3705) */
+      int w = width > 0 ? width : (d == 'L' ? 3 : 9);
       char nb[24]; snprintf(nb, sizeof nb, "%09ld", (long)t.tv_nsec);
-      if (lw <= 9) { memcpy(val, nb, (size_t)lw); val[lw] = 0; }
-      else { strcpy(val, nb); for (int i = 9; i < lw && i < 120; i++) val[i] = '0'; val[lw < 120 ? lw : 120] = 0; }
-      width = -1;
-    }
-    else if (d == 'N') {
-      int w = width > 0 ? width : 9;
-      char nb[16]; snprintf(nb, sizeof nb, "%09ld", (long)t.tv_nsec);
       if (w <= 9) { memcpy(val, nb, (size_t)w); val[w] = 0; }
       else { strcpy(val, nb); for (int i = 9; i < w && i < 120; i++) val[i] = '0'; val[w < 120 ? w : 120] = 0; }
       width = -1;  /* width consumed by the subsecond precision */
@@ -790,9 +789,9 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
     (void)tok;
     for (size_t k = v0; k < vl && oi < sizeof(out) - 2; k++) out[oi++] = val[k];
   }
-  out[oi] = 0;
-  if (memchr(out, 0, oi)) { char *r = sp_str_alloc(oi); memcpy(r, out, oi); return r; }
-  return sp_str_dup_external(out);
+  char *r = sp_str_alloc(oi);
+  if (oi) memcpy(r, out, oi);
+  return r;
 }
 
 /* RFC 3339 zone suffix: "Z" for a UTC time, "+HH:MM" otherwise. `off` is

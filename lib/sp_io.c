@@ -2885,41 +2885,49 @@ const char *sp_sock_recv_flags(sp_File *f, sp_int len, sp_int flags) {SP_GC_ROOT
   /* (a zero-length read still waits for the peer, as CRuby's does: a
      datagram it then takes is discarded, and a stream answers nil) */
   sp_io_wait_readable(f);
-  /* the collector's memory: the park below can raise, or a Thread#raise
-     can land in it, and neither comes back to free a malloc'd buffer */
-  char *buf = sp_str_alloc(ilen > 0 ? (size_t)ilen : 1);
-  SP_GC_ROOT_STR(buf);
-  FILE *fp = sp_io_use(f);
-  int fd = fileno(fp);
-  int n = sp_net_udp_recv_from_flags(fd, buf, ilen, (int)flags, NULL, 0, NULL);
-  int e = errno;
-  /* a handle with its own buffer has a non-blocking descriptor: park on
-     EAGAIN and take the read again, as sp_sock_recvfrom_flags does */
-  while (n < 0 && f->own_buf && (e == EAGAIN || e == EWOULDBLOCK || e == EINTR)) {
+  size_t cap = ilen > 0 ? (size_t)ilen : 1;
+  char sbuf[1024];
+  for (;;) {
+    FILE *fp = sp_io_use(f);
+    int fd = fileno(fp);
+    char *buf = sbuf;
+    if (cap > sizeof sbuf) {
+      buf = (char *)malloc(cap);
+      if (!buf) {
+        sp_io_unuse(f);
+        sp_raise_cls("NoMemoryError", "failed to allocate memory");
+      }
+    }
+    int n = sp_net_udp_recv_from_flags(fd, buf, ilen, (int)flags, NULL, 0, NULL);
+    int e = errno;
+    /* a handle with its own buffer has a non-blocking descriptor: free any
+       heap buffer before parking on EAGAIN (which can raise) and retry */
+    if (n < 0 && f->own_buf && (e == EAGAIN || e == EWOULDBLOCK || e == EINTR)) {
+      if (buf != sbuf) free(buf);
+      sp_io_unuse(f);
+      if (e != EINTR) sp_io_rbuf_park(f, fd);
+      continue;
+    }
+    /* a stream socket at EOF answers nil (Ruby 3.3 and later); an empty
+       datagram is still "" */
+    int st = 0; socklen_t sl = sizeof st;
+    int eof = n == 0 && getsockopt(fd, SOL_SOCKET, SO_TYPE, &st, &sl) == 0 && st == SOCK_STREAM;
     sp_io_unuse(f);
-    if (e != EINTR) sp_io_rbuf_park(f, fd);
-    fp = sp_io_use(f);
-    fd = fileno(fp);
-    n = sp_net_udp_recv_from_flags(fd, buf, ilen, (int)flags, NULL, 0, NULL);
-    e = errno;
+    if (n < 0) {
+      if (buf != sbuf) free(buf);
+      errno = e;
+      sp_sock_raise_errno("recvfrom(2)");
+    }
+    if (eof) {
+      if (buf != sbuf) free(buf);
+      return NULL;
+    }
+    if (n > ilen) n = ilen;   /* MSG_TRUNC reports the real datagram size */
+    char *s = (char *)sp_str_from_bytes(buf, (size_t)n);
+    if (buf != sbuf) free(buf);
+    sp_str_mark_binary(s);
+    return s;
   }
-  /* a stream socket at EOF answers nil (Ruby 3.3 and later); an empty
-     datagram is still "" */
-  int st = 0; socklen_t sl = sizeof st;
-  int eof = n == 0 && getsockopt(fd, SOL_SOCKET, SO_TYPE, &st, &sl) == 0 && st == SOCK_STREAM;
-  sp_io_unuse(f);
-  errno = e;
-  if (n < 0) sp_sock_raise_errno("recvfrom(2)");
-  if (eof) return NULL;
-  if ((size_t)n >= (size_t)ilen / 2) {
-    buf[n] = 0;
-    sp_str_set_len(buf, (size_t)n);
-    sp_str_mark_binary(buf);
-    return buf;
-  }
-  char *s = (char *)sp_str_from_bytes(buf, (size_t)n);
-  sp_str_mark_binary(s);
-  return s;
 }
 /* The sender row #recvfrom pairs a payload with, as CRuby builds it from
    what recvfrom(2) reports: an IP sender is the 4-element row, a UNIX one
@@ -3040,6 +3048,7 @@ sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags) {SP_G
     sp_io_unuse(f);
     if (n == 0 && stream) return NULL;
   }
+  if (n > (int)len) n = (int)len;   /* MSG_TRUNC reports the real datagram size */
   sp_RbVal payload = sp_box_obj(sp_String_from_cbinstr(buf, n), SP_BUILTIN_STRBUF);
   SP_GC_ROOT_RBVAL(payload);
   return sp_sock_recvfrom_pair(payload, sp_sock_from_row(f, fam, addr, port, port, sock_fam, stream));

@@ -32,6 +32,15 @@ cell.put_pointer(0, FFI::Pointer.new(span - 16))
 p cell.get_pointer(0) == FFI::Pointer.new(-16)
 p FFI::Pointer.new(:int, span - 8) == FFI::Pointer.new(-8)
 
+# The bound the package checks against is not a constant the gem has.
+begin
+  FFI::Pointer::WORD_MAX
+  puts "WORD_MAX visible"
+rescue NameError
+  puts "NameError"
+end
+p defined?(FFI::Pointer::WORD_MAX)
+
 [span, 2**70, 1.5, "x", nil, :s].each do |v|
   begin
     FFI::Pointer.new(v)

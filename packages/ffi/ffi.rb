@@ -643,7 +643,9 @@ module FFI
     end
 
     # The largest signed machine word (built so that no step overflows it).
+    # Private: the gem's Pointer has no such constant.
     WORD_MAX = ((1 << (8 * Native.sizeof(0) - 2)) - 1) * 2 + 1
+    private_constant :WORD_MAX
 
     # The address a pointer or an Integer stands for, as the machine word C
     # takes (so @address stays an Integer, never a box). The gem's word is

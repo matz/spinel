@@ -9,6 +9,8 @@ true
 true
 true
 true
+NameError
+nil
 RangeError
 RangeError
 TypeError: wrong argument type, expected Integer or FFI::Pointer

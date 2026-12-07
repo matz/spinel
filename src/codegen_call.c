@@ -20568,6 +20568,10 @@ static void emit_coerce_type_error(Compiler *c, int recv, int arg, const char *i
    offset converter's nonempty form also rejects nil rather than defaulting
    it to zero. Other counts retain their existing conversion path. */
 static void emit_array_repeat_count(Compiler *c, int node, Buf *b) {
+  /* a count typed Bignum: one past the word is its conversion's RangeError */
+  if (repr_of(c, node).kind != RK_BOXED && repr_of(c, node).as_ty == TY_BIGINT) {
+    buf_puts(b, "sp_bigint_arg_int_chk("); emit_expr(c, node, b); buf_puts(b, ")"); return;
+  }
   if (repr_of(c, node).as_ty != TY_FLOAT) { emit_int_expr(c, node, b); return; }
   buf_puts(b, "sp_poly_ary_offset("); emit_boxed(c, node, b); buf_puts(b, ", 1)");
 }
@@ -20688,7 +20692,7 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
     return 1;
   }
   if (recv >= 0 && argc == 1 && sp_streq(name, "*") && (ty_is_array(rt) || rt == TY_POLY_ARRAY) &&
-      (ty_is_int_or_float(a0) || repr_of(c, argv[0]).kind == RK_BOXED || ty_is_object(a0))) {
+      (ty_is_int_or_float(a0) || a0 == TY_BIGINT || repr_of(c, argv[0]).kind == RK_BOXED || ty_is_object(a0))) {
     int ta = ++g_tmp, tn = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp, tj = ++g_tmp;
     if (rt == TY_POLY_ARRAY) {
       buf_printf(b, "({ sp_PolyArray *_t%d = ", ta); emit_expr(c, recv, b);

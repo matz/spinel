@@ -1,4 +1,5 @@
 # spinel: not-cruby
+# spinel: needs-rbs-parser
 # Value-position String ivar store from boxed values preserves String handle
 # identity, maps nil to nil, and raises TypeError for non-String values.
 

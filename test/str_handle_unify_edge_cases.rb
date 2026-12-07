@@ -277,3 +277,25 @@ end
 p ReplaceReassign.new.run_replace
 p ReplaceReassign.new.run_prepend
 
+# 13. Multiple assignment from a typed Array[String] into String constants.
+masgn_strs = [+"const_a", +"const_b"]
+STR_MA_A, STR_MA_B = masgn_strs
+STR_MA_A << "!"
+p [STR_MA_A, STR_MA_B, masgn_strs]
+
+# 14. Array pattern matching against a String-returning #deconstruct raises TypeError.
+class BadStrDeconstruct
+  def deconstruct
+    +"not_an_array"
+  end
+end
+
+begin
+  case BadStrDeconstruct.new
+  in [x, y]
+    p [:unexpected, x, y]
+  end
+rescue TypeError
+  p :deconstruct_type_error
+end
+

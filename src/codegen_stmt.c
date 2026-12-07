@@ -3218,8 +3218,12 @@ static int emit_obj_op_assign_rhs(Compiler *c, Scope *ms, int rhs) {
   int atmp = ++g_tmp;
   Buf rv; memset(&rv, 0, sizeof rv);
   if (pt == TY_POLY && repr_of(c, rhs).kind != RK_BOXED) emit_boxed(c, rhs, &rv);
-  else if (pt_h && (ty_is_string(repr_of(c, rhs).as_ty) || repr_of(c, rhs).as_ty == TY_NIL ||
-                    repr_of(c, rhs).kind == RK_BOXED))
+  else if (pt_h && repr_of(c, rhs).kind == RK_BOXED) {
+    Buf eb = expr_buf(c, rhs);
+    buf_printf(&rv, "sp_poly_arg_str_handle_nil(%s)", eb.p ? eb.p : "sp_box_nil()");
+    free(eb.p);
+  }
+  else if (pt_h && (ty_is_string(repr_of(c, rhs).as_ty) || repr_of(c, rhs).as_ty == TY_NIL))
     emit_strbuf_handle_of(c, rhs, &rv);
   else emit_expr(c, rhs, &rv);
   emit_indent(g_pre, g_indent);
@@ -17882,6 +17886,8 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         else if (sp_streq(k, "Poly") && !ty_is_untyped(cv_rt->type)) {
           emit_unbox_text(c, ch.r.as_ty, cgx, b);  /* typed constant from a poly tuple */
         }
+        else if (sp_streq(k, "Str") && ch.r.handle)
+          buf_printf(b, "sp_StrArray_get_e(_t%d, %dLL)", tarr, i);
         else
           buf_puts(b, cgx);
         buf_puts(b, ";\n");

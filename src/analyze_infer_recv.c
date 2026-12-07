@@ -262,9 +262,12 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   }
   /* Integer#&, #| and #^ fail to coerce an operand with no integer in it
      (emit_int_operand_fail), so the call answers only where the receiver
-     is nil: nil's own boolean (`x & true` of a nil x is false) */
+     is nil: nil's own boolean (`x & true` of a nil x is false). A receiver
+     that is never nil answers nothing, and the call keeps the Integer the
+     raising expression is typed in every other operator (`(5 | "x") + 1`
+     was a Boolean operand of `+`, refused). */
   if (rt == TY_INT && argc == 1 && recv >= 0 &&
-      is_bit_op(name)) {
+      is_bit_op(name) && nullable_int_value(c, recv)) {
     TyKind at = infer_type(c, argv[0]);
     if (at == TY_FLOAT || at == TY_STRING || at == TY_NIL || at == TY_SYMBOL || at == TY_BOOL ||
         ty_is_array(at) || ty_is_hash(at)) { *out = TY_BOOL; return 1; }

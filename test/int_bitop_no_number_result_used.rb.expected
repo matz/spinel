@@ -1,0 +1,13 @@
+TypeError: String can't be coerced into Integer
+TypeError: String can't be coerced into Integer
+TypeError: String can't be coerced into Integer
+TypeError: :a can't be coerced into Integer
+TypeError: nil can't be coerced into Integer
+TypeError: Array can't be coerced into Integer
+TypeError: 1.5 can't be coerced into Integer
+8
+TypeError: String can't be coerced into Integer
+1
+false
+true
+false

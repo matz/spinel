@@ -2200,6 +2200,20 @@ spinel: 1 refusal, nothing written
 == test/reject/ruby_engine_guard_alias_export.rb [promote] rc=1
 spinel: test/reject/ruby_engine_guard_alias_export.rb:8: unsupported call: node N (CallNode `class_eval`) recv=ConstantReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written
+== test/reject/ruby_engine_guard_extend_call.rb [default] rc=1
+spinel: test/reject/ruby_engine_guard_extend_call.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/ruby_engine_guard_extend_call.rb:9: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/ruby_engine_guard_extend_call.rb [promote] rc=1
+spinel: test/reject/ruby_engine_guard_extend_call.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/ruby_engine_guard_extend_call.rb:9: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/ruby_engine_guard_extend_macro.rb [default] rc=1
+spinel: test/reject/ruby_engine_guard_extend_macro.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/ruby_engine_guard_extend_macro.rb [promote] rc=1
+spinel: test/reject/ruby_engine_guard_extend_macro.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/ruby_engine_guard_instance_exec.rb [default] rc=1
 spinel: test/reject/ruby_engine_guard_instance_exec.rb:3: unsupported call: node N (CallNode `define_method`) recv=SelfNode/ty48 argc=1 arg0ty7
 spinel: 1 refusal, nothing written

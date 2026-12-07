@@ -59,12 +59,6 @@
 #               build and check Fluxpinel on the master of spinel in a
 #               clone of its own, the pin unmoved, and find the commit of
 #               spinel that breaks it (tools/spinel_master.rb)
-#   make roundhouse, make test-roundhouse, make upgrade_roundhouse
-#               make the blog of Roundhouse and check it, and move its pin
-#               (roundhouse/roundhouse.mk)
-#   make campfire, make test-campfire
-#               make the host of Campfire and check it
-#               (roundhouse/roundhouse.mk)
 #
 # SPINEL points at a built spinel checkout, deps/spinel by default. Set it
 # on the command line or in config.mk (not tracked) to use another one,
@@ -624,8 +618,6 @@ test-valgrind: $(BUILD)/fluxpinel
 	  valgrind -q --undef-value-errors=no --error-exitcode=99 $(BUILD)/fluxpinel --irb \
 	  -f --nocolorize --nomultiline --nosingleline --simple-prompt < $(VALGRIND_SESSION) > /dev/null
 
-include roundhouse/roundhouse.mk
-
 # The oracle: the spinel test corpus under CRuby (.expected), Fluxpinel and AOT,
 # in promote mode on both sides. In raise mode, spinel's analysis still
 # promotes an Integer where it sees growth (10 ** 30), and a walker with no
@@ -863,7 +855,7 @@ test-rbenv:
 	$(MAKE) test-rbenv-archive
 
 # The same check on the archive that is there, with no new make dist: a
-# release checks the archive that it publishes (.github/workflows/release.yml).
+# release checks the archive that it publishes.
 test-rbenv-archive:
 	$(MAKE) rbenv-def RBENV_DEF_DIR=$(RBENV_TEST)/defs
 	rm -rf $(RBENV_TEST)/prefix

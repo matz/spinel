@@ -5471,33 +5471,51 @@ static int mutator_local_name(const char *nm) {
    kept on the call ("defined_asked"): desugar_defined_method_call later
    takes the call out of the parentheses around it, which the parent map
    then no longer leads through. */
-static int mrv_asked_by_defined(Compiler *c, int id) {
+/* (m: the climb's answer by the node it leaves, 1 no and 2 yes, kept while the table is as the climb read it,
+   its count, version and edits. Each link of a chain of calls climbed the links above it, the square of the
+   chain, test/scale/str_chain.sh; a climb that reaches a node another left takes that one's answer.) */
+typedef struct { unsigned *ans, gen; int cap, count; unsigned version; unsigned long edits; } MrvAsked;   /* ans: gen << 2 | answer */
+static int mrv_asked_by_defined(Compiler *c, MrvAsked *m, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (nt_int(nt, id, "defined_asked", 0)) return 1;
   const int *par = comp_parent_map(c);
-  for (int cur = id, p = par[id]; p >= 0; cur = p, p = par[p]) {
-    NodeKind pk = nt_kind(nt, p);
-    if (pk == NK_DefinedNode) {   /* its one child is the value */
-      nt_node_set_int(nt, id, "defined_asked", 1);
-      return 1;
+  if (!m->ans || m->count != nt->count || m->version != nt->version || m->edits != nt->edits) {
+    if (m->cap < nt->count) {
+      int cap = nt->count + nt->count / 2 + 64;
+      m->ans = sp_xrealloc(m->ans, sizeof(unsigned) * (size_t)cap);
+      memset(m->ans + m->cap, 0, sizeof(unsigned) * (size_t)(cap - m->cap));
+      m->cap = cap;
     }
+    m->gen++;   /* (the answers kept so far are of another table) */
+    m->count = nt->count; m->version = nt->version; m->edits = nt->edits;
+  }
+  int ans = 0, steps = 0;
+  for (int cur = id, p = par[id]; ; cur = p, p = par[p], steps++) {
+    if (m->ans[cur] >> 2 == m->gen) { ans = (int)(m->ans[cur] & 3) - 1; break; }
+    if (p < 0) { steps++; break; }
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_DefinedNode) { ans = 1; steps++; break; }   /* its one child is the value */
     if (pk == NK_StatementsNode) {
       int bn = 0; nt_arr(nt, p, "body", &bn);
       int pp = par[p];
-      if (bn != 1 || pp < 0 || nt_kind(nt, pp) != NK_ParenthesesNode) return 0;
+      if (bn != 1 || pp < 0 || nt_kind(nt, pp) != NK_ParenthesesNode) { steps++; break; }
       continue;
     }
     if (pk == NK_ParenthesesNode) continue;
     if (pk == NK_CallNode && nt_ref(nt, p, "receiver") == cur &&
         nt_kind(nt, nt_ref(nt, p, "block")) != NK_BlockNode) continue;
-    return 0;
+    steps++;
+    break;
   }
-  return 0;
+  for (int cur = id; steps > 0; cur = par[cur], steps--) m->ans[cur] = m->gen << 2 | (unsigned)(ans + 1);
+  if (ans) nt_node_set_int(nt, id, "defined_asked", 1);
+  return ans;
 }
 int desugar_mutator_receiver_value(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
   int *calls, ncalls = an_calls_named_if(c, mutator_local_name, n0, &calls);
+  MrvAsked asked = { 0 };
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
@@ -5505,7 +5523,7 @@ int desugar_mutator_receiver_value(Compiler *c) {
     int r = nt_ref(nt, id, "receiver");
     if (!nm || r < 0 || !sp_str_mutator(nm, SP_MUT_LOCAL) || nt_ref(nt, id, "block") >= 0) continue;
     /* defined? runs no call of the chain it asks of, this one included */
-    if (mrv_asked_by_defined(c, id)) continue;
+    if (mrv_asked_by_defined(c, &asked, id)) continue;
     int args = nt_ref(nt, id, "arguments");
     /* an argument that writes a variable runs after the receiver: moved
        into an arm, or onto a re-read of the variable, it would replace the
@@ -5660,6 +5678,7 @@ int desugar_mutator_receiver_value(Compiler *c) {
     changed = 1;
   }
   free(calls);
+  free(asked.ans);
   return changed;
 }
 

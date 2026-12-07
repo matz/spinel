@@ -5420,6 +5420,13 @@ int emit_sortby_expr(Compiler *c, int id, Buf *b) {
   /* root the receiver: the key loop allocates (boxing keys, growing the key/index
      arrays), so a freshly-built receiver held only here must survive a mid-build GC */
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", trv);
+  /* sort_by!: a frozen receiver raises before the block runs, an empty one
+     too, as CRuby's modify check does */
+  const char *sb_fcls = sp_streq(k, "Poly") ? "SP_BUILTIN_POLY_ARRAY" : array_frozen_cls(rt);
+  if (is_bang && sb_fcls) {
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, %s);\n", trv, trv, trv, sb_fcls);
+  }
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = sp_%sArray_length(_t%d);\n", tn, k, trv);
   /* boxed keys (rooted so they survive later iterations' allocations) + indices */
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", tkeys, tkeys);

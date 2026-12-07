@@ -408,7 +408,7 @@ fill_spec__003	PASS
 fill_spec__004	PASS
 fill_spec__005	PASS
 fill_spec__006	FAIL
-fill_spec__007	FAIL
+fill_spec__007	PASS
 fill_spec__008	PASS
 fill_spec__009	PASS
 fill_spec__010	PASS
@@ -675,7 +675,7 @@ map_spec__008	PASS
 map_spec__009	REJECT
 map_spec__010	PASS
 map_spec__011	PASS
-map_spec__012	FAIL
+map_spec__012	PASS
 map_spec__013	PASS
 map_spec__014	PASS
 map_spec__015	PASS
@@ -2551,7 +2551,7 @@ pop_spec__001	PASS
 pop_spec__002	PASS
 pop_spec__003	PASS
 pop_spec__004	PASS
-pop_spec__005	FAIL
+pop_spec__005	PASS
 pop_spec__006	PASS
 pop_spec__007	PASS
 pop_spec__008	PASS
@@ -2738,7 +2738,7 @@ shift_spec__001	PASS
 shift_spec__002	PASS
 shift_spec__003	PASS
 shift_spec__004	PASS
-shift_spec__005	FAIL
+shift_spec__005	PASS
 shift_spec__006	PASS
 shift_spec__007	PASS
 shift_spec__008	PASS
@@ -2791,7 +2791,7 @@ sort_by_spec__001	PASS
 sort_by_spec__002	PASS
 sort_by_spec__003	PASS
 sort_by_spec__004	PASS
-sort_by_spec__005	FAIL
+sort_by_spec__005	PASS
 sort_by_spec__006	PASS
 sort_by_spec__007	ERROR
 sort_by_spec__008	HARNESS-SKEW

@@ -22542,6 +22542,23 @@ static int cdef_builtin_reopen_answers(Compiler *c, int cls, const char *name) {
   return cn && !strstr(cn, "__") && (is_builtin_class_name(cn) || is_builtin_module_name(cn)) &&
          !is_object_base_name(cn) && builtin_method_arity(cn, name, &a);
 }
+/* A def of to_ary in a reopened builtin class under an `if` or `unless`
+   only the run time decides has no use, and answered as if it had not run
+   (the implicit destructuring of a block's `|a, b|` did not call it).
+   Refused at compile time. */
+static void cdef_refuse_no_use(Compiler *c, NodeTable *nt, const CondDef *v, int n) {
+  char msg[512];
+  for (int i = 0; i < n; i++) {
+    if (!v[i].here || v[i].cls < 0) continue;
+    const char *dn = v[i].def >= 0 ? nt_str(nt, v[i].def, "name") : NULL;
+    if (dn && sp_streq(dn, "to_ary") && !v[i].cm && cdef_builtin_class(c, v[i].cls)) {
+      snprintf(msg, sizeof msg, "a def of to_ary in a reopened builtin class (%s) under a condition only the run "
+               "time decides is not supported: the implicit conversions would not call it; define it unconditionally "
+               "(see docs/limitations.md)", class_def_key(c, v[i].cls));
+      unsupported_feature_collect(c, v[i].def, msg);
+    }
+  }
+}
 int desugar_conditional_defs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   CondDef *v = NULL;
@@ -22551,6 +22568,7 @@ int desugar_conditional_defs(Compiler *c) {
   for (int r = 0; r < nt_nroots(nt); r++)   /* each file's top level */
     cdef_walk(c, nt, prog_root_stmts(c, r), (CondDef){ -1, -1, -1, -1, 0, 0, -1, "", "", 0, -1, -1, -1 }, &v, &n);
   cdef_opens_free();
+  cdef_refuse_no_use(c, nt, v, n);
   CondDef *g = sp_xmalloc(sizeof(CondDef) * (size_t)(n > 0 ? n : 1));
   int *gi = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
   for (int i = 0; i < n; i++) {

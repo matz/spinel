@@ -2314,6 +2314,10 @@ spinel: 1 refusal, nothing written
 == test/reject/runtime_condition_def_singleton_methods.rb [promote] rc=1
 spinel: test/reject/runtime_condition_def_singleton_methods.rb:8: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
 spinel: 1 refusal, nothing written
+== test/reject/runtime_condition_def_to_ary_builtin_reopen.rb [default] rc=1
+spinel: test/reject/runtime_condition_def_to_ary_builtin_reopen.rb:7: a def of to_ary in a reopened builtin class (String) under a condition only the run time decides is not supported: the implicit conversions would not call it; define it unconditionally (see docs/limitations.md)
+== test/reject/runtime_condition_def_to_ary_builtin_reopen.rb [promote] rc=1
+spinel: test/reject/runtime_condition_def_to_ary_builtin_reopen.rb:7: a def of to_ary in a reopened builtin class (String) under a condition only the run time decides is not supported: the implicit conversions would not call it; define it unconditionally (see docs/limitations.md)
 == test/reject/self_call_in_block_still_reaches_class_method.rb [default] rc=1
 spinel: test/reject/self_call_in_block_still_reaches_class_method.rb:8: undefined method '[]=' for a Class: no class in the program defines a class method '[]=' (NoMethodError)
 spinel: 1 refusal, nothing written

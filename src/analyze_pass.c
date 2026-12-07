@@ -3432,10 +3432,14 @@ static int returns_are_ivars(const NodeTable *nt, int node, const char **names, 
   if (k == NK_ReturnNode) {
     const char *nm = exit_ivar_name(nt, node);
     if (!nm) return 0;
-    for (int i = 0; i < *n; i++) if (sp_streq(names[i], nm)) return 1;
-    if (*n >= max) return 0;
-    names[(*n)++] = nm;
-    return 1;
+    int known = 0;
+    for (int i = 0; i < *n; i++) if (sp_streq(names[i], nm)) known = 1;
+    if (!known) {
+      if (*n >= max) return 0;
+      names[(*n)++] = nm;
+    }
+    /* (and the returns its value holds: `return @x = begin return @y if f;
+       @x end` hands back @y too) */
   }
   int nr = nt_num_refs(nt, node);
   for (int i = 0; i < nr; i++)

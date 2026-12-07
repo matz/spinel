@@ -20139,8 +20139,10 @@ static int bw_method_value_safe(BwReads *r, int mi) {
     if (k->mi == mi || (k->mi < 0 && bw_unlisted_reaches(c, k->call, mn)))
       /* (a call a binding hands on was modeled as a reader's: this method's
          value goes there unseen, but where the call is this getter's, whose
-         value its ivar's edge is) */
-      if (r->modeled[k->call] ? !bw_getter_modeled(c, k->call, mi) : !bw_value_safe(r, k->call)) ok = 0;
+         value its ivar's edge is -- and only there: the call's other uses,
+         a box another target takes it into or a builtin's arm beside a
+         program method's, still count, as a direct read's do) */
+      if ((r->modeled[k->call] && !bw_getter_modeled(c, k->call, mi)) || !bw_value_safe(r, k->call)) ok = 0;
   }
   /* an `x.m ||= v` (and `&&=`, `+=`) calls m for its value too */
   for (int id = 0; ok && id < nt->count && id < c->node_cap; id++) {

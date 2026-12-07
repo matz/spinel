@@ -4898,7 +4898,7 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
   const char *cvn = (aty2_k == NK_SymbolNode) ? nt_str(nt, argv[0], "value")
                   : (aty2_k == NK_StringNode) ? nt_str(nt, argv[0], "content") : NULL;
   NodeKind rty2_k = nt_kind(nt, recv);
-  int ccid = (rty2_k == NK_ConstantReadNode) ? const_node_class_index(c, recv) : -1;
+  int ccid = nt_is_const_ref_kind(rty2_k) ? const_node_class_index(c, recv) : -1;
   if (cvn && cvn[0] == '@' && cvn[1] == '@' && ccid < 0)
     ccid = view_class_is(c, recv, ELAB_GAIN_CVARS);   /* a class-tag arm's */
   /* a name written out that is no class variable name (`:"@@x-y"`, `:x`):

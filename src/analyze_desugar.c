@@ -44314,15 +44314,45 @@ static int dmu_other_body_stmt(const NodeTable *nt, int st, int body) {
   }
   return 0;
 }
-static int dmu_const_settled(const NodeTable *nt, const int *recv_of, int n0, int body, const char *cn, int w,
+/* The name a node writes or reads a constant by (a path write's by its target), else NULL */
+static const char *dmu_const_ref_name(const NodeTable *nt, int id) {
+  NodeKind k = nt_kind(nt, id);
+  int t = k == NK_ConstantPathWriteNode ? nt_ref(nt, id, "target") : -1;
+  return t >= 0 ? nt_str(nt, t, "name")
+                : (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode ||
+                   k == NK_ConstantOperatorWriteNode || k == NK_ConstantAndWriteNode ||
+                   k == NK_ConstantReadNode || k == NK_ConstantTargetNode) ? nt_str(nt, id, "name") : NULL;
+}
+/* The nodes below n0 that write or read a constant, filed by the hash of the name as a round of
+   dmu_unroll_loops finds them (made at the round's first ask): a loop the round unrolls only blanks
+   nodes below n0, so a node that refers to the name when asked is among those filed, and the ask reads
+   each again. A walk of every node per loop over a constant grew as the loops times the program. */
+typedef struct { int nb; int *head, *next; unsigned *hv; } DmuConsts;
+static void dmu_consts_build(const NodeTable *nt, int n0, DmuConsts *x) {
+  int nb = 64;
+  while (nb < n0 / 4) nb <<= 1;
+  x->nb = nb;
+  x->head = sp_xmalloc(sizeof(int) * (size_t)nb);
+  x->next = sp_xmalloc(sizeof(int) * (size_t)(n0 > 0 ? n0 : 1));
+  x->hv = sp_xmalloc(sizeof(unsigned) * (size_t)(n0 > 0 ? n0 : 1));
+  for (int b = 0; b < nb; b++) x->head[b] = -1;
+  for (int id = n0 - 1; id >= 0; id--) {   /* (from the last: each chain reads in id order) */
+    const char *nm = dmu_const_ref_name(nt, id);
+    if (!nm) continue;
+    x->hv[id] = sp_strhash(nm);
+    int b = (int)(x->hv[id] & (unsigned)(nb - 1));
+    x->next[id] = x->head[b]; x->head[b] = id;
+  }
+}
+static void dmu_consts_free(DmuConsts *x) { free(x->head); free(x->next); free(x->hv); memset(x, 0, sizeof *x); }
+static int dmu_const_settled(const NodeTable *nt, DmuConsts *x, const int *recv_of, int n0, int body, const char *cn, int w,
                              int skip, int frozen) {
-  for (int id = 0; id < n0; id++) {
+  if (!x->head) dmu_consts_build(nt, n0, x);
+  unsigned h = sp_strhash(cn);
+  for (int id = x->head[h & (unsigned)(x->nb - 1)]; id >= 0; id = x->next[id]) {
+    if (x->hv[id] != h) continue;
     NodeKind k = nt_kind(nt, id);
-    int t = k == NK_ConstantPathWriteNode ? nt_ref(nt, id, "target") : -1;
-    const char *nm = t >= 0 ? nt_str(nt, t, "name")
-                   : (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode ||
-                      k == NK_ConstantOperatorWriteNode || k == NK_ConstantAndWriteNode ||
-                      k == NK_ConstantReadNode || k == NK_ConstantTargetNode) ? nt_str(nt, id, "name") : NULL;
+    const char *nm = dmu_const_ref_name(nt, id);
     if (!nm || !sp_streq(nm, cn) || id == w || id == skip) continue;
     /* another class's or module's own constant of the name, written as a
        statement of its body: not this one */
@@ -44606,7 +44636,7 @@ static int dmu_const_set_names(Compiler *c, int node, const char *const *names, 
    of it. want: what the block must do for the loop to unroll (DMU_*).
    each_changed: whether the program changes Array#each, Hash#each and
    Hash#each_pair (by hash * 2 + pair; -1 until asked), kept over the pass. */
-static int dmu_unroll_one(Compiler *c, const int *recv_of, int n0, int body, int at, int st, int want, int *each_changed,
+static int dmu_unroll_one(Compiler *c, DmuConsts *dc, const int *recv_of, int n0, int body, int at, int st, int want, int *each_changed,
                           int **out, int *no) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (nt_kind(nt, st) != NK_CallNode) return 0;
@@ -44625,7 +44655,7 @@ static int dmu_unroll_one(Compiler *c, const int *recv_of, int n0, int body, int
     if (w < 0) return 0;
     run_shape = nt_kind(nt, nt_ref(nt, w, "value")) == NK_HashNode;
     tv = dmu_table_literal(nt, nt_ref(nt, w, "value"), &frozen);
-    if (tv < 0 || !dmu_const_settled(nt, recv_of, n0, body, cn, w, r, frozen)) return 0;
+    if (tv < 0 || !dmu_const_settled(nt, dc, recv_of, n0, body, cn, w, r, frozen)) return 0;
   }
   else tv = dmu_table_literal(nt, r, &frozen);
   if (tv < 0) return 0;
@@ -44721,6 +44751,7 @@ static int dmu_unroll_loops(Compiler *c, int want) {
     for (int i = 0; i < n0; i++) recv_of[i] = -1;
     for (int i = 0; i < n0; i++)
       if (nt_kind(nt, i) == NK_CallNode) { int r = nt_ref(nt, i, "receiver"); if (r >= 0 && r < n0) recv_of[r] = i; }
+    DmuConsts dc = { 0 };
     for (int id = 0; id < n0; id++) {
       if (!class_def_opens_frame(nt, id)) continue;
       int body = class_def_body(nt, id);
@@ -44731,7 +44762,7 @@ static int dmu_unroll_loops(Compiler *c, int want) {
       int *out = NULL, no = 0, hit = 0;
       for (int i = 0; i < bn; i++) {
         int *part = NULL, np = 0;
-        if (!hit && bb[i] < n0 && dmu_unroll_one(c, recv_of, n0, body, i, bb[i], want, each_changed, &part, &np)) {
+        if (!hit && bb[i] < n0 && dmu_unroll_one(c, &dc, recv_of, n0, body, i, bb[i], want, each_changed, &part, &np)) {
           for (int m = 0; m < np; m++) xc_push(&out, &no, part[m]);
           hit = 1;
         }
@@ -44742,6 +44773,7 @@ static int dmu_unroll_loops(Compiler *c, int want) {
       free(out); free(bb);
     }
     free(recv_of);
+    dmu_consts_free(&dc);
     if (!any) break;
   }
   return changed;

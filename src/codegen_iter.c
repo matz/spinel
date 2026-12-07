@@ -8946,6 +8946,27 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
         emit_indent(b, indent); buf_printf(b, "sp_int _t%d = %s;\n", tl, lb.p ? lb.p : "0");
         free(lb.p);
       }
+      /* a step typed Bignum: the counter steps by its magnitude
+         (sp_int_loop_next_by), where the conversion to the counter's
+         sp_int raised for one past the word */
+      if (!tv && sargc >= 2 && repr_of(c, sargv[1]).kind != RK_BOXED && repr_of(c, sargv[1]).as_ty == TY_BIGINT) {
+        int tu = ++g_tmp, tp = ++g_tmp, tg = ++g_tmp;
+        emit_indent(b, indent); buf_printf(b, "int _t%d, _t%d; uintptr_t _t%d = sp_bigint_step_by(", tu, tp, ts);
+        emit_expr(c, sargv[1], b); buf_printf(b, ", &_t%d, &_t%d);\n", tu, tp);
+        emit_indent(b, indent);
+        buf_printf(b, "if (_t%d == 0 && !_t%d) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");\n", ts, tp);
+        emit_indent(b, indent);
+        buf_printf(b, "for (sp_int _t%d = ", t); if (tr) buf_printf(b, "_t%d", tr); else emit_expr(c, recv, b);
+        buf_printf(b, ", _t%d = _t%d ? _t%d <= _t%d : _t%d >= _t%d; _t%d; _t%d = sp_int_loop_next_by(&_t%d, _t%d, _t%d, _t%d, _t%d)) {\n",
+                   tg, tu, t, tl, t, tl, tg, tg, t, tl, tu, ts, tp);
+        if (p0) { char ts2[32]; snprintf(ts2, sizeof ts2, "_t%d", t); emit_iter_param_assign(c, block, p0_orig, p0, TY_INT, ts2, b, indent + 1); }
+        { char rs_es[32]; snprintf(rs_es, sizeof rs_es, "_t%d", t);
+          int rs_np = 0; while (block_param_name(c, block, rs_np)) rs_np++;
+          emit_iter_bind_rest(c, block, rs_np, TY_INT, rs_es, b, indent + 1); }
+        emit_loop_body(c, body, b, indent + 1);
+        emit_indent(b, indent); buf_puts(b, "}\n");
+        return 1;
+      }
       emit_indent(b, indent); buf_printf(b, "sp_int _t%d = ", ts);
       if (sargc >= 2) {
         Buf sbf; memset(&sbf, 0, sizeof sbf);

@@ -2473,6 +2473,23 @@ static inline int sp_int_loop_next(sp_int *i, sp_int last, sp_int step) {
   *i = sp_int_c_add(*i, step);
   return 1;
 }
+/* ...and by a step typed Bignum, given as its direction and magnitude: a
+   step past the word still lands in it from a counter at the other end
+   (-2**63 by 2**63 is 0), and one whose magnitude passes uintptr_t (past)
+   leaves the word at once */
+int sp_bigint_mag_u64(sp_Bigint *b, uint64_t *out);
+static SP_UNUSED uintptr_t sp_bigint_step_by(sp_Bigint *s, int *up, int *past) {
+  uint64_t m = 0;
+  *up = sp_bigint_sign(s) >= 0;
+  *past = !sp_bigint_mag_u64(s, &m) || m > (uint64_t)UINTPTR_MAX;
+  return *past ? 0 : (uintptr_t)m;
+}
+static inline int sp_int_loop_next_by(sp_int *i, sp_int last, int up, uintptr_t by, int past) {
+  uintptr_t room = up ? (uintptr_t)last - (uintptr_t)*i : (uintptr_t)*i - (uintptr_t)last;
+  if (past || room < by) return 0;
+  *i = (sp_int)(up ? (uintptr_t)*i + by : (uintptr_t)*i - by);
+  return 1;
+}
 /* big Rational arithmetic (#2469): coerce every numeric operand to a num/den
    sp_Bigint* pair, run the cross-multiplied formula, and reduce via sp_box_brat.
    Used when one operand is already a big Rational. */

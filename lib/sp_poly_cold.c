@@ -13673,6 +13673,22 @@ sp_RbVal sp_poly_arr_last_n(sp_RbVal v, sp_int n) {
   return sp_poly_arr_span(v, alen - n, n);
 }
 
+/* last(n) with a count typed Bignum: an endless Integer Range has no last
+   element, an empty one answers [] and a Float Range cannot iterate before
+   the count is converted, as CRuby's rb_int_range_last and rb_Array do; any
+   other receiver converts it first */
+sp_RbVal sp_poly_arr_last_n_big(sp_RbVal v, sp_Bigint *n) {
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT(n);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p) {
+    sp_Range r = *(sp_Range *)v.v.p;
+    if (r.noend) sp_raise_cls("RangeError", "cannot get the last element of endless range");
+    if (!r.nobeg && !r.fe && (r.excl ? r.last <= r.first : r.last < r.first))
+      return sp_box_poly_array(sp_PolyArray_new());
+  }
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) sp_poly_iter_check(v, "last");
+  return sp_poly_arr_last_n(v, sp_bigint_arg_int_chk(n));
+}
+
 sp_int sp_poly_count(sp_RbVal v) {
   if (sp_poly_io_lines_p(v)) return sp_io_lines_count((sp_File *)v.v.p, 0, sp_box_nil());
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_DIR) return sp_poly_dir_count(v);

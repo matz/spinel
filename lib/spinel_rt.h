@@ -11826,6 +11826,7 @@ static sp_RbVal sp_poly_arr_take_n(sp_RbVal v, sp_int n) {
   return sp_poly_arr_take(v, n);
 }
 sp_RbVal sp_poly_arr_last_n(sp_RbVal v, sp_int n);
+sp_RbVal sp_poly_arr_last_n_big(sp_RbVal v, sp_Bigint *n);
 sp_IntArray *sp_range_last_n(sp_Range r, sp_int n);   /* Range#last(n) on an Integer Range */
 static sp_RbVal sp_poly_arr_drop(sp_RbVal v, sp_int n) {
   if (n < 0) sp_raise_cls("ArgumentError", "attempt to drop negative size");

@@ -1,0 +1,9 @@
+[]
+[]
+TypeError: can't iterate from Float
+RangeError: bignum too big to convert into 'long'
+RangeError: cannot get the last element of endless range
+RangeError: bignum too big to convert into 'long'
+RangeError: bignum too big to convert into 'long'
+[4, 5]
+[2, 3]

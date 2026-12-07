@@ -448,7 +448,13 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     }
     if (sp_streq(name, "[]") && argc == 1) {
       int tn = ++g_tmp;
-      buf_printf(b, "({ sp_int _t%d = ", tn); emit_int_expr(c, argv[0], b);
+      buf_printf(b, "({ sp_int _t%d = ", tn);
+      /* a bit index typed Bignum past the word reads past every limb: the
+         sign bit, or 0 below bit 0 (sp_bigint_shift_count saturates it) */
+      if (repr_of(c, argv[0]).kind != RK_BOXED && repr_of(c, argv[0]).as_ty == TY_BIGINT) {
+        buf_puts(b, "sp_bigint_shift_count("); emit_expr(c, argv[0], b); buf_puts(b, ")");
+      }
+      else emit_int_expr(c, argv[0], b);
       buf_printf(b, "; _t%d < 0 ? (sp_int)0"
                     " : sp_bigint_to_int(sp_bigint_and(sp_bigint_shr(%s, _t%d), sp_bigint_new_int(1))); })",
                  tn, r, tn);

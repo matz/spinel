@@ -12801,6 +12801,7 @@ struct sp_Exception_s;
    sp_ tokens, comments included, so a comment must not spell one either. */
 static int sp_at_exit_run(int status);
 extern int (*sp_at_exit_run_fn)(int);   /* lib/sp_exc.c: the raise's way to the hooks */
+extern void (*sp_exit_check_ints_fn)(void);   /* lib/sp_exc.c: set by the scheduler */
 extern int sp_at_exit_armed;            /* lib/sp_exc.c */
 void *sp_exc_ending_obj(const char *cls, const char *msg, void *obj, void *cause);   /* lib/sp_exc.c */
 void sp_fin_run_exit(void);   /* lib/sp_gc.c: finalizers still registered at exit */
@@ -16259,6 +16260,16 @@ static int sp_at_exit_run(int status) {
      guards read sp_pending_exc_obj and take it as the object being raised. */
   sp_pending_exc_obj = NULL; sp_pending_cause = NULL; sp_inflight_cause = NULL;
   sp_explicit_cause = NULL; sp_explicit_cause_set = 0;
+  /* A raise another thread queued on main, behind the exit or the raise that
+     is ending the program, is taken here, once, before any hook runs: it is
+     then the exception the program ends with (the hooks read it as `$!`, it is
+     printed after them, and the status is 1), as CRuby's cleanup checks main's
+     interrupts once before its end procs. Left queued, it came up at the first
+     wait inside a hook and cut that hook short. Only with no handler frame:
+     the raise ends the program by the uncaught path, which comes back here.
+     After the slots above are cleared, or the raise takes the exception
+     ending the program as its own object. */
+  if (sp_exc_top == 0 && sp_exit_check_ints_fn) sp_exit_check_ints_fn();
   /* setjmp: `st` is written on the landing path and read after it. */
   volatile int st = status;
   sp_int args[16] = {0};   /* sp_proc_call's fixed slot convention */

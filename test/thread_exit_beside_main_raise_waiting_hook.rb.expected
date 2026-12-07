@@ -1,0 +1,3 @@
+t2 done
+at_exit ran
+$! is boom

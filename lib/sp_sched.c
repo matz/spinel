@@ -2434,11 +2434,28 @@ static void sp_sched_globals_mark(void) {
 static int sp_sched_start_workers(void);   /* defined after run_thread_once */
 #endif
 
+/* The program is ending on main: an interrupt another thread queued on main
+   (a #raise, an exit, an abort_on_exception) and not yet taken is raised now,
+   once per run, as CRuby's cleanup checks main's interrupts once before the
+   end procs. The first of main's ending paths to get here takes it: the drain
+   before the hooks at main's end, or the hooks' runner when an exit or a raise
+   ends the program; the raise then ends it by the uncaught path, whose run of
+   the hooks finds the check made. A second raise waiting behind it stays
+   queued, as CRuby's does. */
+extern void (*sp_exit_check_ints_fn)(void);
+static int g_end_checked = 0;
+static void sp_sched_end_check(void) {
+  if (g_end_checked || g_current != &g_main_thread || !g_main_root || sp_fiber_current != g_main_root) return;
+  g_end_checked = 1;
+  sp_fiber_fire_inject_if_pending();
+}
+
 void sp_sched_init(void) {
   /* Called from main() before any fiber/thread op. Adopt this OS thread (worker
      0) as the main green thread: its native stack is the per-worker root fiber. */
   sp_fiber_worker_init();
   g_main_root = sp_fiber_worker_root();
+  sp_exit_check_ints_fn = sp_sched_end_check;
   memset(&g_main_thread, 0, sizeof g_main_thread);
   g_main_thread.fiber = NULL;
   SP_TH_SET_STATE(&g_main_thread, SP_TH_RUNNING);
@@ -5031,7 +5048,7 @@ void sp_sched_drain_runnable(void) {
      exit) raises here, before the hooks, as it would have had it ended before
      main did: main's status is the exception's, not the 0 it was about to
      return */
-  sp_fiber_fire_inject_if_pending();
+  sp_sched_end_check();
 }
 
 void sp_sched_drain(void) {

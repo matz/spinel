@@ -5993,6 +5993,23 @@ void emit_c_escaped_n(Buf *b, const char *s, size_t len) {
 void emit_c_escaped(Buf *b, const char *s) {
   if (s) emit_c_escaped_n(b, s, strlen(s));
 }
+/* A name written into a printf'd literal, `"\"%s\""`: a method name from
+   define_method or a Symbol passed to send may hold a quote or a backslash.
+   Each escaped text is kept for the compile, one per distinct name. */
+const char *c_lit_text(const char *s) {
+  static char **kept;
+  static int nkept;
+  if (!s) return s;
+  const unsigned char *p = (const unsigned char *)s;
+  while (*p && *p != '\\' && *p != '"' && *p >= 0x20 && *p < 0x7f) p++;
+  if (!*p) return s;
+  Buf b; memset(&b, 0, sizeof b);
+  emit_c_escaped(&b, s);
+  for (int i = 0; i < nkept; i++)
+    if (!strcmp(kept[i], b.p)) { free(b.p); return kept[i]; }
+  kept = sp_xrealloc(kept, sizeof *kept * (size_t)(nkept + 1));
+  return kept[nkept++] = b.p;
+}
 /* Marker byte before string-literal data: 0xff is an immutable rodata literal
    (frozen? false, value semantics); `frozen` -- set from the node's `fzl` flag
    when its file has `# frozen_string_literal: true` -- switches to 0xf1 so

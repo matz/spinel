@@ -2122,11 +2122,14 @@ void emit_trailing_blk_arg(Compiler *c, const Scope *m, int id, int blk_tmp, Buf
    forwarded `&blk` is left to emit_cmethod_block_arg, which passes it through. */
 /* The call's block as a proc temp for a runtime arm: the one a dispatch
    already built (have >= 0), or a new one; -1 when there is none. A literal
-   block, a `&pr` and a `&:sym` all come out as a proc. */
+   block, a `&pr` and a `&:sym` all come out as a proc, and so does a
+   written `&b` in a body inlined for a caller that handed it a real proc
+   (`lk(pr, 1, &blk)` inlining `pr.call(a, &b)`), as for the dispatch's
+   other arms (hoist_dispatch_blk_proc). */
 int poly_call_blk_proc(Compiler *c, int id, int have) {
   if (have >= 0) return have;
   int cb = resolve_forwarded_block(c, nt_ref(c->nt, id, "block"));
-  return cb >= 0 ? hoist_block_proc(c, cb) : -1;
+  return hoist_dispatch_blk_proc(c, id, cb);
 }
 int hoist_call_block_proc(Compiler *c, int id) {
   int cblk = resolve_forwarded_block(c, nt_ref(c->nt, id, "block"));

@@ -70,6 +70,7 @@ static void hoist_loop_recv_as(Compiler *c, TyKind rt, Buf *rb, Buf *b, int inde
 static int g_inline_depth = 0;
 static int g_inline_mi[SP_INLINE_DEPTH_MAX], g_inline_id[SP_INLINE_DEPTH_MAX], g_inline_blk[SP_INLINE_DEPTH_MAX];   /* each depth's method, call and block in scope */
 int inline_splice_depth(void) { return g_inline_depth; }
+int inline_splice_call(void) { return g_inline_depth > 0 ? g_inline_id[g_inline_depth - 1] : -1; }
 void inline_splice_depth_reset(int d) { g_inline_depth = d; }
 
 /* The block a spliced block's own `yield` reaches, per enclosing inline: a

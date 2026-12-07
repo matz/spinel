@@ -5680,6 +5680,10 @@ static void emit_dynamic_send_table_call(Compiler *c, int id, int rnode, int t, 
   dsend_table_note_use(c);
 }
 
+/* how many times a dynamic send is emitted again inside its own outermost
+   dispatch, reached through other calls (emit_dynamic_send) */
+#define DSEND_REENTRY_MAX 1024
+
 /* Dynamic `recv.send(name, args)` over a runtime name: desugar_dynamic_send
    stashed one synthesized `recv.m(args)` arm per candidate method name. Emit a
    chain `name == :m1 ? recv.m1(args) : ... : raise NoMethodError`, boxing each
@@ -5698,13 +5702,26 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   /* An arm that reaches a yielding method expands it here, and that body
      may hold this very send (`def fwd(m, &blk) = send(m, &blk)` naming
      fwd among its candidates): the expansion re-entered this dispatch
-     without end. Inside its own arms the send is not emitted again; the
-     arm that led here is dropped by the probe, as an arm that cannot be
-     emitted is. */
-  for (const DsendFrame *f = g_arm.dsend; f; f = f->up) if (f->id == id) return 0;
+     without end. Inside its own arms the send is not emitted again where
+     it is reached through one of them, or through the call it was reached
+     through before; the arm that led here is dropped by the probe, as an
+     arm that cannot be emitted is. Reached through another call (a block
+     an arm yields to calls method_missing again: `w.each { w.size }`), it
+     is that call's own send. Those copies count against the send's
+     outermost dispatch, and stop at DSEND_REENTRY_MAX: calls through
+     several sites that each lead back would otherwise multiply them at
+     every level. */
+  int via = inline_splice_call(), copies = 0, *outer_copies = NULL;
+  for (const DsendFrame *f = g_arm.dsend; f; f = f->up) {
+    if (f->id != id) continue;
+    if (f->via == via) return 0;
+    for (int k = 0; k < narm; k++) if (arms[k] == via) return 0;
+    outer_copies = f->copies;
+  }
+  if (outer_copies && ++*outer_copies > DSEND_REENTRY_MAX) return 0;
   int dsend_depth = g_arm.dsend ? g_arm.dsend->depth : 0;
   if (dsend_depth >= 64) return 0;
-  DsendFrame dsend_frame = { id, dsend_depth + 1, g_arm.dsend };
+  DsendFrame dsend_frame = { id, dsend_depth + 1, via, outer_copies ? outer_copies : &copies, g_arm.dsend };
   int dsend_view = view_push_dsend(&dsend_frame);
   int sym = argv[0], mo = sp_streq(nt_str(nt, id, "name"), "method");
   int t = ++g_tmp, recv = nt_ref(nt, id, "receiver"), sv_nargov = g_n_argov;

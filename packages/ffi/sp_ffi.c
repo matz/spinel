@@ -103,6 +103,12 @@ sp_int sp_ffi_strnlen(sp_int p, sp_int max) {
    moves an object, so the address is stable while the String lives. */
 sp_int sp_ffi_str_addr(const char *s) { return (sp_int)(intptr_t)s; }
 
+/* An address handed in as an Integer, as the machine word C takes. The
+   binding's Integer parameter does the work: a boxed Integer is unboxed
+   there with its range check (a Bignum raises RangeError), so what comes
+   back is a word the caller's slots keep unboxed. */
+sp_int sp_ffi_word(sp_int v) { return v; }
+
 /* The most bytes one binary String can carry out through sp_ffi_bin_len,
    an int. A larger count wrapped when it was stored there, and the String
    made from it was shorter than the memory the caller went on to use. CRuby

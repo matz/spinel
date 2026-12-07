@@ -6106,8 +6106,8 @@ static int pinned_block_form_ret(Compiler *c, int mi, TyKind *out) {
   static int active[32], nactive;
   for (int i = 0; i < nactive; i++) if (active[i] == mi) { *out = TY_UNKNOWN; return 1; }
   if (nactive == 32) { *out = TY_UNKNOWN; return 1; }
-  int lv[16];
-  int n = method_value_leaves_or_nil(c, mi, lv, 16);
+  int lv[16], has_nil = 0;
+  int n = comp_method_leaves(c, mi, lv, 16, VL_NIL, &has_nil);
   TyKind acc = TY_UNKNOWN;
   int any = 0, nil = 0;
   active[nactive++] = mi;
@@ -6121,7 +6121,7 @@ static int pinned_block_form_ret(Compiler *c, int mi, TyKind *out) {
     acc = ty_unify(acc, t);
   }
   /* a path that answers nil (a bare `return`, an arm left out) adds no value to the walk, but it is one */
-  if (any && n >= 0 && method_value_leaves(c, mi, lv, 16) < 0) { nil = 1; acc = ty_unify(acc, TY_NIL); }
+  if (any && n >= 0 && has_nil) { nil = 1; acc = ty_unify(acc, TY_NIL); }
   /* an Integer or a Float beside a nil is boxed: the nil flag of a call's slot is a mark that settles later */
   if (nil && (ty_is_int_or_float(acc))) acc = TY_POLY;
   nactive--;

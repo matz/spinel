@@ -2844,6 +2844,13 @@ NIL_ELEM_MARK_LIMIT ?= 2.2
 # Without VoMemo deduplication in seed_value_only, revisiting each callee per
 # path explodes by 10^N across the depth cap; with VoMemo the ratio stays linear.
 SEED_VALUE_CHAIN_LIMIT ?= 2.2
+# A method whose case expression has N nil arms and one Array arm, assigned
+# into a local N times before an element widening store
+# (test/scale/method_leaves_alias.sh), compiled to C at N=200 and N=400.
+# Without caching per-scope return leaves (comp_method_leaves), every call
+# site re-walks the N-arm body and reads 2.97x here; with the cache it reads
+# 1.97x.
+METHOD_LEAVES_LIMIT ?= 2.3
 # N receiver uses of a constant that aliases a class, among N classes of other
 # code (test/scale/alias_receivers.sh), compiled at 400 and 800 uses. Each use
 # asks the load record for the class its node names (const_node_class_index).
@@ -3184,6 +3191,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen seed_value_chain 3 svc3.rb; gen seed_value_chain 6 svc6.rb; \
 	svca=$$(sw -c -o "$$tmp/svc3.c" "$$tmp/svc3.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	svcb=$$(sw -c -o "$$tmp/svc6.c" "$$tmp/svc6.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen method_leaves_alias 200 mla2.rb; gen method_leaves_alias 400 mla4.rb; \
+	mlaa=$$(sw -c -o "$$tmp/mla2.c" "$$tmp/mla2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	mlab=$$(sw -c -o "$$tmp/mla4.c" "$$tmp/mla4.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen ie_forward_chain 2 f2.rb; gen ie_forward_chain 4 f4.rb; \
 	fa=$$(sw -c -o "$$tmp/f2.c" "$$tmp/f2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	fb=$$(sw -c -o "$$tmp/f4.c" "$$tmp/f4.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -3314,7 +3324,7 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	   [ -z "$$sea" ] || [ -z "$$seb" ] || [ -z "$$spa" ] || [ -z "$$spb" ] || \
 	   [ -z "$$ica" ] || [ -z "$$icb" ] || [ -z "$$ipa" ] || [ -z "$$ipb" ] || \
 	   [ -z "$$bca" ] || [ -z "$$bcb" ] || [ -z "$$bpa" ] || [ -z "$$bpb" ] || [ -z "$$cya" ] || [ -z "$$cyb" ] || \
-	   [ -z "$$bfa" ] || [ -z "$$bfb" ] || [ -z "$$baa" ] || [ -z "$$bab" ] || [ -z "$$bea" ] || [ -z "$$beb" ] || [ -z "$$nema" ] || [ -z "$$nemb" ] || [ -z "$$svca" ] || [ -z "$$svcb" ]; then \
+	   [ -z "$$bfa" ] || [ -z "$$bfb" ] || [ -z "$$baa" ] || [ -z "$$bab" ] || [ -z "$$bea" ] || [ -z "$$beb" ] || [ -z "$$nema" ] || [ -z "$$nemb" ] || [ -z "$$svca" ] || [ -z "$$svcb" ] || [ -z "$$mlaa" ] || [ -z "$$mlab" ]; then \
 	  echo "scale-test: FAIL (the counting compiler reported no work count)"; exit 1; fi; \
 	awk -v a="$$ha" -v b="$$hb" 'BEGIN { r = b / a; \
 	  printf "scale-test: boxed Hash store work at 2x the methods is %.2fx (limit 2.20)\n", r; exit (r > 2.20) }' || \
@@ -3355,6 +3365,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$svca" -v b="$$svcb" -v lim="$(SEED_VALUE_CHAIN_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: the seed value-only walk through 2x the methods is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (seed_value_only revisited nodes exponentially across paths: see VoMemo)"; exit 1; }; \
+	awk -v a="$$mlaa" -v b="$$mlab" -v lim="$(METHOD_LEAVES_LIMIT)" 'BEGIN { r = b / a; \
+	  printf "scale-test: whole-compile work at 2x method arms and callers is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (whole-compile work grew superlinearly, e.g. method_value_leaves rescanning per call site: see comp_method_leaves)"; exit 1; }; \
 	awk -v a="$$xa" -v b="$$xb" -v lim="$(SPLICES_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: splice work at 2x the splices is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a splice or a class_eval graft rescanned the program: see host_splice, lower_span and SceConsts)"; exit 1; }; \

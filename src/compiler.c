@@ -701,6 +701,9 @@ void comp_free(Compiler *c) {
   c->bvi.held = NULL; c->bvi.held_cap = c->bvi.nheld = 0;
   yvt_free(c);
   free(c->shadow.tab);
+  for (int i = 0; i < c->method_leaves.cap; i++) free(c->method_leaves.entries[i].leaves);
+  free(c->method_leaves.entries);
+  memset(&c->method_leaves, 0, sizeof c->method_leaves);
   pivs_facts_free(c);
   free(c->vs.head); free(c->vs.tail); free(c->vs.site); free(c->vs.var); free(c->vs.next); free(c->vs.kind);
   free(c->vs.rparent); free(c->vs.whead); free(c->vs.wnext);

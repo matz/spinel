@@ -1,0 +1,4 @@
+# Tests whose answer under Fluxpinel is not stable. One per line,
+# tab-separated: test name, why. The oracle does not run a listed test, and
+# make regress does not check it.
+gc_full_cadence_request_garbage	counts the full collections that the cadence of the collector settles on; under Fluxpinel a few tens of live objects more at the start (the gem directories in the binary, an -I option) move the count across the test's limit

@@ -24270,20 +24270,34 @@ static char *anc_prep_brings_guard(Compiler *c, int d, int m, int **incs, const 
   return res;
 }
 static void anc_closed_guards(Compiler *c, int ci, int **dir, char ***dg, const int *nd, int **incs, const int *nincs,
-                              int **preps, const int *npreps, char ***pg, char ***g, unsigned char *busy) {
+                              int **preps, const int *npreps, char ***pg, char ***g, unsigned char *busy,
+                              unsigned char *dep_busy) {
   if (g[ci] || busy[ci]) return;
   busy[ci] = 1;
+  int saw_busy = 0;
   for (int q = 0; q < nd[ci]; q++) {
     int d = dir[ci][q];
-    if (d >= 0 && d < c->nclasses && d != ci) anc_closed_guards(c, d, dir, dg, nd, incs, nincs, preps, npreps, pg, g, busy);
+    if (d >= 0 && d < c->nclasses && d != ci) {
+      if (busy[d]) saw_busy = 1;
+      else {
+        anc_closed_guards(c, d, dir, dg, nd, incs, nincs, preps, npreps, pg, g, busy, dep_busy);
+        if (dep_busy[d]) saw_busy = 1;
+      }
+    }
   }
   for (int q = 0; q < npreps[ci]; q++) {
     int p = preps[ci][q];
-    if (p >= 0 && p < c->nclasses && p != ci) anc_closed_guards(c, p, dir, dg, nd, incs, nincs, preps, npreps, pg, g, busy);
+    if (p >= 0 && p < c->nclasses && p != ci) {
+      if (busy[p]) saw_busy = 1;
+      else {
+        anc_closed_guards(c, p, dir, dg, nd, incs, nincs, preps, npreps, pg, g, busy, dep_busy);
+        if (dep_busy[p]) saw_busy = 1;
+      }
+    }
   }
   char **out = sp_xcalloc((size_t)nincs[ci] + 1, sizeof(char *));
   for (int e = 0; e < nincs[ci]; e++) {
-    int m = incs[ci][e], any = 0, plain = 0;
+    int m = incs[ci][e], any = 0, plain = 0, skipped_busy = 0;
     char *acc = NULL;
     for (int q = 0; q < nd[ci] && !plain; q++) {
       int d = dir[ci][q], r = -1, phit = 0;
@@ -24291,6 +24305,7 @@ static void anc_closed_guards(Compiler *c, int ci, int **dir, char ***dg, const 
       int mod = d >= 0 && d < c->nclasses && d != ci;
       char *pgd = NULL, *inner = NULL;
       if (d != m) {
+        if (mod && busy[d]) { saw_busy = 1; skipped_busy = 1; continue; }
         for (int j = 0; mod && j < nincs[d] && r < 0; j++) if (incs[d][j] == m) r = j;
         const char *ig = r >= 0 && g[d] ? g[d][r] : NULL;
         if (mod && (r < 0 || ig))
@@ -24312,10 +24327,12 @@ static void anc_closed_guards(Compiler *c, int ci, int **dir, char ***dg, const 
       acc = acc ? anc_guard_or(acc, t) : sp_xstrdup(t);
       free(t);
     }
-    if (plain || !any) { free(acc); acc = NULL; }
+    if (plain) { free(acc); acc = NULL; }
+    else if (!any) { free(acc); acc = skipped_busy ? sp_xstrdup("0") : NULL; }
     out[e] = anc_guard_named(acc);
   }
   g[ci] = out;
+  dep_busy[ci] = (unsigned char)saw_busy;
   busy[ci] = 0;
 }
 /* ...and of module m in class or module k's prepend zone: the prepends of
@@ -24577,6 +24594,122 @@ static void emit_cell_gvar_decls(Compiler *c, Buf *b) {
   }
   if (n) buf_puts(b, "\n");
 }
+/* Close each class/module's direct include list transitively, keeping the
+   include-order convention reversed at emission: a module's closure goes right
+   before the module, and a module's prepends sit in front of it. */
+static void anc_close_includes(Compiler *c, int **cls_incs, int **cls_inc_at, int *cls_nincs,
+                               int *const *cls_preps, const int *cls_npreps, char ***cls_prep_g) {
+  int **closed = sp_xcalloc((size_t)c->nclasses, sizeof(int *));
+  int **closed_at = sp_xcalloc((size_t)c->nclasses, sizeof(int *));
+  int  *nclosed = sp_xcalloc((size_t)c->nclasses, sizeof(int));
+  for (int ci = 0; ci < c->nclasses; ci++) {
+    /* (out_at: the node of the last include to run on the path that
+       brought the module) */
+    int *out = NULL, *out_at = NULL, nout = 0;
+    /* iterative DFS in include order: push m's closure, then m */
+    int *seen = sp_xcalloc((size_t)c->nclasses, sizeof(int));
+    unsigned char *on_stack = sp_xcalloc((size_t)c->nclasses, 1);
+    unsigned char *moved = sp_xcalloc((size_t)c->nclasses, 1);
+    seen[ci] = 1; on_stack[ci] = 1;
+    /* frame: (class index, next include position, at, from_prep) */
+    int fr_cap = 128, nfr = 0;
+    int *fr_ci = sp_xmalloc(sizeof(int) * (size_t)fr_cap);
+    int *fr_q = sp_xmalloc(sizeof(int) * (size_t)fr_cap);
+    int *fr_at = sp_xmalloc(sizeof(int) * (size_t)fr_cap);
+    unsigned char *fr_prep = sp_xmalloc((size_t)fr_cap);
+    fr_ci[nfr] = ci; fr_q[nfr] = 0; fr_at[nfr] = -1; fr_prep[nfr] = 0; nfr++;
+    while (nfr > 0) {
+      int cur = fr_ci[nfr - 1]; int q = fr_q[nfr - 1]; unsigned char cprep = fr_prep[nfr - 1];
+      if (q >= cls_nincs[cur]) {
+        nfr--;
+        on_stack[cur] = 0;
+        if (nfr > 0) { int m = cur; int dup = 0;
+          for (int j = 0; j < nout; j++) if (out[j] == m) { dup = 1; if (anc_ran_earlier(c, fr_at[nfr], out_at[j])) out_at[j] = fr_at[nfr]; }
+          if (!dup) { out = sp_xrealloc(out, sizeof(int) * (size_t)(nout + 1)); out_at = sp_xrealloc(out_at, sizeof(int) * (size_t)(nout + 1)); out_at[nout] = fr_at[nfr]; out[nout++] = m; }
+          /* (a module's prepends go in front of it in the closure, behind
+             their cells if guarded; also covers guarded includes of M where
+             desugar_module_prepends did not expand K.include(M)) */
+          int mat = fr_at[nfr];
+          for (int j = cls_npreps[m] - 1; m >= 0 && m < c->nclasses && j >= 0; j--) {
+            int pm = cls_preps[m][j];
+            if (pm < 0) {   /* builtin module prepended on m (e.g. Comparable) */
+              int pdup = 0;
+              for (int k = 0; k < nout; k++) if (out[k] == pm) { pdup = 1; if (anc_ran_earlier(c, mat, out_at[k])) out_at[k] = mat; }
+              if (!pdup) { out = sp_xrealloc(out, sizeof(int) * (size_t)(nout + 1)); out_at = sp_xrealloc(out_at, sizeof(int) * (size_t)(nout + 1)); out_at[nout] = mat; out[nout++] = pm; }
+              continue;
+            }
+            if (pm >= c->nclasses || on_stack[pm]) continue;
+            int pguarded = cls_prep_g[m] && cls_prep_g[m][j];
+            if (seen[pm]) {
+              if (moved[pm] || pguarded) continue;
+              int k = 0; while (k < nout && out[k] != pm) k++;
+              if (k == nout) continue;
+              int old_at = out_at[k];
+              if (anc_ran_earlier(c, old_at, mat)) mat = old_at;
+              memmove(out + k, out + k + 1, sizeof(int) * (size_t)(nout - k - 1));
+              memmove(out_at + k, out_at + k + 1, sizeof(int) * (size_t)(nout - k - 1));
+              nout--;
+              moved[pm] = 1;
+            }
+            seen[pm] = 1; on_stack[pm] = 1;
+            if (nfr >= fr_cap) {
+              fr_cap *= 2;
+              fr_ci = sp_xrealloc(fr_ci, sizeof(int) * (size_t)fr_cap);
+              fr_q = sp_xrealloc(fr_q, sizeof(int) * (size_t)fr_cap);
+              fr_at = sp_xrealloc(fr_at, sizeof(int) * (size_t)fr_cap);
+              fr_prep = sp_xrealloc(fr_prep, (size_t)fr_cap);
+            }
+            fr_ci[nfr] = pm; fr_q[nfr] = 0; fr_at[nfr] = mat; fr_prep[nfr] = pguarded ? 0 : 1; nfr++;
+          } }
+        continue;
+      }
+      fr_q[nfr - 1] = q + 1;
+      int m = cls_incs[cur][q];
+      int top = fr_at[nfr - 1], e = cls_inc_at[cur][q];
+      if (top < 0 || (e >= 0 && elab_order(c, top, e) != PROG_AFTER)) top = e;
+      if (m < 0) {   /* a builtin module: no includes of its own */
+        int dup = 0; for (int j = 0; j < nout; j++) if (out[j] == m) { dup = 1; if (anc_ran_earlier(c, top, out_at[j])) out_at[j] = top; }
+        if (!dup) { out = sp_xrealloc(out, sizeof(int) * (size_t)(nout + 1)); out_at = sp_xrealloc(out_at, sizeof(int) * (size_t)(nout + 1)); out_at[nout] = top; out[nout++] = m; }
+        continue;
+      }
+      if (m >= c->nclasses || on_stack[m]) continue;
+      if (seen[m]) {
+        int j = 0;
+        while (j < nout && out[j] != m) j++;
+        if (cprep && !moved[m] && j < nout) {
+          /* Prepend-expanded include takes precedence over an earlier include placement. */
+          if (anc_ran_earlier(c, out_at[j], top)) top = out_at[j];
+          memmove(out + j, out + j + 1, sizeof(int) * (size_t)(nout - j - 1));
+          memmove(out_at + j, out_at + j + 1, sizeof(int) * (size_t)(nout - j - 1));
+          nout--;
+          moved[m] = 1;
+        } else {
+          /* (reached again on a path that ran earlier: walked again with the earlier node) */
+          if (j == nout || !anc_ran_earlier(c, top, out_at[j])) continue;
+          out_at[j] = top;
+        }
+      }
+      seen[m] = 1; on_stack[m] = 1;
+      if (nfr >= fr_cap) {
+        fr_cap *= 2;
+        fr_ci = sp_xrealloc(fr_ci, sizeof(int) * (size_t)fr_cap);
+        fr_q = sp_xrealloc(fr_q, sizeof(int) * (size_t)fr_cap);
+        fr_at = sp_xrealloc(fr_at, sizeof(int) * (size_t)fr_cap);
+        fr_prep = sp_xrealloc(fr_prep, (size_t)fr_cap);
+      }
+      fr_ci[nfr] = m; fr_q[nfr] = 0; fr_at[nfr] = top; fr_prep[nfr] = cprep; nfr++;
+    }
+    free(fr_ci); free(fr_q); free(fr_at); free(fr_prep);
+    free(seen); free(on_stack); free(moved);
+    closed[ci] = out; closed_at[ci] = out_at; nclosed[ci] = nout;
+  }
+  for (int ci = 0; ci < c->nclasses; ci++) {
+    free(cls_incs[ci]); cls_incs[ci] = closed[ci]; cls_nincs[ci] = nclosed[ci];
+    free(cls_inc_at[ci]); cls_inc_at[ci] = closed_at[ci];
+  }
+  free(closed); free(closed_at); free(nclosed);
+}
+
 static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char **isa_ext, size_t *isa_ext_at) {
   if (g_needs_class_machinery) {
   /* sp_cls_is_module[i]: 1 if user class i was defined as a module, 0 if class */
@@ -24967,93 +25100,31 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
        (activesupport's concerns include one another this way). Close each
        list transitively, keeping the include-order convention the emission
        below reverses: a module's closure goes right BEFORE the module. */
-    {
-      int **closed = sp_xcalloc((size_t)c->nclasses, sizeof(int *));
-      int **closed_at = sp_xcalloc((size_t)c->nclasses, sizeof(int *));
-      int  *nclosed = sp_xcalloc((size_t)c->nclasses, sizeof(int));
-      for (int ci = 0; ci < c->nclasses; ci++) {
-        /* (out_at: the node of the last include to run on the path that
-           brought the module) */
-        int *out = NULL, *out_at = NULL, nout = 0;
-        /* iterative DFS in include order: push m's closure, then m */
-        int *seen = sp_xcalloc((size_t)c->nclasses, sizeof(int));
-        seen[ci] = 1;
-        /* frame: (class index, next include position) */
-        int fr_cap = 128, nfr = 0;
-        int *fr_ci = sp_xmalloc(sizeof(int) * (size_t)fr_cap);
-        int *fr_q = sp_xmalloc(sizeof(int) * (size_t)fr_cap);
-        int *fr_at = sp_xmalloc(sizeof(int) * (size_t)fr_cap);
-        fr_ci[nfr] = ci; fr_q[nfr] = 0; fr_at[nfr] = -1; nfr++;
-        while (nfr > 0) {
-          int cur = fr_ci[nfr - 1]; int q = fr_q[nfr - 1];
-          if (q >= cls_nincs[cur]) {
-            nfr--;
-            if (nfr > 0) { int m = cur; int dup = 0;
-              for (int j = 0; j < nout; j++) if (out[j] == m) { dup = 1; if (anc_ran_earlier(c, fr_at[nfr], out_at[j])) out_at[j] = fr_at[nfr]; }
-              if (!dup) { out = sp_xrealloc(out, sizeof(int) * (size_t)(nout + 1)); out_at = sp_xrealloc(out_at, sizeof(int) * (size_t)(nout + 1)); out_at[nout] = fr_at[nfr]; out[nout++] = m; }
-              /* (a module's prepends go in front of it in the closure, behind
-                 their cells if guarded; also covers guarded includes of M where
-                 desugar_module_prepends did not expand K.include(M)) */
-              int mat = fr_at[nfr];
-              for (int j = cls_npreps[m] - 1; m >= 0 && m < c->nclasses && j >= 0; j--) {
-                int pm = cls_preps[m][j];
-                if (pm < 0 || pm >= c->nclasses || seen[pm]) continue;
-                seen[pm] = 1;
-                if (nfr >= fr_cap) {
-                  fr_cap *= 2;
-                  fr_ci = sp_xrealloc(fr_ci, sizeof(int) * (size_t)fr_cap);
-                  fr_q = sp_xrealloc(fr_q, sizeof(int) * (size_t)fr_cap);
-                  fr_at = sp_xrealloc(fr_at, sizeof(int) * (size_t)fr_cap);
-                }
-                fr_ci[nfr] = pm; fr_q[nfr] = 0; fr_at[nfr] = mat; nfr++;
-              } }
-            continue;
-          }
-          fr_q[nfr - 1] = q + 1;
-          int m = cls_incs[cur][q];
-          int top = fr_at[nfr - 1], e = cls_inc_at[cur][q];
-          if (top < 0 || (e >= 0 && elab_order(c, top, e) != PROG_AFTER)) top = e;
-          if (m < 0) {   /* a builtin module: no includes of its own */
-            int dup = 0; for (int j = 0; j < nout; j++) if (out[j] == m) { dup = 1; if (anc_ran_earlier(c, top, out_at[j])) out_at[j] = top; }
-            if (!dup) { out = sp_xrealloc(out, sizeof(int) * (size_t)(nout + 1)); out_at = sp_xrealloc(out_at, sizeof(int) * (size_t)(nout + 1)); out_at[nout] = top; out[nout++] = m; }
-            continue;
-          }
-          if (m >= c->nclasses) continue;
-          if (seen[m]) {
-            /* (reached again on a path that ran earlier: walked again with the earlier node) */
-            int j = 0;
-            while (j < nout && out[j] != m) j++;
-            if (j == nout || !anc_ran_earlier(c, top, out_at[j])) continue;
-            out_at[j] = top;
-          }
-          seen[m] = 1;
-          if (nfr >= fr_cap) {
-            fr_cap *= 2;
-            fr_ci = sp_xrealloc(fr_ci, sizeof(int) * (size_t)fr_cap);
-            fr_q = sp_xrealloc(fr_q, sizeof(int) * (size_t)fr_cap);
-            fr_at = sp_xrealloc(fr_at, sizeof(int) * (size_t)fr_cap);
-          }
-          fr_ci[nfr] = m; fr_q[nfr] = 0; fr_at[nfr] = top; nfr++;
-        }
-        free(fr_ci); free(fr_q); free(fr_at);
-        free(seen);
-        closed[ci] = out; closed_at[ci] = out_at; nclosed[ci] = nout;
-      }
-      for (int ci = 0; ci < c->nclasses; ci++) {
-        free(cls_incs[ci]); cls_incs[ci] = closed[ci]; cls_nincs[ci] = nclosed[ci];
-        free(cls_inc_at[ci]); cls_inc_at[ci] = closed_at[ci];
-      }
-      free(closed); free(closed_at); free(nclosed);
-    }
+    anc_close_includes(c, cls_incs, cls_inc_at, cls_nincs, cls_preps, cls_npreps, cls_prep_g);
     cls_inc_g = sp_xcalloc((size_t)c->nclasses, sizeof(char **));
     g_anc_gdefs.len = 0; g_anc_ng = 0;
     {
       unsigned char *busy = sp_xcalloc((size_t)c->nclasses + 1, 1);
+      unsigned char *dep_busy = sp_xcalloc((size_t)c->nclasses + 1, 1);
       for (int ci = 0; any_guard && ci < c->nclasses; ci++)
-        anc_closed_guards(c, ci, dir_incs, dir_g, dir_n, cls_incs, cls_nincs, cls_preps, cls_npreps, cls_prep_g, cls_inc_g, busy);
+        anc_closed_guards(c, ci, dir_incs, dir_g, dir_n, cls_incs, cls_nincs, cls_preps, cls_npreps, cls_prep_g, cls_inc_g, busy, dep_busy);
+      /* Recompute entries that observed an unfinished busy module during a cycle. */
+      int any_dep = 0;
+      for (int ci = 0; any_guard && ci < c->nclasses; ci++) if (dep_busy[ci]) any_dep = 1;
+      if (any_dep) {
+        for (int ci = 0; ci < c->nclasses; ci++) {
+          if (!dep_busy[ci] || !cls_inc_g[ci]) continue;
+          for (int e = 0; e < cls_nincs[ci]; e++) free(cls_inc_g[ci][e]);
+          free(cls_inc_g[ci]);
+          cls_inc_g[ci] = NULL;
+          dep_busy[ci] = 0;
+        }
+        for (int ci = 0; ci < c->nclasses; ci++)
+          anc_closed_guards(c, ci, dir_incs, dir_g, dir_n, cls_incs, cls_nincs, cls_preps, cls_npreps, cls_prep_g, cls_inc_g, busy, dep_busy);
+      }
       for (int ci = 0; ci < c->nclasses; ci++)
         if (!cls_inc_g[ci]) cls_inc_g[ci] = sp_xcalloc((size_t)cls_nincs[ci] + 1, sizeof(char *));
-      free(busy);
+      free(busy); free(dep_busy);
     }
     for (int ci = 0; ci < c->nclasses; ci++) {
       for (int q = 0; dir_g[ci] && dir_n && q < dir_n[ci]; q++) free(dir_g[ci][q]);
@@ -25505,7 +25576,8 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       if (!class_is_exc_subclass(c, i)) continue;
       const char *cn0 = class_ruby_name(c, i);
       if (!cn0) cn0 = c->classes[i].name;
-      if (!cn0 || !c->classes[i].name || sp_streq(cn0, c->classes[i].name)) continue;
+      if (!cn0 || !c->classes[i].name || sp_streq(cn0, c->classes[i].name) ||
+          is_exc_name(c->classes[i].name) || is_builtin_class_name(c->classes[i].name)) continue;
       buf_printf(b, "  if(!strcmp(cls,\"%s\"))return ((sp_Class){%d});\n", c->classes[i].name, i);
     }
     buf_puts(b, "  return ((sp_Class){-1, cls});\n}\n");

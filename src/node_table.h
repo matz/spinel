@@ -1130,10 +1130,9 @@ enum {
   NT_PF_EVENT_HOOK          = 1u << 8,
   NT_PF_DESUGAR_BUILTIN     = 1u << 9,
   NT_PF_BX_DONE             = 1u << 10,
-  NT_PF_SCLASS_PREPEND      = 1u << 11,
-  NT_PF_SG_UNTRACED_REFUSED = 1u << 12,
-  NT_PF_MASGN_EV            = 1u << 13,
-  NT_PF_DIR_AREF            = 1u << 14,  /* a Dir.glob call written as Dir[] */
+  NT_PF_SG_UNTRACED_REFUSED = 1u << 11,
+  NT_PF_MASGN_EV            = 1u << 12,
+  NT_PF_DIR_AREF            = 1u << 13,  /* a Dir.glob call written as Dir[] */
 };
 void nt_pass_flag_set(NodeTable *nt, int id, unsigned flag);
 void nt_pass_flag_clear(NodeTable *nt, int id, unsigned flag);

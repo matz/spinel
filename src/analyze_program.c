@@ -758,19 +758,20 @@ static int prog_autoload_file_shared(const Compiler *c, const AutoloadRegistrati
   return 0;
 }
 
-/* Is a class or module definition's scope, some parent segment of its path
-   (`class Outer::Box`, `Outer::Box = Class.new do ... end`, or
-   `Outer::Box.include(M)`, which the desugaring made such a header), a
-   constant an autoload defines? CRuby runs the file at the definition,
-   before the class opens; the scope walk registers the class there,
-   without the scope the file makes. */
-static int prog_header_scope_autoloaded(Compiler *c, int id) {
-  int cp = class_def_path(c->nt, id);
+/* Is some parent segment of constant path `cp` (`Outer::Box`) a constant an
+   autoload defines? CRuby runs the file at the definition, before the class
+   opens; the scope walk registers the class there, without the scope the
+   file makes. */
+static int prog_path_scope_autoloaded(Compiler *c, int cp) {
   NodeKind ck = cp >= 0 ? nt_kind(c->nt, cp) : NK_NONE;
   for (int p = ck == NK_ConstantPathNode || ck == NK_ConstantPathTargetNode ? nt_ref(c->nt, cp, "parent") : -1; p >= 0;
        p = nt_kind(c->nt, p) == NK_ConstantPathNode ? nt_ref(c->nt, p, "parent") : -1)
     if (elab_autoload_read(c, p)) return 1;
   return 0;
+}
+
+static int prog_header_scope_autoloaded(Compiler *c, int id) {
+  return prog_path_scope_autoloaded(c, class_def_path(c->nt, id));
 }
 
 /* A literal block of the zero-argument builtin lambda constructor. */
@@ -855,6 +856,18 @@ void prog_refuse_loads(Compiler *c) {
     for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], id)
       if ((class_def_is_class(nt, id) || class_def_is_module(nt, id)) && prog_header_scope_autoloaded(c, id))
         unsupported_feature(c, id, "load model: a class header whose scope an autoload defines, for now");
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      const char *nm = nt_str(nt, id, "name");
+      int sent_args = 0;
+      const char *sent = nm && is_send_family(nm) ? call_sent_name(nt, id, &sent_args) : NULL;
+      if (sent) nm = sent;
+      if (!nm || !is_mixin_call(nm)) continue;
+      int rv = nt_ref(nt, id, "receiver");
+      if (rv >= 0 && nt_kind(nt, rv) == NK_CallNode && is_singleton_class_name(nt_str(nt, rv, "name")))
+        rv = nt_ref(nt, rv, "receiver");
+      if (rv >= 0 && nt_kind(nt, rv) == NK_ConstantPathNode && prog_path_scope_autoloaded(c, rv))
+        unsupported_feature(c, id, "load model: a class header whose scope an autoload defines, for now");
+    }
   }
   const int *parent = comp_parent_map(c);
   NodeKind kinds[] = { NK_LoadNode, NK_ReturnNode };

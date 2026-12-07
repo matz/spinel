@@ -33271,6 +33271,11 @@ static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
 }
 
 void emit_call(Compiler *c, int id, Buf *b) {
+  if (nt_int(c->nt, id, "bsm_mixin", 0)) {
+    Repr r = repr_of(c, id);
+    buf_puts(b, r.kind == RK_BOXED ? "sp_box_nil()" : "0");
+    return;
+  }
   /* a call from outside where a visibility edit by a run-time name may close the method (emit_dedit_site) */
   if (emit_dedit_site(c, id, b)) return;
   if (emit_call_builtin_split_arm(c, id, b)) return;

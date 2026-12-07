@@ -40366,9 +40366,12 @@ static int desugar_mutator_recv_rebind(Compiler *c) {
 /* dyn: a Symbol made at run time reaches it too, or one through a
    parameter past the room of pv or the depth cap. pv: the parameters
    psb_param_args followed in this query, each with the shallowest depth
-   it was followed at (see there). */
-typedef struct { int scope, pos, elems, depth; } PsbParam;
-typedef struct { const char *v[PSB_MAX]; int n; int dyn; PsbParam pv[PSB_PARAMS]; int npv; } PsbSyms;
+   it was followed at (see there). spec: inside a call psb_param_args
+   follows on a guess (see there), where no dyn is set; the parameters
+   followed there take room of their own (nguess), so they do not fill
+   the record a certain call's parameter is cut at. */
+typedef struct { int scope, pos, elems, depth, guess; } PsbParam;
+typedef struct { const char *v[PSB_MAX]; int n; int dyn; PsbParam pv[2 * PSB_PARAMS]; int npv; int nguess; int spec; } PsbSyms;
 
 /* The names the `&:name` shorthand lowers (see spinel_parse.c): an
    identifier with an optional `?` or `!`, and the unary operators, whose
@@ -40478,24 +40481,32 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
   /* the calls' arguments would be read from past the depth cap: a Symbol
      one of them passes is not seen, so the value is taken as a Symbol made
      at run time, as with the record full */
-  if (depth >= 8) { s->dyn = 1; return; }
-  int seen = -1;
+  if (depth >= 8) { if (!s->spec) s->dyn = 1; return; }
+  int guess = s->spec > 0, seen = -1;
   for (int k = 0; k < s->npv && seen < 0; k++)
-    if (s->pv[k].scope == si && s->pv[k].pos == pos && s->pv[k].elems == elems) seen = k;
+    if (s->pv[k].scope == si && s->pv[k].pos == pos && s->pv[k].elems == elems && s->pv[k].guess == guess) seen = k;
   if (seen >= 0 && s->pv[seen].depth <= depth) return;
   if (seen < 0) {
-    if (s->npv == PSB_PARAMS) { s->dyn = 1; return; }
+    if ((guess ? s->nguess : s->npv - s->nguess) == PSB_PARAMS) { if (!guess) s->dyn = 1; return; }
     seen = s->npv++;
-    s->pv[seen] = (PsbParam){ si, pos, elems, depth };
+    s->nguess += guess;
+    s->pv[seen] = (PsbParam){ si, pos, elems, depth, guess };
   }
   s->pv[seen].depth = depth;
+  int shared = dsend_builtin_name(c, sc->name);
   NT_FOREACH_KIND(nt, NK_CallNode, call) {
     if (!sp_streq(nt_str(nt, call, "name"), sc->name)) continue;
     int ac = 0; const int *av = call_args(nt, call, &ac);
     if (pos >= ac) continue;
     int plain = 1;
     for (int k = 0; k <= pos && plain; k++) plain = nt_kind(nt, av[k]) != NK_SplatNode;
-    if (plain) psb_collect(c, av[pos], elems, s, depth + 1);
+    if (!plain) continue;
+    /* No types are known here, so `a << x` of every Array counts for a `def <<(task)`; a dyn found through one would send every Symbol by name. */
+    int rv = nt_ref(nt, call, "receiver");
+    int on_guess = shared && rv >= 0 && nt_kind(nt, rv) != NK_SelfNode;
+    s->spec += on_guess;
+    psb_collect(c, av[pos], elems, s, depth + 1);
+    s->spec -= on_guess;
   }
 }
 static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth) {
@@ -40519,12 +40530,12 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     }
     return;
   case NK_InterpolatedSymbolNode:
-    if (!elems) s->dyn = 1;
+    if (!elems && !s->spec) s->dyn = 1;
     return;
   case NK_CallNode: {
     const char *nm = nt_str(nt, node, "name");
     /* `str.to_sym` / `str.intern`: a Symbol no literal names (#12796) */
-    if (!elems && nm && (is_symbol_conversion(nm))) { s->dyn = 1; return; }
+    if (!elems && nm && (is_symbol_conversion(nm))) { if (!s->spec) s->dyn = 1; return; }
     if (!elems && nm && (sp_streq(nm, "[]") || sp_streq(nm, "first") || sp_streq(nm, "last") ||
                          sp_streq(nm, "sample") || sp_streq(nm, "fetch") || sp_streq(nm, "at")))
       psb_collect(c, nt_ref(nt, node, "receiver"), 1, s, depth + 1);
@@ -40570,7 +40581,7 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
 /* A new local read or write of `name`. */
 /* Can `node` evaluate to a Symbol: a literal, or one made at run time? */
 static int psb_may_be_symbol(Compiler *c, int node) {
-  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0;
+  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0;
   psb_collect(c, node, 0, &syms, 0);
   return syms.n > 0 || syms.dyn;
 }
@@ -40667,7 +40678,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     NodeKind ek = nt_kind(nt, ex);
     if (et != TY_POLY &&
         (et != TY_SYMBOL || ek == NK_LocalVariableReadNode || ek == NK_SymbolNode)) continue;
-    PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0;
+    PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0;
     psb_collect(c, ex, 0, &syms, 0);
     /* (a Symbol made at run time beside another kind: sent by its name in
        the last arm; one only ever a Symbol is the Symbol local's) */

@@ -2106,13 +2106,38 @@ def cmd_test(prj, files, regen, extra)
   end
   # Incremental-build freshness bound: a test binary newer than every project
   # input AND the compiler binary may be reused without recompiling (#3202).
-  need = inputs_mtime(prj)
+  # Each test binary's bound is the project's inputs outside test/, the
+  # files of test/ that are no test of their own (fixtures, subdirectories),
+  # its own test file and the files it require_relative's: an edit to one
+  # test no longer rebuilds every other.
+  need = inputs_mtime(prj, tests: false)
   cm = File.exist?(spinel_bin) ? File.mtime(spinel_bin).to_i : 0
   need = cm if cm > need
+  td = File.join(prj.root, "test")
+  Dir.glob(File.join(td, "**", "*")).each do |f|
+    next unless File.file?(f)
+    next if File.dirname(f) == td && f.end_with?(".rb")
+    m = File.mtime(f).to_i
+    need = m if m > need
+  end
+  test_need = lambda do |t|
+    src = File.join(td, t)
+    n = need
+    next n unless File.file?(src)
+    m = File.mtime(src).to_i
+    n = m if m > n
+    File.read(src).scan(/require_relative\s*\(?\s*["']([^"']+)["']/).each do |(r)|
+      dep = File.expand_path(r.end_with?(".rb") ? r : r + ".rb", td)
+      next unless File.file?(dep)
+      m = File.mtime(dep).to_i
+      n = m if m > n
+    end
+    n
+  end
   bins = tests.map { |t| File.join(tdir, t[0..-4]) }
-  # A binary newer than the freshness bound is still valid -- reuse it (marked
+  # A binary newer than its freshness bound is still valid -- reuse it (marked
   # "(cached)") and skip the dominant recompile cost.
-  cached = tests.map { |t| b = File.join(tdir, t[0..-4]); extra == "" && File.exist?(b) && File.mtime(b).to_i > need }
+  cached = tests.map { |t| b = File.join(tdir, t[0..-4]); extra == "" && File.exist?(b) && File.mtime(b).to_i > test_need.call(t) }
   # Phase 1: compile every stale test in PARALLEL. cc is the whole cost (the
   # spinel frontend is ~1ms) and the files are independent, so hand the compile
   # commands to `xargs -P` and let it saturate the cores -- ~ncores faster than

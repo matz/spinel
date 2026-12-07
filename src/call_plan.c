@@ -9315,7 +9315,9 @@ CvCtor cplan_cv_ctor_shape(Compiler *c, int id) {
   if (!nm || recv < 0 || !is_record_class_cmethod_with_args(nm) ||
       nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) return CVC_NONE;
   int aref = !is_new_name(nm);
-  if (aref ? nt_ref(nt, id, "block") >= 0 : argc == 0) return CVC_NONE;
+  /* (a `new` with no arguments builds a blank instance, unless it has a
+     block: the builtin's `new` takes that, a Hash's as its default proc) */
+  if (aref ? nt_ref(nt, id, "block") >= 0 : argc == 0 && nt_ref(nt, id, "block") < 0) return CVC_NONE;
   if (aref) {
     int ncc = 0;
     comp_cmethod_candidates(c, nm, &ncc);

@@ -185,12 +185,16 @@ typedef struct {
   unsigned char low_touched;
   /* The count SelfOnlyFacts (call_plan.c) last scanned to (sof_mark, set by
      nt_sof_watch), whether an edit since mutated a CallNode, AliasMethodNode,
-     ArgumentsNode, DefNode, or node kind below it (sof_touched), and the
-     SymbolNode/StringNode ids below it whose value/content changed (sof_lit). */
+     ArgumentsNode, DefNode, or node kind below it (sof_touched), the
+     SymbolNode/StringNode ids below it whose value/content changed (sof_lit),
+     and the renames of a CallNode below it, by the name each replaced and
+     the one it set (sof_ren; more than it holds touch the table). */
   int sof_mark;
   unsigned char sof_touched;
   int sof_lit[16];
   int nsof_lit;
+  struct { SpSymId from, to; } sof_ren[32];
+  int nsof_ren;
   unsigned char pm_flags_stale;   /* NT_PMF_STALE_* bits: invalidated when a retype occurs without nt->par */
   /* The count the load record's points were last placed over in full
      (elab_mark, set by nt_elab_watch), and whether since then a node below

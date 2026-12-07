@@ -18765,7 +18765,17 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         char wn[512] = "";
         if ((comp_class_c_name_exists(c, cn) || comp_const(c, cn)) && const_node_class_index(c, recv) < 0)
           const_path_written(nt, recv, wn, sizeof wn);
-        buf_printf(b, "(sp_raise_cls(\"NameError\", \"uninitialized constant %s\"), %s)",
+        /* a scoped path is read first: the read raises with the parent's
+           name (AS::Missing, and AS::Nope for AS::Nope::Deep), as the path
+           does outside a `new` */
+        int par = nt_kind(nt, recv) == NK_ConstantPathNode ? nt_ref(nt, recv, "parent") : -1;
+        if (!wn[0] && par >= 0) {
+          buf_puts(b, "((void)(");
+          emit_expr_for_effect(c, recv, b);
+          buf_puts(b, "), ");
+        }
+        else buf_puts(b, "(");
+        buf_printf(b, "sp_raise_cls(\"NameError\", \"uninitialized constant %s\"), %s)",
                    wn[0] ? wn : cn, ndflt);
       }
       { *out = 1; return 1; }

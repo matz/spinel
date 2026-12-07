@@ -592,7 +592,7 @@ dump_spec__011	HARNESS-SKEW
 dump_spec__012	HARNESS-SKEW
 dump_spec__013	HARNESS-SKEW
 dump_spec__014	HARNESS-SKEW
-dump_spec__015	REJECT
+dump_spec__015	PASS
 dump_spec__016	ERROR-BYDESIGN
 dump_spec__017	FAIL-BYDESIGN
 dup_spec__001	HARNESS-SKEW
@@ -1042,7 +1042,7 @@ freeze_spec__003	PASS
 getbyte_spec__001	PASS
 getbyte_spec__002	PASS
 getbyte_spec__003	PASS
-getbyte_spec__004	REJECT
+getbyte_spec__004	PASS
 getbyte_spec__005	PASS
 getbyte_spec__006	PASS
 getbyte_spec__007	ERROR-BYDESIGN
@@ -1228,7 +1228,7 @@ inspect_spec__012	FAIL
 inspect_spec__013	PASS
 inspect_spec__014	FAIL
 inspect_spec__015	HARNESS-SKEW
-inspect_spec__016	REJECT
+inspect_spec__016	PASS
 inspect_spec__017	HARNESS-SKEW
 inspect_spec__018	ERROR-BYDESIGN
 inspect_spec__019	ERROR-BYDESIGN

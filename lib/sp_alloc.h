@@ -989,6 +989,9 @@ static inline sp_bool sp_int_mul_overflow_p(sp_int a, sp_int b, sp_int *r) {
    chr/digits/bit_length/bit_range/to_s_base/opt variants/pow. ---- */
 const char *sp_int_chr(sp_int n);
 const char *sp_int_chr_utf8(sp_int n);
+const char *sp_int_chr_ascii(sp_int n);
+const char *sp_int_chr_binary(sp_int n);
+const char *sp_int_chr_enc(sp_int n, sp_RbVal enc);
 const char *sp_int_codepoint_to_str(sp_int n);
 const char *sp_int_codepoint_to_str_in(const char *recv, sp_int n);
 sp_IntArray *sp_int_digits(sp_int n, sp_int base);

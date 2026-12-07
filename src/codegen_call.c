@@ -28126,12 +28126,14 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
     const char *parnm = (par >= 0 && nt_kind(nt, par) == NK_ConstantReadNode)
                         ? nt_str(nt, par, "name") : NULL;
     int utf8 = parnm && sp_streq(parnm, "Encoding") && enm && sp_streq(enm, "UTF_8");
+    int ascii = parnm && sp_streq(parnm, "Encoding") && enm && sp_streq(enm, "US_ASCII");
     int bytes = parnm && sp_streq(parnm, "Encoding") && enm &&
-                (sp_streq(enm, "US_ASCII") || sp_streq(enm, "ASCII_8BIT") || sp_streq(enm, "BINARY"));
-    if (utf8 || bytes) {
+                (sp_streq(enm, "ASCII_8BIT") || sp_streq(enm, "BINARY"));
+    if (utf8 || ascii || bytes) {
       int tvC = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", tvC); emit_boxed(c, recv, b);
-      buf_printf(b, "; sp_box_str_fresh(%s(sp_poly_recv_i(\"chr\", _t%d))); })", utf8 ? "sp_int_chr_utf8" : "sp_int_chr", tvC);
+      buf_printf(b, "; sp_box_str_fresh(%s(sp_poly_recv_i(\"chr\", _t%d))); })",
+                 utf8 ? "sp_int_chr_utf8" : ascii ? "sp_int_chr_ascii" : "sp_int_chr_binary", tvC);
       return 1;
     }
   }

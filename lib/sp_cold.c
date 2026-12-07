@@ -6356,6 +6356,29 @@ const char*sp_int_chr_utf8(sp_int n){
   else{*p++=(char)(0xF0|(n>>18));*p++=(char)(0x80|((n>>12)&0x3F));*p++=(char)(0x80|((n>>6)&0x3F));*p++=(char)(0x80|(n&0x3F));}
   *p=0;sp_str_set_len(s,(size_t)(p-s));return s;
 }
+/* Integer#chr(Encoding::US_ASCII) and chr(Encoding::BINARY): one byte, 7-bit
+   for US-ASCII. A code past the encoding's range is CRuby's RangeError: out
+   of char range beyond 32 bits, an invalid codepoint of the encoding below. */
+static const char*sp_int_chr_byte_enc(sp_int n,sp_int max,const char*en){
+  if(n<0||n>(sp_int)0xFFFFFFFFLL)sp_raise_cls("RangeError",sp_sprintf("%lld out of char range",(long long)n));
+  if(n>max)sp_raise_cls("RangeError",sp_sprintf("invalid codepoint 0x%llX in %s",(long long)n,en));
+  return sp_int_chr(n);
+}
+const char*sp_int_chr_ascii(sp_int n){return sp_int_chr_byte_enc(n,127,"US-ASCII");}
+const char*sp_int_chr_binary(sp_int n){return sp_int_chr_byte_enc(n,255,"ASCII-8BIT");}
+/* Integer#chr(enc) with an encoding known only at run time (an Encoding
+   or a name, resolved as Encoding.find does: an unknown name is its
+   ArgumentError). Spinel's Strings are UTF-8 or ASCII-8BIT, so another
+   encoding has no String to answer. */
+const char*sp_int_chr_enc(sp_int n,sp_RbVal enc){
+  sp_RbVal e=sp_encoding_find(enc);
+  const char*en=e.v.s;
+  if(!strcmp(en,"UTF-8"))return sp_int_chr_utf8(n);
+  if(!strcmp(en,"ASCII-8BIT"))return sp_int_chr_binary(n);
+  if(!strcmp(en,"US-ASCII"))return sp_int_chr_ascii(n);
+  sp_raise_cls("NotImplementedError",sp_sprintf("Integer#chr to %s: spinel's Strings are UTF-8 or ASCII-8BIT",en));
+  return NULL;
+}
 /* Issue #882: `"hello" << 33` should append the character with
    that codepoint, not the decimal digits. UTF-8 encode (1..4 bytes)
    and return a NUL-terminated string. */

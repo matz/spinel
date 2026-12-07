@@ -12057,7 +12057,7 @@ void emit_super_data_with(Compiler *c, int id, Scope *s, Buf *b) {
         char pn[300]; snprintf(pn, sizeof pn, "lv_%s", rename_local(s->pnames[j]));
         buf_printf(&v, " sp_PolyPolyHash_set(_t%d, sp_box_sym(sp_sym_intern(\"%s\")), ", hp, s->pnames[j]);
         if (p && slot_is_oint(p)) buf_printf(&v, "%s(%s)", p->type == TY_FLOAT ? "sp_box_ofloat" : "sp_box_oint", pn);
-        else emit_boxed_text(c, p && p->type != TY_UNKNOWN ? p->type : TY_POLY, pn, &v);
+        else emit_boxed_text_h(c, p && p->type != TY_UNKNOWN ? p->type : TY_POLY, p ? repr_of_slot(c, p).handle : 0, pn, &v);
         buf_puts(&v, ");");
       }
       if (s->kwrest_idx >= 0) {

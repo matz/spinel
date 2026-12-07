@@ -9768,19 +9768,53 @@ static int prepend_cell_set_at(Compiler *c, int list, int stmt, int cell, int af
    a block): its include changes the class's chain at a point no guard
    sees. */
 /* Does a top-level statement that runs code lie between places lo and hi?
-   A module's reopening is guarded only then (include_late_stmt). */
+   A module's reopening is guarded only then (include_late_stmt). Cached as a
+   sorted rank list so repeated reopening checks are O(log N) instead of
+   rebuilding prog_top_seq per reopening. */
+static struct {
+  const Compiler *c;
+  const NodeTable *nt;
+  unsigned ver;
+  int builds, n, cap;
+  int *ranks;
+} g_tcr;
+
+static int tcr_int_cmp(const void *a, const void *b) {
+  int x = *(const int *)a, y = *(const int *)b;
+  return (x > y) - (x < y);
+}
+
 static int top_code_runs_between(Compiler *c, int lo, int hi) {
+  if (lo + 1 >= hi) return 0;
   const NodeTable *nt = c->nt;
-  int n = 0, *st = prog_top_seq(c, &n, NULL), runs = 0;
-  for (int q = 0; q < n && !runs; q++) {
-    NodeKind qk = nt_kind(nt, st[q]);
-    if (qk == NK_ClassNode || qk == NK_ModuleNode || qk == NK_DefNode || qk == NK_LoadNode) continue;
-    int f, r;
-    elab_top_place(c, st[q], &f, &r);
-    runs = r > lo && r < hi;
+  int builds = elab_map_builds(c);
+  if (g_tcr.c != c || g_tcr.nt != nt || g_tcr.builds != builds ||
+      (!c->cell_writes.defer && g_tcr.ver != nt->version)) {
+    int n = 0, *st = prog_top_seq(c, &n, NULL), nr = 0;
+    if (n > g_tcr.cap) {
+      int cap = g_tcr.cap ? g_tcr.cap : 64;
+      while (cap < n) cap *= 2;
+      g_tcr.ranks = sp_xrealloc(g_tcr.ranks, sizeof(int) * (size_t)cap);
+      g_tcr.cap = cap;
+    }
+    for (int q = 0; q < n; q++) {
+      NodeKind qk = nt_kind(nt, st[q]);
+      if (qk == NK_ClassNode || qk == NK_ModuleNode || qk == NK_DefNode || qk == NK_LoadNode) continue;
+      int f, r;
+      elab_top_place(c, st[q], &f, &r);
+      if (r >= 0) g_tcr.ranks[nr++] = r;
+    }
+    free(st);
+    if (nr > 1) qsort(g_tcr.ranks, (size_t)nr, sizeof(int), tcr_int_cmp);
+    g_tcr.c = c; g_tcr.nt = nt; g_tcr.ver = nt->version; g_tcr.builds = builds; g_tcr.n = nr;
   }
-  free(st);
-  return runs;
+  int l = 0, r = g_tcr.n;
+  while (l < r) {
+    int m = l + (r - l) / 2;
+    if (g_tcr.ranks[m] <= lo) l = m + 1;
+    else r = m;
+  }
+  return l < g_tcr.n && g_tcr.ranks[l] < hi;
 }
 /* The first of class ci's record-taken mixins (mixin_by_record) in list
    body, a frame that is none of ci's bodies, when the class's first body is
@@ -10222,13 +10256,26 @@ void process_include_body(Compiler *c, int ci, int body_node) {
    to a class of the program), for the ordering below. Prepends also wait
    for their modules so Comparable membership sees every reopening.
    Read readiness directly: a bounded list missed later include arguments. */
-static int body_mixin_dependencies_ready(Compiler *c, int ci, int body_node, const int *remaining) {
-  int n = 0, ready = 1;
-  BodyMix *mx = body_mixins(c, ci, body_node, 1u << LR_INCLUDE | 1u << LR_PREPEND, &n);
-  for (int j = 0; j < n && ready; j++)
-    if (mx[j].mod >= 0 && mx[j].mod != ci && remaining[mx[j].mod] > 0) ready = 0;
-  free(mx);
-  return ready;
+static void inc_heap_push(int *h, int *n, int v) {
+  int i = (*n)++;
+  while (i > 0) {
+    int p = (i - 1) >> 1;
+    if (h[p] <= v) break;
+    h[i] = h[p]; i = p;
+  }
+  h[i] = v;
+}
+static int inc_heap_pop(int *h, int *n) {
+  int top = h[0], last = h[--(*n)], i = 0, m = *n;
+  for (;;) {
+    int l = (i << 1) + 1, r = l + 1, s = i;
+    if (l < m && h[l] < last) s = l;
+    if (r < m && h[r] < (s == i ? last : h[s])) s = r;
+    if (s == i) break;
+    h[i] = h[s]; i = s;
+  }
+  if (m > 0) h[i] = last;
+  return top;
 }
 
 /* A module no class includes, prepends or extends, through any chain of
@@ -10355,44 +10402,95 @@ void register_includes(Compiler *c) {
      falls back to source order. */
   int nb = 0;
   ElabBody *bo = elab_all_bodies(c, &nb);
-  int *remaining = sp_xcalloc((size_t)c->nclasses, sizeof(int));
-  char *done = sp_xcalloc((size_t)(nb > 0 ? nb : 1), 1);
-  char *seen_empty = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
-  for (int b = 0; b < nb; b++) remaining[bo[b].cls]++;
-  int left = nb;
-  while (left > 0) {
-    int progress = 0;
+  if (nb > 0) {
+    int nc = c->nclasses;
+    int *remaining = sp_xcalloc((size_t)(nc > 0 ? nc : 1), sizeof(int));
+    int *cls_last = sp_xmalloc(sizeof(int) * (size_t)(nc > 0 ? nc : 1));
+    int *wait_head = sp_xmalloc(sizeof(int) * (size_t)(nc > 0 ? nc : 1));
+    int *seen_mod = sp_xcalloc((size_t)(nc > 0 ? nc : 1), sizeof(int));
+    char *seen_empty = sp_xcalloc((size_t)(nc > 0 ? nc : 1), 1);
+    for (int i = 0; i < nc; i++) cls_last[i] = wait_head[i] = -1;
+    int *cls_next = sp_xmalloc(sizeof(int) * (size_t)nb);
+    int *unmet = sp_xcalloc((size_t)nb, sizeof(int));
+    char *done = sp_xcalloc((size_t)nb, 1);
     for (int b = 0; b < nb; b++) {
-      if (done[b]) continue;
-      int ready = 1;
-      /* this class's earlier bodies first, in the order they run */
-      for (int b2 = 0; b2 < b && ready; b2++)
-        if (!done[b2] && bo[b2].cls == bo[b].cls) ready = 0;
-      if (ready) ready = body_mixin_dependencies_ready(c, bo[b].cls, bo[b].body, remaining);
-      if (!ready) continue;
+      int cls = bo[b].cls;
+      remaining[cls]++;
+      cls_next[b] = -1;
+      if (cls_last[cls] >= 0) { cls_next[cls_last[cls]] = b; unmet[b]++; }
+      cls_last[cls] = b;
+    }
+    int *wait_body = NULL, *wait_next = NULL, nwait = 0, cwait = 0;
+    for (int b = 0; b < nb; b++) {
+      int n = 0;
+      BodyMix *mx = body_mixins(c, bo[b].cls, bo[b].body, 1u << LR_INCLUDE | 1u << LR_PREPEND, &n);
+      for (int j = 0; j < n; j++) {
+        int m = mx[j].mod;
+        if (m < 0 || m >= nc || m == bo[b].cls || remaining[m] <= 0 || seen_mod[m] == b + 1) continue;
+        seen_mod[m] = b + 1;
+        unmet[b]++;
+        if (nwait == cwait) {
+          cwait = cwait ? cwait * 2 : 32;
+          wait_body = sp_xrealloc(wait_body, sizeof(int) * (size_t)cwait);
+          wait_next = sp_xrealloc(wait_next, sizeof(int) * (size_t)cwait);
+        }
+        wait_body[nwait] = b;
+        wait_next[nwait] = wait_head[m];
+        wait_head[m] = nwait++;
+      }
+      free(mx);
+    }
+    /* Two min-heaps reproduce the exact forward-sweep pass order in
+       O((B + E) log B): newly ready bodies with index > b run in the current
+       sweep, while those with index < b wait for the next sweep. */
+    int *cur_h = sp_xmalloc(sizeof(int) * (size_t)nb), cur_n = 0;
+    int *nxt_h = sp_xmalloc(sizeof(int) * (size_t)nb), nxt_n = 0;
+    for (int b = 0; b < nb; b++)
+      if (unmet[b] == 0) inc_heap_push(cur_h, &cur_n, b);
+    int left = nb, cyc = 0;
+    while (left > 0) {
+      if (cur_n == 0 && nxt_n > 0) {
+        int *tmp = cur_h; cur_h = nxt_h; nxt_h = tmp;
+        cur_n = nxt_n; nxt_n = 0;
+      }
+      int b, from_cyc = 0;
+      if (cur_n > 0) {
+        b = inc_heap_pop(cur_h, &cur_n);
+        if (done[b]) continue;
+      } else {   /* a cycle: take the first body left and start a new sweep */
+        while (cyc < nb && done[cyc]) cyc++;
+        if (cyc >= nb) break;
+        b = cyc;
+        from_cyc = 1;
+      }
       int skip_empty = 0;
       if (bo[b].body < 0) {
         if (seen_empty[bo[b].cls]) skip_empty = 1;
         else seen_empty[bo[b].cls] = 1;
       }
       if (!skip_empty) process_include_body(c, bo[b].cls, bo[b].body);
-      done[b] = 1; remaining[bo[b].cls]--; left--; progress = 1;
-    }
-    if (!progress) {   /* a cycle: take the first body left */
-      for (int b = 0; b < nb; b++) {
-        if (done[b]) continue;
-        int skip_empty = 0;
-        if (bo[b].body < 0) {
-          if (seen_empty[bo[b].cls]) skip_empty = 1;
-          else seen_empty[bo[b].cls] = 1;
+      done[b] = 1; left--;
+      int cls = bo[b].cls;
+      if (cls_next[b] >= 0 && !done[cls_next[b]] && --unmet[cls_next[b]] == 0) {
+        int w = cls_next[b];
+        if (from_cyc || w > b) inc_heap_push(cur_h, &cur_n, w);
+        else inc_heap_push(nxt_h, &nxt_n, w);
+      }
+      if (--remaining[cls] == 0) {
+        for (int e = wait_head[cls]; e >= 0; e = wait_next[e]) {
+          int w = wait_body[e];
+          if (!done[w] && --unmet[w] == 0) {
+            if (from_cyc || w > b) inc_heap_push(cur_h, &cur_n, w);
+            else inc_heap_push(nxt_h, &nxt_n, w);
+          }
         }
-        if (!skip_empty) process_include_body(c, bo[b].cls, bo[b].body);
-        done[b] = 1; remaining[bo[b].cls]--; left--;
-        break;
       }
     }
+    free(remaining); free(cls_last); free(wait_head); free(seen_mod); free(seen_empty);
+    free(cls_next); free(unmet); free(done);
+    free(wait_body); free(wait_next); free(cur_h); free(nxt_h);
   }
-  free(bo); free(remaining); free(done); free(seen_empty);
+  free(bo);
   mixin_ancestry_cells(c);
   cell_writes_flush(c);
   /* What the program adds to Struct or Data by reopening it, every

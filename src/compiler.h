@@ -2176,6 +2176,7 @@ typedef struct {
      one rebuild of each statement list (analyze_scope.c, cell_writes_flush) */
   struct CellWrites { int *w, n, cap, defer; struct CellSeed { int list, g; } *seed; int nseed, cseed; } cell_writes;
   unsigned scope_edit_gen;   /* (bumped by comp_touch_scope_shape: a scope's shape moved) */
+  int scope_min_dirty;       /* lowest scope index touched since last incremental scan */
   unsigned nscope_rewrites;  /* (bumped when a pass re-homes nodes already in the table: nscope changes, the node version does not) */
   struct PosKey { unsigned index, edit, shape, mixin, table; int nclasses; } posv_key;   /* (what the position memos were filled at, pos_memos_sync) */
   int posv_ns;
@@ -2277,7 +2278,7 @@ typedef struct {
 void comp_scope_note_name(Compiler *c, int s);
 /* (a rename is a shape write: the lookups' index of scopes by name enters
    the scope under its name, comp_scope_note_name) */
-static inline void comp_touch_scope_shape(Compiler *c, int idx) { c->scope_edit_gen++; comp_touch_scope(idx); comp_scope_note_name(c, idx); }
+static inline void comp_touch_scope_shape(Compiler *c, int idx) { c->scope_edit_gen++; if (idx < c->scope_min_dirty) c->scope_min_dirty = idx; comp_touch_scope(idx); comp_scope_note_name(c, idx); }
 enum { PRES_UNMARKED = 1, PRES_REMOVED = 2 };
 enum { IE_RB_IN = 1, IE_RB_OWN = 2, IE_RB_ROOT = 4, IE_RB_FWD = 8 };
 
@@ -2653,6 +2654,7 @@ int        comp_class_in_namespace(const Compiler *c, int k);   /* does class k 
 int comp_toplevel_class_make(Compiler *c);
 int comp_main_extend_defines(Compiler *c, int call_id, const char *name);
 int        comp_class_c_name_exists(Compiler *c, const char *name); /* 1 if any class uses class-table key `name` (ClassInfo.name) */
+int        comp_class_c_name_lookup(const Compiler *c, const char *name); /* lowest class index with ClassInfo.name == name, or -1 */
 int        comp_class_mangled_name_exists(Compiler *c, const char *mangled); /* 1 if any class uses mangled C identifier `mangled` (ClassInfo.c_name) */
 /* The first-created class for a CORE_* slot, -1 if no class has been made
    or the slot is negative. */

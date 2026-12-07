@@ -4193,7 +4193,7 @@ static bool sp_join_visit(const pm_node_t *node, void *data) {
  * ones named or read; a file only the graph names is not walked yet.
  * builtins/ and the libraries the parser prepends (Set, IO::Buffer) are
  * left out for now. */
-enum { SP_LOAD_FILE, SP_LOAD_NATIVE, SP_LOAD_CORE, SP_LOAD_NONE, SP_LOAD_RUNTIME, SP_LOAD_SET };
+enum { SP_LOAD_FILE, SP_LOAD_NATIVE, SP_LOAD_CORE, SP_LOAD_NONE, SP_LOAD_SET };
 typedef struct {
   int from, line, plain;  /* the requiring file, the call's line, `require` (not _relative) */
   char *name;             /* the path as written */
@@ -4454,7 +4454,7 @@ static int sp_load_edge_cmp(const void *x, const void *y) {
 }
 
 static void sp_load_graph_dump(const SpLoadGraph *g) {
-  static const char *const how[] = { "", "native", "core", "unresolved", "run-time", "set" };
+  static const char *const how[] = { "", "native", "core", "unresolved", "set" };
   /* the sites in an insertion-sorted copy, which keeps two sites of one
      line in the order they were noted (the edges' own order is what the
      load order's indices name) */
@@ -4550,9 +4550,9 @@ static int sp_require_tolerated(const char *name) {
    Time.strptime: a plain `require "time"` stays the runtime's, whose
    formatters and strict parsers are C, so a program that does not parse
    keeps the C it had (#9946). The file is reached only through
-   SP_TIME_PARSERS_FEATURE, the name the time.rb splice requires it by:
-   `require "time"` itself is already resolved by then, and a second one
-   would be skipped as a repeat. */
+   SP_TIME_PARSERS_FEATURE, the internal feature key used to load it as an
+   add-on when Time.parse / Time.strptime is named (`require "time"` itself
+   stays native unless the add-on rides on it). */
 #define SP_TIME_PARSERS_FEATURE "spinel/time_parsers"
 static const char *sp_package_feature(const char *lib_name) {
   if (strcmp(lib_name, "time") == 0) return NULL;
@@ -6650,7 +6650,7 @@ static int sp_graph_read(SpLoadGraph *g, int f, const char *source_file, SpNames
    where the next one nearly always is. 1 when the path is computed when
    the require runs (its LoadNode keeps the expression). */
 static int sp_graph_site_take(int id, const pm_node_t *call) {
-  static const char *const how_name[] = { "file", "native", "core", "none", "run-time", "set" };   /* (SP_LOAD_*; no LoadNode is run-time) */
+  static const char *const how_name[] = { "file", "native", "core", "none", "set" };   /* (SP_LOAD_*) */
   SpGraphFile *r = g_flat_sites.r;
   for (int i = 0; r && i < r->nsite; i++) {
     int k = (g_flat_sites.next + i) % r->nsite;

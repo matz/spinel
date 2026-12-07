@@ -905,6 +905,7 @@ int hc_array_nilfree(Compiler *c, int recv, int guard, char *d, char *n, size_t 
    cached loop can see through; always 0 in the other modes */
 int hc_promoted_int(Compiler *c, int n);
 const char *hc_mark(void);
+void hc_after_stmt(Compiler *c, int id, Buf *b, int indent);   /* a push statement in a region reads the headers again */
 /* recv is read in the loop being emitted the way hc_array caches it: no
    code runs between two of its reads in one pass, so they agree */
 int hc_recv_cached(Compiler *c, int recv);

@@ -33621,6 +33621,87 @@ int desugar_self_class_eval_blocks(Compiler *c) {
   return changed;
 }
 
+/* Is every statement of block blk's body a receiverless def (one at
+   least)? */
+static int class_eval_block_only_defs(NodeTable *nt, int blk) {
+  int body = nt_ref(nt, blk, "body");
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode || nt_ref(nt, blk, "parameters") >= 0) return 0;
+  int n = 0; const int *st = nt_arr(nt, body, "body", &n);
+  for (int i = 0; i < n; i++)
+    if (nt_kind(nt, st[i]) != NK_DefNode || nt_ref(nt, st[i], "receiver") >= 0) return 0;
+  return n > 0;
+}
+
+/* Is there a read of the local `ln` in subtree n ahead of node stop, in
+   the tree's order (a def's body is another scope and is skipped)? 1 for
+   one, 0 for none, and *at_stop set once stop is reached, past which
+   nothing is read. Any read of the name counts, a block's own local of that
+   name too. */
+static int ce_local_read_before(const NodeTable *nt, int n, int stop, const char *ln, int *at_stop) {
+  if (n < 0 || *at_stop) return 0;
+  if (n == stop) { *at_stop = 1; return 0; }
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode) return 0;
+  if ((k == NK_LocalVariableReadNode || k == NK_LocalVariableTargetNode || k == NK_LocalVariableOperatorWriteNode ||
+       k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode) && sp_streq(nt_str(nt, n, "name"), ln))
+    return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch);) {
+    if (ce_local_read_before(nt, ch, stop, ln, at_stop)) return 1;
+    if (*at_stop) return 0;
+  }
+  return 0;
+}
+
+/* `K.class_eval(&b)` as a statement, where b is a local assigned once in
+   its scope, by a statement ahead of the call's (one of the same
+   statements, or of statements around them in that scope), a `proc { }` or
+   `Proc.new { }` literal whose block holds only defs: the call takes the
+   literal's block, as `K.class_eval { def m ... }`, and the literal keeps a
+   copy. CRuby runs the block with self K either way, and its defs are
+   then K's, as in the literal form; renamed to instance_eval below, the
+   Proc's self would be bound to K's object at run time and would not
+   rebind to K. A lambda is left alone: CRuby's call hands it K, which its
+   arity refuses. So is a local read anywhere ahead of the call (`b.call`,
+   `run(b)`, `c = b`, a block that reads it): a call of b there would run
+   the defs on main before K has them, and the call's block would make
+   them K's from the start. */
+static int class_eval_proc_local_inline(NodeTable *nt, int id, const int *parent) {
+  int blk = nt_ref(nt, id, "block");
+  int src = blk >= 0 ? nt_ref(nt, blk, "expression") : -1;
+  if (src < 0 || nt_kind(nt, src) != NK_LocalVariableReadNode || nt_int(nt, src, "depth", 0) != 0) return 0;
+  const char *ln = nt_str(nt, src, "name");
+  if (!ln || parent[id] < 0 || nt_kind(nt, parent[id]) != NK_StatementsNode) return 0;
+  /* the scope's root: the writes of the local are counted there */
+  int root = parent[id];
+  while (root >= 0 && !nt_is_block_kind(nt_kind(nt, root)) && !nt_is_class_mod_def_kind(nt_kind(nt, root)) && nt_kind(nt, root) != NK_SingletonClassNode &&
+         nt_kind(nt, root) != NK_ProgramNode)
+    root = parent[root];
+  int rbody = root >= 0 ? nt_ref(nt, root, nt_kind(nt, root) == NK_ProgramNode ? "statements" : "body") : -1;
+  if (root < 0 || dmp_local_writes(nt, rbody, 0, ln) != 1) return 0;
+  int reached = 0;
+  if (ce_local_read_before(nt, rbody, src, ln, &reached) || !reached) return 0;
+  for (int at = id, d = parent[id]; d >= 0 && d != root; at = d, d = parent[d]) {
+    if (nt_kind(nt, d) != NK_StatementsNode) continue;
+    int bn = 0; const int *bv = nt_arr(nt, d, "body", &bn);
+    for (int j = 0; j < bn && bv[j] != at; j++) {
+      int w = bv[j];
+      if (nt_kind(nt, w) != NK_LocalVariableWriteNode || !sp_streq(nt_str(nt, w, "name"), ln)) continue;
+      int v = nt_ref(nt, w, "value");
+      int vb = dmp_literal_block(nt, v);
+      const char *vn = vb >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+      if (!vn || sp_streq(vn, "lambda") || !class_eval_block_only_defs(nt, vb)) return 0;
+      int cv = nt_clone_subtree(nt, vb);
+      if (cv < 0) return 0;
+      nt_node_set_ref(nt, v, "block", cv);
+      nt_node_reset(nt, blk, "NilNode");
+      nt_node_set_ref(nt, id, "block", vb);
+      return 1;
+    }
+  }
+  return 0;
+}
+
 /* The same calls given a Proc (`&block`, `&pr`) rather than a literal
    block, where self is a class or a module: in a `def self.m`, or a def of
    a `class << self` body, outside any block there, or on a constant. The
@@ -33672,6 +33753,9 @@ int desugar_self_eval_block_args(Compiler *c) {
       }
       if (!on_class) continue;
       if (r < 0) nt_set_self_receiver(nt, id, fwd_new_node_like(nt, id, "SelfNode"));
+    } else if (cls && an == 0) {
+      if (!parent) parent = an_parent_map(nt);
+      if (parent && class_eval_proc_local_inline(nt, id, parent)) { changed = 1; continue; }
     }
     if (cls) nt_node_set_str(nt, id, "name", is_class_exec_name(nm) ? "instance_exec" : "instance_eval");
     changed = 1;

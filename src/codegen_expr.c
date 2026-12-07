@@ -6683,7 +6683,7 @@ static void emit_index_or_str_array(Compiler *c, int id, int ir, int idx, int iv
   buf_printf(b, " if (%s_t%d) { ", is_or ? "!" : "", tc);
   Buf rvb; memset(&rvb, 0, sizeof rvb);
   Buf *svp = g_pre; g_pre = b;
-  emit_strbuf_handle_of(c, iv, &rvb);
+  emit_typed_elem_value(c, iv, irt, &rvb);
   g_pre = svp;
   buf_printf(b, "_t%d = %s", tc, rvb.p ? rvb.p : "(sp_String *)NULL");
   free(rvb.p);

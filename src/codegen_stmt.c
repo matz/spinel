@@ -1962,7 +1962,8 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
     buf_printf(b, "sp_poly_as_strbuf(%s)", lvb.p ? lvb.p : "");
     free(lvb.p);
   }
-  else if (repr_of(c, v).as_ty == TY_NIL) {
+  else if (ty_is_nil_or_void(repr_of(c, v).as_ty) ||
+           (nt_paren_single(c->nt, v) >= 0 && ty_is_nil_or_void(repr_of(c, nt_paren_single(c->nt, v)).as_ty))) {
     if (subtree_is_pure_read(c, v)) buf_puts(b, "(sp_String *)NULL");
     else { buf_puts(b, "({ (void)("); emit_expr_for_effect(c, v, b); buf_puts(b, "); (sp_String *)NULL; })"); }
   }
@@ -1971,7 +1972,7 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
   }
   else if (repr_of(c, v).kind == RK_BOXED || repr_of(c, nt_paren_single(c->nt, v)).kind == RK_BOXED ||
            (nt_paren_single(c->nt, v) >= 0 && nt_safe_nav(c->nt, nt_paren_single(c->nt, v)) &&
-            ty_is_nil_void_or_unknown(repr_of(c, nt_paren_single(c->nt, v)).as_ty))) {
+            repr_of(c, nt_paren_single(c->nt, v)).as_ty == TY_UNKNOWN)) {
     buf_puts(b, "sp_strface_h_box(");
     emit_expr(c, v, b);
     buf_puts(b, ")");
@@ -25560,7 +25561,7 @@ void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or)
       Buf rb = {0};
       Buf *sv = g_pre;
       if (open) g_pre = b;
-      emit_strbuf_handle_of(c, v, &rb);
+      emit_typed_elem_value(c, v, rt, &rb);
       g_pre = sv;
       rhs = rb.p ? rb.p : sp_xstrdup("(sp_String *)NULL");
     }

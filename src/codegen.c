@@ -1990,10 +1990,13 @@ int emitted_no_method(const char *txt) {
   return emitted_nomethod_token(txt) || (txt && strncmp(txt, "sp_raise_unrouted(", 18) == 0);
 }
 
-/* Does the first or the last statement of a statement expression, from p past its `{`, diverge? The
-   last is its value, as for the raise behind a method_missing call's held operands and reason row
-   (`({ <held> = x; <reason>; sp_raise_..; })`, desugar_method_missing_why). */
+/* Does a statement expression or block (from p past its `{`) unconditionally
+   diverge? Any top-level diverging statement diverges unless an earlier
+   statement contains a `goto` outside nested `({ ... })` statement
+   expressions that can jump past it (as emit_super_inline's early-return
+   exit label does). */
 static int stmt_expr_diverges(const char *p) {
+  const char *start = p;
   for (;;) {
     /* past the spaces, newlines and `#line` directives the line map puts
        before a statement: the answer is the same with and without it
@@ -2010,17 +2013,30 @@ static int stmt_expr_diverges(const char *p) {
        depth: no `;` follows `if (..) { .. }`, and the statement after it is
        its own (the blank-slate guard's `if (<blank>) { raise; } <call>;`,
        where the call is the unresolved gate's raise, emit_boxed_blank_slate_guard) */
-    int d = 0, compound = 0;
+    int d = 0, compound = 0, se_depth = 0;
+    int se_stack[64];
     for (; *p && (*p != ';' || d > 0); p++) {
       if (*p == '"' || *p == '\'') {
         char q = *p++;
         while (*p && *p != q) p += p[0] == '\\' && p[1] ? 2 : 1;
         if (!*p) return 0;
       }
+      else if (se_depth == 0 && p[0] == 'g' && strncmp(p, "goto", 4) == 0 &&
+               (p == start || (!isalnum((unsigned char)p[-1]) && p[-1] != '_')) &&
+               (p[4] == ' ' || p[4] == '\t' || p[4] == '\n'))
+        return 0;
+      else if (*p == '(' && p[1] == '{') {
+        if (se_depth < 64) se_stack[se_depth] = d;
+        se_depth++;
+        d += 2;
+        p++;
+      }
       else if (*p == '(' || *p == '{' || *p == '[') d++;
       else if (*p == ')' || *p == '}' || *p == ']') {
         if (d == 0) break;
         d--;
+        if (se_depth > 0 && *p == ')' && se_depth <= 64 && d == se_stack[se_depth - 1])
+          se_depth--;
         if (d == 0 && *p == '}') { compound = 1; p++; break; }
       }
     }

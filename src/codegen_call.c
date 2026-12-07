@@ -31855,7 +31855,7 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
     }
     /* an operand its own prelude ran into a rooted temp already (an
        Array.new's fill) is that temp: no copy into a second rooted slot */
-    int t = -1, n2 = 0, hstr = 0;
+    int t = -1, n2 = 0, hstr = want_hstr && ob.p;
     char rk[48];
     if (!ko && ob.p && sscanf(ob.p, "_t%d%n", &t, &n2) == 1 && !ob.p[n2] && op.p &&
         snprintf(rk, sizeof rk, ty[i] == TY_POLY ? "SP_GC_ROOT_RBVAL(_t%d)" : "SP_GC_ROOT(_t%d)", t) > 0 &&
@@ -31869,7 +31869,6 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
          that argument can move by growing the String, or change in place.
          The receiver too, whose NULL handle is nil to the test below. One
          nothing runs after keeps its bytes.) */
-      hstr = want_hstr && ob.p;
       if (hstr) buf_puts(b, "sp_String *");
       else if (ko) buf_puts(b, oint_ctype(ty[i])); else emit_ctype(c, ty[i], b);
       if (hstr)

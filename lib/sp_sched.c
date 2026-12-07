@@ -2450,6 +2450,19 @@ static void sp_sched_end_check(void) {
   sp_fiber_fire_inject_if_pending();
 }
 
+/* An exit or an uncaught raise ends the program from main without the exit
+   drain (lib/sp_exc.c): once the hooks have run, the threads still alive
+   are killed there too, so their ensure clauses run, as CRuby's do. Not
+   from a thread, nor where the scheduler holds its own lock. */
+extern void (*sp_exc_kill_threads_fn)(void);
+static void sched_exit_kill_all(void);
+static void sched_exit_kill_on_exit(void) {
+  if (g_current != &g_main_thread || g_sched_held) return;
+  SCHED_LOCK();
+  sched_exit_kill_all();
+  SCHED_UNLOCK();
+}
+
 void sp_sched_init(void) {
   /* Called from main() before any fiber/thread op. Adopt this OS thread (worker
      0) as the main green thread: its native stack is the per-worker root fiber. */
@@ -2464,6 +2477,7 @@ void sp_sched_init(void) {
   g_main_thread.retval = sp_box_nil();
   g_main_thread.name = sp_box_nil();
   g_current = &g_main_thread;
+  sp_exc_kill_threads_fn = sched_exit_kill_on_exit;
   g_prev_globals_hook = sp_gc_mark_globals_hook;
   sp_gc_mark_globals_hook = sp_sched_globals_mark;
 #ifdef SP_THREADS
@@ -3234,6 +3248,49 @@ static void run_thread_once(sp_thread *t) { sp_gc_wb((void*)t);   /* PRE/POST: s
      idle (sp_out_enter_locked) */
 }
 
+/* main() has finished and its exit drain gives the threads still runnable
+   their turn (sp_sched_drain_runnable, sp_sched_drain), so a fire-and-forget
+   thread's work is done. A thread that only yields -- `loop { Thread.pass }`,
+   a busy loop the monitor preempts -- is runnable forever, and waiting for it
+   kept the process alive after its last statement where CRuby ends it. While
+   the drain waits (g_exit_phase 1) such a thread counts its yields, a pass as
+   one and a preemption (a whole timeslice) as SP_EXIT_SPIN_PREEMPT, and past
+   the limit the drain stops waiting for it; it is killed with the others
+   once the at_exit hooks have run, as CRuby kills them. */
+#define SP_EXIT_SPIN_LIMIT   128
+#define SP_EXIT_SPIN_PREEMPT 16
+static int g_exit_phase = 0;      /* 1 while main's exit drain waits for runnable threads */
+static int g_exit_spun_any = 0;   /* some thread is past the limit: the drain looks for others */
+static void sched_exit_spin(sp_thread *self, int w) {   /* by the thread itself, on a yield; lock held */
+  if (!self || self == &g_main_thread || SP_ATOMIC_LOAD(&g_exit_phase, __ATOMIC_RELAXED) != 1) return;
+  int v = SP_ATOMIC_LOAD(&self->exit_spins, __ATOMIC_RELAXED);
+  if (v >= SP_EXIT_SPIN_LIMIT) return;
+  v += w;
+  if (v >= SP_EXIT_SPIN_LIMIT) {
+    SP_ATOMIC_STORE(&self->exit_spins, (unsigned short)SP_EXIT_SPIN_LIMIT, __ATOMIC_RELAXED);
+    SP_ATOMIC_STORE(&g_exit_spun_any, 1, __ATOMIC_RELEASE);
+    SCHED_WAKE_MAIN();   /* a main waiting untimed: it looks again */
+  }
+  else SP_ATOMIC_STORE(&self->exit_spins, (unsigned short)v, __ATOMIC_RELAXED);
+}
+/* Is a thread the exit drain waits for still runnable or running: one under
+   the limit? Asked only once some thread is past it. PRE: sched lock held. */
+static int sched_exit_work_left(void) {
+  int any = 0;
+  REG_LOCK();
+  for (sp_thread *t = g_all; t; t = t->all_next) {
+    int st = SP_TH_STATE(t);
+    if ((st == SP_TH_RUNNABLE || st == SP_TH_RUNNING) &&
+        SP_ATOMIC_LOAD(&t->exit_spins, __ATOMIC_RELAXED) < SP_EXIT_SPIN_LIMIT) { any = 1; break; }
+  }
+  REG_UNLOCK();
+  return any;
+}
+static int sched_exit_spinners_only(int may_wait) {
+  return may_wait == 2 && g_exit_phase == 1 &&
+         SP_ATOMIC_LOAD(&g_exit_spun_any, __ATOMIC_ACQUIRE) && !sched_exit_work_left();
+}
+
 #ifdef SP_THREADS
 /* Cooperative preemption point (called from sp_safepoint with the lock held). If
    the monitor flagged the running green thread as over its timeslice, yield to
@@ -3275,6 +3332,7 @@ static void sp_safepoint_preempt(void) {
      slice; the monitor asks again on the next one. */
   if (sp_fiber_current != self->fiber) return;
   g_run_preempted = 1;
+  sched_exit_spin(self, SP_EXIT_SPIN_PREEMPT);
   SCHED_UNLOCK();
   sp_sched_switch_out();
   sp_fiber_fire_inject_at_check();   /* a #kill/#raise delivered while we were off-cpu */
@@ -3311,6 +3369,8 @@ static void sp_sched_pump(sp_thread *target, int may_wait) {
        sp_sched_drain): a thread that yields forever kept the drain running,
        and an exception another thread sent main never fired. */
     if ((target || may_wait == 2) && sp_thread_inject_pending(&g_main_thread)) return;
+    /* the exit drain: only threads that yield forever are left */
+    if (sched_exit_spinners_only(may_wait)) return;
 #ifdef SP_EV_BACKEND
     /* A look at the set before each thread was a syscall that, when nothing
        is ready, leaves the CPU on Darwin (about 12 us). With threads queued
@@ -3370,16 +3430,25 @@ static void sp_sched_pump(sp_thread *target, int may_wait) {
        ask for it after main has returned. */
     if (may_wait == 1) outstanding = outstanding || g_io_waiters || sum[2] != 0 || sum[3] != 0;
     if (may_wait && outstanding) {
+      /* the exit drain with a thread past the spin limit: those keep the
+         counts up and nobody signals quiescence, so look again shortly
+         whether only they are left (above) */
+      int spin = may_wait == 2 && g_exit_phase == 1 && SP_ATOMIC_LOAD(&g_exit_spun_any, __ATOMIC_ACQUIRE);
 #ifdef SP_EV_BACKEND
       /* Main is worker 0, and threads pin to it -- at SPINEL_WORKERS=1 all of
          them do. So main waits on worker 0's readiness set like any other
          worker, or nothing would ever deliver to the threads pinned here
          (#4306). The timeout keeps the pump's own predicates -- target death,
          main made runnable -- checked on a bound. */
-      if (g_wslot[0].evfd > 0) { sp_ev_worker_wait(0, SP_EV_BACKSTOP_MS); continue; }
+      if (g_wslot[0].evfd > 0) { sp_ev_worker_wait(0, spin ? 1 : SP_EV_BACKSTOP_MS); continue; }
 #endif
       sp_out_enter_locked(0, SP_OUT_IDLE);
-      pthread_cond_wait(&g_sched_work, &g_sched_lock);
+      if (spin) {
+        struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += 1000000; if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
+        pthread_cond_timedwait(&g_sched_work, &g_sched_lock, &ts);
+      }
+      else pthread_cond_wait(&g_sched_work, &g_sched_lock);
       sp_out_leave_locked(0);
       continue;
     }
@@ -3724,6 +3793,7 @@ void sp_Thread_pass(void) {
        could pop and run our fiber while we are still mid-context-switch. We keep
        our state RUNNING and transfer to the fiber that ran us; run_thread_once
        requeues us once we are fully off-cpu. */
+    sched_exit_spin(self, 1);
     SCHED_UNLOCK();
     sp_sched_switch_out();
     sp_fiber_fire_inject_at_check();   /* a #kill/#raise delivered while paused */
@@ -5056,13 +5126,47 @@ static void sp_sched_report_stats(void) {
 void sp_sched_drain_runnable(void) {
   if (g_current != &g_main_thread) return;
   SCHED_LOCK();
+  g_exit_phase = 1;
   sp_sched_pump(NULL, 2);
+  g_exit_phase = 0;   /* the hooks run as the program did */
   SCHED_UNLOCK();
   /* a thread the drain ran that raised into main (abort_on_exception, an
      exit) raises here, before the hooks, as it would have had it ended before
      main did: main's status is the exception's, not the 0 it was about to
      return */
   sp_sched_end_check();
+}
+
+/* Kill every live thread but main and the runtime's own, and run them until
+   none is runnable: a kill unparks a blocked thread, and one that yields
+   takes it at its next yield. A thread that blocks again in its ensure is
+   not waited for, as no sleeper is in the drain. PRE: sched lock held, main.
+   The list is copied first: a kill takes the scheduler lock, which comes
+   before the registry's; main reaches no safepoint between, so no
+   collection frees a thread that died meanwhile (a kill of a dead one does
+   nothing). */
+static void sched_exit_kill_all(void) {
+  if (sp_thread_inject_pending(&g_main_thread)) return;   /* main raises first (below) */
+  int n = 0, cap = 0;
+  sp_thread **v = NULL;
+  REG_LOCK();
+  for (sp_thread *t = g_all; t; t = t->all_next) {
+    if (t->internal || SP_TH_STATE(t) == SP_TH_DEAD) continue;
+    if (n == cap) {
+      cap = cap ? cap * 2 : 16;
+      sp_thread **nv = (sp_thread **)realloc(v, sizeof *v * (size_t)cap);
+      if (!nv) break;
+      v = nv;
+    }
+    v[n++] = t;
+  }
+  REG_UNLOCK();
+  if (!n) { free(v); return; }
+  SCHED_UNLOCK();
+  for (int i = n - 1; i >= 0; i--) sp_Thread_kill(v[i]);   /* the registry is newest first */
+  free(v);
+  SCHED_LOCK();
+  sp_sched_pump(NULL, 2);
 }
 
 void sp_sched_drain(void) {
@@ -5073,7 +5177,13 @@ void sp_sched_drain(void) {
      exactly as before). */
   if (g_current != &g_main_thread) return;
   SCHED_LOCK();
+  g_exit_phase = 1;
   sp_sched_pump(NULL, 2);   /* exit drain: runnable work only, not sleepers */
+  g_exit_phase = 0;
+  /* What is left -- a thread asleep or blocked, one that only yields -- is
+     killed, as CRuby kills the other threads once main and the at_exit
+     hooks are done: their ensure clauses run, then the program ends. */
+  sched_exit_kill_all();
   /* (a raise a drained thread sent main fires first, with the helpers still
      up: sp_sched_drain_runnable) */
   if (g_main_root && sp_fiber_inject_pending(g_main_root)) {

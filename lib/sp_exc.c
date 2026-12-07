@@ -1581,8 +1581,16 @@ void sp_exc_ctx_load(void *p) {            /* ctx -> current globals */
 int sp_exc_signal_of(const char *cls, const char *msg, void *ending);   /* lib/sp_cold.c */
 void sp_exc_resignal(int no);   /* lib/sp_cold.c */
 int (*sp_at_exit_run_fn)(int) = NULL;
-/* the program's at_exit drain, which answers the status to exit with */
-static int sp_exc_at_exit(int status) { return sp_at_exit_run_fn ? sp_at_exit_run_fn(status) : status; }
+/* lib/sp_sched.c: kills the other threads at an exit, once the hooks have run */
+void (*sp_exc_kill_threads_fn)(void) = NULL;
+/* the program's at_exit drain, which answers the status to exit with; then
+   the threads still alive are killed and their ensure clauses run, as
+   CRuby's are when the program ends by an exit or an uncaught raise */
+static int sp_exc_at_exit(int status) {
+  int st = sp_at_exit_run_fn ? sp_at_exit_run_fn(status) : status;
+  if (sp_exc_kill_threads_fn) sp_exc_kill_threads_fn();
+  return st;
+}
 /* The scheduler's look at main's pending interrupts as the program ends
    (sp_sched_end_check); sp_at_exit_run calls it ahead of the hooks. */
 void (*sp_exit_check_ints_fn)(void) = NULL;

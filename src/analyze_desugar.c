@@ -597,6 +597,64 @@ int desugar_kw_init_zsuper(Compiler *c) {
   return changed;
 }
 
+/* A keyword_init Struct's `new` given one positional Hash literal takes it
+   as its keywords, as CRuby's Struct#initialize does with a lone Hash
+   (`K.new({a: 1})` is `K.new(a: 1)`): the literal becomes the keywords,
+   and another Hash value `**` of it. A class with its own initialize or
+   new is given the Hash as it is. */
+int desugar_kw_init_hash_new(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int any = 0;
+  for (int k = 0; k < c->nclasses && !any; k++)
+    any = c->classes[k].is_struct && comp_class_kw_init(c, k);
+  if (!any) return 0;
+  int changed = 0;
+  static const char *const calls_of[] = { "new", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int r = nt_ref(nt, id, "receiver");
+    if (!nm || !sp_streq(nm, "new") || r < 0) continue;
+    NodeKind rk = nt_kind(nt, r);
+    if (rk != NK_ConstantReadNode && rk != NK_ConstantPathNode) continue;
+    int ci = const_node_class_index(c, r);
+    if (ci < 0 || ci >= c->nclasses || !c->classes[ci].is_struct || !comp_class_kw_init(c, ci)) continue;
+    if (call_target(c, -1, ci, "initialize", 0, NULL) >= 0 ||
+        call_target(c, -1, ci, "new", CT_CMETHOD, NULL) >= 0) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    if (an != 1) continue;
+    NodeKind ak = nt_kind(nt, av[0]);
+    if (ak != NK_HashNode && ak != NK_KeywordHashNode && ak != NK_SplatNode && ak != NK_BlockArgumentNode &&
+        ty_is_hash(infer_type(c, av[0]))) {
+      /* a Hash value: its pairs are the keywords, as `**h` passes them */
+      int argsn = nt_ref(nt, id, "arguments"), v = av[0];
+      int as = nt_new_node(nt, "AssocSplatNode"), kh = nt_new_node(nt, "KeywordHashNode");
+      if (as < 0 || kh < 0) continue;
+      nt_replace_child(nt, argsn, v, kh);
+      nt_node_set_ref(nt, as, "value", v);
+      nt_node_set_arr(nt, kh, "elements", &as, 1);
+      comp_grow_node_arrays(c);
+      c->nscope[as] = c->nscope[kh] = c->nscope[id];
+      if (c->node_cbody) c->node_cbody[as] = c->node_cbody[kh] = c->node_cbody[id];
+      changed = 1;
+      continue;
+    }
+    if (ak != NK_HashNode) continue;
+    int h = av[0], en = 0;
+    const int *el = nt_arr(nt, h, "elements", &en);
+    int *els = sp_xmalloc(sizeof(int) * (size_t)(en > 0 ? en : 1));
+    for (int e = 0; e < en; e++) els[e] = el[e];
+    nt_node_reset_keep_loc(nt, h, "KeywordHashNode");
+    nt_node_set_arr(nt, h, "elements", els, en);
+    free(els);
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
 /* `super` in a program's initialize_dup or initialize_clone reaches
    Object's, which calls initialize_copy with the original, as CRuby's does:
    the program's initialize_copy on the class's chain, or nothing. dup and
@@ -14407,7 +14465,9 @@ int desugar_index_op_write_user(Compiler *c) {
     if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) continue;
     TyKind rt = infer_type(c, recv);
     int ci = ty_is_object(rt) ? ty_object_class(rt) : -1;
-    int user = rt == TY_THREAD || (ci >= 0 && ixw_user_class(c, id, ci));
+    int user = rt == TY_THREAD || (ci >= 0 && ixw_user_class(c, id, ci)) ||
+               ((ty_is_hash(rt) || ty_is_array(rt)) &&
+                (comp_builtin_kind_reopen_mi(c, id, rt, "[]=") >= 0 || comp_builtin_kind_reopen_mi(c, id, rt, "[]") >= 0));
     /* a box that can hold such an object (a class with a construction
        site, ctor_reachable: the census before the fixpoint): the calls
        dispatch on the class the box holds, where the op-write took the
@@ -41496,6 +41556,8 @@ int desugar_index_assign_value(Compiler *c) {
       int cid = ty_object_class(rt);
       user = cid >= 0 && cid < c->nclasses && call_target(c, id, cid, "[]=", CT_METHODS, NULL) >= 0;
     }
+    else if (!user && (ty_is_hash(rt) || ty_is_array(rt)))
+      user = an_reopen_owner(c, id, ty_is_hash(rt) ? CORE_HASH : CORE_ARRAY) >= 0;
     /* a box that can hold an object of such a class (one with a
        construction site, as desugar_index_op_write_user asks) */
     else if (rt == TY_POLY && n_inst_aset != 0) {
@@ -41540,7 +41602,8 @@ int desugar_index_assign_value(Compiler *c) {
     Scope *sc = comp_scope_of(c, id);
     int base = nt->count, nb = 0, ok = 1;
     /* self and a constant read the same object twice */
-    int self_recv = recv < 0 || nt_kind(nt, recv) == NK_SelfNode || ixa_const_chain(nt, recv);
+    int self_recv = recv < 0 || nt_kind(nt, recv) == NK_SelfNode ||
+                    (ixa_const_chain(nt, recv) && ixa_immediate(nt, val));
     int recv2 = recv;
     if (!self_recv) {
       int rw = ixa_hold(nt, rname, recv);

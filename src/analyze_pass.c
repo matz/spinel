@@ -14639,6 +14639,20 @@ static int bind_empty_hash_arg(Compiler *c, TyKind ptype, int anode) {
   return 0;
 }
 
+/* Could bind_empty_hash_arg type local argument anode, for a parameter of any type: a local, not a parameter, whose
+   type is open or a hash other than PolyPoly, and whose every write is an empty `{}`. Asked before the scan of the
+   program for the hash a `**` rest hands a key on to (kwrest_forward_hash_type), which only that binding reads */
+static int bind_empty_hash_may_take(Compiler *c, int anode) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, anode) != NK_LocalVariableReadNode) return 0;
+  const char *an = nt_str(nt, anode, "name");
+  Scope *asc = an ? comp_scope_of(c, anode) : NULL;
+  LocalVar *al = asc ? scope_local(asc, an) : NULL;
+  if (!al || al->is_param || al->is_block_param) return 0;
+  if (!ty_is_untyped(al->type) && !(ty_is_hash(al->type) && al->type != TY_POLY_POLY_HASH)) return 0;
+  return local_all_writes_empty_hash(c, asc, an);
+}
+
 /* The hash type the keyword `kname` has where method m hands its `**` rest
    on (`def outer(**kw) = inner(**kw)`): a call in m's own body that splats
    the rest into a method of m's class, or a top-level one, whose keyword of
@@ -15242,7 +15256,7 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
            is held boxed: an empty `{}` passed there is filled by whatever
            the callee hands it on to, as a hash taken opaquely is */
         if (!callee_has_kwarg(c, m, kname)) {
-          if (m->kwrest_idx >= 0 && nt_kind(nt, val) == NK_LocalVariableReadNode) {
+          if (m->kwrest_idx >= 0 && bind_empty_hash_may_take(c, val)) {
             TyKind ft = kwrest_forward_hash_type(c, m, kname);
             changed |= bind_empty_hash_arg(c, ty_is_hash(ft) ? ft : TY_POLY, val);
           }
@@ -15281,7 +15295,7 @@ static int bind_data_new_kwrest(Compiler *c, int call_id, int imi, int dk) {
   int changed = 0;
   for (int a = 0; m->kwrest_idx >= 0 && a < argc && a < d->nmembers; a++) {
     const char *mn = d->ivars[a] + 1;
-    if (callee_has_kwarg(c, m, mn) || nt_kind(c->nt, av[a]) != NK_LocalVariableReadNode) continue;
+    if (callee_has_kwarg(c, m, mn) || !bind_empty_hash_may_take(c, av[a])) continue;
     TyKind ft = kwrest_forward_hash_type(c, m, mn);
     changed |= bind_empty_hash_arg(c, ty_is_hash(ft) ? ft : TY_POLY, av[a]);
   }

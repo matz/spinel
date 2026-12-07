@@ -16063,8 +16063,9 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
               comp_builtin_kind_reopen_mi(c, id, TY_POLY_POLY_HASH, "[]=") < 0;
     if (hrc >= 0 && hac == 2 && nt_ref(nt, id, "block") < 0 &&
         (ty_is_hash(hrt) || sub) && an_reopen_owner(c, id, CORE_HASH) < 0) {
+      int own_aset = ty_is_hash(hrt) && comp_builtin_kind_reopen_mi(c, id, hrt, "[]=") >= 0;
       nt_node_set_str(nt, id, "name", "[]=");
-      if (sub) nt_mark_builtin_call(nt, id);
+      if (sub || own_aset) nt_mark_builtin_call(nt, id);
       *changed = 1;
     }
     return 1;
@@ -20701,7 +20702,13 @@ static void bw_sites_held_typed(Compiler *c, const int *sites, int ns, char *ok)
       const BwEdge *e = &g.e[i];
       if (e->dst < 0 || !held[k][e->dst]) continue;
       if (e->kind == BW_GEN) fine = 0;
-      else if (e->kind == BW_OTHER || e->kind == BW_FRESH) fine = e->node >= 0 && infer_type(c, e->node) == st;
+      else if (e->kind == BW_OTHER || e->kind == BW_FRESH) {
+        /* (an empty `[]` that infers no kind, a BW_OTHER, is a new Array,
+           not another one bound in: it is built as the slot's kind,
+           `@fit_r = []` beside `ctx.fit_r = @pr_buf`) */
+        TyKind et = e->node >= 0 ? infer_type(c, e->node) : TY_UNKNOWN;
+        fine = et == st || (et == TY_UNKNOWN && is_empty_array_literal(c->nt, e->node, c->nt->count));
+      }
       else if (e->kind == BW_SLOT) fine = e->sid >= 0 && held[k][e->sid];
     }
     ok[k] = (char)fine;
@@ -46458,6 +46465,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_json_state_to_json", desugar_json_state_to_json(c));   /* x.to_json(st) -> JSON.__to_json_call(x, own, st) */
     ch |= AN_PASS("desugar_copy_hook_supers", desugar_copy_hook_supers(c));     /* super in initialize_dup -> initialize_copy(o) */
     ch |= AN_PASS("desugar_kw_init_zsuper", desugar_kw_init_zsuper(c));         /* Data initialize(**kw): super -> super(**kw) */
+    ch |= AN_PASS("desugar_kw_init_hash_new", desugar_kw_init_hash_new(c));     /* keyword_init K.new({a: 1}) -> K.new(a: 1) */
     ch |= AN_PASS("desugar_bare_spawn", desugar_bare_spawn(c));               /* spawn(...) -> Process.spawn(...) */
     ch |= AN_PASS("desugar_kernel_recv", desugar_kernel_recv(c));              /* Kernel.puts x -> puts x */
     ch |= AN_PASS("desugar_builtin_alias_calls", desugar_builtin_alias_calls(c)); /* Params#to_params_hash -> to_h */
@@ -50885,8 +50893,10 @@ static void an_phase_reconcile_check(Compiler *c) {
     if (!snm || !sp_streq(snm, "store") || nt_ref(c->nt, sid, "block") >= 0) continue;
     int src = nt_ref(c->nt, sid, "receiver"), sa = nt_ref(c->nt, sid, "arguments"), sac = 0;
     if (sa >= 0) nt_arr(c->nt, sa, "arguments", &sac);
-    if (src >= 0 && sac == 2 && ty_is_hash(comp_ntype(c, src)) && an_reopen_owner(c, sid, CORE_HASH) < 0)
+    if (src >= 0 && sac == 2 && ty_is_hash(comp_ntype(c, src)) && an_reopen_owner(c, sid, CORE_HASH) < 0) {
+      if (comp_builtin_kind_reopen_mi(c, sid, comp_ntype(c, src), "[]=") >= 0) nt_mark_builtin_call((NodeTable *)c->nt, sid);
       nt_node_set_str((NodeTable *)c->nt, sid, "name", "[]=");
+    }
   }
   mark_scan_rtchecks(c);
   AN_STEP_V("mark_struct_aset_targets", mark_struct_aset_targets(c));

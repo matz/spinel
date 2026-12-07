@@ -3060,6 +3060,39 @@ void emit_strbuf_ivar_plus(Compiler *c, int value, const char *ref, Buf *b) {
              tb, vval.p ? vval.p : "NULL", tb, th, th, tb);
   free(vval.p);
 }
+/* `s *= n`, `s %= args`, `s <<= x` on a String local is `s = s <op> x`:
+   the write is emitted over a call node built for it, so the operator
+   takes the binary form's emission (String#* and String#% with each shape
+   of operand) and the write stores into the local as a plain write does.
+   Ruby reads s before the operand runs, as the call reads its receiver. */
+static int emit_str_op_assign_as_write(Compiler *c, int id, const char *nm,
+                                       const char *op, int v, Buf *b) {
+  if (!op || !nm || v < 0 ||
+      !(sp_streq(op, "*") || sp_streq(op, "%") || sp_streq(op, "<<"))) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int rd = nt_new_node(nt, "LocalVariableReadNode");
+  int args = nt_new_node(nt, "ArgumentsNode");
+  int call = nt_new_node(nt, "CallNode");
+  int wr = nt_new_node(nt, "LocalVariableWriteNode");
+  nt_node_set_str(nt, rd, "name", nm);
+  nt_node_set_int(nt, rd, "depth", nt_int(nt, id, "depth", 0));
+  nt_node_set_arr(nt, args, "arguments", &v, 1);
+  nt_node_set_str(nt, call, "name", op);
+  nt_node_set_ref(nt, call, "receiver", rd);
+  nt_node_set_ref(nt, call, "arguments", args);
+  nt_node_set_ref(nt, call, "block", -1);
+  nt_node_set_str(nt, wr, "name", nm);
+  nt_node_set_int(nt, wr, "depth", nt_int(nt, id, "depth", 0));
+  nt_node_set_ref(nt, wr, "value", call);
+  comp_grow_node_arrays(c);
+  int sc = c->nscope[id];
+  c->nscope[rd] = c->nscope[args] = c->nscope[call] = c->nscope[wr] = sc;
+  comp_set_ntype(c, rd, TY_STRING);
+  comp_set_ntype(c, call, TY_STRING);
+  comp_set_ntype(c, wr, TY_STRING);
+  emit_assign(c, wr, b, 0);
+  return 1;
+}
 static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
                               const char *lval) {
   const NodeTable *nt = c->nt;
@@ -3312,6 +3345,7 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
       return;
     }
   }
+  if (t == TY_STRING && emit_str_op_assign_as_write(c, id, nm, op, v, b)) return;
   unsupported(c, id, "operator assignment");
 }
 
@@ -9492,6 +9526,7 @@ static int hc_builtin_call_ok(Compiler *c, int id, int stmt) {
   /* (an Array of objects reads its element inline too, running no code) */
   if (sp_streq(nm, "[]") && ac == 1 && (ty_is_array(rt) || ty_is_obj_array(rt)) && ix_ok) return 1;
   if (sp_streq(nm, "[]=") && ac == 2 && stmt && (ty_is_num_array(rt)) && ix_ok &&
+      cplan_user(c, id).via != UC_REOPEN &&
       (comp_ntype(c, av[1]) == ty_array_elem(rt) || (rt == TY_INT_ARRAY && hc_promoted_int(c, av[1])))) return 1;
   if (sp_streq(nm, "getbyte") && ac == 1 && rt == TY_STRING && comp_ntype(c, av[0]) == TY_INT) return 1;
   if (is_len_alias(nm) && ac == 0 && (ty_is_array(rt) || ty_is_obj_array(rt) || rt == TY_STRING))
@@ -12646,7 +12681,7 @@ void emit_tail_value(Compiler *c, int node, Buf *b) {
      boxed by emit_case_expr (a nil has no C slot of its own); the method's
      slot takes it unboxed */
   int un = nt_value_unwrap(c->nt, node);
-  int uif = nt_is_cond_kind(nt_kind(c->nt, un));
+  int uif = nt_is_cond_kind(nt_kind(c->nt, un)) || nt_is_logical_op_kind(nt_kind(c->nt, un));
   int boxed = 0;
   if ((nt_kind(c->nt, node) == NK_CaseNode || (uif && repr_of(c, un).as_ty == TY_UNKNOWN)) &&
       !ty_is_unknown_or_void(g_ret_type)) {
@@ -24308,6 +24343,7 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
      before output, including the fresh route; the ordinary path emits
      that plan. Other receiver families keep their own admission. */
   if (ty_is_array(rt) && sp_streq(name, "concat") && cplan_user(c, id).dispatch != CP_NONE) return 0;
+  if ((ty_is_array(rt) || ty_is_hash(rt)) && cplan_user(c, id).via == UC_REOPEN) return 0;
   /* a `&.` String mutator's guard, unless the receiver is a shim's shadow
      (sb_shadowed_reader): the shim took the receiver and tested it, and the
      guard read the shadow ahead of the statement, before the shim declared it */

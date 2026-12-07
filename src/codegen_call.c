@@ -21087,8 +21087,9 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
       /* sp_float_pow raises loudly where CRuby would promote to a Complex
          (negative base, fractional exponent) instead of returning NaN */
       if (emit_float_op_nil_in_order(c, recv, argc > 0 ? argv[0] : -1, rt, "**", "sp_float_pow", "the receiver of a Float `**`", b)) return 1;
-      buf_puts(b, "sp_float_pow(");
-      if (rt == TY_INT) { buf_puts(b, "(double)("); emit_expr(c, recv, b); buf_puts(b, ")"); }
+      /* (an Integer base: sp_int_pow_float, CRuby's fix_pow) */
+      buf_puts(b, rt == TY_INT ? "sp_int_pow_float(" : "sp_float_pow(");
+      if (rt == TY_INT) { buf_puts(b, "(sp_int)("); emit_expr(c, recv, b); buf_puts(b, ")"); }
       else if (rt == TY_BIGINT) { buf_puts(b, "sp_bigint_to_double("); emit_expr(c, recv, b); buf_puts(b, ")"); }
       else emit_coerce(c, recv, TY_FLOAT, CO_HOLD, "the receiver of a Float `**`", b);
       buf_puts(b, ", ");
@@ -28026,10 +28027,11 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
   if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && merge_bang_self_boxed_hash(c, id) &&
       emit_merge_bang_blk_boxed(c, id, -1, b)) return 1;
   /* (a reopened Hash's boxed self, `self.default` or a bare `default`,
-     `transform_keys { }` or `merge!(o) { }`, takes the boxed hash's arms
-     below, as an explicit receiver does) */
+     `transform_keys { }`, `merge!(o) { }` or `store(k, v)`, takes the boxed
+     hash's arms below, as an explicit receiver does) */
   Scope *hsc = recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && rt == TY_POLY &&
-               (ty_poly_hash_face_name(name) || is_hash_merge_bang(name)) ? comp_scope_of(c, id) : NULL;
+               (ty_poly_hash_face_name(name) || is_hash_merge_bang(name) || (sp_streq(name, "store") && argc == 2))
+               ? comp_scope_of(c, id) : NULL;
   int hash_self = hsc && !hsc->is_cmethod && hsc->class_id >= 0 &&
                   hsc->class_id == comp_core_class(c, CORE_HASH);
   if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && !hash_self && emit_unrouted_gap(c, id, b)) return 1;

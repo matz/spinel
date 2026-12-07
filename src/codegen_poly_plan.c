@@ -4128,6 +4128,20 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
                     " : sp_File_readpartial_or_nil((sp_File *)_t%d.v.p, _t%d); ", trp, th, tv, tn, th, tv, tn);
       buf_printf(b, "if (!_t%d) sp_raise_cls(\"EOFError\", \"end of file reached\"); ", trp);
     }
+    else if (atmp_ty[1] == TY_POLY) {
+      /* a buffer held in a value of more than one type: the runtime checks
+         it is a String (or nil) and fills it through its handle, which is
+         the answer */
+      int th = ++g_tmp;
+      buf_printf(b, " case SP_BUILTIN_IO: { sp_String *_t%d = sp_io_read_buffer((sp_File *)_t%d.v.p, ", th, tv);
+      if (atmp_ty[0] == TY_POLY) buf_printf(b, "sp_poly_arg_int_chk(_t%d)", atmp[0]);
+      else buf_printf(b, "(sp_int)_t%d", atmp[0]);
+      buf_printf(b, ", _t%d, 0, 0, %d); _t%d = ", atmp[1], sp_streq(name, "sysread"), tr);
+      if (ret == TY_POLY) buf_printf(b, "sp_strface_box_h(_t%d)", th);
+      else buf_printf(b, "sp_String_cstr_nil(_t%d)", th);
+      buf_puts(b, "; break; }");
+      trp = -1;
+    }
     else {
       /* (readpartial checks its length as the one-argument form does;
          sysread with a buffer is CRuby's Errno::EFAULT, which this is not) */
@@ -4140,10 +4154,12 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
         buf_printf(b, "lv_%s = _t%d; ", rename_local(nt_str(nt, argv[1], "name")), trp);
     }
     free(hr.p);
-    buf_printf(b, "_t%d = ", tr);
-    if (ret == TY_POLY) buf_printf(b, "sp_box_str_new(_t%d)", trp);
-    else buf_printf(b, "_t%d", trp);
-    buf_puts(b, "; break; }");
+    if (trp >= 0) {
+      buf_printf(b, "_t%d = ", tr);
+      if (ret == TY_POLY) buf_printf(b, "sp_box_str_new(_t%d)", trp);
+      else buf_printf(b, "_t%d", trp);
+      buf_puts(b, "; break; }");
+    }
   }
   /* setsockopt(level, opt, value) on the builtin IO tag, beside a class that
      owns the name (SSLSocket): the Socket raised NoMethodError */

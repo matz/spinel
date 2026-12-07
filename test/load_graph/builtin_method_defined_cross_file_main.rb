@@ -77,3 +77,62 @@ end
 puts "x".sp_cross_md_vis
 puts "x".sp_cross_md_choice
 puts "x".sp_cross_md_selected
+
+# Nested class with same leaf name must not suppress top-level ::String fallback.
+module OuterMd
+  class String
+    def sp_cross_md_outer_only
+      "from_outer"
+    end
+  end
+end
+
+class String
+  unless method_defined?(:sp_cross_md_outer_only)
+    def sp_cross_md_outer_only
+      "bi_not_outer"
+    end
+  end
+
+  # Protected method counts for method_defined? but not for public_method_defined?.
+  protected
+  def sp_cross_md_prot
+    "prot"
+  end
+  public
+
+  unless method_defined?(:sp_cross_md_prot)
+    def sp_cross_md_prot
+      "wrong_md"
+    end
+  end
+
+  unless public_method_defined?(:sp_cross_md_prot)
+    def sp_cross_md_prot
+      "pub_override"
+    end
+  end
+
+  # A reopening nested inside a dropped guard arm must not suppress a later guard.
+  def sp_cross_md_gate
+    "gate"
+  end
+
+  unless method_defined?(:sp_cross_md_gate)
+    class ::String
+      public def sp_cross_md_dropped
+        "wrong_dropped"
+      end
+    end
+  end
+
+  unless method_defined?(:sp_cross_md_dropped)
+    def sp_cross_md_dropped
+      "kept_after_dropped_arm"
+    end
+  end
+end
+
+puts "x".sp_cross_md_outer_only
+puts "x".sp_cross_md_prot
+puts "x".sp_cross_md_dropped

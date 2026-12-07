@@ -6,3 +6,6 @@ from_lib2
 pub_from_main
 choice_from_main
 nested_ran
+bi_not_outer
+pub_override
+kept_after_dropped_arm

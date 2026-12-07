@@ -6208,6 +6208,12 @@ static inline sp_float sp_float_pow(sp_float a, sp_float b) {
                  "a negative base raised to a fractional power is a Complex (unsupported; use Complex(x) if needed)");
   return pow(a, b);
 }
+/* An Integer ** a Float, as CRuby's fix_pow: a zero base is 0.0 for any
+   exponent that is not negative, a NaN one too (C's pow answers NaN) */
+static inline sp_float sp_int_pow_float(sp_int a, sp_float b) {
+  if (a == 0 && isnan(b)) return 0.0;
+  return sp_float_pow((sp_float)a, b);
+}
 /* rb_cmperr operand description: special constants and Floats read as their
    inspect (3, 1.5, nil, true, :sym), everything else as its class name --
    "comparison of VerN with 3 failed", not "... with Integer failed". */
@@ -6997,6 +7003,7 @@ static sp_RbVal sp_poly_pow(sp_RbVal a, sp_RbVal b) {
     sp_float dx = sp_poly_to_f_with_rational(a), dy = sp_poly_to_f_with_rational(b);
     if (dx < 0 && dy != round(dy)) return sp_poly_polar_pi(pow(-dx, dy), dy);
   }
+  if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT) return sp_box_float(sp_int_pow_float(a.v.i, b.v.f));
   double r = pow((double)sp_poly_to_f(a), (double)sp_poly_to_f(b));
   return sp_box_float((sp_float)r);
 }

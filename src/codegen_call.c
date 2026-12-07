@@ -5698,13 +5698,21 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   /* An arm that reaches a yielding method expands it here, and that body
      may hold this very send (`def fwd(m, &blk) = send(m, &blk)` naming
      fwd among its candidates): the expansion re-entered this dispatch
-     without end. Inside its own arms the send is not emitted again; the
-     arm that led here is dropped by the probe, as an arm that cannot be
-     emitted is. */
-  for (const DsendFrame *f = g_arm.dsend; f; f = f->up) if (f->id == id) return 0;
+     without end. Inside its own arms the send is not emitted again where
+     it is reached through one of them, or through the call it was reached
+     through before; the arm that led here is dropped by the probe, as an
+     arm that cannot be emitted is. Reached through another call (a block
+     an arm yields to calls method_missing again: `w.each { w.size }`), it
+     is that call's own send. */
+  int via = inline_splice_call();
+  for (const DsendFrame *f = g_arm.dsend; f; f = f->up) {
+    if (f->id != id) continue;
+    if (f->via == via) return 0;
+    for (int k = 0; k < narm; k++) if (arms[k] == via) return 0;
+  }
   int dsend_depth = g_arm.dsend ? g_arm.dsend->depth : 0;
   if (dsend_depth >= 64) return 0;
-  DsendFrame dsend_frame = { id, dsend_depth + 1, g_arm.dsend };
+  DsendFrame dsend_frame = { id, dsend_depth + 1, via, g_arm.dsend };
   int dsend_view = view_push_dsend(&dsend_frame);
   int sym = argv[0], mo = sp_streq(nt_str(nt, id, "name"), "method");
   int t = ++g_tmp, recv = nt_ref(nt, id, "receiver"), sv_nargov = g_n_argov;

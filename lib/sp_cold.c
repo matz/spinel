@@ -6999,6 +6999,9 @@ static const char *sp_encoding_canon(const char *n) {
     if (!strcasecmp(n, sp_encoding_names[i][0])) return sp_encoding_names[i][1];
   return NULL;
 }
+/* sp_encoding_canon for the other runtime units (String#undump's
+   force_encoding suffix) */
+const char *sp_encoding_canon_name(const char *n) { return n ? sp_encoding_canon(n) : NULL; }
 /* The encoding in a mode such as "r:utf-8": 1 for ASCII-8BIT, 0 for another
    encoding (a read is UTF-8 here), -1 for a name no encoding has */
 static int sp_io_mode_enc(const char *name) {

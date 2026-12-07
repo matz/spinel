@@ -408,33 +408,112 @@ const char*sp_str_upcase_turkic_sym(const char*s){return sp_sym_case_tr(s,sp_str
 const char*sp_str_downcase_turkic_sym(const char*s){return sp_sym_case_tr(s,sp_str_downcase_turkic,sp_str_downcase);}
 const char*sp_str_swapcase_turkic_sym(const char*s){return sp_sym_case_tr(s,sp_str_swapcase_turkic,sp_str_swapcase);}
 const char*sp_str_capitalize_turkic_sym(const char*s){return sp_sym_case_tr(s,sp_str_capitalize_turkic,sp_str_capitalize);}
-/* String#undump: reverse of String#dump. The argument must be wrapped in
-   double quotes; the escapes dump can emit (\n \t \r \f \v \a \b \e \s \0
-   \" \\ \# \xHH \uHHHH \u{...}) are decoded back to bytes. The decoded
-   string is never longer than the dumped form, so one buffer suffices. */
+/* String#undump: reverse of String#dump, as CRuby's str_undump reads it.
+   The argument is wrapped in double quotes, optionally followed by
+   `.force_encoding("NAME")`; the escapes dump emits (\n \t \r \f \v \b \a
+   \e \" \\ \# \xHH \uHHHH \u{H ...}) are decoded back to bytes and any
+   other escaped character is kept with its backslash. A malformed dump is
+   CRuby's RuntimeError, worded as CRuby words it. The decoded string is
+   never longer than the dumped form, so one buffer suffices. */
+static int sp_undump_hex(const char *p, const char *pe, int max, uint32_t *v) {
+  int k = 0; uint32_t r = 0;
+  while (k < max && p + k < pe && isxdigit((unsigned char)p[k])) { r = r * 16 + (uint32_t)_sp_hexval((unsigned char)p[k]); k++; }
+  *v = r;
+  return k;
+}
+const char *sp_encoding_canon_name(const char *n);   /* lib/sp_cold.c */
 const char*sp_str_undump(const char*s){SP_GC_ROOT_STR(s);
   if(!s)sp_nil_recv("undump");
-  size_t n=strlen(s);
-  if(n<2||s[0]!='"'||s[n-1]!='"'){sp_raise_cls("RuntimeError","invalid dumped string");return sp_str_empty;}
-  const char*p=s+1;const char*pe=s+n-1;
-  char*out=sp_str_alloc_raw(n+1);size_t oi=0;
-  while(p<pe){
-    if(*p!='\\'){out[oi++]=*p++;continue;}
-    p++;if(p>=pe)break;
-    char c=*p++;
-    if(c=='n')out[oi++]='\n';else if(c=='t')out[oi++]='\t';else if(c=='r')out[oi++]='\r';
-    else if(c=='f')out[oi++]='\f';else if(c=='v')out[oi++]='\v';else if(c=='a')out[oi++]='\a';
-    else if(c=='b')out[oi++]='\b';else if(c=='e')out[oi++]='\033';else if(c=='s')out[oi++]=' ';
-    else if(c=='0')out[oi++]='\0';else if(c=='\\')out[oi++]='\\';else if(c=='"')out[oi++]='"';
-    else if(c=='#')out[oi++]='#';
-    else if(c=='x'){int v=0,k=0;while(k<2&&p<pe&&isxdigit((unsigned char)*p)){v=(v*16)+_sp_hexval((unsigned char)*p);p++;k++;}out[oi++]=(char)v;}
-    else if(c=='u'){
-      if(p<pe&&*p=='{'){p++;while(p<pe&&*p!='}'){while(p<pe&&*p==' ')p++;uint32_t cp=0;int k=0;while(k<8&&p<pe&&isxdigit((unsigned char)*p)){cp=(cp*16)+(uint32_t)_sp_hexval((unsigned char)*p);p++;k++;}char enc[4];int el=sp_utf8_encode(cp,enc);for(int j=0;j<el;j++)out[oi++]=enc[j];while(p<pe&&*p==' ')p++;}if(p<pe&&*p=='}')p++;}
-      else{uint32_t cp=0;int k=0;while(k<4&&p<pe&&isxdigit((unsigned char)*p)){cp=(cp*16)+(uint32_t)_sp_hexval((unsigned char)*p);p++;k++;}char enc[4];int el=sp_utf8_encode(cp,enc);for(int j=0;j<el;j++)out[oi++]=enc[j];}
+  static const char not_wrapped[] = "invalid dumped string; not wrapped with '\"' nor '\"...\".force_encoding(\"...\")' form";
+  size_t n=sp_str_byte_len(s);
+  for(size_t i=0;i<n;i++)if((unsigned char)s[i]>=0x80)sp_raise_cls("RuntimeError","non-ASCII character detected");
+  if(memchr(s,0,n))sp_raise_cls("RuntimeError","string contains null byte");
+  if(n<2||s[0]!='"')sp_raise_cls("RuntimeError",not_wrapped);
+  const char*p=s+1;const char*pe=s+n;
+  char*out=sp_str_alloc_raw(n+1);SP_GC_ROOT_STR(out);size_t oi=0;
+  int utf8=0,binary=0,mode=-1;   /* mode: the suffix's encoding, 1 ASCII-8BIT, 0 text */
+  for(;;){
+    if(p>=pe)sp_raise_cls("RuntimeError","unterminated dumped string");
+    if(*p=='"'){
+      p++;
+      if(p==pe)break;
+      static const char fe[] = ".force_encoding(\"";
+      size_t fl=sizeof fe-1;
+      if((size_t)(pe-p)<=fl||memcmp(p,fe,fl))sp_raise_cls("RuntimeError",not_wrapped);
+      if(utf8)sp_raise_cls("RuntimeError","dumped string contained Unicode escape but used force_encoding");
+      p+=fl;
+      const char*q=memchr(p,'"',(size_t)(pe-p));
+      if(!q||q==p||pe-q!=2||q[1]!=')')sp_raise_cls("RuntimeError",not_wrapped);
+      char nm[64];size_t nl=(size_t)(q-p);
+      if(nl>=sizeof nm)sp_raise_cls("RuntimeError","dumped string has unknown encoding name");
+      memcpy(nm,p,nl);nm[nl]=0;
+      const char*cn=sp_encoding_canon_name(nm);
+      if(!cn)sp_raise_cls("RuntimeError","dumped string has unknown encoding name");
+      mode=!strcmp(cn,"ASCII-8BIT")?1:0;
+      break;
     }
-    else out[oi++]=c;
+    if(*p!='\\'){out[oi++]=*p++;continue;}
+    p++;
+    if(p>=pe)sp_raise_cls("RuntimeError","invalid escape");
+    char c=*p;
+    switch(c){
+      case '\\':case '"':case '#':out[oi++]=c;p++;break;
+      case 'n':out[oi++]='\n';p++;break;
+      case 'r':out[oi++]='\r';p++;break;
+      case 't':out[oi++]='\t';p++;break;
+      case 'f':out[oi++]='\f';p++;break;
+      case 'v':out[oi++]='\v';p++;break;
+      case 'b':out[oi++]='\b';p++;break;
+      case 'a':out[oi++]='\a';p++;break;
+      case 'e':out[oi++]='\033';p++;break;
+      case 'u':{
+        if(binary)sp_raise_cls("RuntimeError","hex escape and Unicode escape are mixed");
+        utf8=1;
+        p++;
+        if(p>=pe)sp_raise_cls("RuntimeError","invalid Unicode escape");
+        uint32_t cp;
+        if(*p=='{'){
+          p++;
+          for(;;){
+            if(p>=pe)sp_raise_cls("RuntimeError","unterminated Unicode escape");
+            if(*p=='}'){p++;break;}
+            if(isspace((unsigned char)*p)){p++;continue;}
+            int k=sp_undump_hex(p,pe,7,&cp);
+            if(k==0||k>6)sp_raise_cls("RuntimeError","invalid Unicode escape");
+            if(cp>0x10ffff)sp_raise_cls("RuntimeError","invalid Unicode codepoint (too large)");
+            if(cp>=0xd800&&cp<=0xdfff)sp_raise_cls("RuntimeError","invalid Unicode codepoint");
+            oi+=(size_t)sp_utf8_encode(cp,out+oi);
+            p+=k;
+          }
+        }
+        else{
+          if(sp_undump_hex(p,pe,4,&cp)!=4)sp_raise_cls("RuntimeError","invalid Unicode escape");
+          if(cp>=0xd800&&cp<=0xdfff)sp_raise_cls("RuntimeError","invalid Unicode codepoint");
+          oi+=(size_t)sp_utf8_encode(cp,out+oi);
+          p+=4;
+        }
+        break;
+      }
+      case 'x':{
+        p++;
+        if(p>=pe)sp_raise_cls("RuntimeError","invalid hex escape");
+        uint32_t v;
+        if(sp_undump_hex(p,pe,2,&v)!=2)sp_raise_cls("RuntimeError","invalid hex escape");
+        if(v>=0x80){
+          if(utf8)sp_raise_cls("RuntimeError","hex escape and Unicode escape are mixed");
+          binary=1;
+        }
+        out[oi++]=(char)v;
+        p+=2;
+        break;
+      }
+      default:out[oi++]='\\';out[oi++]=c;p++;break;
+    }
   }
-  out[oi]=0;sp_str_set_len(out,oi);return sp_str_bin_like(s,out);   /* the dumped String's encoding, as CRuby's undump keeps it */
+  out[oi]=0;sp_str_set_len(out,oi);
+  if(mode==1)sp_str_mark_binary(out);
+  else if(mode<0)return sp_str_bin_like(s,out);   /* the dumped String's encoding, as CRuby's undump keeps it */
+  return out;
 }
 /* CRuby's rb_enc_precise_mbclen for UTF-8 over p..e: the length of the
    character there, 0 when the bytes are the start of one cut short, -1 when

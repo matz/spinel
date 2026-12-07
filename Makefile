@@ -11,6 +11,11 @@
 #   make gate         Full pre-push: test || bench || optcarrot (reuses the
 #                     passes of unchanged programs, see RUN_ONE_TEST)
 #   make gate-full    The same with GATE_CACHE=0: every program built and run
+#   make pgo          Build bin/spinel with profile-guided optimization:
+#                     build instrumented, train on repository inputs
+#                     (scripts/pgo-train.sh), rebuild with the profile.
+#                     about 10% less compile time; the output is identical.
+#                     gcc, or clang with llvm-profdata. Takes a few minutes.
 #   make clean        Remove built binaries
 
 # COPT: optimization level override. Default -O2 for release builds.
@@ -498,6 +503,38 @@ RE_OBJ = $(patsubst lib/regexp/%.c,build/regexp/%.o,$(RE_SRC))
 
 $(SPINEL_NO_RBS): $(SPINEL_OBJ) build/csrc/sp_parse_no_rbs.o build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(PLATFORM_OBJ)
 	$(CC) $(CFLAGS) $(SPINEL_OBJ) build/csrc/sp_parse_no_rbs.o build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(PLATFORM_OBJ) $(PLATFORM_LIBS) -lm $(LDFLAGS) $(SPINEL_LDFLAGS) -o $@
+
+# ---- Profile-guided build of the compiler (make pgo) ----
+#
+# Only bin/spinel changes: the runtime libraries and the programs Spinel
+# compiles are not built here. The compiler's objects are rebuilt twice, so
+# `make pgo` starts from a clean compiler tree and takes about three builds'
+# worth of time. PGO_CC=... names the compiler if CC is not a plain gcc/clang.
+PGO_DIR  = $(CURDIR)/build/pgo
+PGO_IS_CLANG := $(findstring clang,$(shell $(CC) --version 2>/dev/null))
+ifneq ($(PGO_IS_CLANG),)
+PGO_GEN  = -fprofile-instr-generate=$(PGO_DIR)/spinel-%p.profraw
+PGO_USE  = -fprofile-instr-use=$(PGO_DIR)/spinel.profdata
+PGO_MERGE = $(or $(shell command -v llvm-profdata 2>/dev/null),$(shell xcrun -f llvm-profdata 2>/dev/null))
+else
+PGO_GEN  = -fprofile-generate=$(PGO_DIR)
+PGO_USE  = -fprofile-use=$(PGO_DIR) -fprofile-correction -Wno-missing-profile
+PGO_MERGE =
+endif
+# Objects of the compiler (src/, Prism, rbs, regexp engine) and the binary.
+PGO_CLEAN = rm -rf build/csrc build/prism build/libprism.a build/regexp build/rbs build/librbs.a bin/spinel spinel
+
+.PHONY: pgo
+pgo:
+	@if [ -z "$(PGO_IS_CLANG)" ] && ! $(CC) --version 2>/dev/null | grep -qi 'gcc\|free software'; then echo "pgo: unsupported compiler $(CC)"; exit 1; fi
+	@if [ -n "$(PGO_IS_CLANG)" ] && [ -z "$(PGO_MERGE)" ]; then echo "pgo: clang needs llvm-profdata"; exit 1; fi
+	rm -rf $(PGO_DIR); mkdir -p $(PGO_DIR)
+	$(PGO_CLEAN)
+	$(MAKE) --no-print-directory $(SPINEL) COPT="$(COPT) $(PGO_GEN)"
+	sh scripts/pgo-train.sh $(SPINEL)
+	@if [ -n "$(PGO_MERGE)" ]; then $(PGO_MERGE) merge -o $(PGO_DIR)/spinel.profdata $(PGO_DIR)/*.profraw; fi
+	$(PGO_CLEAN)
+	$(MAKE) --no-print-directory $(SPINEL) COPT="$(COPT) $(PGO_USE)"
 
 $(SPINEL): $(SPINEL_OBJ) build/csrc/sp_parse_lib.o build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(INLINE_RBS_LIBS) $(PLATFORM_OBJ)
 	@mkdir -p bin

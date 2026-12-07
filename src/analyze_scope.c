@@ -13957,9 +13957,11 @@ int poly_ivar_set_class(Compiler *c, int k) {
    PX_BLOCK_PARAM a literal block's required parameter (aux: the call it
    is the block of), PX_SYMBOL a Symbol or String literal by its text,
    PX_BLOCK_WRITE a local write inside a block, PX_SUPER a `super` by its
-   method's name. A node is in one list at most, once, so one `next`
-   serves. */
-enum { PX_BLOCK_PARAM, PX_SYMBOL, PX_BLOCK_WRITE, PX_SUPER, PX_N };
+   method's name, PX_GVAR a global's read, write (`=`, `||=`, `&&=`, an
+   operator write) or multiple-assignment target by the global's resolved
+   name, PX_CVAR a class variable's by its name (pivs_var_elems). A node is
+   in one list at most, once, so one `next` serves. */
+enum { PX_BLOCK_PARAM, PX_SYMBOL, PX_BLOCK_WRITE, PX_SUPER, PX_GVAR, PX_CVAR, PX_N };
 typedef struct PivsFacts {
   struct PivsMemo { int ok; char *set; int *cls, ncls; int *hash, nhash, typed, sweep, builtin; unsigned drops;
            int *key_node, *key_kind, nkey, ckey;
@@ -14138,6 +14140,16 @@ static PivsFacts *pivs_ix_ready(Compiler *c) {
           if (us) pivs_ix_add(f, PX_SUPER, us->name, n, -1);
           break;
         }
+        case NK_GlobalVariableReadNode: case NK_GlobalVariableWriteNode: case NK_GlobalVariableOperatorWriteNode:
+        case NK_GlobalVariableOrWriteNode: case NK_GlobalVariableAndWriteNode: case NK_GlobalVariableTargetNode: {
+          const char *gn = nt_str(nt, n, "name");
+          if (gn && gn[0] == '$') pivs_ix_add(f, PX_GVAR, comp_resolve_gvar(c, gn + 1), n, -1);
+          break;
+        }
+        case NK_ClassVariableReadNode: case NK_ClassVariableWriteNode: case NK_ClassVariableOperatorWriteNode:
+        case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode: case NK_ClassVariableTargetNode:
+          pivs_ix_add(f, PX_CVAR, nt_str(nt, n, "name"), n, -1);
+          break;
         default: break;
       }
     }
@@ -14868,6 +14880,49 @@ static int pivs_var_stores(Compiler *c, NodeKind rk, const char *vn, int key, ch
   }
   return saw;
 }
+/* What the elements of the Array a global or a class variable holds can be
+   (rk its read kind, vn its name, a global's resolved): the elements of its
+   writes, each a plain `=`, and what is pushed onto it, where every read is
+   the receiver of a call that leaves it holding only those
+   (pivs_local_push_ok) and hands no reference on. A class variable is taken
+   by its name, in every class. 0 when another store or read reaches it, or
+   no write is in sight. The variable's nodes are read off the index
+   (PX_GVAR, PX_CVAR), in node order. */
+static int pivs_var_elems(Compiler *c, NodeKind rk, const char *vn, char *set, int depth) {
+  const NodeTable *nt = c->nt;
+  int glob = rk == NK_GlobalVariableReadNode, saw = 0;
+  NodeKind wk = glob ? NK_GlobalVariableWriteNode : NK_ClassVariableWriteNode;
+  int first = pivs_ix_first(c, glob ? PX_GVAR : PX_CVAR, vn);
+  /* (an operator write, `||=`, `&&=` or a multiple-assignment target) */
+  for (int w = first; w >= 0; w = c->pivs->next[w])
+    if (nt_kind(nt, w) != wk && nt_kind(nt, w) != rk) return 0;
+  /* (a store by name the walk does not see) */
+  if (!glob && (an_calls_named_first(c, "class_variable_set") >= 0 || an_calls_named_first(c, "remove_class_variable") >= 0))
+    return 0;
+  for (int w = first; w >= 0; w = c->pivs->next[w]) {
+    if (nt_kind(nt, w) != wk) continue;
+    Scope *ws = comp_scope_of(c, w);
+    if (ws && ws->def_node >= 0 && ws->name && !ws->reachable) continue;
+    if (!pivs_elems(c, nt_ref(nt, w, "value"), set, depth + 1)) return 0;
+    saw = 1;
+  }
+  if (!saw) return 0;
+  for (int r = first; r >= 0; r = c->pivs->next[r]) {
+    if (nt_kind(nt, r) != rk) continue;
+    Scope *rs = comp_scope_of(c, r);
+    if (rs && rs->def_node >= 0 && rs->name && !rs->reachable) continue;
+    int u = comp_recv_parent(c, r);
+    if (u < 0) return 0;
+    /* a call answering its receiver hands the Array on, unless its value
+       is dropped */
+    const char *un = nt_str(nt, u, "name");
+    int self = 0;
+    for (int i = 0; PIVS_SELF[i] && un && !self; i++) self = sp_streq(un, PIVS_SELF[i]);
+    if (self && !comp_value_dropped(c, u)) return 0;
+    if (!pivs_local_push_ok(c, u, set, depth)) return 0;
+  }
+  return 1;
+}
 /* The branches of a conditional, a sequence or a logical operator: each of
    its value positions is visited at one level down (the walk has no depth of
    its own), a nil by absence as the missing value it is. */
@@ -14913,9 +14968,17 @@ static int pivs_branches(Compiler *c, int v, char *set, int depth, int elems) {
     }
     /* a global, its alias resolved, as an ivar */
     case NK_GlobalVariableReadNode: {
+      if (elems && !c->pivs->hash_mode) {
+        const char *gn = nt_str(nt, v, "name");
+        return gn && pivs_var_elems(c, NK_GlobalVariableReadNode, comp_resolve_gvar(c, gn + 1), set, depth);
+      }
       if (!c->pivs->hash_mode || elems) return 0;
       const char *vn = nt_str(nt, v, "name");
       return vn && pivs_var_stores(c, NK_GlobalVariableReadNode, comp_resolve_gvar(c, vn + 1), -1, set, depth);
+    }
+    case NK_ClassVariableReadNode: {
+      const char *cn = nt_str(nt, v, "name");
+      return elems && !c->pivs->hash_mode && cn ? pivs_var_elems(c, NK_ClassVariableReadNode, cn, set, depth) : 0;
     }
     case NK_CallNode: {
       if (!c->pivs->hash_mode) return -1;

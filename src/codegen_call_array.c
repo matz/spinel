@@ -3304,6 +3304,33 @@ static void arysub_view_close(Compiler *c, ArysubView *v) {
   view_unbind(v->bound);
 }
 
+/* String#+@, #-@ and #dedup on a String subclass instance (BOPF_SELF_CLASS):
+   +@ is the receiver, or an unfrozen copy of a frozen one; -@ and dedup are
+   the receiver when it is frozen, else a frozen copy. The copy is the
+   class's own (sp_X__dup, modes 4 and 5: the bytes, with a new object's
+   ivars, as CRuby's), by the class the instance carries. */
+static int emit_strsub_self_class(Compiler *c, int id, int recv, TyKind rt, Buf *b) {
+  TyKind k = TY_UNKNOWN;
+  if (recv < 0 || !ty_is_object(rt) || !comp_ary_is_str(c, ty_object_class(rt)) ||
+      !comp_arysub_call(c, id, rt, &k) || !(comp_arysub_answer(c, id, 2) & BOPF_SELF_CLASS)) return 0;
+  /* a method of the program the call reaches (a String reopening's) is its own */
+  if (cplan_user(c, id).mi >= 0) return 0;
+  const char *name = nt_str(c->nt, id, "name");
+  int plus = sp_streq(name, "+@");
+  int cid = ty_object_class(rt), t = ++g_tmp;
+  const char *cn = c->classes[cid].c_name;
+  buf_printf(b, "({ sp_%s *_t%d = ", cn, t);
+  emit_expr(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT(_t%d); if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"%s\"); %ssp_gc_is_frozen(_t%d) ? _t%d : ",
+             t, t, name, plus ? "!" : "", t, t);
+  for (int j = 0; j < c->nclasses; j++)
+    if (j != cid && is_descendant(c, j, cid) && c->classes[j].instantiated)
+      buf_printf(b, "_t%d->cls_id == %d ? (sp_%s *)sp_%s__dup(_t%d, %d) : ",
+                 t, j, cn, c->classes[j].c_name, t, plus ? 4 : 5);
+  buf_printf(b, "(sp_%s *)sp_%s__dup(_t%d, %d); })", cn, cn, t, plus ? 4 : 5);
+  return 1;
+}
+
 int emit_arysub_call(Compiler *c, int id, Buf *b) {
   if (!c->has_arysub) return 0;
   if (id != g_brk_skip_id && call_breaks(c, id)) return 0;
@@ -3311,6 +3338,7 @@ int emit_arysub_call(Compiler *c, int id, Buf *b) {
   if (ka >= 0 && comp_ty_arysub_array(c, repr_of(c, ka).as_ty)) { emit_expr(c, ka, b); return 1; }
   int recv = nt_ref(c->nt, id, "receiver");
   TyKind rt = recv >= 0 ? repr_of(c, recv).as_ty : TY_UNKNOWN;
+  if (emit_strsub_self_class(c, id, recv, rt, b)) return 1;
   /* the view below retypes the call as the Array's own: a name that answers
      its oint there (last, pop, ...) is plain to the consumer outside the
      view, which sees the subclass receiver, so the answer is unwrapped */

@@ -28018,10 +28018,11 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
   if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && merge_bang_self_boxed_hash(c, id) &&
       emit_merge_bang_blk_boxed(c, id, -1, b)) return 1;
   /* (a reopened Hash's boxed self, `self.default` or a bare `default`,
-     `transform_keys { }` or `merge!(o) { }`, takes the boxed hash's arms
-     below, as an explicit receiver does) */
+     `transform_keys { }`, `merge!(o) { }` or `store(k, v)`, takes the boxed
+     hash's arms below, as an explicit receiver does) */
   Scope *hsc = recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && rt == TY_POLY &&
-               (ty_poly_hash_face_name(name) || is_hash_merge_bang(name)) ? comp_scope_of(c, id) : NULL;
+               (ty_poly_hash_face_name(name) || is_hash_merge_bang(name) || (sp_streq(name, "store") && argc == 2))
+               ? comp_scope_of(c, id) : NULL;
   int hash_self = hsc && !hsc->is_cmethod && hsc->class_id >= 0 &&
                   hsc->class_id == comp_core_class(c, CORE_HASH);
   if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && !hash_self && emit_unrouted_gap(c, id, b)) return 1;

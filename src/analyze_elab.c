@@ -163,6 +163,8 @@ struct LoadRecord {
   int n, ncap, nregion;
   int *site_load, nsite_load; /* [nsite_load] by file: the require (a LoadNode) a file the load order places at a require that is no
                                 top-level statement is entered at (elab_site_file, elab_file's nested loads); -1 for any other file */
+  unsigned char *site_cut;    /* [nsite_load] by file: that require is in a rescue modifier's expression or a rescued begin's body
+                                within its statement, so a raise in the file may end it there and the statement after it run */
   signed char *once; int nonce; unsigned long once_of;   /* [nonce] by node, in the call plan's frame: elab_blocks_run_at_once's answer + 1, 0 for not asked yet; of the histories at hgen once_of */
   struct ElabWalk *walk;     /* the registration's walk, while it runs (elab_walk_enter) */
   ANameHash cfirst; struct LrCallSt *cfirst_cs; int cfirst_done;   /* the statements of region 0 that call each name outside a method body, and whether a call is elsewhere (elab_accessor_first), of the nodes below cfirst_done (lr_calls_scan) */
@@ -781,12 +783,35 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site);
 /* The file a require at `id`, standing at pos, places (prog_site_places),
    entered where the walk is: its statements follow the require's and share
    the rank of the top-level statement holding it. */
+/* Does a load (load: that node, -1 any) stand under node in a rescue modifier's expression or a rescued begin's
+   body, where a raise in the file it loads ends the load and the rescue goes on? */
+static int lr_load_rescued(const NodeTable *nt, int node, int load, int cut) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_LoadNode && (load < 0 || node == load)) return cut;
+  if (k == NK_DefNode || k == NK_LambdaNode) return 0;
+  int ex = k == NK_RescueModifierNode ? nt_ref(nt, node, "expression") :
+           k == NK_BeginNode && nt_ref(nt, node, "rescue_clause") >= 0 ? nt_ref(nt, node, "statements") : -1;
+  for (int i = 0, nr = nt_num_refs(nt, node); i < nr; i++) {
+    int ch = nt_ref_at(nt, node, i);
+    if (lr_load_rescued(nt, ch, load, cut || ch == ex)) return 1;
+  }
+  for (int i = 0, na = nt_num_arrs(nt, node); i < na; i++) {
+    int m = 0;
+    const int *ids = nt_arr_at(nt, node, i, &m);
+    for (int j = 0; j < m; j++) if (lr_load_rescued(nt, ids[j], load, cut)) return 1;
+  }
+  return 0;
+}
 static void elab_site_file(ElabWalk *w, int id, const ElabPos *pos) {
   int t = prog_site_places(w->c, id);
   if (t < 0 || w->entered[t]) return;
   int share = w->share;
   w->share = 1;
-  if (t < w->r->nsite_load) w->r->site_load[t] = id;
+  if (t < w->r->nsite_load) {
+    w->r->site_load[t] = id;
+    w->r->site_cut[t] = pos->e >= 0 && lr_load_rescued(w->c->nt, w->r->st[pos->e].node, id, 0);
+  }
   elab_file(w, t, pos);
   w->share = share;
 }
@@ -1010,7 +1035,10 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site) {
     if (s >= 0 && w->r->st[s].top == s) w->r->st[s].rank = w->region == 0 ? (w->share ? w->rank : w->rank++) : -1;
     int t = prog_ordered_load(c, v);
     if (t >= 0 && !w->entered[t]) {
-      if (site && t < w->r->nsite_load) w->r->site_load[t] = v;   /* (a file entered at a require: its loads are entered the same way) */
+      if (site && t < w->r->nsite_load) {   /* (a file entered at a require: its loads are entered the same way) */
+        w->r->site_load[t] = v;
+        w->r->site_cut[t] = lr_load_rescued(nt, v, -1, 0);
+      }
       elab_file(w, t, site);
     }
   }
@@ -1036,8 +1064,12 @@ static void elab_points_walk(Compiler *c, int reg) {
   r->n = 0; r->nst = 0; r->nregion = 1;
   lr_chain_bump_gen(r);
   lr_fit(r, nt->count);
-  if (nroots > r->nsite_load) { r->site_load = sp_xrealloc(r->site_load, sizeof(int) * (size_t)nroots); r->nsite_load = nroots; }
-  for (int f = 0; f < r->nsite_load; f++) r->site_load[f] = -1;
+  if (nroots > r->nsite_load) {
+    r->site_load = sp_xrealloc(r->site_load, sizeof(int) * (size_t)nroots);
+    r->site_cut = sp_xrealloc(r->site_cut, (size_t)nroots);
+    r->nsite_load = nroots;
+  }
+  for (int f = 0; f < r->nsite_load; f++) r->site_load[f] = -1, r->site_cut[f] = 0;
   if (reg) r->walk = &w;
   elab_file(&w, 0, NULL);
   for (int f = 1; f < nroots; f++)   /* the files no load places, a region each */
@@ -10210,8 +10242,8 @@ static int lr_stmt_dominates(const LoadRecord *r, int node, LoadPoint p) {
       x = up;
     }
     /* (only a statement that runs whenever the file's top level does: not one in a branch of it, a loop or a
-       block, LrStmt.whole) */
-    int seq = sv->whole ? lr_site_seq(r, sv->file) : -1;
+       block, LrStmt.whole; nor past a require a rescue in its statement may end early, site_cut) */
+    int seq = sv->whole && !r->site_cut[sv->file] ? lr_site_seq(r, sv->file) : -1;
     sv = seq >= 0 && seq != (int)(sv - r->st) ? &r->st[seq] : NULL;
     if (sv && (sv->region < 0 || sv->list < 0)) sv = NULL;
   }
@@ -19563,7 +19595,7 @@ void elab_free(Compiler *c) {
   if (r->bnames) { lr_body_names_free(r->bnames); free(r->bnames); }
   for (int i = 0; i < r->nhdr; i++) free(r->hdr[i].leaf);
   free(r->hdr); free(r->hdr_head);
-  free(r->st); free(r->at); free(r->bits); free(r->site_load); free(r->dscope); free(r->bown); free(r->ddef); free(r->rend); free(r->rinst); free(r->rentry); free(r->rmade); free(r->ext); free(r->extix); free(r->cread); free(r->once); free(r->nb); free(r->nb_of); free(r->nbh); free(r->nbf); free(r);
+  free(r->st); free(r->at); free(r->bits); free(r->site_load); free(r->site_cut); free(r->dscope); free(r->bown); free(r->ddef); free(r->rend); free(r->rinst); free(r->rentry); free(r->rmade); free(r->ext); free(r->extix); free(r->cread); free(r->once); free(r->nb); free(r->nb_of); free(r->nbh); free(r->nbf); free(r);
   c->lrec = NULL;
 }
 

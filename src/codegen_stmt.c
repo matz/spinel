@@ -12680,7 +12680,7 @@ void emit_tail_value(Compiler *c, int node, Buf *b) {
      boxed by emit_case_expr (a nil has no C slot of its own); the method's
      slot takes it unboxed */
   int un = nt_value_unwrap(c->nt, node);
-  int uif = nt_is_cond_kind(nt_kind(c->nt, un));
+  int uif = nt_is_cond_kind(nt_kind(c->nt, un)) || nt_is_logical_op_kind(nt_kind(c->nt, un));
   int boxed = 0;
   if ((nt_kind(c->nt, node) == NK_CaseNode || (uif && repr_of(c, un).as_ty == TY_UNKNOWN)) &&
       !ty_is_unknown_or_void(g_ret_type)) {

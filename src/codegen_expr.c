@@ -1093,8 +1093,8 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
       else buf_printf(b, "(%s, %s)", ab.p, dv);
     }
     else if (ab.p && repr_of(c, un).as_ty == TY_UNKNOWN && !ty_is_untyped(res) &&
-             res != TY_VOID && (nt_is_cond_kind(nt_kind(nt, un))))
-      emit_unbox_text(c, res, ab.p, b);
+             res != TY_VOID && (nt_is_cond_kind(nt_kind(nt, un)) || nt_is_logical_op_kind(nt_kind(nt, un))))
+      emit_unbox_text(c, res, ab.p, b);   /* (an untyped if or chain is held boxed, untyped_cond_node) */
     /* a boxed arm in a typed result: a call spliced in place whose method's
        answer is held boxed (a send copy of a builtin in Ruby that two calls
        share), beside a typed sibling or a raise, is unboxed to the result */
@@ -5868,6 +5868,9 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
          result's type, `request.cookies_digest || "SHA1"` put the sp_RbVal
          in a `const char *` and read it as always truthy. */
       if (untyped_boxed_call(c, left)) { lt = TY_POLY; lboxed = 1; }
+      /* so is an untyped if or chain (untyped_cond_node): its value is held
+         boxed, and its truth is the box's, not a constant */
+      else if (untyped_cond_node(c, left)) { lt = TY_POLY; lboxed = 1; }
     }
     const char *ltxt = lunk.p ? lunk.p : "";
     /* an Integer or Float left that can be nil is held as its oint (lo);

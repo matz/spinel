@@ -2455,12 +2455,14 @@ int emit_unresolved_coerced(Compiler *c, int node, TyKind target, Buf *b) {
 }
 
 /* An if or unless (through parentheses) whose value has no C storage type
-   of its own: emit_if_expr renders it boxed (cond_value_ty) */
-static int untyped_cond_node(Compiler *c, int node) {
+   of its own: emit_if_expr renders it boxed (cond_value_ty). So is an `||`
+   or `&&` of no type (operands that only raise): emit_and_or_begin_expr
+   holds its value boxed. */
+int untyped_cond_node(Compiler *c, int node) {
   node = nt_paren_single(c->nt, node);
   if (node < 0) return 0;
   NodeKind k = nt_kind(c->nt, node);
-  if (k != NK_IfNode && k != NK_UnlessNode) return 0;
+  if (k != NK_IfNode && k != NK_UnlessNode && !nt_is_logical_op_kind(k)) return 0;
   TyKind t = repr_of(c, node).as_ty;
   return ty_is_nil_void_or_unknown(t);
 }

@@ -6161,6 +6161,7 @@ static void emit_compiler_state_method(Compiler *c, Scope *s, Buf *b) {
   ClassInfo *ci = &c->classes[s->class_id];
   const char *cn = ci->name;
   if (s->cs_synth == CG_CS_INIT) {
+    buf_puts(b, "  SP_GC_SAVE(); SP_GC_ROOT(self);\n");
     for (int i = 0; i < ci->ncs; i++) {
       const char *nm = ci->cs_names[i], *k = ci->cs_kinds[i];
       buf_printf(b, "  self->iv_%s = ", iv_c(nm));
@@ -6179,6 +6180,7 @@ static void emit_compiler_state_method(Compiler *c, Scope *s, Buf *b) {
       return;
     }
     const char *ecn = c->classes[defcls].c_name;
+    buf_puts(b, "  SP_GC_SAVE(); SP_GC_ROOT(self); SP_GC_ROOT(lv_buf);\n");
     for (int i = 0; i < ci->ncs; i++) {
       const char *nm = ci->cs_names[i], *k = ci->cs_kinds[i];
       char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", nm);

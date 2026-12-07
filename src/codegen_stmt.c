@@ -3147,8 +3147,12 @@ static int emit_obj_op_assign_rhs(Compiler *c, Scope *ms, int rhs) {
   int atmp = ++g_tmp;
   Buf rv; memset(&rv, 0, sizeof rv);
   if (pt == TY_POLY && repr_of(c, rhs).kind != RK_BOXED) emit_boxed(c, rhs, &rv);
-  else if (pt_h && (ty_is_string(repr_of(c, rhs).as_ty) || repr_of(c, rhs).as_ty == TY_NIL ||
-                    repr_of(c, rhs).kind == RK_BOXED))
+  else if (pt_h && repr_of(c, rhs).kind == RK_BOXED) {
+    Buf eb = expr_buf(c, rhs);
+    buf_printf(&rv, "sp_poly_arg_str_handle_nil(%s)", eb.p ? eb.p : "sp_box_nil()");
+    free(eb.p);
+  }
+  else if (pt_h && (ty_is_string(repr_of(c, rhs).as_ty) || repr_of(c, rhs).as_ty == TY_NIL))
     emit_strbuf_handle_of(c, rhs, &rv);
   else emit_expr(c, rhs, &rv);
   emit_indent(g_pre, g_indent);
@@ -5373,6 +5377,7 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
         buf_puts(as, "sp_pm_deconstruct_arr(");
         if (aboxed) buf_puts(as, dc.p);
         else if (ty_is_nil_or_void(art)) buf_printf(as, "(%s, sp_box_nil())", dc.p);
+        else if (repr_of_ret(c, &c->scopes[am]).handle) emit_boxed_text(c, art, dc.p, as);
         else emit_boxed_bytes_text(c, art, dc.p, as);
         buf_puts(as, ")");
       }
@@ -6704,6 +6709,7 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
           buf_puts(b, "sp_pm_deconstruct_arr(");
           if (dboxed) buf_puts(b, dc.p);
           else if (ty_is_nil_or_void(rrt)) buf_printf(b, "(%s, sp_box_nil())", dc.p);
+          else if (repr_of_ret(c, &c->scopes[dm]).handle) emit_boxed_text(c, rrt, dc.p, b);
           else emit_boxed_bytes_text(c, rrt, dc.p, b);
           buf_puts(b, ")");
         }
@@ -17208,6 +17214,8 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         if (sp_streq(k, "Poly") && !ty_is_untyped(cv_rt->type)) {
           emit_unbox_text(c, ch.r.as_ty, cgx, b);  /* typed constant from a poly tuple */
         }
+        else if (sp_streq(k, "Str") && ch.r.handle)
+          buf_printf(b, "sp_StrArray_get_e(_t%d, %dLL)", tarr, i);
         else
           buf_puts(b, cgx);
         buf_puts(b, ";\n");

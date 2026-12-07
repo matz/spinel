@@ -5698,6 +5698,16 @@ static void emit_dynamic_send_table_call(Compiler *c, int id, int rnode, int t, 
    dispatch, reached through other calls (emit_dynamic_send) */
 #define DSEND_REENTRY_MAX 1024
 
+/* Does the program define a method of the name (a def, in any class)? Its
+   method, not the builtin, is what a send of the name reaches where it does */
+static int dsend_program_defines(Compiler *c, const char *name) {
+  for (int mi = 0; mi < c->nscopes; mi++) {
+    int d = c->scopes[mi].def_node;
+    if (d >= 0 && nt_kind(c->nt, d) == NK_DefNode && c->scopes[mi].name && sp_streq(c->scopes[mi].name, name)) return 1;
+  }
+  return 0;
+}
+
 /* Dynamic `recv.send(name, args)` over a runtime name: desugar_dynamic_send
    stashed one synthesized `recv.m(args)` arm per candidate method name. Emit a
    chain `name == :m1 ? recv.m1(args) : ... : raise NoMethodError`, boxing each
@@ -5877,6 +5887,41 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     warn_unrouted_call(c, id, "a send of a send-family name by a name the run gives");
     buf_printf(b, "case %d: { sp_raise_cls(\"NotImplementedError\", \"spinel: a send of %s by a name the run gives is not supported\"); "
                   "_r%d = sp_box_nil(); break; }\n", sid, send_family_names[i], t);
+  }
+  /* a name that could change a constant the compiler took as bound once,
+     which the record does not count a send of a computed name as
+     (elab_dsend_guards_consts): remove_const, const_set and the String
+     forms of the evals, each with the arguments it takes (a splat may hold
+     them). public_send reaches neither private one, remove_const nor eval;
+     a receiver that is no Class or Module value has none but eval and
+     instance_eval; and a program's own method of the name, which a count
+     its arms do not take answers with an ArgumentError (dyn_arity_miss),
+     is the one the name reaches. */
+  if (!mo && elab_dsend_guards_consts(c)) {
+    static const struct { const char *name; int min, priv; } fin_writers[] = {
+      { "remove_const", 1, 1 }, { "const_set", 2, 0 }, { "eval", 1, 1 },
+      { "class_eval", 1, 0 }, { "module_eval", 1, 0 }, { "instance_eval", 1, 0 }, { NULL, 0, 0 } };
+    int rn = recv >= 0 ? recv : narm > 0 ? nt_ref(nt, arms[0], "receiver") : -1;
+    TyKind gt = rn >= 0 ? repr_of(c, rn).as_ty : TY_UNKNOWN;
+    int mod_ok = rn < 0 || gt == TY_CLASS || gt == TY_POLY || ty_is_unknown_or_void(gt);
+    int po = sp_streq(nt_str(nt, id, "name"), "public_send"), splat = (int)nt_int(nt, id, "dsend_splat_name", 0);
+    for (int j = 0; j < argc && !splat; j++) {
+      NodeKind k = nt_kind(nt, argv[j]);
+      splat = k == NK_SplatNode || k == NK_ForwardingArgumentsNode;
+    }
+    for (int i = 0; fin_writers[i].name; i++) {
+      if (po && fin_writers[i].priv) continue;
+      if (!mod_ok && !sp_streq(fin_writers[i].name, "eval") && !sp_streq(fin_writers[i].name, "instance_eval")) continue;
+      if (dsend_program_defines(c, fin_writers[i].name)) continue;
+      if (!splat && argc - 1 < fin_writers[i].min) continue;
+      int sid = comp_sym_intern(c, fin_writers[i].name), dup = 0;
+      for (int q = 0; q < nseen && !dup; q++) dup = seen[q] == sid;
+      if (dup) continue;
+      buf_printf(b, "case %d: { sp_raise_cls(\"NotImplementedError\", \"spinel: a constant compiled as bound once is changed through a "
+                    "computed-name send of %s\"); _r%d = sp_box_nil(); break; }\n", sid, fin_writers[i].name, t);
+      seen = sp_xrealloc(seen, sizeof(int) * (size_t)(nseen + narm + 8));
+      seen[nseen++] = sid;
+    }
   }
   if (!mo) emit_dynamic_send_arity_cases(c, id, recv_held || !dsr ? recv : nt_ref(nt, arms[0], "receiver"), t, seen, nseen, dt, b);
   free(seen);

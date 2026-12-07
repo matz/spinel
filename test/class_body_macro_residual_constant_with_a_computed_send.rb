@@ -1,8 +1,10 @@
 # A class-body macro's residual reads a constant (`Lib::HasMany`) in a
 # program that also sends a computed name (`send(name)` on another class).
-# Spinel's dispatch of a computed name reaches no remove_const, const_set
-# or autoload, so the send leaves the constant bound once and the residual
-# is written into the class body as is.
+# A send of one argument reaches no const_set or autoload, and where it
+# reaches remove_const or an eval of a String it raises NotImplementedError
+# (class_body_macro_residual_constant_computed_send_guard), so the send
+# leaves the constant bound once and the residual is written into the class
+# body as is.
 module Lib
   HasMany = Struct.new(:name)
   module Macros

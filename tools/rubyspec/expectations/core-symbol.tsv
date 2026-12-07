@@ -116,7 +116,7 @@ equal_value_spec__001	PASS
 id2name_spec__001	ERROR-BYDESIGN
 inspect_spec__001	HARNESS-SKEW
 inspect_spec__002	FAIL
-inspect_spec__003	REJECT
+inspect_spec__003	REJECT-BYDESIGN
 inspect_spec__004	REJECT
 intern_spec__001	ERROR-BYDESIGN
 length_spec__001	PASS

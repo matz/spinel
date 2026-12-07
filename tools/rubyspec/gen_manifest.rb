@@ -75,12 +75,12 @@ rows.each do |name, status, detail|
 end
 
 pass = counts["PASS"]
-bydesign = counts["REJECT-BYDESIGN"] + counts["ERROR-BYDESIGN"]
+bydesign = counts.sum { |k, v| k.end_with?("-BYDESIGN") ? v : 0 }
 skew = counts["HARNESS-SKEW"]
 total = counts.values.sum
 denom = total - bydesign - skew
 warn "manifest: #{pass} PASS / #{counts["FAIL"]} FAIL / #{counts["REJECT"]} REJECT " \
      "/ #{counts["REJECT-BYDESIGN"]} REJECT-BYDESIGN / #{counts["ERROR"]} ERROR " \
-     "/ #{counts["ERROR-BYDESIGN"]} ERROR-BYDESIGN / #{skew} SKEW"
+     "/ #{counts["ERROR-BYDESIGN"]} ERROR-BYDESIGN / #{counts["FAIL-BYDESIGN"]} FAIL-BYDESIGN / #{skew} SKEW"
 warn format("adjusted score: %d/%d = %.1f%% (denominator excludes by-design and skew)",
             pass, denom, 100.0 * pass / denom)

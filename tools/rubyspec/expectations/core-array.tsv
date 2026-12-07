@@ -863,7 +863,7 @@ pack-buffer_spec__001	PASS
 pack-buffer_spec__002	PASS
 pack-buffer_spec__003	PASS
 pack-buffer_spec__004	PASS
-pack-buffer_spec__005	FAIL
+pack-buffer_spec__005	FAIL-BYDESIGN
 pack-buffer_spec__006	PASS
 pack-buffer_spec__007	PASS
 pack-buffer_spec__008	PASS

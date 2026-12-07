@@ -1826,6 +1826,11 @@ static int array_elems_foreign(Compiler *c, int ex, TyKind elem) {
   return ty_is_array(at) && elem_is_foreign(ty_array_elem(at), elem);
 }
 static int push_arg_foreign(Compiler *c, int node, TyKind elem) {
+  /* an empty container (`{}`, `[]`) has no kind of its own yet, but it is
+     an Array or a Hash: never an element of an Array of scalars */
+  if (nt_kind(c->nt, node) != NK_SplatNode && (elem == TY_INT || elem == TY_FLOAT || elem == TY_STRING || elem == TY_SYMBOL) &&
+      push_elem_ty(c, node) == TY_POLY && node_is_empty_container(c, node))
+    return 1;
   if (nt_kind(c->nt, node) != NK_SplatNode) return elem_is_foreign(push_elem_ty(c, node), elem);
   return array_elems_foreign(c, nt_ref(c->nt, node, "expression"), elem);
 }

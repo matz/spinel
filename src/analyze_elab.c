@@ -10990,6 +10990,10 @@ int elab_cmethod_stops_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   lr_memo_init(&memo);
   int res = 0;
   for (int d = 0; cls >= 0 && d <= lr_chain_bound(c); d++) {
+    /* (on the singleton's linearized chain alone: the graph walk lr_search_one_m falls back to without one reads a
+       module two extends share in each one's place, so an undef in it would stop the walk ahead of a sibling's
+       method, which CRuby's single placement of the module meets first) */
+    if (!lr_chain_at(c, cls, 1, p, 0)) break;
     const LrDef *v = NULL;
     int unsure = 0, o = lr_search_one_m(c, cls, 1, name, -1, p, 0, 0, &v, d, &unsure, LR_MIXIN_STOPS, &memo);
     if (unsure || o != ELAB_NO) { res = !unsure && o == LR_STOP && v && v->kind == LR_UNDEF; break; }

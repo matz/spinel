@@ -9,3 +9,7 @@ NoMethodError hi
 [:kid, :hi]
 NoMethodError hi
 :new
+[:bare, :hi]
+[:bare, :hi]
+NameError
+:shared_a

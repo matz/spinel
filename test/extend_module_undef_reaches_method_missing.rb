@@ -90,3 +90,48 @@ module Lz
   def hi = :new
 end
 p lz.first
+
+# A bare call in the class's body after the module's undef reaches the
+# class's hook; with no hook, a variable-like call raises NameError.
+module Bare
+  def hi = :old
+  undef hi
+end
+class BareC
+  extend Bare
+  def self.method_missing(n, *) = [:bare, n]
+  p hi()
+  p hi
+end
+class BareD
+  extend Bare
+  begin
+    hi
+  rescue NameError => e
+    p e.class
+  end
+end
+
+# A module both extended modules include stands once, after the later one's
+# own: the method of the earlier extend answers ahead of its undef.
+module SharedX
+  def hi = :old
+  undef hi
+end
+module SharedA
+  include SharedX
+  def hi = :shared_a
+end
+module SharedY; end
+module SharedB
+  include SharedY
+  include SharedX
+end
+module SharedQ; end
+class SharedC
+  extend SharedA
+  extend SharedB
+  def self.method_missing(*) = :missing
+end
+p SharedC.hi
+SharedC.extend SharedQ

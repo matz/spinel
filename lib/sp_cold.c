@@ -74,8 +74,9 @@ extern int sp_gc_rem_peak;   /* lib/sp_gc.c: high-water mark of the remembered s
 
 /* printf into a fresh heap string: the error-message and interpolation
    formatter every runtime TU and the generated program call. */
-const char*sp_sprintf(const char*fmt,...){char _sp_tmp[4096];va_list ap;va_start(ap,fmt);int _sp_n=vsnprintf(_sp_tmp,sizeof(_sp_tmp),fmt,ap);va_end(ap);if(_sp_n<0)_sp_n=0;char*b=sp_str_alloc((size_t)_sp_n);if(_sp_n<(int)sizeof(_sp_tmp)){memcpy(b,_sp_tmp,(size_t)_sp_n);}
-else{/* result didn't fit the stack temp; re-render at full width (sp_str_alloc gives _sp_n bytes + NUL) so long string interpolations aren't truncated. re-arm the va_list rather than va_copy so the common fast path pays nothing */va_start(ap,fmt);vsnprintf(b,(size_t)_sp_n+1,fmt,ap);va_end(ap);}return b;}
+const char*sp_sprintf(const char*fmt,...){char _sp_tmp[256];char*src=_sp_tmp;char*big=NULL;va_list ap;va_start(ap,fmt);int _sp_n=vsnprintf(_sp_tmp,sizeof(_sp_tmp),fmt,ap);va_end(ap);if(_sp_n<0)_sp_n=0;
+if(_sp_n>=(int)sizeof(_sp_tmp)){/* result didn't fit the stack temp; re-render at full width into a heap buffer, before sp_str_alloc can collect, so long string interpolations aren't truncated. re-arm the va_list rather than va_copy so the common fast path pays nothing */big=(char*)malloc((size_t)_sp_n+1);if(!big)sp_oom_die();va_start(ap,fmt);vsnprintf(big,(size_t)_sp_n+1,fmt,ap);va_end(ap);src=big;}
+char*b=sp_str_alloc((size_t)_sp_n);memcpy(b,src,(size_t)_sp_n);free(big);return b;}
 
 /* Integer#% / Kernel#format "%b"/"%B"/"%o"/"%x"/"%X": non-decimal formatting
    with Ruby's flag, width, precision, and two's-complement-for-negative rules.
@@ -290,106 +291,138 @@ static const char *sp_file_tilde_home(const char *p, const char **rest) {
 #endif
 }
 
+/* The path helpers keep no PATH_MAX-sized array on the C stack. getcwd
+   into a fresh malloc'd buffer, "" when it fails. */
+static char *sp_file_getcwd(void) {
+  char *buf = (char *)malloc(4096);
+  if (!buf) sp_oom_die();
+  if (!getcwd(buf, 4096)) buf[0] = 0;
+  return buf;
+}
+/* parts[0..n-1], the NULLs left out, joined into a fresh malloc'd string */
+static char *sp_file_path_cat(const char *const *parts, int n) {
+  size_t len = 0, o = 0;
+  for (int i = 0; i < n; i++) if (parts[i]) len += strlen(parts[i]);
+  char *s = (char *)malloc(len + 1);
+  if (!s) sp_oom_die();
+  for (int i = 0; i < n; i++) {
+    if (!parts[i]) continue;
+    size_t l = strlen(parts[i]);
+    memcpy(s + o, parts[i], l);
+    o += l;
+  }
+  s[o] = 0;
+  return s;
+}
+#if defined(_WIN32)
+/* a malloc'd copy of s with its backslashes as slashes; NULL for NULL */
+static char *sp_file_slashes(const char *s) {
+  if (!s) return NULL;
+  const char *parts[1] = { s };
+  char *t = sp_file_path_cat(parts, 1);
+  for (char *c = t; *c; c++) if (*c == '\\') *c = '/';
+  return t;
+}
+#endif
+
 /* File.expand_path(path[, base]): absolute, `.`/`..`/`//`-normalized path.
    Depends only on sp_alloc.h + libc; no program-generated symbols. */
 const char *sp_file_expand_path(const char *path, const char *base) { sp_file_path_nil(path);
-  char raw[8192];
-  char cwd[4096];
   const char *home = getenv("HOME");
 #if defined(_WIN32)
   /* Windows: a backslash separates too, and the answer spells it as a
-     slash, as CRuby's does; the home is %USERPROFILE% when HOME is unset */
-  char pbuf[4096], bbuf[4096], hbuf[4096];
+     slash, as CRuby's does; the home is %USERPROFILE% when HOME is unset.
+     Nothing below raises on Windows, so the copies are freed at the end. */
   if (!home) home = getenv("USERPROFILE");
-  if (home) { snprintf(hbuf, sizeof hbuf, "%s", home); for (char *c = hbuf; *c; c++) if (*c == '\\') *c = '/'; home = hbuf; }
-  if (path) { snprintf(pbuf, sizeof pbuf, "%s", path); for (char *c = pbuf; *c; c++) if (*c == '\\') *c = '/'; path = pbuf; }
-  if (base) { snprintf(bbuf, sizeof bbuf, "%s", base); for (char *c = bbuf; *c; c++) if (*c == '\\') *c = '/'; base = bbuf; }
+  char *hbuf = sp_file_slashes(home), *pbuf = sp_file_slashes(path), *bbuf = sp_file_slashes(base);
+  if (hbuf) home = hbuf;
+  if (pbuf) path = pbuf;
+  if (bbuf) base = bbuf;
 #endif
   if (!home) home = "";
   if (!path) path = "";
 
-  /* The `%.4000s` precision caps each component so the compiler can
-     prove the combined output (<= 8001) fits in the 8192 buffer -- this
-     silences -Wformat-truncation (an error under the test harness's
-     -Werror). 4000 chars/component is well past PATH_MAX, so real paths
-     never truncate. */
+  /* raw, the path made absolute before it is normalized, is the parts
+     joined. A ~user is looked up, and may raise, before anything is
+     allocated. */
+  const char *parts[5] = { NULL, NULL, NULL, NULL, NULL };
+  char *cwd = NULL;
   const char *urest, *uhome = sp_file_tilde_home(path, &urest);
   if (uhome) {   /* ~user */
-    snprintf(raw, sizeof(raw), "%.4000s%.4000s", uhome, urest);
+    parts[0] = uhome; parts[1] = urest;
   }
   else if (path[0] == '~' && (path[1] == '\0' || path[1] == '/')) {
-    snprintf(raw, sizeof(raw), "%.4000s%.4000s", home, path + 1);
+    parts[0] = home; parts[1] = path + 1;
   }
 #if defined(_WIN32)
   else if (sp_file_path_root_len(path)) {   /* "/", or a drive's "C:/" */
 #else
   else if (path[0] == '/') {
 #endif
-    snprintf(raw, sizeof(raw), "%.4000s", path);
+    parts[0] = path;
   }
   else {
-    char basebuf[8192];
-    const char *b;
     if (base && base[0]) {
       const char *brest, *bhome = sp_file_tilde_home(base, &brest);
       if (bhome) {   /* ~user */
-        snprintf(basebuf, sizeof(basebuf), "%.4000s%.4000s", bhome, brest);
-        b = basebuf;
+        parts[0] = bhome; parts[1] = brest;
       }
       else if (base[0] == '~' && (base[1] == '\0' || base[1] == '/')) {
-        snprintf(basebuf, sizeof(basebuf), "%.4000s%.4000s", home, base + 1);
-        b = basebuf;
+        parts[0] = home; parts[1] = base + 1;
       }
 #if defined(_WIN32)
       else if (sp_file_path_root_len(base)) {
 #else
       else if (base[0] == '/') {
 #endif
-        b = base;
+        parts[0] = base;
       }
       else {
-        if (!getcwd(cwd, sizeof(cwd))) cwd[0] = 0;
-        snprintf(basebuf, sizeof(basebuf), "%.4000s/%.4000s", cwd, base);
-        b = basebuf;
+        cwd = sp_file_getcwd();
+        parts[0] = cwd; parts[1] = "/"; parts[2] = base;
       }
     }
     else {
-      if (!getcwd(cwd, sizeof(cwd))) cwd[0] = 0;
-      b = cwd;
+      cwd = sp_file_getcwd();
+      parts[0] = cwd;
     }
-    snprintf(raw, sizeof(raw), "%.4000s/%.4000s", b, path);
+    parts[3] = "/"; parts[4] = path;
   }
+  char *raw = sp_file_path_cat(parts, 5);
+  free(cwd);
 
-  /* Normalize: walk segments, collapsing `.`/`..`/`//`. seg_start[k]
-     records the output length to roll back to when a `..` pops the
-     k-th kept segment. */
 #if defined(_WIN32)
   /* "/x" is the current drive's: Windows has no root above the drives */
   if (raw[0] == '/' && raw[1] != '/') {
-    char drv[4096];
-    if (getcwd(drv, sizeof drv) && sp_file_path_root_len(drv) == 3) {
-      char t[8192];
-      snprintf(t, sizeof t, "%c:%.8000s", drv[0], raw);
-      snprintf(raw, sizeof raw, "%s", t);
+    char *drv = sp_file_getcwd();
+    if (sp_file_path_root_len(drv) == 3) {
+      char d[3] = { drv[0], ':', 0 };
+      const char *dp[2] = { d, raw };
+      char *t = sp_file_path_cat(dp, 2);
+      free(raw);
+      raw = t;
     }
+    free(drv);
   }
 #endif
+
+  /* Normalize: walk segments, collapsing `.`/`..`/`//`. A `..` cuts the
+     output back to where the last kept segment began: its '/', or the
+     root's end. */
   size_t rawlen = strlen(raw);
   char *out = sp_str_alloc(rawlen + 1);
-  size_t seg_start[1024];
-  int nseg = 0;
   size_t olen = 0;
 #if defined(_WIN32)
   /* a drive's root ("C:/") as it is, then the segments */
   size_t rootn = sp_file_path_root_len(raw);
   if (rootn > 1) { memcpy(out, raw, rootn - 1); olen = rootn - 1; }
   out[olen++] = '/';
-  size_t root_end = olen;
   const char *p = raw + rootn;
 #else
   out[olen++] = '/';
   const char *p = raw;
 #endif
+  size_t root_end = olen;
   while (*p) {
     if (*p == '/') { p++; continue; }
     const char *q = p;
@@ -399,38 +432,41 @@ const char *sp_file_expand_path(const char *path, const char *base) { sp_file_pa
       /* current dir -- skip */
     }
     else if (slen == 2 && p[0] == '.' && p[1] == '.') {
-      if (nseg > 0) { nseg--; olen = seg_start[nseg]; }
+      while (olen > root_end && out[olen - 1] != '/') olen--;
+      if (olen > root_end) olen--;
     }
     else {
-      size_t mark = olen;
-#if defined(_WIN32)
       if (olen > root_end) out[olen++] = '/';
-#else
-      if (olen > 1) out[olen++] = '/';
-#endif
       memcpy(out + olen, p, slen);
       olen += slen;
-      if (nseg < 1024) seg_start[nseg++] = mark;
     }
     p = q;
   }
   out[olen] = 0;
   sp_str_set_len(out, olen);
+  free(raw);
+#if defined(_WIN32)
+  free(hbuf); free(pbuf); free(bbuf);
+#endif
   return out;
 }
 
 /* File.readlink(path): the symlink target as a fresh spinel string (#3005) */
 const char *sp_file_readlink(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
-  char buf[4096];
-  ssize_t n = readlink(path ? path : "", buf, sizeof(buf) - 1);
+  char *buf = (char *)malloc(4096);
+  if (!buf) sp_oom_die();
+  ssize_t n = readlink(path ? path : "", buf, 4096 - 1);
   if (n < 0) {
-    sp_raise_cls(errno == ENOENT ? "Errno::ENOENT" :
-                 errno == EINVAL ? "Errno::EINVAL" : "SystemCallError",
-                 sp_sprintf("%s @ readlink - %s", strerror(errno), path ? path : ""));
+    int e = errno;
+    free(buf);
+    sp_raise_cls(e == ENOENT ? "Errno::ENOENT" :
+                 e == EINVAL ? "Errno::EINVAL" : "SystemCallError",
+                 sp_sprintf("%s @ readlink - %s", strerror(e), path ? path : ""));
     return "";
   }
   char *out = sp_str_alloc((size_t)n + 1);
   memcpy(out, buf, (size_t)n);
+  free(buf);
   out[n] = 0;
   sp_str_set_len(out, (size_t)n);
   if (sp_enc_default_ext_bin) sp_str_mark_binary(out);
@@ -4244,11 +4280,12 @@ const char *sp_file_dirname(const char *path) {SP_GC_ROOT_STR(path); sp_file_pat
   return buf;
 }
 const char *sp_dir_pwd(void) {
-  char tmp[4096];
-  if (!getcwd(tmp, sizeof(tmp))) { return sp_str_empty; }
+  char *tmp = sp_file_getcwd();
+  if (!tmp[0]) { free(tmp); return sp_str_empty; }
   size_t n = strlen(tmp);
   char *buf = sp_str_alloc(n);
   memcpy(buf, tmp, n + 1);
+  free(tmp);
   if (sp_enc_default_ext_bin) sp_str_mark_binary(buf);
   return buf;
 }

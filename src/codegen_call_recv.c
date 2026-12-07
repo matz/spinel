@@ -5879,7 +5879,8 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
       buf_puts(b, "))");
       return 1;
     }
-    if (!nested && sp_streq(name, "clear") && argc == 0) {
+    /* clear hands out no element: one function for any row kind */
+    if (sp_streq(name, "clear") && argc == 0) {
       buf_printf(b, "sp_PtrArray_clear(%s", nil_ok ? "" : "(sp_PtrArray *)sp_nil_recv_named(");
       emit_expr(c, recv, b);
       buf_puts(b, nil_ok ? ")" : ", \"clear\"))");

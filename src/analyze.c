@@ -22249,10 +22249,10 @@ static int oa_component_narrows(Compiler *c, const OAS *s) {
       ((s->row_iter & 24) || (s->row_iter && s->cls >= 0 && an_class_includes_enumerable(c, s->cls))))
     return 0;
   /* a nested scalar array: the codegen supports index/push/[]=/length/
-     first/last but not the boxed sort/min/max comparators yet, so a
+     first/last/clear but not the boxed sort/min/max comparators yet, so a
      component that used those (needs_cmp) stays on the poly path for now,
-     and so does one that used pop, shift, delete_at, clear, a search or a
-     filter (removes).
+     and so does one that used pop, shift, delete_at, a search or a filter
+     (removes).
      A boxed element stored as a row stays there too: an object element
      is unboxed with a class check, but a row is taken as a bare pointer,
      and a boxed poly array read back through the table as an
@@ -22677,15 +22677,19 @@ static void oa_recv_use(Compiler *c, OAS *sl, int S, int id, int recv, const int
          an element no slot sees */
       if (!(id < nc && value_ok[id])) sl[S].alive = 0;
     }
+    /* clear hands out no element, so it has an emitter for any slot,
+       a table of rows too (sp_PtrArray_clear). It answers the array, so
+       like an append it must land in a modeled consumer. */
+    else if (name && sp_streq(name, "clear") && argc == 0) {
+      if (!(id < nc && value_ok[id])) sl[S].alive = 0;
+    }
     /* the removals, sample and the searches have emitters for an object
-       array only (the removes bit, checked at component resolution). clear
-       answers the array, so like an append it must land in a modeled
-       consumer, and the emitter reads delete_at's index as a C integer. */
+       array only (the removes bit, checked at component resolution), and
+       the emitter reads delete_at's index as a C integer. */
     else if (name && (sp_streq(name, "pop") || sp_streq(name, "shift") ||
-                      sp_streq(name, "clear") || sp_streq(name, "delete_at") ||
+                      sp_streq(name, "delete_at") ||
                       sp_streq(name, "sample") || oa_search_name(name))) {
       sl[S].removes = 1;
-      if (sp_streq(name, "clear") && !(id < nc && value_ok[id])) sl[S].alive = 0;
       /* (a boxed index too, which the emitter takes as an Integer the way
          every index is taken: --int-overflow=promote boxes the Integer
          locals after the fixpoint and runs the pass again, and a slot

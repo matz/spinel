@@ -57,16 +57,52 @@ typedef struct {
 sp_unwind_state sp_unwind_pause(void);
 void sp_unwind_restore(const sp_unwind_state *state);
 
+/* Per-frame snapshots stored contiguously in sp_exc_ctx_t so each handler
+   stack grows and frees with a single allocation instead of parallel arrays. */
+typedef struct {
+  jmp_buf jb;
+  const char *msg;
+  const char *cls;
+  void *obj;
+  int recur_mark;                    /* walk-path depth (sp_poly_recur_mark) */
+  int root_mark;                     /* GC-root watermark (sp_exc_rootmark) */
+  int rescue_mark;                   /* rescue-stack watermark (sp_rescue_mark) */
+#ifdef SP_CEXT
+  sp_cext_arena_mark cext_mark;      /* C-ext arena mark (sp_exc_cextmark) */
+#endif
+} sp_exc_saved_frame;
+
+typedef struct {
+  jmp_buf jb;
+  const char *tag;
+  sp_RbVal val;
+  int exc_top;
+  int recur_mark;                    /* walk-path depth (sp_catch_recur_mark) */
+  int root_mark;                     /* GC-root watermark (sp_catch_rootmark) */
+  unsigned char tag_kind;
+} sp_catch_saved_frame;
+
+typedef struct {
+  jmp_buf jb;
+  sp_RbVal val;
+  sp_int serial;
+  int exc_top;
+  int recur_mark;                    /* walk-path depth (sp_brk_recur_mark) */
+} sp_brk_saved_frame;
+
 /* The live prefix of every handler array, saved into the outgoing fiber's
-   context and loaded from the incoming one's at each switch. */
+   context and loaded from the incoming one's at each switch. The GC-root and
+   rescue-stack watermarks travel in each saved frame: without travelling with
+   the context a green thread that parked inside a begin and resumed after
+   another fiber's arm sat at the same index restored the OTHER fiber's
+   watermark, leaving a raise's dead root on the list (#4546). */
 typedef struct {
 #ifdef SP_CEXT
-  sp_cext_arena_mark *cext_marks;
   sp_cext_arena_context cext_arena;
 #endif
-  jmp_buf *es; const char **em; const char **ec; void **eo; int en, ecap;
-  jmp_buf *cs; const char **ct; unsigned char *ctk; sp_RbVal *cv; int *cet;  int cn, ccap;
-  jmp_buf *bs; sp_RbVal *bv; sp_int *bser; int *bet;     int bn, bcap;  /* break scopes */
+  sp_exc_saved_frame *ef;   int en, ecap;
+  sp_catch_saved_frame *cf; int cn, ccap;
+  sp_brk_saved_frame *bf;   int bn, bcap;  /* break scopes */
   sp_proc_home *prhead;  /* this fiber's proc-return chain head (nodes on its C stack) */
   int uk, ut, ue; sp_proc_home *uh;  /* transient unwind state (in flight only while running ensures) */
   void **shand; int rn, rcap;        /* sp_exc_handling prefix [0..sp_rescue_sp) */
@@ -75,16 +111,6 @@ typedef struct {
   void *icause;                      /* sp_inflight_cause: the exception an ensure body runs for */
   int mmw;                           /* sp_exc_mm_why */
   sp_poly_recur_frame *rrf; int rrn, rrcap;  /* sp_poly_recur_stack prefix [0..sp_poly_recur_top) */
-  int *rrem, *rrcm, *rrbm;           /* the walk-path marks of the exception, catch and break arms */
-  int *erm, *ersm, *crm;             /* the GC-root and rescue-stack watermarks of the exception
-                                        arms and the GC-root watermark of the catch arms: what a
-                                        handler restores sp_gc_nroots / sp_rescue_sp to. They are
-                                        per worker like the arms, so without travelling with the
-                                        context a green thread that parked inside a begin and
-                                        resumed after another fiber's arm sat at the same index
-                                        restored the OTHER fiber's watermark: a raise's dead root
-                                        stayed on the list and the next collection read a stack
-                                        slot that was no longer a string (#4546) */
   int live;                          /* 1 from sp_exc_ctx_load until the next sp_exc_ctx_save:
                                         the fiber is running and its handler state lives in
                                         the worker's globals, so what is here is a stale copy

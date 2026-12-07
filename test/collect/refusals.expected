@@ -302,16 +302,6 @@ spinel: 1 refusal, nothing written
 == test/reject/body_definer_object_frame_sclass_def.rb [promote] rc=1
 spinel: test/reject/body_definer_object_frame_sclass_def.rb:17: unsupported call: node N (CallNode `private_class_method`) recv=-/ty-1 argc=1 arg0ty7
 spinel: 1 refusal, nothing written
-== test/reject/body_extend_attr_overlap.rb [default] rc=1
-spinel: test/reject/body_extend_attr_overlap.rb:14: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
-spinel: test/reject/body_extend_attr_overlap.rb:18: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
-spinel: test/reject/body_extend_attr_overlap.rb:24: undefined method 'x' for a Class: no class in the program defines a class method 'x' (NoMethodError)
-spinel: 3 refusals, nothing written
-== test/reject/body_extend_attr_overlap.rb [promote] rc=1
-spinel: test/reject/body_extend_attr_overlap.rb:14: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
-spinel: test/reject/body_extend_attr_overlap.rb:18: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
-spinel: test/reject/body_extend_attr_overlap.rb:24: undefined method 'x' for a Class: no class in the program defines a class method 'x' (NoMethodError)
-spinel: 3 refusals, nothing written
 == test/reject/body_word_unrecorded_include_reach.rb [default] rc=1
 spinel: test/reject/body_word_unrecorded_include_reach.rb:29: undefined method 'nm' for a Class: no class in the program defines a class method 'nm' (NoMethodError)
 spinel: 1 refusal, nothing written

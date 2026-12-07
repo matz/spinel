@@ -1836,6 +1836,19 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
 /* Link the emitted C file into a native/WASI binary (or emit --print-build
    ingredients / --incremental unit directory), and run it in -E mode. Takes
    ownership of csrc. */
+static int paths_refer_same_file(const char *a, const char *b) {
+  if (!a || !b) return 0;
+#if !defined(_WIN32)
+  struct stat sa, sb;
+  if (stat(a, &sa) == 0 && stat(b, &sb) == 0)
+    return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+#endif
+  char *ra = realpath(a, NULL), *rb = realpath(b, NULL);
+  int same = ra && rb && strcmp(ra, rb) == 0;
+  free(ra); free(rb);
+  return same;
+}
+
 static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_define,
                           const char *cc_width_flag, int target_i386, const char *basename,
                           const char *c_path, int c_is_temp, char *csrc) {
@@ -1910,6 +1923,12 @@ ready_to_link:;
   }
   else {
     snprintf(bin_path, sizeof bin_path, "%s%s", o->output ? o->output : basename, o->output ? "" : o->target_em ? ".js" : o->target_wasi ? ".wasm" : EXE_SUFFIX);
+    if (!o->eval_used && !o->output && !o->print_build && !(o->c_only && inc_flags.on) &&
+        paths_refer_same_file(o->source, bin_path)) {
+      fprintf(stderr, "spinel: default output '%s' would overwrite source '%s' (use -o to specify an output path)\n",
+              bin_path, o->source);
+      goto fail_early;
+    }
   }
 
   Str cmd = {0};
@@ -1994,19 +2013,6 @@ ready_to_link:;
   remove(bin_path);
   if (WIFEXITED(run_rc)) return WEXITSTATUS(run_rc);
   return run_rc ? 1 : 0;
-}
-
-static int paths_refer_same_file(const char *a, const char *b) {
-  if (!a || !b) return 0;
-#if !defined(_WIN32)
-  struct stat sa, sb;
-  if (stat(a, &sa) == 0 && stat(b, &sb) == 0)
-    return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
-#endif
-  char *ra = realpath(a, NULL), *rb = realpath(b, NULL);
-  int same = ra && rb && strcmp(ra, rb) == 0;
-  free(ra); free(rb);
-  return same;
 }
 
 static char g_eval_cleanup_path[4096];
@@ -2098,20 +2104,6 @@ int main(int argc, char **argv) {
     basename[sizeof basename - 1] = '\0';
     size_t bl = strlen(basename);
     if (bl > 3 && strcmp(basename + bl - 3, ".rb") == 0) basename[bl - 3] = '\0';
-  }
-
-  /* Refuse a default build whose output path would overwrite the source file
-     (e.g., extensionless sources or non-.rb names like `foo.rb_v2`). */
-  if (!o.eval_used && !o.output && !o.run_mode && !o.c_only && !o.stdout_mode &&
-      !o.dump_ast && !o.emit_rbs && !o.emit_types && !o.emit_symbol_map && !o.print_build) {
-    char def_out[1040];
-    snprintf(def_out, sizeof def_out, "%s%s", basename,
-             o.target_em ? ".js" : o.target_wasi ? ".wasm" : EXE_SUFFIX);
-    if (paths_refer_same_file(o.source, def_out)) {
-      fprintf(stderr, "spinel: default output '%s' would overwrite source '%s' (use -o to specify an output path)\n",
-              def_out, o.source);
-      return 1;
-    }
   }
 
   if (extract_rbs_seeds(argv[0], o.rbs_dir)) return 1;

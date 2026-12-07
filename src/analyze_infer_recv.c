@@ -541,6 +541,8 @@ int infer_hash_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         int bbody = nt_ref(nt, blk, "body");
         int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
         TyKind bvt = bn > 0 ? infer_type(c, bb[bn - 1]) : vt;
+        /* (with every `next`'s value, which the block answers as well) */
+        if (bn > 0 && bvt != TY_UNKNOWN) bvt = block_value_join_ty(c, bbody, bvt);
         if (bvt != vt) { *out = TY_POLY; return 1; }
       }
       { *out = vt; return 1; }
@@ -1264,6 +1266,8 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         int fb = nt_ref(nt, fblk, "body");
         int fn = 0; const int *fbb = fb >= 0 ? nt_arr(nt, fb, "body", &fn) : NULL;
         TyKind bt = fn > 0 ? infer_type(c, fbb[fn - 1]) : TY_NIL;
+        /* (with every `next`'s value, which the block answers as well) */
+        if (bt != TY_UNKNOWN && fb >= 0) bt = block_value_join_ty(c, fb, bt);
         { *out = (bt == TY_UNKNOWN || bt == et) ? et : TY_POLY; return 1; }
       }
       { *out = et; return 1; }

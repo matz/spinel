@@ -21336,6 +21336,21 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
       char own[128];
       if (cplan_unrouted(c, id, own, sizeof own, NULL) == CU_RAISES) return 0;
     }
+    /* A Rational with an operand that is no number (`1r / "x"`, `r + nil`):
+       CRuby's coerce fails with a TypeError naming the operand, nil, true,
+       false and a Symbol as themselves and the rest by their class */
+    if (recv >= 0 && rt == TY_RATIONAL && argc == 1 &&
+        (sp_streq(name, "+") || sp_streq(name, "-") || sp_streq(name, "*") ||
+         sp_streq(name, "/") || sp_streq(name, "%") || sp_streq(name, "**")) &&
+        (a0 == TY_STRING || a0 == TY_SYMBOL || a0 == TY_NIL || a0 == TY_BOOL ||
+         ty_is_array(a0) || a0 == TY_POLY_ARRAY || ty_is_hash(a0))) {
+      const char *dv = default_value_from_compiler(c, repr_of(c, id).as_ty);
+      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
+      buf_puts(b, "); sp_RbVal _cf = "); emit_boxed(c, argv[0], b);
+      buf_puts(b, "; sp_raise_cls(\"TypeError\", sp_sprintf(\"%s can't be coerced into Rational\", sp_cmperr_desc(_cf))); ");
+      buf_printf(b, "%s; })", dv ? dv : "0");
+      return 1;
+    }
     unsupported(c, id, "arithmetic");
   }
   return 0;
@@ -25722,7 +25737,7 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
     int nc; const int *nv = nt_call_args(nt, id, &nc);
     TyKind nrt = nr >= 0 ? repr_of(c, nr).as_ty : TY_UNKNOWN;
     if (nr >= 0 && nn && nc >= 1 && nv &&
-        (ty_is_numeric(nrt)) &&
+        (ty_is_numeric(nrt) || nrt == TY_RATIONAL) &&
         !user_defines_or_reads(c, nn)) {
       /* gcd / lcm raise their own "not an integer" TypeError already. */
       static const char *const NUMM[] = {
@@ -25760,6 +25775,10 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
       int nil_arg = off >= 0 && offk == NK_NilNode;
       int bad_arg = off >= 0 && offk != NK_NilNode;
       if (hit && sp_streq(nn, "coerce")) hit = 0;   /* see below: Float() owns these errors */
+      /* Rational#clamp compares its two bounds first, so a bad min fails
+         against the max ("comparison of String with 2 failed"): the run-time
+         comparison says it, not this check */
+      if (hit && nrt == TY_RATIONAL && sp_streq(nn, "clamp")) hit = 0;
       if (hit && sp_streq(nn, "pow") && nc == 2 && nrt == TY_INT) hit = 0;
       if (hit && (nil_arg || bad_arg)) {
         /* #between? / #clamp compare rather than coerce, and CRuby's failed
@@ -25787,7 +25806,7 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
           offk == NK_StringNode ? "String" : offk == NK_SymbolNode ? "Symbol" :
           offk == NK_ArrayNode ? "Array" : offk == NK_KeywordHashNode ? "Hash" : offk == NK_TrueNode ? "true" :
           offk == NK_FalseNode ? "false" : "nil";
-        const char *cn = nrt == TY_FLOAT ? "Float" : "Integer";
+        const char *cn = ncls;
         TyKind rty = repr_of(c, id).as_ty;
         const char *dv = default_value_from_compiler(c, rty);
         int defer_lazy = cmpform && rty == TY_ENUMERATOR &&
@@ -25800,7 +25819,18 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
           /* CRuby names the operand: a class for a String/Array, the value
              itself for nil/true/false, the inspect form for a Symbol */
           const char *raiser = defer_lazy ? "sp_enum_raise_lazy" : "sp_raise_cls";
-          if (offk == NK_SymbolNode && nt_str(nt, off, "value"))
+          /* Float#step reads its limit through Float(), so CRuby's error is
+             the conversion's TypeError, not a comparison's */
+          const char *fconv = NULL;
+          if (nrt == TY_FLOAT && sp_streq(nn, "step"))
+            fconv = offk == NK_StringNode ? "no implicit conversion to float from string" :
+                    offk == NK_TrueNode ? "no implicit conversion to float from true" :
+                    offk == NK_FalseNode ? "no implicit conversion to float from false" :
+                    offk == NK_SymbolNode ? "can't convert Symbol into Float" :
+                    offk == NK_ArrayNode ? "can't convert Array into Float" : NULL;
+          if (fconv)
+            buf_printf(b, "%s(\"TypeError\", \"%s\")", raiser, fconv);
+          else if (offk == NK_SymbolNode && nt_str(nt, off, "value"))
             buf_printf(b, "%s(\"ArgumentError\", \"comparison of %s with :%s failed\")",
                        raiser, cn, nt_str(nt, off, "value"));
           else
@@ -25810,6 +25840,9 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
           buf_puts(b, "; ");
         }
         else if (sp_streq(nn, "gcdlcm"))
+          buf_puts(b, "sp_raise_cls(\"TypeError\", \"not an integer\"); ");
+        else if (conv_from && nrt == TY_RATIONAL)
+          /* Rational's rounding reads its digits as an Integer it checks itself */
           buf_puts(b, "sp_raise_cls(\"TypeError\", \"not an integer\"); ");
         else if (conv_from || conv_of) {
           if (nil_arg && conv_from)

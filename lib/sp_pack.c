@@ -483,16 +483,24 @@ static void pk_ber_poly(sp_RbVal v, char **buf, size_t *len, size_t *cap) {
 }
 
 /* Keep the ordinary loop's inlined conversion with a second packing entry. */
-static inline double pk_poly_to_flt(sp_RbVal v) {
-  if (sp_rbval_is_string(v)) {
-    const char *s = sp_rbval_string_bytes(v);
-    return s ? strtod(s, NULL) : 0.0;
-  }
+/* An element of a Float directive, as CRuby's rb_to_float takes it: a
+   number (a Bignum, a Rational, a Numeric of the program's own by its #to_f,
+   sp_num_to_f), and anything else (a String, true, a Symbol, an Object) the
+   TypeError "can't convert X into Float". */
+sp_float sp_num_to_f(sp_RbVal v);   /* lib/sp_poly_cold.c */
+static SP_NOINLINE double pk_poly_to_flt_slow(sp_RbVal v, char *buf) {
+  if (!sp_rbval_is_string(v) && (v.tag == SP_TAG_BIGINT || (v.tag == SP_TAG_OBJ && v.v.p)))
+    return sp_num_to_f(v);
+  free(buf);
+  sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Float",
+                                       sp_rbval_is_string(v) ? "String" : pk_val_name(v)));
+  return 0.0;
+}
+static inline double pk_poly_to_flt(sp_RbVal v, char *buf) {
   switch (v.tag) {
     case SP_TAG_FLT:  return v.v.f;
     case SP_TAG_INT:  return (double)v.v.i;
-    case SP_TAG_BOOL: return v.v.b ? 1.0 : 0.0;
-    default:          return 0.0;
+    default:          return pk_poly_to_flt_slow(v, buf);
   }
 }
 
@@ -778,6 +786,22 @@ static void pk_ptr_poly(char spec, int64_t count, sp_PolyArray *arr, sp_int *idx
   }
 }
 
+/* A pack directive CRuby does not know is its ArgumentError, "unknown pack
+   directive 'y' in 'y'" (a NUL or another unprintable byte as \xNN, the
+   format quoted as inspect quotes it); `%`, once a checksum, is "% is not
+   supported". The directive was skipped, and a NUL ended the format. */
+static void pk_check_directive(char spec, const char *fmt, size_t flen, char *buf) {
+  if (spec && strchr("aAZBbHhMmPpUuwXx@cCsSlLqQjJiInNvVdDfFeEgG", spec)) return;
+  free(buf);
+  if (spec == '%') sp_raise_cls("ArgumentError", "% is not supported");
+  unsigned char t = (unsigned char)spec;
+  const char *q = sp_str_quote_unprintable(fmt, flen, sp_str_is_binary(fmt));
+  SP_GC_ROOT_STR(q);
+  if (t >= 0x20 && t < 0x7f)
+    sp_raise_cls("ArgumentError", sp_sprintf("unknown pack directive '%c' in '%s'", spec, q));
+  sp_raise_cls("ArgumentError", sp_sprintf("unknown pack directive '\\x%02x' in '%s'", t, q));
+}
+
 typedef enum { PK_SRC_INT, PK_SRC_FLT, PK_SRC_POLY, PK_SRC_STR } PkSrcKind;
 
 static inline sp_int pk_src_len(PkSrcKind kind, const void *arr) {
@@ -813,13 +837,15 @@ static const char *pk_pack_run(PkSrcKind kind, void *arr, const char *fmt, const
   if (initial) pk_append(&buf, &len, &cap, initial, sp_str_byte_len(initial));
   sp_int idx = 0;
   const char *p = fmt;
-  while (*p) {
+  const char *pend = fmt + sp_str_byte_len(fmt);   /* a NUL in the format is a directive, not its end */
+  while (p < pend) {
     char spec = *p++;
     spec = pk_native_spec(spec, p);
     if (spec == ' ' || spec == '\t' || spec == '\n' || spec == '\v' || spec == '\f' || spec == '\r') continue;
-    if (spec == '#') { while (*p && *p != '\n') p++; continue; }   /* a comment, to the end of the line */
+    if (spec == '#') { while (p < pend && *p != '\n') p++; continue; }   /* a comment, to the end of the line */
     int big = 0;
     int64_t count = pk_parse_count_mods(spec, &p, &big, buf);
+    pk_check_directive(spec, fmt, (size_t)(pend - fmt), buf);
     if (pk_cursor_directive(spec, count, &buf, &len, &cap)) continue;
     /* a/A/Z, m/M, H/h, B/b, u: consume one element, converted as CRuby
        converts it (pk_str_elem_bytes) */
@@ -903,7 +929,7 @@ static const char *pk_pack_run(PkSrcKind kind, void *arr, const char *fmt, const
         } else {
           sp_PolyArray *pa = (sp_PolyArray *)arr;
           if (idx < pa->len && pa->data[idx].tag == SP_TAG_NIL) pk_nil_elem(1, buf);
-          dv = (idx < pa->len) ? pk_poly_to_flt(pa->data[idx]) : (pk_too_few(buf), 0.0);
+          dv = (idx < pa->len) ? pk_poly_to_flt(pa->data[idx], buf) : (pk_too_few(buf), 0.0);
         }
         idx++;
         pk_flt_directive(spec, dv, &buf, &len, &cap);

@@ -1,3 +1,4 @@
+# spinel: int64
 # A blockless reverse_each on an Integer Range walks back from its end as
 # it is pulled: a beginless one goes down without end, and an endless one
 # has no end to start from, CRuby's "can't iterate from NilClass" (the two

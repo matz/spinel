@@ -437,7 +437,7 @@ static inline uint64_t sp_str_hash(const char*s){
   }
   return sp_str_hash_miss(s,m);
 }
-static inline sp_int _sp_istr_idx(sp_int mask,sp_int k){return(sp_int)(((uint64_t)(unsigned long long)k*11400714819323198485ULL)&(uint64_t)mask);}
+static inline sp_int _sp_istr_idx(sp_int mask,sp_int k){uint64_t x=(uint64_t)(unsigned long long)k*11400714819323198485ULL;return(sp_int)((x^(x>>32))&(uint64_t)mask);}
 
 /* ---- more cold string ops relocated from spinel_rt.h (0 optcarrot
    uses; deps already visible via sp_str.h's own sp_array.h include). ---- */

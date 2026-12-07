@@ -5931,6 +5931,16 @@ static int ie_rself_name_selfish(Compiler *c, const char *nm) {
   return comp_name_reader_any(c, nm);
 }
 
+/* A name no method of the program answers but one of a builtin class does
+   (`size`, `reverse`): a receiverless call to it is self's too, a String's
+   or an Array's an instance_eval binds. Asked of a call of the literal's
+   own level only: one in a block nested there stays as written, and does
+   not make the literal one no binding reaches. */
+static int ie_rself_name_builtin(Compiler *c, const char *nm) {
+  return !ie_kernel_global(nm) && !is_kernel_module_function(nm) && !ie_rself_name_selfish(c, nm) &&
+         builtin_some_class_answers_ahead_of(nm, "Object");
+}
+
 /* The self_call marker tracks receiver identity through rebinding, rather
    than private-call permission (nt_ignore_visibility).
    A call whose receiver is the block's self though no SelfNode spells it: a
@@ -5957,9 +5967,16 @@ static void ie_rself_give_self(Compiler *c, int n) {
   if (n < 0) return;
   NodeKind k = nt_kind(nt, n);
   if (nt_is_block_kind(k)) return;
-  int selfish = k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
-                !nt_int(nt, n, "rself_maker", 0) &&
-                !ie_kernel_global(nt_str(nt, n, "name")) && ie_rself_name_selfish(c, nt_str(nt, n, "name"));
+  int bare = k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
+             !nt_int(nt, n, "rself_maker", 0) && !ie_kernel_global(nt_str(nt, n, "name"));
+  /* (a builtin's name: the call as written where no binding is, which
+     answers there as it did, a NameError on main among the answers) */
+  int builtin = bare && !ie_rself_cmethod_call(c, n) && ie_rself_name_builtin(c, nt_str(nt, n, "name"));
+  int selfish = bare && (builtin || ie_rself_name_selfish(c, nt_str(nt, n, "name")));
+  /* (on main with arguments or parentheses it answers nothing as written,
+     and is self's alone: main's NoMethodError where no binding is) */
+  int main_only = builtin && !nt_vcall(nt, n) && self_is_main_raw(c, n) &&
+                  call_target(c, n, -1, nt_str(nt, n, "name"), CT_TOP | CT_INCLUDED, NULL) < 0;
   /* A name a top-level def answers too is that def's where the block runs
      on its maker's self (`yield`, `call`), and self's where an
      instance_eval or instance_exec binds another: the call becomes
@@ -5967,7 +5984,7 @@ static void ie_rself_give_self(Compiler *c, int n) {
      at run time (sp_ie_rself_bound). A call that holds a block of its own
      keeps the one form, self's. */
   if ((selfish || ie_rself_cmethod_call(c, n)) && nt_ref(nt, n, "receiver") < 0 &&
-      call_target(c, n, -1, nt_str(nt, n, "name"), CT_TOP | CT_INCLUDED, NULL) >= 0 &&
+      !main_only && (builtin || call_target(c, n, -1, nt_str(nt, n, "name"), CT_TOP | CT_INCLUDED, NULL) >= 0) &&
       !nt_subtree_has_kind(nt, n, NK_BlockNode) && !nt_subtree_has_kind(nt, n, NK_LambdaNode) &&
       !nt_subtree_has_kind(nt, n, NK_BlockArgumentNode)) {
     int base = nt->count;
@@ -5975,8 +5992,28 @@ static void ie_rself_give_self(Compiler *c, int n) {
     int pred = nt_new_node(nt, "CallNode"), st1 = nt_new_node(nt, "StatementsNode");
     int st2 = nt_new_node(nt, "StatementsNode"), els = nt_new_node(nt, "ElseNode");
     int sn = nt_new_node(nt, "SelfNode");
+    /* (a builtin's name a top-level def answers too is self's where the
+       bound self answers it, a String's `size`, and the def's on an object
+       of the program with no method of the name, as it was: the test is
+       `__rself_bound && self.respond_to?(:m)`) */
+    int asks = builtin && call_target(c, n, -1, nt_str(nt, n, "name"), CT_TOP | CT_INCLUDED, NULL) >= 0;
+    int ask[5] = { -1, -1, -1, -1, -1 };
+    static const char *const ask_kinds[5] = { "AndNode", "CallNode", "SelfNode", "ArgumentsNode", "SymbolNode" };
+    for (int i = 0; asks && i < 5; i++) if ((ask[i] = nt_new_node(nt, ask_kinds[i])) < 0) asks = 0;
     if (on_self >= 0 && on_maker >= 0 && pred >= 0 && st1 >= 0 && st2 >= 0 && els >= 0 && sn >= 0) {
       comp_stamp_scope_from(c, base, n);
+      if (asks) {
+        nt_node_set_str(nt, ask[4], "value", nt_str(nt, on_self, "name"));
+        comp_sym_intern(c, nt_str(nt, on_self, "name"));
+        nt_node_set_arr(nt, ask[3], "arguments", &ask[4], 1);
+        nt_node_set_str(nt, ask[1], "name", "respond_to?");
+        nt_node_set_ref(nt, ask[1], "receiver", ask[2]);
+        nt_node_set_ref(nt, ask[1], "arguments", ask[3]);
+        nt_node_set_ref(nt, ask[1], "block", -1);
+        nt_node_set_ref(nt, ask[0], "left", pred);
+        nt_node_set_ref(nt, ask[0], "right", ask[1]);
+        for (int i = 0; i < 5; i++) nt_copy_loc(nt, ask[i], n);
+      }
       if (c->node_cbody) for (int i = base; i < nt->count && i < c->node_cap; i++) c->node_cbody[i] = n < c->node_cap ? c->node_cbody[n] : -1;
       nt_node_set_str(nt, pred, "name", "__rself_bound");
       nt_node_set_int(nt, pred, "rself_maker", 1);
@@ -5990,7 +6027,7 @@ static void ie_rself_give_self(Compiler *c, int n) {
       nt_node_set_arr(nt, st2, "body", &on_maker, 1);
       nt_node_set_ref(nt, els, "statements", st2);
       nt_node_reset_keep_loc(nt, n, "IfNode");
-      nt_node_set_ref(nt, n, "predicate", pred);
+      nt_node_set_ref(nt, n, "predicate", asks ? ask[0] : pred);
       nt_node_set_ref(nt, n, "statements", st1);
       nt_node_set_ref(nt, n, "subsequent", els);
       int made[5] = { pred, st1, st2, els, sn };
@@ -6044,7 +6081,9 @@ static int ie_rself_use(Compiler *c, int n, int nested) {
   if (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
       !ie_kernel_global(nt_str(nt, n, "name")) && ie_rself_name_selfish(c, nt_str(nt, n, "name"))) return nested ? 2 : 1;
   if (ie_rself_cmethod_call(c, n)) return nested ? 2 : 1;
-  int in = nested || nt_is_block_kind(k), r = 0;
+  int r0 = !nested && k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
+           !nt_int(nt, n, "rself_maker", 0) && ie_rself_name_builtin(c, nt_str(nt, n, "name"));
+  int in = nested || nt_is_block_kind(k), r = r0;
   for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) r |= ie_rself_use(c, nt_ref_at(nt, n, i), in);
   for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
     int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);

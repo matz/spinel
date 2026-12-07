@@ -28,6 +28,9 @@
 
 /* types.c reads this flag of the analysis (src/analyze.c). */
 int g_infer_optimistic = 0;
+/* builtin_names.c reads this flag of the analysis (src/analyze_infer.c)
+   in is_boxed_self_class_name, which the generator does not call. */
+int g_range_self_boxed = 0;
 
 /* builtin_names.c calls these lookups of the analysis (src/analyze_util.c,
    src/codegen_call.c) only in builtin_default_cmp, is_toplevel_const_name,

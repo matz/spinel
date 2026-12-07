@@ -390,12 +390,6 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
     *out = sp_poly_sum_seed(r, argv[0]);
     return 1;
   }
-  /* Enumerator#first: the first element or nil. The table has first(n). */
-  if (FX_IS("first") && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p && argc == 0) {
-    sp_PolyArray *a = sp_Enumerator_take((sp_Enumerator *)r.v.p, 1);
-    *out = a->len ? a->data[0] : sp_box_nil();
-    return 1;
-  }
   /* each, each_pair and each_with_index with no block on a Hash or a
      Range, and each_key and each_value on a Hash: an Enumerator over the
      elements (the keys, the values) that remembers the method

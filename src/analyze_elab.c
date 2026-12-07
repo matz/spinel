@@ -8080,17 +8080,20 @@ static void lr_body_idx_ensure_hist(LrBodyModIdx *ix, Compiler *c) {
   for (int i = 0; i < nh; i++) {
     const LrHist *h = &r->hist[i];
     if (h->a < 0 || h->a >= nc || h->b != 0) continue;
-    int has_acc = 0, has_def = 0;
+    int has_acc = 0, has_def = 0, has_rem = 0;
     for (int j = 0; j < h->n; j++) {
       LrKind kd = h->v[j].kind;
       if (kd == LR_ALIAS) ix->mod_blocks_hist[h->a] = 1;
       else if (kd == LR_READER || kd == LR_WRITER) {
         has_acc = 1;
         if (h->v[j].may || h->v[j].unplaced || !h->name) ix->mod_blocks_hist[h->a] = 1;
+      } else if (kd == LR_REMOVE || kd == LR_UNDEF) {
+        has_rem = 1;
       } else if (kd == LR_DEF || kd == LR_DEFINE_METHOD) {
         has_def = 1;
       }
     }
+    if (has_acc && has_rem) ix->mod_blocks_hist[h->a] = 1;
     if (has_acc && h->name) { ix->acc_next[i] = ix->acc_head[h->a]; ix->acc_head[h->a] = i; }
     if (has_def && h->name) { ix->hdef_next[i] = ix->hdef_head[h->a]; ix->hdef_head[h->a] = i; }
   }
@@ -19731,6 +19734,46 @@ void elab_attr_scope(Compiler *c, const ElabEntry *e, int scope) {
   LrHist *h = c->lrec ? lr_hist(c->lrec, e->cls, e->sg, e->name, 0) : NULL;
   for (int j = 0; h && j < h->n; j++)
     if (h->v[j].node == e->node && h->v[j].kind == e->kind) h->v[j].scope = scope;
+}
+
+/* See analyze.h. */
+int elab_copy_attr_origin(Compiler *c, const ElabEntry *ce, ElabEntry *out) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || !ce || ce->cls < 0 || !ce->name) return 0;
+  const LrHist *ch = lr_hist(r, ce->cls, 1, ce->name, 0);
+  const LrDef *v = NULL;
+  for (int j = 0; ch && j < ch->n; j++)
+    if (ch->v[j].kind == LR_COPY && ch->v[j].node == ce->node) { v = &ch->v[j]; break; }
+  if (!v || !v->target || v->body) return 0;
+  const char *nm = v->target;
+  LoadPoint p = elab_point_of(c, v->node);
+  for (int hops = 0; hops < 32; hops++) {
+    const LrDef *d = NULL;
+    if (!nm || elab_method_at(c, ce->cls, nm, 0, p, &d) != ELAB_YES || !d) return 0;
+    if (d->kind == LR_READER || d->kind == LR_WRITER) {
+      int owner = -1;
+      for (int i = 0; i < r->nhist; i++) {
+        const LrHist *h = &r->hist[i];
+        if (h->b == 0 && h->v && d >= h->v && d < h->v + h->n) { owner = h->a; break; }
+      }
+      if (owner < 0) return 0;
+      *out = (ElabEntry){ owner, 0, d->kind, d->node, nm, NULL, d->scope };
+      return 1;
+    }
+    if (d->kind != LR_ALIAS) return 0;
+    nm = d->target;
+    p = elab_point_of(c, d->node);
+  }
+  return 0;
+}
+
+/* See analyze.h. */
+void elab_copy_set_scope(Compiler *c, const ElabEntry *ce, int scope) {
+  LoadRecord *r = c->lrec;
+  if (!r || !ce || ce->cls < 0 || !ce->name) return;
+  LrHist *ch = lr_hist(r, ce->cls, 1, ce->name, 0);
+  for (int j = 0; ch && j < ch->n; j++)
+    if (ch->v[j].kind == LR_COPY && ch->v[j].node == ce->node) ch->v[j].scope = scope;
 }
 
 /* See analyze.h. */

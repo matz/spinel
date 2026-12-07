@@ -9024,7 +9024,7 @@ int an_class_includes_enumerable(Compiler *c, int ci) {
    any of those includes (and a module it includes in turn). The minmax gate
    asks it once per call site; an_class_includes_enumerable alone sees only
    a class whose own body includes Enumerable. */
-static int an_enum_reaches_v(Compiler *c, int ci, unsigned char *seen) {
+static int an_enum_reaches_v(Compiler *c, int ci, unsigned char *seen, int allow_may) {
   if (ci < 0 || ci >= c->nclasses || seen[ci]) return 0;
   seen[ci] = 1;
   for (int cur = ci; cur >= 0 && cur < c->nclasses; cur = c->classes[cur].parent) {
@@ -9033,31 +9033,76 @@ static int an_enum_reaches_v(Compiler *c, int ci, unsigned char *seen) {
     const LrMixin *mx = elab_class_mixins(c, cur, &nmx);
     for (int i = 0; i < nmx; i++) {
       if (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) continue;
+      if (!allow_may && elab_mixin_may(c, &mx[i])) continue;
       if (mx[i].ref >= 0) {
         const char *mn = key_name(c, mx[i].ref);
         if (mn && sp_streq(mn, "Enumerable")) return 1;
       }
       int mi = elab_mixin_module(c, &mx[i]);
-      if (mi >= 0 && an_enum_reaches_v(c, mi, seen)) return 1;
+      if (mi >= 0 && an_enum_reaches_v(c, mi, seen, allow_may)) return 1;
     }
     const ClassInfo *kc = &c->classes[cur];
-    for (int i = 0; i < kc->nincluded_mods; i++)
-      if (an_enum_reaches_v(c, kc->included_mods[i], seen)) return 1;
-    for (int i = 0; i < kc->nprepended_mods; i++)
-      if (an_enum_reaches_v(c, kc->prepended_mods[i], seen)) return 1;
+    for (int i = 0; i < kc->nincluded_mods; i++) {
+      int mi = kc->included_mods[i], in_rec = 0;
+      for (int j = 0; j < nmx; j++)
+        if (mx[j].kind == LR_INCLUDE && elab_mixin_module(c, &mx[j]) == mi) { in_rec = 1; break; }
+      if (!in_rec && an_enum_reaches_v(c, mi, seen, allow_may)) return 1;
+    }
+    for (int i = 0; i < kc->nprepended_mods; i++) {
+      int mi = kc->prepended_mods[i], in_rec = 0;
+      for (int j = 0; j < nmx; j++)
+        if (mx[j].kind == LR_PREPEND && elab_mixin_module(c, &mx[j]) == mi) { in_rec = 1; break; }
+      if (!in_rec && an_enum_reaches_v(c, mi, seen, allow_may)) return 1;
+    }
     if (c->classes[cur].parent == cur) break;
   }
   return 0;
 }
-/* Each class or module is walked once (a visited set rather than a depth
-   bound, so a long include chain is still followed to its end). */
+/* Tri-state Enumerable reachability: 1 definite, -1 conditional only, 0 never. */
 static int an_enum_reaches(Compiler *c, int ci) {
   if (ci < 0 || ci >= c->nclasses) return 0;
   unsigned char *seen = calloc((size_t)c->nclasses, 1);
   if (!seen) return 0;
-  int r = an_enum_reaches_v(c, ci, seen);
+  int r = an_enum_reaches_v(c, ci, seen, 0);
+  if (!r) {
+    memset(seen, 0, (size_t)c->nclasses);
+    if (an_enum_reaches_v(c, ci, seen, 1)) r = -1;
+  }
   free(seen);
   return r;
+}
+
+static int an_guard_enum_call(Compiler *c, int id, int recv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int sc = id >= 0 && id < c->node_cap ? c->nscope[id] : -1;
+  int k0 = nt->count;
+  NodeKind rk = nt_kind(nt, recv);
+  int held = !nt_is_lvar_or_ivar_read_kind(rk) && rk != NK_SelfNode && rk != NK_ConstantReadNode;
+  char hn[48];
+  snprintf(hn, sizeof hn, "__enum_guard_%d", id);
+  if (held && sc >= 0 && sc < c->nscopes) scope_local_intern(&c->scopes[sc], hn);
+  int lowered = nt_clone_subtree(nt, id), kept = nt_clone_subtree(nt, id);
+  if (lowered < 0 || kept < 0) return -1;
+  nt_node_set_int(nt, kept, "enum_guard_skip", 1);
+  if (held) {
+    nt_node_set_ref(nt, lowered, "receiver", ast_lvar_read(nt, hn));
+    nt_node_set_ref(nt, kept, "receiver", ast_lvar_read(nt, hn));
+  }
+  int enm = ast_const_read(nt, "Enumerable");
+  int cond = ast_call_args(nt, held ? ast_lvar_write(nt, hn, recv) : nt_clone_subtree(nt, recv),
+                           "is_a?", &enm, 1);
+  int then = nt_new_node(nt, "StatementsNode"), other = nt_new_node(nt, "StatementsNode");
+  int els = nt_new_node(nt, "ElseNode");
+  nt_node_set_arr(nt, then, "body", &lowered, 1);
+  nt_node_set_arr(nt, other, "body", &kept, 1);
+  nt_node_set_ref(nt, els, "statements", other);
+  nt_node_reset_keep_loc(nt, id, "IfNode");
+  nt_node_set_ref(nt, id, "predicate", cond);
+  nt_node_set_ref(nt, id, "statements", then);
+  nt_node_set_ref(nt, id, "subsequent", els);
+  comp_grow_node_arrays(c);
+  for (int k = k0; k < nt->count; k++) c->nscope[k] = sc;
+  return lowered;
 }
 static int class_body_includes_enumerable(const Compiler *c, const NodeTable *nt, int id) {
   int body = class_def_body(nt, id);
@@ -17181,9 +17226,18 @@ static int desugar_enum_method_recv(Compiler *c) {
     /* minmax only where Enumerable really is: a Struct, or a class that mixes
        it in, itself, through a superclass or through an included module
        (whose own minmax builtins/enumerable.rb also answers); a class with a
-       bare #each keeps its NoMethodError */
-    if (sp_streq(nm, "minmax") && !c->classes[cid].is_struct &&
-        !an_enum_reaches(c, cid)) continue;
+       bare #each keeps its NoMethodError, and a conditional mixin guards the
+       rewrite with is_a?(Enumerable) at run time. */
+    if (nt_int(nt, id, "enum_guard_skip", 0)) continue;
+    if (sp_streq(nm, "minmax") && !c->classes[cid].is_struct) {
+      int er = an_enum_reaches(c, cid);
+      if (er == 0) continue;
+      if (er < 0) {
+        int lowered = an_guard_enum_call(c, id, recv);
+        if (lowered >= 0 && an_interpose_recv_call(c, lowered, "__enum_to_a", -1) >= 0) changed = 1;
+        continue;
+      }
+    }
     /* a Struct/Data class serves these natively in the struct emit section
        (member-pair to_h, ordered to_a/values, size, dig, ...); the flat
        element array would change their semantics */

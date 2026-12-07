@@ -5728,6 +5728,49 @@ static void mf_copy_entries(Compiler *c) {
     if (!a[i].sg || a[i].cls < 0 || !comp_class_is_module(c, &c->classes[a[i].cls])) continue;
     if (a[i].node >= 0 && nt_int(c->nt, a[i].node, "cond_arm", 0)) continue;
     src[i] = a[i].scope > 0 ? a[i].scope : -1;
+    /* Named `module_function :x` on an attr_reader/attr_writer: materialize the
+       captured accessor so the module's singleton copy is registered now rather
+       than skipped before ensure_module_attr_defs runs. */
+    if (src[i] < 0 && !a[i].body) {
+      ElabEntry orig;
+      if (elab_copy_attr_origin(c, &a[i], &orig)) {
+        int e = orig.scope > 0 ? orig.scope : -1;
+        int had_inst_def = (orig.cls == a[i].cls && sp_streq(orig.name, a[i].name) &&
+                            comp_method_in_class(c, a[i].cls, a[i].name) >= 0);
+        if (e < 0) {
+          NodeTable *nt = (NodeTable *)c->nt;
+          int w = orig.kind == LR_WRITER;
+          char base[256], ivname[260];
+          if (w ? setter_base_name(orig.name, base, sizeof base)
+                : snprintf(base, sizeof base, "%s", orig.name) < (int)sizeof base) {
+            snprintf(ivname, sizeof ivname, "@%s", base);
+            int loc = orig.node >= 0 ? orig.node
+                    : (c->classes[orig.cls].def_node >= 0 ? c->classes[orig.cls].def_node : 0);
+            int def = attr_as_def(nt, loc, base, w);
+            if (def >= 0) {
+              comp_grow_node_arrays(c);
+              int psc = (loc >= 0 && loc < c->node_cap && c->nscope[loc] >= 0) ? c->nscope[loc] : 0;
+              int se = c->nscopes;
+              walk_scope(c, def, psc, orig.cls);
+              if (se < c->nscopes && c->scopes[se].def_node == def) {
+                e = se;
+                comp_ivar_intern(&c->classes[orig.cls], ivname, IVS_INST);
+                elab_attr_scope(c, &orig, e);
+              }
+            }
+          }
+        }
+        if (e >= 0) {
+          elab_copy_set_scope(c, &a[i], e);
+          if (had_inst_def) {
+            c->scopes[e].is_cmethod = 1;
+            comp_touch_scope_shape(c, c->scopes[e].idx);
+            continue;
+          }
+          src[i] = e;
+        }
+      }
+    }
     /* (a method body's copy is a method of the module's singleton of its own, there once the word ran, and the
        instance method keeps its def: no def it copies is the one the record tells, lr_body_copy_scope, where two
        or more may be live at the word; none where the program defines no method of the name, whose word raises
@@ -11020,7 +11063,8 @@ static void ensure_module_attr_defs(Compiler *c, int mod_id) {
       if (!base) continue;
       char mn[260];
       snprintf(mn, sizeof mn, "%s%s", base, w ? "=" : "");
-      if (comp_method_in_class(c, mod_id, mn) >= 0) continue;
+      int cm = comp_cmethod_in_class(c, mod_id, mn);
+      if (comp_method_in_class(c, mod_id, mn) >= 0 || (cm >= 0 && c->scopes[cm].is_module_function)) continue;
       int anode = elab_accessor_node(c, mod_id, mn);
       int loc = anode >= 0 ? anode : (mod->def_node >= 0 ? mod->def_node : 0);
       int def = attr_as_def(nt, loc, base, w);

@@ -19,8 +19,10 @@
 # a corpus smoke, two builds sharing an empty cache, the prune, the
 # working directory in a -g build's key, a -g edit as local as a plain one
 # (for an instance variable barrier and for a cell barrier), an edit to a
-# method of a required file that changes only its own class's units, and a directory
-# spinel did not write, or a file in a unit set it did not list, left alone.
+# method of a required file that changes only its own class's units, a directory
+# spinel did not write, or a file in a unit set it did not list, left alone,
+# and an instance variable added to a class missing the units that read its
+# struct (whose text changed by that struct alone) and no others.
 #
 # Every build runs with SPINEL_INCREMENTAL_STRICT=1, so a split or unit
 # compile the fallback would hide fails here instead. The cache lives in
@@ -45,7 +47,7 @@ trap 'chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
 mkdir "$T/tmp" || exit 2
 TMPDIR=$T/tmp
 export TMPDIR
-unset SPINEL_NO_CACHE SPINEL_KEEP_UNITS SPINEL_UNIT_DROP_DECL SPINEL_CACHE_DAYS SPINEL_INCREMENTAL 2>/dev/null
+unset SPINEL_NO_CACHE SPINEL_KEEP_UNITS SPINEL_UNIT_DROP_DECL SPINEL_UNIT_SHARED_HEADER SPINEL_CACHE_DAYS SPINEL_INCREMENTAL 2>/dev/null
 SPINEL_CACHE_DIR=$T/cache
 SPINEL_INCREMENTAL_STRICT=1
 export SPINEL_CACHE_DIR SPINEL_INCREMENTAL_STRICT
@@ -500,7 +502,12 @@ report "17 -g in two directories" $o "rc=$ra/$rb/$rc other-dir-miss=$mb/$ub same
 # --- 18 -g barrier temps -----------------------------------------------------------
 # under -g a method is not static, and the barrier temps of the methods
 # after it ran on from its count: the edit wb changes no more units of a
-# -g unit set than of a plain one
+# -g unit set than of a plain one. The units include the whole program
+# header here (SPINEL_UNIT_SHARED_HEADER), so that only the methods' own
+# text is compared: wb adds a literal, which moves the line of every type
+# after it, and under -g a unit that carries those types' pieces of the
+# header carries their line markers too (which any -g unit including the
+# header had in its key as program_hash)
 mkdir -p "$T/s18"
 uset() {  # uset SRC NAME [FLAG...]: the sorted unit hashes of SRC's unit set
   _s=$1; _n=$2; shift 2
@@ -508,7 +515,7 @@ uset() {  # uset SRC NAME [FLAG...]: the sorted unit hashes of SRC's unit set
   "$SP" "$T/s18/prog.rb" -c --incremental "$@" -o "$T/$_n" > "$T/$_n.err" 2>&1 || echo "$_n failed" >&2
   awk 'NR>2{print $3}' "$T/$_n/units.txt" 2>/dev/null | sort > "$T/$_n.h"
 }
-uset base u18p; uset wb u18pw; uset base u18g -g; uset wb u18gw -g
+( export SPINEL_UNIT_SHARED_HEADER=1; uset base u18p; uset wb u18pw; uset base u18g -g; uset wb u18gw -g )
 cp_=$(comm -13 "$T/u18p.h" "$T/u18pw.h" | wc -l | tr -d ' ')
 cg_=$(comm -13 "$T/u18g.h" "$T/u18gw.h" | wc -l | tr -d ' ')
 o=0; [ "$cp_" -ge 1 ] && [ "$cg_" -ge 1 ] && [ "$cg_" -le "$cp_" ] && o=1
@@ -550,7 +557,7 @@ report "20 a unit set written over" $o "rc=$r unit-files=$files listed=$listed u
 # from one method to the next: four cell stores more in m1 renamed the cells
 # of m2, m3 and m4 and missed their units. They are numbered from 1 again at
 # each unit now, so the edit changes the units of m1 alone, as in a plain
-# build (units of 1K, to split the methods)
+# build (units of 1K, to split the methods; with the whole header, as in 18)
 for v in a b; do
   {
     echo "def m1"
@@ -568,8 +575,9 @@ for v in a b; do
     echo "puts m1, m2, m3, m4"
   } > "$T/c21$v.rb"
 done
-uset c21a u21p --unit-bytes=1K; uset c21b u21pw --unit-bytes=1K
-uset c21a u21g -g --unit-bytes=1K; uset c21b u21gw -g --unit-bytes=1K
+( export SPINEL_UNIT_SHARED_HEADER=1
+  uset c21a u21p --unit-bytes=1K; uset c21b u21pw --unit-bytes=1K
+  uset c21a u21g -g --unit-bytes=1K; uset c21b u21gw -g --unit-bytes=1K )
 cp_=$(comm -13 "$T/u21p.h" "$T/u21pw.h" | wc -l | tr -d ' ')
 cg_=$(comm -13 "$T/u21g.h" "$T/u21gw.h" | wc -l | tr -d ' ')
 o=0; [ "$cp_" -ge 1 ] && [ "$cg_" -ge 1 ] && [ "$cg_" -le "$cp_" ] && o=1
@@ -608,6 +616,61 @@ oth=$(for n in u22pe u22ge; do comm -13 "$T/${n%e}.h" "$T/$n.h" | while read -r 
   awk -v h="$h" '$3 == h {print $1}' "$T/$n/units.txt"; done; done | grep -vc '__Service1_')
 o=0; [ "$cp_" -ge 1 ] && [ "$cp_" -le 4 ] && [ "$cg_" -ge 1 ] && [ "$cg_" -le 4 ] && [ "$oth" = 0 ] && o=1
 report "22 nodes added in a required file" $o "changed units: plain=$cp_ -g=$cg_ (limit 4), not the edited class's: $oth, of $(grep -c '' "$T/u22p.h")"
+
+# --- 23 a struct changed, and the units that read it -------------------------------
+# a program unit carries the pieces of sp_program.h it names, not the whole
+# header: an instance variable added to Pt changes Pt's struct, and misses
+# the units that carry it and only those. User reads p.x, so its unit
+# carries Pt's struct and must miss although nothing else in its text
+# changed (the negative case: a header change that reaches a unit is in its
+# key); Other names nothing of Pt and must hit. The warm build is the
+# from-scratch one, byte for byte. Units of 1K, to give each class its own
+mkdir -p "$T/s23" "$T/s23s"
+{
+  echo 'class Pt'
+  echo '  attr_reader :x'
+  echo '  def initialize(x)'
+  echo '    @x = x'
+  echo '  end'
+  echo 'end'
+  echo 'class User'
+  echo '  def get(p) = p.x + 1'
+  echo 'end'
+  echo 'class Other'
+  echo '  def run(n) = n * 2 + 1'
+  echo 'end'
+  echo 'puts User.new.get(Pt.new(3))'
+  echo 'puts Other.new.run(4)'
+} > "$T/p23a.rb"
+sed 's/^    @x = x$/    @x = x; @y = 0/' "$T/p23a.rb" > "$T/p23b.rb"
+cmp -s "$T/p23a.rb" "$T/p23b.rb" && echo "incremental-test: edit 23 did not apply" >&2
+export SPINEL_CACHE_DIR=$T/cache23
+cp "$T/p23a.rb" "$T/s23/prog.rb"
+ib a23 "$T/s23/prog.rb" --unit-bytes=1K; ra=$rc
+"$SP" "$T/s23/prog.rb" -c --incremental --unit-bytes=1K -o "$T/u23a" > "$T/u23a.err" 2>&1
+cp "$T/p23b.rb" "$T/s23/prog.rb"
+ib b23 "$T/s23/prog.rb" --unit-bytes=1K; rb=$rc; mb=$miss; ub=$units
+"$SP" "$T/s23/prog.rb" -c --incremental --unit-bytes=1K -o "$T/u23b" > "$T/u23b.err" 2>&1
+cp "$T/p23b.rb" "$T/s23s/prog.rb"
+ib_env SPINEL_NO_CACHE=1 -- sc23 "$T/s23s/prog.rb" --unit-bytes=1K; rs=$rc
+# the label of the unit that holds a class's methods; a label's file
+u23() { awk -v c="__$2_" 'NR>2 && index($1, c) {print $1; exit}' "$T/$1/units.txt" 2>/dev/null; }
+f23() { awk -v l="$2" 'NR>2 && $1 == l {print $2; exit}' "$T/$1/units.txt" 2>/dev/null; }
+lu=$(u23 u23b User); lo=$(u23 u23b Other)
+mu=$(grep -c "^spinel: cache: miss $lu " "$T/b23.err"); mo=$(grep -c "^spinel: cache: miss $lo " "$T/b23.err")
+# User's unit, its line markers aside, differs from the base's by the one
+# member Pt's struct gained
+fa=$(f23 u23a "$lu"); fb=$(f23 u23b "$lu")
+dl=$(diff "$T/u23a/$fa" "$T/u23b/$fb" 2>/dev/null | grep '^[<>]' | grep -v '^[<>] # [0-9]' | tr -s ' ')
+carries=0; grep -q '^struct sp_Pt_s {' "$T/u23b/$fb" 2>/dev/null && carries=1
+out23=$(run_bin "$T/b23" 2>&1 | tr '\n' ' ')
+o=0
+[ $ra = 0 ] && [ $rb = 0 ] && [ $rs = 0 ] && [ -n "$lu" ] && [ -n "$lo" ] && [ "$mu" = 1 ] && [ "$mo" = 0 ] &&
+  [ "$mb" -lt $((ub - 2)) ] && [ "$carries" = 1 ] && [ "$dl" = "> sp_int iv_y;" ] &&
+  cmp -s "$T/b23" "$T/sc23" && [ "$out23" = "4 9 " ] && o=1
+report "23 a struct changed, and the units that read it" $o "rc=$ra/$rb/$rs miss=$mb of $ub user-unit-miss=$mu other-unit-miss=$mo user-unit-carries-Pt=$carries user-unit-diff='$dl' output='$out23' cmp-scratch=$(same "$T/b23" "$T/sc23")"
+grep '^spinel: cache: miss ' "$T/b23.err" | sed 's/^spinel: cache: /    /'
+rm -rf "$T/cache23"
 
 if [ $fail = 0 ]; then echo "incremental-test: pass"; else echo "incremental-test: FAILED:$failed"; fi
 exit $fail

@@ -6,20 +6,23 @@ of Fluxpinel alone, see the README. For the design, see
 
 ## The spinel checkout
 
-Fluxpinel builds against one spinel checkout. `SPINEL` names it.
+Fluxpinel is the directory `fluxpinel` of the repository of spinel. It
+builds against the spinel of that checkout. Run the commands of this
+document in the directory `fluxpinel`.
 
-- `make deps` fetches spinel into `deps/spinel` and builds it there.
-  `SPINEL` names this checkout by default.
-- To work on spinel too, use a checkout of your own. Set `SPINEL` in
-  `config.mk`. Git does not track `config.mk`.
+- `make deps` builds the spinel of the checkout in place.
+- `make` stops when the spinel of the checkout is not built.
+- A change of a file of spinel makes the build of Fluxpinel read spinel
+  again. The change does not need a commit.
+- To build on another spinel checkout, set `SPINEL` in `config.mk`. Git
+  does not track `config.mk`.
 
 ```make
 SPINEL = $(HOME)/work/spinel
 ```
 
-`SPINEL_COMMIT` holds the pin: the spinel commit that Fluxpinel uses. The
-checkout must be at the pin, or `make` stops. Pass `SPINEL_PIN=0` to use
-another commit for one run.
+The build of spinel and `make gate` of spinel do not read the directory
+`fluxpinel`.
 
 `--irb-port` needs a Reline that runs on a socket. Set `GEM_DIRS_FIRST` in
 `config.mk` to the lib directory of that Reline. Without it, `make test`
@@ -29,8 +32,8 @@ skips the case of `--irb-port` and its last line counts the skip.
 GEM_DIRS_FIRST = $(HOME)/work/ruby/reline/lib
 ```
 
-The runtime API of spinel is internal and changes often. The pin makes each
-update of spinel an explicit step.
+The runtime API of spinel is internal and changes often. See "When a
+change of spinel breaks a check" below.
 
 ## The libraries of IRB
 
@@ -44,10 +47,9 @@ design document has the details (section 4.2).
 - The `Gemfile` names the gem of prism at the same version
   (`PRISM_VERSION` of the Makefile of spinel). `test/irb.rb` runs the
   IRB of CRuby with that gem, as IRB indents a line by what prism
-  answers. After a move of the pin that changes the version, the test
+  answers. After a change of spinel that changes the version, the test
   stops and names the version: change the `Gemfile` and run `make gems`.
-- `make libs` fills `deps/libs`. `make deps` and `make upgrade_spinel` run
-  it.
+- `make libs` fills `deps/libs`. `make deps` runs it.
 
 Run `make libs` after a change of `IRB_LIBS`. To move a library to a new
 version, write the version and the SHA-256 of its `.gem` file in
@@ -83,44 +85,15 @@ no `bundle exec`. Git does not track `Gemfile.lock`.
 | `make optcarrot` | runs optcarrot under CRuby and Fluxpinel and compares the checksums | about 25 seconds for 180 frames |
 
 Run `make test` and `make regress` after each change. Run `make agree`
-after a change of the pin and after a change that makes more spinel tests
-pass. Run `make oracle` to find a defect of spinel.
+after a change that makes more spinel tests pass. Run `make oracle` to
+find a defect of spinel.
 
 `make regress`, `make agree` and `make oracle` need Fluxpinel in the
 promote mode, which is the default (`INT_OVERFLOW`). They stop on a build
 of another mode.
 
-### CI
-
-`.github/workflows/ci.yml` has four jobs. The steps that each job needs
-first (the tools, the libraries, the pinned spinel and the build) are in
-`.github/actions/setup`.
-
-- `spinel` runs on a push and a pull request to master, on Linux and on
-  macOS. It builds the pinned spinel and saves the build in the cache.
-  With the build in the cache, it only looks for it.
-- `check` starts after `spinel`, on Linux and on macOS. Each group of
-  checks is a job of its own, so the groups run at the same time:
-
-  | Group | Checks |
-  |---|---|
-  | `test` | `make test`, `make regress`, and `make test-valgrind` on Linux |
-  | `host` | `make test-host`, `make test-embed` |
-  | `xpin` | `make test-xpin` |
-  | `install` | `make test-install`, `make test-bootstrap` |
-  | `rbenv` | `make test-rbenv` |
-
-  Add a check to the group whose time it changes least, or make a group
-  for it. `test/xpin.rb` runs its sections in threads, one for each
-  project, as a build uses one processor.
-- `spinel-master` runs each week and on a manual start. It runs the same
-  checks on the master of spinel with `SPINEL_PIN=0`. A failure tells that
-  a change of spinel breaks Fluxpinel before the pin moves.
-- `roundhouse` runs each week and on a manual start, on the pinned spinel.
-  It runs `make roundhouse` and `make test-roundhouse` on the pinned
-  Roundhouse, then `make upgrade_roundhouse` on the main of Roundhouse.
-  A failure in the first two steps comes from Fluxpinel. A failure in the
-  last step tells that a change of Roundhouse breaks the blog.
+`test/xpin.rb` runs its sections in threads, one for each project, as a
+build uses one processor.
 
 ### make regress
 
@@ -220,9 +193,6 @@ spinel, and add a line with the reason and the report.
 A compile by spinel that runs out of time gives the class `aot_timeout`.
 The oracle does not fail on it.
 
-The workflow runs the oracle each week on the master of spinel (the job
-`oracle`).
-
 `tools/oracle_unstable.tsv` lists the tests whose answer under Fluxpinel is
 not stable. The oracle does not run a listed test. Give the reason on the
 line of the test.
@@ -243,79 +213,15 @@ the branch that spinel tests. `tools/optcarrot.rb` then runs
 - Pass `OPTCARROT_FRAMES=10` for a short run. A run of 10 frames prints
   no fps.
 
-## Follow the master of spinel
-
-`make upgrade_spinel` moves the pin to the master of spinel.
-
-1. It stops when the spinel checkout has changes, untracked files
-   included.
-2. It fetches the branch master from `SPINEL_URL`.
-3. In `deps/spinel`, it checks out that commit. In a checkout of your own,
-   it moves the branch master forward. It stops on any other branch and
-   when master cannot move forward.
-4. It builds spinel.
-5. It writes the new commit to `SPINEL_COMMIT`.
-6. It runs these checks:
-   - `make`
-   - `make test`
-   - `make test-host`
-   - `make regress`
-
-The command does not commit. When it succeeds, do these steps:
-
-1. Run `make agree`.
-2. Read the tests that the list lost. A test that agreed before must
-   still agree, or the commit message gives the reason.
-3. Commit `SPINEL_COMMIT` and `tools/oracle_agree.txt`. Give the count of
-   the list in the commit message.
-
-A change of the pin is a commit of its own. When the new spinel needs a
-change of Fluxpinel, put that change in the same commit.
-
-When a check fails, the checkout and `SPINEL_COMMIT` stay at the new
-commit. The message gives the old pin. Fix Fluxpinel there, or go back:
-
-```sh
-git checkout SPINEL_COMMIT
-git -C $SPINEL checkout --detach <the old pin>
-make -C $SPINEL
-```
-
-Before the next `make upgrade_spinel`, put your checkout on the branch
-master again: `git -C $SPINEL switch master`.
-
-### Each night
-
-The master of spinel moves by about a hundred commits a day. Run
-`make check-spinel-master` each night (a cron line or a systemd timer) to
-know what the next pin move meets, and which commit of spinel brought it.
-
-1. It clones spinel into `deps/spinel-master` the first time, with its
-   history, and fetches master into it. The pinned checkout stays as it
-   is.
-2. It builds spinel there, then Fluxpinel on it with `SPINEL_PIN=0`
-   under `build/master/fx`, from nothing.
-3. It runs `make all`, `make test`, `make test-host` and `make regress`.
-4. It appends one line to `SPINEL_MASTER_REPORT` (`build/master/report.md`
-   by default): the date, the commit of spinel, and green, or the target
-   that failed. The commit of the last green run stays in
-   `build/master/good`.
-5. When a target fails, it bisects spinel with `git bisect run`, and the
-   line names the first bad commit. The bisect starts at the last green
-   commit or at the pin (`SPINEL_COMMIT`), the nearer ancestor of master.
-   Each step builds spinel and Fluxpinel again, so the bisect of a day of
-   commits takes about half an hour.
-
-Read the line in the morning. A removed or renamed function of the
-runtime is a change of Fluxpinel; a table or a thunk of `--ext-class` that
-does not answer as `docs/spin.md` of spinel says is an issue of spinel.
-Move the pin on a green day.
-
-### When a change of spinel breaks a check
+## When a change of spinel breaks a check
 
 Fluxpinel calls the functions of the runtime of spinel, reads its builtin
 table and runs its tests. A change of spinel breaks Fluxpinel in one of
 the ways below. Find the line by the symptom.
+
+After a change of spinel, build spinel first (`make` in the directory of
+spinel). Then run `make`, `make test`, `make test-host` and `make regress`
+in the directory `fluxpinel`.
 
 | Symptom | Cause | What to do |
 |---|---|---|
@@ -339,83 +245,17 @@ reason, and each line is work to do:
 `make agree` takes a test off the agree list. The commit message then
 names the test and the reason.
 
-## Follow the main of Roundhouse
+## The source archive
 
-`ROUNDHOUSE_COMMIT` pins Roundhouse for the blog with a console (see
-[design.md](design.md), section 5.4). Run `make roundhouse` and
-`make test-roundhouse` after a change of the pin of spinel.
+`make dist` writes the source archive, and `make rbenv-def` writes the
+definition for ruby-build from it. The file `VERSION` holds the version,
+one integer.
 
-Campfire is a second application on the same pins (design.md, section
-5.4.7). After a change of the pin of spinel or of Roundhouse, run
-`make campfire` and `make test-campfire` also. The build takes about 35
-minutes, and no workflow runs it.
-
-`make upgrade_roundhouse` moves the pin to the main of Roundhouse.
-
-1. It stops when `deps/roundhouse` has changes.
-2. It fetches the branch main and writes its commit to
-   `ROUNDHOUSE_COMMIT`.
-3. It runs `make roundhouse` and `make test-roundhouse`.
-
-The command does not commit. When it succeeds, commit `ROUNDHOUSE_COMMIT`.
-When it fails, the message gives the old pin.
-
-The main of Roundhouse follows the master of spinel. When spinel refuses
-the `main.rb` of a new Roundhouse, move the pin of spinel first: run
-`make upgrade_spinel`, then `make upgrade_roundhouse`.
-
-## A release
-
-A release is a tag, a source archive and a definition for ruby-build. The
-file `VERSION` holds the version, one integer. The steps below are for
-version 1.
-
-1. Make the tag `v1` on a commit of master and push it.
-2. Wait for the workflow `Release` (`.github/workflows/release.yml`).
-3. Publish the draft release `v1` on GitHub.
-4. Merge the pull request "The definition of fluxpinel-1 for ruby-build".
-
-```sh
-git tag v1
-git push origin v1
-```
-
-The workflow does these steps for the tag:
-
-- It stops when the tag is not `v` and the content of `VERSION`.
-- It runs `make dist` one time. A second run gives an archive with
-  another checksum, so each later step reads the same archive.
-- It installs from the archive through ruby-build and runs the checks of
-  `make test-rbenv` (`make test-rbenv-archive`).
-- It makes the release `v1` as a draft, with
-  `build/dist/fluxpinel-1.tar.gz`.
-- It runs `make rbenv-def`, which writes `share/ruby-build/fluxpinel-1`
-  with the SHA-256 of the archive, and opens a pull request with the
-  file.
-
-Publish the release before the merge: the definition names the URL of
-the archive of the release. `rbenv install fluxpinel-1` works after both.
-
-A manual start of the workflow makes no release and no pull request. The
-archive and the definition are artifacts of the run. Use it to try the
-steps before a tag.
-
-The pull request needs the setting "Allow GitHub Actions to create and
-approve pull requests" of the repository. With the setting off, take the
-definition from the artifact of the run and commit it.
-
-For the next release, add 1 to `VERSION` in a commit of its own before
-step 1.
-
-The same steps by hand, on a checkout with no change:
-
-```sh
-make dist
-make test-rbenv-archive
-gh release create v1 build/dist/fluxpinel-1.tar.gz
-make rbenv-def
-git add share/ruby-build/fluxpinel-1
-```
+- A second `make dist` gives an archive with another checksum. Make the
+  definition from the archive that you publish.
+- `make test-rbenv-archive` installs from the archive that is there
+  through ruby-build, with no new `make dist`, and runs the checks of
+  `make test-rbenv`.
 
 ## The host build
 
@@ -433,6 +273,6 @@ of a file that the kernel requires. A change of `KERNEL_MAIN` or
 `HOST_LIBS` makes only the link again.
 
 A change of spinel can break the host build and leave `make test` green.
-`make test-host` builds a host, so `make upgrade_spinel` finds such a
-break. The examples use other kernels: after a change of the pin, build
+`make test-host` builds a host and finds such a break. The examples use
+other kernels: after a change of spinel that breaks the host build, build
 them too.

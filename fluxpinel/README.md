@@ -202,7 +202,7 @@ native code.
   Ruby that spinel compiles runs in the interpreter while you develop it,
   with no compile. For deployment, spinel compiles it, and the interpreter
   stays in the binary for the code that is Ruby at run time, such as the
-  pages. See [docs/design.md](docs/design.md), section 5.5.
+  pages. See [docs/design.md](docs/design.md), section 5.4.
 
 ## An example of step 4
 
@@ -437,12 +437,12 @@ can change while it runs.
 
 ## Build from a checkout
 
-This section is for work on Fluxpinel itself. A build from a checkout
-needs git, a C compiler, libffi and Ruby for the build tools.
-`make deps` fetches spinel at the commit in `SPINEL_COMMIT` into
-`deps/spinel`, and builds it there. On macOS, install libffi and OpenSSL
-with Homebrew (`brew install libffi openssl`); the Makefile finds them
-there.
+This section is for work on Fluxpinel itself. Fluxpinel is the directory
+`fluxpinel` of the repository of spinel. Run the commands of this section
+in that directory. A build from a checkout needs git, a C compiler, libffi
+and Ruby for the build tools. `make deps` builds the spinel of the
+repository in place. On macOS, install libffi and OpenSSL with Homebrew
+(`brew install libffi openssl`); the Makefile finds them there.
 
 `make deps` then runs `make libs`. `make libs` fetches the libraries of
 `--irb` into `deps/libs`:
@@ -456,7 +456,7 @@ there.
   reads the C functions of prism from the Fluxpinel binary, and needs no
   shared library.
 
-With a spinel checkout of your own, run `make libs` in place of
+When the spinel of the repository is built, run `make libs` in place of
 `make deps`. When `make` prints a warning of `gem_dirs.rb`, run
 `make libs` and then `make` again.
 
@@ -465,6 +465,7 @@ With a spinel checkout of your own, run `make libs` in place of
 compares with the ffi gem under CRuby.
 
 ```sh
+cd fluxpinel
 make deps
 make gems
 make
@@ -491,8 +492,8 @@ $HOME/.local/fluxpinel/bin/ruby program.rb
 result.
 
 `make dist` writes the source archive `build/dist/fluxpinel-VERSION.tar.gz`.
-The archive holds the source of spinel at the pin and the libraries of
-IRB. A machine with a C compiler, `make` and libffi installs from it. The
+The archive holds the source of spinel at the commit of the checkout and
+the libraries of IRB. A machine with a C compiler, `make` and libffi installs from it. The
 build needs no git, no other Ruby and no network.
 
 ```sh
@@ -503,16 +504,12 @@ make install PREFIX=$HOME/.local/fluxpinel
 
 `make test-dist` makes the archive and checks an install from it.
 
-To use a spinel checkout of your own, set `SPINEL` on the command line or
-in `config.mk`. Git does not track `config.mk`.
+To build on another spinel checkout, set `SPINEL` in `config.mk`. Git does
+not track `config.mk`.
 
 ```make
 SPINEL = $(HOME)/src/spinel
 ```
-
-The checkout must be at the commit in `SPINEL_COMMIT`, or `make` stops.
-Pass `SPINEL_PIN=0` to use another commit, for example to run the oracle
-on it.
 
 `make test` runs each program in `test/m2` and `test/m3` under CRuby and
 Fluxpinel, and compares stdout and the exit status. It also runs each
@@ -554,16 +551,15 @@ make oracle
 - `make oracle` runs the oracle on the tests of spinel and writes
   `build/oracle/report.md`.
 
-For the checks during development and the update of the pin, see
-[docs/development.md](docs/development.md). For the console in a Rails app
-that Roundhouse compiles, see [docs/design.md](docs/design.md), section
-5.4.
+For the checks during development, see
+[docs/development.md](docs/development.md).
 
 ## Relation to spinel
 
-Fluxpinel is an independent project. It does not modify spinel. It links
-against the runtime of spinel (`libspinel_rt`) and pins one spinel commit
-in `SPINEL_COMMIT`. A change of the pin is a commit of its own.
+Fluxpinel is a directory of the repository of spinel. It links against the
+runtime of spinel (`libspinel_rt`) and builds on the spinel of the same
+commit. The build of spinel and `make gate` do not read the directory of
+Fluxpinel.
 
 ## License
 

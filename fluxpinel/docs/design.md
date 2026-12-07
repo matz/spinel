@@ -27,7 +27,7 @@ harness. Use 1 reuses the same walker.
 
 The main program of use 1 is a server whose framework and application
 are written in the Ruby that spinel compiles. The same source runs in
-three settings (section 5.5):
+three settings (section 5.4):
 
 - **Development.** Fluxpinel alone runs the framework and the
   application. A change of a file needs no compile.
@@ -38,25 +38,23 @@ three settings (section 5.5):
 
 ## 2. Constraints
 
-- Fluxpinel does not modify spinel on its own. The spinel maintainer keeps a VM
-  and `eval` out of the spinel design (matz/spinel#41, matz/spinel#36).
-  Fluxpinel lives outside that design, as a separate project. A change that
-  Fluxpinel needs in spinel goes to the maintainer as an issue, after a demo
-  shows the use.
+- Fluxpinel does not change the compiler of spinel. The spinel maintainer
+  keeps a VM and `eval` out of the design of the compiler (matz/spinel#41,
+  matz/spinel#36). Fluxpinel is a part of its own in the repository of
+  spinel, in the directory `fluxpinel`. The build of spinel and `make gate`
+  do not read that directory. A change that Fluxpinel needs in spinel goes
+  to the maintainer as an issue, after a demo shows the use.
 - Fluxpinel is a tool for a host. A microcontroller is not a target of the
   design.
-- Fluxpinel pins one spinel commit. The runtime API of spinel is internal and
-  changes often. The pin makes each update an explicit step.
-  - `SPINEL_COMMIT` holds the pin. A change of the pin is a commit of its
-    own.
-  - `make deps` fetches the pinned commit into `deps/spinel` and builds it.
-    `SPINEL` names that checkout by default.
-  - `SPINEL` can name another checkout, on the command line or in
-    `config.mk`. `make` stops when the checkout is not at the pin.
-  - The oracle checks a spinel tree at any commit with `SPINEL_PIN=0`. Its
-    report tells whether the tree is the pin.
+- Fluxpinel builds on the spinel of the same commit. The runtime API of
+  spinel is internal and changes often, so a change of spinel can break
+  Fluxpinel (`docs/development.md`, "When a change of spinel breaks a
+  check").
+  - `SPINEL` names the spinel checkout. By default, it is the repository
+    that holds the directory of Fluxpinel. `make deps` builds it in place.
+  - `SPINEL` can name another checkout in `config.mk`.
   - The dynamic layer links the kernel and Fluxpinel with one runtime, so
-    both must use the pinned commit.
+    both must use the same spinel.
 - Fluxpinel links `libspinel_rt` (the C runtime in `spinel/lib/`). Fluxpinel does not
   link the spinel compiler at run time.
 
@@ -117,7 +115,7 @@ Fluxpinel generates part of its builtin dispatch from that table at build time
   emitter (`BOPE_NONE`) has its logic in the codegen C code. Fluxpinel writes
   these methods by hand.
 
-The generator reads the spinel source at the pinned commit. A generated
+The generator reads the spinel source of the checkout. A generated
 wrapper calls the runtime function that the AOT output calls, so it gives
 the same answer. A method that Fluxpinel writes by hand has no such tie
 (section 3.2.1).
@@ -192,7 +190,7 @@ This gives these risks:
   `src/types.c` and `src/builtin_names.c` of spinel. When these files use
   more of the analysis, `bop_gen` needs a stand-in for each new symbol
   (`builtin_class_id`, `g_one_string`). The console depends on the internal
-  structs of prism (`src/load.c`). `make upgrade_spinel` finds each break.
+  structs of prism (`src/load.c`). The build of Fluxpinel finds each break.
 - **The binary keeps every wrapper.** The table of wrappers names each
   one, so the linker keeps each wrapper and the runtime functions that it
   calls, whatever the kernel uses. Fluxpinel alone is about 6 MB.
@@ -205,7 +203,7 @@ Ways to reduce the risks:
 - Teach `bop_gen` the rows that it skips now (`$T`, a result of no single
   kind).
 - Name the spinel row that each hand-written method follows, so that a
-  change of the row shows at an update of the pin.
+  change of the row shows in the checks.
 
 ### 3.2.2 The builtin layer stays thin
 
@@ -884,14 +882,14 @@ builds in two stages.
 C compiler, `make` and libffi builds it with `make install PREFIX=dir`.
 The build needs no git, no CRuby and no network.
 
-The archive has the layout of a checkout after `make deps`, so the
-defaults of the Makefile hold (`SPINEL`, `IRB_LIBS_DIR`).
+The archive has its spinel in `deps/spinel` and its libraries in
+`deps/libs`. In the archive, `SPINEL` names `deps/spinel` by default.
 
 | Path | Contents |
 |---|---|
 | the root | the tracked files of Fluxpinel |
 | `pregen/` | the files of `make pregen` (section 3.3.11) |
-| `deps/spinel/` | the source of spinel at the pin |
+| `deps/spinel/` | the source of spinel at the commit of the checkout |
 | `deps/libs/` | the libraries of IRB (section 4.2) |
 | `.fluxpinel-dist` | the commit of spinel |
 
@@ -903,8 +901,8 @@ defaults of the Makefile hold (`SPINEL`, `IRB_LIBS_DIR`).
 - **`.fluxpinel-dist`** changes the build. The build is a bootstrap
   build. It first runs the make of `deps/spinel` (the stamp
   `.fluxpinel-built`). It reads the commit of spinel from the file, not
-  from git, and does not check the pin.
-- **`make dist` stops** when the spinel checkout or the checkout of
+  from git.
+- **`make dist` stops** when the spinel checkout or the directory of
   Fluxpinel has a change. `DIST_DIRTY=1` takes the tracked files of
   Fluxpinel as the directory has them.
 - **The check.** `make test-dist` makes the archive, extracts it, and
@@ -1549,7 +1547,7 @@ by name. `make host` passes `KERNEL_EXT_CLASS`, which is `all` by default.
 - **Keywords.** A call with keywords goes to `sp_ext_send_kw`, which
   takes the keywords as one Hash. The kernel binds them, and raises
   `ArgumentError` for a missing or an unknown keyword. The Makefile sets
-  `FX_EXT_KW` when the spinel of the pin has that function.
+  `FX_EXT_KW` when spinel has that function.
 - **`new`.** `new` of a class of the kernel is a singleton method of the
   table, so a script makes an object of the kernel. `Method#arity` of it
   is -1, as `Class#new` has in CRuby. A class with no row of `new`
@@ -1611,7 +1609,7 @@ same program runs there for the answer of a test.
   fills such a method in from its source (section 3.3.19).
 - `--ext-class all` makes each public method a root of the program.
   spinel can then refuse a program that it compiles with no flag. Name
-  the classes in that case (`KERNEL_EXT_CLASS`, see section 5.4.5).
+  the classes in that case (`KERNEL_EXT_CLASS`).
 - The kernel names only its own classes in `sp_class_to_s`.
   `kernel_prelude.h` works around this.
 - A script does not replace a method that AOT code calls directly
@@ -1684,7 +1682,7 @@ of a CRuby.
   Fluxpinel compiles the C library of that directory into
   `build/libprism.a` and links it. `make libs` copies `lib` and `include`
   of that directory to `deps/libs/prism`. The Ruby library and the C
-  library are then one version at each pin.
+  library are then one version at each commit.
 - **The archive of spinel is not enough.** The `libprism.a` of spinel
   leaves out the serialization functions (`pm_serialize_*`). The Ruby
   library of prism calls them, so Fluxpinel builds an archive of its own
@@ -1861,265 +1859,14 @@ name, and the static part of the program stays AOT code. A port of a CRuby appli
 can start with the dynamic parts in Fluxpinel, and move them to AOT code one by
 one.
 
-### 5.4 The console of a compiled Rails app (Roundhouse)
-
-Roundhouse lowers a Rails app to Ruby that Spinel compiles. Fluxpinel
-adds a console to the blog of Roundhouse (`fixtures/real-blog`, a Rails 8
-scaffold of articles and comments). A client connects to the running
-server over a socket:
-
-```
-$ nc 127.0.0.1 4000
-fx> Console.count("Article")
-=> 3
-fx> a = Console.find("Article", 1)
-fx> a.instance_variable_get(:@title)
-=> "Getting Started with Rails"
-fx> c = Console.create("Comment", {article_id: 1, commenter: "fx", body: "from the console"})
-fx> Console.count("Comment")
-=> 4
-fx> exit
-```
-
-The server serves its pages all the time. `exit` closes the session only.
-
-The blog and Campfire (section 5.4.7) are checks of the host build on
-large kernels: a move of the pin of spinel runs them
-(docs/development.md). The plan (section 9) has no step for Roundhouse.
-
-### 5.4.1 The files
-
-| File | What it does |
-|---|---|
-| `ROUNDHOUSE_COMMIT` | holds the pin: the Roundhouse commit that Fluxpinel uses |
-| `roundhouse/roundhouse.mk` | holds the make targets of this section |
-| `CAMPFIRE_COMMIT` | holds the commit of Campfire (section 5.4.7) |
-| `roundhouse/apply.rb` | changes the Spinel output of an application |
-| `roundhouse/spin_flags.rb` | writes the flags of the packages of the output |
-| `roundhouse/console.rb` | is the console and its entries |
-| `test/roundhouse/test.rb` | runs the host build of the blog and checks it |
-| `test/roundhouse/campfire.rb` | runs the host build of Campfire and checks it (section 5.4.7) |
-| `test/roundhouse/helper.rb` | holds the helpers of the two tests |
-
-For the update of the pin, see [development.md](development.md).
-
-### 5.4.2 Changes to the output of Roundhouse
-
-The output of Roundhouse starts the server in a method, `Main.start`.
-Fluxpinel starts after the top level of the kernel, so the host build
-calls this method as an entry. `apply.rb` changes four things:
-
-- It adds the start of the console to `Main.start` in `main.rb`, for
-  `FLUXPINEL_CONSOLE=PORT`. It also gives the method a signature, which
-  an entry needs.
-- It writes `console.rb`. This file accepts the connections of the console
-  and gives each line to `Fluxpinel.feed`. It also has the entries
-  `Console.count`, `Console.find` and `Console.create`. Each entry has a
-  `when` for each model of the application.
-- It copies `kernel/fluxpinel.rb` of Fluxpinel beside `console.rb`.
-- It writes `.fx-ext-class`, the classes of `--ext-class` for the host
-  build.
-
-`apply.rb` reads the classes from `app/models` of the output:
-
-- A class of records is a class whose superclasses go up to
-  `ActiveRecord::Base`. The class right under `ActiveRecord::Base`
-  (`ApplicationRecord`) is not one. These classes go in `.fx-ext-class`.
-- `Pathname` goes in `.fx-ext-class` when a file of `app` or `runtime`
-  calls `Pathname.new`. The class is then a class of the kernel, and the
-  interpreter has no `Pathname` of its own. IRB makes a `Pathname` for its
-  history file at the end of a session, and needs the row of `new`.
-- A model with a table is a class of records with a file `NAME_row.rb`
-  beside its `NAME.rb`. Roundhouse writes that file for each table. These
-  models get a `when` in `console.rb`.
-
-A class of single table inheritance (`Rooms::Open < Room`) is a class of
-records with no table of its own.
-
-`spin_flags.rb` runs `spin flags` in the output, which is a spin project.
-It writes `.fx-kernel-flags` (the `-I` of each package, `--rbs`) and
-`.fx-host-libs` (the objects and libraries of the packages). The link
-also reads the libraries that the kernel binds with `ffi_lib` from the
-kernel C, so no file names them.
-
-Each change of `main.rb` finds an anchor line. When an anchor is not in
-`main.rb` exactly once, `apply.rb` stops and changes nothing.
-
-### 5.4.3 Build
-
-You need these tools:
-
-- Rust
-- Rails 8.1.4, Bundler, Node.js with npm
-- the SQLite CLI and headers (`libsqlite3-dev`)
-- the jemalloc headers (`libjemalloc-dev`)
-
-Run `make roundhouse` in the top directory of Fluxpinel. It does these
-steps:
-
-1. It fetches Roundhouse at the pin into `deps/roundhouse` and builds it.
-2. It makes the Rails fixture with `bin/rh fixture` of Roundhouse.
-3. It makes the Spinel output of the blog in `build/roundhouse/blog` and
-   runs `apply.rb` and `spin_flags.rb` on it.
-4. It builds the assets of the blog: the JavaScript of Turbo and
-   Stimulus, and the Tailwind CSS. Without them, the browser does not
-   connect to Action Cable.
-5. It builds the host in `build/roundhouse/host/blog`.
-
-Each step runs again only when its input changes. A new pin starts again
-from step 1. A change of `apply.rb`, `spin_flags.rb`, `console.rb`,
-`kernel/fluxpinel.rb` or the spinel pin starts again from step 3.
-
-rh and Bundler use the Ruby of `.ruby-version` of Fluxpinel. Rails must be
-installed for that Ruby.
-
-### 5.4.4 Run
-
-Seed the database and run the server with the console:
-
-```sh
-cd build/roundhouse/blog
-sqlite3 storage/development.sqlite3 < db/seed.sql
-FLUXPINEL_CONSOLE=4000 ../host/blog
-```
-
-The server serves the blog on http://localhost:3000. Connect to the
-console with `nc 127.0.0.1 4000`.
-
-Open http://localhost:3000/articles/1, and type this in the console. The
-comment shows up on the open page with no reload:
-
-```ruby
-Console.create("Comment", {article_id: 1, commenter: "fx", body: "live"})
-```
-
-### 5.4.5 IRB over telnet
-
-The host also takes `--irb-port PORT` and opens IRB, with the line editor
-of Reline, to each telnet connection on 127.0.0.1:PORT (see `--irb-port`
-in the [README](../README.md)). The two arguments can be at any place
-before a `--`, and the entry does not get them.
-The kernel is compiled with `--ext-class` for the models and for
-`ActiveRecord::Base` and `ActiveRecord::Relation` (`.fx-ext-class`), so IRB
-calls the methods of the models and of a `Relation` by name:
-
-```sh
-cd build/roundhouse/blog
-../host/blog --irb-port 4001
-```
-
-```
-$ telnet 127.0.0.1 4001
-irb(main):001> Article.count
-=> 3
-irb(main):002> Article.find(1).title
-=> "Getting Started with Rails"
-irb(main):003> Article.all.limit(2).to_a.size
-=> 2
-irb(main):004> Article.where(id: [1, 3]).order(:id).map(&:id)
-=> [1, 3]
-irb(main):005> Article.all.each { |a| break a.title if a.id == 2 }
-=> "Understanding MVC Architecture"
-irb(main):006> Article.new(title: "from new").persisted?
-=> false
-```
-
-A block of the session goes to a method of the kernel that takes one,
-such as `each` and `map` of a `Relation`. A `break` in the block ends the
-call. `new` of a model makes a record, as the table of `--ext-class` has
-the rows of `new`.
-
-`select` and `find` of a `Relation` are the query methods of
-Roundhouse, which take no block. Use `to_a` first:
-`Article.all.to_a.select { |a| a.id > 1 }`.
-
-A method that answers an object of a class the list does not name comes
-back as an object with no methods.
-`--ext-class all` is not an option here: it makes every public method of
-the blog a root, and spinel then refuses `runtime/logger_spinel.rb`.
-
-### 5.4.6 Check
-
-`make test-roundhouse` runs `test/roundhouse/test.rb` on the host build.
-The test starts the server on free ports. It uses a copy of `db/seed.sql`
-in a temporary database, so `storage/` of the blog does not change. It
-checks these things:
-
-- `GET /articles` answers 200 with an article of the seed.
-- The console counts, finds and creates records, and keeps a local.
-- The console calls the methods of a model and of a `Relation` by name.
-- The console passes a block to a method of a `Relation`.
-- The console makes a record with `new`.
-- A call that Fluxpinel does not have raises, and the session goes on.
-- `exit` closes the session, and the server runs after it.
-- The page of the article shows the new comment.
-
-The test then starts the server with `--irb-port`. With no Reline that
-runs on a socket, it skips this part. It checks these things:
-
-- A session of IRB calls a model.
-- `exit` as Ruby code (`(exit)`) and the `exit` command of IRB close the
-  session, and the server runs after each.
-
-### 5.4.7 Campfire
-
-Campfire (basecamp/once-campfire) is a Rails application that is not a
-fixture of Roundhouse. `make campfire` builds its host with the same
-steps as the blog. Nothing in the make rules names a model or a package
-of Campfire.
-
-You need the tools of section 5.4.3 and the headers of libvips
-(`libvips-dev`). The build takes about 40 minutes.
-
-`make campfire` does these steps:
-
-1. It fetches Campfire at the commit in `CAMPFIRE_COMMIT` into
-   `deps/once-campfire`.
-2. It makes the Spinel output in `build/roundhouse/campfire` with
-   `--allow-unsupported`. Roundhouse does not lower each part of Campfire,
-   and the flag writes the output with those parts left out.
-3. It runs `apply.rb` and `spin_flags.rb` on the output.
-4. It builds the host in `build/roundhouse/campfire-host/campfire`.
-
-`RH_CAMPFIRE_FLAGS` holds more flags of spinel for the kernel, and is
-empty. Campfire has `require` calls in class bodies, and files that
-require each other. The load graph of spinel places such files since
-spinel 4cc507c2b (matz/spinel#12524); with an older spinel the start
-raises `NameError`.
-
-Run the server with the console:
-
-```sh
-cd build/roundhouse/campfire
-FLUXPINEL_CONSOLE=4000 ../campfire-host/campfire
-```
-
-The server serves Campfire on http://localhost:3000. With no account, each
-page goes to `/first_run`.
-
-`make test-campfire` runs `test/roundhouse/campfire.rb` on the host build.
-The test starts the server on a new database and checks these items:
-
-- The pages go to `/first_run` with no account, and to the sign in with
-  an account.
-- The console creates and reads records of Account, User, Room,
-  Membership, Message, Boost and Session.
-- The console reads associations, the search of messages and the users
-  that a message mentions.
-- The IRB of `--irb-port` reads the records.
-
-`make campfire` and `make test-campfire` are not a part of `make
-roundhouse` or of `make upgrade_roundhouse`. Run them by hand after a
-change of a pin.
-
-### 5.5 A server in three settings
+### 5.4 A server in three settings
 
 A server has a thread for each connection, over `TCPServer`. Its
 framework and its application are one source, written in the Ruby that
 spinel compiles. The source runs under Fluxpinel alone, and as the kernel
 of a host build.
 
-### 5.5.1 Development: Fluxpinel alone
+### 5.4.1 Development: Fluxpinel alone
 
 `fluxpinel server.rb` runs the whole server in the walker.
 
@@ -2155,7 +1902,7 @@ of a host build.
   prism, rdoc, did_you_mean), which every program has at the end of
   `$LOAD_PATH`.
 
-### 5.5.2 Deployment: a host build
+### 5.4.2 Deployment: a host build
 
 `make host KERNEL=server.rb KERNEL_MAIN=Server.start EMBED=1` gives one
 binary. spinel compiles the server, and Fluxpinel is in the binary for
@@ -2239,14 +1986,12 @@ These facts apply to spinel commit `ffac8340d`.
   same frame.
 - A host binary of the runtime alone is about 1.4 MB of text (x86_64,
   `-O2`). Most of it is `static inline` code from `spinel_rt.h`.
-  `poc/m0` is such a host: it links only `libspinel_rt`, makes boxed
-  values, calls `sp_poly_*` operations, rescues an exception and runs the
-  GC. Run it with `make -C poc/m0 run`.
+  Such a host links only `libspinel_rt`, makes boxed values, calls
+  `sp_poly_*` operations, rescues an exception and runs the GC.
 - `bop_rows[]` has 2035 rows: 958 `BOPE_TEMPLATE`, 183 with a special
   emitter and 894 `BOPE_NONE`.
 - The 958 template rows give 1204 wrappers (row times receiver variant).
-  `poc/m1` generates the wrappers, compiles and links them, and measures
-  them (`make -C poc/m1`):
+  A compile and a link of each wrapper give these counts:
 
   | result | wrappers | cause |
   |---|---|---|
@@ -2326,13 +2071,12 @@ These facts apply to spinel commit `ffac8340d`.
 ## 9. Plan
 
 The plan has six parts, in the order of their priority. The steps of a
-part are in order too. A step that needs a change of spinel or of
-Roundhouse says so. Such a change is proposed with a demo that shows its
-use.
+part are in order too. A step that needs a change of spinel says so. Such
+a change is proposed with a demo that shows its use.
 
 ### 9.1 A server in three settings
 
-The server of section 5.5 is the main use of the dynamic layer. The gaps
+The server of section 5.4 is the main use of the dynamic layer. The gaps
 that it meets come first in the parts 9.2 to 9.5.
 
 1. **The gems of pure Ruby.** A gem that the server needs must load and
@@ -2350,13 +2094,13 @@ that it meets come first in the parts 9.2 to 9.5.
    oracle does for the tests of spinel (section 4). A difference points
    to spinel or to Fluxpinel before the server runs.
 3. **Pages from more than one walker.** One page is made at a time
-   (section 5.5.2). Measure a large page. When the time of the pages
+   (section 5.4.2). Measure a large page. When the time of the pages
    limits a server, the choices are a cache of pages, more processes, or
    more than one walker in a process (which the one walker lock of
    section 3.3.5 does not allow now).
 4. **A raise for a signal in each wait.** With a second thread, a signal
    that finds the main thread in `accept` ends the process after a
-   second (section 5.5.1). A raise there, as in CRuby, needs the runtime
+   second (section 5.4.1). A raise there, as in CRuby, needs the runtime
    to wake the main thread; its trap thread stops the deadlock check of
    `Thread#join`. Propose the change to spinel.
 5. **The other files of a program in the binary.** `EMBED_EXTRA` takes
@@ -2392,7 +2136,8 @@ A script does not replace a method that AOT code calls directly (section
    adds to the gems:
    - `--irb-port` needs a Reline that runs on a socket (ruby/reline#932).
      When a release of Reline has it, `GEM_DIRS_FIRST` goes from
-     `docs/development.md`, and the CI runs the case of `--irb-port`.
+     `docs/development.md`, and `make test` runs the case of `--irb-port`
+     with no setting.
    - `lib/fluxpinel/irb_ri_guard.rb` rescues the LoadError of the ri
      driver for IRB (ruby/irb#1272). When a release of IRB has it, the
      file goes.
@@ -2418,7 +2163,7 @@ The layer shrinks (section 3.2.2).
 
 1. **The known shadows.** Each line of `tools/shadowed_known.txt` has a
    reason: what the row of spinel lacks for the walker. Report each reason
-   to spinel as an issue or a pull request. When the pin has the row, the
+   to spinel as an issue or a pull request. When spinel has the row, the
    hand-written method and the line go.
 2. **A reason for each method.** Each hand-written method names its
    reason in a comment: the method calls a block of the walker, or spinel

@@ -1,21 +1,21 @@
 # Contributing
 
-Fluxpinel takes pull requests. This document gives the rules for one. For
-the build, see the [README](README.md). For the work flow and the checks,
+Fluxpinel takes pull requests. This document gives the rules for a change
+of the directory `fluxpinel`. The rules of the repository are in the
+[CONTRIBUTING.md](../CONTRIBUTING.md) of spinel. For the build, see the
+[README](README.md). For the work flow and the checks,
 see [docs/development.md](docs/development.md). For the design, see
 [docs/design.md](docs/design.md).
 
 ## Before a pull request
 
-Run these checks on your change:
+Run these checks on your change, in the directory `fluxpinel`:
 
 ```sh
 make test
 make test-host
 make regress
 ```
-
-The CI runs the same checks on Linux and on macOS, on each pull request.
 
 ## Tests
 
@@ -35,10 +35,9 @@ A change of what a Ruby program gets comes with a test.
 
 - Keep one topic in one pull request. A small pull request is fast to
   review and seldom conflicts with another one.
-- Do not change `SPINEL_COMMIT`, `ROUNDHOUSE_COMMIT` or
-  `tools/oracle_agree.txt`. The maintainer moves the pins and writes the
-  list again (`docs/development.md`).
-- Fluxpinel does not modify spinel. Report a defect of spinel to
+- Do not edit `tools/oracle_agree.txt` by hand. `make agree` writes the
+  list (`docs/development.md`).
+- Report a defect of spinel as an issue of
   [matz/spinel](https://github.com/matz/spinel).
 - A builtin method comes from the runtime of spinel when spinel has it. A
   method that Fluxpinel writes by hand needs a reason (`docs/design.md`,

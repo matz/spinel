@@ -18296,8 +18296,9 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
        poly dispatch (line ~4640) which generates both user and builtin arms. */
     /* a class's own `self.[]` counts too where it takes the read
        (aref_cmethod_owns) */
-    int has_user_aref = aref_cmethod_owns(c, id);
-    for (int k = 0; k < c->nclasses && !has_user_aref; k++)
+    int bi_only = cplan_builtin_call(c, id);
+    int has_user_aref = !bi_only && aref_cmethod_owns(c, id);
+    for (int k = 0; k < c->nclasses && !has_user_aref && !bi_only; k++)
       if (comp_poly_arm_defines_n(c, k, "[]", argc)) has_user_aref = 1;
     if (!has_user_aref) {
       /* `g[a: 1]`, `g[**h]`: written as keywords, which a Proc takes as its

@@ -195,6 +195,7 @@ typedef struct CF {
   int *orig;                  /* (directed, SPINEL_CLS_FLOW=why) per element, the rule line that made it every class */
   int pts_max;                /* objects an element holds before it joins the summary (CF_PTS_MAX) */
   unsigned char *exc_kw;   /* per node, made when first needed: cf_exc_ctor_kw */
+  int own_runner[2];       /* (cf_own_runner) per runner name: 0 not asked, 1 no, 2 yes */
   int *xself;              /* per node, made when first needed: the receiver of the instance_exec
                               that runs a block body handed to it as `&b`, -2 for several (cf_exec_self_recv) */
   /* Lazy hubs for Data/Struct members and each-yields (#13377): avoids
@@ -2012,12 +2013,52 @@ static int cf_local_proc_body(CF *f, int x, int *out) {
   out[0] = nt_ref(nt, vb, "body");
   return out[0] >= 0 ? 1 : -1;
 }
-static int cf_exec_self_recv(CF *f, int v) {
+/* Does a class of the program's define instance_eval or instance_exec (pn)
+   itself and take the block, by a block parameter or a yield? Its
+   instances run the block of `x.instance_exec { }` through that method,
+   which may yield to it on its maker's self (ie_own_split_blocks), so the
+   block's self is not bounded by x. Asked once per name. */
+static int cf_own_runner(CF *f, const char *pn) {
+  int *slot = &f->own_runner[sp_streq(pn, "instance_exec")];
+  if (!*slot) {
+    const Compiler *c = f->c;
+    *slot = 1;
+    for (int s = an_scopes_named_first(f->c, pn); s >= 0 && *slot == 1; s = an_scopes_named_next(f->c, pn, s)) {
+      const Scope *sc = &c->scopes[s];
+      if (sc->class_id >= 0 && !sc->is_cmethod && sc->def_node >= 0 && (sc->blk_param || sc->yields) &&
+          !is_builtin_reopen(c->classes[sc->class_id].name)) *slot = 2;
+    }
+    /* (... or has the name as an alias of another method: cplan_ie_own_cands) */
+    int nk = 0; const int *ks = *slot == 1 ? cplan_ie_own_cands((Compiler *)c, pn, &nk) : NULL;
+    for (int q = 0; q < nk && *slot == 1; q++)
+      if (!is_builtin_reopen(c->classes[ks[q]].name) && !sp_streq(comp_resolve_alias((Compiler *)c, ks[q], pn), pn)) *slot = 2;
+  }
+  return *slot == 2;
+}
+static int cf_exec_self_recv_ex(CF *f, int v, int *own) {
   const NodeTable *nt = f->nt;
+  if (own) *own = 0;
   int q = cf_owner_block(f, v, 0), p = q >= 0 && f->par ? f->par[q] : -1;
   if (p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "block") == q && cf_exec_runner(nt_str(nt, p, "name"))) {
     int pr = nt_ref(nt, p, "receiver");
-    return pr >= 0 && nt_kind(nt, pr) != NK_SelfNode ? pr : -1;
+    const char *pn = nt_str(nt, p, "name");
+    if (pr < 0 || nt_kind(nt, pr) == NK_SelfNode) return -1;
+    if (cf_own_runner(f, pn)) {
+      int ps = cf_set_of(f, pr);
+      if (ps == CF_ALL) return -1;
+      Compiler *c = f->c;
+      for (int k = cls_set_next(&f->pool[ps], -1); k >= 0 && k < c->nclasses; k = cls_set_next(&f->pool[ps], k)) {
+        if (is_builtin_reopen(c->classes[k].name) || comp_class_is_module(c, &c->classes[k])) continue;
+        MethodLookup ml = { .def_class = -1 };
+        int mi = call_target(f->c, p, k, pn, 0, &ml);
+        if (mi >= 0 && ml.def_class >= 0 && !is_builtin_reopen(c->classes[ml.def_class].name) &&
+            (c->scopes[mi].blk_param || c->scopes[mi].yields)) {
+          if (own) *own = 1;
+          break;
+        }
+      }
+    }
+    return pr;
   }
   /* a block handed on as `x.instance_exec(&b)`, where b traces to it alone
      (ie_trace_bodies, as the instance_eval map has it) and no other runner
@@ -2032,7 +2073,8 @@ static int cf_exec_self_recv(CF *f, int v) {
       if (ba < 0 || nt_kind(nt, ba) != NK_BlockArgumentNode) continue;
       int traced[16], tn = cf_local_proc_body(f, nt_ref(nt, ba, "expression"), traced);
       if (tn < 0) tn = ie_trace_bodies(f->c, nt_ref(nt, ba, "expression"), traced, 16, 0);
-      int known = pr >= 0 && nt_kind(nt, pr) != NK_SelfNode;
+      /* (an own runner may call the block on its maker's self: not bounded by the receiver, cf_own_runner) */
+      int known = pr >= 0 && nt_kind(nt, pr) != NK_SelfNode && !cf_own_runner(f, nt_str(nt, id, "name"));
       for (int t = 0; t < tn; t++) {
         int tb = traced[t];
         if (tb < 0 || tb >= f->nnodes) continue;
@@ -4635,10 +4677,17 @@ static void cf_call(CF *f, int v) {
     /* (in a block that may run under another self the method may be a builtin's) */
     /* (the literal block of `x.instance_eval` or `x.instance_exec` runs
        with x as its self: the call is one on x's classes, as `x.m` is) */
-    if (cf_owner_block(f, v, 0) >= 0 && cf_in_exec_block(f, v)) {
-      int pr = cf_exec_self_recv(f, v), ps = pr >= 0 ? cf_set_of(f, pr) : CF_ALL;
-      if (ps != CF_ALL) { cf_call_known(f, v, ps, pr, nm, argv, argc, blk); return; }
-      cf_add_set(f, v, cf_bk_any(f));
+    int in_exec = cf_owner_block(f, v, 0) >= 0 && cf_in_exec_block(f, v);
+    int own_exec = 0, exec_all = 0;
+    if (in_exec) {
+      int pr = cf_exec_self_recv_ex(f, v, &own_exec), ps = pr >= 0 ? cf_set_of(f, pr) : CF_ALL;
+      if (ps != CF_ALL) {
+        cf_call_known(f, v, ps, pr, nm, argv, argc, blk);
+        if (!own_exec) return;
+      } else {
+        exec_all = 1;
+        cf_add_set(f, v, cf_bk_any(f));
+      }
     }
     Scope *s = &c->scopes[si];
     int found = 0;
@@ -4734,7 +4783,14 @@ static void cf_call(CF *f, int v) {
       int mi = oc >= 0 ? call_target(c, v, oc, nm, 0, NULL) : -1;
       if (mi >= 0 && cf_user_target(f, v, mi, argv, argc, blk)) found = 1;
     }
-    if (found) return;
+    if (found) {
+      if (exec_all) {
+        CFByName *b = cf_byname(f, nm);
+        if (b->n || b->ncm || b->nrd || b->nwr || (f->has_mm && !ie_kernel_global(nm) && !cf_opaque_name(nm)))
+          cf_call_any(f, v, nm, argv, argc, blk);
+      }
+      return;
+    }
     /* a native binding of the class (an ffi_func) of the name: what it
        declares it answers. A name no binding of the class or a subclass
        takes is no native call, and goes on (#8837: every such call was
@@ -5204,9 +5260,15 @@ static void cf_node(CF *f, int v) {
   }
   case NK_SelfNode: {
     if (cf_in_exec_block(f, v) || nt_int(nt, v, "ie_rself", 0)) {
-      int pr = cf_exec_self_recv(f, v);
-      if (pr >= 0) cf_flow(f, pr, v); else cf_all(f, v);
-      return;
+      int own_exec = 0;
+      int pr = cf_exec_self_recv_ex(f, v, &own_exec);
+      if (pr >= 0) {
+        cf_flow(f, pr, v);
+        if (!own_exec) return;
+      } else {
+        cf_all(f, v);
+        return;
+      }
     }
     int si = cf_scope_of(f, v);
     /* a self a pass gave a call as its receiver after the scopes were

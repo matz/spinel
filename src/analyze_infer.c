@@ -9863,6 +9863,11 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
   /* a non-object receiver (nil, a scalar, a Class/Module) is served by the
      non-object splice; type it by the block's last-expression or forwarded
      block value the same way (#2956, #13414) */
+  /* (...but a boxed receiver that may be an instance of a class defining
+     the method itself calls that method for it: the dispatch's value) */
+  if (!ie_kind && recv >= 0 && rt == TY_POLY && is_instance_eval_family(name) && cplan_ie_poly_own(c, id)) {
+    *out = TY_POLY; return 1;
+  }
   if (!ie_kind && recv >= 0 && !ty_is_object(rt) &&
       (is_instance_eval_family(name))) {
     int nblk = nt_ref(nt, id, "block");

@@ -15051,9 +15051,25 @@ static void emit_builtin_new_arms_text(Compiler *c, const char *pre, const char 
     buf_printf(b, "case %d: ", builtin_class_id(bnew[k].name));
     /* a reopened builtin (`class String ... end`) names the class by its
        own class index, and the user-class arms skip it */
+    int emi = -1;
     for (int ci = 0; ci < c->nclasses; ci++)
-      if (is_builtin_reopen(c->classes[ci].name) && sp_streq(c->classes[ci].name, bnew[k].name))
+      if (is_builtin_reopen(c->classes[ci].name) && sp_streq(c->classes[ci].name, bnew[k].name)) {
         buf_printf(b, "case %d: ", ci);
+        if (emi < 0) emi = cplan_builtin_init_empty(c, ci);
+      }
+    /* (the program's empty initialize runs in place of the builtin's: the
+       empty value, once the arguments bind to its parameters, as the call
+       written on the class builds it) */
+    if (emi >= 0) {
+      int req = 0, tot = 0;
+      positional_arity(c, &c->scopes[emi], &req, &tot);
+      int max = c->scopes[emi].rest_idx >= 0 ? -1 : tot;
+      buf_printf(b, "{ %s", pre);
+      if (max < 0) buf_printf(b, "if ((%s) < %d) sp_raise_arity(%s, %d, -1, NULL); ", argc_txt, req, argc_txt, req);
+      else buf_printf(b, "if ((%s) < %d || (%s) > %d) sp_raise_arity(%s, %d, %d, NULL); ", argc_txt, req, argc_txt, max, argc_txt, req, max);
+      buf_printf(b, "_t%d = sp_builtin_class_new('%c', 0, NULL, NULL); } break; ", rt2, bnew[k].kind);
+      continue;
+    }
     buf_printf(b, "{ %s_t%d = sp_builtin_class_new('%c', %s, %s, %s); } break; ",
                pre, rt2, bnew[k].kind, argc_txt, argv_txt, blk);
   }

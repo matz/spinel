@@ -14966,6 +14966,19 @@ static int ct_new_chain_form(Compiler *c, int id, int ci, int start, int argc, i
   if (!ct_key_check(f, unplaced ? 0 : effects, ek)) return BNF_REFUSE;
   return f->n || f->nk ? BNF_FILL : BNF_OWN;
 }
+/* See call_plan.h. */
+int cplan_builtin_init_empty(Compiler *c, int ci) {
+  if (ci < 0 || ci >= c->nclasses || !c->classes[ci].name || !is_builtin_reopen(c->classes[ci].name) ||
+      !builtin_empty_new(c->classes[ci].name))
+    return -1;
+  int mi = cplan_hook_target(c, -1, ci, "initialize", NULL);
+  if (mi < 0 || ct_behind_builtin_init(c, ci, mi)) return -1;
+  const Scope *sc = &c->scopes[mi];
+  if (sc->is_prepend_copy || sc->mixin_guarded || sc->entry == ENTRY_TABLE || !cplan_body_empty(c, mi) || sc->yields ||
+      !ct_params_plain(c, sc, 0, 0, 0))
+    return -1;
+  return mi;
+}
 /* cplan_builtin_new_form's answer, and the defaults of a BNF_FILL, BNF_EMPTY or BNF_RAISE into f */
 static int ct_builtin_new_form(Compiler *c, int id, NewFills *f) {
   int ci, own, tmp[CPT_MAX];

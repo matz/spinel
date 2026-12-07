@@ -29776,7 +29776,15 @@ static const PdnEnt *pdn_lookup(Compiler *c, const char *cn) {
   if (e->name) return e;
   e->name = sp_xstrdup(cn);
   pdn_used++;
-  for (int si = 1; si < c->nscopes; si++)
+  /* (the scopes of the name from the table of them by name while the scope index is frozen, as
+     an_scopes_named_first reads it, with no dependency noted: a scan of every scope per name asked grew as the
+     names times the scopes) */
+  if (comp_scope_index_is_frozen()) {
+    for (int si = an_sbn_find(c, cn); si >= 0; si = si < c->nscopes ? an_sbn(c)->next[si] : -1) {
+      e->sc = sp_xrealloc(e->sc, sizeof(int) * (size_t)(e->nsc + 1)); e->sc[e->nsc++] = si;
+    }
+  }
+  else for (int si = 1; si < c->nscopes; si++)
     if (c->scopes[si].name && sp_streq(c->scopes[si].name, cn)) {
       e->sc = sp_xrealloc(e->sc, sizeof(int) * (size_t)(e->nsc + 1)); e->sc[e->nsc++] = si;
     }

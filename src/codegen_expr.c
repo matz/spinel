@@ -6854,10 +6854,13 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
       int one_to = nlv && (ty_is_string(nlv->type));
       /* (a local that also holds another kind is boxed: the capture, or nil) */
       int boxed = nlv && nlv->type == TY_POLY;
-      if (one_to) buf_printf(b, "lv_%s = %ssp_re_named_capture(sp_re_pat_%d, ", rename_local(tnm),
+      /* (through the local's own lvalue: a cell where a lambda or a block
+         captures it) */
+      emit_scope_local_ref(c, nsc, tnm, b);
+      if (one_to) buf_printf(b, " = %ssp_re_named_capture(sp_re_pat_%d, ",
                              str_slot_face_open(repr_of_slot(c, nlv).handle), reidx);
-      else if (boxed) buf_printf(b, "lv_%s = sp_box_nullable_str_new(sp_re_named_capture(sp_re_pat_%d, ", rename_local(tnm), reidx);
-      else buf_printf(b, "lv_%s = sp_re_named_capture(sp_re_pat_%d, ", rename_local(tnm), reidx);
+      else if (boxed) buf_printf(b, " = sp_box_nullable_str_new(sp_re_named_capture(sp_re_pat_%d, ", reidx);
+      else buf_printf(b, " = sp_re_named_capture(sp_re_pat_%d, ", reidx);
       emit_str_literal(b, nt_wname(nt, tv[ti]));   /* the group is named as the program wrote it */
       buf_puts(b, one_to || boxed ? ")); " : "); ");
     }

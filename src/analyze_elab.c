@@ -221,6 +221,8 @@ struct LoadRecord {
   char **refl_maker; int nrefl_maker, crefl_maker;   /* ...a Method's maker that does not (LR_REFL_MAKER, elab_method_captured) */
   char **refl_fixed[2]; int nrefl_fixed[2], crefl_fixed[2];   /* ...the table's readers but a respond_to? or method_defined? of an instance's (elab_method_reflected's class side under an extend) */
   unsigned char refl_any;               /* ...and one names a name the record cannot read */
+  unsigned char refl_inst_value;        /* ...or lists the instance methods of a class the run gives (lr_list_class_value_shape), by the table */
+  unsigned char refl_sg_any;            /* ...or lists the singleton methods of a value (`x.singleton_methods`, `x.methods(false)`): a name of the class side, and of a module an extend mixes in (lr_singleton_mixed) */
   unsigned char refl_cell_list;         /* ...a method list the version cells may answer, of any name (list_cells_shape's sides: 1 a class's class-side list, 2 its own instance methods'; 4 a chain's list, list_chain_shape: it answers a body's versions by their cells and the rest by the tables) */
   unsigned char *auto_forms; int nauto_forms;   /* method-table changes and their coverage in the provisional record */
   int *auto_owner; int nauto_owner;               /* placed receiver class + 2, or an LR_AUTO_* state */
@@ -3614,6 +3616,15 @@ static int lr_refl_sides(const NodeTable *nt, int n, const char *rn) {
   if (is_method_defined_query(rn)) return is_singleton_class_name(rcn) ? 2 : 1;
   return is_new_name(rcn) ? 1 : 3;
 }
+/* Is call n an instance-method list on a class the run gives (`k.instance_methods`, `k.instance_methods(false)`,
+   their public, private and protected kin: a receiver that is no constant and no self)? Its arm for each class
+   the value may hold answers as of the load's end, by the table. */
+static int lr_list_class_value_shape(const NodeTable *nt, int n) {
+  int recv = nt_kind(nt, n) == NK_CallNode ? nt_ref(nt, n, "receiver") : -1;
+  const char *nm = recv >= 0 ? nt_str(nt, n, "name") : NULL;
+  NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
+  return nm && is_instance_method_list(nm) && rk != NK_SelfNode && !nt_is_const_ref_kind(rk);
+}
 static void lr_refl_take(Compiler *c) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
@@ -3628,8 +3639,16 @@ static void lr_refl_take(Compiler *c) {
       r->refl_cell_list |= (unsigned char)ls;
       continue;
     }
-    if (list_chain_shape(nt, n) && sp_streq(rn, nt_str(nt, n, "name"))) {   /* (a chain's list reads the cells of a body's versions, the tables for the rest) */
+    if (lr_list_class_value_shape(nt, n) && sp_streq(rn, nt_str(nt, n, "name"))) r->refl_inst_value = 1;
+    if ((list_chain_shape(nt, n) || list_own_object_shape(nt, n)) && sp_streq(rn, nt_str(nt, n, "name"))) {   /* (a chain's list reads the cells of a body's versions, the tables for the rest) */
       r->refl_cell_list |= 4;
+      continue;
+    }
+    /* (a list of a value's singleton methods names no instance method of a class) */
+    if (sp_streq(rn, nt_str(nt, n, "name")) && nt_ref(nt, n, "block") < 0 &&
+        (is_singleton_method_list(rn) ||
+         (sp_streq(rn, "methods") && ac == 1 && (nt_kind(nt, av[0]) == NK_FalseNode || nt_kind(nt, av[0]) == NK_NilNode)))) {
+      r->refl_sg_any = 1;
       continue;
     }
     if ((pq = is_method_presence_query(rn)))
@@ -9557,11 +9576,12 @@ int elab_method_versions(Compiler *c, const char *name) {
 static int lr_refl_has(char *const *l, int n, const char *name) {
   return n && bsearch(&name, l, (size_t)n, sizeof *l, lr_name_cmp);
 }
-/* Does a reader name a name the record cannot read (refl_any), or list a chain's methods (refl_cell_list's bit 4)?
-   A placed def's calls are the table's either way: such a reader answers a def by its table, whichever name it
-   lists. A body's version it reads by the cells (cplan_list_cells), so no reader asks the body's late bit. */
+/* Does a reader name a name the record cannot read (refl_any), list a value's singleton methods (refl_sg_any), or
+   list a chain's methods (refl_cell_list's bit 4)? On the class side a placed def's calls are the table's either
+   way: such a reader answers a def by its table, whichever name it lists. A body's version it reads by the cells
+   (cplan_list_cells), so no reader asks the body's late bit. (The instance side: lr_late_asked.) */
 static int lr_refl_wide(const LoadRecord *r) {
-  return r->refl_any || (r->refl_cell_list & 4);
+  return r->refl_any || r->refl_sg_any || (r->refl_cell_list & 4);
 }
 /* Does a respond_to? the cells may answer (refl_cell) answer `name` from
    the table after all: where the side is not a class's own class side
@@ -9675,6 +9695,7 @@ static int lr_hist_unsure_version(const LrHist *h) {
     if (h->v[j].kind <= LR_REMOVE && (h->v[j].unplaced || h->v[j].may || h->v[j].body)) return 1;
   return 0;
 }
+static int lr_singleton_mixed(const LoadRecord *r);
 /* Is the late bit asked of history h of x's name, one of nh histories
    that hold a version (lr_late_make)? */
 static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) {
@@ -9691,7 +9712,7 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) 
      from the tables, which no cell tells: a body's version a reader there names is not late, so the guard and the
      call it guards answer alike; a reader of the cells there, with respond_to_missing? as its else, makes this go) */
   if (extent && respond_to_missing_defined(c) &&
-      (r->refl_any || lr_refl_has(r->refl, r->nrefl, x->name) || lr_refl_has(r->refl_cell, r->nrefl_cell, x->name) ||
+      (r->refl_any || r->refl_sg_any || lr_refl_has(r->refl, r->nrefl, x->name) || lr_refl_has(r->refl_cell, r->nrefl_cell, x->name) ||
        lr_refl_has(r->refl_capt, r->nrefl_capt, x->name) ||
        (cside && (lr_refl_cell_table(c, x->name, 1) || lr_refl_has(r->refl_fixed[1], r->nrefl_fixed[1], x->name))))) return 0;
   /* (defs beside an open history: their calls take the open history's entry, whose super reaches the layer over
@@ -9704,7 +9725,7 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) 
   int table_read = cside ? lr_refl_has(r->refl, r->nrefl, x->name)
                          : lr_refl_has(r->refl_fixed[0], r->nrefl_fixed[0], x->name) || lr_refl_has(r->refl_maker, r->nrefl_maker, x->name);
   if (!extent && !beside &&
-      (lr_refl_wide(r) || (!cside && r->refl_cell_list) || table_read || lr_refl_cell_table(c, x->name, cside) ||
+      ((cside ? lr_refl_wide(r) : r->refl_any || r->refl_inst_value || (r->refl_sg_any && lr_singleton_mixed(r))) || table_read || lr_refl_cell_table(c, x->name, cside) ||
        (!cside && lr_refl_has(r->refl_capt, r->nrefl_capt, x->name)))) return 0;
   /* (whatever a builtin's method of the name: the else arm's kind asks the
      chain's own, ver_named_kind) */
@@ -9787,8 +9808,13 @@ static int lr_list_may_list(Compiler *c, int id, int a) {
    (cplan_cmethod_presence), unless the table answers it after all
    (lr_refl_cell_table), or a Method's maker that takes the entry
    (refl_capt), which binds as the call does. One the record cannot read
-   (refl_any) stops every name, and a list the cells answer
-   (refl_cell_list) every placed history on the instance side. A history
+   (refl_any) stops every name, and an instance-method list on a class the
+   run gives (refl_inst_value), whose arms answer by the table, every placed
+   history on the instance side. A list on a constant or of an object's
+   methods reads the cells of a placed history as it reads a body's version's,
+   so the history is late where the list's site runs before its first
+   version, as for a call of the name: a class's own list (bit 2) asks its
+   class's histories, a chain's on a constant those of its chain. A history
    holding a visibility word a method body runs (lr_body_word_of) is asked
    whatever builtin answers the name elsewhere: its calls on the history's
    own chain read the word's visibility. LrVers.late is 2 where some
@@ -9869,7 +9895,7 @@ static void lr_late_make(Compiler *c) {
     ElabWindow w;
     int win = -1;   /* the node's window: not opened yet, none, or open */
     int ls = r->refl_cell_list ? list_cells_shape(c->nt, id) : 0;
-    int ch = (r->refl_cell_list & 4) && list_chain_shape(c->nt, id);
+    int ch = (r->refl_cell_list & 4) && (list_chain_shape(c->nt, id) || list_own_object_shape(c->nt, id));
     int all = (ls == 1 && (r->refl_cell_list & 1)) || (ls == 2 && (r->refl_cell_list & 2)) || ch;
     for (int k = 0; k < (all ? r->nvers : nn); k++) {
       LrVers *x = all ? &r->vers[k] : lr_vers(r, nm[k]);
@@ -9878,7 +9904,14 @@ static void lr_late_make(Compiler *c) {
         if (y->late != 1) continue;
         if (all) {
           if (ls == 1 && !(y->a >= 0 && y->b && lr_list_may_list(c, id, y->a))) continue;
-          if ((ls == 2 || ch) && (y->b || !lr_version_may_lack(c, y, lr_first_version(y)))) continue;
+          /* (nor a top-level def, a private method of Object's, which no such list names) */
+          if ((ls == 2 || ch) && (y->b || y->a < 0)) continue;
+          /* (nor a method of a class the list does not name: a class's own list names its own, a chain's on a
+             constant those of the classes of its chain and of a module) */
+          if (ls == 2 || (ch && nt_is_const_ref_kind(nt_kind(c->nt, nt_ref(c->nt, id, "receiver"))))) {
+            int core, lk = lr_class_ref_at(c, nt_ref(c->nt, id, "receiver"), &core);
+            if (ls == 2 ? lk >= LR_MAIN && lk != y->a : !lr_list_may_list(c, id, y->a)) continue;
+          }
         }
         const LrDef *fv = lr_first_version(y);
         int may_lack = lr_version_may_lack(c, y, fv);
@@ -9967,7 +10000,7 @@ int elab_method_reflected(Compiler *c, const char *name, int sg) {
 int elab_method_asked(Compiler *c, const char *name) {
   const LoadRecord *r = c->lrec;
   if (!r || !r->recorded || !name) return 0;
-  return r->refl_any || r->refl_cell_list || lr_refl_has(r->refl, r->nrefl, name) || lr_refl_has(r->refl_cell, r->nrefl_cell, name) ||
+  return r->refl_any || r->refl_sg_any || r->refl_cell_list || lr_refl_has(r->refl, r->nrefl, name) || lr_refl_has(r->refl_cell, r->nrefl_cell, name) ||
          lr_refl_has(r->refl_capt, r->nrefl_capt, name);
 }
 

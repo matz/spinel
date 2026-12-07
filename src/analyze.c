@@ -11525,7 +11525,8 @@ int an_name_never_made(Compiler *c, const char *name) {
    Method holds the one in effect at the capture (#12770). */
 static int bam_versions_of(Compiler *c, int k, const char *sym, int any_prepend) {
   int defs = 0;
-  for (int s = 0; s < c->nscopes; s++) {
+  /* (the scopes of that name only, by the name index, in scope order) */
+  for (int s = an_scopes_named_first(c, sym); s >= 0; s = an_scopes_named_next(c, sym, s)) {
     const Scope *sc = &c->scopes[s];
     if (!sc->name || !sp_streq(sc->name, sym) || sc->def_node < 0 || sc->is_cmethod ||
         nt_kind(c->nt, sc->def_node) != NK_DefNode) continue;   /* (a def written as one: no accessor's scope) */

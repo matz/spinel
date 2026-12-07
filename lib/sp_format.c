@@ -501,15 +501,17 @@ static int sp_rstrict_mul_add(sp_int *v, sp_int mul, sp_int add) {
   return 0;
 }
 static sp_Rational sp_str_to_r_strict_wide(const char *s) {
+  SP_GC_ROOT_STR(s);
   size_t n = strlen(s);
-  char buf[256], *t = n < sizeof buf ? buf : malloc(n + 1);
-  if (!t) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  /* GC string so sp_str_to_r's SP_GC_ROOT_STR reads a valid marker byte and
+     an exception (RangeError) cannot leak the copy. */
+  char *t = sp_str_alloc(n);
+  SP_GC_ROOT_STR(t);
   size_t k = 0;
   for (size_t i = 0; i < n; i++) if (s[i] != '_') t[k++] = s[i];
   t[k] = 0;
-  sp_Rational r = sp_str_to_r(t);
-  if (t != buf) free(t);
-  return r;
+  sp_str_set_len(t, k);
+  return sp_str_to_r(t);
 }
 sp_Rational sp_str_to_r_strict(const char *s) { return sp_str_to_r_strict_ex(s, NULL); }
 /* ...and with `ovf`, a literal whose value overflows sets *ovf and answers
@@ -973,8 +975,8 @@ sp_Rational sp_float_rationalize0(sp_float f) {
 sp_int sp_rational_round_i(sp_Rational a) {
   sp_rat_wide q = a.num / a.den, r = a.num % a.den;
   if (r != 0) {
-    sp_rat_wide r2 = (r < 0 ? -r : r) * 2;
-    if (r2 >= a.den) q += a.num < 0 ? -1 : 1;
+    sp_rat_uwide ra = r < 0 ? (sp_rat_uwide)0 - (sp_rat_uwide)r : (sp_rat_uwide)r;
+    if (ra >= (sp_rat_uwide)a.den - ra) q += a.num < 0 ? -1 : 1;
   }
   return sp_rat_fit(q);
 }
@@ -982,9 +984,10 @@ sp_int sp_rational_round_i(sp_Rational a) {
 sp_int sp_rational_round_i_even(sp_Rational a) {
   sp_rat_wide q = a.num / a.den, r = a.num % a.den;
   if (r != 0) {
-    sp_rat_wide r2 = (r < 0 ? -r : r) * 2;
-    if (r2 > a.den) q += a.num < 0 ? -1 : 1;           /* past the half: round away */
-    else if (r2 == a.den && (q % 2 != 0)) q += a.num < 0 ? -1 : 1;  /* tie: to even */
+    sp_rat_uwide ra = r < 0 ? (sp_rat_uwide)0 - (sp_rat_uwide)r : (sp_rat_uwide)r;
+    sp_rat_uwide rem = (sp_rat_uwide)a.den - ra;
+    if (ra > rem) q += a.num < 0 ? -1 : 1;                           /* past the half: round away */
+    else if (ra == rem && (q % 2 != 0)) q += a.num < 0 ? -1 : 1;     /* tie: to even */
   }
   return sp_rat_fit(q);
 }
@@ -992,8 +995,8 @@ sp_int sp_rational_round_i_even(sp_Rational a) {
 sp_int sp_rational_round_i_down(sp_Rational a) {
   sp_rat_wide q = a.num / a.den, r = a.num % a.den;
   if (r != 0) {
-    sp_rat_wide r2 = (r < 0 ? -r : r) * 2;
-    if (r2 > a.den) q += a.num < 0 ? -1 : 1;           /* past the half: round away */
+    sp_rat_uwide ra = r < 0 ? (sp_rat_uwide)0 - (sp_rat_uwide)r : (sp_rat_uwide)r;
+    if (ra > (sp_rat_uwide)a.den - ra) q += a.num < 0 ? -1 : 1;      /* past the half: round away */
     /* an exact tie keeps the toward-zero truncated quotient */
   }
   return sp_rat_fit(q);
@@ -1001,16 +1004,25 @@ sp_int sp_rational_round_i_down(sp_Rational a) {
 /* Rational#div: floor division to an Integer (CRuby Numeric#div). */
 sp_int sp_rational_idiv(sp_Rational a, sp_Rational b) {
   if (b.num == 0) sp_raise_cls("ZeroDivisionError", "divided by 0");
-  sp_rat_wide n = (sp_rat_wide)a.num * b.den, d = (sp_rat_wide)a.den * b.num;
-  if (d < 0) { n = -n; d = -d; }
-  sp_rat_wide q = n / d;
-  if (n % d != 0 && n < 0) q--;
-  return sp_rat_fit(q);
+  sp_rat_wide n = SP_RAT_MUL(a.num, b.den), d = SP_RAT_MUL(a.den, b.num);
+  sp_rat_uwide un = n < 0 ? (sp_rat_uwide)0 - (sp_rat_uwide)n : (sp_rat_uwide)n;
+  sp_rat_uwide ud = d < 0 ? (sp_rat_uwide)0 - (sp_rat_uwide)d : (sp_rat_uwide)d;
+  int neg = (n < 0) != (d < 0);
+  sp_rat_uwide q = un / ud;
+  if (neg) {
+    if (un % ud != 0) q++;
+    if (q > (sp_rat_uwide)INTPTR_MAX + 1)
+      sp_raise_cls("RangeError", "Rational out of sp_int range");
+    return (sp_int)((uintptr_t)0 - (uintptr_t)q);
+  }
+  if (q > (sp_rat_uwide)INTPTR_MAX)
+    sp_raise_cls("RangeError", "Rational out of sp_int range");
+  return (sp_int)q;
 }
 /* 10^e as a wide integer, raising RangeError past the sp_int range. */
-static sp_rat_wide sp_rat_pow10(sp_int e) {
+static sp_rat_wide sp_rat_pow10(uintptr_t e) {
   sp_rat_wide r = 1;
-  for (sp_int i = 0; i < e; i++) {
+  for (uintptr_t i = 0; i < e; i++) {
     if (r > (sp_rat_wide)INTPTR_MAX / 10)
       sp_raise_cls("RangeError", "Rational out of sp_int range");
     r *= 10;
@@ -1037,15 +1049,23 @@ sp_int sp_rational_round_i_mode(sp_Rational a, int md) {
   if (md == 2) return sp_rational_round_i_down(a);
   return sp_rational_round_i(a);
 }
+enum { SP_RAT_PREC_ROUND, SP_RAT_PREC_FLOOR, SP_RAT_PREC_CEIL, SP_RAT_PREC_TRUNC };
+static sp_Rational sp_rational_prec_op(sp_Rational a, sp_int nd, int op, int md) {
+  uintptr_t e = nd < 0 ? (uintptr_t)0 - (uintptr_t)nd : (uintptr_t)nd;
+  sp_rat_wide p = sp_rat_pow10(e);
+  sp_Rational s = nd >= 0 ? sp_rational_new_wide(SP_RAT_MUL(a.num, p), a.den)
+                          : sp_rational_new_wide(a.num, SP_RAT_MUL(a.den, p));
+  sp_int q = op == SP_RAT_PREC_ROUND ? sp_rational_round_i_mode(s, md)
+           : op == SP_RAT_PREC_FLOOR ? sp_rational_floor_i(s)
+           : op == SP_RAT_PREC_CEIL  ? sp_rational_ceil_i(s)
+                                     : s.num / s.den;   /* toward zero */
+  return nd >= 0 ? sp_rational_new_wide(q, p) : sp_rational_new_wide(SP_RAT_MUL(q, p), 1);
+}
 sp_Rational sp_rational_round_prec_mode(sp_Rational a, sp_int nd, int md) {
-  sp_rat_wide p = sp_rat_pow10(nd < 0 ? -nd : nd);
-  sp_Rational s = nd >= 0 ? sp_rational_new_wide((sp_rat_wide)a.num * p, a.den)
-                          : sp_rational_new_wide(a.num, (sp_rat_wide)a.den * p);
-  sp_int q = sp_rational_round_i_mode(s, md);
-  return nd >= 0 ? sp_rational_new_wide(q, p) : sp_rational_new_wide((sp_rat_wide)q * p, 1);
+  return sp_rational_prec_op(a, nd, SP_RAT_PREC_ROUND, md);
 }
 sp_Rational sp_rational_round_prec(sp_Rational a, sp_int nd) {
-  return sp_rational_round_prec_mode(a, nd, 1);
+  return sp_rational_prec_op(a, nd, SP_RAT_PREC_ROUND, 1);
 }
 sp_Rational sp_rational_mod(sp_Rational a, sp_Rational b) {
   sp_int q = sp_rational_idiv(a, b);
@@ -1057,37 +1077,29 @@ sp_Rational sp_rational_rem(sp_Rational a, sp_Rational b) {
   return sp_rational_sub(a, sp_rational_mul(b, sp_rational_new(q, 1)));
 }
 sp_Rational sp_rational_floor_prec(sp_Rational a, sp_int nd) {
-  sp_rat_wide p = sp_rat_pow10(nd < 0 ? -nd : nd);
-  sp_Rational s = nd >= 0 ? sp_rational_new_wide((sp_rat_wide)a.num * p, a.den)
-                          : sp_rational_new_wide(a.num, (sp_rat_wide)a.den * p);
-  sp_int q = sp_rational_floor_i(s);
-  return nd >= 0 ? sp_rational_new_wide(q, p) : sp_rational_new_wide((sp_rat_wide)q * p, 1);
+  return sp_rational_prec_op(a, nd, SP_RAT_PREC_FLOOR, 0);
 }
 sp_Rational sp_rational_ceil_prec(sp_Rational a, sp_int nd) {
-  sp_rat_wide p = sp_rat_pow10(nd < 0 ? -nd : nd);
-  sp_Rational s = nd >= 0 ? sp_rational_new_wide((sp_rat_wide)a.num * p, a.den)
-                          : sp_rational_new_wide(a.num, (sp_rat_wide)a.den * p);
-  sp_int q = sp_rational_ceil_i(s);
-  return nd >= 0 ? sp_rational_new_wide(q, p) : sp_rational_new_wide((sp_rat_wide)q * p, 1);
+  return sp_rational_prec_op(a, nd, SP_RAT_PREC_CEIL, 0);
 }
 sp_Rational sp_rational_truncate_prec(sp_Rational a, sp_int nd) {
-  sp_rat_wide p = sp_rat_pow10(nd < 0 ? -nd : nd);
-  sp_Rational s = nd >= 0 ? sp_rational_new_wide((sp_rat_wide)a.num * p, a.den)
-                          : sp_rational_new_wide(a.num, (sp_rat_wide)a.den * p);
-  sp_int q = s.num / s.den;  /* toward zero */
-  return nd >= 0 ? sp_rational_new_wide(q, p) : sp_rational_new_wide((sp_rat_wide)q * p, 1);
+  return sp_rational_prec_op(a, nd, SP_RAT_PREC_TRUNC, 0);
 }
-static sp_rat_wide sp_rat_ipow(sp_rat_wide base, sp_int e) {
+static sp_rat_wide sp_rat_ipow(sp_rat_wide base, uintptr_t e) {
+  if (e == 0 || base == 1) return 1;
+  if (base == -1) return (e & 1) ? -1 : 1;
+  if (base == 0) return 0;
   sp_rat_wide r = 1;
-  for (sp_int i = 0; i < e; i++) {
-    r *= base;
-    if (r > (sp_rat_wide)INTPTR_MAX || r < (sp_rat_wide)(-INTPTR_MAX))
+  for (uintptr_t i = 0; i < e; i++) {
+    r = SP_RAT_MUL(r, base);
+    if (r > (sp_rat_wide)INTPTR_MAX || r < (sp_rat_wide)INTPTR_MIN)
       sp_raise_cls("RangeError", "Rational out of sp_int range");
   }
   return r;
 }
 sp_Rational sp_rational_pow(sp_Rational a, sp_int e) {
-  if (e >= 0) return sp_rational_new_wide(sp_rat_ipow(a.num, e), sp_rat_ipow(a.den, e));
+  if (e >= 0) return sp_rational_new_wide(sp_rat_ipow(a.num, (uintptr_t)e), sp_rat_ipow(a.den, (uintptr_t)e));
   if (a.num == 0) sp_raise_cls("ZeroDivisionError", "divided by 0");
-  return sp_rational_new_wide(sp_rat_ipow(a.den, -e), sp_rat_ipow(a.num, -e));
+  uintptr_t ue = (uintptr_t)0 - (uintptr_t)e;
+  return sp_rational_new_wide(sp_rat_ipow(a.den, ue), sp_rat_ipow(a.num, ue));
 }

@@ -4306,10 +4306,14 @@ static SP_UNUSED sp_int sp_random_bytes_count(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "no implicit conversion of nil into Integer");
   return sp_poly_arg_int_chk(v);
 }
-/* A boxed Random uses the same generator as a typed receiver. */
+/* A boxed Random uses the same generator as a typed receiver. The Random
+   class itself answers each of these names (rand, bytes, seed) from its
+   default generator, as `Random.bytes(n)` written on the constant does. */
 static SP_UNUSED sp_Random *sp_poly_random_recv(sp_RbVal v, const char *name) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANDOM && v.v.p)
     return (sp_Random *)v.v.p;
+  if (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME && v.v.s && strcmp(v.v.s, "Random") == 0)
+    return sp_random_default_get();
   sp_raise_nomethod(sp_nomethod_msg(name, v));
   return NULL;
 }

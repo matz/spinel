@@ -14805,6 +14805,8 @@ static int pivs_local_push_ok(Compiler *c, int u, char *set, int depth) {
   if (!un) return 0;
   if (is_push_alias(un) ||
       sp_streq(un, "unshift") || sp_streq(un, "prepend") || sp_streq(un, "insert")) {
+    /* (`insert(*args)`: the splat carries the values as well as the index) */
+    if (sp_streq(un, "insert") && ac > 0 && nt_kind(nt, av[0]) == NK_SplatNode) return 0;
     for (int k = sp_streq(un, "insert") ? 1 : 0; k < ac; k++)
       if (nt_kind(nt, av[k]) == NK_SplatNode ? !pivs_elems(c, nt_ref(nt, av[k], "expression"), set, depth + 1)
                                               : !pivs_value(c, av[k], set, depth + 1)) return 0;
@@ -14981,6 +14983,51 @@ static int pivs_var_stores(Compiler *c, NodeKind rk, const char *vn, int key, ch
   }
   return saw;
 }
+/* The calls on a global's or a class variable's Array that leave it as it
+   is and hand on no reference to it: they answer an element, a count, a
+   test, a String or a new Array. A block is taken where it takes the
+   elements: an iterator's (PIVS_IT) and those of PIVS_VAR_BLOCKS. A call
+   that is in none of the lists is not modeled, and the walk then bounds
+   nothing (`to_a`, `to_ary`, `itself`, `then` and `yield_self` answer or
+   yield the Array itself). */
+static const char *const PIVS_VAR_READS[] = {
+  "first", "last", "[]", "at", "fetch", "dig", "sample", "min", "max", "sum", "size", "length", "count",
+  "empty?", "any?", "all?", "none?", "include?", "member?", "index", "find_index", "rindex", "join", "inspect",
+  "to_s", "==", "!=", "frozen?", "hash", "sort", "reverse", "uniq", "compact", "take", "drop", "+", "-", "dup",
+  "clone", "map", "collect", "select", "filter", "reject", "each_with_object", "find", "detect", "flat_map",
+  "filter_map", "sort_by", "min_by", "max_by", "group_by", "nil?", "is_a?", "kind_of?", "instance_of?", "class",
+  "respond_to?", "equal?", "eql?", "object_id", "values_at", "slice", "zip", "flatten", "product", "&", "|", "*",
+  "minmax", "tally", "partition", "each_index", "inject", "reduce", "each_slice", "each_cons", NULL };
+static const char *const PIVS_VAR_BLOCKS[] = { "sort", "max", "min", "uniq", "inject", "reduce", "each_slice",
+                                               "each_cons", "partition", "each_index", NULL };
+/* Is call u, whose receiver reads a global's or a class variable's Array, one
+   whose effect on the Array the walk models (pivs_local_push_ok then bounds
+   what it stores)? A store that answers the Array (`push`, `<<`, `unshift`,
+   `insert`, `concat`) or an iterator that does (PIVS_SELF) is modeled where
+   its value is dropped: kept, it is another name for the Array. `tap` hands
+   the Array to its block. Any other call is one of PIVS_VAR_READS, with a
+   block only where the block takes the elements (PIVS_IT, PIVS_VAR_BLOCKS). */
+static int pivs_var_call_modeled(Compiler *c, int u) {
+  const NodeTable *nt = c->nt;
+  const char *un = nt_str(nt, u, "name");
+  if (!un) return 0;
+  int blk = nt_ref(nt, u, "block");
+  if (is_push_alias(un) || sp_streq(un, "unshift") || sp_streq(un, "prepend") || sp_streq(un, "insert") ||
+      sp_streq(un, "concat"))
+    return blk < 0 && comp_value_dropped(c, u);
+  if (sp_streq(un, "[]=")) return blk < 0;
+  if (sp_streq(un, "tap")) return 0;
+  for (int i = 0; PIVS_SELF[i]; i++)
+    if (sp_streq(un, PIVS_SELF[i])) return comp_value_dropped(c, u);
+  int it = 0, rd = 0;
+  for (int i = 0; PIVS_IT[i] && !it; i++) it = sp_streq(un, PIVS_IT[i]);
+  for (int i = 0; PIVS_VAR_READS[i] && !rd; i++) rd = sp_streq(un, PIVS_VAR_READS[i]);
+  if (blk >= 0) {
+    for (int i = 0; PIVS_VAR_BLOCKS[i] && !it; i++) it = sp_streq(un, PIVS_VAR_BLOCKS[i]);
+    return it && nt_kind(nt, blk) == NK_BlockNode;
+  }
+  return rd || it;
+}
 /* What the elements of the Array a global or a class variable holds can be
    (rk its read kind, vn its name, a global's resolved): the elements of its
    writes, each a plain `=`, and what is pushed onto it, where every read is
@@ -15004,6 +15051,8 @@ static int pivs_var_elems(Compiler *c, NodeKind rk, const char *vn, char *set, i
     if (nt_kind(nt, w) != wk) continue;
     Scope *ws = comp_scope_of(c, w);
     if (ws && ws->def_node >= 0 && ws->name && !ws->reachable) continue;
+    /* (an assignment whose value is used is another name for the Array) */
+    if (!comp_value_dropped(c, w)) return 0;
     if (!pivs_elems(c, nt_ref(nt, w, "value"), set, depth + 1)) return 0;
     saw = 1;
   }
@@ -15014,13 +15063,7 @@ static int pivs_var_elems(Compiler *c, NodeKind rk, const char *vn, char *set, i
     if (rs && rs->def_node >= 0 && rs->name && !rs->reachable) continue;
     int u = comp_recv_parent(c, r);
     if (u < 0) return 0;
-    /* a call answering its receiver hands the Array on, unless its value
-       is dropped */
-    const char *un = nt_str(nt, u, "name");
-    int self = 0;
-    for (int i = 0; PIVS_SELF[i] && un && !self; i++) self = sp_streq(un, PIVS_SELF[i]);
-    if (self && !comp_value_dropped(c, u)) return 0;
-    if (!pivs_local_push_ok(c, u, set, depth)) return 0;
+    if (!pivs_var_call_modeled(c, u) || !pivs_local_push_ok(c, u, set, depth)) return 0;
   }
   return 1;
 }

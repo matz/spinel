@@ -3518,6 +3518,26 @@ int an_blockless_bang_enum_name(const char *nm) {
     if (sp_streq(nm, names[i])) return 1;
   return 0;
 }
+/* Is blockless call id (map!, select!, ...: an_blockless_bang_enum_name) the
+   receiver of a `.with_index { }`, `.with_index(n) { }`, `.each { }` or
+   `.size` written on it? On a boxed receiver only these make the
+   Enumerator (sp_enum_bang_new); another use raises NoMethodError. A
+   boxed Hash's transform_values and transform_keys have a form of their
+   own (sp_poly_as_pp_hash) and are left out. */
+int an_bang_enum_consumed(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || strncmp(nm, "transform_", 10) == 0) return 0;
+  int p = comp_recv_parent(c, id);
+  if (p < 0 || nt_kind(nt, p) != NK_CallNode) return 0;
+  const char *pn = nt_str(nt, p, "name");
+  int blk = nt_ref(nt, p, "block"), argc = 0;
+  call_args(nt, p, &argc);
+  int lit = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode;
+  if (pn && sp_streq(pn, "with_index")) return lit && argc <= 1;
+  if (pn && sp_streq(pn, "each")) return lit && argc == 0;
+  return pn && sp_streq(pn, "size") && blk < 0 && argc == 0;
+}
 /* Is call id a chunk_while or slice_when with no block on a builtin
    collection (an Array, a Hash, a Range, an Enumerator) or on a boxed value
    no program class answers the name for? Both make their block a Proc
@@ -17357,6 +17377,11 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
                interposed. The fused block still answers the original source. */
             if (is_each_window(ern) && nt_str(nt, source, "enum_hop"))
               nt_node_set_int(nt, id, "enum_self_result", nt_ref(nt, source, "receiver"));
+            /* (a boxed receiver's `x.map!.each { }`: the block form's loop takes
+               a Hash's pairs, where the Enumerator's receiver check raises
+               NoMethodError, sp_poly_bang_recv_check) */
+            if ((sp_streq(ern, "map!") || sp_streq(ern, "collect!")) && infer_type(c, source) == TY_POLY)
+              nt_node_set_int(nt, id, "bang_each_recv", 1);
             nt_node_set_str(nt, id, "name", ern);
             nt_node_set_ref(nt, id, "receiver", source);
             int ira = nt_ref(nt, er, "arguments");

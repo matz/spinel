@@ -8045,6 +8045,15 @@ static int emit_when_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b)
   else if (pt == TY_STRING && emit_when_string_range(c, cond, t, b)) {
     /* emitted the lexicographic cover check */
   }
+  /* a String range covers a boxed subject that holds a String (or a Symbol, for a
+     Range of Symbols): the subject is asked at run time, as the equality it
+     fell to never matched */
+  else if (pt == TY_POLY && comp_ntype(c, cond) == TY_STR_RANGE) {
+    Buf pb; memset(&pb, 0, sizeof pb);
+    emit_boxed(c, cond, &pb);
+    buf_printf(b, "sp_poly_case_eq(%s, _t%d)", pb.p ? pb.p : "sp_box_nil()", t);
+    free(pb.p);
+  }
   /* a Range of Times covers a Time, and a boxed subject by its class */
   else if (comp_ntype(c, cond) == TY_TIME_RANGE) {
     int tr = ++g_tmp;

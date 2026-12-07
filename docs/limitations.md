@@ -1063,6 +1063,53 @@ the reopening does. CRuby runs the core method until the reopening has run.
 So `p 1 + 2` ahead of the reopening above prints what the new `+` answers,
 where CRuby prints `3`. Answering per point would give one name two targets.
 
+#### A `RUBY_ENGINE` or `RUBY_VERSION` comparison is decided at compile time
+
+A comparison of `RUBY_ENGINE` or `RUBY_VERSION` with a String literal
+(`RUBY_ENGINE == "ruby"`, `RUBY_VERSION >= "3.4"`; the operators are `==`,
+`!=`, `<`, `<=`, `>`, `>=` and `start_with?`) is replaced by `true` or `false`
+when the program is compiled, and the branch a guard rules out is left out of
+the binary. `RUBY_ENGINE` is `"spinel"`. CRuby calls the String method each
+time the comparison runs.
+
+The comparison is compiled as a run-time call in a program that changes the
+operator where the compiler can read the change: a `def`, `alias` or `undef`
+of the operator in a reopened core class, a `prepend` into String,
+`define_method`, `alias_method`, `undef_method`, `remove_method` or a
+`class_eval` family call on a core class, and `define_method(:==)` or
+`alias_method(:==, ...)` with the literal name on a receiver that may be
+String. Beside a module mixed into a core class by `include` or `extend`
+(`Object.include(M)`), `==` between two Strings is the one comparison replaced:
+the module is behind String in the ancestors.
+
+Please note one case. A redefinition of `String#==` whose name is a variable
+at the `define_method` call is outside what the compiler reads. With a name
+read at run time (`String.send(:define_method, n) { ... }`, `n` from `ARGV`)
+the program is refused at compile time or raises NotImplementedError at the
+call, as the `define_method` rows above describe. With a name taken from a
+literal list, which is unrolled at compile time, the program compiles and the
+redefinition runs:
+
+```ruby
+module Loose
+  def self.included(base)
+    [:==].each { |name| base.define_method(name) { |other| true } }
+  end
+end
+
+class String
+  include Loose
+end
+
+p RUBY_ENGINE == "jruby"   #=> false   (CRuby: true)
+p "a" == "b"               #=> true    (CRuby: true)
+```
+
+The second comparison calls the new method; the first was replaced by `false`
+at compile time. An `extended` hook with `extend Loose` has the same result.
+With the name written at the call (`base.define_method(:==) { |other| true }`)
+both lines print `true`.
+
 #### Two DISTINCT self-containing Sets compare equal
 
 A container walk that meets an object it is already inside stops there and

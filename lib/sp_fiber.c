@@ -650,9 +650,6 @@ int sp_stack_headroom_low(void) {
    pointed at the new stack, so the handler's own test needs no change. */
 static size_t sp_main_stack_size = 0;
 static int sp_main_stack_from_env = 0;
-void sp_main_stack_hint(size_t bytes) {
-  if (!sp_main_stack_from_env && bytes) sp_main_stack_size = bytes;
-}
 static size_t sp_main_stack_bytes(void) {
   if (!sp_main_stack_size) {
     const char *e = getenv("SPINEL_MAIN_STACK");
@@ -673,6 +670,15 @@ static size_t sp_main_stack_bytes(void) {
      at a size that certainly works, whatever the environment asked for */
   if (sz < (size_t)(1u << 20)) sz = (size_t)1u << 20;
   return sz;
+}
+void sp_main_stack_hint(size_t bytes) {
+  (void)sp_main_stack_bytes();   /* reads SPINEL_MAIN_STACK first so the env wins */
+  if (!sp_main_stack_from_env && bytes) {
+    /* 32-bit virtual space cannot spare a 1 GB unoptimised-build stack hint */
+    if (sizeof(void *) < 8 && bytes > ((size_t)64 << 20))
+      bytes = (size_t)64 << 20;
+    sp_main_stack_size = bytes;
+  }
 }
 
 #ifdef SIGPIPE

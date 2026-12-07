@@ -256,7 +256,7 @@ eql_spec__001	PASS
 eql_spec__sh001	PASS
 eql_spec__sh002	PASS
 eql_spec__sh003	HARNESS-SKEW
-eql_spec__sh004	REJECT
+eql_spec__sh004	PASS
 eql_spec__sh005	REJECT-BYDESIGN
 equal_value_spec__001	PASS
 equal_value_spec__002	REJECT-BYDESIGN
@@ -264,7 +264,7 @@ equal_value_spec__003	PASS
 equal_value_spec__sh001	PASS
 equal_value_spec__sh002	PASS
 equal_value_spec__sh003	HARNESS-SKEW
-equal_value_spec__sh004	REJECT
+equal_value_spec__sh004	PASS
 equal_value_spec__sh005	REJECT-BYDESIGN
 exclude_end_spec__001	ERROR
 exclude_end_spec__002	ERROR

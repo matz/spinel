@@ -135,7 +135,7 @@ static inline void sp_builtin_cls_ids_distinct(int id) {
     case SP_BUILTIN_BIG_RATIONAL: case SP_BUILTIN_FLOAT_RANGE:
     case SP_BUILTIN_STR_RANGE: case SP_BUILTIN_OPENSTRUCT:
     case SP_BUILTIN_RANDOM: case SP_BUILTIN_ARGF: case SP_BUILTIN_TIME_RANGE: case SP_BUILTIN_OBJ_RANGE:
-    case SP_BUILTIN_ENV:
+    case SP_BUILTIN_ENV: case SP_BUILTIN_RANGE_SUB:
     case SP_BUILTIN_PROCESS_STATUS:   /* agentwm/dvtm: Process.waitpid2's boxed
                                           return value, dispatches signaled?/exited?/
                                           termsig/... via runtime type tag. */
@@ -4232,6 +4232,51 @@ SP_UNUSED sp_bool sp_range_cover_srange(sp_Range a, sp_StrRange b);
    anything else cannot be compared with it (CRuby's ArgumentError). Any
    other end converts as an Integer bound does. */
 static sp_int sp_poly_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparable);
+static SP_UNUSED sp_RbVal sp_range_new_box(sp_RbVal f, sp_RbVal l, sp_int x);
+/* Range#initialize called by name on an instance of a subclass of Range the
+   program's: the count CRuby takes, its errors for a frozen instance and for
+   one that has its ends (sp_rangesub_set's), then the ends. */
+static SP_UNUSED void *sp_rangesub_initialize(void *p, int argc, sp_RbVal f, sp_RbVal l, sp_RbVal x) {
+  if (argc < 2 || argc > 3) {
+    char m[80];
+    snprintf(m, sizeof m, "wrong number of arguments (given %d, expected 2..3)", argc);
+    sp_raise_cls("ArgumentError", sp_str_dup_external(m));
+  }
+  SP_GC_ROOT(p);
+  sp_rangesub_set(p, sp_box_nil());
+  return sp_rangesub_set(p, sp_range_new_box(f, l, !(x.tag == SP_TAG_NIL || (x.tag == SP_TAG_BOOL && !x.v.b))));
+}
+/* Range#initialize called by name on a boxed value. An instance of a
+   subclass takes its ends (sp_rangesub_initialize); a Range Range.allocate
+   made takes them where it is and is frozen, as every Range with ends is;
+   any other Range is frozen (CRuby's FrozenError) or has its ends (its
+   NameError). The allocated Range is an Integer Range to every value that
+   holds it, so ends of another kind cannot reach it. */
+static inline int sp_poly_is_range_kind(int cls_id);
+static SP_UNUSED sp_RbVal sp_range_initialize_poly(sp_RbVal r, int argc, sp_RbVal f, sp_RbVal l, sp_RbVal x) {
+  if (r.tag != SP_TAG_OBJ || !r.v.p || !sp_poly_is_range_kind(r.cls_id)) sp_raise_nomethod(sp_nomethod_msg("initialize", r));
+  if (sp_bsub_cls_fn && sp_bsub_cls_fn(r) >= 0) { sp_rangesub_initialize(r.v.p, argc, f, l, x); return sp_box_nil(); }
+  if (argc < 2 || argc > 3) {
+    char m[80];
+    snprintf(m, sizeof m, "wrong number of arguments (given %d, expected 2..3)", argc);
+    sp_raise_cls("ArgumentError", sp_str_dup_external(m));
+  }
+  SP_GC_ROOT_RBVAL(r);
+  if (sp_range_frozen(r)) {
+    const char *ins = sp_poly_inspect(r);
+    SP_GC_ROOT_STR(ins);
+    sp_raise_cls("FrozenError", sp_str_concat3(&("\xff" "can't modify frozen Range")[1], &("\xff" ": ")[1], ins));
+  }
+  sp_Range *p = (sp_Range *)r.v.p;
+  if (r.cls_id != SP_BUILTIN_RANGE || !p->nobeg || !p->noend) sp_raise_cls("NameError", "'initialize' called twice");
+  sp_RbVal nb = sp_range_new_box(f, l, !(x.tag == SP_TAG_NIL || (x.tag == SP_TAG_BOOL && !x.v.b)));
+  if (nb.cls_id != SP_BUILTIN_RANGE)
+    sp_raise_cls("NotImplementedError",
+                 "Range#initialize with ends that are not Integers, on a Range a value already holds, is not supported by spinel");
+  *p = *(sp_Range *)nb.v.p;
+  p->unfrozen = 0;
+  return sp_box_nil();
+}
 static SP_UNUSED sp_RbVal sp_range_new_box(sp_RbVal f, sp_RbVal l, sp_int x) {
   int fn = f.tag == SP_TAG_NIL, ln = l.tag == SP_TAG_NIL;
   int fs = sp_rbval_is_string(f), ls = sp_rbval_is_string(l);
@@ -14624,7 +14669,7 @@ static sp_RbVal sp_orange_send(sp_ObjRange *r, const char *n, int argc, sp_RbVal
     if (!strcmp(n, "to_s")) return sp_box_str_new(sp_orange_to_s(r));
     if (!strcmp(n, "inspect")) return sp_box_str_new(sp_orange_inspect(r));
     if (!strcmp(n, "hash")) return sp_box_int(sp_orange_hash(r));
-    if (!strcmp(n, "frozen?")) return sp_box_bool(!r->unfrozen);
+    if (!strcmp(n, "frozen?")) return sp_box_bool(!r->unfrozen || sp_gc_is_frozen((void *)r));
   }
   if (argc == 1) {
     if (!strcmp(n, "cover?")) return sp_box_bool(sp_orange_cover(r, a0));

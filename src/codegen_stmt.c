@@ -7734,7 +7734,8 @@ static void emit_case_obj_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
         buf_puts(b, " })");
       }
       else if (ty_is_object(pt) || ty_is_object(ct)) {
-        buf_puts(b, "sp_poly_eq(");
+        /* (a Range subclass instance covers, as a Range does) */
+        buf_puts(b, comp_ty_is_rangesub(c, ct) ? "sp_poly_case_eq(" : "sp_poly_eq(");
         emit_boxed(c, cond, b);
         buf_puts(b, ", ");
         emit_boxed_text(c, pt, sref2, b);
@@ -12122,7 +12123,8 @@ static void emit_for(Compiler *c, int id, Buf *b, int indent, const char *result
      method whose return the inference widened to poly (two return paths, a
      built hash and an empty literal) made every `for` over its result a
      no-op (#4184). */
-  if (cr.kind == RK_BOXED || ct == TY_UNKNOWN) {
+  /* (a Range subclass instance is walked as its Range, boxed) */
+  if (cr.kind == RK_BOXED || ct == TY_UNKNOWN || comp_ty_is_rangesub(c, ct)) {
     int ta = ++g_tmp, ti = ++g_tmp, tv = ++g_tmp;
     /* A boxed collection is walked as its items (sp_poly_for_subject), but
        an Integer Range -- one whose ends were decided at run time,

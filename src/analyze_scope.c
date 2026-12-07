@@ -8602,13 +8602,15 @@ static void mark_array_subclasses(Compiler *c) {
      reaches above its root */
   int aro = comp_core_class(c, CORE_ARRAY), hro = comp_core_class(c, CORE_HASH);
   int sro = comp_core_class(c, CORE_STRING), tro = comp_core_class(c, CORE_TIME);
+  int rro = comp_core_class(c, CORE_RANGE);
   for (int i = 0; i < c->nclasses; i++) {
     int r = i;
     for (int g = 0; c->classes[r].parent >= 0 && c->classes[r].parent != r &&
                     c->classes[r].parent != hro && c->classes[r].parent != aro &&
-                    c->classes[r].parent != sro && c->classes[r].parent != tro && g < 256; g++)
+                    c->classes[r].parent != sro && c->classes[r].parent != tro &&
+                    c->classes[r].parent != rro && g < 256; g++)
       r = c->classes[r].parent;
-    if (r == hro || r == aro || r == sro || r == tro) continue;
+    if (r == hro || r == aro || r == sro || r == tro || r == rro) continue;
     if (!class_def_is_class(c->nt, c->classes[r].def_node)) continue;
     const char *par = builtin_value_superclass(c, class_def_super(c->nt, c->classes[r].def_node));
     if (is_embedding_builtin(par)) {
@@ -8618,6 +8620,8 @@ static void mark_array_subclasses(Compiler *c) {
       if (c->classes[i].ary_str) { c->classes[r].ary_kind = TY_STRING; comp_touch_class(c->classes[r].idx); }
       c->classes[i].ary_time = sp_streq(par, "Time");
       if (c->classes[i].ary_time) { c->classes[r].ary_kind = TY_TIME; comp_touch_class(c->classes[r].idx); }
+      c->classes[i].ary_range = sp_streq(par, "Range");
+      if (c->classes[i].ary_range) { c->classes[r].ary_kind = TY_POLY; comp_touch_class(c->classes[r].idx); }
       c->has_arysub = 1;
     }
   }

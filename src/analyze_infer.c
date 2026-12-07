@@ -54,11 +54,18 @@ static int an_some_cmp_answers_bigint(Compiler *c) {
   }
   return 0;
 }
-static struct { int node; TyKind kind; } an_pin[16];
+static struct { int node; TyKind kind; int soft; } an_pin[16];
 static int an_npin;
 void an_face_push(int node, TyKind kind) {
   if (an_npin >= 16) { fprintf(stderr, "spinel: internal error: face pins nested too deep\n"); exit(1); }
-  an_pin[an_npin].node = node; an_pin[an_npin].kind = kind; an_npin++;
+  an_pin[an_npin].node = node; an_pin[an_npin].kind = kind; an_pin[an_npin].soft = 0; an_npin++;
+}
+/* A pin that retypes its node and is no face: a Range subclass instance read
+   as its Range, boxed. The call is inferred as any call on a boxed value is,
+   its own faces included, which a face pin would close (face_active). */
+void an_retype_push(int node, TyKind kind) {
+  an_face_push(node, kind);
+  an_pin[an_npin - 1].soft = 1;
 }
 void an_face_pop(void) { if (an_npin > 0) an_npin--; }
 /* node is pinned anywhere in the inference's own stack */
@@ -81,7 +88,9 @@ TyKind face_of(int node) {
 }
 int face_active(void) {
   int fn; TyKind fk;
-  return view_face_top(&fn, &fk) || an_npin > 0;
+  if (view_face_top(&fn, &fk) && !view_face_top_is_retype()) return 1;
+  for (int i = 0; i < an_npin; i++) if (!an_pin[i].soft) return 1;
+  return 0;
 }
 
 /* What a receiver answers universally, as a RAW C scalar, with the type it
@@ -9795,6 +9804,13 @@ static int infer_last_resort_call(Compiler *c, int id, const NodeTable *nt, cons
       if (cls_value_sg_accessor_any(c, name, argc)) { *out = TY_POLY; return 1; }
     }
   }
+  /* Range#initialize called by name (`r.send(:initialize, 0, 1)`) on a
+     Range, or on a boxed value that no class's initialize takes: the
+     runtime's (sp_range_initialize_poly), which answers nil */
+  if (recv >= 0 && name && sp_streq(name, "initialize") &&
+      (rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE || rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE ||
+       (rt == TY_POLY && (an_builtin_only || !an_user_defines_method(c, name)))))
+    { *out = TY_POLY; return 1; }
   /* Thread.current / Fiber.current through a class held in a poly slot:
      a boxed handle (the codegen's gate answers it) */
   if (recv >= 0 && rt == TY_POLY && name && argc == 0 && sp_streq(name, "current") && !an_user_defines_method(c, name))
@@ -14972,7 +14988,7 @@ TyKind infer_type(Compiler *c, int id) {
      destructuring, an element write that is no call (marked ary_operand) --
      is its Array (#7449) */
   if (ty_is_object(t) && comp_ty_ary_root(c, t) >= 0 && !comp_ary_is_str(c, ty_object_class(t)) &&
-      !comp_ary_is_time(c, ty_object_class(t))) {
+      !comp_ary_is_time(c, ty_object_class(t)) && !comp_ary_is_range(c, ty_object_class(t))) {
     long long op = nt_int(c->nt, id, "ary_operand", 0);
     /* (the `[]` and `[]=` an element write makes are its node's, the operand's parent) */
     int ewn = op == 2 ? comp_parent_map(c)[id] : -1;

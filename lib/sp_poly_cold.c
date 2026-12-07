@@ -633,6 +633,16 @@ static const char *sp_display_counted_bytes(const char *text, size_t *length) {
   return text;
 }
 
+/* A boxed Range's to_s or inspect where the Range is an instance of a
+   subclass of the program's that defines the method: the class's own, or
+   NULL (the Range's). */
+static const char *sp_poly_rangesub_display(sp_RbVal v, int inspect) {
+  if (!sp_bsub_cls_fn || sp_bsub_cls_fn(v) < 0) return NULL;
+  sp_RbVal result;
+  if (!sp_user_display_box(v, inspect, &result)) return NULL;
+  return inspect ? sp_poly_to_s(result) : sp_strface_b_box(result);
+}
+
 static const char *sp_poly_time_display(sp_RbVal v, int inspect, size_t *length) {
   int k = sp_bsub_cls_fn ? sp_bsub_cls_fn(v) : -1;
   if (k >= 0) {
@@ -719,6 +729,11 @@ void sp_poly_puts(sp_RbVal v)
          method's answer of more than one class) is freed partway by a
          collection an element's render runs, as sp_File_puts_val roots it */
       SP_GC_ROOT_RBVAL(v);
+      /* (a Range subclass instance whose class defines the method) */
+      if (sp_poly_is_range_kind(v.cls_id)) {
+        const char *rs = sp_poly_rangesub_display(v, 0);
+        if (rs) { sp_puts_line(rs); break; }
+      }
       switch (v.cls_id) {
         /* an element that is nil (a gap a write past the end left, its nil
            bit) prints puts nil's empty line, as the typed puts does */
@@ -826,6 +841,11 @@ static const char *sp_poly_to_s_impl(sp_RbVal v, size_t *length)
     case SP_TAG_ENCODING: return v.v.s ? v.v.s : sp_str_empty;
     case SP_TAG_BIGINT: return sp_bigint_to_s((sp_Bigint *)v.v.p);
     case SP_TAG_OBJ:
+      /* (a Range subclass instance whose class defines the method) */
+      if (sp_poly_is_range_kind(v.cls_id)) {
+        const char *rs = sp_poly_rangesub_display(v, 0);
+        if (rs) return sp_display_counted_bytes(rs, length);
+      }
       switch (v.cls_id) {
         case SP_BUILTIN_INT_ARRAY: return sp_IntArray_inspect((sp_IntArray *)v.v.p);
         case SP_BUILTIN_FLT_ARRAY: return sp_FloatArray_inspect((sp_FloatArray *)v.v.p);
@@ -1174,6 +1194,27 @@ sp_RbVal sp_poly_slice(sp_RbVal a, sp_int start, sp_int len)
   }
 }
 
+/* Range#to_s and Range#inspect of a Range subclass instance's Range, by its
+   kind: what its class answers where it defines neither */
+const char *sp_RangeSub_to_s(sp_RangeSub *r) {
+  switch (r->kind) {
+    case SP_BUILTIN_FLOAT_RANGE: return sp_frange_inspect(r->u.f);
+    case SP_BUILTIN_STR_RANGE: return sp_srange_to_s(r->u.s);
+    case SP_BUILTIN_TIME_RANGE: return sp_trange_to_s(&r->u.t);
+    case SP_BUILTIN_OBJ_RANGE: return sp_orange_to_s(&r->u.o);
+    default: return sp_range_str(r->u.i);
+  }
+}
+const char *sp_RangeSub_inspect(sp_RangeSub *r) {
+  switch (r->kind) {
+    case SP_BUILTIN_FLOAT_RANGE: return sp_frange_inspect(r->u.f);
+    case SP_BUILTIN_STR_RANGE: return sp_srange_inspect(r->u.s);
+    case SP_BUILTIN_TIME_RANGE: return sp_trange_inspect(&r->u.t);
+    case SP_BUILTIN_OBJ_RANGE: return sp_orange_inspect(&r->u.o);
+    default: return sp_Range_inspect(&r->u.i);
+  }
+}
+
 /* the inspect pp prints: sp_poly_inspect with the program's own
    Array#inspect left out, for v and what it holds */
 const char *sp_pp_inspect(sp_RbVal v) {
@@ -1211,6 +1252,11 @@ const char *sp_poly_inspect(sp_RbVal v)
       if (sp_hash_user_inspect_fn && !sp_pp_printing && sp_poly_is_hash_kind(v.cls_id)) {
         const char *r = sp_hash_user_inspect_fn(v);
         if (r) return r;
+      }
+      /* (a Range subclass instance whose class defines the method) */
+      if (sp_poly_is_range_kind(v.cls_id)) {
+        const char *rs = sp_poly_rangesub_display(v, 1);
+        if (rs) return rs;
       }
  /* Built-in container / value-type tags get their typed inspect
     helper. Matches the dispatch shape in sp_poly_to_s above and the

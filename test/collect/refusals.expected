@@ -2596,10 +2596,10 @@ spinel: test/reject/subclass_hash_zsuper_fwd_counts.rb:7: `...` forwarded into a
 spinel: test/reject/subclass_hash_zsuper_keyword.rb:7: a bare `super` from a method with keyword or `**` parameters into a builtin whose keyword parameters are not known is not supported yet; pass the arguments explicitly
 == test/reject/subclass_hash_zsuper_keyword.rb [promote] rc=1
 spinel: test/reject/subclass_hash_zsuper_keyword.rb:7: a bare `super` from a method with keyword or `**` parameters into a builtin whose keyword parameters are not known is not supported yet; pass the arguments explicitly
-== test/reject/subclass_range.rb [default] rc=1
-spinel: test/reject/subclass_range.rb:3: class Span < Range: subclassing Range is not supported yet (a subclass would answer differently from CRuby); wrap a Range in an instance variable instead
-== test/reject/subclass_range.rb [promote] rc=1
-spinel: test/reject/subclass_range.rb:3: class Span < Range: subclassing Range is not supported yet (a subclass would answer differently from CRuby); wrap a Range in an instance variable instead
+== test/reject/subclass_range_class_new.rb [default] rc=1
+spinel: test/reject/subclass_range_class_new.rb:5: Class.new(Range) without a block is not supported yet (the call makes its class at run time); declare it as `class Name < Range`
+== test/reject/subclass_range_class_new.rb [promote] rc=1
+spinel: test/reject/subclass_range_class_new.rb:5: Class.new(Range) without a block is not supported yet (the call makes its class at run time); declare it as `class Name < Range`
 == test/reject/subclass_thread_queue.rb [default] rc=1
 spinel: test/reject/subclass_thread_queue.rb:3: class Jobs < Queue: subclassing Queue is not supported yet (a subclass would answer differently from CRuby); wrap a Queue in an instance variable instead
 == test/reject/subclass_thread_queue.rb [promote] rc=1

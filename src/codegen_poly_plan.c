@@ -1842,7 +1842,7 @@ static int poly_builtin_kind_owns(Compiler *c, int id, int hash, const char *nam
     int a = k;
     for (int hops = 0; bci >= 0 && a >= 0 && a != bci && hops < c->nclasses; hops++) a = c->classes[a].parent;
     /* a subclass is boxed as its builtin (ary_root), its root a Hash or an Array */
-    int sub = c->classes[k].ary_root > 0 && !comp_ary_is_str(c, k) && !comp_ary_is_time(c, k) &&
+    int sub = c->classes[k].ary_root > 0 && !comp_ary_is_str(c, k) && !comp_ary_is_time(c, k) && !comp_ary_is_range(c, k) &&
               !comp_ary_is_hash(c, k) == !hash;
     if ((bci < 0 || a != bci) && !sub) continue;
     MethodLookup ml; memset(&ml, 0, sizeof ml); ml.def_class = -1;

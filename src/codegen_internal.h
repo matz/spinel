@@ -3177,6 +3177,7 @@ int view_push_root_arm(int cid);
    pushed and popped like a view (view_pop) and put back by view_unwind
    (face_of, analyze.h). */
 int view_push_face(int node, TyKind kind);
+int view_push_retype_face(int node, TyKind kind);
 /* the statement whose prelude buffer `pre` is open (emit_with_prelude), and
    the innermost such statement: 0 when none is open. view_push_stmt answers
    -1 (nothing to pop) when the stack is too deep to take one. */

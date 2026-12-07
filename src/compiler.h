@@ -1116,12 +1116,16 @@ typedef struct {
      String, a mutable handle (sp_String) by value: ary_str is set on every
      class of the chain and ary_kind is TY_STRING. A Time subclass embeds
      its Time value (sp_Time) the same way: ary_time is set on every class of
-     the chain and ary_kind is TY_TIME. */
+     the chain and ary_kind is TY_TIME. A Range subclass embeds its Range
+     (sp_RangeSub, a Range of whichever kind its ends make it): ary_range is
+     set on every class of the chain and ary_kind is TY_POLY, the boxed
+     Range its instance is read as. */
   int ary_root;
   TyKind ary_kind;
   int ary_hash;
   int ary_str;
   int ary_time;
+  int ary_range;
   char *c_struct;      /* e.g. "sp_StringIO", or NULL */
   char *native_free;   /* finalizer C symbol, or NULL */
   /* native_subclass "header", "scan": the class may be subclassed (#9269);
@@ -3028,6 +3032,9 @@ int        comp_array_method_name(const char *n);
 int        comp_ary_is_hash(Compiler *c, int cid);
 int        comp_ary_is_str(Compiler *c, int cid);
 int        comp_ary_is_time(Compiler *c, int cid);
+int        comp_ary_is_range(Compiler *c, int cid);
+int        comp_ty_is_rangesub(Compiler *c, TyKind t);
+int        comp_rangesub_args_viewed(Compiler *c, int id, TyKind rt);
 int        comp_ty_is_timesub(Compiler *c, TyKind t);
 int        comp_timesub_copy_name(Compiler *c, const char *n);
 int        comp_arysub_emb(Compiler *c, int cid);

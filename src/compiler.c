@@ -1316,7 +1316,7 @@ void slot_rule(Compiler *c, LocalVar *lv, TyKind t, int node, const char *reason
 
 int slot_set(Compiler *c, LocalVar *lv, TyKind merged, TyKind t, int node) {
   int held = 0;
-  if (!lv->range_held && !c->range_unheld && (t == TY_RANGE || value_may_be_range(c, node))) { lv->range_held = 1; held = 1; }
+  if (!lv->range_held && !c->range_unheld && (t == TY_RANGE || comp_ty_is_rangesub(c, t) || value_may_be_range(c, node))) { lv->range_held = 1; held = 1; }
   if (merged == lv->type) {
     if (!ty_degraded(merged) && merged != TY_UNKNOWN && node >= 0) lv->last_src = node;
     return held;
@@ -1393,7 +1393,8 @@ static int range_value_arm(const VpLeaf *leaf, void *ud) {
   if (leaf->kind == VPK_GAVE_UP) return 1;
   if (leaf->kind != VPK_EXPR) return 0;
   int node = leaf->node;
-  if (comp_ntype(c, node) == TY_RANGE) return 1;
+  /* (an instance of a Range subclass is a Range) */
+  if (comp_ntype(c, node) == TY_RANGE || comp_ty_is_rangesub(c, comp_ntype(c, node))) return 1;
   switch (nt_kind(nt, node)) {
   case NK_LocalVariableReadNode: return local_range_held(c, node);
   case NK_RangeNode: return 1;
@@ -1418,7 +1419,7 @@ static int range_value_arm(const VpLeaf *leaf, void *ud) {
    `elsif` ladder or of a chain of `||`. */
 int value_may_be_range(Compiler *c, int node) {
   if (node < 0) return 0;
-  if (comp_ntype(c, node) == TY_RANGE) return 1;
+  if (comp_ntype(c, node) == TY_RANGE || comp_ty_is_rangesub(c, comp_ntype(c, node))) return 1;
   return for_each_value_position(c->nt, node, VP_AND_LEFT | VPS_ALL, range_value_arm, c);
 }
 
@@ -3232,7 +3233,7 @@ int comp_ty_ary_root(Compiler *c, TyKind t) {
    Hash or a String */
 int comp_ty_arysub_array(Compiler *c, TyKind t) {
   return comp_ty_ary_root(c, t) >= 0 && !c->classes[ty_object_class(t)].ary_hash &&
-         !c->classes[ty_object_class(t)].ary_str;
+         !c->classes[ty_object_class(t)].ary_str && !c->classes[ty_object_class(t)].ary_range;
 }
 /* An Array subclass nothing is ever put into holds boxed values, as an empty
    `[]` that never settles does. While the inference is still optimistic an
@@ -3254,6 +3255,9 @@ int comp_ary_is_str(Compiler *c, int cid) {
 int comp_ary_is_time(Compiler *c, int cid) {
   return comp_ary_root(c, cid) >= 0 && c->classes[cid].ary_time;
 }
+int comp_ary_is_range(Compiler *c, int cid) {
+  return comp_ary_root(c, cid) >= 0 && c->classes[cid].ary_range;
+}
 /* Whether type t is an instance of a Time subclass. Such an instance is
    its Time: Time's comparisons take it as an operand (boxed, it is
    SP_BUILTIN_TIME, so the boxed operand arms read its Time). */
@@ -3266,7 +3270,7 @@ int comp_ty_is_timesub(Compiler *c, TyKind t) {
          !comp_time_reopen_defines(c, "eql?") && !comp_time_reopen_defines(c, "===");
 }
 /* The builtin cid's chain embeds as the flag the comp_arysub_answer family
-   takes: 0 Array, 1 Hash, 2 String */
+   takes: 0 Array, 1 Hash, 2 String, 3 Time, 4 Range */
 static int comp_arysub_str_boxed(const char *n) {
   return an_str_mutator_name(n) || sp_streq(n, "<<") || sp_streq(n, "concat") ||
          sp_streq(n, "replace") || sp_streq(n, "clear") || sp_streq(n, "prepend") ||
@@ -3274,11 +3278,12 @@ static int comp_arysub_str_boxed(const char *n) {
          sp_streq(n, "force_encoding") || sp_streq(n, "frozen?");
 }
 int comp_arysub_emb(Compiler *c, int cid) {
-  return comp_ary_is_time(c, cid) ? 3 : comp_ary_is_str(c, cid) ? 2 : comp_ary_is_hash(c, cid) ? 1 : 0;
+  return comp_ary_is_range(c, cid) ? 4 : comp_ary_is_time(c, cid) ? 3 : comp_ary_is_str(c, cid) ? 2 : comp_ary_is_hash(c, cid) ? 1 : 0;
 }
 /* The core id cid's chain embeds: CORE_ARRAY, CORE_HASH or CORE_STRING. */
 int comp_arysub_builtin(Compiler *c, int cid) {
-  return comp_ary_is_time(c, cid) ? CORE_TIME : comp_ary_is_str(c, cid) ? CORE_STRING : comp_ary_is_hash(c, cid) ? CORE_HASH : CORE_ARRAY;
+  return comp_ary_is_range(c, cid) ? CORE_RANGE : comp_ary_is_time(c, cid) ? CORE_TIME :
+         comp_ary_is_str(c, cid) ? CORE_STRING : comp_ary_is_hash(c, cid) ? CORE_HASH : CORE_ARRAY;
 }
 /* An Array subclass instance is an Array already: CRuby (rb_check_array_type)
    takes it as it is and never calls its own #to_ary. */
@@ -3327,6 +3332,20 @@ int comp_arysub_builtin_name(Compiler *c, int id, int cid, const char *n) {
   if (comp_ary_is_time(c, cid)) {
     if (comp_builtin_kind_reopen_mi(c, id, TY_TIME, n) >= 0) return 1;
     return builtin_instance_method_known("Time", n) || sp_streq(n, "__sp_time_set") || is_arysub_kernel_name(n);
+  }
+  /* a Range subclass's construction gives it its ends through
+     __sp_range_set (rewrite_array_subclass_new) */
+  if (comp_ary_is_range(c, cid)) {
+    /* (a method the program's reopening of Range adds runs on the Range) */
+    if (ro >= 0) {
+      MethodLookup rl = { .def_class = -1 };
+      if (call_target(c, id, ro, n, 0, &rl) >= 0 && rl.def_class == ro) return 1;
+    }
+    /* (and one Range takes from Enumerable, which the boxed Range answers) */
+    const char *ow = NULL;
+    if (core_method_vis("Range", n, 1, &ow) == 1 && ow && (sp_streq(ow, "Range") || sp_streq(ow, "Enumerable"))) return 1;
+    return builtin_instance_method_known("Range", n) || sp_streq(n, "__sp_range_set") || sp_streq(n, "initialize") ||
+           is_arysub_kernel_name(n);
   }
   if (comp_builtin_kind_reopen_mi(c, id, hash ? TY_POLY_POLY_HASH : TY_POLY_ARRAY, n) >= 0) return 1;
   if (!hash) return comp_array_method_name(n);
@@ -3434,14 +3453,14 @@ int comp_arysub_call(Compiler *c, int id, TyKind rt, TyKind *kind) {
    argument as an Array (bop_args_as_builtin). Every Array kind reads the
    same family rows. */
 static int arysub_call_flags(Compiler *c, int id, int hash, int args_builtin) {
-  /* hash: 0 an Array, 1 a Hash, 2 a String, 3 a Time (comp_arysub_emb) */
+  /* hash: 0 an Array, 1 a Hash, 2 a String, 3 a Time, 4 a Range (comp_arysub_emb) */
   const char *n = nt_str(c->nt, id, "name");
   int args = nt_ref(c->nt, id, "arguments"), argc = 0;
   if (!n) return 0;
   if (args >= 0) nt_arr(c->nt, args, "arguments", &argc);
   int blk = nt_ref(c->nt, id, "block") >= 0;
   /* and every Hash kind the Hash family's */
-  TyKind fam = hash == 3 ? TY_TIME : hash == 2 ? TY_STRING : hash ? TY_POLY_POLY_HASH : TY_POLY_ARRAY;
+  TyKind fam = hash == 4 ? TY_RANGE : hash == 3 ? TY_TIME : hash == 2 ? TY_STRING : hash ? TY_POLY_POLY_HASH : TY_POLY_ARRAY;
   return args_builtin ? bop_args_as_builtin(fam, n, argc, blk)
                       : bop_answers_self(fam, n, argc, blk);
 }
@@ -3455,6 +3474,17 @@ static int comp_time_reopen_defines(Compiler *c, const char *n) {
   return ro >= 0 && n && comp_method_in_class(c, ro, n) >= 0;
 }
 int comp_arysub_self_result(Compiler *c, int id, int hash) {
+  /* Range's iterations with a block and its freeze answer the Range they
+     ran on: the instance */
+  if (hash == 4) {
+    const char *n = nt_str(c->nt, id, "name");
+    if (!n) return 0;
+    if (sp_streq(n, "__sp_range_set") || sp_streq(n, "initialize") || sp_streq(n, "freeze")) return 1;
+    return nt_ref(c->nt, id, "block") >= 0 &&
+           (sp_streq(n, "each") || sp_streq(n, "each_entry") || sp_streq(n, "reverse_each") ||
+            sp_streq(n, "each_with_index") || sp_streq(n, "each_slice") || sp_streq(n, "each_cons") ||
+            sp_streq(n, "step") || sp_streq(n, "%"));
+  }
   /* Time's conversions in place answer the Time they changed: the instance */
   if (hash == 3) {
     const char *n = nt_str(c->nt, id, "name");
@@ -3486,6 +3516,28 @@ int comp_arysub_args_viewed(Compiler *c, int id, TyKind rt) {
     return sp_streq(n, "puts") && call_target(c, id, -1, n, CT_TOP, NULL) < 0;
   int emb = ty_is_hash(rt) ? 1 : (ty_is_string(rt)) ? 2 : 0;
   return (array_new_copies(rt) || emb) && arysub_call_flags(c, id, emb, 1);
+}
+
+/* Whether a Range subclass instance among the arguments of call `id`, on a
+   receiver of type rt (TY_UNKNOWN: none), is read as its Range, boxed under
+   its kind: a builtin's method knows a Range only by that box (`a[r]`,
+   `(1..3) == r`, `rand(r)`), where a method of the program's takes the
+   instance. The builtins are the calls on a value of a builtin type, the
+   builtin calls on an instance that is its builtin, and Kernel's rand. */
+int comp_rangesub_args_viewed(Compiler *c, int id, TyKind rt) {
+  const NodeTable *nt = c->nt;
+  const char *n = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  if (!n || sp_streq(n, "__sp_range_set")) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0) return sp_streq(n, "rand") && call_target(c, id, -1, n, CT_TOP, NULL) < 0;
+  if (ty_is_object(rt)) {
+    TyKind k = TY_UNKNOWN;
+    return comp_ty_ary_root(c, rt) >= 0 && comp_arysub_call(c, id, rt, &k);
+  }
+  return rt != TY_UNKNOWN && rt != TY_POLY && rt != TY_CLASS && rt != TY_NIL && rt != TY_VOID;
+}
+int comp_ty_is_rangesub(Compiler *c, TyKind t) {
+  return ty_is_object(t) && comp_ary_is_range(c, ty_object_class(t));
 }
 
 /* `Array(x)`: of an Array subclass instance x it is x itself (Kernel#Array
@@ -5855,7 +5907,7 @@ int comp_cv_arm_class(Compiler *c, int k) {
    Struct or Data class, an Array or Hash subclass (not a String or Time one) */
 int comp_class_builds_by_aref(Compiler *c, int k) {
   ClassInfo *ci = &c->classes[k];
-  return ci->is_struct || ci->is_data || (comp_ary_root(c, k) >= 0 && !ci->ary_str && !ci->ary_time);
+  return ci->is_struct || ci->is_data || (comp_ary_root(c, k) >= 0 && !ci->ary_str && !ci->ary_time && !ci->ary_range);
 }
 void comp_descendants_reset(void) {
   for (int i = 0; i < desc_nclasses; i++) free(desc_lists[i]);

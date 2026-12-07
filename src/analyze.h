@@ -1683,9 +1683,11 @@ int face_active(void);
    types while an arm is emitted, 0 outside the emission */
 int view_depth(void);
 void an_face_push(int node, TyKind kind);
+void an_retype_push(int node, TyKind kind);   /* a pin that is no face (a Range subclass instance as its Range) */
 void an_face_pop(void);
 int an_face_pinned(int node);
 int view_face_top(int *node, TyKind *kind);   /* codegen_view.c */
+int view_face_top_is_retype(void);            /* codegen_view.c: the top face only retypes its node */
 /* Name of a block's idx-th required parameter, or NULL. */
 const char *block_param_name(Compiler *c, int block, int idx);
 int native_call_ret_plain_num(Compiler *c, int v);   /* a native method declared :int / :float */

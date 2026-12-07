@@ -17843,6 +17843,24 @@ static int desugar_lazy_terminal(Compiler *c) {
   return changed;
 }
 
+/* `*r` of an instance of a Range subclass spreads the Range's members, as
+   Range#to_a gives them: the splat is made one of `r.to_a`, the Range's call
+   on the instance. */
+static int desugar_rangesub_splat(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  if (!c->has_arysub) return 0;
+  NT_FOREACH_KIND(nt, NK_SplatNode, id) {
+    int e = nt_ref(nt, id, "expression");
+    if (e < 0 || !comp_ty_is_rangesub(c, infer_type(c, e))) continue;
+    int toa = te_call(nt, e, "to_a", -1, -1);
+    if (toa < 0) continue;
+    nt_node_set_ref(nt, id, "expression", toa);
+    changed = 1;
+  }
+  return changed;
+}
+
 static int desugar_for_enumerable(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -41753,14 +41771,15 @@ static void arysub_super_into(Compiler *c, int at, int n, const char *mname, int
      initialize sets the value without calling them, so a String subclass's
      replace that wraps its argument wrapped the value super set, as
      ActiveSupport's SafeBuffer escapes) */
-  else if (an == 0 && blk < 0 && !sp_streq(bn, "Time")) {
+  else if (an == 0 && blk < 0 && !sp_streq(bn, "Time") && !sp_streq(bn, "Range")) {
     arysub_set_call(c, n, self, "clear", -1, -1);
     nt_mark_builtin_call((NodeTable *)c->nt, n);
   }
   else {
     int an_call = arysub_builtin_call(c, at, bn, "new", an ? args : -1, blk);
     /* (a Time has no replace: its subclass's construction sets the Time it embeds) */
-    const char *put = sp_streq(bn, "Time") ? "__sp_time_set" : "replace";
+    /* (nor has a Range: its initialize gives it its ends, once) */
+    const char *put = sp_streq(bn, "Time") ? "__sp_time_set" : sp_streq(bn, "Range") ? "__sp_range_set" : "replace";
     if (an_call >= 0) arysub_set_call(c, n, self, put, arysub_args(c, at, &an_call, 1), -1);
     if (an_call >= 0) nt_mark_builtin_call((NodeTable *)c->nt, n);
   }
@@ -42241,6 +42260,9 @@ static void rewrite_array_subclass_new(Compiler *c, int id) {
   int tim = comp_ary_is_time(c, k);
   if ((brackets || time_maker) && tim != time_maker) return;
   if (tim && brackets) return;
+  int rng = comp_ary_is_range(c, k);
+  /* (Range has no `[]` of its own class either) */
+  if (rng && brackets) return;
   if (!brackets && !time_maker && cplan_hook_target(c, id, k, "initialize", NULL) >= 0) return;
   int args = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block");
   int an = 0;
@@ -42248,7 +42270,7 @@ static void rewrite_array_subclass_new(Compiler *c, int id) {
   if (recv < 0) recv = arysub_node(c, "SelfNode", id);
   if (recv < 0) return;
   /* (a Time made with no arguments is Time.new's: now, not the epoch) */
-  if (!brackets && !tim && an == 0 && blk < 0) { arysub_set_call(c, id, recv, "allocate", -1, -1); return; }
+  if (!brackets && !tim && !rng && an == 0 && blk < 0) { arysub_set_call(c, id, recv, "allocate", -1, -1); return; }
   int alloc = arysub_new_call(c, id, recv, "allocate", -1, -1);
   int src = -1;
   int hash = comp_ary_is_hash(c, k);
@@ -42274,7 +42296,7 @@ static void rewrite_array_subclass_new(Compiler *c, int id) {
   }
   else src = arysub_builtin_call(c, id, core_class_name(comp_arysub_builtin(c, k)), tim ? nm : "new", args, blk);
   if (alloc < 0 || src < 0) return;
-  arysub_set_call(c, id, alloc, tim ? "__sp_time_set" : "replace", arysub_args(c, id, &src, 1), -1);
+  arysub_set_call(c, id, alloc, tim ? "__sp_time_set" : rng ? "__sp_range_set" : "replace", arysub_args(c, id, &src, 1), -1);
   /* Array's and Hash's own construction: a `replace` of the class's own is
      never called */
   nt_mark_builtin_call((NodeTable *)nt, id);
@@ -46540,6 +46562,8 @@ static int an_latch_range_self_boxed(Compiler *c) {
       TyKind t = comp_ntype(c, n);
       typed = t == TY_STR_RANGE || t == TY_FLOAT_RANGE;
     }
+  /* (an instance of a subclass of Range, whose Range is of the kind its ends make) */
+  for (int k = 0; k < c->nclasses && !typed; k++) typed = comp_ary_is_range(c, k);
   if (!typed) return 0;
   g_range_self_boxed = 1;
   comp_touch_global();   /* (self's kind, and the calls that find the reopening: every kept answer goes) */
@@ -46644,6 +46668,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("give_exception_self_calls_a_receiver", give_exception_self_calls_a_receiver(c));  /* exception class: message on implicit self -> self.message */
     ch |= AN_PASS("give_object_methods_a_class_self", give_object_methods_a_class_self(c));    /* class method: Object#m on implicit self -> self.m */
     ch |= AN_PASS("give_self_predicates_a_receiver", give_self_predicates_a_receiver(c));    /* is_a?(X) on implicit self -> self.is_a?(X) */
+    ch |= AN_PASS("desugar_rangesub_splat", desugar_rangesub_splat(c));           /* *r of a Range subclass instance -> *r.to_a */
     ch |= AN_PASS("desugar_for_enumerable", desugar_for_enumerable(c));           /* for x in obj -> for x in obj.__enum_to_a */
     ch |= AN_PASS("desugar_lazy_nilable_local", desugar_lazy_nilable_local(c));  /* e = a.lazy.map{}; e = nil if c; e.first -> a flag for the nil */
     ch |= AN_PASS("desugar_lazy_terminal", desugar_lazy_terminal(c));            /* lz.sum -> lz.to_a.sum */

@@ -11058,14 +11058,9 @@ static int method_has_other_body(Compiler *c, int mi) {
     }
     if (mhob_cache.memo && mhob_cache.memo[mi] >= 0) return mhob_cache.memo[mi];
   }
-  Scope *m = &c->scopes[mi];
-  int other = 0;
-  for (int t = 1; t < c->nscopes && !other; t++) {
-    Scope *o = &c->scopes[t];
-    if (t == mi || !o->name || !m->name || !sp_streq(o->name, m->name) || o->is_cmethod != m->is_cmethod) continue;
-    if (o->class_id == m->class_id || (o->class_id >= 0 && m->class_id >= 0 && is_descendant(c, o->class_id, m->class_id)))
-      other = 1;
-  }
+  /* (the scopes of its name, and of its class where none inherits from it: a scan of every scope per
+     method grew as the methods squared) */
+  int other = comp_scope_has_other_body(c, mi);
   if (frozen && mhob_cache.memo) mhob_cache.memo[mi] = (signed char)other;
   return other;
 }

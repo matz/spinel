@@ -2344,6 +2344,39 @@ int *comp_scopes_user_named(Compiler *c, const char *name, int *n) {
   if (*n > 1) qsort(out, (size_t)*n, sizeof *out, smx_int_cmp);
   return out;
 }
+/* The classes some class inherits from (a parent link's, whatever is_descendant then says of a class no
+   code names: more than it answers, never fewer), of the class count and shape they were read at */
+static struct { const Compiler *c; int ncls; unsigned shape; unsigned char *kid; } smk;
+static int sm_class_has_kid(Compiler *c, int cls) {
+  if (smk.c != c || smk.ncls != c->nclasses || smk.shape != comp_class_shape_gen() || !smk.kid) {
+    free(smk.kid);
+    smk.kid = sp_xcalloc((size_t)c->nclasses + 1, 1);
+    for (int k = 0; k < c->nclasses; k++)
+      for (int x = c->classes[k].parent; x >= 0 && x < c->nclasses && !smk.kid[x]; x = c->classes[x].parent) smk.kid[x] = 1;
+    smk.c = c; smk.ncls = c->nclasses; smk.shape = comp_class_shape_gen();
+  }
+  return cls >= 0 && cls < c->nclasses && smk.kid[cls];
+}
+/* See compiler.h. */
+int comp_scope_has_other_body(Compiler *c, int mi) {
+  const Scope *m = &c->scopes[mi];
+  if (!m->name) return 0;
+  smx_sync(c);
+  if (!smx.by_cls.nb) return 0;
+  unsigned nh = sp_strhash(m->name);
+  int desc = m->class_id >= 0 && sm_class_has_kid(c, m->class_id);
+  const SmxTab *t = desc ? &smx.by_name : &smx.by_cls;
+  unsigned h = desc ? nh : smx_cls_key(nh, m->class_id);
+  for (int k = t->head[h & (unsigned)(t->nb - 1)]; k >= 0; k = t->e[k].next) {
+    NT_WORK();
+    int s = t->e[k].s;
+    if (t->e[k].h != h || s < 1 || s == mi) continue;
+    const Scope *o = &c->scopes[s];
+    if (!o->name || !sp_streq(o->name, m->name) || o->is_cmethod != m->is_cmethod) continue;
+    if (o->class_id == m->class_id || (desc && o->class_id >= 0 && is_descendant(c, o->class_id, m->class_id))) return 1;
+  }
+  return 0;
+}
 /* The batch's scopes by name (nx_key: pairs of a name's hash and a scope,
    sorted): the scopes a name's walk below can match, its own name or, as
    sm_name_matches reads it, the user name of a mixin-guarded copy. A

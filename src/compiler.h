@@ -3271,6 +3271,10 @@ void comp_scope_note_name(Compiler *c, int s);
    (NULL for none): read from the scopes entered by name (smx), for a pass that asked every scope of the program
    its name per call. */
 int *comp_scopes_user_named(Compiler *c, const char *name, int *n);
+/* Has scope mi's method another body a call bound to it can reach: a scope other than mi (and the program's
+   scope 0) of its name and side on its class, or on a class that descends from it (is_descendant)? Read from
+   the scopes filed by name (smx), and by name and class where no class inherits from mi's. */
+int comp_scope_has_other_body(Compiler *c, int mi);
 /* The classes whose chain may answer `name` on side is_cm (0 the instance side, 1 the class side, 2 a receiverless
    call's: comp_method_in_chain, comp_cmethod_in_chain, comp_self_method_in_chain), ascending, *n of them in *out,
    which the caller frees: every class the lookup answers for is among them. 0, and no list, where the method

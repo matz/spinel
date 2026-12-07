@@ -9155,15 +9155,37 @@ enum { HC_INT, HC_FLOAT, HC_STR, HC_IOB, HC_PTR };
    is as long as its names: no length decides whether a loop is cached) */
 typedef struct { char *recv; int kind; int nf; Buf guard; } HcEntry;   /* nf: hc_array_nilfree asked;
                                                        guard: Float locals whose nil zeroes _hcn */
+/* a call the region admitted that can grow an array (hc_builtin_call_ok): an
+   element write (HCG_STORE) or a push onto an Integer or Float Array
+   (HCG_PUSH_INT, HCG_PUSH_FLOAT) */
+enum { HCG_STORE = 1, HCG_PUSH_INT, HCG_PUSH_FLOAT };
+typedef struct { int id; int kind; } HcGrow;
 typedef struct { int id; int n; HcEntry e[16]; NameSet wl, wi; char mark[32];
-                 const char *bi, *ba; char *bic, *bac; int inl; int iter_nest; } HcRegion;
+                 const char *bi, *ba; char *bic, *bac; int inl; int iter_nest;
+                 HcGrow *grow; int ngrow, cgrow; } HcRegion;
                  /* bi/ba: see hc_bounded_index (bic/bac, their C variables);
                     inl: see hc_close; iter_nest: a block loop's region, the
-                    poll nest of that loop's body (hc_iter_poll_mark) */
+                    poll nest of that loop's body (hc_iter_poll_mark);
+                    grow: the calls its admission took that can grow an
+                    array, which hc_after_stmt and hc_subtree_stores read */
 static HcRegion *g_hc = NULL;
 static void hc_region_free(HcRegion *r) {
   for (int i = 0; i < r->n; i++) { free(r->e[i].recv); free(r->e[i].guard.p); }
-  free(r->wl.v); free(r->wi.v);
+  free(r->wl.v); free(r->wi.v); free(r->grow);
+}
+/* (a body a splice walks again, a yield's, notes its calls once) */
+static void hc_note_grow(HcRegion *r, int id, int kind) {
+  if (!r) return;
+  for (int i = 0; i < r->ngrow; i++) if (r->grow[i].id == id) return;
+  if (r->ngrow == r->cgrow) {
+    r->cgrow = r->cgrow ? r->cgrow * 2 : 8;
+    r->grow = sp_xrealloc(r->grow, (size_t)r->cgrow * sizeof *r->grow);
+  }
+  r->grow[r->ngrow++] = (HcGrow){ id, kind };
+}
+static int hc_grow_kind(const HcRegion *r, int id) {
+  for (int i = 0; r && i < r->ngrow; i++) if (r->grow[i].id == id) return r->grow[i].kind;
+  return 0;
 }
 /* the loops' own numbering: drawn from g_tmp, it would renumber every temp
    after a loop that qualifies and then caches nothing */
@@ -9433,10 +9455,10 @@ static int hc_user_call(Compiler *c, int id) {
   const Scope *m = &c->scopes[pl.mi];
   return m->def_node >= 0 && !m->yields && !m->is_proc_form && m->name && !sp_streq(m->name, "initialize");
 }
-static int hc_builtin_call_ok(Compiler *c, int id, int stmt);
+static int hc_builtin_call_ok(Compiler *c, int id, int stmt, HcRegion *r);
 static int hc_quiet_callee(Compiler *c, int mi);
-static int hc_call_ok(Compiler *c, int id, int stmt) {
-  return hc_builtin_call_ok(c, id, stmt) || (hc_user_call(c, id) && hc_quiet_callee(c, cplan_user(c, id).mi));
+static int hc_call_ok(Compiler *c, int id, int stmt, HcRegion *r) {
+  return hc_builtin_call_ok(c, id, stmt, r) || (hc_user_call(c, id) && hc_quiet_callee(c, cplan_user(c, id).mi));
 }
 /* ---- A quiet callee: a method whose call leaves every header as it was ----
 
@@ -9476,7 +9498,7 @@ static int hc_quiet_node(Compiler *c, int n) {
     case NK_CallNode:
       if (nt_ref(nt, n, "block") >= 0) return 0;
       if (hc_user_call(c, n)) { if (!hc_quiet_callee(c, cplan_user(c, n).mi)) return 0; }
-      else if (!hc_builtin_call_ok(c, n, 0) || subtree_pass_grows(c, n)) return 0;
+      else if (!hc_builtin_call_ok(c, n, 0, NULL) || subtree_pass_grows(c, n)) return 0;
       break;
     default:
       return 0;
@@ -9504,7 +9526,9 @@ static int hc_quiet_callee(Compiler *c, int mi) {
   g_hcq[mi] = (signed char)ok;
   return ok;
 }
-static int hc_builtin_call_ok(Compiler *c, int id, int stmt) {
+/* (r, the region whose body holds the call, notes a call that can grow an
+   array; NULL where none is admitted, a quiet callee's) */
+static int hc_builtin_call_ok(Compiler *c, int id, int stmt, HcRegion *r) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
@@ -9527,17 +9551,24 @@ static int hc_builtin_call_ok(Compiler *c, int id, int stmt) {
   if (sp_streq(nm, "[]") && ac == 1 && (ty_is_array(rt) || ty_is_obj_array(rt)) && ix_ok) return 1;
   if (sp_streq(nm, "[]=") && ac == 2 && stmt && (ty_is_num_array(rt)) && ix_ok &&
       cplan_user(c, id).via != UC_REOPEN &&
-      (comp_ntype(c, av[1]) == ty_array_elem(rt) || (rt == TY_INT_ARRAY && hc_promoted_int(c, av[1])))) return 1;
-  /* ...and a push of one such value onto one, as a statement whose value is
-     thrown away (an_node_dropped: `stmt` holds for the last statement of an
-     `if` whose value is read too, and such a push is emitted as a value):
-     like a store past the length, it grows (and so may move) its array, and
-     the statement reads the headers again after it (hc_after_stmt). Not
-     two values: the second is read after the first is pushed. */
-  if (is_push_alias(nm) && ac == 1 && stmt && ty_is_num_array(rt) && cplan_user(c, id).via != UC_REOPEN &&
-      (comp_ntype(c, av[0]) == ty_array_elem(rt) || (rt == TY_INT_ARRAY && hc_promoted_int(c, av[0]))) &&
-      an_node_dropped(c, id))
+      (comp_ntype(c, av[1]) == ty_array_elem(rt) || (rt == TY_INT_ARRAY && hc_promoted_int(c, av[1])))) {
+    hc_note_grow(r, id, HCG_STORE);
     return 1;
+  }
+  /* ...and a push of one such value onto one (the row of `<<`, `push` or
+     `append` with one value: not two, whose second is read after the first
+     is pushed), as a statement whose value is thrown away (an_node_dropped:
+     `stmt` holds for the last statement of an `if` whose value is read too,
+     and such a push is emitted as a value): like a store past the length,
+     it grows (and so may move) its array, and the statement reads the
+     headers again after it (hc_after_stmt). */
+  const BuiltinOp *op = stmt && ty_is_num_array(rt) ? cplan_builtin_op_row(c, id, rt, nm, 0, NULL) : NULL;
+  if (op && op->emit == BOPE_ARRAY_PUSH && cplan_user(c, id).via != UC_REOPEN &&
+      (comp_ntype(c, av[0]) == ty_array_elem(rt) || (rt == TY_INT_ARRAY && hc_promoted_int(c, av[0]))) &&
+      an_node_dropped(c, id)) {
+    hc_note_grow(r, id, rt == TY_FLOAT_ARRAY ? HCG_PUSH_FLOAT : HCG_PUSH_INT);
+    return 1;
+  }
   if (sp_streq(nm, "getbyte") && ac == 1 && rt == TY_STRING && comp_ntype(c, av[0]) == TY_INT) return 1;
   if (is_len_alias(nm) && ac == 0 && (ty_is_array(rt) || ty_is_obj_array(rt) || rt == TY_STRING))
     return 1;
@@ -9698,7 +9729,7 @@ static int hc_node_ok(Compiler *c, int id, int stmt, HcRegion *r) {
       /* a nested block loop (hc_block_loop) runs inside this region, as a
          nested while does */
       if (stmt && hc_block_loop(c, id)) return hc_block_loop_ok(c, id, r);
-      if (!hc_call_ok(c, id, stmt)) return 0;
+      if (!hc_call_ok(c, id, stmt, r)) return 0;
       break;
     case NK_IndexOperatorWriteNode: {
       int rv = nt_ref(nt, id, "receiver");
@@ -9930,9 +9961,10 @@ int hc_string(Compiler *c, int recv, char *d, char *l, size_t cap) {
 
 const char *hc_mark(void) { return g_hc ? g_hc->mark : ""; }
 
-/* After the statement id in a region: a push (hc_builtin_call_ok admits one
-   onto a numeric Array) reads the headers again, whichever emitter wrote
-   it, as a store's slow path does. Only its receiver's: the push grows that
+/* After the statement id in a region: a push the region's admission took
+   (hc_builtin_call_ok noted it, with its array's kind) reads the headers
+   again, whichever emitter wrote it, as a store's slow path does. Only its
+   receiver's: the push grows that
    array, and so may move it, and its realloc touches no other object. Its
    mark is the region's, then the receiver's kind (I or F; A for all), `{`,
    the receiver's text and HC_PUSH_END, which hc_close turns into a
@@ -9944,12 +9976,11 @@ void hc_after_stmt(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   /* (a parenthesized push, `(a << x)`, is emitted as the value of its
      parentheses, which are the statement) */
-  if (g_hc && id >= 0) id = nt_paren_single(nt, id);
-  const char *nm = g_hc && id >= 0 && nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
-  if (!nm || !is_push_alias(nm)) return;
+  if (!g_hc || id < 0) return;
+  id = nt_paren_single(nt, id);
+  int k = hc_grow_kind(g_hc, id);
+  if (k != HCG_PUSH_INT && k != HCG_PUSH_FLOAT) return;
   int rv = nt_ref(nt, id, "receiver");
-  TyKind rt = rv >= 0 ? comp_ntype(c, rv) : TY_UNKNOWN;
-  if (!ty_is_num_array(rt)) return;
   /* (the receiver's own entries, by its text: hc_close; a receiver whose
      text holds a temp reloads them all, A) */
   char *x = hc_var_text(c, rv);
@@ -9962,7 +9993,7 @@ void hc_after_stmt(Compiler *c, int id, Buf *b, int indent) {
   while (f < b->len && (b->p[f] == ' ' || b->p[f] == '\t')) f++;
   if (nl && f < b->len && b->p[f] != '#') b->p[--b->len] = 0;
   else { nl = 0; emit_indent(b, indent); }
-  buf_printf(b, "%s%c{%s" HC_PUSH_END "\n", hc_mark(), !x ? 'A' : rt == TY_FLOAT_ARRAY ? 'F' : 'I', x ? x : "");
+  buf_printf(b, "%s%c{%s" HC_PUSH_END "\n", hc_mark(), !x ? 'A' : k == HCG_PUSH_FLOAT ? 'F' : 'I', x ? x : "");
   free(x);
 }
 
@@ -10128,19 +10159,16 @@ int loop_keeps_sig_poll(Compiler *c, int body) {
 static int hc_pass_slow(Compiler *c, int body) {
   return (body >= 0 && g_promote_mode) || loop_pass_grows(c, body);
 }
-/* Does a body the cache took hold an element write (`x[j] = v`) or a push
-   (`x << v`)? They are the nodes such a body admits that can grow an array
-   (hc_call_ok), and each may grow any array of its kind, since two names
-   can denote one. (An Integer's `<<` is a shift.) */
-static int hc_subtree_stores(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
+/* Does a body region r took hold an element write (`x[j] = v`) or a push
+   (`x << v`)? They are the calls such a body admits that can grow an array,
+   which its admission noted (hc_builtin_call_ok), and each may grow any
+   array of its kind, since two names can denote one. (Without a region
+   nothing was proved of the body: it may.) */
+static int hc_subtree_stores(const HcRegion *r, const NodeTable *nt, int id) {
+  if (!r) return 1;
   if (id < 0) return 0;
-  const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
-  int rv = nm ? nt_ref(nt, id, "receiver") : -1;
-  if (nm && (sp_streq(nm, "[]=") ||
-             (is_push_alias(nm) && rv >= 0 && comp_ntype(c, rv) != TY_INT && !hc_promoted_int(c, rv))))
-    return 1;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (hc_subtree_stores(c, _ch)) return 1; }
+  if (hc_grow_kind(r, id)) return 1;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (hc_subtree_stores(r, nt, _ch)) return 1; }
   return 0;
 }
 /* The C text a local or instance variable read renders as, on the heap; a
@@ -10530,7 +10558,7 @@ static void *hcv_begin_ex(Compiler *c, int node, int body, int blk, const char *
      loop's parameter is its count only while the body leaves it alone; a
      trip the loop reads again at each pass, through trip_node, holds only
      while the body leaves that alone) */
-  if (!g_hc || !trip || !*trip || body < 0 || hc_subtree_stores(c, body) ||
+  if (!g_hc || !trip || !*trip || body < 0 || hc_subtree_stores(g_hc, c->nt, body) ||
       (bi && !bic) || (bi && blk >= 0 && !bi_steps && (subtree_changes_local(c, body, bi) || hcv_binds(c, body, bi))) ||
       (trip_node >= 0 && !hcv_node_stable(c, body, blk, trip_node)) ||
       strlen(trip) >= sizeof ((HcVer *)0)->trip) return NULL;
@@ -10543,7 +10571,7 @@ static void *hcv_begin_ex(Compiler *c, int node, int body, int blk, const char *
   if (ysb == -2) return NULL;
   if (ysb >= 0) {
     ublk = g_block_id; ubody = ysb;
-    if (hc_subtree_stores(c, ubody)) return NULL;
+    if (hc_subtree_stores(g_hc, c->nt, ubody)) return NULL;
     if (trip_node >= 0 && !hcv_node_stable(c, ubody, ublk, trip_node)) return NULL;
   }
   /* (the next emit_loop_body is this loop's, which leaves the polls; hcv_end
@@ -10594,7 +10622,7 @@ int hc_count_loop_begin(Compiler *c, int recv, int body, const char *bi, const c
   const char *an = nt_str(nt, av, "name");
   TyKind at = comp_ntype(c, av);
   /* hc_yield_body is -1 only for a body with no yield and no call of &blk */
-  if (hc_subtree_stores(c, body) || hc_pass_slow(c, body) || hc_yield_body(c, body, g_block_id) != -1 ||
+  if (hc_subtree_stores(r, c->nt, body) || hc_pass_slow(c, body) || hc_yield_body(c, body, g_block_id) != -1 ||
       hc_subtree_loops(nt, body) || (sig_polls() && loop_keeps_sig_poll(c, body))) return 0;
   if (subtree_changes_local(c, body, bi) || hcv_binds(c, body, bi) || subtree_changes_local(c, body, an)) return 0;
   char hd[64], hl[64], hw[64];
@@ -11249,8 +11277,8 @@ static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_unti
      the same of the block a yield in the body splices in (hc_yield_body). */
   int ysb = hc_yield_body(c, body, g_block_id);
   int quiet = polls_in_cond && (g_uses_threads || g_uses_finalizers) && g_loop_poll.poll_nest > 0 &&
-              !hc_subtree_stores(c, body) && !hc_pass_slow(c, body) &&
-              (ysb < 0 || !hc_subtree_stores(c, ysb));
+              !hc_subtree_stores(pr, c->nt, body) && !hc_pass_slow(c, body) &&
+              (ysb < 0 || !hc_subtree_stores(pr, c->nt, ysb));
   char trip[64] = "";
   if (proved) {
     Buf hcc; memset(&hcc, 0, sizeof hcc);
@@ -11339,7 +11367,7 @@ static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_unti
        way, so its own test ends it within that run: a counted loop's bound
        is one the body leaves as it is, and a proved loop's length grows only
        through a store, so one that stores keeps the runs. */
-    if (chunk && (cstep || !hc_subtree_stores(c, body))) {
+    if (chunk && (cstep || !hc_subtree_stores(pr, c->nt, body))) {
       emit_indent(b, indent);
       buf_printf(b, "if (SP_LIKELY((%s) && SP_CHUNK_FITS(%s, %s, %d, %lldLL, %d, %d))) {\n", ccond.p, ci, cbound,
                  SP_SIG_CHUNK, cstp, cop[0] == '<', cop[1] == '=');
@@ -11617,7 +11645,7 @@ void hc_iter_end(void *hv, Buf **bp, int indent, int keep) {
       int body = blk >= 0 ? nt_ref(nt, blk, "body") : -1;
       int sb = hc_yield_body(h->c, body, h->splice_blk);
       if (body >= 0 && sb != -2 && cp_body_runs(h->c, body) && (sb < 0 || cp_body_runs(h->c, sb))) {
-        cp_chunk_loops(t, h->counts || (!hc_subtree_stores(h->c, body) && (sb < 0 || !hc_subtree_stores(h->c, sb))), &ch);
+        cp_chunk_loops(t, h->counts || (!hc_subtree_stores(&h->r, nt, body) && (sb < 0 || !hc_subtree_stores(&h->r, nt, sb))), &ch);
         t = ch.p ? ch.p : "";
       }
       cp_strip(t, &st);

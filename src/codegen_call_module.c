@@ -1112,6 +1112,10 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
   /* Time class constructors */
   if (rcore == CORE_TIME) {
     if ((sp_streq(name, "now") || sp_streq(name, "new")) && argc == 0) { buf_puts(b, "sp_time_now()"); return 1; }
+    /* Time._load(str): the Time Marshal's 8 bytes hold (sp_time_mload) */
+    if (sp_streq(name, "_load") && argc == 1 && repr_of(c, argv[0]).as_ty == TY_STRING) {
+      buf_puts(b, "sp_time_mload("); emit_expr(c, argv[0], b); buf_puts(b, ")"); return 1;
+    }
     /* Time.now(in: zone): the current instant in the zone the keyword names,
        read as Time.at's `in:` is. With no arm here the call fell through to
        the run-time NoMethodError. */
@@ -2762,6 +2766,14 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
 
   /* Random instance methods */
   if (recv >= 0 && repr_of(c, recv).as_ty == TY_RANDOM) {
+    /* state is private: a send reaches it, an explicit receiver's call
+       raises CRuby's NoMethodError, after the receiver is read */
+    if (sp_streq(name, "state") && argc == 0 && !nt_str(nt, id, "send_blind") && nt_kind(nt, recv) != NK_SelfNode) {
+      int tv = ++g_tmp;
+      buf_printf(b, "({ sp_Random *_t%d = ", tv); emit_expr(c, recv, b);
+      buf_printf(b, "; (void)_t%d; sp_raise_nomethod(\"private method 'state' called for an instance of Random\"); (sp_int)0; })", tv);
+      return 1;
+    }
     if (emit_builtin_op(c, id, recv, TY_RANDOM, name, b)) return 1;
     if (sp_streq(name, "rand")) {
       if (argc >= 1 && repr_of(c, argv[0]).as_ty == TY_FLOAT) {

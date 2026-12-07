@@ -1278,9 +1278,19 @@ static CFByName *cf_byname(CF *f, const char *name) {
   char base[256];
   int is_w = setter_base_name(name, base, sizeof base);
   int is_aref = is_aref_name(name);
+  /* (per class, whether its chain may answer the name as a method, 1, or a class method, 2: comp_chain_classes,
+     every class where it cannot tell. A class that may not is not asked, as each name asked both of every class
+     of the program, the names times the classes) */
+  unsigned char *may = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
+  for (int side = 0; side < 2; side++) {
+    int nm = 0, *ms = NULL;
+    if (comp_chain_classes(c, name, side, &ms, &nm)) for (int i = 0; i < nm; i++) may[ms[i]] |= (unsigned char)(1 << side);
+    else for (int k = 0; k < c->nclasses; k++) may[k] |= (unsigned char)(1 << side);
+    free(ms);
+  }
   for (int k = 0; k < c->nclasses; k++) {
     int mdc = -1, rdc = -1;
-    int mi = comp_method_in_chain(c, k, name, &mdc);
+    int mi = (may[k] & 1) ? comp_method_in_chain(c, k, name, &mdc) : -1;
     int has_rd = comp_reader_in_chain(c, k, name, &rdc);
     if (mi >= 0 || has_rd) e->k_flags[k] |= 1;
     int rd_wins = has_rd && (mi < 0 || (rdc >= 0 && mdc >= 0 && rdc != mdc && is_descendant(c, rdc, mdc)));
@@ -1306,7 +1316,7 @@ static CFByName *cf_byname(CF *f, const char *name) {
         }
       }
     }
-    int cm = comp_cmethod_in_chain(c, k, name, NULL);
+    int cm = (may[k] & 2) ? comp_cmethod_in_chain(c, k, name, NULL) : -1;
     if (cm >= 0) {
       e->k_flags[k] |= 2;
       int seen = -1;
@@ -1366,6 +1376,7 @@ static CFByName *cf_byname(CF *f, const char *name) {
       }
     }
   }
+  free(may);
   int tl = comp_method_index(c, name);
   int mm_main = comp_main_method(c, name);
   e->has_tl = (unsigned char)(tl >= 0 || mm_main >= 0);
@@ -5992,20 +6003,21 @@ static void cf_ivar_write_any(CF *f, const char *name, int v) {
   cf_flow(f, v, cf_entry(f, CF_K_MAIN, name));
 }
 
-static int cf_scope_has_super(CF *f, int mi) {
-  Scope *s = &f->c->scopes[mi];
-  if (s->body < 0) return 0;
-  int body = s->body;
+/* The scopes that hold a super that passes on the method's own block (a bare `super`, or one with arguments
+   and no block of its own), by scope: read from the two kinds' nodes once. Asked per scope, each ask read
+   every super of the program, the scopes times the supers (test/scale/explicit_mixins.sh). */
+static unsigned char *cf_scopes_with_super(CF *f) {
   const NodeTable *nt = f->nt;
-  int has = 0;
+  int ns = f->c->nscopes;
+  unsigned char *has = sp_xcalloc((size_t)ns + 1, 1);
   NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, id) {
-    if (f->c->nscope[id] == mi) { has = 1; break; }
+    int mi = f->c->nscope[id];
+    if (mi >= 0 && mi < ns) has[mi] = 1;
   }
-  if (has) return 1;
   NT_FOREACH_KIND(nt, NK_SuperNode, id) {
-    if (f->c->nscope[id] == mi && nt_ref(nt, id, "block") < 0) { has = 1; break; }
+    int mi = f->c->nscope[id];
+    if (mi >= 0 && mi < ns && !has[mi] && nt_ref(nt, id, "block") < 0) has[mi] = 1;
   }
-  (void)body;
   return has;
 }
 
@@ -6581,9 +6593,10 @@ static void cf_solve(Compiler *c, int directed, int dump_facts) {
   for (int mi = 1; CF_CLOSED(&f) && mi < c->nscopes && !f.modfn_any; mi++) f.modfn_any = c->scopes[mi].is_module_function;
   for (int k = 0; k < c->nclasses; k++) f.nanon += c->classes[k].is_anon_struct != 0;
   cf_mark_dead_protocols(&f);
+  unsigned char *sup = cf_scopes_with_super(&f);
   for (int mi = 1; mi < c->nscopes; mi++) {
     Scope *s = &c->scopes[mi];
-    f.has_super[mi] = (unsigned char)cf_scope_has_super(&f, mi);
+    f.has_super[mi] = (unsigned char)(s->body >= 0 && sup[mi]);
     /* a rest parameter is an Array and a keyword rest a Hash, built around the arguments */
     if (s->rest_idx >= 0) cf_add_set(&f, cf_param_el(&f, mi, s->rest_idx), cf_bset(&f, 0, 0, 0, CORE_ARRAY));
     if (s->kwrest_idx >= 0) cf_add_set(&f, cf_param_el(&f, mi, s->kwrest_idx), cf_bset(&f, 0, 0, 0, CORE_HASH));
@@ -6679,6 +6692,7 @@ static void cf_solve(Compiler *c, int directed, int dump_facts) {
       cf_add_set(&f, be, cf_proc_set(&f));   /* a Proc: its own methods answer */
     }
   }
+  free(sup);
   /* Children first (a node's id is below its children's), so a receiver's
      read has met its slot when its call asks for the classes. The rounds
      with the builtin answers held back run to a fixpoint first; a round

@@ -213,6 +213,31 @@ the branch that spinel tests. `tools/optcarrot.rb` then runs
 - Pass `OPTCARROT_FRAMES=10` for a short run. A run of 10 frames prints
   no fps.
 
+## The CI job
+
+The workflow `.github/workflows/fluxpinel.yml` of spinel runs the checks
+of Fluxpinel. It runs at these times:
+
+- On each push to the master of spinel.
+- On a pull request that changes a file of the directory `fluxpinel`.
+
+The job does these steps:
+
+- It builds spinel and then Fluxpinel on `ubuntu-latest`.
+- It runs `make test`, `make regress` and `make test-host`. Each check
+  runs when the build passes, so one run shows every check that a change
+  breaks.
+
+A failure on master does not stop a push or a merge. The maintainer of
+Fluxpinel corrects it. The job does not run on a pull request that
+changes no file of the directory `fluxpinel`.
+
+A push or a pull request that changes the directory `fluxpinel` alone
+does not start the workflow `ci.yml` of spinel.
+
+When the job fails on master, find the cause in the section "When a
+change of spinel breaks a check".
+
 ## When a change of spinel breaks a check
 
 Fluxpinel calls the functions of the runtime of spinel, reads its builtin

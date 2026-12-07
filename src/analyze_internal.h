@@ -953,6 +953,7 @@ int desugar_bare_spawn(Compiler *c);
 int desugar_json_state_to_json(Compiler *c);
 int desugar_copy_hook_supers(Compiler *c);
 int desugar_kw_init_zsuper(Compiler *c);
+int desugar_kw_init_hash_new(Compiler *c);
 int desugar_json_parse_core(Compiler *c);
 int desugar_bare_class_self_calls(Compiler *c);
 int desugar_ie_bare_object_calls(Compiler *c);
@@ -1152,6 +1153,11 @@ void lower_finish(Compiler *c, LowerCtx *lc);   /* frees; under the check, repor
 /* the rows' functions, in the files that own the rewrites */
 LowerFn desugar_nil_block_arg_at, desugar_nil_block_arg_left;               /* analyze_desugar.c */
 LowerFn desugar_guarded_include_at, desugar_guarded_include_left;         /* analyze_desugar.c */
+/* A def made for a builtin class's reopening named cn after the step ran (a
+   conditional attr_*'s version, register_attr_versions): its instance
+   variables read and write the builtin value's, as desugar_builtin_ivars
+   rewrites the reopening's own defs. 1 when it rewrote any. */
+int desugar_builtin_ivars_def(Compiler *c, const char *cn, int d);
 LowerGate desugar_guarded_include_gate;
 LowerGate desugar_thread_start_gate, desugar_marshal_restore_gate, desugar_socket_open_gate;   /* analyze.c */
 LowerGate desugar_system_options_gate, desugar_io_popen_block_gate;
@@ -1428,11 +1434,14 @@ void elab_prov_free_leaves(void);
 int elab_prov_any(void);
 int desugar_inherited_aliases(Compiler *c);
 int desugar_builtin_alias_calls(Compiler *c);
+int desugar_core_initialize_calls(Compiler *c);
+int desugar_random_number_calls(Compiler *c);
 int desugar_readers_over_inherited_defs(Compiler *c);
 int desugar_inline_struct_blocks(Compiler *c);
 int desugar_singleton_class_meta(Compiler *c);
 int desugar_class_new_blocks(Compiler *c, HostStep *h);
 int desugar_extend_enumerable(Compiler *c, HostStep *h);
+int desugar_include_math_methods(Compiler *c, HostStep *h);
 /* An included / extended / prepended hook body spliced at its mixin
    (elab_fire_after, at the walk's mixin event): what the cloned body is
    rewritten with: the hook's parameter, the mixin's argument naming the
@@ -1625,6 +1634,7 @@ int comp_class_is_module(Compiler *c, const ClassInfo *ci);
 int poly_ivar_set_class(Compiler *c, int k);
 int is_builtin_reopen(const char *name);
 char **dsend_candidates(Compiler *c, int *out_n);
+int dsend_builtin_name(Compiler *c, const char *n);   /* a builtin answers the name, on some value or class value */
 int exc_reopen_definers(Compiler *c, const char *mname, int *out, int max);
 int exc_builtin_reopen_initialize(Compiler *c, int id, const char *cn, int argc, const int *argv);   /* codegen_call.c */
 

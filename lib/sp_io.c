@@ -2836,6 +2836,9 @@ static const char *sp_io_rbuf_partial(sp_File *f, size_t n, int is_recv) {SP_GC_
   }
 }
 
+/* Maximum byte length a Spinel String header (SP_STR_SIZE_MASK) can represent. */
+#define SP_IO_STR_MAX_LEN ((size_t)SP_STR_SIZE_MASK - sizeof(sp_str_hdr) - 2)
+
 /* #recv reads one datagram (or up to `len` stream bytes) as a String;
    #recvfrom pairs it with the sender's address, CRuby's 4-element form.
    The payload is BINARY in every shape, as CRuby answers it. */
@@ -2847,10 +2850,12 @@ const char *sp_sock_recv(sp_File *f, sp_int len) {
 const char *sp_sock_recv_flags(sp_File *f, sp_int len, sp_int flags) {SP_GC_ROOT(f);
   extern int sp_net_udp_recv_from_flags(int fd, char *buf, int cap, int flags, char *ipbuf, int ipcap, int *port_out);
   sp_sock_require(f, "recv");
-  if (len < 0) sp_raise_cls("ArgumentError", "negative string size (or size too big)");
+  int ilen = sp_sock_int_arg(len);
+  if (ilen < 0) sp_raise_cls("ArgumentError", "negative string size (or size too big)");
+  if ((size_t)ilen > SP_IO_STR_MAX_LEN) sp_raise_cls("NoMemoryError", "failed to allocate memory");
   /* a stream with its own buffer: what it holds, or what one fill brings; a
      zero-length read waits for the peer and answers nil, as below */
-  if (f->own_buf && (flags == 0 || sp_io_pending(f))) return sp_io_rbuf_partial(f, (size_t)len, 1);
+  if (f->own_buf && (flags == 0 || sp_io_pending(f))) return sp_io_rbuf_partial(f, (size_t)ilen, 1);
   /* bytes a read on the stream already pulled into stdio's buffer are the
      peer's next ones: served first, as readpartial does, or recv stepped
      over them (#7195) */
@@ -2859,9 +2864,9 @@ const char *sp_sock_recv_flags(sp_File *f, sp_int len, sp_int flags) {SP_GC_ROOT
   sp_io_unuse(f);
   /* a zero-length read of a stream with bytes waiting answers nil, as
      recv(2) of none answers 0 below */
-  if (pend > 0 && len == 0) return NULL;
+  if (pend > 0 && ilen == 0) return NULL;
   if (pend > 0) {
-    size_t want = (size_t)len < (size_t)pend ? (size_t)len : (size_t)pend;
+    size_t want = (size_t)ilen < (size_t)pend ? (size_t)ilen : (size_t)pend;
     char *r = sp_str_alloc(want);
     (void)sp_io_use(f);
     int e;
@@ -2880,36 +2885,49 @@ const char *sp_sock_recv_flags(sp_File *f, sp_int len, sp_int flags) {SP_GC_ROOT
   /* (a zero-length read still waits for the peer, as CRuby's does: a
      datagram it then takes is discarded, and a stream answers nil) */
   sp_io_wait_readable(f);
-  char *buf = (char *)malloc(len > 0 ? (size_t)len : 1);
-  if (!buf) sp_raise_cls("NoMemoryError", "recv");
-  FILE *fp = sp_io_try_use(f);
-  if (!fp) { free(buf); sp_raise_cls("IOError", "stream closed in another thread"); }
-  int fd = fileno(fp);
-  int n = sp_net_udp_recv_from_flags(fd, buf, (int)len, (int)flags, NULL, 0, NULL);
-  int e = errno;
-  /* a handle with its own buffer has a non-blocking descriptor: park on
-     EAGAIN and take the read again, as sp_sock_recvfrom_flags does */
-  while (n < 0 && f->own_buf && (e == EAGAIN || e == EWOULDBLOCK || e == EINTR)) {
+  size_t cap = ilen > 0 ? (size_t)ilen : 1;
+  char sbuf[1024];
+  for (;;) {
+    FILE *fp = sp_io_use(f);
+    int fd = fileno(fp);
+    char *buf = sbuf;
+    if (cap > sizeof sbuf) {
+      buf = (char *)malloc(cap);
+      if (!buf) {
+        sp_io_unuse(f);
+        sp_raise_cls("NoMemoryError", "failed to allocate memory");
+      }
+    }
+    int n = sp_net_udp_recv_from_flags(fd, buf, ilen, (int)flags, NULL, 0, NULL);
+    int e = errno;
+    /* a handle with its own buffer has a non-blocking descriptor: free any
+       heap buffer before parking on EAGAIN (which can raise) and retry */
+    if (n < 0 && f->own_buf && (e == EAGAIN || e == EWOULDBLOCK || e == EINTR)) {
+      if (buf != sbuf) free(buf);
+      sp_io_unuse(f);
+      if (e != EINTR) sp_io_rbuf_park(f, fd);
+      continue;
+    }
+    /* a stream socket at EOF answers nil (Ruby 3.3 and later); an empty
+       datagram is still "" */
+    int st = 0; socklen_t sl = sizeof st;
+    int eof = n == 0 && getsockopt(fd, SOL_SOCKET, SO_TYPE, &st, &sl) == 0 && st == SOCK_STREAM;
     sp_io_unuse(f);
-    if (e != EINTR) sp_io_rbuf_park(f, fd);
-    fp = sp_io_try_use(f);
-    if (!fp) { free(buf); sp_raise_cls("IOError", "stream closed in another thread"); }
-    fd = fileno(fp);
-    n = sp_net_udp_recv_from_flags(fd, buf, (int)len, (int)flags, NULL, 0, NULL);
-    e = errno;
+    if (n < 0) {
+      if (buf != sbuf) free(buf);
+      errno = e;
+      sp_sock_raise_errno("recvfrom(2)");
+    }
+    if (eof) {
+      if (buf != sbuf) free(buf);
+      return NULL;
+    }
+    if (n > ilen) n = ilen;   /* MSG_TRUNC reports the real datagram size */
+    char *s = (char *)sp_str_from_bytes(buf, (size_t)n);
+    if (buf != sbuf) free(buf);
+    sp_str_mark_binary(s);
+    return s;
   }
-  /* a stream socket at EOF answers nil (Ruby 3.3 and later); an empty
-     datagram is still "" */
-  int st = 0; socklen_t sl = sizeof st;
-  int eof = n == 0 && getsockopt(fd, SOL_SOCKET, SO_TYPE, &st, &sl) == 0 && st == SOCK_STREAM;
-  sp_io_unuse(f);
-  errno = e;
-  if (n < 0) { free(buf); sp_sock_raise_errno("recvfrom(2)"); }
-  if (eof) { free(buf); return NULL; }
-  char *s = (char *)sp_str_from_bytes(buf, (size_t)n);
-  free(buf);
-  sp_str_mark_binary(s);
-  return s;
 }
 /* The sender row #recvfrom pairs a payload with, as CRuby builds it from
    what recvfrom(2) reports: an IP sender is the 4-element row, a UNIX one
@@ -2977,7 +2995,9 @@ sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags) {SP_G
   sp_sock_require(f, "recvfrom");
   char addr[128];
   int port = 0, fam = AF_UNSPEC, sock_fam = AF_UNSPEC;
+  (void)sp_sock_int_arg(len);
   if (len < 0) sp_raise_cls("ArgumentError", "negative string size (or size too big)");
+  if ((size_t)len > SP_IO_STR_MAX_LEN) sp_raise_cls("NoMemoryError", "failed to allocate memory");
   /* bytes a read on a stream already took into this side's buffer are the
      peer's next ones: served as #recv serves them, from no reported sender,
      where a recvfrom(2) below waited past them */
@@ -3028,6 +3048,7 @@ sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags) {SP_G
     sp_io_unuse(f);
     if (n == 0 && stream) return NULL;
   }
+  if (n > (int)len) n = (int)len;   /* MSG_TRUNC reports the real datagram size */
   sp_RbVal payload = sp_box_obj(sp_String_from_cbinstr(buf, n), SP_BUILTIN_STRBUF);
   SP_GC_ROOT_RBVAL(payload);
   return sp_sock_recvfrom_pair(payload, sp_sock_from_row(f, fam, addr, port, port, sock_fam, stream));
@@ -3456,8 +3477,9 @@ SP_NORETURN void sp_io_raise_path_errno(sp_File *f, const char *func) {
   sp_raise_cls(sp_errno_class_name(e), strerror(e));
 }
 const char *sp_sock_read_nb(sp_File *f, sp_int len, sp_bool exc, sp_bool is_recv, sp_bool *eof) {SP_GC_ROOT(f);
-  /* a negative count is an ArgumentError ahead of the stream, with or
-     without `exception: false`, as CRuby's; it answered "" */
+  /* a negative count (or out-of-int count for recv_nonblock) raises ahead of
+     the stream, with or without `exception: false`, as CRuby does */
+  if (is_recv) (void)sp_sock_int_arg(len);
   if (len < 0)
     sp_raise_cls("ArgumentError", is_recv ? "negative string size (or size too big)"
                                           : sp_sprintf("negative length %lld given", (long long)len));
@@ -3465,15 +3487,20 @@ const char *sp_sock_read_nb(sp_File *f, sp_int len, sp_bool exc, sp_bool is_recv
   if (is_recv) sp_sock_nb_prepare(f, "recv_nonblock");
   /* a socket whose read side is shut still hands over what arrived before,
      as CRuby's read_nonblock and recv do (read and readpartial raise) */
-  else if (f->is_sock) SP_IO_OPEN(f);
+  else if (f && f->is_sock) SP_IO_OPEN(f);
   else sp_io_check_readable(f);
   /* the bytes read are BINARY, as CRuby's read_nonblock and recv answer them */
   if (len <= 0) { char *e = (char *)sp_str_from_bytes("", 0); sp_str_mark_binary(e); return e; }
-  char *buf = (char *)malloc((size_t)len);
-  if (!buf) sp_raise_cls("NoMemoryError", "read_nonblock");
+  if ((size_t)len > SP_IO_STR_MAX_LEN)
+    sp_raise_cls("NoMemoryError", is_recv ? "recv_nonblock" : "read_nonblock");
+  /* Small reads use a stack buffer so EAGAIN polling loops do zero heap/GC
+     allocations; larger reads malloc/free cleanly (sp_sock_read_nb never parks). */
+  char sbuf[1024];
+  char *buf = (size_t)len <= sizeof sbuf ? sbuf : (char *)malloc((size_t)len);
+  if (!buf) sp_raise_cls("NoMemoryError", is_recv ? "recv_nonblock" : "read_nonblock");
   ssize_t n;
   FILE *fp = sp_io_try_use(f);
-  if (!fp) { free(buf); sp_raise_cls("IOError", "stream closed in another thread"); }
+  if (!fp) { if (buf != sbuf) free(buf); sp_raise_cls("IOError", "stream closed in another thread"); }
   long pend = (long)sp_io_pending(f);
   n = 0;
   if (pend > 0) {   /* serve what stdio already holds, as CRuby does */
@@ -3488,9 +3515,14 @@ const char *sp_sock_read_nb(sp_File *f, sp_int len, sp_bool exc, sp_bool is_recv
     errno = e;
   }
   { int e = errno; sp_io_unuse(f); errno = e; }
-  if (n > 0) { char *s = (char *)sp_str_from_bytes(buf, (size_t)n); free(buf); sp_str_mark_binary(s); return s; }
+  if (n > 0) {
+    char *s = (char *)sp_str_from_bytes(buf, (size_t)n);
+    if (buf != sbuf) free(buf);
+    sp_str_mark_binary(s);
+    return s;
+  }
+  if (buf != sbuf) { int e = errno; free(buf); errno = e; }
   if (n == 0) {
-    free(buf);
     if (eof) *eof = 1;
     /* recv_nonblock answers nil at EOF in BOTH forms (Ruby 3.3 and later;
        it was "" before) -- it does not raise EOFError. read_nonblock is the
@@ -3500,7 +3532,6 @@ const char *sp_sock_read_nb(sp_File *f, sp_int len, sp_bool exc, sp_bool is_recv
     if (!exc) return NULL;                     /* CRuby: nil at EOF */
     sp_raise_cls("EOFError", "end of file reached");
   }
-  free(buf);
   if (sp_sock_would_block()) {
     if (!exc) return NULL;
     sp_sock_raise_wait(0, is_recv ? "recvfrom(2)" : "read");

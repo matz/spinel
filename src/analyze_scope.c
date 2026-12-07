@@ -5109,6 +5109,10 @@ void register_attr_versions(Compiler *c) {
     int def = attr_as_def(nt, a[i].node, base, w);
     if (def < 0) continue;
     if (a[i].sg) nt_node_set_ref(nt, def, "receiver", nt_new_node(nt, "SelfNode"));
+    /* (a builtin's reopening keeps its value's instance variables apart from
+       any class's fields: the def reads and writes them as the reopening's
+       own defs do) */
+    else desugar_builtin_ivars_def(c, c->classes[a[i].cls].name, def);
     comp_grow_node_arrays(c);
     walk_scope(c, def, c->nscope[a[i].node], a[i].cls);
     if (e >= c->nscopes || c->scopes[e].def_node != def) continue;
@@ -7699,10 +7703,19 @@ static LoadPoint gvar_first_read(Compiler *c, const char *gname) {
 int gvar_seeded_before_read(Compiler *c, const char *gname) {
   LocalVar *g = comp_gvar(c, gname);
   if (g && g->gvar_seeded) return g->gvar_seeded == 2;
-  LoadPoint p = gvar_first_read(c, gname);
-  int yes = elab_written_before(c, ELAB_GVAR, gname, p) == ELAB_YES;
-  for (int i = 0; !yes && i < c->ngvar_aliases; i++)
-    yes = sp_streq(c->gvar_alias_to[i], gname) && elab_written_before(c, ELAB_GVAR, c->gvar_alias_from[i], p) == ELAB_YES;
+  /* (a name the record has no write of, its own or an alias's, is seeded by none wherever the first read
+     is: the slot of a constant, which gvar_is_oint asks as a global's and no global's memo keeps, walked
+     every call of the program for that point, once per constant written) */
+  int any = elab_written_ever(c, ELAB_GVAR, gname);
+  for (int i = 0; !any && i < c->ngvar_aliases; i++)
+    any = sp_streq(c->gvar_alias_to[i], gname) && elab_written_ever(c, ELAB_GVAR, c->gvar_alias_from[i]);
+  int yes = 0;
+  if (any) {
+    LoadPoint p = gvar_first_read(c, gname);
+    yes = elab_written_before(c, ELAB_GVAR, gname, p) == ELAB_YES;
+    for (int i = 0; !yes && i < c->ngvar_aliases; i++)
+      yes = sp_streq(c->gvar_alias_to[i], gname) && elab_written_before(c, ELAB_GVAR, c->gvar_alias_from[i], p) == ELAB_YES;
+  }
   if (g) g->gvar_seeded = yes ? 2 : 1;
   return yes;
 }
@@ -8228,6 +8241,27 @@ static void check_class_redeclarations(Compiler *c) {
   ANameHash decl_names; memset(&decl_names, 0, sizeof decl_names);
   int *decl_first = NULL, ndecl = 0, capdecl = 0;
   int ncw = 0; const int *cws = nt_nodes_of_kind(nt, NK_ConstantWriteNode, &ncw);
+  /* The constant writes by the name each is keyed by (key_name), each name's in the list's order: a declaration
+     asks the writes of its own name, where a scan of every write per declaration grew as the declarations times
+     the writes. */
+  ANameHash cw_names; memset(&cw_names, 0, sizeof cw_names);
+  int *cw_first = NULL, *cw_last = NULL, ncwn = 0, capcwn = 0, *cw_next = sp_xmalloc(sizeof(int) * (size_t)(ncw + 1));
+  for (int ci = 0; ci < ncw; ci++) {
+    int cw = cws[ci];
+    if (cw >= n) break;
+    cw_next[ci] = -1;
+    const char *wn = nt_kind(nt, cw) == NK_ConstantWriteNode ? key_name(c, cw) : NULL;
+    if (!wn) continue;
+    int wi = anh_find(&cw_names, wn);
+    if (wi >= 0) { cw_next[cw_last[wi]] = ci; cw_last[wi] = ci; continue; }
+    if (ncwn == capcwn) {
+      capcwn = capcwn ? 2 * capcwn : 64;
+      cw_first = sp_xrealloc(cw_first, sizeof(int) * (size_t)capcwn);
+      cw_last = sp_xrealloc(cw_last, sizeof(int) * (size_t)capcwn);
+    }
+    cw_first[ncwn] = cw_last[ncwn] = ci; ncwn++;
+    anh_add(&cw_names, wn);
+  }
   for (int id = 0; id < n; id++) {
     NodeKind k = nt_kind(nt, id);
     if (!nt_is_class_or_mod_kind(k)) continue;
@@ -8266,12 +8300,9 @@ static void check_class_redeclarations(Compiler *c) {
        judge. Both shapes are in the suite, and both tripped the first cut. */
     if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode) continue;
     { int dcid = (c->node_cbody && id < c->node_cap) ? c->node_cbody[id] : -1;
-    for (int ci = 0; ci < ncw; ci++) {
+    int wi0 = anh_find(&cw_names, nm);
+    for (int ci = wi0 >= 0 ? cw_first[wi0] : -1; ci >= 0; ci = cw_next[ci]) {
       int cw = cws[ci];
-      if (cw >= n) break;
-      if (nt_kind(nt, cw) != NK_ConstantWriteNode) continue;
-      const char *wn = key_name(c, cw);
-      if (!wn || !sp_streq(wn, nm)) continue;
       if (((c->node_cbody && cw < c->node_cap) ? c->node_cbody[cw] : -1) != dcid) continue;
       int v = nt_ref(nt, cw, "value");
       if (v < 0 || const_value_is_class_like(c, v)) continue;   /* a class/module, or unknown */
@@ -8312,6 +8343,7 @@ static void check_class_redeclarations(Compiler *c) {
     unsupported_feature(c, id, msg);
   }
   anh_free(&decl_names); free(decl_first);
+  anh_free(&cw_names); free(cw_first); free(cw_last); free(cw_next);
 }
 
 /* Resolve each class's superclass index from its ClassNode. */

@@ -861,6 +861,16 @@ static int prog_lambda_block(Compiler *c, const int *parent, int b) {
          is_lambda_constructor(nt_str(nt, call, "name")) && elab_builtin_lambda(c, call, parent);
 }
 
+/* The literal block of a define_method or define_singleton_method call: the
+   method's body, which a `return` in it leaves, as a def's. */
+static int prog_define_method_block(Compiler *c, const int *parent, int b) {
+  const NodeTable *nt = c->nt;
+  int call = nt_kind(nt, b) == NK_BlockNode ? parent[b] : -1;
+  const char *name = call >= 0 && nt_kind(nt, call) == NK_CallNode && nt_ref(nt, call, "block") == b
+                     ? nt_str(nt, call, "name") : NULL;
+  return name && (is_define_method_name(name) || is_define_singleton_method_name(name));
+}
+
 static void prog_refuse_block_return(Compiler *c, int id) {
   unsupported_feature(c, id, "load model: a `return` in a block at a required file's top level, for now");
 }
@@ -967,7 +977,7 @@ void prog_refuse_loads(Compiler *c) {
       int lambda = -1;
       for (int b = a; r >= 0 && r != nt->root_id && b >= 0; b = parent[b]) {
         NodeKind k = nt_kind(nt, b);
-        if (k == NK_DefNode || k == NK_LambdaNode) r = -1;
+        if (k == NK_DefNode || k == NK_LambdaNode || prog_define_method_block(c, parent, b)) r = -1;
         else if (lambda < 0 && prog_lambda_block(c, parent, b)) lambda = b;
       }
       if (r < 0 || r == nt->root_id) continue;

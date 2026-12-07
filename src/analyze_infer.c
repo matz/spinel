@@ -5942,7 +5942,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         /* Time */
         CM0(CORE_TIME, "now", TY_TIME), CM0(CORE_TIME, "at", TY_TIME), CM0(CORE_TIME, "local", TY_TIME),
         CM0(CORE_TIME, "mktime", TY_TIME), CM0(CORE_TIME, "utc", TY_TIME), CM0(CORE_TIME, "gm", TY_TIME),
-        CM0(CORE_TIME, "new", TY_TIME),
+        CM0(CORE_TIME, "new", TY_TIME), { CORE_TIME, "_load", 1, 1, ACM_NO_SPLAT, TY_TIME },
         /* GC */
         CM0(CORE_GC, "start", TY_NIL), CM0(CORE_GC, "compact", TY_NIL),
         { CORE_GC, "total_time", 0, 0, 0, TY_INT }, { CORE_GC, "count", 0, 0, 0, TY_INT },
@@ -7125,6 +7125,8 @@ static int infer_operator_call(Compiler *c, int id, const NodeTable *nt, const c
     { *out = TY_INT; return 1; }
   if (recv >= 0 && rt == TY_BIGINT) {
     if ((sp_streq(name, "even?") || sp_streq(name, "odd?")) && argc == 0) { *out = TY_BOOL; return 1; }
+    /* chr raises: no Bignum is a character (emit_call_bigint_arms) */
+    if (sp_streq(name, "chr") && argc <= 1) { *out = TY_STRING; return 1; }
     if (sp_streq(name, "abs") && argc == 0) { *out = TY_BIGINT; return 1; }
     /* coerce pairs the operand with self; clamp stays in bigint (#3129) */
     if (sp_streq(name, "coerce") && argc == 1) { *out = TY_POLY_ARRAY; return 1; }
@@ -12357,11 +12359,12 @@ TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, co
     if (bn) par_nm = bn;
     else if (const_node_class_index(c, par_id) >= 0) par_nm = NULL;
   }
-  enum { SC_FLOAT = 1, SC_MATH, SC_REGEXP, SC_FILE, SC_IO, SC_PROCESS };
+  enum { SC_FLOAT = 1, SC_MATH, SC_REGEXP, SC_FILE, SC_IO, SC_PROCESS, SC_COMPLEX };
   unsigned char grp = 0;
   if (comp_const_path_on_math(c, par_id)) grp = SC_MATH;
   else if (par_nm && sp_streq(par_nm, "Float")) grp = SC_FLOAT;
   else if (par_nm && sp_streq(par_nm, "Regexp")) grp = SC_REGEXP;
+  else if (par_nm && sp_streq(par_nm, "Complex")) grp = SC_COMPLEX;
   else if (par_nm && sp_streq(par_nm, "Encoding")) {
     if (sp_streq(nm, "UNICODE_VERSION")) return TY_STRING;
     if (encoding_const_name(nm) || sp_streq(nm, "UTF8")) return TY_POLY;
@@ -12381,6 +12384,7 @@ TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, co
     { SC_FLOAT, "MAX_EXP", TY_INT }, { SC_FLOAT, "MIN_EXP", TY_INT },
     { SC_FLOAT, "MAX_10_EXP", TY_INT }, { SC_FLOAT, "MIN_10_EXP", TY_INT },
     { SC_MATH, "PI", TY_FLOAT }, { SC_MATH, "E", TY_FLOAT },
+    { SC_COMPLEX, "I", TY_COMPLEX },
     { SC_REGEXP, "IGNORECASE", TY_INT }, { SC_REGEXP, "EXTENDED", TY_INT },
     { SC_REGEXP, "MULTILINE", TY_INT }, { SC_REGEXP, "FIXEDENCODING", TY_INT },
     { SC_REGEXP, "NOENCODING", TY_INT },
@@ -14083,7 +14087,10 @@ TyKind infer_uncached(Compiler *c, int id) {
       /* a bare `{}` used directly as a hash block-method receiver dispatches as
          the STR_POLY hash (mirrors the empty-array-receiver mark) (#2336). */
       if (c->empty_hash_recv && id < c->node_cap && c->empty_hash_recv[id])
-        return TY_STR_POLY_HASH;
+        /* (unless a store through what holds it needs the general one: the
+           general Hash answers those methods too, and a String-keyed one
+           took a Symbol key as a NULL String, `def mk = {}; mk[:x] = 1`) */
+        return c->hash_want && c->hash_want[id] == TY_POLY_POLY_HASH ? TY_POLY_POLY_HASH : TY_STR_POLY_HASH;
       /* an empty literal whose use context fixes a variant (compared against a
          hash-typed peer) adopts it, so both sides share a representation and
          the comparison is a real content check (#3040). */

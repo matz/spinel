@@ -2077,6 +2077,8 @@ void ucall_emitted(int id);
 void ucall_refused(int id);
 /* how deep emit_inline_call_x is in spliced bodies (codegen_iter.c) */
 int inline_splice_depth(void);
+/* the call whose body emit_inline_call_x splices innermost, or -1 */
+int inline_splice_call(void);
 void inline_splice_depth_reset(int d);
 /* One refusal: where and what. Recorded in order for --emit-types. */
 typedef struct { const char *file; int line; const char *msg; } SpDiag;
@@ -3143,7 +3145,7 @@ int view_mark(void);
    (masgn_el_back_kind). root_arm names the class of the dispatch whose default arm is being written when that
    arm runs a top-level def or Object's method (cplan_self_root_override), else -1: such a method takes no self,
    or self boxed; the arm's arguments are written with it cleared (emit_dispatch_arm_text). */
-typedef struct DsendFrame { int id, depth; const struct DsendFrame *up; } DsendFrame;
+typedef struct DsendFrame { int id, depth, via, *copies; const struct DsendFrame *up; } DsendFrame;
 typedef struct MasgnBack { int mw, n; const int *tv; } MasgnBack;
 struct SwitchRtId;
 typedef struct { int pd_skip, prbd_skip, builtin_arm, send_split, each_inline, each_dispatch, gap_watch; int *gap_hit; const char *arm_cls;
@@ -3775,6 +3777,7 @@ int emit_unresolved_coerced_h(Compiler *c, int node, TyKind target, int handle, 
 int emit_unresolved_coerced_text(Compiler *c, int node, TyKind target, const char *txt, Buf *b);
 int emit_unresolved_coerced_text_h(Compiler *c, int node, TyKind target, int handle, const char *txt, Buf *b);
 int call_answers_no_value(Compiler *c, int node);
+int untyped_cond_node(Compiler *c, int node);   /* an if / unless / `||` / `&&` of no type, held boxed */
 void emit_reading_no_value(Compiler *c, int id, void (*emit)(Compiler *, int, Buf *), Buf *b);
 void emit_int_divisor(Compiler *c, int node, Buf *b);
 void emit_float_expr(Compiler *c, int node, Buf *b);

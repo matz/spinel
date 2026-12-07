@@ -4682,6 +4682,17 @@ int cplan_string_may_undef(Compiler *c, const char *name) {
   return ci >= 0 && elab_method_versions(c, name) && builtin_instance_method_known("String", name) &&
          cplan_chain_undef(c, ci, name);
 }
+/* the def whose body holds site, through the blocks between: -1 for none */
+static int cplan_enclosing_def(Compiler *c, int site) {
+  int n;
+  const int *par = elab_node_parents(c, &n);
+  for (int d = site >= 0 && site < n ? par[site] : -1; d >= 0 && d < n; d = par[d]) {
+    NodeKind k = nt_kind(c->nt, d);
+    if (k == NK_DefNode) return d;
+    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_ProgramNode) return -1;
+  }
+  return -1;
+}
 int cplan_undef_before(Compiler *c, int site, int cls, const char *name) {
   /* (no undef on the chain: none is in force at any point, and the answer
      below is 1 only for an undef) */
@@ -4692,6 +4703,18 @@ int cplan_undef_before(Compiler *c, int site, int cls, const char *name) {
   LoadPoint p = elab_point_of(c, site);
   const LrDef *d = NULL;
   int o = p.region >= 0 && !elab_in_unplaced_block(c, site) ? elab_method_at(c, cls, name, 0, p, &d) : ELAB_UNKNOWN;
+  /* (a site in a method body runs only once its def has run: the undef in
+     force at the def is in force wherever the body runs when it is the one
+     the load phase ends with and no version of the name stands after the
+     def, so that nothing defines the name in between) */
+  if (o == ELAB_UNKNOWN && p.region < 0 && elab_in_method_body(c, site)) {
+    int def = cplan_enclosing_def(c, site);
+    LoadPoint dp = def >= 0 ? elab_point_of(c, def) : (LoadPoint){ -1, -1, -1 };
+    const LrDef *at_def = NULL;
+    if (dp.region >= 0 && elab_method_at(c, cls, name, 0, dp, &at_def) == ELAB_NO && at_def && at_def->kind == LR_UNDEF &&
+        elab_method_at(c, cls, name, 0, p, &d) == ELAB_NO && d == at_def && !elab_method_recorded_after(c, cls, name, dp))
+      o = ELAB_NO;
+  }
   if (framed) elab_plan_leave(c);
   return o == ELAB_NO && d && d->kind == LR_UNDEF;
 }
@@ -11652,12 +11675,17 @@ static void sof_scan_call(const NodeTable *nt, int id, SelfOnlyFacts *fp) {
 static int sof_reach_up_name(const char *s) {
   return is_super_method_name(s) || is_unbind_name(s);
 }
+/* Is a call's name one the facts read: one sof_scan_call scans, or one
+   that reaches up (a call of none of them adds nothing to the facts)? */
+static int sof_reads_name(const char *s) {
+  return !s || is_method_relocating_call(s) || is_method_object_maker(s) || sof_reach_up_name(s);
+}
 static const SelfOnlyFacts *self_only_facts(Compiler *c) {
   if (!c->self_only) c->self_only = sp_xcalloc(1, sizeof *c->self_only);
   SelfOnlyFacts *fp = c->self_only;
   const NodeTable *nt = c->nt;
   if (fp->nt == nt && nt->sof_mark == fp->nt_count && fp->nscopes == c->nscopes &&
-      nt->count == fp->nt_count && !nt->sof_touched && nt->nsof_lit == 0)
+      nt->count == fp->nt_count && !nt->sof_touched && nt->nsof_lit == 0 && nt->nsof_ren == 0)
     return fp;
   /* Check whether any in-place edits below sof_mark touched only synthetic
      __bam_ wrapper symbol retargets (bam_sym set, non-reach_up); any other
@@ -11673,7 +11701,21 @@ static const SelfOnlyFacts *self_only_facts(Compiler *c) {
         !v || strncmp(v, "__bam_", 6) != 0)
       dirty = 1;
   }
+  /* A call renamed between two names neither of which the facts read
+     (sof_reads_name) changes no fact: of a call, the facts read its name
+     only through those, and whether a method's body calls super reads no
+     name. The emitters' re-entries rename a call and put it back (the boxed
+     `[]` as `new`, emit_boxed_class_aref), which made a walk of every
+     method's body per rename. override_settled reads names of the calls in
+     a class body (settle_call_safe): its answers are asked again, as after
+     a walk. */
+  for (int i = 0; i < nt->nsof_ren && !dirty; i++) {
+    SpSymId f = nt->sof_ren[i].from, t = nt->sof_ren[i].to;
+    if (sof_reads_name(f ? nt->sym_cstr[f] : NULL) || sof_reads_name(t ? nt->sym_cstr[t] : NULL)) dirty = 1;
+  }
+  int renamed = nt->nsof_ren > 0;
   if (fp->nt == nt && !dirty && fp->nscopes == c->nscopes && nt->count == fp->nt_count) {
+    if (renamed) memset(fp->settled, 0, (size_t)c->nscopes + 1);
     nt_sof_watch((NodeTable *)nt);
     return fp;
   }
@@ -11707,6 +11749,7 @@ static const SelfOnlyFacts *self_only_facts(Compiler *c) {
         if (any_named_scope) memset(fp->settled, 0, (size_t)c->nscopes + 1);
         else memset(fp->settled + fp->nscopes, 0, (size_t)(c->nscopes - fp->nscopes + 1));
       }
+      if (renamed) memset(fp->settled, 0, (size_t)c->nscopes + 1);
       for (int id = fp->nt_count; id < nt->count; id++) {
         NodeKind k = nt_kind(nt, id);
         if (k == NK_AliasMethodNode) {
@@ -11981,7 +12024,16 @@ static int bare_selves_of(Compiler *c, int k, int cls_side, int e, int *out, int
 static int bare_selves_walk(Compiler *c, int k, int cls_side, int e, int *out, int cap) {
   int n = 0, mod = comp_class_is_module(c, &c->classes[k]);
   if (mod && !cplan_module_runs_on_instances(c, k)) return -1;
-  for (int j = 0; j < c->nclasses; j++) {
+  /* (a class's selves are among itself and its descendants, comp_descendants, in class order: every class of the
+     program read per class asked grew as the square of the classes. A module's are its includers too: every
+     class, as before) */
+  int nd = 0, own = 0;
+  const int *ds = mod ? NULL : comp_descendants(c, k, &nd);
+  for (int q = 0; mod ? q < c->nclasses : (q < nd || !own); ) {
+    int j;
+    if (mod) j = q++;
+    else if (!own && (q >= nd || k < ds[q])) j = k, own = 1;
+    else j = ds[q++];
     if (comp_class_is_module(c, &c->classes[j])) continue;
     if (j != k && !is_descendant(c, j, k) && !(mod && class_mixes_in(c, j, k, 0))) continue;
     if (e >= 0 && !cls_side && !cplan_scope_runs_on(c, e, j)) continue;
@@ -14935,6 +14987,19 @@ static int ct_new_chain_form(Compiler *c, int id, int ci, int start, int argc, i
   if (!ct_key_check(f, unplaced ? 0 : effects, ek)) return BNF_REFUSE;
   return f->n || f->nk ? BNF_FILL : BNF_OWN;
 }
+/* See call_plan.h. */
+int cplan_builtin_init_empty(Compiler *c, int ci) {
+  if (ci < 0 || ci >= c->nclasses || !c->classes[ci].name || !is_builtin_reopen(c->classes[ci].name) ||
+      !builtin_empty_new(c->classes[ci].name))
+    return -1;
+  int mi = cplan_hook_target(c, -1, ci, "initialize", NULL);
+  if (mi < 0 || ct_behind_builtin_init(c, ci, mi)) return -1;
+  const Scope *sc = &c->scopes[mi];
+  if (sc->is_prepend_copy || sc->mixin_guarded || sc->entry == ENTRY_TABLE || !cplan_body_empty(c, mi) || sc->yields ||
+      !ct_params_plain(c, sc, 0, 0, 0))
+    return -1;
+  return mi;
+}
 /* cplan_builtin_new_form's answer, and the defaults of a BNF_FILL, BNF_EMPTY or BNF_RAISE into f */
 static int ct_builtin_new_form(Compiler *c, int id, NewFills *f) {
   int ci, own, tmp[CPT_MAX];
@@ -15372,15 +15437,21 @@ static const char *cplan_call_version_unread(Compiler *c, int id, int host, int 
         return "a builtin method of the name answers on the class's chain";
     }
   }
-  for (int s = 0; s < c->nscopes; s++) {
+  /* (the scopes of the name, in the scopes' order: a scan of every scope per definer's call grew as the scopes
+     times the calls) */
+  int nnamed = 0, *named = comp_scopes_user_named(c, nm, &nnamed);
+  const char *super_why = NULL;
+  for (int q = 0; q < nnamed && !super_why; q++) {
+    int s = named[q];
     const Scope *m = &c->scopes[s];
     const char *un = !m->entry ? comp_scope_user_name(m) : NULL;
     if (!un || m->class_id < 0 || !m->is_cmethod != !sg || !sp_streq(un, nm) || !scope_calls_super(c, s)) continue;
-    if (m->is_prepend_copy && m->class_id == cls) return "a prepended module's method of the name calls super";
-    for (int a = c->classes[m->class_id].parent; a >= 0; a = c->classes[a].parent)
-      if (a == cls) return "a subclass's method of the name calls super";
+    if (m->is_prepend_copy && m->class_id == cls) super_why = "a prepended module's method of the name calls super";
+    for (int a = c->classes[m->class_id].parent; a >= 0 && !super_why; a = c->classes[a].parent)
+      if (a == cls) super_why = "a subclass's method of the name calls super";
   }
-  return NULL;
+  free(named);
+  return super_why;
 }
 
 /* Could the program's own define_method (an_user_method_kinds) answer the receiverless define_method in

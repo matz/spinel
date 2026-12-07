@@ -1008,6 +1008,7 @@ typedef struct {
   char **vis_names;
   int  *vis_kinds;
   int nvis, cvis;
+  int *vis_ix, vis_ix_cap;   /* the entries' places by name (vis_ix_find, compiler.c): open addressing, -1 empty */
   /* The same for class (singleton) methods: `class << self` sections and
      `private_class_method` / `public_class_method`. */
   char **cm_vis_names;
@@ -2548,7 +2549,7 @@ int comp_iob_ty_is_float(int t);
 int comp_iob_ty_width(int t);
 int comp_iob_ty_be(int t);
 int comp_iob_ty_signed(int t);
-int comp_iob_ty_is_64(int t);
+int comp_iob_ty_reads_boxed(int t);
 
 /* Global variables and top-level constants. *_intern finds or creates. */
 LocalVar *comp_gvar(Compiler *c, const char *name);
@@ -3267,6 +3268,20 @@ static inline int comp_guard_named(const Scope *s) { return s->mixin_guarded && 
    user name): the unfrozen lookups' index of scopes by name enters it
    under it (smx, compiler.c). Every write of a scope's name calls it. */
 void comp_scope_note_name(Compiler *c, int s);
+/* The scopes whose user name (comp_scope_user_name) is name, ascending, *n of them in a list the caller frees
+   (NULL for none): read from the scopes entered by name (smx), for a pass that asked every scope of the program
+   its name per call. */
+int *comp_scopes_user_named(Compiler *c, const char *name, int *n);
+/* Has scope mi's method another body a call bound to it can reach: a scope other than mi (and the program's
+   scope 0) of its name and side on its class, or on a class that descends from it (is_descendant)? Read from
+   the scopes filed by name (smx), and by name and class where no class inherits from mi's. */
+int comp_scope_has_other_body(Compiler *c, int mi);
+/* The classes whose chain may answer `name` on side is_cm (0 the instance side, 1 the class side, 2 a receiverless
+   call's: comp_method_in_chain, comp_cmethod_in_chain, comp_self_method_in_chain), ascending, *n of them in *out,
+   which the caller frees: every class the lookup answers for is among them. 0, and no list, where the method
+   memo cannot tell (the scope index is not frozen, or a class aliases the name): every class may. A pass that
+   asks every class of the program about a name asks these alone. */
+int comp_chain_classes(Compiler *c, const char *name, int is_cm, int **out, int *n);
 int scope_is_initialize(const Scope *s);   /* is s compiled as a void initialize (codegen.c) */
 int comp_scope_copied_away(Compiler *c, int s);
 int comp_scope_may_run(Compiler *c, int s);

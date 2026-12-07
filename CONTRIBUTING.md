@@ -46,6 +46,11 @@ resolve it** and say how in the pull request. Many pull requests touch the same
 functions, so keep a branch small; a smaller one conflicts less and is quicker
 to take.
 
+**A pull request for Spinel does not need to change `fluxpinel/`.** When the
+Fluxpinel job on master fails, the author of the pull request has nothing to
+do. The maintainer of Fluxpinel fixes the failure. A pull request that changes
+`fluxpinel/` follows [fluxpinel/CONTRIBUTING.md](fluxpinel/CONTRIBUTING.md).
+
 ## Issues and pull requests
 
 **A pull request needs no issue.** A bug fix with its reproducer as a test,

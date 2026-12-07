@@ -1328,8 +1328,7 @@ int const_path_in_closed_builtin(Compiler *c, int id) {
     if (nt->count > memo_cap) {
       memo_cap = nt->count * 2;
       free(memo);
-      memo = malloc((size_t)memo_cap);
-      if (!memo) { fprintf(stderr, "out of memory\n"); exit(1); }
+      memo = sp_xmalloc((size_t)memo_cap);
     }
     memset(memo, -1, (size_t)memo_cap);
     memo_ver = nt->version; memo_ncls = c->nclasses;
@@ -2520,8 +2519,7 @@ int class_ivar_static_ci(Compiler *c, int node) {
     if (nt->count > memo_cap) {
       memo_cap = nt->count * 2;
       free(memo);
-      memo = malloc(sizeof *memo * (size_t)memo_cap);
-      if (!memo) { fprintf(stderr, "out of memory\n"); exit(1); }
+      memo = sp_xmalloc(sizeof *memo * (size_t)memo_cap);
     }
     memset(memo, 0, sizeof *memo * (size_t)memo_cap);
     memo_ver = nt->version; memo_ncls = c->nclasses;
@@ -4333,6 +4331,9 @@ int ie_forwards_block_tail(Compiler *c, int node) {
   if (!nm || !is_instance_eval_family(nm)) return 0;
   int blk = nt_ref(nt, node, "block");
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || !call_forwards_own_block(c, node)) return 0;
+  /* (a site that binds its receiver to the Proc at run time splices no
+     block: the method answers what its one function returns, boxed) */
+  if (nt_int(nt, node, "ie_usite", 0)) return 0;
   /* on self, or on a receiver of one known class, whose self the block takes
      (a boxed receiver is dispatched by class at run time: the block's value
      there is that of each class's body) */
@@ -4703,9 +4704,8 @@ static int yvt_callee_index(Compiler *c, int cid) {
     if (cid >= yci_cap) {
       int cap = c->nt->count > cid + 1 ? c->nt->count : cid + 1;
       free(yci_ans); free(yci_stamp);
-      yci_ans = malloc(sizeof(int) * (size_t)cap);
+      yci_ans = sp_xmalloc(sizeof(int) * (size_t)cap);
       yci_stamp = sp_xcalloc((size_t)cap, sizeof(unsigned));
-      if (!yci_ans || !yci_stamp) { free(yci_ans); free(yci_stamp); yci_ans = NULL; yci_stamp = NULL; yci_cap = 0; return yvt_callee_index_scan(c, cid); }
       yci_cap = cap;
     }
     yci_edits = edits;
@@ -6210,6 +6210,14 @@ TyKind method_call_ret(Compiler *c, int mi, int call_id) {
      block, the call site passes a proc and reads what the one function
      returns, which sites with blocks of different types box */
   if (!is_yield && c->scopes[mi].blk_param_value_use && is_blk_param_call(c, last, mi))
+    return c->scopes[mi].ret;
+  /* A tail that calls the &block param (or hands it to instance_exec or a
+     super) of a method no call splices -- it calls itself, or returns
+     explicitly, so it is the one function with &blk a proc parameter
+     (yields stays 0) -- answers what that function returns, which sites
+     with blocks of different types box. */
+  if (!is_yield && !c->scopes[mi].yields && c->scopes[mi].blk_param && c->scopes[mi].blk_param[0] &&
+      (is_blk_param_call(c, last, mi) || ie_forwards_block_tail(c, last) || super_hands_block_tail(c, last, mi, 0)))
     return c->scopes[mi].ret;
   /* A yield-tailed inlined method, or a tail that calls the &block param:
      the block is spliced per call site, so use that site's block body type. */
@@ -8341,13 +8349,13 @@ int an_kernel_backtick_recv(Compiler *c, int id, int recv, int fresh, int in_def
    receivers a poly dispatch's builtin default reaches that have no Kernel
    method of the name. */
 int *an_blank_slates_lacking(Compiler *c, const char *name, int *n) {
-  int *out = NULL;
+  int *out = NULL, cap = 0;
   *n = 0;
   mtab_enter(c);   /* (the candidate owner of the blank slates that lack name: every class is asked by design, no call's question) */
   for (int k = 0; k < c->nclasses; k++) {
     if (!c->classes[k].instantiated || !class_is_blank_slate(c, k) || comp_method_in_chain(c, k, name, NULL) >= 0)
       continue;
-    out = sp_xrealloc(out, sizeof(int) * (size_t)(*n + 1));
+    SP_VEC_ENSURE(out, cap, *n + 1, 8);
     out[(*n)++] = k;
   }
   mtab_leave(c);

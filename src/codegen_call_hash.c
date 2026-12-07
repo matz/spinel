@@ -663,6 +663,20 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
     free(cv.p);
     return 1;
   }
+  /* a boxed argument into a receiver of another variant (`h.replace(x)`
+     with x a Hash.new(1) held boxed): the run time checks it is a Hash and
+     writes its entries, default and default proc back into the receiver,
+     the call's answer (not where the call is typed another variant) */
+  if (ty_is_hash(rt) && cvk == TY_UNKNOWN && !dyn && ot == TY_POLY && repr_of(c, argv[0]).kind == RK_BOXED &&
+      repr_of(c, x->id).as_ty == rt) {
+    int th = ++g_tmp;
+    buf_printf(b, "({ %s _t%d = ", c_type_name(rt), th); emit_expr(c, recv, b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); (void)sp_poly_hash_replace(sp_box_obj(_t%d, %s), ", th, th, hash_box_cls(rt));
+    emit_boxed(c, argv[0], b);
+    buf_printf(b, ", %d); _t%d; })", keep_default, th);
+    free(cv.p);
+    return 1;
+  }
   free(cv.p);
   return 0;
 }

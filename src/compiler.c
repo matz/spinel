@@ -651,7 +651,7 @@ static void comp_class_free(ClassInfo *ci) {
   free_str_vec(ci->writers, ci->nwriters); free(ci->writers_ix.slot);
   free_str_vec(ci->undefs, ci->nundefs);
   free_str_vec(ci->removes, ci->nremoves);
-  free_str_vec(ci->vis_names, ci->nvis); free(ci->vis_kinds);
+  free_str_vec(ci->vis_names, ci->nvis); free(ci->vis_kinds); free(ci->vis_ix);
   free_str_vec(ci->cm_vis_names, ci->ncm_vis); free(ci->cm_vis_kinds);
   free_str_vec(ci->xcm_vis_names, ci->nxcm_vis); free(ci->xcm_vis_kinds);
   free_str_vec(ci->sg_readers, ci->nsg_readers);
@@ -2254,36 +2254,51 @@ static int sm_scan(Compiler *c, int class_id, const char *name, int side) {
    every scope per lookup of each copy's class methods, which grew with the
    square of the modules a program extends with (test/scale/module_functions.sh). */
 typedef struct { unsigned h; int s, next; } SmxEnt;
-static struct { const Compiler *c; int upto, nb, n, cap; int *head; SmxEnt *e; } smx;
+typedef struct { int nb, n, cap; int *head; SmxEnt *e; } SmxTab;
+/* (by_cls: the same scopes under each (name, class) they have carried, for an ask of one class's, smx_scan:
+   a name every class defines, as each class's own `self.v` over an extend's copy, had the ask of one class
+   read the scopes of all of them. A scope's class is written beside comp_touch_scope_shape, which enters it
+   again here, comp_scope_note_name) */
+static struct { const Compiler *c; int upto; SmxTab by_name, by_cls; } smx;
 static void smx_reset(void) {
-  free(smx.head); free(smx.e);
+  free(smx.by_name.head); free(smx.by_name.e); free(smx.by_cls.head); free(smx.by_cls.e);
   memset(&smx, 0, sizeof smx);
 }
-static void smx_put(unsigned h, int s) {
-  SP_VEC_ENSURE(smx.e, smx.cap, smx.n + 1, 1024);
-  if (2 * (smx.n + 1) > smx.nb) {   /* (rehash over twice the entries) */
-    int nb = smx.nb ? 2 * smx.nb : 2048;
+static void smx_put(SmxTab *t, unsigned h, int s) {
+  SP_VEC_ENSURE(t->e, t->cap, t->n + 1, 1024);
+  if (2 * (t->n + 1) > t->nb) {   /* (rehash over twice the entries) */
+    int nb = t->nb ? 2 * t->nb : 2048;
     int *hd = sp_xmalloc(sizeof(int) * (size_t)nb);
     for (int k = 0; k < nb; k++) hd[k] = -1;
-    for (int k = 0; k < smx.n; k++) { int b = (int)(smx.e[k].h & (unsigned)(nb - 1)); smx.e[k].next = hd[b]; hd[b] = k; }
-    free(smx.head); smx.head = hd; smx.nb = nb;
+    for (int k = 0; k < t->n; k++) { int b = (int)(t->e[k].h & (unsigned)(nb - 1)); t->e[k].next = hd[b]; hd[b] = k; }
+    free(t->head); t->head = hd; t->nb = nb;
   }
-  int b = (int)(h & (unsigned)(smx.nb - 1));
-  smx.e[smx.n] = (SmxEnt){ h, s, smx.head[b] };
-  smx.head[b] = smx.n++;
+  int b = (int)(h & (unsigned)(t->nb - 1));
+  t->e[t->n] = (SmxEnt){ h, s, t->head[b] };
+  t->head[b] = t->n++;
 }
 /* s under the name of hash h, unless it is there already (a shape write
    that kept the name enters nothing) */
-static void smx_put_new(unsigned h, int s) {
-  if (smx.nb)
-    for (int k = smx.head[h & (unsigned)(smx.nb - 1)]; k >= 0; k = smx.e[k].next)
-      if (smx.e[k].s == s && smx.e[k].h == h) return;
-  smx_put(h, s);
+static void smx_put_new(SmxTab *t, unsigned h, int s) {
+  if (t->nb)
+    for (int k = t->head[h & (unsigned)(t->nb - 1)]; k >= 0; k = t->e[k].next)
+      if (t->e[k].s == s && t->e[k].h == h) return;
+  smx_put(t, h, s);
 }
+/* the key of a name's hash and a class in by_cls */
+static unsigned smx_cls_key(unsigned h, int class_id) { return (h ^ ((unsigned)class_id * 0x9E3779B1u)) * 0x85EBCA6Bu; }
 static void smx_enter(const Compiler *c, int s) {
   const Scope *sc = &c->scopes[s];
-  if (sc->name) smx_put_new(sp_strhash(sc->name), s);
-  if (sc->shadow_user && (!sc->name || !sp_streq(sc->shadow_user, sc->name))) smx_put_new(sp_strhash(sc->shadow_user), s);
+  if (sc->name) {
+    unsigned h = sp_strhash(sc->name);
+    smx_put_new(&smx.by_name, h, s);
+    smx_put_new(&smx.by_cls, smx_cls_key(h, sc->class_id), s);
+  }
+  if (sc->shadow_user && (!sc->name || !sp_streq(sc->shadow_user, sc->name))) {
+    unsigned h = sp_strhash(sc->shadow_user);
+    smx_put_new(&smx.by_name, h, s);
+    smx_put_new(&smx.by_cls, smx_cls_key(h, sc->class_id), s);
+  }
 }
 static void smx_sync(Compiler *c) {
   if (smx.c != c || c->nscopes < smx.upto) { smx_reset(); smx.c = c; }
@@ -2293,19 +2308,88 @@ static void smx_sync(Compiler *c) {
 void comp_scope_note_name(Compiler *c, int s) {
   if (smx.c == c && s >= 0 && s < smx.upto) smx_enter(c, s);   /* (a scope not entered yet is entered under its names then) */
 }
-/* sm_scan over the name's entries: the highest scope that answers */
+/* sm_scan over the entries of the name and the class (every side's answer is a scope of class_id, sm_owns):
+   the highest scope that answers */
 static int smx_scan(Compiler *c, int class_id, const char *name, int side) {
   smx_sync(c);
-  if (!smx.nb) return -1;
-  unsigned h = sp_strhash(name);
+  if (!smx.by_cls.nb) return -1;
+  unsigned h = smx_cls_key(sp_strhash(name), class_id);
   int best = -1;
-  for (int k = smx.head[h & (unsigned)(smx.nb - 1)]; k >= 0; k = smx.e[k].next) {
+  for (int k = smx.by_cls.head[h & (unsigned)(smx.by_cls.nb - 1)]; k >= 0; k = smx.by_cls.e[k].next) {
     NT_WORK();
-    int s = smx.e[k].s;
-    if (smx.e[k].h != h || s <= best) continue;
+    int s = smx.by_cls.e[k].s;
+    if (smx.by_cls.e[k].h != h || s <= best) continue;
     if (sm_owns_side(c, s, class_id, side) && sm_name_matches(c, s, name)) best = s;
   }
   return best;
+}
+/* sm_scan of a top-level method's (side 3 + side) over the entries of the name: the highest scope that answers */
+static int smx_scan_top(Compiler *c, const char *name, int side) {
+  smx_sync(c);
+  if (!smx.by_name.nb) return -1;
+  unsigned h = sp_strhash(name);
+  int best = -1;
+  for (int k = smx.by_name.head[h & (unsigned)(smx.by_name.nb - 1)]; k >= 0; k = smx.by_name.e[k].next) {
+    NT_WORK();
+    int s = smx.by_name.e[k].s;
+    if (smx.by_name.e[k].h != h || s <= best) continue;
+    if (sm_toplevel(c, s) && !c->scopes[s].is_cmethod == !side && c->scopes[s].name && sp_streq(c->scopes[s].name, name)) best = s;
+  }
+  return best;
+}
+static int smx_int_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+/* See compiler.h. */
+int *comp_scopes_user_named(Compiler *c, const char *name, int *n) {
+  *n = 0;
+  if (!name) return NULL;
+  smx_sync(c);
+  if (!smx.by_name.nb) return NULL;
+  unsigned h = sp_strhash(name);
+  int *out = NULL, cap = 0;
+  for (int k = smx.by_name.head[h & (unsigned)(smx.by_name.nb - 1)]; k >= 0; k = smx.by_name.e[k].next) {
+    NT_WORK();
+    int s = smx.by_name.e[k].s;
+    const char *un = smx.by_name.e[k].h == h ? comp_scope_user_name(&c->scopes[s]) : NULL;
+    if (!un || !sp_streq(un, name)) continue;
+    SP_VEC_ENSURE(out, cap, *n + 1, 8);
+    out[(*n)++] = s;
+  }
+  /* (a scope is entered once per name, so none is listed twice) */
+  if (*n > 1) qsort(out, (size_t)*n, sizeof *out, smx_int_cmp);
+  return out;
+}
+/* The classes some class inherits from (a parent link's, whatever is_descendant then says of a class no
+   code names: more than it answers, never fewer), of the class count and shape they were read at */
+static struct { const Compiler *c; int ncls; unsigned shape; unsigned char *kid; } smk;
+static int sm_class_has_kid(Compiler *c, int cls) {
+  if (smk.c != c || smk.ncls != c->nclasses || smk.shape != comp_class_shape_gen() || !smk.kid) {
+    free(smk.kid);
+    smk.kid = sp_xcalloc((size_t)c->nclasses + 1, 1);
+    for (int k = 0; k < c->nclasses; k++)
+      for (int x = c->classes[k].parent; x >= 0 && x < c->nclasses && !smk.kid[x]; x = c->classes[x].parent) smk.kid[x] = 1;
+    smk.c = c; smk.ncls = c->nclasses; smk.shape = comp_class_shape_gen();
+  }
+  return cls >= 0 && cls < c->nclasses && smk.kid[cls];
+}
+/* See compiler.h. */
+int comp_scope_has_other_body(Compiler *c, int mi) {
+  const Scope *m = &c->scopes[mi];
+  if (!m->name) return 0;
+  smx_sync(c);
+  if (!smx.by_cls.nb) return 0;
+  unsigned nh = sp_strhash(m->name);
+  int desc = m->class_id >= 0 && sm_class_has_kid(c, m->class_id);
+  const SmxTab *t = desc ? &smx.by_name : &smx.by_cls;
+  unsigned h = desc ? nh : smx_cls_key(nh, m->class_id);
+  for (int k = t->head[h & (unsigned)(t->nb - 1)]; k >= 0; k = t->e[k].next) {
+    NT_WORK();
+    int s = t->e[k].s;
+    if (t->e[k].h != h || s < 1 || s == mi) continue;
+    const Scope *o = &c->scopes[s];
+    if (!o->name || !sp_streq(o->name, m->name) || o->is_cmethod != m->is_cmethod) continue;
+    if (o->class_id == m->class_id || (desc && o->class_id >= 0 && is_descendant(c, o->class_id, m->class_id))) return 1;
+  }
+  return 0;
 }
 /* The batch's scopes by name (nx_key: pairs of a name's hash and a scope,
    sorted): the scopes a name's walk below can match, its own name or, as
@@ -2495,9 +2579,12 @@ int comp_cmethod_in_class(Compiler *c, int class_id, const char *name) {
 static unsigned cmc_shape = 0;
 void comp_class_shape_changed(void) { cmc_shape++; comp_touch_global(); }   /* (a parent link or an alias: every answer may read a chain) */
 unsigned comp_class_shape_gen(void) { return cmc_shape; }
-typedef struct { char *name; unsigned hash; unsigned char def_mask; int sid[6]; } CmcSlot;
+/* (aliased: a class aliases the name, so a lookup of it may hop to another name; shead: the scopes that define it,
+   linked by cmc_snext, each with the sides its class answers it on in cmc_sbits. comp_chain_classes reads them.) */
+typedef struct { char *name; unsigned hash; unsigned char def_mask, aliased; int sid[6], shead; } CmcSlot;
 typedef struct { int *resp; int n; } CmcResp;
 static CmcSlot *cmc_slots;
+static int *cmc_snext; static unsigned char *cmc_sbits;
 static CmcResp *cmc_resp;
 static int cmc_cap = 0, cmc_nnames = 0, cmc_n = 0, cmc_resp_cap = 0;
 static unsigned cmc_epoch;   /* bumped when a slot's index can move: a clear, a growth */
@@ -2545,8 +2632,8 @@ static void cmc_put(int sid, int k, int mi, int dc) {
 }
 static void cmc_clear(void) {
   for (int i = 0; i < cmc_cap; i++) if (cmc_slots && cmc_slots[i].name) free(cmc_slots[i].name);
-  free(cmc_slots);
-  cmc_slots = NULL; cmc_cap = cmc_nnames = cmc_n = 0;
+  free(cmc_slots); free(cmc_snext); free(cmc_sbits);
+  cmc_slots = NULL; cmc_snext = NULL; cmc_sbits = NULL; cmc_cap = cmc_nnames = cmc_n = 0;
   for (int i = 0; i < cmc_resp_cap; i++) free(cmc_resp[i].resp);
   free(cmc_resp);
   cmc_resp = NULL; cmc_resp_cap = 0;
@@ -2582,6 +2669,7 @@ static int cmc_slot_add(const char *name, unsigned char mask_bits) {
   cmc_slots[j].name = sp_xstrdup(name);
   cmc_slots[j].hash = h0;
   cmc_slots[j].def_mask = mask_bits;
+  cmc_slots[j].aliased = 0; cmc_slots[j].shead = -1;
   for (int s = 0; s < 6; s++) cmc_slots[j].sid[s] = -1;
   cmc_nnames++;
   return (int)j;
@@ -2596,6 +2684,8 @@ static void cmc_def_populate(Compiler *c) {
   while (cap < est * 4) cap *= 2;
   cmc_slots = sp_xcalloc((size_t)cap, sizeof(CmcSlot));
   cmc_cap = cap;
+  cmc_snext = sp_xmalloc(sizeof(int) * (size_t)(c->nscopes + 1));
+  cmc_sbits = sp_xcalloc((size_t)c->nscopes + 1, 1);
   for (int s = 0; s < c->nscopes; s++) {
     const Scope *sc = &c->scopes[s];
     if (!sc->name || sc->class_id < 0 || sc->attr_version) continue;
@@ -2603,7 +2693,10 @@ static void cmc_def_populate(Compiler *c) {
     if (sm_owns_side(c, s, sc->class_id, 0)) bits |= (1u << 0) | (1u << 2);
     if (sm_owns_side(c, s, sc->class_id, 1)) bits |= (1u << 1);
     if (sm_owns_side(c, s, sc->class_id, 2)) bits |= (1u << 2);
-    if (bits) cmc_slot_add(sc->name, bits);
+    if (bits) {
+      int j = cmc_slot_add(sc->name, bits);
+      cmc_sbits[s] = bits; cmc_snext[s] = cmc_slots[j].shead; cmc_slots[j].shead = s;
+    }
   }
   for (int k = 0; k < c->nclasses; k++) {
     const ClassInfo *ci = &c->classes[k];
@@ -2611,7 +2704,7 @@ static void cmc_def_populate(Compiler *c) {
       const char *an = ci->alias_new[i];
       if (!an) continue;
       unsigned char bits = ci->alias_sg[i] == 1 ? (1u << 1) : ((1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << 5));
-      cmc_slot_add(an, bits);
+      cmc_slots[cmc_slot_add(an, bits)].aliased = 1;
     }
     for (int i = 0; i < ci->nreaders; i++)
       if (ci->readers[i]) cmc_slot_add(ci->readers[i], 1u << 3);
@@ -2674,6 +2767,36 @@ static int cmc_slot(Compiler *c, const char *name, int is_cm) {
   int sid = cmc_slots[j].sid[is_cm];
   if (sid < 0) sid = cmc_slots[j].sid[is_cm] = cmc_n++;
   return sid;
+}
+/* See compiler.h. chain_lookup of a name no class aliases looks the name itself up (resolve_alias_side hops only
+   at an alias of it) in the scopes of the classes of the asked class's parent chain, and a scope answers for the
+   class it is a method of (sm_owns_side), on the sides cmc_def_populate noted for it: so the classes that may
+   answer are the classes of those scopes and their descendants. */
+int comp_chain_classes(Compiler *c, const char *name, int is_cm, int **out, int *n) {
+  *out = NULL; *n = 0;
+  if (is_cm < 0 || is_cm > 2) return 0;
+  int j = cmc_slot_idx(c, name);
+  if (j == -1) return 0;
+  if (j == -2 || !(cmc_slots[j].def_mask & (1u << is_cm))) return 1;
+  if (cmc_slots[j].aliased) return 0;
+  int *v = NULL, cnt = 0, cap = 0;
+  for (int s = cmc_slots[j].shead; s >= 0; s = cmc_snext[s]) {
+    if (!(cmc_sbits[s] & (1u << is_cm))) continue;
+    int k = c->scopes[s].class_id, nd = 0;
+    const int *ds = comp_descendants(c, k, &nd);
+    if (k < 0 || k >= c->nclasses || cnt + 1 + nd > c->nclasses + 1) { free(v); return 0; }   /* (no shorter than every class) */
+    SP_VEC_ENSURE(v, cap, cnt + 1 + nd, 8);
+    v[cnt++] = k;
+    for (int i = 0; i < nd; i++) v[cnt++] = ds[i];
+  }
+  if (cnt > 1) {
+    qsort(v, (size_t)cnt, sizeof *v, smx_int_cmp);
+    int m = 1;
+    for (int i = 1; i < cnt; i++) if (v[i] != v[m - 1]) v[m++] = v[i];
+    cnt = m;
+  }
+  *out = v; *n = cnt;
+  return 1;
 }
 static const char *resolve_alias_side(Compiler *c, int class_id, const char *name, int *start_cls, int *builtin, int sg);
 static int chain_lookup(Compiler *c, int class_id, const char *name, int *def_class, int is_cm) {
@@ -2885,13 +3008,18 @@ const int *comp_name_responders_nodep(Compiler *c, const char *name, int is_cm, 
     int cap = 8, cnt = 0;
     int *r = sp_xmalloc(sizeof(int) * 2 * (size_t)cap);
     mtab_enter(c);
-    for (int k = 0; k < c->nclasses; k++) {
+    /* (the classes that may answer, comp_chain_classes, where it knows them: every class of the program asked
+       per name grew as the names times the classes) */
+    int nmay = 0, *may = NULL, known = comp_chain_classes(c, name, is_cm, &may, &nmay);
+    for (int q = 0; known ? q < nmay : q < c->nclasses; q++) {
+      int k = known ? may[q] : q;
       int mi = chain_lookup(c, k, name, NULL, is_cm);
       if (mi < 0) continue;
       if (cnt == cap) { cap *= 2; r = sp_xrealloc(r,
                                                   sizeof(int) * 2 * (size_t)cap); }
       r[2 * cnt] = k; r[2 * cnt + 1] = mi; cnt++;
     }
+    free(may);
     mtab_leave(c);
     sid = cmc_slot(c, name, is_cm);
     if (sid < 0) { free(r); *n = -1; return NULL; }
@@ -3432,9 +3560,41 @@ static void vis_table_set(char ***names, int **kinds, int *n, int *cap, const ch
   (*n)++;
 }
 
+/* The place of `name` in a class's instance visibility table, or -1: from the table's index by name, which
+   comp_method_vis_set, the table's one writer, keeps (a name has one entry, and none is removed). A scan of
+   the table per ask and per entry set grew as the square of a class's methods (test/scale/splices.sh). */
+static int vis_ix_find(const ClassInfo *ci, const char *name) {
+  if (!ci->vis_ix) return -1;
+  unsigned mask = (unsigned)ci->vis_ix_cap - 1, j = sp_strhash(name) & mask;
+  for (; ci->vis_ix[j] >= 0; j = (j + 1) & mask)
+    if (sp_streq(ci->vis_names[ci->vis_ix[j]], name)) return ci->vis_ix[j];
+  return -1;
+}
+static void vis_ix_put(ClassInfo *ci, int i) {
+  unsigned mask = (unsigned)ci->vis_ix_cap - 1, j = sp_strhash(ci->vis_names[i]) & mask;
+  while (ci->vis_ix[j] >= 0) j = (j + 1) & mask;
+  ci->vis_ix[j] = i;
+}
 void comp_method_vis_set(ClassInfo *ci, const char *name, int kind) {
   comp_vis_gen++;
-  vis_table_set(&ci->vis_names, &ci->vis_kinds, &ci->nvis, &ci->cvis, name, kind);
+  if (!name) return;
+  int i = vis_ix_find(ci, name);
+  if (i >= 0) { ci->vis_kinds[i] = kind; return; }
+  if (ci->nvis >= ci->cvis) {
+    ci->cvis = ci->cvis ? ci->cvis * 2 : 8;
+    ci->vis_names = sp_xrealloc(ci->vis_names, sizeof(char *) * (size_t)ci->cvis);
+    ci->vis_kinds = sp_xrealloc(ci->vis_kinds, sizeof(int) * (size_t)ci->cvis);
+  }
+  ci->vis_names[ci->nvis] = sp_xstrdup(name);
+  ci->vis_kinds[ci->nvis] = kind;
+  ci->nvis++;
+  if (ci->nvis * 2 > ci->vis_ix_cap) {   /* (the index grows with the table: made again over every entry) */
+    ci->vis_ix_cap = ci->vis_ix_cap ? ci->vis_ix_cap * 2 : 16;
+    ci->vis_ix = sp_xrealloc(ci->vis_ix, sizeof(int) * (size_t)ci->vis_ix_cap);
+    for (int k = 0; k < ci->vis_ix_cap; k++) ci->vis_ix[k] = -1;
+    for (int k = 0; k < ci->nvis; k++) vis_ix_put(ci, k);
+  }
+  else vis_ix_put(ci, ci->nvis - 1);
 }
 
 void comp_cmethod_vis_set(ClassInfo *ci, const char *name, int kind) {
@@ -3465,9 +3625,8 @@ int comp_cmethod_vis_declared(Compiler *c, int class_id, const char *name, int *
 
 int comp_method_vis(ClassInfo *ci, const char *name) {
   if (!name) return SP_VIS_PUBLIC;
-  for (int i = 0; i < ci->nvis; i++)
-    if (sp_streq(ci->vis_names[i], name)) return ci->vis_kinds[i];
-  return SP_VIS_PUBLIC;
+  int i = vis_ix_find(ci, name);
+  return i >= 0 ? ci->vis_kinds[i] : SP_VIS_PUBLIC;
 }
 
 int comp_method_vis_in_chain(Compiler *c, int class_id, const char *name) {
@@ -3481,8 +3640,8 @@ int comp_method_vis_in_chain(Compiler *c, int class_id, const char *name) {
 static int vis_declared_in_chain(Compiler *c, int class_id, const char *name, int *at) {
   for (int cid = class_id; cid >= 0; cid = c->classes[cid].parent) {
     ClassInfo *ci = &c->classes[cid];
-    for (int i = 0; i < ci->nvis; i++)
-      if (sp_streq(ci->vis_names[i], name)) { if (at) *at = cid; return ci->vis_kinds[i]; }
+    int i = vis_ix_find(ci, name);
+    if (i >= 0) { if (at) *at = cid; return ci->vis_kinds[i]; }
   }
   return -1;
 }
@@ -4101,6 +4260,8 @@ int proc_parameters_lambda_mode(const NodeTable *nt, int argc, const int *argv) 
   if (vk == NK_TrueNode) return 1;
   if (vk == NK_FalseNode) return 0;
   if (vk == NK_NilNode) return -1;
+  /* any other literal is truthy, and reading it runs nothing */
+  if (vk == NK_IntegerNode || vk == NK_FloatNode || vk == NK_StringNode || vk == NK_SymbolNode) return 1;
   return -2;
 }
 /* The attribute a setter name writes: "x=" -> "x". 0 when the name is not a
@@ -4502,13 +4663,15 @@ int comp_iob_ty_is_float(int t) { return t >= 14 && t <= 17; }
 int comp_iob_ty_width(int t) { return t >= 14 ? (t == 14 || t == 16 ? 4 : 8) : t <= 1 ? 1 : t <= 5 ? 2 : t <= 9 ? 4 : 8; }
 int comp_iob_ty_be(int t) { return t >= 14 ? t >= 16 : t >= 2 && ((t - 2) & 2); }
 int comp_iob_ty_signed(int t) { return t < 14 && (t & 1); }
-/* the 64-bit integer types stay BOXED through the fold: u64 values above
-   2^63-1 are Bignums, and the signed ones take the same path */
-int comp_iob_ty_is_64(int t) {
+/* the integer types whose reads stay BOXED through the fold: an unsigned
+   64-bit value above 2^63-1 is a Bignum. A signed 64-bit value is a machine
+   word, so it reads as one, as the narrower types do. */
+int comp_iob_ty_reads_boxed(int t) {
   /* on a 32-bit target the 32-bit types are in the same position: a U32
-     above 2**31-1 is a Bignum there (#4647) */
-  if (sp_target_int_bits == 32 && t >= 6 && t <= 9) return 1;   /* u32/s32/U32/S32 */
-  return t >= 10 && t <= 13;    /* u64/s64/U64/S64 */
+     above 2**31-1 is a Bignum there (#4647), and the 64-bit ones, signed
+     or not, do not fit its word */
+  if (sp_target_int_bits == 32) return t >= 6 && t <= 13;   /* u32 .. S64 */
+  return t == 10 || t == 12;    /* u64/U64 */
 }
 
 /* Type-keyed variant: among same-name same-arity bindings, prefer one whose
@@ -5475,12 +5638,17 @@ int comp_class_may_be_value(Compiler *c, int k) {
 static unsigned cc_gen_stamp; static int cc_nscopes_stamp, cc_nclasses_stamp; static unsigned cc_table_stamp;
 static void cc_build(Compiler *c, const char *name, PolyCand **out, int *n_out) {
   PolyCand *v = NULL; int n = 0, cap = 0;
-  for (int k = 0; k < c->nclasses; k++) {
+  /* (the classes that may answer, comp_chain_classes, where it knows them: every class of the program asked per
+     name grew as the names times the classes) */
+  int nmay = 0, *may = NULL, known = comp_chain_classes(c, name, 1, &may, &nmay);
+  for (int q = 0; known ? q < nmay : q < c->nclasses; q++) {
+    int k = known ? may[q] : q;
     int mi = comp_cmethod_in_chain(c, k, name, NULL);
     if (mi < 0) continue;
     SP_VEC_ENSURE(v, cap, n + 1, 8);
     v[n].cls = k; v[n].mi = mi; v[n].rdcls = -1; v[n].native = 0; n++;
   }
+  free(may);
   *out = v; *n_out = n;
 }
 const PolyCand *comp_cmethod_candidates(Compiler *c, const char *name, int *n) {
@@ -6445,8 +6613,14 @@ static int sm_top_last(Compiler *c, const char *name, int side) {
 #endif
       return b;
     }
-    /* in reverse, so a redefinition wins, matching the frozen index */
-    return sm_scan(c, -1, name, 3 + side);
+    /* the last of them, so a redefinition wins, matching the frozen index: from the scopes of the name (smx),
+       where a scan of every scope per ask grew as the scopes times the names asked */
+    int r = smx_scan_top(c, name, side);
+#ifdef SP_SMX_CHECK
+    int r2 = sm_scan(c, -1, name, 3 + side);
+    if (r != r2) { fprintf(stderr, "spinel: scope name index answered %d for top %s/%d, the scan %d\n", r, name, side, r2); abort(); }
+#endif
+    return r;
   }
   if (sm_nscopes != c->nscopes) sm_build(c);
   if (!sm_buckets || !tm_count[side ? 1 : 0]) return -1;

@@ -4306,10 +4306,14 @@ static SP_UNUSED sp_int sp_random_bytes_count(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "no implicit conversion of nil into Integer");
   return sp_poly_arg_int_chk(v);
 }
-/* A boxed Random uses the same generator as a typed receiver. */
+/* A boxed Random uses the same generator as a typed receiver. The Random
+   class itself answers each of these names (rand, bytes, seed) from its
+   default generator, as `Random.bytes(n)` written on the constant does. */
 static SP_UNUSED sp_Random *sp_poly_random_recv(sp_RbVal v, const char *name) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANDOM && v.v.p)
     return (sp_Random *)v.v.p;
+  if (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME && v.v.s && strcmp(v.v.s, "Random") == 0)
+    return sp_random_default_get();
   sp_raise_nomethod(sp_nomethod_msg(name, v));
   return NULL;
 }
@@ -5189,11 +5193,14 @@ static sp_PolyArray *sp_rat_divmod_f(double x, double y) {
 }
 /* A Float#divmod quotient: the Bignum past sp_int where promote mode boxes
    wide Integers, and in raise / wrap mode the RangeError Float#floor and
-   #div raise there (test/float_to_int_out_of_range.rb). */
+   #div raise there (test/float_to_int_out_of_range.rb). A quotient that
+   overflowed to an infinity (0.1.divmod(5e-324)) is CRuby's dbl2ival
+   FloatDomainError in every mode, not the argument RangeError. */
 static inline sp_RbVal sp_box_divmod_q(sp_float q) {
 #ifdef SP_INT_OVERFLOW_MODE_PROMOTE
   return sp_box_f_to_int(q);
 #else
+  sp_poly_flo_domain_ck(q);
   return sp_box_int(sp_float_fit_i(q));
 #endif
 }
@@ -5643,8 +5650,7 @@ static sp_RbVal sp_poly_round_n(sp_RbVal v, sp_int n) {
     double x = v.v.f;
     /* the typed Float#round(n)'s own rounding, which corrects a tie the
        scaled product fell short of (1.005 * 100 is 100.49999999999999) */
-    if (n > 0) { double r = sp_float_prec_op(x, n, SP_PREC_ROUND);
-      return sp_box_float((x != 0.0 && r == 0.0) ? 0.0 : r); }  /* +0.0 normalize (#3235) */
+    if (n > 0) return sp_box_float(sp_float_prec_op(x, n, SP_PREC_ROUND));
     sp_poly_flo_domain_ck(x);
     double f = pow(10, (double)(-n));
     return isinf(f) ? sp_box_int(0) : sp_box_f_to_int(round(x / f) * f);
@@ -6205,6 +6211,12 @@ static inline sp_float sp_float_pow(sp_float a, sp_float b) {
     sp_raise_cls("Math::DomainError",
                  "a negative base raised to a fractional power is a Complex (unsupported; use Complex(x) if needed)");
   return pow(a, b);
+}
+/* An Integer ** a Float, as CRuby's fix_pow: a zero base is 0.0 for any
+   exponent that is not negative, a NaN one too (C's pow answers NaN) */
+static inline sp_float sp_int_pow_float(sp_int a, sp_float b) {
+  if (a == 0 && isnan(b)) return 0.0;
+  return sp_float_pow((sp_float)a, b);
 }
 /* rb_cmperr operand description: special constants and Floats read as their
    inspect (3, 1.5, nil, true, :sym), everything else as its class name --
@@ -6995,6 +7007,7 @@ static sp_RbVal sp_poly_pow(sp_RbVal a, sp_RbVal b) {
     sp_float dx = sp_poly_to_f_with_rational(a), dy = sp_poly_to_f_with_rational(b);
     if (dx < 0 && dy != round(dy)) return sp_poly_polar_pi(pow(-dx, dy), dy);
   }
+  if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT) return sp_box_float(sp_int_pow_float(a.v.i, b.v.f));
   double r = pow((double)sp_poly_to_f(a), (double)sp_poly_to_f(b));
   return sp_box_float((sp_float)r);
 }
@@ -9351,6 +9364,15 @@ static SP_UNUSED const char *sp_warning_cat_name(sp_RbVal v) {
     v.tag == SP_TAG_NIL ? "nil" : v.tag == SP_TAG_BOOL ? (v.v.i ? "true" : "false") : sp_poly_class_name(v)));
   return NULL;
 }
+/* The Warning module itself through a boxed receiver (`k = [Warning, "s"][0]`):
+   its [] and []= read and set the runtime's category flags, as the call
+   written on Warning does; a String category is CRuby's TypeError */
+static SP_UNUSED int sp_poly_is_warning(sp_RbVal v) {
+  return v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME && v.v.s && strcmp(v.v.s, "Warning") == 0;
+}
+static SP_UNUSED void sp_warning_str_cat(void) {
+  sp_raise_cls("TypeError", SPL("wrong argument type String (expected Symbol)"));
+}
 /* Errno.constants: the Errno class names, NOERROR first, then in defs/known_errors.def order */
 static SP_UNUSED sp_PolyArray *sp_errno_constants(void) {
   sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
@@ -10300,11 +10322,15 @@ static sp_RbVal sp_poly_dig_step(sp_RbVal a, sp_int i) {
 sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
 /* A dig into an Array always converts its key as an Integer index, even
    when the Array and key reached this step through boxed containers. */
+int sp_poly_struct_member(sp_RbVal recv, sp_RbVal idx, int dig, sp_RbVal *out);
+void sp_struct_key_miss(sp_RbVal key, sp_int nmembers, int dig);
 static sp_RbVal sp_poly_dig_index(sp_RbVal recv, sp_RbVal key) {
   if (recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id)) {
     SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(key);
     return sp_poly_arr_get(recv, sp_poly_arg_int_chk(key));
   }
+  /* a Struct's miss is nil for #dig, where #[] raises */
+  { sp_RbVal r; if (sp_poly_struct_member(recv, key, 1, &r)) return r; }
   return sp_poly_index_poly(recv, key);
 }
 /* A dig step that lands on a program object whose class defines #dig hands
@@ -10893,6 +10919,7 @@ sp_RbVal sp_poly_set_poly(sp_RbVal v, sp_RbVal key, sp_RbVal val);   /* fwd: has
 sp_RbVal sp_poly_arr_set_hash(sp_RbVal v, sp_int idx, sp_RbVal val);
 /* poly_val[str_key] = val: runtime dispatch for poly recv `[]=` with string key. */
 static sp_RbVal sp_poly_set_str(sp_RbVal v, const char *key, sp_RbVal val) {
+  if (sp_poly_is_warning(v)) { sp_warning_str_cat(); return val; }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD) {
     SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(val);
     return sp_Thread_tls_set((sp_thread *)v.v.p, sp_thread_local_key_bytes(key), val);
@@ -10935,6 +10962,7 @@ static sp_RbVal sp_poly_set_str(sp_RbVal v, const char *key, sp_RbVal val) {
 void sp_poly_hash_merge_into(sp_RbVal dst, sp_RbVal src);
 /* poly_val[sym_key] = val: runtime dispatch for poly recv `[]=` with symbol key. */
 static sp_RbVal sp_poly_set_sym(sp_RbVal v, sp_sym key, sp_RbVal val) {
+  if (sp_poly_is_warning(v)) { sp_warning_aset(sp_warning_sym_name(key), sp_poly_truthy(val)); return val; }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD)
     return sp_Thread_tls_set((sp_thread *)v.v.p, key, val);
   sp_poly_coll_chk(v, "[]=");
@@ -12848,6 +12876,7 @@ struct sp_Exception_s;
 static int sp_at_exit_run(int status);
 extern int (*sp_at_exit_run_fn)(int);   /* lib/sp_exc.c: the raise's way to the hooks */
 extern void (*sp_exit_check_ints_fn)(void);   /* lib/sp_exc.c: set by the scheduler */
+extern void (*sp_exc_kill_threads_fn)(void);   /* lib/sp_exc.c: set by the scheduler */
 extern int sp_at_exit_armed;            /* lib/sp_exc.c */
 void *sp_exc_ending_obj(const char *cls, const char *msg, void *obj, void *cause);   /* lib/sp_exc.c */
 void sp_fin_run_exit(void);   /* lib/sp_gc.c: finalizers still registered at exit */
@@ -12969,12 +12998,10 @@ static sp_RbVal sp_poly_round_half(sp_RbVal v, sp_int n, sp_RbVal mode) {
   }
   if (v.tag != SP_TAG_FLT) return sp_poly_round_n(v, n);
   double x = v.v.f;
-  if (n > 0) {
-    double f = pow(10, (double)n);
-    if (isinf(f)) return sp_box_float(x);
-    double r = sp_round_half_c(x * f, md) / f;
-    return sp_box_float((x != 0.0 && r == 0.0) ? 0.0 : r);   /* +0.0 normalize */
-  }
+  /* the typed Float#round(n, half:)'s own rounding: the tie read off the
+     value rather than off the scaled product, exact past DBL_DIG digits */
+  if (n > 0) return sp_box_float(sp_float_prec_op(x, n, md == 0 ? SP_PREC_HALF_EVEN
+                                                    : md == 2 ? SP_PREC_HALF_DOWN : SP_PREC_ROUND));
   sp_poly_flo_domain_ck(x);
   double f = pow(10, (double)(-n));
   /* sp_box_f_to_int, not sp_float_fit_i: the keyword-less sp_poly_round_n
@@ -13176,7 +13203,9 @@ SP_NORETURN SP_COLD static void sp_exit_raise(int status) {
     e->result = sp_box_int((sp_int)status);
     sp_raise_exc((volatile sp_Exception *)e);
   }
-  exit(sp_at_exit_run(status));
+  int st = sp_at_exit_run(status);
+  if (sp_exc_kill_threads_fn) sp_exc_kill_threads_fn();   /* their ensures run, as at any exit */
+  exit(st);
 }
 /* Kernel#abort: write the message to stderr, then raise a rescuable
    SystemExit with status 1 carrying that message (#3077). */
@@ -13188,7 +13217,9 @@ SP_NORETURN SP_COLD static void sp_abort_raise(const char *msg) {
     e->result = sp_box_int((sp_int)1);
     sp_raise_exc((volatile sp_Exception *)e);
   }
-  exit(sp_at_exit_run(1));
+  int st = sp_at_exit_run(1);
+  if (sp_exc_kill_threads_fn) sp_exc_kill_threads_fn();
+  exit(st);
 }
 /* The TypeError a raise makes when its operands are not an exception: it is
    not the exception the raise names, so an explicit `cause:` the raise
@@ -13389,6 +13420,19 @@ SP_NORETURN SP_COLD static sp_RbVal sp_raise_cls_handle(const char *cls, sp_Stri
   e->has_key = 0; e->has_recv = 0;
   sp_raise_exc((sp_Exception *)sp_exc_attach_msg(e, msg));
   SP_UNREACHABLE();
+}
+/* Exception#exception(m) with a boxed m that is not the receiver: nil is
+   no message; a String is the message itself, held as its handle (as
+   `C.new(s)` holds it), so a later `s << x` shows in the copy's message;
+   anything else is its #to_s. */
+SP_UNUSED static sp_Exception *sp_exc_exception_poly(sp_Exception *e, sp_RbVal m) {
+  if (m.tag == SP_TAG_NIL) return sp_exc_exception(e, &("\xff")[1]);
+  if (sp_poly_is_strbuf(m) && m.v.p) {
+    sp_String *h = (sp_String *)m.v.p;
+    SP_GC_ROOT(h);
+    return (sp_Exception *)sp_exc_attach_msg(sp_exc_exception(e, sp_exc_msg_given(sp_String_cstr(h))), h);
+  }
+  return sp_exc_exception(e, sp_exc_msg_given(sp_poly_to_s(m)));
 }
 SP_NORETURN SP_COLD static sp_RbVal sp_raise_cls_handle_cz(void *cz, const char *cls, sp_String *msg) {
   SP_CAUSE_STAGE(cz);

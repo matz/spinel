@@ -5741,12 +5741,15 @@ else {
   int ans_o = nil_cmp && cmp_ty == TY_INT;
   IterStep st; emit_iter_step_open(c, block, nil_cmp && !ans_o, g_indent, &st);
   Buf cb; memset(&cb, 0, sizeof cb);
-  if (ans_o && !emit_iter_step_tail_o(c, &st, TY_INT, &cb)) { ans_o = 0; cmp_boxed = 0; emit_iter_step_tail(c, &st, &cb); }
+  if (ans_o && !emit_iter_step_tail_o(c, &st, TY_INT, &cb)) { ans_o = 0; cmp_boxed = emit_iter_step_tail(c, &st, &cb) == TY_POLY; }
   else if (!ans_o) {
     /* the tail as emitted, with the parameters pinned to the element type:
-       a tail read boxed before the pin can come out as a plain value */
+       a tail read boxed before the pin can come out as a plain value, and
+       a plain one comes out boxed where a `next` of another kind shares
+       the step's slot with it */
     TyKind at = emit_iter_step_tail(c, &st, &cb);
     if (cmp_boxed && !ty_is_untyped(at)) { cmp_boxed = 0; cmp_ty = at; }
+    else if (!cmp_boxed && at == TY_POLY) cmp_boxed = 1;
   }
   emit_indent(g_pre, g_indent);
   /* take from the left on a tie, so equal elements keep their order */
@@ -5942,12 +5945,15 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
   int ans_o = nil_cmp && cmp_ty == TY_INT;
   IterStep st; emit_iter_step_open(c, block, nil_cmp && !ans_o, g_indent, &st);
   Buf cm; memset(&cm, 0, sizeof cm);
-  if (ans_o && !emit_iter_step_tail_o(c, &st, TY_INT, &cm)) { ans_o = 0; cmp_boxed = 0; emit_iter_step_tail(c, &st, &cm); }
+  if (ans_o && !emit_iter_step_tail_o(c, &st, TY_INT, &cm)) { ans_o = 0; cmp_boxed = emit_iter_step_tail(c, &st, &cm) == TY_POLY; }
   else if (!ans_o) {
     /* the tail as emitted, with the parameters pinned to the element type:
-       a tail read boxed before the pin can come out as a plain value */
+       a tail read boxed before the pin can come out as a plain value, and
+       a plain one comes out boxed where a `next` of another kind shares
+       the step's slot with it */
     TyKind at = emit_iter_step_tail(c, &st, &cm);
     if (cmp_boxed && !ty_is_untyped(at)) { cmp_boxed = 0; cmp_ty = at; }
+    else if (!cmp_boxed && at == TY_POLY) cmp_boxed = 1;
   }
   g_indent--;
   emit_indent(g_pre, g_indent);

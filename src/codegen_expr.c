@@ -1093,8 +1093,8 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
       else buf_printf(b, "(%s, %s)", ab.p, dv);
     }
     else if (ab.p && repr_of(c, un).as_ty == TY_UNKNOWN && !ty_is_untyped(res) &&
-             res != TY_VOID && (nt_is_cond_kind(nt_kind(nt, un))))
-      emit_unbox_text(c, res, ab.p, b);
+             res != TY_VOID && (nt_is_cond_kind(nt_kind(nt, un)) || nt_is_logical_op_kind(nt_kind(nt, un))))
+      emit_unbox_text(c, res, ab.p, b);   /* (an untyped if or chain is held boxed, untyped_cond_node) */
     /* a boxed arm in a typed result: a call spliced in place whose method's
        answer is held boxed (a send copy of a builtin in Ruby that two calls
        share), beside a typed sibling or a raise, is unboxed to the result */
@@ -3454,7 +3454,7 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
     if (sp_streq(nm, "MIN"))      { buf_puts(b, "DBL_MIN"); return 1; }
     if (sp_streq(nm, "EPSILON"))  { buf_puts(b, "DBL_EPSILON"); return 1; }
     if (sp_streq(nm, "INFINITY")) { buf_puts(b, "(1.0/0.0)"); return 1; }
-    if (sp_streq(nm, "NAN"))      { buf_puts(b, "(0.0/0.0)"); return 1; }
+    if (sp_streq(nm, "NAN"))      { buf_puts(b, "((sp_float)NAN)"); return 1; }   /* the quiet NaN, sign bit clear (0.0/0.0 sets it on x86) */
     /* DIG/MANT_DIG/RADIX and the exponent limits are Integer constants */
     if (sp_streq(nm, "DIG"))       { buf_printf(b, "((sp_int)DBL_DIG)"); return 1; }
     if (sp_streq(nm, "MANT_DIG"))  { buf_printf(b, "((sp_int)DBL_MANT_DIG)"); return 1; }
@@ -3467,6 +3467,11 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
   if (nm && comp_const_path_on_math(c, par_id)) {
     if (sp_streq(nm, "PI")) { buf_puts(b, "M_PI"); return 1; }
     if (sp_streq(nm, "E"))  { buf_puts(b, "M_E"); return 1; }
+  }
+  /* Complex::I is Complex(0, 1), both components Integer-classed */
+  if (par_nm && sp_streq(par_nm, "Complex") && nm && sp_streq(nm, "I")) {
+    buf_puts(b, "((sp_Complex){0.0, 1.0, 0})");
+    return 1;
   }
   /* Regexp option constants: CRuby's public bits (IGNORECASE=1, EXTENDED=2,
      MULTILINE=4) the same integers Regexp.new's option arg accepts, and the
@@ -5868,6 +5873,9 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
          result's type, `request.cookies_digest || "SHA1"` put the sp_RbVal
          in a `const char *` and read it as always truthy. */
       if (untyped_boxed_call(c, left)) { lt = TY_POLY; lboxed = 1; }
+      /* so is an untyped if or chain (untyped_cond_node): its value is held
+         boxed, and its truth is the box's, not a constant */
+      else if (untyped_cond_node(c, left)) { lt = TY_POLY; lboxed = 1; }
     }
     const char *ltxt = lunk.p ? lunk.p : "";
     /* an Integer or Float left that can be nil is held as its oint (lo);
@@ -6851,10 +6859,13 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
       int one_to = nlv && (ty_is_string(nlv->type));
       /* (a local that also holds another kind is boxed: the capture, or nil) */
       int boxed = nlv && nlv->type == TY_POLY;
-      if (one_to) buf_printf(b, "lv_%s = %ssp_re_named_capture(sp_re_pat_%d, ", rename_local(tnm),
+      /* (through the local's own lvalue: a cell where a lambda or a block
+         captures it) */
+      emit_scope_local_ref(c, nsc, tnm, b);
+      if (one_to) buf_printf(b, " = %ssp_re_named_capture(sp_re_pat_%d, ",
                              str_slot_face_open(repr_of_slot(c, nlv).handle), reidx);
-      else if (boxed) buf_printf(b, "lv_%s = sp_box_nullable_str_new(sp_re_named_capture(sp_re_pat_%d, ", rename_local(tnm), reidx);
-      else buf_printf(b, "lv_%s = sp_re_named_capture(sp_re_pat_%d, ", rename_local(tnm), reidx);
+      else if (boxed) buf_printf(b, " = sp_box_nullable_str_new(sp_re_named_capture(sp_re_pat_%d, ", reidx);
+      else buf_printf(b, " = sp_re_named_capture(sp_re_pat_%d, ", reidx);
       emit_str_literal(b, nt_wname(nt, tv[ti]));   /* the group is named as the program wrote it */
       buf_puts(b, one_to || boxed ? ")); " : "); ");
     }
@@ -7185,7 +7196,12 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
             yt_repr = repr_of(c, up.parent);
         }
         TyKind yt = yt_repr.as_ty;
-        if (yt_repr.kind == RK_BOXED || ty_is_nil_void_or_unknown(yt)) buf_puts(b, "sp_box_nil())");
+        /* (a yield that can answer nil is read as its oint, as the block's
+           value is where a block reaches it) */
+        if (yt_repr.kind != RK_BOXED && oint_kind(yt) && node_is_oint(c, id)) {
+          buf_puts(b, oint_nil(yt)); buf_puts(b, ")");
+        }
+        else if (yt_repr.kind == RK_BOXED || ty_is_nil_void_or_unknown(yt)) buf_puts(b, "sp_box_nil())");
         else if (yt == TY_INT) buf_puts(b, "(sp_int)0)");
         else { buf_puts(b, default_value_from_compiler(c, yt)); buf_puts(b, ")"); } }
       return;

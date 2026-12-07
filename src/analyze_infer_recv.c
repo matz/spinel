@@ -541,6 +541,8 @@ int infer_hash_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         int bbody = nt_ref(nt, blk, "body");
         int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
         TyKind bvt = bn > 0 ? infer_type(c, bb[bn - 1]) : vt;
+        /* (with every `next`'s value, which the block answers as well) */
+        if (bn > 0 && bvt != TY_UNKNOWN) bvt = block_value_join_ty(c, bbody, bvt);
         if (bvt != vt) { *out = TY_POLY; return 1; }
       }
       { *out = vt; return 1; }
@@ -1264,6 +1266,8 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         int fb = nt_ref(nt, fblk, "body");
         int fn = 0; const int *fbb = fb >= 0 ? nt_arr(nt, fb, "body", &fn) : NULL;
         TyKind bt = fn > 0 ? infer_type(c, fbb[fn - 1]) : TY_NIL;
+        /* (with every `next`'s value, which the block answers as well) */
+        if (bt != TY_UNKNOWN && fb >= 0) bt = block_value_join_ty(c, fb, bt);
         { *out = (bt == TY_UNKNOWN || bt == et) ? et : TY_POLY; return 1; }
       }
       { *out = et; return 1; }
@@ -1624,7 +1628,7 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         if (it >= 0 && ot == TY_UNKNOWN && g_infer_optimistic) { *out = TY_UNKNOWN; return 1; }
         if (it >= 0 && (ot == TY_INT || ot == TY_POLY)) {
           *out = comp_iob_ty_is_float(it) ? TY_FLOAT
-               : comp_iob_ty_is_64(it) ? TY_POLY : TY_INT;
+               : comp_iob_ty_reads_boxed(it) ? TY_POLY : TY_INT;
           return 1;
         }
       }
@@ -2344,7 +2348,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         { "ctime",      0, 0, 0,             TY_STRING }, { "subsec",     0, 0, 0,             TY_POLY   },
         { "iso8601",    0, 0, APR_FEAT_TIME, TY_STRING }, { "xmlschema",  0, 0, APR_FEAT_TIME, TY_STRING },
         { "httpdate",   0, 0, APR_FEAT_TIME, TY_STRING }, { "rfc2822",    0, 0, APR_FEAT_TIME, TY_STRING },
-        { "rfc822",     0, 0, APR_FEAT_TIME, TY_STRING },
+        { "rfc822",     0, 0, APR_FEAT_TIME, TY_STRING }, { "_dump",      0, 1, 0,             TY_STRING },
         { NULL, 0, 0, 0, TY_UNKNOWN }
       };
       const AnPolyRule *tr = an_poly_rule_find(c, AN_POLY_TIME_UDR_RULES, name, argc, argv, has_blk);

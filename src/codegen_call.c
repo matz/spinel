@@ -5680,6 +5680,10 @@ static void emit_dynamic_send_table_call(Compiler *c, int id, int rnode, int t, 
   dsend_table_note_use(c);
 }
 
+/* how many times a dynamic send is emitted again inside its own outermost
+   dispatch, reached through other calls (emit_dynamic_send) */
+#define DSEND_REENTRY_MAX 1024
+
 /* Dynamic `recv.send(name, args)` over a runtime name: desugar_dynamic_send
    stashed one synthesized `recv.m(args)` arm per candidate method name. Emit a
    chain `name == :m1 ? recv.m1(args) : ... : raise NoMethodError`, boxing each
@@ -5698,13 +5702,26 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   /* An arm that reaches a yielding method expands it here, and that body
      may hold this very send (`def fwd(m, &blk) = send(m, &blk)` naming
      fwd among its candidates): the expansion re-entered this dispatch
-     without end. Inside its own arms the send is not emitted again; the
-     arm that led here is dropped by the probe, as an arm that cannot be
-     emitted is. */
-  for (const DsendFrame *f = g_arm.dsend; f; f = f->up) if (f->id == id) return 0;
+     without end. Inside its own arms the send is not emitted again where
+     it is reached through one of them, or through the call it was reached
+     through before; the arm that led here is dropped by the probe, as an
+     arm that cannot be emitted is. Reached through another call (a block
+     an arm yields to calls method_missing again: `w.each { w.size }`), it
+     is that call's own send. Those copies count against the send's
+     outermost dispatch, and stop at DSEND_REENTRY_MAX: calls through
+     several sites that each lead back would otherwise multiply them at
+     every level. */
+  int via = inline_splice_call(), copies = 0, *outer_copies = NULL;
+  for (const DsendFrame *f = g_arm.dsend; f; f = f->up) {
+    if (f->id != id) continue;
+    if (f->via == via) return 0;
+    for (int k = 0; k < narm; k++) if (arms[k] == via) return 0;
+    outer_copies = f->copies;
+  }
+  if (outer_copies && ++*outer_copies > DSEND_REENTRY_MAX) return 0;
   int dsend_depth = g_arm.dsend ? g_arm.dsend->depth : 0;
   if (dsend_depth >= 64) return 0;
-  DsendFrame dsend_frame = { id, dsend_depth + 1, g_arm.dsend };
+  DsendFrame dsend_frame = { id, dsend_depth + 1, via, outer_copies ? outer_copies : &copies, g_arm.dsend };
   int dsend_view = view_push_dsend(&dsend_frame);
   int sym = argv[0], mo = sp_streq(nt_str(nt, id, "name"), "method");
   int t = ++g_tmp, recv = nt_ref(nt, id, "receiver"), sv_nargov = g_n_argov;
@@ -8001,6 +8018,17 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
     buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME"
                   " ? (sp_int)((sp_Time *)_t%d.v.p)->tv_sec"
                   " : (sp_int)(sp_raise_nomethod(sp_nomethod_msg(\"tv_sec\", _t%d)), 0); })",
+               tv, tv, tv, tv);
+    return 1;
+  }
+  /* Time#_dump off a boxed Time (its limit argument, as the typed arm's, is
+     not read) */
+  if (argc <= 1 && sp_streq(name, "_dump") && !user_defines_or_reads(c, name)) {
+    int tv = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
+    buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME"
+                  " ? sp_time_mdump((sp_Time *)_t%d.v.p)"
+                  " : (const char *)(sp_raise_nomethod(sp_nomethod_msg(\"_dump\", _t%d)), NULL); })",
                tv, tv, tv, tv);
     return 1;
   }
@@ -15040,9 +15068,25 @@ static void emit_builtin_new_arms_text(Compiler *c, const char *pre, const char 
     buf_printf(b, "case %d: ", builtin_class_id(bnew[k].name));
     /* a reopened builtin (`class String ... end`) names the class by its
        own class index, and the user-class arms skip it */
+    int emi = -1;
     for (int ci = 0; ci < c->nclasses; ci++)
-      if (is_builtin_reopen(c->classes[ci].name) && sp_streq(c->classes[ci].name, bnew[k].name))
+      if (is_builtin_reopen(c->classes[ci].name) && sp_streq(c->classes[ci].name, bnew[k].name)) {
         buf_printf(b, "case %d: ", ci);
+        if (emi < 0) emi = cplan_builtin_init_empty(c, ci);
+      }
+    /* (the program's empty initialize runs in place of the builtin's: the
+       empty value, once the arguments bind to its parameters, as the call
+       written on the class builds it) */
+    if (emi >= 0) {
+      int req = 0, tot = 0;
+      positional_arity(c, &c->scopes[emi], &req, &tot);
+      int max = c->scopes[emi].rest_idx >= 0 ? -1 : tot;
+      buf_printf(b, "{ %s", pre);
+      if (max < 0) buf_printf(b, "if ((%s) < %d) sp_raise_arity(%s, %d, -1, NULL); ", argc_txt, req, argc_txt, req);
+      else buf_printf(b, "if ((%s) < %d || (%s) > %d) sp_raise_arity(%s, %d, %d, NULL); ", argc_txt, req, argc_txt, max, argc_txt, req, max);
+      buf_printf(b, "_t%d = sp_builtin_class_new('%c', 0, NULL, NULL); } break; ", rt2, bnew[k].kind);
+      continue;
+    }
     buf_printf(b, "{ %s_t%d = sp_builtin_class_new('%c', %s, %s, %s); } break; ",
                pre, rt2, bnew[k].kind, argc_txt, argv_txt, blk);
   }
@@ -21079,8 +21123,9 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
       /* sp_float_pow raises loudly where CRuby would promote to a Complex
          (negative base, fractional exponent) instead of returning NaN */
       if (emit_float_op_nil_in_order(c, recv, argc > 0 ? argv[0] : -1, rt, "**", "sp_float_pow", "the receiver of a Float `**`", b)) return 1;
-      buf_puts(b, "sp_float_pow(");
-      if (rt == TY_INT) { buf_puts(b, "(double)("); emit_expr(c, recv, b); buf_puts(b, ")"); }
+      /* (an Integer base: sp_int_pow_float, CRuby's fix_pow) */
+      buf_puts(b, rt == TY_INT ? "sp_int_pow_float(" : "sp_float_pow(");
+      if (rt == TY_INT) { buf_puts(b, "(sp_int)("); emit_expr(c, recv, b); buf_puts(b, ")"); }
       else if (rt == TY_BIGINT) { buf_puts(b, "sp_bigint_to_double("); emit_expr(c, recv, b); buf_puts(b, ")"); }
       else emit_coerce(c, recv, TY_FLOAT, CO_HOLD, "the receiver of a Float `**`", b);
       buf_puts(b, ", ");
@@ -28018,10 +28063,11 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
   if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && merge_bang_self_boxed_hash(c, id) &&
       emit_merge_bang_blk_boxed(c, id, -1, b)) return 1;
   /* (a reopened Hash's boxed self, `self.default` or a bare `default`,
-     `transform_keys { }` or `merge!(o) { }`, takes the boxed hash's arms
-     below, as an explicit receiver does) */
+     `transform_keys { }`, `merge!(o) { }` or `store(k, v)`, takes the boxed
+     hash's arms below, as an explicit receiver does) */
   Scope *hsc = recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && rt == TY_POLY &&
-               (ty_poly_hash_face_name(name) || is_hash_merge_bang(name)) ? comp_scope_of(c, id) : NULL;
+               (ty_poly_hash_face_name(name) || is_hash_merge_bang(name) || (sp_streq(name, "store") && argc == 2))
+               ? comp_scope_of(c, id) : NULL;
   int hash_self = hsc && !hsc->is_cmethod && hsc->class_id >= 0 &&
                   hsc->class_id == comp_core_class(c, CORE_HASH);
   if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && !hash_self && emit_unrouted_gap(c, id, b)) return 1;
@@ -32981,7 +33027,7 @@ static int env_box_str_key_arg(Compiler *c, int id, const char *nm) {
   int pure = k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_ConstantReadNode ||
              k == NK_SymbolNode || k == NK_IntegerNode || k == NK_FloatNode || k == NK_NilNode ||
              k == NK_TrueNode || k == NK_FalseNode;
-  return pure && infer_type(c, a) != TY_STRING ? a : -1;
+  return pure && repr_of(c, a).as_ty != TY_STRING ? a : -1;
 }
 static int emit_call_env_box_read(Compiler *c, int id, Buf *b) {
   int rv = nt_ref(c->nt, id, "receiver");
@@ -36842,8 +36888,8 @@ void emit_exc_exception(Compiler *c, int recv, int arg, Buf *b) {
     }
     buf_printf(b, "sp_RbVal _t%d = ", mt); emit_boxed(c, arg, b);
     buf_printf(b, "; (_t%d.tag == SP_TAG_OBJ && _t%d.v.p == (void *)_t%d) ? _t%d : "
-                  "sp_exc_exception(_t%d, _t%d.tag == SP_TAG_NIL ? (&(\"\\xff\")[1]) : sp_exc_msg_given(sp_poly_to_s(_t%d))); })",
-               mt, mt, rv, rv, rv, mt, mt);
+                  "sp_exc_exception_poly(_t%d, _t%d); })",
+               mt, mt, rv, rv, rv, mt);
     return;
   }
   /* a message read from a variable holding the shared

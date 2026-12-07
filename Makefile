@@ -2071,6 +2071,10 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB)
 	grep -q 'sp_bigint_bit_length(' "$$tmp/bbl.c" && ! grep -q '__int_bit_length__[0-9]*(sp_Bigint \*' "$$tmp/bbl.c" || { echo "infer-test: FAIL (bit_length of a Bignum shifts the receiver in builtins/integer.rb's loop)"; ok=0; }; \
 	$(SPINEL) test/infer/ie_class_value_mixed_forward_order.rb --emit-types -o "$$tmp/iemf.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (ie_class_value_mixed_forward_order: --emit-types)"; ok=0; }; \
 	grep -q '"line":16,.*"kind":"SelfNode","type":"class","rbs":"Class"' "$$tmp/iemf.json" && grep -q '"line":31,.*"kind":"SelfNode","type":"class","rbs":"Class"' "$$tmp/iemf.json" || { echo "infer-test: FAIL (ie_class_value_target stopped before class-forward candidate after conflicting object targets)"; ok=0; }; \
+	for t in object_array_seed_alias_ewi object_array_seed_alias_each; do \
+	  $(SPINEL) test/$$t.rb -c --no-line-map -o "$$tmp/oasa.c" >/dev/null 2>&1 || { echo "infer-test: FAIL ($$t: -c)"; ok=0; continue; }; \
+	  grep -qE '^static [^(]*sp_FloatArray \* sp_Member_fit\(' "$$tmp/oasa.c" || { echo "infer-test: FAIL ($$t: an Array of objects from Array.new(0) { C.new } grouped with a Float Array its block reads boxed that Float Array)"; ok=0; }; \
+	done; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "infer-test: pass (2 of 2)"; else exit 1; fi
 

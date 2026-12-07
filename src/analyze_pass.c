@@ -2840,7 +2840,14 @@ static int join_container_alias_groups(Compiler *c) {
    with what it reads by construction; the walk's sets for it are wide (an
    iterator's receiver, zip's other operand) and would join tables with
    their rows: it joins no group) */
-#define CTR_JOINS_LV(lv) (!(lv)->rbs_seeded && !(lv)->is_block_param && (ty_is_array((lv)->type) || ty_is_hash((lv)->type)))
+/* (a local narrow_object_arrays narrowed to an Array of objects (oa_pin)
+   reads here as the general Array its writes re-derive, and
+   lv_keep_decisions puts the pin back only at the end of this pass. Its
+   Array of objects joins no group, as a `[]` seed's does not: joined as
+   the general Array, it made every site of a typed Array the walk put in
+   its group allocate the general Array, for good) */
+#define CTR_OA_HELD(lv) (ty_is_obj_array((lv)->oa_pin) && (lv)->type == TY_POLY_ARRAY)
+#define CTR_JOINS_LV(lv) (!(lv)->rbs_seeded && !(lv)->is_block_param && !CTR_OA_HELD(lv) && (ty_is_array((lv)->type) || ty_is_hash((lv)->type)))
   unsigned char *excl = sp_xcalloc((size_t)n, 1);
   for (int s = 0; s < ns; s++)
     for (int i = 0; i < c->scopes[s].nlocals; i++) {
@@ -2957,6 +2964,7 @@ static int join_container_alias_groups(Compiler *c) {
     changed = 1;
   }
 #undef CTR_JOINS_LV
+#undef CTR_OA_HELD
 #undef CTR_FIRST
   free(par); free(fam); free(ea); free(ka); free(va); free(aa); free(excl); free(gws); free(gwn);
   return changed;

@@ -6688,6 +6688,12 @@ sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
   SP_GC_ROOT_RBVAL(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p && strcmp(m, "reverse_each") != 0)
     return sp_orange_each_enum(v, strcmp(m, "each_entry") == 0 ? SPL("each_entry") : SPL("each"));
+  /* an Integer Range open at either end walks back as it is pulled
+     (sp_Enumerator_new_from_rev), where the member check refused a
+     beginless one and listing them an endless one */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p && strcmp(m, "reverse_each") == 0 &&
+      (((sp_Range *)v.v.p)->nobeg || ((sp_Range *)v.v.p)->noend))
+    return sp_Enumerator_new_from_rev(v);
   sp_RbVal s = sp_poly_enum_chk(v, m);
   sp_Enumerator *e = strcmp(m, "reverse_each") == 0 ? sp_Enumerator_new_from_rev(s) : sp_Enumerator_new_from(s);
   return sp_enum_src_size(e, v);
@@ -11401,6 +11407,21 @@ sp_Enumerator *sp_enum_step_labeled(sp_Enumerator *e, sp_RbVal src, const char *
 sp_Enumerator *sp_Enumerator_new_from_rev(sp_RbVal arr) {
   SP_GC_ROOT_RBVAL(arr);   /* published into the enumerator below, after several allocations */
   if (sp_poly_io_lines_p(arr)) return sp_io_each_enumerator((sp_File *)arr.v.p, SPL("reverse_each"));
+  /* an Integer Range walks back from its end: an endless one has none to
+     start from (CRuby's TypeError), and a beginless one walks down without
+     end, as it is pulled */
+  if (arr.tag == SP_TAG_OBJ && arr.cls_id == SP_BUILTIN_RANGE && arr.v.p) {
+    sp_Range *r = (sp_Range *)arr.v.p;
+    if (r->noend && !r->fe) sp_range_nil_begin_raise();
+    if (r->nobeg && !r->fe && (r->step == 0 || r->step == 1) && !(r->excl && r->last == INTPTR_MIN)) {
+      sp_endless_range_cap *cap = (sp_endless_range_cap *)sp_gc_alloc(sizeof *cap, NULL, NULL);
+      SP_GC_ROOT(cap);
+      cap->first = r->excl ? r->last - 1 : r->last; cap->step = -1;
+      sp_Enumerator *e = sp_Enumerator_new_gen(sp_endless_range_gen, cap, sp_box_float(INFINITY));
+      e->source = arr; e->meth = SPL("reverse_each");
+      return e;
+    }
+  }
   { sp_Enumerator *le = sp_range_long_enum(arr, 1); if (le) return le; }
   sp_PolyArray *items = sp_enum_items_from(arr);
   SP_GC_ROOT(items);
@@ -12200,6 +12221,10 @@ void sp_poly_iter_check(sp_RbVal v, const char *m) {
      TypeError, where the walk below started at the stored extreme */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p)
     sp_frange_iter_raise(*(sp_FloatRange *)v.v.p, 0);
+  /* reverse_each starts at the end: an endless Integer Range has none */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p && ((sp_Range *)v.v.p)->noend &&
+      !((sp_Range *)v.v.p)->fe && strcmp(m, "reverse_each") == 0)
+    sp_range_nil_begin_raise();
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p &&
       ((sp_Range *)v.v.p)->nobeg && sp_range_step(*(sp_Range *)v.v.p) > 0)
     sp_range_nil_begin_raise();

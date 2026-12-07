@@ -1,0 +1,1070 @@
+/* file.c -- the class methods of File on paths.
+
+   spinel's codegen calls a function of the runtime for each one
+   (emit_call_file_dir_time_arms of spinel). Fluxpinel calls the same functions
+   here. A path argument takes the protocol of sp_poly_arg_path: a String,
+   or an object with to_path or to_str (fx_hook_to_path).
+
+   File.open and File.new make a File (an IO of the runtime). With a block,
+   File.open closes it when the block ends. The methods of an open File
+   are the wrappers of the runtime, and the prelude writes the ones with a
+   block (IO#each_line and its kin). */
+
+#include "fluxpinel.h"
+#include <sys/stat.h>
+
+#define FX_IS(s) (!strcmp(name, (s)))
+
+static int fx_is_kwargs(sp_RbVal v) { return fx_is_hash(v) && v.v.p == L.kwhash; }
+static int64_t fx_utime_arg(sp_RbVal v, int32_t *nsec);
+
+/* The String of a keyword argument, or NULL when the call does not give
+   it. */
+static const char *fx_kwarg_str(sp_RbVal kw, const char *key, sp_RbVal *v) {
+  sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(kw);
+  sp_RbVal k = sp_box_sym(sp_sym_intern(key));
+  if (!sp_PolyPolyHash_has_key(h, k)) return NULL;
+  *v = sp_PolyPolyHash_get(h, k);
+  return v->tag == SP_TAG_NIL ? NULL : sp_poly_arg_str_chk(*v);
+}
+
+/* Each key of the keyword arguments is one of keys. */
+static int fx_kwargs_only(sp_RbVal kw, const char *const *keys) {
+  sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(kw);
+  for (sp_int i = 0; i < h->len; i++) {
+    sp_RbVal k = h->keys[h->order[i]];
+    int ok = 0;
+    for (int j = 0; k.tag == SP_TAG_SYM && keys[j]; j++)
+      if (!strcmp(sp_sym_to_s((sp_sym)k.v.i), keys[j])) ok = 1;
+    if (!ok) return 0;
+  }
+  return 1;
+}
+
+/* File.write(path, data[, offset]) and File.write(path, data, mode:,
+   perm:): the count of the bytes that it writes. */
+static int fx_file_write(int argc, sp_RbVal *argv, sp_RbVal *out) {
+  static const char *const keys[] = { "mode", "perm", NULL };
+  const char *path = sp_poly_arg_path(argv[0]);
+  SP_GC_ROOT_STR(path);
+  const char *data = sp_poly_to_s(argv[1]);
+  SP_GC_ROOT_STR(data);
+  if (argc == 2 || argv[2].tag == SP_TAG_NIL) { *out = sp_box_int(sp_file_write(path, data)); return 1; }
+  if (!fx_is_kwargs(argv[2])) {
+    *out = sp_box_int(sp_file_write_at(path, data, sp_poly_arg_int_chk(argv[2])));
+    return 1;
+  }
+  if (!fx_kwargs_only(argv[2], keys)) return 0;
+  sp_RbVal mv = sp_box_nil(), pv = sp_box_nil();
+  SP_GC_ROOT_RBVAL(mv);
+  SP_GC_ROOT_RBVAL(pv);
+  const char *mode = fx_kwarg_str(argv[2], "mode", &mv);
+  SP_GC_ROOT_STR(mode);
+  sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(argv[2]);
+  sp_RbVal pk = sp_box_sym(sp_sym_intern("perm"));
+  if (sp_PolyPolyHash_has_key(kw, pk)) {
+    pv = sp_PolyPolyHash_get(kw, pk);
+    sp_oint perm = sp_poly_arg_perm(pv);
+    sp_int n;
+    FX_UNLOCKED(n = sp_file_write_perm(path, data, mode ? mode : SPL("w"), perm));   /* an open of a FIFO waits */
+    *out = sp_box_int(n);
+  } else {
+    *out = sp_box_int(mode ? sp_file_write_mode(path, data, mode) : sp_file_write(path, data));
+  }
+  return 1;
+}
+
+/* File.read(path[, length[, offset]]): a nil length reads to the end. */
+static sp_RbVal fx_file_read(int bin, int argc, sp_RbVal *argv) {
+  const char *path = sp_poly_arg_path(argv[0]);
+  SP_GC_ROOT_STR(path);
+  const char *s;
+  if (argc == 1) {
+    s = sp_file_read(path);
+  } else {
+    sp_oint n = sp_poly_arg_perm(argv[1]);
+    s = argc == 3 ? sp_file_read_at_o(path, n, sp_poly_arg_int_chk(argv[2])) : sp_file_read_o(path, n);
+  }
+  return sp_box_str_new(bin ? sp_str_as_binary(s) : s);
+}
+
+/* File.delete(*paths): each path converts and is checked before the first
+   unlink, as CRuby converts them all first, and a conversion that changes
+   a String of another path does not change the path that was taken
+   (sp_file_delete_splat keeps a copy of each). Answers the count. */
+static sp_RbVal fx_file_delete(int argc, sp_RbVal *argv) {
+  sp_PolyArray *paths = sp_PolyArray_new();
+  SP_GC_ROOT(paths);
+  for (int i = 0; i < argc; i++) sp_PolyArray_push(paths, argv[i]);
+  return sp_box_int(sp_file_delete_splat(sp_box_poly_array(paths)));
+}
+
+/* The stat of an argument of File.identical?: a path, or an open IO,
+   which CRuby takes by its descriptor (fstat). The path /dev/fd/N named
+   the file on Linux, but on macOS its stat carries the device of the
+   fdesc filesystem, not the file's. Answers 0 for a path that is not
+   there, as a stat of it fails. */
+static int fx_identical_stat(sp_RbVal v, struct stat *st) {
+  if (fx_is_io(v)) return fstat((int)sp_poly_arg_int_chk(fx_send(v, "fileno", 0, NULL)), st) == 0;
+  const char *path = sp_poly_arg_path(v);
+  SP_GC_ROOT_STR(path);
+  return stat(path, st) == 0;
+}
+
+static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  if (FX_IS("join")) { *out = sp_box_str_new(sp_file_join_vals(argv, argc)); return 1; }
+  /* File.readlines(path[, sep[, limit]], chomp:): the lines as IO#readlines
+     reads them (sp_io_line_args) */
+  if (FX_IS("readlines") && argc >= 1) {
+    static const char *const keys[] = { "chomp", NULL };
+    int chomp = 0;
+    if (argc >= 2 && fx_is_kwargs(argv[argc - 1])) {
+      if (!fx_kwargs_only(argv[argc - 1], keys)) return 0;
+      chomp = sp_poly_truthy(sp_PolyPolyHash_get(sp_poly_as_poly_poly_hash(argv[argc - 1]),
+                                                 sp_box_sym(sp_sym_intern("chomp"))));
+      argc--;
+    }
+    sp_PolyArray *rest = sp_PolyArray_new();
+    SP_GC_ROOT(rest);
+    for (int i = 1; i < argc; i++) sp_PolyArray_push(rest, argv[i]);
+    const char *sep;
+    sp_int limit;
+    sp_io_line_args(rest, &sep, &limit, "readlines");
+    SP_GC_ROOT_STR(sep);
+    const char *path = sp_poly_arg_path(argv[0]);
+    SP_GC_ROOT_STR(path);
+    sp_File *f;
+    FX_UNLOCKED_ROOT(f = sp_File_open(path, SPL("r")), SP_GC_ROOT(f));   /* an open of a FIFO waits for its peer */
+    SP_GC_ROOT(f);
+    sp_StrArray *a = sp_StrArray_new();
+    SP_GC_ROOT(a);
+    for (const char *s;;) {
+      FX_UNLOCKED_ROOT(s = sp_File_gets_sep(f, sep, limit, chomp), SP_GC_ROOT_STR(s));
+      if (!s) break;
+      fx_strs_push(a, s);
+    }
+    sp_File_close(f);
+    *out = sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY);
+    return 1;
+  }
+  if (FX_IS("delete") || FX_IS("unlink")) { *out = fx_file_delete(argc, argv); return 1; }
+  if ((FX_IS("write") || FX_IS("binwrite")) && (argc == 2 || argc == 3)) return fx_file_write(argc, argv, out);
+  /* File.read(path[, length[, offset]], mode:, encoding:, ...): a binary
+     mode, or a BINARY encoding, reads as binread does; the other keywords
+     of the encoding do nothing (UTF-8 is the text) */
+  if ((FX_IS("read") || FX_IS("binread")) && argc >= 1 && argc <= 4) {
+    static const char *const keys[] = { "mode", "encoding", "external_encoding", "internal_encoding", "binmode",
+                                        NULL };
+    int bin = name[0] == 'b';
+    if (fx_is_kwargs(argv[argc - 1])) {
+      if (!fx_kwargs_only(argv[argc - 1], keys)) return 0;
+      sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(argv[argc - 1]);
+      sp_RbVal mode = sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("mode")));
+      sp_RbVal enc = sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("encoding")));
+      SP_GC_ROOT_RBVAL(mode);
+      SP_GC_ROOT_RBVAL(enc);
+      if (mode.tag != SP_TAG_NIL && strchr(sp_poly_arg_str_chk(mode), 'b')) bin = 1;
+      if (sp_poly_truthy(sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("binmode"))))) bin = 1;
+      if (enc.tag != SP_TAG_NIL) {
+        const char *e = fx_is_string(enc) ? sp_poly_arg_str_chk(enc) : sp_poly_to_s(enc);
+        if (!strncasecmp(e, "BINARY", 6) || !strncasecmp(e, "ASCII-8BIT", 10)) bin = 1;
+      }
+      argc--;
+    }
+    if (argc > 3) return 0;
+    *out = fx_file_read(bin, argc, argv);
+    return 1;
+  }
+  /* the class methods that change a file or the process, through the
+     runtime: umask, symlink and link, readlink, mkfifo, chmod and chown
+     over every path (the count), utime and lutime (a Time or seconds),
+     truncate */
+  if (FX_IS("umask") && argc <= 1) {
+    *out = sp_box_int(sp_file_umask(argc ? sp_poly_arg_int_chk(argv[0]) : 0, argc));
+    return 1;
+  }
+  /* File.identical?(a, b): the same file by the device and inode, through
+     the links, as the runtime's sp_file_identical compares two paths;
+     File.fnmatch(pat, path, flags): the runtime matches by CRuby's rules
+     (sp_file_fnmatch); the flags are the FNM_ constants of the runtime */
+  if (FX_IS("identical?")) {
+    if (argc != 2) fx_arity_error(argc, 2, 0, 0);
+    struct stat sa, sb;
+    *out = sp_box_bool(fx_identical_stat(argv[0], &sa) && fx_identical_stat(argv[1], &sb) &&
+                       sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino);
+    return 1;
+  }
+  if (FX_IS("fnmatch") || FX_IS("fnmatch?")) {
+    if (argc < 2 || argc > 3) fx_arity_error(argc, 2, 1, 0);
+    const char *pat = sp_poly_arg_str_chk(argv[0]);
+    SP_GC_ROOT_STR(pat);
+    const char *path = sp_poly_arg_path(argv[1]);
+    SP_GC_ROOT_STR(path);
+    *out = sp_box_bool(sp_file_fnmatch(pat, path, argc == 3 ? sp_poly_arg_int_chk(argv[2]) : 0));
+    return 1;
+  }
+  if ((FX_IS("symlink") || FX_IS("link")) && argc == 2) {
+    const char *from = sp_poly_arg_path(argv[0]);
+    SP_GC_ROOT_STR(from);
+    const char *to = sp_poly_arg_path(argv[1]);
+    SP_GC_ROOT_STR(to);
+    *out = sp_box_int(name[0] == 's' ? sp_file_do_symlink(from, to) : sp_file_do_link(from, to));
+    return 1;
+  }
+  if ((FX_IS("readlink") || FX_IS("mkfifo")) && argc >= 1 && argc <= (FX_IS("mkfifo") ? 2 : 1)) {
+    const char *path = sp_poly_arg_path(argv[0]);
+    SP_GC_ROOT_STR(path);
+    if (FX_IS("readlink")) *out = sp_box_str_new(sp_file_readlink(path));
+    else *out = sp_box_int(sp_file_mkfifo(path, argc == 2 ? sp_poly_arg_int_chk(argv[1]) : 0666));
+    return 1;
+  }
+  if ((FX_IS("chmod") && argc >= 2) || (FX_IS("chown") && argc >= 3)) {
+    int np = FX_IS("chmod") ? 1 : 2;
+    sp_int a = argv[0].tag == SP_TAG_NIL ? -1 : sp_poly_arg_int_chk(argv[0]);
+    sp_int b = np == 2 && argv[1].tag != SP_TAG_NIL ? sp_poly_arg_int_chk(argv[1]) : -1;
+    for (int i = np; i < argc; i++) {
+      const char *path = sp_poly_arg_path(argv[i]);
+      SP_GC_ROOT_STR(path);
+      if (np == 1) sp_file_chmod(a, path);
+      else sp_file_chown(path, a, b);
+    }
+    *out = sp_box_int(argc - np);
+    return 1;
+  }
+  if ((FX_IS("utime") || FX_IS("lutime")) && argc >= 3) {
+    int32_t an = 0, mn = 0;
+    int64_t as = fx_utime_arg(argv[0], &an), ms = fx_utime_arg(argv[1], &mn);
+    for (int i = 2; i < argc; i++) {
+      const char *path = sp_poly_arg_path(argv[i]);
+      SP_GC_ROOT_STR(path);
+      if (name[0] == 'l') sp_file_lutime_ns(as, an, ms, mn, path);
+      else sp_file_utime_ns(as, an, ms, mn, path);
+    }
+    *out = sp_box_int(argc - 2);
+    return 1;
+  }
+  if (FX_IS("truncate") && argc == 2) {
+    const char *path = sp_poly_arg_path(argv[0]);
+    SP_GC_ROOT_STR(path);
+    *out = sp_box_int(sp_file_truncate(path, sp_poly_arg_int_chk(argv[1])));
+    return 1;
+  }
+  static const char *const one[] = { "exist?", "directory?", "file?", "symlink?", "size", "basename", "dirname",
+                                     "extname", "readable?", "writable?", "executable?", "mtime", "atime", "ctime",
+                                     "path", "stat", "lstat", "ftype", "chardev?", "blockdev?", "pipe?", "socket?",
+                                     NULL };
+  int is_one = 0;
+  for (int i = 0; argc == 1 && one[i]; i++)
+    if (FX_IS(one[i])) is_one = 1;
+  if (is_one) {
+    const char *path = sp_poly_arg_path(argv[0]);
+    SP_GC_ROOT_STR(path);
+    if (FX_IS("exist?")) { *out = sp_box_bool(sp_file_exist(path)); return 1; }
+    if (FX_IS("directory?")) { *out = sp_box_bool(sp_file_directory(path)); return 1; }
+    /* the kind of the file, by its mode, as CRuby's predicates answer it: a
+       device, a FIFO and a socket are no file; a missing path is none */
+    if (FX_IS("file?") || FX_IS("chardev?") || FX_IS("blockdev?") || FX_IS("pipe?") || FX_IS("socket?")) {
+      struct stat st;
+      int ok = stat(path, &st) == 0;
+      mode_t m = ok ? st.st_mode : 0;
+      *out = sp_box_bool(ok && (FX_IS("file?") ? S_ISREG(m) : FX_IS("chardev?") ? S_ISCHR(m) : FX_IS("blockdev?") ? S_ISBLK(m)
+                                                : FX_IS("pipe?") ? S_ISFIFO(m) : S_ISSOCK(m)));
+      return 1;
+    }
+    if (FX_IS("symlink?")) { *out = sp_box_bool(sp_file_symlink(path)); return 1; }
+    if (FX_IS("ftype")) { *out = sp_box_str_new(sp_file_ftype(path)); return 1; }
+    if (FX_IS("size")) { *out = sp_box_int(sp_file_size(path)); return 1; }
+    if (FX_IS("basename")) { *out = sp_box_str_new(sp_file_basename(path)); return 1; }
+    if (FX_IS("dirname")) { *out = sp_box_str_new(sp_file_dirname(path)); return 1; }
+    if (FX_IS("extname")) { *out = sp_box_str_new(sp_file_extname(path)); return 1; }
+    /* File.path: the path of a String or of a value with to_path, as a new String */
+    if (FX_IS("path")) { *out = sp_box_str_new(sp_str_dup(path)); return 1; }
+    /* the times of a stat of the path (Errno::ENOENT for no file) */
+    if (FX_IS("mtime")) { *out = sp_box_timev(sp_filev_mtime(path)); return 1; }
+    if (FX_IS("atime")) { *out = sp_box_timev(sp_filev_atime(path)); return 1; }
+    if (FX_IS("ctime")) { *out = sp_box_timev(sp_filev_ctime(path)); return 1; }
+    /* File.stat and File.lstat: a handle of the runtime whose readers are
+       in fx_stat_core (global.c) */
+    if (FX_IS("stat")) { *out = sp_box_obj(sp_file_stat_handle(path), SP_BUILTIN_IO); return 1; }
+    if (FX_IS("lstat")) { *out = sp_box_obj(sp_file_lstat_handle(path), SP_BUILTIN_IO); return 1; }
+    /* the access of the process, as CRuby asks with access(2) */
+    int mode = name[0] == 'r' ? R_OK : name[0] == 'w' ? W_OK : X_OK;
+    *out = sp_box_bool(access(path, mode) == 0);
+    return 1;
+  }
+  /* File.rename(from, to): 0, or the Errno of rename(2) */
+  if (FX_IS("rename")) {
+    if (argc != 2) fx_arity_error(argc, 2, 0, 0);
+    const char *from = sp_poly_arg_path(argv[0]);
+    SP_GC_ROOT_STR(from);
+    sp_file_rename(from, sp_poly_arg_path(argv[1]));
+    *out = sp_box_int(0);
+    return 1;
+  }
+  if (FX_IS("basename") && argc == 2) {
+    const char *path = sp_poly_arg_path(argv[0]);
+    SP_GC_ROOT_STR(path);
+    *out = sp_box_str_new(sp_file_basename2(path, sp_poly_arg_str_chk(argv[1])));
+    return 1;
+  }
+  if ((FX_IS("expand_path") || FX_IS("absolute_path")) && (argc == 1 || argc == 2)) {
+    const char *path = sp_poly_arg_path(argv[0]);
+    SP_GC_ROOT_STR(path);
+    *out = sp_box_str_new(sp_file_expand_path(path, argc == 2 ? sp_poly_arg_path(argv[1]) : NULL));
+    return 1;
+  }
+  if (FX_IS("absolute_path?") && argc == 1) {
+    *out = sp_box_bool(sp_file_absolute_path_p(sp_poly_arg_path(argv[0])));
+    return 1;
+  }
+  /* File.realpath(path, dir) and File.realdirpath: the path with the links
+     and the dots resolved (the runtime, lib/sp_cold.c), a relative one
+     from dir; realdirpath lets the last part be missing */
+  if ((FX_IS("realpath") || FX_IS("realdirpath")) && (argc == 1 || argc == 2)) {
+    extern const char *sp_file_realdirpath(const char *path);
+    const char *path = sp_poly_arg_path(argv[0]);
+    SP_GC_ROOT_STR(path);
+    if (argc == 2 && argv[1].tag != SP_TAG_NIL && !sp_file_absolute_path_p(path)) {
+      const char *dir = sp_poly_arg_path(argv[1]);
+      SP_GC_ROOT_STR(dir);
+      path = sp_sprintf("%s/%s", dir, path);
+    }
+    *out = sp_box_str_new(name[4] == 'p' ? sp_file_realpath(path) : sp_file_realdirpath(path));
+    return 1;
+  }
+  return 0;
+}
+
+/* File.open(path[, mode[, perm]]) and File.new: mode is a String, an
+   Integer of flags or nil, and the keywords mode: and perm: can give
+   them. The keywords of the encoding go to the handle as set_encoding
+   takes them (fx_io_encoding_kw): the runtime converts nothing, and
+   external_encoding answers the choice. Answers NULL for a keyword that
+   this does not take. */
+static void fx_io_encoding_kw(sp_File *f, sp_RbVal kw);
+static sp_File *fx_file_open(int argc, sp_RbVal *argv) {
+  static const char *const keys[] = { "mode", "perm", "encoding", "external_encoding", "internal_encoding",
+                                       "binmode", "textmode", NULL };
+  sp_RbVal kw = sp_box_nil();
+  SP_GC_ROOT_RBVAL(kw);
+  if (argc >= 2 && fx_is_kwargs(argv[argc - 1])) {
+    kw = argv[--argc];
+    if (!fx_kwargs_only(kw, keys)) return NULL;
+  }
+  const char *path = sp_poly_arg_path(argv[0]);
+  SP_GC_ROOT_STR(path);
+  sp_RbVal mode = argc >= 2 ? argv[1] : sp_box_nil(), perm = argc >= 3 ? argv[2] : sp_box_nil();
+  if (kw.tag != SP_TAG_NIL) {
+    sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(kw);
+    sp_RbVal km = sp_box_sym(sp_sym_intern("mode")), kp = sp_box_sym(sp_sym_intern("perm"));
+    if (sp_PolyPolyHash_has_key(h, km)) mode = sp_PolyPolyHash_get(h, km);
+    if (sp_PolyPolyHash_has_key(h, kp)) perm = sp_PolyPolyHash_get(h, kp);
+  }
+  sp_oint p = sp_poly_arg_perm(perm);
+  sp_File *f;
+  FX_UNLOCKED_ROOT(f = sp_File_open_val(path, mode, p), SP_GC_ROOT(f));   /* an open of a FIFO waits for its peer */
+  if (f && kw.tag != SP_TAG_NIL) fx_io_encoding_kw(f, kw);
+  return f;
+}
+
+/* File.open with a block: the block takes the File, and the File closes
+   when the block ends, also by a raise or a jump. Answers the value of the
+   block. */
+static sp_RbVal fx_file_with(sp_File *f, const FxBlock *blk) {
+  SP_GC_SAVE();
+  SP_GC_ROOT(f);
+  sp_RbVal v = sp_box_nil(), io = sp_box_obj(f, SP_BUILTIN_IO);
+  SP_GC_ROOT_RBVAL(v);
+  SP_GC_ROOT_RBVAL(io);
+  const int depth = fx_fs()->depth;
+  FX_TRY_PUSH();
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    v = fx_y1(blk, io);
+    sp_exc_top--;
+  } else {
+    FX_TRY_LANDED(depth);
+    if (!sp_File_closed_p(f)) sp_File_close(f);
+    /* a throw or a proc return goes on to its target */
+    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+    fx_reraise(fx_caught());
+  }
+  if (!sp_File_closed_p(f)) sp_File_close(f);
+  return v;
+}
+
+/* File.foreach(path[, sep[, limit]]) and IO.foreach with a block: each
+   line of the file, read as it goes. The separator and the limit read as
+   CRuby reads them (sp_io_line_args), and chomp: takes off the separator.
+   mode: opens the file in that mode, and the keywords of the encoding do
+   nothing. */
+static int fx_file_foreach(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  static const char *const keys[] = { "chomp", "mode", "encoding", "external_encoding", "internal_encoding",
+                                      NULL };
+  int chomp = 0;
+  sp_RbVal mode = sp_box_nil();
+  if (argc >= 2 && fx_is_kwargs(argv[argc - 1])) {
+    if (!fx_kwargs_only(argv[argc - 1], keys)) return 0;
+    sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(argv[argc - 1]);
+    sp_RbVal kc = sp_box_sym(sp_sym_intern("chomp")), km = sp_box_sym(sp_sym_intern("mode"));
+    chomp = sp_PolyPolyHash_has_key(h, kc) && sp_poly_truthy(sp_PolyPolyHash_get(h, kc));
+    if (sp_PolyPolyHash_has_key(h, km)) mode = sp_PolyPolyHash_get(h, km);
+    argc--;
+  }
+  if (argc < 1) return 0;
+  SP_GC_ROOT_RBVAL(mode);
+  sp_PolyArray *rest = sp_PolyArray_new();
+  SP_GC_ROOT(rest);
+  for (int i = 1; i < argc; i++) sp_PolyArray_push(rest, argv[i]);
+  const char *sep;
+  sp_int limit;
+  sp_io_line_args(rest, &sep, &limit, "foreach");
+  SP_GC_ROOT_STR(sep);
+  const char *path = sp_poly_arg_path(argv[0]);
+  SP_GC_ROOT_STR(path);
+  sp_File *f;
+  FX_UNLOCKED_ROOT(f = sp_File_open_val(path, mode, sp_oint_nil()), SP_GC_ROOT(f));   /* an open of a FIFO waits for its peer */
+  SP_GC_SAVE();
+  SP_GC_ROOT(f);
+  sp_RbVal line = sp_box_nil();
+  SP_GC_ROOT_RBVAL(line);
+  const int depth = fx_fs()->depth;
+  FX_TRY_PUSH();
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    for (const char *s;;) {
+      FX_UNLOCKED_ROOT(s = sp_File_gets_sep(f, sep, limit, chomp), SP_GC_ROOT_STR(s));
+      if (!s) break;
+      line = sp_box_str_new(s);
+      fx_y1(blk, line);
+      if (L.ctl != FX_CTL_NONE) break;
+    }
+    sp_exc_top--;
+  } else {
+    FX_TRY_LANDED(depth);
+    sp_File_close(f);
+    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+    fx_reraise(fx_caught());
+  }
+  sp_File_close(f);
+  *out = sp_box_nil();
+  return 1;
+}
+
+/* IO.pipe with a block: the block takes the reader and the writer, and
+   both close when the block ends, also by a raise or a jump. */
+static sp_RbVal fx_io_pipe_with(const FxBlock *blk) {
+  SP_GC_SAVE();
+  sp_PolyArray *ends = sp_io_pipe();
+  SP_GC_ROOT(ends);
+  sp_RbVal v = sp_box_nil();
+  SP_GC_ROOT_RBVAL(v);
+  const int depth = fx_fs()->depth;
+  FX_TRY_PUSH();
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    v = fx_yield(blk, 2, ends->data);
+    sp_exc_top--;
+  } else {
+    FX_TRY_LANDED(depth);
+    for (int i = 0; i < 2; i++)
+      if (!sp_File_closed_p((sp_File *)ends->data[i].v.p)) sp_File_close((sp_File *)ends->data[i].v.p);
+    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+    fx_reraise(fx_caught());
+  }
+  for (int i = 0; i < 2; i++)
+    if (!sp_File_closed_p((sp_File *)ends->data[i].v.p)) sp_File_close((sp_File *)ends->data[i].v.p);
+  return v;
+}
+
+/* Whether v names a path for IO.copy_stream: a String, or an object with
+   to_path, as CRuby asks. */
+static int fx_copy_path(sp_RbVal v) {
+  return fx_is_string(v) || (!fx_is_io(v) && fx_builtin_responds(v, "to_path")) ||
+         (fx_is_fx_object(v) && fx_find_method(fx_lookup_class(v), sp_sym_intern("to_path")));
+}
+
+/* IO.copy_stream(src, dst): each side is a path, an IO, or an object that
+   reads or writes (a StringIO). Two paths take sp_io_copy_stream of the
+   runtime. Else the copy reads the rest of the source and writes it to
+   the destination. Answers the count of the bytes. */
+static sp_int fx_io_copy_stream(sp_RbVal src, sp_RbVal dst) {
+  SP_GC_ROOT_RBVAL(src);
+  SP_GC_ROOT_RBVAL(dst);
+  int spath = fx_copy_path(src), dpath = fx_copy_path(dst);
+  if (spath && dpath) {
+    const char *s = sp_poly_arg_path(src);
+    SP_GC_ROOT_STR(s);
+    const char *d = sp_poly_arg_path(dst);
+    SP_GC_ROOT_STR(d);
+    sp_int n;
+    FX_UNLOCKED(n = sp_io_copy_stream(s, d));
+    return n;
+  }
+  sp_RbVal data = sp_box_nil();
+  SP_GC_ROOT_RBVAL(data);
+  if (spath) {
+    const char *path = sp_poly_arg_path(src);
+    SP_GC_ROOT_STR(path);
+    sp_File *in;
+    FX_UNLOCKED_ROOT(in = sp_File_open(path, "rb"), SP_GC_ROOT(in));   /* an open of a FIFO waits for its peer */
+    SP_GC_ROOT(in);
+    const char *s;
+    FX_UNLOCKED_ROOT(s = sp_File_read(in), SP_GC_ROOT_STR(s));
+    sp_File_close(in);
+    data = s ? sp_box_str_new(s) : sp_box_nil();
+  } else if (fx_is_io(src)) {
+    const char *s;
+    FX_UNLOCKED_ROOT(s = sp_File_read((sp_File *)src.v.p), SP_GC_ROOT_STR(s));
+    data = s ? sp_box_str_new(s) : sp_box_nil();
+  } else {
+    data = fx_send(src, "read", 0, NULL);
+  }
+  if (data.tag == SP_TAG_NIL) return 0;
+  sp_int n = (sp_int)sp_str_byte_len(sp_poly_arg_str_chk(data));
+  if (dpath) {
+    const char *path = sp_poly_arg_path(dst);
+    SP_GC_ROOT_STR(path);
+    sp_File *out;
+    FX_UNLOCKED_ROOT(out = sp_File_open(path, "wb"), SP_GC_ROOT(out));
+    SP_GC_ROOT(out);
+    FX_UNLOCKED(sp_File_write_poly(out, data));
+    sp_File_close(out);
+  } else if (fx_is_io(dst)) {
+    FX_UNLOCKED(sp_File_write_poly((sp_File *)dst.v.p, data));
+  } else {
+    fx_send(dst, "write", 1, &data);
+  }
+  return n;
+}
+
+/* A class method of File on paths, or one that opens a File. Answers 1
+   and sets *out when it handles the call. */
+/* Dir.glob(pattern | [patterns], base:, flags:, sort:) { } and
+   Dir[pattern, ...]: the matches of each pattern, in order, through the
+   glob of the runtime (sp_dir_glob_keywords, which takes the keywords).
+   With a block, each match goes to it and the answer is nil. */
+static int fx_dir_glob(const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  int kw = argc > 0 && fx_is_kwargs(argv[argc - 1]);
+  /* Dir.glob(pattern, flags): the flags as a second argument, which the
+     runtime converts as it does flags: (a Float truncates, any other
+     non-Integer is TypeError) */
+  int pos_flags = FX_IS("glob") && argc - kw == 2;
+  if (FX_IS("[]") ? kw || argc < 1 : argc - kw != 1 + pos_flags) return 0;
+  static const char *const keys[] = { "base", "flags", "sort", NULL };
+  sp_RbVal base = sp_box_nil(), flags = pos_flags ? argv[1] : sp_box_nil(), sort = sp_box_nil();
+  int fg = pos_flags, sg = 0;
+  if (pos_flags) { argv[1] = argv[argc - 1]; argc--; }
+  if (kw) {
+    if (!fx_kwargs_only(argv[argc - 1], keys)) return 0;
+    sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(argv[argc - 1]);
+    sp_RbVal kb = sp_box_sym(sp_sym_intern("base")), kf = sp_box_sym(sp_sym_intern("flags"));
+    sp_RbVal ks = sp_box_sym(sp_sym_intern("sort"));
+    if (sp_PolyPolyHash_has_key(h, kb)) base = sp_PolyPolyHash_get(h, kb);
+    if (sp_PolyPolyHash_has_key(h, kf)) { fg = 1; flags = sp_PolyPolyHash_get(h, kf); }
+    if ((sg = sp_PolyPolyHash_has_key(h, ks))) sort = sp_PolyPolyHash_get(h, ks);
+    argc--;
+  }
+  SP_GC_ROOT_RBVAL(base);
+  SP_GC_ROOT_RBVAL(flags);
+  SP_GC_ROOT_RBVAL(sort);
+  /* the patterns: the arguments of Dir[], or the one argument of glob,
+     which can be an Array */
+  sp_RbVal pats = argc == 1 && fx_is_array(argv[0]) ? argv[0] : sp_box_nil();
+  SP_GC_ROOT_RBVAL(pats);
+  sp_int n = pats.tag == SP_TAG_NIL ? argc : sp_poly_length(pats);
+  sp_StrArray *a = sp_StrArray_new();
+  SP_GC_ROOT(a);
+  for (sp_int i = 0; i < n; i++) {
+    sp_RbVal p = pats.tag == SP_TAG_NIL ? argv[i] : sp_poly_arr_get(pats, i);
+    sp_StrArray *one = sp_dir_glob_keywords(p, base, flags, fg, sort, sg);
+    SP_GC_ROOT(one);
+    for (sp_int j = 0; one && j < one->len; j++) fx_strs_push(a, sp_StrArray_get(one, j));
+  }
+  if (!blk) { *out = sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY); return 1; }
+  for (sp_int i = 0; i < a->len; i++) {
+    fx_y1(blk, sp_box_str_new(sp_str_dup(sp_StrArray_get(a, i))));
+    if (L.ctl != FX_CTL_NONE) break;
+  }
+  *out = sp_box_nil();
+  return 1;
+}
+
+/* A time of File.utime: a Time's seconds and nanoseconds, or a number of
+   seconds (a Float or a Rational carries a fraction). */
+static int64_t fx_utime_arg(sp_RbVal v, int32_t *nsec) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && v.v.p) {
+    const sp_Time *t = (const sp_Time *)v.v.p;
+    *nsec = t->tv_nsec;
+    return t->tv_sec;
+  }
+  return sp_poly_time_sec_split(v, nsec);
+}
+
+/* A Dir handle as a value: nil for none. */
+static sp_RbVal fx_dir_box(sp_Dir *d) { return sp_box_nullable_obj((void *)d, SP_BUILTIN_DIR); }
+
+/* Dir.open with a block: the block takes the Dir, which closes when the
+   block ends, also by a raise or a jump. Answers the value of the block. */
+static sp_RbVal fx_dir_with(sp_Dir *d, const FxBlock *blk) {
+  SP_GC_SAVE();
+  SP_GC_ROOT(d);
+  sp_RbVal v = sp_box_nil(), dir = fx_dir_box(d);
+  SP_GC_ROOT_RBVAL(v);
+  SP_GC_ROOT_RBVAL(dir);
+  const int depth = fx_fs()->depth;
+  FX_TRY_PUSH();
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    v = fx_y1(blk, dir);
+    sp_exc_top--;
+  } else {
+    FX_TRY_LANDED(depth);
+    if (d->dp) sp_Dir_close(d);
+    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+    fx_reraise(fx_caught());
+  }
+  if (d->dp) sp_Dir_close(d);
+  return v;
+}
+
+/* Dir.chdir(path) with a block: the block runs in the directory, which
+   takes the path as its argument, and the working directory comes back
+   when the block ends, also by a raise or a jump. Answers the value of the
+   block. */
+static sp_RbVal fx_dir_chdir_with(const char *path, const FxBlock *blk) {
+  SP_GC_SAVE();
+  const char *back = sp_dir_pwd();
+  SP_GC_ROOT_STR(back);
+  sp_RbVal v = sp_box_nil(), arg = sp_box_str_new(sp_str_dup(path));
+  SP_GC_ROOT_RBVAL(v);
+  SP_GC_ROOT_RBVAL(arg);
+  sp_dir_chdir0(path);
+  const int depth = fx_fs()->depth;
+  FX_TRY_PUSH();
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    v = fx_y1(blk, arg);
+    sp_exc_top--;
+  } else {
+    FX_TRY_LANDED(depth);
+    sp_dir_chdir(back);
+    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+    fx_reraise(fx_caught());
+  }
+  sp_dir_chdir(back);
+  return v;
+}
+
+/* The methods of a Dir handle, as the runtime has them: read, the lists,
+   the position, the path, close, dup, and each with a block; the methods
+   of Enumerable go over the entries. */
+static int fx_dir_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_DIR || !r.v.p) return 0;
+  sp_Dir *d = (sp_Dir *)r.v.p;
+  SP_GC_ROOT(d);
+  int each = FX_IS("each") || FX_IS("each_entry") || FX_IS("each_child");
+  if (blk && each && argc == 0) {
+    const char *s = NULL;
+    SP_GC_ROOT_STR(s);
+    int children = name[5] == 'c';
+    /* from the first entry, wherever a read left the stream, as CRuby's
+       each rewinds first */
+    sp_Dir_rewind(d);
+    while ((s = sp_Dir_read(d)) != NULL) {
+      if (children && (!strcmp(s, ".") || !strcmp(s, ".."))) continue;
+      fx_y1(blk, sp_box_str_new(s));
+      if (L.ctl != FX_CTL_NONE) break;
+    }
+    *out = r;
+    return 1;
+  }
+  if (!blk && argc == 0) {
+    if (FX_IS("read")) {
+      const char *s = sp_Dir_read(d);
+      *out = s ? sp_box_str_new(s) : sp_box_nil();
+      return 1;
+    }
+    /* a new String each time, as CRuby answers it; nil for a Dir of for_fd */
+    if (FX_IS("path") || FX_IS("to_path")) {
+      const char *s = sp_Dir_path_copy(d);
+      *out = s ? sp_box_str_new(s) : sp_box_nil();
+      return 1;
+    }
+    if (FX_IS("inspect")) {
+      const char *p = sp_Dir_path(d);
+      *out = sp_box_str_new(sp_sprintf("#<Dir:%s>", p ? p : ""));
+      return 1;
+    }
+    if (FX_IS("to_s")) { *out = sp_box_str_new(sp_Dir_to_s(d)); return 1; }
+    if (FX_IS("close")) { *out = sp_Dir_close(d); return 1; }
+    if (FX_IS("rewind")) { sp_Dir_rewind(d); *out = r; return 1; }
+    if (FX_IS("tell") || FX_IS("pos")) { *out = sp_box_int(sp_Dir_tell(d)); return 1; }
+    if (FX_IS("fileno")) { *out = sp_box_int(sp_Dir_fileno(d)); return 1; }
+    if (FX_IS("children") || FX_IS("entries")) {
+      *out = sp_box_nullable_obj((void *)sp_Dir_entries_h(d, name[0] == 'c'), SP_BUILTIN_STR_ARRAY);
+      return 1;
+    }
+    if (FX_IS("dup") || FX_IS("clone")) { *out = fx_dir_box(sp_dir_dup_handle(d)); return 1; }
+    if (each) {
+      sp_RbVal items = sp_box_nullable_obj((void *)sp_Dir_entries_h(d, name[5] == 'c'), SP_BUILTIN_STR_ARRAY);
+      SP_GC_ROOT_RBVAL(items);
+      *out = sp_box_obj(sp_Enumerator_new_from_items(sp_poly_to_poly_array(items)), SP_BUILTIN_ENUMERATOR);
+      return 1;
+    }
+  }
+  if (!blk && argc == 1 && FX_IS("seek")) { sp_Dir_seek(d, sp_poly_arg_int_chk(argv[0])); *out = r; return 1; }
+  if (!blk && argc == 1 && FX_IS("pos=")) { sp_Dir_seek(d, sp_poly_arg_int_chk(argv[0])); *out = argv[0]; return 1; }
+  /* count, include?, map, sort and the other methods of Enumerable: over
+     the entries, from the start, as the runtime's count and include? read
+     them */
+  if (fx_enumerable_name(name)) {
+    sp_RbVal items = sp_box_nullable_obj((void *)sp_Dir_entries_h(d, 0), SP_BUILTIN_STR_ARRAY);
+    SP_GC_ROOT_RBVAL(items);
+    *out = fx_send_b(items, name, argc, argv, blk);
+    return 1;
+  }
+  return 0;
+}
+
+/* The class methods of Dir on paths, through the runtime: the lists
+   (children, entries, glob), the tests (exist?, empty?) and mkdir, rmdir
+   and chdir; new, open and for_fd answer a handle. each_child and foreach
+   yield the names, or answer an Enumerator over them. */
+static int fx_dir_class(const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (FX_IS("glob") || FX_IS("[]")) return fx_dir_glob(name, argc, argv, blk, out);
+  if (argc == 0 && !blk) {
+    if (FX_IS("pwd") || FX_IS("getwd")) { *out = sp_box_str_new(sp_dir_pwd()); return 1; }
+    if (FX_IS("home")) { *out = sp_box_str_new(sp_dir_home()); return 1; }
+    /* Dir.chdir with no path: the home directory */
+    if (FX_IS("chdir")) { *out = sp_box_int(sp_dir_chdir(sp_dir_home())); return 1; }
+    return 0;
+  }
+  if (argc == 1 && !blk && (FX_IS("for_fd") || FX_IS("fchdir"))) {
+    sp_int fd = sp_poly_arg_int_chk(argv[0]);
+    *out = name[1] == 'o' ? fx_dir_box(sp_Dir_for_fd(fd)) : sp_box_int(sp_Dir_fchdir(fd));
+    return 1;
+  }
+  /* the lists take encoding: (nil, an Encoding or a name), as the runtime
+     reads it */
+  static const char *const enc_keys[] = { "encoding", NULL };
+  sp_RbVal enc = sp_box_nil();
+  int has_enc = 0;
+  int each = FX_IS("each_child") || FX_IS("foreach");
+  if (argc == 2 && (each || FX_IS("children") || FX_IS("entries")) && fx_is_kwargs(argv[1]) &&
+      fx_kwargs_only(argv[1], enc_keys)) {
+    has_enc = 1;
+    enc = sp_PolyPolyHash_get(sp_poly_as_poly_poly_hash(argv[1]), sp_box_sym(sp_sym_intern("encoding")));
+    argc--;
+  }
+  SP_GC_ROOT_RBVAL(enc);
+  if (argc < 1 || argc > 2 || (argc == 2 && !FX_IS("mkdir"))) return 0;
+  if (blk && !each && !FX_IS("open") && !FX_IS("chdir")) return 0;
+  const char *path = sp_poly_arg_path(argv[0]);
+  SP_GC_ROOT_STR(path);
+  /* Dir.new and Dir.open: a handle; open with a block closes it after */
+  if (FX_IS("new") || FX_IS("open")) {
+    sp_Dir *d = sp_Dir_new(path);
+    SP_GC_ROOT(d);
+    *out = blk ? fx_dir_with(d, blk) : fx_dir_box(d);
+    return 1;
+  }
+  if (FX_IS("chdir") && blk) { *out = fx_dir_chdir_with(path, blk); return 1; }
+  if (FX_IS("exist?")) { *out = sp_box_bool(sp_file_directory(path)); return 1; }
+  if (FX_IS("empty?")) { *out = sp_box_bool(sp_dir_empty(path)); return 1; }
+  if (FX_IS("home")) { *out = sp_box_str_new(sp_dir_home_user(path)); return 1; }
+  if (FX_IS("mkdir")) {
+    *out = sp_box_int(argc == 2 ? sp_dir_mkdir_mode(path, sp_poly_arg_int_chk(argv[1])) : sp_dir_mkdir(path));
+    return 1;
+  }
+  if (FX_IS("rmdir") || FX_IS("delete") || FX_IS("unlink")) { *out = sp_box_int(sp_dir_rmdir(path)); return 1; }
+  if (FX_IS("chdir")) { *out = sp_box_int(sp_dir_chdir(path)); return 1; }
+  if (!FX_IS("children") && !FX_IS("entries") && !each) return 0;
+  int children = FX_IS("children") || FX_IS("each_child");
+  sp_StrArray *a = has_enc ? sp_dir_entries_enc(path, children, enc)
+                   : children ? sp_dir_children(path) : sp_dir_entries(path);
+  SP_GC_ROOT(a);
+  sp_RbVal list = sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY);
+  SP_GC_ROOT_RBVAL(list);
+  if (!each) { *out = list; return 1; }
+  if (!blk) {
+    *out = sp_box_obj(sp_Enumerator_new_from_items(sp_poly_to_poly_array(list)), SP_BUILTIN_ENUMERATOR);
+    return 1;
+  }
+  for (sp_int i = 0; i < a->len; i++) {
+    fx_y1(blk, sp_box_str_new(sp_str_dup(sp_StrArray_get(a, i))));
+    if (L.ctl != FX_CTL_NONE) break;
+  }
+  *out = sp_box_nil();
+  return 1;
+}
+
+/* The block form of IO.popen: the block takes the IO; the IO closes and
+   the child is waited for when the block ends, also by a raise or a jump;
+   the block's value is the answer. */
+static sp_RbVal fx_popen_with(sp_RbVal io, const FxBlock *blk) {
+  SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(io);
+  sp_RbVal v = sp_box_nil();
+  SP_GC_ROOT_RBVAL(v);
+  const int depth = fx_fs()->depth;
+  FX_TRY_PUSH();
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    v = fx_y1(blk, io);
+    sp_exc_top--;
+  } else {
+    FX_TRY_LANDED(depth);
+    fx_popen_close(io);
+    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+    fx_reraise(fx_caught());
+  }
+  fx_popen_close(io);
+  return v;
+}
+
+/* A stream or an option of IO.popen named twice, between the options of
+   the command Array and the keywords, or with the stream the pipe takes:
+   CRuby's ArgumentError. The key is one fx_spawn_opts_keys answers. */
+static void fx_popen_option_twice(sp_RbVal key) {
+  if (key.tag == SP_TAG_INT) sp_raise_cls("ArgumentError", sp_sprintf("fd %lld specified twice", (long long)key.v.i));
+  const char *k = key.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)key.v.i) : "that";
+  int fd = !strcmp(k, "in") ? 0 : !strcmp(k, "out") ? 1 : !strcmp(k, "err") ? 2 : -1;
+  if (fd >= 0) sp_raise_cls("ArgumentError", sp_sprintf("fd %d specified twice", fd));
+  sp_raise_cls("ArgumentError", sp_sprintf("%s option specified twice", k));
+}
+
+/* The pairs of an options Hash into h, each key once. opts can be a Hash
+   that fx_spawn_opts_keys made, which nothing else holds: rooted here, as
+   the sets allocate. */
+static void fx_popen_opts_into(sp_PolyPolyHash *h, sp_RbVal hv, sp_RbVal opts) {
+  SP_GC_ROOT_RBVAL(opts);
+  for (sp_int j = 0, n = sp_poly_length(opts); j < n; j++) {
+    sp_RbVal key, value;
+    sp_poly_hash_pair(opts, j, &key, &value);
+    sp_bool found;
+    sp_poly_hash_get_pair_val(hv, key, &found);
+    if (found) fx_popen_option_twice(key);
+    sp_PolyPolyHash_set(h, key, value);
+  }
+}
+
+/* IO.popen(env, cmd, mode = "r", **opts): a child with a pipe to its stdout
+   (mode "r") or from its stdin ("w"), through spawn with the options given
+   and the pipe's end for the child's stream (fx_spawn). The command is an
+   argv Array, each element an argument, or a command line. The Array can
+   hold an environment Hash at its head, which a leading Hash argument
+   replaces, and an options Hash at its end, which the keywords join; a
+   stream or option named in both, or the stream of the pipe, is an
+   ArgumentError, as CRuby raises. The IO of the parent's end goes into
+   L.popens with the pid (fx_popen_pid): close waits for the child and sets
+   $?. "r+", "-" and the other modes stop as gaps. */
+/* The mode of an open descriptor, for an IO made on it with no mode: its
+   access mode, and "a" for O_APPEND, as CRuby reads the flags of the
+   descriptor (rb_io_oflags_fmode). A marked literal, as the handle keeps
+   the mode. */
+/* The keywords of the encoding of IO.new, IO.for_fd and IO.open, as
+   set_encoding takes them (sp_File_set_encoding): encoding: or
+   external_encoding:, with internal_encoding: ("-" is none, as CRuby reads
+   it); binmode: true is BINARY. The runtime converts nothing, so the choice
+   is what external_encoding answers (global.c): a writable handle with
+   none answers nil, as CRuby does, and irb opens its input on the
+   descriptor of stdin with external_encoding: and reads it back. */
+static void fx_io_encoding_kw(sp_File *f, sp_RbVal kw) {
+  sp_bool found;
+  SP_GC_ROOT(f);
+  SP_GC_ROOT_RBVAL(kw);
+  sp_RbVal ext = sp_poly_hash_get_pair_val(kw, sp_box_sym(sp_sym_intern("external_encoding")), &found);
+  if (!found || ext.tag == SP_TAG_NIL) ext = sp_poly_hash_get_pair_val(kw, sp_box_sym(sp_sym_intern("encoding")), &found);
+  if (!found || ext.tag == SP_TAG_NIL) {
+    sp_RbVal bin = sp_poly_hash_get_pair_val(kw, sp_box_sym(sp_sym_intern("binmode")), &found);
+    if (found && sp_poly_truthy(bin)) sp_File_set_encoding(f, sp_box_encoding(sp_encoding_binary()), sp_box_nil());
+    return;
+  }
+  sp_RbVal in = sp_poly_hash_get_pair_val(kw, sp_box_sym(sp_sym_intern("internal_encoding")), &found);
+  if (!found || (fx_is_string(in) && !strcmp(sp_poly_to_s(in), "-"))) in = sp_box_nil();
+  sp_File_set_encoding(f, ext, in);
+}
+
+static const char *fx_fd_mode(int fd) {
+  int fl = fcntl(fd, F_GETFL);
+  int acc = fl < 0 ? O_RDONLY : fl & O_ACCMODE, app = fl >= 0 && (fl & O_APPEND);
+  if (acc == O_RDONLY) return SPL("r");
+  if (acc == O_WRONLY) return app ? SPL("a") : SPL("w");
+  return app ? SPL("a+") : SPL("r+");
+}
+
+static int fx_io_popen(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  SP_GC_SAVE();
+  sp_RbVal env = sp_box_nil(), opts = sp_box_nil(), inner = sp_box_nil();
+  SP_GC_ROOT_RBVAL(env);
+  SP_GC_ROOT_RBVAL(opts);
+  SP_GC_ROOT_RBVAL(inner);
+  if (argc >= 2 && fx_is_kwargs(argv[argc - 1])) opts = argv[--argc];
+  if (argc >= 2 && fx_is_hash(argv[0])) { env = argv[0]; argv++; argc--; }
+  if (argc < 1 || argc > 2) fx_arity_error(argc, 1, 2, 0);
+  sp_RbVal cmd = argv[0];
+  SP_GC_ROOT_RBVAL(cmd);
+  sp_int first = 0, last = fx_is_array(cmd) ? sp_poly_length(cmd) : 0;
+  if (last > 0 && fx_is_hash(sp_poly_arr_get(cmd, 0))) {
+    if (env.tag == SP_TAG_NIL) env = sp_poly_arr_get(cmd, 0);
+    first = 1;
+  }
+  if (last > first && fx_is_hash(sp_poly_arr_get(cmd, last - 1))) inner = sp_poly_arr_get(cmd, --last);
+  const char *mode = argc == 2 ? sp_poly_arg_str_chk(argv[1]) : SPL("r");   /* rooted: a marked literal */
+  SP_GC_ROOT_STR(mode);
+  int write;
+  if (!strcmp(mode, "r") || !strcmp(mode, "rb")) write = 0;
+  else if (!strcmp(mode, "w") || !strcmp(mode, "wb")) write = 1;
+  else fx_gap(sp_sprintf("IO.popen with the mode %s", mode));
+  if (fx_is_string(cmd) && !strcmp(sp_poly_recv_s(cmd, "popen"), "-")) fx_gap("IO.popen(\"-\"), a fork");
+  sp_PolyArray *ends = sp_io_pipe();
+  SP_GC_ROOT(ends);
+  sp_RbVal child_end = ends->data[write ? 0 : 1], ours = ends->data[write ? 1 : 0];
+  /* the options of spawn, plus the child's stream on the pipe */
+  sp_PolyPolyHash *h = sp_PolyPolyHash_new();
+  sp_RbVal hv = sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
+  SP_GC_ROOT_RBVAL(hv);
+  if (inner.tag != SP_TAG_NIL) fx_popen_opts_into(h, hv, fx_spawn_opts_keys(inner));
+  if (opts.tag != SP_TAG_NIL) fx_popen_opts_into(h, hv, fx_spawn_opts_keys(opts));
+  sp_RbVal stream = sp_box_sym(sp_sym_intern(write ? "in" : "out"));
+  sp_bool found;
+  sp_poly_hash_get_pair_val(hv, stream, &found);
+  if (found) fx_popen_option_twice(stream);
+  sp_PolyPolyHash_set(h, stream, child_end);
+  /* the arguments of spawn: the environment, the command, the options */
+  sp_PolyArray *sa = sp_PolyArray_new();
+  SP_GC_ROOT(sa);
+  if (env.tag != SP_TAG_NIL) sp_PolyArray_push(sa, env);
+  if (fx_is_array(cmd)) {
+    for (sp_int i = first; i < last; i++) sp_PolyArray_push(sa, sp_poly_arr_get(cmd, i));
+  } else {
+    sp_PolyArray_push(sa, cmd);
+  }
+  sp_PolyArray_push(sa, hv);
+  sp_int pid;
+  const int depth = fx_fs()->depth;
+  FX_TRY_PUSH();
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    pid = fx_spawn((int)sa->len, sa->data);
+    sp_exc_top--;
+  } else {
+    /* a spawn that fails (Errno::ENOENT) leaves no pipe behind */
+    FX_TRY_LANDED(depth);
+    sp_File_close((sp_File *)child_end.v.p);
+    sp_File_close((sp_File *)ours.v.p);
+    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+    fx_reraise(fx_caught());
+  }
+  sp_File_close((sp_File *)child_end.v.p);
+  if (L.popens.tag == SP_TAG_NIL) L.popens = sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH);
+  sp_PolyPolyHash_set((sp_PolyPolyHash *)L.popens.v.p, ours, sp_box_int(pid));
+  *out = blk ? fx_popen_with(ours, blk) : ours;
+  return 1;
+}
+
+static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                         sp_RbVal *out) {
+  if (k->cls_id >= 0) return 0;
+  if (!strcmp(k->name, "Dir")) return fx_dir_class(name, argc, argv, blk, out);
+  if (!strcmp(k->name, "IO")) {
+    /* IO.foreach reads a path, as File.foreach does */
+    if (FX_IS("foreach")) return blk && fx_file_foreach(argc, argv, blk, out);
+    if (FX_IS("popen") && argc >= 1) return fx_io_popen(argc, argv, blk, out);
+    /* IO.console (io/console): the terminal of the process, /dev/tty opened
+       once for reading and writing and answered each time, as CRuby does;
+       nil when the process has none. The handle is a File by its path, in
+       sync; L.console holds it, a root for the life of the process
+       (main.c), since a program need not keep the value itself.
+       IO.console(name, *args) sends name to it, as CRuby's does. */
+    if (fx_console_loaded && FX_IS("console")) {
+      if (L.console.tag == SP_TAG_NIL || sp_File_closed_p((sp_File *)L.console.v.p)) {
+        int fd = open("/dev/tty", O_RDWR | O_CLOEXEC);
+        if (fd < 0) { *out = sp_box_nil(); return 1; }
+        sp_File *f = sp_io_fdopen_ex(fd, SPL("r+"), 1);
+        SP_GC_ROOT(f);
+        f->path = SPL("/dev/tty");   /* a literal with the marker byte: nothing to collect */
+        f->is_file = 1;
+        setvbuf(f->fp, NULL, _IONBF, 0);
+        sp_File_set_sync(f, 1);
+        L.console = sp_box_obj(f, SP_BUILTIN_IO);
+      }
+      *out = argc == 0 ? L.console : fx_send(L.console, fx_name_arg(argv[0]), argc - 1, argv + 1);
+      return 1;
+    }
+    /* IO.open(fd[, mode], **opts), IO.new and IO.for_fd: an IO on the
+       descriptor. The standard descriptors stay open when it closes, and so
+       does any descriptor under autoclose: false, which the runtime's maker
+       wraps in a dup(2) of its own (sp_io_for_fd), so neither a close nor
+       the collector touches the caller's. The keywords of the encoding set
+       it (fx_io_encoding_kw). */
+    if ((FX_IS("open") || FX_IS("new") || FX_IS("for_fd")) && argc >= 1 && argc <= 3 && argv[0].tag == SP_TAG_INT) {
+      int n = argc, autoclose = 1;
+      sp_RbVal kw = sp_box_nil();
+      SP_GC_ROOT_RBVAL(kw);
+      if (fx_is_kwargs(argv[n - 1])) {
+        sp_bool found;
+        kw = argv[n - 1];
+        sp_RbVal ac = sp_poly_hash_get_pair_val(argv[n - 1], sp_box_sym(sp_sym_intern("autoclose")), &found);
+        /* only false clears the flag: autoclose: nil keeps it, as in CRuby */
+        if (found && ac.tag == SP_TAG_BOOL && !ac.v.b) autoclose = 0;
+        n--;
+      }
+      if (n > 2) return 0;
+      int fd = (int)argv[0].v.i;
+      /* a descriptor that is not open is CRuby's Errno::EBADF, before the
+         stream is made (the runtime's fdopen would say IOError) */
+      if (fd < 0 || fcntl(fd, F_GETFD) < 0) sp_raise_cls("Errno::EBADF", "Bad file descriptor");
+      /* with no mode, the descriptor's own (fx_fd_mode), as CRuby: "r" on a
+         write-only descriptor would fail to open */
+      const char *mode = n == 2 ? sp_poly_arg_str_chk(argv[1]) : fx_fd_mode(fd);
+      sp_File *f;
+      if (!autoclose) f = sp_io_for_fd(fd, mode, 0);
+      else {
+        f = sp_io_fdopen_ex(fd, mode, fd > 2);
+        if (fd <= 2) f->no_autoclose = 1;   /* a close, or the collector, flushes and leaves the descriptor */
+      }
+      if (kw.tag != SP_TAG_NIL) fx_io_encoding_kw(f, kw);
+      /* a terminal sees each write at once, as CRuby's IO flushes a write to
+         a tty and as the runtime keeps stdout: stdio would hold the bytes of
+         a line until its newline (Reline's rendering of IRB has none) */
+      if (isatty(fd)) setvbuf(f->fp, NULL, _IONBF, 0);
+      *out = blk && FX_IS("open") ? fx_file_with(f, blk) : sp_box_obj(f, SP_BUILTIN_IO);
+      return 1;
+    }
+    if (FX_IS("pipe") && argc == 0) {
+      *out = blk ? fx_io_pipe_with(blk) : sp_box_poly_array(sp_io_pipe());
+      return 1;
+    }
+    if (FX_IS("select") && argc >= 1 && argc <= 4 && !blk) {
+      *out = fx_io_select(argc, argv);
+      return 1;
+    }
+    if (FX_IS("copy_stream") && argc == 2 && !blk) {
+      *out = sp_box_int(fx_io_copy_stream(argv[0], argv[1]));
+      return 1;
+    }
+    return 0;
+  }
+  if (strcmp(k->name, "File")) return 0;
+  if ((FX_IS("open") || FX_IS("new")) && argc >= 1 && argc <= 4) {
+    sp_File *f = fx_file_open(argc, argv);
+    if (!f) return 0;
+    /* File.new takes no block, as CRuby only warns about one */
+    *out = blk && FX_IS("open") ? fx_file_with(f, blk) : sp_box_obj(f, SP_BUILTIN_IO);
+    return 1;
+  }
+  if (FX_IS("foreach") && blk) return fx_file_foreach(argc, argv, blk, out);
+  if (blk) return 0;
+  return fx_file_fn(name, argc, argv, out);
+}
+
+/* respond_to? on File: the methods above. */
+static int fx_file_responds(sp_RbVal r, const char *name) {
+  static const char *const names[] = { "open", "new", "foreach", "readlines", "join", "delete", "unlink",
+                                       "write", "binwrite", "read", "binread",
+                                       "exist?", "directory?", "file?", "symlink?", "chardev?", "blockdev?", "pipe?",
+                                       "socket?", "size", "basename", "dirname",
+                                       "extname", "readable?", "writable?", "executable?", "mtime", "atime",
+                                       "ctime", "path", "stat", "lstat", "expand_path", "absolute_path",
+                                       "absolute_path?", NULL };
+  FxClass *k = fx_class_value(r);
+  if (!k || k->cls_id >= 0 || strcmp(k->name, "File")) return 0;
+  for (int i = 0; names[i]; i++)
+    if (FX_IS(names[i])) return 1;
+  return 0;
+}

@@ -1,0 +1,6 @@
+#!/bin/sh
+# A curl that fails: make test-dist puts this directory first on PATH, so
+# a rule of a build from the source archive that fetches a file stops the
+# build.
+echo "test/nonet/curl: a rule called curl $*" >&2
+exit 1

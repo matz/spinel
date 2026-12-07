@@ -1,0 +1,12 @@
+--- a/lib/prism/ffi.rb
++++ b/lib/prism/ffi.rb
+@@ -24,7 +24,2 @@
+-    if File.exist?(libprism_in_build)
+-      INCLUDE_DIR = File.expand_path("../../include", __dir__)
+-      ffi_lib libprism_in_build
+-    else
+-      INCLUDE_DIR = "#{RbConfig::CONFIG["libdir"]}/prism/include"
+-      ffi_lib libprism_in_libdir
+-    end
++    INCLUDE_DIR = File.expand_path("../../include", __dir__)
++    ffi_lib FFI::CURRENT_PROCESS

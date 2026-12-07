@@ -13536,7 +13536,7 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
   BsuperArm arm = (BsuperArm)cplan_user_fresh(c, id).bsuper;
   g_cplan_inferring = 0;
   switch (arm) {
-  case BSUP_OBJ_TEXT: case BSUP_STRUCT_TEXT: case BSUP_BACKTICK: return TY_STRING;
+  case BSUP_OBJ_TEXT: case BSUP_STRUCT_TEXT: case BSUP_JSON_TEXT: case BSUP_BACKTICK: return TY_STRING;
   case BSUP_CLASS_NEW:
     /* an instance of the receiving class, which is this one or, through an inherited `self.new`, any descendant
        (comp_super_class_new_boxed) */

@@ -95,6 +95,7 @@ typedef enum {
   BSUP_NONE,
   BSUP_OBJ_TEXT,      /* Kernel#inspect / #to_s: the default #<Name:0x...> */
   BSUP_STRUCT_TEXT,   /* Struct#inspect / #to_s: the default #<struct ...> */
+  BSUP_JSON_TEXT,     /* json's Object#to_json: the JSON string of the object's to_s */
   /* a class method's */
   BSUP_CLASS_NEW,     /* Class#new (comp_super_is_class_new) */
   BSUP_ALLOCATE,      /* Class#allocate (allocate_super_reaches_class) */

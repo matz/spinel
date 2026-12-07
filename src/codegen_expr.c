@@ -6882,7 +6882,7 @@ static void emit_index_or_str_array(Compiler *c, int id, int ir, int idx, int iv
   buf_printf(b, "sp_String *_t%d = sp_StrArray_get_e(_t%d, _t%d);", tc, ta, tb);
   buf_printf(b, " if (%s_t%d) { ", is_or ? "!" : "", tc);
   Buf pre = {0}, rvb = {0}, *svp = cg_pre_capture(&pre);
-  emit_strbuf_handle_of(c, iv, &rvb);
+  emit_typed_elem_value(c, iv, irt, &rvb);
   cg_pre_restore(svp);
   buf_drain_to(&pre, b);
   buf_printf(b, "_t%d = %s", tc, rvb.p ? rvb.p : "(sp_String *)NULL");

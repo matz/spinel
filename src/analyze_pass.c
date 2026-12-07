@@ -2472,6 +2472,12 @@ static int alias_read_kind(NodeKind k) {
          k == NK_GlobalVariableReadNode || k == NK_ClassVariableReadNode || k == NK_ConstantReadNode;
 }
 
+/* Is k a write whose value, read in value position, is the object it
+   stored (`@a = @b = []`): its target is then an alias too? */
+static int alias_write_value_kind(NodeKind k) {
+  return k == NK_InstanceVariableWriteNode || k == NK_GlobalVariableWriteNode || k == NK_ClassVariableWriteNode;
+}
+
 static int value_leaves_ex(Compiler *c, int n, int *out, int nout, int cap, int opts);
 static int method_has_other_body(Compiler *c, int mi);
 int method_value_leaves_or_nil(Compiler *c, int mi, int *out, int cap);
@@ -3007,9 +3013,9 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
   for (int wk = 0; wk < (int)(sizeof alias_writes / sizeof alias_writes[0]); wk++)
     NT_FOREACH_KIND(nt, alias_writes[wk], id) {
       /* the value is a read of the other name, or a conditional or logical
-         operator whose arms read them, each its own alias (a write's value, `$b = $a = [1]`, is not taken: an ivar
-         write read as a value is emitted at its value's type, not its
-         slot's) */
+         operator whose arms read them, each its own alias; a write of an
+         ivar, a global or a class variable as the value (`@a = @b = []`)
+         names its target, which it reads back as its value */
       int arms_s[16], *arms = arms_s;
       int na = value_leaves_ex(c, nt_ref(nt, id, "value"), arms, 0, 16, VL_NIL);
       /* -1 is also a full buffer: a `case` of more arms takes one as large
@@ -3056,7 +3062,8 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
           }
           narm++;
         }
-        else if (alias_read_kind(nt_kind(nt, v)) && alias_side(c, v, &r)) alias_slots_add(&rs, &r);
+        else if ((alias_read_kind(nt_kind(nt, v)) || alias_write_value_kind(nt_kind(nt, v))) && alias_side(c, v, &r))
+          alias_slots_add(&rs, &r);
         for (int q = 0; q < rs.n; q++) {
           if (d.slot == rs.v[q].slot) continue;
           if (n == cap) {

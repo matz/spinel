@@ -18,3 +18,5 @@ p lookup_sym(:v)
 def lookup_str(v) = ENV.value?(v)
 p lookup_str("v")
 p((ENV.value?(1, &2) rescue $!.class))
+ints = [1, 2]
+p((ENV.value?(*ints) rescue $!.class))

@@ -10052,6 +10052,17 @@ static int pre_nt_args_name_eq(NodeTable *nt, const int *av, int ac, int first) 
   return 0;
 }
 
+static int cev_literal(const NodeTable *nt, int r);
+/* May a prepend call with these arguments (from `first`, past the name of
+   a send) be Module#prepend, which takes modules? A prepend of Array or
+   String literals is Array#prepend or String#prepend:
+   `list.prepend([a, b])`, `s.prepend("x")`. */
+static int pre_nt_prepend_of_module(const NodeTable *nt, const int *av, int ac, int first) {
+  for (int i = first; i < ac; i++)
+    if (!cev_literal(nt, av[i])) return 1;
+  return 0;
+}
+
 /* Is node `id` in a block or a lambda of its method or class body? A hook
    (`def self.included(base)`) may run that block with String as self
    (`base.class_eval(&blk)`, `base.instance_exec { ... }`). The block of
@@ -10134,7 +10145,7 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
         /* a module mixed in by `include` or `extend` is behind String, so
            String#== is still String's own; `prepend` into String, or into a
            receiver that may be String, is in front of it */
-        else if (sp_streq(nm, "prepend") && maybe_string) ctx->core_ops_reopened = 1;
+        else if (sp_streq(nm, "prepend") && maybe_string && pre_nt_prepend_of_module(nt, av, ac, via)) ctx->core_ops_reopened = 1;
         else if (owner && (sp_streq(nm, "include") || sp_streq(nm, "extend") || sp_streq(nm, "prepend"))) ctx->core_mixed = 1;
         else if (maybe_string && mutator && pre_nt_args_name_eq(nt, av, ac, via)) ctx->core_ops_reopened = 1;
         else if (maybe_string && evals && pre_nt_subtree_writes_eq(nt, id, 0)) ctx->core_ops_reopened = 1;
@@ -10153,7 +10164,7 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
       /* `alias_method :==, :x` or `prepend M` with self as the receiver, in
          a block */
       if (!ctx->eq_in_block && nm && nt_ref(nt, id, "receiver") < 0 &&
-          (sp_streq(nm, "prepend") ||
+          ((sp_streq(nm, "prepend") && pre_nt_prepend_of_module(nt, av, ac, via)) ||
            ((sp_streq(nm, "define_method") || sp_streq(nm, "alias_method") ||
              sp_streq(nm, "undef_method") || sp_streq(nm, "remove_method")) && pre_nt_args_name_eq(nt, av, ac, via))) &&
           pre_nt_in_block(nt, id))

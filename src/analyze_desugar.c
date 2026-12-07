@@ -19779,6 +19779,22 @@ int desugar_include_math_methods(Compiler *c, HostStep *h) {
     for (int f = 0; f < nf; f++) if (sp_streq(nm, fns[f])) { named[f] = 1; any = 1; break; }
   }
   if (!any) return 0;
+  /* a function a reopened `module Math` defines itself is that def, which the includer reaches as it is */
+  for (int m = 0; m < n0; m++) {
+    if (nt_kind(nt, m) != NK_ModuleNode) continue;
+    int cp = nt_ref(nt, m, "constant_path");
+    const char *mn = cp >= 0 ? key_name(c, cp) : NULL;
+    if (!mn || !sp_streq(mn, "Math")) continue;
+    int mb = class_def_body(nt, m);
+    if (mb >= 0 && nt_kind(nt, mb) == NK_BeginNode) mb = nt_ref(nt, mb, "statements");
+    if (mb < 0 || nt_kind(nt, mb) != NK_StatementsNode) continue;
+    int mbn = 0; const int *mbb = nt_arr(nt, mb, "body", &mbn);
+    for (int q = 0; q < mbn; q++) {
+      if (nt_kind(nt, mbb[q]) != NK_DefNode || nt_ref(nt, mbb[q], "receiver") >= 0) continue;
+      const char *dn = nt_str(nt, mbb[q], "name");
+      for (int f = 0; dn && f < nf; f++) if (sp_streq(dn, fns[f])) named[f] = 0;
+    }
+  }
   int changed = 0;
   for (int cls = 0; cls < n0; cls++) {
     NodeKind ck = nt_kind(nt, cls);

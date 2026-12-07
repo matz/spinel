@@ -9791,6 +9791,10 @@ static int bind_dynamic_new_initializers(Compiler *c, int call_id) {
     seen[imi] = 1;
     int dk = dynamic_new_kw_class(c, call_id, k, imi);
     if (dk < 0 && !dynamic_new_fits_initialize(c, imi, npos, kwh)) continue;
+    /* the value may never be this class: what the call hands is what this
+       initialize would take should it ever be (a conversion it cannot
+       make raises where it runs, as CRuby's does), not a refusal */
+    c->scopes[imi].cand_bound = 1;
     changed |= bind_call_params(c, call_id, imi);
     if (dk >= 0) changed |= bind_data_new_kwrest(c, call_id, imi, dk);
   }

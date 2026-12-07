@@ -60,3 +60,8 @@ end
 
 p StrTupleConfig.reset
 p StrTupleConfig.set_val(+"ok")
+
+# 5. String call taking a literal nil argument retains its returned String.
+require "stringio"
+s_read = StringIO.new("abc").read(nil)
+p s_read

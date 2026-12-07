@@ -46045,11 +46045,16 @@ int desugar_builtin_reopen_self_cmethods(Compiler *c) {
    class already has. Left in, it made a user class of the builtin's name,
    whose struct the runtime's own type already took. The superclass is
    dropped when it is the builtin's own (not for the exception classes,
-   whose chain the runtime answers). */
+   whose chain the runtime answers). Only a header at the top level reopens
+   the builtin: `module M; class Float < Numeric` makes a class M::Float of
+   its own, whose superclass stays. */
 int desugar_builtin_reopen_named_superclass(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0;
+  int changed = 0, n0 = nt->count;
+  char *top = sp_xcalloc((size_t)(n0 > 0 ? n0 : 1), 1);
+  for (int r = 0; r < nt_nroots(nt); r++) bsc_mark_toplevel(nt, nt_root(nt, r), top);   /* each file's tree */
   NT_FOREACH_KIND(nt, NK_ClassNode, n) {
+    if (n >= n0 || !top[n]) continue;
     int cp = nt_ref(nt, n, "constant_path"), sc = nt_ref(nt, n, "superclass");
     if (cp < 0 || sc < 0 || nt_kind(nt, cp) != NK_ConstantReadNode || nt_kind(nt, sc) != NK_ConstantReadNode) continue;
     const char *cn = key_name(c, cp), *sn = nt_str(nt, sc, "name");
@@ -46059,6 +46064,7 @@ int desugar_builtin_reopen_named_superclass(Compiler *c) {
     nt_node_set_ref(nt, n, "superclass", -1);
     changed = 1;
   }
+  free(top);
   return changed;
 }
 

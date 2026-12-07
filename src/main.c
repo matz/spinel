@@ -1996,6 +1996,19 @@ ready_to_link:;
   return run_rc ? 1 : 0;
 }
 
+static int paths_refer_same_file(const char *a, const char *b) {
+  if (!a || !b) return 0;
+#if !defined(_WIN32)
+  struct stat sa, sb;
+  if (stat(a, &sa) == 0 && stat(b, &sb) == 0)
+    return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+#endif
+  char *ra = realpath(a, NULL), *rb = realpath(b, NULL);
+  int same = ra && rb && strcmp(ra, rb) == 0;
+  free(ra); free(rb);
+  return same;
+}
+
 static char g_eval_cleanup_path[4096];
 static void cleanup_eval_temp(void) {
   if (g_eval_cleanup_path[0] &&
@@ -2085,6 +2098,20 @@ int main(int argc, char **argv) {
     basename[sizeof basename - 1] = '\0';
     size_t bl = strlen(basename);
     if (bl > 3 && strcmp(basename + bl - 3, ".rb") == 0) basename[bl - 3] = '\0';
+  }
+
+  /* Refuse a default build whose output path would overwrite the source file
+     (e.g., extensionless sources or non-.rb names like `foo.rb_v2`). */
+  if (!o.eval_used && !o.output && !o.run_mode && !o.c_only && !o.stdout_mode &&
+      !o.dump_ast && !o.emit_rbs && !o.emit_types && !o.emit_symbol_map && !o.print_build) {
+    char def_out[1040];
+    snprintf(def_out, sizeof def_out, "%s%s", basename,
+             o.target_em ? ".js" : o.target_wasi ? ".wasm" : EXE_SUFFIX);
+    if (paths_refer_same_file(o.source, def_out)) {
+      fprintf(stderr, "spinel: default output '%s' would overwrite source '%s' (use -o to specify an output path)\n",
+              def_out, o.source);
+      return 1;
+    }
   }
 
   if (extract_rbs_seeds(argv[0], o.rbs_dir)) return 1;

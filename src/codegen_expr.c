@@ -5694,10 +5694,27 @@ static int emit_if_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKi
 }
 /* See codegen_internal.h. */
 int logic_value_handle(Compiler *c, int v) {
-  int u = nt_paren_single(c->nt, v);
+  int u = v;
+  while (u >= 0) {
+    NodeKind uk = nt_kind(c->nt, u);
+    if (uk == NK_ParenthesesNode) { u = nt_ref(c->nt, u, "body"); continue; }
+    if (uk == NK_StatementsNode) {
+      int bn = 0; const int *bb = nt_arr(c->nt, u, "body", &bn);
+      if (bn <= 0) return 0;
+      u = bb[bn - 1];
+      continue;
+    }
+    break;
+  }
   NodeKind k = u >= 0 ? nt_kind(c->nt, u) : NK_NONE;
   if (!nt_is_logical_op_kind(k)) return 0;
-  int left = nt_ref(c->nt, u, "left");
+  int left = nt_ref(c->nt, u, "left"), right = nt_ref(c->nt, u, "right");
+  int jump = right >= 0 ? nt_paren_single(c->nt, right) : -1;
+  if (jump >= 0 && jump != right && nt_kind(c->nt, jump) == NK_NextNode) jump = right;
+  if (jump >= 0 && (nt_kind(c->nt, jump) == NK_ReturnNode ||
+                    nt_kind(c->nt, jump) == NK_BreakNode ||
+                    nt_kind(c->nt, jump) == NK_NextNode))
+    return 0;
   Repr lr = repr_of(c, left);
   return (lr.as_ty == TY_STRING && lr.strbuf_src == RS_HANDLE) &&
          repr_of(c, u).as_ty == TY_STRING;

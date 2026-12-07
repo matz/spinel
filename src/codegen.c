@@ -9957,7 +9957,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
              A by-value struct tail (`(1..3).each { }` answers its Range) had
              already needed the generic form for the same reason (#3587). */
           Buf rb2 = {0};
-          emit_boxed_text_h(c, lty, lr.handle, vb.p ? vb.p : "", &rb2);
+          emit_boxed_text_h(c, lty, lr.handle || (lty == TY_STRING && logic_value_handle(c, last)), vb.p ? vb.p : "", &rb2);
           buf_puts(pb, rb2.p ? rb2.p : "sp_box_nil()");
           free(rb2.p);
         }

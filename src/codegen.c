@@ -11432,13 +11432,15 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
       }
       int kwrest = nt_ref(nt, pn, "keyword_rest");
       NodeKind kwty_k = nt_kind(nt, kwrest);
-      if (kwty_k == NK_KeywordRestParameterNode && meta_count < PMETA_MAX) {
+      if (kwty_k == NK_KeywordRestParameterNode && meta_count < PMETA_MAX &&
+          proc_param_sym(c, kwrest, "**") != -2) {
         pkind[meta_count] = "keyrest";
         pname[meta_count++] = proc_param_sym(c, kwrest, "**");
       }
       int bpar = nt_ref(nt, pn, "block");
       NodeKind bk = nt_kind(nt, bpar);
-      if (bk == NK_BlockParameterNode && meta_count < PMETA_MAX) {
+      if (bk == NK_BlockParameterNode && meta_count < PMETA_MAX &&
+          proc_param_sym(c, bpar, "&") != -2) {
         pkind[meta_count] = "block";
         pname[meta_count++] = proc_param_sym(c, bpar, "&");
       }

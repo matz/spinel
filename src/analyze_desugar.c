@@ -30832,6 +30832,150 @@ int desugar_builtin_alias_calls(Compiler *c) {
   return changed;
 }
 
+/* A copy of a receiver that reading twice runs no code twice: a local, an
+   instance variable or self; -1 for any other */
+static int core_init_recv_copy(Compiler *c, int recv, int at) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NodeKind k = nt_kind(nt, recv);
+  int n = -1;
+  if (k == NK_LocalVariableReadNode) {
+    n = nt_new_node(nt, "LocalVariableReadNode");
+    if (n >= 0) {
+      nt_node_set_str(nt, n, "name", nt_str(nt, recv, "name"));
+      nt_node_set_int(nt, n, "depth", nt_int(nt, recv, "depth", 0));
+    }
+  }
+  else if (k == NK_InstanceVariableReadNode) n = ast_ivar_read(nt, nt_str(nt, recv, "name"));
+  else if (k == NK_SelfNode) n = nt_new_node(nt, "SelfNode");
+  if (n < 0) return -1;
+  nt_node_set_int(nt, n, "node_line", nt_int(nt, at, "node_line", 0));
+  nt_node_set_int(nt, n, "node_file", nt_int(nt, at, "node_file", 0));
+  return n;
+}
+
+/* `a.send(:initialize, ...)` on an Array, a Hash or a String (the send is a
+   plain call of initialize by now): the class's initialize run again on the
+   object, as the forms the receiver's methods spell it in:
+     Array   ()           -> a.clear
+             (ary)        -> a.replace(ary)
+             (n)          -> a.clear.fill(nil, 0, n)
+             (n, v)       -> a.clear.fill(v, 0, n)
+             (n) { |i| }  -> a.clear.fill(0, n) { |i| }
+     Hash    ()           -> (h.default = nil; h)
+             (v)          -> (h.default = v; h)
+             () { |h, k| } -> (h.default_proc = proc { |h, k| }; h)
+     String  ()           -> s.itself
+             (str)        -> s.replace(str)
+   Each answers the receiver, as initialize does. A Hash's form reads its
+   receiver twice, so it is taken only where that runs no code twice (a
+   local, an instance variable, self). A program that defines initialize on
+   the class keeps the call, as does a form with keywords, a splat, a block
+   argument or an operand of another type, and an Array's block with a break
+   (fill sizes the Array before the block runs; initialize grows it as the
+   block answers). With none of these the call raised NoMethodError. */
+static int core_init_plain_args(const NodeTable *nt, const int *av, int ac) {
+  for (int k = 0; k < ac; k++) {
+    NodeKind ak = nt_kind(nt, av[k]);
+    if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode ||
+        ak == NK_ForwardingArgumentsNode) return 0;
+  }
+  return 1;
+}
+/* An empty Array or Hash takes its element types from what is put in it,
+   here by this call, so its receiver may have no type yet: an empty
+   literal, or a local every write of which is a fresh Array (or each a
+   fresh Hash), is of that class all the same */
+static TyKind core_init_fresh_recv(Compiler *c, int recv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NodeKind k = nt_kind(nt, recv);
+  if (k == NK_ArrayNode) return TY_POLY_ARRAY;
+  if (k == NK_HashNode) return TY_POLY_POLY_HASH;
+  Scope *sc = k == NK_LocalVariableReadNode ? comp_scope_of(c, recv) : NULL;
+  const char *nm = sc ? nt_str(nt, recv, "name") : NULL;
+  if (!nm) return TY_UNKNOWN;
+  int si = (int)(sc - c->scopes), ary = 1, hsh = 1, saw = 0;
+  for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode) return TY_UNKNOWN;
+    int v = nt_ref(nt, w, "value");
+    ary &= an_is_fresh_array_value(c, v) != 0;
+    hsh &= an_is_fresh_hash_value(c, v) != 0;
+    saw = 1;
+  }
+  return !saw ? TY_UNKNOWN : ary ? TY_POLY_ARRAY : hsh ? TY_POLY_POLY_HASH : TY_UNKNOWN;
+}
+int desugar_core_initialize_calls(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const calls_of[] = { "initialize", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);
+  int changed = 0;
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0) continue;
+    TyKind rt = infer_type(c, recv);
+    if (rt == TY_UNKNOWN) rt = core_init_fresh_recv(c, recv);
+    int core = ty_is_array(rt) ? CORE_ARRAY : ty_is_hash(rt) ? CORE_HASH : rt == TY_STRING ? CORE_STRING : -1;
+    if (core < 0) continue;
+    int ci = comp_core_class(c, core);
+    if (ci >= 0 && call_target(c, id, ci, "initialize", CT_METHODS, NULL) >= 0) continue;
+    int blk = nt_ref(nt, id, "block");
+    if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) continue;
+    int ac = 0; const int *av0 = nt_call_args(nt, id, &ac);
+    if (ac > 2 || !core_init_plain_args(nt, av0, ac)) continue;
+    int av[2] = { -1, -1 };
+    for (int k = 0; k < ac; k++) av[k] = av0[k];
+    TyKind a0 = ac >= 1 ? infer_type(c, av[0]) : TY_UNKNOWN;
+    int base = nt->count, line = nt_int(nt, id, "node_line", 0);
+    if (core == CORE_ARRAY) {
+      if (ac == 0 && blk < 0) nt_node_set_str(nt, id, "name", "clear");
+      else if (ac == 1 && blk < 0 && ty_is_array(a0)) nt_node_set_str(nt, id, "name", "replace");
+      else if (a0 == TY_INT && ((ac == 1 && (blk < 0 || !block_body_breaks(nt, nt_ref(nt, blk, "body")))) ||
+                                (ac == 2 && blk < 0))) {
+        int clr = ast_call(nt, recv, "clear", -1);
+        int fa[3], fn = 0;
+        if (blk >= 0) { fa[fn++] = ast_int(nt, 0); fa[fn++] = av[0]; }
+        else { fa[fn++] = ac == 2 ? av[1] : nt_new_node(nt, "NilNode"); fa[fn++] = ast_int(nt, 0); fa[fn++] = av[0]; }
+        int fargs = ast_args(nt, fa, fn);
+        nt_node_set_int(nt, clr, "node_line", line);
+        nt_node_set_ref(nt, id, "receiver", clr);
+        nt_node_set_ref(nt, id, "arguments", fargs);
+        nt_node_set_str(nt, id, "name", "fill");
+      }
+      else continue;
+    }
+    else if (core == CORE_STRING) {
+      if (blk >= 0) continue;
+      if (ac == 0) nt_node_set_str(nt, id, "name", "itself");
+      else if (ac == 1 && a0 == TY_STRING) nt_node_set_str(nt, id, "name", "replace");
+      else continue;
+    }
+    else {
+      if (ac > 1 || (ac == 1 && blk >= 0)) continue;
+      int tail = core_init_recv_copy(c, recv, id);
+      if (tail < 0) continue;
+      int val;
+      if (blk >= 0) {
+        val = ast_call(nt, -1, "proc", -1);
+        nt_node_set_ref(nt, val, "block", blk);
+        nt_node_set_int(nt, val, "node_line", line);
+      }
+      else val = ac == 1 ? av[0] : nt_new_node(nt, "NilNode");
+      int set = ast_call_args(nt, recv, blk >= 0 ? "default_proc=" : "default=", &val, 1);
+      nt_node_set_int(nt, set, "node_line", line);
+      int body[2] = { set, tail };
+      int st = ast_stmts(nt, body, 2);
+      nt_node_reset(nt, id, "ParenthesesNode");
+      nt_node_set_ref(nt, id, "body", st);
+    }
+    comp_grow_node_arrays(c);
+    for (int n = base; n < nt->count; n++) c->nscope[n] = c->nscope[id];
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
 /* ---- a reader over a method an ancestor defines ----
  *
  * `class Node; def receiver = nil; end; class Send < Node; attr_reader

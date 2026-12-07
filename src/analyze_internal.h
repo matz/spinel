@@ -1429,6 +1429,7 @@ void elab_prov_free_leaves(void);
 int elab_prov_any(void);
 int desugar_inherited_aliases(Compiler *c);
 int desugar_builtin_alias_calls(Compiler *c);
+int desugar_core_initialize_calls(Compiler *c);
 int desugar_readers_over_inherited_defs(Compiler *c);
 int desugar_inline_struct_blocks(Compiler *c);
 int desugar_singleton_class_meta(Compiler *c);

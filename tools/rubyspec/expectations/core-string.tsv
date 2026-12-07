@@ -432,11 +432,11 @@ clone_spec__006	HARNESS-SKEW
 clone_spec__007	PASS
 clone_spec__008	FAIL
 codepoints_spec__001	PASS
-codepoints_spec__002	FAIL
+codepoints_spec__002	PASS
 codepoints_spec__sh001	PASS
-codepoints_spec__sh002	FAIL
+codepoints_spec__sh002	PASS
 codepoints_spec__sh003	PASS
-codepoints_spec__sh004	FAIL
+codepoints_spec__sh004	PASS
 codepoints_spec__sh005	PASS
 codepoints_spec__sh006	PASS
 codepoints_spec__sh007	PASS
@@ -624,7 +624,7 @@ each_codepoint_spec__002	PASS
 each_codepoint_spec__003	PASS
 each_codepoint_spec__004	PASS
 each_codepoint_spec__sh001	ERROR
-each_codepoint_spec__sh002	FAIL
+each_codepoint_spec__sh002	PASS
 each_codepoint_spec__sh003	ERROR
 each_codepoint_spec__sh004	FAIL
 each_codepoint_spec__sh005	PASS

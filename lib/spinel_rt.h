@@ -15865,6 +15865,7 @@ sp_Enumerator *sp_Enumerator_new_gen(void (*gen)(sp_Fiber *), void *cap, sp_RbVa
    each_codepoint over a shared String's handle, read as it is walked
    (lib/sp_cold.c) */
 sp_Enumerator *sp_enum_str_each_h(sp_String *h, const char *meth);
+sp_Enumerator *sp_enum_str_codepoints(const char *s, sp_RbVal src, const char *meth);
 sp_Enumerator *sp_poly_string_line_enum(sp_RbVal receiver, sp_RbVal separator,
                                       sp_RbVal keywords, sp_int argc, sp_bool chomp_given);
 sp_StrArray *sp_poly_string_lines(sp_RbVal receiver, sp_RbVal separator,

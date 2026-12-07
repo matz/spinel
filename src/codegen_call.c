@@ -26272,6 +26272,12 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
        read it as "": it raises under the iterator's own */
     if (!recv_never_nil(c, recv)) { nil_recv_check(name, tsrc, b); buf_puts(b, " "); }
     buf_printf(b, "sp_RbVal _t%d = sp_box_str_new(_t%d); SP_GC_ROOT_RBVAL(_t%d); ", tbox, tsrc, tbox);
+    /* (a broken UTF-8 String's codepoints raise where they are walked:
+       sp_enum_str_codepoints) */
+    if (sp_streq(name, "each_codepoint")) {
+      buf_printf(b, "sp_enum_str_codepoints(_t%d, _t%d, SPL(\"%s\")); })", tsrc, tbox, name);
+      return 1;
+    }
     if (is_byte_codepoint_each(name)) {
       const char *fn = sp_streq(name, "each_byte") ? "sp_str_bytes" : "sp_str_codepoints";
       buf_printf(b, "sp_enum_with_src(sp_Enumerator_new_from(sp_box_int_array(%s(_t%d))), "

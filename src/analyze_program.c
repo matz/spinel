@@ -237,14 +237,20 @@ int prog_rescue_sure(const NodeTable *nt, int st) {
   int r = st >= 0 ? (int)nt_int(nt, st, "rescue_sure", 0) : 0;
   return r ? r - 1 : PROG_RS_MAY;
 }
-/* `require path` CallNode with one argument that is no String literal: its path
-   is known only at run time (sp_require_search). */
+/* Is `id` a Kernel#require / #require_relative CallNode (receiverless or on
+   Kernel, 1 non-splat argument) that survived past the parser's LoadNode
+   lowering (for example from `send(:require, ...)` or
+   `Kernel.send(:require, ...)`)? Codegen searches sp_load_candidates through
+   sp_require_search for these. */
 int require_is_computed(const NodeTable *nt, int id) {
   const char *cn = nt_str(nt, id, "name");
-  if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0 ||
-      !cn || !is_require_name(cn) || is_require_relative_name(cn)) return 0;
+  if (nt_kind(nt, id) != NK_CallNode || !cn || !is_require_name(cn)) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv >= 0 &&
+      !(nt_kind(nt, recv) == NK_ConstantReadNode && sp_streq(nt_str(nt, recv, "name"), "Kernel")))
+    return 0;
   int ac = 0; const int *av = nt_call_args(nt, id, &ac);
-  return ac == 1 && nt_kind(nt, av[0]) != NK_StringNode && nt_kind(nt, av[0]) != NK_SplatNode;
+  return ac == 1 && nt_kind(nt, av[0]) != NK_SplatNode;
 }
 /* Does the program need the run-time $LOAD_PATH to start as CRuby's does
    (sp_load_path_seed)? It does (the entry's root carries the

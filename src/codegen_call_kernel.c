@@ -1631,11 +1631,28 @@ int emit_op_kernel_require(Compiler *c, const BopCtx *x, Buf *b) {
   if (x->recv >= 0) return 0;
   if (require_is_computed(nt, id)) {
     int ac = 0; const int *av = call_args(nt, id, &ac);
+    int rel = is_require_relative_name(nt_str(nt, id, "name"));
     Repr ar = repr_of(c, av[0]);
     buf_puts(b, "sp_require_search(sp_str_or_empty(SP_STR_B(");
     if (ar.as_ty == TY_STRING) emit_expr(c, av[0], b);
     else { buf_puts(b, "sp_poly_to_s("); emit_boxed(c, av[0], b); buf_puts(b, ")"); }
-    buf_puts(b, ")), sp_load_candidates, sp_nload_candidates, NULL, 0, sp_Kernel_require)");
+    buf_puts(b, ")), sp_load_candidates, sp_nload_candidates, ");
+    if (rel) {
+      long long sf = nt_int(nt, id, "node_eval", 0) ? -1 : nt_int(nt, id, "node_src_file", -1);
+      int f = (int)(sf >= 0 ? sf : nt_int(nt, id, "node_file", -1));
+      const char *fp = f >= 0 && f < nt_nroots(nt) ? nt_str(nt, nt_root(nt, f), "file_path") : NULL;
+      const char *sl = fp ? strrchr(fp, '/') : NULL;
+      if (sl) {
+        size_t dlen = sl == fp ? 1 : (size_t)(sl - fp);
+        char *dir = sp_xmalloc(dlen + 1);
+        memcpy(dir, fp, dlen); dir[dlen] = '\0';
+        emit_str_literal(b, dir);
+        free(dir);
+      }
+      else buf_puts(b, "NULL");
+      buf_puts(b, ", 1, sp_Kernel_require_relative)");
+    }
+    else buf_puts(b, "NULL, 0, sp_Kernel_require)");
     return 1;
   }
   buf_puts(b, "0");

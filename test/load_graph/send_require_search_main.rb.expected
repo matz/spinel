@@ -1,0 +1,9 @@
+lib_loaded
+false
+false
+false
+false
+missing_require_load_error
+missing_kernel_require_load_error
+missing_require_relative_load_error
+custom:ok

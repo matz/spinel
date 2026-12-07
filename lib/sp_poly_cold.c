@@ -12856,7 +12856,10 @@ sp_int sp_poly_bit_index_arg(sp_RbVal v) {
 sp_IntArray *sp_poly_int_digits(sp_RbVal v, sp_int base) {
   if (v.tag == SP_TAG_INT) return sp_int_digits(v.v.i, base);
   if (v.tag != SP_TAG_BIGINT) sp_raise_poly_nomethod("digits", v);
-  if (base < 2) sp_raise_cls("ArgumentError", "invalid radix");
+  /* the receiver is checked before the radix, as on a Fixnum */
+  if (sp_bigint_sign((sp_Bigint *)v.v.p) < 0) sp_raise_cls("Math::DomainError", "out of domain");
+  if (base < 0) sp_raise_cls("ArgumentError", "negative radix");
+  if (base < 2) sp_raise_cls("ArgumentError", sp_sprintf("invalid radix %lld", (long long)base));
   sp_int *buf = NULL;
   sp_int n = sp_bigint_digits_buf((sp_Bigint *)v.v.p, base, &buf);
   if (n < 0) sp_raise_cls("Math::DomainError", "out of domain");

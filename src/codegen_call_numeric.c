@@ -273,11 +273,14 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     if (sp_streq(name, "digits") && argc <= 1) {
       /* least-significant first via repeated divmod -- any radix >= 2
          (the to_s(base) text path stops at 36) */
-      int td = ++g_tmp, tb2 = ++g_tmp, tn2 = ++g_tmp, ti2 = ++g_tmp;
-      buf_printf(b, "({ sp_int _t%d = ", tb2);
+      int td = ++g_tmp, tb2 = ++g_tmp, tn2 = ++g_tmp, ti2 = ++g_tmp, tr2 = ++g_tmp;
+      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_int _t%d = ", tr2, r, tr2, tb2);
       if (argc == 1) emit_int_expr(c, argv[0], b); else buf_puts(b, "10");
-      buf_printf(b, "; if (_t%d < 2) sp_raise_cls(\"ArgumentError\", \"invalid radix\");", tb2);
-      buf_printf(b, " sp_int *_t%d = NULL; sp_int _t%d = sp_bigint_digits_buf(%s, _t%d, &_t%d);", ti2, tn2, r, tb2, ti2);
+      /* the receiver is checked before the radix, as on a Fixnum */
+      buf_printf(b, "; if (sp_bigint_sign(_t%d) < 0) sp_raise_cls(\"Math::DomainError\", \"out of domain\");", tr2);
+      buf_printf(b, " if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative radix\");", tb2);
+      buf_printf(b, " if (_t%d < 2) sp_raise_cls(\"ArgumentError\", sp_sprintf(\"invalid radix %%lld\", (long long)_t%d));", tb2, tb2);
+      buf_printf(b, " sp_int *_t%d = NULL; sp_int _t%d = sp_bigint_digits_buf(_t%d, _t%d, &_t%d);", ti2, tn2, tr2, tb2, ti2);
       buf_printf(b, " if (_t%d < 0) sp_raise_cls(\"Math::DomainError\", \"out of domain\");", tn2);
       buf_printf(b, " sp_IntArray *_t%d = sp_IntArray_new(); SP_GC_ROOT(_t%d);", td, td);
       buf_printf(b, " for (sp_int _i = 0; _i < _t%d; _i++) sp_IntArray_push(_t%d, _t%d[_i]);", tn2, td, ti2);

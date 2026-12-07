@@ -197,13 +197,13 @@ static void pk_flt_directive(char spec, double v, char **buf, size_t *len, size_
       break;
     }
     case 'F': case 'f': {
-      float f = (float)v;
+      float f = isnan(v) ? (float)NAN : (float)v;   /* any NaN is the quiet one, as CRuby VALUE_to_float has it */
       memcpy(tmp, &f, 4);
       pk_append(buf, len, cap, tmp, 4);
       break;
     }
     case 'e': case 'g': {
-      float f = (float)v;
+      float f = isnan(v) ? (float)NAN : (float)v;   /* any NaN is the quiet one, as CRuby VALUE_to_float has it */
       uint32_t bits; memcpy(&bits, &f, 4);
       pk_put_bits(tmp, bits, 4, spec == 'g');
       pk_append(buf, len, cap, tmp, 4);

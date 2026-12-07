@@ -3454,7 +3454,7 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
     if (sp_streq(nm, "MIN"))      { buf_puts(b, "DBL_MIN"); return 1; }
     if (sp_streq(nm, "EPSILON"))  { buf_puts(b, "DBL_EPSILON"); return 1; }
     if (sp_streq(nm, "INFINITY")) { buf_puts(b, "(1.0/0.0)"); return 1; }
-    if (sp_streq(nm, "NAN"))      { buf_puts(b, "(0.0/0.0)"); return 1; }
+    if (sp_streq(nm, "NAN"))      { buf_puts(b, "((sp_float)NAN)"); return 1; }   /* the quiet NaN, sign bit clear (0.0/0.0 sets it on x86) */
     /* DIG/MANT_DIG/RADIX and the exponent limits are Integer constants */
     if (sp_streq(nm, "DIG"))       { buf_printf(b, "((sp_int)DBL_DIG)"); return 1; }
     if (sp_streq(nm, "MANT_DIG"))  { buf_printf(b, "((sp_int)DBL_MANT_DIG)"); return 1; }

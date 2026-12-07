@@ -1191,6 +1191,17 @@ parse_control_escape(re_compiler *c)
   return ch & 0x1f;
 }
 
+/* A byte past ASCII that an escape spells (`\xFF`, `\377`) in a //n pattern
+   makes the pattern BINARY, as it does to CRuby: /\xFF/n is ASCII-8BIT and
+   fixed, /\x41/n stays US-ASCII. Returns the byte. */
+static int
+note_escaped_byte(re_compiler *c, int val)
+{
+  if (val >= 0x80 && !c->synthetic && (c->orig_flags & RE_FLAG_NOENCODING))
+    c->pat->flags |= RE_FLAG_FIXEDENCODING;
+  return val;
+}
+
 static int
 parse_escape(re_compiler *c)
 {
@@ -1237,7 +1248,7 @@ parse_escape(re_compiler *c)
       n++;
     }
     if (val > 0xff) compile_error(c, "invalid escape code");
-    return val;
+    return note_escaped_byte(c, val);
   }
   /* Hex escape `\xHH` (1-2 hex digits, value 0-255). The `\x{HHHH}` form
      for codepoints above 0xff is not implemented, and it is not read as
@@ -1255,7 +1266,7 @@ parse_escape(re_compiler *c)
       n++;
     }
     if (n == 0) compile_error(c, "invalid hex escape");
-    return val & 0xff;
+    return note_escaped_byte(c, val & 0xff);
   }
   default: return ch;  /* literal: \., \\, \/, \(, etc. */
   }
@@ -3012,6 +3023,9 @@ emit_escaped_byte(re_compiler *c, int ch)
     if (n == need + 1 && mrb_re_charlen(buf, buf + n, FALSE) == n) {
       int len = 0;
       uint32_t cp = mrb_re_decode_char(buf, buf + n, &len, FALSE);
+      /* a character spelled in escapes fixes the pattern to UTF-8 as the
+         character itself does: /\xE3\x81\x82/ is /あ/ to CRuby */
+      if (!c->synthetic) c->pat->flags |= RE_FLAG_FIXEDENCODING;
       emit_codepoint(c, cp);
       return;
     }

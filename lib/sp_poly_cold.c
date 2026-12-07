@@ -9786,11 +9786,12 @@ mrb_regexp_pattern *sp_re_union_boxed(sp_RbVal v) {
   if (a->len == 0) return re_compile("(?!)", 4, 0);
   if (a->len == 1) return sp_re_union_one(sp_PolyArray_get(a, 0));
   const char *s = NULL; SP_GC_ROOT_STR(s);
+  uint32_t flags = 0;
   for (sp_int i = 0; i < a->len; i++) {
-    const char *part = sp_re_union_operand(sp_PolyArray_get(a, i));
+    const char *part = sp_re_union_operand_f(sp_PolyArray_get(a, i), &flags);
     s = i == 0 ? part : sp_re_alt_join(s, part);
   }
-  return re_compile(s, (int64_t)sp_str_byte_len(s), 0);
+  return re_compile(s, (int64_t)sp_str_byte_len(s), flags);
 }
 
 sp_float sp_poly_to_f_meth(sp_RbVal v) {

@@ -1235,19 +1235,21 @@ mrb_regexp_pattern *sp_re_union_array(sp_PolyArray *a) {SP_GC_ROOT(a);
   }
   /* rooted: the next part's escape or to_s allocates while it is held */
   const char *joined = NULL;
+  uint32_t flags = 0;
   SP_GC_ROOT_STR(joined);
   for (sp_int i = 0; i < a->len; i++) {
     sp_RbVal v = sp_PolyArray_get(a, i);
     const char *part;
     if (sp_rbval_is_string(v)) {
       const char *s = sp_rbval_string_bytes(v);
+      flags |= sp_re_union_str_flag(s);
       part = sp_re_escape(s ? s : "");
     }
-    else if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX) part = sp_re_to_s_str(v.v.p);
+    else if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX) { flags |= sp_re_union_flag(v.v.p); part = sp_re_to_s_str(v.v.p); }
     else { sp_raise_cls("TypeError", "no implicit conversion of element into String or Regexp"); return NULL; }
     joined = (i == 0) ? part : sp_re_alt_join(joined, part);
   }
-  return re_compile(joined, (int64_t)sp_str_byte_len(joined), 0);
+  return re_compile(joined, (int64_t)sp_str_byte_len(joined), flags);
 }
 sp_PolyArray *sp_re_scan_poly(mrb_regexp_pattern *pat, const char *str) {
   sp_re_check_subject(str);
@@ -1354,7 +1356,7 @@ const char *sp_re_inspect_str(void *vpat) {
   if (f & SP_RE_F_DOTALL)     sp_String_append(b, "m");
   if (f & SP_RE_F_IGNORECASE) sp_String_append(b, "i");
   if (f & SP_RE_F_EXTENDED)   sp_String_append(b, "x");
-  return b->data;
+  return sp_re_encoding_kind(vpat) == 2 ? sp_str_as_binary(b->data) : b->data;
 }
 
 const char *sp_re_to_s_str(void *vpat) {
@@ -1371,7 +1373,23 @@ const char *sp_re_to_s_str(void *vpat) {
   sp_String_append(b, ":");
   sp_re_append_escaped_source(b, vpat);
   sp_String_append(b, ")");
-  return b->data;
+  /* a BINARY Regexp's form is BINARY, as CRuby's */
+  return sp_re_encoding_kind(vpat) == 2 ? sp_str_as_binary(b->data) : b->data;
+}
+/* A String operand of Regexp.union that is BINARY and not all ASCII makes the
+   union BINARY, as a BINARY Regexp operand does (sp_re_union_flag) */
+uint32_t sp_re_union_str_flag(const char *s) {
+  return (s && sp_str_is_binary(s) && !sp_str_ascii_only(s)) ? (SP_RE_F_ENC_BINARY | SP_RE_F_FIXEDENCODING) : 0;
+}
+/* One operand of a fixed-argument Regexp.union, as the emitter builds it: the
+   text it joins by, with the flags it gives the union added to *flags */
+const char *sp_re_union_part(void *pat, uint32_t *flags) {
+  *flags |= sp_re_union_flag(pat);
+  return sp_re_to_s_str(pat);
+}
+const char *sp_re_union_part_str(const char *s, uint32_t *flags) {
+  *flags |= sp_re_union_str_flag(s);
+  return sp_re_escape(s);
 }
 
 void sp_MatchData_scan(void *p) { sp_MatchData *m = (sp_MatchData *)p; if (m->source) sp_mark_string(m->source); }

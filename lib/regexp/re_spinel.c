@@ -509,9 +509,16 @@ int sp_re_encoding_kind(void *vpat) {
   uint32_t f = r ? r->pat.flags : 0;
   if (f & RE_FLAG_ENC_EUCJP) return 3;
   if (f & RE_FLAG_ENC_SJIS)  return 4;
+  if (f & RE_FLAG_ENC_BINARY) return 2;
   if (f & RE_FLAG_NOENCODING)
     return (f & RE_FLAG_FIXEDENCODING) ? 2 : 0;
   return (f & RE_FLAG_FIXEDENCODING) ? 1 : 0;
+}
+/* The flags a Regexp.union takes from one Regexp operand: a BINARY one makes
+   the union BINARY and fixed, with no //n of its own (options 16), as CRuby's
+   rb_reg_s_union answers. */
+uint32_t sp_re_union_flag(void *vpat) {
+  return sp_re_encoding_kind(vpat) == 2 ? (RE_FLAG_ENC_BINARY | RE_FLAG_FIXEDENCODING) : 0;
 }
 /* Regexp#== / #eql? is source, mix options, fixed_encoding? and encoding:
    /ab/ and /ab/i differ (#3631); /a/ == /a/n is true, /a/ == /a/u is false.

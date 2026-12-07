@@ -251,7 +251,11 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
        own nodes carry no "unescaped" (a variable read fell to an empty
        string, #2018). */
     if (rre >= 0 && sp_streq(name, "source") && argc == 0) {
-      emit_str_literal(b, g_re_src[rre]); return 1;
+      /* (a //n literal's text is BINARY when an escape spells a high byte,
+         which the compiled pattern knows) */
+      if (g_re_flg[rre] & 32) buf_printf(b, "sp_re_source_str(sp_re_pat_%d)", rre);
+      else emit_str_literal(b, g_re_src[rre]);
+      return 1;
     }
     if (rre >= 0 && sp_streq(name, "options") && argc == 0) {
       buf_printf(b, "sp_re_options(sp_re_pat_%d)", rre); return 1;
@@ -1156,7 +1160,10 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       buf_puts(b, "sp_re_union_one("); emit_boxed(c, ops[0], b); buf_puts(b, ")");
       return 1;
     }
-    int ts = ++g_tmp, tp = ++g_tmp;
+    int ts = ++g_tmp, tp = ++g_tmp, tf = ++g_tmp;
+    /* the flags the operands give the union: a BINARY one makes it BINARY */
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "uint32_t _t%d = 0;\n", tf);
     for (int i = 0; i < nops; i++) {
       Buf ab; memset(&ab, 0, sizeof ab);
       const char *resrc = re_lit_src(c, ops[i]);
@@ -1167,7 +1174,7 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
            (Regexp.union(/a/, /b/) == /(?-mix:a)|(?-mix:b)/, #2624). */
         int rli = re_lit_index(c, ops[i]);
         if (rli >= 0)
-          buf_printf(&ab, "sp_re_to_s_str((void *)sp_re_pat_%d)", rli);
+          buf_printf(&ab, "sp_re_union_part((void *)sp_re_pat_%d, &_t%d)", rli, tf);
         else
           emit_str_literal(&ab, resrc);
       }
@@ -1176,13 +1183,13 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         TyKind at = ar.as_ty;
         if (nt_kind(nt, ops[i]) == NK_SplatNode)
           unsupported(c, id, "Regexp.union operand splatted beside others");
-        if (ar.kind == RK_BOXED) { buf_puts(&ab, "sp_re_union_operand("); emit_expr(c, ops[i], &ab); buf_puts(&ab, ")"); }
+        if (ar.kind == RK_BOXED) { buf_puts(&ab, "sp_re_union_operand_f("); emit_expr(c, ops[i], &ab); buf_printf(&ab, ", &_t%d)", tf); }
         /* any other kind is checked boxed: a Symbol or a number among
            several operands is CRuby's TypeError */
-        else if (at != TY_STRING && at != TY_REGEX) { buf_puts(&ab, "sp_re_union_operand("); emit_boxed(c, ops[i], &ab); buf_puts(&ab, ")"); }
+        else if (at != TY_STRING && at != TY_REGEX) { buf_puts(&ab, "sp_re_union_operand_f("); emit_boxed(c, ops[i], &ab); buf_printf(&ab, ", &_t%d)", tf); }
         /* a Regexp built at run time: its (?on-off:src) form, as a literal's */
-        else if (at == TY_REGEX) { buf_puts(&ab, "sp_re_to_s_str((void *)("); emit_expr(c, ops[i], &ab); buf_puts(&ab, "))"); }
-        else { buf_puts(&ab, "sp_re_escape("); emit_expr(c, ops[i], &ab); buf_puts(&ab, ")"); }
+        else if (at == TY_REGEX) { buf_puts(&ab, "sp_re_union_part((void *)("); emit_expr(c, ops[i], &ab); buf_printf(&ab, "), &_t%d)", tf); }
+        else { buf_puts(&ab, "sp_re_union_part_str("); emit_expr(c, ops[i], &ab); buf_printf(&ab, ", &_t%d)", tf); }
       }
       emit_indent(g_pre, g_indent);
       /* rooted: the next operand's to_s or escape allocates while the
@@ -1195,8 +1202,8 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     /* an empty union (`Regexp.union()` or `Regexp.union([])`) never matches */
     if (nops == 0) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "const char *_t%d = \"(?!)\";\n", ts); }
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "mrb_regexp_pattern *_t%d = re_compile(_t%d, (int64_t)(_t%d ? sp_str_byte_len(_t%d) : 0), 0);\n",
-               tp, ts, ts, ts);
+    buf_printf(g_pre, "mrb_regexp_pattern *_t%d = re_compile(_t%d, (int64_t)(_t%d ? sp_str_byte_len(_t%d) : 0), _t%d);\n",
+               tp, ts, ts, ts, tf);
     buf_printf(b, "_t%d", tp);
     return 1;
   }

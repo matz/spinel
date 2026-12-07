@@ -1817,11 +1817,18 @@ uint32_t sp_re_source_len(void *pat);
    the length comes from the pattern instead. */
 static const char *sp_re_source_str(void *pat) {
   const char *s = sp_re_source(pat);
-  return s ? sp_str_from_bytes(s, (size_t)sp_re_source_len(pat)) : sp_str_empty;
+  if (!s) return sp_str_empty;
+  const char *r = sp_str_from_bytes(s, (size_t)sp_re_source_len(pat));
+  /* a BINARY Regexp's text is BINARY, as CRuby's */
+  return sp_re_encoding_kind(pat) == 2 ? sp_str_as_binary(r) : r;
 }
 sp_int sp_re_options(void *pat);
 sp_bool sp_re_fixed_encoding_p(void *pat);
 int sp_re_encoding_kind(void *pat);
+uint32_t sp_re_union_flag(void *pat);
+uint32_t sp_re_union_str_flag(const char *s);
+const char *sp_re_union_part(void *pat, uint32_t *flags);
+const char *sp_re_union_part_str(const char *s, uint32_t *flags);
 sp_bool sp_re_eq(void *a, void *b);
 extern SP_TLS const mrb_regexp_pattern *sp_re_last_pat;
 sp_bool sp_re_casefold_p(void *pat);
@@ -3494,6 +3501,11 @@ static SP_INLINE const char *sp_poly_arg_str_or_null(sp_RbVal v) {
 static const char *sp_re_union_operand(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p) return sp_re_to_s_str(v.v.p);
   return sp_re_escape(sp_poly_arg_str_chk(v));
+}
+/* ...with the flags it gives the union added to *flags (sp_re_union_part) */
+static const char *sp_re_union_operand_f(sp_RbVal v, uint32_t *flags) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p) return sp_re_union_part(v.v.p, flags);
+  return sp_re_union_part_str(sp_poly_arg_str_chk(v), flags);
 }
 static const char *sp_re_escape_operand(sp_RbVal v) {
   if (v.tag == SP_TAG_SYM) return sp_re_escape(sp_poly_to_s(v));

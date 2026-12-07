@@ -10982,6 +10982,22 @@ static int lr_sg_chain_find(Compiler *c, int cls, const char *name, LoadPoint p,
   lr_memo_free(&memo);
   return res;
 }
+static int lr_ready(Compiler *c, LoadPoint p);
+/* See analyze.h. lr_sg_chain_find's walk, with a mixin's undef stopping it as in CRuby. */
+int elab_cmethod_stops_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+  if (!lr_ready(c, p) || !name || p.region < 0) return 0;
+  LrModMemo memo;
+  lr_memo_init(&memo);
+  int res = 0;
+  for (int d = 0; cls >= 0 && d <= lr_chain_bound(c); d++) {
+    const LrDef *v = NULL;
+    int unsure = 0, o = lr_search_one_m(c, cls, 1, name, -1, p, 0, 0, &v, d, &unsure, LR_MIXIN_STOPS, &memo);
+    if (unsure || o != ELAB_NO) { res = !unsure && o == LR_STOP && v && v->kind == LR_UNDEF; break; }
+    cls = lr_super(c, cls);
+  }
+  lr_memo_free(&memo);
+  return res;
+}
 /* The chain of a class (its singleton's when sg), in lookup order, one walk for every reader of it (lr_search's
    order): on each class, its prepends', its own, its includes' or extends' (a module's own list in turn); then its
    superclass's; and where a singleton's chain ends, the instance methods of lr_sg_tail's classes, each one's own

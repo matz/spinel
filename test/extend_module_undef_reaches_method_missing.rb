@@ -55,3 +55,38 @@ begin
 rescue NoMethodError => e
   puts "NoMethodError #{e.name}"
 end
+
+# The undef stops the lookup ahead of a superclass's class method of the name.
+class Par
+  def self.hi = :par
+end
+class Kid < Par
+  extend Gone
+  def self.method_missing(n, *) = [:kid, n]
+end
+p Kid.hi
+class Kid2 < Par
+  extend Gone
+end
+begin
+  Kid2.hi
+rescue NoMethodError => e
+  puts "NoMethodError #{e.name}"
+end
+
+# A lazy block's call runs when the value is taken, after a later def.
+module Lz
+  def hi = :old
+end
+class LzC
+  extend Lz
+  def self.method_missing(n, *) = :lzhook
+end
+module Lz
+  undef hi
+end
+lz = [1].lazy.map { LzC.hi }
+module Lz
+  def hi = :new
+end
+p lz.first

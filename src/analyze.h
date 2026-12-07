@@ -429,6 +429,10 @@ int elab_main_chain_at(Compiler *c, const char *name, LoadPoint p, int from_obje
    hook (`inherited`, `included`, `method_added`, ...) is asked as the
    singleton method it is: sg = 1. */
 int elab_method_at(Compiler *c, int cls, const char *name, int sg, LoadPoint p, const LrDef **out);
+/* does a call of `name` on class cls at p meet an undef first on the class side: the class's own singleton, its
+   extends' (a mixin's undef stops the lookup, as in CRuby), then its superclasses'? 0 also where the record cannot
+   tell, or for p with no point */
+int elab_cmethod_stops_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_stmt_may_redefine(Compiler *c, const char *name, int stmt);   /* may stmt, run, make a def of name (a statement a macro's run leaves as written) */
 /* ...and whether the program gives cls's instance side a method `name` of its own at p, or through a prepend: what shadows the class's own core method (an ancestor's, a Numeric's or Object's, does not, nor an include's); ELAB_YES also for one removed, ELAB_UNKNOWN for one that may not have run (under a condition) */
 int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p);

@@ -10414,11 +10414,13 @@ static int cm_builtin_answers(Compiler *c, int ci, const char *name) {
 }
 /* See call_plan.h. */
 int cplan_cmethod_undef_at(Compiler *c, int id, int ci, const char *name) {
-  if (id < 0 || ci < 0 || ci >= c->nclasses || !name) return 0;
-  ElabMeet m;
-  const LrDef *ds[1];
-  elab_call_meet(c, id, ci, name, 1, 0, &m, ds, 1);
-  return m.at == ELAB_NO && m.d && m.d->kind == LR_UNDEF;
+  /* (a call that runs after its point, in a lazy block or one the record keeps, may meet a later def: ct_meet_how) */
+  if (id < 0 || ci < 0 || ci >= c->nclasses || !name || ct_meet_after(c, id)) return 0;
+  int framed = elab_plan_enter(c, id);
+  LoadPoint p = elab_point_of(c, id);
+  int st = !elab_in_unplaced_block(c, id) && elab_cmethod_stops_at(c, ci, name, p);
+  if (framed) elab_plan_leave(c);
+  return st;
 }
 int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon) {
   const NodeTable *nt = c->nt;

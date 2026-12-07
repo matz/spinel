@@ -6,3 +6,6 @@
 :aliased
 [:fhook, :hi]
 NoMethodError hi
+[:kid, :hi]
+NoMethodError hi
+:new

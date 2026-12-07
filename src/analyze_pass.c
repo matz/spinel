@@ -23255,6 +23255,48 @@ int desugar_for_nonlocal_index_at(Compiler *c, LowerCtx *lc, int id) {
   return 1;
 }
 
+/* `rescue => @e`, `rescue => $e`, `rescue => o.e`, `rescue => h[k]`: the
+   clause binds only a plain local, so any other reference binds a fresh
+   local and the clause's body opens by assigning it to the real target, as
+   CRuby assigns it before the body runs. An empty body still answers nil. */
+int desugar_rescue_nonlocal_ref_left(Compiler *c, LowerCtx *lc, int id) {
+  (void)lc;
+  const NodeTable *nt = c->nt;
+  int ref = nt_ref(nt, id, "reference");
+  return ref >= 0 && nt_kind(nt, ref) != NK_LocalVariableTargetNode;
+}
+int desugar_rescue_nonlocal_ref_at(Compiler *c, LowerCtx *lc, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!desugar_rescue_nonlocal_ref_left(c, lc, id)) return 0;
+  char nm[48]; snprintf(nm, sizeof nm, "__rescue_%s", comp_node_tag(c, id));
+  int lt = nt_new_node(nt, "LocalVariableTargetNode");
+  int rd = lt >= 0 ? nt_new_node(nt, "LocalVariableReadNode") : -1;
+  if (rd < 0) return 0;
+  nt_node_set_str(nt, lt, "name", nm);
+  nt_node_set_str(nt, rd, "name", nm);
+  int w = dfi_single_write(nt, nt_ref(nt, id, "reference"), rd);
+  if (w < 0) return 0;
+  int body = nt_ref(nt, id, "statements");
+  int on = 0; const int *ob = body >= 0 ? nt_arr(nt, body, "body", &on) : NULL;
+  int nil = on == 0 ? nt_new_node(nt, "NilNode") : -1;
+  if (on == 0 && nil < 0) return 0;
+  int *bb = malloc(sizeof(int) * (on + 2));
+  if (!bb) return 0;
+  int nb = 0;
+  bb[nb++] = w;
+  for (int i = 0; i < on; i++) bb[nb++] = ob[i];
+  if (nil >= 0) bb[nb++] = nil;
+  if (body < 0) {
+    body = nt_new_node(nt, "StatementsNode");
+    if (body < 0) { free(bb); return 0; }
+    nt_node_set_ref(nt, id, "statements", body);
+  }
+  nt_node_set_arr(nt, body, "body", bb, nb);
+  free(bb);
+  nt_node_set_ref(nt, id, "reference", lt);
+  return 1;
+}
+
 /* A block parameter no write site in its scope assigns. Its type comes from
    the binding alone; the usage pass, which runs ahead of the binders in a
    round, may still have guessed one from a push inside the block (`r <<

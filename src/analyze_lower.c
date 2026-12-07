@@ -232,6 +232,8 @@ static const Lowering lowerings[LW__COUNT] = {
     desugar_block_destructure_params_at, desugar_block_destructure_params_left, "`|a, (b, c)|`: a destructuring parameter" },
   [LW_FOR_NONLOCAL_INDEX] = { "desugar_for_nonlocal_index", 0, { NK_ForNode },
     desugar_for_nonlocal_index_at, desugar_for_nonlocal_index_left, "`for $g in xs`: a `for` index that is not a local" },
+  [LW_RESCUE_NONLOCAL_REF] = { "desugar_rescue_nonlocal_ref", 0, { NK_RescueNode },
+    desugar_rescue_nonlocal_ref_at, desugar_rescue_nonlocal_ref_left, "`rescue => @e`: a rescue reference that is not a local" },
   [LW_ENUM_FOR_WITH_ARGS] = { "desugar_enum_for_with_args", 0, { NK_DefNode },
     desugar_enum_for_with_args_at, NULL, "`return enum_for(:m, args)`" },
   [LW_ENUMERATOR_PRODUCE] = { "desugar_enumerator_produce", 0, { NK_CallNode },

@@ -2164,9 +2164,8 @@ end
 p Bar.new(nil).has?               # nil
 ```
 
-The flag cannot follow an ivar that is a `for` loop's or a `rescue => @x`
-target, that a writer reached by name (`send(:x=, v)`) or a bitwise
-op-write through a writer (`o.x |= v`) assigns, or that a class whose ivars
+The flag cannot follow an ivar that a writer reached by name
+(`send(:x=, v)`) or a bitwise op-write through a writer (`o.x |= v`) assigns, or that a class whose ivars
 the compiler writes itself holds; nor any ivar once the program calls
 `instance_variable_set` with a computed name. Such an ivar, and one whose reads reach it only
 through a boxed value the analysis cannot bound, is reported as assigned

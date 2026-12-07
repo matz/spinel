@@ -1929,7 +1929,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       (repr_hash_is(hrr, TY_STRING, TY_POLY) || repr_hash_is(hrr, TY_SYMBOL, TY_POLY) ||
        repr_hash_is(hrr, TY_POLY, TY_POLY)) &&
       (repr_of(c, argv[0]).as_ty == TY_PROC || repr_of(c, argv[0]).as_ty == TY_POLY ||
-       repr_of(c, argv[0]).kind == RK_BOXED)) {
+       repr_of(c, argv[0]).as_ty == TY_NIL || repr_of(c, argv[0]).kind == RK_BOXED)) {
     /* a value that is not statically a Proc (nil, or a Proc among other
        classes): nil clears the default proc, a Proc (or Method) installs,
        anything else is CRuby's TypeError */

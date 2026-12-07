@@ -25731,6 +25731,13 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
         "floor", "ceil", "truncate", "upto", "downto", "step", NULL };
       int hit = 0;
       for (int q = 0; NUMM[q] && !hit; q++) if (sp_streq(nn, NUMM[q])) hit = 1;
+      /* only a method the receiver's class has validates its operand: Float
+         has no pow, digits, [], gcdlcm, ceildiv, upto or downto, and
+         `5.0.pow("x")` is the NoMethodError the call raises with any
+         operand, not a failed coerce */
+      const char *ncls = nrt == TY_FLOAT ? "Float" : nrt == TY_RATIONAL ? "Rational" :
+                         nrt == TY_COMPLEX ? "Complex" : "Integer";
+      if (hit && !builtin_method_answers(ncls, nn, 0, 0)) hit = 0;
       /* A literal that is not a number where one is wanted. nil is the
          zero-coercion case (#3883); a String, Symbol or container is the
          "can't be coerced" one (#3862). clamp takes nil for an OPEN side, so

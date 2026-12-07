@@ -1,4 +1,5 @@
 # spinel: not-cruby
+# spinel: needs-rbs-parser
 # Typed String container ||= stores with boxed values preserve String handle
 # identity, store nil as nil, and raise TypeError for non-String values.
 

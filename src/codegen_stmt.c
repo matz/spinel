@@ -1636,18 +1636,70 @@ void emit_strbuf_handle_of(Compiler *c, int v, Buf *b) {
   }
   emit_strbuf_value(c, v, b);
 }
+/* True when emitted C expression text s produces sp_box_nil() as its own
+   value (a bare sp_box_nil(), a GCC statement expression ending in
+   `sp_box_nil(); })`, or a parenthesized comma expression ending in
+   `, sp_box_nil()` at depth 0), and false for a C call whose last argument
+   happens to be sp_box_nil() (e.g. `sp_StringIO_read(io, sp_box_nil())`). */
+static int strbuf_text_is_box_nil(const char *s) {
+  while (*s == ' ' || *s == '\t' || *s == '\n') s++;
+  size_t n = strlen(s);
+  while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\n')) n--;
+  if (n == 12 && memcmp(s, "sp_box_nil()", 12) == 0) return 1;
+  static const char sfx2[] = "sp_box_nil(); })";
+  if (n >= sizeof sfx2 - 1 && s[0] == '(' && s[1] == '{' &&
+      memcmp(s + n - (sizeof sfx2 - 1), sfx2, sizeof sfx2 - 1) == 0)
+    return 1;
+  while (n >= 2 && s[0] == '(' && s[n - 1] == ')') {
+    int depth = 0, closed_early = 0, in_str = 0;
+    for (size_t i = 0; i < n; i++) {
+      char ch = s[i];
+      if (in_str) {
+        if (ch == '\\' && i + 1 < n) { i++; continue; }
+        if (ch == in_str) in_str = 0;
+        continue;
+      }
+      if (ch == '"' || ch == '\'') { in_str = ch; continue; }
+      if (ch == '(') depth++;
+      else if (ch == ')') {
+        depth--;
+        if (depth == 0 && i + 1 < n) { closed_early = 1; break; }
+      }
+    }
+    if (closed_early || depth != 0) break;
+    s++; n -= 2;
+    while (n > 0 && (*s == ' ' || *s == '\t' || *s == '\n')) { s++; n--; }
+    while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\n')) n--;
+    if (n == 12 && memcmp(s, "sp_box_nil()", 12) == 0) return 1;
+  }
+  static const char csfx[] = ", sp_box_nil()";
+  if (n >= sizeof csfx - 1 && memcmp(s + n - (sizeof csfx - 1), csfx, sizeof csfx - 1) == 0) {
+    int depth = 0, in_str = 0;
+    size_t stop = n - (sizeof csfx - 1);
+    for (size_t i = 0; i < stop; i++) {
+      char ch = s[i];
+      if (in_str) {
+        if (ch == '\\' && i + 1 < stop) { i++; continue; }
+        if (ch == in_str) in_str = 0;
+        continue;
+      }
+      if (ch == '"' || ch == '\'') { in_str = ch; continue; }
+      if (ch == '(' || ch == '{' || ch == '[') depth++;
+      else if (ch == ')' || ch == '}' || ch == ']') depth--;
+    }
+    if (depth == 0 && !in_str) return 1;
+  }
+  return 0;
+}
 /* The handle of bytes text t (const char *); a frozen literal's is its static
    object's (fzl_emit_defs), a constant address */
 void strbuf_new_of_text(Compiler *c, int v, const char *t, Buf *b) {
   int id = fzl_text_id(t);
   if (id >= 0) { buf_printf(b, "(&_fzl_%s_o.s)", fzl_id_name(id)); return; }
   const char *s = t ? t : "";
-  size_t sl = strlen(s);
-  static const char sfx1[] = "sp_box_nil())", sfx2[] = "sp_box_nil(); })";
   if (text_diverges(s) || call_never_returns(c, v) ||
       (v >= 0 && nt_kind(c->nt, v) == NK_CallNode && call_never_returns(c, nt_ref(c->nt, v, "receiver"))) ||
-      (sl >= sizeof sfx1 - 1 && strcmp(s + sl - (sizeof sfx1 - 1), sfx1) == 0) ||
-      (sl >= sizeof sfx2 - 1 && strcmp(s + sl - (sizeof sfx2 - 1), sfx2) == 0))
+      strbuf_text_is_box_nil(s))
     buf_printf(b, "((void)(%s), (sp_String *)NULL)", s);
   else buf_printf(b, "sp_strface_h_bytes(%s)", s);
 }

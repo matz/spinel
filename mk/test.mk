@@ -3272,16 +3272,18 @@ export GATE_CACHE
 RESULT_CACHE_HARNESS := 2
 RESULT_CACHE_FP = $(if $(filter 0,$(GATE_CACHE)),off,$(eval RESULT_CACHE_FP := $(shell RC_CC="$(CC)" tools/result_cache.sh fp $(SP_RT_LIB) $(SP_RT_MT_LIB) $(BUNDLED_NATIVE_OBJS) $(BUNDLED_NATIVE_MT_OBJS) $(SPINEL_TIMEOUT) -- pch $(PCH_ROOT) $(PCH_FLAGS)))$(RESULT_CACHE_FP))
 # result-cache-env-test: a cached pass is not reused under another value of
-# the environment a bundled package reads. Unset, empty and set
-# POSIXLY_CORRECT, and a COLUMNS, each give their own fingerprint; a variable
-# no package reads leaves it alone.
+# the environment a bundled package reads. Unset and set POSIXLY_CORRECT, and
+# a COLUMNS, each give their own fingerprint; a variable no package reads
+# leaves it alone. (An empty POSIXLY_CORRECT is not compared: macOS's /bin/sh,
+# bash 3.2 in POSIX mode, rewrites any value to "y", and the tests it starts
+# see that same "y".)
 .PHONY: result-cache-env-test
 result-cache-env-test:
 	@fp() { env -u POSIXLY_CORRECT -u COLUMNS "$$@" sh tools/result_cache.sh fp -- t; }; \
-	base=$$(fp) && empty=$$(fp POSIXLY_CORRECT=) && on=$$(fp POSIXLY_CORRECT=1) && \
+	base=$$(fp) && on=$$(fp POSIXLY_CORRECT=1) && \
 	cols=$$(fp COLUMNS=40) && other=$$(fp SPINEL_RESULT_CACHE_ENV_TEST=1) || { echo "result-cache-env-test: FAIL (fp failed)"; exit 1; }; \
-	n=$$(printf '%s\n' "$$base" "$$empty" "$$on" "$$cols" | sort -u | wc -l); \
-	if [ $$n -ne 4 ]; then echo "result-cache-env-test: FAIL (POSIXLY_CORRECT unset/empty/set and COLUMNS share a fingerprint)"; exit 1; fi; \
+	n=$$(printf '%s\n' "$$base" "$$on" "$$cols" | sort -u | wc -l); \
+	if [ $$n -ne 3 ]; then echo "result-cache-env-test: FAIL (POSIXLY_CORRECT unset/set and COLUMNS share a fingerprint)"; exit 1; fi; \
 	if [ "$$other" != "$$base" ]; then echo "result-cache-env-test: FAIL (an unrelated variable changed the fingerprint)"; exit 1; fi; \
 	echo "result-cache-env-test: pass"
 gate-props: result-cache-env-test

@@ -146,6 +146,14 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     if (sp_streq(name, "abs2") && argc == 0) {
       buf_printf(b, "sp_bigint_mul(%s, %s)", r, r); free(rs.p); return 1;   /* (#2424) */
     }
+    /* chr, with or without an encoding: no Bignum is a character, CRuby's
+       RangeError (the receiver and the encoding evaluated first) */
+    if (sp_streq(name, "chr") && argc <= 1) {
+      buf_printf(b, "((void)(%s), ", r);
+      if (argc == 1) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), "); }
+      buf_puts(b, "sp_raise_cls(\"RangeError\", \"bignum out of char range\"), (const char *)NULL)");
+      free(rs.p); return 1;
+    }
     /* Bignum#downto(hi)/#upto(hi) with no block: materialize the Bignum sequence
        as a poly array (a Bignum range has no lazy Enumerator type) (#2305),
        and answer it as the call's Enumerator unless it is kept as the

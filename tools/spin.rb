@@ -784,14 +784,16 @@ def ensure_native_allowed(name, command)
   exit 1
 end
 
-# Content hasher: prefer sha256, fall back for platforms without coreutils
-# naming (macOS ships shasum). cksum is the POSIX floor -- weak, but this is
-# a cache key, not a security boundary.
+# Content hasher: the first SHA-256 command of this host that prints the
+# hash of "abc" before any name: coreutils' sha256sum, Perl's shasum, then the
+# BSDs' own (sha256 -r on OpenBSD and FreeBSD, cksum -a sha256 on OpenBSD and
+# NetBSD). cksum is the POSIX floor -- weak, but
+# this is a cache key, not a security boundary.
+SPIN_SHA256_ABC = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 def native_hasher
   return $spin_hasher if $spin_hasher != ""
-  ["sha256sum", "shasum -a 256", "cksum"].each do |h|
-    probe = sh_read("command -v " + h.split(" ")[0])
-    if probe != ""
+  ["sha256sum", "shasum -a 256", "sha256 -r", "cksum -a sha256"].each do |h|
+    if sh_read("printf abc | " + h + " 2>/dev/null").split(" ")[0].to_s == SPIN_SHA256_ABC
       $spin_hasher = h
       return h
     end

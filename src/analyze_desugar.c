@@ -6635,7 +6635,8 @@ static int chain_mk_concat(Compiler *c, int a, int b) {
    terminal the sources support (#to_a, #each, #map, #next, ...). Reusing #to_a
    is what lets a Struct, a user Enumerable, or another enumerator be an operand:
    each already knows how to materialize itself. #2545 / #2548 / #2551 */
-/* Does the subtree n hold a bare visibility word (`public`, `private`, `protected`), and nothing that a lambda's body
+/* Does the subtree n hold a bare visibility word (`public`, `private`, `protected`) or an attribute word
+   (`attr_accessor :n`), and nothing that a lambda's body
    reads differently from a block's: a return, next, break, redo, retry, yield, super or a write of a local? */
 static int cvb_scan(const NodeTable *nt, int n, int *word) {
   if (n < 0) return 1;
@@ -6651,6 +6652,12 @@ static int cvb_scan(const NodeTable *nt, int n, int *word) {
       int bare = cn && nt_ref(nt, n, "receiver") < 0 && nt_ref(nt, n, "block") < 0 && visibility_of_name(cn) &&
                  visibility_of_name(cn) != BVIS_MODULE_FUNCTION;
       if (bare) { int an = 0; nt_call_args(nt, n, &an); if (an == 0) *word = 1; }
+      /* an attribute word defines its methods in the body's class, as it
+         does in a block of the body */
+      if (cn && nt_ref(nt, n, "receiver") < 0 && nt_ref(nt, n, "block") < 0 &&
+          (sp_streq(cn, "attr_accessor") || sp_streq(cn, "attr_reader") || sp_streq(cn, "attr_writer") ||
+           sp_streq(cn, "attr")))
+        *word = 1;
       break;
     }
     default: break;
@@ -6664,7 +6671,7 @@ static int cvb_scan(const NodeTable *nt, int n, int *word) {
   return 1;
 }
 /* A class body's `-> { public }.call` or `proc { private }.call`: the lambda runs at once, so its visibility word sets
-   the body's default for the defs after it, as `tap { public }` does (a block in the body shares the body's frame; the
+   the body's default for the defs after it (and its `attr_accessor :n` defines n and n=), as `tap { public }` does (a block in the body shares the body's frame; the
    record places a lambda's body as a later one). Only a parameterless literal whose body holds a bare word and nothing
    a block reads differently is rewritten, and only as a statement of the body. */
 int desugar_called_visibility_block(Compiler *c) {

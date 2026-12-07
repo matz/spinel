@@ -14566,10 +14566,20 @@ static int ctor_init_uses_block(Compiler *c, int initm) {
    yielding initialize runs it with the new object as self, a body the
    caller's self need not be able to compile. The builtin arms (`Array.new(n)
    { }`, `Hash.new { }`) take the proc too, so a dispatch no class splices
-   into makes it for them. Each class's initialize here is the one its arm
+   into makes it for them, and so does one whose class value may be a
+   builtin's (ctor_recv_may_be_builtin): without it, `[Hash, K].first.new
+   { }` beside a K whose initialize yields built a Hash with no default
+   proc. Each class's initialize here is the one its arm
    runs (cplan_new_arm_initialize): none at a site before the class defines
    one. */
 int ctor_block_splices(Compiler *c, int id);
+/* May the class value `new` call id is on be a builtin class (cls_fact's
+   bc), whose arm takes the block as a proc? */
+static int ctor_recv_may_be_builtin(Compiler *c, int id) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  const ClsSet *cs = recv >= 0 ? cls_fact_node(c, recv) : NULL;
+  return !cs || cs->all || cs->bc;
+}
 int hoist_ctor_block(Compiler *c, int id, Buf *b) {
   int sv = g_ctor_blk_tmp;
   g_ctor_blk_tmp = -1;
@@ -14579,7 +14589,7 @@ int hoist_ctor_block(Compiler *c, int id, Buf *b) {
     int im = cplan_new_arm_initialize(c, id, k);
     takes = ctor_init_takes_block(c, im) && ctor_init_uses_block(c, im);
   }
-  if (!takes && ctor_block_splices(c, id)) return sv;
+  if (!takes && ctor_block_splices(c, id) && !ctor_recv_may_be_builtin(c, id)) return sv;
   Buf pb; memset(&pb, 0, sizeof pb);
   emit_ctor_block_value(c, id, &pb);
   int t = ++g_tmp;
@@ -15661,6 +15671,31 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
     else
       buf_printf(b, "_t%d = sp_class_value_new_fallback_kw(sp_box_class(_t%d), sp_class_to_s(_t%d), %d, _t%d, %s); } } _t%d; })",
                  rt2, kt, kt, argc, ta, blk, rt2);
+  }
+  /* `k.new(a, b) { }` that came here for a class whose initialize the
+     block is spliced into (ctor_block_splices): a builtin class takes the
+     positionals and the hoisted block, as in the positional dispatch.
+     Without its arms, `[Array, K].first.new(3) { }` raised NoMethodError
+     for Array. (Only where the class value may be a builtin's, as the
+     hoist asks: ctor_recv_may_be_builtin.) */
+  else if (spl < 0 && !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK) &&
+           ctor_block_splices(c, id) && ctor_recv_may_be_builtin(c, id)) {
+    int ta = ++g_tmp;
+    Buf pre = {0};
+    Buf *sv_pre = g_pre; g_pre = &pre;
+    Buf vals = {0};
+    for (int a = 0; a < argc; a++) {
+      buf_printf(&vals, "_t%d[%d] = ", ta, a); emit_boxed(c, argv[a], &vals); buf_puts(&vals, "; ");
+    }
+    g_pre = sv_pre;
+    Buf head = {0};
+    if (argc) buf_printf(&head, "sp_RbVal _t%d[%d]; %s%s", ta, argc, pre.p ? pre.p : "", vals.p ? vals.p : "");
+    char an[16], av[24];
+    snprintf(an, sizeof an, "%d", argc);
+    if (argc) snprintf(av, sizeof av, "_t%d", ta); else snprintf(av, sizeof av, "NULL");
+    emit_builtin_new_arms_text(c, head.p ? head.p : "", an, av, rt2, kt, boxed, b);
+    buf_printf(b, "} _t%d; })", rt2);
+    free(pre.p); free(vals.p); free(head.p);
   }
   else if (boxed)
     buf_printf(b, "default: sp_raise_nomethod(sp_nomethod_msg(\"new\", _t%d)); } _t%d; })", kt, rt2);

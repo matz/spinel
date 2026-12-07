@@ -46577,6 +46577,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_implicit_send", desugar_implicit_send(c));            /* send(:m, a) -> m(a) on self */
     ch |= AN_PASS("desugar_public_send_recv", desugar_public_send_recv(c));         /* r.public_send(:m, a) -> r.m(a), visibility-stamped */
     ch |= AN_PASS("desugar_core_initialize_calls", desugar_core_initialize_calls(c));   /* a.send(:initialize, n) on an Array -> a.clear.fill(nil, 0, n) */
+    ch |= AN_PASS("desugar_random_number_calls", desugar_random_number_calls(c));   /* Random.random_number(10) -> Random.rand(10) */
     ch |= AN_PASS("desugar_class_value_builtin_cmethod", desugar_class_value_builtin_cmethod(c));   /* k.now on a boxed Time -> k.equal?(Time) ? Time.now : k.now */
     ch |= AN_PASS("desugar_class_value_class_eval", desugar_class_value_class_eval(c));   /* k.class_eval { } on a Class value -> k.instance_eval { } */
     ch |= AN_PASS("desugar_symbol_string_methods", desugar_symbol_string_methods(c));    /* :sym.match(re) -> :sym.to_s.match(re) */

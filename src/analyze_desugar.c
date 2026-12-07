@@ -30976,6 +30976,39 @@ int desugar_core_initialize_calls(Compiler *c) {
   return changed;
 }
 
+/* Random::Formatter#random_number on a Random, the Random class, or a boxed
+   value of either: rand where the two agree, with no argument (a Float in
+   [0, 1)) or a positive Integer literal (an Integer below it). They differ
+   for a bound of zero or below, or nil, which random_number answers with
+   a Float and rand refuses; such a call keeps its name. A boxed receiver is
+   taken only where no method of the program is named random_number. */
+int desugar_random_number_calls(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const calls_of[] = { "random_number", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);
+  int changed = 0;
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0) continue;
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    if (ac > 1 || (ac == 1 && (nt_kind(nt, av[0]) != NK_IntegerNode || nt_int(nt, av[0], "value", 0) <= 0))) continue;
+    NodeKind rk = nt_kind(nt, recv);
+    int ok = 0;
+    if (rk == NK_ConstantReadNode) ok = sp_streq(nt_str(nt, recv, "name"), "Random") && comp_core_class(c, CORE_RANDOM) < 0;
+    else {
+      TyKind rt = infer_type(c, recv);
+      ok = rt == TY_RANDOM || (rt == TY_POLY && !an_user_defines_method(c, "random_number"));
+    }
+    if (!ok) continue;
+    nt_node_set_str(nt, id, "name", "rand");
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
 /* ---- a reader over a method an ancestor defines ----
  *
  * `class Node; def receiver = nil; end; class Send < Node; attr_reader

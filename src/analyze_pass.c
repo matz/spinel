@@ -26472,7 +26472,11 @@ int infer_block_params(Compiler *c) {
               sp_streq(name, "each_pair") ||
               sp_streq(name, "delete_if") || sp_streq(name, "keep_if") ||
               sp_streq(name, "select!") || sp_streq(name, "filter!") ||
-              sp_streq(name, "reject!")))
+              sp_streq(name, "reject!") ||
+              /* map! as well: a round that read the receiver as the String
+                 array its block's value makes it left the param a String, and
+                 a Symbol element read through it was an empty String */
+              is_map_bang_alias(name)))
       pt = TY_POLY;
 
     /* desugar's `{ |__spa| x = __spa[0]; ... }` over an Enumerator that

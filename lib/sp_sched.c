@@ -3430,16 +3430,16 @@ static void sp_sched_pump(sp_thread *target, int may_wait) {
        ask for it after main has returned. */
     if (may_wait == 1) outstanding = outstanding || g_io_waiters || sum[2] != 0 || sum[3] != 0;
     if (may_wait && outstanding) {
+      /* the exit drain with a thread past the spin limit: those keep the
+         counts up and nobody signals quiescence, so look again shortly
+         whether only they are left (above) */
+      int spin = may_wait == 2 && g_exit_phase == 1 && SP_ATOMIC_LOAD(&g_exit_spun_any, __ATOMIC_ACQUIRE);
 #ifdef SP_EV_BACKEND
       /* Main is worker 0, and threads pin to it -- at SPINEL_WORKERS=1 all of
          them do. So main waits on worker 0's readiness set like any other
          worker, or nothing would ever deliver to the threads pinned here
          (#4306). The timeout keeps the pump's own predicates -- target death,
          main made runnable -- checked on a bound. */
-      /* the exit drain with a thread past the spin limit: those keep the
-         counts up and nobody signals quiescence, so look again shortly
-         whether only they are left (above) */
-      int spin = may_wait == 2 && g_exit_phase == 1 && SP_ATOMIC_LOAD(&g_exit_spun_any, __ATOMIC_ACQUIRE);
       if (g_wslot[0].evfd > 0) { sp_ev_worker_wait(0, spin ? 1 : SP_EV_BACKSTOP_MS); continue; }
 #endif
       sp_out_enter_locked(0, SP_OUT_IDLE);

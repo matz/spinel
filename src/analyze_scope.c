@@ -2201,6 +2201,20 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
       if (first >= 0) { walk_scope_in(c, first, w); return; }
       if (first == -2) return;
     }
+    /* Top-level explicit-receiver mixin on a builtin class/module
+       (`String.prepend(M)`, `::Math.singleton_class.prepend(M)`), or
+       entry-file bare top-level `include M` (Object.include): ensure the
+       builtin ClassInfo exists before the load record records the statement. */
+    if (w.slot && !dead && scope_idx == 0 && class_id < 0 &&
+        w.pos.file >= 0 && w.pos.list >= 0 && w.pos.list == prog_root_stmts(c, w.pos.file)) {
+      const char *bleaf = builtin_explicit_mixin_name(c->nt, id, NULL);
+      if (bleaf) {
+        elab_ensure_builtin_mixin_class(c, id, bleaf);
+      } else if (w.pos.file == 0 && toplevel_include_object_eligible(c, id)) {
+        elab_ensure_builtin_mixin_class(c, id, "Object");
+        nt_node_set_int((NodeTable *)c->nt, id, "toplevel_include_object", 1);
+      }
+    }
     /* a class-body macro the walk runs: what it defines stands in its
        place, walked from the first statement on */
     if (w.slot && class_id >= 0 && !dead) {
@@ -9689,9 +9703,13 @@ static int rtm_singleton_reach(Compiler *c) {
 static BodyMix *body_mixins(Compiler *c, int ci, int body, unsigned kinds, int *n) {
   int nmx = 0, nb = 0, k = 0, cap = 0, open = -1;
   const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
-  const LrOpen *ob = nmx && body >= 0 ? elab_class_bodies(c, ci, &nb) : NULL;
-  for (int b = 0; b < nb && open < 0; b++)
-    if (ob[b].body == body) open = ob[b].node;
+  const LrOpen *ob = nmx ? elab_class_bodies(c, ci, &nb) : NULL;
+  if (body < 0) {
+    if (nb > 0 && ob[0].body < 0) open = ob[0].node;
+  } else {
+    for (int b = 0; b < nb && open < 0; b++)
+      if (ob[b].body == body) open = ob[b].node;
+  }
   int foreign = 0;
   if (open < 0 && nmx && body >= 0 && (open = elab_foreign_mixin_open(c, ci, body)) >= 0) foreign = 1;
   BodyMix *v = NULL;
@@ -9750,48 +9768,130 @@ static int prepend_cell_set_at(Compiler *c, int list, int stmt, int cell, int af
    a block): its include changes the class's chain at a point no guard
    sees. */
 /* Does a top-level statement that runs code lie between places lo and hi?
-   A module's reopening is guarded only then (include_late_stmt). */
+   A module's reopening is guarded only then (include_late_stmt). Cached as a
+   sorted rank list so repeated reopening checks are O(log N) instead of
+   rebuilding prog_top_seq per reopening. */
+static struct {
+  const Compiler *c;
+  const NodeTable *nt;
+  unsigned ver;
+  int builds, n, cap;
+  int *ranks;
+} g_tcr;
+
+static int tcr_int_cmp(const void *a, const void *b) {
+  int x = *(const int *)a, y = *(const int *)b;
+  return (x > y) - (x < y);
+}
+
 static int top_code_runs_between(Compiler *c, int lo, int hi) {
+  if (lo + 1 >= hi) return 0;
   const NodeTable *nt = c->nt;
-  int n = 0, *st = prog_top_seq(c, &n, NULL), runs = 0;
-  for (int q = 0; q < n && !runs; q++) {
-    NodeKind qk = nt_kind(nt, st[q]);
-    if (qk == NK_ClassNode || qk == NK_ModuleNode || qk == NK_DefNode || qk == NK_LoadNode) continue;
-    int f, r;
-    elab_top_place(c, st[q], &f, &r);
-    runs = r > lo && r < hi;
+  int builds = elab_map_builds(c);
+  if (g_tcr.c != c || g_tcr.nt != nt || g_tcr.builds != builds ||
+      (!c->cell_writes.defer && g_tcr.ver != nt->version)) {
+    int n = 0, *st = prog_top_seq(c, &n, NULL), nr = 0;
+    if (n > g_tcr.cap) {
+      int cap = g_tcr.cap ? g_tcr.cap : 64;
+      while (cap < n) cap *= 2;
+      g_tcr.ranks = sp_xrealloc(g_tcr.ranks, sizeof(int) * (size_t)cap);
+      g_tcr.cap = cap;
+    }
+    for (int q = 0; q < n; q++) {
+      NodeKind qk = nt_kind(nt, st[q]);
+      if (qk == NK_ClassNode || qk == NK_ModuleNode || qk == NK_DefNode || qk == NK_LoadNode) continue;
+      int f, r;
+      elab_top_place(c, st[q], &f, &r);
+      if (r >= 0) g_tcr.ranks[nr++] = r;
+    }
+    free(st);
+    if (nr > 1) qsort(g_tcr.ranks, (size_t)nr, sizeof(int), tcr_int_cmp);
+    g_tcr.c = c; g_tcr.nt = nt; g_tcr.ver = nt->version; g_tcr.builds = builds; g_tcr.n = nr;
   }
-  free(st);
-  return runs;
+  int l = 0, r = g_tcr.n;
+  while (l < r) {
+    int m = l + (r - l) / 2;
+    if (g_tcr.ranks[m] <= lo) l = m + 1;
+    else r = m;
+  }
+  return l < g_tcr.n && g_tcr.ranks[l] < hi;
 }
 /* The first of class ci's record-taken mixins (mixin_by_record) in list
    body, a frame that is none of ci's bodies, when the class's first body is
    known to run before it: that statement, from which its copies are
    guarded, as a reopening's are; -1 otherwise */
-static int foreign_late_stmt(Compiler *c, int ci, int body, const LrOpen *ob, int nb) {
-  if (nb < 1 || elab_foreign_mixin_open(c, ci, body) < 0) return -1;
+static int body_stmt_calls(const NodeTable *nt, int node);
+static int foreign_late_stmt(Compiler *c, int ci, int body, const LrOpen *ob, int nb, unsigned kinds) {
+  if (elab_foreign_mixin_open(c, ci, body) < 0) return -1;
   for (int k = 0; k < nb; k++) if (ob[k].body == body) return -1;
   /* the first of them in the list (the record's list of each statement,
      elab_stmt_list: not a scan of the list, which a top level of N such
-     statements made N^2) */
-  int nmx = 0, s = -1;
+     statements made N^2). When ob[0] exists, pick the earliest matching
+     statement that is not strictly ahead of ob[0] (so an earlier `include`
+     in the same top-level list does not hide a later `Object.prepend`). */
+  int nmx = 0, s = -1, s_after = -1;
   const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
-  for (int j = 0; j < nmx; j++)
-    if (nt_int(c->nt, mx[j].node, "mixin_by_record", 0) && elab_stmt_list(c, mx[j].node, NULL) == body &&
-        (s < 0 || elab_sort_key(c, mx[j].node) < elab_sort_key(c, s))) s = mx[j].node;
+  LoadPoint p0 = nb >= 1 ? elab_point_of(c, ob[0].node) : (LoadPoint){ -1, -1 };
+  for (int j = 0; j < nmx; j++) {
+    if (kinds && !((1u << mx[j].kind) & kinds)) continue;
+    if (!nt_int(c->nt, mx[j].node, "mixin_by_record", 0) || elab_stmt_list(c, mx[j].node, NULL) != body) continue;
+    int nd = mx[j].node;
+    if (s < 0 || elab_sort_key(c, nd) < elab_sort_key(c, s)) s = nd;
+    if (nb >= 1) {
+      LoadPoint p1 = elab_point_of(c, nd);
+      int o = elab_cmp(p0, p1);
+      if (o == PROG_BEFORE || (o == PROG_UNKNOWN && p0.region >= 0 && p1.region >= 0)) {
+        if (s_after < 0 || elab_sort_key(c, nd) < elab_sort_key(c, s_after)) s_after = nd;
+      }
+    }
+  }
   if (s < 0) return -1;
-  LoadPoint p0 = elab_point_of(c, ob[0].node), p1 = elab_point_of(c, s);
-  int o = elab_cmp(p0, p1);
-  return o == PROG_BEFORE || (o == PROG_UNKNOWN && p0.region >= 0 && p1.region >= 0) ? s : -1;
+  LoadPoint p1 = elab_point_of(c, s);
+  /* A builtin class or module exists before the program starts even with no
+     explicit `class`/`module` body (nb == 0): a placed top-level mixin
+     statement takes effect where it runs. */
+  if (nb < 1) return c->classes[ci].is_builtin_const && p1.region >= 0 ? s : -1;
+  /* A `class << self` (or `class_eval`) inside ci's own first body ob[0]:
+     late only when a statement ahead of it in ob[0] or in `body` runs a
+     call (matching prepend_after_call). */
+  const int *par = comp_parent_map(c);
+  if (par && ob[0].body >= 0) {
+    int in_ob0 = 0, ob0_stmt = -1;
+    for (int p = s, prev = -1; p >= 0 && p < c->nt->count; prev = p, p = par[p]) {
+      if (p == ob[0].body) { in_ob0 = 1; ob0_stmt = prev; break; }
+      if (p == ob[0].node) { in_ob0 = 1; break; }
+    }
+    if (in_ob0) {
+      int after_call = 0;
+      if (ob0_stmt >= 0) {
+        int obn = 0;
+        const int *obb = nt_arr(c->nt, ob[0].body, "body", &obn);
+        for (int i = 0; i < obn && obb[i] != ob0_stmt; i++)
+          if (body_stmt_calls(c->nt, obb[i])) { after_call = 1; break; }
+      }
+      if (!after_call) {
+        int bn = 0;
+        const int *bb = nt_arr(c->nt, body, "body", &bn);
+        for (int i = 0; i < bn && bb[i] != s; i++)
+          if (body_stmt_calls(c->nt, bb[i])) { after_call = 1; break; }
+      }
+      if (!after_call) return -1;
+      int f, rank;
+      elab_top_place(c, s, &f, &rank);
+      return f >= 0 ? s : -1;
+    }
+  }
+  return s_after;
 }
 static int include_late_stmt(Compiler *c, int ci, int body, int *unplaced) {
   const NodeTable *nt = c->nt;
   int nb = 0;
   *unplaced = 0;
+  if (body < 0) return -1;
   const LrOpen *ob = elab_class_bodies(c, ci, &nb);
-  int fl = foreign_late_stmt(c, ci, body, ob, nb);
+  int fl = foreign_late_stmt(c, ci, body, ob, nb, 1u << LR_INCLUDE);
   if (fl >= 0) {
-    if (!comp_class_is_module(c, &c->classes[ci])) return fl;
+    if (nb < 1 || !comp_class_is_module(c, &c->classes[ci])) return fl;
     int f0, r0, f1, r1;
     elab_top_place(c, ob[0].node, &f0, &r0);
     elab_top_place(c, fl, &f1, &r1);
@@ -9842,6 +9942,13 @@ static int mixin_cond_late_stmt(Compiler *c, int ci, int body) {
 static int mixin_body_late_stmt(Compiler *c, int ci, int body) {
   int nb = 0, f, rank;
   const LrOpen *ob = elab_class_bodies(c, ci, &nb);
+  if (body < 0) {
+    if (nb > 0 && ob[0].body < 0) {
+      elab_top_place(c, ob[0].node, &f, &rank);
+      return f >= 0 ? ob[0].node : -1;
+    }
+    return -1;
+  }
   for (int k = 0; k < nb; k++) {
     if (ob[k].body != body) continue;
     elab_top_place(c, ob[k].node, &f, &rank);
@@ -10149,13 +10256,26 @@ void process_include_body(Compiler *c, int ci, int body_node) {
    to a class of the program), for the ordering below. Prepends also wait
    for their modules so Comparable membership sees every reopening.
    Read readiness directly: a bounded list missed later include arguments. */
-static int body_mixin_dependencies_ready(Compiler *c, int ci, int body_node, const int *remaining) {
-  int n = 0, ready = 1;
-  BodyMix *mx = body_mixins(c, ci, body_node, 1u << LR_INCLUDE | 1u << LR_PREPEND, &n);
-  for (int j = 0; j < n && ready; j++)
-    if (mx[j].mod >= 0 && mx[j].mod != ci && remaining[mx[j].mod] > 0) ready = 0;
-  free(mx);
-  return ready;
+static void inc_heap_push(int *h, int *n, int v) {
+  int i = (*n)++;
+  while (i > 0) {
+    int p = (i - 1) >> 1;
+    if (h[p] <= v) break;
+    h[i] = h[p]; i = p;
+  }
+  h[i] = v;
+}
+static int inc_heap_pop(int *h, int *n) {
+  int top = h[0], last = h[--(*n)], i = 0, m = *n;
+  for (;;) {
+    int l = (i << 1) + 1, r = l + 1, s = i;
+    if (l < m && h[l] < last) s = l;
+    if (r < m && h[r] < (s == i ? last : h[s])) s = r;
+    if (s == i) break;
+    h[i] = h[s]; i = s;
+  }
+  if (m > 0) h[i] = last;
+  return top;
 }
 
 /* A module no class includes, prepends or extends, through any chain of
@@ -10282,33 +10402,95 @@ void register_includes(Compiler *c) {
      falls back to source order. */
   int nb = 0;
   ElabBody *bo = elab_all_bodies(c, &nb);
-  int *remaining = sp_xcalloc((size_t)c->nclasses, sizeof(int));
-  char *done = sp_xcalloc((size_t)(nb > 0 ? nb : 1), 1);
-  for (int b = 0; b < nb; b++) remaining[bo[b].cls]++;
-  int left = nb;
-  while (left > 0) {
-    int progress = 0;
+  if (nb > 0) {
+    int nc = c->nclasses;
+    int *remaining = sp_xcalloc((size_t)(nc > 0 ? nc : 1), sizeof(int));
+    int *cls_last = sp_xmalloc(sizeof(int) * (size_t)(nc > 0 ? nc : 1));
+    int *wait_head = sp_xmalloc(sizeof(int) * (size_t)(nc > 0 ? nc : 1));
+    int *seen_mod = sp_xcalloc((size_t)(nc > 0 ? nc : 1), sizeof(int));
+    char *seen_empty = sp_xcalloc((size_t)(nc > 0 ? nc : 1), 1);
+    for (int i = 0; i < nc; i++) cls_last[i] = wait_head[i] = -1;
+    int *cls_next = sp_xmalloc(sizeof(int) * (size_t)nb);
+    int *unmet = sp_xcalloc((size_t)nb, sizeof(int));
+    char *done = sp_xcalloc((size_t)nb, 1);
     for (int b = 0; b < nb; b++) {
-      if (done[b]) continue;
-      int ready = 1;
-      /* this class's earlier bodies first, in the order they run */
-      for (int b2 = 0; b2 < b && ready; b2++)
-        if (!done[b2] && bo[b2].cls == bo[b].cls) ready = 0;
-      if (ready) ready = body_mixin_dependencies_ready(c, bo[b].cls, bo[b].body, remaining);
-      if (!ready) continue;
-      process_include_body(c, bo[b].cls, bo[b].body);
-      done[b] = 1; remaining[bo[b].cls]--; left--; progress = 1;
+      int cls = bo[b].cls;
+      remaining[cls]++;
+      cls_next[b] = -1;
+      if (cls_last[cls] >= 0) { cls_next[cls_last[cls]] = b; unmet[b]++; }
+      cls_last[cls] = b;
     }
-    if (!progress) {   /* a cycle: take the first body left */
-      for (int b = 0; b < nb; b++) {
+    int *wait_body = NULL, *wait_next = NULL, nwait = 0, cwait = 0;
+    for (int b = 0; b < nb; b++) {
+      int n = 0;
+      BodyMix *mx = body_mixins(c, bo[b].cls, bo[b].body, 1u << LR_INCLUDE | 1u << LR_PREPEND, &n);
+      for (int j = 0; j < n; j++) {
+        int m = mx[j].mod;
+        if (m < 0 || m >= nc || m == bo[b].cls || remaining[m] <= 0 || seen_mod[m] == b + 1) continue;
+        seen_mod[m] = b + 1;
+        unmet[b]++;
+        if (nwait == cwait) {
+          cwait = cwait ? cwait * 2 : 32;
+          wait_body = sp_xrealloc(wait_body, sizeof(int) * (size_t)cwait);
+          wait_next = sp_xrealloc(wait_next, sizeof(int) * (size_t)cwait);
+        }
+        wait_body[nwait] = b;
+        wait_next[nwait] = wait_head[m];
+        wait_head[m] = nwait++;
+      }
+      free(mx);
+    }
+    /* Two min-heaps reproduce the exact forward-sweep pass order in
+       O((B + E) log B): newly ready bodies with index > b run in the current
+       sweep, while those with index < b wait for the next sweep. */
+    int *cur_h = sp_xmalloc(sizeof(int) * (size_t)nb), cur_n = 0;
+    int *nxt_h = sp_xmalloc(sizeof(int) * (size_t)nb), nxt_n = 0;
+    for (int b = 0; b < nb; b++)
+      if (unmet[b] == 0) inc_heap_push(cur_h, &cur_n, b);
+    int left = nb, cyc = 0;
+    while (left > 0) {
+      if (cur_n == 0 && nxt_n > 0) {
+        int *tmp = cur_h; cur_h = nxt_h; nxt_h = tmp;
+        cur_n = nxt_n; nxt_n = 0;
+      }
+      int b, from_cyc = 0;
+      if (cur_n > 0) {
+        b = inc_heap_pop(cur_h, &cur_n);
         if (done[b]) continue;
-        process_include_body(c, bo[b].cls, bo[b].body);
-        done[b] = 1; remaining[bo[b].cls]--; left--;
-        break;
+      } else {   /* a cycle: take the first body left and start a new sweep */
+        while (cyc < nb && done[cyc]) cyc++;
+        if (cyc >= nb) break;
+        b = cyc;
+        from_cyc = 1;
+      }
+      int skip_empty = 0;
+      if (bo[b].body < 0) {
+        if (seen_empty[bo[b].cls]) skip_empty = 1;
+        else seen_empty[bo[b].cls] = 1;
+      }
+      if (!skip_empty) process_include_body(c, bo[b].cls, bo[b].body);
+      done[b] = 1; left--;
+      int cls = bo[b].cls;
+      if (cls_next[b] >= 0 && !done[cls_next[b]] && --unmet[cls_next[b]] == 0) {
+        int w = cls_next[b];
+        if (from_cyc || w > b) inc_heap_push(cur_h, &cur_n, w);
+        else inc_heap_push(nxt_h, &nxt_n, w);
+      }
+      if (--remaining[cls] == 0) {
+        for (int e = wait_head[cls]; e >= 0; e = wait_next[e]) {
+          int w = wait_body[e];
+          if (!done[w] && --unmet[w] == 0) {
+            if (from_cyc || w > b) inc_heap_push(cur_h, &cur_n, w);
+            else inc_heap_push(nxt_h, &nxt_n, w);
+          }
+        }
       }
     }
+    free(remaining); free(cls_last); free(wait_head); free(seen_mod); free(seen_empty);
+    free(cls_next); free(unmet); free(done);
+    free(wait_body); free(wait_next); free(cur_h); free(nxt_h);
   }
-  free(bo); free(remaining); free(done);
+  free(bo);
   mixin_ancestry_cells(c);
   cell_writes_flush(c);
   /* What the program adds to Struct or Data by reopening it, every
@@ -10376,7 +10558,7 @@ static void prepend_copy_name(Compiler *c, int mi) {
 static void specialize_cmethod_for(Compiler *c, int mi, const char *as, int def_cls, int ci, int cell, int behind);
 static void cmethod_copy_into(Compiler *c, int mi, const char *as, int def_cls, int ci, int cell, int behind);
 static const char *cm_call_next_name(Compiler *c, int id, int cls, int *it, int raw);
-static int prepend_late_stmt(Compiler *c, int ci, int body, int nested, int string_readers);
+static int prepend_late_stmt(Compiler *c, int ci, int body, int nested, int string_readers, unsigned kinds);
 static int prepend_cell(Compiler *c, int *cell);
 static void prepend_cell_write(Compiler *c, int late, int list, int after, int cell);
 
@@ -10754,6 +10936,43 @@ static int extend_cells_set(Compiler *c, int ci, int mod, int list, int stmt, in
 }
 static int cmethod_reaches_class_ivar(Compiler *c, int mi, int def_cls, int depth);
 static int cmethod_copy_behind_extend(Compiler *c, int mi, int def_cls, int ci, const char *name);
+/* Retarget the singleton super-chain link leaving `old_name` so it leaves `new_name`. */
+static void cprep_chain_retarget(ClassInfo *cif, const char *old_name, const char *new_name) {
+  char key[320];
+  snprintf(key, sizeof key, "self.%s", old_name);
+  for (int kk = 0; kk < cif->nprep_chain; kk++)
+    if (sp_streq(cif->prep_from[kk], key)) {
+      free(cif->prep_from[kk]);
+      snprintf(key, sizeof key, "self.%s", new_name);
+      cif->prep_from[kk] = sp_xstrdup(key);
+      break;
+    }
+}
+/* Move an existing class-method copy `own` at `as_name` onto a shadow name so
+   a newer extend/prepend copy of `ms` can take `as_name` ahead of it. */
+static void extend_supersede_copy(Compiler *c, int ci, int mod_id, int ms, int own, const char *as_name,
+                                  int prepend, int *cells, int cell_owner, int *out_guard, int *out_behind) {
+  ClassInfo *cif = &c->classes[ci];
+  char shadow[256];
+  snprintf(shadow, sizeof shadow, "__inc %d %s", cif->prep_shadow_count++, as_name);
+  cprep_chain_retarget(cif, c->scopes[own].name, shadow);
+  int reached = scope_body_has_super(c, ms);
+  if (cells) {
+    *out_guard = prepend_cell(c, &cells[cell_owner]);
+    *out_behind = own;
+    reached = 1;
+  }
+  if (reached) comp_cprep_chain_add(cif, as_name, shadow);
+  for (int as = 0; prepend && as < c->nscopes; as++) {
+    Scope *ac = &c->scopes[as];
+    if (ac->class_id != mod_id || ac->is_cmethod || !ac->name || sp_streq(ac->name, as_name) ||
+        ac->def_node < 0 || nt_kind(c->nt, ac->def_node) != NK_DefNode ||
+        !sp_streq(nt_str(c->nt, ac->def_node, "name"), as_name) || !scope_body_has_super(c, as)) continue;
+    comp_cprep_chain_add(cif, ac->name, shadow);
+    reached = 1;
+  }
+  mixin_copies_rename(c, ci, own, shadow, SHADOW_INC, as_name, reached, 1);
+}
 static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int prepend, int plain, int *cells, int body_ext) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   int did_clone = 0;
@@ -10783,7 +11002,7 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
       mixin_shadow_name(c, ci, src, hidden, sizeof hidden);
       specialize_cmethod_for(c, ms, hidden, mod_id, ci, 0, -1);
       int cp = comp_cmethod_in_class(c, ci, hidden);
-      if (cp >= 0) { c->scopes[cp].is_extend_copy = 1; made[ms] = cp + 1; }
+      if (cp >= 0) { c->scopes[cp].is_extend_copy = prepend ? 2 : 1; made[ms] = cp + 1; }
       c->scopes[ms].is_transplanted_source = 1;
       did_clone = 1;
       continue;
@@ -10808,21 +11027,75 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
     int dm = cells ? mixin_def_module(c, src) : -1;
     int cell_owner = dm >= 0 && dm < c->nclasses ? dm : mod_id;
     char behind[256] = "";
-    if (own >= 0 && !c->scopes[own].is_extend_copy && !prepend) {
-      extend_alias_refuse_own(c, mod_id, ci, src->name);
-      if (!mixin_reached_behind_own(c, ci, 1, own, ms)) continue;
+    if (own >= 0 && (!c->scopes[own].is_extend_copy || c->scopes[own].is_extend_copy == 2) && !prepend) {
       ClassInfo *cif = &c->classes[ci];
-      char key[320];
-      snprintf(behind, sizeof behind, "__inc %d %s", cif->prep_shadow_count++, src->name);
-      snprintf(key, sizeof key, "self.%s", c->scopes[own].name);
-      for (int kk = 0; kk < cif->nprep_chain; kk++)
-        if (sp_streq(cif->prep_from[kk], key)) {
-          free(cif->prep_from[kk]);
-          snprintf(key, sizeof key, "self.%s", behind);
-          cif->prep_from[kk] = sp_xstrdup(key);
-          break;
+      /* A singleton prepend (is_extend_copy == 2) sits ahead of both the
+         class's own def and any extended module; walk past any prepends and
+         the class's own def so a later extend inserts right behind them in
+         Ruby's singleton MRO. */
+      int anchor = own, anchor_next = -1;
+      for (int step = 0; step < 32 && c->scopes[anchor].is_extend_copy == 2; step++) {
+        char akey[320];
+        snprintf(akey, sizeof akey, "self.%s", c->scopes[anchor].name);
+        int next = -1;
+        for (int kk = 0; kk < cif->nprep_chain; kk++)
+          if (sp_streq(cif->prep_from[kk], akey)) {
+            next = comp_cmethod_in_class(c, ci, cif->prep_to[kk]);
+            break;
+          }
+        if (next < 0 || c->scopes[next].is_extend_copy == 1) { anchor_next = next; break; }
+        anchor = next;
+      }
+      if (!c->scopes[anchor].is_extend_copy) extend_alias_refuse_own(c, mod_id, ci, src->name);
+      else if (c->scopes[anchor].is_extend_copy == 2) {
+        /* Preserve E's captured body for any alias of src->name on mod_id
+           when a singleton prepend occupies src->name on ci. */
+        ClassInfo *mm = &c->classes[mod_id];
+        for (int ak = 0; ak < mm->naliases; ak++) {
+          if ((mm->alias_sg && mm->alias_sg[ak]) || !mm->alias_new[ak] || !mm->alias_old[ak] ||
+              !sp_streq(mm->alias_old[ak], src->name))
+            continue;
+          char aname[256];
+          snprintf(aname, sizeof aname, "%s", mm->alias_new[ak]);
+          int aown = comp_cmethod_in_class(c, ci, aname);
+          if (aown >= 0 && c->scopes[aown].is_extend_copy != 1) continue;
+          int aguard = 0, abehind_mi = -1;
+          if (aown >= 0) {
+            extend_supersede_copy(c, ci, mod_id, ms, aown, aname, 0, cells, cell_owner, &aguard, &abehind_mi);
+          } else if (cells) {
+            if (c->classes[ci].parent >= 0)
+              abehind_mi = comp_cmethod_in_chain(c, c->classes[ci].parent, aname, NULL);
+            if (abehind_mi < 0) abehind_mi = cmethod_super_behind(c, ci, aname, src->def_node, NULL);
+            if (abehind_mi >= 0) aguard = prepend_cell(c, &cells[cell_owner]);
+          }
+          src = &c->scopes[ms];  /* realloc-safe */
+          mm = &c->classes[mod_id];
+          cif = &c->classes[ci];
+          specialize_cmethod_for(c, ms, aname, mod_id, ci, aguard, abehind_mi);
+          src = &c->scopes[ms];
+          mm = &c->classes[mod_id];
+          cif = &c->classes[ci];
+          int acp = comp_cmethod_in_class(c, ci, aname);
+          if (acp >= 0) {
+            c->scopes[acp].is_extend_copy = 1;
+            int av = comp_method_vis(mm, aname);
+            if (av != SP_VIS_PUBLIC) comp_cmethod_extend_vis_set(&c->classes[ci], aname, av);
+          }
         }
-      comp_cprep_chain_add(cif, src->name, behind);
+      }
+      if (!mixin_reached_behind_own(c, ci, 1, own, ms)) continue;
+      if (cells && c->scopes[anchor].is_extend_copy == 2) {
+        if (anchor_next >= 0) behind_mi = anchor_next;
+        else if (c->classes[ci].parent >= 0)
+          behind_mi = comp_cmethod_in_chain(c, c->classes[ci].parent, src->name, NULL);
+        if (behind_mi < 0) behind_mi = cmethod_super_behind(c, ci, src->name, src->def_node, NULL);
+        src = &c->scopes[ms];  /* realloc-safe */
+        cif = &c->classes[ci];
+        if (behind_mi >= 0) guard = prepend_cell(c, &cells[cell_owner]);
+      }
+      snprintf(behind, sizeof behind, "__inc %d %s", cif->prep_shadow_count++, src->name);
+      cprep_chain_retarget(cif, c->scopes[anchor].name, behind);
+      comp_cprep_chain_add(cif, c->scopes[anchor].name, behind);
       /* aside while the copy takes the name, then back */
       own_name = c->scopes[own].name;
       c->scopes[own].name = sp_xstrdup("\x01own");
@@ -10834,42 +11107,7 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
          takes a shadow name, carrying its own super target with it, and a
          super in this module's copy reaches it, as include does (#3731).
          A prepended module supersedes the class's own method so. */
-      ClassInfo *cif = &c->classes[ci];
-      char shadow[256], key[320];
-      snprintf(shadow, sizeof shadow, "__inc %d %s", cif->prep_shadow_count++, src->name);
-      snprintf(key, sizeof key, "self.%s", c->scopes[own].name);
-      for (int kk = 0; kk < cif->nprep_chain; kk++)
-        if (sp_streq(cif->prep_from[kk], key)) {
-          free(cif->prep_from[kk]);
-          snprintf(key, sizeof key, "self.%s", shadow);
-          cif->prep_from[kk] = sp_xstrdup(key);
-          break;
-        }
-      int reached = scope_body_has_super(c, ms);
-      if (cells) {
-        /* the copy's own super reaches the method it stands in front of,
-           and so does a call until the prepend has run */
-        guard = prepend_cell(c, &cells[cell_owner]);
-        behind_mi = own;
-        reached = 1;
-      }
-      if (reached) comp_cprep_chain_add(cif, src->name, shadow);
-      /* an earlier body of the name an alias captured, renamed to the alias
-         (alias_capture_earlier_def: activesupport's `alias
-         unwrapped_html_escape html_escape` ahead of its redefinition),
-         supers into the same method */
-      for (int as = 0; prepend && as < c->nscopes; as++) {
-        Scope *ac = &c->scopes[as];
-        if (ac->class_id != mod_id || ac->is_cmethod || !ac->name || sp_streq(ac->name, src->name) ||
-            ac->def_node < 0 || nt_kind(c->nt, ac->def_node) != NK_DefNode ||
-            !sp_streq(nt_str(c->nt, ac->def_node, "name"), src->name) || !scope_body_has_super(c, as)) continue;
-        comp_cprep_chain_add(cif, ac->name, shadow);
-        reached = 1;
-      }
-      /* the earlier copy goes to the shadow name with its versions; nothing
-         can reach them now, but a call that meets the earlier module's
-         version before this extend runs (elab_version_met) */
-      mixin_copies_rename(c, ci, own, shadow, SHADOW_INC, src->name, reached, 1);
+      extend_supersede_copy(c, ci, mod_id, ms, own, src->name, prepend, cells, cell_owner, &guard, &behind_mi);
       src = &c->scopes[ms];
     }
     else if (!ver && !gver && cells && c->classes[ci].parent >= 0 &&
@@ -10951,7 +11189,7 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
     src = &c->scopes[ms];  /* realloc-safe */
     { int cp = gver ? vat : comp_cmethod_in_class(c, ci, src->name);
       if (cp >= 0) {
-        c->scopes[cp].is_extend_copy = 1;
+        c->scopes[cp].is_extend_copy = prepend ? 2 : 1;
         if (guard && body_ext) c->scopes[cp].mixin_conditional = 1;
         made[ms] = cp + 1;
       }
@@ -10968,7 +11206,7 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
         c->scopes[own].name = own_name;
         comp_touch_scope_shape(c, c->scopes[own].idx);
       } }
-    if (guard) prepend_copy_name(c, comp_cmethod_in_class(c, ci, src->name));
+    if (guard && !own_name) prepend_copy_name(c, comp_cmethod_in_class(c, ci, src->name));
     did_clone = 1;
     /* a module_function stays callable on the module itself
        (`Coordinates.countdown(1)`), so its source is not dead */
@@ -11042,6 +11280,7 @@ static int module_prepend_list(Compiler *c, int mod_id, int *out, int max) {
   for (int i = 0; i < nmx && n < max; i++) {
     int in = 0;
     for (int b = 0; b < nb && !in && mx[i].kind == LR_PREPEND && mx[i].applied; b++) in = mx[i].open == ob[b].node;
+    if (!in && mx[i].kind == LR_PREPEND && mx[i].applied && nt_int(c->nt, mx[i].node, "mixin_by_record", 0)) in = 1;
     int pm = in ? elab_mixin_module(c, &mx[i]) : -1;
     if (pm < 0 || pm == mod_id) continue;
     memmove(out + 1, out, sizeof(int) * (size_t)n);
@@ -11291,6 +11530,71 @@ static int body_extend_args_ok(Compiler *c, int call_id) {
 
 static void sn_begin(void);
 static void sn_end(void);
+
+typedef struct {
+  int idx, own_bi, fbody, list, conditional;
+  long long key;
+} ExtRaw;
+static int ext_raw_cmp(const void *a, const void *b) {
+  const ExtRaw *x = a, *y = b;
+  if (x->key != y->key) return x->key < y->key ? -1 : 1;
+  return (x->idx > y->idx) - (x->idx < y->idx);
+}
+typedef struct {
+  int stmt, ref, mod, kind, list, conditional, body, open, fbody, own_bi;
+} ExtMix;
+/* All singleton mixins (extend / singleton_class.prepend / class << self /
+   class << K / K.extend / method-body extends / bsm_mixin) of class ci, in
+   exact load execution order (elab_sort_key), deduplicated against ci's own
+   bodies and expanded with module_prepend_list. */
+static ExtMix *class_extend_mixins(Compiler *c, int ci, const LrOpen *ob, int nb, int *n) {
+  int nmx = 0;
+  const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
+  if (!nmx) { *n = 0; return NULL; }
+  ExtRaw *raw = sp_xmalloc(sizeof *raw * (size_t)nmx);
+  int nraw = 0;
+  for (int i = 0; i < nmx; i++) {
+    if (mx[i].kind != LR_EXTEND && mx[i].kind != LR_SG_PREPEND) continue;
+    int own_bi = -1;
+    if (mx[i].open >= 0)
+      for (int b = 0; b < nb && own_bi < 0; b++)
+        if (ob[b].node == mx[i].open) own_bi = b;
+    int foreign = own_bi < 0;
+    if (foreign && !nt_int(c->nt, mx[i].node, "mixin_by_record", 0)) continue;
+    int fbody = own_bi >= 0 ? ob[own_bi].body
+              : mx[i].open >= 0 ? elab_stmt_list(c, mx[i].node, NULL) : -1;
+    int list = fbody;
+    if (!mx[i].applied) {
+      if (!(mx[i].kind == LR_EXTEND && mx[i].body > 0)) continue;
+      list = elab_conditional_mixin_list(c, &mx[i]);
+      if (list < 0 || ci == comp_core_class(c, CORE_STRING)) continue;
+    }
+    long long skey = nt_int(c->nt, mx[i].node, "bsm_mixin", 0) ? (1LL << 60) + i : elab_sort_key(c, mx[i].node);
+    raw[nraw++] = (ExtRaw){ i, own_bi, fbody, list, !mx[i].applied, skey };
+  }
+  if (nraw > 1) qsort(raw, (size_t)nraw, sizeof *raw, ext_raw_cmp);
+  ExtMix *v = NULL;
+  int k = 0, cap = 0;
+  for (int r = 0; r < nraw; r++) {
+    int i = raw[r].idx;
+    int mod = elab_mixin_module(c, &mx[i]), pre[64], np = 0;
+    if (mod < 0) mod = -1;
+    np = module_prepend_list(c, mod, pre, 64);
+    if (k + 1 + np > cap) {
+      cap = (k + 1 + np) * 2;
+      v = sp_xrealloc(v, sizeof *v * (size_t)cap);
+    }
+    v[k++] = (ExtMix){ mx[i].node, mx[i].ref, mod, mx[i].kind, raw[r].list, raw[r].conditional,
+                       mx[i].body, mx[i].open, raw[r].fbody, raw[r].own_bi };
+    for (int q = np - 1; q >= 0; q--)
+      v[k++] = (ExtMix){ mx[i].node, -1, pre[q], mx[i].kind, raw[r].list, raw[r].conditional,
+                         mx[i].body, mx[i].open, raw[r].fbody, raw[r].own_bi };
+  }
+  free(raw);
+  *n = k;
+  return v;
+}
+
 void register_extends(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   g_list_has_c = c;
@@ -11330,28 +11634,20 @@ void register_extends(Compiler *c) {
      int np = module_prepend_list(c, cls_mod, pre, 64);
      for (int q = np - 1; q >= 0; q--) did_clone |= extend_class_with(c, ci, pre[q], 0, 0, 0, NULL, 0);
    }
-   /* Every body that defines this class, not only the first: `extend M` is
-      commonly written in a REOPENING of the class, and reading def_node alone
-      never saw it, so the module's methods were never transplanted and a call
-      to one did not resolve (#3802). */
-   int nb = 0;
+   /* All singleton mixins of ci across own bodies, `class << self`, `class << K`,
+      `K.extend`, `K.singleton_class.include/prepend`, and method-body extends,
+      processed in exact load execution order so interleaved mixins keep Ruby's
+      precedence without double-processing own-body `singleton_class.*`. */
+   int nb = 0, n = 0;
    const LrOpen *ob = elab_class_bodies(c, ci, &nb);
-   /* and the frames whose singleton mixins the record takes as ci's (a
-      `class << self` body, mixin_by_record), after its own bodies */
-   int nf = 0, *fb = elab_foreign_mixin_bodies(c, ci, &nf);
-   for (int bi = 0; bi < nb + nf; bi++) {
-    int body = bi < nb ? ob[bi].body : fb[bi - nb];
-    int n = 0;
-    /* `extend A, B` extends B first, so A ends up in front */
-    BodyMix *mx = body_mixins(c, ci, body, 1u << LR_EXTEND | 1u << LR_SG_PREPEND, &n);
-    /* a singleton prepend in a reopening (prepend_late_stmt, asked once, at
-       the first): its copies answer as the class's own until the prepend
-       has run, each prepend's by a cell of its own */
-    int late = -2;
-    int *cells = NULL, body_stmt_guarded = 0, body_stmt_declined = 0, first_write = -1;
-    for (int j = 0; j < n; j++) {
+   ExtMix *mx = class_extend_mixins(c, ci, ob, nb, &n);
+   int stmt_late = -2;
+   int *cells = NULL, body_stmt_guarded = 0, body_stmt_declined = 0, first_write = -1;
+   for (int j = 0; j < n; j++) {
       int s = mx[j].stmt, mod_id = mx[j].mod;
       int is_body = mx[j].body > 0;
+      int body = mx[j].fbody;
+      int own_bi = mx[j].own_bi;
       int list = is_body ? mx[j].list : body;
       int set_list = list;
       if (!is_body && !list_has_stmt(c->nt, set_list, s)) {
@@ -11360,6 +11656,7 @@ void register_extends(Compiler *c) {
       }
       int has_stmt = list_has_stmt(c->nt, set_list, s);
       if (j == 0 || mx[j - 1].stmt != s) {
+        stmt_late = -2;
         body_stmt_declined = 0;
         first_write = -1;
         if (is_body) {
@@ -11382,7 +11679,7 @@ void register_extends(Compiler *c) {
          only a guarded method-body extend brought the module and we cannot
          place a cell write at its statement. */
       if (!is_body && again && !uncond_again && !has_stmt) again = 0;
-      int jlate = late;
+      int jlate = stmt_late;
       if (is_body) jlate = mixin_body_late_stmt(c, ci, body);
       if (!again) {
         if (nseen == capseen || nuncond == capseen) {
@@ -11403,10 +11700,14 @@ void register_extends(Compiler *c) {
         for (int p = c->classes[ci].parent; p >= 0 && !inherited; p = c->classes[p].parent)
           inherited = class_extends_module(c, p, mod_id);
         int sprep = mx[j].kind == LR_SG_PREPEND;
+        int sclass_open = mx[j].open >= 0 && nt_kind(c->nt, mx[j].open) == NK_SingletonClassNode;
         /* (a record-taken extend, `K.extend(M)` at the top level, is the
            record's where it runs: its copies need no guard, foreign_late_stmt) */
-        if (!is_body && late == -2) late = jlate = sprep || bi < nb ? prepend_late_stmt(c, ci, body, 0, 0) : -1;
-        int guard = jlate >= 0, plain = !guard && !is_body && bi > 0 && bi < nb && reopening_may_not_run(c, ob[bi].node);
+        if (!is_body && stmt_late == -2)
+          stmt_late = jlate = (sprep || own_bi >= 0 || sclass_open) && body >= 0
+                              ? prepend_late_stmt(c, ci, body, 0, 0, (1u << LR_EXTEND) | (1u << LR_SG_PREPEND)) : -1;
+        int guard = jlate >= 0;
+        int plain = !guard && !is_body && own_bi > 0 && reopening_may_not_run(c, ob[own_bi].node);
         if (guard && !cells) cells = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), sizeof(int));
         int s0 = c->nscopes;
         did_clone |= extend_class_with(c, ci, mod_id, inherited, sprep, plain, guard ? cells : NULL, is_body);
@@ -11453,10 +11754,8 @@ void register_extends(Compiler *c) {
         }
         body_stmt_guarded = 0;
       }
-    }
-    free(mx);
    }
-   free(fb);
+   free(mx);
   }
   /* The cloned bodies introduced new local nodes, and register_locals ran
      before this pass: a local first assigned in the clone had no slot, so
@@ -12635,10 +12934,14 @@ static int body_stmt_calls(const NodeTable *nt, int node) {
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, node, "name");
     int recv = nt_ref(nt, node, "receiver");
-    int decl = nm && (recv < 0 || nt_self_singleton_class(nt, recv)) &&
+    int sg_self = nt_self_singleton_class(nt, recv);
+    int decl = nm && (recv < 0 || sg_self) &&
                (is_mixin_call(nm) || is_attr_decl_reader(nm) || is_attr_decl_writer(nm) || visibility_of_name(nm) ||
                 is_alias_method_name(nm) || is_define_method_name(nm) || is_define_singleton_method_name(nm));
     if (!decl) return 1;
+    { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); )
+        if ((!sg_self || _ch != recv) && body_stmt_calls(nt, _ch)) return 1; }
+    return 0;
   }
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (body_stmt_calls(nt, _ch)) return 1; }
   return 0;
@@ -12656,11 +12959,12 @@ static int prepend_after_call(Compiler *c, int ci, int body) {
   for (int i = 0; i < bn && bb[i] != first; i++) if (body_stmt_calls(nt, bb[i])) return 1;
   return 0;
 }
-static int prepend_late_stmt(Compiler *c, int ci, int body, int nested, int string_readers) {
+static int prepend_late_stmt(Compiler *c, int ci, int body, int nested, int string_readers, unsigned kinds) {
   const NodeTable *nt = c->nt;
   int nb = 0;
+  if (body < 0) return -1;
   const LrOpen *ob = elab_class_bodies(c, ci, &nb);
-  int fl = foreign_late_stmt(c, ci, body, ob, nb);
+  int fl = foreign_late_stmt(c, ci, body, ob, nb, kinds);
   if (fl >= 0) return fl;
   /* String already exists before the first body that reopens it, even
      when the load record places that body inside a block. */
@@ -12804,9 +13108,9 @@ static int conditional_prepend_cell(Compiler *c, int ci, int mod, int placement)
 
 static void process_prepend_body(Compiler *c, int ci, int body) {
   const NodeTable *nt = c->nt;
-  int ordinary_late = prepend_late_stmt(c, ci, body, 1, 0);
+  int ordinary_late = prepend_late_stmt(c, ci, body, 1, 0, 1u << LR_PREPEND);
   int core_string = ci == comp_core_class(c, CORE_STRING);
-  int reader_late = core_string ? prepend_late_stmt(c, ci, body, 1, 1) : ordinary_late;
+  int reader_late = core_string ? prepend_late_stmt(c, ci, body, 1, 1, 1u << LR_PREPEND) : ordinary_late;
   /* a module's prepend goes wherever the module is mixed in, which brings
      it in front of the module (body_mixins) */
   if (comp_class_is_module(c, &c->classes[ci])) return;
@@ -12999,9 +13303,16 @@ void register_prepends(Compiler *c) {
   g_list_has_c = c;
   cell_writes_defer(c);
   ElabBody *bo = elab_all_bodies(c, &nb);
+  char *seen_empty = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
   c->an.inc_did_clone = 0;
-  for (int b = 0; b < nb; b++) process_prepend_body(c, bo[b].cls, bo[b].body);
-  free(bo);
+  for (int b = 0; b < nb; b++) {
+    if (bo[b].body < 0) {
+      if (seen_empty[bo[b].cls]) continue;
+      seen_empty[bo[b].cls] = 1;
+    }
+    process_prepend_body(c, bo[b].cls, bo[b].body);
+  }
+  free(bo); free(seen_empty);
   cell_writes_flush(c);
   /* the cloned bodies introduced new local nodes, as the include clone's do */
   if (c->an.inc_did_clone) register_locals(c);

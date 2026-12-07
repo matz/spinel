@@ -4102,10 +4102,10 @@ static int emit_poly_class_when_value(Compiler *c, int cond_id, const char *tmp,
       emit_exc_box_isa_arms(c, cid, tmp, 0, &first, b);
       if (first) buf_puts(b, "0");
       buf_puts(b, "))");
-      /* a module a builtin's reopening includes (`class Hash; include M;
-         end`): a builtin value carries no program class id, so ask the
-         ancestor walk, which reads those reopenings */
-      if (builtin_reopen_includes_module(c, cid))
+      /* a module a builtin's reopening or a guarded (conditional/method-body)
+         mixin includes: ask the ancestor walk, which reads those reopenings
+         and link cells */
+      if (builtin_reopen_includes_module(c, cid) || module_has_guarded_mixin(c, cid))
         buf_printf(b, " || sp_poly_is_a(%s, (sp_Class){%d})", tmp, cid);
       /* a class value that extends the module (`class K; extend M; end`):
          `when M` matches K itself, as is_a?(M) does */
@@ -4751,8 +4751,32 @@ static int emit_obj_class_when(Compiler *c, TyKind pt, const char *cn, int pat, 
      builtin one such as Comparable (a module is never a parent) */
   int tcid = pk;
   int is_mod = tcid >= 0 ? comp_class_is_module(c, &c->classes[tcid]) : is_builtin_module_name(cn);
-  if ((tcid >= 0 && (cid == tcid || is_descendant(c, cid, tcid))) ||
-      (is_mod && class_mixes_in(c, cid, tcid >= 0 ? tcid : elab_module_named(c, cn), 0))) {
+  int mod_id = is_mod ? (tcid >= 0 ? tcid : elab_module_named(c, cn)) : -1;
+  if (tcid >= 0 && (cid == tcid || is_descendant(c, cid, tcid))) {
+    emit_obj_live(c, pt, t, b);
+    return 1;
+  }
+  if (is_mod && mod_id >= 0 && module_has_guarded_mixin(c, mod_id)) {
+    const char *acc = comp_ty_value_obj(c, pt) ? "." : "->";
+    if (class_is_exc_subclass(c, cid)) {
+      const char *rn = class_ruby_name(c, mod_id);
+      if (!rn) rn = c->classes[mod_id].name;
+      if (obj_subject_nilable(c, pt)) buf_printf(b, "(_t%d != NULL && sp_exc_is_a((sp_Exception *)_t%d, \"%s\"))", t, t, rn);
+      else buf_printf(b, "sp_exc_is_a((sp_Exception *)_t%d, \"%s\")", t, rn);
+    }
+    else if (c->classes[cid].ary_root > 0) {
+      if (obj_subject_nilable(c, pt))
+        buf_printf(b, "(_t%d != NULL && sp_class_le((sp_Class){%d}, (sp_Class){%d}))", t, cid, mod_id);
+      else
+        buf_printf(b, "sp_class_le((sp_Class){%d}, (sp_Class){%d})", cid, mod_id);
+    }
+    else if (obj_subject_nilable(c, pt))
+      buf_printf(b, "(_t%d != NULL && sp_class_le((sp_Class){_t%d%scls_id}, (sp_Class){%d}))", t, t, acc, mod_id);
+    else
+      buf_printf(b, "sp_class_le((sp_Class){_t%d%scls_id}, (sp_Class){%d})", t, acc, mod_id);
+    return 1;
+  }
+  if (is_mod && class_mixes_in(c, cid, mod_id, 0)) {
     emit_obj_live(c, pt, t, b);
     return 1;
   }
@@ -13333,6 +13357,11 @@ void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *re
             buf_printf(b, " || sp_exc_cls_matches(_rcls_%d, \"%s\")",
                        rc, kq ? kq : c->classes[k].name);
           }
+          if (module_has_guarded_mixin(c, uci)) {
+            const char *mq = class_ruby_name(c, uci);
+            buf_printf(b, " || sp_exc_cls_matches(_rcls_%d, \"%s\")",
+                       rc, mq ? mq : c->classes[uci].name);
+          }
         }
         buf_puts(b, ")");
       }
@@ -14493,13 +14522,33 @@ static void emit_class_presence_store(Compiler *c, int id, Buf *b, int indent) {
 }
 
 /* include, extend and prepend are declarations the emitters drop, but their
+   receiver (for explicit-receiver mixins recorded by the load record) and
    arguments are constant reads that run where the call stands: an autoload's
    file loads there. */
 static void emit_mixin_arg_reads(Compiler *c, int id, Buf *b, int indent) {
-  if (elab_body_extend_guarded(c, id)) return;
-  int argc = 0;
-  const int *av = c->nautoloads && is_mixin_call(nt_str(c->nt, id, "name")) ? call_args(c->nt, id, &argc) : NULL;
-  for (int i = 0; av && i < argc; i++)
+  if (elab_body_extend_guarded(c, id) || !c->nautoloads) return;
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int argc = 0, sent_args = 0;
+  const int *av = NULL;
+  const char *sent = nm && is_send_family(nm) ? call_sent_name(nt, id, &sent_args) : NULL;
+  if (nm && is_mixin_call(nm)) av = call_args(nt, id, &argc);
+  else if (sent && is_mixin_call(sent) && nt_int(nt, id, "mixin_by_record", 0)) {
+    av = call_args(nt, id, &argc);
+    if (av && argc > sent_args) { av += sent_args; argc -= sent_args; }
+    else { av = NULL; argc = 0; }
+  }
+  if (!av) return;
+  if (nt_int(nt, id, "mixin_by_record", 0)) {
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv >= 0 && nt_kind(nt, recv) == NK_CallNode &&
+        is_singleton_class_name(nt_str(nt, recv, "name")))
+      recv = nt_ref(nt, recv, "receiver");
+    if (recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) &&
+        emit_const_read_stmt(c, recv, b, indent))
+      buf_puts(b, "\n");
+  }
+  for (int i = 0; i < argc; i++)
     if (emit_const_read_stmt(c, av[i], b, indent)) buf_puts(b, "\n");
 }
 
@@ -14698,6 +14747,7 @@ void emit_stmt_tail(Compiler *c, int id, Buf *b, int indent) {
 #endif
   emit_line_directive(c, id, b);
   if (emit_const_recv_stmt_wrap(c, id, b, indent, 1)) return;
+  if (nt_kind(c->nt, id) == NK_CallNode) emit_mixin_arg_reads(c, id, b, indent);
   emit_with_prelude(c, id, b, indent, emit_tail_with_receiver);
 }
 
@@ -18436,16 +18486,29 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
   {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
+    /* a spliced K.class_eval { ...; include M } statement ending in a guarded
+       body mixin: run every statement as a statement so the mixin skips cleanly
+       after its link-cell write (instead of emitting the tail as a value). */
+    if (nm && is_itself_name(nm) && recv >= 0 && nt_kind(nt, recv) == NK_ParenthesesNode &&
+        nt_int(nt, recv, "self_rebound", 0) && nt_ref(nt, id, "arguments") < 0 && nt_ref(nt, id, "block") < 0) {
+      int pb = nt_ref(nt, recv, "body"), pn = 0;
+      const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+      if (pn > 0 && nt_kind(nt, ps[pn - 1]) == NK_CallNode && elab_body_mixin_guarded(c, ps[pn - 1])) {
+        for (int i = 0; i < pn; i++) emit_stmt(c, ps[i], b, indent);
+        return 1;
+      }
+    }
     /* `singleton_class.attr_reader :x`: an attr of the body's singleton,
        registered from the load record as `class << self`'s are */
     int sc_attr = recv >= 0 && (nt_int(nt, id, "sg_attr_decl", 0) || nt_int(nt, id, "mixin_by_record", 0) ||
+                                nt_int(nt, id, "attr_by_record", 0) ||
                                 elab_body_mixin_guarded(c, id) || elab_body_extend_guarded(c, id));
     /* a method-body alias_method recorded as a version runs via its cell write ahead of it */
     { int acls = -1, asg = 0;
       if (nm && is_alias_method_name(nm) && elab_body_call_version(c, id, &acls, &asg) >= 0) return 1; }
     /* (an include, prepend or extend in a method's body mixes in only when the
        method runs: guarded by link cells where supported, else refused) */
-    if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && nm &&
+    if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode || elab_body_mixin_guarded(c, id)) && nm &&
         (is_include_name(nm) || is_prepend_name(nm) || is_extend_name(nm)) &&
         call_in_def_body(nt, id) && diagnose_unsupported_call(c, id)) return 1;
     if ((recv < 0 || sc_attr) && nm && !nt_int(nt, id, "mixin_own_call", 0) && (sp_streq(nm, "include") || sp_streq(nm, "extend") ||
@@ -18453,7 +18516,8 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
                            sp_streq(nm, "private") || sp_streq(nm, "protected") ||
                            sp_streq(nm, "public") || sp_streq(nm, "attr_reader") ||
                            sp_streq(nm, "attr_writer") || sp_streq(nm, "attr_accessor") ||
-                           sp_streq(nm, "attr"))) {
+                           sp_streq(nm, "attr") ||
+                           (nt_int(nt, id, "mixin_by_record", 0) && is_send_family(nm)))) {
       /* These are class-body declarations handled at analysis time; skip.
          Exception: a visibility call naming a method the class does not
          define raises NameError when the body executes, per CRuby, and a
@@ -21245,6 +21309,10 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
           const char *snm = sk == NK_CallNode ? nt_str(nt, stmts[k], "name") : NULL;
           int body_rm = snm && (is_remove_method_name(snm) || is_undef_method_name(snm)) &&
                         elab_body_call_version(c, stmts[k], &brc, &brs) >= 0;
+          int sclass_bad_mix = sk == NK_CallNode && nt_ref(nt, stmts[k], "receiver") < 0 &&
+                               snm && (is_include_name(snm) || is_prepend_name(snm)) &&
+                               !nt_int(nt, stmts[k], "mixin_by_record", 0) && exk != NK_SelfNode;
+          if (sclass_bad_mix) { diagnose_unsupported_call(c, stmts[k]); continue; }
           if (sk == NK_CallNode && nt_ref(nt, stmts[k], "receiver") < 0 && !nt_str(nt, stmts[k], "alias_absent") &&
               !body_rm && !prog_sclass_call_executable(c, stmts[k])) continue;
         }

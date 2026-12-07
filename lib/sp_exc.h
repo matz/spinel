@@ -100,6 +100,7 @@ extern int (*sp_exc_ivar_get_fn)(void *e, const char *ivar, sp_RbVal *out);
    both ask about a MODULE, which a single-parent walk cannot answer. Same shape
    as the parent hook: a builtin table plus a per-program hook. */
 extern const char *const *(*sp_user_exc_modules_fn)(const char *);
+extern int (*sp_user_exc_mod_match_fn)(const char *, const char *);
 const char *const *sp_exc_modules_of_name(const char *cls);
 /* CRuby aliases some exception classes to one object (Errno::EWOULDBLOCK IS
    Errno::EAGAIN). Names cannot express identity, so both sides of a match are

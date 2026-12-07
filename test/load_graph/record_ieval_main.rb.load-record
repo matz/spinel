@@ -1,4 +1,4 @@
-load record: 21 points, 1 regions
+load record: 20 points, 1 regions
 r0 #0 f0 ProgramNode line 9
 r0 #1 f0 ModuleNode M line 9
   r0 #2 f0 DefNode hi line 10
@@ -14,18 +14,17 @@ r0 #9 f0 CallNode instance_eval line 25
   r0 #12 f0 CallNode attr_accessor line 28
 r0 #13 f0 CallNode instance_eval line 31
   r0 #14 f0 DefNode made line 32
-r0 #15 f0 ClassNode C line 35
-  r0 #16 f0 CallNode extend line 36
-  r0 #17 f0 SingletonClassNode line 35
-r0 #18 f0 LocalVariableWriteNode c line 39
-r0 #19 f0 CallNode x= line 40
-r0 #20 f0 CallNode p line 41
+r0 #15 f0 SingletonClassNode line 35
+  r0 #16 f0 CallNode include line 36
+r0 #17 f0 LocalVariableWriteNode c line 39
+r0 #18 f0 CallNode x= line 40
+r0 #19 f0 CallNode p line 41
 block instance_eval line 25: now
 block instance_eval line 31: now
 class M: body#1
 class P: body#3
 class N: body#5
-class C: body#7 body#15 include M#10 prepend P#11 extend N#16
+class C: body#7 include M#10 prepend P#11 extend N#16
 entity M: owner main leaf M
 entity P: owner main leaf P
 entity N: owner main leaf N
@@ -33,19 +32,19 @@ entity C: owner main leaf C
 const M: write#1
 M#hi: def#2 end=yes
 const P: write#3
-P#name: def#4 runs=#18 end=yes
+P#name: def#4 runs=#17 end=yes
 const N: write#5
 N#ho: def#6 end=yes
 const C: write#7
-C#name: def#8 runs=#18 end=yes
+C#name: def#8 runs=#17 end=yes
 C#x: reader#12 end=yes
 C#x=: writer#12 end=yes
 C.made: def#14 end=yes
-post: after #20
-extent def hi line 10: from=#20 sure=never count=many kept=no
-extent def name line 14: from=#18 sure=never count=many kept=no
-extent def ho line 18: from=#20 sure=never count=many kept=no
-extent def name line 22: from=#18 sure=never count=many kept=no
+post: after #19
+extent def hi line 10: from=#19 sure=never count=many kept=no
+extent def name line 14: from=#17 sure=never count=many kept=no
+extent def ho line 18: from=#19 sure=never count=many kept=no
+extent def name line 22: from=#17 sure=never count=many kept=no
 extent block instance_eval line 25: from=#9 sure=#9 count=once kept=no
 extent block instance_eval line 31: from=#13 sure=#13 count=once kept=no
-extent def made line 32: from=#20 sure=never count=many kept=no
+extent def made line 32: from=#19 sure=never count=many kept=no

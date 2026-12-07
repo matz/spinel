@@ -34,17 +34,71 @@ int prog_root_stmts(const Compiler *c, int i) {
   return r >= 0 ? nt_ref(c->nt, r, "statements") : -1;
 }
 
+/* Cached hash set of file roots for O(1) prog_is_root on multi-file programs. */
+static struct {
+  const NodeTable *nt;
+  const int *file_roots;
+  int nfile_roots, root_id, cap;
+  int *slots;   /* root_id + 1, 0 empty */
+} g_root_set;
+
+static void prog_root_set_ensure(const NodeTable *nt) {
+  if (g_root_set.nt == nt && g_root_set.file_roots == nt->file_roots &&
+      g_root_set.nfile_roots == nt->nfile_roots && g_root_set.root_id == nt->root_id && g_root_set.slots)
+    return;
+  int nr = nt_nroots(nt), cap = 16;
+  while (cap < nr * 2) cap *= 2;
+  if (cap > g_root_set.cap) {
+    free(g_root_set.slots);
+    g_root_set.slots = sp_xmalloc(sizeof(int) * (size_t)cap);
+    g_root_set.cap = cap;
+  }
+  memset(g_root_set.slots, 0, sizeof(int) * (size_t)g_root_set.cap);
+  unsigned mask = (unsigned)(g_root_set.cap - 1);
+  for (int i = 0; i < nr; i++) {
+    int r = nt_root(nt, i);
+    if (r < 0) continue;
+    unsigned h = ((unsigned)r * 2654435761u) & mask;
+    while (g_root_set.slots[h] && g_root_set.slots[h] != r + 1) h = (h + 1) & mask;
+    g_root_set.slots[h] = r + 1;
+  }
+  g_root_set.nt = nt; g_root_set.file_roots = nt->file_roots;
+  g_root_set.nfile_roots = nt->nfile_roots; g_root_set.root_id = nt->root_id;
+}
+
 /* Is node id a file's root (its ProgramNode)? */
 int prog_is_root(const Compiler *c, int id) {
-  if (id < 0 || nt_kind(c->nt, id) != NK_ProgramNode) return 0;
-  for (int i = 0; i < nt_nroots(c->nt); i++) if (nt_root(c->nt, i) == id) return 1;
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_ProgramNode) return 0;
+  int nr = nt_nroots(nt);
+  if (nr <= 4) {
+    for (int i = 0; i < nr; i++) if (nt_root(nt, i) == id) return 1;
+    return 0;
+  }
+  prog_root_set_ensure(nt);
+  unsigned mask = (unsigned)(g_root_set.cap - 1);
+  unsigned h = ((unsigned)id * 2654435761u) & mask;
+  while (g_root_set.slots[h]) {
+    if (g_root_set.slots[h] == id + 1) return 1;
+    h = (h + 1) & mask;
+  }
   return 0;
 }
 
 /* Is node st a file's top-level statement list? */
 int prog_is_root_stmts(const Compiler *c, int st) {
-  if (st < 0 || nt_kind(c->nt, st) != NK_StatementsNode) return 0;
-  for (int i = 0; i < nt_nroots(c->nt); i++) if (prog_root_stmts(c, i) == st) return 1;
+  const NodeTable *nt = c->nt;
+  if (st < 0 || nt_kind(nt, st) != NK_StatementsNode) return 0;
+  int nr = nt_nroots(nt);
+  if (nr <= 4) {
+    for (int i = 0; i < nr; i++) if (prog_root_stmts(c, i) == st) return 1;
+    return 0;
+  }
+  if (nt->par && st < nt->par_cap && !nt->par_ahead && nt->par_nref[st] == 1) {
+    int p = nt->par[st];
+    return p >= 0 && prog_is_root(c, p) && nt_ref(nt, p, "statements") == st;
+  }
+  for (int i = 0; i < nr; i++) if (prog_root_stmts(c, i) == st) return 1;
   return 0;
 }
 
@@ -216,7 +270,15 @@ typedef void (*ProgStmtFn)(void *ud, int stmt, int file);
 /* ...and after a statement holding a require that places a file
    (prog_site_places), that file's too; pl lists those files in the order
    their requires stand */
-typedef struct { int *f, n; } ProgPlaced;
+typedef struct { int f, by, stmt; } ProgPlacedEnt;
+typedef struct {
+  ProgPlacedEnt *e;
+  int *head, *next, n, mask;
+} ProgPlaced;
+static int prog_placed_cmp(const void *a, const void *b) {
+  const ProgPlacedEnt *x = a, *y = b;
+  return x->by != y->by ? (x->by < y->by ? -1 : 1) : (x->f < y->f ? -1 : x->f > y->f);
+}
 static void prog_top_walk(const Compiler *c, int f, ProgStmtFn fn, void *ud, const ProgPlaced *pl) {
   int st = prog_root_stmts(c, f), n = 0;
   const int *v = st >= 0 ? nt_arr(c->nt, st, "body", &n) : NULL;
@@ -225,26 +287,42 @@ static void prog_top_walk(const Compiler *c, int f, ProgStmtFn fn, void *ud, con
     int t = prog_ordered_load(c, v[k]);
     /* (a file placed at this very statement, its `load_stmt`, is walked below, once) */
     if (t >= 0 && nt_int(c->nt, nt_root(c->nt, t), "load_stmt", -1) != v[k]) prog_top_walk(c, t, fn, ud, pl);
-    for (int i = 0; i < pl->n; i++)
-      if (nt_int(c->nt, nt_root(c->nt, pl->f[i]), "load_stmt", -1) == v[k]) prog_top_walk(c, pl->f[i], fn, ud, pl);
+    if (pl->n) {
+      unsigned b = ((unsigned)v[k] * 2654435761u) & (unsigned)pl->mask;
+      for (int i = pl->head[b]; i >= 0; i = pl->next[i])
+        if (pl->e[i].stmt == v[k]) prog_top_walk(c, pl->e[i].f, fn, ud, pl);
+    }
   }
 }
 static void prog_top_from(const Compiler *c, ProgStmtFn fn, void *ud) {
-  ProgPlaced pl = { NULL, 0 };
-  for (int f = 1; f < nt_nroots(c->nt); f++)
+  ProgPlaced pl = { NULL, NULL, NULL, 0, 0 };
+  int nr = nt_nroots(c->nt);
+  for (int f = 1; f < nr; f++)
     if (nt_root(c->nt, f) >= 0 && nt_int(c->nt, nt_root(c->nt, f), "load_stmt", -1) >= 0) pl.n++;
   if (pl.n) {
-    pl.f = sp_xmalloc(sizeof(int) * (size_t)pl.n);
+    pl.e = sp_xmalloc(sizeof *pl.e * (size_t)pl.n);
     int m = 0;
-    for (int f = 1; f < nt_nroots(c->nt); f++)
-      if (nt_root(c->nt, f) >= 0 && nt_int(c->nt, nt_root(c->nt, f), "load_stmt", -1) >= 0) {
-        int i = m++;   /* by the require's node id: the order they stand in */
-        while (i > 0 && prog_load_by(c, pl.f[i - 1]) > prog_load_by(c, f)) { pl.f[i] = pl.f[i - 1]; i--; }
-        pl.f[i] = f;
-      }
+    for (int f = 1; f < nr; f++) {
+      int r = nt_root(c->nt, f);
+      int ls = r >= 0 ? (int)nt_int(c->nt, r, "load_stmt", -1) : -1;
+      if (ls >= 0) pl.e[m++] = (ProgPlacedEnt){ f, prog_load_by(c, f), ls };
+    }
+    if (pl.n > 1) qsort(pl.e, (size_t)pl.n, sizeof *pl.e, prog_placed_cmp);
+    int cap = 16;
+    while (cap < pl.n * 2) cap *= 2;
+    pl.mask = cap - 1;
+    pl.head = sp_xmalloc(sizeof(int) * (size_t)cap);
+    pl.next = sp_xmalloc(sizeof(int) * (size_t)pl.n);
+    for (int i = 0; i < cap; i++) pl.head[i] = -1;
+    /* Link in reverse so each bucket chain walks in ascending prog_load_by order. */
+    for (int i = pl.n - 1; i >= 0; i--) {
+      unsigned b = ((unsigned)pl.e[i].stmt * 2654435761u) & (unsigned)pl.mask;
+      pl.next[i] = pl.head[b];
+      pl.head[b] = i;
+    }
   }
   prog_top_walk(c, 0, fn, ud, &pl);
-  free(pl.f);
+  free(pl.e); free(pl.head); free(pl.next);
 }
 typedef struct { void (*fn)(void *, int); void *ud; } ProgStmtOnly;
 static void prog_stmt_only(void *ud, int stmt, int file) {
@@ -758,19 +836,20 @@ static int prog_autoload_file_shared(const Compiler *c, const AutoloadRegistrati
   return 0;
 }
 
-/* Is a class or module definition's scope, some parent segment of its path
-   (`class Outer::Box`, `Outer::Box = Class.new do ... end`, or
-   `Outer::Box.include(M)`, which the desugaring made such a header), a
-   constant an autoload defines? CRuby runs the file at the definition,
-   before the class opens; the scope walk registers the class there,
-   without the scope the file makes. */
-static int prog_header_scope_autoloaded(Compiler *c, int id) {
-  int cp = class_def_path(c->nt, id);
+/* Is some parent segment of constant path `cp` (`Outer::Box`) a constant an
+   autoload defines? CRuby runs the file at the definition, before the class
+   opens; the scope walk registers the class there, without the scope the
+   file makes. */
+static int prog_path_scope_autoloaded(Compiler *c, int cp) {
   NodeKind ck = cp >= 0 ? nt_kind(c->nt, cp) : NK_NONE;
   for (int p = ck == NK_ConstantPathNode || ck == NK_ConstantPathTargetNode ? nt_ref(c->nt, cp, "parent") : -1; p >= 0;
        p = nt_kind(c->nt, p) == NK_ConstantPathNode ? nt_ref(c->nt, p, "parent") : -1)
     if (elab_autoload_read(c, p)) return 1;
   return 0;
+}
+
+static int prog_header_scope_autoloaded(Compiler *c, int id) {
+  return prog_path_scope_autoloaded(c, class_def_path(c->nt, id));
 }
 
 /* A literal block of the zero-argument builtin lambda constructor. */
@@ -855,6 +934,18 @@ void prog_refuse_loads(Compiler *c) {
     for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], id)
       if ((class_def_is_class(nt, id) || class_def_is_module(nt, id)) && prog_header_scope_autoloaded(c, id))
         unsupported_feature(c, id, "load model: a class header whose scope an autoload defines, for now");
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      const char *nm = nt_str(nt, id, "name");
+      int sent_args = 0;
+      const char *sent = nm && is_send_family(nm) ? call_sent_name(nt, id, &sent_args) : NULL;
+      if (sent) nm = sent;
+      if (!nm || !is_mixin_call(nm)) continue;
+      int rv = nt_ref(nt, id, "receiver");
+      if (rv >= 0 && nt_kind(nt, rv) == NK_CallNode && is_singleton_class_name(nt_str(nt, rv, "name")))
+        rv = nt_ref(nt, rv, "receiver");
+      if (rv >= 0 && nt_kind(nt, rv) == NK_ConstantPathNode && prog_path_scope_autoloaded(c, rv))
+        unsupported_feature(c, id, "load model: a class header whose scope an autoload defines, for now");
+    }
   }
   const int *parent = comp_parent_map(c);
   NodeKind kinds[] = { NK_LoadNode, NK_ReturnNode };

@@ -20525,10 +20525,13 @@ int desugar_class_eval_value(Compiler *c) {
        body in a `then` of its own first) */
     if (once_block_jump(nt, body, NK_NextNode, 0) >= 0 || once_block_jump(nt, body, NK_BreakNode, 0) >= 0 ||
         once_block_jump(nt, body, NK_RedoNode, 0) >= 0) continue;
-    /* (an ivar in the block is the class's own: a site's classes made at
-       run time would share the one set its accessors keep, so such a
-       block is left to the refusal) */
-    if (site >= 0 && an_subtree_has_ivar(nt, body, 0)) continue;
+    /* (an ivar left unrewritten at the block's own self is the receiver class's
+       own: refuse splicing it into a different class's method or a runtime site,
+       while allowing ivars inside nested self-rebinding blocks like `w.run { @x }`) */
+    int encl0 = c->nscope[id];
+    int same_cls_sg = encl0 >= 0 && encl0 < c->nscopes &&
+                      c->scopes[encl0].class_id == rci && c->scopes[encl0].is_cmethod;
+    if ((site >= 0 || !same_cls_sg) && cev_body_has_own_ivar(c, body)) continue;
 
     /* the block's params bind the exec args; collect their names */
     const char *pnames[8]; int pnodes[8], pvals[8]; int np = 0;
@@ -28356,7 +28359,16 @@ static int cr_collect_node(Compiler *c, const NodeTable *nt, int id,
       class_arm = nt_str(nt, r, "name") && const_node_class_index(c, r) >= 0;
   }
   if (k0 == NK_CallNode && nm && names[0] == nm && !class_arm && nt_int(nt, id, "dyn_arm", 0) > 0) {
-    snprintf(arm_name, sizeof arm_name, "\x02%s", nm);
+    /* (an arm on a receiver typed as an instance of one of the program's
+       classes, whose class fact holds no Class object that answers the
+       name, runs an instance's method, as a literal-name call there does
+       below: not a class's macro of the name, which "\x02" admits on every
+       class the program names. Only such a receiver: the emitter's switch
+       over a Class value's classes, `c.class.send(nm)`, is not the class
+       fact's set, and may call a class method this would leave unreached) */
+    int r_arm = nt_ref(nt, id, "receiver");
+    int inst_arm = g_cr_typed && r_arm >= 0 && ty_is_object(comp_ntype(c, r_arm)) && cr_recv_holds_no_answering_class(c, id, nm);
+    snprintf(arm_name, sizeof arm_name, inst_arm ? "\x03%s" : "\x02%s", nm);
     names[0] = arm_name;
   }
   /* `K.new(...).m`: Class#new answers an instance of K (initialize cannot

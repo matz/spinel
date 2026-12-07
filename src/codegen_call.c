@@ -32929,6 +32929,20 @@ static void env_box_arm(Compiler *c, int id, int rv, const char *bound, Buf *b) 
   else buf_printf(b, "({ %s%s; })", tpre.p, tval.p ? tval.p : "0");
   free(tpre.p); free(tval.p);
 }
+static int env_box_str_key_arg(Compiler *c, int id, const char *nm) {
+  static const char *const K[] = { "key?", "has_key?", "include?", "member?", "[]", "fetch", "delete", "assoc", "key", NULL };
+  int named = 0;
+  for (int i = 0; K[i]; i++) if (sp_streq(nm, K[i])) named = 1;
+  int argc = 0;
+  const int *argv = named ? nt_call_args(c->nt, id, &argc) : NULL;
+  if (argc < 1) return -1;
+  int a = argv[0];
+  NodeKind k = nt_kind(c->nt, a);
+  int pure = k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_ConstantReadNode ||
+             k == NK_SymbolNode || k == NK_IntegerNode || k == NK_FloatNode || k == NK_NilNode ||
+             k == NK_TrueNode || k == NK_FalseNode;
+  return pure && infer_type(c, a) != TY_STRING ? a : -1;
+}
 static int emit_call_env_box_read(Compiler *c, int id, Buf *b) {
   int rv = nt_ref(c->nt, id, "receiver");
   const char *nm = nt_str(c->nt, id, "name");
@@ -32975,7 +32989,14 @@ static int emit_call_env_box_read(Compiler *c, int id, Buf *b) {
   const char *rref = plain ? (rb.p ? rb.p : "sp_box_nil()") : rtext;
   buf_printf(b, "sp_RbVal _t%d = sp_env_box_read(%s); SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_STR_STR_HASH && !(%s.tag == SP_TAG_OBJ && %s.cls_id == SP_BUILTIN_STR_STR_HASH)) ? ",
              te, rref, te, te, te, rref, rref);
+  int ka = env_box_str_key_arg(c, id, nm);
+  Buf kb; memset(&kb, 0, sizeof kb);
+  if (ka >= 0) emit_boxed(c, ka, &kb);
+  /* (ENV's own call takes the key's String: a Hash of the environment answers a Symbol's miss where ENV raises) */
+  if (ka >= 0) buf_printf(b, "((void)sp_poly_arg_str_chk(%s), ", kb.p ? kb.p : "sp_box_nil()");
   env_box_arm(c, id, rv, etext, b);
+  if (ka >= 0) buf_puts(b, ")");
+  free(kb.p);
   buf_puts(b, " : ");
   env_box_arm(c, id, rv, plain ? NULL : rtext, b);
   buf_puts(b, "; })");

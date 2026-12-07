@@ -172,7 +172,10 @@ const char *sp_sym_inspect_key(const char *name) {SP_GC_ROOT_STR(name);
    only up to it silently truncated the result (the opportunistic NUL policy --
    fix what is met). U+0000 maps to itself and encodes as the one byte. */
 static const char*sp_str_case_bin(const char*s,int mode){size_t l=sp_str_byte_len(s);char*r=sp_str_alloc_raw(l+1);for(size_t i=0;i<l;i++){unsigned char c=(unsigned char)s[i];int lo=c>=0x61&&c<=0x7A,up=c>=0x41&&c<=0x5A;int toup=mode==0||(mode==3&&i==0);int todn=mode==1||(mode==3&&i>0);if(mode==2)c=lo?c-32:up?c+32:c;else if(toup&&lo)c-=32;else if(todn&&up)c+=32;r[i]=(char)c;}r[l]=0;sp_str_set_len(r,l);sp_str_mark_binary(r);return r;}
-static const char*sp_str_case_map(const char*s,uint32_t(*fn)(uint32_t),int up){SP_GC_ROOT_STR(s);if(sp_str_is_binary(s))return sp_str_case_bin(s,up?0:1);
+/* The Unicode case mappings read characters: a UTF-8 String with bytes that
+   are none is CRuby's ArgumentError (its :ascii option reads bytes) */
+static void sp_str_case_valid(const char*s){if(!sp_str_valid_encoding(s))sp_raise_cls("ArgumentError","input string invalid");}
+static const char*sp_str_case_map(const char*s,uint32_t(*fn)(uint32_t),int up){SP_GC_ROOT_STR(s);if(sp_str_is_binary(s))return sp_str_case_bin(s,up?0:1);sp_str_case_valid(s);
   size_t l=sp_str_byte_len(s);char*r=sp_str_alloc_raw(l*3+1);size_t oi=0;
   for(size_t i=0;i<l;){uint32_t cp;int n=sp_utf8_decode(s+i,&cp);i+=(size_t)n;
     uint32_t m=fn(cp);
@@ -209,7 +212,7 @@ sp_bool sp_str_casecmp_p(const char*a,const char*b){if(!a)sp_nil_recv("casecmp?"
 }
 const char*sp_str_upcase(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("upcase");return sp_str_case_map(s,sp_uc_toupper,1);}
 const char*sp_str_downcase(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("downcase");return sp_str_case_map(s,sp_uc_tolower,0);}
-static const char*sp_str_swapcase_f(const char*s,uint32_t(*fu)(uint32_t),uint32_t(*fl)(uint32_t)){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("swapcase");if(sp_str_is_binary(s))return sp_str_case_bin(s,2);size_t l=sp_str_byte_len(s);char*r=sp_str_alloc_raw(l*3+1);size_t oi=0;for(size_t i=0;i<l;){uint32_t cp;int n=sp_utf8_decode(s+i,&cp);i+=(size_t)n;
+static const char*sp_str_swapcase_f(const char*s,uint32_t(*fu)(uint32_t),uint32_t(*fl)(uint32_t)){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("swapcase");if(sp_str_is_binary(s))return sp_str_case_bin(s,2);sp_str_case_valid(s);size_t l=sp_str_byte_len(s);char*r=sp_str_alloc_raw(l*3+1);size_t oi=0;for(size_t i=0;i<l;){uint32_t cp;int n=sp_utf8_decode(s+i,&cp);i+=(size_t)n;
     uint32_t up=fu(cp),lo=fl(cp);uint32_t to[3];int k;
     /* where CRuby's swapcase is neither ("ǅ" swaps to "dž") */
     if(fu==sp_uc_toupper&&(k=sp_uc_special_of(SP_UC_SWAP,cp,to))){for(int j=0;j<k;j++)oi+=(size_t)sp_utf8_encode(to[j],r+oi);}
@@ -222,7 +225,7 @@ else oi+=(size_t)sp_utf8_encode(cp,r+oi);}r[oi]=0;sp_str_set_len(r,oi);return r;
 const char*sp_str_swapcase(const char*s){return sp_str_swapcase_f(s,sp_uc_toupper,sp_uc_tolower);}
 /* downcase(:fold): the full Unicode case folding ("ß" folds to "ss"); a
    BINARY String folds A-Z only (#11345) */
-const char*sp_str_downcase_fold(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("downcase");if(sp_str_is_binary(s))return sp_str_case_bin(s,1);
+const char*sp_str_downcase_fold(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("downcase");if(sp_str_is_binary(s))return sp_str_case_bin(s,1);sp_str_case_valid(s);
   size_t l=sp_str_byte_len(s);char*r=sp_str_alloc_raw(l*3+1);size_t oi=0;
   for(size_t i=0;i<l;){uint32_t cp;int n=sp_utf8_decode(s+i,&cp);i+=(size_t)n;
     if(n==1&&cp>=0x80){r[oi++]=(char)cp;continue;}
@@ -383,7 +386,7 @@ const char*sp_str_sub(const char*s,const char*pat,const char*rep){SP_GC_ROOT_STR
 /* (CRuby's capitalize answers the receiver itself for an empty String, in
    every encoding and option: the bytes come back as they are, so the box of
    the answer is the receiver's String) */
-static const char*sp_str_capitalize_f(const char*s,uint32_t(*fu)(uint32_t),uint32_t(*fl)(uint32_t)){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("capitalize");if(sp_str_byte_len(s)==0)return s;if(sp_str_is_binary(s))return sp_str_case_bin(s,3);size_t l=sp_str_byte_len(s);char*r=sp_str_alloc_raw(l*3+1);size_t oi=0;int first=1;for(size_t i=0;i<l;){uint32_t cp;int n=sp_utf8_decode(s+i,&cp);i+=(size_t)n;if(first){
+static const char*sp_str_capitalize_f(const char*s,uint32_t(*fu)(uint32_t),uint32_t(*fl)(uint32_t)){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("capitalize");if(sp_str_byte_len(s)==0)return s;if(sp_str_is_binary(s))return sp_str_case_bin(s,3);sp_str_case_valid(s);size_t l=sp_str_byte_len(s);char*r=sp_str_alloc_raw(l*3+1);size_t oi=0;int first=1;for(size_t i=0;i<l;){uint32_t cp;int n=sp_utf8_decode(s+i,&cp);i+=(size_t)n;if(first){
   /* the first character's titlecase ("ǆ" is "ǅ", "ß" is "Ss"); a Turkic
      mapping of i/I first */
   uint32_t u=fu(cp);

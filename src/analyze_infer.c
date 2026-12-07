@@ -72,7 +72,10 @@ TyKind face_of(int node) {
      faces before it asks the inference. Inside the block of an iterator on
      an Array subclass instance, an inference of another read of that
      instance pins its own receiver, and the pin answers for it. */
-  if (an_npin > 0 && an_pin[an_npin - 1].node == node) return an_pin[an_npin - 1].kind;
+  /* Every pin on the stack answers, innermost first: an Array method on an
+     Array subclass instance given another instance pins both its receiver
+     and the argument, each one node. */
+  for (int i = an_npin - 1; i >= 0; i--) if (an_pin[i].node == node) return an_pin[i].kind;
   if (view_face_top(&fn, &fk)) return fn == node ? fk : TY_UNKNOWN;
   return TY_UNKNOWN;
 }

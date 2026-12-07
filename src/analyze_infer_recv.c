@@ -1462,25 +1462,39 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   return 0;
 }
 
-/* An Array method given an Array subclass instance as the Array it compares,
-   combines or copies (comp_arysub_args_viewed): answered with the argument
-   pinned to the instance's Array, as the emitter views it (#7449). The face
-   pins one node, so it is the first such argument. */
-static int infer_arysub_arg_call(Compiler *c, int id, TyKind rt, TyKind *out) {
+/* Pin each Array subclass instance among the arguments of call `id` to its
+   Array, as the emitter views them, when the call (on a receiver of type rt)
+   reads its arguments as Arrays (comp_arysub_args_viewed, #7449). The number
+   of pins pushed; -1 when an argument is a String subclass's, read as a
+   copy, with nothing pushed. */
+static int arysub_arg_pins_push(Compiler *c, int id, TyKind rt) {
   if (!comp_arysub_args_viewed(c, id, rt)) return 0;
   int an; const int *av = nt_call_args(c->nt, id, &an);
-  for (int i = 0; i < an; i++) {
+  int np = 0;
+  for (int i = 0; i < an && np < 8; i++) {
     TyKind at = infer_type(c, av[i]);
     if (comp_ty_ary_root(c, at) < 0) continue;
     TyKind k = comp_ary_kind(c, ty_object_class(at));
-    /* a String subclass's, read as a copy */
-    if (k == TY_UNKNOWN) { *out = TY_UNKNOWN; return 1; }
+    if (k == TY_UNKNOWN) {
+      for (int j = 0; j < np; j++) an_face_pop();
+      return -1;
+    }
     an_face_push(av[i], k);
-    *out = infer_call(c, id);
-    an_face_pop();
-    return 1;
+    np++;
   }
-  return 0;
+  return np;
+}
+
+/* An Array method given an Array subclass instance as the Array it compares,
+   combines or copies: answered with the arguments pinned to the instances'
+   Arrays. */
+static int infer_arysub_arg_call(Compiler *c, int id, TyKind rt, TyKind *out) {
+  int np = arysub_arg_pins_push(c, id, rt);
+  if (np < 0) { *out = TY_UNKNOWN; return 1; }
+  if (np == 0) return 0;
+  *out = infer_call(c, id);
+  for (int j = 0; j < np; j++) an_face_pop();
+  return 1;
 }
 
 /* A call on an Array subclass instance that Array answers (#7449): the call
@@ -1507,7 +1521,10 @@ int infer_arysub_call(Compiler *c, int id, TyKind *out) {
   TyKind r = TY_UNKNOWN;
   if (k != TY_UNKNOWN) {
     an_face_push(recv, k);
-    r = infer_call(c, id);
+    /* the arguments it reads as Arrays, as the emitter views them too */
+    int np = arysub_arg_pins_push(c, id, k);
+    r = np < 0 ? TY_UNKNOWN : infer_call(c, id);
+    for (int j = 0; j < np; j++) an_face_pop();
     an_face_pop();
   }
   *out = self && (c->an.infer_ignore_brk || !call_breaks(c, id)) ? rt : r;

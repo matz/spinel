@@ -175,7 +175,7 @@ difference_spec__sh002	PASS
 difference_spec__sh003	PASS
 difference_spec__sh004	HARNESS-SKEW
 difference_spec__sh005	HARNESS-SKEW
-difference_spec__sh006	FAIL
+difference_spec__sh006	PASS
 difference_spec__sh007	PASS
 difference_spec__sh008	HARNESS-SKEW
 difference_spec__sh009	HARNESS-SKEW
@@ -604,7 +604,7 @@ intersection_spec__sh004	PASS
 intersection_spec__sh005	PASS
 intersection_spec__sh006	HARNESS-SKEW
 intersection_spec__sh007	HARNESS-SKEW
-intersection_spec__sh008	FAIL
+intersection_spec__sh008	PASS
 intersection_spec__sh009	PASS
 intersection_spec__sh010	HARNESS-SKEW
 intersection_spec__sh011	PASS
@@ -614,7 +614,7 @@ intersection_spec__sh014	PASS
 intersection_spec__sh015	PASS
 intersection_spec__sh016	HARNESS-SKEW
 intersection_spec__sh017	HARNESS-SKEW
-intersection_spec__sh018	FAIL
+intersection_spec__sh018	PASS
 intersection_spec__sh019	PASS
 intersection_spec__sh020	HARNESS-SKEW
 join_spec__001	PASS
@@ -720,7 +720,7 @@ minus_spec__sh002	PASS
 minus_spec__sh003	PASS
 minus_spec__sh004	HARNESS-SKEW
 minus_spec__sh005	HARNESS-SKEW
-minus_spec__sh006	FAIL
+minus_spec__sh006	PASS
 minus_spec__sh007	PASS
 minus_spec__sh008	HARNESS-SKEW
 minus_spec__sh009	HARNESS-SKEW
@@ -2545,7 +2545,7 @@ plus_spec__003	HARNESS-SKEW
 plus_spec__004	PASS
 plus_spec__005	HARNESS-SKEW
 plus_spec__006	PASS
-plus_spec__007	ERROR
+plus_spec__007	PASS
 plus_spec__008	FAIL
 pop_spec__001	PASS
 pop_spec__002	PASS
@@ -2903,7 +2903,7 @@ union_spec__sh003	PASS
 union_spec__sh004	PASS
 union_spec__sh005	HARNESS-SKEW
 union_spec__sh006	HARNESS-SKEW
-union_spec__sh007	FAIL
+union_spec__sh007	PASS
 union_spec__sh008	PASS
 union_spec__sh009	HARNESS-SKEW
 union_spec__sh010	PASS
@@ -2912,7 +2912,7 @@ union_spec__sh012	PASS
 union_spec__sh013	PASS
 union_spec__sh014	HARNESS-SKEW
 union_spec__sh015	HARNESS-SKEW
-union_spec__sh016	FAIL
+union_spec__sh016	PASS
 union_spec__sh017	PASS
 union_spec__sh018	HARNESS-SKEW
 uniq_spec__001	PASS

@@ -18970,8 +18970,17 @@ typedef struct {
   int extends;
   int used;      /* a call went to its twin, or to a superclass's */
   int en_seen;   /* (the walk of its bodies in program order) Enumerable extended so far */
+  int en_prep;   /* Enumerable was singleton-prepended so far (ahead of ordinary includes/extends) */
+  int en_is_prep; /* Enumerable is singleton-prepended anywhere on this class */
   unsigned char shadow[EXTEND_ENUMERABLE_NNAMES];   /* a class method of that name, which comes ahead of Enumerable */
 } EeClass;
+static int ee_ahead(const EeClass *e, int is_prep) {
+  return !e->extends || (is_prep ? (e->en_seen || !e->en_is_prep) : (e->en_seen && !e->en_prep));
+}
+static void ee_note_enumerable(EeClass *e, int is_prep) {
+  e->en_seen = 1;
+  if (is_prep) e->en_prep = 1;
+}
 static int ee_find(const EeClass *v, int n, const char *key) {
   for (int i = 0; i < n; i++) if (sp_streq(v[i].key, key)) return i;
   return -1;
@@ -19127,9 +19136,10 @@ static void ee_mark_module(const NodeTable *nt, const int *parent, EeClass *v, i
    on the singleton: each ahead of Enumerable (`ahead`), or only those
    before Enumerable in its own list */
 static void ee_mark_extend_args(const NodeTable *nt, const int *parent, EeClass *v, int i, int ct, int st, int ahead) {
+  (void)ct;
   int an = 0; const int *av = nt_call_args(nt, st, &an);
   char ctx[512];
-  ee_own_key(nt, ct, ctx, sizeof ctx);
+  ee_ctx_of(nt, parent, st, ctx, sizeof ctx);
   int en = -1;
   for (int j = 0; j < an && en < 0; j++) if (ee_is_enumerable_ref(nt, av[j])) en = j;
   for (int j = 0; j < an; j++) {
@@ -19254,6 +19264,31 @@ static int ee_body_stmts(NodeTable *nt, int cls) {
    those statements, which is after this step has run, so the hook is read
    here where it is written; a hook the walk calls rather than splices (one
    with a `return`) extends a value, which is refused, as before. */
+static int ee_hook_def_extends_enumerable(const NodeTable *nt, int d, const char *hook, int expect_self) {
+  if (nt_kind(nt, d) != NK_DefNode || !nt_str(nt, d, "name") || !sp_streq(nt_str(nt, d, "name"), hook)) return 0;
+  int dr = nt_ref(nt, d, "receiver");
+  if (expect_self ? (dr < 0 || nt_kind(nt, dr) != NK_SelfNode) : dr >= 0) return 0;
+  int ps = nt_ref(nt, d, "parameters"), rn = 0;
+  const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+  const char *pn = rn == 1 ? nt_str(nt, rq[0], "name") : NULL;
+  int hb = nt_ref(nt, d, "body"), hn = 0;
+  const int *hs = hb >= 0 && nt_kind(nt, hb) == NK_StatementsNode ? nt_arr(nt, hb, "body", &hn) : NULL;
+  if (!pn) return 0;
+  for (int q = 0; q < hn; q++) {
+    int s = hs[q], sr = nt_kind(nt, s) == NK_CallNode ? nt_ref(nt, s, "receiver") : -1;
+    const char *snm = nt_kind(nt, s) == NK_CallNode ? nt_str(nt, s, "name") : NULL;
+    int blk = snm ? nt_ref(nt, s, "block") : -1, eb = snm ? class_eval_block(nt, s) : -1;
+    if (!snm || sr < 0 || nt_kind(nt, sr) != NK_LocalVariableReadNode || !nt_str(nt, sr, "name") ||
+        !sp_streq(nt_str(nt, sr, "name"), pn)) continue;
+    if (sp_streq(snm, "extend") && blk < 0 && ee_args_enumerable(nt, s)) return 1;
+    if (eb >= 0 && nt_ref(nt, eb, "parameters") < 0) {
+      int kb = nt_ref(nt, eb, "body"), kn = 0;
+      const int *ks = kb >= 0 && nt_kind(nt, kb) == NK_StatementsNode ? nt_arr(nt, kb, "body", &kn) : NULL;
+      for (int z = 0; z < kn; z++) if (ee_extends_enumerable(nt, ks[z], 0)) return 1;
+    }
+  }
+  return 0;
+}
 static int ee_hook_extends_enumerable(const NodeTable *nt, const int *parent, int st, int explicit) {
   if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "block") >= 0) return 0;
   const char *nm = nt_str(nt, st, "name");
@@ -19280,32 +19315,20 @@ static int ee_hook_extends_enumerable(const NodeTable *nt, const int *parent, in
           int sb = nt_ref(nt, item, "body");
           sv = sb >= 0 && nt_kind(nt, sb) == NK_StatementsNode ? nt_arr(nt, sb, "body", &sn) : NULL;
         }
-        for (int k = -1; k < sn; k++) {
-          int d = k < 0 ? item : sv[k];
-          if (nt_kind(nt, d) != NK_DefNode || !nt_str(nt, d, "name") || !sp_streq(nt_str(nt, d, "name"), hook)) continue;
-          int dr = nt_ref(nt, d, "receiver");
-          if (k < 0 ? (dr < 0 || nt_kind(nt, dr) != NK_SelfNode) : dr >= 0) continue;
-          int ps = nt_ref(nt, d, "parameters"), rn = 0;
-          const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
-          const char *pn = rn == 1 ? nt_str(nt, rq[0], "name") : NULL;
-          int hb = nt_ref(nt, d, "body"), hn = 0;
-          const int *hs = hb >= 0 && nt_kind(nt, hb) == NK_StatementsNode ? nt_arr(nt, hb, "body", &hn) : NULL;
-          if (!pn) continue;
-          for (int q = 0; q < hn; q++) {
-            int s = hs[q], sr = nt_kind(nt, s) == NK_CallNode ? nt_ref(nt, s, "receiver") : -1;
-            const char *snm = nt_kind(nt, s) == NK_CallNode ? nt_str(nt, s, "name") : NULL;
-            int blk = snm ? nt_ref(nt, s, "block") : -1, eb = snm ? class_eval_block(nt, s) : -1;
-            if (!snm || sr < 0 || nt_kind(nt, sr) != NK_LocalVariableReadNode || !nt_str(nt, sr, "name") ||
-                !sp_streq(nt_str(nt, sr, "name"), pn)) continue;
-            if (sp_streq(snm, "extend") && blk < 0 && ee_args_enumerable(nt, s)) return 1;
-            if (eb >= 0 && nt_ref(nt, eb, "parameters") < 0) {
-              int kb = nt_ref(nt, eb, "body"), kn = 0;
-              const int *ks = kb >= 0 && nt_kind(nt, kb) == NK_StatementsNode ? nt_arr(nt, kb, "body", &kn) : NULL;
-              for (int z = 0; z < kn; z++) if (ee_extends_enumerable(nt, ks[z], 0)) return 1;
-            }
-          }
-        }
+        for (int k = -1; k < sn; k++)
+          if (ee_hook_def_extends_enumerable(nt, k < 0 ? item : sv[k], hook, k < 0)) return 1;
       }
+    }
+    NT_FOREACH_KIND(nt, NK_SingletonClassNode, sc) {
+      int ex = nt_ref(nt, sc, "expression");
+      if (ex < 0 || !nt_is_const_ref_kind(nt_kind(nt, ex))) continue;
+      char sctx[512];
+      ee_ctx_of(nt, parent, sc, sctx, sizeof sctx);
+      if (!ee_ref_key(nt, sctx, ex, own, sizeof own) || !sp_streq(own, mk)) continue;
+      int sb = nt_ref(nt, sc, "body"), sn = 0;
+      const int *sv = sb >= 0 && nt_kind(nt, sb) == NK_StatementsNode ? nt_arr(nt, sb, "body", &sn) : NULL;
+      for (int k = 0; k < sn; k++)
+        if (ee_hook_def_extends_enumerable(nt, sv[k], hook, 0)) return 1;
     }
   }
   return 0;
@@ -19357,16 +19380,26 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     }
     int bn = 0; const int *bb = ee_body_list(nt, id, &bn);
     for (int j = 0; j < bn; j++) {
-      if (ee_extends_enumerable(nt, bb[j], 0) || ee_hook_extends_enumerable(nt, parent, bb[j], 0)) v[i].extends = v[i].in_set = 1;
+      if (ee_extends_enumerable(nt, bb[j], 0) || ee_hook_extends_enumerable(nt, parent, bb[j], 0)) {
+        v[i].extends = v[i].in_set = 1;
+        if (ee_extend_form(nt, bb[j], 0) == 2 && ee_args_enumerable(nt, bb[j])) v[i].en_is_prep = 1;
+      }
       if (ee_sclass_owner(nt, parent, bb[j]) < 0) continue;
       int sn = 0; const int *ss = nt_arr(nt, nt_ref(nt, bb[j], "body"), "body", &sn);
-      for (int q = 0; q < sn; q++) if (ee_extends_enumerable(nt, ss[q], 1)) v[i].extends = v[i].in_set = 1;
+      for (int q = 0; q < sn; q++) if (ee_extends_enumerable(nt, ss[q], 1)) {
+        v[i].extends = v[i].in_set = 1;
+        if (ee_extend_form(nt, ss[q], 1) == 2) v[i].en_is_prep = 1;
+      }
     }
   }
   /* `K.extend(Enumerable)` / `K.singleton_class.include(Enumerable)` outside K's body */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    int i = ee_explicit_extend(nt, parent, v, nv, id, NULL);
-    if (i >= 0 && ee_args_enumerable(nt, id)) v[i].extends = v[i].in_set = 1;
+    int xprep = 0;
+    int i = ee_explicit_extend(nt, parent, v, nv, id, &xprep);
+    if (i >= 0 && ee_args_enumerable(nt, id)) {
+      v[i].extends = v[i].in_set = 1;
+      if (xprep) v[i].en_is_prep = 1;
+    }
     /* (`K.include(M)` / `K.extend(M)` whose hook extends K) */
     if (ee_hook_extends_enumerable(nt, parent, id, 1)) {
       char ctx[512], key[512];
@@ -19380,7 +19413,10 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     int i = ee_explicit_sclass(nt, parent, v, nv, sc);
     if (i < 0) continue;
     int sn = 0; const int *ss = nt_arr(nt, nt_ref(nt, sc, "body"), "body", &sn);
-    for (int q = 0; q < sn; q++) if (ee_extends_enumerable(nt, ss[q], 1)) v[i].extends = v[i].in_set = 1;
+    for (int q = 0; q < sn; q++) if (ee_extends_enumerable(nt, ss[q], 1)) {
+      v[i].extends = v[i].in_set = 1;
+      if (ee_extend_form(nt, ss[q], 1) == 2) v[i].en_is_prep = 1;
+    }
   }
   for (int grew = 1; grew;) {
     grew = 0;
@@ -19408,16 +19444,16 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
       int xprep = 0;
       int xi = nt_kind(nt, id) == NK_CallNode ? ee_explicit_extend(nt, parent, v, nv, id, &xprep) : -1;
       if (xi >= 0 && v[xi].in_set) {
-        ee_mark_extend_args(nt, parent, v, xi, v[xi].node, id, !v[xi].extends || v[xi].en_seen || xprep);
-        if (ee_args_enumerable(nt, id)) v[xi].en_seen = 1;
+        ee_mark_extend_args(nt, parent, v, xi, v[xi].node, id, ee_ahead(&v[xi], xprep));
+        if (ee_args_enumerable(nt, id)) ee_note_enumerable(&v[xi], xprep);
       }
       int si = nt_kind(nt, id) == NK_SingletonClassNode ? ee_explicit_sclass(nt, parent, v, nv, id) : -1;
       if (si >= 0 && v[si].in_set) {
         int sn = 0; const int *ss = nt_arr(nt, nt_ref(nt, id, "body"), "body", &sn);
         for (int q = 0; q < sn; q++) {
           int ef = ee_extend_form(nt, ss[q], 1);
-          ee_mark_stmt(nt, parent, v, si, v[si].node, ss[q], 1, !ef || !v[si].extends || v[si].en_seen || ef == 2);
-          if (ee_extends_enumerable(nt, ss[q], 1)) v[si].en_seen = 1;
+          ee_mark_stmt(nt, parent, v, si, v[si].node, ss[q], 1, !ef || ee_ahead(&v[si], ef == 2));
+          if (ee_extends_enumerable(nt, ss[q], 1)) ee_note_enumerable(&v[si], ef == 2);
         }
       }
       continue;
@@ -19432,8 +19468,8 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
       int xprep = 0;
       int xi = nt_kind(nt, st) == NK_CallNode ? ee_explicit_extend(nt, parent, v, nv, st, &xprep) : -1;
       if (xi >= 0 && v[xi].in_set) {
-        ee_mark_extend_args(nt, parent, v, xi, v[xi].node, st, !v[xi].extends || v[xi].en_seen || xprep);
-        if (ee_args_enumerable(nt, st)) v[xi].en_seen = 1;
+        ee_mark_extend_args(nt, parent, v, xi, v[xi].node, st, ee_ahead(&v[xi], xprep));
+        if (ee_args_enumerable(nt, st)) ee_note_enumerable(&v[xi], xprep);
         if (st >= 0 && st < n0) ee_done[st] = 1;
         continue;
       }
@@ -19442,22 +19478,23 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
         int sn = 0; const int *ss = nt_arr(nt, nt_ref(nt, st, "body"), "body", &sn);
         for (int q = 0; q < sn; q++) {
           int ef = ee_extend_form(nt, ss[q], 1);
-          ee_mark_stmt(nt, parent, v, si, v[si].node, ss[q], 1, !ef || !v[si].extends || v[si].en_seen || ef == 2);
-          if (ee_extends_enumerable(nt, ss[q], 1)) v[si].en_seen = 1;
+          ee_mark_stmt(nt, parent, v, si, v[si].node, ss[q], 1, !ef || ee_ahead(&v[si], ef == 2));
+          if (ee_extends_enumerable(nt, ss[q], 1)) ee_note_enumerable(&v[si], ef == 2);
         }
         if (st >= 0 && st < n0) ee_done[st] = 1;
         continue;
       }
-      ee_mark_stmt(nt, parent, v, i, id, st, 0,
-                   !v[i].extends || v[i].en_seen || ee_extend_form(nt, st, 0) == 2);
-      if (ee_extends_enumerable(nt, st, 0) || ee_hook_extends_enumerable(nt, parent, st, 0)) v[i].en_seen = 1;
+      int st_ef = ee_extend_form(nt, st, 0);
+      ee_mark_stmt(nt, parent, v, i, id, st, 0, ee_ahead(&v[i], st_ef == 2));
+      if (ee_extends_enumerable(nt, st, 0) || ee_hook_extends_enumerable(nt, parent, st, 0))
+        ee_note_enumerable(&v[i], st_ef == 2 && ee_args_enumerable(nt, st));
       if (ee_sclass_owner(nt, parent, st) < 0) continue;
       int sn = 0; const int *ss = nt_arr(nt, nt_ref(nt, st, "body"), "body", &sn);
       /* (an include in the singleton's body is an extend at its point) */
       for (int q = 0; q < sn; q++) {
         int ef = ee_extend_form(nt, ss[q], 1);
-        ee_mark_stmt(nt, parent, v, i, id, ss[q], 1, !ef || !v[i].extends || v[i].en_seen || ef == 2);
-        if (ee_extends_enumerable(nt, ss[q], 1)) v[i].en_seen = 1;
+        ee_mark_stmt(nt, parent, v, i, id, ss[q], 1, !ef || ee_ahead(&v[i], ef == 2));
+        if (ee_extends_enumerable(nt, ss[q], 1)) ee_note_enumerable(&v[i], ef == 2);
       }
     }
   }

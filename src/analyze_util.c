@@ -6214,6 +6214,14 @@ TyKind method_call_ret(Compiler *c, int mi, int call_id) {
      returns, which sites with blocks of different types box */
   if (!is_yield && c->scopes[mi].blk_param_value_use && is_blk_param_call(c, last, mi))
     return c->scopes[mi].ret;
+  /* A tail that calls the &block param (or hands it to instance_exec or a
+     super) of a method no call splices -- it calls itself, or returns
+     explicitly, so it is the one function with &blk a proc parameter
+     (yields stays 0) -- answers what that function returns, which sites
+     with blocks of different types box. */
+  if (!is_yield && !c->scopes[mi].yields && c->scopes[mi].blk_param && c->scopes[mi].blk_param[0] &&
+      (is_blk_param_call(c, last, mi) || ie_forwards_block_tail(c, last) || super_hands_block_tail(c, last, mi, 0)))
+    return c->scopes[mi].ret;
   /* A yield-tailed inlined method, or a tail that calls the &block param:
      the block is spliced per call site, so use that site's block body type. */
   if (is_yield || is_blk_param_call(c, last, mi) || ie_forwards_block_tail(c, last) ||

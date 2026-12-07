@@ -4489,19 +4489,18 @@ static int lr_in_method_body(Compiler *c, int node) {
    literal names. Its kind (LR_DEFINE_METHOD; LR_READER for an attr_*, whose writers it makes too; LR_REMOVE;
    LR_UNDEF), else -1. A Proc or Method value for a body, a computed name, a receiver of any other kind make none, nor
    does a name whose writer's name would not fit ELAB_FORM_NAME_CAP. */
-static int lr_body_call(Compiler *c, int node) {
-  const NodeTable *nt = c->nt;
+static int lr_body_call_form(const NodeTable *nt, int node) {
   NodeKind k = nt_kind(nt, node);
   if (k == NK_UndefNode) {
     int ac = 0;
     const int *av = nt_arr(nt, node, "names", &ac);
     if (ac < 1) return -1;
     for (int i = 0; i < ac; i++) if (!vis_arg_name(nt, av[i])) return -1;
-    return lr_in_method_body(c, node) ? LR_UNDEF : -1;
+    return LR_UNDEF;
   }
   if (k == NK_AliasMethodNode) {
     int nn = nt_ref(nt, node, "new_name"), on = nt_ref(nt, node, "old_name");
-    return nn >= 0 && on >= 0 && vis_arg_name(nt, nn) && vis_arg_name(nt, on) && lr_in_method_body(c, node) ? LR_ALIAS : -1;
+    return nn >= 0 && on >= 0 && vis_arg_name(nt, nn) && vis_arg_name(nt, on) ? LR_ALIAS : -1;
   }
   const char *nm = k == NK_CallNode ? nt_str(nt, node, "name") : NULL;
   int rv = nm ? nt_ref(nt, node, "receiver") : -1, an = nm ? nt_ref(nt, node, "arguments") : -1, ac = 0, bk = nm ? nt_ref(nt, node, "block") : -1;
@@ -4521,7 +4520,23 @@ static int lr_body_call(Compiler *c, int node) {
     kind = is_remove_method_name(nm) ? LR_REMOVE : LR_UNDEF;
     for (int i = 0; i < ac; i++) if (!vis_arg_name(nt, av[i])) kind = -1;
   }
-  return kind >= 0 && lr_in_method_body(c, node) ? kind : -1;
+  return kind;
+}
+/* (the form is read once for the asks of one node in a row, while the table's count, version and edits but an int
+   field's are the ones it was read at: no int field decides it, and a call with N names, asked once per name it
+   defines, read its N arguments at each ask) */
+static const NodeTable *g_lrbc_nt;   /* (dropped with the record: elab_free) */
+static int g_lrbc_node = -1, g_lrbc_cnt = -1, g_lrbc_kind;
+static unsigned g_lrbc_ver;
+static unsigned long g_lrbc_edits;
+static int lr_body_call(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  if (g_lrbc_nt != nt || g_lrbc_node != node || g_lrbc_cnt != nt->count || g_lrbc_ver != nt->version ||
+      g_lrbc_edits != nt->edits - nt->int_edits) {
+    g_lrbc_kind = lr_body_call_form(nt, node);
+    g_lrbc_nt = nt; g_lrbc_node = node; g_lrbc_cnt = nt->count; g_lrbc_ver = nt->version; g_lrbc_edits = nt->edits - nt->int_edits;
+  }
+  return g_lrbc_kind >= 0 && lr_in_method_body(c, node) ? g_lrbc_kind : -1;
 }
 /* ...the class and side it acts on, as lr_body_frame reads self (or the lexical frame for keyword `undef`/`alias`,
    whose target is the enclosing class/module or singleton class body regardless of self): the instance side of the
@@ -20274,6 +20289,7 @@ void elab_check_surface(Compiler *c) {
 
 void elab_free(Compiler *c) {
   LoadRecord *r = c->lrec;
+  if (g_lrbc_nt == c->nt) g_lrbc_nt = NULL;   /* (lr_body_call's form: a table made at the same address is another) */
   if (!r) return;
   if (r->builds && sp_timing_on()) {
     char extra[64];

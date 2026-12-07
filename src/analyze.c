@@ -46465,6 +46465,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_json_state_to_json", desugar_json_state_to_json(c));   /* x.to_json(st) -> JSON.__to_json_call(x, own, st) */
     ch |= AN_PASS("desugar_copy_hook_supers", desugar_copy_hook_supers(c));     /* super in initialize_dup -> initialize_copy(o) */
     ch |= AN_PASS("desugar_kw_init_zsuper", desugar_kw_init_zsuper(c));         /* Data initialize(**kw): super -> super(**kw) */
+    ch |= AN_PASS("desugar_kw_init_hash_new", desugar_kw_init_hash_new(c));     /* keyword_init K.new({a: 1}) -> K.new(a: 1) */
     ch |= AN_PASS("desugar_bare_spawn", desugar_bare_spawn(c));               /* spawn(...) -> Process.spawn(...) */
     ch |= AN_PASS("desugar_kernel_recv", desugar_kernel_recv(c));              /* Kernel.puts x -> puts x */
     ch |= AN_PASS("desugar_builtin_alias_calls", desugar_builtin_alias_calls(c)); /* Params#to_params_hash -> to_h */

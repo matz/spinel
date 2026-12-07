@@ -13,3 +13,4 @@ NoMethodError hi
 [:bare, :hi]
 NameError
 :shared_a
+:lone_missing

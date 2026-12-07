@@ -10983,17 +10983,43 @@ static int lr_sg_chain_find(Compiler *c, int cls, const char *name, LoadPoint p,
   return res;
 }
 static int lr_ready(Compiler *c, LoadPoint p);
+/* Does module mod, or a module it includes or prepends, stand among seen (*ns of them), or is one not the record's
+   to tell? Each is added as it is met. */
+static int lr_mod_seen(Compiler *c, int mod, int *seen, int *ns, int depth) {
+  if (mod < 0 || depth > 16 || *ns >= 64) return 1;
+  for (int i = 0; i < *ns; i++) if (seen[i] == mod) return 1;
+  seen[(*ns)++] = mod;
+  const LrClass *k = lr_class(c->lrec, mod);
+  for (int i = 0; k && i < k->nmix; i++)
+    if ((k->mix[i].kind == LR_INCLUDE || k->mix[i].kind == LR_PREPEND) && lr_mod_seen(c, k->mix[i].mod, seen, ns, depth + 1)) return 1;
+  return 0;
+}
+/* May a module stand twice among the modules on cls's class side: its extends and singleton prepends, theirs, and
+   its superclasses'? (1 also where one is not the record's to tell) */
+static int lr_sg_mix_shared(Compiler *c, int cls) {
+  int seen[64], ns = 0;
+  for (int d = 0; cls >= 0 && d <= lr_chain_bound(c); d++, cls = lr_super(c, cls)) {
+    const LrClass *k = lr_class(c->lrec, cls);
+    if (!k) return 1;
+    for (int i = 0; i < k->nmix; i++)
+      if ((k->mix[i].kind == LR_EXTEND || k->mix[i].kind == LR_SG_PREPEND) && lr_mod_seen(c, k->mix[i].mod, seen, &ns, 0)) return 1;
+  }
+  return 0;
+}
 /* See analyze.h. lr_sg_chain_find's walk, with a mixin's undef stopping it as in CRuby. */
 int elab_cmethod_stops_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   if (!lr_ready(c, p) || !name || p.region < 0) return 0;
   LrModMemo memo;
   lr_memo_init(&memo);
-  int res = 0;
+  int res = 0, shared = -1;
   for (int d = 0; cls >= 0 && d <= lr_chain_bound(c); d++) {
-    /* (on the singleton's linearized chain alone: the graph walk lr_search_one_m falls back to without one reads a
-       module two extends share in each one's place, so an undef in it would stop the walk ahead of a sibling's
-       method, which CRuby's single placement of the module meets first) */
-    if (!lr_chain_at(c, cls, 1, p, 0)) break;
+    /* (without the singleton's linearized chain, the graph walk lr_search_one_m falls back to reads a module two
+       extends share in each one's place, so an undef in it would stop the walk ahead of a sibling's method, which
+       CRuby's single placement of the module meets first: that walk answers only where no module is shared) */
+    if (!lr_chain_at(c, cls, 1, p, 0)) {
+      if (shared < 0) shared = lr_sg_mix_shared(c, cls);
+      if (shared) break;
+    }
     const LrDef *v = NULL;
     int unsure = 0, o = lr_search_one_m(c, cls, 1, name, -1, p, 0, 0, &v, d, &unsure, LR_MIXIN_STOPS, &memo);
     if (unsure || o != ELAB_NO) { res = !unsure && o == LR_STOP && v && v->kind == LR_UNDEF; break; }

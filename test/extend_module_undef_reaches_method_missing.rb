@@ -135,3 +135,19 @@ class SharedC
 end
 p SharedC.hi
 SharedC.extend SharedQ
+
+# The same with no module shared: the undef stops the lookup though a later
+# extend leaves the class side's chain to be read module by module.
+module LoneM
+  def hi = :old
+end
+module LoneQ; end
+class LoneC
+  extend LoneM
+  def self.method_missing(*) = :lone_missing
+end
+module LoneM
+  undef hi
+end
+p LoneC.hi
+LoneC.extend LoneQ

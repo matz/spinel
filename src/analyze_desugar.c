@@ -36088,6 +36088,44 @@ static int mm_super_renames(Compiler *c, int mi) {
   int d = mi >= 0 && mi < c->nscopes ? c->scopes[mi].body : -1;
   return d >= 0 && nt_int(c->nt, d, "mm_super_raise", 0) && !nt_int(c->nt, d, "mm_super_names", 0);
 }
+/* The node each node of a split's copies copies, from the split's first new node (mm_copy_mark) on: a copy of the
+   call's arguments or literal block for an arm, and a copy of its receiver. Each copy takes what its original holds
+   (cls_fact_same) once the split is made, so a call in the method_missing arm's copy of the block is split by the
+   classes its receiver can be, as the call it copies is; with no fact it was left as a builtin's call */
+static int *mm_copy_of, mm_copy_cap, mm_copy_hi, mm_copy_mark;
+static void mm_copy_start(int mark) {
+  for (int k = 0; k < mm_copy_hi; k++) mm_copy_of[k] = -1;
+  mm_copy_hi = 0;
+  mm_copy_mark = mark;
+}
+static void mm_copy_note(const NodeTable *nt, int o, int n, int deep) {
+  /* (a receiver copy may be a read of the held receiver: of another kind, and no tree walked) */
+  if (o < 0 || n < mm_copy_mark || (deep && nt_kind(nt, o) != nt_kind(nt, n))) return;
+  int k = n - mm_copy_mark;
+  if (k >= mm_copy_cap) {
+    int cap = mm_copy_cap ? mm_copy_cap : 256;
+    while (cap <= k) cap *= 2;
+    mm_copy_of = sp_xrealloc(mm_copy_of, sizeof(int) * (size_t)cap);
+    for (int i = mm_copy_cap; i < cap; i++) mm_copy_of[i] = -1;
+    mm_copy_cap = cap;
+  }
+  mm_copy_of[k] = o;
+  if (k >= mm_copy_hi) mm_copy_hi = k + 1;
+  if (!deep) return;
+  NtChildIter io = nt_children(nt, o), in = nt_children(nt, n);
+  int co, cn;
+  while (nt_child_next(nt, &io, &co) && nt_child_next(nt, &in, &cn)) mm_copy_note(nt, co, cn, 1);
+}
+static int mm_copy(NodeTable *nt, int o) {
+  int n = o >= 0 ? nt_clone_subtree(nt, o) : -1;
+  mm_copy_note(nt, o, n, 1);
+  return n;
+}
+/* The facts of the split's copies, in the order of their nodes, as cls_fact_same extends the facts */
+static void mm_copy_facts(Compiler *c, int count) {
+  for (int k = 0; k < mm_copy_hi && mm_copy_mark + k < count; k++)
+    if (mm_copy_of[k] >= 0) cls_fact_same(c, mm_copy_mark + k, mm_copy_of[k]);
+}
 /* Does the split of call id decline it, leaving the call as written: an unbounded computed receiver, a call
    outside a statement, a held receiver outside a scope, or a missing class with no name? */
 static int mm_split_declines(Compiler *c, int id, int r, int blk, int reread, int str_arm, int guard,
@@ -36416,6 +36454,7 @@ int desugar_missing_method_calls(Compiler *c) {
     int top_closed = !object_answers && cplan_top_def_closed(c, id, nm);
     if (object_answers && !str_missing) continue;
     int mark = nt->count;
+    mm_copy_start(mark);
     /* (a dynamic send's arm: the split keeps the mark, which the dispatch finds its arms by) */
     int dyn = nt_int(nt, id, "dyn_arm", 0);
     int miss[16], nmiss = 0, others = 0, reread = 0, str_mi = -1, bk_only = 0;
@@ -36901,15 +36940,15 @@ int desugar_missing_method_calls(Compiler *c) {
     if (vpred >= 0) {
       int mr = hold >= 0 ? local_read_like(nt, id, held) : nt_clone_subtree(nt, r);
       clones[ncl++] = mr;
-      int mm = mm_call(c, nt, id, mr, nm, a >= 0 ? nt_clone_subtree(nt, a) : -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1, why);
+      int mm = mm_call(c, nt, id, mr, nm, mm_copy(nt, a), mm_copy(nt, blk), why);
       replacement = mm_if_call(nt, id, vpred, mm, replacement, &es);
     }
     if (pred >= 0) {
       int mr = hold >= 0 ? local_read_like(nt, id, held)
              : r >= 0 ? nt_clone_subtree(nt, r) : fwd_new_node_like(nt, id, "SelfNode");
       if (r >= 0) clones[ncl++] = mr;
-      int mm_blk = top_only_nil ? blk : (blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
-      int mm = mm_call(c, nt, id, mr, nm, a >= 0 ? nt_clone_subtree(nt, a) : -1, mm_blk, why);
+      int mm_blk = top_only_nil ? blk : mm_copy(nt, blk);
+      int mm = mm_call(c, nt, id, mr, nm, mm_copy(nt, a), mm_blk, why);
       if (top_only_nil && blk >= 0) {
         nt_node_set_ref(nt, id, "block", -1);
         if (blk < n0) parent[blk] = mm;
@@ -36924,12 +36963,12 @@ int desugar_missing_method_calls(Compiler *c) {
       if (str_mi >= 0) {
         int mr = hold >= 0 ? local_read_like(nt, id, held) : nt_clone_subtree(nt, r);
         clones[ncl++] = mr;
-        dispatch = mm_call(c, nt, id, mr, nm, a >= 0 ? nt_clone_subtree(nt, a) : -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1, MM_WHY_NONE);
+        dispatch = mm_call(c, nt, id, mr, nm, mm_copy(nt, a), mm_copy(nt, blk), MM_WHY_NONE);
       }
       if (dispatch < 0 || hook_guard >= 0) {
         int er = local_read_like(nt, id, held);
         clones[ncl++] = er;
-        int missing = mm_string_raise(c, id, er, nm, a >= 0 ? nt_clone_subtree(nt, a) : -1);
+        int missing = mm_string_raise(c, id, er, nm, mm_copy(nt, a));
         dispatch = dispatch < 0 ? missing : mm_if_call(nt, id, hook_guard, dispatch, missing, NULL);
       }
       replacement = mm_if_call(nt, id, str_pred, dispatch, replacement, es < 0 ? &es : NULL);
@@ -36938,8 +36977,8 @@ int desugar_missing_method_calls(Compiler *c) {
     if (nil_arm) {
       int tr = hold >= 0 ? local_read_like(nt, id, held) : nt_clone_subtree(nt, r);
       clones[ncl++] = tr;
-      int mm = mm_call(c, nt, id, fwd_new_node_like(nt, id, "NilNode"), nm, a >= 0 ? nt_clone_subtree(nt, a) : -1,
-                       blk >= 0 ? nt_clone_subtree(nt, blk) : -1, why);
+      int mm = mm_call(c, nt, id, fwd_new_node_like(nt, id, "NilNode"), nm, mm_copy(nt, a),
+                       mm_copy(nt, blk), why);
       replacement = mm_if_call(nt, id, fwd_nil_test(nt, tr), mm, replacement, es < 0 ? &es : NULL);
     }
     nt_node_set_int(nt, id, "mm_split", 1);
@@ -36983,7 +37022,8 @@ int desugar_missing_method_calls(Compiler *c) {
         }
       }
     }
-    for (int i = 0; i < ncl; i++) cls_fact_same(c, clones[i], r);
+    for (int i = 0; i < ncl; i++) mm_copy_note(nt, r, clones[i], 0);
+    mm_copy_facts(c, nt->count);
     for (int i = 0; i < nmiss; i++) {
       int mi = str_arm && miss[i] == str_class ? str_mi : mm_user(c, id, miss[i]);
       mm_relower_sends(c, nt, mi, nm);

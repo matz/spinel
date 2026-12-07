@@ -7652,6 +7652,20 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     return;
   }
   if (ty_k == NK_NextNode && emit_next_expr(c, id, b)) return;
+  /* a `break` an expression holds -- the arm of a value-position if, as in
+     `a.map { |x| if c then break 0 else x end }` -- leaves the iteration
+     from there, by the statement emitter's lowering inside a statement
+     expression (as emit_next_expr does for `next`). The value after it is
+     never reached and gives the expression the C type it had. */
+  if (ty_k == NK_BreakNode) {
+    TyKind bt = repr_of(c, id).as_ty;
+    const char *dv = repr_of(c, id).kind == RK_BOXED || bt == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, bt);
+    buf_puts(b, "({\n");
+    emit_stmt(c, id, b, g_indent + 1);
+    emit_indent(b, g_indent + 1);
+    buf_printf(b, "%s; })", dv ? dv : "0");
+    return;
+  }
   if (ty_k == NK_UndefNode) {
     if (!emit_body_remove_undef(c, id, b, 0, 1)) {
       Repr r = repr_of(c, id);

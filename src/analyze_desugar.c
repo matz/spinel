@@ -6270,14 +6270,22 @@ int desugar_env_enum(Compiler *c) {
     int lit = nt_kind(nt, recv) == NK_ConstantReadNode && key_name(c, recv) && sp_streq(key_name(c, recv), "ENV");
     int vq = sp_streq(nm, "value?") || sp_streq(nm, "has_value?");
     TyKind vat = TY_UNKNOWN;
-    if (vq) {
+    int vlit = 0;
+    if (vq && nt_ref(nt, id, "block") < 0) {
       int qargs = nt_ref(nt, id, "arguments");
       int qn = 0; const int *qav = qargs >= 0 ? nt_arr(nt, qargs, "arguments", &qn) : NULL;
-      if (qn == 1) vat = infer_type(c, qav[0]);
+      if (qn == 1) {
+        vat = infer_type(c, qav[0]);
+        NodeKind vk = nt_kind(nt, qav[0]);
+        vlit = vk == NK_SymbolNode || vk == NK_IntegerNode || vk == NK_FloatNode || vk == NK_NilNode ||
+               vk == NK_TrueNode || vk == NK_FalseNode;
+      }
     }
     int vbad = vat == TY_SYMBOL || vat == TY_INT || vat == TY_FLOAT || vat == TY_NIL || vat == TY_BOOL;
-    /* (ENV.value?(x) waits for x's type, which says whether ENV answers nil: the snapshot Hash answers false) */
-    if (lit && vq && !g_enum_late && vat != TY_STRING && !vbad) continue;
+    /* (ENV.value?(x) waits for x's settled type, which says whether ENV answers nil: a parameter typed Symbol
+       in a round may take a String later, and the snapshot Hash answers false) */
+    if (lit && vq && !g_enum_late && vat != TY_STRING && !vlit) continue;
+    if (!g_enum_late && !vlit) vbad = 0;
     if (lit ? g_enum_late && !vq : (!g_enum_late || nt_kind(nt, recv) == NK_ConstantReadNode ||
                                     !env_value_recv(c, recv, infer_type(c, recv)))) continue;
     int is_enum = env_enum_method(nm);

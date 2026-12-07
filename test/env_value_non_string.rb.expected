@@ -11,3 +11,6 @@ true
 true
 nil
 true
+nil
+true
+TypeError

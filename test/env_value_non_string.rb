@@ -13,3 +13,8 @@ x = ENV.value?(:v)
 p x.nil?
 e = ENV
 p e.has_value?(2), e.value?("v")
+def lookup_sym(v) = ENV.value?(v)
+p lookup_sym(:v)
+def lookup_str(v) = ENV.value?(v)
+p lookup_str("v")
+p((ENV.value?(1, &2) rescue $!.class))

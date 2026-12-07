@@ -10073,6 +10073,23 @@ static int hc_counter_steps(Compiler *c, int prev, int body, const char *in, int
   if ((g_uses_threads || g_uses_finalizers || g_uses_traps) && hc_subtree_loops(nt, body)) return 0;
   return 1;
 }
+/* `a.size` (or `.length`) with no arguments or block on a local holding an
+   Integer, Float or pointer array the region does not write: that local's
+   read, or -1 */
+static int hc_len_local(Compiler *c, int len, HcRegion *r) {
+  const NodeTable *nt = c->nt;
+  if (len < 0 || nt_kind(nt, len) != NK_CallNode) return -1;
+  const char *ln = nt_str(nt, len, "name");
+  int av = nt_ref(nt, len, "receiver");
+  int la = nt_ref(nt, len, "arguments"), lac = 0;
+  if (la >= 0) nt_arr(nt, la, "arguments", &lac);
+  if (!ln || !is_len_alias(ln) || lac != 0 || nt_ref(nt, len, "block") >= 0 || av < 0 ||
+      nt_kind(nt, av) != NK_LocalVariableReadNode) return -1;
+  const char *an = nt_str(nt, av, "name");
+  TyKind at = comp_ntype(c, av);
+  if (!an || (!ty_is_prim_array(at) && !ty_is_ptr_array(at)) || nameset_has(&r->wl, an)) return -1;
+  return av;
+}
 static void hc_bounded_index(Compiler *c, int prev, int pred, int body, HcRegion *r) {
   const NodeTable *nt = c->nt;
   if (prev < 0 || pred < 0 || body < 0 || nt_kind(nt, pred) != NK_CallNode) return;
@@ -10082,17 +10099,10 @@ static void hc_bounded_index(Compiler *c, int prev, int pred, int body, HcRegion
   if (!op || !sp_streq(op, "<") || pac != 1 || iv < 0 || nt_kind(nt, iv) != NK_LocalVariableReadNode) return;
   const char *in = nt_str(nt, iv, "name");
   int len = pav[0];
-  if (!in || comp_ntype(c, iv) != TY_INT || nt_kind(nt, len) != NK_CallNode) return;
-  const char *ln = nt_str(nt, len, "name");
-  int av = nt_ref(nt, len, "receiver");
-  int la = nt_ref(nt, len, "arguments"), lac = 0;
-  if (la >= 0) nt_arr(nt, la, "arguments", &lac);
-  if (!ln || !is_len_alias(ln) || lac != 0 || av < 0 ||
-      nt_kind(nt, av) != NK_LocalVariableReadNode) return;
+  if (!in || comp_ntype(c, iv) != TY_INT) return;
+  int av = hc_len_local(c, len, r);
+  if (av < 0) return;
   const char *an = nt_str(nt, av, "name");
-  TyKind at = comp_ntype(c, av);
-  if (!an || (!ty_is_prim_array(at) && !ty_is_ptr_array(at)) ||
-      nameset_has(&r->wl, an)) return;
   /* i = <literal >= 0>, the statement just ahead of the loop, and `i += 1`
      closes the body, its only write of i (hc_counter_steps) */
   if (!hc_counter_steps(c, prev, body, in, 0)) return;
@@ -10431,6 +10441,56 @@ static void *hcv_begin_ex(Compiler *c, int node, int body, int blk, const char *
 void *hcv_begin(Compiler *c, int node, int body, int blk, const char *bi, const char *bic,
                 const char *trip, int trip_node, int walk, Buf **bp) {
   return hcv_begin_ex(c, node, body, blk, bi, bic, trip, trip_node, walk, 0, bp);
+}
+
+/* ---- A counted block loop over an array's length ----
+
+   `a.size.times { |i| ... a[i] ... }` (or `.length`) that another loop of
+   its function encloses, in that loop's header-cache region, is the proved
+   `while i < a.size` (hc_bounded_index, and emit_while_loop's quiet rule):
+   it reads a[i] where the header holds it, and leaves its safepoint and
+   finalizer polls to the enclosing loop's back-edge.
+
+   The count n is a's length read once at the call, and every pass's i lies
+   in [0, n). The while re-tests i against the cached length after each
+   poll; this loop takes none, so nothing in it can make a shorter: the
+   region runs no code (hc_node_ok), the body stores no element, and with
+   no poll in it no other thread, finalizer or trap runs during the loop.
+   n stays at most a's length, and the read needs no test. So the proof is
+   made only where the loop keeps no poll at all: its own safepoint and
+   finalizer polls leave as the while's do, and its signal poll is the
+   enclosing loop's (#9222) unless loop_keeps_sig_poll keeps it. A body that
+   holds a loop, a block or a yield (whose passes may poll), writes a or i,
+   or whose pass may be slow (hc_pass_slow) keeps the loop as it was. */
+int hc_count_loop_begin(Compiler *c, int recv, int body, const char *bi, const char *bic, HcCountSave *sv) {
+  const NodeTable *nt = c->nt;
+  HcRegion *r = g_hc;
+  memset(sv, 0, sizeof *sv);
+  if (!r || !bi || !bic || body < 0 || g_loop_poll.poll_nest <= 0) return 0;
+  int av = hc_len_local(c, recv, r);
+  if (av < 0) return 0;
+  const char *an = nt_str(nt, av, "name");
+  TyKind at = comp_ntype(c, av);
+  /* hc_yield_body is -1 only for a body with no yield and no call of &blk */
+  if (hc_subtree_stores(nt, body) || hc_pass_slow(c, body) || hc_yield_body(c, body, g_block_id) != -1 ||
+      hc_subtree_loops(nt, body) || (sig_polls() && loop_keeps_sig_poll(c, body))) return 0;
+  if (subtree_changes_local(c, body, bi) || hcv_binds(c, body, bi) || subtree_changes_local(c, body, an)) return 0;
+  char hd[64], hl[64], hw[64];
+  if (!hc_ptr_array(c, av, hd, hl, sizeof hd) &&
+      !hc_array(c, av, at == TY_FLOAT_ARRAY, hd, hl, hw, sizeof hd)) return 0;
+  char *bac = hc_var_text(c, av);
+  if (!bac) return 0;
+  sv->r = r; sv->bi = r->bi; sv->ba = r->ba; sv->bic = r->bic; sv->bac = r->bac; sv->on = 1;
+  r->bi = bi; r->ba = an; r->bic = sp_xstrdup(bic); r->bac = bac;
+  if (g_uses_threads || g_uses_finalizers) g_loop_poll.quiet = 1;
+  return 1;
+}
+void hc_count_loop_end(HcCountSave *sv) {
+  if (!sv->on) return;
+  HcRegion *r = sv->r;
+  free(r->bic); free(r->bac);
+  r->bi = sv->bi; r->ba = sv->ba; r->bic = sv->bic; r->bac = sv->bac;
+  sv->on = 0;
 }
 /* The first read of the local nm within n (outside a def), or -1 */
 static int hc_find_local_read(const NodeTable *nt, int n, const char *nm) {

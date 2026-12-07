@@ -9829,7 +9829,7 @@ static int foreign_late_stmt(Compiler *c, int ci, int body, const LrOpen *ob, in
      statements made N^2). When ob[0] exists, pick the earliest matching
      statement that is not strictly ahead of ob[0] (so an earlier `include`
      in the same top-level list does not hide a later `Object.prepend`). */
-  int nmx = 0, s = -1, s_after = -1;
+  int nmx = 0, s = -1, s_last = -1, s_after = -1;
   const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
   LoadPoint p0 = nb >= 1 ? elab_point_of(c, ob[0].node) : (LoadPoint){ -1, -1 };
   for (int j = 0; j < nmx; j++) {
@@ -9837,6 +9837,7 @@ static int foreign_late_stmt(Compiler *c, int ci, int body, const LrOpen *ob, in
     if (!nt_int(c->nt, mx[j].node, "mixin_by_record", 0) || elab_stmt_list(c, mx[j].node, NULL) != body) continue;
     int nd = mx[j].node;
     if (s < 0 || elab_sort_key(c, nd) < elab_sort_key(c, s)) s = nd;
+    if (s_last < 0 || elab_sort_key(c, nd) > elab_sort_key(c, s_last)) s_last = nd;
     if (nb >= 1) {
       LoadPoint p1 = elab_point_of(c, nd);
       int o = elab_cmp(p0, p1);
@@ -9872,7 +9873,7 @@ static int foreign_late_stmt(Compiler *c, int ci, int body, const LrOpen *ob, in
       if (!after_call) {
         int bn = 0;
         const int *bb = nt_arr(c->nt, body, "body", &bn);
-        for (int i = 0; i < bn && bb[i] != s; i++)
+        for (int i = 0; i < bn && bb[i] != s_last; i++)
           if (body_stmt_calls(c->nt, bb[i])) { after_call = 1; break; }
       }
       if (!after_call) return -1;
@@ -10936,6 +10937,15 @@ static int extend_cells_set(Compiler *c, int ci, int mod, int list, int stmt, in
 }
 static int cmethod_reaches_class_ivar(Compiler *c, int mi, int def_cls, int depth);
 static int cmethod_copy_behind_extend(Compiler *c, int mi, int def_cls, int ci, const char *name);
+/* Next singleton method name along ci's prep_chain from `from_name`, or NULL. */
+static const char *cprep_chain_next_name(const ClassInfo *cif, const char *from_name) {
+  char akey[320];
+  snprintf(akey, sizeof akey, "self.%s", from_name);
+  for (int kk = 0; kk < cif->nprep_chain; kk++)
+    if (sp_streq(cif->prep_from[kk], akey))
+      return cif->prep_to[kk];
+  return NULL;
+}
 /* Retarget the singleton super-chain link leaving `old_name` so it leaves `new_name`. */
 static void cprep_chain_retarget(ClassInfo *cif, const char *old_name, const char *new_name) {
   char key[320];
@@ -11034,17 +11044,16 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
          the class's own def so a later extend inserts right behind them in
          Ruby's singleton MRO. */
       int anchor = own, anchor_next = -1;
-      for (int step = 0; step < 32 && c->scopes[anchor].is_extend_copy == 2; step++) {
-        char akey[320];
-        snprintf(akey, sizeof akey, "self.%s", c->scopes[anchor].name);
-        int next = -1;
-        for (int kk = 0; kk < cif->nprep_chain; kk++)
-          if (sp_streq(cif->prep_from[kk], akey)) {
-            next = comp_cmethod_in_class(c, ci, cif->prep_to[kk]);
-            break;
-          }
+      int max_steps = cif->nprep_chain + 1;
+      for (int step = 0; step < max_steps && c->scopes[anchor].is_extend_copy == 2; step++) {
+        const char *nn = cprep_chain_next_name(cif, c->scopes[anchor].name);
+        int next = nn ? comp_cmethod_in_class(c, ci, nn) : -1;
         if (next < 0 || c->scopes[next].is_extend_copy == 1) { anchor_next = next; break; }
         anchor = next;
+      }
+      if (anchor_next < 0) {
+        const char *nn = cprep_chain_next_name(cif, c->scopes[anchor].name);
+        if (nn) anchor_next = comp_cmethod_in_class(c, ci, nn);
       }
       if (!c->scopes[anchor].is_extend_copy) extend_alias_refuse_own(c, mod_id, ci, src->name);
       else if (c->scopes[anchor].is_extend_copy == 2) {
@@ -11078,13 +11087,12 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
           int acp = comp_cmethod_in_class(c, ci, aname);
           if (acp >= 0) {
             c->scopes[acp].is_extend_copy = 1;
-            int av = comp_method_vis(mm, aname);
-            if (av != SP_VIS_PUBLIC) comp_cmethod_extend_vis_set(&c->classes[ci], aname, av);
+            comp_cmethod_extend_vis_set(&c->classes[ci], aname, comp_method_vis(mm, aname));
           }
         }
       }
       if (!mixin_reached_behind_own(c, ci, 1, own, ms)) continue;
-      if (cells && c->scopes[anchor].is_extend_copy == 2) {
+      if (cells) {
         if (anchor_next >= 0) behind_mi = anchor_next;
         else if (c->classes[ci].parent >= 0)
           behind_mi = comp_cmethod_in_chain(c, c->classes[ci].parent, src->name, NULL);
@@ -11606,12 +11614,14 @@ void register_extends(Compiler *c) {
   cell_writes_defer(c);
   extend_ancestry_cells(c);
   int cls_mod = comp_core_class(c, CORE_CLASS_REOPEN), mod_mod = module_reopen_class(c);
-  int nseen = 0, nuncond = 0, capseen = 8;
+  int nseen = 0, nuncond = 0, nseen_prep = 0, capseen = 8, capseen_prep = 8;
   int *seen = sp_xmalloc(sizeof(int) * (size_t)capseen);
   int *uncond_seen = sp_xmalloc(sizeof(int) * (size_t)capseen);
+  int *seen_prep = sp_xmalloc(sizeof(int) * (size_t)capseen_prep);
   for (int ci = 0; ci < c->nclasses; ci++) {
    nseen = 0;
    nuncond = 0;
+   nseen_prep = 0;
    /* Class's own methods first: a module the class extends sits in front
       of Class among the singleton's ancestors, so its copies, made after,
       take the place of these */
@@ -11672,8 +11682,13 @@ void register_extends(Compiler *c) {
       if (is_body && body_stmt_declined) continue;
       /* extending a module the class already extends, or one such a module
          brings, is a no-op: it stays where it was, and a second copy in
-         front would hide the later one */
-      int again = mod_id < 0 || mixin_already_brought(c, ci, mod_id, LR_EXTEND, seen, nseen, NULL, -1);
+         front would hide the later one. A singleton prepend sits ahead of the
+         class itself, so an earlier extend of the same module does not
+         suppress the first prepend (while a prior prepend covers both). */
+      int sprep = mx[j].kind == LR_SG_PREPEND;
+      int again = mod_id < 0 || mixin_already_brought(c, ci, mod_id, LR_EXTEND,
+                                                      sprep ? seen_prep : seen,
+                                                      sprep ? nseen_prep : nseen, NULL, -1);
       int uncond_again = mod_id < 0 || mixin_already_brought(c, ci, mod_id, LR_EXTEND, uncond_seen, nuncond, NULL, -1);
       /* An ordinary class-body extend must not be dropped as a repeat when
          only a guarded method-body extend brought the module and we cannot
@@ -11689,6 +11704,13 @@ void register_extends(Compiler *c) {
         }
         seen[nseen++] = mod_id;
         if (!is_body) uncond_seen[nuncond++] = mod_id;
+        if (sprep) {
+          if (nseen_prep == capseen_prep) {
+            capseen_prep *= 2;
+            seen_prep = sp_xrealloc(seen_prep, sizeof(int) * (size_t)capseen_prep);
+          }
+          seen_prep[nseen_prep++] = mod_id;
+        }
         { ClassInfo *xc = &c->classes[ci];
           int dup_ext = 0;
           for (int e = 0; e < xc->nextended_mods && !dup_ext; e++) dup_ext = xc->extended_mods[e] == mod_id;
@@ -11699,7 +11721,6 @@ void register_extends(Compiler *c) {
         int inherited = 0;
         for (int p = c->classes[ci].parent; p >= 0 && !inherited; p = c->classes[p].parent)
           inherited = class_extends_module(c, p, mod_id);
-        int sprep = mx[j].kind == LR_SG_PREPEND;
         int sclass_open = mx[j].open >= 0 && nt_kind(c->nt, mx[j].open) == NK_SingletonClassNode;
         /* (a record-taken extend, `K.extend(M)` at the top level, is the
            record's where it runs: its copies need no guard, foreign_late_stmt) */
@@ -11763,6 +11784,7 @@ void register_extends(Compiler *c) {
      include and inherited-class-method clones re-register the same way. */
   free(seen);
   free(uncond_seen);
+  free(seen_prep);
   sn_end();
   cell_writes_flush(c);
   g_list_has_c = NULL;

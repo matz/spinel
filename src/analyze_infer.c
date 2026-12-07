@@ -13445,6 +13445,7 @@ TyKind infer_uncached(Compiler *c, int id) {
      a method returning a fixed tuple answers that element's own type (a
      negative position counts from the end) */
   if (nk == NK_CallNode) {
+    if (nt_int(nt, id, "bsm_mixin", 0)) return TY_CLASS;
     long long pos = nt_int(nt, id, "masgn_elem", LLONG_MIN);
     TyKind elems[16];
     int en = pos != LLONG_MIN ? multi_return_elem_types(c, nt_ref(nt, id, "receiver"), elems, 16) : 0;
@@ -14807,7 +14808,6 @@ unsigned an_infer_tree_gen(void) { return g_infer_depth > 0 && infer_memo_usable
 
 TyKind infer_type(Compiler *c, int id) {
   if (id < 0 || id >= c->nt->count) return TY_UNKNOWN;
-  if (nt_int(c->nt, id, "bsm_mixin", 0)) return TY_NIL;
   if (g_io_skip_reopen && id != g_io_skip_node) {
     g_io_skip_reopen = 0;
     TyKind t = infer_type(c, id);

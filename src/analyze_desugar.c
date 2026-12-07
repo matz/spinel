@@ -28677,6 +28677,11 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
     if ((rt == TY_POLY || is_tap_alias(nm)) &&
         def_exists_by_name(nt, nm)) continue;
     if (bs_type_guess(c, recv, rt, nm)) continue;
+    /* (a lone rest takes one value of an Array's element but every value
+       of a step that yielded several: an Array read in the optimistic
+       rounds may yet be an Enumerator over such a method too) */
+    if (g_infer_optimistic && ty_is_array(rt) && s.rest >= 0 && s.P + s.O + s.Q == 0 &&
+        nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv))) continue;
     /* (and so does its own method of the name in a reopened Hash or Array,
        or in another builtin's class: the block is that method's proc) */
     { int own = ty_is_hash(rt) ? CORE_HASH : ty_is_array(rt) ? CORE_ARRAY : core_of_type(rt);

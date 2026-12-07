@@ -24287,6 +24287,7 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
      before output, including the fresh route; the ordinary path emits
      that plan. Other receiver families keep their own admission. */
   if (ty_is_array(rt) && sp_streq(name, "concat") && cplan_user(c, id).dispatch != CP_NONE) return 0;
+  if ((ty_is_array(rt) || ty_is_hash(rt)) && cplan_user(c, id).via == UC_REOPEN) return 0;
   /* a `&.` String mutator's guard, unless the receiver is a shim's shadow
      (sb_shadowed_reader): the shim took the receiver and tested it, and the
      guard read the shadow ahead of the statement, before the shim declared it */

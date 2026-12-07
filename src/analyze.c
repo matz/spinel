@@ -16063,8 +16063,9 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
               comp_builtin_kind_reopen_mi(c, id, TY_POLY_POLY_HASH, "[]=") < 0;
     if (hrc >= 0 && hac == 2 && nt_ref(nt, id, "block") < 0 &&
         (ty_is_hash(hrt) || sub) && an_reopen_owner(c, id, CORE_HASH) < 0) {
+      int own_aset = ty_is_hash(hrt) && comp_builtin_kind_reopen_mi(c, id, hrt, "[]=") >= 0;
       nt_node_set_str(nt, id, "name", "[]=");
-      if (sub) nt_mark_builtin_call(nt, id);
+      if (sub || own_aset) nt_mark_builtin_call(nt, id);
       *changed = 1;
     }
     return 1;
@@ -50885,8 +50886,10 @@ static void an_phase_reconcile_check(Compiler *c) {
     if (!snm || !sp_streq(snm, "store") || nt_ref(c->nt, sid, "block") >= 0) continue;
     int src = nt_ref(c->nt, sid, "receiver"), sa = nt_ref(c->nt, sid, "arguments"), sac = 0;
     if (sa >= 0) nt_arr(c->nt, sa, "arguments", &sac);
-    if (src >= 0 && sac == 2 && ty_is_hash(comp_ntype(c, src)) && an_reopen_owner(c, sid, CORE_HASH) < 0)
+    if (src >= 0 && sac == 2 && ty_is_hash(comp_ntype(c, src)) && an_reopen_owner(c, sid, CORE_HASH) < 0) {
+      if (comp_builtin_kind_reopen_mi(c, sid, comp_ntype(c, src), "[]=") >= 0) nt_mark_builtin_call((NodeTable *)c->nt, sid);
       nt_node_set_str((NodeTable *)c->nt, sid, "name", "[]=");
+    }
   }
   mark_scan_rtchecks(c);
   AN_STEP_V("mark_struct_aset_targets", mark_struct_aset_targets(c));

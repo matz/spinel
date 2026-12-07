@@ -15639,8 +15639,18 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
           if (value_obj_compares(c, argv[0])) unsupported_feature(c, id, "Range#include? of a user object defining <=>");
           /* a Rational or a Bignum compares against the bounds (an end
              written as a Float as written): it answered false */
+          /* include? and member? of (nil..nil) raise for a value that is not
+             linear, where cover? and === answer true (sp_range_include_poly) */
+          int incl = sp_streq(name, "include?") || sp_streq(name, "member?");
+          const char *polyf = incl ? "include_poly" : "cover_poly";
+          int int_arg = at0 == TY_INT;
           if (at0 == TY_RATIONAL || at0r.big) {
             buf_printf(b, "sp_range_cover_poly(&_t%d, ", t);
+            emit_boxed(c, argv[0], b);
+            buf_puts(b, ")");
+          }
+          else if (incl && !arg_is_float && !arg_is_poly && !int_arg) {
+            buf_printf(b, "sp_range_include_poly(&_t%d, ", t);
             emit_boxed(c, argv[0], b);
             buf_puts(b, ")");
           }
@@ -15649,7 +15659,7 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
             buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "); 0; })");
           }
           else {
-            buf_printf(b, "sp_range_%s(&_t%d, ", arg_is_float ? "cover_f" : arg_is_poly ? "cover_poly" : "include", t);
+            buf_printf(b, "sp_range_%s(&_t%d, ", arg_is_float ? "cover_f" : arg_is_poly ? polyf : "include", t);
             emit_expr(c, argv[0], b);
             buf_puts(b, ")");
           }

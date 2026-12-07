@@ -15717,6 +15717,10 @@ sp_Enumerator *sp_poly_cycle(sp_RbVal v);
    Rational compares exactly against each bound, and a non-numeric value is
    never covered. */
 sp_bool sp_range_cover_poly(sp_Range *r, sp_RbVal x);
+/* Range#include? / #member? of an Integer Range given a boxed value: as
+   cover?, except that (nil..nil) has no ends to compare a value that is
+   not linear (a Numeric or a Time) with, CRuby's TypeError. */
+sp_bool sp_range_include_poly(sp_Range *r, sp_RbVal x);
 /* Range#cover? of an Integer Range: a boxed Range argument is covered by its
    ends (r_cover_range_p), an Integer, a Float or a String Range alike; any other value
    as sp_range_cover_poly says. */

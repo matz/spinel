@@ -350,7 +350,7 @@ include_spec__060	PASS
 include_spec__061	PASS
 include_spec__062	REJECT
 include_spec__063	FAIL
-include_spec__064	REJECT
+include_spec__064	PASS
 include_spec__sh001	PASS
 include_spec__sh002	PASS
 include_spec__sh003	PASS

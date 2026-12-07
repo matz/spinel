@@ -25738,7 +25738,10 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
         if (cover || (!ty_is_numeric(at3))) {
           buf_puts(b, "({ ");
           int tR = hold_operand(c, rr2, TY_RANGE, 0, ++g_tmp, 0, " ", b);
-          buf_printf(b, "%s(&_t%d, ", cover ? "sp_range_cover_val" : "sp_range_cover_poly", tR);
+          /* include? and member? of (nil..nil) raise for a value that is not
+             linear (sp_range_include_poly) */
+          int incl = sp_streq(rn2, "include?") || sp_streq(rn2, "member?");
+          buf_printf(b, "%s(&_t%d, ", cover ? "sp_range_cover_val" : incl ? "sp_range_include_poly" : "sp_range_cover_poly", tR);
           emit_boxed(c, rv2[0], b);
           buf_puts(b, "); })");
           return 1;

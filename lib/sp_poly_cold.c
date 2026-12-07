@@ -9064,6 +9064,13 @@ sp_Enumerator *sp_enum_chain_of(sp_RbVal sources) {
   return e;
 }
 
+sp_bool sp_range_include_poly(sp_Range *r, sp_RbVal x) {
+  if (r->nobeg && r->noend && !r->fe &&
+      !(x.tag == SP_TAG_INT || x.tag == SP_TAG_FLT || x.tag == SP_TAG_BIGINT ||
+        sp_poly_kind_of_builtin(x, "Numeric") || sp_poly_kind_of_builtin(x, "Time")))
+    sp_raise_cls("TypeError", "cannot determine inclusion in beginless/endless ranges");
+  return sp_range_cover_poly(r, x);
+}
 sp_bool sp_range_cover_poly(sp_Range *r, sp_RbVal x) {
   /* (nil..nil) covers every value; a Range argument is not one value
      (`cover?("z".."a")` is false), so it takes the checks below */

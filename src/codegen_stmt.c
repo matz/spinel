@@ -9528,6 +9528,40 @@ static int hc_quiet_callee(Compiler *c, int mi) {
 }
 /* (r, the region whose body holds the call, notes a call that can grow an
    array; NULL where none is admitted, a quiet callee's) */
+/* Is push id part of the value of a multi-statement `(s; ...)`: its last
+   statement, or the last of a branch, body or operand that hands its value
+   up to it (`(s; push)`, `(s; push if c)`, `(s; if c then push else 0
+   end)`)? emit_paren_tail emits that value as an expression, so no
+   statement of its own follows the push for hc_after_stmt to refresh the
+   headers in: whatever comes next in the loop would read them stale. A
+   push that is not the last of its statements is emitted as a statement
+   (emit_stmt), and the body of a loop, block or method holds its pushes as
+   statements: there the answer is no. Any other parent passes the value
+   up, and the climb goes on. */
+static int hc_paren_seq_tail(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int g = 0; g < 256; g++) {
+    int p = id >= 0 && id < nt->count ? par[id] : -1;
+    if (p < 0) return 0;
+    switch (nt_kind(nt, p)) {
+      case NK_StatementsNode: {
+        int bn = 0; const int *bs = nt_arr(nt, p, "body", &bn);
+        if (bn < 1 || bs[bn - 1] != id) return 0;
+        int pp = par[p];
+        if (pp >= 0 && nt_kind(nt, pp) == NK_ParenthesesNode && bn > 1) return 1;
+        break;
+      }
+      case NK_WhileNode: case NK_UntilNode: case NK_ForNode: case NK_BlockNode: case NK_LambdaNode:
+      case NK_DefNode: case NK_ClassNode: case NK_ModuleNode: case NK_SingletonClassNode: case NK_ProgramNode:
+        return 0;
+      default:
+        break;
+    }
+    id = p;
+  }
+  return 1;
+}
 static int hc_builtin_call_ok(Compiler *c, int id, int stmt, HcRegion *r) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
@@ -9559,13 +9593,14 @@ static int hc_builtin_call_ok(Compiler *c, int id, int stmt, HcRegion *r) {
      `append` with one value: not two, whose second is read after the first
      is pushed), as a statement whose value is thrown away (an_node_dropped:
      `stmt` holds for the last statement of an `if` whose value is read too,
-     and such a push is emitted as a value): like a store past the length,
+     and such a push is emitted as a value; and not the value of a
+     `(s; push)` sequence, hc_paren_seq_tail): like a store past the length,
      it grows (and so may move) its array, and the statement reads the
      headers again after it (hc_after_stmt). */
   const BuiltinOp *op = stmt && ty_is_num_array(rt) ? cplan_builtin_op_row(c, id, rt, nm, 0, NULL) : NULL;
   if (op && op->emit == BOPE_ARRAY_PUSH && cplan_user(c, id).via != UC_REOPEN &&
       (comp_ntype(c, av[0]) == ty_array_elem(rt) || (rt == TY_INT_ARRAY && hc_promoted_int(c, av[0]))) &&
-      an_node_dropped(c, id)) {
+      an_node_dropped(c, id) && !hc_paren_seq_tail(c, id)) {
     hc_note_grow(r, id, rt == TY_FLOAT_ARRAY ? HCG_PUSH_FLOAT : HCG_PUSH_INT);
     return 1;
   }
@@ -9972,6 +10007,43 @@ const char *hc_mark(void) { return g_hc ? g_hc->mark : ""; }
    receiver, or into nothing in a region that caches nothing. */
 #define HC_PUSH_END "/*@HCPE@*/"
 static char *hc_var_text(Compiler *c, int n);
+static int hc_builtin_call_ok(Compiler *c, int id, int stmt, HcRegion *r);
+/* Does the subtree at n change no variable and run no code but the reads
+   and scalar operators the cache admits in a value (hc_builtin_call_ok with
+   no statement: no store, no push)? Then a variable read before it and
+   after it names the same object. A write or target of any kind, a yield,
+   a super or any other call answers 0. */
+static int hc_arg_inert(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0) return 1;
+  switch (nt_kind(nt, n)) {
+    case NK_LocalVariableWriteNode: case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode:
+    case NK_LocalVariableOperatorWriteNode: case NK_LocalVariableTargetNode:
+    case NK_InstanceVariableWriteNode: case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode:
+    case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableTargetNode:
+    case NK_GlobalVariableWriteNode: case NK_GlobalVariableOrWriteNode: case NK_GlobalVariableAndWriteNode:
+    case NK_GlobalVariableOperatorWriteNode: case NK_GlobalVariableTargetNode:
+    case NK_ClassVariableWriteNode: case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode:
+    case NK_ClassVariableOperatorWriteNode: case NK_ClassVariableTargetNode:
+    case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode:
+    case NK_ConstantOperatorWriteNode: case NK_ConstantTargetNode: case NK_ConstantPathWriteNode:
+    case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode: case NK_ConstantPathOperatorWriteNode:
+    case NK_ConstantPathTargetNode:
+    case NK_IndexOrWriteNode: case NK_IndexAndWriteNode: case NK_IndexOperatorWriteNode: case NK_IndexTargetNode:
+    case NK_CallOrWriteNode: case NK_CallAndWriteNode: case NK_CallOperatorWriteNode: case NK_CallTargetNode:
+    case NK_MultiWriteNode: case NK_MultiTargetNode: case NK_MatchWriteNode:
+    case NK_YieldNode: case NK_SuperNode: case NK_ForwardingSuperNode:
+    case NK_BlockNode: case NK_LambdaNode: case NK_DefNode:
+      return 0;
+    case NK_CallNode:
+      if (!hc_builtin_call_ok(c, n, 0, NULL)) return 0;
+      break;
+    default:
+      break;
+  }
+  { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (!hc_arg_inert(c, ch)) return 0; }
+  return 1;
+}
 void hc_after_stmt(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   /* (a parenthesized push, `(a << x)`, is emitted as the value of its
@@ -9981,9 +10053,13 @@ void hc_after_stmt(Compiler *c, int id, Buf *b, int indent) {
   int k = hc_grow_kind(g_hc, id);
   if (k != HCG_PUSH_INT && k != HCG_PUSH_FLOAT) return;
   int rv = nt_ref(nt, id, "receiver");
-  /* (the receiver's own entries, by its text: hc_close; a receiver whose
-     text holds a temp reloads them all, A) */
-  char *x = hc_var_text(c, rv);
+  /* (the receiver's own entries, by its text: hc_close. Its text is read
+     after the statement, so it names the array pushed onto only when the
+     push's argument changes nothing it reads (`a << (a = b; 1)` pushes onto
+     the old `a`), hc_arg_inert; else, or for a text that holds a temp, every
+     entry of the kind reloads, A) */
+  int an = 0; const int *av = nt_call_args(nt, id, &an);
+  char *x = an == 1 && hc_arg_inert(c, av[0]) ? hc_var_text(c, rv) : NULL;
   /* at the end of the statement's last line, which a region that caches
      nothing leaves as it was; on a line of its own after a directive */
   size_t ls = b->len;

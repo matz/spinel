@@ -59,9 +59,9 @@ constructor_spec__004	PASS
 constructor_spec__005	PASS
 constructor_spec__006	PASS
 constructor_spec__007	HARNESS-SKEW
-constructor_spec__008	FAIL
-constructor_spec__009	FAIL
-constructor_spec__010	FAIL
+constructor_spec__008	PASS
+constructor_spec__009	PASS
+constructor_spec__010	PASS
 constructor_spec__011	HARNESS-SKEW
 constructor_spec__012	PASS
 constructor_spec__013	HARNESS-SKEW

@@ -2002,8 +2002,20 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
        its own laxer path */
     if (!nt_pass_flag(nt, id, NT_PF_HASH_BRACKETS))
       buf_printf(b, " sp_RbVal _t%d = sp_poly_pair_to_ary(sp_PolyArray_get(_t%d, _t%d)); SP_GC_ROOT_RBVAL(_t%d);", tp, tr, ti, tp);
-    else
-      buf_printf(b, " sp_RbVal _t%d = sp_PolyArray_get(_t%d, _t%d);", tp, tr, ti);
+    else {
+      /* Hash[[...]] takes a pair or a one-element array (its value nil);
+         anything else is CRuby's ArgumentError, where the element was read
+         as nil or its extra elements dropped (a program object converts
+         through its to_ary first, as rb_check_array_type does) */
+      buf_printf(b, " sp_RbVal _t%d = sp_poly_pair_to_ary(sp_PolyArray_get(_t%d, _t%d)); SP_GC_ROOT_RBVAL(_t%d);", tp, tr, ti, tp);
+      buf_printf(b, " if (_t%d.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(_t%d.cls_id))"
+                    " sp_raise_cls(\"ArgumentError\", sp_sprintf(\"wrong element type %%s at %%lld (expected array)\","
+                    " sp_convert_src_name(_t%d), (long long)_t%d));"
+                    " { sp_int _n%d = sp_poly_arr_len(_t%d);"
+                    " if (_n%d != 1 && _n%d != 2) sp_raise_cls(\"ArgumentError\","
+                    " sp_sprintf(\"invalid number of elements (%%lld for 1..2)\", (long long)_n%d)); }",
+                 tp, tp, tp, ti, tp, tp, tp, tp, tp);
+    }
     /* every element must be a two-element array; a longer or shorter one
        is an ArgumentError and a non-array a TypeError, where the extra
        elements were simply dropped (#3616). Hash[...] desugars to this

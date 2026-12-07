@@ -2009,11 +2009,11 @@ regexp-character_classes_spec__117	PASS
 regexp-character_classes_spec__118	PASS
 regexp-character_classes_spec__119	PASS
 regexp-character_classes_spec__120	PASS
-regexp-character_classes_spec__121	REJECT
-regexp-character_classes_spec__122	REJECT
-regexp-character_classes_spec__123	REJECT
-regexp-character_classes_spec__124	REJECT
-regexp-character_classes_spec__125	REJECT
+regexp-character_classes_spec__121	PASS
+regexp-character_classes_spec__122	PASS
+regexp-character_classes_spec__123	PASS
+regexp-character_classes_spec__124	PASS
+regexp-character_classes_spec__125	PASS
 regexp-character_classes_spec__126	REJECT-BYDESIGN
 regexp-character_classes_spec__127	PASS
 regexp-character_classes_spec__128	FAIL

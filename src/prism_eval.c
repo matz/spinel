@@ -1,4 +1,4 @@
-/* prism_eval.c -- the parse-side evaluator (included into spinel_parse.c).
+/* prism_eval.c -- the parse-side evaluator.
  *
  * The value a Prism expression has when the compiler can know it: nil, true,
  * false, an Integer, a String, a Symbol and an Array of these, with the
@@ -12,35 +12,9 @@
  * Caller-specific nodes (compile-time constants, `defined?`, custom call
  * evaluation) are supplied through optional hooks. Answers 0 where the value
  * is not known for certain. */
-#include "ct_value.h"
-
-static long long pm_int_value(const pm_integer_t *integer);
-static int pm_int_overflows(const pm_integer_t *integer);
-
-typedef struct { char *name; Mv v; } PevVar;
-typedef struct PevCtx PevCtx;
-typedef struct {
-  /* caller-specific nodes: constants, `defined?` */
-  int (*node)(PevCtx *c, pm_node_t *n, Mv *out);
-  /* optional full call override (NULL: use pev_eval_call) */
-  int (*call)(PevCtx *c, pm_call_node_t *n, Mv *out);
-} PevHooks;
-struct PevCtx {
-  const pm_parser_t *parser;
-  PevVar *loc; int nloc, loc_cap;
-  int full;               /* a table was full: the evaluation cannot be trusted */
-  const PevHooks *hooks;
-  /* the directory of the file the expression is in, where it is asked what
-     path it builds: `__dir__`, `File.dirname(__FILE__)`, `File.join`,
-     `File.expand_path` and `freeze` are known only then (NULL: they are not) */
-  const char *dir;
-  void *user;             /* caller state for hooks */
-  int depth;              /* recursion guard (max 64) */
-  int borrow_str;         /* borrow PM_STRING_NODE bytes (s + slen) without malloc */
-  int pre_mode;           /* restrict evaluation to constant-guard node subset */
-};
-
-static int pev_eval(PevCtx *c, pm_node_t *n, Mv *out);
+#include <stdlib.h>
+#include <string.h>
+#include "spinel_parse_internal.h"
 
 /* `File.join` of Strings: a "/" between them, none doubled */
 static int pev_file_join(Mv *v, int n, Mv *out) {
@@ -118,7 +92,7 @@ static int pev_set(PevVar *vars, int *n, int cap, const char *name, Mv v) {
   return 1;
 }
 /* Bind local `name` in an evaluation: its table full makes the evaluation untrusted (`full`) */
-static void pev_bind(PevCtx *c, const char *name, Mv v) {
+void pev_bind(PevCtx *c, const char *name, Mv v) {
   if (!c->loc || !pev_set(c->loc, &c->nloc, c->loc_cap, name, v)) c->full = 1;
 }
 
@@ -209,9 +183,9 @@ static int pev_eval_node(PevCtx *c, pm_node_t *n, Mv *out) {
   case PM_FALSE_NODE: *out = mv_nil(); out->k = MV_FALSE; return 1;
   case PM_INTEGER_NODE: {
     pm_integer_t *iv = &((pm_integer_node_t *)n)->value;
-    if (pm_int_overflows(iv)) return 0;
+    if (sp_pm_int_overflows(iv)) return 0;
     *out = mv_nil(); out->k = MV_INT;
-    out->i = pm_int_value(iv);
+    out->i = sp_pm_int_value(iv);
     return 1;
   }
   case PM_STRING_NODE: {
@@ -303,7 +277,7 @@ static int pev_eval_node(PevCtx *c, pm_node_t *n, Mv *out) {
   }
 }
 
-static int pev_eval(PevCtx *c, pm_node_t *n, Mv *out) {
+int pev_eval(PevCtx *c, pm_node_t *n, Mv *out) {
   if (c->depth > 64) return 0;
   c->depth++;
   int ok = pev_eval_node(c, n, out);

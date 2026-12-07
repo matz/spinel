@@ -1,7 +1,6 @@
 /* inline_rbs.c -- inline RBS comments (docs/inline-rbs.md), read while the
- * program is parsed. Included by spinel_parse.c, and only when the rbs C
- * parser was fetched (SPINEL_INLINE_RBS); the stub at the end answers for a
- * build without it.
+ * program is parsed. Compiled with SPINEL_INLINE_RBS when the rbs C parser
+ * was fetched; the #else branch at the end answers for builds without it.
  *
  * The parser calls sp_inline_rbs_run between pm_parse and flatten, when a
  * parse's tree and its comment list are alive together: each file's own
@@ -25,8 +24,54 @@
  * located error (a syntax error, two signatures for one method), or ignored
  * whole with a located warning saying why. */
 
+#include <ctype.h>
 #include <stdarg.h>
-#include "prism.h"
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <prism.h>
+#include "spinel_parse_internal.h"
+
+/* ---- recognising an inline RBS comment (docs/inline-rbs.md) ---- */
+
+/* RDoc's directives are spelled `:name:` and none of them is a valid RBS
+ * annotation, so `#:nodoc:` and its kind are documentation, not types
+ * (RDoc 7.0: rdoc/markup/pre_process.rb, rdoc/parser/ruby.rb). One written
+ * without its closing colon (`def x=(v) #:nodoc`) is documentation too: as a
+ * type it could only name a type alias, which inline annotations never pin. */
+static int ir_rdoc_directive(const char *s, size_t n) {
+    static const char *names[] = {
+        "arg", "args", "attr", "attr_accessor", "attr_reader", "attr_writer",
+        "call-seq", "category", "doc", "enddoc", "include", "main", "method",
+        "nodoc", "notnew", "not_new", "not-new", "section", "singleton-method",
+        "startdoc", "stopdoc", "title", "yield", "yields", NULL
+    };
+    /* s points just past "#:" */
+    size_t i = 0;
+    while (i < n && (s[i] == '-' || s[i] == '_' || (s[i] >= 'a' && s[i] <= 'z'))) i++;
+    if (i == 0 || (i < n && s[i] != ':' && s[i] != ' ' && s[i] != '\t')) return 0;
+    for (int k = 0; names[k]; k++)
+        if (strlen(names[k]) == i && memcmp(names[k], s, i) == 0) return 1;
+    return 0;
+}
+
+/* What kind of line a comment is, for the block grouping below. */
+typedef enum { CL_PROSE, CL_COLON, CL_RBS } ir_cline;
+
+static ir_cline ir_classify(const char *s, size_t n) {
+    if (n >= 2 && s[1] == ':') return ir_rdoc_directive(s + 2, n - 2) ? CL_PROSE : CL_COLON;
+    size_t i = 1;
+    if (i < n && s[i] == ' ') i++;
+    if (n - i >= 4 && memcmp(s + i, "@rbs", 4) == 0 &&
+        (n - i == 4 || !((s[i + 4] >= 'a' && s[i + 4] <= 'z') || (s[i + 4] >= 'A' && s[i + 4] <= 'Z') ||
+                         (s[i + 4] >= '0' && s[i + 4] <= '9') || s[i + 4] == '_')))
+        return CL_RBS;
+    return CL_PROSE;
+}
+
+#ifdef SPINEL_INLINE_RBS
+#include "rbs_map.h"
 
 /* ---- diagnostics ------------------------------------------------------ */
 
@@ -44,6 +89,7 @@ static int g_hold = 0;
 typedef struct {
     const char *path;
     int fid;               /* its id in the node table's file list */
+    int is_builtin;        /* 1 while reading a builtins/ file */
     const uint8_t *src;
     pm_parser_t *pm;
 } ir_file;
@@ -1443,7 +1489,7 @@ static void ir_apply_other(const ir_file *f, ir_target *t) {
 static int ir_collect_comments(const ir_file *f, ir_comment **out) {
     int ncm = 0;
     ir_comment *cms = NULL;
-    if (g_flat_builtin) { *out = NULL; return 0; }
+    if (f->is_builtin) { *out = NULL; return 0; }
     for (const pm_comment_t *c = (const pm_comment_t *) f->pm->comment_list.head; c; c = (const pm_comment_t *) c->node.next) {
         if (c->type == PM_COMMENT_EMBDOC) continue;
         size_t s = ir_off(f, c->location.start), e = ir_off(f, c->location.end);
@@ -1665,7 +1711,6 @@ static void ir_associate(ir_file *f, ir_walk *w) {
 /* Does a parse hold an annotation-shaped comment? A program with none costs
  * one look at each comment. */
 static bool ir_any_annotation(const pm_parser_t *parser) {
-    if (g_flat_builtin) return false;
     for (const pm_comment_t *c = (const pm_comment_t *) parser->comment_list.head; c;
          c = (const pm_comment_t *) c->node.next) {
         if (c->type != PM_COMMENT_INLINE) continue;
@@ -1680,10 +1725,11 @@ static bool ir_any_annotation(const pm_parser_t *parser) {
  * can attach to: the classes and modules it declares join the names a type
  * resolves against (known_names), whichever file's annotation names them. */
 static void ir_walk_open(ir_file *f, ir_walk *w, pm_parser_t *parser, pm_node_t *root,
-                         const char *path, int fid) {
+                         const char *path, int fid, int is_builtin) {
     memset(f, 0, sizeof *f);
     f->path = path;
     f->fid = fid;
+    f->is_builtin = is_builtin;
     f->src = parser->start;
     f->pm = parser;
     memset(w, 0, sizeof *w);
@@ -1709,28 +1755,28 @@ static void ir_walk_close(ir_file *f, ir_walk *w) {
  * the file's parse hold one, and the classes and modules it declares, for
  * a type any file names (RBS resolves a name against the whole program's
  * declarations, wherever they are). */
-static int sp_inline_rbs_any(pm_parser_t *parser) {
+int sp_inline_rbs_any(pm_parser_t *parser) {
     return sp_inline_rbs_enabled && ir_any_annotation(parser);
 }
-static void sp_inline_rbs_declare(pm_parser_t *parser, pm_node_t *root) {
+void sp_inline_rbs_declare(pm_parser_t *parser, pm_node_t *root, int is_builtin) {
     if (!sp_inline_rbs_enabled) return;
     g_ir_declared_all = true;
     ir_file f;
     ir_walk w;
-    ir_walk_open(&f, &w, parser, root, "", 0);
-    if (ir_any_annotation(parser)) ir_collect_type_aliases(&f, &w);
+    ir_walk_open(&f, &w, parser, root, "", 0, is_builtin);
+    if (!is_builtin && ir_any_annotation(parser)) ir_collect_type_aliases(&f, &w);
     ir_walk_close(&f, &w);
 }
 
 /* Between pm_parse and flatten: attach and parse the annotations of one
  * parse, read from `path` (file `fid` of the node table's list),
  * reporting as it goes. Answers the number of errors; any stops the compile. */
-static int sp_inline_rbs_run(pm_parser_t *parser, pm_node_t *root,
-                             const char *path, int fid) {
-    if (!sp_inline_rbs_enabled || !ir_any_annotation(parser)) return 0;
+int sp_inline_rbs_run(pm_parser_t *parser, pm_node_t *root,
+                      const char *path, int fid, int is_builtin) {
+    if (!sp_inline_rbs_enabled || is_builtin || !ir_any_annotation(parser)) return 0;
     ir_file f;
     ir_walk w;
-    ir_walk_open(&f, &w, parser, root, path, fid);
+    ir_walk_open(&f, &w, parser, root, path, fid, is_builtin);
     if (!g_ir_declared_all) ir_collect_type_aliases(&f, &w);
     ir_resolve_aliases();
     g_hold = 1;
@@ -1747,31 +1793,34 @@ static int ir_nfact_cmp(const void *a, const void *b) {
 }
 
 /* From flatten: the facts of `node`, under the id it is about to get. */
-static void sp_inline_rbs_emit(const pm_node_t *node, int id) {
+void sp_inline_rbs_emit(NodeTable *nt, const pm_node_t *node, int id) {
     if (g_nnf == 0) return;
     if (!g_nf_sorted) { qsort(g_nf, (size_t) g_nnf, sizeof(ir_nfact), ir_nfact_cmp); g_nf_sorted = 1; }
-    if (PM_NODE_TYPE_P(node, PM_PROGRAM_NODE)) { emit_int(id, "rbs_any", 1); return; }
+    if (PM_NODE_TYPE_P(node, PM_PROGRAM_NODE)) { nt_put_int(nt, id, "rbs_any", 1); return; }
     ir_nfact key;
     key.node = node;
     ir_nfact *fa = (ir_nfact *) bsearch(&key, g_nf, (size_t) g_nnf, sizeof(ir_nfact), ir_nfact_cmp);
     if (fa == NULL) return;
     fa->emitted = 1;
-    if (fa->ret) emit_str(id, "rbs_ret", fa->ret);
+    if (fa->ret) nt_put_str(nt, id, "rbs_ret", fa->ret, strlen(fa->ret));
     /* an empty list is still a fact (`def m` with no parameters) */
-    if (fa->params) emit_str(id, "rbs_params", fa->params[0] ? fa->params : "-");
-    if (fa->ivar) emit_str(id, "rbs_ivar", fa->ivar);
-    if (fa->ivars.len) emit_str(id, "rbs_ivars", fa->ivars.buf);
-    if (fa->names.len) emit_bytes(id, "rbs_names", fa->names.buf, fa->names.len);
+    if (fa->params) {
+        const char *pv = fa->params[0] ? fa->params : "-";
+        nt_put_str(nt, id, "rbs_params", pv, strlen(pv));
+    }
+    if (fa->ivar) nt_put_str(nt, id, "rbs_ivar", fa->ivar, strlen(fa->ivar));
+    if (fa->ivars.len) nt_put_str(nt, id, "rbs_ivars", fa->ivars.buf, strlen(fa->ivars.buf));
+    if (fa->names.len) nt_put_str(nt, id, "rbs_names", fa->names.buf, fa->names.len);
     if (fa->ret || fa->params || fa->ivar) {
-        emit_int(id, "rbs_line", fa->line);
-        emit_int(id, "rbs_col", fa->col);
-        emit_int(id, "rbs_file", fa->fid);
+        nt_put_int(nt, id, "rbs_line", fa->line);
+        nt_put_int(nt, id, "rbs_col", fa->col);
+        nt_put_int(nt, id, "rbs_file", fa->fid);
     }
 }
 
 /* After flatten: a fact whose node flatten never reached would reach no
  * Scope or class either, so it is reported here rather than lost. */
-static void sp_inline_rbs_done(void) {
+void sp_inline_rbs_done(void) {
     for (int i = 0; i < g_nnf; i++) {
         ir_nfact *fa = &g_nf[i];
         if (fa->emitted || !(fa->ret || fa->params || fa->ivar || fa->ivars.len)) continue;
@@ -1780,7 +1829,7 @@ static void sp_inline_rbs_done(void) {
     }
 }
 
-static void sp_inline_rbs_free(void) {
+void sp_inline_rbs_free(void) {
     for (int i = 0; i < g_nnf; i++) {
         free(g_nf[i].ret);
         free(g_nf[i].params);
@@ -1794,3 +1843,49 @@ static void sp_inline_rbs_free(void) {
     g_nnf = g_cnf = 0;
     g_nf_sorted = 0;
 }
+#else
+/* Built without the rbs C parser (no `make deps`): an annotation cannot be
+   read, and is not applied -- which is said once, at the first one, rather
+   than nothing at all. Graph mode runs the pass once per file, and the
+   warning is still said once for the program. */
+int sp_inline_rbs_run(pm_parser_t *parser, pm_node_t *root,
+                      const char *path, int fid, int is_builtin) {
+  static int said = 0;
+  (void)root; (void)fid;
+  if (!sp_inline_rbs_enabled || said || is_builtin) return 0;
+  int previous_line = 0, previous_col = -1, block_leading = 1;
+  for (const pm_comment_t *c = (const pm_comment_t *)parser->comment_list.head; c; c = (const pm_comment_t *)c->node.next) {
+    const uint8_t *s = c->location.start;
+    size_t n = (size_t)(c->location.end - s);
+    if (c->type != PM_COMMENT_INLINE) continue;
+    pm_line_column_t lc = pm_newline_list_line_column(&parser->newline_list, s, parser->start_line);
+    const uint8_t *line_start = s - lc.column;
+    int leading = 1;
+    for (const uint8_t *p = line_start; p < s; p++)
+      if (*p != ' ' && *p != '\t') { leading = 0; break; }
+    int bl = (int)lc.line, col = (int)lc.column;
+    int continued = leading && bl == previous_line + 1 && col == previous_col;
+    if (!continued) block_leading = leading;
+    previous_line = bl;
+    previous_col = col;
+    /* A trailing block is recognized by its first comment only. Leading
+       @rbs lines and trailing #[...] applications have distinct placements. */
+    if (n < 2 || (continued && !block_leading)) continue;
+    ir_cline kind = ir_classify((const char *)s, n);
+    if (kind == CL_COLON || (block_leading && kind == CL_RBS) || (!block_leading && s[1] == '[')) {
+      fprintf(stderr, "spinel: %s:%d: warning: inline RBS comments are not applied: this spinel was "
+                      "built without the rbs parser (run `make deps` and rebuild, or pass --no-inline-rbs)\n", path, bl);
+      said = 1;
+      return 0;
+    }
+  }
+  return 0;
+}
+void sp_inline_rbs_emit(NodeTable *nt, const pm_node_t *node, int id) { (void)nt; (void)node; (void)id; }
+int sp_inline_rbs_any(pm_parser_t *parser) { (void)parser; return 0; }
+void sp_inline_rbs_declare(pm_parser_t *parser, pm_node_t *root, int is_builtin) {
+  (void)parser; (void)root; (void)is_builtin;
+}
+void sp_inline_rbs_done(void) {}
+void sp_inline_rbs_free(void) {}
+#endif

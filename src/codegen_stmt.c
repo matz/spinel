@@ -5101,20 +5101,20 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
     int reidx = re_lit_index(c, pat);
     if (reidx >= 0) {
       if (pt == TY_STRING) {
-        buf_printf(b, "(_t%d != NULL && sp_re_match(sp_re_pat_%d, _t%d) >= 0)", t, reidx, t);
+        buf_printf(b, "(_t%d != NULL && sp_re_match(%s, _t%d) >= 0)", t, re_pat_name(reidx), t);
         return 1;
       }
       if (pt == TY_POLY) {
-        buf_printf(b, "sp_re_case_eq(sp_re_pat_%d, _t%d)", reidx, t);
+        buf_printf(b, "sp_re_case_eq(%s, _t%d)", re_pat_name(reidx), t);
         return 1;
       }
       if (pt == TY_SYMBOL) {
-        buf_printf(b, "sp_re_case_eq(sp_re_pat_%d, sp_box_sym(_t%d))", reidx, t);
+        buf_printf(b, "sp_re_case_eq(%s, sp_box_sym(_t%d))", re_pat_name(reidx), t);
         return 1;
       }
       if (re_case_eq_obj_subject(c, pat, pt)) {
         char sref[32]; snprintf(sref, sizeof sref, "_t%d", t);
-        buf_printf(b, "sp_re_case_eq(sp_re_pat_%d, ", reidx); emit_boxed_text(c, pt, sref, b); buf_puts(b, ")");
+        buf_printf(b, "sp_re_case_eq(%s, ", re_pat_name(reidx)); emit_boxed_text(c, pt, sref, b); buf_puts(b, ")");
         return 1;
       }
       if (pt == TY_NIL || pt == TY_INT || pt == TY_FLOAT || pt == TY_BOOL) {
@@ -8063,17 +8063,17 @@ static int emit_when_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b)
     else buf_printf(b, "(_t%d == NULL)", t);
   }
   else if (reidx >= 0 && pt == TY_STRING) {
-    buf_printf(b, "(sp_re_match(sp_re_pat_%d, _t%d) >= 0)", reidx, t);
+    buf_printf(b, "(sp_re_match(%s, _t%d) >= 0)", re_pat_name(reidx), t);
   }
   else if (reidx >= 0 && pt == TY_POLY) {
-    buf_printf(b, "sp_re_case_eq(sp_re_pat_%d, _t%d)", reidx, t);
+    buf_printf(b, "sp_re_case_eq(%s, _t%d)", re_pat_name(reidx), t);
   }
   else if (reidx >= 0 && pt == TY_SYMBOL) {
-    buf_printf(b, "sp_re_case_eq(sp_re_pat_%d, sp_box_sym(_t%d))", reidx, t);
+    buf_printf(b, "sp_re_case_eq(%s, sp_box_sym(_t%d))", re_pat_name(reidx), t);
   }
   else if ((reidx >= 0 || comp_ntype(c, cond) == TY_REGEX) && re_case_eq_obj_subject(c, cond, pt)) {
     char sref[32]; snprintf(sref, sizeof sref, "_t%d", t);
-    if (reidx >= 0) buf_printf(b, "sp_re_case_eq(sp_re_pat_%d, ", reidx);
+    if (reidx >= 0) buf_printf(b, "sp_re_case_eq(%s, ", re_pat_name(reidx));
     else { buf_puts(b, "sp_re_case_eq("); emit_expr(c, cond, b); buf_puts(b, ", "); }
     emit_boxed_text(c, pt, sref, b); buf_puts(b, ")");
   }

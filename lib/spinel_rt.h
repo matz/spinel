@@ -6669,6 +6669,9 @@ static sp_RbVal sp_poly_div_m(sp_RbVal a, sp_RbVal b) {
      number seven orders of magnitude out. sp_bigint_div floors toward -inf,
      which is what Integer#div does. */
   if ((a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT)) return sp_box_bigint(sp_bigint_div(sp_poly_as_bigint(a), sp_poly_as_bigint(b)));
+  /* -2**63 div -1 is 2**63, past the word: the Bignum under promote, the
+     overflow's RangeError otherwise (as divmod) */
+  if (SP_UNLIKELY(b.tag == SP_TAG_INT && b.v.i == -1)) return SP_POLY_INT_OP(sub, (sp_int)0, sp_poly_to_i(a));
   return sp_box_int(sp_idiv(sp_poly_to_i(a), sp_poly_to_i(b)));
 }
 /* Integer#div with a divisor known only at run time, in a call typed

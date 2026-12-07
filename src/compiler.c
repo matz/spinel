@@ -809,6 +809,7 @@ void comp_free(Compiler *c) {
   free(c->def_owners.kd); free(c->def_owners.kc); free(c->def_owners.head); free(c->def_owners.tail); free(c->def_owners.next);
   free(c->shadow_copies);
   free(c->file_scope);
+  free(c->file_tops_has);
   free(c->load_sets_flag);
   elab_free(c);
   free_str_vec(c->symbols, c->nsymbols);

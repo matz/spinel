@@ -18436,6 +18436,15 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
        own def stands in front of where nothing reaches it behind that def.) */
     if (s < 0 || c->scopes[s].is_transplanted_source || (!c->scopes[s].replaced && scope_is_shadowed(c, s))) {
       if (ver_always_shadowed(c, vs, nv, i) || (s < 0 && ver_copy_unmet(c, &vs[i], into, sg, name))) continue;
+      /* (an instance method of Module, Class, Object or Kernel the program reopens, or a top-level def, behind a class's own class method
+         of the name: a call on the class's side that meets none of the class's versions would reach it, and no
+         call is made to it there, so it is no arm, and the entry the class's versions need is made) */
+      if (s < 0 && sg && vs[i].v->scope > 0 && vs[i].v->scope < c->nscopes) {
+        int vc = c->scopes[vs[i].v->scope].class_id;
+        const char *vn = vc >= 0 ? c->classes[vc].name : NULL;
+        if (vc < 0 || (vn && vc != into && (is_builtin_reopen(vn) || sp_streq(vn, "Module") || sp_streq(vn, "Class") ||
+                                            sp_streq(vn, "Object") || sp_streq(vn, "Kernel") || sp_streq(vn, "BasicObject")))) continue;
+      }
       return -1;
     }
     vs[nd] = vs[i];   /* (the defs, for the else arm's facts) */

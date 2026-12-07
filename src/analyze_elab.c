@@ -1017,6 +1017,7 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site) {
   }
   ElabPos at = { .e = -1, .file = f, .top = -1, .frame = -1, .rep = -1, .list = -1, .kind = EP_NEW }, rp = at;
   at.list = st;   /* the top-level statements are the elements of the root's list */
+  int cut = f < w->r->nsite_load && w->r->site_cut[f];
   if (site) {
     unsigned char smay = site->may || site->skip || site->unsure;
     at.may = rp.may = at.fmay = rp.fmay = smay;
@@ -1048,13 +1049,17 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site) {
       if (w->reg) { walk_scope_stmt(c, v, k, sc, at); if (!seen && st >= 0) elab_fire_after(c, st, k); }
       if (seen) continue;
       if (!w->reg) elab_walk(w, v, at);
+      /* (a file a rescue around its require may end at a raise: past its
+         first statement, the others may not run, and the first may stop
+         partway, as in a rescued begin's body) */
+      if (cut) at.may = at.partial = 1;
     }
     int s = w->r->at[v];
     if (s >= 0 && w->r->st[s].top == s) w->r->st[s].rank = w->region == 0 ? (w->share ? w->rank : w->rank++) : -1;
     int t = prog_ordered_load(c, v);
     if (t >= 0 && !w->entered[t]) {
-      if (site && t < w->r->nsite_load) {   /* (a file entered at a require: its loads are entered the same way) */
-        w->r->site_load[t] = v;
+      if (t < w->r->nsite_load) {
+        if (site) w->r->site_load[t] = v;   /* (a file entered at a require: its loads are entered the same way) */
         w->r->site_cut[t] = lr_load_rescued(nt, v, -1, 0);
       }
       elab_file(w, t, site);

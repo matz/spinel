@@ -73,9 +73,13 @@ static void emit_cv_ctor_arm(Compiler *c, int id, int ci, const char *argc_txt, 
 static int emit_cv_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int rt2, Buf *b) {
   if (!cplan_cv_ctor_builds(c, id, ci)) return 0;
   Buf av; memset(&av, 0, sizeof av);
-  buf_puts(&av, "(sp_RbVal[]){");
-  for (int a = 0; a < argc; a++) buf_printf(&av, "%s_t%d", a ? ", " : "", atmp[a]);
-  buf_puts(&av, "}");
+  /* (none: `k.new { }`, the block alone) */
+  if (argc == 0) buf_puts(&av, "NULL");
+  else {
+    buf_puts(&av, "(sp_RbVal[]){");
+    for (int a = 0; a < argc; a++) buf_printf(&av, "%s_t%d", a ? ", " : "", atmp[a]);
+    buf_puts(&av, "}");
+  }
   char an[24]; snprintf(an, sizeof an, "%d", argc);
   emit_cv_ctor_arm(c, id, ci, an, av.p, rt2, b);
   free(av.p);
@@ -3962,6 +3966,9 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       if (comp_class_is_module(c, &c->classes[ci])) continue;
       if (emit_new_vis_arm(c, id, ci, 0, b)) continue;
       if (emit_user_new_arm(c, id, ci, 0, NULL, 1, rt2, kv, b)) continue;
+      /* an Array or Hash subclass the builtin's `new` builds with the
+         call's block (cplan_cv_ctor_builds) */
+      if (emit_cv_new_arm(c, id, ci, 0, NULL, rt2, b)) continue;
       /* a zero-arg .new can only construct a class whose initialize takes no
          required args; an arg-requiring ctor is CRuby's ArgumentError, and its
          C function has parameters, so its arm raises (#2450) */

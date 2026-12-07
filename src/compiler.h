@@ -1008,6 +1008,7 @@ typedef struct {
   char **vis_names;
   int  *vis_kinds;
   int nvis, cvis;
+  int *vis_ix, vis_ix_cap;   /* the entries' places by name (vis_ix_find, compiler.c): open addressing, -1 empty */
   /* The same for class (singleton) methods: `class << self` sections and
      `private_class_method` / `public_class_method`. */
   char **cm_vis_names;

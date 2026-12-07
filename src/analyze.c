@@ -39135,16 +39135,26 @@ static int kwsplat_gated(NodeTable *nt, KwAliases *al, int id, const int *args, 
 static void kwsplat_drop_rows(NodeTable *nt, int id) {
   if (nt_int(nt, id, "lr_rows", -1) >= 0) nt_node_set_int(nt, id, "lr_rows", nt_int(nt, id, "lr_rows_drop", 0));
 }
-/* Is `x` a read of the rest, `**` or block parameter (`field`, a node of
-   kind `k`) of the method it is directly in? */
-static int kwsplit_own_param(const NodeTable *nt, const int *par, int npar, int x, const char *field, NodeKind k) {
-  if (x < 0 || x >= npar || nt_kind(nt, x) != NK_LocalVariableReadNode || nt_int(nt, x, "depth", 0) != 0) return 0;
-  const char *nm = nt_str(nt, x, "name");
-  int d = par[x];
-  while (d >= 0 && d < npar && nt_kind(nt, d) != NK_DefNode) d = par[d];
+/* Is `x`, the operand of `holder` (a splat, a `**` or a `&`), a read of the
+   rest, `**` or block parameter (`field`, a node of kind `k`) of the method
+   it is directly in? An operand left out (`*`, `**`, `&`) is the method's
+   anonymous parameter, which CRuby requires the method to have. */
+static int kwsplit_own_param(const NodeTable *nt, const int *par, int npar, int holder, int x, const char *field, NodeKind k) {
+  int anon = x < 0;
+  if (!anon && (x >= npar || nt_kind(nt, x) != NK_LocalVariableReadNode || nt_int(nt, x, "depth", 0) != 0)) return 0;
+  if (anon && (holder < 0 || holder >= npar)) return 0;
+  const char *nm = anon ? NULL : nt_str(nt, x, "name");
+  int d = par[anon ? holder : x];
+  while (d >= 0 && d < npar && nt_kind(nt, d) != NK_DefNode) {
+    /* (directly in the method, as a named read's depth of 0 is) */
+    if (anon && (nt_kind(nt, d) == NK_BlockNode || nt_kind(nt, d) == NK_LambdaNode)) return 0;
+    d = par[d];
+  }
   if (d < 0 || d >= npar) return 0;
   int ps = nt_ref(nt, d, "parameters"), r = ps >= 0 ? nt_ref(nt, ps, field) : -1;
-  const char *rn = r >= 0 && nt_kind(nt, r) == k ? nt_str(nt, r, "name") : NULL;
+  if (r < 0 || nt_kind(nt, r) != k) return 0;
+  const char *rn = nt_str(nt, r, "name");
+  if (anon) return !rn || !rn[0];
   return nm && rn && sp_streq(nm, rn);
 }
 /* A `**`-only call to a builtin that takes no keywords: CRuby passes nothing
@@ -39231,7 +39241,7 @@ static void split_kwsplat_calls(Compiler *c, int from) {
     for (int i = 0; i < n - 1; i++) {
       if (nt_kind(nt, args[i]) == NK_SplatNode) {
         ok &= cnm && anh_has(&kwrest, cnm) &&
-              kwsplit_own_param(nt, par, n0, nt_ref(nt, args[i], "expression"), "rest", NK_RestParameterNode);
+              kwsplit_own_param(nt, par, n0, args[i], nt_ref(nt, args[i], "expression"), "rest", NK_RestParameterNode);
         own_splat = 1;
       }
       else if (nt_kind(nt, args[i]) == NK_ForwardingArgumentsNode) ok = 0;
@@ -39240,11 +39250,11 @@ static void split_kwsplat_calls(Compiler *c, int from) {
       int ken = 0; const int *kev = nt_arr(nt, kh, "elements", &ken);
       for (int i = 0; i < ken; i++)
         ok &= nt_kind(nt, kev[i]) == NK_AssocSplatNode &&
-              kwsplit_own_param(nt, par, n0, nt_ref(nt, kev[i], "value"), "keyword_rest", NK_KeywordRestParameterNode);
+              kwsplit_own_param(nt, par, n0, kev[i], nt_ref(nt, kev[i], "value"), "keyword_rest", NK_KeywordRestParameterNode);
       int bk = nt_ref(nt, id, "block");
       if (bk >= 0)
         ok &= nt_kind(nt, bk) == NK_BlockArgumentNode &&
-              kwsplit_own_param(nt, par, n0, nt_ref(nt, bk, "expression"), "block", NK_BlockParameterNode);
+              kwsplit_own_param(nt, par, n0, bk, nt_ref(nt, bk, "expression"), "block", NK_BlockParameterNode);
     }
     int ne = 0, el[16], dyn[16], ndyn = 0, full = 0, pairs = 0, splats = 0;
     const int *ev = nt_arr(nt, kh, "elements", &ne);

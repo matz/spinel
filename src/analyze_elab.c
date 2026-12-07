@@ -322,7 +322,7 @@ struct LoadRecord {
   int *rmade;                /* ...by class + 1, the region that makes the class, 0 for none (lr_region_classes; NULL with one region) */
   unsigned char post;        /* ...whether anything may run after the load: the program has an exit handler (an at_exit call or an END, anywhere) or --ext-entry (lr_rta) */
   unsigned char defs_computed;          /* ...and whether the program makes or copies a method by a computed name */
-  struct LrVers *vers; int nvers, cvers, *vers_head;
+  struct LrVers *vers; int nvers, cvers, *vers_head, vers_nb;   /* vers_nb: the heads, as many as lr_vers_index made */
   struct LrValias { int hist, j, next; } *valias; int nvalias, cvalias;   /* the aliases of each name the histories hold (LrVers.alias) */
   /* elab_version_met's readers of each name, filed by the classes their
      self may be (lr_readers), made at its first ask after a walk and kept
@@ -9467,14 +9467,20 @@ static int lr_is_version(const LrDef *v) { return v->kind <= LR_REMOVE && !v->un
 
 static void lr_vers_index(LoadRecord *r) {
   if (r->vers_head && r->indexed == r->nentries) return;
-  if (!r->vers_head) r->vers_head = sp_xmalloc(sizeof(int) * LR_BUCKETS);
-  for (int b = 0; b < LR_BUCKETS; b++) r->vers_head[b] = -1;
+  /* (the heads LR_BUCKETS at first, 4 times as many while the histories are more than half of them: the names
+     are at most the histories, and a fixed count let a large program's names chain behind each head, where every
+     ask walked the chain) */
+  int nb = r->vers_nb ? r->vers_nb : LR_BUCKETS;
+  while (nb / 2 < r->nhist) nb *= 4;
+  if (!r->vers_head || nb != r->vers_nb) r->vers_head = sp_xrealloc(r->vers_head, sizeof(int) * (size_t)nb);
+  r->vers_nb = nb;
+  for (int b = 0; b < nb; b++) r->vers_head[b] = -1;
   r->nvers = 0;
   for (int i = 0; i < r->nhist; i++) {
     LrHist *h = &r->hist[i];
     h->nlink = -1;
     if (h->a < LR_MAIN) continue;
-    unsigned b = lr_hash(0, 0, h->name);
+    unsigned b = lr_hash_raw(0, 0, h->name) % (unsigned)r->vers_nb;
     int k = r->vers_head[b];
     while (k >= 0 && !sp_streq(r->vers[k].name, h->name)) k = r->vers[k].next;
     if (k < 0) {
@@ -9499,7 +9505,7 @@ static void lr_vers_index(LoadRecord *r) {
     for (int j = 0; r->hist[i].a >= LR_MAIN && j < r->hist[i].n; j++) {
       const LrDef *v = &r->hist[i].v[j];
       if (v->kind != LR_ALIAS || !v->target || v->unplaced || v->absent) continue;
-      int k = r->vers_head[lr_hash(0, 0, v->target)];
+      int k = r->vers_head[lr_hash_raw(0, 0, v->target) % (unsigned)r->vers_nb];
       while (k >= 0 && !sp_streq(r->vers[k].name, v->target)) k = r->vers[k].next;
       if (k < 0) continue;
       r->valias = lr_grow(r->valias, &r->cvalias, r->nvalias, sizeof *r->valias);
@@ -9512,7 +9518,7 @@ static void lr_vers_index(LoadRecord *r) {
 static LrVers *lr_vers(LoadRecord *r, const char *name) {
   if (!name) return NULL;
   lr_vers_index(r);
-  for (int k = r->vers_head[lr_hash(0, 0, name)]; k >= 0; k = r->vers[k].next)
+  for (int k = r->vers_head[lr_hash_raw(0, 0, name) % (unsigned)r->vers_nb]; k >= 0; k = r->vers[k].next)
     if (sp_streq(r->vers[k].name, name)) return &r->vers[k];
   return NULL;
 }

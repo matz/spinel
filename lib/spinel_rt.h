@@ -10302,11 +10302,15 @@ static sp_RbVal sp_poly_dig_step(sp_RbVal a, sp_int i) {
 sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
 /* A dig into an Array always converts its key as an Integer index, even
    when the Array and key reached this step through boxed containers. */
+int sp_poly_struct_member(sp_RbVal recv, sp_RbVal idx, int dig, sp_RbVal *out);
+void sp_struct_key_miss(sp_RbVal key, sp_int nmembers, int dig);
 static sp_RbVal sp_poly_dig_index(sp_RbVal recv, sp_RbVal key) {
   if (recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id)) {
     SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(key);
     return sp_poly_arr_get(recv, sp_poly_arg_int_chk(key));
   }
+  /* a Struct's miss is nil for #dig, where #[] raises */
+  { sp_RbVal r; if (sp_poly_struct_member(recv, key, 1, &r)) return r; }
   return sp_poly_index_poly(recv, key);
 }
 /* A dig step that lands on a program object whose class defines #dig hands

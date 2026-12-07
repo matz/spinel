@@ -219,18 +219,14 @@ void emit_str_append_arg_immediate(Compiler *c, int arg, const char *rtext, Buf 
 }
 
 /* A Float index is cut to the Integer it converts to, as CRuby's does (an
-   error then names that offset); NaN and a Float outside the C int range,
-   where CRuby raises RangeError, stay as they are. `tk` is the key temp, `tk0`
-   the copy kept for the messages. */
+   error then names that offset); NaN and a Float outside the long range
+   raise its RangeError. `tk` is the key temp, `tk0` the copy kept for the
+   messages (sp_struct_key_miss). */
 static void emit_struct_float_offset(Buf *b, int tk, int tk0) {
-  buf_printf(b, " if (_t%d.tag == SP_TAG_FLT && _t%d.v.f > -2147483649.0 && _t%d.v.f < 2147483648.0)"
-                " _t%d = _t%d = sp_box_int((sp_int)_t%d.v.f);", tk, tk, tk, tk, tk0, tk);
+  buf_printf(b, " if (_t%d.tag == SP_TAG_FLT) _t%d = _t%d = sp_box_int(sp_float_arg_i(_t%d.v.f));",
+             tk, tk, tk0, tk);
 }
 
-/* One member read by an arbitrary key: an index (negative counts from the
-   end), a Symbol or a String naming a member. CRuby raises for a key no member
-   matches, so the miss is IndexError / NameError rather than nil. `rtxt` names
-   a temp already holding the receiver. */
 /* A Struct / Data member's field text boxed for a poly consumer: an Integer
    or Float member with a nil bit boxes as nil where the bit is set
    (emit_member_boxed_text, which takes the receiver prefix: the field text
@@ -270,6 +266,11 @@ void emit_struct_conv(Compiler *c, ClassInfo *sc, const char *name, const char *
   buf_printf(b, " _t%d; })", r);
 }
 
+/* One member read by an arbitrary key: an index (negative counts from the
+   end), a Symbol or a String naming a member. CRuby raises for a key no member
+   matches, so the miss is IndexError / NameError rather than nil, and a key
+   that is no name and no Integer is the TypeError, for #dig as well.
+   `rtxt` names a temp already holding the receiver. */
 static void emit_struct_member_by_key(Compiler *c, ClassInfo *sc, const char *rtxt,
                                       int key, int nil_on_miss, Buf *b) {
   int tk = ++g_tmp, tk0 = ++g_tmp, tr = ++g_tmp;
@@ -290,14 +291,7 @@ static void emit_struct_member_by_key(Compiler *c, ClassInfo *sc, const char *rt
     buf_puts(b, ";}\nelse");
   }
   /* #dig answers nil for a key no member matches, where #[] raises (#3892) */
-  if (nil_on_miss) buf_printf(b, " { (void)_t%d; } _t%d; })", tk0, tr);
-  else
-    buf_printf(b, " { if (_t%d.tag == SP_TAG_INT)"
-                  " sp_raise_cls(\"IndexError\", sp_sprintf(\"offset %%lld too %%s for struct(size:%d)\","
-                  " (long long)_t%d.v.i, _t%d.v.i < 0 ? \"small\" : \"large\"));"
-                  " sp_raise_cls(\"NameError\", sp_sprintf(\"no member '%%s' in struct\", sp_poly_to_s(_t%d)));"
-                  " } _t%d; })",
-               tk0, sc->nmembers, tk0, tk0, tk0, tr);
+  buf_printf(b, " { sp_struct_key_miss(_t%d, %d, %d); } _t%d; })", tk0, sc->nmembers, nil_on_miss ? 1 : 0, tr);
 }
 
 /* 1 when the node is a user object whose class compares -- defines ==, ===
@@ -12862,12 +12856,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
        the member is; under --int-overflow=promote every int slot is), in
        which case it is the boxed copy: the raw sp_int landed in an
        sp_RbVal local otherwise (#4733). */
-    buf_printf(b, " { if (_t%d.tag == SP_TAG_INT)"
-                  " sp_raise_cls(\"IndexError\", sp_sprintf(\"offset %%lld too %%s for struct(size:%d)\","
-                  " (long long)_t%d.v.i, _t%d.v.i < 0 ? \"small\" : \"large\"));"
-                  " sp_raise_cls(\"NameError\", sp_sprintf(\"no member '%%s' in struct\", sp_poly_to_s(_t%d)));"
-                  " } _t%d; })",
-               tk0, sc->nmembers, tk0, tk0, tk0,
+    buf_printf(b, " { sp_struct_key_miss(_t%d, %d, 0); } _t%d; })", tk0, sc->nmembers,
                (repr_of(c, id).kind == RK_BOXED && tvraw != tv) ? tv : tvraw);
     { *out = 1; return 1; }
   }

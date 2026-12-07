@@ -38605,24 +38605,27 @@ static void brc_path_writes(const NodeTable *nt, const char *cn, BrcNames *u) {
 /* The constants a top-level statement writes: a write in it, under a
    condition or a block, not in a class, module or method body; `::X = v`,
    `Object::X = v` and a class or module header `class X` too */
-static void brc_top_writes(const Compiler *c, const NodeTable *nt, int n, BrcNames *t) {
+/* (the top-level names as a hashed set: a list that every header's name was looked up in before it was added grew
+   as the square of the program's top-level classes) */
+static void brc_top_add(ANameHash *t, const char *nm) { if (nm && !anh_has(t, nm)) anh_add(t, nm); }
+static void brc_top_writes(const Compiler *c, const NodeTable *nt, int n, ANameHash *t) {
   if (n < 0) return;
   NodeKind k = nt_kind(nt, n);
   if (nt_is_class_or_mod_kind(k)) {
     int cp = nt_ref(nt, n, "constant_path");
-    if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode) brc_add(t, key_name(c, cp));
+    if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode) brc_top_add(t, key_name(c, cp));
     return;
   }
   if (k == NK_SingletonClassNode || k == NK_DefNode) return;
   if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantOperatorWriteNode ||
       k == NK_ConstantAndWriteNode)
-    brc_add(t, nt_str(nt, n, "name"));
+    brc_top_add(t, nt_str(nt, n, "name"));
   if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathOperatorWriteNode ||
       k == NK_ConstantPathAndWriteNode) {
     int tg = nt_ref(nt, n, "target"), par = tg >= 0 ? nt_ref(nt, tg, "parent") : -1;
     if (par < 0 || (nt_kind(nt, par) == NK_ConstantReadNode && nt_str(nt, par, "name") &&
                     sp_streq(nt_str(nt, par, "name"), "Object")))
-      brc_add(t, nt_str(nt, tg, "name"));
+      brc_top_add(t, nt_str(nt, tg, "name"));
   }
   { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) brc_top_writes(c, nt, _ch, t); }
 }
@@ -38676,7 +38679,7 @@ static int brc_new_probe_if(NodeTable *nt, int like, int into, const char *a, co
   return n;
 }
 static void brc_rewrite_reads(NodeTable *nt, int n, const char *cn, const BrcNames *w, const BrcNames *u,
-                              const BrcNames *t, const BrcAnc *anc, int nanc, int fixed, int *changed) {
+                              const ANameHash *t, const BrcAnc *anc, int nanc, int fixed, int *changed) {
   if (n < 0) return;
   NodeKind k = nt_kind(nt, n);
   if (nt_is_module_body_kind(k)) return;
@@ -38694,7 +38697,7 @@ static void brc_rewrite_reads(NodeTable *nt, int n, const char *cn, const BrcNam
       *changed = 1;
       return;
     }
-    if (fixed || !brc_has(t, nm)) return;
+    if (fixed || !anh_has(t, nm)) return;
     /* the holders that may have the name at the time of the read: the
        builtin itself, then the builtins above it (`class Numeric; LIM = 6;
        end` for an Integer method), as CRuby looks in the ancestors before
@@ -38728,7 +38731,7 @@ static void brc_rewrite_reads(NodeTable *nt, int n, const char *cn, const BrcNam
 /* the methods a body statement defines, in it and the blocks and
    conditions around them, not in a nested body */
 static void brc_body_defs(NodeTable *nt, int n, const char *cn, const BrcNames *w, const BrcNames *u,
-                          const BrcNames *t, const BrcAnc *anc, int nanc, int *changed) {
+                          const ANameHash *t, const BrcAnc *anc, int nanc, int *changed) {
   if (n < 0) return;
   NodeKind k = nt_kind(nt, n);
   if (nt_is_module_body_kind(k)) return;
@@ -38789,7 +38792,7 @@ int desugar_builtin_reopen_const_reads(Compiler *c) {
   int changed = 0;
   /* the top-level statements in load order, a file's own in its order */
   int tn = 0, *tfile = NULL, *tb = prog_top_seq(c, &tn, &tfile);
-  BrcNames top = { NULL, 0, 0 };
+  ANameHash top = { 0 };
   for (int i = 0; i < tn; i++) brc_top_writes(c, nt, tb[i], &top);
   for (int i = 0; i < tn; i++) {
     const char *cn = brc_builtin_header(c, nt, tb[i]);
@@ -38811,7 +38814,7 @@ int desugar_builtin_reopen_const_reads(Compiler *c) {
     free(w.v); free(u.v);
     for (int a = 0; a < nanc; a++) free(anc[a].u.v);
   }
-  free(top.v); free(tb); free(tfile);
+  anh_free(&top); free(tb); free(tfile);
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }

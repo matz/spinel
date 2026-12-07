@@ -55,4 +55,23 @@ class EvalReqHost
       puts "eval_explicit_file_dir"
     end
   RUBY
+
+  class_eval <<~'RUBY'
+    begin
+      send(:require_relative, "send_require_search_lib")
+    rescue LoadError
+      puts "eval_unnamed_load_error"
+    end
+  RUBY
+
+  old_home = ENV["HOME"]
+  ENV["HOME"] = File.dirname(__FILE__)
+  class_eval <<~'RUBY', '~/virtual.rb', 1
+    begin
+      send(:require_relative, "send_require_search_lib")
+    rescue LoadError
+      puts "eval_literal_tilde_dir"
+    end
+  RUBY
+  ENV["HOME"] = old_home
 end

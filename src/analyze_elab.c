@@ -159,6 +159,8 @@ typedef struct LrSlotPoint { int region, sure, any, next; } LrSlotPoint;
 struct LoadRecord {
   LrStmt *st; int nst, cst;  /* the walked statements, in the order they run: seq is the index */
   int *at;                   /* [n] each node's statement; -1 under no file's root */
+  int *lastin, nlastin;      /* [nlastin] by a statement list's node: the last statement the walk recorded in it, -1 for none
+                                (lr_add); the walk's alone, apart from the map the call plan's frame swaps (lr_plan_swap) */
   unsigned char *bits;       /* [n] LR_* */
   int n, ncap, nregion;
   int *site_load, nsite_load; /* [nsite_load] by file: the require (a LoadNode) a file the load order places at a require that is no
@@ -398,11 +400,23 @@ static int lr_add(ElabWalk *w, int node, ElabPos *pos) {
     int u = pos->e, prev = -1;
     NodeKind uk = u >= 0 ? nt_kind(nt, r->st[u].node) : NK_ProgramNode;
     /* (the statement before it in its list: the last one recorded since its
-       parent was, or for a top-level statement, since its file's root was) */
+       parent was, or for a top-level statement, since its file's root was;
+       the list's last statement, lastin, unless the list is another
+       parent's too, which the records since are searched for) */
     int lo = u;
     if (u < 0 && pos->file >= 0) { int fr = r->at[nt_root(nt, pos->file)]; if (fr >= 0 && fr < k) lo = fr; }
-    for (int j = k - 1; pos->list >= 0 && j > lo && prev < 0; j--)
+    if (pos->list >= r->nlastin) {
+      int cap = r->nlastin ? r->nlastin : 256;
+      while (cap <= pos->list) cap *= 2;
+      r->lastin = sp_xrealloc(r->lastin, sizeof(int) * (size_t)cap);
+      for (int i = r->nlastin; i < cap; i++) r->lastin[i] = -1;
+      r->nlastin = cap;
+    }
+    int li = pos->list >= 0 ? r->lastin[pos->list] : -1;
+    if (li > lo && li < k && r->st[li].list == pos->list && r->st[li].up == u && r->st[li].file == pos->file) prev = li;
+    for (int j = k - 1; li >= 0 && prev < 0 && pos->list >= 0 && j > lo; j--)
       if (r->st[j].list == pos->list && r->st[j].up == u && r->st[j].file == pos->file) prev = j;
+    if (pos->list >= 0) r->lastin[pos->list] = k;
     r->st[k].nojump = pos->list < 0 || prev < 0 || (r->st[prev].nojump && !lr_jumps(nt, r->st[prev].node));
     r->st[k].whole = r->st[k].nojump &&
                      (u < 0 || ((uk == NK_ClassNode || uk == NK_ModuleNode || uk == NK_SingletonClassNode) &&
@@ -1062,6 +1076,7 @@ static void elab_points_walk(Compiler *c, int reg) {
   ElabWalk w = { c, r, sp_xcalloc((size_t)nroots, 1), 0, 0, reg, 0 };
   if (!w.entered) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   r->n = 0; r->nst = 0; r->nregion = 1;
+  for (int i = 0; i < r->nlastin; i++) r->lastin[i] = -1;
   lr_chain_bump_gen(r);
   lr_fit(r, nt->count);
   if (nroots > r->nsite_load) {
@@ -19595,7 +19610,7 @@ void elab_free(Compiler *c) {
   if (r->bnames) { lr_body_names_free(r->bnames); free(r->bnames); }
   for (int i = 0; i < r->nhdr; i++) free(r->hdr[i].leaf);
   free(r->hdr); free(r->hdr_head);
-  free(r->st); free(r->at); free(r->bits); free(r->site_load); free(r->site_cut); free(r->dscope); free(r->bown); free(r->ddef); free(r->rend); free(r->rinst); free(r->rentry); free(r->rmade); free(r->ext); free(r->extix); free(r->cread); free(r->once); free(r->nb); free(r->nb_of); free(r->nbh); free(r->nbf); free(r);
+  free(r->st); free(r->at); free(r->lastin); free(r->bits); free(r->site_load); free(r->site_cut); free(r->dscope); free(r->bown); free(r->ddef); free(r->rend); free(r->rinst); free(r->rentry); free(r->rmade); free(r->ext); free(r->extix); free(r->cread); free(r->once); free(r->nb); free(r->nb_of); free(r->nbh); free(r->nbf); free(r);
   c->lrec = NULL;
 }
 

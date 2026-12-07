@@ -5109,6 +5109,10 @@ void register_attr_versions(Compiler *c) {
     int def = attr_as_def(nt, a[i].node, base, w);
     if (def < 0) continue;
     if (a[i].sg) nt_node_set_ref(nt, def, "receiver", nt_new_node(nt, "SelfNode"));
+    /* (a builtin's reopening keeps its value's instance variables apart from
+       any class's fields: the def reads and writes them as the reopening's
+       own defs do) */
+    else desugar_builtin_ivars_def(c, c->classes[a[i].cls].name, def);
     comp_grow_node_arrays(c);
     walk_scope(c, def, c->nscope[a[i].node], a[i].cls);
     if (e >= c->nscopes || c->scopes[e].def_node != def) continue;

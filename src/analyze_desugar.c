@@ -41042,6 +41042,20 @@ int desugar_builtin_ivars_at(Compiler *c, LowerCtx *lc, int id) {
   return 1;
 }
 
+/* See analyze_internal.h. */
+int desugar_builtin_ivars_def(Compiler *c, const char *cn, int d) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int mode = cn ? biv_mode(cn) : BIV_NONE;
+  if (mode == BIV_NONE || d < 0 || nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0) return 0;
+  int before = nt->count;
+  g_biv_collect = mode == BIV_TABLE ? biv_family(cn) : BIVF_NONE;
+  biv_def(c, nt, d, mode);
+  g_biv_collect = BIVF_NONE;
+  if (nt->count == before) return 0;
+  comp_grow_node_arrays(c);
+  return 1;
+}
+
 int desugar_builtin_ivars(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;

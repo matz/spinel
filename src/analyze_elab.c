@@ -16577,6 +16577,15 @@ int elab_form_runs(Compiler *c, int node) {
   return o;
 }
 
+/* Has the record a write of the variable at all: 0 only where elab_written_before answers no yes at any
+   point, since a yes is a write's (the record made and of the table's current nodes, with no history of
+   the name). 1 where it cannot tell. */
+int elab_written_ever(Compiler *c, ElabVar kind, const char *name) {
+  const LoadRecord *r = elab_fresh(c);
+  if (!r || r != c->lrec || !r->recorded) return 1;
+  const LrHist *h = lr_hist(c->lrec, -2 - (int)kind, kind == ELAB_CONST ? lr_const_owner(LR_MAIN) : 0, name, 0);
+  return h && h->n > 0;
+}
 int elab_written_before(Compiler *c, ElabVar kind, const char *name, LoadPoint p) {
   if (!lr_ready(c, p)) return ELAB_UNKNOWN;
   const LrHist *h = lr_hist(c->lrec, -2 - (int)kind, kind == ELAB_CONST ? lr_const_owner(LR_MAIN) : 0, name, 0);

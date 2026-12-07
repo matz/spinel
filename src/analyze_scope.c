@@ -7699,10 +7699,19 @@ static LoadPoint gvar_first_read(Compiler *c, const char *gname) {
 int gvar_seeded_before_read(Compiler *c, const char *gname) {
   LocalVar *g = comp_gvar(c, gname);
   if (g && g->gvar_seeded) return g->gvar_seeded == 2;
-  LoadPoint p = gvar_first_read(c, gname);
-  int yes = elab_written_before(c, ELAB_GVAR, gname, p) == ELAB_YES;
-  for (int i = 0; !yes && i < c->ngvar_aliases; i++)
-    yes = sp_streq(c->gvar_alias_to[i], gname) && elab_written_before(c, ELAB_GVAR, c->gvar_alias_from[i], p) == ELAB_YES;
+  /* (a name the record has no write of, its own or an alias's, is seeded by none wherever the first read
+     is: the slot of a constant, which gvar_is_oint asks as a global's and no global's memo keeps, walked
+     every call of the program for that point, once per constant written) */
+  int any = elab_written_ever(c, ELAB_GVAR, gname);
+  for (int i = 0; !any && i < c->ngvar_aliases; i++)
+    any = sp_streq(c->gvar_alias_to[i], gname) && elab_written_ever(c, ELAB_GVAR, c->gvar_alias_from[i]);
+  int yes = 0;
+  if (any) {
+    LoadPoint p = gvar_first_read(c, gname);
+    yes = elab_written_before(c, ELAB_GVAR, gname, p) == ELAB_YES;
+    for (int i = 0; !yes && i < c->ngvar_aliases; i++)
+      yes = sp_streq(c->gvar_alias_to[i], gname) && elab_written_before(c, ELAB_GVAR, c->gvar_alias_from[i], p) == ELAB_YES;
+  }
   if (g) g->gvar_seeded = yes ? 2 : 1;
   return yes;
 }

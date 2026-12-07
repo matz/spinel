@@ -1101,6 +1101,7 @@ int elab_mixed_at(Compiler *c, int cls, int sg, int mod, LoadPoint p);
    completed before p, on every path? (a constant: one the top level writes,
    Object's) */
 int elab_written_before(Compiler *c, ElabVar kind, const char *name, LoadPoint p);
+int elab_written_ever(Compiler *c, ElabVar kind, const char *name);
 /* a write a pass adds after the record: stmt, a statement of the load
    phase that writes a global or main's instance variable */
 void elab_record_write(Compiler *c, int stmt);

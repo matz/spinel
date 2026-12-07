@@ -43183,31 +43183,114 @@ static const char *dum_leaf(const NodeTable *nt, int path) {
   NodeKind k = nt_kind(nt, path);
   return nt_is_const_ref_kind(k) ? nt_str(nt, path, "name") : NULL;
 }
+typedef struct {
+  int ord;
+  int vis;
+  int is_def;
+} DumEv;
+
+typedef struct {
+  Compiler *c;
+  const char *m;
+  int before;
+  int placed;
+  int same_body;
+  int sect;
+  DumEv *evs;
+  int nev, cap;
+} DumCollect;
+
+static int dum_precedes(const DumCollect *dc, int ord) {
+  if (ord == dc->before) return 0;
+  if (!dc->placed) return dc->same_body && ord < dc->before;
+  if (elab_point_from(dc->c, ord).region < 0) return dc->same_body && ord < dc->before;
+  return elab_order(dc->c, ord, dc->before) == PROG_BEFORE;
+}
+
+static void dum_push_ev(DumCollect *dc, int ord, int vis, int is_def) {
+  if (!dum_precedes(dc, ord)) return;
+  SP_VEC_ENSURE(dc->evs, dc->cap, dc->nev + 1, 8);
+  dc->evs[dc->nev++] = (DumEv){ ord, vis, is_def };
+}
+
+static void dum_vis_collect(const NodeTable *nt, int n, DumCollect *dc) {
+  if (n < 0 || n == dc->before) return;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode) {
+    const char *dn = nt_str(nt, n, "name");
+    int ord = (int)nt_int(nt, n, "fw_from", n);
+    if (nt_ref(nt, n, "receiver") < 0 && dn && sp_streq(dn, dc->m))
+      dum_push_ev(dc, ord, dc->sect, 1);
+    return;
+  }
+  if (nt_is_module_body_kind(k)) return;
+  if (k == NK_CallNode && sce_pending_stmt_defines(nt, n, dc->m)) {
+    dum_push_ev(dc, n, dc->sect, 1);
+    return;
+  }
+  int vis = body_vis_word(nt, n);
+  if (vis) {
+    int an = 0; const int *av = nt_call_args(nt, n, &an);
+    if (an == 0) {
+      if (dum_precedes(dc, n)) dc->sect = vis;
+      return;
+    }
+    for (int q = 0; q < an; q++) {
+      if (nt_kind(nt, av[q]) == NK_DefNode) {
+        const char *dn = nt_str(nt, av[q], "name");
+        if (nt_ref(nt, av[q], "receiver") < 0 && dn && sp_streq(dn, dc->m))
+          dum_push_ev(dc, av[q], vis, 1);
+        continue;
+      }
+      const char *ln = vis_arg_name(nt, av[q]);
+      if (ln && sp_streq(ln, dc->m))
+        dum_push_ev(dc, n, vis, 0);
+    }
+    return;
+  }
+  const SpNode *nd = &nt->nodes[n];
+  for (int j = 0, _nr = nt_num_refs(nt, n); j < _nr; j++) dum_vis_collect(nt, nt_ref_at(nt, n, j), dc);
+  for (int j = 0; j < nd->na; j++)
+    for (int q = 0; q < nd->a[j].n; q++) dum_vis_collect(nt, nd->a[j].ids[q], dc);
+}
+
 static int dum_defined_before(Compiler *c, const char *cls, const char *m, int encl_cls, int before, int depth) {
   const NodeTable *nt = c->nt;
   if (!cls || depth > 16) return 0;
-  int *bodies = NULL, nb = 0, cap = 0;
+  int placed = elab_point_from(c, before).region >= 0;
+  DumCollect dc = { c, m, before, placed, 0, BVIS_PUBLIC, NULL, 0, 0 };
+  const char *super = NULL;
   for (int n = 0; n < nt->count; n++) {
     NodeKind k = nt_kind(nt, n);
     if (!nt_is_class_or_mod_kind(k)) continue;
     const char *ln = dum_leaf(nt, nt_ref(nt, n, "constant_path"));
     if (!ln || !sp_streq(ln, cls)) continue;
-    if (n != encl_cls && (elab_point_from(c, n).region < 0 || elab_order(c, n, before) != PROG_BEFORE)) continue;
-    SP_VEC_ENSURE(bodies, cap, nb + 1, 8);
-    bodies[nb++] = n;
+    int bd = nt_ref(nt, n, "body");
+    int same = n == encl_cls || (bd >= 0 && nt_subtree_contains(nt, bd, before));
+    if (!same) {
+      if (!placed || elab_point_from(c, n).region < 0 || elab_order(c, n, before) != PROG_BEFORE) continue;
+    }
+    dc.same_body = same;
+    dc.sect = BVIS_PUBLIC;   /* each body starts public */
+    dum_vis_collect(nt, bd, &dc);
+    if (k == NK_ClassNode && !super) super = dum_leaf(nt, nt_ref(nt, n, "superclass"));
   }
-  prog_sort(c, bodies, nb, NULL);
-  const char *super = NULL;
-  BodyVis st = { BVIS_PUBLIC, BVIS_PUBLIC, 0 };
-  for (int i = 0; i < nb; i++) {
-    int n = bodies[i];
-    st.sect = BVIS_PUBLIC;   /* each body starts public */
-    body_vis_walk(nt, nt_ref(nt, n, "body"), m, n == encl_cls ? before : INT_MAX, &st);
-    if (nt_kind(nt, n) == NK_ClassNode && !super) super = dum_leaf(nt, nt_ref(nt, n, "superclass"));
+  int seen = 0, vis = BVIS_PUBLIC;
+  if (dc.nev > 0) {
+    int *idx = sp_xmalloc(sizeof(int) * (size_t)dc.nev);
+    int *ord = sp_xmalloc(sizeof(int) * (size_t)dc.nev);
+    for (int i = 0; i < dc.nev; i++) { idx[i] = i; ord[i] = dc.evs[i].ord; }
+    if (dc.nev > 1) prog_sort(c, idx, dc.nev, ord);
+    for (int i = 0; i < dc.nev; i++) {
+      DumEv *e = &dc.evs[idx[i]];
+      if (e->is_def) { seen = 1; vis = e->vis; }
+      else if (seen) vis = e->vis;
+    }
+    free(idx); free(ord);
   }
-  free(bodies);
+  free(dc.evs);
   /* the class's own def decides, a private one too (it hides an inherited one) */
-  if (st.seen) return st.vis != BVIS_PRIVATE;
+  if (seen) return vis != BVIS_PRIVATE;
   return super ? dum_defined_before(c, super, m, encl_cls, before, depth + 1) : 0;
 }
 static const char *dum_guard_name(const NodeTable *nt, int st, int *arm_out) {
@@ -43225,10 +43308,14 @@ static const char *dum_guard_name(const NodeTable *nt, int st, int *arm_out) {
   if (arm_out) *arm_out = arm;
   return m;
 }
+typedef struct {
+  int cls;
+  int st;
+} DumGuard;
 int desugar_def_unless_method_defined(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count;
-  int *bclss = NULL, nbclss = 0, bcap = 0;
+  DumGuard *guards = NULL; int nguards = 0, gcap = 0;
   /* Non-builtin classes and modules defer folding to the scope walk
      (elab_fold_md_guard) -- order-independent, so mark them directly without
      triggering an eager elab_points_walk on programs with no builtin guards. */
@@ -43239,39 +43326,45 @@ int desugar_def_unless_method_defined(Compiler *c) {
     if (!cn || body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
     int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
     int is_bi = is_builtin_class_name(cn) || is_builtin_module_name(cn);
-    int has_guard = 0;
     for (int i = 0; i < bn; i++) {
       if (!dum_guard_name(nt, bs[i], NULL)) continue;
       if (!is_bi) nt_node_set_int(nt, bs[i], "defer_md_guard", 1);
-      else { has_guard = 1; break; }
-    }
-    if (has_guard) {
-      SP_VEC_ENSURE(bclss, bcap, nbclss + 1, 8);
-      bclss[nbclss++] = cls;
+      else {
+        SP_VEC_ENSURE(guards, gcap, nguards + 1, 8);
+        guards[nguards++] = (DumGuard){ cls, bs[i] };
+      }
     }
   }
-  if (nbclss > 1) prog_sort(c, bclss, nbclss, NULL);
-  for (int ci = 0; ci < nbclss; ci++) {
-    int cls = bclss[ci];
-    const char *cn = dum_leaf(nt, nt_ref(nt, cls, "constant_path"));
-    int body = nt_ref(nt, cls, "body");
-    int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
-    int *out = sp_xmalloc(sizeof(int) * (size_t)(bn + 1)); int no = 0, touched = 0;
-    for (int i = 0; i < bn; i++) {
-      int st = bs[i], arm = -1;
+  if (nguards > 0) {
+    int *gidx = sp_xmalloc(sizeof(int) * (size_t)nguards);
+    int *gnod = sp_xmalloc(sizeof(int) * (size_t)nguards);
+    for (int i = 0; i < nguards; i++) { gidx[i] = i; gnod[i] = guards[i].st; }
+    if (nguards > 1) prog_sort(c, gidx, nguards, gnod);
+    for (int gi = 0; gi < nguards; gi++) {
+      int cls = guards[gidx[gi]].cls, st = guards[gidx[gi]].st;
+      const char *cn = dum_leaf(nt, nt_ref(nt, cls, "constant_path"));
+      int body = nt_ref(nt, cls, "body"), arm = -1;
       const char *m = dum_guard_name(nt, st, &arm);
-      if (!m) { out[no++] = st; continue; }
-      touched = 1; changed = 1;
+      if (!m) continue;
+      int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
+      int pos = -1;
+      for (int i = 0; i < bn; i++) if (bs[i] == st) { pos = i; break; }
+      if (pos < 0) continue;
+      changed = 1;
       comp_def_asked_add(c, m);
-      if (dum_defined_before(c, cn, m, cls, st, 0)) continue;   /* defined already: the guarded body does not run */
-      int sn = 0; const int *ss = nt_arr(nt, arm, "body", &sn);
-      out = sp_xrealloc(out, sizeof(int) * (size_t)(no + sn + (bn - i) + 1));
+      int drop = dum_defined_before(c, cn, m, cls, st, 0);
+      int sn = 0; const int *ss = drop ? NULL : nt_arr(nt, arm, "body", &sn);
+      int *out = sp_xmalloc(sizeof(int) * (size_t)(bn + sn + 1));
+      int no = 0;
+      for (int i = 0; i < pos; i++) out[no++] = bs[i];
       for (int q = 0; q < sn; q++) out[no++] = ss[q];
+      for (int i = pos + 1; i < bn; i++) out[no++] = bs[i];
+      nt_node_set_arr(nt, body, "body", out, no);
+      free(out);
     }
-    if (touched) nt_node_set_arr(nt, body, "body", out, no);
-    free(out);
+    free(gidx); free(gnod);
   }
-  free(bclss);
+  free(guards);
   return changed;
 }
 

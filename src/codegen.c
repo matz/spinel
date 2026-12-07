@@ -27110,7 +27110,7 @@ static void emit_required_table(Compiler *c, Buf *b, const unsigned char *has) {
       int own = is_load_how_native(how) && !is_native_lib_at_boot(path);
       if (own) {
         native_load_flag(nt, id, flag, sizeof flag);
-        emit_native_flag_decl(b, flag);
+        buf_printf(b, "static int %s;\n", flag);
       }
       buf_printf(&t, "{NULL, %s, %s%s, NULL}, ", lit.p, own ? "&" : "", own ? flag : "NULL");
       count++;

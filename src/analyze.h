@@ -193,7 +193,10 @@ void prog_top_stmts(const Compiler *c, void (*fn)(void *ud, int stmt), void *ud)
 int *prog_top_seq(const Compiler *c, int *n, int **file);
 /* Order verdicts returned by elab_order / elab_cmp / prog_cmp_run:
    PROG_UNKNOWN where no order is known (e.g. a file loaded only from a
-   method, condition, or block, against another file). */
+   method, condition, or block, against another file). Note that elab_order
+   falls back to node-ID order (PROG_BEFORE / PROG_AFTER) when either node
+   has no placement or both share a statement, which breaks ties rather than
+   establishing a proven execution order. */
 enum { PROG_BEFORE = -1, PROG_SAME = 0, PROG_AFTER = 1, PROG_UNKNOWN = 2 };
 void prog_sort(Compiler *c, int *v, int n, const int *node_of);
 int prog_cmp_run(Compiler *c, int a, int b, int at, const char *reader);   /* program order in the record's run order: BEGIN first */

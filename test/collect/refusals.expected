@@ -828,6 +828,12 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_residual_array_holding_a_string.rb [promote] rc=1
 spinel: test/reject/class_macro_residual_array_holding_a_string.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_constant_a_nested_module_of_its_name.rb [default] rc=1
+spinel: test/reject/class_macro_residual_constant_a_nested_module_of_its_name.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_constant_a_nested_module_of_its_name.rb [promote] rc=1
+spinel: test/reject/class_macro_residual_constant_a_nested_module_of_its_name.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_residual_constant_after_a_const_set_on_self.rb [default] rc=1
 spinel: test/reject/class_macro_residual_constant_after_a_const_set_on_self.rb:11: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
 spinel: test/reject/class_macro_residual_constant_after_a_const_set_on_self.rb:21: warning: uninitialized constant Todo::X: only the top level defines it, which a path through a class or module does not reach (raises NameError when reached)

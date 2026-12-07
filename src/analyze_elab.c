@@ -18718,6 +18718,24 @@ int elab_scopes_hold_builtin_consts(Compiler *c, int node) {
 }
 
 static const struct LrFinal *lr_final_of(Compiler *c, const char *name);
+/* Is node h a plain `module X` / `class X` header (a bare constant, and no
+   superclass) at a file's top level, with only statement lists, the program
+   and loads above it? Two such headers of one name and kind open the same
+   constant while nothing else writes or removes it: the later one reopens
+   what the earlier one made. */
+static int lr_top_plain_header(Compiler *c, int h) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = h >= 0 ? nt_kind(nt, h) : NK_NONE;
+  if (k != NK_ModuleNode && k != NK_ClassNode) return 0;
+  int cp = nt_ref(nt, h, "constant_path");
+  if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode || (k == NK_ClassNode && nt_ref(nt, h, "superclass") >= 0)) return 0;
+  const int *par = comp_parent_map(c);
+  for (int a = par[h]; a >= 0; a = par[a]) {
+    NodeKind ak = nt_kind(nt, a);
+    if (ak != NK_StatementsNode && ak != NK_ProgramNode && ak != NK_LoadNode) return 0;
+  }
+  return 1;
+}
 /* See analyze.h. */
 int elab_const_written_only_by(Compiler *c, const char *name, const LrDef *d) {
   LoadRecord *r = lr_get(c);
@@ -18731,8 +18749,16 @@ int elab_const_written_only_by(Compiler *c, const char *name, const LrDef *d) {
   int hdr = nt_is_class_or_mod_kind(nt_kind(nt, d->node));
   int cls = hdr ? elab_header_class(c, d->node, NULL, NULL) : -1;
   if (hdr && cls < 0) return 0;
-  /* (d's write, or a header of d's class: a reopening) */
-#define LR_ONLY_D(w) ((w) == d->node || (hdr && nt_is_class_or_mod_kind(nt_kind(nt, (w))) && elab_header_class(c, (w), NULL, NULL) == cls))
+  /* (d's write, or a header of d's class: a reopening. A header the walk
+     has not reached -- one after the macro call, which a class-body
+     macro's run comes before -- has no class registered yet: a plain
+     top-level one of d's kind reopens d's constant, as d's own plain
+     top-level header made it) */
+  int dtop = hdr && lr_top_plain_header(c, d->node);
+#define LR_ONLY_D(w) ((w) == d->node || (hdr && nt_is_class_or_mod_kind(nt_kind(nt, (w))) && \
+                      (elab_header_class(c, (w), NULL, NULL) == cls || \
+                       (dtop && elab_header_class(c, (w), NULL, NULL) == LR_UNKNOWN_CLASS && \
+                        nt_kind(nt, (w)) == nt_kind(nt, d->node) && lr_top_plain_header(c, (w))))))
   for (int i = lr_srcw_next(r, nt, name, -1, 0); i >= 0; i = lr_srcw_next(r, nt, name, i, 0))
     if (!LR_ONLY_D(r->srcw[i].node)) return 0;
   /* (the tree as it stands: a pass lowers a literal const_set to a write) */

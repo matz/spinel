@@ -2254,36 +2254,51 @@ static int sm_scan(Compiler *c, int class_id, const char *name, int side) {
    every scope per lookup of each copy's class methods, which grew with the
    square of the modules a program extends with (test/scale/module_functions.sh). */
 typedef struct { unsigned h; int s, next; } SmxEnt;
-static struct { const Compiler *c; int upto, nb, n, cap; int *head; SmxEnt *e; } smx;
+typedef struct { int nb, n, cap; int *head; SmxEnt *e; } SmxTab;
+/* (by_cls: the same scopes under each (name, class) they have carried, for an ask of one class's, smx_scan:
+   a name every class defines, as each class's own `self.v` over an extend's copy, had the ask of one class
+   read the scopes of all of them. A scope's class is written beside comp_touch_scope_shape, which enters it
+   again here, comp_scope_note_name) */
+static struct { const Compiler *c; int upto; SmxTab by_name, by_cls; } smx;
 static void smx_reset(void) {
-  free(smx.head); free(smx.e);
+  free(smx.by_name.head); free(smx.by_name.e); free(smx.by_cls.head); free(smx.by_cls.e);
   memset(&smx, 0, sizeof smx);
 }
-static void smx_put(unsigned h, int s) {
-  SP_VEC_ENSURE(smx.e, smx.cap, smx.n + 1, 1024);
-  if (2 * (smx.n + 1) > smx.nb) {   /* (rehash over twice the entries) */
-    int nb = smx.nb ? 2 * smx.nb : 2048;
+static void smx_put(SmxTab *t, unsigned h, int s) {
+  SP_VEC_ENSURE(t->e, t->cap, t->n + 1, 1024);
+  if (2 * (t->n + 1) > t->nb) {   /* (rehash over twice the entries) */
+    int nb = t->nb ? 2 * t->nb : 2048;
     int *hd = sp_xmalloc(sizeof(int) * (size_t)nb);
     for (int k = 0; k < nb; k++) hd[k] = -1;
-    for (int k = 0; k < smx.n; k++) { int b = (int)(smx.e[k].h & (unsigned)(nb - 1)); smx.e[k].next = hd[b]; hd[b] = k; }
-    free(smx.head); smx.head = hd; smx.nb = nb;
+    for (int k = 0; k < t->n; k++) { int b = (int)(t->e[k].h & (unsigned)(nb - 1)); t->e[k].next = hd[b]; hd[b] = k; }
+    free(t->head); t->head = hd; t->nb = nb;
   }
-  int b = (int)(h & (unsigned)(smx.nb - 1));
-  smx.e[smx.n] = (SmxEnt){ h, s, smx.head[b] };
-  smx.head[b] = smx.n++;
+  int b = (int)(h & (unsigned)(t->nb - 1));
+  t->e[t->n] = (SmxEnt){ h, s, t->head[b] };
+  t->head[b] = t->n++;
 }
 /* s under the name of hash h, unless it is there already (a shape write
    that kept the name enters nothing) */
-static void smx_put_new(unsigned h, int s) {
-  if (smx.nb)
-    for (int k = smx.head[h & (unsigned)(smx.nb - 1)]; k >= 0; k = smx.e[k].next)
-      if (smx.e[k].s == s && smx.e[k].h == h) return;
-  smx_put(h, s);
+static void smx_put_new(SmxTab *t, unsigned h, int s) {
+  if (t->nb)
+    for (int k = t->head[h & (unsigned)(t->nb - 1)]; k >= 0; k = t->e[k].next)
+      if (t->e[k].s == s && t->e[k].h == h) return;
+  smx_put(t, h, s);
 }
+/* the key of a name's hash and a class in by_cls */
+static unsigned smx_cls_key(unsigned h, int class_id) { return (h ^ ((unsigned)class_id * 0x9E3779B1u)) * 0x85EBCA6Bu; }
 static void smx_enter(const Compiler *c, int s) {
   const Scope *sc = &c->scopes[s];
-  if (sc->name) smx_put_new(sp_strhash(sc->name), s);
-  if (sc->shadow_user && (!sc->name || !sp_streq(sc->shadow_user, sc->name))) smx_put_new(sp_strhash(sc->shadow_user), s);
+  if (sc->name) {
+    unsigned h = sp_strhash(sc->name);
+    smx_put_new(&smx.by_name, h, s);
+    smx_put_new(&smx.by_cls, smx_cls_key(h, sc->class_id), s);
+  }
+  if (sc->shadow_user && (!sc->name || !sp_streq(sc->shadow_user, sc->name))) {
+    unsigned h = sp_strhash(sc->shadow_user);
+    smx_put_new(&smx.by_name, h, s);
+    smx_put_new(&smx.by_cls, smx_cls_key(h, sc->class_id), s);
+  }
 }
 static void smx_sync(Compiler *c) {
   if (smx.c != c || c->nscopes < smx.upto) { smx_reset(); smx.c = c; }
@@ -2293,16 +2308,17 @@ static void smx_sync(Compiler *c) {
 void comp_scope_note_name(Compiler *c, int s) {
   if (smx.c == c && s >= 0 && s < smx.upto) smx_enter(c, s);   /* (a scope not entered yet is entered under its names then) */
 }
-/* sm_scan over the name's entries: the highest scope that answers */
+/* sm_scan over the entries of the name and the class (every side's answer is a scope of class_id, sm_owns):
+   the highest scope that answers */
 static int smx_scan(Compiler *c, int class_id, const char *name, int side) {
   smx_sync(c);
-  if (!smx.nb) return -1;
-  unsigned h = sp_strhash(name);
+  if (!smx.by_cls.nb) return -1;
+  unsigned h = smx_cls_key(sp_strhash(name), class_id);
   int best = -1;
-  for (int k = smx.head[h & (unsigned)(smx.nb - 1)]; k >= 0; k = smx.e[k].next) {
+  for (int k = smx.by_cls.head[h & (unsigned)(smx.by_cls.nb - 1)]; k >= 0; k = smx.by_cls.e[k].next) {
     NT_WORK();
-    int s = smx.e[k].s;
-    if (smx.e[k].h != h || s <= best) continue;
+    int s = smx.by_cls.e[k].s;
+    if (smx.by_cls.e[k].h != h || s <= best) continue;
     if (sm_owns_side(c, s, class_id, side) && sm_name_matches(c, s, name)) best = s;
   }
   return best;
@@ -2313,13 +2329,13 @@ int *comp_scopes_user_named(Compiler *c, const char *name, int *n) {
   *n = 0;
   if (!name) return NULL;
   smx_sync(c);
-  if (!smx.nb) return NULL;
+  if (!smx.by_name.nb) return NULL;
   unsigned h = sp_strhash(name);
   int *out = NULL, cap = 0;
-  for (int k = smx.head[h & (unsigned)(smx.nb - 1)]; k >= 0; k = smx.e[k].next) {
+  for (int k = smx.by_name.head[h & (unsigned)(smx.by_name.nb - 1)]; k >= 0; k = smx.by_name.e[k].next) {
     NT_WORK();
-    int s = smx.e[k].s;
-    const char *un = smx.e[k].h == h ? comp_scope_user_name(&c->scopes[s]) : NULL;
+    int s = smx.by_name.e[k].s;
+    const char *un = smx.by_name.e[k].h == h ? comp_scope_user_name(&c->scopes[s]) : NULL;
     if (!un || !sp_streq(un, name)) continue;
     SP_VEC_ENSURE(out, cap, *n + 1, 8);
     out[(*n)++] = s;

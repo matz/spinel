@@ -3838,6 +3838,8 @@ int proc_body_calls_block(Compiler *c, int id);   /* a yield, or a call of the m
 int proc_body_has_return(Compiler *c, int id);
 int scope_creates_returning_proc(Compiler *c, int si);
 int fiber_body_uses_self(Compiler *c, int id);
+/* Does the visibility check a call of a guarded name writes read self as the caller's class (dedit_caller)? */
+int dedit_site_reads_self(Compiler *c, int id);
 void emit_fiber_new(Compiler *c, int id, Buf *b, int as_gen, int size_node);
 void emit_proc_literal(Compiler *c, int create, Buf *b);
 int is_builtin_reopen(const char *name);

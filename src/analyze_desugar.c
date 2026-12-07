@@ -43570,6 +43570,18 @@ static int fw_class_uses_forwardable(const NodeTable *nt, const int *par, int pa
 static int fw_try_delegator_loop(NodeTable *nt, const int *par, int par_n, int stmts_id, int stmt,
                                  int **out, int *nout, int *capout, int pending_stmt);
 
+/* fw_body_has_user_delegator_def of the body a step's text stands in, kept while the table is as it was read
+   (its count, version and edits): the step reads each text of a body for its defs and grafts none, so the
+   texts of one body asked the same body over, once per text, the square of a class's texts
+   (test/scale/splices.sh). */
+static int sce_step_body_delegator_def(const NodeTable *nt, int body) {
+  static struct { const NodeTable *nt; int body, count, ans; unsigned version; unsigned long edits; } m = { NULL, -1, 0, 0, 0, 0 };
+  if (m.nt != nt || m.body != body || m.count != nt->count || m.version != nt->version || m.edits != nt->edits) {
+    m.ans = fw_body_has_user_delegator_def(nt, body, 0);
+    m.nt = nt; m.body = body; m.count = nt->count; m.version = nt->version; m.edits = nt->edits;
+  }
+  return m.ans;
+}
 static void sce_declare_stmt(Compiler *c, const NodeTable *t, int stmts_in, int d, int stmt, int body_id, int allow_fw) {
   NodeKind k = nt_kind(t, d);
   if (k == NK_DefNode) {
@@ -43722,7 +43734,7 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
     int body_id = (pm && sce_step_stmt >= 0 && sce_step_stmt < c->nt->count) ? pm[sce_step_stmt] : -1;
     int allow_fw = 1;
     int body_user_def = (body_id >= 0 && nt_kind(c->nt, body_id) == NK_StatementsNode &&
-                         fw_body_has_user_delegator_def(c->nt, body_id, 0)) ||
+                         sce_step_body_delegator_def(c->nt, body_id)) ||
                         (stmts >= 0 && nt_kind(tmp, stmts) == NK_StatementsNode &&
                          fw_body_has_user_delegator_def(tmp, stmts, 0));
     if (body_user_def) {

@@ -26,3 +26,4 @@ p [Y, Hash].first.new { |n| n * 10 }.v
 
 a = [Array, Y].first.new(3) { |i| i * i }
 p a
+

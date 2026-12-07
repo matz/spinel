@@ -9220,6 +9220,18 @@ static int proc_does_nonlocal_return(Compiler *c, int create) {
        method around the call, as the inline walk's does. */
     if (lbk == NK_BlockNode && an_block_in_collector_arm(c, create))
       return proc_body_has_return(c, nt_ref(c->nt, lblk, "body")); }
+  /* So does the block of a Class value's `new` (`[Array, K].first.new(3)
+     { }`, the receiver a Class or a boxed value), which the dispatch hoists into a proc for the builtin arms
+     (hoist_ctor_block): Array.new and Hash.new run it as a proc, and its
+     `return` leaves the method around the call. Taken as the proc's own,
+     the method went on to its next statement. */
+  { int nrecv = nt_ref(c->nt, create, "receiver");
+    int nblk = nt_ref(c->nt, create, "block");
+    if (is_new_name(cn) && nrecv >= 0 && nt_kind(c->nt, nblk) == NK_BlockNode &&
+        (repr_of(c, nrecv).as_ty == TY_CLASS || repr_of(c, nrecv).as_ty == TY_POLY) &&
+        (!nt_is_const_ref_kind(nt_kind(c->nt, nrecv)) || class_recv_is_dynamic(c, nrecv)) &&
+        class_var_static_ci(c, nrecv) < 0 && self_class_static_ci(c, nrecv) < 0)
+      return proc_body_has_return(c, nt_ref(c->nt, nblk, "body")); }
   /* A Hash.new default block lowered to a proc runs when a key is missing,
      under whatever reads the hash: its `return` leaves the home frame too. */
   if (hash_new_block_is_proc(c, create))

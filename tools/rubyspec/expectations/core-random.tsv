@@ -23,8 +23,8 @@ equal_value_spec__004	PASS
 equal_value_spec__005	PASS
 new_seed_spec__001	PASS
 new_seed_spec__002	PASS
-new_seed_spec__003	FAIL
-new_spec__001	FAIL
+new_seed_spec__003	PASS
+new_spec__001	PASS
 new_spec__002	PASS
 new_spec__003	PASS
 new_spec__004	PASS
@@ -57,7 +57,7 @@ rand_spec__022	PASS
 rand_spec__023	PASS
 rand_spec__024	PASS
 rand_spec__025	PASS
-rand_spec__026	REJECT
+rand_spec__026	ERROR
 rand_spec__027	PASS
 rand_spec__028	PASS
 rand_spec__029	PASS
@@ -80,7 +80,7 @@ seed_spec__002	PASS
 seed_spec__003	PASS
 seed_spec__004	PASS
 seed_spec__005	HARNESS-SKEW
-srand_spec__001	FAIL
+srand_spec__001	PASS
 srand_spec__002	PASS
 srand_spec__003	PASS
 srand_spec__004	PASS

@@ -48786,6 +48786,20 @@ static void an_phase_late_widen(Compiler *c, NodeTypes *promote_before) {
       LocalVar *blv = bsc ? scope_local(bsc, bp) : NULL;
       if (blv && blv->is_block_param && blv->type == TY_INT) lv_set_type(blv, TY_POLY);
     }
+    /* ...and so does the parameter of an Integer's upto or downto block
+       whose limit is typed Bignum: the walk goes on past the word to it */
+    for (int u = comp_kind_first(c, NK_CallNode); u >= 0; u = comp_kind_next(c, u)) {
+      const char *un = nt_str(c->nt, u, "name");
+      int ur = nt_ref(c->nt, u, "receiver"), ub = nt_ref(c->nt, u, "block");
+      if (!un || !is_bounded_int_step(un) || ur < 0 || ub < 0 || nt_kind(c->nt, ub) != NK_BlockNode) continue;
+      int uac = 0;
+      const int *uav = nt_call_args(c->nt, u, &uac);
+      if (uac != 1 || infer_type(c, uav[0]) != TY_BIGINT || infer_type(c, ur) != TY_INT) continue;
+      const char *bp = block_param_name(c, ub, 0);
+      Scope *bsc = bp ? comp_scope_of(c, ub) : NULL;
+      LocalVar *blv = bsc ? scope_local(bsc, bp) : NULL;
+      if (blv && blv->is_block_param && blv->type == TY_INT) lv_set_type(blv, TY_POLY);
+    }
     for (int ci = 0; ci < c->nclasses; ci++) {
       ClassInfo *cl = &c->classes[ci];
       for (int i = 0; i < cl->nivars; i++)

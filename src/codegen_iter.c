@@ -6262,11 +6262,24 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
        ahead of it walks to the word's end, where the next value is past the
        Integer slot. It is computed once, as the receiver is first. */
     int tbw = 0;
+    /* Under promote a counter whose Bignum limit lies ahead walks on past
+       the word in a boxed value (tpv, nil until it gets there) to the limit
+       (tbl), when the block has no parameter or a boxed one */
+    int tpv = 0, tbl = 0;
     if (repr_of(c, argv[0]).kind != RK_BOXED && repr_of(c, argv[0]).as_ty == TY_BIGINT) {
       int tr = ++g_tmp, th = ++g_tmp;
       tbw = ++g_tmp;
       emit_indent(b, indent);
       buf_printf(b, "__typeof__(%s) _t%d = %s;\n", lo.p ? lo.p : "0", tr, lo.p ? lo.p : "0");
+      LocalVar *plv = p0_orig ? scope_local(comp_scope_of(c, block), p0_orig) : NULL;
+      if (g_promote_mode && !tbr && (!p0 || (plv && plv->type == TY_POLY))) {
+        tbl = ++g_tmp; tpv = ++g_tmp;
+        emit_indent(b, indent);
+        buf_printf(b, "sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d);\n", tbl, hi.p ? hi.p : "NULL", tbl);
+        emit_indent(b, indent);
+        buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", tpv, tpv);
+        free(hi.p); memset(&hi, 0, sizeof hi); buf_printf(&hi, "_t%d", tbl);
+      }
       emit_indent(b, indent);
       buf_printf(b, "int _t%d; sp_int _t%d = sp_bigint_walk_limit(%s, %d, &_t%d);\n", tbw, th, hi.p ? hi.p : "NULL", up, tbw);
       free(lo.p); memset(&lo, 0, sizeof lo); buf_printf(&lo, "_t%d", tr);
@@ -6320,12 +6333,27 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
       if (tbw) buf_printf(b, "_t%d >= 0 && ", tbw);
       if (tbr) buf_printf(b, "_t%d >= 0 && ", tbr);
       buf_printf(b, "_t%d %s ", ti, up ? "<=" : ">="); buf_puts(b, hi.p);
-      buf_printf(b, "; _t%d; _t%d = sp_int_loop_next(&_t%d, ", tg, tg, ti); buf_puts(b, hi.p);
-      buf_printf(b, ", %s)", up ? "1" : "-1");
-      if (tbw) buf_printf(b, " || (_t%d > 0 && sp_int_walk_past(%d))", tbw, up);
-      buf_puts(b, ") {\n");
+      if (tpv) {
+        /* past the word: the boxed value steps on while it is within the
+           limit (the first one past is, as the limit lies ahead) */
+        buf_printf(b, "; _t%d; _t%d = _t%d.tag == SP_TAG_NIL ? (sp_int_loop_next(&_t%d, ", tg, tg, tpv, ti); buf_puts(b, hi.p);
+        buf_printf(b, ", %s) || (_t%d > 0 && (_t%d = sp_poly_add(sp_box_int(_t%d), sp_box_int(%s)), 1)))",
+                   up ? "1" : "-1", tbw, tpv, ti, up ? "1" : "-1");
+        buf_printf(b, " : (_t%d = sp_poly_add(_t%d, sp_box_int(%s)), sp_bigint_cmp((sp_Bigint *)_t%d.v.p, _t%d) %s 0)) {\n",
+                   tpv, tpv, up ? "1" : "-1", tpv, tbl, up ? "<=" : ">=");
+      }
+      else {
+        buf_printf(b, "; _t%d; _t%d = sp_int_loop_next(&_t%d, ", tg, tg, ti); buf_puts(b, hi.p);
+        buf_printf(b, ", %s)", up ? "1" : "-1");
+        if (tbw) buf_printf(b, " || (_t%d > 0 && sp_int_walk_past(%d))", tbw, up);
+        buf_puts(b, ") {\n");
+      }
     }
-    if (p0) { char ts[32]; snprintf(ts, sizeof ts, "_t%d", ti); emit_iter_param_assign(c, block, p0_orig, p0, TY_INT, ts, b, indent + 1); }
+    if (p0 && tpv) {
+      emit_indent(b, indent + 1);
+      buf_printf(b, "lv_%s = _t%d.tag == SP_TAG_NIL ? sp_box_int(_t%d) : _t%d;\n", p0, tpv, ti, tpv);
+    }
+    else if (p0) { char ts[32]; snprintf(ts, sizeof ts, "_t%d", ti); emit_iter_param_assign(c, block, p0_orig, p0, TY_INT, ts, b, indent + 1); }
     { char rs_es[32]; snprintf(rs_es, sizeof rs_es, "_t%d", ti);
       int rs_np = 0; while (block_param_name(c, block, rs_np)) rs_np++;
       emit_iter_bind_rest(c, block, rs_np, TY_INT, rs_es, b, indent + 1); }

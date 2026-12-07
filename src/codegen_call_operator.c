@@ -652,9 +652,9 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
        helper raised "use --int-overflow=promote" in promote mode itself, and
        an in-word count wrapped silently). Keyed on the cached node type so
        the two halves of the compiler cannot drift. */
-    if (g_promote_mode && sp_streq(name, "<<") && rt == TY_INT &&
+    if (g_promote_mode && is_shift && rt == TY_INT &&
         repr_of(c, id).kind == RK_BOXED) {
-      buf_puts(b, "sp_poly_shl(");
+      buf_printf(b, "sp_poly_%s(", sp_streq(name, "<<") ? "shl" : "shr");
       emit_boxed(c, recv, b);
       buf_puts(b, ", ");
       emit_boxed(c, argv[0], b);

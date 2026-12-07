@@ -7094,6 +7094,13 @@ static int infer_operator_call(Compiler *c, int id, const NodeTable *nt, const c
             infer_const_int_node(nt, argv[0], &sha)))
         { *out = TY_POLY; return 1; }
     }
+    /* ...and a `>>` whose count is not a known non-negative constant: a
+       negative count shifts left (`1 >> -64` is 2**64) */
+    if (g_promote_mode && sp_streq(name, ">>")) {
+      long long sha;
+      if (!infer_const_int_node(nt, argv[0], &sha) || sha < 0)
+        { *out = TY_POLY; return 1; }
+    }
     /* `&`, `|` and `^` with an operand that may be a Bignum answer what the
        pair makes, a Bignum too (`-1 ^ a`, a read out of a boxed Array):
        typed an Integer, the answer kept the low 64 bits */

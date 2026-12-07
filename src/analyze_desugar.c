@@ -45282,8 +45282,16 @@ static int cbs_path_text(const NodeTable *nt, int p, char *buf, size_t cap, int 
    Numeric, Comparable or Object reopening serves several classes and keeps
    its run-time answer. Where the program has a String subclass, self in the
    String reopening may be an instance of it, and a bare `self.class` is
-   read off the box (bsc_subclassed); `self.class.new` still builds
-   the builtin. An Array or Hash subclass of the program's does the same. */
+   read off the box (bsc_subclassed); `self.class.new` builds the
+   builtin, as the class value's constructor does not take String's
+   arguments. An Array or Hash subclass of the program's keeps the bare
+   `self.class` too, and there `self.class.new` without a block is the
+   class value's `new`, which builds the subclass: Active Support's
+   Hash#deep_transform_keys on a HashWithIndifferentAccess collects into
+   one (bsc_new_on_class_value). */
+static int bsc_new_on_class_value(const NodeTable *nt, int call, const char *cn) {
+  return (sp_streq(cn, "Array") || sp_streq(cn, "Hash")) && nt_ref(nt, call, "block") < 0;
+}
 static int bsc_subclassed(Compiler *c, const char *cn) {
   const NodeTable *nt = c->nt;
   if (!is_string_class_name(cn) && !sp_streq(cn, "Array") && !sp_streq(cn, "Hash")) return 0;
@@ -45331,7 +45339,7 @@ static int bsc_walk(NodeTable *nt, int n, const char *cn, int keep_bare) {
       bsc_to_const(nt, n, cn);
       return 1;
     }
-    if (keep_bare && is_new_name(nm) && bsc_self_class(nt, r)) {
+    if (keep_bare && is_new_name(nm) && bsc_self_class(nt, r) && !bsc_new_on_class_value(nt, n, cn)) {
       bsc_to_const(nt, r, cn);
       changed = 1;
     }

@@ -25293,12 +25293,16 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       if (any_ext) {
         Buf eb; memset(&eb, 0, sizeof eb);
         buf_puts(&eb, "  if (obj.tag == SP_TAG_CLASS) switch ("); emit_class_value_key(c, -1, "sp_unbox_class(obj)", &eb); buf_puts(&eb, ") {\n");
+        /* (the modules, listed once: asking every class whether it is one per extending class grew as the
+           classes squared) */
+        int *mods = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1)), nmods = 0;
+        for (int m = 0; m < c->nclasses; m++) if (comp_class_is_module(c, &c->classes[m])) mods[nmods++] = m;
         for (int k = 0; k < c->nclasses; k++) {
           if (!cplan_class_extends_any(c, k)) continue;
           buf_printf(&eb, "  case %d: if (", k);
           int any = 0;
-          for (int m = 0; m < c->nclasses; m++)
-            if (comp_class_is_module(c, &c->classes[m]) && cplan_class_singleton_has_module(c, k, m)) {
+          for (int mi = 0, m; mi < nmods && (m = mods[mi], 1); mi++)
+            if (cplan_class_singleton_has_module(c, k, m)) {
               buf_printf(&eb, "%s(klass.cls_id == %d", any ? " || " : "", m);
               emit_extend_guard_cond(c, k, m, &eb);
               buf_puts(&eb, ")");
@@ -25306,6 +25310,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
             }
           buf_puts(&eb, any ? ") return 1; break;\n" : "0) return 1; break;\n");
         }
+        free(mods);
         buf_puts(&eb, "  default: break;\n  }\n");
         *isa_ext = eb.p;
         *isa_ext_at = b->len;

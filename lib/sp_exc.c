@@ -702,7 +702,10 @@ void *sp_exc_apply_staged(const char *cls, const char *msg, void *obj) {sp_Strin
   if (sp_pending_exc_flags & 1) { e->xrecv = sp_pending_exc_recv; e->has_recv = 1; }
   if (sp_pending_exc_flags & 2) { e->xkey = sp_pending_exc_key; e->has_key = 1; }
   if (sp_pending_exc_flags & 4) e->result = sp_pending_exc_val;
-  if (sp_pending_exc_flags & 8) {   /* NameError#name, staged as its text */
+  /* NameError#name, staged as its text. A program that never reads a Symbol
+     has no interner installed (sp_json_sym_intern_fn stays NULL): nothing in it
+     can ask for #name, so the name is left unset there. */
+  if ((sp_pending_exc_flags & 8) && sp_json_sym_intern_fn) {
     SP_GC_ROOT(e);
     e->xname = sp_box_sym(sp_json_sym_intern_fn(sp_pending_exc_name));   /* the program's interner */
   }
@@ -1662,7 +1665,9 @@ static void *sp_exc_recover_named(const char *cls, const char *msg) {
   }
   sp_Exception *e = sp_exc_new(cls, msg);   /* launders msg into the GC heap */
   SP_GC_ROOT(e);
-  e->xname = sp_box_sym(sp_json_sym_intern_fn(nb));   /* the program's interner, which its TU installs */
+  /* (the program's interner, which its TU installs; one with no Symbol has
+     none, and nothing there reads the name) */
+  if (sp_json_sym_intern_fn) e->xname = sp_box_sym(sp_json_sym_intern_fn(nb));
   return e;
 }
 /* CRuby's tail format "<message> (<ClassName>)", prefixed by the raising frame

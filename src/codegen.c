@@ -11911,6 +11911,11 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     for (int j = 0; j < nkw2; j++) {
       const char *kn = nt_str(nt, kwn[j], "name");
       if (!kn) continue;
+      /* an underscore name may stand twice (`_:, _: 2`): one key, read
+         and bound by its first keyword */
+      { int dup = 0;
+        for (int i = 0; i < j && !dup; i++) { const char *pn = nt_str(nt, kwn[i], "name"); dup = pn && sp_streq(pn, kn); }
+        if (dup) continue; }
       NodeKind kpk = nt_kind(nt, kwn[j]);
       int dv = (kpk == NK_OptionalKeywordParameterNode)
                  ? nt_ref(nt, kwn[j], "value") : -1;

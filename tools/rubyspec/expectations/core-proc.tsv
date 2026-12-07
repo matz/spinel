@@ -153,7 +153,7 @@ parameters_spec__021	PASS
 parameters_spec__022	PASS
 parameters_spec__023	PASS
 parameters_spec__024	PASS
-parameters_spec__025	REJECT
+parameters_spec__025	PASS
 parameters_spec__026	FAIL
 parameters_spec__027	REJECT-BYDESIGN
 parameters_spec__028	PASS

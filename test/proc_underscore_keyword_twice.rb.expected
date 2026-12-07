@@ -1,0 +1,3 @@
+[[:req, :_], [:req, :_], [:opt, :_], [:rest, :_], [:keyreq, :_], [:key, :_], [:keyrest, :_], [:block, :_]]
+[[:req, :a], [:keyreq, :_], [:key, :_]]
+2

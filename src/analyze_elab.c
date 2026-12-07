@@ -7721,11 +7721,24 @@ static int lr_body_version_of(Compiler *c, const int *par, int id, int *body, in
   *body = r->at[id] >= 0 && (r->bits[id] & LR_LATE) ? lr_body_around(c->nt, par, r->n, id) : -1;
   return *body >= 0 && lr_body_target(c, par, r->n, id, 0, cls, sg) && lr_body_def_version(c, par, r->n, id, *sg);
 }
+/* Per class, whether a class of the program has it as the class searched after it (lr_super): one with no such
+   class has no descendant. Read once by a pass that asks lr_body_self_targets of every definer and changes no
+   superclass between the asks; the caller frees it. */
+static unsigned char *lr_class_kids(Compiler *c) {
+  unsigned char *kids = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  for (int k = 0; k < c->nclasses; k++) {
+    int a = lr_super(c, k);
+    if (a >= 0 && a < c->nclasses) kids[a] = 1;
+  }
+  return kids;
+}
 /* All classes a self-receiver definer node id inside a class method of cls may
    define on: cls itself followed by every non-open descendant of cls when id is
    on self (or receiverless) directly in a class method (not inside a
-   define_method block). Returns the count placed in out[0..cap). */
-static int lr_body_self_targets(Compiler *c, const int *par, int n, int id, int cls, int *out, int cap) {
+   define_method block). Returns the count placed in out[0..cap). kids: lr_class_kids'
+   answer, where a class with no descendant is not searched for one (each definer of
+   a body read every class's chain, the definers times the classes). */
+static int lr_body_self_targets(Compiler *c, const int *par, int n, int id, int cls, int *out, int cap, const unsigned char *kids) {
   const NodeTable *nt = c->nt;
   out[0] = cls;
   if (cls < 0 || cls >= c->nclasses || comp_class_is_module(c, &c->classes[cls]) || cap < 2) return 1;
@@ -7747,6 +7760,7 @@ static int lr_body_self_targets(Compiler *c, const int *par, int n, int id, int 
      class, not on `self` (only `def self.m`, or `def m` inside `class << self`,
      targets the receiving subclass). */
   if (nt_kind(nt, id) == NK_DefNode && rv < 0 && !in_sclass) return 1;
+  if (kids && !kids[cls]) return 1;
   int ntgt = 1;
   for (int k = 0; k < c->nclasses && ntgt < cap; k++) {
     if (k == cls || comp_class_is_module(c, &c->classes[k]) || lr_chain_open(c, k)) continue;
@@ -7767,13 +7781,14 @@ static void lr_body_versions(Compiler *c) {
   int nh = 0, ch = 0;
   int *hooked = NULL;
   int *tgts = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
+  unsigned char *kids = lr_class_kids(c);
   for (int id = 0; id < r->n; id++) {
     int word = lr_body_word(nt, id), call = lr_body_call(c, id), body, cls, sg;
     char b[ELAB_FORM_NAME_CAP];
     if ((nt_kind(nt, id) != NK_DefNode && !word && call < 0) || !lr_body_version_of(c, par, id, &body, &cls, &sg)) continue;
     if (call == LR_ALIAS) continue;   /* (recorded after body mixins and unplaced vis words: lr_body_aliases) */
     const char *nm = call >= 0 ? elab_call_form_name(nt, id, 0, b, sizeof b, NULL) : word ? lr_word_name(nt, id, 0, 1) : nt_str(nt, id, "name");
-    int ntgt = (!word && call != LR_REMOVE && call != LR_UNDEF) ? lr_body_self_targets(c, par, r->n, id, cls, tgts, c->nclasses + 1) : (tgts[0] = cls, 1);
+    int ntgt = (!word && call != LR_REMOVE && call != LR_UNDEF) ? lr_body_self_targets(c, par, r->n, id, cls, tgts, c->nclasses + 1, kids) : (tgts[0] = cls, 1);
     int multi = ntgt > 1;
     ElabRec x = { c, r, .unplaced = 1, .body = body };
     /* (a definer call: each name it defines, public, as in a method body; a define_singleton_method's on the
@@ -7824,7 +7839,7 @@ static void lr_body_versions(Compiler *c) {
       }
     }
   }
-  free(tgts);
+  free(tgts); free(kids);
   for (int i = 0; i < nh; i += 3) lr_body_hook(c, par, hooked[i], hooked[i + 1], 1, hooked[i + 2]);   /* (after the walk over the defs: it adds nodes) */
   if (nh) elab_fresh(c);   /* (the hooks appended nodes: refresh the map before a later pass captures its parents) */
   free(hooked);
@@ -7858,6 +7873,7 @@ static void lr_body_aliases(Compiler *c) {
   int nbmix = 0, cbmix = 0;
   LrBodyMix *bmix = NULL;
   int *tgts = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
+  unsigned char *kids = lr_class_kids(c);
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (id >= r->n || !(r->bits[id] & LR_LATE)) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -7868,7 +7884,7 @@ static void lr_body_aliases(Compiler *c) {
       lr_call_side(c, par, r->n, id, -1, &mcls, &msg);
       if (mcls < LR_MAIN) continue;
       if (is_extend_name(nm)) msg = 1;
-      ntgt = lr_body_self_targets(c, par, r->n, id, mcls, tgts, c->nclasses + 1);
+      ntgt = lr_body_self_targets(c, par, r->n, id, mcls, tgts, c->nclasses + 1, kids);
     } else if (nt_is_const_ref_kind(nt_kind(nt, rv))) {
       mcls = lr_body_const(c, rv, -1, 0);
       if (mcls < 0) mcls = const_node_class_index(c, rv);
@@ -7892,7 +7908,7 @@ static void lr_body_aliases(Compiler *c) {
       }
     }
   }
-  free(tgts);
+  free(tgts); free(kids);
   for (int i = 0; i < nal; i++)
     al[i].fixed = lr_body_alias_target_fixed(c, al[i].cls, al[i].sg, al[i].body, al[i].target, al, nal, bmix, nbmix, &al[i].vis);
   int al_absent = 0;

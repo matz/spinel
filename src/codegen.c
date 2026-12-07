@@ -19450,8 +19450,11 @@ static void emit_user_aset_dispatch(Compiler *c, Buf *b) {
        under a condition, takes the block slot after the value, as its
        signature declares it (emit_method_signature): no block here) */
     int blk_slot = m->blk_param && m->blk_param[0] && !m->yields;
-    buf_printf(b, "        *handled = TRUE; (void)%s(%s(sp_%s *)a.v.p, %s, %s%s);\n      }\n",
-               mc_method(c, m), c->classes[defcls].is_value_type ? "*" : "", dcn, a0, a1, blk_slot ? ", NULL" : "");
+    if (repr_self_boxed(c, mi))
+      buf_printf(b, "        *handled = TRUE; (void)%s(a, %s, %s%s);\n      }\n", mc_method(c, m), a0, a1, blk_slot ? ", NULL" : "");
+    else
+      buf_printf(b, "        *handled = TRUE; (void)%s(%s(sp_%s *)a.v.p, %s, %s%s);\n      }\n",
+                 mc_method(c, m), c->classes[defcls].is_value_type ? "*" : "", dcn, a0, a1, blk_slot ? ", NULL" : "");
     buf_puts(b, "      break;\n");
   }
   buf_puts(b, "    default: break;\n  }\n}\n");

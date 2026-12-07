@@ -35,3 +35,24 @@ class CustomReq
 end
 
 puts CustomReq.new.require("ok")
+
+class PathLike
+  def to_path
+    "send_require_search_lib"
+  end
+  def to_s
+    "no_such_to_s_path"
+  end
+end
+
+p send(:require_relative, PathLike.new)
+
+class EvalReqHost
+  class_eval <<~'RUBY', '/no_such_eval_dir/virtual.rb', 1
+    begin
+      send(:require_relative, "send_require_search_lib")
+    rescue LoadError
+      puts "eval_explicit_file_dir"
+    end
+  RUBY
+end

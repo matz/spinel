@@ -1870,6 +1870,10 @@ typedef struct {
     /* a parsed program node's base: the nearest def, class or module it is in
        (itself, for one of those), or -1 at the top level (comp_node_pbases) */
     int *pbase; int pbase_n;
+    /* the base a parsed node's tag counts in: pbase's, and in a required
+       file's tree (which node 0's does not reach) its def, class or module,
+       else the file's root (comp_node_pbases) */
+    int *tbase;
     char **pbase_keys; int *pbase_key_cnt; int pbase_key_slots, pbase_key_n;   /* key -> times seen */
   } ntag;
   /* every String slot is the shared handle (#6765); the share classes

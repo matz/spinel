@@ -118,6 +118,7 @@ static void comp_ver_grow(unsigned long **ver, int *cap, int need) {
 }
 
 static void comp_node_ords(Compiler *c);
+static void comp_node_pbases_walk(Compiler *c, int *stack, int sp, int *capp, int **stackp, int froot);
 
 AutoloadRegistration *comp_autoloads(const Compiler *c, int node, int *count) {
   *count = 0;
@@ -237,8 +238,9 @@ Compiler *comp_new(const NodeTable *nt) {
    among the nodes of its base, the builtin method it sits in, so an edit to
    one builtin method renames nothing outside it. A program node counts the
    same way within the def, class or module it is in (comp_node_pbases), so
-   an edit to one method renames nothing in another; only a node outside
-   every def and class is numbered among the program's such nodes. A node a
+   an edit to one method renames nothing in another; a node outside every
+   def and class counts within its file (the entry's among the program's
+   such nodes, a required file's within the file's root). A node a
    rewrite appends is named after its origin instead (appended_tag). */
 static void bi_base_reserve(Compiler *c, int b) {
   if (b < c->ntag.bi_base_cap) return;
@@ -305,17 +307,59 @@ void comp_node_pbases(Compiler *c) {
   const NodeTable *nt = c->nt;
   int n = nt->count;
   c->ntag.pbase = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+  c->ntag.tbase = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
   /* -2 until walked: a top-level node's -1 then also says it was */
-  for (int i = 0; i < n; i++) c->ntag.pbase[i] = -2;
+  for (int i = 0; i < n; i++) c->ntag.tbase[i] = -2;
   c->ntag.pbase_n = n;
-  if (n <= 0) return;
+  if (n <= 0) { c->ntag.pbase[0] = c->ntag.tbase[0] = -1; return; }
   int cap = n * 2;
   int *stack = sp_xmalloc(sizeof(int) * (size_t)cap);
-  int sp = 0;
-  stack[sp++] = 0; stack[sp++] = -1;   /* node, base */
+  /* the tree from node 0 first (the entry file), then each other file's from
+     its root (nt_root): a required file's tree hangs off no node of another,
+     so its nodes were all numbered among the program's top-level ones and an
+     edit to one file renamed every block local of every file after it. A
+     required file's root is a base of its own (`f<file number>`), so its
+     top-level nodes count within it; a def or class directly in it is keyed
+     as one at the entry's top level is, without the file's key. pbase, which
+     the analysis reads, keeps what the walk from node 0 alone gives (-1 for
+     the other files' nodes); tbase is the base the tags count in. */
+  int nf = nt->nfile_roots, reached0 = 0;
+  for (int f = 0; f < (nf > 0 ? nf : 1); f++) {
+    int r = f == 0 ? 0 : nt_root(nt, f);
+    if (r < 0 || r >= n || c->ntag.tbase[r] != -2) continue;
+    int sp = 0, root_base = -1;
+    if (f > 0) {
+      char key[32];
+      snprintf(key, sizeof key, "f%d", f);
+      int dup = pbase_key_count(c, key);
+      char root[32];
+      snprintf(root, sizeof root, "%s", key);
+      while (dup) { snprintf(key, sizeof key, "%s_d%d", root, dup++); if (!pbase_key_count(c, key)) break; }
+      bi_base_reserve(c, r);
+      c->ntag.bi_base_key[r] = sp_xstrdup(key);
+      root_base = r;
+    }
+    stack[sp++] = r; stack[sp++] = root_base;   /* node, base */
+    comp_node_pbases_walk(c, stack, sp, &cap, &stack, root_base);
+    if (f == 0) {
+      reached0 = 1;
+      for (int i = 0; i < n; i++) c->ntag.pbase[i] = c->ntag.tbase[i] == -2 ? -1 : c->ntag.tbase[i];
+    }
+  }
+  if (!reached0) for (int i = 0; i < n; i++) c->ntag.pbase[i] = -1;
+  free(stack);
+  for (int i = 0; i < n; i++) if (c->ntag.tbase[i] == -2) c->ntag.tbase[i] = -1;   /* not reached: no base */
+}
+
+/* The walk of comp_node_pbases from the nodes on its stack: each node's base
+   into tbase, each def and class a base keyed under its own (a file root,
+   `froot`, lends no key). */
+static void comp_node_pbases_walk(Compiler *c, int *stack, int sp, int *capp, int **stackp, int froot) {
+  const NodeTable *nt = c->nt;
+  int n = nt->count, cap = *capp;
   while (sp > 0) {
     int base = stack[--sp], k = stack[--sp];
-    if (k < 0 || k >= n || c->ntag.pbase[k] != -2) continue;
+    if (k < 0 || k >= n || c->ntag.tbase[k] != -2) continue;
     NodeKind kk = nt_kind(nt, k);
     int is_def = kk == NK_DefNode;
     int is_cls = nt_is_module_body_kind(kk);
@@ -325,7 +369,7 @@ void comp_node_pbases(Compiler *c) {
          starts with a digit, and the length tells an `x3f` spelled for one
          byte from three, so no two definitions spell one key */
       char key[128]; size_t o = 0;
-      if (base >= 0 && c->ntag.bi_base_key[base]) o = (size_t)snprintf(key, 64, "%s_", c->ntag.bi_base_key[base]);
+      if (base >= 0 && base != froot && c->ntag.bi_base_key[base]) o = (size_t)snprintf(key, 64, "%s_", c->ntag.bi_base_key[base]);
       if (o > 63) o = 63;
       const char *nm = NULL;
       if (is_def) {
@@ -364,13 +408,14 @@ void comp_node_pbases(Compiler *c) {
       c->ntag.bi_base_key[k] = sp_xstrdup(key);
       base = k;
     }
-    c->ntag.pbase[k] = base;
+    c->ntag.tbase[k] = base;
     /* a child two nodes share is pushed by each */
     int nr = nt_num_refs(nt, k), na = nt_num_arrs(nt, k), need = nr;
     for (int i = 0; i < na; i++) { int cnt = 0; nt_arr_at(nt, k, i, &cnt); need += cnt; }
     if (sp + need * 2 > cap) {
       while (sp + need * 2 > cap) cap *= 2;
       stack = sp_xrealloc(stack, sizeof(int) * (size_t)cap);
+      *stackp = stack; *capp = cap;
     }
     for (int i = nr - 1; i >= 0; i--) { int r = nt_ref_at(nt, k, i); if (r >= 0 && r < n) { stack[sp++] = r; stack[sp++] = base; } }
     for (int i = na - 1; i >= 0; i--) {
@@ -378,8 +423,6 @@ void comp_node_pbases(Compiler *c) {
       for (int j = cnt - 1; j >= 0; j--) if (ids[j] >= 0 && ids[j] < n) { stack[sp++] = ids[j]; stack[sp++] = base; }
     }
   }
-  free(stack);
-  for (int i = 0; i < n; i++) if (c->ntag.pbase[i] == -2) c->ntag.pbase[i] = -1;   /* not reached: no base */
 }
 
 static void comp_node_base_key(Compiler *c, int b) {
@@ -410,7 +453,7 @@ static void comp_node_base_key(Compiler *c, int b) {
 static int comp_node_base(Compiler *c, int k) {
   const NodeTable *nt = c->nt;
   int b = (int)nt_int(nt, k, "node_bi", 0) - 1;
-  if (b < 0 && k < c->ntag.pbase_n) b = c->ntag.pbase[k];
+  if (b < 0 && k < c->ntag.pbase_n) b = c->ntag.tbase[k];
   return b >= 0 && b < nt->count ? b : -1;
 }
 
@@ -780,7 +823,7 @@ void comp_free(Compiler *c) {
   free(c->node_elide_setjmp);
   free(c->cls_fact); cls_pool_free(c->cls_pool, c->ncls_pool); free(c->cls_bk_sub); free(c->cls_bk_sub_ok); cplan_send_owners_free(c); cplan_root_ahead_free(c); cplan_memo_free(c); attr_call_index_free(c); ivar_walk_memo_free(c); slot_write_index_free(c);
   free(c->send_param_memo);
-  free(c->ntag.ord); free(c->ntag.base); free(c->ntag.pbase);
+  free(c->ntag.ord); free(c->ntag.base); free(c->ntag.pbase); free(c->ntag.tbase);
   for (int k = 0; k < c->ntag.tag_cap; k++) if (c->ntag.tag[k] && *c->ntag.tag[k]) free(c->ntag.tag[k]);
   free(c->ntag.tag);
   free_str_vec(c->ntag.pbase_keys, c->ntag.pbase_key_slots); free(c->ntag.pbase_key_cnt);

@@ -6764,6 +6764,11 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
       if (dm >= 0) {
         TyKind rrt = (TyKind)c->scopes[dm].ret;
         TyKind drt = ty_is_hash(rrt) ? rrt : TY_SYM_POLY_HASH;
+        /* a #deconstruct_keys that answers no Hash at all (a String, an
+           Integer, nil): CRuby's TypeError once it has answered */
+        int not_hash = !ty_is_hash(rrt) && rrt != TY_POLY && rrt != TY_UNKNOWN &&
+                       repr_of_ret(c, &c->scopes[dm]).as_ty != TY_POLY;
+        if (not_hash) rrt = TY_UNKNOWN;   /* (guarded as a container answer is) */
         const char *dcn = c->classes[ddef].c_name;
         arm_t = ++g_tmp;
         emit_indent(b, indent + 1); emit_ctype(c, drt, b);
@@ -6776,7 +6781,10 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
         Buf dkc; memset(&dkc, 0, sizeof dkc);
         if (isv) buf_printf(&dkc, "sp_%s_deconstruct_keys(_t%d, %s)", dcn, t, kab2.p ? kab2.p : "sp_box_nil()");
         else     buf_printf(&dkc, "sp_%s_deconstruct_keys((sp_%s *)_t%d, %s)", dcn, dcn, t, kab2.p ? kab2.p : "sp_box_nil()");
-        if (repr_of_ret(c, &c->scopes[dm]).as_ty == TY_POLY && drt != TY_POLY) emit_unbox_text(c, drt, dkc.p, b);
+        if (not_hash)
+          buf_printf(b, "({ (void)(%s); sp_raise_cls(\"TypeError\", \"deconstruct_keys must return Hash\"); (%s)0; })",
+                     dkc.p, c_type_name(drt));
+        else if (repr_of_ret(c, &c->scopes[dm]).as_ty == TY_POLY && drt != TY_POLY) emit_unbox_text(c, drt, dkc.p, b);
         else buf_puts(b, dkc.p);
         free(dkc.p);
         emit_obj_deconstruct_close(c, pt, rrt, b);

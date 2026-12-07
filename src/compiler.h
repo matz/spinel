@@ -2328,6 +2328,7 @@ void comp_stamp_new_nodes(Compiler *c, int base, int sc, int cbody);
 void comp_stamp_nodes_from(Compiler *c, int base, int ref_id);
 void comp_node_pbases(Compiler *c);   /* the parsed program nodes' bases (comp_new) */
 const char *comp_node_tag(Compiler *c, int id);
+void comp_node_tag_check(Compiler *c);   /* SPINEL_TAG_CHECK=1: no two nodes share a tag */
 void comp_name_locals(Compiler *c, int from);
 int comp_import_subtree(Compiler *c, const NodeTable *src, int root);   /* nt_import_subtree, then the locals named */   /* the locals of nodes from `from` on, named by their scope (a slot) */
 int comp_import_subtree_from(Compiler *c, const NodeTable *src, int root, int from, char how, int a);   /* ...the root given its origin first */

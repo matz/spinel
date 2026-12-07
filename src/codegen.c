@@ -28228,6 +28228,7 @@ char *codegen_program(const NodeTable *nt) {
   if (g_plan_check) ucall_report(c);
   sp_timing_end(tcg, "cg_finish", "");
   cg_slow_report(c);
+  if (getenv("SPINEL_TAG_CHECK")) comp_node_tag_check(c);
   comp_free(c);
   if (types_out && !g_opt_emit_types_keep_c) return sp_xstrdup("");
   return b.p;

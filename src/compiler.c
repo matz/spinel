@@ -632,6 +632,43 @@ const char *comp_node_tag(Compiler *c, int id) {
   return t;
 }
 
+/* SPINEL_TAG_CHECK=1: are the tags distinct? Every name the compiler
+   invents from a node (a block's local, a temporary of a desugar pass) is
+   unique in its scope because no two nodes share a tag; a name a pass
+   reads back by its spelling would then name another node's value. Each
+   parsed node's tag and each appended node's named so far (after the C is
+   made, every one a name was made from), one set: the count of each kind
+   and of the tags given twice, the first few spelled, on stderr. */
+void comp_node_tag_check(Compiler *c) {
+  int np = c->ntag.ord_parsed, na = 0;
+  for (int i = 0; i < c->ntag.tag_cap; i++) if (c->ntag.tag[i] && *c->ntag.tag[i]) na++;
+  int slots = 1024;
+  while (slots < (np + na) * 2) slots *= 2;
+  char **set = sp_xcalloc((size_t)slots, sizeof(char *));
+  int *who = sp_xcalloc((size_t)slots, sizeof(int));
+  int dups = 0;
+  for (int pass = 0; pass < 2; pass++) {
+    int n = pass ? c->ntag.tag_cap : np;
+    for (int i = 0; i < n; i++) {
+      char t[64];
+      const char *tag;
+      if (pass) { tag = c->ntag.tag[i]; if (!tag || !*tag) continue; }
+      else { parsed_tag(c, i, t, sizeof t); tag = t; }
+      int id = pass ? c->ntag.ord_parsed + i : i;
+      unsigned j = sp_strhash(tag) & (unsigned)(slots - 1);
+      while (set[j] && strcmp(set[j], tag)) j = (j + 1) & (unsigned)(slots - 1);
+      if (set[j]) {
+        if (dups++ < 10) fprintf(stderr, "spinel-tag-check: tag %s of node %d and of node %d\n", tag, who[j], id);
+        continue;
+      }
+      set[j] = sp_xstrdup(tag); who[j] = id;
+    }
+  }
+  fprintf(stderr, "spinel-tag-check: parsed=%d appended=%d duplicates=%d\n", np, na, dups);
+  for (int j = 0; j < slots; j++) free(set[j]);
+  free(set); free(who);
+}
+
 /* Resize the per-node arrays after the node table grew (e.g. an AST subtree
    was cloned). New entries default to TY_UNKNOWN / scope 0. */
 void comp_grow_node_arrays(Compiler *c) {

@@ -7188,7 +7188,12 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
             yt_repr = repr_of(c, up.parent);
         }
         TyKind yt = yt_repr.as_ty;
-        if (yt_repr.kind == RK_BOXED || ty_is_nil_void_or_unknown(yt)) buf_puts(b, "sp_box_nil())");
+        /* (a yield that can answer nil is read as its oint, as the block's
+           value is where a block reaches it) */
+        if (yt_repr.kind != RK_BOXED && oint_kind(yt) && node_is_oint(c, id)) {
+          buf_puts(b, oint_nil(yt)); buf_puts(b, ")");
+        }
+        else if (yt_repr.kind == RK_BOXED || ty_is_nil_void_or_unknown(yt)) buf_puts(b, "sp_box_nil())");
         else if (yt == TY_INT) buf_puts(b, "(sp_int)0)");
         else { buf_puts(b, default_value_from_compiler(c, yt)); buf_puts(b, ")"); } }
       return;

@@ -5643,8 +5643,7 @@ static sp_RbVal sp_poly_round_n(sp_RbVal v, sp_int n) {
     double x = v.v.f;
     /* the typed Float#round(n)'s own rounding, which corrects a tie the
        scaled product fell short of (1.005 * 100 is 100.49999999999999) */
-    if (n > 0) { double r = sp_float_prec_op(x, n, SP_PREC_ROUND);
-      return sp_box_float((x != 0.0 && r == 0.0) ? 0.0 : r); }  /* +0.0 normalize (#3235) */
+    if (n > 0) return sp_box_float(sp_float_prec_op(x, n, SP_PREC_ROUND));
     sp_poly_flo_domain_ck(x);
     double f = pow(10, (double)(-n));
     return isinf(f) ? sp_box_int(0) : sp_box_f_to_int(round(x / f) * f);
@@ -12970,12 +12969,10 @@ static sp_RbVal sp_poly_round_half(sp_RbVal v, sp_int n, sp_RbVal mode) {
   }
   if (v.tag != SP_TAG_FLT) return sp_poly_round_n(v, n);
   double x = v.v.f;
-  if (n > 0) {
-    double f = pow(10, (double)n);
-    if (isinf(f)) return sp_box_float(x);
-    double r = sp_round_half_c(x * f, md) / f;
-    return sp_box_float((x != 0.0 && r == 0.0) ? 0.0 : r);   /* +0.0 normalize */
-  }
+  /* the typed Float#round(n, half:)'s own rounding: the tie read off the
+     value rather than off the scaled product, exact past DBL_DIG digits */
+  if (n > 0) return sp_box_float(sp_float_prec_op(x, n, md == 0 ? SP_PREC_HALF_EVEN
+                                                    : md == 2 ? SP_PREC_HALF_DOWN : SP_PREC_ROUND));
   sp_poly_flo_domain_ck(x);
   double f = pow(10, (double)(-n));
   /* sp_box_f_to_int, not sp_float_fit_i: the keyword-less sp_poly_round_n

@@ -11011,17 +11011,11 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
                       " double _f = pow(10, (double)(-_t%d)); sp_box_int(isinf(_f) ? 0 : sp_float_fit_i(%s(_t%d / _f) * _f)); }); })",
                    tv, tv, tv, tn, cfn, tv);
       }
-      else if (ndig > 0 && sp_streq(name, "round")) {
-        /* CRuby normalizes a nonzero value that rounds to zero to +0.0
-           (a genuine -0.0 input keeps its sign) (#3235). */
-        int tx = ++g_tmp;
-        /* the tie-break mode applies here too: this branch hard-coded the
-           default rounding, so `half:` was silently ignored (#3647) */
-        buf_printf(b, "({ double _t%d = (%s);"
-                      " double _r = sp_float_prec_op(_t%d, %d, %s);"
-                      " (_t%d != 0.0 && _r == 0.0) ? 0.0 : _r; })",
-                   tx, r, tx, ndig, precop, tx);
-      }
+      /* round takes the tie-break mode as the others do (#3647). A nonzero
+         value that rounds to zero is +0.0 where CRuby's underflow guard
+         answers it and keeps its sign where the arithmetic does: -0.0001
+         rounds to 0.0 at 2 digits but -0.001 to -0.0 (#3235). The helper
+         decides both. */
       else if (ndig > 0)
         buf_printf(b, "sp_float_prec_op((%s), %d, %s)", r, ndig, precop);
       else if (ndig < 0) {  /* round to a power of ten left of the decimal -> Integer */

@@ -12206,10 +12206,19 @@ int cmethod_needs_specialization_kept(Compiler *c, int mi, int ci, int def_cls, 
   key.c = c; key.index = comp_scope_index_gen(); key.edit = c->scope_edit_gen; key.shape = comp_class_shape_gen();
   key.mixin = c->mixin_gen; key.table = comp_table_gen; key.nclasses = c->nclasses; key.nscopes = c->nscopes;
   key.nnodes = c->nt->count;
-  if (!g_cmk.ivar || memcmp(&key, &g_cmk.key, sizeof key) != 0) { cmk_clear(c); g_cmk.key = key; }
+  static int sn_kept;
+  if (!g_cmk.ivar || memcmp(&key, &g_cmk.key, sizeof key) != 0) { cmk_clear(c); g_cmk.key = key; sn_kept = 0; }
+  /* (the chains of each scope's nodes are kept with the key, which moves with any node or scope: the asks scanned
+     the whole table for each class method's body) */
+  int sn_own = !g_sn.on;
+  if (sn_own) {
+    if (!sn_kept) { g_sn.upto = 0; g_sn.ns = 0; sn_kept = 1; }
+    g_sn.on = 1;
+  }
   g_cmk.on = 1; g_cmk.taint = 0; g_cmk.nvis = 0;
   int r = cmethod_needs_specialization_d(c, mi, ci, def_cls, has_new, 0);
   g_cmk.on = 0;
+  if (sn_own) g_sn.on = 0;
   if (!g_cmk.taint) return r;
   cmk_clear(c);
   return cmethod_needs_specialization(c, mi, ci, def_cls, has_new);

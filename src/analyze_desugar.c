@@ -21435,21 +21435,21 @@ static int cdef_builtin_class(const Compiler *c, int id) {
    far in cdef_walk's order (a reopening under one after it finds the class
    there either way); reset by desugar_conditional_defs */
 static char **cdef_opens;
-static int cdef_nopens;
-static int cdef_opened_before(const char *path) {
-  for (int i = 0; i < cdef_nopens; i++) if (sp_streq(cdef_opens[i], path)) return 1;
-  return 0;
-}
+static int cdef_nopens, cdef_copens;
+static ANameHash cdef_opens_set;   /* (the paths as a hashed set: a list scanned per class header grew as the headers squared) */
+static int cdef_opened_before(const char *path) { return anh_has(&cdef_opens_set, path); }
 static void cdef_note_open(const char *path) {
   if (cdef_opened_before(path)) return;
-  cdef_opens = sp_xrealloc(cdef_opens,
-                           sizeof(char *) * (size_t)(cdef_nopens + 1));
-  cdef_opens[cdef_nopens++] = sp_xstrdup(path);
+  SP_VEC_ENSURE(cdef_opens, cdef_copens, cdef_nopens + 1, 64);
+  cdef_opens[cdef_nopens] = sp_xstrdup(path);
+  anh_add(&cdef_opens_set, cdef_opens[cdef_nopens++]);
 }
 static void cdef_opens_free(void) {
+  anh_free(&cdef_opens_set);
+  memset(&cdef_opens_set, 0, sizeof cdef_opens_set);
   for (int i = 0; i < cdef_nopens; i++) free(cdef_opens[i]);
   free(cdef_opens);
-  cdef_opens = NULL; cdef_nopens = 0;
+  cdef_opens = NULL; cdef_nopens = cdef_copens = 0;
 }
 /* The steps of cdef_walk, queued in the order the walk takes them: walk a
    node with its CondDef, add one (cdef_add), or free the path buffer a

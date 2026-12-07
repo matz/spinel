@@ -1628,7 +1628,7 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         if (it >= 0 && ot == TY_UNKNOWN && g_infer_optimistic) { *out = TY_UNKNOWN; return 1; }
         if (it >= 0 && (ot == TY_INT || ot == TY_POLY)) {
           *out = comp_iob_ty_is_float(it) ? TY_FLOAT
-               : comp_iob_ty_is_64(it) ? TY_POLY : TY_INT;
+               : comp_iob_ty_reads_boxed(it) ? TY_POLY : TY_INT;
           return 1;
         }
       }

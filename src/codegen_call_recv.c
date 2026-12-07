@@ -13158,7 +13158,7 @@ static int emit_native_binding_call(Compiler *c, int id, int cid, const char *na
       (repr_of(c, argv[1]).as_ty == TY_INT || repr_of(c, argv[1]).as_ty == TY_POLY)) {
     int it = comp_iob_sym_type(nt_str(nt, argv[0], "value"));
     if (it >= 0 && sp_streq(name, "get_value") && argc == 2) {
-      if (comp_iob_ty_is_64(it)) {
+      if (comp_iob_ty_reads_boxed(it)) {
         buf_puts(b, "sp_IOBuffer_get_x(");
         emit_expr(c, recv, b);
         buf_printf(b, ", %d, ", it);

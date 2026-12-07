@@ -9385,8 +9385,9 @@ static int hc_iob_binding(Compiler *c, int id, TyKind t, const char *nm, int arg
   return comp_native_method_find(c, cid, nm, argc, 0) >= 0 && call_target(c, id, cid, nm, CT_METHODS, NULL) < 0;
 }
 /* `buf.get_value(:U8, i)`: a read emit_native_binding_call lowers inline --
-   a literal type symbol of 32 bits or fewer, or a float (the 64-bit
-   integers read boxed) -- at an Integer offset */
+   a literal type symbol whose read is a machine word, or a float (an
+   unsigned 64-bit integer reads boxed: comp_iob_ty_reads_boxed) -- at an
+   Integer offset */
 int hc_iob_read(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
@@ -9396,7 +9397,7 @@ int hc_iob_read(Compiler *c, int id) {
       nt_kind(nt, av[0]) != NK_SymbolNode || !hc_iob_binding(c, id, comp_ntype(c, recv), nm, 2))
     return 0;
   int it = comp_iob_sym_type(nt_str(nt, av[0], "value"));
-  return it >= 0 && !comp_iob_ty_is_64(it) && (comp_ntype(c, av[1]) == TY_INT || hc_promoted_int(c, av[1]));
+  return it >= 0 && !comp_iob_ty_reads_boxed(it) && (comp_ntype(c, av[1]) == TY_INT || hc_promoted_int(c, av[1]));
 }
 /* `buf.set_value(:U8, i, v)`: a write emit_native_binding_call lowers
    inline -- a literal type symbol at an Integer offset, with an Integer

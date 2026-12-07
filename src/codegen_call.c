@@ -3970,6 +3970,19 @@ static void emit_rat_kernel_arg(Compiler *c, int node, Buf *b) {
   }
   emit_rat_coerce(c, node, b);
 }
+/* The Integer operand of a Rational's arithmetic (`+ - * / quo div`, and
+   their op-writes): as emit_rat_coerce, but an Integer that can be nil (an
+   ivar an allocate may leave unset) is the TypeError CRuby's coerce raises
+   at run time, not a store the program is refused for. */
+void emit_rat_arith_operand(Compiler *c, int node, Buf *b) {
+  if (repr_of(c, node).as_ty == TY_INT && repr_opt_kind(c, node) == TY_INT && node_may_be_nil(c, node)) {
+    int t = ++g_tmp;
+    buf_printf(b, "({ sp_oint _t%d = ", t); emit_oint_expr(c, node, TY_INT, b);
+    buf_printf(b, "; if (_t%d.nil) sp_raise_cls(\"TypeError\", \"nil can't be coerced into Rational\"); sp_rational_new(_t%d.v, 1); })", t, t);
+    return;
+  }
+  emit_rat_coerce(c, node, b);
+}
 void emit_rat_coerce(Compiler *c, int node, Buf *b) {
   if (repr_of(c, node).as_ty == TY_RATIONAL) { emit_expr(c, node, b); return; }
   if (repr_of(c, node).as_ty == TY_FLOAT) {

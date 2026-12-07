@@ -31658,6 +31658,7 @@ static int ivs_subtree_reads(const NodeTable *nt, int n, const char *ivn, int de
    writes it, or a call to one of the class's own methods (`reset`) whose
    own body writes it before reading it. */
 static int ivs_body_writes(Compiler *c, int k, int defcls, int body, const char *ivn, int depth);
+static int iai_written(Compiler *c, int k, const char *ivn);
 static int ivs_stmt_writes(Compiler *c, int k, int defcls, int w, const char *ivn, int depth) {
   const NodeTable *nt = c->nt;
   /* `def initialize = (@v = 7; ...)`: the parenthesized sequence, in order */
@@ -31670,7 +31671,7 @@ static int ivs_stmt_writes(Compiler *c, int k, int defcls, int w, const char *iv
   /* a `super` statement runs the parent's initialize, every path of it */
   if ((nt_is_super_kind(nt_kind(nt, w))) &&
       defcls >= 0 && c->classes[defcls].parent >= 0 && c->classes[defcls].parent != defcls &&
-      ivar_assigned_in_initialize(c, c->classes[defcls].parent, ivn)) return 1;
+      iai_written(c, c->classes[defcls].parent, ivn)) return 1;
   if (nt_kind(nt, w) == NK_MultiWriteNode) {
     int ln = 0; const int *ls = nt_arr(nt, w, "lefts", &ln);
     for (int j = 0; j < ln; j++)
@@ -31713,7 +31714,343 @@ static struct { int k; char *ivn; int v; } *iai_memo = NULL;
 static int iai_cap = 0, iai_used = 0, iai_ncls = -1, iai_nsc = -1;
 static const Compiler *iai_owner = NULL;
 
+/* The calls of Class#allocate that may make an object past its initialize:
+   `K.allocate` (own: K), a bare or `self.allocate` in a class method (below:
+   that class and those under it), or one on a Class value, whose class facts
+   hold the Class objects of `own` (any class when the value is typed a Class
+   and the facts do not bound it). A call on another receiver is no
+   Class#allocate, and a class whose own `def self.allocate` the program
+   writes is left out in allocated_without. A `super` in a class's own
+   `def self.allocate` that reaches Class#allocate (allocate_super_reaches_class)
+   is a site too (`super`: below is that class, and its own allocate is no
+   exclusion). `via`/`via_def`: the name and the def of the instance method
+   a `self.class.allocate` is in. `next` is the statement after
+   `o = allocate` that calls a method on o, or -1; `stmts` is the
+   Statements node holding both, with `next` at index `at`. */
+typedef struct { int node, next, below, any, super; unsigned char *own; const char *via; int via_def; int stmts, at; } AllocSite;
+static AllocSite *g_alloc_sites = NULL;
+static int g_nalloc_sites = 0;
+/* the program can run a def under another name or on another class than
+   lookup finds (an alias or a method object: a Symbol or String naming
+   the via, or instance_method, bind, bind_call or super_method) */
+static unsigned char g_alloc_via_loose;
+/* 1 when the program defines instance_variable_set, or names it in a Symbol
+   or String (alias, alias_method, define_method): a run of it after an
+   allocate then sets nothing the proof can credit (alloc_run_writes) */
+static unsigned char g_alloc_ivset_own;
+static const char *alloc_via_names[64];
+static int alloc_nvia_names;
+/* Is r `self.class` (or a bare `class` call), with no arguments or block? */
+static int alloc_recv_self_class(const NodeTable *nt, int r) {
+  if (nt_kind(nt, r) != NK_CallNode || nt_ref(nt, r, "block") >= 0) return 0;
+  const char *rn = nt_str(nt, r, "name");
+  int rr = nt_ref(nt, r, "receiver"), ra = 0;
+  nt_call_args(nt, r, &ra);
+  return rn && sp_streq(rn, "class") && ra == 0 && (rr < 0 || nt_kind(nt, rr) == NK_SelfNode);
+}
+static void alloc_sites_build(Compiler *c) {
+  static const Compiler *owner = NULL;
+  static const NodeTable *mnt = NULL;
+  static const int *mfact = NULL;
+  static int mn = -1, mcount = -1, mfactn = -1;
+  const NodeTable *nt = c->nt;
+  if (owner == c && mnt == nt && mn == c->nclasses && mfact == c->cls_fact && mcount == nt->count &&
+      mfactn == c->cls_fact_n) return;
+  owner = c; mnt = nt; mn = c->nclasses; mfact = c->cls_fact; mcount = nt->count; mfactn = c->cls_fact_n;
+  g_alloc_via_loose = 0; g_alloc_ivset_own = 0; alloc_nvia_names = 0;
+  for (int i = 0; i < g_nalloc_sites; i++) free(g_alloc_sites[i].own);
+  free(g_alloc_sites); g_alloc_sites = NULL; g_nalloc_sites = 0;
+  int cap = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, u) {
+    const char *nm = nt_str(nt, u, "name");
+    int an = 0;
+    if (!nm || !sp_streq(nm, "allocate")) continue;
+    nt_call_args(nt, u, &an);
+    if (an != 0) continue;
+    AllocSite st = { u, -1, -1, 0, 0, NULL, NULL, -1, -1, 0 };
+    int r = nt_ref(nt, u, "receiver");
+    if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
+      Scope *sc = comp_scope_of(c, u);
+      if (!sc || !sc->is_cmethod || sc->class_id < 0 || sc->class_id >= mn) continue;
+      st.below = sc->class_id;
+    } else if (alloc_recv_self_class(nt, r)) {
+      /* `self.class.allocate` in an instance method: that class or one under
+         it whose method of the name is this one (via) */
+      Scope *sc = comp_scope_of(c, u);
+      if (!sc || sc->is_cmethod || sc->class_id < 0 || sc->class_id >= mn || !sc->name) continue;
+      st.below = sc->class_id;
+      st.via = comp_scope_user_name(sc);
+      st.via_def = sc->def_node;
+    } else if (class_reopen_cmethod(c, u, r, "allocate") >= 0) {
+      continue;   /* the program's own Class#allocate */
+    } else {
+      int rc = nt_is_const_ref_kind(nt_kind(nt, r)) ? const_node_class_index(c, r) : -1;
+      const ClsSet *cs = rc >= 0 ? NULL : cls_fact_node(c, r);
+      if (rc >= 0) {
+        if (rc >= mn) continue;
+        st.own = sp_xcalloc((size_t)mn, 1);
+        st.own[rc] = 1;
+      } else if (!cs || cs->all) {
+        if (infer_type(c, r) != TY_CLASS) continue;
+        st.any = 1;
+      } else {
+        /* a set holds class k's Class object as member k + cls_fact_ncls */
+        int nf = c->cls_fact_ncls, hit = 0;
+        st.own = sp_xcalloc((size_t)(mn > 0 ? mn : 1), 1);
+        for (int j = cls_set_next(cs, nf - 1); j >= nf && j - nf < mn && j - nf < nf; j = cls_set_next(cs, j)) {
+          st.own[j - nf] = 1;
+          hit = 1;
+        }
+        if (!hit) { free(st.own); continue; }
+      }
+    }
+    if (g_nalloc_sites == cap) { cap = cap ? cap * 2 : 16; g_alloc_sites = sp_xrealloc(g_alloc_sites, sizeof *g_alloc_sites * (size_t)cap); }
+    g_alloc_sites[g_nalloc_sites++] = st;
+  }
+  /* `def self.allocate = super()` whose super reaches Class#allocate: an
+     object of that class or of one under it (the method is copied for each) */
+  static const NodeKind sk[] = { NK_SuperNode, NK_ForwardingSuperNode };
+  for (int q = 0; q < 2; q++) NT_FOREACH_KIND(nt, sk[q], u) {
+    if (!allocate_super_reaches_class(c, u)) continue;
+    Scope *sc = comp_scope_of(c, u);
+    if (!sc || sc->class_id < 0 || sc->class_id >= mn) continue;
+    AllocSite st = { u, -1, sc->class_id, 0, 1, NULL, NULL, -1, -1, 0 };
+    if (g_nalloc_sites == cap) { cap = cap ? cap * 2 : 16; g_alloc_sites = sp_xrealloc(g_alloc_sites, sizeof *g_alloc_sites * (size_t)cap); }
+    g_alloc_sites[g_nalloc_sites++] = st;
+  }
+  if (!g_nalloc_sites) return;
+  /* what can run a via's def past lookup (allocated_without) */
+  int *site_by_node = sp_xcalloc((size_t)nt->count, sizeof *site_by_node);
+  for (int q = 0; q < g_nalloc_sites; q++) {
+    site_by_node[g_alloc_sites[q].node] = q + 1;
+    if (g_alloc_sites[q].via && alloc_nvia_names < 64) alloc_via_names[alloc_nvia_names++] = g_alloc_sites[q].via;
+  }
+  if (alloc_nvia_names) {
+    NT_FOREACH_KIND(nt, NK_CallNode, u) {
+      const char *nm = nt_str(nt, u, "name");
+      if (nm && (sp_streq(nm, "instance_method") || sp_streq(nm, "public_instance_method") || sp_streq(nm, "bind") ||
+                 sp_streq(nm, "bind_call") || sp_streq(nm, "super_method"))) g_alloc_via_loose = 1;
+    }
+    static const NodeKind lk[] = { NK_SymbolNode, NK_StringNode };
+    for (int q = 0; q < 2 && !g_alloc_via_loose; q++) NT_FOREACH_KIND(nt, lk[q], y) {
+      const char *v = nt_str(nt, y, q == 0 ? "value" : "content");
+      for (int i = 0; v && i < alloc_nvia_names; i++) if (sp_streq(v, alloc_via_names[i])) g_alloc_via_loose = 1;
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_DefNode, u) {
+    const char *nm = nt_str(nt, u, "name");
+    if (nm && sp_streq(nm, "instance_variable_set")) g_alloc_ivset_own = 1;
+  }
+  {
+    static const NodeKind ik[] = { NK_SymbolNode, NK_StringNode };
+    for (int q = 0; q < 2 && !g_alloc_ivset_own; q++) NT_FOREACH_KIND(nt, ik[q], y) {
+      const char *v = nt_str(nt, y, q == 0 ? "value" : "content");
+      if (v && sp_streq(v, "instance_variable_set")) g_alloc_ivset_own = 1;
+    }
+  }
+  /* `o = allocate` and, next, a call on o */
+  NT_FOREACH_KIND(nt, NK_StatementsNode, sn) {
+    int n = 0; const int *b = nt_arr(nt, sn, "body", &n);
+    for (int i = 0; i + 1 < n; i++) {
+      if (nt_kind(nt, b[i]) != NK_LocalVariableWriteNode) continue;
+      int v = nt_ref(nt, b[i], "value"), nx = b[i + 1];
+      const char *ln = nt_str(nt, b[i], "name");
+      int nr = nt_kind(nt, nx) == NK_CallNode ? nt_ref(nt, nx, "receiver") : -1;
+      if (!ln || nt_kind(nt, nr) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, nr, "name"), ln) ||
+          nt_ref(nt, nx, "block") >= 0) continue;
+      int site = v >= 0 ? site_by_node[v] : 0;
+      if (site) {
+        AllocSite *st = &g_alloc_sites[site - 1];
+        st->next = nx; st->stmts = sn; st->at = i + 1;
+      }
+    }
+  }
+  free(site_by_node);
+}
+
+/* Is expression `n` one whose evaluation runs no code of the program's and
+   reads no ivar: a literal, `self`, a local, a constant, or an Array or
+   parenthesized sequence of those (no call, operator, yield, super,
+   interpolation, splat or Hash, whose keys run #hash) */
+static int alloc_pure_expr(const NodeTable *nt, int n, const char *allocated, int depth) {
+  if (n < 0 || depth > 32) return 0;
+  switch (nt_kind(nt, n)) {
+    case NK_IntegerNode: case NK_FloatNode: case NK_RationalNode: case NK_ImaginaryNode:
+    case NK_StringNode: case NK_SymbolNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
+    case NK_SelfNode:
+      return 1;
+    case NK_LocalVariableReadNode:
+      return !allocated || !sp_streq(nt_str(nt, n, "name"), allocated);
+    case NK_ConstantReadNode:
+      return !allocated;  /* argument lookup can raise before the write */
+    case NK_ArrayNode: case NK_StatementsNode: {
+      int m = 0; const int *el = nt_arr(nt, n, nt_kind(nt, n) == NK_ArrayNode ? "elements" : "body", &m);
+      for (int i = 0; i < m; i++) if (!alloc_pure_expr(nt, el[i], allocated, depth + 1)) return 0;
+      return 1;
+    }
+    case NK_ParenthesesNode:
+      return alloc_pure_expr(nt, nt_ref(nt, n, "body"), allocated, depth + 1);
+    default:
+      return 0;
+  }
+}
+/* Does the straight-line prefix of statements at `n` write ivn: 1 at a
+   plain `@x = <pure>` of ivn, 0 to go on past one of another ivar, -1 at
+   the first statement of any other kind (a call, a branch, a return, a
+   raise, a super, a begin, a block), where the proof stops */
+static int alloc_prefix_writes(const NodeTable *nt, int n, const char *ivn, int depth) {
+  if (n < 0 || depth > 32) return -1;
+  NodeKind nk = nt_kind(nt, n);
+  if (nk == NK_StatementsNode || nk == NK_ParenthesesNode) {
+    int b = nk == NK_StatementsNode ? n : nt_ref(nt, n, "body");
+    if (b < 0) return 0;
+    if (nt_kind(nt, b) != NK_StatementsNode) return alloc_prefix_writes(nt, b, ivn, depth + 1);
+    int m = 0; const int *st = nt_arr(nt, b, "body", &m);
+    for (int i = 0; i < m; i++) {
+      int r = alloc_prefix_writes(nt, st[i], ivn, depth + 1);
+      if (r != 0) return r;
+    }
+    return 0;
+  }
+  if (nk != NK_InstanceVariableWriteNode) return -1;
+  /* `@a = @b = v` writes each, after v */
+  int x = n, hit = 0;
+  for (; x >= 0 && nt_kind(nt, x) == NK_InstanceVariableWriteNode; x = nt_ref(nt, x, "value")) {
+    const char *wn = nt_str(nt, x, "name");
+    if (wn && sp_streq(wn, ivn)) hit = 1;
+  }
+  if (!alloc_pure_expr(nt, x, NULL, 0)) return -1;
+  return hit ? 1 : 0;
+}
+/* Does every default an omitted argument of def `dn` may run evaluate
+   without code of the program's or an ivar read (alloc_pure_expr)? */
+static int alloc_defaults_pure(const NodeTable *nt, int dn) {
+  int pn = dn >= 0 ? nt_ref(nt, dn, "parameters") : -1;
+  if (pn < 0) return 1;
+  static const char *const lists[] = { "optionals", "keywords" };
+  for (int l = 0; l < 2; l++) {
+    int m = 0; const int *ps = nt_arr(nt, pn, lists[l], &m);
+    for (int i = 0; i < m; i++) {
+      int v = nt_ref(nt, ps[i], "value");
+      if (v >= 0 && !alloc_pure_expr(nt, v, NULL, 0)) return 0;
+    }
+  }
+  return 1;
+}
+
+/* Does the call `nx` on an object of class k just allocated set ivn before
+   anything can read it: a send of :initialize whose initialize does, or a
+   method of k's whose body starts with a straight line of plain ivar
+   writes (alloc_prefix_writes) that writes it, with defaults that run no
+   code and arguments that evaluate without raising or reading the object. Anything else leaves ivn unproven, and so nilable. */
+static int alloc_next_writes(Compiler *c, int nx, int k, const char *ivn) {
+  const NodeTable *nt = c->nt;
+  if (nx < 0) return 0;
+  const char *nm = nt_str(nt, nx, "name");
+  int an = 0; const int *av = nt_call_args(nt, nx, &an);
+  if (!nm) return 0;
+  if (sp_streq(nm, "send") || sp_streq(nm, "__send__")) {
+    if (an < 1 || nt_kind(nt, av[0]) != NK_SymbolNode || !nt_str(nt, av[0], "value") ||
+        !sp_streq(nt_str(nt, av[0], "value"), "initialize")) return 0;
+    nm = "initialize";
+  }
+  int rv = nt_ref(nt, nx, "receiver");
+  const char *ln = rv >= 0 ? nt_str(nt, rv, "name") : NULL;
+  if (!ln || nt_ref(nt, nx, "block") >= 0) return 0;
+  for (int j = 0; av && j < an; j++) if (!alloc_pure_expr(nt, av[j], ln, 0)) return 0;
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, nx, k, nm, 0, &ml);
+  if (mi < 0 || c->scopes[mi].is_cmethod || c->scopes[mi].body < 0) return 0;
+  if (!alloc_defaults_pure(nt, c->scopes[mi].def_node)) return 0;
+  return alloc_prefix_writes(nt, c->scopes[mi].body, ivn, 0) == 1;
+}
+
+/* Is class j under class k (k itself excluded)? */
+static int alloc_class_under(Compiler *c, int j, int k) {
+  if (j < 0 || j >= c->nclasses || j == k) return 0;
+  for (int p = c->classes[j].parent, hop = 0; p >= 0 && p < c->nclasses && hop < 64; p = c->classes[p].parent, hop++) {
+    if (p == k) return 1;
+    if (p == c->classes[p].parent) break;
+  }
+  return 0;
+}
+/* Is there a super under def `dn` (outside a nested def or class)? */
+static int alloc_def_supers(const NodeTable *nt, int n, int depth) {
+  if (n < 0 || depth > 400) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_super_kind(k)) return 1;
+  if (depth > 0 && nt_is_class_mod_def_kind(k)) return 0;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (alloc_def_supers(nt, ch, depth + 1)) return 1;
+  return 0;
+}
+
+/* May an object of class k come out of an `allocate` with ivn unset: one
+   that runs no initialize, and whose next statement does not set it. */
+/* Does the run of statements after a site's `o = allocate` set ivn before
+   anything can read it: a straight line of `o.instance_variable_set(:@x, v)`
+   (Kernel#instance_variable_set, in a program with no def or alias of the
+   name, g_alloc_ivset_own; a Symbol name, and v as an argument of the next
+   call, alloc_pure_expr) whose name is ivn, or else the first other
+   statement as alloc_next_writes takes it. */
+static int alloc_run_writes(Compiler *c, const AllocSite *st, int k, const char *ivn) {
+  const NodeTable *nt = c->nt;
+  int n = 0; const int *b = st->stmts >= 0 ? nt_arr(nt, st->stmts, "body", &n) : NULL;
+  int ln_w = b && st->at > 0 ? b[st->at - 1] : -1;
+  const char *ln = ln_w >= 0 ? nt_str(nt, ln_w, "name") : NULL;
+  int i = st->at;
+  for (; b && ln && !g_alloc_ivset_own && i < n; i++) {
+    int x = b[i];
+    if (nt_kind(nt, x) != NK_CallNode || nt_ref(nt, x, "block") >= 0) break;
+    const char *nm = nt_str(nt, x, "name");
+    int rv = nt_ref(nt, x, "receiver");
+    if (!nm || !sp_streq(nm, "instance_variable_set") || nt_kind(nt, rv) != NK_LocalVariableReadNode ||
+        !sp_streq(nt_str(nt, rv, "name"), ln)) break;
+    int an = 0; const int *av = nt_call_args(nt, x, &an);
+    if (an != 2 || nt_kind(nt, av[0]) != NK_SymbolNode || !ivar_name_ok(nt_str(nt, av[0], "value"))) break;
+    if (!alloc_pure_expr(nt, av[1], ln, 0)) break;
+    if (sp_streq(nt_str(nt, av[0], "value"), ivn)) return 1;
+  }
+  if (!b || !ln || i >= n) return 0;
+  if (i == st->at) return alloc_next_writes(c, st->next, k, ivn);
+  int x = b[i], rv = nt_kind(nt, x) == NK_CallNode ? nt_ref(nt, x, "receiver") : -1;
+  if (nt_kind(nt, rv) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, rv, "name"), ln)) return 0;
+  return alloc_next_writes(c, x, k, ivn);
+}
+
+int allocated_without(Compiler *c, int k, const char *ivn) {
+  alloc_sites_build(c);
+  if (!g_nalloc_sites || k < 0 || k >= c->nclasses) return 0;
+  int ndesc = 0;
+  const int *desc = comp_descendants(c, k, &ndesc);
+  for (int q = 0; q < g_nalloc_sites; q++) {
+    const AllocSite *st = &g_alloc_sites[q];
+    /* The receiver of the write is the allocated class, including when
+       the slot is read through a method inherited from k. */
+    for (int i = -1; i < ndesc; i++) {
+      int cls = i < 0 ? k : desc[i];
+      if (!st->any && !(st->own && st->own[cls]) &&
+          !(st->below >= 0 && (cls == st->below || alloc_class_under(c, cls, st->below)))) continue;
+      if (!st->super && cplan_own_allocate(c, st->node, cls)) continue;
+      if (st->via && !g_alloc_via_loose) {
+        int vm = call_target(c, -1, cls, st->via, 0, NULL);
+        if (vm < 0 || (c->scopes[vm].def_node != st->via_def &&
+                       !alloc_def_supers(c->nt, c->scopes[vm].def_node, 0))) continue;
+      }
+      if (!alloc_run_writes(c, st, cls, ivn)) return 1;
+    }
+  }
+  return 0;
+}
+
+/* An object of class k has ivn set once it is made: every initialize its
+   `new` may run writes it, and no `allocate` makes one past them (an
+   allocated object reads nil there until a write). */
 int ivar_assigned_in_initialize(Compiler *c, int k, const char *ivn) {
+  return ivn && iai_written(c, k, ivn) && !allocated_without(c, k, ivn);
+}
+
+static int iai_written(Compiler *c, int k, const char *ivn) {
   if (!ivn) return 0;
   if (iai_owner != c || iai_ncls != c->nclasses || iai_nsc != c->nscopes) {
     for (int i = 0; i < iai_cap; i++) free(iai_memo[i].ivn);

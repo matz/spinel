@@ -300,7 +300,11 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
       case 'o': emit_int_expr_offt(c, a, b); break;
       case 's': emit_str_expr(c, a, b); break;
       case 'c': emit_complex_coerce(c, a, b); break;
-      default:  emit_rat_coerce(c, a, b); break;
+      default:
+        if (x->op->name && (is_basic_arith(x->op->name) || sp_streq(x->op->name, "quo") || sp_streq(x->op->name, "div")))
+          emit_rat_arith_operand(c, a, b);
+        else emit_rat_coerce(c, a, b);
+        break;
       }
       p += 2;
     }

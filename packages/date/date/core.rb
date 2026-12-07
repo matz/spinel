@@ -315,6 +315,7 @@ class Date
     def _load(s)
       a = Marshal.load(s)
       obj = allocate
+      obj.__send__(:_init_marshal_defaults)
       obj.marshal_load(a)
       obj
     end
@@ -1762,12 +1763,19 @@ class Date
     sg.is_a?(Infinity) ? sg.to_f : sg
   end
 
+  def _init_marshal_defaults
+    @jd = 0
+    @start = 2299161.0
+  end
+
   def initialize(jd, sg, year = nil, month = nil, day = nil, df = nil)
-    @jd            = Integer(jd)
+    jd = Integer(jd)
+    start = Float(sg.to_f)
+    @jd            = jd
     # Store the cutover as a Float. Keeps #start, #hash and marshal output
     # consistent regardless of whether the caller passed an Integer (e.g. ITALY)
     # or a Float sentinel.
-    @start         = Float(sg.to_f)
+    @start         = start
     @day_fraction  = df
     # Cache the civil fields when the caller already knows them (Date.new via
     # the fast path passes them), so #year/#month/#day need not recompute them.

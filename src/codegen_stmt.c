@@ -3215,7 +3215,7 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
     if (vt == TY_RATIONAL || vt == TY_INT) {
       const char *fn = op[0] == '+' ? "add" : op[0] == '-' ? "sub" : op[0] == '*' ? "mul" : "div";
       buf_printf(b, "%s = sp_rational_%s(%s, ", lval, fn, lv_op_assign_src(c, lval, t, cap, rtn, sizeof rtn));
-      emit_rat_coerce(c, v, b);
+      emit_rat_arith_operand(c, v, b);
       buf_puts(b, ");\n");
       return;
     }

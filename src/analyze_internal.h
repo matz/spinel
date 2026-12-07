@@ -757,7 +757,9 @@ int interp_is_literal_fold(const NodeTable *nt, int id);         /* codegen_expr
 int is_fresh_array(Compiler *c, int v);                          /* analyze_pass.c */
 int an_is_fresh_hash_value(Compiler *c, int node);               /* analyze_pass.c */
 int an_is_fresh_array_value(Compiler *c, int node);              /* analyze_pass.c */
-int ivar_assigned_in_initialize(Compiler *c, int k, const char *ivn);  /* analyze.c */
+int ivar_assigned_in_initialize(Compiler *c, int k, const char *ivn);
+/* May an `allocate` make an object of class k with ivn unset (analyze.c)? */
+int allocated_without(Compiler *c, int k, const char *ivn);  /* analyze.c */
 int kwh_lookup(const NodeTable *nt, int kwh, const char *kname); /* codegen_fold.c */
 int lazy_endpoint_is_infinite(Compiler *c, int right);           /* codegen_call.c */
 int proc_form_source(Compiler *c, int s);                        /* codegen_util.c */

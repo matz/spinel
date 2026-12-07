@@ -3303,6 +3303,7 @@ int emit_op_str_affix_any(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_pattern(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_pattern_all(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_default_proc(Compiler *c, const BopCtx *x, Buf *b);
+void ensure_hash_dproc_set_tramp(TyKind hrt);
 int emit_op_hash_to_proc(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_aref(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_has_key(Compiler *c, const BopCtx *x, Buf *b);

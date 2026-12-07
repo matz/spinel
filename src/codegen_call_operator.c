@@ -1927,20 +1927,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     int dp_boxed = repr_of(c, argv[0]).as_ty != TY_PROC;
     TyKind hrt = hrr.as_ty;
     const char *hn2 = ty_hash_cname(hrt);
-    const char *keyct = hrr.key == TY_SYMBOL ? "sp_sym"
-                      : hrr.key == TY_STRING ? "const char *" : "sp_RbVal";
-    const char *kbox = hrr.key == TY_SYMBOL ? "sp_box_sym(_key)"
-                     : hrr.key == TY_STRING ? "sp_box_str_new(_key)" : "_key";
-    const char *dn2 = uid_new();
-    buf_printf(&g_procs,
-      "static sp_RbVal _sp_hash_dproc_%s(sp_%sHash *_self_h, %s _key, void *_dproc_self) {\n"
-      "  SP_GC_ROOT(_self_h);\n"
-      "  SP_GC_ROOT(_dproc_self);\n"
-      "  sp_RbVal _boxed_key = %s;\n"
-      "  SP_GC_ROOT_RBVAL(_boxed_key);\n"
-      "  return sp_penum_call2((sp_Proc *)_dproc_self,"
-      " sp_box_nullable_obj((void *)_self_h, %s), _boxed_key);\n}\n",
-      dn2, hn2, keyct, kbox, hash_box_cls(hrt));
+    ensure_hash_dproc_set_tramp(hrt);
     int th2 = ++g_tmp, tp2 = ++g_tmp;
     buf_printf(b, "({ sp_%sHash *_t%d = ", hn2, th2); emit_expr(c, recv, b);
     int tv2 = ++g_tmp;
@@ -1958,9 +1945,9 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     TyKind vt2 = vt2r.as_ty;
     int ans = (vt2 == TY_PROC || vt2r.kind == RK_BOXED || vt2 == TY_UNKNOWN) ? tp2 : th2;
     /* (the proc replaces a default value, as CRuby's does; nil clears it) */
-    buf_printf(b, " _t%d->dproc = _t%d ? _sp_hash_dproc_%s : NULL; _t%d->dproc_self = (void *)_t%d; _t%d->default_v = sp_box_nil();"
+    buf_printf(b, " _t%d->dproc = _t%d ? _sp_hash_dproc_set_%s : NULL; _t%d->dproc_self = (void *)_t%d; _t%d->default_v = sp_box_nil();"
                   " sp_gc_wb((void *)_t%d); ",
-               th2, tp2, dn2, th2, tp2, th2, th2);
+               th2, tp2, hn2, th2, tp2, th2, th2);
     if (dp_boxed && (vt2r.kind == RK_BOXED || vt2 == TY_POLY || vt2 == TY_UNKNOWN)) buf_printf(b, "_t%d; })", tv2);
     else buf_printf(b, "_t%d; })", ans);
     return 1;

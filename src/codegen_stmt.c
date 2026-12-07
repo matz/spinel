@@ -3060,6 +3060,39 @@ void emit_strbuf_ivar_plus(Compiler *c, int value, const char *ref, Buf *b) {
              tb, vval.p ? vval.p : "NULL", tb, th, th, tb);
   free(vval.p);
 }
+/* `s *= n`, `s %= args`, `s <<= x` on a String local is `s = s <op> x`:
+   the write is emitted over a call node built for it, so the operator
+   takes the binary form's emission (String#* and String#% with each shape
+   of operand) and the write stores into the local as a plain write does.
+   Ruby reads s before the operand runs, as the call reads its receiver. */
+static int emit_str_op_assign_as_write(Compiler *c, int id, const char *nm,
+                                       const char *op, int v, Buf *b) {
+  if (!op || !nm || v < 0 ||
+      !(sp_streq(op, "*") || sp_streq(op, "%") || sp_streq(op, "<<"))) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int rd = nt_new_node(nt, "LocalVariableReadNode");
+  int args = nt_new_node(nt, "ArgumentsNode");
+  int call = nt_new_node(nt, "CallNode");
+  int wr = nt_new_node(nt, "LocalVariableWriteNode");
+  nt_node_set_str(nt, rd, "name", nm);
+  nt_node_set_int(nt, rd, "depth", nt_int(nt, id, "depth", 0));
+  nt_node_set_arr(nt, args, "arguments", &v, 1);
+  nt_node_set_str(nt, call, "name", op);
+  nt_node_set_ref(nt, call, "receiver", rd);
+  nt_node_set_ref(nt, call, "arguments", args);
+  nt_node_set_ref(nt, call, "block", -1);
+  nt_node_set_str(nt, wr, "name", nm);
+  nt_node_set_int(nt, wr, "depth", nt_int(nt, id, "depth", 0));
+  nt_node_set_ref(nt, wr, "value", call);
+  comp_grow_node_arrays(c);
+  int sc = c->nscope[id];
+  c->nscope[rd] = c->nscope[args] = c->nscope[call] = c->nscope[wr] = sc;
+  comp_set_ntype(c, rd, TY_STRING);
+  comp_set_ntype(c, call, TY_STRING);
+  comp_set_ntype(c, wr, TY_STRING);
+  emit_assign(c, wr, b, 0);
+  return 1;
+}
 static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
                               const char *lval) {
   const NodeTable *nt = c->nt;
@@ -3312,6 +3345,7 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
       return;
     }
   }
+  if (t == TY_STRING && emit_str_op_assign_as_write(c, id, nm, op, v, b)) return;
   unsupported(c, id, "operator assignment");
 }
 

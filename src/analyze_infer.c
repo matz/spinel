@@ -11397,6 +11397,16 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     TyKind pt = infer_int_pow_type(c, id, recv, argv[0]);
     if (pt != TY_UNKNOWN) return pt;
   }
+  /* A Bignum's `**` by an Integer that may be negative is a Rational, a
+     big one, so it is boxed (sp_poly_pow): a negative literal exponent, and
+     a run-time one under promote or one mark_int_pow_signed found the facts
+     do not show >= 0 */
+  if (a0 == TY_INT && sp_streq(name, "**") && recv >= 0 && argc == 1 &&
+      infer_type(c, recv) == TY_BIGINT) {
+    long long e;
+    if (infer_const_int_node(nt, argv[0], &e) ? e < 0 : (g_promote_mode || comp_pow_signed(c, id)))
+      return TY_POLY;
+  }
   /* Integer with a Rational/Complex operand: ** Complex is Complex; ** Rational
      is a Float (by design, see codegen); fdiv is Float, div is the Integer floor. */
   if (recv >= 0 && argc == 1 && (a0 == TY_COMPLEX || a0 == TY_RATIONAL) &&

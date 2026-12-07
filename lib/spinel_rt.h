@@ -6873,6 +6873,17 @@ static sp_RbVal sp_poly_pow(sp_RbVal a, sp_RbVal b) {
     if (b.v.i < 0) {
       if (a.v.i == 1) return sp_box_int(1);
       if (a.v.i == -1) return sp_box_int((b.v.i & 1) ? -1 : 1);
+      /* a denominator past the word is a big Rational, as a Bignum's is */
+      if (b.v.i != INTPTR_MIN) {
+        sp_int r = 1, base = a.v.i == INTPTR_MIN ? 0 : (a.v.i < 0 ? -a.v.i : a.v.i), exp = -b.v.i;
+        int ovf = a.v.i == INTPTR_MIN;
+        while (exp > 0 && !ovf) {
+          if (exp & 1) ovf |= sp_int_mul_overflow_p(r, base, &r);
+          exp >>= 1;
+          if (exp) ovf |= sp_int_mul_overflow_p(base, base, &base);
+        }
+        if (ovf) return sp_poly_brat_pow(a, b.v.i);
+      }
       return sp_box_rational(sp_rational_pow(sp_rational_new(a.v.i, 1), b.v.i));
     }
 #ifdef SP_INT_OVERFLOW_MODE_PROMOTE
@@ -6900,6 +6911,8 @@ static sp_RbVal sp_poly_pow(sp_RbVal a, sp_RbVal b) {
     if (b.tag == SP_TAG_BIGINT && !sp_bigint_pow_exp_fits((sp_Bigint *)b.v.p))
       return sp_box_bigint(sp_bigint_pow_big((sp_Bigint *)a.v.p, (sp_Bigint *)b.v.p));
     sp_int e = sp_poly_to_i(b);
+    /* a negative power is the Rational of the reciprocal */
+    if (e < 0 && e != INTPTR_MIN) return sp_poly_brat_pow(a, e);
     if (e < 0) sp_raise_cls("RangeError", "negative exponent");
     return sp_box_bigint(sp_bigint_pow((sp_Bigint *)a.v.p, e));
   }

@@ -32357,7 +32357,10 @@ static int mark_int_pow_signed(Compiler *c) {
       int recv = nt_ref(nt, id, "receiver");
       int ca = nt_ref(nt, id, "arguments"); int an = 0;
       const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
-      if (recv < 0 || an != 1 || nt_ref(nt, id, "block") >= 0 || infer_type(c, recv) != TY_INT) continue;
+      /* (a Bignum's `**` too: its negative power is a Rational as well) */
+      if (recv < 0 || an != 1 || nt_ref(nt, id, "block") >= 0) continue;
+      TyKind prt = infer_type(c, recv);
+      if (prt != TY_INT && !(prt == TY_BIGINT && !pass)) continue;
       ch |= pow_exp_marks(c, id, av[0]);
     }
   }

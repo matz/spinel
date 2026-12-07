@@ -20958,7 +20958,7 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
        of the compiler cannot drift; the re-derivation below would otherwise
        hand the pair back to the raising int helper. The receiver boxes its
        nil as nil, which has no `**`. */
-    if (is_pow_op(name) && rt == TY_INT && rr.kind == RK_BOXED) {
+    if (is_pow_op(name) && (rt == TY_INT || (rt == TY_BIGINT && sp_streq(name, "**"))) && rr.kind == RK_BOXED) {
       buf_puts(b, "sp_poly_pow_recv("); emit_boxed(c, recv, b);
       buf_puts(b, ", "); emit_boxed(c, argv[0], b); buf_puts(b, ")");
       return 1;

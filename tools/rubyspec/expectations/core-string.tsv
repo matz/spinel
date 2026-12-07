@@ -1334,9 +1334,9 @@ modulo_spec__019	PASS
 modulo_spec__020	PASS
 modulo_spec__021	PASS
 modulo_spec__022	REJECT
-modulo_spec__023	ERROR
-modulo_spec__024	ERROR
-modulo_spec__025	ERROR
+modulo_spec__023	PASS
+modulo_spec__024	PASS
+modulo_spec__025	PASS
 modulo_spec__026	PASS
 modulo_spec__027	HARNESS-SKEW
 modulo_spec__028	HARNESS-SKEW

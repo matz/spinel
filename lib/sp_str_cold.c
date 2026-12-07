@@ -433,7 +433,80 @@ const char*sp_str_undump(const char*s){SP_GC_ROOT_STR(s);
   }
   out[oi]=0;sp_str_set_len(out,oi);return sp_str_bin_like(s,out);   /* the dumped String's encoding, as CRuby's undump keeps it */
 }
-const char*sp_str_succ_impl(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("succ");size_t l=sp_str_byte_len(s);if(l==0){char*r=sp_str_alloc_raw(1);r[0]=0;sp_str_set_len(r,0);return sp_str_bin_like(s,r);}/* a BINARY String's bytes are its characters: no alphanumeric among them, and the last byte steps with a carry (0xFF to 0x00, a 0x01 prepended past the first byte), as CRuby's does */if(sp_str_is_binary(s)){sp_int k=(sp_int)l-1;while(k>=0&&!((((unsigned char)s[k])>='0'&&((unsigned char)s[k])<='9')||(((unsigned char)s[k])>='a'&&((unsigned char)s[k])<='z')||(((unsigned char)s[k])>='A'&&((unsigned char)s[k])<='Z')))k--;if(k<0){char*r=sp_str_alloc_raw(l+2);memcpy(r+1,s,l);r[l+1]=0;sp_int i=(sp_int)l;for(;i>=1;i--){if((unsigned char)r[i]!=0xFF){r[i]=(char)((unsigned char)r[i]+1);break;}r[i]=0;}if(i>=1){memmove(r,r+1,l);r[l]=0;sp_str_set_len(r,l);}else{r[0]=1;sp_str_set_len(r,l+1);}return sp_str_bin_like(s,r);}}else{/* Find start of last codepoint */size_t lc=l-1;while(lc>0&&((unsigned char)s[lc]&0xC0)==0x80)lc--;if((unsigned char)s[lc]>=0x80){/* Multibyte tail: increment its codepoint */uint32_t cp;sp_utf8_decode(s+lc,&cp);cp++;char enc[4];int el=sp_utf8_encode(cp,enc);char*r=sp_str_alloc_raw(lc+el+1);memcpy(r,s,lc);memcpy(r+lc,enc,el);r[lc+el]=0;sp_str_set_len(r,lc+(size_t)el);return sp_str_bin_like(s,r);}}/* ASCII tail: CRuby's alnum-aware carry. The rightmost alphanumeric
+/* CRuby's rb_enc_precise_mbclen for UTF-8 over p..e: the length of the
+   character there, 0 when the bytes are the start of one cut short, -1 when
+   they are no character */
+static int sp_succ_mbclen(const unsigned char *p, const unsigned char *e) {
+  if (p >= e) return 0;
+  unsigned c = p[0];
+  if (c < 0x80) return 1;
+  int n = (c >= 0xC2 && c <= 0xDF) ? 2 : (c >= 0xE0 && c <= 0xEF) ? 3 : (c >= 0xF0 && c <= 0xF4) ? 4 : 0;
+  if (!n) return -1;
+  for (int i = 1; i < n; i++) {
+    if (p + i >= e) return 0;
+    unsigned b = p[i];
+    unsigned lo = 0x80, hi = 0xBF;
+    if (i == 1) {
+      if (c == 0xE0) lo = 0xA0;
+      else if (c == 0xED) hi = 0x9F;
+      else if (c == 0xF0) lo = 0x90;
+      else if (c == 0xF4) hi = 0x8F;
+    }
+    if (b < lo || b > hi) return -1;
+  }
+  return n;
+}
+/* CRuby's enc_succ_char: the next byte sequence of the same length that is
+   one character; 1 when it was found, 0 when every byte wrapped to 0x00 */
+static int sp_succ_char(unsigned char *p, int len) {
+  for (;;) {
+    int i;
+    for (i = len - 1; i >= 0 && p[i] == 0xFF; i--) p[i] = 0;
+    if (i < 0) return 0;
+    p[i]++;
+    int l = sp_succ_mbclen(p, p + len);
+    if (l > 0) {
+      if (l == len) return 1;
+      memset(p + l, 0xFF, (size_t)(len - l));
+    }
+    if (l < 0 && i < len - 1) {
+      int len2;
+      for (len2 = len - 1; 0 < len2; len2--)
+        if (sp_succ_mbclen(p, p + len2) >= 0) break;
+      memset(p + len2 + 1, 0xFF, (size_t)(len - (len2 + 1)));
+    }
+  }
+}
+/* String#succ of a UTF-8 String with no alphanumeric, as CRuby's str_succ
+   has it: the characters from the right step to the next character of
+   their length (bytes that are no character are passed over), a wrap
+   carries into the one to the left, and a carry out of the first prepends
+   "\x01". `s` holds `l` bytes. */
+static char *sp_str_succ_nonalnum(const char *s, size_t l) {
+  char *r = sp_str_alloc_raw(l + 2);
+  memcpy(r + 1, s, l); r[l + 1] = 0;
+  unsigned char *b = (unsigned char *)r + 1, *e = b + l, *q = e;
+  size_t carry_pos = 0;
+  while (q > b) {
+    q--;
+    while (q > b && (*q & 0xC0) == 0x80) q--;
+    int cl = sp_succ_mbclen(q, e);
+    if (cl <= 0) continue;
+    unsigned char tmp[4];
+    memcpy(tmp, q, (size_t)cl);
+    int found = sp_succ_char(tmp, cl);
+    memcpy(q, tmp, (size_t)cl);
+    if (found) { memmove(r, r + 1, l + 1); sp_str_set_len(r, l); return r; }
+    /* wrapped to \0...\0: on to the next character of that length */
+    if (sp_succ_mbclen(q, q + cl) != cl) sp_succ_char(q, cl);
+    carry_pos = (size_t)(q - b);
+  }
+  memmove(r, r + 1, carry_pos);
+  r[carry_pos] = 1;
+  sp_str_set_len(r, l + 1);
+  return r;
+}
+const char*sp_str_succ_impl(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("succ");size_t l=sp_str_byte_len(s);if(l==0){char*r=sp_str_alloc_raw(1);r[0]=0;sp_str_set_len(r,0);return sp_str_bin_like(s,r);}/* a BINARY String's bytes are its characters: no alphanumeric among them, and the last byte steps with a carry (0xFF to 0x00, a 0x01 prepended past the first byte), as CRuby's does */if(sp_str_is_binary(s)){sp_int k=(sp_int)l-1;while(k>=0&&!((((unsigned char)s[k])>='0'&&((unsigned char)s[k])<='9')||(((unsigned char)s[k])>='a'&&((unsigned char)s[k])<='z')||(((unsigned char)s[k])>='A'&&((unsigned char)s[k])<='Z')))k--;if(k<0){char*r=sp_str_alloc_raw(l+2);memcpy(r+1,s,l);r[l+1]=0;sp_int i=(sp_int)l;for(;i>=1;i--){if((unsigned char)r[i]!=0xFF){r[i]=(char)((unsigned char)r[i]+1);break;}r[i]=0;}if(i>=1){memmove(r,r+1,l);r[l]=0;sp_str_set_len(r,l);}else{r[0]=1;sp_str_set_len(r,l+1);}return sp_str_bin_like(s,r);}}else{/* no ASCII alphanumeric: CRuby steps the characters themselves (a letter above ASCII steps the same way to its next character) */{size_t ai=0;while(ai<l&&!((s[ai]>=0x30&&s[ai]<=0x39)||((s[ai]|0x20)>=0x61&&(s[ai]|0x20)<=0x7a)))ai++;if(ai==l)return sp_str_bin_like(s,sp_str_succ_nonalnum(s,l));}/* Find start of last codepoint */size_t lc=l-1;while(lc>0&&((unsigned char)s[lc]&0xC0)==0x80)lc--;if((unsigned char)s[lc]>=0x80){/* Multibyte tail: increment its codepoint */uint32_t cp;sp_utf8_decode(s+lc,&cp);cp++;char enc[4];int el=sp_utf8_encode(cp,enc);char*r=sp_str_alloc_raw(lc+el+1);memcpy(r,s,lc);memcpy(r+lc,enc,el);r[lc+el]=0;sp_str_set_len(r,lc+(size_t)el);return sp_str_bin_like(s,r);}}/* ASCII tail: CRuby's alnum-aware carry. The rightmost alphanumeric
    increments; a wrap (9->0, z->a, Z->A) carries into the adjacent character
    when it is alphanumeric of any class, else into the nearest alphanumeric
    to the left of the SAME class (digit vs alpha); with no carry target left,

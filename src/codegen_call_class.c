@@ -4888,6 +4888,17 @@ static void emit_cvar_boxed(Compiler *c, int ccid, int cvi, TyKind ct, const cha
   if (cvar_is_oint(c, ccid, cvi)) buf_printf(b, "%s(%s)", oint_box(ct), ref);
   else emit_boxed_text(c, ct, ref, b);
 }
+/* Is `owner` among class `cid`'s ancestors: a superclass, or a module
+   included along the chain? */
+static int cvar_owner_is_ancestor(Compiler *c, int cid, int owner) {
+  for (int p = cid; p >= 0; p = c->classes[p].parent) {
+    if (p == owner) return 1;
+    const ClassInfo *ci = &c->classes[p];
+    for (int i = 0; i < ci->nincluded_mods; i++)
+      if (ci->included_mods[i] == owner) return 1;
+  }
+  return 0;
+}
 /* class-variable reflection (class_variable_get, _set, _defined?) with a
    literal @@name on a constant class receiver: resolve to the cvar's C
    global (#2694). 1 when emitted. */
@@ -4920,6 +4931,10 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
     int rcid = ccid;   /* the receiver, which the NameError names */
     ccid = comp_cvar_owner(c, ccid, cvn);
     int cvi = comp_cvar_index(&c->classes[ccid], cvn);
+    /* (a module the class only extends lends its variables to the copies of
+       its methods, comp_cvar_owner's, but is none of the class's ancestors:
+       asked of the class, the variable is not there) */
+    if (cvi >= 0 && ccid != rcid && !is_cvar_set_name(name) && !cvar_owner_is_ancestor(c, rcid, ccid)) cvi = -1;
     char ref[300]; snprintf(ref, sizeof ref, "cvar_%s_%s", c->classes[ccid].name, cvn + 2);
     if (is_cvar_defined_name(name)) {
       if (cvi >= 0) buf_printf(b, "(%s__set != 0)", ref);

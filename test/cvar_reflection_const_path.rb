@@ -1,4 +1,5 @@
-# Class variable reflection on a class named by a constant path
+# Class variable reflection on a class named by a constant path, and a
+# module the class only extends, whose variables are none of the class's
 module S
   module M
     @@m = :value
@@ -33,5 +34,7 @@ p S::C.d?
 p S::C.remove_class_variable(:@@cvar)
 p S::C.d?
 p S::N.class_variable_defined?(:@@n)
+p S::O.class_variable_defined?(:@@n)
+p S::C.class_variable_defined?(:@@m)
 p S::C.class_variable_defined?(:@@i)
 p S::C.class_variable_get(:@@i)

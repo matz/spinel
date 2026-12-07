@@ -1158,9 +1158,9 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         return 1;
       }
       /* ...and one typed a container or a program object (an Array, a Hash,
-         a Range, a String Array), which CRuby names by its class: compared
+         a Range, a String Array, a Class), which CRuby names by its class: compared
          as C numbers, the pointer met the double and the C did not build */
-      if (ty_is_array(cat) || ty_is_hash(cat) || cat == TY_RANGE || cat == TY_FLOAT_RANGE || cat == TY_STR_RANGE ||
+      if (cat == TY_CLASS || ty_is_array(cat) || ty_is_hash(cat) || cat == TY_RANGE || cat == TY_FLOAT_RANGE || cat == TY_STR_RANGE ||
           (ty_is_object(cat) && !comp_ty_value_obj(c, cat))) {
         const char *cn9 = rt == TY_FLOAT ? "Float" : rt == TY_RATIONAL ? "Rational" : "Integer";
         buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);

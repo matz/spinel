@@ -5120,19 +5120,16 @@ static int fi_fiber_stack_risk_scan(Compiler *c) {
    there; on the process stack the same frame has megabytes to sit in. */
 int fi_fiber_stack_risk(Compiler *c) {
   const NodeTable *nt = c->nt;
-  int has_lrec = c->lrec != NULL;
   unsigned shape = comp_class_shape_gen();
   if (!c->fiber_risk_memo.ans || c->fiber_risk_memo.count != nt->count ||
       c->fiber_risk_memo.version != nt->version || c->fiber_risk_memo.edits != nt->edits ||
-      c->fiber_risk_memo.ncls != c->nclasses || c->fiber_risk_memo.shape != shape ||
-      c->fiber_risk_memo.has_lrec != has_lrec) {
+      c->fiber_risk_memo.ncls != c->nclasses || c->fiber_risk_memo.shape != shape) {
     c->fiber_risk_memo.ans = 1 + fi_fiber_stack_risk_scan(c);
     c->fiber_risk_memo.count = nt->count;
     c->fiber_risk_memo.version = nt->version;
     c->fiber_risk_memo.edits = nt->edits;
     c->fiber_risk_memo.ncls = c->nclasses;
     c->fiber_risk_memo.shape = shape;
-    c->fiber_risk_memo.has_lrec = has_lrec;
   }
   return c->fiber_risk_memo.ans == 2;
 }
@@ -27065,13 +27062,17 @@ static const char *file_top_storage(void) { return g_debug ? "" : "static "; }
 /* ...and the flag of each native library whose require stands as a value
    (native_load_flag), once. */
 typedef struct { Compiler *c; Buf *b; } NativeFlags;
+static void emit_native_flag_decl(Buf *b, const char *fl) {
+  char decl[128];
+  snprintf(decl, sizeof decl, "static int %s;\n", fl);
+  if (!b->p || !strstr(b->p, decl)) buf_puts(b, decl);
+}
 static void emit_native_flag(void *ud, int load) {
   NativeFlags *q = ud;
-  char fl[96], decl[128];
+  char fl[96];
   if (is_native_lib_at_boot(nt_str(q->c->nt, load, "path"))) return;
   native_load_flag(q->c->nt, load, fl, sizeof fl);
-  snprintf(decl, sizeof decl, "static int %s;\n", fl);
-  if (!q->b->p || !strstr(q->b->p, decl)) buf_puts(q->b, decl);
+  emit_native_flag_decl(q->b, fl);
 }
 /* What a path computed when it runs and known to no set may name
    (sp_require_search): each file of the program with its flag and
@@ -27109,7 +27110,7 @@ static void emit_required_table(Compiler *c, Buf *b, const unsigned char *has) {
       int own = is_load_how_native(how) && !is_native_lib_at_boot(path);
       if (own) {
         native_load_flag(nt, id, flag, sizeof flag);
-        buf_printf(b, "static int %s;\n", flag);
+        emit_native_flag_decl(b, flag);
       }
       buf_printf(&t, "{NULL, %s, %s%s, NULL}, ", lit.p, own ? "&" : "", own ? flag : "NULL");
       count++;

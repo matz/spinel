@@ -1555,7 +1555,9 @@ static int lr_form_answer(Compiler *c, int node, int cls, int sg);
 typedef struct LrHist { int a, b; unsigned hash; char *name; LrDef *v; int n, cap, next, nlink; unsigned char open, late; } LrHist;
 /* sup: the superclass the first header naming one names, as resolved
    there (has_sup); LR_UNKNOWN_CLASS when it is not a class the record knows */
-typedef struct LrClass { LrOpen *open; int nopen, copen; LrMixin *mix; int nmix, cmix, sup, sup_ref; unsigned char has_sup, unheld, vconst, auto_computed; } LrClass;   /* vconst: a header in a value wrote its constant (lr_nested_header) */   /* unheld: the module is mixed onto a receiver the record holds no class of (an object, `o.extend M`) */
+typedef struct LrClass { LrOpen *open; int nopen, copen; LrMixin *mix; int nmix, cmix, sup, sup_ref; unsigned char has_sup, unheld, vconst, auto_computed;
+                         int ob_n, ob_cnt; unsigned ob_ver; unsigned long ob_edits;   /* (elab_class_bodies: the table state its bodies were read at, ob_n of them) */
+} LrClass;   /* vconst: a header in a value wrote its constant (lr_nested_header) */   /* unheld: the module is mixed onto a receiver the record holds no class of (an object, `o.extend M`) */
 /* LR_NEW: a header's entity names a new class; LR_LATER_ALIAS: one an
    alias written after it reopens until N2b; LR_BUILTIN: it reopens a
    builtin, the class registration names (LrHeader.want) */
@@ -19764,8 +19766,14 @@ const LrOpen *elab_class_bodies(Compiler *c, int cls, int *n) {
   LrClass *k = c->lrec && c->lrec->recorded ? lr_class(c->lrec, cls) : NULL;
   *n = k ? k->nopen : 0;
   /* each body as the tree has it now: a pass after the walk may give an
-     empty class its statements */
+     empty class its statements. Read again only once the table has moved (its count, version or edits other than
+     an int field's, none of which decides a body) or the class has another opening: a class opened N times is
+     asked once per body, and each ask read all N */
+  const NodeTable *nt = c->nt;
+  if (k && *n && k->ob_n == *n && k->ob_cnt == nt->count && k->ob_ver == nt->version && k->ob_edits == nt->edits - nt->int_edits)
+    return k->open;
   for (int i = 0; i < *n; i++) k->open[i].body = class_def_body(c->nt, k->open[i].node);
+  if (k) k->ob_n = *n, k->ob_cnt = nt->count, k->ob_ver = nt->version, k->ob_edits = nt->edits - nt->int_edits;
   return k ? k->open : NULL;
 }
 

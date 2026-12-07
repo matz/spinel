@@ -48989,16 +48989,15 @@ static void an_phase_late_widen(Compiler *c, NodeTypes *promote_before) {
          widening its return to poly would force every caller's comparison onto
          the poly path while the result never overflows. Keep it int. */
       int is_spaceship = sc->name && sp_streq(sc->name, "<=>");
-      /* A lowered self-recursive yield method returns its block's value through
-         a raw sp_int carrier (a string is laundered through the slot, an int
-         rides it directly), and every call site casts that carrier back to its
-         own block's concrete type. Widening the return to poly would box
-         the raw carrier as one fixed type and mismatch the per-call
-         casts; keep it as the carrier, exactly as default/wrap mode does. */
-      if (sc->ret == TY_INT && !is_spaceship && !sc->is_lowered_yield) scope_set_ret(sc, TY_POLY);
+      /* A lowered method whose value comes out of a yield keeps the return
+         the lowering gave it (lowered_carries_block_value). A lowered method
+         that returns its own tail, an Integer (`def count_of(x, &b) =
+         x.count(&b)`), widens with the rest, as a spliced one does. */
+      int carrier = sc->is_lowered_yield && sc->lowered_carries_block_value;
+      if (sc->ret == TY_INT && !is_spaceship && !carrier) scope_set_ret(sc, TY_POLY);
       /* the blockless answer of an `if block_given?` tail (#4659) widens
          with the rest: its else arm is emitted on the widened locals */
-      if (sc->ret_noblock == TY_INT && !is_spaceship && !sc->is_lowered_yield) scope_set_ret_noblock(sc, TY_POLY);
+      if (sc->ret_noblock == TY_INT && !is_spaceship && !carrier) scope_set_ret_noblock(sc, TY_POLY);
       /* The receiver parameter of a synthesized `<Integer>.method(:sym)`
          wrapper (`__bam_N(__bam_r, ...) = __bam_r.sym(...)`) stays typed as
          well: its bind site stores the receiver raw and the thunk ABI

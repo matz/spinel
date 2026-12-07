@@ -30396,6 +30396,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     if (nt_kind(nt, argv[i]) == NK_KeywordHashNode) { int nk = 0; nt_arr(nt, argv[i], "elements", &nk); nmax += nk; }
     else if (range_lit_ends_ordered(c, argv[i], i == argc - 1)) nmax++;
   }
+  if (nmax < 1) nmax = 1;   /* (no receiver and no argument: the arrays below are never empty) */
   int node[nmax], ty_h[nmax], fresh[nmax], oo[nmax], copy[nmax], sh[nmax], nb = 0;
   TyKind ty[nmax];
   int operand[nmax], nop = 0;

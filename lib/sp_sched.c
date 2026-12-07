@@ -3586,46 +3586,55 @@ static void sp_thread_await(sp_thread *t) {
   sp_thread *self = g_current;
   wl_lock(&t->join_wl);
   if (SP_TH_STATE(t) == SP_TH_DEAD) { wl_unlock(&t->join_wl); return; }
+  /* A #raise or #kill wakes the joiner. One a Thread.handle_interrupt mask
+     holds (:never, or :on_blocking outside a blocking region) stays pending,
+     and the join goes on waiting, as CRuby's does: it returned with t alive. */
   if (self != &g_main_thread) {
-    sp_sched_block_wl(&t->joiners, &t->join_wl, 0, NULL);   /* resumes once t is dead */
+    do sp_sched_block_wl(&t->joiners, &t->join_wl, 0, NULL);
+    while (SP_TH_STATE(t) != SP_TH_DEAD);
     wl_unlock(&t->join_wl);
     return;
   }
-  SP_TH_SET_STATE(self, SP_TH_BLOCKED);
-  self->wait_head = &t->joiners;
-  SP_ATOMIC_STORE(&self->wait_lock, &t->join_wl, __ATOMIC_RELEASE);
-  self->wait_next = NULL;
-  { sp_thread **pp = &t->joiners; while (*pp) pp = &(*pp)->wait_next; *pp = self; }
-  wl_unlock(&t->join_wl);
-  /* A #raise aimed at main is queued under the scheduler lock, and wakes a
-     BLOCKED main off this list (sp_thread_deliver): one queued before main
-     parked is seen here instead, under the same lock. */
-  SCHED_LOCK();
-  int raised = sp_thread_inject_pending(self);
-  if (!raised) sp_sched_pump(NULL, 1);   /* returns once t's death, or a #raise, marks main RUNNABLE */
-  int woken = (SP_TH_STATE(self) == SP_TH_RUNNING);
-  SCHED_UNLOCK();
-  if (!woken) {
-    /* Off the list. If a death has taken main off it already, its wake is on
-       the way: wait for that, or it would mark a running main RUNNABLE. */
-    int taken;
-    wl_lock(&t->join_wl);
-    taken = self->wait_head != &t->joiners;
-    if (!taken) {
-      sp_thread **pp = &t->joiners;
-      while (*pp && *pp != self) pp = &(*pp)->wait_next;
-      if (*pp) *pp = self->wait_next;
-      self->wait_next = NULL; self->wait_head = NULL; SP_ATOMIC_STORE(&self->wait_lock, NULL, __ATOMIC_RELEASE);
-    }
+  for (;;) {
+    SP_TH_SET_STATE(self, SP_TH_BLOCKED);
+    self->wait_head = &t->joiners;
+    SP_ATOMIC_STORE(&self->wait_lock, &t->join_wl, __ATOMIC_RELEASE);
+    self->wait_next = NULL;
+    { sp_thread **pp = &t->joiners; while (*pp) pp = &(*pp)->wait_next; *pp = self; }
     wl_unlock(&t->join_wl);
-    if (taken) { SCHED_LOCK(); sp_sched_pump(NULL, 1); SCHED_UNLOCK(); }
-    SP_TH_SET_STATE(self, SP_TH_RUNNING);
+    /* A #raise aimed at main is queued under the scheduler lock, and wakes a
+       BLOCKED main off this list (sp_thread_deliver): one queued before main
+       parked is seen here instead, under the same lock. */
+    SCHED_LOCK();
+    int raised = sp_thread_inject_pending(self) && !sp_fiber_inject_deferred();
+    if (!raised) sp_sched_pump(NULL, 1);   /* returns once t's death, or a #raise, marks main RUNNABLE */
+    int woken = (SP_TH_STATE(self) == SP_TH_RUNNING);
+    SCHED_UNLOCK();
+    if (!woken) {
+      /* Off the list. If a death has taken main off it already, its wake is on
+         the way: wait for that, or it would mark a running main RUNNABLE. */
+      int taken;
+      wl_lock(&t->join_wl);
+      taken = self->wait_head != &t->joiners;
+      if (!taken) {
+        sp_thread **pp = &t->joiners;
+        while (*pp && *pp != self) pp = &(*pp)->wait_next;
+        if (*pp) *pp = self->wait_next;
+        self->wait_next = NULL; self->wait_head = NULL; SP_ATOMIC_STORE(&self->wait_lock, NULL, __ATOMIC_RELEASE);
+      }
+      wl_unlock(&t->join_wl);
+      if (taken) { SCHED_LOCK(); sp_sched_pump(NULL, 1); SCHED_UNLOCK(); }
+      SP_TH_SET_STATE(self, SP_TH_RUNNING);
+    }
+    sp_fiber_fire_inject_if_pending();   /* a #raise that ended the join */
+    /* nothing can run and t is alive: a deadlock. A death in progress still
+       counts as running, so the pump does not return for nothing while one is. */
+    if (!woken && !raised && SP_TH_STATE(t) != SP_TH_DEAD)
+      sp_raise_cls("ThreadError", "deadlock detected: no runnable thread");
+    /* woken for a #raise a mask holds: t is waited for again */
+    wl_lock(&t->join_wl);
+    if (SP_TH_STATE(t) == SP_TH_DEAD) { wl_unlock(&t->join_wl); return; }
   }
-  sp_fiber_fire_inject_if_pending();   /* a #raise that ended the join */
-  /* nothing can run and t is alive: a deadlock. A death in progress still
-     counts as running, so the pump does not return for nothing while one is. */
-  if (!woken && !raised && SP_TH_STATE(t) != SP_TH_DEAD)
-    sp_raise_cls("ThreadError", "deadlock detected: no runnable thread");
 }
 
 /* CRuby: #join and #value re-raise the thread's unhandled exception in the
@@ -3659,7 +3668,12 @@ sp_thread *sp_Thread_join_timeout(sp_thread *t, double seconds) {
   if (!(seconds > 0)) return NULL;   /* also catches a NaN limit */
 
 #ifdef SP_THREADS
-  int woken = sp_sched_block_timeout(&t->joiners, sp_monotonic_now() + seconds, NULL, &t->join_wl, sp_thread_is_dead, t);
+  /* woken for a #raise a Thread.handle_interrupt mask holds, the join goes
+     on waiting until the same deadline, as CRuby's does */
+  double deadline = sp_monotonic_now() + seconds;
+  int woken;
+  do woken = sp_sched_block_timeout(&t->joiners, deadline, NULL, &t->join_wl, sp_thread_is_dead, t);
+  while (woken > 0 && SP_TH_STATE(t) != SP_TH_DEAD);
   if (woken < 0) sp_raise_cls("NoMemoryError", "failed to schedule thread join timeout");
   if (!woken) return NULL;
   sp_thread_reraise_if_exc(t);
@@ -5180,9 +5194,14 @@ static void sp_sched_block_wl(sp_thread **waitlist, sp_wlock *wl, int defer_inje
     int ik = sp_fiber_inject_hold(inj);
     if (ik) {
       sp_fiber_inject_release(inj, ik);
-      wl_unlock(wl);
-      sp_fiber_fire_inject_if_pending();   /* raises; does not return */
-      wl_lock(wl);
+      /* one a mask holds stays pending, and the thread parks with `wl` kept:
+         let go, what the caller looked at under it could change (a join's
+         target die) before the park */
+      if (!sp_fiber_inject_deferred()) {
+        wl_unlock(wl);
+        sp_fiber_fire_inject_if_pending();   /* raises; does not return */
+        wl_lock(wl);
+      }
     }
     else held = 1;
   }

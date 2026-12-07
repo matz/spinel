@@ -555,22 +555,41 @@ const char*sp_str_succ_n(const char*s,sp_int n){SP_GC_ROOT_STR(s);for(sp_int i=0
    so \1-\9 expand to nothing; \\ -> \, \& and \0 -> the whole match; any other
    \c keeps both characters. Returns a malloc'd C string the caller frees.
    Returns NULL when the replacement has no backslash (caller uses rep as-is). */
+static void sc_buf_reserve(char **buf, size_t *cap, size_t len, size_t add) {
+  if (len >= SIZE_MAX || add > SIZE_MAX - 1 - len) sp_oom_die();
+  size_t need = len + add + 1;
+  if (need <= *cap) return;
+  size_t nc = *cap ? *cap : 64;
+  while (nc < need) nc = nc <= SIZE_MAX / 2 ? nc * 2 : need;
+  char *p = (char *)realloc(*buf, nc);
+  if (!p) sp_oom_die();
+  *buf = p;
+  *cap = nc;
+}
+static void sc_buf_append(char **buf, size_t *len, size_t *cap, const char *src, size_t n) {
+  sc_buf_reserve(buf, cap, *len, n);
+  if (n) memcpy(*buf + *len, src, n);
+  *len += n;
+}
+static void sc_buf_push(char **buf, size_t *len, size_t *cap, char c) {
+  sc_buf_reserve(buf, cap, *len, 1);
+  (*buf)[(*len)++] = c;
+}
 static char *sp_str_rep_expand(const char *rep, const char *match, size_t mlen, size_t *olen) {
   size_t rl = sp_str_byte_len(rep);
   if (!rep || !memchr(rep, '\\', rl)) return NULL;
-  size_t cap = rl + mlen + 1, ol = 0;
-  char *out = (char *)malloc(cap);
+  char *out = NULL; size_t ol = 0, cap = 0;
+  sc_buf_reserve(&out, &cap, rl, mlen);
   for (size_t i = 0; i < rl; i++) {
     if (rep[i] == '\\' && i + 1 < rl) {
       char d = rep[i + 1]; i++;
-      if (d == '\\') { if (ol + 1 >= cap) { cap = cap * 2 + 1; out = (char *)realloc(out, cap); } out[ol++] = '\\'; }
-      else if (d == '&' || d == '0') { if (ol + mlen >= cap) { cap = (ol + mlen) * 2 + 1; out = (char *)realloc(out, cap); } memcpy(out + ol, match, mlen); ol += mlen; }
+      if (d == '\\') sc_buf_push(&out, &ol, &cap, '\\');
+      else if (d == '&' || d == '0') sc_buf_append(&out, &ol, &cap, match, mlen);
       else if (d >= '1' && d <= '9') { /* no capture groups: empty */ }
-      else { if (ol + 2 >= cap) { cap = cap * 2 + 1; out = (char *)realloc(out, cap); } out[ol++] = '\\'; out[ol++] = d; }
+      else { sc_buf_push(&out, &ol, &cap, '\\'); sc_buf_push(&out, &ol, &cap, d); }
     }
     else {
-      if (ol + 1 >= cap) { cap = cap * 2 + 1; out = (char *)realloc(out, cap); }
-      out[ol++] = rep[i];
+      sc_buf_push(&out, &ol, &cap, rep[i]);
     }
   }
   out[ol] = 0;
@@ -594,8 +613,10 @@ const char*sp_str_gsub(const char*s,const char*pat,const char*rep){SP_GC_ROOT_ST
     sp_re_sub_matched=1;
     /* Empty pattern: insert rep between every codepoint + at start/end.
        Result size: (chars+1) * rl + sl. */
+    if (sl >= SIZE_MAX - 1 || (rl > 0 && sl + 1 > (SIZE_MAX - sl - 1) / rl)) sp_oom_die();
     size_t cap=sl+(rl*(sl+1))+1;
     char*out=(char*)malloc(cap);
+    if (!out) sp_oom_die();
     size_t ol=0;
     memcpy(out+ol,rp,rl); ol+=rl;
     for(size_t i=0;i<sl;){
@@ -608,19 +629,16 @@ const char*sp_str_gsub(const char*s,const char*pat,const char*rep){SP_GC_ROOT_ST
     if(sp_re_track_last)sp_re_set_lit_match(s,(sp_int)sl,(sp_int)sl);   /* `$~`: the last, empty, match at the end */
     char*r=sp_str_alloc(ol); memcpy(r,out,ol); sp_str_set_len(r,ol); free(out); if(rep_exp)free(rep_exp); return sp_str_bin_cat_like(s,rep,r);
   }
-  size_t cap=(sl*2)+1;
-  char*out=(char*)malloc(cap);
-  size_t ol=0;
+  char*out=NULL; size_t ol=0, cap=0;
+  sc_buf_reserve(&out, &cap, 0, sl);
   const char*p=s;const char*se=s+sl;const char*last=NULL;
   while(p<se){
     const char*f=sp_bytestr(p,(size_t)(se-p),pat,pl);
-    if(!f){size_t n=(size_t)(se-p);if(ol+n>=cap){cap=((ol+n)*2)+1;out=(char*)realloc(out,cap);}memcpy(out+ol,p,n);ol+=n;break;}
+    if(!f){sc_buf_append(&out,&ol,&cap,p,(size_t)(se-p));break;}
     sp_re_sub_matched=1;
     last=f;
-    size_t n=(size_t)(f-p);
-    if(ol+n+rl>=cap){cap=((ol+n+rl)*2)+1;out=(char*)realloc(out,cap);}
-    memcpy(out+ol,p,n);ol+=n;
-    memcpy(out+ol,rp,rl);ol+=rl;
+    sc_buf_append(&out,&ol,&cap,p,(size_t)(f-p));
+    sc_buf_append(&out,&ol,&cap,rp,rl);
     p=f+pl;
   }
   /* `$~` is the last match, or nil when there was none */

@@ -19622,6 +19622,13 @@ static int fwd_same_name_builtin(const FwdCtx *fx, int def, int call, const char
   }
   return 1;
 }
+static int any_call_passes_keywords(const NodeTable *nt, const char *name);
+static int any_call_passes_block(const NodeTable *nt, const char *name);
+/* a name whose builtin takes any arguments: a proc's call, a send */
+static int fwd_takes_anything_name(const char *name) {
+  return sp_streq(name, "call") || sp_streq(name, "send") || sp_streq(name, "__send__") ||
+         sp_streq(name, "public_send") || sp_streq(name, "instance_exec");
+}
 static int fwd_target_shape(FwdCtx *fx, int def, int call, int is_super) {
   const NodeTable *nt = fx->nt;
   const char *name = is_super ? nt_str(nt, def, "name") : nt_str(nt, call, "name");
@@ -19629,13 +19636,20 @@ static int fwd_target_shape(FwdCtx *fx, int def, int call, int is_super) {
   if (!is_super && !sp_streq(name, "new")) {
     if (!fwd_any_def_named(fx, name) || fwd_same_name_builtin(fx, def, call, name)) return FWD_BUILTIN;
     int sh = def_shape_union_by_name(fx, name);
+    /* a name that takes anything, which a def of the program's has too
+       (json's `def call(v)`): the receiver may be a Proc all the same, so
+       the forwarder takes the channels its callers use beside the defs'
+       (keywords into `pr.call(...)` were dropped beside json's call) */
+    if (sh >= 0 && fwd_takes_anything_name(name)) {
+      const char *dname = nt_str(nt, def, "name");
+      if (dname && any_call_passes_keywords(nt, dname)) sh |= 3;
+      if (dname && any_call_passes_block(nt, dname)) sh |= 4;
+    }
     /* every def of the name a `...` forwarder (io-event's Timers::Handle
        `def call(...) = @block.call(...)`, its own name): a name that takes
        anything (a proc's call, a send) is forwarded as the builtin's, the
        channels the callers use, which another such forwarder takes too */
-    if (sh < 0 && (sp_streq(name, "call") || sp_streq(name, "send") || sp_streq(name, "__send__") ||
-                   sp_streq(name, "public_send") || sp_streq(name, "instance_exec")))
-      return FWD_BUILTIN;
+    if (sh < 0 && fwd_takes_anything_name(name)) return FWD_BUILTIN;
     return sh;
   }
   int recv = is_super ? -1 : nt_ref(nt, call, "receiver");

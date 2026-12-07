@@ -611,6 +611,14 @@ static sp_rat_wide sp_rat_sub_ck(sp_rat_wide a, sp_rat_wide b) {
 # define SP_RAT_MUL(a, b) sp_rat_mul_ck((sp_rat_wide)(a), (sp_rat_wide)(b))
 # define SP_RAT_ADD(a, b) sp_rat_add_ck(a, b)
 # define SP_RAT_SUB(a, b) sp_rat_sub_ck(a, b)
+static void sp_rat_mul64_u128(uint64_t a, uint64_t b, uint64_t *hi, uint64_t *lo) {
+  uint64_t a0 = (uint32_t)a, a1 = a >> 32;
+  uint64_t b0 = (uint32_t)b, b1 = b >> 32;
+  uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+  uint64_t mid = (p00 >> 32) + (uint32_t)p01 + (uint32_t)p10;
+  *lo = (p00 & 0xFFFFFFFFu) | (mid << 32);
+  *hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+}
 #else
 typedef long long sp_rat_wide;
 typedef unsigned long long sp_rat_uwide;
@@ -1004,13 +1012,50 @@ sp_int sp_rational_round_i_down(sp_Rational a) {
 /* Rational#div: floor division to an Integer (CRuby Numeric#div). */
 sp_int sp_rational_idiv(sp_Rational a, sp_Rational b) {
   if (b.num == 0) sp_raise_cls("ZeroDivisionError", "divided by 0");
-  sp_rat_wide n = SP_RAT_MUL(a.num, b.den), d = SP_RAT_MUL(a.den, b.num);
-  sp_rat_uwide un = n < 0 ? (sp_rat_uwide)0 - (sp_rat_uwide)n : (sp_rat_uwide)n;
-  sp_rat_uwide ud = d < 0 ? (sp_rat_uwide)0 - (sp_rat_uwide)d : (sp_rat_uwide)d;
-  int neg = (n < 0) != (d < 0);
-  sp_rat_uwide q = un / ud;
+  int neg = (a.num < 0) != (b.num < 0);
+  sp_rat_uwide an = a.num < 0 ? (sp_rat_uwide)0 - (sp_rat_uwide)a.num : (sp_rat_uwide)a.num;
+  sp_rat_uwide ad = (sp_rat_uwide)a.den;
+  sp_rat_uwide bn = b.num < 0 ? (sp_rat_uwide)0 - (sp_rat_uwide)b.num : (sp_rat_uwide)b.num;
+  sp_rat_uwide bd = (sp_rat_uwide)b.den;
+  sp_rat_uwide q;
+  int rem_nz;
+#if INTPTR_MAX > 0x7fffffff && !SP_HAVE_INT128
+  /* Avoid overflowing intermediate products when the exact quotient fits sp_int. */
+  uint64_t n_hi, n_lo, d_hi, d_lo;
+  sp_rat_mul64_u128((uint64_t)an, (uint64_t)bd, &n_hi, &n_lo);
+  sp_rat_mul64_u128((uint64_t)ad, (uint64_t)bn, &d_hi, &d_lo);
+  if (d_hi == 0 && n_hi >= d_lo)
+    sp_raise_cls("RangeError", "Rational out of sp_int range");
+  if (n_hi == 0 && d_hi == 0) {
+    q = n_lo / d_lo;
+    rem_nz = (n_lo % d_lo) != 0;
+  } else {
+    uint64_t r_hi = 0, r_lo = n_hi;
+    q = 0;
+    for (int i = 63; i >= 0; i--) {
+      r_hi = (r_hi << 1) | (r_lo >> 63);
+      r_lo = (r_lo << 1) | ((n_lo >> i) & 1u);
+      q <<= 1;
+      if (r_hi > d_hi || (r_hi == d_hi && r_lo >= d_lo)) {
+        uint64_t borrow = r_lo < d_lo;
+        r_lo -= d_lo;
+        r_hi -= d_hi + borrow;
+        q |= 1;
+      }
+    }
+    rem_nz = (r_hi | r_lo) != 0;
+  }
+#else
+  sp_rat_uwide un = an * bd, ud = ad * bn;
+  q = un / ud;
+  rem_nz = (un % ud) != 0;
+#endif
   if (neg) {
-    if (un % ud != 0) q++;
+    if (rem_nz) {
+      if (q > (sp_rat_uwide)INTPTR_MAX)
+        sp_raise_cls("RangeError", "Rational out of sp_int range");
+      q++;
+    }
     if (q > (sp_rat_uwide)INTPTR_MAX + 1)
       sp_raise_cls("RangeError", "Rational out of sp_int range");
     return (sp_int)((uintptr_t)0 - (uintptr_t)q);

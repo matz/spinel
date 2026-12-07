@@ -3860,6 +3860,7 @@ void sp_struct_key_miss(sp_RbVal key, sp_int nmembers, int dig) {
 }
 
 sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) {
+  if (sp_poly_is_warning(recv)) return sp_box_bool(sp_warning_aref(sp_warning_cat_name(idx)));
   if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_THREAD) {
     SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(idx);
     return sp_Thread_tls_get((sp_thread *)recv.v.p, sp_thread_local_key(idx));
@@ -4216,6 +4217,7 @@ sp_bool sp_poly_eql(sp_RbVal a, sp_RbVal b) {
 }
 
 sp_RbVal sp_poly_set_poly(sp_RbVal v, sp_RbVal key, sp_RbVal val) {
+  if (sp_poly_is_warning(v)) { sp_warning_aset(sp_warning_cat_name(key), sp_poly_truthy(val)); return val; }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD) {
     SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(key); SP_GC_ROOT_RBVAL(val);
     return sp_Thread_tls_set((sp_thread *)v.v.p, sp_thread_local_key(key), val);
@@ -5859,6 +5861,7 @@ static void sp_poly_obj_aref_chk(sp_RbVal v) {
   if (sp_poly_is_user_obj(v) && sp_poly_struct_size(v) < 0) sp_raise_poly_nomethod("[]", v);
 }
 sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) {
+  if (sp_poly_is_warning(v)) return sp_box_bool(sp_warning_aref(sp_warning_sym_name(key)));
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD)
     return sp_Thread_tls_get((sp_thread *)v.v.p, key);
   if (sp_poly_is_call_aref(v)) return sp_poly_call_aref(v, sp_box_sym(key));
@@ -5988,6 +5991,7 @@ sp_RbVal sp_poly_delete_at(sp_RbVal v, sp_int i) {
 }
 
 sp_RbVal sp_poly_get_str(sp_RbVal v, const char *key) {
+  if (sp_poly_is_warning(v)) { sp_warning_str_cat(); return sp_box_nil(); }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD) {
     SP_GC_ROOT_RBVAL(v);
     return sp_Thread_tls_get((sp_thread *)v.v.p, sp_thread_local_key_bytes(key));

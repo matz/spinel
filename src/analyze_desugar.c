@@ -41544,7 +41544,8 @@ int desugar_index_assign_value(Compiler *c) {
     Scope *sc = comp_scope_of(c, id);
     int base = nt->count, nb = 0, ok = 1;
     /* self and a constant read the same object twice */
-    int self_recv = recv < 0 || nt_kind(nt, recv) == NK_SelfNode || ixa_const_chain(nt, recv);
+    int self_recv = recv < 0 || nt_kind(nt, recv) == NK_SelfNode ||
+                    (ixa_const_chain(nt, recv) && ixa_immediate(nt, val));
     int recv2 = recv;
     if (!self_recv) {
       int rw = ixa_hold(nt, rname, recv);

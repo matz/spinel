@@ -26,6 +26,11 @@ h.store(:e, 6)
 y = h.store(:f, 7)
 p y, h
 
+C = {k: 1}
+OLD = C
+w = (C[:k] = (C = {k: 2}; 3))
+p w, OLD, C
+
 s = {"k" => 1.5}
 s["m"] = 2
 s["n"] = 2.5

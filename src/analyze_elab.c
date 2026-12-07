@@ -5788,8 +5788,14 @@ static int lr_callee_defines(Compiler *c, const char *name, int direct, int dept
       /* (a def the record holds as a body's version is followed: its body
          says, lr_body_held; asked unkept first, as a no of a class the walk
          has not reached yet would be kept) */
-      int tree = direct == LR_DEFINES_TREE,
-          held = !tree && !r->recorded && p.region < 0 && nt_kind(c->nt, d[i].node) == NK_DefNode && lr_body_holds(c, d[i].node) && lr_body_held(c, d[i].node);
+      int tree = direct == LR_DEFINES_TREE, held = 0;
+      if (!tree && !r->recorded && p.region < 0 && nt_kind(c->nt, d[i].node) == NK_DefNode) {
+        /* (a yes kept is the answer of the whole record, lr_body_holds: it is not asked again, as a name N bodies
+           define asked each of its defs once per call of it, the calls times the defs) */
+        const LrHist *kept = lr_hist(r, LR_KEY_HELD, d[i].node, "", 0);
+        if (kept && kept->n && kept->v[kept->n - 1].vis) held = 1;
+        else held = lr_body_holds(c, d[i].node) && lr_body_held(c, d[i].node);
+      }
       /* (one the walk has not reached, at the top of the load, is
          answered by its body, as a reached def is: a call before it runs
          another method of the name, which the names hold too, so its body

@@ -44635,8 +44635,12 @@ static int dmu_const_set_names(Compiler *c, int node, const char *const *names, 
    at: the body and st's index there, the table's constant looked up ahead
    of it. want: what the block must do for the loop to unroll (DMU_*).
    each_changed: whether the program changes Array#each, Hash#each and
-   Hash#each_pair (by hash * 2 + pair; -1 until asked), kept over the pass. */
-static int dmu_unroll_one(Compiler *c, DmuConsts *dc, const int *recv_of, int n0, int body, int at, int st, int want, int *each_changed,
+   Hash#each_pair (by hash * 2 + pair; -1 until asked), kept over the pass.
+   wn and wv: the constants the body's statements ahead of st write, each
+   name's writes in statement order (wv by wn's index), which
+   dmu_unroll_loops keeps as it walks the body: a scan of the statements
+   ahead per loop grew as the square of a body's loops. */
+static int dmu_unroll_one(Compiler *c, DmuConsts *dc, const ANameHash *wn, const int *wv, const int *recv_of, int n0, int body, int at, int st, int want, int *each_changed,
                           int **out, int *no) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (nt_kind(nt, st) != NK_CallNode) return 0;
@@ -44647,11 +44651,8 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, const int *recv_of, int n0
   int frozen = 0, tv = -1, run_shape = 0;
   if (nt_kind(nt, r) == NK_ConstantReadNode) {
     const char *cn = nt_str(nt, r, "name");
-    int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
-    int w = -1;
-    for (int i = 0; i < at && cn; i++)
-      if (nt_kind(nt, bb[i]) == NK_ConstantWriteNode && nt_str(nt, bb[i], "name") &&
-          sp_streq(nt_str(nt, bb[i], "name"), cn)) w = bb[i];
+    int wi = cn ? anh_find(wn, cn) : -1;   /* (the last write of the name ahead of st) */
+    int w = wi >= 0 ? wv[wi] : -1;
     if (w < 0) return 0;
     run_shape = nt_kind(nt, nt_ref(nt, w, "value")) == NK_HashNode;
     tv = dmu_table_literal(nt, nt_ref(nt, w, "value"), &frozen);
@@ -44760,15 +44761,23 @@ static int dmu_unroll_loops(Compiler *c, int want) {
       int *bb = sp_xmalloc(sizeof(int) * (size_t)(bn > 0 ? bn : 1));
       if (bn > 0) memcpy(bb, bb0, sizeof(int) * (size_t)bn);
       int *out = NULL, no = 0, hit = 0;
+      ANameHash wn = { 0 };   /* the constants the statements so far write, and each write (until the body's one hit: no loop is asked after it) */
+      int *wv = NULL, cwv = 0;
       for (int i = 0; i < bn; i++) {
         int *part = NULL, np = 0;
-        if (!hit && bb[i] < n0 && dmu_unroll_one(c, &dc, recv_of, n0, body, i, bb[i], want, each_changed, &part, &np)) {
+        if (!hit && bb[i] < n0 && dmu_unroll_one(c, &dc, &wn, wv, recv_of, n0, body, i, bb[i], want, each_changed, &part, &np)) {
           for (int m = 0; m < np; m++) xc_push(&out, &no, part[m]);
           hit = 1;
         }
         else xc_push(&out, &no, bb[i]);
         free(part);
+        if (!hit && nt_kind(nt, bb[i]) == NK_ConstantWriteNode && nt_str(nt, bb[i], "name")) {
+          anh_add(&wn, nt_str(nt, bb[i], "name"));
+          SP_VEC_ENSURE(wv, cwv, wn.n, 16);
+          wv[wn.n - 1] = bb[i];
+        }
       }
+      anh_free(&wn); free(wv);
       if (hit) { nt_node_set_arr(nt, body, "body", out, no); any = changed = 1; }
       free(out); free(bb);
     }

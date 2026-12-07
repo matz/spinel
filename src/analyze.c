@@ -20702,7 +20702,13 @@ static void bw_sites_held_typed(Compiler *c, const int *sites, int ns, char *ok)
       const BwEdge *e = &g.e[i];
       if (e->dst < 0 || !held[k][e->dst]) continue;
       if (e->kind == BW_GEN) fine = 0;
-      else if (e->kind == BW_OTHER || e->kind == BW_FRESH) fine = e->node >= 0 && infer_type(c, e->node) == st;
+      else if (e->kind == BW_OTHER || e->kind == BW_FRESH) {
+        /* (an empty `[]` that infers no kind, a BW_OTHER, is a new Array,
+           not another one bound in: it is built as the slot's kind,
+           `@fit_r = []` beside `ctx.fit_r = @pr_buf`) */
+        TyKind et = e->node >= 0 ? infer_type(c, e->node) : TY_UNKNOWN;
+        fine = et == st || (et == TY_UNKNOWN && is_empty_array_literal(c->nt, e->node, c->nt->count));
+      }
       else if (e->kind == BW_SLOT) fine = e->sid >= 0 && held[k][e->sid];
     }
     ok[k] = (char)fine;

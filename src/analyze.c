@@ -41656,9 +41656,15 @@ static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, i
                    nt_str(nt, bx, "name") && sp_streq(nt_str(nt, bx, "name"), s->blk_param)))
     blk = -1;
   if (blk >= 0) { arysub_super_into(c, id, id, mname, init, args, blk, kfn); return; }
-  /* (a Kernel function ignores a block: the call takes none; nor does a super from a module prepended into a
+  /* (a Kernel function ignores a block: the call takes none, and so does a
+     builtin method that leaves a block unused (builtin_read_ignores_block:
+     Hash#dig), which keeps the method a function that a dig walk calls on
+     a nested instance; nor does a super from a module prepended into a
      builtin hand the method's block on, which would make a yielding method of the builtin's reopening) */
-  if (kfn || own_block_only) { arysub_super_into(c, id, id, mname, init, args, -1, kfn); return; }
+  if (kfn || own_block_only || builtin_read_ignores_block(mname)) {
+    arysub_super_into(c, id, id, mname, init, args, -1, kfn);
+    return;
+  }
   /* In self.new, a split on block_given? would make the method a yielding
      one, which a call through a class value cannot reach: with no block
      to pass on it passes none, and else it is left to Class#new. */

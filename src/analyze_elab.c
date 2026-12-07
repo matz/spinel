@@ -294,6 +294,9 @@ struct LoadRecord {
   unsigned char unseen;      /* elab_runs_unseen's memo: 1 no, 2 yes */
   unsigned char consts;      /* lr_const_seen's memo: 1 the program makes constants only as it writes them, 2 not */
   struct { int node; char *name; } *srcw; int nsrcw, csrcw;   /* the constant writes the source has, before any pass (elab_note_const_writes) */
+  /* ...by name (lr_srcw_index): each write's next of the same name, and each name's first and last write, over
+     the first nsrcw_ix of them (the list only grows, and a write keeps its name) */
+  int *srcw_nx, *srcw_first, *srcw_last, nsrcw_ix, csrcw_ix, csrcw_names; ANameHash srcw_names;
   int *cs_calls; int ncs_calls, ccs_calls; unsigned cs_ver; unsigned long cs_edits; unsigned char cs_built; /* unlowered literal const_set CallNodes */
   /* the value constants' entities elab_const_keys keyed: each one's canonical
      key, whether it differs from the written leaf, colliding leaf set, and by
@@ -16860,11 +16863,37 @@ static int lr_cref(Compiler *c, int e) {
 
 /* The next of the source's constant writes of `name` after index i (-1: the first), or -1 for none; with
    `values`, only writes that give it a value (`O = Object`, `ERR = e`, `K = e.class`), not class or module headers */
-static int lr_srcw_next(const LoadRecord *r, const NodeTable *nt, const char *name, int i, int values) {
-  for (i++; i < r->nsrcw; i++) {
-    NodeKind wk = nt_kind(nt, r->srcw[i].node);
-    if (sp_streq(r->srcw[i].name, name) && !(values && (nt_is_class_or_mod_kind(wk)))) return i;
+static void lr_srcw_index(LoadRecord *r) {
+  for (; r->nsrcw_ix < r->nsrcw; r->nsrcw_ix++) {
+    int i = r->nsrcw_ix, k = anh_find(&r->srcw_names, r->srcw[i].name);
+    SP_VEC_ENSURE(r->srcw_nx, r->csrcw_ix, i + 1, 64);
+    r->srcw_nx[i] = -1;
+    if (k >= 0) { r->srcw_nx[r->srcw_last[k]] = i; r->srcw_last[k] = i; continue; }
+    anh_add(&r->srcw_names, r->srcw[i].name);
+    k = anh_find(&r->srcw_names, r->srcw[i].name);
+    if (k >= r->csrcw_names) {
+      r->csrcw_names = k + 1 > 2 * r->csrcw_names ? k + 64 : 2 * r->csrcw_names;
+      r->srcw_first = sp_xrealloc(r->srcw_first, sizeof(int) * (size_t)r->csrcw_names);
+      r->srcw_last = sp_xrealloc(r->srcw_last, sizeof(int) * (size_t)r->csrcw_names);
+    }
+    r->srcw_first[k] = r->srcw_last[k] = i;
   }
+}
+/* (the writes of the name alone, from the index by name: a scan of every write per ask grew as the writes times
+   the names asked. i is a write of `name`, as each caller passes the one this answered) */
+static int lr_srcw_next(const LoadRecord *cr, const NodeTable *nt, const char *name, int i, int values) {
+  LoadRecord *r = (LoadRecord *)cr;   /* (the index is the record's memo) */
+  lr_srcw_index(r);
+  if (i >= 0 && (i >= r->nsrcw || !sp_streq(r->srcw[i].name, name))) {   /* (no write of the name: the scan) */
+    for (i++; i < r->nsrcw; i++) {
+      NodeKind wk = nt_kind(nt, r->srcw[i].node);
+      if (sp_streq(r->srcw[i].name, name) && !(values && (nt_is_class_or_mod_kind(wk)))) return i;
+    }
+    return -1;
+  }
+  int k = i < 0 ? anh_find(&r->srcw_names, name) : -1;
+  for (i = i < 0 ? (k >= 0 ? r->srcw_first[k] : -1) : r->srcw_nx[i]; i >= 0; i = r->srcw_nx[i])
+    if (!(values && nt_is_class_or_mod_kind(nt_kind(nt, r->srcw[i].node)))) return i;
   return -1;
 }
 
@@ -20321,7 +20350,7 @@ void elab_free(Compiler *c) {
   anh_free(&r->path_w_names);
   free(r->sghist_head); free(r->sghist_next);
   for (int i = 0; i < r->nsrcw; i++) free(r->srcw[i].name);
-  free(r->srcw);
+  free(r->srcw); free(r->srcw_nx); free(r->srcw_first); free(r->srcw_last); anh_free(&r->srcw_names);
   free(r->cs_calls);
   for (int i = 0; i < r->nckey; i++) free(r->ckey[i]);
   free(r->ckey); free(r->cdiffers); free(r->cent); free(r->cwown);

@@ -12003,7 +12003,16 @@ static int bare_selves_of(Compiler *c, int k, int cls_side, int e, int *out, int
 static int bare_selves_walk(Compiler *c, int k, int cls_side, int e, int *out, int cap) {
   int n = 0, mod = comp_class_is_module(c, &c->classes[k]);
   if (mod && !cplan_module_runs_on_instances(c, k)) return -1;
-  for (int j = 0; j < c->nclasses; j++) {
+  /* (a class's selves are among itself and its descendants, comp_descendants, in class order: every class of the
+     program read per class asked grew as the square of the classes. A module's are its includers too: every
+     class, as before) */
+  int nd = 0, own = 0;
+  const int *ds = mod ? NULL : comp_descendants(c, k, &nd);
+  for (int q = 0; mod ? q < c->nclasses : (q < nd || !own); ) {
+    int j;
+    if (mod) j = q++;
+    else if (!own && (q >= nd || k < ds[q])) j = k, own = 1;
+    else j = ds[q++];
     if (comp_class_is_module(c, &c->classes[j])) continue;
     if (j != k && !is_descendant(c, j, k) && !(mod && class_mixes_in(c, j, k, 0))) continue;
     if (e >= 0 && !cls_side && !cplan_scope_runs_on(c, e, j)) continue;

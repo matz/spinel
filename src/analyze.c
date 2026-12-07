@@ -38248,6 +38248,11 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
      splat call, which reaches the user method as any splat call does. */
   /* a call marked as the builtin's (a super into Array or Hash) is never a
      user method's */
+  /* (squeeze, squeeze! and delete! on a String take any count and have no
+     one arity: their kept splat call handed the builtin the Array as its
+     one argument, a C error, so the arms take each count, as they do for
+     delete and count) */
+  int str_any = variadic == 1 && recv >= 0 && infer_type(c, recv) == TY_STRING;
   if (variadic != 2 && !splat_recv_is_builtin_literal(nt, id) && !cplan_builtin_call(c, id) &&
       !splat_recv_is_builtin_subclass(c, id, cnm)) {
     for (int si = 0; si < c->nscopes; si++) {
@@ -38269,7 +38274,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
           if (ts->name && sp_streq(ts->name, cnm)) continue;
           if (ts->entry != ENTRY_NONE) return 0;
           if (ts->kwrest_idx >= 0) return 0;
-          if (ts->rest_idx >= 0 && (odyn || !ex_local || splat_builtin_arity(cnm) < 0)) return 0;
+          if (ts->rest_idx >= 0 && (odyn || !ex_local || (splat_builtin_arity(cnm) < 0 && !str_any))) return 0;
           if (ts->rest_idx >= 0) urest = 1;
           nuser++;
           int pn = ts->def_node >= 0 ? nt_ref(nt, ts->def_node, "parameters") : -1, kn = 0;
@@ -38298,7 +38303,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
          local, into a name it cuts to its arity. Any other keeps its splat
          call, which reaches a rest parameter whole, as does a dynamic
          send's arm (the n < 0 dyn_arm case in the caller) */
-      if (s->rest_idx >= 0 && (odyn || !ex_local || splat_builtin_arity(cnm) < 0)) return 0;
+      if (s->rest_idx >= 0 && (odyn || !ex_local || (splat_builtin_arity(cnm) < 0 && !str_any))) return 0;
       if (s->rest_idx >= 0) urest = 1;
       nuser++;
       int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1, kn = 0;

@@ -32982,7 +32982,7 @@ static int env_box_str_key_arg(Compiler *c, int id, const char *nm) {
   int pure = k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_ConstantReadNode ||
              k == NK_SymbolNode || k == NK_IntegerNode || k == NK_FloatNode || k == NK_NilNode ||
              k == NK_TrueNode || k == NK_FalseNode;
-  return pure && infer_type(c, a) != TY_STRING ? a : -1;
+  return pure && repr_of(c, a).as_ty != TY_STRING ? a : -1;
 }
 static int emit_call_env_box_read(Compiler *c, int id, Buf *b) {
   int rv = nt_ref(c->nt, id, "receiver");

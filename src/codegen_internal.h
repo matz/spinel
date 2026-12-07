@@ -3145,7 +3145,7 @@ int view_mark(void);
    (masgn_el_back_kind). root_arm names the class of the dispatch whose default arm is being written when that
    arm runs a top-level def or Object's method (cplan_self_root_override), else -1: such a method takes no self,
    or self boxed; the arm's arguments are written with it cleared (emit_dispatch_arm_text). */
-typedef struct DsendFrame { int id, depth, via; const struct DsendFrame *up; } DsendFrame;
+typedef struct DsendFrame { int id, depth, via, *copies; const struct DsendFrame *up; } DsendFrame;
 typedef struct MasgnBack { int mw, n; const int *tv; } MasgnBack;
 struct SwitchRtId;
 typedef struct { int pd_skip, prbd_skip, builtin_arm, send_split, each_inline, each_dispatch, gap_watch; int *gap_hit; const char *arm_cls;

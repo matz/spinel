@@ -4682,6 +4682,17 @@ int cplan_string_may_undef(Compiler *c, const char *name) {
   return ci >= 0 && elab_method_versions(c, name) && builtin_instance_method_known("String", name) &&
          cplan_chain_undef(c, ci, name);
 }
+/* the def whose body holds site, through the blocks between: -1 for none */
+static int cplan_enclosing_def(Compiler *c, int site) {
+  int n;
+  const int *par = elab_node_parents(c, &n);
+  for (int d = site >= 0 && site < n ? par[site] : -1; d >= 0 && d < n; d = par[d]) {
+    NodeKind k = nt_kind(c->nt, d);
+    if (k == NK_DefNode) return d;
+    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_ProgramNode) return -1;
+  }
+  return -1;
+}
 int cplan_undef_before(Compiler *c, int site, int cls, const char *name) {
   /* (no undef on the chain: none is in force at any point, and the answer
      below is 1 only for an undef) */
@@ -4692,6 +4703,17 @@ int cplan_undef_before(Compiler *c, int site, int cls, const char *name) {
   LoadPoint p = elab_point_of(c, site);
   const LrDef *d = NULL;
   int o = p.region >= 0 && !elab_in_unplaced_block(c, site) ? elab_method_at(c, cls, name, 0, p, &d) : ELAB_UNKNOWN;
+  /* (a site in a method body runs only once its def has run: the undef in
+     force at the def is in force wherever the body runs when it is the one
+     the load phase ends with, nothing having defined the name in between) */
+  if (o == ELAB_UNKNOWN && p.region < 0 && elab_in_method_body(c, site)) {
+    int def = cplan_enclosing_def(c, site);
+    LoadPoint dp = def >= 0 ? elab_point_of(c, def) : (LoadPoint){ -1, -1, -1 };
+    const LrDef *at_def = NULL;
+    if (dp.region >= 0 && elab_method_at(c, cls, name, 0, dp, &at_def) == ELAB_NO && at_def && at_def->kind == LR_UNDEF &&
+        elab_method_at(c, cls, name, 0, p, &d) == ELAB_NO && d == at_def)
+      o = ELAB_NO;
+  }
   if (framed) elab_plan_leave(c);
   return o == ELAB_NO && d && d->kind == LR_UNDEF;
 }

@@ -209,7 +209,7 @@ downto_spec__003	PASS
 downto_spec__004	PASS
 downto_spec__005	PASS
 downto_spec__006	PASS
-downto_spec__007	ERROR
+downto_spec__007	FAIL
 downto_spec__008	PASS
 downto_spec__009	PASS
 dup_spec__001	PASS
@@ -596,7 +596,7 @@ upto_spec__003	PASS
 upto_spec__004	PASS
 upto_spec__005	PASS
 upto_spec__006	PASS
-upto_spec__007	ERROR
+upto_spec__007	FAIL
 upto_spec__008	PASS
 upto_spec__009	PASS
 zero_spec__001	PASS

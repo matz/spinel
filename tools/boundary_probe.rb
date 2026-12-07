@@ -1,7 +1,7 @@
 # Boundary value probe: builtin operations on boundary values, CRuby against spinel.
 #
 #   ruby tools/boundary_probe.rb [-j N] [--mode default|promote|both] [--ops RE]
-#                                [--seed S] [--out DIR] [--timeout SEC] [--keep]
+#                                [--family F,..] [--seed S] [--out DIR] [--timeout SEC] [--keep]
 #
 # The suite asks the builtins with the values its programs happen to hold;
 # few of them sit where a machine word ends. The probe writes a case for
@@ -69,7 +69,7 @@ module BoundaryProbe
   # address space for one run: a case that asks for 2**62 bytes fails fast
   MEMORY = 4 << 30
   # a RangeError spinel raises for an Integer that leaves the word
-  OVERFLOW = /overflow|out of Integer range|[Bb]ignum|too big/
+  OVERFLOW = /overflow|out of Integer range|out of sp_int range|[Bb]ignum|too big/
 
   def self.ints(*vs) = vs.map { |v| [v.to_s, v.abs < 2**63 || v == -2**63 ? "fix" : "big"] }
   def self.lits(kind, *vs) = vs.map { |v| [v, kind] }
@@ -133,8 +133,73 @@ module BoundaryProbe
     ws: lits("w", "0, 9223372036854775807", "-9223372036854775808, 9223372036854775807",
              "9223372036854775807, -9223372036854775808", "1, 9223372036854775807", "-1, -9223372036854775808"),
     size: ints(-1, 0, 3, 2**62, E63 - 1, E63),
-    base: ints(2, 16, 36, 1, 37)
+    base: ints(2, 16, 36, 1, 37),
+    # the edge families (string-edge, hash-edge, float-edge, symbol, struct)
+    # Strings: empty, multibyte, invalid UTF-8, binary, very long, frozen and not
+    sx: lits("s", '""', '"a"', '"héllo"', '"日本語"', '"\xE3\x81"', '"a\xFFb"', '"\xFF\xFE".b', '"é".b',
+             '("ab" * 40000)', '"Zz"', '"abc".freeze', '(+"abc")'),
+    # the receivers of a call that also takes a width or a length
+    s3: lits("s", '""', '"abc"', '"héllo"', '"\xE3\x81"', '"\xFF\xFE".b'),
+    ix3: ints(0, 1, -1, -2, 5, E31, -E31 - 1, 2**62, E63 - 1, -E63, E63, -2**64),
+    ln3: ints(0, 2, -1, E63),
+    wd: ints(-1, 0, 7, 70_000, 2**62, E63 - 1, E63),
+    pad: lits("s", '" "', '"é"', '""', '"\xFF".b', '"ab"'),
+    rp3: ints(0, 1, 3, -1, 70_000, 2**62, E63 - 1, E63),
+    fmt: lits("s", '"%d"', '"%5.2f"', '"%-8s|"', '"%08.3e"', '"%x"', '"%c"', '"%s and %s"', '"%%"',
+              '"%#o"', '"%+d"', '"%.0f"', '"%10.4s|"', '"%-+06d"'),
+    farg: lits("x", "0", "-1", "18446744073709551616", "-0.0", "Float::NAN", "Float::INFINITY", "1.0e300",
+               '"日本語"', "[1, 2]", "nil", "128512", '"\xFF".b', ":sym", "2.5"),
+    ups: lits("s", '""', '"\x00\x01\x02\x03\x04\x05\x06\x07\x08"', '"\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF"',
+              '"héllo"', '"AQID"', '"\x80\x80\x80\x01"', '"\xE3\x81"'),
+    ufm: lits("s", '"C*"', '"c*"', '"n*"', '"N"', '"v"', '"V"', '"q<"', '"Q>"', '"U*"', '"w*"', '"m"', '"m0"',
+              '"H*"', '"h*"', '"B*"', '"b*"', '"a3"', '"A*"', '"Z*"', '"x2C"', '"@3C"', '"C99"', '"e"', '"G"',
+              '"s>*"', '"l<"'),
+    pka: lits("a", "[0]", "[255]", "[256]", "[-1]", "[-129]", "[9223372036854775807]", "[9223372036854775808]",
+              "[18446744073709551616]", "[1114111]", "[1114112]", "[1.5]", "[Float::NAN]", '["héllo"]', "[]", "[nil]"),
+    pfm: lits("s", '"C"', '"c"', '"n"', '"N"', '"v"', '"q"', '"Q"', '"Q>"', '"U"', '"w"', '"m"', '"m0"',
+              '"H*"', '"B*"', '"a3"', '"Z*"', '"e"', '"G"', '"s"'),
+    ss: lits("s", '""', '"a"', '"z"', '"zz"', '"Zz"', '"a9"', '"9"', '"-9"', '"1.9"', '"az"', '"Az"', '"a-9"',
+             '"あ"', '"\xFF".b', '"\xFF\xFF".b', '"\x7F"', '"ÿ"', '"<<koala>>"', '"***"', '"1.9.9"', '"Zz99"'),
+    enc: lits("s", '"UTF-8"', '"BINARY"', '"US-ASCII"'),
+    # Hashes: empty, ties, a default proc and value, compare_by_identity, huge, nested
+    hx: lits("h", "{}", "{b: 1, a: 1, c: 0}", "{1 => 2, 2 => 1, 3 => 2}",
+             "Hash.new { |h, k| h[k] = k.to_s * 2 }", "Hash.new(5).merge(x: 1)",
+             "{}.compare_by_identity.merge!(1 => :a, 18446744073709551616 => :b, 1.0 => :c)",
+             "(0...100000).to_h { |i| [i, -i] }", "{a: {b: {c: [1, {d: 2}]}}}",
+             "{nil => 1, false => 2, [1] => 3}", "{Float::NAN => 1, 0.0 => 2, -0.0 => 3}"),
+    hk2: lits("k", ":a", ":b", "1", "18446744073709551616", '"a"', "nil", "0.0", "-0.0", "Float::NAN", "99999", "[1]"),
+    # Floats: signed zeros, NaN, the infinities, subnormals, 2**53+1, huge exponents
+    fe: lits("f", "0.0", "-0.0", "Float::NAN", "Float::INFINITY", "-Float::INFINITY", "5.0e-324", "-5.0e-324",
+             "2.225073858507201e-308", "2.2250738585072014e-308", "1.0e-310", "9007199254740993.0",
+             "9007199254740995.0", "4503599627370496.5", "1.7976931348623157e+308", "-1.0e+308", "1.0e+22",
+             "1.0e+23", "123.456", "0.1", "-2.5", "0.5", "1.0e-7", "1.0e+16", "9.223372036854775807e+18",
+             "-9.223372036854775808e+18", "1.8446744073709552e+19"),
+    fd: ints(-400, -20, -1, 0, 1, 15, 17, 400, E31, E63),
+    fy: lits("f", "0.0", "-0.0", "1.0", "-3.0", "0.1", "Float::NAN", "Float::INFINITY", "5.0e-324"),
+    fyi: ints(0, 1, -7, 2**53 + 1, E63),
+    pw: lits("x", "0", "1", "2", "-1", "0.5", "-0.5", "9007199254740993", "1024", "-1075", "Float::INFINITY",
+             "Float::NAN", "(1 / 3.0)"),
+    # Symbols
+    sy: lits("y", ":a", ':""', ':"日本"', ":a?", ":+", ":[]", ':"foo bar"', ":Zz", ":az", ":zz", ':"9"',
+             ":to_s", ":succ", ":-@", ":nope", ":size", ":abs"),
+    # the Symbols of a to_proc and of a call with a second operand: an opaque
+    # Symbol's to_proc is a send of any method, and costs C at each case
+    sp: lits("y", ":to_s", ":succ", ":-@", ":+", ":nope"),
+    sy2: lits("y", ":a", ':""', ':"日本"', ":zz", ":+", ":nope"),
+    # Structs (PRELUDE): positional, keyword_init, same members another class, keywords to a positional one
+    sv: [["PS2.new(1, 2)", "t2"], ["PS2.new(1)", "t2"], ["PS2.new", "t2"], ["PS2.new(18446744073709551616, -0.0)", "t2"],
+         ["PS2.new(Float::NAN, nil)", "t2"], ["PS2.new([1], {a: 1})", "t2"], ["PSK.new(a: 1, b: 2)", "tk"],
+         ["PSK.new(a: 1)", "tk"], ["PSK.new", "tk"], ["PSN.new(a: 1, b: 2)", "tn"], ["PS3.new(1, 2)", "t3"]],
+    sx2: lits("x", "0", "-1", "2", "-3", ":x", '"y"', ":z", "18446744073709551616", "nil"),
+    snew: lits("x", "PS2.new(1, 2, 3)", "PSK.new(1, 2)", "PSK.new(c: 1)", "PSK.new(a: 1, b: 2, c: 3)",
+               "PSN.new(1, b: 2)", "PS2.new(x: 1, y: 2)", "PSK.new({a: 1})", "PS2[1, 2]", "PSK[a: 1]")
   }.freeze
+
+  # The classes the struct cases name, written at the head of a program
+  # that names them.
+  PRELUDE = { "PS2" => "PS2 = Struct.new(:x, :y)", "PS3" => "PS3 = Struct.new(:x, :y)",
+              "PSK" => "PSK = Struct.new(:a, :b, keyword_init: true)", "PSN" => "PSN = Struct.new(:a, :b)" }.freeze
+  def self.prelude(exprs) = PRELUDE.select { |k, _| exprs.any? { |e| e.match?(/\b#{k}\b/) } }.values
 
   # [name, operand sets, template, forms]: %a, %b, %c are the operands; an
   # op asked in both forms names BOTH, the others go through the identity
@@ -214,7 +279,65 @@ module BoundaryProbe
           ["Integer#step", %i[ws st], "%w0.step(%w1, %b).first(4)", %w[lit]],
           ["Integer#step(block)", %i[ws st], "(x = []; %w0.step(%w1, %b) { |i| x << i; break if x.size > 3 }; x)", %w[lit]],
           ["Integer#times.size", %i[i], "%a.times.size"]]
-  OPS = (INT2 + INT1 + FLOAT2 + MIXED + FLOAT1 + FORMAT + STRING + ARRAY + HASH + RANGE + LOOP).freeze
+  # The edge families: a long answer is asked for its size and ends.
+  STRING_EDGE =
+    ["size", "bytesize", "valid_encoding?", "encoding", "scrub", 'scrub("?")', "b.size", "frozen?", "upcase",
+     "swapcase", "reverse.size", "chars.size", "ord", "chr", "sum", "inspect.size", "dump.size", "succ.size",
+     'force_encoding("BINARY").size', 'b.force_encoding("UTF-8").valid_encoding?', 'unpack1("U*")',
+     'encode("UTF-8", invalid: :replace, undef: :replace)', 'encode("US-ASCII")',
+     'encode("US-ASCII", invalid: :replace, undef: :replace)', 'encode("UTF-8", "BINARY", invalid: :replace, undef: :replace, replace: "?")']
+    .map { |m| ["String##{m}", %i[sx], "%a.#{m}"] } +
+    [["String#<<", %i[sx], '(%a << "x").size'], ["String#+@ <<", %i[sx], '((+%a) << "é").bytesize'],
+     ["String#dup.concat(binary)", %i[sx], '%a.dup.concat("\xFF".b).encoding'],
+     ["String#force_encoding", %i[sx enc], "(x = %a.dup.force_encoding(%b); [x.size, x.valid_encoding?, x.encoding])"],
+     ["String#encode", %i[sx enc], "%a.encode(%b)"]] +
+    %w[center ljust rjust].map do |m|
+      ["String##{m}", %i[s3 wd pad], "(r = %a.#{m}(%b, %c); [r.size, r.bytesize, r[0, 9], r.valid_encoding?])"]
+    end +
+    [["String#*(huge)", %i[sx rp3], "(%a * %b).size"], ["String#[](edge)", %i[sx ix3], "%a[%b]"],
+     ["String#slice/2(edge)", %i[s3 ix3 ln3], "%a.slice(%b, %c)"], ["String#byteslice/2(edge)", %i[s3 ix3 ln3], "%a.byteslice(%b, %c)"],
+     ["String#[](endless)", %i[s3 ix3], "%a[%b..]"], ["String#[](beginless)", %i[s3 ix3], "%a[..%b]"],
+     ["String#insert", %i[s3 ix3], '%a.dup.insert(%b, "Z")'], ["String#slice!", %i[s3 ix3], "(x = %a.dup; [x.slice!(%b), x])"],
+     ["String#[]=", %i[s3 ix3], '(x = %a.dup; x[%b] = "Q"; x)'], ["String#%", %i[fmt farg], "%a %% %b"],
+     ["String#unpack", %i[ups ufm], "%a.unpack(%b)"],
+     ["Array#pack", %i[pka pfm], "%a.pack(%b)"]] +
+    [["String#succ(edge)", %i[ss], "%a.succ"], ["String#succ x3", %i[ss], "(x = %a; Array.new(3) { x = x.succ })"],
+     ["String#upto", %i[ss], "%a.upto(%a.succ.succ).to_a"]]
+  HASH_EDGE =
+    ["size", "to_a.first(3)", "to_a.last(2)", "keys.last(2)", "first", "compare_by_identity?", "default",
+     "default_proc.nil?", "sort_by { |k, v| v.to_s }.first(3)", "min_by { |k, v| v.to_s }", "max_by { |k, v| v.to_s }",
+     "min_by(2) { |k, v| v.to_s }", "sort_by { |k, v| 0 }.first(3)", "min_by { |k, v| 0 }", "group_by { |k, v| v.class }.keys",
+     "count { |k, v| v.nil? }", "find { |k, v| v == 1 }", "each_with_index.first(2)", "sum { |k, v| v.is_a?(Integer) ? v : 0 }",
+     "dig(:a, :b, :c, 1, :d)", "to_a.size", "invert.size", "select { |k, v| v == 1 }.size"]
+    .map { |m| ["Hash##{m}", %i[hx], "%a.#{m}"] } +
+    [["Hash#[] (edge)", %i[hx hk2], "(x = %a; [x[%b], x.size])"], ["Hash#key? dig", %i[hx hk2], "[%a.key?(%b), %a.dig(%b)]"],
+     ["Hash#fetch(edge)", %i[hx hk2], "%a.fetch(%b)"], ["Hash#fetch/2", %i[hx hk2], "%a.fetch(%b, :d)"],
+     ["Hash#fetch{}", %i[hx hk2], "%a.fetch(%b) { |k| [k] }"], ["Hash#delete", %i[hx hk2], "(x = %a.dup; [x.delete(%b), x.size])"]]
+  FLOAT_EDGE =
+    %w[round floor ceil].map { |m| ["Float##{m}/1(edge)", %i[fe fd], "%a.#{m}(%b)"] } +
+    [["Float#round(half: :even)/1", %i[fe fd], "%a.round(%b, half: :even)"]] +
+    %w[to_i to_r to_s inspect floor ceil round rationalize next_float prev_float].map { |m| ["Float##{m}(edge)", %i[fe], "%a.#{m}"] } +
+    [["Float#divmod(edge)", %i[fe fy], "%a.divmod(%b)"], ["Float#%(edge)", %i[fe fy], "%a %% %b"],
+     ["Float#modulo(Integer)", %i[fe fyi], "%a.modulo(%b)"], ["Float#divmod(Integer)", %i[fe fyi], "%a.divmod(%b)"],
+     ["Float#**(edge)", %i[fe pw], "%a ** %b"], ["Integer#**(Float)", %i[fyi fy], "%a ** %b"],
+     ["Integer#to_f(2**53+1)", %i[i], "[%a.to_f, %a.to_f.to_i == %a]"], ["Float#<=>(Integer)", %i[fe fyi], "[%a <=> %b, %a == %b]"]]
+  SYMBOL =
+    %w[succ size to_s inspect upcase empty?].map { |m| ["Symbol##{m}", %i[sy], "%a.#{m}"] } +
+    %w[to_proc.arity to_proc.lambda?].map { |m| ["Symbol##{m}", %i[sp], "%a.#{m}"] } +
+    [["Symbol#to_proc.call", %i[sp], "%a.to_proc.call(5)"], ["Symbol#to_proc.call/2", %i[sp], "%a.to_proc.call(5, 2)"],
+     ["Symbol#to_proc(String)", %i[sp], '%a.to_proc.call("ab")'], ["Array#map(&Symbol)", %i[sp], "[1, -2, 3].map(&%a)"],
+     ["Symbol#<=>", %i[sy sy2], "[%a <=> %b, %a == %b, %a.casecmp(%b), %a.casecmp?(%b)]"],
+     ["Symbol#<=>(other)", %i[sy2 farg], "[%a <=> %b, %a == %b]"], ["Symbol#[]", %i[sy2 ix3], "%a[%b]"]]
+  STRUCT =
+    %w[to_a to_h size members values inspect hash.class each.to_a].map { |m| ["Struct##{m}", %i[sv], "%a.#{m}"] } +
+    [["Struct#==", %i[sv sv], "[%a == %b, %a.eql?(%b)]"], ["Struct#[]", %i[sv sx2], "%a[%b]"],
+     ["Struct#dig", %i[sv sx2], "%a.dig(%b)"], ["Struct#values_at", %i[sv sx2], "%a.values_at(%b)"],
+     ["Struct#[]=", %i[sv sx2], "(x = %a.dup; x[%b] = 9; x.to_a)"], ["Struct.new(edge)", %i[snew], "%a.to_a", %w[lit]],
+     ["Struct.keyword_init?", %i[sv], "%a.class.keyword_init?"]]
+  FAMILIES = { "integer" => INT2 + INT1, "float" => FLOAT2 + MIXED + FLOAT1, "format" => FORMAT, "string" => STRING,
+               "array" => ARRAY, "hash" => HASH, "range" => RANGE, "loop" => LOOP, "string-edge" => STRING_EDGE,
+               "hash-edge" => HASH_EDGE, "float-edge" => FLOAT_EDGE, "symbol" => SYMBOL, "struct" => STRUCT }.freeze
+  OPS = FAMILIES.values.flatten(1).freeze
 
   Case = Struct.new(:id, :op, :form, :kinds, :expr, :slot)
 
@@ -261,7 +384,7 @@ module BoundaryProbe
   # `__a<slot>`, so the slots of a program do not widen each other's types.
   def program(cases)
     # the first argument is the index of the case to start from
-    head = ["STDOUT.sync = true", "__from = ARGV.empty? ? 0 : ARGV[0].to_i"]
+    head = ["STDOUT.sync = true", "__from = ARGV.empty? ? 0 : ARGV[0].to_i", *prelude(cases.map(&:expr))]
     cases.map(&:slot).uniq.each { |s| head.concat(%w[a b c].map { |n| "def __#{n}#{s}(x) = x" }) }
     lines = {}
     body = cases.map.with_index do |c, i|
@@ -371,11 +494,17 @@ module BoundaryProbe
               elsif status.signaled? then "signal #{status.termsig}"
               elsif !status.success? then "exit #{status.exitstatus}"
               end
-      [File.binread(out), File.binread(err), state]
+      [File.binread(out), File.binread(err).force_encoding(Encoding::UTF_8).scrub, state]
     end
 
+    # A line is read as UTF-8, its invalid bytes spelled \xHH, so that it
+    # joins the report's text.
     def answers(out)
-      out.each_line.filter_map { |l| l =~ /\A(\d+): (.*)\n\z/m && [$1.to_i, $2] }.to_h
+      out.each_line.filter_map do |l|
+        next unless l =~ /\A(\d+): (.*)\n\z/m
+        a = $2.force_encoding(Encoding::UTF_8)
+        [$1.to_i, a.valid_encoding? ? a : a.scrub { |b| b.bytes.map { |x| format("\\x%02X", x) }.join }]
+      end.to_h
     end
 
     # Runs a program of `cases` from its first case on: a run that stops part
@@ -430,7 +559,7 @@ module BoundaryProbe
       bin = File.join(dir, "probe.bin")
       out, err, state = spawn([@spinel, src, "-o", bin, *MODES[mode]], dir, "build", 300, false)
       if state || !File.exist?(bin)
-        said = err + out
+        said = err + out.dup.force_encoding(Encoding::UTF_8).scrub
         named = said.scan(/probe\.rb:(\d+)/).map { |(n)| lines[n.to_i] }.compact.uniq
         kind = said.match?(/^spinel: \d+ refusals?, nothing written/) ? :refused : :nobuild
         diag = said.lines.reject { |l| l.include?("nothing written") }
@@ -535,7 +664,7 @@ module BoundaryProbe
 
   def slug(s) = s.gsub(/[^A-Za-z0-9.?!_-]+/) { |m| m.bytes.map { |b| format("%02x", b) }.join }.then { |x| x[0, 80] }
 
-  USAGE = "usage: ruby tools/#{NAME}.rb [-j N] [--mode default|promote|both] [--ops RE] [--seed S] " \
+  USAGE = "usage: ruby tools/#{NAME}.rb [-j N] [--mode default|promote|both] [--ops RE] [--family F,..] [--seed S] " \
           "[--out DIR] [--timeout SEC] [--keep]".freeze
 
   def main(argv)
@@ -543,6 +672,7 @@ module BoundaryProbe
     jobs = 4
     modes = MODES.keys
     pattern = nil
+    families = FAMILIES.keys
     seed = 1
     timeout = 5
     keep = false
@@ -555,6 +685,7 @@ module BoundaryProbe
         when /\A-j(\d+)\z/ then jobs = $1.to_i
         when "--mode" then modes = { "both" => MODES.keys, "default" => ["default"], "promote" => ["promote"] }.fetch(args.shift) { raise ArgumentError }
         when "--ops" then pattern = Regexp.new(args.shift || raise(ArgumentError))
+        when "--family" then families = (args.shift || raise(ArgumentError)).split(",").each { |f| FAMILIES.key?(f) || raise(ArgumentError, "no family #{f} (#{FAMILIES.keys.join(", ")})") }
         when "--seed" then seed = Integer(args.shift)
         when "--timeout" then timeout = Integer(args.shift)
         when "--out" then out = File.expand_path(args.shift || raise(ArgumentError))
@@ -574,7 +705,7 @@ module BoundaryProbe
       return 4
     end
     ruby = ENV["RUBY"] || RbConfig.ruby
-    ops = OPS.select { |op| pattern.nil? || op[0].match?(pattern) }
+    ops = families.flat_map { |f| FAMILIES[f] }.select { |op| pattern.nil? || op[0].match?(pattern) }
     if ops.empty?
       warn "#{NAME}: no operation matches #{pattern.inspect}"
       return 4
@@ -624,7 +755,7 @@ module BoundaryProbe
         File.write(File.join(dir, "#{slug(op)}.rb"),
                    "# #{NAME} #{m} #{k} #{op}: #{cs.size} cases#{minimal[[m, k, op]] ? ", this one alone too" : (confirm.any? { |g| g[0, 3] == [m, k, op] } ? ", none of the first #{CONFIRM} alone" : "")}\n" \
                    "# ruby:   #{probe.wanted[rep.id]}\n# spinel: #{res[rep.id][1]}#{res[rep.id][2] ? "  (#{res[rep.id][2]})" : ""}\n" +
-                   "def __a(x) = x\ndef __b(x) = x\ndef __c(x) = x\np(#{rep.expr})\n")
+                   "#{prelude([rep.expr]).map { |l| "#{l}\n" }.join}def __a(x) = x\ndef __b(x) = x\ndef __c(x) = x\np(#{rep.expr})\n")
       end
       version = IO.popen([spinel, "--version"], err: File::NULL, &:read).strip
       rv = IO.popen([ruby, "-e", "print RUBY_DESCRIPTION"], &:read)

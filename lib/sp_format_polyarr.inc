@@ -336,11 +336,34 @@ else if (conv == 'c') {
       /* an Integer is a codepoint (UTF-8 encoded), a String contributes its
          first whole character -- not a single truncated byte (#3083) */
       char cbuf[8]; int clen = 0;
-      if (v.tag == SP_TAG_INT) clen = sp_utf8_encode((uint32_t)v.v.i, cbuf);
-      else if (text && text[0]) {
-        clen = sp_utf8_advance(text);
-        if (clen > 8) clen = 8;
-        memcpy(cbuf, text, (size_t)clen);
+      if (text) {
+        if (text[0]) {
+          clen = sp_utf8_advance(text);
+          if (clen > 8) clen = 8;
+          memcpy(cbuf, text, (size_t)clen);
+        }
+      }
+      else {
+        /* anything else converts as NUM2INT does (a Float truncated), and a
+           codepoint UTF-8 has no character for is CRuby's "invalid character" */
+        long long cp = 0;
+        if (v.tag == SP_TAG_FLT && !(v.v.f >= (sp_float)INTPTR_MIN && v.v.f < -(sp_float)INTPTR_MIN)) {
+          free(buf); sp_float_arg_check(v.v.f);
+        }
+        if (v.tag == SP_TAG_INT) cp = (long long)v.v.i;
+        else if (v.tag == SP_TAG_FLT) cp = (long long)v.v.f;
+        else if (v.tag == SP_TAG_NIL) { free(buf); sp_raise_nil_to_int(0); }
+        else if (v.tag == SP_TAG_BIGINT) { free(buf); sp_raise_cls("RangeError", "bignum too big to convert into 'long'"); }
+        else {
+          free(buf);
+          sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", sp_convert_src_name(v)));
+        }
+        if (cp < INT32_MIN || cp > INT32_MAX) {
+          free(buf);
+          sp_raise_cls("RangeError", sp_sprintf("integer %lld too %s to convert to 'int'", cp, cp < 0 ? "small" : "big"));
+        }
+        if (cp < 0 || cp > 0x10FFFF) { free(buf); sp_raise_cls("ArgumentError", "invalid character"); }
+        clen = sp_utf8_encode((uint32_t)cp, cbuf);
       }
       /* the character occupies one column; honor a width and the '-' flag */
       int left = 0, width = 0;

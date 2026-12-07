@@ -197,13 +197,13 @@ static void pk_flt_directive(char spec, double v, char **buf, size_t *len, size_
       break;
     }
     case 'F': case 'f': {
-      float f = (float)v;
+      float f = isnan(v) ? (float)NAN : (float)v;   /* any NaN is the quiet one, as CRuby VALUE_to_float has it */
       memcpy(tmp, &f, 4);
       pk_append(buf, len, cap, tmp, 4);
       break;
     }
     case 'e': case 'g': {
-      float f = (float)v;
+      float f = isnan(v) ? (float)NAN : (float)v;   /* any NaN is the quiet one, as CRuby VALUE_to_float has it */
       uint32_t bits; memcpy(&bits, &f, 4);
       pk_put_bits(tmp, bits, 4, spec == 'g');
       pk_append(buf, len, cap, tmp, 4);
@@ -631,8 +631,10 @@ static void pk_str_bytes_directive(char spec, int64_t count, const char *s, size
     for (size_t bi = 0; bi < (n + 1) / 2; bi++) {
       char c0 = (2 * bi < n && 2 * bi < sl) ? s[2 * bi] : '0';
       char c1 = (2 * bi + 1 < n && 2 * bi + 1 < sl) ? s[2 * bi + 1] : '0';
-      int hi = (c0 >= '0' && c0 <= '9') ? c0 - '0' : (c0 | 0x20) - 'a' + 10;
-      int lo = (c1 >= '0' && c1 <= '9') ? c1 - '0' : (c1 | 0x20) - 'a' + 10;
+      /* CRuby's nibble of any byte: an ASCII letter's low bits plus 9, any
+         other byte's low bits ("z" is 3, a byte of "é" its low four bits) */
+      int hi = (((unsigned char)c0 | 0x20) >= 'a' && ((unsigned char)c0 | 0x20) <= 'z') ? ((c0 & 15) + 9) & 15 : c0 & 15;
+      int lo = (((unsigned char)c1 | 0x20) >= 'a' && ((unsigned char)c1 | 0x20) <= 'z') ? ((c1 & 15) + 9) & 15 : c1 & 15;
       char byte = (char)((spec == 'H') ? ((hi << 4) | lo) : ((lo << 4) | hi));
       pk_append(buf, len, cap, &byte, 1);
     }

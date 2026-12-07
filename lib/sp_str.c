@@ -991,7 +991,12 @@ sp_bool sp_str_valid_encoding(const char *s) {
    header-bearing string whose first byte is NUL -- a 1-byte slice of a BINARY
    string, served from the static table -- measured 0 and raised. */
 sp_int sp_str_ord(const char*s){if(!s)sp_nil_recv("ord");
-  if(sp_str_byte_len(s)==0)sp_raise_cls("ArgumentError","empty string");
+  size_t n=sp_str_byte_len(s);
+  if(n==0)sp_raise_cls("ArgumentError","empty string");
+  /* a BINARY String's character is its first byte; a UTF-8 one whose first
+     bytes are no character is CRuby's ArgumentError, not their lead byte */
+  if((unsigned char)s[0]<0x80||sp_str_is_binary(s))return(sp_int)(unsigned char)s[0];
+  if(!sp_utf8_valid_len((const unsigned char*)s,n))sp_raise_cls("ArgumentError","invalid byte sequence in UTF-8");
   uint32_t cp;sp_utf8_decode(s,&cp);return(sp_int)cp;}
 /* The byte offset of character char_idx of a valid UTF-8 string: that of its
    lead byte, the one every character has and no continuation byte (10xxxxxx)

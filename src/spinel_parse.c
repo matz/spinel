@@ -520,11 +520,14 @@ static void sp_src_file_warn_encoding(const SpSrcFile *f) {
 }
 
 /* What `__FILE__` answers in a required file: its absolute path, as CRuby
-   gives for require_relative and for a -I load path. Caller frees. */
+   gives for require_relative and for a -I load path. When flattening a graph
+   file, `g_flat_sites.g->file[g_flat_file]` already holds the canonical
+   realpath(), so avoid repeating realpath() per node. */
 static char *sp_required_file_path(const char *path) {
   char *abs = realpath(path, NULL);
   return abs ? abs : sp_xstrdup(path);
 }
+static const char *sp_flat_required_path(char **owned);
 
 static char *cstr(pm_constant_id_t id) {
   return sp_pool_str(g_parser, id);
@@ -2236,6 +2239,12 @@ static int flatten_node(const pm_node_t *node) {
   case PM_CALL_NODE: {
     pm_call_node_t *n = (pm_call_node_t *)node;
     if (sp_flatten_call_as(id, n)) break;
+    /* A require / require_relative call that did not resolve to a LoadNode
+       (e.g. receiver other than Kernel/self, splat, or bad arity) may load an
+       unread file at run time. */
+    if (!g_flat_builtin && g_flat_sites.g && !g_require_unread &&
+        (sp_pm_name_is(g_parser, n->name, "require") || sp_pm_name_is(g_parser, n->name, "require_relative")))
+      g_require_unread = 1;
     N(CallNode);
     NAME("name", n->name);
     /* a bare `warn`: the line and file it was written in, which `uplevel: 0`
@@ -2246,13 +2255,10 @@ static int flatten_node(const pm_node_t *node) {
         sp_pm_name_is(g_parser, n->name, "warn")) {
       int32_t wl = pm_newline_list_line(&g_parser->newline_list, node->location.start, g_parser->start_line);
       I("warn_line", (long long)wl);
-      const char *rf = g_flat_file > 0 ? sp_file_table[g_flat_file] : NULL;
-      if (rf) {
-        char *ap = sp_required_file_path(rf);
-        emit_str(id, "warn_path", ap);
-        free(ap);
-      }
-      else emit_str(id, "warn_path", g_source_file);
+      char *owned = NULL;
+      const char *ap = sp_flat_required_path(&owned);
+      emit_str(id, "warn_path", ap ? ap : g_source_file);
+      free(owned);
     }
     R("receiver", n->receiver);
     R("arguments", n->arguments);
@@ -2261,12 +2267,10 @@ static int flatten_node(const pm_node_t *node) {
     /* `__dir__` in a required file is that file's directory: carry the file
        for the compile-time folds, which otherwise see only the entry script */
     if (!n->receiver && !n->arguments && sp_pm_name_is(g_parser, n->name, "__dir__")) {
-      const char *rf = g_flat_file > 0 ? sp_file_table[g_flat_file] : NULL;
-      if (rf) {
-        char *ap = sp_required_file_path(rf);
-        emit_str(id, "src_file", ap);
-        free(ap);
-      }
+      char *owned = NULL;
+      const char *ap = sp_flat_required_path(&owned);
+      if (ap) emit_str(id, "src_file", ap);
+      free(owned);
     }
     break;
   }
@@ -2965,17 +2969,12 @@ else {
   }
   case PM_SOURCE_FILE_NODE: {
     /* `__FILE__`. The entry script answers the path spinel was given; a
-       required file answers
-       its own absolute path, which the source map attributes the node to
-       (#4839). */
+       required file answers its own canonical absolute path (#4839). */
     N(SourceFileNode);
-    { const char *rf = g_flat_file > 0 ? sp_file_table[g_flat_file] : NULL;
-      if (rf) {
-        char *ap = sp_required_file_path(rf);
-        emit_str(id, "content", ap);
-        free(ap);
-      }
-      else emit_str(id, "content", g_source_file); }
+    { char *owned = NULL;
+      const char *ap = sp_flat_required_path(&owned);
+      emit_str(id, "content", ap ? ap : g_source_file);
+      free(owned); }
     I("fzl", 1);  /* __FILE__ is a literal of its file */
     break;
   }
@@ -3849,57 +3848,30 @@ static int sp_call_receiver_is_kernel(const pm_parser_t *parser, const pm_node_t
        (a variable node of the file's tree), so a name is looked up where
        this compiler looks;
      - no call is named load or autoload (a call node of the tree);
-     - every require and require_relative call of the tree was resolved: a
-       file read, one read before, or a feature the runtime provides. One
-       left as a raise or a warning, blanked as unreachable, or past where
-       the scan gave up counts as written and not resolved, and so does a
-       LoadNode that names no file; one a
-       rewrite made sets the flag itself.
+     - every require and require_relative call of the tree resolved to a
+       LoadNode naming a file, a native/core feature, or a computed set: a
+       LoadNode that names no file (SP_LOAD_NONE) or a require call that did
+       not lower to a LoadNode sets the flag directly during flatten.
    The flag is final when the parser returns.
    All of it is read from the trees, so the word in a comment or a string
    sets nothing. Declared extern in compiler.h. */
 int g_require_unread = 0;
-/* The features this program was compiled with, tracked for
-   sp_requires_non_boot_feature(). */
-static const char **sp_required_features = NULL;
-static int sp_nrequired_features = 0;
-static const char **sp_boot_features = NULL;
-static int sp_nboot_features = 0;
-static void sp_note_boot_feature(const char *name) {
-  for (int k = 0; k < sp_nboot_features; k++) if (strcmp(sp_boot_features[k], name) == 0) return;
-  const char **bf = realloc(sp_boot_features, sizeof(char *) * (size_t)(sp_nboot_features + 1));
-  if (bf) { sp_boot_features = bf; sp_boot_features[sp_nboot_features++] = strdup(name); }
-}
-static void sp_note_required_feature(const char *name) {
-  if (!name || !*name) return;
-  for (int i = 0; i < sp_nrequired_features; i++)
-    if (strcmp(sp_required_features[i], name) == 0) return;
-  const char **nf = realloc(sp_required_features, sizeof(char *) * (size_t)(sp_nrequired_features + 1));
-  if (!nf) return;
-  sp_required_features = nf;
-  sp_required_features[sp_nrequired_features++] = sp_xstrdup(name);
-}
-static int sp_req_written = 0, sp_req_resolved = 0;
 /* Does the program require a feature that is not a core library its start
    loads? A core library is read like the program, so its defs are in the
-   node table; another feature can be native and define methods none sees. */
+   node table; another feature can be native and define methods none sees.
+   Computed directly from the load graph at the end of sp_parse_graph(). */
+static int sp_has_non_boot_feature = 0;
 int sp_requires_non_boot_feature(void) {
-  for (int i = 0; i < sp_nrequired_features; i++) {
-    /* (builtins/: the core methods written in Ruby, read like the program) */
-    int boot = strncmp(sp_required_features[i], "builtins/", 9) == 0;
-    for (int k = 0; k < sp_nboot_features && !boot; k++) boot = strcmp(sp_boot_features[k], sp_required_features[i]) == 0;
-    if (!boot) return 1;
-  }
-  return 0;
+  return sp_has_non_boot_feature;
 }
 
 /* Note a single live flattened node of a non-builtin graph file for
-   g_require_unread: a call named load or autoload, a global variable that is
-   the load path or the loaded features (either sets the flag), or a call
-   named require or require_relative (counted in sp_req_written). A name the
-   program computes is not found here: the analysis reads a `send(:load)` or
-   a `method(:load)` as a name given by value. Once the flag is set the count
-   is moot. */
+   g_require_unread: a call named load or autoload, or a global variable that
+   is the load path or the loaded features (any of these sets the flag).
+   Unresolved require / require_relative calls are marked directly when
+   flattened (PM_CALL_NODE and sp_graph_site_take). A name the program computes
+   is not found here: the analysis reads `send(:load)` or `method(:load)` as a
+   name given by value. */
 static void sp_note_load_site(pm_node_type_t t, const pm_node_t *node) {
   pm_constant_id_t id;
   int call = 0;
@@ -3922,7 +3894,6 @@ static void sp_note_load_site(pm_node_type_t t, const pm_node_t *node) {
     if (is_load_path_global(name) || is_loaded_features_global(name)) g_require_unread = 1;
   }
   else if (is_load_name(name) || is_autoload_name(name)) g_require_unread = 1;
-  else if (is_require_name(name)) sp_req_written++;
 }
 
 /* ---- the directories a program puts on its load path ----
@@ -4232,7 +4203,19 @@ struct SpLoadGraph {
   SpPreFileCtx pre_inherit;                 /* top-level shadowing propagated to subsequent files */
   int has_pre_inherit;
   int pre_tightened;                        /* set if a newly read file tightened pre_inherit */
+  int has_native_or_core;                   /* 1 if any require resolved to SP_LOAD_NATIVE or SP_LOAD_CORE */
 };
+
+static const char *sp_flat_required_path(char **owned) {
+  *owned = NULL;
+  if (g_flat_file <= 0) return NULL;
+  if (g_flat_sites.g && g_flat_file < g_flat_sites.g->nfile)
+    return g_flat_sites.g->file[g_flat_file];
+  const char *rf = sp_file_table[g_flat_file];
+  if (!rf) return NULL;
+  *owned = sp_required_file_path(rf);
+  return *owned;
+}
 
 /* The file `path`'s id, added the first time it is named: one file per
    canonical path, which keeps the path it was first named by too. */
@@ -4247,10 +4230,8 @@ static int sp_load_file(SpLoadGraph *g, const char *path) {
   return g->nfile++;
 }
 
-/* 1 the first time file `id`'s sites are asked for: a file read again
-   (inlined under two conditions) records them once. */
-enum { SP_FILE_WALKED = 1,    /* its sites are recorded */
-       SP_FILE_BUILTIN = 2,    /* a builtins/ file: its nodes are builtin ones */
+/* Per-file flags in SpLoadGraph.flags[]. */
+enum { SP_FILE_BUILTIN = 2,    /* a builtins/ file: its nodes are builtin ones */
        SP_FILE_TIER_SHIFT = 2,     /* bits 2..4: where `require` found it (SP_LIB_*) */
        SP_FILE_BOOT = 32 };        /* a boot library's file or a Ruby file it requires */
 static unsigned char *sp_load_flags(SpLoadGraph *g, int id) {
@@ -4694,21 +4675,13 @@ static int sp_load_find(SpLoadGraph *g, int from, int rel, const char *path, cha
 
 /* What a require of `path` (relative to the file when `rel`) from file
    `from` names: SP_LOAD_*, the target file in `to` for SP_LOAD_FILE (-1
-   otherwise). The features it names and enables are noted. */
+   otherwise). The features it enables are noted. */
 static int sp_load_target(SpLoadGraph *g, int from, int rel, const char *path, int *to) {
   int tier;
   char found[1024];
   int how = sp_load_find(g, from, rel, path, found, sizeof found, &tier) ? SP_LOAD_FILE : SP_LOAD_NONE;
-  const char *feature = NULL;
-  char rn[512], lib_name[256];
-  if (rel) {
-    snprintf(rn, sizeof rn, "%s", path);
-    size_t rl = strlen(rn);
-    if (rl > 3 && strcmp(rn + rl - 3, ".rb") == 0) rn[rl - 3] = '\0';
-    feature = rn[0] == '.' && rn[1] == '/' ? rn + 2 : rn;
-    sp_note_required_feature(feature);
-  }
-  else {
+  if (!rel) {
+    char lib_name[256];
     snprintf(lib_name, sizeof lib_name, "%s", path);
     size_t ln = strlen(lib_name);
     if (ln > 3 && strcmp(lib_name + ln - 3, ".rb") == 0) lib_name[ln - 3] = '\0';
@@ -4727,10 +4700,9 @@ static int sp_load_target(SpLoadGraph *g, int from, int rel, const char *path, i
                         "answers the declarations (no FFI::Pointer methods; a NULL :pointer is nil)\n");
       }
     }
-    /* the features a require enables (strict require) and the ones it
-       names */
+    /* the features a require enables (strict require) */
     if (how == SP_LOAD_FILE || how == SP_LOAD_NATIVE) sp_feature_mark(lib_name);
-    if (how != SP_LOAD_NONE) sp_note_required_feature(feature = lib_name);
+    if (how == SP_LOAD_NATIVE || how == SP_LOAD_CORE) g->has_native_or_core = 1;
   }
   int known = g->nfile;
   *to = how == SP_LOAD_FILE ? sp_load_file(g, found) : -1;
@@ -4738,18 +4710,9 @@ static int sp_load_target(SpLoadGraph *g, int from, int rel, const char *path, i
   if (tier == SP_LIB_BUILTIN) *sp_load_flags(g, *to) |= SP_FILE_BUILTIN;
   sp_load_set_tier(g, *to, tier);
   /* a boot library's own Ruby files load with it */
-  if (how == SP_LOAD_FILE && (*sp_load_flags(g, from) & SP_FILE_BOOT)) {
+  if (how == SP_LOAD_FILE && (*sp_load_flags(g, from) & SP_FILE_BOOT))
     *sp_load_flags(g, *to) |= SP_FILE_BOOT;
-    sp_note_boot_feature(feature);
-  }
   return how;
-}
-
-/* A require written in a file read for g_require_unread, resolved: a file
-   of the graph, read before or now, or what the runtime provides (or a
-   closed set of them) */
-static void sp_load_resolved(SpLoadGraph *g, int from) {
-  if (!(*sp_load_flags(g, from) & SP_FILE_BUILTIN)) sp_req_resolved++;
 }
 
 /* `force_rel`: the path is the file's directory's (a path built on `__dir__`),
@@ -4757,7 +4720,6 @@ static void sp_load_resolved(SpLoadGraph *g, int from) {
 static int sp_load_resolve(SpLoadGraph *g, int from, const char *method, const char *path, int line, int force_rel) {
   int rel = force_rel || (method && strcmp(method, "require_relative") == 0), to = -1;
   int how = sp_load_target(g, from, rel, path, &to);
-  if (how == SP_LOAD_FILE || how == SP_LOAD_NATIVE || how == SP_LOAD_CORE) sp_load_resolved(g, from);
   sp_load_edge(&g->edge, &g->nedge, &g->edgecap, from, line, !rel, path, how, to);
   return g->nedge - 1;
 }
@@ -6103,7 +6065,6 @@ static int sp_graph_computed(SpSiteWalk *w, const pm_call_node_t *n, const char 
     g->edge[e].cand = g->edge[e].ncand ? sp_xmalloc(sizeof(int) * (size_t)nfile) : NULL;
     for (int k = 0; k < g->edge[e].ncand; k++) g->edge[e].cand[k] = to[k];
     g->edge[e].per_word = !g->edge[e].open && !auto_load && kv.per_word && every;
-    sp_load_resolved(g, w->f);
   }
   if (auto_load) {
     /* (a require's warning is the program's, which knows whether a rescue
@@ -6583,6 +6544,7 @@ static int sp_graph_site_take(int id, const pm_node_t *call) {
        as written for a require, from the file's directory for a
        require_relative */
     if (e->how == SP_LOAD_NONE) {
+      if (!g_flat_builtin) g_require_unread = 1;
       char feature[1024];
       if (e->plain) snprintf(feature, sizeof feature, "%s", e->name);
       else sp_load_rel_path(g_flat_sites.g, e->from, e->name, feature, sizeof feature);
@@ -6713,8 +6675,6 @@ static int sp_graph_flatten(SpLoadGraph *g, int f, const char *source_file) {
    the entry is flattened (sp_graph_boot_node). */
 static int sp_graph_boot_load(SpLoadGraph *g, const SpBootLib *b) {
   sp_feature_mark(b->lib);
-  sp_note_required_feature(b->lib);
-  sp_note_boot_feature(b->lib);
   int to = sp_load_file(g, b->path);
   *sp_load_flags(g, to) |= SP_FILE_BOOT;
   if (b->tier == SP_LIB_BUILTIN) *sp_load_flags(g, to) |= SP_FILE_BUILTIN;
@@ -7090,7 +7050,7 @@ static void sp_graph_builtin_names(const char *lib_dir) {
 /* the load order handed to the analysis, as data in the
    node table: each placed file's root carries `load_by`, the LoadNode whose
    edge first runs its top level (entered[]); an unplaced file's root has
-   none. The analysis orders two files' nodes from it (prog_order), at the
+   none. The analysis orders two files' nodes from it (elab_order), at the
    LoadNodes' places in the table as they stand after any rewriting. */
 static void sp_load_order_export(const SpLoadGraph *g) {
   for (int f = 1; f < g->nfile; f++) {
@@ -7107,6 +7067,8 @@ static void sp_load_order_export(const SpLoadGraph *g) {
 static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   SpLoadGraph g;
   memset(&g, 0, sizeof g);
+  g_require_unread = 0;
+  sp_has_non_boot_feature = 0;
   sp_lib_dir(argv0, g.lib_dir, sizeof g.lib_dir);
   sp_graph_builtin_names(g.lib_dir);
   out_nt = nt_new_table();
@@ -7171,8 +7133,13 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   for (int f = 0; f < g.nfile && ok; f++) ok = sp_graph_flatten(&g, f, source_file);
   for (int b = 0; b < g.nboot && ok; b++) sp_graph_boot_node(&g, g.boot[b], b);
   if (ok) sp_pre_emit_cli_defines(out_nt->root_id, g.nboot);
-  if (ok) sp_load_order_export(&g);
-  if (sp_req_written != sp_req_resolved) g_require_unread = 1;
+  if (ok) {
+    sp_load_order_export(&g);
+    sp_has_non_boot_feature = g.has_native_or_core;
+    for (int f = 1; f < g.nfile && !sp_has_non_boot_feature; f++)
+      if (!(*sp_load_flags(&g, f) & (SP_FILE_BOOT | SP_FILE_BUILTIN)))
+        sp_has_non_boot_feature = 1;
+  }
   NodeTable *nt = out_nt;
   out_nt = NULL;
   if (!ok) {   /* a file that could not be read or parsed, reported above */

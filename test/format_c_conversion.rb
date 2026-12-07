@@ -1,3 +1,4 @@
+# spinel: int64
 # %c converts a value that is no String as NUM2INT does: nil, a Symbol or
 # true is the TypeError, a Float is truncated, a value past a C int the
 # RangeError, and a codepoint UTF-8 has no character for (a negative one,

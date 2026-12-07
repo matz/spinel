@@ -1,3 +1,4 @@
+# spinel: int64
 # Struct#[], #[]= and #dig convert a key that is no member name as an
 # Integer offset: nil, true or an Array is the TypeError (dig too), an
 # offset out of range is IndexError and an unknown name NameError for

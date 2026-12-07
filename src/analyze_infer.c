@@ -10351,15 +10351,6 @@ static int infer_promote_reducer(Compiler *c, int id, TyKind rt, TyKind *out) {
   return 1;
 }
 
-/* A String mutator that answers its receiver: `<<`, concat and prepend with
-   any number of Strings, replace with one, insert with two, clear with none. */
-static int strbuf_mutator_answers_self(const char *name, int argc) {
-  if (is_string_append_or_prepend(name)) return 1;
-  if (argc == 1 && sp_streq(name, "replace")) return 1;
-  if (argc == 2 && sp_streq(name, "insert")) return 1;
-  return argc == 0 && sp_streq(name, "clear");
-}
-
 /* Does class ci or an ancestor declare an alias? One an ancestor declared
    reaches the class too. */
 static int chain_has_aliases(Compiler *c, int ci) {

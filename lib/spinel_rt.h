@@ -2672,7 +2672,7 @@ static inline sp_RbVal sp_StrArray_box_handle(sp_StrArray *a, sp_int i) {
 }
 /* Borrow the current payload of a nullable String handle. */
 static inline const char *sp_strbuf_read(sp_String *h) {
-  return h ? sp_String_cstr(h) : NULL;
+  return sp_String_cstr_nil(h);
 }
 /* ...except a read held across a block the program runs (the receiver or
    an argument of a call with a block, gsub!'s shadow): the block may change
@@ -2774,11 +2774,6 @@ static inline sp_PolyArray *sp_StrArray_to_poly_handles(sp_StrArray *a) {
     sp_PolyArray_push(r, SP_SEBOX(a->data[i]));   /* the element is the handle */
   }
   return r;
-}
-/* The String plan can still emit a lift. Every boxed String already
-   holds its handle, so a lift passes through the original value. */
-static inline sp_RbVal sp_poly_strbuf_lift(sp_RbVal v) {
-  return v;
 }
 /* --share-strings: a box's to_s as a box. A String's to_s is the String
    itself: its own box (the shared handle's, where it has one); anything
@@ -17963,7 +17958,7 @@ static SP_ALWAYS_INLINE inline sp_String *sp_strface_h_bytes(const char *s) {
   return sp_String_new_shared(s);
 }
 static inline const char *sp_strface_b_self(const char *s) { return s; }
-static inline const char *sp_strface_b_of(sp_String *h) { return h ? h->data : NULL; }
+static inline const char *sp_strface_b_of(sp_String *h) { return sp_String_cstr_nil(h); }
 static inline const char *sp_strface_b_copy(sp_String *h) { return sp_strbuf_read_own(h); }
 /* ...and bytes held that are a live payload's (a view a bound read answered,
    marker 0xfd, of a handle that is not frozen) are copied too: the handle

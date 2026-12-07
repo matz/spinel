@@ -11674,12 +11674,17 @@ static void sof_scan_call(const NodeTable *nt, int id, SelfOnlyFacts *fp) {
 static int sof_reach_up_name(const char *s) {
   return is_super_method_name(s) || is_unbind_name(s);
 }
+/* Is a call's name one the facts read: one sof_scan_call scans, or one
+   that reaches up (a call of none of them adds nothing to the facts)? */
+static int sof_reads_name(const char *s) {
+  return !s || is_method_relocating_call(s) || is_method_object_maker(s) || sof_reach_up_name(s);
+}
 static const SelfOnlyFacts *self_only_facts(Compiler *c) {
   if (!c->self_only) c->self_only = sp_xcalloc(1, sizeof *c->self_only);
   SelfOnlyFacts *fp = c->self_only;
   const NodeTable *nt = c->nt;
   if (fp->nt == nt && nt->sof_mark == fp->nt_count && fp->nscopes == c->nscopes &&
-      nt->count == fp->nt_count && !nt->sof_touched && nt->nsof_lit == 0)
+      nt->count == fp->nt_count && !nt->sof_touched && nt->nsof_lit == 0 && nt->nsof_ren == 0)
     return fp;
   /* Check whether any in-place edits below sof_mark touched only synthetic
      __bam_ wrapper symbol retargets (bam_sym set, non-reach_up); any other
@@ -11695,7 +11700,21 @@ static const SelfOnlyFacts *self_only_facts(Compiler *c) {
         !v || strncmp(v, "__bam_", 6) != 0)
       dirty = 1;
   }
+  /* A call renamed between two names neither of which the facts read
+     (sof_reads_name) changes no fact: of a call, the facts read its name
+     only through those, and whether a method's body calls super reads no
+     name. The emitters' re-entries rename a call and put it back (the boxed
+     `[]` as `new`, emit_boxed_class_aref), which made a walk of every
+     method's body per rename. override_settled reads names of the calls in
+     a class body (settle_call_safe): its answers are asked again, as after
+     a walk. */
+  for (int i = 0; i < nt->nsof_ren && !dirty; i++) {
+    SpSymId f = nt->sof_ren[i].from, t = nt->sof_ren[i].to;
+    if (sof_reads_name(f ? nt->sym_cstr[f] : NULL) || sof_reads_name(t ? nt->sym_cstr[t] : NULL)) dirty = 1;
+  }
+  int renamed = nt->nsof_ren > 0;
   if (fp->nt == nt && !dirty && fp->nscopes == c->nscopes && nt->count == fp->nt_count) {
+    if (renamed) memset(fp->settled, 0, (size_t)c->nscopes + 1);
     nt_sof_watch((NodeTable *)nt);
     return fp;
   }
@@ -11729,6 +11748,7 @@ static const SelfOnlyFacts *self_only_facts(Compiler *c) {
         if (any_named_scope) memset(fp->settled, 0, (size_t)c->nscopes + 1);
         else memset(fp->settled + fp->nscopes, 0, (size_t)(c->nscopes - fp->nscopes + 1));
       }
+      if (renamed) memset(fp->settled, 0, (size_t)c->nscopes + 1);
       for (int id = fp->nt_count; id < nt->count; id++) {
         NodeKind k = nt_kind(nt, id);
         if (k == NK_AliasMethodNode) {

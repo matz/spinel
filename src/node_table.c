@@ -752,6 +752,19 @@ static void nt_sof_touch_str(NodeTable *nt, int id, const char *key) {
     else nt->sof_touched = 1;
   }
 }
+/* a CallNode below sof_mark renamed from `from` to `to`: noted for
+   SelfOnlyFacts, which reads a call's name only through a few predicates
+   (sof_ren); one past what the note holds touches the table */
+static void nt_sof_touch_rename(NodeTable *nt, int id, SpSymId from, SpSymId to) {
+  if (id < 0 || id >= nt->sof_mark || id >= nt->count || from == to) return;
+  if ((NodeKind)nt->nodes[id].kind != NK_CallNode) return;
+  int cap = (int)(sizeof nt->sof_ren / sizeof nt->sof_ren[0]);
+  /* (a pair noted already says nothing new: a re-entry renames its call and puts it back each time) */
+  for (int i = 0; i < nt->nsof_ren; i++)
+    if (nt->sof_ren[i].from == from && nt->sof_ren[i].to == to) return;
+  if (nt->nsof_ren < cap) { nt->sof_ren[nt->nsof_ren].from = from; nt->sof_ren[nt->nsof_ren].to = to; nt->nsof_ren++; }
+  else nt->sof_touched = 1;
+}
 static void nt_sof_touch_ref(NodeTable *nt, int id, int child) {
   if (id < 0 || id >= nt->sof_mark || id >= nt->count) return;
   NodeKind k = (NodeKind)nt->nodes[id].kind;
@@ -763,6 +776,7 @@ void nt_sof_watch(NodeTable *nt) {
   nt->sof_mark = nt->count;
   nt->sof_touched = 0;
   nt->nsof_lit = 0;
+  nt->nsof_ren = 0;
 }
 void nt_elab_watch(NodeTable *nt) {
   nt->elab_mark = nt->count;
@@ -1415,7 +1429,7 @@ void nt_node_set_name_sym(NodeTable *nt, int id, SpSymId sym) {
   if (nt_is_lvw_kind(nt_kind(nt, id))) nt->lvw_ver++;
   if (nt_is_const_ref_or_hdr_kind(nt_kind(nt, id))) nt->const_ver++;
   nt_low_touch(nt, id);
-  nt_sof_touch_str(nt, id, "name");
+  nt_sof_touch_rename(nt, id, nd->name_sym, sym);
   if (sym && nt->sym_len[sym] == 16 && memcmp(nt->sym_cstr[sym], "__cext_extension", 16) == 0)
     nt->has_cext_decls = 1;
   /* A constant's ConstId is of the name it had: renaming clears it. */
@@ -1468,7 +1482,7 @@ char *nt_node_swap_str(NodeTable *nt, int id, const char *key, const char *val) 
     nt_rename_note(nt, nt_str(nt, id, "name"), val);
     nt->rename_version++;
   }
-  nt_sof_touch_str(nt, id, key);
+  if (!nt_is_name_key(key)) nt_sof_touch_str(nt, id, key);
   size_t vlen = strlen(val);
   char *held = NULL;
   const char *skey = NULL, *snew = NULL;
@@ -1479,6 +1493,7 @@ char *nt_node_swap_str(NodeTable *nt, int id, const char *key, const char *val) 
     old_pooled = 1;
     held = old_sym ? (char *)nt->sym_cstr[old_sym] : NULL;
     SpSymId nsym = nt_sym_intern(nt, val, vlen);
+    nt_sof_touch_rename(nt, id, old_sym, nsym);
     nd->name_sym = nsym;
     skey = "name"; snew = nt->sym_cstr[nsym];
   } else {
@@ -1523,7 +1538,7 @@ void nt_node_restore_str(NodeTable *nt, int id, const char *key, char *held) {
     nt_rename_note(nt, nt_str(nt, id, "name"), held);
     nt->rename_version++;
   }
-  nt_sof_touch_str(nt, id, key);
+  if (!nt_is_name_key(key)) nt_sof_touch_str(nt, id, key);
   int matched = 0;
   SpSymId matched_sym = SP_SYM_NONE;
   unsigned char matched_pooled = 0;
@@ -1545,8 +1560,9 @@ void nt_node_restore_str(NodeTable *nt, int id, const char *key, char *held) {
   }
   if (!matched) nt_low_touch(nt, id);
   if (nt_is_name_key(key)) {
-    if (matched) nd->name_sym = matched_sym;
-    else nd->name_sym = held ? nt_sym_intern(nt, held, strlen(held)) : SP_SYM_NONE;
+    SpSymId sym = matched ? matched_sym : held ? nt_sym_intern(nt, held, strlen(held)) : SP_SYM_NONE;
+    nt_sof_touch_rename(nt, id, nd->name_sym, sym);
+    nd->name_sym = sym;
     return;
   }
   for (int j = 0; j < nd->ns; j++)
@@ -2225,14 +2241,16 @@ int nt_set_str(NodeTable *nt, int id, const char *key, const char *val) {
   if (nt_is_lvw_kind(nt_kind(nt, id))) nt->lvw_ver++;
   if (nt_is_const_ref_or_hdr_kind(nt_kind(nt, id))) nt->const_ver++;
   nt_low_touch(nt, id);
-  nt_sof_touch_str(nt, id, key);
   size_t vlen = strlen(val);
   if (nt_is_name_key(key)) {
     if (nt->const_id && id < nt->const_id_cap) nt->const_id[id] = 0;
     if (!nd->name_sym) return 0;
-    nd->name_sym = nt_sym_intern(nt, val, vlen);
+    SpSymId sym = nt_sym_intern(nt, val, vlen);
+    nt_sof_touch_rename(nt, id, nd->name_sym, sym);
+    nd->name_sym = sym;
     return 1;
   }
+  nt_sof_touch_str(nt, id, key);
   for (int j = 0; j < nd->ns; j++) {
     if (sp_streq(nd->s[j].key, key)) {
       if (!nd->s[j].pooled) nt_retire(nt, nd->s[j].val);

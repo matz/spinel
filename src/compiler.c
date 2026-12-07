@@ -2516,9 +2516,12 @@ int comp_cmethod_in_class(Compiler *c, int class_id, const char *name) {
 static unsigned cmc_shape = 0;
 void comp_class_shape_changed(void) { cmc_shape++; comp_touch_global(); }   /* (a parent link or an alias: every answer may read a chain) */
 unsigned comp_class_shape_gen(void) { return cmc_shape; }
-typedef struct { char *name; unsigned hash; unsigned char def_mask; int sid[6]; } CmcSlot;
+/* (aliased: a class aliases the name, so a lookup of it may hop to another name; shead: the scopes that define it,
+   linked by cmc_snext, each with the sides its class answers it on in cmc_sbits. comp_chain_classes reads them.) */
+typedef struct { char *name; unsigned hash; unsigned char def_mask, aliased; int sid[6], shead; } CmcSlot;
 typedef struct { int *resp; int n; } CmcResp;
 static CmcSlot *cmc_slots;
+static int *cmc_snext; static unsigned char *cmc_sbits;
 static CmcResp *cmc_resp;
 static int cmc_cap = 0, cmc_nnames = 0, cmc_n = 0, cmc_resp_cap = 0;
 static unsigned cmc_epoch;   /* bumped when a slot's index can move: a clear, a growth */
@@ -2566,8 +2569,8 @@ static void cmc_put(int sid, int k, int mi, int dc) {
 }
 static void cmc_clear(void) {
   for (int i = 0; i < cmc_cap; i++) if (cmc_slots && cmc_slots[i].name) free(cmc_slots[i].name);
-  free(cmc_slots);
-  cmc_slots = NULL; cmc_cap = cmc_nnames = cmc_n = 0;
+  free(cmc_slots); free(cmc_snext); free(cmc_sbits);
+  cmc_slots = NULL; cmc_snext = NULL; cmc_sbits = NULL; cmc_cap = cmc_nnames = cmc_n = 0;
   for (int i = 0; i < cmc_resp_cap; i++) free(cmc_resp[i].resp);
   free(cmc_resp);
   cmc_resp = NULL; cmc_resp_cap = 0;
@@ -2603,6 +2606,7 @@ static int cmc_slot_add(const char *name, unsigned char mask_bits) {
   cmc_slots[j].name = sp_xstrdup(name);
   cmc_slots[j].hash = h0;
   cmc_slots[j].def_mask = mask_bits;
+  cmc_slots[j].aliased = 0; cmc_slots[j].shead = -1;
   for (int s = 0; s < 6; s++) cmc_slots[j].sid[s] = -1;
   cmc_nnames++;
   return (int)j;
@@ -2617,6 +2621,8 @@ static void cmc_def_populate(Compiler *c) {
   while (cap < est * 4) cap *= 2;
   cmc_slots = sp_xcalloc((size_t)cap, sizeof(CmcSlot));
   cmc_cap = cap;
+  cmc_snext = sp_xmalloc(sizeof(int) * (size_t)(c->nscopes + 1));
+  cmc_sbits = sp_xcalloc((size_t)c->nscopes + 1, 1);
   for (int s = 0; s < c->nscopes; s++) {
     const Scope *sc = &c->scopes[s];
     if (!sc->name || sc->class_id < 0 || sc->attr_version) continue;
@@ -2624,7 +2630,10 @@ static void cmc_def_populate(Compiler *c) {
     if (sm_owns_side(c, s, sc->class_id, 0)) bits |= (1u << 0) | (1u << 2);
     if (sm_owns_side(c, s, sc->class_id, 1)) bits |= (1u << 1);
     if (sm_owns_side(c, s, sc->class_id, 2)) bits |= (1u << 2);
-    if (bits) cmc_slot_add(sc->name, bits);
+    if (bits) {
+      int j = cmc_slot_add(sc->name, bits);
+      cmc_sbits[s] = bits; cmc_snext[s] = cmc_slots[j].shead; cmc_slots[j].shead = s;
+    }
   }
   for (int k = 0; k < c->nclasses; k++) {
     const ClassInfo *ci = &c->classes[k];
@@ -2632,7 +2641,7 @@ static void cmc_def_populate(Compiler *c) {
       const char *an = ci->alias_new[i];
       if (!an) continue;
       unsigned char bits = ci->alias_sg[i] == 1 ? (1u << 1) : ((1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << 5));
-      cmc_slot_add(an, bits);
+      cmc_slots[cmc_slot_add(an, bits)].aliased = 1;
     }
     for (int i = 0; i < ci->nreaders; i++)
       if (ci->readers[i]) cmc_slot_add(ci->readers[i], 1u << 3);
@@ -2695,6 +2704,36 @@ static int cmc_slot(Compiler *c, const char *name, int is_cm) {
   int sid = cmc_slots[j].sid[is_cm];
   if (sid < 0) sid = cmc_slots[j].sid[is_cm] = cmc_n++;
   return sid;
+}
+/* See compiler.h. chain_lookup of a name no class aliases looks the name itself up (resolve_alias_side hops only
+   at an alias of it) in the scopes of the classes of the asked class's parent chain, and a scope answers for the
+   class it is a method of (sm_owns_side), on the sides cmc_def_populate noted for it: so the classes that may
+   answer are the classes of those scopes and their descendants. */
+int comp_chain_classes(Compiler *c, const char *name, int is_cm, int **out, int *n) {
+  *out = NULL; *n = 0;
+  if (is_cm < 0 || is_cm > 2) return 0;
+  int j = cmc_slot_idx(c, name);
+  if (j == -1) return 0;
+  if (j == -2 || !(cmc_slots[j].def_mask & (1u << is_cm))) return 1;
+  if (cmc_slots[j].aliased) return 0;
+  int *v = NULL, cnt = 0, cap = 0;
+  for (int s = cmc_slots[j].shead; s >= 0; s = cmc_snext[s]) {
+    if (!(cmc_sbits[s] & (1u << is_cm))) continue;
+    int k = c->scopes[s].class_id, nd = 0;
+    const int *ds = comp_descendants(c, k, &nd);
+    if (k < 0 || k >= c->nclasses || cnt + 1 + nd > c->nclasses + 1) { free(v); return 0; }   /* (no shorter than every class) */
+    SP_VEC_ENSURE(v, cap, cnt + 1 + nd, 8);
+    v[cnt++] = k;
+    for (int i = 0; i < nd; i++) v[cnt++] = ds[i];
+  }
+  if (cnt > 1) {
+    qsort(v, (size_t)cnt, sizeof *v, smx_int_cmp);
+    int m = 1;
+    for (int i = 1; i < cnt; i++) if (v[i] != v[m - 1]) v[m++] = v[i];
+    cnt = m;
+  }
+  *out = v; *n = cnt;
+  return 1;
 }
 static const char *resolve_alias_side(Compiler *c, int class_id, const char *name, int *start_cls, int *builtin, int sg);
 static int chain_lookup(Compiler *c, int class_id, const char *name, int *def_class, int is_cm) {
@@ -2906,13 +2945,18 @@ const int *comp_name_responders_nodep(Compiler *c, const char *name, int is_cm, 
     int cap = 8, cnt = 0;
     int *r = sp_xmalloc(sizeof(int) * 2 * (size_t)cap);
     mtab_enter(c);
-    for (int k = 0; k < c->nclasses; k++) {
+    /* (the classes that may answer, comp_chain_classes, where it knows them: every class of the program asked
+       per name grew as the names times the classes) */
+    int nmay = 0, *may = NULL, known = comp_chain_classes(c, name, is_cm, &may, &nmay);
+    for (int q = 0; known ? q < nmay : q < c->nclasses; q++) {
+      int k = known ? may[q] : q;
       int mi = chain_lookup(c, k, name, NULL, is_cm);
       if (mi < 0) continue;
       if (cnt == cap) { cap *= 2; r = sp_xrealloc(r,
                                                   sizeof(int) * 2 * (size_t)cap); }
       r[2 * cnt] = k; r[2 * cnt + 1] = mi; cnt++;
     }
+    free(may);
     mtab_leave(c);
     sid = cmc_slot(c, name, is_cm);
     if (sid < 0) { free(r); *n = -1; return NULL; }
@@ -5498,12 +5542,17 @@ int comp_class_may_be_value(Compiler *c, int k) {
 static unsigned cc_gen_stamp; static int cc_nscopes_stamp, cc_nclasses_stamp; static unsigned cc_table_stamp;
 static void cc_build(Compiler *c, const char *name, PolyCand **out, int *n_out) {
   PolyCand *v = NULL; int n = 0, cap = 0;
-  for (int k = 0; k < c->nclasses; k++) {
+  /* (the classes that may answer, comp_chain_classes, where it knows them: every class of the program asked per
+     name grew as the names times the classes) */
+  int nmay = 0, *may = NULL, known = comp_chain_classes(c, name, 1, &may, &nmay);
+  for (int q = 0; known ? q < nmay : q < c->nclasses; q++) {
+    int k = known ? may[q] : q;
     int mi = comp_cmethod_in_chain(c, k, name, NULL);
     if (mi < 0) continue;
     SP_VEC_ENSURE(v, cap, n + 1, 8);
     v[n].cls = k; v[n].mi = mi; v[n].rdcls = -1; v[n].native = 0; n++;
   }
+  free(may);
   *out = v; *n_out = n;
 }
 const PolyCand *comp_cmethod_candidates(Compiler *c, const char *name, int *n) {

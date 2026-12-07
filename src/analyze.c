@@ -31431,17 +31431,24 @@ static int struct_member_slot(Compiler *c, int cid, const char *name, ClassInfo 
      beside `lo = x`, every nil written to lo beside `found = false`): under
      `if found`, lo is non-nil (nn_corr);
    - an index read `a[i]` inside `while i < a.size` with i >= 0 (or
-     `while i < n` after `n = a.size`), of an Integer or Float array no nil
-     can be in at run time (the static nil mark, elem_nil_reach_expr). A
-     builtin that can only grow an array (nn_growth_call) keeps the bound.
+     `while i < n` after `n = a.size`), or in the block of Integer's own
+     `a.size.times { |i| }` (`n.times` after `n = a.size`; nn_times_block),
+     of an Integer or Float array no nil can be in at run time (the static
+     nil mark, elem_nil_reach_expr). A builtin that can only grow an array
+     (nn_growth_call) keeps the bound. In a program with a trap handler or
+     a finalizer, which can run at a loop's poll, a loop's entry keeps no
+     bound (nn_polls_run_code): only a read its pass tests before it is.
 
    The walk follows statement lists in evaluation order (Spinel has no CFG):
    a condition yields the facts of its truthy and its falsy arm, and arms meet
    by intersection; `return`/`next`/`break`/`raise` make the rest of a list
    unreachable; a loop first drops what its body writes, so its entry facts
-   hold throughout it; a block or lambda body starts with none. A call drops
-   the facts a closure it may run can break (nn_exposed). Anything the walk
-   does not follow keeps no facts inside and replays its kills outside. */
+   hold throughout it; a block or lambda body starts with none, except
+   Integer's own times, whose block is such a loop (nn_times_block). A call drops
+   the facts a closure it may run can break (nn_exposed), and so does a node
+   that runs a method of the program's without naming it (nn_runs_unnamed)
+   or sends by its shape (nn_shape_send). Anything the walk does not follow
+   keeps no facts inside and replays its kills outside. */
 
 #define NN_MAXF 24
 #define NN_MAXR 6
@@ -31578,6 +31585,8 @@ static const char **nn_attrs; static int nn_nattrs, nn_cattrs;   /* names attr_*
 static int nn_seqc;
 static int nn_no_ivar_slots;     /* reflection or a reopened Array: no ivar is nil-free */
 static int nn_no_ivar_facts;     /* ... or code that can run between two statements: no ivar fact */
+static int nn_polls_run_code;    /* a trap handler or a finalizer can run at a poll: a loop keeps no i < a.size */
+static int nn_hash_procs;        /* a Hash may hold a default proc (Hash.new with a block, default_proc=) */
 static int nn_no_local_slots;    /* binding's local_variable_set, or a reopened Array */
 static int nn_numeric_reopened;  /* a class a number's or nil's operator may come from is reopened */
 static unsigned nn_user_named;   /* bits of nn_named[] the program defines a method for */
@@ -31904,6 +31913,76 @@ static int nn_name_in(const char *nm, const char *const *set) {
 }
 
 static int nn_array_reopened;    /* the program reopens Array: its builtins may run its code */
+/* Node `id` makes CRuby call a method of the program's that the program does
+   not name there (an interpolation's to_s, a when's ===, the operator of an
+   op-assign, coerce of a number operator's argument, a builtin's callback;
+   ic_node_may_call_program): a call as far as the facts go. Before the
+   reachability pass has read the names the program defines, any node may. */
+static int nn_runs_unnamed(Compiler *c, int id) {
+  return !c->ic || ic_node_may_call_program(c, id);
+}
+/* A core class value of type t whose methods are the builtin's: not an
+   object of the program's, and its class not reopened */
+static int nn_builtin_value(Compiler *c, TyKind t) {
+  int core = core_of_type(t);
+  if (t == TY_BOOL && (comp_core_class(c, CORE_TRUECLASS) >= 0 || comp_core_class(c, CORE_FALSECLASS) >= 0)) return 0;
+  return cr_ty_builtin_value(c, t) && !nn_numeric_reopened && (core < 0 || comp_core_class(c, core) < 0);
+}
+/* Does test `id` (`!x`, `x.nil?`, `x == nil`, `x != nil`), which nn_cond
+   reads for its facts rather than walking as a call, run a method of the
+   program's: one of that name the program defines, on a receiver that may
+   be its object? The nil facts the test gives still hold -- nil answers
+   them with NilClass's own -- but the call may shrink an array. */
+static int nn_test_runs_code(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name");
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (!nm || recv < 0) return 1;
+  /* BasicObject#!= answers the receiver's ==, and Comparable#== its <=> */
+  if (c->ic && !ic_defined(c, nm) && !(is_eq_or_ne(nm) && (ic_defined(c, "==") || ic_defined(c, "<=>")))) return 0;
+  return !nn_builtin_value(c, comp_ntype(c, recv));
+}
+/* A send the node makes by its shape rather than as a call node: an index's
+   or an attribute's op-assign, ||= or &&= runs [] / []= or the reader and the
+   writer, and a Hash's [] its default proc. None that runs the program's
+   code: `a[i] op= <number>` on a number array with an Integer index; an op-
+   write or ||= on a Hash with no default proc in the program
+   (nn_hash_procs) at a builtin key; an attribute's whose reader and writer
+   are no methods of the program's (attr_accessor's). */
+static int nn_shape_send(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  int recv = nt_ref(nt, id, "receiver");
+  int v = nt_ref(nt, id, "value");
+  TyKind rt = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;
+  int opw = k == NK_IndexOperatorWriteNode || k == NK_CallOperatorWriteNode;
+  /* the operator of an op-write on numbers is the builtin's */
+  #define NN_OP_ON_NUMBERS(vt) (!opw || (nn_numeric(vt) && v >= 0 && nn_numeric(comp_ntype(c, v))))
+  if (k == NK_CallOperatorWriteNode || k == NK_CallOrWriteNode || k == NK_CallAndWriteNode) {
+    /* an attribute's reader and writer the program does not define as
+       methods (attr_accessor's) run nothing */
+    const char *rn = nt_str(nt, id, "read_name") ? nt_str(nt, id, "read_name") : nt_str(nt, id, "name");
+    const char *wn = nt_str(nt, id, "write_name");
+    int plain = c->ic && rn && wn && recv >= 0 && ty_is_object(rt) && !nt_safe_nav(nt, id) &&
+                !ic_defined(c, rn) && !ic_defined(c, wn) && !ic_defined(c, "method_missing") &&
+                !nn_runs_unnamed(c, id);
+    return !plain;
+  }
+  if (k != NK_IndexOperatorWriteNode && k != NK_IndexOrWriteNode && k != NK_IndexAndWriteNode) return 0;
+  int ca = nt_ref(nt, id, "arguments"); int an = 0;
+  const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
+  if (recv < 0 || nt_ref(nt, id, "block") >= 0 || an != 1 ||
+      nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return 1;
+  TyKind kt = comp_ntype(c, av[0]);
+  /* `a[i] op= <number>` on a number array */
+  if (ty_is_num_array(rt))
+    return nn_array_reopened || kt != TY_INT || !opw || !NN_OP_ON_NUMBERS(ty_array_elem(rt));
+  /* `h[k] op= v`, `h[k] ||= v` on a Hash with no default proc and a key of a
+     builtin class (whose hash and eql? are the builtin's) */
+  if (ty_is_hash(rt))
+    return nn_hash_procs || !nn_builtin_value(c, rt) || !nn_builtin_value(c, kt) || !NN_OP_ON_NUMBERS(ty_hash_val(rt));
+  #undef NN_OP_ON_NUMBERS
+  return 1;
+}
 /* A builtin call on an Integer or Float array that can only grow it --
    `<<` / push / append, a one-index `[]=` -- and runs none of the
    program's code: an `i < a.size` or `n = a.size` known before it still
@@ -31921,8 +32000,27 @@ static int nn_growth_call(Compiler *c, int id) {
   return sp_streq(nm, "[]=") && an == 2 && comp_ntype(c, av[0]) == TY_INT;
 }
 
+/* Every argument of call `id` is an Integer (int_only) or a number, or
+   during inference one not typed yet: no coerce or to_int of the program's
+   runs on it. A number's == and != also take true, false, nil, a String and
+   a Symbol, whose builtin == they ask (eq_lits) */
+static int nn_number_args(Compiler *c, int id, int int_only, int eq_lits) {
+  const NodeTable *nt = c->nt;
+  int ca = nt_ref(nt, id, "arguments"); int an = 0;
+  const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
+  if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return 0;
+  for (int i = 0; i < an; i++) {
+    TyKind t = comp_ntype(c, av[i]);
+    /* an element read also takes an Integer Range, which converts nothing */
+    if (eq_lits && (t == TY_BOOL || t == TY_NIL || ty_is_string(t) || t == TY_SYMBOL) && nn_builtin_value(c, t))
+      continue;
+    if (!(int_only ? nn_int_ty(t) || t == TY_RANGE : nn_numeric(t))) return 0;
+  }
+  return 1;
+}
+
 /* A call that cannot run Ruby code or change an array's length: an
-   operator on numbers, an element read, a size. */
+   operator on numbers with numbers, an element read at Integers, a size. */
 static int nn_pure_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
@@ -31932,10 +32030,11 @@ static int nn_pure_call(Compiler *c, int id) {
   if (ty_is_int_or_float(rt)) {
     static const char *const ops[] = { "+", "-", "*", "/", "<", "<=", ">", ">=", "==", "!=", "<=>",
                                        "&", "|", "^", "%", "~", "<<", ">>", "nil?", "!", "-@", "abs", NULL };
-    return nn_name_in(nm, ops);
+    return nn_name_in(nm, ops) && nn_number_args(c, id, 0, is_eq_or_ne(nm));
   }
   if (ty_is_num_array(rt) || ty_is_ptr_array(rt))
-    return !nn_array_reopened && (sp_streq(nm, "[]") || is_len_alias(nm));
+    return !nn_array_reopened && ((sp_streq(nm, "[]") && nn_number_args(c, id, 1, 0)) ||
+                                  (is_len_alias(nm) && nt_ref(nt, id, "arguments") < 0));
   /* an attribute reader the class does not define a method for: it reads
      its ivar and runs nothing */
   if (ty_is_object(rt) && nt_ref(nt, id, "arguments") < 0) {
@@ -32043,6 +32142,19 @@ static int nn_size_slot(Compiler *c, int sz) {
   return nn_slot_of(c, arr);
 }
 
+/* The array slot whose length `sz` is: `a.size` (nn_size_slot), or a local
+   f knows holds one (`n = a.size`); -1 for none */
+static int nn_len_slot_of(Compiler *c, int sz, const NNF *f) {
+  const NodeTable *nt = c->nt;
+  if (sz < 0) return -1;
+  int slot = nn_size_slot(c, sz);
+  if (slot < 0 && nt_kind(nt, sz) == NK_LocalVariableReadNode && !f->bot) {
+    LocalVar *n = nn_local_of(c, sz);
+    for (int i = 0; n && i < f->nl; i++) if (f->len[i].n == n) { slot = f->len[i].slot; break; }
+  }
+  return slot;
+}
+
 /* `i < a.size` (or `a.size > i`, `.length`) on an Integer or Float array
    slot, or `i < n` where f knows `n = a.size`: the relation, or 0 */
 static int nn_rel_of(Compiler *c, int cond, const NNF *f, NNRel *out) {
@@ -32058,11 +32170,7 @@ static int nn_rel_of(Compiler *c, int cond, const NNF *f, NNRel *out) {
   else if (sp_streq(nm, ">")) { lhs = av[0]; sz = recv; }
   else return 0;
   if (nt_kind(nt, lhs) != NK_LocalVariableReadNode) return 0;
-  int slot = nn_size_slot(c, sz);
-  if (slot < 0 && nt_kind(nt, sz) == NK_LocalVariableReadNode && !f->bot) {
-    LocalVar *n = nn_local_of(c, sz);
-    for (int i = 0; n && i < f->nl; i++) if (f->len[i].n == n) { slot = f->len[i].slot; break; }
-  }
+  int slot = nn_len_slot_of(c, sz, f);
   LocalVar *iv = nn_local_of(c, lhs);
   if (slot < 0 || !iv) return 0;
   out->i = iv; out->slot = slot;
@@ -32167,6 +32275,9 @@ static void nn_cond(Compiler *c, int id, const NNF *in, NNF *t, NNF *e, int ctx)
     int an = 0; const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
     if (nm && recv >= 0 && ca < 0 && sp_streq(nm, "!")) {
       nn_cond(c, recv, in, e, t, ctx);
+      if (nn_test_runs_code(c, id)) {
+        nn_call_kill(t, ctx, 0); nn_call_kill(e, ctx, 0); nn_logpush(NN_LOG_CALL, NULL, -1, 0);
+      }
       return;
     }
     /* `x.nil?`, `x == nil`, `x != nil` on a local */
@@ -32175,6 +32286,7 @@ static void nn_cond(Compiler *c, int id, const NNF *in, NNF *t, NNF *e, int ctx)
                   (an == 1 && nt_kind(nt, av[0]) == NK_NilNode && (is_eq_or_ne(nm))));
     if (nilcmp) {
       *t = *in; nn_visit(c, recv, t, ctx);
+      if (nn_test_runs_code(c, id)) { nn_call_kill(t, ctx, 0); nn_logpush(NN_LOG_CALL, NULL, -1, 0); }
       *e = *t;
       nn_add(sp_streq(nm, "!=") ? t : e, nn_local_of(c, recv));
       return;
@@ -32234,6 +32346,10 @@ static void nn_loop_entry(Compiler *c, int id, NNF *f, int ctx) {
   int nr = nt_num_refs(nt, id);
   for (int i = 0; i < nr; i++) { NNF x; memset(&x, 0, sizeof x); nn_visit(c, nt_ref_at(nt, id, i), &x, ctx); }
   nn_dry = sv;
+  /* each pass polls at its back edge, where a trap handler or a finalizer
+     can shrink any array: what was known of a length before the poll is
+     gone (a nested loop's entry ends the enclosing pass's, too) */
+  if (nn_polls_run_code) { f->nr = 0; f->nl = 0; }
   /* the locals some write in the loop does not increment, gathered once:
      asked again for every write, a long loop body cost its writes squared */
   LocalVar **plain = (LocalVar **)sp_xmalloc(sizeof(LocalVar *) * (size_t)(nn_nlog - mark + 1));
@@ -32253,6 +32369,53 @@ static void nn_loop_entry(Compiler *c, int id, NNF *f, int ctx) {
   }
   free(plain);
   nn_nlog = mark;
+}
+
+/* `n.times { |i| ... }` reaching Integer's own times: its iterator row
+   runs the block as many times as the receiver's value (IR_COUNT_RECV), at
+   once and in a row, as `i = 0; while i < n; ...; i += 1; end` would. Not
+   where the call plan binds a method of the program's (an Integer#times it
+   defines) or the call is `&.`: then the block is a method's, which may run
+   it later or never, and it starts with no facts. */
+static int nn_builtin_times(Compiler *c, int call, const NNF *f) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, call, "name");
+  int recv = nt_ref(nt, call, "receiver");
+  if (f->bot || !nm || recv < 0 || nt_ref(nt, call, "arguments") >= 0 || nt_safe_nav(nt, call) ||
+      comp_ntype(c, recv) != TY_INT || iter_row_runs(TY_INT, nm, 0) != IR_COUNT_RECV) return 0;
+  CallPlan plan = c->repr_sealed ? cplan_user(c, call) : cplan_user_fresh(c, call);
+  return plan.dispatch == CP_NONE;
+}
+
+/* The block's first parameter, a plain one: the pass's count. */
+static LocalVar *nn_block_index(Compiler *c, int blk) {
+  const NodeTable *nt = c->nt;
+  int bp = nt_ref(nt, blk, "parameters");
+  int pn = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
+  int rn = 0; const int *reqs = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
+  if (rn < 1 || nt_kind(nt, reqs[0]) != NK_RequiredParameterNode) return NULL;
+  return nn_local_of(c, reqs[0]);
+}
+
+/* The entry facts of a builtin times block (nn_builtin_times), as a while
+   loop's (NK_WhileNode): the facts at the call, less what a pass writes or
+   a call in it may break (nn_loop_entry). The count i is non-nil and >= 0;
+   where n is a's length (`a.size.times`, `.length`, or a local f knows
+   holds it: `n = a.size; n.times`), read once at the call, i is below it
+   too, until a pass that may shrink a or writes a or i drops that at the
+   entry, as it drops any fact. The same facts hold after the call: after
+   zero passes and after every pass, and a `break` leaves with no fewer. */
+static void nn_times_block(Compiler *c, int call, int blk, const NNF *f, NNF *in) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, call, "receiver");
+  *in = *f;
+  LocalVar *iv = nn_block_index(c, blk);
+  if (iv) {
+    nn_add(in, iv); nn_addnn(in, iv);
+    int slot = nn_len_slot_of(c, recv, f);
+    if (slot >= 0 && in->nr < NN_MAXR) { in->r[in->nr].i = iv; in->r[in->nr].slot = slot; in->nr++; }
+  }
+  nn_loop_entry(c, blk, in, blk);
 }
 
 static int nn_nonneg_lit(Compiler *c, int v) {
@@ -32449,6 +32612,9 @@ static void nn_visit(Compiler *c, int id, NNF *f, int ctx) {
     nn_visit(c, v, f, ctx);
     LocalVar *lv = nn_local_of(c, id);
     if (!lv) return;
+    if (!(nn_numeric(lv->type) && nn_numeric(comp_ntype(c, v))) && nn_runs_unnamed(c, id)) {
+      nn_call_kill(f, ctx, 0); nn_logpush(NN_LOG_CALL, NULL, -1, 0);
+    }
     int wasnn = nn_hasnn(f, lv);
     const char *op = nt_str(nt, id, "binary_operator");
     int incr = op && sp_streq(op, "+") && nn_nonneg_lit(c, v);
@@ -32542,8 +32708,17 @@ static void nn_visit(Compiler *c, int id, NNF *f, int ctx) {
     int blk = nt_ref(nt, id, "block");
     if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
       NNF e; memset(&e, 0, sizeof e);
+      /* Integer's own times runs its block as a loop: see nn_times_block */
+      int tb = nn_builtin_times(c, id, f);
+      NNF in;
+      if (tb && !nn_dry) { nn_times_block(c, id, blk, f, &in); e = in; }
       nn_visit(c, nt_ref(nt, blk, "parameters"), &e, blk);
       nn_visit(c, nt_ref(nt, blk, "body"), &e, blk);
+      if (tb) {
+        if (!nn_dry) { *f = in; LocalVar *iv = nn_block_index(c, blk); if (iv) nn_kill(f, iv); }
+        nn_operands_nonnil(c, id, f, ctx, amark);
+        return;
+      }
     }
     else if (blk >= 0) nn_visit_children_generic(c, blk, f, ctx);
     nn_operands_nonnil(c, id, f, ctx, amark);
@@ -32579,6 +32754,7 @@ static void nn_visit(Compiler *c, int id, NNF *f, int ctx) {
     return;
   default: {
     nn_visit_children_generic(c, id, f, ctx);
+    if (nn_shape_send(c, id) || nn_runs_unnamed(c, id)) { nn_call_kill(f, ctx, 0); nn_logpush(NN_LOG_CALL, NULL, -1, 0); }
     /* control flow the walk does not follow: nothing survives it */
     if (k == NK_BeginNode || k == NK_CaseNode || k == NK_CaseMatchNode || k == NK_ForNode ||
         k == NK_RescueModifierNode) {
@@ -32875,12 +33051,35 @@ static void nn_structure(Compiler *c) {
   nn_no_ivar_facts = nn_no_ivar_slots;
   static const char *const async[] = { "Thread", "Queue", "SizedQueue", "Mutex", "Monitor", "ConditionVariable",
                                        "Signal", "ObjectSpace", NULL };
+  /* A trap handler or a finalizer runs on this thread at a poll -- a loop's
+     back edge, a method's entry -- and can shrink an array between a test
+     of i < a.size and a read the test guards (nn_loop_entry). Another
+     thread's write is a data race (docs/thread.md), as the header cache of
+     a while takes it */
+  nn_polls_run_code = 0;
   NT_FOREACH_KIND(nt, NK_ConstantReadNode, k) if (nn_name_in(key_name(c, k), async)) nn_no_ivar_facts = 1;
   NT_FOREACH_KIND(nt, NK_ConstantPathNode, k) if (nn_name_in(key_name(c, k), async)) nn_no_ivar_facts = 1;
   NT_FOREACH_KIND(nt, NK_CallNode, a) {
     const char *an = nt_str(nt, a, "name");
-    if (an && (sp_streq(an, "trap") || sp_streq(an, "define_finalizer"))) nn_no_ivar_facts = 1;
+    if (an && (sp_streq(an, "trap") || sp_streq(an, "define_finalizer"))) nn_polls_run_code = 1;
   }
+  /* A Hash's [] runs the program's code only through a default proc: one
+     Hash.new with a block (Hash's own or through a constant naming it), or
+     default_proc= (named or sent), can make any Hash's do */
+  nn_hash_procs = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, a) {
+    const char *an = nt_str(nt, a, "name");
+    int r = nt_ref(nt, a, "receiver");
+    if (an && sp_streq(an, "default_proc=")) nn_hash_procs = 1;
+    if (an && sp_streq(an, "new") && nt_ref(nt, a, "block") >= 0 && r >= 0 &&
+        (ty_is_hash(comp_ntype(c, a)) || (nt_is_const_ref_kind(nt_kind(nt, r)) && sp_streq(key_name(c, r), "Hash"))))
+      nn_hash_procs = 1;
+  }
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) {
+    const char *sv = nt_str(nt, y, "value");
+    if (sv && sp_streq(sv, "default_proc=")) nn_hash_procs = 1;
+  }
+  if (nn_polls_run_code) nn_no_ivar_facts = 1;
 }
 
 /* The facts themselves, which depend on the marks: the writes that can leave

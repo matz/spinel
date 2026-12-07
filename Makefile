@@ -1533,6 +1533,20 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	awk '/^[a-z].* sp_quiet_hist\(.*\{$$/,/^}/' "$$tmp/lbq.c" | grep -qE '^ +if \(SP_UNLIKELY\(SP_SAFEPOINT_POLL\(\)\)\) sp_safepoint\(\), _SP_HCR' || { echo "infer-test: FAIL (the loop enclosing a quiet nested loop does not poll at its back-edge)"; ok=0; }; \
 	grep -F 'while (({ if (SP_UNLIKELY(SP_SAFEPOINT_POLL())) sp_safepoint(), _SP_HCR' "$$tmp/lbq.c" | grep -qE '\(lv_se < _hcl[0-9]+_[0-9]+\)' || { echo "infer-test: FAIL (a nested loop that stores an element does not poll ahead of its i < a.length test)"; ok=0; }; \
 	grep -qE '_hcd[0-9]+_[0-9]+\[lv_(o|ob|oi|mi)\]' "$$tmp/lbn.c" && { echo "infer-test: FAIL (a loop read a[i] untested after a nested loop polled, where the array can have shrunk)"; ok=0; }; \
+	$(SPINEL) test/times_len_index_read.rb -c --no-line-map -o "$$tmp/tli.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (times_len_index_read: -c)"; ok=0; }; \
+	for v in 'int lv_B[0-9]*_p[0-9]*sum_len_[0-9]*_k' 'int lv_B[0-9]*_p[0-9]*sum_size_local_[0-9]*_v' 'float lv_B[0-9]*_p[0-9]*scale_floats_[0-9]*_x' 'int lv_B[0-9]*_p[0-9]*skip_one_[0-9]*_w' 'int lv_B[0-9]*_p[0-9]*grow_each_[0-9]*_g'; do \
+	  grep -q "^    sp_$$v = " "$$tmp/tli.c" || { echo "infer-test: FAIL (an element a.length.times reads at its count is still nil-capable: $$v)"; ok=0; }; done; \
+	for v in 'shrinking_[0-9]*_x' 'shrinking_call_[0-9]*_y' 'moved_[0-9]*_z' 'stale_length_[0-9]*_q' 'with_gap_[0-9]*_h'; do \
+	  grep -q "^    sp_oint lv_B[0-9]*_p[0-9]*$$v = " "$$tmp/tli.c" || { echo "infer-test: FAIL (a read a.length.times may not keep in range lost its nil: $$v)"; ok=0; }; done; \
+	$(SPINEL) test/times_len_inner_loop.rb -c --no-line-map -o "$$tmp/tlo.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (times_len_inner_loop: -c)"; ok=0; }; \
+	for f in fill weigh first_over; do \
+	  body=$$(awk "/^[a-z].* sp_(rb_)?$$f\\(.*\\{\$$/,/^}/" "$$tmp/tlo.c"); \
+	  [ "$$(printf '%s\n' "$$body" | grep -c 'SP_SAFEPOINT_POLL')" = 1 ] || { echo "infer-test: FAIL (an inner a.length.times polls at each pass: $$f)"; ok=0; }; \
+	  printf '%s\n' "$$body" | grep -qE '_hcd[0-9]+_[0-9]+\[lv_B[0-9]+_[A-Za-z0-9_]*_e\]' || { echo "infer-test: FAIL (an inner a.length.times still tests a[e]: $$f)"; ok=0; }; done; \
+	for f in popping shifted pairs; do \
+	  body=$$(awk "/^[a-z].* sp_(rb_)?$$f\\(.*\\{\$$/,/^}/" "$$tmp/tlo.c"); \
+	  [ "$$(printf '%s\n' "$$body" | grep -c 'SP_SAFEPOINT_POLL')" -ge 2 ] || { echo "infer-test: FAIL (an inner a.length.times that may shrink a, moves e or holds a block left its poll: $$f)"; ok=0; }; \
+	  printf '%s\n' "$$body" | grep -qE '_hcd[0-9]+_[0-9]+\[lv_B[0-9]+_[A-Za-z0-9_]*_e\]' && { echo "infer-test: FAIL (an inner a.length.times that may shrink a or moves e reads a[e] untested: $$f)"; ok=0; }; done; \
 	$(SPINEL) test/array_new_fill_sized.rb -c --no-line-map -o "$$tmp/anf.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (array_new_fill_sized: -c)"; ok=0; }; \
 	grep -q 'sp_IntArray_new_fill(' "$$tmp/anf.c" && grep -q 'sp_FloatArray_new_fill(' "$$tmp/anf.c" || { echo "infer-test: FAIL (Array.new(n, v) on an Integer or Float array grows by n pushes instead of allocating n)"; ok=0; }; \
 	$(SPINEL) test/reader_operands_pure_read.rb -c --no-line-map -o "$$tmp/rop.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (reader_operands_pure_read: -c)"; ok=0; }; \

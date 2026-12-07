@@ -8790,6 +8790,10 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
        count lies in [0, n) */
     char tbic[300]; snprintf(tbic, sizeof tbic, "lv_%s", p0 ? p0 : "");
     void *hcv = p0 && !rr.big ? hcv_begin(c, id, body, block, p0_orig, tbic, rb.p, -1, 0, &b) : NULL;
+    /* `a.size.times` inside another loop's cached region: a proved loop
+       over a (hc_count_loop_begin) */
+    HcCountSave hcs; memset(&hcs, 0, sizeof hcs);
+    if (p0 && !rr.big && !hv) hc_count_loop_begin(c, recv, body, p0_orig, tbic, &hcs);
     emit_indent(b, indent);
     buf_printf(b, "for (sp_int _t%d = %s; _t%d < ", t, vs, t);
     buf_puts(b, hv ? vn : rb.p); buf_printf(b, "; _t%d++) {\n", t);
@@ -8799,6 +8803,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       emit_iter_bind_rest(c, block, rs_np, TY_INT, rs_es, b, indent + 1); }
     emit_loop_body(c, body, b, indent + 1);
     emit_indent(b, indent); buf_puts(b, "}\n");
+    hc_count_loop_end(&hcs);
     hcv_end(c, hcv, indent);
     free(rb.p);
     return 1;

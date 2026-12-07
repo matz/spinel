@@ -860,6 +860,12 @@ int iow_opnd_held(Compiler *c, int id);
 void *hcv_begin(Compiler *c, int node, int body, int blk, const char *bi, const char *bic,
                 const char *trip, int trip_node, int walk, Buf **bp);
 void hcv_end(Compiler *c, void *v, int indent);
+/* `a.size.times { |i| }` inside another loop's header-cache region: reads
+   a[i] in place and leaves its polls to that loop, as a proved while
+   (codegen_stmt.c). hc_count_loop_end puts the region's proof back. */
+typedef struct { void *r; const char *bi, *ba; char *bic, *bac; int on; } HcCountSave;
+int hc_count_loop_begin(Compiler *c, int recv, int body, const char *bi, const char *bic, HcCountSave *sv);
+void hc_count_loop_end(HcCountSave *sv);
 /* an array's block walk, versioned with a counter it steps (`i = 0` ahead,
    `i += 1` last) as its index where it has one */
 void *hcv_begin_walk(Compiler *c, int node, int body, int blk, const char *trip, int trip_node, Buf **bp);

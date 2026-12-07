@@ -1013,6 +1013,10 @@ unsigned long long nt_content_hash(const NodeTable *nt) {
 
 void nt_dump(const NodeTable *nt, FILE *out) {
   fprintf(out, "ROOT %d\n", nt->root_id);
+  if (nt->file_roots && nt->nfile_roots > 1) {
+    for (int f = 0; f < nt->nfile_roots; f++)
+      fprintf(out, "FILE_ROOT %d %d\n", f, nt->file_roots[f]);
+  }
   if (nt->source_file) {
     fputs("SOURCE_FILE ", out);
     dump_escaped(out, nt->source_file, strlen(nt->source_file));

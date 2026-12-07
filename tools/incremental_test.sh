@@ -18,7 +18,8 @@
 # that must be a compile error and never an object, reproducible objects,
 # a corpus smoke, two builds sharing an empty cache, the prune, the
 # working directory in a -g build's key, a -g edit as local as a plain one
-# (for an instance variable barrier and for a cell barrier), and a directory
+# (for an instance variable barrier and for a cell barrier), an edit to a
+# method of a required file that changes only its own class's units, and a directory
 # spinel did not write, or a file in a unit set it did not list, left alone.
 #
 # Every build runs with SPINEL_INCREMENTAL_STRICT=1, so a split or unit
@@ -573,6 +574,40 @@ cp_=$(comm -13 "$T/u21p.h" "$T/u21pw.h" | wc -l | tr -d ' ')
 cg_=$(comm -13 "$T/u21g.h" "$T/u21gw.h" | wc -l | tr -d ' ')
 o=0; [ "$cp_" -ge 1 ] && [ "$cg_" -ge 1 ] && [ "$cg_" -le "$cp_" ] && o=1
 report "21 -g cell barrier temps" $o "changed units: -g=$cg_ plain=$cp_ of $(grep -c '' "$T/u21g.h")"
+
+# --- 22 nodes added to a method of a required file ----------------------------------
+# the scale program's classes in two required files: a local and a statement
+# more in one method of the first renames nothing in the second (a name made
+# from a node, a block's local or a temporary, counts the node within its
+# method, and a required file's top level within the file); only the units
+# of the method edited, and of what reads it, change
+mkdir -p "$T/s22a" "$T/s22b"
+split22() {  # split22 SRC DIR: SRC's classes in DIR/part1.rb and DIR/part2.rb, required from DIR/prog.rb
+  awk -v m="$MID" -v d="$2" '
+    /^class Model0 < Base$/ {w = 1}
+    $0 == "class Model" m " < Base" {w = 2}
+    /^acc = 0$/ {w = 3; print "require_relative \"part1\"" > (d "/prog.rb"); print "require_relative \"part2\"" > (d "/prog.rb")}
+    { if (w == 1) print > (d "/part1.rb"); else if (w == 2) print > (d "/part2.rb"); else print > (d "/prog.rb") }' "$1"
+}
+split22 "$T/base.rb" "$T/s22a"
+awk '/^class Service1$/ {f = 1} f && /^    n.times do \|j\|$/ {sub(/n.times/, "q = n + 1; q *= 2; n.times"); f = 0} {print}' \
+  "$T/s22a/part1.rb" > "$T/s22a/part1e.rb"
+u22() {  # u22 PART1 NAME [FLAG...]: the sorted unit hashes with PART1 as the first file
+  _p=$1; _n=$2; shift 2
+  cp "$T/s22a/prog.rb" "$T/s22a/part2.rb" "$T/s22b/"; cp "$T/s22a/$_p.rb" "$T/s22b/part1.rb"
+  "$SP" "$T/s22b/prog.rb" -c --incremental "$@" -o "$T/$_n" > "$T/$_n.err" 2>&1 || echo "$_n failed" >&2
+  awk 'NR>2{print $3}' "$T/$_n/units.txt" 2>/dev/null | sort > "$T/$_n.h"
+}
+u22 part1 u22p --unit-bytes=1K; u22 part1e u22pe --unit-bytes=1K
+u22 part1 u22g -g --unit-bytes=1K; u22 part1e u22ge -g --unit-bytes=1K
+cmp -s "$T/s22a/part1.rb" "$T/s22a/part1e.rb" && echo "incremental-test: edit 22 did not apply" >&2
+cp_=$(comm -13 "$T/u22p.h" "$T/u22pe.h" | wc -l | tr -d ' ')
+cg_=$(comm -13 "$T/u22g.h" "$T/u22ge.h" | wc -l | tr -d ' ')
+# (and each unit that changed is one of the edited class's)
+oth=$(for n in u22pe u22ge; do comm -13 "$T/${n%e}.h" "$T/$n.h" | while read -r h; do
+  awk -v h="$h" '$3 == h {print $1}' "$T/$n/units.txt"; done; done | grep -vc '__Service1_')
+o=0; [ "$cp_" -ge 1 ] && [ "$cp_" -le 4 ] && [ "$cg_" -ge 1 ] && [ "$cg_" -le 4 ] && [ "$oth" = 0 ] && o=1
+report "22 nodes added in a required file" $o "changed units: plain=$cp_ -g=$cg_ (limit 4), not the edited class's: $oth, of $(grep -c '' "$T/u22p.h")"
 
 if [ $fail = 0 ]; then echo "incremental-test: pass"; else echo "incremental-test: FAILED:$failed"; fi
 exit $fail

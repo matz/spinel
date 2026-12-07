@@ -13359,6 +13359,11 @@ static int desugar_str_range_methods(Compiler *c) {
        Range, where reject_range_reopen_nonint refuses it as it does for a
        Float Range. */
     if (srange_reopen_defines(c, id, nm)) continue;
+    /* ...and so does one the program defines in Object, Kernel or
+       BasicObject (`def should_not` in a reopened Object): through to_a it
+       ran with the member Array as self. The call plan, asked at the call,
+       names the program's method the call finds. */
+    if (cplan_user(c, id).mi >= 0) continue;
     int toa = an_interpose_recv_call(c, id, "to_a", -1);
     if (toa < 0) continue;
     nt_node_set_int(nt, toa, "made_to_a", 1);

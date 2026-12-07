@@ -14407,7 +14407,9 @@ int desugar_index_op_write_user(Compiler *c) {
     if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) continue;
     TyKind rt = infer_type(c, recv);
     int ci = ty_is_object(rt) ? ty_object_class(rt) : -1;
-    int user = rt == TY_THREAD || (ci >= 0 && ixw_user_class(c, id, ci));
+    int user = rt == TY_THREAD || (ci >= 0 && ixw_user_class(c, id, ci)) ||
+               ((ty_is_hash(rt) || ty_is_array(rt)) &&
+                (comp_builtin_kind_reopen_mi(c, id, rt, "[]=") >= 0 || comp_builtin_kind_reopen_mi(c, id, rt, "[]") >= 0));
     /* a box that can hold such an object (a class with a construction
        site, ctor_reachable: the census before the fixpoint): the calls
        dispatch on the class the box holds, where the op-write took the
@@ -41496,6 +41498,8 @@ int desugar_index_assign_value(Compiler *c) {
       int cid = ty_object_class(rt);
       user = cid >= 0 && cid < c->nclasses && call_target(c, id, cid, "[]=", CT_METHODS, NULL) >= 0;
     }
+    else if (!user && (ty_is_hash(rt) || ty_is_array(rt)))
+      user = an_reopen_owner(c, id, ty_is_hash(rt) ? CORE_HASH : CORE_ARRAY) >= 0;
     /* a box that can hold an object of such a class (one with a
        construction site, as desugar_index_op_write_user asks) */
     else if (rt == TY_POLY && n_inst_aset != 0) {
@@ -41540,7 +41544,8 @@ int desugar_index_assign_value(Compiler *c) {
     Scope *sc = comp_scope_of(c, id);
     int base = nt->count, nb = 0, ok = 1;
     /* self and a constant read the same object twice */
-    int self_recv = recv < 0 || nt_kind(nt, recv) == NK_SelfNode || ixa_const_chain(nt, recv);
+    int self_recv = recv < 0 || nt_kind(nt, recv) == NK_SelfNode ||
+                    (ixa_const_chain(nt, recv) && ixa_immediate(nt, val));
     int recv2 = recv;
     if (!self_recv) {
       int rw = ixa_hold(nt, rname, recv);

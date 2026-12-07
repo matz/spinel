@@ -7953,6 +7953,56 @@ static int refl_md_table_names(Compiler *c, ReflNames *rn, ReflNames *asked) {
   }
   return only;
 }
+/* The table names (emit_refl_method_defined) by an open-addressed index, and
+   which of them class k's chain may answer (cplan_chain_names): a name no
+   entry of k's chain holds has no presence there, and is not asked. Asking
+   every class for every name filled the call plan's pair memo with classes
+   x names entries, most of them a class and a name of another class. */
+typedef struct { char **names; int *slot; unsigned mask; int *mark; int stamp; } MdChain;
+static unsigned md_name_hash(const char *s) {
+  unsigned h = 2166136261u;
+  while (*s) h = (h ^ (unsigned char)*s++) * 16777619u;
+  return h;
+}
+static int md_name_find(const MdChain *m, const char *name) {
+  for (unsigned h = md_name_hash(name) & m->mask; m->slot[h] >= 0; h = (h + 1) & m->mask)
+    if (sp_streq(m->names[m->slot[h]], name)) return m->slot[h];
+  return -1;
+}
+static void md_chain_mark(void *ud, const char *name) {
+  MdChain *m = ud;
+  int i = name ? md_name_find(m, name) : -1;
+  if (i >= 0) m->mark[i] = m->stamp;
+}
+/* md_chain_index: the index of the nn table names into m (freed by md_chain_free) */
+static void md_chain_index(MdChain *m, char **names, int nn) {
+  unsigned cap = 16;
+  while (cap < (unsigned)nn * 2u) cap *= 2;
+  m->names = names;
+  m->mask = cap - 1;
+  m->slot = sp_xmalloc(sizeof(int) * cap);
+  m->mark = sp_xcalloc((size_t)nn + 1, sizeof(int));
+  m->stamp = 0;
+  for (unsigned i = 0; i < cap; i++) m->slot[i] = -1;
+  for (int i = 0; i < nn; i++) {
+    unsigned h = md_name_hash(names[i]) & m->mask;
+    while (m->slot[h] >= 0) h = (h + 1) & m->mask;
+    m->slot[h] = i;
+  }
+}
+static void md_chain_free(MdChain *m) {
+  free(m->slot);
+  free(m->mark);
+}
+/* Marks the names class k's chain may answer (a native class: every name, its bindings asked by name) */
+static void md_chain_class(Compiler *c, MdChain *m, int k) {
+  m->stamp = k + 1;
+  if (c->classes[k].is_native_class) return;
+  cplan_chain_names(c, k, md_chain_mark, m);
+}
+static int md_chain_has(Compiler *c, const MdChain *m, int k, int i) {
+  return c->classes[k].is_native_class || m->mark[i] == k + 1;
+}
 /* See codegen_call_arms.h. */
 void refl_md_table_cells(Compiler *c, void (*keep)(Compiler *, const char *)) {
   if (!refl_md_dynamic_used(c)) return;
@@ -7961,8 +8011,12 @@ void refl_md_table_cells(Compiler *c, void (*keep)(Compiler *, const char *)) {
   memset(&asked, 0, sizeof asked);
   refl_md_table_names(c, &rn, &asked);
   refl_free(&asked);
-  for (int k = 0; k < c->nclasses; k++)
-    for (int i = 0; i < rn.n; i++)
+  MdChain mc;
+  md_chain_index(&mc, rn.v, rn.n);
+  for (int k = 0; k < c->nclasses; k++) {
+    md_chain_class(c, &mc, k);
+    for (int i = 0; i < rn.n; i++) {
+      if (!md_chain_has(c, &mc, k, i)) continue;
       for (int own = 0; own < 2; own++) {
         CplanCells cs;
         if (!cplan_guarded_presence(c, k, rn.v[i], own, &cs)) continue;
@@ -7971,6 +8025,9 @@ void refl_md_table_cells(Compiler *c, void (*keep)(Compiler *, const char *)) {
           if (cs.vis[j][0]) keep(c, cs.vis[j]);
         }
       }
+    }
+  }
+  md_chain_free(&mc);
   refl_free(&rn);
 }
 /* The rows of Kernel's functions for class k: private methods of every class under Object (a module has none),
@@ -8054,12 +8111,16 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
   buf_puts(b, "  if (!strcmp(name, \"initialize\") || !strcmp(name, \"initialize_copy\") ||\n"
               "      !strcmp(name, \"initialize_clone\") || !strcmp(name, \"initialize_dup\")) return (mask & 4) != 0;\n");
   int kci = comp_core_class(c, CORE_KERNEL);
+  MdChain mc;
+  md_chain_index(&mc, names, nn);
   buf_puts(b, "  switch ("); emit_class_value_key(c, -1, "k", b); buf_puts(b, ") {\n");
   for (int k = 0; k < c->nclasses; k++) {
     Buf rows; memset(&rows, 0, sizeof rows);
     int nrows = 0;
+    md_chain_class(c, &mc, k);
     for (int i = 0; i < nn; i++) {
       const char *qm = names[i];
+      if (!md_chain_has(c, &mc, k, i)) continue;
       if (sp_streq(qm, "initialize") || name_is_synth_method(c, qm) || comp_method_is_private_helper(c, k, qm) ||
           cplan_undefined(c, k, 0, qm)) continue;
       CplanPresence pr, ow;
@@ -8101,6 +8162,7 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
     }
     free(rows.p);
   }
+  md_chain_free(&mc);
   /* a builtin class or module a run-time Object.const_get may return (the
      reads desugar_dynamic_const_get_arms makes, String or Comparable) whose
      value carries the builtin's id: CRuby's own table answers each name a

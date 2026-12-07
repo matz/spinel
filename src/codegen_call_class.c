@@ -4285,6 +4285,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       else if (bcn && sp_streq(bcn, "Array")) alloc_expr = "sp_PolyArray_new()";
       else if (bcn && sp_streq(bcn, "Hash")) alloc_expr = "sp_PolyPolyHash_new()";
       else if (bcn && sp_streq(bcn, "Object")) alloc_expr = "sp_box_obj(sp_Object_new(), SP_BUILTIN_OBJECT)";
+      else if (bcn && sp_streq(bcn, "Range")) alloc_expr = "sp_range_allocate()";
       if (alloc_expr) {
         int pre = emit_const_read_prefix(c, recv, b);
         buf_puts(b, alloc_expr);

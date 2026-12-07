@@ -1190,6 +1190,7 @@ void sp_RangeSub_init_embedded(sp_RangeSub *r);
 void sp_RangeSub_scan(void *p);
 void *sp_rangesub_set(void *p, sp_RbVal rng);
 sp_RbVal sp_rangesub_plain(void *p);
+sp_RbVal sp_range_allocate(void);
 const char *sp_RangeSub_to_s(sp_RangeSub *r);
 const char *sp_RangeSub_inspect(sp_RangeSub *r);
 void sp_rangesub_copy(sp_RangeSub *d, const sp_RangeSub *o, int mode);

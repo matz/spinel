@@ -283,7 +283,7 @@ first_spec__sh001	PASS
 frozen_spec__001	PASS
 frozen_spec__002	PASS
 frozen_spec__003	REJECT
-frozen_spec__004	ERROR
+frozen_spec__004	PASS
 hash_spec__001	PASS
 hash_spec__002	PASS
 hash_spec__003	PASS
@@ -366,12 +366,12 @@ include_spec__sh012	PASS
 include_spec__sh013	PASS
 include_spec__sh014	PASS
 initialize_spec__001	ERROR
-initialize_spec__002	ERROR
-initialize_spec__003	ERROR
-initialize_spec__004	ERROR
-initialize_spec__005	ERROR
-initialize_spec__006	ERROR
-initialize_spec__007	ERROR
+initialize_spec__002	PASS
+initialize_spec__003	PASS
+initialize_spec__004	PASS
+initialize_spec__005	PASS
+initialize_spec__006	PASS
+initialize_spec__007	PASS
 inspect_spec__001	PASS
 inspect_spec__002	REJECT-BYDESIGN
 inspect_spec__003	PASS

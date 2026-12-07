@@ -6048,6 +6048,14 @@ sp_bool sp_range_frozen(sp_RbVal v) {
   return TRUE;
 }
 
+/* Range.allocate: a Range that has no ends yet, `nil..nil` until its
+   initialize gives it them (sp_range_initialize_poly), and not frozen. */
+sp_RbVal sp_range_allocate(void) {
+  sp_Range v = sp_range_new_o(sp_oint_nil(), sp_oint_nil(), 0);
+  v.unfrozen = 1;
+  return sp_box_range(v);
+}
+
 /* ---- a Range subclass instance's Range (sp_RangeSub, sp_alloc.h) ---- */
 void sp_RangeSub_init_embedded(sp_RangeSub *r) {
   memset(r, 0, sizeof *r);

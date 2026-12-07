@@ -2323,6 +2323,20 @@ static int smx_scan(Compiler *c, int class_id, const char *name, int side) {
   }
   return best;
 }
+/* sm_scan of a top-level method's (side 3 + side) over the entries of the name: the highest scope that answers */
+static int smx_scan_top(Compiler *c, const char *name, int side) {
+  smx_sync(c);
+  if (!smx.by_name.nb) return -1;
+  unsigned h = sp_strhash(name);
+  int best = -1;
+  for (int k = smx.by_name.head[h & (unsigned)(smx.by_name.nb - 1)]; k >= 0; k = smx.by_name.e[k].next) {
+    NT_WORK();
+    int s = smx.by_name.e[k].s;
+    if (smx.by_name.e[k].h != h || s <= best) continue;
+    if (sm_toplevel(c, s) && !c->scopes[s].is_cmethod == !side && c->scopes[s].name && sp_streq(c->scopes[s].name, name)) best = s;
+  }
+  return best;
+}
 static int smx_int_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 /* See compiler.h. */
 int *comp_scopes_user_named(Compiler *c, const char *name, int *n) {
@@ -6597,8 +6611,14 @@ static int sm_top_last(Compiler *c, const char *name, int side) {
 #endif
       return b;
     }
-    /* in reverse, so a redefinition wins, matching the frozen index */
-    return sm_scan(c, -1, name, 3 + side);
+    /* the last of them, so a redefinition wins, matching the frozen index: from the scopes of the name (smx),
+       where a scan of every scope per ask grew as the scopes times the names asked */
+    int r = smx_scan_top(c, name, side);
+#ifdef SP_SMX_CHECK
+    int r2 = sm_scan(c, -1, name, 3 + side);
+    if (r != r2) { fprintf(stderr, "spinel: scope name index answered %d for top %s/%d, the scan %d\n", r, name, side, r2); abort(); }
+#endif
+    return r;
   }
   if (sm_nscopes != c->nscopes) sm_build(c);
   if (!sm_buckets || !tm_count[side ? 1 : 0]) return -1;

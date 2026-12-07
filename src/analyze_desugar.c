@@ -7487,8 +7487,8 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   /* a receiver other than a local's read is read once, into a local the
      tests and the last arm read */
   int hoist = -1, held_recv = recv;
-  char tname[48];
-  snprintf(tname, sizeof tname, "__cvb_%d", id);
+  char tname[128];
+  snprintf(tname, sizeof tname, "__cvb_%s", comp_node_tag(c, id));
   /* the call left to the dispatch past a receiver other than a local's read
      is the call's own node, its receiver and arguments the ones the analysis
      typed and converted where it stands (a clone's String argument came out

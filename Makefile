@@ -1466,6 +1466,11 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	grep -q 'sp_float sp_Rng_uniform(' "$$tmp/rrr.c" || { echo "infer-test: FAIL (the Float built from it stayed boxed)"; ok=0; }; \
 	$(SPINEL) test/infer/io_buffer_get_value_unbound_offset.rb -c --no-line-map -o "$$tmp/gvu.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (io_buffer_get_value_unbound_offset: -c)"; ok=0; }; \
 	grep -q 'sp_int sp_Machine_twice(sp_Machine \*self, sp_int lv_x) {' "$$tmp/gvu.c" && grep -q 'sp_int sp_Machine_step(sp_Machine \*self, sp_int lv_a) {' "$$tmp/gvu.c" || { echo "infer-test: FAIL (a get_value read before its offset was bound boxed a call cycle)"; ok=0; }; \
+	if [ -z "$(filter 32,$(SPINEL_INT_BITS))" ]; then \
+	  $(SPINEL) test/io_buffer_get_value_s64_word.rb -c --no-line-map -o "$$tmp/s64w.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (io_buffer_get_value_s64_word: -c)"; ok=0; }; \
+	  grep -qE '^static [^(]* sp_int sp_s_at\(' "$$tmp/s64w.c" && grep -qE '^static [^(]* sp_int sp_max_s\(' "$$tmp/s64w.c" && ! grep -qE 'sp_IOBuffer_get_x\([^,]*, 1[13],' "$$tmp/s64w.c" || { echo "infer-test: FAIL (an IO::Buffer :s64/:S64 read, a machine word, read boxed)"; ok=0; }; \
+	  grep -qE '^static [^(]* sp_RbVal sp_u_at\(' "$$tmp/s64w.c" || { echo "infer-test: FAIL (an IO::Buffer :u64 read, which can be past the word, no longer reads boxed)"; ok=0; }; \
+	fi; \
 	$(SPINEL) test/index_opassign_fused.rb -c --no-line-map -o "$$tmp/iof.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (index_opassign_fused: -c)"; ok=0; }; \
 	grep -qE 'sp_IntArray \* _t[0-9]+ = lv_counts; .*(->frozen && \(unsigned long long\)|\(unsigned long long\)_t[0-9]+ < \(unsigned long long\)_hcwn?[0-9_]+\))' "$$tmp/iof.c" || { echo "infer-test: FAIL (an Integer slot's op-assign still reads and writes through two bounds checks)"; ok=0; }; \
 	grep -qE 'sp_FloatArray \* _t[0-9]+ = lv_zsum; .*(->frozen && \(unsigned long long\)|\(unsigned long long\)_t[0-9]+ < \(unsigned long long\)_hcwn?[0-9_]+\))' "$$tmp/iof.c" || { echo "infer-test: FAIL (a Float slot's op-assign with a typed-array RHS is not folded in place)"; ok=0; }; \

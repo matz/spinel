@@ -4502,13 +4502,15 @@ int comp_iob_ty_is_float(int t) { return t >= 14 && t <= 17; }
 int comp_iob_ty_width(int t) { return t >= 14 ? (t == 14 || t == 16 ? 4 : 8) : t <= 1 ? 1 : t <= 5 ? 2 : t <= 9 ? 4 : 8; }
 int comp_iob_ty_be(int t) { return t >= 14 ? t >= 16 : t >= 2 && ((t - 2) & 2); }
 int comp_iob_ty_signed(int t) { return t < 14 && (t & 1); }
-/* the 64-bit integer types stay BOXED through the fold: u64 values above
-   2^63-1 are Bignums, and the signed ones take the same path */
-int comp_iob_ty_is_64(int t) {
+/* the integer types whose reads stay BOXED through the fold: an unsigned
+   64-bit value above 2^63-1 is a Bignum. A signed 64-bit value is a machine
+   word, so it reads as one, as the narrower types do. */
+int comp_iob_ty_reads_boxed(int t) {
   /* on a 32-bit target the 32-bit types are in the same position: a U32
-     above 2**31-1 is a Bignum there (#4647) */
-  if (sp_target_int_bits == 32 && t >= 6 && t <= 9) return 1;   /* u32/s32/U32/S32 */
-  return t >= 10 && t <= 13;    /* u64/s64/U64/S64 */
+     above 2**31-1 is a Bignum there (#4647), and the 64-bit ones, signed
+     or not, do not fit its word */
+  if (sp_target_int_bits == 32) return t >= 6 && t <= 13;   /* u32 .. S64 */
+  return t == 10 || t == 12;    /* u64/U64 */
 }
 
 /* Type-keyed variant: among same-name same-arity bindings, prefer one whose

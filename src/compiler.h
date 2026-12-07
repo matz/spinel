@@ -2548,7 +2548,7 @@ int comp_iob_ty_is_float(int t);
 int comp_iob_ty_width(int t);
 int comp_iob_ty_be(int t);
 int comp_iob_ty_signed(int t);
-int comp_iob_ty_is_64(int t);
+int comp_iob_ty_reads_boxed(int t);
 
 /* Global variables and top-level constants. *_intern finds or creates. */
 LocalVar *comp_gvar(Compiler *c, const char *name);

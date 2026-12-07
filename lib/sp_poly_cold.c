@@ -5851,6 +5851,13 @@ sp_SymPolyHash *sp_md_deconstruct_keys(sp_MatchData *m, sp_RbVal keys) {
   return h;
 }
 
+/* `o[k]` on a boxed program object whose class has no `[]` (the call
+   takes this helper only when no program class defines one) and that is
+   no Struct or Data, whose members the read answers: CRuby's
+   NoMethodError, where the read answered nil. */
+static void sp_poly_obj_aref_chk(sp_RbVal v) {
+  if (sp_poly_is_user_obj(v) && sp_poly_struct_size(v) < 0) sp_raise_poly_nomethod("[]", v);
+}
 sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD)
     return sp_Thread_tls_get((sp_thread *)v.v.p, key);
@@ -5891,6 +5898,7 @@ sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) {
        (sp_poly_set_sym): the read answered nil. */
     sp_raise_cls("TypeError", SPL("no implicit conversion of Symbol into Integer"));
   }
+  sp_poly_obj_aref_chk(v);
   return sp_box_nil();
 }
 
@@ -6025,6 +6033,7 @@ sp_RbVal sp_poly_get_str(sp_RbVal v, const char *key) {
   /* nor is a String an Array's index (sp_poly_set_str) */
   if (sp_poly_is_array_kind(v.cls_id))
     sp_raise_cls("TypeError", SPL("no implicit conversion of String into Integer"));
+  sp_poly_obj_aref_chk(v);
   return sp_box_nil();
 }
 

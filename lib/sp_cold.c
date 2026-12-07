@@ -8848,6 +8848,58 @@ int sp_enc_dummy(const char *n) {
   for (int i = 0; DUMMY[i]; i++) if (!strcmp(n, DUMMY[i])) return 1;
   return 0;
 }
+/* String#encode's newline options, read as CRuby's econv option preparation
+   does: a `newline:` (:universal, :crlf, :cr or :lf) wins over the flags;
+   otherwise each truthy flag (universal_newline:, crlf_newline:,
+   cr_newline:, lf_newline:) adds its decorator, and more than one has no
+   converter. Answers 0 for none, else 1 universal, 2 crlf, 3 cr, 4 lf. */
+int sp_enc_newline_mode(sp_RbVal nl, sp_RbVal univ, sp_RbVal crlf, sp_RbVal cr, sp_RbVal lf) {
+  static const char *const NAMES[] = { "universal", "crlf", "cr", "lf" };
+  if (nl.tag != SP_TAG_NIL) {
+    const char *sn = nl.tag == SP_TAG_SYM && sp_sym_name_fn ? sp_sym_name_fn((sp_sym)nl.v.i) : NULL;
+    if (!sn) sp_raise_cls("ArgumentError", "unexpected value for newline option");
+    for (int i = 0; i < 4; i++) if (!strcmp(sn, NAMES[i])) return i + 1;
+    sp_raise_cls("ArgumentError", sp_sprintf("unexpected value for newline option: %s", sn));
+  }
+  sp_RbVal fl[4] = { univ, crlf, cr, lf };
+  int mode = 0, n = 0;
+  char names[96]; size_t nl_len = 0;
+  names[0] = 0;
+  for (int i = 0; i < 4; i++) {
+    if (!(fl[i].tag != SP_TAG_NIL && !(fl[i].tag == SP_TAG_BOOL && !fl[i].v.b))) continue;
+    mode = i + 1; n++;
+    nl_len += (size_t)snprintf(names + nl_len, sizeof names - nl_len, "%s%s_newline", n > 1 ? "," : "", NAMES[i]);
+  }
+  if (n > 1) sp_raise_cls("Encoding::ConverterNotFoundError", sp_sprintf("code converter not found (%s)", names));
+  return mode;
+}
+/* The newline decorator `mode` (sp_enc_newline_mode) over encode's answer:
+   universal and lf read CRLF and CR as LF, crlf writes each LF as CRLF and
+   cr as CR. The answer keeps the String's encoding. */
+const char *sp_str_newline_apply(const char *s, int mode) {
+  if (!mode || !s) return s;
+  SP_GC_ROOT_STR(s);
+  size_t n = sp_str_byte_len(s);
+  char *buf = (char *)malloc(n * 2 + 1);
+  if (!buf) { perror("malloc"); exit(1); }
+  size_t o = 0;
+  for (size_t i = 0; i < n; i++) {
+    char ch = s[i];
+    if (mode == 1 || mode == 4) {
+      if (ch == '\r') { buf[o++] = '\n'; if (i + 1 < n && s[i + 1] == '\n') i++; }
+      else buf[o++] = ch;
+    }
+    else if (ch == '\n') {
+      buf[o++] = '\r';
+      if (mode == 2) buf[o++] = '\n';
+    }
+    else buf[o++] = ch;
+  }
+  const char *r = sp_str_from_bytes(buf, o);
+  free(buf);
+  if (sp_str_is_binary(s)) sp_str_as_binary(r);
+  return r;
+}
 static int sp_enc_kw_replace(sp_RbVal v) {   /* `invalid: :replace` / `undef: :replace` */
   return v.tag == SP_TAG_SYM && sp_sym_name_fn && sp_sym_name_fn((sp_sym)v.v.i) &&
          !strcmp(sp_sym_name_fn((sp_sym)v.v.i), "replace");

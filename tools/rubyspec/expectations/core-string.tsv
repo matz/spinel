@@ -825,9 +825,9 @@ encode_spec__003	PASS
 encode_spec__004	PASS
 encode_spec__005	ERROR-BYDESIGN
 encode_spec__006	PASS
-encode_spec__007	REJECT
-encode_spec__008	REJECT
-encode_spec__009	REJECT
+encode_spec__007	PASS
+encode_spec__008	PASS
+encode_spec__009	PASS
 encode_spec__010	ERROR-BYDESIGN
 encode_spec__011	ERROR-BYDESIGN
 encode_spec__012	PASS

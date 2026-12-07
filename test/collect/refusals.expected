@@ -2742,12 +2742,6 @@ spinel: 1 refusal, nothing written
 == test/reject/stdout_reassigned_pp.rb [promote] rc=1
 spinel: test/reject/stdout_reassigned_pp.rb:6: unsupported pp while the program reassigns $stdout (puts, print, printf and p without a splat or block argument write through it): node N (CallNode `pp`) recv=-/ty-1 argc=1 arg0ty18
 spinel: 1 refusal, nothing written
-== test/reject/string_encode_newline_option.rb [default] rc=1
-spinel: test/reject/string_encode_newline_option.rb:5: String#encode with the crlf_newline: option
-spinel: 1 refusal, nothing written
-== test/reject/string_encode_newline_option.rb [promote] rc=1
-spinel: test/reject/string_encode_newline_option.rb:5: String#encode with the crlf_newline: option
-spinel: 1 refusal, nothing written
 == test/reject/string_encode_option_hash.rb [default] rc=1
 spinel: test/reject/string_encode_option_hash.rb:6: String#encode with an option hash known only at run time
 spinel: 1 refusal, nothing written

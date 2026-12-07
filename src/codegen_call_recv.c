@@ -14264,17 +14264,38 @@ static void emit_strbuf_force_encoding(Compiler *c, const char *name, const char
    them) that the runtime does not read and that changes the bytes (xml:,
    fallback:, the newline ones), or NULL. CRuby ignores a key it does not
    know, and so does the runtime. */
-const char *encode_opt_unread(const NodeTable *nt, const int *els, int en) {
+/* The newline options, which a typed String's encode reads
+   (sp_enc_newline_mode): their index, or -1 */
+static int encode_newline_key(const char *kn) {
+  static const char *const NL[] = { "newline", "universal_newline", "crlf_newline", "cr_newline", "lf_newline", NULL };
+  for (int k = 0; kn && NL[k]; k++) if (sp_streq(kn, NL[k])) return k;
+  return -1;
+}
+static const char *encode_opt_unread_nl(const NodeTable *nt, const int *els, int en, int newline_read) {
   static const char *const CHANGES[] = { "xml", "fallback", "newline", "universal_newline",
                                          "crlf_newline", "cr_newline", "lf_newline", NULL };
   for (int e = 0; e < en; e++) {
     int key = nt_ref(nt, els[e], "key");
     const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode
                      ? nt_str(nt, key, "value") : NULL;
+    if (newline_read && encode_newline_key(kn) >= 0) continue;
     for (int k = 0; kn && CHANGES[k]; k++)
       if (sp_streq(kn, CHANGES[k])) return kn;
   }
   return NULL;
+}
+const char *encode_opt_unread(const NodeTable *nt, const int *els, int en) {
+  return encode_opt_unread_nl(nt, els, en, 0);
+}
+/* The N of the encode arguments (encode_args_hold) that read newline
+   options into _a<N>_nl, which the answer then takes (sp_str_newline_apply);
+   0 for none */
+static int g_encode_nl_ta = 0;
+static void emit_encode_nl_open(int ta, Buf *b) {
+  if (ta && g_encode_nl_ta == ta) buf_puts(b, "sp_str_newline_apply(");
+}
+static void emit_encode_nl_close(int ta, Buf *b) {
+  if (ta && g_encode_nl_ta == ta) buf_printf(b, ", _a%d_nl)", ta);
 }
 /* encode / encode!'s arguments, run in Ruby's order into rooted boxed temps
    _a<N>_0 .. _a<N>_4: the destination, the source, then invalid:, undef: and
@@ -14322,7 +14343,7 @@ static int encode_args_hold(Compiler *c, const int *argv, int argc, int *npos, B
     if (!nt_is_str_or_sym_kind(kk))
       unsupported_feature(c, els[e], "String#encode with an option hash known only at run time");
   }
-  const char *unread = encode_opt_unread(nt, els, en);
+  const char *unread = encode_opt_unread_nl(nt, els, en, 1);
   if (unread) {
     char msg[96];
     snprintf(msg, sizeof msg, "String#encode with the %s: option", unread);
@@ -14359,7 +14380,7 @@ static int encode_args_hold(Compiler *c, const int *argv, int argc, int *npos, B
     char tv[40]; snprintf(tv, sizeof tv, "_a%d_%s%d", ta, nm, k);
     buf_puts(b, ";"); encode_arg_root(c, k < pos ? argv[k] : -1, tv, b);
   }
-  int kwk[64];
+  int kwk[64], nlk[5] = { -1, -1, -1, -1, -1 }, any_nl = 0;
   for (int e = 0; e < en && e < 64; e++) {
     kwk[e] = -1;
     buf_printf(b, " sp_RbVal _a%d_v%d = ", ta, e);
@@ -14376,6 +14397,8 @@ static int encode_args_hold(Compiler *c, const int *argv, int argc, int *npos, B
     const char *kn = nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
     for (int k = 0; kn && k < 3; k++)
       if (sp_streq(kn, KW[k])) { opt[k] = e; kwk[e] = k; }
+    int nk = encode_newline_key(kn);
+    if (nk >= 0) { nlk[nk] = e; any_nl = 1; }
   }
   if (en > 64) unsupported_feature(c, kwh, "String#encode with more than 64 options");
   if (kw_splat) {
@@ -14396,6 +14419,16 @@ static int encode_args_hold(Compiler *c, const int *argv, int argc, int *npos, B
                   " (given %%d, expected 0..2)\", _a%d_n));", ta, ta);
   else if (pos > 2)
     buf_printf(b, " sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected 0..2)\");", pos);
+  /* the newline options, read (and a bad one raised) before the conversion */
+  if (any_nl) {
+    buf_printf(b, " int _a%d_nl = sp_enc_newline_mode(", ta);
+    for (int k = 0; k < 5; k++) {
+      if (nlk[k] >= 0) buf_printf(b, "%s_a%d_v%d", k ? ", " : "", ta, nlk[k]);
+      else buf_printf(b, "%ssp_box_nil()", k ? ", " : "");
+    }
+    buf_puts(b, ");");
+    g_encode_nl_ta = ta;
+  }
   /* (-1: the count is _a<N>_n's, emit_encode_args) */
   *npos = spl ? -1 : pos;
   return ta;
@@ -14443,9 +14476,13 @@ static void emit_str_encode_call(Compiler *c, const char *recv_txt, int recv, co
   int tr = ++g_tmp, npos;
   buf_puts(b, "({");
   int ta = encode_hold(c, "const char *", "SP_GC_ROOT", recv_txt, recv, argv, argc, tr, &npos, b);
-  buf_printf(b, " sp_str_encode(_t%d, ", tr);
+  buf_puts(b, " ");
+  emit_encode_nl_open(ta, b);
+  buf_printf(b, "sp_str_encode(_t%d, ", tr);
   emit_encode_args(ta, npos, b);
-  buf_puts(b, "); })");
+  buf_puts(b, ")");
+  emit_encode_nl_close(ta, b);
+  buf_puts(b, "; })");
 }
 /* String#encode! on `recv_txt`, a `const char *` expression: the arguments
    run first; then the receiver's nil and frozen checks, in CRuby's order;
@@ -14461,9 +14498,13 @@ static void emit_str_encode_bang_to(Compiler *c, const char *recv_txt, int recv,
   buf_puts(b, "({");
   int ta = encode_hold(c, "const char *", "SP_GC_ROOT", recv_txt, recv, argv, argc, tr, &npos, b);
   buf_printf(b, " if (!_t%d) sp_nil_recv(\"encode!\"); sp_str_check_mutable(_t%d);"
-                " %s(_t%d, sp_str_encode(_t%d, ", tr, tr, into, tr, tr);
+                " %s(_t%d, ", tr, tr, into, tr);
+  emit_encode_nl_open(ta, b);
+  buf_printf(b, "sp_str_encode(_t%d, ", tr);
   emit_encode_args(ta, npos, b);
-  buf_puts(b, ")); })");
+  buf_puts(b, ")");
+  emit_encode_nl_close(ta, b);
+  buf_puts(b, "); })");
 }
 static void emit_str_encode_bang(Compiler *c, const char *recv_txt, const int *argv, int argc, Buf *b) {
   emit_str_encode_bang_to(c, recv_txt, -1, argv, argc, "sp_str_encode_into", b);
@@ -14476,9 +14517,13 @@ static void emit_strbuf_encode_bang(Compiler *c, const char *ref, int hr, const 
   int ta = encode_args_hold(c, argv, argc, &npos, b);
   buf_printf(b, " if (!_t%d) sp_nil_recv(\"encode!\");"
                 " if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);"
-                " sp_String_encode_into(_t%d, sp_str_encode(sp_String_cstr(_t%d), ", th, th, th, th, th);
+                " sp_String_encode_into(_t%d, ", th, th, th, th);
+  emit_encode_nl_open(ta, b);
+  buf_printf(b, "sp_str_encode(sp_String_cstr(_t%d), ", th);
   emit_encode_args(ta, npos, b);
-  buf_printf(b, ")); sp_strbuf_read(_t%d); })", th);
+  buf_puts(b, ")");
+  emit_encode_nl_close(ta, b);
+  buf_printf(b, "); sp_strbuf_read(_t%d); })", th);
 }
 /* Whether node n is a Time: a Time, or a Time subclass instance, which starts
    with its Time (read through a cast to sp_Time *) */

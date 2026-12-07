@@ -33525,8 +33525,13 @@ void emit_call(Compiler *c, int id, Buf *b) {
   { int bsm = nt_int(c->nt, id, "bsm_mixin", 0);
     if (bsm > 0) {
       Repr r = repr_of(c, id);
+      Buf mb; memset(&mb, 0, sizeof mb);
+      int nm = emit_anc_dyn_mark_expr(id, &mb);
+      if (nm) buf_printf(b, "(%s", mb.p);
       if (r.kind == RK_BOXED) buf_printf(b, "sp_box_class(((sp_Class){sp_sclass_id(%d), NULL}))", bsm - 1);
       else buf_printf(b, "((sp_Class){sp_sclass_id(%d), NULL})", bsm - 1);
+      if (nm) buf_puts(b, ")");
+      free(mb.p);
       return;
     } }
   /* a call from outside where a visibility edit by a run-time name may close the method (emit_dedit_site) */

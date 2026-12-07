@@ -2470,7 +2470,10 @@ static int a_scope_forwards_block_to_poly(Compiler *c, int mi) {
     if (!a_call_forwards_blk_param(nt, nid, m)) continue;
     int recv = nt_ref(nt, nid, "receiver");
     if (recv < 0) continue;
-    if (infer_type(c, recv) == TY_POLY) return 1;
+    TyKind rt = infer_type(c, recv);
+    /* (a class value, `klass.new(&blk)`: its class is the run time's, and the
+       initialize it runs may keep the block) */
+    if (rt == TY_POLY || (rt == TY_CLASS && !nt_is_const_ref_kind(nt_kind(nt, recv)))) return 1;
   }
   return 0;
 }
@@ -2969,6 +2972,7 @@ static int a_scope_forwards_block_to_keeper(Compiler *c, int mi, int depth) {
     if (cls >= 0 && !t->is_cmethod && a_dispatch_arm_takes_block(c, cls, tn)) return 1;
     if (!t->blk_param) continue;
     if (!t->yields && t->blk_param[0]) return 1;
+    if (a_scope_forwards_block_to_poly(c, tmi)) return 1;
     if (a_scope_forwards_block_to_keeper(c, tmi, depth + 1)) return 1;
   }
   return 0;

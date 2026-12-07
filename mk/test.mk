@@ -121,6 +121,15 @@ endif
 ifneq ($(shell uname -s),Linux)
 TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: linux',test),$(TESTS))
 endif
+# A test that opens an IPv6 socket (`# spinel: ipv6`) needs a host that has
+# IPv6. One booted with it off (ipv6.disable=1, as some containers and VMs
+# are) answers EAFNOSUPPORT to every AF_INET6 socket, under CRuby too, so such
+# a test is not run there and the corpus summary names it.
+IPV6_AVAILABLE := $(shell perl -MSocket -e 'socket(my $$s, AF_INET6, SOCK_STREAM, 0) or exit 1' 2>/dev/null && echo yes)
+ifneq ($(IPV6_AVAILABLE),yes)
+IPV6_SKIPPED := $(call rb_grep,-l '^\# spinel: ipv6',test)
+TESTS := $(filter-out $(IPV6_SKIPPED),$(TESTS))
+endif
 # A platform that cannot give some tests their subject lists them in
 # TEST_SKIP -- native Windows (win32.mk), for tests of what only a POSIX
 # system answers -- and they are not run there.
@@ -522,6 +531,7 @@ test-corpus-results: $(TEST_TARGETS) $(PKG_TEST_TARGETS)
 # Count one matching line per file so newlines in a name cannot add to the count.
 test-corpus-summary: test-corpus-results
 	@if [ -z "$(TIMEOUT_BIN)" ]; then echo "Note: no 'timeout' command found; running without time limits."; fi
+	@$(if $(IPV6_SKIPPED),echo "Note: this host has no IPv6; skipped $(words $(IPV6_SKIPPED)) tests: $(IPV6_SKIPPED)",:)
 	@if [ -t 1 ]; then printf '\n'; fi
 	@count_stamps() { find "$(TEST_RESULT_DIR)" -maxdepth 1 -name '*.ok' -type f -exec \
 	  grep -hm 1 "$$1" {} + 2>/dev/null | wc -l; }; \

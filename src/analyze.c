@@ -11539,6 +11539,37 @@ static int bam_poly_may_lack(Compiler *c, const char *sym) {
   if (sp_requires_non_boot_feature() || g_require_unread) return 0;
   return 1;
 }
+/* Is sym every object's where the program defines it: a def at the top
+   level, in Object, Kernel or BasicObject, or on a value's singleton? */
+static int bam_def_at_root(Compiler *c, const char *sym) {
+  for (int s = an_scopes_named_first(c, sym); s >= 0; s = an_scopes_named_next(c, sym, s)) {
+    const Scope *sc = &c->scopes[s];
+    if (!sc->name || !sp_streq(sc->name, sym)) continue;
+    int k = sc->class_id;
+    if (k < 0 || k >= c->nclasses) return 1;
+    if (sc->is_cmethod) {
+      int r = sc->def_node >= 0 ? nt_ref(c->nt, sc->def_node, "receiver") : -1;
+      if (r >= 0 && nt_kind(c->nt, r) != NK_SelfNode) return 1;
+      continue;
+    }
+    const ClassInfo *ci = &c->classes[k];
+    if (!ci->name || is_object_root(ci->name) || sp_streq(ci->name, "Kernel")) return 1;
+  }
+  return 0;
+}
+/* May `x.method(:sym)` on a boxed x raise NameError for an object of a class
+   of the program's that answers no method of the name? As
+   bam_poly_may_lack, but a def in a class, a module or a reopened builtin
+   is only its own classes': the bind tests those by class (a class that
+   includes a module is not told apart, bam_class_plain). */
+static int bam_obj_may_lack(Compiler *c, const char *sym) {
+  const char *const *priv = object_private_method_names();
+  for (int u = 0; priv[u]; u++) if (sp_streq(priv[u], sym)) return 0;
+  if (!an_name_maker_free(c, sym, NB_MM | NB_NO_DEFS) || bam_def_at_root(c, sym) ||
+      !an_name_binder_free(c, RESPOND_TO_MISSING_NAME)) return 0;
+  if (sp_requires_non_boot_feature() || g_require_unread) return 0;
+  return 1;
+}
 /* Does no object have a method `name`, wherever and whenever it is asked:
    no core class or module has it (an instance method of any, or a class's
    singleton method), and the program can make it nowhere
@@ -12582,6 +12613,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (bsm) nt_node_set_int(nt, def, "bam_super", 1);
     /* a boxed value's class may lack sym: the bind asks it (codegen) */
     if (poly_self && rt == TY_POLY && bam_poly_may_lack(c, sym)) nt_node_set_int(nt, def, "bam_may_lack", 1);
+    /* ...and an object of a class of the program's may (bam_obj_may_lack) */
+    else if (poly_self && rt == TY_POLY && bam_obj_may_lack(c, sym)) nt_node_set_int(nt, def, "bam_obj_may_lack", 1);
     /* ...and where no object has it (an_name_never_made), a plain Object
        lacks it too: the bind's test takes it in (sp_poly_lacks_never_made) */
     if (poly_self && rt == TY_POLY && an_name_never_made(c, sym)) nt_node_set_int(nt, def, "bam_never_made", 1);

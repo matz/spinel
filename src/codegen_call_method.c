@@ -3260,13 +3260,18 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
          NameError at the lookup, where the wrapper bound it anyway
          (bam_may_lack, desugar_builtin_method_obj) */
       int bdn = c->scopes[mi].def_node;
-      if (bsym && nt_int(nt, bdn, "bam_may_lack", 0) && repr_of(c, recv).kind == RK_BOXED) {
+      /* (only an object of a class of the program's where a def of the name
+         a builtin value can have leaves the builtins' test off,
+         bam_obj_may_lack) */
+      int may_lack = nt_int(nt, bdn, "bam_may_lack", 0), obj_only = !may_lack && nt_int(nt, bdn, "bam_obj_may_lack", 0);
+      if (bsym && (may_lack || obj_only) && repr_of(c, recv).kind == RK_BOXED) {
         /* (a name no object has, bam_never_made: a plain Object lacks it too) */
-        if (nt_int(nt, bdn, "bam_never_made", 0))
+        if (obj_only) buf_puts(b, "if ((0");
+        else if (nt_int(nt, bdn, "bam_never_made", 0))
           buf_printf(b, "if (sp_poly_lacks_never_made(_t%d, ", tbr);
         else
           buf_printf(b, "if (sp_poly_lacks_builtin_method(_t%d, ", tbr);
-        emit_str_literal(b, bsym);
+        if (!obj_only) emit_str_literal(b, bsym);
         buf_puts(b, ")");
         /* ...and an object of a class of the program's that answers no
            method of the name: the classes that do are the ones a def of it

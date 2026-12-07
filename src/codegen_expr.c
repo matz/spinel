@@ -3468,6 +3468,11 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
     if (sp_streq(nm, "PI")) { buf_puts(b, "M_PI"); return 1; }
     if (sp_streq(nm, "E"))  { buf_puts(b, "M_E"); return 1; }
   }
+  /* Complex::I is Complex(0, 1), both components Integer-classed */
+  if (par_nm && sp_streq(par_nm, "Complex") && nm && sp_streq(nm, "I")) {
+    buf_puts(b, "((sp_Complex){0.0, 1.0, 0})");
+    return 1;
+  }
   /* Regexp option constants: CRuby's public bits (IGNORECASE=1, EXTENDED=2,
      MULTILINE=4) the same integers Regexp.new's option arg accepts, and the
      encoding bits Regexp#options reports (FIXEDENCODING=16, NOENCODING=32). */

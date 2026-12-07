@@ -960,9 +960,9 @@ int desugar_index_assign_value(Compiler *c);
 int desugar_io_console_modes(Compiler *c);
 int desugar_reader_index_write(Compiler *c);
 int class_eval_on_body_self(Compiler *c, int call);   /* the block runs as the statements of the body the call stands in, self its class */
-int incl_give_self(Compiler *c, NodeTable *nt, int node, const char *cname);
+int incl_give_self(Compiler *c, NodeTable *nt, int node, int cls);
 int cb_walk_give_self(Compiler *c, int frame);
-int desugar_sclass_hooks(Compiler *c);
+int elab_has_singleton_method(Compiler *c, int cls, const char *name, LoadPoint p);
 int desugar_socket_constants(Compiler *c);
 int desugar_file_constants(Compiler *c);
 int refuse_instance_eval_defs(Compiler *c);
@@ -1413,6 +1413,7 @@ int desugar_object_method_builtin_overrides(Compiler *c);
 int desugar_body_ivars(Compiler *c);
 int desugar_const_ivar_access(Compiler *c);
 int desugar_class_eval_ivars(Compiler *c);
+int cev_body_has_own_ivar(Compiler *c, int body);
 int desugar_builtin_ivars(Compiler *c);
 int desugar_send_aliases(Compiler *c);
 int desugar_ext_forwarders(Compiler *c);
@@ -1428,21 +1429,20 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h);
 int desugar_extend_enumerable(Compiler *c, HostStep *h);
 /* An included / extended / prepended hook body spliced at its mixin
    (elab_fire_after, at the walk's mixin event): what the cloned body is
-   rewritten with, the hook's
-   parameter, the including class's name (NULL: the class is self), the
-   mixin's argument naming the module, the module node whose body defines
-   the hook, and a node naming the including class that a read of the
-   parameter becomes a copy of (-1: cls's name) */
+   rewritten with: the hook's parameter, the mixin's argument naming the
+   module, the module's class id and load point (for singleton-method lookup
+   and rooted paths when mod_rooted is set), and a node naming the including
+   class that a read of the parameter becomes a copy of (-1: SelfNode). */
 typedef struct {
-  const char *param, *cls;
-  int mod, hook_mod, cls_node;
+  const char *param;
+  int mod, mod_cls, mod_rooted, cls_node;
+  LoadPoint p;
 } InclSubst;
-void incl_subst(const Compiler *c, NodeTable *nt, int node, const InclSubst *is, int self_mod);
+void incl_subst(Compiler *c, NodeTable *nt, int node, const InclSubst *is, int self_mod);
 void incl_emit_stmt(const NodeTable *nt, int s, int **out, int *no, int *cap, char **frame);
 void incl_detach_shell(NodeTable *nt, int node, const int *out, int no);   /* an unwrapped container lets its statements go */
 int incl_hook_acts_on_param(const NodeTable *nt, int node, const char *param);
-int incl_hook_called(const NodeTable *nt, int body, const char *param);
-int incl_hook_returns(const NodeTable *nt, int node);   /* a `return` that leaves the hook */
+int incl_hook_called(const NodeTable *nt, int body, const char *param, int acts_known);
 int desugar_struct_block_anonymous(Compiler *c);
 int desugar_eval_method_block(Compiler *c);
 int desugar_singleton_body_self(Compiler *c);

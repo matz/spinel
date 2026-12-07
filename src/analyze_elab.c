@@ -12376,6 +12376,25 @@ int elab_method_at(Compiler *c, int cls, const char *name, int sg, LoadPoint p, 
   return o == LR_STOP ? ELAB_NO : o;
 }
 
+/* Does class or module `cls` hold a program-defined singleton method `name`
+   at load point `p` (its own singleton defs/attrs/aliases/module_functions
+   across all reopenings, its extended/prepended modules, or its superclasses'
+   singletons — not Module/Class/Object/Kernel)? Used by incl_subst so bare
+   calls of the module's own helpers inside a spliced mixin hook route to the
+   module even when defined in another reopening or an extended module. */
+int elab_has_singleton_method(Compiler *c, int cls, const char *name, LoadPoint p) {
+  if (cls < 0 || !name || !lr_ready(c, p)) return 0;
+  const LrDef *d = NULL;
+  int r = lr_sg_chain_find(c, cls, name, p, &d, NULL);
+  if (r == ELAB_YES) return 1;
+  if (r == ELAB_NO) return 0;
+  if (d) return d->kind != LR_UNDEF && d->kind != LR_REMOVE;
+  const LrHist *h = lr_hist(c->lrec, cls, 1, name, 0);
+  for (int i = 0; h && i < h->n; i++)
+    if (h->v[i].kind != LR_UNDEF && h->v[i].kind != LR_REMOVE && h->v[i].kind != LR_VIS) return 1;
+  return 0;
+}
+
 /* main's singleton class's part of the lookup at p: EMC_MAIN (its prepends and own methods, *out the definition),
    EMC_CORE (the core's methods main has, main_self_method), EMC_EXTEND (an extended module's, *out), EMC_STOP (an undef
    there: no method, and none behind it), EMC_NONE (nothing: the lookup goes on into Object's chain), or -1 where the
@@ -17530,27 +17549,46 @@ static void lr_hook_guard_fold(Compiler *c, int body, const char *param, int cls
     /* (a statement that calls anything may have changed the class's table:
        the guards after it ask of a class the record does not show; an
        extend of modules whose extended hook is not live has not) */
-    if (nt_subtree_has_kind(nt, st[i], NK_CallNode) && !lr_hook_plain_extend(c, st[i], param, cls, p)) break;
+    if ((nt_subtree_has_kind(nt, st[i], NK_CallNode) && !lr_hook_plain_extend(c, st[i], param, cls, p)) ||
+        lr_node_has_super(nt, st[i])) break;
   }
 }
 
 /* The hook a mixin event v fires, after the mixin statement node in the body
    of frame (a class or module header), at point p: the version live on the
    module's singleton there (lr_hook_live) or none. A `def self.<hook>(base)`
-   of the module's own body, run by a receiverless mixin, is spliced as the
-   pre-walk splice splices it (incl_subst, incl_emit_stmt): base reads the
-   includer's constant, self the module, and a `super` of its own, which
-   reaches Module's hook, is nothing. One with a `return` of its own, the
-   conditional dispatcher, a hook reached another way (`class <<
-   self`, a module the module extends, define_singleton_method) or a version
-   the record cannot name is called: `M.__send__(:included, K)`. A core
-   class's reopening fires nothing: its mixins the builtin reopen steps
-   read, and the pre-walk splice takes them. */
+   of the module's own body, or `def <hook>(base)` inside `class << self` /
+   `class << M`, is spliced via incl_subst and incl_emit_stmt: base reads the
+   includer's constant (or self in a builder block), self the module, and a
+   `super` of its own, which reaches Module's hook, is nothing. One with a
+   `return` of its own, the conditional dispatcher, a hook reached another way
+   (a module the module extends, define_singleton_method) or a version the
+   record cannot name is called: `M.__send__(:included, K)`. */
 static int lr_object_const_node(NodeTable *nt, int like) {
   int n = lr_made(nt, like, "ConstantPathNode");
   nt_node_set_str(nt, n, "name", "Object");
   nt_node_set_ref(nt, n, "parent", -1);
   return n;
+}
+
+/* Emit a fallback `M.__send__(:hook, base)` call span for a mixin hook that
+   cannot be spliced (unknown module, returning hook, inherited/extended hook,
+   or unnameable target). Allocates `base` only when the call is emitted so
+   the splice paths never leak an unused node. */
+static void lr_mixin_emit_call(Compiler *c, const LrEvent *v, int node, int frame, int recv,
+                               int main_ext, int main_inc, LrSpans *out) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int base = main_ext ? lr_made(nt, node, "SelfNode")
+           : main_inc ? lr_object_const_node(nt, node)
+           : recv >= 0 ? nt_clone_subtree(nt, recv)
+           : lr_frame_builder(nt, frame) ? lr_made(nt, frame, "SelfNode") : lr_frame_const(c, frame);
+  if (base < 0) return;   /* (a body with no constant to name its class by) */
+  int call = lr_hook_call(c, node, nt_clone_subtree(nt, v->arg), v->name, base, NULL);
+  nt_node_set_int(nt, call, "class_recv", 1);   /* (a module is a class value: the receiver is proven one) */
+  nt_pass_flag_set(nt, call, NT_PF_EVENT_HOOK);
+  int *ids = sp_xmalloc(sizeof(int));
+  ids[0] = call;
+  lr_span_add(out, ids, 1, NULL, NULL);
 }
 
 /* Stamp a cloned hook body's bare ConstantReadNodes with the hook def's
@@ -17573,6 +17611,32 @@ static void lr_mark_hook_cref(NodeTable *nt, int node, int hook_frame) {
   int ch;
   for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
     lr_mark_hook_cref(nt, ch, hook_frame);
+}
+
+static int lr_hook_super_live(Compiler *c, int mod, const char *hook, LoadPoint p) {
+  LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  const LrClass *k = lr_class(r, mod);
+  if (k) {
+    for (int i = 0; i < k->nmix; i++) {
+      if (k->mix[i].kind != LR_EXTEND) continue;
+      int b = lr_mixed_before(c, &k->mix[i], p, 0, elab_mixin_may(c, &k->mix[i]));
+      if (b == ELAB_NO) continue;
+      if (k->mix[i].mod < 0) {
+        int ref = k->mix[i].ref;
+        NodeKind rk = ref >= 0 ? nt_kind(nt, ref) : NK_NONE;
+        if ((rk == NK_ConstantReadNode || (rk == NK_ConstantPathNode && nt_ref(nt, ref, "parent") < 0)) &&
+            is_builtin_module_const_name(nt_str(nt, ref, "name")))
+          continue;
+        return 1;
+      }
+      if (elab_method_at(c, k->mix[i].mod, hook, 0, p, NULL) != ELAB_NO) return 1;
+    }
+  }
+  int tail[3] = { lr_core(r, CORE_MODULE), lr_core(r, CORE_OBJECT), lr_core(r, CORE_KERNEL) };
+  for (int i = 0; i < 3; i++)
+    if (tail[i] >= 0 && elab_method_at(c, tail[i], hook, 0, p, NULL) != ELAB_NO) return 1;
+  return 0;
 }
 
 static void lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
@@ -17598,84 +17662,64 @@ static void lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Lo
   /* a module the record cannot name (lr_mix_hook_unknown): `M.__send__(:included, K)`, which binds to the hook of
      the module M holds when the statement runs, or to Module's no-op */
   if (v->mod == LR_UNKNOWN_CLASS) {
-    int base = main_ext ? lr_made(nt, node, "SelfNode")
-             : main_inc ? lr_object_const_node(nt, node)
-             : lr_frame_builder(nt, frame) ? lr_made(nt, frame, "SelfNode") : lr_frame_const(c, frame);
-    if (base < 0) return;
-    int call = lr_hook_call(c, node, nt_clone_subtree(nt, v->arg), v->name, base, NULL);
-    nt_node_set_int(nt, call, "class_recv", 1);
-    nt_pass_flag_set(nt, call, NT_PF_EVENT_HOOK);
-    int *ids = sp_xmalloc(sizeof(int));
-    ids[0] = call;
-    lr_span_add(out, ids, 1, NULL, NULL);
+    lr_mixin_emit_call(c, v, node, frame, -1, main_ext, main_inc, out);
     return;
   }
   if (v->mod < 0) return;
   if (!lr_hook_live(c, v->mod, v->name, p, &d)) return;
   int dn = d ? d->node : -1;
-  /* the includer: main's self (extend) or Object (include) at the top level,
-     the receiver a record-taken mixin names (`K.include(M)` at the top level
-     or in another body), or the frame's class */
+  /* the receiver a record-taken mixin names (`K.include(M)` at the top level
+     or in another body) */
   int recv = !is_main && nt_int(nt, node, "mixin_by_record", 0) ? nt_ref(nt, node, "receiver") : -1;
-  /* a class builder's block (`S = Struct.new do include M end`): the constant
-     is written when the block has run, so nothing names the class while it
-     runs, as in CRuby; self in the block is the class, and the hook takes
-     self, as the pre-walk splice gave it (a bare `extend`) */
-  int base = main_ext ? lr_made(nt, node, "SelfNode")
-           : main_inc ? lr_object_const_node(nt, node)
-           : recv >= 0 ? nt_clone_subtree(nt, recv)
-           : lr_frame_builder(nt, frame) ? lr_made(nt, frame, "SelfNode") : lr_frame_const(c, frame);
-  if (base < 0) return;   /* (a body with no constant to name its class by) */
-  /* spliced: the module's own def self.<hook>(base), one required parameter
-     (a keyword or a block parameter beside it as the pre-walk splice takes
-     it: the mixin passes neither) */
+  /* spliced: the module's own `def self.<hook>(base)` or `class << self` /
+     `class << M` `def <hook>(base)`, one required parameter (a keyword or a
+     block parameter beside it is ignored: the mixin passes neither) */
   int ps = dn >= 0 && nt_kind(nt, dn) == NK_DefNode ? nt_ref(nt, dn, "parameters") : -1, rn = 0;
   const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
   const LrStmt *ds = dn >= 0 ? lr_stmt_of(c->lrec, dn) : NULL;
   int hdr = ds && ds->frame >= 0 ? c->lrec->st[ds->frame].node : -1;
   int dr = dn >= 0 ? nt_ref(nt, dn, "receiver") : -1, hb = dn >= 0 ? nt_ref(nt, dn, "body") : -1;
   const char *param = rn == 1 ? nt_str(nt, rq[0], "name") : NULL;
-  /* (a class builder's block is a body too: the hook's statements join it,
-     as the pre-walk splice joined them, with self for `base` where no
-     constant names the class) */
+  int self_hook = dr >= 0 && nt_kind(nt, dr) == NK_SelfNode && hdr >= 0 && class_def_is_module(nt, hdr);
+  int sclass_hook = dr < 0 && hdr >= 0 && nt_kind(nt, hdr) == NK_SingletonClassNode &&
+                    lr_singleton_class(c, ds->frame) == v->mod;
+  /* a class builder's block (`S = Struct.new do include M end`) is a body
+     too: the constant is written when the block finishes, so self stands for
+     `base` while the block runs */
+  int is_builder = lr_frame_builder(nt, frame);
+  int body_cls_node = -1;
   int body_splice = !is_main && nt_ref(nt, node, "receiver") < 0 &&
-                    (nt_kind(nt, frame) == NK_ClassNode || nt_kind(nt, frame) == NK_ModuleNode || lr_frame_builder(nt, frame));
+                    (nt_kind(nt, frame) == NK_ClassNode || nt_kind(nt, frame) == NK_ModuleNode || is_builder);
+  if (body_splice && !is_builder) {
+    body_cls_node = class_def_path(nt, frame);
+    if (body_cls_node < 0 || !nt_is_const_ref_kind(nt_kind(nt, body_cls_node))) return;
+  }
   /* a foreign mixin (`K.extend(M)`, `K.include(M)`, `K.prepend(M)` at the top
      level or in another body) or top-level `include M` whose hook acts on
      `base` (`base.extend(Api)`, `base.class_eval { ... }`): spliced into a
      rooted reopening of the target class/module right after the mixin */
   const char *wname = !is_main && v->cls >= 0 && !c->classes[v->cls].is_anon_struct && !c->classes[v->cls].is_singleton_of
                     ? class_ruby_name(c, v->cls) : NULL;
-  int wrap_splice = !body_splice && !main_ext && ((recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv))) || main_inc) &&
-                    (main_inc || (wname && wname[0] >= 'A' && wname[0] <= 'Z')) &&
-                    param && incl_hook_acts_on_param(nt, hb, param);
-  int splice = param && dr >= 0 && nt_kind(nt, dr) == NK_SelfNode && hdr >= 0 && class_def_is_module(nt, hdr) &&
-               !nt_int(nt, dn, "cond_lone_disp", 0) && !incl_hook_called(nt, hb, param) &&
+  int wrap_cand = !body_splice && !main_ext && ((recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv))) || main_inc) &&
+                  (main_inc || (wname && wname[0] >= 'A' && wname[0] <= 'Z')) && param;
+  int acts = wrap_cand ? (hb >= 0 && incl_hook_acts_on_param(nt, hb, param)) : -1;
+  int wrap_splice = wrap_cand && acts == 1;
+  int splice = param && (self_hook || sclass_hook) &&
+               !nt_int(nt, dn, "cond_lone_disp", 0) && !incl_hook_called(nt, hb, param, acts) &&
+               !(hb >= 0 && lr_node_has_super(nt, hb) && lr_hook_super_live(c, v->mod, v->name, p)) &&
                (body_splice || wrap_splice);
   if (!splice) {
-    int call = lr_hook_call(c, node, nt_clone_subtree(nt, v->arg), v->name, base, NULL);
-    nt_node_set_int(nt, call, "class_recv", 1);   /* (a module is a class value: the receiver is proven one) */
-    nt_pass_flag_set(nt, call, NT_PF_EVENT_HOOK);
-    int *ids = sp_xmalloc(sizeof(int));
-    ids[0] = call;
-    lr_span_add(out, ids, 1, NULL, NULL);
+    lr_mixin_emit_call(c, v, node, frame, recv, main_ext, main_inc, out);
     return;
   }
   if (hb < 0) return;   /* an empty hook: nothing to run */
-  int wrap_path = -1, mod_node = v->arg;
+  int wrap_path = -1;
   if (wrap_splice) {
     wrap_path = main_inc ? lr_object_const_node(nt, node) : lr_class_const_node(c, node, v->cls);
     if (wrap_path < 0) {
-      int call = lr_hook_call(c, node, nt_clone_subtree(nt, v->arg), v->name, base, NULL);
-      nt_node_set_int(nt, call, "class_recv", 1);
-      nt_pass_flag_set(nt, call, NT_PF_EVENT_HOOK);
-      int *ids = sp_xmalloc(sizeof(int));
-      ids[0] = call;
-      lr_span_add(out, ids, 1, NULL, NULL);
+      lr_mixin_emit_call(c, v, node, frame, recv, main_ext, main_inc, out);
       return;
     }
-    int rmod = lr_class_const_node(c, node, v->mod);
-    if (rmod >= 0) mod_node = rmod;
   }
   int clone = nt_clone_subtree(nt, hb);
   if (clone < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
@@ -17684,10 +17728,11 @@ static void lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Lo
      ask after another's include, so only a lone module's hook is folded;
      before the parameter's reads become the class's name) */
   int mn; const int *mv = nt_call_args(nt, node, &mn);
-  int fold_cls = main_inc ? comp_core_class(c, CORE_OBJECT) : v->cls;
-  if (fold_cls >= 0 && mv && mn == 1 && nt_kind(nt, mv[0]) != NK_SplatNode) lr_hook_guard_fold(c, clone, param, fold_cls, p);
+  int target_cls = main_inc ? comp_core_class(c, CORE_OBJECT) : v->cls;
+  if (target_cls >= 0 && mv && mn == 1 && nt_kind(nt, mv[0]) != NK_SplatNode)
+    lr_hook_guard_fold(c, clone, param, target_cls, p);
   lr_mark_hook_cref(nt, clone, ds ? ds->frame : -1);
-  InclSubst is = { param, NULL, mod_node, hdr, wrap_splice ? wrap_path : base };
+  InclSubst is = { param, v->arg, v->mod, wrap_splice, wrap_splice ? wrap_path : body_cls_node, p };
   incl_subst(c, nt, clone, &is, 1);
   const char *hl = nt_str(nt, dn, "locals");
   char *fr = sp_xstrdup(hl ? hl : "");   /* the hook's frame, then the blocks' it unwraps */
@@ -17703,8 +17748,7 @@ static void lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Lo
   incl_detach_shell(nt, clone, ids, n);   /* (the clone's shell, once its statements are the span's) */
   /* a bare Object or Module method among them has the class for self, as
      one written in the body has: the step that gives it ran before the walk */
-  const char *self_cname = wrap_splice ? (main_inc ? "Object" : c->classes[v->cls].name) : class_def_key(c, frame);
-  for (int q = 0; q < n; q++) incl_give_self(c, nt, ids[q], self_cname);
+  for (int q = 0; q < n; q++) incl_give_self(c, nt, ids[q], target_cls);
   if (wrap_splice) {
     if (n <= 0) { free(ids); free(fr); return; }
     int is_mod = !main_inc && comp_class_is_module(c, &c->classes[v->cls]);
@@ -19459,16 +19503,19 @@ static int lr_body_cmp(const void *a, const void *b) {
 
 ElabBody *elab_all_bodies(Compiler *c, int *n) {
   LoadRecord *r = elab_fresh(c);
-  int tot = 0, k = 0, nr = 0;
-  for (int ci = 0; ci < c->nclasses; ci++) { int no = 0; elab_class_bodies(c, ci, &no); tot += no + 1; }
-  ElabBody *v = malloc(sizeof *v * (size_t)(tot > 0 ? tot : 1));
-  int (*rest)[3] = sp_xmalloc(sizeof *rest * (size_t)(tot > 0 ? tot : 1));   /* (seq, class, body) */
-  if (!v || !rest) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int vcap = 0, rcap = 0, k = 0, nr = 0;
+  for (int ci = 0; ci < c->nclasses; ci++) { int no = 0; elab_class_bodies(c, ci, &no); vcap += no + 1; }
+  if (vcap < 1) vcap = 1;
+  rcap = vcap;
+  ElabBody *v = sp_xmalloc(sizeof *v * (size_t)vcap);
+  int (*rest)[3] = sp_xmalloc(sizeof *rest * (size_t)rcap);   /* (seq, class, body) */
   for (int ci = 0; ci < c->nclasses; ci++) {
     int no = 0, d = -1, from0 = nr;
     const LrOpen *o = elab_class_bodies(c, ci, &no);
     int dn = c->classes[ci].def_node, own = 0;
     for (int i = 0; i < no; i++) if (o[i].node == dn) { d = i; own = 1; }
+    if (k + no + 1 > vcap) { vcap = (k + no + 1) * 2; v = sp_xrealloc(v, sizeof *v * (size_t)vcap); }
+    if (nr + no > rcap) { rcap = (nr + no) * 2; rest = sp_xrealloc(rest, sizeof *rest * (size_t)rcap); }
     /* every class has its definition's body, an empty one too, also where
        the record holds no opening of it (a class a pass makes) */
     if (!own) v[k++] = (ElabBody){ ci, class_def_body(c->nt, dn) };
@@ -19485,16 +19532,12 @@ ElabBody *elab_all_bodies(Compiler *c, int *n) {
       int fb = lr_frame_body(c->nt, mx[i].open), seen = 0;
       for (int q = from0; q < nr && !seen; q++) seen = rest[q][1] == ci && rest[q][2] == fb;
       if (fb < 0 || seen) continue;
-      if (k + nr >= tot) {
-        tot = (k + nr) * 2 + 4;
-        v = sp_xrealloc(v, sizeof *v * (size_t)tot);
-        rest = sp_xrealloc(rest, sizeof *rest * (size_t)tot);
-      }
+      if (nr >= rcap) { rcap = rcap * 2 + 4; rest = sp_xrealloc(rest, sizeof *rest * (size_t)rcap); }
       rest[nr][0] = r->at[mx[i].node]; rest[nr][1] = ci; rest[nr][2] = fb; nr++;
     }
   }
   qsort(rest, (size_t)nr, sizeof *rest, lr_body_cmp);
-  if (k + nr > tot) v = sp_xrealloc(v, sizeof *v * (size_t)(k + nr));
+  if (k + nr > vcap) v = sp_xrealloc(v, sizeof *v * (size_t)(k + nr));
   for (int i = 0; i < nr; i++) v[k++] = (ElabBody){ rest[i][1], rest[i][2] };
   free(rest);
   *n = k;
@@ -20097,9 +20140,8 @@ int host_prewalk_shape(NodeTable *nt, const int *ids, int n) {
 /* ...HPS_WALK: asked of statements the walk itself splices (host_splice's
    check). There a mixin is no such shape: the walk records it where the
    statement lands (lr_fire_mixin's splice of a hook's `base.extend(M)`),
-   which is what took those hooks from the pre-walk splice, and the one
-   step ahead of the walk that reads a mixin a hook makes reads the hook
-   where it is written (desugar_extend_enumerable,
+   and the one step ahead of the walk that reads a mixin a hook makes reads
+   the hook where it is written (desugar_extend_enumerable,
    ee_hook_extends_enumerable).
    HPS_NO_ALIAS: an alias is no such shape, where the statements land in a
    body the rows run over: the step that reads one ahead of the walk

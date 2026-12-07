@@ -871,7 +871,7 @@ const char *sp_re_sub(mrb_regexp_pattern *pat, const char *str, const char *rep)
  /* malloc scratch: sp_re_expand_rep and the tail grow it with realloc,
     which needs a real malloc base. Exact-sized string emitted below. */
   char *out = NULL; size_t olen = 0, cap = 0;
-  re_buf_reserve(&out, &cap, (size_t)slen, 64);
+  re_buf_reserve(&out, &cap, (size_t)caps[0], (size_t)(slen - caps[1]));
   re_buf_append(&out, &olen, &cap, str, (size_t)caps[0]);
   sp_re_expand_rep(pat, &out, &olen, &cap, rep, rlen, str, caps, n);
   re_buf_append(&out, &olen, &cap, str + caps[1], (size_t)(slen - caps[1]));

@@ -2790,7 +2790,11 @@ else {
                call_target(c, id, comp_core_class(c, CORE_STRING), name, 0, NULL) >= 0 &&
                c->scopes[call_target(c, id, comp_core_class(c, CORE_STRING), name, 0, NULL)].yields)
         return 1;
-      else if (!ty_is_untyped(rt) && !ty_is_object(rt) && (builtin_class_of_type(rt) || rt == TY_BOOL) &&
+      /* (a Range of Strings, Floats, Times or objects runs the reopening's yielding method with self boxed, through the
+         same proc form as an Integer Range's: a `return` in the block leaves for the method around the call) */
+      else if (!ty_is_untyped(rt) && !ty_is_object(rt) &&
+               (builtin_class_of_type(rt) || rt == TY_BOOL || rt == TY_STR_RANGE || rt == TY_FLOAT_RANGE ||
+                rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE) &&
                a_reopen_yielder_takes_block(c, id, rt, name))
         return 1;
       /* A program Array#concat owns its block too. The reopening's proc

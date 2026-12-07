@@ -5,7 +5,10 @@
 # the `}` and the `;` are `#if 1` / `#endif` here, which the preprocessor
 # alone sees: gcc parses a `#pragma GCC diagnostic` as a token of the
 # declaration and refuses it there, where Apple clang accepts it, and the
-# split's lexer skips any `#` line the same way.
+# split's lexer skips any `#` line the same way. MinGW's <time.h> puts the
+# attribute before the storage word (`__attribute__ ((__dllimport__)) extern
+# int _daylight;`), and that is an extern declaration all the same: read as
+# a variable, every part defined it.
 module SdkDecls
   ffi_source <<~C
     #include <stdint.h>
@@ -15,6 +18,7 @@ module SdkDecls
     #if 1
     #endif
     ;
+    __attribute__ ((__unused__)) extern int sdk_decls_daylight;
     intptr_t sdk_decls_sum(intptr_t value) {
       struct sdk_decls_addr addr = { 1 };
       struct sdk_decls_list list = { &addr };

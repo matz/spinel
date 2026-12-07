@@ -374,7 +374,9 @@ static size_t trim_trailing_attrs(const char *t, size_t st, size_t en) {
   return keep;
 }
 
-/* The item's leading words, past __extension__. */
+/* The item's leading words, past __extension__ and past leading attribute
+   groups: MinGW's <time.h> declares `__attribute__ ((__dllimport__)) extern
+   int _daylight;`, an extern all the same. */
 static int starts_with_word(const char *t, size_t st, size_t en, const char *w) {
   size_t i = st;
   for (;;) {
@@ -382,6 +384,18 @@ static int starts_with_word(const char *t, size_t st, size_t en, const char *w) 
     size_t s = i;
     while (i < en && is_idch(t[i])) i++;
     if (i - s == 13 && memcmp(t + s, "__extension__", 13) == 0) continue;
+    if ((i - s == 13 && memcmp(t + s, "__attribute__", 13) == 0) ||
+        (i - s == 10 && memcmp(t + s, "__declspec", 10) == 0)) {
+      while (i < en && (t[i] == ' ' || t[i] == '\n' || t[i] == '\t')) i++;
+      if (i < en && t[i] == '(') {
+        int depth = 0;
+        for (; i < en; i++) {
+          if (t[i] == '(') depth++;
+          else if (t[i] == ')' && --depth == 0) { i++; break; }
+        }
+        continue;
+      }
+    }
     size_t wl = strlen(w);
     return i - s == wl && memcmp(t + s, w, wl) == 0;
   }

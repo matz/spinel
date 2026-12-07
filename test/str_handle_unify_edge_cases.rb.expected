@@ -22,3 +22,5 @@
 ["a1", "b2", "c", "d3"]
 "rebound"
 "rebound"
+["const_a!", "const_b", ["const_a!", "const_b"]]
+:deconstruct_type_error

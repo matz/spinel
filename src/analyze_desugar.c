@@ -5159,7 +5159,7 @@ int desugar_masgn_class_setters(Compiler *c) {
         if (tg < 0) continue;
         if (!seen && (slot != -2 || (full && !masgn_class_setter_target(nt, tg))) && masgn_moved_target(c, tg)) seen = 1;
         if (!seen || (!full && (slot == -2 || !masgn_moved_target(c, tg)))) continue;
-        char tname[64];
+        char tname[128];
         snprintf(tname, sizeof tname, "__mwc_%s_%d_%d", comp_node_tag(c, id), a, slot == -2 ? n : i);
         int lt = nt_new_node(nt, "LocalVariableTargetNode"), rd = nt_new_node(nt, "LocalVariableReadNode");
         if (lt < 0 || rd < 0) { ok = 0; break; }
@@ -14568,7 +14568,7 @@ int desugar_to_h_block(Compiler *c) {
       if (pn >= 0) { nt_arr(nt, pn, "optionals", &on); nt_arr(nt, pn, "posts", &qn); nt_arr(nt, pn, "keywords", &kn); }
       if (rn == 1 && on == 0 && qn == 0 && kn == 0 && nt_ref(nt, pn, "rest") < 0 &&
           nt_ref(nt, pn, "keyword_rest") < 0 && nt_kind(nt, rq[0]) == NK_RequiredParameterNode) {
-        char vn[48];
+        char vn[128];
         snprintf(vn, sizeof vn, "__toh_v_%s", comp_node_tag(c, id));
         int first = rq[0];
         int vreq = nt_new_node(nt, "RequiredParameterNode");
@@ -14900,7 +14900,7 @@ static int hoist_block_arg_temp(Compiler *c, int id, int blk, const char *prefix
   if (nt_safe_nav(nt, id) && recv >= 0) {
     int rr;
     if (subtree_has_side_effect(c, recv)) {
-      char rn[48];
+      char rn[128];
       snprintf(rn, sizeof rn, "__tprecv_%s", comp_node_tag(c, id));
       TyKind rty = infer_type(c, recv);
       int rw = nt_new_node(nt, "LocalVariableWriteNode"), r1 = nt_new_node(nt, "LocalVariableReadNode");
@@ -14924,7 +14924,7 @@ static int hoist_block_arg_temp(Compiler *c, int id, int blk, const char *prefix
   int wnode = nt_new_node(nt, "LocalVariableWriteNode");
   int rd = nt_new_node(nt, "LocalVariableReadNode");
   if (wnode < 0 || rd < 0) return 0;
-  char name[48];
+  char name[128];
   snprintf(name, sizeof name, "%s_%s", prefix, comp_node_tag(c, id));
   nt_node_set_str(nt, wnode, "name", name);
   nt_node_set_ref(nt, wnode, "value", val_node);
@@ -15608,7 +15608,7 @@ static int fwd_stable_operand(Compiler *c, int e);
 static int fwd_subtree_writes(const NodeTable *nt, int e, const char *name, int closures, int inside);
 static int fwd_hoist_temp(Compiler *c, int id, int k, int e, int *stm, int *ns) {
   NodeTable *nt = (NodeTable *)c->nt;
-  char tn[48];
+  char tn[128];
   snprintf(tn, sizeof tn, "__fwdo_%s_%d", comp_node_tag(c, id), k);
   int w = nt_new_node(nt, "LocalVariableWriteNode"), r = nt_new_node(nt, "LocalVariableReadNode");
   nt_node_set_str(nt, w, "name", tn);
@@ -18418,7 +18418,7 @@ int desugar_sort_by_with_index_at(Compiler *c, LowerCtx *lc, int id) {
   int sb = ast_call(nt, pairs, "sort_by", -1);
   nt_node_set_ref(nt, sb, "block", blk);
   /* .map { |p| p[0] } */
-  char pn[48]; snprintf(pn, sizeof pn, "__wi_pair_%s", comp_node_tag(c, id));
+  char pn[128]; snprintf(pn, sizeof pn, "__wi_pair_%s", comp_node_tag(c, id));
   int preq = nt_new_node(nt, "RequiredParameterNode");
   nt_node_set_str(nt, preq, "name", pn);
   int params = nt_new_node(nt, "ParametersNode");
@@ -23883,7 +23883,7 @@ int desugar_stored_enum_each_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int w = stored_enum_write(c, id, lc->n0);
   if (w < 0) return 0;
-  char hs[48], hp[48]; snprintf(hs, sizeof hs, "__enum_src_%s", comp_node_tag(c, w)); snprintf(hp, sizeof hp, "__enum_ifn_%s", comp_node_tag(c, w));
+  char hs[128], hp[128]; snprintf(hs, sizeof hs, "__enum_src_%s", comp_node_tag(c, w)); snprintf(hp, sizeof hp, "__enum_ifn_%s", comp_node_tag(c, w));
   int v = (int)nt_int(nt, w, "enum_src", nt_ref(nt, w, "value"));
   /* a stored `recv.to_enum(:map)` is the stored blockless `recv.map` */
   const char *tm = stored_to_enum_name(nt, v);
@@ -41533,8 +41533,8 @@ int desugar_index_assign_value(Compiler *c) {
     int val = keys[nkeys];
     int may_private = nt_ignore_visibility(nt, id);
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
-    char tag[40]; snprintf(tag, sizeof tag, "%s", comp_node_tag(c, id));
-    char rname[48], vname[48], kname[64];
+    char tag[128]; snprintf(tag, sizeof tag, "%s", comp_node_tag(c, id));
+    char rname[128], vname[128], kname[128];
     snprintf(rname, sizeof rname, "__ixr_%s", tag);
     snprintf(vname, sizeof vname, "__ixv_%s", tag);
     Scope *sc = comp_scope_of(c, id);

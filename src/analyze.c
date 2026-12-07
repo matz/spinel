@@ -8189,7 +8189,7 @@ int name_anon_block_kwrest_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int kr = anon_block_kwrest(nt, id);
   if (kr < 0) return 0;
-  char nm[48];
+  char nm[128];
   snprintf(nm, sizeof nm, "__blk_kwrest%s", comp_node_tag(c, id));
   nt_node_set_str(nt, kr, "name", nm);
   nt_node_set_int(nt, kr, "desugared_param", DPN_WRITTEN);
@@ -17309,7 +17309,7 @@ static int desugar_curry_block_arg(Compiler *c) {
       if (ty_is_unknown_or_void(rt)) continue;
     }
     if (a_call_lifts_block(c, id)) continue;
-    char pnm[48];
+    char pnm[128];
     snprintf(pnm, sizeof pnm, "__curry_e_%s", comp_node_tag(c, id));
     int preq = nt_new_node(nt, "RequiredParameterNode");
     if (preq < 0) continue;
@@ -37265,7 +37265,7 @@ static int kwb_lv(NodeTable *nt, Scope *sc, const char *nm, int value) {
    and interned in `sc` (NULL before the scopes exist: register_locals finds
    the write). */
 static int sd_hold(Compiler *c, NodeTable *nt, Scope *sc, int id, const char *pfx, int k, int value, int *pre, int *npre) {
-  char tn[64];
+  char tn[128];
   if (k < 0) snprintf(tn, sizeof tn, "__%s%s", pfx, comp_node_tag(c, id));
   else snprintf(tn, sizeof tn, "__%s%s_%d", pfx, comp_node_tag(c, id), k);
   pre[(*npre)++] = kwb_lv(nt, sc, tn, value);
@@ -40534,7 +40534,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
        ever a Symbol is sent as a local is: the comparators and a seeded
        inject run no Proc block argument */
     if (nv && et == TY_SYMBOL) syms.n = 0;
-    char vn[48], bn[48];
+    char vn[128], bn[128];
     snprintf(vn, sizeof vn, "__psym_%s", comp_node_tag(c, id));
     snprintf(bn, sizeof bn, "__psblk_%s", comp_node_tag(c, id));
     int stm[3], ns = 0;

@@ -3635,6 +3635,7 @@ static int ivar_has_array_write(Compiler *c, const IvarWriteIndex *ivw, int cls,
 }
 
 static int widen_arg_hash(Compiler *c, int arg);
+static int widen_call_recv_hash(Compiler *c, int recv, TyKind kt, TyKind vt);
 static int widen_returned_hashes(Compiler *c, int call);
 int widen_arg_array(Compiler *c, int arg);
 static int widen_boxed_array_sources(Compiler *c, int v, TyKind elem, int depth);
@@ -7426,7 +7427,11 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         if (tl_getter >= 0) gcid = c->toplevel_class;
         /* (another top-level method's value: the Arrays it answers widen
            where they are built) */
-        else if (!caller || caller->class_id < 0) { changed |= push_escape_widen_each(c, id, recv, is_push, (TyKind)vt); continue; }
+        else if (!caller || caller->class_id < 0) {
+          changed |= push_escape_widen_each(c, id, recv, is_push, (TyKind)vt);
+          if (is_idx_write && !is_push && !is_splice) changed |= widen_call_recv_hash(c, recv, (TyKind)kt, (TyKind)vt);
+          continue;
+        }
         else {
           gcid = caller->class_id;
           cside = caller->is_cmethod;
@@ -7464,7 +7469,12 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
           if (!seen) { tcls[ntg] = gcls[j]; tiv[ntg] = giv[j]; ntg++; }
         }
       }
-      if (ntg <= 0) { free(tcls); free(tiv); changed |= push_escape_widen_each(c, id, recv, is_push, (TyKind)vt); continue; }
+      if (ntg <= 0) {
+        free(tcls); free(tiv);
+        changed |= push_escape_widen_each(c, id, recv, is_push, (TyKind)vt);
+        if (is_idx_write && !is_push && !is_splice) changed |= widen_call_recv_hash(c, recv, (TyKind)kt, (TyKind)vt);
+        continue;
+      }
       /* a shared-mutable string spends its handle at a typed array's boundary,
          so the element slot stays a plain string (#3227) */
       for (int ti = 0; ti < ntg; ti++) {
@@ -12337,12 +12347,30 @@ static int array_src_walk(Compiler *c, int v, int pinned, int apply, SrcWalk *st
 /* src_method_values's step for a value hash_src_walk follows. */
 static int hash_leaf_walk(Compiler *c, int leaf, int pinned, int apply, SrcWalk *st, int depth, void *ctx) {
   (void)pinned; (void)ctx;
+  /* a bare `raise` (Kernel's) hands out no value: the NoMethodError arm of a
+     method a definer in its own body defines again, before the run */
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, leaf) == NK_CallNode && nt_ref(nt, leaf, "receiver") < 0 &&
+      sp_streq(nt_str(nt, leaf, "name") ? nt_str(nt, leaf, "name") : "", "raise") && backprop_call_target(c, leaf) < 0)
+    return !apply;
   return hash_src_walk(c, leaf, apply, st, depth);
 }
 /* The hashes the value `v` can be, followed back to where each is built or
    held, sharing SrcWalk and slot_write_walk with array_src_walk: through
    locals (and multiple-assignment targets), globals, class variables,
    constants, ivars / attr_readers, `then` blocks, and method values. */
+/* The scope whose writes a local read in sc writes: sc's own, or, for a
+   local of the def a define_method or define_singleton_method block closes
+   over (Scope.env_host: scope_local answers the def's LocalVar there), the
+   def's, where its writes are (`map = {}; define_singleton_method(:m) {
+   map }; map`, the memoized method's second body) */
+static Scope *scope_env_owner(Compiler *c, Scope *sc, const LocalVar *lv) {
+  if (!sc || sc->env_host <= 0 || sc->env_host > c->nscopes) return sc;
+  Scope *h = &c->scopes[sc->env_host - 1];
+  for (int i = 0; i < sc->nenv_names; i++)
+    if (sc->env_names[i] && scope_local(h, sc->env_names[i]) == lv) return h;
+  return sc;
+}
 static int hash_src_walk(Compiler *c, int v, int apply, SrcWalk *st, int depth) {
   const NodeTable *nt = c->nt;
   v = value_node_or_self(nt, v);
@@ -12358,6 +12386,7 @@ static int hash_src_walk(Compiler *c, int v, int apply, SrcWalk *st, int depth) 
     Scope *sc = nm ? comp_scope_of(c, v) : NULL;
     LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
     if (!lv || lv->is_block_param || lv->rbs_seeded) return 0;
+    sc = scope_env_owner(c, sc, lv);
     if (lv->is_param) {
       if (!apply) return 1;
       lv_set_type(lv, TY_POLY_POLY_HASH); lv->push_widened = 1;
@@ -12678,6 +12707,23 @@ int proc_lit_carrier(Compiler *c, int v, int lit) {
    stored through it. A typed Hash that cannot widens to the poly-keyed
    one; a method's parameter records the store for its own callers'
    binding (boxed_store_key/val), or widens as a typed one does. */
+/* `mk[k] = v` / `Tbl.memo[k] = v` where the getter hands out no ivar (`def mk
+   = {}`, `map = {}; ...; map`): the Hashes the call answers are built where
+   the method builds them, and nothing at those sites sees this store. A key
+   or value the receiver's variant cannot hold widens them to the
+   poly-keyed variant where every one can be followed (widen_arg_hash), as a
+   callee's store into a Hash argument does; left as they were, a Symbol key
+   went into a String-keyed Hash as a NULL String. Returns 1 on a change. */
+static int widen_call_recv_hash(Compiler *c, int recv, TyKind kt, TyKind vt) {
+  TyKind rt = infer_type(c, recv);
+  if (!ty_is_hash(rt) || rt == TY_POLY_POLY_HASH || kt == TY_UNKNOWN || vt == TY_UNKNOWN) return 0;
+  /* (a boxed value is exempt, as for an ivar's Hash: the typed setter
+     converts it at run time, #651) */
+  if (vt == TY_POLY) vt = ty_hash_val(rt);
+  TyKind fit = rt;
+  if (fold_evidence(&fit, 0, 0, kt, vt) && fit == rt) return 0;
+  return widen_arg_hash(c, recv);
+}
 int widen_hash_arg_for_store(Compiler *c, int arg, TyKind hk, TyKind hv) {
   const NodeTable *nt = c->nt;
   arg = nt_paren_single(c->nt, arg);

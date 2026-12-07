@@ -12,7 +12,9 @@
 set -u
 spinel="${1:?usage: pgo-train.sh spinel}"
 tmp=$(mktemp -d) || exit 1
-trap 'rm -rf "$tmp"' EXIT INT TERM
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 sh test/scale/gen.sh "${PGO_SCALE:-200}" > "$tmp/scale.rb"
 "$spinel" -c "$tmp/scale.rb" -o "$tmp/scale.c" >/dev/null 2>&1 || true
 for f in $(ls test/*.rb | awk 'NR % 60 == 0'); do

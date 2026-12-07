@@ -529,19 +529,35 @@ PGO_GEN  = -fprofile-generate=$(PGO_DIR)
 PGO_USE  = -fprofile-use=$(PGO_DIR) -fprofile-correction -Wno-missing-profile
 PGO_MERGE =
 endif
-# Objects of the compiler (src/, Prism, rbs, regexp engine) and the binary.
-PGO_CLEAN = rm -rf build/csrc build/prism build/libprism.a build/regexp build/rbs build/librbs.a bin/spinel spinel
+# The regexp engine and (on Windows) the platform shim go into the runtime
+# libraries too, so the compiler's PGO copies of them are built apart, in
+# $(PGO_OBJ), and the runtime's own objects are left as they are.
+PGO_OBJ = build/pgo-obj
+PGO_RE_OBJ = $(patsubst lib/regexp/%.c,$(PGO_OBJ)/regexp/%.o,$(RE_SRC))
+PGO_PLATFORM_OBJ = $(patsubst build/%,$(PGO_OBJ)/%,$(PLATFORM_OBJ))
+$(PGO_OBJ)/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
+	@mkdir -p $(@D)
+	$(CC) -c $(COPT) $(SEC_FLAGS) $(RE_CASE_FLAGS) $(RT_WERROR) -Ilib/regexp -Ilib/regexp/shim $< -o $@
+$(PGO_OBJ)/win32/%.o: lib/win32/%.c $(PLATFORM_HDRS)
+	@mkdir -p $(@D)
+	$(CC) -c $(COPT) $(SEC_FLAGS) $< -o $@
+# Objects of the compiler (src/, Prism, rbs, the PGO copies above) and the binary.
+PGO_CLEAN = rm -rf build/csrc build/prism build/libprism.a $(PGO_OBJ) build/rbs build/librbs.a bin/spinel spinel
+# Each phase's flags go through OPT as well as COPT: an OPT given on the
+# command line replaces `OPT ?= $(COPT)`, and CFLAGS (src/ and the link) reads OPT.
+PGO_SUBMAKE = $(MAKE) --no-print-directory $(SPINEL) RE_OBJ="$(PGO_RE_OBJ)" PLATFORM_OBJ="$(PGO_PLATFORM_OBJ)"
+
 .PHONY: pgo
 pgo:
 	@if [ -z "$(PGO_IS_CLANG)" ] && ! $(CC) --version 2>/dev/null | grep -qi 'gcc\|free software'; then echo "pgo: unsupported compiler $(CC)"; exit 1; fi
 	@if [ -n "$(PGO_IS_CLANG)" ] && [ -z "$(PGO_MERGE)" ]; then echo "pgo: clang needs llvm-profdata"; exit 1; fi
 	rm -rf $(PGO_DIR); mkdir -p $(PGO_DIR)
 	$(PGO_CLEAN)
-	$(MAKE) --no-print-directory $(SPINEL) COPT="$(COPT) $(PGO_GEN)"
+	$(PGO_SUBMAKE) COPT="$(COPT) $(PGO_GEN)" OPT="$(OPT) $(PGO_GEN)"
 	sh scripts/pgo-train.sh $(SPINEL)
 	@if [ -n "$(PGO_MERGE)" ]; then $(PGO_MERGE) merge -o $(PGO_DIR)/spinel.profdata $(PGO_DIR)/*.profraw; fi
 	$(PGO_CLEAN)
-	$(MAKE) --no-print-directory $(SPINEL) COPT="$(COPT) $(PGO_USE)"
+	$(PGO_SUBMAKE) COPT="$(COPT) $(PGO_USE)" OPT="$(OPT) $(PGO_USE)"
 
 $(SPINEL): $(SPINEL_OBJ) $(SP_PARSE_OBJ) build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(INLINE_RBS_LIBS) $(PLATFORM_OBJ)
 	@mkdir -p bin

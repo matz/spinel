@@ -9572,6 +9572,51 @@ int elab_method_versions(Compiler *c, const char *name) {
   const LrVers *x = r && r->recorded ? lr_vers(r, name) : NULL;
   return x ? x->nver : 0;
 }
+/* ...may module mod be on the instance side chain of cls (LR_MAIN: Object's) as the load ends: an include or prepend of
+   cls's, of a module those mix in, or of a superclass's, whatever condition holds it and whether it has run yet; or
+   mixed onto a receiver the record holds no class of (unheld)? */
+static int lr_may_mix_in_m(Compiler *c, int cls, int mod, int depth, LrModMemo *seen) {
+  if (cls < LR_MAIN || cls >= c->nclasses || depth > lr_chain_bound(c) || lr_memo_find(seen, cls) >= 0) return 0;
+  lr_memo_put(seen, cls);
+  LrClass *k = lr_class(c->lrec, cls);
+  for (int i = 0; k && i < k->nmix; i++) {
+    LrMixin *m = &k->mix[i];
+    if (m->kind != LR_INCLUDE && m->kind != LR_PREPEND) continue;
+    int mm = lr_mixin_class(c, m);
+    if (mm == mod || (mm >= 0 && lr_may_mix_in_m(c, mm, mod, depth + 1, seen))) return 1;
+  }
+  return cls != LR_MAIN && lr_may_mix_in_m(c, lr_super(c, cls), mod, depth + 1, seen);
+}
+static int lr_may_mix_in(Compiler *c, int cls, int mod) {
+  LrClass *k = lr_class(c->lrec, mod);
+  if (k && k->unheld) return 1;
+  LrModMemo seen;
+  lr_memo_init(&seen);
+  int r = lr_may_mix_in_m(c, cls, mod, 0, &seen);
+  lr_memo_free(&seen);
+  return r;
+}
+/* Does a version of name (elab_method_versions) on cls's instance side lookup (its own, its superclasses' up to
+   Object's, a module's that may be mixed into those), not a visibility change, stand after p, or where the record
+   does not order it against p: an entry that may change what a lookup of name answers after p, though the lookup
+   answers the same at p and as the load ends (a def a later remove_method takes away)? */
+int elab_method_recorded_after(Compiler *c, int cls, const char *name, LoadPoint p) {
+  LoadRecord *r = c->lrec;
+  const LrVers *x = r && r->recorded ? lr_vers(r, name) : NULL;
+  for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink) {
+    int a = r->hist[i].a, on = r->hist[i].b == 0 && (a < LR_MAIN || (a >= 0 && comp_class_is_module(c, &c->classes[a]) && lr_may_mix_in(c, cls, a)));
+    for (int k = cls, n = 0; !on && r->hist[i].b == 0 && k >= LR_MAIN && n <= lr_chain_bound(c); k = k == LR_MAIN ? LR_UNKNOWN_CLASS : lr_super(c, k), n++)
+      on = k == a;
+    if (!on) continue;
+    for (int j = 0; j < r->hist[i].n; j++) {
+      const LrDef *d = &r->hist[i].v[j];
+      if (d->kind == LR_VIS) continue;
+      int o = d->unplaced || d->body ? PROG_UNKNOWN : elab_cmp(elab_point_of(c, d->node), p);
+      if (o != PROG_BEFORE && o != PROG_SAME) return 1;
+    }
+  }
+  return 0;
+}
 
 static int lr_refl_has(char *const *l, int n, const char *name) {
   return n && bsearch(&name, l, (size_t)n, sizeof *l, lr_name_cmp);

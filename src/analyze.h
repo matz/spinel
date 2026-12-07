@@ -584,6 +584,8 @@ int elab_cvar_cref_at(Compiler *c, int node);
    module's histories: defs, define_methods, attrs, aliases, module_function
    copies, undefs and removes (not visibility changes) */
 int elab_method_versions(Compiler *c, const char *name);
+/* ...does one of them on cls's instance side lookup, not a visibility change, stand after p or unordered against it? */
+int elab_method_recorded_after(Compiler *c, int cls, const char *name, LoadPoint p);
 /* ...the i-th name the record holds versions of, in no order; NULL past the last */
 const char *elab_version_name(Compiler *c, int i);
 /* may a call of `name` reach a replaced version: does some class's (or

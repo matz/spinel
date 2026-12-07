@@ -5,3 +5,9 @@
 [:early, :hi]
 2
 NameError
+2
+[:mid, :hi]
+3
+[:mid2, :hi]
+[:own3, :hi]
+4

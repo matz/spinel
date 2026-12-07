@@ -4705,13 +4705,14 @@ int cplan_undef_before(Compiler *c, int site, int cls, const char *name) {
   int o = p.region >= 0 && !elab_in_unplaced_block(c, site) ? elab_method_at(c, cls, name, 0, p, &d) : ELAB_UNKNOWN;
   /* (a site in a method body runs only once its def has run: the undef in
      force at the def is in force wherever the body runs when it is the one
-     the load phase ends with, nothing having defined the name in between) */
+     the load phase ends with and no version of the name stands after the
+     def, so that nothing defines the name in between) */
   if (o == ELAB_UNKNOWN && p.region < 0 && elab_in_method_body(c, site)) {
     int def = cplan_enclosing_def(c, site);
     LoadPoint dp = def >= 0 ? elab_point_of(c, def) : (LoadPoint){ -1, -1, -1 };
     const LrDef *at_def = NULL;
     if (dp.region >= 0 && elab_method_at(c, cls, name, 0, dp, &at_def) == ELAB_NO && at_def && at_def->kind == LR_UNDEF &&
-        elab_method_at(c, cls, name, 0, p, &d) == ELAB_NO && d == at_def)
+        elab_method_at(c, cls, name, 0, p, &d) == ELAB_NO && d == at_def && !elab_method_recorded_after(c, cls, name, dp))
       o = ELAB_NO;
   }
   if (framed) elab_plan_leave(c);

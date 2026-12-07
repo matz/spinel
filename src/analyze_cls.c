@@ -6003,20 +6003,21 @@ static void cf_ivar_write_any(CF *f, const char *name, int v) {
   cf_flow(f, v, cf_entry(f, CF_K_MAIN, name));
 }
 
-static int cf_scope_has_super(CF *f, int mi) {
-  Scope *s = &f->c->scopes[mi];
-  if (s->body < 0) return 0;
-  int body = s->body;
+/* The scopes that hold a super that passes on the method's own block (a bare `super`, or one with arguments
+   and no block of its own), by scope: read from the two kinds' nodes once. Asked per scope, each ask read
+   every super of the program, the scopes times the supers (test/scale/explicit_mixins.sh). */
+static unsigned char *cf_scopes_with_super(CF *f) {
   const NodeTable *nt = f->nt;
-  int has = 0;
+  int ns = f->c->nscopes;
+  unsigned char *has = sp_xcalloc((size_t)ns + 1, 1);
   NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, id) {
-    if (f->c->nscope[id] == mi) { has = 1; break; }
+    int mi = f->c->nscope[id];
+    if (mi >= 0 && mi < ns) has[mi] = 1;
   }
-  if (has) return 1;
   NT_FOREACH_KIND(nt, NK_SuperNode, id) {
-    if (f->c->nscope[id] == mi && nt_ref(nt, id, "block") < 0) { has = 1; break; }
+    int mi = f->c->nscope[id];
+    if (mi >= 0 && mi < ns && !has[mi] && nt_ref(nt, id, "block") < 0) has[mi] = 1;
   }
-  (void)body;
   return has;
 }
 
@@ -6592,9 +6593,10 @@ static void cf_solve(Compiler *c, int directed, int dump_facts) {
   for (int mi = 1; CF_CLOSED(&f) && mi < c->nscopes && !f.modfn_any; mi++) f.modfn_any = c->scopes[mi].is_module_function;
   for (int k = 0; k < c->nclasses; k++) f.nanon += c->classes[k].is_anon_struct != 0;
   cf_mark_dead_protocols(&f);
+  unsigned char *sup = cf_scopes_with_super(&f);
   for (int mi = 1; mi < c->nscopes; mi++) {
     Scope *s = &c->scopes[mi];
-    f.has_super[mi] = (unsigned char)cf_scope_has_super(&f, mi);
+    f.has_super[mi] = (unsigned char)(s->body >= 0 && sup[mi]);
     /* a rest parameter is an Array and a keyword rest a Hash, built around the arguments */
     if (s->rest_idx >= 0) cf_add_set(&f, cf_param_el(&f, mi, s->rest_idx), cf_bset(&f, 0, 0, 0, CORE_ARRAY));
     if (s->kwrest_idx >= 0) cf_add_set(&f, cf_param_el(&f, mi, s->kwrest_idx), cf_bset(&f, 0, 0, 0, CORE_HASH));
@@ -6690,6 +6692,7 @@ static void cf_solve(Compiler *c, int directed, int dump_facts) {
       cf_add_set(&f, be, cf_proc_set(&f));   /* a Proc: its own methods answer */
     }
   }
+  free(sup);
   /* Children first (a node's id is below its children's), so a receiver's
      read has met its slot when its call asks for the classes. The rounds
      with the builtin answers held back run to a fixpoint first; a round

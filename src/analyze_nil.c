@@ -121,6 +121,17 @@ static unsigned nf_ivar_hash(int cls, const char *name) {
   return sp_strhash(name) * 31u + (unsigned)(cls + 1);
 }
 
+/* Read-only lookup for an existing (class, ivar) entry; NULL if absent. */
+static const NFIvar *nf_ivar_find(const NF *f, int cls, const char *name) {
+  if (!f->iv_cap) return NULL;
+  unsigned j = nf_ivar_hash(cls, name) & (unsigned)(f->iv_cap - 1);
+  while (f->iv[j].name) {
+    if (f->iv[j].cls == cls && sp_streq(f->iv[j].name, name)) return &f->iv[j];
+    j = (j + 1) & (unsigned)(f->iv_cap - 1);
+  }
+  return NULL;
+}
+
 /* The (class, ivar) entry, made on first need. */
 static NFIvar *nf_ivar_slot(NF *f, int cls, const char *name) {
   if (f->iv_n * 2 >= f->iv_cap) {
@@ -153,9 +164,15 @@ static NFIvar *nf_ivar_slot(NF *f, int cls, const char *name) {
    keeps the one ahead in NFW_*'s order -- a nil the program writes before
    one the analysis cannot bound -- so a flag only ever moves down that
    order, and the rounds still stop. */
+static int nf_or(int a, int b) { return !a ? b : !b ? a : a < b ? a : b; }
 static void nf_set(NF *f, int *flag, int why) {
   if (!why || (*flag && *flag <= why)) return;
   *flag = why;
+  f->changed = 1;
+}
+static void nf_set_u8(NF *f, unsigned char *flag, int why) {
+  if (!why || (*flag && *flag <= why)) return;
+  *flag = (unsigned char)why;
   f->changed = 1;
 }
 /* can a flag still take a source ahead of its own? */
@@ -337,13 +354,16 @@ static int nf_init_sets(NF *f, int k, const char *ivn) {
    in a method of k, of an ancestor, or of a module they include. */
 static int nf_chain_writes(NF *f, int k, const char *ivn) {
   Compiler *c = f->c;
-  for (int d = 0; k >= 0 && d < 256; k = c->classes[k].parent, d++) {
-    NFIvar *e = nf_ivar_slot(f, k, ivn);
-    if (e->wr) return e->wr;
-    for (int m = 0; m < c->classes[k].nincluded_mods; m++)
-      if ((e = nf_ivar_slot(f, c->classes[k].included_mods[m], ivn))->wr) return e->wr;
+  int r = NFW_NONE;
+  for (int d = 0; k >= 0 && d < 256 && nf_open(r); k = c->classes[k].parent, d++) {
+    const NFIvar *e = nf_ivar_find(f, k, ivn);
+    if (e) r = nf_or(r, e->wr);
+    for (int m = 0; m < c->classes[k].nincluded_mods && nf_open(r); m++) {
+      const NFIvar *me = nf_ivar_find(f, c->classes[k].included_mods[m], ivn);
+      if (me) r = nf_or(r, me->wr);
+    }
   }
-  return NFW_NONE;
+  return r;
 }
 
 /* The ivar `ivn` read in a method of class cls, whose self is an instance
@@ -358,21 +378,30 @@ static int nf_ivar(NF *f, int cls, const char *ivn) {
   if (e->val_round == f->round) return e->val;
   /* every class whose instances run cls's methods: cls, its subclasses,
      the classes including it, walked down the class tree */
-  int r = 0, sp = 0;
+  int r = NFW_NONE, sp = 0;
   f->stamp++;
   f->dfs[sp++] = cls;
   f->seen[cls] = f->stamp;
-  while (sp > 0 && !r) {
+  while (sp > 0 && nf_open(r)) {
     int k = f->dfs[--sp];
     for (int ed = f->kid_head[k]; ed >= 0; ed = f->kid_next[ed]) {
       int kid = f->kid_to[ed];
       if (f->seen[kid] != f->stamp) { f->seen[kid] = f->stamp; f->dfs[sp++] = kid; }
     }
-    if (c->classes[k].is_struct) { r = NFW_OPAQUE; break; }   /* a member `new` was not handed */
+    if (c->classes[k].is_struct) {
+      r = nf_or(r, NFW_OPAQUE);   /* a member `new` was not handed */
+      r = nf_or(r, nf_chain_writes(f, k, ivn));
+      continue;
+    }
     NFIvar *ek = nf_ivar_slot(f, k, ivn);
     if (!ek->init) ek->init = nf_init_sets(f, k, ivn) ? 2 : 1;
-    ek = nf_ivar_slot(f, k, ivn);
-    r = ek->init == 1 ? NFW_IVAR : nf_chain_writes(f, k, ivn);
+    if (ek->init == 1) {
+      /* Preserve NFW_IVAR unless an explicit written nil (<= NFW_TAKEN) was
+         already found on an ancestor, so cplan_nil_ivar_tested stays armed. */
+      if (!r || r > NFW_TAKEN) { r = NFW_IVAR; break; }
+      continue;
+    }
+    r = nf_or(r, nf_chain_writes(f, k, ivn));
   }
   /* the slot table may have moved under e */
   e = nf_ivar_slot(f, cls, ivn);
@@ -781,8 +810,7 @@ static int nf_list(NF *f, int st) {
   int n = 0; const int *b = nt_arr(f->nt, st, "body", &n);
   return n == 0 ? NFW_NIL : nf_expr(f, b[n - 1]);
 }
-/* the source of two that goes first (nf_set's order) */
-static int nf_or(int a, int b) { return !a ? b : !b ? a : a < b ? a : b; }
+/* merge two nil reasons (nf_or is defined above beside nf_set) */
 
 static Compiler *nf_sort_c;
 static int nf_byname_cmp(const void *a, const void *b) {
@@ -1533,7 +1561,7 @@ static int nf_ivar_owner(NF *f, int node) {
 static void nf_ivar_write(NF *f, int cls, const char *ivn, int why) {
   if (!why || (cls < 0 && cls != NF_CVAR && cls != NF_TOP_IVAR) || !ivn) return;
   NFIvar *e = nf_ivar_slot(f, cls, ivn);
-  if (!e->wr) { e->wr = (unsigned char)why; f->changed = 1; }
+  nf_set_u8(f, &e->wr, why);
 }
 
 static void nf_writes(NF *f) {
@@ -1856,12 +1884,10 @@ static int nf_next_nil(NF *f, int n, int depth) {
     int an; const int *av = nt_call_args(nt, n, &an);
     return an == 0 ? NFW_NIL : an == 1 ? nf_expr(f, av[0]) : NFW_NONE;
   }
-  int ch;
-  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) {
-    int w = nf_next_nil(f, ch, depth + 1);
-    if (w) return w;
-  }
-  return NFW_NONE;
+  int ch, r = NFW_NONE;
+  for (NtChildIter ci = nt_children(nt, n); nf_open(r) && nt_child_next(nt, &ci, &ch); )
+    r = nf_or(r, nf_next_nil(f, ch, depth + 1));
+  return r;
 }
 
 static int nf_next_elem(NF *f, int n, int depth, int edepth) {
@@ -2051,6 +2077,7 @@ void an_nil_facts(Compiler *c) {
   memset(&f, 0, sizeof f);
   f.c = c; f.nt = nt;
   f.par = du_parent_map(nt);
+  if (!f.par) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   f.stmt_pos = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
   for (int k = 0; k < nt->count; k++) f.stmt_pos[k] = -1;
   NT_FOREACH_KIND(nt, NK_StatementsNode, sn) {
@@ -2063,10 +2090,10 @@ void an_nil_facts(Compiler *c) {
   f.def_mi = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
   f.yield_nil = sp_xcalloc((size_t)c->nscopes + 1, sizeof *f.yield_nil);
   f.byname = sp_xmalloc(sizeof(int) * ((size_t)c->nscopes + 1));
-  for (int k = 1; f.byname && k < c->nscopes; k++)
+  for (int k = 1; k < c->nscopes; k++)
     if (c->scopes[k].name && !c->scopes[k].is_cmethod && c->scopes[k].class_id >= 0) f.byname[f.nbyname++] = k;
   nf_sort_c = c;
-  if (f.byname) qsort(f.byname, (size_t)f.nbyname, sizeof *f.byname, nf_byname_cmp);
+  qsort(f.byname, (size_t)f.nbyname, sizeof *f.byname, nf_byname_cmp);
   /* the class tree, downwards */
   int nedges = 0;
   for (int k = 0; k < c->nclasses; k++) nedges += 1 + c->classes[k].nincluded_mods;
@@ -2076,29 +2103,23 @@ void an_nil_facts(Compiler *c) {
   f.dfs = sp_xmalloc(sizeof(int) * ((size_t)c->nclasses + 1));
   f.seen = sp_xcalloc((size_t)c->nclasses + 1, sizeof *f.seen);
   f.mod = sp_xcalloc((size_t)c->nclasses + 1, 1);
-  if (!f.kid_head || !f.kid_next || !f.kid_to || !f.dfs || !f.seen || !f.mod) {
-    fprintf(stderr, "spinel: out of memory\n"); exit(1);
-  }
   for (int k = 0; k < c->nclasses; k++) f.kid_head[k] = -1;
   for (int k = 0, e = 0; k < c->nclasses; k++) {
-    int ups[1 + 64], nup = 0;
-    if (c->classes[k].parent >= 0) ups[nup++] = c->classes[k].parent;
-    for (int m = 0; m < c->classes[k].nincluded_mods && nup < 65; m++) {
-      int im = c->classes[k].included_mods[m];
-      if (im >= 0 && im < c->nclasses) f.mod[im] = 1;
-      ups[nup++] = im;
+    int p = c->classes[k].parent;
+    if (p >= 0 && p < c->nclasses && p != k) {
+      f.kid_to[e] = k; f.kid_next[e] = f.kid_head[p]; f.kid_head[p] = e++;
     }
-    for (int u = 0; u < nup; u++) {
-      if (ups[u] < 0 || ups[u] >= c->nclasses || ups[u] == k) continue;
-      f.kid_to[e] = k; f.kid_next[e] = f.kid_head[ups[u]]; f.kid_head[ups[u]] = e; e++;
+    for (int m = 0; m < c->classes[k].nincluded_mods; m++) {
+      int im = c->classes[k].included_mods[m];
+      if (im < 0 || im >= c->nclasses) continue;
+      f.mod[im] = 1;
+      if (im == k) continue;
+      f.kid_to[e] = k; f.kid_next[e] = f.kid_head[im]; f.kid_head[im] = e++;
     }
   }
   f.pl_mi = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
   f.pl_owner = sp_xcalloc((size_t)nt->count + 1, sizeof *f.pl_owner);
   f.pl_disp = sp_xcalloc((size_t)nt->count + 1, 1);
-  if (!f.par || !f.memo || !f.ememo || !f.def_mi || !f.pl_mi || !f.pl_owner || !f.pl_disp || !f.yield_nil || !f.byname) {
-    fprintf(stderr, "spinel: out of memory\n"); exit(1);
-  }
   for (int k = 0; k < nt->count; k++) { f.def_mi[k] = -1; f.pl_mi[k] = -2; }
   for (int mi = 1; mi < c->nscopes; mi++) {
     int d = c->scopes[mi].def_node;

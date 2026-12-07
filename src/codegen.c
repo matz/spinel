@@ -24377,16 +24377,17 @@ static void emit_builtin_reopen_mod_arms(Compiler *c, int **mods, const int *nmo
       if (!incs && mb && builtin_chain_has_module(bid, mb)) continue;
       if (!incs && mods_at && super_has_module(c, ci, m, mods_at[ci][q], am)) continue;
       const char *g = guards && guards[ci] ? guards[ci][q] : NULL;
+      int gnamed = g && strstr(g, "sp_anc_g") != NULL;
+      if (gnamed) buf_printf(b, "{signed char _gm[%d]={0};", g_anc_ng);
       if (g) buf_printf(b, "if(%s){", g);
       emit_anc_mod_step(b, m);
       if (incs && m >= 0)
         for (int r = nincs[m] - 1; r >= 0; r--) {
           const char *ig = am->inc_g && am->inc_g[m] ? am->inc_g[m][r] : NULL;
-          if (ig) buf_printf(b, "if(%s){", ig);
-          emit_anc_mod_step(b, incs[m][r]);
-          if (ig) buf_puts(b, "}");
+          emit_anc_guarded_step(b, incs[m][r], ig);
         }
       if (g) buf_puts(b, "}");
+      if (gnamed) buf_puts(b, "}");
     }
     buf_puts(b, "}\n");
   }

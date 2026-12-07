@@ -5626,7 +5626,7 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
       if (hvt == TY_POLY) {
         int vtmp = ++g_tmp;
         emit_indent(hs, hi);
-        buf_printf(hs, "{ sp_RbVal _t%d = sp_%sHash_get(_t%d, ", vtmp, hn, t);
+        buf_printf(hs, "if (_t%d) { sp_RbVal _t%d = sp_%sHash_get(_t%d, ", hcond, vtmp, hn, t);
         emit_hash_key(c, key, ty_hash_key(pt), hs); buf_puts(hs, "); ");
         char vn[24]; snprintf(vn, sizeof vn, "_t%d", vtmp);
         Buf cw; memset(&cw, 0, sizeof cw);
@@ -5644,7 +5644,7 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
         else if (ym < 0) {
           int vtmp = ++g_tmp;
           emit_indent(hs, hi);
-          buf_puts(hs, "{ ");
+          buf_printf(hs, "if (_t%d) { ", hcond);
           emit_ctype(c, hvt, hs);
           buf_printf(hs, " _t%d = sp_%sHash_get(_t%d, ", vtmp, hn, t);
           emit_hash_key(c, key, ty_hash_key(pt), hs); buf_puts(hs, "); ");

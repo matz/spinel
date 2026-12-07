@@ -9528,39 +9528,48 @@ static int hc_quiet_callee(Compiler *c, int mi) {
 }
 /* (r, the region whose body holds the call, notes a call that can grow an
    array; NULL where none is admitted, a quiet callee's) */
-/* Is push id part of the value of a multi-statement `(s; ...)`: its last
-   statement, or the last of a branch, body or operand that hands its value
-   up to it (`(s; push)`, `(s; push if c)`, `(s; if c then push else 0
-   end)`)? emit_paren_tail emits that value as an expression, so no
-   statement of its own follows the push for hc_after_stmt to refresh the
-   headers in: whatever comes next in the loop would read them stale. A
-   push that is not the last of its statements is emitted as a statement
-   (emit_stmt), and the body of a loop, block or method holds its pushes as
-   statements: there the answer is no. Any other parent passes the value
-   up, and the climb goes on. */
-static int hc_paren_seq_tail(Compiler *c, int id) {
+/* Is push id emitted as a statement of its own (emit_stmt), which
+   hc_after_stmt follows with the refresh? Only then may it be admitted.
+   Single parentheses around it are its own (`(a << i)`). It is such a
+   statement where it is one of the statements of a loop, block or method
+   body, or any but the last of a multi-statement `(s; ...)`, whose last
+   emit_paren_tail emits as an expression; and where it ends the branch of
+   an `if` / `unless` / `else` that is itself such a statement (`push if c`,
+   `c ? 0 : push`). Anywhere else it is part of an expression, with no
+   statement of its own after it: an operand of `&&` / `||`
+   (`c && (a << i)`), the tail of `(s; push)`, a `case` or `begin` body. */
+static int hc_push_own_stmt(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   for (int g = 0; g < 256; g++) {
-    int p = id >= 0 && id < nt->count ? par[id] : -1;
-    if (p < 0) return 0;
-    switch (nt_kind(nt, p)) {
-      case NK_StatementsNode: {
-        int bn = 0; const int *bs = nt_arr(nt, p, "body", &bn);
-        if (bn < 1 || bs[bn - 1] != id) return 0;
-        int pp = par[p];
-        if (pp >= 0 && nt_kind(nt, pp) == NK_ParenthesesNode && bn > 1) return 1;
-        break;
-      }
+    int st = id >= 0 && id < nt->count ? par[id] : -1;
+    if (st < 0) return 0;
+    NodeKind sk = nt_kind(nt, st);
+    /* an `else` / `elsif` of an if that is a statement: the if decides */
+    if ((sk == NK_IfNode || sk == NK_UnlessNode) &&
+        (nt_kind(nt, id) == NK_ElseNode || nt_kind(nt, id) == NK_IfNode) && nt_ref(nt, st, "predicate") != id) {
+      id = st; continue;
+    }
+    if (sk != NK_StatementsNode) return 0;
+    int bn = 0; const int *bs = nt_arr(nt, st, "body", &bn);
+    int last = bn > 0 && bs[bn - 1] == id;
+    int ow = par[st];
+    if (ow < 0) return 0;
+    switch (nt_kind(nt, ow)) {
+      case NK_ParenthesesNode:
+        if (bn == 1) { id = ow; continue; }
+        return !last;
       case NK_WhileNode: case NK_UntilNode: case NK_ForNode: case NK_BlockNode: case NK_LambdaNode:
       case NK_DefNode: case NK_ClassNode: case NK_ModuleNode: case NK_SingletonClassNode: case NK_ProgramNode:
-        return 0;
+        return 1;
+      case NK_IfNode: case NK_UnlessNode: case NK_ElseNode:
+        if (!last) return 1;
+        id = ow; continue;
       default:
-        break;
+        return 0;
     }
-    id = p;
   }
-  return 1;
+  return 0;
 }
 static int hc_builtin_call_ok(Compiler *c, int id, int stmt, HcRegion *r) {
   const NodeTable *nt = c->nt;
@@ -9593,14 +9602,14 @@ static int hc_builtin_call_ok(Compiler *c, int id, int stmt, HcRegion *r) {
      `append` with one value: not two, whose second is read after the first
      is pushed), as a statement whose value is thrown away (an_node_dropped:
      `stmt` holds for the last statement of an `if` whose value is read too,
-     and such a push is emitted as a value; and not the value of a
-     `(s; push)` sequence, hc_paren_seq_tail): like a store past the length,
-     it grows (and so may move) its array, and the statement reads the
-     headers again after it (hc_after_stmt). */
+     and such a push is emitted as a value; and a statement of its own,
+     hc_push_own_stmt, not part of an expression such as `c && (a << i)`):
+     like a store past the length, it grows (and so may move) its array, and
+     the statement reads the headers again after it (hc_after_stmt). */
   const BuiltinOp *op = stmt && ty_is_num_array(rt) ? cplan_builtin_op_row(c, id, rt, nm, 0, NULL) : NULL;
   if (op && op->emit == BOPE_ARRAY_PUSH && cplan_user(c, id).via != UC_REOPEN &&
       (comp_ntype(c, av[0]) == ty_array_elem(rt) || (rt == TY_INT_ARRAY && hc_promoted_int(c, av[0]))) &&
-      an_node_dropped(c, id) && !hc_paren_seq_tail(c, id)) {
+      an_node_dropped(c, id) && hc_push_own_stmt(c, id)) {
     hc_note_grow(r, id, rt == TY_FLOAT_ARRAY ? HCG_PUSH_FLOAT : HCG_PUSH_INT);
     return 1;
   }
@@ -10044,6 +10053,27 @@ static int hc_arg_inert(Compiler *c, int n) {
   { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (!hc_arg_inert(c, ch)) return 0; }
   return 1;
 }
+/* Is the receiver at n a plain read, whose text read again after the push
+   loads the same array and runs no code: a local, an ivar, or a reader the
+   emitter lowers to a field load that builds no copy (call_is_field_read,
+   implicit_self_is_field_read) of such a read or of self (`h.items`,
+   `@h.items`, `items`)? */
+static int hc_recv_plain(Compiler *c, int n, int depth) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || depth > 8) return 0;
+  switch (nt_kind(nt, n)) {
+    case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode:
+      return 1;
+    case NK_CallNode: {
+      int r = nt_ref(nt, n, "receiver"), alloc = 0;
+      if (r < 0) return implicit_self_is_field_read(c, n);
+      if (!call_is_field_read(c, n, &alloc) || alloc) return 0;
+      return nt_kind(nt, r) == NK_SelfNode || hc_recv_plain(c, r, depth + 1);
+    }
+    default:
+      return 0;
+  }
+}
 void hc_after_stmt(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   /* (a parenthesized push, `(a << x)`, is emitted as the value of its
@@ -10053,13 +10083,15 @@ void hc_after_stmt(Compiler *c, int id, Buf *b, int indent) {
   int k = hc_grow_kind(g_hc, id);
   if (k != HCG_PUSH_INT && k != HCG_PUSH_FLOAT) return;
   int rv = nt_ref(nt, id, "receiver");
-  /* (the receiver's own entries, by its text: hc_close. Its text is read
-     after the statement, so it names the array pushed onto only when the
-     push's argument changes nothing it reads (`a << (a = b; 1)` pushes onto
-     the old `a`), hc_arg_inert; else, or for a text that holds a temp, every
-     entry of the kind reloads, A) */
+  /* (the receiver's own entries, by its text: hc_close. Its text runs again
+     after the statement, so it names the array pushed onto only when it is
+     a plain read, hc_recv_plain, which neither picks another array then nor
+     runs code twice (`(a.length < 8 ? a : b) << i`, `pick(a, b) << i`), and
+     the push's argument changes nothing it reads (`a << (a = b; 1)` pushes
+     onto the old `a`), hc_arg_inert; else, or for a text that holds a temp,
+     every entry of the kind reloads, A) */
   int an = 0; const int *av = nt_call_args(nt, id, &an);
-  char *x = an == 1 && hc_arg_inert(c, av[0]) ? hc_var_text(c, rv) : NULL;
+  char *x = an == 1 && hc_recv_plain(c, rv, 0) && hc_arg_inert(c, av[0]) ? hc_var_text(c, rv) : NULL;
   /* at the end of the statement's last line, which a region that caches
      nothing leaves as it was; on a line of its own after a directive */
   size_t ls = b->len;

@@ -8486,6 +8486,21 @@ static int class_value_fill_evidence(Compiler *c) {
   }
   return changed;
 }
+static void iwt_paren_temps(Compiler *c, PinShadow *pins, int paren, int depth) {
+  const NodeTable *nt = c->nt;
+  int body = nt_ref(nt, paren, "body"), bn = 0;
+  const int *bv = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int i = 0; bv && i < bn; i++) {
+    if (nt_kind(nt, bv[i]) != NK_LocalVariableWriteNode) continue;
+    const char *tnm = nt_str(nt, bv[i], "name");
+    LocalVar *tlv = tnm ? scope_local(comp_scope_of(c, bv[i]), tnm) : NULL;
+    int tv = nt_ref(nt, bv[i], "value");
+    if (!tlv || tlv->is_param || tlv->is_block_param || tlv->rbs_seeded || tv < 0) continue;
+    if (depth < 8 && nt_kind(nt, tv) == NK_ParenthesesNode) iwt_paren_temps(c, pins, tv, depth + 1);
+    TyKind tt = infer_type(c, tv);
+    if (tt != TY_UNKNOWN) pin_shadow_take(c, pins, tlv, tt == TY_NIL ? TY_POLY : tt, tv);
+  }
+}
 int infer_write_types(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -8699,20 +8714,12 @@ int infer_write_types(Compiler *c) {
       const char *pnm = nt_str(nt, id, "name");
       LocalVar *plv = pnm ? scope_local(comp_scope_of(c, id), pnm) : NULL;
       if (plv && !plv->is_param && !plv->is_block_param) {
+        /* (inner temps first: typed outer first, a temp nested in a temp's value was read still reset, #14103) */
+        iwt_paren_temps(c, &pins, val_id, 0);
         TyKind pt = infer_type(c, val_id);
         pin_shadow_take(c, &pins, plv, pt == TY_NIL ? TY_POLY : pt, val_id);
         /* and the temps, which read `x` before this widened it */
-        int body = nt_ref(nt, val_id, "body"), bn = 0;
-        const int *bv = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-        for (int i = 0; bv && i < bn; i++) {
-          if (nt_kind(nt, bv[i]) != NK_LocalVariableWriteNode) continue;
-          const char *tnm = nt_str(nt, bv[i], "name");
-          LocalVar *tlv = tnm ? scope_local(comp_scope_of(c, bv[i]), tnm) : NULL;
-          int tv = nt_ref(nt, bv[i], "value");
-          if (!tlv || tlv->is_param || tlv->is_block_param || tlv->rbs_seeded || tv < 0) continue;
-          TyKind tt = infer_type(c, tv);
-          if (tt != TY_UNKNOWN) pin_shadow_take(c, &pins, tlv, tt == TY_NIL ? TY_POLY : tt, tv);
-        }
+        iwt_paren_temps(c, &pins, val_id, 0);
       }
       continue;
     }

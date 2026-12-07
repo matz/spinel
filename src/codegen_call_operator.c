@@ -1394,6 +1394,14 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         buf_printf(b, ", %d)", strict);
         return 1;
       }
+      /* any other argument: the boxed relation converts it with to_hash
+         (a program object's own #to_hash) or raises CRuby's TypeError */
+      if (ty_is_hash(h_rt) && argc == 1) {
+        int rel = sp_streq(name, "<") ? 0 : sp_streq(name, "<=") ? 1 : sp_streq(name, ">") ? 2 : 3;
+        int ta = hoist_boxed_rooted(c, recv), tb2 = hoist_boxed_rooted(c, argv[0]);
+        buf_printf(b, "sp_poly_hash_rel(_t%d, _t%d, %d)", ta, tb2, rel);
+        return 1;
+      }
     }
     if (rt == TY_UNKNOWN) return emit_untyped_recv_cmp(c, name, recv, argv[0], b);
     /* a Symbol against an operand that is no Symbol: its builtin-op row

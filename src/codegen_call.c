@@ -25637,10 +25637,14 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
     if (sr >= 0 && sn2 && sp_streq(sn2, "step") && sc3 == 1 && sv2 && sv2[0] >= 0 &&
         (srr.range == TY_FLOAT || srr.range == TY_STRING) && !user_defines_or_reads(c, sn2)) {
       TyKind st = repr_of(c, sv2[0]).as_ty;
-      const char *into = srr.range == TY_FLOAT ? "Float" :
-                         (ty_is_string(st)) ? "Integer" : "String";
-      int conv = srr.range == TY_STRING;
-      if (emit_range_step_bad_stride(c, id, sr, sv2[0], into, conv, b)) return 1;
+      /* a String step over a String Range is added by `+` (CRuby 4.0's
+         non-Integer step), taken by the walk itself */
+      if (!(srr.range == TY_STRING && st == TY_STRING)) {
+        const char *into = srr.range == TY_FLOAT ? "Float" :
+                           (ty_is_string(st)) ? "Integer" : "String";
+        int conv = srr.range == TY_STRING;
+        if (emit_range_step_bad_stride(c, id, sr, sv2[0], into, conv, b)) return 1;
+      }
     }
   }
   /* An integer Range method handed a literal of the wrong kind: the pointer

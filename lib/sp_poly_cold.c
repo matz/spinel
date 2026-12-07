@@ -6738,10 +6738,48 @@ sp_RbVal sp_poly_replace_any(sp_RbVal recv, sp_RbVal src) {
   return sp_poly_replace(recv, src);
 }
 
+/* A String step over a String Range: CRuby 4.0 adds the step to the begin
+   by `+` while the member stays within the end, without end for an endless
+   range. The capture holds the boxed Range and the step. */
+typedef struct { sp_RbVal src, stride; } sp_srange_plus_cap;
+static void sp_srange_plus_cap_scan(void *p) {
+  sp_srange_plus_cap *cap = (sp_srange_plus_cap *)p;
+  sp_mark_rbval(cap->src); sp_mark_rbval(cap->stride);
+}
+static void sp_srange_plus_gen(sp_Fiber *f) {
+  sp_srange_plus_cap *cap = (sp_srange_plus_cap *)f->user_data;
+  SP_GC_ROOT(cap);
+  sp_StrRange r = sp_srange_value(cap->src.v.p);
+  SP_GC_ROOT_SRANGE(r);
+  const char *step = sp_rbval_string_bytes(cap->stride); SP_GC_ROOT_STR(step);
+  const char *cur = sp_srange_first(r); SP_GC_ROOT_STR(cur);
+  const char *last = sp_srange_last(r); SP_GC_ROOT_STR(last);
+  if (!cur) sp_raise_cls("TypeError", "can't iterate from NilClass");
+  while (!last || (r.excl ? sp_str_cmp_bytes(cur, last) < 0 : sp_str_cmp_bytes(cur, last) <= 0)) {
+    sp_Fiber_yield(sp_box_obj(sp_String_new_unfrozen(cur), SP_BUILTIN_STRBUF));
+    cur = sp_str_concat(cur, step);
+  }
+  f->yielded_value = sp_box_nil();
+}
 sp_Enumerator *sp_srange_step_enum(sp_RbVal src, sp_RbVal stride, const char *op) {
   SP_GC_ROOT_RBVAL(src); SP_GC_ROOT_RBVAL(stride);
   sp_StrRange sr = sp_srange_value(src.v.p);
   int sym = sr.sym;
+  if (sp_rbval_is_string(stride)) {
+    sp_Enumerator *e;
+    /* a Symbol has no + to add the step with */
+    if (sym) e = sp_Enumerator_new_gen(sp_srange_sym_float_step_gen, NULL, sp_box_nil());
+    else {
+      sp_srange_plus_cap *cap = (sp_srange_plus_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_srange_plus_cap_scan);
+      SP_GC_ROOT(cap);
+      cap->src = src; cap->stride = stride;
+      e = sp_Enumerator_new_gen(sp_srange_plus_gen, cap, sp_box_nil());
+    }
+    SP_GC_ROOT(e);
+    e->size_nil = TRUE;   /* a String Range's step has no size */
+    const char *arg = sp_poly_inspect(stride); SP_GC_ROOT_STR(arg);
+    return sp_enum_with_src(e, src, sp_str_concat(sp_str_concat(sp_str_concat(op, SPL("(")), arg), SPL(")")));
+  }
   if (sym && sr.first && !sr.last &&
       (stride.tag == SP_TAG_NIL || stride.tag == SP_TAG_BOOL || stride.tag == SP_TAG_SYM || stride.tag == SP_TAG_FLT)) {
     sp_sym begin = sp_sym_intern(sp_srange_first(sr));

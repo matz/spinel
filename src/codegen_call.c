@@ -5395,11 +5395,15 @@ static void emit_dyn_name_sym(Compiler *c, int sym, Buf *b) {
   else {
     /* a boxed Symbol already carries its sp_sym; only a String name is
        interned, where rendering the Symbol to text and interning it back ran
-       on every call (#4854) */
+       on every call (#4854). Any other value (nil, an object without
+       to_str) is CRuby's TypeError, not a method name. */
     int tn = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tn); emit_boxed(c, sym, b);
-    buf_printf(b, "; _t%d.tag == SP_TAG_SYM ? (sp_sym)_t%d.v.i : sp_sym_intern(sp_poly_to_s(_t%d)); })",
-               tn, tn, tn);
+    buf_printf(b, "; sp_sym _y%d; if (_t%d.tag == SP_TAG_SYM) _y%d = (sp_sym)_t%d.v.i; "
+                  "else { const char *_n%d = sp_poly_check_str(_t%d); "
+                  "if (!_n%d) sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s is not a symbol nor a string\", sp_poly_inspect(_t%d))); "
+                  "_y%d = sp_sym_intern(_n%d); } _y%d; })",
+               tn, tn, tn, tn, tn, tn, tn, tn, tn, tn, tn);
   }
 }
 

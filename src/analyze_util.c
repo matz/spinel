@@ -7788,6 +7788,26 @@ static int container_read_holds_computed(Compiler *c, int arg) {
    a sequence, a begin or a write (`c ? "x" : "on_#{ev}"`, `(f; n)`,
    `(n || "z")`, `(x = n)`) is the names of its value positions: each
    position is asked, and one that may be computed makes the whole so. */
+/* Does n build an object of the program's that is no name: `X.new(...)`
+   for X a class of the program's with no `new` of its own, no String or
+   Symbol above it, in a program that defines no `to_str`? Handed to `send`
+   it raises TypeError (it is neither a Symbol nor a String) and names no
+   method, so a caller's argument of that form makes no name computed
+   (`build(Audit.new)` beside `build(:hello)`). */
+const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
+static int node_builds_unnamed_object(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || nt_kind(nt, n) != NK_CallNode || !sp_streq(nt_str(nt, n, "name"), "new")) return 0;
+  int r = nt_ref(nt, n, "receiver");
+  if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r))) return 0;
+  int k = const_node_class_index(c, r);
+  if (k < 0 || k >= c->nclasses || comp_class_is_module(c, &c->classes[k]) || is_builtin_reopen_name(c->classes[k].name))
+    return 0;
+  const char *bs = class_builtin_superclass_name(c, k);
+  if (bs && (sp_streq(bs, "String") || sp_streq(bs, "Symbol"))) return 0;
+  if (call_target(c, n, k, "new", CT_CMETHOD, NULL) >= 0) return 0;
+  return !an_user_defines_method(c, "to_str");
+}
 typedef struct { Compiler *c; int depth; int hit; } NameVpWalk;
 static int name_vp_leaf(const VpLeaf *leaf, void *ud) {
   NameVpWalk *w = ud;
@@ -7796,6 +7816,7 @@ static int name_vp_leaf(const VpLeaf *leaf, void *ud) {
   if (leaf->kind != VPK_EXPR) return 0;
   int n = leaf->node;
   if (node_is_container_read(nt, n)) w->hit = container_read_holds_computed(w->c, n);
+  else if (node_builds_unnamed_object(w->c, n)) w->hit = 0;
   else if (node_is_computed_name(nt, n)) w->hit = 1;
   else if (nt_is_lvar_or_ivar_read_kind(nt_kind(nt, n)) && w->depth < 4)
     w->hit = send_name_is_computed(w->c, n, w->depth + 1);

@@ -2781,6 +2781,27 @@ int emit_scalar_op_assign(Compiler *c, const char *lval, TyKind t, const char *o
     snprintf(srcbuf, sizeof srcbuf, "({ if (SP_UNLIKELY(%s)) sp_nil_recv(\"%s\"); %s; })", bit, op, src);
     src = srcbuf;
   }
+  /* An operand with no number in it (a String, a Symbol, nil, a boolean, a
+     Class, a container): the operator fails to coerce it, as the binary form
+     raises it (emit_int_operand_fail), after reading the receiver. The C
+     operator took it as a number or the coercion into the slot refused it;
+     a Float operand fails only Integer's &, | and ^ (a shift truncates it). */
+  if (r.kind != RK_BOXED &&
+      (vt == TY_STRING || vt == TY_NIL || vt == TY_SYMBOL || vt == TY_BOOL || vt == TY_CLASS ||
+       vt == TY_RANGE || ty_is_array(vt) || ty_is_hash(vt) ||
+       (vt == TY_FLOAT && t != TY_FLOAT && is_int_bit_op(op) && !is_shift_op(op)))) {
+    int ta = ++g_tmp;
+    buf_printf(b, "{ (void)(%s); sp_RbVal _t%d = ", src, ta);
+    emit_boxed(c, v, b);
+    if (t != TY_FLOAT && is_shift_op(op))
+      buf_printf(b, "; sp_raise_cls(\"TypeError\", sp_sprintf(\"no implicit conversion of %%s into Integer\", "
+                    "sp_convert_src_name(_t%d))); }", ta);
+    else
+      buf_printf(b, "; sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s can't be coerced into %s\", "
+                    "sp_cmperr_desc(_t%d))); }", t == TY_FLOAT ? "Float" : "Integer", ta);
+    op_assign_slot_end(captured, lval, b);
+    return 1;
+  }
   /* `n = n >> k` as the binary shift emits it: the count converted as it
      converts it (emit_int_expr), the old value rooted across it */
   if (bshift) {

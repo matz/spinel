@@ -89,6 +89,7 @@ static inline int sp_hash_should_shift(sp_int idx, sp_int j, sp_int nj) {
     return -1; \
   } \
   sp_bool T##_has_key(T *h, SP_HK_##KK##_TYPE k) { \
+    if (SP_UNLIKELY(!h)) sp_nil_recv("key?"); \
     return T##_slot(h, k) >= 0; \
   } \
   sp_int T##_length(T *h) { \

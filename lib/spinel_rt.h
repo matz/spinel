@@ -12848,6 +12848,7 @@ struct sp_Exception_s;
 static int sp_at_exit_run(int status);
 extern int (*sp_at_exit_run_fn)(int);   /* lib/sp_exc.c: the raise's way to the hooks */
 extern void (*sp_exit_check_ints_fn)(void);   /* lib/sp_exc.c: set by the scheduler */
+extern void (*sp_exc_kill_threads_fn)(void);   /* lib/sp_exc.c: set by the scheduler */
 extern int sp_at_exit_armed;            /* lib/sp_exc.c */
 void *sp_exc_ending_obj(const char *cls, const char *msg, void *obj, void *cause);   /* lib/sp_exc.c */
 void sp_fin_run_exit(void);   /* lib/sp_gc.c: finalizers still registered at exit */
@@ -13176,7 +13177,9 @@ SP_NORETURN SP_COLD static void sp_exit_raise(int status) {
     e->result = sp_box_int((sp_int)status);
     sp_raise_exc((volatile sp_Exception *)e);
   }
-  exit(sp_at_exit_run(status));
+  int st = sp_at_exit_run(status);
+  if (sp_exc_kill_threads_fn) sp_exc_kill_threads_fn();   /* their ensures run, as at any exit */
+  exit(st);
 }
 /* Kernel#abort: write the message to stderr, then raise a rescuable
    SystemExit with status 1 carrying that message (#3077). */
@@ -13188,7 +13191,9 @@ SP_NORETURN SP_COLD static void sp_abort_raise(const char *msg) {
     e->result = sp_box_int((sp_int)1);
     sp_raise_exc((volatile sp_Exception *)e);
   }
-  exit(sp_at_exit_run(1));
+  int st = sp_at_exit_run(1);
+  if (sp_exc_kill_threads_fn) sp_exc_kill_threads_fn();
+  exit(st);
 }
 /* The TypeError a raise makes when its operands are not an exception: it is
    not the exception the raise names, so an explicit `cause:` the raise

@@ -2450,6 +2450,19 @@ static void sp_sched_end_check(void) {
   sp_fiber_fire_inject_if_pending();
 }
 
+/* An exit or an uncaught raise ends the program from main without the exit
+   drain (lib/sp_exc.c): once the hooks have run, the threads still alive
+   are killed there too, so their ensure clauses run, as CRuby's do. Not
+   from a thread, nor where the scheduler holds its own lock. */
+extern void (*sp_exc_kill_threads_fn)(void);
+static void sched_exit_kill_all(void);
+static void sched_exit_kill_on_exit(void) {
+  if (g_current != &g_main_thread || g_sched_held) return;
+  SCHED_LOCK();
+  sched_exit_kill_all();
+  SCHED_UNLOCK();
+}
+
 void sp_sched_init(void) {
   /* Called from main() before any fiber/thread op. Adopt this OS thread (worker
      0) as the main green thread: its native stack is the per-worker root fiber. */
@@ -2464,6 +2477,7 @@ void sp_sched_init(void) {
   g_main_thread.retval = sp_box_nil();
   g_main_thread.name = sp_box_nil();
   g_current = &g_main_thread;
+  sp_exc_kill_threads_fn = sched_exit_kill_on_exit;
   g_prev_globals_hook = sp_gc_mark_globals_hook;
   sp_gc_mark_globals_hook = sp_sched_globals_mark;
 #ifdef SP_THREADS

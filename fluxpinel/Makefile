@@ -1,7 +1,6 @@
 # Fluxpinel: an interpreter on the spinel runtime.
 #
-#   make deps   fetch spinel at the commit in SPINEL_COMMIT into deps/spinel
-#               and build it, then make libs
+#   make deps   build the spinel of this repository, then make libs
 #   make libs   fetch the Ruby libraries of --irb at the versions of
 #               IRB_LIBS into deps/libs
 #   make gems   install the gems of the Gemfile, which the tests need,
@@ -52,47 +51,43 @@
 #   make optcarrot
 #               run optcarrot under CRuby and Fluxpinel and compare the
 #               checksums (OPTCARROT_FRAMES=n for a short run)
-#   make upgrade_spinel
-#               move the pin to the master of spinel, then build and run
-#               test, test-host and regress
-#   make check-spinel-master
-#               build and check Fluxpinel on the master of spinel in a
-#               clone of its own, the pin unmoved, and find the commit of
-#               spinel that breaks it (tools/spinel_master.rb)
 #
-# SPINEL points at a built spinel checkout, deps/spinel by default. Set it
-# on the command line or in config.mk (not tracked) to use another one,
-# e.g. `SPINEL = $(HOME)/src/spinel`. The checkout must be at the commit in
-# SPINEL_COMMIT; SPINEL_PIN=0 turns the check off, e.g. to run the oracle
-# on another spinel commit.
+# SPINEL points at a built spinel checkout: the repository that holds this
+# directory, by default. Set it in config.mk (not tracked) to use another
+# one, e.g. `SPINEL = $(HOME)/src/spinel`.
 
 -include config.mk
-DEPS_SPINEL = $(CURDIR)/deps/spinel
-SPINEL ?= $(DEPS_SPINEL)
-SPINEL_URL ?= https://github.com/matz/spinel.git
-SPINEL_COMMIT := $(shell cat SPINEL_COMMIT)
 # A source archive (make dist) has the file .fluxpinel-dist, which holds
-# the commit of its spinel source. A build there has no git and no CRuby:
-# it is a bootstrap build, it builds the spinel of deps/spinel first
-# (SPINEL_BUILT), and it reads the commit from the file.
+# the commit of its spinel source, and the source in deps/spinel. A build
+# there has no git and no CRuby: it is a bootstrap build, it builds the
+# spinel of deps/spinel first (SPINEL_BUILT), and it reads the commit from
+# the file.
 DIST_MARK := $(wildcard .fluxpinel-dist)
 ifneq ($(DIST_MARK),)
-SPINEL_PIN = 0
+SPINEL ?= $(CURDIR)/deps/spinel
 BOOTSTRAP ?= 1
 SPINEL_BUILT = $(SPINEL)/.fluxpinel-built
 else
+SPINEL ?= $(abspath $(CURDIR)/..)
 SPINEL_BUILT =
-endif
-SPINEL_PIN ?= 1
-ifeq ($(SPINEL_PIN),1)
-ifeq ($(filter deps gems clean upgrade_spinel,$(MAKECMDGOALS)),)
-SPINEL_HEAD := $(shell git -C $(SPINEL) rev-parse HEAD 2>/dev/null)
-ifneq ($(SPINEL_HEAD),$(SPINEL_COMMIT))
-$(error $(SPINEL) is at $(or $(SPINEL_HEAD),no commit), and SPINEL_COMMIT is $(SPINEL_COMMIT). \
-  $(if $(filter $(DEPS_SPINEL),$(SPINEL)),Run `make deps`,Check out SPINEL_COMMIT in $(SPINEL)), \
-  or pass SPINEL_PIN=0)
+ifeq ($(filter deps gems libs clean,$(MAKECMDGOALS)),)
+ifeq ($(wildcard $(SPINEL)/lib/libspinel_rt.a),)
+$(error The spinel of $(SPINEL) is not built. Run `make deps`)
 endif
 endif
+endif
+# The name of the source of spinel that this build reads: the tree of its
+# commit and its changes that are not committed, with the directory of
+# Fluxpinel left out. A source archive has the commit of its spinel. A rule
+# that reads the source of spinel as a whole has SPINEL_ID as a
+# prerequisite: a change of spinel makes its target again, and a change of
+# Fluxpinel alone does not.
+ifneq ($(DIST_MARK),)
+SPINEL_ID_NOW := $(shell cat .fluxpinel-dist)
+else
+SPINEL_ID_NOW := $(shell { git -C $(SPINEL) ls-tree HEAD | awk '$$4 != "$(notdir $(CURDIR))"'; \
+                   git -C $(SPINEL) diff HEAD -- . ':(exclude)$(notdir $(CURDIR))'; } 2>/dev/null | \
+                   git hash-object --stdin 2>/dev/null)
 endif
 CC ?= cc
 BUILD = build
@@ -293,9 +288,23 @@ all: $(BUILD)/fluxpinel $(NAMES) $(BUILD)/kit.conf
 # same Integer with and with no native part.
 XPIN_INT_OVERFLOW ?= PROMOTE
 KIT_OVERFLOW = $(shell echo $(XPIN_INT_OVERFLOW) | tr A-Z a-z)
-export FX_KIT_CFLAGS = $(subst -Isrc ,-I$(KIT)/src ,$(subst -I$(BUILD) ,-I$(KIT_GEN) ,$(subst $(SPINEL)/,$(KIT_SPINEL)/,$(BASE_CFLAGS)))) \
+# $(call to_kit,TEXT) is TEXT with each path of the spinel checkout as the
+# path of the kit, and KIT_SED is the same change for sed. When the
+# directory of Fluxpinel is in the spinel checkout, its paths start with
+# the path of spinel: FX_DIR_MARK stands for them during the change. In a
+# source archive the spinel checkout is in the directory of Fluxpinel, and
+# the change needs no mark.
+ifneq ($(filter $(SPINEL)/%,$(CURDIR)),)
+FX_DIR_MARK = @FLUXPINEL_DIR@/
+to_kit = $(subst $(FX_DIR_MARK),$(CURDIR)/,$(subst $(SPINEL)/,$(KIT_SPINEL)/,$(subst $(CURDIR)/,$(FX_DIR_MARK),$(1))))
+KIT_SED = -e 's|$(CURDIR)/|$(FX_DIR_MARK)|g' -e 's|$(SPINEL)/|$(KIT_SPINEL)/|g' -e 's|$(FX_DIR_MARK)|$(CURDIR)/|g'
+else
+to_kit = $(subst $(SPINEL)/,$(KIT_SPINEL)/,$(1))
+KIT_SED = -e 's|$(SPINEL)/|$(KIT_SPINEL)/|g'
+endif
+export FX_KIT_CFLAGS = $(subst -Isrc ,-I$(KIT)/src ,$(subst -I$(BUILD) ,-I$(KIT_GEN) ,$(call to_kit,$(BASE_CFLAGS)))) \
   -DSP_INT_OVERFLOW_MODE_$(XPIN_INT_OVERFLOW)
-export FX_KIT_LIBS = $(subst $(PRISM_LIB),$(KIT_GEN)/libprism.a,$(subst $(SPINEL)/,$(KIT_SPINEL)/,$(LIBS)))
+export FX_KIT_LIBS = $(subst $(PRISM_LIB),$(KIT_GEN)/libprism.a,$(call to_kit,$(LIBS)))
 $(BUILD)/kit.conf: FORCE
 	@mkdir -p $(BUILD)
 	@{ printf 'stamp=%s\n' '$(FX_VERSION) $(FX_SPINEL_REV)'; \
@@ -331,7 +340,13 @@ $(SPINEL_BUILT):
 	touch $@
 endif
 
-$(BUILD)/bop_gen: tools/bop_gen.c tools/bop_gen_decls.h $(SPINEL_TABLES) SPINEL_COMMIT | $(SPINEL_BUILT)
+# The file changes only when the name of the source of spinel changes.
+SPINEL_ID = $(BUILD)/spinel.id
+$(SPINEL_ID): FORCE
+	@mkdir -p $(BUILD)
+	@echo '$(SPINEL_ID_NOW)' | cmp -s - $@ || echo '$(SPINEL_ID_NOW)' > $@
+
+$(BUILD)/bop_gen: tools/bop_gen.c tools/bop_gen_decls.h $(SPINEL_TABLES) $(SPINEL_ID) | $(SPINEL_BUILT)
 	mkdir -p $(BUILD)
 	$(CC) -std=gnu11 -include stdarg.h -include builtin_names.h -include tools/bop_gen_decls.h \
 	  -I$(SPINEL)/src -o $@ $< \
@@ -451,13 +466,13 @@ $(BUILD)/embed.args: FORCE
 	@mkdir -p $(BUILD)
 	@echo '$(EMBED_EXTRA)' | cmp -s - $@ || echo '$(EMBED_EXTRA)' > $@
 
-$(BUILD)/embed.inc: tools/embed_gen.rb $(EMBED_SOURCES) SPINEL_COMMIT $(BUILD)/embed.args
+$(BUILD)/embed.inc: tools/embed_gen.rb $(EMBED_SOURCES) $(SPINEL_ID) $(BUILD)/embed.args
 	@mkdir -p $(BUILD)
 	$(RUBY) tools/embed_gen.rb $(EMBED_DIRS) $(if $(EMBED_EXTRA),--extra $(EMBED_EXTRA)) > $@.tmp && mv $@.tmp $@
 
 # Each source file of prism compiles to an object of its own name; the
 # names of src and src/util do not repeat.
-$(PRISM_LIB): SPINEL_COMMIT $(wildcard $(PRISM_DIR)/src/*.c $(PRISM_DIR)/src/util/*.c $(PRISM_DIR)/include/prism/*.h)
+$(PRISM_LIB): $(SPINEL_ID) $(wildcard $(PRISM_DIR)/src/*.c $(PRISM_DIR)/src/util/*.c $(PRISM_DIR)/include/prism/*.h)
 	rm -rf $(BUILD)/prism $@
 	mkdir -p $(BUILD)/prism
 	for f in $(PRISM_DIR)/src/*.c $(PRISM_DIR)/src/util/*.c; do \
@@ -489,7 +504,7 @@ test: $(BUILD)/fluxpinel $(NAMES) park-audit
 
 # Every call of a runtime function that parks the green thread gives up the
 # walker lock (FX_UNLOCKED). The audit reads the runtime for the functions
-# that park, so a pin move that adds one fails here.
+# that park, so a change of spinel that adds one fails here.
 park-audit: $(BUILD)/bop_gen_out.c
 	ruby tools/park_audit.rb $(SPINEL) src/*.c $(BUILD)/bop_gen_out.c
 
@@ -548,7 +563,7 @@ $(HOST)/embed_mode: FORCE
 # rule, so a removed file does not stop make.
 -include $(HOST)/kernel.d
 
-$(HOST)/kernel.c: $(KERNEL) kernel/fluxpinel.rb src/kernel_prelude.h SPINEL_COMMIT $(HOST)/kernel.args
+$(HOST)/kernel.c: $(KERNEL) kernel/fluxpinel.rb src/kernel_prelude.h $(SPINEL_ID) $(HOST)/kernel.args
 	mkdir -p $(HOST)
 	$(SPINEL)/spinel $(KERNEL) -c -o $@ --force --int-overflow $(KERNEL_OVERFLOW) $(KERNEL_FLAGS) \
 	  --ext-init fx_kernel_init $(if $(KERNEL_ENTRIES),--ext-entry $(KERNEL_ENTRIES)) \
@@ -700,7 +715,7 @@ gems:
 # did_you_mean at the versions of IRB_LIBS, from rubygems.org, and the Ruby
 # library of the prism of the spinel checkout (tools/fetch_libs.rb). A
 # library that is there at its version stays. Run it after a change of
-# IRB_LIBS, and after a move of the pin (upgrade_spinel runs it).
+# IRB_LIBS, and after a change of the prism of spinel.
 libs:
 	ruby tools/fetch_libs.rb IRB_LIBS $(IRB_LIBS_DIR) $(SPINEL) patches/prism_ffi.patch
 
@@ -749,7 +764,7 @@ install:
 	cp $(KIT_TOOLS) $(INSTALL_HOME)/kit/tools
 	cp kernel/fluxpinel.rb $(INSTALL_HOME)/kit/kernel
 	cp $(addprefix $(INSTALL_BUILD)/,$(KIT_GEN_FILES)) $(INSTALL_HOME)/kit/gen
-	$(if $(NATIVE_FLAGS),sed 's|$(SPINEL)/|$(KIT_SPINEL)/|g' $(INSTALL_BUILD)/native.flags > $(INSTALL_HOME)/kit/gen/native.flags)
+	$(if $(NATIVE_FLAGS),sed $(KIT_SED) $(INSTALL_BUILD)/native.flags > $(INSTALL_HOME)/kit/gen/native.flags)
 	cp $(INSTALL_BUILD)/kit.conf $(INSTALL_HOME)/kit/kit.conf
 	cp $(SPINEL)/bin/spinel $(SPINEL)/bin/spin $(INSTALL_HOME)/spinel/bin
 	cp -R $(SPINEL)/vendor/prism/include $(INSTALL_HOME)/spinel/vendor/prism/include
@@ -776,14 +791,15 @@ test-xpin: all
 #
 #   the tracked files of Fluxpinel
 #   pregen/           make pregen
-#   deps/spinel/      the source of spinel at the pin, with no test and no
+#   deps/spinel/      the source of spinel at its commit, with no test and no
 #                     benchmark directory, with vendor/prism and vendor/rbs
 #                     (the files that its make deps fetches) and the
 #                     header that its make writes with ruby
 #   deps/libs/        make libs
 #   .fluxpinel-dist   the commit of spinel
 #
-# The spinel checkout must have no change. Fluxpinel too: the archive
+# The spinel checkout must have no change outside the directory of
+# Fluxpinel. The directory of Fluxpinel too: the archive
 # takes the tracked files as the directory has them, so DIST_DIRTY=1 makes
 # an archive of work that is not committed (make test-dist).
 DIST_DIR = $(BUILD)/dist
@@ -791,9 +807,9 @@ DIST_NAME = fluxpinel-$(FX_VERSION)
 DIST_TREE = $(DIST_DIR)/$(DIST_NAME)
 DIST_DIRTY ?= 0
 dist: pregen libs
-	@test -z "$$(git -C $(SPINEL) status --porcelain)" || { \
+	@test -z "$$(git -C $(SPINEL) status --porcelain -- . ':(exclude)$(notdir $(CURDIR))')" || { \
 	  echo "make dist: $(SPINEL) has changes" >&2; exit 1; }
-	@test "$(DIST_DIRTY)" = 1 || test -z "$$(git status --porcelain)" || { \
+	@test "$(DIST_DIRTY)" = 1 || test -z "$$(git status --porcelain -- .)" || { \
 	  echo "make dist: the checkout has changes (DIST_DIRTY=1 takes them)" >&2; exit 1; }
 	rm -rf $(DIST_TREE) $(DIST_TREE).tar.gz
 	mkdir -p $(DIST_TREE)/deps/spinel/vendor
@@ -866,62 +882,15 @@ test-rbenv-archive:
 	ruby test/xpin.rb $(CURDIR)/$(RBENV_TEST)/prefix/bin $(CURDIR)/$(RBENV_TEST)/prefix $(CURDIR) $(SPINEL)
 endif
 
-# Fetches only the pinned commit, and builds spinel in place. A checkout
-# that SPINEL names elsewhere is yours: make deps does not touch it.
+# Builds the spinel of SPINEL in place, with a make of its own: the
+# variables of this make (BUILD, PREFIX) are not the ones of spinel.
 deps:
-ifneq ($(SPINEL),$(DEPS_SPINEL))
-	$(error make deps fetches into deps/spinel, and SPINEL is $(SPINEL))
-endif
-	if [ ! -d $(DEPS_SPINEL)/.git ]; then \
-	  git init -q $(DEPS_SPINEL) && git -C $(DEPS_SPINEL) remote add origin $(SPINEL_URL); fi
-	if [ "$$(git -C $(DEPS_SPINEL) rev-parse -q --verify HEAD)" != "$(SPINEL_COMMIT)" ]; then \
-	  git -C $(DEPS_SPINEL) fetch -q --depth 1 origin $(SPINEL_COMMIT) && \
-	  git -C $(DEPS_SPINEL) checkout -q --detach FETCH_HEAD; fi
-	$(MAKE) -C $(DEPS_SPINEL) deps
-	$(MAKE) -C $(DEPS_SPINEL)
-	$(MAKE) libs
-
-# Moves the pin to the master of spinel and checks Fluxpinel on it. It stops
-# when the checkout has changes. In a checkout of your own, it moves the
-# branch master forward and stops on any other branch. It does not commit:
-# run make agree, then commit SPINEL_COMMIT and tools/oracle_agree.txt.
-upgrade_spinel:
-	@if [ ! -d $(SPINEL)/.git ]; then \
-	  echo "upgrade_spinel: $(SPINEL) is not a git checkout" >&2; exit 1; fi
-	@if [ -n "$$(git -C $(SPINEL) status --porcelain)" ]; then \
-	  echo "upgrade_spinel: $(SPINEL) has changes" >&2; \
-	  git -C $(SPINEL) status --short >&2; exit 1; fi
-ifeq ($(SPINEL),$(DEPS_SPINEL))
-	git -C $(SPINEL) fetch -q --depth 1 $(SPINEL_URL) master
-	git -C $(SPINEL) checkout -q --detach FETCH_HEAD
-else
-	@if [ "$$(git -C $(SPINEL) symbolic-ref -q --short HEAD)" != master ]; then \
-	  echo "upgrade_spinel: $(SPINEL) is not on the branch master" >&2; exit 1; fi
-	git -C $(SPINEL) fetch -q $(SPINEL_URL) master
-	git -C $(SPINEL) merge -q --ff-only FETCH_HEAD
-endif
 	MAKEFLAGS= $(MAKE) -C $(SPINEL) deps
-	MAKEFLAGS= $(MAKE) -C $(SPINEL)
-	git -C $(SPINEL) rev-parse HEAD > SPINEL_COMMIT
-	@$(MAKE) libs && $(MAKE) all &&$(MAKE) test && $(MAKE) test-host && $(MAKE) regress || { \
-	  echo "upgrade_spinel: the check failed on $$(cat SPINEL_COMMIT)." \
-	    "The pin was $(SPINEL_COMMIT)." >&2; exit 1; }
-	@echo "upgrade_spinel: SPINEL_COMMIT is $$(cat SPINEL_COMMIT), from $(SPINEL_COMMIT)."
-	@echo "upgrade_spinel: run make agree before the commit."
-
-# Fluxpinel on the master of spinel, with the pin unmoved: a clone of spinel
-# of its own (SPINEL_MASTER_DIR), built at master, and make all, test,
-# test-host and regress on it under build/master. One line goes to
-# SPINEL_MASTER_REPORT; a failure is bisected to the commit of spinel that
-# brought it. Run it each night (cron) to know what a pin move will meet.
-SPINEL_MASTER_DIR ?= $(CURDIR)/deps/spinel-master
-SPINEL_MASTER_REPORT ?= $(BUILD)/master/report.md
-check-spinel-master:
-	ruby tools/spinel_master.rb check --dir $(SPINEL_MASTER_DIR) --url $(SPINEL_URL) \
-	  --report $(SPINEL_MASTER_REPORT) --jobs $$(nproc)
+	MAKEFLAGS= $(MAKE) -C $(SPINEL) -j$(SPINEL_JOBS)
+	$(MAKE) libs
 
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test park-audit host test-host test-embed test-valgrind oracle agree regress census why gem-oracle optcarrot deps gems libs install test-install test-xpin pregen test-bootstrap dist test-dist rbenv-def test-rbenv test-rbenv-archive upgrade_spinel \
-        check-spinel-master clean FORCE
+.PHONY: all test park-audit host test-host test-embed test-valgrind oracle agree regress census why gem-oracle optcarrot deps gems libs install test-install test-xpin pregen test-bootstrap dist test-dist rbenv-def test-rbenv test-rbenv-archive \
+        clean FORCE

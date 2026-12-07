@@ -1,7 +1,7 @@
 # engine_flags.rb -- print the C flags of the engine constants that
 # spinel gives a program: RUBY_VERSION, RUBY_RELEASE_DATE, RUBY_REVISION
 # and RUBY_COPYRIGHT. The values come from the spinel source, so that they
-# follow the pin.
+# follow spinel.
 #
 # Usage: ruby tools/engine_flags.rb SPINEL
 

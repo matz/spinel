@@ -1,7 +1,7 @@
 /* bop_gen.c -- generate Fluxpinel builtin wrappers from spinel's bop_rows[].
 
    This file includes src/builtin_ops.c, so it reads the static table and
-   ty_traits[] of the pinned spinel checkout directly. Build:
+   ty_traits[] of the spinel checkout directly. Build:
 
      cc -std=gnu11 -I$SPINEL/src -o bop_gen bop_gen.c \
         $SPINEL/src/types.c $SPINEL/src/builtin_names.c
@@ -307,7 +307,7 @@ int main(int argc, char **argv) {
         "  return sp_poly_arg_str_chk(v);\n"
         "}\n",
         out);
-  /* the TyKind numbers of the pinned spinel, for the argument kind masks */
+  /* the TyKind numbers of the spinel checkout, for the argument kind masks */
   static const struct { const char *name; TyKind kind; } kinds[] = {
     { "NIL", TY_NIL }, { "INT", TY_INT }, { "FLOAT", TY_FLOAT }, { "STRING", TY_STRING },
     { "SYMBOL", TY_SYMBOL }, { "BOOL", TY_BOOL }, { "POLY", TY_POLY },

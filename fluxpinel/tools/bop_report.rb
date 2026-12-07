@@ -18,7 +18,7 @@
 # The script requires no library: it also runs under a Fluxpinel with no
 # FFI, the first stage of a build with no CRuby.
 
-SPINEL = ENV.fetch("SPINEL", File.expand_path("../deps/spinel", __dir__))
+SPINEL = ENV.fetch("SPINEL", File.expand_path("../..", __dir__))
 TU_DIR = ENV.fetch("FX_TU_DIR", File.expand_path("../src", __dir__))
 RT_ARCHIVE = ENV.fetch("RT_ARCHIVE", "#{SPINEL}/lib/libspinel_rt.a")
 RT_CFLAGS = ENV.fetch("RT_CFLAGS", "").split

@@ -10201,13 +10201,13 @@ static int int_arms_clamp_pow(Compiler *c, int id, Buf *b, const NodeTable *nt, 
 }
 
 /* Integer#div / #modulo given an operand with no number in it (a String,
-   a Symbol, nil, a boolean, an Array, a Hash): CRuby's coerce failure, as
+   a Symbol, nil, a boolean, an Array, a Hash, a Class): CRuby's coerce failure, as
    the operators raise it (emit_int_operand_fail), over the receiver's text
    `r`. The arms handed such an operand to sp_idiv's or sp_imod's sp_int
    slot, which did not build. */
 static int int_divisor_coerce_fail(Compiler *c, const char *r, int arg, Buf *b) {
   TyKind at = repr_of(c, arg).as_ty;
-  if (!(at == TY_STRING || at == TY_NIL || at == TY_SYMBOL || at == TY_BOOL ||
+  if (!(at == TY_STRING || at == TY_NIL || at == TY_SYMBOL || at == TY_BOOL || at == TY_CLASS ||
         ty_is_array(at) || ty_is_hash(at))) return 0;
   int ta = ++g_tmp;
   buf_printf(b, "({ (void)(%s); sp_RbVal _t%d = ", r, ta); emit_boxed(c, arg, b);

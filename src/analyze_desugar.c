@@ -23723,6 +23723,17 @@ static int local_class_test(const Compiler *c, const NodeTable *nt, int pred, in
    and classes are left to the run-time test for it, because an object's
    class may be an Array's subclass. */
 static int settled_local_is_a(Compiler *c, TyKind t, const char *kn, int mod, int exact, int case_eq) {
+  /* a Class or Module value is no instance of a builtin value class (an
+     Integer, a Float, a String, a Symbol, an Array, a Hash, nil's class):
+     the arm of `other.is_a?(Integer)` a Class argument cannot take is
+     decided, so builtins/integer.rb's gcd does not type `other < 0` and
+     `-other` against a Class */
+  if (t == TY_CLASS) {
+    static const char *const value_classes[] = {"Integer", "Float", "String", "Symbol", "Array", "Hash",
+                                                "NilClass", "TrueClass", "FalseClass", "Range", "Rational", "Complex", NULL};
+    for (int i = 0; value_classes[i]; i++) if (sp_streq(kn, value_classes[i])) return 0;
+    return -1;
+  }
   /* an object of a class rooted in a builtin's storage (`class SubA <
      Array`, or a Hash, String or Time subclass) is an instance of that
      builtin and its modules: only the run-time test knows those */

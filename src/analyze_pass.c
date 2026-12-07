@@ -22090,7 +22090,7 @@ int desugar_dir_surface(Compiler *c) {
             /* a local is bound as well: a later argument may assign it */
             if (foreach_arg_inert(nt, v) && nt_kind(nt, v) != NK_LocalVariableReadNode) continue;
             if (hk >= 8) { bad = 1; break; }
-            char tnm[48]; snprintf(tnm, sizeof tnm, "__foreach_a%d_%d", hk++, id);
+            char tnm[128]; snprintf(tnm, sizeof tnm, "__foreach_a%d_%s", hk++, comp_node_tag(c, id));
             int w = nt_new_node(nt, "LocalVariableWriteNode");
             int rd = nt_new_node(nt, "LocalVariableReadNode");
             Scope *sc = comp_scope_of(c, id);

@@ -9916,8 +9916,8 @@ static int hash_merge_fold(Compiler *c, int id, int typed) {
   int seq[66], ns = 0;
   if (late) {
     for (int j = -1; j < an; j++) {
-      char tn[48];
-      snprintf(tn, sizeof tn, "__mrg%d_%d", id, j + 1);
+      char tn[128];
+      snprintf(tn, sizeof tn, "__mrg%s_%d", comp_node_tag(c, id), j + 1);
       int w = nt_new_node(nt, "LocalVariableWriteNode"), r = nt_new_node(nt, "LocalVariableReadNode");
       nt_node_set_str(nt, w, "name", tn); nt_node_set_int(nt, w, "depth", 0);
       nt_node_set_ref(nt, w, "value", j < 0 ? recv : av[j]);
@@ -10350,8 +10350,8 @@ static int minmax_n_branch(Compiler *c, LowerCtx *lc, int id, int recv, const ch
   if (rk == NK_ArrayNode) return -1;
   /* (any other receiver than a variable, self or a constant is read once, into a local of its own) */
   int held = !nt_is_lvar_or_ivar_read_kind(rk) && rk != NK_SelfNode && rk != NK_ConstantReadNode;
-  char hn[48];
-  snprintf(hn, sizeof hn, "__minmax_recv_%d", id);
+  char hn[128];
+  snprintf(hn, sizeof hn, "__minmax_recv_%s", comp_node_tag(c, id));
   int lowered = nt_clone_subtree(nt, id), kept = nt_clone_subtree(nt, id);
   nt_node_set_int(nt, kept, "minmax_kept", 1);
   if (held) {
@@ -10392,7 +10392,7 @@ static int minmax_n_branch(Compiler *c, LowerCtx *lc, int id, int recv, const ch
   comp_grow_node_arrays(c);
   return lowered;
 }
-static int tk_maybe_nil_block(NodeTable *nt, int id, int ba);
+static int tk_maybe_nil_block(Compiler *c, NodeTable *nt, int id, int ba);
 /* transform_keys(mapping) [no block]: key k maps to mapping[k] when
    present, else stays -- exactly `{ |k| mapping.fetch(k, k) }`. The
    mapping expression is re-evaluated per key, which is correct (and only
@@ -10461,7 +10461,7 @@ int lower_transform_keys_mapping(Compiler *c, int id, int late) {
         mnode = ast_paren(nt, ast_stmts(nt, &orn, 1));
       }
       int fetch = ast_call(nt, mnode, "fetch", fargs);
-      int vblk = !late && origblk >= 0 && nt_kind(nt, origblk) == NK_BlockArgumentNode ? tk_maybe_nil_block(nt, id, origblk) : -1;
+      int vblk = !late && origblk >= 0 && nt_kind(nt, origblk) == NK_BlockArgumentNode ? tk_maybe_nil_block(c, nt, id, origblk) : -1;
       if (vblk >= 0) origblk = vblk;
       if (origblk >= 0) nt_node_set_ref(nt, fetch, "block", origblk);
       int blkbody = ast_stmts(nt, &fetch, 1);
@@ -10490,7 +10490,7 @@ int lower_transform_keys_mapping(Compiler *c, int id, int late) {
    `{ |k| block_given? ? yield(k) : k }` where b is the enclosing method's
    own block (an inlined method has no value of it), else
    `{ |k| b ? b.call(k) : k }`; -1 for any other `&`. */
-static int tk_maybe_nil_block(NodeTable *nt, int id, int ba) {
+static int tk_maybe_nil_block(Compiler *c, NodeTable *nt, int id, int ba) {
   int ex = nt_ref(nt, ba, "expression");
   const char *en = ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode ? nt_str(nt, ex, "name") : NULL;
   if (!en) return -1;
@@ -10503,8 +10503,8 @@ static int tk_maybe_nil_block(NodeTable *nt, int id, int ba) {
   int bp = pn >= 0 ? nt_ref(nt, pn, "block") : -1;
   const char *bn = bp >= 0 ? nt_str(nt, bp, "name") : NULL;
   int own = bn && sp_streq(bn, en);
-  char pname[64];
-  snprintf(pname, sizeof pname, "__tk_m_%d", id);
+  char pname[128];
+  snprintf(pname, sizeof pname, "__tk_m_%s", comp_node_tag(c, id));
   int kp = nt_new_node(nt, "RequiredParameterNode");
   nt_node_set_str(nt, kp, "name", pname);
   int params = nt_new_node(nt, "ParametersNode");
@@ -10723,9 +10723,9 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
            once, into a local, and a nil one answers nil before the splat
            is read, as CRuby skips a skipped call's arguments.) */
         int sp = nt_arr(nt, margs, "arguments", &man)[0];
-        char kn[48], rn[48];
-        snprintf(kn, sizeof kn, "__minmax_n_%d", id);
-        snprintf(rn, sizeof rn, "__minmax_r_%d", id);
+        char kn[128], rn[128];
+        snprintf(kn, sizeof kn, "__minmax_n_%s", comp_node_tag(c, id));
+        snprintf(rn, sizeof rn, "__minmax_r_%s", comp_node_tag(c, id));
         int hold = ast_lvar_write(nt, kn, ast_array(nt, &sp, 1));
         /* (nil itself, by identity, asked of nil: a count object whose == or
            nil? answers true is a count) */
@@ -13108,8 +13108,8 @@ static int range_mod_block_split(Compiler *c, int id, int recv) {
   if (mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
       !nt_int(nt, c->scopes[mi].def_node, "node_bi", 0)) return 0;
   int base = nt->count;
-  char hn[48];
-  snprintf(hn, sizeof hn, "__rmod_recv_%d", id);
+  char hn[128];
+  snprintf(hn, sizeof hn, "__rmod_recv_%s", comp_node_tag(c, id));
   /* (the clones leave the receiver out: it runs once, into the local) */
   nt_node_set_ref(nt, id, "receiver", -1);
   int walk = nt_clone_subtree(nt, id), kept = nt_clone_subtree(nt, id);
@@ -14687,8 +14687,8 @@ static int desugar_builtin_new_init_args(Compiler *c) {
     int sk = bni_unknown_keys(c, id, fl.rmi);
     int late = form == BNF_RAISE || fl.rlate;
     if (sk >= 0 && !late) {
-      char xn[32];
-      snprintf(xn, sizeof xn, "__bnu%d", id);
+      char xn[128];
+      snprintf(xn, sizeof xn, "__bnu%s", comp_node_tag(c, id));
       pre = sp_xrealloc(pre, sizeof(int) * (size_t)(np + 2));
       pre[np++] = kwb_lv(nt, comp_scope_of(c, id), xn, sk);
       pre[np++] = kwb_reject(nt, comp_scope_of(c, id), xn);
@@ -14708,8 +14708,8 @@ static int desugar_builtin_new_init_args(Compiler *c) {
         if (fl.n || fl.nk || sk >= 0) pre[i] = nt_clone_subtree(nt, pre[i]);
         else if (nt_kind(nt, pre[i]) == NK_LocalVariableWriteNode) pre[i] = nt_clone_subtree(nt, nt_ref(nt, pre[i], "value"));
       if (sk >= 0 && late) {
-        char xn[32];
-        snprintf(xn, sizeof xn, "__bnu%d", id);
+        char xn[128];
+        snprintf(xn, sizeof xn, "__bnu%s", comp_node_tag(c, id));
         pre[np++] = kwb_lv(nt, comp_scope_of(c, id), xn, sk);
         pre[np++] = kwb_reject(nt, comp_scope_of(c, id), xn);
       }
@@ -42372,7 +42372,7 @@ static int rewrite_time_maker_class_value(Compiler *c) {
        local each arm reads: the arms test and use it more than once */
     int hoist = -1;
     if (rk == NK_CallNode) {
-      char tname[48]; snprintf(tname, sizeof tname, "__tmcv_%d", id);
+      char tname[128]; snprintf(tname, sizeof tname, "__tmcv_%s", comp_node_tag(c, id));
       hoist = tmcv_node(c, "LocalVariableWriteNode", id);
       int rd = tmcv_node(c, "LocalVariableReadNode", id);
       if (hoist < 0 || rd < 0) continue;

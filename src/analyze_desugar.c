@@ -3619,11 +3619,11 @@ static int fpi_rewrite_init(NodeTable *nt, int def) {
   return 1;
 }
 /* `Fiber.new(args) { }` -> (t = Fiber.new { }; t.__spinel_init(args); t) */
-static void fpi_rewrite_new(NodeTable *nt, int id) {
+static void fpi_rewrite_new(Compiler *c, NodeTable *nt, int id) {
   long long line = nt_int(nt, id, "node_line", 0);
   int file = nt_int(nt, id, "node_file", 0);
   int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), args = nt_ref(nt, id, "arguments");
-  char tmp[48]; snprintf(tmp, sizeof tmp, "__fib_init_%d", id);
+  char tmp[128]; snprintf(tmp, sizeof tmp, "__fib_init_%s", comp_node_tag(c, id));
   int mk = nt_new_node(nt, "CallNode"), wr = nt_new_node(nt, "LocalVariableWriteNode");
   int r1 = nt_new_node(nt, "LocalVariableReadNode"), ic = nt_new_node(nt, "CallNode");
   int r2 = nt_new_node(nt, "LocalVariableReadNode"), st = nt_new_node(nt, "StatementsNode");
@@ -3706,7 +3706,7 @@ int desugar_fiber_prepended_init(Compiler *c) {
     NodeKind rk = nt_kind(nt, recv);
     if (!(rk == NK_ConstantReadNode || (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)) ||
         !sp_streq(nt_str(nt, recv, "name"), "Fiber")) continue;
-    fpi_rewrite_new(nt, id);
+    fpi_rewrite_new(c, nt, id);
   }
   comp_grow_node_arrays(c);
   return 1;
@@ -5558,7 +5558,7 @@ int desugar_mutator_receiver_value(Compiler *c) {
       int pred = orl, re;
       if (nt_is_lvar_or_ivar_read_kind(lk)) re = nt_clone_subtree(nt, orl);
       else {
-        char tname[48]; snprintf(tname, sizeof tname, "__mrv_%d", id);
+        char tname[128]; snprintf(tname, sizeof tname, "__mrv_%s", comp_node_tag(c, id));
         pred = nt_new_node(nt, "LocalVariableWriteNode");
         re = nt_new_node(nt, "LocalVariableReadNode");
         nt_node_set_str(nt, pred, "name", tname); nt_node_set_int(nt, pred, "depth", 0);
@@ -14633,7 +14633,7 @@ static int unpack_block_test(Compiler *c, int id, int blk, int *pred) {
     nt_node_set_ref(nt, blk, "expression", re);
     return 1;
   }
-  char tname[48]; snprintf(tname, sizeof tname, "__unpack_blk_%d", id);
+  char tname[128]; snprintf(tname, sizeof tname, "__unpack_blk_%s", comp_node_tag(c, id));
   int w = nt_new_node(nt, "LocalVariableWriteNode"), re = nt_new_node(nt, "LocalVariableReadNode");
   if (w < 0 || re < 0) return 0;
   nt_node_set_str(nt, w, "name", tname); nt_node_set_int(nt, w, "depth", 0);
@@ -14693,7 +14693,7 @@ static int unpack_hoist(Compiler *c, int id, int v, int k, int *pre, int *npre) 
   NodeTable *nt = (NodeTable *)c->nt;
   if (v < 0 || unpack_literal(nt, v, 0)) return v;
   if (*npre >= 64) return -1;
-  char tname[48]; snprintf(tname, sizeof tname, "__unpack_%d_%d", id, k);
+  char tname[128]; snprintf(tname, sizeof tname, "__unpack_%s_%d", comp_node_tag(c, id), k);
   int w = nt_new_node(nt, "LocalVariableWriteNode"), re = nt_new_node(nt, "LocalVariableReadNode");
   if (w < 0 || re < 0) return -1;
   nt_node_set_str(nt, w, "name", tname); nt_node_set_int(nt, w, "depth", 0);
@@ -16027,7 +16027,7 @@ static void exc_ctor_branch_boxed(Compiler *c, int id, int recv, const PolyCand 
     t2 = nt_clone_subtree(nt, recv);
   }
   else {
-    char tname[48]; snprintf(tname, sizeof tname, "__exc_%d", id);
+    char tname[128]; snprintf(tname, sizeof tname, "__exc_%s", comp_node_tag(c, id));
     test = fwd_new_node_like(nt, id, "LocalVariableWriteNode");
     t1 = fwd_new_node_like(nt, id, "LocalVariableReadNode");
     t2 = fwd_new_node_like(nt, id, "LocalVariableReadNode");
@@ -16356,7 +16356,7 @@ static int raise_value_own_exception(Compiler *c, int id, int npos) {
   int recv = av[0];
   NodeKind rk = nt_kind(nt, recv);
   int hold = !nt_is_lvar_or_ivar_read_kind(rk);
-  char tname[48]; snprintf(tname, sizeof tname, "__rxk_%d", id);
+  char tname[128]; snprintf(tname, sizeof tname, "__rxk_%s", comp_node_tag(c, id));
   /* the raise as written moves to a node of its own, the conditional
      takes `id`'s number */
   int kept = nt_new_node(nt, "CallNode");
@@ -35310,7 +35310,7 @@ int desugar_user_send_others(Compiler *c) {
     if (k0 == NK_ForwardingArgumentsNode || k0 == NK_KeywordHashNode || k0 == NK_BlockArgumentNode) continue;
     int p = parent[id];
     if (p < 0) continue;
-    char tn[32]; snprintf(tn, sizeof tn, "__us_r%d", id);
+    char tn[128]; snprintf(tn, sizeof tn, "__us_r%s", comp_node_tag(c, id));
     /* (a receiver that names a class is read again in each place, so the
        arms still see what it is: `self.class.send(n)` answers that class's
        methods, desugar_dynamic_send) */
@@ -35333,7 +35333,7 @@ int desugar_user_send_others(Compiler *c) {
     /* the name too, read once: the two calls take it as the same local, as
        a written split does (an `||` read in each arm handed the user
        method's String parameter the expression's handle) */
-    char nn[32]; snprintf(nn, sizeof nn, "__us_n%d", id);
+    char nn[128]; snprintf(nn, sizeof nn, "__us_n%s", comp_node_tag(c, id));
     int wn = -1;
     if (!splat) {
     wn = fwd_new_node_like(nt, id, "LocalVariableWriteNode");
@@ -35934,11 +35934,11 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
   /* (a private or protected def under a run-time condition: reflection answers as if it ran, so the plain message) */
   if (recv_nm && elab_hidden_may_not_run(c, s->class_id)) recv_nm = NULL;
   int body = s->body, entry = -1;
-  char entry_nm[32] = "";
+  char entry_nm[128] = "";
   if (recv_nm && subtree_writes_var(c, body, recv_nm, VW_LOCAL)) {
     int bn = 0; const int *bs = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
     if (bn > 0 && bn < 4096) {
-      snprintf(entry_nm, sizeof entry_nm, "__mms_n%d", def);
+      snprintf(entry_nm, sizeof entry_nm, "__mms_n%s", comp_node_tag(c, def));
       scope_local_intern(s, entry_nm);
       entry = fwd_new_node_like(nt, bs[0], "LocalVariableWriteNode");
       nt_node_set_str(nt, entry, "name", entry_nm);
@@ -36452,8 +36452,8 @@ static void mm_hold_written_value(Compiler *c, NodeTable *nt, int id, int a, int
   int an = 0; const int *av0 = nt_arr(nt, a, "arguments", &an);
   int *av = sp_xmalloc(sizeof(int) * (size_t)an);
   memcpy(av, av0, sizeof(int) * (size_t)an);
-  char vh[32];
-  snprintf(vh, sizeof vh, "__mm_v%d", id);
+  char vh[128];
+  snprintf(vh, sizeof vh, "__mm_v%s", comp_node_tag(c, id));
   scope_local_intern(comp_scope_of(c, id), vh);
   int vw = fwd_new_node_like(nt, id, "LocalVariableWriteNode");
   nt_node_set_str(nt, vw, "name", vh);
@@ -37545,10 +37545,10 @@ int desugar_missing_method_calls(Compiler *c) {
       if (npre < 0) { free(pre); continue; }
       reread = 0;
     }
-    char held[32];
+    char held[128];
     int hold = -1;
     if (!reread) {
-      snprintf(held, sizeof held, "__mm_r%d", id);
+      snprintf(held, sizeof held, "__mm_r%s", comp_node_tag(c, id));
       scope_local_intern(sc, held);
       hold = fwd_new_node_like(nt, id, "LocalVariableWriteNode");
       nt_node_set_str(nt, hold, "name", held);

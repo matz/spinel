@@ -113,12 +113,13 @@ static int sp_rich_error_compare(const void *a, const void *b) {
   return 0;
 }
 
-/* Is errs[i] the same message at the same location as one of the errors
-   before it at its line and column (the sorted list keeps them together)? */
-static bool sp_rich_error_repeats(const sp_rich_error_t *errs, size_t i) {
-  const pm_diagnostic_t *d = errs[i].diagnostic;
-  for (size_t j = i; j-- > 0; ) {
-    if (errs[j].line != errs[i].line || errs[j].column_start != errs[i].column_start) break;
+/* Is `cur` the same message at the same location as one of the already-kept
+   errors in errs[0..nshown) at its line and column? */
+static bool sp_rich_error_repeats(const sp_rich_error_t *errs, size_t nshown,
+                                  const sp_rich_error_t *cur) {
+  const pm_diagnostic_t *d = cur->diagnostic;
+  for (size_t j = nshown; j-- > 0; ) {
+    if (errs[j].line != cur->line || errs[j].column_start != cur->column_start) break;
     const pm_diagnostic_t *e = errs[j].diagnostic;
     if (e->location.start == d->location.start && e->location.end == d->location.end &&
         e->message && d->message && strcmp(e->message, d->message) == 0)
@@ -515,7 +516,7 @@ pm_error_level_t sp_errors_format_path(const pm_parser_t *parser,
   /* the same message at the same location once */
   size_t nshown = 0;
   for (size_t i = 0; i < nsyntax; i++) {
-    if (sp_rich_error_repeats(errs, i)) continue;
+    if (sp_rich_error_repeats(errs, nshown, &errs[i])) continue;
     errs[nshown++] = errs[i];
   }
   nsyntax = nshown;

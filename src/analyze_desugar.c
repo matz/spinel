@@ -17778,6 +17778,14 @@ int desugar_value_callable_forwards(Compiler *c) {
     int proc_clone = anon ? -1 : nt_clone_subtree(nt, ex);  /* re-read the proc per element */
     if (!anon && proc_clone < 0) continue;
 
+    /* The method's own block forwarded to select, filter, reject or to_h
+       of a receiver not known to be a Hash: an Array's yields one value, a
+       Hash's two, and the receiver typed an Array here may yet be a Hash
+       (a parameter another call widens), or be one at run time (a boxed
+       receiver). The forward hands on what was yielded, as many as there
+       were: `{ |*r| yield *r }`. */
+    int rest_fwd = anon && hash_two_value_iter(name) && (ty_is_array(rt) || rt == TY_POLY) && !wrap_pair;
+    if (rest_fwd) arity = 0;
     int reqs[4], reads[4];
     char pn[64];
     int alloc_ok = 1;
@@ -17792,6 +17800,17 @@ int desugar_value_callable_forwards(Compiler *c) {
     if (!alloc_ok) continue;  /* node-table OOM: leave the call in its &-form */
     int params = nt_new_node(nt, "ParametersNode");
     nt_node_set_arr(nt, params, "requireds", reqs, arity);
+    if (rest_fwd) {
+      snprintf(pn, sizeof pn, "__fwd_%s_r", comp_node_tag(c, id));
+      int rp = nt_new_node(nt, "RestParameterNode"), rr = nt_new_node(nt, "LocalVariableReadNode"),
+          sp = nt_new_node(nt, "SplatNode");
+      if (rp < 0 || rr < 0 || sp < 0) continue;
+      nt_node_set_str(nt, rp, "name", pn);
+      nt_node_set_str(nt, rr, "name", pn);
+      nt_node_set_ref(nt, sp, "expression", rr);
+      nt_node_set_ref(nt, params, "rest", rp);
+      reads[0] = sp;
+    }
     int bparams = nt_new_node(nt, "BlockParametersNode");
     nt_node_set_ref(nt, bparams, "parameters", params);
 
@@ -17800,7 +17819,7 @@ int desugar_value_callable_forwards(Compiler *c) {
       int pairarr = ast_array(nt, reads, 2);
       nt_node_set_arr(nt, callargs, "arguments", &pairarr, 1);
     }
-    else nt_node_set_arr(nt, callargs, "arguments", reads, arity);
+    else nt_node_set_arr(nt, callargs, "arguments", reads, rest_fwd ? 1 : arity);
     int callnode;
     if (anon) {
       callnode = nt_new_node(nt, "YieldNode");
@@ -17862,6 +17881,12 @@ int desugar_value_callable_forwards(Compiler *c) {
       LocalVar *lv = scope_local_intern(bs, pn);
       lv->is_block_param = 1;
       lv_set_type(lv, pty[k]);
+    }
+    if (rest_fwd) {
+      snprintf(pn, sizeof pn, "__fwd_%s_r", comp_node_tag(c, id));
+      LocalVar *lv = scope_local_intern(bs, pn);
+      lv->is_block_param = 1;
+      lv_set_type(lv, TY_POLY_ARRAY);
     }
     if (anon) fwd_drop_spent_anon_block_param(c, id, n0);
     /* the method's own block may be absent where it is called: a String

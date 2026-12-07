@@ -20492,7 +20492,7 @@ void emit_array_splice(Compiler *c, int id, int recv, TyKind rt,
     /* _vN is the plain element: sp_poly_elem_i / _f answer the oint, the
        _v forms unwrap it (nil's TypeError) */
     const char *conv = elem == TY_INT   ? "sp_poly_elem_i_v"
-                     : elem == TY_STRING ? "sp_poly_elem_s"
+                     : elem == TY_STRING ? "sp_poly_elem_e"
                      :                     "sp_poly_elem_f_v";
     buf_printf(b, "sp_RbVal _t%d = ", ts); emit_boxed(c, rhs_node, b);
     /* root the boxed RHS: when it holds a same-kind array, _src aliases into
@@ -20532,9 +20532,6 @@ void emit_array_splice(Compiler *c, int id, int recv, TyKind rt,
                     " else { _v%d = _o%d.v; _src%d = &_v%d; _srcn%d = 1; } } ",
                  oint_ctype(elem), ta, elem == TY_INT ? "sp_poly_elem_i" : "sp_poly_elem_f", ts, ta, ta, k, k, ta, ta, ta,
                  ta, ta, ta, ta, ta);
-    else if (one_e)
-      buf_printf(b, "else { _v%d = sp_strface_h_bytes(%s(_t%d)); _src%d = &_v%d; _srcn%d = 1; } ",
-                 ta, conv, ts, ta, ta, ta);
     else
       buf_printf(b, "else { _v%d = %s(_t%d); _src%d = &_v%d; _srcn%d = 1; } ",
                  ta, conv, ts, ta, ta, ta);

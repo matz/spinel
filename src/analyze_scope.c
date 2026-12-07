@@ -751,7 +751,7 @@ static TyKind dm_lit_type(Compiler *c, int lit) {
   NodeKind k = nt_kind(c->nt, lit);
   if (!ty) return TY_UNKNOWN;
   if (k == NK_IntegerNode) return TY_INT;
-  if (k == NK_StringNode)  return TY_STRING;
+  if (k == NK_StringNode)  return nt_int(c->nt, lit, "fzl", 0) ? TY_STRING : TY_UNKNOWN;
   if (k == NK_SymbolNode)  return TY_SYMBOL;
   return TY_UNKNOWN;
 }
@@ -791,7 +791,8 @@ static int dm_params_bind(const NodeTable *nt, int node, const char *nm) {
 static int dm_writes_var(const NodeTable *nt, int node, const char *nm) {
   if (node < 0 || !nm) return 0;
   NodeKind k = nt_kind(nt, node);
-  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
+  if (k == NK_SingletonClassNode) return dm_writes_var(nt, nt_ref(nt, node, "expression"), nm);
   if (nt_is_block_kind(k) && dm_params_bind(nt, nt_ref(nt, node, "parameters"), nm)) return 0;
   if (nt_is_lvar_write_kind(k)) {
     const char *wn = nt_str(nt, node, "name");
@@ -809,7 +810,18 @@ static int dm_writes_var(const NodeTable *nt, int node, const char *nm) {
 static void dm_subst_var(NodeTable *nt, int node, const char *nm, int lit) {
   if (node < 0 || !nm || lit < 0) return;
   NodeKind k = nt_kind(nt, node);
-  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return;
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return;
+  if (k == NK_SingletonClassNode) {
+    int expr = nt_ref(nt, node, "expression");
+    if (expr >= 0) {
+      if (nt_kind(nt, expr) == NK_LocalVariableReadNode) {
+        const char *rn = nt_str(nt, expr, "name");
+        if (rn && sp_streq(rn, nm)) { nt_replace_child(nt, node, expr, nt_clone_subtree(nt, lit)); return; }
+      }
+      dm_subst_var(nt, expr, nm, lit);
+    }
+    return;
+  }
   if (nt_is_block_kind(k) && dm_params_bind(nt, nt_ref(nt, node, "parameters"), nm)) return;
   int nr = nt_num_refs(nt, node);
   for (int j = 0; j < nr; j++) {

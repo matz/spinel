@@ -758,17 +758,21 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     /* NULL in a String slot is nil, including nil <=> nil == 0. */
     if (lrt == TY_STRING && (lat == TY_STRING || lat == TY_NIL) &&
         !(nt_kind(nt, recv) == NK_StringNode && nt_kind(nt, argv[0]) == NK_StringNode)) {
-      int tr = ++g_tmp, ta = ++g_tmp;
+      int tr = ++g_tmp, ta = ++g_tmp, trb = ++g_tmp;
       int boxed = repr_of(c, id).kind == RK_BOXED;
       if (boxed) buf_puts(b, "sp_box_oint("); else oint_unwrap_open(c, id, TY_INT, b);
-      /* (both operands are coerced to bytes) */
-      buf_printf(b, "({ const char *_t%d = (", tr); emit_coerce_bytes(c, recv, TY_STRING, CO_HOLD, "a comparison operand", b);
+      /* Hold the receiver as a String handle across RHS evaluation so a
+         reallocating mutation on the same String in RHS (e.g.
+         `s <=> (s << ("z" * 40); s)`) is observed when reading bytes. */
+      buf_printf(b, "({ sp_String *_t%d = (", tr); emit_coerce(c, recv, TY_STRING, CO_HOLD, "a comparison operand", b);
       buf_puts(b, "); ");
       if (operand_may_allocate(c, argv[0])) buf_printf(b, "SP_GC_ROOT(_t%d); ", tr);
       buf_printf(b, "const char *_t%d = (", ta);
       emit_coerce_bytes(c, argv[0], TY_STRING, CO_HOLD, "a comparison operand", b);
-      buf_printf(b, "); !_t%d || !_t%d ? ((const void *)_t%d == (const void *)_t%d ? sp_oint_of(0) : sp_oint_nil())"
-                    " : sp_oint_of((sp_int)sp_str_cmp_bytes(_t%d, _t%d)); })", tr, ta, tr, ta, tr, ta);
+      buf_printf(b, "); const char *_t%d = _t%d ? sp_strbuf_read(_t%d) : NULL; "
+                    "!_t%d || !_t%d ? ((const void *)_t%d == (const void *)_t%d ? sp_oint_of(0) : sp_oint_nil())"
+                    " : sp_oint_of((sp_int)sp_str_cmp_bytes(_t%d, _t%d)); })",
+                 trb, tr, tr, trb, ta, trb, ta, trb, ta);
       if (boxed) buf_puts(b, ")"); else oint_unwrap_close(c, id, b);
       return 1;
     }

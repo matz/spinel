@@ -276,6 +276,14 @@ end
 
 p ReplaceReassign.new.run_replace
 p ReplaceReassign.new.run_prepend
+rr_rep = ReplaceReassign.new
+rr_rep_orig = rr_rep.s
+rr_rep.run_replace
+p [rr_rep_orig, rr_rep.s]
+rr_pre = ReplaceReassign.new
+rr_pre_orig = rr_pre.s
+rr_pre.run_prepend
+p [rr_pre_orig, rr_pre.s]
 
 # 13. Multiple assignment from a typed Array[String] into String constants.
 masgn_strs = [+"const_a", +"const_b"]
@@ -377,6 +385,20 @@ gs = "aba".dup
 p((gs || "x").gsub!(/a/) { gs.length; "z" })
 p gs
 
+# 19. Boxed String spliced or filled into a String Array preserves String identity.
+sp_arr = [+"old"]
+sp_s = +"keep"
+sp_box = [sp_s, 1]
+sp_arr[0, 1] = sp_box[0]
+sp_s << "!"
+sp_fill_arr = [+"old2"]
+sp_s2 = +"fill"
+sp_box2 = [sp_s2, 2]
+sp_fill_arr.fill(sp_box2[0], 0, 1)
+sp_s2 << "?"
+p [sp_arr[0], sp_s, sp_arr[0].equal?(sp_s),
+   sp_fill_arr[0], sp_s2, sp_fill_arr[0].equal?(sp_s2)]
+
 # 20. Internal-goto expansions (rescue/retry, loop break, pattern match) before
 # a diverging unresolved call still count as diverging in typed slots/ternaries.
 def diverge_after_retry_ter(ok, u)
@@ -440,4 +462,111 @@ begin
 rescue RuntimeError => e
   p e.message
 end
+
+# 22. Unrolled define_method with class << x: body opens a new scope while
+# singleton-class expression stays in the enclosing scope.
+class DmScTarget
+  def tag; :base; end
+end
+
+class DmScHost
+  %w[a b].each do |n|
+    define_method("def_sclass_#{n}") do
+      [defined?(class << n; end), defined?(class << n.upcase; end), n]
+    end
+  end
+
+  [1, 2].each do |n|
+    define_method("sclass_body_#{n}") do
+      class << self
+        n = 99
+        p n
+      end
+      n
+    end
+  end
+
+  [1, 2].each do |n|
+    define_method("sclass_local_#{n}") do
+      x = DmScTarget.new
+      class << x
+        def tag; :sing; end
+      end
+      [x.tag, n]
+    end
+  end
+end
+
+dm_sc = DmScHost.new
+p [dm_sc.def_sclass_a, dm_sc.def_sclass_b]
+p [dm_sc.sclass_body_1, dm_sc.sclass_body_2]
+p [dm_sc.sclass_local_1, dm_sc.sclass_local_2]
+
+# 23. String <=> holds receiver handle across RHS mutation that grows buffer
+# and even when RHS rebinds the receiver local.
+cmp_s = +"a"
+p(cmp_s <=> (cmp_s << ("z" * 40); cmp_s))
+cmp_s2 = +"a"
+p(cmp_s2 <=> (cmp_s2 << ("z" * 40); cmp_s2 = +"a"; "az"))
+cmp_nil = nil
+p [cmp_nil <=> "a", "a" <=> cmp_nil, cmp_nil <=> cmp_nil]
+
+# 24. String attr/cvar/gvar/const assignments from boxed String/nil keep
+# handle identity and nil, and storing a boxed non-String never calls #to_str.
+class ToStrSpy
+  attr_reader :calls
+  def initialize
+    @calls = 0
+  end
+  def to_str
+    @calls += 1
+    +"from_spy"
+  end
+end
+
+class SlotAssignBox
+  attr_accessor :tag
+  @@cv = +"init_cv"
+  def initialize
+    @tag = +"init_iv"
+  end
+  def self.set_cv(xs)
+    @@cv = xs[0]
+    @@cv
+  end
+end
+
+$str_slot_gv = +"init_gv"
+def set_str_slot_gv(xs)
+  $str_slot_gv = xs[0]
+  $str_slot_gv
+end
+
+sb = SlotAssignBox.new
+s_attr = +"attr_v"
+sb.tag = [s_attr, 1][0]
+s_attr << "!"
+s_cv = +"cv_v"
+cv_r = SlotAssignBox.set_cv([s_cv, 1])
+s_cv << "!"
+s_gv = +"gv_v"
+gv_r = set_str_slot_gv([s_gv, 1])
+s_gv << "!"
+s_const = +"const_v"
+SLOT_ASSIGN_CONST = [s_const, 1][0]
+s_const << "!"
+p [sb.tag, sb.tag.equal?(s_attr), cv_r, cv_r.equal?(s_cv), gv_r, gv_r.equal?(s_gv),
+   SLOT_ASSIGN_CONST, SLOT_ASSIGN_CONST.equal?(s_const)]
+sb.tag = [nil, 1][0]
+p [sb.tag, SlotAssignBox.set_cv([nil, 1]), set_str_slot_gv([nil, 1])]
+
+spy = ToStrSpy.new
+spy_arr = [spy, 1]
+sb.tag = spy_arr[0]
+cv_spy = SlotAssignBox.set_cv(spy_arr)
+gv_spy = set_str_slot_gv(spy_arr)
+SLOT_ASSIGN_SPY_CONST = spy_arr[0]
+p [sb.tag.equal?(spy), cv_spy.equal?(spy), gv_spy.equal?(spy), SLOT_ASSIGN_SPY_CONST.equal?(spy), spy.calls]
+
+
 

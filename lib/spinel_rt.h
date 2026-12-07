@@ -764,8 +764,13 @@ static void sp_gc_pool_relink(sp_gc_hdr *h) {
 /* Per-class free-list pool boilerplate. SP_POOL_DEFINE(CLS) goes at
    file scope, near the class _new function. SP_POOL_NEW(CLS, scan)
    replaces the body of an `sp_gc_alloc(sizeof(sp_CLS), NULL, scan)`
-   call, popping from the per-class free-list if non-empty. */
+   call, popping from the per-class free-list if non-empty.
+   SP_POOL_DEFAULT_MAX caps each class's list; what a sweep frees past it
+   goes back to the allocator. A build that cannot spare the memory (every
+   object a malloc, a small heap) sets it lower. */
+#ifndef SP_POOL_DEFAULT_MAX
 #define SP_POOL_DEFAULT_MAX 1048576L
+#endif
 /* Pool concurrency (threaded build). The free lists stay SHARED across
    workers. Pushes (recycle) happen only during the stop-the-world sweep,
    where every mutator is parked -- but the sweep itself is PARALLEL
@@ -13610,7 +13615,9 @@ static void sp_throw(const char *tag, int kind, sp_RbVal val) {
    ~200 bytes) shifts every hot TLS variable's layout and cost optcarrot
    ~8% fps in a program that never breaks from a block. TLS holds only
    the pointers, so break-free programs pay nothing. */
+#ifndef SP_BRK_STACK_MAX
 #define SP_BRK_STACK_MAX 1024
+#endif
 extern SP_TLS jmp_buf *sp_brk_stack;              /* lazily allocated */
 extern SP_TLS sp_RbVal *sp_brk_val;
 extern SP_TLS sp_int *sp_brk_serial;
@@ -14269,7 +14276,9 @@ sp_IntArray *sp_file_binread_bytes(const char *path);
    here and drops it, so between `at_exit { }` and the hook actually
    running this array is the only reference to the Proc and to the
    environment it captured. */
+#ifndef SP_AT_EXIT_MAX
 #define SP_AT_EXIT_MAX 256
+#endif
 struct sp_Proc;
 static struct sp_Proc *sp_at_exit_hooks[SP_AT_EXIT_MAX];
 static sp_int sp_at_exit_count = 0;

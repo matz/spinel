@@ -28842,11 +28842,19 @@ static void bi_wix_collect(const NodeTable *nt, int id, int root) {
   int _ch;
   for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) bi_wix_collect(nt, _ch, root);
 }
+/* AST root for scope `s`: its def node for methods, its top-level
+   StatementsNode (`s->body`) for required files' top-level scopes, or the
+   entry root otherwise. */
+static int bi_scope_root(const NodeTable *nt, const Scope *s) {
+  if (s && s->def_node >= 0) return s->def_node;
+  if (s && s->body >= 0) return s->body;
+  return nt->root_id;
+}
 /* scope s's writes (and those of its blocks) of any local, *n of them */
 static const int *bi_scope_writes(Compiler *c, Scope *s, int *n) {
   const NodeTable *nt = c->nt;
   *n = 0;
-  int root = s && s->def_node >= 0 ? s->def_node : nt->root_id;
+  int root = bi_scope_root(nt, s);
   if (root < 0 || root >= nt->count) return NULL;
   if (bi_wix.nt != nt || bi_wix.version != nt->version || bi_wix.count != nt->count) {
     bi_wix.start = realloc(bi_wix.start, (size_t)nt->count * sizeof(int));
@@ -29094,7 +29102,7 @@ static int bi_has_retry(const NodeTable *nt, int id) {
 static int bi_loop_reentry_resets(Compiler *c, int loop, const char *acc) {
   const NodeTable *nt = c->nt;
   Scope *s = comp_scope_of(c, loop);
-  int root = s && s->def_node >= 0 ? s->def_node : nt->root_id;
+  int root = bi_scope_root(nt, s);
   int path[BI_PATH_MAX], n = 0;
   if (root < 0 || !bi_path_to(nt, root, loop, path, &n)) return 0;
   for (int j = 0; j < n - 1; j++) {

@@ -8004,6 +8004,17 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
                tv, tv, tv, tv);
     return 1;
   }
+  /* Time#_dump off a boxed Time (its limit argument, as the typed arm's, is
+     not read) */
+  if (argc <= 1 && sp_streq(name, "_dump") && !user_defines_or_reads(c, name)) {
+    int tv = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
+    buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME"
+                  " ? sp_time_mdump((sp_Time *)_t%d.v.p)"
+                  " : (const char *)(sp_raise_nomethod(sp_nomethod_msg(\"_dump\", _t%d)), NULL); })",
+               tv, tv, tv, tv);
+    return 1;
+  }
   if (tf) {
     int tv = ++g_tmp;
     /* (an Integer the call is not typed as, where the inference did not

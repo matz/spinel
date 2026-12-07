@@ -2344,7 +2344,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         { "ctime",      0, 0, 0,             TY_STRING }, { "subsec",     0, 0, 0,             TY_POLY   },
         { "iso8601",    0, 0, APR_FEAT_TIME, TY_STRING }, { "xmlschema",  0, 0, APR_FEAT_TIME, TY_STRING },
         { "httpdate",   0, 0, APR_FEAT_TIME, TY_STRING }, { "rfc2822",    0, 0, APR_FEAT_TIME, TY_STRING },
-        { "rfc822",     0, 0, APR_FEAT_TIME, TY_STRING },
+        { "rfc822",     0, 0, APR_FEAT_TIME, TY_STRING }, { "_dump",      0, 1, 0,             TY_STRING },
         { NULL, 0, 0, 0, TY_UNKNOWN }
       };
       const AnPolyRule *tr = an_poly_rule_find(c, AN_POLY_TIME_UDR_RULES, name, argc, argv, has_blk);

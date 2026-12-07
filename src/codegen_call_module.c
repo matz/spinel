@@ -1112,6 +1112,10 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
   /* Time class constructors */
   if (rcore == CORE_TIME) {
     if ((sp_streq(name, "now") || sp_streq(name, "new")) && argc == 0) { buf_puts(b, "sp_time_now()"); return 1; }
+    /* Time._load(str): the Time Marshal's 8 bytes hold (sp_time_mload) */
+    if (sp_streq(name, "_load") && argc == 1 && repr_of(c, argv[0]).as_ty == TY_STRING) {
+      buf_puts(b, "sp_time_mload("); emit_expr(c, argv[0], b); buf_puts(b, ")"); return 1;
+    }
     /* Time.now(in: zone): the current instant in the zone the keyword names,
        read as Time.at's `in:` is. With no arm here the call fell through to
        the run-time NoMethodError. */

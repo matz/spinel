@@ -26,6 +26,7 @@
 #include "node_table.h"
 #include "builtin_names.h"   /* the name layer: lowering rows, native classes, package facts */
 #include "pre_const.h"       /* compile-time target platform, -D defines, constant-branch evaluator */
+#include "spinel_parse_internal.h"
 
 /* node_table.h names the node flags the passes read without including Prism;
    each must be the value Prism's own constant has. */
@@ -100,12 +101,6 @@ static const SpDispSpan *sp_disp_lookup(int bl) {
     else hi = mid - 1;
   }
   return s[lo].line > 0 ? &s[lo] : NULL;
-}
-
-/* Single seam for Prism constant-pool lookups (isolates Prism 2.0's opaque
-   pm_parser_constant() API change to one helper). */
-static inline const pm_constant_t *sp_pm_constant(const pm_parser_t *p, pm_constant_id_t id) {
-  return pm_constant_pool_id_to_constant(&p->constant_pool, id);
 }
 
 _Static_assert(NT_PMF_ARGS_FORWARDING  == PM_ARGUMENTS_NODE_FLAGS_CONTAINS_FORWARDING, "pm_flags mismatch");
@@ -531,15 +526,6 @@ static char *sp_required_file_path(const char *path) {
   return abs ? abs : sp_xstrdup(path);
 }
 
-static char *sp_pool_str(const pm_parser_t *p, pm_constant_id_t id) {
-  if (id == 0) return sp_xstrdup("");
-  const pm_constant_t *c = sp_pm_constant(p, id);
-  char *buf = sp_xmalloc(c->length + 1);
-  memcpy(buf, c->start, c->length);
-  buf[c->length] = '\0';
-  return buf;
-}
-
 static char *cstr(pm_constant_id_t id) {
   return sp_pool_str(g_parser, id);
 }
@@ -588,15 +574,6 @@ static const SpGvarAlias *sp_gvar_alias_of(pm_constant_id_t name) {
   return hit && hit->kind != SP_GA_NONE ? hit : NULL;
 }
 
-static int sp_pm_name_is(const pm_parser_t *parser, pm_constant_id_t id, const char *word) {
-  const pm_constant_t *name = sp_pm_constant(parser, id);
-  size_t n = strlen(word);
-  return name->length == n && memcmp(name->start, word, n) == 0;
-}
-#include "prism_eval.c"
-#include "sp_snippet.c"
-#include "parse_errors.c"   /* the parse errors as CRuby with Prism prints them */
-
 /* `s` as the body of a JSON string: the two escapes JSON requires and the
    control characters, for the parse-error diagnostics --emit-types writes
    before codegen (whose own writer) exists. */
@@ -632,8 +609,6 @@ static int sp_load_call(const pm_call_node_t *n);
 static int sp_name_buf(const pm_parser_t *pp, pm_constant_id_t id, char *buf, size_t cap);
 static int sp_flatten_call_as(int id, pm_call_node_t *n);
 static int sp_graph_site_take(int id, const pm_node_t *call);   /* 1: its path is computed when it runs */
-/* inline RBS (inline_rbs.c): the facts of a node, written by flatten */
-static void sp_inline_rbs_emit(const pm_node_t *node, int id);
 /* --no-inline-rbs: the driver clears it, and comments are only comments */
 int sp_inline_rbs_enabled = 1;
 /* set when an inline RBS error, already reported, stopped the parse */
@@ -899,7 +874,7 @@ static int pm_int_decode(const pm_integer_t *integer, uint64_t *mag_out) {
   return overflow;
 }
 
-static long long pm_int_value(const pm_integer_t *integer) {
+long long sp_pm_int_value(const pm_integer_t *integer) {
   uint64_t val = 0;
   int overflow = pm_int_decode(integer, &val);
   uint64_t max_positive = pm_int_max_positive();
@@ -913,8 +888,8 @@ static long long pm_int_value(const pm_integer_t *integer) {
 }
 
 /* Whether an integer literal does not fit in the target's signed sp_int
-   (so pm_int_value saturated it). */
-static int pm_int_overflows(const pm_integer_t *integer) {
+   (so sp_pm_int_value saturated it). */
+int sp_pm_int_overflows(const pm_integer_t *integer) {
   uint64_t val = 0;
   int overflow = pm_int_decode(integer, &val);
   uint64_t max_positive = pm_int_max_positive();
@@ -1025,7 +1000,7 @@ static void sp_note_load_site(pm_node_type_t t, const pm_node_t *node);
 static int flatten(const pm_node_t *node) {
   int saved = g_bi_base;
   /* the node's inline RBS facts, under the id flatten_node gives it next */
-  if (node) sp_inline_rbs_emit(node, node_counter);
+  if (node) sp_inline_rbs_emit(out_nt, node, node_counter);
   int id = flatten_node(node);
   sp_lower_rows_note(node, id);
   g_bi_base = saved;
@@ -2639,11 +2614,11 @@ static int flatten_node(const pm_node_t *node) {
   case PM_INTEGER_NODE: {
     pm_integer_node_t *n = (pm_integer_node_t *)node;
     N(IntegerNode);
-    I("value", pm_int_value(&n->value));
+    I("value", sp_pm_int_value(&n->value));
     /* A literal wider than int64 (`100000000000000000000`) saturates `value`;
        keep the exact decimal text so codegen can build an arbitrary-precision
        bigint (`sp_bigint_new_str`). CRuby treats it as a Bignum in every mode. */
-    if (pm_int_overflows(&n->value)) S("bigval", pm_int_text(&n->value));
+    if (sp_pm_int_overflows(&n->value)) S("bigval", pm_int_text(&n->value));
     break;
   }
   case PM_FLOAT_NODE: {
@@ -2674,7 +2649,7 @@ static int flatten_node(const pm_node_t *node) {
     N(RationalNode);
     S("rat_num", pm_int_text(&n->numerator));
     S("rat_den", pm_int_text(&n->denominator));
-    int big = (pm_int_overflows(&n->numerator) ? 1 : 0) | (pm_int_overflows(&n->denominator) ? 2 : 0);
+    int big = (sp_pm_int_overflows(&n->numerator) ? 1 : 0) | (sp_pm_int_overflows(&n->denominator) ? 2 : 0);
     if (big) I("rat_big", big);
     break;
   }
@@ -4676,92 +4651,6 @@ static void sp_lib_dir(const char *exe_path, char *lib_dir, size_t lib_dir_n) {
 }
 
 /* ---- Main ---- */
-/* ---- recognising an inline RBS comment (docs/inline-rbs.md) ---- */
-
-/* RDoc's directives are spelled `:name:` and none of them is a valid RBS
- * annotation, so `#:nodoc:` and its kind are documentation, not types
- * (RDoc 7.0: rdoc/markup/pre_process.rb, rdoc/parser/ruby.rb). One written
- * without its closing colon (`def x=(v) #:nodoc`) is documentation too: as a
- * type it could only name a type alias, which inline annotations never pin. */
-static int ir_rdoc_directive(const char *s, size_t n) {
-    static const char *names[] = {
-        "arg", "args", "attr", "attr_accessor", "attr_reader", "attr_writer",
-        "call-seq", "category", "doc", "enddoc", "include", "main", "method",
-        "nodoc", "notnew", "not_new", "not-new", "section", "singleton-method",
-        "startdoc", "stopdoc", "title", "yield", "yields", NULL
-    };
-    /* s points just past "#:" */
-    size_t i = 0;
-    while (i < n && (s[i] == '-' || s[i] == '_' || (s[i] >= 'a' && s[i] <= 'z'))) i++;
-    if (i == 0 || (i < n && s[i] != ':' && s[i] != ' ' && s[i] != '\t')) return 0;
-    for (int k = 0; names[k]; k++)
-        if (strlen(names[k]) == i && memcmp(names[k], s, i) == 0) return 1;
-    return 0;
-}
-
-/* What kind of line a comment is, for the block grouping below. */
-typedef enum { CL_PROSE, CL_COLON, CL_RBS } ir_cline;
-
-static ir_cline ir_classify(const char *s, size_t n) {
-    if (n >= 2 && s[1] == ':') return ir_rdoc_directive(s + 2, n - 2) ? CL_PROSE : CL_COLON;
-    size_t i = 1;
-    if (i < n && s[i] == ' ') i++;
-    if (n - i >= 4 && memcmp(s + i, "@rbs", 4) == 0 &&
-        (n - i == 4 || !((s[i + 4] >= 'a' && s[i + 4] <= 'z') || (s[i + 4] >= 'A' && s[i + 4] <= 'Z') ||
-                         (s[i + 4] >= '0' && s[i + 4] <= '9') || s[i + 4] == '_')))
-        return CL_RBS;
-    return CL_PROSE;
-}
-
-#ifdef SPINEL_INLINE_RBS
-#include "rbs_map.h"
-#include "inline_rbs.c"
-#else
-/* Built without the rbs C parser (no `make deps`): an annotation cannot be
-   read, and is not applied -- which is said once, at the first one, rather
-   than nothing at all. Graph mode runs the pass once per file, and the
-   warning is still said once for the program. */
-static int sp_inline_rbs_run(pm_parser_t *parser, pm_node_t *root,
-                             const char *path, int fid) {
-  static int said = 0;
-  (void)root; (void)fid;
-  if (!sp_inline_rbs_enabled || said || g_flat_builtin) return 0;
-  int previous_line = 0, previous_col = -1, block_leading = 1;
-  for (const pm_comment_t *c = (const pm_comment_t *)parser->comment_list.head; c; c = (const pm_comment_t *)c->node.next) {
-    const uint8_t *s = c->location.start;
-    size_t n = (size_t)(c->location.end - s);
-    if (c->type != PM_COMMENT_INLINE) continue;
-    pm_line_column_t lc = pm_newline_list_line_column(&parser->newline_list, s, parser->start_line);
-    const uint8_t *line_start = s - lc.column;
-    int leading = 1;
-    for (const uint8_t *p = line_start; p < s; p++)
-      if (*p != ' ' && *p != '\t') { leading = 0; break; }
-    int bl = (int)lc.line, col = (int)lc.column;
-    int continued = leading && bl == previous_line + 1 && col == previous_col;
-    if (!continued) block_leading = leading;
-    previous_line = bl;
-    previous_col = col;
-    /* A trailing block is recognized by its first comment only. Leading
-       @rbs lines and trailing #[...] applications have distinct placements. */
-    if (n < 2 || (continued && !block_leading)) continue;
-    ir_cline kind = ir_classify((const char *)s, n);
-    if (kind == CL_COLON || (block_leading && kind == CL_RBS) || (!block_leading && s[1] == '[')) {
-      fprintf(stderr, "spinel: %s:%d: warning: inline RBS comments are not applied: this spinel was "
-                      "built without the rbs parser (run `make deps` and rebuild, or pass --no-inline-rbs)\n", path, bl);
-      said = 1;
-      return 0;
-    }
-  }
-  return 0;
-}
-static void sp_inline_rbs_emit(const pm_node_t *node, int id) { (void)node; (void)id; }
-static int sp_inline_rbs_any(pm_parser_t *parser) { (void)parser; return 0; }
-static void sp_inline_rbs_declare(pm_parser_t *parser, pm_node_t *root) {
-  (void)parser; (void)root;
-}
-static void sp_inline_rbs_done(void) {}
-static void sp_inline_rbs_free(void) {}
-#endif
 
 /* Parse `source_file` into a new node table. `argv0` is the invoking
    program path (used to locate the stdlib for plain `require`s). Returns
@@ -6728,7 +6617,7 @@ static int sp_graph_flatten(SpLoadGraph *g, int f, const char *source_file) {
   /* inline RBS over the file's own comment list, its facts stamped on the
      file's own nodes as flatten makes them */
   if (!g_flat_builtin &&
-      sp_inline_rbs_run(&r->src.parser, r->src.root, sp_file_table[g_flat_file], g_flat_file) > 0) {
+      sp_inline_rbs_run(&r->src.parser, r->src.root, sp_file_table[g_flat_file], g_flat_file, g_flat_builtin) > 0) {
     sp_inline_rbs_failed = 1;
     sp_inline_rbs_free();
     return 0;
@@ -7262,10 +7151,9 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   for (int f = 0; f < g.nfile && ok && !rbs; f++)
     rbs = !(*sp_load_flags(&g, f) & SP_FILE_BUILTIN) && sp_inline_rbs_any(&g.gf[f]->src.parser);
   for (int f = 0; f < g.nfile && ok && rbs; f++) {
-    g_flat_builtin = (*sp_load_flags(&g, f) & SP_FILE_BUILTIN) != 0;
-    sp_inline_rbs_declare(&g.gf[f]->src.parser, g.gf[f]->src.root);
+    sp_inline_rbs_declare(&g.gf[f]->src.parser, g.gf[f]->src.root,
+                          (*sp_load_flags(&g, f) & SP_FILE_BUILTIN) != 0);
   }
-  g_flat_builtin = 0;
   sp_gvar_alias_reset();
   for (int f = 0; f < g.nfile && ok; f++) {
     SpGraphFile *r = sp_graph_rec(&g, f);

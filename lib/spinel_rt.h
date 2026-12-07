@@ -5189,11 +5189,14 @@ static sp_PolyArray *sp_rat_divmod_f(double x, double y) {
 }
 /* A Float#divmod quotient: the Bignum past sp_int where promote mode boxes
    wide Integers, and in raise / wrap mode the RangeError Float#floor and
-   #div raise there (test/float_to_int_out_of_range.rb). */
+   #div raise there (test/float_to_int_out_of_range.rb). A quotient that
+   overflowed to an infinity (0.1.divmod(5e-324)) is CRuby's dbl2ival
+   FloatDomainError in every mode, not the argument RangeError. */
 static inline sp_RbVal sp_box_divmod_q(sp_float q) {
 #ifdef SP_INT_OVERFLOW_MODE_PROMOTE
   return sp_box_f_to_int(q);
 #else
+  sp_poly_flo_domain_ck(q);
   return sp_box_int(sp_float_fit_i(q));
 #endif
 }

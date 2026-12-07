@@ -21906,7 +21906,8 @@ static int tail_receiver_matches_slot(Repr value, TyKind slot) {
    blockless m, whose answer the value form gives (emit_with_index_expr,
    emit_enum_with_index_expr): the collection of a map, collect, select,
    filter or reject over any receiver, and the receiver of an each over an
-   Array or an Integer Range, which the value form answers itself. The
+   Array or an Integer Range, which the value form answers itself, and the
+   substitution of a gsub or gsub! over a String. The
    statement form walks the same elements and drops that answer, so at a
    method's tail the method answered nil. A stored
    Enumerator and the other walks stay with the statement form: the run time
@@ -21915,9 +21916,15 @@ static int tail_receiver_matches_slot(Repr value, TyKind slot) {
 static int with_index_answer_known(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, id, "receiver");
-  if (r < 0 || nt_kind(nt, r) != NK_CallNode || nt_ref(nt, r, "block") >= 0 ||
-      nt_ref(nt, r, "arguments") >= 0) return 0;
+  if (r < 0 || nt_kind(nt, r) != NK_CallNode || nt_ref(nt, r, "block") >= 0) return 0;
   const char *m = nt_str(nt, r, "name");
+  /* a blockless gsub or gsub! of a String: the substitution with the
+     block's values (sp_enum_gsub_walk_finish) */
+  if (m && (sp_streq(m, "gsub") || sp_streq(m, "gsub!")) && repr_of(c, r).as_ty == TY_ENUMERATOR) {
+    int x = nt_ref(nt, r, "receiver");
+    return x >= 0 && repr_of(c, x).as_ty == TY_STRING;
+  }
+  if (nt_ref(nt, r, "arguments") >= 0) return 0;
   if (ty_iter_shape(m) != TY_ITER_NONE) return 1;
   if (!m || !is_each_name(m)) return 0;
   int x = nt_ref(nt, r, "receiver");

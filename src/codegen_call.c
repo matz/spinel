@@ -36855,8 +36855,8 @@ void emit_exc_exception(Compiler *c, int recv, int arg, Buf *b) {
     }
     buf_printf(b, "sp_RbVal _t%d = ", mt); emit_boxed(c, arg, b);
     buf_printf(b, "; (_t%d.tag == SP_TAG_OBJ && _t%d.v.p == (void *)_t%d) ? _t%d : "
-                  "sp_exc_exception(_t%d, _t%d.tag == SP_TAG_NIL ? (&(\"\\xff\")[1]) : sp_exc_msg_given(sp_poly_to_s(_t%d))); })",
-               mt, mt, rv, rv, rv, mt, mt);
+                  "sp_exc_exception_poly(_t%d, _t%d); })",
+               mt, mt, rv, rv, rv, mt);
     return;
   }
   /* a message read from a variable holding the shared

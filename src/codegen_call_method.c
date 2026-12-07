@@ -840,21 +840,9 @@ int emit_op_proc_parameters(Compiler *c, const BopCtx *x, Buf *b) {
      false -> proc (req remapped to opt at print), nil -> the receiver's own.
      Kinds are stored canonically, see the meta emitter. #2693 */
   int pmode = -1, pmode_ok = argc == 0;
-  if (argc == 1 && nt_kind(nt, argv[0]) == NK_KeywordHashNode) {
-    int en = 0; const int *elems = nt_arr(nt, argv[0], "elements", &en);
-    if (en == 1) {
-      int key = nt_ref(nt, elems[0], "key");
-      const char *kn = key >= 0 ? nt_str(nt, key, "unescaped") : NULL;
-      if (!kn && key >= 0) kn = nt_str(nt, key, "value");
-      int val = nt_ref(nt, elems[0], "value");
-      const char *vty = val >= 0 ? nt_type(nt, val) : NULL;
-      NodeKind vk = nt_kind(nt, val);
-      if (kn && sp_streq(kn, "lambda") && vty) {
-        if (vk == NK_TrueNode)  { pmode = 1;  pmode_ok = 1; }
-        if (vk == NK_FalseNode) { pmode = 0;  pmode_ok = 1; }
-        if (vk == NK_NilNode)   { pmode = -1; pmode_ok = 1; }
-      }
-    }
+  if (argc == 1) {
+    pmode = proc_parameters_lambda_mode(nt, argc, argv);
+    pmode_ok = pmode != -2;
   }
   if (pmode_ok) {
     buf_printf(b, "sp_proc_parameters_of("); emit_expr(c, recv, b);

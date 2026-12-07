@@ -4101,6 +4101,8 @@ int proc_parameters_lambda_mode(const NodeTable *nt, int argc, const int *argv) 
   if (vk == NK_TrueNode) return 1;
   if (vk == NK_FalseNode) return 0;
   if (vk == NK_NilNode) return -1;
+  /* any other literal is truthy, and reading it runs nothing */
+  if (vk == NK_IntegerNode || vk == NK_FloatNode || vk == NK_StringNode || vk == NK_SymbolNode) return 1;
   return -2;
 }
 /* The attribute a setter name writes: "x=" -> "x". 0 when the name is not a

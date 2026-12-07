@@ -1529,6 +1529,10 @@ int infer_arysub_call(Compiler *c, int id, TyKind *out) {
     r = np < 0 ? TY_UNKNOWN : infer_call(c, id);
     for (int j = 0; j < np; j++) an_face_pop();
     an_face_pop();
+    /* a String method called on the boxed face whose call has no type of
+       its own there (slice! and setbyte, whose value is another object
+       than the receiver): the dispatch's value, boxed */
+    if (r == TY_UNKNOWN && k == TY_POLY && hash == 2 && !self) r = TY_POLY;
   }
   *out = self && (c->an.infer_ignore_brk || !call_breaks(c, id)) ? rt : r;
   return 1;

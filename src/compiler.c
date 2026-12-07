@@ -2307,6 +2307,27 @@ static int smx_scan(Compiler *c, int class_id, const char *name, int side) {
   }
   return best;
 }
+static int smx_int_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+/* See compiler.h. */
+int *comp_scopes_user_named(Compiler *c, const char *name, int *n) {
+  *n = 0;
+  if (!name) return NULL;
+  smx_sync(c);
+  if (!smx.nb) return NULL;
+  unsigned h = sp_strhash(name);
+  int *out = NULL, cap = 0;
+  for (int k = smx.head[h & (unsigned)(smx.nb - 1)]; k >= 0; k = smx.e[k].next) {
+    NT_WORK();
+    int s = smx.e[k].s;
+    const char *un = smx.e[k].h == h ? comp_scope_user_name(&c->scopes[s]) : NULL;
+    if (!un || !sp_streq(un, name)) continue;
+    SP_VEC_ENSURE(out, cap, *n + 1, 8);
+    out[(*n)++] = s;
+  }
+  /* (a scope is entered once per name, so none is listed twice) */
+  if (*n > 1) qsort(out, (size_t)*n, sizeof *out, smx_int_cmp);
+  return out;
+}
 /* The batch's scopes by name (nx_key: pairs of a name's hash and a scope,
    sorted): the scopes a name's walk below can match, its own name or, as
    sm_name_matches reads it, the user name of a mixin-guarded copy. A

@@ -15394,15 +15394,21 @@ static const char *cplan_call_version_unread(Compiler *c, int id, int host, int 
         return "a builtin method of the name answers on the class's chain";
     }
   }
-  for (int s = 0; s < c->nscopes; s++) {
+  /* (the scopes of the name, in the scopes' order: a scan of every scope per definer's call grew as the scopes
+     times the calls) */
+  int nnamed = 0, *named = comp_scopes_user_named(c, nm, &nnamed);
+  const char *super_why = NULL;
+  for (int q = 0; q < nnamed && !super_why; q++) {
+    int s = named[q];
     const Scope *m = &c->scopes[s];
     const char *un = !m->entry ? comp_scope_user_name(m) : NULL;
     if (!un || m->class_id < 0 || !m->is_cmethod != !sg || !sp_streq(un, nm) || !scope_calls_super(c, s)) continue;
-    if (m->is_prepend_copy && m->class_id == cls) return "a prepended module's method of the name calls super";
-    for (int a = c->classes[m->class_id].parent; a >= 0; a = c->classes[a].parent)
-      if (a == cls) return "a subclass's method of the name calls super";
+    if (m->is_prepend_copy && m->class_id == cls) super_why = "a prepended module's method of the name calls super";
+    for (int a = c->classes[m->class_id].parent; a >= 0 && !super_why; a = c->classes[a].parent)
+      if (a == cls) super_why = "a subclass's method of the name calls super";
   }
-  return NULL;
+  free(named);
+  return super_why;
 }
 
 /* Could the program's own define_method (an_user_method_kinds) answer the receiverless define_method in

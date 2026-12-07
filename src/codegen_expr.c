@@ -6540,6 +6540,21 @@ static int emit_range_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, Nod
    empty `[]` / `{}` tail of a sequence the analysis typed poly is built
    boxed: its own type reads UNKNOWN, and the raw IntArray / StrPolyHash it
    emits for that was dropped by the consumer's box. */
+static int paren_tail_native_handle(Compiler *c, int u) {
+  while (u >= 0) {
+    if (native_handle_wanted(c, u)) return 1;
+    NodeKind uk = nt_kind(c->nt, u);
+    if (uk == NK_ParenthesesNode) { u = nt_ref(c->nt, u, "body"); continue; }
+    if (uk == NK_StatementsNode) {
+      int bn = 0; const int *bb = nt_arr(c->nt, u, "body", &bn);
+      if (bn <= 0) return 0;
+      u = bb[bn - 1];
+      continue;
+    }
+    break;
+  }
+  return 0;
+}
 static TyKind emit_paren_tail(Compiler *c, int paren, int tail, Buf *b) {
   TyKind tt = repr_of(c, tail).as_ty;
   if (tt == TY_UNKNOWN && repr_of(c, paren).kind == RK_BOXED && an_empty_container_kind(c, tail)) {
@@ -7388,16 +7403,20 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
         buf_puts(g_pre, cap.p);
         if (is_scalar_ret(pvt) && !ty_is_nil_void_or_unknown(pvt)) {
           int tpv = ++g_tmp;
+          int pvt_h = pvt == TY_STRING && (native_handle_wanted(c, id) || paren_tail_native_handle(c, bd[n - 1]));
           emit_indent(g_pre, g_indent);
           /* the tail answered its oint (emit_paren_tail): the temp holds it */
-          if (oint_kind(pvt) && node_is_oint(c, id)) buf_puts(g_pre, oint_ctype(pvt)); else emit_bytes_ctype(c, pvt, g_pre);
+          if (oint_kind(pvt) && node_is_oint(c, id)) buf_puts(g_pre, oint_ctype(pvt));
+          else if (pvt_h) emit_ctype(c, pvt, g_pre);
+          else emit_bytes_ctype(c, pvt, g_pre);
           buf_printf(g_pre, " _t%d = %s;\n", tpv, vb.p ? vb.p : "0");
           /* (a heap value in the temp is held by nothing else while the
              operands beside the parentheses run, and one that allocates
              collected it: `[(f; Q.new), Q.new]`) */
           if (!(oint_kind(pvt) && node_is_oint(c, id)) && (pvt == TY_POLY || ty_gc_holds_refs(c, pvt))) {
             emit_indent(g_pre, g_indent);
-            emit_gc_root_tmp_refs(c, pvt, tpv, g_pre);
+            if (pvt_h) emit_gc_root_tmp_h(c, pvt, 1, tpv, g_pre);
+            else emit_gc_root_tmp_refs(c, pvt, tpv, g_pre);
             buf_puts(g_pre, "\n");
           }
           buf_printf(b, "_t%d", tpv);

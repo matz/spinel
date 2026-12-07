@@ -19513,10 +19513,14 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
       int imi = call_target(c, id, icid, op, 0, &ml);
       if (imi >= 0) {
         Scope *ims = &c->scopes[imi];
+        int rtmp = ++g_tmp;
+        const char *dcname = c->classes[ml.def_class].c_name;
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "sp_%s *_t%d = (sp_%s *)%s; SP_GC_ROOT(_t%d);\n",
+                   dcname, rtmp, dcname, ref, rtmp);
         int iatmp = emit_obj_op_assign_rhs(c, ims, nt_ref(nt, id, "value"));
-        buf_printf(b, "%s = %s((sp_%s *)%s, _t%d);\n",
-                   ref, mc_method(c, ims),
-                   c->classes[ml.def_class].c_name, ref, iatmp);
+        buf_printf(b, "%s = %s(_t%d, _t%d);\n",
+                   ref, mc_method(c, ims), rtmp, iatmp);
       }
       else {
         buf_printf(b, "%s %s= ", ref, op);

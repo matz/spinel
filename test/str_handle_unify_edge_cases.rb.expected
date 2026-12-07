@@ -24,3 +24,15 @@
 "rebound"
 ["const_a!", "const_b", ["const_a!", "const_b"]]
 :deconstruct_type_error
+"x"
+"x"
+["x", "x", true, true]
+"ok"
+"orig:plain"
+"orig:arg"
+"zbz"
+"zbz"
+[42, 42, 42, "a!"]
+:retry_diverge_nomethod
+"ok:2"
+"boom:2"

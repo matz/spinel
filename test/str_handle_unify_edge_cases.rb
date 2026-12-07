@@ -299,3 +299,145 @@ rescue TypeError
   p :deconstruct_type_error
 end
 
+# 15. Multi-statement parenthesized sequence spilling a native String handle tail.
+def paren_spill_handle(i)
+  s = +"x"
+  p((nil; [s, s][i] || "fallback"))
+  p((nil; (nil; [s, s][i] || "fallback")))
+  r1 = (nil; [s, s][i] || "fallback")
+  r2 = (nil; (nil; [s, s][i] || "fallback"))
+  [r1, r2, r1.equal?(s), r2.equal?(s)]
+end
+
+p paren_spill_handle(0)
+
+# 16. Yielding super with conditional return inside nested logical expr before raise.
+class SuperRetBase
+  def pick(flag)
+    yield
+    flag && (return "ok")
+    raise "boom"
+  end
+end
+
+class SuperRetSub < SuperRetBase
+  def pick(flag)
+    super { 0 } || "fallback"
+  end
+end
+
+p SuperRetSub.new.pick(true)
+
+# 17. Compound ivar op-assign evaluates receiver before operand #to_str rebinds ivar.
+class RebindAcc
+  attr_reader :buf
+  def initialize(s)
+    @buf = s
+  end
+  def +(s)
+    RebindAcc.new(@buf + s)
+  end
+end
+
+class RebindToStr
+  def initialize(owner)
+    @owner = owner
+  end
+  def to_str
+    @owner.rebind!
+    GC.start
+    +"arg"
+  end
+end
+
+class RebindAccOwner
+  attr_reader :acc
+  def initialize
+    @acc = RebindAcc.new(+"orig:")
+  end
+  def rebind!
+    @acc = RebindAcc.new(+"rebound:")
+  end
+  def apply_str(s)
+    @acc += s
+    @acc.buf
+  end
+  def apply_boxed(xs)
+    @acc += xs[0]
+    @acc.buf
+  end
+end
+
+p RebindAccOwner.new.apply_str(+"plain")
+owner = RebindAccOwner.new
+p owner.apply_boxed([RebindToStr.new(owner), 1])
+
+# 18. Bound logical-handle receiver in block gsub!.
+gs = "aba".dup
+p((gs || "x").gsub!(/a/) { gs.length; "z" })
+p gs
+
+# 20. Internal-goto expansions (rescue/retry, loop break, pattern match) before
+# a diverging unresolved call still count as diverging in typed slots/ternaries.
+def diverge_after_retry_ter(ok, u)
+  n = 0
+  ok ? 42 : (begin; n += 1; raise "e" if n == 1; rescue; retry; end; u.no_such_xyz)
+end
+
+def diverge_after_break_ter(ok, u)
+  ok ? 42 : ([1, 2, 3].each { |x| break x if x == 2 }; u.no_such_xyz)
+end
+
+def diverge_after_pm_ter(v, ok, u)
+  ok ? 42 : (case v; in [a, b]; a; else; 0; end; u.no_such_xyz)
+end
+
+def diverge_after_retry_str(ok, u)
+  n = 0
+  s = +"a"
+  if !ok
+    s = (begin; n += 1; raise "e" if n == 1; rescue; retry; end; u.no_such_xyz)
+  end
+  s << "!"
+end
+
+p [diverge_after_retry_ter(true, Object.new),
+   diverge_after_break_ter(true, Object.new),
+   diverge_after_pm_ter([1, 2], true, Object.new),
+   diverge_after_retry_str(true, Object.new)]
+
+begin
+  diverge_after_retry_str(false, Object.new)
+rescue NoMethodError
+  p :retry_diverge_nomethod
+end
+
+# 21. Combined internal rescue/retry goto and escaping conditional return in super.
+class SuperRetryRetBase
+  def pick(flag)
+    yield
+    n = 0
+    begin
+      n += 1
+      raise "e" if n == 1
+    rescue
+      retry
+    end
+    flag && (return "ok:#{n}")
+    raise "boom:#{n}"
+  end
+end
+
+class SuperRetryRetSub < SuperRetryRetBase
+  def pick(flag)
+    super(flag) { 0 } || "fallback"
+  end
+end
+
+p SuperRetryRetSub.new.pick(true)
+begin
+  SuperRetryRetSub.new.pick(false)
+rescue RuntimeError => e
+  p e.message
+end
+

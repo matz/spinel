@@ -6142,6 +6142,17 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
     buf_puts(b, ", "); emit_int_expr(c, argv[0], b); buf_puts(b, ", 1)");
     return 1;
   }
+  /* a depth typed Bignum: one past the word is the conversion's RangeError
+     (sp_bigint_arg_int_chk), raised after the receiver is evaluated */
+  if (recv >= 0 && rt == TY_POLY && argc == 1 && nt_ref(nt, id, "block") < 0 &&
+      is_flatten_name(name) && repr_of(c, argv[0]).kind != RK_BOXED && repr_of(c, argv[0]).as_ty == TY_BIGINT &&
+      !recv_user_defines(c, name)) {
+    int tr = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_expr(c, recv, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_flatten_d(_t%d, sp_bigint_arg_int_chk(", tr, tr);
+    emit_expr(c, argv[0], b); buf_puts(b, "), 1); })");
+    return 1;
+  }
   /* a boxed depth (an Integer local in promote mode): nil is no depth, as
      Array#flatten(nil) is the full flatten */
   if (recv >= 0 && rt == TY_POLY && argc == 1 && nt_ref(nt, id, "block") < 0 &&

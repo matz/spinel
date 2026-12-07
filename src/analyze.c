@@ -40169,21 +40169,46 @@ static int mrr_calls_assign(Compiler *c, int x, const char *pfx, const char *vn,
   }
   return 0;
 }
+/* What desugar_mutator_recv_rebind found below a link of a chain, by node, kept while the table is as it was
+   read (gen: bumped when its count, version or edits moved): base, 1 + the variable the chain below the link
+   starts from; h1 and h2, 1 no and 2 yes, whether the link or one below it writes the variable (h1) or runs
+   code that may (h2). Each link of a chain of appends walked the links below it for all three, the square of
+   the chain (test/scale/str_chain.sh); a walk that reaches a link another walk left takes what that one kept. */
+typedef struct { unsigned gen; int base; unsigned char h1, h2; } MrrLink;
+static MrrLink *mrr_link(MrrLink *m, unsigned gen, int n0, int id) {
+  if (id < 0 || id >= n0) return NULL;
+  if (m[id].gen != gen) m[id] = (MrrLink){ gen, 0, 0, 0 };
+  return &m[id];
+}
 static int desugar_mutator_recv_rebind(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
   unsigned long long work = nt_work_now();
+  MrrLink *lk = sp_xcalloc((size_t)n0 + 1, sizeof *lk);
+  unsigned lgen = 0, lver = 0; unsigned long ledits = 0; int lcount = -1;
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !is_string_rebind_mutator(nm)) continue;
+    if (lcount != nt->count || lver != nt->version || ledits != nt->edits) {
+      lgen++; lcount = nt->count; lver = nt->version; ledits = nt->edits;
+    }
     /* the variable the receiver chain starts from, through the appends
        that answer their receiver */
-    int base = nt_ref(nt, id, "receiver");
+    int base = nt_ref(nt, id, "receiver"), top = base;
     while (base >= 0 && nt_kind(nt, base) == NK_CallNode && nt_ref(nt, base, "receiver") >= 0 &&
            nt_str(nt, base, "name") &&
-           is_append_concat(nt_str(nt, base, "name")))
+           is_append_concat(nt_str(nt, base, "name"))) {
+      MrrLink *l = mrr_link(lk, lgen, n0, base);
+      if (l && l->base) { base = l->base - 1; break; }
       base = nt_ref(nt, base, "receiver");
+    }
+    for (int cur = top; cur >= 0 && cur != base; cur = nt_ref(nt, cur, "receiver")) {
+      MrrLink *l = mrr_link(lk, lgen, n0, cur);
+      if (!l) continue;
+      if (l->base) break;   /* (and the links below it) */
+      l->base = base + 1;
+    }
     const char *pfx = NULL;
     switch (nt_kind(nt, base)) {
       case NK_LocalVariableReadNode: pfx = "LocalVariable"; break;
@@ -40200,22 +40225,45 @@ static int desugar_mutator_recv_rebind(Compiler *c) {
        Marked on the read, not told by the name: a local of the program's
        own may be spelled the same. */
     if (nt_int(nt, base, "rr_snapshot", 0)) continue;
-    int hit = 0;
-    for (int cur = id; cur >= 0 && cur != base && !hit; cur = nt_ref(nt, cur, "receiver"))
+    int hit = 0, end = -1;   /* (end: the link a walk stopped at, the last whose answer it is) */
+    for (int cur = id; cur >= 0 && cur != base && !hit; cur = nt_ref(nt, cur, "receiver")) {
+      MrrLink *l = mrr_link(lk, lgen, n0, cur);
+      if (l && l->h1) { hit = l->h1 == 2; break; }
       hit = rr_writes_var(nt, nt_ref(nt, cur, "arguments"), pfx, vn) ||
             rr_writes_var(nt, nt_ref(nt, cur, "block"), pfx, vn);
+      end = cur;
+    }
+    for (int cur = id; end >= 0; cur = nt_ref(nt, cur, "receiver")) {
+      MrrLink *l = mrr_link(lk, lgen, n0, cur);
+      if (l) l->h1 = (unsigned char)(1 + hit);
+      if (cur == end) break;
+    }
     /* ...or runs code that may (mrr_rebinds_by_code) */
-    int benc = base < c->node_cap ? c->nscope[base] : -1;
-    for (int cur = id; pfx[0] == 'L' && cur >= 0 && cur != base && !hit; cur = nt_ref(nt, cur, "receiver"))
+    int benc = base < c->node_cap ? c->nscope[base] : -1, by1 = hit;
+    end = -1;
+    for (int cur = id; pfx[0] == 'L' && cur >= 0 && cur != base && !hit; cur = nt_ref(nt, cur, "receiver")) {
+      MrrLink *l = mrr_link(lk, lgen, n0, cur);
+      if (l && l->h2) { hit = l->h2 == 2; break; }
       hit = mrr_rebinds_by_code(c, nt_ref(nt, cur, "arguments"), vn, benc) ||
             mrr_rebinds_by_code(c, nt_ref(nt, cur, "block"), vn, benc);
+      end = cur;
+    }
     /* ...and an ivar, a global or a class variable, a method the argument
        calls may assign (`@s << reas(2)` with `def reas = (@s = +"WXYZ"; ...)`):
        an ivar by a method of self's class, as subtree_may_write_ivar follows
        them, and any of them where self is no instance of one */
-    for (int cur = id; pfx[0] != 'L' && cur >= 0 && cur != base && !hit; cur = nt_ref(nt, cur, "receiver"))
+    for (int cur = id; pfx[0] != 'L' && cur >= 0 && cur != base && !hit; cur = nt_ref(nt, cur, "receiver")) {
+      MrrLink *l = mrr_link(lk, lgen, n0, cur);
+      if (l && l->h2) { hit = l->h2 == 2; break; }
       hit = mrr_calls_assign(c, nt_ref(nt, cur, "arguments"), pfx, vn, 0) ||
             mrr_calls_assign(c, nt_ref(nt, cur, "block"), pfx, vn, 0);
+      end = cur;
+    }
+    for (int cur = id; !by1 && end >= 0; cur = nt_ref(nt, cur, "receiver")) {
+      MrrLink *l = mrr_link(lk, lgen, n0, cur);
+      if (l) l->h2 = (unsigned char)(1 + hit);
+      if (cur == end) break;
+    }
     if (!hit) continue;
     /* These names also belong to Arrays, Hashes and user objects. Only a
        String receiver needs the String emitters' receiver snapshot. */
@@ -40258,6 +40306,7 @@ static int desugar_mutator_recv_rebind(Compiler *c) {
   }
   mrr_writes_free();
   mrr_memo_reset();
+  free(lk);
   nt_work_step("desugar_mutator_recv_rebind", work);
   return changed;
 }

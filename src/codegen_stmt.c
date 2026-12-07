@@ -7757,7 +7757,12 @@ static void emit_when_boxed_user_arms(Compiler *c, int cond, int t, TyKind pt, i
     buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ? ", tpw, tpw, k);
     buf_puts(b, ws->ret == TY_POLY ? "sp_poly_truthy(" : ret_ptr ? "(NULL != " : "(");
     buf_puts(b, mc_method(c, ws));
-    buf_printf(b, "((sp_%s *)_t%d.v.p, ", c->classes[wdef].c_name, tpw);
+    /* (Range's methods take an Integer Range by value unless they take self boxed, repr_self_boxed) */
+    if (sp_streq(c->classes[k].name, "Range")) {
+      if (repr_self_boxed(c, weq)) buf_printf(b, "(_t%d, ", tpw);
+      else buf_printf(b, "(*(sp_Range *)_t%d.v.p, ", tpw);
+    }
+    else buf_printf(b, "((sp_%s *)_t%d.v.p, ", c->classes[wdef].c_name, tpw);
     if (raw || pt == TY_POLY) buf_printf(b, "_t%d", t);
     else { char sref[24]; snprintf(sref, sizeof sref, "_t%d", t); emit_boxed_text(c, pt, sref, b); }
     buf_puts(b, ")) : ");

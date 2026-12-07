@@ -68,6 +68,7 @@ int sp_builtin_class_id_of(const char *n) {
 /* Check if exception class name `raised` is the same as or a subclass of
    `target`, using both the built-in hierarchy and the user hierarchy callback. */
 const char *const *(*sp_user_exc_modules_fn)(const char *) = 0;
+int (*sp_user_exc_mod_match_fn)(const char *, const char *) = 0;
 
 /* Errno::EWOULDBLOCK and Errno::EAGAIN are the same class in CRuby, as are the
    IO::EWOULDBLOCKWait* and IO::EAGAINWait* pairs; a name-keyed hierarchy has to
@@ -241,6 +242,7 @@ static int sp_exc_level_matches(const char *cls, const char *target) {
   if (!mods && sp_user_exc_modules_fn) mods = sp_user_exc_modules_fn(cls);
   for (int i = 0; mods && mods[i]; i++)
     if (!strcmp(mods[i], target)) return 1;
+  if (sp_user_exc_mod_match_fn && sp_user_exc_mod_match_fn(cls, target)) return 1;
   return 0;
 }
 

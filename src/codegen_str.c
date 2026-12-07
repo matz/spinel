@@ -104,10 +104,12 @@ void emit_str_box_rooted(Compiler *c, int v, Buf *b) {
      and the read counted as one that allocates, held in a rooted temp
      (`env[node.name]`). */
   int fv = nt_paren_single(c->nt, v), falloc = 0, fd = -1;
-  int ran = arg_ran_first(v, 0) || (fv >= 0 && arg_ran_first(fv, 0));
+  int rv = arg_ran_first(v, 0) ? v : (fv >= 0 && arg_ran_first(fv, 0) ? fv : -1);
+  int ran = rv >= 0;
+  int ran_h = ran && ran_first_temp_of(rv) >= 0 && ran_first_temp_of(rv) == ran_first_handle(rv);
   if (!ran && fv >= 0 && nt_kind(c->nt, fv) == NK_CallNode && call_is_field_read(c, fv, &falloc) && falloc)
     fd = view_push_native_handle(fv);
-  int is_h = fd >= 0 || (!ran && logic_value_handle(c, v));
+  int is_h = ran_h || fd >= 0 || (!ran && logic_value_handle(c, v));
   /* (the field's handle off a receiver that is a pure read allocates
      nothing: no temp) */
   int temp = (fd >= 0 && subtree_is_pure_read(c, fv)) ? 0 : operand_may_allocate(c, v) ? ++g_tmp : 0;

@@ -4333,6 +4333,9 @@ int ie_forwards_block_tail(Compiler *c, int node) {
   if (!nm || !is_instance_eval_family(nm)) return 0;
   int blk = nt_ref(nt, node, "block");
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || !call_forwards_own_block(c, node)) return 0;
+  /* (a site that binds its receiver to the Proc at run time splices no
+     block: the method answers what its one function returns, boxed) */
+  if (nt_int(nt, node, "ie_usite", 0)) return 0;
   /* on self, or on a receiver of one known class, whose self the block takes
      (a boxed receiver is dispatched by class at run time: the block's value
      there is that of each class's body) */

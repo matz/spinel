@@ -5907,7 +5907,15 @@ static int ie_untraced_site(Compiler *c, int id) {
     if (!pn) return 0;
     /* (the method's own block handed on to a class value: its callers'
        literals run on the class at run time, the forward no trace follows) */
-    if (sc && sc->blk_param && sp_streq(sc->blk_param, pn)) return infer_type(c, nt_ref(nt, id, "receiver")) == TY_CLASS;
+    if (sc && sc->blk_param && sp_streq(sc->blk_param, pn)) {
+      /* (...or to a String, an Array, an Integer: no class of the program
+         is the block's self there. So is the boxed self of a method added
+         to Object, which a builtin's value may be; another boxed receiver
+         is dispatched by class, each class's body the block's) */
+      int r = nt_ref(nt, id, "receiver");
+      TyKind rt = infer_type(c, r);
+      return rt == TY_CLASS || (rt == TY_POLY ? nt_kind(nt, r) == NK_SelfNode : ie_builtin_recv(c, r));
+    }
     if (ie_block_body(c, blk) >= 0) return ie_builtin_recv(c, nt_ref(nt, id, "receiver"));
     static const char *const lists[] = { "requireds", "optionals", "keywords" };
     for (int l = 0; l < 3 && params >= 0; l++) {

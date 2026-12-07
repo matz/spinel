@@ -44792,6 +44792,10 @@ static void an_phase_desugar_register(Compiler *c) {
   host_begin(&hs, &lc);
   AN_STEP_V("desugar_extend_enumerable", desugar_extend_enumerable(c, &hs));
   host_end(c, &hs);
+  /* include Math in a class body -> private def sqrt(x) = Math.sqrt(x), for a name a call with a receiver reaches */
+  host_begin(&hs, &lc);
+  AN_STEP_V("desugar_include_math_methods", desugar_include_math_methods(c, &hs));
+  host_end(c, &hs);
   AN_STEP_V("desugar_table_loop_defines", desugar_table_loop_defines(c));       /* COLORS.each { |k, v| define_method(k) { v } } -> one copy per entry */
   lower_run(c, &lc, LW_CONST_SET_WRITE);            /* ...and the copies' const_set("N", v) -> N = v, for a loop a step above uncovered */
   AN_STEP_V("desugar_attr_const_splat", desugar_attr_const_splat(c));           /* attr_accessor(*FLAGS), FLAGS = %i[a b] -> attr_accessor(:a, :b) */

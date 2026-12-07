@@ -19730,6 +19730,109 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
   return changed;
 }
 
+/* `include Math` in a class or module body makes Math's module functions
+   private instance methods of it, which a call with a receiver reaches by
+   name: `obj.send(:sqrt, x)`, `respond_to?(:sqrt, true)`, `method(:sqrt)`,
+   and `obj.sqrt(x)` raises the private method's NoMethodError. A bare
+   `sqrt(x)` is Math.sqrt already (desugar_include_math). Each function the
+   program names that way (a Symbol, or a call with a receiver other than
+   Math) becomes a def of the body's own, ahead of its statements, so one
+   the body defines itself replaces it as it replaces the module's:
+     private def sqrt(x) = Math.sqrt(x)
+   A name the body defines itself is left to that def. */
+static int im_includes_math(Compiler *c, const NodeTable *nt, int st) {
+  if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, st, "name");
+  if (!nm || !sp_streq(nm, "include")) return 0;
+  int an = 0; const int *av = nt_call_args(nt, st, &an);
+  for (int j = 0; j < an; j++) {
+    NodeKind ak = nt_kind(nt, av[j]);
+    if (ak != NK_ConstantReadNode && !(ak == NK_ConstantPathNode && nt_ref(nt, av[j], "parent") < 0)) continue;
+    const char *k = key_name(c, av[j]);
+    if (k && sp_streq(k, "Math")) return 1;
+  }
+  return 0;
+}
+int desugar_include_math_methods(Compiler *c, HostStep *h) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count;
+  /* the Math functions the program names other than as a bare call */
+  static const char *const fns[] = {
+    "acos", "acosh", "asin", "asinh", "atan", "atan2", "atanh", "cbrt", "cos", "cosh", "erf", "erfc", "exp",
+    "expm1", "frexp", "gamma", "hypot", "ldexp", "lgamma", "log", "log10", "log1p", "log2", "sin", "sinh",
+    "sqrt", "tan", "tanh", NULL };
+  int nf = 0; while (fns[nf]) nf++;
+  char named[32] = {0};
+  int any = 0;
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *nm = NULL;
+    if (k == NK_SymbolNode) nm = nt_str(nt, id, "value");
+    else if (k == NK_CallNode) {
+      int r = nt_ref(nt, id, "receiver");
+      if (r < 0) continue;
+      NodeKind rk = nt_kind(nt, r);
+      if (nt_is_const_ref_kind(rk) && key_name(c, r) && sp_streq(key_name(c, r), "Math")) continue;
+      nm = nt_str(nt, id, "name");
+    }
+    if (!nm) continue;
+    for (int f = 0; f < nf; f++) if (sp_streq(nm, fns[f])) { named[f] = 1; any = 1; break; }
+  }
+  if (!any) return 0;
+  int changed = 0;
+  for (int cls = 0; cls < n0; cls++) {
+    NodeKind ck = nt_kind(nt, cls);
+    if (ck != NK_ClassNode && ck != NK_ModuleNode) continue;
+    int body = class_def_body(nt, cls);
+    if (body >= 0 && nt_kind(nt, body) == NK_BeginNode) body = nt_ref(nt, body, "statements");
+    if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
+    int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
+    int inc = 0;
+    for (int q = 0; q < bn && !inc; q++) inc = im_includes_math(c, nt, bb[q]);
+    if (!inc) continue;
+    Buf text; memset(&text, 0, sizeof text);
+    for (int f = 0; f < nf; f++) {
+      if (!named[f]) continue;
+      int own = 0;
+      for (int q = 0; q < bn && !own; q++)
+        own = nt_kind(nt, bb[q]) == NK_DefNode && nt_ref(nt, bb[q], "receiver") < 0 &&
+              nt_str(nt, bb[q], "name") && sp_streq(nt_str(nt, bb[q], "name"), fns[f]);
+      if (own) continue;
+      const char *fn = fns[f];
+      if (sp_streq(fn, "atan2") || sp_streq(fn, "hypot") || sp_streq(fn, "ldexp"))
+        buf_printf(&text, "private def %s(x, y) = Math.%s(x, y)\n", fn, fn);
+      else if (sp_streq(fn, "log"))
+        buf_printf(&text, "private def log(x, *b)\n"
+                          "  raise ArgumentError, \"wrong number of arguments (given #{b.size + 1}, expected 1..2)\" if b.size > 1\n"
+                          "  b.empty? ? Math.log(x) : Math.log(x, b[0])\n"
+                          "end\n");
+      else buf_printf(&text, "private def %s(x) = Math.%s(x)\n", fn, fn);
+    }
+    if (!text.p) continue;
+    NodeTable *tmp = sp_parse_snippet(text.p);
+    free(text.p);
+    if (!tmp) continue;
+    int st = nt_ref(tmp, tmp->root_id, "statements"), tn = 0;
+    const int *ts = st >= 0 ? nt_arr(tmp, st, "body", &tn) : NULL;
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)(tn + bn + 1));
+    int na = 0;
+    for (int j = 0; j < tn; j++) {
+      int imp = comp_import_subtree(c, tmp, ts[j]);
+      if (imp >= 0) nb[na++] = imp;
+    }
+    nt_free(tmp);
+    if (na == 0) { free(nb); continue; }
+    bb = nt_arr(nt, body, "body", &bn);
+    if (bn) memcpy(nb + na, bb, sizeof(int) * (size_t)bn);
+    nt_node_set_arr(nt, body, "body", nb, bn + na);
+    free(nb);
+    host_splice(c, h, cls, body, 0, na, NULL, NULL);
+    changed = 1;
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 /* The shape of instance method `name` that class cls (the record's) reaches: its own def when own, else the first
    owner after cls's own def (the `super` of cls's def). The record's chain is read: cls's prepends, own, includes,
    then its superclass's, with the modules mixed in; a builtin's method or an owner the record cannot follow is

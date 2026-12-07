@@ -646,13 +646,13 @@ typedef struct {
 
 static void walk_scope_in(Compiler *c, int id, WalkCtx w);
 
-/* Make call node rc `raise NameError, msg`, its nodes at line ln of file fl
+/* Make call node rc `raise <cls>, msg`, its nodes at line ln of file fl
    (0: none given); 0 when a node could not be made */
-static int name_error_raise(NodeTable *nt, int rc, const char *msg, long long ln, long long fl) {
+static int exc_raise_node(NodeTable *nt, int rc, const char *cls, const char *msg, long long ln, long long fl) {
   int ra = nt_new_node(nt, "ArgumentsNode");
   int ne = nt_new_node(nt, "ConstantReadNode"), sn = nt_new_node(nt, "StringNode");
   if (ra < 0 || ne < 0 || sn < 0) return 0;
-  nt_node_set_str(nt, ne, "name", "NameError");
+  nt_node_set_str(nt, ne, "name", cls);
   nt_node_set_str(nt, sn, "content", msg);
   nt_node_set_str(nt, sn, "unescaped", msg);
   int av[2] = { ne, sn };
@@ -665,6 +665,9 @@ static int name_error_raise(NodeTable *nt, int rc, const char *msg, long long ln
     if (fl) nt_node_set_int(nt, all[k], "node_file", fl);
   }
   return 1;
+}
+static int name_error_raise(NodeTable *nt, int rc, const char *msg, long long ln, long long fl) {
+  return exc_raise_node(nt, rc, "NameError", msg, ln, fl);
 }
 
 /* A child the walk enters at w.pos: a statement of the load phase when
@@ -1890,6 +1893,43 @@ int scope_qualified_name(Compiler *c, int id, int np, int salt, char *out, size_
   return owner;
 }
 
+/* `module A::B` where B is a class, `class A::B` where it is a module, or
+   either where B holds a value (elab_header_clash): CRuby raises TypeError
+   there, "B is not a module" with the line of the earlier definition,
+   before the body runs. The header becomes that raise, as a header whose
+   superclass names nothing does (class_superclass_missing). A header
+   with a bare name is left to the declaration check
+   (check_class_redeclarations), which refuses the program. */
+/* A path header `module A::B` (or `class A::B`) where A makes B a private
+   constant reads B through A's scope, as `A::B` does (const_path_private):
+   CRuby's NameError, "private constant A::B referenced", there. */
+static int header_reopen_raises(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int cp = nt_ref(nt, id, "constant_path");
+  const char *leaf = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+  if (!leaf) return 0;
+  char msg[700];
+  const char *cls = "TypeError";
+  int value = 0, fd = nt_kind(nt, cp) == NK_ConstantPathNode ? elab_header_clash(c, id, &value) : -1;
+  if (fd >= 0) {
+    const char *fp = nt_file_path(nt, (int)nt_int(nt, fd, "node_file", 0));
+    snprintf(msg, sizeof msg, "%s is not a %s\n%s:%lld: previous definition of %s was here", leaf,
+             nt_kind(nt, id) == NK_ModuleNode ? "module" : "class", fp && *fp ? fp : "source.rb",
+             nt_int(nt, fd, "node_line", 0), leaf);
+  }
+  else if (nt_kind(nt, cp) == NK_ConstantPathNode && const_path_private(c, cp, msg, sizeof msg))
+    cls = "NameError";
+  else return 0;
+  long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
+  nt_subtree_blank(nt, cp);
+  if (nt_kind(nt, id) == NK_ClassNode) nt_subtree_blank(nt, class_def_super(nt, id));
+  nt_subtree_blank(nt, nt_ref(nt, id, "body"));
+  nt_node_reset_keep_loc(nt, id, "CallNode");
+  int made = exc_raise_node(nt, id, cls, msg, ln, fl);
+  comp_grow_node_arrays(c);
+  return made;
+}
+
 /* `class C < S` (or `C = Class.new(S) do ... end`) where the constant S
    names nothing where the header stands (elab_const_ref_at): CRuby raises
    NameError there, before the class exists or its body runs. The header
@@ -2090,6 +2130,10 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
   if (nt_is_class_or_mod_kind(ty_k)) {
     int cp = nt_ref(c->nt, id, "constant_path");
     int alias = elab_header_entity(c, id, &w.pos);
+    if ((ty_k == NK_ClassNode || ty_k == NK_ModuleNode) && header_reopen_raises(c, id)) {
+      walk_scope_in(c, id, w);   /* the raise the header became */
+      return;
+    }
     const char *cname = cp >= 0 ? key_name(c, cp) : NULL;
     int cls_toplevel = class_id < 0 && cp >= 0 &&
                        nt_kind(c->nt, cp) == NK_ConstantReadNode;

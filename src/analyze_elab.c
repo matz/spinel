@@ -17248,6 +17248,49 @@ int elab_header_entity(Compiler *c, int node, const ElabPos *pos) {
   return h->found >= 0 && nt_kind(nt, h->found) == NK_ConstantWriteNode ? h->found : -1;
 }
 
+/* ...and of that entity, after elab_header_entity: the earlier definition a
+   `class` or `module` header cannot reopen, which CRuby's header refuses
+   with a TypeError where it stands. A module header over a class, a class
+   header over a module, or either over a constant that holds a literal
+   value; only a definition that has surely run before the header (an
+   ELAB_YES verdict, or for a header at no point one made before its
+   body is). Returns that definition's node, -1 for none; *value
+   says whether it holds a value rather than the other kind of class. */
+int elab_header_clash(Compiler *c, int node, int *value) {
+  LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  *value = 0;
+  if (!r || !r->walk) return -1;
+  LrHeader *h = lr_header(r, node, 0);
+  if (!h || h->found < 0 || (h->verdict != ELAB_YES && h->verdict != ELAB_UNKNOWN)) return -1;
+  /* a header at no point of its own (in a lambda, a block run later): the
+     definition is there when the statement that makes the header's body
+     has run after it, unconditionally */
+  if (h->verdict == ELAB_UNKNOWN &&
+      (elab_point_may(c, h->found) || elab_cmp(elab_point_done(c, h->found), elab_point_from(c, node)) != PROG_BEFORE))
+    return -1;
+  NodeKind hk = nt_kind(nt, node);
+  if (hk != NK_ClassNode && hk != NK_ModuleNode) return -1;
+  int fd = h->found;
+  NodeKind fk = nt_kind(nt, fd);
+  if (fk == NK_ConstantWriteNode) {
+    int v = nt_ref(nt, fd, "value");
+    switch (v >= 0 ? nt_kind(nt, v) : NK_NilNode) {
+      case NK_NilNode: case NK_TrueNode: case NK_IntegerNode: case NK_FloatNode:
+      case NK_StringNode: case NK_InterpolatedStringNode:
+      case NK_SymbolNode: case NK_ArrayNode: case NK_HashNode: case NK_RangeNode:
+      case NK_RegularExpressionNode:
+        *value = 1;
+        return fd;
+      default: break;
+    }
+    return -1;
+  }
+  if (!nt_is_class_or_mod_kind(fk) || h->want < 0 || h->want >= c->nclasses) return -1;
+  int is_mod = comp_class_is_module(c, &c->classes[h->want]);
+  return (hk == NK_ModuleNode) != is_mod ? fd : -1;
+}
+
 /* ...and, as the walk reaches a class builder's write `node` (`X =
    Class.new do`, `A::B = Struct.new(:a)`), before registration makes its
    class: the owner of the name it writes, as a header's: the class whose

@@ -541,6 +541,7 @@ void elab_walk_leave(Compiler *c, int e);
 void elab_walk_rest(Compiler *c, int id, ElabPos pos);
 void elab_walk_site(Compiler *c, int id, const ElabPos *pos);
 int elab_header_entity(Compiler *c, int node, const ElabPos *pos);
+int elab_header_clash(Compiler *c, int node, int *value);
 void elab_place_path(Compiler *c, int node, int path, const ElabPos *pos);
 int scope_qualified_name(Compiler *c, int id, int np, int salt, char *out, size_t cap, char *rb, size_t rcap);
 char **elab_const_key_map(Compiler *c);

@@ -9145,9 +9145,11 @@ static void engine_abs_ix_ensure(Compiler *c, EngineAbsIx *ix) {
   }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *cn = nt_str(nt, id, "name");
-    if (cn && (sp_streq(cn, "include") || sp_streq(cn, "prepend") || sp_streq(cn, "extend"))) {
+    int via = 0;
+    const char *sn = call_sent_name(nt, id, &via);
+    if (sn && (sp_streq(sn, "include") || sp_streq(sn, "prepend") || sp_streq(sn, "extend"))) {
       int ac = 0; const int *av = nt_call_args(nt, id, &ac);
-      for (int a = 0; a < ac; a++) {
+      for (int a = via; a < ac; a++) {
         const char *mn = nt_is_const_ref_kind(nt_kind(nt, av[a])) ? nt_str(nt, av[a], "name") : NULL;
         if (mn) ani_add(&ix->mix_calls, mn, id);
       }
@@ -9163,8 +9165,6 @@ static void engine_abs_ix_ensure(Compiler *c, EngineAbsIx *ix) {
         if (w) ani_add(&ix->attr_writers, v, id);
       }
     }
-    int via = 0;
-    const char *sn = call_sent_name(nt, id, &via);
     if (sn && is_const_set_name(sn)) {
       SP_VEC_ENSURE(ix->const_set_calls, ix->cap_const_set, ix->n_const_set + 1, 16);
       ix->const_set_calls[ix->n_const_set++] = id;
@@ -9471,7 +9471,7 @@ static int engine_def_mixed_in_only(NodeTable *nt, int id, int in, const EngineA
   int inside = 0;
   for (int i = ani_first(&ix->mix_calls, leaf); i < ix->mix_calls.n && sp_streq(ix->mix_calls.e[i].name, leaf); i++) {
     int k = ix->mix_calls.e[i].v;
-    const char *cn = nt_kind(nt, k) == NK_CallNode ? nt_str(nt, k, "name") : NULL;
+    const char *cn = nt_kind(nt, k) == NK_CallNode ? call_sent_name(nt, k, NULL) : NULL;
     if (!cn || (!sp_streq(cn, "include") && !sp_streq(cn, "prepend") && !sp_streq(cn, "extend"))) continue;
     if (!engine_inside(nt, in, k, 0)) return 0;
     inside = 1;
@@ -51767,6 +51767,8 @@ static int bce_dm_defs(NodeTable *nt, int body) {
     nt_node_set_ref(nt, st, "body", mbody);
     nt_node_set_int(nt, st, "node_line", line);
     nt_node_set_int(nt, st, "node_file", file);
+    nt_node_set_ref(nt, blk, "body", -1);
+    if (bp >= 0) nt_node_set_ref(nt, bp, "parameters", -1);
     changed = 1;
   }
   return changed;

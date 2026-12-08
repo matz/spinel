@@ -15,7 +15,7 @@ static const FfiSpecInfo FFI_SPECS[] = {
   { "int8",        TY_INT,         "int8_t"          },
   { "size_t",      TY_INT,         "size_t"          },
   { "long",        TY_INT,         "long"            },
-  { "int64",       TY_INT,         "int64_t"         },
+  { "int64",       TY_INT,         "int64_t",        FFI_I64 },
   { "float",       TY_FLOAT,       "float"           },
   { "double",      TY_FLOAT,       "double"          },
   /* _Bool, NOT int: a C function declared to return `bool` writes one byte
@@ -43,9 +43,9 @@ static const FfiSpecInfo FFI_SPECS[] = {
   { "ushort",      TY_INT,         "uint16_t"        },
   { "uint",        TY_INT,         "uint32_t"        },
   { "ulong",       TY_INT,         "unsigned long"   },
-  { "long_long",   TY_INT,         "int64_t"         },
-  { "ulong_long",  TY_INT,         "uint64_t"        },
-  { "uint64",      TY_INT,         "uint64_t"        },
+  { "long_long",   TY_INT,         "int64_t",        FFI_I64 },
+  { "ulong_long",  TY_INT,         "uint64_t",       FFI_U64 },
+  { "uint64",      TY_INT,         "uint64_t",       FFI_U64 },
 };
 
 /* The `ffi_read_*` / `ffi_write_*` suffixes. A separate vocabulary from the
@@ -68,6 +68,11 @@ static const struct { const char *kind; const char *c_type; int width; } FFI_SCA
 const char *ffi_spec_canon(const char *spec) {
   if (spec && sp_streq(spec, "pointer")) return "ptr";
   return spec;
+}
+
+FfiInt64Kind ffi_spec_int64(const char *spec) {
+  const FfiSpecInfo *info = ffi_spec_lookup(spec);
+  return info ? info->int64 : FFI_NOT_I64;
 }
 
 int ffi_spec_is_str(const char *spec) {

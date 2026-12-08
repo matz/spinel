@@ -2872,7 +2872,11 @@ void emit_ffi_num_arg(Compiler *c, int arg, TyKind at, const char *spec, int dbl
     buf_printf(b, "), %s(), (%s)0)", dbl ? "sp_ffi_nil_dbl_raise" : isbool ? "sp_ffi_nil_bool_raise" : "sp_ffi_nil_int_raise", ct);
     return;
   }
-  if (at == TY_POLY) ck = dbl ? "sp_ffi_dbl_of" : isbool ? "sp_ffi_bool_of" : "sp_ffi_int_of";
+  /* a boxed value into a 64-bit integer takes all 64 bits: an Integer, or a
+     Bignum in the C type's range (sp_ffi_int_of stops at sp_int's) */
+  FfiInt64Kind k64 = dbl ? FFI_NOT_I64 : ffi_spec_int64(spec);
+  if (at == TY_POLY) ck = dbl ? "sp_ffi_dbl_of" : isbool ? "sp_ffi_bool_of"
+                        : k64 == FFI_U64 ? "sp_ffi_u64_of" : k64 == FFI_I64 ? "sp_ffi_i64_of" : "sp_ffi_int_of";
   else if ((ty_is_int_or_float(at)) && cmp_operand_may_be_nil(c, arg)) {
     if (at == TY_FLOAT) ck = dbl ? "sp_ffi_dbl_of_f" : "sp_ffi_int_of_f";
     else ck = dbl ? "sp_ffi_dbl_of_i" : "sp_ffi_int_of_i";

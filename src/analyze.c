@@ -39785,9 +39785,27 @@ static void split_kwsplat_calls(Compiler *c, int from) {
       nt_node_set_ref(nt, call, "receiver", rhold);
     }
     int hargs[24];
+    /* (the last positional operand that runs code: with two splats or
+       more, a splat of the rest parameter ahead of it is expanded where it
+       stands, `[*a]`, as CRuby expands it before that operand runs, which
+       may change the Array: `m(*a, a.pop, *a, **)` passes the elements a
+       held before the pop) */
+    int last_run = -1, nspl = 0;
+    for (int i = 0; i < n - 1; i++)
+      if (nt_kind(nt, args[i]) == NK_SplatNode) nspl++;
+      else if (!splat_leaf_node(nt, args[i])) last_run = i;
+    if (nspl < 2) last_run = -1;   /* (CRuby 4.0 reads a call's one splat beside keywords after the positionals that follow it) */
     for (int i = 0; i < n - 1; i++) {
       NodeKind ak = nt_kind(nt, args[i]);
       /* (the rest parameter, which no code reassigns: LW_REST_PARAM_WRITES) */
+      if (ak == NK_SplatNode && i < last_run) {
+        int ary = nt_new_node(nt, "ArrayNode");
+        nt_node_set_arr(nt, ary, "elements", &args[i], 1);
+        int sp = nt_new_node(nt, "SplatNode");
+        nt_node_set_ref(nt, sp, "expression", sd_hold(c, nt, NULL, id, "kws", i, ary, pre, &npre));
+        hargs[i] = sp;
+        continue;
+      }
       if (ak == NK_SplatNode) { hargs[i] = args[i]; continue; }
       int held = !splat_leaf_node(nt, args[i]) || nt_is_lvar_or_ivar_read_kind(ak);
       hargs[i] = held ? sd_hold(c, nt, NULL, id, "kwa", i, args[i], pre, &npre) : args[i];

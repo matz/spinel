@@ -2839,6 +2839,7 @@ static void SP_CONSTRUCTOR sp_bt_exe_init(void) {
    without a line, leaves the frame without one (lines[i] stays 0). A return
    address is one past the call, so the call's own line is asked at addr - 1.
    The file of the line goes to files[i] (malloc'd), for sp_bt_block_depth. */
+static int sp_bt_c_source(const char *file);
 static void sp_bt_lines_ask(void **buf, int n, int *lines, char **files) {
   char exe[1024];
   Dl_info di;
@@ -2860,7 +2861,7 @@ static void sp_bt_lines_ask(void **buf, int n, int *lines, char **files) {
 #endif
   uintptr_t bias = sp_bt_load_bias(di.dli_fbase);
   char cmd[4096];
-  int o = snprintf(cmd, sizeof cmd, "%s -e '%s'", a2l, exe);
+  int o = snprintf(cmd, sizeof cmd, "%s -i -a -e '%s'", a2l, exe);
   for (int i = 0; i < n && o < (int)sizeof cmd - 32; i++)
     o += snprintf(cmd + o, sizeof cmd - (size_t)o, " 0x%lx", (unsigned long)((uintptr_t)buf[i] - 1 - bias));
   /* (a host without addr2line: the shell's complaint is not the program's
@@ -2868,15 +2869,32 @@ static void sp_bt_lines_ask(void **buf, int n, int *lines, char **files) {
   if (o < (int)sizeof cmd - 16) snprintf(cmd + o, sizeof cmd - (size_t)o, " 2>/dev/null");
   FILE *p = popen(cmd, "r");
   if (!p) return;
+  /* -i -a: each address is printed as a line "0x...", then one "file:line" for each function inlined at it,
+     innermost first. gcc may inline the raise helper of spinel_rt.h into the method that raises: the first entry is
+     then the runtime's header, and the frame's line is the one of the .rb source beneath it. */
   char line[2048];
-  for (int i = 0; i < n && SP_SIG_BLOCKING(fgets(line, sizeof line, p)); i++) {
-    lines[i] = 0;   /* answered, if with no line (sp_bt_lines keeps it) */
-    char *c = strrchr(line, ':');
-    if (c && c[1] >= '1' && c[1] <= '9') {
-      lines[i] = atoi(c + 1);
-      if (files) files[i] = strndup(line, (size_t)(c - line));
+  int idx = -1;
+  char *picked = (char *)calloc((size_t)n, 1);
+  while (picked && SP_SIG_BLOCKING(fgets(line, sizeof line, p))) {
+    size_t ll = strcspn(line, "\n");
+    line[ll] = 0;
+    if (ll > 2 && line[0] == '0' && line[1] == 'x' && strspn(line + 2, "0123456789abcdef") == ll - 2) {
+      if (++idx < n) lines[idx] = 0;   /* answered, if with no line (sp_bt_lines keeps it) */
+      continue;
     }
+    if (idx < 0 || idx >= n || picked[idx]) continue;
+    char *c = strrchr(line, ':');
+    if (!(c && c[1] >= '1' && c[1] <= '9')) continue;
+    char *f = strndup(line, (size_t)(c - line));
+    int c_src = sp_bt_c_source(f);
+    if (lines[idx] == 0 || !c_src) {
+      lines[idx] = atoi(c + 1);
+      if (files) { free(files[idx]); files[idx] = f; f = NULL; }
+    }
+    free(f);
+    if (!c_src) picked[idx] = 1;
   }
+  free(picked);
   pclose(p);
 }
 #elif defined(__APPLE__) && defined(HAVE_EXECINFO_H)

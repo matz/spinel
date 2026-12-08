@@ -54,3 +54,17 @@ begin
 rescue
 end
 p G.new.m
+
+# the class statement itself after one that may raise: its body's own raise
+# still skips the rest of it (a name of its own: a name several classes
+# define is dispatched on what the run time holds)
+begin
+  raise "a" if [1].size > 1
+  class K
+    raise "b" if [1].size > 0
+    def km = :bad
+  end
+rescue
+end
+p((K.new.km rescue $!.class))
+p K.method_defined?(:km)

@@ -7,3 +7,5 @@ NoMethodError
 1
 NoMethodError
 :ok
+NoMethodError
+false

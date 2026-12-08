@@ -17680,18 +17680,6 @@ int desugar_value_callable_forwards(Compiler *c) {
                           (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY)) ||
                          fwd_array_new_call(nt, id);
     if (blk_nilable && !blockless_form) continue;
-    /* The local is read once, ahead of the receiver and the arguments, as
-       fill's callable is: not where either may change it, nor where the
-       call has no blockless form to take for nil. */
-    if (local_nilable && blockless_form && !anon &&
-        !fwd_subtree_may_rebind(c, recv, ex) &&
-        !fwd_subtree_may_rebind(c, nt_ref(nt, id, "arguments"), ex) &&
-        fwd_local_may_nil(c, ex)) {
-      /* (the test's temp is the one read of the local: a filter arm's
-         hoist would set the same temp inside the receiver, after the test) */
-      blk_nilable = 1;
-      hoist = 0;
-    }
     /* Hash `each`/`each_pair` yields the [k,v] pair, forwarded as a single array
        argument `c.call([k, v])` (built below) -- correct for every arity: a
        1-param callable gets the pair, a 2-param proc auto-splats it, a 2-param
@@ -17951,6 +17939,20 @@ int desugar_value_callable_forwards(Compiler *c) {
     }
     else if (ty_is_hash(rt)) wrap_pair = 0;   /* each_key/each_value: the bare key/value */
 
+    /* The local is read once, ahead of the receiver and the arguments, as
+       fill's callable is: not where either may change it, nor where the
+       call has no blockless form to take for nil. Asked only of a
+       call that is forwarded: fwd_local_may_nil walks the whole node table,
+       and a call declined above is met again in every round. */
+    if (local_nilable && blockless_form && !anon &&
+        !fwd_subtree_may_rebind(c, recv, ex) &&
+        !fwd_subtree_may_rebind(c, nt_ref(nt, id, "arguments"), ex) &&
+        fwd_local_may_nil(c, ex)) {
+      /* (the test's temp is the one read of the local: a filter arm's
+         hoist would set the same temp inside the receiver, after the test) */
+      blk_nilable = 1;
+      hoist = 0;
+    }
     int base = nt->count;
     /* (whether the forward is the method's own block, asked of the callable
        as written: the nil test below reads it into a temp) */

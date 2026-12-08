@@ -1628,6 +1628,10 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       }
       int div = !unit ? 0 : sp_streq(unit, "microsecond") ? 1000 : sp_streq(unit, "millisecond") ? 1000000 : sp_streq(unit, "second") ? 1000000000 : 0;
       int ns_per_unit = sp_streq(name, "clock_gettime") && div && div < 1000000000 ? div : 1;
+      /* an integer unit on a 32-bit target: the 64-bit count is boxed, a
+         Bignum past sp_int (epoch milliseconds are 41 bits) */
+      int wide = sp_target_int_bits == 32 && unit && (div || sp_streq(unit, "nanosecond"));
+      if (wide) buf_puts(b, "sp_box_i64(");
       buf_puts(b, div ? "({ int64_t _clock_ticks = " : "(");
       buf_puts(b, sp_streq(name, "clock_getres") ? "sp_process_clock_res_ns(" : "sp_process_clock_units(");
       if (!emit_clock_id(c, argv[0], b)) emit_int_expr(c, argv[0], b);
@@ -1638,6 +1642,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       else if (unit && sp_streq(unit, "float_microsecond")) buf_puts(b, " / 1e3)");
       else if (unit && sp_streq(unit, "float_millisecond")) buf_puts(b, " / 1e6)");
       else buf_puts(b, " / 1e9)");  /* float_second (default) */
+      if (wide) buf_puts(b, ")");
       return 1;
     }
     if (sp_streq(name, "getpriority") && argc == 2) {  /* (#3046) */

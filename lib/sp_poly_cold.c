@@ -7322,7 +7322,7 @@ sp_RbVal sp_process_clock_dyn(sp_int clock_id, sp_RbVal unit, int res) {
   int64_t per = !res && div < 1000000000 ? div : 1;
   int64_t t = res ? sp_process_clock_res_ns(clock_id) : sp_process_clock_units(clock_id, per);
   int64_t d = div / per;
-  return sp_box_int((sp_int)(t / d - (t % d < 0)));
+  return sp_box_i64(t / d - (t % d < 0));
 }
 
 sp_Class sp_poly_class_val(sp_RbVal v) {

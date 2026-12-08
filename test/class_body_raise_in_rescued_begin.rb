@@ -1,0 +1,56 @@
+# A class or module body opened in a rescued begin runs whole only if
+# nothing in it raises: a raise there the rescue takes skips the rest of
+# the body, so a def after it never ran. A def ahead of the raise did.
+
+begin
+  class E
+    def before = :before
+    raise "stop" if [1].size > 0
+    def m = :bad
+  end
+rescue
+end
+p E.new.before
+p((E.new.m rescue $!.class))
+p E.method_defined?(:m)
+p E.new.respond_to?(:m)
+p E.instance_methods(false).sort
+
+begin
+  class S
+    raise "stop" if [1].size > 0
+    def self.k = :bad
+  end
+rescue
+end
+p((S.k rescue $!.class))
+
+class F; def g = 1; end
+begin
+  class F
+    raise "stop" if [1].size > 0
+    def g = 2
+  end
+rescue
+end
+p F.new.g
+
+module M; end
+begin
+  module M
+    raise "stop" if [1].size > 0
+    def self.h = :bad
+  end
+rescue
+end
+p((M.h rescue $!.class))
+
+# nothing raises: the body runs whole
+begin
+  class G
+    raise "stop" if [1].size > 1
+    def m = :ok
+  end
+rescue
+end
+p G.new.m

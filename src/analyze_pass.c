@@ -27874,6 +27874,12 @@ static void cr_collect_method_operands(Compiler *c, const NodeTable *nt, int m,
   cr_collect_calls(c, nt, nt_ref(nt, m, "receiver"), out, n, cap, instance_self);
   int ma = nt_ref(nt, m, "arguments");
   if (ma >= 0) cr_collect_calls(c, nt, ma, out, n, cap, instance_self);
+  /* (a `method(name)` by a run-time name captures in its arms, one per name
+     it may take, desugar_dynamic_method: each arm's respond_to_missing?
+     test runs where the arm captures) */
+  int da = 0;
+  const int *arms = nt_arr(nt, m, "dyn_send_arms", &da);
+  for (int k = 0; k < da; k++) cr_collect_method_operands(c, nt, arms[k], out, n, cap, instance_self);
 }
 
 /* Set by compute_reachable for its last pass, on the settled types: the

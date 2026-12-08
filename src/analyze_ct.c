@@ -1651,9 +1651,11 @@ static int ct_promote(CtBind *b, const CtLocal *l, const char *nm) {
   int body = nt_ref(b->nt, b->e->frames[b->frame].def, "body"), sn = 0, top = 0;
   const int *ss = l->wr >= 0 && body >= 0 ? nt_arr(b->nt, body, "body", &sn) : NULL;
   for (int i = 0; i < sn && !top; i++) top = ss[i] == l->wr;
-  /* a parameter holding an Array or a Hash the kept code reads: the call's
-     statements write it once, as a literal of its values (ct_param_holder) */
-  if (!top && l->wr < 0 && l->v.k == CT_VALUE && (l->v.mv.k == MV_ARR || l->v.mv.k == MV_HASH) && ct_spellable(b->e, NULL, l->v))
+  /* a parameter holding an Array or a Hash the kept code reads, or a String
+     no one else holds: the call's statements write it once, as a literal of
+     its values (ct_param_holder) */
+  if (!top && l->wr < 0 && l->v.k == CT_VALUE &&
+      (((l->v.mv.k == MV_ARR || l->v.mv.k == MV_HASH) && ct_spellable(b->e, NULL, l->v)) || (l->v.mv.k == MV_STR && !l->v.mv.frozen)))
     for (int i = 0; i < b->e->nfx && !top; i++)
       top = b->e->fx[i].k == CT_FX_LOCAL && b->e->fx[i].frame == b->frame && sp_streq(b->e->fx[i].name, nm) &&
             nt_kind(b->nt, b->e->fx[i].site) != NK_LocalVariableWriteNode;

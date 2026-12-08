@@ -24006,7 +24006,10 @@ static int str_mutate_reassign_arms(Compiler *c, Buf *b, int indent, const NodeT
         free(srefD.p);
         int taD = str_mut_arg_first(c, argv[0], b);
         buf_printf(b, "sp_String_set_bin(_t%d, sp_str_%s(sp_String_cstr(_t%d), ", tbD, base3, tbD);
-        if (taD >= 0) buf_printf(b, "_t%d", taD); else emit_expr(c, argv[0], b);
+        /* (a boxed argument reads as its string, TypeError for anything else) */
+        if (taD >= 0) buf_printf(b, "_t%d", taD);
+        else if (comp_ntype(c, argv[0]) == TY_STRING) emit_expr(c, argv[0], b);
+        else emit_str_expr(c, argv[0], b);
         buf_puts(b, ")); }\n");
         return 1;
       }
@@ -24014,7 +24017,9 @@ static int str_mutate_reassign_arms(Compiler *c, Buf *b, int indent, const NodeT
     if (assignable && (sp_streq(name, "delete_prefix!") || sp_streq(name, "delete_suffix!")) && argc == 1) {
       const char *base = sp_streq(name, "delete_prefix!") ? "delete_prefix" : "delete_suffix";
       emit_indent(b, indent); emit_str_frozen_check(c, recv, b); buf_puts(b, "\n");
-      emit_indent(b, indent); emit_expr(c, recv, b); buf_printf(b, " = sp_str_%s(", base); emit_expr(c, recv, b); buf_puts(b, ", "); emit_expr(c, argv[0], b); buf_puts(b, ");\n");
+      emit_indent(b, indent); emit_expr(c, recv, b); buf_printf(b, " = sp_str_%s(", base); emit_expr(c, recv, b); buf_puts(b, ", ");
+      if (comp_ntype(c, argv[0]) == TY_STRING) emit_expr(c, argv[0], b); else emit_str_expr(c, argv[0], b);
+      buf_puts(b, ");\n");
       return 1;
     }
     /* concat(a, b, ...): append each argument in order (multi-arg `<<`). An

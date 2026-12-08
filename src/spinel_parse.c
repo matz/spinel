@@ -220,7 +220,7 @@ static void sp_wrap_gets(pm_parser_t *parser, pm_node_t *root) {
   pm_node_list_t *al = &c->arguments->arguments;
   if (al->size == 1) c->arguments = NULL;
   else { memmove(al->nodes, al->nodes + 1, (al->size - 1) * sizeof *al->nodes); al->size--; }
-  pm_constant_read_node_t *k = calloc(1, sizeof *k);
+  pm_constant_read_node_t *k = sp_xcalloc(1, sizeof *k);
   k->base.type = PM_CONSTANT_READ_NODE;
   k->base.node_id = ++parser->node_id;
   k->base.location = c->base.location;
@@ -228,7 +228,7 @@ static void sp_wrap_gets(pm_parser_t *parser, pm_node_t *root) {
   c->receiver = (pm_node_t *)k;
   c->call_operator_loc = c->base.location;
   c->call_operator_loc.end = c->call_operator_loc.start;
-  pm_global_variable_write_node_t *g = calloc(1, sizeof *g);
+  pm_global_variable_write_node_t *g = sp_xcalloc(1, sizeof *g);
   g->base.type = PM_GLOBAL_VARIABLE_WRITE_NODE;
   g->base.node_id = ++parser->node_id;
   g->base.location = c->base.location;
@@ -243,13 +243,13 @@ static void sp_wrap_gets(pm_parser_t *parser, pm_node_t *root) {
 static char *sp_fs_pat;
 static size_t sp_fs_pat_len;
 static const pm_node_t **sp_fs_reads;
-static size_t sp_fs_nreads;
+static int sp_fs_nreads, sp_fs_capreads;
 static bool sp_fs_visit(const pm_node_t *node, void *data) {
   pm_parser_t *parser = data;
   if (PM_NODE_TYPE(node) == PM_GLOBAL_VARIABLE_READ_NODE) {
     const pm_constant_t *k = pm_constant_pool_id_to_constant(&parser->constant_pool, ((const pm_global_variable_read_node_t *)node)->name);
     if (k->length == 2 && memcmp(k->start, "$;", 2) == 0) {
-      sp_fs_reads = realloc(sp_fs_reads, (sp_fs_nreads + 1) * sizeof *sp_fs_reads);
+      SP_VEC_ENSURE(sp_fs_reads, sp_fs_capreads, sp_fs_nreads + 1, 16);
       sp_fs_reads[sp_fs_nreads++] = node;
     }
   }
@@ -257,7 +257,7 @@ static bool sp_fs_visit(const pm_node_t *node, void *data) {
   return false;
 }
 static int sp_fs_read_p(const pm_node_t *node) {
-  for (size_t i = 0; i < sp_fs_nreads; i++) if (sp_fs_reads[i] == node) return 1;
+  for (int i = 0; i < sp_fs_nreads; i++) if (sp_fs_reads[i] == node) return 1;
   return 0;
 }
 
@@ -268,11 +268,11 @@ static bool sp_bare_print_visit(const pm_node_t *node, void *data) {
     pm_call_node_t *c = (pm_call_node_t *)node;
     const pm_constant_t *k = pm_constant_pool_id_to_constant(&parser->constant_pool, c->name);
     if (!c->receiver && !c->arguments && !c->block && k->length == 5 && memcmp(k->start, "print", 5) == 0) {
-      pm_arguments_node_t *a = calloc(1, sizeof *a);
+      pm_arguments_node_t *a = sp_xcalloc(1, sizeof *a);
       a->base.type = PM_ARGUMENTS_NODE;
       a->base.node_id = ++parser->node_id;
       a->base.location = c->base.location;
-      pm_global_variable_read_node_t *g = calloc(1, sizeof *g);
+      pm_global_variable_read_node_t *g = sp_xcalloc(1, sizeof *g);
       g->base.type = PM_GLOBAL_VARIABLE_READ_NODE;
       g->base.node_id = ++parser->node_id;
       g->base.location = c->base.location;
@@ -288,26 +288,26 @@ static bool sp_bare_print_visit(const pm_node_t *node, void *data) {
 /* A String (or nil, for a NULL s) value, synthesized at `loc` */
 static pm_node_t *sp_syn_str(pm_parser_t *parser, pm_location_t loc, const char *s, size_t n) {
   if (!s) {
-    pm_nil_node_t *z = calloc(1, sizeof *z);
+    pm_nil_node_t *z = sp_xcalloc(1, sizeof *z);
     z->base.type = PM_NIL_NODE;
     z->base.flags = PM_NODE_FLAG_STATIC_LITERAL;
     z->base.node_id = ++parser->node_id;
     z->base.location = loc;
     return (pm_node_t *)z;
   }
-  pm_string_node_t *v = calloc(1, sizeof *v);
+  pm_string_node_t *v = sp_xcalloc(1, sizeof *v);
   v->base.type = PM_STRING_NODE;
   v->base.flags = PM_NODE_FLAG_STATIC_LITERAL | PM_STRING_FLAGS_FROZEN;
   v->base.node_id = ++parser->node_id;
   v->base.location = loc;
   v->content_loc = loc;
-  char *copy = malloc(n + 1);
+  char *copy = sp_xmalloc(n + 1);
   memcpy(copy, s, n); copy[n] = 0;
   pm_string_constant_init(&v->unescaped, copy, n);
   if (n != 1 || s[0] == '\n') return (pm_node_t *)v;
   /* -0's byte is a BINARY String, as CRuby makes it: `"\0".b` ("\n" and ""
      read the same either way) */
-  pm_call_node_t *b = calloc(1, sizeof *b);
+  pm_call_node_t *b = sp_xcalloc(1, sizeof *b);
   b->base.type = PM_CALL_NODE;
   b->base.node_id = ++parser->node_id;
   b->base.location = loc;
@@ -319,7 +319,7 @@ static pm_node_t *sp_syn_str(pm_parser_t *parser, pm_location_t loc, const char 
 
 /* `name = value` put ahead of the program's statements, at `*at` */
 static void sp_prelude_write(pm_parser_t *parser, pm_statements_node_t *top, size_t *at, const char *name, pm_node_t *value) {
-  pm_global_variable_write_node_t *g = calloc(1, sizeof *g);
+  pm_global_variable_write_node_t *g = sp_xcalloc(1, sizeof *g);
   g->base.type = PM_GLOBAL_VARIABLE_WRITE_NODE;
   g->base.node_id = ++parser->node_id;
   g->base.location = value->location;
@@ -343,7 +343,7 @@ static void sp_shebang_prelude(pm_parser_t *parser, pm_node_t *root, const SpShe
   if (sw->set_ors) sp_prelude_write(parser, top, &at, "$\\", sp_syn_str(parser, loc, sw->ors, sw->ors_len));
   if (sw->ip) sp_prelude_write(parser, top, &at, "$-i", sp_syn_str(parser, loc, sw->ip, sw->ip_len));
   if (sw->fs) {
-    sp_fs_pat = malloc(sw->fs_len + 1);
+    sp_fs_pat = sp_xmalloc(sw->fs_len + 1);
     memcpy(sp_fs_pat, sw->fs, sw->fs_len); sp_fs_pat[sw->fs_len] = 0;
     sp_fs_pat_len = sw->fs_len;
     pm_visit_node(root, sp_fs_visit, parser);
@@ -436,7 +436,7 @@ static void sp_src_file_free(SpSrcFile *f) {
    create_aggregate builds a class per call) must not keep a program that
    never calls it from building. The paths are kept until the node table
    takes its file table (sp_defer_paths_mark). */
-static char **sp_defer_paths; static int sp_defer_npaths;
+static char **sp_defer_paths; static int sp_defer_npaths, sp_defer_cappaths;
 static char **sp_file_table; static int sp_file_count;   /* (defined with the map builder below) */
 /* A file id the table holds twice under one path (sp_intern_display_file)
    says which of the two defers: 0 = its path decides, 1 = no, 2 = yes. */
@@ -456,9 +456,7 @@ static bool sp_magic_comment_is(const pm_magic_comment_t *mc, const char *key, c
 static void sp_src_file_note_defers(const SpSrcFile *f) {
   for (const pm_list_node_t *n = f->parser.magic_comment_list.head; n; n = n->next) {
     if (!sp_magic_comment_is((const pm_magic_comment_t *)n, "spinel", "defer-refusals")) continue;
-    char **grown = realloc(sp_defer_paths, sizeof(char *) * (size_t)(sp_defer_npaths + 1));
-    if (!grown) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    sp_defer_paths = grown;
+    SP_VEC_ENSURE(sp_defer_paths, sp_defer_cappaths, sp_defer_npaths + 1, 8);
     sp_defer_paths[sp_defer_npaths++] = sp_xstrdup(f->shown ? f->shown : f->path);   /* (the file table's name for it) */
     return;
   }
@@ -807,8 +805,7 @@ static void out_scope_locals(int id, const pm_constant_id_list_t *locals) {
     if (cid) total += sp_pm_constant(g_parser, cid)->length;
     total++;
   }
-  char *joined = malloc(total);
-  if (!joined) return;
+  char *joined = sp_xmalloc(total);
   char *w = joined;
   for (size_t li = 0; li < locals->size; li++) {
     if (li) *w++ = ',';
@@ -1966,14 +1963,12 @@ static void sp_pre_pm_dead_locals(const pm_parser_t *p, const pm_node_t *dead_no
     const char *prev = nt_str(out_nt, cond_id, "dead_locals");
     if (prev && *prev) {
       size_t pl = strlen(prev);
-      char *merged = malloc(pl + 1 + w.len + 1);
-      if (merged) {
-        memcpy(merged, prev, pl);
-        merged[pl] = ',';
-        memcpy(merged + pl + 1, w.buf, w.len + 1);
-        emit_str(cond_id, "dead_locals", merged);
-        free(merged);
-      }
+      char *merged = sp_xmalloc(pl + 1 + w.len + 1);
+      memcpy(merged, prev, pl);
+      merged[pl] = ',';
+      memcpy(merged + pl + 1, w.buf, w.len + 1);
+      emit_str(cond_id, "dead_locals", merged);
+      free(merged);
     }
     else emit_str(cond_id, "dead_locals", w.buf);
   }
@@ -3629,24 +3624,13 @@ static void sp_feature_root_at(const char *dir, int first) {
 void sp_add_feature_root(const char *dir) { sp_feature_root_at(dir, 0); }
 
 /* Resolve a path to its canonical form for dedup. realpath() returns NULL
-   on missing files; in that case fall back to the literal path. */
-/* Issue #749: realpath/_fullpath + strdup can both fail under OOM,
-   leaving callers with a NULL pointer that goes to strcmp(NULL, ...)
-   and segfaults. Fall back to a static empty string so downstream
-   `strcmp(canonical, ...) == 0` consistently misses (the caller then
-   treats this as "not already included" and proceeds with the file
-   read, which fails through the normal LoadError path). */
+   on missing files; in that case fall back to an allocated copy of the
+   literal path (or "" if NULL) via sp_xstrdup, so callers always receive a
+   non-NULL owned string. */
 static char *sp_canonical_path(const char *path) {
-  if (!path) { char *e = strdup(""); return e ? e : NULL; }
+  if (!path) return sp_xstrdup("");
   char *real = realpath(path, NULL);
-  if (real) return real;
-  char *d = strdup(path);
-  if (d) return d;
-  /* Last resort: return a static empty string to avoid NULL. The
-     buffer is read-only by callers (passed to strcmp, then freed by
-     the caller's free() -- so allocate a fresh empty string instead
-     of returning a string literal). */
-  return strdup("");
+  return real ? real : sp_xstrdup(path);
 }
 
 /* A generated .rb names the source its lines came from (#7630):
@@ -3668,12 +3652,10 @@ static int sp_new_file(const char *path, int tier) {
   int cap = sp_file_cap;
   sp_file_table = sp_grow_strs(sp_file_table, sp_file_count, &sp_file_cap, 8);
   if (sp_file_cap != cap) {
-    sp_file_tier = realloc(sp_file_tier, (size_t)sp_file_cap);
-    sp_file_defer_force = realloc(sp_file_defer_force, (size_t)sp_file_cap);
+    sp_file_tier = sp_xrealloc(sp_file_tier, (size_t)sp_file_cap);
+    sp_file_defer_force = sp_xrealloc(sp_file_defer_force, (size_t)sp_file_cap);
   }
-  char *dup_path = strdup(path);
-  if (!dup_path || !sp_file_tier || !sp_file_defer_force) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-  sp_file_table[sp_file_count] = dup_path;
+  sp_file_table[sp_file_count] = sp_xstrdup(path);
   sp_file_tier[sp_file_count] = (unsigned char)tier;
   sp_file_defer_force[sp_file_count] = 0;
   return sp_file_count++;
@@ -3984,10 +3966,9 @@ static int sp_load_path_stmt(const pm_parser_t *pp, const pm_node_t *stmt, const
   size_t total = 0, n = 0;
   for (size_t i = 0; i < args->size; i++)
     total += concat && PM_NODE_TYPE(args->nodes[i]) == PM_ARRAY_NODE ? ((const pm_array_node_t *)args->nodes[i])->elements.size : 1;
-  const pm_node_t **nodes = malloc(sizeof *nodes * (total + 1));
-  char **real = calloc(total + 1, sizeof *real);
+  const pm_node_t **nodes = sp_xmalloc(sizeof *nodes * (total + 1));
+  char **real = sp_xcalloc(total + 1, sizeof *real);
   int known = 1;
-  if (!nodes || !real) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
   for (size_t i = 0; i < args->size; i++) {
     const pm_node_t *arg = args->nodes[i];
     if (!concat) nodes[n++] = arg;
@@ -4602,33 +4583,28 @@ static int sp_path_lookup(const char *name, char *out, size_t outsz) {
    /usr/local/bin/spinel symlink, and dirname(argv0) would point the
    bundled-gem lookup at bin/. */
 static void sp_lib_dir(const char *exe_path, char *lib_dir, size_t lib_dir_n) {
-  {
-    char self[1024];
-    self[0] = '\0';
+  char self[1024];
+  self[0] = '\0';
 #if defined(__APPLE__)
-    uint32_t bsz = (uint32_t)sizeof self;
-    if (_NSGetExecutablePath(self, &bsz) != 0) self[0] = '\0';
-    if (self[0]) {
-      char rp[1024];
-      if (realpath(self, rp)) snprintf(self, sizeof self, "%s", rp);
-    }
-#else
-    ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
-    if (n > 0) self[n] = '\0'; else self[0] = '\0';
-#endif
-    if (!self[0]) {
-      char rp[PATH_MAX], found[1024];
-      if (sp_path_lookup(exe_path, found, sizeof found)) exe_path = found;
-      if (exe_path && realpath(exe_path, rp)) snprintf(self, sizeof self, "%s", rp);
-      else snprintf(self, sizeof self, "%s", exe_path ? exe_path : ".");
-    }
-    strncpy(lib_dir, self, lib_dir_n - 1);
-    lib_dir[lib_dir_n - 1] = '\0';
+  uint32_t bsz = (uint32_t)sizeof self;
+  if (_NSGetExecutablePath(self, &bsz) != 0) self[0] = '\0';
+  if (self[0]) {
+    char rp[1024];
+    if (realpath(self, rp)) snprintf(self, sizeof self, "%s", rp);
   }
-  char *slash = strrchr(lib_dir, '/');
+#else
+  ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+  if (n > 0) self[n] = '\0'; else self[0] = '\0';
+#endif
+  if (!self[0]) {
+    char rp[PATH_MAX], found[1024];
+    if (sp_path_lookup(exe_path, found, sizeof found)) exe_path = found;
+    if (exe_path && realpath(exe_path, rp)) snprintf(self, sizeof self, "%s", rp);
+    else snprintf(self, sizeof self, "%s", exe_path ? exe_path : ".");
+  }
+  char *slash = strrchr(self, '/');
   if (slash) *slash = '\0';
-  else strcpy(lib_dir, ".");
-  strcat(lib_dir, "/lib");
+  snprintf(lib_dir, lib_dir_n, "%s/lib", slash ? self : ".");
 }
 
 /* ---- Main ---- */
@@ -5767,10 +5743,27 @@ static int sp_beside_file(SpLoadGraph *g, int from, const char *path) {
    compiler's root of the run-time $LOAD_PATH. A file under a root from -I is
    named by that root's entry there, which sp_require_search matches by the
    file's path. */
+static void sp_append_line(char **list, size_t *len, size_t *cap, const char *s, size_t sl) {
+  if (*len > SIZE_MAX - 2 || sl > SIZE_MAX - 2 - *len) {
+    fprintf(stderr, "spinel: out of memory\n");
+    exit(1);
+  }
+  size_t need = *len + sl + 2;
+  if (need > *cap) {
+    size_t nc = *cap ? *cap : 128;
+    while (nc < need) nc = nc <= SIZE_MAX / 2 ? nc * 2 : need;
+    *list = sp_xrealloc(*list, nc);
+    *cap = nc;
+  }
+  if (sl) memcpy(*list + *len, s, sl);
+  *len += sl;
+  (*list)[(*len)++] = '\n';
+  (*list)[*len] = '\0';
+}
+
 static char *sp_bare_features(SpLoadGraph *g, int f) {
-  char *a = strdup(g->file[f]), *list = NULL;
-  if (!a) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-  size_t al = strlen(a), ll = 0;
+  char *a = sp_xstrdup(g->file[f]), *list = NULL;
+  size_t al = strlen(a), ll = 0, lcap = 0;
   if (al > 3 && strcmp(a + al - 3, ".rb") == 0) a[al -= 3] = 0;
   const char *last = strrchr(a, '/');
   for (int dirpass = 0; dirpass < 2; dirpass++) {
@@ -5787,10 +5780,7 @@ static char *sp_bare_features(SpLoadGraph *g, int f) {
       int same = (canon = sp_canonical_path(found)) && strcmp(canon, g->file[f]) == 0;
       free(canon);
       if (!same) continue;
-      size_t tl = strlen(t + 1);
-      list = realloc(list, ll + tl + 2);
-      if (!list) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-      memcpy(list + ll, t + 1, tl); ll += tl; list[ll++] = '\n'; list[ll] = 0;
+      sp_append_line(&list, &ll, &lcap, t + 1, strlen(t + 1));
     }
   }
   free(a);
@@ -5803,17 +5793,14 @@ static char *sp_bare_features(SpLoadGraph *g, int f) {
    CRuby's start with them (sp_load_path_seed). NULL for none. */
 static char *sp_seed_dirs(const SpLoadGraph *g) {
   char *list = NULL;
-  size_t ll = 0;
+  size_t ll = 0, lcap = 0;
   for (int i = 0; i < g->niroots; i++) {
     char cwd[1024], full[2048];
     const char *r = g->iroots[i];
     if (r[0] != '/' && getcwd(cwd, sizeof cwd)) snprintf(full, sizeof full, "%s/%s", cwd, r);
     else snprintf(full, sizeof full, "%s", r);
     sp_normalize_dots(full);
-    size_t dl = strlen(full);
-    list = realloc(list, ll + dl + 2);
-    if (!list) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-    memcpy(list + ll, full, dl); ll += dl; list[ll++] = '\n'; list[ll] = 0;
+    sp_append_line(&list, &ll, &lcap, full, strlen(full));
   }
   return list;
 }
@@ -5958,9 +5945,10 @@ static void sp_req_join_pattern(const pm_call_node_t *c, SpLoadEdge *e) {
   if (tl >= 3 && strcmp(tail + tl - 3, ".rb") == 0) tl -= 3;
   /* (a tail of only '/' or nothing narrows nothing: the edge stays open) */
   if (!tl || (tl == 1 && tail[0] == '/')) return;
-  e->pat_pre = strdup("");
-  e->pat_suf = strndup(tail, tl);
-  if (!e->pat_pre || !e->pat_suf) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+  e->pat_pre = sp_xstrdup("");
+  e->pat_suf = sp_xmalloc(tl + 1);
+  memcpy(e->pat_suf, tail, tl);
+  e->pat_suf[tl] = '\0';
 }
 static void sp_req_pattern(const pm_node_t *arg, const char *from, SpLoadEdge *e) {
   if (!from && PM_NODE_TYPE(arg) == PM_CALL_NODE) {
@@ -6103,16 +6091,16 @@ static int sp_graph_computed(SpSiteWalk *w, const pm_call_node_t *n, const char 
   return e;
 }
 
+static void sp_site_walk_push(SpSiteWalk *w, const pm_node_t *node) {
+  SP_VEC_ENSURE(w->stack, w->cap, w->depth + 1, 32);
+  w->stack[w->depth++] = node;
+}
+
 static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
   SpSiteWalk *w = data;
   if (PM_NODE_TYPE(node) == PM_CLASS_NODE) {
     const pm_class_node_t *n = (const pm_class_node_t *)node;
-    if (w->depth == w->cap) {
-      w->cap = w->cap ? w->cap * 2 : 32;
-      w->stack = realloc(w->stack, sizeof *w->stack * (size_t)w->cap);
-      if (!w->stack) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-    }
-    w->stack[w->depth++] = node;
+    sp_site_walk_push(w, node);
     if (n->constant_path) pm_visit_node(n->constant_path, sp_graph_site_visit, w);
     if (n->superclass) pm_visit_node(n->superclass, sp_graph_site_visit, w);
     int is_bo = sp_pre_pm_is_basic_object(g_parser, n->superclass);
@@ -6124,12 +6112,7 @@ static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
   }
   if (PM_NODE_TYPE(node) == PM_IN_NODE) {
     const pm_in_node_t *n = (const pm_in_node_t *)node;
-    if (w->depth == w->cap) {
-      w->cap = w->cap ? w->cap * 2 : 32;
-      w->stack = realloc(w->stack, sizeof *w->stack * (size_t)w->cap);
-      if (!w->stack) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-    }
-    w->stack[w->depth++] = node;
+    sp_site_walk_push(w, node);
     const SpPreFileCtx *saved = w->pre;
     w->pre = NULL;
     if (n->pattern) pm_visit_node(n->pattern, sp_graph_site_visit, w);
@@ -6142,12 +6125,7 @@ static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
     const pm_node_t *live = NULL; int is_else = 0;
     if (sp_pre_pm_case_live(g_parser, (const pm_case_node_t *)node, w->pre, !w->in_bo, &live, &is_else)) {
       sp_graph_rec(w->g, w->f)->had_pre_fold = 1;
-      if (w->depth == w->cap) {
-        w->cap = w->cap ? w->cap * 2 : 32;
-        w->stack = realloc(w->stack, sizeof *w->stack * (size_t)w->cap);
-        if (!w->stack) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-      }
-      w->stack[w->depth++] = node;
+      sp_site_walk_push(w, node);
       if (live) pm_visit_node(live, sp_graph_site_visit, w);
       w->depth--;
       return false;
@@ -6163,12 +6141,7 @@ static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
     int tr = sp_pre_pm_truth(g_parser, pred, w->pre, !w->in_bo, 0);
     if (tr >= 0) {
       sp_graph_rec(w->g, w->f)->had_pre_fold = 1;
-      if (w->depth == w->cap) {
-        w->cap = w->cap ? w->cap * 2 : 32;
-        w->stack = realloc(w->stack, sizeof *w->stack * (size_t)w->cap);
-        if (!w->stack) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-      }
-      w->stack[w->depth++] = node;
+      sp_site_walk_push(w, node);
       const pm_node_t *live = (is_unless ? !tr : tr) ? body : other;
       if (live) pm_visit_node(live, sp_graph_site_visit, w);
       w->depth--;
@@ -6186,8 +6159,10 @@ static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
     int line = pm_newline_list_line(&g_parser->newline_list, node->location.start, g_parser->start_line), e;
     if (!auto_load && PM_NODE_TYPE(arg) == PM_STRING_NODE) {
       const pm_string_t *u = &((const pm_string_node_t *)arg)->unescaped;
-      path = strndup((const char *)pm_string_source(u), pm_string_length(u));
-      if (!path) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+      size_t ulen = pm_string_length(u);
+      path = sp_xmalloc(ulen + 1);
+      if (ulen) memcpy(path, pm_string_source(u), ulen);
+      path[ulen] = '\0';
       e = sp_load_resolve(w->g, w->f, method, path, line, 0);
     }
     else e = sp_graph_computed(w, n, method, line);
@@ -6195,22 +6170,13 @@ static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
     w->g->edge[e].top = !auto_load && node == w->top;
     w->g->edge[e].begin_block = PM_NODE_TYPE(w->top) == PM_PRE_EXECUTION_NODE;
     SpGraphFile *r = sp_graph_rec(w->g, w->f);
-    if (r->nsite == r->sitecap) {
-      r->sitecap = r->sitecap ? r->sitecap * 2 : 8;
-      r->site = realloc(r->site, sizeof *r->site * (size_t)r->sitecap);
-      if (!r->site) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-    }
+    SP_VEC_ENSURE(r->site, r->sitecap, r->nsite + 1, 8);
     r->site[r->nsite++] = (SpGraphSite){ e, node, 0, !auto_load && !sp_req_always_runs(w->stack, w->depth, node, &w->ret), (unsigned char)auto_load };
     free(method);
     free(path);
   }
 visit_children:
-  if (w->depth == w->cap) {
-    w->cap = w->cap ? w->cap * 2 : 32;
-    w->stack = realloc(w->stack, sizeof *w->stack * (size_t)w->cap);
-    if (!w->stack) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-  }
-  w->stack[w->depth++] = node;
+  sp_site_walk_push(w, node);
   pm_visit_child_nodes(node, sp_graph_site_visit, w);
   w->depth--;
   return false;
@@ -7200,13 +7166,13 @@ static NodeTable *sp_parse_snippet_impl(const char *src, const SnipFrame *f, int
   pm_options_t opts;
   sp_pm_options_init(&opts, NULL);
   if (f) {
-    if (f->path) path = strdup(f->path);
+    if (f->path) path = sp_xstrdup(f->path);
     else {
       char *site = f->site_file > 0 && f->site_file < sp_file_count && sp_file_table[f->site_file]
                    ? sp_required_file_path(sp_file_table[f->site_file]) : sp_xstrdup(g_source_file);
       size_t cap = strlen(site) + 48;
-      path = malloc(cap);
-      if (path) snprintf(path, cap, "(eval at %s:%lld)", site, f->site_line);
+      path = sp_xmalloc(cap);
+      snprintf(path, cap, "(eval at %s:%lld)", site, f->site_line);
       free(site);
     }
     if (path) pm_options_filepath_set(&opts, path);

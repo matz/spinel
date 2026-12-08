@@ -1,0 +1,27 @@
+#<TypeError: String can't be coerced into Rational>
+#<TypeError: :s can't be coerced into Rational>
+#<TypeError: Array can't be coerced into Rational>
+#<TypeError: true can't be coerced into Rational>
+#<TypeError: nil can't be coerced into Rational>
+#<TypeError: not an integer>
+#<TypeError: not an integer>
+#<ArgumentError: comparison of Rational with String failed>
+#<ArgumentError: comparison of String with 2 failed>
+#<TypeError: String can't be coerced into Rational>
+#<NoMethodError: undefined method 'pow' for an instance of Rational>
+#<TypeError: not an integer>
+3
+[3, (1/1)]
+(1/1)
+3.5
+#<TypeError: String can't be coerced into Rational>
+#<TypeError: nil can't be coerced into Rational>
+#<TypeError: :s can't be coerced into Rational>
+#<TypeError: Array can't be coerced into Rational>
+#<TypeError: true can't be coerced into Rational>
+#<TypeError: String can't be coerced into Rational>
+#<TypeError: no implicit conversion to float from string>
+#<TypeError: no implicit conversion to float from true>
+#<TypeError: can't convert Symbol into Float>
+#<TypeError: can't convert Array into Float>
+#<ArgumentError: comparison of Integer with String failed>

@@ -192,6 +192,7 @@ module Psych
       @aliases = aliases
       @symbolize_names = symbolize_names
       @anchors = {}
+      @early_anchor = nil
     end
 
     # The line breaks, as libyaml's YAML 1.1 reading has them: CR LF, CR,
@@ -421,6 +422,9 @@ module Psych
         end
         skip_space
       end
+      # an untagged collection is its anchor's from the start, so an alias
+      # inside it (`&1 [a, *1]`) is the collection itself, as in Psych
+      @early_anchor = same_collection_tag?(tag) ? anchor : nil
       value =
         if eol?
           skip_to_content
@@ -433,6 +437,7 @@ module Psych
             # properties on the line of an implicit key are the key's own
             # (`&a key: v`, `! '': v`): the mapping starts at them
             @i = pstart
+            @early_anchor = nil
             return parse_block_mapping(pcol)
           else
             parse_tagged(tag, parent, false)
@@ -440,9 +445,27 @@ module Psych
         else
           parse_tagged(tag, parent, true)
         end
+      @early_anchor = nil
       value = apply_tag(tag, value) if tag
       @anchors[anchor] = value if anchor
       value
+    end
+
+    # Does the tag leave the collection it is on as it is (none, !!seq or
+    # !!map)? Then the collection is the node's value from the start.
+    def same_collection_tag?(tag)
+      return true if tag.nil?
+      t = expand_tag(tag)
+      t == "tag:yaml.org,2002:seq" || t == "tag:yaml.org,2002:map"
+    end
+
+    # The collection just begun takes the anchor its properties named
+    # (parse_properties), before its entries are read.
+    def claim_anchor(v)
+      a = @early_anchor
+      return unless a
+      @early_anchor = nil
+      @anchors[a] = v
     end
 
     def block_node_or_nil(parent)
@@ -667,6 +690,7 @@ module Psych
 
     def parse_block_mapping(indent)
       h = {}
+      claim_anchor(h)
       start_line = @line
       start_col = col
       loop do
@@ -759,6 +783,7 @@ module Psych
     # which the next key ends; any other sequence ends only by dedenting.
     def parse_block_sequence(indent, indentless = false)
       a = []
+      claim_anchor(a)
       start_line = @line
       start_col = col
       loop do
@@ -1079,6 +1104,8 @@ module Psych
           word.start_with?("&") ? (anchor = word[1..]) : (tag = word)
           flow_space
         end
+        # (as in parse_properties: the collection takes the anchor at once)
+        @early_anchor = same_collection_tag?(tag) ? anchor : nil
         v =
           if tag.nil?
             parse_flow_node(depth)
@@ -1087,6 +1114,7 @@ module Psych
           else
             apply_tag(tag, [:sp_tagged_text, flow_scalar_text])
           end
+        @early_anchor = nil
         @anchors[anchor] = v if anchor
         return v
       end
@@ -1112,6 +1140,7 @@ module Psych
       c = col
       @i += 1
       a = []
+      claim_anchor(a)
       loop do
         flow_space
         if byte == 93
@@ -1144,6 +1173,7 @@ module Psych
       c = col
       @i += 1
       h = {}
+      claim_anchor(h)
       loop do
         flow_space
         if byte == 125

@@ -1,0 +1,15 @@
+[ArgumentError, "input string invalid"]
+[ArgumentError, "input string invalid"]
+[ArgumentError, "input string invalid"]
+[ArgumentError, "input string invalid"]
+[ArgumentError, "input string invalid"]
+"A\xFFB"
+"a\xFFb"
+[ArgumentError, "input string invalid"]
+[ArgumentError, "input string invalid"]
+[ArgumentError, "input string invalid"]
+[ArgumentError, "input string invalid"]
+"\xC3\xA9"
+"ABC"
+"\xFF"
+"ÉA"

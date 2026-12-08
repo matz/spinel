@@ -18,9 +18,15 @@
 # the block, and an answer that is an Array or nil would make every caller's
 # reader and writer boxed values that lose IO methods only a typed IO has
 # (close_on_exec?, winsize=). What is absent is absent the way a subset is:
-# PTY.open, PTY.check and PTY.getpty are not here, so a program that calls
-# them does not compile. The terminal's size is IO#winsize= on the master
+# PTY.check and PTY.getpty are not here, so a program that calls them does
+# not compile. The terminal's size is IO#winsize= on the master
 # (`require "io/console"`).
+#
+#   master, slave = PTY.open
+#
+# opens a terminal without starting anything on it: the master an IO, the
+# slave a File by the device's path, as CRuby's. With a block, the block is
+# given the two and answers the call, and both are closed after it.
 module PTY
   module Native
     native_lib "pty"
@@ -28,6 +34,32 @@ module PTY
     native_func :open_master, [],                      :int, "sp_pty_open_master"
     native_func :dup_fd,      [:int],                  :int, "sp_pty_dup"
     native_func :spawn_child, [:int, :int, :any, :any, :any], :int, "sp_pty_spawn_child"
+    native_func :slave_name,  [:int],                  :string, "sp_pty_slave_name"
+  end
+
+  # PTY.open: a new terminal's master (an IO) and slave (a File by the
+  # device's path), both close-on-exec and synchronous, the slave opened
+  # without becoming the controlling terminal; where the slave cannot be
+  # opened, the master is closed before the error goes on. With a block, the
+  # block is given the two and its value is the answer; both are closed after
+  # it, as in CRuby.
+  def self.open
+    master = IO.new(Native.open_master, "r+")
+    begin
+      slave = File.open(Native.slave_name(master.fileno), File::RDWR | File::NOCTTY)
+    rescue Exception
+      master.close
+      raise
+    end
+    master.sync = true
+    slave.sync = true
+    return [master, slave] unless block_given?
+    begin
+      yield master, slave
+    ensure
+      slave.close unless slave.closed?
+      master.close unless master.closed?
+    end
   end
 
   def self.spawn(*args, chdir: nil)

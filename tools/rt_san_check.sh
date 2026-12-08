@@ -237,7 +237,7 @@ sites_of() {
       kind = ""
     }
     /: runtime error: / {
-      if (match($0, /[^ ]*\.[ch]:[0-9]+:[0-9]+: runtime error: /)) {
+      if (match($0, /[^ ]*\.([ch]|inc):[0-9]+:[0-9]+: runtime error: /)) {
         hd = substr($0, RSTART, RLENGTH); msg = substr($0, RSTART + RLENGTH)
         split(hd, h, ":"); st = where(h[1], h[2]); if (st == "program C") st = "program C"
         if (st == "") st = h[1] ":" h[2]
@@ -251,7 +251,7 @@ sites_of() {
     }
     stack && /^ *#[0-9]+ 0x/ {
       seen = 1
-      if (site == "" && match($0, / in [A-Za-z_0-9.$]+ [^ ]*\.[ch]:[0-9]+/)) {
+      if (site == "" && match($0, / in [A-Za-z_0-9.$]+ [^ ]*\.([ch]|inc):[0-9]+/)) {
         fr = substr($0, RSTART + 4, RLENGTH - 4); split(fr, x, " "); split(x[2], y, ":")
         st = where(y[1], y[2]); if (st != "") { site = st; fn = x[1] }
       }
@@ -271,7 +271,7 @@ sites_of() {
   ' "$1" | sort -u
 }
 TAB=$(printf '\t')
-for x in lib/*.[ch] lib/regexp/*.[ch] packages/*/*.[ch]; do printf '%s\t%s\n' "${x##*/}" "$x"; done > "$LOGS/files"
+for x in lib/*.[ch] lib/*.inc lib/regexp/*.[ch] packages/*/*.[ch]; do printf '%s\t%s\n' "${x##*/}" "$x"; done > "$LOGS/files"
 # one line per program, run and site, "site<TAB>program<TAB>run<TAB>what<TAB>tag<TAB>log"
 i=0
 while IFS= read -r f; do

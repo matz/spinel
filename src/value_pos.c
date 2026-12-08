@@ -74,10 +74,9 @@ static void vp_push(VpWalk *w, int node, int parent, int arm, int depth, int lin
     VpItem *p;
     if (w->items == w->small) {
       p = sp_xmalloc((size_t)cap * sizeof *p);
-      if (p) memcpy(p, w->small, (size_t)w->n * sizeof *p);
+      memcpy(p, w->small, (size_t)w->n * sizeof *p);
     }
     else p = sp_xrealloc(w->items, (size_t)cap * sizeof *p);
-    if (!p) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     w->items = p;
     w->cap = cap;
   }

@@ -46,6 +46,11 @@ resolve it** and say how in the pull request. Many pull requests touch the same
 functions, so keep a branch small; a smaller one conflicts less and is quicker
 to take.
 
+**A pull request for Spinel does not need to change `fluxpinel/`.** When the
+Fluxpinel job on master fails, the author of the pull request has nothing to
+do. The maintainer of Fluxpinel fixes the failure. A pull request that changes
+`fluxpinel/` follows [fluxpinel/CONTRIBUTING.md](fluxpinel/CONTRIBUTING.md).
+
 ## Issues and pull requests
 
 **A pull request needs no issue.** A bug fix with its reproducer as a test,
@@ -122,6 +127,8 @@ and callbacks.
   - A test whose values pass 2^31 (including through `to_r`, `**` or a
     Bignum) starts with `# spinel: int64`; the 32-bit lane runs every other
     test.
+  - A test that opens an IPv6 socket starts with `# spinel: ipv6`; a host
+    with IPv6 turned off does not run it, and the corpus summary names it.
   - A test whose `.expected` is Spinel's own answer and legitimately differs
     from CRuby's (a refusal message, a Spinel-only API) carries
     `# spinel: not-cruby` and a reason in its first lines; the pre-commit

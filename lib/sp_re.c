@@ -3,6 +3,7 @@
  * Moved out of spinel_rt.h so this layer compiles once into
  * libspinel_rt.a. It calls the regexp engine (re_*) and the shared string
  * heap / arrays; sp_sprintf / sp_raise_cls resolve at the final link. */
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -84,6 +85,7 @@ static const mrb_regexp_pattern *sp_re_lit_pattern(const char *lit) {
   mrb_regexp_pattern *p = re_compile(esc, (int64_t)sp_str_byte_len(esc), 0);
   if (!p) return NULL;
   char *copy = (char *)malloc(n + 1);
+  if (!copy) sp_oom_die();
   memcpy(copy, lit, n); copy[n] = 0;
   free(src);
   src = copy; srclen = n; pat = p;
@@ -381,6 +383,17 @@ sp_int sp_re_match_next(mrb_regexp_pattern *pat, const char *str, sp_int pos) {S
   int n = spinel_re_exec(pat, str, (int64_t)sp_str_byte_len(str), pos, caps, 64, sp_str_is_binary(str));
   if (n <= 0 || caps[0] < 0) return -1;
   sp_re_set_last_match(pat, str, caps, n);
+  return sp_re_caps[0] - pos;
+}
+/* sp_re_match_next for a subject whose bytes a block may write in place: the search reads str, and the registers
+   take kept, a kept copy of str made before the walk, so a match does not copy the subject. */
+sp_int sp_re_match_next_kept(mrb_regexp_pattern *pat, const char *str, const char *kept, sp_int pos) {SP_GC_ROOT_STR(str); SP_GC_ROOT_STR(kept);
+  if (pos == 0) sp_re_check_subject(str);
+  if (!str) return -1;
+  int caps[64];
+  int n = spinel_re_exec(pat, str, (int64_t)sp_str_byte_len(str), pos, caps, 64, sp_str_is_binary(str));
+  if (n <= 0 || caps[0] < 0) return -1;
+  sp_re_set_last_match(pat, kept, caps, n);
   return sp_re_caps[0] - pos;
 }
 /* MatchData#inspect: CRuby's #<MatchData "full" 1:"g1" ...> (named groups
@@ -693,6 +706,26 @@ int sp_re_name_group(const mrb_regexp_pattern *pat, const char *name, const int 
   }
   return last;
 }
+static void re_buf_reserve(char **buf, size_t *cap, size_t len, size_t add) {
+  if (len >= SIZE_MAX || add > SIZE_MAX - 1 - len) sp_oom_die();
+  size_t need = len + add + 1;
+  if (need <= *cap) return;
+  size_t nc = *cap ? *cap : 64;
+  while (nc < need) nc = nc <= SIZE_MAX / 2 ? nc * 2 : need;
+  char *p = (char *)realloc(*buf, nc);
+  if (!p) sp_oom_die();
+  *buf = p;
+  *cap = nc;
+}
+static void re_buf_append(char **buf, size_t *len, size_t *cap, const char *src, size_t n) {
+  re_buf_reserve(buf, cap, *len, n);
+  if (n) memcpy(*buf + *len, src, n);
+  *len += n;
+}
+static void re_buf_push(char **buf, size_t *len, size_t *cap, char c) {
+  re_buf_reserve(buf, cap, *len, 1);
+  (*buf)[(*len)++] = c;
+}
 void sp_re_expand_rep(const mrb_regexp_pattern *pat,
                              char **out_io, size_t *olen_io, size_t *cap_io,
                              const char *rep, size_t rlen,
@@ -724,11 +757,9 @@ void sp_re_expand_rep(const mrb_regexp_pattern *pat,
             if (caps[g*2] >= 0 && caps[(g*2)+1] >= 0) gi = g;
           if (gi < 0) { i += 2; continue; }
         }
-        if ((gi*2) + 1 < ncaps && caps[gi*2] >= 0 && caps[(gi*2)+1] >= 0) {
-          int g_len = caps[(gi*2)+1] - caps[gi*2];
-          if (olen + g_len + 1 >= cap) { cap = ((olen + g_len) * 2) + 64; out = (char*)realloc(out, cap); }
-          memcpy(out+olen, src + caps[gi*2], g_len);
-          olen += g_len;
+        if ((gi*2) + 1 < ncaps && caps[gi*2] >= 0 && caps[(gi*2)+1] >= caps[gi*2]) {
+          size_t g_len = (size_t)(caps[(gi*2)+1] - caps[gi*2]);
+          re_buf_append(&out, &olen, &cap, src + caps[gi*2], g_len);
         }
         i += 2;
         continue;
@@ -738,10 +769,7 @@ void sp_re_expand_rep(const mrb_regexp_pattern *pat,
         int seg_beg = (d == '`') ? 0 : caps[1];
         int seg_end = (d == '`') ? caps[0] : (int)strlen(src);
         if (seg_beg >= 0 && seg_end >= seg_beg) {
-          int seg_len = seg_end - seg_beg;
-          if (olen + seg_len + 1 >= cap) { cap = ((olen + seg_len) * 2) + 64; out = (char*)realloc(out, cap); }
-          memcpy(out + olen, src + seg_beg, (size_t)seg_len);
-          olen += (size_t)seg_len;
+          re_buf_append(&out, &olen, &cap, src + seg_beg, (size_t)(seg_end - seg_beg));
         }
         i += 2;
         continue;
@@ -763,7 +791,7 @@ void sp_re_expand_rep(const mrb_regexp_pattern *pat,
           char *name = name_buf;
           if (nlen >= sizeof(name_buf)) {
             name = (char*)malloc(nlen + 1);
-            if (!name) { perror("malloc"); exit(1); }
+            if (!name) sp_oom_die();
           }
           memcpy(name, rep + i + 3, nlen);
           name[nlen] = '\0';
@@ -775,28 +803,25 @@ void sp_re_expand_rep(const mrb_regexp_pattern *pat,
             const char *msg = sp_sprintf("undefined group name reference: %s", name);
             if (name != name_buf) free(name);
             free(out);
+            *out_io = NULL; *olen_io = 0; *cap_io = 0;
             sp_raise_cls("IndexError", msg);
           }
           if (name != name_buf) free(name);
-          if ((gi*2) + 1 < ncaps && caps[gi*2] >= 0 && caps[(gi*2)+1] >= 0) {
-            int g_len = caps[(gi*2)+1] - caps[gi*2];
-            if (olen + g_len + 1 >= cap) { cap = ((olen + g_len) * 2) + 64; out = (char*)realloc(out, cap); }
-            memcpy(out+olen, src + caps[gi*2], g_len);
-            olen += g_len;
+          if ((gi*2) + 1 < ncaps && caps[gi*2] >= 0 && caps[(gi*2)+1] >= caps[gi*2]) {
+            size_t g_len = (size_t)(caps[(gi*2)+1] - caps[gi*2]);
+            re_buf_append(&out, &olen, &cap, src + caps[gi*2], g_len);
           }
           i = j + 1;
           continue;
         }
       }
-else if (d == '\\') {
-        if (olen + 1 >= cap) { cap = (cap * 2) + 64; out = (char*)realloc(out, cap); }
-        out[olen++] = '\\';
+      else if (d == '\\') {
+        re_buf_push(&out, &olen, &cap, '\\');
         i += 2;
         continue;
       }
     }
-    if (olen + 1 >= cap) { cap = (cap * 2) + 64; out = (char*)realloc(out, cap); }
-    out[olen++] = c;
+    re_buf_push(&out, &olen, &cap, c);
     i++;
   }
   *out_io = out; *olen_io = olen; *cap_io = cap;
@@ -804,12 +829,12 @@ else if (d == '\\') {
 const char *sp_re_gsub(mrb_regexp_pattern *pat, const char *str, const char *rep) {SP_GC_ROOT_STR(str);SP_GC_ROOT_STR(rep);if(!str)sp_nil_recv("gsub");
   sp_re_check_subject(str);
   int64_t slen = (int64_t)sp_str_byte_len(str); size_t rlen = sp_str_byte_len(rep);
-  size_t cap = (slen * 2) + (rlen * 4) + 64;
  /* Build into a plain malloc scratch: the buffer is grown with realloc
     here and inside sp_re_expand_rep, which is only valid on a real
     malloc base (a sp_str body pointer is offset past its header). The
     final string is allocated at the exact length below. */
-  char *out = (char *)malloc(cap); size_t olen = 0;
+  char *out = NULL; size_t olen = 0, cap = 0;
+  re_buf_reserve(&out, &cap, (size_t)slen, 64);
   int64_t pos = 0; int caps[64];
   int lastcaps[64], lastn = 0;   /* the last match, for `$~` */
   int hit = 0;   /* a replacement was made */
@@ -819,32 +844,23 @@ const char *sp_re_gsub(mrb_regexp_pattern *pat, const char *str, const char *rep
     sp_re_sub_matched = 1;
     hit = 1;
     if (sp_re_track_last) { lastn = n > 64 ? 64 : n; memcpy(lastcaps, caps, sizeof(int) * (size_t)lastn); }
-    size_t before = caps[0] - pos;
-    if (olen+before+rlen >= cap) { cap = ((olen+before+rlen)*2)+64; out = (char*)realloc(out, cap); }
-    memcpy(out+olen, str+pos, before); olen += before;
+    re_buf_append(&out, &olen, &cap, str + pos, (size_t)(caps[0] - pos));
     sp_re_expand_rep(pat, &out, &olen, &cap, rep, rlen, str, caps, n);
     if (caps[0] == caps[1]) {
  /* Zero-width match (/^/, /$/, /\b/, an empty pattern): Ruby inserts
     the replacement before the char at this position, keeps that char,
     and advances past it. Copy the char and step by one so the scan
     makes progress without dropping it or spinning on the same spot. */
-      if (caps[1] < slen) {
-        if (olen+1 >= cap) { cap = (olen*2)+64; out = (char*)realloc(out, cap); }
-        out[olen++] = str[caps[1]];
-      }
+      if (caps[1] < slen) re_buf_push(&out, &olen, &cap, str[caps[1]]);
       pos = caps[1] + 1;
     }
-else {
+    else {
       pos = caps[1];
     }
   }
  /* pos can land at slen+1 after a zero-width match at the end; guard the
     tail copy so `slen - pos` doesn't underflow size_t. */
-  if (pos < slen) {
-    size_t rest = slen - pos;
-    if (olen+rest+1 >= cap) { cap = olen+rest+64; out = (char*)realloc(out, cap); }
-    memcpy(out+olen, str+pos, rest); olen += rest;
-  }
+  if (pos < slen) re_buf_append(&out, &olen, &cap, str + pos, (size_t)(slen - pos));
   if (sp_re_track_last) sp_re_set_last_match(pat, str, lastcaps, lastn);
  /* Emit a string sized to exactly the bytes written (sp_str_alloc sets
     the length and null-terminates); release the scratch. */
@@ -863,16 +879,13 @@ const char *sp_re_sub(mrb_regexp_pattern *pat, const char *str, const char *rep)
   if (n <= 0 || caps[0] < 0) { if (sp_re_track_last) sp_re_clear_last_match(); return sp_str_dup(str); }
   sp_re_sub_matched = 1;
   /* Issue #855: expand `\1`..`\9` / `\&` from rep against caps. */
-  size_t cap = caps[0] + (rlen * 4) + (slen - caps[1]) + 64;
  /* malloc scratch: sp_re_expand_rep and the tail grow it with realloc,
     which needs a real malloc base. Exact-sized string emitted below. */
-  char *out = (char *)malloc(cap);
-  memcpy(out, str, caps[0]);
-  size_t olen = caps[0];
+  char *out = NULL; size_t olen = 0, cap = 0;
+  re_buf_reserve(&out, &cap, (size_t)caps[0], (size_t)(slen - caps[1]));
+  re_buf_append(&out, &olen, &cap, str, (size_t)caps[0]);
   sp_re_expand_rep(pat, &out, &olen, &cap, rep, rlen, str, caps, n);
-  size_t rest = slen - caps[1];
-  if (olen + rest + 1 >= cap) { cap = olen + rest + 64; out = (char*)realloc(out, cap); }
-  memcpy(out+olen, str+caps[1], rest); olen += rest;
+  re_buf_append(&out, &olen, &cap, str + caps[1], (size_t)(slen - caps[1]));
   if (sp_re_track_last) sp_re_set_last_match(pat, str, caps, n);
   char *res = sp_str_alloc(olen);
   memcpy(res, out, olen);
@@ -1235,19 +1248,21 @@ mrb_regexp_pattern *sp_re_union_array(sp_PolyArray *a) {SP_GC_ROOT(a);
   }
   /* rooted: the next part's escape or to_s allocates while it is held */
   const char *joined = NULL;
+  uint32_t flags = 0;
   SP_GC_ROOT_STR(joined);
   for (sp_int i = 0; i < a->len; i++) {
     sp_RbVal v = sp_PolyArray_get(a, i);
     const char *part;
     if (sp_rbval_is_string(v)) {
       const char *s = sp_rbval_string_bytes(v);
+      flags |= sp_re_union_str_flag(s);
       part = sp_re_escape(s ? s : "");
     }
-    else if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX) part = sp_re_to_s_str(v.v.p);
+    else if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX) { flags |= sp_re_union_flag(v.v.p); part = sp_re_to_s_str(v.v.p); }
     else { sp_raise_cls("TypeError", "no implicit conversion of element into String or Regexp"); return NULL; }
     joined = (i == 0) ? part : sp_re_alt_join(joined, part);
   }
-  return re_compile(joined, (int64_t)sp_str_byte_len(joined), 0);
+  return re_compile(joined, (int64_t)sp_str_byte_len(joined), flags);
 }
 sp_PolyArray *sp_re_scan_poly(mrb_regexp_pattern *pat, const char *str) {
   sp_re_check_subject(str);
@@ -1354,7 +1369,7 @@ const char *sp_re_inspect_str(void *vpat) {
   if (f & SP_RE_F_DOTALL)     sp_String_append(b, "m");
   if (f & SP_RE_F_IGNORECASE) sp_String_append(b, "i");
   if (f & SP_RE_F_EXTENDED)   sp_String_append(b, "x");
-  return b->data;
+  return sp_re_encoding_kind(vpat) == 2 ? sp_str_as_binary(b->data) : b->data;
 }
 
 const char *sp_re_to_s_str(void *vpat) {
@@ -1371,7 +1386,23 @@ const char *sp_re_to_s_str(void *vpat) {
   sp_String_append(b, ":");
   sp_re_append_escaped_source(b, vpat);
   sp_String_append(b, ")");
-  return b->data;
+  /* a BINARY Regexp's form is BINARY, as CRuby's */
+  return sp_re_encoding_kind(vpat) == 2 ? sp_str_as_binary(b->data) : b->data;
+}
+/* A String operand of Regexp.union that is BINARY and not all ASCII makes the
+   union BINARY, as a BINARY Regexp operand does (sp_re_union_flag) */
+uint32_t sp_re_union_str_flag(const char *s) {
+  return (s && sp_str_is_binary(s) && !sp_str_ascii_only(s)) ? (SP_RE_F_ENC_BINARY | SP_RE_F_FIXEDENCODING) : 0;
+}
+/* One operand of a fixed-argument Regexp.union, as the emitter builds it: the
+   text it joins by, with the flags it gives the union added to *flags */
+const char *sp_re_union_part(void *pat, uint32_t *flags) {
+  *flags |= sp_re_union_flag(pat);
+  return sp_re_to_s_str(pat);
+}
+const char *sp_re_union_part_str(const char *s, uint32_t *flags) {
+  *flags |= sp_re_union_str_flag(s);
+  return sp_re_escape(s);
 }
 
 void sp_MatchData_scan(void *p) { sp_MatchData *m = (sp_MatchData *)p; if (m->source) sp_mark_string(m->source); }

@@ -1,0 +1,6 @@
+:file
+"info: x"
+"warn: y"
+3
+:hello
+Ace::Store

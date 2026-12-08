@@ -1112,6 +1112,10 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
   /* Time class constructors */
   if (rcore == CORE_TIME) {
     if ((sp_streq(name, "now") || sp_streq(name, "new")) && argc == 0) { buf_puts(b, "sp_time_now()"); return 1; }
+    /* Time._load(str): the Time Marshal's 8 bytes hold (sp_time_mload) */
+    if (sp_streq(name, "_load") && argc == 1 && repr_of(c, argv[0]).as_ty == TY_STRING) {
+      buf_puts(b, "sp_time_mload("); emit_expr(c, argv[0], b); buf_puts(b, ")"); return 1;
+    }
     /* Time.now(in: zone): the current instant in the zone the keyword names,
        read as Time.at's `in:` is. With no arm here the call fell through to
        the run-time NoMethodError. */
@@ -1624,6 +1628,10 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       }
       int div = !unit ? 0 : sp_streq(unit, "microsecond") ? 1000 : sp_streq(unit, "millisecond") ? 1000000 : sp_streq(unit, "second") ? 1000000000 : 0;
       int ns_per_unit = sp_streq(name, "clock_gettime") && div && div < 1000000000 ? div : 1;
+      /* an integer unit on a 32-bit target: the 64-bit count is boxed, a
+         Bignum past sp_int (epoch milliseconds are 41 bits) */
+      int wide = sp_target_int_bits == 32 && unit && (div || sp_streq(unit, "nanosecond"));
+      if (wide) buf_puts(b, "sp_box_i64(");
       buf_puts(b, div ? "({ int64_t _clock_ticks = " : "(");
       buf_puts(b, sp_streq(name, "clock_getres") ? "sp_process_clock_res_ns(" : "sp_process_clock_units(");
       if (!emit_clock_id(c, argv[0], b)) emit_int_expr(c, argv[0], b);
@@ -1634,6 +1642,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       else if (unit && sp_streq(unit, "float_microsecond")) buf_puts(b, " / 1e3)");
       else if (unit && sp_streq(unit, "float_millisecond")) buf_puts(b, " / 1e6)");
       else buf_puts(b, " / 1e9)");  /* float_second (default) */
+      if (wide) buf_puts(b, ")");
       return 1;
     }
     if (sp_streq(name, "getpriority") && argc == 2) {  /* (#3046) */
@@ -2762,6 +2771,14 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
 
   /* Random instance methods */
   if (recv >= 0 && repr_of(c, recv).as_ty == TY_RANDOM) {
+    /* state is private: a send reaches it, an explicit receiver's call
+       raises CRuby's NoMethodError, after the receiver is read */
+    if (sp_streq(name, "state") && argc == 0 && !nt_str(nt, id, "send_blind") && nt_kind(nt, recv) != NK_SelfNode) {
+      int tv = ++g_tmp;
+      buf_printf(b, "({ sp_Random *_t%d = ", tv); emit_expr(c, recv, b);
+      buf_printf(b, "; (void)_t%d; sp_raise_nomethod(\"private method 'state' called for an instance of Random\"); (sp_int)0; })", tv);
+      return 1;
+    }
     if (emit_builtin_op(c, id, recv, TY_RANDOM, name, b)) return 1;
     if (sp_streq(name, "rand")) {
       if (argc >= 1 && repr_of(c, argv[0]).as_ty == TY_FLOAT) {

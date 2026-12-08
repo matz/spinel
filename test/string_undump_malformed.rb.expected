@@ -1,0 +1,30 @@
+["abc", "UTF-8"]
+["a\nb\t\e\"\\#", "UTF-8"]
+["\\s\\0\\q", "UTF-8"]
+["Az", "UTF-8"]
+["あ", "UTF-8"]
+["あAB😀", "UTF-8"]
+RuntimeError: invalid hex escape
+RuntimeError: invalid hex escape
+RuntimeError: invalid Unicode escape
+RuntimeError: invalid Unicode escape
+RuntimeError: invalid Unicode escape
+RuntimeError: invalid Unicode escape
+RuntimeError: invalid Unicode codepoint (too large)
+RuntimeError: invalid Unicode codepoint
+RuntimeError: invalid Unicode escape
+RuntimeError: hex escape and Unicode escape are mixed
+["あA", "UTF-8"]
+RuntimeError: invalid dumped string; not wrapped with '"' nor '"...".force_encoding("...")' form
+RuntimeError: dumped string has unknown encoding name
+RuntimeError: invalid dumped string; not wrapped with '"' nor '"...".force_encoding("...")' form
+["\xFF", "ASCII-8BIT"]
+["a", "UTF-8"]
+RuntimeError: dumped string contained Unicode escape but used force_encoding
+RuntimeError: non-ASCII character detected
+RuntimeError: invalid dumped string; not wrapped with '"' nor '"...".force_encoding("...")' form
+RuntimeError: unterminated dumped string
+RuntimeError: invalid dumped string; not wrapped with '"' nor '"...".force_encoding("...")' form
+RuntimeError: invalid escape
+["a\"x", "UTF-8"]
+"aあ\n\u0001"

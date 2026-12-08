@@ -1,0 +1,11 @@
+# The generated wrappers that do not compile or link, and that the build
+# turns off (build/bop_off.tsv, from tools/bop_report.rb). A line names
+# the wrapper as family/variant#method, then a tab and the reason.
+#
+# A method whose wrapper is off is undefined in Fluxpinel, unless another
+# wrapper or a hand-written method answers it. tools/builtin_census.rb
+# fails on a wrapper that is off and that this file does not name. To go
+# on with such a wrapper off, add a line here with the reason. To get the
+# method back, make tools/bop_gen.c fit the row, then remove the line.
+float_range/float_range#minmax	the row only raises (a Float Range does not iterate) and gives no value, and the generator boxes its result as an Array of Floats
+float/float#numerator	the row reads an sp_int field of the struct that sp_float_to_rational gives, and the generator returns it with no box

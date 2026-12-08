@@ -1,3 +1,8 @@
+# (Kernel under a condition the run decides comes through a module of the
+# program: an include of Kernel itself there is refused at compile time)
+module KernelMix
+  include ::Kernel
+end
 class Blank < BasicObject
   def ping = :pong
 end
@@ -12,7 +17,7 @@ class BlankWithKernel < BasicObject
 end
 
 class BlankWithCondKernelMM < BasicObject
-  include ::Kernel if ::ARGV.size >= 0
+  include ::KernelMix if ::ARGV.size >= 0
   def method_missing(m, *a)
     [:cond_mm, m, a]
   end

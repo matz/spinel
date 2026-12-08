@@ -1,0 +1,20 @@
+"cba"
+"**abc**"
+4
+["aa", "bb", "cc"]
+"t"
+3
+3
+[1, 2]
+"X"
+"Y"
+NameError
+"undefined local variable or method 'upcase' for main"
+"  x  "
+NoMethodError
+"undefined method 'center' for main"
+99
+4
+2
+99
+"bar99"

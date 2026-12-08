@@ -1,7 +1,7 @@
 # Explicit-receiver `K.include(M)` / `K.prepend(M)` and `K.class_eval` /
 # `K.module_eval` `{ include M / prepend M }` inside method bodies targeting
 # a fixed program class take effect only when the method runs, guarded by link
-# cells for dispatch, super, presence queries, and ancestry queries (#10866 step 7).
+# cells for dispatch, super, presence queries, and ancestry queries.
 
 module Greet
   def hi(x) = x + 1

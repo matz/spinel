@@ -86,8 +86,9 @@ RC_ENV='POSIXLY_CORRECT COLUMNS'
 nocache_one() {
   grep -q '^# spinel: no-cache' "$1" && return 0
   # Drain the pipe so the comment filter can finish writing large sources.
-  grep -v '^[[:space:]]*#' "$1" | grep -wE "$NC_WORDS" >/dev/null && return 0
-  grep -v '^[[:space:]]*#' "$1" | grep -E "$NC_OTHER" >/dev/null && return 0
+  # -a: a source with a NUL byte (data after __END__) is still read as lines.
+  grep -av '^[[:space:]]*#' "$1" | grep -awE "$NC_WORDS" >/dev/null && return 0
+  grep -av '^[[:space:]]*#' "$1" | grep -aE "$NC_OTHER" >/dev/null && return 0
   return 1
 }
 

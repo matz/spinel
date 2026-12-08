@@ -101,10 +101,14 @@ sp_Enumerator *sp_enum_str_each_h(sp_String *h, const char *meth) {
                      : strcmp(meth, "each_byte") == 0 ? SP_ENUM_STR_BYTE : SP_ENUM_STR_CODEPOINT;
   const char *s = sp_str_each_snapshot(h);
   SP_GC_ROOT_STR(s);
-  sp_Enumerator *e = sp_enum_str_new(sp_str_each_items(s, kind));
+  /* a broken UTF-8 String's codepoints raise where they are walked, not
+     where the Enumerator is made: none are laid out now, and no snapshot is
+     kept, so the walk lays them out (and raises) */
+  int broken = kind == SP_ENUM_STR_CODEPOINT && !sp_str_is_binary(s) && !sp_str_valid_encoding(s);
+  sp_Enumerator *e = sp_enum_str_new(broken ? sp_PolyArray_new() : sp_str_each_items(s, kind));
   SP_GC_ROOT(e);
   sp_EnumStr *t = sp_enum_str(e);
-  t->str_h = h; t->str_kind = kind; t->str_snap = s;
+  t->str_h = h; t->str_kind = kind; t->str_snap = broken ? NULL : s;
   e->str_bytewise = kind == SP_ENUM_STR_BYTE || (kind == SP_ENUM_STR_CODEPOINT && sp_str_ascii_only(s));
   return sp_enum_with_src(e, sp_box_obj(h, SP_BUILTIN_STRBUF), meth);
 }
@@ -240,6 +244,21 @@ sp_RbVal sp_enum_live_size(sp_Enumerator *e) {
   SP_GC_ROOT(e);
   sp_EnumStr *t = sp_enum_str(e);
   if (t->str_kind == SP_ENUM_STR_BYTE && t->str_h) return sp_box_int(sp_String_length((sp_String *)t->str_h));
+  /* each_codepoint's, the String's character count, which a broken UTF-8
+     String has too (its codepoints raise only when walked) */
+  if (t->str_kind == SP_ENUM_STR_CODEPOINT && t->str_h)
+    return sp_box_int(sp_str_length(sp_str_each_snapshot((sp_String *)t->str_h)));
   sp_enum_str_refill(e);
   return sp_box_int(e->walk_buf ? e->walk_buf->len : 0);
+}
+/* The Enumerator of a blockless each_codepoint over a String that is no
+   handle: its codepoints laid out now, as each_byte's are; a broken UTF-8
+   String's raise where they are walked, so it takes the handle's
+   Enumerator, which lays them out at each walk (sp_enum_str_each_h). */
+sp_Enumerator *sp_Enumerator_new_from(sp_RbVal arr);
+sp_Enumerator *sp_enum_str_codepoints(const char *s, sp_RbVal src, const char *meth) {
+  SP_GC_ROOT_STR(s); SP_GC_ROOT_RBVAL(src);
+  if (s && !sp_str_is_binary(s) && !sp_str_valid_encoding(s))
+    return sp_enum_str_each_h(sp_String_new_len(s, (int64_t)sp_str_byte_len(s)), meth);
+  return sp_enum_with_src(sp_Enumerator_new_from(sp_box_int_array(sp_str_codepoints(s))), src, meth);
 }

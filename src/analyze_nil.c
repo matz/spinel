@@ -82,13 +82,17 @@ typedef struct {
   int *stmt_pos;          /* child node id -> index in parent StatementsNode, or -1 */
   DUPos dp;
   unsigned char *memo;    /* per node, this round: nf_code(), NF_BUSY while computed */
-  unsigned char *ememo;   /* per node, this round: nf_elem's answer + 1, NF_BUSY while
-                             computed */
+  unsigned char *ememo;   /* per node, this round: nf_elem's complete answer + 1 */
   int *def_mi;            /* DefNode id -> its method scope, or -1 */
   NFIvar *iv; int iv_cap, iv_n;
   NFRegion *rg; int rg_cap, rg_n;
   NFStmtGuard *sg; int sg_cap, sg_n;
   int guarded;            /* the read just computed is not nil by a guard */
+  int expr_depth;         /* >0 while inside nf_expr_uncached (blocks negative ememo commits) */
+  int elem_tainted;       /* nf_elem hit a VoMemo cycle/cap during this nf_expr call */
+  VoWalk *elem_walk;      /* active nf_elem VoWalk for re-entrant nf_expr -> nf_elem calls */
+  int elem_depth;         /* active nf_elem depth for re-entrant calls */
+  int *elem_hit_cap;      /* active nf_elem root hit_cap pointer */
   int *pl_mi;             /* per call node: its plan's method (-2: not asked) */
   short *pl_owner;
   unsigned char *pl_disp;
@@ -119,6 +123,17 @@ enum { NF_CVAR = -2, NF_TOP_IVAR = -3,
 
 static unsigned nf_ivar_hash(int cls, const char *name) {
   return sp_strhash(name) * 31u + (unsigned)(cls + 1);
+}
+
+/* Read-only lookup for an existing (class, ivar) entry; NULL if absent. */
+static const NFIvar *nf_ivar_find(const NF *f, int cls, const char *name) {
+  if (!f->iv_cap) return NULL;
+  unsigned j = nf_ivar_hash(cls, name) & (unsigned)(f->iv_cap - 1);
+  while (f->iv[j].name) {
+    if (f->iv[j].cls == cls && sp_streq(f->iv[j].name, name)) return &f->iv[j];
+    j = (j + 1) & (unsigned)(f->iv_cap - 1);
+  }
+  return NULL;
 }
 
 /* The (class, ivar) entry, made on first need. */
@@ -153,9 +168,15 @@ static NFIvar *nf_ivar_slot(NF *f, int cls, const char *name) {
    keeps the one ahead in NFW_*'s order -- a nil the program writes before
    one the analysis cannot bound -- so a flag only ever moves down that
    order, and the rounds still stop. */
+static int nf_or(int a, int b) { return !a ? b : !b ? a : a < b ? a : b; }
 static void nf_set(NF *f, int *flag, int why) {
   if (!why || (*flag && *flag <= why)) return;
   *flag = why;
+  f->changed = 1;
+}
+static void nf_set_u8(NF *f, unsigned char *flag, int why) {
+  if (!why || (*flag && *flag <= why)) return;
+  *flag = (unsigned char)why;
   f->changed = 1;
 }
 /* can a flag still take a source ahead of its own? */
@@ -337,13 +358,16 @@ static int nf_init_sets(NF *f, int k, const char *ivn) {
    in a method of k, of an ancestor, or of a module they include. */
 static int nf_chain_writes(NF *f, int k, const char *ivn) {
   Compiler *c = f->c;
-  for (int d = 0; k >= 0 && d < 256; k = c->classes[k].parent, d++) {
-    NFIvar *e = nf_ivar_slot(f, k, ivn);
-    if (e->wr) return e->wr;
-    for (int m = 0; m < c->classes[k].nincluded_mods; m++)
-      if ((e = nf_ivar_slot(f, c->classes[k].included_mods[m], ivn))->wr) return e->wr;
+  int r = NFW_NONE;
+  for (int d = 0; k >= 0 && d < 256 && nf_open(r); k = c->classes[k].parent, d++) {
+    const NFIvar *e = nf_ivar_find(f, k, ivn);
+    if (e) r = nf_or(r, e->wr);
+    for (int m = 0; m < c->classes[k].nincluded_mods && nf_open(r); m++) {
+      const NFIvar *me = nf_ivar_find(f, c->classes[k].included_mods[m], ivn);
+      if (me) r = nf_or(r, me->wr);
+    }
   }
-  return NFW_NONE;
+  return r;
 }
 
 /* The ivar `ivn` read in a method of class cls, whose self is an instance
@@ -358,21 +382,30 @@ static int nf_ivar(NF *f, int cls, const char *ivn) {
   if (e->val_round == f->round) return e->val;
   /* every class whose instances run cls's methods: cls, its subclasses,
      the classes including it, walked down the class tree */
-  int r = 0, sp = 0;
+  int r = NFW_NONE, sp = 0;
   f->stamp++;
   f->dfs[sp++] = cls;
   f->seen[cls] = f->stamp;
-  while (sp > 0 && !r) {
+  while (sp > 0 && nf_open(r)) {
     int k = f->dfs[--sp];
     for (int ed = f->kid_head[k]; ed >= 0; ed = f->kid_next[ed]) {
       int kid = f->kid_to[ed];
       if (f->seen[kid] != f->stamp) { f->seen[kid] = f->stamp; f->dfs[sp++] = kid; }
     }
-    if (c->classes[k].is_struct) { r = NFW_OPAQUE; break; }   /* a member `new` was not handed */
+    if (c->classes[k].is_struct) {
+      r = nf_or(r, NFW_OPAQUE);   /* a member `new` was not handed */
+      r = nf_or(r, nf_chain_writes(f, k, ivn));
+      continue;
+    }
     NFIvar *ek = nf_ivar_slot(f, k, ivn);
     if (!ek->init) ek->init = nf_init_sets(f, k, ivn) ? 2 : 1;
-    ek = nf_ivar_slot(f, k, ivn);
-    r = ek->init == 1 ? NFW_IVAR : nf_chain_writes(f, k, ivn);
+    if (ek->init == 1) {
+      /* Preserve NFW_IVAR unless an explicit written nil (<= NFW_TAKEN) was
+         already found on an ancestor, so cplan_nil_ivar_tested stays armed. */
+      if (!r || r > NFW_TAKEN) { r = NFW_IVAR; break; }
+      continue;
+    }
+    r = nf_or(r, nf_chain_writes(f, k, ivn));
   }
   /* the slot table may have moved under e */
   e = nf_ivar_slot(f, cls, ivn);
@@ -781,8 +814,7 @@ static int nf_list(NF *f, int st) {
   int n = 0; const int *b = nt_arr(f->nt, st, "body", &n);
   return n == 0 ? NFW_NIL : nf_expr(f, b[n - 1]);
 }
-/* the source of two that goes first (nf_set's order) */
-static int nf_or(int a, int b) { return !a ? b : !b ? a : a < b ? a : b; }
+/* merge two nil reasons (nf_or is defined above beside nf_set) */
 
 static Compiler *nf_sort_c;
 static int nf_byname_cmp(const void *a, const void *b) {
@@ -926,7 +958,9 @@ static int nf_call(NF *f, int v) {
 
 static LocalVar *nf_local_of(NF *f, int node, const char *nm);
 static int nf_next_nil(NF *f, int n, int depth);
-static int nf_next_elem(NF *f, int n, int depth, int edepth);
+typedef struct { NF *f; int max_depth; int hit_cap; } NfElemCtx;
+static int nf_next_elem_walk(VoWalk *w, NfElemCtx *ctx, int n, int depth, int edepth);
+static int nf_next_elem(NF *f, int n, int depth);
 static int nf_unwrap_lowered_enum_call(const NodeTable *nt, int id, const char *cn,
                                        int *recv_out, int *argc_out, char *name_buf, size_t buf_sz);
 
@@ -1109,62 +1143,68 @@ static void nf_next_mark_back(NF *f, int n, int depth) {
    0)? A slot's flag, a literal's elements, what `Array.new` or a map
    fills it with, and the receiver's or the operands' own elements for a
    call that hands them on (a filter, a slice, a copy, a mutator, `+`). */
-static int nf_elem_uncached(NF *f, int v, int depth);
-static int nf_elem(NF *f, int v, int depth) {
-  if (v < 0 || v >= f->nt->count || depth > 32) return 0;
-  unsigned char m = f->ememo[v];
-  if (m == NF_BUSY) return 0;   /* met again while computed: its other sources decide */
-  if (m) return m == 2 ? NFW_ELEM_NIL : 0;
-  f->ememo[v] = NF_BUSY;
-  int r = nf_elem_uncached(f, v, depth);
-  f->ememo[v] = r ? 2 : 1;
+static int nf_elem_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
+  (void)w; (void)depth; (void)ud;
+  if (leaf->kind == VPK_NIL) return 0;
+  return leaf->kind == VPK_GAVE_UP ? 1 : 0;
+}
+
+static int nf_elem_body(VoWalk *w, NF *f, int mb, int depth) {
+  if (mb < 0 || mb >= f->nt->count) return 0;
+  unsigned char em = f->ememo[mb];
+  if (em == 1) return 0;
+  if (em == 2) return 1;
+  VoMemo *m = vo_walk_memo(w);
+  VoFrame fr;
+  VoProbe pr = vo_pred_enter(m, vo_key_method(mb), depth, &fr);
+  if (pr != VOR_EXPLORE) return pr;
+  int r = vo_walk_node(w, mb, depth + 1);
+  r = vo_pred_leave(m, &fr, r);
+  unsigned char st = m->entries[fr.slot].state;
+  if (st == VOS_TRUE_COMPLETE) f->ememo[mb] = 2;
+  else if (st == VOS_FALSE_COMPLETE && f->expr_depth == 0) f->ememo[mb] = 1;
   return r;
 }
-/* One value position of a conditional or a sequence: whether the Array there
-   can hold a nil, at the next level. A walk that gave up can. */
-typedef struct { NF *f; int depth; } NfElemArms;
-static int nf_elem_arm(const VpLeaf *leaf, void *ud) {
-  NfElemArms *a = ud;
-  if (leaf->kind == VPK_NIL) return 0;
-  return leaf->kind == VPK_GAVE_UP || nf_elem(a->f, leaf->node, a->depth + 1);
-}
-static int nf_elem_uncached(NF *f, int v, int depth) {
+
+static VoAction nf_elem_node_body(VoWalk *w, int v, int depth, NfElemCtx *ctx) {
+  NF *f = ctx->f;
   const NodeTable *nt = f->nt;
+  unsigned char em = f->ememo[v];
+  if (em == 1) return VO_STOP_0;
+  if (em == 2) return VO_STOP_1;
+  if (depth >= ctx->max_depth) ctx->hit_cap = 1;
   switch (nt_kind(nt, v)) {
   case NK_ParenthesesNode: case NK_StatementsNode: case NK_ElseNode: case NK_IfNode: case NK_UnlessNode:
   case NK_CaseNode: case NK_CaseMatchNode: case NK_BeginNode: case NK_RescueModifierNode:
-  case NK_AndNode: case NK_OrNode: {
-    NfElemArms a = { f, depth };
-    return for_each_value_position(nt, v, VP_AND_LEFT | VPS_ALL, nf_elem_arm, &a)
-           ? NFW_ELEM_NIL : 0;
-  }
+  case NK_AndNode: case NK_OrNode:
   case NK_LocalVariableWriteNode: case NK_InstanceVariableWriteNode: case NK_GlobalVariableWriteNode:
   case NK_ClassVariableWriteNode: case NK_ConstantWriteNode:
-    return nf_elem(f, nt_ref(nt, v, "value"), depth + 1);
+    return VO_CONT;
   case NK_ArrayNode: {
     int en = 0; const int *ev = nt_arr(nt, v, "elements", &en);
     for (int i = 0; i < en; i++) {
-      int w = nt_kind(nt, ev[i]) == NK_SplatNode ? nf_elem(f, nt_ref(nt, ev[i], "expression"), depth + 1)
-              : nf_written_nil(nf_expr(f, ev[i]));
-      if (w) return NFW_ELEM_NIL;
+      int hit = nt_kind(nt, ev[i]) == NK_SplatNode
+                  ? vo_walk_node(w, nt_ref(nt, ev[i], "expression"), depth + 1)
+                  : nf_written_nil(nf_expr(f, ev[i])) != 0;
+      if (hit) return VO_STOP_1;
     }
-    return 0;
+    return VO_STOP_0;
   }
   case NK_CallNode: {
     int fl = nf_elem_slot_op(f, v, 0);
-    if (fl >= 0) return fl ? NFW_ELEM_NIL : 0;
+    if (fl >= 0) return fl ? VO_STOP_1 : VO_STOP_0;
     const char *nm = nt_str(nt, v, "name");
     int r = nt_ref(nt, v, "receiver"), blk = nt_ref(nt, v, "block");
     int a = nt_ref(nt, v, "arguments"), an = 0;
     const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-    if (!nm) return 0;
+    if (!nm) return VO_STOP_0;
     if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) blk = -1;
     int body = blk >= 0 ? nt_ref(nt, blk, "body") : -1;
     /* `Array.new(n)`'s nils, `Array.new(n, v)`'s v, a block's values */
     if (r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && is_array_constructor(nt_str(nt, r, "name"), nm)) {
-      if (blk >= 0) return nf_written_nil(nf_or(nf_list(f, body), nf_next_nil(f, body, 0))) ? NFW_ELEM_NIL : 0;
-      if (an == 1 && !nf_elem_tracked(comp_ntype(f->c, av[0]))) return NFW_ELEM_NIL;
-      return an == 2 && nf_written_nil(nf_expr(f, av[1])) ? NFW_ELEM_NIL : 0;
+      if (blk >= 0) return nf_written_nil(nf_or(nf_list(f, body), nf_next_nil(f, body, 0))) ? VO_STOP_1 : VO_STOP_0;
+      if (an == 1 && !nf_elem_tracked(comp_ntype(f->c, av[0]))) return VO_STOP_1;
+      return (an == 2 && nf_written_nil(nf_expr(f, av[1]))) ? VO_STOP_1 : VO_STOP_0;
     }
     /* a user method's value: its body's last value; a lowered __enum_*
        builtin routes through bop_elem_nil_kind on its receiver and block
@@ -1181,51 +1221,101 @@ static int nf_elem_uncached(NF *f, int v, int depth) {
         an = ean;
       } else {
         int mb = f->c->scopes[pmi].body;
-        return mb >= 0 ? nf_elem(f, mb, depth + 1) : 0;
+        return (mb >= 0 && nf_elem_body(w, f, mb, depth)) ? VO_STOP_1 : VO_STOP_0;
       }
     }
     TyKind rt = r >= 0 ? comp_ntype(f->c, r) : TY_UNKNOWN;
-    if (r < 0) return 0;
+    if (r < 0) return VO_STOP_0;
     int pan = nf_bop_argc(nt, av, an);
     NfArgCtx actx = { f->c, av, pan };
     BopElemNil ek = bop_elem_nil_kind(rt, nm, pan, blk >= 0, nf_arg_kind, &actx);
-    if (ek == BOPEL_MAY_NIL) return NFW_ELEM_NIL;
+    if (ek == BOPEL_MAY_NIL) return VO_STOP_1;
     if (ek != BOPEL_MAP && ek != BOPEL_FLAT_MAP && !nf_elem_tracked(rt)) {
       if (pmi >= 0) {
         int mb = f->c->scopes[pmi].body;
-        return mb >= 0 ? nf_elem(f, mb, depth + 1) : 0;
+        return (mb >= 0 && nf_elem_body(w, f, mb, depth)) ? VO_STOP_1 : VO_STOP_0;
       }
-      return 0;
+      return VO_STOP_0;
     }
     switch (ek) {
     case BOPEL_MAP:
-      return blk >= 0 && nf_written_nil(nf_or(nf_list(f, body), nf_next_nil(f, body, 0))) ? NFW_ELEM_NIL : 0;
+      return (blk >= 0 && nf_written_nil(nf_or(nf_list(f, body), nf_next_nil(f, body, 0)))) ? VO_STOP_1 : VO_STOP_0;
     case BOPEL_FLAT_MAP:
-      if (blk < 0) return 0;
-      return nf_elem(f, body, depth + 1) || nf_next_elem(f, body, 0, depth) ||
-             nf_written_nil(nf_or(nf_list(f, body), nf_next_nil(f, body, 0))) ? NFW_ELEM_NIL : 0;
+      if (blk < 0) return VO_STOP_0;
+      return (vo_walk_node(w, body, depth + 1) || nf_next_elem_walk(w, ctx, body, 0, depth) ||
+              nf_written_nil(nf_or(nf_list(f, body), nf_next_nil(f, body, 0)))) ? VO_STOP_1 : VO_STOP_0;
     case BOPEL_MERGE:
-      for (int k = 0; k < an; k++) if (nf_elem(f, av[k], depth + 1)) return NFW_ELEM_NIL;
-      return nf_elem(f, r, depth + 1);
+      for (int k = 0; k < an; k++) if (vo_walk_node(w, av[k], depth + 1)) return VO_STOP_1;
+      return vo_walk_node(w, r, depth + 1) ? VO_STOP_1 : VO_STOP_0;
     case BOPEL_RECV:
-      return nf_elem(f, r, depth + 1);
+      return vo_walk_node(w, r, depth + 1) ? VO_STOP_1 : VO_STOP_0;
     case BOPEL_MAY_NIL:
-      return NFW_ELEM_NIL;
+      return VO_STOP_1;
     case BOPEL_NONE:
       break;
     }
     if (pmi >= 0) {
       int mb = f->c->scopes[pmi].body;
-      return mb >= 0 ? nf_elem(f, mb, depth + 1) : 0;
+      return (mb >= 0 && nf_elem_body(w, f, mb, depth)) ? VO_STOP_1 : VO_STOP_0;
     }
     if ((is_slice_alias(nm) && slice_read_call(f->c, v)) || mutated_array(f->c, v) != v)
-      return nf_elem(f, r, depth + 1);
-    return 0;
+      return vo_walk_node(w, r, depth + 1) ? VO_STOP_1 : VO_STOP_0;
+    return VO_STOP_0;
   }
-  default: {
-    return nf_elem_slot_op(f, v, 0) > 0 ? NFW_ELEM_NIL : 0;
+  default:
+    return nf_elem_slot_op(f, v, 0) > 0 ? VO_STOP_1 : VO_STOP_0;
   }
+}
+
+static VoAction nf_elem_node(VoWalk *w, int v, int depth, void *ud) {
+  NfElemCtx *ctx = ud;
+  NF *f = ctx->f;
+  VoWalk *saved_w = f->elem_walk;
+  int saved_d = f->elem_depth;
+  int *saved_cap = f->elem_hit_cap;
+  f->elem_walk = w;
+  f->elem_depth = depth;
+  f->elem_hit_cap = &ctx->hit_cap;
+  VoAction act = nf_elem_node_body(w, v, depth, ctx);
+  f->elem_walk = saved_w;
+  f->elem_depth = saved_d;
+  f->elem_hit_cap = saved_cap;
+  return act;
+}
+
+static int nf_elem(NF *f, int v, int depth) {
+  if (v < 0 || v >= f->nt->count || depth > 32) return 0;
+  unsigned char m = f->ememo[v];
+  if (m == 1) return 0;
+  if (m == 2) return NFW_ELEM_NIL;
+  /* Re-entrant nf_elem (via nf_expr -> nf_call -> nf_recv_elem_nil): reuse
+     the enclosing VoWalk so cycles across nf_expr share the same VoMemo. */
+  if (f->elem_walk) {
+    int d = f->elem_depth + 1 + depth;
+    if (d >= vo_walk_memo(f->elem_walk)->max_depth && f->elem_hit_cap) *f->elem_hit_cap = 1;
+    return vo_walk_node(f->elem_walk, v, d) ? NFW_ELEM_NIL : 0;
   }
+  int budget = 32 - depth;
+  NfElemCtx ctx = { f, budget, 0 };
+  VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_VP_AND_LEFT | VO_FOLLOW_WRITES,
+    .max_depth = budget,
+    .is_pred = 1,
+    .absorb = 1,
+    .capped_val = 0,
+    .cycle_val = 0,
+    .on_node = nf_elem_node,
+    .on_vp_special = nf_elem_vp_special
+  };
+  int r = vo_walk_run(f->c, &cfg, v, &ctx);
+  /* Cache only proven complete root answers: a 1 is always complete since
+     absorb=1 and capped_val=cycle_val=0; a 0 is complete only at top-level
+     (expr_depth == 0, so no active nf_expr NF_BUSY ancestor can mask a nil)
+     and when no depth cap was hit. */
+  if (r) f->ememo[v] = 2;
+  else if (!ctx.hit_cap && f->expr_depth == 0) f->ememo[v] = 1;
+  if (ctx.hit_cap && f->expr_depth > 0) f->elem_tainted = 1;
+  return r ? NFW_ELEM_NIL : 0;
 }
 
 /* The marks the writes make: a slot written an Array that may hold nil,
@@ -1470,19 +1560,38 @@ static unsigned char nf_code(int why, int guarded) {
 static int nf_expr(NF *f, int v) {
   if (v < 0 || v >= f->nt->count) return NFW_OPAQUE;
   unsigned char m = f->memo[v];
-  if (m == NF_BUSY) return NFW_OPAQUE;   /* met again while computed: may be nil */
+  if (m == NF_BUSY) {
+    if (f->elem_walk) {
+      vo_pred_note_cap(vo_walk_memo(f->elem_walk));
+      f->elem_tainted = 1;
+    }
+    return NFW_OPAQUE;   /* met again while computed: may be nil */
+  }
   if (m) return (m & 3) == NF_MAY_NIL ? m >> 2 : NFW_NONE;
   f->memo[v] = NF_BUSY;
   int sv = f->guarded;
+  int sv_tainted = f->elem_tainted;
   f->guarded = 0;
+  f->elem_tainted = 0;
 #ifdef SP_EMIT_TRACE
   emit_trace_ask(f->c, v, 'n', f->round, NULL);
 #endif
+  f->expr_depth++;
   int r = nf_expr_uncached(f, v);
-  f->memo[v] = nf_code(r, f->guarded);
+  f->expr_depth--;
+  VoMemo *em = f->elem_walk ? vo_walk_memo(f->elem_walk) : NULL;
+  int tainted = f->elem_tainted || (em && (em->cur_cyc_min < em->active_depth || em->cur_hit_cap));
+  if (tainted) {
+    /* Do not commit an answer that depended on an optimistic nf_elem cycle or
+       depth cap; doing so would poison later nf_elem_body lookups via f->memo. */
+    f->memo[v] = 0;
+  } else {
+    f->memo[v] = nf_code(r, f->guarded);
 #ifdef SP_EMIT_TRACE
-  emit_trace_fact(f->c, v, 'n', 0, f->memo[v]);
+    emit_trace_fact(f->c, v, 'n', 0, f->memo[v]);
 #endif
+  }
+  f->elem_tainted = sv_tainted || tainted;
   f->guarded = sv;
   return r;
 }
@@ -1533,7 +1642,7 @@ static int nf_ivar_owner(NF *f, int node) {
 static void nf_ivar_write(NF *f, int cls, const char *ivn, int why) {
   if (!why || (cls < 0 && cls != NF_CVAR && cls != NF_TOP_IVAR) || !ivn) return;
   NFIvar *e = nf_ivar_slot(f, cls, ivn);
-  if (!e->wr) { e->wr = (unsigned char)why; f->changed = 1; }
+  nf_set_u8(f, &e->wr, why);
 }
 
 static void nf_writes(NF *f) {
@@ -1669,7 +1778,7 @@ static void nf_bind_reduce_elem(NF *f, LocalVar *lv, int seed, int blk) {
   int body = nt_ref(f->nt, blk, "body");
   if (body < 0) return;
   if (nf_elem_tracked(lv->type) && !(lv->obj_elem_may_nil & NF_EL_HOLDS) &&
-      (nf_elem(f, body, 0) || nf_next_elem(f, body, 0, 0)))
+      (nf_elem(f, body, 0) || nf_next_elem(f, body, 0)))
     nf_elem_add(f, &lv->obj_elem_may_nil, NF_EL_HOLDS);
   if ((nf_elem_tracked(lv->type) || lv->type == TY_POLY) && (lv->obj_elem_may_nil & NF_EL_STORED)) {
     nf_elem_mark_back(f, body, 0);
@@ -1856,17 +1965,17 @@ static int nf_next_nil(NF *f, int n, int depth) {
     int an; const int *av = nt_call_args(nt, n, &an);
     return an == 0 ? NFW_NIL : an == 1 ? nf_expr(f, av[0]) : NFW_NONE;
   }
-  int ch;
-  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) {
-    int w = nf_next_nil(f, ch, depth + 1);
-    if (w) return w;
-  }
-  return NFW_NONE;
+  int ch, r = NFW_NONE;
+  for (NtChildIter ci = nt_children(nt, n); nf_open(r) && nt_child_next(nt, &ci, &ch); )
+    r = nf_or(r, nf_next_nil(f, ch, depth + 1));
+  return r;
 }
 
-static int nf_next_elem(NF *f, int n, int depth, int edepth) {
+static int nf_next_elem_walk(VoWalk *w, NfElemCtx *ctx, int n, int depth, int edepth) {
+  NF *f = ctx->f;
   const NodeTable *nt = f->nt;
-  if (n < 0 || depth > 512) return 0;
+  if (n < 0) return 0;
+  if (depth > 512) { ctx->hit_cap = 1; if (w) vo_pred_note_cap(vo_walk_memo(w)); return 0; }
   NodeKind k = nt_kind(nt, n);
   if (nt_is_callable_kind(k)) return 0;
   if (k == NK_NextNode) {
@@ -1874,26 +1983,32 @@ static int nf_next_elem(NF *f, int n, int depth, int edepth) {
     if (an == 0) return NFW_ELEM_NIL;
     if (an == 1) {
       int v = nt_kind(nt, av[0]) == NK_SplatNode ? nt_ref(nt, av[0], "expression") : av[0];
-      return v < 0 ? NFW_ELEM_NIL : nf_elem(f, v, edepth + 1);
+      if (v < 0) return NFW_ELEM_NIL;
+      return (w ? vo_walk_node(w, v, edepth + 1) : nf_elem(f, v, edepth + 1)) ? NFW_ELEM_NIL : 0;
     }
     for (int j = 0; j < an; j++) {
-      int w;
+      int hit;
       if (nt_kind(nt, av[j]) == NK_SplatNode) {
         int e = nt_ref(nt, av[j], "expression");
-        w = e < 0 ? NFW_ELEM_NIL : nf_elem(f, e, edepth + 1);
+        hit = e < 0 ? 1 : (w ? vo_walk_node(w, e, edepth + 1) : nf_elem(f, e, edepth + 1) != 0);
       } else {
-        w = nf_written_nil(nf_expr(f, av[j]));
+        hit = nf_written_nil(nf_expr(f, av[j])) != 0;
       }
-      if (w) return NFW_ELEM_NIL;
+      if (hit) return NFW_ELEM_NIL;
     }
     return 0;
   }
   int ch;
   for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) {
-    int w = nf_next_elem(f, ch, depth + 1, edepth);
-    if (w) return w;
+    int hit = nf_next_elem_walk(w, ctx, ch, depth + 1, edepth);
+    if (hit) return hit;
   }
   return 0;
+}
+
+static int nf_next_elem(NF *f, int n, int depth) {
+  NfElemCtx ctx = { f, 32, 0 };
+  return nf_next_elem_walk(NULL, &ctx, n, depth, 0);
 }
 
 static void nf_calls(NF *f, int **yields, int *nyields) {
@@ -2051,6 +2166,7 @@ void an_nil_facts(Compiler *c) {
   memset(&f, 0, sizeof f);
   f.c = c; f.nt = nt;
   f.par = du_parent_map(nt);
+  if (!f.par) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   f.stmt_pos = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
   for (int k = 0; k < nt->count; k++) f.stmt_pos[k] = -1;
   NT_FOREACH_KIND(nt, NK_StatementsNode, sn) {
@@ -2063,10 +2179,10 @@ void an_nil_facts(Compiler *c) {
   f.def_mi = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
   f.yield_nil = sp_xcalloc((size_t)c->nscopes + 1, sizeof *f.yield_nil);
   f.byname = sp_xmalloc(sizeof(int) * ((size_t)c->nscopes + 1));
-  for (int k = 1; f.byname && k < c->nscopes; k++)
+  for (int k = 1; k < c->nscopes; k++)
     if (c->scopes[k].name && !c->scopes[k].is_cmethod && c->scopes[k].class_id >= 0) f.byname[f.nbyname++] = k;
   nf_sort_c = c;
-  if (f.byname) qsort(f.byname, (size_t)f.nbyname, sizeof *f.byname, nf_byname_cmp);
+  qsort(f.byname, (size_t)f.nbyname, sizeof *f.byname, nf_byname_cmp);
   /* the class tree, downwards */
   int nedges = 0;
   for (int k = 0; k < c->nclasses; k++) nedges += 1 + c->classes[k].nincluded_mods;
@@ -2076,29 +2192,23 @@ void an_nil_facts(Compiler *c) {
   f.dfs = sp_xmalloc(sizeof(int) * ((size_t)c->nclasses + 1));
   f.seen = sp_xcalloc((size_t)c->nclasses + 1, sizeof *f.seen);
   f.mod = sp_xcalloc((size_t)c->nclasses + 1, 1);
-  if (!f.kid_head || !f.kid_next || !f.kid_to || !f.dfs || !f.seen || !f.mod) {
-    fprintf(stderr, "spinel: out of memory\n"); exit(1);
-  }
   for (int k = 0; k < c->nclasses; k++) f.kid_head[k] = -1;
   for (int k = 0, e = 0; k < c->nclasses; k++) {
-    int ups[1 + 64], nup = 0;
-    if (c->classes[k].parent >= 0) ups[nup++] = c->classes[k].parent;
-    for (int m = 0; m < c->classes[k].nincluded_mods && nup < 65; m++) {
-      int im = c->classes[k].included_mods[m];
-      if (im >= 0 && im < c->nclasses) f.mod[im] = 1;
-      ups[nup++] = im;
+    int p = c->classes[k].parent;
+    if (p >= 0 && p < c->nclasses && p != k) {
+      f.kid_to[e] = k; f.kid_next[e] = f.kid_head[p]; f.kid_head[p] = e++;
     }
-    for (int u = 0; u < nup; u++) {
-      if (ups[u] < 0 || ups[u] >= c->nclasses || ups[u] == k) continue;
-      f.kid_to[e] = k; f.kid_next[e] = f.kid_head[ups[u]]; f.kid_head[ups[u]] = e; e++;
+    for (int m = 0; m < c->classes[k].nincluded_mods; m++) {
+      int im = c->classes[k].included_mods[m];
+      if (im < 0 || im >= c->nclasses) continue;
+      f.mod[im] = 1;
+      if (im == k) continue;
+      f.kid_to[e] = k; f.kid_next[e] = f.kid_head[im]; f.kid_head[im] = e++;
     }
   }
   f.pl_mi = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
   f.pl_owner = sp_xcalloc((size_t)nt->count + 1, sizeof *f.pl_owner);
   f.pl_disp = sp_xcalloc((size_t)nt->count + 1, 1);
-  if (!f.par || !f.memo || !f.ememo || !f.def_mi || !f.pl_mi || !f.pl_owner || !f.pl_disp || !f.yield_nil || !f.byname) {
-    fprintf(stderr, "spinel: out of memory\n"); exit(1);
-  }
   for (int k = 0; k < nt->count; k++) { f.def_mi[k] = -1; f.pl_mi[k] = -2; }
   for (int mi = 1; mi < c->nscopes; mi++) {
     int d = c->scopes[mi].def_node;
@@ -2197,6 +2307,10 @@ void an_nil_facts(Compiler *c) {
   c->nil_elem_fact = sp_xcalloc((size_t)nt->count + 1, 1);
   for (int id = 0; id < nt->count; id++)
     if (nf_elem_tracked(comp_ntype(c, id))) c->nil_elem_fact[id] = (unsigned char)(nf_elem(&f, id, 0) != 0);
+  /* Any node left at 0 (NF_UNKNOWN) was cycle/cap-tainted during nf_expr;
+     publish it conservatively as possibly nil rather than NF_UNKNOWN. */
+  for (int id = 0; id < nt->count; id++)
+    if (f.memo[id] == 0) f.memo[id] = nf_code(NFW_OPAQUE, 0);
   free(c->nil_fact);
   c->nil_fact = f.memo;
   c->nil_fact_n = nt->count;

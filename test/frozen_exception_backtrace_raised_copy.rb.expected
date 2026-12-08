@@ -1,0 +1,19 @@
+"first"
+"second"
+false
+false
+false
+nil
+[false, "outer", ["here:1"]]
+[false, ["here:1"]]
+[false, false, ["here:1"], "b"]
+[true, nil, nil]
+[true, nil]
+[true, true, nil, "n"]
+[true, false, "b"]
+[MyErr, false, "z", "my"]
+nil
+["here:1"]
+false
+false
+"kept"

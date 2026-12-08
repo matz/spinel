@@ -1,0 +1,17 @@
+[:a, "1"]
+[:b, "2"]
+"1"
+"2"
+"1"
+"dflt"
+{b: "2"}
+"3"
+{a: "3"}
+"y"
+1
+0
+:a
+"dflt"
+2
+:b
+"wrong number of arguments (given 1, expected 0)"

@@ -16,12 +16,18 @@ typedef struct {
   size_t unit_bytes;      /* --unit-bytes, bytes of marker-free text per unit */
   int keep_markers;       /* hash with the line markers (-g / --debug) */
   const char *drop_decl;  /* SPINEL_UNIT_DROP_DECL test hook, or NULL */
+  int shared_header;      /* every program unit includes all of sp_program.h
+                             (SPINEL_UNIT_SHARED_HEADER, internal) */
 } CSplitOpts;
 typedef struct {
   char label[CS_LABEL_MAX];
   char path[4096];
   char hash[65];
-  int is_rt;              /* 1: includes sp_rt.h only; key excludes program_hash */
+  int is_rt;              /* 1: an rt unit, which includes sp_rt.h only */
+  char hdr_hash[65];      /* what the unit includes besides sp_rt.h and its own
+                             text: program_hash when it includes sp_program.h,
+                             else the hash of the sp_sys_prog*.h it includes
+                             ("" for none) */
   size_t bytes;           /* marker-free bytes */
   char *groups;           /* for units.txt / --cache-stats; malloc'd */
 } CSplitUnit;

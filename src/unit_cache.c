@@ -17,12 +17,12 @@
    With -c, the unit set is the output: written to a directory, nothing
    compiled. Otherwise each unit's object is looked up in a cache under a
    key of everything the compiler consumed (the compiler's identity, the
-   flags, both header hashes, the unit's hash), the misses compile in
-   parallel, and the objects link in units.txt order, so a hit and a miss
-   put the same bytes in the same place. A unit's object reaches the cache
-   only after the build linked, by a rename of a complete file, so a
-   concurrent build or a full disk can lose a store but never leave a
-   short object under a key. Whatever goes wrong, the caller is told to
+   flags, the hashes of the headers it includes, the unit's hash), the
+   misses compile in parallel, and the objects link in units.txt order, so
+   a hit and a miss put the same bytes in the same place. A unit's object
+   reaches the cache only after the build linked, by a rename of a complete
+   file, so a concurrent build or a full disk can lose a store but never
+   leave a short object under a key. Whatever goes wrong, the caller is told to
    compile the single unit, after a one-line notice that says why. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -157,7 +157,8 @@ static int inc_presplit(const char *flags, const char *c_path, const char *dir, 
     remove(pre);
     return -1;
   }
-  CSplitOpts so = { o->unit_bytes, o->want_g, getenv("SPINEL_UNIT_DROP_DECL") };
+  const char *sh = getenv("SPINEL_UNIT_SHARED_HEADER");
+  CSplitOpts so = { o->unit_bytes, o->want_g, getenv("SPINEL_UNIT_DROP_DECL"), sh && *sh && strcmp(sh, "0") != 0 };
   double tm_split = sp_timing_now();
   rc = c_split_units(pre, dir, &so, res);
   sp_timing_end(tm_split, "cc_split", "");
@@ -278,10 +279,16 @@ static const char *inc_ccid(const char *cc_cmd) {
 }
 
 /* A unit's key: every input of its cc -c. The unit hash covers its own
-   text, the header hashes the headers it includes (an rt unit includes
-   sp_rt.h only, so a program edit leaves its key alone), ccid the compiler
-   and the flags how it was asked to compile. The flags the unit compile
-   adds are constant or follow from the unit hash, so they are not in it.
+   text, the header hashes the headers it includes: sp_rt.h's for every
+   unit; for a program unit hdr_hash, which is program_hash when it
+   includes sp_program.h, and otherwise covers the sp_sys_prog*.h files it
+   includes, its own text carrying the pieces of sp_program.h it reaches
+   (csplit.c, "sp_program.h, unit by unit"). An rt unit includes sp_rt.h
+   only, so a program edit leaves its key alone, and a program unit's key
+   moves with the program header only where its text does. ccid is the
+   compiler and the flags how it was asked to compile. The flags the unit
+   compile adds are constant or follow from the unit hash, so they are not
+   in it.
    Under -g the object also records the directory cc ran in (spinel's
    own, against which the markers' relative paths resolve), so it is in
    the key: two checkouts building the same app.rb must not share one
@@ -293,7 +300,7 @@ static void inc_key(const IncBuild *b, const CSplitUnit *u, char out[65]) {
   size_t l = strlen(ccid) + strlen(b->flags) + strlen(cwd) + 4 * 65 + 64;
   char *rec = sp_xmalloc(l);
   int n = snprintf(rec, l, "spinel-unit-1\n%s\n%s\n%s\n", ccid, b->flags, b->res.rt_hash);
-  if (!u->is_rt) n += snprintf(rec + n, l - (size_t)n, "%s\n", b->res.program_hash);
+  if (!u->is_rt) n += snprintf(rec + n, l - (size_t)n, "%s\n", u->hdr_hash);
   n += snprintf(rec + n, l - (size_t)n, "%s\n", u->hash);
   if (cwd[0]) n += snprintf(rec + n, l - (size_t)n, "cwd %s\n", cwd);
   sha256_hex(rec, (size_t)n, out);

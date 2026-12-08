@@ -35246,9 +35246,10 @@ static int wnh_boxed_target(Compiler *c, int w) {
    decided in one batched escape scan across all copy candidates. */
 static int wnh_copy_shape(Compiler *c, int w, const char *name, Scope *sc, const char **out_wn) {
   const NodeTable *nt = c->nt;
+  if (nt_kind(nt, w) != NK_LocalVariableWriteNode || !comp_value_dropped(c, w)) return 0;
   int v = nt_paren_single(nt, nt_ref(nt, w, "value"));
   const char *wn = nt_str(nt, w, "name");
-  if (nt_kind(nt, w) != NK_LocalVariableWriteNode || v < 0 || nt_kind(nt, v) != NK_LocalVariableReadNode ||
+  if (v < 0 || nt_kind(nt, v) != NK_LocalVariableReadNode ||
       comp_scope_of(c, w) != sc || !wn || sp_streq(wn, name) || !sp_streq(nt_str(nt, v, "name"), name)) return 0;
   LocalVar *y = scope_local(sc, wn);
   if (!y || y->is_param || y->rbs_seeded || y->type != comp_ntype(c, v) || !ty_is_hash(y->type)) return 0;
@@ -35261,8 +35262,8 @@ typedef struct {
   Scope *sc;
   const char *name;
   TyKind ht, want;
-  int src_idx;
-  unsigned char escapes, target, go, answered, kn, vn;
+  int src_idx, checked_mi;
+  unsigned char escapes, checked_ok, go, answered, kn, vn;
 } WnhSlot;
 typedef struct { WnhSlot *v; int n, cap; } WnhSlots;
 typedef struct { int w, slot_idx; Scope *sc; const char *name; } WnhCopy;
@@ -35274,12 +35275,12 @@ static int wnh_slot_cmp(const void *a, const void *b) {
 }
 static WnhSlot *wnh_slot_find(const WnhSlots *s, const Scope *sc, const char *name) {
   if (!s->n || !name || !sc) return NULL;
-  WnhSlot key = { (Scope *)sc, name, TY_UNKNOWN, TY_UNKNOWN, -1, 0, 0, 0, 0, 0, 0 };
+  WnhSlot key = { (Scope *)sc, name, TY_UNKNOWN, TY_UNKNOWN, -1, -1, 0, 0, 0, 0, 0, 0 };
   return bsearch(&key, s->v, (size_t)s->n, sizeof(WnhSlot), wnh_slot_cmp);
 }
 static void wnh_slots_add_ex(WnhSlots *s, Scope *sc, const char *name, TyKind ht, TyKind want, int kn, int vn) {
   SP_VEC_ENSURE(s->v, s->cap, s->n + 1, 16);
-  s->v[s->n++] = (WnhSlot){ sc, name, ht, want, -1, 0, 0, 0, 0, (unsigned char)(kn != 0), (unsigned char)(vn != 0) };
+  s->v[s->n++] = (WnhSlot){ sc, name, ht, want, -1, -1, 0, 0, 0, 0, (unsigned char)(kn != 0), (unsigned char)(vn != 0) };
 }
 static void wnh_slots_add(WnhSlots *s, Scope *sc, const char *name) {
   wnh_slots_add_ex(s, sc, name, TY_UNKNOWN, TY_UNKNOWN, 0, 0);
@@ -35395,10 +35396,6 @@ static void wnh_escape_scan(Compiler *c, WnhSlots *slots, int allow_answer, WnhC
       else if (csl->src_idx != cp->v[i].slot_idx) csl->escapes = 1;
     }
     wnh_escape_scan(c, &cslots, 0, NULL);
-    NT_FOREACH_KIND(nt, NK_LocalVariableTargetNode, t) {
-      WnhSlot *csl = wnh_slot_find(&cslots, comp_scope_of(c, t), nt_str(nt, t, "name"));
-      if (csl) csl->escapes = 1;
-    }
     /* Every write to the copy local in its scope must be a copy of the same
        source local, otherwise widening the copy leaves non-copy writes narrow. */
     for (int i = 0; i < cslots.n; i++) {
@@ -35478,8 +35475,9 @@ static void wnh_retype_reads(Compiler *c, const WnhSlots *slots) {
     if (sl) comp_set_ntype(c, r, sl->want);
   }
 }
-/* Retype non-escaping local copies (`h = seen`) alongside their widened sources. */
-static void wnh_apply_copies(Compiler *c, const WnhSlots *slots, const WnhCopies *copies, WnhSlots *go) {
+/* Retype non-escaping local copies (`h = seen`) alongside their widened
+   sources, then widen block params and retype reads for every widened slot. */
+static void wnh_finish_go(Compiler *c, const WnhSlots *slots, const WnhCopies *copies, WnhSlots *go) {
   for (int i = 0; i < copies->n; i++) {
     if (copies->v[i].w < 0) continue;
     const WnhSlot *src = &slots->v[copies->v[i].slot_idx];
@@ -35492,6 +35490,11 @@ static void wnh_apply_copies(Compiler *c, const WnhSlots *slots, const WnhCopies
       if (copies->v[i].sc->body >= 0) wnh_note(copies->v[i].sc->body);
     }
     if (y->type == src->want) comp_set_ntype(c, copies->v[i].w, src->want);
+  }
+  if (go->n > 0) {
+    wnh_slots_seal(go);
+    wnh_widen_block_params_of(c, go);
+    wnh_retype_reads(c, go);
   }
 }
 /* The method a call resolves to statically, or -1 (a boxed receiver: -2) */
@@ -35538,49 +35541,32 @@ static WnhSlot *wnh_call_write_slot(Compiler *c, int call, const WnhSlots *facts
       nt_kind(nt, up.parent) != NK_LocalVariableWriteNode) return NULL;
   return wnh_slot_find(facts, comp_scope_of(c, up.parent), nt_str(nt, up.parent, "name"));
 }
-/* The facts of the locals the calls of method `mi` are written to, in one walk
-   of the program for all of them: those a read of which hands the Hash on
-   whole, and those a multiple assignment or a rescue writes */
-static void wnh_call_slots_scan(Compiler *c, int mi, WnhSlots *facts, WnhCopies *copies) {
-  const NodeTable *nt = c->nt;
-  const char *nm = c->scopes[mi].name;
-  if (!nm) return;
-  const int *par = comp_parent_map(c);
-  for (int call = an_calls_named_first(c, nm); call >= 0; call = an_calls_named_next(call)) {
-    if (nt_kind(nt, call) != NK_CallNode) continue;
-    const char *cn = nt_str(nt, call, "name");
-    if (!cn || !sp_streq(cn, nm) || wnh_call_target(c, call) != mi) continue;
-    VpUp up;
-    if (vp_climb(nt, par, call, VP_AND_LEFT | VPS_ALL, &up) != VPU_ENDED || up.parent < 0 ||
-        nt_kind(nt, up.parent) != NK_LocalVariableWriteNode) continue;
-    const char *ln = nt_str(nt, up.parent, "name");
-    if (ln) wnh_slots_add(facts, comp_scope_of(c, up.parent), ln);
-  }
-  wnh_slots_seal(facts);
-  if (!facts->n) return;
-  wnh_escape_scan(c, facts, 0, copies);
-  NT_FOREACH_KIND(nt, NK_LocalVariableTargetNode, t) {   /* a multiple assignment's or rescue's target */
-    WnhSlot *sl = wnh_slot_find(facts, comp_scope_of(c, t), nt_str(nt, t, "name"));
-    if (sl) sl->target = 1;
-  }
-}
 /* The local a call of method `mi` is a value of (`h = first_seen(a)`, or
    `h = first_seen(a) || {}`), when that local holds only calls of `mi` and
    empty literals and hands nothing on whole: it is retyped with the method's
-   return. */
-static WnhSlot *wnh_call_slot(Compiler *c, int mi, int call, const WnhSlots *facts) {
+   return. Result is cached per slot so K calls writing the same local check
+   its writes once. */
+static WnhSlot *wnh_call_slot(Compiler *c, int mi, TyKind ht, int call, const WnhSlots *facts) {
   const NodeTable *nt = c->nt;
   WnhSlot *sl = wnh_call_write_slot(c, call, facts);
-  if (!sl || sl->escapes || sl->target) return NULL;
+  if (!sl || sl->escapes) return NULL;
+  if (sl->checked_mi == mi) return sl->checked_ok ? sl : NULL;
+  if (sl->checked_mi >= 0) return NULL;
+  sl->checked_mi = mi;
+  LocalVar *lv = scope_local(sl->sc, sl->name);
+  if (!lv || lv->is_param || lv->rbs_seeded || lv->type != ht) return NULL;
   WnhSlotLeaf lf = { c, mi, TY_UNKNOWN };
   int si = (int)(sl->sc - c->scopes);
   for (int o = comp_lvw_first_sc(c, si, sl->name); o >= 0; o = comp_lvw_next_sc(c, o)) {
-    if (nt_kind(nt, o) != NK_LocalVariableWriteNode) continue;
+    NodeKind ok = nt_kind(nt, o);
+    if (!nt_is_lvar_write_kind(ok)) continue;
     const char *on = nt_str(nt, o, "name");
     if (!on || !sp_streq(on, sl->name) || comp_scope_of(c, o) != sl->sc) continue;
+    if (ok != NK_LocalVariableWriteNode) return NULL;
     int ov = nt_ref(nt, o, "value");
     if (ov < 0 || for_each_value_position(nt, ov, VP_AND_LEFT | VPS_ALL, wnh_slot_leaf_other, &lf)) return NULL;
   }
+  sl->checked_ok = 1;
   return sl;
 }
 /* The CallNode whose argument list directly holds `call` (past single-expr
@@ -35609,88 +35595,144 @@ static int wnh_arg_owner_call(Compiler *c, int call) {
   }
   return -1;
 }
-/* Can method mi's return widen with the literal it answers? Every call of
-   it must resolve to it, and its value be read only where the reader
-   re-derives the kind: a builtin's receiver or argument (`f(v) == h`,
-   `p f(v)`), or dropped. One that lands in a slot (a variable, a return, a
-   program method's argument, a literal's element) keeps the typed kind and
-   its store refuses, as before. */
-static int wnh_ret_widenable(Compiler *c, int mi, const WnhSlots *facts) {
-  const NodeTable *nt = c->nt;
-  const char *nm = c->scopes[mi].name;
-  if (!nm) return 0;
-  for (int call = an_calls_named_first(c, nm); call >= 0; call = an_calls_named_next(call)) {
-    if (nt_kind(nt, call) != NK_CallNode) continue;
-    const char *cn = nt_str(nt, call, "name");
-    if (!cn || !sp_streq(cn, nm)) continue;
-    int t = wnh_call_target(c, call);
-    if (t == -2) return 0;
-    if (t != mi) continue;
-    if (comp_value_dropped(c, call)) continue;
-    if (wnh_call_slot(c, mi, call, facts)) continue;
-    int rp = comp_recv_parent(c, call);
-    if (rp >= 0) { if (wnh_call_target(c, rp) >= 0) return 0; continue; }
-    /* an argument of a builtin call */
-    int owner = wnh_arg_owner_call(c, call);
-    if (owner < 0 || wnh_call_target(c, owner) >= 0) return 0;
-  }
-  return 1;
+typedef struct { int mi, id; TyKind ht, want; unsigned char ok; } WnhRetCand;
+typedef struct { const char *nm; int u; } WnhNmOrd;
+static int wnh_nm_ord_cmp(const void *a, const void *b) {
+  const WnhNmOrd *x = a, *y = b;
+  int d = strcmp(x->nm, y->nm);
+  return d ? d : (x->u < y->u ? -1 : x->u > y->u);
 }
-/* Widen method mi's return to hash kind `want`, and each call of it, when
-   wnh_ret_widenable allows; 1 when done */
-static int wnh_widen_ret(Compiler *c, int mi, TyKind want) {
+
+/* Widen a batch of method returns (and each call / caller-local / local-copy
+   that holds them) using a single call-chain scan per distinct method name
+   and a single shared escape, block-param, and read-retype pass across all
+   candidates. Sets cand->ok = 1 for each widened method. */
+static void wnh_widen_rets(Compiler *c, WnhRetCand *cands, int ncands) {
+  if (ncands <= 0) return;
   const NodeTable *nt = c->nt;
-  const char *nm = c->scopes[mi].name;
-  /* Aliased or shadow-named methods can be reached under another call name,
-     so leave their return typed rather than missing calls in an_calls_named. */
-  if (!nm || c->scopes[mi].shadow_user || an_aliases_name(c, nm, NULL)) return 0;
-  WnhSlots facts = { NULL, 0, 0 };
-  WnhCopies copies = { NULL, 0, 0 };
-  wnh_call_slots_scan(c, mi, &facts, &copies);
-  if (!wnh_ret_widenable(c, mi, &facts)) { free(facts.v); free(copies.v); return 0; }
-  scope_set_ret(&c->scopes[mi], want);
-  int kn = ty_hash_key(want) == TY_POLY, vn = ty_hash_val(want) == TY_POLY;
-  WnhSlots go = { NULL, 0, 0 };
-  for (int call = an_calls_named_first(c, nm); call >= 0; call = an_calls_named_next(call)) {
-    if (nt_kind(nt, call) != NK_CallNode) continue;
-    if (wnh_call_target(c, call) != mi) continue;
-    comp_set_ntype(c, call, want);
-    Scope *cs = comp_scope_of(c, call); if (cs && cs->body >= 0) wnh_note(cs->body);
-    /* the local the call is written to is the Hash the caller holds */
-    WnhSlot *sl = wnh_call_slot(c, mi, call, &facts);
-    LocalVar *lv = sl ? scope_local(sl->sc, sl->name) : NULL;
-    if (!lv || lv->type == want) continue;
-    sl->ht = lv->type;
-    sl->want = want;
-    sl->kn = (unsigned char)kn;
-    sl->vn = (unsigned char)vn;
-    lv_set_type(lv, want);
-    sl->go = 1;
+  const int *par = comp_parent_map(c);
+  typedef struct { int mi, head; const char *nm; TyKind ht, want; unsigned char blocked, ok; } WnhRetUnit;
+  typedef struct { int call, next; } WnhRetCall;
+  WnhRetUnit *units = sp_xmalloc((size_t)ncands * sizeof(WnhRetUnit));
+  int *cand_u = sp_xmalloc((size_t)ncands * sizeof(int));
+  int *mi_to_u = sp_xmalloc((size_t)c->nscopes * sizeof(int));
+  for (int i = 0; i < c->nscopes; i++) mi_to_u[i] = -1;
+  int nu = 0;
+  for (int k = 0; k < ncands; k++) {
+    int mi = cands[k].mi;
+    const char *nm = mi >= 0 && mi < c->nscopes ? c->scopes[mi].name : NULL;
+    /* Aliased or shadow-named methods can be reached under another call name,
+       so leave their return typed rather than missing calls in an_calls_named. */
+    if (!nm || c->scopes[mi].shadow_user || an_aliases_name(c, nm, NULL) || c->scopes[mi].ret != cands[k].ht) {
+      cand_u[k] = -1;
+      continue;
+    }
+    if (mi_to_u[mi] >= 0) {
+      int u = mi_to_u[mi];
+      cand_u[k] = (units[u].ht == cands[k].ht && units[u].want == cands[k].want) ? u : -1;
+      continue;
+    }
+    int u = nu++;
+    units[u] = (WnhRetUnit){ mi, -1, nm, cands[k].ht, cands[k].want, 0, 0 };
+    mi_to_u[mi] = u;
+    cand_u[k] = u;
   }
-  WnhSlotLeaf slf = { c, mi, want };
-  for (int i = 0; i < facts.n; i++) {
-    if (!facts.v[i].go) continue;
-    wnh_slots_add_ex(&go, facts.v[i].sc, facts.v[i].name, facts.v[i].ht, want, kn, vn);
-    const char *ln = facts.v[i].name;
-    int si = (int)(facts.v[i].sc - c->scopes);
-    for (int o = comp_lvw_first_sc(c, si, ln); o >= 0; o = comp_lvw_next_sc(c, o)) {
-      if (nt_kind(nt, o) != NK_LocalVariableWriteNode) continue;
-      if (comp_scope_of(c, o) != facts.v[i].sc || !sp_streq(nt_str(nt, o, "name"), ln)) continue;
-      comp_set_ntype(c, o, want);
-      int ov = nt_ref(nt, o, "value");   /* the join and its empty literals are the Hash the local is */
-      if (ov >= 0) { comp_set_ntype(c, ov, want); for_each_value_position(nt, ov, VP_AND_LEFT | VPS_ALL, wnh_slot_retype_leaf, &slf); }
+  if (nu == 0) { free(mi_to_u); free(cand_u); free(units); return; }
+  WnhNmOrd *ord = sp_xmalloc((size_t)nu * sizeof(WnhNmOrd));
+  for (int u = 0; u < nu; u++) ord[u] = (WnhNmOrd){ units[u].nm, u };
+  if (nu > 1) qsort(ord, (size_t)nu, sizeof(WnhNmOrd), wnh_nm_ord_cmp);
+  WnhRetCall *calls = NULL;
+  int ncalls = 0, ccap = 0;
+  WnhSlots facts = { NULL, 0, 0 };
+  for (int i = 0; i < nu; ) {
+    int j = i + 1;
+    while (j < nu && sp_streq(ord[j].nm, ord[i].nm)) j++;
+    const char *nm = ord[i].nm;
+    int untyped = 0;
+    for (int call = an_calls_named_first(c, nm); call >= 0; call = an_calls_named_next(call)) {
+      if (nt_kind(nt, call) != NK_CallNode) continue;
+      int t = wnh_call_target(c, call);
+      if (t == -2) { untyped = 1; break; }
+      if (t < 0 || t >= c->nscopes || mi_to_u[t] < 0) continue;
+      int u = mi_to_u[t];
+      SP_VEC_ENSURE(calls, ccap, ncalls + 1, 16);
+      calls[ncalls] = (WnhRetCall){ call, units[u].head };
+      units[u].head = ncalls++;
+      VpUp up;
+      if (vp_climb(nt, par, call, VP_AND_LEFT | VPS_ALL, &up) != VPU_ENDED || up.parent < 0 ||
+          nt_kind(nt, up.parent) != NK_LocalVariableWriteNode) continue;
+      const char *ln = nt_str(nt, up.parent, "name");
+      if (ln) wnh_slots_add(&facts, comp_scope_of(c, up.parent), ln);
+    }
+    if (untyped)
+      for (int m = i; m < j; m++) units[ord[m].u].blocked = 1;
+    i = j;
+  }
+  free(ord);
+  free(mi_to_u);
+  wnh_slots_seal(&facts);
+  WnhCopies copies = { NULL, 0, 0 };
+  if (facts.n) wnh_escape_scan(c, &facts, 0, &copies);
+  WnhSlots go = { NULL, 0, 0 };
+  for (int u = 0; u < nu; u++) {
+    if (units[u].blocked) continue;
+    int mi = units[u].mi;
+    TyKind ht = units[u].ht, want = units[u].want;
+    int ok = 1;
+    for (int ci = units[u].head; ci >= 0; ci = calls[ci].next) {
+      int call = calls[ci].call;
+      if (comp_value_dropped(c, call)) continue;
+      if (wnh_call_slot(c, mi, ht, call, &facts)) continue;
+      int rp = comp_recv_parent(c, call);
+      if (rp >= 0) {
+        int rt = wnh_call_target(c, rp);
+        if (rt >= 0 || rt == -2) { ok = 0; break; }
+        continue;
+      }
+      /* an argument of a builtin call */
+      int owner = wnh_arg_owner_call(c, call);
+      int ot = owner >= 0 ? wnh_call_target(c, owner) : -1;
+      if (owner < 0 || ot >= 0 || ot == -2) { ok = 0; break; }
+    }
+    if (!ok) continue;
+    units[u].ok = 1;
+    scope_set_ret(&c->scopes[mi], want);
+    int kn = ty_hash_key(want) == TY_POLY, vn = ty_hash_val(want) == TY_POLY;
+    WnhSlotLeaf slf = { c, mi, want };
+    for (int ci = units[u].head; ci >= 0; ci = calls[ci].next) {
+      int call = calls[ci].call;
+      comp_set_ntype(c, call, want);
+      Scope *cs = comp_scope_of(c, call); if (cs && cs->body >= 0) wnh_note(cs->body);
+      /* the local the call is written to is the Hash the caller holds */
+      WnhSlot *sl = wnh_call_slot(c, mi, ht, call, &facts);
+      LocalVar *lv = sl ? scope_local(sl->sc, sl->name) : NULL;
+      if (!lv || lv->type == want) continue;
+      sl->ht = lv->type;
+      sl->want = want;
+      sl->kn = (unsigned char)kn;
+      sl->vn = (unsigned char)vn;
+      lv_set_type(lv, want);
+      sl->go = 1;
+      wnh_slots_add_ex(&go, sl->sc, sl->name, sl->ht, want, kn, vn);
+      int si = (int)(sl->sc - c->scopes);
+      for (int o = comp_lvw_first_sc(c, si, sl->name); o >= 0; o = comp_lvw_next_sc(c, o)) {
+        if (nt_kind(nt, o) != NK_LocalVariableWriteNode) continue;
+        if (comp_scope_of(c, o) != sl->sc || !sp_streq(nt_str(nt, o, "name"), sl->name)) continue;
+        comp_set_ntype(c, o, want);
+        int ov = nt_ref(nt, o, "value");   /* the join and its empty literals are the Hash the local is */
+        if (ov >= 0) { comp_set_ntype(c, ov, want); for_each_value_position(nt, ov, VP_AND_LEFT | VPS_ALL, wnh_slot_retype_leaf, &slf); }
+      }
     }
   }
-  wnh_apply_copies(c, &facts, &copies, &go);
-  if (go.n) {
-    wnh_slots_seal(&go);
-    wnh_widen_block_params_of(c, &go);
-    wnh_retype_reads(c, &go);
-  }
+  for (int k = 0; k < ncands; k++)
+    if (cand_u[k] >= 0 && units[cand_u[k]].ok) cands[k].ok = 1;
+  wnh_finish_go(c, &facts, &copies, &go);
   free(go.v);
   free(copies.v);
   free(facts.v);
-  return 1;
+  free(calls);
+  free(cand_u);
+  free(units);
 }
 /* Check whether every write to local (sc, ln) can be rebuilt at a widened
    hash kind: an empty Hash literal, a Hash literal already of kind `ht`, or
@@ -35699,9 +35741,11 @@ static int wnh_writes_rebuildable(Compiler *c, Scope *sc, const char *ln, TyKind
   const NodeTable *nt = c->nt;
   int si = (int)(sc - c->scopes);
   for (int w = comp_lvw_first_sc(c, si, ln); w >= 0; w = comp_lvw_next_sc(c, w)) {
-    if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
+    NodeKind wk = nt_kind(nt, w);
+    if (!nt_is_lvar_write_kind(wk)) continue;
     const char *wn = nt_str(nt, w, "name");
     if (!wn || !sp_streq(wn, ln) || comp_scope_of(c, w) != sc) continue;
+    if (wk != NK_LocalVariableWriteNode) return 0;
     int v = nt_ref(nt, w, "value");
     NodeKind vk = v >= 0 ? nt_kind(nt, v) : NK_NilNode;
     int en = 0;
@@ -35747,6 +35791,8 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
   typedef struct { int id, w; Scope *sc; const char *wn; TyKind ht, want; unsigned char kn, vn; } WnhLitCand;
   WnhLitCand *p1 = NULL;
   int p1_n = 0, p1_cap = 0;
+  WnhRetCand *p1_rets = NULL;
+  int p1_rn = 0, p1_rcap = 0;
   WnhSlots p1_slots = { NULL, 0, 0 };
   NT_FOREACH_KIND(nt, NK_HashNode, id) {
     TyKind ht = comp_ntype(c, id);
@@ -35765,14 +35811,14 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
     TyKind want = wnh_widened_kind(ht, kn, vn);
     if (want == ht) continue;
     comp_set_ntype(c, id, want);
-    { Scope *ls = comp_scope_of(c, id); if (ls && ls->body >= 0) wnh_note(ls->body); }
-    /* the literal a method answers (`def f(v) = { "k" => v }`): the
-       method's return widens with it, and each call of it, where its value
-       is read only by builtins that re-derive the kind; else it stays typed */
+    /* the literal a method answers (`def f(v) = { "k" => v }`): queue for
+       one batched return widening pass; any rejected literal reverts below */
     { Scope *ms = comp_scope_of(c, id);
       int mi = ms ? (int)(ms - c->scopes) : -1;
       if (ms && ms->def_node >= 0 && ms->ret == ht && nt_paren_single(nt, scope_body_last(c, mi)) == id) {
-        if (!wnh_widen_ret(c, mi, want)) { comp_set_ntype(c, id, ht); continue; }
+        SP_VEC_ENSURE(p1_rets, p1_rcap, p1_rn + 1, 16);
+        p1_rets[p1_rn++] = (WnhRetCand){ mi, id, ht, want, 0 };
+        continue;
       }
     }
     /* the local it is written to, resolved in one batched escape/read pass */
@@ -35785,9 +35831,19 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
         SP_VEC_ENSURE(p1, p1_cap, p1_n + 1, 16);
         p1[p1_n++] = (WnhLitCand){ id, w, sc, wn, ht, want, (unsigned char)kn, (unsigned char)vn };
         wnh_slots_add(&p1_slots, sc, wn);
+        continue;
       }
     }
+    { Scope *ls = comp_scope_of(c, id); if (ls && ls->body >= 0) wnh_note(ls->body); }
   }
+  if (p1_rn > 0) {
+    wnh_widen_rets(c, p1_rets, p1_rn);
+    for (int i = 0; i < p1_rn; i++) {
+      if (!p1_rets[i].ok) comp_set_ntype(c, p1_rets[i].id, p1_rets[i].ht);
+      else if (c->scopes[p1_rets[i].mi].body >= 0) wnh_note(c->scopes[p1_rets[i].mi].body);
+    }
+  }
+  free(p1_rets);
   if (p1_n > 0) {
     wnh_slots_seal(&p1_slots);
     WnhCopies p1_copies = { NULL, 0, 0 };
@@ -35795,11 +35851,17 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
     WnhSlots p1_go = { NULL, 0, 0 };
     for (int i = 0; i < p1_n; i++) {
       LocalVar *lv = scope_local(p1[i].sc, p1[i].wn);
-      if (!lv || lv->type != p1[i].ht) continue;
       WnhSlot *sl = wnh_slot_find(&p1_slots, p1[i].sc, p1[i].wn);
-      if (sl && sl->escapes) { comp_set_ntype(c, p1[i].id, p1[i].ht); continue; }
+      if (!lv || (sl && sl->escapes)) { comp_set_ntype(c, p1[i].id, p1[i].ht); continue; }
+      if (lv->type == p1[i].want) {
+        comp_set_ntype(c, p1[i].w, p1[i].want);
+        if (p1[i].sc->body >= 0) wnh_note(p1[i].sc->body);
+        continue;
+      }
+      if (lv->type != p1[i].ht) { comp_set_ntype(c, p1[i].id, p1[i].ht); continue; }
       lv_set_type(lv, p1[i].want);
       comp_set_ntype(c, p1[i].w, p1[i].want);
+      if (p1[i].sc->body >= 0) wnh_note(p1[i].sc->body);
       if (sl) {
         sl->ht = p1[i].ht;
         sl->want = p1[i].want;
@@ -35809,12 +35871,7 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
       }
       wnh_slots_add_ex(&p1_go, p1[i].sc, p1[i].wn, p1[i].ht, p1[i].want, p1[i].kn, p1[i].vn);
     }
-    wnh_apply_copies(c, &p1_slots, &p1_copies, &p1_go);
-    if (p1_go.n > 0) {
-      wnh_slots_seal(&p1_go);
-      wnh_widen_block_params_of(c, &p1_go);
-      wnh_retype_reads(c, &p1_go);
-    }
+    wnh_finish_go(c, &p1_slots, &p1_copies, &p1_go);
     free(p1_go.v);
     free(p1_copies.v);
   }
@@ -35823,15 +35880,26 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
   /* A method answering a Hash literal of a boxed kind its declared return
      is not (a parameter boxed by --int-overflow=promote after the types
      settled): the return follows the literal, as above */
-  for (int mi = 1; mi < c->nscopes; mi++) {
-    Scope *ms = &c->scopes[mi];
-    if (ms->def_node < 0 || !ty_is_hash(ms->ret)) continue;
-    int last = nt_paren_single(nt, scope_body_last(c, mi));
-    if (last < 0 || nt_kind(nt, last) != NK_HashNode || comp_scope_of(c, last) != ms) continue;
-    TyKind lt = comp_ntype(c, last);
-    if (!ty_is_hash(lt) || lt == ms->ret || ty_hash_val(lt) != TY_POLY || ty_hash_val(ms->ret) == TY_POLY) continue;
-    if (ty_hash_key(lt) != ty_hash_key(ms->ret) && ty_hash_key(lt) != TY_POLY) continue;
-    if (wnh_widen_ret(c, mi, lt) && ms->body >= 0) wnh_note(ms->body);
+  {
+    WnhRetCand *p2_rets = NULL;
+    int p2_rn = 0, p2_rcap = 0;
+    for (int mi = 1; mi < c->nscopes; mi++) {
+      Scope *ms = &c->scopes[mi];
+      if (ms->def_node < 0 || !ty_is_hash(ms->ret)) continue;
+      int last = nt_paren_single(nt, scope_body_last(c, mi));
+      if (last < 0 || nt_kind(nt, last) != NK_HashNode || comp_scope_of(c, last) != ms) continue;
+      TyKind lt = comp_ntype(c, last);
+      if (!ty_is_hash(lt) || lt == ms->ret || ty_hash_val(lt) != TY_POLY || ty_hash_val(ms->ret) == TY_POLY) continue;
+      if (ty_hash_key(lt) != ty_hash_key(ms->ret) && ty_hash_key(lt) != TY_POLY) continue;
+      SP_VEC_ENSURE(p2_rets, p2_rcap, p2_rn + 1, 16);
+      p2_rets[p2_rn++] = (WnhRetCand){ mi, last, ms->ret, lt, 0 };
+    }
+    if (p2_rn > 0) {
+      wnh_widen_rets(c, p2_rets, p2_rn);
+      for (int i = 0; i < p2_rn; i++)
+        if (p2_rets[i].ok && c->scopes[p2_rets[i].mi].body >= 0) wnh_note(c->scopes[p2_rets[i].mi].body);
+    }
+    free(p2_rets);
   }
   /* ... and a local Hash a `[]=` / `store` stores such a key or value into
      (`h = Hash.new; h["k"] = a[1]`), or an index op-write (`h[x] += 1`,
@@ -35857,6 +35925,8 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
     WnhCopies p3_copies = { NULL, 0, 0 };
     wnh_escape_scan(c, &p3_slots, 1, &p3_copies);
     WnhSlots p3_go = { NULL, 0, 0 };
+    WnhRetCand *p3_rets = NULL;
+    int p3_rn = 0, p3_rcap = 0;
     for (int i = 0; i < p3_slots.n; i++) {
       WnhSlot *sl = &p3_slots.v[i];
       if (sl->escapes) continue;
@@ -35879,39 +35949,51 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
           if (!ty_is_hash(want)) want = TY_POLY_POLY_HASH;
           vn = 0;
         }
-        /* a method answering something other than this Hash (`seen || {}`, a
-           conditional beside a `{}` arm: the return is the box that joins
-           them) hands the box the local's Hash as it is, so the local widens
-           alone; one answering another Hash kind keeps both typed */
-        int mi = (int)(sl->sc - c->scopes);
-        if (ty_is_hash(sl->sc->ret) ? (sl->sc->ret != sl->ht || !wnh_widen_ret(c, mi, want)) : sl->sc->ret != TY_POLY) continue;
+        if (ty_is_hash(sl->sc->ret)) {
+          if (sl->sc->ret != sl->ht) continue;
+          sl->want = want;
+          sl->kn = (unsigned char)kn;
+          sl->vn = (unsigned char)vn;
+          int mi = (int)(sl->sc - c->scopes);
+          SP_VEC_ENSURE(p3_rets, p3_rcap, p3_rn + 1, 16);
+          p3_rets[p3_rn++] = (WnhRetCand){ mi, i, sl->ht, want, 0 };
+          continue;
+        }
+        if (sl->sc->ret != TY_POLY) continue;
       }
       sl->want = want;
       sl->kn = (unsigned char)kn;
       sl->vn = (unsigned char)vn;
       sl->go = 1;
-      lv_set_type(lv, want);
+    }
+    if (p3_rn > 0) {
+      wnh_widen_rets(c, p3_rets, p3_rn);
+      for (int r = 0; r < p3_rn; r++)
+        if (p3_rets[r].ok) p3_slots.v[p3_rets[r].id].go = 1;
+    }
+    free(p3_rets);
+    for (int i = 0; i < p3_slots.n; i++) {
+      WnhSlot *sl = &p3_slots.v[i];
+      if (!sl->go) continue;
+      LocalVar *lv = scope_local(sl->sc, sl->name);
+      if (!lv) continue;
+      lv_set_type(lv, sl->want);
       int si = (int)(sl->sc - c->scopes);
       for (int w = comp_lvw_first_sc(c, si, sl->name); w >= 0; w = comp_lvw_next_sc(c, w)) {
         if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
         const char *wn = nt_str(nt, w, "name");
         if (!wn || !sp_streq(wn, sl->name) || comp_scope_of(c, w) != sl->sc) continue;
-        comp_set_ntype(c, w, want);
+        comp_set_ntype(c, w, sl->want);
         int v = nt_ref(nt, w, "value");
         if (v >= 0) {
-          comp_set_ntype(c, v, want);
-          if (nt_kind(nt, v) == NK_HashNode && c->hash_want && v < c->node_cap) comp_set_hash_want(c, v, want);
+          comp_set_ntype(c, v, sl->want);
+          if (nt_kind(nt, v) == NK_HashNode && c->hash_want && v < c->node_cap) comp_set_hash_want(c, v, sl->want);
         }
       }
-      wnh_slots_add_ex(&p3_go, sl->sc, sl->name, sl->ht, want, kn, vn);
+      wnh_slots_add_ex(&p3_go, sl->sc, sl->name, sl->ht, sl->want, sl->kn, sl->vn);
       if (sl->sc->body >= 0) wnh_note(sl->sc->body);
     }
-    wnh_apply_copies(c, &p3_slots, &p3_copies, &p3_go);
-    if (p3_go.n > 0) {
-      wnh_slots_seal(&p3_go);
-      wnh_widen_block_params_of(c, &p3_go);
-      wnh_retype_reads(c, &p3_go);
-    }
+    wnh_finish_go(c, &p3_slots, &p3_copies, &p3_go);
     free(p3_go.v);
     free(p3_copies.v);
   }

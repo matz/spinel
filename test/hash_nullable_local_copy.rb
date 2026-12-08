@@ -38,3 +38,25 @@ h4 = { 1 => ni(1) }
 c4 = { 2 => 3 }
 c4 = h4
 p c4[1]
+
+# Copy write whose expression value is returned must not widen past caller return type
+def copy_as_return(x)
+  h = { 1 => ni(x) }
+  c = h
+end
+p copy_as_return(5)[1]
+
+# Two answered Hash locals in the same method both widen with its return
+def branch_store_hash(cond, x)
+  if cond
+    a = {}
+    a[ni(x)] = 1
+    a
+  else
+    b = {}
+    b[ni(x)] = 2
+    b
+  end
+end
+bh = branch_store_hash(false, 0)
+p bh[nil]

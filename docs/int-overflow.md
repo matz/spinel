@@ -104,6 +104,10 @@ host the compiler runs on:
   is a `RangeError` when it does not fit.
 - `INT32_MIN` is an ordinary Integer there, as `INT64_MIN` is on 64-bit: the
   nil of an `Integer | nil` slot is a flag beside the word on both widths.
+- `Process.clock_gettime` and `Process.clock_getres` with an integer unit
+  (`:second`, `:millisecond`, `:microsecond`, `:nanosecond`) read a 64-bit
+  count on every target: on a 32-bit one the result is a Bignum when it does
+  not fit, as epoch milliseconds do not.
 - Known gap on 32-bit: FFI marshalling of 64-bit C types is not done.
 
 For the developer: `make test-corpus SPINEL_INT_OVERFLOW=wrap` (or `promote`)
@@ -126,11 +130,16 @@ the default mode's growth-pattern promotion produced stays out of wrap.
 ## No Bignum at all: `--no-bigint`
 
 Even under `raise`, a few places produce a Bignum by design: a `while` loop's
-growth pattern (fibonacci-shaped `c = a + b`, self-referential `x *= y`)
-widens its locals, an integer literal past `sp_int` is a Bignum constant, and
-a constant power that overflows folds to one. Each of these links the bigint
-runtime, and on a 32-bit microcontroller that is tens of KB of flash (the
-bigint arithmetic plus the float formatting and libm it reaches).
+growth pattern (fibonacci-shaped `c = a + b`, self-referential `x *= y`, a
+byte-radix step `n = n * 256 + b` or `n = (n << 8) | b` in a loop bounded
+by a value such as `s.bytesize`, or by a literal whose steps pass the
+target's Integer width less two bits: `while i < 4` keeps a 4-byte reader
+an Integer on a 64-bit target, and on a 32-bit target only a reader of 3
+bytes or fewer stays one) widens its locals,
+an integer literal past `sp_int` is a Bignum constant, and a constant power
+that overflows folds to one. Each of these links the bigint runtime, and on
+a 32-bit microcontroller that is tens of KB of flash (the bigint arithmetic
+plus the float formatting and libm it reaches).
 
 ```sh
 spinel app.rb --no-bigint

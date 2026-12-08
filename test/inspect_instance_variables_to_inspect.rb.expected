@@ -1,0 +1,21 @@
+#<Error:0x1 @attribute=:name>
+#<A:0x1 @a=1, @c=3>
+#<B:0x1 @a=1>
+#<C:0x1>
+#<D:0x1 @a=1, @c=3>
+#<E:0x1 @b=2>
+#<F:0x1 @y=:y>
+"#<A:0x1 @a=1, @c=3>"
+#<A:0x1>
+#<R:0x1 @a=2, @c=5>
+#<R:0x1 @a=3, @c=5>
+#<U:0x1 @x=1>
+#<U:0x1>
+#<U:0x1 @z=3>
+#<M:0x1 @shown="s">
+#<N:0x1 @list=nil, @k=1>
+#<N:0x1 @k=1>
+#<N:0x1 @list=[:@list, "@k"]>
+[#<M:0x1 @shown="s">, 1]
+{m: #<M:0x1 @shown="s">}
+Expected #instance_variables_to_inspect to return an Array or nil, but it returned String

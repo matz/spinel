@@ -1,0 +1,4 @@
+""
+test/raise_frame_bare_raise.rb:4:in 'Object#bare'
+test/raise_frame_bare_raise.rb:20:in 'block in <main>'
+test/raise_frame_bare_raise.rb:27:in '<main>'

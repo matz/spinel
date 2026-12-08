@@ -291,6 +291,19 @@ costs a flag test. A phase that did not run (a `-c` build has no `cc_*`) or fail
 nothing, so a failed build is not a sample. Record the compiler, the input,
 the flags, the host and the cache state beside the lines; they are not in them.
 
+### A faster compiler binary: `make pgo`
+
+The frontend is CPU-bound pointer chasing, which profile-guided optimization
+helps. `make pgo` builds an instrumented `bin/spinel`, runs it over inputs the
+repository ships (`scripts/pgo-train.sh`: a `test/scale/gen.sh` program and
+every 60th `test/*.rb`), and rebuilds with the profile. The generated C is
+byte-identical to the stock build's; on a ~50 MB generated-C application the
+compiler's user CPU time dropped by 7-18% (about 12% on average; `-O3`, `-flto`, jemalloc and
+glibc malloc tunables were measured and gave nothing). It works with gcc, and
+with clang when `llvm-profdata` is installed. It rebuilds the compiler twice
+and takes a few minutes; the profile is left in `build/pgo`. Only the compiler
+binary changes, not the runtime or the programs it compiles.
+
 ### Incremental builds
 
 `--incremental` cuts the generated C into units of about `--unit-bytes=N`

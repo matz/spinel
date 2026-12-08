@@ -440,10 +440,12 @@ SP_TLS long sp_polyarr_pool_count = 0;
    of thousands of arrays a cycle leaned on): 8k a worker bounds thirty
    workers where 64k each would not, and single-threaded the one pool keeps
    the old cap. */
+#ifndef SP_POLYARR_POOL_MAX
 #ifdef SP_THREADS
 #define SP_POLYARR_POOL_MAX 8192
 #else
 #define SP_POLYARR_POOL_MAX 65536
+#endif
 #endif
 #define SP_POLYARR_POOL_KEEP_CAP 64   /* don't retain unusually large buffers */
 void sp_PolyArray_pool_recycle(sp_gc_hdr *h) {
@@ -545,7 +547,9 @@ static sp_AllocStat sp_alloc_stats[SP_ALLOC_STATS];
 /* Type names live in their own table: one entry per scan fn, independent of
    how many sites allocate it. */
 typedef struct { void *key; const char *name; } sp_AllocName;
+#ifndef SP_ALLOC_NAMES
 #define SP_ALLOC_NAMES 512
+#endif
 static sp_AllocName sp_alloc_names[SP_ALLOC_NAMES];
 
 static const char *sp_alloc_name_of(void *key) {

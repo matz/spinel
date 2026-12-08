@@ -1,0 +1,21 @@
+"own 4"
+1.0
+3.0
+0.0
+"wrong number of arguments (given 3, expected 1..2)"
+5.0
+false
+"private method 'tan' called for an instance of Plain"
+true
+1.5707963267948966
+0.4636476090008061
+3.724113619373072
+12.566
+[0.535375, 2]
+1.6505798557652755
+3.0
+1.493318452306808
+3.0
+false
+true
+"private method 'sin' called for an instance of IncludesMath2"

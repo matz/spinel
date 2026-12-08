@@ -1,3 +1,4 @@
+# spinel: ipv6 -- a nil host binds the IPv6 wildcard ::
 # TCPServer.new(nil, port) binds the wildcard address, and a port in use
 # raises EADDRINUSE with "bind(2) for nil port N".
 require "socket"

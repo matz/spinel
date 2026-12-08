@@ -8,9 +8,9 @@ abs_spec__sh001	PASS
 abs_spec__sh002	HARNESS-SKEW
 abs_spec__sh003	PASS
 abs_spec__sh004	PASS
-angle_spec__001	ERROR-BYDESIGN
+angle_spec__001	PASS
 arg_spec__001	PASS
-arg_spec__002	FAIL
+arg_spec__002	PASS
 arg_spec__003	PASS
 arg_spec__004	PASS
 arg_spec__005	PASS
@@ -35,9 +35,9 @@ comparison_spec__005	PASS
 comparison_spec__006	PASS
 comparison_spec__007	FAIL
 comparison_spec__008	ERROR
-comparison_spec__009	FAIL
-comparison_spec__010	FAIL
-comparison_spec__011	FAIL
+comparison_spec__009	ERROR
+comparison_spec__010	ERROR
+comparison_spec__011	ERROR
 comparison_spec__012	PASS
 comparison_spec__013	PASS
 comparison_spec__014	PASS
@@ -100,7 +100,7 @@ finite_spec__002	PASS
 finite_spec__003	PASS
 finite_spec__004	PASS
 float_spec__001	PASS
-float_spec__002	FAIL
+float_spec__002	PASS
 float_spec__003	PASS
 floor_spec__001	ERROR
 floor_spec__002	PASS
@@ -127,7 +127,7 @@ infinite_spec__001	PASS
 infinite_spec__002	PASS
 infinite_spec__003	PASS
 infinite_spec__004	PASS
-inspect_spec__001	ERROR-BYDESIGN
+inspect_spec__001	PASS
 lt_spec__001	PASS
 lt_spec__002	HARNESS-SKEW
 lt_spec__003	PASS
@@ -140,7 +140,7 @@ lte_spec__003	PASS
 lte_spec__004	PASS
 lte_spec__005	PASS
 lte_spec__sh001	HARNESS-SKEW
-magnitude_spec__001	ERROR-BYDESIGN
+magnitude_spec__001	PASS
 minus_spec__001	PASS
 minus_spec__sh001	HARNESS-SKEW
 modulo_spec__001	PASS
@@ -151,7 +151,7 @@ modulo_spec__005	PASS
 modulo_spec__006	PASS
 modulo_spec__007	HARNESS-SKEW
 modulo_spec__008	PASS
-modulo_spec__009	ERROR-BYDESIGN
+modulo_spec__009	PASS
 multiply_spec__001	PASS
 multiply_spec__002	PASS
 multiply_spec__sh001	HARNESS-SKEW
@@ -175,7 +175,7 @@ numerator_spec__002	PASS
 numerator_spec__003	PASS
 numerator_spec__004	PASS
 numerator_spec__005	PASS
-phase_spec__001	ERROR-BYDESIGN
+phase_spec__001	PASS
 plus_spec__001	PASS
 plus_spec__sh001	HARNESS-SKEW
 positive_spec__001	PASS
@@ -192,7 +192,7 @@ prev_float_spec__006	PASS
 prev_float_spec__007	PASS
 prev_float_spec__008	PASS
 prev_float_spec__009	PASS
-quo_spec__001	ERROR-BYDESIGN
+quo_spec__001	PASS
 rationalize_spec__001	PASS
 rationalize_spec__002	PASS
 rationalize_spec__003	PASS
@@ -226,7 +226,7 @@ round_spec__024	PASS
 to_f_spec__001	PASS
 to_i_spec__sh001	ERROR
 to_i_spec__sh002	PASS
-to_int_spec__001	ERROR-BYDESIGN
+to_int_spec__001	PASS
 to_s_spec__001	PASS
 to_s_spec__002	PASS
 to_s_spec__003	PASS

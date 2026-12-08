@@ -1,0 +1,12 @@
+MTop>MMid>MLeaf>MidBase>MBaseMod>RootBase
+MidBase>MBaseMod>RootBase
+root
+A
+extra:A
+A::Inner
+B
+Sub(A)
+RootSub(root)
+B
+HookMod
+HookMod

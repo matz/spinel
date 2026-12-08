@@ -1,0 +1,17 @@
+{z: 2}
+Hash
+0
+{q: 3}
+Sub
+true
+0
+Sub
+{a: {b: 1}}
+Sub
+Sub
+{a: {b: 1}}
+ASub
+[:x, :x, :x]
+ASub
+Array
+[:x, :x, :x]

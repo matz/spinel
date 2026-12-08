@@ -1,0 +1,2 @@
+[false, true, true, true, false]
+[[:sec, false], [:sec, true], [:hi, false], [:zz, false], [:nope, false]]

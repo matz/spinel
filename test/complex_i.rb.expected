@@ -1,0 +1,18 @@
+(0+1i)
+(0+1i)
+true
+0
+1
+Integer
+(-1+0i)
+(0.0+3.0i)
+(2+1i)
+1
+(0-1i)
+true
+(-1+0i)
+[(0+1i), 1]
+"constant"
+(0+1i)
+true
+"uninitialized constant Complex::J"

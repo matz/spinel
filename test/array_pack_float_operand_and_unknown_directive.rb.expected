@@ -1,0 +1,17 @@
+TypeError: can't convert Object into Float
+TypeError: can't convert String into Float
+TypeError: can't convert true into Float
+TypeError: can't convert Symbol into Float
+TypeError: can't convert String into Float
+ok 8 [0.25]
+ok 8 [1.1805916207174113e+21]
+ok 8 [0.5]
+ok 16 [1.5, 2.0]
+ArgumentError: % is not supported
+ArgumentError: unknown pack directive '\x00' in 'U\0U'
+ArgumentError: unknown pack directive '\x00' in 'C\0C'
+ArgumentError: unknown pack directive 'y' in 'y'
+ArgumentError: unknown pack directive 'y' in 'D y'
+ArgumentError: too few arguments
+ArgumentError: unknown pack directive '\x00' in 'a\0a'
+ArgumentError: unknown pack directive '\x00' in 'e\0'

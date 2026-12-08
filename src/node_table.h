@@ -137,15 +137,15 @@ typedef struct {
   int has_cext_decls; /* syntactic opt-in; avoids a declaration scan in ordinary programs */
   char *source_file;   /* SOURCE_FILE path (unescaped), NULL if none */
   char **files;        /* FILE id -> path (unescaped); for multi-file #line maps */
-  int nfiles;          /* length of `files` */
+  int nfiles, cfiles;  /* length and capacity of `files` */
   unsigned char *file_defers; /* FILE id -> 1 when the file's `# spinel: defer-refusals`
                           magic comment turns its refusals into raises where they
-                          run (nt_put_file_defers); nfile_defers its length */
-  int nfile_defers;
+                          run (nt_put_file_defers); nfile_defers/cfile_defers its length/cap */
+  int nfile_defers, cfile_defers;
   unsigned char *file_tier;   /* FILE id -> the resolver's SP_LIB_* tier of a
                           library file (nt_put_file_tier); 0 (SP_LIB_NONE) for
-                          the program's own; nfile_tier its length */
-  int nfile_tier;
+                          the program's own; nfile_tier/cfile_tier its length/cap */
+  int nfile_tier, cfile_tier;
   /* Each file the program loads is a root (#9898): its ProgramNode, by
      graph id (0 is the entry, the table's root). None on a table no parse
      of a program made, whose one root is root_id (nt_root). */
@@ -167,6 +167,11 @@ typedef struct {
      appends of non-constant/non-class nodes (e.g. desugar splits) leave it
      unchanged. */
   unsigned const_ver;
+  /* Bumped whenever parent/child edges, node kinds, or node slots below
+     cref_mark change (truncation, reparenting, array splice, reset, swap,
+     or retype). Pure appends of new nodes >= cref_mark leave it unchanged. */
+  unsigned par_ver;
+  int cref_mark;
   /* The parts of version that a local variable read appended by
      nt_new_local_read and a call renamed by nt_node_swap_str or
      nt_node_restore_str bumped (nt_stamp_holds). */
@@ -180,12 +185,16 @@ typedef struct {
   unsigned char low_touched;
   /* The count SelfOnlyFacts (call_plan.c) last scanned to (sof_mark, set by
      nt_sof_watch), whether an edit since mutated a CallNode, AliasMethodNode,
-     ArgumentsNode, DefNode, or node kind below it (sof_touched), and the
-     SymbolNode/StringNode ids below it whose value/content changed (sof_lit). */
+     ArgumentsNode, DefNode, or node kind below it (sof_touched), the
+     SymbolNode/StringNode ids below it whose value/content changed (sof_lit),
+     and the renames of a CallNode below it, by the name each replaced and
+     the one it set (sof_ren; more than it holds touch the table). */
   int sof_mark;
   unsigned char sof_touched;
   int sof_lit[16];
   int nsof_lit;
+  struct { SpSymId from, to; } sof_ren[32];
+  int nsof_ren;
   unsigned char pm_flags_stale;   /* NT_PMF_STALE_* bits: invalidated when a retype occurs without nt->par */
   /* The count the load record's points were last placed over in full
      (elab_mark, set by nt_elab_watch), and whether since then a node below
@@ -285,6 +294,9 @@ typedef struct {
      node reset or name edit */
   int *const_id;
   int const_id_cap;
+  /* Target node ids kept from dropped self-alias constant path writes
+     (desugar_constant_path_self_alias), so readers don't scan all NK_NilNode. */
+  int *dropped_targets, ndropped_targets, cdropped_targets;
   /* Each node's parent, as an_parent_map answers it, kept up by the edits
      that move a child (nt_parents): par[ch] is the highest id that holds ch,
      and nref[ch] how many ref and array slots hold it. par_old holds the
@@ -787,6 +799,8 @@ void nt_replace_child(NodeTable *nt, int parent, int old, int with);
 const int *nt_parents(NodeTable *nt);
 /* Drop the nodes from `count` on, which nothing may hold. */
 void nt_truncate(NodeTable *nt, int count);
+/* Record target node id of a dropped constant path write (self-alias). */
+void nt_note_dropped_target(NodeTable *nt, int target);
 /* A slot of `parent` that held `old` holds `with` now, written without the
    table's setters (nt_parents follows it). */
 void nt_parents_moved(NodeTable *nt, int parent, int old, int with);
@@ -1130,10 +1144,9 @@ enum {
   NT_PF_EVENT_HOOK          = 1u << 8,
   NT_PF_DESUGAR_BUILTIN     = 1u << 9,
   NT_PF_BX_DONE             = 1u << 10,
-  NT_PF_SCLASS_PREPEND      = 1u << 11,
-  NT_PF_SG_UNTRACED_REFUSED = 1u << 12,
-  NT_PF_MASGN_EV            = 1u << 13,
-  NT_PF_DIR_AREF            = 1u << 14,  /* a Dir.glob call written as Dir[] */
+  NT_PF_SG_UNTRACED_REFUSED = 1u << 11,
+  NT_PF_MASGN_EV            = 1u << 12,
+  NT_PF_DIR_AREF            = 1u << 13,  /* a Dir.glob call written as Dir[] */
 };
 void nt_pass_flag_set(NodeTable *nt, int id, unsigned flag);
 void nt_pass_flag_clear(NodeTable *nt, int id, unsigned flag);

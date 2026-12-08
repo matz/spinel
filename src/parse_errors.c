@@ -1,8 +1,8 @@
 /* The parse errors of a file as CRuby with Prism prints them: a
  * `file:line: syntax errors found` line, then the source lines around each
  * error with a line-number gutter, `>` on an error's line and a `^~~~`
- * underline under its location with the message beside it (included into
- * spinel_parse.c, which reports a file's errors with it).
+ * underline under its location with the message beside it (used by
+ * spinel_parse.c to report a file's parse errors).
  *
  * sp_errors_format_path() follows pm_errors_format() of Prism 2.x
  * (include/prism/errors_format.h), the file named by the caller instead of
@@ -16,20 +16,19 @@
  * list; it allocates only the sorted copy of the error list. */
 
 #include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #if defined(_WIN32)
 #include <io.h>
 #define sp_err_isatty _isatty
 #define sp_err_fileno _fileno
 #else
+#include <unistd.h>
 #define sp_err_isatty isatty
 #define sp_err_fileno fileno
 #endif
-
-typedef enum {
-  SP_ERRORS_FORMAT_PLAIN = 1,
-  SP_ERRORS_FORMAT_STYLE = 2,
-  SP_ERRORS_FORMAT_COLOR = 3
-} sp_errors_format_type_t;
+#include "spinel_parse_internal.h"
 
 #define SP_ERR_COLOR_BOLD  "\033[1m"
 #define SP_ERR_COLOR_GRAY  "\033[2m"
@@ -38,7 +37,7 @@ typedef enum {
 #define SP_ERR_TRUNCATE    30
 
 /* Color only on a terminal, and not when NO_COLOR is set or TERM=dumb. */
-static sp_errors_format_type_t sp_stderr_errors_format_type(void) {
+sp_errors_format_type_t sp_stderr_errors_format_type(void) {
   const char *no_color = getenv("NO_COLOR");
   if (no_color && no_color[0] != '\0') return SP_ERRORS_FORMAT_PLAIN;
   const char *term = getenv("TERM");
@@ -114,12 +113,13 @@ static int sp_rich_error_compare(const void *a, const void *b) {
   return 0;
 }
 
-/* Is errs[i] the same message at the same location as one of the errors
-   before it at its line and column (the sorted list keeps them together)? */
-static bool sp_rich_error_repeats(const sp_rich_error_t *errs, size_t i) {
-  const pm_diagnostic_t *d = errs[i].diagnostic;
-  for (size_t j = i; j-- > 0; ) {
-    if (errs[j].line != errs[i].line || errs[j].column_start != errs[i].column_start) break;
+/* Is `cur` the same message at the same location as one of the already-kept
+   errors in errs[0..nshown) at its line and column? */
+static bool sp_rich_error_repeats(const sp_rich_error_t *errs, size_t nshown,
+                                  const sp_rich_error_t *cur) {
+  const pm_diagnostic_t *d = cur->diagnostic;
+  for (size_t j = nshown; j-- > 0; ) {
+    if (errs[j].line != cur->line || errs[j].column_start != cur->column_start) break;
     const pm_diagnostic_t *e = errs[j].diagnostic;
     if (e->location.start == d->location.start && e->location.end == d->location.end &&
         e->message && d->message && strcmp(e->message, d->message) == 0)
@@ -468,10 +468,10 @@ static void sp_rich_error_init(const pm_parser_t *parser, sp_rich_error_t *re,
 /* The parser's errors into `buffer`, the file named `filepath`. Lines that
    are not valid UTF-8 are not shown: each error is then one
    `file:line:column: message` line. Answers the level of the errors. */
-static pm_error_level_t sp_errors_format_path(const pm_parser_t *parser,
-                                              const char *filepath, size_t filepath_length,
-                                              pm_buffer_t *buffer,
-                                              sp_errors_format_type_t format_type) {
+pm_error_level_t sp_errors_format_path(const pm_parser_t *parser,
+                                       const char *filepath, size_t filepath_length,
+                                       pm_buffer_t *buffer,
+                                       sp_errors_format_type_t format_type) {
   size_t nerrors = parser->error_list.size;
   if (nerrors == 0) return PM_ERROR_LEVEL_SYNTAX;
 
@@ -516,7 +516,7 @@ static pm_error_level_t sp_errors_format_path(const pm_parser_t *parser,
   /* the same message at the same location once */
   size_t nshown = 0;
   for (size_t i = 0; i < nsyntax; i++) {
-    if (sp_rich_error_repeats(errs, i)) continue;
+    if (sp_rich_error_repeats(errs, nshown, &errs[i])) continue;
     errs[nshown++] = errs[i];
   }
   nsyntax = nshown;

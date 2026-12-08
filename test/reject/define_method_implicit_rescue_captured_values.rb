@@ -1,22 +1,9 @@
 # The clauses of a define_method block with an implicit rescue are moved
-# into a def, with the macro's locals replaced by their values. A String or
-# Array a macro local holds would be a new literal on every call where CRuby
-# keeps one object, and a constant would be looked up from where the def
-# lands, not from where the block was written. The expansion is refused
-# there.
-class Foo
-  def self.log(name, buf)
-    define_method("#{name}_log") do
-      buf << "!"
-      buf
-    rescue => e
-      "rescued #{e.class}"
-    end
-  end
-
-  log :a, "a" + "b"
-end
-
+# into a def, with the macro's locals replaced by their values. A constant
+# would be looked up from where the def lands, not from where the block was
+# written. The expansion is refused there. (A String parameter the call
+# made is written once in the class body instead, and expands:
+# test/define_method_implicit_rescue_string_parameter.rb.)
 module Ext
   class MyErr < StandardError; end
 
@@ -74,4 +61,4 @@ class Circle
   pi :d
 end
 
-p Foo.new.a_log, Foo.new.a_log, Bar.new.b_g, A::Baz.new.c_v, Circle.new.d_pi
+p Bar.new.b_g, A::Baz.new.c_v, Circle.new.d_pi

@@ -1,0 +1,150 @@
+size: 3
+max: 3
+max 2: [3, 2]
+max blk: 1
+max 2 blk: [1, 2]
+min: 1
+min 2: [1, 2]
+min blk: 3
+min 2 blk: [3, 2]
+first: 3
+first 2: [3, 1]
+sort: [1, 2, 3]
+sort blk: [3, 2, 1]
+reverse: [2, 1, 3]
+include?: true
+count: 3
+count 2: 1
+count blk: 2
+minmax: [1, 3]
+minmax blk: [3, 1]
+sum: 6
+sum 10: 16
+sum blk: 12
+upcase: NoMethodError
+size: 4
+max: 4
+max 2: [4, 3]
+max blk: 1
+max 2 blk: [1, 2]
+min: 1
+min 2: [1, 2]
+min blk: 4
+min 2 blk: [4, 3]
+first: 1
+first 2: [1, 2]
+sort: [1, 2, 3, 4]
+sort blk: [4, 3, 2, 1]
+reverse: NoMethodError
+include?: true
+count: 4
+count 2: 1
+count blk: 3
+minmax: [1, 4]
+minmax blk: [4, 1]
+sum: 10
+sum 10: 20
+sum blk: 20
+upcase: NoMethodError
+size: 5
+max: NoMethodError
+max 2: NoMethodError
+max blk: NoMethodError
+max 2 blk: NoMethodError
+min: NoMethodError
+min 2: NoMethodError
+min blk: NoMethodError
+min 2 blk: NoMethodError
+first: NoMethodError
+first 2: NoMethodError
+sort: NoMethodError
+sort blk: NoMethodError
+reverse: "olleh"
+include?: true
+count 2: 2
+minmax: NoMethodError
+minmax blk: NoMethodError
+sum: 532
+sum 10: 532
+sum blk: 532
+upcase: "HELLO"
+kw size: 3
+kw max: 3
+kw max 2: [3, 2]
+kw max blk: 1
+kw max 2 blk: [1, 2]
+kw min: 1
+kw min blk: 3
+kw first 2: [3, 1]
+kw sort: [1, 2, 3]
+kw sort blk: [3, 2, 1]
+kw minmax: [1, 3]
+kw sum: 6
+kw sum 10: 16
+kw sum blk: 12
+kw count 2: 1
+kw upcase: NoMethodError
+kw size: 4
+kw max: 4
+kw max 2: [4, 3]
+kw max blk: 1
+kw max 2 blk: [1, 2]
+kw min: 1
+kw min blk: 4
+kw first 2: [1, 2]
+kw sort: [1, 2, 3, 4]
+kw sort blk: [4, 3, 2, 1]
+kw minmax: [1, 4]
+kw sum: 10
+kw sum 10: 20
+kw sum blk: 20
+kw count 2: 1
+kw upcase: NoMethodError
+kw size: 5
+kw max: NoMethodError
+kw max 2: NoMethodError
+kw max blk: NoMethodError
+kw max 2 blk: NoMethodError
+kw min: NoMethodError
+kw min blk: NoMethodError
+kw first 2: NoMethodError
+kw sort: NoMethodError
+kw sort blk: NoMethodError
+kw minmax: NoMethodError
+kw sum: 532
+kw sum 10: 532
+kw sum blk: 532
+kw count 2: 2
+kw upcase: "HELLO"
+d size: 3
+d max: 3
+d max 2: [3, 2]
+d max blk: 1
+d max 2 blk: [1, 2]
+d min 2: [1, 2]
+d first 2: [3, 1]
+d sort blk: [3, 2, 1]
+d minmax: [1, 3]
+d sum: 6
+d sum blk: 12
+d count 2: 1
+d count blk: 2
+d select: [3, 2]
+d map: [6, 2, 4]
+d size: 4
+d max: 4
+d max 2: [4, 3]
+d max blk: 1
+d max 2 blk: [1, 2]
+d min 2: [1, 2]
+d first 2: [1, 2]
+d sort blk: [4, 3, 2, 1]
+d minmax: [1, 4]
+d sum: 10
+d sum blk: 20
+d count 2: 1
+d count blk: 3
+d select: [2, 3, 4]
+d map: [2, 4, 6, 8]
+d upcase: "HELLO"
+d count l: 2

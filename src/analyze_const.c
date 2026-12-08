@@ -398,10 +398,6 @@ void an_const_presence(Compiler *c) {
   w.seen = sp_xcalloc(nc, 1);
   w.plain = sp_xcalloc(nc, 1);
   char *listed_only = sp_xcalloc(nc, 1);      /* per constant: early only to a `constants` listing */
-  if (!w.settled || !w.seen || !w.plain ||
-      !listed_only) {
-    fprintf(stderr, "spinel: out of memory\n"); exit(1);
-  }
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
     if (k == NK_DefNode) {

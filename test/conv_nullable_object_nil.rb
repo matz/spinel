@@ -56,6 +56,10 @@ t1(:rotate) { p [1, 2, 3].rotate(q) }
 t1(:fetch) { p [3, 4].fetch(q) }
 t1(:take) { p [1, 2, 3].take(mk(0)) }
 t1(:insert) { p [1, 2].insert(mk(0), 9) }
+# a slot with rb_convert_type's wording keeps it for the object's nil
+t1(:urandom) { p Random.urandom(q) }
+t1(:urandom_ok) { p Random.urandom(w).size }
+t1(:srand) { p srand(mk(0)) }
 t1(:oint_answer) { p [5, 6, 7][mkb(0)] }
 t1(:oint_answer_ok) { p [5, 6, 7][mkb(1)] }
 

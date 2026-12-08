@@ -1,0 +1,14 @@
+"x\"foo!\""
+"x\"sub\""
+"s\"ws\""
+"[s\"ws\"]"
+"\"e\""
+[:arg]
+true
+"mid:top"
+"\"sp\""
+"\"sp\""
+wrong number of arguments (given 2, expected 0..1)
+"\"bare\""
+"\"bare\""
+wrong number of arguments (given 2, expected 0..1)

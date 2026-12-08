@@ -3421,7 +3421,8 @@ int builtin_self_method_known(const char *name, int kind) {
 
 /* the builtins whose subclass instance IS the builtin (#7449) */
 int is_embedding_builtin(const char *nm) {
-  return nm && (sp_streq(nm, "Array") || sp_streq(nm, "Hash") || sp_streq(nm, "String") || sp_streq(nm, "Time"));
+  return nm && (sp_streq(nm, "Array") || sp_streq(nm, "Hash") || sp_streq(nm, "String") || sp_streq(nm, "Time") ||
+               sp_streq(nm, "Range"));
 }
 
 int is_class_name_name(const char *n) { return n && sp_streq(n, "name"); }
@@ -3681,6 +3682,9 @@ static const LowerRow lower_rows[] = {
     "each_with_object", "builtins/enumerable" },
   /* to_set is Set.new(recv.to_a) */
   { LR_TO_SET, "to_set", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, "Set", "set" },
+  /* e.backtrace_locations: Locations of the frames e.backtrace answers */
+  { LR_BT_LOCATIONS, "backtrace_locations", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_NO_BLOCK, 0, 0, 0,
+    "__sp_backtrace_locations", "backtrace_locations" },
 };
 #define LOWER_ROW_N ((int)(sizeof lower_rows / sizeof lower_rows[0]))
 

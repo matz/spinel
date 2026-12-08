@@ -20360,6 +20360,14 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
       (sp_streq(name, "to_a") || sp_streq(name, "to_ary") || sp_streq(name, "deconstruct")) &&
       repr_of(c, id).kind == RK_BOXED) {
     if (!cplan_boxed_own_arm(c, name, argc)) {
+      /* (an Array subclass's to_a is a new Array, its to_ary itself) */
+      if (sp_streq(name, "to_a") && program_has_arysub(c)) {
+        int tv = ++g_tmp;
+        buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_bsub_cls_of(_t%d) >= 0 && sp_poly_is_array_kind(_t%d.cls_id) ? "
+                      "sp_box_poly_array(sp_poly_to_a_arr(_t%d)) : sp_poly_to_a_self(\"to_a\", _t%d); })", tv, tv, tv, tv, tv);
+        return 1;
+      }
       buf_printf(b, "sp_poly_to_a_self(\"%s\", ", name);
       emit_expr(c, recv, b); buf_puts(b, ")");
       return 1;

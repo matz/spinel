@@ -3240,6 +3240,21 @@ static int an_to_a_result_mutated(Compiler *c, int id) {
   }
   return 0;
 }
+/* Is the array call `id` answers, on a parameter of its method, a value the method returns (method_value_leaves: the
+   body's tail, a return's value, through an if, a case or an `||`)? An Array's to_ary answers the Array, and
+   Array.wrap's `object.to_ary || [object]` hands that object back to its caller. (A receiver of another kind, a lazy
+   chain held in a local, has its own emitter.) */
+static int an_to_a_result_returned(Compiler *c, int id) {
+  int sc = id < c->nt->count ? c->nscope[id] : -1, leaves[64], recv = nt_ref(c->nt, id, "receiver");
+  if (sc < 0 || sc >= c->nscopes || c->scopes[sc].def_node < 0) return 0;
+  if (recv < 0 || nt_kind(c->nt, recv) != NK_LocalVariableReadNode || comp_scope_of(c, recv) != &c->scopes[sc]) return 0;
+  const char *rn = nt_str(c->nt, recv, "name");
+  LocalVar *lv = rn ? scope_local(&c->scopes[sc], rn) : NULL;
+  if (!lv || !lv->is_param) return 0;
+  int n = method_value_leaves_or_nil(c, sc, leaves, 64);
+  for (int i = 0; i < n; i++) if (leaves[i] == id) return 1;
+  return 0;
+}
 /* The answer the poly-receiver section reaches, filtered through the question
    above. Every concrete type that section returns becomes the C type of the ONE
    temp the dispatch accumulates into, and a user class's arm writes its own
@@ -11100,10 +11115,11 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* Array#to_a and #to_ary answer the receiver itself, and a boxed typed
      array can only hand out a converted copy as an sp_PolyArray. Where that
      answer is mutated in place, keep it boxed, so the mutation reaches the
-     array the receiver holds. */
+     array the receiver holds; and where its method returns it, so the
+     caller gets that array, not a copy. */
   if (recv >= 0 && argc == 0 && (sp_streq(name, "to_a") || sp_streq(name, "to_ary") || sp_streq(name, "deconstruct")) &&
       nt_ref(nt, id, "block") < 0 && infer_type(c, recv) == TY_POLY &&
-      an_to_a_result_mutated(c, id)) {
+      (an_to_a_result_mutated(c, id) || an_to_a_result_returned(c, id))) {
     if (!cplan_boxed_own_arm(c, name, argc)) return TY_POLY;
   }
 

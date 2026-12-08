@@ -10,6 +10,14 @@
 require "pty"
 require "io/console"
 
+# Read until `marker` has arrived: what the terminal holds may come in more
+# than one read.
+def read_until(io, marker)
+  out = ""
+  out = out + io.readpartial(64) until out.end_with?(marker)
+  out
+end
+
 master, slave = PTY.open
 p master.class, slave.class
 p slave.path.start_with?("/dev/")
@@ -17,7 +25,7 @@ p slave.tty?, master.tty?
 slave.winsize = [24, 80]
 p slave.winsize
 slave.write "out\n"
-p master.readpartial(16)
+p read_until(master, "out\r\n")
 master.write "in\n"
 p slave.gets
 p master.close_on_exec?, slave.close_on_exec?
@@ -25,14 +33,14 @@ p master.close_on_exec?, slave.close_on_exec?
 # at once
 p master.sync, slave.sync
 slave.write "prompt> "
-p master.readpartial(16)
+p read_until(master, "prompt> ")
 slave.close
 master.close
 kept = nil
 r = PTY.open do |m, s|
   kept = [m, s]
   s.write "blk\n"
-  m.readpartial(16)
+  read_until(m, "blk\r\n")
 end
 p r
 p kept.map(&:closed?)

@@ -2880,6 +2880,11 @@ static int alias_ivar_widened(Compiler *c, const IvarWriteIndex *ivw, const Alia
    The groups are made again every round, from the types of that round. */
 static TyKind ctr_join_kind(TyKind a, TyKind b) { return a == b ? a : TY_POLY; }
 static int ctr_uf_find(int *p, int x) { while (p[x] != x) { p[x] = p[p[x]]; x = p[x]; } return x; }
+/* Can a local of kind lt hold a container of kind st? Not a table and
+   one of its rows: an Array of rows is never one of its own rows. */
+static int ctr_kind_fits(TyKind lt, TyKind st) {
+  return !((ty_is_ptr_array(st) && ty_array_elem(st) == lt) || (ty_is_ptr_array(lt) && ty_array_elem(lt) == st));
+}
 static int join_container_alias_groups(Compiler *c) {
   if (c->nctr_site == 0) return 0;
   /* (the optimistic rounds hold guesses a later round takes back: a
@@ -2915,8 +2920,31 @@ static int join_container_alias_groups(Compiler *c) {
     }
   /* (and a site an --rbs-pinned ivar may hold, likewise copied there: ctr_site_excl) */
   if (c->ctr_site_excl) for (int i = 0; i < n; i++) if (c->ctr_site_excl[i]) excl[i] = 1;
-  /* a local's first site no seed copies, -1 for none */
-#define CTR_FIRST(lv) ({ int _f = -1; for (int _j = 0; _j < (lv)->nctr_sites && _f < 0; _j++) if (!excl[(lv)->ctr_sites[_j]]) _f = (lv)->ctr_sites[_j]; _f; })
+  /* (a site the walk gives a local that cannot hold it by kind: a table's
+     own allocation to a local typed as one of its rows, or a row's to one
+     typed as the table. An element read's set can be as wide as a block
+     parameter's: beside an op-assign through an iterator's row
+     (`t.each { |row| row[0] *= f }`), `row = t[i]` may hold t's own
+     allocation. Joined, the table and its rows met in the general Array,
+     which both sites then allocated, for good. A site's kind is its
+     node's, or the one the locals that hold it alone agree on: an
+     `Array.new(n) { }` table is narrowed in its locals, not at its node.
+     A local holding it as the general Array (a pin lifted for the round)
+     says nothing of it) */
+  TyKind *sk = sp_xcalloc((size_t)n, sizeof(TyKind));
+  for (int s = 0; s < ns; s++)
+    for (int i = 0; i < c->scopes[s].nlocals; i++) {
+      LocalVar *lv = &c->scopes[s].locals[i];
+      if (!CTR_JOINS_LV(lv) || lv->type == TY_POLY_ARRAY) continue;
+      int one = -1, cnt = 0;
+      for (int j = 0; j < lv->nctr_sites; j++) if (!excl[lv->ctr_sites[j]]) { one = lv->ctr_sites[j]; cnt++; }
+      if (cnt == 1) sk[one] = sk[one] == TY_UNKNOWN ? lv->type : ctr_join_kind(sk[one], lv->type);
+    }
+  /* a site of a local's that no seed copies and that its kind can hold;
+     a local's first such site, -1 for none */
+#define CTR_SITE_OK(lv, x) (!excl[x] && ctr_kind_fits((lv)->type, sk[x]) && \
+                            ctr_kind_fits((lv)->type, c->ctr_site_node[x] >= 0 && c->ctr_site_node[x] < c->node_cap ? comp_ntype(c, c->ctr_site_node[x]) : TY_UNKNOWN))
+#define CTR_FIRST(lv) ({ int _f = -1; for (int _j = 0; _j < (lv)->nctr_sites && _f < 0; _j++) if (CTR_SITE_OK(lv, (lv)->ctr_sites[_j])) _f = (lv)->ctr_sites[_j]; _f; })
   for (int s = 0; s < ns; s++)
     for (int i = 0; i < c->scopes[s].nlocals; i++) {
       LocalVar *lv = &c->scopes[s].locals[i];
@@ -2925,7 +2953,7 @@ static int join_container_alias_groups(Compiler *c) {
       if (f0 < 0) continue;
       int r0 = ctr_uf_find(par, f0);
       for (int j = 0; j < lv->nctr_sites; j++) {
-        if (excl[lv->ctr_sites[j]]) continue;
+        if (!CTR_SITE_OK(lv, lv->ctr_sites[j])) continue;
         int r = ctr_uf_find(par, lv->ctr_sites[j]); if (r != r0) par[r] = r0;
       }
     }
@@ -3025,7 +3053,8 @@ static int join_container_alias_groups(Compiler *c) {
 #undef CTR_JOINS_LV
 #undef CTR_OA_HELD
 #undef CTR_FIRST
-  free(par); free(fam); free(ea); free(ka); free(va); free(aa); free(excl); free(gws); free(gwn);
+#undef CTR_SITE_OK
+  free(par); free(fam); free(ea); free(ka); free(va); free(aa); free(excl); free(gws); free(gwn); free(sk);
   return changed;
 }
 

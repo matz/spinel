@@ -119,6 +119,21 @@ sp_int sp_pty_open_master(void) {
   return (sp_int)m;
 }
 
+/* The device path of master's slave (ptsname), for PTY.open to open it by. */
+const char *sp_pty_slave_name(sp_int master) {
+  const char *n = ptsname((int)master);
+  if (!n) {
+    int e = errno;
+    close((int)master);
+    sp_pty_raise_errno(e, "ptsname");
+  }
+  size_t len = strlen(n);
+  char *r = sp_str_alloc_raw(len + 1);
+  memcpy(r, n, len + 1);
+  sp_str_set_len(r, len);
+  return r;
+}
+
 /* A second descriptor on the master for the writer CRuby hands back beside
    the reader, close-on-exec and above 2 like the first. Made before the
    child starts; if it fails, the master is closed here. */

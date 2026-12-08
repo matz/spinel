@@ -1,0 +1,33 @@
+# PTY.open: a new pseudo-terminal's master and slave, as CRuby's ext/pty
+# answers them.
+#
+# What is pinned: the master is an IO and the slave a File named by the
+# terminal's device path, the slave is a terminal, what is written to the
+# slave reads back from the master (the terminal turns "\n" into "\r\n"),
+# what is written to the master reaches the slave, the size set on the slave
+# reads back, both are close-on-exec, and the block form answers the
+# block's value and closes both after it.
+require "pty"
+require "io/console"
+
+master, slave = PTY.open
+p master.class, slave.class
+p slave.path.start_with?("/dev/")
+p slave.tty?, master.tty?
+slave.winsize = [24, 80]
+p slave.winsize
+slave.write "out\n"
+p master.readpartial(16)
+master.write "in\n"
+p slave.gets
+p master.close_on_exec?, slave.close_on_exec?
+slave.close
+master.close
+kept = nil
+r = PTY.open do |m, s|
+  kept = [m, s]
+  s.write "blk\n"
+  m.readpartial(16)
+end
+p r
+p kept.map(&:closed?)

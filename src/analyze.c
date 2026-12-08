@@ -51551,9 +51551,22 @@ static void an_phase_reconcile_check(Compiler *c) {
      poly is a C type error rather than a bad cast, and the program does not
      build at all (#3500). */
   RecLocals wide_poly = { NULL, 0, 0 };
+  const int *wpar = comp_parent_map(c);
+  int *wq = NULL, wqn = 0, wqcap = 0;
+  int *wnext = NULL, wnextn = 0, wnextcap = 0;
+  int wscan_all = 1;
   for (;;) {
     wide_poly.n = 0;
-    NT_FOREACH_KIND(c->nt, NK_LocalVariableWriteNode, id) {
+    if (wscan_all) {
+      wqn = 0;
+      NT_FOREACH_KIND(c->nt, NK_LocalVariableWriteNode, id) {
+        SP_VEC_ENSURE(wq, wqcap, wqn + 1, 64);
+        wq[wqn++] = id;
+      }
+      wscan_all = 0;
+    }
+    for (int wi = 0; wi < wqn; wi++) {
+      int id = wq[wi];
       const char *nm = nt_str(c->nt, id, "name");
       Scope *lsc = comp_scope_of(c, id);
       LocalVar *lv = nm && lsc ? scope_local(lsc, nm) : NULL;
@@ -51571,22 +51584,26 @@ static void an_phase_reconcile_check(Compiler *c) {
         const char *vnm = nt_str(c->nt, v, "name");
         if (vrecv >= 0 && vac == 0 && vnm && nt_ref(c->nt, v, "block") < 0) {
           TyKind rt3 = comp_ntype(c, vrecv);
-          for (int ci3 = 0; ci3 < c->nclasses && !widen2; ci3++) {
-            if (ty_is_object(rt3) && ty_object_class(rt3) != ci3) continue;
-            if (!ty_is_object(rt3) && rt3 != TY_POLY) break;
-            if (!ty_is_object(rt3) && !c->classes[ci3].instantiated) continue;
-            MethodLookup pml3 = { .def_class = -1 };
-            if (!call_attr_target(c, -1, ci3, vnm, 0, &pml3)) continue;
-            int pdc3 = pml3.def_class;
-            char ivn3[300]; snprintf(ivn3, sizeof ivn3, "@%s", comp_resolve_alias(c, pdc3, vnm));
-            int ix3 = comp_ivar_index(&c->classes[pdc3], ivn3);
-            if (ix3 < 0) continue;
-            TyKind it3 = c->classes[pdc3].ivar_types[ix3];
-            /* an instance of a Hash subclass starts with its Hash by value: the
-               local's variant is the one the chain embeds, no other layout */
-            int emb3 = ty_is_object(it3) && comp_ary_is_hash(c, ty_object_class(it3)) &&
-                       comp_ary_kind(c, ty_object_class(it3)) == lv->type;
-            if (it3 != lv->type && !emb3) widen2 = 1;
+          if (ty_is_object(rt3) || rt3 == TY_POLY) {
+            int ci_lo = ty_is_object(rt3) ? ty_object_class(rt3) : 0;
+            int ci_hi = ty_is_object(rt3) ? ci_lo + 1 : c->nclasses;
+            if (ci_lo < 0) ci_lo = 0;
+            if (ci_hi > c->nclasses) ci_hi = c->nclasses;
+            for (int ci3 = ci_lo; ci3 < ci_hi && !widen2; ci3++) {
+              if (!ty_is_object(rt3) && !c->classes[ci3].instantiated) continue;
+              MethodLookup pml3 = { .def_class = -1 };
+              if (!call_attr_target(c, -1, ci3, vnm, 0, &pml3)) continue;
+              int pdc3 = pml3.def_class;
+              char ivn3[300]; snprintf(ivn3, sizeof ivn3, "@%s", comp_resolve_alias(c, pdc3, vnm));
+              int ix3 = comp_ivar_index(&c->classes[pdc3], ivn3);
+              if (ix3 < 0) continue;
+              TyKind it3 = c->classes[pdc3].ivar_types[ix3];
+              /* an instance of a Hash subclass starts with its Hash by value: the
+                 local's variant is the one the chain embeds, no other layout */
+              int emb3 = ty_is_object(it3) && comp_ary_is_hash(c, ty_object_class(it3)) &&
+                         comp_ary_kind(c, ty_object_class(it3)) == lv->type;
+              if (it3 != lv->type && !emb3) widen2 = 1;
+            }
           }
         }
       }
@@ -51597,6 +51614,7 @@ static void an_phase_reconcile_check(Compiler *c) {
     }
     if (!wide_poly.n) break;
     if (wide_poly.n > 1) qsort(wide_poly.v, (size_t)wide_poly.n, sizeof(RecLocal), rec_local_cmp);
+    wnextn = 0;
     static const NodeKind lv_kinds[] = {
       NK_LocalVariableReadNode, NK_LocalVariableWriteNode,
       NK_LocalVariableTargetNode, NK_LocalVariableOrWriteNode
@@ -51606,11 +51624,41 @@ static void an_phase_reconcile_check(Compiler *c) {
         const char *n4 = nt_str(c->nt, nid2, "name");
         if (!rec_locals_find(&wide_poly, comp_scope_of(c, nid2), n4)) continue;
         if (ty_is_hash(comp_ntype(c, nid2)) || comp_ntype(c, nid2) == TY_RATIONAL ||
-            comp_ntype(c, nid2) == TY_COMPLEX) comp_set_ntype(c, nid2, TY_POLY);
+            comp_ntype(c, nid2) == TY_COMPLEX) {
+          comp_set_ntype(c, nid2, TY_POLY);
+          /* Queue only writes whose RHS or RHS receiver was just stamped.
+             Fall back to a full write scan if a stamped node has multiple parents. */
+          int shared = c->nt->par_nref && nid2 < c->nt->par_cap && c->nt->par_nref[nid2] > 1;
+          int p = nid2 < c->nt->count ? wpar[nid2] : -1;
+          if (shared) {
+            wscan_all = 1;
+          } else if (p >= 0 && nt_kind(c->nt, p) == NK_LocalVariableWriteNode && nt_ref(c->nt, p, "value") == nid2) {
+            SP_VEC_ENSURE(wnext, wnextcap, wnextn + 1, 32);
+            wnext[wnextn++] = p;
+          } else if (p >= 0 && nt_kind(c->nt, p) == NK_CallNode && nt_ref(c->nt, p, "receiver") == nid2) {
+            if (c->nt->par_nref && p < c->nt->par_cap && c->nt->par_nref[p] > 1) {
+              wscan_all = 1;
+            } else {
+              int pp = p < c->nt->count ? wpar[p] : -1;
+              if (pp >= 0 && nt_kind(c->nt, pp) == NK_LocalVariableWriteNode && nt_ref(c->nt, pp, "value") == p) {
+                SP_VEC_ENSURE(wnext, wnextcap, wnextn + 1, 32);
+                wnext[wnextn++] = pp;
+              }
+            }
+          }
+        }
         widened_a_read = 1;
       }
     }
+    if (!wscan_all && !wnextn) break;
+    if (!wscan_all) {
+      int *tw = wq; wq = wnext; wnext = tw;
+      int tc = wqcap; wqcap = wnextcap; wnextcap = tc;
+      wqn = wnextn;
+    }
   }
+  free(wq);
+  free(wnext);
   free(wide_poly.v);
 
   /* The reads are repointed above, but what CONSUMED them still carries the
@@ -51699,7 +51747,7 @@ static void an_phase_reconcile_check(Compiler *c) {
      returns had become sp_RbVal, which does not compile (#4053). */
   char *wnode = sp_xcalloc((size_t)c->nt->count, 1);
   unsigned char *widened_sc = sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
-  for (int wround = 0; wround < 64; wround++) {
+  for (int wround = 0; ; wround++) {
     int wdid = 0;
     ANameHash widened_names = { 0 };
     if (wround > 0) memset(widened_sc, 0, (size_t)(c->nscopes > 0 ? c->nscopes : 1));
@@ -51798,21 +51846,29 @@ static void an_phase_reconcile_check(Compiler *c) {
     if (any_pf) {
       const int *par = comp_parent_map(c);
       unsigned char *pf_marked = sp_xcalloc((size_t)c->nscopes, 1);
+      unsigned char *seen = sp_xcalloc((size_t)c->nt->count, 1);
       NT_FOREACH_KIND(c->nt, NK_YieldNode, yid) {
         int prev = -1, prev2 = -1;
         for (int cur = yid; cur >= 0 && cur < c->nt->count && cur < c->node_cap; prev2 = prev, prev = cur, cur = par[cur]) {
+          NodeKind ck = nt_kind(c->nt, cur);
+          int pb = (ck == NK_LambdaNode || ck == NK_CallNode || nt_is_super_kind(ck)) ? a_proc_body(c, cur) : -1;
+          unsigned char bit = (prev >= 0 && ((pb >= 0 && (pb == prev || pb == prev2)) ||
+                                             (ck == NK_BlockNode && nt_ref(c->nt, cur, "body") == prev))) ? 2u : 1u;
+          if (seen[cur] & bit) break;
+          seen[cur] |= bit;
+          if (bit != 2u) continue;
           int s = c->nscope[cur];
           if (s < 1 || s >= c->nscopes || pf_marked[s]) continue;
           Scope *d = &c->scopes[s];
           if (!d->is_proc_form || !d->blk_param || !d->blk_param[0]) continue;
           if (!a_proc_create_or_lifted(c, cur)) continue;
-          int pb = a_proc_body(c, cur);
           if (pb < 0 || (pb != prev && pb != prev2)) continue;
           LocalVar *bl = scope_local_intern(d, d->blk_param);
           if (bl) { bl->is_cell = 1; comp_touch_scope(bl->owner); }
           pf_marked[s] = 1;
         }
       }
+      free(seen);
       free(pf_marked);
     }
   }

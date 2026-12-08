@@ -5824,7 +5824,8 @@ static void cc_build(Compiler *c, const char *name, PolyCand **out, int *n_out) 
 }
 const PolyCand *comp_cmethod_candidates(Compiler *c, const char *name, int *n) {
   if (!name) { *n = 0; return NULL; }
-  IMEMO_DEP_GLOBAL();   /* (the candidates are read over every class) */
+  /* (not the program: where the memo keeps the list, its stamps are all the list depends on, and a program-wide answer died with every write) */
+  if (sm_frozen && !mv_n) IMEMO_DEP_STRUCT(); else IMEMO_DEP_GLOBAL();
   mtab_enter(c);
   struct pc_entry *e = NULL;
   if (!sm_frozen) {
@@ -5858,6 +5859,8 @@ const PolyCand *comp_cmethod_candidates(Compiler *c, const char *name, int *n) {
     }
   }
   mtab_leave(c);
+  /* (each candidate's own scope too: its callers read the method's answer off it without a lookup) */
+  if (imemo_dep_on && sm_frozen && !mv_n) for (int i = 0; i < e->n; i++) imemo_dep_scope(e->cands[i].mi);
   *n = e->n; return e->cands;
 }
 

@@ -190,7 +190,25 @@ static void imemo_rec_add(ImemoRec *r, int key) {
 void imemo_dep_scope(int idx) { if (g_imemo_rec_n > 0) imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], idx < 0 ? -1 : idx); }
 void imemo_dep_class(int idx) { if (g_imemo_rec_n > 0) imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], idx < 0 ? -1 : -(idx + 2)); }
 void imemo_dep_global(void) { if (g_imemo_rec_n > 0) g_imemo_rec[g_imemo_rec_n - 1].n = -1; }
+/* The shape owner: its version moves when the stamps the candidate memos
+   keep (comp_poly_candidates) move, looked at when an answer is checked */
+#define IMEMO_KEY_STRUCT INT_MAX
+static Compiler *g_imemo_c;
+static unsigned long g_struct_ver;
+static struct { unsigned sm, tgen; int nscopes, nclasses; } g_struct_st;
+static unsigned long imemo_struct_ver(void) {
+  Compiler *c = g_imemo_c;
+  if (c && (g_struct_st.sm != comp_scope_index_gen() || g_struct_st.tgen != comp_table_gen ||
+            g_struct_st.nscopes != c->nscopes || g_struct_st.nclasses != c->nclasses)) {
+    g_struct_st.sm = comp_scope_index_gen(); g_struct_st.tgen = comp_table_gen;
+    g_struct_st.nscopes = c->nscopes; g_struct_st.nclasses = c->nclasses;
+    g_struct_ver = ++comp_ty_edits;
+  }
+  return g_struct_ver;
+}
+void imemo_dep_struct(void) { if (g_imemo_rec_n > 0) { imemo_struct_ver(); imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], IMEMO_KEY_STRUCT); } }
 static unsigned long imemo_owner_ver(int key) {
+  if (key == IMEMO_KEY_STRUCT) return imemo_struct_ver();
   if (key == -1) return comp_global_ver;
   if (key >= 0) return key < comp_scope_ver_cap ? comp_scope_ver[key] : comp_global_ver;
   int k = -(key + 2);
@@ -15111,6 +15129,7 @@ TyKind infer_type(Compiler *c, int id) {
      table changes at all, the rule before owners). It still asks the memo:
      a long chain past the stack's depth re-inferred each link below once
      per asker, exponential in the chain's length (#4467) */
+  g_imemo_c = c;
   int memo_ok = infer_memo_usable();
   if (g_imemo_rec_n >= IMEMO_REC_MAX) g_imemo_rec[IMEMO_REC_MAX - 1].n = -1;
   int kept = 0;

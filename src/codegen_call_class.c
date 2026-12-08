@@ -8273,12 +8273,63 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
         buf_puts(b, " held in a variable is modeled for a method name written in the program\");\n");
       }
     }
+    /* Own-only initialize* hook rows for unreopened builtin classes held in a
+       class value (so k = String; k.private_method_defined?(:initialize, false)
+       matches CRuby). */
+    int want_hook = !only;
+    for (int h = 0; h < 4 && !want_hook; h++) want_hook = refl_names_has(&asked, init_hooks[h]);
+    if (want_hook) {
+      static const struct { const char *name; int id; } bcls[] = {
+#define X(k, n, id, f) { n, id },
+        SP_BUILTIN_CLASSES(X)
+#undef X
+      };
+      for (size_t bi = 0; bi < sizeof bcls / sizeof bcls[0]; bi++) {
+        const char *bn = bcls[bi].name;
+        int bid = bcls[bi].id;
+        if (!bid || cv_builtin_class_index(c, bn) >= 0 || (sp_streq(bn, "Kernel") && kci < 0)) continue;
+        int dup = 0;
+        for (int j = 0; j < nseen && !dup; j++) dup = seen[j] == bid;
+        if (dup) continue;
+        Buf hrows; memset(&hrows, 0, sizeof hrows);
+        int nh = 0;
+        for (int h = 0; h < 4; h++) {
+          const char *hm = init_hooks[h];
+          if (only && !refl_names_has(&asked, hm)) continue;
+          int bv0 = cplan_builtin_method_vis(c, -1, -1, bn, hm, 0, 1);
+          if (bv0 > 0) {
+            int bv1 = cplan_builtin_method_vis(c, -1, -1, bn, hm, 1, 1);
+            buf_printf(&hrows, "      if (!strcmp(name, \"%s\")) return ((inherit ? %d : %d) & mask) != 0;\n",
+                       hm, bv1 > 0 ? bv1 : 4, bv0);
+            nh++;
+          }
+        }
+        if (nh) {
+          SP_VEC_ENSURE(seen, cap, nseen + 1, 16);
+          seen[nseen++] = bid;
+          buf_printf(b, "    case %d:\n%s      break;\n", bid, hrows.p);
+        }
+        free(hrows.p);
+      }
+    }
     free(seen);
   }
   /* (the Kernel module where the program gives it no class: the builtin's value) */
   if (kci < 0 && builtin_class_id("Kernel")) {
     Buf rows; memset(&rows, 0, sizeof rows);
-    if (refl_md_kernel_module_rows(c, -1, names, nn, only ? &asked : NULL, &rows))
+    int kn = refl_md_kernel_module_rows(c, -1, names, nn, only ? &asked : NULL, &rows);
+    for (int h = 0; h < 4; h++) {
+      const char *hm = init_hooks[h];
+      if (only && !refl_names_has(&asked, hm)) continue;
+      int bv0 = cplan_builtin_method_vis(c, -1, -1, "Kernel", hm, 0, 1);
+      if (bv0 > 0) {
+        int bv1 = cplan_builtin_method_vis(c, -1, -1, "Kernel", hm, 1, 1);
+        buf_printf(&rows, "      if (!strcmp(name, \"%s\")) return ((inherit ? %d : %d) & mask) != 0;\n",
+                   hm, bv1 > 0 ? bv1 : 4, bv0);
+        kn++;
+      }
+    }
+    if (kn)
       buf_printf(b, "    case %d:\n%s      break;\n", builtin_class_id("Kernel"), rows.p);
     free(rows.p);
   }

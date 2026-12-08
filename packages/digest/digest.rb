@@ -7,7 +7,7 @@
 module Digest
   # Digest.hexencode, the module function CRuby's digest extension defines:
   # a String's bytes as lowercase hex, two digits a byte.
-  def self.hexencode(string) = "#{string.unpack1("H*")}"
+  def self.hexencode(string) = "#{string_bytes(string).unpack1("H*")}"
 
   def self.string_bytes(value)
     case value
@@ -63,7 +63,7 @@ module Digest
       raise RuntimeError, "#{self.class} does not implement update()"
     end
 
-    def <<(string) = update(string)
+    alias << update
 
     def reset
       raise RuntimeError, "#{self.class} does not implement reset()"

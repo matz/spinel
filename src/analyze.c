@@ -26505,21 +26505,87 @@ static int eh_int_cmp(const void *a, const void *b) {
   int x = *(const int *)a, y = *(const int *)b;
   return (x > y) - (x < y);
 }
-static int mark_empty_hash_key_ctx(Compiler *c) {
-  int changed = 0;
-  if (!c->hash_want) return 0;
+enum { EKH_DIRECT = 0, EKH_IVAR = 1, EKH_LOCAL = 2 };
+typedef struct {
+  int recv;
+  int arg0;
+  int pdef;
+  int tlo;
+  int tn;
+  unsigned char kind;
+  unsigned char merging;
+  unsigned char has_or;
+} EkhSite;
+static struct {
+  const Compiler *c;
+  const NodeTable *nt;
+  int count, nscopes, nclasses, nver_entries, node_cap, nconsts;
+  unsigned version, const_ver, scope_edit_gen, nscope_rewrites;
+  unsigned mixin_gen, scope_ix_gen, cls_shape_gen, cls_path_gen, table_gen, vis_gen;
+  unsigned long edits;
+  EkhSite *sites;
+  int nsites, csites;
+  int *tpool;
+  int ntpool, ctpool;
+} ekh_sc;
+
+/* Pure syntactic classification of a slot write's RHS for ekh_sites_ensure:
+   returns the empty HashNode id for a plain `{}` (unwrapping setter calls),
+   sets *is_or = 1 if an `OrNode` right arm could match an_or_empty_hash_fallback
+   (which depends on infer_type(left) and must be resolved live), else -1. */
+static int empty_hash_write_shape(const NodeTable *nt, int v, int *is_or) {
+  if (v < 0) return -1;
+  NodeKind k = nt_kind(nt, v);
+  if (k == NK_HashNode) {
+    int en = 0; nt_arr(nt, v, "elements", &en);
+    return en == 0 ? v : -1;
+  }
+  if (k == NK_CallNode && nt_ref(nt, v, "receiver") >= 0 && nt_ref(nt, v, "block") < 0) {
+    int an; const int *av = nt_call_args(nt, v, &an);
+    if (call_is_setter_assign(nt, v) && an == 1 && av)
+      return empty_hash_write_shape(nt, av[0], is_or);
+  }
+  if (k == NK_OrNode) {
+    int r;
+    if (vp_one(nt, nt_ref(nt, v, "right"), VPS_NONE | VP_PARENS_ONLY, &r) == VP1_NODE) {
+      NodeKind rk = nt_kind(nt, r);
+      if (nt_is_hash_kind(rk)) {
+        int en = 0; nt_arr(nt, r, "elements", &en);
+        if (en == 0) *is_or = 1;
+      }
+      else if (rk == NK_CallNode) *is_or = 1;
+    }
+  }
+  return -1;
+}
+
+static void ekh_sites_ensure(Compiler *c) {
   const NodeTable *nt = c->nt;
+  unsigned six_gen = comp_scope_index_gen(), csh_gen = comp_class_shape_gen();
+  unsigned cpa_gen = comp_class_path_gen(), tbl_gen = comp_table_gen, vis_gen = comp_vis_gen;
+  if (ekh_sc.c == c && ekh_sc.nt == nt && ekh_sc.count == nt->count &&
+      ekh_sc.version == nt->version && ekh_sc.edits == nt->edits &&
+      ekh_sc.const_ver == nt->const_ver && ekh_sc.nscopes == c->nscopes &&
+      ekh_sc.nclasses == c->nclasses && ekh_sc.nver_entries == c->nver_entries &&
+      ekh_sc.node_cap == c->node_cap && ekh_sc.nconsts == c->nconsts &&
+      ekh_sc.scope_edit_gen == c->scope_edit_gen &&
+      ekh_sc.nscope_rewrites == c->nscope_rewrites && ekh_sc.mixin_gen == c->mixin_gen &&
+      ekh_sc.scope_ix_gen == six_gen && ekh_sc.cls_shape_gen == csh_gen &&
+      ekh_sc.cls_path_gen == cpa_gen && ekh_sc.table_gen == tbl_gen &&
+      ekh_sc.vis_gen == vis_gen)
+    return;
+  ekh_sc.nsites = 0;
+  ekh_sc.ntpool = 0;
   /* The `tap` / `then` / `yield_self` block parameters, collected once in
-     ascending id order via the call-name index. */
+     ascending id order via the call-name index (first match wins). */
   const char *tap_names[4] = { "tap", "then", "yield_self", NULL };
   const char *key_ops[20] = {
     "fetch", "[]", "[]=", "store", "key?", "has_key?", "include?", "member?",
     "dig", "slice", "except", "values_at", "fetch_values", "assoc", "delete",
     "merge!", "update", "replace", NULL
   };
-  int tp_n = 0, *tcalls = NULL;
-  int ntcalls = an_calls_named_any(c, tap_names, nt->count, &tcalls);
-  const char **tp_name = ntcalls > 0 ? sp_xmalloc(sizeof(*tp_name) * (size_t)ntcalls) : NULL;
+  ANameHash tp_names = { 0 };
+  int *tcalls = NULL, ntcalls = an_calls_named_any(c, tap_names, nt->count, &tcalls);
   int *tp_recv = ntcalls > 0 ? sp_xmalloc(sizeof(*tp_recv) * (size_t)ntcalls) : NULL;
   for (int q = 0; q < ntcalls; q++) {
     int tcid = tcalls[q];
@@ -26527,10 +26593,9 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
     int blk = nt_ref(nt, tcid, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     const char *pn = block_param_name(c, blk, 0);
-    if (!pn) continue;
-    tp_name[tp_n] = pn;
-    tp_recv[tp_n] = nt_ref(nt, tcid, "receiver");
-    tp_n++;
+    if (!pn || anh_find(&tp_names, pn) >= 0) continue;
+    anh_add(&tp_names, pn);
+    tp_recv[tp_names.n - 1] = nt_ref(nt, tcid, "receiver");
   }
   free(tcalls);
   int *cands = NULL;
@@ -26551,13 +26616,19 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
   /* (a key operation on self in a reopened Hash's instance method is one on
      the receiver of each call of the method: those follow the key
      operations, each with the call's receiver in via_recv) */
-  int *via_recv = NULL, nbase = ncands;
+  int *via_recv = NULL, cvia = 0, nbase = ncands;
   for (int ci_cand = 0; ci_cand < ncands; ci_cand++) {
     int id = cands[ci_cand];
     NodeKind idk = nt_kind(nt, id);
     int is_idx_write = (idk == NK_IndexOrWriteNode || idk == NK_IndexAndWriteNode ||
                         idk == NK_IndexOperatorWriteNode || idk == NK_IndexTargetNode);
     if (idk != NK_CallNode && !is_idx_write) continue;
+    int an; const int *av = nt_call_args(nt, id, &an);
+    if (an < 1) continue;
+    const char *kon = idk == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    int merging = kon && (is_hash_merge_bang(kon) || sp_streq(kon, "replace"));
+    if (merging && (nt_ref(nt, id, "block") >= 0 || an != 1 || nt_kind(nt, av[0]) == NK_SplatNode))
+      continue;
     int recv = ci_cand >= nbase ? via_recv[ci_cand - nbase] : nt_ref(nt, id, "receiver");
     if (ci_cand < nbase && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode)) {
       Scope *ms = comp_scope_of(c, id);
@@ -26568,7 +26639,7 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
           int qr = nt_ref(nt, q, "receiver");
           if (qr < 0 || nt_kind(nt, qr) == NK_SelfNode) continue;
           SP_VEC_ENSURE(cands, ccands, ncands + 1, 32);
-          via_recv = sp_xrealloc(via_recv, sizeof *via_recv * (size_t)(ncands + 1 - nbase));
+          SP_VEC_ENSURE(via_recv, cvia, ncands + 1 - nbase, 32);
           cands[ncands] = id;
           via_recv[ncands++ - nbase] = qr;
         }
@@ -26582,12 +26653,9 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
        slot (#4026). */
     for (int hop = 0; hop < 8 && recv >= 0 && nt_kind(nt, recv) == NK_LocalVariableReadNode; hop++) {
       const char *rn2 = nt_str(nt, recv, "name");
-      if (!rn2) break;
-      int outer = -1;
-      for (int t = 0; t < tp_n; t++)
-        if (sp_streq(tp_name[t], rn2)) { outer = tp_recv[t]; break; }
-      if (outer < 0) break;
-      recv = outer;
+      int ti = rn2 ? anh_find(&tp_names, rn2) : -1;
+      if (ti < 0 || tp_recv[ti] < 0) break;
+      recv = tp_recv[ti];
     }
     if (recv < 0 || recv >= c->node_cap) continue;
     /* the empty literal a memo holds: `(@@h ||= {})[k]`, or a reader that
@@ -26598,33 +26666,223 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
     { int lit = ekh_memo_literal(c, recv, 0);
       if (lit >= 0) recv = lit; }
     NodeKind rk = nt_kind(nt, recv);
-    int direct = (nt_is_hash_kind(rk));
-    /* (the empty literals a conditional receiver's arms are, #9971) */
-    int lits[8], nlits = 0;
-    if (direct) {
+    int tlo = ekh_sc.ntpool, pdef = -1, has_or = 0;
+    unsigned char kind = EKH_DIRECT;
+    if (nt_is_hash_kind(rk)) {
       int en = 0; nt_arr(nt, recv, "elements", &en);
       if (en != 0) continue;
-      if (ty_is_hash(c->hash_want[recv])) continue;   /* an earlier context won */
-      lits[nlits++] = recv;
+      SP_VEC_ENSURE(ekh_sc.tpool, ekh_sc.ctpool, ekh_sc.ntpool + 1, 256);
+      ekh_sc.tpool[ekh_sc.ntpool++] = recv;
     }
     else if (!nt_is_lvar_or_ivar_read_kind(rk)) {
-      nlits = ekh_value_literals(nt, recv, lits, 8);
-      int open = 0;
-      for (int l = 0; l < nlits; l++) if (lits[l] < c->node_cap && !ty_is_hash(c->hash_want[lits[l]])) open = 1;
-      if (!open) continue;
-      direct = 1;
+      int lits[8], nlits = ekh_value_literals(nt, recv, lits, 8);
+      if (nlits == 0) continue;
+      SP_VEC_ENSURE(ekh_sc.tpool, ekh_sc.ctpool, ekh_sc.ntpool + nlits, 256);
+      for (int l = 0; l < nlits; l++) ekh_sc.tpool[ekh_sc.ntpool++] = lits[l];
     }
-    int an; const int *av = nt_call_args(nt, id, &an);
-    if (an < 1) continue;
-    TyKind kt = infer_type(c, av[0]);
+    else if (rk == NK_InstanceVariableReadNode) {
+      kind = EKH_IVAR;
+      const char *ivn = nt_str(nt, recv, "name");
+      Scope *rs = comp_scope_of(c, recv);
+      int rcid = rs ? rs->class_id : -1;
+      if (!ivn || rcid < 0) continue;
+      for (int r = ivw_shared_first(c, ivn); r >= 0; r = ivw_shared_next(r)) {
+        int w = ivw_shared_node(r);
+        if (nt_kind(nt, w) != NK_InstanceVariableWriteNode) continue;
+        const char *wn = nt_str(nt, w, "name");
+        Scope *ws = comp_scope_of(c, w);
+        if (!wn || !sp_streq(wn, ivn) || !ws || ws->class_id != rcid) continue;
+        int w_or = 0;
+        int wv = empty_hash_write_shape(nt, nt_ref(nt, w, "value"), &w_or);
+        if (w_or) { has_or = 1; continue; }
+        if (wv < 0 || wv >= c->node_cap) continue;
+        SP_VEC_ENSURE(ekh_sc.tpool, ekh_sc.ctpool, ekh_sc.ntpool + 1, 256);
+        ekh_sc.tpool[ekh_sc.ntpool++] = wv;
+      }
+      if (has_or) ekh_sc.ntpool = tlo;
+      else if (ekh_sc.ntpool == tlo) continue;
+    }
+    else {
+      kind = EKH_LOCAL;
+      const char *ln = nt_str(nt, recv, "name");
+      Scope *sc = comp_scope_of(c, recv);
+      if (!ln || !sc) continue;
+      int is_param = 0;
+      for (int pi = 0; pi < sc->nparams; pi++) {
+        if (!sc->pnames[pi] || !sp_streq(sc->pnames[pi], ln)) continue;
+        is_param = 1;
+        int dn = sc->pdefault[pi];
+        if (dn >= 0 && dn < c->node_cap && nt_is_hash_kind(nt_kind(nt, dn))) {
+          int den = 0; nt_arr(nt, dn, "elements", &den);
+          if (den == 0) pdef = dn;
+        }
+        break;
+      }
+      int si = (int)(sc - c->scopes), nw_plain = 0, non_empty = 0;
+      for (int w = comp_lvw_first_valued(c, si, ln); w >= 0; w = comp_lvw_next_valued(c, w, si, ln)) {
+        if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
+        int w_or = 0;
+        int wv = empty_hash_write_shape(nt, nt_ref(nt, w, "value"), &w_or);
+        if (w_or) { has_or = 1; continue; }
+        if (wv < 0) { non_empty = 1; break; }
+        nw_plain = 1;
+        if (wv < c->node_cap) {
+          SP_VEC_ENSURE(ekh_sc.tpool, ekh_sc.ctpool, ekh_sc.ntpool + 1, 256);
+          ekh_sc.tpool[ekh_sc.ntpool++] = wv;
+        }
+      }
+      if (non_empty) {
+        has_or = 0;
+        ekh_sc.ntpool = tlo;
+        if (!is_param) {
+          int srcs[32], ns = hash_literal_sources(c, recv, srcs, 32);
+          for (int q = 0; q < ns; q++) {
+            int en = 0; nt_arr(nt, srcs[q], "elements", &en);
+            if (en != 0 || srcs[q] >= c->node_cap) continue;
+            SP_VEC_ENSURE(ekh_sc.tpool, ekh_sc.ctpool, ekh_sc.ntpool + 1, 256);
+            ekh_sc.tpool[ekh_sc.ntpool++] = srcs[q];
+          }
+        }
+      }
+      else if (has_or) {
+        ekh_sc.ntpool = tlo;
+      }
+      else if (!nw_plain && !is_param) {
+        int srcs[32], ns = hash_literal_sources(c, recv, srcs, 32);
+        for (int q = 0; q < ns; q++) {
+          int en = 0; nt_arr(nt, srcs[q], "elements", &en);
+          if (en != 0 || srcs[q] >= c->node_cap) continue;
+          SP_VEC_ENSURE(ekh_sc.tpool, ekh_sc.ctpool, ekh_sc.ntpool + 1, 256);
+          ekh_sc.tpool[ekh_sc.ntpool++] = srcs[q];
+        }
+      }
+      if (pdef < 0 && !has_or && ekh_sc.ntpool == tlo) continue;
+    }
+    SP_VEC_ENSURE(ekh_sc.sites, ekh_sc.csites, ekh_sc.nsites + 1, 128);
+    ekh_sc.sites[ekh_sc.nsites++] = (EkhSite){
+      recv, av[0], pdef, tlo, ekh_sc.ntpool - tlo, kind, (unsigned char)merging, (unsigned char)has_or
+    };
+  }
+  free(cands); free(via_recv);
+  anh_free(&tp_names);
+  free(tp_recv);
+  ekh_sc.c = c; ekh_sc.nt = nt;
+  ekh_sc.count = nt->count; ekh_sc.version = nt->version; ekh_sc.edits = nt->edits;
+  ekh_sc.const_ver = nt->const_ver; ekh_sc.nscopes = c->nscopes;
+  ekh_sc.nclasses = c->nclasses; ekh_sc.nver_entries = c->nver_entries;
+  ekh_sc.node_cap = c->node_cap; ekh_sc.nconsts = c->nconsts;
+  ekh_sc.scope_edit_gen = c->scope_edit_gen; ekh_sc.nscope_rewrites = c->nscope_rewrites;
+  ekh_sc.mixin_gen = c->mixin_gen; ekh_sc.scope_ix_gen = six_gen;
+  ekh_sc.cls_shape_gen = csh_gen; ekh_sc.cls_path_gen = comp_class_path_gen();
+  ekh_sc.table_gen = tbl_gen; ekh_sc.vis_gen = vis_gen;
+}
+
+static int mark_empty_hash_key_ctx(Compiler *c) {
+  int changed = 0;
+  if (!c->hash_want) return 0;
+  const NodeTable *nt = c->nt;
+  ekh_sites_ensure(c);
+  int *dyn_t = NULL, dyn_cap = 0;
+  for (int si = 0; si < ekh_sc.nsites; si++) {
+    const EkhSite *s = &ekh_sc.sites[si];
+    int recv = s->recv, arg0 = s->arg0;
+    const int *targs = s->tn ? ekh_sc.tpool + s->tlo : NULL;
+    int tn = s->tn;
+    if (s->has_or) {
+      int dn = 0;
+      if (s->kind == EKH_IVAR) {
+        const char *ivn = nt_str(nt, recv, "name");
+        Scope *rs = comp_scope_of(c, recv);
+        int rcid = rs ? rs->class_id : -1;
+        if (ivn && rcid >= 0) {
+          for (int r = ivw_shared_first(c, ivn); r >= 0; r = ivw_shared_next(r)) {
+            int w = ivw_shared_node(r);
+            if (nt_kind(nt, w) != NK_InstanceVariableWriteNode) continue;
+            const char *wn = nt_str(nt, w, "name");
+            Scope *ws = comp_scope_of(c, w);
+            if (!wn || !sp_streq(wn, ivn) || !ws || ws->class_id != rcid) continue;
+            int wv = empty_hash_write_lit(c, nt_ref(nt, w, "value"));
+            if (wv < 0 || wv >= c->node_cap) continue;
+            SP_VEC_ENSURE(dyn_t, dyn_cap, dn + 1, 32);
+            dyn_t[dn++] = wv;
+          }
+        }
+      }
+      else {
+        const char *ln = nt_str(nt, recv, "name");
+        Scope *sc = comp_scope_of(c, recv);
+        if (ln && sc) {
+          int lsi = (int)(sc - c->scopes), all_empty = 0;
+          for (int w = comp_lvw_first_valued(c, lsi, ln); w >= 0; w = comp_lvw_next_valued(c, w, lsi, ln)) {
+            if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
+            int wv = empty_hash_write_lit(c, nt_ref(nt, w, "value"));
+            if (wv < 0) { all_empty = 0; dn = 0; break; }
+            all_empty = 1;
+            if (wv < c->node_cap) {
+              SP_VEC_ENSURE(dyn_t, dyn_cap, dn + 1, 32);
+              dyn_t[dn++] = wv;
+            }
+          }
+          int is_param = 0;
+          for (int pi = 0; pi < sc->nparams && !is_param; pi++)
+            is_param = sc->pnames[pi] && sp_streq(sc->pnames[pi], ln);
+          if (!all_empty && !is_param) {
+            int srcs[32], ns = hash_literal_sources(c, recv, srcs, 32);
+            for (int q = 0; q < ns; q++) {
+              int en = 0; nt_arr(nt, srcs[q], "elements", &en);
+              if (en != 0 || srcs[q] >= c->node_cap) continue;
+              SP_VEC_ENSURE(dyn_t, dyn_cap, dn + 1, 32);
+              dyn_t[dn++] = srcs[q];
+            }
+          }
+        }
+      }
+      targs = dyn_t;
+      tn = dn;
+    }
+    int any_open = 0, any_nonpoly = 0, any_nonstr = 0, any_nonsym = 0, pdef_open = 0;
+    if (s->kind == EKH_DIRECT) {
+      for (int l = 0; l < tn; l++) {
+        int lit = targs[l];
+        if (lit < c->node_cap && !ty_is_hash(c->hash_want[lit])) { any_open = 1; break; }
+      }
+      if (!any_open) continue;
+    }
+    else if (s->kind == EKH_IVAR) {
+      for (int l = 0; l < tn; l++) {
+        int wv = targs[l];
+        if (wv >= c->node_cap) continue;
+        TyKind cur = c->hash_want[wv];
+        if (cur == TY_POLY_POLY_HASH) continue;
+        any_nonpoly = 1;
+        if (!ty_is_hash(cur)) any_open = 1;
+      }
+      if (!any_nonpoly) continue;
+    }
+    else {
+      pdef_open = s->pdef >= 0 && s->pdef < c->node_cap && !ty_is_hash(c->hash_want[s->pdef]);
+      for (int l = 0; l < tn; l++) {
+        int wv = targs[l];
+        if (wv >= c->node_cap) continue;
+        TyKind cur = c->hash_want[wv];
+        if (cur == TY_POLY_POLY_HASH) continue;
+        any_nonpoly = 1;
+        if (!ty_is_hash(cur)) any_open = any_nonstr = any_nonsym = 1;
+        else {
+          TyKind ck = ty_hash_key(cur);
+          if (ck != TY_STRING) any_nonstr = 1;
+          if (ck != TY_SYMBOL) any_nonsym = 1;
+        }
+      }
+      if (!pdef_open && !any_nonpoly) continue;
+    }
+    TyKind kt = infer_type(c, arg0);
     /* merge! / update / replace of another Hash store its keys and values:
        the key context is its keys' (a boxed Hash's, of any kind, the
        poly-keyed variant's), and its values join the stores' below */
-    const char *kon = idk == NK_CallNode ? nt_str(nt, id, "name") : NULL;
-    int merging = kon && (is_hash_merge_bang(kon) || sp_streq(kon, "replace"));
+    int merging = s->merging;
     TyKind mval = TY_UNKNOWN;
     if (merging) {
-      if (nt_ref(nt, id, "block") >= 0 || an != 1 || nt_kind(nt, av[0]) == NK_SplatNode) continue;
       if (kt == TY_POLY) mval = TY_POLY;
       else if (ty_is_hash(kt)) { mval = ty_hash_val(kt); kt = ty_hash_key(kt); }
       else continue;
@@ -26632,14 +26890,20 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
     /* (a walk's parameter locked poly by a transient receiver keys the
        element type it re-narrows to; while its receiver is open, wait) */
     if (kt == TY_POLY && !merging) {
-      TyKind ek = ekh_locked_iter_param_elem(c, av[0]);
+      TyKind ek = ekh_locked_iter_param_elem(c, arg0);
       if (ek == TY_POLY) continue;
       if (ek != TY_UNKNOWN) kt = ek;
     }
     TyKind want = TY_UNKNOWN;
     switch (kt) {
-    case TY_SYMBOL: want = TY_SYM_POLY_HASH; break;
+    case TY_SYMBOL:
+      if (s->kind == EKH_IVAR && !any_open) continue;
+      if (s->kind == EKH_LOCAL && !pdef_open && !any_nonsym) continue;
+      want = TY_SYM_POLY_HASH;
+      break;
     case TY_STRING: {
+      if (s->kind == EKH_IVAR && !any_open) continue;
+      if (s->kind == EKH_LOCAL && !pdef_open && !any_nonstr) continue;
       /* The key operations this pass keys off (`key?`, `[]`, `fetch`, `dig`)
          say what the KEY is and nothing about the value, so the poly-valued
          variant was the only answer available here. But the slot's own
@@ -26703,14 +26967,14 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
          needs the same widening -- the unresolved kind is what let `{}.fetch []`
          through to the C compiler. */
       else if (kt == TY_UNKNOWN &&
-               (nt_kind(nt, av[0]) == NK_ArrayNode || nt_kind(nt, av[0]) == NK_HashNode))
+               (nt_kind(nt, arg0) == NK_ArrayNode || nt_kind(nt, arg0) == NK_HashNode))
         want = TY_POLY_POLY_HASH;
       break;
     }
     if (!ty_is_hash(want)) continue;
-    if (direct) {
-      for (int l = 0; l < nlits; l++) {
-        int lit = lits[l];
+    if (s->kind == EKH_DIRECT) {
+      for (int l = 0; l < tn; l++) {
+        int lit = targs[l];
         if (lit >= c->node_cap) continue;
         if (c->hash_want[lit] != want) { comp_set_hash_want(c, lit, want); changed = 1; }
         /* A KEY operation is stronger evidence than the bare-receiver default:
@@ -26723,25 +26987,10 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
       }
       continue;
     }
-    /* `@h = {}` in initialize, indexed with a typed key elsewhere in the same
-       class: carry the context to the ivar's own empty literal, or the slot
-       stays typeless and the index-write has no hash to emit against */
-    if (rk == NK_InstanceVariableReadNode) {
-      const char *ivn = nt_str(nt, recv, "name");
-      Scope *rs = comp_scope_of(c, recv);
-      int rcid = rs ? rs->class_id : -1;
-      if (!ivn || rcid < 0) continue;
-      /* Walk only the ivar-write nodes named `ivn` (index bucket) instead of
-         rescanning the whole table per read site -- an O(sites * nodes)
-         quadratic on ivar-heavy model graphs otherwise. */
-      for (int r = ivw_shared_first(c, ivn); r >= 0; r = ivw_shared_next(r)) {
-        int w = ivw_shared_node(r);
-        if (nt_kind(nt, w) != NK_InstanceVariableWriteNode) continue;
-        const char *wn = nt_str(nt, w, "name");
-        Scope *ws = comp_scope_of(c, w);
-        if (!wn || !sp_streq(wn, ivn) || !ws || ws->class_id != rcid) continue;
-        int wv = empty_hash_write_lit(c, nt_ref(nt, w, "value"));
-        if (wv < 0 || wv >= c->node_cap) continue;
+    if (s->kind == EKH_IVAR) {
+      for (int l = 0; l < tn; l++) {
+        int wv = targs[l];
+        if (wv >= c->node_cap) continue;
         /* An earlier context won -- unless THIS one is the poly-keyed variant.
            The key sites can disagree (`@h[k] = v` where k is a block param of
            a poly iteration reads as poly on one round and as the default
@@ -26758,67 +27007,18 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
       }
       continue;
     }
-    /* `h = {}; h.fetch(k)`: carry the key context back to the write's literal,
-       so the local takes that variant instead of the StrPolyHash default */
-    const char *ln = nt_str(nt, recv, "name");
-    Scope *sc = comp_scope_of(c, recv);
-    if (!ln || !sc) continue;
-    /* `def m(k, memo = {})`: the default literal is the only thing that says
-       what the parameter holds, and it has no write node to carry the key
-       context back to -- so a key op on the parameter left the default at the
-       StrPolyHash fallback, where an Integer key never matched (#3877). */
-    for (int pi = 0; pi < sc->nparams; pi++) {
-      if (!sc->pnames[pi] || !sp_streq(sc->pnames[pi], ln)) continue;
-      int dn = sc->pdefault[pi];
-      if (dn < 0 || dn >= c->node_cap) break;
-      if (!nt_is_hash_kind(nt_kind(nt, dn))) break;
-      int den = 0; nt_arr(nt, dn, "elements", &den);
-      if (den != 0 || ty_is_hash(c->hash_want[dn])) break;
-      comp_set_hash_want(c, dn, want);
+    if (pdef_open) {
+      comp_set_hash_want(c, s->pdef, want);
       changed = 1;
-      break;
     }
-    /* Walk only the writes of local `ln` in this scope (index bucket) rather
-       than rescanning the whole table per read site (see the ivar case). */
-    int si = (int)(sc - c->scopes);
-    int all_empty = 0;
-    for (int pass = 0; pass < 2; pass++) {
-      for (int w = comp_lvw_first_valued(c, si, ln); w >= 0; w = comp_lvw_next_valued(c, w, si, ln)) {
-        if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
-        int wv = empty_hash_write_lit(c, nt_ref(nt, w, "value"));
-        if (pass == 0) {
-          if (wv < 0) { all_empty = 0; break; }
-          all_empty = 1;
-        }
-        else if (wv < c->node_cap) {
-          TyKind nw = hash_want_join(c->hash_want[wv], want);
-          if (nw != c->hash_want[wv]) { comp_set_hash_want(c, wv, nw); changed = 1; }
-        }
-      }
-      if (!all_empty) break;
-    }
-    /* Another name for the hash (`y = x`, `y = [x, 1][0]`): the key
-       operation says the same about the empty literal it was copied from,
-       which hash_literal_sources follows back. Without it the literal kept
-       the String-keyed default and a Symbol key stored through the alias
-       raised, or went into a `const char *` slot. */
-    /* A parameter stands for every call's argument, which the binding
-       answers for: following it here walked the calls once per key site. */
-    int is_param = 0;
-    for (int pi = 0; pi < sc->nparams && !is_param; pi++) is_param = sc->pnames[pi] && sp_streq(sc->pnames[pi], ln);
-    if (!all_empty && !is_param) {
-      int srcs[32], ns = hash_literal_sources(c, recv, srcs, 32);
-      for (int q = 0; q < ns; q++) {
-        int en = 0; nt_arr(nt, srcs[q], "elements", &en);
-        if (en != 0 || srcs[q] >= c->node_cap) continue;
-        TyKind nw = hash_want_join(c->hash_want[srcs[q]], want);
-        if (nw != c->hash_want[srcs[q]]) { comp_set_hash_want(c, srcs[q], nw); changed = 1; }
-      }
+    for (int l = 0; l < tn; l++) {
+      int wv = targs[l];
+      if (wv >= c->node_cap) continue;
+      TyKind nw = hash_want_join(c->hash_want[wv], want);
+      if (nw != c->hash_want[wv]) { comp_set_hash_want(c, wv, nw); changed = 1; }
     }
   }
-  free(cands); free(via_recv);
-  free((void *)tp_name);
-  free(tp_recv);
+  free(dyn_t);
   return changed;
 }
 /* A container that holds one hash is written with keys of more than one class
@@ -52344,6 +52544,8 @@ void analyze_caches_free(Compiler *c) {
   hla_slot = NULL; hla_pool = NULL;
   hla_hcap = hla_used = hla_pn = hla_pcap = 0;
   free(ekh_ix); ekh_ix = NULL; ekh_ix_n = -1; ekh_ix_count = 0; ekh_ix_nt = NULL;
+  free(ekh_sc.sites); free(ekh_sc.tpool);
+  memset(&ekh_sc, 0, sizeof ekh_sc);
   free(cw_off); free(cw_names); cw_off = NULL; cw_names = NULL;
   cw_nt = NULL; cw_ver = 0; cw_count = cw_ns = 0;
   anh_free(&g_cst_names); memset(&g_cst_names, 0, sizeof g_cst_names);

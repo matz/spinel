@@ -357,9 +357,10 @@ tag-check-test: $(SPINEL)
 	for t in $$(grep -l 'require_relative' test/*.rb) $(wildcard test/*/main.rb); do \
 	  n=$$((n + 1)); \
 	  SPINEL_TAG_CHECK=1 $(SPINEL) "$$t" -c --force -o "$$tmp/t.c" >/dev/null 2>"$$tmp/t.err"; \
-	  if grep -q '^spinel-tag-check: parsed=' "$$tmp/t.err" && ! grep -q '^spinel-tag-check: tag ' "$$tmp/t.err"; then :; \
-	  elif ! grep -q '^spinel-tag-check' "$$tmp/t.err" && ! [ -s "$$tmp/t.c" ]; then :; \
-	  else echo "tag-check-test: FAIL ($$t)"; grep '^spinel-tag-check' "$$tmp/t.err" | sed -n 1,5p; ok=0; fi; \
+	  if ! grep -q '^spinel-tag-check: parsed=' "$$tmp/t.err"; then \
+	    echo "tag-check-test: FAIL ($$t: no tag report, so nothing was checked)"; sed -n 1,5p "$$tmp/t.err"; ok=0; \
+	  elif grep -q '^spinel-tag-check: tag ' "$$tmp/t.err"; then \
+	    echo "tag-check-test: FAIL ($$t)"; grep '^spinel-tag-check' "$$tmp/t.err" | sed -n 1,5p; ok=0; fi; \
 	  rm -f "$$tmp/t.c"; \
 	done; \
 	rm -rf "$$tmp"; [ $$ok = 1 ] && echo "tag-check-test: pass ($$n programs)" || exit 1

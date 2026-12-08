@@ -1096,8 +1096,9 @@ int prog_stmt_quiet(const NodeTable *nt, int st) {
    which hold none (prog_bodies_load_src). scc: the walk's state per root
    (prog_file_load_src): its number, the lowest number it reaches, and a
    stack of the roots whose cycle is open, nstk deep; cur, the root being
-   walked, 0 for none. bodies: the walk is of a body a call may run. */
-typedef struct { Compiler *c; unsigned char *file; int jumps, le; unsigned char *seen; int *idx, *low, *stk, nstk, next, cur, bodies; } LoadSrc;
+   walked, 0 for none. bodies: the walk is of a body a call may run.
+   marked: per root, 1 << load once its list is marked (prog_rescue_mark_in). */
+typedef struct { Compiler *c; unsigned char *file, *marked; int jumps, le; unsigned char *seen; int *idx, *low, *stk, nstk, next, cur, bodies; } LoadSrc;
 static int prog_load_src(LoadSrc *s, int n);
 static int prog_load_src_kids(LoadSrc *s, int n) {
   const NodeTable *nt = s->c->nt;
@@ -1416,7 +1417,7 @@ static void prog_rescue_mark(LoadSrc *s, int load, const int *v, int m) {
   }
 }
 /* ...the statement lists node n runs where it stands (not a def's or a
-   lambda's body) */
+   lambda's body), a file's that a require there loads among them */
 static void prog_rescue_mark_in(LoadSrc *s, int load, int n) {
   const NodeTable *nt = s->c->nt;
   NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NilNode;
@@ -1425,6 +1426,13 @@ static void prog_rescue_mark_in(LoadSrc *s, int load, int n) {
     int m = 0;
     const int *v = nt_arr(nt, n, "body", &m);
     prog_rescue_mark(s, load, v, m);
+    return;
+  }
+  if (k == NK_LoadNode) {
+    int t = (int)nt_int(nt, n, "target_file", -1), st = t > 0 && t < nt_nroots(nt) ? prog_root_stmts(s->c, t) : -1;
+    if (st < 0 || (s->marked[t] & (1 << load))) return;
+    s->marked[t] |= (unsigned char)(1 << load);
+    prog_rescue_mark_in(s, load, st);
     return;
   }
   int ch;
@@ -1471,14 +1479,16 @@ static void prog_note_rescues(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int nrc = 0;
   (void)nt_nodes_of_kind(nt, NK_RescueNode, &nrc);
-  if (!nrc) return;
+  int nrm = 0;
+  (void)nt_nodes_of_kind(nt, NK_RescueModifierNode, &nrm);
+  if (!nrc && !nrm) return;
   int byval = elab_consts_by_value(c, 0);
   const int *parent = comp_parent_map(c);
   int hooks = prog_may_give_hook(c);
   unsigned char *retry = sp_xcalloc((size_t)nt->count + 1, 1);
-  LoadSrc src = { c, sp_xcalloc((size_t)nt_nroots(nt) + 1, 1), 0, prog_names_load_error(c, parent) };
+  LoadSrc src = { c, sp_xcalloc((size_t)nt_nroots(nt) + 1, 1), sp_xcalloc((size_t)nt_nroots(nt) + 1, 1), 0, prog_names_load_error(c, parent) };
   int *scc = sp_xcalloc(3 * ((size_t)nt_nroots(nt) + 1), sizeof(int));   /* (idx, low and stk) */
-  if (!retry || !src.file || !scc) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (!retry || !src.file || !src.marked || !scc) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   NT_FOREACH_KIND(nt, NK_RetryNode, id) {   /* the clause each `retry` is in */
     int a = parent[id];
     while (a >= 0 && nt_kind(nt, a) != NK_RescueNode) a = parent[a];
@@ -1513,7 +1523,10 @@ static void prog_note_rescues(Compiler *c) {
     if (rc0 >= 0) prog_rescue_mark(&src, load, v, m);
     src.jumps = 0;
   }
+  /* (a rescue modifier's expression: the files a require there loads) */
+  NT_FOREACH_KIND(nt, NK_RescueModifierNode, rm) prog_rescue_mark_in(&src, 0, nt_ref(nt, rm, "expression"));
   free(retry);
+  free(src.marked);
   free(src.file);
   free(scc);
 }

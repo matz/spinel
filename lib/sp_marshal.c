@@ -299,8 +299,8 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
         sp_mar_b(b, '['); sp_mar_long(b, 2);
         /* each part as its own kind, as CRuby writes it: an Integer part as
            an Integer, so Complex(1, 2) loads back as (1+2i), eql? to it */
-        sp_mar_w(b, sp_mar_cplx_part(c->re, c->fl & SP_CPLX_RE_F));
-        sp_mar_w(b, sp_mar_cplx_part(c->im, c->fl & SP_CPLX_IM_F));
+        sp_mar_w(b, sp_mar_cplx_part(sp_complex_re_f(*c), sp_complex_re_is_f(*c)));
+        sp_mar_w(b, sp_mar_cplx_part(sp_complex_im_f(*c), sp_complex_im_is_f(*c)));
       }
       else if (v.cls_id == SP_BUILTIN_RATIONAL) {
         if (sp_mar_seen(b, v.v.p)) break;

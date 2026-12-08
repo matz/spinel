@@ -695,13 +695,13 @@ static const BuiltinOp bop_rows[] = {
 /* the TypeError names the operand as CRuby does (sp_cmperr_desc): a
    special constant (nil, true, false, an Integer, a Float, a Symbol) by its
    inspect, anything else by its class */
-#define CX_TYPEERROR "((void)($r), (sp_raise_cls(\"TypeError\", sp_sprintf(\"%s can't be coerced into Complex\", sp_cmperr_desc($b0))), (sp_Complex){0,0,0}))"
+#define CX_TYPEERROR "((void)($r), (sp_raise_cls(\"TypeError\", sp_sprintf(\"%s can't be coerced into Complex\", sp_cmperr_desc($b0))), sp_complex_new(0, 0, 0)))"
   { TY_COMPLEX, "real",        0, 127, BF_ANY, TY_POLY,       BOPE_TEMPLATE,
-    "({ sp_Complex _t$t = $r; sp_complex_comp_v(_t$t.re, _t$t.fl & SP_CPLX_RE_F); })" },
+    "({ sp_Complex _t$t = $r; sp_complex_re_box(_t$t); })" },
   { TY_COMPLEX, "imaginary",   0, 127, BF_ANY, TY_POLY,       BOPE_TEMPLATE,
-    "({ sp_Complex _t$t = $r; sp_complex_comp_v(_t$t.im, _t$t.fl & SP_CPLX_IM_F); })" },
+    "({ sp_Complex _t$t = $r; sp_complex_im_box(_t$t); })" },
   { TY_COMPLEX, "imag",        0, 127, BF_ANY, TY_POLY,       BOPE_TEMPLATE,
-    "({ sp_Complex _t$t = $r; sp_complex_comp_v(_t$t.im, _t$t.fl & SP_CPLX_IM_F); })" },
+    "({ sp_Complex _t$t = $r; sp_complex_im_box(_t$t); })" },
   { TY_COMPLEX, "conjugate",   0, 127, BF_ANY, TY_COMPLEX,    BOPE_TEMPLATE, "sp_complex_conjugate($r)" },
   { TY_COMPLEX, "conj",        0, 127, BF_ANY, TY_COMPLEX,    BOPE_TEMPLATE, "sp_complex_conjugate($r)" },
   /* abs/abs2: the CRuby class depends on the component classes (Integer
@@ -712,27 +712,27 @@ static const BuiltinOp bop_rows[] = {
   { TY_COMPLEX, "magnitude",   0, 127, BF_ANY, TY_POLY,       BOPE_NONE },
   { TY_COMPLEX, "abs2",        0,   0, BF_ANY, TY_POLY,       BOPE_TEMPLATE, "sp_complex_abs2_v($r)" },
   { TY_COMPLEX, "abs2",        0, 127, BF_ANY, TY_POLY,       BOPE_NONE },
-  { TY_COMPLEX, "arg",         0,   0, BF_ANY, TY_FLOAT,      BOPE_TEMPLATE, "({ sp_Complex _t$t = $r; atan2(_t$t.im, _t$t.re); })" },
+  { TY_COMPLEX, "arg",         0,   0, BF_ANY, TY_FLOAT,      BOPE_TEMPLATE, "({ sp_Complex _t$t = $r; atan2(sp_complex_im_f(_t$t), sp_complex_re_f(_t$t)); })" },
   { TY_COMPLEX, "arg",         0, 127, BF_ANY, TY_FLOAT,      BOPE_NONE },
-  { TY_COMPLEX, "angle",       0,   0, BF_ANY, TY_FLOAT,      BOPE_TEMPLATE, "({ sp_Complex _t$t = $r; atan2(_t$t.im, _t$t.re); })" },
+  { TY_COMPLEX, "angle",       0,   0, BF_ANY, TY_FLOAT,      BOPE_TEMPLATE, "({ sp_Complex _t$t = $r; atan2(sp_complex_im_f(_t$t), sp_complex_re_f(_t$t)); })" },
   { TY_COMPLEX, "angle",       0, 127, BF_ANY, TY_FLOAT,      BOPE_NONE },
-  { TY_COMPLEX, "phase",       0,   0, BF_ANY, TY_FLOAT,      BOPE_TEMPLATE, "({ sp_Complex _t$t = $r; atan2(_t$t.im, _t$t.re); })" },
+  { TY_COMPLEX, "phase",       0,   0, BF_ANY, TY_FLOAT,      BOPE_TEMPLATE, "({ sp_Complex _t$t = $r; atan2(sp_complex_im_f(_t$t), sp_complex_re_f(_t$t)); })" },
   { TY_COMPLEX, "phase",       0, 127, BF_ANY, TY_FLOAT,      BOPE_NONE },
   /* instance #polar ([abs, arg]) and #rect ([re, im]): poly pairs, since
      each element's class follows its component */
   { TY_COMPLEX, "polar",       0,   0, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE,
     "({ sp_Complex _t$t = $r; sp_PolyArray *_t$u = sp_PolyArray_new();"
     " sp_PolyArray_push(_t$u, sp_complex_abs_v(_t$t));"
-    " sp_PolyArray_push(_t$u, sp_box_float(atan2(_t$t.im, _t$t.re))); _t$u; })" },
+    " sp_PolyArray_push(_t$u, sp_box_float(atan2(sp_complex_im_f(_t$t), sp_complex_re_f(_t$t)))); _t$u; })" },
   { TY_COMPLEX, "polar",       0, 127, BF_ANY, TY_POLY_ARRAY, BOPE_NONE },
   { TY_COMPLEX, "rectangular", 0, 127, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE,
     "({ sp_Complex _t$t = $r; sp_PolyArray *_t$u = sp_PolyArray_new();"
-    " sp_PolyArray_push(_t$u, sp_complex_comp_v(_t$t.re, _t$t.fl & SP_CPLX_RE_F));"
-    " sp_PolyArray_push(_t$u, sp_complex_comp_v(_t$t.im, _t$t.fl & SP_CPLX_IM_F)); _t$u; })" },
+    " sp_PolyArray_push(_t$u, sp_complex_re_box(_t$t));"
+    " sp_PolyArray_push(_t$u, sp_complex_im_box(_t$t)); _t$u; })" },
   { TY_COMPLEX, "rect",        0, 127, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE,
     "({ sp_Complex _t$t = $r; sp_PolyArray *_t$u = sp_PolyArray_new();"
-    " sp_PolyArray_push(_t$u, sp_complex_comp_v(_t$t.re, _t$t.fl & SP_CPLX_RE_F));"
-    " sp_PolyArray_push(_t$u, sp_complex_comp_v(_t$t.im, _t$t.fl & SP_CPLX_IM_F)); _t$u; })" },
+    " sp_PolyArray_push(_t$u, sp_complex_re_box(_t$t));"
+    " sp_PolyArray_push(_t$u, sp_complex_im_box(_t$t)); _t$u; })" },
   { TY_COMPLEX, "-@",          0,   0, BF_ANY, TY_COMPLEX,    BOPE_TEMPLATE, "sp_complex_neg($r)" },
   { TY_COMPLEX, "-@",          0, 127, BF_ANY, TY_COMPLEX,    BOPE_NONE },
   { TY_COMPLEX, "+@",          0,   0, BF_ANY, TY_COMPLEX,    BOPE_TEMPLATE, "$r" },
@@ -787,10 +787,10 @@ static const BuiltinOp bop_rows[] = {
   { TY_COMPLEX, "**",  0, 127, BF_ANY, TY_COMPLEX, BOPE_NONE },
   /* Complex has no modulo: NoMethodError, not a compile abort (#2618) */
   { TY_COMPLEX, "%",      1, 1, BF_ANY, TY_COMPLEX, BOPE_TEMPLATE,
-    "((void)($r), (void)($e0), (sp_raise_cls(\"NoMethodError\", \"undefined method '%' for an instance of Complex\"), (sp_Complex){0,0,0}))" },
+    "((void)($r), (void)($e0), (sp_raise_cls(\"NoMethodError\", \"undefined method '%' for an instance of Complex\"), sp_complex_new(0, 0, 0)))" },
   { TY_COMPLEX, "%",      0, 127, BF_ANY, TY_COMPLEX, BOPE_NONE },
   { TY_COMPLEX, "modulo", 1, 1, BF_ANY, TY_COMPLEX, BOPE_TEMPLATE,
-    "((void)($r), (void)($e0), (sp_raise_cls(\"NoMethodError\", \"undefined method 'modulo' for an instance of Complex\"), (sp_Complex){0,0,0}))" },
+    "((void)($r), (void)($e0), (sp_raise_cls(\"NoMethodError\", \"undefined method 'modulo' for an instance of Complex\"), sp_complex_new(0, 0, 0)))" },
   { TY_COMPLEX, "modulo", 0, 127, BF_ANY, TY_COMPLEX, BOPE_NONE },
   /* to_i/to_f/to_r require a zero imaginary part (RangeError otherwise);
      numerator/denominator model the Integer-component case (den 1) */
@@ -807,26 +807,26 @@ static const BuiltinOp bop_rows[] = {
      its value (sp_complex_cmp_poly) */
   { TY_COMPLEX, "<=>",         1,   1, BF_ANY, TY_INT,        BOPE_TEMPLATE,
     "({ sp_Complex _t$t = $r; sp_RbVal _t$u = $b0; sp_complex_cmp_poly(_t$t, _t$u); })" },
-  { TY_COMPLEX, "zero?",       0,   0, BF_ANY, TY_BOOL,       BOPE_TEMPLATE, "({ sp_Complex _t$t = $r; (_t$t.re == 0.0 && _t$t.im == 0.0); })" },
+  { TY_COMPLEX, "zero?",       0,   0, BF_ANY, TY_BOOL,       BOPE_TEMPLATE, "({ sp_Complex _t$t = $r; (sp_complex_re_f(_t$t) == 0.0 && sp_complex_im_f(_t$t) == 0.0); })" },
   { TY_COMPLEX, "zero?",       0, 127, BF_ANY, TY_BOOL,       BOPE_NONE },
   { TY_COMPLEX, "nonzero?",    0,   0, BF_ANY, TY_POLY,       BOPE_TEMPLATE,
-    "({ sp_Complex _t$t = $r; (_t$t.re != 0.0 || _t$t.im != 0.0) ? sp_box_complex(_t$t) : sp_box_nil(); })" },
+    "({ sp_Complex _t$t = $r; (sp_complex_re_f(_t$t) != 0.0 || sp_complex_im_f(_t$t) != 0.0) ? sp_box_complex(_t$t) : sp_box_nil(); })" },
   { TY_COMPLEX, "nonzero?",    0, 127, BF_ANY, TY_POLY,       BOPE_NONE },
   { TY_COMPLEX, "real?",       0,   0, BF_ANY, TY_BOOL,       BOPE_TEMPLATE, "((void)($r), 0)" },
   { TY_COMPLEX, "real?",       0, 127, BF_ANY, TY_BOOL,       BOPE_NONE },
   { TY_COMPLEX, "integer?",    0,   0, BF_ANY, TY_BOOL,       BOPE_TEMPLATE, "((void)($r), 0)" },
   { TY_COMPLEX, "integer?",    0, 127, BF_ANY, TY_BOOL,       BOPE_NONE },
-  { TY_COMPLEX, "finite?",     0,   0, BF_ANY, TY_BOOL,       BOPE_TEMPLATE, "({ sp_Complex _t$t = $r; (isfinite(_t$t.re) && isfinite(_t$t.im)); })" },
+  { TY_COMPLEX, "finite?",     0,   0, BF_ANY, TY_BOOL,       BOPE_TEMPLATE, "({ sp_Complex _t$t = $r; (isfinite(sp_complex_re_f(_t$t)) && isfinite(sp_complex_im_f(_t$t))); })" },
   { TY_COMPLEX, "finite?",     0, 127, BF_ANY, TY_BOOL,       BOPE_NONE },
   { TY_COMPLEX, "infinite?",   0,   0, BF_ANY, TY_INT,        BOPE_TEMPLATE,
-    "({ sp_Complex _t$t = $r; (isinf(_t$t.re) || isinf(_t$t.im)) ? sp_oint_of(1) : sp_oint_nil(); })" },
+    "({ sp_Complex _t$t = $r; (isinf(sp_complex_re_f(_t$t)) || isinf(sp_complex_im_f(_t$t))) ? sp_oint_of(1) : sp_oint_nil(); })" },
   { TY_COMPLEX, "infinite?",   0, 127, BF_ANY, TY_INT,        BOPE_NONE },
   /* eql? / equal? on the unboxed value: component equality against a
      Complex (eql? also compares the component classes; the struct has no
      object identity, so a self-reference compares equal, matching the
      common x.equal?(x) probe), constant false against anything else */
   { TY_COMPLEX, "eql?",        1,   1, BF_ANY, TY_BOOL,       BOPE_TEMPLATE,
-    "({ sp_Complex _t$t = $r; sp_Complex _t$u = $e0; (_t$t.re == _t$u.re && _t$t.im == _t$u.im && _t$t.fl == _t$u.fl); })",
+    "({ sp_Complex _t$t = $r; sp_Complex _t$u = $e0; sp_complex_eql(&_t$t, &_t$u); })",
     BOP_K(TY_COMPLEX) },
   { TY_COMPLEX, "eql?",        1,   1, BF_ANY, TY_BOOL,       BOPE_TEMPLATE, "((void)($r), 0)" },
   { TY_COMPLEX, "eql?",        0, 127, BF_ANY, TY_BOOL,       BOPE_NONE },
@@ -969,9 +969,9 @@ static const BuiltinOp bop_rows[] = {
   { TY_RATIONAL, "abs2",        0, 127, BF_ANY, TY_RATIONAL,   BOPE_NONE },
   { TY_RATIONAL, "magnitude",   0,   0, BF_ANY, TY_RATIONAL,   BOPE_TEMPLATE, "sp_rational_abs($r)" },
   { TY_RATIONAL, "magnitude",   0, 127, BF_ANY, TY_RATIONAL,   BOPE_NONE },
-  { TY_RATIONAL, "to_c",        0,   0, BF_ANY, TY_COMPLEX,    BOPE_TEMPLATE, "((sp_Complex){sp_rational_to_f($r), 0, 1})" },
+  { TY_RATIONAL, "to_c",        0,   0, BF_ANY, TY_COMPLEX,    BOPE_TEMPLATE, "sp_complex_new(sp_rational_to_f($r), 0, 1)" },
   { TY_RATIONAL, "to_c",        0, 127, BF_ANY, TY_COMPLEX,    BOPE_NONE },
-  { TY_RATIONAL, "i",           0,   0, BF_ANY, TY_COMPLEX,    BOPE_TEMPLATE, "((sp_Complex){0.0, sp_rational_to_f($r), 2})" },
+  { TY_RATIONAL, "i",           0,   0, BF_ANY, TY_COMPLEX,    BOPE_TEMPLATE, "sp_complex_new(0.0, sp_rational_to_f($r), 2)" },
   { TY_RATIONAL, "rectangular", 0,   0, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE,
     "({ sp_Rational _t$t = $r; sp_PolyArray *_t$u = sp_PolyArray_new(); SP_GC_ROOT(_t$u);"
     " sp_PolyArray_push(_t$u, sp_box_rational(_t$t)); sp_PolyArray_push(_t$u, sp_box_int(0)); _t$u; })" },
@@ -1061,22 +1061,22 @@ static const BuiltinOp bop_rows[] = {
      against a Rational or an Integer exact; against a Float self converts
      to Float. A poly operand (a Rational out of a poly array, say) is not
      modeled and falls through to the generic path. */
-  { TY_RATIONAL, "+",   1, 1, BF_ANY, TY_COMPLEX, BOPE_TEMPLATE, "sp_complex_add(((sp_Complex){sp_rational_to_f($r), 0, 1}), $e0)", BOP_K(TY_COMPLEX) },
+  { TY_RATIONAL, "+",   1, 1, BF_ANY, TY_COMPLEX, BOPE_TEMPLATE, "sp_complex_add(sp_complex_new(sp_rational_to_f($r), 0, 1), $e0)", BOP_K(TY_COMPLEX) },
   { TY_RATIONAL, "+",   1, 1, BF_ANY, TY_FLOAT, BOPE_TEMPLATE, "(sp_rational_to_f($r) + $e0)", BOP_K(TY_FLOAT) },
   { TY_RATIONAL, "+",   1, 1, BF_ANY, TY_RATIONAL, BOPE_TEMPLATE, "sp_rational_add($r, $q0)", RAT_IR },
   { TY_RATIONAL, "+", 1, 1, BF_ANY, TY_POLY, BOPE_NONE, NULL, BOP_K(TY_POLY) },
   { TY_RATIONAL, "+", 1, 1, BF_ANY, TY_RATIONAL, BOPE_NONE, NULL, RAT_NOT_POLY },
-  { TY_RATIONAL, "-",   1, 1, BF_ANY, TY_COMPLEX, BOPE_TEMPLATE, "sp_complex_sub(((sp_Complex){sp_rational_to_f($r), 0, 1}), $e0)", BOP_K(TY_COMPLEX) },
+  { TY_RATIONAL, "-",   1, 1, BF_ANY, TY_COMPLEX, BOPE_TEMPLATE, "sp_complex_sub(sp_complex_new(sp_rational_to_f($r), 0, 1), $e0)", BOP_K(TY_COMPLEX) },
   { TY_RATIONAL, "-",   1, 1, BF_ANY, TY_FLOAT, BOPE_TEMPLATE, "(sp_rational_to_f($r) - $e0)", BOP_K(TY_FLOAT) },
   { TY_RATIONAL, "-",   1, 1, BF_ANY, TY_RATIONAL, BOPE_TEMPLATE, "sp_rational_sub($r, $q0)", RAT_IR },
   { TY_RATIONAL, "-", 1, 1, BF_ANY, TY_POLY, BOPE_NONE, NULL, BOP_K(TY_POLY) },
   { TY_RATIONAL, "-", 1, 1, BF_ANY, TY_RATIONAL, BOPE_NONE, NULL, RAT_NOT_POLY },
-  { TY_RATIONAL, "*",   1, 1, BF_ANY, TY_COMPLEX, BOPE_TEMPLATE, "sp_complex_mul(((sp_Complex){sp_rational_to_f($r), 0, 1}), $e0)", BOP_K(TY_COMPLEX) },
+  { TY_RATIONAL, "*",   1, 1, BF_ANY, TY_COMPLEX, BOPE_TEMPLATE, "sp_complex_mul(sp_complex_new(sp_rational_to_f($r), 0, 1), $e0)", BOP_K(TY_COMPLEX) },
   { TY_RATIONAL, "*",   1, 1, BF_ANY, TY_FLOAT, BOPE_TEMPLATE, "(sp_rational_to_f($r) * $e0)", BOP_K(TY_FLOAT) },
   { TY_RATIONAL, "*",   1, 1, BF_ANY, TY_RATIONAL, BOPE_TEMPLATE, "sp_rational_mul($r, $q0)", RAT_IR },
   { TY_RATIONAL, "*", 1, 1, BF_ANY, TY_POLY, BOPE_NONE, NULL, BOP_K(TY_POLY) },
   { TY_RATIONAL, "*", 1, 1, BF_ANY, TY_RATIONAL, BOPE_NONE, NULL, RAT_NOT_POLY },
-  { TY_RATIONAL, "/",   1, 1, BF_ANY, TY_COMPLEX, BOPE_TEMPLATE, "sp_complex_div(((sp_Complex){sp_rational_to_f($r), 0, 1}), $e0)", BOP_K(TY_COMPLEX) },
+  { TY_RATIONAL, "/",   1, 1, BF_ANY, TY_COMPLEX, BOPE_TEMPLATE, "sp_complex_div(sp_complex_new(sp_rational_to_f($r), 0, 1), $e0)", BOP_K(TY_COMPLEX) },
   { TY_RATIONAL, "/",   1, 1, BF_ANY, TY_FLOAT, BOPE_TEMPLATE, "(sp_rational_to_f($r) / $e0)", BOP_K(TY_FLOAT) },
   { TY_RATIONAL, "/",   1, 1, BF_ANY, TY_RATIONAL, BOPE_TEMPLATE, "sp_rational_div($r, $q0)", RAT_IR },
   { TY_RATIONAL, "/", 1, 1, BF_ANY, TY_POLY, BOPE_NONE, NULL, BOP_K(TY_POLY) },
@@ -1090,7 +1090,7 @@ static const BuiltinOp bop_rows[] = {
   /* fdiv(Complex) takes the quotient's Float, raising RangeError for a
      nonzero imaginary part. */
   { TY_RATIONAL, "fdiv",        1,   1, BF_ANY, TY_FLOAT,      BOPE_TEMPLATE,
-    "sp_complex_to_f(sp_complex_div(((sp_Complex){sp_rational_to_f($r), 0, 1}), $e0))", BOP_K(TY_COMPLEX) },
+    "sp_complex_to_f(sp_complex_div(sp_complex_new(sp_rational_to_f($r), 0, 1), $e0))", BOP_K(TY_COMPLEX) },
   { TY_RATIONAL, "fdiv",        1,   1, BF_ANY, TY_FLOAT,      BOPE_TEMPLATE, "(sp_rational_to_f($r) / sp_rational_to_f($e0))", BOP_K(TY_RATIONAL) },
   { TY_RATIONAL, "fdiv",        1,   1, BF_ANY, TY_FLOAT,      BOPE_TEMPLATE, "(sp_rational_to_f($r) / $f0)", BOP_K(TY_INT) | BOP_K(TY_FLOAT) },
   { TY_RATIONAL, "fdiv",        0, 127, BF_ANY, TY_FLOAT,      BOPE_NONE },
@@ -2297,7 +2297,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_INT,   "imag",        0,   0, BF_ANY,      TY_INT,         BOPE_TEMPLATE, "((void)($r), 0)" },
   { TY_INT,   "conj",        0,   0, BF_ANY,      TY_INT,         BOPE_TEMPLATE, "($r)" },
   { TY_INT,   "conjugate",   0,   0, BF_ANY,      TY_INT,         BOPE_TEMPLATE, "($r)" },
-  { TY_INT,   "i",           0,   0, BF_ANY,      TY_COMPLEX,     BOPE_TEMPLATE, "((sp_Complex){0.0, (sp_float)($r), 0})" },
+  { TY_INT,   "i",           0,   0, BF_ANY,      TY_COMPLEX,     BOPE_TEMPLATE, "sp_complex_new(0.0, (sp_float)($r), 0)" },
   { TY_INT,   "to_c",        0,   0, BF_ANY,      TY_COMPLEX,     BOPE_NONE },
   { TY_INT,   "arg",         0,   0, BF_ANY,      TY_POLY,        BOPE_TEMPLATE, "(($r) < 0 ? sp_box_float(3.141592653589793) : sp_box_int(0))" },  /* Integer 0 or Float PI */
   { TY_INT,   "angle",       0,   0, BF_ANY,      TY_POLY,        BOPE_TEMPLATE, "(($r) < 0 ? sp_box_float(3.141592653589793) : sp_box_int(0))" },
@@ -2350,7 +2350,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_FLOAT, "angle",       0,   0, BF_ANY,      TY_POLY,        BOPE_TEMPLATE, "sp_float_arg($r)" },
   { TY_FLOAT, "phase",       0,   0, BF_ANY,      TY_POLY,        BOPE_TEMPLATE, "sp_float_arg($r)" },
   { TY_FLOAT, "to_c",        0,   0, BF_ANY,      TY_COMPLEX,     BOPE_NONE },
-  { TY_FLOAT, "i",           0, 127, BF_ANY,      TY_COMPLEX,     BOPE_TEMPLATE, "((sp_Complex){0.0, ($r), 2})" },
+  { TY_FLOAT, "i",           0, 127, BF_ANY,      TY_COMPLEX,     BOPE_TEMPLATE, "sp_complex_new(0.0, ($r), 2)" },
   { TY_FLOAT, "coerce",      1,   1, BF_ANY,      TY_FLOAT_ARRAY, BOPE_NONE },  /* [Float(other), self] */
   { TY_FLOAT, "divmod",      1,   1, BF_ANY,      TY_POLY_ARRAY,  BOPE_NONE },  /* [Integer, Float] */
   { TY_FLOAT, "infinite?",   0, 127, BF_ANY,      TY_INT,         BOPE_TEMPLATE, "({ sp_float _t$t = ($r); isinf(_t$t) ? sp_oint_of(_t$t > 0 ? 1LL : -1LL) : sp_oint_nil(); })", 0, 0, BOPF_NO_RAISE },  /* nil / 1 / -1 (an sp_oint) */

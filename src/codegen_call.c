@@ -4011,13 +4011,13 @@ void emit_complex_coerce(Compiler *c, int node, Buf *b) {
      keeps rational components, spinel's Complex stores machine floats --
      documented in docs/limitations.md) */
   if (repr_of(c, node).as_ty == TY_RATIONAL) {
-    buf_puts(b, "((sp_Complex){sp_rational_to_f("); emit_expr(c, node, b);
-    buf_puts(b, "), 0, 1})");
+    buf_puts(b, "sp_complex_new(sp_rational_to_f("); emit_expr(c, node, b);
+    buf_puts(b, "), 0, 1)");
     return;
   }
-  buf_puts(b, "((sp_Complex){(sp_float)(");
+  buf_puts(b, "sp_complex_new((sp_float)(");
   emit_complex_component(c, node, b);
-  buf_printf(b, "), 0, %d})", repr_of(c, node).as_ty == TY_FLOAT ? 1 : 0);
+  buf_printf(b, "), 0, %d)", repr_of(c, node).as_ty == TY_FLOAT ? 1 : 0);
 }
 
 /* Complex.rectangular / .polar with a Complex argument: CRuby takes each
@@ -4072,8 +4072,8 @@ static int emit_complex_real_args(Compiler *c, const int *argv, int argc, int po
       buf_printf(b, "sp_RbVal _t%d = ", tp[k]); emit_boxed(c, argv[k], b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tp[k]);
     }
-    buf_printf(b, "(sp_Complex){sp_poly_complex_real_f(_t%d), sp_poly_complex_real_f(_t%d),"
-                  " (unsigned char)((sp_poly_real_is_f(_t%d) ? SP_CPLX_RE_F : 0) | (sp_poly_real_is_f(_t%d) ? SP_CPLX_IM_F : 0))}; })",
+    buf_printf(b, "sp_complex_new(sp_poly_complex_real_f(_t%d), sp_poly_complex_real_f(_t%d),"
+                  " (sp_poly_real_is_f(_t%d) ? SP_CPLX_RE_F : 0) | (sp_poly_real_is_f(_t%d) ? SP_CPLX_IM_F : 0)); })",
                tp[0], tp[1], tp[0], tp[1]);
     return 1;
   }
@@ -4081,11 +4081,11 @@ static int emit_complex_real_args(Compiler *c, const int *argv, int argc, int po
   int ta = ++g_tmp, tb = ++g_tmp;
   buf_printf(b, "({ sp_Complex _t%d = ", ta); emit_complex_real_coerce(c, argv[0], b);
   buf_printf(b, "; sp_Complex _t%d = ", tb);
-  if (argc >= 2) emit_complex_real_coerce(c, argv[1], b); else buf_puts(b, "((sp_Complex){0, 0, 0})");
+  if (argc >= 2) emit_complex_real_coerce(c, argv[1], b); else buf_puts(b, "sp_complex_new(0, 0, 0)");
   buf_printf(b, "; sp_complex_real_chk(_t%d); sp_complex_real_chk(_t%d); ", ta, tb);
-  if (polar) buf_printf(b, "sp_complex_polar(_t%d.re, _t%d.re, _t%d.fl & SP_CPLX_RE_F); })", ta, tb, ta);
-  else buf_printf(b, "(sp_Complex){_t%d.re, _t%d.re,"
-                     " (unsigned char)((_t%d.fl & SP_CPLX_RE_F) | ((_t%d.fl & SP_CPLX_RE_F) << 1))}; })",
+  if (polar) buf_printf(b, "sp_complex_polar(sp_complex_re_f(_t%d), sp_complex_re_f(_t%d), sp_complex_re_is_f(_t%d)); })", ta, tb, ta);
+  else buf_printf(b, "sp_complex_new(sp_complex_re_f(_t%d), sp_complex_re_f(_t%d),"
+                     " (sp_complex_re_is_f(_t%d) ? SP_CPLX_RE_F : 0) | (sp_complex_re_is_f(_t%d) ? SP_CPLX_IM_F : 0)); })",
                   ta, tb, ta, tb);
   return 1;
 }
@@ -6589,7 +6589,7 @@ static int emit_nullable_numeric_convert(Compiler *c, int id, const int *argv, i
        imaginary part */
     int tf = ++g_tmp, tc = ++g_tmp;
     buf_printf(b, "({ int _t%d = 0; sp_Complex _t%d = sp_poly_complex_arg(_t%d, &_t%d, 1);"
-                  " sp_box_complex(sp_complex_convert2(_t%d, _t%d, (sp_Complex){0, 0, 0}, 0)); })",
+                  " sp_box_complex(sp_complex_convert2(_t%d, _t%d, sp_complex_new(0, 0, 0), 0)); })",
                tf, tc, tv, tf, tc, tf);
   }
   buf_puts(b, "; } _out; })");
@@ -6613,7 +6613,7 @@ static int emit_complex_bool_reject(Compiler *c, int argc, const int *argv, Buf 
   if (argc == 2) emit_boxed(c, argv[1], b);
   else buf_puts(b, "sp_box_int(0)");
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_complex_reject_bool(_t%d, _t%d, %d);"
-                " (sp_Complex){0, 0, 0}; })", ti, tr, ti, argc);
+                " sp_complex_new(0, 0, 0); })", ti, tr, ti, argc);
   return 1;
 }
 
@@ -6683,7 +6683,7 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
     buf_puts(b, "({ ");
     for (int a = 0; a < argc; a++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[a], b); buf_puts(b, "); "); }
     buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected 1..2)\");"
-                  " (sp_Complex){0, 0, 0}; })", argc);
+                  " sp_complex_new(0, 0, 0); })", argc);
     return 1;
   }
   if (recv < 0 && sp_streq(name, "Complex") && argc >= 1) {
@@ -6730,7 +6730,7 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
       buf_puts(b, "({ ");
       for (int a = 0; a < argc; a++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[a], b); buf_puts(b, "); "); }
       buf_puts(b, "sp_raise_cls(\"TypeError\", \"can't convert nil into Complex\");"
-                  " (sp_Complex){0, 0, 0}; })");
+                  " sp_complex_new(0, 0, 0); })");
       return 1;
     }
     if (!soft_convert && emit_complex_bool_reject(c, argc, argv, b)) return 1;
@@ -6800,28 +6800,28 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, "int _t%d = 0, _t%d = 0; sp_Complex _t%d = ", tfa, tfb, tca);
       if (re_poly) buf_printf(b, "sp_poly_complex_arg(_t%d, &_t%d, %d)", tre, tfa, argc < 2);
       else if (ret0 == TY_COMPLEX) buf_printf(b, "_t%d; _t%d = 1", tre, tfa);
-      else if (re_rat) buf_printf(b, "(sp_Complex){sp_rational_to_f(_t%d), 0, SP_CPLX_RE_F}", tre);
+      else if (re_rat) buf_printf(b, "sp_complex_new(sp_rational_to_f(_t%d), 0, SP_CPLX_RE_F)", tre);
       else {
         char tn[24]; snprintf(tn, sizeof tn, "_t%d", tre);
-        buf_puts(b, "(sp_Complex){(sp_float)(");
+        buf_puts(b, "sp_complex_new((sp_float)(");
         emit_coerce_text(c, argv[0], ret0, TY_FLOAT, CO_HOLD, tn, "a Complex component", b);
-        buf_printf(b, "), 0, %s}", ret0 == TY_FLOAT ? "SP_CPLX_RE_F" : "0");
+        buf_printf(b, "), 0, %s)", ret0 == TY_FLOAT ? "SP_CPLX_RE_F" : "0");
       }
       buf_printf(b, "; sp_Complex _t%d = ", tcb);
-      if (argc < 2) buf_puts(b, "(sp_Complex){0, 0, 0}");
+      if (argc < 2) buf_puts(b, "sp_complex_new(0, 0, 0)");
       else if (im_poly) buf_printf(b, "sp_poly_complex_arg(_t%d, &_t%d, 0)", tim, tfb);
       else if (imt0 == TY_COMPLEX) buf_printf(b, "_t%d; _t%d = 1", tim, tfb);
-      else if (im_rat) buf_printf(b, "(sp_Complex){sp_rational_to_f(_t%d), 0, SP_CPLX_RE_F}", tim);
+      else if (im_rat) buf_printf(b, "sp_complex_new(sp_rational_to_f(_t%d), 0, SP_CPLX_RE_F)", tim);
       else {
         char tn[24]; snprintf(tn, sizeof tn, "_t%d", tim);
-        buf_puts(b, "(sp_Complex){(sp_float)(");
+        buf_puts(b, "sp_complex_new((sp_float)(");
         emit_coerce_text(c, argv[1], imt0, TY_FLOAT, CO_HOLD, tn, "a Complex component", b);
-        buf_printf(b, "), 0, %s}", imt0 == TY_FLOAT ? "SP_CPLX_RE_F" : "0");
+        buf_printf(b, "), 0, %s)", imt0 == TY_FLOAT ? "SP_CPLX_RE_F" : "0");
       }
       buf_printf(b, "; sp_complex_convert2(_t%d, _t%d, _t%d, _t%d); })", tca, tfa, tcb, tfb);
       return 1;
     }
-    buf_puts(b, "((sp_Complex){");
+    buf_puts(b, "sp_complex_new(");
     buf_puts(b, re_rat ? "sp_rational_to_f(" : "(sp_float)(");
     if (re_rat) emit_expr(c, argv[0], b);
     else emit_complex_component(c, argv[0], b);
@@ -6830,7 +6830,7 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
     if (argc >= 2 && im_rat) emit_expr(c, argv[1], b);
     else if (argc >= 2) emit_complex_component(c, argv[1], b);
     else buf_puts(b, "0");
-    buf_printf(b, "), %d})", fl);
+    buf_printf(b, "), %d)", fl);
     return 1;
   }
   if (recv < 0 && sp_streq(name, "Rational")) {
@@ -7172,12 +7172,12 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
       if (emit_complex_real_args(c, argv, argc, 0, b)) return 1;
       int fl = (repr_of(c, argv[0]).as_ty == TY_FLOAT ? 1 : 0) |
                (argc == 2 && repr_of(c, argv[1]).as_ty == TY_FLOAT ? 2 : 0);
-      buf_puts(b, "((sp_Complex){(sp_float)(");
+      buf_puts(b, "sp_complex_new((sp_float)(");
       emit_complex_component(c, argv[0], b);
       buf_puts(b, "), (sp_float)(");
       if (argc == 2) emit_complex_component(c, argv[1], b);
       else buf_puts(b, "0");
-      buf_printf(b, "), %d})", fl);
+      buf_printf(b, "), %d)", fl);
       return 1;
     }
     TyKind crt = repr_of(c, recv).as_ty;
@@ -7195,13 +7195,13 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
           emit_expr(c, recv, b); buf_puts(b, "), "); emit_expr(c, argv[0], b); buf_puts(b, ")");
           return 1;
         }
-        buf_printf(b, "sp_complex_%s(((sp_Complex){(sp_float)(", fn); emit_expr(c, recv, b);
-        buf_printf(b, "), 0, %d}), ", crt == TY_FLOAT ? 1 : 0); emit_expr(c, argv[0], b); buf_puts(b, ")");
+        buf_printf(b, "sp_complex_%s(sp_complex_new((sp_float)(", fn); emit_expr(c, recv, b);
+        buf_printf(b, "), 0, %d), ", crt == TY_FLOAT ? 1 : 0); emit_expr(c, argv[0], b); buf_puts(b, ")");
         return 1;
       }
       if (is_eq_or_ne(name)) {
-        buf_printf(b, "(%ssp_complex_eq(((sp_Complex){(sp_float)(", name[0] == '!' ? "!" : ""); emit_expr(c, recv, b);
-        buf_puts(b, "), 0}), "); emit_expr(c, argv[0], b); buf_puts(b, "))");
+        buf_printf(b, "(%ssp_complex_eq(sp_complex_new((sp_float)(", name[0] == '!' ? "!" : ""); emit_expr(c, recv, b);
+        buf_puts(b, "), 0, 0), "); emit_expr(c, argv[0], b); buf_puts(b, "))");
         return 1;
       }
     }
@@ -7543,18 +7543,18 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
       if (crt == TY_INT && recv_may_be_sentinel(c, recv)) {
         int t = ++g_tmp;
         buf_printf(b, "({ sp_oint _t%d = (", t); emit_oint_expr(c, recv, TY_INT, b);
-        buf_printf(b, "); (sp_Complex){(sp_float)(_t%d.nil ? 0 : _t%d.v), 0, 0}; })", t, t);
+        buf_printf(b, "); sp_complex_new((sp_float)(_t%d.nil ? 0 : _t%d.v), 0, 0); })", t, t);
         return 1;
       }
       /* an Integer zero, not a Float one: nil.to_c is (0+0i), not (0.0+0i) */
       if (crt == TY_FLOAT && nullable_int_value(c, recv)) {
         int t = ++g_tmp;
         buf_printf(b, "({ sp_ofloat _t%d = (", t); emit_oint_expr(c, recv, TY_FLOAT, b);
-        buf_printf(b, "); _t%d.nil ? (sp_Complex){0, 0, 0} : (sp_Complex){_t%d.v, 0, 1}; })", t, t);
+        buf_printf(b, "); _t%d.nil ? sp_complex_new(0, 0, 0) : sp_complex_new(_t%d.v, 0, 1); })", t, t);
         return 1;
       }
-      buf_puts(b, "((sp_Complex){(sp_float)("); emit_expr(c, recv, b);
-      buf_printf(b, "), 0, %d})", crt == TY_FLOAT ? 1 : 0); return 1;
+      buf_puts(b, "sp_complex_new((sp_float)("); emit_expr(c, recv, b);
+      buf_printf(b, "), 0, %d)", crt == TY_FLOAT ? 1 : 0); return 1;
     }
     /* Float#numerator / #denominator: a non-finite Float has no rational form,
        so answer the value itself and 1 rather than raising (#3011). */

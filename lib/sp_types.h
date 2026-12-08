@@ -222,6 +222,13 @@ typedef struct{sp_int cls_id;const char *name;}sp_Class;
 typedef struct{sp_float re;sp_float im;unsigned char fl;}sp_Complex;
 #define SP_CPLX_RE_F 1
 #define SP_CPLX_IM_F 2
+/* Build a Complex and read its parts through these: the parts' storage
+   belongs to the Complex arithmetic in lib/sp_format.c. */
+static inline sp_Complex sp_complex_new(sp_float re, sp_float im, unsigned fl) { sp_Complex c; c.re = re; c.im = im; c.fl = (unsigned char)fl; return c; }
+static inline sp_float sp_complex_re_f(sp_Complex c) { return c.re; }
+static inline sp_float sp_complex_im_f(sp_Complex c) { return c.im; }
+static inline int sp_complex_re_is_f(sp_Complex c) { return (c.fl & SP_CPLX_RE_F) != 0; }
+static inline int sp_complex_im_is_f(sp_Complex c) { return (c.fl & SP_CPLX_IM_F) != 0; }
 typedef struct{sp_int num;sp_int den;}sp_Rational;
 typedef struct{const char *name;}sp_Encoding;
 

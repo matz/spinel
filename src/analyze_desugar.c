@@ -39678,6 +39678,21 @@ int desugar_builtin_reopen_methods(Compiler *c) {
                                           "Rational and Complex with different parameters");
         continue;
       }
+      /* the readers of Object's method (root_guard_admits) answer for a value of its guard classes alone: the
+         method's def lists them, comma-separated */
+      { int md = prev >= 0 ? mv[prev].def : d;
+        const char *had = nt_str(nt, md, "mo_guard");
+        if (!had) nt_node_set_str(nt, md, "mo_guard", g);
+        else {
+          char *joined = sp_xmalloc(strlen(had) + strlen(g) + 2);
+          sprintf(joined, "%s,%s", had, g);
+          /* (a class listed already, by the whole entry: Date is not DateTime) */
+          char *hay = sp_xmalloc(strlen(had) + 3), *pin = sp_xmalloc(strlen(g) + 3);
+          sprintf(hay, ",%s,", had); sprintf(pin, ",%s,", g);
+          if (!strstr(hay, pin)) nt_node_set_str(nt, md, "mo_guard", joined);
+          free(hay); free(pin);
+          free(joined);
+        } }
       int body = nt_ref(nt, d, "body");
       int st = body;
       if (st >= 0 && nt_kind(nt, st) != NK_StatementsNode) {

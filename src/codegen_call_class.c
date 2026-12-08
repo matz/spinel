@@ -232,9 +232,11 @@ int respond_to_runtime_reaches(Compiler *c, int id, TyKind rt) {
 
 /* One name of a root reopening for class k: into pub or priv when k's chain
    does not answer it, by the visibility the first root that holds it gives. */
-static void object_reopen_responds_name(Compiler *c, int k, const char *nm, Buf *pub, Buf *priv) {
+static void object_reopen_responds_name(Compiler *c, int k, const char *nm, const char *bcls, Buf *pub, Buf *priv) {
   if (k >= 0 && (call_answers(c, -1, k, nm, 0, NULL) || cplan_undefined(c, k, 0, nm))) return;
-  int vis = root_reopen_method_vis(c, -1, k, nm);
+  /* (with bcls, the list of a guard class's value: the guarded names it is one of the receivers of) */
+  if (bcls && !root_guard_marked(c, nm)) return;
+  int vis = root_reopen_method_vis(c, -1, k, nm, bcls);
   if (vis < 0 || name_is_synth_method(c, nm) || is_initialize_family(nm)) return;
   Buf *b = vis == SP_VIS_PUBLIC ? pub : priv;
   buf_puts(b, "\""); emit_c_escaped(b, nm); buf_puts(b, "\", ");
@@ -246,16 +248,16 @@ static void object_reopen_responds_name(Compiler *c, int k, const char *nm, Buf 
    gives; k -1 for a value of no program class. Each name once (the first
    root that holds it asks the lookup, which answers by that root's).
    Readers and writers (attr_*) count as methods. */
-typedef struct { Compiler *c; int k; Buf *pub, *priv; ReflNames *seen; } ObjReopen;
+typedef struct { Compiler *c; int k; const char *bcls; Buf *pub, *priv; ReflNames *seen; } ObjReopen;
 static void object_reopen_name(void *ud, const char *name) {
   const ObjReopen *o = ud;
-  if (refl_note(o->seen, name, 0)) object_reopen_responds_name(o->c, o->k, name, o->pub, o->priv);
+  if (refl_note(o->seen, name, 0)) object_reopen_responds_name(o->c, o->k, name, o->bcls, o->pub, o->priv);
 }
-static void emit_object_reopen_responds(Compiler *c, int k, Buf *pub, Buf *priv) {
+static void emit_object_reopen_responds(Compiler *c, int k, const char *bcls, Buf *pub, Buf *priv) {
   static const int roots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, -1 };
   ReflNames seen;
   memset(&seen, 0, sizeof seen);
-  ObjReopen o = { c, k, pub, priv, &seen };
+  ObjReopen o = { c, k, bcls, pub, priv, &seen };
   for (int u = 0; roots[u] >= 0; u++) {
     int r = comp_core_class(c, roots[u]);
     if (r >= 0 && r != k) cplan_own_names(c, r, object_reopen_name, &o);
@@ -274,7 +276,7 @@ static void rtr_name(void *ud, const char *name) {
   emit_responds_name(r->c, r->k, name, r->pb, r->vb);
 }
 static void rtr_lists_build(Compiler *c, int k, Buf *pb, Buf *vb) {
-  if (k < 0) { emit_object_reopen_responds(c, -1, pb, vb); return; }
+  if (k < 0) { emit_object_reopen_responds(c, -1, NULL, pb, vb); return; }
   RtrNames rn = { c, k, pb, vb };
   cplan_chain_names(c, k, rtr_name, &rn);
   /* (an initialize the class made public, `public :initialize`, the plan's answer: the other names of the
@@ -289,7 +291,7 @@ static void rtr_lists_build(Compiler *c, int k, Buf *pb, Buf *vb) {
     }
   /* and the methods of a program's Object reopening the chain does not
      reach (the class table keeps Object apart), by Object's visibility */
-  emit_object_reopen_responds(c, k, pb, vb);
+  emit_object_reopen_responds(c, k, NULL, pb, vb);
 }
 /* Class k's lists (the plan keeps them from one emission to the next: the dynamic send's default-arm probes emit a
    respond_to? over and over, 39 emissions on an application, a billion chain lookups between them). An empty list is
@@ -494,6 +496,23 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
     }
   }
   buf_printf(b, " } _r%d; }) || ", tv);
+  /* a value of a guard class (Rational, Date, ...) answers the names its reopenings gave Object, which the
+     default arm leaves out (root_guard_admits): tested by the value's class name */
+  {
+    static const char *const G[] = { "Regexp", "Proc", "Date", "DateTime", "Rational", "Complex", NULL };
+    for (int g = 0; G[g]; g++) {
+      Buf gp, gv;
+      memset(&gp, 0, sizeof gp); memset(&gv, 0, sizeof gv);
+      emit_object_reopen_responds(c, -1, G[g], &gp, &gv);
+      if (gp.len || gv.len) {
+        buf_printf(b, "(sp_str_in_list(sp_poly_class_name(_t%d), (const char *const[]){\"%s\", NULL}) && (", tv, G[g]);
+        if (gp.len) buf_printf(b, "sp_str_in_list(_n%d, (const char *const[]){%sNULL}) || ", tv, gp.p);
+        if (gv.len) buf_printf(b, "(_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL})) || ", tv, tv, gv.p);
+        buf_puts(b, "0)) || ");
+      }
+      free(gp.p); free(gv.p);
+    }
+  }
   /* to include_all, Object's private methods (exit, puts) too, but not on
      a BasicObject one, one whose class undefines the name, or a class value
      (whose singleton may undefine it); a name an Object reopening defines
@@ -1548,6 +1567,16 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
             else if (vis == SP_VIS_PUBLIC) buf_puts(b, "1");
             else if (ia_once) buf_printf(b, "_ia%d", tv);
             else buf_puts(b, argc >= 2 && iak == NK_TrueNode ? "1" : "0");
+            /* (a guard class's method is its values': asked of the value's class name, as every reader asks the mark) */
+            if (vis >= 0) {
+              int oc = comp_core_class(c, CORE_OBJECT);
+              if (oc >= 0 && call_target(c, -1, oc, qm, CT_OWN, NULL) >= 0 && !root_guard_admits(c, oc, qm, "Object")) {
+                static const char *const G[] = { "Regexp", "Proc", "Date", "DateTime", "Rational", "Complex", NULL };
+                buf_printf(b, " && sp_str_in_list(sp_poly_class_name(_t%d), (const char *const[]){", tv);
+                for (int g = 0; G[g]; g++) if (root_guard_admits(c, oc, qm, G[g])) buf_printf(b, "\"%s\", ", G[g]);
+                buf_puts(b, "NULL})");
+              }
+            }
             for (int i = 0; i < nown && !own_full; i++) buf_printf(b, " && _k%d != %d", tv, own[i]);
             buf_puts(b, ")");
             first = 0;

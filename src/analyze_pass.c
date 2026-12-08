@@ -17964,6 +17964,11 @@ static int widen_stream_writer_params(Compiler *c) {
 static int bare_new_bind_params(Compiler *c, int id, Scope *s) {
   const NodeTable *nt = c->nt;
   int changed = 0, cls = s->class_id;
+  /* ...or to the class's own `new` the call reaches (cplan_user_new: a
+     version entry's arm reaches its version), which codegen calls there
+     (emit_call_class_method_arms) and whose value the call answers */
+  int un = cplan_user_new(c, id, cls);
+  if (un >= 0 && &c->scopes[un] != s && !c->scopes[un].yields) return bind_call_params(c, id, un);
   int si = cplan_hook_target(c, id, cls, "initialize", NULL), sl = cplan_hook_target(c, -1, cls, "initialize", NULL);
   int initmi = si >= 0 && si != sl ? si : sl;
   if (initmi >= 0) changed |= bind_call_params(c, id, initmi);

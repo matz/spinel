@@ -156,6 +156,12 @@ a `malloc`. `IO::Buffer.map` raises `SystemCallError`, and `Socket.new`
 has sockets and `termios`, the SDK's calls run, on the SDK's terms: an
 ESP-IDF board calls `esp_netif_init()` before a program makes a `Socket`.
 
+A board has no `/dev/urandom` either, so `SecureRandom` and
+`Random.urandom` raise `RuntimeError`, and `Random.new_seed` falls back to
+the clock. Where the C library's `getentropy` reads a real entropy source,
+such as the board's hardware RNG, `-DSP_HAVE_GETENTROPY` on the runtime
+sources makes them read it.
+
 ## Calls the C library leaves to the board
 
 newlib declares calls whose definition it leaves to the board, such as

@@ -6784,7 +6784,15 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
         if (not_hash)
           buf_printf(b, "({ (void)(%s); sp_raise_cls(\"TypeError\", \"deconstruct_keys must return Hash\"); (%s)0; })",
                      dkc.p, c_type_name(drt));
-        else if (repr_of_ret(c, &c->scopes[dm]).as_ty == TY_POLY && drt != TY_POLY) emit_unbox_text(c, drt, dkc.p, b);
+        else if (repr_of_ret(c, &c->scopes[dm]).as_ty == TY_POLY && drt != TY_POLY) {
+          /* (a boxed answer, an Integer under promote among them, that is
+             no Hash unboxes to none: the same TypeError) */
+          int bt = ++g_tmp, ht = ++g_tmp;
+          buf_printf(b, "({ sp_RbVal _t%d = %s; %s _t%d = ", bt, dkc.p, c_type_name(drt), ht);
+          char bn[16]; snprintf(bn, sizeof bn, "_t%d", bt);
+          emit_unbox_text(c, drt, bn, b);
+          buf_printf(b, "; if (!_t%d) sp_raise_cls(\"TypeError\", \"deconstruct_keys must return Hash\"); _t%d; })", ht, ht);
+        }
         else buf_puts(b, dkc.p);
         free(dkc.p);
         emit_obj_deconstruct_close(c, pt, rrt, b);

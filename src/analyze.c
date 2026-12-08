@@ -49114,8 +49114,26 @@ static int def_misses_class_value(Compiler *c, int d) {
 }
 /* (analyze_internal.h) */
 int an_defines_for_class_value(Compiler *c, const char *name) {
-  NT_FOREACH_KIND(c->nt, NK_DefNode, d)
-    if (nt_str(c->nt, d, "name") && sp_streq(nt_str(c->nt, d, "name"), name) && !def_misses_class_value(c, d)) return 1;
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), name) && !def_misses_class_value(c, d)) return 1;
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) {
+    int nn = 0; const int *ns = nt_arr(nt, u, "names", &nn);
+    for (int i = 0; i < nn; i++) {
+      const char *un = nt_kind(nt, ns[i]) == NK_SymbolNode ? nt_str(nt, ns[i], "value") : NULL;
+      if (!un || sp_streq(un, name)) return 1;
+    }
+  }
+  for (int id = an_calls_named_first(c, "undef_method"); id >= 0; id = an_calls_named_next(id)) {
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    if (!ac) return 1;
+    for (int i = 0; i < ac; i++) {
+      NodeKind ak = nt_kind(nt, av[i]);
+      const char *un = ak == NK_SymbolNode ? nt_str(nt, av[i], "value") :
+                       ak == NK_StringNode ? (nt_str(nt, av[i], "unescaped") ? nt_str(nt, av[i], "unescaped") : nt_str(nt, av[i], "content")) : NULL;
+      if (!un || sp_streq(un, name)) return 1;
+    }
+  }
   return 0;
 }
 static void ivr_cmethod_access(Compiler *c, int id, const char *nm) {

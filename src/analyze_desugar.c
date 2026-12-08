@@ -9096,6 +9096,8 @@ typedef struct {
   int n_const_set, cap_const_set;
   int *opaque_mix_calls;    /* include/prepend/extend with non-const or aliased arg */
   int n_opaque_mix, cap_opaque_mix;
+  ANameIndex const_set_names;
+  int has_dyn_const_set;
 } EngineAbsIx;
 
 static void engine_abs_ix_free(EngineAbsIx *ix) {
@@ -9105,9 +9107,21 @@ static void engine_abs_ix_free(EngineAbsIx *ix) {
   ani_free(&ix->class_defs);
   ani_free(&ix->defs);
   ani_free(&ix->attr_writers);
+  ani_free(&ix->const_set_names);
   free(ix->const_set_calls);
   free(ix->opaque_mix_calls);
   memset(ix, 0, sizeof *ix);
+}
+
+static int engine_const_may_alias(NodeTable *nt, const char *name, const EngineAbsIx *ix) {
+  if (!name || ix->has_dyn_const_set) return 1;
+  int ci = ani_first(&ix->const_set_names, name);
+  if (ci < ix->const_set_names.n && sp_streq(ix->const_set_names.e[ci].name, name)) return 1;
+  for (int wi = ani_first(&ix->written_leaf, name);
+       wi < ix->written_leaf.n && sp_streq(ix->written_leaf.e[wi].name, name); wi++) {
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, ix->written_leaf.e[wi].v))) return 1;
+  }
+  return 0;
 }
 
 static void engine_abs_ix_add_opaque_mix(EngineAbsIx *ix, int id) {
@@ -9152,8 +9166,6 @@ static void engine_abs_ix_ensure(Compiler *c, EngineAbsIx *ix) {
       if (nm) ani_add(&ix->defs, nm, id);
     }
   }
-  ANameIndex cs_names = {0};
-  int has_dyn_const_set = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *cn = nt_str(nt, id, "name");
     int via = 0;
@@ -9182,8 +9194,8 @@ static void engine_abs_ix_ensure(Compiler *c, EngineAbsIx *ix) {
       ix->const_set_calls[ix->n_const_set++] = id;
       int ac = 0; const int *av = nt_call_args(nt, id, &ac);
       const char *csn = ac > via ? vis_arg_name(nt, av[via]) : NULL;
-      if (csn) ani_add(&cs_names, csn, id);
-      else has_dyn_const_set = 1;
+      if (csn) ani_add(&ix->const_set_names, csn, id);
+      else ix->has_dyn_const_set = 1;
     }
   }
   for (int i = 0; i < g_sce_npend; i++)
@@ -9191,26 +9203,14 @@ static void engine_abs_ix_ensure(Compiler *c, EngineAbsIx *ix) {
   ani_sort(&ix->written);
   ani_sort(&ix->written_leaf);
   ani_sort(&ix->mix_calls);
-  ani_sort(&cs_names);
+  ani_sort(&ix->const_set_names);
   /* A mixin call passing a constant that is written by a value assignment
      (`M = Outer::Inner; Target.include(M)`) or `const_set` may alias any
      module; record it as opaque so `engine_def_mixed_in_only` stays sound. */
   for (int i = 0; i < ix->mix_calls.n; i++) {
-    const char *mn = ix->mix_calls.e[i].name;
-    int alias = has_dyn_const_set;
-    if (!alias) {
-      int ci = ani_first(&cs_names, mn);
-      if (ci < cs_names.n && sp_streq(cs_names.e[ci].name, mn)) alias = 1;
-    }
-    if (!alias) {
-      for (int wi = ani_first(&ix->written_leaf, mn);
-           wi < ix->written_leaf.n && sp_streq(ix->written_leaf.e[wi].name, mn); wi++) {
-        if (!nt_is_class_or_mod_kind(nt_kind(nt, ix->written_leaf.e[wi].v))) { alias = 1; break; }
-      }
-    }
-    if (alias) engine_abs_ix_add_opaque_mix(ix, ix->mix_calls.e[i].v);
+    if (engine_const_may_alias(nt, ix->mix_calls.e[i].name, ix))
+      engine_abs_ix_add_opaque_mix(ix, ix->mix_calls.e[i].v);
   }
-  ani_free(&cs_names);
   for (int i = 0; i < ix->class_defs.n; i++) ix->class_defs.e[i].ord = ix->class_defs.e[i].v;
   ani_sort(&ix->class_defs);
   ani_sort(&ix->defs);
@@ -9491,19 +9491,26 @@ static int engine_source_lib_defines(Compiler *c, const char *h, const char *x, 
   return first >= 0 && !(in >= 0 && nt_within(par, in, first)) && elab_order(c, first, in) == PROG_BEFORE;
 }
 
-/* Is definition `id` in a module that only `in` mixes in anywhere (the
-   guarded `Fiber.prepend(Fiber::Annotation)` of the module defined above
-   it)? Such a method reaches no class unless `in` runs. */
-static int engine_def_mixed_in_only(NodeTable *nt, int id, int in, const EngineAbsIx *ix) {
+/* Is definition `id` owned by a module (distinct from queried receiver `cls`)
+   that only `in` mixes in anywhere (the guarded `Fiber.prepend(Fiber::Annotation)`
+   of the module defined above it)? Such a method reaches no class unless `in` runs. */
+static int engine_def_mixed_in_only(NodeTable *nt, int id, int in, const char *cls, const EngineAbsIx *ix) {
   if (id < 0 || id >= nt->count) return 0;
+  /* Stop at the innermost enclosing class/module/singleton frame that owns `id`:
+     a def inside `module Mix; class ::Object; def m; end; end` is owned by
+     Object, not Mix. A block strictly below the frame (e.g. class_eval) may
+     bind another receiver, so leave it unexempted too. */
+  int md = engine_inner_body(nt, id);
+  if (md < 0 || !class_def_is_module(nt, md)) return 0;
+  int md_body = engine_frame_body(nt, md);
   const int *par = nt_parents(nt);
-  /* Pick the innermost enclosing module, which is the module that owns `id`. */
-  int md = -1;
-  for (int p = id; p >= 0; p = par[p])
-    if (class_def_is_module(nt, p)) { md = p; break; }
-  if (md < 0) return 0;
+  for (int p = par[id]; p >= 0 && p != md && p != md_body; p = par[p])
+    if (nt_kind(nt, p) == NK_BlockNode) return 0;
   const char *leaf = class_def_name(nt, md);
   if (!leaf) return 0;
+  /* A query on the defining module itself (or a constant that may alias it)
+     already owns the method without any mixin. */
+  if (!cls || sp_streq(cls, leaf) || engine_const_may_alias(nt, cls, ix)) return 0;
   for (int i = 0; i < ix->n_opaque_mix; i++) {
     int k = ix->opaque_mix_calls[i];
     const char *cn = nt_kind(nt, k) == NK_CallNode ? call_sent_name(nt, k, NULL) : NULL;
@@ -9718,11 +9725,11 @@ static int engine_method_own_absent(Compiler *c, const char *cls, const char *m,
   return me_leaf_defined(nt, cls) ? 1 : -1;
 }
 
-static int engine_any_outside_def(Compiler *c, const ANameIndex *defs, const char *key, const char *m, int in, int *once, const EngineAbsIx *ix) {
+static int engine_any_outside_def(Compiler *c, const ANameIndex *defs, const char *key, const char *cls, const char *m, int in, int *once, const EngineAbsIx *ix) {
   NodeTable *nt = (NodeTable *)c->nt;
   for (int i = ani_first(defs, key); i < defs->n && sp_streq(defs->e[i].name, key); i++) {
     int id = defs->e[i].v;
-    if (me_stmt_defines(nt, id, m) && !engine_inside(nt, in, id, 0) && !engine_def_mixed_in_only(nt, id, in, ix) &&
+    if (me_stmt_defines(nt, id, m) && !engine_inside(nt, in, id, 0) && !engine_def_mixed_in_only(nt, id, in, cls, ix) &&
         !me_runs_after(c, id, in, once)) return 1;
   }
   return 0;
@@ -9781,14 +9788,14 @@ static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
     /* (a def elsewhere could reach the class through a mixin; not asked of the own bodies alone) */
     int once = -1;
     if (a > 0 && !own) {
-      if (engine_any_outside_def(c, &ix->defs, m, m, in, &once, ix)) return -1;
+      if (engine_any_outside_def(c, &ix->defs, m, cls, m, in, &once, ix)) return -1;
       size_t ml = strlen(m);
       if (ml >= 1 && m[ml - 1] == '=') {
         char base_buf[256];
         char *base = ml <= sizeof base_buf ? base_buf : sp_xmalloc(ml);
         memcpy(base, m, ml - 1);
         base[ml - 1] = '\0';
-        int hit = engine_any_outside_def(c, &ix->attr_writers, base, m, in, &once, ix);
+        int hit = engine_any_outside_def(c, &ix->attr_writers, base, cls, m, in, &once, ix);
         if (base != base_buf) free(base);
         if (hit) return -1;
       }

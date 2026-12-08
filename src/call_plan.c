@@ -15504,6 +15504,30 @@ static int cplan_define_method_early(Compiler *c, int host, int dm, int own) {
           an_calls_named_first(c, ds->name) >= 0);
 }
 
+/* The same for a define_singleton_method in a def's body that walk_scope registers from the start on a class's
+   singleton side (the record holds the call as no version: a module's method an extend copies onto the class, `def
+   memo; define_singleton_method(:memo) { .. }; end`): right only for a class method the class does not answer yet.
+   Another class method of the name a def makes, on its chain or a subclass's (the extend's copy of the very method
+   the call is in, which the early one would replace before it ever runs), or a method every object has is answered
+   otherwise in CRuby until the body runs. */
+static int cplan_define_singleton_method_early(Compiler *c, int dm) {
+  if (dm <= 0 || dm >= c->nscopes) return 0;
+  const Scope *ds = &c->scopes[dm];
+  if (!ds->name || ds->class_id < 0 || !ds->is_cmethod || is_object_method_name(ds->name)) return 1;
+  for (int t = an_scopes_named_first(c, ds->name); t >= 0; t = an_scopes_named_next(c, ds->name, t)) {
+    const Scope *ts = &c->scopes[t];
+    /* (a method a def makes: another definer's registration, or this one's on another class, is no method the
+       class answers before its own run) */
+    if (t == dm || !ts->is_cmethod || ts->class_id < 0 || ts->def_node < 0 || nt_kind(c->nt, ts->def_node) != NK_DefNode)
+      continue;
+    for (int k = ds->class_id, h = 0; k >= 0 && k < c->nclasses && h < 64; k = c->classes[k].parent, h++)
+      if (ts->class_id == k) return 1;
+    for (int k = ts->class_id, h = 0; k >= 0 && k < c->nclasses && h < 64; k = c->classes[k].parent, h++)
+      if (k == ds->class_id) return 1;
+  }
+  return 0;
+}
+
 /* May a written call of `name` (an_written_call) reach an instance of class k (an_call_may_reach_instance)? A
    singleton method of an object of class k that a define_method's block makes is reached only by a call on that
    object. */
@@ -15649,6 +15673,13 @@ static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t
     snprintf(buf, cap, "Module#define_method in a method body that replaces an attr_* method is not supported where "
              "the class has a subclass: a call on the subclass would keep the accessor after that body runs (see "
              "docs/limitations.md)");
+    return buf;
+  }
+  if (dsm && lit && host < 0 && hs->def_node >= 0 && nt_kind(nt, hs->def_node) == NK_DefNode &&
+      cplan_define_singleton_method_early(c, elab_def_scope_of(c, id))) {
+    snprintf(buf, cap, "Module#define_singleton_method in a method body is supported only for a method the class does "
+             "not answer yet, where the load record does not order it against the calls: it is defined from the start, "
+             "not when that method runs (see docs/limitations.md)");
     return buf;
   }
   if (!dm || host >= 0 || hs->def_node < 0 || nt_kind(nt, hs->def_node) != NK_DefNode) return NULL;

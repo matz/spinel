@@ -1512,6 +1512,8 @@ typedef struct {
                         builds a table of rows */
   int *oa_walked_node; TyKind *oa_walked_kind; int oa_walked_n; /* the tables that
                         oa_stamp_walked_tables stamped last round, and their kinds */
+  int *arr_want_ptr_ids, arr_want_ptr_n, arr_want_ptr_cap; /* nodes stamped with a ty_is_ptr_array arr_want */
+  struct { int *read_slot, *call_ret; char *claimed; unsigned char *flags; int cap; } oa_buf;
   TyKind *lw_joined; /* [node_cap] for a local write: the type its value had when
                         the slot was last joined with it (infer_write_types,
                         rejoin_local_writes). A write whose value reads
@@ -3479,7 +3481,14 @@ static inline TyKind comp_set_hash_want(Compiler *c, int id, TyKind v) {
   return v;
 }
 static inline TyKind comp_set_arr_want(Compiler *c, int id, TyKind v) {
-  if (c->arr_want[id] != v) { ((TyKind *)c->arr_want)[id] = v; comp_touch_node(c, id); }
+  if (c->arr_want[id] != v) {
+    ((TyKind *)c->arr_want)[id] = v;
+    if (ty_is_ptr_array(v)) {
+      SP_VEC_ENSURE(c->arr_want_ptr_ids, c->arr_want_ptr_cap, c->arr_want_ptr_n + 1, 32);
+      c->arr_want_ptr_ids[c->arr_want_ptr_n++] = id;
+    }
+    comp_touch_node(c, id);
+  }
   return v;
 }
 static inline TyKind comp_set_poly_builtin_ty(Compiler *c, int id, TyKind v) {

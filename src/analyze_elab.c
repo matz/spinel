@@ -367,7 +367,7 @@ static LoadRecord *lr_get(Compiler *c) {
 
 /* reg: the scope walk registers each statement as the record reaches it
    (elab_program); otherwise the record alone is rebuilt (elab_fresh) */
-typedef struct ElabWalk { Compiler *c; LoadRecord *r; unsigned char *entered; int region, rank, reg, share; } ElabWalk;
+typedef struct ElabWalk { Compiler *c; LoadRecord *r; unsigned char *entered; int region, rank, reg, share, cut; } ElabWalk;   /* cut: the file being walked may end at a raise a rescue around a require takes (1), and may have by here (2): elab_file */
 
 /* The map covers nodes [0, n): the ones made since join unplaced */
 static void lr_fit(LoadRecord *r, int n) {
@@ -1019,12 +1019,16 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site) {
   }
   ElabPos at = { .e = -1, .file = f, .top = -1, .frame = -1, .rep = -1, .list = -1, .kind = EP_NEW }, rp = at;
   at.list = st;   /* the top-level statements are the elements of the root's list */
-  int cut = f < w->r->nsite_load && w->r->site_cut[f];
+  /* (a require that is a statement of a rescued begin's body: ElabPos.rescued. A file such a file requires ends with
+     it at a raise, and may not be reached past the raise) */
+  int out = w->cut, cut = out || (f < w->r->nsite_load && w->r->site_cut[f]) || (site && site->rescued);
   if (site) {
     unsigned char smay = site->may || site->skip || site->unsure;
     at.may = rp.may = at.fmay = rp.fmay = smay;
     at.partial = rp.partial = at.fpartial = rp.fpartial = site->partial;
   }
+  if (out == 2) at.may = rp.may = at.partial = rp.partial = 1;
+  w->cut = cut ? 1 + (out == 2) : 0;
   int e = lr_add(w, root, &rp);
   w->r->st[e].last = e;
   w->r->st[e].rank = w->region == 0 ? (w->share ? w->rank : w->rank++) : -1;
@@ -1046,6 +1050,8 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site) {
     if (v < 0) continue;
     if (nt_kind(nt, v) != NK_PreExecutionNode) {
       int seen = w->r->at[v] != -2;   /* a statement two lists share joins once */
+      /* (one that may raise has its own lists marked, prog_rescue_mark) */
+      at.rescued = cut && nt_int(nt, v, "rescue_sure", 0) == PROG_RS_STARTS + 1;
       /* (a top-level `K.include(M)` the record takes: M's hook fires after
          it, as after a body's own include, spliced next in the list) */
       if (w->reg) { walk_scope_stmt(c, v, k, sc, at); if (!seen && st >= 0) elab_fire_after(c, st, k); }
@@ -1066,7 +1072,9 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site) {
       }
       elab_file(w, t, site);
     }
+    if (cut) w->cut = 2;
   }
+  w->cut = out;
 }
 
 /* Is a node under parent p one that runs later than p's statement: under

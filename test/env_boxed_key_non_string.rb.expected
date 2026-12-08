@@ -1,0 +1,34 @@
+key? :SP_ENV_BOXED_KEY: TypeError: no implicit conversion of Symbol into String
+key? 1: TypeError: no implicit conversion of Integer into String
+key? nil: TypeError: no implicit conversion of nil into String
+has_key? :SP_ENV_BOXED_KEY: TypeError: no implicit conversion of Symbol into String
+has_key? 1: TypeError: no implicit conversion of Integer into String
+has_key? nil: TypeError: no implicit conversion of nil into String
+include? :SP_ENV_BOXED_KEY: TypeError: no implicit conversion of Symbol into String
+include? 1: TypeError: no implicit conversion of Integer into String
+include? nil: TypeError: no implicit conversion of nil into String
+member? :SP_ENV_BOXED_KEY: TypeError: no implicit conversion of Symbol into String
+member? 1: TypeError: no implicit conversion of Integer into String
+member? nil: TypeError: no implicit conversion of nil into String
+[] :SP_ENV_BOXED_KEY: TypeError: no implicit conversion of Symbol into String
+[] 1: TypeError: no implicit conversion of Integer into String
+[] nil: TypeError: no implicit conversion of nil into String
+fetch :SP_ENV_BOXED_KEY: TypeError: no implicit conversion of Symbol into String
+fetch 1: TypeError: no implicit conversion of Integer into String
+fetch nil: TypeError: no implicit conversion of nil into String
+delete :SP_ENV_BOXED_KEY: TypeError: no implicit conversion of Symbol into String
+delete 1: TypeError: no implicit conversion of Integer into String
+delete nil: TypeError: no implicit conversion of nil into String
+assoc :SP_ENV_BOXED_KEY: TypeError: no implicit conversion of Symbol into String
+assoc 1: TypeError: no implicit conversion of Integer into String
+assoc nil: TypeError: no implicit conversion of nil into String
+key :SP_ENV_BOXED_KEY: TypeError: no implicit conversion of Symbol into String
+key 1: TypeError: no implicit conversion of Integer into String
+key nil: TypeError: no implicit conversion of nil into String
+TypeError
+TypeError
+TypeError
+TypeError
+true
+"v"
+["SP_ENV_BOXED_KEY", "v"]

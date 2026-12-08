@@ -31,7 +31,7 @@ t("bs-K")      { Regexp.new("a\\Kb") =~ "ab" }
 t("bs-K-look") { Regexp.new("(?=a\\K)") =~ "ab" }
 t("prop-p")    { Regexp.new("\\p{Alpha}") =~ "a" }
 t("prop-P")    { Regexp.new("\\P{Alpha}") =~ "1" }
-t("prop-unknown") { Regexp.new("\\p{Hiragana}") =~ "a" }
+t("prop-unknown") { Regexp.new("\\p{Klingon}") =~ "a" }
 
 # a bare `\g` is the letter in CRuby too, and stays one; so is a bare `\p`
 # and the unbraced `\pL`

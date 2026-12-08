@@ -1,0 +1,40 @@
+Person.PresenceValidator -> presence
+Person.PresenceValidator defined true
+Person.Inner raises uninitialized constant Person::Inner
+Person.Inner defined false
+Person.Missing raises uninitialized constant Person::Missing
+Person.Missing defined false
+Person.Y raises uninitialized constant Person::Y
+Person.Y defined false
+Late.PresenceValidator -> presence
+Late.PresenceValidator defined true
+Late.Inner raises uninitialized constant Late::Inner
+Late.Inner defined false
+Late.Missing raises uninitialized constant Late::Missing
+Late.Missing defined false
+Late.Y raises uninitialized constant Late::Y
+Late.Y defined false
+Own.PresenceValidator raises uninitialized constant Own::PresenceValidator
+Own.PresenceValidator defined false
+Own.Inner -> inner
+Own.Inner defined true
+Own.Missing raises uninitialized constant Own::Missing
+Own.Missing defined false
+Own.Y raises uninitialized constant Own::Y
+Own.Y defined false
+Child.PresenceValidator -> presence
+Child.PresenceValidator defined true
+Child.Inner raises uninitialized constant Child::Inner
+Child.Inner defined false
+Child.Missing raises uninitialized constant Child::Missing
+Child.Missing defined false
+Child.Y raises uninitialized constant Child::Y
+Child.Y defined false
+Plain.PresenceValidator raises uninitialized constant Plain::PresenceValidator
+Plain.PresenceValidator defined false
+Plain.Inner -> inner
+Plain.Inner defined true
+Plain.Missing raises uninitialized constant Plain::Missing
+Plain.Missing defined false
+Plain.Y -> 1
+Plain.Y defined true

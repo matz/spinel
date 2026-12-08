@@ -326,13 +326,17 @@ typedef struct mrb_regexp_pattern {
 
 /* Regexp flags */
 #define RE_FLAG_IGNORECASE    1
-#define RE_FLAG_MULTILINE     2  /* ^ and $ match at \n boundaries */
-#define RE_FLAG_DOTALL        4  /* . matches \n (Ruby's /m for dot behavior) */
-#define RE_FLAG_EXTENDED      8  /* ignore whitespace and #comments in pattern */
-#define RE_FLAG_FIXEDENCODING 16  /* Ruby Regexp::FIXEDENCODING (//u, //e, //s, or non-ASCII source) */
-#define RE_FLAG_NOENCODING    32  /* Ruby Regexp::NOENCODING (//n) */
-#define RE_FLAG_ENC_EUCJP     64  /* internal: //e (EUC-JP) */
-#define RE_FLAG_ENC_SJIS      128 /* internal: //s (Windows-31J) */
+#define RE_FLAG_MULTILINE     2   /* ^ and $ match at \n boundaries */
+#define RE_FLAG_DOTALL        4   /* . matches \n (Ruby's /m for dot behavior) */
+#define RE_FLAG_EXTENDED      8   /* ignore whitespace and #comments in pattern */
+#define RE_FLAG_FIXEDENCODING 16  /* Regexp::FIXEDENCODING: //u, a character
+                                     past ASCII, or a BINARY pattern */
+#define RE_FLAG_NOENCODING    32  /* Regexp::NOENCODING: //n */
+#define RE_FLAG_ENC_EUCJP     64  /* internal (spinel): //e (EUC-JP) */
+#define RE_FLAG_ENC_SJIS      128 /* internal (spinel): //s (Windows-31J) */
+#define RE_FLAG_ENC_BINARY    256 /* internal: BINARY with no //n of its own, as
+                                     a BINARY String's pattern or a union over
+                                     a BINARY operand */
 
 /* Note: Ruby's /m flag means BOTH multiline anchors AND dotall.
    Ruby's /i flag is ignorecase.  Ruby's /x flag is extended. */

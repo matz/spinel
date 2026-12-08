@@ -1,0 +1,9 @@
+195
+195
+[ArgumentError, "invalid byte sequence in UTF-8"]
+[ArgumentError, "invalid byte sequence in UTF-8"]
+[ArgumentError, "invalid byte sequence in UTF-8"]
+233
+97
+[ArgumentError, "empty string"]
+255

@@ -36,6 +36,12 @@
 #ifndef SP_FIBER_STACK_CACHE_MAX
 #define SP_FIBER_STACK_CACHE_MAX 1
 #endif
+#ifndef SP_POOL_DEFAULT_MAX
+#define SP_POOL_DEFAULT_MAX 64
+#endif
+#ifndef SP_POLYARR_POOL_MAX
+#define SP_POLYARR_POOL_MAX 64
+#endif
 #ifndef SP_DYN_SYMS_MAX
 #define SP_DYN_SYMS_MAX 64
 #endif

@@ -15,6 +15,7 @@
 
 #ifdef RE_UNICODE_CTYPE
 #include "re_prop.h"
+#include "re_script.h"
 #endif
 
 /* A class instruction (RE_CLASS, RE_NCLASS) names its class by id in
@@ -1191,6 +1192,17 @@ parse_control_escape(re_compiler *c)
   return ch & 0x1f;
 }
 
+/* A byte past ASCII that an escape spells (`\xFF`, `\377`) in a //n pattern
+   makes the pattern BINARY, as it does to CRuby: /\xFF/n is ASCII-8BIT and
+   fixed, /\x41/n stays US-ASCII. Returns the byte. */
+static int
+note_escaped_byte(re_compiler *c, int val)
+{
+  if (val >= 0x80 && !c->synthetic && (c->orig_flags & RE_FLAG_NOENCODING))
+    c->pat->flags |= RE_FLAG_FIXEDENCODING;
+  return val;
+}
+
 static int
 parse_escape(re_compiler *c)
 {
@@ -1237,7 +1249,7 @@ parse_escape(re_compiler *c)
       n++;
     }
     if (val > 0xff) compile_error(c, "invalid escape code");
-    return val;
+    return note_escaped_byte(c, val);
   }
   /* Hex escape `\xHH` (1-2 hex digits, value 0-255). The `\x{HHHH}` form
      for codepoints above 0xff is not implemented, and it is not read as
@@ -1255,7 +1267,7 @@ parse_escape(re_compiler *c)
       n++;
     }
     if (n == 0) compile_error(c, "invalid hex escape");
-    return val & 0xff;
+    return note_escaped_byte(c, val & 0xff);
   }
   default: return ch;  /* literal: \., \\, \/, \(, etc. */
   }
@@ -1531,8 +1543,8 @@ class_add_posix(re_compiler *c, re_charclass *cc, re_charclass *ascii_set,
 /* ---- character properties ------------------------------------------------
    \p{name}, and its complement \P{name} or \p{^name}. The POSIX names are
    the brackets under another spelling and read as them, types and all. The
-   general categories and the emoji properties are spelled out as the ranges
-   re_prop.h holds for them, so the class that holds one is an ordinary list
+   general categories, the emoji properties and the scripts are spelled out
+   as the ranges re_prop.h and re_script.h hold for them, so the class that holds one is an ordinary list
    of members by the time it is matched, and folds under /i as one. Those
    need the table, which only a build classifying characters by Unicode has;
    anywhere else they are refused, as every other property is. */
@@ -1540,7 +1552,7 @@ class_add_posix(re_compiler *c, re_charclass *cc, re_charclass *ascii_set,
 /* Room for the longest name looked up, once normalized. */
 #define RE_PROP_NAME_MAX 24
 
-enum { RE_PROP_NONE, RE_PROP_POSIX, RE_PROP_GC, RE_PROP_EMOJI, RE_PROP_RANGE };
+enum { RE_PROP_NONE, RE_PROP_POSIX, RE_PROP_GC, RE_PROP_EMOJI, RE_PROP_RANGE, RE_PROP_SCRIPT };
 
 /* The POSIX names, as [:name:] spells them and as a property name normalizes
    to: \p{Alpha} is [[:alpha:]] and \p{XDigit} [[:xdigit:]]. */
@@ -1645,7 +1657,8 @@ prop_name_is(const char *norm, const char *raw)
    For a category the members are `*want` as a mask of the categories it
    holds, a letter standing for every category it begins and a long name for
    the ones prop_gc_long_names lists; for an emoji property they are its
-   bit, and for a property of one run its row in prop_range_names. */
+   bit, for a property of one run its row in prop_range_names, and for a
+   script its number in re_script.h, by its long name or a short one. */
 static int
 prop_lookup(const char *name, size_t len, char *norm, uint32_t *want)
 {
@@ -1690,6 +1703,18 @@ prop_lookup(const char *name, size_t len, char *norm, uint32_t *want)
       return RE_PROP_RANGE;
     }
   }
+  for (int i = 0; i < RE_SCRIPT_COUNT; i++) {
+    if (strcmp(norm, re_script_names[i]) == 0) {
+      *want = (uint32_t)i;
+      return RE_PROP_SCRIPT;
+    }
+  }
+  for (size_t i = 0; i < RE_SCRIPT_ALIAS_COUNT; i++) {
+    if (strcmp(norm, re_script_aliases[i].name) == 0) {
+      *want = re_script_aliases[i].script;
+      return RE_PROP_SCRIPT;
+    }
+  }
 #else
   (void)want;
 #endif
@@ -1732,6 +1757,20 @@ class_add_runs(re_compiler *c, re_charclass *cc, const uint32_t *runs, size_t co
     class_add_span(c, cc, lo, hi);
   }
 }
+
+/* The runs of the script `script` join the class. A script's number is a
+   value rather than a bit, there being more scripts than a mask holds. */
+static void
+class_add_script(re_compiler *c, re_charclass *cc, uint32_t script)
+{
+  const uint32_t mask = ((uint32_t)1 << RE_SCRIPT_BITS) - 1;
+  for (size_t i = 0; i < RE_SCRIPT_RUN_COUNT; i++) {
+    if ((re_script_runs[i] & mask) != script) continue;
+    uint32_t lo = re_script_runs[i] >> RE_SCRIPT_BITS;
+    uint32_t hi = i + 1 < RE_SCRIPT_RUN_COUNT ? (re_script_runs[i + 1] >> RE_SCRIPT_BITS) - 1 : 0x10FFFF;
+    class_add_span(c, cc, lo, hi);
+  }
+}
 #endif
 
 /* Read the property at c->p, which stands on the 'p' or 'P' of the escape,
@@ -1746,7 +1785,7 @@ class_add_runs(re_compiler *c, re_charclass *cc, const uint32_t *runs, size_t co
    \P{Lu} under /i reject every cased letter, as it does in CRuby, where
    [\P{Lu}] under /i closes the complement and accepts them all.
 
-   A category or an emoji property is spelled out in a class of its own, added
+   A category, an emoji property or a script is spelled out in a class of its own, added
    to the table for the time it takes, so that an error or a refused
    allocation leaves nothing the pattern's release would not find. That can
    move the table: a caller holding a pointer into it takes it again. */
@@ -1790,6 +1829,9 @@ class_add_property(re_compiler *c, uint16_t id, re_charclass *ascii_set,
     }
     else if (kind == RE_PROP_RANGE) {
       class_add_range(c, set, prop_range_names[want].lo, prop_range_names[want].hi);
+    }
+    else if (kind == RE_PROP_SCRIPT) {
+      class_add_script(c, set, want);
     }
     else {
       class_add_runs(c, set, re_prop_emoji_runs, RE_PROP_EMOJI_RUN_COUNT,
@@ -3012,6 +3054,9 @@ emit_escaped_byte(re_compiler *c, int ch)
     if (n == need + 1 && mrb_re_charlen(buf, buf + n, FALSE) == n) {
       int len = 0;
       uint32_t cp = mrb_re_decode_char(buf, buf + n, &len, FALSE);
+      /* a character spelled in escapes fixes the pattern to UTF-8 as the
+         character itself does: /\xE3\x81\x82/ is /あ/ to CRuby */
+      if (!c->synthetic) c->pat->flags |= RE_FLAG_FIXEDENCODING;
       emit_codepoint(c, cp);
       return;
     }

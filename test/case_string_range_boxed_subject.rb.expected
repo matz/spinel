@@ -1,0 +1,20 @@
+:other
+:s
+:other
+:t
+:other
+:other
+:other
+:other
+:other
+:sym
+:str
+:none
+:none
+:none
+[:out_r, "a".."e"]
+[:in_r, "c"]
+[:out_r, 9]
+:dyn_out
+:dyn_in
+:dyn_out

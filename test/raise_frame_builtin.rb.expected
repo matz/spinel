@@ -1,0 +1,12 @@
+test/raise_frame_builtin.rb:11:in 'Integer#/'
+test/raise_frame_builtin.rb:16:in 'Integer#%'
+test/raise_frame_builtin.rb:17:in 'Integer#/'
+test/raise_frame_builtin.rb:18:in 'Integer#%'
+test/raise_frame_builtin.rb:19:in 'Integer#div'
+test/raise_frame_builtin.rb:20:in 'Integer#modulo'
+test/raise_frame_builtin.rb:21:in 'Integer#divmod'
+test/raise_frame_builtin.rb:22:in 'Integer#/'
+no raise
+test/raise_frame_builtin.rb:24:in 'Hash#fetch'
+test/raise_frame_builtin.rb:25:in 'Hash#fetch'
+test/raise_frame_builtin.rb:27:in 'Hash#fetch'

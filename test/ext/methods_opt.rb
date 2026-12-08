@@ -42,6 +42,17 @@ module ExtOpt
     end
   end
 
+  class Pt
+    def initialize(x, y)
+      @x = x
+      @y = y
+    end
+
+    def sum
+      @x + @y
+    end
+  end
+
   class Base
     def initialize
       @log = []
@@ -54,6 +65,63 @@ module ExtOpt
 
     def self.pick(a, b = 2)
       a + b
+    end
+
+    def self.sym(a, k = :x)
+      "#{a} #{k}"
+    end
+
+    def self.vt(a, pt = Pt.new(1, 2))
+      "#{a} #{pt.sum}"
+    end
+
+    def self.opt_int(a, n = 5)
+      "#{a} #{n + 1}"
+    end
+
+    def self.opt_flt(a, f = 1.5)
+      "#{a} #{f * 2}"
+    end
+
+    def self.opt_nint(a, n = nil)
+      n ? "#{a} #{n + 1}" : "#{a} none"
+    end
+
+    def self.opt_nflt(a, f = nil)
+      f ? "#{a} #{f * 2}" : "#{a} none"
+    end
+
+    def self.opt_bool(a, f = false)
+      f ? "#{a} yes" : "#{a} no"
+    end
+
+    def self.opt_str(a, s = +"d")
+      s << "!"
+      s
+    end
+
+    def self.opt_ia(a, xs = [1, 2])
+      "#{a} #{xs.first + xs.last}"
+    end
+
+    def self.opt_fa(a, xs = [1.5, 2.5])
+      "#{a} #{xs.first * xs.last}"
+    end
+
+    def self.opt_sa(a, xs = ["p", "q"])
+      "#{a} #{xs.first + xs.last}"
+    end
+
+    def self.opt_pa(a, xs = [1, "q"])
+      "#{a} #{xs.first} #{xs.size}"
+    end
+
+    def self.opt_obj(a, o = Base.new)
+      "#{a} #{o.class} #{o.show}"
+    end
+
+    def self.mk_base
+      Base.new
     end
 
     # the named class defines it with a fixed parameter: its row is that one
@@ -97,3 +165,6 @@ module ExtOpt
 end
 
 ExtOpt::Rel.include(ExtOpt::Extra)
+
+ExtOpt::Base.opt_nint(1, 4)
+ExtOpt::Base.opt_nflt(1, 2.5)

@@ -1,0 +1,31 @@
+TypeError: String can't be coerced into Integer
+TypeError: :a can't be coerced into Integer
+TypeError: nil can't be coerced into Integer
+TypeError: String can't be coerced into Integer
+TypeError: String can't be coerced into Integer
+TypeError: String can't be coerced into Integer
+TypeError: String can't be coerced into Integer
+TypeError: true can't be coerced into Integer
+TypeError: Array can't be coerced into Integer
+TypeError: 1.5 can't be coerced into Integer
+TypeError: no implicit conversion of String into Integer
+TypeError: no implicit conversion of nil into Integer
+TypeError: Range can't be coerced into Integer
+TypeError: Class can't be coerced into Integer
+5
+TypeError: String can't be coerced into Float
+TypeError: :a can't be coerced into Float
+TypeError: String can't be coerced into Float
+TypeError: String can't be coerced into Float
+TypeError: false can't be coerced into Float
+5.0
+TypeError: String can't be coerced into Integer
+TypeError: String can't be coerced into Integer
+TypeError: no implicit conversion of String into Integer
+1180591620717411303424
+TypeError: String can't be coerced into Integer
+TypeError: String can't be coerced into Integer
+5
+TypeError: String can't be coerced into Integer
+TypeError: Hash can't be coerced into Integer
+7

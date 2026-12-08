@@ -1,0 +1,4 @@
+#<NoMethodError: undefined method 'foo' for an instance of Integer>
+#<NoMethodError: undefined method 'foo' for an instance of Integer>
+#<NoMethodError: undefined method 'pow' for an instance of Float>
+rescued

@@ -571,6 +571,15 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       else emit_int_expr(c, argv[0], b);
       buf_printf(b, "; sp_bigint_%s(_t%d, _t%d); })", sp_streq(name, "<<") ? "shl" : "shr", tbl, tbr);
     }
+    else if (a0r.kind == RK_BOXED && !a0r.big) {
+      /* a boxed operand may be a program object (its #coerce answers the
+         pair), a Rational or a Complex: the boxed operator, as on the
+         Integer path. sp_poly_as_bigint read such an object as 0. */
+      buf_printf(b, "({ sp_Bigint *_t%d = ", tbl); emit_expr(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", tbl, tbr); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_as_bigint(sp_poly_bitop(sp_box_bigint(_t%d), _t%d, %d)); })",
+                 tbr, tbl, tbr, name[0] == '&' ? 0 : name[0] == '|' ? 1 : 2);
+    }
     else {
       const char *fn = sp_streq(name, "&") ? "and" : sp_streq(name, "|") ? "or" : "xor";
       buf_printf(b, "({ sp_Bigint *_t%d = ", tbl); emit_expr(c, recv, b);
@@ -643,9 +652,9 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
        helper raised "use --int-overflow=promote" in promote mode itself, and
        an in-word count wrapped silently). Keyed on the cached node type so
        the two halves of the compiler cannot drift. */
-    if (g_promote_mode && sp_streq(name, "<<") && rt == TY_INT &&
+    if (g_promote_mode && is_shift && rt == TY_INT &&
         repr_of(c, id).kind == RK_BOXED) {
-      buf_puts(b, "sp_poly_shl(");
+      buf_printf(b, "sp_poly_%s(", sp_streq(name, "<<") ? "shl" : "shr");
       emit_boxed(c, recv, b);
       buf_puts(b, ", ");
       emit_boxed(c, argv[0], b);
@@ -1158,9 +1167,9 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         return 1;
       }
       /* ...and one typed a container or a program object (an Array, a Hash,
-         a Range, a String Array), which CRuby names by its class: compared
+         a Range, a String Array, a Class), which CRuby names by its class: compared
          as C numbers, the pointer met the double and the C did not build */
-      if (ty_is_array(cat) || ty_is_hash(cat) || cat == TY_RANGE || cat == TY_FLOAT_RANGE || cat == TY_STR_RANGE ||
+      if (cat == TY_CLASS || ty_is_array(cat) || ty_is_hash(cat) || cat == TY_RANGE || cat == TY_FLOAT_RANGE || cat == TY_STR_RANGE ||
           (ty_is_object(cat) && !comp_ty_value_obj(c, cat))) {
         const char *cn9 = rt == TY_FLOAT ? "Float" : rt == TY_RATIONAL ? "Rational" : "Integer";
         buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
@@ -1385,6 +1394,14 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         buf_printf(b, ", %d)", strict);
         return 1;
       }
+      /* any other argument: the boxed relation converts it with to_hash
+         (a program object's own #to_hash) or raises CRuby's TypeError */
+      if (ty_is_hash(h_rt) && argc == 1) {
+        int rel = sp_streq(name, "<") ? 0 : sp_streq(name, "<=") ? 1 : sp_streq(name, ">") ? 2 : 3;
+        int ta = hoist_boxed_rooted(c, recv), tb2 = hoist_boxed_rooted(c, argv[0]);
+        buf_printf(b, "sp_poly_hash_rel(_t%d, _t%d, %d)", ta, tb2, rel);
+        return 1;
+      }
     }
     if (rt == TY_UNKNOWN) return emit_untyped_recv_cmp(c, name, recv, argv[0], b);
     /* a Symbol against an operand that is no Symbol: its builtin-op row
@@ -1441,15 +1458,32 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
                                sp_streq(name, "instance_of?"), b)) return 1;
     if (yes >= 0 && oint_kind(eff_rt) && repr_has_opt(c, recv)) {
       /* a number that can be nil: nil's own answer where it is one
-         (`Integer === nil` false, `nil.is_a?(Object)` true) */
+         (`Integer === nil` false, `nil.is_a?(Object)` true; uncertain NilClass
+         reopenings test membership at run time) */
       int nilyes = ty_matches_class(c, TY_NIL, kcn, kcls, sp_streq(name, "instance_of?"));
+      int nil_rt = nilyes < 0 && kcls >= 0 && !sp_streq(name, "instance_of?") &&
+                   builtin_reopen_includes_module(c, kcls);
       if (nilyes < 0) nilyes = 0;
+      if (nil_rt) g_needs_class_machinery = 1;
       int tq = ++g_tmp;
       buf_printf(b, "({ %s _t%d = ", oint_ctype(eff_rt), tq); emit_oint_expr(c, recv, eff_rt, b);
-      buf_printf(b, "; _t%d.nil ? %d : %d; })", tq, nilyes, yes);
+      if (nil_rt)
+        buf_printf(b, "; _t%d.nil ? sp_poly_is_a(sp_box_nil(), ((sp_Class){%d, NULL})) : %d; })", tq, kcls, yes);
+      else
+        buf_printf(b, "; _t%d.nil ? %d : %d; })", tq, nilyes, yes);
       return 1;
     }
     if (yes >= 0) { buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_printf(b, "), %d)", yes); return 1; }
+    if (kcls >= 0 && !ty_is_object(eff_rt) && eff_rt != TY_POLY &&
+        eff_rt != TY_CLASS && eff_rt != TY_EXCEPTION && eff_rt != TY_IO &&
+        eff_rt != TY_UNKNOWN && eff_rt != TY_VOID &&
+        !sp_streq(name, "instance_of?") && builtin_reopen_includes_module(c, kcls)) {
+      g_needs_class_machinery = 1;
+      int t = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_boxed(c, recv, b);
+      buf_printf(b, "; sp_poly_is_a(_t%d, ((sp_Class){%d, NULL})); })", t, kcls);
+      return 1;
+    }
   }
 
   /* poly.is_a?(class_var) where the argument is a TY_CLASS typed expression.
@@ -1558,7 +1592,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       buf_puts(b, "), (void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), 1)");
       return 1;
     }
-    if (argc == 0 && sp_streq(name, "to_c"))    { buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), (sp_Complex){0, 0})"); return 1; }
+    if (argc == 0 && sp_streq(name, "to_c"))    { buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), sp_complex_new(0, 0, 0))"); return 1; }
     if (argc == 0 && sp_streq(name, "to_a"))    { buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), sp_PolyArray_new())"); return 1; }
     if (argc == 0 && sp_streq(name, "to_h"))    {
       buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
@@ -1811,7 +1845,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s); sp_String_set_bin(_t%d, (&(\"\\xff\")[1]));",
                    tC2, srefC.p, tC2);
         free(srefC.p);
-        if (repr_of(c, id).handle || native_handle_wanted(c, id)) buf_printf(b, " _t%d; })", tC2);
+        if (native_handle_wanted(c, id)) buf_printf(b, " _t%d; })", tC2);
         else buf_printf(b, " sp_strbuf_read(_t%d); })", tC2);
         return 1;
       } }
@@ -1920,27 +1954,14 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       (repr_hash_is(hrr, TY_STRING, TY_POLY) || repr_hash_is(hrr, TY_SYMBOL, TY_POLY) ||
        repr_hash_is(hrr, TY_POLY, TY_POLY)) &&
       (repr_of(c, argv[0]).as_ty == TY_PROC || repr_of(c, argv[0]).as_ty == TY_POLY ||
-       repr_of(c, argv[0]).kind == RK_BOXED)) {
+       repr_of(c, argv[0]).as_ty == TY_NIL || repr_of(c, argv[0]).kind == RK_BOXED)) {
     /* a value that is not statically a Proc (nil, or a Proc among other
        classes): nil clears the default proc, a Proc (or Method) installs,
        anything else is CRuby's TypeError */
     int dp_boxed = repr_of(c, argv[0]).as_ty != TY_PROC;
     TyKind hrt = hrr.as_ty;
     const char *hn2 = ty_hash_cname(hrt);
-    const char *keyct = hrr.key == TY_SYMBOL ? "sp_sym"
-                      : hrr.key == TY_STRING ? "const char *" : "sp_RbVal";
-    const char *kbox = hrr.key == TY_SYMBOL ? "sp_box_sym(_key)"
-                     : hrr.key == TY_STRING ? "sp_box_str_new(_key)" : "_key";
-    const char *dn2 = uid_new();
-    buf_printf(&g_procs,
-      "static sp_RbVal _sp_hash_dproc_%s(sp_%sHash *_self_h, %s _key, void *_dproc_self) {\n"
-      "  SP_GC_ROOT(_self_h);\n"
-      "  SP_GC_ROOT(_dproc_self);\n"
-      "  sp_RbVal _boxed_key = %s;\n"
-      "  SP_GC_ROOT_RBVAL(_boxed_key);\n"
-      "  return sp_penum_call2((sp_Proc *)_dproc_self,"
-      " sp_box_nullable_obj((void *)_self_h, %s), _boxed_key);\n}\n",
-      dn2, hn2, keyct, kbox, hash_box_cls(hrt));
+    ensure_hash_dproc_set_tramp(hrt);
     int th2 = ++g_tmp, tp2 = ++g_tmp;
     buf_printf(b, "({ sp_%sHash *_t%d = ", hn2, th2); emit_expr(c, recv, b);
     int tv2 = ++g_tmp;
@@ -1958,9 +1979,9 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     TyKind vt2 = vt2r.as_ty;
     int ans = (vt2 == TY_PROC || vt2r.kind == RK_BOXED || vt2 == TY_UNKNOWN) ? tp2 : th2;
     /* (the proc replaces a default value, as CRuby's does; nil clears it) */
-    buf_printf(b, " _t%d->dproc = _t%d ? _sp_hash_dproc_%s : NULL; _t%d->dproc_self = (void *)_t%d; _t%d->default_v = sp_box_nil();"
+    buf_printf(b, " _t%d->dproc = _t%d ? _sp_hash_dproc_set_%s : NULL; _t%d->dproc_self = (void *)_t%d; _t%d->default_v = sp_box_nil();"
                   " sp_gc_wb((void *)_t%d); ",
-               th2, tp2, dn2, th2, tp2, th2, th2);
+               th2, tp2, hn2, th2, tp2, th2, th2);
     if (dp_boxed && (vt2r.kind == RK_BOXED || vt2 == TY_POLY || vt2 == TY_UNKNOWN)) buf_printf(b, "_t%d; })", tv2);
     else buf_printf(b, "_t%d; })", ans);
     return 1;

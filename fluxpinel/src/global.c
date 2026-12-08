@@ -1,0 +1,1116 @@
+/* global.c -- global variables and the IO methods of the standard streams.
+
+   A global variable of the program lives in a table of Fluxpinel (L.globals),
+   which the mark hook of object.c marks. A global that no code has
+   assigned reads nil.
+
+   A special global reads the state of the runtime, as the code that
+   spinel emits does: the standard streams, $?, $0, $LOAD_PATH, ... An
+   assignment to a writable special global goes into the table, and a read
+   prefers the table. After `$stdout = obj`, Kernel#puts, #print and #p
+   write to obj.
+
+   A thread can have $stdout and $stderr of its own: the thread-local
+   slots :fluxpinel_stdout and :fluxpinel_stderr (Thread#[]=) come before
+   the table in a read. A remote IRB session (lib/fluxpinel/remote_irb.rb)
+   sends the output of its thread to the client this way, and the other
+   threads of the program keep theirs. */
+
+#include "fluxpinel.h"
+#include <sys/ioctl.h>
+#include <termios.h>
+
+#define FX_IS(s) (!strcmp(name, (s)))
+
+/* The name that an alias stands for: the aliases of CRuby, then those of
+   the program (alias $new $old). */
+static const char *fx_gvar_canon(const char *name) {
+  if (FX_IS("$-v") || FX_IS("$-w")) return "$VERBOSE";
+  if (FX_IS("$-d")) return "$DEBUG";
+  if (FX_IS("$PROGRAM_NAME")) return "$0";
+  if (FX_IS("$:") || FX_IS("$-I")) return "$LOAD_PATH";
+  if (FX_IS("$\"")) return "$LOADED_FEATURES";
+  if (L.ngvar_aliases) {
+    sp_sym s = sp_sym_intern(name);
+    for (int i = 0; i < L.ngvar_aliases; i++)
+      if (L.gvar_aliases[i].from == s) return sp_sym_to_s(L.gvar_aliases[i].to);
+  }
+  return name;
+}
+
+/* alias $from $old: from names the variable that old names, by the name
+   old stands for, so a later alias of old does not move it. A value that
+   from had of its own goes, as CRuby replaces the entry. */
+static void fx_gvar_alias(sp_sym from, const char *old) {
+  const char *to = fx_gvar_canon(old);
+  if (!strcmp(sp_sym_to_s(from), to)) return;
+  for (int i = 0; i < L.nglobals; i++)
+    if (L.globals[i].name == from) { L.globals[i] = L.globals[--L.nglobals]; break; }
+  for (int i = 0; i < L.ngvar_aliases; i++)
+    if (L.gvar_aliases[i].from == from) { L.gvar_aliases[i].to = sp_sym_intern(to); return; }
+  if (L.ngvar_aliases == L.gvar_aliases_cap) {
+    L.gvar_aliases_cap = L.gvar_aliases_cap ? L.gvar_aliases_cap * 2 : 8;
+    L.gvar_aliases = realloc(L.gvar_aliases, sizeof *L.gvar_aliases * (size_t)L.gvar_aliases_cap);
+  }
+  L.gvar_aliases[L.ngvar_aliases].from = from;
+  L.gvar_aliases[L.ngvar_aliases++].to = sp_sym_intern(to);
+}
+
+static FxConst *fx_gvar_slot(sp_sym s) {
+  for (int i = 0; i < L.nglobals; i++)
+    if (L.globals[i].name == s) return &L.globals[i];
+  return NULL;
+}
+
+static sp_RbVal fx_io_box(sp_File *f) {
+  return sp_box_obj(f, SP_BUILTIN_IO);
+}
+
+static int fx_is_io(sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO && v.v.p;
+}
+
+/* The stream of the current thread for $stdout or $stderr, when the thread
+   has one in its slot key (:fluxpinel_stdout, :fluxpinel_stderr). */
+static int fx_thread_stream(const char *key, sp_RbVal *out) {
+  sp_thread *t = sp_Thread_current();
+  if (!t) return 0;
+  sp_sym k = sp_sym_intern(key);
+  if (!sp_Thread_tls_key(t, k)) return 0;
+  *out = sp_Thread_tls_get(t, k);
+  return out->tag != SP_TAG_NIL;
+}
+
+static sp_RbVal fx_gvar_get(const char *name) {
+  name = fx_gvar_canon(name);
+  sp_RbVal ts;
+  if (FX_IS("$stdout") && fx_thread_stream("fluxpinel_stdout", &ts)) return ts;
+  if (FX_IS("$stderr") && fx_thread_stream("fluxpinel_stderr", &ts)) return ts;
+  FxConst *g = fx_gvar_slot(sp_sym_intern(name));
+  if (g) return g->value;
+  /* a back reference under an alias ($MATCH of English); the node of the
+     name itself is a back reference node (fx_re_backref) */
+  if (FX_IS("$&") || FX_IS("$`") || FX_IS("$'") || FX_IS("$+")) return fx_re_backref(name);
+  if (FX_IS("$stdout")) return fx_io_box(sp_io_stdout());
+  if (FX_IS("$stderr")) return fx_io_box(sp_io_stderr());
+  if (FX_IS("$stdin")) return fx_io_box(sp_io_stdin());
+  if (FX_IS("$/")) return fx_new_string((const uint8_t *)"\n", 1);
+  if (FX_IS("$?")) return sp_box_nullable_obj((void *)sp_last_process_status(), SP_BUILTIN_PROCESS_STATUS);
+  if (FX_IS("$$")) return sp_box_int((sp_int)getpid());
+  if (FX_IS("$0")) return fx_new_string((const uint8_t *)L.path, strlen(L.path));
+  if (FX_IS("$LOAD_PATH")) return sp_box_nullable_obj((void *)sp_get_load_path(), SP_BUILTIN_STR_ARRAY);
+  if (FX_IS("$LOADED_FEATURES"))
+    return sp_box_nullable_obj((void *)sp_get_loaded_features(), SP_BUILTIN_STR_ARRAY);
+  if (FX_IS("$VERBOSE") || FX_IS("$DEBUG")) return sp_box_bool(0);
+  return sp_box_nil();
+}
+
+/* Kernel#global_variables: the special globals that Fluxpinel reads, with
+   their aliases, and the globals that the program assigned. The order is
+   not CRuby's. */
+static sp_RbVal fx_global_names(void) {
+  static const char *const special[] = {
+    "$stdout", "$stderr", "$stdin", "$>", "$/", "$?", "$$", "$0", "$PROGRAM_NAME", "$LOAD_PATH", "$:", "$-I",
+    "$LOADED_FEATURES", "$\"", "$VERBOSE", "$-v", "$-w", "$DEBUG", "$-d", "$!", "$@", "$~", "$_", "$&", "$`",
+    "$'", "$+", "$;", "$,", "$.", "$*", NULL
+  };
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  for (int i = 0; special[i]; i++) fx_names_push(a, sp_sym_intern(special[i]));
+  for (int i = 0; i < L.nglobals; i++) fx_names_push(a, L.globals[i].name);
+  for (int i = 0; i < L.ngvar_aliases; i++) fx_names_push(a, L.gvar_aliases[i].from);
+  return sp_box_poly_array(a);
+}
+
+/* Whether v has a write method, as CRuby asks of $stdout and $stderr. */
+static int fx_gvar_writable(sp_RbVal v) {
+  if (fx_is_io(v)) return 1;
+  if (fx_is_fx_object(v)) return fx_find_method(fx_lookup_class(v), sp_sym_intern("write")) != NULL;
+  return fx_builtin_responds(v, "write");
+}
+
+static void fx_gvar_set(const char *name, sp_RbVal v) {
+  const char *given = name;   /* the error names the variable as written */
+  name = fx_gvar_canon(name);
+  if (FX_IS("$?") || FX_IS("$$") || FX_IS("$LOAD_PATH") || FX_IS("$LOADED_FEATURES"))
+    sp_raise_cls("NameError", sp_sprintf("%s is a read-only variable", given));
+  if ((FX_IS("$stdout") || FX_IS("$stderr")) && !fx_gvar_writable(v))
+    sp_raise_cls("TypeError", sp_sprintf("%s must have write method, %s given", name,
+                                         v.tag == SP_TAG_NIL ? "NilClass" : sp_poly_class_name(v)));
+  sp_sym s = sp_sym_intern(name);
+  FxConst *g = fx_gvar_slot(s);
+  if (g) { g->value = v; return; }
+  if (L.nglobals == L.globals_cap) {
+    L.globals_cap = L.globals_cap ? L.globals_cap * 2 : 16;
+    L.globals = realloc(L.globals, sizeof *L.globals * (size_t)L.globals_cap);
+  }
+  L.globals[L.nglobals++] = (FxConst){ s, v };
+}
+
+/* The object that Kernel#puts writes to, when the thread has a $stdout of
+   its own or the program has assigned $stdout another one than the
+   standard output. */
+static int fx_gvar_stdout(sp_RbVal *out) {
+  if (fx_thread_stream("fluxpinel_stdout", out)) return 1;
+  FxConst *g = fx_gvar_slot(sp_sym_intern("$stdout"));
+  if (!g || (fx_is_io(g->value) && g->value.v.p == (void *)sp_io_stdout())) return 0;
+  *out = g->value;
+  return 1;
+}
+
+/* The global variable nodes. */
+static sp_RbVal fx_gvar_eval(FxFrame *f, const pm_node_t *n) {
+  switch (PM_NODE_TYPE(n)) {
+  case PM_GLOBAL_VARIABLE_READ_NODE:
+    return fx_gvar_get(sp_sym_to_s(fx_sym(((const pm_global_variable_read_node_t *)n)->name)));
+  case PM_GLOBAL_VARIABLE_WRITE_NODE: {
+    const pm_global_variable_write_node_t *w = (const pm_global_variable_write_node_t *)n;
+    sp_RbVal v = fx_eval(f, w->value);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    SP_GC_ROOT_RBVAL(v);
+    fx_gvar_set(sp_sym_to_s(fx_sym(w->name)), v);
+    return v;
+  }
+  case PM_GLOBAL_VARIABLE_OPERATOR_WRITE_NODE: {
+    const pm_global_variable_operator_write_node_t *w = (const pm_global_variable_operator_write_node_t *)n;
+    const char *name = sp_sym_to_s(fx_sym(w->name));
+    /* $x OP= v reads $x before v runs, as CRuby does */
+    sp_RbVal cur = fx_gvar_get(name);
+    SP_GC_ROOT_RBVAL(cur);
+    sp_RbVal v = fx_eval(f, w->value);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    v = fx_op(cur, w->binary_operator, v);
+    SP_GC_ROOT_RBVAL(v);
+    fx_gvar_set(name, v);
+    return v;
+  }
+  case PM_GLOBAL_VARIABLE_OR_WRITE_NODE:
+  case PM_GLOBAL_VARIABLE_AND_WRITE_NODE: {
+    /* the two nodes have the same fields */
+    const pm_global_variable_or_write_node_t *w = (const pm_global_variable_or_write_node_t *)n;
+    const char *name = sp_sym_to_s(fx_sym(w->name));
+    sp_RbVal cur = fx_gvar_get(name);
+    int or = PM_NODE_TYPE_P(n, PM_GLOBAL_VARIABLE_OR_WRITE_NODE);
+    if (sp_poly_truthy(cur) == or) return cur;
+    sp_RbVal v = fx_eval(f, w->value);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    SP_GC_ROOT_RBVAL(v);
+    fx_gvar_set(name, v);
+    return v;
+  }
+  default:
+    fx_unsupported(n, "node");
+  }
+}
+
+/* STDIN, STDOUT and STDERR: the streams that $stdin and the others start as. */
+/* ---- ENV ---- */
+
+/* ENV: an Object whose methods read and write the environment of the
+   process, as the ENV arms of spinel codegen do. Any other method reads a
+   Hash snapshot of the environment, as spinel desugars it (sp_env_to_h).
+   The constant ENV keeps the object alive. */
+static sp_RbVal fx_env;
+
+static int fx_is_env(sp_RbVal r) {
+  return r.tag == SP_TAG_OBJ && r.v.p && r.v.p == fx_env.v.p;
+}
+
+static const char *fx_env_key(sp_RbVal k) {
+  return sp_env_chk(sp_poly_arg_str_chk(k), 0);
+}
+
+static sp_RbVal fx_env_get(const char *k) {
+  const char *v = getenv(k);
+  return v ? fx_box_str_frozen(sp_env_str(v)) : sp_box_nil();
+}
+
+/* A Hash of the environment, in the order of environ. */
+static sp_RbVal fx_env_hash(void) {
+  sp_StrStrHash *s = sp_env_to_h();
+  SP_GC_ROOT(s);
+  sp_PolyPolyHash *h = sp_PolyPolyHash_new();
+  SP_GC_ROOT(h);
+  for (sp_int i = 0; i < s->len; i++)
+    sp_PolyPolyHash_set(h, fx_box_str_frozen(s->order[i]), fx_box_str_frozen(sp_StrStrHash_get(s, s->order[i])));
+  return fx_hash_box(h);
+}
+
+/* ENV.update, merge! and replace with a Hash. replace then deletes each
+   variable that the Hash does not name. */
+static void fx_env_update(sp_RbVal hv, int replace) {
+  sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(hv);
+  SP_GC_ROOT(h);
+  for (sp_int i = 0; i < h->len; i++)
+    sp_env_aset(h->keys[h->order[i]], h->vals[h->order[i]], 1);
+  if (!replace) return;
+  sp_StrStrHash *s = sp_env_to_h();
+  SP_GC_ROOT(s);
+  for (sp_int i = 0; i < s->len; i++)
+    if (!sp_PolyPolyHash_has_key(h, sp_box_str_fresh(s->order[i]))) unsetenv(s->order[i]);
+}
+
+static int fx_env_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                         sp_RbVal *out) {
+  if (!fx_is_env(r)) return 0;
+  if (argc == 1 && FX_IS("[]")) { *out = fx_env_get(fx_env_key(argv[0])); return 1; }
+  if ((argc == 1 || argc == 2) && FX_IS("fetch")) {
+    *out = fx_env_get(fx_env_key(argv[0]));
+    if (out->tag != SP_TAG_NIL) return 1;
+    if (blk) { *out = fx_yield(blk, 1, argv); return 1; }
+    if (argc == 2) { *out = argv[1]; return 1; }
+    sp_exc_stage_recv(r);
+    sp_exc_stage_key(argv[0]);
+    sp_raise_cls("KeyError", sp_sprintf("key not found: %s", sp_poly_inspect(argv[0])));
+  }
+  if (argc == 2 && (FX_IS("[]=") || FX_IS("store"))) {
+    sp_env_aset(argv[0], argv[1], 1);
+    *out = argv[1];
+    return 1;
+  }
+  if (argc == 1 && (FX_IS("key?") || FX_IS("has_key?") || FX_IS("include?") || FX_IS("member?"))) {
+    *out = sp_box_bool(getenv(fx_env_key(argv[0])) != NULL);
+    return 1;
+  }
+  if (argc == 1 && FX_IS("delete")) {
+    const char *k = fx_env_key(argv[0]);
+    SP_GC_ROOT_STR(k);
+    *out = fx_env_get(k);
+    if (out->tag == SP_TAG_NIL) {
+      if (blk) *out = fx_yield(blk, 1, argv);
+      return 1;
+    }
+    unsetenv(k);
+    return 1;
+  }
+  if (argc == 1 && !blk && fx_is_hash(argv[0]) &&
+      (FX_IS("update") || FX_IS("merge!") || FX_IS("replace"))) {
+    fx_env_update(argv[0], FX_IS("replace"));
+    *out = r;
+    return 1;
+  }
+  if (argc == 0 && !blk) {
+    if (FX_IS("to_s")) { *out = sp_box_str_new(sp_str_dup("ENV")); return 1; }
+    if (FX_IS("size") || FX_IS("length")) { *out = sp_box_int(sp_env_size()); return 1; }
+    if (FX_IS("empty?")) { *out = sp_box_bool(sp_env_size() == 0); return 1; }
+    if (FX_IS("clear")) { sp_env_clear(); *out = r; return 1; }
+  }
+  /* what an Object answers for itself */
+  if (FX_IS("class") || FX_IS("is_a?") || FX_IS("kind_of?") || FX_IS("instance_of?") ||
+      FX_IS("equal?") || FX_IS("object_id") || FX_IS("nil?") || FX_IS("frozen?"))
+    return 0;
+  sp_RbVal snap = fx_env_hash();
+  SP_GC_ROOT_RBVAL(snap);
+  *out = fx_send_b(snap, name, argc, argv, blk);
+  /* each and its kin answer ENV itself */
+  if (!strncmp(name, "each", 4) && blk) *out = r;
+  return 1;
+}
+
+/* A frozen String, as the String constants of CRuby are. */
+static sp_RbVal fx_frozen_cstr(const char *s) {
+  sp_RbVal v = fx_new_string((const uint8_t *)s, strlen(s));
+  SP_GC_ROOT_RBVAL(v);
+  return fx_send(v, "freeze", 0, NULL);
+}
+
+/* The constants of the builtin classes, with the values that spinel gives
+   a program ("well-known module constants" of codegen_expr.c). */
+static void fx_builtin_consts(void) {
+  FxClass *fl = fx_builtin("Float");
+  const struct { const char *name; double v; } floats[] = {
+    { "MAX", DBL_MAX }, { "MIN", DBL_MIN }, { "EPSILON", DBL_EPSILON },
+    { "INFINITY", 1.0 / 0.0 }, { "NAN", 0.0 / 0.0 },
+  };
+  for (size_t i = 0; i < sizeof floats / sizeof floats[0]; i++)
+    fx_const_set(fl, sp_sym_intern(floats[i].name), sp_box_float(floats[i].v));
+  const struct { const char *name; sp_int v; } float_ints[] = {
+    { "DIG", DBL_DIG }, { "MANT_DIG", DBL_MANT_DIG }, { "RADIX", FLT_RADIX },
+    { "MAX_EXP", DBL_MAX_EXP }, { "MIN_EXP", DBL_MIN_EXP },
+    { "MAX_10_EXP", DBL_MAX_10_EXP }, { "MIN_10_EXP", DBL_MIN_10_EXP },
+  };
+  for (size_t i = 0; i < sizeof float_ints / sizeof float_ints[0]; i++)
+    fx_const_set(fl, sp_sym_intern(float_ints[i].name), sp_box_int(float_ints[i].v));
+
+  FxClass *math = fx_builtin("Math");
+  fx_const_set(math, sp_sym_intern("PI"), sp_box_float(M_PI));
+  fx_const_set(math, sp_sym_intern("E"), sp_box_float(M_E));
+
+  /* IO#seek whence, in IO and in File, as spinel takes them of both
+     (is_io_class_name): the File of Fluxpinel is no subclass of IO */
+  FxClass *file = fx_builtin("File");
+  FxClass *ios[] = { fx_builtin("IO"), file };
+  const char *const seeks[] = { "SEEK_SET", "SEEK_CUR", "SEEK_END" };
+  for (int k = 0; k < 2; k++)
+    for (int i = 0; i < 3; i++) fx_const_set(ios[k], sp_sym_intern(seeks[i]), sp_box_int(i));
+
+  fx_const_set(file, sp_sym_intern("SEPARATOR"), fx_frozen_cstr("/"));
+  fx_const_set(file, sp_sym_intern("PATH_SEPARATOR"), fx_frozen_cstr(":"));
+  /* the null device is IO's, and File's through it; the File of Fluxpinel is
+     no subclass of IO, so both are set, as the seek whences above */
+  fx_const_set(ios[0], sp_sym_intern("NULL"), fx_frozen_cstr("/dev/null"));
+  fx_const_set(file, sp_sym_intern("NULL"), fx_frozen_cstr("/dev/null"));
+  fx_const_set(file, sp_sym_intern("ALT_SEPARATOR"), sp_box_nil());
+  /* the flags of open(2) and flock(2), and the flags of File.fnmatch with
+     the values of CRuby (SP_FNM_*) */
+  const struct { const char *name; sp_int v; } file_ints[] = {
+    { "RDONLY", O_RDONLY }, { "WRONLY", O_WRONLY }, { "RDWR", O_RDWR },
+    { "CREAT", O_CREAT }, { "EXCL", O_EXCL }, { "TRUNC", O_TRUNC },
+    { "APPEND", O_APPEND }, { "NONBLOCK", O_NONBLOCK }, { "NOFOLLOW", O_NOFOLLOW },
+    { "NOCTTY", O_NOCTTY }, { "SYNC", O_SYNC }, { "DSYNC", O_DSYNC }, { "BINARY", 0 },
+    { "LOCK_SH", LOCK_SH }, { "LOCK_EX", LOCK_EX }, { "LOCK_UN", LOCK_UN }, { "LOCK_NB", LOCK_NB },
+    { "FNM_NOESCAPE", SP_FNM_NOESCAPE }, { "FNM_PATHNAME", SP_FNM_PATHNAME },
+    { "FNM_DOTMATCH", SP_FNM_DOTMATCH }, { "FNM_CASEFOLD", SP_FNM_CASEFOLD },
+    { "FNM_EXTGLOB", SP_FNM_EXTGLOB }, { "FNM_SYSCASE", 0 }, { "FNM_SHORTNAME", 0 },
+  };
+  for (size_t i = 0; i < sizeof file_ints / sizeof file_ints[0]; i++)
+    fx_const_set(file, sp_sym_intern(file_ints[i].name), sp_box_int(file_ints[i].v));
+
+  /* the encoding bits that Regexp#options reports; re.c sets the others */
+  FxClass *re = fx_builtin("Regexp");
+  fx_const_set(re, sp_sym_intern("FIXEDENCODING"), sp_box_int(16));
+  fx_const_set(re, sp_sym_intern("NOENCODING"), sp_box_int(32));
+}
+
+static sp_File *fx_hook_to_io(sp_RbVal v);   /* the IO methods below */
+
+static void fx_global_init(void) {
+  sp_user_to_io_hook = fx_hook_to_io;
+  fx_const_set(L.object, sp_sym_intern("STDIN"), fx_io_box(sp_io_stdin()));
+  fx_const_set(L.object, sp_sym_intern("STDOUT"), fx_io_box(sp_io_stdout()));
+  fx_const_set(L.object, sp_sym_intern("STDERR"), fx_io_box(sp_io_stderr()));
+  fx_env = fx_new_object(L.object);
+  fx_const_set(L.object, sp_sym_intern("ENV"), fx_env);
+  /* spinel loads the package of Set when a program names it, with no
+     require (sp_require_preloaded of spinel_parse.c), and splices the
+     files of its builtins directory for RbConfig and Gem, which CRuby has
+     before the program (sp_splice_named_builtin) */
+  fx_autoload_set(L.object, sp_sym_intern("Set"), "set");
+  /* --disable-gems: neither is defined before the program, as in CRuby
+     with no RubyGems (a require of rbconfig or rubygems defines them) */
+  if (fx_gems) {
+    fx_autoload_set(L.object, sp_sym_intern("RbConfig"), FX_BUILTINS_DIR "/rbconfig.rb");
+    fx_autoload_set(L.object, sp_sym_intern("Gem"), FX_BUILTINS_DIR "/gem.rb");
+  }
+  /* ThreadGroup and ObjectSpace: files of the builtins directory that
+     spinel splices when a program names them (the finalizers of
+     ObjectSpace bind to the runtime with native_func) */
+  fx_autoload_set(L.object, sp_sym_intern("ThreadGroup"), FX_BUILTINS_DIR "/thread_group.rb");
+  fx_autoload_set(L.object, sp_sym_intern("ObjectSpace"), FX_BUILTINS_DIR "/object_space.rb");
+  fx_autoload_set(L.object, sp_sym_intern("MonitorMixin"), FX_BUILTINS_DIR "/monitor_mixin.rb");
+  /* Enumerator::Lazy: lib/fluxpinel/lazy.rb of Fluxpinel. spinel compiles
+     a lazy chain to a loop and has no Lazy object in its runtime. */
+  fx_autoload_set(fx_builtin("Enumerator"), sp_sym_intern("Lazy"), FX_LIB_DIR "/fluxpinel/lazy.rb");
+  /* Warning: lib/fluxpinel/warning.rb of Fluxpinel. spinel has none. */
+  fx_autoload_set(L.object, sp_sym_intern("Warning"), FX_LIB_DIR "/fluxpinel/warning.rb");
+  /* ARGV: the arguments after the path, as frozen Strings (CRuby 4.0) */
+  sp_PolyArray *argv = sp_PolyArray_new();
+  SP_GC_ROOT(argv);
+  for (int i = 0; i < L.nargs; i++) {
+    sp_RbVal s = fx_new_string((const uint8_t *)L.args[i], strlen(L.args[i]));
+    sp_PolyArray_push(argv, fx_send(s, "freeze", 0, NULL));
+  }
+  fx_const_set(L.object, sp_sym_intern("ARGV"), sp_box_poly_array(argv));
+  /* ARGF: the pseudo-IO over the files of ARGV (fx_argf_core); the value
+     is the marker of the runtime, whose class name and inspect it answers */
+  fx_const_set(L.object, sp_sym_intern("ARGF"), sp_box_obj(&sp_argf_obj, SP_BUILTIN_ARGF));
+  /* the engine constants, frozen Strings with the values that spinel gives
+     a program (emit_engine_const_str of codegen_expr.c), but the
+     description of Fluxpinel itself */
+  const char *const engine[][2] = {
+    { "RUBY_VERSION", FX_RUBY_VERSION },
+    { "RUBY_ENGINE", "spinel" },
+    { "RUBY_ENGINE_VERSION", FX_RUBY_VERSION },
+    { "RUBY_PLATFORM", SP_RUBY_ARCH "-" SP_RUBY_OS },
+    { "RUBY_RELEASE_DATE", FX_RUBY_RELEASE_DATE },
+    { "RUBY_REVISION", FX_RUBY_REVISION },
+    { "RUBY_COPYRIGHT", FX_RUBY_COPYRIGHT },
+    { "RUBY_DESCRIPTION", FX_DESCRIPTION },
+  };
+  for (size_t i = 0; i < sizeof engine / sizeof engine[0]; i++)
+    fx_const_set(L.object, sp_sym_intern(engine[i][0]), fx_frozen_cstr(engine[i][1]));
+  fx_const_set(L.object, sp_sym_intern("RUBY_PATCHLEVEL"), sp_box_int(0));
+  fx_builtin_consts();
+  /* the modules that a nonblocking error includes, which the class table
+     of the runtime does not name */
+  FxClass *io = fx_builtin("IO");
+  const char *const waits[] = { "WaitReadable", "WaitWritable" };
+  for (int i = 0; i < 2; i++) {
+    FxClass *m = fx_class_new(fx_name_dup(sp_sprintf("IO::%s", waits[i])), 1, NULL, io);
+    fx_const_set(io, sp_sym_intern(waits[i]), fx_class_box(m));
+  }
+}
+
+/* ---- IO ---- */
+
+/* The writes of an IO that spinel emits from codegen code. */
+/* The IO of an object of the program for the runtime (sp_user_to_io_hook):
+   the answer of its to_io, as IO.select and the IO methods ask of a
+   wrapper. NULL for an object with no to_io. */
+static sp_File *fx_hook_to_io_u(sp_RbVal v) {
+  if (!fx_find_method(fx_lookup_class(v), sp_sym_intern("to_io"))) return NULL;
+  sp_RbVal io = fx_send(v, "to_io", 0, NULL);
+  return fx_is_io(io) ? (sp_File *)io.v.p : NULL;
+}
+
+static sp_File *fx_hook_to_io(sp_RbVal v) {
+  if (!fx_is_fx_object(v) || fx_is_native_obj(v)) return NULL;
+  sp_File *r;
+  FX_HOOKED(r = fx_hook_to_io_u(v));
+  return r;
+}
+
+/* IO.select and Kernel#select(read, write = nil, error = nil, timeout =
+   nil), as codegen emits the boxed form (emit_io_select): each set nil or
+   an Array, the timeout nil (no limit) or an interval. The interval reads
+   as sp_io_wait_interval reads it, so a negative one is ArgumentError, as
+   in CRuby, and does not mean "no limit". Answers [readers, writers,
+   errors], or nil at the timeout. */
+static sp_RbVal fx_io_select(int argc, sp_RbVal *argv) {
+  sp_PolyArray *sets[3] = { NULL, NULL, NULL };
+  for (int k = 0; k < 3 && k < argc; k++) {
+    sp_RbVal v = argv[k];
+    if (v.tag == SP_TAG_NIL) continue;
+    if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) sets[k] = sp_poly_to_poly_array(v);
+    else sp_bm_arg_mismatch(v, "Array");
+  }
+  SP_GC_ROOT(sets[0]);
+  SP_GC_ROOT(sets[1]);
+  SP_GC_ROOT(sets[2]);
+  double timeout = argc < 4 || argv[3].tag == SP_TAG_NIL ? -1.0 : sp_io_wait_interval(argv[3]);
+  sp_RbVal r;
+  FX_UNLOCKED_ROOT(r = sp_io_select(sets[0], sets[1], sets[2], timeout), SP_GC_ROOT_RBVAL(r));
+  return r;
+}
+
+/* The terminal modes of io/console, once it is required: CRuby's
+   set_rawmode and set_noecho over termios(3). The options of IO#raw: min:
+   and time: set VMIN and VTIME, and intr: true keeps the signal keys
+   (BRKINT, ISIG and OPOST stay). A handle that is not a terminal raises the
+   Errno of tcgetattr (ENOTTY), as CRuby does. Fluxpinel keeps the saved
+   settings itself, on the C stack of the block form, so a raw! (which
+   restores nothing) takes no slot of the runtime. */
+static __attribute__((noreturn)) void fx_tty_raise(void) {
+  int e = errno;
+  sp_raise_cls(sp_errno_class_name(e), strerror(e));
+}
+
+/* the keywords of IO#raw and IO#raw! */
+static void fx_tty_opts(sp_RbVal kw, int *min, int *time, int *intr) {
+  sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(kw);
+  for (sp_int i = 0; i < h->len; i++) {
+    sp_RbVal k = h->keys[h->order[i]];
+    const char *kn = k.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)k.v.i) : "";
+    sp_RbVal v = sp_PolyPolyHash_get(h, k);
+    if (!strcmp(kn, "min")) *min = (int)sp_poly_arg_int_chk(v);
+    else if (!strcmp(kn, "time")) *time = (int)sp_poly_arg_int_chk(v);
+    else if (!strcmp(kn, "intr")) *intr = sp_poly_truthy(v);
+    else sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword: :%s", kn));
+  }
+}
+
+/* Sets the mode kind (1 raw, 2 noecho) on fd and leaves the settings before
+   it in *saved. */
+static void fx_tty_mode(int fd, struct termios *saved, int kind, sp_RbVal kw) {
+  if (tcgetattr(fd, saved) != 0) fx_tty_raise();
+  struct termios t = *saved;
+  if (kind == 1) {
+    int min = -1, time = -1, intr = 0;
+    if (kw.tag != SP_TAG_NIL) fx_tty_opts(kw, &min, &time, &intr);
+    cfmakeraw(&t);
+    t.c_lflag &= ~(tcflag_t)(ECHOE | ECHOK);
+    if (min >= 0) t.c_cc[VMIN] = (cc_t)min;
+    if (time >= 0) t.c_cc[VTIME] = (cc_t)time;
+    if (intr) {
+      t.c_iflag |= BRKINT;
+      t.c_lflag |= ISIG;
+      t.c_oflag |= OPOST;
+    }
+  } else {
+    t.c_lflag &= ~(tcflag_t)(ECHO | ECHOE | ECHOK | ECHONL);
+  }
+  if (tcsetattr(fd, TCSANOW, &t) != 0) fx_tty_raise();
+}
+
+/* The block form: the block takes the IO, and the settings come back when
+   the block ends, also by a raise or a jump. Answers the value of the
+   block. */
+static sp_RbVal fx_tty_with(sp_RbVal r, int kind, sp_RbVal kw, const FxBlock *blk) {
+  int fd = (int)sp_File_fileno((sp_File *)r.v.p);
+  struct termios saved;
+  fx_tty_mode(fd, &saved, kind, kw);
+  sp_RbVal v = sp_box_nil();
+  SP_GC_ROOT_RBVAL(v);
+  SP_GC_ROOT_RBVAL(r);
+  const int depth = fx_fs()->depth;
+  FX_TRY_PUSH();
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    v = fx_y1(blk, r);
+    sp_exc_top--;
+  } else {
+    FX_TRY_LANDED(depth);
+    tcsetattr(fd, TCSANOW, &saved);
+    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+    fx_reraise(fx_caught());
+  }
+  tcsetattr(fd, TCSANOW, &saved);
+  return v;
+}
+
+/* IO#raw(**opts) { |io| }, IO#raw!(**opts) and IO#noecho { |io| }. Answers
+   1 and sets *out when it handles the call. */
+static int fx_io_console(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                         sp_RbVal *out) {
+  if (!fx_console_loaded || !fx_is_io(r)) return 0;
+  int raw = FX_IS("raw"), bang = FX_IS("raw!");
+  if (!raw && !bang && !FX_IS("noecho")) return 0;
+  int kw = argc > 0 && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash;
+  if (argc - kw != 0)
+    sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0)", argc - kw));
+  if (kw && !raw && !bang) sp_raise_cls("ArgumentError", "wrong number of arguments (given 1, expected 0)");
+  sp_RbVal opts = kw ? argv[0] : sp_box_nil();
+  if (bang) {
+    struct termios saved;
+    fx_tty_mode((int)sp_File_fileno((sp_File *)r.v.p), &saved, 1, opts);
+    *out = r;
+    return 1;
+  }
+  if (!blk) sp_raise_cls("LocalJumpError", "no block given (yield)");
+  *out = fx_tty_with(r, raw ? 1 : 2, opts, blk);
+  return 1;
+}
+
+extern sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode);   /* lib/sp_io.c of spinel */
+/* The children of IO.popen: L.popens maps each IO still open to the pid of
+   its child (file.c puts a pair in). The Hash holds the IO, so a child is
+   waited for when its IO closes, not before. */
+static sp_RbVal fx_popen_pid(sp_RbVal io) {
+  if (L.popens.tag == SP_TAG_NIL) return sp_box_nil();
+  sp_PolyPolyHash *h = (sp_PolyPolyHash *)L.popens.v.p;
+  return sp_PolyPolyHash_has_key(h, io) ? sp_PolyPolyHash_get(h, io) : sp_box_nil();
+}
+
+/* The close of an IO of IO.popen: the handle closes, then the child is
+   waited for, which sets $?, as CRuby's does. nil. */
+static sp_RbVal fx_popen_close(sp_RbVal io) {
+  SP_GC_ROOT_RBVAL(io);
+  sp_RbVal pid = fx_popen_pid(io);
+  sp_File *f = (sp_File *)io.v.p;
+  if (!sp_File_closed_p(f)) sp_File_close(f);
+  if (pid.tag == SP_TAG_INT) {
+    sp_PolyPolyHash_delete((sp_PolyPolyHash *)L.popens.v.p, io);
+    FX_UNLOCKED(sp_process_waitpid(pid.v.i));
+  }
+  return sp_box_nil();
+}
+
+static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  if (!fx_is_io(r)) return 0;
+  sp_File *io = (sp_File *)r.v.p;
+  /* the IO of an IO.popen: its child's pid, and a close that waits for the
+     child; any other IO's pid and close are the runtime's (nil, and the
+     IOError of a closed stream) */
+  if (argc == 0 && (FX_IS("pid") || FX_IS("close")) && fx_popen_pid(r).tag == SP_TAG_INT) {
+    *out = name[0] == 'p' ? fx_popen_pid(r) : fx_popen_close(r);
+    return 1;
+  }
+  /* a File::Stat is a handle whose mode is "stat" or "lstat"; the rows of
+     the table answer its readers */
+  if (io->mode && (!strcmp(io->mode, "stat") || !strcmp(io->mode, "lstat"))) return 0;
+  /* each_line and its kin with no block: an Enumerator over the call, as
+     to_enum makes it, which keeps the arguments and the keywords for the
+     block form (the prelude's). each_char and each_byte take no argument,
+     which CRuby checks at the call; each_line reads its own when it runs. */
+  int chars = FX_IS("each_char") || FX_IS("each_byte");
+  if (chars || FX_IS("each_line") || FX_IS("each")) {
+    if (chars && argc) fx_arity_error(argc, 0, 0, 0);
+    sp_RbVal args[argc + 1];
+    args[0] = sp_box_sym(sp_sym_intern(name));
+    for (int i = 0; i < argc; i++) args[i + 1] = argv[i];
+    *out = fx_to_enum(r, argc + 1, args);
+    return 1;
+  }
+  /* accept, addr and the other methods of a socket (socket.c) */
+  if (io->is_sock && fx_sock_core(io, name, argc, argv, out)) return 1;
+  /* external_encoding is the row of the runtime (the generated wrapper).
+     The runtime converts nothing, so internal_encoding is nil. */
+  if (argc == 0 && FX_IS("internal_encoding")) { *out = sp_box_nil(); return 1; }
+  /* reopen(path[, mode]): the row of the table takes an IO only, so a
+     path goes to the runtime's sp_File_reopen; with no mode the handle
+     keeps its own, as CRuby's does. The argument follows sp_poly_arg_path
+     (a String, a to_path, else TypeError). The open of a FIFO waits for
+     the other end and lets the other green threads run meanwhile, so the
+     walker lock is given up for its time (FX_UNLOCKED); the handle is the
+     receiver, which the caller's frame roots. */
+  if (FX_IS("reopen") && (argc == 1 || argc == 2) && !fx_is_io(argv[0])) {
+    const char *path = sp_poly_arg_path(argv[0]);
+    SP_GC_ROOT_STR(path);
+    const char *mode = argc == 2 && argv[1].tag != SP_TAG_NIL ? sp_poly_arg_str_chk(argv[1]) : NULL;
+    SP_GC_ROOT_STR(mode);
+    sp_File *nf;
+    FX_UNLOCKED(nf = sp_File_reopen(io, path, mode));
+    *out = sp_box_nullable_obj((void *)nf, SP_BUILTIN_IO);
+    return 1;
+  }
+  /* IO#dup and #clone: the runtime's copy of the handle (sp_File_dup, what
+     IO#initialize_copy does): dup(2) of the descriptor, close-on-exec,
+     with the path, the mode, the line number, the sync flag, the encoding
+     and the kind of this one, a socket's too, and what stdio has read
+     already given back to the descriptor first; the copy closes on its
+     own. clone(freeze: true) freezes the copy. A frozen IO cannot be
+     copied, by dup or by clone, as in CRuby. */
+  if ((FX_IS("dup") || FX_IS("clone")) &&
+      (argc == 0 || (argc == 1 && FX_IS("clone") && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash))) {
+    if (io->frozen) fx_raise_frozen(r);
+    int freeze = 0;
+    if (argc == 1) {
+      sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(argv[0]);
+      sp_RbVal k = sp_box_sym(sp_sym_intern("freeze"));
+      freeze = sp_PolyPolyHash_has_key(h, k) && sp_poly_truthy(sp_PolyPolyHash_get(h, k));
+    }
+    sp_File *nf = sp_File_dup(io, 0);
+    if (freeze) nf->frozen = 1;
+    *out = sp_box_obj(nf, SP_BUILTIN_IO);
+    return 1;
+  }
+  /* freeze and frozen?: the runtime keeps the flag of a handle in the
+     handle, not in the header of the collector that Object#frozen? reads */
+  if (argc == 0 && FX_IS("frozen?")) { *out = sp_box_bool(io->frozen); return 1; }
+  if (argc == 0 && FX_IS("freeze")) { sp_io_freeze(io); *out = r; return 1; }
+#ifndef FX_KERNEL
+  /* flock that waits: one OS thread runs every thread of a standalone
+     program (Thread.new in fiber.c), so a wait inside flock(2) stops them
+     all, and the thread that holds the lock among them. The call asks
+     with LOCK_NB and sleeps between two asks, so the other threads run. */
+  if (argc == 1 && FX_IS("flock") && fx_is_integer(argv[0])) {
+    sp_int op = sp_poly_arg_int_chk(argv[0]);
+    if (!(op & LOCK_NB) && (op & (LOCK_SH | LOCK_EX))) {
+      for (;;) {
+        sp_RbVal v;
+        FX_UNLOCKED(v = sp_File_flock(io, op | LOCK_NB));
+        if (sp_poly_truthy(v)) { *out = v; return 1; }
+        FX_UNLOCKED(sp_sleep(0.001));
+      }
+    }
+  }
+#endif
+  /* autoclose=: whether a close or the collector closes the descriptor,
+     by the truth of the value, which is the answer (autoclose? is a row of
+     the generated table); a closed stream is the runtime's IOError */
+  if (FX_IS("autoclose=")) {
+    if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+    sp_File_set_autoclose(io, sp_poly_truthy(argv[0]));
+    *out = argv[0];
+    return 1;
+  }
+  /* close_on_exec=: the FD_CLOEXEC flag of the descriptor, set or cleared
+     by the truth of the value, which is the answer (close_on_exec? is a
+     row of the generated table); a closed stream is the runtime's IOError */
+  if (FX_IS("close_on_exec=")) {
+    if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+    sp_File_set_close_on_exec(io, sp_poly_truthy(argv[0]));
+    *out = argv[0];
+    return 1;
+  }
+  /* io/console, once it is required: winsize= (winsize is a row of the
+     generated table), from the terminal (Errno::ENOTTY for a pipe or a
+     file, as CRuby raises) */
+  if (fx_console_loaded && argc == 1 && FX_IS("winsize=")) {
+    if (!fx_is_array(argv[0]) || (sp_poly_length(argv[0]) != 2 && sp_poly_length(argv[0]) != 4))
+      sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 2 or 4)",
+                                               fx_is_array(argv[0]) ? (int)sp_poly_length(argv[0]) : 1));
+    sp_File_set_winsize(io, sp_poly_as_int_array(argv[0]));
+    *out = argv[0];
+    return 1;
+  }
+  /* ioctl(request, arg = 0): the request on the descriptor, with an
+     Integer argument as its value, or a String as the buffer the call reads
+     and writes. The String comes back with the bytes of the call, grown to
+     the length the request encodes plus a sentinel byte when it was
+     shorter, as CRuby grows it (an 8-byte winsize buffer is 9 bytes after
+     TIOCGWINSZ on macOS, 257 on Linux, whose length is 256 at least); a
+     call that wrote past that length is CRuby's ArgumentError. The answer of ioctl(2); the Errno of a request the
+     descriptor does not take (ENOTTY for a pipe); the runtime's IOError for
+     a closed stream. A program that makes a pty its controlling terminal
+     (TIOCSCTTY) needs it. */
+  if (FX_IS("ioctl") && (argc == 1 || argc == 2)) {
+    unsigned long req = (unsigned long)sp_poly_arg_int_chk(argv[0]);
+    int fd = sp_File_fileno(io);
+    long val = 0;
+    char *buf = NULL;
+    size_t slen = 0;
+    int bin = 0;
+    if (argc == 2 && argv[1].tag != SP_TAG_NIL) {
+      if (fx_is_string(argv[1])) {
+        const char *s = sp_poly_arg_str_chk(argv[1]);
+        size_t len = sp_str_byte_len(s);
+#ifdef IOCPARM_LEN
+        size_t need = IOCPARM_LEN(req);
+#else
+        size_t need = _IOC_SIZE(req);   /* 0 for the old requests of Linux (TIOCGWINSZ is 0x5413): 256 at least, as CRuby takes there */
+        if (need < 256) need = 256;
+#endif
+        bin = sp_str_is_binary(s);
+        slen = len < need + 1 ? need + 1 : len;
+        buf = calloc(slen + 1, 1);
+        memcpy(buf, s, len);
+        buf[slen - 1] = 17;   /* the sentinel CRuby plants past the data */
+      } else {
+        val = (long)sp_poly_arg_int_chk(argv[1]);
+      }
+    }
+    int rc;
+    FX_UNLOCKED(rc = buf ? ioctl(fd, req, buf) : ioctl(fd, req, val));
+    if (rc < 0) {
+      int e = errno;
+      free(buf);
+      sp_raise_cls(sp_errno_class_name(e), strerror(e));
+    }
+    if (buf) {
+      if (buf[slen - 1] != 17) { free(buf); sp_raise_cls("ArgumentError", "return value overflowed string"); }
+      buf[slen - 1] = 0;
+      char *back = (char *)sp_str_from_bytes(buf, slen);
+      if (bin) sp_str_mark_binary(back);
+      sp_poly_str_become(argv[1], back);
+      free(buf);
+    }
+    *out = sp_box_int(rc);
+    return 1;
+  }
+  /* a read or a write of a socket, a pipe or a terminal parks the thread:
+     the walker lock is given up for its time (FX_UNLOCKED) */
+  if (FX_IS("puts")) {
+    if (argc == 0) FX_UNLOCKED(sp_File_puts(io, ""));
+    for (int i = 0; i < argc; i++) FX_UNLOCKED(sp_File_puts_val(io, argv[i]));
+    *out = sp_box_nil();
+    return 1;
+  }
+  if (FX_IS("print")) {
+    for (int i = 0; i < argc; i++) FX_UNLOCKED(sp_File_write_poly(io, argv[i]));
+    *out = sp_box_nil();
+    return 1;
+  }
+  if (FX_IS("write")) {
+    sp_int n = 0;
+    for (int i = 0; i < argc; i++) FX_UNLOCKED(n += sp_File_write_poly(io, argv[i]));
+    *out = sp_box_int(n);
+    return 1;
+  }
+  if (FX_IS("<<") && argc == 1) {
+    FX_UNLOCKED(sp_File_write_poly(io, argv[0]));
+    *out = r;
+    return 1;
+  }
+  /* read(length[, buffer]), gets(sep[, limit], chomp:), readline(...) and
+     readlines(...): the arguments read as CRuby reads them
+     (sp_io_read_splat, sp_io_line_args) */
+  int kw = argc > 0 && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash;
+  if (FX_IS("read") && argc >= 1 && !kw) {
+    sp_PolyArray *a = sp_PolyArray_new();
+    SP_GC_ROOT(a);
+    for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+    const char *s;
+    FX_UNLOCKED_ROOT(s = sp_io_read_splat(io, a), SP_GC_ROOT_STR(s));
+    *out = s ? sp_box_str_new(s) : sp_box_nil();
+    return 1;
+  }
+  /* wait_readable(t), wait_writable(t), wait_priority(t) and wait(t, kind),
+     as codegen emits them (emit_io_wait): the IO when it is ready, nil at
+     the timeout */
+  if (!kw && argc <= 2 && (FX_IS("wait_readable") || FX_IS("wait_writable") || FX_IS("wait_priority") || FX_IS("wait"))) {
+    if (argc == 2 && !FX_IS("wait")) return 0;
+    sp_RbVal t = argc >= 1 ? argv[0] : sp_box_nil();
+    if (FX_IS("wait_writable")) {
+      sp_File *w;
+      FX_UNLOCKED_ROOT(w = sp_io_wait_writable_timeout(io, t), SP_GC_ROOT(w));
+      *out = sp_box_nullable_obj(w, SP_BUILTIN_IO);
+      return 1;
+    }
+    int ev = FX_IS("wait_priority") ? 2 : 0;
+    if (argc == 2) {
+      if (argv[1].tag != SP_TAG_SYM) return 0;
+      const char *k = sp_sym_to_s((sp_sym)argv[1].v.i);
+      ev = !strcmp(k, "write") ? 1 : !strcmp(k, "priority") ? 2 : !strcmp(k, "read_write") ? 3 : 0;
+    }
+    int plain = FX_IS("wait") && argc > 0;
+    FX_UNLOCKED_ROOT(*out = sp_io_wait_timeout_value(io, t, ev, plain), SP_GC_ROOT_RBVAL(*out));
+    return 1;
+  }
+  /* pread(len, offset), pwrite(str, offset), readpartial(n), sysread(n)
+     and syswrite(str), with the checks of the runtime; the forms with an
+     output buffer are not here */
+  if (!kw && argc == 2 && FX_IS("pread")) {
+    sp_int len = sp_poly_arg_int_chk(argv[0]), off = sp_poly_arg_int_chk(argv[1]);
+    const char *s;
+    FX_UNLOCKED_ROOT(s = sp_File_pread_checked(io, len, off), SP_GC_ROOT_STR(s));
+    *out = sp_box_str_new(s);
+    return 1;
+  }
+  if (!kw && argc == 2 && FX_IS("pwrite")) {
+    /* a String writes all of its bytes, NUL too, as IO#write does */
+    int str = fx_is_string(argv[0]);
+    const char *s = str ? sp_poly_arg_str_chk(argv[0]) : sp_poly_to_s(argv[0]);
+    SP_GC_ROOT_STR(s);
+    sp_int off = sp_poly_arg_int_chk(argv[1]), n;
+    FX_UNLOCKED(n = str ? sp_File_pwrite_bin(io, s, off) : sp_File_pwrite(io, s, off));
+    *out = sp_box_int(n);
+    return 1;
+  }
+  /* read_nonblock(n, buf = nil, exception: true): the runtime function
+     that the code spinel generates calls (sp_sock_read_nb), which no
+     wrapper of the table names. It serves what the handle holds, else one
+     read of at most n bytes with the descriptor nonblocking. With
+     exception: false, :wait_readable when the read would block, and nil
+     at the end of the stream; buf is emptied at the end and kept when the
+     read would block, as CRuby leaves it. */
+  if ((argc - kw == 1 || argc - kw == 2) && FX_IS("read_nonblock")) {
+    int exc = kw ? fx_kw_exception(argv[argc - 1]) : 1;
+    sp_int n = sp_poly_arg_int_chk(argv[0]);
+    int into = argc - kw == 2 && argv[1].tag != SP_TAG_NIL;
+    if (into) sp_str_check_mutable(sp_poly_arg_str_chk(argv[1]));
+    const char *s;
+    sp_bool eof = 0;
+    FX_UNLOCKED_ROOT(s = sp_sock_read_nb(io, n, exc, 0, &eof), SP_GC_ROOT_STR(s));
+    if (!s && !eof) { *out = sp_box_sym(sp_sym_intern("wait_readable")); return 1; }
+    if (into) sp_poly_str_become(argv[1], s ? s : sp_str_empty);
+    *out = !s ? sp_box_nil() : into ? argv[1] : sp_box_str_new(s);
+    return 1;
+  }
+  /* write_nonblock(str, exception: true): one write with the descriptor
+     nonblocking, by the runtime function that the code spinel generates
+     calls (sp_sock_write_nb_poly): the count of bytes written, and with
+     exception: false :wait_writable when the write would block. */
+  if (argc - kw == 1 && FX_IS("write_nonblock")) {
+    int exc = kw ? fx_kw_exception(argv[argc - 1]) : 1;
+    sp_RbVal v = argv[0];
+    SP_GC_ROOT_RBVAL(v);
+    sp_oint n;
+    FX_UNLOCKED(n = sp_sock_write_nb_poly(io, v, exc));
+    *out = n.nil ? sp_box_sym(sp_sym_intern("wait_writable")) : sp_box_int(n.v);
+    return 1;
+  }
+  if (!kw && argc == 1 && (FX_IS("readpartial") || FX_IS("sysread"))) {
+    sp_int n = sp_poly_arg_int_chk(argv[0]);
+    const char *s;
+    FX_UNLOCKED_ROOT(s = name[0] == 'r' ? sp_File_readpartial_checked(io, n) : sp_File_sysread_checked(io, n),
+                     SP_GC_ROOT_STR(s));
+    *out = sp_box_str_new(s);
+    return 1;
+  }
+  /* readpartial(n, buf) and sysread(n, buf): the bytes go into the String
+     buffer, which is the answer; at EOF the buffer is emptied before the
+     EOFError, as CRuby leaves it; a nil buffer reads as none */
+  if (!kw && argc == 2 && (FX_IS("readpartial") || FX_IS("sysread"))) {
+    if (argv[1].tag == SP_TAG_NIL) return fx_io_core(r, name, 1, argv, out);
+    sp_int n = sp_poly_arg_int_chk(argv[0]);
+    if (n < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative length %lld given", (long long)n));
+    sp_str_check_mutable(sp_poly_arg_str_chk(argv[1]));
+    const char *s;
+    FX_UNLOCKED_ROOT(s = sp_File_readpartial_or_nil(io, n), SP_GC_ROOT_STR(s));
+    *out = sp_poly_str_become(argv[1], s ? s : sp_str_empty);
+    if (!s) sp_raise_cls("EOFError", "end of file reached");
+    return 1;
+  }
+  if (!kw && argc == 1 && FX_IS("syswrite")) {
+    const char *s = sp_poly_to_s(argv[0]);
+    SP_GC_ROOT_STR(s);
+    sp_int n;
+    FX_UNLOCKED(n = sp_File_syswrite(io, s, sp_str_byte_len(s)));
+    *out = sp_box_int(n);
+    return 1;
+  }
+  if ((FX_IS("gets") && argc >= 1) || FX_IS("readlines") || FX_IS("readline")) {
+    int chomp = 0;
+    if (kw) {
+      sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(argv[argc - 1]);
+      sp_RbVal kc = sp_box_sym(sp_sym_intern("chomp"));
+      if (h->len != 1 || !sp_PolyPolyHash_has_key(h, kc)) return 0;
+      chomp = sp_poly_truthy(sp_PolyPolyHash_get(h, kc));
+      argc--;
+    }
+    sp_PolyArray *a = sp_PolyArray_new();
+    SP_GC_ROOT(a);
+    for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+    const char *sep;
+    if (FX_IS("gets")) {
+      sp_oint lim = sp_io_gets_args(a, &sep);
+      const char *s;
+      FX_UNLOCKED_ROOT(s = sp_File_gets_limit(io, sep, lim, chomp), SP_GC_ROOT_STR(s));
+      *out = s ? sp_box_str_new(s) : sp_box_nil();
+      return 1;
+    }
+    /* readline: gets, with EOFError at the end */
+    if (FX_IS("readline")) {
+      sp_oint lim = sp_io_gets_args(a, &sep);
+      const char *s;
+      FX_UNLOCKED_ROOT(s = sp_File_readline_limit(io, sep, lim, chomp), SP_GC_ROOT_STR(s));
+      *out = sp_box_str_new(s);
+      return 1;
+    }
+    sp_int lim;
+    sp_io_line_args(a, &sep, &lim, "readlines");
+    SP_GC_ROOT_STR(sep);
+    sp_StrArray *lines = sp_StrArray_new();
+    SP_GC_ROOT(lines);
+    for (const char *s;;) {
+      FX_UNLOCKED_ROOT(s = sp_File_gets_sep(io, sep, lim, chomp), SP_GC_ROOT_STR(s));
+      if (!s) break;
+      fx_strs_push(lines, s);
+    }
+    *out = sp_box_nullable_obj((void *)lines, SP_BUILTIN_STR_ARRAY);
+    return 1;
+  }
+  if (FX_IS("sync=") && argc == 1) {
+    sp_File_set_sync(io, sp_poly_truthy(argv[0]));
+    *out = argv[0];
+    return 1;
+  }
+  return 0;
+}
+
+/* ---- ARGF ---- */
+
+/* The stream ARGF reads now, or none: the next file of ARGV (the constant
+   of the program, which loses the name as CRuby's ARGF shifts it), or
+   $stdin when ARGV was empty before any file. A file that does not open
+   raises. Answers 0 at the end of every input. */
+static int fx_argf_ensure(void) {
+  if (fx_argf.file.tag != SP_TAG_NIL && !sp_File_closed_p((sp_File *)fx_argf.file.v.p)) return 1;
+  sp_RbVal av;
+  if (!fx_const_scoped(L.object, sp_sym_intern("ARGV"), &av) || !fx_is_array(av)) return 0;
+  SP_GC_ROOT_RBVAL(av);
+  if (sp_poly_length(av) == 0) {
+    if (fx_argf.started) return 0;
+    fx_argf.started = 1;
+    fx_argf.file = fx_gvar_get("$stdin");
+    fx_argf.name = sp_box_str_new(sp_str_dup("-"));
+    return 1;
+  }
+  sp_RbVal fn = fx_send(av, "shift", 0, NULL);
+  SP_GC_ROOT_RBVAL(fn);
+  fx_argf.started = 1;
+  const char *path = sp_poly_arg_str_chk(fn);
+  SP_GC_ROOT_STR(path);
+  fx_argf.name = sp_box_str_new(sp_str_dup(path));
+  if (!strcmp(path, "-")) { fx_argf.file = fx_gvar_get("$stdin"); return 1; }
+  sp_File *f;
+  FX_UNLOCKED_ROOT(f = sp_File_open(path, SPL("r")), SP_GC_ROOT(f));
+  fx_argf.file = sp_box_obj(f, SP_BUILTIN_IO);
+  return 1;
+}
+
+/* The current file is done: closed unless it is $stdin, and ARGF moves on. */
+static void fx_argf_next(void) {
+  sp_File *f = (sp_File *)fx_argf.file.v.p;
+  if (fx_argf.file.v.p != fx_gvar_get("$stdin").v.p && !sp_File_closed_p(f)) sp_File_close(f);
+  fx_argf.file = sp_box_nil();
+}
+
+/* A line of ARGF, across its files; NULL at the end of every input. */
+static const char *fx_argf_gets(const char *sep, sp_int limit, int chomp) {
+  for (;;) {
+    if (!fx_argf_ensure()) return NULL;
+    const char *s;
+    FX_UNLOCKED_ROOT(s = sp_File_gets_sep((sp_File *)fx_argf.file.v.p, sep, limit, chomp), SP_GC_ROOT_STR(s));
+    if (s) { fx_argf.lineno++; return s; }
+    fx_argf_next();
+  }
+}
+
+/* The methods of ARGF: the lines (gets, readline, readlines, each_line),
+   read, eof?, filename and file, lineno, argv, and close and skip. */
+static int fx_argf_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ARGF) return 0;
+  int kw = argc > 0 && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash;
+  if (!blk && (FX_IS("gets") || FX_IS("readline") || FX_IS("readlines") || FX_IS("to_a") ||
+               FX_IS("each_line") || FX_IS("each") || FX_IS("each_string"))) {
+    int chomp = 0;
+    if (kw) {
+      chomp = sp_poly_truthy(sp_PolyPolyHash_get(sp_poly_as_poly_poly_hash(argv[argc - 1]),
+                                                 sp_box_sym(sp_sym_intern("chomp"))));
+      argc--;
+    }
+    sp_PolyArray *rest = sp_PolyArray_new();
+    SP_GC_ROOT(rest);
+    for (int i = 0; i < argc; i++) sp_PolyArray_push(rest, argv[i]);
+    const char *sep;
+    sp_int limit;
+    sp_io_line_args(rest, &sep, &limit, name);
+    SP_GC_ROOT_STR(sep);
+    if (FX_IS("gets") || FX_IS("readline")) {
+      const char *s = fx_argf_gets(sep, limit, chomp);
+      if (!s && name[0] == 'r') sp_raise_cls("EOFError", "end of file reached");
+      *out = s ? sp_box_str_new(s) : sp_box_nil();
+      return 1;
+    }
+    sp_StrArray *a = sp_StrArray_new();
+    SP_GC_ROOT(a);
+    for (const char *s; (s = fx_argf_gets(sep, limit, chomp)) != NULL;) fx_strs_push(a, s);
+    if (FX_IS("readlines") || FX_IS("to_a")) {
+      *out = sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY);
+      return 1;
+    }
+    sp_RbVal items = sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY);
+    SP_GC_ROOT_RBVAL(items);
+    *out = sp_box_obj(sp_Enumerator_new_from_items(sp_poly_to_poly_array(items)), SP_BUILTIN_ENUMERATOR);
+    return 1;
+  }
+  if (blk && argc == 0 && (FX_IS("each_line") || FX_IS("each") || FX_IS("each_string"))) {
+    sp_PolyArray *none = sp_PolyArray_new();
+    SP_GC_ROOT(none);
+    const char *sep;
+    sp_int limit;
+    sp_io_line_args(none, &sep, &limit, name);
+    SP_GC_ROOT_STR(sep);
+    const char *s = NULL;
+    SP_GC_ROOT_STR(s);
+    while ((s = fx_argf_gets(sep, limit, 0)) != NULL) {
+      fx_y1(blk, sp_box_str_new(s));
+      if (L.ctl != FX_CTL_NONE) break;
+    }
+    *out = r;
+    return 1;
+  }
+  if (blk || kw) return 0;
+  if (FX_IS("read") && argc == 0) {
+    sp_String *acc = sp_String_new("");
+    SP_GC_ROOT(acc);
+    while (fx_argf_ensure()) {
+      const char *s;
+      FX_UNLOCKED_ROOT(s = sp_File_read((sp_File *)fx_argf.file.v.p), SP_GC_ROOT_STR(s));
+      if (s) sp_String_append(acc, s);
+      fx_argf_next();
+    }
+    *out = sp_box_str_new(sp_str_dup(sp_String_cstr(acc)));
+    return 1;
+  }
+  if ((FX_IS("eof?") || FX_IS("eof")) && argc == 0) {
+    int eof = 1;
+    if (fx_argf_ensure()) FX_UNLOCKED(eof = sp_File_eof_p((sp_File *)fx_argf.file.v.p));   /* a pipe waits */
+    *out = sp_box_bool(eof);
+    return 1;
+  }
+  if ((FX_IS("filename") || FX_IS("path")) && argc == 0) {
+    if (fx_argf.name.tag == SP_TAG_NIL) fx_argf_ensure();
+    *out = fx_argf.name.tag == SP_TAG_NIL ? sp_box_str_new(sp_str_dup("-")) : fx_argf.name;
+    return 1;
+  }
+  if (FX_IS("file") && argc == 0) {
+    fx_argf_ensure();
+    *out = fx_argf.file.tag == SP_TAG_NIL ? fx_gvar_get("$stdin") : fx_argf.file;
+    return 1;
+  }
+  if (FX_IS("lineno") && argc == 0) { *out = sp_box_int(fx_argf.lineno); return 1; }
+  if (FX_IS("lineno=") && argc == 1) { fx_argf.lineno = sp_poly_arg_int_chk(argv[0]); *out = argv[0]; return 1; }
+  if (FX_IS("argv") && argc == 0) { fx_const_scoped(L.object, sp_sym_intern("ARGV"), out); return 1; }
+  if ((FX_IS("to_s") || FX_IS("inspect")) && argc == 0) { *out = sp_box_str_new(sp_str_dup("ARGF")); return 1; }
+  if ((FX_IS("close") || FX_IS("skip")) && argc == 0) {
+    if (fx_argf.file.tag != SP_TAG_NIL) fx_argf_next();
+    *out = r;
+    return 1;
+  }
+  if (FX_IS("closed?") && argc == 0) { *out = sp_box_bool(fx_argf.file.tag == SP_TAG_NIL); return 1; }
+  return 0;
+}
+
+#undef FX_IS

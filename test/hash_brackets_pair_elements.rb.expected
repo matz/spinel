@@ -1,0 +1,11 @@
+ArgumentError: wrong element type Symbol at 0 (expected array)
+ArgumentError: wrong element type nil at 0 (expected array)
+ArgumentError: invalid number of elements (3 for 1..2)
+ArgumentError: wrong element type Integer at 2 (expected array)
+ok {a: 1, b: nil}
+ArgumentError: invalid number of elements (0 for 1..2)
+ok {}
+ok {"k" => "v", "j" => nil}
+ok {1 => 2, 3 => nil}
+ArgumentError: wrong element type Integer at 1 (expected array)
+ok {1 => 2, 3 => 4}

@@ -1,0 +1,8 @@
+{"s" => 1, tag: true}
+{"s" => 1}
+{tag: true}
+{tag: true}
+[1, 2, :tag]
+[1, 2]
+[:tag]
+[3, :tag, "t"]

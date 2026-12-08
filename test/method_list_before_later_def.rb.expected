@@ -1,0 +1,24 @@
+[:early]
+NoMethodError
+[:early, :late]
+2
+[[:a], [:a], false, false, false, false, [:a], false, false, false, [:mix_a], false, false]
+:nme
+:nme
+:nme
+:nme
+:guarded
+[[:a, :b], [:a, :b], true, true, true, true, [:a, :b], true, true, true, [:mix_a, :mix_b], true, true]
+2
+2
+2
+2
+2
+false
+:nme
+true
+3
+[]
+[]
+:nme
+4

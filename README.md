@@ -150,9 +150,27 @@ Integers are native fixed-width words. `--int-overflow=MODE` selects how
   CRuby. `9223372036854775807 + 1` returns `9223372036854775808`.
 
 In the default mode, integer locals that an obvious growth pattern would
-overflow (e.g. a `q = q * k` accumulator) are still auto-promoted to Bigint;
+overflow (e.g. a `q = q * k` accumulator, or `n = n * 256 + byte`) are still
+auto-promoted to Bigint; a decimal `n = n * 10 + digit` loop is not;
 `promote` extends that to every integer operation. `wrap` never widens an
 Integer implicitly: a growing loop local wraps like any other arithmetic.
+
+### The interpreter
+
+`spinel run` runs a program on Fluxpinel, the interpreter in
+[fluxpinel/](fluxpinel/README.md). It takes the command line of `ruby`,
+and it runs what the compiler does not compile, `eval` included.
+`spinel irb` starts IRB on the interpreter.
+
+```bash
+make fluxpinel                      # build the interpreter (needs ruby and libffi)
+./spinel run app.rb a b c           # run app.rb with ARGV=[a, b, c]
+./spinel run -e 'p eval("1 + 2")'   # prints 3
+./spinel irb
+```
+
+`make` does not build the interpreter. Without it, the two commands print
+one line that names `make fluxpinel`.
 
 ### RBS type signatures
 
@@ -503,6 +521,7 @@ make              # build the compiler (parser + regexp library + spinel) and sp
 make test         # run the feature tests (always a fresh run)
 make bench        # run benchmarks vs CRuby
 make optcarrot    # end-to-end optcarrot integration test
+make fluxpinel    # build the interpreter for `spinel run` and `spinel irb` (optional)
 sudo make install # install to /usr/local (spinel and spin in PATH)
 make clean        # remove build artifacts
 ```

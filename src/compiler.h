@@ -452,8 +452,8 @@ typedef struct {
                        stripped the builtin answer from the dispatch (#3459),
                        and widening unconditionally instead poisoned classes
                        whose poly slots never hold a container (Set's @data). */
-  unsigned char plain_int; /* (TY_INT) int_value_plain's memo: 0 not asked, 1 being
-                       asked, 2 never holds nil, 3 may */
+  unsigned char plain_int; /* (TY_INT) int_value_plain's complete-result memo:
+                       0 unknown, 2 never holds nil, 3 may */
   signed char hcp_int; /* (--int-overflow=promote, codegen) hcp_compute's fact: 1 the
                        boxed slot only ever holds an Integer or nil, -1 not proven */
   TyKind body_write; /* (parameter) the join of what its own body assigns it, as
@@ -1008,6 +1008,7 @@ typedef struct {
   char **vis_names;
   int  *vis_kinds;
   int nvis, cvis;
+  int *vis_ix, vis_ix_cap;   /* the entries' places by name (vis_ix_find, compiler.c): open addressing, -1 empty */
   /* The same for class (singleton) methods: `class << self` sections and
      `private_class_method` / `public_class_method`. */
   char **cm_vis_names;
@@ -1115,12 +1116,16 @@ typedef struct {
      String, a mutable handle (sp_String) by value: ary_str is set on every
      class of the chain and ary_kind is TY_STRING. A Time subclass embeds
      its Time value (sp_Time) the same way: ary_time is set on every class of
-     the chain and ary_kind is TY_TIME. */
+     the chain and ary_kind is TY_TIME. A Range subclass embeds its Range
+     (sp_RangeSub, a Range of whichever kind its ends make it): ary_range is
+     set on every class of the chain and ary_kind is TY_POLY, the boxed
+     Range its instance is read as. */
   int ary_root;
   TyKind ary_kind;
   int ary_hash;
   int ary_str;
   int ary_time;
+  int ary_range;
   char *c_struct;      /* e.g. "sp_StringIO", or NULL */
   char *native_free;   /* finalizer C symbol, or NULL */
   /* native_subclass "header", "scan": the class may be subclassed (#9269);
@@ -1383,11 +1388,9 @@ typedef struct {
                        child (or the slot's why.node, for a read) that carried the
                        poly in, itself when the poly was born here, -1 when the
                        type is not degraded. Set where ntype is, in infer_type. */
-  unsigned char *strbuf_read_raw;  /* [node_cap] a shared-handle read whose
-                                      only consumer READS the bytes and keeps
-                                      no pointer past the call: emit
-                                      sp_String_cstr, not a whole-string copy.
-                                      The node's TYPE is unchanged (#5745). */
+  unsigned char *ffi_str_raw;  /* [node_cap] a String-slot argument to an FFI
+                                  or native C call that can borrow the live
+                                  buffer directly without copying */
   int args_in_call;     /* the receiver of the call an arm last emitted with
                           every operand a C argument of the one runtime call
                           that raises (sp_poly_add, sp_poly_shl, ...), for
@@ -1576,10 +1579,11 @@ typedef struct {
   struct LoadRecord *lrec;
   /* per-Compiler RBS seeding and contradiction state (analyze_rbs.c); NULL until used */
   struct RbsState *rbs;
-  /* the program module's memo of prog_load_sets_flag: [node] a load that
-     sets its loaded flag where its value is read by nothing, since another
-     load reads that flag (analyze_program.c); NULL until first asked */
+  /* the program module's memos of prog_file_tops and prog_load_sets_flag
+     (analyze_program.c); NULL until first asked at codegen time */
+  unsigned char *file_tops_has;
   unsigned char *load_sets_flag;
+  int load_sets_flag_n;
   /* the program names or makes a method by something its text does not
      spell -- a send, a method object or a define_method of a computed name,
      text it evaluates -- as an_note_written_names reads the tree; a module
@@ -1872,6 +1876,10 @@ typedef struct {
     /* a parsed program node's base: the nearest def, class or module it is in
        (itself, for one of those), or -1 at the top level (comp_node_pbases) */
     int *pbase; int pbase_n;
+    /* the base a parsed node's tag counts in: pbase's, and in a required
+       file's tree (which node 0's does not reach) its def, class or module,
+       else the file's root (comp_node_pbases) */
+    int *tbase;
     char **pbase_keys; int *pbase_key_cnt; int pbase_key_slots, pbase_key_n;   /* key -> times seen */
   } ntag;
   /* every String slot is the shared handle (#6765); the share classes
@@ -1886,7 +1894,7 @@ typedef struct {
   struct { int ans, nodefs, obj_rtm, count, ncls; unsigned version, tgen, shape; unsigned long edits; } rtm_memo;
   /* fi_fiber_stack_risk's answer (codegen.c), 1 + it (0 unasked), and the
      table/class state it read. */
-  struct { int ans, count, ncls, has_lrec; unsigned version, shape; unsigned long edits; } fiber_risk_memo;
+  struct { int ans, count, ncls; unsigned version, shape; unsigned long edits; } fiber_risk_memo;
   /* Per-class cache for class_builtin_superclass (codegen.c): 0 unasked,
      non-zero cached negative builtin class id. Keyed on nt->const_ver (so
      non-constant desugar splits do not flush it), elab_const_keys_gen,
@@ -2244,6 +2252,21 @@ typedef struct {
     int built, n, raw;
     unsigned gen;
   } shadow;
+  /* Lazy per-scope cache of value-position return leaves (comp_method_leaves,
+     analyze_pass.c). Invalidated O(1) via gen bump when AST/scope shape
+     changes; each entry also verifies m->body matches. Freed in comp_free. */
+  struct {
+    const NodeTable *nt;
+    unsigned version, scope_edit_gen, nscope_rewrites, scope_index_gen, gen;
+    unsigned long edits;
+    int cap;
+    struct MethodLeavesEntry {
+      int *leaves;
+      int n, cap, body;
+      unsigned gen;
+      unsigned char has_nil, failed;
+    } *entries;
+  } method_leaves;
   /* Per-Compiler analysis pass state (yield-value recursion stack and
      pass-level mode flags). */
   struct {
@@ -2311,6 +2334,7 @@ void comp_stamp_new_nodes(Compiler *c, int base, int sc, int cbody);
 void comp_stamp_nodes_from(Compiler *c, int base, int ref_id);
 void comp_node_pbases(Compiler *c);   /* the parsed program nodes' bases (comp_new) */
 const char *comp_node_tag(Compiler *c, int id);
+void comp_node_tag_check(Compiler *c);   /* SPINEL_TAG_CHECK=1: no two nodes share a tag */
 void comp_name_locals(Compiler *c, int from);
 int comp_import_subtree(Compiler *c, const NodeTable *src, int root);   /* nt_import_subtree, then the locals named */   /* the locals of nodes from `from` on, named by their scope (a slot) */
 int comp_import_subtree_from(Compiler *c, const NodeTable *src, int root, int from, char how, int a);   /* ...the root given its origin first */
@@ -2336,6 +2360,7 @@ int comp_def_older(const Compiler *c, int s);
 int comp_def_oldest(const Compiler *c, int d);
 int comp_def_newer(const Compiler *c, int s);
 Scope *comp_scope_of(Compiler *c, int node_id);        /* owning scope */
+int comp_scope_has_env_child(const Compiler *c, int si); /* cached Scope.env_host check */
 
 /* Walk the local-variable writes that bind `name`, newest id first: plain
    writes, multiple-assignment/for/rescue/pattern targets, and ||= &&= op=
@@ -2535,7 +2560,7 @@ int comp_iob_ty_is_float(int t);
 int comp_iob_ty_width(int t);
 int comp_iob_ty_be(int t);
 int comp_iob_ty_signed(int t);
-int comp_iob_ty_is_64(int t);
+int comp_iob_ty_reads_boxed(int t);
 
 /* Global variables and top-level constants. *_intern finds or creates. */
 LocalVar *comp_gvar(Compiler *c, const char *name);
@@ -3014,6 +3039,9 @@ int        comp_array_method_name(const char *n);
 int        comp_ary_is_hash(Compiler *c, int cid);
 int        comp_ary_is_str(Compiler *c, int cid);
 int        comp_ary_is_time(Compiler *c, int cid);
+int        comp_ary_is_range(Compiler *c, int cid);
+int        comp_ty_is_rangesub(Compiler *c, TyKind t);
+int        comp_rangesub_args_viewed(Compiler *c, int id, TyKind rt);
 int        comp_ty_is_timesub(Compiler *c, TyKind t);
 int        comp_timesub_copy_name(Compiler *c, const char *n);
 int        comp_arysub_emb(Compiler *c, int cid);
@@ -3054,6 +3082,7 @@ int        ext_mixin_def_wanted(Compiler *c, int def);
 const char *ext_fwd_orig(const char *name, int *nfixed, int *rest, int *block);
 int ext_fwd_kw(const char *name);
 int        ext_fwd_callee(Compiler *c, int class_id, int si, int *is_new);
+LocalVar  *ext_fwd_param_slot(Compiler *c, int class_id, int si, int p);
 int        comp_method_vis_declared(Compiler *c, int class_id, const char *name, int *at);
 /* Is method mi (the one the plan answered for a call, -1 for none) an
    instance_eval/exec trampoline (def m(args,&b); instance_eval/exec(args,&b); end)?
@@ -3253,6 +3282,20 @@ static inline int comp_guard_named(const Scope *s) { return s->mixin_guarded && 
    user name): the unfrozen lookups' index of scopes by name enters it
    under it (smx, compiler.c). Every write of a scope's name calls it. */
 void comp_scope_note_name(Compiler *c, int s);
+/* The scopes whose user name (comp_scope_user_name) is name, ascending, *n of them in a list the caller frees
+   (NULL for none): read from the scopes entered by name (smx), for a pass that asked every scope of the program
+   its name per call. */
+int *comp_scopes_user_named(Compiler *c, const char *name, int *n);
+/* Has scope mi's method another body a call bound to it can reach: a scope other than mi (and the program's
+   scope 0) of its name and side on its class, or on a class that descends from it (is_descendant)? Read from
+   the scopes filed by name (smx), and by name and class where no class inherits from mi's. */
+int comp_scope_has_other_body(Compiler *c, int mi);
+/* The classes whose chain may answer `name` on side is_cm (0 the instance side, 1 the class side, 2 a receiverless
+   call's: comp_method_in_chain, comp_cmethod_in_chain, comp_self_method_in_chain), ascending, *n of them in *out,
+   which the caller frees: every class the lookup answers for is among them. 0, and no list, where the method
+   memo cannot tell (the scope index is not frozen, or a class aliases the name): every class may. A pass that
+   asks every class of the program about a name asks these alone. */
+int comp_chain_classes(Compiler *c, const char *name, int is_cm, int **out, int *n);
 int scope_is_initialize(const Scope *s);   /* is s compiled as a void initialize (codegen.c) */
 int comp_scope_copied_away(Compiler *c, int s);
 int comp_scope_may_run(Compiler *c, int s);
@@ -3388,7 +3431,7 @@ static inline int comp_ntype_snapshot_equal(const Compiler *c, const TyKind *old
 static inline uint64_t comp_node_marks_digest(const Compiler *c, uint64_t h, int n,
                                              uint64_t (*mix)(uint64_t, const void *, size_t)) {
   if (c->norigin) h = mix(h, c->norigin, (size_t)n * sizeof *c->norigin);
-  if (c->strbuf_read_raw) h = mix(h, c->strbuf_read_raw, (size_t)n * sizeof *c->strbuf_read_raw);
+  if (c->ffi_str_raw) h = mix(h, c->ffi_str_raw, (size_t)n * sizeof *c->ffi_str_raw);
   if (c->nilnarrow) h = mix(h, c->nilnarrow, (size_t)n * sizeof *c->nilnarrow);
   if (c->empty_arr_recv) h = mix(h, c->empty_arr_recv, (size_t)n * sizeof *c->empty_arr_recv);
   if (c->empty_hash_recv) h = mix(h, c->empty_hash_recv, (size_t)n * sizeof *c->empty_hash_recv);

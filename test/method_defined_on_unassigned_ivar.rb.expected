@@ -1,0 +1,12 @@
+undefined method 'method_defined?' for nil
+undefined method 'method_defined?' for nil
+undefined method 'private_method_defined?' for nil
+undefined method 'public_method_defined?' for nil
+undefined method 'protected_method_defined?' for nil
+side x
+undefined method 'method_defined?' for nil
+side true
+undefined method 'public_method_defined?' for nil
+side q
+undefined method 'protected_method_defined?' for nil
+nil

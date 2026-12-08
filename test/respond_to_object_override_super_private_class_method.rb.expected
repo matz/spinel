@@ -1,0 +1,26 @@
+Foo sec false true false
+Foo pub true true true
+Foo prot false true false
+Foo own false false false
+Foo msec false false false
+Foo nope false false false
+Foo new true true true
+Bar sec false true false
+Bar pub true true true
+Bar prot false true false
+Bar own false true false
+Bar msec false false false
+Bar nope false false false
+Bar new true true true
+Mod sec false false false
+Mod pub false false false
+Mod prot false false false
+Mod own false false false
+Mod msec false true false
+Mod nope false false false
+Mod new false false false
+false
+true
+true
+false
+true

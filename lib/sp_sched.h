@@ -73,6 +73,9 @@ typedef struct sp_thread {
                                         next safepoint poll (cooperative preemption, §5) */
   unsigned char     in_trap;     /* the depth of trap procs this thread runs (sp_trap_call):
                                     Mutex#lock raises ThreadError inside one, as CRuby's does */
+  unsigned short    exit_spins;  /* the yields (Thread.pass, a preemption) it made while main's
+                                    exit drain waited for it: past SP_EXIT_SPIN_LIMIT the drain
+                                    stops waiting for it (sp_sched.c, sched_exit_spin) */
   short             home_wid;      /* worker this thread is pinned to: the one it first ran on,
                                       or the one sched_place_unstarted queued it on (`placed`);
                                       -1 while it may run anywhere.

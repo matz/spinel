@@ -1,0 +1,20 @@
+[196, 128]
+"あ"
+"A"
+[200]
+#<Encoding:BINARY (ASCII-8BIT)>
+["Ỗ", #<Encoding:UTF-8>]
+["Ỗ", #<Encoding:UTF-8>]
+["Ỗ", #<Encoding:UTF-8>]
+[65]
+[65]
+[65]
+invalid codepoint 0x80 in US-ASCII
+invalid codepoint 0x80 in US-ASCII
+invalid codepoint 0x100 in ASCII-8BIT
+invalid codepoint 0x100 in ASCII-8BIT
+1114112 out of char range
+"A"
+unknown encoding name - no-such-encoding
+invalid codepoint 0x80 in US-ASCII
+invalid codepoint 0x100 in ASCII-8BIT

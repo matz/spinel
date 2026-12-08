@@ -13,6 +13,12 @@
 static void emit_boxed_array_read(Compiler *c, int id, int receiver, const char *name, int count_node,
                                   const char *fn, BopEmit op, int default_count, Buf *b) {
   int array_only = op == BOPE_BOXED_ARRAY_ONLY;
+  /* last(n) with a count typed Bignum: the Integer Range's emptiness and a
+     Float Range's iteration are asked before the count is converted, as
+     CRuby does (sp_poly_arr_last_n_big) */
+  int big_count = count_node >= 0 && !array_only && sp_streq(fn, "sp_poly_arr_last_n") &&
+                  repr_of(c, count_node).kind != RK_BOXED && repr_of(c, count_node).as_ty == TY_BIGINT;
+  if (big_count) fn = "sp_poly_arr_last_n_big";
   /* Check and root the receiver before converting a nullable or boxed count.
      The conversion may raise or call the program's to_int. */
   int hold = array_only || (count_node >= 0 &&
@@ -62,7 +68,8 @@ static void emit_boxed_array_read(Compiler *c, int id, int receiver, const char 
   if (hold && !array_only) buf_printf(&call, "; SP_GC_ROOT_RBVAL(_t%d); %s(_t%d", held, fn, held);
   if (count_node >= 0) {
     Buf count = {0};
-    emit_int_expr(c, count_node, &count);
+    if (big_count) emit_expr(c, count_node, &count);
+    else emit_int_expr(c, count_node, &count);
     buf_puts(&call, ", ");
     buf_puts(&call, count.p ? count.p : "0");
     free(count.p);

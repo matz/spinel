@@ -1,0 +1,5 @@
+[package]
+name = "backtrace_locations"
+boot = "backtrace_locations"   # CRuby's Exception#backtrace_locations needs no require (tools/gen_package_facts.rb)
+
+# Pre-installed spin package: ships with the compiler, versioned with it.

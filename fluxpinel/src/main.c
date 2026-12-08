@@ -1,0 +1,512 @@
+/* main.c -- the Fluxpinel command and the root of the one TU.
+
+   Usage: fluxpinel [options] [--] [FILE.rb | -] [ARG...]
+          fluxpinel [options] --irb [ARG...]    IRB, with ARG... as its options
+          fluxpinel --console    a console on stdin (console.c)
+          fluxpinel COMMAND [ARG...]    a subcommand (xpin.c)
+
+   The name of the command picks the behavior (xpin.c): ruby is the
+   interpreter with no subcommand, irb is --irb, and xpin is fluxpinel.
+
+   The options are a part of those of ruby: -c, -e, -I, -r, -v, -w, -W,
+   -h and --version (fx_options). With no file and no -e, the program
+   comes from stdin. The directories of RUBYLIB follow those of -I in
+   $LOAD_PATH, as in ruby.
+
+   IRB and Reline are pure Ruby: FX_GEM_DIRS (build/gem_dirs.h, from
+   tools/gem_dirs.rb) names the lib directories of the copies that the
+   build fetched (IRB_LIBS), and every program has them at the end of
+   $LOAD_PATH, so that `require "reline"` works as under CRuby. -I and
+   RUBYLIB come first, so they can name other copies. --irb runs
+   `require "irb"; IRB.start` on that load path.
+
+   --irb-port PORT starts the listener of lib/fluxpinel/remote_irb.rb
+   before the program: a telnet connection to 127.0.0.1:PORT opens IRB in
+   the running program.
+
+   A host build with FX_KERNEL_MAIN (an entry such as "Logq.main") takes
+   no FILE.rb: it calls the entry with ARGV, which holds every argument.
+   With --irb as the first argument, it opens IRB instead, with the program
+   loaded by its init but not run. With --irb-port PORT at any place
+   before a "--", it listens and then runs the entry with the other
+   arguments.
+
+   spinel_rt.h declares hooks as static, so all Fluxpinel code that uses the
+   runtime is one TU. This file includes the others in order. */
+
+#include "fx_tu.c"
+#include "bop_gen_out.c"
+#include "fluxpinel.h"
+#include "object.c"
+#include "walk.c"
+#include "builtin.c"
+#include "responds.c"
+#include "iter.c"
+#include "hash.c"
+#include "array.c"
+#include "string.c"
+#include "exc.c"
+#include "re.c"
+#include "global.c"
+#include "struct.c"
+#include "marshal.c"
+#include "fiber.c"
+#include "load.c"
+#include "prelude.c"
+#include "ffi.c"
+#include "process.c"
+#include "file.c"
+#include "socket.c"
+#include "time.c"
+#include "random.c"
+#include "ostruct.c"
+#include "complex.c"
+#include "encoding.c"
+#include "host.c"
+#include "binding.c"
+#include "location.c"
+#include "console.c"
+#include "xpin.c"
+#include "gem_dirs.h"
+
+static int fx_irb;   /* --irb */
+
+/* The program of --irb. IRB reads its options from ARGV. IRB.start takes
+   the path of the irb executable of the gem whose lib directory answered
+   the require, as the executable passes its own: IRB shows its banner
+   only when the path ends with exe/irb. lib/fluxpinel/irb_load.rb
+   requires irb, and names the gems when the require fails.
+   lib/fluxpinel/irb_ri_guard.rb
+   keeps the completion dialog alive with no ri driver,
+   lib/fluxpinel/irb_did_you_mean.rb loads the did_you_mean gem, and
+   lib/fluxpinel/irb_script_lines.rb gives show_source the source of a
+   method of the session. */
+static const char fx_irb_src[] =
+    "require \"fluxpinel/irb_load\"\n"
+    "require \"fluxpinel/irb_ri_guard\"\n"
+    "require \"fluxpinel/irb_did_you_mean\"\n"
+    "require \"fluxpinel/irb_script_lines\"\n"
+    "IRB.start(File.expand_path(\"../exe/irb\", $LOAD_PATH.find { |d| File.exist?(File.join(d, \"irb.rb\")) }))\n";
+
+/* Puts the directories of a list such as RUBYLIB ("a:b") in $LOAD_PATH at
+   index at, or at its end when at is -1, as they are: ruby does not expand
+   the directories of RUBYLIB. An empty entry is skipped. */
+static void fx_load_path_add(const char *list, int at) {
+  if (!list) return;
+  sp_StrArray *lp = sp_get_load_path();
+  for (const char *p = list; *p;) {
+    const char *end = strchr(p, ':');
+    size_t n = end ? (size_t)(end - p) : strlen(p);
+    if (n) {
+      const char *dir = sp_str_dup(sp_sprintf("%.*s", (int)n, p));
+      if (at < 0) fx_strs_push(lp, dir);
+      else fx_strs_insert(lp, at++, dir);
+    }
+    p += n + (end ? 1 : 0);
+  }
+}
+
+/* The directories of the build, after -I and RUBYLIB: those of the
+   packages of the project (FX_XPIN_LOAD_PATH, which `xpin build` writes
+   from the -I of `spin flags`), then the gem directories. */
+static void fx_gem_load_path(void) {
+#ifdef FX_XPIN_LOAD_PATH
+  fx_load_path_add(FX_XPIN_LOAD_PATH, -1);
+#endif
+#ifdef FX_GEM_DIRS
+  fx_load_path_add(FX_GEM_DIRS, -1);
+#endif
+}
+
+static const char *fx_irb_port;   /* --irb-port PORT, as given */
+
+/* Whether s is a port number. */
+static int fx_is_port(const char *s) {
+  if (!*s) return 0;
+  for (; *s; s++) if (*s < '0' || *s > '9') return 0;
+  return 1;
+}
+
+/* Starts the listener of --irb-port, as a program of its own before the
+   main program. */
+static void fx_irb_listen(void) {
+  const char *src = sp_sprintf("require \"fluxpinel/remote_irb\"\nFluxpinel::RemoteIRB.listen(%s)\n", fx_irb_port);
+  fx_run_source_top(fx_parse_main("(irb-port)", "(irb-port)", strdup(src), strlen(src)), 0);
+}
+
+#ifndef FX_KERNEL_MAIN
+/* The options of the command line, as ruby takes them. */
+static struct {
+  int console;            /* --console */
+  int check;              /* -c */
+  char *code;             /* -e: each code, joined by newlines; NULL for none */
+  size_t code_len;
+  const char **libs;      /* -r */
+  int nlibs;
+  const char **dirs;      /* -I */
+  int ndirs;
+  int verbose;            /* $VERBOSE: -1 as it is, 0 nil, 1 false, 2 true */
+  const char *script;     /* the file of the program; "-" or NULL for stdin */
+} fx_opt = { .verbose = -1 };
+
+static const char fx_usage[] =
+  "Usage: fluxpinel [options] [--] [filepath] [arguments]\n"
+  "  -c              Check syntax (no execution)\n"
+  "  -e 'code'       Execute given Ruby code; multiple -e allowed\n"
+  "  -Idirpath       Prepend specified directory to load paths ($LOAD_PATH)\n"
+  "  -rlibrary       Require the given library\n"
+  "  -v              Print version; set $VERBOSE to true\n"
+  "  -w              Set $VERBOSE to true\n"
+  "  -W[level=2]     Set $VERBOSE: 0 nil, 1 false, 2 true\n"
+  "  -h, --help      Print this help message\n"
+  "  --version       Print the version\n"
+  "  --irb [arg...]  Start IRB; arg... are its options\n"
+  "  --irb-port PORT Open IRB to each telnet connection on 127.0.0.1:PORT\n"
+  "  --console       Read Ruby from stdin, one line at a time, as irb does\n"
+  "  --enable=list   Turn features on, --disable=list off: gems (Gem and\n"
+  "                  RbConfig before the program), frozen_string_literal; the\n"
+  "                  other features of ruby are accepted and change nothing\n";
+
+/* A wrong command line ends Fluxpinel, as it ends ruby. fx_options runs
+   before the runtime starts, so these use no string of the runtime. */
+static __attribute__((noreturn)) void fx_opt_fail(const char *msg, const char *arg, const char *cls) {
+  fprintf(stderr, "fluxpinel: %s%s (%s)\n", msg, arg, cls);
+  exit(1);
+}
+
+static __attribute__((noreturn)) void fx_opt_invalid(const char *dash, const char *opt, int len) {
+  fprintf(stderr, "fluxpinel: invalid option %s%.*s  (-h will show valid options) (RuntimeError)\n", dash, len, opt);
+  exit(1);
+}
+
+/* The features of --enable=list and --disable=list, or of --enable-name:
+   the names of ruby, in any case, with - for _, each one in the list that
+   commas separate. Fluxpinel has gems and frozen_string_literal; the other
+   names change nothing, and "all" names them all. A name ruby does not
+   know gets its two warnings, and the program runs. */
+static void fx_opt_features(int on, const char *list, const char *opt) {
+  static const char *const names[] = { "gems", "error_highlight", "did_you_mean", "syntax_suggest", "rubyopt",
+                                       "frozen_string_literal", "yjit", "zjit", "all", NULL };
+  for (const char *p = list; *p; p += *p == ',') {
+    size_t n = strcspn(p, ",");
+    int which = -1;
+    for (int i = 0; which < 0 && names[i]; i++) {
+      size_t j = 0;
+      for (; j < n && names[i][j]; j++) {
+        char c = p[j] == '-' ? '_' : p[j] >= 'A' && p[j] <= 'Z' ? (char)(p[j] + ('a' - 'A')) : p[j];
+        if (c != names[i][j]) break;
+      }
+      if (j == n && !names[i][j]) which = i;
+    }
+    if (which < 0 && n > 0) {
+      fprintf(stderr, "fluxpinel: warning: unknown argument for --%s: '%.*s'\n", opt, (int)n, p);
+      fprintf(stderr, "fluxpinel: warning: features are [gems, error_highlight, did_you_mean, syntax_suggest, "
+                      "rubyopt, frozen_string_literal, yjit, zjit].\n");
+    }
+    if (which == 0 || which == 8) fx_gems = on;
+    if (which == 5 || which == 8) fx_frozen_literals = on;
+    p += n;
+  }
+}
+
+static void fx_opt_code(const char *code) {
+  size_t n = strlen(code);
+  fx_opt.code = realloc(fx_opt.code, fx_opt.code_len + n + 2);
+  memcpy(fx_opt.code + fx_opt.code_len, code, n);
+  fx_opt.code_len += n;
+  fx_opt.code[fx_opt.code_len++] = '\n';
+  fx_opt.code[fx_opt.code_len] = 0;
+}
+
+static void fx_opt_push(const char ***list, int *n, const char *s) {
+  *list = realloc(*list, sizeof **list * (size_t)(*n + 1));
+  (*list)[(*n)++] = s;
+}
+
+/* Reads the options in argv. Answers the index of the first argument
+   after them: the file of the program, unless -e gave the code. A short
+   option takes its argument from the rest of its word or from the next
+   word (-Ilib, -I lib), and the options of no argument join (-ve). */
+static int fx_options(int argc, char **argv) {
+  int i = 1;
+  for (; i < argc; i++) {
+    const char *a = argv[i];
+    if (a[0] != '-' || !a[1]) break;   /* the file, or "-" for stdin */
+    if (!strcmp(a, "--")) { i++; break; }
+    /* the arguments after --irb are the options of IRB */
+    if (!strcmp(a, "--irb")) { fx_irb = fx_gap_raises = 1; i++; break; }
+    if (a[1] == '-') {
+      if (!strcmp(a, "--irb-port")) {
+        if (i + 1 >= argc || !fx_is_port(argv[i + 1])) fx_opt_fail("--irb-port needs a port number", "", "ArgumentError");
+        fx_irb_port = argv[++i];
+        fx_gap_raises = 1;
+      }
+      else if (!strcmp(a, "--console")) fx_opt.console = 1;
+      else if (!strncmp(a, "--enable", 8) || !strncmp(a, "--disable", 9)) {
+        /* --enable=list, --enable-name, or --enable and the next word */
+        const char *opt = a[2] == 'e' ? "enable" : "disable", *rest = a + 2 + strlen(opt), *list;
+        if (*rest == '=' || *rest == '-') list = rest + 1;
+        else if (!*rest) list = i + 1 < argc ? argv[++i] : "";
+        else fx_opt_invalid("", a, (int)strlen(a));
+        if (!*list) fx_opt_fail("missing argument for --", opt, "RuntimeError");
+        fx_opt_features(a[2] == 'e', list, opt);
+      }
+      else if (!strcmp(a, "--help")) { fputs(fx_usage, stdout); exit(0); }
+      else if (!strcmp(a, "--version")) { puts(FX_DESCRIPTION); exit(0); }
+      else fx_opt_invalid("", a, (int)strlen(a));
+      continue;
+    }
+    for (const char *p = a + 1; *p; p++) {
+      char c = *p;
+      if (c == 'c') fx_opt.check = 1;
+      else if (c == 'h') { fputs(fx_usage, stdout); exit(0); }
+      else if (c == 'v') { puts(FX_DESCRIPTION); fx_opt.verbose = 2; if (!p[1] && i == argc - 1) exit(0); }
+      else if (c == 'w') fx_opt.verbose = 2;
+      else if (c == 'W') {
+        /* -W, -W2 and up: true; -W1: false; -W0: nil */
+        int level = p[1] >= '0' && p[1] <= '9' ? p[1] - '0' : 2;
+        if (p[1] >= '0' && p[1] <= '9') p++;
+        fx_opt.verbose = level >= 2 ? 2 : level;
+      } else if (c == 'e' || c == 'I' || c == 'r') {
+        const char *arg = p[1] ? p + 1 : i + 1 < argc ? argv[++i] : NULL;
+        if (c == 'e') {
+          if (!arg) fx_opt_fail("no code specified for -e", "", "RuntimeError");
+          fx_opt_code(arg);
+        } else if (arg) {
+          /* ruby takes a -I or an -r with no argument as nothing */
+          if (c == 'I') fx_opt_push(&fx_opt.dirs, &fx_opt.ndirs, arg);
+          else fx_opt_push(&fx_opt.libs, &fx_opt.nlibs, arg);
+        }
+        break;
+      } else {
+        fx_opt_invalid("-", p, 1);
+      }
+    }
+  }
+  return i;
+}
+
+/* All of a stream, as a new C string. */
+static char *fx_read_stream(FILE *fp, size_t *len) {
+  size_t n = 0, cap = 4096;
+  char *buf = malloc(cap);
+  for (size_t got; (got = fread(buf + n, 1, cap - n - 1, fp)) > 0;) {
+    n += got;
+    if (cap - n - 1 == 0) buf = realloc(buf, cap *= 2);
+  }
+  buf[n] = 0;
+  *len = n;
+  return buf;
+}
+
+/* A directory of -I as an absolute path, as ruby expands it: "~" is the
+   home directory, and a relative path starts at the current one. */
+static const char *fx_opt_dir(const char *dir) {
+  const char *home = getenv("HOME");
+  if (home && dir[0] == '~' && (!dir[1] || dir[1] == '/')) return fx_path_clean(sp_sprintf("%s%s", home, dir + 1));
+  if (dir[0] == '/') return fx_path_clean(dir);
+  char *cwd = getcwd(NULL, 0);
+  const char *abs = fx_path_clean(sp_sprintf("%s/%s", cwd ? cwd : ".", dir));
+  free(cwd);
+  return abs;
+}
+
+/* The main program, as the command line names it: the code of -e, the
+   file, or stdin. Then -c checks it, or the libraries of -r load and the
+   program runs. With --irb, the libraries of -r load and IRB starts. */
+static void fx_run_main(void) {
+  SP_GC_SAVE();
+  sp_StrArray *lp = sp_get_load_path();
+  for (int i = 0; i < fx_opt.ndirs; i++) fx_strs_insert(lp, i, sp_str_dup(fx_opt_dir(fx_opt.dirs[i])));
+  fx_load_path_add(getenv("RUBYLIB"), fx_opt.ndirs);
+  fx_gem_load_path();
+  if (fx_opt.verbose >= 0)
+    fx_gvar_set("$VERBOSE", fx_opt.verbose == 0 ? sp_box_nil() : sp_box_bool(fx_opt.verbose == 2));
+  char *buf;
+  size_t len;
+  const char *real = L.path;
+  int file = 0;   /* the program is a file, not -e, stdin or --irb */
+  if (fx_irb) {
+    buf = strdup(fx_irb_src);
+    len = sizeof fx_irb_src - 1;
+  } else if (fx_opt.code) {
+    buf = fx_opt.code;
+    len = fx_opt.code_len;
+  } else if (!strcmp(L.path, "-")) {
+    buf = fx_read_stream(stdin, &len);
+  } else {
+    buf = fx_read_file(L.path, &len);
+    if (!buf) fx_opt_fail("No such file or directory -- ", L.path, "LoadError");
+    char *r = realpath(L.path, NULL);
+    if (r) real = r;
+    file = 1;
+  }
+  FxSource *s = fx_parse_main(L.path, real, buf, len);
+  s->file = (uint8_t)file;
+  if (fx_opt.check) {
+    puts("Syntax OK");
+    return;
+  }
+  for (int i = 0; i < fx_opt.nlibs; i++) {
+    fx_require_option(fx_opt.libs[i]);
+    if (L.ctl != FX_CTL_NONE) return;
+  }
+  if (fx_irb_port) {
+    fx_irb_listen();
+    if (L.ctl != FX_CTL_NONE) return;
+  }
+  fx_run_main_source(s);
+}
+#endif
+
+static int fx_main_rc;   /* the exit status of a program that ends at its last line */
+
+static void fx_body(void) {
+  SP_GC_SAVE();
+  fx_tu_init();
+  fx_bop_init();
+  L.ctl_val = sp_box_nil();
+  _sp_gc_root_push((void **)((uintptr_t)&L.ctl_val | (uintptr_t)1));
+  L.console = sp_box_nil();
+  _sp_gc_root_push((void **)((uintptr_t)&L.console | (uintptr_t)1));
+  L.popens = sp_box_nil();
+  _sp_gc_root_push((void **)((uintptr_t)&L.popens | (uintptr_t)1));
+  fx_object_init();
+  fx_host_init();
+  fx_hash_init();
+  fx_array_init();
+  fx_exc_hooks();
+  fx_re_init();
+  fx_global_init();
+  fx_sock_init();
+  fx_binding_init();
+  fx_location_init();
+  fx_marshal_init();
+  /* a fiber runs the walker, whose frames are larger than those of AOT
+     code: the size that codegen asks for an unoptimised build */
+  sp_fiber_stack_hint((size_t)1 << 20);
+#ifndef FX_KERNEL
+  /* The fewest workers, also for a thread of the runtime itself (see
+     Thread.new in fiber.c). */
+  setenv("SPINEL_WORKERS", "1", 1);
+#endif
+  /* the threaded runtime needs its root fiber before any fiber runs */
+  fx_sched_start();
+#ifndef FX_KERNEL
+  /* SIGINT and SIGTERM with no trap raise Interrupt and SignalException,
+     as CRuby's default does, in a wait of the runtime or at the next poll
+     of the walker (fx_poll). The host build keeps the default of the
+     system: its kernel has more than one OS thread, and the raise of the
+     runtime is for a program with one. */
+  sp_sig_install_defaults();
+#endif
+  fx_fs_init();
+  /* main holds the walker lock until the program ends (fx_tu.c) */
+  fx_lock_init();
+  fx_lock();
+
+#ifdef FX_KERNEL_MAIN
+  fx_load_path_add(getenv("RUBYLIB"), 0);
+  fx_gem_load_path();
+  if (fx_irb) {
+    fx_load_main_src(L.path, L.path, strdup(fx_irb_src), sizeof fx_irb_src - 1);
+  } else {
+    if (fx_irb_port) fx_irb_listen();
+    const char *src = FX_KERNEL_MAIN "(ARGV)";
+    if (L.ctl == FX_CTL_NONE) fx_load_main_src(L.path, L.path, strdup(src), strlen(src));
+  }
+#else
+  if (fx_opt.console) {
+    /* an empty main program starts the constant pool of the sources */
+    fx_load_main_src(L.path, L.path, strdup(""), 0);
+    fx_console_stdin();
+  } else {
+    fx_run_main();
+  }
+#endif
+  /* a break of a Proc whose call has returned reaches the top */
+  if (L.ctl == FX_CTL_BREAK_BLOCK) fx_gap("break from a block whose call has returned");
+  /* the at_exit hooks, then the finalizers: a hook that exits or raises
+     decides the status, as in the main of AOT code. The hooks run before
+     the drain of the scheduler, as on the paths of exit and of an uncaught
+     raise: Fluxpinel always runs the threaded runtime, and a collection in
+     a hook after the drain waits for the workers that the drain stopped */
+  fx_main_rc = sp_at_exit_run(0);
+  /* the threads that still run need the lock to finish */
+  fx_lock_set_depth(0);
+  fx_sched_end();
+}
+
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+
+/* The real path of this binary, which RbConfig.ruby answers: the executable
+   of the process, as the system names it, else argv[0]; links followed.
+   argv[0] itself when nothing resolves (a binary that moved). */
+static const char *fx_exe_path(const char *argv0) {
+  char buf[4096] = "";
+#ifdef __APPLE__
+  uint32_t n = sizeof buf;
+  if (_NSGetExecutablePath(buf, &n) != 0) buf[0] = 0;
+#else
+  ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
+  if (n > 0) buf[n] = 0; else buf[0] = 0;
+#endif
+  char *real = realpath(buf[0] ? buf : argv0, NULL);
+  return real ? real : argv0;
+}
+
+int main(int argc, char **argv) {
+  fx_proctitle_init(argc, argv);
+  fx_exe_real = fx_exe_path(argv[0]);
+#ifdef FX_KERNEL_MAIN
+  L.path = argv[0];
+  int skip = 0;
+  if (argc > 1 && !strcmp(argv[1], "--irb")) { fx_irb = fx_gap_raises = 1; skip = 1; }
+  /* --irb-port PORT at any place before a "--": the two arguments go, and
+     the entry gets the others in their order */
+  for (int i = 1; !fx_irb && i < argc && strcmp(argv[i], "--"); i++) {
+    if (strcmp(argv[i], "--irb-port")) continue;
+    if (i + 1 >= argc || !fx_is_port(argv[i + 1])) {
+      fprintf(stderr, "%s: --irb-port needs a port number (ArgumentError)\n", argv[0]);
+      return 1;
+    }
+    fx_irb_port = argv[i + 1];
+    fx_gap_raises = 1;
+    for (int j = i; j + 2 <= argc; j++) argv[j] = argv[j + 2];
+    argc -= 2;
+    break;
+  }
+  L.args = argv + 1 + skip;
+  L.nargs = argc - 1 - skip;
+#else
+  /* the name of the command picks the behavior (xpin.c) */
+  int as = fx_invoked_as(argv[0]);
+  if (as == FX_AS_FLUXPINEL) {
+    int rc = fx_xpin(&argc, &argv);
+    if (rc >= 0) return rc;
+  }
+  if (as == FX_AS_IRB) {
+    /* irb ARG...: the same as --irb ARG... */
+    char **with = malloc(sizeof *with * (size_t)(argc + 2));
+    with[0] = argv[0];
+    with[1] = "--irb";
+    for (int k = 1; k <= argc; k++) with[k + 1] = argv[k];
+    argv = with;
+    argc++;
+  }
+  int i = fx_options(argc, argv);
+  /* $0: "-e" for the code of -e, "-" for stdin, "irb" for --irb, else the file */
+  if (fx_opt.console) L.path = "(console)";
+  else if (fx_irb) L.path = "irb";
+  else if (fx_opt.code) L.path = "-e";
+  else if (i < argc) L.path = argv[i++];
+  else L.path = "-";
+  L.args = argv + i;
+  L.nargs = argc - i;
+#endif
+  fx_argv0 = L.path;
+  sp_main_stack_run(fx_body);
+  return fx_main_rc;
+}

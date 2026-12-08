@@ -1,0 +1,7 @@
+:one
+NameError
+NoMethodError
+:again
+:one
+:two
+NameError

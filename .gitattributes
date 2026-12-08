@@ -2,3 +2,6 @@
 # against spinel binary stdout, which always produces LF, after a
 # sed/CRLF strip pass on both sides.
 test/*.rb.expected text eol=lf
+
+# Fluxpinel is not a part of the source archives of Spinel.
+fluxpinel export-ignore

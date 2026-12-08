@@ -1,1 +1,1 @@
-key=:a receiver={b: 1} (KeyError)
+test/exception_uncaught_runtime_error_keeps_key.rb:11:in 'Hash#fetch': key=:a receiver={b: 1} (KeyError)

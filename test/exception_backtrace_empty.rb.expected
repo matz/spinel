@@ -1,4 +1,4 @@
 ArgumentError
 bad arg
-[]
-true
+["test/exception_backtrace_empty.rb:4:in '<main>'"]
+false

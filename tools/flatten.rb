@@ -69,6 +69,51 @@ end
 # with a require replaced by a comment silently does not run.
 $missing = 0
 
+def indent_of(line)
+  n = 0
+  n += 1 while n < line.length && line[n] == " "
+  n
+end
+
+def const_path?(s)
+  return false if s.length == 0 || !(s[0] >= "A" && s[0] <= "Z")
+  s.each_char { |ch| return false if !((ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || (ch >= "0" && ch <= "9") || ch == "_" || ch == ":") }
+  true
+end
+
+# Only a bare `class A`, `class A < B` or `module A`: one with more on its line, or `class << x`, would run that again when reopened.
+def body_reopen(line)
+  s = line.strip
+  kw = s.start_with?("class ") ? "class " : (s.start_with?("module ") ? "module " : "")
+  return nil if kw.length == 0
+  rest = s[kw.length, s.length - kw.length]
+  i = kw == "class " ? rest.index(" < ") : nil
+  name = i ? rest[0, i] : rest
+  return nil if !const_path?(name)
+  return nil if i && !const_path?(rest[i + 3, rest.length - i - 3])
+  kw + name
+end
+
+def end_line?(line)
+  s = line.strip
+  s == "end" || s.start_with?("end ") || s.start_with?("end;") || s.start_with?("end#")
+end
+
+def skippable?(line)
+  s = line.strip
+  s.length == 0 || s.start_with?("#")
+end
+
+# Not for a body inside an if, a def or a block: closing it there would not reach the top level.
+def class_chain?(indents, ind)
+  k = 0
+  while k < indents.length
+    return false if indents[k] != 2 * k
+    k += 1
+  end
+  ind == 2 * indents.length
+end
+
 def inline(real, from, out, seen)
   seen.each { |p| return if p == real }
   seen.push(real)
@@ -79,11 +124,41 @@ def inline(real, from, out, seen)
   end
   out.push("# >>> " + real)
   text = File.read(real)
+  open_indents = []
+  open_reopens = []
+  # Not after a statement in the body: a local, a visibility or a branch it opened would not survive the reopen.
+  settled = false
   text.split("\n").each { |line|
     t = require_target(line)
-    if t.length > 0
+    ind = indent_of(line)
+    if t.length > 0 && !settled && open_indents.length > 0 && class_chain?(open_indents, ind)
+      # Not in place: Ruby loads it at the top level, and a reopened `class A` inside `class A` would be A::A.
+      k = open_indents.length - 1
+      while k >= 0
+        out.push(" " * open_indents[k] + "end")
+        k -= 1
+      end
+      inline(resolve(real, t), real, out, seen)
+      k = 0
+      while k < open_indents.length
+        out.push(" " * open_indents[k] + open_reopens[k])
+        k += 1
+      end
+    elsif t.length > 0
       inline(resolve(real, t), real, out, seen)
     else
+      r = !settled || (open_indents.length == 0 && ind == 0) ? body_reopen(line) : nil
+      if r
+        open_indents.push(ind)
+        open_reopens.push(r)
+        settled = false
+      elsif open_indents.length > 0 && ind == open_indents[open_indents.length - 1] && end_line?(line)
+        open_indents.pop
+        open_reopens.pop
+        settled = open_indents.length > 0
+      elsif !skippable?(line)
+        settled = true if open_indents.length > 0 || ind > 0
+      end
       out.push(line)
     end
   }

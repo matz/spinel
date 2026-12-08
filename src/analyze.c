@@ -50347,6 +50347,103 @@ static void an_phase_proc_returns(Compiler *c) {
   }
 }
 
+typedef struct { Scope *sc; const LocalVar *lv; } ShlSeen;
+
+static unsigned shl_seen_hash(const Scope *sc, const LocalVar *lv) {
+  return (unsigned)(((uintptr_t)sc >> 4) * 2246822519u ^ ((uintptr_t)lv >> 4) * 2654435761u);
+}
+
+/* Insert (sc, lv) into the open-addressed seen set; returns 1 if newly added. */
+static int shl_seen_insert(ShlSeen **tabp, int *capp, int *np, Scope *sc, const LocalVar *lv) {
+  if (*np * 2 >= *capp) {
+    int ncap = *capp ? *capp * 2 : 16;
+    ShlSeen *ntab = sp_xcalloc((size_t)ncap, sizeof *ntab);
+    unsigned nmask = (unsigned)(ncap - 1);
+    for (int i = 0; i < *capp; i++) {
+      if (!(*tabp)[i].sc) continue;
+      unsigned h = shl_seen_hash((*tabp)[i].sc, (*tabp)[i].lv) & nmask;
+      while (ntab[h].sc) h = (h + 1) & nmask;
+      ntab[h] = (*tabp)[i];
+    }
+    free(*tabp);
+    *tabp = ntab;
+    *capp = ncap;
+  }
+  unsigned mask = (unsigned)(*capp - 1);
+  unsigned h = shl_seen_hash(sc, lv) & mask;
+  while ((*tabp)[h].sc) {
+    if ((*tabp)[h].sc == sc && (*tabp)[h].lv == lv) return 0;
+    h = (h + 1) & mask;
+  }
+  (*tabp)[h] = (ShlSeen){ sc, lv };
+  (*np)++;
+  return 1;
+}
+
+/* A `<<` on a local that only ever holds frozen string literals raises
+   FrozenError at run time: say so at compile time, once per local. */
+static void warn_frozen_string_shl(Compiler *c) {
+  ShlSeen *seen = NULL;
+  int seen_cap = 0, seen_n = 0;
+  for (int id = an_calls_named_first(c, "<<"); id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(c->nt, id) != NK_CallNode) continue;
+    const char *nm = nt_str(c->nt, id, "name");
+    if (!nm || !sp_streq(nm, "<<")) continue;
+    int recv = nt_ref(c->nt, id, "receiver");
+    if (recv < 0 || nt_kind(c->nt, recv) != NK_LocalVariableReadNode) continue;
+    if (comp_ntype_settled(c, recv) != TY_STRING) continue;   /* string append only */
+    const char *vn = nt_str(c->nt, recv, "name");
+    Scope *s = vn ? comp_scope_of(c, recv) : NULL;
+    LocalVar *lv = s ? scope_local(s, vn) : NULL;
+    /* (one-String mode: a String local is the handle) */
+    if (!lv || lv->is_param || lv->type != TY_STRING) continue;
+    /* Only inspect each (scope, local) once, at its first `<<` site. */
+    if (!shl_seen_insert(&seen, &seen_cap, &seen_n, s, lv)) continue;
+    /* Only a local every write of which is a bare string literal is known
+       to hold nothing but literals; a `.freeze`/`.dup`/method-result write
+       may carry runtime frozen state. A literal is frozen under
+       `# frozen_string_literal: true` (the literal's `fzl` node flag, per
+       file). An op-, or-, and-write or multiple-assignment target also
+       assigns the local (`s += "#{n}"` holds a fresh String), so it stops
+       the warning too. */
+    int all_literal_writes = 1, saw_write = 0, frozen_literal_write = 0;
+    for (int w = comp_lvw_first_sc(c, (int)(s - c->scopes), vn); w >= 0; w = comp_lvw_next_sc(c, w)) {
+      NodeKind wk = nt_kind(c->nt, w);
+      if (!nt_is_lvar_write_kind(wk)) continue;
+      const char *wn = nt_str(c->nt, w, "name");
+      if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != s) continue;
+      if (wk != NK_LocalVariableWriteNode) { all_literal_writes = 0; break; }
+      saw_write = 1;
+      int wv = nt_ref(c->nt, w, "value");
+      if (nt_kind(c->nt, wv) != NK_StringNode) { all_literal_writes = 0; break; }
+      if (nt_int(c->nt, wv, "fzl", 0)) frozen_literal_write = 1;
+    }
+    if (!saw_write || !all_literal_writes || !frozen_literal_write) continue;
+    /* Every value this local can hold is a frozen literal, and this `<<`
+       will raise FrozenError on every execution -- at run time, deep in
+       whatever the program was doing. `text = ""; text << line` is the
+       most common accumulator idiom in Ruby, and spinel's
+       frozen-by-default literals (docs/limitations.md) are exactly the
+       wall it walks into -- so say so at compile time, once per local,
+       with the escape hatch named (#4207). */
+    int wl = (int)nt_int(c->nt, id, "node_line", 0);
+    int wf = (int)nt_int(c->nt, id, "node_file", 0);
+    const char *wpath = nt_file_path(c->nt, wf);
+    if (!wpath || !*wpath) wpath = c->nt->source_file;
+    char wpos[1200];
+    if (wpath && *wpath && wl > 0) snprintf(wpos, sizeof wpos, "%s:%d: ", wpath, wl);
+    else if (wpath && *wpath) snprintf(wpos, sizeof wpos, "%s: ", wpath);
+    else wpos[0] = 0;
+    fprintf(stderr,
+            "%swarning: `%s` only ever holds frozen string literals, so this "
+            "`<<` raises FrozenError at run time (string literals are frozen in "
+            "spinel; build a mutable string with +\"...\", String.new, or "
+            "interpolation -- see docs/limitations.md)\n",
+            wpos, vn);
+  }
+  free(seen);
+}
+
 /* The instance_eval re-infer and the storage refinements: handle slots, handle params, the reader operand marks, the STRBUF promotion, the shared and aliased strings (analyze_program's steps, in their order) */
 static void an_phase_storage(Compiler *c) {
   /* Re-infer nodes inside instance_eval block bodies with the receiver's class
@@ -50407,86 +50504,7 @@ static void an_phase_storage(Compiler *c) {
   }
   free(before_rule.ty);
 
-  /* A `<<` on a local that only ever holds frozen string literals raises
-     FrozenError at run time: say so at compile time. */
-  for (int id = 0; id < c->nt->count; id++) {
-    NodeKind k = nt_kind(c->nt, id);
-    if (k != NK_CallNode) continue;
-    const char *nm = nt_str(c->nt, id, "name");
-    if (!nm || !sp_streq(nm, "<<")) continue;
-    int recv = nt_ref(c->nt, id, "receiver");
-    if (recv < 0 ||
-        nt_kind(c->nt, recv) != NK_LocalVariableReadNode) continue;
-    if (comp_ntype_settled(c, recv) != TY_STRING) continue;   /* string append only */
-    const char *vn = nt_str(c->nt, recv, "name");
-    Scope *s = vn ? comp_scope_of(c, recv) : NULL;
-    LocalVar *lv = s ? scope_local(s, vn) : NULL;
-    /* (one-String mode: a String local is the handle) */
-    if (!lv || lv->is_param || lv->type != TY_STRING) continue;
-    /* Only a local every write of which is a bare string literal is known
-       to hold nothing but literals; a `.freeze`/`.dup`/method-result write
-       may carry runtime frozen state. A literal is frozen under
-       `# frozen_string_literal: true` (the literal's `fzl` node flag, per
-       file). */
-    /* other_write: an op-, or-, and-write or a multiple-assignment target
-       also assigns the local, so it can hold that write's value (`s +=
-       "#{n}"` holds a fresh String): such a local does not "only ever hold
-       frozen literals", and the warning below would be wrong. */
-    int all_literal_writes = 1, saw_write = 0, frozen_literal_write = 0, other_write = 0;
-    for (int w = 0; w < c->nt->count; w++) {
-      NodeKind wk = nt_kind(c->nt, w);
-      if (wk == NK_LocalVariableOperatorWriteNode || wk == NK_LocalVariableOrWriteNode ||
-          wk == NK_LocalVariableAndWriteNode || wk == NK_LocalVariableTargetNode) {
-        const char *on = nt_str(c->nt, w, "name");
-        if (on && sp_streq(on, vn) && comp_scope_of(c, w) == s) other_write = 1;
-        continue;
-      }
-      if (wk != NK_LocalVariableWriteNode) continue;
-      const char *wn = nt_str(c->nt, w, "name");
-      if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != s) continue;
-      saw_write = 1;
-      int wv = nt_ref(c->nt, w, "value");
-      NodeKind wvk = nt_kind(c->nt, wv);
-      if (wvk != NK_StringNode) { all_literal_writes = 0; break; }
-      if (nt_int(c->nt, wv, "fzl", 0)) frozen_literal_write = 1;
-    }
-    if (!saw_write || !all_literal_writes) continue;
-    if (frozen_literal_write) {
-      /* Every value this local can hold is a frozen literal, and this `<<`
-         will raise FrozenError on every execution -- at run time, deep in
-         whatever the program was doing. `text = ""; text << line` is the
-         most common accumulator idiom in Ruby, and spinel's
-         frozen-by-default literals (docs/limitations.md) are exactly the
-         wall it walks into -- so say so at compile time, once per local,
-         with the escape hatch named (#4207). */
-      int first_shl = !other_write;
-      for (int p2 = 0; p2 < id && first_shl; p2++) {
-        if (nt_kind(c->nt, p2) != NK_CallNode) continue;
-        const char *pn2 = nt_str(c->nt, p2, "name");
-        int pr2 = nt_ref(c->nt, p2, "receiver");
-        if (pn2 && sp_streq(pn2, "<<") && pr2 >= 0 &&
-            nt_kind(c->nt, pr2) == NK_LocalVariableReadNode &&
-            nt_str(c->nt, pr2, "name") && sp_streq(nt_str(c->nt, pr2, "name"), vn) &&
-            comp_scope_of(c, pr2) == s) first_shl = 0;
-      }
-      if (first_shl) {
-        int wl = (int)nt_int(c->nt, id, "node_line", 0);
-        int wf = (int)nt_int(c->nt, id, "node_file", 0);
-        const char *wpath = nt_file_path(c->nt, wf);
-        if (!wpath || !*wpath) wpath = c->nt->source_file;
-        char wpos[1200];
-        if (wpath && *wpath && wl > 0) snprintf(wpos, sizeof wpos, "%s:%d: ", wpath, wl);
-        else if (wpath && *wpath) snprintf(wpos, sizeof wpos, "%s: ", wpath);
-        else wpos[0] = 0;
-        fprintf(stderr,
-                "%swarning: `%s` only ever holds frozen string literals, so this "
-                "`<<` raises FrozenError at run time (string literals are frozen in "
-                "spinel; build a mutable string with +\"...\", String.new, or "
-                "interpolation -- see docs/limitations.md)\n",
-                wpos, vn);
-      }
-    }
-  }
+  warn_frozen_string_shl(c);
 }
 
 /* The classes an instance of which may be nil, by the nil fact (#7444): a

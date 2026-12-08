@@ -131,12 +131,13 @@ static void sp_io_mark_static_stream(sp_File *f) {
   sp_mark_string(f->mode);
 }
 
-static sp_File *sp_io_console_handle(void);
+static sp_File *sp_io_console_f;   /* IO.console's File (sp_io_console), or NULL */
 static void sp_io_mark_static_streams(void) {
   sp_io_mark_static_stream(sp_io_stdout());
   sp_io_mark_static_stream(sp_io_stderr());
   sp_io_mark_static_stream(sp_io_stdin());
-  sp_io_mark_static_stream(sp_io_console_handle());
+  sp_File *con = SP_ATOMIC_LOAD(&sp_io_console_f, __ATOMIC_ACQUIRE);
+  if (con) sp_gc_mark(con);
 }
 
 /* ...called before a store into a handle that may be static (the lead byte
@@ -1776,23 +1777,28 @@ sp_File *sp_io_stdin(void) {
   return &s.f;
 }
 
-/* IO.console (io/console): the controlling terminal, /dev/tty opened for
-   reading and writing on the first ask and kept for the program's life, as
-   CRuby keeps it; nil where the process has none (the open fails), and again
-   on a later ask once the handle is closed. A static handle, as the standard
-   streams are: no GC object, marked with them. */
-static sp_StaticFile sp_io_console_s = { SP_STATIC_FILE_LEAD, { NULL, SPL("/dev/tty"), SPL("r+") } };
-static sp_File *sp_io_console_handle(void) { return &sp_io_console_s.f; }
+/* IO.console (io/console): the controlling terminal, a File on /dev/tty
+   opened for reading and writing on the first ask and kept for the program's
+   life, as CRuby keeps it; nil where the process has none (the open fails).
+   The kept File is marked with the standard streams. One a program closed
+   stays closed for whoever holds it, and the next ask opens a new one. Two
+   threads asking at once publish one File: the one that loses closes its
+   own and answers the other's. */
 sp_File *sp_io_console(void) {
-  sp_File *f = &sp_io_console_s.f;
-  if (f->fp && !f->closed) return f;
-  int fd = open("/dev/tty", O_RDWR | O_CLOEXEC);
-  if (fd < 0) return NULL;
-  FILE *fp = fdopen(fd, "r+");
-  if (!fp) { close(fd); return NULL; }
-  sp_File fresh = { fp, SPL("/dev/tty"), SPL("r+") };
-  *f = fresh;
-  f->sync_on = 1;
+  sp_File *f = SP_ATOMIC_LOAD(&sp_io_console_f, __ATOMIC_ACQUIRE);
+  SP_GC_ROOT(f);
+  while (!f || f->closed) {
+    int fd = open("/dev/tty", O_RDWR | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    sp_File *made = sp_io_fdopen(fd, "r+");
+    SP_GC_ROOT(made);
+    made->path = SPL("/dev/tty");
+    made->is_file = 1;
+    made->sync_on = 1;
+    SP_ATOMIC_STORE(&sp_gc_mark_static_streams_hook, sp_io_mark_static_streams, __ATOMIC_RELEASE);
+    if (SP_ATOMIC_CAS(&sp_io_console_f, &f, made, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return made;
+    sp_File_close(made);   /* (f is now the File another thread published) */
+  }
   return f;
 }
 

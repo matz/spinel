@@ -2713,20 +2713,10 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
      object, the same synthesized subclass, and `def obj.m` on it works --
      arrived at the unsupported-feature diagnostic and stopped the build. */
   {
-    const char *cnm = nt_str(nt, id, "name");
     int crecv = nt_ref(nt, id, "receiver");
-    if (cnm && (sp_streq(cnm, "extend") ||
-                (sp_streq(cnm, "define_singleton_method") && nt_ref(nt, id, "block") >= 0)) &&
-        crecv >= 0) {
+    if (cplan_singleton_edit_resolved(c, id)) {
       TyKind crt = repr_of(c, crecv).as_ty;
-      /* only a call the analysis resolved (sg_activates / sg_resolved): an
-         `extend` of a module it could not transplant (a builtin one, one
-         with an `extended` hook) or a program's own define_singleton_method
-         takes the ordinary dispatch, not a flip to whichever subclass the
-         receiver's other singleton methods made */
-      if (((ty_is_object(crt) && c->classes[ty_object_class(crt)].is_singleton_of) ||
-           nt_str(nt, id, "sg_resolved") != NULL) &&
-          (nt_str(nt, id, "sg_activates") != NULL || nt_str(nt, id, "sg_resolved") != NULL)) {
+      {
         /* The transplant happened at compile time, but WHEN it takes effect is
            a runtime fact: the object carries its parent's cls_id from
            construction and this statement is where Ruby says the override

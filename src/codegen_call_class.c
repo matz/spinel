@@ -3614,33 +3614,6 @@ int emit_call_const_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         if (g_plan_check) cplan_served("cmethod-on-constant");
         if (pl.owner_ci != ci) ci = builtin_class_id(rname);
       }
-      /* --plan-check keeps the arm's own lookup as the assertion; without a
-         plan it is the arm's answer */
-      if (g_plan_check || mi < 0) {
-        int oci = bci >= 0 ? bci : const_node_class_index(c, recv);
-        MethodLookup ml = { .def_class = -1 };
-        /* (a `new`: the one the call reaches, cplan_user_new, which may be
-           the builtin constructor ahead of a later `def self.new`) */
-        int omi = oci < 0 ? -1 : is_new_name(name) ? cplan_user_new(c, id, oci) : call_target(c, id, oci, name, CT_CMETHOD, &ml);
-        int odef = ml.def_class;
-        if (omi >= 0 && is_new_name(name)) odef = c->scopes[omi].class_id;
-        /* (`Module.x` where the Class reopening gives x too: Class's) */
-        { int kmi = bci < 0 ? module_const_class_cmethod(c, id, oci, name) : -1;
-          if (kmi >= 0) { omi = kmi; odef = c->scopes[kmi].class_id; oci = builtin_class_id(rname); } }
-        if (omi < 0 && (omi = class_reopen_cmethod(c, id, recv, name)) >= 0) {
-          odef = c->scopes[omi].class_id;
-          oci = builtin_class_id(rname);
-        }
-        if (mi < 0) {
-          /* a method the plan did not serve */
-          if (g_plan_check && omi >= 0)
-            fprintf(stderr, "plan-check: cplan-fallback: cmethod-on-constant node %d %s\n", id, name ? name : "?");
-          mi = omi; defcls = odef; ci = oci;
-        }
-        else if (omi != mi || odef != defcls || oci != ci)
-          fprintf(stderr, "plan-check: cplan-conflict: cmethod-on-constant node %d %s: plan %d/%d/%d, arm %d/%d/%d\n",
-                  id, name ? name : "?", mi, defcls, ci, omi, odef, oci);
-      }
       if (mi >= 0) {
         nd_callee(c, id, mi, defcls, 0);
         int w1 = cm_ret_wants_oint(c, id, &c->scopes[mi]);
@@ -7842,13 +7815,7 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
            to the class-value paths, and refused where none has it */
         if (!planned && rt == TY_CLASS && cplan_class_value_answers(c, id, recv, name)) return 0;
         int oc_mi3 = planned ? pl.mi : cplan_core_method(c, id, CORE_OBJECT, name);
-        if (g_plan_check && planned) {
-          cplan_served("object-fallback");
-          int own = call_target(c, id, oc_ci3, name, 0, NULL);
-          if (own != oc_mi3)
-            fprintf(stderr, "plan-check: cplan-conflict: object-fallback node %d: plan %d, lookup %d\n",
-                    id, oc_mi3, own);
-        }
+        if (g_plan_check && planned) cplan_served("object-fallback");
         if (oc_mi3 >= 0) return emit_root_reopen_call(c, id, b, nt, recv, oc_ci3, oc_mi3);
       }
     }

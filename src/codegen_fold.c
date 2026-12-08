@@ -272,18 +272,10 @@ static void emit_method_call_plain(Compiler *c, int id, Buf *b, const CallPlan *
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   const CallPlan pl = *plp;
-  int mi;
+  int mi = -1;
   if (pl.send_fallback >= 0 || (pl.mi >= 0 && (pl.via == UC_TOP || pl.via == UC_SEND_BLIND || (cplan_root_reopen_owner(c, &pl) && c->scopes[pl.mi].class_id < 0)))) {
     mi = pl.send_fallback >= 0 ? pl.send_fallback : pl.mi;
     if (g_plan_check) cplan_served("emit_method_call");
-    if (g_plan_check && mi != call_target(c, id, -1, name, CT_TOP, NULL))
-      fprintf(stderr, "plan-check: cplan-conflict: emit_method_call node %d %s: plan %d, by name %d\n",
-              id, name ? name : "?", mi, call_target(c, id, -1, name, CT_TOP, NULL));
-  }
-  else {
-    mi = call_target(c, id, -1, name, CT_TOP, NULL);
-    if (g_plan_check)
-      fprintf(stderr, "plan-check: cplan-fallback: emit_method_call node %d %s\n", id, name ? name : "?");
   }
   Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
   /* a top-level alias reaches the target's one function: hand it the spelled
@@ -296,10 +288,23 @@ static void emit_method_call_plain(Compiler *c, int id, Buf *b, const CallPlan *
   }
   /* a top-level alias resolves to the target's scope: emit ITS symbol, since
      the alias has no function of its own (#3730) */
-  if (m) nd_callee(c, id, mi, -1, 0);
-  if (m) buf_printf(b, "%s(", mc_method(c, m));
-  else buf_printf(b, "sp_%s(", mc_top(c, name));
-  emit_args_filled(c, mi, nt_ref(nt, id, "arguments"), "", b);
+  if (m) {
+    nd_callee(c, id, mi, -1, 0);
+    buf_printf(b, "%s(", mc_method(c, m));
+    emit_args_filled(c, mi, nt_ref(nt, id, "arguments"), "", b);
+  }
+  else {
+    if (g_plan_check)
+      fprintf(stderr, "plan-check: cplan-fallback: emit_method_call node %d %s\n", id, name ? name : "?");
+    buf_printf(b, "sp_%s(", mc_top(c, name));
+    int argsNode = nt_ref(nt, id, "arguments");
+    int argc = 0;
+    const int *argv = argsNode >= 0 ? nt_arr(nt, argsNode, "arguments", &argc) : NULL;
+    for (int i = 0; i < argc; i++) {
+      if (i > 0) buf_puts(b, ", ");
+      emit_expr(c, argv[i], b);
+    }
+  }
   /* pass &block as sp_Proc * when the callee has a blk_param and isn't inlined */
   if (m && m->blk_param && m->blk_param[0] && !m->yields) {
     /* A forwarded `&blk` can't be materialized directly by emit_proc_literal;
@@ -328,10 +333,10 @@ void emit_method_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   if (nt_str(nt, id, "vis_enforce") && emit_vis_refusal(c, id, b)) return;
   /* the target is the call's plan (call_plan.c): a top-level def, reached
-     bare, through a retargeted send, or on an explicit receiver it is open to. A plan of another kind does not
-     serve this site, which then takes the top-level def by name as it
-     always did; --plan-check reports both that fallback and any plan that
-     names another method than the by-name lookup. */
+     bare, through a retargeted send, or on an explicit receiver it is open to.
+     A plan of another kind does not serve this site; the fallback path emits
+     the by-name symbol with raw positional arguments and reports
+     cplan-fallback under --plan-check. */
   const CallPlan pl = cplan_user(c, id);
   if (pl.via == UC_TOP && pl.vis_cell) {
     const LocalVar *g = cplan_vis_cell_var(c, &pl);
@@ -13056,6 +13061,13 @@ static int call_defaults_ordered(Compiler *c, Scope *m, const ArgLayout *L) {
 /* See codegen_internal.h. */
 void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int argc, int argsNode,
                            const char *lead, Buf *out) {
+  if (callee_idx < 0 || callee_idx >= c->nscopes) {
+    for (int i = 0; i < argc; i++) {
+      buf_puts(out, i == 0 ? lead : ", ");
+      emit_expr(c, argv[i], out);
+    }
+    return;
+  }
   Scope *m = &c->scopes[callee_idx];
   const NodeTable *nt = c->nt;
   /* `bar(...)`: the ArgumentsNode holds a single ForwardingArgumentsNode.
@@ -14308,6 +14320,21 @@ void emit_dispatch(Compiler *c, int cid, const char *name,
   g_disp_ro = sv_disp_ro;
   g_disp_prune_scope = sv_prune;
 }
+/* Dispatch a delegated operator (`!=` -> `==`, comparisons -> `<=>`) for call
+   `id`. Lowered builtin `super` sites (`cplan_builtin_call`) carry no user
+   operator plan of their own, so supply the delegate as a sited conversion
+   plan rather than falling back to a by-name lookup. */
+void emit_delegated_dispatch(Compiler *c, int id, int recv, int cid, const char *delegate,
+                             const char *selfptr, int argsNode, int blk_node, Buf *b) {
+  CallPlan conv;
+  int cv = -1;
+  if (cplan_builtin_call(c, id)) {
+    conv = cplan_conversion(c, id, recv, cid, delegate);
+    cv = view_push_conversion(c, id, &conv);
+  }
+  emit_dispatch(c, cid, delegate, selfptr, argsNode, blk_node, b);
+  if (cv >= 0) view_pop(c, cv);
+}
 /* How a default of pm, an arm's method on an instance of class cid, reaches
    its self's ivars: a value type's method takes the object (`.`), but its
    initialize, a version an entry's arm calls among them, the pointer
@@ -14319,16 +14346,13 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
                              const char *selfptr, int argsNode, int blk_node, Buf *b) {
   const NodeTable *nt = c->nt;
   int defcls = cid;
-  /* the target is the plan of the call being emitted (g_nd_call_id) when
-     this dispatch is that call's own name: the node's own plan when it is
-     cid's lookup, otherwise the plan read with cid for its self or
-     receiver (an instance_exec self, a body emitted for an inheriting
-     class, a poly arm). A dispatch under another name (an operator answered
-     through another method, a to_ary probe), and under --plan-check as the
-     assertion, looks the name up itself */
+  /* the target is the plan of the call being emitted (g_nd_call_id):
+     conversion helper, the node's own plan or cplan_user_in for cid, or an
+     operator delegate (including lowered builtin super `!=` -> `==` and
+     Comparable operators -> `<=>`). */
   CallPlan dpc;
   const CallPlan *dpl = NULL;
-  int mi = -1, served = 0, miss_id = -1;
+  int mi = -1, miss_id = -1;
   int conversion_node = g_nd_call_id;
   const CallPlan *conversion = view_conversion(c, &conversion_node);
   if (conversion && sp_streq(conversion->delegate, name)) {
@@ -14336,18 +14360,15 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
     dpl = &dpc;
     mi = dpc.mi;
     if (mi >= 0) defcls = c->scopes[mi].class_id;
-    served = 1;
     if (g_plan_check) cplan_served("conversion");
   }
-  /* (not the call emit_dedit_site makes a public one's: the method itself, the lookup's, g_dedit_open) */
-  else if (g_nd_call_id >= 0 && g_nd_call_id != g_dedit_open) {
+  else if (g_nd_call_id >= 0) {
     const char *cnm = nt_str(nt, g_nd_call_id, "name");
     if (cnm && sp_streq(cnm, name)) {
       dpc = cplan_user(c, g_nd_call_id);
       if (!(dpc.chain && dpc.via == UC_INST && dpc.owner_ci == cid))
         dpc = cplan_user_in(c, g_nd_call_id, cid,
                              g_ie_class_id == cid ? CPX_IE : g_emitting_class_id == cid ? CPX_EMIT : CPX_ARM);
-      served = 1;
       miss_id = g_nd_call_id;
       if (dpc.chain && dpc.via == UC_INST && dpc.owner_ci == cid) {
         mi = dpc.mi;
@@ -14363,29 +14384,12 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
       dpc = cplan_user(c, g_nd_call_id);
       if (!dpc.chain && dpc.via == UC_INST && dpc.owner_ci == cid && dpc.mi >= 0 &&
           dpc.delegate && sp_streq(dpc.delegate, name)) {
-        served = 1;
         mi = dpc.mi;
         defcls = c->scopes[mi].class_id;
         dpl = &dpc;
         if (g_plan_check) cplan_served("dispatch");
       }
     }
-  }
-  if (g_plan_check || !served) {
-    MethodLookup ml = { .def_class = cid };
-    int omi = call_target(c, g_nd_call_id, cid, name, 0, &ml);
-    if (!served) {
-      if (g_plan_check && omi >= 0)
-        fprintf(stderr, "plan-check: cplan-fallback: dispatch node %d %s\n", g_nd_call_id, name);
-      mi = omi; defcls = ml.def_class;
-    }
-    /* a default arm the chain of cid does not hold: the rule's own answer
-       (cplan_self_root_override) */
-    else if (omi < 0 && mi >= 0 && (c->scopes[mi].class_id < 0 || c->scopes[mi].class_id == comp_core_class(c, CORE_OBJECT)) &&
-             cplan_self_root_override(c, g_nd_call_id, cid, mi) && defcls == c->scopes[mi].class_id) {}
-    else if (omi != mi || ml.def_class != defcls)
-      fprintf(stderr, "plan-check: cplan-conflict: dispatch node %d %s: plan %d/%d, lookup %d/%d\n",
-              g_nd_call_id, name, mi, defcls, omi, ml.def_class);
   }
   Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
   /* the default arm's method is a top-level def or Object's, which the
@@ -14458,23 +14462,8 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
      a template method defined only in subclasses cannot be called directly as
      sp_<base>_<name>, so even a single descendant impl must dispatch virtually. */
   /* the form -- one method, a switch, a switch whose arms lay the arguments
-     out each for itself -- is the plan's (cplan_dispatch_form); without
-     one (a dispatch under another name the plan has no word for), and
-     under --plan-check as the assertion, it is counted here */
-  int form = dpl ? dpl->dispatch : -1;
-  if (!dpl || g_plan_check) {
-    int impl_n = dispatch_impl_count(c, g_nd_call_id, cid, name);
-    /* a top-level def or Object's method the call falls back to is no
-       implementation of cid's chain (cplan_self_root_override) */
-    int sw = impl_n > 1 || ((!m || root_m) && impl_n >= 1);
-    int oform = !sw ? (m ? CP_DIRECT : CP_NONE)
-              : root_m || dispatch_arms_disagree(c, g_nd_call_id, cid, name) || (!m && dispatch_count_misfits(c, g_nd_call_id, cid, name))
-              ? CP_PER_ARM : CP_SWITCH;
-    if (!dpl) form = oform;
-    else if (form != oform)
-      fprintf(stderr, "plan-check: cplan-conflict: dispatch-form node %d %s: plan %d, counted %d (%d implementations)\n",
-              g_nd_call_id, name, form, oform, impl_n);
-  }
+     out each for itself -- is the plan's (cplan_dispatch_form). */
+  int form = dpl ? dpl->dispatch : cplan_dispatch_form(c, g_nd_call_id, cid, name, m != NULL && !root_m);
   /* A void/nil-returning method that subclasses override must still dispatch on
      the runtime class -- an implicit-self call to it from a base method (e.g.
      `def run; validate; end` where each subclass overrides `validate`) would

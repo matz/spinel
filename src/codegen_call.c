@@ -3608,7 +3608,7 @@ int basicobject_own_method(const char *n) {
    is noreturn). #2652 / #2667 / #2668 */
 int diagnose_unsupported_call(Compiler *c, int id) {
   refuse_from_plan(c, id, CRF_LIMIT, "refuse-limit");
-  /* extend and define_singleton_method: the plan leaves them to codegen */
+  /* check whether a limit on this node stops the receiver-chain walk */
   int stop;
   char why_buf[512];
   const char *why = cplan_feature_why(c, id, &stop, why_buf, sizeof why_buf);
@@ -19284,11 +19284,11 @@ static void emit_cmp_derived_eq(Compiler *c, int id, int recv, int arg, int ecid
   if (!same_ok) {
     if (big) {
       buf_printf(b, "(%s({ sp_Bigint *_cb = ", eq ? "" : "!");
-      emit_dispatch(c, ecid, "<=>", selfb.p, args, -1, b);
+      emit_delegated_dispatch(c, id, recv, ecid, "<=>", selfb.p, args, -1, b);
       buf_puts(b, "; _cb && sp_bigint_sign(_cb) == 0; }))");
     } else {
       buf_puts(b, "(");
-      emit_dispatch(c, ecid, "<=>", selfb.p, args, -1, b);
+      emit_delegated_dispatch(c, id, recv, ecid, "<=>", selfb.p, args, -1, b);
       buf_printf(b, " %s 0)", eq ? "==" : "!=");
     }
     free(selfb.p);
@@ -19326,11 +19326,11 @@ static void emit_cmp_derived_eq(Compiler *c, int id, int recv, int arg, int ecid
   if (big) {
     /* an unset Bignum ivar answers NULL, the nil an incomparable pair is */
     buf_puts(b, " || ({ sp_Bigint *_cb = ");
-    emit_dispatch(c, ecid, "<=>", selfb.p, args, -1, b);
+    emit_delegated_dispatch(c, id, recv, ecid, "<=>", selfb.p, args, -1, b);
     buf_puts(b, eq ? "; _cb && sp_bigint_sign(_cb) == 0; }))" : "; _cb && sp_bigint_sign(_cb) == 0; })))");
   } else {
     buf_puts(b, " || ");
-    emit_dispatch(c, ecid, "<=>", selfb.p, args, -1, b);
+    emit_delegated_dispatch(c, id, recv, ecid, "<=>", selfb.p, args, -1, b);
     buf_puts(b, eq ? " == 0)" : " == 0))");
   }
   if (mark >= 0) view_unbind(mark);
@@ -20105,7 +20105,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
           if (emit_eq_on_nil_slot(c, id, recv, argv[0], ecid, "==", 0, b)) return 1;
           Buf selfb = emit_cmp_self(c, recv, rt, NULL);
           buf_puts(b, "(!");
-          emit_dispatch(c, ecid, "==", selfb.p, nt_ref(nt, id, "arguments"), -1, b);
+          emit_delegated_dispatch(c, id, recv, ecid, "==", selfb.p, nt_ref(nt, id, "arguments"), -1, b);
           buf_puts(b, ")");
           free(selfb.p);
           return 1;
@@ -34313,7 +34313,13 @@ static int emit_at_without_array(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+static void emit_call_held_body(Compiler *c, int id, Buf *b);
 static void emit_call_held(Compiler *c, int id, Buf *b) {
+  int nd_saved = g_nd_call_id; g_nd_call_id = id;
+  emit_call_held_body(c, id, b);
+  g_nd_call_id = nd_saved;
+}
+static void emit_call_held_body(Compiler *c, int id, Buf *b) {
   /* equal? with a String on a side compares the identities
      the String plan gives its operands (emit_str_equal). Asked before
      anything of the call is emitted: an operand emitted for another arm and

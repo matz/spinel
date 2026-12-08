@@ -698,34 +698,6 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
   if (g_plan_check) pa_observe(PA_READER, k, -1, ivt, pconv);
 }
 
-/* --plan-check: the arms the plan gives a dispatch held against the ones
-   its own decision would have taken, class by class */
-static void poly_arms_assert(Compiler *c, int id, const char *site, const PolyArm *pl, int npl,
-                             const PolyArm *old, int nold) {
-  const char *nm = nt_str(c->nt, id, "name");
-  int i = 0, j = 0;
-  while (i < npl || j < nold) {
-    const PolyArm *p = i < npl ? &pl[i] : NULL, *o = j < nold ? &old[j] : NULL;
-    if (p && o && p->key == o->key) {
-      if (p->kind != o->kind || p->mi != o->mi || p->def != o->def || p->vty != o->vty || p->conv != o->conv)
-        fprintf(stderr, "plan-check: cplan-conflict: %s node %d %s: class %d: plan %d/%d/%d/%d/%d, "
-                "decided %d/%d/%d/%d/%d\n", site, id, nm ? nm : "?", p->key, p->kind, p->mi, p->def, p->vty,
-                p->conv, o->kind, o->mi, o->def, o->vty, o->conv);
-      i++; j++;
-    }
-    else if (p && (!o || p->key < o->key)) {
-      fprintf(stderr, "plan-check: cplan-conflict: %s node %d %s: class %d: plan only\n", site, id,
-              nm ? nm : "?", p->key);
-      i++;
-    }
-    else {
-      fprintf(stderr, "plan-check: cplan-conflict: %s node %d %s: class %d: decided only\n", site, id,
-              nm ? nm : "?", o->key);
-      j++;
-    }
-  }
-}
-
 /* The arms of one dispatch, written apart and then put out with the classes
    whose arms are the same text sharing one body: subclasses that call the
    method they inherit. Each was its own copy of the call, and with the
@@ -932,239 +904,81 @@ static void emit_poly_user_arm_call(Compiler *c, int id, const PolyUserArgs *U, 
   if (g_plan_check) pa_observe(proc >= 0 ? PA_PROC_FORM : PA_USER, k, mi, ret, convert);
 }
 
-/* Class k's arm in a poly dispatch with arguments, decided and written as
-   the dispatch did before the plan took the arms over: what a dispatch the
-   plan cannot serve writes, and, into a scratch buffer, what a class with
-   no arm in the plan still does (a callee note, a refusal, a temp it
-   numbers). 1 when it wrote an arm. */
-static int poly_user_arm_n_replay(Compiler *c, int id, const char *name, const PolyUserArgs *U, int k,
-                                  Buf *b) {
-  const NodeTable *nt = c->nt;
-  int argc = U->argc, pos_argc = U->pos_argc, kwh = U->kwh, kwall = U->kwall, kwall_any = U->kwall_any;
+/* Native (C-backed) class arm in a poly dispatch with arguments: a declared
+   method of this arity takes the hoisted temps in its native representation,
+   as the zero-arg dispatch's arm and the typed-receiver call do (#4504). */
+static void emit_poly_native_arm_n(Compiler *c, int id, const char *name, const PolyUserArgs *U, int k,
+                                   int nk, Buf *b) {
+  int argc = U->argc, pos_argc = U->pos_argc, kwh = U->kwh, kwall = U->kwall;
   int kw_pos = U->kw_pos, has_splat_arg = U->has_splat_arg, splat_a = U->splat_a, stk = U->stk;
   int is_setter_val = U->is_setter_val, tv = U->tv, tr = U->tr;
   TyKind ret = U->ret;
-  const int *argv = U->argv, *atmp = U->atmp, *htmp = U->htmp;
+  const int *argv = U->argv, *atmp = U->atmp;
   const TyKind *atmp_ty = U->atmp_ty;
-  const PolyKw *kw = U->kw;
-  (void)nt; (void)kwall_any;
-  if (!has_splat_arg && kwh < 0 && cplan_struct_aset(c, k, name, argc)) {
-    emit_poly_struct_set(c, id, U, k, b);
-    return 1;
-  }
-  /* native (C-backed) class arm: a declared method of this arity takes
-     the hoisted temps in its native representation, as the zero-arg
-     dispatch's arm and the typed-receiver call do. The argument
-     dispatch had no such arm, so a native object reached through a
-     poly slot answered NoMethodError for every call with an argument
-     while its zero-arg calls dispatched (#4504). Positional calls
-     only: a binding declares no keywords and no splat. */
-  int nk = comp_native_binding_class(c, k, name);
-  if (nk >= 0) {
-    /* a lone splat goes whole to a binding that is all :rest */
-    if (kw_pos && has_splat_arg && argc == 1 && splat_a == 0 && kwh < 0 &&
-        c->classes[k].instantiated) {
-      const NativeMethod *rm = NULL;
-      for (int i = 0; i < c->n_native_methods && !rm; i++) {
-        const NativeMethod *m = &c->native_methods[i];
-        if (m->class_id == nk && m->kind == 0 && m->rest && m->nargs == 0 && sp_streq(m->name, name))
-          rm = m;
-      }
-      if (!rm) return 0;
-      Buf cb; memset(&cb, 0, sizeof cb);
-      int sp = stk >= 0 ? stk : atmp[0];
-      if (sp_streq(rm->ret, "string?")) buf_puts(&cb, "sp_box_nullable_str_new(");
-      buf_printf(&cb, "%s((%s *)_t%d.v.p, _t%d->len, _t%d->data)",
-                 rm->csym, c->classes[nk].c_struct, tv, sp, sp);
-      if (sp_streq(rm->ret, "string?")) buf_puts(&cb, ")");
-      TyKind mret = sp_streq(rm->ret, "self") ? ty_object(k) : native_spec_to_ty(rm->ret);
-      buf_printf(b, " case %d: ", k);
-      int pconv = emit_poly_native_arm_stmt(c, cb.p, mret, 0, ret, plan_slot_oint(c, id, ret), tr, is_setter_val, b);
-      buf_puts(b, " break;");
-      free(cb.p);
-      if (g_plan_check) pa_observe(PA_NATIVE, k, -1, mret, pconv);
-      return 1;
+  /* a lone splat goes whole to a binding that is all :rest */
+  if (kw_pos && has_splat_arg && argc == 1 && splat_a == 0 && kwh < 0 &&
+      c->classes[k].instantiated) {
+    const NativeMethod *rm = NULL;
+    for (int i = 0; i < c->n_native_methods && !rm; i++) {
+      const NativeMethod *m = &c->native_methods[i];
+      if (m->class_id == nk && m->kind == 0 && m->rest && m->nargs == 0 && sp_streq(m->name, name))
+        rm = m;
     }
-    if (!kw_pos || has_splat_arg || !c->classes[k].instantiated) return 0;
-    Buf cb; TyKind mret = TY_UNKNOWN;
-    int mret_h = 0;
-    if (kwall < 0) {
-      if (!poly_native_arm_call(c, k, name, argc, argv, atmp, atmp_ty, U->atmp_h, tv, &cb, &mret, &mret_h)) return 0;
-      buf_printf(b, " case %d: ", k);
-      int pconv = emit_poly_native_arm_stmt(c, cb.p, mret, mret_h, ret, plan_slot_oint(c, id, ret), tr, is_setter_val, b);
-      buf_puts(b, " break;");
-      free(cb.p);
-      if (g_plan_check) pa_observe(PA_NATIVE, k, -1, mret, pconv);
-      return 1;
+    if (!rm) return;
+    Buf cb; memset(&cb, 0, sizeof cb);
+    int sp = stk >= 0 ? stk : atmp[0];
+    if (sp_streq(rm->ret, "string?")) buf_puts(&cb, "sp_box_nullable_str_new(");
+    buf_printf(&cb, "%s((%s *)_t%d.v.p, _t%d->len, _t%d->data)",
+               rm->csym, c->classes[nk].c_struct, tv, sp, sp);
+    if (sp_streq(rm->ret, "string?")) buf_puts(&cb, ")");
+    TyKind mret = sp_streq(rm->ret, "self") ? ty_object(k) : native_spec_to_ty(rm->ret);
+    buf_printf(b, " case %d: ", k);
+    int pconv = emit_poly_native_arm_stmt(c, cb.p, mret, 0, ret, plan_slot_oint(c, id, ret), tr, is_setter_val, b);
+    buf_puts(b, " break;");
+    free(cb.p);
+    if (g_plan_check) pa_observe(PA_NATIVE, k, -1, mret, pconv);
+    return;
+  }
+  if (!kw_pos || has_splat_arg || !c->classes[k].instantiated) return;
+  Buf cb; TyKind mret = TY_UNKNOWN;
+  int mret_h = 0;
+  if (kwall < 0) {
+    if (!poly_native_arm_call(c, k, name, argc, argv, atmp, atmp_ty, U->atmp_h, tv, &cb, &mret, &mret_h)) return;
+    buf_printf(b, " case %d: ", k);
+    int pconv = emit_poly_native_arm_stmt(c, cb.p, mret, mret_h, ret, plan_slot_oint(c, id, ret), tr, is_setter_val, b);
+    buf_puts(b, " break;");
+    free(cb.p);
+    if (g_plan_check) pa_observe(PA_NATIVE, k, -1, mret, pconv);
+    return;
+  }
+  Buf arm; memset(&arm, 0, sizeof arm);
+  int fit = 0;
+  buf_printf(&arm, " case %d: if (_t%d->len == 0) { ", k, kwall);
+  for (int n = pos_argc; n <= argc; n++) {
+    if (n == argc) buf_puts(&arm, " }\nelse { ");
+    if (poly_native_arm_call(c, k, name, n, argv, atmp, atmp_ty, U->atmp_h, tv, &cb, &mret, &mret_h) &&
+        (mret == TY_NIL || is_setter_val || ret == TY_POLY || mret == TY_POLY || mret == ret)) {
+      emit_poly_native_arm_stmt(c, cb.p, mret, mret_h, ret, plan_slot_oint(c, id, ret), tr, is_setter_val, &arm);
+      fit = 1;
     }
-    Buf arm; memset(&arm, 0, sizeof arm);
-    int fit = 0;
-    buf_printf(&arm, " case %d: if (_t%d->len == 0) { ", k, kwall);
-    for (int n = pos_argc; n <= argc; n++) {
-      if (n == argc) buf_puts(&arm, " }\nelse { ");
-      if (poly_native_arm_call(c, k, name, n, argv, atmp, atmp_ty, U->atmp_h, tv, &cb, &mret, &mret_h) &&
-          (mret == TY_NIL || is_setter_val || ret == TY_POLY || mret == TY_POLY || mret == ret)) {
-        emit_poly_native_arm_stmt(c, cb.p, mret, mret_h, ret, plan_slot_oint(c, id, ret), tr, is_setter_val, &arm);
-        fit = 1;
-      }
-      else buf_printf(&arm, "sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));", name, tv);
-      free(cb.p);
-    }
-    buf_puts(&arm, " } break;");
-    if (fit) buf_puts(b, arm.p);
-    free(arm.p);
-    if (g_plan_check && fit) pa_observe(PA_NATIVE, k, -1, TY_UNKNOWN, PC_SAME);
-    return fit;
+    else buf_printf(&arm, "sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));", name, tv);
+    free(cb.p);
   }
-  MethodLookup ml = { .def_class = -1 };
-  int mi = call_target(c, id, k, name, 0, &ml), defcls = ml.def_class;
-  /* an exception class with no method of its own for the name takes
-     the builtin reopening's (`class Exception; def brief`) */
-  if (mi < 0 && any_exc_reopen(c) && (class_has_exc_name(c, k) || class_is_exc_subclass(c, k))) {
-    int xd = exc_arm_definer(c, k, name);
-    if (xd >= 0) { defcls = xd; mi = call_target(c, id, xd, name, 0, NULL); }
-  }
-  if (mi < 0) return 0;
-  /* the same widened arity a candidate was counted with above: a
-     keyword hash funds the DECLARED keyword params it names (#4205) */
-  char arm_exp[600];
-  int arm_fit = poly_arm_count(c, &c->scopes[mi], kwh, pos_argc, splat_a,
-                               arm_exp, sizeof arm_exp);
-  if (arm_fit == 0) return 0;
-  /* A class no value can ever be (never `.new`/`.allocate`/`raise`d, no
-     Struct, no Marshal escape) cannot be this poly value's receiver, so
-     its arm is dead. Dropping it makes sp_<Class>_<name> an unreferenced
-     static the C compiler then DCEs -- spinel supplies the accurate
-     reference graph, the C compiler removes the code (#1608). A
-     primitive reopen's instances exist without any constructor, so it
-     keeps its arm (#4219). */
-  if (!c->classes[k].instantiated && !class_is_prim_reopen(c, k)) return 0;
-  if (arm_fit < 0) {
-    buf_printf(b, " case %d: ", k); emit_poly_arity_raise(b, arm_exp); buf_puts(b, " break;");
-    if (g_plan_check) pa_observe(PA_ARITY, k, mi, TY_UNKNOWN, PC_VOID);
-    return 1;
-  }
-  /* Skip a method with no standalone definition (DCE-pruned, or inlined
-     at call sites because it yields): a `case` arm calling its absent
-     `sp_Class_method` symbol would dangle at link. The class can't be
-     this poly value's receiver anyway -- that is why it was pruned, and a
-     yielding method's value-position dispatch is moot here (issue #1583). */
-  if (!scope_has_callable_symbol(c, mi) && !scope_needs_proc_form(c, mi)) return 0;
-  nd_callee(c, id, mi, defcls, 1);   /* one switch arm (#4557) */
-  /* A candidate whose concrete key parameter type is incompatible with the
-     concrete call-site key cannot be this poly value's receiver for that
-     key -- e.g. a Symbol-keyed user `[]` reached by a String key, where the
-     value's real class is a string-keyed Hash. Passing the key raw would be
-     a C pointer/integer type error (const char * into an sp_sym slot), so
-     skip the arm. Mirrors the key-type-mismatch handling for typed hashes. */
-  int arm_key_incompat = 0;
-  /* The arm calls the proc form when the method has one, and the proc
-     form is a separately inferred clone: its parameters carry the
-     types the C signature was emitted with, where the inlined original's
-     may have stayed unknown. `fetch(key, opts = {})` inlined at its
-     block sites had an untyped `opts`, so a Hash's `fetch("k", "")`
-     through a poly slot took the Cache arm and handed a String to its
-     sp_SymPolyHash * (#4492). */
-  int proc = scope_proc_form_of(c, mi);
-  Scope *ks = &c->scopes[proc >= 0 ? proc : mi];
-  /* which argument each parameter takes, decided once for this arm
-     (arg_layout): the type test below and the binding read the same */
-  PolyArgs pargs = { argv, pos_argc, atmp, atmp_ty, U->atmp_h, kw, htmp };
-  ArgLayout L;
-  poly_arm_layout(c, ks, &pargs, &L);
-  if (splat_a >= 0 && !L.gather)
-    unsupported(c, id, "a splat into this parameter list, on a value of more than one type");
-  for (int a = 0; a < ks->nparams; a++) {
-    /* Only a parameter an argument's temp funds is tested: a keyword
-       binds by name, a rest packs any argument type into a PolyArray
-       (comparing it against a String arg dropped the whole arm, #3218),
-       and a gathered element arrives boxed and unboxes to each arm's
-       type. */
-    if (L.from[a] != ARG_NODE || L.arg[a] >= pos_argc) continue;
-    LocalVar *pv0 = (ks->pnames && ks->pnames[a])
-                      ? scope_local(ks, ks->pnames[a]) : NULL;
-    TyKind pt0 = pv0 ? pv0->type : TY_UNKNOWN;
-    int sa0 = L.arg[a];
-    TyKind at0 = atmp_ty[sa0];
-    /* a shared-handle parameter takes a String of either form: its
-       arm passes the handle (emit_poly_shared_arg) */
-    if (repr_of_slot(c, pv0).handle && (ty_is_string(at0)))
-      continue;
-    int pc = pt0 != TY_POLY && pt0 != TY_UNKNOWN && pt0 != TY_NIL && pt0 != TY_VOID;
-    int ac = at0 != TY_POLY && at0 != TY_UNKNOWN && at0 != TY_NIL && at0 != TY_VOID;
-    if (pc && ac && pt0 != at0 &&
-        (pt0 == TY_STRING || at0 == TY_STRING ||
-         /* a heap pointer against a scalar, whatever the kinds: a mutable
-            String (sp_String *) reaching an Integer-seeded `[]=` value
-            slot was passed raw (#4929) */
-         needs_root(pt0) != needs_root(at0) ||
-         /* pointer/scalar C-representation mismatch: e.g. an int-typed
-            param (bound by an unrelated poly==int) receiving a typed
-            object arg -- the raw pass would be a C int-conversion
-            error and semantic garbage; the arm cannot be this call's
-            real target shape */
-         ty_is_object(pt0) != ty_is_object(at0) ||
-         /* two UNRELATED object classes. A subclass in an ancestor-typed
-            slot is fine and gets a cast (#3418), but nothing converts
-            between siblings -- and this arm cannot be the call's real
-            target, since a receiver of that class would raise in CRuby
-            rather than reinterpret the argument. Dropping it is also
-            what the un-seeded build does, by diagnosing the body
-            honestly instead (#3419). */
-         (ty_is_object(pt0) && ty_is_object(at0) &&
-          obj_class_unrelated(c, ty_object_class(pt0), ty_object_class(at0))) ||
-         /* a struct passed by value converts to nothing: a Range slice
-            `s[0...-5]` on an untyped receiver was matching a seeded
-            `#[](Symbol)` by name and handing sp_Range to an sp_sym slot
-            (#3384). The arm passes its temps raw, so a disagreement here
-            is always a hard C error, never a coercion that works. */
-         ty_is_struct_valued(pt0) || ty_is_struct_valued(at0) ||
-         /* a boolean against any other scalar: `@border[x] = !shown` on
-            a boxed Array of booleans took an RBS-typed Memory#[]= arm
-            and handed its sp_bool to an sp_oint value slot, a hard C
-            error; into a plain sp_int it read true as 1 */
-         (pt0 == TY_BOOL) != (at0 == TY_BOOL) ||
-         /* two concretely different kinds, either of them a builtin
-            pointer kind (a Hash, an Exception, a Proc, a Regexp, an Array
-            variant): the other is a different C struct, a scalar, or an
-            sp_PtrArray * holding other elements, so the raw pass is a hard C error, not a coercion that works --
-            the same argument the collapsed-keyword slot below already
-            makes. Without it, a `merge` seeded Hash[String, String] on an
-            unrelated class took the arm for a plain Hash's call and the
-            build stopped inside that class (#4172); a computed-name `send`
-            reached an unrelated `create(attrs = {})` with an Exception, an
-            object-array parameter with an Exception, or an Integer
-            parameter with a Regexp the same way. cplan_arm_args_fit
-            (call_plan.c) is this same test; keep them identical. */
-         (ty_is_builtin_ptr(pt0) || ty_is_builtin_ptr(at0)))) {
-      arm_key_incompat = 1; break;
-    }
-  }
-  /* The same test for the slot the COLLAPSED keyword hash funds. The
-     hash is built sym-keyed, so an arm whose parameter is a concretely
-     different hash kind cannot be this call's target -- passing the
-     pointer raw is a hard C error, not a coercion that works, and the
-     un-seeded build drops the arm for the same reason (#4033). */
-  { int kslot = L.kwh_slot;
-    if (kslot >= 0 && L.from[kslot] != ARG_BY_NAME && ks->pnames && ks->pnames[kslot]) {
-      LocalVar *kpv9 = scope_local(ks, ks->pnames[kslot]);
-      TyKind kpt9 = kpv9 ? kpv9->type : TY_UNKNOWN;
-      if (!kwh_param_fits(kpt9, kwall_any))
-        arm_key_incompat = 1;
-    } }
-  if (arm_key_incompat) { arg_layout_free(&L); return 0; }
-  emit_poly_user_arm_call(c, id, U, k, mi, defcls, proc, &L, &pargs, b);
-  return 1;
+  buf_puts(&arm, " } break;");
+  if (fit) buf_puts(b, arm.p);
+  free(arm.p);
+  if (g_plan_check && fit) pa_observe(PA_NATIVE, k, -1, TY_UNKNOWN, PC_SAME);
 }
 
 /* The plan's arm (a PolyArm of cplan_poly) in a poly dispatch with
-   arguments: a native binding, which writes itself by its own lookup, an
-   arity refusal, the method or its proc form (mi, its defining class def). */
+   arguments: a struct writer, a native binding, an arity refusal, or the
+   method / its proc form (mi, its defining class def). */
 static void emit_poly_user_arm_n_plan(Compiler *c, int id, const char *name, const PolyUserArgs *U,
                                       const PolyArm *a, Buf *b) {
   int k = a->key;
   if (a->kind == PA_STRUCT_SET) { emit_poly_struct_set(c, id, U, k, b); return; }
-  if (comp_native_binding_class(c, k, name) >= 0) { poly_user_arm_n_replay(c, id, name, U, k, b); return; }
+  { int nk = comp_native_binding_class(c, k, name);
+    if (nk >= 0) { emit_poly_native_arm_n(c, id, name, U, k, nk, b); return; } }
   int mi = a->mi;
   if (a->kind == PA_ARITY) {
     char arm_exp[600];
@@ -1189,146 +1003,29 @@ static void emit_poly_user_arm_n_plan(Compiler *c, int id, const char *name, con
   PolyArgs pargs = { U->argv, U->pos_argc, U->atmp, U->atmp_ty, U->atmp_h, U->kw, U->htmp };
   ArgLayout L;
   poly_arm_layout(c, ks, &pargs, &L);
-  if (U->splat_a >= 0 && !L.gather)
-    unsupported(c, id, "a splat into this parameter list, on a value of more than one type");
   emit_poly_user_arm_call(c, id, U, k, mi, defcls, proc, &L, &pargs, b);
-}
-
-/* Class k's arm in call id's poly dispatch with arguments, decided as the
-   dispatch did, without writing or noting anything: --plan-check's
-   assertion. */
-static int poly_user_arm_n_decide(Compiler *c, int id, const char *name, const PolyUserArgs *U, int k, PolyArm *a) {
-  memset(a, 0, sizeof *a);
-  a->key = (short)k; a->mi = -1; a->def = -1; a->vty = TY_UNKNOWN; a->conv = PC_SAME;
-  TyKind ret = U->ret;
-  if (!U->has_splat_arg && U->kwh < 0 && cplan_struct_aset(c, k, name, U->argc)) {
-    a->kind = PA_STRUCT_SET; a->vty = (unsigned char)ret;
-    return 1;
-  }
-  int nk = comp_native_binding_class(c, k, name);
-  if (nk >= 0) {
-    TyKind mret = TY_UNKNOWN;
-    if (U->kw_pos && U->has_splat_arg && U->argc == 1 && U->splat_a == 0 && U->kwh < 0 &&
-        c->classes[k].instantiated) {
-      const NativeMethod *rm = NULL;
-      for (int i = 0; i < c->n_native_methods && !rm; i++) {
-        const NativeMethod *m = &c->native_methods[i];
-        if (m->class_id == nk && m->kind == 0 && m->rest && m->nargs == 0 && sp_streq(m->name, name)) rm = m;
-      }
-      if (!rm) return 0;
-      mret = sp_streq(rm->ret, "self") ? ty_object(k) : native_spec_to_ty(rm->ret);
-    }
-    else {
-      if (!U->kw_pos || U->has_splat_arg || !c->classes[k].instantiated) return 0;
-      if (U->kwall >= 0) {
-        int fit = 0;
-        for (int n = U->pos_argc; n <= U->argc && !fit; n++)
-          if (poly_native_arm_fits(c, k, name, n, U->argv, U->atmp_ty, U->atmp_h, &mret, NULL) >= 0 &&
-              (mret == TY_NIL || U->is_setter_val || ret == TY_POLY || mret == TY_POLY || mret == ret))
-            fit = 1;
-        a->kind = PA_NATIVE;
-        return fit;
-      }
-      if (poly_native_arm_fits(c, k, name, U->argc, U->argv, U->atmp_ty, U->atmp_h, &mret, NULL) < 0) return 0;
-    }
-    a->kind = PA_NATIVE; a->vty = (unsigned char)mret;
-    a->conv = mret == TY_NIL || U->is_setter_val ? PC_VOID
-            : ret == TY_POLY && mret != TY_POLY ? PC_BOX
-            : ret != TY_POLY && mret == TY_POLY ? PC_UNBOX : PC_SAME;
-    return 1;
-  }
-  MethodLookup ml = { .def_class = -1 };
-  int mi = call_target(c, id, k, name, 0, &ml), defcls = ml.def_class;
-  if (mi < 0 && any_exc_reopen(c) && (class_has_exc_name(c, k) || class_is_exc_subclass(c, k))) {
-    int xd = exc_arm_definer(c, k, name);
-    if (xd >= 0) { defcls = xd; mi = call_target(c, id, xd, name, 0, NULL); }
-  }
-  if (mi < 0) return 0;
-  char arm_exp[600];
-  int arm_fit = poly_arm_count(c, &c->scopes[mi], U->kwh, U->pos_argc, U->splat_a, arm_exp, sizeof arm_exp);
-  if (arm_fit == 0) return 0;
-  if (!c->classes[k].instantiated && !class_is_prim_reopen(c, k)) return 0;
-  if (arm_fit < 0) { a->kind = PA_ARITY; a->mi = mi; a->conv = PC_VOID; return 1; }
-  if (!scope_has_callable_symbol(c, mi) && !scope_needs_proc_form(c, mi)) return 0;
-  int pfi = scope_proc_form_of(c, mi);
-  Scope *ks = &c->scopes[pfi >= 0 ? pfi : mi];
-  PolyArgs pargs = { U->argv, U->pos_argc, U->atmp, U->atmp_ty, U->atmp_h, U->kw, U->htmp };
-  ArgLayout L;
-  poly_arm_layout(c, ks, &pargs, &L);
-  /* The shadow sees the held temps, whereas the plan sees the source
-     expressions. emit_poly_temp_as reads a held handle into a String
-     parameter; compare the binding's representation after that read. */
-  int n = U->pos_argc;
-  int fits = cplan_arm_args_fit(c, ks, &L, n, U->atmp_ty, U->kwall_any);
-  arg_layout_free(&L);
-  if (!fits) return 0;
-  TyKind mret = repr_method_ret_ty(ks);
-  a->kind = pfi >= 0 ? PA_PROC_FORM : PA_USER; a->mi = mi; a->def = (short)defcls; a->vty = (unsigned char)mret;
-  a->conv = U->is_setter_val || ty_is_nil_or_void(mret) || method_is_void(ks) ? PC_VOID
-          : ret == TY_POLY && mret != TY_POLY ? PC_BOX
-          : ret != TY_POLY && mret == TY_POLY ? PC_UNBOX
-          : mret == TY_STRING && ret == TY_STRING ? PC_COPY : PC_SAME;
-  return 1;
 }
 
 /* The user-class arms of a poly dispatch with arguments
    (emit_poly_method_dispatch), as its plan lists them (cplan_poly), in
-   class order. A class the plan gives no arm is still taken through the
-   dispatch's own decision, into a scratch buffer, for what it does besides
-   an arm; a plan for another result type falls back on that decision for
-   every class. --plan-check holds the plan against the decision. */
+   class order. */
 void emit_poly_user_arms_n(Compiler *c, int id, const char *name, const PolyUserArgs *U, Buf *b) {
+  if (U->splat_a >= 0) refuse_from_plan(c, id, CRF_POLY_SPLAT, "refuse-poly-splat");
   const PolyPlan *p = U->plan;
-  int served = p->ret == U->ret;
-  PolyArm *arms = malloc(sizeof *arms * (size_t)(p->n > 0 ? p->n : 1));
+  int recv = nt_ref(c->nt, id, "receiver");
+  PolyArm *arms = sp_xmalloc(sizeof *arms * (size_t)(p->n > 0 ? p->n : 1));
   int n = 0;
-  if (served)
-    for (int i = 0; i < p->n; i++)
-      if (p->arm[i].key >= 0 && p->arm[i].key < c->nclasses) arms[n++] = p->arm[i];
-  if (g_plan_check && served) {
-    PolyArm *old = malloc(sizeof *old * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
-    int nold = 0;
-    for (int k = 0; k < c->nclasses; k++)
-      if (!cls_fact_excludes(c, nt_ref(c->nt, id, "receiver"), k) &&   /* as the plan leaves them out (#8530) */
-          !(g_poly_user_arm_skip && g_poly_user_arm_skip[k]) &&   /* (and a computed writer's attr arm takes, as below) */
-          poly_user_arm_n_decide(c, id, name, U, k, &old[nold])) nold++;
-    poly_arms_assert(c, id, "poly-user-n", arms, n, old, nold);
-    free(old);
-    cplan_served("poly-user-n");
-  }
-  if (!served && g_plan_check) fprintf(stderr, "plan-check: cplan-fallback: poly-user-n node %d %s\n", id, name);
-  int j = 0, recv = nt_ref(c->nt, id, "receiver");
+  for (int i = 0; i < p->n; i++)
+    if (p->arm[i].key >= 0 && p->arm[i].key < c->nclasses) arms[n++] = p->arm[i];
+  if (g_plan_check) cplan_served("poly-user-n");
   ArmText *at = NULL;
   int nat = 0, cat = 0;
-  /* When the plan serves the call and neither --plan-check, --emit-types, nor
-     a splat refusal check needs the per-class scratch replay, walk only the
-     planned arms (as emit_poly_user_arms0 already does) instead of replaying
-     every non-matching class into a throwaway buffer. */
-  if (served && !g_plan_check && !g_opt_emit_types && U->splat_a < 0) {
-    for (int i = 0; i < n; i++) {
-      int k = arms[i].key;
-      if (cls_fact_excludes(c, recv, k)) continue;
-      if (g_poly_user_arm_skip && g_poly_user_arm_skip[k]) continue;
-      at = arm_text_next(at, &nat, &cat, k);
-      emit_poly_user_arm_n_plan(c, id, name, U, &arms[i], &at[nat - 1].t);
-    }
-  }
-  else {
-    for (int k = 0; k < c->nclasses; k++) {
-      if (cls_fact_excludes(c, recv, k)) continue;   /* a class the receiver never holds has no arm (#8530) */
-      /* a class another arm of the switch takes (a computed send's attr writer
-         arm, emit_boxed_writer_arms): a user arm for it, the def an ancestor
-         gives it, was a second `case` of its id (the plan leaves it out too) */
-      if (g_poly_user_arm_skip && g_poly_user_arm_skip[k]) continue;
-      at = arm_text_next(at, &nat, &cat, k);
-      Buf *ab = &at[nat - 1].t;
-      if (!served) { poly_user_arm_n_replay(c, id, name, U, k, ab); continue; }
-      if (j < n && arms[j].key == k) { emit_poly_user_arm_n_plan(c, id, name, U, &arms[j], ab); j++; continue; }
-      Buf scratch; memset(&scratch, 0, sizeof scratch);
-      if (poly_user_arm_n_replay(c, id, name, U, k, &scratch) && g_plan_check)
-        fprintf(stderr, "plan-check: cplan-conflict: poly-user-n node %d %s: class %d: decided only\n", id, name, k);
-      free(scratch.p);
-    }
+  for (int i = 0; i < n; i++) {
+    int k = arms[i].key;
+    if (cls_fact_excludes(c, recv, k)) continue;
+    if (g_poly_user_arm_skip && g_poly_user_arm_skip[k]) continue;
+    at = arm_text_next(at, &nat, &cat, k);
+    emit_poly_user_arm_n_plan(c, id, name, U, &arms[i], &at[nat - 1].t);
   }
   arm_texts_flush(at, nat, b);
   free(at);

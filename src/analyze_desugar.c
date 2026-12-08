@@ -37979,7 +37979,9 @@ int desugar_missing_cmethod_calls(Compiler *c) {
   for (int i = 0; i < n; i++) {
     int id = ids[i], r = nt_ref(nt, id, "receiver");
     const char *nm = nt_str(nt, id, "name");
-    if (r < 0 || !nm || !nt_is_const_ref_kind(nt_kind(nt, r))) continue;
+    /* (a bare call in a class body, whose self is the class, comes too where an undef takes the name away on the
+       class side: cplan_cmethod_undef_at, below) */
+    if (!nm || (r >= 0 && !nt_is_const_ref_kind(nt_kind(nt, r)))) continue;
     if (nt_int(nt, id, "mm_split", 0) || nt_int(nt, id, "defined_ask", 0) || nt_int(nt, id, "dyn_arm", 0) ||
         nt_safe_nav(nt, id)) continue;
     /* (an assignment `K.x = v` answers v, not the hook: its value is held where it is evaluated and read
@@ -37993,9 +37995,10 @@ int desugar_missing_cmethod_calls(Compiler *c) {
       if (parent[id] < 0 || !comp_scope_of(c, id) || an < 1 || nt_kind(nt, av[an - 1]) == NK_SplatNode) continue;
     }
     if (is_method_missing_method(nm)) continue;
-    int k = const_node_class_index(c, r);
+    int k = r >= 0 ? const_node_class_index(c, r) : cplan_self_class(c, id);
     if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) continue;
     if (call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) < 0) continue;
+    if (r < 0 && !cplan_cmethod_undef_at(c, id, k, nm)) continue;
     /* a public name the receiver's own kind answers, down its builtin chain, is the builtin's: Module's for a
        module, Class's for a class (`K.new`, `M.name`, `K.__id__`); a module has no `new`, so `M.new` reaches
        the hook, as in CRuby, and so does a private one (Kernel's `K.puts`, `K.printf`, `K.sleep`): a private
@@ -38009,8 +38012,11 @@ int desugar_missing_cmethod_calls(Compiler *c) {
        not the tables' last definition; an answer for a body the fixpoint has not reached yet is no proof the
        name is missing, and the rewrite is not undone, so the call waits for a later round) */
     MethodLookup ml; memset(&ml, 0, sizeof ml);
-    if (call_target(c, id, k, nm, CT_CMETHOD, &ml) >= 0 || ml.unsure || cmethod_chain_has_accessor(c, k, nm) ||
-        cmethod_chain_has_record_cmethod(c, k, nm)) continue;
+    /* (an undef in force where the call runs takes the name away, whatever copy the tables keep for the calls
+       before it: cplan_cmethod_undef_at) */
+    if (!cplan_cmethod_undef_at(c, id, k, nm) &&
+        (call_target(c, id, k, nm, CT_CMETHOD, &ml) >= 0 || ml.unsure || cmethod_chain_has_accessor(c, k, nm) ||
+         cmethod_chain_has_record_cmethod(c, k, nm))) continue;
     hit = sp_xrealloc(hit, sizeof *hit * (size_t)(nhit + 1));
     hit[nhit++] = id;
   }

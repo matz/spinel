@@ -2032,6 +2032,7 @@ static void scope_env_link(Compiler *c, Scope *dm, int host, int blk) {
   dm->env_host = host + 1;
   dm->env_names = names.v;
   dm->nenv_names = names.n;
+  c->scopes[host].has_env_child = 1;
 }
 
 static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
@@ -7696,7 +7697,7 @@ static VoAction empty_hash_producer_node(VoWalk *w, int node, int depth, void *u
     LocalVar *lv = sc ? scope_local(sc, vn) : NULL;
     if (!sc || !lv || lv->is_param || lv->is_block_param || lv->is_cell) return VO_STOP_0;
     int sid = (int)(sc - c->scopes);
-    if (lv->owner != sid || comp_scope_has_env_child(c, sid)) return VO_STOP_0;
+    if (lv->owner != sid || sc->has_env_child) return VO_STOP_0;
     VoFrame fr;
     VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(sid, vn), depth, &fr);
     if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;

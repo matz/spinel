@@ -94,6 +94,8 @@ void vo_memo_init_pred(VoMemo *m, int max_depth, int absorb, int capped_val, int
   memset(m, 0, sizeof *m);
   m->entries = m->small;
   m->cap = VO_SMALL;
+  m->scc = m->scc_small;
+  m->scc_cap = VO_SMALL;
   m->max_depth = max_depth;
   m->absorb = (unsigned char)(absorb ? 1 : 0);
   m->capped_val = (unsigned char)(capped_val ? 1 : 0);
@@ -111,14 +113,36 @@ void vo_memo_reset(VoMemo *m) {
   m->cur_cyc_min = INT_MAX;
   m->cur_hit_cap = 0;
   m->cur_max_depth = 0;
+  m->scc_n = 0;
 }
 
 void vo_memo_free(VoMemo *m) {
   if (m->entries && m->entries != m->small) free(m->entries);
+  if (m->scc && m->scc != m->scc_small) free(m->scc);
   free(m->head);
   m->entries = NULL;
+  m->scc = NULL;
   m->head = NULL;
-  m->n = m->cap = m->nbuckets = 0;
+  m->n = m->cap = m->nbuckets = m->scc_n = m->scc_cap = 0;
+}
+
+static void vo_scc_push(VoMemo *m, int slot, unsigned char prev_state, int prev_depth, int prev_sub, int prev_stack_idx) {
+  if (!m->scc) {
+    m->scc = m->scc_small;
+    m->scc_cap = VO_SMALL;
+  }
+  if (m->scc_n >= m->scc_cap) {
+    int ncap = m->scc_cap * 2;
+    if (m->scc == m->scc_small) {
+      VoSccUndo *heap = sp_xmalloc(sizeof(VoSccUndo) * (size_t)ncap);
+      memcpy(heap, m->scc_small, sizeof(VoSccUndo) * (size_t)m->scc_n);
+      m->scc = heap;
+    } else {
+      m->scc = sp_xrealloc(m->scc, sizeof(VoSccUndo) * (size_t)ncap);
+    }
+    m->scc_cap = ncap;
+  }
+  m->scc[m->scc_n++] = (VoSccUndo){ slot, prev_state, prev_depth, prev_sub, prev_stack_idx };
 }
 
 int vo_seen_2d(VoMemo *m, VoKey key, int depth, int levels) {
@@ -166,7 +190,20 @@ VoProbe vo_pred_enter(VoMemo *m, VoKey key, int depth, VoFrame *fr) {
       if (depth > m->cur_max_depth) m->cur_max_depth = depth;
       return m->cycle_val ? VOR_TRUE : VOR_FALSE;
     }
-    if (e->state == VOS_FALSE_CAPPED || e->state == VOS_TRUE_CAPPED) {
+    if (e->state == VOS_PENDING && e->stack_idx < m->active_depth) {
+      if (!m->exact_cap || depth + e->levels <= m->max_depth) {
+        if (e->stack_idx < m->cur_cyc_min) m->cur_cyc_min = e->stack_idx;
+        if (depth + e->levels > m->cur_max_depth) m->cur_max_depth = depth + e->levels;
+        return m->absorb ? VOR_FALSE : VOR_TRUE;
+      }
+    } else if (e->state == VOS_PENDING_CAPPED && e->stack_idx < m->active_depth) {
+      if (depth >= e->depth && m->cycle_val == m->capped_val) {
+        if (e->stack_idx < m->cur_cyc_min) m->cur_cyc_min = e->stack_idx;
+        m->cur_hit_cap = 1;
+        if (depth + e->levels > m->cur_max_depth) m->cur_max_depth = depth + e->levels;
+        return m->absorb ? VOR_FALSE : VOR_TRUE;
+      }
+    } else if (e->state == VOS_FALSE_CAPPED || e->state == VOS_TRUE_CAPPED) {
       if (depth >= e->depth && (m->cycle_val == m->capped_val || m->active_depth == 0)) {
         m->cur_hit_cap = 1;
         if (depth + e->levels > m->cur_max_depth) m->cur_max_depth = depth + e->levels;
@@ -185,12 +222,14 @@ VoProbe vo_pred_enter(VoMemo *m, VoKey key, int depth, VoFrame *fr) {
   fr->slot = slot;
   fr->depth = depth;
   fr->stack_idx = m->active_depth++;
+  fr->scc_base = m->scc_n;
   fr->saved_cyc_min = m->cur_cyc_min;
   fr->saved_hit_cap = m->cur_hit_cap;
   fr->saved_max_depth = m->cur_max_depth;
   fr->prev_state = e->state;
   fr->prev_depth = e->depth;
   fr->prev_sub = e->levels;
+  fr->prev_stack_idx = e->stack_idx;
   e->state = VOS_ACTIVE;
   e->stack_idx = fr->stack_idx;
   m->cur_cyc_min = INT_MAX;
@@ -211,23 +250,61 @@ int vo_pred_leave(VoMemo *m, const VoFrame *fr, int result) {
   int cyc_matters = cyc_dep && (res != m->absorb || m->cycle_val == m->absorb);
   int cap_matters = hit_cap && (res != m->absorb || m->capped_val == m->absorb);
 
-  if (cyc_matters) {
-    /* Answer leaned on an active ancestor back-edge: restore prior state
-       instead of poisoning siblings outside this SCC or caching a cycle
-       answer as a depth-independent proof. */
-    e->state = fr->prev_state;
-    e->depth = fr->prev_depth;
-    e->levels = fr->prev_sub;
-  } else if ((fr->prev_state == VOS_FALSE_COMPLETE || fr->prev_state == VOS_TRUE_COMPLETE) && cap_matters) {
-    /* Preserve previously proven complete entry rather than downgrading. */
-    e->state = fr->prev_state;
-    e->depth = fr->prev_depth;
-    e->levels = fr->prev_sub;
-  } else {
-    e->state = res ? (cap_matters ? VOS_TRUE_CAPPED : VOS_TRUE_COMPLETE)
-                   : (cap_matters ? VOS_FALSE_CAPPED : VOS_FALSE_COMPLETE);
+  if (!m->exact_cap && cyc_matters && res != m->absorb) {
+    /* Non-absorbing answer leaned on an active ancestor back-edge: keep it as
+       VOS_PENDING while that ancestor stays active so dense cyclic SCCs stay
+       O(V+E) instead of re-exploring every permutation. Re-anchor any nested
+       pending entries that leaned on this frame to our active ancestor, and
+       always record a LIFO undo entry above the caller's scc_base (including
+       re-entries at shallower depth) so unwind/re-anchor never misses it. */
+    for (int i = fr->scc_base; i < m->scc_n; i++) {
+      VoEntry *u = &m->entries[m->scc[i].slot];
+      if ((u->state == VOS_PENDING || u->state == VOS_PENDING_CAPPED) && u->stack_idx >= fr->stack_idx) {
+        u->stack_idx = cyc_min;
+        if (cap_matters) u->state = VOS_PENDING_CAPPED;
+      }
+    }
+    vo_scc_push(m, fr->slot, fr->prev_state, fr->prev_depth, fr->prev_sub, fr->prev_stack_idx);
+    e->state = cap_matters ? VOS_PENDING_CAPPED : VOS_PENDING;
     e->depth = fr->depth;
     e->levels = sub_h;
+    e->stack_idx = cyc_min;
+  } else {
+    /* SCC root (!cyc_dep), absorbing answer, exact_cap mode, or absorbing
+       cycle dependency: resolve all pending entries pushed inside this frame. */
+    int commit_scc = (!cyc_matters && !cap_matters && !m->exact_cap && res != m->absorb);
+    unsigned char cstate = res ? VOS_TRUE_COMPLETE : VOS_FALSE_COMPLETE;
+    while (m->scc_n > fr->scc_base) {
+      VoSccUndo u = m->scc[--m->scc_n];
+      VoEntry *ue = &m->entries[u.slot];
+      if (ue->state == VOS_PENDING || ue->state == VOS_PENDING_CAPPED) {
+        if (commit_scc && ue->state == VOS_PENDING) {
+          ue->state = cstate;
+        } else {
+          ue->state = u.prev_state;
+          ue->depth = u.prev_depth;
+          ue->levels = u.prev_sub;
+          ue->stack_idx = u.prev_stack_idx;
+        }
+      }
+    }
+    if (cyc_matters) {
+      e->state = fr->prev_state;
+      e->depth = fr->prev_depth;
+      e->levels = fr->prev_sub;
+      e->stack_idx = fr->prev_stack_idx;
+    } else if ((fr->prev_state == VOS_FALSE_COMPLETE || fr->prev_state == VOS_TRUE_COMPLETE) && cap_matters) {
+      /* Preserve previously proven complete entry rather than downgrading. */
+      e->state = fr->prev_state;
+      e->depth = fr->prev_depth;
+      e->levels = fr->prev_sub;
+      e->stack_idx = fr->prev_stack_idx;
+    } else {
+      e->state = res ? (cap_matters ? VOS_TRUE_CAPPED : VOS_TRUE_COMPLETE)
+                     : (cap_matters ? VOS_FALSE_CAPPED : VOS_FALSE_COMPLETE);
+      e->depth = fr->depth;
+      e->levels = sub_h;
+    }
   }
 
   m->cur_cyc_min = fr->saved_cyc_min;
@@ -440,7 +517,7 @@ int vo_walk_run(Compiler *c, const VoConfig *cfg, int root, void *ud) {
 typedef struct {
   int n;
   int deg[64];
-  int edge[64][4];
+  int edge[64][16];
   int witness[64];
   int visits;
 } TestGraph;
@@ -651,6 +728,108 @@ int value_origin_check(void) {
     vo_memo_init_pred(&m, 2, 1, 0, 1);
     VO_ASSERT(tg_pred_walk(&g, &m, 0, 0) == 1, "A at depth 0 hits cycle -> 1");
     VO_ASSERT(tg_pred_walk(&g, &m, 1, 1) == 0, "B at depth 1 caps before cycle -> 0");
+    vo_memo_free(&m);
+  }
+
+  /* 11. Dense K10 cyclic SCC stays O(V) (no factorial re-exploration) and
+         commits all members when !exact_cap. */
+  {
+    TestGraph g = {0};
+    int N = 10;
+    for (int i = 0; i < N; i++)
+      for (int j = 0; j < N; j++)
+        if (i != j) g.edge[i][g.deg[i]++] = j;
+    VoMemo m;
+    vo_memo_init_pred(&m, 12, 0, 0, 1);
+    m.exact_cap = 0;
+    VO_ASSERT(tg_pred_walk(&g, &m, 0, 0) == 1, "K10 universal returns 1");
+    VO_ASSERT(g.visits == N, "K10 visits each vertex once");
+    VO_ASSERT(tg_pred_walk(&g, &m, 5, 0) == 1 && g.visits == N, "K10 sibling reuses committed SCC");
+    vo_memo_free(&m);
+  }
+
+  /* 12. Nested SCC re-anchoring prevents poisoning a sibling branch:
+         0 -> 1, 4, 5[witness]; 1 -> 2; 2 -> 3, 0; 3 -> 2; 4 -> 3.
+         After 2 pops to 0, 3's lowlink must be re-anchored from 2 to 0 so
+         4 -> 3 does not falsely mark 4 complete before 0 sees witness 5. */
+  {
+    TestGraph g = {0};
+    g.deg[0] = 3; g.edge[0][0] = 1; g.edge[0][1] = 4; g.edge[0][2] = 5;
+    g.deg[1] = 1; g.edge[1][0] = 2;
+    g.deg[2] = 2; g.edge[2][0] = 3; g.edge[2][1] = 0;
+    g.deg[3] = 1; g.edge[3][0] = 2;
+    g.deg[4] = 1; g.edge[4][0] = 3;
+    g.witness[5] = 1;
+    VoMemo m;
+    vo_memo_init_pred(&m, 12, 1, 0, 0);
+    m.exact_cap = 0;
+    VO_ASSERT(tg_pred_walk(&g, &m, 0, 0) == 1, "nested SCC root finds witness");
+    VO_ASSERT(tg_pred_walk(&g, &m, 4, 0) == 1, "sibling 4 must not be poisoned by nested SCC");
+    VO_ASSERT(tg_pred_walk(&g, &m, 3, 0) == 1, "inner node 3 must not be poisoned");
+    vo_memo_free(&m);
+
+    vo_memo_init_pred(&m, 12, 0, 0, 1);
+    m.exact_cap = 0;
+    VO_ASSERT(tg_pred_walk(&g, &m, 0, 0) == 0, "universal nested SCC root finds witness");
+    VO_ASSERT(tg_pred_walk(&g, &m, 4, 0) == 0, "universal sibling 4 must not be poisoned");
+    VO_ASSERT(tg_pred_walk(&g, &m, 3, 0) == 0, "universal inner node 3 must not be poisoned");
+    vo_memo_free(&m);
+  }
+
+  /* 13. VOS_PENDING_CAPPED must re-explore at shallower depth:
+         0 -> 1, 2; 1 -> 2; 2 -> 0, 3; 3 -> 4[witness], max_depth=3.
+         First visit 0->1->2->3 caps at 4 (2 becomes PENDING_CAPPED at depth 2);
+         shortcut 0->2 arrives at depth 1 and discovers witness 4. */
+  {
+    TestGraph g = {0};
+    g.deg[0] = 2; g.edge[0][0] = 1; g.edge[0][1] = 2;
+    g.deg[1] = 1; g.edge[1][0] = 2;
+    g.deg[2] = 2; g.edge[2][0] = 0; g.edge[2][1] = 3;
+    g.deg[3] = 1; g.edge[3][0] = 4;
+    g.witness[4] = 1;
+    VoMemo m;
+    vo_memo_init_pred(&m, 3, 1, 0, 0);
+    m.exact_cap = 0;
+    VO_ASSERT(tg_pred_walk(&g, &m, 0, 0) == 1, "shorter path re-explores VOS_PENDING_CAPPED and finds witness");
+    vo_memo_free(&m);
+  }
+
+  /* 14. Re-entered VOS_PENDING_CAPPED at shallower depth must push a fresh undo
+         record above the caller's scc_base so re-anchoring does not leave a
+         stale stack_idx that poisons a later sibling:
+         0->[1,2,6,8[witness]], 1->[7], 7->[3], 3->[2,4], 2->[3,4,0],
+         4->[5], 5->[9], 6->[3], max_depth=5. */
+  {
+    TestGraph g = {0};
+    g.deg[0] = 4; g.edge[0][0] = 1; g.edge[0][1] = 2; g.edge[0][2] = 6; g.edge[0][3] = 8;
+    g.deg[1] = 1; g.edge[1][0] = 7;
+    g.deg[7] = 1; g.edge[7][0] = 3;
+    g.deg[3] = 2; g.edge[3][0] = 2; g.edge[3][1] = 4;
+    g.deg[2] = 3; g.edge[2][0] = 3; g.edge[2][1] = 4; g.edge[2][2] = 0;
+    g.deg[4] = 1; g.edge[4][0] = 5;
+    g.deg[5] = 1; g.edge[5][0] = 9;
+    g.deg[6] = 1; g.edge[6][0] = 3;
+    g.witness[8] = 1;
+    VoMemo m;
+    vo_memo_init_pred(&m, 5, 1, 0, 0);
+    m.exact_cap = 0;
+    VO_ASSERT(tg_pred_walk(&g, &m, 0, 0) == 1, "root 0 finds witness 8");
+    VO_ASSERT(tg_pred_walk(&g, &m, 6, 0) == 1, "sibling 6 must not be poisoned by re-entered pending node 3");
+    vo_memo_free(&m);
+  }
+
+  /* 15. exact_cap == 1 multi-ancestor back-edge parity:
+         0->[1,2], 1->[2,3], 2->[1,0], 3->[4], max_depth=3, absorb=1,
+         capped_val=1, cycle_val=0. Path 0->2->1->3->4 hits depth 4 > 3. */
+  {
+    TestGraph g = {0};
+    g.deg[0] = 2; g.edge[0][0] = 1; g.edge[0][1] = 2;
+    g.deg[1] = 2; g.edge[1][0] = 2; g.edge[1][1] = 3;
+    g.deg[2] = 2; g.edge[2][0] = 1; g.edge[2][1] = 0;
+    g.deg[3] = 1; g.edge[3][0] = 4;
+    VoMemo m;
+    vo_memo_init_pred(&m, 3, 1, 1, 0);
+    VO_ASSERT(tg_pred_walk(&g, &m, 0, 0) == 1, "exact_cap=1 must cap along 0->2->1->3->4");
     vo_memo_free(&m);
   }
 

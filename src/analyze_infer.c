@@ -4071,7 +4071,7 @@ static int ibx_local_never_nil(VoWalk *w, Compiler *c, int at, const char *name,
   VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(si, name), depth, &fr);
   if (pr != VOR_EXPLORE) return (int)pr;
   int seen = int_param, ok = 1;
-  int by_name = lv->is_cell || sc->env_host > 0 || comp_scope_has_env_child(c, si);
+  int by_name = lv->is_cell || sc->env_host > 0 || c->scopes[si].has_env_child;
   for (int wi = by_name ? comp_lvw_first(c, name) : comp_lvw_first_sc(c, si, name);
        wi >= 0 && ok;
        wi = by_name ? comp_lvw_next(c, wi) : comp_lvw_next_sc(c, wi)) {
@@ -13032,7 +13032,7 @@ static int ssv_local(VoWalk *w, SsvCtx *ctx, int v, int depth) {
   VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(si, vn), depth, &fr);
   if (pr != VOR_EXPLORE) return (int)pr;
   int saw = 0, saw_target = 0, ok = 1;
-  int by_name = lv->is_cell || sc->env_host > 0 || comp_scope_has_env_child(c, si);
+  int by_name = lv->is_cell || sc->env_host > 0 || c->scopes[si].has_env_child;
   Scope *owner_sc = &c->scopes[si];
   for (int wi = by_name ? comp_lvw_first(c, vn) : comp_lvw_first_sc(c, si, vn);
        wi >= 0 && ok;

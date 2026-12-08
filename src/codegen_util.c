@@ -5466,13 +5466,7 @@ static int plain_expr_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void 
   return 0; /* VPK_NIL (missing else / empty branch) or VPK_GAVE_UP -> may be nil */
 }
 
-typedef struct {
-  Compiler *c;
-  int steps;
-} PlainIntCtx;
-
-static int plain_local_walk(VoWalk *w, PlainIntCtx *ctx, Scope *s, const char *name, int depth) {
-  Compiler *c = ctx->c;
+static int plain_local_walk(VoWalk *w, Compiler *c, Scope *s, const char *name, int depth) {
   LocalVar *lv = s && name ? scope_local(s, name) : NULL;
   if (!lv || lv->type != TY_INT || lv->is_param || lv->is_block_param || lv->rbs_seeded ||
       lv->nullable_int || lv->box_nullable || lv->maybe_unset || lv->or_written || lv->is_cell || g_promote_mode)
@@ -5481,12 +5475,6 @@ static int plain_local_walk(VoWalk *w, PlainIntCtx *ctx, Scope *s, const char *n
   if (lv->plain_int == 3) return 0;
   int si = (lv->owner >= 0 && lv->owner < c->nscopes) ? lv->owner : (int)(s - c->scopes);
   VoMemo *m = vo_walk_memo(w);
-  /* Bound dense cyclic copy rings where Tarjan cannot cache non-root TRUE
-     answers; mark the enclosing frame capped so lv->plain_int is never poisoned. */
-  if (++ctx->steps > 512) {
-    vo_pred_note_cap(m);
-    return 0;
-  }
   VoFrame fr;
   VoProbe pr = vo_pred_enter(m, vo_key_local(si, name), depth, &fr);
   if (pr != VOR_EXPLORE) return (int)pr;
@@ -5519,8 +5507,7 @@ static int plain_local_walk(VoWalk *w, PlainIntCtx *ctx, Scope *s, const char *n
 }
 
 static VoAction plain_expr_node(VoWalk *w, int n, int depth, void *ud) {
-  PlainIntCtx *ctx = ud;
-  Compiler *c = ctx->c;
+  Compiler *c = ud;
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, n);
   if (k == NK_ParenthesesNode) {
@@ -5534,7 +5521,7 @@ static VoAction plain_expr_node(VoWalk *w, int n, int depth, void *ud) {
   case NK_LocalVariableReadNode: {
     const char *nm = nt_str(nt, n, "name");
     Scope *s = nm ? comp_scope_of(c, n) : NULL;
-    return plain_local_walk(w, ctx, s, nm, depth) ? VO_STOP_1 : VO_STOP_0;
+    return plain_local_walk(w, c, s, nm, depth) ? VO_STOP_1 : VO_STOP_0;
   }
   case NK_LocalVariableWriteNode: {
     int val = nt_ref(nt, n, "value");
@@ -5601,8 +5588,7 @@ int int_value_plain(Compiler *c, int node) {
     .on_node = plain_expr_node,
     .on_vp_special = plain_expr_vp_special
   };
-  PlainIntCtx ctx = { c, 0 };
-  return vo_walk_run(c, &cfg, node, &ctx);
+  return vo_walk_run(c, &cfg, node, c);
 }
 /* Ruby truthiness of a slot `ref` of type `t`, as a C condition: the scalar
    kinds hold nil in a form C does not read as false (an Integer or Float

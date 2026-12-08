@@ -13241,6 +13241,16 @@ static TyKind infer_empty_array_reopen(Compiler *c, int id) {
   return TY_UNKNOWN;
 }
 
+/* (not left to the store's widening: a Symbol of the method's name leaves that walk unbounded, and it widens no literal) */
+static TyKind infer_empty_hash_reopen(Compiler *c, int id) {
+  if (comp_core_class(c, CORE_HASH) < 0) return TY_UNKNOWN;
+  int call = comp_recv_parent(c, id);
+  if (call >= 0 && !cplan_builtin_call(c, call) &&
+      comp_builtin_kind_reopen_mi(c, call, TY_POLY_POLY_HASH, nt_str(c->nt, call, "name")) >= 0)
+    return TY_POLY_POLY_HASH;
+  return TY_UNKNOWN;
+}
+
 /* Is this BeginNode a method's body (a `def` with rescue/ensure at its own
    level)? Asked per BeginNode while typing; the table is rebuilt when the
    nodes or the scopes grow. */
@@ -14252,6 +14262,7 @@ TyKind infer_uncached(Compiler *c, int id) {
     int n = 0;
     const int *els = nt_arr(nt, id, "elements", &n);
     if (n == 0) {
+      if (infer_empty_hash_reopen(c, id) != TY_UNKNOWN) return TY_POLY_POLY_HASH;
       /* a bare `{}` used directly as a hash block-method receiver dispatches as
          the STR_POLY hash (mirrors the empty-array-receiver mark) (#2336). */
       if (c->empty_hash_recv && id < c->node_cap && c->empty_hash_recv[id])

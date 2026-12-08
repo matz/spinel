@@ -10603,19 +10603,21 @@ static void container_block_param_rows(Compiler *c, int n, const char *nm, Conta
     return;
   }
 }
-/* The answers of container_literals asked from outside any walk of its own
-   (a fresh list: no literal and no visit in it yet), kept while the
-   generation of infer_param_types' shared walks holds (wbas_shared_gen).
-   That pass asks one value again for each parameter a call binds, and a
-   parameter's literals follow every caller's argument, several levels up:
-   on a large program nearly every ask repeated one of the same generation,
-   and the walks were most of the pass. A generation ends wherever the walk
-   or the pass may write the analysis state (wbas_touch), so an answer kept
-   is the one the walk would give again. The tree's version and edits are
-   part of the key, for a splice the generation does not see. The same
-   table keeps what a call's methods answer inside a walk
-   (container_call_answers), under the walk's hand-on levels; an outermost
-   ask is kept under levels -1. */
+/* The answers of container_literals asked with a fresh list (no literal and
+   no visit in it yet, including nested fresh lists such as
+   container_elem_literals's outer), kept while the generation of
+   infer_param_types' shared walks holds (wbas_shared_gen). That pass asks
+   one value again for each parameter a call binds, and a parameter's
+   literals follow every caller's argument, several levels up: on a large
+   program nearly every ask repeated one of the same generation, and the
+   walks were most of the pass. A generation ends wherever the walk or the
+   pass may write the analysis state (wbas_touch), so an answer kept is the
+   one the walk would give again. The tree's version and edits are part of
+   the key, for a splice the generation does not see. The same table keeps
+   what a call's methods answer inside a walk (container_call_answers),
+   under the walk's hand-on levels (>= 0); a container_literals ask is kept
+   under -1 - out->levels (-1 for an outermost ask at levels 0, < -1 for a
+   nested fresh ask at levels > 0). */
 typedef struct {
   unsigned gen; int n, depth, levels, builders, calls;
   unsigned ver; unsigned long edits;
@@ -10623,9 +10625,9 @@ typedef struct {
 } ClMemo;
 enum { CL_MEMO_SLOTS = 1 << 16, CL_MEMO_PROBE = 16 };
 static ClMemo *cl_memo;
-static int cl_walking;
 static unsigned cl_memo_hash(int n, int depth, int levels, int builders, int calls) {
-  unsigned v = (unsigned)(((levels + 1) * 8 + depth) * 4 + builders * 2 + calls);
+  unsigned k = levels >= 0 ? (unsigned)levels * 2u : (unsigned)(-1 - levels) * 2u + 1u;
+  unsigned v = ((k * 8u + (unsigned)depth) * 4u + (unsigned)builders * 2u + (unsigned)calls);
   return ((unsigned)n * 2654435761u ^ v * 40503u) & (CL_MEMO_SLOTS - 1);
 }
 static ClMemo *cl_memo_find(const NodeTable *nt, unsigned gen, int n, int depth, int levels, int builders, int calls, int put) {
@@ -10649,26 +10651,24 @@ static ClMemo *cl_memo_find(const NodeTable *nt, unsigned gen, int n, int depth,
 }
 static void container_literals(Compiler *c, int n, ContainerLiterals *out, int depth) {
   const NodeTable *nt = c->nt;
-  unsigned gen = !cl_walking && !imemo_dep_on && out->count == 0 && out->levels == 0 && out->seen.n == 0 && !out->or_writes
+  if (n < 0 || depth > 4) return;
+  unsigned gen = !imemo_dep_on && out->count == 0 && out->seen.n == 0 && !out->or_writes
                  ? wbas_shared_gen() : 0;
   if (!gen) {
-    cl_walking++;
     container_literals_walk(c, n, out, depth);
-    cl_walking--;
     return;
   }
-  ClMemo *e = cl_memo_find(nt, gen, n, depth, -1, out->builders, out->calls, 0);
+  int lk = -1 - out->levels;
+  ClMemo *e = cl_memo_find(nt, gen, n, depth, lk, out->builders, out->calls, 0);
   if (e && e->count >= 0) {
     for (int q = 0; q < e->count; q++) add_container_literal(out, e->items[q], nt->count);
     return;
   }
-  cl_walking++;
   container_literals_walk(c, n, out, depth);
-  cl_walking--;
   /* (the walk may have ended the generation: its answer is kept only under the one it began in) */
   if (wbas_shared_gen() != gen) return;
-  e = cl_memo_find(nt, gen, n, depth, -1, out->builders, out->calls, 1);
-  if (!e) return;
+  e = cl_memo_find(nt, gen, n, depth, lk, out->builders, out->calls, 1);
+  if (!e || e->count >= 0) return;
   e->items = out->count ? sp_xmalloc(sizeof *e->items * (size_t)out->count) : NULL;
   if (out->count) memcpy(e->items, out->items, sizeof *e->items * (size_t)out->count);
   e->count = out->count;
@@ -10721,7 +10721,7 @@ static void container_call_answers(Compiler *c, int n, const int *targets, int n
   ContainerLiterals own = { .levels = out->levels, .builders = out->builders, .calls = out->calls };
   container_call_answers_walk(c, n, targets, ntg, &own, depth);
   for (int q = 0; q < own.count; q++) add_container_literal(out, own.items[q], nt->count);
-  if (wbas_shared_gen() == gen && (e = cl_memo_find(nt, gen, n, depth, out->levels, out->builders, out->calls, 1))) {
+  if (wbas_shared_gen() == gen && (e = cl_memo_find(nt, gen, n, depth, out->levels, out->builders, out->calls, 1)) && e->count < 0) {
     e->items = own.count ? sp_xmalloc(sizeof *e->items * (size_t)own.count) : NULL;
     if (own.count) memcpy(e->items, own.items, sizeof *e->items * (size_t)own.count);
     e->count = own.count;
@@ -31143,6 +31143,11 @@ void analyze_pass_caches_free(const Compiler *c) {
   for (int i = 0; i < clp_cap; i++) { free(clp_tab[i].call); free(clp_tab[i].arg); }
   free(clp_tab); clp_tab = NULL;
   clp_cap = clp_n = 0; clp_nt = NULL; clp_ver = clp_gen = clp_drops = 0; clp_count = clp_nscopes = 0;
+
+  if (cl_memo) {
+    for (int i = 0; i < CL_MEMO_SLOTS; i++) free(cl_memo[i].items);
+    free(cl_memo); cl_memo = NULL;
+  }
 
   free(mhob_cache.memo);
   mhob_cache.memo = NULL; mhob_cache.nscopes = mhob_cache.nclasses = -1;

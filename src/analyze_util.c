@@ -4459,8 +4459,9 @@ static void yvt_tg_build(Compiler *c);
    for `initialize` (yvt_callee_index). So a call whose name is none of those
    cannot, and the resolution -- a receiver type inference per call -- is
    skipped for it. Every yielding method used to resolve every block call in
-   the program, methods x calls per round (#4847). An aliased name, and a
-   prepend shadow (named `__prep N m`), are left to the full resolution. */
+   the program, methods x calls per round (#4847). An aliased name, and every
+   entry yvt_it_init lists for a prepend shadow (named `__prep N m`, reached
+   by calls of m), are left to the full resolution. */
 /* the names are copies of their own: an alias table's string is replaced
    when the alias settles (settle_mixin_aliases), and a node's when a
    desugar renames it, neither of which rebuilds this index */
@@ -4672,8 +4673,12 @@ static void yvt_tg_build(Compiler *c) {
 }
 /* The entries that may reach `mi`, ascending: its name's chain, `new`'s for
    an initialize, the alias-named entries whose alias may stand for its
-   name, and the always-list, merged. A method with no name, or a prepend
-   shadow, takes every entry (see yvt_may_reach). */
+   name, and the always-list, merged. A prepend shadow (`__prep N m`) is
+   reached by its own name and by m, so it takes the entries of both, and of
+   m without a proc-form clone's "#pf". It took every entry: one `try` a
+   prepend shadows walked the 38,000 block calls of a large program at each
+   ask, most of the analysis after the fixpoint. A method with no name takes
+   every entry. */
 /* The index, built (again) when the node table is not the one it was built
    from, or has grown since */
 static YvtIndex *yvt_get(Compiler *c) {
@@ -4696,36 +4701,53 @@ void yvt_free(Compiler *c) {
   free(y);
   c->yvt = NULL;
 }
-typedef struct { const YvtIndex *y; int s[3]; int ai; int tp, te; int all; int next_all; int last; } YvtIt;
+enum { YVT_IT_NAMES = 4 };   /* the scope's name, m, m less its "#pf", and `new` */
+typedef struct { const YvtIndex *y; int s[YVT_IT_NAMES], tp[YVT_IT_NAMES], te[YVT_IT_NAMES]; int nn; int ai; int all; int next_all; int last; } YvtIt;
+/* Add the entries named `name`, and with `aliases` those whose alias may stand for it */
+static void yvt_it_name(YvtIt *it, const char *name, int aliases) {
+  const YvtIndex *y = it->y;
+  int k = it->nn++;
+  it->s[k] = y->nm_head[sp_strhash(name) % (unsigned)y->nb];
+  it->tp[k] = it->te[k] = 0;
+  int t = aliases && y->tg_off ? anh_find(&y->tg_names, name) : -1;
+  if (t >= 0 && t < y->tg_nn) { it->tp[k] = y->tg_off[t]; it->te[k] = y->tg_off[t + 1]; }
+}
 static void yvt_it_init(Compiler *c, YvtIt *it, int mi) {
   const YvtIndex *y = it->y = c->yvt;
-  const char *mn = c->scopes[mi].name;
-  it->all = !mn || c->scopes[mi].shadow == SHADOW_PREP || !y->nm_head;
-  it->next_all = 0; it->last = -1; it->ai = 0; it->tp = it->te = 0;
-  it->s[0] = it->s[1] = -1;
+  const Scope *m = &c->scopes[mi];
+  const char *mn = m->name, *user = m->shadow == SHADOW_PREP ? m->shadow_user : NULL;
+  char plain[320];
+  size_t ul = user ? strlen(user) : 0;
+  it->all = !mn || !y->nm_head || (m->shadow == SHADOW_PREP && !user) || ul >= sizeof plain;
+  it->next_all = 0; it->last = -1; it->ai = 0; it->nn = 0;
   if (it->all) return;
-  it->s[0] = y->nm_head[sp_strhash(mn) % (unsigned)y->nb];
-  if (sp_streq(mn, "initialize")) it->s[1] = y->nm_head[sp_strhash("new") % (unsigned)y->nb];
-  int t = y->tg_off ? anh_find(&y->tg_names, mn) : -1;
-  if (t >= 0 && t < y->tg_nn) { it->tp = y->tg_off[t]; it->te = y->tg_off[t + 1]; }
+  yvt_it_name(it, mn, 1);
+  if (user) {
+    yvt_it_name(it, user, 1);
+    if (ul > 3 && strcmp(user + ul - 3, "#pf") == 0) {
+      memcpy(plain, user, ul - 3);
+      plain[ul - 3] = 0;
+      yvt_it_name(it, plain, 1);
+      user = plain;
+    }
+  }
+  if (is_initialize_name(user ? user : mn)) yvt_it_name(it, "new", 0);
 }
 static int yvt_it_next(YvtIt *it) {
   const YvtIndex *y = it->y;
   if (it->all) return it->next_all < y->n ? it->next_all++ : -1;
   for (;;) {
-    int a = it->s[0], b = it->s[1];
-    int c3 = it->ai < y->always_n ? y->always[it->ai] : -1;
-    int d = it->tp < it->te ? y->tg_ii[it->tp] : -1;
-    int m = -1;
-    if (a >= 0) m = a;
-    if (b >= 0 && (m < 0 || b < m)) m = b;
-    if (c3 >= 0 && (m < 0 || c3 < m)) m = c3;
-    if (d >= 0 && (m < 0 || d < m)) m = d;
+    int m = it->ai < y->always_n ? y->always[it->ai] : -1;
+    for (int k = 0; k < it->nn; k++) {
+      if (it->s[k] >= 0 && (m < 0 || it->s[k] < m)) m = it->s[k];
+      if (it->tp[k] < it->te[k] && (m < 0 || y->tg_ii[it->tp[k]] < m)) m = y->tg_ii[it->tp[k]];
+    }
     if (m < 0) return -1;
-    if (a == m) it->s[0] = y->nm_next[a];
-    if (b == m) it->s[1] = y->nm_next[b];
-    if (c3 == m) it->ai++;
-    if (d == m) it->tp++;
+    if (it->ai < y->always_n && y->always[it->ai] == m) it->ai++;
+    for (int k = 0; k < it->nn; k++) {
+      if (it->s[k] == m) it->s[k] = y->nm_next[m];
+      if (it->tp[k] < it->te[k] && y->tg_ii[it->tp[k]] == m) it->tp[k]++;
+    }
     if (m > it->last) { it->last = m; return m; }
   }
 }
@@ -5429,7 +5451,7 @@ TyKind yield_value_type_via_super(Compiler *c, int mi) {
   TyKind result = TY_UNKNOWN;
   /* (a method with no name, a prepend shadow, or one known by a name other
      than its def's -- an alias captured it as an earlier version and
-     renamed it -- takes every super, as yvt_it_init does for the calls) */
+     renamed it -- takes every super) */
   const char *mn = comp_scope_user_name(&c->scopes[mi]);
   unsigned mkey = mn ? yvt_name_key(mn) : 0;
   if (c->scopes[mi].shadow == SHADOW_PREP || (mn && !sp_streq(comp_scope_def_name(c, &c->scopes[mi]), mn))) mkey = 0;

@@ -20681,6 +20681,8 @@ static void emit_string_add_bytes(Compiler *c, int recv, int arg, Buf *b) {
      a statically non-string, non-poly argument raises rather than emitting
      an invalid sp_str_plus(str, int) C call (#2306) */
   {
+    /* (where the program redefines the argument's to_str, which CRuby calls here) */
+    refuse_conv_hook_at(c, arg, arg, "to_str");
     TyKind at9 = repr_of(c, arg).as_ty;
     const char *acn9 =
       at9 == TY_INT || at9 == TY_BIGINT ? "Integer" :

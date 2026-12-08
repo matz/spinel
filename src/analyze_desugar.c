@@ -22623,6 +22623,150 @@ void refuse_cond_core_mixins(Compiler *c) {
   free(ccm_v);
   ccm_v = NULL; ccm_n = ccm_cap = 0;
 }
+/* The implicit-conversion hooks (to_a, to_ary, to_str, to_hash, to_proc)
+   the program defines in a reopened builtin class or module, as pairs of
+   the class's name and the hook's, noted by desugar_conditional_defs for
+   refuse_conv_hook_sites */
+static const char *const conv_hooks[] = { "to_a", "to_ary", "to_str", "to_hash", "to_proc", NULL };
+static char (*chk_pairs)[2][32];
+static int chk_n, chk_cap;
+static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, int n) {
+  chk_n = 0;
+  for (int i = 0; i < n; i++) {
+    if (v[i].def < 0 || v[i].cls < 0 || v[i].cm) continue;
+    const char *dn = nt_str(nt, v[i].def, "name"), *cn = class_def_key(c, v[i].cls);
+    int hook = 0;
+    for (int h = 0; dn && conv_hooks[h] && !hook; h++) hook = sp_streq(dn, conv_hooks[h]);
+    NodeKind k = nt_kind(nt, v[i].cls);
+    if (!hook || !cn || strlen(cn) >= 32 || (k == NK_ClassNode && nt_ref(nt, v[i].cls, "superclass") >= 0) ||
+        !nt_is_class_or_mod_kind(k) || (!cdef_builtin_class(c, v[i].cls) && !is_object_base_name(cn) && !sp_streq(cn, "Kernel")))
+      continue;
+    SP_VEC_ENSURE(chk_pairs, chk_cap, chk_n + 1, 8);
+    snprintf(chk_pairs[chk_n][0], 32, "%s", cn);
+    snprintf(chk_pairs[chk_n][1], 32, "%s", dn);
+    chk_n++;
+  }
+}
+/* The class whose reopening defines `hook` for a value of builtin class
+   `cls`: cls itself, else Object, Kernel or BasicObject; NULL for none */
+static const char *conv_hook_owner(const char *cls, const char *hook) {
+  static const char *const base[] = { "Object", "Kernel", "BasicObject", NULL };
+  for (int i = 0; i < chk_n; i++) if (sp_streq(chk_pairs[i][0], cls) && sp_streq(chk_pairs[i][1], hook)) return chk_pairs[i][0];
+  for (int b = 0; base[b]; b++)
+    for (int i = 0; i < chk_n; i++) if (sp_streq(chk_pairs[i][0], base[b]) && sp_streq(chk_pairs[i][1], hook)) return base[b];
+  return NULL;
+}
+/* The builtin class a value of static kind t is, for the conversion hooks
+   (NilClass, TrueClass and FalseClass included), or NULL */
+static const char *chk_class_of(TyKind t) {
+  if (t == TY_NIL) return "NilClass";
+  if (t == TY_BOOL) return "TrueClass";
+  return ty_is_object(t) ? NULL : builtin_class_of_type(t);
+}
+/* Does the conversion at a site answer through a hook a reopening defines
+   (as CRuby's does) for a value of class cls, so the site needs no refusal?
+   The pairs below are those it does: Array's own splat, destructuring and
+   &, a Hash's splat and **, nil's splat and **, an Integer's, a Float's or
+   a String's &, a String's destructuring and String conversion. */
+static int chk_site_answers(const char *cls, const char *hook, const char *owner) {
+  static const char *const ok[][2] = {
+    { "Array", "to_a" }, { "Array", "to_ary" }, { "Array", "to_proc" }, { "Float", "to_proc" },
+    { "Hash", "to_a" }, { "Hash", "to_hash" }, { "Integer", "to_proc" }, { "NilClass", "to_a" },
+    { "NilClass", "to_hash" }, { "String", "to_proc" }, { "String", "to_str" }, { "String", "to_ary" } };
+  if (!sp_streq(owner, cls)) return 0;
+  for (size_t i = 0; i < sizeof ok / sizeof ok[0]; i++)
+    if (sp_streq(ok[i][0], cls) && sp_streq(ok[i][1], hook)) return 1;
+  return 0;
+}
+void refuse_conv_hook_at(Compiler *c, int site, int val, const char *hook) {
+  TyKind t = comp_ntype(c, val);
+  const char *cls = chk_class_of(t);
+  char msg[512];
+  /* a value of a kind only the run time knows (boxed): where a reopening
+     redefines the hook for a class whose typed values it misses, the boxed
+     one is missed too */
+  if (t == TY_POLY) {
+    for (int i = 0; i < chk_n; i++) {
+      /* (a pair a typed value converts through right does so boxed too) */
+      if (!sp_streq(chk_pairs[i][1], hook) || chk_site_answers(chk_pairs[i][0], hook, chk_pairs[i][0])) continue;
+      snprintf(msg, sizeof msg, "an implicit conversion through %s of a value whose class only the run time knows, "
+               "where the program redefines %s#%s, is not supported: the conversion would not call it; call %s "
+               "explicitly here (see docs/limitations.md)", hook, chk_pairs[i][0], hook, hook);
+      unsupported_feature_collect(c, site, msg);
+      return;
+    }
+    return;
+  }
+  /* an object of a class of the program: Object's hook, unless the class's
+     chain has one of its own; a program class's object takes Object's
+     to_proc through `&` */
+  if (ty_is_object(t)) {
+    int k = ty_object_class(t);
+    cls = k >= 0 && k < c->nclasses ? class_ruby_name(c, k) : NULL;
+    for (int q = k, d = 0; cls && q >= 0 && q < c->nclasses && d < c->nclasses; q = c->classes[q].parent, d++) {
+      const char *qn = class_ruby_name(c, q);
+      if (qn && is_object_base_name(qn)) break;
+      if (comp_name_responder(c, q, hook, CT_OWN) >= 0) return;
+    }
+    if (cls && !is_object_base_name(cls) && sp_streq(hook, "to_proc")) return;
+  }
+  const char *owner = cls ? conv_hook_owner(cls, hook) : NULL;
+  if (!owner || chk_site_answers(cls, hook, owner)) return;
+  snprintf(msg, sizeof msg, "an implicit conversion of a value of class %s through %s#%s, which the program redefines, is not supported: "
+           "the conversion would not call it; call %s explicitly here (see docs/limitations.md)", cls, owner, hook, hook);
+  unsupported_feature_collect(c, site, msg);
+}
+/* Is block-parameter or target list `id` (a ParametersNode's requireds or a
+   MultiTargetNode's lefts) one a single yielded value of a hooked class
+   would destructure: two or more targets, the first of a builtin class, the
+   second left nil (nothing else filled it)? Its first target is the value. */
+static int chk_destructure_first(Compiler *c, const int *tv, int tn) {
+  if (tn < 2 || comp_ntype(c, tv[1]) != TY_NIL) return -1;
+  return chk_class_of(comp_ntype(c, tv[0])) ? tv[0] : -1;
+}
+/* At an implicit-conversion site whose value is statically of a builtin
+   class whose conversion hook the program redefines in a reopening, where
+   the conversion would answer as if the hook were not there: a splat
+   (to_a), a multiple assignment's or a block's destructuring (to_ary), a
+   `&` (to_proc) or a `**` (to_hash). Refused at compile time. Defining the
+   hook, calling it, respond_to? and the conversions that do call it stay. */
+void refuse_conv_hook_sites(Compiler *c) {
+  if (!chk_n) return;
+  const NodeTable *nt = c->nt;
+  int cnt = 0;
+  const int *ids = nt_nodes_of_kind(nt, NK_SplatNode, &cnt);
+  for (int i = 0; i < cnt; i++) {
+    int e = nt_ref(nt, ids[i], "expression");
+    if (e >= 0) refuse_conv_hook_at(c, ids[i], e, "to_a");
+  }
+  ids = nt_nodes_of_kind(nt, NK_BlockArgumentNode, &cnt);
+  for (int i = 0; i < cnt; i++) {
+    int e = nt_ref(nt, ids[i], "expression");
+    if (e >= 0) refuse_conv_hook_at(c, ids[i], e, "to_proc");
+  }
+  ids = nt_nodes_of_kind(nt, NK_AssocSplatNode, &cnt);
+  for (int i = 0; i < cnt; i++) {
+    int e = nt_ref(nt, ids[i], "value");
+    if (e >= 0) refuse_conv_hook_at(c, ids[i], e, "to_hash");
+  }
+  ids = nt_nodes_of_kind(nt, NK_MultiWriteNode, &cnt);
+  for (int i = 0; i < cnt; i++) {
+    int e = nt_ref(nt, ids[i], "value");
+    if (e >= 0 && nt_kind(nt, e) != NK_ArrayNode) refuse_conv_hook_at(c, ids[i], e, "to_ary");
+  }
+  ids = nt_nodes_of_kind(nt, NK_ParametersNode, &cnt);
+  for (int i = 0; i < cnt; i++) {
+    int rn = 0; const int *rv = nt_arr(nt, ids[i], "requireds", &rn);
+    int f = chk_destructure_first(c, rv, rn);
+    if (f >= 0) refuse_conv_hook_at(c, ids[i], f, "to_ary");
+  }
+  ids = nt_nodes_of_kind(nt, NK_MultiTargetNode, &cnt);
+  for (int i = 0; i < cnt; i++) {
+    int ln = 0; const int *lv = nt_arr(nt, ids[i], "lefts", &ln);
+    int f = chk_destructure_first(c, lv, ln);
+    if (f >= 0) refuse_conv_hook_at(c, ids[i], f, "to_ary");
+  }
+}
 int desugar_conditional_defs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   CondDef *v = NULL;
@@ -22633,6 +22777,7 @@ int desugar_conditional_defs(Compiler *c) {
     cdef_walk(c, nt, prog_root_stmts(c, r), (CondDef){ -1, -1, -1, -1, 0, 0, -1, "", "", 0, -1, -1, -1 }, &v, &n);
   cdef_opens_free();
   cdef_refuse_no_use(c, nt, v, n);
+  cdef_note_conv_hooks(c, nt, v, n);
   CondDef *g = sp_xmalloc(sizeof(CondDef) * (size_t)(n > 0 ? n : 1));
   int *gi = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
   for (int i = 0; i < n; i++) {

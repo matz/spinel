@@ -68,3 +68,37 @@ rescue
 end
 p((K.new.km rescue $!.class))
 p K.method_defined?(:km)
+
+# a def in a statement nested in the body past the raise, a begin or
+# parentheses, is skipped with it
+begin
+  raise "a" if [1].size > 1
+  class N
+    raise "b" if [1].size > 0
+    begin
+      def in_begin = :bad
+    end
+    (def in_parens = :bad)
+    begin
+      begin
+        def in_two = :bad
+      end
+    ensure
+      1
+    end
+  end
+rescue
+end
+p((N.new.in_begin rescue $!.class), (N.new.in_parens rescue $!.class), (N.new.in_two rescue $!.class))
+p N.method_defined?(:in_begin)
+
+begin
+  raise "a" if [1].size > 1
+  class W
+    begin
+      def whole = :ok
+    end
+  end
+rescue
+end
+p W.new.whole, W.method_defined?(:whole)

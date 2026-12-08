@@ -10084,9 +10084,10 @@ static int lr_version_may_lack(Compiler *c, const LrHist *h, const LrDef *v) {
   const LrStmt *st = lr_stmt_of(r, v->node);
   if (!st || st->region != 0) return 0;
   if (v->may == LR_MAY_IN || st->fmay || st->fpartial) return 1;
-  /* (one a raise ahead of it in its own list may skip, in a class body a rescued begin opens: elab_child does not
-     count it from the frame) */
-  if (nt_int(c->nt, st->node, "rescue_sure", 0) == PROG_RS_MAY + 1) return 1;
+  /* (one a raise ahead of it in its class body may skip, in a body a rescued begin opens: ahead in its own list or in
+     that of a statement around it there, a nested begin. elab_child does not count it from the frame) */
+  for (int x = (int)(st - r->st); x >= 0 && x != st->frame; x = r->st[x].up)
+    if (nt_int(c->nt, r->st[x].node, "rescue_sure", 0) == PROG_RS_MAY + 1) return 1;
   if (!h || h->a < 0) return 1;
   if (h->a >= c->nclasses || c->classes[h->a].core_slot >= 0 || c->classes[h->a].is_builtin_const) return 1;
   const LrClass *kc = lr_class(r, h->a);

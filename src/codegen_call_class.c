@@ -11,6 +11,7 @@
 #include "method_table_check.h"
 #include "codegen_call_arms.h"
 #include "value_pos.h"
+#include "value_origin.h"
 #include "analyze_internal.h"   /* anh_* */
 
 /* The class value of builtin class `name`, as the compiler writes it: the
@@ -8248,7 +8249,7 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
    run picks (`send(visibility, name)`), `alias_method(new, old)` with
    names that are values, and `singleton_class.define_method(name) {...}`
    with a name that is one. */
-static int dedit_vis_values(Compiler *c, int v, int depth);
+static int dedit_vis_values(Compiler *c, int v);
 /* Is node v an Array literal whose elements are each a Symbol or String literal (the names a visibility word
    takes as one Array, known where the code is written)? */
 static int dedit_lit_names(const NodeTable *nt, int v) {
@@ -8298,7 +8299,7 @@ int dedit_edit_call(Compiler *c, int id) {
   if (!s || !s->is_cmethod || s->class_id < 0) return 0;
   if (send) {
     NodeKind k = nt_kind(nt, av[0]);
-    if (k == NK_SymbolNode || k == NK_StringNode || !dedit_vis_values(c, av[0], 0)) return 0;
+    if (k == NK_SymbolNode || k == NK_StringNode || !dedit_vis_values(c, av[0])) return 0;
   }
   /* a name no literal of the program spells (an interpolation, a method's
      result): which methods it may take away is not known at compile time,
@@ -8326,61 +8327,94 @@ int dedit_sdef_receiver(Compiler *c, int id) {
    write of which in its scope gives them (not a parameter), or the answer
    of the method the call plan binds a call to, whose body's values and
    returns give them. */
-typedef struct { Compiler *c; int depth, ok; } DeditVisWalk;
-static int dedit_vis_one(Compiler *c, int n, int depth);
-static int dedit_vis_leaf(const VpLeaf *leaf, void *ud) {
-  DeditVisWalk *w = ud;
-  if (leaf->kind != VPK_EXPR || !dedit_vis_one(w->c, leaf->node, w->depth)) { w->ok = 0; return 1; }
-  return 0;
+static int dedit_vis_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
+  (void)w; (void)leaf; (void)depth; (void)ud;
+  return 0; /* VPK_NIL / VPK_GAVE_UP -> not a visibility name */
 }
-static int dedit_vis_values(Compiler *c, int v, int depth) {
-  if (v < 0 || depth > 6) return 0;
-  DeditVisWalk w = { c, depth, 1 };
-  for_each_value_position(c->nt, v, VPS_ALL | VP_WRITES | VP_FOLLOW_RETURN, dedit_vis_leaf, &w);
-  return w.ok;
-}
-static int dedit_vis_one(Compiler *c, int n, int depth) {
+
+static VoAction dedit_vis_node(VoWalk *w, int n, int depth, void *ud) {
+  Compiler *c = ud;
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, n);
   if (k == NK_SymbolNode || k == NK_StringNode) {
     const char *v = nt_str(nt, n, k == NK_SymbolNode ? "value" : "content");
-    return visibility_of_name(v) > BVIS_MODULE_FUNCTION;
+    return visibility_of_name(v) > BVIS_MODULE_FUNCTION ? VO_STOP_1 : VO_STOP_0;
   }
   if (k == NK_LocalVariableReadNode) {
     const char *vn = nt_str(nt, n, "name");
-    int scope = c->nscope[n], nw = 0;
-    if (!vn || scope < 0) return 0;
-    /* (a parameter of the method or of a block holds what its caller hands it) */
-    for (int id = 0; id < nt->count; id++) {
-      if (c->nscope[id] != scope || id == n) continue;
+    int scope = (n >= 0 && n < c->node_cap && c->nscope) ? c->nscope[n] : -1;
+    if (!vn || scope < 0 || scope >= c->nscopes) return VO_STOP_0;
+    const Scope *sc = &c->scopes[scope];
+    for (int i = 0; i < sc->nparams; i++)
+      if (sc->pnames[i] && sp_streq(sc->pnames[i], vn)) return VO_STOP_0;
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(scope, vn), depth, &fr);
+    if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;
+    int nw = 0, ok = 1;
+    /* Scan nodes of the scope directly so copied scopes not in c->lvws stay covered,
+       and check c->nscope directly without touching IMEMO_DEP_SCOPE for unrelated scopes. */
+    int lim = nt->count < c->node_cap ? nt->count : c->node_cap;
+    for (int id = 0; id < lim && ok; id++) {
+      if (id == n || c->nscope[id] != scope) continue;
       NodeKind wk = nt_kind(nt, id);
       if (wk == NK_LocalVariableReadNode) continue;
       const char *wn = nt_str(nt, id, "name");
       if (!wn || !sp_streq(wn, vn)) continue;
-      if (nt_is_param_kind(wk)) return 0;
+      if (nt_is_param_kind(wk)) { ok = 0; break; }
       if (!comp_is_local_write(wk)) continue;
-      if (wk != NK_LocalVariableWriteNode || !dedit_vis_values(c, nt_ref(nt, id, "value"), depth + 1)) return 0;
+      if (wk != NK_LocalVariableWriteNode) { ok = 0; break; }
+      int val = nt_ref(nt, id, "value");
+      if (val < 0 || !vo_walk_node(w, val, depth + 1)) { ok = 0; break; }
       nw++;
     }
-    const Scope *sc = comp_scope_of(c, n);
-    for (int i = 0; sc && i < sc->nparams; i++) if (sc->pnames[i] && sp_streq(sc->pnames[i], vn)) return 0;
-    return nw > 0;
+    return vo_pred_leave(vo_walk_memo(w), &fr, ok && nw > 0) ? VO_STOP_1 : VO_STOP_0;
   }
   if (k == NK_CallNode) {
     int r = nt_ref(nt, n, "receiver");
-    if ((r >= 0 && nt_kind(nt, r) != NK_SelfNode) || nt_ref(nt, n, "block") >= 0) return 0;
+    if ((r >= 0 && nt_kind(nt, r) != NK_SelfNode) || nt_ref(nt, n, "block") >= 0) return VO_STOP_0;
     const CallPlan p = cplan_user(c, n);
-    if (p.mi < 0 || p.mi >= c->nscopes || c->scopes[p.mi].body < 0) return 0;
-    if (!dedit_vis_values(c, c->scopes[p.mi].body, depth + 1)) return 0;
+    if (p.mi < 0 || p.mi >= c->nscopes || c->scopes[p.mi].body < 0) return VO_STOP_0;
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_method(p.mi), depth, &fr);
+    if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;
+    int ok = vo_walk_node(w, c->scopes[p.mi].body, depth + 1);
     /* (and every return of the method, a block's too) */
-    NT_FOREACH_KIND(nt, NK_ReturnNode, rn) {
-      if (c->nscope[rn] != p.mi) continue;
-      int ra; const int *rv = nt_call_args(nt, rn, &ra);
-      if (ra != 1 || !rv || !dedit_vis_values(c, rv[0], depth + 1)) return 0;
+    if (ok) {
+      NT_FOREACH_KIND(nt, NK_ReturnNode, rn) {
+        if (!c->nscope || rn >= c->node_cap || c->nscope[rn] != p.mi) continue;
+        int ra; const int *rv = nt_call_args(nt, rn, &ra);
+        if (ra != 1 || !rv || rv[0] < 0 || !vo_walk_node(w, rv[0], depth + 1)) { ok = 0; break; }
+      }
     }
-    return 1;
+    return vo_pred_leave(vo_walk_memo(w), &fr, ok) ? VO_STOP_1 : VO_STOP_0;
   }
-  return 0;
+  if (k == NK_LocalVariableWriteNode || k == NK_InstanceVariableWriteNode ||
+      k == NK_GlobalVariableWriteNode || k == NK_ClassVariableWriteNode ||
+      k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode || k == NK_MultiWriteNode) {
+    int val = nt_ref(nt, n, "value");
+    return (val >= 0 && vo_walk_node(w, val, depth + 1)) ? VO_STOP_1 : VO_STOP_0;
+  }
+  if (k == NK_ReturnNode ||
+      k == NK_ParenthesesNode || k == NK_StatementsNode || k == NK_ElseNode ||
+      k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_CaseMatchNode ||
+      k == NK_BeginNode || k == NK_RescueModifierNode || k == NK_AndNode || k == NK_OrNode)
+    return VO_CONT;
+  return VO_STOP_0;
+}
+
+static int dedit_vis_values(Compiler *c, int v) {
+  if (v < 0 || v >= c->nt->count) return 0;
+  VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_VP_FOLLOW_RETURN,
+    .max_depth = 14,
+    .is_pred = 1,
+    .absorb = 0,
+    .capped_val = 0,
+    .cycle_val = 0,
+    .on_node = dedit_vis_node,
+    .on_vp_special = dedit_vis_vp_special
+  };
+  return vo_walk_run(c, &cfg, v, c);
 }
 /* See analyze_internal.h. */
 int dedit_vis_any(Compiler *c) {

@@ -4,11 +4,15 @@
 # `__sp_backtrace_locations(e)`. The Locations are made of the frames
 # Exception#backtrace answers, when it is read: a release build's is the
 # raise point's frame alone. nil for an exception never raised and for one
-# #set_backtrace gave its Strings, as CRuby's.
+# #set_backtrace gave its Strings, as CRuby's. The first call's Array is
+# kept on the exception, and the next call answers it again.
 class Thread
   module Backtrace
     # 1 when e's backtrace is the frames of a raise (lib/sp_poly_cold.c)
     native_func :__from_raise, [:any], :int, "sp_exc_bt_from_raise"
+    # the Array an earlier call made, which CRuby answers again, or nil
+    native_func :__locations, [:any], :any, "sp_exc_bt_locs_get"
+    native_func :__keep_locations, [:any, :any], :void, "sp_exc_bt_locs_set"
 
     class Location
 
@@ -65,7 +69,11 @@ end
 
 def __sp_backtrace_locations(e)
   return nil if Thread::Backtrace.__from_raise(e) == 0
+  kept = Thread::Backtrace.__locations(e)
+  return kept unless kept.nil?
   bt = e.backtrace
   return nil if bt.nil?
-  bt.map { |f| Thread::Backtrace::Location.new(f) }
+  locs = bt.map { |f| Thread::Backtrace::Location.new(f) }
+  Thread::Backtrace.__keep_locations(e, locs)
+  locs
 end

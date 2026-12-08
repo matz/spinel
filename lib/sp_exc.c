@@ -564,6 +564,7 @@ void sp_exc_gc_scan(void *p) {
   sp_mark_rbval(e->xname);
   sp_mark_rbval(e->xkey);
   sp_mark_rbval(e->xrecv);
+  if (e->has_bt_locs) sp_mark_rbval(e->bt_locs);
   /* backtrace storage: the base sp_Exception's `backtrace` field is
    * mirrored by every user exception subclass struct (codegen emits
    * it in the struct definition for ivar-bearing classes; nivars==0
@@ -596,6 +597,8 @@ sp_RbVal sp_Exception_set_backtrace(sp_Exception *e, sp_StrArray *bt) {
   /* (a nil one is nil, not the raise point's; Locations are answered again) */
   e->raise_site = bt && sp_exc_bt_arg_locations ? &sp_raise_site_none : NULL;
   sp_exc_bt_arg_locations = 0;
+  e->has_bt_locs = 0;   /* (the Locations are made again of the new one) */
+  e->bt_locs = sp_box_nil();
   return bt ? sp_box_obj(bt, SP_BUILTIN_STR_ARRAY) : sp_box_nil();
 }
 /* cls_name is rodata -- every caller passes a bare literal, and the scan below

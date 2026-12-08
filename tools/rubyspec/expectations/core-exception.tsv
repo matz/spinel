@@ -8,7 +8,7 @@ backtrace_locations_spec__001	PASS
 backtrace_locations_spec__002	PASS
 backtrace_locations_spec__003	PASS
 backtrace_locations_spec__004	HARNESS-SKEW
-backtrace_locations_spec__005	FAIL
+backtrace_locations_spec__005	PASS
 backtrace_spec__001	PASS
 backtrace_spec__002	PASS
 backtrace_spec__003	PASS

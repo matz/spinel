@@ -70,6 +70,11 @@ typedef struct sp_Exception_s {
                                  (sp_exc_bt_from_raise); NULL for one never
                                  rescued, or given its backtrace by
                                  #set_backtrace */
+  sp_RbVal bt_locs;           /* #backtrace_locations' Array, made on the first
+                                 call and answered again by the next, as CRuby
+                                 keeps it (packages/backtrace_locations);
+                                 valid when has_bt_locs */
+  sp_bool has_bt_locs;
 } sp_Exception;
 /* The message of a class method's super that finds no method
    (sp_raise_super_nomethod): CRuby builds its text from the receiving class

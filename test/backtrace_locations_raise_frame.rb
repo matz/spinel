@@ -52,3 +52,16 @@ p ArgumentError.new("never").backtrace_locations
 given = RuntimeError.new("given")
 given.set_backtrace(["x.rb:1:in 'y'"])
 p given.backtrace_locations
+
+# the Array is kept on the exception: a later call answers the same one
+begin
+  Gauge.new.read
+rescue => e
+  e.backtrace_locations.unshift "first"
+  p e.backtrace_locations[0]
+  p e.backtrace_locations.equal?(e.backtrace_locations)
+  old = e.backtrace_locations
+  e.set_backtrace(old.drop(1).first(1))
+  p e.backtrace_locations.map(&:lineno)
+  p e.backtrace_locations.equal?(old)
+end

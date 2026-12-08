@@ -6602,6 +6602,24 @@ sp_int sp_exc_bt_from_raise(sp_RbVal v) {
     return 1;
   return ((sp_Exception *)v.v.p)->raise_site != NULL;
 }
+/* ...and the Array of Locations its first call made (nil before it), which
+   the next answers again; sp_exc_bt_locs_set keeps it */
+sp_RbVal sp_exc_bt_locs_get(sp_RbVal v) {
+  if (!(v.tag == SP_TAG_OBJ && v.v.p &&
+        (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id))))
+    return sp_box_nil();
+  sp_Exception *e = (sp_Exception *)v.v.p;
+  return e->has_bt_locs ? e->bt_locs : sp_box_nil();
+}
+void sp_exc_bt_locs_set(sp_RbVal v, sp_RbVal locs) {
+  if (!(v.tag == SP_TAG_OBJ && v.v.p &&
+        (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id))))
+    return;
+  sp_Exception *e = (sp_Exception *)v.v.p;
+  sp_gc_wb((void *)e);
+  e->bt_locs = locs;
+  e->has_bt_locs = 1;
+}
 
 sp_RbVal sp_poly_exc_acc(sp_RbVal v, const char *which) {
   /* a user exception subclass boxes under its own class id; its object is

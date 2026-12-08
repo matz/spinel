@@ -1475,6 +1475,10 @@ typedef struct { int *cls, n, one; } IvarSlots;
 int ivar_src_slots(Compiler *c, int v, const char **ivn, IvarSlots *sl);
 int ivar_value_slots(Compiler *c, int v, const char **ivn, IvarSlots *sl);
 void ivar_slots_free(IvarSlots *sl);
+/* the ivars a zero-argument getter's tail and every `return` hand back
+   (`@x`, `@x ||= v`, `@x = v`), their count; 0 when an exit is anything
+   else (analyze_pass.c) */
+int getter_exit_ivars(Compiler *c, int mi, const char **names, int max);
 void cr_collect_calls(Compiler *c, const NodeTable *nt, int id, char ***out, int *n, int *cap, int instance_self);
 void cr_collect_program_end(Compiler *c, char ***out, int *n, int *cap);   /* the printer of an uncaught exception */
 int cr_ty_builtin_value(Compiler *c, TyKind t);

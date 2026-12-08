@@ -1719,16 +1719,20 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB)
 	$(SPINEL) test/dropped_nil_value_by_value.rb -c --no-line-map -o "$$tmp/dnv.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (dropped_nil_value_by_value: -c)"; ok=0; }; \
 	grep -qE '^static inline .*sp_D  sp_mk\(sp_int lv_n\);$$' "$$tmp/dnv.c" && grep -qE '^static inline .*sp_E \* sp_mke\(sp_int lv_n\);$$' "$$tmp/dnv.c" && \
 	grep -qE '^static inline .*sp_F \* sp_mkf\(sp_int lv_n\);$$' "$$tmp/dnv.c" || { echo "infer-test: FAIL (dropped_nil_value_by_value: a statement's thrown-away nil took a class off its by-value struct, or a used or parenthesized one did not)"; ok=0; }; \
-	for t in renarrow_site_floor_alias_holds renarrow_site_floor_store_holds renarrow_site_floor_poly_recv_holds; do \
+	for t in renarrow_site_floor_alias_holds renarrow_site_floor_store_holds renarrow_site_floor_poly_recv_holds renarrow_site_floor_getter_poly_recv_holds renarrow_site_floor_reader_combination_holds renarrow_site_floor_reader_permutation_holds renarrow_site_floor_reader_permutation_all_holds renarrow_site_floor_reader_repeated_combination_holds renarrow_site_floor_reader_repeated_permutation_holds; do \
 	$(SPINEL) test/$$t.rb -c --no-line-map -o "$$tmp/$$t.c" >/dev/null 2>&1 || { echo "infer-test: FAIL ($$t: -c)"; ok=0; }; \
 	[ "$$(awk '/^struct sp_(Ctx|Forest)_s \{/ { c = $$2 } c && /iv_(resid|buf);/ { print c, $$1; c = "" }' "$$tmp/$$t.c" | tr '\n' ' ')" = "sp_Ctx_s sp_PolyArray sp_Forest_s sp_PolyArray " ] || { echo "infer-test: FAIL ($$t: a site floor that holds for a reason of its own was reset, or what took the site's Array lost its kind)"; ok=0; }; \
 	done; \
-	for t in renarrow_site_floor_reader_local renarrow_site_floor_reader_local_iter; do \
+	for t in renarrow_site_floor_reader_local renarrow_site_floor_reader_local_iter renarrow_site_floor_getter_local renarrow_site_floor_reader_elems renarrow_site_floor_reader_blocks; do \
 	$(SPINEL) test/$$t.rb -c --no-line-map -o "$$tmp/$$t.c" >/dev/null 2>&1 || { echo "infer-test: FAIL ($$t: -c)"; ok=0; }; \
 	[ "$$(awk '/^struct sp_(Ctx|Forest)_s \{/ { c = $$2 } c && /iv_(resid|buf);/ { print c, $$1; c = "" }' "$$tmp/$$t.c" | tr '\n' ' ')" = "sp_Ctx_s sp_FloatArray sp_Forest_s sp_FloatArray " ] || { echo "infer-test: FAIL ($$t: a site floor whose Array a reader hands to a local kept the general Array)"; ok=0; }; \
 	done; \
 	$(SPINEL) test/renarrow_site_floor_empty_literal_writer.rb -c --no-line-map -o "$$tmp/rsfe.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (renarrow_site_floor_empty_literal_writer: -c)"; ok=0; }; \
 	[ "$$(awk '/^struct sp_(Ctx|Forest)_s \{/ { c = $$2 } /^\}/ { c = "" } c && /iv_(fit_r|resid|pr_buf);/ { print c, $$1 }' "$$tmp/rsfe.c" | tr '\n' ' ')" = "sp_Ctx_s sp_FloatArray sp_Ctx_s sp_FloatArray sp_Forest_s sp_FloatArray " ] || { echo "infer-test: FAIL (renarrow_site_floor_empty_literal_writer: an empty [] another writer stores into a slot the site's Array goes into kept the site floor general)"; ok=0; }; \
+	for t in renarrow_site_floor_getter_self renarrow_site_floor_getter_stmts; do \
+	$(SPINEL) test/$$t.rb -c --no-line-map -o "$$tmp/$$t.c" >/dev/null 2>&1 || { echo "infer-test: FAIL ($$t: -c)"; ok=0; }; \
+	awk '/^struct sp_Forest_s \{/,/^\}/' "$$tmp/$$t.c" | grep -q 'sp_FloatArray \* iv_buf;' || { echo "infer-test: FAIL ($$t: a site floor whose Array a getter of the object's own hands to a local kept the general Array)"; ok=0; }; \
+	done; \
 	for t in renarrow_param_elem_write renarrow_param_elem_write_ivar; do \
 	$(SPINEL) test/$$t.rb -c --no-line-map -o "$$tmp/$$t.c" >/dev/null 2>&1 || { echo "infer-test: FAIL ($$t: refused, an Array parameter a value boxed until the fixpoint settled made general)"; ok=0; }; \
 	grep -qE '^static inline sp_int sp_Tree_s_fill\(sp_Ctx \* lv_ctx, sp_FloatArray \* lv_hz, sp_int lv_n\);$$' "$$tmp/$$t.c" && \

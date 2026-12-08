@@ -19205,6 +19205,78 @@ static struct LrFinal *lr_final(LoadRecord *r, const char *name, int make) {
    calls, kept while the tree, the recorded statements and the histories
    stand. Asked per constant, a scan per name was quadratic in the
    program's constants. */
+/* Is class k one no object of which is a module: a class whose chain the record holds to its end, with neither
+   Module nor Class on it? */
+static int lr_class_not_module(Compiler *c, int k) {
+  if (k < 0 || k >= c->nclasses || comp_class_is_module(c, &c->classes[k]) || lr_chain_open(c, k)) return 0;
+  for (int a = k, d = 0; a >= 0 && a < c->nclasses && d < lr_chain_bound(c); a = lr_super(c, a), d++) {
+    const char *nm = c->classes[a].name;
+    if (!nm || sp_streq(nm, "Module") || sp_streq(nm, "Class") || comp_class_is_module(c, &c->classes[a])) return 0;
+  }
+  return 1;
+}
+/* ...is node v, a send's receiver, an object no module is, as the tree tells (a send of a name the record cannot
+   read reaches Module's remove_const and const_set only on a module): a literal, `X.new` of such a class X, or a
+   local every write of which in its def (or the top level) is one */
+static int lr_value_not_module(Compiler *c, const int *par, int v, int depth) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, v);
+  switch (k) {
+    case NK_IntegerNode: case NK_FloatNode: case NK_StringNode: case NK_InterpolatedStringNode: case NK_SymbolNode:
+    case NK_ArrayNode: case NK_HashNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_RangeNode:
+      return 1;
+    default: break;
+  }
+  if (k == NK_CallNode) {
+    int rv = nt_ref(nt, v, "receiver");
+    const char *nm = nt_str(nt, v, "name");
+    return nm && is_new_name(nm) && nt_ref(nt, v, "block") < 0 && rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode &&
+           lr_class_not_module(c, const_node_class_index(c, rv));
+  }
+  if (k != NK_LocalVariableReadNode || depth > 4) return 0;
+  const char *nm = nt_str(nt, v, "name");
+  int home = v;
+  while (home >= 0 && nt_kind(nt, home) != NK_DefNode) home = par[home];
+  int seen = 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !nm || !sp_streq(wn, nm)) continue;
+    int h = w;
+    while (h >= 0 && nt_kind(nt, h) != NK_DefNode) h = par[h];
+    if (h != home) continue;
+    int val = nt_ref(nt, w, "value");
+    if (val < 0 || !lr_value_not_module(c, par, val, depth + 1)) return 0;
+    seen = 1;
+  }
+  return seen;
+}
+/* ...is the receiver of send n such an object: one of those above, or self where self is no module -- main at the
+   top level, or in an instance method of a class (not a module's, nor a top-level def's, which any object may run)
+   that lr_class_not_module answers, with no block between that rebinds self (an eval or exec, a define_method) and
+   no `class << x` around. A class body's self, a class method's, and any other receiver keep the bar. */
+static int lr_send_recv_not_module(Compiler *c, const int *par, int n) {
+  const NodeTable *nt = c->nt;
+  int rv = nt_ref(nt, n, "receiver");
+  if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) return lr_value_not_module(c, par, rv, 0);
+  int def = -1;
+  for (int p = par[n]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (def < 0 && k == NK_BlockNode && par[p] >= 0 && nt_ref(nt, par[p], "block") == p) {
+      const char *bn = nt_str(nt, par[p], "name");
+      if (!bn || is_eval_exec_family(bn) || is_define_method_name(bn) || is_define_singleton_method_name(bn)) return 0;
+      continue;
+    }
+    if (k == NK_LambdaNode && def < 0) continue;
+    if (k == NK_DefNode) {
+      if (def >= 0 || nt_ref(nt, p, "receiver") >= 0) return 0;
+      def = p;
+      continue;
+    }
+    if (k == NK_SingletonClassNode || k == NK_ModuleNode) return 0;
+    if (k == NK_ClassNode) return def >= 0 && lr_class_not_module(c, elab_header_class(c, p, NULL, NULL));
+  }
+  return def < 0;   /* (main; a top-level def may run on any object) */
+}
 static void lr_final_index(Compiler *c) {
   LoadRecord *r = c->lrec;
   const NodeTable *nt = c->nt;
@@ -19251,7 +19323,8 @@ static void lr_final_index(Compiler *c) {
     int ac = 0, a = 0;
     const int *av = call_args(nt, n, &ac);
     const char *m = call_sent_name(nt, n, &a);
-    if (!m) { r->fin_calls = 1; continue; }
+    if (!m && !lr_send_recv_not_module(c, par, n)) { r->fin_calls = 1; continue; }
+    if (!m) continue;
     if (is_const_set_name(m) || is_autoload_name(m)) {
       const char *k = lr_call_const_name(nt, n, 1);
       if (k) {

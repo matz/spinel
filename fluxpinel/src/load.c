@@ -891,7 +891,7 @@ static void fx_autoload_ran(const char *path) {
     *q++ = *p;
   }
   *q = 0;
-  char *src = sp_sprintf("module RbConfig\n  def self.ruby = \"%s\"\nend\n", lit);
+  const char *src = sp_sprintf("module RbConfig\n  def self.ruby = \"%s\"\nend\n", lit);
   free(lit);
   FxSource *s;
   const char *err = fx_parse("(rbconfig)", "(rbconfig)", strdup(src), strlen(src), &s);

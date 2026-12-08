@@ -43186,7 +43186,8 @@ static const char *dum_builtin_const_name(const NodeTable *nt, const int *par, i
     int p = nt_ref(nt, cp, "parent");
     if (p >= 0) {
       NodeKind pk = nt_kind(nt, p);
-      int is_obj = (pk == NK_ConstantReadNode && (!par || elab_lexical_header(nt, par, site) < 0) &&
+      int is_obj = (pk == NK_ConstantReadNode &&
+                    (nt_int(nt, p, "root_anchored", 0) || !par || elab_lexical_header(nt, par, site) < 0) &&
                     sp_streq(nt_str(nt, p, "name"), "Object")) ||
                    (pk == NK_ConstantPathNode && nt_ref(nt, p, "parent") < 0 &&
                     sp_streq(nt_str(nt, p, "name"), "Object"));
@@ -43194,7 +43195,7 @@ static const char *dum_builtin_const_name(const NodeTable *nt, const int *par, i
     }
     nm = nt_str(nt, cp, "name");
   } else if (ck == NK_ConstantReadNode) {
-    if (par && elab_lexical_header(nt, par, site) >= 0) return NULL;
+    if (!nt_int(nt, cp, "root_anchored", 0) && par && elab_lexical_header(nt, par, site) >= 0) return NULL;
     nm = nt_str(nt, cp, "name");
   }
   return nm && (is_builtin_class_name(nm) || is_builtin_module_name(nm)) ? nm : NULL;
@@ -43219,12 +43220,13 @@ static int dum_recv_matches_builtin(const NodeTable *nt, const int *par, int sit
     if (pk == NK_ConstantPathNode && nt_ref(nt, p, "parent") < 0 && sp_streq(nt_str(nt, p, "name"), "Object"))
       return 1;
     if (pk == NK_ConstantReadNode && sp_streq(nt_str(nt, p, "name"), "Object"))
-      return (!par || elab_lexical_header(nt, par, site) < 0) ? 1 : 2;
+      return (nt_int(nt, p, "root_anchored", 0) || !par || elab_lexical_header(nt, par, site) < 0) ? 1 : 2;
     return 0;
   }
   if (rk == NK_ConstantReadNode) {
     const char *nm = nt_str(nt, recv, "name");
     if (!nm || !sp_streq(nm, target)) return 0;
+    if (nt_int(nt, recv, "root_anchored", 0)) return 1;
     int hdr = par ? elab_lexical_header(nt, par, site) : -1;
     if (hdr < 0) return 1;
     const char *hn = dum_top_builtin_name(nt, par, hdr);
@@ -43235,18 +43237,7 @@ static int dum_recv_matches_builtin(const NodeTable *nt, const int *par, int sit
 }
 
 static const char *dum_super_builtin_name(const NodeTable *nt, const int *par, int cls) {
-  int sc = nt_ref(nt, cls, "superclass");
-  if (sc < 0) return NULL;
-  NodeKind ck = nt_kind(nt, sc);
-  const char *nm = NULL;
-  if (ck == NK_ConstantPathNode) {
-    if (nt_ref(nt, sc, "parent") >= 0) return NULL;
-    nm = nt_str(nt, sc, "name");
-  } else if (ck == NK_ConstantReadNode) {
-    if (par && elab_lexical_header(nt, par, cls) >= 0) return NULL;
-    nm = nt_str(nt, sc, "name");
-  }
-  return nm && (is_builtin_class_name(nm) || is_builtin_module_name(nm)) ? nm : NULL;
+  return dum_builtin_const_name(nt, par, cls, nt_ref(nt, cls, "superclass"));
 }
 
 static int dum_is_cond_node(const NodeTable *nt, int id) {
@@ -43258,11 +43249,13 @@ static int dum_is_cond_node(const NodeTable *nt, int id) {
          k == NK_RescueModifierNode || k == NK_ElseNode || k == NK_WhenNode || k == NK_InNode;
 }
 
-/* Is `id` conditionally executed after accounting for guards already folded
-   to keep their arm (`gdec[g] == 1`)? Walks parents only while unwinding kept
-   guards; outside kept guards defers directly to `elab_point_may`/`partial`. */
+/* Is `id` conditionally or lazily executed after accounting for guards already
+   folded to keep their arm (`gdec[g] == 1`)? Checks `elab_point_of` (which
+   rejects both method bodies and LR_LATE lambdas/deferred blocks) as well as
+   `saw_cond`, `elab_point_may`, and `elab_point_partial`. */
 static int dum_node_may(Compiler *c, const NodeTable *nt, const int *par, const signed char *gdec, int n0, int id) {
-  if (!par || !gdec) return elab_point_may(c, id) || elab_point_partial(c, id);
+  if (!par || !gdec)
+    return elab_point_of(c, id).region < 0 || elab_point_may(c, id) || elab_point_partial(c, id);
   int cur = id, saw_cond = 0, via_kept = -1;
   while (cur >= 0 && cur < n0) {
     int p = par[cur];
@@ -43276,8 +43269,10 @@ static int dum_node_may(Compiler *c, const NodeTable *nt, const int *par, const 
     if (dum_is_cond_node(nt, p)) saw_cond = 1;
     cur = p;
   }
-  if (via_kept >= 0) return saw_cond || elab_point_may(c, via_kept) || elab_point_partial(c, via_kept);
-  return elab_point_may(c, id) || elab_point_partial(c, id);
+  if (via_kept >= 0)
+    return saw_cond || elab_point_of(c, via_kept).region < 0 ||
+           elab_point_may(c, via_kept) || elab_point_partial(c, via_kept);
+  return saw_cond || elab_point_of(c, id).region < 0 || elab_point_may(c, id) || elab_point_partial(c, id);
 }
 
 enum { DUM_DEF = 1, DUM_VIS = 2, DUM_UNDEF = 3, DUM_REMOVE = 4 };
@@ -43289,9 +43284,16 @@ typedef struct {
   int may;
 } DumEv;
 
+static int dum_node_file(const NodeTable *nt, int id) {
+  long long s = nt_int(nt, id, "node_src_file", -1);
+  if (s < 0) s = nt_int(nt, id, "node_file", 0);
+  return (int)s;
+}
+
 /* For each non-entry file f > 0 not yet in region 0 (e.g. a mid-body require
    before prog_settle_files runs), find its unique unconditional LoadNode if one
-   exists; -1 if required in multiple places, conditionally, or from a method. */
+   exists; -1 if required in multiple places, dynamically/via candidates,
+   conditionally, lazily (LR_BODY/LR_LATE), or along a cyclic require chain. */
 static int *dum_build_uniq_loads(Compiler *c, int *nfiles_out) {
   const NodeTable *nt = c->nt;
   int nf = nt_nroots(nt);
@@ -43299,15 +43301,51 @@ static int *dum_build_uniq_loads(Compiler *c, int *nfiles_out) {
   if (nf < 2) return NULL;
   int *u = sp_xmalloc(sizeof(int) * (size_t)nf);
   for (int f = 0; f < nf; f++) u[f] = -1;
+  NT_FOREACH_KIND(nt, NK_CallNode, call) {
+    if (require_is_computed(nt, call)) {
+      free(u);
+      return NULL;   /* computed require may load any file earlier */
+    }
+  }
   NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+    if (prog_load_open(nt, ld)) {
+      free(u);
+      return NULL;   /* open dynamic require may load any file earlier */
+    }
+    int nc = prog_load_ncand(nt, ld);
+    for (int k = 0; k < nc; k++) {
+      int cf = prog_load_cand(nt, ld, k);
+      if (cf > 0 && cf < nf) u[cf] = -2;
+    }
     int tf = (int)nt_int(nt, ld, "target_file", -1);
     if (tf <= 0 || tf >= nf) continue;
-    int ok = elab_point_from(c, ld).region >= 0 && !elab_in_method_body(c, ld) &&
+    int ok = elab_point_of(c, ld).region >= 0 &&
              !elab_point_may(c, ld) && !elab_point_partial(c, ld);
-    if (!ok || u[tf] != -1) u[tf] = -2;   /* ambiguous, conditional, or in a method */
+    if (!ok || u[tf] != -1) u[tf] = -2;   /* ambiguous, conditional, or deferred */
     else u[tf] = ld;
   }
   for (int f = 0; f < nf; f++) if (u[f] < 0) u[f] = -1;
+  /* Invalidate any file on or reaching a cycle in u[] so parent chains form a
+     strict forest and dum_order is antisymmetric and acyclic. */
+  unsigned char *state = sp_xcalloc((size_t)nf, 1); /* 0=new, 1=visiting, 2=ok, 3=cyc */
+  int *path = sp_xmalloc(sizeof(int) * (size_t)nf);
+  for (int f = 1; f < nf; f++) {
+    if (state[f] || u[f] < 0) continue;
+    int np = 0, cur = f, bad = 0;
+    while (cur > 0 && cur < nf && u[cur] >= 0) {
+      if (state[cur] == 1 || state[cur] == 3) { bad = 1; break; }
+      if (state[cur] == 2) break;
+      state[cur] = 1;
+      path[np++] = cur;
+      cur = dum_node_file(nt, u[cur]);
+    }
+    for (int k = 0; k < np; k++) {
+      state[path[k]] = bad ? 3 : 2;
+      if (bad) u[path[k]] = -1;
+    }
+  }
+  free(path);
+  free(state);
   return u;
 }
 
@@ -43328,11 +43366,11 @@ static int dum_load_chain(Compiler *c, const int *uniq_load, int nfiles, int nod
   int cur = node;
   int seen_f[32], nseen = 0;
   for (int step = 0; step < 32 && uniq_load && p.region > 0 && n < cap; step++) {
-    int f = (int)nt_int(nt, cur, "node_file", 0);
+    int f = dum_node_file(nt, cur);
     if (f <= 0 || f >= nfiles || uniq_load[f] < 0) break;
     int cyc = 0;
     for (int k = 0; k < nseen; k++) if (seen_f[k] == f) { cyc = 1; break; }
-    if (cyc) break;
+    if (cyc) return 1;   /* defensive: never climb across a cycle */
     seen_f[nseen++] = f;
     cur = uniq_load[f];
     p = elab_point_from(c, cur);
@@ -43365,17 +43403,35 @@ static int dum_order(Compiler *c, const int *uniq_load, int nfiles, int a, int b
   return PROG_UNKNOWN;
 }
 
+static void dum_sort_by_elab_key(Compiler *c, int *idx, int n, const int *node_of) {
+  long long *key = sp_xmalloc(sizeof(long long) * (size_t)n);
+  for (int i = 0; i < n; i++) key[i] = elab_sort_key(c, node_of[idx[i]]);
+  for (int i = 1; i < n; i++) {
+    int ci = idx[i], j = i - 1;
+    long long ck = key[i];
+    while (j >= 0 && key[j] > ck) {
+      idx[j + 1] = idx[j];
+      key[j + 1] = key[j];
+      j--;
+    }
+    idx[j + 1] = ci;
+    key[j + 1] = ck;
+  }
+  free(key);
+}
+
 static void dum_sort_by_order(Compiler *c, const int *uniq_load, int nfiles, int *idx, int n, const int *node_of) {
   if (n <= 1) return;
-  if (!uniq_load) { prog_sort(c, idx, n, node_of); return; }
-  /* Fast path: when all nodes live in the same placed region, dum_order is
-     a total order matching prog_sort. */
+  /* Fast path: when all nodes live in the same placed region (or no cross-file
+     unique load map exists), elab_sort_key matches elab_order exactly,
+     including BEGIN blocks and settled files. */
+  if (!uniq_load) { dum_sort_by_elab_key(c, idx, n, node_of); return; }
   int r0 = elab_point_from(c, node_of[idx[0]]).region;
   if (r0 >= 0) {
     int same_r = 1;
     for (int i = 1; i < n; i++)
       if (elab_point_from(c, node_of[idx[i]]).region != r0) { same_r = 0; break; }
-    if (same_r) { prog_sort(c, idx, n, node_of); return; }
+    if (same_r) { dum_sort_by_elab_key(c, idx, n, node_of); return; }
   }
   /* Topological sort over the strict partial order dum_order: use elab_sort_key
      only to choose among elements with no remaining proven predecessor. */
@@ -43468,8 +43524,59 @@ static int dum_arg_match_kind(const NodeTable *nt, int arg, const char *m) {
   return matched;
 }
 
-static int dum_arg_matches_name(const NodeTable *nt, int arg, const char *m) {
-  return dum_arg_match_kind(nt, arg, m) > 0;
+/* Visibility word (private/protected/public/module_function) with no receiver
+   or `self.` receiver. */
+static int dum_vis_word(const NodeTable *nt, int n) {
+  if (nt_kind(nt, n) != NK_CallNode || nt_ref(nt, n, "block") >= 0) return 0;
+  int recv = nt_ref(nt, n, "receiver");
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
+  const char *cn = nt_str(nt, n, "name");
+  int v = cn ? visibility_of_name(cn) : 0;
+  return v == BVIS_MODULE_FUNCTION ? BVIS_PRIVATE : v;
+}
+
+/* Does call `n` define `m` via attr_*, define_method, or alias_method?
+   Returns 1 for definite literal def (attr_*, define_method),
+   -1 if alias_method matches or any argument is non-literal, 0 otherwise. */
+static int dum_macro_def_kind(const NodeTable *nt, int n, const char *m) {
+  if (n < 0 || nt_kind(nt, n) != NK_CallNode) return 0;
+  const char *cn = nt_str(nt, n, "name");
+  if (!cn) return 0;
+  int an = 0; const int *av = nt_call_args(nt, n, &an);
+  if (is_alias_method_name(cn)) {
+    if (an < 1) return 0;
+    return dum_arg_match_kind(nt, av[0], m) != 0 ? -1 : 0;
+  }
+  if (is_define_method_name(cn)) {
+    if (an < 1) return 0;
+    int mk = dum_arg_match_kind(nt, av[0], m);
+    return mk < 0 ? -1 : mk;
+  }
+  if (!is_attr_name(cn)) return 0;
+  if (sp_streq(cn, "attr")) {
+    if (an < 1) return 0;
+    const char *v = vis_arg_name(nt, av[0]);
+    if (!v) return -1;
+    if (an == 1) return sp_streq(v, m) ? 1 : 0;
+    if (an == 2) {
+      NodeKind k2 = nt_kind(nt, av[1]);
+      if (k2 == NK_TrueNode || k2 == NK_FalseNode || k2 == NK_NilNode) {
+        size_t vl = strlen(v);
+        int w = k2 == NK_TrueNode;
+        return (sp_streq(v, m) || (w && !strncmp(v, m, vl) && sp_streq(m + vl, "="))) ? 1 : 0;
+      }
+    }
+    return -1;   /* runtime writability flag or multi-name Ruby 3 `attr :a, :b` */
+  }
+  int w = is_attr_writer_family(cn), r = !sp_streq(cn, "attr_writer");
+  int hit = 0;
+  for (int a = 0; a < an; a++) {
+    const char *v = vis_arg_name(nt, av[a]);
+    if (!v) return -1;
+    size_t vl = strlen(v);
+    if ((r && sp_streq(v, m)) || (w && !strncmp(v, m, vl) && sp_streq(m + vl, "="))) hit = 1;
+  }
+  return hit;
 }
 
 static void dum_vis_collect(const NodeTable *nt, int n, DumCollect *dc) {
@@ -43485,6 +43592,24 @@ static void dum_vis_collect(const NodeTable *nt, int n, DumCollect *dc) {
     return;
   }
   if (nt_is_module_body_kind(k)) return;
+  /* Lambdas and deferred blocks (LR_LATE) do not run eagerly during class
+     body evaluation: isolate section visibility and mark inner events `may`. */
+  if (k == NK_LambdaNode || (k == NK_BlockNode && elab_point_of(dc->c, n).region < 0)) {
+    int sv_sect = dc->sect, sv_smay = dc->sect_may, sv_bmay = dc->body_may;
+    dc->body_may = 1;
+    const SpNode *nd = &nt->nodes[n];
+    for (int j = 0, _nr = nt_num_refs(nt, n); j < _nr; j++) dum_vis_collect(nt, nt_ref_at(nt, n, j), dc);
+    for (int j = 0; j < nd->na; j++)
+      for (int q = 0; q < nd->a[j].n; q++) dum_vis_collect(nt, nd->a[j].ids[q], dc);
+    dc->sect = sv_sect; dc->sect_may = sv_smay; dc->body_may = sv_bmay;
+    return;
+  }
+  if (k == NK_AliasMethodNode) {
+    if (dum_arg_match_kind(nt, nt_ref(nt, n, "new_name"), dc->m) != 0 &&
+        (dc->unknown_order || dum_precedes(dc, n)))
+      dc->region_uncertain = 1;
+    return;
+  }
   if (k == NK_UndefNode) {
     int un = 0; const int *uv = nt_arr(nt, n, "names", &un);
     int match = 0;
@@ -43505,11 +43630,15 @@ static void dum_vis_collect(const NodeTable *nt, int n, DumCollect *dc) {
     dum_push_ev(dc, n, dc->sect_may ? 0 : dc->sect, DUM_DEF, may);
     return;
   }
-  if (k == NK_CallNode && nt_ref(nt, n, "block") < 0) {
+  if (k == NK_CallNode) {
     int recv = nt_ref(nt, n, "receiver");
     if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
       const char *cn = nt_str(nt, n, "name");
-      if (cn && (sp_streq(cn, "undef_method") || sp_streq(cn, "remove_method"))) {
+      if (cn && (sp_streq(cn, "include") || sp_streq(cn, "prepend"))) {
+        if (dc->unknown_order || dum_precedes(dc, n)) dc->region_uncertain = 1;
+        return;
+      }
+      if (cn && nt_ref(nt, n, "block") < 0 && (sp_streq(cn, "undef_method") || sp_streq(cn, "remove_method"))) {
         int an = 0; const int *av = nt_call_args(nt, n, &an);
         int match = 0;
         for (int q = 0; q < an; q++) {
@@ -43524,13 +43653,23 @@ static void dum_vis_collect(const NodeTable *nt, int n, DumCollect *dc) {
         }
         return;
       }
+      int dk = dum_macro_def_kind(nt, n, dc->m);
+      if (dk < 0) {
+        if (dc->unknown_order || dum_precedes(dc, n)) dc->region_uncertain = 1;
+        return;
+      }
+      if (dk > 0) {
+        int may = dc->body_may || dum_node_may(dc->c, nt, dc->par, dc->gdec, dc->n0, n);
+        dum_push_ev(dc, n, dc->sect_may ? 0 : dc->sect, DUM_DEF, may);
+        return;
+      }
     }
   }
   if (k == NK_UnlessNode && dc->gdec && n < dc->n0 && dc->gdec[n] == 1) {
     dum_vis_collect(nt, nt_ref(nt, n, "statements"), dc);
     return;
   }
-  int vis = body_vis_word(nt, n);
+  int vis = dum_vis_word(nt, n);
   if (vis) {
     int an = 0; const int *av = nt_call_args(nt, n, &an);
     int wmay = dc->body_may || dum_node_may(dc->c, nt, dc->par, dc->gdec, dc->n0, n);
@@ -43548,8 +43687,29 @@ static void dum_vis_collect(const NodeTable *nt, int n, DumCollect *dc) {
           dum_push_ev(dc, av[q], vis, DUM_DEF, wmay);
         continue;
       }
-      if (dum_arg_matches_name(nt, av[q], dc->m))
+      if (nt_kind(nt, av[q]) == NK_CallNode) {
+        int dr = nt_ref(nt, av[q], "receiver");
+        if (dr < 0 || nt_kind(nt, dr) == NK_SelfNode) {
+          int dk = dum_macro_def_kind(nt, av[q], dc->m);
+          if (dk < 0) {
+            if (dc->unknown_order || dum_precedes(dc, n)) dc->region_uncertain = 1;
+            continue;
+          }
+          if (dk > 0) {
+            dum_push_ev(dc, av[q], vis, DUM_DEF, wmay);
+            continue;
+          }
+          const char *acn = nt_str(nt, av[q], "name");
+          if (acn && (is_attr_name(acn) || is_define_method_name(acn) || is_alias_method_name(acn)))
+            continue;
+        }
+      }
+      int mk = dum_arg_match_kind(nt, av[q], dc->m);
+      if (mk < 0) {
+        if (dc->unknown_order || dum_precedes(dc, n)) dc->region_uncertain = 1;
+      } else if (mk > 0) {
         dum_push_ev(dc, n, vis, DUM_VIS, wmay);
+      }
     }
     return;
   }
@@ -43566,6 +43726,11 @@ enum {
   DUM_OWN_UNDEF = 2
 };
 
+static int dum_vis_matches(int pub, int vis) {
+  if (pub == 2) return 1;
+  return pub ? (vis == BVIS_PUBLIC) : (vis != BVIS_PRIVATE);
+}
+
 /* Replay all source edits targeting builtin `target` for method `m` before
    `before`. Returns DUM_OWN_DEF (with *vis_out), DUM_OWN_UNDEF, DUM_OWN_NONE
    (with *vis_override_out if a visibility word targeted an inherited/core def),
@@ -43581,31 +43746,44 @@ static int dum_replay_own(Compiler *c, const char *target, const char *m,
   const char *super = NULL;
   for (int n = 0; n < nt->count; n++) {
     NodeKind k = nt_kind(nt, n);
-    if (k == NK_CallNode && nt_ref(nt, n, "block") < 0) {
+    if (k == NK_CallNode) {
       int recv = nt_ref(nt, n, "receiver");
       const char *cn = recv >= 0 && nt_kind(nt, recv) != NK_SelfNode ? nt_str(nt, n, "name") : NULL;
-      if (cn && (sp_streq(cn, "undef_method") || sp_streq(cn, "remove_method"))) {
-        int tgt = dum_recv_matches_builtin(nt, par, n, recv, target);
-        if (tgt > 0) {
-          int an = 0; const int *av = nt_call_args(nt, n, &an);
-          int match = 0;
-          for (int q = 0; q < an; q++) {
-            int mk = dum_arg_match_kind(nt, av[q], m);
-            if (mk != 0) { match = mk; if (mk < 0) break; }
-          }
-          if (match != 0) {
-            if (elab_in_method_body(c, n) || tgt == 2 || match < 0 ||
-                !placed || elab_point_from(c, n).region < 0) {
-              dc.region_uncertain = 1;
+      if (cn) {
+        int is_ur = nt_ref(nt, n, "block") < 0 && (sp_streq(cn, "undef_method") || sp_streq(cn, "remove_method"));
+        int ev_vis = nt_ref(nt, n, "block") < 0 ? visibility_of_name(cn) : 0;
+        if (ev_vis == BVIS_MODULE_FUNCTION) ev_vis = BVIS_PRIVATE;
+        int is_mix = sp_streq(cn, "include") || sp_streq(cn, "prepend");
+        int is_mac = is_attr_name(cn) || is_define_method_name(cn) || is_alias_method_name(cn);
+        if (is_ur || ev_vis || is_mix || is_mac) {
+          int tgt = dum_recv_matches_builtin(nt, par, n, recv, target);
+          if (tgt > 0) {
+            int match = 0;
+            if (is_mix) {
+              match = -1;   /* mixin may define or hide `m` */
+            } else if (is_mac) {
+              match = dum_macro_def_kind(nt, n, m) != 0 ? -1 : 0;
             } else {
-              int ord = dum_order(c, uniq_load, nfiles, n, before);
-              if (ord == PROG_BEFORE) {
-                int rmay = dum_node_may(c, nt, par, gdec, n0, n);
-                dc.unknown_order = 0;
-                dc.same_body = 0;
-                dum_push_ev(&dc, n, 0, sp_streq(cn, "undef_method") ? DUM_UNDEF : DUM_REMOVE, rmay);
-              } else if (ord != PROG_AFTER) {
+              int an = 0; const int *av = nt_call_args(nt, n, &an);
+              for (int q = 0; q < an; q++) {
+                int mk = dum_arg_match_kind(nt, av[q], m);
+                if (mk != 0) { match = mk; if (mk < 0) break; }
+              }
+            }
+            if (match != 0) {
+              if (elab_point_of(c, n).region < 0 || tgt == 2 || match < 0 || !placed) {
                 dc.region_uncertain = 1;
+              } else {
+                int ord = dum_order(c, uniq_load, nfiles, n, before);
+                if (ord == PROG_BEFORE) {
+                  int rmay = dum_node_may(c, nt, par, gdec, n0, n);
+                  int kind = ev_vis ? DUM_VIS : (sp_streq(cn, "undef_method") ? DUM_UNDEF : DUM_REMOVE);
+                  dc.unknown_order = 0;
+                  dc.same_body = 0;
+                  dum_push_ev(&dc, n, ev_vis, kind, rmay);
+                } else if (ord != PROG_AFTER) {
+                  dc.region_uncertain = 1;
+                }
               }
             }
           }
@@ -43620,7 +43798,7 @@ static int dum_replay_own(Compiler *c, const char *target, const char *m,
     int same = n == encl_cls || (bd >= 0 && nt_subtree_contains(nt, bd, before));
     int unk_ord = 0;
     if (!same) {
-      if (!placed || elab_point_from(c, n).region < 0) {
+      if (!placed || elab_point_of(c, n).region < 0) {
         unk_ord = 1;
       } else {
         int ord = dum_order(c, uniq_load, nfiles, n, before);
@@ -43663,13 +43841,13 @@ static int dum_replay_own(Compiler *c, const char *target, const char *m,
         }
       } else if (e->kind == DUM_UNDEF) {
         if (e->may) {
-          uncertain = 1;
+          uncertain = 1; removed_uncertain = 1;
         } else {
           seen = 0; removed = 1; removed_uncertain = 0; vis_override = 0; uncertain = 0;
         }
       } else if (e->kind == DUM_REMOVE) {
         if (e->may) {
-          uncertain = 1;
+          uncertain = 1; removed_uncertain = 1;
         } else {
           seen = 0; vis_override = 0;
           removed_uncertain = 1;   /* remove_method may expose an inherited/builtin def */
@@ -43689,7 +43867,9 @@ static int dum_replay_own(Compiler *c, const char *target, const char *m,
 }
 
 /* Returns 1 if definitely defined before `before`, 0 if definitely not defined,
-   -1 if uncertain (conditional definition, visibility change, or cross-region order). */
+   -1 if uncertain (conditional definition, visibility change, or cross-region order).
+   `pub`: 0 = method_defined? (public/protected), 1 = public_method_defined?,
+   2 = any visibility (used internally when an unlisted child overrides visibility). */
 static int dum_defined_before(Compiler *c, const char *cls, const char *m, int pub,
                               int encl_cls, int before, const int *par,
                               const signed char *gdec, int n0,
@@ -43710,15 +43890,14 @@ static int dum_defined_before(Compiler *c, const char *cls, const char *m, int p
                                uniq_load, nfiles, &own_vis, &own_vo, NULL);
       if (own == DUM_OWN_UNCERTAIN) return -1;
       if (own == DUM_OWN_UNDEF) return vis_override ? -1 : 0;
-      if (own == DUM_OWN_DEF) {
-        int v = vis_override ? vis_override : own_vis;
-        return pub ? (v == BVIS_PUBLIC) : (v != BVIS_PRIVATE);
-      }
+      if (own == DUM_OWN_DEF)
+        return dum_vis_matches(pub, vis_override ? vis_override : own_vis);
       if (!vis_override && own_vo) vis_override = own_vo;
       if (core_method_undefined(cur, m)) return vis_override ? -1 : 0;
       int bv = core_method_vis(cur, m, 0, NULL);
       if (bv > 0) {
-        if (vis_override) return pub ? (vis_override == BVIS_PUBLIC) : (vis_override != BVIS_PRIVATE);
+        if (vis_override) return dum_vis_matches(pub, vis_override);
+        if (pub == 2) return 1;
         return pub ? ((bv & 1) != 0) : ((bv & 3) != 0);
       }
     }
@@ -43732,24 +43911,20 @@ static int dum_defined_before(Compiler *c, const char *cls, const char *m, int p
                            uniq_load, nfiles, &own_vis, &vis_override, &super);
   if (own == DUM_OWN_UNCERTAIN) return -1;
   if (own == DUM_OWN_UNDEF) return 0;
-  if (own == DUM_OWN_DEF) return pub ? (own_vis == BVIS_PUBLIC) : (own_vis != BVIS_PRIVATE);
+  if (own == DUM_OWN_DEF) return dum_vis_matches(pub, own_vis);
   if (super) {
-    int sr = dum_defined_before(c, super, m, vis_override ? 0 : pub, encl_cls, before, par, gdec, n0, uniq_load, nfiles, depth + 1);
+    int sr = dum_defined_before(c, super, m, vis_override ? 2 : pub, encl_cls, before, par, gdec, n0, uniq_load, nfiles, depth + 1);
     if (sr < 0) return -1;
-    if (sr > 0) return vis_override ? (pub ? (vis_override == BVIS_PUBLIC) : (vis_override != BVIS_PRIVATE)) : 1;
+    if (sr > 0) return vis_override ? dum_vis_matches(pub, vis_override) : 1;
   }
-  if (builtin_method_known(cls, m)) {
-    if (vis_override) return pub ? (vis_override == BVIS_PUBLIC) : (vis_override != BVIS_PRIVATE);
-    return 1;
-  }
+  if (builtin_method_known(cls, m))
+    return vis_override ? dum_vis_matches(pub, vis_override) : 1;
   if (is_builtin_class_name(cls)) {
-    int or_ = dum_defined_before(c, "Object", m, vis_override ? 0 : pub, encl_cls, before, par, gdec, n0, uniq_load, nfiles, depth + 1);
+    int or_ = dum_defined_before(c, "Object", m, vis_override ? 2 : pub, encl_cls, before, par, gdec, n0, uniq_load, nfiles, depth + 1);
     if (or_ < 0) return -1;
-    if (or_ > 0) return vis_override ? (pub ? (vis_override == BVIS_PUBLIC) : (vis_override != BVIS_PRIVATE)) : 1;
-    if (builtin_object_method_known(m)) {
-      if (vis_override) return pub ? (vis_override == BVIS_PUBLIC) : (vis_override != BVIS_PRIVATE);
-      return 1;
-    }
+    if (or_ > 0) return vis_override ? dum_vis_matches(pub, vis_override) : 1;
+    if (builtin_object_method_known(m))
+      return vis_override ? dum_vis_matches(pub, vis_override) : 1;
   }
   if (builtin_method_known(cls, NULL)) return 0;
   return -1;

@@ -222,3 +222,89 @@ class String
 end
 
 puts "b".between?("a", "c")
+
+# Root-anchored `class ::Array` inside a module (Array is never shadowed in this
+# program, so desugar_root_scoped_constants rewrites ::Array to ConstantReadNode).
+module ArrayPluginMd
+  class ::Array
+    def sp_cross_md_arr_plugin
+      "from_array_plugin"
+    end
+  end
+end
+
+class Array
+  unless method_defined?(:sp_cross_md_arr_plugin)
+    def sp_cross_md_arr_plugin
+      "wrong_array_fallback"
+    end
+  end
+end
+
+puts [1].sp_cross_md_arr_plugin
+
+# Deferred lambdas must not act as eager requires or mutate class visibility.
+_lazy_loader = -> { require_relative "builtin_method_defined_cross_file_lazy" }
+
+class String
+  _lazy_priv = -> { private }
+  def sp_cross_md_after_lambda
+    "pub_after_lambda"
+  end
+
+  unless method_defined?(:sp_cross_md_after_lambda)
+    def sp_cross_md_after_lambda
+      "wrong_after_lambda"
+    end
+  end
+
+  unless method_defined?(:sp_cross_md_lazy)
+    def sp_cross_md_lazy
+      "fallback_for_lazy"
+    end
+  end
+
+  # BEGIN runs before body statements, so the public def below wins over BEGIN's private def.
+  def sp_cross_md_begin
+    "pub_after_begin"
+  end
+
+  unless method_defined?(:sp_cross_md_begin)
+    def sp_cross_md_begin
+      "wrong_begin_fallback"
+    end
+  end
+
+  # self.private and attr_reader must be tracked.
+  attr_reader :sp_cross_md_attr
+  unless method_defined?(:sp_cross_md_attr)
+    def sp_cross_md_attr
+      "wrong_attr_fallback"
+    end
+  end
+
+  def sp_cross_md_self_priv
+    "before_self_priv"
+  end
+  self.private :sp_cross_md_self_priv
+
+  unless method_defined?(:sp_cross_md_self_priv)
+    def sp_cross_md_self_priv
+      "fallback_after_self_priv"
+    end
+  end
+end
+
+BEGIN {
+  class String
+    private def sp_cross_md_begin
+      "priv_from_begin"
+    end
+  end
+}
+
+puts "x".sp_cross_md_after_lambda
+puts "x".sp_cross_md_lazy
+puts "x".sp_cross_md_begin
+p "x".sp_cross_md_attr
+puts "x".sp_cross_md_self_priv

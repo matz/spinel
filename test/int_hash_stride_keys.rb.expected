@@ -1,0 +1,12 @@
+stride sum: 1999000
+stride key?: true
+stride miss: nil
+stride size after delete: 1000
+stride deleted: nil
+stride kept: 1
+stride reinsert: 99
+intstr lookup: "v499"
+intstr fetch: "v7"
+intstr miss: nil
+intstr deleted: nil
+intstr size: 499

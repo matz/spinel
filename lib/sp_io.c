@@ -131,10 +131,12 @@ static void sp_io_mark_static_stream(sp_File *f) {
   sp_mark_string(f->mode);
 }
 
+static sp_File *sp_io_console_handle(void);
 static void sp_io_mark_static_streams(void) {
   sp_io_mark_static_stream(sp_io_stdout());
   sp_io_mark_static_stream(sp_io_stderr());
   sp_io_mark_static_stream(sp_io_stdin());
+  sp_io_mark_static_stream(sp_io_console_handle());
 }
 
 /* ...called before a store into a handle that may be static (the lead byte
@@ -1772,6 +1774,26 @@ sp_File *sp_io_stdin(void) {
   static sp_StaticFile s = { SP_STATIC_FILE_LEAD, { NULL, SPL("<STDIN>"), SPL("r") } };
   if (!s.f.fp) s.f.fp = stdin;
   return &s.f;
+}
+
+/* IO.console (io/console): the controlling terminal, /dev/tty opened for
+   reading and writing on the first ask and kept for the program's life, as
+   CRuby keeps it; nil where the process has none (the open fails), and again
+   on a later ask once the handle is closed. A static handle, as the standard
+   streams are: no GC object, marked with them. */
+static sp_StaticFile sp_io_console_s = { SP_STATIC_FILE_LEAD, { NULL, SPL("/dev/tty"), SPL("r+") } };
+static sp_File *sp_io_console_handle(void) { return &sp_io_console_s.f; }
+sp_File *sp_io_console(void) {
+  sp_File *f = &sp_io_console_s.f;
+  if (f->fp && !f->closed) return f;
+  int fd = open("/dev/tty", O_RDWR | O_CLOEXEC);
+  if (fd < 0) return NULL;
+  FILE *fp = fdopen(fd, "r+");
+  if (!fp) { close(fd); return NULL; }
+  sp_File fresh = { fp, SPL("/dev/tty"), SPL("r+") };
+  *f = fresh;
+  f->sync_on = 1;
+  return f;
 }
 
 sp_bool sp_io_frozen(sp_File *f) { return f ? (sp_bool)f->frozen : TRUE; }

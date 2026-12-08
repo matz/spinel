@@ -10451,8 +10451,8 @@ static inline sp_bool sp_poly_frozen(sp_RbVal v) {
   return TRUE;
 }
 /* The instance variables of a builtin value (lib/sp_gc.c's map, which does
-   not keep the value alive): an Array, a Hash, a Random, a Proc or an
-   exception keeps them in a symbol table of its own, made on its first
+   not keep the value alive): an Array, a Hash, a Random, a Proc, a Thread, a
+   Fiber or an exception keeps them in a symbol table of its own, made on its first
    write, the table an Object.new instance keeps. A Class value is keyed by
    its class (a class lives as long as the program), for the ivars it holds
    besides the class-level slots the program declares (emit_poly_ivar_call
@@ -10469,7 +10469,8 @@ static const void *sp_bivar_key(sp_RbVal o) {
 #endif
   if (o.tag == SP_TAG_OBJ && o.v.p &&
       (sp_poly_is_array_kind(o.cls_id) || sp_poly_is_hash_kind(o.cls_id) || o.cls_id == SP_BUILTIN_RANDOM ||
-       o.cls_id == SP_BUILTIN_PROC || o.cls_id == SP_BUILTIN_EXCEPTION))
+       o.cls_id == SP_BUILTIN_PROC || o.cls_id == SP_BUILTIN_EXCEPTION || o.cls_id == SP_BUILTIN_THREAD ||
+       o.cls_id == SP_BUILTIN_FIBER))
     return o.v.p;
   /* a String's shared handle (its box since 44119ab30): the one identity
      the String has, which the share walk gives a String an instance

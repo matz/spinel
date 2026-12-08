@@ -308,3 +308,22 @@ puts "x".sp_cross_md_lazy
 puts "x".sp_cross_md_begin
 p "x".sp_cross_md_attr
 puts "x".sp_cross_md_self_priv
+
+# Reopening nested directly inside `class Object` reopens ::String.
+class Object
+  class String
+    def sp_cross_md_in_obj
+      "from_class_object"
+    end
+  end
+end
+
+class String
+  unless method_defined?(:sp_cross_md_in_obj)
+    def sp_cross_md_in_obj
+      "wrong_obj_fallback"
+    end
+  end
+end
+
+puts "x".sp_cross_md_in_obj

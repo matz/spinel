@@ -18628,12 +18628,16 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
   if (q && nd && (vis || !ct_versioned_string_reader(c, rcls, sg, name)) &&
       (!ver_builtin_chain(c, rcls, sg, name, ar, blk) || (!sg && is_initialize_name(name)) ||
        (sg && is_new_name(name) && rcls >= 0 && !comp_class_is_module(c, &c->classes[rcls])) ||
+       (sg && rcls >= 0 && nt_int(c->nt, vs[nd - 1].v->node, "bce_class_self", 0) &&
+        !cplan_class_builtin_has(c, rcls, name)) ||
        (!sg && vs[nd - 1].v->may && !builtin_object_method_known(name) && !builtin_instance_name_known(name)) ||
        (!sg && is_method_missing_method(name) && class_is_blank_slate(c, rcls))))
     kind = ver_named_kind(q, rcls, sg, name, dto, nd, vs[nd - 1].hist, vis ? vs[0].v->vis : -1, ar, blk, mm, 0);
   /* (on a reopened builtin's instance side, a method the builtin itself
      has: with no version run, the builtin's own, #11819) */
   else if (q && nd && ar >= 0 && ct_versioned_string_reader(c, rcls, sg, name)) kind = VK_BUILTIN;
+  else if (q && nd && vis && sg && ar >= 0 && rcls >= 0 &&
+           nt_int(c->nt, vs[nd - 1].v->node, "bce_class_self", 0) && cplan_class_builtin_has(c, rcls, name)) kind = VK_BUILTIN;
   else if (q && nd && vis && !sg && ver_builtin_instance_answers(c, rcls, name, ar)) kind = VK_BUILTIN;
   /* An optional Symbol conversion is absent until its first override.
      Model the absence even if the call sites only name Kernel.String. */
@@ -18653,6 +18657,14 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
   if (anyform) *anyform = forms;
   if (q && ver_face_raise(face) && forms) return -2;
   if (kind != VK_KEEP) els = ver_absent_else(c, kind, rcls, sg, name, dto, nd, ar, priv_else ? priv_else : ver_face_raise(face), &blk, &spliced);
+  if (kind == VK_BUILTIN && els >= 0 && sg && nd && !is_new_name(name) &&
+      nt_int(c->nt, vs[nd - 1].v->node, "bce_class_self", 0) && nt_kind(c->nt, els) == NK_CallNode) {
+    NodeTable *nt = (NodeTable *)c->nt;
+    int recv = nt_new_node(nt, "ConstantReadNode");
+    nt_node_set_str(nt, recv, "name", c->classes[rcls].name);
+    nt_node_set_ref(nt, els, "receiver", recv);
+    nt_mark_builtin_call(nt, els);
+  }
   if (absent) *absent = els >= 0;
   *finds = ver_else_finds(c, priv_else ? VK_BASIC_MM : kind, rcls, sg, name, nd > 0 ? vs[0].v->vis : SP_VIS_PUBLIC, nd ? dto[nd - 1] : -1);
   int cellv = 0;   /* (a face arm that reads a visibility cell: an entry for one version too) */

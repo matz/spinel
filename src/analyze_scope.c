@@ -4824,7 +4824,7 @@ void register_singleton_defs(Compiler *c) {
          method it is marked, and a call that would reach it is refused
          (refuse_self_singleton_calls, #11157); the def itself compiles,
          as a method nobody calls does. */
-      if (idk == NK_DefNode && rk == NK_SelfNode) {
+      if (idk == NK_DefNode && rk == NK_SelfNode && !nt_int(nt, id, "bce_class_self", 0)) {
         int ed = sg_enclosing_def(c, id), es = -1;
         for (int k = 0; ed >= 0 && k < c->nscopes && es < 0; k++) if (c->scopes[k].def_node == ed) es = k;
         int eci = es >= 0 ? c->scopes[es].class_id : -1;

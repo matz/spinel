@@ -173,3 +173,52 @@ end
 puts "x".sp_cross_md_arr_priv
 puts "x".sp_cross_md_undef
 puts [1].sp_cross_md_enum_no_class
+
+# Nested requires: inner defines publicly, outer then defines privately;
+# statement order must be preserved at their shared region so main runs the fallback.
+class String
+  require_relative "builtin_method_defined_cross_file_outer"
+
+  unless method_defined?(:sp_cross_md_nested_vis)
+    def sp_cross_md_nested_vis
+      "fallback_after_nested_priv"
+    end
+  end
+end
+
+puts "x".sp_cross_md_nested_vis
+
+# An unordered guard in a conditionally required file must not block topological
+# ordering of a proven predecessor guard required before main's guard.
+if ARGV.include?("--load-cond-guard")
+  require_relative "builtin_method_defined_cross_file_cond"
+end
+
+class String
+  def sp_cross_md_topo_seed
+    "topo_seed"
+  end
+
+  require_relative "builtin_method_defined_cross_file_topo"
+
+  unless method_defined?(:sp_cross_md_topo_choice)
+    def sp_cross_md_topo_choice
+      "topo_from_main"
+    end
+  end
+end
+
+puts "x".sp_cross_md_topo_choice
+
+# Ancestor source edit (`Comparable` undef_method) before trusting the core table.
+require_relative "builtin_method_defined_cross_file_anc"
+
+class String
+  unless method_defined?(:between?)
+    def between?(_a, _b)
+      "fallback_between"
+    end
+  end
+end
+
+puts "b".between?("a", "c")

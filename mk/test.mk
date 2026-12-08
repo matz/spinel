@@ -302,12 +302,14 @@ test-pch: $(TEST_PCHS)
 # A flag TEST_WARN_SUPPRESS or SEC_FLAGS adds that TEST_LOCAL_CFLAGS does not
 # list turns the PCH and the result cache off for every test, with no message.
 # Only the flags the build adds per compiler and target are checked: CC and
-# CFLAGS are the user's, and so are SEC_FLAGS and PLATFORM_FLAGS when given on
-# the command line or in the environment. Those keep the textual fallback.
-TEST_PCH_CHECKED_SEC_FLAGS = $(if $(filter-out file undefined,$(origin SEC_FLAGS) $(origin PLATFORM_FLAGS)),,$(SEC_FLAGS))
+# CFLAGS are the user's, and so is any of the variables below when given on
+# the command line or in the environment: the check is skipped then, and the
+# run keeps the textual fallback.
+TEST_PCH_FLAG_INPUTS := TEST_WARN_SUPPRESS SEC_FLAGS PLATFORM_FLAGS FP_FLAGS
+TEST_PCH_CHECKED_FLAGS = $(if $(filter-out file undefined,$(foreach v,$(TEST_PCH_FLAG_INPUTS),$(origin $(v)))),,$(TEST_WARN_SUPPRESS) $(SEC_FLAGS))
 .PHONY: test-pch-flags-check
 test-pch-flags-check:
-	@for arg in $(TEST_WARN_SUPPRESS) $(TEST_PCH_CHECKED_SEC_FLAGS); do \
+	@for arg in $(TEST_PCH_CHECKED_FLAGS); do \
 	  case "$$arg" in ($(TEST_LOCAL_CFLAGS)) ;; (*) \
 	    echo "test-pch-flags-check: TEST_WARN_SUPPRESS or SEC_FLAGS has $$arg, which TEST_LOCAL_CFLAGS does not list; add it there if it reads no file"; exit 1;; esac; \
 	done

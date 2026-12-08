@@ -2603,7 +2603,12 @@ static int range_each_is_external(Compiler *c, int id) {
               sp_streq(m, "each_entry") ||
               /* (a blockless window too: its Enumerator's each answers
                  the each it regroups, as an Array's or n.times's does) */
-              is_each_window(m))) return 1;
+              is_each_window(m) ||
+              /* (and the reads that may stop before the end: a Range too
+                 long to list is pulled only as far as they read) */
+              sp_streq(m, "first") || sp_streq(m, "take") ||
+              sp_streq(m, "include?") || sp_streq(m, "member?") ||
+              sp_streq(m, "lazy"))) return 1;
     if (nt_int(nt, n, "enum_self_result", -1) == id) return 1;
     /* the drain or window a self-result rewrite interposed: the each stays an
        Enumerator (the call answers it) and the hop reads its elements (#3857) */

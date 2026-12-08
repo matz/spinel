@@ -7702,7 +7702,10 @@ int call_user_yield_mi(Compiler *c, int id) {
    Float::INFINITY size, take/first prefix) see through the local, e.g.
    `r = (1..Float::INFINITY); r.size`. Same-name writes elsewhere -- other
    scopes, destructures, or/and/op-assigns -- disqualify conservatively
-   (there is no depth field to tell a captured outer write apart).
+   (there is no depth field to tell a captured outer write apart), and so
+   does a parameter or block-local of that name anywhere: it binds the
+   local too, to a value the literal does not describe (`def f(r)
+   r.each { }; r = (1...3)` walks the caller's Range).
    Returns -1 when the receiver has any other origin. */
 int local_sole_range_node(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
@@ -7715,10 +7718,12 @@ int local_sole_range_node(Compiler *c, int recv) {
   int val = -1;
   for (int w = 0; w < nt->count; w++) {
     NodeKind k = nt_kind(nt, w);
-    if (!nt_is_lvar_write_kind(k))
+    int binds = nt_is_param_kind(k) || k == NK_BlockLocalVariableNode;
+    if (!binds && !nt_is_lvar_write_kind(k))
       continue;
     const char *wn = nt_str(nt, w, "name");
     if (!wn || !sp_streq(wn, vn)) continue;
+    if (binds) return -1;
     if (k != NK_LocalVariableWriteNode || comp_scope_of(c, w) != sc || val >= 0)
       return -1;
     val = nt_ref(nt, w, "value");

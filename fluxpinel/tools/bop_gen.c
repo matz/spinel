@@ -108,6 +108,8 @@ static TyKind single_kind(BopKinds ks) {
 /* Renders the unbox of `expr` into kind k. Answers 0 when k has no row. */
 static int unbox(Str *s, TyKind k, const char *expr) {
   if (k == TY_POLY) { str_puts(s, expr); return 1; }
+  /* BOPE_TEMPLATE rows read String receivers and $e operands in the bytes face. */
+  if (k == TY_STRING) { str_printf(s, "sp_poly_unbox_s(%s)", expr); return 1; }
   const TyTraits *tr = ty_traits_of(k);
   if (!tr || !tr->unbox) return 0;
   render(s, tr->unbox, expr);
@@ -356,7 +358,8 @@ int main(int argc, char **argv) {
         fprintf(out, "\n/* row %zu: %s#%s (%s) */\n", i, rname, op->name, vname);
         fprintf(out, "#ifndef FX_BOP_OFF_%d\n", id);
         fprintf(out, "sp_RbVal fx_bop_%d(sp_RbVal recv, sp_RbVal *argv) {\n", id);
-        fprintf(out, "  (void)argv;\n  %s r = %s;\n", rt->ctype, recv.p);
+        const char *rctype = v->recv == TY_STRING ? "const char *" : rt->ctype;
+        fprintf(out, "  (void)argv;\n  %s r = %s;\n", rctype, recv.p);
         /* a runtime function that parks the green thread runs without the
            walker lock, and its result is a root until the lock is back
            (fx_tu.c) */

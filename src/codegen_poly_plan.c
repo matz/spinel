@@ -1859,7 +1859,7 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
       snprintf(sr, sizeof sr, "((sp_File *)_t%d.v.p)", tv);
       if (emit_builtin_op_arm_text(c, id, nt_ref(nt, id, "receiver"), TY_IO, name, sr, 0, &sb)) {
         buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO) { _t%d = ", tv, tv, tr);
-        if (ret == TY_POLY) emit_boxed_text(c, res, sb.p, b);
+        if (ret == TY_POLY) emit_boxed_bytes_text(c, res, sb.p, b);
         else buf_puts(b, sb.p);
         buf_puts(b, "; }\nelse ");
       }
@@ -1888,7 +1888,7 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
         buf_printf(b, "_t%d = sp_box_oint(%s)", tr, ioex);
       else if (ret == TY_POLY && res != TY_VOID) {
         buf_printf(b, "_t%d = ", tr);
-        emit_boxed_text(c, res, ioex, b);
+        emit_boxed_bytes_text(c, res, ioex, b);
       }
       /* an oint slot (lso) takes a never-nil answer lifted; getbyte's
          answer is an oint already */
@@ -2299,7 +2299,7 @@ void emit_poly_cases0(Compiler *c, int id, int recv, const char *name, const Pol
     if (!ty_is_untyped(bt9)) {
       Buf nb9; memset(&nb9, 0, sizeof nb9);
       emit_expr(c, id, &nb9);
-      emit_boxed_text(c, bt9, nb9.p ? nb9.p : "0", &ib9);
+      emit_boxed_bytes_text(c, bt9, nb9.p ? nb9.p : "0", &ib9);
       free(nb9.p);
     }
     else emit_boxed(c, id, &ib9);
@@ -2614,7 +2614,7 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
       buf_puts(b, " case SP_BUILTIN_INT_ARRAY: case SP_BUILTIN_STR_ARRAY:"
                   " case SP_BUILTIN_FLT_ARRAY: case SP_BUILTIN_POLY_ARRAY: case SP_BUILTIN_PTR_ARRAY: ");
       buf_printf(b, "_t%d = ", tr);
-      if (ret == TY_POLY) emit_boxed_text(c, TY_STRING, jv, b);
+      if (ret == TY_POLY) emit_boxed_bytes_text(c, TY_STRING, jv, b);
       else buf_puts(b, jv);
       buf_puts(b, "; break;");
       /* and a Thread, whose join is the wait (#4466) */
@@ -2622,7 +2622,7 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
       buf_printf(b, " case SP_BUILTIN_THREAD: _t%d = ", tr);
       if (ret == TY_POLY) buf_puts(b, jv);
       else if (ret == TY_STRING) buf_printf(b, "(%s, sp_str_empty)", jv);
-      else emit_unbox_text(c, ret, jv, b);
+      else emit_unbox_bytes_text(c, ret, jv, b);
       buf_puts(b, "; break;");
       break;
     }
@@ -2633,7 +2633,7 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
       buf_printf(b, " case SP_BUILTIN_THREAD: case SP_BUILTIN_FIBER: _t%d = ", tr);
       if (ret == TY_POLY) emit_boxed_text(c, TY_BOOL, av, b);
       else if (ret == TY_BOOL) buf_puts(b, av);
-      else emit_unbox_text(c, ret, av, b);
+      else emit_unbox_bytes_text(c, ret, av, b);
       buf_puts(b, "; break;");
       break;
     }
@@ -2673,7 +2673,7 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
         buf_printf(b, " case SP_BUILTIN_THREAD: _t%d = ", tr);
         if (ret == TY_POLY) { if (is_name) buf_puts(b, tv2); else emit_boxed_text(c, TY_BOOL, tv2, b); }
         else if (!is_name && ret == TY_BOOL) buf_puts(b, tv2);
-        else emit_unbox_text(c, ret, tv2, b);
+        else emit_unbox_bytes_text(c, ret, tv2, b);
         buf_puts(b, "; break;");
       }
       break;
@@ -2700,9 +2700,9 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
     case N0_IO_CLOSE:
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_N_IO_CLOSE, -1, TY_UNKNOWN, PC_SAME);
       buf_printf(b, " case SP_BUILTIN_IO: sp_File_close((sp_File *)_t%d.v.p); _t%d = ", tv, tr);
-      emit_unbox_text(c, ret, "sp_box_nil()", b);
+      emit_unbox_bytes_text(c, ret, "sp_box_nil()", b);
       buf_printf(b, "; break; case SP_BUILTIN_DIR: sp_Dir_close((sp_Dir *)_t%d.v.p); _t%d = ", tv, tr);
-      emit_unbox_text(c, ret, "sp_box_nil()", b);
+      emit_unbox_bytes_text(c, ret, "sp_box_nil()", b);
       buf_puts(b, "; break;");
       break;
     case N0_ENUM_TO_A: {
@@ -2730,7 +2730,7 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
     buf_printf(b, " case SP_BUILTIN_THREAD: _t%d = ", tr);
     if (ret == TY_POLY) buf_puts(b, tv2);
     else if (is_scalar_ret(ret)) plan_put_boxed(c, plan_slot_oint(c, id, ret), ret, tv2, b);
-    else emit_unbox_text(c, ret, tv2, b);
+    else emit_unbox_bytes_text(c, ret, tv2, b);
     buf_puts(b, "; break;");
   }
   return obj_default_done;
@@ -3117,7 +3117,7 @@ void emit_poly_str_aset_prearm(Compiler *c, int recv, const PolySpecialsN *ps, c
       Buf vb; memset(&vb, 0, sizeof vb);
       if (vty == TY_POLY) buf_puts(&vb, v0); else emit_poly_temp_boxed(c, T, 1, v0, &vb);
       if (ret == TY_POLY) buf_puts(b, vb.p);
-      else emit_unbox_text(c, is_scalar_ret(ret) ? ret : TY_INT, vb.p, b);
+      else emit_unbox_bytes_text(c, is_scalar_ret(ret) ? ret : TY_INT, vb.p, b);
       free(vb.p);
     }
     buf_puts(b, ";");
@@ -3329,7 +3329,7 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
     buf_printf(&ub, "sp_str_unpack1(sp_rbval_string_bytes(_t%d), %s)", tv, format);
     buf_printf(b, "_t%d = ", tr);
     if (ret == TY_POLY) buf_puts(b, ub.p ? ub.p : "");
-    else emit_unbox_text(c, is_scalar_ret(ret) ? ret : TY_INT, ub.p ? ub.p : "", b);
+    else emit_unbox_bytes_text(c, is_scalar_ret(ret) ? ret : TY_INT, ub.p ? ub.p : "", b);
     buf_puts(b, "; }\nelse ");
     free(ub.p);
   }
@@ -3494,7 +3494,7 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
       }
       if (found >= 0) {
         char tn[32]; snprintf(tn, sizeof tn, "_t%d", kwtmp[found]);
-        if (kwty[found] == TY_POLY) buf_puts(&eb, tn); else emit_boxed_text(c, kwty[found], tn, &eb);
+        if (kwty[found] == TY_POLY) buf_puts(&eb, tn); else emit_boxed_bytes_text(c, kwty[found], tn, &eb);
       }
       else buf_puts(&eb, "sp_box_nil()");
     }
@@ -4213,7 +4213,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       else
         buf_printf(&pb2, "sp_poly_pack(_t%d, %s)", tv, strarg);
       buf_printf(b, "_t%d = ", tr);
-      if (ret == TY_POLY) emit_boxed_text(c, TY_STRING, pb2.p ? pb2.p : "", b);
+      if (ret == TY_POLY) emit_boxed_bytes_text(c, TY_STRING, pb2.p ? pb2.p : "", b);
       else buf_puts(b, pb2.p ? pb2.p : "");
       buf_puts(b, "; break;");
     }
@@ -4238,7 +4238,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
     else buf_puts(&jb, "sp_str_empty");
     buf_puts(&jb, ")");
     buf_printf(b, "_t%d = ", tr);
-    if (ret == TY_POLY) emit_boxed_text(c, TY_STRING, jb.p ? jb.p : "", b);
+    if (ret == TY_POLY) emit_boxed_bytes_text(c, TY_STRING, jb.p ? jb.p : "", b);
     else buf_puts(b, jb.p ? jb.p : "");
     buf_puts(b, "; break;");
     free(jb.p);
@@ -4497,7 +4497,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       if (is_aref) {
         char gx[96]; snprintf(gx, sizeof gx, "sp_poly_get_str(_t%d, %s)", tv, strarg);
         buf_printf(b, " case %s: _t%d = ", hcls, tr);
-        if (ret == TY_POLY) buf_puts(b, gx); else emit_unbox_text(c, trt, gx, b);
+        if (ret == TY_POLY) buf_puts(b, gx); else emit_unbox_bytes_text(c, trt, gx, b);
         buf_puts(b, "; break;");
         continue;
       }
@@ -4527,7 +4527,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       buf_printf(b, " case SP_BUILTIN_POLY_POLY_HASH: _t%d = ", tr);
       if (is_fetch) buf_printf(b, "%s ? ", hx);
       if (ret == TY_POLY) buf_puts(b, getx);
-      else emit_unbox_text(c, trt, getx, b);
+      else emit_unbox_bytes_text(c, trt, getx, b);
       if (is_fetch) { buf_puts(b, " : "); emit_poly_fetch_absent(c, argc, atmp, argc == 2 ? atmp_ty[1] : TY_UNKNOWN, argc == 2 && T->atmp_h && T->atmp_h[1], argv[0], ret, trt, b); }
       buf_puts(b, "; break;");
     }
@@ -4565,7 +4565,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       buf_printf(b, " case SP_BUILTIN_POLY_POLY_HASH: _t%d = ", tr);
       if (is_fetch) buf_printf(b, "%s ? ", hx2);
       if (ret == TY_POLY) buf_puts(b, getx2);
-      else emit_unbox_text(c, trt, getx2, b);
+      else emit_unbox_bytes_text(c, trt, getx2, b);
       if (is_fetch) { buf_puts(b, " : "); emit_poly_fetch_absent(c, argc, atmp, argc == 2 ? atmp_ty[1] : TY_UNKNOWN, argc == 2 && T->atmp_h && T->atmp_h[1], argv[0], ret, trt, b); }
       buf_puts(b, "; break;");
     }
@@ -4597,7 +4597,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
     buf_printf(b, " _t%d = ", tr);
     if (is_fetch) buf_printf(b, "%s ? ", hx);
     if (ret == TY_POLY) buf_puts(b, gx);
-    else emit_unbox_text(c, ptrt, gx, b);
+    else emit_unbox_bytes_text(c, ptrt, gx, b);
     if (is_fetch) { buf_puts(b, " : "); emit_poly_fetch_absent(c, argc, atmp, argc == 2 ? atmp_ty[1] : TY_UNKNOWN, argc == 2 && T->atmp_h && T->atmp_h[1], argv[0], ret, ptrt, b); }
     buf_puts(b, "; break;");
   }
@@ -4808,7 +4808,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
       Buf mb; memset(&mb, 0, sizeof mb);
       { char tn[32]; snprintf(tn, sizeof tn, "_t%d", kw->kwtmp[0]);
         if (kw->kwty[0] == TY_POLY) buf_puts(&mb, tn);
-        else emit_boxed_text(c, kw->kwty[0], tn, &mb); }
+        else emit_boxed_bytes_text(c, kw->kwty[0], tn, &mb); }
       Buf nv9; memset(&nv9, 0, sizeof nv9);
       buf_printf(&nv9, "(_t%d.tag == SP_TAG_FLT ? sp_float_round_half_v(_t%d.v.f, %s, %s)"
                        " : _t%d.tag == SP_TAG_INT ? sp_int_round_half_v(_t%d.v.i, %s, %s)"
@@ -4905,7 +4905,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
               else buf_puts(b, gv9);
             }
             else if (raw9 && ret == SP_NUM_ARM[ai].box_as) buf_puts(b, gv9);
-            else emit_unbox_text(c, ret, gv9, b);
+            else emit_unbox_bytes_text(c, ret, gv9, b);
             break; }
           case NPA_FLOAT:
             if (ret == TY_POLY) emit_boxed_text(c, TY_FLOAT, gv9, b);
@@ -5148,7 +5148,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
     snprintf(gen, sizeof gen, "sp_poly_slice_or_call(_t%d, %s)", tv, ab2.p ? ab2.p : "sp_box_nil(), sp_box_nil()");
     if (ret == TY_POLY) buf_printf(b, " default: _t%d = %s; break;", tr, gen);
     else { buf_printf(b, " default: _t%d = ", tr);
-           emit_unbox_text(c, is_scalar_ret(ret) ? ret : TY_INT, gen, b);
+           emit_unbox_bytes_text(c, is_scalar_ret(ret) ? ret : TY_INT, gen, b);
            buf_puts(b, "; break;"); }
     free(ab2.p);
   }
@@ -5185,7 +5185,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
       snprintf(gen, sizeof gen, "sp_poly_index_poly(_t%d, %s)", tv, kb.p ? kb.p : "sp_box_nil()");
     if (ret == TY_POLY) buf_printf(b, " default: _t%d = %s; break;", tr, gen);
     else { buf_printf(b, " default: _t%d = ", tr);
-           emit_unbox_text(c, is_scalar_ret(ret) ? ret : TY_INT, gen, b);
+           emit_unbox_bytes_text(c, is_scalar_ret(ret) ? ret : TY_INT, gen, b);
            buf_puts(b, "; break;"); }
     free(kb.p); free(db.p);
   }

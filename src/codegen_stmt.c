@@ -20066,11 +20066,6 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
        alias's handle or a fresh one, as a handle local's write does */
     if (h.r.handle) {
       if (nt_kind(nt, v) == NK_NilNode) buf_puts(b, "NULL");
-      else if (repr_of(c, v).kind == RK_BOXED) {
-        Buf vb = expr_buf(c, v);
-        buf_printf(b, "sp_poly_arg_str_handle_nil(%s)", vb.p ? vb.p : "sp_box_nil()");
-        free(vb.p);
-      }
       else emit_strbuf_value(c, v, b);
     }
     /* an Integer or Float class variable some write leaves nil in: its oint */
@@ -20088,8 +20083,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     /* a boxed value into a typed slot is unboxed into it (see the value form) */
     else if (repr_of(c, v).kind == RK_BOXED && ct != TY_UNKNOWN) {
       Buf vb = expr_buf(c, v);
-      if (ct == TY_STRING) buf_printf(b, "sp_poly_arg_str_handle_nil(%s)", vb.p ? vb.p : "sp_box_nil()");
-      else emit_unbox_text(c, ct, vb.p ? vb.p : "sp_box_nil()", b);
+      emit_unbox_text(c, ct, vb.p ? vb.p : "sp_box_nil()", b);
       free(vb.p);
     }
     else emit_coerce(c, v, ct, CO_HOLD, "a class variable write", b);
@@ -20284,10 +20278,14 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
       int imi = call_target(c, id, icid, op, 0, &ml);
       if (imi >= 0) {
         Scope *ims = &c->scopes[imi];
+        int rtmp = ++g_tmp;
+        const char *dcname = c->classes[ml.def_class].c_name;
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "sp_%s *_t%d = (sp_%s *)%s; SP_GC_ROOT(_t%d);\n",
+                   dcname, rtmp, dcname, ref, rtmp);
         int iatmp = emit_obj_op_assign_rhs(c, ims, nt_ref(nt, id, "value"));
-        buf_printf(b, "%s = %s((sp_%s *)%s, _t%d);\n",
-                   ref, mc_method(c, ims),
-                   c->classes[ml.def_class].c_name, ref, iatmp);
+        buf_printf(b, "%s = %s(_t%d, _t%d);\n",
+                   ref, mc_method(c, ims), rtmp, iatmp);
       }
       else {
         buf_printf(b, "%s %s= ", ref, op);
@@ -21316,11 +21314,6 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
        takes an alias's handle, or a fresh one (#6765) */
     if (h.r.handle) {
       if (nt_kind(nt, v) == NK_NilNode) buf_puts(b, "NULL");
-      else if (repr_of(c, v).kind == RK_BOXED) {
-        Buf vb = expr_buf(c, v);
-        buf_printf(b, "sp_poly_arg_str_handle_nil(%s)", vb.p ? vb.p : "sp_box_nil()");
-        free(vb.p);
-      }
       else emit_strbuf_value(c, v, b);
       buf_puts(b, ";\n");
       if (!isg && lv->init_guarded) {

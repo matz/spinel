@@ -2783,8 +2783,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
       if (ivcls2 >= 0 && class_ivar_pinned(&c->classes[ivcls2], nm))
         emit_rbs_checked_text(c, ivt2, nm, _rb.p ? _rb.p : "sp_box_nil()", &_ck);
       else buf_puts(&_ck, _rb.p ? _rb.p : "sp_box_nil()");
-      if (ivt2 == TY_STRING) buf_printf(b, "sp_poly_arg_str_handle_nil(%s)", _ck.p ? _ck.p : "sp_box_nil()");
-      else emit_unbox_text(c, ivt2, _ck.p ? _ck.p : "sp_box_nil()", b);
+      emit_unbox_text(c, ivt2, _ck.p ? _ck.p : "sp_box_nil()", b);
       free(_ck.p);
       free(_rb.p);
     }
@@ -3179,11 +3178,6 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
        value is its read */
     if (h.r.handle) {
       if (nt_kind(nt, v) == NK_NilNode) buf_puts(b, "NULL");
-      else if (repr_of(c, v).kind == RK_BOXED) {
-        Buf vb = expr_buf(c, v);
-        buf_printf(b, "sp_poly_arg_str_handle_nil(%s)", vb.p ? vb.p : "sp_box_nil()");
-        free(vb.p);
-      }
       else emit_strbuf_value(c, v, b);
       emit_cvar_set_flag_after(c, cid, nm, b);
       buf_puts(b, ", ");
@@ -3214,8 +3208,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
        what it passes) is unboxed into the slot, as an ivar's is */
     else if (repr_of(c, v).kind == RK_BOXED && ct != TY_UNKNOWN) {
       Buf vb = expr_buf(c, v);
-      if (ct == TY_STRING) buf_printf(b, "sp_poly_arg_str_handle_nil(%s)", vb.p ? vb.p : "sp_box_nil()");
-      else emit_unbox_text(c, ct, vb.p ? vb.p : "sp_box_nil()", b);
+      emit_unbox_text(c, ct, vb.p ? vb.p : "sp_box_nil()", b);
       free(vb.p);
     }
     else emit_coerce(c, v, ct, CO_HOLD, "a class variable write", b);
@@ -6741,12 +6734,13 @@ static int emit_range_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, Nod
   return 1;
 }
 
-/* Whether emitting `tail` under the active native-handle request yields an
-   sp_String * handle (walking through nested parenthesized tails the same
-   way logic_value_handle_node does). */
-static int paren_tail_wants_handle(Compiler *c, int tail) {
-  int u = tail;
+/* The tail of a multi-statement `(a; b)`, and the type its C value has. An
+   empty `[]` / `{}` tail of a sequence the analysis typed poly is built
+   boxed: its own type reads UNKNOWN, and the raw IntArray / StrPolyHash it
+   emits for that was dropped by the consumer's box. */
+static int paren_tail_native_handle(Compiler *c, int u) {
   while (u >= 0) {
+    if (native_handle_wanted(c, u)) return 1;
     NodeKind uk = nt_kind(c->nt, u);
     if (uk == NK_ParenthesesNode) { u = nt_ref(c->nt, u, "body"); continue; }
     if (uk == NK_StatementsNode) {
@@ -6757,13 +6751,8 @@ static int paren_tail_wants_handle(Compiler *c, int tail) {
     }
     break;
   }
-  return u >= 0 && native_handle_wanted(c, u);
+  return 0;
 }
-
-/* The tail of a multi-statement `(a; b)`, and the type its C value has. An
-   empty `[]` / `{}` tail of a sequence the analysis typed poly is built
-   boxed: its own type reads UNKNOWN, and the raw IntArray / StrPolyHash it
-   emits for that was dropped by the consumer's box. */
 static TyKind emit_paren_tail(Compiler *c, int paren, int tail, Buf *b) {
   TyKind tt = repr_as_ty(c, tail);
   if (tt == TY_UNKNOWN && repr_of(c, paren).kind == RK_BOXED && an_empty_container_kind(c, tail)) {
@@ -7644,20 +7633,20 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
         buf_puts(g_pre, cap.p);
         if (is_scalar_ret(pvt) && !ty_is_nil_void_or_unknown(pvt)) {
           int tpv = ++g_tmp;
-          int pvh = (pvt == TY_STRING) && paren_tail_wants_handle(c, bd[n - 1]);
+          int pvt_h = pvt == TY_STRING && (native_handle_wanted(c, id) || paren_tail_native_handle(c, bd[n - 1]));
           emit_indent(g_pre, g_indent);
           /* the tail answered its oint (emit_paren_tail): the temp holds it */
           if (oint_kind(pvt) && repr_opt_producer(c, id)) buf_puts(g_pre, oint_ctype(pvt));
-          else if (pvh) emit_ctype(c, pvt, g_pre);
+          else if (pvt_h) emit_ctype(c, pvt, g_pre);
           else emit_bytes_ctype(c, pvt, g_pre);
           buf_printf(g_pre, " _t%d = %s;\n", tpv, vb.p ? vb.p : "0");
           /* (a heap value in the temp is held by nothing else while the
              operands beside the parentheses run, and one that allocates
              collected it: `[(f; Q.new), Q.new]`) */
           if (!(oint_kind(pvt) && repr_opt_producer(c, id)) && (pvt == TY_POLY || ty_gc_holds_refs(c, pvt))) {
-            char tnm[32]; snprintf(tnm, sizeof tnm, "_t%d", tpv);
             emit_indent(g_pre, g_indent);
-            emit_gc_root_var_refs_h(c, pvt, pvh, tnm, g_pre);
+            if (pvt_h) emit_gc_root_tmp_h(c, pvt, 1, tpv, g_pre);
+            else emit_gc_root_tmp_refs(c, pvt, tpv, g_pre);
             buf_puts(g_pre, "\n");
           }
           buf_printf(b, "_t%d", tpv);

@@ -3,3 +3,6 @@
 00ff00
 c3a9
 true
+6162
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Integer into String

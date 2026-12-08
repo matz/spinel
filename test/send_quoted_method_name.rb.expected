@@ -1,0 +1,23 @@
+0
+:"t_\"or\"_x"
+1
+:"t_\"or\"_x"
+2
+:"t_\"or\"_x"
+false
+true
+[NoMethodError, 2]
+"undefined method 'n_\"o\"_x' for an instance of A"
+:"n_\"o\"_x"
+"undefined method 'n_\\x' for an instance of A"
+:"n_\\x"
+[1]
+"undefined method 'z\"9' for an instance of C"
+"undefined method 'z\"9' for an instance of Integer"
+"undefined method 'z\"9' for nil"
+"undefined method 'z\"9' for nil"
+"undefined method 'z\\9' for an instance of C"
+"undefined method 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"bbbbbbbbbbbbbbbbbbbb' for an instance of C"
+"undefined method 'z\"9' for an instance of C"
+"undefined method 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"bbbbbbbbbbbbbbbbbbbb' for an instance of C"
+"undefined method 'z\"9' for nil"

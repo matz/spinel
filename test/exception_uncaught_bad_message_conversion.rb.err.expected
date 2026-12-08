@@ -1,1 +1,1 @@
-BadMessageError
+test/exception_uncaught_bad_message_conversion.rb:13:in '<main>': BadMessageError

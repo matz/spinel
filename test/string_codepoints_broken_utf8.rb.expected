@@ -1,0 +1,14 @@
+false
+ArgumentError: invalid byte sequence in UTF-8
+ArgumentError: invalid byte sequence in UTF-8
+ArgumentError: invalid byte sequence in UTF-8
+ArgumentError: invalid byte sequence in UTF-8
+[104, 233, 108, 108, 111]
+[223]
+ArgumentError: invalid byte sequence in UTF-8
+Enumerator
+ArgumentError: invalid byte sequence in UTF-8
+ArgumentError: invalid byte sequence in UTF-8
+1
+5
+2

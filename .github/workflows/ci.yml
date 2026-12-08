@@ -3,13 +3,20 @@ name: CI
 on:
   push:
     branches: [master]
+    # No job here builds or reads the directory fluxpinel; fluxpinel.yml
+    # runs its checks. A push that only touches it starts no run here, so
+    # it takes no macOS runner.
+    paths-ignore:
+      - 'fluxpinel/**'
   pull_request:
     branches: [master]
     # A PR that only touches docs or top-level markdown never affects the
-    # compiler, runtime, or tests; skip CI for it entirely.
+    # compiler, runtime, or tests; skip CI for it entirely. The same holds
+    # for a PR that only touches the directory fluxpinel.
     paths-ignore:
       - 'docs/**'
       - '*.md'
+      - 'fluxpinel/**'
 
 # One run per branch at a time: a push that supersedes a queued or running
 # run cancels it. Every run was 13 jobs against a small runner pool, and a

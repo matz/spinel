@@ -1,0 +1,3 @@
+["AutoHookTarget", [:known, "AutoHookTarget"], "AutoHookSpliceTarget", "AutoHookTopTarget", [:known, "AutoHookTopTarget"]]
+[:known, :hi, :known, :hi]
+[:api, false]

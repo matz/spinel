@@ -172,7 +172,8 @@ const char *sp_crypto_pbkdf2_sha256_b64url_len(const char *password, const char 
 
 /* nbytes raw CSPRNG bytes, with the count published in sp_ffi_bin_len
  * for the `:cbinstr` return mode (random bytes contain NULs). Uses
- * arc4random_buf on BSD/macOS; on Linux/POSIX getrandom(2), then
+ * arc4random_buf on BSD/macOS; getentropy on WASI, Windows and under
+ * -DSP_HAVE_GETENTROPY; on Linux/POSIX getrandom(2), then
  * /dev/urandom. RAISES when no secure source is available -- a caller
  * asking for random bytes is minting a token, and there is no answer
  * to give. The bundled `securerandom` package binds this. */
@@ -183,8 +184,9 @@ int sp_crypto_entropy(unsigned char *out, int nbytes);
 const char *sp_crypto_random_bin(int nbytes);
 
 /* CSPRNG: nbytes random bytes (clamped to [1, 64]) as unpadded
- * base64url. Uses arc4random_buf on BSD/macOS; on Linux/POSIX
- * getrandom(2), then /dev/urandom. Returns NULL when no secure source
+ * base64url. Uses arc4random_buf on BSD/macOS; getentropy on WASI,
+ * Windows and under -DSP_HAVE_GETENTROPY; on Linux/POSIX getrandom(2),
+ * then /dev/urandom. Returns NULL when no secure source
  * is available (fails closed -- never degrades to weak randomness). */
 const char *sp_crypto_random_b64url(int nbytes);
 

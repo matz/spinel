@@ -1,7 +1,6 @@
 /* inline_rbs.c -- inline RBS comments (docs/inline-rbs.md), read while the
- * program is parsed. Included by spinel_parse.c, and only when the rbs C
- * parser was fetched (SPINEL_INLINE_RBS); the stub at the end answers for a
- * build without it.
+ * program is parsed. Compiled with SPINEL_INLINE_RBS when the rbs C parser
+ * was fetched; the #else branch at the end answers for builds without it.
  *
  * The parser calls sp_inline_rbs_run between pm_parse and flatten, when a
  * parse's tree and its comment list are alive together: each file's own
@@ -25,8 +24,54 @@
  * located error (a syntax error, two signatures for one method), or ignored
  * whole with a located warning saying why. */
 
+#include <ctype.h>
 #include <stdarg.h>
-#include "prism.h"
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <prism.h>
+#include "spinel_parse_internal.h"
+
+/* ---- recognising an inline RBS comment (docs/inline-rbs.md) ---- */
+
+/* RDoc's directives are spelled `:name:` and none of them is a valid RBS
+ * annotation, so `#:nodoc:` and its kind are documentation, not types
+ * (RDoc 7.0: rdoc/markup/pre_process.rb, rdoc/parser/ruby.rb). One written
+ * without its closing colon (`def x=(v) #:nodoc`) is documentation too: as a
+ * type it could only name a type alias, which inline annotations never pin. */
+static int ir_rdoc_directive(const char *s, size_t n) {
+    static const char *names[] = {
+        "arg", "args", "attr", "attr_accessor", "attr_reader", "attr_writer",
+        "call-seq", "category", "doc", "enddoc", "include", "main", "method",
+        "nodoc", "notnew", "not_new", "not-new", "section", "singleton-method",
+        "startdoc", "stopdoc", "title", "yield", "yields", NULL
+    };
+    /* s points just past "#:" */
+    size_t i = 0;
+    while (i < n && (s[i] == '-' || s[i] == '_' || (s[i] >= 'a' && s[i] <= 'z'))) i++;
+    if (i == 0 || (i < n && s[i] != ':' && s[i] != ' ' && s[i] != '\t')) return 0;
+    for (int k = 0; names[k]; k++)
+        if (strlen(names[k]) == i && memcmp(names[k], s, i) == 0) return 1;
+    return 0;
+}
+
+/* What kind of line a comment is, for the block grouping below. */
+typedef enum { CL_PROSE, CL_COLON, CL_RBS } ir_cline;
+
+static ir_cline ir_classify(const char *s, size_t n) {
+    if (n >= 2 && s[1] == ':') return ir_rdoc_directive(s + 2, n - 2) ? CL_PROSE : CL_COLON;
+    size_t i = 1;
+    if (i < n && s[i] == ' ') i++;
+    if (n - i >= 4 && memcmp(s + i, "@rbs", 4) == 0 &&
+        (n - i == 4 || !((s[i + 4] >= 'a' && s[i + 4] <= 'z') || (s[i + 4] >= 'A' && s[i + 4] <= 'Z') ||
+                         (s[i + 4] >= '0' && s[i + 4] <= '9') || s[i + 4] == '_')))
+        return CL_RBS;
+    return CL_PROSE;
+}
+
+#ifdef SPINEL_INLINE_RBS
+#include "rbs_map.h"
 
 /* ---- diagnostics ------------------------------------------------------ */
 
@@ -36,7 +81,7 @@ static int g_inline_errors = 0;
  * done, since the pass that finds them does not visit lines in order. */
 typedef struct { int line, col; char *text; } ir_held;
 static ir_held *g_held = NULL;
-static int g_nheld = 0;
+static int g_nheld = 0, g_cheld = 0;
 static int g_hold = 0;
 
 /* The file one run of the pass reads: each file of the program by itself,
@@ -44,6 +89,7 @@ static int g_hold = 0;
 typedef struct {
     const char *path;
     int fid;               /* its id in the node table's file list */
+    int is_builtin;        /* 1 while reading a builtins/ file */
     const uint8_t *src;
     pm_parser_t *pm;
 } ir_file;
@@ -71,7 +117,7 @@ static void ir_diag(const ir_file *f, int line, int col, int is_error,
     vsnprintf(body, sizeof body, fmt, ap);
     va_end(ap);
     if (!g_hold) { fprintf(stderr, "%s%s\n", head, body); return; }
-    g_held = (ir_held *) sp_xrealloc(g_held, sizeof(ir_held) * (size_t) (g_nheld + 1));
+    SP_VEC_ENSURE(g_held, g_cheld, g_nheld + 1, 16);
     size_t n = strlen(head) + strlen(body) + 1;
     g_held[g_nheld].text = (char *) sp_xmalloc(n);
     snprintf(g_held[g_nheld].text, n, "%s%s", head, body);
@@ -94,7 +140,7 @@ static void ir_flush_held(void) {
     for (int i = 0; i < g_nheld; i++) { fprintf(stderr, "%s\n", g_held[i].text); free(g_held[i].text); }
     free(g_held);
     g_held = NULL;
-    g_nheld = 0;
+    g_nheld = g_cheld = 0;
 }
 
 /* ---- facts, one per annotated node ----------------------------------------- */
@@ -117,18 +163,8 @@ static ir_nfact *g_nf = NULL;
 static int g_nnf = 0, g_cnf = 0;
 static int g_nf_sorted = 0;   /* g_nf in node order, for the lookups flatten makes */
 
-static char *ir_strdup(const char *s) {
-    if (s == NULL) return NULL;
-    size_t n = strlen(s);
-    char *d = (char *) malloc(n + 1);
-    if (d == NULL) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    memcpy(d, s, n + 1);
-    return d;
-}
-
 static char *ir_strndup(const char *s, size_t n) {
-    char *d = (char *) malloc(n + 1);
-    if (d == NULL) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    char *d = (char *) sp_xmalloc(n + 1);
     memcpy(d, s, n);
     d[n] = '\0';
     return d;
@@ -136,11 +172,8 @@ static char *ir_strndup(const char *s, size_t n) {
 
 static ir_nfact *ir_nfact_for(const ir_file *f, const pm_node_t *node) {
     for (int i = 0; i < g_nnf; i++) if (g_nf[i].node == node) return &g_nf[i];
-    if (g_nnf >= g_cnf) {
-        g_cnf = g_cnf ? g_cnf * 2 : 32;
-        g_nf = (ir_nfact *) realloc(g_nf, sizeof(ir_nfact) * (size_t) g_cnf);
-        if (g_nf == NULL) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    }
+    SP_VEC_ENSURE(g_nf, g_cnf, g_nnf + 1, 32);
+    g_nf_sorted = 0;
     ir_nfact *fa = &g_nf[g_nnf++];
     memset(fa, 0, sizeof *fa);
     fa->node = node;
@@ -181,7 +214,7 @@ typedef struct {
     int in_def;            /* writes: 0 class body / top level, 1 instance method, 2 class method */
     const char *self_class;   /* a def or attribute of a class's instances: owner, which `self` names; else NULL */
     ir_ann **anns;
-    int nanns;
+    int nanns, canns;
 } ir_target;
 
 /* A lexical container a comment can sit in. */
@@ -241,17 +274,14 @@ static char *ir_join(const char *owner, const char *leaf) {
     sbuf_init(&s);
     if (owner && owner[0]) { sbuf_append_cstr(&s, owner); sbuf_append_cstr(&s, "_"); }
     sbuf_append_cstr(&s, leaf);
-    char *r = ir_strdup(s.buf ? s.buf : "");
+    char *r = sp_xstrdup(s.buf ? s.buf : "");
     sbuf_free(&s);
     return r;
 }
 
 static ir_target *ir_target_new(ir_walk *w, ir_target_kind kind, const pm_node_t *n,
                                 const ir_ctx *cx) {
-    if (w->ntargets >= w->ctargets) {
-        w->ctargets = w->ctargets ? w->ctargets * 2 : 64;
-        w->targets = (ir_target *) sp_xrealloc(w->targets, sizeof(ir_target) * (size_t) w->ctargets);
-    }
+    SP_VEC_ENSURE(w->targets, w->ctargets, w->ntargets + 1, 64);
     ir_target *t = &w->targets[w->ntargets++];
     memset(t, 0, sizeof *t);
     t->kind = kind;
@@ -262,24 +292,21 @@ static ir_target *ir_target_new(ir_walk *w, ir_target_kind kind, const pm_node_t
     t->end_line = ir_line_of(w->f, t->end_off > t->start_off ? t->end_off - 1 : t->end_off);
     t->sig_line = t->start_line;
     t->sig_end = t->end_off;
-    t->owner = ir_strdup(cx->owner[0] ? cx->owner : "Object");
-    t->lookup = ir_strdup(cx->lookup);
+    t->owner = sp_xstrdup(cx->owner[0] ? cx->owner : "Object");
+    t->lookup = sp_xstrdup(cx->lookup);
     t->in_def = cx->in_def;
     return t;
 }
 
 static void ir_container_add(ir_walk *w, const pm_node_t *n, int is_def,
                              const char *owner, const char *lookup) {
-    if (w->nconts >= w->cconts) {
-        w->cconts = w->cconts ? w->cconts * 2 : 32;
-        w->conts = (ir_container *) sp_xrealloc(w->conts, sizeof(ir_container) * (size_t) w->cconts);
-    }
+    SP_VEC_ENSURE(w->conts, w->cconts, w->nconts + 1, 32);
     ir_container *c = &w->conts[w->nconts++];
     c->start = ir_off(w->f, n->location.start);
     c->end = ir_off(w->f, n->location.end);
     c->is_def = is_def;
-    c->owner = ir_strdup(owner);
-    c->lookup = ir_strdup(lookup);
+    c->owner = sp_xstrdup(owner);
+    c->lookup = sp_xstrdup(lookup);
     c->node = NULL;
 }
 
@@ -318,7 +345,7 @@ static void ir_class_body(ir_ctx *cx, const pm_node_t *container, const pm_node_
     ir_container_add(cx->w, container, 0, owner, cx->owner);
     cx->w->conts[cx->w->nconts - 1].node = container;
     known_names_add(owner, strlen(owner));
-    ir_ctx sub = { cx->w, owner, cx->owner, 0, is_class, 0 };
+    ir_ctx sub = { cx->w, owner, cx->owner, 0, is_class, 0, 0 };
     if (body != NULL) pm_visit_node(body, ir_visit, &sub);
     free(owner);
 }
@@ -480,14 +507,18 @@ typedef enum {
     IA_TRAILING,     /* `#:` / `#[` after code on the same line */
 } ir_ann_shape;
 
+typedef struct {
+    int line;              /* source line of this joined line */
+    int col;               /* source column (0-based) of this joined line's first byte */
+    size_t joff;           /* offset of this joined line in text */
+} ir_ann_line;
+
 struct ir_ann {
     ir_ann_shape shape;
     char *text;            /* the joined text the rbs parser reads */
-    size_t len;
-    int nlines;
-    int *line;             /* source line of each joined line */
-    int *col;              /* source column (0-based) of each joined line's first byte */
-    size_t *joff;          /* offset of each joined line in text */
+    size_t len, text_cap;
+    ir_ann_line *lines;
+    int nlines, clines;
     int first_line, first_col;   /* the `#` of the first comment */
 };
 
@@ -499,25 +530,27 @@ static ir_ann *ir_ann_new(ir_ann_shape shape) {
 
 static void ir_ann_free(ir_ann *a) {
     free(a->text);
-    free(a->line);
-    free(a->col);
-    free(a->joff);
+    free(a->lines);
     free(a);
 }
 
 static void ir_ann_add_line(ir_ann *a, const char *s, size_t n, int line, int col) {
-    a->line = (int *) sp_xrealloc(a->line, sizeof(int) * (size_t) (a->nlines + 1));
-    a->col = (int *) sp_xrealloc(a->col, sizeof(int) * (size_t) (a->nlines + 1));
-    a->joff = (size_t *) sp_xrealloc(a->joff, sizeof(size_t) * (size_t) (a->nlines + 1));
+    SP_VEC_ENSURE(a->lines, a->clines, a->nlines + 1, 4);
     size_t at = a->len + (a->nlines ? 1 : 0);
-    a->text = (char *) sp_xrealloc(a->text, at + n + 1);
+    size_t need = at + n + 1;
+    if (need > a->text_cap) {
+        size_t cap = a->text_cap ? a->text_cap * 2 : 64;
+        while (cap < need) cap *= 2;
+        a->text = (char *) sp_xrealloc(a->text, cap);
+        a->text_cap = cap;
+    }
     if (a->nlines) a->text[a->len] = '\n';
     memcpy(a->text + at, s, n);
     a->text[at + n] = '\0';
     a->len = at + n;
-    a->line[a->nlines] = line;
-    a->col[a->nlines] = col;
-    a->joff[a->nlines] = at;
+    a->lines[a->nlines].line = line;
+    a->lines[a->nlines].col = col;
+    a->lines[a->nlines].joff = at;
     if (a->nlines == 0) { a->first_line = line; a->first_col = col; }
     a->nlines++;
 }
@@ -525,9 +558,9 @@ static void ir_ann_add_line(ir_ann *a, const char *s, size_t n, int line, int co
 /* source line and 1-based column of a byte in the joined text */
 static void ir_ann_pos(const ir_ann *a, int byte_pos, int *line, int *col) {
     int i = 0;
-    while (i + 1 < a->nlines && (size_t) byte_pos >= a->joff[i + 1]) i++;
-    *line = a->line[i];
-    *col = a->col[i] + (byte_pos - (int) a->joff[i]) + 1;
+    while (i + 1 < a->nlines && (size_t) byte_pos >= a->lines[i + 1].joff) i++;
+    *line = a->lines[i].line;
+    *col = a->lines[i].col + (byte_pos - (int) a->lines[i].joff) + 1;
 }
 
 /* ---- the per-file pass ---------------------------------------------------- */
@@ -564,7 +597,7 @@ static int ir_find_container(const ir_walk *w, size_t off) {
 }
 
 static void ir_attach(ir_target *t, ir_ann *a) {
-    t->anns = (ir_ann **) sp_xrealloc(t->anns, sizeof(ir_ann *) * (size_t) (t->nanns + 1));
+    SP_VEC_ENSURE(t->anns, t->canns, t->nanns + 1, 4);
     t->anns[t->nanns++] = a;
 }
 
@@ -760,48 +793,45 @@ typedef struct {
 } ir_param;
 
 static int ir_def_params(const ir_file *f, const pm_def_node_t *d, ir_param **out) {
-    int n = 0;
-    ir_param *ps = NULL;
     const pm_parameters_node_t *pn = d->parameters;
     if (pn == NULL) { *out = NULL; return 0; }
-#define IR_PUSH(nm, k) do { ps = (ir_param *) sp_xrealloc(ps, sizeof(ir_param) * (size_t) (n + 1)); \
-        ps[n].name = (nm); ps[n].kind = (k); n++; } while (0)
+    size_t total = pn->requireds.size + pn->optionals.size + (pn->rest != NULL) +
+                   pn->posts.size + pn->keywords.size + (pn->keyword_rest != NULL) + (pn->block != NULL);
+    if (total == 0) { *out = NULL; return 0; }
+    ir_param *ps = (ir_param *) sp_xmalloc(sizeof(ir_param) * total);
+    int n = 0;
     for (size_t i = 0; i < pn->requireds.size; i++) {
         const pm_node_t *r = pn->requireds.nodes[i];
-        sbuf_t s; sbuf_init(&s);
-        if (PM_NODE_TYPE_P(r, PM_REQUIRED_PARAMETER_NODE))
-            ir_name_into(f, ((const pm_required_parameter_node_t *) r)->name, &s);
-        IR_PUSH(ir_strdup(s.buf ? s.buf : ""), PM_NODE_TYPE_P(r, PM_REQUIRED_PARAMETER_NODE) ? 'r' : 'x');
-        sbuf_free(&s);
+        int req = PM_NODE_TYPE_P(r, PM_REQUIRED_PARAMETER_NODE);
+        ps[n].name = req ? sp_pool_str(f->pm, ((const pm_required_parameter_node_t *) r)->name) : sp_xstrdup("");
+        ps[n++].kind = req ? 'r' : 'x';
     }
     for (size_t i = 0; i < pn->optionals.size; i++) {
-        sbuf_t s; sbuf_init(&s);
-        ir_name_into(f, ((const pm_optional_parameter_node_t *) pn->optionals.nodes[i])->name, &s);
-        IR_PUSH(ir_strdup(s.buf ? s.buf : ""), 'o');
-        sbuf_free(&s);
+        ps[n].name = sp_pool_str(f->pm, ((const pm_optional_parameter_node_t *) pn->optionals.nodes[i])->name);
+        ps[n++].kind = 'o';
     }
-    if (pn->rest) IR_PUSH(ir_strdup(""), '*');
+    if (pn->rest) { ps[n].name = sp_xstrdup(""); ps[n++].kind = '*'; }
     for (size_t i = 0; i < pn->posts.size; i++) {
         const pm_node_t *r = pn->posts.nodes[i];
-        sbuf_t s; sbuf_init(&s);
-        if (PM_NODE_TYPE_P(r, PM_REQUIRED_PARAMETER_NODE))
-            ir_name_into(f, ((const pm_required_parameter_node_t *) r)->name, &s);
-        IR_PUSH(ir_strdup(s.buf ? s.buf : ""), 'p');
-        sbuf_free(&s);
+        ps[n].name = PM_NODE_TYPE_P(r, PM_REQUIRED_PARAMETER_NODE)
+            ? sp_pool_str(f->pm, ((const pm_required_parameter_node_t *) r)->name) : sp_xstrdup("");
+        ps[n++].kind = 'p';
     }
     for (size_t i = 0; i < pn->keywords.size; i++) {
         const pm_node_t *k = pn->keywords.nodes[i];
-        sbuf_t s; sbuf_init(&s);
+        pm_constant_id_t kid = 0;
         if (PM_NODE_TYPE_P(k, PM_REQUIRED_KEYWORD_PARAMETER_NODE))
-            ir_name_into(f, ((const pm_required_keyword_parameter_node_t *) k)->name, &s);
+            kid = ((const pm_required_keyword_parameter_node_t *) k)->name;
         else if (PM_NODE_TYPE_P(k, PM_OPTIONAL_KEYWORD_PARAMETER_NODE))
-            ir_name_into(f, ((const pm_optional_keyword_parameter_node_t *) k)->name, &s);
-        IR_PUSH(ir_strdup(s.buf ? s.buf : ""), 'k');
-        sbuf_free(&s);
+            kid = ((const pm_optional_keyword_parameter_node_t *) k)->name;
+        ps[n].name = sp_pool_str(f->pm, kid);
+        ps[n++].kind = 'k';
     }
-    if (pn->keyword_rest) IR_PUSH(ir_strdup(""), PM_NODE_TYPE_P(pn->keyword_rest, PM_FORWARDING_PARAMETER_NODE) ? 'f' : 'K');
-    if (pn->block) IR_PUSH(ir_strdup(""), '&');
-#undef IR_PUSH
+    if (pn->keyword_rest) {
+        ps[n].name = sp_xstrdup("");
+        ps[n++].kind = PM_NODE_TYPE_P(pn->keyword_rest, PM_FORWARDING_PARAMETER_NODE) ? 'f' : 'K';
+    }
+    if (pn->block) { ps[n].name = sp_xstrdup(""); ps[n++].kind = '&'; }
     *out = ps;
     return n;
 }
@@ -814,7 +844,7 @@ static void ir_free_params(ir_param *ps, int n) {
 static char *ir_sym_name(rbs_parser_t *p, rbs_ast_symbol_t *sym) {
     sbuf_t s; sbuf_init(&s);
     name_of_symbol(p, sym, &s);
-    char *r = ir_strdup(s.buf ? s.buf : "");
+    char *r = sp_xstrdup(s.buf ? s.buf : "");
     sbuf_free(&s);
     return r;
 }
@@ -936,7 +966,7 @@ static const char *ir_method_type(rbs_parser_t *p, rbs_node_t *mtn, const ir_tar
             if (!ir_map(p, fp->type, t, &tag)) { sbuf_free(&tag); return "a parameter type is outside the types Spinel can pin"; }
         }
         else { sbuf_free(&tag); continue; }
-        ptypes[i] = ir_strdup(tag.buf);
+        ptypes[i] = sp_xstrdup(tag.buf ? tag.buf : "");
         sbuf_free(&tag);
     }
     int skw = 0;
@@ -946,7 +976,7 @@ static const char *ir_method_type(rbs_parser_t *p, rbs_node_t *mtn, const ir_tar
     sbuf_t r; sbuf_init(&r);
     if (ir_is_proc(fn->return_type)) sbuf_set(&r, "-", 1);
     else if (!ir_map(p, fn->return_type, t, &r)) { sbuf_free(&r); return "the return type is outside the types Spinel can pin"; }
-    *ret = ir_strdup(r.buf);
+    *ret = sp_xstrdup(r.buf ? r.buf : "");
     sbuf_free(&r);
     return NULL;
 }
@@ -963,7 +993,7 @@ static void ir_emit_method_fact(const ir_file *f, const ir_target *t, const ir_a
         if (k) sbuf_append_cstr(&ps, ",");
         if (ptypes[k]) sbuf_append_cstr(&ps, ptypes[k]);
     }
-    fa->params = ir_strdup(ps.buf ? ps.buf : "");
+    fa->params = sp_xstrdup(ps.buf ? ps.buf : "");
     sbuf_free(&ps);
     for (int k = 0; k < np; k++) free(ptypes[k]);
     free(ptypes);
@@ -977,7 +1007,7 @@ static void ir_emit_method_fact(const ir_file *f, const ir_target *t, const ir_a
 /* An attr_* call: one tag for every name it declares. */
 static void ir_emit_ivar_fact(const ir_file *f, const ir_target *t, const char *tag, const ir_ann *a) {
     ir_nfact *fa = ir_nfact_for(f, t->node);
-    fa->ivar = ir_strdup(tag);
+    fa->ivar = sp_xstrdup(tag);
     fa->file = f->path;
     fa->line = a->first_line;
     fa->fid = f->fid;
@@ -999,10 +1029,7 @@ static void ir_second_signature(const ir_file *f, const char *name, const ir_ann
 
 static void ir_apply_def(const ir_file *f, ir_target *t) {
     const pm_def_node_t *d = (const pm_def_node_t *) t->node;
-    sbuf_t mn; sbuf_init(&mn);
-    ir_name_into(f, d->name, &mn);
-    char *name = ir_strdup(mn.buf ? mn.buf : "");
-    sbuf_free(&mn);
+    char *name = sp_pool_str(f->pm, d->name);
     sbuf_free(&g_ir_names);
     ir_param *ps = NULL;
     int np = ir_def_params(f, d, &ps);
@@ -1066,7 +1093,7 @@ static void ir_apply_def(const ir_file *f, ir_target *t) {
     }
 
     char *ret = NULL;
-    char **ptypes = (char **) calloc((size_t) (np ? np : 1), sizeof(char *));
+    char **ptypes = (char **) sp_xcalloc((size_t) (np ? np : 1), sizeof(char *));
     ir_ann *by = NULL;    /* the annotation a fact is reported at */
     if (!bad && !skip && first_sig >= 0) {
         ir_ann *a = t->anns[first_sig];
@@ -1142,7 +1169,7 @@ static void ir_apply_def(const ir_file *f, ir_target *t) {
                         ir_warn(f, a, "a parameter annotation", "its type is outside the types Spinel can pin, so none of the method's annotations are applied");
                         skip = 1;
                     }
-                    else { param_by[idx] = a; ptypes[idx] = ir_strdup(tag.buf); }
+                    else { param_by[idx] = a; ptypes[idx] = sp_xstrdup(tag.buf ? tag.buf : ""); }
                     free(pname);
                     break;
                 }
@@ -1157,12 +1184,12 @@ static void ir_apply_def(const ir_file *f, ir_target *t) {
                                 name, ir_where(f, ret_by->first_line));
                         bad = 1;
                     }
-                    else if (ir_is_proc(rt)) { ret_by = a; ret = ir_strdup("-"); }
+                    else if (ir_is_proc(rt)) { ret_by = a; ret = sp_xstrdup("-"); }
                     else if (!ir_map(p, rt, t, &tag)) {
                         ir_warn(f, a, "a return annotation", "its type is outside the types Spinel can pin, so none of the method's annotations are applied");
                         skip = 1;
                     }
-                    else { ret_by = a; ret = ir_strdup(tag.buf); }
+                    else { ret_by = a; ret = sp_xstrdup(tag.buf ? tag.buf : ""); }
                     break;
                 }
                 case RBS_AST_RUBY_ANNOTATIONS_SPLAT_PARAM_TYPE_ANNOTATION:
@@ -1334,17 +1361,13 @@ static rbs_ast_declarations_type_alias_t *ir_parse_type_alias_buf(
 
 static void ir_alias_def_push(rbs_parser_t *p, rbs_ast_declarations_type_alias_t *decl,
                               char *text, const char *scope, const char *outer_scope) {
-    if (g_nir_aliases >= g_cir_aliases) {
-        g_cir_aliases = g_cir_aliases ? g_cir_aliases * 2 : 16;
-        g_ir_aliases = (ir_alias_def *) realloc(g_ir_aliases, sizeof(ir_alias_def) * (size_t) g_cir_aliases);
-        if (g_ir_aliases == NULL) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    }
+    SP_VEC_ENSURE(g_ir_aliases, g_cir_aliases, g_nir_aliases + 1, 16);
     ir_alias_def *d = &g_ir_aliases[g_nir_aliases++];
     d->parser = p;
     d->decl = decl;
     d->text = text;
-    d->scope = ir_strdup(scope ? scope : "");
-    d->outer_scope = ir_strdup(outer_scope ? outer_scope : "");
+    d->scope = sp_xstrdup(scope ? scope : "");
+    d->outer_scope = sp_xstrdup(outer_scope ? outer_scope : "");
 }
 
 /* Resolve all declared inline aliases to a fixpoint in rbs_map, mirroring
@@ -1441,9 +1464,9 @@ static void ir_apply_other(const ir_file *f, ir_target *t) {
 }
 
 static int ir_collect_comments(const ir_file *f, ir_comment **out) {
-    int ncm = 0;
+    int ncm = 0, cap = 0;
     ir_comment *cms = NULL;
-    if (g_flat_builtin) { *out = NULL; return 0; }
+    if (f->is_builtin) { *out = NULL; return 0; }
     for (const pm_comment_t *c = (const pm_comment_t *) f->pm->comment_list.head; c; c = (const pm_comment_t *) c->node.next) {
         if (c->type == PM_COMMENT_EMBDOC) continue;
         size_t s = ir_off(f, c->location.start), e = ir_off(f, c->location.end);
@@ -1451,7 +1474,7 @@ static int ir_collect_comments(const ir_file *f, ir_comment **out) {
         size_t ls = s - lc.column;
         int leading = 1;
         for (size_t i = ls; i < s; i++) if (f->src[i] != ' ' && f->src[i] != '\t') { leading = 0; break; }
-        cms = (ir_comment *) sp_xrealloc(cms, sizeof(ir_comment) * (size_t) (ncm + 1));
+        SP_VEC_ENSURE(cms, cap, ncm + 1, 32);
         cms[ncm].start = s; cms[ncm].end = e; cms[ncm].line = (int) lc.line;
         cms[ncm].col = (int) lc.column; cms[ncm].leading = leading;
         ncm++;
@@ -1462,7 +1485,7 @@ static int ir_collect_comments(const ir_file *f, ir_comment **out) {
 
 static int ir_block_anns(const ir_file *f, const ir_comment *cms, int i, int j, ir_ann ***out) {
     ir_ann **anns = NULL;
-    int nanns = 0;
+    int nanns = 0, cap = 0;
     ir_ann *cur = NULL;
     int pending_blank = -1;
     for (int k = i; k < j; k++) {
@@ -1475,7 +1498,7 @@ static int ir_block_anns(const ir_file *f, const ir_comment *cms, int i, int j, 
             size_t pre = (kind == CL_RBS && n >= 2 && s[1] == ' ') ? 2 : 1;
             ir_ann_add_line(cur, s + pre, n - pre, cms[k].line, cms[k].col + (int) pre);
             cur->first_col = cms[k].col;
-            anns = (ir_ann **) sp_xrealloc(anns, sizeof(ir_ann *) * (size_t) (nanns + 1));
+            SP_VEC_ENSURE(anns, cap, nanns + 1, 8);
             anns[nanns++] = cur;
             pending_blank = -1;
         }
@@ -1665,7 +1688,6 @@ static void ir_associate(ir_file *f, ir_walk *w) {
 /* Does a parse hold an annotation-shaped comment? A program with none costs
  * one look at each comment. */
 static bool ir_any_annotation(const pm_parser_t *parser) {
-    if (g_flat_builtin) return false;
     for (const pm_comment_t *c = (const pm_comment_t *) parser->comment_list.head; c;
          c = (const pm_comment_t *) c->node.next) {
         if (c->type != PM_COMMENT_INLINE) continue;
@@ -1680,15 +1702,16 @@ static bool ir_any_annotation(const pm_parser_t *parser) {
  * can attach to: the classes and modules it declares join the names a type
  * resolves against (known_names), whichever file's annotation names them. */
 static void ir_walk_open(ir_file *f, ir_walk *w, pm_parser_t *parser, pm_node_t *root,
-                         const char *path, int fid) {
+                         const char *path, int fid, int is_builtin) {
     memset(f, 0, sizeof *f);
     f->path = path;
     f->fid = fid;
+    f->is_builtin = is_builtin;
     f->src = parser->start;
     f->pm = parser;
     memset(w, 0, sizeof *w);
     w->f = f;
-    ir_ctx cx = { w, "", "", 0, 0, 0 };
+    ir_ctx cx = { w, "", "", 0, 0, 0, 0 };
     pm_visit_node(root, ir_visit, &cx);
 }
 
@@ -1709,28 +1732,29 @@ static void ir_walk_close(ir_file *f, ir_walk *w) {
  * the file's parse hold one, and the classes and modules it declares, for
  * a type any file names (RBS resolves a name against the whole program's
  * declarations, wherever they are). */
-static int sp_inline_rbs_any(pm_parser_t *parser) {
+int sp_inline_rbs_any(pm_parser_t *parser) {
     return sp_inline_rbs_enabled && ir_any_annotation(parser);
 }
-static void sp_inline_rbs_declare(pm_parser_t *parser, pm_node_t *root) {
+void sp_inline_rbs_declare(pm_parser_t *parser, pm_node_t *root, int is_builtin) {
     if (!sp_inline_rbs_enabled) return;
     g_ir_declared_all = true;
     ir_file f;
     ir_walk w;
-    ir_walk_open(&f, &w, parser, root, "", 0);
-    if (ir_any_annotation(parser)) ir_collect_type_aliases(&f, &w);
+    ir_walk_open(&f, &w, parser, root, "", 0, is_builtin);
+    if (!is_builtin && ir_any_annotation(parser)) ir_collect_type_aliases(&f, &w);
     ir_walk_close(&f, &w);
 }
 
 /* Between pm_parse and flatten: attach and parse the annotations of one
  * parse, read from `path` (file `fid` of the node table's list),
  * reporting as it goes. Answers the number of errors; any stops the compile. */
-static int sp_inline_rbs_run(pm_parser_t *parser, pm_node_t *root,
-                             const char *path, int fid) {
-    if (!sp_inline_rbs_enabled || !ir_any_annotation(parser)) return 0;
+int sp_inline_rbs_run(pm_parser_t *parser, pm_node_t *root,
+                      const char *path, int fid, int is_builtin) {
+    g_inline_errors = 0;
+    if (!sp_inline_rbs_enabled || is_builtin || !ir_any_annotation(parser)) return 0;
     ir_file f;
     ir_walk w;
-    ir_walk_open(&f, &w, parser, root, path, fid);
+    ir_walk_open(&f, &w, parser, root, path, fid, is_builtin);
     if (!g_ir_declared_all) ir_collect_type_aliases(&f, &w);
     ir_resolve_aliases();
     g_hold = 1;
@@ -1747,31 +1771,34 @@ static int ir_nfact_cmp(const void *a, const void *b) {
 }
 
 /* From flatten: the facts of `node`, under the id it is about to get. */
-static void sp_inline_rbs_emit(const pm_node_t *node, int id) {
+void sp_inline_rbs_emit(NodeTable *nt, const pm_node_t *node, int id) {
     if (g_nnf == 0) return;
     if (!g_nf_sorted) { qsort(g_nf, (size_t) g_nnf, sizeof(ir_nfact), ir_nfact_cmp); g_nf_sorted = 1; }
-    if (PM_NODE_TYPE_P(node, PM_PROGRAM_NODE)) { emit_int(id, "rbs_any", 1); return; }
+    if (PM_NODE_TYPE_P(node, PM_PROGRAM_NODE)) { nt_put_int(nt, id, "rbs_any", 1); return; }
     ir_nfact key;
     key.node = node;
     ir_nfact *fa = (ir_nfact *) bsearch(&key, g_nf, (size_t) g_nnf, sizeof(ir_nfact), ir_nfact_cmp);
     if (fa == NULL) return;
     fa->emitted = 1;
-    if (fa->ret) emit_str(id, "rbs_ret", fa->ret);
+    if (fa->ret) nt_put_str(nt, id, "rbs_ret", fa->ret, strlen(fa->ret));
     /* an empty list is still a fact (`def m` with no parameters) */
-    if (fa->params) emit_str(id, "rbs_params", fa->params[0] ? fa->params : "-");
-    if (fa->ivar) emit_str(id, "rbs_ivar", fa->ivar);
-    if (fa->ivars.len) emit_str(id, "rbs_ivars", fa->ivars.buf);
-    if (fa->names.len) emit_bytes(id, "rbs_names", fa->names.buf, fa->names.len);
+    if (fa->params) {
+        const char *pv = fa->params[0] ? fa->params : "-";
+        nt_put_str(nt, id, "rbs_params", pv, strlen(pv));
+    }
+    if (fa->ivar) nt_put_str(nt, id, "rbs_ivar", fa->ivar, strlen(fa->ivar));
+    if (fa->ivars.len) nt_put_str(nt, id, "rbs_ivars", fa->ivars.buf, strlen(fa->ivars.buf));
+    if (fa->names.len) nt_put_str(nt, id, "rbs_names", fa->names.buf, fa->names.len);
     if (fa->ret || fa->params || fa->ivar) {
-        emit_int(id, "rbs_line", fa->line);
-        emit_int(id, "rbs_col", fa->col);
-        emit_int(id, "rbs_file", fa->fid);
+        nt_put_int(nt, id, "rbs_line", fa->line);
+        nt_put_int(nt, id, "rbs_col", fa->col);
+        nt_put_int(nt, id, "rbs_file", fa->fid);
     }
 }
 
 /* After flatten: a fact whose node flatten never reached would reach no
  * Scope or class either, so it is reported here rather than lost. */
-static void sp_inline_rbs_done(void) {
+void sp_inline_rbs_done(void) {
     for (int i = 0; i < g_nnf; i++) {
         ir_nfact *fa = &g_nf[i];
         if (fa->emitted || !(fa->ret || fa->params || fa->ivar || fa->ivars.len)) continue;
@@ -1780,7 +1807,7 @@ static void sp_inline_rbs_done(void) {
     }
 }
 
-static void sp_inline_rbs_free(void) {
+void sp_inline_rbs_free(void) {
     for (int i = 0; i < g_nnf; i++) {
         free(g_nf[i].ret);
         free(g_nf[i].params);
@@ -1793,4 +1820,55 @@ static void sp_inline_rbs_free(void) {
     g_nf = NULL;
     g_nnf = g_cnf = 0;
     g_nf_sorted = 0;
+    for (int i = 0; i < g_nheld; i++) free(g_held[i].text);
+    free(g_held);
+    g_held = NULL;
+    g_nheld = g_cheld = 0;
+    g_hold = 0;
 }
+#else
+/* Built without the rbs C parser (no `make deps`): an annotation cannot be
+   read, and is not applied -- which is said once, at the first one, rather
+   than nothing at all. Graph mode runs the pass once per file, and the
+   warning is still said once for the program. */
+int sp_inline_rbs_run(pm_parser_t *parser, pm_node_t *root,
+                      const char *path, int fid, int is_builtin) {
+  static int said = 0;
+  (void)root; (void)fid;
+  if (!sp_inline_rbs_enabled || said || is_builtin) return 0;
+  int previous_line = 0, previous_col = -1, block_leading = 1;
+  for (const pm_comment_t *c = (const pm_comment_t *)parser->comment_list.head; c; c = (const pm_comment_t *)c->node.next) {
+    const uint8_t *s = c->location.start;
+    size_t n = (size_t)(c->location.end - s);
+    if (c->type != PM_COMMENT_INLINE) continue;
+    pm_line_column_t lc = pm_newline_list_line_column(&parser->newline_list, s, parser->start_line);
+    const uint8_t *line_start = s - lc.column;
+    int leading = 1;
+    for (const uint8_t *p = line_start; p < s; p++)
+      if (*p != ' ' && *p != '\t') { leading = 0; break; }
+    int bl = (int)lc.line, col = (int)lc.column;
+    int continued = leading && bl == previous_line + 1 && col == previous_col;
+    if (!continued) block_leading = leading;
+    previous_line = bl;
+    previous_col = col;
+    /* A trailing block is recognized by its first comment only. Leading
+       @rbs lines and trailing #[...] applications have distinct placements. */
+    if (n < 2 || (continued && !block_leading)) continue;
+    ir_cline kind = ir_classify((const char *)s, n);
+    if (kind == CL_COLON || (block_leading && kind == CL_RBS) || (!block_leading && s[1] == '[')) {
+      fprintf(stderr, "spinel: %s:%d: warning: inline RBS comments are not applied: this spinel was "
+                      "built without the rbs parser (run `make deps` and rebuild, or pass --no-inline-rbs)\n", path, bl);
+      said = 1;
+      return 0;
+    }
+  }
+  return 0;
+}
+void sp_inline_rbs_emit(NodeTable *nt, const pm_node_t *node, int id) { (void)nt; (void)node; (void)id; }
+int sp_inline_rbs_any(pm_parser_t *parser) { (void)parser; return 0; }
+void sp_inline_rbs_declare(pm_parser_t *parser, pm_node_t *root, int is_builtin) {
+  (void)parser; (void)root; (void)is_builtin;
+}
+void sp_inline_rbs_done(void) {}
+void sp_inline_rbs_free(void) {}
+#endif

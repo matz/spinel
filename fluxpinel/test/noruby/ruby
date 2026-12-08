@@ -1,0 +1,5 @@
+#!/bin/sh
+# A ruby that fails: make test-bootstrap puts this directory first on PATH,
+# so a rule of a bootstrap build that calls ruby stops the build.
+echo "test/noruby/ruby: a rule called ruby $*" >&2
+exit 1

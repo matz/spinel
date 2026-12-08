@@ -1,0 +1,8 @@
+{a: "x"}
+{"a" => "x"}
+"cdcd"
+SymSub
+{cd: "cdcd"}
+"efef"
+StrSub
+{"ef" => "efef"}

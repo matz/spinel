@@ -72,6 +72,7 @@ static CtLocal *ct_local(CtEnv *e, const char *name) {
   return NULL;
 }
 
+static int ct_decides_on_rstr(const NodeTable *nt, CtEnv *e, int id);
 static CtVal *ct_lookup(CtEnv *e, const char *name) {
   CtLocal *l = ct_local(e, name);
   return l ? &l->v : NULL;
@@ -141,7 +142,7 @@ void ct_env_free(CtEnv *e) {
   for (int i = 0; i < e->nran; i++) { free((char *)e->ran[i].cls); free((char *)e->ran[i].meth); }
   for (int i = 0; i < e->nrelied; i++) free(e->relied[i].name);
   for (int i = 0; i < e->nesc; i++) free(e->esc[i].into);
-  free(e->esc); free(e->stale);
+  free(e->esc); free(e->stale); free(e->rstr);
   for (int i = 0; i < e->nframes; i++) {
     for (int j = 0; j < e->frames[i].nloc; j++) free(e->frames[i].loc[j].name);
     free(e->frames[i].loc);
@@ -220,7 +221,13 @@ static int ct_parts(const NodeTable *nt, CtEnv *e, int node, MvBuf *b) {
   const int *parts = nt_arr(nt, node, "parts", &pn);
   for (int i = 0; i < pn; i++) {
     NodeKind k = nt_kind(nt, parts[i]);
-    if (k == NK_StringNode) { const char *t = nt_str(nt, parts[i], "content"); mvb_puts(b, t ? t : ""); }
+    if (k == NK_StringNode) {
+      /* (a NUL in the bytes: Mv text ends at it, so the run does not
+         follow such a String) */
+      const char *t = nt_str(nt, parts[i], "content");
+      if (t && strlen(t) != nt_str_len(nt, parts[i], "content")) return 0;
+      mvb_puts(b, t ? t : "");
+    }
     else if (k == NK_EmbeddedStatementsNode) {
       Mv v;
       int st = ct_single(nt, nt_ref(nt, parts[i], "statements"));
@@ -352,7 +359,7 @@ int ct_eval(const NodeTable *nt, CtEnv *e, int node, CtVal *out) {
   case NK_StringNode: case NK_SymbolNode: {
     int str = nt_kind(nt, node) == NK_StringNode;
     const char *t = nt_str(nt, node, str ? "content" : "value");
-    if (!t) return 0;
+    if (!t || strlen(t) != nt_str_len(nt, node, str ? "content" : "value")) return 0;   /* (a NUL: ct_parts) */
     out->mv = mv_str(t, strlen(t), str ? MV_STR : MV_SYM);
     /* a frozen literal is the literal of its bytes; an unfrozen one (the
        file's pragma off) a new String each time it runs */
@@ -421,14 +428,14 @@ int ct_eval(const NodeTable *nt, CtEnv *e, int node, CtVal *out) {
   }
   case NK_AndNode: case NK_OrNode: {
     Mv l;
-    if (!ct_value(nt, e, nt_ref(nt, node, "left"), &l)) return 0;
+    if (ct_decides_on_rstr(nt, e, nt_ref(nt, node, "left")) || !ct_value(nt, e, nt_ref(nt, node, "left"), &l)) return 0;
     if ((nt_kind(nt, node) == NK_AndNode) != mv_truthy(l)) { out->mv = l; return 1; }
     return ct_eval(nt, e, nt_ref(nt, node, "right"), out);
   }
   case NK_IfNode: {
     /* `c ? a : b`, and an if whose arms are one expression each */
     Mv pv;
-    if (!ct_value(nt, e, nt_ref(nt, node, "predicate"), &pv)) return 0;
+    if (ct_decides_on_rstr(nt, e, nt_ref(nt, node, "predicate")) || !ct_value(nt, e, nt_ref(nt, node, "predicate"), &pv)) return 0;
     int arm = nt_ref(nt, node, "statements");
     if (!mv_truthy(pv)) {
       int el = nt_ref(nt, node, "subsequent");
@@ -566,7 +573,50 @@ static int ct_held(const CtEnv *e, Mv m, const char *except) {
   return 0;
 }
 
+/* does value m hold String object str, itself or inside an Array or Hash
+   (past a depth or a number of containers, it may) */
+static int ct_mv_has_str(Mv m, const char *str, int depth, int *budget) {
+  if (m.k == MV_STR) return m.s == str;
+  if (m.k != MV_ARR && m.k != MV_HASH) return 0;
+  if (depth > 16 || --*budget < 0) return 1;
+  int n = m.k == MV_HASH ? 2 * m.n : m.n;
+  for (int i = 0; i < n; i++) if (ct_mv_has_str(m.a[i], str, depth + 1, budget)) return 1;
+  return 0;
+}
+/* does a local of the frame running (other than `except`) or an instance
+   variable of self the run knows hold String object str, itself or in a
+   container */
+static int ct_str_held(const CtEnv *e, const char *str, const char *except) {
+  for (int i = 0; i < e->nloc; i++) {
+    int budget = 4096;
+    if (e->loc[i].v.k == CT_VALUE && !(except && strcmp(e->loc[i].name, except) == 0) &&
+        ct_mv_has_str(e->loc[i].v.mv, str, 0, &budget)) return 1;
+  }
+  for (int i = 0; i < e->nivar; i++) {
+    int budget = 4096;
+    if (e->ivar[i].v.k == CT_VALUE && ct_mv_has_str(e->ivar[i].v.mv, str, 0, &budget)) return 1;
+  }
+  return 0;
+}
+/* is v a String the caller holds too: one object, which a fresh literal of
+   its bytes would not be */
+static int ct_val_str_held(const CtEnv *e, CtVal v) {
+  return v.k == CT_VALUE && v.mv.k == MV_STR && ct_str_held(e, v.mv.s, NULL);
+}
+
 static void ct_param_holder(CtEnv *e, int param, const char *name, CtVal v) {
+  /* (a String no one else holds, one the caller made for the call
+     (`attribute("#{name}_id")`): the statements the caller keeps write it
+     afresh, as ct_local_made writes a String local, `+"bytes"` -- bytes
+     with no NUL, which the literal would end at) */
+  if (e->self_macro && v.k == CT_VALUE && v.mv.k == MV_STR && !v.mv.frozen && !v.shared && strlen(v.mv.s) == v.mv.slen &&
+      !ct_str_held(e, v.mv.s, name)) {
+    CtFx *f = ct_fx(e, CT_FX_LOCAL, param);
+    f->name = ct_strdup(name);
+    f->val = v;
+    ct_fx_snap(e, f);
+    return;
+  }
   /* (a default naming a parameter before it, `b: a`: one object, which two
      literals would not be; the frame's locals are the parameters bound so far) */
   if (!e->self_macro || v.k != CT_VALUE || (v.mv.k != MV_ARR && v.mv.k != MV_HASH) || v.shared || ct_held(e, v.mv, name)) return;
@@ -577,6 +627,7 @@ static void ct_param_holder(CtEnv *e, int param, const char *name, CtVal v) {
 }
 
 static int ct_bind_params(const NodeTable *nt, CtEnv *e, int def, const CtVal *pv, int np, const char **kn, const CtVal *kv, int nk) {
+  int nfx0 = e->nfx;
   int ps = nt_ref(nt, def, "parameters"), rn = 0, on = 0, kw = 0, pn = 0, used = 0;
   const int *req = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
   const int *opt = ps >= 0 ? nt_arr(nt, ps, "optionals", &on) : NULL;
@@ -646,6 +697,15 @@ static int ct_bind_params(const NodeTable *nt, CtEnv *e, int def, const CtVal *p
     CtVal b; memset(&b, 0, sizeof b); b.mv = mv_nil();
     if (!ct_env_set(e, bname, b)) return 0;
   }
+  /* (a String parameter a later default holds too, `holder = [s]`: one
+     object, which a fresh literal of its bytes would not be -- unpromoted) */
+  for (int i = e->nfx - 1; i >= nfx0; i--) {
+    CtFx *f = &e->fx[i];
+    if (f->k != CT_FX_LOCAL || f->val.k != CT_VALUE || f->val.mv.k != MV_STR || !ct_str_held(e, f->val.mv.s, f->name)) continue;
+    ct_fx_clear(f);
+    memmove(f, f + 1, sizeof *f * (size_t)(e->nfx - i - 1));
+    e->nfx--;
+  }
   return kwrest || used == nk;
 }
 
@@ -669,8 +729,8 @@ static int ct_run_macro_as(const NodeTable *nt, CtEnv *e, int call, int def, CtV
      the one object, which a literal in the callee's statements would not
      be (ct_param_holder leaves it unpromoted; a kept read of it then
      declines the form) */
-  for (int i = 0; i < np; i++) pv[i].shared |= ct_held(e, pv[i].mv, NULL);
-  for (int i = 0; i < nk; i++) kv[i].shared |= ct_held(e, kv[i].mv, NULL);
+  for (int i = 0; i < np; i++) pv[i].shared |= ct_held(e, pv[i].mv, NULL) || ct_val_str_held(e, pv[i]);
+  for (int i = 0; i < nk; i++) kv[i].shared |= ct_held(e, kv[i].mv, NULL) || ct_val_str_held(e, kv[i]);
   CtLocal *saved = sp_xmalloc(sizeof *saved * (size_t)(e->nloc + 1));
   int nsaved = e->nloc, caller = e->frame;
   memcpy(saved, e->loc, sizeof *saved * (size_t)nsaved);
@@ -1011,7 +1071,7 @@ static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n) {
   case NK_IfNode: case NK_UnlessNode: {
     int is_if = nt_kind(nt, n) == NK_IfNode;
     Mv pv;
-    if (!ct_value(nt, e, nt_ref(nt, n, "predicate"), &pv)) return 0;
+    if (ct_decides_on_rstr(nt, e, nt_ref(nt, n, "predicate")) || !ct_value(nt, e, nt_ref(nt, n, "predicate"), &pv)) return 0;
     if (mv_truthy(pv) == is_if) return ct_exec(nt, e, nt_ref(nt, n, "statements"));
     int el = nt_ref(nt, n, is_if ? "subsequent" : "else_clause");
     if (el < 0) return 1;
@@ -1021,7 +1081,7 @@ static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n) {
   case NK_CaseNode: {
     Mv v;
     int pred = nt_ref(nt, n, "predicate"), wn = 0;
-    if (pred < 0 || !ct_value(nt, e, pred, &v)) return 0;
+    if (pred < 0 || ct_decides_on_rstr(nt, e, n) || !ct_value(nt, e, pred, &v)) return 0;
     const int *ws = nt_arr(nt, n, "conditions", &wn);
     for (int i = 0; i < wn; i++) {
       if (nt_kind(nt, ws[i]) != NK_WhenNode) return 0;
@@ -1153,6 +1213,60 @@ static void ct_local_stale(CtEnv *e, const char *nm) {
   CtVal *v = nm ? ct_lookup(e, nm) : NULL;
   if (v && v->k == CT_VALUE) ct_stale_obj(e, v->mv);
 }
+/* Does node read a local holding a String a statement left as written
+   handed on (CtEnv.rstr)? The run went on knowing the bytes it held
+   before, which that code may have changed (`s << "z"`, a method of the
+   program's appending to its argument): a branch decided on them may not
+   be the one CRuby takes, and is left to run as written. A local holding
+   such a String inside an Array or Hash (`a = [s]; s << "z"; if a[0] ==
+   "ab"`) is read the same way. */
+static int ct_mv_holds_rstr(const CtEnv *e, Mv m) {
+  if (m.k != MV_STR && m.k != MV_ARR && m.k != MV_HASH) return 0;
+  if (e->rstr_all) return 1;
+  for (int i = 0; i < e->nrstr; i++) {
+    int budget = 4096;
+    if (ct_mv_has_str(m, e->rstr[i], 0, &budget)) return 1;
+  }
+  return 0;
+}
+/* remember the unfrozen Strings m is or holds as handed on; past a depth,
+   a number of elements (budget, NULL for a String alone) or a number of
+   Strings remembered, any String may be among them */
+#define CT_RSTR_MAX 4096
+static void ct_rstr_add(CtEnv *e, Mv m, int depth, int *budget) {
+  if (m.k == MV_STR) {
+    if (m.frozen) return;
+    if ((budget && --*budget < 0) || e->nrstr >= CT_RSTR_MAX) { e->rstr_all = 1; return; }
+    for (int i = 0; i < e->nrstr; i++) if (e->rstr[i] == m.s) return;
+    e->rstr = ct_grow(e->rstr, &e->crstr, e->nrstr + 1, sizeof *e->rstr);
+    e->rstr[e->nrstr++] = m.s;
+    return;
+  }
+  if (m.k != MV_ARR && m.k != MV_HASH) return;
+  if (!budget || depth > 16 || --*budget < 0) { e->rstr_all = 1; return; }
+  int n = m.k == MV_HASH ? 2 * m.n : m.n;
+  for (int i = 0; i < n; i++) ct_rstr_add(e, m.a[i], depth + 1, budget);
+}
+static int ct_decides_on_rstr(const NodeTable *nt, CtEnv *e, int id) {
+  if (id < 0 || (!e->nrstr && !e->rstr_all)) return 0;
+  if (nt_kind(nt, id) == NK_LocalVariableReadNode) {
+    const char *nm = nt_str(nt, id, "name");
+    CtVal *v = nm ? ct_lookup(e, nm) : NULL;
+    return v && v->k == CT_VALUE && ct_mv_holds_rstr(e, v->mv);
+  }
+  if (nt_kind(nt, id) == NK_InstanceVariableReadNode) {
+    const char *nm = nt_str(nt, id, "name");
+    const CtLocal *l = nm ? ct_ivar(e, nm) : NULL;
+    return l && l->v.k == CT_VALUE && ct_mv_holds_rstr(e, l->v.mv);
+  }
+  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) if (ct_decides_on_rstr(nt, e, nt_ref_at(nt, id, i))) return 1;
+  for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
+    int n = 0;
+    const int *v = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++) if (ct_decides_on_rstr(nt, e, v[j])) return 1;
+  }
+  return 0;
+}
 static void ct_escape(CtEnv *e, Mv obj, const char *into, int direct) {
   e->esc = ct_grow(e->esc, &e->cesc, e->nesc + 1, sizeof *e->esc);
   e->esc[e->nesc].obj = obj;
@@ -1236,7 +1350,10 @@ static void ct_residual_takes(const NodeTable *nt, CtEnv *e, int id, CtResCtx x)
     const CtLocal *l = nm ? ct_ivar(e, nm) : NULL;
     Mv m = l && l->v.k == CT_VALUE ? l->v.mv : mv_undef();
     if (x.keep || !nm) return;
+    if (m.k == MV_STR) ct_rstr_add(e, m, 0, NULL);   /* (a local may hold it too: `@s = s; Reg.add(@s)`) */
     if (m.k == MV_ARR || m.k == MV_HASH) {
+      int budget = 4096;
+      ct_rstr_add(e, m, 0, &budget);
       if (x.into) ct_escape(e, m, x.into, x.direct);
       else ct_stale_obj(e, m);
     }
@@ -1263,7 +1380,13 @@ static void ct_residual_takes(const NodeTable *nt, CtEnv *e, int id, CtResCtx x)
   case NK_LocalVariableReadNode: {
     const char *nm = nt_str(nt, id, "name");
     CtVal *v = nm ? ct_lookup(e, nm) : NULL;
+    if (v && v->k == CT_VALUE && v->mv.k == MV_STR && !v->mv.frozen && !x.keep) {
+      ct_rstr_add(e, v->mv, 0, NULL);
+      return;
+    }
     if (!v || v->k != CT_VALUE || (v->mv.k != MV_ARR && v->mv.k != MV_HASH) || x.keep) return;
+    /* (the Strings it holds are handed on with it: `Reg.add(a)` may append to `a[0]`) */
+    { int budget = 4096; ct_rstr_add(e, v->mv, 0, &budget); }
     if (x.into) ct_escape(e, v->mv, x.into, x.direct);
     else ct_local_stale(e, nm);
     return;
@@ -1294,7 +1417,12 @@ static void ct_residual_takes(const NodeTable *nt, CtEnv *e, int id, CtResCtx x)
     int ex = nt_ref(nt, id, k == NK_SplatNode ? "expression" : "value");
     CtVal v;
     in = x; in.direct = 0;
-    if (ct_eval(nt, e, ex, &v) && v.k == CT_VALUE && (v.mv.k == MV_ARR || v.mv.k == MV_HASH) && !mv_holds_container(v.mv)) in.keep = 1;
+    if (ct_eval(nt, e, ex, &v) && v.k == CT_VALUE && (v.mv.k == MV_ARR || v.mv.k == MV_HASH)) {
+      /* (the Strings among the elements are handed on themselves: `Reg.add(*args)` may append to `args[0]`) */
+      int budget = 4096;
+      ct_rstr_add(e, v.mv, 0, &budget);
+      if (!mv_holds_container(v.mv)) in.keep = 1;
+    }
     ct_residual_takes(nt, e, ex, in);
     return;
   }

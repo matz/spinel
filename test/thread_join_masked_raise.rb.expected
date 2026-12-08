@@ -1,0 +1,12 @@
+join: true alive=false
+rescued boom join
+join limit: true alive=false
+rescued boom join limit
+value: :done alive=false
+rescued boom value
+thread join: true alive=false
+rescued boom thread join
+thread join limit: true alive=false
+rescued boom thread join limit
+thread value: :done alive=false
+rescued boom thread value

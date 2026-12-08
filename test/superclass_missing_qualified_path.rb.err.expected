@@ -1,1 +1,1 @@
-uninitialized constant Search::Base (NameError)
+test/superclass_missing_qualified_path.rb:4:in '<module:Search>': uninitialized constant Search::Base (NameError)

@@ -1,0 +1,11 @@
+ZeroDivisionError: divided by 0
+ZeroDivisionError: divided by 0
+ZeroDivisionError: divided by 0
+ZeroDivisionError: divided by 0
+FloatDomainError: NaN
+FloatDomainError: NaN
+FloatDomainError: Infinity
+[3, 1.5]
+ZeroDivisionError: divided by 0
+ZeroDivisionError: divided by 0
+FloatDomainError: NaN

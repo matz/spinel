@@ -1,0 +1,5 @@
+[1, 2, [3]]
+RangeError: integer 9223372036854775807 too big to convert to 'int'
+RangeError: bignum too big to convert into 'long'
+RangeError: bignum too big to convert into 'long'
+[]

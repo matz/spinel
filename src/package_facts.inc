@@ -4,6 +4,7 @@
    (`boot`), and the require it rides as an add-on (`rides`), or NULL.
    make package-facts-check fails when this file is stale. */
 #define SP_PACKAGE_FACTS(X) \
+  X("backtrace_locations", "backtrace_locations", 1, NULL) \
   X("io", "io/buffer", 1, NULL) \
   X("set", "set", 1, NULL) \
   X("time", "time", 0, "time") \

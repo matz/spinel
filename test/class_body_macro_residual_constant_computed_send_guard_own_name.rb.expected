@@ -1,0 +1,4 @@
+:mine
+:mine
+spinel: a constant compiled as bound once is changed through a computed-name send of remove_const
+1

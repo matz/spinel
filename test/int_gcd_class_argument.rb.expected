@@ -1,0 +1,15 @@
+[TypeError, "not an integer"]
+[TypeError, "not an integer"]
+[TypeError, "not an integer"]
+[TypeError, "not an integer"]
+6
+12
+[2, 12]
+6
+36
+[6, 36]
+6
+3.0
+:other
+:other
+:other

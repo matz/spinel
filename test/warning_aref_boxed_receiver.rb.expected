@@ -1,0 +1,11 @@
+done
+true
+true
+false
+false
+true
+false
+false
+"wrong argument type String (expected Symbol)"
+"wrong argument type String (expected Symbol)"
+"unknown category: nope"

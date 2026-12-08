@@ -1,6 +1,11 @@
 # A blank slate's conditional respond_to_missing? def has Kernel's behind it where an include that
 # may not have run brought Kernel in (the include's own statement sets the class's cell), and
 # NoMethodError where it did not.
+# (Kernel under a condition the run decides comes through a module of the
+# program: an include of Kernel itself there is refused at compile time)
+module KernelMix
+  include ::Kernel
+end
 class ViaMethod < BasicObject
   if ::ARGV.size == 9
     def respond_to_missing?(n, p) = true
@@ -20,7 +25,7 @@ class ViaMethodIdle < BasicObject
 end
 
 class ViaBody < BasicObject
-  include ::Kernel if ::ARGV.size == 3
+  include ::KernelMix if ::ARGV.size == 3
   if ::ARGV.size == 9
     def respond_to_missing?(n, p) = true
   end
@@ -29,7 +34,7 @@ class ViaBody < BasicObject
 end
 
 class ViaBodyRan < BasicObject
-  include ::Kernel if ::ARGV.size == 0
+  include ::KernelMix if ::ARGV.size == 0
   def to_s = super
 end
 

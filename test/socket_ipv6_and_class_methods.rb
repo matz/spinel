@@ -1,3 +1,4 @@
+# spinel: ipv6 -- a UDP socket bound to ::1
 # UDP over IPv6, and the Socket class methods.
 require "socket"
 

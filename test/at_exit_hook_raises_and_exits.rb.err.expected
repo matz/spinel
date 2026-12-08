@@ -1,5 +1,5 @@
 hook 4 (registered last, runs first)
 hook 3 exiting
-hook 2 blew up (RuntimeError)
+test/at_exit_hook_raises_and_exits.rb:10:in 'block in <main>': hook 2 blew up (RuntimeError)
 hook 1 (registered first, runs last)
-boom (ArgumentError)
+test/at_exit_hook_raises_and_exits.rb:14:in '<main>': boom (ArgumentError)

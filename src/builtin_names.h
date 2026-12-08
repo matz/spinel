@@ -32,7 +32,7 @@ int is_basic_arith(const char *n);    /* + - * / (is_arith_op adds % and **) */
 int is_int_arith_op(const char *n);   /* + - * / %: an Integer's arithmetic that answers an Integer */
 int is_add_sub_mul(const char *n);    /* + - * */
 int is_int_bit_op(const char *n);     /* & | ^ << >>: Integer's bitwise operators */
-int is_embedding_builtin(const char *nm); /* Array Hash String: subclass instances embed the builtin */
+int is_embedding_builtin(const char *nm); /* Array Hash String Time Range: subclass instances embed the builtin */
 int is_class_name_name(const char *n);   /* name */
 int is_inspect_name(const char *n);       /* inspect */
 int is_object_class_name(const char *n);   /* Object alone: the top level's constants */
@@ -800,7 +800,8 @@ enum {
   LR_ENUM_NAME,        /* desugar_builtin_enum_calls: a name for a builtins/enumerable.rb definition */
   LR_INDEX_BLOCK,      /* desugar_builtin_enum_calls: Array#index with a block */
   LR_WITH_OBJECT,      /* a stored Enumerator's with_object */
-  LR_TO_SET            /* to_set -> Set.new(recv.to_a) */
+  LR_TO_SET,           /* to_set -> Set.new(recv.to_a) */
+  LR_BT_LOCATIONS      /* desugar_backtrace_locations */
 };
 /* the receiver: no condition, none, one, the constant recv_name, or a call
    named recv_name (on the constant recv_const when that is not NULL) */

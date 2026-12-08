@@ -1,0 +1,10 @@
+# A project whose native part uses a package with C code.
+[package]
+name = "depaot"
+version = "0.1.0"
+
+[dependencies]
+gauge = { path = "../pkg/gauge" }
+
+[fluxpinel]
+aot = "lib/aot.rb"

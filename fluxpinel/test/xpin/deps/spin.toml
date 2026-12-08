@@ -1,0 +1,8 @@
+# A project at step 1 of the ladder: a package with C code, and no native
+# part of its own.
+[package]
+name = "deps"
+version = "0.1.0"
+
+[dependencies]
+gauge = { path = "../pkg/gauge" }

@@ -49,19 +49,11 @@ typedef struct {
   int vis_rt;
 } RF;
 
-static void *rf_xrealloc(void *p, size_t sz) {
-  void *r = sp_xrealloc(p, sz);
-  return r;
-}
-
 static void rf_add_edge(RF *f, int from, int to) {
   if (from < 0 || from >= f->ns || to < 0 || to >= f->ns) return;
   for (int i = 0; i < f->ntg[from]; i++)
     if (f->tg[from][i] == to) return;
-  if (f->ntg[from] == f->ctg[from]) {
-    f->ctg[from] = f->ctg[from] ? f->ctg[from] * 2 : 8;
-    f->tg[from] = (int *)rf_xrealloc(f->tg[from], sizeof(int) * (size_t)f->ctg[from]);
-  }
+  SP_VEC_ENSURE(f->tg[from], f->ctg[from], f->ntg[from] + 1, 8);
   f->tg[from][f->ntg[from]++] = to;
 }
 
@@ -69,10 +61,7 @@ static void rf_add_yblk(RF *f, int mi, int blk) {
   if (mi < 0 || mi >= f->ns || blk < 0) return;
   for (int i = 0; i < f->nyblk[mi]; i++)
     if (f->yblk[mi][i] == blk) return;
-  if (f->nyblk[mi] == f->cyblk[mi]) {
-    f->cyblk[mi] = f->cyblk[mi] ? f->cyblk[mi] * 2 : 4;
-    f->yblk[mi] = (int *)rf_xrealloc(f->yblk[mi], sizeof(int) * (size_t)f->cyblk[mi]);
-  }
+  SP_VEC_ENSURE(f->yblk[mi], f->cyblk[mi], f->nyblk[mi] + 1, 4);
   f->yblk[mi][f->nyblk[mi]++] = blk;
 }
 
@@ -838,7 +827,6 @@ static void rf_mark_cycles_and_propagate(RF *f) {
   }
   int *rfrom = (int *)sp_xmalloc(sizeof(int) * ((size_t)nedge + 1));
   int *rnext = (int *)sp_xmalloc(sizeof(int) * ((size_t)nedge + 1));
-  if (!rhead || !work || !rfrom || !rnext) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int s = 0, x = 0; s < ns; s++)
     for (int i = 0; i < f->ntg[s]; i++, x++) {
       int v = f->tg[s][i];
@@ -1020,10 +1008,6 @@ void an_raise_facts(Compiler *c) {
   c->scope_may_raise_n = ns;
   c->node_elide_setjmp = (unsigned char *)sp_xcalloc((size_t)nn + 1, 1);
   c->node_elide_setjmp_n = nn;
-  if (!c->scope_may_raise || !c->node_elide_setjmp) {
-    fprintf(stderr, "spinel: out of memory\n");
-    exit(1);
-  }
   /* Under --exceptions=abort, keep conservative defaults so abort-mode
      refusals remain untouched. */
   if (g_exc_abort) {
@@ -1047,11 +1031,6 @@ void an_raise_facts(Compiler *c) {
   f.cyblk = (int *)sp_xcalloc((size_t)ns + 1, sizeof(int));
   f.cls_head = (int *)sp_xmalloc(sizeof(int) * ((size_t)c->nclasses + 1));
   f.cls_next = (int *)sp_xmalloc(sizeof(int) * ((size_t)c->nclasses + 1));
-  if (!f.tg || !f.ntg || !f.ctg || !f.yield_unk || !f.yblk || !f.nyblk || !f.cyblk ||
-      !f.cls_head || !f.cls_next) {
-    fprintf(stderr, "spinel: out of memory\n");
-    exit(1);
-  }
   for (int k = 0; k < c->nclasses; k++) { f.cls_head[k] = -1; f.cls_next[k] = -1; }
   for (int k = 0; k < c->nclasses; k++) {
     int p = c->classes[k].parent;

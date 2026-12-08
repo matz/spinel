@@ -3164,12 +3164,6 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/string_minus_receiver_call.rb:11: undefined method '-' for an instance of String (NoMethodError)
 spinel: 1 refusal, nothing written
 == test/reject/string_minus_receiver_call.rb [promote] rc=0
-== test/reject/string_mutator_jump_arm.rb [default] rc=1
-spinel: test/reject/string_mutator_jump_arm.rb:7: unsupported expression: node N (ReturnNode)
-spinel: 1 refusal, nothing written
-== test/reject/string_mutator_jump_arm.rb [promote] rc=1
-spinel: test/reject/string_mutator_jump_arm.rb:7: unsupported expression: node N (ReturnNode)
-spinel: 1 refusal, nothing written
 == test/reject/string_split_local_each_rescue_modifier_retry.rb [default] rc=1
 spinel: test/reject/string_split_local_each_rescue_modifier_retry.rb:8: unsupported retry (outside rescue): node N (RetryNode)
 spinel: 1 refusal, nothing written

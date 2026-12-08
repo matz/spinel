@@ -1076,6 +1076,17 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
     buf_printf(b, "), %s)", res_o && oint_kind(res) ? oint_nil(res) : raise_tail_value_c(c, res));
     return;
   }
+  /* A return or a redo as an arm gives no value either: it is written as
+     the statement it is, and the slot takes the value a raise arm leaves
+     it (`if c then p e else return e end` as a block's value). A next has
+     its own expression form. */
+  { NodeKind jk = nt_kind(nt, nt_paren_single(nt, nd));
+    if (jk == NK_ReturnNode || jk == NK_RedoNode) {
+      buf_puts(b, "({ ");
+      emit_stmt(c, nt_paren_single(nt, nd), b, 0);
+      buf_printf(b, " %s; })", res_o && oint_kind(res) ? oint_nil(res) : raise_tail_value_c(c, res));
+      return;
+    } }
   if (node_is_empty_container(c, nd)) nd = nt_paren_single(c->nt, nd);   /* `([])` is `[]` */
   NodeKind bk = nt_kind(nt, nd);
   if (res_o && oint_kind(res)) { emit_oint_expr(c, nd, res, b); return; }

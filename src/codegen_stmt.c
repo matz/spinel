@@ -17653,7 +17653,9 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         emit_indent(b, indent);
         char cgx[80]; typed_elem_getf(cgx, sizeof cgx, st, k, "_t%d, %dLL", tarr, i);
         buf_printf(b, "cst_%s = ", cnm_rt);
-        if (sp_streq(k, "Poly") && !ty_is_untyped(cv_rt->type)) {
+        /* (one representation: a handle constant takes the element itself) */
+        if (sp_streq(k, "Str") && ch.r.handle) buf_printf(b, "sp_StrArray_get_e(_t%d, %dLL)", tarr, i);
+        else if (sp_streq(k, "Poly") && !ty_is_untyped(cv_rt->type)) {
           emit_unbox_text_h(c, ch.r.as_ty, ch.r.handle, cgx, b);  /* typed constant from a poly tuple */
         }
         else

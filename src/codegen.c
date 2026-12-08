@@ -28204,6 +28204,9 @@ char *codegen_program(const NodeTable *nt) {
   memset(&g_proc_protos, 0, sizeof g_proc_protos);
   if (g_pool_fwd) memset(g_pool_fwd, 0, (size_t)g_pool_fwd_n);
 
+  /* SPINEL_TAG_CHECK: the C is made, so every tag a name came from is
+     given; checked before a refusal or a --dump-* exits the run */
+  if (getenv("SPINEL_TAG_CHECK")) comp_node_tag_check(c);
   if (g_ext_init_name) {
     ext_refuse_param_mutation(c);
     /* the emitted header IS Layer 1's contract: init, the try-frame pair,
@@ -28241,9 +28244,6 @@ char *codegen_program(const NodeTable *nt) {
     each_widened_slot(c, warn_widened_slot, NULL);
     g_ws_pass = WS_ALL;
   }
-  /* SPINEL_TAG_CHECK: the C is made, so every tag a name came from is
-     given; checked before a refusal or a --dump-* exits the run */
-  if (getenv("SPINEL_TAG_CHECK")) comp_node_tag_check(c);
   /* Every refusal was reported as its unit was abandoned; the run fails here,
      once, with nothing written (SP_COLLECT_ERRORS emits the rest regardless,
      for a reduction). */

@@ -14612,6 +14612,9 @@ sp_int sp_proc_curry_max(sp_Proc *p, sp_sym req_id, sp_sym opt_id, sp_sym rest_i
 }
 
 /* Evicted PolyArray / EqlSet / sort / boxed-receiver cold helpers from spinel_rt.h. */
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility push(hidden)
+#endif
 sp_RbVal sp_ary_lift_kinds(sp_RbVal a, int kinds) {
   if (a.tag != SP_TAG_OBJ || !a.v.p) return a;
   int fits = a.cls_id == SP_BUILTIN_INT_ARRAY ? 1 : a.cls_id == SP_BUILTIN_FLT_ARRAY ? (1 | 2)
@@ -15242,3 +15245,6 @@ sp_bool sp_PolyArray_include(sp_PolyArray *a, sp_RbVal v) {
   }
   return FALSE;
 }
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility pop
+#endif

@@ -8913,11 +8913,15 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
            types (an arm of a run-time dispatch this call may never take:
            `m.classify("gear")` over two modules whose classify take a String
            and an Array): the seed's TypeError where the call runs, as a boxed
-           argument's check raises it (emit_rbs_checked_text), not a refusal */
+           argument's check raises it (emit_rbs_checked_text), not a refusal.
+           So does a `bool` one (a class value's `new` reaching a seeded
+           initialize's entry with an object of another class), which names
+           no class of its own. */
         else if (p && p->rbs_seeded && !ty_is_unknown_or_void(at) &&
                  repr_coerce_text_form(c, provided, at, pt, CO_HOLD) == CF_REFUSE &&
-                 (ty_is_array(pt) || ty_is_hash(pt) || conv_cls_name_of(c, pt))) {
-          const char *want = ty_is_array(pt) ? "Array" : ty_is_hash(pt) ? "Hash" : conv_cls_name_of(c, pt);
+                 (ty_is_array(pt) || ty_is_hash(pt) || pt == TY_BOOL || conv_cls_name_of(c, pt))) {
+          const char *want = ty_is_array(pt) ? "Array" : ty_is_hash(pt) ? "Hash" : pt == TY_BOOL ? "true or false"
+                           : conv_cls_name_of(c, pt);
           int tv = ++g_tmp;
           buf_printf(out, "({ sp_RbVal _t%d = ", tv);
           emit_boxed(c, provided, out);

@@ -9094,6 +9094,8 @@ typedef struct {
   ANameIndex attr_writers;  /* attr_writer/attr_accessor base name -> id */
   int *const_set_calls;
   int n_const_set, cap_const_set;
+  int *opaque_mix_calls;    /* include/prepend/extend with non-const or aliased arg */
+  int n_opaque_mix, cap_opaque_mix;
 } EngineAbsIx;
 
 static void engine_abs_ix_free(EngineAbsIx *ix) {
@@ -9104,7 +9106,14 @@ static void engine_abs_ix_free(EngineAbsIx *ix) {
   ani_free(&ix->defs);
   ani_free(&ix->attr_writers);
   free(ix->const_set_calls);
+  free(ix->opaque_mix_calls);
   memset(ix, 0, sizeof *ix);
+}
+
+static void engine_abs_ix_add_opaque_mix(EngineAbsIx *ix, int id) {
+  if (ix->n_opaque_mix > 0 && ix->opaque_mix_calls[ix->n_opaque_mix - 1] == id) return;
+  SP_VEC_ENSURE(ix->opaque_mix_calls, ix->cap_opaque_mix, ix->n_opaque_mix + 1, 16);
+  ix->opaque_mix_calls[ix->n_opaque_mix++] = id;
 }
 
 static void engine_abs_ix_ensure(Compiler *c, EngineAbsIx *ix) {
@@ -9143,6 +9152,8 @@ static void engine_abs_ix_ensure(Compiler *c, EngineAbsIx *ix) {
       if (nm) ani_add(&ix->defs, nm, id);
     }
   }
+  ANameIndex cs_names = {0};
+  int has_dyn_const_set = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *cn = nt_str(nt, id, "name");
     int via = 0;
@@ -9152,6 +9163,7 @@ static void engine_abs_ix_ensure(Compiler *c, EngineAbsIx *ix) {
       for (int a = via; a < ac; a++) {
         const char *mn = nt_is_const_ref_kind(nt_kind(nt, av[a])) ? nt_str(nt, av[a], "name") : NULL;
         if (mn) ani_add(&ix->mix_calls, mn, id);
+        else engine_abs_ix_add_opaque_mix(ix, id);
       }
     }
     if (cn && (is_attr_name(cn) || is_define_method_name(cn) || is_alias_method_name(cn))) {
@@ -9168,6 +9180,10 @@ static void engine_abs_ix_ensure(Compiler *c, EngineAbsIx *ix) {
     if (sn && is_const_set_name(sn)) {
       SP_VEC_ENSURE(ix->const_set_calls, ix->cap_const_set, ix->n_const_set + 1, 16);
       ix->const_set_calls[ix->n_const_set++] = id;
+      int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+      const char *csn = ac > via ? vis_arg_name(nt, av[via]) : NULL;
+      if (csn) ani_add(&cs_names, csn, id);
+      else has_dyn_const_set = 1;
     }
   }
   for (int i = 0; i < g_sce_npend; i++)
@@ -9175,6 +9191,26 @@ static void engine_abs_ix_ensure(Compiler *c, EngineAbsIx *ix) {
   ani_sort(&ix->written);
   ani_sort(&ix->written_leaf);
   ani_sort(&ix->mix_calls);
+  ani_sort(&cs_names);
+  /* A mixin call passing a constant that is written by a value assignment
+     (`M = Outer::Inner; Target.include(M)`) or `const_set` may alias any
+     module; record it as opaque so `engine_def_mixed_in_only` stays sound. */
+  for (int i = 0; i < ix->mix_calls.n; i++) {
+    const char *mn = ix->mix_calls.e[i].name;
+    int alias = has_dyn_const_set;
+    if (!alias) {
+      int ci = ani_first(&cs_names, mn);
+      if (ci < cs_names.n && sp_streq(cs_names.e[ci].name, mn)) alias = 1;
+    }
+    if (!alias) {
+      for (int wi = ani_first(&ix->written_leaf, mn);
+           wi < ix->written_leaf.n && sp_streq(ix->written_leaf.e[wi].name, mn); wi++) {
+        if (!nt_is_class_or_mod_kind(nt_kind(nt, ix->written_leaf.e[wi].v))) { alias = 1; break; }
+      }
+    }
+    if (alias) engine_abs_ix_add_opaque_mix(ix, ix->mix_calls.e[i].v);
+  }
+  ani_free(&cs_names);
   for (int i = 0; i < ix->class_defs.n; i++) ix->class_defs.e[i].ord = ix->class_defs.e[i].v;
   ani_sort(&ix->class_defs);
   ani_sort(&ix->defs);
@@ -9468,6 +9504,12 @@ static int engine_def_mixed_in_only(NodeTable *nt, int id, int in, const EngineA
   if (md < 0) return 0;
   const char *leaf = class_def_name(nt, md);
   if (!leaf) return 0;
+  for (int i = 0; i < ix->n_opaque_mix; i++) {
+    int k = ix->opaque_mix_calls[i];
+    const char *cn = nt_kind(nt, k) == NK_CallNode ? call_sent_name(nt, k, NULL) : NULL;
+    if (!cn || (!sp_streq(cn, "include") && !sp_streq(cn, "prepend") && !sp_streq(cn, "extend"))) continue;
+    if (!engine_inside(nt, in, k, 0)) return 0;
+  }
   int inside = 0;
   for (int i = ani_first(&ix->mix_calls, leaf); i < ix->mix_calls.n && sp_streq(ix->mix_calls.e[i].name, leaf); i++) {
     int k = ix->mix_calls.e[i].v;

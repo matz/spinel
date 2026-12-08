@@ -6736,7 +6736,7 @@ static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
   }
   return found;
 }
-int comp_bare_gets_is_argf(Compiler *c, int id, int kernel_self) {
+static int bare_gets_facts(Compiler *c) {
   static const NodeTable *memo_nt = NULL;
   static unsigned memo_ver = 0;
   static int memo_count = -1, memo_ans = 0;
@@ -6744,9 +6744,16 @@ int comp_bare_gets_is_argf(Compiler *c, int id, int kernel_self) {
     memo_nt = c->nt; memo_ver = c->nt->version; memo_count = c->nt->count;
     memo_ans = bare_gets_scan(c, c->nt);
   }
-  if (memo_ans & BGS_LAST) return 0;
+  return memo_ans;
+}
+/* Does the program read $_ as bare_gets_scan asks, so that no gets of
+   Kernel's is compiled in it? */
+int comp_gets_reads_last(Compiler *c) { return (bare_gets_facts(c) & BGS_LAST) != 0; }
+int comp_bare_gets_is_argf(Compiler *c, int id, int kernel_self) {
+  int facts = bare_gets_facts(c);
+  if (facts & BGS_LAST) return 0;
   if (nt_ref(c->nt, id, "receiver") < 0 && nt_int(c->nt, id, "kernel_recv", 0)) return 1;
-  return !(memo_ans & BGS_OWN) && (kernel_self || !(memo_ans & BGS_BLANK));
+  return !(facts & BGS_OWN) && (kernel_self || !(facts & BGS_BLANK));
 }
 
 static int comp_method_index_direct(Compiler *c, const char *name);

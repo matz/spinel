@@ -7614,6 +7614,9 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   for (int i = 0; i < nb && na < 64; i++) {
     const BuiltinClass *row = builtin_class_at(bval[i]);
     const char *bn = row ? row->name : NULL;
+    /* not Kernel.gets where no gets of Kernel's is compiled: the arm
+       refused the program for an IO's gets */
+    if (bn && argc == 0 && sp_streq(nm, "gets") && sp_streq(bn, "Kernel") && comp_gets_reads_last(c)) continue;
     /* (past a receiver other than a local's read, only a builtin whose
        method takes the call's count, or one whose object the facts say the
        value may hold: another's arm is only its ArgumentError, where the

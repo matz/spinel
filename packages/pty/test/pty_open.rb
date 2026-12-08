@@ -5,7 +5,7 @@
 # terminal's device path, the slave is a terminal, what is written to the
 # slave reads back from the master (the terminal turns "\n" into "\r\n"),
 # what is written to the master reaches the slave, the size set on the slave
-# reads back, both are close-on-exec, and the block form answers the
+# reads back, both are close-on-exec and synchronous, and the block form answers the
 # block's value and closes both after it.
 require "pty"
 require "io/console"
@@ -21,6 +21,11 @@ p master.readpartial(16)
 master.write "in\n"
 p slave.gets
 p master.close_on_exec?, slave.close_on_exec?
+# both are synchronous: a prompt written without a newline is on the master
+# at once
+p master.sync, slave.sync
+slave.write "prompt> "
+p master.readpartial(16)
 slave.close
 master.close
 kept = nil

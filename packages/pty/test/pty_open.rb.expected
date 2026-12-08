@@ -8,5 +8,8 @@ true
 "in\n"
 true
 true
+true
+true
+"in\r\nprompt> "
 "blk\r\n"
 [true, true]

@@ -38,14 +38,21 @@ module PTY
   end
 
   # PTY.open: a new terminal's master (an IO) and slave (a File by the
-  # device's path), both close-on-exec, the slave opened without becoming
-  # the controlling terminal. With a block, the block is given the two and
-  # its value is the answer; both are closed after it, as in CRuby.
+  # device's path), both close-on-exec and synchronous, the slave opened
+  # without becoming the controlling terminal; where the slave cannot be
+  # opened, the master is closed before the error goes on. With a block, the
+  # block is given the two and its value is the answer; both are closed after
+  # it, as in CRuby.
   def self.open
-    fd = Native.open_master
-    name = Native.slave_name(fd)
-    master = IO.new(fd, "r+")
-    slave = File.open(name, File::RDWR | File::NOCTTY)
+    master = IO.new(Native.open_master, "r+")
+    begin
+      slave = File.open(Native.slave_name(master.fileno), File::RDWR | File::NOCTTY)
+    rescue Exception
+      master.close
+      raise
+    end
+    master.sync = true
+    slave.sync = true
     return [master, slave] unless block_given?
     begin
       yield master, slave

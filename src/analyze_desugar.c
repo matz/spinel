@@ -22680,15 +22680,21 @@ static int chk_site_answers(const char *cls, const char *hook, const char *owner
 }
 void refuse_conv_hook_at(Compiler *c, int site, int val, const char *hook) {
   TyKind t = comp_ntype(c, val);
-  const char *cls = chk_class_of(t);
+  /* (a literal is of its class, whatever slot holds it) */
+  NodeKind vk = nt_kind(c->nt, val);
+  if (t == TY_POLY && vk == NK_ArrayNode) t = TY_POLY_ARRAY;
+  else if (t == TY_POLY && vk == NK_HashNode) t = TY_POLY_POLY_HASH;  const char *cls = chk_class_of(t);
   char msg[512];
   /* a value of a kind only the run time knows (boxed): where a reopening
      redefines the hook for a class whose typed values it misses, the boxed
      one is missed too */
   if (t == TY_POLY) {
     for (int i = 0; i < chk_n; i++) {
-      /* (a pair a typed value converts through right does so boxed too) */
-      if (!sp_streq(chk_pairs[i][1], hook) || chk_site_answers(chk_pairs[i][0], hook, chk_pairs[i][0])) continue;
+      /* (a pair a typed value converts through right does so boxed too,
+         but for to_proc: a boxed `&x` takes a Proc, a Method or a Symbol,
+         and raises TypeError for any other value, whatever its to_proc) */
+      if (!sp_streq(chk_pairs[i][1], hook) ||
+          (!sp_streq(hook, "to_proc") && chk_site_answers(chk_pairs[i][0], hook, chk_pairs[i][0]))) continue;
       snprintf(msg, sizeof msg, "an implicit conversion through %s of a value whose class only the run time knows, "
                "where the program redefines %s#%s, is not supported: the conversion would not call it; call %s "
                "explicitly here (see docs/limitations.md)", hook, chk_pairs[i][0], hook, hook);
@@ -22716,6 +22722,65 @@ void refuse_conv_hook_at(Compiler *c, int site, int val, const char *hook) {
            "the conversion would not call it; call %s explicitly here (see docs/limitations.md)", cls, owner, hook, hook);
   unsupported_feature_collect(c, site, msg);
 }
+/* The values expression v can answer, through an if's arms (an arm left
+   out answers nil, which converts to no block), parentheses and the last
+   statement of a sequence; -1 when there are more than cap */
+static int chk_value_leaves(const NodeTable *nt, int v, int *out, int n, int cap) {
+  if (v < 0 || n < 0) return n;
+  NodeKind k = nt_kind(nt, v);
+  if (k == NK_StatementsNode) {
+    int bn = 0; const int *bv = nt_arr(nt, v, "body", &bn);
+    return bn ? chk_value_leaves(nt, bv[bn - 1], out, n, cap) : n;
+  }
+  if (k == NK_ParenthesesNode || k == NK_ElseNode)
+    return chk_value_leaves(nt, nt_ref(nt, v, k == NK_ElseNode ? "statements" : "body"), out, n, cap);
+  if (k == NK_IfNode || k == NK_UnlessNode) {
+    n = chk_value_leaves(nt, nt_ref(nt, v, "statements"), out, n, cap);
+    return chk_value_leaves(nt, nt_ref(nt, v, k == NK_IfNode ? "subsequent" : "else_clause"), out, n, cap);
+  }
+  if (n >= cap) return -1;
+  out[n] = v;
+  return n + 1;
+}
+/* The value a compiler temp (`__tpconv_` of a boxed `&x`, its
+   __blk_conv's operand; `__tproc_` of a `&.`) holds: the one write's,
+   through __blk_conv to its operand; v itself for any other */
+static int chk_temp_value(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  if (v >= 0 && nt_kind(nt, v) == NK_CallNode && sp_streq(nt_str(nt, v, "name"), "__blk_conv")) {
+    int an = 0; const int *av = nt_call_args(nt, v, &an);
+    if (an == 1) v = av[0];
+  }
+  for (int hop = 0; hop < 4 && v >= 0 && nt_kind(nt, v) == NK_LocalVariableReadNode; hop++) {
+    const char *vn = nt_str(nt, v, "name");
+    Scope *vs = comp_scope_of(c, v);
+    if (!vn || strncmp(vn, "__", 2) != 0 || !vs) break;
+    int w = comp_lvw_first_sc(c, vs->idx, vn);
+    if (w < 0 || comp_lvw_next_sc(c, w) >= 0 || nt_kind(nt, w) != NK_LocalVariableWriteNode) break;
+    int x = nt_ref(nt, w, "value");
+    if (x >= 0 && nt_kind(nt, x) == NK_CallNode && sp_streq(nt_str(nt, x, "name"), "__blk_conv")) {
+      int an = 0; const int *av = nt_call_args(nt, x, &an);
+      x = an == 1 ? av[0] : -1;
+    }
+    if (x < 0) break;
+    v = x;
+  }
+  return v;
+}
+/* A `&` operand: each value it can be, seen through the compiler's temps
+   (a boxed operand is converted at run time, by __blk_conv, which takes a
+   Proc, a Method, a Symbol or nil, and a builtin's value through no
+   to_proc of the program's) */
+static void refuse_conv_hook_block_arg(Compiler *c, int site, int e, int depth) {
+  int v = chk_temp_value(c, e);
+  int lv[8], nl = chk_value_leaves(c->nt, v, lv, 0, 8);
+  if (nl <= 0 || depth >= 4) { refuse_conv_hook_at(c, site, v, "to_proc"); return; }
+  for (int l = 0; l < nl; l++) {
+    /* (a temp's value may be an if of its own: its arms again) */
+    if (lv[l] == v && chk_temp_value(c, v) == v) refuse_conv_hook_at(c, site, v, "to_proc");
+    else refuse_conv_hook_block_arg(c, site, lv[l], depth + 1);
+  }
+}
 /* Is block-parameter or target list `id` (a ParametersNode's requireds or a
    MultiTargetNode's lefts) one a single yielded value of a hooked class
    would destructure: two or more targets, the first of a builtin class, the
@@ -22742,7 +22807,7 @@ void refuse_conv_hook_sites(Compiler *c) {
   ids = nt_nodes_of_kind(nt, NK_BlockArgumentNode, &cnt);
   for (int i = 0; i < cnt; i++) {
     int e = nt_ref(nt, ids[i], "expression");
-    if (e >= 0) refuse_conv_hook_at(c, ids[i], e, "to_proc");
+    if (e >= 0) refuse_conv_hook_block_arg(c, ids[i], e, 0);
   }
   ids = nt_nodes_of_kind(nt, NK_AssocSplatNode, &cnt);
   for (int i = 0; i < cnt; i++) {

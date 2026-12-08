@@ -1322,6 +1322,26 @@ spinel: test/reject/conversion_hook_boxed_double_splat.rb:9: an implicit convers
 spinel: test/reject/conversion_hook_boxed_splat.rb:8: an implicit conversion through to_a of a value whose class only the run time knows, where the program redefines Symbol#to_a, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
 == test/reject/conversion_hook_boxed_splat.rb [promote] rc=1
 spinel: test/reject/conversion_hook_boxed_splat.rb:8: an implicit conversion through to_a of a value whose class only the run time knows, where the program redefines Symbol#to_a, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
+== test/reject/conversion_hook_boxed_to_proc_array.rb [default] rc=1
+spinel: test/reject/conversion_hook_boxed_to_proc_array.rb:8: an implicit conversion through to_proc of a value whose class only the run time knows, where the program redefines Array#to_proc, is not supported: the conversion would not call it; call to_proc explicitly here (see docs/limitations.md)
+== test/reject/conversion_hook_boxed_to_proc_array.rb [promote] rc=1
+spinel: test/reject/conversion_hook_boxed_to_proc_array.rb:8: an implicit conversion through to_proc of a value whose class only the run time knows, where the program redefines Array#to_proc, is not supported: the conversion would not call it; call to_proc explicitly here (see docs/limitations.md)
+== test/reject/conversion_hook_boxed_to_proc_float.rb [default] rc=1
+spinel: test/reject/conversion_hook_boxed_to_proc_float.rb:8: an implicit conversion through to_proc of a value whose class only the run time knows, where the program redefines Float#to_proc, is not supported: the conversion would not call it; call to_proc explicitly here (see docs/limitations.md)
+== test/reject/conversion_hook_boxed_to_proc_float.rb [promote] rc=1
+spinel: test/reject/conversion_hook_boxed_to_proc_float.rb:8: an implicit conversion through to_proc of a value whose class only the run time knows, where the program redefines Float#to_proc, is not supported: the conversion would not call it; call to_proc explicitly here (see docs/limitations.md)
+== test/reject/conversion_hook_boxed_to_proc_hash.rb [default] rc=1
+spinel: test/reject/conversion_hook_boxed_to_proc_hash.rb:8: an implicit conversion through to_proc of a value whose class only the run time knows, where the program redefines Hash#to_proc, is not supported: the conversion would not call it; call to_proc explicitly here (see docs/limitations.md)
+== test/reject/conversion_hook_boxed_to_proc_hash.rb [promote] rc=1
+spinel: test/reject/conversion_hook_boxed_to_proc_hash.rb:8: an implicit conversion through to_proc of a value whose class only the run time knows, where the program redefines Hash#to_proc, is not supported: the conversion would not call it; call to_proc explicitly here (see docs/limitations.md)
+== test/reject/conversion_hook_boxed_to_proc_integer.rb [default] rc=1
+spinel: test/reject/conversion_hook_boxed_to_proc_integer.rb:12: an implicit conversion through to_proc of a value whose class only the run time knows, where the program redefines Integer#to_proc, is not supported: the conversion would not call it; call to_proc explicitly here (see docs/limitations.md)
+== test/reject/conversion_hook_boxed_to_proc_integer.rb [promote] rc=1
+spinel: test/reject/conversion_hook_boxed_to_proc_integer.rb:12: an implicit conversion through to_proc of a value whose class only the run time knows, where the program redefines Integer#to_proc, is not supported: the conversion would not call it; call to_proc explicitly here (see docs/limitations.md)
+== test/reject/conversion_hook_boxed_to_proc_string.rb [default] rc=1
+spinel: test/reject/conversion_hook_boxed_to_proc_string.rb:8: an implicit conversion through to_proc of a value whose class only the run time knows, where the program redefines String#to_proc, is not supported: the conversion would not call it; call to_proc explicitly here (see docs/limitations.md)
+== test/reject/conversion_hook_boxed_to_proc_string.rb [promote] rc=1
+spinel: test/reject/conversion_hook_boxed_to_proc_string.rb:8: an implicit conversion through to_proc of a value whose class only the run time knows, where the program redefines String#to_proc, is not supported: the conversion would not call it; call to_proc explicitly here (see docs/limitations.md)
 == test/reject/conversion_hook_float_to_a.rb [default] rc=1
 spinel: test/reject/conversion_hook_float_to_a.rb:8: an implicit conversion of a value of class Float through Float#to_a, which the program redefines, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
 == test/reject/conversion_hook_float_to_a.rb [promote] rc=1

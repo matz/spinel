@@ -104,6 +104,10 @@ host the compiler runs on:
   is a `RangeError` when it does not fit.
 - `INT32_MIN` is an ordinary Integer there, as `INT64_MIN` is on 64-bit: the
   nil of an `Integer | nil` slot is a flag beside the word on both widths.
+- `Process.clock_gettime` and `Process.clock_getres` with an integer unit
+  (`:second`, `:millisecond`, `:microsecond`, `:nanosecond`) read a 64-bit
+  count on every target: on a 32-bit one the result is a Bignum when it does
+  not fit, as epoch milliseconds do not.
 - Known gap on 32-bit: FFI marshalling of 64-bit C types is not done.
 
 For the developer: `make test-corpus SPINEL_INT_OVERFLOW=wrap` (or `promote`)

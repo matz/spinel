@@ -6010,7 +6010,12 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
       if (argc >= 2 && nt_kind(nt, argv[1]) == NK_SymbolNode) {
         const char *u = nt_str(nt, argv[1], "value");
         if (u && (sp_streq(u, "nanosecond") || sp_streq(u, "microsecond") ||
-                  sp_streq(u, "millisecond") || sp_streq(u, "second"))) { *out = TY_INT; return 1; }
+                  sp_streq(u, "millisecond") || sp_streq(u, "second"))) {
+          /* the count is 64 bits wide whatever the target: on a 32-bit
+             target epoch milliseconds do not fit sp_int, so it is boxed,
+             an Integer or a Bignum by its size */
+          *out = sp_target_int_bits == 32 ? TY_POLY : TY_INT; return 1;
+        }
       }
       if (argc == 2 && nt_kind(nt, argv[1]) != NK_SymbolNode &&
           nt_kind(nt, argv[1]) != NK_NilNode) { *out = TY_POLY; return 1; }

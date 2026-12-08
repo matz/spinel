@@ -39,8 +39,10 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
         q++;
       }
       if (!overflow && argnum > 0 && *q == '$') {
+        /* (CRuby's words: the number, and the count of unnumbered ones before) */
+        if (used_named) { free(buf); sp_raise_cls("ArgumentError", sp_sprintf("numbered(%lld) after named", (long long)argnum)); }
+        if (used_sequential) { free(buf); sp_raise_cls("ArgumentError", sp_sprintf("numbered(%lld) after unnumbered(%lld)", (long long)argnum, (long long)idx)); }
         idx = argnum - 1; p = q + 1;
-        if (used_sequential || used_named) { free(buf); sp_raise_cls("ArgumentError", "numbered(1) after unnumbered(1)"); }
         used_numbered = TRUE; this_numbered = TRUE;
       }
     }
@@ -90,6 +92,19 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
         char wbuf[24]; int wl = snprintf(wbuf, sizeof wbuf, "%lld", wnum);
         if (sl + (size_t)wl < sizeof(spec) - 8) { memcpy(spec + sl, wbuf, (size_t)wl); sl += (size_t)wl; }
         p++;
+      }
+      /* `N$` after the flags, width or precision (`%*1$.*2$3$d`): the
+         argument the conversion takes, a numbered reference */
+      else if (c >= '1' && c <= '9' && !this_numbered && ({
+                 const char *dq = p; while (dq < pend && *dq >= '0' && *dq <= '9') dq++;
+                 dq < pend && *dq == '$'; })) {
+        sp_int argnum = 0;
+        while (*p >= '0' && *p <= '9' && argnum < 100000000) argnum = argnum * 10 + (*p++ - '0');
+        while (*p >= '0' && *p <= '9') p++;
+        p++;   /* the `$` */
+        if (used_sequential || used_named) { free(buf); sp_raise_cls("ArgumentError", sp_sprintf("numbered(%lld) after unnumbered(%lld)", (long long)argnum, (long long)idx)); }
+        idx = argnum - 1;
+        used_numbered = TRUE; this_numbered = TRUE;
       }
       else if (c == '-' || c == '+' || c == ' ' || c == '#' || c == '0' || c == '.' || (c >= '0' && c <= '9')) { spec[sl++] = c; p++; }
       else if ((c == '<' || c == '{') && !have_named) {
@@ -336,11 +351,34 @@ else if (conv == 'c') {
       /* an Integer is a codepoint (UTF-8 encoded), a String contributes its
          first whole character -- not a single truncated byte (#3083) */
       char cbuf[8]; int clen = 0;
-      if (v.tag == SP_TAG_INT) clen = sp_utf8_encode((uint32_t)v.v.i, cbuf);
-      else if (text && text[0]) {
-        clen = sp_utf8_advance(text);
-        if (clen > 8) clen = 8;
-        memcpy(cbuf, text, (size_t)clen);
+      if (text) {
+        if (text[0]) {
+          clen = sp_utf8_advance(text);
+          if (clen > 8) clen = 8;
+          memcpy(cbuf, text, (size_t)clen);
+        }
+      }
+      else {
+        /* anything else converts as NUM2INT does (a Float truncated), and a
+           codepoint UTF-8 has no character for is CRuby's "invalid character" */
+        long long cp = 0;
+        if (v.tag == SP_TAG_FLT && !(v.v.f >= (sp_float)INTPTR_MIN && v.v.f < -(sp_float)INTPTR_MIN)) {
+          free(buf); sp_float_arg_check(v.v.f);
+        }
+        if (v.tag == SP_TAG_INT) cp = (long long)v.v.i;
+        else if (v.tag == SP_TAG_FLT) cp = (long long)v.v.f;
+        else if (v.tag == SP_TAG_NIL) { free(buf); sp_raise_nil_to_int(0); }
+        else if (v.tag == SP_TAG_BIGINT) { free(buf); sp_raise_cls("RangeError", "bignum too big to convert into 'long'"); }
+        else {
+          free(buf);
+          sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", sp_convert_src_name(v)));
+        }
+        if (cp < INT32_MIN || cp > INT32_MAX) {
+          free(buf);
+          sp_raise_cls("RangeError", sp_sprintf("integer %lld too %s to convert to 'int'", cp, cp < 0 ? "small" : "big"));
+        }
+        if (cp < 0 || cp > 0x10FFFF) { free(buf); sp_raise_cls("ArgumentError", "invalid character"); }
+        clen = sp_utf8_encode((uint32_t)cp, cbuf);
       }
       /* the character occupies one column; honor a width and the '-' flag */
       int left = 0, width = 0;

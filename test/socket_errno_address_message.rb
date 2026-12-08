@@ -1,3 +1,4 @@
+# spinel: ipv6 -- one case binds a nil host, the IPv6 wildcard ::
 # An Errno from a socket call with an address names the address as CRuby
 # does ("Address already in use - bind(2) for \"127.0.0.1\" port 80"): the
 # message read "Address already in use @ bind - 127.0.0.1".

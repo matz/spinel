@@ -78,11 +78,11 @@ rescue => e
   puts "backtrace is empty: #{e.backtrace.empty?}"
 end
 
-# .full_message returns "ClassName: message".
+# .full_message begins with the raise point's frame and "message (ClassName)".
 begin
   raise ArgumentError, "fm"
 rescue => e
-  puts "full: #{e.full_message}"
+  puts "full: #{e.full_message.lines.first}"
 end
 
 # Multi-clause rescue chain: first clause misses, second clause catches.

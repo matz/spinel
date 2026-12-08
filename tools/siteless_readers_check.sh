@@ -43,6 +43,7 @@ src/analyze_util.c:class_coerce_emittable
 src/codegen.c:emit_cls_user_display_hooks
 src/codegen.c:emit_exc_reinit_dispatch
 src/codegen.c:emit_struct_default_inspect
+src/codegen.c:inspect_ivars_pick_scope
 src/codegen.c:obj_arm_calls_own_inspect1
 src/codegen.c:obj_deconstruct_keys_method
 src/codegen.c:pp_prints_by_rt

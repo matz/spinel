@@ -1,0 +1,12 @@
+[1, 2, 1, 2]
+RangeError: bignum too big to convert into 'long'
+RangeError: bignum too big to convert into 'long'
+RangeError: bignum too big to convert into 'long'
+RangeError: bignum too big to convert into 'long'
+ArgumentError: negative argument
+[1, 2, 1, 2, 1, 2]
+RangeError: bignum too big to convert into 'long'
+RangeError: bignum too big to convert into 'long'
+RangeError: bignum too big to convert into 'long'
+RangeError: bignum too big to convert into 'long'
+3.0

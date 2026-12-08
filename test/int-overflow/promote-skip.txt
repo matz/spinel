@@ -15,3 +15,8 @@ test/alias_date_compare_without_coercion.rb
 # a count of a method call as it is; promote boxes the call's Integer, so
 # the C does not build (sp_RbVal into sp_int).
 test/lazy_chain_in_instance_eval_block.rb
+
+# A method returning `x.count(&block)` is typed sp_int under promote, while
+# its poly dispatch returns a boxed nil for a user class's nil reader, so
+# the method returns 0 for nil.
+test/poly_dispatch_block_nil_int.rb

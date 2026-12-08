@@ -1,0 +1,4 @@
+main done
+at_exit 2
+at_exit 1
+passer ensure

@@ -156,6 +156,12 @@ a `malloc`. `IO::Buffer.map` raises `SystemCallError`, and `Socket.new`
 has sockets and `termios`, the SDK's calls run, on the SDK's terms: an
 ESP-IDF board calls `esp_netif_init()` before a program makes a `Socket`.
 
+A board has no `/dev/urandom` either, so `SecureRandom` and
+`Random.urandom` raise `RuntimeError`, and `Random.new_seed` falls back to
+the clock. Where the C library's `getentropy` reads a real entropy source,
+such as the board's hardware RNG, `-DSP_HAVE_GETENTROPY` on the runtime
+sources makes them read it.
+
 ## Calls the C library leaves to the board
 
 newlib declares calls whose definition it leaves to the board, such as
@@ -210,6 +216,8 @@ command line wins.
 | `SP_EXC_STACK_MAX` | 16 | 1024 | nested `begin` frames and `rescue` bodies |
 | `SP_CATCH_STACK_MAX` | 16 | 1024 | nested `catch` blocks |
 | `SP_FIBER_STACK_CACHE`, `SP_FIBER_STACK_CACHE_MAX` | 1, 1 | 32, 1024 | freed fiber stacks kept for reuse |
+| `SP_POOL_DEFAULT_MAX` | 64 | 1048576 | freed objects each class keeps for reuse; a sweep frees the rest back to `malloc` |
+| `SP_POLYARR_POOL_MAX` | 64 | 65536 | the same for Arrays of mixed elements |
 | `SP_DYN_SYMS_MAX` | 64 | 8192 | Symbols made at run time |
 | `SP_STR_CHAR_CACHE` | 0 | 1 | the table of one-character Strings |
 

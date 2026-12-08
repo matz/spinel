@@ -1,0 +1,5 @@
+"0"
+[:mm, :format, ["%d", 1]]
+[:mm, :format, ["%d", 2]]
+[:q, :sprintf]
+"4"

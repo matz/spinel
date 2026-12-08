@@ -1,0 +1,28 @@
+[#<Encoding:BINARY (ASCII-8BIT)>, 48, true]
+[#<Encoding:BINARY (ASCII-8BIT)>, 48, true]
+[#<Encoding:BINARY (ASCII-8BIT)>, 48, true]
+[#<Encoding:BINARY (ASCII-8BIT)>, 48, true]
+[#<Encoding:BINARY (ASCII-8BIT)>, 48, true]
+[#<Encoding:US-ASCII>, 32, false]
+[#<Encoding:US-ASCII>, 32, false]
+[#<Encoding:US-ASCII>, 32, false]
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:US-ASCII>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+false
+[#<Encoding:BINARY (ASCII-8BIT)>, 16, true]
+[#<Encoding:BINARY (ASCII-8BIT)>, 16, true]
+[#<Encoding:BINARY (ASCII-8BIT)>, 16, true]
+#<Encoding:US-ASCII>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+0
+1
+true
+16
+true
+#<Encoding:UTF-8>
+true

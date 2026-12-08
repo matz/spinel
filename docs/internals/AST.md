@@ -42,7 +42,15 @@ ROOT <int>
 
 naming the AST node id that the rest of the file roots at (always `0`
 in practice, since `flatten()` walks the tree top-down and assigns ids
-in DFS order). It is followed by the source-file header records:
+in DFS order). When the table holds more than one file root
+(`nfile_roots > 1`), it is followed by one `FILE_ROOT` record per file
+root (single-root output omits `FILE_ROOT`):
+
+```
+FILE_ROOT <index> <root-id>  # file-root index -> root node id (multi-file only)
+```
+
+These are followed by the source-file header records:
 
 ```
 SOURCE_FILE <path>        # the primary source path

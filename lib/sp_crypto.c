@@ -17,8 +17,9 @@
  * - HMAC-SHA256: RFC 2104 / RFC 4231 on top of the SHA-256 above.
  * - PBKDF2-HMAC-SHA256: RFC 8018, dkLen fixed at 32 (one block).
  * - Base64URL: RFC 4648 §5 (URL/filename-safe alphabet), no padding.
- * - CSPRNG: arc4random_buf on BSD/macOS; getrandom(2) then
- *   /dev/urandom on Linux, failing closed (NULL) with no weak fallback.
+ * - CSPRNG: arc4random_buf on BSD/macOS; getentropy on WASI, Windows and
+ *   under -DSP_HAVE_GETENTROPY; getrandom(2) then /dev/urandom on Linux,
+ *   failing closed (NULL) with no weak fallback.
  *
  * State buffers
  * -------------
@@ -47,6 +48,8 @@
 #endif
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
 #  include <stdlib.h>  /* arc4random_buf */
+#elif defined(SP_HAVE_GETENTROPY) && SP_HAVE_GETENTROPY
+#  include <unistd.h>  /* getentropy */
 #endif
 #if SP_HAVE_ARM_SHA2
 #include <arm_neon.h>
@@ -1646,9 +1649,12 @@ int sp_crypto_entropy(uint8_t *out, int nbytes) {
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
     arc4random_buf(out, nbytes);
     return 1;
-#elif defined(__wasi__) || defined(_WIN32)
+#elif defined(__wasi__) || defined(_WIN32) || (defined(SP_HAVE_GETENTROPY) && SP_HAVE_GETENTROPY)
     /* the host's entropy, through WASI's random_get or (Windows, lib/win32)
-       BCryptGenRandom; there is no device */
+       BCryptGenRandom; there is no device. -DSP_HAVE_GETENTROPY takes this
+       path on a C library that has getentropy but no /dev/urandom, such
+       as one over a board's hardware RNG. Every caller asks for at most
+       256 bytes, getentropy's limit per call. */
     return getentropy(out, (size_t)nbytes) == 0;
 #else
     /* getrandom(2) first: kernel-sourced, works where /dev/urandom is not

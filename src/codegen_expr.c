@@ -933,6 +933,12 @@ static int fold_int_const_name(Compiler *c, const char *name, long long *out, in
   return fold_int_node(c, nt_ref(c->nt, wnode, "value"), out, depth);
 }
 
+/* Is the divisor node a constant other than 0, which no Integer#/ or #% by
+   it can raise for (emit_int_divmod_open keeps no frame for it)? */
+int int_divisor_nonzero_const(Compiler *c, int node) {
+  long long v;
+  return fold_int_node(c, node, &v, 0) && v != 0;
+}
 /* Emit an integer divisor operand, substituting a compile-time-constant
    value with its literal so the C compiler can strength-reduce `/`/`%` by
    a constant. Falls back to the normal expression emit otherwise. Folding
@@ -1093,8 +1099,8 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
       else buf_printf(b, "(%s, %s)", ab.p, dv);
     }
     else if (ab.p && repr_of(c, un).as_ty == TY_UNKNOWN && !ty_is_untyped(res) &&
-             res != TY_VOID && (nt_is_cond_kind(nt_kind(nt, un))))
-      emit_unbox_text(c, res, ab.p, b);
+             res != TY_VOID && (nt_is_cond_kind(nt_kind(nt, un)) || nt_is_logical_op_kind(nt_kind(nt, un))))
+      emit_unbox_text(c, res, ab.p, b);   /* (an untyped if or chain is held boxed, untyped_cond_node) */
     /* a boxed arm in a typed result: a call spliced in place whose method's
        answer is held boxed (a send copy of a builtin in Ruby that two calls
        share), beside a typed sibling or a raise, is unboxed to the result */
@@ -3454,7 +3460,7 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
     if (sp_streq(nm, "MIN"))      { buf_puts(b, "DBL_MIN"); return 1; }
     if (sp_streq(nm, "EPSILON"))  { buf_puts(b, "DBL_EPSILON"); return 1; }
     if (sp_streq(nm, "INFINITY")) { buf_puts(b, "(1.0/0.0)"); return 1; }
-    if (sp_streq(nm, "NAN"))      { buf_puts(b, "(0.0/0.0)"); return 1; }
+    if (sp_streq(nm, "NAN"))      { buf_puts(b, "((sp_float)NAN)"); return 1; }   /* the quiet NaN, sign bit clear (0.0/0.0 sets it on x86) */
     /* DIG/MANT_DIG/RADIX and the exponent limits are Integer constants */
     if (sp_streq(nm, "DIG"))       { buf_printf(b, "((sp_int)DBL_DIG)"); return 1; }
     if (sp_streq(nm, "MANT_DIG"))  { buf_printf(b, "((sp_int)DBL_MANT_DIG)"); return 1; }
@@ -3467,6 +3473,11 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
   if (nm && comp_const_path_on_math(c, par_id)) {
     if (sp_streq(nm, "PI")) { buf_puts(b, "M_PI"); return 1; }
     if (sp_streq(nm, "E"))  { buf_puts(b, "M_E"); return 1; }
+  }
+  /* Complex::I is Complex(0, 1), both components Integer-classed */
+  if (par_nm && sp_streq(par_nm, "Complex") && nm && sp_streq(nm, "I")) {
+    buf_puts(b, "((sp_Complex){0.0, 1.0, 0})");
+    return 1;
   }
   /* Regexp option constants: CRuby's public bits (IGNORECASE=1, EXTENDED=2,
      MULTILINE=4) the same integers Regexp.new's option arg accepts, and the
@@ -5868,6 +5879,9 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
          result's type, `request.cookies_digest || "SHA1"` put the sp_RbVal
          in a `const char *` and read it as always truthy. */
       if (untyped_boxed_call(c, left)) { lt = TY_POLY; lboxed = 1; }
+      /* so is an untyped if or chain (untyped_cond_node): its value is held
+         boxed, and its truth is the box's, not a constant */
+      else if (untyped_cond_node(c, left)) { lt = TY_POLY; lboxed = 1; }
     }
     const char *ltxt = lunk.p ? lunk.p : "";
     /* an Integer or Float left that can be nil is held as its oint (lo);
@@ -6724,11 +6738,11 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
   if (ty_k == NK_ImaginaryNode) {
     int num = nt_ref(nt, id, "numeric");
     NodeKind numk = nt_kind(nt, num);
-    buf_puts(b, "((sp_Complex){0.0, (sp_float)(");
+    buf_puts(b, "sp_complex_new(0.0, (sp_float)(");
     if (num >= 0) emit_expr(c, num, b);
     else buf_puts(b, "0");
     /* 3.5i marks the imaginary component Float-classed; 4i stays Integer */
-    buf_printf(b, "), %d})", numk == NK_FloatNode ? 2 : 0);
+    buf_printf(b, "), %d)", numk == NK_FloatNode ? 2 : 0);
     return;
   }
   if (ty_k == NK_RationalNode) {
@@ -6773,7 +6787,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
   }
   if (ty_k == NK_RegularExpressionNode) {
     int ri = re_lit_index(c, id);
-    if (ri >= 0) buf_printf(b, "sp_re_pat_%d", ri);
+    if (ri >= 0) buf_printf(b, "%s", re_pat_name(ri));
     else buf_puts(b, "NULL");
     return;
   }
@@ -6837,7 +6851,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     if (reidx < 0 || ac < 1) { unsupported(c, id, "named-capture =~ (non-literal regexp)"); return; }
     int tcount = 0; const int *tv = nt_arr(nt, id, "targets", &tcount);
     int t = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _t%d = sp_re_match_poly(sp_re_pat_%d, ", t, reidx);
+    buf_printf(b, "({ sp_RbVal _t%d = sp_re_match_poly(%s, ", t, re_pat_name(reidx));
     emit_str_expr_nilable(c, av[0], b);   /* nil subject: no match, as =~ */
     buf_puts(b, "); ");
     for (int ti = 0; ti < tcount; ti++) {
@@ -6851,10 +6865,13 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
       int one_to = nlv && (ty_is_string(nlv->type));
       /* (a local that also holds another kind is boxed: the capture, or nil) */
       int boxed = nlv && nlv->type == TY_POLY;
-      if (one_to) buf_printf(b, "lv_%s = %ssp_re_named_capture(sp_re_pat_%d, ", rename_local(tnm),
-                             str_slot_face_open(repr_of_slot(c, nlv).handle), reidx);
-      else if (boxed) buf_printf(b, "lv_%s = sp_box_nullable_str_new(sp_re_named_capture(sp_re_pat_%d, ", rename_local(tnm), reidx);
-      else buf_printf(b, "lv_%s = sp_re_named_capture(sp_re_pat_%d, ", rename_local(tnm), reidx);
+      /* (through the local's own lvalue: a cell where a lambda or a block
+         captures it) */
+      emit_scope_local_ref(c, nsc, tnm, b);
+      if (one_to) buf_printf(b, " = %ssp_re_named_capture(%s, ",
+                             str_slot_face_open(repr_of_slot(c, nlv).handle), re_pat_name(reidx));
+      else if (boxed) buf_printf(b, " = sp_box_nullable_str_new(sp_re_named_capture(%s, ", re_pat_name(reidx));
+      else buf_printf(b, " = sp_re_named_capture(%s, ", re_pat_name(reidx));
       emit_str_literal(b, nt_wname(nt, tv[ti]));   /* the group is named as the program wrote it */
       buf_puts(b, one_to || boxed ? ")); " : "); ");
     }
@@ -7185,7 +7202,12 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
             yt_repr = repr_of(c, up.parent);
         }
         TyKind yt = yt_repr.as_ty;
-        if (yt_repr.kind == RK_BOXED || ty_is_nil_void_or_unknown(yt)) buf_puts(b, "sp_box_nil())");
+        /* (a yield that can answer nil is read as its oint, as the block's
+           value is where a block reaches it) */
+        if (yt_repr.kind != RK_BOXED && oint_kind(yt) && node_is_oint(c, id)) {
+          buf_puts(b, oint_nil(yt)); buf_puts(b, ")");
+        }
+        else if (yt_repr.kind == RK_BOXED || ty_is_nil_void_or_unknown(yt)) buf_puts(b, "sp_box_nil())");
         else if (yt == TY_INT) buf_puts(b, "(sp_int)0)");
         else { buf_puts(b, default_value_from_compiler(c, yt)); buf_puts(b, ")"); } }
       return;
@@ -7630,6 +7652,20 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     return;
   }
   if (ty_k == NK_NextNode && emit_next_expr(c, id, b)) return;
+  /* a `break` an expression holds -- the arm of a value-position if, as in
+     `a.map { |x| if c then break 0 else x end }` -- leaves the iteration
+     from there, by the statement emitter's lowering inside a statement
+     expression (as emit_next_expr does for `next`). The value after it is
+     never reached and gives the expression the C type it had. */
+  if (ty_k == NK_BreakNode) {
+    TyKind bt = repr_of(c, id).as_ty;
+    const char *dv = repr_of(c, id).kind == RK_BOXED || bt == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, bt);
+    buf_puts(b, "({\n");
+    emit_stmt(c, id, b, g_indent + 1);
+    emit_indent(b, g_indent + 1);
+    buf_printf(b, "%s; })", dv ? dv : "0");
+    return;
+  }
   if (ty_k == NK_UndefNode) {
     if (!emit_body_remove_undef(c, id, b, 0, 1)) {
       Repr r = repr_of(c, id);

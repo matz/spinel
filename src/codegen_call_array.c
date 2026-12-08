@@ -3181,7 +3181,7 @@ int emit_scalar_array_transpose(Compiler *c, int id, int recv, TyKind rt,
    under the kind the inference pinned it to (infer_arysub_call), as a boxed
    receiver's face does (emit_face_arm). A call whose answer is its receiver
    answers the instance. */
-typedef struct { int bound, vr, vf, vi, nv, views[16]; TyKind nat; int copy, copy_class, trecv, tcls, string_receiver; } ArysubView;
+typedef struct { int bound, vr, vf, vi, nv, views[16]; TyKind nat; int copy, copy_class, trecv, tcls, string_receiver, range_receiver; } ArysubView;
 /* The receiver a view reads as its Time, and its Time subclass (-1: none):
    the Time emitters see the face, so they ask here what it stands for */
 CgTimesubView g_timesub_view = { -1, -1 };
@@ -3218,6 +3218,29 @@ static int arysub_bind(Compiler *c, int n, TyKind k, int keep, int *held) {
        `m.to_s` answered m) */
     return view_bind(n, "sp_strbuf_read_own(_t%d)", t);
   }
+  /* a Range subclass instance's Range: boxed under its kind's id, which the
+     instance says (sp_box_obj), so the call is a boxed Range's */
+  if (comp_ary_is_range(c, cid)) {
+    /* (an argument that is a variable is boxed where the call reads it) */
+    if (!held && !keep && (nk == NK_LocalVariableReadNode || nk == NK_SelfNode) && rb.len + 64 < sizeof g_argov_text[0]) {
+      int slot = view_bind(n, "sp_box_nullable_obj((void *)(%s), SP_BUILTIN_RANGE_SUB)", rb.p ? rb.p : "NULL");
+      free(rb.p);
+      return slot;
+    }
+    int t = ++g_tmp, bx = ++g_tmp;
+    if (held) *held = t;
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_RangeSub *_t%d = (sp_RangeSub *)(%s); SP_GC_ROOT(_t%d);\n", t, rb.p ? rb.p : "NULL", t);
+    emit_indent(g_pre, g_indent);
+    /* (keep: Range's own to_s or inspect, a `super` into it. A box of the
+       instance says its class, and the run-time dispatch of the two answers
+       with the class's method, the one the super is in: the Range without
+       the class answers it) */
+    buf_printf(g_pre, "sp_RbVal _t%d = %s((void *)_t%d%s); SP_GC_ROOT_RBVAL(_t%d);\n", bx,
+               keep ? "sp_rangesub_plain" : "sp_box_nullable_obj", t, keep ? "" : ", SP_BUILTIN_RANGE_SUB", bx);
+    free(rb.p);
+    return view_bind_temp(n, bx);
+  }
   /* a variable is read through the cast where the call reads it; one whose
      cast is longer than a bound text holds (a long name: a fixed buffer cut
      the cast and bound what was left) goes through a temp, as any other
@@ -3245,21 +3268,28 @@ static int arysub_view_open(Compiler *c, int id, ArysubView *v) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
   TyKind rt = recv >= 0 ? repr_of(c, recv).as_ty : TY_UNKNOWN, k = TY_UNKNOWN;
+  TyKind rt0 = rt;
   v->bound = -1; v->vr = v->vf = v->vi = -1; v->nv = 0; v->nat = TY_UNKNOWN; v->copy = 0; v->copy_class = 0;
-  v->string_receiver = -1;
+  v->string_receiver = -1; v->range_receiver = 0;
   v->trecv = g_timesub_view_recv; v->tcls = g_timesub_view_cls;
   int str = recv >= 0 && ty_is_object(rt) && comp_ary_is_str(c, ty_object_class(rt));
   int tim = recv >= 0 && ty_is_object(rt) && comp_ary_is_time(c, ty_object_class(rt));
-  if (comp_arysub_call(c, id, rt, &k) && (array_new_copies(k) || ty_is_hash(k) || str || tim)) {
-    int hash = tim ? 3 : str ? 2 : ty_is_hash(k) ? 1 : 0;
+  int rng = recv >= 0 && ty_is_object(rt) && comp_ary_is_range(c, ty_object_class(rt));
+  if (comp_arysub_call(c, id, rt, &k) && (array_new_copies(k) || ty_is_hash(k) || str || tim || rng)) {
+    int hash = rng ? 4 : tim ? 3 : str ? 2 : ty_is_hash(k) ? 1 : 0;
     if (tim) { g_timesub_view_recv = recv; g_timesub_view_cls = ty_object_class(rt); }
     /* (a method of a String reopening the call reaches, by inheritance from
        the subclass) */
     CallPlan up = str ? cplan_user(c, id) : (CallPlan){ .mi = -1 };
     int sci = comp_core_class(c, CORE_STRING);
-    v->bound = arysub_bind(c, recv, k, str && up.mi >= 0 && sci >= 0 && c->scopes[up.mi].class_id == sci, &v->string_receiver);
+    const char *vn = nt_str(nt, id, "name");
+    int plain = rng && vn && (sp_streq(vn, "to_s") || sp_streq(vn, "inspect")) && cplan_builtin_call(c, id);
+    v->bound = arysub_bind(c, recv, k, plain || (str && up.mi >= 0 && sci >= 0 && c->scopes[up.mi].class_id == sci), &v->string_receiver);
+    v->range_receiver = rng;
     v->vr = view_push(c, recv, k);
-    v->vf = view_push_face(recv, k);
+    /* (a Range subclass instance is its Range boxed, whose call opens its
+       own faces: the face here only keeps the receiver's kind) */
+    v->vf = rng ? view_push_retype_face(recv, k) : view_push_face(recv, k);
     /* a call that answers its receiver: the Array emitter's answer -- the
        Array itself, or boxed where a `!` method answers nil when it
        changed nothing (BOPF_SELF_OR_NIL) -- is turned back into the
@@ -3293,6 +3323,15 @@ static int arysub_view_open(Compiler *c, int id, ArysubView *v) {
       v->views[v->nv++] = view_push(c, av[i], ak);
     }
   }
+  /* a Range subclass instance a builtin's call takes is its Range, boxed */
+  else if (want && comp_rangesub_args_viewed(c, id, rt0)) {
+    for (int i = 0; i < an && v->nv < 16; i++) {
+      if (!comp_ty_is_rangesub(c, repr_of(c, av[i]).as_ty)) continue;
+      int slot = arysub_bind(c, av[i], TY_POLY, 0, NULL);
+      if (v->bound < 0) v->bound = slot;
+      v->views[v->nv++] = view_push(c, av[i], TY_POLY);
+    }
+  }
   return v->bound >= 0;
 }
 static void arysub_view_close(Compiler *c, ArysubView *v) {
@@ -3302,6 +3341,51 @@ static void arysub_view_close(Compiler *c, ArysubView *v) {
   if (v->vf >= 0) view_pop(c, v->vf);
   if (v->vr >= 0) view_pop(c, v->vr);
   view_unbind(v->bound);
+}
+
+/* `x.__sp_range_set(r)`, what a Range subclass's construction and the
+   `super` of its initialize are made into (rewrite_array_subclass_new,
+   arysub_super_into): Range#initialize on the instance x, which takes the
+   ends of the Range r as its own and answers x. */
+static int rangesub_set_call(Compiler *c, int id, TyKind rt) {
+  const char *n = nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
+  return n && (sp_streq(n, "__sp_range_set") || sp_streq(n, "initialize")) && ty_is_object(rt) &&
+         comp_ary_is_range(c, ty_object_class(rt));
+}
+static int emit_rangesub_set(Compiler *c, int id, TyKind rt, Buf *b) {
+  if (!rangesub_set_call(c, id, rt)) return 0;
+  int an; const int *av = nt_call_args(c->nt, id, &an);
+  const char *cn = c->classes[ty_object_class(rt)].c_name;
+  /* Range#initialize called by name (`r.send(:initialize, 1, 2)`), which
+     the class does not define: the ends it is given, checked as CRuby
+     checks them */
+  if (sp_streq(nt_str(c->nt, id, "name"), "initialize")) {
+    for (int i = 0; i < an; i++)
+      if (nt_kind(c->nt, av[i]) == NK_SplatNode || nt_kind(c->nt, av[i]) == NK_KeywordHashNode || nt_kind(c->nt, av[i]) == NK_BlockArgumentNode) return 0;
+    int t = ++g_tmp, x[3];
+    buf_printf(b, "({ sp_%s *_t%d = ", cn, t);
+    emit_expr(c, nt_ref(c->nt, id, "receiver"), b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); ", t);
+    for (int i = 0; i < 3; i++) {
+      x[i] = ++g_tmp;
+      buf_printf(b, "sp_RbVal _t%d = ", x[i]);
+      if (i < an) emit_boxed(c, av[i], b);
+      else buf_puts(b, i == 2 ? "sp_box_bool(0)" : "sp_box_nil()");
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", x[i]);
+    }
+    /* (arguments past the third are evaluated, and counted) */
+    for (int i = 3; i < an; i++) { buf_puts(b, "(void)("); emit_boxed(c, av[i], b); buf_puts(b, "); "); }
+    buf_printf(b, "(sp_%s *)sp_rangesub_initialize((void *)_t%d, %d, _t%d, _t%d, _t%d); })", cn, t, an, x[0], x[1], x[2]);
+    return 1;
+  }
+  if (an != 1) return 0;
+  int t = ++g_tmp, a = ++g_tmp;
+  buf_printf(b, "({ sp_%s *_t%d = ", cn, t);
+  emit_expr(c, nt_ref(c->nt, id, "receiver"), b);
+  buf_printf(b, "; SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", t, a);
+  emit_boxed(c, av[0], b);
+  buf_printf(b, "; (sp_%s *)sp_rangesub_set((void *)_t%d, _t%d); })", cn, t, a);
+  return 1;
 }
 
 int emit_arysub_call(Compiler *c, int id, Buf *b) {
@@ -3315,6 +3399,7 @@ int emit_arysub_call(Compiler *c, int id, Buf *b) {
      its oint there (last, pop, ...) is plain to the consumer outside the
      view, which sees the subclass receiver, so the answer is unwrapped */
   int outer_o = node_is_oint(c, id);
+  if (emit_rangesub_set(c, id, rt, b)) return 1;
   ArysubView v;
   if (!arysub_view_open(c, id, &v)) return 0;
   int inner_o = node_is_oint(c, id) && oint_kind(repr_of(c, id).as_ty) && !outer_o;
@@ -3326,7 +3411,12 @@ int emit_arysub_call(Compiler *c, int id, Buf *b) {
   int offered = inner_o && g_ck_node == id && !g_ck_done;
   if (offered) ob = &side;
   else if (inner_o) buf_printf(b, "%s(", oint_arg(repr_of(c, id).as_ty));
-  if (v.vi >= 0 && v.nat == TY_POLY) {
+  if (v.vi >= 0 && v.range_receiver && v.string_receiver >= 0) {
+    /* the Range's call answers the Range it ran on: the instance */
+    buf_puts(ob, "((void)("); emit_call(c, id, ob);
+    buf_printf(ob, "), (sp_%s *)_t%d)", cn, v.string_receiver);
+  }
+  else if (v.vi >= 0 && v.nat == TY_POLY) {
     int t = ++g_tmp;
     buf_printf(ob, "({ sp_RbVal _t%d = ", t);
     emit_call(c, id, ob);
@@ -3384,6 +3474,14 @@ int emit_arysub_call(Compiler *c, int id, Buf *b) {
    mutators, the loops) take it. */
 int emit_arysub_call_stmt(Compiler *c, int id, Buf *b, int indent) {
   if (!c->has_arysub) return 0;
+  int recv = nt_kind(c->nt, id) == NK_CallNode ? nt_ref(c->nt, id, "receiver") : -1;
+  if (recv >= 0 && rangesub_set_call(c, id, repr_of(c, recv).as_ty)) {
+    emit_indent(b, indent);
+    buf_puts(b, "(void)");
+    if (!emit_rangesub_set(c, id, repr_of(c, recv).as_ty, b)) return 0;
+    buf_puts(b, ";\n");
+    return 1;
+  }
   ArysubView v;
   if (!arysub_view_open(c, id, &v)) return 0;
   emit_stmt_inner(c, id, b, indent);

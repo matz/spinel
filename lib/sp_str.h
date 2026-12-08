@@ -264,6 +264,8 @@ const char *sp_str_scrub_utf8(const char *s, const char *repl);
 sp_int sp_str_scrub_bad(const char *s, sp_int bl, sp_int from, sp_int *len);
 const char *sp_str_scrub_repl(const char *r);
 const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src, sp_RbVal invalid, sp_RbVal undef, sp_RbVal replace);
+int sp_enc_newline_mode(sp_RbVal nl, sp_RbVal univ, sp_RbVal crlf, sp_RbVal cr, sp_RbVal lf);
+const char *sp_str_newline_apply(const char *s, int mode);
 const char *sp_str_encode_into(const char *s, const char *t);
 const char *sp_str_encode_slot(const char *s, const char *t);
 const char*sp_str_ljust(const char*s,sp_int w);
@@ -437,7 +439,7 @@ static inline uint64_t sp_str_hash(const char*s){
   }
   return sp_str_hash_miss(s,m);
 }
-static inline sp_int _sp_istr_idx(sp_int mask,sp_int k){return(sp_int)(((uint64_t)(unsigned long long)k*11400714819323198485ULL)&(uint64_t)mask);}
+static inline sp_int _sp_istr_idx(sp_int mask,sp_int k){uint64_t x=(uint64_t)(unsigned long long)k*11400714819323198485ULL;return(sp_int)((x^(x>>32))&(uint64_t)mask);}
 
 /* ---- more cold string ops relocated from spinel_rt.h (0 optcarrot
    uses; deps already visible via sp_str.h's own sp_array.h include). ---- */

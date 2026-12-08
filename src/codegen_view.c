@@ -311,9 +311,22 @@ int view_push_face(int node, TyKind kind) {
   view_stack[tok].id = node;
   view_stack[tok].kind = VK_FACE;
   view_stack[tok].saved = (int)kind;
+  view_stack[tok].val = 0;
   view_stack[tok].arm_saved.pd_skip = view_face;   /* the face it hides */
   view_face = tok;
   return tok;
+}
+/* A face that only keeps its node's kind where the inference is asked again
+   (face_of), and closes none of the inference's own faces (face_active): a
+   Range subclass instance read as its Range, boxed, whose call opens the
+   faces any boxed receiver's does. */
+int view_push_retype_face(int node, TyKind kind) {
+  int tok = view_push_face(node, kind);
+  view_stack[tok].val = 1;
+  return tok;
+}
+int view_face_top_is_retype(void) {
+  return view_face >= 0 && view_stack[view_face].val == 1;
 }
 
 /* The innermost type view (view_push) on `node`, if one is open. A view

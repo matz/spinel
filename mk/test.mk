@@ -3330,6 +3330,10 @@ RESULT_CACHE_FP = $(if $(filter 0,$(GATE_CACHE)),off,$(eval RESULT_CACHE_FP := $
 # TEST_LD=lld selects LLD for the generated test executables on Linux.
 # Keep the driver default for normal runs and pass the selector only at link.
 TEST_LDFLAGS = $(LDFLAGS)$(if $(TEST_LD), -fuse-ld=$(TEST_LD))
+# A test/<name>.rb without test/<name>.rb.expected fails, with the message
+# tools/gate.rb check-range gives; a package test without one runs CRuby here.
+# A test that does not build stays an ERR, and that message leads its build
+# errors.
 define RUN_ONE_TEST
 @mkdir -p $(TEST_RESULT_DIR)
 @# Raise the descriptor soft limit toward the hard one, best effort. A test
@@ -3351,6 +3355,11 @@ if [ -f "$<.args" ]; then args=$$(cat "$<.args"); fi; \
 stdinf=/dev/null; \
 if [ -f "$<.stdin" ]; then stdinf="$<.stdin"; fi; \
 rm -f "$@.diff" "$@.cached" "$@.plan" "$@.err"; \
+noexp=""; \
+case "$<" in test/*/*) ;; test/*) if [ ! -f "$<.expected" ]; then \
+  noexp="$<: no $<.expected"; \
+  if [ -f "$(<:.rb=.expected)" ]; then noexp="$$noexp; rename $(<:.rb=.expected): the harness reads only $<.expected"; fi; \
+fi;; esac; \
 ckey=""; hit=0; own=0; \
 { $(SPINEL) "$<" $(SP_OV_FLAG) $(TEST_PLAN_CHECK) -c --no-line-map -o "$$cfile" 2>"$$tmpdir/sperr"; sprc=$$?; \
   if [ -n "$(TEST_PLAN_CHECK)" ]; then { grep "^plan-check:" "$$tmpdir/sperr" | sed "s|^|$<: |"; \
@@ -3421,6 +3430,10 @@ built=$$?; \
 if [ $$built -eq 0 ] && [ $$hit = 1 ]; then \
   echo PASS > "$@"; : > "$@.cached"; \
   if [ -t 1 ]; then printf .; fi; \
+elif [ $$built -eq 0 ] && [ -n "$$noexp" ]; then \
+  echo FAIL > "$@"; \
+  printf '%s\n' "$$noexp" > "$@.diff"; \
+  if [ -t 1 ]; then printf F; fi; \
 elif [ $$built -eq 0 ]; then \
   if [ -f "$<.expected" ]; then \
     $(STRIP_CR) "$<.expected" >"$$exp.n"; \
@@ -3454,7 +3467,8 @@ elif [ $$built -eq 0 ]; then \
   fi; \
 else \
   echo ERR > "$@"; \
-  cat "$$tmpdir/sperr" "$$tmpdir/ccerr" > "$@.err" 2>/dev/null; \
+  { if [ -n "$$noexp" ]; then printf '%s\n' "$$noexp"; fi; \
+    cat "$$tmpdir/sperr" "$$tmpdir/ccerr" 2>/dev/null; } > "$@.err"; \
   if [ -t 1 ]; then printf E; fi; \
 fi; \
 if [ $$own = 1 ]; then tools/result_cache.sh release "$$ckey"; fi; \

@@ -7494,6 +7494,14 @@ static sp_RbVal sp_poly_shl(sp_RbVal a, sp_RbVal b) {
     return sp_box_int(sp_int_shl(x, n));
   }
 }
+/* sp_poly_bsub_op for each operator an element's or an attribute's
+   op-assign folds with (`a[0] += v`, `o.v += v`): bsub_op_fn names them */
+#define SP_POLY_BSUB_FN(nm, op) \
+  static SP_UNUSED sp_RbVal sp_poly_bsub_##nm(sp_RbVal a, sp_RbVal b) { return sp_poly_bsub_op(op, sp_poly_##nm, a, b); }
+SP_POLY_BSUB_FN(add, "+") SP_POLY_BSUB_FN(sub, "-") SP_POLY_BSUB_FN(mul, "*") SP_POLY_BSUB_FN(div, "/")
+SP_POLY_BSUB_FN(mod, "%") SP_POLY_BSUB_FN(pow_recv, "**") SP_POLY_BSUB_FN(shl, "<<") SP_POLY_BSUB_FN(shr, ">>")
+SP_POLY_BSUB_FN(band, "&") SP_POLY_BSUB_FN(bor, "|") SP_POLY_BSUB_FN(bxor, "^")
+#undef SP_POLY_BSUB_FN
 /* Fold an operator named by a runtime symbol (`arr.reduce(sym)` where sym is
    not statically known, e.g. a block param): dispatch the common arithmetic,
    bitwise, and shift operators on the boxed operands. An unknown operator is a

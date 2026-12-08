@@ -7531,8 +7531,21 @@ int scope_unspliced_fn(Compiler *c, int mi) {
   return pf >= 0 && proc_form_live(c, pf) ? pf : -1;
 }
 /* See codegen_internal.h. */
+const char *bsub_op_fn(Compiler *c, const char *op, const char *pf) {
+  static const char *const T[][2] = {
+    { "sp_poly_add", "sp_poly_bsub_add" }, { "sp_poly_sub", "sp_poly_bsub_sub" },
+    { "sp_poly_mul", "sp_poly_bsub_mul" }, { "sp_poly_div", "sp_poly_bsub_div" },
+    { "sp_poly_mod", "sp_poly_bsub_mod" }, { "sp_poly_pow_recv", "sp_poly_bsub_pow_recv" },
+    { "sp_poly_shl", "sp_poly_bsub_shl" }, { "sp_poly_shr", "sp_poly_bsub_shr" },
+    { "sp_poly_band", "sp_poly_bsub_band" }, { "sp_poly_bor", "sp_poly_bsub_bor" },
+    { "sp_poly_bxor", "sp_poly_bsub_bxor" } };
+  if (!pf || !op || !bsub_op_call(c, -1, op)) return pf;
+  for (size_t k = 0; k < sizeof T / sizeof T[0]; k++)
+    if (sp_streq(pf, T[k][0])) return T[k][1];
+  return pf;
+}
 int bsub_op_call(Compiler *c, int id, const char *name) {
-  if (!c->has_arysub || !name || g_poly_builtin_arm || cplan_builtin_call(c, id)) return 0;
+  if (!c->has_arysub || !name || g_poly_builtin_arm || (id >= 0 && cplan_builtin_call(c, id))) return 0;
   for (int k = 0; k < c->nclasses; k++) {
     if (c->classes[k].ary_root <= 0 || !c->classes[k].instantiated) continue;
     MethodLookup ml = { .def_class = -1 };

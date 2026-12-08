@@ -1,1 +1,1 @@
-TypeError: cannot convert a Hash with a Symbol key into one Spinel typed with String keys
+{dup: true}

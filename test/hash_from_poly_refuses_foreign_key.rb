@@ -1,7 +1,6 @@
-# spinel: not-cruby -- CRuby keeps every key of the Hash; Spinel refuses a key of another kind with TypeError
-# A boxed Hash converted into a String-keyed slot is refused with TypeError
-# for a key of another kind, rather than having the key turned into its
-# to_s (#14275). The Symbol `:dup` keeps the store from widening the literal.
+# A reopened Hash#dup that stores a Symbol key answers a Hash with that key
+# kept: the empty literal that receives it is typed as the general Hash, so
+# the key is neither turned into its to_s nor refused.
 class Hash
   def dup
     r = super

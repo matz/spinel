@@ -1494,12 +1494,13 @@ static int cplan_super_text(Compiler *c, int id, const Scope *s0, const char *bo
   if (comp_class_is_module(c, ci)) return BSUP_NONE;
   if (builtin_owner_kind(bowner) == BOWN_STRUCT) return BSUP_STRUCT_TEXT;
   /* (a reopened Array's, Hash's or String's own inspect or to_s is the one the program's replaced: its super is
-     Kernel's, the default text of the value) */
+     Kernel's, the default text of the value. So is the super of Object's reopening and of a module mixed into
+     Object, its copy there) */
   int core = is_builtin_reopen(ci->name) ? builtin_core_class_slot(ci->name) : -1;
-  if ((core == CORE_ARRAY || core == CORE_HASH || core == CORE_STRING) && s->class_id == comp_core_class(c, core) &&
+  if ((core == CORE_ARRAY || core == CORE_HASH || core == CORE_STRING || core == CORE_OBJECT) && s->class_id == comp_core_class(c, core) &&
       !s->is_prepend_copy)
     return BSUP_OBJ_TEXT;
-  /* (any other reopened builtin -- Exception, Object -- keeps the emission it had) */
+  /* (any other reopened builtin -- Exception -- keeps the emission it had) */
   if (is_builtin_reopen(ci->name) || ci->is_native_class || ci->nsub_root > 0) return BSUP_NONE;
   return builtin_owner_kind(bowner) == BOWN_KERNEL ? BSUP_OBJ_TEXT : BSUP_NONE;
 }
@@ -1888,6 +1889,22 @@ static BsuperArm cplan_super_instance_arm(Compiler *c, int id, const Scope *s, c
       if (cplan_super_count_fails(c, id, s, uname, own, &exp) >= 0) return BSUP_ARITY;
       if (cplan_super_gathers(c, id, s)) return BSUP_OBJ_INIT;
     }
+  }
+  /* json's Object#to_json, which a program with the json package reaches from a to_json of a plain class, of
+     Object's reopening or of a module mixed into Object (its copy there): `to_s.to_json`, whatever arguments it
+     takes (bowner is json's module of Object's methods). Not a module's own body, nor a class under a
+     builtin that has its own (an Array, Hash or String subclass: another bowner) */
+  if (bowner && sp_streq(bowner, "JSON::Ext::Generator::GeneratorMethods::Object") && sp_streq(uname, "to_json") &&
+      sp_feature_required("json") && !comp_class_is_module(c, ci) &&
+      !class_is_blank_slate(c, cid)) {
+    /* (it takes one argument at most: a count the run gives, a splat's or a bare super's rest, is checked there;
+       keywords and a `(...)` are not rendered) */
+    const char *root = comp_super_builtin_root(c, cid, NULL);
+    unsigned sh = cplan_super_args_shape(c, id, s);
+    int counted = (sh & SAS_SPLAT) ? (!fwd || (s->rest_idx >= 0 && s->pnames[s->rest_idx] != NULL))
+                                   : cplan_super_argc(c, id, s) >= 0 && cplan_super_argc(c, id, s) <= 1;
+    if (root && builtin_core_class_slot(root) == CORE_OBJECT && !(sh & (SAS_FWD | SAS_UNSPELLED | SAS_KW)) && counted)
+      return BSUP_JSON_TEXT;
   }
   if (any_exc_reopen(c) && exc) {
     int xr[8], xn = exc_reopen_definers(c, uname, xr, 8);

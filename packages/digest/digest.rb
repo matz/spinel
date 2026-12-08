@@ -14,8 +14,8 @@ module Digest
     when String then return value
     when nil, true, false then raise TypeError, "no implicit conversion of #{value.inspect} into String"
     end
-    if value.respond_to?(:to_str)
-      converted = value.to_str
+    if value.respond_to?(:to_str, true)
+      converted = value.__send__(:to_str)
       return converted if converted.is_a?(String)
       raise TypeError, "can't convert #{value.class} to String (#{value.class}#to_str gives #{converted.class})"
     end
@@ -113,8 +113,8 @@ module Digest
 
     def ==(other)
       return hexdigest == "#{other.hexdigest}" if other.is_a?(Digest::Instance)
-      return false unless other.respond_to?(:to_str)
-      str = other.to_str
+      return false unless other.respond_to?(:to_str, true)
+      str = other.__send__(:to_str)
       str.is_a?(String) && hexdigest == str
     end
 

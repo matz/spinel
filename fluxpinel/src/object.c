@@ -1561,6 +1561,16 @@ static sp_RbVal fx_ivar_holder(sp_RbVal self) {
   return holder;
 }
 
+/* Whether the exception e has a hidden object. A read makes none, so an
+   exception that the walker never gave an ivar is not kept by the table. */
+static int fx_exc_has_holder(const void *e) {
+  for (sp_int i = 0; fx_class_ivars && i + 1 < fx_class_ivars->len; i += 2) {
+    sp_RbVal k = fx_class_ivars->data[i];
+    if (k.tag == SP_TAG_OBJ && k.cls_id == SP_BUILTIN_EXCEPTION && k.v.p == e) return 1;
+  }
+  return 0;
+}
+
 /* ---- the ivars of an object of the kernel ----
 
    spinel writes a table for the default inspect into the kernel

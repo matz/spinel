@@ -1393,8 +1393,10 @@ static int prog_rescue_load_only(Compiler *c, const int *parent, int rc) {
    statement of it that starts for sure (prog_rescue_sure): sure up to the
    first that may raise (load: a LoadError, prog_load_src; else any,
    prog_stmt_quiet), which starts, its own lists marked in turn, and may
-   after it. A statement of a begin nested in another's body is marked by
-   both, and holds the lesser mark. */
+   after it, its own lists marked as well: a statement there that runs runs
+   them, and a raise in one skips the rest of its list. A statement of a
+   begin nested in another's body is marked by both, and holds the lesser
+   mark. */
 static void prog_rescue_mark_in(LoadSrc *s, int load, int n);
 static void prog_rescue_put(NodeTable *nt, int st, int rs) {
   int was = (int)nt_int(nt, st, "rescue_sure", 0);
@@ -1408,7 +1410,10 @@ static void prog_rescue_mark(LoadSrc *s, int load, const int *v, int m) {
     prog_rescue_put(nt, v[i], PROG_RS_STARTS);
     prog_rescue_mark_in(s, load, v[i++]);
   }
-  for (; i < m; i++) prog_rescue_put(nt, v[i], PROG_RS_MAY);
+  for (; i < m; i++) {
+    prog_rescue_put(nt, v[i], PROG_RS_MAY);
+    prog_rescue_mark_in(s, load, v[i]);
+  }
 }
 /* ...the statement lists node n runs where it stands (not a def's or a
    lambda's body) */

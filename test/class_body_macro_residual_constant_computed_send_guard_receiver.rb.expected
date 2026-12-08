@@ -1,0 +1,5 @@
+spinel: a constant compiled as bound once is changed through a computed-name send of remove_const
+nil
+spinel: a constant compiled as bound once is changed through a computed-name send of module_eval
+nil
+1

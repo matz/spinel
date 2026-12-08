@@ -1,0 +1,15 @@
+"a\nb\nc\nd"
+"a\nb\nc\nd"
+"a\r\r\nb\rc\r\nd"
+"a\r\rb\rc\rd"
+"a\r\nb\rc\nd"
+"a\nb\nc\nd"
+"a\r\r\nb\rc\r\nd"
+"a\nb\nc\nd"
+"a\r\rb\rc\rd"
+"a\r\nb\rc\nd"
+#<Encoding:BINARY (ASCII-8BIT)>
+"x\r\ny"
+code converter not found (crlf_newline,cr_newline)
+unexpected value for newline option: foo
+unexpected value for newline option

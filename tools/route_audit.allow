@@ -225,6 +225,8 @@ src/analyze_desugar.c desugar_builtin_alias_calls =od an alias's original name
 src/analyze_scope.c alias_def_in_effect an alias's original name
 src/analyze_scope.c alias_register an alias's original name
 src/analyze_scope.c extend_alias_refuse_own an alias's name
+src/analyze_scope.c ensure_module_attr_defs an extended module's accessor's own name
+src/analyze_scope.c mf_copy_entries a module_function accessor copy checks for an existing instance def of the name
 src/analyze_scope.c extend_class_with an extended module's method's own name
 src/analyze_scope.c include_module_methods an included module's method's own name
 src/analyze_scope.c include_shadow_copy an included module's method's own name

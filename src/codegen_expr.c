@@ -933,6 +933,12 @@ static int fold_int_const_name(Compiler *c, const char *name, long long *out, in
   return fold_int_node(c, nt_ref(c->nt, wnode, "value"), out, depth);
 }
 
+/* Is the divisor node a constant other than 0, which no Integer#/ or #% by
+   it can raise for (emit_int_divmod_open keeps no frame for it)? */
+int int_divisor_nonzero_const(Compiler *c, int node) {
+  long long v;
+  return fold_int_node(c, node, &v, 0) && v != 0;
+}
 /* Emit an integer divisor operand, substituting a compile-time-constant
    value with its literal so the C compiler can strength-reduce `/`/`%` by
    a constant. Falls back to the normal expression emit otherwise. Folding
@@ -6732,11 +6738,11 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
   if (ty_k == NK_ImaginaryNode) {
     int num = nt_ref(nt, id, "numeric");
     NodeKind numk = nt_kind(nt, num);
-    buf_puts(b, "((sp_Complex){0.0, (sp_float)(");
+    buf_puts(b, "sp_complex_new(0.0, (sp_float)(");
     if (num >= 0) emit_expr(c, num, b);
     else buf_puts(b, "0");
     /* 3.5i marks the imaginary component Float-classed; 4i stays Integer */
-    buf_printf(b, "), %d})", numk == NK_FloatNode ? 2 : 0);
+    buf_printf(b, "), %d)", numk == NK_FloatNode ? 2 : 0);
     return;
   }
   if (ty_k == NK_RationalNode) {
@@ -7646,6 +7652,20 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     return;
   }
   if (ty_k == NK_NextNode && emit_next_expr(c, id, b)) return;
+  /* a `break` an expression holds -- the arm of a value-position if, as in
+     `a.map { |x| if c then break 0 else x end }` -- leaves the iteration
+     from there, by the statement emitter's lowering inside a statement
+     expression (as emit_next_expr does for `next`). The value after it is
+     never reached and gives the expression the C type it had. */
+  if (ty_k == NK_BreakNode) {
+    TyKind bt = repr_of(c, id).as_ty;
+    const char *dv = repr_of(c, id).kind == RK_BOXED || bt == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, bt);
+    buf_puts(b, "({\n");
+    emit_stmt(c, id, b, g_indent + 1);
+    emit_indent(b, g_indent + 1);
+    buf_printf(b, "%s; })", dv ? dv : "0");
+    return;
+  }
   if (ty_k == NK_UndefNode) {
     if (!emit_body_remove_undef(c, id, b, 0, 1)) {
       Repr r = repr_of(c, id);

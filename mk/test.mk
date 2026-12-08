@@ -58,7 +58,10 @@ RAISE_MODE_PINS := test/pow_typed_negative_base_raises.rb test/literal_array_has
 # Object's method or raises NoMethodError (desugar_builtin_scalar_calls
 # rewrites a concrete receiver only). comparable_own_method_self_class
 # calls such a method on a Rational too.
-PROMOTE_GAPS := test/comparable_reopen_rational.rb test/comparable_own_method_self_class.rb
+# raise_frame_builtin: under promote an Integer is boxed and its
+# division is the runtime's sp_poly_div family, whose ZeroDivisionError
+# names no raise point (docs/limitations.md).
+PROMOTE_GAPS := test/comparable_reopen_rational.rb test/comparable_own_method_self_class.rb test/raise_frame_builtin.rb
 ifeq ($(SPINEL_INT_OVERFLOW),promote)
 TESTS := $(filter-out $(RAISE_MODE_PINS) $(PROMOTE_GAPS),$(TESTS))
 # Drive the spinel front-end and the C compile in promote mode so the test
@@ -120,6 +123,15 @@ endif
 # its check.
 ifneq ($(shell uname -s),Linux)
 TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: linux',test),$(TESTS))
+endif
+# A test that opens an IPv6 socket (`# spinel: ipv6`) needs a host that has
+# IPv6. One booted with it off (ipv6.disable=1, as some containers and VMs
+# are) answers EAFNOSUPPORT to every AF_INET6 socket, under CRuby too, so such
+# a test is not run there and the corpus summary names it.
+IPV6_AVAILABLE := $(shell perl -MSocket -e 'socket(my $$s, AF_INET6, SOCK_STREAM, 0) or exit 1' 2>/dev/null && echo yes)
+ifneq ($(IPV6_AVAILABLE),yes)
+IPV6_SKIPPED := $(call rb_grep,-l '^\# spinel: ipv6',test)
+TESTS := $(filter-out $(IPV6_SKIPPED),$(TESTS))
 endif
 # A platform that cannot give some tests their subject lists them in
 # TEST_SKIP -- native Windows (win32.mk), for tests of what only a POSIX
@@ -348,9 +360,10 @@ tag-check-test: $(SPINEL)
 	for t in $$(grep -l 'require_relative' test/*.rb) $(wildcard test/*/main.rb); do \
 	  n=$$((n + 1)); \
 	  SPINEL_TAG_CHECK=1 $(SPINEL) "$$t" -c --force -o "$$tmp/t.c" >/dev/null 2>"$$tmp/t.err"; \
-	  if grep -q '^spinel-tag-check: parsed=' "$$tmp/t.err" && ! grep -q '^spinel-tag-check: tag ' "$$tmp/t.err"; then :; \
-	  elif ! grep -q '^spinel-tag-check' "$$tmp/t.err" && ! [ -s "$$tmp/t.c" ]; then :; \
-	  else echo "tag-check-test: FAIL ($$t)"; grep '^spinel-tag-check' "$$tmp/t.err" | sed -n 1,5p; ok=0; fi; \
+	  if ! grep -q '^spinel-tag-check: parsed=' "$$tmp/t.err"; then \
+	    echo "tag-check-test: FAIL ($$t: no tag report, so nothing was checked)"; sed -n 1,5p "$$tmp/t.err"; ok=0; \
+	  elif grep -q '^spinel-tag-check: tag ' "$$tmp/t.err"; then \
+	    echo "tag-check-test: FAIL ($$t)"; grep '^spinel-tag-check' "$$tmp/t.err" | sed -n 1,5p; ok=0; fi; \
 	  rm -f "$$tmp/t.c"; \
 	done; \
 	rm -rf "$$tmp"; [ $$ok = 1 ] && echo "tag-check-test: pass ($$n programs)" || exit 1
@@ -538,6 +551,7 @@ test-corpus-results: $(TEST_TARGETS) $(PKG_TEST_TARGETS)
 # Count one matching line per file so newlines in a name cannot add to the count.
 test-corpus-summary: test-corpus-results
 	@if [ -z "$(TIMEOUT_BIN)" ]; then echo "Note: no 'timeout' command found; running without time limits."; fi
+	@$(if $(IPV6_SKIPPED),echo "Note: this host has no IPv6; skipped $(words $(IPV6_SKIPPED)) tests: $(IPV6_SKIPPED)",:)
 	@if [ -t 1 ]; then printf '\n'; fi
 	@count_stamps() { find "$(TEST_RESULT_DIR)" -maxdepth 1 -name '*.ok' -type f -exec \
 	  grep -hm 1 "$$1" {} + 2>/dev/null | wc -l; }; \
@@ -1996,12 +2010,12 @@ backtrace-test: $(SPINEL) $(SP_RT_LIB)
 	$(SPINEL) --debug --no-inline-hot test/backtrace/required_main.rb -o "$$tmp/rq" >/dev/null 2>&1 || \
 	  { echo "backtrace-test: FAIL (compile required_main)"; ok=0; }; \
 	"$$tmp/rq" > "$$tmp/rq.out" 2>&1; \
-	l3=; l17=; case "$$(uname -s)" in Linux|Darwin) l3=3:; l17=17:;; esac; \
+	l3=; l17=; case "$$(uname -s)" in Linux|Darwin|FreeBSD|OpenBSD) l3=3:; l17=17:;; esac; \
 	for f in "required_lib.rb:$${l3}in .Lib#inner'" "required_lib.rb:\([0-9]*:\)\{0,1\}in .Lib#boom'" "required_lib.rb:\([0-9]*:\)\{0,1\}in .Lib.go'" "required_main.rb:\([0-9]*:\)\{0,1\}in .Top#run'" "required_lib.rb:$${l17}in .lib_inner'" "required_lib.rb:\([0-9]*:\)\{0,1\}in .lib_outer'" "required_main.rb:\([0-9]*:\)\{0,1\}in .entry_run'"; do \
 	  grep -q "$$f" "$$tmp/rq.out" || { echo "backtrace-test: FAIL (#7658: no frame $$f)"; cat "$$tmp/rq.out"; ok=0; }; \
 	done; \
 	grep -qE "required_main.rb:([0-9]*:)?in .(Lib|lib_)" "$$tmp/rq.out" && { echo "backtrace-test: FAIL (#7658: a Lib frame names the entry script)"; cat "$$tmp/rq.out"; ok=0; }; \
-	case "$$(uname -s)" in Linux|Darwin) \
+	case "$$(uname -s)" in Linux|Darwin|FreeBSD|OpenBSD) \
 	  $(SPINEL) --debug --no-inline-hot test/backtrace/block_frames.rb -o "$$tmp/bf" >/dev/null 2>&1 || \
 	    { echo "backtrace-test: FAIL (compile block_frames)"; ok=0; }; \
 	  "$$tmp/bf" > "$$tmp/bf.out" 2>&1; \
@@ -2031,6 +2045,34 @@ backtrace-test: $(SPINEL) $(SP_RT_LIB)
 	  { echo "backtrace-test: FAIL (-g: one frame named twice in a row, again for its cold piece)"; cat "$$tmp/cs.out"; ok=0; }; \
 	grep -qE "in .[^']*[.](cold|part|isra|constprop)" "$$tmp/cs.out" && \
 	  { echo "backtrace-test: FAIL (-g: a frame keeps the C compiler's clone suffix)"; cat "$$tmp/cs.out"; ok=0; }; \
+	case "$$(uname -s)" in FreeBSD|OpenBSD) \
+	  $(SPINEL) --debug --no-inline-hot --cc="$${CC:-cc} -no-pie -fno-pie" test/backtrace/block_frames.rb -o "$$tmp/np" >/dev/null 2>&1 || \
+	    { echo "backtrace-test: FAIL (compile block_frames, non-PIE)"; ok=0; }; \
+	  "$$tmp/np" > "$$tmp/np.out" 2>&1; \
+	  for f in "block_frames.rb:14:in .block in Runner#run'" "block_frames.rb:29:in .block in <main>'" "block_frames_lib.rb:2:in .block in lib_blocks'"; do \
+	    grep -q "$$f" "$$tmp/np.out" || { echo "backtrace-test: FAIL (a non-PIE executable: no $$f)"; cat "$$tmp/np.out"; ok=0; }; \
+	  done;; \
+	esac; \
+	case "$$(uname -s)" in Linux|Darwin|FreeBSD|OpenBSD) \
+	  $(SPINEL) --debug --no-inline-hot test/backtrace/chdir_before_raise.rb -o "$$tmp/cb" >/dev/null 2>&1 || \
+	    { echo "backtrace-test: FAIL (compile chdir_before_raise)"; ok=0; }; \
+	  (cd "$$tmp" && ./cb) > "$$tmp/cb.out" 2>&1; \
+	  for f in "chdir_before_raise.rb:8:in .block in Runner#run'" "chdir_before_raise.rb:15:in .<main>'"; do \
+	    grep -q "$$f" "$$tmp/cb.out" || { echo "backtrace-test: FAIL (a program that changed its directory: no $$f)"; cat "$$tmp/cb.out"; ok=0; }; \
+	  done; \
+	  mkdir -p "$$tmp/cwd" "$$tmp/one/cb" "$$tmp/two" "$$tmp/other"; \
+	  cp "$$tmp/cb" "$$tmp/cwd/cb"; cp "$$tmp/cb" "$$tmp/two/cb"; \
+	  $(SPINEL) --debug --no-inline-hot test/backtrace/block_frames.rb -o "$$tmp/other/cb" >/dev/null 2>&1 || \
+	    { echo "backtrace-test: FAIL (compile block_frames as other/cb)"; ok=0; }; \
+	  for pv in ":$$tmp/other:$$PATH" "$$PATH:" "/nonexistent::$$tmp/other:$$PATH" "$$tmp/nonexistent:$$PATH:"; do \
+	    (cd "$$tmp/cwd" && PATH="$$pv" cb) > "$$tmp/pc.out" 2>&1; \
+	    grep -q "chdir_before_raise.rb:15:in .<main>'" "$$tmp/pc.out" || \
+	      { echo "backtrace-test: FAIL (found by name through an empty PATH component in \"$$pv\": no line)"; cat "$$tmp/pc.out"; ok=0; }; \
+	  done; \
+	  (cd "$$tmp" && PATH="$$tmp/one:$$tmp/two:$$PATH" cb) > "$$tmp/pd.out" 2>&1; \
+	  grep -q "chdir_before_raise.rb:15:in .<main>'" "$$tmp/pd.out" || \
+	    { echo "backtrace-test: FAIL (found by name past a directory of the same name: no line)"; cat "$$tmp/pd.out"; ok=0; };; \
+	esac; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "backtrace-test: pass"; else exit 1; fi
 
@@ -3302,6 +3344,10 @@ RESULT_CACHE_FP = $(if $(filter 0,$(GATE_CACHE)),off,$(eval RESULT_CACHE_FP := $
 # TEST_LD=lld selects LLD for the generated test executables on Linux.
 # Keep the driver default for normal runs and pass the selector only at link.
 TEST_LDFLAGS = $(LDFLAGS)$(if $(TEST_LD), -fuse-ld=$(TEST_LD))
+# A test/<name>.rb without test/<name>.rb.expected fails, with the message
+# tools/gate.rb check-range gives; a package test without one runs CRuby here.
+# A test that does not build stays an ERR, and that message leads its build
+# errors.
 define RUN_ONE_TEST
 @mkdir -p $(TEST_RESULT_DIR)
 @# Raise the descriptor soft limit toward the hard one, best effort. A test
@@ -3323,6 +3369,11 @@ if [ -f "$<.args" ]; then args=$$(cat "$<.args"); fi; \
 stdinf=/dev/null; \
 if [ -f "$<.stdin" ]; then stdinf="$<.stdin"; fi; \
 rm -f "$@.diff" "$@.cached" "$@.plan" "$@.err"; \
+noexp=""; \
+case "$<" in test/*/*) ;; test/*) if [ ! -f "$<.expected" ]; then \
+  noexp="$<: no $<.expected"; \
+  if [ -f "$(<:.rb=.expected)" ]; then noexp="$$noexp; rename $(<:.rb=.expected): the harness reads only $<.expected"; fi; \
+fi;; esac; \
 ckey=""; hit=0; own=0; \
 { $(SPINEL) "$<" $(SP_OV_FLAG) $(TEST_PLAN_CHECK) -c --no-line-map -o "$$cfile" 2>"$$tmpdir/sperr"; sprc=$$?; \
   if [ -n "$(TEST_PLAN_CHECK)" ]; then { grep "^plan-check:" "$$tmpdir/sperr" | sed "s|^|$<: |"; \
@@ -3393,6 +3444,10 @@ built=$$?; \
 if [ $$built -eq 0 ] && [ $$hit = 1 ]; then \
   echo PASS > "$@"; : > "$@.cached"; \
   if [ -t 1 ]; then printf .; fi; \
+elif [ $$built -eq 0 ] && [ -n "$$noexp" ]; then \
+  echo FAIL > "$@"; \
+  printf '%s\n' "$$noexp" > "$@.diff"; \
+  if [ -t 1 ]; then printf F; fi; \
 elif [ $$built -eq 0 ]; then \
   if [ -f "$<.expected" ]; then \
     $(STRIP_CR) "$<.expected" >"$$exp.n"; \
@@ -3426,7 +3481,8 @@ elif [ $$built -eq 0 ]; then \
   fi; \
 else \
   echo ERR > "$@"; \
-  cat "$$tmpdir/sperr" "$$tmpdir/ccerr" > "$@.err" 2>/dev/null; \
+  { if [ -n "$$noexp" ]; then printf '%s\n' "$$noexp"; fi; \
+    cat "$$tmpdir/sperr" "$$tmpdir/ccerr" 2>/dev/null; } > "$@.err"; \
   if [ -t 1 ]; then printf E; fi; \
 fi; \
 if [ $$own = 1 ]; then tools/result_cache.sh release "$$ckey"; fi; \

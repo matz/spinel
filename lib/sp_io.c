@@ -131,10 +131,13 @@ static void sp_io_mark_static_stream(sp_File *f) {
   sp_mark_string(f->mode);
 }
 
+static sp_File *sp_io_console_f;   /* IO.console's File (sp_io_console), or NULL */
 static void sp_io_mark_static_streams(void) {
   sp_io_mark_static_stream(sp_io_stdout());
   sp_io_mark_static_stream(sp_io_stderr());
   sp_io_mark_static_stream(sp_io_stdin());
+  sp_File *con = SP_ATOMIC_LOAD(&sp_io_console_f, __ATOMIC_ACQUIRE);
+  if (con) sp_gc_mark(con);
 }
 
 /* ...called before a store into a handle that may be static (the lead byte
@@ -1772,6 +1775,34 @@ sp_File *sp_io_stdin(void) {
   static sp_StaticFile s = { SP_STATIC_FILE_LEAD, { NULL, SPL("<STDIN>"), SPL("r") } };
   if (!s.f.fp) s.f.fp = stdin;
   return &s.f;
+}
+
+/* IO.console (io/console): the controlling terminal, a File on /dev/tty
+   opened for reading and writing on the first ask and kept for the program's
+   life, as CRuby keeps it; nil where the process has none (the open fails).
+   The kept File is marked with the standard streams. One a program closed
+   stays closed for whoever holds it, and the next ask opens a new one. Two
+   threads asking at once publish one File: the one that loses closes its
+   own and answers the other's. */
+sp_File *sp_io_console(void) {
+  sp_File *f = SP_ATOMIC_LOAD(&sp_io_console_f, __ATOMIC_ACQUIRE);
+  SP_GC_ROOT(f);
+  while (!f || SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) {   /* (a close on another thread writes it so) */
+    int fd = open("/dev/tty", O_RDWR | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    sp_File *made = sp_io_fdopen(fd, SPL("r+"));   /* (a marked literal: the File keeps it as its mode, sp_File_scan) */
+    SP_GC_ROOT(made);
+    made->path = SPL("/dev/tty");
+    made->is_file = 1;
+    made->sync_on = 1;
+    SP_ATOMIC_STORE(&sp_gc_mark_static_streams_hook, sp_io_mark_static_streams, __ATOMIC_RELEASE);
+    if (SP_ATOMIC_CAS(&sp_io_console_f, &f, made, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return made;
+    /* (f is now the File another thread published; made was never seen by
+       anyone: its FILE is closed here and the finalizer finds none) */
+    fclose(made->fp);
+    made->fp = NULL;
+  }
+  return f;
 }
 
 sp_bool sp_io_frozen(sp_File *f) { return f ? (sp_bool)f->frozen : TRUE; }

@@ -2613,7 +2613,12 @@ static int range_each_is_external(Compiler *c, int id) {
               sp_streq(m, "each_entry") ||
               /* (a blockless window too: its Enumerator's each answers
                  the each it regroups, as an Array's or n.times's does) */
-              is_each_window(m))) return 1;
+              is_each_window(m) ||
+              /* (and the reads that may stop before the end: a Range too
+                 long to list is pulled only as far as they read) */
+              sp_streq(m, "first") || sp_streq(m, "take") ||
+              sp_streq(m, "include?") || sp_streq(m, "member?") ||
+              sp_streq(m, "lazy"))) return 1;
     if (nt_int(nt, n, "enum_self_result", -1) == id) return 1;
     /* the drain or window a self-result rewrite interposed: the each stays an
        Enumerator (the call answers it) and the hop reads its elements (#3857) */
@@ -4043,14 +4048,6 @@ static int ibx_int_op(Compiler *c, const char *n) {
   int ic = comp_core_class(c, CORE_INTEGER);
   return ic < 0 || comp_name_responder(c, ic, n, 0) < 0;
 }
-/* Does any define_method scope close over scope `si`'s locals (Scope.env_host)?
-   Checked explicitly because mark_env_captures sets lv->is_cell after
-   an_phase_infer_fixpoint, while ibx/ssv run during fixpoint. */
-static int infer_scope_has_env_child(const Compiler *c, int si) {
-  for (int i = 1; i < c->nscopes; i++)
-    if (c->scopes[i].env_host == si + 1) return 1;
-  return 0;
-}
 /* The LocalVar a write of local `name` at node w assigns: its scope's (a
    block's write of it is its scope's too), or the def's a define_method
    block closes over (Scope.env_host: scope_local answers the host's) */
@@ -4079,7 +4076,7 @@ static int ibx_local_never_nil(VoWalk *w, Compiler *c, int at, const char *name,
   VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(si, name), depth, &fr);
   if (pr != VOR_EXPLORE) return (int)pr;
   int seen = int_param, ok = 1;
-  int by_name = lv->is_cell || sc->env_host > 0 || infer_scope_has_env_child(c, si);
+  int by_name = lv->is_cell || sc->env_host > 0 || comp_scope_has_env_child(c, si);
   for (int wi = by_name ? comp_lvw_first(c, name) : comp_lvw_first_sc(c, si, name);
        wi >= 0 && ok;
        wi = by_name ? comp_lvw_next(c, wi) : comp_lvw_next_sc(c, wi)) {
@@ -6010,7 +6007,12 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
       if (argc >= 2 && nt_kind(nt, argv[1]) == NK_SymbolNode) {
         const char *u = nt_str(nt, argv[1], "value");
         if (u && (sp_streq(u, "nanosecond") || sp_streq(u, "microsecond") ||
-                  sp_streq(u, "millisecond") || sp_streq(u, "second"))) { *out = TY_INT; return 1; }
+                  sp_streq(u, "millisecond") || sp_streq(u, "second"))) {
+          /* the count is 64 bits wide whatever the target: on a 32-bit
+             target epoch milliseconds do not fit sp_int, so it is boxed,
+             an Integer or a Bignum by its size */
+          *out = sp_target_int_bits == 32 ? TY_POLY : TY_INT; return 1;
+        }
       }
       if (argc == 2 && nt_kind(nt, argv[1]) != NK_SymbolNode &&
           nt_kind(nt, argv[1]) != NK_NilNode) { *out = TY_POLY; return 1; }
@@ -13035,7 +13037,7 @@ static int ssv_local(VoWalk *w, SsvCtx *ctx, int v, int depth) {
   VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(si, vn), depth, &fr);
   if (pr != VOR_EXPLORE) return (int)pr;
   int saw = 0, saw_target = 0, ok = 1;
-  int by_name = lv->is_cell || sc->env_host > 0 || infer_scope_has_env_child(c, si);
+  int by_name = lv->is_cell || sc->env_host > 0 || comp_scope_has_env_child(c, si);
   Scope *owner_sc = &c->scopes[si];
   for (int wi = by_name ? comp_lvw_first(c, vn) : comp_lvw_first_sc(c, si, vn);
        wi >= 0 && ok;
@@ -13135,10 +13137,18 @@ static VoAction ssv_value_node(VoWalk *w, int v, int depth, void *ud) {
       ctx->set[ci] = 1;
       return VO_STOP_1;
     }
-    /* File.open / File.new / IO.new: a handle, no program class */
-    return (rn && ci < 0 && (sp_streq(rn, "File") || sp_streq(rn, "IO")) &&
-            (sp_streq(un, "open") || sp_streq(un, "new")))
-             ? VO_STOP_1 : VO_STOP_0;
+    /* File.open / File.new / IO.open / IO.new without a block returns the IO
+       handle; with a block (or `...` forwarding) it returns the block's result,
+       which can be any class. */
+    if (rn && ci < 0 && (sp_streq(rn, "File") || sp_streq(rn, "IO")) &&
+        (sp_streq(un, "open") || sp_streq(un, "new")) &&
+        nt_ref(nt, v, "block") < 0) {
+      int an = 0; const int *av = nt_call_args(nt, v, &an);
+      for (int i = 0; i < an; i++)
+        if (nt_kind(nt, av[i]) == NK_ForwardingArgumentsNode) return VO_STOP_0;
+      return VO_STOP_1;
+    }
+    return VO_STOP_0;
   }
   default:
     return VO_STOP_0;
@@ -13536,7 +13546,7 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
   BsuperArm arm = (BsuperArm)cplan_user_fresh(c, id).bsuper;
   g_cplan_inferring = 0;
   switch (arm) {
-  case BSUP_OBJ_TEXT: case BSUP_STRUCT_TEXT: case BSUP_BACKTICK: return TY_STRING;
+  case BSUP_OBJ_TEXT: case BSUP_STRUCT_TEXT: case BSUP_JSON_TEXT: case BSUP_BACKTICK: return TY_STRING;
   case BSUP_CLASS_NEW:
     /* an instance of the receiving class, which is this one or, through an inherited `self.new`, any descendant
        (comp_super_class_new_boxed) */

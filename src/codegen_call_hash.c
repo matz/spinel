@@ -453,7 +453,8 @@ int emit_op_hash_fetch(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, "; sp_RbVal _t%d = ", tk); emit_boxed(c, argv[0], b);
     buf_puts(b, "; sp_exc_stage_recv(");
     emit_boxed_text(c, rt, htmp, b);
-    buf_printf(b, "); sp_raise_key_not_found(_t%d); %s; })", tk, miss_v);
+    buf_puts(b, "); "); emit_key_not_found_open(c, x->id, b);
+    buf_printf(b, "_t%d); %s; })", tk, miss_v);
     if (rd) buf_puts(b, ")");
     return 1;
   }
@@ -491,7 +492,7 @@ int emit_op_hash_fetch(Compiler *c, const BopCtx *x, Buf *b) {
                hn, ks, th, tk, hn, vo ? "vget" : "get", vo ? "" : ks, typed_elem_store_sfx(rt), th, tk);
   buf_puts(b, "sp_exc_stage_recv(");
   emit_boxed_text(c, rt, htmp, b);
-  buf_puts(b, "), sp_raise_key_not_found(");
+  buf_puts(b, "), "); emit_key_not_found_open(c, x->id, b);
   if (tb >= 0) buf_printf(b, "_t%d", tb);
   else if (ks[0]) buf_printf(b, "%s(_t%d)", oint_box(kt), tk);
   else emit_boxed_text(c, kt, keytmp, b);

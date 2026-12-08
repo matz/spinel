@@ -8,3 +8,17 @@ puts Digest.hexencode("abc")
 puts Digest.hexencode([0, 255, 0].pack("C*"))
 puts Digest.hexencode("é")
 puts Digest.hexencode(Digest::SHA256.digest("abc")) == Digest::SHA256.hexdigest("abc")
+
+# CRuby converts the argument as a String: #to_str is taken, nil or an
+# Integer is a TypeError.
+class Hexish
+  def to_str = "ab"
+end
+puts Digest.hexencode(Hexish.new)
+[nil, 9001].each do |bad|
+  begin
+    Digest.hexencode(bad)
+  rescue TypeError => e
+    puts "TypeError: #{e.message}"
+  end
+end

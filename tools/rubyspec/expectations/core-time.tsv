@@ -192,7 +192,7 @@ local_spec__sh024	PASS
 local_spec__sh025	HARNESS-SKEW
 local_spec__sh026	PASS
 local_spec__sh027	HARNESS-SKEW
-local_spec__sh028	ERROR
+local_spec__sh028	PASS
 local_spec__sh029	PASS
 local_spec__sh030	PASS
 local_spec__sh031	PASS
@@ -379,7 +379,7 @@ new_spec__sh025	PASS
 new_spec__sh026	HARNESS-SKEW
 new_spec__sh027	PASS
 new_spec__sh028	HARNESS-SKEW
-new_spec__sh029	ERROR
+new_spec__sh029	PASS
 new_spec__sh030	PASS
 new_spec__sh031	PASS
 new_spec__sh032	PASS
@@ -543,7 +543,7 @@ utc_spec__sh019	PASS
 utc_spec__sh020	HARNESS-SKEW
 utc_spec__sh021	PASS
 utc_spec__sh022	HARNESS-SKEW
-utc_spec__sh023	ERROR
+utc_spec__sh023	PASS
 utc_spec__sh024	PASS
 utc_spec__sh025	PASS
 utc_spec__sh026	PASS

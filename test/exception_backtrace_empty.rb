@@ -1,7 +1,5 @@
-# Issue #895: Exception#backtrace returns an empty str_array
-# (spinel doesn't track per-exception frames -- same rationale
-# as the deferred Kernel#caller in #878). Returning [] keeps
-# `.first` / `.length` from segfaulting on a nil receiver.
+# Exception#backtrace of a release build: the raise point's frame alone,
+# as CRuby's first line reads (a --debug build gives every frame).
 begin
   raise ArgumentError, "bad arg"
 rescue => e

@@ -1394,6 +1394,14 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         buf_printf(b, ", %d)", strict);
         return 1;
       }
+      /* any other argument: the boxed relation converts it with to_hash
+         (a program object's own #to_hash) or raises CRuby's TypeError */
+      if (ty_is_hash(h_rt) && argc == 1) {
+        int rel = sp_streq(name, "<") ? 0 : sp_streq(name, "<=") ? 1 : sp_streq(name, ">") ? 2 : 3;
+        int ta = hoist_boxed_rooted(c, recv), tb2 = hoist_boxed_rooted(c, argv[0]);
+        buf_printf(b, "sp_poly_hash_rel(_t%d, _t%d, %d)", ta, tb2, rel);
+        return 1;
+      }
     }
     if (rt == TY_UNKNOWN) return emit_untyped_recv_cmp(c, name, recv, argv[0], b);
     /* a Symbol against an operand that is no Symbol: its builtin-op row
@@ -1450,15 +1458,32 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
                                sp_streq(name, "instance_of?"), b)) return 1;
     if (yes >= 0 && oint_kind(eff_rt) && repr_has_opt(c, recv)) {
       /* a number that can be nil: nil's own answer where it is one
-         (`Integer === nil` false, `nil.is_a?(Object)` true) */
+         (`Integer === nil` false, `nil.is_a?(Object)` true; uncertain NilClass
+         reopenings test membership at run time) */
       int nilyes = ty_matches_class(c, TY_NIL, kcn, kcls, sp_streq(name, "instance_of?"));
+      int nil_rt = nilyes < 0 && kcls >= 0 && !sp_streq(name, "instance_of?") &&
+                   builtin_reopen_includes_module(c, kcls);
       if (nilyes < 0) nilyes = 0;
+      if (nil_rt) g_needs_class_machinery = 1;
       int tq = ++g_tmp;
       buf_printf(b, "({ %s _t%d = ", oint_ctype(eff_rt), tq); emit_oint_expr(c, recv, eff_rt, b);
-      buf_printf(b, "; _t%d.nil ? %d : %d; })", tq, nilyes, yes);
+      if (nil_rt)
+        buf_printf(b, "; _t%d.nil ? sp_poly_is_a(sp_box_nil(), ((sp_Class){%d, NULL})) : %d; })", tq, kcls, yes);
+      else
+        buf_printf(b, "; _t%d.nil ? %d : %d; })", tq, nilyes, yes);
       return 1;
     }
     if (yes >= 0) { buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_printf(b, "), %d)", yes); return 1; }
+    if (kcls >= 0 && !ty_is_object(eff_rt) && eff_rt != TY_POLY &&
+        eff_rt != TY_CLASS && eff_rt != TY_EXCEPTION && eff_rt != TY_IO &&
+        eff_rt != TY_UNKNOWN && eff_rt != TY_VOID &&
+        !sp_streq(name, "instance_of?") && builtin_reopen_includes_module(c, kcls)) {
+      g_needs_class_machinery = 1;
+      int t = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_boxed(c, recv, b);
+      buf_printf(b, "; sp_poly_is_a(_t%d, ((sp_Class){%d, NULL})); })", t, kcls);
+      return 1;
+    }
   }
 
   /* poly.is_a?(class_var) where the argument is a TY_CLASS typed expression.
@@ -1567,7 +1592,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       buf_puts(b, "), (void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), 1)");
       return 1;
     }
-    if (argc == 0 && sp_streq(name, "to_c"))    { buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), (sp_Complex){0, 0})"); return 1; }
+    if (argc == 0 && sp_streq(name, "to_c"))    { buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), sp_complex_new(0, 0, 0))"); return 1; }
     if (argc == 0 && sp_streq(name, "to_a"))    { buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), sp_PolyArray_new())"); return 1; }
     if (argc == 0 && sp_streq(name, "to_h"))    {
       buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);

@@ -1955,6 +1955,10 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
          already roots its own hoist: the loop stores into the receiver on
          every turn, so an unrooted hoist is a write into freed memory */
       emit_gc_root_tmp(c, rt, trecv, g_pre); buf_puts(g_pre, "\n");
+      /* a frozen receiver raises before the block runs, an empty one too,
+         as CRuby's modify check does; the store would raise only on a turn */
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, SP_BUILTIN_POLY_ARRAY);\n", trecv, trecv, trecv);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++) {\n", ti, ti, trecv, ti);
       if (bp) { emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "lv_%s = sp_PolyArray_get(_t%d, _t%d);\n", bp, trecv, ti); }
@@ -1998,8 +2002,20 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
        its own laxer path */
     if (!nt_pass_flag(nt, id, NT_PF_HASH_BRACKETS))
       buf_printf(b, " sp_RbVal _t%d = sp_poly_pair_to_ary(sp_PolyArray_get(_t%d, _t%d)); SP_GC_ROOT_RBVAL(_t%d);", tp, tr, ti, tp);
-    else
-      buf_printf(b, " sp_RbVal _t%d = sp_PolyArray_get(_t%d, _t%d);", tp, tr, ti);
+    else {
+      /* Hash[[...]] takes a pair or a one-element array (its value nil);
+         anything else is CRuby's ArgumentError, where the element was read
+         as nil or its extra elements dropped (a program object converts
+         through its to_ary first, as rb_check_array_type does) */
+      buf_printf(b, " sp_RbVal _t%d = sp_poly_pair_to_ary(sp_PolyArray_get(_t%d, _t%d)); SP_GC_ROOT_RBVAL(_t%d);", tp, tr, ti, tp);
+      buf_printf(b, " if (_t%d.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(_t%d.cls_id))"
+                    " sp_raise_cls(\"ArgumentError\", sp_sprintf(\"wrong element type %%s at %%lld (expected array)\","
+                    " sp_convert_src_name(_t%d), (long long)_t%d));"
+                    " { sp_int _n%d = sp_poly_arr_len(_t%d);"
+                    " if (_n%d != 1 && _n%d != 2) sp_raise_cls(\"ArgumentError\","
+                    " sp_sprintf(\"invalid number of elements (%%lld for 1..2)\", (long long)_n%d)); }",
+                 tp, tp, tp, ti, tp, tp, tp, tp, tp);
+    }
     /* every element must be a two-element array; a longer or shorter one
        is an ArgumentError and a non-array a TypeError, where the extra
        elements were simply dropped (#3616). Hash[...] desugars to this
@@ -2269,6 +2285,11 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
          into the receiver on every turn, so an unrooted hoist is a store
          into freed memory and not only a short walk */
       emit_gc_root_tmp(c, rt, trecv, g_pre); buf_puts(g_pre, "\n");
+      /* a frozen receiver raises before the block runs, an empty one too */
+      if (array_frozen_cls(rt)) {
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, %s);\n", trecv, trecv, trecv, array_frozen_cls(rt));
+      }
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++) {\n",
                  ti, ti, k, trecv, ti);
@@ -3793,6 +3814,11 @@ static const char *fill_range_fn(TyKind t) {
    _nilable store), stores slot by slot. */
 static void emit_fill_stores(Buf *b, const char *fk, const char *fsfx, int t, int ts, int tn, int tv, int ti) {
   char from[24]; if (ts >= 0) snprintf(from, sizeof from, "_t%d", ts); else snprintf(from, sizeof from, "0");
+  /* a frozen receiver raises whatever the span, an empty one too, as
+     CRuby's modify check does; the stores raise only when a slot is written */
+  const char *fcls = sp_streq(fk, "Poly") ? "SP_BUILTIN_POLY_ARRAY" : sp_streq(fk, "Ptr") ? "SP_BUILTIN_PTR_ARRAY"
+                   : array_frozen_cls(array_kind_ty(fk));
+  if (fcls) buf_printf(b, " if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, %s);", t, t, t, fcls);
   if (!fsfx[0] && is_numeric_literal_tag(fk)) {
     buf_puts(b, " "); emit_array_entry(b, fk, "fill_span");
     buf_printf(b, "(_t%d, %s, _t%d, _t%d); _t%d; })", t, from, tn, tv, t);
@@ -5879,7 +5905,8 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
       buf_puts(b, "))");
       return 1;
     }
-    if (!nested && sp_streq(name, "clear") && argc == 0) {
+    /* clear hands out no element: one function for any row kind */
+    if (sp_streq(name, "clear") && argc == 0) {
       buf_printf(b, "sp_PtrArray_clear(%s", nil_ok ? "" : "(sp_PtrArray *)sp_nil_recv_named(");
       emit_expr(c, recv, b);
       buf_puts(b, nil_ok ? ")" : ", \"clear\"))");
@@ -10284,21 +10311,48 @@ static int int_arms_round_divide(Compiler *c, int id, Buf *b, const NodeTable *n
        unknown encoding is a loud reject, not a silent byte-truncation
        (which is what this arm previously did for EVERY chr(enc)). */
     const char *enm = NULL, *parnm = NULL;
-    if (nt_kind(nt, argv[0]) == NK_ConstantPathNode) {
+    NodeKind ek = nt_kind(nt, argv[0]);
+    if (ek == NK_ConstantPathNode) {
       enm = nt_str(nt, argv[0], "name");
       int par = nt_ref(nt, argv[0], "parent");
       parnm = (par >= 0 &&
                nt_kind(nt, par) == NK_ConstantReadNode)
               ? nt_str(nt, par, "name") : NULL;
     }
-    if (parnm && sp_streq(parnm, "Encoding") && enm && sp_streq(enm, "UTF_8"))
+    /* a name as a string literal ('utf-8', "BINARY"), any case, as
+       Encoding.find reads it */
+    else if (ek == NK_StringNode) {
+      const char *sn = nt_str(nt, argv[0], "unescaped");
+      if (!sn) sn = nt_str(nt, argv[0], "content");
+      if (sn) {
+        static char up[32];
+        size_t k = 0;
+        for (; sn[k] && k < sizeof up - 1; k++)
+          up[k] = (sn[k] >= 'a' && sn[k] <= 'z') ? (char)(sn[k] - 32) : sn[k] == '-' ? '_' : sn[k];
+        up[k] = 0;
+        enm = up; parnm = "Encoding";
+      }
+    }
+    int is_enc = parnm && sp_streq(parnm, "Encoding") && enm;
+    if (is_enc && sp_streq(enm, "UTF_8"))
       buf_printf(b, "sp_int_chr_utf8(%s)", r);
-    else if (parnm && sp_streq(parnm, "Encoding") && enm &&
-             (sp_streq(enm, "US_ASCII") || sp_streq(enm, "ASCII_8BIT") ||
-              sp_streq(enm, "BINARY")))
-      buf_printf(b, "sp_int_chr(%s)", r);
-    else
+    else if (is_enc && (sp_streq(enm, "ASCII_8BIT") || sp_streq(enm, "BINARY")))
+      buf_printf(b, "sp_int_chr_binary(%s)", r);
+    /* US-ASCII holds 0..127 only: a higher code is CRuby's RangeError */
+    else if (is_enc && (sp_streq(enm, "US_ASCII") || sp_streq(enm, "ASCII")))
+      buf_printf(b, "sp_int_chr_ascii(%s)", r);
+    /* an encoding named in the source that spinel's Strings cannot be
+       (UTF-8 and ASCII-8BIT only) */
+    else if (ek == NK_ConstantPathNode || ek == NK_StringNode)
       unsupported(c, id, "Integer#chr with a non-constant or unsupported encoding");
+    /* one computed at run time (an Encoding or a name): sp_int_chr_enc
+       resolves it as Encoding.find does */
+    else {
+      int te = ++g_tmp;
+      buf_printf(b, "({ sp_int _t%d_n = (%s); sp_RbVal _t%d = ", te, r, te);
+      emit_boxed(c, argv[0], b);
+      buf_printf(b, "; sp_int_chr_enc(_t%d_n, _t%d); })", te, te);
+    }
   }
   else if (sp_streq(name, "[]") && argc == 1 && repr_of(c, argv[0]).as_ty == TY_RANGE) {
     /* bit-slice: n[lo..hi] extracts hi-lo+1 bits starting at lo; an
@@ -10386,8 +10440,9 @@ static int int_arms_round_divide(Compiler *c, int id, Buf *b, const NodeTable *n
     buf_printf(b, "({ sp_int _t%d = (%s); sp_int _t%d = ", tr, r, tb);
     /* a divisor that may be nil: the coercion TypeError */
     if (!emit_int_opnd_maybe_nil(c, argv[0], 0, b)) emit_int_expr(c, argv[0], b);
-    buf_printf(b, "; sp_IntArray *_t%d = sp_IntArray_new(); sp_IntArray_push(_t%d, sp_idiv(_t%d, _t%d));"
-                  " sp_IntArray_push(_t%d, sp_imod(_t%d, _t%d)); _t%d; })", o, o, tr, tb, o, tr, tb, o);
+    buf_printf(b, "; sp_IntArray *_t%d = sp_IntArray_new(); sp_IntArray_push(_t%d, ", o, o);
+    emit_int_divmod_open(c, id, "divmod", "sp_idiv", argv[0], b);
+    buf_printf(b, "_t%d, _t%d)); sp_IntArray_push(_t%d, sp_imod(_t%d, _t%d)); _t%d; })", tr, tb, o, tr, tb, o);
   }
   else if (sp_streq(name, "div") && argc == 1 && repr_of(c, argv[0]).as_ty == TY_FLOAT) {
     /* Integer#div(Float) floors the real quotient (7.div(2.5) == 2) (#2425);
@@ -10423,7 +10478,7 @@ static int int_arms_round_divide(Compiler *c, int id, Buf *b, const NodeTable *n
   }
   else if (is_div_or_modulo(name) && argc == 1 &&
            int_divisor_coerce_fail(c, r, argv[0], b)) {}
-  else if (sp_streq(name, "div") && argc == 1) { buf_printf(b, "sp_idiv(%s, ", r); emit_int_divisor(c, argv[0], b); buf_puts(b, ")"); }
+  else if (sp_streq(name, "div") && argc == 1) { emit_int_divmod_open(c, id, "div", "sp_idiv", argv[0], b); buf_printf(b, "%s, ", r); emit_int_divisor(c, argv[0], b); buf_puts(b, ")"); }
   else if ((sp_streq(name, "gcd") || sp_streq(name, "lcm")) && argc == 1 &&
            (repr_of(c, argv[0]).as_ty == TY_FLOAT ||
             repr_of(c, argv[0]).as_ty == TY_STRING ||
@@ -10471,7 +10526,7 @@ static int int_arms_round_divide(Compiler *c, int id, Buf *b, const NodeTable *n
     else buf_printf(b, "sp_int_modulo_boxed(%s, ", r);
     emit_expr(c, argv[0], b); buf_puts(b, ")");
   }
-  else if (sp_streq(name, "modulo") && argc == 1) { buf_printf(b, "sp_imod(%s, ", r); emit_int_divisor(c, argv[0], b); buf_puts(b, ")"); }
+  else if (sp_streq(name, "modulo") && argc == 1) { emit_int_divmod_open(c, id, "modulo", "sp_imod", argv[0], b); buf_printf(b, "%s, ", r); emit_int_divisor(c, argv[0], b); buf_puts(b, ")"); }
   else if (sp_streq(name, "remainder") && argc == 1 && repr_of(c, argv[0]).as_ty == TY_FLOAT) {
     /* x - y * (x/y).truncate, in doubles (7.remainder(2.5) is 2.0); a zero
        divisor raises like every other division-derived operation (#3649) */
@@ -11207,9 +11262,9 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
            component can't become a Float (CRuby raises RangeError) */
         int tc9 = ++g_tmp;
         buf_printf(b, "({ sp_Complex _t%d = ", tc9); emit_expr(c, argv[0], b);
-        buf_printf(b, "; if (_t%d.im != 0) sp_raise_cls(\"RangeError\", \"can't convert complex into Float\");"
+        buf_printf(b, "; if (sp_complex_im_f(_t%d) != 0) sp_raise_cls(\"RangeError\", \"can't convert complex into Float\");"
                       " sp_FloatArray *_t%d = sp_FloatArray_new(); SP_GC_ROOT(_t%d);"
-                      " sp_FloatArray_push(_t%d, _t%d.re);"
+                      " sp_FloatArray_push(_t%d, sp_complex_re_f(_t%d));"
                       " sp_FloatArray_push(_t%d, (%s)); _t%d; })", tc9, o, o, o, tc9, o, r, o);
       }
       else if (a0 == TY_INT) {
@@ -11248,7 +11303,7 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     /* fdiv(Complex) is self / c, as Float#/ divides by one: a Complex
        argument went into the Float coercion as a struct */
     else if (sp_streq(name, "fdiv") && argc == 1 && a0 == TY_COMPLEX) {
-      buf_printf(b, "sp_complex_div(((sp_Complex){(%s), 0, SP_CPLX_RE_F}), ", r);
+      buf_printf(b, "sp_complex_div(sp_complex_new((%s), 0, SP_CPLX_RE_F), ", r);
       emit_expr(c, argv[0], b); buf_puts(b, ")");
     }
     else if (sp_streq(name, "fdiv") && argc == 1) { buf_printf(b, "((%s) / (", r); emit_float_coerce_expr(c, argv[0], b); buf_puts(b, "))"); }
@@ -11294,7 +11349,7 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       else if (a0q == TY_COMPLEX) {
         int tq = ++g_tmp;
         buf_printf(b, "({ sp_Complex _t%d = ", tq); emit_expr(c, argv[0], b);
-        buf_printf(b, "; _t%d.im == 0.0 && _t%d.re == (%s); })", tq, tq, r);
+        buf_printf(b, "; sp_complex_im_f(_t%d) == 0.0 && sp_complex_re_f(_t%d) == (%s); })", tq, tq, r);
       }
       else if (a0qr.kind == RK_BOXED) {
         int tq = ++g_tmp;
@@ -14210,17 +14265,38 @@ static void emit_strbuf_force_encoding(Compiler *c, const char *name, const char
    them) that the runtime does not read and that changes the bytes (xml:,
    fallback:, the newline ones), or NULL. CRuby ignores a key it does not
    know, and so does the runtime. */
-const char *encode_opt_unread(const NodeTable *nt, const int *els, int en) {
+/* The newline options, which a typed String's encode reads
+   (sp_enc_newline_mode): their index, or -1 */
+static int encode_newline_key(const char *kn) {
+  static const char *const NL[] = { "newline", "universal_newline", "crlf_newline", "cr_newline", "lf_newline", NULL };
+  for (int k = 0; kn && NL[k]; k++) if (sp_streq(kn, NL[k])) return k;
+  return -1;
+}
+static const char *encode_opt_unread_nl(const NodeTable *nt, const int *els, int en, int newline_read) {
   static const char *const CHANGES[] = { "xml", "fallback", "newline", "universal_newline",
                                          "crlf_newline", "cr_newline", "lf_newline", NULL };
   for (int e = 0; e < en; e++) {
     int key = nt_ref(nt, els[e], "key");
     const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode
                      ? nt_str(nt, key, "value") : NULL;
+    if (newline_read && encode_newline_key(kn) >= 0) continue;
     for (int k = 0; kn && CHANGES[k]; k++)
       if (sp_streq(kn, CHANGES[k])) return kn;
   }
   return NULL;
+}
+const char *encode_opt_unread(const NodeTable *nt, const int *els, int en) {
+  return encode_opt_unread_nl(nt, els, en, 0);
+}
+/* The N of the encode arguments (encode_args_hold) that read newline
+   options into _a<N>_nl, which the answer then takes (sp_str_newline_apply);
+   0 for none */
+static int g_encode_nl_ta = 0;
+static void emit_encode_nl_open(int ta, Buf *b) {
+  if (ta && g_encode_nl_ta == ta) buf_puts(b, "sp_str_newline_apply(");
+}
+static void emit_encode_nl_close(int ta, Buf *b) {
+  if (ta && g_encode_nl_ta == ta) buf_printf(b, ", _a%d_nl)", ta);
 }
 /* encode / encode!'s arguments, run in Ruby's order into rooted boxed temps
    _a<N>_0 .. _a<N>_4: the destination, the source, then invalid:, undef: and
@@ -14268,7 +14344,7 @@ static int encode_args_hold(Compiler *c, const int *argv, int argc, int *npos, B
     if (!nt_is_str_or_sym_kind(kk))
       unsupported_feature(c, els[e], "String#encode with an option hash known only at run time");
   }
-  const char *unread = encode_opt_unread(nt, els, en);
+  const char *unread = encode_opt_unread_nl(nt, els, en, 1);
   if (unread) {
     char msg[96];
     snprintf(msg, sizeof msg, "String#encode with the %s: option", unread);
@@ -14305,7 +14381,7 @@ static int encode_args_hold(Compiler *c, const int *argv, int argc, int *npos, B
     char tv[40]; snprintf(tv, sizeof tv, "_a%d_%s%d", ta, nm, k);
     buf_puts(b, ";"); encode_arg_root(c, k < pos ? argv[k] : -1, tv, b);
   }
-  int kwk[64];
+  int kwk[64], nlk[5] = { -1, -1, -1, -1, -1 }, any_nl = 0;
   for (int e = 0; e < en && e < 64; e++) {
     kwk[e] = -1;
     buf_printf(b, " sp_RbVal _a%d_v%d = ", ta, e);
@@ -14322,6 +14398,8 @@ static int encode_args_hold(Compiler *c, const int *argv, int argc, int *npos, B
     const char *kn = nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
     for (int k = 0; kn && k < 3; k++)
       if (sp_streq(kn, KW[k])) { opt[k] = e; kwk[e] = k; }
+    int nk = encode_newline_key(kn);
+    if (nk >= 0) { nlk[nk] = e; any_nl = 1; }
   }
   if (en > 64) unsupported_feature(c, kwh, "String#encode with more than 64 options");
   if (kw_splat) {
@@ -14342,6 +14420,16 @@ static int encode_args_hold(Compiler *c, const int *argv, int argc, int *npos, B
                   " (given %%d, expected 0..2)\", _a%d_n));", ta, ta);
   else if (pos > 2)
     buf_printf(b, " sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected 0..2)\");", pos);
+  /* the newline options, read (and a bad one raised) before the conversion */
+  if (any_nl) {
+    buf_printf(b, " int _a%d_nl = sp_enc_newline_mode(", ta);
+    for (int k = 0; k < 5; k++) {
+      if (nlk[k] >= 0) buf_printf(b, "%s_a%d_v%d", k ? ", " : "", ta, nlk[k]);
+      else buf_printf(b, "%ssp_box_nil()", k ? ", " : "");
+    }
+    buf_puts(b, ");");
+    g_encode_nl_ta = ta;
+  }
   /* (-1: the count is _a<N>_n's, emit_encode_args) */
   *npos = spl ? -1 : pos;
   return ta;
@@ -14389,9 +14477,13 @@ static void emit_str_encode_call(Compiler *c, const char *recv_txt, int recv, co
   int tr = ++g_tmp, npos;
   buf_puts(b, "({");
   int ta = encode_hold(c, "const char *", "SP_GC_ROOT", recv_txt, recv, argv, argc, tr, &npos, b);
-  buf_printf(b, " sp_str_encode(_t%d, ", tr);
+  buf_puts(b, " ");
+  emit_encode_nl_open(ta, b);
+  buf_printf(b, "sp_str_encode(_t%d, ", tr);
   emit_encode_args(ta, npos, b);
-  buf_puts(b, "); })");
+  buf_puts(b, ")");
+  emit_encode_nl_close(ta, b);
+  buf_puts(b, "; })");
 }
 /* String#encode! on `recv_txt`, a `const char *` expression: the arguments
    run first; then the receiver's nil and frozen checks, in CRuby's order;
@@ -14407,9 +14499,13 @@ static void emit_str_encode_bang_to(Compiler *c, const char *recv_txt, int recv,
   buf_puts(b, "({");
   int ta = encode_hold(c, "const char *", "SP_GC_ROOT", recv_txt, recv, argv, argc, tr, &npos, b);
   buf_printf(b, " if (!_t%d) sp_nil_recv(\"encode!\"); sp_str_check_mutable(_t%d);"
-                " %s(_t%d, sp_str_encode(_t%d, ", tr, tr, into, tr, tr);
+                " %s(_t%d, ", tr, tr, into, tr);
+  emit_encode_nl_open(ta, b);
+  buf_printf(b, "sp_str_encode(_t%d, ", tr);
   emit_encode_args(ta, npos, b);
-  buf_puts(b, ")); })");
+  buf_puts(b, ")");
+  emit_encode_nl_close(ta, b);
+  buf_puts(b, "); })");
 }
 static void emit_str_encode_bang(Compiler *c, const char *recv_txt, const int *argv, int argc, Buf *b) {
   emit_str_encode_bang_to(c, recv_txt, -1, argv, argc, "sp_str_encode_into", b);
@@ -14422,9 +14518,13 @@ static void emit_strbuf_encode_bang(Compiler *c, const char *ref, int hr, const 
   int ta = encode_args_hold(c, argv, argc, &npos, b);
   buf_printf(b, " if (!_t%d) sp_nil_recv(\"encode!\");"
                 " if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);"
-                " sp_String_encode_into(_t%d, sp_str_encode(sp_String_cstr(_t%d), ", th, th, th, th, th);
+                " sp_String_encode_into(_t%d, ", th, th, th, th);
+  emit_encode_nl_open(ta, b);
+  buf_printf(b, "sp_str_encode(sp_String_cstr(_t%d), ", th);
   emit_encode_args(ta, npos, b);
-  buf_printf(b, ")); sp_strbuf_read(_t%d); })", th);
+  buf_puts(b, ")");
+  emit_encode_nl_close(ta, b);
+  buf_printf(b, "); sp_strbuf_read(_t%d); })", th);
 }
 /* Whether node n is a Time: a Time, or a Time subclass instance, which starts
    with its Time (read through a cast to sp_Time *) */
@@ -15540,8 +15640,18 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
           if (value_obj_compares(c, argv[0])) unsupported_feature(c, id, "Range#include? of a user object defining <=>");
           /* a Rational or a Bignum compares against the bounds (an end
              written as a Float as written): it answered false */
+          /* include? and member? of (nil..nil) raise for a value that is not
+             linear, where cover? and === answer true (sp_range_include_poly) */
+          int incl = sp_streq(name, "include?") || sp_streq(name, "member?");
+          const char *polyf = incl ? "include_poly" : "cover_poly";
+          int int_arg = at0 == TY_INT;
           if (at0 == TY_RATIONAL || at0r.big) {
             buf_printf(b, "sp_range_cover_poly(&_t%d, ", t);
+            emit_boxed(c, argv[0], b);
+            buf_puts(b, ")");
+          }
+          else if (incl && !arg_is_float && !arg_is_poly && !int_arg) {
+            buf_printf(b, "sp_range_include_poly(&_t%d, ", t);
             emit_boxed(c, argv[0], b);
             buf_puts(b, ")");
           }
@@ -15550,7 +15660,7 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
             buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "); 0; })");
           }
           else {
-            buf_printf(b, "sp_range_%s(&_t%d, ", arg_is_float ? "cover_f" : arg_is_poly ? "cover_poly" : "include", t);
+            buf_printf(b, "sp_range_%s(&_t%d, ", arg_is_float ? "cover_f" : arg_is_poly ? polyf : "include", t);
             emit_expr(c, argv[0], b);
             buf_puts(b, ")");
           }

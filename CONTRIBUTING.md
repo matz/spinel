@@ -127,6 +127,8 @@ and callbacks.
   - A test whose values pass 2^31 (including through `to_r`, `**` or a
     Bignum) starts with `# spinel: int64`; the 32-bit lane runs every other
     test.
+  - A test that opens an IPv6 socket starts with `# spinel: ipv6`; a host
+    with IPv6 turned off does not run it, and the corpus summary names it.
   - A test whose `.expected` is Spinel's own answer and legitimately differs
     from CRuby's (a refusal message, a Spinel-only API) carries
     `# spinel: not-cruby` and a reason in its first lines; the pre-commit

@@ -1,6 +1,7 @@
 /* sp_exc.c -- cold sp_Exception ops (see sp_exc.h). 0 optcarrot uses. */
 #include "sp_exc.h"
 #include "sp_string.h"
+#include "sp_array.h"   /* sp_StrArray: a backtrace, full_message and the raise point's frame */
 #include <stdarg.h>
 #include "sp_exc_ctx.h"
 #include <errno.h>
@@ -563,6 +564,7 @@ void sp_exc_gc_scan(void *p) {
   sp_mark_rbval(e->xname);
   sp_mark_rbval(e->xkey);
   sp_mark_rbval(e->xrecv);
+  if (e->has_bt_locs) sp_mark_rbval(e->bt_locs);
   /* backtrace storage: the base sp_Exception's `backtrace` field is
    * mirrored by every user exception subclass struct (codegen emits
    * it in the struct definition for ivar-bearing classes; nivars==0
@@ -592,6 +594,11 @@ sp_RbVal sp_Exception_set_backtrace(sp_Exception *e, sp_StrArray *bt) {
   SP_GC_ROOT(bt);
   sp_gc_wb((void *)e);   /* the receiver may be old; bt is not */
   e->backtrace = bt;
+  /* (a nil one is nil, not the raise point's; Locations are answered again) */
+  e->raise_site = bt && sp_exc_bt_arg_locations ? &sp_raise_site_none : NULL;
+  sp_exc_bt_arg_locations = 0;
+  e->has_bt_locs = 0;   /* (the Locations are made again of the new one) */
+  e->bt_locs = sp_box_nil();
   return bt ? sp_box_obj(bt, SP_BUILTIN_STR_ARRAY) : sp_box_nil();
 }
 /* cls_name is rodata -- every caller passes a bare literal, and the scan below
@@ -1151,9 +1158,22 @@ const char *sp_exc_cat(int n, ...) {
 }
 /* "<Class>: <msg>" and "<msg> (<Class>)": the class display can allocate.
    Keep the message bytes the caller computed live until the copy. */
+/* Exception#full_message: with a backtrace, CRuby's report of it -- the
+   first frame, the detailed message, and a `from` line for each frame after
+   it (a release build's backtrace is its raise point's frame alone) */
 const char *sp_exc_full_text(volatile sp_Exception *ve, const char *msg) {
   sp_Exception *e = (sp_Exception *)ve;
   SP_GC_ROOT_STR(msg);
+  sp_StrArray *bt = e ? sp_exc_backtrace(e) : NULL;
+  SP_GC_ROOT(bt);
+  if (bt && bt->len > 0 && sp_StrArray_get(bt, 0)) {
+    const char *r = sp_exc_detailed_text(e, msg);
+    SP_GC_ROOT_STR(r);
+    r = sp_exc_cat(4, sp_StrArray_get(bt, 0), SPL(": "), r, SPL("\n"));
+    for (sp_int i = 1; i < bt->len; i++)
+      if (sp_StrArray_get(bt, i)) r = sp_exc_cat(4, r, SPL("\tfrom "), sp_StrArray_get(bt, i), SPL("\n"));
+    return r;
+  }
   const char *cn = sp_exc_cls_display(e && e->cls_name ? e->cls_name : "RuntimeError");
   size_t lc = strlen(cn), lm = sp_str_byte_len(msg);
   char *r = sp_str_alloc_nogc(lc + 2 + lm);
@@ -1246,6 +1266,46 @@ const char *(*sp_user_exc_message_fn)(sp_Exception *) = NULL;
 void *(*sp_user_exc_reinit_fn)(const char *cls, const char *msg, void *obj) = NULL;
 void *(*sp_user_exc_new_fn)(const char *cls, sp_int argc, const sp_RbVal *av) = NULL;
 SP_TLS int sp_exc_user_raise = 0;
+/* The raise point's frame (sp_alloc.h): stored by the point, taken by the
+   raise, and kept as the last raise's for the rescue that lands and the
+   report of one nothing rescues. A raise that keeps the frames it had (a
+   re-raise, an ensure resuming) keeps the last one too. */
+SP_TLS const sp_raise_site_t *sp_raise_site = NULL;
+SP_TLS const sp_raise_site_t *sp_raise_last_site = NULL;
+const sp_raise_site_t sp_raise_site_none = { NULL, 0, NULL };
+SP_TLS int sp_exc_bt_arg_locations = 0;
+SP_NORETURN SP_COLD void sp_raise_zerodiv_at(const sp_raise_site_t *s) {
+  sp_raise_site = s;
+  sp_raise_cls("ZeroDivisionError", "divided by 0");
+}
+/* Is file the program's? A site written in the runtime's own C (a helper
+   that raises for another helper, not for a line of the program) is not. */
+static int sp_raise_site_program_file(const char *file) {
+  size_t l = file ? strlen(file) : 0;
+  if (!l || file[0] == '<') return 0;
+  return !(l > 2 && file[l - 2] == '.' && (file[l - 1] == 'c' || file[l - 1] == 'h'));
+}
+/* The backtrace of raise point s: its frame, `file:line:in 'label'` as
+   CRuby's first line reads, or none */
+static sp_StrArray *sp_raise_site_format(const sp_raise_site_t *s) {
+  sp_StrArray *a = sp_StrArray_new();
+  SP_GC_ROOT(a);
+  if (s && s->line > 0 && sp_raise_site_program_file(s->file))
+    sp_StrArray_push_e(a, sp_String_new_shared(sp_sprintf("%s:%d:in '%s'", s->file, s->line, s->label ? s->label : "<main>")));
+  return a;
+}
+/* A release build's backtrace of the last raise */
+sp_StrArray *sp_raise_site_trace(void) { return sp_raise_site_format(sp_raise_last_site); }
+sp_StrArray *sp_exc_backtrace(sp_Exception *e) {
+  if (!e) return NULL;
+  if (!e->backtrace && e->raise_site) {
+    SP_GC_ROOT(e);
+    sp_StrArray *bt = sp_raise_site_format(e->raise_site);
+    sp_gc_wb((void *)e);
+    e->backtrace = bt;
+  }
+  return e->backtrace;
+}
 const char *sp_exc_to_s_fallback(sp_Exception *e) {
   SP_GC_ROOT(e);
   /* Ruby formats the receiver itself when its #to_s returned a non-String. */
@@ -1714,17 +1774,17 @@ static void sp_exc_print_uncaught_text(const char *cls, const char *msg, int cla
 }
 static void sp_exc_write_uncaught(const char *cls, const char *msg, sp_StrArray *bt, int class_only) {
 #if SP_BT_AVAILABLE
-  if (sp_bt_enabled) {
-    if (!bt && sp_bt_n > 0) bt = sp_bt_format(sp_bt_buf, sp_bt_n);
-    if (bt && bt->len > 0) {
-      fprintf(stderr, "%s: ", sp_StrArray_get(bt, 0));
-      sp_exc_print_uncaught_text(cls, msg, class_only);
-      for (sp_int _i = 1; _i < bt->len; _i++)
-        fprintf(stderr, "\tfrom %s\n", sp_StrArray_get(bt, _i));
-      return;
-    }
-  }
+  if (sp_bt_enabled && !bt && sp_bt_n > 0) bt = sp_bt_format(sp_bt_buf, sp_bt_n);
 #endif
+  /* (a release build's: its raise point's frame, or the backtrace the
+     exception was given) */
+  if (bt && bt->len > 0) {
+    fprintf(stderr, "%s: ", sp_StrArray_get(bt, 0));
+    sp_exc_print_uncaught_text(cls, msg, class_only);
+    for (sp_int _i = 1; _i < bt->len; _i++)
+      fprintf(stderr, "\tfrom %s\n", sp_StrArray_get(bt, _i));
+    return;
+  }
   sp_exc_print_uncaught_text(cls, msg, class_only);
 }
 void sp_exc_print_uncaught(const char *cls, const char *msg, sp_StrArray *bt) {
@@ -1746,6 +1806,7 @@ void sp_raise_stack_overflow(void) {
   sp_exc_obj[sp_exc_top-1] = NULL;
   sp_pending_exc_obj = NULL;
   sp_pending_cause = NULL;
+  sp_raise_site = NULL; sp_raise_last_site = NULL;   /* no raise point of the program's */
   sp_inflight_cause = NULL;
   sp_explicit_cause = NULL;
   sp_explicit_cause_set = 0;
@@ -1897,6 +1958,12 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
      keeps the frames of the raise that made it, as CRuby does. */
   if (sp_bt_enabled && !sp_bt_keep && !sp_reraise_current && !cont) sp_bt_n = sp_bt_capture(sp_bt_buf, 256);
 #endif
+  /* ...and so its raise point's frame: this raise's own (none for a point
+     that stores none), recorded just before it is delivered, as a raise
+     inside the steps below records its own */
+  const sp_raise_site_t *site = sp_raise_site;
+  int site_fresh = !sp_bt_keep && !sp_reraise_current && !cont;
+  sp_raise_site = NULL;
   sp_bt_keep = 0;
   /* A real exception supersedes any non-local unwind in flight (e.g. raised from
      inside an `ensure` running during a proc-return / throw): clear the unwind so
@@ -2004,6 +2071,7 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
      live (a --debug build). Without it there is no location to print, and an
      uncaught raise in a multi-file program said only what went wrong, never
      where (#3974). Frames are method-granularity, so there is no `:line:`. */
+  if (site_fresh) sp_raise_last_site = site;
   if (SP_EXC_UNWINDS && sp_exc_top > 0) { sp_exc_msg[sp_exc_top-1] = msg; sp_exc_cls[sp_exc_top-1] = cls; void *raised = sp_pending_exc_obj; sp_exc_obj[sp_exc_top-1] = raised; sp_pending_exc_obj = NULL; sp_pending_cause = sp_exc_raise_cause(cont, raised); sp_inflight_cause = NULL; sp_explicit_cause = NULL; sp_explicit_cause_set = 0; sp_last_exc_cls = cls; sp_handler_stacks_unwind(); sp_poly_recur_unwind(); longjmp(sp_exc_stack[sp_exc_top-1], 1); }
   /* Nothing takes it, so it ends the program, and the at_exit hooks read it as `$!` */
   if (sp_at_exit_armed && strcmp(cls, "FiberKillSignal") != 0) {
@@ -2028,8 +2096,10 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
 #if SP_BT_AVAILABLE
   /* The object may have kept its original trace across a bare raise inside
      ensure. Hooks clear the pending object, so root its trace before draining. */
-  sp_StrArray *_bt_obj = (sp_bt_enabled && sp_pending_exc_obj)
-    ? ((sp_Exception *)sp_pending_exc_obj)->backtrace : NULL;
+  sp_StrArray *_bt_obj = sp_pending_exc_obj ? sp_exc_backtrace((sp_Exception *)sp_pending_exc_obj) : NULL;
+  /* a release build names its raise point's frame, taken before the hooks
+     raise their own */
+  if (!_bt_obj && !sp_bt_enabled) _bt_obj = sp_raise_site_trace();
   if (_bt_obj) _sp_gc_root_push((void **)&_bt_obj);
   void *_bt_keep[256];
   int _bt_keep_n = (sp_bt_enabled && sp_bt_n > 0) ? sp_bt_n : 0;

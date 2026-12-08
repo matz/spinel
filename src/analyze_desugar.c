@@ -14193,6 +14193,15 @@ int desugar_program_name_op_write(Compiler *c) {
    itself writes it: a helper's `io.gets` leaves its caller's alone. The
    call is marked (sets_lastline) so the rewrite happens once;
    reject_io_gets_last_line refuses a call in such a method it declined. */
+/* Is call id `~re` on a value typed a Regexp, which matches $_? (A value that
+   only may hold one is mostly an Integer's ~, and is not counted.) */
+static int tilde_reads_lastline(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1, argc = 0;
+  if (recv < 0 || !sp_streq(nt_str(nt, id, "name"), "~")) return 0;
+  nt_call_args(nt, id, &argc);
+  return argc == 0 && infer_type(c, recv) == TY_REGEX;
+}
 int comp_frame_reads_lastline(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   Scope *frame = comp_scope_of(c, node);
@@ -14200,13 +14209,18 @@ int comp_frame_reads_lastline(Compiler *c, int node) {
     const char *gn = nt_str(nt, g, "name");
     if (gn && (sp_streq(gn, "$_") || sp_streq(gn, "$LAST_READ_LINE")) && comp_scope_of(c, g) == frame) return 1;
   }
+  for (int id = an_calls_named_first(c, "~"); id >= 0; id = an_calls_named_next(id))
+    if (comp_scope_of(c, id) == frame && tilde_reads_lastline(c, id)) return 1;
   return 0;
 }
-static int lastline_reads(const NodeTable *nt) {
+static int lastline_reads(Compiler *c) {
+  const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_GlobalVariableReadNode, g) {
     const char *gn = nt_str(nt, g, "name");
     if (gn && (sp_streq(gn, "$_") || sp_streq(gn, "$LAST_READ_LINE"))) return 1;
   }
+  for (int id = an_calls_named_first(c, "~"); id >= 0; id = an_calls_named_next(id))
+    if (tilde_reads_lastline(c, id)) return 1;
   return 0;
 }
 static int lastline_setter_recv(Compiler *c, int id, int recv, const char *name) {
@@ -14278,7 +14292,7 @@ int desugar_match_last_line(Compiler *c) {
 }
 int desugar_gets_sets_lastline(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (!lastline_reads(nt)) return 0;
+  if (!lastline_reads(c)) return 0;
   int changed = 0, n0 = nt->count, *parent = NULL;
   static const char *const calls_of[] = { "gets", "readline", NULL };
   int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
@@ -14309,6 +14323,7 @@ int desugar_gets_sets_lastline(Compiler *c) {
     int w = fwd_new_node_like(nt, id, "GlobalVariableWriteNode");
     nt_node_set_str(nt, w, "name", "$_");
     nt_node_set_ref(nt, w, "value", id);
+    comp_gvar_intern(c, "_");   /* (a program that reads it through ~ alone names no $_) */
     int top = w;
     if (is_readline) {
       nt_node_set_str(nt, id, "name", "gets");

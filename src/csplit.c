@@ -1712,7 +1712,8 @@ static int cs_out_close(Out *o) {
    A piece's declared names are read generously: the tag after every
    `struct`/`union`/`enum`, every identifier in an enum's body, and every
    identifier that is not a keyword at the declaration's top level or in a
-   declarator's parentheses (`(*name)`), less the names a typedef before it
+   declarator's parentheses (`(*name)`, or `(name)` after a type), less the
+   names a typedef before it
    declared, which there are type specifiers (redeclaring one is a typedef
    of the same type again, which changes nothing). A name read that is not
    declared only adds pieces. The carried pieces keep the header's order, so
@@ -1790,9 +1791,10 @@ static int cs_decl_names(Split *S, size_t st, size_t en, CsNameFn fn, int node) 
   const char *t = S->t;
   char stk[512];   /* per open bracket: 0 other, 1 a declarator's parens, 2 an enum's body */
   int sp = 0, nother = 0, nenum = 0, ptag = 0, penum = 0;
+  int ptype = 0;   /* the last token was a type word (a keyword, a typedef name, a tag) or `*` */
   for (size_t i = st; i < en; ) {
     char ch = t[i];
-    if (ch == '"' || ch == '\'') { i = skip_lit(t, en, i); ptag = penum = 0; continue; }
+    if (ch == '"' || ch == '\'') { i = skip_lit(t, en, i); ptag = penum = ptype = 0; continue; }
     if (ch == '#' && (i == st || t[i - 1] == '\n')) {   /* a marker inside the item, or a directive */
       if (!is_marker(t, i, en)) return -1;
       while (i < en && t[i] != '\n') i++;
@@ -1802,7 +1804,7 @@ static int cs_decl_names(Split *S, size_t st, size_t en, CsNameFn fn, int node) 
       size_t s = i;
       while (i < en && is_idch(t[i])) i++;
       size_t l = i - s;
-      if (t[s] >= '0' && t[s] <= '9') { ptag = penum = 0; continue; }
+      if (t[s] >= '0' && t[s] <= '9') { ptag = penum = ptype = 0; continue; }
       if (cs_is_group_word(t + s, l)) {
         size_t g = i;
         i = skip_group(t, i, en);
@@ -1815,10 +1817,12 @@ static int cs_decl_names(Split *S, size_t st, size_t en, CsNameFn fn, int node) 
       }
       if ((l == 6 && (!memcmp(t + s, "struct", 6))) || (l == 5 && !memcmp(t + s, "union", 5))) { ptag = 1; penum = 0; continue; }
       if (l == 4 && !memcmp(t + s, "enum", 4)) { ptag = 1; penum = 1; continue; }
-      if (ptag) { fn(S, t + s, l, 1, node); ptag = 0; continue; }   /* penum stays: `enum E {` */
+      if (ptag) { fn(S, t + s, l, 1, node); ptag = 0; ptype = 1; continue; }   /* penum stays: `enum E {` */
       penum = 0;
+      int kw = cs_is_kw(t + s, l);
+      ptype = kw || nm_find(&S->ktype, t + s, l) >= 0;
       if (nenum) fn(S, t + s, l, 2, node);
-      else if (nother == 0 && !cs_is_kw(t + s, l)) fn(S, t + s, l, 0, node);
+      else if (nother == 0 && !kw) fn(S, t + s, l, 0, node);
       continue;
     }
     if (ch == '(' || ch == '[' || ch == '{') {
@@ -1829,11 +1833,14 @@ static int cs_decl_names(Split *S, size_t st, size_t en, CsNameFn fn, int node) 
         size_t q = i + 1;
         while (q < en && (t[q] == ' ' || t[q] == '\n' || t[q] == '\t')) q++;
         if (q < en && (t[q] == '*' || t[q] == '^' || t[q] == '(')) k = 1;
+        /* `int (name)`: after a type a `(` opens a declarator, after a name
+           a parameter list */
+        if (ptype) k = 1;
       }
       stk[sp++] = k;
       if (k == 0) nother++;
       if (k == 2) { nenum++; nother++; }
-      ptag = penum = 0;
+      ptag = penum = ptype = 0;
       i++;
       continue;
     }
@@ -1843,11 +1850,11 @@ static int cs_decl_names(Split *S, size_t st, size_t en, CsNameFn fn, int node) 
         if (k != 1) nother--;
         if (k == 2) nenum--;
       }
-      ptag = penum = 0;
+      ptag = penum = ptype = 0;
       i++;
       continue;
     }
-    if (ch != ' ' && ch != '\n' && ch != '\t' && ch != '\r') ptag = penum = 0;
+    if (ch != ' ' && ch != '\n' && ch != '\t' && ch != '\r') { ptag = penum = 0; ptype = ch == '*'; }
     i++;
   }
   return 0;

@@ -25,7 +25,8 @@
 # struct (whose text changed by that struct alone) and no others, and
 # header text that changes what a unit means without being named by it
 # (an attributed typedef redeclaration, a #pragma in a helper's body, a tag
-# defined inside __typeof__) built as the plain build builds it.
+# defined inside __typeof__, a typedef name in parentheses) built as the
+# plain build builds it.
 #
 # Every build runs with SPINEL_INCREMENTAL_STRICT=1, so a split or unit
 # compile the fallback would hide fails here instead. The cache lives in
@@ -676,13 +677,14 @@ grep '^spinel: cache: miss ' "$T/b23.err" | sed 's/^spinel: cache: /    /'
 rm -rf "$T/cache23"
 
 # --- 24 header text a name does not reach --------------------------------------
-# three ffi_source headers whose meaning the names a unit uses do not carry:
+# ffi_source headers whose meaning the names a unit uses do not carry:
 # a typedef redeclared with an attribute (the unit using the name must carry
 # both, or __alignof__ gives 4), a #pragma inside a helper's body (it packs
 # the struct after the helper, which a unit naming only the struct would
-# lose: 8 for 5), and a tag defined inside __typeof__ (which no reading of
-# the names declares: an incomplete struct). Each --incremental build must
-# print what the plain build prints.
+# lose: 8 for 5), a tag defined inside __typeof__ (which no reading of
+# the names declares: an incomplete struct), and a typedef whose name is in
+# parentheses (`typedef int (T);`, which a unit using T must carry). Each
+# --incremental build must print what the plain build prints.
 cat > "$T/p24a.rb" <<'EOF'
 module Al
   ffi_source <<~'C'
@@ -718,8 +720,18 @@ module Ty
 end
 puts Ty.review_tag_size
 EOF
+cat > "$T/p24d.rb" <<'EOF'
+module Pa
+  ffi_source <<~'C'
+    typedef int (ReviewParen);
+    int review_paren_size(void) { return (int)sizeof(ReviewParen); }
+  C
+  ffi_func :review_paren_size, [], :int
+end
+puts Pa.review_paren_size
+EOF
 o=1; msg=
-for v in a b c; do
+for v in a b c d; do
   export SPINEL_CACHE_DIR=$T/cache24$v
   ib i24$v "$T/p24$v.rb"; ri=$rc
   "$SP" "$T/p24$v.rb" -o "$T/n24$v" > "$T/n24$v.err" 2>&1; rn=$?

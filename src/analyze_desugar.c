@@ -16367,7 +16367,7 @@ static void fwd_branch_on_block_given(Compiler *c, int id) { fwd_branch_on_calla
 /* A forward that keeps its `&b` form, of a callable that may be nil:
      v.name(args, &b)
    becomes
-     (t = b) ? v.name(args, &t) : v.name(args)
+     !(t = b).nil? ? v.name(args, &t) : v.name(args)
    The callable is read once, into the temp the test assigns, and the kept
    `&t` is marked (fwd_nil_tested) so that no later round tests it again.
    1 when made. */
@@ -16390,8 +16390,13 @@ static int fwd_nil_test_kept_forward(Compiler *c, int id, int blk) {
   nt_node_set_ref(nt, own, "expression", rd);
   nt_node_set_int(nt, own, "fwd_nil_tested", 1);
   nt_node_set_ref(nt, id, "block", own);
+  /* (a test for nil, not for truth: a false `&` raises TypeError in the
+     kept call, as CRuby's does, where the blockless arm answered an
+     Enumerator) */
+  int pred = fwd_new_call(nt, fwd_nil_test(nt, test), "!", -1);
+  if (pred < 0) return 0;
   comp_stamp_scope_from(c, base, id);
-  fwd_branch_on_callable(c, id, test);
+  fwd_branch_on_callable(c, id, pred);
   return 1;
 }
 

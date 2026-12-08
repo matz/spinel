@@ -67,3 +67,5 @@ enum [3, 1, 2]
 :bag_map_without_block
 [6, 7]
 undefined method 'map' for an instance of String
+no implicit conversion of FalseClass into Proc
+[4, 2, 3]

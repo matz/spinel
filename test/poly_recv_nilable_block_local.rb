@@ -121,3 +121,14 @@ begin
 rescue NoMethodError => e
   puts e.message
 end
+
+# a boxed false is no nil: the kept call raises for it, as CRuby's does
+def maybe_false(flag, pr) = flag ? pr : false
+nf = maybe_false(false, inc)
+begin
+  a.map(&nf)
+rescue TypeError => e
+  puts e.message
+end
+nf = maybe_false(true, inc)
+show(a.map(&nf))

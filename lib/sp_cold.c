@@ -6356,6 +6356,29 @@ const char*sp_int_chr_utf8(sp_int n){
   else{*p++=(char)(0xF0|(n>>18));*p++=(char)(0x80|((n>>12)&0x3F));*p++=(char)(0x80|((n>>6)&0x3F));*p++=(char)(0x80|(n&0x3F));}
   *p=0;sp_str_set_len(s,(size_t)(p-s));return s;
 }
+/* Integer#chr(Encoding::US_ASCII) and chr(Encoding::BINARY): one byte, 7-bit
+   for US-ASCII. A code past the encoding's range is CRuby's RangeError: out
+   of char range beyond 32 bits, an invalid codepoint of the encoding below. */
+static const char*sp_int_chr_byte_enc(sp_int n,sp_int max,const char*en){
+  if(n<0||(int64_t)n>0xFFFFFFFFLL)sp_raise_cls("RangeError",sp_sprintf("%lld out of char range",(long long)n));
+  if(n>max)sp_raise_cls("RangeError",sp_sprintf("invalid codepoint 0x%llX in %s",(long long)n,en));
+  return sp_int_chr(n);
+}
+const char*sp_int_chr_ascii(sp_int n){return sp_int_chr_byte_enc(n,127,"US-ASCII");}
+const char*sp_int_chr_binary(sp_int n){return sp_int_chr_byte_enc(n,255,"ASCII-8BIT");}
+/* Integer#chr(enc) with an encoding known only at run time (an Encoding
+   or a name, resolved as Encoding.find does: an unknown name is its
+   ArgumentError). Spinel's Strings are UTF-8 or ASCII-8BIT, so another
+   encoding has no String to answer. */
+const char*sp_int_chr_enc(sp_int n,sp_RbVal enc){
+  sp_RbVal e=sp_encoding_find(enc);
+  const char*en=e.v.s;
+  if(!strcmp(en,"UTF-8"))return sp_int_chr_utf8(n);
+  if(!strcmp(en,"ASCII-8BIT"))return sp_int_chr_binary(n);
+  if(!strcmp(en,"US-ASCII"))return sp_int_chr_ascii(n);
+  sp_raise_cls("NotImplementedError",sp_sprintf("Integer#chr to %s: spinel's Strings are UTF-8 or ASCII-8BIT",en));
+  return NULL;
+}
 /* Issue #882: `"hello" << 33` should append the character with
    that codepoint, not the decimal digits. UTF-8 encode (1..4 bytes)
    and return a NUL-terminated string. */
@@ -8824,6 +8847,58 @@ int sp_enc_dummy(const char *n) {
                                        "ISO-2022-JP-KDDI", "CP50220", "CP50221", NULL };
   for (int i = 0; DUMMY[i]; i++) if (!strcmp(n, DUMMY[i])) return 1;
   return 0;
+}
+/* String#encode's newline options, read as CRuby's econv option preparation
+   does: a `newline:` (:universal, :crlf, :cr or :lf) wins over the flags;
+   otherwise each truthy flag (universal_newline:, crlf_newline:,
+   cr_newline:, lf_newline:) adds its decorator, and more than one has no
+   converter. Answers 0 for none, else 1 universal, 2 crlf, 3 cr, 4 lf. */
+int sp_enc_newline_mode(sp_RbVal nl, sp_RbVal univ, sp_RbVal crlf, sp_RbVal cr, sp_RbVal lf) {
+  static const char *const NAMES[] = { "universal", "crlf", "cr", "lf" };
+  if (nl.tag != SP_TAG_NIL) {
+    const char *sn = nl.tag == SP_TAG_SYM && sp_sym_name_fn ? sp_sym_name_fn((sp_sym)nl.v.i) : NULL;
+    if (!sn) sp_raise_cls("ArgumentError", "unexpected value for newline option");
+    for (int i = 0; i < 4; i++) if (!strcmp(sn, NAMES[i])) return i + 1;
+    sp_raise_cls("ArgumentError", sp_sprintf("unexpected value for newline option: %s", sn));
+  }
+  sp_RbVal fl[4] = { univ, crlf, cr, lf };
+  int mode = 0, n = 0;
+  char names[96]; size_t nl_len = 0;
+  names[0] = 0;
+  for (int i = 0; i < 4; i++) {
+    if (!(fl[i].tag != SP_TAG_NIL && !(fl[i].tag == SP_TAG_BOOL && !fl[i].v.b))) continue;
+    mode = i + 1; n++;
+    nl_len += (size_t)snprintf(names + nl_len, sizeof names - nl_len, "%s%s_newline", n > 1 ? "," : "", NAMES[i]);
+  }
+  if (n > 1) sp_raise_cls("Encoding::ConverterNotFoundError", sp_sprintf("code converter not found (%s)", names));
+  return mode;
+}
+/* The newline decorator `mode` (sp_enc_newline_mode) over encode's answer:
+   universal and lf read CRLF and CR as LF, crlf writes each LF as CRLF and
+   cr as CR. The answer keeps the String's encoding. */
+const char *sp_str_newline_apply(const char *s, int mode) {
+  if (!mode || !s) return s;
+  SP_GC_ROOT_STR(s);
+  size_t n = sp_str_byte_len(s);
+  char *buf = (char *)malloc(n * 2 + 1);
+  if (!buf) { perror("malloc"); exit(1); }
+  size_t o = 0;
+  for (size_t i = 0; i < n; i++) {
+    char ch = s[i];
+    if (mode == 1 || mode == 4) {
+      if (ch == '\r') { buf[o++] = '\n'; if (i + 1 < n && s[i + 1] == '\n') i++; }
+      else buf[o++] = ch;
+    }
+    else if (ch == '\n') {
+      buf[o++] = '\r';
+      if (mode == 2) buf[o++] = '\n';
+    }
+    else buf[o++] = ch;
+  }
+  const char *r = sp_str_from_bytes(buf, o);
+  free(buf);
+  if (sp_str_is_binary(s)) sp_str_as_binary(r);
+  return r;
 }
 static int sp_enc_kw_replace(sp_RbVal v) {   /* `invalid: :replace` / `undef: :replace` */
   return v.tag == SP_TAG_SYM && sp_sym_name_fn && sp_sym_name_fn((sp_sym)v.v.i) &&

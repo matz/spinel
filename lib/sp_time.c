@@ -242,7 +242,13 @@ int64_t sp_time_month_arg(const char *s) {
   }
   /* anything else is read as an Integer, and rejected the way Integer() would
      be: CRuby takes only the three-letter abbreviations by name */
-  return (int64_t)sp_str_to_i_strict(s);
+  return sp_time_str_field(s);
+}
+/* A civil field given as a String: CRuby reads it in base 10
+   (rb_str_to_inum(s, 10, TRUE)), so "08" is 8, not an octal misread, and
+   "0x1" or "abc" are Integer()'s ArgumentError */
+int64_t sp_time_str_field(const char *s) {
+  return (int64_t)sp_str_to_i_strict_base(s, 10);
 }
 
 sp_Time sp_timev_new_utc(int64_t y, int64_t mo, int64_t d,

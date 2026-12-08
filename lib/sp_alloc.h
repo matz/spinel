@@ -767,6 +767,22 @@ static inline void *sp_gc_alloc_sized(size_t sz, void (*scn)(void *)) {
 void *sp_gc_alloc_nogc(size_t sz, void (*fin)(void *), void (*scn)(void *));
 
 SP_NORETURN void sp_raise_cls(const char *cls, const char *msg);  /* lib/sp_core.c */
+/* The frame a release build names for a raise: the file, the line and the
+   label (`Object#foo`, `block in <main>`, `Integer#/`) of the raise point,
+   as static data. The raise point stores it just before it raises, and the
+   raise takes it (sp_raise_last_site, lib/sp_exc.c), so nothing is kept
+   for a call that does not raise. SP_RS makes one at the point it is
+   written. A rescued exception keeps the pointer (sp_Exception.raise_site)
+   and formats its backtrace only when it is read (sp_exc_backtrace). */
+typedef struct sp_raise_site_s { const char *file; int line; const char *label; } sp_raise_site_t;
+extern SP_TLS const sp_raise_site_t *sp_raise_site;
+extern SP_TLS const sp_raise_site_t *sp_raise_last_site;
+/* the site of a raise whose point stored none: its backtrace is [] */
+extern const sp_raise_site_t sp_raise_site_none;
+#define SP_RS(file, line, label) ({ static const sp_raise_site_t _sp_rs = { file, line, label }; &_sp_rs; })
+/* ZeroDivisionError "divided by 0" from the raise point s: one call out of
+   line, so a division whose divisor may be 0 adds no more to its own code */
+SP_NORETURN SP_COLD void sp_raise_zerodiv_at(const sp_raise_site_t *s);   /* lib/sp_exc.c */
 /* ...with the line and column its #line / #column answer (lib/sp_exc.c) */
 SP_NORETURN void sp_raise_parse_error(const char *cls, const char *msg, sp_int line, sp_int column);
 SP_NORETURN void sp_raise_frozen_str(const char *s);              /* lib/sp_str.c */
@@ -973,6 +989,9 @@ static inline sp_bool sp_int_mul_overflow_p(sp_int a, sp_int b, sp_int *r) {
    chr/digits/bit_length/bit_range/to_s_base/opt variants/pow. ---- */
 const char *sp_int_chr(sp_int n);
 const char *sp_int_chr_utf8(sp_int n);
+const char *sp_int_chr_ascii(sp_int n);
+const char *sp_int_chr_binary(sp_int n);
+const char *sp_int_chr_enc(sp_int n, sp_RbVal enc);
 const char *sp_int_codepoint_to_str(sp_int n);
 const char *sp_int_codepoint_to_str_in(const char *recv, sp_int n);
 sp_IntArray *sp_int_digits(sp_int n, sp_int base);

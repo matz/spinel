@@ -1,0 +1,11 @@
+2000-08-08 08:08:08 UTC
+2000-09-09 09:09:09 UTC
+2000-10-01 00:00:00 UTC
+2000-10-01 00:00:00 UTC
+2000-02-04 00:00:00 UTC
+8
+2000-09-08 07:06:00 +0000
+invalid value for Integer(): "0x1"
+invalid value for Integer(): "abc"
+invalid value for Integer(): "0b1"
+invalid value for Integer(): "08x"

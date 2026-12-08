@@ -71,7 +71,7 @@ no `bundle exec`. Git does not track `Gemfile.lock`.
 
 | Command | What it does | Time |
 |---|---|---|
-| `make test` | runs `test/m2` and `test/m3` under CRuby and Fluxpinel, and `test/console` through the console of both, plain and under GC stress, then the cases of the command line in `test/cli/cases.rb` and the sessions of IRB in `test/irb`, and IRB on a pseudo terminal (`test/irb_tty.rb`) | about 2 minutes |
+| `make test` | runs `test/m2` and `test/m3` under CRuby and Fluxpinel, and `test/console` through the console of both, plain and under GC stress, then the cases of the command line in `test/cli/cases.rb`, `spinel run` and `spinel irb` (`test/spinel_run.rb`) and the sessions of IRB in `test/irb`, and IRB on a pseudo terminal (`test/irb_tty.rb`) | about 2 minutes |
 | `make test-host` | builds the host with `test/kernel/app.rb`, then runs the same tests and `test/host` on it; then builds a host with `test/kernel/bare.rb`, a kernel with no entry, and runs `test/host_bare` | about 2 minutes from a clean build |
 | `make test-xpin` | runs the subcommands of `xpin` on the projects of `test/xpin` with no `ruby` on `PATH`, compares the output of each binary with CRuby, builds with a package that has C code, and checks the failures (`test/xpin.rb`) | about 75 seconds |
 | `make test-install` | installs into `build/install/prefix`, runs the four commands there (`test/install.rb`), and runs `test/xpin.rb` with the build kit of the install | about 75 seconds after a first run, which also builds the install |

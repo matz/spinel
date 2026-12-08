@@ -1494,12 +1494,13 @@ static int cplan_super_text(Compiler *c, int id, const Scope *s0, const char *bo
   if (comp_class_is_module(c, ci)) return BSUP_NONE;
   if (builtin_owner_kind(bowner) == BOWN_STRUCT) return BSUP_STRUCT_TEXT;
   /* (a reopened Array's, Hash's or String's own inspect or to_s is the one the program's replaced: its super is
-     Kernel's, the default text of the value) */
+     Kernel's, the default text of the value. So is the super of Object's reopening and of a module mixed into
+     Object, its copy there) */
   int core = is_builtin_reopen(ci->name) ? builtin_core_class_slot(ci->name) : -1;
-  if ((core == CORE_ARRAY || core == CORE_HASH || core == CORE_STRING) && s->class_id == comp_core_class(c, core) &&
+  if ((core == CORE_ARRAY || core == CORE_HASH || core == CORE_STRING || core == CORE_OBJECT) && s->class_id == comp_core_class(c, core) &&
       !s->is_prepend_copy)
     return BSUP_OBJ_TEXT;
-  /* (any other reopened builtin -- Exception, Object -- keeps the emission it had) */
+  /* (any other reopened builtin -- Exception -- keeps the emission it had) */
   if (is_builtin_reopen(ci->name) || ci->is_native_class || ci->nsub_root > 0) return BSUP_NONE;
   return builtin_owner_kind(bowner) == BOWN_KERNEL ? BSUP_OBJ_TEXT : BSUP_NONE;
 }
@@ -1888,6 +1889,22 @@ static BsuperArm cplan_super_instance_arm(Compiler *c, int id, const Scope *s, c
       if (cplan_super_count_fails(c, id, s, uname, own, &exp) >= 0) return BSUP_ARITY;
       if (cplan_super_gathers(c, id, s)) return BSUP_OBJ_INIT;
     }
+  }
+  /* json's Object#to_json, which a program with the json package reaches from a to_json of a plain class, of
+     Object's reopening or of a module mixed into Object (its copy there): `to_s.to_json`, whatever arguments it
+     takes (bowner is json's module of Object's methods). Not a module's own body, nor a class under a
+     builtin that has its own (an Array, Hash or String subclass: another bowner) */
+  if (bowner && sp_streq(bowner, "JSON::Ext::Generator::GeneratorMethods::Object") && sp_streq(uname, "to_json") &&
+      sp_feature_required("json") && !comp_class_is_module(c, ci) &&
+      !class_is_blank_slate(c, cid)) {
+    /* (it takes one argument at most: a count the run gives, a splat's or a bare super's rest, is checked there;
+       keywords and a `(...)` are not rendered) */
+    const char *root = comp_super_builtin_root(c, cid, NULL);
+    unsigned sh = cplan_super_args_shape(c, id, s);
+    int counted = (sh & SAS_SPLAT) ? (!fwd || (s->rest_idx >= 0 && s->pnames[s->rest_idx] != NULL))
+                                   : cplan_super_argc(c, id, s) >= 0 && cplan_super_argc(c, id, s) <= 1;
+    if (root && builtin_core_class_slot(root) == CORE_OBJECT && !(sh & (SAS_FWD | SAS_UNSPELLED | SAS_KW)) && counted)
+      return BSUP_JSON_TEXT;
   }
   if (any_exc_reopen(c) && exc) {
     int xr[8], xn = exc_reopen_definers(c, uname, xr, 8);
@@ -17387,6 +17404,11 @@ int cplan_nil_scalar_reach(Compiler *c, int id) {
   int core = ty_is_string(rt) ? CORE_STRING
            : rt == TY_INT ? CORE_INTEGER : rt == TY_FLOAT ? CORE_FLOAT : -1;
   if (core < 0) return 0;
+  /* (nil's own method of the name, as cplan_nil_program_method binds it, is first in NilClass's chain: the shape's
+     answer is cached, where the nil test and the binding below walk the value and the record) */
+  int nk0 = comp_core_class(c, CORE_NILCLASS);
+  MethodLookup nml = { .def_class = -1 };
+  if (nk0 < 0 || call_target(c, -1, nk0, name, CT_METHODS, &nml) < 0 || nml.def_class != nk0) return 0;
   if (core == CORE_STRING ? !repr_of(c, recv).may_nil : !nullable_int_value(c, recv)) return 0;
   int nilcls = 0, nmi = cplan_nil_program_method(c, id, name, &nilcls);
   if (nmi < 0 || !nilcls) return 0;
@@ -17607,6 +17629,12 @@ int cplan_root_method(Compiler *c, int call, const char *cls, const char *name, 
     int root = cplan_root_slot(s);
     int k = comp_builtin_class_named(c, a), owner = k;
     int mi = k >= 0 ? call_target(c, call, k, name, CT_OWN, NULL) : -1;
+    /* (the own table holds a def by its own name: an alias the class makes of its own method answers there too) */
+    if (mi < 0 && k >= 0) {
+      MethodLookup aml = { .def_class = -1 };
+      int am = call_target(c, -1, k, name, CT_METHODS, &aml);
+      if (am >= 0 && aml.def_class == k && c->scopes[am].name && !sp_streq(c->scopes[am].name, name)) mi = am;
+    }
     /* a top-level def is Object's from where it runs: of the two, the
        later def answers */
     if (s == CORE_OBJECT) {

@@ -6592,6 +6592,35 @@ const char *sp_exc_attrs_super(sp_Exception *self, sp_int argc, const sp_RbVal *
   return self->msg;
 }
 
+/* Exception#backtrace_locations (packages/backtrace_locations) asks of
+   receiver v: 1 when its backtrace is the frames of a raise, 0 when it has
+   none (an exception never raised) or #set_backtrace gave it its Strings,
+   for which CRuby answers nil. Any other receiver's backtrace is its own. */
+sp_int sp_exc_bt_from_raise(sp_RbVal v) {
+  if (!(v.tag == SP_TAG_OBJ && v.v.p &&
+        (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id))))
+    return 1;
+  return ((sp_Exception *)v.v.p)->raise_site != NULL;
+}
+/* ...and the Array of Locations its first call made (nil before it), which
+   the next answers again; sp_exc_bt_locs_set keeps it */
+sp_RbVal sp_exc_bt_locs_get(sp_RbVal v) {
+  if (!(v.tag == SP_TAG_OBJ && v.v.p &&
+        (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id))))
+    return sp_box_nil();
+  sp_Exception *e = (sp_Exception *)v.v.p;
+  return e->has_bt_locs ? e->bt_locs : sp_box_nil();
+}
+void sp_exc_bt_locs_set(sp_RbVal v, sp_RbVal locs) {
+  if (!(v.tag == SP_TAG_OBJ && v.v.p &&
+        (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id))))
+    return;
+  sp_Exception *e = (sp_Exception *)v.v.p;
+  sp_gc_wb((void *)e);
+  e->bt_locs = locs;
+  e->has_bt_locs = 1;
+}
+
 sp_RbVal sp_poly_exc_acc(sp_RbVal v, const char *which) {
   /* a user exception subclass boxes under its own class id; its object is
      an sp_Exception all the same */
@@ -6623,7 +6652,7 @@ sp_RbVal sp_poly_exc_acc(sp_RbVal v, const char *which) {
   if (!strcmp(which, "signo"))   return sp_box_int(sp_exc_signo_acc(e));
   if (!strcmp(which, "signm"))   { SP_GC_ROOT(e); return sp_box_str_new(sp_exc_signm_acc(e)); }
   if (!strcmp(which, "backtrace"))
-    return e->backtrace ? sp_box_obj(e->backtrace, SP_BUILTIN_STR_ARRAY) : sp_box_nil();
+    { sp_StrArray *bt = sp_exc_backtrace(e); return bt ? sp_box_obj(bt, SP_BUILTIN_STR_ARRAY) : sp_box_nil(); }
   if (!strcmp(which, "cause"))
     return e->cause ? sp_box_obj(e->cause, SP_BUILTIN_EXCEPTION) : sp_box_nil();
   if (!strcmp(which, "full_message")) {
@@ -6636,7 +6665,7 @@ sp_RbVal sp_poly_exc_acc(sp_RbVal v, const char *which) {
   }
   /* nil for an exception never raised, the frames once it was -- the
      logger gem's Formatter asks `if msg.backtrace` of a poly message */
-  if (!strcmp(which, "backtrace")) return e->backtrace ? sp_box_str_array(e->backtrace) : sp_box_nil();
+  if (!strcmp(which, "backtrace")) { sp_StrArray *bt = sp_exc_backtrace(e); return bt ? sp_box_str_array(bt) : sp_box_nil(); }
   return sp_box_nil();
 }
 
@@ -6709,10 +6738,48 @@ sp_RbVal sp_poly_replace_any(sp_RbVal recv, sp_RbVal src) {
   return sp_poly_replace(recv, src);
 }
 
+/* A String step over a String Range: CRuby 4.0 adds the step to the begin
+   by `+` while the member stays within the end, without end for an endless
+   range. The capture holds the boxed Range and the step. */
+typedef struct { sp_RbVal src, stride; } sp_srange_plus_cap;
+static void sp_srange_plus_cap_scan(void *p) {
+  sp_srange_plus_cap *cap = (sp_srange_plus_cap *)p;
+  sp_mark_rbval(cap->src); sp_mark_rbval(cap->stride);
+}
+static void sp_srange_plus_gen(sp_Fiber *f) {
+  sp_srange_plus_cap *cap = (sp_srange_plus_cap *)f->user_data;
+  SP_GC_ROOT(cap);
+  sp_StrRange r = sp_srange_value(cap->src.v.p);
+  SP_GC_ROOT_SRANGE(r);
+  const char *step = sp_rbval_string_bytes(cap->stride); SP_GC_ROOT_STR(step);
+  const char *cur = sp_srange_first(r); SP_GC_ROOT_STR(cur);
+  const char *last = sp_srange_last(r); SP_GC_ROOT_STR(last);
+  if (!cur) sp_raise_cls("TypeError", "can't iterate from NilClass");
+  while (!last || (r.excl ? sp_str_cmp_bytes(cur, last) < 0 : sp_str_cmp_bytes(cur, last) <= 0)) {
+    sp_Fiber_yield(sp_box_obj(sp_String_new_unfrozen(cur), SP_BUILTIN_STRBUF));
+    cur = sp_str_concat(cur, step);
+  }
+  f->yielded_value = sp_box_nil();
+}
 sp_Enumerator *sp_srange_step_enum(sp_RbVal src, sp_RbVal stride, const char *op) {
   SP_GC_ROOT_RBVAL(src); SP_GC_ROOT_RBVAL(stride);
   sp_StrRange sr = sp_srange_value(src.v.p);
   int sym = sr.sym;
+  if (sp_rbval_is_string(stride)) {
+    sp_Enumerator *e;
+    /* a Symbol has no + to add the step with */
+    if (sym) e = sp_Enumerator_new_gen(sp_srange_sym_float_step_gen, NULL, sp_box_nil());
+    else {
+      sp_srange_plus_cap *cap = (sp_srange_plus_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_srange_plus_cap_scan);
+      SP_GC_ROOT(cap);
+      cap->src = src; cap->stride = stride;
+      e = sp_Enumerator_new_gen(sp_srange_plus_gen, cap, sp_box_nil());
+    }
+    SP_GC_ROOT(e);
+    e->size_nil = TRUE;   /* a String Range's step has no size */
+    const char *arg = sp_poly_inspect(stride); SP_GC_ROOT_STR(arg);
+    return sp_enum_with_src(e, src, sp_str_concat(sp_str_concat(sp_str_concat(op, SPL("(")), arg), SPL(")")));
+  }
   if (sym && sr.first && !sr.last &&
       (stride.tag == SP_TAG_NIL || stride.tag == SP_TAG_BOOL || stride.tag == SP_TAG_SYM || stride.tag == SP_TAG_FLT)) {
     sp_sym begin = sp_sym_intern(sp_srange_first(sr));
@@ -7088,11 +7155,28 @@ static const char *sp_enum_gsub_walk_text(sp_GsubWalk *w) {
 /* The header of a subject past SP_GSUB_WALK_SNAP bytes that a block can write in place, or NULL. CRuby raises
    for a write of such a subject, whose bytes it shares with the match. The header's hash word is 0 after a
    write of the bytes (sp_fd_publish, the setbyte functions), so sp_enum_gsub_walk_next sets it to the hash
-   before a block call and sp_enum_gsub_walk_put reads it after. */
+   before a block call and keeps the word, and sp_enum_gsub_walk_put compares it after: a walk of the same
+   receiver inside the block sets the word again, to the hash of the bytes as written. */
 static sp_str_hdr *sp_enum_gsub_walk_hdr(sp_GsubWalk *w, const char *cur) {
   if (!w->live || w->len <= SP_GSUB_WALK_SNAP) return NULL;
   unsigned char m = ((const unsigned char *)cur)[-1];
   return m == 0xfd || m == 0xfe ? ((sp_str_hdr *)(cur - 1)) - 1 : NULL;
+}
+/* n bytes of the subject s from off, appended to the result. The encodings are compared as an append of s
+   compares them (sp_String_append_enc), by s's own mark: s + off has no header to read one from. */
+static void sp_enum_gsub_walk_sub(sp_GsubWalk *w, const char *s, sp_int off, sp_int n) {
+  if (n <= 0) return;
+  sp_String *o = w->out;
+  int tb = sp_str_is_binary(s);
+  if ((int)o->binary != tb)
+    for (sp_int i = 0; i < n; i++)
+      if ((unsigned char)s[off + i] >= 0x80) {
+        if (!sp_str_ascii_only(o->data)) sp_str_enc_incompatible((int)o->binary);
+        if (tb) o->binary = 1;
+        else { o->binary = 0; sp_str_as_text(o->data); }
+        break;
+      }
+  sp_fd_append_len(o, s + off, (int64_t)n);
 }
 /* The next match at or after w->pos: the block's first argument is pushed onto items (the match's text, or for
    a String pattern the pattern, the object CRuby passes), and the match registers are set to the match. 0 once
@@ -7106,12 +7190,14 @@ int sp_enum_gsub_walk_next(sp_GsubWalk *w, sp_PolyArray *items) {
     mrb_regexp_pattern *rp = (mrb_regexp_pattern *)w->pat.v.p;
     if ((snap ? sp_re_match_next(rp, s, w->pos) : sp_re_match_next_kept(rp, s, w->s, w->pos)) < 0) return 0;
     sp_re_sub_matched = 1;
+    w->from = w->pos;
     st = sp_re_caps[0]; en = sp_re_caps[1];
   }
   else {
     const char *ps = sp_poly_to_s(w->pat);
     sp_int plen = (sp_int)sp_str_byte_len(ps), left = w->len - w->pos;
-    const char *h = plen <= left ? (const char *)memmem(s + w->pos, (size_t)left, ps, (size_t)plen) : NULL;
+    /* (an empty pattern matches where the search starts; memmem's answer for one differs by libc) */
+    const char *h = plen == 0 ? s + w->pos : plen <= left ? (const char *)memmem(s + w->pos, (size_t)left, ps, (size_t)plen) : NULL;
     if (!h) return 0;
     st = (sp_int)(h - s); en = st + plen;
     sp_re_set_lit_match(snap ? s : w->s, st, en);
@@ -7122,7 +7208,8 @@ int sp_enum_gsub_walk_next(sp_GsubWalk *w, sp_PolyArray *items) {
   w->matched = 1; w->st = st; w->en = en;
   sp_str_hdr *hd = sp_enum_gsub_walk_hdr(w, s);
   if (hd && !hd->hash) { uint64_t h = sp_str_hash(s); hd->hash = h ? h : 1; }
-  sp_String_append_n(w->out, s + w->pos, (size_t)(st - w->pos));
+  if (hd) w->hv = hd->hash;
+  sp_enum_gsub_walk_sub(w, s, w->pos, st - w->pos);
   sp_PolyArray_push(items, w->re ? sp_box_str_new(sp_str_substr(s, st, en - st)) : w->pat);
   return 1;
 }
@@ -7140,23 +7227,30 @@ void sp_enum_gsub_walk_put(sp_GsubWalk *w, sp_RbVal v) {
       sp_raise_cls("RuntimeError", "string modified");
     w->ob = cur;
     sp_str_hdr *hd = sp_enum_gsub_walk_hdr(w, cur);
-    if (hd && !hd->hash) sp_raise_cls("RuntimeError", "string modified");
+    if (hd && hd->hash != w->hv) sp_raise_cls("RuntimeError", "string modified");
   }
+  /* (an empty match steps over one character, one byte of a binary String, as CRuby's does) */
   if (w->en == w->st) {
-    if (w->st < w->len) sp_String_append_n(w->out, cur + w->st, 1);
-    w->pos = w->en + 1;
+    sp_int cn = 1;
+    if (w->st < w->len) {
+      if (!sp_str_is_binary(cur)) cn = (sp_int)sp_utf8_advance(cur + w->st);
+      if (cn > w->len - w->st) cn = w->len - w->st;
+      sp_enum_gsub_walk_sub(w, cur, w->st, cn);
+    }
+    w->pos = w->en + cn;
   }
   else w->pos = w->en;
 }
 /* The substitution's value, once no match is left: the new String, or for gsub! the receiver with the new
    contents, nil where nothing matched. The match registers are those of the last match (a block may have
-   matched something else since), or cleared where the subject had no match. */
+   matched something else since), or cleared where the subject had no match. A Regexp's last match is searched
+   again from where its search started, which a `\K` puts before the match's start. */
 sp_RbVal sp_enum_gsub_walk_finish(sp_GsubWalk *w) {
   if (!w->matched) sp_re_clear_last_match();
-  else if (w->re) (void)sp_re_match_next((mrb_regexp_pattern *)w->pat.v.p, w->s, w->st);
+  else if (w->re) (void)sp_re_match_next((mrb_regexp_pattern *)w->pat.v.p, w->s, w->from);
   else sp_re_set_lit_match(w->s, w->st, w->en);
   const char *s = sp_enum_gsub_walk_text(w);
-  if (w->pos < w->len) sp_String_append_n(w->out, s + w->pos, (size_t)(w->len - w->pos));
+  sp_enum_gsub_walk_sub(w, s, w->pos, w->len - w->pos);
   const char *res = sp_str_dup(w->out->data); SP_GC_ROOT_STR(res);
   if (!w->bang) return sp_box_str_new(res);
   if (!w->matched) return sp_box_nil();
@@ -8997,6 +9091,13 @@ sp_Enumerator *sp_enum_chain_of(sp_RbVal sources) {
   return e;
 }
 
+sp_bool sp_range_include_poly(sp_Range *r, sp_RbVal x) {
+  if (r->nobeg && r->noend && !r->fe &&
+      !(x.tag == SP_TAG_INT || x.tag == SP_TAG_FLT || x.tag == SP_TAG_BIGINT ||
+        sp_poly_kind_of_builtin(x, "Numeric") || sp_poly_kind_of_builtin(x, "Time")))
+    sp_raise_cls("TypeError", "cannot determine inclusion in beginless/endless ranges");
+  return sp_range_cover_poly(r, x);
+}
 sp_bool sp_range_cover_poly(sp_Range *r, sp_RbVal x) {
   /* (nil..nil) covers every value; a Range argument is not one value
      (`cover?("z".."a")` is false), so it takes the checks below */
@@ -13693,6 +13794,21 @@ sp_StrArray *sp_exc_backtrace_arg(sp_RbVal v) {
   }
   if (v.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(v.cls_id)) sp_raise_cls("TypeError", bad);
   sp_int n = sp_poly_length(v);
+  /* an Array of Thread::Backtrace::Location (packages/backtrace_locations):
+     their Strings, and the exception's backtrace_locations answers them
+     again (sp_exc_bt_arg_locations, read by sp_Exception_set_backtrace) */
+  int locs = n > 0;
+  for (sp_int i = 0; i < n && locs; i++) {
+    sp_RbVal e = sp_poly_arr_get(v, i);
+    locs = e.tag == SP_TAG_OBJ && e.v.p && !strcmp(sp_poly_class_name(e), "Thread::Backtrace::Location");
+  }
+  if (locs) {
+    SP_GC_ROOT_RBVAL(v);
+    sp_StrArray *a = sp_StrArray_new(); SP_GC_ROOT(a);
+    for (sp_int i = 0; i < n; i++) sp_StrArray_push_e(a, sp_String_new_shared(sp_poly_to_s(sp_poly_arr_get(v, i))));
+    sp_exc_bt_arg_locations = 1;
+    return a;
+  }
   for (sp_int i = 0; i < n; i++)
     { sp_RbVal e = sp_poly_arr_get(v, i); if (!(sp_rbval_is_string(e))) sp_raise_cls("TypeError", bad); }
   return sp_poly_as_str_array(v);

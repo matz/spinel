@@ -58,7 +58,10 @@ RAISE_MODE_PINS := test/pow_typed_negative_base_raises.rb test/literal_array_has
 # Object's method or raises NoMethodError (desugar_builtin_scalar_calls
 # rewrites a concrete receiver only). comparable_own_method_self_class
 # calls such a method on a Rational too.
-PROMOTE_GAPS := test/comparable_reopen_rational.rb test/comparable_own_method_self_class.rb
+# raise_frame_builtin: under promote an Integer is boxed and its
+# division is the runtime's sp_poly_div family, whose ZeroDivisionError
+# names no raise point (docs/limitations.md).
+PROMOTE_GAPS := test/comparable_reopen_rational.rb test/comparable_own_method_self_class.rb test/raise_frame_builtin.rb
 ifeq ($(SPINEL_INT_OVERFLOW),promote)
 TESTS := $(filter-out $(RAISE_MODE_PINS) $(PROMOTE_GAPS),$(TESTS))
 # Drive the spinel front-end and the C compile in promote mode so the test

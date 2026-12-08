@@ -7687,12 +7687,6 @@ static int node_is_direct_empty_hash(Compiler *c, int node) {
   return 0;
 }
 
-static int scope_has_env_child(const Compiler *c, int sid) {
-  for (int i = 1; i < c->nscopes; i++)
-    if (c->scopes[i].env_host == sid + 1) return 1;
-  return 0;
-}
-
 static VoAction empty_hash_producer_node(VoWalk *w, int node, int depth, void *ud) {
   Compiler *c = ud;
   const NodeTable *nt = c->nt;
@@ -7702,7 +7696,7 @@ static VoAction empty_hash_producer_node(VoWalk *w, int node, int depth, void *u
     LocalVar *lv = sc ? scope_local(sc, vn) : NULL;
     if (!sc || !lv || lv->is_param || lv->is_block_param || lv->is_cell) return VO_STOP_0;
     int sid = (int)(sc - c->scopes);
-    if (lv->owner != sid || scope_has_env_child(c, sid)) return VO_STOP_0;
+    if (lv->owner != sid || comp_scope_has_env_child(c, sid)) return VO_STOP_0;
     VoFrame fr;
     VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(sid, vn), depth, &fr);
     if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;
@@ -12380,10 +12374,19 @@ int cmethod_needs_specialization_kept(Compiler *c, int mi, int ci, int def_cls, 
   key.c = c; key.index = comp_scope_index_gen(); key.edit = c->scope_edit_gen; key.shape = comp_class_shape_gen();
   key.mixin = c->mixin_gen; key.table = comp_table_gen; key.nclasses = c->nclasses; key.nscopes = c->nscopes;
   key.nnodes = c->nt->count;
-  if (!g_cmk.ivar || memcmp(&key, &g_cmk.key, sizeof key) != 0) { cmk_clear(c); g_cmk.key = key; }
+  static int sn_kept;
+  if (!g_cmk.ivar || memcmp(&key, &g_cmk.key, sizeof key) != 0) { cmk_clear(c); g_cmk.key = key; sn_kept = 0; }
+  /* (the chains of each scope's nodes are kept with the key, which moves with any node or scope: the asks scanned
+     the whole table for each class method's body) */
+  int sn_own = !g_sn.on;
+  if (sn_own) {
+    if (!sn_kept) { g_sn.upto = 0; g_sn.ns = 0; sn_kept = 1; }
+    g_sn.on = 1;
+  }
   g_cmk.on = 1; g_cmk.taint = 0; g_cmk.nvis = 0;
   int r = cmethod_needs_specialization_d(c, mi, ci, def_cls, has_new, 0);
   g_cmk.on = 0;
+  if (sn_own) g_sn.on = 0;
   if (!g_cmk.taint) return r;
   cmk_clear(c);
   return cmethod_needs_specialization(c, mi, ci, def_cls, has_new);

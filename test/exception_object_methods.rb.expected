@@ -9,7 +9,7 @@ re-raised msg: inner
 compat-msg
 caught propagated: ArgumentError
 msg: propagate
-backtrace is empty: true
-full: ArgumentError: fm
+backtrace is empty: false
+full: test/exception_object_methods.rb:83:in '<main>': fm (ArgumentError)
 second clause: TypeError multi
 done

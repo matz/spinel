@@ -1853,6 +1853,65 @@ void sce_pending_clear(void) {
   for (int i = 0; i < g_sce_npend; i++) free(g_sce_pend[i].name);
   g_sce_npend = 0;
 }
+/* Every name the texts of a statement define, read from each text's nodes
+   (elab_text_names), or the statement marked unreadable: a name or form the
+   text does not spell out. Kept past sce_pending_clear for the load record,
+   which takes the program's names as the walk begins (lr_names_take): a
+   class_eval call in a read statement names nothing it cannot read. Cleared
+   when the next first step begins. */
+typedef struct { int stmt; int unreadable; char **names; int n, cap; } SceTextNames;
+static SceTextNames *g_sce_tn;
+static int g_sce_ntn, g_sce_ctn;
+static void sce_text_names_clear(void) {
+  for (int i = 0; i < g_sce_ntn; i++) {
+    for (int j = 0; j < g_sce_tn[i].n; j++) free(g_sce_tn[i].names[j]);
+    free(g_sce_tn[i].names);
+  }
+  g_sce_ntn = 0;
+}
+static SceTextNames *sce_text_names_of(int stmt) {
+  for (int i = 0; i < g_sce_ntn; i++) if (g_sce_tn[i].stmt == stmt) return &g_sce_tn[i];
+  if (g_sce_ntn == g_sce_ctn) {
+    g_sce_ctn = g_sce_ctn ? g_sce_ctn * 2 : 16;
+    g_sce_tn = sp_xrealloc(g_sce_tn, sizeof *g_sce_tn * (size_t)g_sce_ctn);
+  }
+  g_sce_tn[g_sce_ntn] = (SceTextNames){ stmt, 0, NULL, 0, 0 };
+  return &g_sce_tn[g_sce_ntn++];
+}
+static void sce_text_name_add(void *ud, const char *name) {
+  SceTextNames *x = ud;
+  if (x->n == x->cap) {
+    x->cap = x->cap ? x->cap * 2 : 8;
+    x->names = sp_xrealloc(x->names, sizeof *x->names * (size_t)x->cap);
+  }
+  x->names[x->n++] = sp_xstrdup(name);
+}
+/* the text, parsed as tmp, of the statement stmt */
+static void sce_text_names_note(const NodeTable *tmp, int stmt) {
+  if (stmt < 0) return;
+  SceTextNames *x = sce_text_names_of(stmt);
+  if (!x->unreadable && !elab_text_names(tmp, sce_text_name_add, x)) x->unreadable = 1;
+}
+/* Do the texts of the statement s have names? 1 and each name passed to add;
+   -1 when s was read and the texts name more than they spell out; 0 when s
+   was not read */
+int sce_text_stmt_names(int s, void (*add)(void *ud, const char *name), void *ud) {
+  for (int i = 0; i < g_sce_ntn; i++) {
+    if (g_sce_tn[i].stmt != s) continue;
+    if (g_sce_tn[i].unreadable) return -1;
+    for (int j = 0; j < g_sce_tn[i].n; j++) add(ud, g_sce_tn[i].names[j]);
+    return 1;
+  }
+  return 0;
+}
+void sce_text_names_drop(void) { sce_text_names_clear(); }
+/* a text of the statement stmt the first step could not make or parse */
+static void sce_text_names_fail(int stmt) {
+  if (stmt >= 0) sce_text_names_of(stmt)->unreadable = 1;
+}
+/* The first step reads a loop's first text as the statement's defs, and each
+   later text for its names alone (the load record's). */
+static int sce_names_only;
 /* does statement s hold a class_eval text left to the walk that defines m? */
 static int sce_pending_stmt_defines(const NodeTable *nt, int s, const char *m) {
   if (!g_sce_npend || s < 0 || nt_kind(nt, s) != NK_CallNode) return 0;
@@ -6346,8 +6405,20 @@ int desugar_env_enum(Compiler *c) {
        that Hash. Its read is dropped, which runs no code; an_env_value_recv_check refuses the call should the type
        still widen after. */
     int lit = nt_kind(nt, recv) == NK_ConstantReadNode && key_name(c, recv) && sp_streq(key_name(c, recv), "ENV");
-    if (lit ? g_enum_late : (!g_enum_late || nt_kind(nt, recv) == NK_ConstantReadNode ||
-                             !env_value_recv(c, recv, infer_type(c, recv)))) continue;
+    int vq = sp_streq(nm, "value?") || sp_streq(nm, "has_value?");
+    TyKind vat = TY_UNKNOWN;
+    if (vq && nt_ref(nt, id, "block") < 0) {
+      int qargs = nt_ref(nt, id, "arguments");
+      int qn = 0; const int *qav = qargs >= 0 ? nt_arr(nt, qargs, "arguments", &qn) : NULL;
+      if (qn == 1 && nt_kind(nt, qav[0]) != NK_SplatNode && nt_kind(nt, qav[0]) != NK_ForwardingArgumentsNode)
+        vat = infer_type(c, qav[0]);
+    }
+    /* (ENV.value?(x) waits for x's settled type, which says whether ENV answers nil: a parameter typed Symbol
+       in a round of the fixpoint may take a String later, and the snapshot Hash answers false) */
+    int vbad = g_enum_late && (vat == TY_SYMBOL || vat == TY_INT || vat == TY_FLOAT || vat == TY_NIL || vat == TY_BOOL);
+    if (lit && vq && !g_enum_late && vat != TY_STRING) continue;
+    if (lit ? g_enum_late && !vq : (!g_enum_late || nt_kind(nt, recv) == NK_ConstantReadNode ||
+                                    !env_value_recv(c, recv, infer_type(c, recv)))) continue;
     int is_enum = env_enum_method(nm);
     /* fetch WITH a block rides the snapshot's block-aware Hash#fetch (#2745) */
     if (!is_enum && sp_streq(nm, "fetch") && nt_ref(nt, id, "block") >= 0) is_enum = 1;
@@ -6381,6 +6452,21 @@ int desugar_env_enum(Compiler *c) {
         nt_node_set_ref(nt, id, "block", -1);
         comp_grow_node_arrays(c);
         c->nscope[ecn] = c->nscope[emn] = c->nscope[eargs] = c->nscope[id];
+        changed = 1;
+        continue;
+      }
+    }
+    if (vbad && nt_parents(nt)[id] >= 0) {
+      int qargs = nt_ref(nt, id, "arguments");
+      int qn = 0; const int *qav = qargs >= 0 ? nt_arr(nt, qargs, "arguments", &qn) : NULL;
+      {
+        int st = fwd_new_node_like(nt, id, "StatementsNode"), par = fwd_new_node_like(nt, id, "ParenthesesNode");
+        int body[2] = { qav[0], fwd_new_node_like(nt, id, "NilNode") };
+        nt_replace_child(nt, nt_parents(nt)[id], id, par);
+        nt_node_set_arr(nt, st, "body", body, 2);
+        nt_node_set_ref(nt, par, "body", st);
+        comp_grow_node_arrays(c);
+        for (int k = st; k < nt->count; k++) c->nscope[k] = c->nscope[id];
         changed = 1;
         continue;
       }
@@ -20846,6 +20932,140 @@ static int dmo_copy_module_def(NodeTable *nt, int call, const char *cn, int src,
   return copy;
 }
 
+static int dm_interp_name_may_be_dm(const NodeTable *nt, int call);
+
+/* The Kernel methods dmo_bind_builtin_def rewrites, and the facts about the program it reads for them, found
+   in one walk of the table and extended over the nodes added since (the table only grows; the rewrite adds
+   a def per site), so a program with many such calls is walked once. */
+static const char *const dmo_bindable[] = { "p", "format", "frozen?", "itself", "instance_variable_get",
+  "instance_variable_set", "is_a?", "class", "object_id", NULL };
+#define DMO_NBIND 9
+typedef struct {
+  int own_dm;                   /* a define_method of the program's own: a def, a literal, an interpolated name or class_eval text */
+  int defs[DMO_NBIND];          /* defs of the name */
+  int spelled[DMO_NBIND];       /* Symbol or String literals spelling the name or the name and `=` */
+  int asked[DMO_NBIND];         /* ... of them, the arguments of Kernel/Object.instance_method calls */
+  int texts[DMO_NBIND];         /* a class_eval or module_eval text that may define the name */
+} DmoBindFacts;
+static int dmo_bindable_index(const char *x) {
+  for (int k = 0; dmo_bindable[k]; k++) if (sp_streq(dmo_bindable[k], x)) return k;
+  return -1;
+}
+/* Does text t hold name x as a word of its own (no identifier character on either side of it)? */
+static int dmo_text_has_word(const char *t, const char *x) {
+  size_t xl = strlen(x);
+  for (const char *h = strstr(t, x); h; h = strstr(h + 1, x)) {
+    unsigned char l = h > t ? (unsigned char)h[-1] : 0, r = (unsigned char)h[xl];
+    if (!(isalnum(l) || l == '_' || l >= 0x80) && !(isalnum(r) || r == '_' || r >= 0x80)) return 1;
+  }
+  return 0;
+}
+/* a class_eval or module_eval call with a String text: the text is grafted after this pass, and may define a
+   define_method of the program's own (its text, or a literal part of it, contains the word) or a method by one
+   of the bindable names (a literal part holds the name as a word; a text with a `#{}` may spell each of them) */
+static void dmo_eval_text_note(const NodeTable *nt, int call, DmoBindFacts *f) {
+  const char *nm = nt_str(nt, call, "name");
+  if (!nm || !is_class_eval_text_name(nm)) return;
+  int an; const int *av = nt_call_args(nt, call, &an);
+  if (an < 1) return;
+  int pn = 1; const int *pv = av;
+  if (nt_kind(nt, av[0]) == NK_InterpolatedStringNode) pv = nt_arr(nt, av[0], "parts", &pn);
+  for (int i = 0; pv && i < pn; i++) {
+    const char *t = nt_kind(nt, pv[i]) == NK_StringNode ? nt_str(nt, pv[i], "content") : NULL;
+    if (!t) {
+      if (pv != av) for (int b = 0; b < DMO_NBIND; b++) f->texts[b] = 1;
+      continue;
+    }
+    if (strstr(t, "define_method")) f->own_dm = 1;
+    for (int b = 0; b < DMO_NBIND; b++) if (!f->texts[b] && dmo_text_has_word(t, dmo_bindable[b])) f->texts[b] = 1;
+  }
+}
+static const DmoBindFacts *dmo_bind_facts(const NodeTable *nt) {
+  static DmoBindFacts f; static const NodeTable *fnt; static int fcount = -1;
+  if (fnt != nt || nt->count < fcount) { memset(&f, 0, sizeof f); fnt = nt; fcount = 0; }
+  for (int id = fcount; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_DefNode) {
+      const char *dn = nt_str(nt, id, "name");
+      if (!dn) continue;
+      if (sp_streq(dn, "define_method")) f.own_dm = 1;
+      int b = dmo_bindable_index(dn);
+      if (b >= 0) f.defs[b]++;
+    } else if (k == NK_SymbolNode || k == NK_StringNode) {
+      const char *lit = sym_or_str_literal(nt, id);
+      if (lit && sp_streq(lit, "define_method")) f.own_dm = 1;
+      const char *v = nt_str(nt, id, k == NK_SymbolNode ? "value" : "content");
+      if (!v) continue;
+      for (int b = 0; dmo_bindable[b]; b++) {
+        size_t xl = strlen(dmo_bindable[b]);
+        if (strncmp(v, dmo_bindable[b], xl) == 0 && (v[xl] == 0 || (v[xl] == '=' && v[xl + 1] == 0))) f.spelled[b]++;
+      }
+    } else if (k == NK_CallNode) {
+      if (dm_interp_name_may_be_dm(nt, id)) f.own_dm = 1;
+      dmo_eval_text_note(nt, id, &f);
+      const char *im = nt_str(nt, id, "name");
+      int ir = nt_ref(nt, id, "receiver");
+      if (!im || !sp_streq(im, "instance_method") || ir < 0 || !nt_is_const_ref_kind(nt_kind(nt, ir))) continue;
+      const char *rn = nt_str(nt, ir, "name");
+      int in_; const int *iv = nt_call_args(nt, id, &in_);
+      if (!rn || !(sp_streq(rn, "Kernel") || sp_streq(rn, "Object")) || in_ != 1) continue;
+      const char *v = sym_or_str_literal(nt, iv[0]);
+      int b = v ? dmo_bindable_index(v) : -1;
+      if (b >= 0) f.asked[b]++;
+    }
+  }
+  fcount = nt->count;
+  return &f;
+}
+
+/* `define_method(:m, Kernel.instance_method(:x))` (or Object's: every object may take them) -> a def
+   of m that binds the builtin's method to self. The call was left for the run time, which has no UnboundMethod to
+   give it, and m was never defined. Returns the def that replaces the call, or -1. */
+static int dmo_bind_builtin_def(Compiler *c, NodeTable *nt, int call, const char *cn, int src, int blk) {
+  if (!sp_streq(cn, "define_method") || blk >= 0 || nt_kind(nt, src) != NK_CallNode) return -1;
+  const char *sm = nt_str(nt, src, "name");
+  int recv = nt_ref(nt, src, "receiver");
+  if (!sm || !sp_streq(sm, "instance_method") || nt_ref(nt, src, "block") >= 0 || recv < 0 ||
+      nt_kind(nt, recv) != NK_ConstantReadNode) return -1;
+  const char *mod = nt_str(nt, recv, "name");
+  if (!mod || !(sp_streq(mod, "Kernel") || sp_streq(mod, "Object"))) return -1;
+  int sn; const int *sv = nt_call_args(nt, src, &sn);
+  int an; const int *av = nt_call_args(nt, call, &an);
+  if (sn != 1 || an != 2) return -1;
+  const char *m = sym_or_str_literal(nt, av[0]), *x = sym_or_str_literal(nt, sv[0]);
+  if (!m || !x) return -1;
+  for (const char *q = m; *q; q++)
+    if (!((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || *q == '_' || (q > m && *q >= '0' && *q <= '9') ||
+          (q[1] == 0 && (*q == '?' || *q == '!')))) return -1;
+  for (const char *q = x; *q; q++)
+    if (!((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || *q == '_' || (q > x && *q >= '0' && *q <= '9') ||
+          (q[1] == 0 && (*q == '?' || *q == '!')))) return -1;
+  /* the Kernel methods bind_call is known to run on any object, which no builtin class overrides and which
+     take no block: bind_call runs the receiver's own method, so a name String, Array, Hash, Integer, Exception
+     and the rest define (to_s, inspect, hash, dup, freeze, puts, ...) would run theirs where Kernel's must run.
+     Every other name stays as it was. */
+  int k = dmo_bindable_index(x);
+  if (k < 0) return -1;
+  const DmoBindFacts *f = dmo_bind_facts(nt);
+  /* a def of x in the program (an override in some class) would run where Kernel's must: left as it was;
+     ... and so is a define_method, alias, attr_*, Struct member of it: any Symbol or String literal spelling x
+     (or x=), less the arguments of the Kernel/Object.instance_method(:x) calls this rewrites; ... and so is the
+     call when the program has a define_method of its own, which the call may run; ... and a class_eval or
+     module_eval text that may define x counts as a def of it */
+  if (f->own_dm || f->defs[k] || f->texts[k] || f->spelled[k] > f->asked[k]) return -1;
+  char text[1024];
+  /* (each call's arguments are passed on as an Array: a `...` def is refused for calls of the method with
+     different positional counts, and none of these names takes a block) */
+  snprintf(text, sizeof text, "def %s(*a)\n  ::%s.instance_method(:%s).bind_call(self, *a)\nend\n", m, mod, x);
+  NodeTable *tmp = sp_parse_snippet(text);
+  if (!tmp) return -1;
+  int st = nt_ref(tmp, tmp->root_id, "statements"), tn = 0;
+  const int *ts = st >= 0 ? nt_arr(tmp, st, "body", &tn) : NULL;
+  int d = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
+  nt_free(tmp);
+  return d;
+}
+
 /* The `next`s the block whose body is `id` owns: not the ones a loop or an
    inner block, lambda or def takes. With `retype` each becomes a `return`. */
 static int owned_next_walk(NodeTable *nt, int id, int depth, int retype) {
@@ -20951,7 +21171,8 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
     src = nt_ref(nt, blk, "expression");
   if (src < 0) return 0;
   if (bv[i] == id) {
-    int copy = dmo_copy_module_def(nt, id, cn, src, blk);
+    int copy = dmo_copy_module_def(nt, id, cn, src, blk), bound = 0;
+    if (copy < 0) bound = (copy = dmo_bind_builtin_def(c, nt, id, cn, src, blk)) >= 0;
     if (copy >= 0) {
       int *nb = malloc(sizeof(int) * (size_t)bn);
       if (!nb) return 0;
@@ -20959,6 +21180,15 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
       nb[i] = copy;
       nt_node_set_arr(nt, body, "body", nb, bn);
       free(nb);
+      /* the replaced call, its `Kernel.instance_method(:x)` and that name are no calls or literals any more:
+         the walks over every call in the table (desugar_builtin_method_obj, which would lower the
+         instance_method call again, and value_block_name_free once per one the new defs read) leave them out */
+      if (bound) {
+        int sn; const int *sv = nt_call_args(nt, src, &sn);
+        if (sn == 1) nt_node_set_type(nt, sv[0], "NilNode");
+        nt_node_set_type(nt, src, "NilNode");
+        nt_node_set_type(nt, id, "NilNode");
+      }
       return 1;
     }
   }
@@ -45134,6 +45364,11 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
   int prog = tmp->root_id;
   int stmts = prog >= 0 ? nt_ref(tmp, prog, "statements") : -1;
   int sn = 0; const int *ss = stmts >= 0 ? nt_arr(tmp, stmts, "body", &sn) : NULL;
+  if (sce_where == SCE_STEP && sce_names_only) {   /* (a later text of a loop: its names alone) */
+    sce_text_names_note(tmp, sce_step_stmt);
+    nt_free(tmp);
+    return -2;
+  }
   if (sce_where == SCE_STEP) {   /* (the walk grafts it; the folds ahead of the walk read the statement as its defs) */
     SnipFrame nf = { NULL, 0, sf.line, NULL, sf.site_line, sf.site_file };   /* (sf's locals and path are freed above) */
     const int *pm = comp_parent_map(c);
@@ -45153,6 +45388,7 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
       allow_fw = uses_fw;
     }
     sce_declare(c, tmp, stmts, ss, sn, sce_step_stmt, body_id, &nf, allow_fw, body_user_def);
+    sce_text_names_note(tmp, sce_step_stmt);
     nt_free(tmp);
     return -2;
   }
@@ -46979,9 +47215,16 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
         if (known) sce_scope_of(nt, &bs[1], nt_str(nt, blk, "locals"), 0);
         SceFrame bfr = { bs, known ? 2 : 0 };
         ok = 1;
-        for (int e = 0; e < ne && ok; e++) {
+        for (int e = 0; e < ne && (ok || sce_where == SCE_STEP); e++) {
           char *text = sce_text(nt, estr, var, elems[e]);
-          if (!text || sce_graft(c, &bfr, NULL, e, text, ss[0], NULL, &ins, &nins) < 0) ok = 0;
+          /* the first step grafts nothing (-2), and reads each text of the
+             loop for its names: a text it cannot make or parse leaves the
+             statement unreadable to the load record */
+          sce_names_only = sce_where == SCE_STEP && e > 0;
+          int r = text ? sce_graft(c, &bfr, NULL, e, text, ss[0], NULL, &ins, &nins) : -1;
+          sce_names_only = 0;
+          if (r < 0) ok = 0;
+          if (sce_where == SCE_STEP && r != -2) sce_text_names_fail(st);
           free(text);
         }
         sce_scope_free(&bs[1]);
@@ -47055,6 +47298,7 @@ int declare_class_eval_texts(Compiler *c, HostStep *h) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
   sce_pending_clear();
+  sce_text_names_clear();
   sce_where = SCE_STEP;
   for (int id = 0; id < n0; id++) {
     NodeKind k = nt_kind(nt, id);

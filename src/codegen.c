@@ -6443,6 +6443,14 @@ static const char *gc_temp_arr_or_nil_ivar(Compiler *c, Scope *s, const char *fn
   return 0;
 }
 
+/* A pointer local's root line in the function text, for gc_roots_take_back's
+   last-first walk. */
+typedef struct { size_t off; int local; } GcRootAt;
+static int gc_root_at_cmp_desc(const void *x, const void *y) {
+  size_t a = ((const GcRootAt *)x)->off, b = ((const GcRootAt *)y)->off;
+  return a < b ? 1 : a > b ? -1 : 0;
+}
+
 static void gc_roots_take_back(Compiler *c, Scope *s, Buf *b, size_t fn_off) {
   if (fn_off >= b->len) return;
   /* straight-line functions only: with a backward edge the text order is not
@@ -6474,20 +6482,42 @@ static void gc_roots_take_back(Compiler *c, Scope *s, Buf *b, size_t fn_off) {
      collect (gc_region_inert, strict); then the root guards nothing, and a
      call in a hot loop costs no frame (the root was the function's only
      one). A call through a pointer (`(*fn)(x)`), which the name scan does
-     not see, keeps the root. */
-  for (int i = 0; i < s->nlocals; i++) {
-    LocalVar *lv = &s->locals[i];
-    char lvname[300], rootline[340];
-    snprintf(lvname, sizeof lvname, "lv_%s", lv->name);
-    snprintf(rootline, sizeof rootline, "    SP_GC_ROOT(%s);\n", lvname);
-    char *at = strstr(b->p + fn_off, rootline);
-    if (!at) continue;
-    size_t rl = strlen(rootline);
-    const char *body = at + rl;
-    const char *end = b->p + b->len;
-    if (!gc_region_inert(body, end, lvname, 1) || gc_region_calls_through(body, end)) continue;
-    if (g_decide_on && !decide_fn("root-elide", decide_method_site(c, s), scope_local_wname(c, s->idx, lv))) continue;
-    buf_erase(b, (size_t)(at - b->p), rl);
+     not see, keeps the root.
+     The last root in the text first: each region runs to the function's end,
+     so a later root's region lies inside an earlier one's, and the later
+     root line (`SP_GC_ROOT(lv_md)`) is a name the scan does not know -- it
+     kept the earlier root (and the frame) over two Array parameters. Once
+     the later root is gone it no longer stands there; one that stays keeps
+     the earlier one too. An erasure moves only text after the roots still
+     to be checked. */
+  {
+    GcRootAt *ra = s->nlocals ? sp_xcalloc((size_t)s->nlocals, sizeof *ra) : NULL;
+    int nra = 0;
+    for (int i = 0; i < s->nlocals; i++) {
+      /* the spelling the erase below rebuilds; a name too long for it
+         keeps its root */
+      char lvname[300], rootline[340];
+      int ln = snprintf(lvname, sizeof lvname, "lv_%s", s->locals[i].name);
+      if (ln < 0 || (size_t)ln >= sizeof lvname) continue;
+      snprintf(rootline, sizeof rootline, "    SP_GC_ROOT(%s);\n", lvname);
+      char *at = strstr(b->p + fn_off, rootline);
+      if (at) { ra[nra].off = (size_t)(at - b->p); ra[nra].local = i; nra++; }
+    }
+    if (nra > 1) qsort(ra, (size_t)nra, sizeof *ra, gc_root_at_cmp_desc);
+    for (int k = 0; k < nra; k++) {
+      LocalVar *lv = &s->locals[ra[k].local];
+      char lvname[300], rootline[340];
+      snprintf(lvname, sizeof lvname, "lv_%s", lv->name);
+      snprintf(rootline, sizeof rootline, "    SP_GC_ROOT(%s);\n", lvname);
+      char *at = b->p + ra[k].off;
+      size_t rl = strlen(rootline);
+      const char *body = at + rl;
+      const char *end = b->p + b->len;
+      if (!gc_region_inert(body, end, lvname, 1) || gc_region_calls_through(body, end)) continue;
+      if (g_decide_on && !decide_fn("root-elide", decide_method_site(c, s), scope_local_wname(c, s->idx, lv))) continue;
+      buf_erase(b, ra[k].off, rl);
+    }
+    free(ra);
   }
   /* temps, by the same rule */
   for (;;) {
@@ -11911,6 +11941,11 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     for (int j = 0; j < nkw2; j++) {
       const char *kn = nt_str(nt, kwn[j], "name");
       if (!kn) continue;
+      /* an underscore name may stand twice (`_:, _: 2`): one key, read
+         and bound by its first keyword */
+      { int dup = 0;
+        for (int i = 0; i < j && !dup; i++) { const char *pn = nt_str(nt, kwn[i], "name"); dup = pn && sp_streq(pn, kn); }
+        if (dup) continue; }
       NodeKind kpk = nt_kind(nt, kwn[j]);
       int dv = (kpk == NK_OptionalKeywordParameterNode)
                  ? nt_ref(nt, kwn[j], "value") : -1;
@@ -13017,6 +13052,9 @@ void emit_class_struct(Compiler *c, ClassInfo *ci, Buf *b) {
     buf_puts(b, "  int cls_id;\n");
     buf_puts(b, "  sp_StrArray *backtrace;\n");
     buf_puts(b, "  void *msg_h;\n");
+    buf_puts(b, "  const sp_raise_site_t *raise_site;\n");
+    buf_puts(b, "  sp_RbVal bt_locs;\n");
+    buf_puts(b, "  sp_bool has_bt_locs;\n");
     /* the nil bytes follow the base fields: the runtime reads msg_h through
        the sp_Exception cast */
     if (class_nilbyte_count(c, cid) > 0) buf_printf(b, "  uint8_t iv__nilb[%d];\n", class_nilbyte_count(c, cid));
@@ -13162,6 +13200,7 @@ static void emit_class_scan(Compiler *c, ClassInfo *ci, Buf *b) {
     buf_puts(b, "  sp_mark_rbval(o->xname);\n");
     buf_puts(b, "  sp_mark_rbval(o->xkey);\n");
     buf_puts(b, "  sp_mark_rbval(o->xrecv);\n");
+    buf_puts(b, "  if (o->has_bt_locs) sp_mark_rbval(o->bt_locs);\n");
     buf_puts(b, "  if (o->backtrace) sp_gc_mark(o->backtrace);\n");
     buf_puts(b, "  if (o->msg_h) sp_gc_mark(o->msg_h);\n");
   }
@@ -14330,6 +14369,13 @@ static int obj_to_json_method(Compiler *c, int cid, int *defc) {
   /* (the dispatcher's arm for every class: no call's point, the final tables' answer) */
   MethodLookup jml = { .def_class = -1 };
   int mi = call_target(c, -1, cid, "to_json", CT_METHODS | CT_SHARED, &jml);
+  /* (a Hash, Array or String subclass with no to_json nearer than Object's: json's generator methods of the
+     builtin come ahead of Object's, and of a module mixed into Object) */
+  const char *broot = bi ? NULL : comp_super_builtin_root(c, cid, NULL);
+  int bslot = broot ? builtin_core_class_slot(broot) : -1;
+  if ((bslot == CORE_HASH || bslot == CORE_ARRAY || bslot == CORE_STRING) &&
+      (mi < 0 || c->scopes[mi].class_id == comp_core_class(c, CORE_OBJECT)))
+    return -1;
   if (mi < 0) {
     /* A plain class's chain does not name Object (as iter_each_proc_form
        and obj_root_display_scope note): with no #to_json along it, its
@@ -14367,6 +14413,16 @@ static int obj_to_json_state_cls(Compiler *c) {
   }
   return -1;
 }
+/* Does the body at id hold a super whose arm is json's Object#to_json (BSUP_JSON_TEXT)? */
+static int scope_json_text_super(Compiler *c, int id) {
+  if (id < 0) return 0;
+  NodeKind k = nt_kind(c->nt, id);
+  if (nt_is_super_kind(k)) return (BsuperArm)cplan_user(c, id).bsuper == BSUP_JSON_TEXT;
+  if (k == NK_DefNode) return 0;
+  int ch;
+  for (NtChildIter ci = nt_children(c->nt, id); nt_child_next(c->nt, &ci, &ch); ) if (scope_json_text_super(c, ch)) return 1;
+  return 0;
+}
 /* The arguments the dispatch below passes #to_json method mi (of a shape
    obj_to_json_shape takes), as json's generate passes its State: to the
    positional parameter, the State for a State or poly one, nil of its type
@@ -14377,14 +14433,23 @@ static int obj_to_json_state_cls(Compiler *c) {
 static void obj_to_json_args(Compiler *c, int mi, Buf *pre, Buf *b) {
   Scope *m = &c->scopes[mi];
   int sc = obj_to_json_state_cls(c), given = 0;
+  /* (a program that makes no State: a method whose super is json's Object#to_json takes the walk's ascii_only
+     and script_safe as a Hash of options, which that super reads) */
+  int opts = sc < 0 && scope_json_text_super(c, m->body);
+  if (opts) g_conv_emitted++;
   for (int i = 0; i < m->nparams; i++) {
     LocalVar *lv = scope_local(m, m->pnames[i]);
     int t = ++g_tmp;
     if (i == m->kwrest_idx)
       buf_printf(pre, "sp_SymPolyHash *_t%d = sp_SymPolyHash_new(); SP_GC_ROOT(_t%d); ", t, t);
-    else if (i == m->rest_idx)
+    else if (i == m->rest_idx) {
       buf_printf(pre, "sp_PolyArray *_t%d = %s; SP_GC_ROOT(_t%d); ", t,
                  sc >= 0 && !given ? "sp_json_hook_args(w)" : "sp_PolyArray_new()", t);
+      if (opts && !given)
+        buf_printf(pre, "{ sp_RbVal _o = sp_json_walk_options(w); if (_o.tag != SP_TAG_NIL) sp_PolyArray_push(_t%d, _o); } ", t);
+    }
+    else if (opts && lv && lv->type == TY_POLY)
+      buf_printf(pre, "sp_RbVal _t%d = sp_json_walk_options(w); SP_GC_ROOT_RBVAL(_t%d); ", t, t);
     else if (sc >= 0 && lv && lv->type == TY_POLY)
       buf_printf(pre, "sp_RbVal _t%d = sp_box_nullable_obj((void *)sp_json_hook_state(w), %d); SP_GC_ROOT_RBVAL(_t%d); ", t, sc, t);
     else if (sc >= 0 && lv && ty_is_object(lv->type) && ty_object_class(lv->type) == sc)
@@ -14566,8 +14631,13 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
         /* (a class whose chain has a #to_json the dispatch cannot call, or
            CRuby's json would not -- private -- keeps the reflection arm
            ahead of the default arm's Object method) */
+        /* (so does a Hash, Array or String subclass with no #to_json of its own: the builtin's generator
+           methods are ahead of Object's) */
+        const char *br = bi ? NULL : comp_super_builtin_root(c, i, NULL);
+        int bs = br ? builtin_core_class_slot(br) : -1;
         if (pass == 1 && root >= 0 && !bi && c->classes[i].instantiated &&
-            (obj_to_json_in_chain(c, i) || class_is_blank_slate(c, i)))
+            (obj_to_json_in_chain(c, i) || class_is_blank_slate(c, i) || bs == CORE_HASH || bs == CORE_ARRAY ||
+             bs == CORE_STRING))
           buf_printf(b, "    case %d: return NULL;\n", i);
         /* (a reopened Symbol's, Time's or Range's #to_json the dispatch cannot
            call, or CRuby's json would not -- private -- stands ahead of
@@ -14602,9 +14672,10 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
   /* (every other object -- a Range, a Time, a Proc, a Struct, an instance
      of a class no case names -- is one CRuby's json calls Object's #to_json
      on; a plain String held as its handle it writes itself, as the walk
-     does where the hook answers none) */
+     does where the hook answers none, and so it does a Hash and an Array, whose own generator methods come
+     ahead of Object's and of a module mixed into Object) */
   if (root >= 0) {
-    buf_puts(b, "    default: if (v.cls_id == SP_BUILTIN_STRBUF) return NULL; ");
+    buf_puts(b, "    default: if (v.cls_id == SP_BUILTIN_STRBUF || sp_poly_is_hash_kind(v.cls_id) || sp_poly_is_array_kind(v.cls_id)) return NULL; ");
     emit_obj_to_json_root_call(c, root, b);
     buf_puts(b, "\n  }\n}\n");
   }
@@ -18345,10 +18416,21 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     emit_super_blockarg_effect(c, id, &eb);
     if (eb.p) buf_printf(b, "({ %s", eb.p);
     if (is_builtin_reopen(c->classes[cid].name)) {
-      /* (a reopened Array, Hash or String: the builtin's value, named by its class) */
-      buf_puts(b, "sp_obj_to_s_fallback(");
-      emit_boxed_text(c, infer_builtin_self(c, cid), g_self, b);
-      buf_puts(b, ")");
+      /* (a reopened Array, Hash or String: the builtin's value, named by its class. Object's reopening runs
+         for an object of a program class too, whose inspect lists its instance variables) */
+      if (g_emit_obj_dispatch && is_inspect_name(comp_scope_def_name(c, s)) &&
+          builtin_core_class_slot(c->classes[cid].name) == CORE_OBJECT) {
+        int tv = ++g_tmp;
+        buf_printf(b, "({ sp_RbVal _t%d = ", tv);
+        emit_boxed_text(c, infer_builtin_self(c, cid), g_self, b);
+        buf_printf(b, "; sp_poly_is_user_obj(_t%d) ? sp_obj_kernel_inspect(_t%d.cls_id, _t%d.v.p) : sp_obj_to_s_fallback(_t%d); })",
+                   tv, tv, tv, tv);
+      }
+      else {
+        buf_puts(b, "sp_obj_to_s_fallback(");
+        emit_boxed_text(c, infer_builtin_self(c, cid), g_self, b);
+        buf_puts(b, ")");
+      }
       if (eb.p) buf_puts(b, "; })");
       free(eb.p);
       return;
@@ -18374,6 +18456,83 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
                struct_default_text_fn(c, cid), comp_ty_value_obj(c, ty_object(cid)) ? "&" : "", g_self,
                want_h ? "" : ")", eb.p ? "; })" : "");
     free(eb.p);
+    return;
+  }
+  /* a to_json's super that reaches json's Object#to_json: the JSON string of the object's to_s (its own, by its
+     class, which must be a String), under the State or the options the one argument is. json's order: the
+     arguments, the block argument, to_s, then the count */
+  if (barm == BSUP_JSON_TEXT) {
+    int cid = s->class_id;
+    int ct = -1, at = 0;   /* (the arguments gathered, where the run counts them; else the one argument) */
+    buf_puts(b, "({ ");
+    if (nt_kind(c->nt, id) == NK_SuperNode) {
+      int n, splat = 0; const int *av = nt_call_args(c->nt, id, &n);
+      for (int i = 0; i < n; i++) if (nt_kind(c->nt, av[i]) == NK_SplatNode) splat = 1;
+      if (splat) {
+        ct = ++g_tmp;
+        buf_printf(b, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", ct, ct);
+        for (int i = 0; i < n; i++) {
+          int op = nt_kind(c->nt, av[i]) == NK_SplatNode ? nt_ref(c->nt, av[i], "expression") : -1;
+          buf_printf(b, "sp_PolyArray_%s(_t%d, ", op >= 0 ? "append_all" : "push", ct);
+          if (op >= 0) emit_splat_operand_array(c, op, b);
+          else emit_boxed(c, av[i], b);
+          buf_puts(b, "); ");
+        }
+      }
+      else if (n == 1) {
+        at = ++g_tmp;
+        buf_printf(b, "sp_RbVal _t%d = ", at); emit_boxed(c, av[0], b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", at);
+      }
+    }
+    else if (s->rest_idx >= 0 && s->pnames[s->rest_idx]) ct = zsuper_gather(c, s, 0, b);
+    else if (s->nparams >= 1 && s->pnames[0] && s->kwrest_idx != 0 && !callee_param_is_declared_kwarg(c, s, s->pnames[0])) {
+      /* (a bare super's one parameter, boxed by its type) */
+      LocalVar *lv = scope_local(s, s->pnames[0]);
+      Buf txt; memset(&txt, 0, sizeof txt); emit_scope_local_ref(c, s, s->pnames[0], &txt);
+      at = ++g_tmp;
+      buf_printf(b, "sp_RbVal _t%d = ", at);
+      emit_zsuper_boxed(c, lv, lv && lv->type != TY_UNKNOWN ? lv->type : TY_POLY, txt.p ? txt.p : "sp_box_nil()", b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", at);
+      free(txt.p);
+    }
+    emit_super_blockarg_effect(c, id, b);
+    int ts = ++g_tmp;
+    buf_printf(b, " extern const char *sp_json_object_text(sp_RbVal); const char *_t%d = sp_json_object_text(", ts);
+    if (is_builtin_reopen(c->classes[cid].name)) emit_boxed_text(c, infer_builtin_self(c, cid), g_self, b);
+    else emit_boxed_text(c, ty_object(cid), g_self, b);
+    buf_printf(b, "); SP_GC_ROOT_STR(_t%d); ", ts);
+    if (ct >= 0) {
+      char gv[48];
+      snprintf(gv, sizeof gv, "_t%d->len", ct);
+      emit_arity_check(b, gv, 0, 1, NULL);
+      at = ++g_tmp;
+      buf_printf(b, "; sp_RbVal _t%d = _t%d->len ? _t%d->data[0] : sp_box_nil(); ", at, ct, ct);
+    }
+    if (!at) buf_printf(b, "sp_json_val(sp_box_str_new(_t%d)); })", ts);
+    else {
+      /* (the ascii_only and script_safe of a JSON::State or of a subclass of it, read from its slots; anything else as generate's options for a String) */
+      int sc = obj_to_json_state_cls(c);
+      g_conv_emitted++;
+      /* (the State class and each class below it, by its own slots) */
+      for (int k = 0; sc >= 0 && k < c->nclasses; k++) {
+        int up = k;
+        while (up >= 0 && up != sc) up = c->classes[up].parent;
+        if (up != sc) continue;
+        ClassInfo *sci = &c->classes[k];
+        static const char *const bits[] = { "@ascii_only", "@script_safe" };
+        buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ? sp_json_generate_with(sp_box_str_new(_t%d), 0", at, at, k, ts);
+        for (int q = 0; q < 2; q++) {
+          int ix = comp_ivar_index(sci, bits[q]);
+          TyKind it = ix >= 0 ? sci->ivar_types[ix] : TY_UNKNOWN;
+          if (it == TY_BOOL) buf_printf(b, " | (((sp_%s *)_t%d.v.p)->iv_%s ? %d : 0)", sci->c_name, at, bits[q] + 1, q + 1);
+          else if (it == TY_POLY)
+            buf_printf(b, " | (sp_poly_truthy(((sp_%s *)_t%d.v.p)->iv_%s) ? %d : 0)", sci->c_name, at, bits[q] + 1, q + 1);
+        }
+        buf_puts(b, ", 0, 0, 0, 0) : ");
+      }
+      buf_printf(b, "sp_json_generate_options(sp_box_str_new(_t%d), _t%d, 6); })", ts, at);
+    }
     return;
   }
   /* the same super in a Struct or Data class's own to_h, to_a, values,

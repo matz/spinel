@@ -99,6 +99,8 @@ static const Lowering lowerings[LW__COUNT] = {
     desugar_socket_open_at, desugar_socket_open_left, "a blockless `TCPSocket.open` and the other socket classes'", desugar_socket_open_gate },
   [LW_SYSTEM_OPTIONS] = { "desugar_system_options", 0, { NK_CallNode },
     desugar_system_options_at, desugar_system_options_left, "`system(cmd, out: ..)`", desugar_system_options_gate },
+  [LW_BACKTRACE_LOCATIONS] = { "desugar_backtrace_locations", 0, { NK_CallNode },
+    desugar_backtrace_locations_at, desugar_backtrace_locations_left, "`e.backtrace_locations`", desugar_backtrace_locations_gate },
   [LW_IO_POPEN_BLOCK] = { "desugar_io_popen_block", 0, { NK_CallNode },
     desugar_io_popen_block_at, desugar_io_popen_block_left, "`IO.popen(cmd) { }` in read mode", desugar_io_popen_block_gate },
   [LW_USER_BACKTICK] = { "desugar_user_backtick", 0, { NK_XStringNode, NK_InterpolatedXStringNode },

@@ -1564,7 +1564,7 @@ pattern_matching_spec__083	HARNESS-SKEW
 pattern_matching_spec__084	FAIL
 pattern_matching_spec__085	HARNESS-SKEW
 pattern_matching_spec__086	HARNESS-SKEW
-pattern_matching_spec__087	REJECT
+pattern_matching_spec__087	PASS
 pattern_matching_spec__088	PASS
 pattern_matching_spec__089	PASS
 pattern_matching_spec__090	HARNESS-SKEW

@@ -1833,7 +1833,9 @@ void compute_reachable(Compiler *c, int typed) {
                ((is_format_alias(nm) || is_printf_name(nm) ||
                  (sp_streq(nm, "%") && format_recv_maybe_string(c, id, typed))) &&
                 SN_FIRST("to_f") >= 0)) has_kflt = 1;
-      else if (sp_streq(nm, "merge") || sp_streq(nm, "merge!") || sp_streq(nm, "update") || sp_streq(nm, "Hash")) has_hmerge = 1;
+      else if (sp_streq(nm, "merge") || sp_streq(nm, "merge!") || sp_streq(nm, "update") || sp_streq(nm, "Hash") ||
+               /* Hash#< <= > >= convert their argument with to_hash too */
+               sp_streq(nm, "<") || sp_streq(nm, "<=") || sp_streq(nm, ">") || sp_streq(nm, ">=")) has_hmerge = 1;
       else if (sp_streq(nm, "try_convert")) has_tryconv = 1;
     }
     /* a Numeric of the program's own converts through its #to_f wherever a
@@ -17696,6 +17698,63 @@ int desugar_system_options_at(Compiler *c, LowerCtx *lc, int id) {
   return 1;
 }
 
+/* e.backtrace_locations -> __sp_backtrace_locations(e): the Locations of
+   the frames e.backtrace answers, made when they are read
+   (packages/backtrace_locations, which the parser loads for the call).
+   Only when that method is there. A program's own instance method of the
+   name (an exception class's) keeps every call; its singleton method
+   (`def self.backtrace_locations`) keeps the calls on a constant, a class
+   or module, which no exception is. */
+static int g_btl_const_own;
+int desugar_backtrace_locations_gate(Compiler *c, LowerCtx *lc) {
+  const NodeTable *nt = c->nt;
+  const LowerRow *row = lower_row_of(LR_BT_LOCATIONS);
+  int helper = 0, inst = 0;
+  g_btl_const_own = 0;
+  const int *par = NULL;
+  int npar = 0;
+  for (int id = 0; id < lc->n0; id++) {
+    if (nt_kind(nt, id) != NK_DefNode) continue;
+    const char *dn = nt_str(nt, id, "name");
+    if (!dn) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 && sp_streq(dn, row->target)) helper = 1;
+    if (!sp_streq(dn, row->name)) continue;
+    if (recv >= 0) { g_btl_const_own = 1; continue; }
+    /* (a def in `class << self` is the singleton's too) */
+    if (!par) par = elab_node_parents(c, &npar);
+    int p = par && id < npar ? par[id] : -1;
+    while (p >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, p))) p = par[p];
+    if (p >= 0 && nt_kind(nt, p) == NK_SingletonClassNode) g_btl_const_own = 1;
+    else inst = 1;
+  }
+  return helper && !inst;
+}
+static int btl_keeps_call(const NodeTable *nt, int id) {
+  int recv = nt_ref(nt, id, "receiver");
+  NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
+  return g_btl_const_own && (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode);
+}
+int desugar_backtrace_locations_left(Compiler *c, LowerCtx *lc, int id) {
+  return lower_row_nt(c->nt, id, LR_BT_LOCATIONS) != NULL && !btl_keeps_call(c->nt, id);
+}
+int desugar_backtrace_locations_at(Compiler *c, LowerCtx *lc, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const LowerRow *r = lower_row_nt(nt, id, LR_BT_LOCATIONS);
+  if (!r) return 0;
+  if (btl_keeps_call(nt, id)) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  int an = nt_new_node(nt, "ArgumentsNode");
+  if (recv < 0 || an < 0) return 0;
+  nt_node_set_arr(nt, an, "arguments", &recv, 1);
+  nt_node_set_str(nt, id, "name", r->target);
+  nt_node_set_ref(nt, id, "receiver", -1);
+  nt_node_set_ref(nt, id, "arguments", an);
+  comp_grow_node_arrays(c);
+  c->nscope[an] = c->nscope[id];
+  return 1;
+}
+
 /* `cmd` / %x(cmd #{x}) -> `("cmd"), when the program defines a method
    named ` itself: CRuby runs a backtick literal as a receiverless call of
    that name, so a user's `def `(cmd)` answers it wherever self reaches the
@@ -22547,10 +22606,10 @@ static int oa_component_narrows(Compiler *c, const OAS *s) {
       ((s->row_iter & 24) || (s->row_iter && s->cls >= 0 && an_class_includes_enumerable(c, s->cls))))
     return 0;
   /* a nested scalar array: the codegen supports index/push/[]=/length/
-     first/last but not the boxed sort/min/max comparators yet, so a
+     first/last/clear but not the boxed sort/min/max comparators yet, so a
      component that used those (needs_cmp) stays on the poly path for now,
-     and so does one that used pop, shift, delete_at, clear, a search or a
-     filter (removes).
+     and so does one that used pop, shift, delete_at, a search or a filter
+     (removes).
      A boxed element stored as a row stays there too: an object element
      is unboxed with a class check, but a row is taken as a bare pointer,
      and a boxed poly array read back through the table as an
@@ -22975,15 +23034,39 @@ static void oa_recv_use(Compiler *c, OAS *sl, int S, int id, int recv, const int
          an element no slot sees */
       if (!(id < nc && value_ok[id])) sl[S].alive = 0;
     }
+    /* clear hands out no element, so it has an emitter for any slot,
+       a table of rows too (sp_PtrArray_clear). It answers the array, so
+       like an append it must land in a modeled consumer. */
+    else if (name && sp_streq(name, "clear") && argc == 0) {
+      if (!(id < nc && value_ok[id])) sl[S].alive = 0;
+      /* value_ok passes every statement of a sequence, its last one too,
+         whose value is the sequence's own: `u = (1; t.clear)`, `begin
+         t.clear end`, `[1].map { t.clear }` hand the table on to a value
+         the pass does not follow. There clear stays a removal (as before),
+         which a table of rows refuses. A method body's tail is the method's
+         value, modeled by its return slot when value_ok holds (step 1). */
+      else {
+        int st = par[id];
+        /* `y = t.clear` (value_ok's alias edge) keeps the narrowing only as a
+           statement of its own: `x = y = t.clear`, a def ending in it, or
+           `acc << (y = t.clear)` hand the table on past y. */
+        if (st >= 0 && nt_kind(nt, st) == NK_LocalVariableWriteNode) {
+          int ws = par[st];
+          if (!(ws >= 0 && nt_kind(nt, ws) == NK_StatementsNode && an_node_dropped(c, st)))
+            sl[S].removes = 1;
+        }
+        else if (st >= 0 && nt_kind(nt, st) == NK_StatementsNode &&
+                 !(par[st] >= 0 && nt_kind(nt, par[st]) == NK_DefNode) && !an_node_dropped(c, id))
+          sl[S].removes = 1;
+      }
+    }
     /* the removals, sample and the searches have emitters for an object
-       array only (the removes bit, checked at component resolution). clear
-       answers the array, so like an append it must land in a modeled
-       consumer, and the emitter reads delete_at's index as a C integer. */
+       array only (the removes bit, checked at component resolution), and
+       the emitter reads delete_at's index as a C integer. */
     else if (name && (sp_streq(name, "pop") || sp_streq(name, "shift") ||
-                      sp_streq(name, "clear") || sp_streq(name, "delete_at") ||
+                      sp_streq(name, "delete_at") ||
                       sp_streq(name, "sample") || oa_search_name(name))) {
       sl[S].removes = 1;
-      if (sp_streq(name, "clear") && !(id < nc && value_ok[id])) sl[S].alive = 0;
       /* (a boxed index too, which the emitter takes as an Integer the way
          every index is taken: --int-overflow=promote boxes the Integer
          locals after the fixpoint and runs the pass again, and a slot
@@ -38082,7 +38165,11 @@ static int kwb_optional_split(Compiler *c, int call, const char *const *row, con
       NodeKind xk = x >= 0 ? nt_kind(nt, x) : NK_NONE;
       int spl = i >= 0 && xk == NK_SplatNode;
       if (spl) { x = nt_ref(nt, x, "expression"); xk = x >= 0 ? nt_kind(nt, x) : NK_NONE; }
-      if ((i < 0 && sn) || (xk != NK_LocalVariableReadNode && xk != NK_InstanceVariableReadNode)) continue;
+      /* a positional's constant, global or class variable too; the receiver's
+         constant stays, since it names the class the arms call */
+      int var = xk == NK_LocalVariableReadNode || xk == NK_InstanceVariableReadNode ||
+                (i >= 0 && (xk == NK_ConstantReadNode || xk == NK_GlobalVariableReadNode || xk == NK_ClassVariableReadNode));
+      if ((i < 0 && sn) || !var) continue;
       char an_[40];
       snprintf(an_, sizeof an_, "__kwoa%d_%d", nt->count, i + 1);
       int v = nt_clone_subtree(nt, spl ? args[i] : x);
@@ -38178,7 +38265,7 @@ static int kwt_time_shadowed(Compiler *c, const int *par, int npar) {
   return 0;
 }
 /* Are call `id`'s arguments a lone `**h` after positionals that are each a
-   leaf or a splat of a local, which every arm of the split reads again?
+   leaf, a global or class variable, or a splat of a local, which every arm of the split reads again?
    (kwb_optional_split holds the variable reads ahead of the `**` operand
    and its conversion.) */
 static int kwt_leaf_args(NodeTable *nt, int id) {
@@ -38189,7 +38276,10 @@ static int kwt_leaf_args(NodeTable *nt, int id) {
   if (en != 1 || nt_kind(nt, el[0]) != NK_AssocSplatNode || nt_ref(nt, el[0], "value") < 0) return 0;
   for (int i = 0; i + 1 < n; i++) {
     int x = nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : av[i];
-    if (x < 0 || !splat_leaf_node(nt, x) || (x != av[i] && nt_kind(nt, x) != NK_LocalVariableReadNode)) return 0;
+    NodeKind xk = x >= 0 ? nt_kind(nt, x) : NK_NONE;
+    /* (a global or a class variable too: a read that an arm can copy) */
+    int leaf = x >= 0 && (splat_leaf_node(nt, x) || xk == NK_GlobalVariableReadNode || xk == NK_ClassVariableReadNode);
+    if (!leaf || (x != av[i] && xk != NK_LocalVariableReadNode)) return 0;
   }
   return 1;
 }
@@ -38260,9 +38350,10 @@ static int kwt_arm_row(Compiler *c, int id, const char *cnm) {
     const Scope *s = &c->scopes[si];
     if (s->is_cmethod && s->class_id == core && s->name && sp_streq(s->name, cnm)) return -1;
   }
-  /* (and, as the lowering asks, no class or module of the program's makes
-     a bare `Time` something else somewhere) */
-  return kwt_time_shadowed(c, comp_parent_map(c), nt->count) ? -1 : row;
+  /* (a class or module of the program's that a bare `Time` names here has
+     its own key name, so the receiver test above has refused it: one that
+     shadows `Time` somewhere else leaves this call the core class's) */
+  return row;
 }
 /* A `**h` call on the core Time class that a pass writes after the
    lowering ran (the fold of `Time.public_send(:new, *fields, **h)`, or of a
@@ -39726,9 +39817,27 @@ static void split_kwsplat_calls(Compiler *c, int from) {
       nt_node_set_ref(nt, call, "receiver", rhold);
     }
     int hargs[24];
+    /* (the last positional operand that runs code: with two splats or
+       more, a splat of the rest parameter ahead of it is expanded where it
+       stands, `[*a]`, as CRuby expands it before that operand runs, which
+       may change the Array: `m(*a, a.pop, *a, **)` passes the elements a
+       held before the pop) */
+    int last_run = -1, nspl = 0;
+    for (int i = 0; i < n - 1; i++)
+      if (nt_kind(nt, args[i]) == NK_SplatNode) nspl++;
+      else if (!splat_leaf_node(nt, args[i])) last_run = i;
+    if (nspl < 2) last_run = -1;   /* (CRuby 4.0 reads a call's one splat beside keywords after the positionals that follow it) */
     for (int i = 0; i < n - 1; i++) {
       NodeKind ak = nt_kind(nt, args[i]);
       /* (the rest parameter, which no code reassigns: LW_REST_PARAM_WRITES) */
+      if (ak == NK_SplatNode && i < last_run) {
+        int ary = nt_new_node(nt, "ArrayNode");
+        nt_node_set_arr(nt, ary, "elements", &args[i], 1);
+        int sp = nt_new_node(nt, "SplatNode");
+        nt_node_set_ref(nt, sp, "expression", sd_hold(c, nt, NULL, id, "kws", i, ary, pre, &npre));
+        hargs[i] = sp;
+        continue;
+      }
       if (ak == NK_SplatNode) { hargs[i] = args[i]; continue; }
       int held = !splat_leaf_node(nt, args[i]) || nt_is_lvar_or_ivar_read_kind(ak);
       hargs[i] = held ? sd_hold(c, nt, NULL, id, "kwa", i, args[i], pre, &npre) : args[i];
@@ -45052,6 +45161,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_MARSHAL_RESTORE);            /* Marshal.restore -> Marshal.load */
   lower_run(c, &lc, LW_SOCKET_OPEN);                /* TCPSocket.open(h, p) -> TCPSocket.new(h, p) */
   lower_run(c, &lc, LW_SYSTEM_OPTIONS);             /* system(..., out:) -> spawn + wait */
+  lower_run(c, &lc, LW_BACKTRACE_LOCATIONS);        /* e.backtrace_locations -> __sp_backtrace_locations(e) */
   lower_run(c, &lc, LW_IO_POPEN_BLOCK);             /* IO.popen(cmd) { } -> pipe + spawn + wait */
   lower_run(c, &lc, LW_USER_BACKTICK);              /* `cmd` -> `("cmd") beside a def of ` */
   lower_run(c, &lc, LW_LITERAL_UNDEF_METHOD);       /* undef_method :a in a body -> undef a */
@@ -47055,6 +47165,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_env_enum", desugar_env_enum(c));                 /* ENV.keys/... -> __env_to_h.keys/... */
     ch |= AN_PASS("desugar_obj_range_via_a", desugar_obj_range_via_a(c));   /* (d1..d2).each { } -> (d1..d2).to_a.each { } */
     ch |= AN_PASS("desugar_io_console_modes", desugar_io_console_modes(c));         /* io.raw { } / io.noecho { } -> mode, begin, ensure restore */
+    ch |= AN_PASS("desugar_file_open_ensure", desugar_file_open_ensure(c));   /* File.open { } closes on every exit */
     ch |= AN_PASS("desugar_dir_surface", desugar_dir_surface(c));              /* Dir.foreach{} -> entries.each{}, chdir{} splice, ... */           /* C.class_eval { v } -> (->(){v}).call */
     ch |= AN_PASS("desugar_enumerable_chain", desugar_enumerable_chain(c));               /* x.chain(y) / enum+enum -> __enum_chain(x.to_a + y.to_a) */
     ch |= AN_PASS("desugar_implicit_send", desugar_implicit_send(c));            /* send(:m, a) -> m(a) on self */

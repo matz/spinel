@@ -313,7 +313,9 @@ struct LoadRecord {
   /* lr_const_seen's and lr_const_final's facts of every written name (lr_final_index), and what they are of */
   struct LrFinal { const char *name; int writes, headers, next; unsigned char unseen, removed; } *fin; int nfin, cfin, *fin_head;
   struct { int builds, nst; long entries; const int *at; unsigned ver; unsigned long edits; } fin_of;
-  unsigned char fin_calls;   /* ...1 when a remove_const or a send names no name the record reads: no name is final */
+  unsigned char fin_calls;   /* ...1 when a remove_const names no name the record reads: no name is final */
+  unsigned char fin_dyn;     /* ...1 when a send names no name the record reads (left out of fin_calls: elab_dsend_guards_consts) */
+  signed char fin_guard;     /* ...elab_dsend_guards_consts' answer for this index, -1 not asked */
   int runs_of, runs_ncls, nrun, *rend;  /* lr_run_points: the build/classes/hgen its bits are of, how many statements run code, each region's end */
   unsigned long runs_hgen;
   int *rinst;                /* ...from which statement on an object of each class may exist (lr_rta) */
@@ -1017,6 +1019,7 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site) {
   }
   ElabPos at = { .e = -1, .file = f, .top = -1, .frame = -1, .rep = -1, .list = -1, .kind = EP_NEW }, rp = at;
   at.list = st;   /* the top-level statements are the elements of the root's list */
+  int cut = f < w->r->nsite_load && w->r->site_cut[f];
   if (site) {
     unsigned char smay = site->may || site->skip || site->unsure;
     at.may = rp.may = at.fmay = rp.fmay = smay;
@@ -1048,13 +1051,17 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site) {
       if (w->reg) { walk_scope_stmt(c, v, k, sc, at); if (!seen && st >= 0) elab_fire_after(c, st, k); }
       if (seen) continue;
       if (!w->reg) elab_walk(w, v, at);
+      /* (a file a rescue around its require may end at a raise: past its
+         first statement, the others may not run, and the first may stop
+         partway, as in a rescued begin's body) */
+      if (cut) at.may = at.partial = 1;
     }
     int s = w->r->at[v];
     if (s >= 0 && w->r->st[s].top == s) w->r->st[s].rank = w->region == 0 ? (w->share ? w->rank : w->rank++) : -1;
     int t = prog_ordered_load(c, v);
     if (t >= 0 && !w->entered[t]) {
-      if (site && t < w->r->nsite_load) {   /* (a file entered at a require: its loads are entered the same way) */
-        w->r->site_load[t] = v;
+      if (t < w->r->nsite_load) {
+        if (site) w->r->site_load[t] = v;   /* (a file entered at a require: its loads are entered the same way) */
         w->r->site_cut[t] = lr_load_rescued(nt, v, -1, 0);
       }
       elab_file(w, t, site);
@@ -3385,6 +3392,152 @@ static void lr_const_write(Compiler *c, int node, int e, int fc, int fs, int may
 
 static void lr_form_runs(ElabRec *x, int node, int cls, int sg, int may);
 
+/* The names the nodes of a class_eval text define, read as lr_names_take reads
+   the program's: every def, alias, attr_* and define_method of the text (a
+   writer's with its `=`), each passed to add. A form that names a method the
+   text does not spell out (a computed name, a send or an eval of one, a
+   define_method with no name given) makes the text unreadable: 0, with the
+   names gathered so far not to be used. A call of another name passes on
+   a loader name it is given (lr_text_forward_arg). */
+/* The names whose method the load model runs for a load (require,
+   require_relative, load, autoload): a text that defines, removes, undefines
+   or changes the visibility of one is a definer the record does not model. */
+static int lr_loader_name(const char *nm) {
+  return nm && (sp_streq(nm, "require") || sp_streq(nm, "require_relative") || sp_streq(nm, "load") || is_autoload_name(nm));
+}
+/* An argument of an undef_method, remove_method or visibility form of a
+   text: the name it spells, passed on where it is one of the four, or `autoload`
+   in its place where it is an Array of names, a splat or an expression it
+   cannot read (it may be any of them). */
+static void lr_text_loader_arg(const NodeTable *t, int a, void (*add)(void *ud, const char *name), void *ud) {
+  if (nt_kind(t, a) == NK_ArrayNode) {
+    int ne = 0;
+    const int *ev = nt_arr(t, a, "elements", &ne);
+    for (int j = 0; j < ne; j++) lr_text_loader_arg(t, ev[j], add, ud);
+    return;
+  }
+  const char *n = vis_arg_name(t, a);
+  if (!n) add(ud, "autoload");
+  else if (lr_loader_name(n)) add(ud, n);
+}
+/* The calls that make a method which forwards to another (Forwardable's and
+   ActiveSupport's): the record does not model the method they make. */
+static int lr_forwarder_name(const char *nm) {
+  return sp_streq(nm, "delegate") || sp_streq(nm, "instance_delegate") || sp_streq(nm, "single_delegate") ||
+         sp_streq(nm, "def_delegator") || sp_streq(nm, "def_delegators") ||
+         sp_streq(nm, "def_instance_delegator") || sp_streq(nm, "def_instance_delegators") ||
+         sp_streq(nm, "def_single_delegator") || sp_streq(nm, "def_single_delegators");
+}
+/* An argument of a call of a text that is none of the definition forms
+   elab_text_names reads. The call may make a method named by the argument (a
+   forwarder does), so one of the four names it spells is passed on, in an
+   Array or a Hash as well. Where the call is a forwarder (fw), an argument
+   that may be a name the text does not spell out counts as `autoload`, as in
+   lr_text_loader_arg. */
+static void lr_text_forward_arg(const NodeTable *t, int a, int fw, void (*add)(void *ud, const char *name), void *ud) {
+  NodeKind k = nt_kind(t, a);
+  if (k == NK_ArrayNode || k == NK_HashNode || k == NK_KeywordHashNode) {
+    int ne = 0;
+    const int *ev = nt_arr(t, a, "elements", &ne);
+    for (int j = 0; j < ne; j++) lr_text_forward_arg(t, ev[j], fw, add, ud);
+    return;
+  }
+  if (k == NK_AssocNode) {
+    int key = nt_ref(t, a, "key"), val = nt_ref(t, a, "value");
+    if (key >= 0) lr_text_forward_arg(t, key, fw, add, ud);
+    if (val >= 0) lr_text_forward_arg(t, val, fw, add, ud);
+    return;
+  }
+  const char *n = vis_arg_name(t, a);
+  if (n) { if (lr_loader_name(n)) add(ud, n); return; }
+  if (!fw || k == NK_TrueNode || k == NK_FalseNode || k == NK_NilNode || k == NK_IntegerNode || k == NK_FloatNode) return;
+  add(ud, "autoload");
+}
+static int lr_send_names_nothing(const NodeTable *nt, int n, const int *av, int ac, int used);
+int elab_text_names(const NodeTable *t, void (*add)(void *ud, const char *name), void *ud) {
+  for (int n = 0; n < t->count; n++) {
+    NodeKind k = nt_kind(t, n);
+    if (k == NK_DefNode) {
+      const char *nm = nt_str(t, n, "name");
+      if (!nm) return 0;
+      add(ud, nm);
+      continue;
+    }
+    if (k == NK_AliasMethodNode) {
+      int nn = nt_ref(t, n, "new_name");
+      const char *nm = nn >= 0 ? vis_arg_name(t, nn) : NULL;
+      if (!nm) return 0;
+      add(ud, nm);
+      continue;
+    }
+    if (k == NK_UndefNode) {
+      int nu = 0;
+      const int *uv = nt_arr(t, n, "names", &nu);
+      for (int i = 0; i < nu; i++) {
+        const char *u = vis_arg_name(t, uv[i]);
+        if (!u) add(ud, "autoload");   /* (a name the text does not spell out, as in lr_text_loader_arg) */
+        else if (lr_loader_name(u)) add(ud, u);
+      }
+      continue;
+    }
+    if (k != NK_CallNode) continue;
+    const char *nm = nt_str(t, n, "name");
+    int an = nt_ref(t, n, "arguments"), ac = 0;
+    const int *av = an >= 0 ? nt_arr(t, an, "arguments", &ac) : NULL;
+    if (!nm) continue;
+    /* (a define_method or alias_method with no name given names a method
+       the text does not spell out; an attr form with none declares nothing) */
+    if (!ac && (is_define_method_name(nm) || is_define_singleton_method_name(nm) || is_alias_method_name(nm))) return 0;
+    if (!ac) continue;
+    if (is_send_family(nm) || (is_code_eval_name(nm) && nt_ref(t, n, "block") < 0)) {
+      int sent_args = 0;
+      const char *fn = call_sent_name(t, n, &sent_args);
+      if (is_code_eval_name(nm) || (fn && is_method_naming_call(fn))) return 0;
+      if (fn && (is_undef_method_name(fn) || is_remove_method_name(fn) || visibility_of_name(fn) || class_method_vis_of_name(fn)))
+        for (int i = sent_args; i < ac; i++) lr_text_loader_arg(t, av[i], add, ud);
+      else if (fn) {
+        /* a send of another name, a forwarder's among them: its arguments
+           are that call's (lr_text_forward_arg) */
+        int fw = lr_forwarder_name(fn);
+        for (int i = sent_args; i < ac; i++) lr_text_forward_arg(t, av[i], fw, add, ud);
+      }
+      if (!fn && !lr_send_names_nothing(t, n, av, ac, sent_args)) return 0;
+    }
+    else if (is_attr_decl_reader(nm) || is_attr_decl_writer(nm)) {
+      for (int i = 0; i < ac; i++) {
+        const char *a = vis_arg_name(t, av[i]);
+        if (!a) return 0;
+        if (is_attr_decl_reader(nm)) add(ud, a);
+        if (is_attr_decl_writer(nm)) {
+          size_t len = strlen(a) + 2;
+          char *w = sp_xmalloc(len);
+          snprintf(w, len, "%s=", a);
+          add(ud, w);
+          free(w);
+        }
+      }
+    }
+    else if (is_define_method_name(nm) || is_define_singleton_method_name(nm) || is_alias_method_name(nm)) {
+      const char *dn = vis_arg_name(t, av[0]);
+      if (!dn) return 0;
+      add(ud, dn);
+    }
+    else if (is_undef_method_name(nm) || is_remove_method_name(nm) || visibility_of_name(nm) || class_method_vis_of_name(nm)) {
+      /* (a name this form takes that the text does not spell out, a splat
+         or a conditional, may be one of the four: it counts as `autoload`,
+         which sets the flags as the name does) */
+      for (int i = 0; i < ac; i++) lr_text_loader_arg(t, av[i], add, ud);
+    }
+    else {
+      /* a call of another name may make a method by one of its arguments
+         (lr_text_forward_arg) */
+      int fw = lr_forwarder_name(nm);
+      for (int i = 0; i < ac; i++) lr_text_forward_arg(t, av[i], fw, add, ud);
+    }
+  }
+  return 1;
+}
+
 static int lr_name_cmp(const void *a, const void *b) {
   return strcmp(*(const char *const *)a, *(const char *const *)b);
 }
@@ -3452,6 +3605,30 @@ static const char *lr_alias_old(const NodeTable *nt, int n) {
   int ac; const int *av = nt_call_args(nt, n, &ac);
   return ac == 2 && nt_ref(nt, n, "block") < 0 ? vis_arg_name(nt, av[1]) : NULL;
 }
+/* Does call n, a class_eval of a String, stand in a statement whose texts the
+   first step read (declare_class_eval_texts) and found every name of? Then
+   the names join the record's, as the defs of the text would have been had it
+   been written out, and the call names nothing the record cannot read.
+   The walk grafts the text, or refuses it. */
+/* A text that defines a method the load model runs for a load (require,
+   require_relative, load, autoload) is a definer the record does not model
+   (the load model does not read the program's own require): the autoload
+   check keeps its refusal, as for a name it cannot read. */
+static void lr_text_name_add(void *ud, const char *name) {
+  LoadRecord *r = ud;
+  lr_name(r, name, "");
+  if (lr_loader_name(name))
+    r->names_any = r->names_def_any = 1;
+}
+static int lr_text_names(Compiler *c, int n) {
+  int np; const int *up = elab_node_parents(c, &np);
+  for (int s = n; s >= 0 && s < np; s = up[s]) {
+    int found = sce_text_stmt_names(s, lr_text_name_add, c->lrec);
+      if (found) return found > 0;
+  }
+  return 0;
+}
+
 /* The names the program defines methods by, wherever it does (a statement
    of the load phase, a class the record does not know, a method body or a
    block run later): a def's, an alias's, an attr form's, a define_method's
@@ -3491,9 +3668,15 @@ static void lr_names_take(Compiler *c) {
     if (is_send_family(nm) || (is_code_eval_name(nm) && nt_ref(nt, n, "block") < 0)) {
       int sent_args = 0;
       const char *fn = call_sent_name(nt, n, &sent_args);
-      if (is_code_eval_name(nm) || (fn && is_method_naming_call(fn))) r->names_any = r->names_def_any = 1;
+      /* a class_eval of a text the first step read: its names are in the
+         record now, and the walk grafts the text (or refuses it), so the
+         call names nothing the record cannot read */
+      int text_read = (sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval")) && lr_text_names(c, n);
+      if (text_read) {
+      }
+      else if (is_code_eval_name(nm) || (fn && is_method_naming_call(fn))) r->names_any = r->names_def_any = 1;
       else if (!fn && !lr_send_names_nothing(nt, n, av, ac, sent_args)) r->names_any = r->names_send_any = 1;
-      if (c->nautoloads && fn) {
+      if (c->nautoloads && fn && !text_read) {
         if (is_code_eval_name(fn)) lr_auto_form(c, n, NULL);
         else if (visibility_of_name(fn) || class_method_vis_of_name(fn))
           for (int i = sent_args; i < ac; i++) lr_auto_form(c, n, vis_arg_name(nt, av[i]));
@@ -3543,6 +3726,7 @@ static void lr_names_take(Compiler *c) {
   if (r->ndefs > 1) qsort(r->defs, (size_t)r->ndefs, sizeof *r->defs, lr_name_cmp);   /* the name leads an LrSite */
   if (r->naccs > 1) qsort(r->accs, (size_t)r->naccs, sizeof *r->accs, lr_name_cmp);
   if (r->nals > 1) qsort(r->als, (size_t)r->nals, sizeof *r->als, lr_name_cmp);
+  sce_text_names_drop();   /* (the record has them now) */
 }
 
 /* The entries of `name` in v, n of size sz sorted by the name that leads
@@ -9900,6 +10084,9 @@ static int lr_version_may_lack(Compiler *c, const LrHist *h, const LrDef *v) {
   const LrStmt *st = lr_stmt_of(r, v->node);
   if (!st || st->region != 0) return 0;
   if (v->may == LR_MAY_IN || st->fmay || st->fpartial) return 1;
+  /* (one a raise ahead of it in its own list may skip, in a class body a rescued begin opens: elab_child does not
+     count it from the frame) */
+  if (nt_int(c->nt, st->node, "rescue_sure", 0) == PROG_RS_MAY + 1) return 1;
   if (!h || h->a < 0) return 1;
   if (h->a >= c->nclasses || c->classes[h->a].core_slot >= 0 || c->classes[h->a].is_builtin_const) return 1;
   const LrClass *kc = lr_class(r, h->a);
@@ -19133,6 +19320,24 @@ int elab_const_written_only_by(Compiler *c, const char *name, const LrDef *d) {
   return !lr_call_writes_const_in_tree(r, nt, NULL, name, 0) && !elab_consts_by_value(c, 1);
 }
 
+static void lr_final_index(Compiler *c);
+static int lr_consts_by_value(Compiler *c, int unheld, int arms);
+/* See analyze.h. */
+int elab_dsend_guards_consts(Compiler *c) {
+  if (!c->lrec) return 0;
+  LoadRecord *r = c->lrec;
+  lr_final_index(c);
+  if (r->fin_guard >= 0) return r->fin_guard;
+  /* (a constant may be final: no remove_const of a computed name, nothing
+     the source has that writes one by a computed name, and one not removed
+     by its own) */
+  int any = 0;
+  if (r->fin_dyn && !r->fin_calls && !lr_consts_by_value(c, 0, 0))
+    for (int i = 0; i < r->nfin && !any; i++) any = !r->fin[i].removed;
+  r->fin_guard = (signed char)any;
+  return any;
+}
+
 /* See analyze.h. */
 int elab_source_values_const(Compiler *c, const char *name) {
   LoadRecord *r = lr_get(c);
@@ -19149,10 +19354,16 @@ int elab_source_values_const(Compiler *c, const char *name) {
    or in a const_missing it defines. Read from the tree as it stands (the
    caller keeps the answer). */
 int elab_consts_by_value(Compiler *c, int unheld) {
+  return lr_consts_by_value(c, unheld, 1);
+}
+/* ...with `arms` 0, a computed send's arms (dyn_arm) left out: the calls
+   desugar_dynamic_send makes, after the record may have been asked */
+static int lr_consts_by_value(Compiler *c, int unheld, int arms) {
   const NodeTable *nt = c->nt;
   int hit = 0, n = 0;
   const int *v = nt_nodes_of_kind(nt, NK_CallNode, &n);
   for (int i = 0; !hit && i < n; i++) {
+    if (!arms && nt_int(nt, v[i], "dyn_arm", 0)) continue;
     int u = 0, an = 0;
     const char *m = call_sent_name(nt, v[i], &u);
     const int *av = call_args(nt, v[i], &an);
@@ -19209,6 +19420,8 @@ static void lr_final_index(Compiler *c) {
   for (int b = 0; b < LR_BUCKETS; b++) r->fin_head[b] = -1;
   r->nfin = 0;
   r->fin_calls = 0;
+  r->fin_dyn = 0;
+  r->fin_guard = -1;
   /* a write the source has that a pass since renamed or dropped */
   for (int i = 0; i < r->nsrcw; i++) {
     struct LrFinal *f = lr_final(r, r->srcw[i].name, 1);
@@ -19240,13 +19453,18 @@ static void lr_final_index(Compiler *c) {
       if (e < 0 || r->st[e].region != 0) f->unseen = 1;
     }
   }
-  /* a remove_const, a literal const_set/autoload (not ordered by the record),
-     and a send of a name the record cannot read */
+  /* a remove_const, and a literal const_set/autoload (not ordered by the
+     record). A send of a name the record cannot read is left out: one of two
+     or more arguments, or a splat, may be a const_set or an autoload, and
+     elab_consts_by_value takes that for a write of any name (lr_const_seen);
+     the constant writers of fewer, remove_const and an eval of a String,
+     raise NotImplementedError where such a send reaches them
+     (elab_dsend_guards_consts) */
   NT_FOREACH_KIND(nt, NK_CallNode, n) {
     int ac = 0, a = 0;
     const int *av = call_args(nt, n, &ac);
     const char *m = call_sent_name(nt, n, &a);
-    if (!m) { r->fin_calls = 1; continue; }
+    if (!m) { r->fin_dyn = 1; continue; }
     if (is_const_set_name(m) || is_autoload_name(m)) {
       const char *k = lr_call_const_name(nt, n, 1);
       if (k) {

@@ -1,0 +1,9 @@
+spinel: a constant compiled as bound once is changed through a computed-name send of remove_const
+spinel: a constant compiled as bound once is changed through a computed-name send of module_eval
+spinel: a constant compiled as bound once is changed through a computed-name send of class_eval
+spinel: a constant compiled as bound once is changed through a computed-name send of instance_eval
+spinel: a constant compiled as bound once is changed through a computed-name send of eval
+"box class "
+"comments"
+[#<struct Lib::HasMany name="comments">]
+1

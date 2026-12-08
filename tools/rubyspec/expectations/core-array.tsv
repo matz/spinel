@@ -61,9 +61,9 @@ bsearch_spec__010	PASS
 bsearch_spec__011	PASS
 bsearch_spec__012	PASS
 bsearch_spec__013	PASS
-bsearch_spec__014	REJECT
-bsearch_spec__015	REJECT
-bsearch_spec__016	REJECT
+bsearch_spec__014	PASS
+bsearch_spec__015	PASS
+bsearch_spec__016	PASS
 bsearch_spec__sh001	REJECT
 clear_spec__001	PASS
 clear_spec__002	PASS
@@ -667,12 +667,12 @@ length_spec__001	PASS
 map_spec__001	PASS
 map_spec__002	PASS
 map_spec__003	PASS
-map_spec__004	REJECT
+map_spec__004	PASS
 map_spec__005	PASS
 map_spec__006	PASS
 map_spec__007	PASS
 map_spec__008	PASS
-map_spec__009	REJECT
+map_spec__009	PASS
 map_spec__010	PASS
 map_spec__011	PASS
 map_spec__012	PASS

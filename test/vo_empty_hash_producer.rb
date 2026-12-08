@@ -15,9 +15,9 @@ if false
 end
 
 h2 = {}
-h2, _ = [{ "k" => 7 }, 1]
+h2, _ = [42, 1]
 $vo_eh_g2 = h2
-p $vo_eh_g2["k"]
+p $vo_eh_g2
 
 def maybe_empty(flag)
   if flag

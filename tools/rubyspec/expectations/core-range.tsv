@@ -350,7 +350,7 @@ include_spec__060	PASS
 include_spec__061	PASS
 include_spec__062	REJECT
 include_spec__063	FAIL
-include_spec__064	REJECT
+include_spec__064	PASS
 include_spec__sh001	PASS
 include_spec__sh002	PASS
 include_spec__sh003	PASS
@@ -544,7 +544,7 @@ step_spec__025	PASS
 step_spec__026	PASS
 step_spec__027	PASS
 step_spec__028	PASS
-step_spec__029	ERROR
+step_spec__029	PASS
 step_spec__030	PASS
 step_spec__031	HARNESS-SKEW
 step_spec__032	HARNESS-SKEW
@@ -565,7 +565,7 @@ step_spec__046	PASS
 step_spec__047	PASS
 step_spec__048	PASS
 step_spec__049	PASS
-step_spec__050	ERROR
+step_spec__050	PASS
 step_spec__051	PASS
 step_spec__052	PASS
 step_spec__053	PASS
@@ -578,7 +578,7 @@ step_spec__059	PASS
 step_spec__060	PASS
 step_spec__061	PASS
 step_spec__062	PASS
-step_spec__063	ERROR
+step_spec__063	PASS
 step_spec__064	PASS
 step_spec__065	PASS
 step_spec__066	HARNESS-SKEW
@@ -586,15 +586,15 @@ step_spec__067	PASS
 step_spec__068	PASS
 step_spec__069	PASS
 step_spec__070	PASS
-step_spec__071	ERROR
+step_spec__071	PASS
 step_spec__072	HARNESS-SKEW
 step_spec__073	PASS
 step_spec__074	PASS
 step_spec__075	PASS
-step_spec__076	ERROR
+step_spec__076	PASS
 step_spec__077	FAIL
 step_spec__078	FAIL
-step_spec__079	ERROR
+step_spec__079	PASS
 to_a_spec__001	PASS
 to_a_spec__002	PASS
 to_a_spec__003	PASS

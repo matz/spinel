@@ -3424,6 +3424,9 @@ static const BuiltinClassOp bop_class_rows[] = {
   { "IO", { TY_CLASS, "copy_stream", 0, 127, BF_ANY, TY_INT,        BOPE_NONE } },
   { "IO", { TY_CLASS, "sysopen",     1,   3, BF_ANY, TY_INT,        BOPE_IO_SYSOPEN } },
   { "IO", { TY_CLASS, "sysopen",     0, 127, BF_ANY, TY_INT,        BOPE_NONE } },
+  /* io/console's: the controlling terminal, or nil where there is none */
+  { "IO", { TY_CLASS, "console",     0,   0, BF_NONE, TY_IO,        BOPE_TEMPLATE, "sp_io_console()", 0, 0, BOPF_MAY_NIL, 0, "io/console" } },
+  { "IO", { TY_CLASS, "console",     0, 127, BF_ANY, TY_IO,         BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL, 0, "io/console" } },
   /* a Class.new or Module.new evaluated more than once, the desugar's
      lowering left with no argument and no block (cplan_class_new) */
   { "Class",  { TY_CLASS, "new", 0, 0, BF_NONE, TY_CLASS, BOPE_CLASS_NEW, NULL, 0, 0, BOPF_OWN_CLASS } },

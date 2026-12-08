@@ -352,6 +352,8 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   block, and the kind of frame. A landing (`FX_TRY_LANDED`) reads the
   records of the unwound frames before it cuts them, and puts the lines
   (`file:line:in 'A#m'`) on the exception, unless it has them already.
+  A frozen exception gets no lines, as in the code that spinel emits:
+  the runtime raises a frozen exception that has a backtrace as a copy.
   `Kernel#caller` reads the same records, and `Kernel#caller_locations`
   makes a `Thread::Backtrace::Location` of each (`src/location.c`, an
   instance of a native class, as a Binding is), which holds the path,
@@ -373,7 +375,8 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   `sp_Exception` and calls the `initialize` of the program, if any.
   `super(msg)` from it reaches the builtin `initialize`, which sets the
   message. An exception keeps its ivars in a hidden object, as a class
-  does.
+  does. A copy that the runtime makes takes them through the hook
+  `sp_exc_bivar_copy_fn` (`fx_exc_copy_hook`).
 - **Handlers.** `begin`/`rescue` pushes a handler of the runtime with
   `setjmp`, in the shape of the code that spinel emits. A rescue clause
   runs outside the handler, so a raise in it goes to the next handler out.

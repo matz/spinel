@@ -14260,8 +14260,26 @@ static void lr_rta(Compiler *c) {
        lr_plan_place) */
     if (p < 0 && (o = nt_clone_source(c->nt, i)) >= 0 && o < i) t.key[i] = t.key[o];
   }
+  /* In a frame, a node appended since the copy has its point at its first ask (lr_plan_place), and one nothing
+     asks of has none: an `X.allocate` a pass made the receiver of the call `X.new` was (rewrite_array_subclass_new),
+     whose object no walk would count. Such a node goes with the nearest node above it, by the tree's parents, that
+     the frame places: in that one's def, or at its statement. */
+  int *hang = r->plan_depth ? sp_xmalloc(sizeof(int) * (size_t)(n ? n : 1)) : NULL;
+  if (hang) {
+    const int *tp = comp_parent_map(c);
+    for (int i = 0; i < n; i++) {
+      hang[i] = -1;
+      if (r->at[i] != -2 || t.key[i] >= 0) continue;
+      int a = tp[i];
+      for (int d = 0; a >= 0 && a < n && r->at[a] == -2 && d < 4096; d++) a = tp[a];
+      if (a < 0 || a >= n || r->at[a] == -2) continue;
+      hang[i] = a;
+      t.key[i] = nt_kind(c->nt, a) == NK_DefNode ? a : t.key[a];
+    }
+  }
   for (int i = 0; i < n; i++)   /* grouped: a def's nodes; the others by their statement */
-    t.key[i] = t.key[i] >= 0 ? r->nst + t.key[i] : r->at[i] >= 0 ? r->at[i] : -1;
+    t.key[i] = t.key[i] >= 0 ? r->nst + t.key[i] : r->at[i] >= 0 ? r->at[i] : hang && hang[i] >= 0 && r->at[hang[i]] >= 0 ? r->at[hang[i]] : -1;
+  free(hang);
   memset(t.ustart, 0, sizeof(int) * (size_t)(nk + 2));
   for (int i = 0; i < n; i++) if (t.key[i] >= 0) t.ustart[t.key[i] + 2]++;
   for (int i = 1; i < nk + 2; i++) t.ustart[i] += t.ustart[i - 1];

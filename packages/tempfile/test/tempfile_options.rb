@@ -74,3 +74,16 @@ t.send(:_close)
 puts t.closed?
 puts File.file?(t.path)
 t.unlink
+
+# Tempfile#open reopens with the mode: flags and encoding: it was made with
+t = Tempfile.new("ap", mode: File::APPEND)
+t.write("A"); t.close
+t.open
+t.write("B"); t.close
+puts File.read(t.path)
+t.unlink
+t = Tempfile.new("enc", encoding: "ASCII-8BIT")
+t.close
+t.open
+puts t.external_encoding
+t.close!

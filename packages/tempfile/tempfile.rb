@@ -95,8 +95,16 @@ class Tempfile
     file = create_file(basename, tmpdir, max_try, binmode, mode, encoding)
     if anonymous
       # Gone from the directory before anyone sees it: only this
-      # descriptor reaches the data, and closing it is the cleanup.
-      File.unlink(file.path)
+      # descriptor reaches the data, and closing it is the cleanup. A
+      # name someone else removed first is an error for the caller, and
+      # the descriptor is closed then rather than left to the exit (there
+      # is no finalizer here to close it, as CRuby's would).
+      begin
+        File.unlink(file.path)
+      rescue SystemCallError
+        file.close
+        raise
+      end
       return file unless block
       begin
         return yield(file)
@@ -190,6 +198,11 @@ class Tempfile
   def initialize(basename = "", tmpdir = nil, max_try: nil, binmode: false, perm: 0600, mode: 0, encoding: nil)
     @tmpfile = Tempfile.create_file(basename, tmpdir, max_try, binmode, mode, encoding)
     @binmode = binmode
+    # what #open reopens with: the caller's flags and RDWR, without the
+    # CREAT|EXCL that only the first open needs (CRuby keeps @mode and
+    # @opts the same way)
+    @mode = mode | File::RDWR
+    @encoding = encoding
     @unlinked = false
     @@pending[@tmpfile.path] = Process.pid
   end
@@ -230,10 +243,12 @@ class Tempfile
 
   # Reopen the closed file for reading and writing, from the start, and
   # answer self. Its content is kept: CRuby drops the create and exclusive
-  # flags here, and keeps binmode.
+  # flags here, and keeps the rest of the mode: flags (an APPEND file
+  # still appends), encoding: and binmode.
   def open
     @tmpfile.close unless @tmpfile.closed?
-    @tmpfile = File.open(@tmpfile.path, "r+")
+    path = @tmpfile.path
+    @tmpfile = @encoding ? File.open(path, @mode, encoding: @encoding) : File.open(path, @mode)
     @tmpfile.binmode if @binmode
     self
   end

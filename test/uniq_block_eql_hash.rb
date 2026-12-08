@@ -122,3 +122,6 @@ p [box(mut_u).uniq { |x| mut_u[0] = 9; x }, mut_u]
 
 mut_b = [1, "b", 1]
 p [box(mut_b).uniq! { |x| mut_b[0] = 9; x }, mut_b]
+
+clr_boxed = [1, 2, 3]
+p [box(clr_boxed).uniq! { |x| clr_boxed.clear if x == 3; x }, clr_boxed]

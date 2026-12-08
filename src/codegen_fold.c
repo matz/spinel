@@ -1947,7 +1947,7 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
   if (bang) {
     int tm = ++g_tmp, tn = ++g_tmp;
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_int _t%d = _t%d->len;\n", tn, tarr);
+    buf_printf(g_pre, "sp_int _t%d = sp_poly_arr_len(_t%d);\n", tn, trecv);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "if (_t%d->len != _t%d) {\n", tres, tn);
     emit_indent(g_pre, g_indent + 1);

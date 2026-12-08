@@ -8,3 +8,22 @@
 [:n, :n]
 true
 [:y, :n]
+[:hit, 1, :miss, 2]
+[:miss, 1, :miss, 2]
+[:miss, 1, :hit, 2]
+[:hit, 1, :miss, 2]
+true
+[:n, :n]
+[:y, :n]
+true
+[:y, :y]
+[:y, :y]
+[:n, :n]
+[:n, :y]
+[:n, :y]
+true
+false
+[:n, :y, :y, :y]
+true
+false
+[:y, :y, :y]

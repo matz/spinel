@@ -19574,6 +19574,41 @@ static int user_dispatch_arg(Compiler *c, Scope *m, int pi, const char *v,
   return 1;
 }
 
+/* See codegen_internal.h. */
+int user_op_arm_takes(Compiler *c, int mi, TyKind pt, int may_nil) {
+  /* (the arm emit_user_op_dispatch writes for the method, or none) */
+  if (mi < 0) return 0;
+  Scope *m = &c->scopes[mi];
+  if (!m->reachable || scope_is_shadowed(c, mi) || m->is_transplanted_source) return 0;
+  mi = scope_unspliced_fn(c, mi);
+  if (mi < 0) return 0;
+  m = &c->scopes[mi];
+  if (m->nparams < 1) return 0;
+  int api = arm_arg_param(c, m);
+  /* no parameter takes the argument: the arm binds it as the call would
+     (a rest) or raises as the call does */
+  if (api < 0) return 1;
+  char g[96], a[160];
+  if (!user_dispatch_arg(c, m, api, "b", g, sizeof g, a, sizeof a)) return 0;
+  /* (a boxed subject: the guard reads what it holds, as before) */
+  if (!g[0] || pt == TY_POLY) return 1;
+  /* a subject that may be nil, where the guard takes no nil (an object or a
+     String parameter, whose direct call takes it as NULL) */
+  if (may_nil && !strstr(g, "SP_TAG_NIL")) return 0;
+  TyKind ppt = scope_param_repr(c, m, api).as_ty;
+  /* an object parameter's guard is its class's id alone: a subject of that
+     class with no built class below it */
+  if (ty_is_object(ppt)) {
+    if (pt != ppt) return 0;
+    int nd = 0;
+    const int *ds = comp_descendants(c, ty_object_class(ppt), &nd);
+    for (int i = 0; i < nd; i++)
+      if (c->classes[ds[i]].instantiated) return 0;
+    return 1;
+  }
+  return ppt == pt || (ty_is_string(ppt) && ty_is_string(pt));
+}
+
 /* Whether class k answers a user `[]=` the aset table below can call. */
 static int user_aset_scope(Compiler *c, int k, int *defcls) {
   MethodLookup ml_mi = { .def_class = defcls ? *defcls : -1 };

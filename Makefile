@@ -1563,6 +1563,11 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	grep -qE '^#define _SP_HCR[0-9]+\(\) .*lv_bins.*lv_counts.*lv_vals.*lv_sums' "$$tmp/lahc.c" || { echo "infer-test: FAIL (a loop that only indexes typed arrays still reads their headers at every access)"; ok=0; }; \
 	grep -E '^#define _SP_HCR' "$$tmp/lahc.c" | grep -q -w 'lv_cur' && { echo "infer-test: FAIL (an array local the loop reassigns was read through a cached header)"; ok=0; }; \
 	grep -E '^#define _SP_HCR' "$$tmp/lahc.c" | grep -q -w 'self->iv_v' && { echo "infer-test: FAIL (an ivar the loop writes was read through a cached header)"; ok=0; }; \
+	$(SPINEL) test/array_push_header_cache.rb -c --no-line-map -o "$$tmp/aphc.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (array_push_header_cache: -c)"; ok=0; }; \
+	awk '/^[a-z].* sp_score\(.*\{$$/,/^}/' "$$tmp/aphc.c" | grep -qE 'sp_IntArray_push\(lv_cf, lv_t\); _SP_HCRI[0-9]+\(lv_cf\);' || { echo "infer-test: FAIL (a push in a loop drops the cached headers of the arrays the loop reads)"; ok=0; }; \
+	awk '/^[a-z].* sp_bfs\(.*\{$$/,/^}/' "$$tmp/aphc.c" | grep -qE '_SP_HCRI[0-9]+\(lv_q\);' && awk '/^[a-z].* sp_bfs\(.*\{$$/,/^}/' "$$tmp/aphc.c" | grep -qE '_hcd[0-9]+_[0-9]+\[lv_i\]' || { echo "infer-test: FAIL (a queue loop that pushes onto the array it walks is not cached, or does not read its header again after the push)"; ok=0; }; \
+	awk '/^[a-z].* sp_paren_split\(.*\{$$/,/^}/' "$$tmp/aphc.c" | grep -qE '_SP_HCRI[0-9]+\(lv_evens\);' && awk '/^[a-z].* sp_paren_split\(.*\{$$/,/^}/' "$$tmp/aphc.c" | grep -qE '_SP_HCRI[0-9]+\(lv_odds\);' || { echo "infer-test: FAIL (a parenthesized push in a cached loop does not read its header again)"; ok=0; }; \
+	for f in value_if value_ternary two_values; do awk "/^[a-z].* sp_$$f\\(.*\\{\$$/,/^}/" "$$tmp/aphc.c" | grep -q '^#define _SP_HCR' && { echo "infer-test: FAIL (a push whose value is read, or of two values, was cached: $$f)"; ok=0; }; done; \
 	grep -qE '^#define _SP_HCR[0-9]+\(\) .*lv_qv.*lv_qk.*lv_qs' "$$tmp/lahc.c" || { echo "infer-test: FAIL (a class test on a scalar kept a loop from caching its arrays' headers)"; ok=0; }; \
 	$(SPINEL) test/range_step_header_cache.rb -c --no-line-map -o "$$tmp/rshc.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (range_step_header_cache: -c)"; ok=0; }; \
 	awk '/^[a-z].* sp_sieve\(.*\{$$/,/^}/' "$$tmp/rshc.c" | grep -qE '_hcd[0-9]+_[0-9]+\[_t[0-9]+\] = _t[0-9]+; else sp_IntArray_set\(lv_primes' || { echo "infer-test: FAIL (an Integer Range's step(k) { } still reads its array's header at every store, and the upto around it lost its cache)"; ok=0; }; \
@@ -1623,7 +1628,13 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	awk '/^[a-z].* sp_copy\(.*\{$$/,/^}/' "$$tmp/icp.c" | grep -q 'sp_chunk_run_end(' || { echo "infer-test: FAIL (an each_with_index whose block stores into an array polls at each pass)"; ok=0; }; \
 	awk '/^[a-z].* sp_copy\(.*\{$$/,/^}/' "$$tmp/icp.c" | grep -q 'SP_CHUNK_FITS(' && { echo "infer-test: FAIL (an each_with_index whose block stores into an array runs a plain loop with no poll, though the store may grow the length it walks)"; ok=0; }; \
 	awk '/^[a-z].* sp_until_zero\(.*\{$$/,/^}/' "$$tmp/icp.c" | grep -q 'sp_chunk_run_end(' || { echo "infer-test: FAIL (a block loop whose pass may raise polls at each pass, so a raise mid-run is not tested)"; ok=0; }; \
-	grep -q '/\*@CP' "$$tmp/icp.c" "$$tmp/lcr.c" "$$tmp/lcw.c" && { echo "infer-test: FAIL (a block loop's poll marks were left in the C)"; ok=0; }; \
+	$(SPINEL) test/range_each_chunked_polls.rb -c --no-line-map -o "$$tmp/rcp.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (range_each_chunked_polls: -c)"; ok=0; }; \
+	for f in rsum revens rfill runtil_zero; do awk "/^[a-z].* sp_$$f\\(.*\\{\$$/,/^}/" "$$tmp/rcp.c" | grep -q 'sp_chunk_run_end(' || { echo "infer-test: FAIL (an Integer Range's each in a block loop's region polls at each pass, not once per run: $$f)"; ok=0; }; done; \
+	awk '/^[a-z].* sp_rfill\(.*\{$$/,/^}/' "$$tmp/rcp.c" | grep -q 'SP_CHUNK_FITS(' || { echo "infer-test: FAIL (a Range's each whose block stores into an array has no plain loop, though no store moves the Range's end)"; ok=0; }; \
+	$(SPINEL) test/range_local_other_scope_param.rb -c --no-line-map -o "$$tmp/rlo.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (range_local_other_scope_param: -c)"; ok=0; }; \
+	awk '/^[a-z].* sp_walk_lit\(.*\{$$/,/^}/' "$$tmp/rlo.c" | grep -q 'sp_chunk_run_end(' || { echo "infer-test: FAIL (another method's parameter of the same name keeps a Range local from reading as its literal: its each polls at each pass)"; ok=0; }; \
+	awk '/^[a-z].* sp_take_lit\(.*\{$$/,/^}/' "$$tmp/rlo.c" | grep -q 'sp_range_first_n(' || { echo "infer-test: FAIL (another method's parameter of the same name keeps a Range local from reading as its literal: its take leaves the literal's prefix)"; ok=0; }; \
+	grep -q '/\*@CP' "$$tmp/icp.c" "$$tmp/lcr.c" "$$tmp/lcw.c" "$$tmp/rcp.c" && { echo "infer-test: FAIL (a block loop's poll marks were left in the C)"; ok=0; }; \
 	$(SPINEL) test/iter_chunked_polls.rb -c -o "$$tmp/icl.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (iter_chunked_polls: -c with the line map)"; ok=0; }; \
 	for f in isum wsum byte_total; do awk "/^[a-z].* sp_$$f\\(.*\\{\$$/,/^}/" "$$tmp/icl.c" | grep -q 'sp_chunk_run_end(' || { echo "infer-test: FAIL (with the line map's #line directives in its body, a block loop polls at each pass: $$f)"; ok=0; }; done; \
 	$(SPINEL) test/iter_chunked_polls.rb --int-overflow=promote -c --no-line-map -o "$$tmp/icpp.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (iter_chunked_polls: -c promote)"; ok=0; }; \
@@ -2153,7 +2164,7 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB)
 	grep -q 'sp_int_mul(lv_B[0-9]*_[A-Za-z0-9_]*_g, lv_B[0-9]*_[A-Za-z0-9_]*_h)' "$$tmp/ysr.c" && grep -q 'sp_box_int(lv_B[0-9]*_[A-Za-z0-9_]*_g)' "$$tmp/ysr.c" || { echo "infer-test: FAIL (yield(*pair) of a literal local no one changes binds a nil it cannot hold)"; ok=0; }; \
 	$(SPINEL) test/infer/array_nil_flag_plain_store.rb -c --no-line-map -o "$$tmp/anf.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (array_nil_flag_plain_store: -c)"; ok=0; }; \
 	! grep -qE 'sp_IntArray_set_nilable\(lv_a, |sp_IntArray_push_nilable\(lv_b, |sp_FloatArray_set_nilable\(lv_f, ' "$$tmp/anf.c" && grep -q '\] = _t[0-9]*; else sp_IntArray_set(lv_a, ' "$$tmp/anf.c" && grep -q 'sp_IntArray_push(lv_b, ' "$$tmp/anf.c" && grep -q 'sp_FloatArray_set(lv_f, ' "$$tmp/anf.c" || { echo "infer-test: FAIL (a loop storing numbers into a typed array took the nil-flag-setting store)"; ok=0; }; \
-	grep -q 'sp_IntArray_push_nilable(lv_c, sp_IntArray_oget(lv_a, ' "$$tmp/anf.c" && grep -q 'sp_IntArray_push_nilable(lv_q, sp_IntArray_pop_o(lv_b))' "$$tmp/anf.c" && grep -qE 'sp_IntArray_push\(_t[0-9]*, self->iv_v\)|sp_IntArray_push\(lv_out, self(->|\.)iv_v\)' "$$tmp/anf.c" || { echo "infer-test: FAIL (copying an element or an ivar into a typed array took the nil-flag-setting store)"; ok=0; }; \
+	grep -qE 'sp_IntArray_push_nilable\(lv_c, .*sp_IntArray_oget\(lv_a, ' "$$tmp/anf.c" && grep -q 'sp_IntArray_push_nilable(lv_q, sp_IntArray_pop_o(lv_b))' "$$tmp/anf.c" && grep -qE 'sp_IntArray_push\(_t[0-9]*, self->iv_v\)|sp_IntArray_push\(lv_out, self(->|\.)iv_v\)' "$$tmp/anf.c" || { echo "infer-test: FAIL (copying an element or an ivar into a typed array took the nil-flag-setting store)"; ok=0; }; \
 	grep -q 'sp_IntArray_sum(sp_IntArray_nil_sum_if_flagged(lv_a, 0), 0)' "$$tmp/anf.c" && grep -q 'sp_IntArray_max_o(sp_IntArray_nil_cmp_if_flagged(lv_b))' "$$tmp/anf.c" || { echo "infer-test: FAIL (a whole-array sum or max does not ask the nil flag)"; ok=0; }; \
 	grep -q 'sp_IntArray_sum(sp_IntArray_nil_sum_if_flagged(lv_m, 0), 0)' "$$tmp/anf.c" || { echo "infer-test: FAIL (the sum of an array that can hold nil does not ask its nil bitmap)"; ok=0; }; \
 	$(SPINEL) test/infer/nil_narrowing_reads.rb -c --no-line-map -o "$$tmp/nnr.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (nil_narrowing_reads: -c)"; ok=0; }; \
@@ -3298,6 +3309,13 @@ FFI_LIBRARY_CALLS_LIMIT ?= 2.3
 # between them. (Calls on the module itself, `Dyn.abs(-1)`, also walk the
 # table in ffi_sclass_defines, as both did, so their ratio tells neither.)
 FFI_DYNAMIC_CALLS_LIMIT ?= 1.6
+# N live methods each appending to a String local with `<<`
+# (test/scale/string_shl_storage.sh), compiled to C at N=200 and N=400:
+# the storage phase's work. Checking each `<<` site walked the whole table
+# for the local's writes and earlier `<<` sites: 3.71x at 2x the methods;
+# 2.00x with an_calls_named_first("<<"), comp_lvw_first_sc, and a seen set.
+# The limit sits between them.
+STRING_SHL_STORAGE_LIMIT ?= 2.5
 # A chain of forty bangs over a String a method answers, compiled to C with
 # under a CPU-time limit, as the hash-literal fan-out is:
 # strbuf_bang_self_local asked each link once per path that reaches it,
@@ -3496,6 +3514,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen boxed_class_enum_calls 80 be1.rb; gen boxed_class_enum_calls 160 be2.rb; \
 	bea=$$(sws desugar_builtin_enum_calls -c -o "$$tmp/be1.c" "$$tmp/be1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	beb=$$(sws desugar_builtin_enum_calls -c -o "$$tmp/be2.c" "$$tmp/be2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen string_shl_storage 200 shl2.rb; gen string_shl_storage 400 shl4.rb; \
+	shla=$$(sws an_storage -c -o "$$tmp/shl2.c" "$$tmp/shl2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	shlb=$$(sws an_storage -c -o "$$tmp/shl4.c" "$$tmp/shl4.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	ffi=; if [ -n "$(filter 32,$(SPINEL_INT_BITS))" ]; then \
 	  echo "scale-test: the FFI legs skipped (a 32-bit target: the ffi package lays out pointers and long as 64-bit)"; \
 	else \
@@ -3526,7 +3547,7 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	   [ -z "$$sea" ] || [ -z "$$seb" ] || [ -z "$$spa" ] || [ -z "$$spb" ] || \
 	   [ -z "$$ica" ] || [ -z "$$icb" ] || [ -z "$$ipa" ] || [ -z "$$ipb" ] || \
 	   [ -z "$$bca" ] || [ -z "$$bcb" ] || [ -z "$$bpa" ] || [ -z "$$bpb" ] || [ -z "$$cya" ] || [ -z "$$cyb" ] || \
-	   [ -z "$$bfa" ] || [ -z "$$bfb" ] || [ -z "$$baa" ] || [ -z "$$bab" ] || [ -z "$$bsa" ] || [ -z "$$bsb" ] || [ -z "$$bea" ] || [ -z "$$beb" ] || [ -z "$$nema" ] || [ -z "$$nemb" ] || [ -z "$$svca" ] || [ -z "$$svcb" ] || [ -z "$$mlaa" ] || [ -z "$$mlab" ] || [ -z "$$prda" ] || [ -z "$$prdb" ] || [ -z "$$neda" ] || [ -z "$$nedb" ] || [ -z "$$swda" ] || [ -z "$$swdb" ]; then \
+	   [ -z "$$bfa" ] || [ -z "$$bfb" ] || [ -z "$$baa" ] || [ -z "$$bab" ] || [ -z "$$bsa" ] || [ -z "$$bsb" ] || [ -z "$$bea" ] || [ -z "$$beb" ] || [ -z "$$shla" ] || [ -z "$$shlb" ] || [ -z "$$nema" ] || [ -z "$$nemb" ] || [ -z "$$svca" ] || [ -z "$$svcb" ] || [ -z "$$mlaa" ] || [ -z "$$mlab" ] || [ -z "$$prda" ] || [ -z "$$prdb" ] || [ -z "$$neda" ] || [ -z "$$nedb" ] || [ -z "$$swda" ] || [ -z "$$swdb" ]; then \
 	  echo "scale-test: FAIL (the counting compiler reported no work count)"; exit 1; fi; \
 	if [ -n "$$abs" ] && { [ -z "$$absa" ] || [ -z "$$absb" ]; }; then \
 	  echo "scale-test: FAIL (the counting compiler reported no work count)"; exit 1; fi; \
@@ -3663,6 +3684,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$bea" -v b="$$beb" -v lim="$(BOXED_CLASS_ENUM_CALLS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: boxed Enumerable call split work at 2x the classes and call sites is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (desugar_builtin_enum_calls asked whether a boxed receiver holds a Class value between its rewrites, each ask building the receiver walk's indexes again: see poly_recv_cmethod_answers)"; exit 1; }; \
+	awk -v a="$$shla" -v b="$$shlb" -v lim="$(STRING_SHL_STORAGE_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
+	  printf "scale-test: frozen-string << check work at 2x the methods is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (an_phase_storage scanned the whole table per << call: see warn_frozen_string_shl)"; exit 1; }; \
 	awk -v a="$$cya" -v b="$$cyb" -v lim="$(CMETHOD_CYCLES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: receiving-class work at 2x a cycle of bare class-method calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a class method in a cycle of bare calls was worked out again on each path into it: see cm_self_cls_visit)"; exit 1; }; \

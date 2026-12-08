@@ -3798,18 +3798,22 @@ static int proc_call_name(const char *cn) {
    such literals quadratic. A (scope, name) key holds the first literal with
    that parameter, a local's reads and its reads that call a Proc. */
 typedef struct { const Scope *s; const char *nm; int lit, reads, calls; } PplEnt;
-static PplEnt *ppl_tab = NULL; static int ppl_cap = 0;
+static PplEnt *ppl_tab = NULL; static int ppl_cap = 0, ppl_n = 0;
 static signed char *ppl_sight = NULL;   /* per literal: bit 1 when its calls are all in sight, bit 2 when nothing reads it */
 static const NodeTable *ppl_nt = NULL; static int ppl_ntc = -1;
 
 /* The entry of (s, nm): made when `add`, else NULL when there is none. The
-   build adds at most one entry per node, into a table twice that size. */
+   build adds at most one entry per node it visits, and counts those nodes
+   first into a table twice that size: it holds the entries it hands out
+   (wl), so the table never moves. */
 static PplEnt *ppl_slot_at(const Scope *s, const char *nm, int add) {
   unsigned h = sp_strhash(nm) ^ (unsigned)((uintptr_t)s >> 4);
   int j = (int)(h & (unsigned)(ppl_cap - 1));
   while (ppl_tab[j].nm && !(ppl_tab[j].s == s && sp_streq(ppl_tab[j].nm, nm))) j = (j + 1) & (ppl_cap - 1);
   if (!ppl_tab[j].nm) {
     if (!add) return NULL;
+    /* (a slot stays empty, or the probes above never end) */
+    if (++ppl_n >= ppl_cap) { fprintf(stderr, "spinel: proc literal index overflow\n"); exit(1); }
     ppl_tab[j].s = s; ppl_tab[j].nm = nm; ppl_tab[j].lit = -1;
   }
   return &ppl_tab[j];
@@ -3820,24 +3824,40 @@ static void ppl_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   int n = nt->count;
   free(ppl_tab); free(ppl_sight);
-  ppl_cap = 64;
-  while (ppl_cap < 2 * n + 2) ppl_cap *= 2;
+  /* the keys the passes below can add, at most one per node they visit: the
+     literals' parameters, the reads, the Symbol arguments (the attr_reader
+     family's) and the local writes; the table is sized from those, not from
+     the whole node table. lits holds (literal, its parameters node). */
+  int *lits = NULL, nlits = 0, clits = 0;
+  long keys = 0;
+  static const char *const lists[] = { "requireds", "optionals", "posts" };
+  for (int id = 0; id < n; id++) {
+    if (!is_proc_create(c, id)) continue;
+    int pn = a_proc_params_node(c, id);
+    if (pn >= 0 && nt_kind(nt, pn) == NK_BlockParametersNode) pn = nt_ref(nt, pn, "parameters");
+    if (pn < 0) continue;
+    SP_VEC_ENSURE(lits, clits, 2 * nlits + 2, 64);
+    lits[2 * nlits] = id; lits[2 * nlits++ + 1] = pn;
+    for (int l = 0; l < 3; l++) { int pc = 0; nt_arr(nt, pn, lists[l], &pc); keys += pc; }
+  }
+  static const NodeKind kk[] = { NK_LocalVariableReadNode, NK_ConstantReadNode, NK_ConstantPathNode,
+                                 NK_InstanceVariableReadNode, NK_GlobalVariableReadNode,
+                                 NK_SymbolNode, NK_LocalVariableWriteNode };
+  for (int k = 0; k < (int)(sizeof kk / sizeof *kk); k++) { int kn = 0; nt_nodes_of_kind(nt, kk[k], &kn); keys += kn; }
+  ppl_cap = 64; ppl_n = 0;
+  while (ppl_cap < 2 * keys + 2) ppl_cap *= 2;
   ppl_tab = sp_xcalloc((size_t)ppl_cap, sizeof *ppl_tab);
   ppl_sight = sp_xcalloc((size_t)(n > 0 ? n : 1), 1);
   int *recv_call = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
   int *nw = sp_xcalloc((size_t)(n > 0 ? n : 1), sizeof(int));
   PplEnt **wl = sp_xcalloc((size_t)(n > 0 ? n : 1), sizeof(PplEnt *));
   if (!ppl_tab || !ppl_sight || !recv_call || !nw || !wl) {
-    free(recv_call); free(nw); free(wl); ppl_nt = NULL; return;
+    free(lits); free(recv_call); free(nw); free(wl); ppl_nt = NULL; return;
   }
   for (int i = 0; i < n; i++) recv_call[i] = -1;
-  for (int id = 0; id < n; id++) {
-    if (!is_proc_create(c, id)) continue;
-    int pn = a_proc_params_node(c, id);
-    if (pn >= 0 && nt_kind(nt, pn) == NK_BlockParametersNode) pn = nt_ref(nt, pn, "parameters");
-    if (pn < 0) continue;
+  for (int li = 0; li < nlits; li++) {
+    int id = lits[2 * li], pn = lits[2 * li + 1];
     Scope *sc = comp_scope_of(c, id);
-    static const char *const lists[] = { "requireds", "optionals", "posts" };
     for (int l = 0; l < 3; l++) {
       int pc = 0; const int *ps = nt_arr(nt, pn, lists[l], &pc);
       for (int k = 0; k < pc; k++) {
@@ -3848,6 +3868,7 @@ static void ppl_build(Compiler *c) {
       }
     }
   }
+  free(lits);
   NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
     const char *rn = nt_str(nt, r, "name");
     if (rn) ppl_slot(comp_scope_of(c, r), rn)->reads++;
@@ -17807,6 +17828,12 @@ static int bind_case_eqq_subjects(Compiler *c, int *changed, int *any) {
    reached with an explicit receiver), -1 where it binds none or the call is a builtin's */
 static int plan_top_def_target(Compiler *c, int id) {
   if (cplan_builtin_call(c, id)) return -1;
+  /* (the plan is asked only where a top-level def of the name, or one an alias names it by, exists: building it for every call was most of the time here) */
+  const char *nm = nt_str(c->nt, id, "name");
+  if (nm && an_scopes_named_top_def(c, nm) < 0) {
+    int tm = call_target(c, -1, -1, nm, CT_TOP, NULL);
+    if (tm < 0 || c->scopes[tm].class_id >= 0 || c->scopes[tm].is_cmethod) return -1;
+  }
   const CallPlan tp = cplan_user_fresh(c, id);
   return tp.mi >= 0 && tp.via == UC_REOPEN && tp.dispatch == CP_DIRECT && c->scopes[tp.mi].class_id < 0 && !c->scopes[tp.mi].is_cmethod ? tp.mi : -1;
 }
@@ -18998,6 +19025,29 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
              a `Time#all?` in it and stopped compiling (#3799). A user object
              on the right IS a real candidate and still binds. */
           if (ty_is_untyped(at2) || ty_is_object(at2)) op_scalar = 0;
+        }
+      }
+      /* ...but the run-time == does reach a program's == with such an operand: `x == 5` on a boxed x that is
+         a Leaf calls Leaf#==(5). Its parameter takes a box (not the operand's own type, which is what
+         poisoned Set#==), or the dispatch's arm, guarded by the parameter's type, turned the Integer away
+         and the comparison was identity. != asks ==. Only where the facts bound the classes the receiver
+         holds: and only the classes they hold: a receiver of no known class, or one the facts
+         show to be a Symbol (`algo == :sha384`), would box the parameter of each == of the program. */
+      if (op_scalar && name && recv >= 0 && !cls_fact_unbounded(c, recv) &&
+          (sp_streq(name, "==") || sp_streq(name, "!=") || sp_streq(name, "eql?"))) {
+        const char *eqn = sp_streq(name, "eql?") ? "eql?" : "==";
+        int npc = 0;
+        const PolyCand *pcs = comp_poly_candidates_at(c, id, eqn, &npc);
+        const ClsSet *held = cls_fact_node(c, recv);
+        for (int pi = 0; pi < npc; pi++) {
+          /* (a class the receiver's facts do not hold is no candidate here) */
+          if (!held || held->all || pcs[pi].cls < 0 || !cls_set_has(held, pcs[pi].cls)) continue;
+          int pm = cplan_cand_target(c, id, eqn, &pcs[pi], 0);
+          if (pm < 0) continue;
+          int pix = arm_arg_param(c, &c->scopes[pm]);
+          if (pix < 0 || pix == c->scopes[pm].rest_idx) continue;
+          LocalVar *plv = scope_local(&c->scopes[pm], c->scopes[pm].pnames[pix]);
+          if (plv && !plv->rbs_seeded && plv->type != TY_POLY) changed |= lv_widen(plv, TY_POLY);
         }
       }
       if (!op_scalar) {
@@ -30304,7 +30354,7 @@ void analyze_pass_caches_free(const Compiler *c) {
   free(ivn_we_cache.we); memset(&ivn_we_cache, 0, sizeof ivn_we_cache);
 
   free(ppl_tab); free(ppl_sight);
-  ppl_tab = NULL; ppl_sight = NULL; ppl_cap = 0; ppl_nt = NULL; ppl_ntc = -1;
+  ppl_tab = NULL; ppl_sight = NULL; ppl_cap = ppl_n = 0; ppl_nt = NULL; ppl_ntc = -1;
 
   free(cve_cache.esc);
   cve_cache.esc = NULL; cve_cache.n = cve_cache.count = cve_cache.round = -1;

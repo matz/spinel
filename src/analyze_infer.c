@@ -190,7 +190,25 @@ static void imemo_rec_add(ImemoRec *r, int key) {
 void imemo_dep_scope(int idx) { if (g_imemo_rec_n > 0) imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], idx < 0 ? -1 : idx); }
 void imemo_dep_class(int idx) { if (g_imemo_rec_n > 0) imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], idx < 0 ? -1 : -(idx + 2)); }
 void imemo_dep_global(void) { if (g_imemo_rec_n > 0) g_imemo_rec[g_imemo_rec_n - 1].n = -1; }
+/* The shape owner: its version moves when the stamps the candidate memos
+   keep (comp_poly_candidates) move, looked at when an answer is checked */
+#define IMEMO_KEY_STRUCT INT_MAX
+static Compiler *g_imemo_c;
+static unsigned long g_struct_ver;
+static struct { unsigned sm, tgen; int nscopes, nclasses; } g_struct_st;
+static unsigned long imemo_struct_ver(void) {
+  Compiler *c = g_imemo_c;
+  if (c && (g_struct_st.sm != comp_scope_index_gen() || g_struct_st.tgen != comp_table_gen ||
+            g_struct_st.nscopes != c->nscopes || g_struct_st.nclasses != c->nclasses)) {
+    g_struct_st.sm = comp_scope_index_gen(); g_struct_st.tgen = comp_table_gen;
+    g_struct_st.nscopes = c->nscopes; g_struct_st.nclasses = c->nclasses;
+    g_struct_ver = ++comp_ty_edits;
+  }
+  return g_struct_ver;
+}
+void imemo_dep_struct(void) { if (g_imemo_rec_n > 0) { imemo_struct_ver(); imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], IMEMO_KEY_STRUCT); } }
 static unsigned long imemo_owner_ver(int key) {
+  if (key == IMEMO_KEY_STRUCT) return imemo_struct_ver();
   if (key == -1) return comp_global_ver;
   if (key >= 0) return key < comp_scope_ver_cap ? comp_scope_ver[key] : comp_global_ver;
   int k = -(key + 2);
@@ -2583,16 +2601,25 @@ int range_lit_endless_each(Compiler *c, int recv) { return range_lit_endless_x(c
 /* A literal Range with an Integer end, written as the receiver or held by a
    local whose only assignment it is: a walk of it stops inside the word.
    (Any other Range may be endless, which walks on past 2**63 - 1.) */
-int range_lit_int_end(Compiler *c, int recv) {
+static int range_lit_int_end_node(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
   int rnode = nt_paren_single(nt, recv);
   if (rnode >= 0 && nt_kind(nt, rnode) != NK_RangeNode) {
     int sl = local_sole_range_node(c, rnode);
     if (sl >= 0) rnode = sl;
   }
-  if (rnode < 0 || nt_kind(nt, rnode) != NK_RangeNode) return 0;
+  if (rnode < 0 || nt_kind(nt, rnode) != NK_RangeNode) return -1;
   int hi = nt_ref(nt, rnode, "right");
-  return hi >= 0 && nt_kind(nt, hi) != NK_NilNode && infer_type(c, hi) == TY_INT;
+  return hi >= 0 && nt_kind(nt, hi) != NK_NilNode && infer_type(c, hi) == TY_INT ? rnode : -1;
+}
+int range_lit_int_end(Compiler *c, int recv) { return range_lit_int_end_node(c, recv) >= 0; }
+/* ...an exclusive one with an Integer begin too, `(a...b)`: it walks by one
+   from a up to b, which it never reaches */
+int range_lit_int_excl(Compiler *c, int recv) {
+  int rnode = range_lit_int_end_node(c, recv);
+  if (rnode < 0 || !nt_range_excl(c->nt, rnode)) return 0;
+  int lo = nt_ref(c->nt, rnode, "left");
+  return lo >= 0 && nt_kind(c->nt, lo) != NK_NilNode && infer_type(c, lo) == TY_INT;
 }
 
 static int range_each_is_external(Compiler *c, int id) {
@@ -3245,6 +3272,21 @@ static int an_to_a_result_mutated(Compiler *c, int id) {
   }
   return 0;
 }
+/* Is the array call `id` answers, on a parameter of its method, a value the method returns (method_value_leaves: the
+   body's tail, a return's value, through an if, a case or an `||`)? An Array's to_ary answers the Array, and
+   Array.wrap's `object.to_ary || [object]` hands that object back to its caller. (A receiver of another kind, a lazy
+   chain held in a local, has its own emitter.) */
+static int an_to_a_result_returned(Compiler *c, int id) {
+  int sc = id < c->nt->count ? c->nscope[id] : -1, leaves[64], recv = nt_ref(c->nt, id, "receiver");
+  if (sc < 0 || sc >= c->nscopes || c->scopes[sc].def_node < 0) return 0;
+  if (recv < 0 || nt_kind(c->nt, recv) != NK_LocalVariableReadNode || comp_scope_of(c, recv) != &c->scopes[sc]) return 0;
+  const char *rn = nt_str(c->nt, recv, "name");
+  LocalVar *lv = rn ? scope_local(&c->scopes[sc], rn) : NULL;
+  if (!lv || !lv->is_param) return 0;
+  int n = method_value_leaves_or_nil(c, sc, leaves, 64);
+  for (int i = 0; i < n; i++) if (leaves[i] == id) return 1;
+  return 0;
+}
 /* The answer the poly-receiver section reaches, filtered through the question
    above. Every concrete type that section returns becomes the C type of the ONE
    temp the dispatch accumulates into, and a user class's arm writes its own
@@ -3764,9 +3806,24 @@ static TyKind an_root_reopen_call(Compiler *c, int id, const CallPlan *p) {
 /* The type of call id, on a typed receiver recv, where a method of the
    program's the plan binds answers it ahead of the builtin rules: one on
    Enumerator, or on a root class (an_root_reopen_call). 0 for any other. */
+/* (every plan an_reopen_head_call answers binds a method of a root class, of
+   Enumerator or a top-level def: a name none of them answers asks no plan) */
+static int reopen_head_name_answered(Compiler *c, const char *name, TyKind hrt) {
+  static const int slots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, CORE_NILCLASS, CORE_NUMERIC, CORE_ENUMERATOR };
+  if (!name) return 1;
+  for (size_t i = 0; i < sizeof slots / sizeof slots[0]; i++) {
+    if (slots[i] == CORE_ENUMERATOR && hrt != TY_ENUMERATOR) continue;
+    int ci = comp_core_class(c, slots[i]);
+    if (ci >= 0 && (call_target(c, -1, ci, name, 0, NULL) >= 0 || call_target(c, -1, ci, "method_missing", 0, NULL) >= 0)) return 1;
+  }
+  if (an_scopes_named_top_def(c, name) >= 0) return 1;
+  int tm = call_target(c, -1, -1, name, CT_TOP, NULL);
+  return tm >= 0 && c->scopes[tm].class_id < 0;
+}
 static int an_reopen_head_call(Compiler *c, int id, int recv, TyKind *out) {
   TyKind hrt = infer_type(c, recv);
   if (an_builtin_only || ty_is_untyped(hrt) || cplan_builtin_call(c, id)) return 0;
+  if (!reopen_head_name_answered(c, nt_str(c->nt, id, "name"), hrt)) return 0;
   const CallPlan p = cplan_user_fresh(c, id);
   /* (every answer below is a method the plan binds: with none, the closed
      ask is not made, the walk of the receiver's roots it takes for each
@@ -4076,7 +4133,7 @@ static int ibx_local_never_nil(VoWalk *w, Compiler *c, int at, const char *name,
   VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(si, name), depth, &fr);
   if (pr != VOR_EXPLORE) return (int)pr;
   int seen = int_param, ok = 1;
-  int by_name = lv->is_cell || sc->env_host > 0 || comp_scope_has_env_child(c, si);
+  int by_name = lv->is_cell || sc->env_host > 0 || c->scopes[si].has_env_child;
   for (int wi = by_name ? comp_lvw_first(c, name) : comp_lvw_first_sc(c, si, name);
        wi >= 0 && ok;
        wi = by_name ? comp_lvw_next(c, wi) : comp_lvw_next_sc(c, wi)) {
@@ -7866,7 +7923,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
           { *out = native_spec_to_ty(c->native_funcs[nvi].ret); return 1; }
       }
       int fi = ffi_find_func(c, rcmod, name);
-      if (fi >= 0) { *out = ffi_spec_to_ty(c->ffi_funcs[fi].ret); return 1; }
+      if (fi >= 0) { *out = ffi_ret_to_ty(c->ffi_funcs[fi].ret); return 1; }
       /* ffi_buffer: Module.buf_name returns the static char* (ptr type -> TY_POLY) */
       if (ffi_find_buf(c, rcmod, name) >= 0) { *out = TY_POLY; return 1; }
       /* ffi_read_*: Module.reader_name(buf) returns int or ptr */
@@ -11105,10 +11162,11 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* Array#to_a and #to_ary answer the receiver itself, and a boxed typed
      array can only hand out a converted copy as an sp_PolyArray. Where that
      answer is mutated in place, keep it boxed, so the mutation reaches the
-     array the receiver holds. */
+     array the receiver holds; and where its method returns it, so the
+     caller gets that array, not a copy. */
   if (recv >= 0 && argc == 0 && (sp_streq(name, "to_a") || sp_streq(name, "to_ary") || sp_streq(name, "deconstruct")) &&
       nt_ref(nt, id, "block") < 0 && infer_type(c, recv) == TY_POLY &&
-      an_to_a_result_mutated(c, id)) {
+      (an_to_a_result_mutated(c, id) || an_to_a_result_returned(c, id))) {
     if (!cplan_boxed_own_arm(c, name, argc)) return TY_POLY;
   }
 
@@ -13037,7 +13095,7 @@ static int ssv_local(VoWalk *w, SsvCtx *ctx, int v, int depth) {
   VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(si, vn), depth, &fr);
   if (pr != VOR_EXPLORE) return (int)pr;
   int saw = 0, saw_target = 0, ok = 1;
-  int by_name = lv->is_cell || sc->env_host > 0 || comp_scope_has_env_child(c, si);
+  int by_name = lv->is_cell || sc->env_host > 0 || c->scopes[si].has_env_child;
   Scope *owner_sc = &c->scopes[si];
   for (int wi = by_name ? comp_lvw_first(c, vn) : comp_lvw_first_sc(c, si, vn);
        wi >= 0 && ok;
@@ -13235,6 +13293,16 @@ static TyKind infer_empty_array_reopen(Compiler *c, int id) {
   if (call >= 0 && !cplan_builtin_call(c, call) &&
       comp_builtin_kind_reopen_mi(c, call, TY_POLY_ARRAY, nt_str(c->nt, call, "name")) >= 0)
     return TY_POLY_ARRAY;
+  return TY_UNKNOWN;
+}
+
+/* (not left to the store's widening: a Symbol of the method's name leaves that walk unbounded, and it widens no literal) */
+static TyKind infer_empty_hash_reopen(Compiler *c, int id) {
+  if (comp_core_class(c, CORE_HASH) < 0) return TY_UNKNOWN;
+  int call = comp_recv_parent(c, id);
+  if (call >= 0 && !cplan_builtin_call(c, call) &&
+      comp_builtin_kind_reopen_mi(c, call, TY_POLY_POLY_HASH, nt_str(c->nt, call, "name")) >= 0)
+    return TY_POLY_POLY_HASH;
   return TY_UNKNOWN;
 }
 
@@ -14249,6 +14317,7 @@ TyKind infer_uncached(Compiler *c, int id) {
     int n = 0;
     const int *els = nt_arr(nt, id, "elements", &n);
     if (n == 0) {
+      if (infer_empty_hash_reopen(c, id) != TY_UNKNOWN) return TY_POLY_POLY_HASH;
       /* a bare `{}` used directly as a hash block-method receiver dispatches as
          the STR_POLY hash (mirrors the empty-array-receiver mark) (#2336). */
       if (c->empty_hash_recv && id < c->node_cap && c->empty_hash_recv[id])
@@ -15085,6 +15154,7 @@ TyKind infer_type(Compiler *c, int id) {
      table changes at all, the rule before owners). It still asks the memo:
      a long chain past the stack's depth re-inferred each link below once
      per asker, exponential in the chain's length (#4467) */
+  g_imemo_c = c;
   int memo_ok = infer_memo_usable();
   if (g_imemo_rec_n >= IMEMO_REC_MAX) g_imemo_rec[IMEMO_REC_MAX - 1].n = -1;
   int kept = 0;

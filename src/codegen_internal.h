@@ -920,6 +920,7 @@ int hc_array_nilfree(Compiler *c, int recv, int guard, char *d, char *n, size_t 
    cached loop can see through; always 0 in the other modes */
 int hc_promoted_int(Compiler *c, int n);
 const char *hc_mark(void);
+void hc_after_stmt(Compiler *c, int id, Buf *b, int indent);   /* a push statement in a region reads the headers again */
 /* recv is read in the loop being emitted the way hc_array caches it: no
    code runs between two of its reads in one pass, so they agree */
 int hc_recv_cached(Compiler *c, int recv);
@@ -2523,6 +2524,9 @@ int  scope_unspliced_fn(Compiler *c, int mi);   /* the scope whose function a ho
    builtin's helper would pass by? Not a call bound to the builtin's own (a
    super, a builtin arm) (codegen_util.c) */
 int  bsub_op_call(Compiler *c, int id, const char *name);
+/* pf, an op-assign's sp_poly_<op> for `op`, or its sp_poly_bsub_<op> where a
+   subclass of String, Array or Hash defines op (bsub_op_call) */
+const char *bsub_op_fn(Compiler *c, const char *op, const char *pf);
 int  proc_form_source(Compiler *c, int s);
 int  ctor_site_on_cycle(Compiler *c, int id, int initm);
 int  ctor_init_proc_form(Compiler *c, int cid);
@@ -2892,6 +2896,8 @@ void emit_block_arg_check_staged(Compiler *c, int id, Buf *b);   /* codegen_call
 int an_empty_container_kind(Compiler *c, int b);
 int an_bare_empty_container(Compiler *c, int b);
 TyKind ffi_spec_to_ty(const char *spec);
+TyKind ffi_ret_to_ty(const char *spec);
+int ffi_int64_boxes(const char *spec);
 int local_sole_range_node(Compiler *c, int recv);
 int range_float_begin(Compiler *c, int recv);
 void emit_block_param_from_boxed(Compiler *c, const char *pname, TyKind pt, const char *src, Buf *b);
@@ -3003,6 +3009,8 @@ int emit_reinit_init_text_ex(Compiler *c, int im, const char *self, const char *
 int subtree_may_write_ivar(Compiler *c, int id, const char *iv, int cls, int depth);
 int block_call_takes_class_dispatch(Compiler *c, int id);
 void emit_dispatch(Compiler *c, int cid, const char *name, const char *selfptr, int argsNode, int blk_node, Buf *b);
+void emit_delegated_dispatch(Compiler *c, int id, int recv, int cid, const char *delegate,
+                             const char *selfptr, int argsNode, int blk_node, Buf *b);
 /* emit_dispatch for call `id` (mi its method on dispatch_cid), boxed where
    the call is typed boxed and the dispatch answers a narrower type */
 void emit_dispatch_for_call(Compiler *c, int id, int dispatch_cid, int mi, const char *selfptr, Buf *b);

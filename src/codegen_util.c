@@ -5466,13 +5466,7 @@ static int plain_expr_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void 
   return 0; /* VPK_NIL (missing else / empty branch) or VPK_GAVE_UP -> may be nil */
 }
 
-typedef struct {
-  Compiler *c;
-  int steps;
-} PlainIntCtx;
-
-static int plain_local_walk(VoWalk *w, PlainIntCtx *ctx, Scope *s, const char *name, int depth) {
-  Compiler *c = ctx->c;
+static int plain_local_walk(VoWalk *w, Compiler *c, Scope *s, const char *name, int depth) {
   LocalVar *lv = s && name ? scope_local(s, name) : NULL;
   if (!lv || lv->type != TY_INT || lv->is_param || lv->is_block_param || lv->rbs_seeded ||
       lv->nullable_int || lv->box_nullable || lv->maybe_unset || lv->or_written || lv->is_cell || g_promote_mode)
@@ -5481,12 +5475,6 @@ static int plain_local_walk(VoWalk *w, PlainIntCtx *ctx, Scope *s, const char *n
   if (lv->plain_int == 3) return 0;
   int si = (lv->owner >= 0 && lv->owner < c->nscopes) ? lv->owner : (int)(s - c->scopes);
   VoMemo *m = vo_walk_memo(w);
-  /* Bound dense cyclic copy rings where Tarjan cannot cache non-root TRUE
-     answers; mark the enclosing frame capped so lv->plain_int is never poisoned. */
-  if (++ctx->steps > 512) {
-    vo_pred_note_cap(m);
-    return 0;
-  }
   VoFrame fr;
   VoProbe pr = vo_pred_enter(m, vo_key_local(si, name), depth, &fr);
   if (pr != VOR_EXPLORE) return (int)pr;
@@ -5519,8 +5507,7 @@ static int plain_local_walk(VoWalk *w, PlainIntCtx *ctx, Scope *s, const char *n
 }
 
 static VoAction plain_expr_node(VoWalk *w, int n, int depth, void *ud) {
-  PlainIntCtx *ctx = ud;
-  Compiler *c = ctx->c;
+  Compiler *c = ud;
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, n);
   if (k == NK_ParenthesesNode) {
@@ -5534,7 +5521,7 @@ static VoAction plain_expr_node(VoWalk *w, int n, int depth, void *ud) {
   case NK_LocalVariableReadNode: {
     const char *nm = nt_str(nt, n, "name");
     Scope *s = nm ? comp_scope_of(c, n) : NULL;
-    return plain_local_walk(w, ctx, s, nm, depth) ? VO_STOP_1 : VO_STOP_0;
+    return plain_local_walk(w, c, s, nm, depth) ? VO_STOP_1 : VO_STOP_0;
   }
   case NK_LocalVariableWriteNode: {
     int val = nt_ref(nt, n, "value");
@@ -5601,8 +5588,7 @@ int int_value_plain(Compiler *c, int node) {
     .on_node = plain_expr_node,
     .on_vp_special = plain_expr_vp_special
   };
-  PlainIntCtx ctx = { c, 0 };
-  return vo_walk_run(c, &cfg, node, &ctx);
+  return vo_walk_run(c, &cfg, node, c);
 }
 /* Ruby truthiness of a slot `ref` of type `t`, as a C condition: the scalar
    kinds hold nil in a form C does not read as false (an Integer or Float
@@ -7545,8 +7531,21 @@ int scope_unspliced_fn(Compiler *c, int mi) {
   return pf >= 0 && proc_form_live(c, pf) ? pf : -1;
 }
 /* See codegen_internal.h. */
+const char *bsub_op_fn(Compiler *c, const char *op, const char *pf) {
+  static const char *const T[][2] = {
+    { "sp_poly_add", "sp_poly_bsub_add" }, { "sp_poly_sub", "sp_poly_bsub_sub" },
+    { "sp_poly_mul", "sp_poly_bsub_mul" }, { "sp_poly_div", "sp_poly_bsub_div" },
+    { "sp_poly_mod", "sp_poly_bsub_mod" }, { "sp_poly_pow_recv", "sp_poly_bsub_pow_recv" },
+    { "sp_poly_shl", "sp_poly_bsub_shl" }, { "sp_poly_shr", "sp_poly_bsub_shr" },
+    { "sp_poly_band", "sp_poly_bsub_band" }, { "sp_poly_bor", "sp_poly_bsub_bor" },
+    { "sp_poly_bxor", "sp_poly_bsub_bxor" } };
+  if (!pf || !op || !bsub_op_call(c, -1, op)) return pf;
+  for (size_t k = 0; k < sizeof T / sizeof T[0]; k++)
+    if (sp_streq(pf, T[k][0])) return T[k][1];
+  return pf;
+}
 int bsub_op_call(Compiler *c, int id, const char *name) {
-  if (!c->has_arysub || !name || g_poly_builtin_arm || cplan_builtin_call(c, id)) return 0;
+  if (!c->has_arysub || !name || g_poly_builtin_arm || (id >= 0 && cplan_builtin_call(c, id))) return 0;
   for (int k = 0; k < c->nclasses; k++) {
     if (c->classes[k].ary_root <= 0 || !c->classes[k].instantiated) continue;
     MethodLookup ml = { .def_class = -1 };

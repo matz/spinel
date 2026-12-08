@@ -57,8 +57,18 @@ typedef enum {
   VOS_FALSE_COMPLETE,
   VOS_FALSE_CAPPED,
   VOS_TRUE_COMPLETE,
-  VOS_TRUE_CAPPED
+  VOS_TRUE_CAPPED,
+  VOS_PENDING,
+  VOS_PENDING_CAPPED
 } VoState;
+
+typedef struct {
+  int slot;
+  unsigned char prev_state;
+  int prev_depth;
+  int prev_sub;
+  int prev_stack_idx;
+} VoSccUndo;
 
 typedef struct {
   VoKey key;
@@ -86,18 +96,23 @@ typedef struct {
   int cur_cyc_min;
   int cur_hit_cap;
   int cur_max_depth;
+  VoSccUndo *scc;
+  int scc_n, scc_cap;
+  VoSccUndo scc_small[VO_SMALL];
 } VoMemo;
 
 typedef struct {
   int slot;
   int depth;
   int stack_idx;
+  int scc_base;
   int saved_cyc_min;
   int saved_hit_cap;
   int saved_max_depth;
   unsigned char prev_state;
   int prev_depth;
   int prev_sub;
+  int prev_stack_idx;
 } VoFrame;
 
 typedef enum {

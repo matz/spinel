@@ -457,104 +457,19 @@ static int inline_self_below(Compiler *c, int id, int mi, int ecls) {
   return k >= 0 && ecls >= 0 && k != ecls && !c->classes[k].is_value_type && is_descendant(c, k, ecls) && cplan_pinned(c, id) ? k : -1;
 }
 
-/* a class method of a class (not a module, whose module_function twins
-   are its instance methods too) */
-static int cmethod_of_class(Compiler *c, const Scope *encl) {
-  return encl->is_cmethod && encl->class_id >= 0 && !comp_class_is_module(c, &c->classes[encl->class_id]);
-}
 static void emit_inline_receiver(Compiler *c, int mi, int recv, Buf *b) {
   if (g_inline_recv_expr) buf_puts(b, g_inline_recv_expr);  /* pre-hoisted cast (#2448) */
   else if (repr_self_handle(c, mi)) emit_strbuf_handle_of(c, recv, b);
   else emit_expr(c, recv, b);
 }
 
-static void inline_target_lookup(Compiler *c, int id, const char *name, int recv, InlineTarget *t) {
-  const NodeTable *nt = c->nt;
-  t->mi = -1; t->recv_class = -1; t->cm_class = -1; t->cm_self_id = 0; t->implicit_self = 0; t->self_below = 0;
-  if (recv < 0) {
-    /* A bare call resolves to self first, as Ruby does and as the analyzer
-       does (comp_self_call_mi): a top-level `def request` beside a class's
-       own `request` took the free function here, the inline declined on its
-       arity, and the fallback called a symbol the self method never had
-       because every other site inlined it (#4500). */
-    Scope *encl = comp_scope_of(c, id);
-    /* inside an instance_eval/exec splice self is the rebound receiver */
-    if (g_ie_class_id >= 0 && (t->mi = call_target(c, id, g_ie_class_id, name, 0, NULL)) >= 0)
-      t->recv_class = g_ie_class_id;
-    else if (encl && encl->class_id >= 0) {
-      if (encl->is_cmethod) t->mi = call_target(c, id, encl->class_id, name, CT_CMETHOD, NULL);
-      /* a class's class method has the class as self: its instance methods
-         are out of reach (a bare `new` is Class#new, not a yielding
-         instance `new` beside it) */
-      if (t->mi < 0 && !cmethod_of_class(c, encl)) {
-        t->mi = call_target(c, id, encl->class_id, name, 0, NULL);
-        if (t->mi >= 0) t->implicit_self = 1;
-        if ((t->recv_class = inline_self_below(c, id, t->mi, encl->class_id)) >= 0) t->self_below = 1;
-      }
-    }
-    else if (emit_self_class_body(c, id) >= 0) {
-      t->mi = call_target(c, id, g_class_body_id, name, CT_CMETHOD, NULL);
-      if (t->mi >= 0) t->cm_class = g_class_body_id;
-    }
-    if (t->mi < 0) t->mi = call_target(c, id, -1, name, CT_TOP, NULL);   /* free function */
-    /* A method of a module included at the top level is callable bare, like
-       a free function. A yielding one exists only inlined, so a call left to
-       the top-level-include arm in emit_call named a function that was never
-       emitted and the link failed. A module_function method is a class
-       method here, and it runs with the module as self, as it does when
-       called through the module. One that touches an instance variable is
-       left to that arm, which refuses it: main holds no module state. */
-    if (t->mi < 0) {
-      int imi = call_target(c, id, -1, name, CT_INCLUDED, NULL);
-      if (imi >= 0 && !scope_uses_ivars(c, imi)) {
-        t->mi = imi;
-        if (c->scopes[imi].is_cmethod) t->cm_class = c->scopes[imi].class_id;
-      }
-    }
-  }
-  else {
-    TyKind rt = repr_of(c, recv).as_ty;
-    NodeKind rk = nt_kind(nt, recv);
-    /* a scoped receiver (NS::Base.transaction { }) resolves by its leaf name,
-       the key classes are indexed under */
-    const char *cname = ((nt_is_const_ref_kind(rk)))
-                        ? key_name(c, recv) : NULL;
-    /* (the class the node names: an alias's too) */
-  int ci = cname ? const_node_class_index(c, recv) : rk == NK_SelfNode && class_body_self_ci(c, recv) >= 0 ? class_body_self_ci(c, recv) : self_class_static_ci(c, recv);
-    if ((t->mi = class_reopen_cmethod(c, id, recv, name)) >= 0) {
-      t->cm_class = c->scopes[t->mi].class_id;
-      t->cm_self_id = builtin_class_id(cname);
-    }
-    else if (ci >= 0) {
-      /* Cls.method with a yield block: look up as a class method (a
-         `new`: the one the call reaches, cplan_user_new) */
-      t->mi = is_new_name(name) ? cplan_user_new(c, id, ci) : call_target(c, id, ci, name, CT_CMETHOD, NULL);
-      t->cm_class = ci;
-    }
-    else if (ty_is_object(rt)) {
-      /* An instance receiver -- including a constant that holds an instance
-         (e.g. `S = Set.new(...); S.each { }`), which is not a class name so
-         falls through here rather than the class-method lookup above. */
-      t->recv_class = ty_object_class(rt);
-      t->mi = call_target(c, id, t->recv_class, name, 0, NULL);
-    }
-    else if (g_inline_recv_expr && g_inline_recv_class >= 0) {
-      /* poly-receiver dispatch arm (#2448): self is pre-bound to a cast of the
-         boxed receiver, and the concrete class is supplied out of band */
-      t->recv_class = g_inline_recv_class;
-      t->mi = call_target(c, id, t->recv_class, name, 0, NULL);
-    }
-  }
-}
-
-/* The same from the call's plan (call_plan.c), for the plans whose form says
-   the binding: a bare call on the enclosing class's chain, its class methods
-   in a class method, a class body's class method, a top-level method or an
-   included module's; a class constant's class method (a Class reopen's for a
-   builtin class); an instance receiver's own lookup. An instance_exec self
-   and a poly arm's receiver class are read into the plan (cplan_user_in).
-   0 for a plan of another kind, which keeps the lookup. `narrow` is
-   call_targets_yielding_method's shorter echo: a constant receiver only, and
+/* Resolve the inlineable target of call `id` from the call plan (call_plan.c):
+   a bare call on the enclosing class's chain, its class methods in a class
+   method, a class body's class method, a top-level method or an included
+   module's; a class constant's class method (a Class reopen's for a builtin
+   class); an instance receiver's own lookup. An instance_exec self and a poly
+   arm's receiver class are read into the plan (cplan_user_in). `narrow` is
+   call_targets_yielding_method's shorter query: a constant receiver only, and
    no Class reopen. */
 static int inline_target_plan(Compiler *c, int id, const char *name, int recv, int narrow,
                               InlineTarget *t) {
@@ -659,11 +574,6 @@ static int inline_target_plan(Compiler *c, int id, const char *name, int recv, i
   return 0;
 }
 
-static int inline_target_same(const InlineTarget *a, const InlineTarget *b) {
-  return a->mi == b->mi && a->recv_class == b->recv_class && a->cm_class == b->cm_class &&
-         a->cm_self_id == b->cm_self_id && a->implicit_self == b->implicit_self && a->self_below == b->self_below;
-}
-
 int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   if (g_plan_check) ucall_emitted(id);
   const NodeTable *nt = c->nt;
@@ -674,27 +584,9 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
      here on the non-nil receiver (g_sn_skip): spliced ahead of the guard,
      the body ran on a nil receiver, where the call answers nil */
   if (sn_guard_pending(c, id)) return 0;
-  /* the target is the call's plan where its form says the binding;
-     otherwise, and under --plan-check as the assertion, the lookup */
   InlineTarget it;
-  /* (not the call emit_dedit_site makes a public one's: the method itself, the lookup's, g_dedit_open) */
-  int served = id != g_dedit_open && inline_target_plan(c, id, name, recv, 0, &it);
+  int served = inline_target_plan(c, id, name, recv, 0, &it);
   if (g_plan_check && served) cplan_served("inline-call");
-  if (g_plan_check || !served) {
-    InlineTarget ot;
-    inline_target_lookup(c, id, name, recv, &ot);
-    if (!served) {
-      if (g_plan_check && ot.mi >= 0)
-        fprintf(stderr, "plan-check: cplan-fallback: inline-call node %d %s%s\n", id, name,
-                g_ie_class_id >= 0 ? " (instance_exec self)" : "");
-      it = ot;
-    }
-    else if (!inline_target_same(&it, &ot))
-      fprintf(stderr, "plan-check: cplan-conflict: inline-call node %d %s: plan %d/%d/%d/%d/%d, "
-              "lookup %d/%d/%d/%d/%d\n", id, name, it.mi, it.recv_class, it.cm_class,
-              it.cm_self_id, it.implicit_self, ot.mi, ot.recv_class, ot.cm_class, ot.cm_self_id,
-              ot.implicit_self);
-  }
   int mi = it.mi, recv_class = it.recv_class, cm_class = it.cm_class;
   int cm_self_id = it.cm_self_id, implicit_self = it.implicit_self;
   if (mi < 0) return 0;
@@ -3740,58 +3632,10 @@ int call_targets_yielding_method(Compiler *c, int id) {
   const char *name = nt_str(nt, id, "name");
   if (!name) return 0;
   int recv = nt_ref(nt, id, "receiver");
-  /* the call's plan where its form says the target (inline_target_plan);
-     otherwise, and under --plan-check as the assertion, the echo below */
   InlineTarget it;
   int served = inline_target_plan(c, id, name, recv, 1, &it);
   if (g_plan_check && served) cplan_served("yielding-target");
-  if (served && !g_plan_check) return it.mi >= 0 && c->scopes[it.mi].yields;
-  int mi = -1;
-  if (recv < 0) {
-    /* emit_inline_call_x's order: the instance_exec class, then the
-       enclosing class chain (its class methods first in a class method),
-       then the class body, and only then the top level. Looking at the top
-       level first took a top-level def that does not yield for a class's
-       own yielding method of the same name, so the call was left to a plain
-       call of a function a yielding method never has; and in a class method
-       the instance chain was asked before the class methods. */
-    Scope *encl = comp_scope_of(c, id);
-    if (g_ie_class_id >= 0) mi = call_target(c, id, g_ie_class_id, name, 0, NULL);
-    if (mi < 0 && encl && encl->class_id >= 0) {
-      if (encl->is_cmethod) mi = call_target(c, id, encl->class_id, name, CT_CMETHOD, NULL);
-      if (mi < 0 && !cmethod_of_class(c, encl)) mi = call_target(c, id, encl->class_id, name, 0, NULL);
-    }
-    else if (mi < 0 && emit_self_class_body(c, id) >= 0)
-      mi = call_target(c, id, g_class_body_id, name, CT_CMETHOD, NULL);
-    if (mi < 0) mi = call_target(c, id, -1, name, CT_TOP, NULL);
-    /* A bare call to a method of a module included at the top level, which
-       emit_inline_call_x splices under the same condition. Missed here, a
-       block whose tail is such a call took the statement form, and the
-       splice read for the block's value was void: `check { raises? { raise
-       E } }` under `include T` gave "invalid argument type 'void' to unary
-       expression" at check's `unless yield`. */
-    if (mi < 0) {
-      int imi = call_target(c, id, -1, name, CT_INCLUDED, NULL);
-      if (imi >= 0 && !scope_uses_ivars(c, imi)) mi = imi;
-    }
-  }
-  else {
-    TyKind rt = repr_of(c, recv).as_ty;
-    NodeKind rk = nt_kind(nt, recv);
-    const char *cn = (nt_is_const_ref_kind(rk))
-                     ? key_name(c, recv) : NULL;
-    /* (the class the node names, as inline_target_lookup asks) */
-    int ci = cn ? const_node_class_index(c, recv) : rk == NK_SelfNode ? class_body_self_ci(c, recv) : -1;
-    if (ci >= 0) mi = call_target(c, id, ci, name, CT_CMETHOD, NULL);
-    else if (ty_is_object(rt)) mi = call_target(c, id, ty_object_class(rt), name, 0, NULL);
-  }
-  if (served && it.mi != mi)
-    fprintf(stderr, "plan-check: cplan-conflict: yielding-target node %d %s: plan %d, lookup %d\n",
-            id, name, it.mi, mi);
-  if (!served && g_plan_check && mi >= 0)
-    fprintf(stderr, "plan-check: cplan-fallback: yielding-target node %d %s\n", id, name);
-  if (served) mi = it.mi;
-  return mi >= 0 && c->scopes[mi].yields;
+  return it.mi >= 0 && c->scopes[it.mi].yields;
 }
 
 static int emit_inline_expr_held(Compiler *c, int id, Buf *b);
@@ -6175,7 +6019,17 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
     char rbic[300]; snprintf(rbic, sizeof rbic, "lv_%s", p0);
     void *hcv = hcv_begin(c, id, body, block, p0_orig, rbic, rtrip, -1, 0, &b);
     int g = 0;
-    { Buf v; memset(&v, 0, sizeof v); char f[40], s[32], l[32];
+    if (!open && range_lit_int_excl(c, recv)) {
+      /* `(a...b).each`: a step of one up to an end it stops short of, so
+         a counter climbs to it with no guard against the word's end, and
+         a walk in a block loop's region polls once per run of passes as
+         `n.times` does (cp_chunk_loops) */
+      int tw = ++g_tmp;
+      emit_indent(b, indent);
+      buf_printf(b, "for (sp_int _t%d = _t%d.first; _t%d < _t%d.last; _t%d++) {\n", tw, t, tw, t, tw);
+      emit_indent(b, indent + 1); buf_printf(b, "lv_%s = _t%d;\n", p0, tw);
+    }
+    else { Buf v; memset(&v, 0, sizeof v); char f[40], s[32], l[32];
       buf_printf(&v, "lv_%s", p0); snprintf(f, sizeof f, "_t%d.first", t);
       snprintf(s, sizeof s, "_t%d", ts); snprintf(l, sizeof l, "_t%d", te);
       g = emit_range_walk_head_at(b, indent, v.p, 0, f, s, l, NULL); free(v.p); }

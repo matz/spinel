@@ -4176,7 +4176,7 @@ static VoAction hash_new_blockless_node(VoWalk *w, int node, int depth, void *ud
     LocalVar *lv = sc ? scope_local(sc, vn) : NULL;
     if (!sc || !lv || lv->is_param || lv->is_block_param || lv->is_cell || lv->maybe_unset) return VO_STOP_0;
     int si = (int)(sc - c->scopes);
-    if (lv->owner != si || comp_scope_has_env_child(c, si)) return VO_STOP_0;
+    if (lv->owner != si || sc->has_env_child) return VO_STOP_0;
     VoFrame fr;
     VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(si, vn), depth, &fr);
     if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;
@@ -7702,7 +7702,13 @@ int call_user_yield_mi(Compiler *c, int id) {
    Float::INFINITY size, take/first prefix) see through the local, e.g.
    `r = (1..Float::INFINITY); r.size`. Same-name writes elsewhere -- other
    scopes, destructures, or/and/op-assigns -- disqualify conservatively
-   (there is no depth field to tell a captured outer write apart).
+   (there is no depth field to tell a captured outer write apart), and so
+   does a parameter or block-local of that name in the read's scope (a
+   block's or a lambda's among them) or in a def that scope closes over
+   (Scope.env_host: a define_method block reads its def's locals): it
+   binds the local too, to a value the literal does not describe (`def
+   f(r) r.each { }; r = (1...3)` walks the caller's Range). Another
+   method's parameter binds a local of its own.
    Returns -1 when the receiver has any other origin. */
 int local_sole_range_node(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
@@ -7715,10 +7721,19 @@ int local_sole_range_node(Compiler *c, int recv) {
   int val = -1;
   for (int w = 0; w < nt->count; w++) {
     NodeKind k = nt_kind(nt, w);
-    if (!nt_is_lvar_write_kind(k))
+    int binds = nt_is_param_kind(k) || k == NK_BlockLocalVariableNode;
+    if (!binds && !nt_is_lvar_write_kind(k))
       continue;
     const char *wn = nt_str(nt, w, "name");
     if (!wn || !sp_streq(wn, vn)) continue;
+    if (binds) {
+      Scope *bs = comp_scope_of(c, w), *s = sc;
+      for (int up = 0; s && up <= c->nscopes; up++) {
+        if (s == bs) return -1;
+        s = s->env_host > 0 && s->env_host <= c->nscopes ? &c->scopes[s->env_host - 1] : NULL;
+      }
+      continue;
+    }
     if (k != NK_LocalVariableWriteNode || comp_scope_of(c, w) != sc || val >= 0)
       return -1;
     val = nt_ref(nt, w, "value");

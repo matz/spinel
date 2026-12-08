@@ -61,11 +61,11 @@ Parallel workers mutate the heap, so collection is **stop-the-world at a
 safepoint**. The codegen emits, at loop back-edges of a threaded program,
 `if (SP_UNLIKELY(sp_safepoint_flag)) sp_safepoint();` (design 5.1). A loop
 the header cache proves (`i = 0; while i < a.length ... i += 1`, a body that
-runs no code) and that stores no element polls at the back-edge of the loop
+runs no code) and that neither stores nor pushes an element polls at the back-edge of the loop
 of its function that encloses it, not at its own: it ends within one pass over
 an array nothing in it can grow, which bounds how long a collection waits for
 it as a runtime call over that array does. A loop over such a body that polls
-(the proved one that stores, or one counted to an Integer bound the body
+(the proved one that stores or pushes, or one counted to an Integer bound the body
 leaves as it is) polls once per run of up to 1024 passes, ahead of its test:
 the run ends at the length or bound the test just read, or where the index
 reaches in 1024 steps, so a collection waits at most that many of its cheap

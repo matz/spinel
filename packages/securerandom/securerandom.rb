@@ -14,9 +14,9 @@
 # the kernel.
 #
 # Subset. Present: random_bytes/bytes, hex, base64, urlsafe_base64, uuid
-# (and its uuid_v4 alias), uuid_v7, alphanumeric, and `random_number` for a
+# (and its uuid_v4 alias), uuid_v7, alphanumeric (with `chars:`), and `random_number` for a
 # positive Integer bound. Not modelled: `random_number`'s Float forms (no argument,
-# a bound below 1, a Float or a Range), `base36`, `choose`, and the `chars:` keyword on `alphanumeric` -- all of which are
+# a bound below 1, a Float or a Range), `base36` and `choose` -- all of which are
 # renderings a program can write for itself over `random_bytes`, which the
 # absent ones here are not.
 #
@@ -48,7 +48,10 @@ module SecureRandom
   native_func :draw, [:int], :cbinstr, "sp_crypto_random_bin"
 
   # Returns a random binary String of `n` bytes.
+  # A nil count is the default, as CRuby's Random::Formatter takes it
+  # (SecureRandom.hex(nil) is 32 characters).
   def self.random_bytes(n = 16)
+    n = 16 if n.nil?
     raise ArgumentError, "negative string size" if n < 0
     return SecureRandom.draw(n) if n <= MAX_DRAW
     out = +""
@@ -183,7 +186,28 @@ module SecureRandom
   # `while m <= n` and simply never enters, and `random_bytes(-1)` raising
   # while `alphanumeric(-1)` does not is the sort of asymmetry a port
   # invents by being tidier than the original. Measured, not assumed.
-  def self.alphanumeric(n = 16)
+  # `chars:` draws from the given Array instead, each element by
+  # random_number (unbiased for any size), and nil for n is 16, as in
+  # CRuby; ActiveSupport's base58, base36 and base32 call it so. As in
+  # CRuby, chars: nil and a String raise NoMethodError, and a Float n
+  # draws floor(n) characters.
+  # (chars: defaults to the alphabet, as in CRuby, drawn below by bytes;
+  # chars: nil is a given value and raises as in CRuby)
+  def self.alphanumeric(n = 16, chars: ALPHANUMERIC)
+    n = 16 if n.nil?
+    unless chars.equal?(ALPHANUMERIC)
+      out = +""
+      m = chars.size.to_i
+      # (a Float n draws floor(n) characters, as CRuby's last partial chunk)
+      cnt = n.is_a?(Float) ? n.floor : n
+      i = 0
+      while i < cnt
+        # (values_at and join, as CRuby's choose: a String chars raises)
+        out << chars.values_at(SecureRandom.random_number(m)).join("")
+        i += 1
+      end
+      return out
+    end
     out = +""
     while out.length < n
       want = n - out.length

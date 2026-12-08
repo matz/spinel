@@ -263,10 +263,12 @@ typedef struct {
   struct NtBuilders *builders;
   /* the names of the FFI library modules (ffi_library_module); NULL until the first ask */
   struct NtFfiLibs *ffi_libs;
-  /* the names of each scope's `locals`, split once (nt_scope_locals); NULL
-     until the first ask */
+  /* the names of each scope's `locals`, split once (nt_scope_locals): node
+     id's split is splits[split_at[id] - 1] where split_at[id] is set, few
+     nodes being scopes; NULL until the first ask */
+  int *split_at, nsplit_at;
   struct NtScopeSplit *splits;
-  int nsplits;
+  int nsplits, csplits;
   /* the name written for each slot a pass named (nt_slot_name, nt_set_local_name) */
   struct NtSlots *slots;
   /* arena-backed interned symbol table (node_table.c), owned by and freed

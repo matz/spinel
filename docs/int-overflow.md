@@ -108,7 +108,10 @@ host the compiler runs on:
   (`:second`, `:millisecond`, `:microsecond`, `:nanosecond`) read a 64-bit
   count on every target: on a 32-bit one the result is a Bignum when it does
   not fit, as epoch milliseconds do not.
-- Known gap on 32-bit: FFI marshalling of 64-bit C types is not done.
+- An `ffi_func` `:int64` or `:uint64` argument or answer crosses whole on
+  32-bit: the answer is a Bignum when it does not fit the word.
+- Known gap on 32-bit: an `ffi_struct` field, an `ffi_callback` parameter and
+  `ffi_read_i64` / `ffi_read_u64` of a 64-bit C type still go through the word.
 
 For the developer: `make test-corpus SPINEL_INT_OVERFLOW=wrap` (or `promote`)
 runs the test corpus under that mode, and CI runs both on every push to

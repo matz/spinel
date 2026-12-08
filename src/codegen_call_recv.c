@@ -13471,6 +13471,17 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
     emit_identity_equal(c, recv, argv[0], rt, a0, b);
     return 1;
   }
+  /* (an eql? that is itself boxed: a class under the receiver's defines it, which the receiver's own class
+     does not see; the boxed receiver's class answers at run time through the program's eql? table, and Object's identity where it has none) */
+  if (recv >= 0 && ty_is_object(rt) && argc == 1 && sp_streq(name, "eql?") &&
+      repr_of(c, id).kind == RK_BOXED && !comp_ty_value_obj(c, rt) &&
+      call_target(c, id, ty_object_class(rt), name, 0, NULL) < 0 &&
+      call_target(c, id, ty_object_class(rt), "eql?", CT_METHODS, NULL) < 0) {
+    buf_puts(b, "sp_box_bool(");
+    emit_poly_cmp_ordered(c, "sp_poly_eql_strict_obj", recv, argv[0], b);
+    buf_puts(b, ")");
+    return 1;
+  }
   if (recv >= 0 && ty_is_object(rt) && argc == 1 &&
       (is_eql_or_equal(name)) &&
       call_target(c, id, ty_object_class(rt), name, 0, NULL) < 0 &&
@@ -20360,6 +20371,14 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
       (sp_streq(name, "to_a") || sp_streq(name, "to_ary") || sp_streq(name, "deconstruct")) &&
       repr_of(c, id).kind == RK_BOXED) {
     if (!cplan_boxed_own_arm(c, name, argc)) {
+      /* (an Array subclass's to_a is a new Array, its to_ary itself) */
+      if (sp_streq(name, "to_a") && program_has_arysub(c)) {
+        int tv = ++g_tmp;
+        buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_bsub_cls_of(_t%d) >= 0 && sp_poly_is_array_kind(_t%d.cls_id) ? "
+                      "sp_box_poly_array(sp_poly_to_a_arr(_t%d)) : sp_poly_to_a_self(\"to_a\", _t%d); })", tv, tv, tv, tv, tv);
+        return 1;
+      }
       buf_printf(b, "sp_poly_to_a_self(\"%s\", ", name);
       emit_expr(c, recv, b); buf_puts(b, ")");
       return 1;

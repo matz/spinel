@@ -1,0 +1,25 @@
+"a"
+"b"
+""
+nil
+"xyx"
+"yx"
+"yx"
+"y"
+"y"
+nil
+"y"
+"_k_"
+no implicit conversion of Integer into String
+no implicit conversion of Integer into String
+"_a_"
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+"_a_"
+no implicit conversion of Symbol into String
+no implicit conversion of Symbol into String
+"_a_"
+no implicit conversion of Array into String
+no implicit conversion of Array into String
+"_a_"
+FrozenError

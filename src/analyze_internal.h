@@ -1134,6 +1134,9 @@ int elab_walk_replace(Compiler *c, int old, int with);   /* ...and node with, sp
 int elab_class_opening_body(Compiler *c, int cls, int i, int *header);   /* the i-th opening's statements of class cls the record holds (-1: none), -2 past the last; *header its header */
 int elab_stmt_list(Compiler *c, int node, int *frame);   /* the statement list statement node is an element of, *frame the class or module header around it (-1: main's); -1 for no statement */
 int sce_walk_frame(Compiler *c, HostStep *h, int frame);
+int sce_text_stmt_names(int s, void (*add)(void *ud, const char *name), void *ud);   /* the names a read statement's class_eval texts define */
+void sce_text_names_drop(void);
+int elab_text_names(const NodeTable *t, void (*add)(void *ud, const char *name), void *ud);
 void sce_pending_clear(void);   /* the texts' defs the folds ahead of the walk read are the walk's now */
 int enum_sites_after_graft(Compiler *c, HostStep *h, int body, int at, int n);   /* a grafted text's sites of a builtin's Ruby implementation take their copies */
 void host_lower_now(Compiler *c, HostStep *h, int owner, int body, int at, int n, int scope);

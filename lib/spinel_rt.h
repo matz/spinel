@@ -2048,8 +2048,8 @@ sp_PolyArray *sp_poly_to_poly_array(sp_RbVal v);
    argument as a container regardless, so a nil quietly became a column of nils
    and an Integer stopped the C build. */
 sp_PolyArray *sp_zip_arg(sp_RbVal v);
-static sp_PolyArray *sp_PolyArray_intersect(sp_PolyArray *a, sp_PolyArray *b);
-static sp_PolyArray *sp_PolyArray_union(sp_PolyArray *a, sp_PolyArray *b);
+sp_PolyArray *sp_PolyArray_intersect(sp_PolyArray *a, sp_PolyArray *b);
+sp_PolyArray *sp_PolyArray_union(sp_PolyArray *a, sp_PolyArray *b);
 static inline int sp_poly_is_user_obj(sp_RbVal v);
 static sp_RbVal sp_poly_ary_operand(sp_RbVal v);
 /* `&`, `|` or `^` on two boxed values: two Integers answer inline, and every
@@ -2448,11 +2448,11 @@ static inline sp_float sp_poly_to_f_with_rational(sp_RbVal v) {
 }
 static inline int sp_poly_is_array_kind(int cls_id);                       /* defined below; used by the poly `+` array arm */
 sp_PolyArray *sp_poly_to_poly_array(sp_RbVal v);                    /* defined below */
-static sp_PolyArray *sp_PolyArray_concat(sp_PolyArray *a, sp_PolyArray *b); /* defined below */
-static sp_PolyArray *sp_PolyArray_difference(sp_PolyArray *a, sp_PolyArray *b); /* defined below */
-static sp_PolyArray *sp_PolyArray_intersect(sp_PolyArray *a, sp_PolyArray *b);  /* defined below */
-static sp_PolyArray *sp_PolyArray_union(sp_PolyArray *a, sp_PolyArray *b);      /* defined below */
-static sp_PolyArray *sp_poly_array_repeat(sp_RbVal a, sp_int n);            /* defined below; the poly `*` array arm */
+sp_PolyArray *sp_PolyArray_concat(sp_PolyArray *a, sp_PolyArray *b); /* defined below */
+sp_PolyArray *sp_PolyArray_difference(sp_PolyArray *a, sp_PolyArray *b); /* defined below */
+sp_PolyArray *sp_PolyArray_intersect(sp_PolyArray *a, sp_PolyArray *b);  /* defined below */
+sp_PolyArray *sp_PolyArray_union(sp_PolyArray *a, sp_PolyArray *b);      /* defined below */
+sp_PolyArray *sp_poly_array_repeat(sp_RbVal a, sp_int n);            /* defined below; the poly `*` array arm */
 const char *sp_poly_join(sp_RbVal a, const char *sep);             /* defined below */
 /* int+int in a BOXED slot. This follows the same three-way policy the typed
    sp_int_* macros above follow, because the same program means the same
@@ -3040,7 +3040,7 @@ static inline sp_RbVal sp_poly_pair_to_ary(sp_RbVal e) {
    is copied; the transpose itself raises for any other row that is no
    Array. */
 static sp_int sp_poly_arr_len(sp_RbVal a);           /* defined below */
-static sp_PolyArray *sp_PolyArray_append_all(sp_PolyArray *a, sp_PolyArray *b);  /* defined below */
+sp_PolyArray *sp_PolyArray_append_all(sp_PolyArray *a, sp_PolyArray *b);  /* defined below */
 sp_PolyArray *sp_poly_transpose_rows(sp_PolyArray *a);
 static int sp_poly_user_cmp(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *out);  /* fwd */
 /* An object of the program's subclass of Time or Array (`class Rev <
@@ -4779,7 +4779,7 @@ static SP_INLINE sp_RbVal sp_poly_ary_chk(sp_RbVal v, const char *m, int range_o
    a hash miss answered 0 instead of raising NoMethodError (#3974). */
 static sp_RbVal sp_poly_struct_values(sp_RbVal v);   /* defined below */
 static sp_int sp_poly_arr_len(sp_RbVal a);           /* defined below */
-static sp_PolyArray *sp_PolyArray_append_all(sp_PolyArray *a, sp_PolyArray *b);  /* defined below */
+sp_PolyArray *sp_PolyArray_append_all(sp_PolyArray *a, sp_PolyArray *b);  /* defined below */
 /* A Struct's size and length are its member count; a program object of any
    other class has neither. -1 when v is no Struct. */
 static sp_int sp_poly_struct_size(sp_RbVal v) {
@@ -6533,7 +6533,7 @@ static sp_Complex sp_complex_lmul_poly(sp_RbVal a, sp_Complex b) {
 }
 sp_Complex sp_complex_div_poly(sp_Complex a, sp_RbVal b);
 static sp_RbVal sp_poly_div(sp_RbVal a, sp_RbVal b) { /* Two plain numbers first, as add/sub/mul already do (#3984): none of the checks below can match either tag, and this is what a boxed arithmetic loop actually holds. */ if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) { /* -2**63 / -1 leaves the word, as `0 - a` does */ if (SP_UNLIKELY(b.v.i == -1)) return SP_POLY_INT_OP(sub, (sp_int)0, a.v.i); return sp_box_int(sp_idiv(a.v.i, b.v.i)); } if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(a.v.f / b.v.f); /* before the tower branches, which match on the receiver kind and would convert a user object to a number of that kind */ if (SP_UNLIKELY(sp_poly_is_user_obj(a) || sp_poly_is_user_obj(b))) return sp_poly_binop_bad("/", a, b); /* no number has no `/` (a Regexp, a Range): NoMethodError, not a conversion's TypeError */ if (SP_UNLIKELY(!sp_poly_tower_p(a))) return sp_poly_binop_bad("/", a, b); /* a number divided by nil / true / false is the coerce TypeError, not a division by the 0 it would read as */ if (SP_UNLIKELY(sp_poly_numeric_p(a) && (b.tag == SP_TAG_NIL || b.tag == SP_TAG_BOOL))) return sp_poly_binop_bad("/", a, b); if (SP_UNLIKELY(sp_poly_tower_mismatch(a, b))) return sp_poly_binop_bad("/", a, b); /* Complex first: the Rational arms below read a Complex as 0, so `Complex(4, 8) / Rational(2)` answered (0/1) and `Rational(1, 2) / Complex(1, 2)` divided by zero */ /* A Complex divided by a REAL divides each component, and the typed arms have done that since #3616: boxing the real into c+0i and running the conjugate formula answers NaN where MRI answers Infinity for a Float divisor, and swallows the ZeroDivisionError an Integer 0 owes (integer division rules). The boxed path still boxed, so `Complex(20, 40) / z` with a zero z out of a container answered (NaN+NaN*i) in both modes instead of raising. Complex / Complex keeps the full formula. */ if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) return sp_box_complex(sp_complex_div_poly(sp_poly_as_complex(a), b)); if ((a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) || (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX)) return sp_box_complex(sp_complex_div_c(sp_poly_as_complex(a), sp_poly_as_complex(b))); if (sp_poly_brat_pair(a, b)) { if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) / sp_poly_to_f(b)); return sp_brat_div_poly(a, b); } if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && a.tag != SP_TAG_FLT && b.tag != SP_TAG_FLT) return SP_POLY_RAT_OP(div, 3, a, b); if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f_with_rational(a) / sp_poly_to_f_with_rational(b)); if ((a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT)) return sp_box_bigint(sp_bigint_div(sp_poly_as_bigint(a), sp_poly_as_bigint(b))); return sp_box_int(sp_idiv(sp_poly_to_i(a), sp_poly_to_i(b))); }
-static sp_RbVal sp_poly_str_mod(sp_RbVal a, sp_RbVal b);  /* fwd: defined beside the format helper */
+sp_RbVal sp_poly_str_mod(sp_RbVal a, sp_RbVal b);  /* fwd: defined beside the format helper */
 /* Range#% (step) on a boxed Integer or Float Range, materialized as the
    typed `range % n` is (an Integer or a Float Array): an Integer step over
    an Integer Range walks Integers, any Float makes the walk Floats. */
@@ -7639,7 +7639,7 @@ static sp_int sp_poly_arr_len(sp_RbVal a) {
    keeps `arrs[i]` rooted across this call; `res` and the current `tuple` are
    rooted here so a push-triggered collection cannot reclaim a partial tuple.
    Any empty input yields an empty product. */
-static sp_PolyArray *sp_poly_set_operand(sp_RbVal v);   /* fwd */
+sp_PolyArray *sp_poly_set_operand(sp_RbVal v);   /* fwd */
 sp_PolyArray *sp_poly_product(sp_RbVal *arrs, sp_int n);
 static sp_bool sp_poly_case_eq_match(sp_RbVal pat, sp_RbVal e);   /* defined below */
 /* `when *arr` in a case value: does any element of arr match the
@@ -7704,13 +7704,7 @@ sp_PolyArray *sp_poly_to_poly_array(sp_RbVal v);
    copied into the general Array, which nothing else holds either (the
    analysis asks for this only there, an_push_lifts_boxed), so the push
    stores what CRuby's Array stores. Any other value as it is. */
-static SP_UNUSED sp_RbVal sp_ary_lift_kinds(sp_RbVal a, int kinds) {
-  if (a.tag != SP_TAG_OBJ || !a.v.p) return a;
-  int fits = a.cls_id == SP_BUILTIN_INT_ARRAY ? 1 : a.cls_id == SP_BUILTIN_FLT_ARRAY ? (1 | 2)
-           : a.cls_id == SP_BUILTIN_STR_ARRAY ? 4 : a.cls_id == SP_BUILTIN_SYM_ARRAY ? 8 : -1;
-  if (fits < 0 || !(kinds & ~fits)) return a;
-  return sp_box_poly_array(sp_poly_to_poly_array(a));
-}
+sp_RbVal sp_ary_lift_kinds(sp_RbVal a, int kinds);
 
 /* A boxed value an --rbs `Array[untyped]` seed reads as the poly array: an
    Array of another kind (an Integer array passed on through an `untyped`
@@ -7718,13 +7712,7 @@ static SP_UNUSED sp_RbVal sp_ary_lift_kinds(sp_RbVal a, int kinds) {
    saw an empty Array (#8452). nil stays NULL. Anything else raises
    TypeError, as a seeded Time slot does (#10154): an object of another
    class has no Array header, and reading it as one crashed. */
-static SP_UNUSED sp_PolyArray *sp_poly_as_poly_array(sp_RbVal v) {
-  if (v.tag == SP_TAG_NIL) return NULL;
-  if (SP_LIKELY(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_ARRAY)) return (sp_PolyArray *)v.v.p;
-  if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) return sp_poly_to_poly_array(v);
-  sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Array)", sp_poly_class_name(v)));
-  return NULL;
-}
+sp_PolyArray *sp_poly_as_poly_array(sp_RbVal v);
 
 /* The ARGUMENT of an Array set operation (`&` `|` `-`), arriving through a poly
    slot: an Array at run time becomes the poly array the set-op primitives take,
@@ -7735,20 +7723,8 @@ static SP_UNUSED sp_PolyArray *sp_poly_as_poly_array(sp_RbVal v) {
    Arrays (#3475). */
 /* A boxed argument that has to be an Array (concat's): an Array, or what
    #to_ary answers, else CRuby's TypeError naming its class */
-static SP_UNUSED sp_RbVal sp_poly_ary_arg_ck(sp_RbVal v) {
-  v = sp_poly_ary_operand(v);
-  if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) return v;
-  sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Array", sp_convert_src_name(v)));
-  return v;
-}
-static sp_PolyArray *sp_poly_set_operand(sp_RbVal v) {
-  v = sp_poly_ary_operand(v);
-  if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id))
-    return sp_poly_to_poly_array(v);
-  sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Array",
-                                       sp_convert_src_name(v)));
-  return NULL;  /* unreachable: sp_raise_cls is noreturn */
-}
+sp_RbVal sp_poly_ary_arg_ck(sp_RbVal v);
+sp_PolyArray *sp_poly_set_operand(sp_RbVal v);
 /* Coerce a poly value that a container-read Array method (find/reject/sort/
    each_index) was called on to a poly array, raising CRuby's NoMethodError when
    it is not an Array at run time (e.g. the method reached a nil ivar). (#2928) */
@@ -7759,71 +7735,31 @@ static sp_PolyArray *sp_poly_set_operand(sp_RbVal v) {
 /* The Float owner's coercion for a name it shares with Integer (step): a
    Float box unboxes, anything else raises the NoMethodError the call would
    have raised (the Integer arm has already taken an Integer box). */
-static sp_float sp_poly_float_recv(sp_RbVal v, const char *m) {
-  if (v.tag == SP_TAG_FLT) return v.v.f;
-  sp_raise_nomethod(sp_nomethod_msg(m, v));
-  return 0.0;
-}
+sp_float sp_poly_float_recv(sp_RbVal v, const char *m);
 /* The Range owners' coercions (step / bsearch with a block): a boxed Range
    of the owner's kind is its heap copy, read by value; anything else raises
    the NoMethodError the call would have raised. */
-static SP_UNUSED sp_Range sp_poly_range_recv(sp_RbVal v, const char *m) {
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p) return *(sp_Range *)v.v.p;
-  sp_raise_nomethod(sp_nomethod_msg(m, v));
-  return sp_range_new(0, 0, 0);
-}
-static SP_UNUSED sp_FloatRange sp_poly_frange_recv(sp_RbVal v, const char *m) {
-  sp_FloatRange r = {0};
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return *(sp_FloatRange *)v.v.p;
-  sp_raise_nomethod(sp_nomethod_msg(m, v));
-  return r;
-}
-static SP_UNUSED sp_TimeRange *sp_poly_trange_recv(sp_RbVal v, const char *m) {
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME_RANGE && v.v.p) return (sp_TimeRange *)v.v.p;
-  sp_raise_nomethod(sp_nomethod_msg(m, v));
-  return NULL;
-}
-static SP_UNUSED sp_ObjRange *sp_poly_orange_recv(sp_RbVal v, const char *m) {
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return (sp_ObjRange *)v.v.p;
-  sp_raise_nomethod(sp_nomethod_msg(m, v));
-  return NULL;
-}
+sp_Range sp_poly_range_recv(sp_RbVal v, const char *m);
+sp_FloatRange sp_poly_frange_recv(sp_RbVal v, const char *m);
+sp_TimeRange *sp_poly_trange_recv(sp_RbVal v, const char *m);
+sp_ObjRange *sp_poly_orange_recv(sp_RbVal v, const char *m);
 SP_UNUSED sp_StrRange sp_poly_srange_recv(sp_RbVal v, const char *m);
 /* Integer#even? and #odd? on a boxed receiver: an Integer or a Bignum
    returns its parity, and another value raises NoMethodError, as CRuby's
    Float, Array and String do (sp_poly_recv_i converted them to an Integer). */
-static SP_UNUSED sp_bool sp_poly_parity_p(sp_RbVal v, const char *m, int odd) {
-  if (v.tag == SP_TAG_INT) return (v.v.i % 2 != 0) == odd;
-  if (v.tag == SP_TAG_BIGINT) return !sp_bigint_even_p((sp_Bigint *)v.v.p) == odd;
-  sp_raise_nomethod(sp_nomethod_msg(m, v));
-  return FALSE;
-}
-static sp_int sp_poly_int_recv(sp_RbVal v, const char *m) {
-  if (v.tag == SP_TAG_INT) return v.v.i;
-  /* a Bignum has the method, but this loop counts in an sp_int: say what
-     cannot be done rather than deny the method (#4665) */
-  if (v.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
-  sp_raise_nomethod(sp_nomethod_msg(m, v));
-  return 0;  /* unreachable: sp_raise_nomethod does not return */
-}
+sp_bool sp_poly_parity_p(sp_RbVal v, const char *m, int odd);
+sp_int sp_poly_int_recv(sp_RbVal v, const char *m);
 /* upto's receiver where the limit is a number of class lim_cls: a String
    has upto too, and a numeric limit is its TypeError, where the Integer
    coercion denied the method */
-static SP_UNUSED sp_int sp_poly_upto_recv(sp_RbVal v, const char *lim_cls) {
-  if (sp_rbval_is_string(v))
-    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", lim_cls));
-  return sp_poly_int_recv(v, "upto");
-}
+sp_int sp_poly_upto_recv(sp_RbVal v, const char *lim_cls);
 /* A mutated element that the typed original has no representation for: a
    String written into an Array of Integers through a boxed receiver. CRuby's
    Array holds anything; the typed original cannot, and it cannot be re-laid
    from here (the container slot that holds it is not in reach), so the
    write-back refuses rather than coerce the value into something it was not
    -- the earlier map! write-back answered 0 for such a String. */
-SP_NORETURN SP_COLD static void sp_raise_writeback_kind(sp_RbVal v, const char *into) {
-  sp_raise_cls("TypeError", sp_sprintf("can't store %s in an Array of %s through a boxed receiver",
-                                       sp_poly_class_name(v), into));
-}
+SP_NORETURN SP_COLD void sp_raise_writeback_kind(sp_RbVal v, const char *into);
 /* Can the typed Array behind a box of class cls hold v as an element? Raises
    sp_raise_writeback_kind if not; nil is an element of an Integer or a Float
    Array (a fill(v, 3) past the end pads with it, as the typed fill does), and
@@ -7854,14 +7790,7 @@ sp_bool sp_poly_array_frozen(sp_RbVal v);
    block had already run over every element. */
 /* The receivers a boxed Array face accepts, asked by the generated code ahead of a zero-argument face call (see sp_poly_face_str_ok). */
 static inline int sp_poly_face_array_ok(sp_RbVal v) { return v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id); }
-static sp_PolyArray *sp_poly_array_recv(sp_RbVal v, const char *m, int mut) {
-  if (sp_poly_face_array_ok(v)) {
-    if (mut && sp_poly_array_frozen(v)) sp_raise_frozen_array_at(v.v.p, v.cls_id);
-    return sp_poly_to_poly_array(v);
-  }
-  sp_raise_nomethod(sp_nomethod_msg(m, v));
-  return NULL;  /* unreachable: sp_raise_nomethod does not return */
-}
+sp_PolyArray *sp_poly_array_recv(sp_RbVal v, const char *m, int mut);
 /* A block mutator (select! reject! keep_if delete_if map!) over a boxed
    receiver runs on the Array itself, through the boxed accessors, as CRuby's
    runs on the live array: what the block does to the receiver -- a push, an
@@ -7871,13 +7800,7 @@ static sp_PolyArray *sp_poly_array_recv(sp_RbVal v, const char *m, int mut) {
    is its own receiver here, checked for frozenness first; anything else
    coerces as sp_poly_arr_recv does, into a copy nothing writes back to,
    which is what the write-back did for it too. */
-static sp_RbVal sp_poly_arr_live_recv(sp_RbVal v, const char *m) {
-  if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
-    if (sp_poly_array_frozen(v)) sp_raise_frozen_array_at(v.v.p, v.cls_id);
-    return v;
-  }
-  return sp_box_poly_array(sp_poly_arr_recv(v, m));
-}
+sp_RbVal sp_poly_arr_live_recv(sp_RbVal v, const char *m);
 static inline void sp_PolyArray_set(sp_PolyArray *a, sp_int i, sp_RbVal v);   /* fwd: defined below */
 /* `a.fill(v[, start[, len]])` on a boxed receiver with Integer offsets
    (argc counts v; a nil start is 0, a nil length runs to the end): a
@@ -7901,10 +7824,7 @@ void sp_poly_arr_live_truncate(sp_RbVal a, sp_int n);
    list and the call went on as if over nothing. */
 /* The receivers a boxed Enumerable face accepts (an object at all: sp_enum_items_from answers for the collections), see sp_poly_face_str_ok. */
 static inline int sp_poly_face_enum_ok(sp_RbVal v) { return v.tag == SP_TAG_OBJ; }
-static sp_PolyArray *sp_poly_enum_recv(sp_RbVal v, const char *m) {
-  if (!sp_poly_face_enum_ok(v)) sp_raise_nomethod(sp_nomethod_msg(m, v));
-  return sp_enum_items_from(v);
-}
+sp_PolyArray *sp_poly_enum_recv(sp_RbVal v, const char *m);
 
 /* inject/reduce with a symbol op over a poly iterable (a container-read row
    or a to_a-bearing user object like Set, #3234): fold through the numeric-
@@ -7967,13 +7887,7 @@ static sp_RbVal sp_poly_inject_init_sym(sp_RbVal v, sp_RbVal init, sp_sym op) {
    side: an Array value is spread across the directives, any other value formats
    as a one-element list. Used when the `%` RHS is statically poly so the array
    vs scalar distinction is only known at runtime. */
-static sp_PolyArray *sp_format_args(sp_RbVal v) {
-  if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) return sp_poly_to_poly_array(v);
-  SP_GC_ROOT_RBVAL(v);
-  sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);
-  sp_PolyArray_push(a, v);
-  return a;
-}
+sp_PolyArray *sp_format_args(sp_RbVal v);
 /* Array#<=> across any pair of builtin array kinds: lexicographic element-wise
    compare, breaking ties on length. CRuby asks each pair `<=>`, which is
    sp_poly_spaceship, not sp_poly_cmp: Object#<=> answers 0 for nil against
@@ -7986,62 +7900,14 @@ sp_int sp_poly_arr_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparable);
    Array-typed arguments are passed through directly in codegen, so this runs
    for nil/scalars and for a poly value that may hold an array at run time. */
 /* Kernel#Array's TypeError for a to_ary or to_a (m) that answered a (no Array) */
-static SP_NOINLINE SP_COLD void sp_kernel_array_bad(sp_RbVal x, sp_RbVal a, const char *m) {
-  const char *cn = sp_poly_class_name(x);
-  sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Array (%s#%s gives %s)", cn, cn, m, sp_poly_class_name(a)));
-}
-static sp_PolyArray *sp_kernel_array(sp_RbVal x) {
-  if (x.tag == SP_TAG_NIL) return sp_PolyArray_new();
-  if (x.tag == SP_TAG_OBJ) {
-    /* An existing poly array is returned as-is, preserving object identity as
-       CRuby's Array(arr) does. A typed array cannot be returned directly (the
-       result is a poly array), so its elements are copied. */
-    if (x.cls_id == SP_BUILTIN_POLY_ARRAY) return (sp_PolyArray *)x.v.p;
-    if (x.cls_id == SP_BUILTIN_INT_ARRAY || x.cls_id == SP_BUILTIN_STR_ARRAY ||
-        x.cls_id == SP_BUILTIN_FLT_ARRAY || x.cls_id == SP_BUILTIN_PTR_ARRAY) {
-      sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
-      sp_int n = sp_poly_arr_len(x);
-      for (sp_int i = 0; i < n; i++) sp_PolyArray_push(r, sp_poly_arr_get(x, i));
-      return r;
-    }
-    /* Array(hash) is the pair list and Array(range) enumerates -- the answers
-       the statically-typed arm gives; through an untyped parameter the hash
-       was wrapped whole instead (#4187). */
-    if (sp_poly_is_hash_kind(x.cls_id) ||
-        x.cls_id == SP_BUILTIN_RANGE || x.cls_id == SP_BUILTIN_STR_RANGE)
-      return sp_enum_items_from(x);
-  }
-  /* A USER object is asked for #to_ary, then #to_a, before being wrapped --
-     the same order the statically-typed arm uses (#3721). The static arm only
-     runs when the call site can see the class; an argument arriving through
-     an untyped parameter reached here and was silently wrapped instead, so
-     one object answered two different arrays depending on the route (#4187).
-     A poly-array answer is returned as itself (identity, as CRuby returns
-     to_ary's array); a typed one materializes, as the array cases above do. */
-  if (x.tag == SP_TAG_OBJ && x.cls_id >= 0 && x.v.p) {
-    sp_RbVal a = sp_box_nil();
-    if (sp_obj_to_ary_fn) a = sp_obj_to_ary_fn(x);
-    /* an answer that is no Array and not nil is the conversion's TypeError,
-       as CRuby's rb_check_array_type raises it; nil is to_a's turn */
-    if (a.tag != SP_TAG_NIL && !(a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))) sp_kernel_array_bad(x, a, "to_ary");
-    if (a.tag == SP_TAG_NIL && sp_obj_to_a_fn) {
-      a = sp_obj_to_a_fn(x);
-      if (a.tag != SP_TAG_NIL && !(a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))) sp_kernel_array_bad(x, a, "to_a");
-    }
-    if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))
-      return sp_poly_to_poly_array(a);
-  }
-  sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
-  sp_PolyArray_push(r, x);
-  return r;
-}
+sp_PolyArray *sp_kernel_array(sp_RbVal x);
 /* Issues #770, #789: NULL + bounds guard. Out-of-range set no-ops. */
-static SP_NOINLINE SP_COLD void sp_PolyArray_set_cold(sp_PolyArray *a, sp_int i, sp_RbVal v) { if (!a) return; sp_gc_wb((void*)a); if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY); return; } sp_int orig=i; if (i < 0) i += a->len; if (i < 0) sp_raise_cls("IndexError", sp_sprintf("index %lld too small for array; minimum: %lld",(long long)orig,(long long)-a->len)); if (i > a->len) { /* a gap fills with nil, as in every typed array (#3615) */ sp_RbVal _nil = sp_box_nil(); while (a->len < i) sp_PolyArray_push(a, _nil); } if (i == a->len) { sp_PolyArray_push(a, v); return; } a->data[i] = v; }
+SP_NOINLINE SP_COLD void sp_PolyArray_set_cold(sp_PolyArray *a, sp_int i, sp_RbVal v);
 /* An in-bounds store into a live array, the common case, inlines as the typed
    arrays' does (sp_IntArray_set). */
 static inline void sp_PolyArray_set(sp_PolyArray *a, sp_int i, sp_RbVal v) { if (SP_LIKELY(a && !a->frozen && i >= 0 && i < a->len)) { sp_gc_wb((void*)a); a->data[i] = v; return; } sp_PolyArray_set_cold(a, i, v); }
-static sp_PolyArray *sp_PolyArray_slice(sp_PolyArray *a, sp_int start, sp_int len) { SP_GC_ROOT(a); if (start < 0) start += a->len; if (start < 0) start = 0; sp_PolyArray *b = sp_PolyArray_new(); if (start >= a->len || len <= 0) return b; if (len > a->len - start) len = a->len - start; for (sp_int i = 0; i < len; i++) sp_PolyArray_push(b, a->data[start + i]); return b; }
-static sp_PolyArray *sp_PolyArray_slice_range(sp_PolyArray *a, sp_int start, sp_int end_, sp_int excl) { if (end_ < 0) end_ += a->len; if (start < 0) start += a->len; if (start < 0 || start > a->len) return NULL; /* a start outside [-len, len] is nil (#4524) */ sp_int n = end_ - start + (excl ? 0 : 1); if (n < 0) n = 0; return sp_PolyArray_slice(a, start, n); }
+sp_PolyArray *sp_PolyArray_slice(sp_PolyArray *a, sp_int start, sp_int len);
+sp_PolyArray *sp_PolyArray_slice_range(sp_PolyArray *a, sp_int start, sp_int end_, sp_int excl);
 /* 2-arg slice on a poly receiver: dispatch to the typed slice functions. */
 static sp_RbVal sp_poly_callable_call(sp_RbVal v, sp_int n, const sp_int *args);
 /* Call a bound Method whose stamped ABI a call site could not use: the site
@@ -8053,13 +7919,7 @@ static sp_RbVal sp_poly_callable_call(sp_RbVal v, sp_int n, const sp_int *args);
    past the stamped arity) reaches that generality this way, instead of
    refusing a call the Method can perfectly well take. */
 sp_int sp_method_proc_tramp(void *cap, sp_int argc, sp_int *args);
-static sp_RbVal sp_bm_call_boxed(void *m, sp_int n) {
-  sp_int slots[16];
-  for (sp_int i = 0; i < n && i < 16; i++) slots[i] = _sp_proc_poly_args[i].v.i;
-  _sp_proc_blk = NULL;   /* entered as sp_proc_call enters a proc: no block */
-  sp_method_proc_tramp(m, n < 16 ? n : 16, slots);
-  return _sp_proc_poly_ret;
-}
+sp_RbVal sp_bm_call_boxed(void *m, sp_int n);
 static sp_RbVal sp_poly_callable_spread(sp_RbVal v, sp_RbVal arr, int kwpos);
 sp_RbVal sp_poly_slice(sp_RbVal a, sp_int start, sp_int len);
 /* True when a boxed value is one of the builtin array kinds. */
@@ -8120,53 +7980,23 @@ sp_PolyArray *sp_PolyArray_slice_bang(sp_PolyArray *a, sp_int from, sp_int n);
    sp_poly_to_poly_array). Each emitted row is a boxed PolyArray. */
 /* sp_poly_combination_recur: moved to lib/sp_cold.c */
 void sp_poly_combination_recur(sp_PolyArray *src, sp_int start, sp_int k, sp_PolyArray *acc, sp_PolyArray *out);
-static sp_PolyArray *sp_PolyArray_combination(sp_PolyArray *a, sp_int k) {
-  SP_GC_ROOT(a);
-  sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
-  if (SP_UNLIKELY(!a)) sp_nil_recv("combination"); if (k < 0 || k > a->len) return out;
-  sp_PolyArray *acc = sp_PolyArray_new(); SP_GC_ROOT(acc);
-  sp_poly_combination_recur(a, 0, k, acc, out);
-  return out;
-}
+sp_PolyArray *sp_PolyArray_combination(sp_PolyArray *a, sp_int k);
 /* sp_poly_repeated_combination_recur: moved to lib/sp_cold.c */
 void sp_poly_repeated_combination_recur(sp_PolyArray *src, sp_int start, sp_int k, sp_PolyArray *acc, sp_PolyArray *out);
-static sp_PolyArray *sp_PolyArray_repeated_combination(sp_PolyArray *a, sp_int k) {
-  SP_GC_ROOT(a);
-  sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
-  if (SP_UNLIKELY(!a)) sp_nil_recv("repeated_combination"); if (k < 0) return out;
-  sp_PolyArray *acc = sp_PolyArray_new(); SP_GC_ROOT(acc);
-  sp_poly_repeated_combination_recur(a, 0, k, acc, out);
-  return out;
-}
+sp_PolyArray *sp_PolyArray_repeated_combination(sp_PolyArray *a, sp_int k);
 /* sp_poly_permutation_recur: moved to lib/sp_cold.c */
 void sp_poly_permutation_recur(sp_PolyArray *src, sp_int k, sp_IntArray *used, sp_PolyArray *acc, sp_PolyArray *out);
 /* sp_poly_repeated_permutation_recur: moved to lib/sp_cold.c */
 void sp_poly_repeated_permutation_recur(sp_PolyArray *src, sp_int k, sp_PolyArray *acc, sp_PolyArray *out);
-static sp_PolyArray *sp_PolyArray_repeated_permutation(sp_PolyArray *a, sp_int k) {
-  SP_GC_ROOT(a);
-  sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
-  if (SP_UNLIKELY(!a)) sp_nil_recv("repeated_permutation"); if (k < 0) return out;
-  sp_PolyArray *acc = sp_PolyArray_new(); SP_GC_ROOT(acc);
-  sp_poly_repeated_permutation_recur(a, k, acc, out);
-  return out;
-}
-static sp_PolyArray *sp_PolyArray_permutation(sp_PolyArray *a, sp_int k) {
-  SP_GC_ROOT(a);
-  sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
-  if (SP_UNLIKELY(!a)) sp_nil_recv("permutation"); if (k < 0 || k > a->len) return out;
-  sp_IntArray *used = sp_IntArray_new(); SP_GC_ROOT(used);
-  for (sp_int i = 0; i < a->len; i++) sp_IntArray_push(used, 0);
-  sp_PolyArray *acc = sp_PolyArray_new(); SP_GC_ROOT(acc);
-  sp_poly_permutation_recur(a, k, used, acc, out);
-  return out;
-}
+sp_PolyArray *sp_PolyArray_repeated_permutation(sp_PolyArray *a, sp_int k);
+sp_PolyArray *sp_PolyArray_permutation(sp_PolyArray *a, sp_int k);
 /* A nil-held Array slot is NULL, and nil.dup is nil (#9347). */
-static sp_PolyArray *sp_PolyArray_dup(sp_PolyArray *a) { if (!a) return NULL; SP_GC_ROOT(a); sp_PolyArray *b = sp_PolyArray_new(); for (sp_int i = 0; i < a->len; i++) sp_PolyArray_push(b, a->data[i]); return b; }
+sp_PolyArray *sp_PolyArray_dup(sp_PolyArray *a);
 static sp_PolyArray *sp_PolyArray_to_a(sp_PolyArray *a) { return a ? a : sp_PolyArray_new(); }
 /* The Array `*a` spreads in a call: a copy, and `*nil` is nothing, an empty Array (a rest built from a nil splat is [], #9347). */
 static sp_PolyArray *sp_PolyArray_splat(sp_PolyArray *a) { return a ? sp_PolyArray_dup(a) : sp_PolyArray_new(); }
-static sp_PolyArray *sp_PolyArray_entries(sp_PolyArray *a) { if (SP_UNLIKELY(!a)) sp_nil_recv("entries"); return sp_PolyArray_dup(a); }
-static sp_PolyArray *sp_PolyArray_replace(sp_PolyArray *dst, sp_PolyArray *src) { if (SP_UNLIKELY(!dst)) sp_nil_recv("replace"); if (!src) return dst; if (dst == src) return dst; if (dst->frozen) { sp_raise_frozen_array_at(dst, SP_BUILTIN_POLY_ARRAY); return dst; } dst->len = 0; for (sp_int i = 0; i < src->len; i++) sp_PolyArray_push(dst, src->data[i]); return dst; }
+sp_PolyArray *sp_PolyArray_entries(sp_PolyArray *a);
+sp_PolyArray *sp_PolyArray_replace(sp_PolyArray *dst, sp_PolyArray *src);
 /* Array#replace where the SOURCE is of another kind -- `[1, 2].replace(["x"])`
    is ordinary Ruby, and the receiver becomes a copy of whatever the source
    holds. The typed arms can only serve a source of their own kind, so a poly
@@ -8177,41 +8007,20 @@ static sp_PolyArray *sp_PolyArray_replace(sp_PolyArray *dst, sp_PolyArray *src) 
 sp_PolyArray *sp_PolyArray_replace_from(sp_PolyArray *dst, sp_RbVal src);
 /* Array#+ : a fresh (unfrozen) array of a's then b's elements. */
 /* Array#concat: in-place append of another (any-kind) array's elements */
-static sp_PolyArray *sp_PolyArray_concat_into(sp_PolyArray *a, sp_RbVal other) {
-  SP_GC_ROOT(a);
-  sp_int n = sp_poly_arr_len(other);
-  for (sp_int i = 0; i < n; i++) sp_PolyArray_push(a, sp_poly_arr_get(other, i));
-  return a;
-}
-static sp_PolyArray *sp_PolyArray_concat(sp_PolyArray *a, sp_PolyArray *b) { SP_GC_ROOT(a); SP_GC_ROOT(b); sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r); if (SP_UNLIKELY(!a)) sp_nil_recv("+"); for (sp_int i = 0; i < a->len; i++) sp_PolyArray_push(r, a->data[i]); if (b) for (sp_int i = 0; i < b->len; i++) sp_PolyArray_push(r, b->data[i]); return r; }
+sp_PolyArray *sp_PolyArray_concat_into(sp_PolyArray *a, sp_RbVal other);
+sp_PolyArray *sp_PolyArray_concat(sp_PolyArray *a, sp_PolyArray *b);
 /* Array#* with an Integer on a boxed Array of any storage kind: a fresh
    array holding the elements n times over. */
-static sp_PolyArray *sp_poly_array_repeat(sp_RbVal a, sp_int n) {
-  if (n < 0) sp_raise_cls("ArgumentError", "negative argument");
-  SP_GC_ROOT_RBVAL(a);
-  sp_PolyArray *src = sp_poly_to_poly_array(a); SP_GC_ROOT(src);
-  sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
-  sp_int len = src ? src->len : 0;
-  n = sp_ary_times_chk(n, len);
-  for (sp_int k = 0; k < n; k++)
-    for (sp_int i = 0; i < len; i++) sp_PolyArray_push(r, src->data[i]);
-  return r;
-}
+sp_PolyArray *sp_poly_array_repeat(sp_RbVal a, sp_int n);
 /* A boxed array whose elements are all objects of one class (or nil), moved
    into an sp_PtrArray of their pointers: a one-class hash's `values` (#4846). */
-static sp_PtrArray *sp_PolyArray_to_obj_ptr(sp_PolyArray *a) {
-  SP_GC_ROOT(a);
-  sp_PtrArray *r = sp_PtrArray_new(); SP_GC_ROOT(r);
-  for (sp_int i = 0; a && i < a->len; i++)
-    sp_PtrArray_push(r, a->data[i].tag == SP_TAG_OBJ ? a->data[i].v.p : NULL);
-  return r;
-}
+sp_PtrArray *sp_PolyArray_to_obj_ptr(sp_PolyArray *a);
 /* Array#concat: append b's elements onto a IN PLACE, returning a (unlike the
    fresh-array sp_PolyArray_concat above). Snapshot b's length first so `a` and
    `b` aliasing the same array still terminates. */
-static sp_PolyArray *sp_PolyArray_append_all(sp_PolyArray *a, sp_PolyArray *b) { if (SP_UNLIKELY(!a)) sp_nil_recv("concat"); if (!b) return a; SP_GC_ROOT(a); SP_GC_ROOT(b); sp_int bn = b->len; if (a == b) { /* self-concat: a push may realloc a->data, dangling b->data (same buffer) -- snapshot b first. */ sp_PolyArray *bc = sp_PolyArray_new(); SP_GC_ROOT(bc); for (sp_int i = 0; i < bn; i++) sp_PolyArray_push(bc, b->data[i]); b = bc; } for (sp_int i = 0; i < bn; i++) sp_PolyArray_push(a, b->data[i]); return a; }
+sp_PolyArray *sp_PolyArray_append_all(sp_PolyArray *a, sp_PolyArray *b);
 /* Array#rindex(obj): index of the LAST element == obj, or -1 (arm maps to nil). */
-static sp_int sp_PolyArray_rindex(sp_PolyArray *a, sp_RbVal v) { if (SP_UNLIKELY(!a)) sp_nil_recv("rindex"); for (sp_int i = a->len - 1; i >= 0; i--) if (sp_poly_rb_equal(a->data[i], v)) return i; return -1; }
+sp_int sp_PolyArray_rindex(sp_PolyArray *a, sp_RbVal v);
 /* Array#index / #rindex with a VALUE argument, over any array storage kind:
    the first (or last) position comparing equal, or nil for none. Used
    by the poly-receiver arm, where the element kind is only known at run time. */
@@ -8219,16 +8028,11 @@ static sp_int sp_PolyArray_rindex(sp_PolyArray *a, sp_RbVal v) { if (SP_UNLIKELY
    compared the way the array arms compare (#3761). Answers -1 when the
    receiver is not one, so a caller can fall through. */
 int sp_poly_user_include(sp_RbVal recv, sp_RbVal x);
-static sp_oint sp_poly_arr_index_val(sp_RbVal a, sp_RbVal v, int rev) {
-  sp_int n = sp_poly_arr_len(a);
-  if (rev) { for (sp_int i = n - 1; i >= 0; i--) if (sp_poly_rb_equal(sp_poly_arr_get(a, i), v)) return sp_oint_of(i); }
-  else     { for (sp_int i = 0; i < n; i++)      if (sp_poly_rb_equal(sp_poly_arr_get(a, i), v)) return sp_oint_of(i); }
-  return sp_oint_nil();
-}
+sp_oint sp_poly_arr_index_val(sp_RbVal a, sp_RbVal v, int rev);
 /* Membership for the set operations (-, |, &, intersect?): Ruby matches their
    elements by hash/eql?, not ==, so 2 and 2.0 are different elements. */
 sp_bool sp_poly_eql(sp_RbVal a, sp_RbVal b);
-static sp_bool sp_PolyArray_include_eql(sp_PolyArray *a, sp_RbVal v) { if (SP_UNLIKELY(!a)) sp_nil_recv("include?"); for (sp_int i = 0; i < a->len; i++) if (sp_poly_eql(a->data[i], v)) return TRUE; return FALSE; }
+sp_bool sp_PolyArray_include_eql(sp_PolyArray *a, sp_RbVal v);
 /* The set behind uniq and the set operations of a boxed Array (uniq,
    uniq!, |, &, -, union, intersection, difference, intersect?); the entry
    points above and below hand over to the functions here. They compared
@@ -8270,77 +8074,26 @@ static SP_INLINE sp_bool sp_poly_eql_strict(sp_RbVal a, sp_RbVal b) {
   if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return a.v.i == b.v.i;
   return sp_poly_eql_strict_slow(a, b);
 }
-static void sp_eqlset_init(sp_EqlSet *s) {
-  s->tbl = NULL;
-  s->slots = SP_EQLSET_INL_SLOTS;
-  memset(s->inl, 0, sizeof s->inl);
-  s->vals = sp_PolyArray_new();
-}
+void sp_eqlset_init(sp_EqlSet *s);
 static sp_int *sp_eqlset_data(sp_EqlSet *s) { return s->tbl ? s->tbl->data : s->inl; }   /* tbl never shifts: start 0 */
 /* The slot of the kept value v.eql?, v's hash being h; or the empty slot v
    would take. */
-static sp_int sp_eqlset_slot(sp_EqlSet *s, sp_RbVal v, sp_int h) {
-  sp_int mask = s->slots - 1, *d = sp_eqlset_data(s);   /* an eql? runs Ruby, but nothing it runs reaches s */
-  for (sp_int i = sp_hash_slot(h) & mask;; i = (i + 1) & mask) {
-    sp_int k = d[2 * i];
-    if (!k) return i;
-    if (d[2 * i + 1] == h && sp_poly_eql_strict(v, s->vals->data[(k < 0 ? -k : k) - 1])) return i;
-  }
-}
+sp_int sp_eqlset_slot(sp_EqlSet *s, sp_RbVal v, sp_int h);
 /* Doubles the table, laying the kept values out again by the hashes it
    holds: no #hash runs again. */
 void sp_eqlset_grow(sp_EqlSet *s);
 /* Keeps v, whose hash is h, in the empty slot `at` sp_eqlset_slot gave. */
-static void sp_eqlset_put(sp_EqlSet *s, sp_int at, sp_RbVal v, sp_int h) {
-  sp_PolyArray_push(s->vals, v);
-  sp_int *d = sp_eqlset_data(s);
-  d[2 * at] = s->vals->len;
-  d[2 * at + 1] = h;
-  if (s->vals->len * 2 > s->slots) sp_eqlset_grow(s);
-}
+void sp_eqlset_put(sp_EqlSet *s, sp_int at, sp_RbVal v, sp_int h);
 /* Keeps v unless a value it is eql? to is kept already. */
-static void sp_eqlset_add(sp_EqlSet *s, sp_RbVal v) {
-  SP_GC_ROOT_RBVAL(v);   /* a #hash may drop it from the array it came from */
-  sp_int h = sp_rbval_hash_key(v);
-  sp_int at = sp_eqlset_slot(s, v, h);
-  if (!sp_eqlset_data(s)[2 * at]) sp_eqlset_put(s, at, v, h);
-}
+void sp_eqlset_add(sp_EqlSet *s, sp_RbVal v);
 /* Keeps v unless a value it is eql? to is kept already; returns TRUE if added. */
-static sp_bool sp_eqlset_insert(sp_EqlSet *s, sp_RbVal v) {
-  SP_GC_ROOT_RBVAL(v);
-  sp_int h = sp_rbval_hash_key(v);
-  sp_int at = sp_eqlset_slot(s, v, h);
-  if (sp_eqlset_data(s)[2 * at]) return FALSE;
-  sp_eqlset_put(s, at, v, h);
-  return TRUE;
-}
-static sp_bool sp_eqlset_has(sp_EqlSet *s, sp_RbVal v) {
-  SP_GC_ROOT_RBVAL(v);
-  sp_int h = sp_rbval_hash_key(v);
-  sp_int at = sp_eqlset_slot(s, v, h);
-  return sp_eqlset_data(s)[2 * at] != 0;
-}
-static void sp_eqlset_of(sp_EqlSet *s, sp_RbVal ary) {
-  SP_GC_ROOT_RBVAL(ary);
-  sp_eqlset_init(s);
-  for (sp_int i = 0; i < sp_poly_arr_len(ary); i++) sp_eqlset_add(s, sp_poly_arr_get(ary, i));
-}
+sp_bool sp_eqlset_insert(sp_EqlSet *s, sp_RbVal v);
+sp_bool sp_eqlset_has(sp_EqlSet *s, sp_RbVal v);
+void sp_eqlset_of(sp_EqlSet *s, sp_RbVal ary);
 /* CRuby's rb_ary_includes_by_eql: v.eql? each element in turn. */
-static sp_bool sp_poly_arr_includes_eql(sp_RbVal ary, sp_RbVal v) {
-  SP_GC_ROOT_RBVAL(ary); SP_GC_ROOT_RBVAL(v);
-  for (sp_int i = 0; i < sp_poly_arr_len(ary); i++) if (sp_poly_eql_strict(v, sp_poly_arr_get(ary, i))) return TRUE;
-  return FALSE;
-}
+sp_bool sp_poly_arr_includes_eql(sp_RbVal ary, sp_RbVal v);
 /* The values of a, each one eql? to an earlier one dropped. */
-static sp_PolyArray *sp_PolyArray_uniq(sp_PolyArray *a) {
-  SP_GC_ROOT(a);
-  if (SP_UNLIKELY(!a)) sp_nil_recv("uniq");
-  if (a->len <= 1) return sp_PolyArray_dup(a);
-  sp_EqlSet s = { NULL }; SP_GC_ROOT(s.vals); SP_GC_ROOT(s.tbl);
-  sp_eqlset_init(&s);
-  for (sp_int i = 0; i < a->len; i++) sp_eqlset_add(&s, a->data[i]);
-  return s.vals;
-}
+sp_PolyArray *sp_PolyArray_uniq(sp_PolyArray *a);
 /* uniq!: the kept values are copied back. The receiver is checked for
    frozen before and again after: a #hash or #eql? may have frozen it, and
    CRuby raises then too. */
@@ -8352,79 +8105,44 @@ sp_PolyArray *sp_PolyArray_difference_eql(sp_PolyArray *a, sp_PolyArray *b);
    CRuby's scan when both are small, otherwise a set of the shorter one
    probed by the longer's values, stopping at the first match. */
 sp_bool sp_poly_intersect_p_eql(sp_RbVal a, sp_RbVal b);
-static sp_bool sp_PolyArray_intersect_p_eql(sp_PolyArray *a, sp_PolyArray *b) {
-  if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (!b) return 0;
-  return sp_poly_intersect_p_eql(sp_box_poly_array(a), sp_box_poly_array(b));
-}
-static sp_PolyArray *sp_PolyArray_intersect(sp_PolyArray *a, sp_PolyArray *b) { return sp_PolyArray_intersect_eql(a, b); }
+sp_bool sp_PolyArray_intersect_p_eql(sp_PolyArray *a, sp_PolyArray *b);
+sp_PolyArray *sp_PolyArray_intersect(sp_PolyArray *a, sp_PolyArray *b);
 /* intersect? predicate: early-exit, no allocation (matches CRuby's non-building Array#intersect?). */
-static sp_bool sp_PolyArray_intersect_p(sp_PolyArray *a, sp_PolyArray *b) { if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (!b) return 0; for (sp_int i = 0; i < a->len; i++) if (sp_PolyArray_include_eql(b, a->data[i])) return 1; return 0; }
+sp_bool sp_PolyArray_intersect_p(sp_PolyArray *a, sp_PolyArray *b);
 /* Array#intersect? on two boxed arrays of any storage kind. Coercing both to
    poly arrays built two fresh copies a call, and as sibling arguments the
    second one's allocation collected the first. Only the argument, which the
    walk scans once per receiver element, is coerced (a poly array is taken
    as-is) and rooted; the receiver is read in place. */
-static sp_bool sp_poly_intersect_p(sp_RbVal a, sp_RbVal b) {
-  sp_PolyArray *pb = sp_poly_to_poly_array(b); SP_GC_ROOT(pb);
-  sp_int na = sp_poly_arr_len(a);
-  for (sp_int i = 0; i < na; i++) if (sp_PolyArray_include_eql(pb, sp_poly_arr_get(a, i))) return 1;
-  return 0;
-}
-static sp_PolyArray *sp_PolyArray_union(sp_PolyArray *a, sp_PolyArray *b) { return sp_PolyArray_union_eql(a, b); }
+sp_bool sp_poly_intersect_p(sp_RbVal a, sp_RbVal b);
+sp_PolyArray *sp_PolyArray_union(sp_PolyArray *a, sp_PolyArray *b);
 /* a nil operand is CRuby's TypeError, as the typed arrays' difference has it */
-static sp_PolyArray *sp_PolyArray_difference(sp_PolyArray *a, sp_PolyArray *b) {
-  if (SP_UNLIKELY(!a)) sp_nil_recv("-");
-  if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
-  return sp_PolyArray_difference_eql(a, b);
-}
+sp_PolyArray *sp_PolyArray_difference(sp_PolyArray *a, sp_PolyArray *b);
 /* Array#compact for poly_array: keep elements whose tag is not SP_TAG_NIL. */
-static sp_PolyArray *sp_PolyArray_compact(sp_PolyArray *a) { SP_GC_ROOT(a); sp_PolyArray *b = sp_PolyArray_new(); SP_GC_ROOT(b); if (SP_UNLIKELY(!a)) sp_nil_recv("compact"); for (sp_int i = 0; i < a->len; i++) { if (a->data[i].tag != SP_TAG_NIL) sp_PolyArray_push(b, a->data[i]); } return b; }
-static sp_PolyArray *sp_PolyArray_compact_bang(sp_PolyArray *a) {sp_gc_wb((void*)a);  if (SP_UNLIKELY(!a)) sp_nil_recv("compact!"); sp_int w = 0; for (sp_int i = 0; i < a->len; i++) { if (a->data[i].tag != SP_TAG_NIL) a->data[w++] = a->data[i]; } a->len = w; return a; }
+sp_PolyArray *sp_PolyArray_compact(sp_PolyArray *a);
+sp_PolyArray *sp_PolyArray_compact_bang(sp_PolyArray *a);
 /* An unlimited flatten (or a join) that meets an array it is already inside
    has no answer to give: the flat run would be infinite, so CRuby raises. The
    walk's own frames go first (sp_poly_recur_drop_kind). Off the hot path by
    construction -- they never return. */
-SP_NORETURN SP_COLD static SP_NOINLINE void sp_poly_recur_raise(int kind, const char *msg) {
-  sp_poly_recur_drop_kind(kind);
-  sp_raise_cls("ArgumentError", msg);
-}
+SP_NORETURN SP_COLD SP_NOINLINE void sp_poly_recur_raise(int kind, const char *msg);
 /* Array#flatten -- walk into nested array values recursively. Each
    array-tagged element (IntArray / StrArray / SymArray / FloatArray /
    PolyArray) is expanded inline; scalars are appended as-is. Issue
    #739. A typed array's nil element flattens as nil. */
 void sp_PolyArray_flatten_into(sp_PolyArray *dst, sp_RbVal v);
-static sp_PolyArray *sp_PolyArray_flatten_bang(sp_PolyArray *a);  /* below */
+sp_PolyArray *sp_PolyArray_flatten_bang(sp_PolyArray *a);  /* below */
 sp_PolyArray *sp_PolyArray_flatten(sp_PolyArray *a);
 /* depth-limited flatten: depth counts how many nesting levels unwrap
    (CRuby's flatten(1)); a negative depth flattens fully. */
 void sp_PolyArray_flatten_into_d(sp_PolyArray *out, sp_RbVal v, sp_int depth);
 /* Array#flatten's level, a C int as CRuby's NUM2INT takes it: one past it
    is a RangeError, where the level read as a deep (or no) flatten */
-static SP_UNUSED sp_int sp_flatten_level(sp_int n) {
-  if ((long long)n > 2147483647LL) sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to 'int'", (long long)n));
-  if ((long long)n < -2147483647LL - 1) sp_raise_cls("RangeError", sp_sprintf("integer %lld too small to convert to 'int'", (long long)n));
-  return n;
-}
-static sp_PolyArray *sp_PolyArray_flatten_depth(sp_PolyArray *a, sp_int d) {
-  SP_GC_ROOT(a);
-  sp_PolyArray *b = sp_PolyArray_new(); SP_GC_ROOT(b);
-  if (SP_UNLIKELY(!a)) sp_nil_recv("flatten");
-  int mark = d < 0 ? sp_poly_recur_push(SP_POLY_RECUR_FLATTEN, a, NULL) : sp_poly_recur_save();
-  for (sp_int i = 0; i < a->len; i++) sp_PolyArray_flatten_into_d(b, a->data[i], d);
-  sp_poly_recur_pop(mark);
-  return b;
-}
+sp_int sp_flatten_level(sp_int n);
+sp_PolyArray *sp_PolyArray_flatten_depth(sp_PolyArray *a, sp_int d);
 /* Array#flatten!: replace the receiver's contents with the flattened run
    (aliases observe the mutation). */
-static sp_PolyArray *sp_PolyArray_flatten_bang(sp_PolyArray *a) {sp_gc_wb((void*)a); 
-  if (SP_UNLIKELY(!a)) sp_nil_recv("flatten!");
-  if (a->frozen) sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY);
-  SP_GC_ROOT(a);
-  sp_PolyArray *f = sp_PolyArray_flatten(a); SP_GC_ROOT(f);
-  a->len = 0;
-  for (sp_int i = 0; i < f->len; i++) sp_PolyArray_push(a, f->data[i]);
-  return a;
-}
+sp_PolyArray *sp_PolyArray_flatten_bang(sp_PolyArray *a);
 
 /* Box-into-poly converters used by the printf-with-array codegen
    (`"%fmt" % typed_array`). The format helper expects sp_RbVal
@@ -8577,81 +8295,31 @@ const char *sp_str_format_polyarr_nf(const char *fmt, sp_PolyArray *a);
    operand is the one-element list, per String#%. Without this the String fell
    into the numeric arm of sp_poly_mod, where sp_poly_to_i read it as 0 and the
    divisor 0 raised ZeroDivisionError. */
-static sp_RbVal sp_poly_str_mod(sp_RbVal a, sp_RbVal b) {
-  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
-  sp_PolyArray *ar = (b.tag == SP_TAG_OBJ && sp_poly_is_array_kind(b.cls_id))
-                       ? sp_poly_to_poly_array(b) : sp_PolyArray_new();
-  SP_GC_ROOT(ar);
-  if (!(b.tag == SP_TAG_OBJ && sp_poly_is_array_kind(b.cls_id))) sp_PolyArray_push(ar, b);
-  const char *format = sp_rbval_string_bytes(a);
-  return sp_box_str_new(sp_str_format_polyarr(format ? format : sp_str_empty, ar));
-}
-static const char *sp_str_format_splat(sp_RbVal a) {
-  SP_GC_ROOT_RBVAL(a);
-  sp_int n = sp_poly_arr_len(a);
-  const char *fmt = n > 0 ? sp_poly_to_s(sp_poly_arr_get(a, 0)) : sp_str_empty;
-  SP_GC_ROOT_STR(fmt);
-  sp_PolyArray *rest = sp_PolyArray_new(); SP_GC_ROOT(rest);
-  for (sp_int i = 1; i < n; i++) sp_PolyArray_push(rest, sp_poly_arr_get(a, i));
-  return sp_str_format_polyarr(fmt ? fmt : sp_str_empty, rest);
-}
+sp_RbVal sp_poly_str_mod(sp_RbVal a, sp_RbVal b);
+const char *sp_str_format_splat(sp_RbVal a);
 const char *sp_poly_inspect(sp_RbVal v);            /* %p; defined after the container types */
 
 
 /* Box any array-kind element into a PolyArray so assoc/rassoc can return it
    through their PolyArray* type regardless of the matched pair's own kind
    (a like-typed pair such as [1, 2] is an IntArray, not a PolyArray). */
-static sp_PolyArray *sp_pair_to_poly(sp_RbVal el) {
-  if (el.tag == SP_TAG_OBJ && el.cls_id == SP_BUILTIN_POLY_ARRAY) return (sp_PolyArray *)el.v.p;
-  sp_int n = sp_array_kind_len(el);
-  if (n < 0) n = 0;
-  sp_PolyArray *r = sp_PolyArray_new();
-  SP_GC_ROOT(r);
-  for (sp_int j = 0; j < n; j++) sp_PolyArray_push(r, sp_poly_arr_get(el, j));
-  return r;
-}
+sp_PolyArray *sp_pair_to_poly(sp_RbVal el);
 
 /* Array#assoc -- return the first sub-array whose first element equals `key`.
    Returns NULL when no match so the caller's `.inspect` round-trips to "nil".
    Each pair may be any array kind, so compare element 0 via sp_poly_arr_get;
    a pair with no element 0 (a non-array or empty array) is skipped. */
-static sp_PolyArray *sp_PolyArray_assoc(sp_PolyArray *a, sp_RbVal key) {
-  if (SP_UNLIKELY(!a)) sp_nil_recv("assoc");
-  for (sp_int i = 0; i < a->len; i++) {
-    sp_RbVal el = a->data[i];
-    if (sp_array_kind_len(el) >= 1 && sp_poly_rb_equal(sp_poly_arr_get(el, 0), key))
-      return sp_pair_to_poly(el);
-  }
-  return NULL;
-}
+sp_PolyArray *sp_PolyArray_assoc(sp_PolyArray *a, sp_RbVal key);
 
 /* Array#rassoc -- same as assoc but matches against the second
    element of each sub-array (a pair with fewer than 2 elements is skipped). */
-static sp_PolyArray *sp_PolyArray_rassoc(sp_PolyArray *a, sp_RbVal val) {
-  if (SP_UNLIKELY(!a)) sp_nil_recv("rassoc");
-  for (sp_int i = 0; i < a->len; i++) {
-    sp_RbVal el = a->data[i];
-    if (sp_array_kind_len(el) >= 2 && sp_poly_rb_equal(sp_poly_arr_get(el, 1), val))
-      return sp_pair_to_poly(el);
-  }
-  return NULL;
-}
+sp_PolyArray *sp_PolyArray_rassoc(sp_PolyArray *a, sp_RbVal val);
 /* Depth-bounded variant. depth==0 returns a shallow copy; each
    recursive step decrements depth, and a negative depth means
    "unlimited" (same as flatten without arg). Used by
    `Array#flatten(n)`. */
 void sp_PolyArray_flatten_into_n(sp_PolyArray *dst, sp_RbVal v, sp_int depth);
-static sp_PolyArray *sp_PolyArray_flatten_n(sp_PolyArray *a, sp_int depth) {
-  SP_GC_ROOT(a);
-  sp_PolyArray *b = sp_PolyArray_new();
-  SP_GC_ROOT(b);
-  if (SP_UNLIKELY(!a)) sp_nil_recv("flatten");
-  sp_flatten_level(depth);
-  int mark = depth < 0 ? sp_poly_recur_push(SP_POLY_RECUR_FLATTEN, a, NULL) : sp_poly_recur_save();
-  for (sp_int i = 0; i < a->len; i++) sp_PolyArray_flatten_into_n(b, a->data[i], depth);
-  sp_poly_recur_pop(mark);
-  return b;
-}
+sp_PolyArray *sp_PolyArray_flatten_n(sp_PolyArray *a, sp_int depth);
 /* Transpose a poly-array of typed arrays (each row becomes a column).
    Handles rows that are IntArray, FloatArray, or StrArray.
    Result: a PolyArray of boxed typed column arrays. */
@@ -8663,7 +8331,7 @@ sp_PolyArray *sp_poly_array_transpose(sp_PolyArray *rows);
    `Array#sum` on a poly_array whose runtime tags are uniform int
    (e.g. the result of `arr.map { _1[:int_key] }`). Non-int tags
    contribute zero. */
-static sp_int sp_PolyArray_sum_int(sp_PolyArray *a) { if (SP_UNLIKELY(!a)) sp_nil_recv("sum"); sp_int s = 0; for (sp_int i = 0; i < a->len; i++) { if (a->data[i].tag == SP_TAG_INT) s += a->data[i].v.i; } return s; }
+sp_int sp_PolyArray_sum_int(sp_PolyArray *a);
 /* Array#sum with the default (Integer 0) initial value, folding via sp_poly_add
    so the result promotes to the element class (Float for any Float element,
    Rational/Bignum likewise) rather than dropping non-Integer elements. */
@@ -8674,12 +8342,7 @@ static sp_int sp_PolyArray_sum_int(sp_PolyArray *a) { if (SP_UNLIKELY(!a)) sp_ni
 static sp_RbVal sp_poly_sum_seed(sp_RbVal v, sp_RbVal seed);
 /* The typed sum observes the translation unit's overflow policy, just like
    an Integer block sum. The cold library's unchecked += cannot do that. */
-static sp_int sp_IntArray_sum_checked(sp_IntArray *a, sp_int seed) {
-  sp_int sum;
-  if (sp_IntArray_sum_prefix(a, seed, &sum) != a->len)
-    sp_raise_cls("RangeError", "integer overflow in +");
-  return sum;
-}
+sp_int sp_IntArray_sum_checked(sp_IntArray *a, sp_int seed);
 #ifndef SP_INT_OVERFLOW_MODE_WRAP
 #define sp_IntArray_sum sp_IntArray_sum_checked
 #endif
@@ -8700,20 +8363,13 @@ static sp_RbVal sp_PolyArray_sum_poly(sp_PolyArray *a) {
 }
 /* Array#sum with a String initial value: concatenate the string elements onto
    the initial (["a","b"].sum("") == "ab"). */
-static const char *sp_PolyArray_sum_str(sp_PolyArray *a, const char *init) { const char *s = init ? init : ""; if (SP_UNLIKELY(!a)) sp_nil_recv("sum"); for (sp_int i = 0; i < a->len; i++) { if (sp_rbval_is_string(a->data[i]) && sp_rbval_string_bytes(a->data[i])) s = sp_str_concat(s, sp_rbval_string_bytes(a->data[i])); } return s; }
+const char *sp_PolyArray_sum_str(sp_PolyArray *a, const char *init);
 /* Bignum#downto(hi)/#upto(hi) materialized: a poly array of Bignums from `lo`
    to `hi` inclusive (descending for downto, ascending for upto) (#2305). */
 sp_PolyArray *sp_bigint_range_array(sp_Bigint *lo, sp_Bigint *hi, int up);
 /* Array#sum with an Array initial value over an array of arrays: one-level
    concatenation into a fresh poly array ([[1],[2]].sum([]) == [1, 2]). */
-static sp_PolyArray *sp_PolyArray_sum_concat(sp_PolyArray *a, sp_RbVal init) {
-  SP_GC_ROOT(a);
-  sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
-  sp_PolyArray_flatten_into_n(r, init, 1);
-  if (SP_UNLIKELY(!a)) sp_nil_recv("sum");
-  for (sp_int i = 0; i < a->len; i++) sp_PolyArray_flatten_into_n(r, a->data[i], 1);
-  return r;
-}
+sp_PolyArray *sp_PolyArray_sum_concat(sp_PolyArray *a, sp_RbVal init);
 /* Check each addend as it is appended. A non-Array still goes through
    Array#+, including its to_ary conversion and TypeError wording. */
 static sp_PolyArray *sp_PolyArray_sum_concat_checked(sp_PolyArray *a, sp_RbVal init) {
@@ -8733,19 +8389,15 @@ static sp_PolyArray *sp_PolyArray_sum_concat_checked(sp_PolyArray *a, sp_RbVal i
    without it `a = [1, 2].freeze` followed by any call that widens a -- push of
    a String, replace by another kind -- quietly mutated a frozen array. The
    flag is set AFTER the pushes, which would otherwise raise on it. */
-static sp_PolyArray *sp_PolyArray_from_int_array(sp_IntArray *a) { SP_GC_ROOT(a); sp_PolyArray *p = sp_PolyArray_new(); if (!a) return p; for (sp_int i = 0; i < a->len; i++) sp_PolyArray_push(p, sp_IntArray_box_elem(a, i)); p->frozen = a->frozen; return p; }
-static sp_PolyArray *sp_PolyArray_from_str_array(sp_StrArray *a) { SP_GC_ROOT(a); sp_PolyArray *p = sp_PolyArray_new(); if (!a) return p; for (sp_int i = 0; i < a->len; i++) sp_PolyArray_push(p, SP_SEBOX(a->data[i])); p->frozen = a->frozen; return p; }
+sp_PolyArray *sp_PolyArray_from_int_array(sp_IntArray *a);
+sp_PolyArray *sp_PolyArray_from_str_array(sp_StrArray *a);
 /* String#scan with a pattern that arrives boxed (read out of a table, a
    block parameter over mixed values): a Regexp's payload is the compiled
    pattern; a String is scanned for its bytes, setting $~ as a String pattern
    does; an object of the program is its #to_str (sp_poly_pattern_chk);
    anything else is CRuby's TypeError. The _poly form answers the rows
    a pattern with captures gives (arrays), a String pattern's as Strings. */
-static SP_NORETURN void sp_scan_bad_pattern(sp_RbVal pat) {
-  const char *n = pat.tag == SP_TAG_NIL ? "nil" : pat.tag == SP_TAG_BOOL ? (pat.v.b ? "true" : "false")
-                : sp_poly_class_name(pat);
-  sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Regexp)", n));
-}
+SP_NORETURN void sp_scan_bad_pattern(sp_RbVal pat);
 /* A boxed split/partition pattern that is neither a Regexp nor a String:
    CRuby names the Regexp it wanted. nil is split's whitespace mode, and a
    user object goes on to its #to_str. */
@@ -8775,61 +8427,31 @@ sp_RbVal sp_poly_match_call(sp_RbVal recv, sp_RbVal arg);
 sp_bool sp_poly_match_p_at_arg(sp_RbVal subject, mrb_regexp_pattern *pattern, sp_RbVal position);
 /* start_with? of a candidate known only at run time: a Regexp matches at
    the start of s, anything else is a String prefix or CRuby's TypeError */
-static sp_bool sp_str_start_with_boxed(const char *s, sp_RbVal pat) SP_UNUSED;
-static sp_bool sp_str_start_with_boxed(const char *s, sp_RbVal pat) {
-  if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX)
-    return sp_re_start_with((mrb_regexp_pattern *)pat.v.p, s);
-  return sp_str_start_with(s, sp_poly_arg_str_chk(pat));
-}
-static sp_StrArray *sp_scan_boxed(const char *s, sp_RbVal pat) SP_UNUSED;
-static sp_StrArray *sp_scan_boxed(const char *s, sp_RbVal pat) {
-  if (pat.tag == SP_TAG_OBJ && pat.cls_id >= 0) { SP_GC_ROOT_STR(s); pat = sp_poly_pattern_conv(pat); }
-  if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX)
-    return sp_re_scan((mrb_regexp_pattern *)pat.v.p, s);
-  if (sp_rbval_is_string(pat)) return sp_str_scan(s, sp_poly_to_s(pat));
-  sp_scan_bad_pattern(pat);
-}
-static sp_PolyArray *sp_scan_boxed_poly(const char *s, sp_RbVal pat) SP_UNUSED;
-static sp_PolyArray *sp_scan_boxed_poly(const char *s, sp_RbVal pat) {
-  if (pat.tag == SP_TAG_OBJ && pat.cls_id >= 0) { SP_GC_ROOT_STR(s); pat = sp_poly_pattern_conv(pat); }
-  if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX)
-    return sp_re_scan_poly((mrb_regexp_pattern *)pat.v.p, s);
-  if (sp_rbval_is_string(pat)) {
-    sp_StrArray *r = sp_str_scan(s, sp_poly_to_s(pat)); SP_GC_ROOT(r);
-    return sp_PolyArray_from_str_array(r);
-  }
-  sp_scan_bad_pattern(pat);
-}
-static sp_PolyArray *sp_PolyArray_from_float_array(sp_FloatArray *a) { SP_GC_ROOT(a); sp_PolyArray *p = sp_PolyArray_new(); if (!a) return p; for (sp_int i = 0; i < a->len; i++) sp_PolyArray_push(p, sp_FloatArray_box_elem(a, i)); p->frozen = a->frozen; return p; }
+sp_bool sp_str_start_with_boxed(const char *s, sp_RbVal pat);
+sp_StrArray *sp_scan_boxed(const char *s, sp_RbVal pat);
+sp_PolyArray *sp_scan_boxed_poly(const char *s, sp_RbVal pat);
+sp_PolyArray *sp_PolyArray_from_float_array(sp_FloatArray *a);
 /* Reverse coercions: materialize a concrete typed array from a poly array by
    unboxing each element to the declared element type. Used to honor a typed-array
    return annotation (e.g. RBS `-> Array[String]`) when the body produced a poly
    array -- the element boxes carry the runtime values, so this is a per-element
    unbox, not a reinterpret. */
-static sp_StrArray *sp_StrArray_from_poly_array(sp_PolyArray *a) { sp_StrArray *r = sp_StrArray_new(); if (!a) return r; SP_GC_ROOT(a); SP_GC_ROOT(r); for (sp_int i = 0; i < a->len; i++) sp_StrArray_push_e(r, sp_String_new_shared(sp_poly_to_s(a->data[i]))); return r; }
+sp_StrArray *sp_StrArray_from_poly_array(sp_PolyArray *a);
 /* sp_unbox_oint, not the plain conversion: a typed array carries its nil
    beside the element, and sp_poly_to_i answers 0 for nil (sp_poly_to_f, 0.0).
    A method returning [a] where a is a nullable local reaches here under
    --int-overflow=promote -- the elements are boxed, the declared return is
    the typed array -- and printed [0] for CRuby's [nil] (#4686). */
-static sp_IntArray *sp_IntArray_from_poly_array(sp_PolyArray *a) { sp_IntArray *r = sp_IntArray_new(); if (!a) return r; SP_GC_ROOT(a); SP_GC_ROOT(r); for (sp_int i = 0; i < a->len; i++) sp_IntArray_push_o(r, sp_unbox_oint(a->data[i])); return r; }
-static sp_FloatArray *sp_FloatArray_from_poly_array(sp_PolyArray *a) { sp_FloatArray *r = sp_FloatArray_new(); if (!a) return r; SP_GC_ROOT(a); SP_GC_ROOT(r); for (sp_int i = 0; i < a->len; i++) sp_FloatArray_push_o(r, sp_unbox_ofloat(a->data[i])); return r; }
-static void sp_PolyArray_reverse_bang(sp_PolyArray *a) {sp_gc_wb((void*)a);  if (SP_UNLIKELY(!a)) sp_nil_recv("reverse!");if (a->frozen) {sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY);return;} for (sp_int i = 0, j = a->len - 1; i < j; i++, j--) { sp_RbVal t = a->data[i]; a->data[i] = a->data[j]; a->data[j] = t; } }
-static void sp_PolyArray_shuffle_bang(sp_PolyArray *a) {sp_gc_wb((void*)a);  if (SP_UNLIKELY(!a)) sp_nil_recv("shuffle!");if (a->frozen) {sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY);return;} for (sp_int i = a->len - 1; i > 0; i--) { sp_int j = sp_krand_below(i + 1); sp_RbVal t = a->data[i]; a->data[i] = a->data[j]; a->data[j] = t; } }
+sp_IntArray *sp_IntArray_from_poly_array(sp_PolyArray *a);
+sp_FloatArray *sp_FloatArray_from_poly_array(sp_PolyArray *a);
+void sp_PolyArray_reverse_bang(sp_PolyArray *a);
+void sp_PolyArray_shuffle_bang(sp_PolyArray *a);
 /* poly.reverse: `reverse` is both Array#reverse and String#reverse, so a poly
    receiver dispatches on the runtime kind -- an array yields a reversed poly
    array, anything else reverses its string form (#2905). */
-static sp_RbVal sp_poly_reverse(sp_RbVal v) {
-  if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
-    SP_GC_ROOT_RBVAL(v);
-    sp_PolyArray *r = sp_PolyArray_dup(sp_poly_to_poly_array(v));
-    sp_PolyArray_reverse_bang(r);
-    return sp_box_poly_array(r);
-  }
-  return sp_box_str_new(sp_str_reverse(sp_poly_recv_s(v, "reverse")));
-}
+sp_RbVal sp_poly_reverse(sp_RbVal v);
 void sp_PolyArray_rotate_bang(sp_PolyArray*a,sp_int n);
-static sp_PolyArray *sp_PolyArray_shuffle(sp_PolyArray *a) { if (SP_UNLIKELY(!a)) sp_nil_recv("shuffle"); sp_PolyArray *b = sp_PolyArray_dup(a); sp_PolyArray_shuffle_bang(b); return b; }
+sp_PolyArray *sp_PolyArray_shuffle(sp_PolyArray *a);
 /* When sort hits an incomparable pair the result is discarded and we raise
    ArgumentError, matching CRuby. The comparator cannot raise (it would longjmp
    out of the sort), so it records the offending pair and sort_bang raises after. */
@@ -8837,31 +8459,12 @@ static sp_PolyArray *sp_PolyArray_shuffle(sp_PolyArray *a) { if (SP_UNLIKELY(!a)
    the nil pair. nil defines #<=> and not #<=, so CRuby answers `nil <=> nil`
    with 0 -- [nil, nil].min is nil and .sort is the identity -- while
    `nil <= nil` stays a NoMethodError on the operator path (#4006). */
-static sp_int sp_poly_order_cmp(sp_RbVal a, sp_RbVal b, sp_bool *ok) {
-  sp_poly_bsub_ran = 0;
-  sp_int r = sp_poly_cmp(a, b, ok);
-  /* (not when a Time or Array subclass's own <=> gave nil) */
-  if (!*ok && !sp_poly_bsub_ran) r = sp_poly_cmp_int_arrays(a, b, ok);
-  if (!*ok && a.tag == SP_TAG_NIL && b.tag == SP_TAG_NIL) { *ok = TRUE; r = 0; }
-  /* a Complex orders by its <=>, which sp_poly_cmp leaves to the operator */
-  if (!*ok && sp_poly_complex_cmp_p(a, b)) {
-    sp_oint o = sp_poly_complex_cmp(a, b);
-    if (!o.nil) { *ok = TRUE; r = o.v; }
-  }
-  return r;
-}
+sp_int sp_poly_order_cmp(sp_RbVal a, sp_RbVal b, sp_bool *ok);
 /* One sort's state: whether it met a pair it cannot order, and which. Held
    by the call, not in a static: threads sorting at once read each other's
    pair, and stopped or raised in each other's sort (#11846). */
 typedef struct { int incomparable; sp_RbVal a, b; } sp_sort_ctx;
-static int _sp_poly_cmp_rec(const void *pa, const void *pb, sp_sort_ctx *x) {
-  if (x->incomparable) return 0;
-  sp_bool ok = FALSE;
-  sp_int r = sp_poly_order_cmp(*(const sp_RbVal *)pa, *(const sp_RbVal *)pb, &ok);
-  if (!ok) { x->incomparable = 1; x->a = *(const sp_RbVal *)pa; x->b = *(const sp_RbVal *)pb; return 0; }
-  /* the sign only: a <=> answer of 2**32 must not turn into 0 as an int */
-  return (r > 0) - (r < 0);
-}
+int _sp_poly_cmp_rec(const void *pa, const void *pb, sp_sort_ctx *x);
 /* Bottom-up merge sort over boxed elements. libc qsort visits pairs in an
    implementation-defined order, so which pair gets recorded as incomparable
    (and hence the ArgumentError message operands) would vary by platform; a
@@ -8884,7 +8487,7 @@ sp_RbVal sp_PolyArray_min(sp_PolyArray *a);
    not antisymmetric sees the difference. */
 sp_RbVal sp_PolyArray_minmax_side(sp_PolyArray *a, int want_max);
 void sp_PolyArray_sort_bang(sp_PolyArray *a);
-static sp_PolyArray *sp_PolyArray_sort(sp_PolyArray *a) { if (SP_UNLIKELY(!a)) sp_nil_recv("sort"); sp_PolyArray *b = sp_PolyArray_dup(a); sp_PolyArray_sort_bang(b); return b; }
+sp_PolyArray *sp_PolyArray_sort(sp_PolyArray *a);
 /* A literal array's min and max (`[a, b].max`): CRuby's VM answers them
    without building the array, comparing each new element with the extreme
    so far, `new <=> extreme` -- the other way round from Array#max above, so
@@ -8907,13 +8510,7 @@ sp_FloatArray *sp_FloatArray_nil_lit_ck(sp_FloatArray *a, int want_max);
    reversed for max. Sorting the whole array compared other pairs: an
    incomparable pair was named the other way round (`[1, nil].max(1)`), and
    equal elements came out in another order (`[1, 1.0].max(1)` is [1]). */
-static sp_int sp_nmin_cmp(sp_RbVal a, sp_RbVal b, int rev) {
-  sp_bool ok = FALSE;
-  sp_int r = sp_poly_order_cmp(a, b, &ok);
-  if (!ok) sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with %s failed", sp_poly_class_name(a), sp_cmperr_desc(b)));
-  r = r < 0 ? -1 : r > 0;
-  return rev ? -r : r;
-}
+sp_int sp_nmin_cmp(sp_RbVal a, sp_RbVal b, int rev);
 sp_RbVal sp_nmin_filter(sp_PolyArray *buf, sp_int n, int rev);
 sp_PolyArray *sp_PolyArray_nmin(sp_PolyArray *a, sp_int n, int rev);
 /* Object-array (sp_PtrArray of one user class, TY_OBJ_ARRAY) comparison
@@ -8922,23 +8519,9 @@ sp_PolyArray *sp_PolyArray_nmin(sp_PolyArray *a, sp_int n, int rev);
    `<=>` via the cmp hook, incomparable pairs raising the Comparable
    ArgumentError. Only the fresh result containers allocate; everything live
    across an allocation is rooted. */
-static sp_PolyArray *sp_ptr_array_box(sp_PtrArray *a, int cls_id) {
-  sp_PolyArray *p = sp_PolyArray_new(); SP_GC_ROOT(p);
-  if (a) for (sp_int i = 0; i < a->len; i++)
-    sp_PolyArray_push(p, sp_box_nullable_obj(a->data[i], cls_id));
-  return p;
-}
+sp_PolyArray *sp_ptr_array_box(sp_PtrArray *a, int cls_id);
 sp_PtrArray *sp_PtrArray_sort_obj(sp_PtrArray *a, int cls_id);
-static void sp_PtrArray_sort_obj_bang(sp_PtrArray *a, int cls_id) SP_UNUSED;
-static void sp_PtrArray_sort_obj_bang(sp_PtrArray *a, int cls_id) {sp_gc_wb((void*)a); 
-  if (SP_UNLIKELY(!a)) sp_nil_recv("sort!");
-  if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_PTR_ARRAY); return; }
-  SP_GC_ROOT(a);
-  sp_PolyArray *p = sp_ptr_array_box(a, cls_id);
-  SP_GC_ROOT(p);   /* box's own root is popped on its return; sort_bang runs the user <=> (allocates) */
-  sp_PolyArray_sort_bang(p);
-  for (sp_int i = 0; i < a->len; i++) a->data[i] = p->data[i].v.p;
-}
+void sp_PtrArray_sort_obj_bang(sp_PtrArray *a, int cls_id);
 /* min/max over an object array; empty -> NULL (the object-typed nil). */
 void *sp_PtrArray_minmax_obj(sp_PtrArray *a, int cls_id, int want_max);
 /* delete, include?, index and count over an object array: each element,
@@ -8947,23 +8530,8 @@ void *sp_PtrArray_minmax_obj(sp_PtrArray *a, int cls_id, int want_max);
    the array, so a and v are rooted and the length is read at each step.
    delete answers the last element equal to v, or NULL; index -1 for none. */
 void *sp_PtrArray_delete_obj(sp_PtrArray *a, sp_RbVal v, int cls_id, int dyn);
-static sp_int sp_PtrArray_index_obj(sp_PtrArray *a, sp_RbVal v, int cls_id, int dyn, const char *name) SP_UNUSED;
-static sp_int sp_PtrArray_index_obj(sp_PtrArray *a, sp_RbVal v, int cls_id, int dyn, const char *name) {
-  if (SP_UNLIKELY(!a)) sp_nil_recv(name);
-  SP_GC_ROOT(a); SP_GC_ROOT_RBVAL(v);
-  for (sp_int i = 0; i < a->len; i++)
-    if (sp_poly_rb_equal(dyn ? sp_box_nullable_obj_dyn(a->data[i], cls_id) : sp_box_nullable_obj(a->data[i], cls_id), v)) return i;
-  return -1;
-}
-static sp_int sp_PtrArray_count_obj(sp_PtrArray *a, sp_RbVal v, int cls_id, int dyn) SP_UNUSED;
-static sp_int sp_PtrArray_count_obj(sp_PtrArray *a, sp_RbVal v, int cls_id, int dyn) {
-  if (SP_UNLIKELY(!a)) sp_nil_recv("count");
-  SP_GC_ROOT(a); SP_GC_ROOT_RBVAL(v);
-  sp_int n = 0;
-  for (sp_int i = 0; i < a->len; i++)
-    if (sp_poly_rb_equal(dyn ? sp_box_nullable_obj_dyn(a->data[i], cls_id) : sp_box_nullable_obj(a->data[i], cls_id), v)) n++;
-  return n;
-}
+sp_int sp_PtrArray_index_obj(sp_PtrArray *a, sp_RbVal v, int cls_id, int dyn, const char *name);
+sp_int sp_PtrArray_count_obj(sp_PtrArray *a, sp_RbVal v, int cls_id, int dyn);
 /* Compare two boxed arrays element-wise (Array#<=> semantics): first differing
    comparable element decides, else the shorter array sorts first. Used to order
    Hash#sort's [key, value] pairs. */
@@ -8971,103 +8539,42 @@ int _sp_poly_pair_cmp(const void *pa, const void *pb, sp_sort_ctx *x);
 sp_PolyArray *sp_PolyArray_sort_pairs(sp_PolyArray *a);
 /* Schwartzian helper for Hash#sort_by: `a` is an array of [sort_key, value]
    tuples; sort it by the comparable sort_key and return the values in order. */
-static int _sp_poly_first_cmp(const void *pa, const void *pb, sp_sort_ctx *x) {
-  (void)x;
-  sp_bool ok = FALSE;
-  sp_int r = sp_poly_cmp(sp_poly_arr_get(*(const sp_RbVal *)pa, 0),
-                          sp_poly_arr_get(*(const sp_RbVal *)pb, 0), &ok);
-  return ok ? (r < 0 ? -1 : (r > 0 ? 1 : 0)) : 0;
-}
-static sp_PolyArray *sp_PolyArray_sort_by_first(sp_PolyArray *a) {
-  SP_GC_ROOT(a);
-  sp_PolyArray *b = sp_PolyArray_dup(a); SP_GC_ROOT(b);
-  if (b && b->len > 1) { sp_sort_ctx x = { 0, sp_box_nil(), sp_box_nil() }; _sp_poly_msort(b, _sp_poly_first_cmp, &x); }
-  sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
-  for (sp_int i = 0; b && i < b->len; i++) sp_PolyArray_push(r, sp_poly_arr_get(b->data[i], 1));
-  return r;
-}
+sp_PolyArray *sp_PolyArray_sort_by_first(sp_PolyArray *a);
 /* sort_by's second half, once the block has answered every element: the
    elements in the order of their keys, through the checked index sort. CRuby
    asks the block for every element first and orders the keys after, so a
    pair of keys that do not compare raises only then; and the merge sort
    keeps this O(n log n) where an insertion at each answer was O(n^2). Equal
    keys keep input order. */
-static sp_PolyArray *sp_PolyArray_by_keys_ck(sp_PolyArray *elems, sp_PolyArray *keys) SP_UNUSED;
-static sp_PolyArray *sp_PolyArray_by_keys_ck(sp_PolyArray *elems, sp_PolyArray *keys) {
-  SP_GC_ROOT(elems); SP_GC_ROOT(keys);
-  sp_int n = elems->len;
-  sp_IntArray *idx = sp_IntArray_new(); SP_GC_ROOT(idx);
-  for (sp_int i = 0; i < n; i++) sp_IntArray_push(idx, i);
-  sp_sort_idx_by_poly_ck(idx->data + idx->start, keys->data, n);
-  sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
-  for (sp_int i = 0; i < n; i++) sp_PolyArray_push(r, elems->data[sp_IntArray_get(idx, i)]);
-  return r;
-}
+sp_PolyArray *sp_PolyArray_by_keys_ck(sp_PolyArray *elems, sp_PolyArray *keys);
 /* Hash#sort_by's [sort_key, value] tuples over keys that need not compare:
    the keys' order through the checked index sort, which raises for a pair
    whose `<=>` is nil, and the values in that order. */
 sp_PolyArray *sp_PolyArray_sort_by_first_ck(sp_PolyArray *a);
 /* value-form bangs: CRuby returns self when the call CHANGED the receiver
    and nil when it was a no-op. The plain *_bang statements stay void. */
-static void sp_PolyArray_uniq_bang(sp_PolyArray *a);
-static sp_RbVal sp_PolyArray_uniq_bangq(sp_PolyArray *a) {
-  if (SP_UNLIKELY(!a)) sp_nil_recv("uniq!");
-  sp_int n = a->len;
-  sp_PolyArray_uniq_eql_bang(a);
-  return a->len != n ? sp_box_poly_array(a) : sp_box_nil();
-}
-static sp_RbVal sp_PolyArray_compact_bangq(sp_PolyArray *a) {
-  if (SP_UNLIKELY(!a)) sp_nil_recv("compact!");
-  sp_int n = a->len;
-  sp_PolyArray_compact_bang(a);
-  return a->len != n ? sp_box_poly_array(a) : sp_box_nil();
-}
-static sp_RbVal sp_PolyArray_flatten_bangq(sp_PolyArray *a) {
-  if (SP_UNLIKELY(!a)) sp_nil_recv("flatten!");
-  int ch = 0;
-  for (sp_int i = 0; i < a->len && !ch; i++)
-    if (a->data[i].tag == SP_TAG_OBJ && sp_poly_is_array_kind(a->data[i].cls_id)) ch = 1;
-  if (!ch) return sp_box_nil();
-  sp_PolyArray_flatten_bang(a);
-  return sp_box_poly_array(a);
-}
+void sp_PolyArray_uniq_bang(sp_PolyArray *a);
+sp_RbVal sp_PolyArray_uniq_bangq(sp_PolyArray *a);
+sp_RbVal sp_PolyArray_compact_bangq(sp_PolyArray *a);
+sp_RbVal sp_PolyArray_flatten_bangq(sp_PolyArray *a);
 sp_RbVal sp_PolyArray_flatten_bangq_depth(sp_PolyArray *a, sp_int d);
-static sp_RbVal sp_IntArray_uniq_bangq(sp_IntArray *a) {
-  if (SP_UNLIKELY(!a)) sp_nil_recv("uniq!");
-  sp_int n = a->len;
-  sp_IntArray_uniq_bang(a);
-  return a->len != n ? sp_box_int_array(a) : sp_box_nil();
-}
-static sp_RbVal sp_FloatArray_uniq_bangq(sp_FloatArray *a) {
-  if (SP_UNLIKELY(!a)) sp_nil_recv("uniq!");
-  sp_int n = a->len;
-  sp_FloatArray_uniq_bang(a);
-  return a->len != n ? sp_box_float_array(a) : sp_box_nil();
-}
+sp_RbVal sp_IntArray_uniq_bangq(sp_IntArray *a);
+sp_RbVal sp_FloatArray_uniq_bangq(sp_FloatArray *a);
 /* uniq dedups with eql? (class-strict: 1 and 1.0 both survive), as CRuby. */
 sp_bool sp_poly_eql(sp_RbVal a, sp_RbVal b);
 /* Each element is compared, in order, with the ones kept before it -- the
    same eql? calls in the same order as before -- and a kept one moves down
    to the end of the kept prefix. Shifting the whole tail down over every
    duplicate made a run of duplicates cost a pass of the array each. */
-static void sp_PolyArray_uniq_bang(sp_PolyArray*a){sp_gc_wb((void*)a); if (SP_UNLIKELY(!a)) sp_nil_recv("uniq!");if (a->frozen) {sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY);return;}
-  sp_int w=0;
-  for(sp_int i=0;i<a->len;i++){
-    sp_RbVal v=a->data[i];
-    int dup=0;
-    for(sp_int j=0;j<w&&!dup;j++)dup=sp_poly_eql(a->data[j],v);
-    if(!dup)a->data[w++]=v;
-  }
-  a->len=w;
-}
-static sp_RbVal sp_PolyArray_sample(sp_PolyArray *a) { if (a->len <= 0) return sp_box_nil(); return a->data[sp_krand_below(a->len)]; }
+void sp_PolyArray_uniq_bang(sp_PolyArray*a);
+sp_RbVal sp_PolyArray_sample(sp_PolyArray *a);
 
 /* An array of one user class narrowed to a pointer array (#4444): each
    element boxes with the class the compiler knew (cls), or with the id it
    carries when cls is negative (a class with subclasses), and renders through
    the same inspect a boxed element would. */
-static const char*sp_ObjPtrArray_inspect(sp_PtrArray*a,int cls){SP_GC_ROOT(a);sp_String*s=sp_String_new("[");SP_GC_ROOT(s);for(sp_int i=0;i<a->len;i++){if(i>0)sp_String_append(s,", ");void*e=a->data[i];sp_String_append(s,sp_poly_inspect(cls>=0?sp_box_nullable_obj(e,cls):sp_box_nullable_obj_dyn(e,0)));}sp_String_append(s,"]");return sp_str_dup(s->data);}
-static const char*sp_PolyArrayPtrArray_inspect(sp_PtrArray*a){SP_GC_ROOT(a);sp_String*s=sp_String_new("[");SP_GC_ROOT(s);for(sp_int i=0;i<a->len;i++){if(i>0)sp_String_append(s,", ");sp_String_append(s,sp_PolyArray_inspect((sp_PolyArray*)a->data[i]));}sp_String_append(s,"]");return sp_str_dup(s->data);}
+const char*sp_ObjPtrArray_inspect(sp_PtrArray*a,int cls);
+const char*sp_PolyArrayPtrArray_inspect(sp_PtrArray*a);
 
 /* Poly-key/value hash inspect helpers are defined after sp_poly_inspect
    (they call back into it for their elements), so forward-declare them
@@ -9097,34 +8604,12 @@ SP_COLD void sp_raise_frozen_obj(sp_RbVal v, const char *what);
    Boxing the key lets one helper serve every key type (symbol, string, int,
    ...) via sp_poly_inspect. */
 int sp_exc_protect(void (*fn)(void *), void *ctx);   /* lib/sp_exc.c */
-struct sp_key_insp { sp_RbVal key; const char *text; };
-static void sp_key_insp_run(void *p) {
-  struct sp_key_insp *k = (struct sp_key_insp *)p;
-  k->text = sp_poly_inspect(k->key);
-}
 /* A program object's own #inspect that raises does not replace the
    KeyError: the key is named by its default #<Name:0x...>, as CRuby's.
    site is the raise point's frame (sp_raise_site_t), stored once the key
    is inspected: an inspect that raises and rescues takes none of it. */
-SP_NORETURN static void sp_raise_key_not_found_at(const sp_raise_site_t *site, sp_RbVal key) {
-  /* The caller staged the receiver; a raise inside the key's inspect clears it. */
-  sp_RbVal recv = sp_pending_exc_recv;
-  int has_recv = sp_pending_exc_flags & 1;
-  SP_GC_ROOT_RBVAL(key);
-  SP_GC_ROOT_RBVAL(recv);
-  struct sp_key_insp k = { key, NULL };
-  const char *ins;
-  if (key.tag != SP_TAG_OBJ || !key.v.p) ins = sp_poly_inspect(key);
-  else if (!sp_exc_protect(sp_key_insp_run, &k)) ins = k.text;
-  else ins = sp_sprintf("#<%s:0x%016llx>", sp_poly_class_name(key), (unsigned long long)(uintptr_t)key.v.p);
-  SP_GC_ROOT_STR(ins);
-  if (has_recv) sp_exc_stage_recv(recv);
-  sp_exc_stage_key(key);
-  const char *text = sp_sprintf("key not found: %s", ins);
-  sp_raise_site = site;
-  sp_raise_cls("KeyError", text);
-}
-SP_NORETURN static SP_UNUSED void sp_raise_key_not_found(sp_RbVal key) { sp_raise_key_not_found_at(NULL, key); }
+SP_NORETURN void sp_raise_key_not_found_at(const sp_raise_site_t *site, sp_RbVal key);
+SP_NORETURN void sp_raise_key_not_found(sp_RbVal key);
 /* Array#join for a mixed-element (poly) array: to_s each element via
    sp_poly_to_s and concatenate with sep. Mirrors sp_StrArray_join for
    the boxed-element case. */
@@ -9140,27 +8625,11 @@ sp_PolyArray *sp_typed_to_poly(void *tp, int kind);
 /* The same for a source nothing is known to hold, such as a call's result.
    It roots the source for the call: sp_typed_to_poly allocates the new array
    before it reads the source, and that allocation can collect it. */
-static sp_PolyArray *sp_typed_to_poly_unheld(void *tp, int kind) {
-  SP_GC_ROOT(tp);
-  return sp_typed_to_poly(tp, kind);
-}
+sp_PolyArray *sp_typed_to_poly_unheld(void *tp, int kind);
 /* Compare a poly array against a typed (int/str/float) array by boxing the
    typed side element-wise. `kind` is the typed array's SP_BUILTIN_* tag. */
-static sp_bool sp_PolyArray_eq_typed(sp_PolyArray *pa, void *tp, int kind) {
-  if (!pa || !tp) return FALSE;
-  SP_GC_ROOT(pa); SP_GC_ROOT(tp);  /* sp_typed_to_poly allocates */
-  /* An element's own == allocates. The slot holds the boxed copy from here,
-     and the copy holds the Strings of a source nothing else holds. */
-  tp = sp_typed_to_poly(tp, kind);
-  return sp_PolyArray_eq(pa, (sp_PolyArray *)tp);
-}
-static sp_bool sp_PolyArray_include(sp_PolyArray *a, sp_RbVal v) {
-  if (SP_UNLIKELY(!a)) sp_nil_recv("include?");
-  for (sp_int i = 0; i < a->len; i++) {
-    if (sp_poly_rb_equal(a->data[i], v)) return TRUE;
-  }
-  return FALSE;
-}
+sp_bool sp_PolyArray_eq_typed(sp_PolyArray *pa, void *tp, int kind);
+sp_bool sp_PolyArray_include(sp_PolyArray *a, sp_RbVal v);
 /* include? on a boxed array of any kind, compared with == as the general
    Array's is. It reads the array itself at each step, not a copy, so a
    user == that changes the array (it can also allocate) is seen as in
@@ -10087,7 +9556,7 @@ sp_RbVal sp_poly_slice_or_call(sp_RbVal v, sp_RbVal a, sp_RbVal b);
    refused these shapes rather than answer wrongly (#4322, #4323). `ops` holds
    the spread operand list; the receiver is not in it. */
 sp_PolyArray *sp_poly_zip_n(sp_RbVal a, sp_PolyArray *ops);
-static sp_PolyArray *sp_poly_set_operand(sp_RbVal v);   /* fwd */
+sp_PolyArray *sp_poly_set_operand(sp_RbVal v);   /* fwd */
 sp_PolyArray *sp_poly_product_n(sp_RbVal a, sp_PolyArray *ops);
 /* Kernel#warn's per-message rendering: an Array contributes one line per
    element (recursively, so a nested array flattens and an empty one

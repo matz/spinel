@@ -313,7 +313,9 @@ struct LoadRecord {
   /* lr_const_seen's and lr_const_final's facts of every written name (lr_final_index), and what they are of */
   struct LrFinal { const char *name; int writes, headers, next; unsigned char unseen, removed; } *fin; int nfin, cfin, *fin_head;
   struct { int builds, nst; long entries; const int *at; unsigned ver; unsigned long edits; } fin_of;
-  unsigned char fin_calls;   /* ...1 when a remove_const or a send names no name the record reads: no name is final */
+  unsigned char fin_calls;   /* ...1 when a remove_const names no name the record reads: no name is final */
+  unsigned char fin_dyn;     /* ...1 when a send names no name the record reads (left out of fin_calls: elab_dsend_guards_consts) */
+  signed char fin_guard;     /* ...elab_dsend_guards_consts' answer for this index, -1 not asked */
   int runs_of, runs_ncls, nrun, *rend;  /* lr_run_points: the build/classes/hgen its bits are of, how many statements run code, each region's end */
   unsigned long runs_hgen;
   int *rinst;                /* ...from which statement on an object of each class may exist (lr_rta) */
@@ -19138,6 +19140,24 @@ int elab_const_written_only_by(Compiler *c, const char *name, const LrDef *d) {
   return !lr_call_writes_const_in_tree(r, nt, NULL, name, 0) && !elab_consts_by_value(c, 1);
 }
 
+static void lr_final_index(Compiler *c);
+static int lr_consts_by_value(Compiler *c, int unheld, int arms);
+/* See analyze.h. */
+int elab_dsend_guards_consts(Compiler *c) {
+  if (!c->lrec) return 0;
+  LoadRecord *r = c->lrec;
+  lr_final_index(c);
+  if (r->fin_guard >= 0) return r->fin_guard;
+  /* (a constant may be final: no remove_const of a computed name, nothing
+     the source has that writes one by a computed name, and one not removed
+     by its own) */
+  int any = 0;
+  if (r->fin_dyn && !r->fin_calls && !lr_consts_by_value(c, 0, 0))
+    for (int i = 0; i < r->nfin && !any; i++) any = !r->fin[i].removed;
+  r->fin_guard = (signed char)any;
+  return any;
+}
+
 /* See analyze.h. */
 int elab_source_values_const(Compiler *c, const char *name) {
   LoadRecord *r = lr_get(c);
@@ -19154,10 +19174,16 @@ int elab_source_values_const(Compiler *c, const char *name) {
    or in a const_missing it defines. Read from the tree as it stands (the
    caller keeps the answer). */
 int elab_consts_by_value(Compiler *c, int unheld) {
+  return lr_consts_by_value(c, unheld, 1);
+}
+/* ...with `arms` 0, a computed send's arms (dyn_arm) left out: the calls
+   desugar_dynamic_send makes, after the record may have been asked */
+static int lr_consts_by_value(Compiler *c, int unheld, int arms) {
   const NodeTable *nt = c->nt;
   int hit = 0, n = 0;
   const int *v = nt_nodes_of_kind(nt, NK_CallNode, &n);
   for (int i = 0; !hit && i < n; i++) {
+    if (!arms && nt_int(nt, v[i], "dyn_arm", 0)) continue;
     int u = 0, an = 0;
     const char *m = call_sent_name(nt, v[i], &u);
     const int *av = call_args(nt, v[i], &an);
@@ -19214,6 +19240,8 @@ static void lr_final_index(Compiler *c) {
   for (int b = 0; b < LR_BUCKETS; b++) r->fin_head[b] = -1;
   r->nfin = 0;
   r->fin_calls = 0;
+  r->fin_dyn = 0;
+  r->fin_guard = -1;
   /* a write the source has that a pass since renamed or dropped */
   for (int i = 0; i < r->nsrcw; i++) {
     struct LrFinal *f = lr_final(r, r->srcw[i].name, 1);
@@ -19245,13 +19273,18 @@ static void lr_final_index(Compiler *c) {
       if (e < 0 || r->st[e].region != 0) f->unseen = 1;
     }
   }
-  /* a remove_const, a literal const_set/autoload (not ordered by the record),
-     and a send of a name the record cannot read */
+  /* a remove_const, and a literal const_set/autoload (not ordered by the
+     record). A send of a name the record cannot read is left out: one of two
+     or more arguments, or a splat, may be a const_set or an autoload, and
+     elab_consts_by_value takes that for a write of any name (lr_const_seen);
+     the constant writers of fewer, remove_const and an eval of a String,
+     raise NotImplementedError where such a send reaches them
+     (elab_dsend_guards_consts) */
   NT_FOREACH_KIND(nt, NK_CallNode, n) {
     int ac = 0, a = 0;
     const int *av = call_args(nt, n, &ac);
     const char *m = call_sent_name(nt, n, &a);
-    if (!m) { r->fin_calls = 1; continue; }
+    if (!m) { r->fin_dyn = 1; continue; }
     if (is_const_set_name(m) || is_autoload_name(m)) {
       const char *k = lr_call_const_name(nt, n, 1);
       if (k) {

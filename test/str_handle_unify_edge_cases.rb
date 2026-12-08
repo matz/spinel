@@ -276,6 +276,14 @@ end
 
 p ReplaceReassign.new.run_replace
 p ReplaceReassign.new.run_prepend
+rr_rep = ReplaceReassign.new
+rr_rep_orig = rr_rep.s
+rr_rep.run_replace
+p [rr_rep_orig, rr_rep.s]
+rr_pre = ReplaceReassign.new
+rr_pre_orig = rr_pre.s
+rr_pre.run_prepend
+p [rr_pre_orig, rr_pre.s]
 
 # 13. Multiple assignment from a typed Array[String] into String constants.
 masgn_strs = [+"const_a", +"const_b"]
@@ -298,4 +306,267 @@ begin
 rescue TypeError
   p :deconstruct_type_error
 end
+
+# 15. Multi-statement parenthesized sequence spilling a native String handle tail.
+def paren_spill_handle(i)
+  s = +"x"
+  p((nil; [s, s][i] || "fallback"))
+  p((nil; (nil; [s, s][i] || "fallback")))
+  r1 = (nil; [s, s][i] || "fallback")
+  r2 = (nil; (nil; [s, s][i] || "fallback"))
+  [r1, r2, r1.equal?(s), r2.equal?(s)]
+end
+
+p paren_spill_handle(0)
+
+# 16. Yielding super with conditional return inside nested logical expr before raise.
+class SuperRetBase
+  def pick(flag)
+    yield
+    flag && (return "ok")
+    raise "boom"
+  end
+end
+
+class SuperRetSub < SuperRetBase
+  def pick(flag)
+    super { 0 } || "fallback"
+  end
+end
+
+p SuperRetSub.new.pick(true)
+
+# 17. Compound ivar op-assign evaluates receiver before operand #to_str rebinds ivar.
+class RebindAcc
+  attr_reader :buf
+  def initialize(s)
+    @buf = s
+  end
+  def +(s)
+    RebindAcc.new(@buf + s)
+  end
+end
+
+class RebindToStr
+  def initialize(owner)
+    @owner = owner
+  end
+  def to_str
+    @owner.rebind!
+    GC.start
+    +"arg"
+  end
+end
+
+class RebindAccOwner
+  attr_reader :acc
+  def initialize
+    @acc = RebindAcc.new(+"orig:")
+  end
+  def rebind!
+    @acc = RebindAcc.new(+"rebound:")
+  end
+  def apply_str(s)
+    @acc += s
+    @acc.buf
+  end
+  def apply_boxed(xs)
+    @acc += xs[0]
+    @acc.buf
+  end
+end
+
+p RebindAccOwner.new.apply_str(+"plain")
+owner = RebindAccOwner.new
+p owner.apply_boxed([RebindToStr.new(owner), 1])
+
+# 18. Bound logical-handle receiver in block gsub!.
+gs = "aba".dup
+p((gs || "x").gsub!(/a/) { gs.length; "z" })
+p gs
+
+# 19. Boxed String spliced or filled into a String Array preserves String identity.
+sp_arr = [+"old"]
+sp_s = +"keep"
+sp_box = [sp_s, 1]
+sp_arr[0, 1] = sp_box[0]
+sp_s << "!"
+sp_fill_arr = [+"old2"]
+sp_s2 = +"fill"
+sp_box2 = [sp_s2, 2]
+sp_fill_arr.fill(sp_box2[0], 0, 1)
+sp_s2 << "?"
+p [sp_arr[0], sp_s, sp_arr[0].equal?(sp_s),
+   sp_fill_arr[0], sp_s2, sp_fill_arr[0].equal?(sp_s2)]
+
+# 20. Internal-goto expansions (rescue/retry, loop break, pattern match) before
+# a diverging unresolved call still count as diverging in typed slots/ternaries.
+def diverge_after_retry_ter(ok, u)
+  n = 0
+  ok ? 42 : (begin; n += 1; raise "e" if n == 1; rescue; retry; end; u.no_such_xyz)
+end
+
+def diverge_after_break_ter(ok, u)
+  ok ? 42 : ([1, 2, 3].each { |x| break x if x == 2 }; u.no_such_xyz)
+end
+
+def diverge_after_pm_ter(v, ok, u)
+  ok ? 42 : (case v; in [a, b]; a; else; 0; end; u.no_such_xyz)
+end
+
+def diverge_after_retry_str(ok, u)
+  n = 0
+  s = +"a"
+  if !ok
+    s = (begin; n += 1; raise "e" if n == 1; rescue; retry; end; u.no_such_xyz)
+  end
+  s << "!"
+end
+
+p [diverge_after_retry_ter(true, Object.new),
+   diverge_after_break_ter(true, Object.new),
+   diverge_after_pm_ter([1, 2], true, Object.new),
+   diverge_after_retry_str(true, Object.new)]
+
+begin
+  diverge_after_retry_str(false, Object.new)
+rescue NoMethodError
+  p :retry_diverge_nomethod
+end
+
+# 21. Combined internal rescue/retry goto and escaping conditional return in super.
+class SuperRetryRetBase
+  def pick(flag)
+    yield
+    n = 0
+    begin
+      n += 1
+      raise "e" if n == 1
+    rescue
+      retry
+    end
+    flag && (return "ok:#{n}")
+    raise "boom:#{n}"
+  end
+end
+
+class SuperRetryRetSub < SuperRetryRetBase
+  def pick(flag)
+    super(flag) { 0 } || "fallback"
+  end
+end
+
+p SuperRetryRetSub.new.pick(true)
+begin
+  SuperRetryRetSub.new.pick(false)
+rescue RuntimeError => e
+  p e.message
+end
+
+# 22. Unrolled define_method with class << x: body opens a new scope while
+# singleton-class expression stays in the enclosing scope.
+class DmScTarget
+  def tag; :base; end
+end
+
+class DmScHost
+  %w[a b].each do |n|
+    define_method("def_sclass_#{n}") do
+      [defined?(class << n; end), defined?(class << n.upcase; end), n]
+    end
+  end
+
+  [1, 2].each do |n|
+    define_method("sclass_body_#{n}") do
+      class << self
+        n = 99
+        p n
+      end
+      n
+    end
+  end
+
+  [1, 2].each do |n|
+    define_method("sclass_local_#{n}") do
+      x = DmScTarget.new
+      class << x
+        def tag; :sing; end
+      end
+      [x.tag, n]
+    end
+  end
+end
+
+dm_sc = DmScHost.new
+p [dm_sc.def_sclass_a, dm_sc.def_sclass_b]
+p [dm_sc.sclass_body_1, dm_sc.sclass_body_2]
+p [dm_sc.sclass_local_1, dm_sc.sclass_local_2]
+
+# 23. String <=> holds receiver handle across RHS mutation that grows buffer
+# and even when RHS rebinds the receiver local.
+cmp_s = +"a"
+p(cmp_s <=> (cmp_s << ("z" * 40); cmp_s))
+cmp_s2 = +"a"
+p(cmp_s2 <=> (cmp_s2 << ("z" * 40); cmp_s2 = +"a"; "az"))
+cmp_nil = nil
+p [cmp_nil <=> "a", "a" <=> cmp_nil, cmp_nil <=> cmp_nil]
+
+# 24. String attr/cvar/gvar/const assignments from boxed String/nil keep
+# handle identity and nil, and storing a boxed non-String never calls #to_str.
+class ToStrSpy
+  attr_reader :calls
+  def initialize
+    @calls = 0
+  end
+  def to_str
+    @calls += 1
+    +"from_spy"
+  end
+end
+
+class SlotAssignBox
+  attr_accessor :tag
+  @@cv = +"init_cv"
+  def initialize
+    @tag = +"init_iv"
+  end
+  def self.set_cv(xs)
+    @@cv = xs[0]
+    @@cv
+  end
+end
+
+$str_slot_gv = +"init_gv"
+def set_str_slot_gv(xs)
+  $str_slot_gv = xs[0]
+  $str_slot_gv
+end
+
+sb = SlotAssignBox.new
+s_attr = +"attr_v"
+sb.tag = [s_attr, 1][0]
+s_attr << "!"
+s_cv = +"cv_v"
+cv_r = SlotAssignBox.set_cv([s_cv, 1])
+s_cv << "!"
+s_gv = +"gv_v"
+gv_r = set_str_slot_gv([s_gv, 1])
+s_gv << "!"
+s_const = +"const_v"
+SLOT_ASSIGN_CONST = [s_const, 1][0]
+s_const << "!"
+p [sb.tag, sb.tag.equal?(s_attr), cv_r, cv_r.equal?(s_cv), gv_r, gv_r.equal?(s_gv),
+   SLOT_ASSIGN_CONST, SLOT_ASSIGN_CONST.equal?(s_const)]
+sb.tag = [nil, 1][0]
+p [sb.tag, SlotAssignBox.set_cv([nil, 1]), set_str_slot_gv([nil, 1])]
+
+spy = ToStrSpy.new
+spy_arr = [spy, 1]
+sb.tag = spy_arr[0]
+cv_spy = SlotAssignBox.set_cv(spy_arr)
+gv_spy = set_str_slot_gv(spy_arr)
+SLOT_ASSIGN_SPY_CONST = spy_arr[0]
+p [sb.tag.equal?(spy), cv_spy.equal?(spy), gv_spy.equal?(spy), SLOT_ASSIGN_SPY_CONST.equal?(spy), spy.calls]
+
+
 

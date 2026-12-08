@@ -10,6 +10,7 @@
 #include "builtin_ops.h"
 #include "codegen_poly.h"
 #include "value_pos.h"
+#include "value_origin.h"
 #include "call_plan.h"
 #include "implicit_calls.h"
 #include "holder.h"
@@ -1431,77 +1432,114 @@ static int local_range_held(Compiler *c, int node) {
    with an element that may be one, a local written such a literal in its
    scope, or a rest parameter a call passed one (range_held) -- a builtin's
    Method wrapper's rest takes the Method's calls, which no site shows, so
-   any argument. The walk through the locals' writes is bounded: a local
-   written an Array of its own elements would loop. */
-static int g_range_src_depth = 0;
-static int array_src_holds_range(Compiler *c, int recv) {
+   any argument. Memoized on VoWalk's VOK_ELEM / VOK_LOCAL keys so a local
+   written an Array of its own elements terminates cleanly. */
+static int array_src_holds_range(VoWalk *w, Compiler *c, int recv, int depth) {
   const NodeTable *nt = c->nt;
-  if (recv < 0 || g_range_src_depth > 4) return 0;
-  int r = 0;
-  g_range_src_depth++;
-  if (nt_kind(nt, recv) == NK_ArrayNode) {
-    int ne = 0; const int *el = nt_arr(nt, recv, "elements", &ne);
+  if (recv < 0 || recv >= nt->count) return 0;
+  NodeKind rk = nt_kind(nt, recv);
+  if (rk == NK_ArrayNode) {
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_elem(recv, 0), depth, &fr);
+    if (pr != VOR_EXPLORE) return (int)pr;
+    int r = 0, ne = 0;
+    const int *el = nt_arr(nt, recv, "elements", &ne);
     for (int k = 0; k < ne && !r; k++)
-      r = nt_kind(nt, el[k]) != NK_SplatNode && value_may_be_range(c, el[k]);
+      r = nt_kind(nt, el[k]) != NK_SplatNode && vo_walk_node(w, el[k], depth + 1);
+    return vo_pred_leave(vo_walk_memo(w), &fr, r);
   }
-  else if (nt_kind(nt, recv) == NK_LocalVariableReadNode) {
+  if (rk == NK_LocalVariableReadNode) {
     const char *vn = nt_str(nt, recv, "name");
-    Scope *sc = comp_scope_of(c, recv);
-    if (vn && sc && comp_scope_rest_param_is(sc, vn)) {
+    Scope *sc = vn ? comp_scope_of(c, recv) : NULL;
+    if (!vn || !sc) return 0;
+    if (comp_scope_rest_param_is(sc, vn)) {
       LocalVar *lv = scope_local(sc, vn);
-      r = bam_is_wrapper(c, sc->idx) || (lv && lv->range_held);
+      if (bam_is_wrapper(c, sc->idx) || (lv && lv->range_held)) return 1;
     }
-    for (int w = vn && sc ? an_local_writes_named_first(c, vn) : -1; w >= 0 && !r; w = an_local_writes_named_next(w)) {
-      const char *wn = nt_str(nt, w, "name");
-      int v = nt_ref(nt, w, "value");
-      r = comp_scope_of(c, w) == sc && wn && sp_streq(wn, vn) && v >= 0 &&
-          nt_kind(nt, v) == NK_ArrayNode && array_src_holds_range(c, v);
+    int si = (int)(sc - c->scopes);
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(si, vn), depth, &fr);
+    if (pr != VOR_EXPLORE) return (int)pr;
+    int r = 0;
+    for (int wi = comp_lvw_first_sc(c, si, vn); wi >= 0 && !r; wi = comp_lvw_next_sc(c, wi)) {
+      if (nt_kind(nt, wi) != NK_LocalVariableWriteNode || comp_scope_of(c, wi) != sc) continue;
+      const char *wn = nt_str(nt, wi, "name");
+      int v = nt_ref(nt, wi, "value");
+      if (wn && sp_streq(wn, vn) && v >= 0 && nt_kind(nt, v) == NK_ArrayNode &&
+          array_src_holds_range(w, c, v, depth + 1))
+        r = 1;
     }
+    return vo_pred_leave(vo_walk_memo(w), &fr, r);
   }
-  g_range_src_depth--;
-  return r;
+  return 0;
 }
 
-/* One value position of a value that may be a Range: a Range-typed value, a
-   read of a slot one was written into, a Range literal, a call of a method
-   whose value can be one (Scope.ret_range), or an element read out of an
-   Array that may hold one (array_src_holds_range: `[1..2, "s"][i]`, and the
-   element a splat spreads into a call, read as `r[k]` out of the rest). A
-   walk that gave up, which a tree cannot cause, may be one. */
-static int range_value_arm(const VpLeaf *leaf, void *ud) {
+static int range_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
+  (void)w; (void)depth; (void)ud;
+  return leaf->kind == VPK_GAVE_UP ? 1 : 0;
+}
+
+static VoAction range_value_node(VoWalk *w, int node, int depth, void *ud) {
   Compiler *c = ud;
   const NodeTable *nt = c->nt;
-  if (leaf->kind == VPK_GAVE_UP) return 1;
-  if (leaf->kind != VPK_EXPR) return 0;
-  int node = leaf->node;
   /* (an instance of a Range subclass is a Range) */
-  if (comp_ntype(c, node) == TY_RANGE || comp_ty_is_rangesub(c, comp_ntype(c, node))) return 1;
+  TyKind nt_t = comp_ntype(c, node);
+  if (nt_t == TY_RANGE || comp_ty_is_rangesub(c, nt_t)) return VO_STOP_1;
   switch (nt_kind(nt, node)) {
-  case NK_LocalVariableReadNode: return local_range_held(c, node);
-  case NK_RangeNode: return 1;
+  case NK_LocalVariableReadNode:
+    return local_range_held(c, node) ? VO_STOP_1 : VO_STOP_0;
+  case NK_RangeNode:
+    return VO_STOP_1;
   case NK_CallNode: {
     const char *nm = nt_str(nt, node, "name");
     int recv = nt_ref(nt, node, "receiver"), mi = -1;
     static const char *const elem_rd[] = { "[]", "at", "fetch", "first", "last", "sample", NULL };
-    if (recv >= 0 && nm && str_in(nm, elem_rd) && array_src_holds_range(c, recv)) return 1;
+    if (recv >= 0 && nm && str_in(nm, elem_rd) && array_src_holds_range(w, c, recv, depth + 1))
+      return VO_STOP_1;
     if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) mi = comp_self_call_mi(c, node, nm);
     else if (ty_is_object(comp_ntype(c, recv))) mi = call_target(c, node, ty_object_class(comp_ntype(c, recv)), nm, 0, NULL);
-    return mi >= 0 && mi < c->nscopes && c->scopes[mi].ret_range;
+    return (mi >= 0 && mi < c->nscopes && c->scopes[mi].ret_range) ? VO_STOP_1 : VO_STOP_0;
   }
-  default: return 0;
+  default:
+    return VO_CONT;
   }
 }
 
 /* Can node's value be a Range, by its form: a Range-typed value, a read of
    a slot one was written into, an arm of a conditional, or a call of a
-   method whose value can be one (Scope.ret_range)? Read through the
-   iterator with every shape (if, unless, case, case/in, begin, the rescue
-   modifier and `||`/`&&`, both sides), which has no limit on the length of an
-   `elsif` ladder or of a chain of `||`. */
+   method whose value can be one (Scope.ret_range)? Read through VoWalk
+   with every VP shape (if, unless, case, case/in, begin, the rescue
+   modifier and `||`/`&&`, both sides). */
 int value_may_be_range(Compiler *c, int node) {
-  if (node < 0) return 0;
-  if (comp_ntype(c, node) == TY_RANGE || comp_ty_is_rangesub(c, comp_ntype(c, node))) return 1;
-  return for_each_value_position(c->nt, node, VP_AND_LEFT | VPS_ALL, range_value_arm, c);
+  const NodeTable *nt = c->nt;
+  if (node < 0 || node >= nt->count) return 0;
+  TyKind t = comp_ntype(c, node);
+  if (t == TY_RANGE || comp_ty_is_rangesub(c, t)) return 1;
+  switch (nt_kind(nt, node)) {
+  case NK_RangeNode:
+    return 1;
+  case NK_LocalVariableReadNode:
+    return local_range_held(c, node);
+  case NK_IntegerNode: case NK_FloatNode: case NK_StringNode: case NK_InterpolatedStringNode:
+  case NK_SymbolNode: case NK_InterpolatedSymbolNode: case NK_NilNode: case NK_TrueNode:
+  case NK_FalseNode: case NK_ArrayNode: case NK_HashNode: case NK_SelfNode:
+  case NK_ConstantReadNode: case NK_ConstantPathNode: case NK_InstanceVariableReadNode:
+  case NK_ClassVariableReadNode: case NK_GlobalVariableReadNode:
+    return 0;
+  default:
+    break;
+  }
+  VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_VP_AND_LEFT,
+    .max_depth = 16,
+    .is_pred = 1,
+    .absorb = 1,
+    .capped_val = 1,
+    .cycle_val = 0,
+    .on_node = range_value_node,
+    .on_vp_special = range_vp_special
+  };
+  return vo_walk_run(c, &cfg, node, c);
 }
 
 int index_may_be_range(Compiler *c, int node) {

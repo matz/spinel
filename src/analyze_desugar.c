@@ -38599,14 +38599,16 @@ int desugar_missing_cvalue_calls(Compiler *c) {
 
 /* `(<held operands>; <row>(<arg>); <call>)`: a reason row (`__mm_why_set(why)`, `__mm_why_keep`) run after the
    operands of call or super id, which may run a hook, and before it (sd_hold_call_all), under parent p; 1 where a
-   held operand moved */
-static int mm_why_put(Compiler *c, NodeTable *nt, int id, int p, const char *row, int arg) {
+   held operand moved, with the node that took the call's place in *put */
+static int mm_why_put(Compiler *c, NodeTable *nt, int id, int p, const char *row, int arg, int *put) {
   int *pre = NULL, mark = nt->count, np = sd_hold_call_all(c, id, &pre), held = np > 0;
   if (np < 0) np = 0;
   int set = fwd_new_call(nt, -1, row, arg);
   nt_mark_builtin_call(nt, set);
   pre[np++] = set;
-  nt_replace_child(nt, p, id, disp_ahead(nt, pre, np, id));
+  int seq = disp_ahead(nt, pre, np, id);
+  if (put) *put = seq;
+  nt_replace_child(nt, p, id, seq);
   free(pre);
   comp_grow_node_arrays(c);
   for (int j = mark; j < nt->count; j++) {
@@ -38636,7 +38638,7 @@ static int mm_why_entries(Compiler *c, NodeTable *nt) {
       for (int i = 0; i < ns; i++) {
         int t = cplan_user(c, sup[i]).mi;
         if (t < 0 || t >= c->nscopes || !is_method_missing_method(comp_scope_user_name(&c->scopes[t])) || parent[sup[i]] < 0) continue;
-        mm_why_put(c, nt, sup[i], parent[sup[i]], "__mm_why_keep", -1);
+        mm_why_put(c, nt, sup[i], parent[sup[i]], "__mm_why_keep", -1, NULL);
         free(parent);
         parent = an_parent_map(nt);
       }
@@ -38664,6 +38666,22 @@ static int mm_why_entries(Compiler *c, NodeTable *nt) {
   }
   return changed;
 }
+/* The parents of the nodes under `node`, itself under `up`, written into a map of *cap entries that grows to the
+   table's count: the part of a parent map (an_parent_map) that a rewrite which put new nodes under one node changed */
+static void mm_why_parents_under(const NodeTable *nt, int **parent, int *cap, int node, int up) {
+  if (nt->count > *cap) {
+    *parent = sp_xrealloc(*parent, sizeof(int) * ((size_t)nt->count + 1));
+    for (int j = *cap; j < nt->count; j++) (*parent)[j] = -1;
+    *cap = nt->count;
+  }
+  if (node < 0 || node >= nt->count) return;
+  /* (a node that stands in two places has the parent of the higher id, as in an_parent_map; the rewrite's
+     nodes are new, so theirs are higher than the ones they take a child from) */
+  if (up > (*parent)[node]) (*parent)[node] = up;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (ch < nt->count) mm_why_parents_under(nt, parent, cap, ch, node);
+}
 /* A call of a method_missing for a call that found no method (mm_why_mark: the
    split's, a super's, the call plan's arms) sets the reason CRuby's
    BasicObject#method_missing tells its error by, as CRuby's dispatch does
@@ -38685,7 +38703,7 @@ int desugar_method_missing_why(Compiler *c) {
     if (!(n & (n - 1))) ids = sp_xrealloc(ids, sizeof(int) * (size_t)(n ? 2 * n : 1));
     ids[n++] = id;
   }
-  int *parent = n ? an_parent_map(nt) : NULL;
+  int *parent = n ? an_parent_map(nt) : NULL, pcap = nt->count;
   for (int i = 0; i < n && parent; i++) {
     int id = ids[i], p = parent[id], r = nt_ref(nt, id, "receiver");
     /* (a call on another object that no program method answers, such as a
@@ -38697,10 +38715,14 @@ int desugar_method_missing_why(Compiler *c) {
     if (p < 0 || (pl.dispatch == CP_NONE && pl.mi < 0)) continue;
     nt_node_set_int(nt, id, "mm_why_put", 1);
     int why = (int)nt_int(nt, id, "mm_why", 0) - 1;
-    int held = why >= 0 ? mm_why_put(c, nt, id, p, "__mm_why_set", nt_new_int(nt, why)) : mm_why_put(c, nt, id, p, "__mm_why_keep", -1);
+    int put = -1;
+    if (why >= 0) mm_why_put(c, nt, id, p, "__mm_why_set", nt_new_int(nt, why), &put);
+    else mm_why_put(c, nt, id, p, "__mm_why_keep", -1, &put);
     if (r >= 0 && nt_ref(nt, id, "receiver") != r) cls_fact_same(c, nt_ref(nt, id, "receiver"), r);
-    /* (a held operand stands under its write now, which a later call's place may be in) */
-    if (held) { free(parent); parent = an_parent_map(nt); }
+    /* (a held operand stands under its write now, which a later call's place may be in: the map takes the
+       parents under the call's new place, the one part of the tree the rewrite changed, where a rebuild of the
+       whole map for each such call was the square of a program's calls) */
+    mm_why_parents_under(nt, &parent, &pcap, put, p);
     changed = 1;
   }
   free(parent);

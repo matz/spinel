@@ -65,6 +65,21 @@ def blocal
   t
 end
 
+# a define_method block reads its def's parameter (the block's scope closes
+# over the def's locals): walked, taken, and sized before the literal
+class DmEach
+  def self.mk(rm) = define_method(:dm_each) { s = 0; rm.each { |k| s += k }; rm = (1...3); s }
+end
+class DmTake
+  def self.mk(rn) = define_method(:dm_take) { x = rn.take(2); rn = (5..); x }
+end
+class DmSize
+  def self.mk(rp) = define_method(:dm_size) { x = rp.size; rp = (1..); x }
+end
+DmEach.mk(1..3)
+DmTake.mk(1..3)
+DmSize.mk(1..3)
+
 p req(1..3)
 p cond(1..3, 0)
 p cond(1..3, 2)
@@ -75,3 +90,6 @@ p opt(7)
 p lam.call(1..4)
 p endless(1..)
 p blocal
+p DmEach.new.dm_each
+p DmTake.new.dm_take
+p DmSize.new.dm_size

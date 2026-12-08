@@ -1,0 +1,6 @@
+false
+"A".."C"
+true
+r: Range "x".."z"
+["A", "B", "C"]
+false

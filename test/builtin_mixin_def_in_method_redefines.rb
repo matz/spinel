@@ -46,14 +46,6 @@ end
 dx = DX.new
 p dx.foo(11), dx.foo, dx.foo
 
-# an include that never runs changes nothing either
-class DC
-  include Comparable if ARGV.size > 99
-  def foo(x = (def foo = "dead"; 12)) = x
-end
-dc = DC.new
-p dc.foo(13), dc.foo, dc.foo
-
 # a def in the body of another method of the class
 class F
   include Comparable

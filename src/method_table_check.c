@@ -141,7 +141,6 @@ static void mtab_note(Compiler *c, MtSite s) {
   s.phase = sp_xstrdup(s.phase);
   s.fname = fname ? sp_xstrdup(fname) : NULL;
   s.ftgt = ftgt ? sp_xstrdup(ftgt) : NULL;
-  if (!s.name || !s.phase || (fname && !s.fname) || (ftgt && !s.ftgt)) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   m->site[m->n] = s;
   m->ix[j] = ++m->n;
 }

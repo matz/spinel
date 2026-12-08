@@ -840,21 +840,9 @@ int emit_op_proc_parameters(Compiler *c, const BopCtx *x, Buf *b) {
      false -> proc (req remapped to opt at print), nil -> the receiver's own.
      Kinds are stored canonically, see the meta emitter. #2693 */
   int pmode = -1, pmode_ok = argc == 0;
-  if (argc == 1 && nt_kind(nt, argv[0]) == NK_KeywordHashNode) {
-    int en = 0; const int *elems = nt_arr(nt, argv[0], "elements", &en);
-    if (en == 1) {
-      int key = nt_ref(nt, elems[0], "key");
-      const char *kn = key >= 0 ? nt_str(nt, key, "unescaped") : NULL;
-      if (!kn && key >= 0) kn = nt_str(nt, key, "value");
-      int val = nt_ref(nt, elems[0], "value");
-      const char *vty = val >= 0 ? nt_type(nt, val) : NULL;
-      NodeKind vk = nt_kind(nt, val);
-      if (kn && sp_streq(kn, "lambda") && vty) {
-        if (vk == NK_TrueNode)  { pmode = 1;  pmode_ok = 1; }
-        if (vk == NK_FalseNode) { pmode = 0;  pmode_ok = 1; }
-        if (vk == NK_NilNode)   { pmode = -1; pmode_ok = 1; }
-      }
-    }
+  if (argc == 1) {
+    pmode = proc_parameters_lambda_mode(nt, argc, argv);
+    pmode_ok = pmode != -2;
   }
   if (pmode_ok) {
     buf_printf(b, "sp_proc_parameters_of("); emit_expr(c, recv, b);
@@ -3272,13 +3260,18 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
          NameError at the lookup, where the wrapper bound it anyway
          (bam_may_lack, desugar_builtin_method_obj) */
       int bdn = c->scopes[mi].def_node;
-      if (bsym && nt_int(nt, bdn, "bam_may_lack", 0) && repr_of(c, recv).kind == RK_BOXED) {
+      /* (only an object of a class of the program's where a def of the name
+         a builtin value can have leaves the builtins' test off,
+         bam_obj_may_lack) */
+      int may_lack = nt_int(nt, bdn, "bam_may_lack", 0), obj_only = !may_lack && nt_int(nt, bdn, "bam_obj_may_lack", 0);
+      if (bsym && (may_lack || obj_only) && repr_of(c, recv).kind == RK_BOXED) {
         /* (a name no object has, bam_never_made: a plain Object lacks it too) */
-        if (nt_int(nt, bdn, "bam_never_made", 0))
+        if (obj_only) buf_puts(b, "if ((0");
+        else if (nt_int(nt, bdn, "bam_never_made", 0))
           buf_printf(b, "if (sp_poly_lacks_never_made(_t%d, ", tbr);
         else
           buf_printf(b, "if (sp_poly_lacks_builtin_method(_t%d, ", tbr);
-        emit_str_literal(b, bsym);
+        if (!obj_only) emit_str_literal(b, bsym);
         buf_puts(b, ")");
         /* ...and an object of a class of the program's that answers no
            method of the name: the classes that do are the ones a def of it

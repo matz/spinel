@@ -408,33 +408,112 @@ const char*sp_str_upcase_turkic_sym(const char*s){return sp_sym_case_tr(s,sp_str
 const char*sp_str_downcase_turkic_sym(const char*s){return sp_sym_case_tr(s,sp_str_downcase_turkic,sp_str_downcase);}
 const char*sp_str_swapcase_turkic_sym(const char*s){return sp_sym_case_tr(s,sp_str_swapcase_turkic,sp_str_swapcase);}
 const char*sp_str_capitalize_turkic_sym(const char*s){return sp_sym_case_tr(s,sp_str_capitalize_turkic,sp_str_capitalize);}
-/* String#undump: reverse of String#dump. The argument must be wrapped in
-   double quotes; the escapes dump can emit (\n \t \r \f \v \a \b \e \s \0
-   \" \\ \# \xHH \uHHHH \u{...}) are decoded back to bytes. The decoded
-   string is never longer than the dumped form, so one buffer suffices. */
+/* String#undump: reverse of String#dump, as CRuby's str_undump reads it.
+   The argument is wrapped in double quotes, optionally followed by
+   `.force_encoding("NAME")`; the escapes dump emits (\n \t \r \f \v \b \a
+   \e \" \\ \# \xHH \uHHHH \u{H ...}) are decoded back to bytes and any
+   other escaped character is kept with its backslash. A malformed dump is
+   CRuby's RuntimeError, worded as CRuby words it. The decoded string is
+   never longer than the dumped form, so one buffer suffices. */
+static int sp_undump_hex(const char *p, const char *pe, int max, uint32_t *v) {
+  int k = 0; uint32_t r = 0;
+  while (k < max && p + k < pe && isxdigit((unsigned char)p[k])) { r = r * 16 + (uint32_t)_sp_hexval((unsigned char)p[k]); k++; }
+  *v = r;
+  return k;
+}
+const char *sp_encoding_canon_name(const char *n);   /* lib/sp_cold.c */
 const char*sp_str_undump(const char*s){SP_GC_ROOT_STR(s);
   if(!s)sp_nil_recv("undump");
-  size_t n=strlen(s);
-  if(n<2||s[0]!='"'||s[n-1]!='"'){sp_raise_cls("RuntimeError","invalid dumped string");return sp_str_empty;}
-  const char*p=s+1;const char*pe=s+n-1;
-  char*out=sp_str_alloc_raw(n+1);size_t oi=0;
-  while(p<pe){
-    if(*p!='\\'){out[oi++]=*p++;continue;}
-    p++;if(p>=pe)break;
-    char c=*p++;
-    if(c=='n')out[oi++]='\n';else if(c=='t')out[oi++]='\t';else if(c=='r')out[oi++]='\r';
-    else if(c=='f')out[oi++]='\f';else if(c=='v')out[oi++]='\v';else if(c=='a')out[oi++]='\a';
-    else if(c=='b')out[oi++]='\b';else if(c=='e')out[oi++]='\033';else if(c=='s')out[oi++]=' ';
-    else if(c=='0')out[oi++]='\0';else if(c=='\\')out[oi++]='\\';else if(c=='"')out[oi++]='"';
-    else if(c=='#')out[oi++]='#';
-    else if(c=='x'){int v=0,k=0;while(k<2&&p<pe&&isxdigit((unsigned char)*p)){v=(v*16)+_sp_hexval((unsigned char)*p);p++;k++;}out[oi++]=(char)v;}
-    else if(c=='u'){
-      if(p<pe&&*p=='{'){p++;while(p<pe&&*p!='}'){while(p<pe&&*p==' ')p++;uint32_t cp=0;int k=0;while(k<8&&p<pe&&isxdigit((unsigned char)*p)){cp=(cp*16)+(uint32_t)_sp_hexval((unsigned char)*p);p++;k++;}char enc[4];int el=sp_utf8_encode(cp,enc);for(int j=0;j<el;j++)out[oi++]=enc[j];while(p<pe&&*p==' ')p++;}if(p<pe&&*p=='}')p++;}
-      else{uint32_t cp=0;int k=0;while(k<4&&p<pe&&isxdigit((unsigned char)*p)){cp=(cp*16)+(uint32_t)_sp_hexval((unsigned char)*p);p++;k++;}char enc[4];int el=sp_utf8_encode(cp,enc);for(int j=0;j<el;j++)out[oi++]=enc[j];}
+  static const char not_wrapped[] = "invalid dumped string; not wrapped with '\"' nor '\"...\".force_encoding(\"...\")' form";
+  size_t n=sp_str_byte_len(s);
+  for(size_t i=0;i<n;i++)if((unsigned char)s[i]>=0x80)sp_raise_cls("RuntimeError","non-ASCII character detected");
+  if(memchr(s,0,n))sp_raise_cls("RuntimeError","string contains null byte");
+  if(n<2||s[0]!='"')sp_raise_cls("RuntimeError",not_wrapped);
+  const char*p=s+1;const char*pe=s+n;
+  char*out=sp_str_alloc_raw(n+1);SP_GC_ROOT_STR(out);size_t oi=0;
+  int utf8=0,binary=0,mode=-1;   /* mode: the suffix's encoding, 1 ASCII-8BIT, 0 text */
+  for(;;){
+    if(p>=pe)sp_raise_cls("RuntimeError","unterminated dumped string");
+    if(*p=='"'){
+      p++;
+      if(p==pe)break;
+      static const char fe[] = ".force_encoding(\"";
+      size_t fl=sizeof fe-1;
+      if((size_t)(pe-p)<=fl||memcmp(p,fe,fl))sp_raise_cls("RuntimeError",not_wrapped);
+      if(utf8)sp_raise_cls("RuntimeError","dumped string contained Unicode escape but used force_encoding");
+      p+=fl;
+      const char*q=memchr(p,'"',(size_t)(pe-p));
+      if(!q||q==p||pe-q!=2||q[1]!=')')sp_raise_cls("RuntimeError",not_wrapped);
+      char nm[64];size_t nl=(size_t)(q-p);
+      if(nl>=sizeof nm)sp_raise_cls("RuntimeError","dumped string has unknown encoding name");
+      memcpy(nm,p,nl);nm[nl]=0;
+      const char*cn=sp_encoding_canon_name(nm);
+      if(!cn)sp_raise_cls("RuntimeError","dumped string has unknown encoding name");
+      mode=!strcmp(cn,"ASCII-8BIT")?1:0;
+      break;
     }
-    else out[oi++]=c;
+    if(*p!='\\'){out[oi++]=*p++;continue;}
+    p++;
+    if(p>=pe)sp_raise_cls("RuntimeError","invalid escape");
+    char c=*p;
+    switch(c){
+      case '\\':case '"':case '#':out[oi++]=c;p++;break;
+      case 'n':out[oi++]='\n';p++;break;
+      case 'r':out[oi++]='\r';p++;break;
+      case 't':out[oi++]='\t';p++;break;
+      case 'f':out[oi++]='\f';p++;break;
+      case 'v':out[oi++]='\v';p++;break;
+      case 'b':out[oi++]='\b';p++;break;
+      case 'a':out[oi++]='\a';p++;break;
+      case 'e':out[oi++]='\033';p++;break;
+      case 'u':{
+        if(binary)sp_raise_cls("RuntimeError","hex escape and Unicode escape are mixed");
+        utf8=1;
+        p++;
+        if(p>=pe)sp_raise_cls("RuntimeError","invalid Unicode escape");
+        uint32_t cp;
+        if(*p=='{'){
+          p++;
+          for(;;){
+            if(p>=pe)sp_raise_cls("RuntimeError","unterminated Unicode escape");
+            if(*p=='}'){p++;break;}
+            if(isspace((unsigned char)*p)){p++;continue;}
+            int k=sp_undump_hex(p,pe,7,&cp);
+            if(k==0||k>6)sp_raise_cls("RuntimeError","invalid Unicode escape");
+            if(cp>0x10ffff)sp_raise_cls("RuntimeError","invalid Unicode codepoint (too large)");
+            if(cp>=0xd800&&cp<=0xdfff)sp_raise_cls("RuntimeError","invalid Unicode codepoint");
+            oi+=(size_t)sp_utf8_encode(cp,out+oi);
+            p+=k;
+          }
+        }
+        else{
+          if(sp_undump_hex(p,pe,4,&cp)!=4)sp_raise_cls("RuntimeError","invalid Unicode escape");
+          if(cp>=0xd800&&cp<=0xdfff)sp_raise_cls("RuntimeError","invalid Unicode codepoint");
+          oi+=(size_t)sp_utf8_encode(cp,out+oi);
+          p+=4;
+        }
+        break;
+      }
+      case 'x':{
+        p++;
+        if(p>=pe)sp_raise_cls("RuntimeError","invalid hex escape");
+        uint32_t v;
+        if(sp_undump_hex(p,pe,2,&v)!=2)sp_raise_cls("RuntimeError","invalid hex escape");
+        if(v>=0x80){
+          if(utf8)sp_raise_cls("RuntimeError","hex escape and Unicode escape are mixed");
+          binary=1;
+        }
+        out[oi++]=(char)v;
+        p+=2;
+        break;
+      }
+      default:out[oi++]='\\';out[oi++]=c;p++;break;
+    }
   }
-  out[oi]=0;sp_str_set_len(out,oi);return sp_str_bin_like(s,out);   /* the dumped String's encoding, as CRuby's undump keeps it */
+  out[oi]=0;sp_str_set_len(out,oi);
+  if(mode==1)sp_str_mark_binary(out);
+  else if(mode<0)return sp_str_bin_like(s,out);   /* the dumped String's encoding, as CRuby's undump keeps it */
+  return out;
 }
 /* CRuby's rb_enc_precise_mbclen for UTF-8 over p..e: the length of the
    character there, 0 when the bytes are the start of one cut short, -1 when
@@ -555,22 +634,41 @@ const char*sp_str_succ_n(const char*s,sp_int n){SP_GC_ROOT_STR(s);for(sp_int i=0
    so \1-\9 expand to nothing; \\ -> \, \& and \0 -> the whole match; any other
    \c keeps both characters. Returns a malloc'd C string the caller frees.
    Returns NULL when the replacement has no backslash (caller uses rep as-is). */
+static void sc_buf_reserve(char **buf, size_t *cap, size_t len, size_t add) {
+  if (len >= SIZE_MAX || add > SIZE_MAX - 1 - len) sp_oom_die();
+  size_t need = len + add + 1;
+  if (need <= *cap) return;
+  size_t nc = *cap ? *cap : 64;
+  while (nc < need) nc = nc <= SIZE_MAX / 2 ? nc * 2 : need;
+  char *p = (char *)realloc(*buf, nc);
+  if (!p) sp_oom_die();
+  *buf = p;
+  *cap = nc;
+}
+static void sc_buf_append(char **buf, size_t *len, size_t *cap, const char *src, size_t n) {
+  sc_buf_reserve(buf, cap, *len, n);
+  if (n) memcpy(*buf + *len, src, n);
+  *len += n;
+}
+static void sc_buf_push(char **buf, size_t *len, size_t *cap, char c) {
+  sc_buf_reserve(buf, cap, *len, 1);
+  (*buf)[(*len)++] = c;
+}
 static char *sp_str_rep_expand(const char *rep, const char *match, size_t mlen, size_t *olen) {
   size_t rl = sp_str_byte_len(rep);
   if (!rep || !memchr(rep, '\\', rl)) return NULL;
-  size_t cap = rl + mlen + 1, ol = 0;
-  char *out = (char *)malloc(cap);
+  char *out = NULL; size_t ol = 0, cap = 0;
+  sc_buf_reserve(&out, &cap, rl, mlen);
   for (size_t i = 0; i < rl; i++) {
     if (rep[i] == '\\' && i + 1 < rl) {
       char d = rep[i + 1]; i++;
-      if (d == '\\') { if (ol + 1 >= cap) { cap = cap * 2 + 1; out = (char *)realloc(out, cap); } out[ol++] = '\\'; }
-      else if (d == '&' || d == '0') { if (ol + mlen >= cap) { cap = (ol + mlen) * 2 + 1; out = (char *)realloc(out, cap); } memcpy(out + ol, match, mlen); ol += mlen; }
+      if (d == '\\') sc_buf_push(&out, &ol, &cap, '\\');
+      else if (d == '&' || d == '0') sc_buf_append(&out, &ol, &cap, match, mlen);
       else if (d >= '1' && d <= '9') { /* no capture groups: empty */ }
-      else { if (ol + 2 >= cap) { cap = cap * 2 + 1; out = (char *)realloc(out, cap); } out[ol++] = '\\'; out[ol++] = d; }
+      else { sc_buf_push(&out, &ol, &cap, '\\'); sc_buf_push(&out, &ol, &cap, d); }
     }
     else {
-      if (ol + 1 >= cap) { cap = cap * 2 + 1; out = (char *)realloc(out, cap); }
-      out[ol++] = rep[i];
+      sc_buf_push(&out, &ol, &cap, rep[i]);
     }
   }
   out[ol] = 0;
@@ -594,8 +692,10 @@ const char*sp_str_gsub(const char*s,const char*pat,const char*rep){SP_GC_ROOT_ST
     sp_re_sub_matched=1;
     /* Empty pattern: insert rep between every codepoint + at start/end.
        Result size: (chars+1) * rl + sl. */
+    if (sl >= SIZE_MAX - 1 || (rl > 0 && sl + 1 > (SIZE_MAX - sl - 1) / rl)) sp_oom_die();
     size_t cap=sl+(rl*(sl+1))+1;
     char*out=(char*)malloc(cap);
+    if (!out) sp_oom_die();
     size_t ol=0;
     memcpy(out+ol,rp,rl); ol+=rl;
     for(size_t i=0;i<sl;){
@@ -608,19 +708,16 @@ const char*sp_str_gsub(const char*s,const char*pat,const char*rep){SP_GC_ROOT_ST
     if(sp_re_track_last)sp_re_set_lit_match(s,(sp_int)sl,(sp_int)sl);   /* `$~`: the last, empty, match at the end */
     char*r=sp_str_alloc(ol); memcpy(r,out,ol); sp_str_set_len(r,ol); free(out); if(rep_exp)free(rep_exp); return sp_str_bin_cat_like(s,rep,r);
   }
-  size_t cap=(sl*2)+1;
-  char*out=(char*)malloc(cap);
-  size_t ol=0;
+  char*out=NULL; size_t ol=0, cap=0;
+  sc_buf_reserve(&out, &cap, 0, sl);
   const char*p=s;const char*se=s+sl;const char*last=NULL;
   while(p<se){
     const char*f=sp_bytestr(p,(size_t)(se-p),pat,pl);
-    if(!f){size_t n=(size_t)(se-p);if(ol+n>=cap){cap=((ol+n)*2)+1;out=(char*)realloc(out,cap);}memcpy(out+ol,p,n);ol+=n;break;}
+    if(!f){sc_buf_append(&out,&ol,&cap,p,(size_t)(se-p));break;}
     sp_re_sub_matched=1;
     last=f;
-    size_t n=(size_t)(f-p);
-    if(ol+n+rl>=cap){cap=((ol+n+rl)*2)+1;out=(char*)realloc(out,cap);}
-    memcpy(out+ol,p,n);ol+=n;
-    memcpy(out+ol,rp,rl);ol+=rl;
+    sc_buf_append(&out,&ol,&cap,p,(size_t)(f-p));
+    sc_buf_append(&out,&ol,&cap,rp,rl);
     p=f+pl;
   }
   /* `$~` is the last match, or nil when there was none */

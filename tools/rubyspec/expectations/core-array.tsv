@@ -61,9 +61,9 @@ bsearch_spec__010	PASS
 bsearch_spec__011	PASS
 bsearch_spec__012	PASS
 bsearch_spec__013	PASS
-bsearch_spec__014	REJECT
-bsearch_spec__015	REJECT
-bsearch_spec__016	REJECT
+bsearch_spec__014	PASS
+bsearch_spec__015	PASS
+bsearch_spec__016	PASS
 bsearch_spec__sh001	REJECT
 clear_spec__001	PASS
 clear_spec__002	PASS
@@ -408,7 +408,7 @@ fill_spec__003	PASS
 fill_spec__004	PASS
 fill_spec__005	PASS
 fill_spec__006	FAIL
-fill_spec__007	FAIL
+fill_spec__007	PASS
 fill_spec__008	PASS
 fill_spec__009	PASS
 fill_spec__010	PASS
@@ -667,15 +667,15 @@ length_spec__001	PASS
 map_spec__001	PASS
 map_spec__002	PASS
 map_spec__003	PASS
-map_spec__004	REJECT
+map_spec__004	PASS
 map_spec__005	PASS
 map_spec__006	PASS
 map_spec__007	PASS
 map_spec__008	PASS
-map_spec__009	REJECT
+map_spec__009	PASS
 map_spec__010	PASS
 map_spec__011	PASS
-map_spec__012	FAIL
+map_spec__012	PASS
 map_spec__013	PASS
 map_spec__014	PASS
 map_spec__015	PASS
@@ -942,7 +942,7 @@ pack-d_spec__sh011	FAIL
 pack-d_spec__sh012	FAIL
 pack-d_spec__sh013	PASS
 pack-d_spec__sh014	PASS
-pack-d_spec__sh015	FAIL
+pack-d_spec__sh015	PASS
 pack-d_spec__sh016	FAIL
 pack-d_spec__sh017	HARNESS-SKEW
 pack-d_spec__sh018	HARNESS-SKEW
@@ -1002,7 +1002,7 @@ pack-e_spec__sh011	FAIL
 pack-e_spec__sh012	FAIL
 pack-e_spec__sh013	PASS
 pack-e_spec__sh014	PASS
-pack-e_spec__sh015	FAIL
+pack-e_spec__sh015	PASS
 pack-e_spec__sh016	FAIL
 pack-e_spec__sh017	HARNESS-SKEW
 pack-e_spec__sh018	HARNESS-SKEW
@@ -1032,7 +1032,7 @@ pack-e_spec__sh041	FAIL
 pack-e_spec__sh042	FAIL
 pack-e_spec__sh043	PASS
 pack-e_spec__sh044	PASS
-pack-e_spec__sh045	FAIL
+pack-e_spec__sh045	PASS
 pack-e_spec__sh046	FAIL
 pack-e_spec__sh047	HARNESS-SKEW
 pack-e_spec__sh048	HARNESS-SKEW
@@ -1065,7 +1065,7 @@ pack-f_spec__sh011	FAIL
 pack-f_spec__sh012	FAIL
 pack-f_spec__sh013	PASS
 pack-f_spec__sh014	PASS
-pack-f_spec__sh015	FAIL
+pack-f_spec__sh015	PASS
 pack-f_spec__sh016	FAIL
 pack-f_spec__sh017	HARNESS-SKEW
 pack-f_spec__sh018	HARNESS-SKEW
@@ -1127,7 +1127,7 @@ pack-g_spec__sh011	FAIL
 pack-g_spec__sh012	FAIL
 pack-g_spec__sh013	PASS
 pack-g_spec__sh014	PASS
-pack-g_spec__sh015	FAIL
+pack-g_spec__sh015	PASS
 pack-g_spec__sh016	FAIL
 pack-g_spec__sh017	HARNESS-SKEW
 pack-g_spec__sh018	HARNESS-SKEW
@@ -1156,7 +1156,7 @@ pack-g_spec__sh040	FAIL
 pack-g_spec__sh041	FAIL
 pack-g_spec__sh042	PASS
 pack-g_spec__sh043	PASS
-pack-g_spec__sh044	FAIL
+pack-g_spec__sh044	PASS
 pack-g_spec__sh045	FAIL
 pack-g_spec__sh046	HARNESS-SKEW
 pack-g_spec__sh047	HARNESS-SKEW
@@ -1981,7 +1981,7 @@ pack-p_spec__sh005	HARNESS-SKEW
 pack-p_spec__sh006	HARNESS-SKEW
 pack-p_spec__sh007	HARNESS-SKEW
 pack-p_spec__sh008	HARNESS-SKEW
-pack-percent_spec__001	FAIL
+pack-percent_spec__001	PASS
 pack-q_spec__sh001	HARNESS-SKEW
 pack-q_spec__sh002	HARNESS-SKEW
 pack-q_spec__sh003	HARNESS-SKEW
@@ -2389,7 +2389,7 @@ pack-u_spec__sh013	HARNESS-SKEW
 pack-u_spec__sh014	PASS
 pack-u_spec__sh015	HARNESS-SKEW
 pack-u_spec__sh016	HARNESS-SKEW
-pack-u_spec__sh017	FAIL
+pack-u_spec__sh017	PASS
 pack-u_spec__sh018	PASS
 pack-u_spec__sh019	PASS
 pack-u_spec__sh020	PASS
@@ -2451,7 +2451,7 @@ pack-v_spec__sh047	FAIL
 pack-v_spec__sh048	HARNESS-SKEW
 pack-w_spec__001	HARNESS-SKEW
 pack-w_spec__002	HARNESS-SKEW
-pack-w_spec__003	FAIL
+pack-w_spec__003	PASS
 pack-w_spec__004	PASS
 pack-w_spec__005	PASS
 pack-w_spec__006	PASS
@@ -2551,7 +2551,7 @@ pop_spec__001	PASS
 pop_spec__002	PASS
 pop_spec__003	PASS
 pop_spec__004	PASS
-pop_spec__005	FAIL
+pop_spec__005	PASS
 pop_spec__006	PASS
 pop_spec__007	PASS
 pop_spec__008	PASS
@@ -2738,7 +2738,7 @@ shift_spec__001	PASS
 shift_spec__002	PASS
 shift_spec__003	PASS
 shift_spec__004	PASS
-shift_spec__005	FAIL
+shift_spec__005	PASS
 shift_spec__006	PASS
 shift_spec__007	PASS
 shift_spec__008	PASS
@@ -2791,7 +2791,7 @@ sort_by_spec__001	PASS
 sort_by_spec__002	PASS
 sort_by_spec__003	PASS
 sort_by_spec__004	PASS
-sort_by_spec__005	FAIL
+sort_by_spec__005	PASS
 sort_by_spec__006	PASS
 sort_by_spec__007	ERROR
 sort_by_spec__008	HARNESS-SKEW

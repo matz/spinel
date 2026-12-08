@@ -56,3 +56,55 @@ begin
 rescue NameError => e
   puts e.class
 end
+
+# A def that a later remove_method takes away answers the calls in between,
+# though the ancestor's undef is in force at the def and again at the end.
+class Anc
+  def hi = 1
+  undef hi
+end
+class Mid < Anc
+  def method_missing(n, *) = [:mid, n]
+  def go = hi
+end
+class Mid
+  def hi = 2
+end
+p Mid.new.go
+class Mid
+  remove_method :hi
+end
+p Mid.new.go
+
+# ...and so does a module's def on the chain, until the module removes it.
+module Lend
+end
+class Mid2 < Anc
+  include Lend
+  def method_missing(n, *) = [:mid2, n]
+  def go = hi
+end
+module Lend
+  def hi = 3
+end
+p Mid2.new.go
+module Lend
+  remove_method :hi
+end
+p Mid2.new.go
+
+# A module another class mixes in leaves the undef in force.
+class Own3
+  def hi = 1
+  undef hi
+  def method_missing(n, *) = [:own3, n]
+  def go = hi
+end
+module Other
+  def hi = 4
+end
+class Sib < Own3
+  include Other
+end
+p Own3.new.go
+p Sib.new.go

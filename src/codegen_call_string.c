@@ -217,30 +217,30 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
     int rre = re_lit_index(c, recv);
     if (rre >= 0 && sp_streq(name, "match?") && argc == 1) {
       /* /re/.match?(str): a match boolean that leaves $~ alone (CRuby) */
-      buf_printf(b, "sp_re_match_p(sp_re_pat_%d, ", rre); emit_re_subject(c, argv[0], a0, 1, b); buf_puts(b, ")");  /* nil subject: no match */
+      buf_printf(b, "sp_re_match_p(%s, ", re_pat_name(rre)); emit_re_subject(c, argv[0], a0, 1, b); buf_puts(b, ")");  /* nil subject: no match */
       return 1;
     }
     if (rre >= 0 && sp_streq(name, "===") && argc == 1) {
       /* /re/ === x updates the $~ registers, unlike match? */
-      if (a0 == TY_STRING) { buf_printf(b, "(sp_re_match(sp_re_pat_%d, ", rre); emit_expr(c, argv[0], b); buf_puts(b, ") >= 0)"); }
-      else { buf_printf(b, "sp_re_case_eq(sp_re_pat_%d, ", rre); emit_boxed(c, argv[0], b); buf_puts(b, ")"); }
+      if (a0 == TY_STRING) { buf_printf(b, "(sp_re_match(%s, ", re_pat_name(rre)); emit_expr(c, argv[0], b); buf_puts(b, ") >= 0)"); }
+      else { buf_printf(b, "sp_re_case_eq(%s, ", re_pat_name(rre)); emit_boxed(c, argv[0], b); buf_puts(b, ")"); }
       return 1;
     }
     if (rre >= 0 && sp_streq(name, "match?") && argc == 2) {
       /* the subject converts as match(str, pos)'s does: a boxed or nil one
          went into the const char * slot raw */
-      char pn[32]; snprintf(pn, sizeof pn, "sp_re_pat_%d", rre);
+      char pn[32]; snprintf(pn, sizeof pn, "%s", re_pat_name(rre));
       emit_re_subject_at(c, "sp_re_match_p_at", pn, argv[0], a0, argv[1], b);
       return 1;
     }
     /* /re/ =~ str -> match offset or nil (poly) */
     if (rre >= 0 && sp_streq(name, "=~") && argc == 1 && a0 == TY_STRING) {
-      buf_printf(b, "sp_re_match_poly(sp_re_pat_%d, ", rre); emit_expr(c, argv[0], b); buf_puts(b, ")");
+      buf_printf(b, "sp_re_match_poly(%s, ", re_pat_name(rre)); emit_expr(c, argv[0], b); buf_puts(b, ")");
       return 1;
     }
     /* ~ /re/ -> `/re/ =~ $_`: the match offset in the last-read line, or nil. */
     if (rre >= 0 && sp_streq(name, "~") && argc == 0) {
-      buf_printf(b, "sp_poly_tilde(sp_box_nullable_obj((void *)sp_re_pat_%d, SP_BUILTIN_REGEX), ", rre);
+      buf_printf(b, "sp_poly_tilde(sp_box_nullable_obj((void *)%s, SP_BUILTIN_REGEX), ", re_pat_name(rre));
       emit_gvar_lastline_boxed(c, b);
       buf_puts(b, ")");
       return 1;
@@ -253,18 +253,18 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
     if (rre >= 0 && sp_streq(name, "source") && argc == 0) {
       /* (a //n literal's text is BINARY when an escape spells a high byte,
          which the compiled pattern knows) */
-      if (g_re_flg[rre] & 32) buf_printf(b, "sp_re_source_str(sp_re_pat_%d)", rre);
+      if (g_re_flg[rre] & 32) buf_printf(b, "sp_re_source_str(%s)", re_pat_name(rre));
       else emit_str_literal(b, g_re_src[rre]);
       return 1;
     }
     if (rre >= 0 && sp_streq(name, "options") && argc == 0) {
-      buf_printf(b, "sp_re_options(sp_re_pat_%d)", rre); return 1;
+      buf_printf(b, "sp_re_options(%s)", re_pat_name(rre)); return 1;
     }
     if (rre >= 0 && sp_streq(name, "encoding") && argc == 0) {
-      buf_printf(b, "sp_re_encoding_box(sp_re_pat_%d)", rre); return 1;
+      buf_printf(b, "sp_re_encoding_box(%s)", re_pat_name(rre)); return 1;
     }
     if (rre >= 0 && sp_streq(name, "fixed_encoding?") && argc == 0) {
-      buf_printf(b, "sp_re_fixed_encoding_p(sp_re_pat_%d)", rre); return 1;
+      buf_printf(b, "sp_re_fixed_encoding_p(%s)", re_pat_name(rre)); return 1;
     }
   }
   /* Regexp VALUE receiver (a variable, or a literal in value position):
@@ -344,7 +344,7 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
        nothing, and a collection there frees it. */
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); "
                   "sp_Enumerator *_t%d = sp_Enumerator_new_from(sp_box_str_array(", tpat, ten);
-    if (gre >= 0) buf_printf(b, "sp_re_scan(sp_re_pat_%d, _t%d)", gre, tsg);
+    if (gre >= 0) buf_printf(b, "sp_re_scan(%s, _t%d)", re_pat_name(gre), tsg);
     else buf_printf(b, "sp_scan_boxed(_t%d, _t%d)", tsg, tpat);
     /* The source is the receiver, which gsub!'s each changes
        (sp_enum_gsub_each): a variable's own value, read again here; any
@@ -381,7 +381,7 @@ no_gsub_enum:
       return 1;
     }
     if (are >= 0 && sp_streq(name, "=~") && rt == TY_STRING) {
-      buf_printf(b, "sp_re_match_poly(sp_re_pat_%d, ", are); emit_expr(c, recv, b); buf_puts(b, ")");
+      buf_printf(b, "sp_re_match_poly(%s, ", re_pat_name(are)); emit_expr(c, recv, b); buf_puts(b, ")");
       return 1;
     }
     /* poly receiver `poly =~ /re/`: String#=~ when it holds a string at runtime
@@ -396,11 +396,11 @@ no_gsub_enum:
          condition (#3187). */
       int tv = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
-      buf_printf(b, "; (sp_rbval_is_string(_t%d) ? sp_re_match_poly(sp_re_pat_%d, sp_rbval_string_bytes(_t%d))"
-                    " : _t%d.tag == SP_TAG_SYM ? sp_re_match_poly(sp_re_pat_%d, sp_sym_to_s((sp_sym)_t%d.v.i))"
+      buf_printf(b, "; (sp_rbval_is_string(_t%d) ? sp_re_match_poly(%s, sp_rbval_string_bytes(_t%d))"
+                    " : _t%d.tag == SP_TAG_SYM ? sp_re_match_poly(%s, sp_sym_to_s((sp_sym)_t%d.v.i))"
                     " : _t%d.tag == SP_TAG_NIL ? sp_box_nil()"
                     " : (sp_raise_nomethod(sp_nomethod_msg(\"=~\", _t%d)), sp_box_nil())); })",
-                 tv, are, tv, tv, are, tv, tv, tv);
+                 tv, re_pat_name(are), tv, tv, re_pat_name(are), tv, tv, tv);
       return 1;
     }
     /* poly receiver `poly !~ /re/`: nil !~ is always true, a string tests the
@@ -413,16 +413,16 @@ no_gsub_enum:
       int boxed = repr_of(c, id).kind == RK_BOXED;
       if (boxed) buf_puts(b, "sp_box_bool(");
       buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
-      buf_printf(b, "; (sp_bool)(sp_rbval_is_string(_t%d) ? sp_re_match(sp_re_pat_%d, sp_rbval_string_bytes(_t%d)) < 0"
-                    " : _t%d.tag == SP_TAG_SYM ? sp_re_match(sp_re_pat_%d, sp_sym_to_s((sp_sym)_t%d.v.i)) < 0"
+      buf_printf(b, "; (sp_bool)(sp_rbval_is_string(_t%d) ? sp_re_match(%s, sp_rbval_string_bytes(_t%d)) < 0"
+                    " : _t%d.tag == SP_TAG_SYM ? sp_re_match(%s, sp_sym_to_s((sp_sym)_t%d.v.i)) < 0"
                     " : _t%d.tag == SP_TAG_NIL ? 1"
                     " : (sp_raise_nomethod(sp_nomethod_msg(\"=~\", _t%d)), 0)); })",
-                 tv, are, tv, tv, are, tv, tv, tv);
+                 tv, re_pat_name(are), tv, tv, re_pat_name(are), tv, tv, tv);
       if (boxed) buf_puts(b, ")");
       return 1;
     }
     if (are >= 0 && sp_streq(name, "!~")) {
-      buf_printf(b, "(sp_re_match(sp_re_pat_%d, ", are); emit_expr(c, recv, b); buf_puts(b, ") < 0)");
+      buf_printf(b, "(sp_re_match(%s, ", re_pat_name(are)); emit_expr(c, recv, b); buf_puts(b, ") < 0)");
       return 1;
     }
     /* Poly receiver for `poly.match?(/re/)`: String#match? when it holds a
@@ -437,7 +437,7 @@ no_gsub_enum:
     if (are >= 0 && sp_streq(name, "match?") && rpoly && argc > 2) return 0;
     if (are >= 0 && sp_streq(name, "match?") && argc == 2 && (rpoly || rt == TY_STRING)) {
       char pattern[32];
-      snprintf(pattern, sizeof pattern, "sp_re_pat_%d", are);
+      snprintf(pattern, sizeof pattern, "%s", re_pat_name(are));
       int boxed = repr_of(c, id).kind == RK_BOXED;
       if (boxed) buf_puts(b, "sp_box_bool(");
       emit_string_match_p_at(c, recv, rt, pattern, NULL, argv[1], b);
@@ -451,10 +451,10 @@ no_gsub_enum:
       buf_printf(b, "({ sp_RbVal _t%d = ", subject);
       emit_expr(c, recv, b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); "
-                    "(sp_bool)(sp_rbval_is_string(_t%d) ? sp_re_match_p(sp_re_pat_%d, sp_rbval_string_bytes(_t%d))"
-                    " : _t%d.tag == SP_TAG_SYM ? sp_re_match_p(sp_re_pat_%d, sp_sym_to_s((sp_sym)_t%d.v.i))"
+                    "(sp_bool)(sp_rbval_is_string(_t%d) ? sp_re_match_p(%s, sp_rbval_string_bytes(_t%d))"
+                    " : _t%d.tag == SP_TAG_SYM ? sp_re_match_p(%s, sp_sym_to_s((sp_sym)_t%d.v.i))"
                     " : (sp_poly_match_check(_t%d, \"match?\", 1, (sp_RbVal[]){",
-                 subject, subject, are, subject, subject, are, subject, subject);
+                 subject, subject, re_pat_name(are), subject, subject, re_pat_name(are), subject, subject);
       emit_boxed(c, argv[0], b);
       buf_puts(b, "}), 0)); })");
       if (boxed) buf_puts(b, ")");
@@ -463,7 +463,7 @@ no_gsub_enum:
     /* A nullable String receiver raises before the matcher. */
     if (are >= 0 && is_match_p_name(name) && rt == TY_STRING && argc == 1) {
       int nullable = !recv_never_nil(c, recv);
-      buf_printf(b, "sp_re_match_p(sp_re_pat_%d, %s", are, nullable ? "sp_nil_recv_named(" : "");
+      buf_printf(b, "sp_re_match_p(%s, %s", re_pat_name(are), nullable ? "sp_nil_recv_named(" : "");
       emit_expr(c, recv, b);
       buf_puts(b, nullable ? ", \"match?\"))" : ")");
       return 1;
@@ -478,7 +478,7 @@ no_gsub_enum:
       int mbody = nt_ref(nt, mblk, "body");
       int mbn = 0; const int *mbb = mbody >= 0 ? nt_arr(nt, mbody, "body", &mbn) : NULL;
       int tm = ++g_tmp, tr2 = ++g_tmp;
-      buf_printf(b, "({ sp_MatchData *_t%d = sp_re_matchdata(sp_re_pat_%d, ", tm, are);
+      buf_printf(b, "({ sp_MatchData *_t%d = sp_re_matchdata(%s, ", tm, re_pat_name(are));
       emit_match_recv_subject(c, recv, b);
       buf_printf(b, "); sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d); if (_t%d) { ",
                  tr2, tr2, tm);
@@ -492,10 +492,10 @@ no_gsub_enum:
       if (argc == 1) {
         /* recv is the subject string; emit_str_expr coerces a poly/nilable
            receiver (`@message.subject.match(/re/)`) to the const char* slot */
-        buf_printf(&mb, "sp_re_matchdata(sp_re_pat_%d, ", are); emit_match_recv_subject(c, recv, &mb); buf_puts(&mb, ")");
+        buf_printf(&mb, "sp_re_matchdata(%s, ", re_pat_name(are)); emit_match_recv_subject(c, recv, &mb); buf_puts(&mb, ")");
       }
       else {
-        buf_printf(&mb, "sp_re_matchdata_at(sp_re_pat_%d, ", are); emit_match_recv_subject(c, recv, &mb);
+        buf_printf(&mb, "sp_re_matchdata_at(%s, ", re_pat_name(are)); emit_match_recv_subject(c, recv, &mb);
         buf_puts(&mb, ", "); emit_int_expr(c, argv[1], &mb); buf_puts(&mb, ")");
       }
       emit_matchdata_as_call(c, id, mb.p, b);
@@ -563,7 +563,7 @@ no_gsub_enum:
       /* match(str, pos) { |m| ... } starts the scan at pos, as without a
          block: its MatchData was the value, where the call is typed by the
          block's */
-      buf_printf(b, "({ sp_MatchData *_t%d = sp_re_matchdata%s(sp_re_pat_%d, ", tm, argc == 2 ? "_at" : "", rre);
+      buf_printf(b, "({ sp_MatchData *_t%d = sp_re_matchdata%s(%s, ", tm, argc == 2 ? "_at" : "", re_pat_name(rre));
       /* a nil subject answers nil without running the block, as the
          blockless form's does: the matchers return NULL for it */
       emit_str_expr_nilable(c, argv[0], b);
@@ -580,10 +580,10 @@ no_gsub_enum:
          value (e.g. a `string?` attr read) to const char*, which emit_expr would
          leave as an sp_RbVal into sp_re_matchdata's const char* slot (#3219). */
       if (argc == 1) {
-        buf_printf(b, "sp_re_matchdata(sp_re_pat_%d, ", rre); emit_re_subject(c, argv[0], a0, 1, b); buf_puts(b, ")");
+        buf_printf(b, "sp_re_matchdata(%s, ", re_pat_name(rre)); emit_re_subject(c, argv[0], a0, 1, b); buf_puts(b, ")");
       }
       else {
-        char pn[32]; snprintf(pn, sizeof pn, "sp_re_pat_%d", rre);
+        char pn[32]; snprintf(pn, sizeof pn, "%s", re_pat_name(rre));
         emit_re_subject_at(c, "sp_re_matchdata_at", pn, argv[0], a0, argv[1], b);
       }
       return 1;
@@ -1174,7 +1174,7 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
            (Regexp.union(/a/, /b/) == /(?-mix:a)|(?-mix:b)/, #2624). */
         int rli = re_lit_index(c, ops[i]);
         if (rli >= 0)
-          buf_printf(&ab, "sp_re_union_part((void *)sp_re_pat_%d, &_t%d)", rli, tf);
+          buf_printf(&ab, "sp_re_union_part((void *)%s, &_t%d)", re_pat_name(rli), tf);
         else
           emit_str_literal(&ab, resrc);
       }
@@ -1272,7 +1272,7 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
     if (sp_streq(name, "match?") && argc == 1) {
       int rre = re_lit_index(c, argv[0]);
       if (rre >= 0) {
-        buf_printf(b, "(sp_re_match(sp_re_pat_%d, sp_sym_to_s(", rre); emit_expr(c, recv, b);
+        buf_printf(b, "(sp_re_match(%s, sp_sym_to_s(", re_pat_name(rre)); emit_expr(c, recv, b);
         buf_puts(b, ")) >= 0)");
         return 1;
       }
@@ -2036,7 +2036,7 @@ enum { SA_INDEX, SA_RANGE, SA_RE, SA_STR, SA_BOX, SA_RE_N, SA_SPAN, SA_BOX_N };
 /* The pattern text of a Regexp key: a literal's compiled pattern, or the
    held value's */
 static void str_mut_pattern(Compiler *c, int re, int key, Buf *b) {
-  if (re >= 0) buf_printf(b, "sp_re_pat_%d", re);
+  if (re >= 0) buf_printf(b, "%s", re_pat_name(re));
   else emit_expr(c, key, b);
 }
 

@@ -91,20 +91,55 @@ static inline uintptr_t sp_range_span(sp_Range r, sp_int s){
   return s>0?(uintptr_t)r.last-(uintptr_t)r.first-(r.excl?1:0):(uintptr_t)r.first-(uintptr_t)r.last-(r.excl?1:0);
 }
 static inline uintptr_t sp_range_ustep(sp_int s){return s>0?(uintptr_t)s:(uintptr_t)0-(uintptr_t)s;}
-/* Number of values a walk from first by s (not 0) yields up to last, or
-   short of it when excl (0 for none). A count past 2**63-1 saturates there:
-   a walk that long would take centuries to reach the passes it leaves out.
-   A counted walk (emit_int_count_walk_head) takes its passes from it. */
+/* Whether a walk from first by s (not 0) up to last, or short of it when
+   excl, yields no value (_none); for one that does, the number of values
+   it yields less one, which the word always holds (_q) */
+static inline sp_bool sp_range_walk_none(sp_int first, sp_int last, int excl, sp_int s){
+  return s>0?(last<first||(excl&&last==first)):(last>first||(excl&&last==first));
+}
+static inline uintptr_t sp_range_walk_q(sp_int first, sp_int last, int excl, sp_int s){
+  return ((s>0?(uintptr_t)last-(uintptr_t)first:(uintptr_t)first-(uintptr_t)last)-(excl?1:0))/sp_range_ustep(s);
+}
+/* Number of values such a walk yields (0 for none). A count past
+   INTPTR_MAX (2**63-1 on a 64-bit word) saturates there. A counted walk (emit_int_count_walk_head) runs its
+   counter from sp_range_walk_from up to short of it, a pass per value. */
 static inline sp_int sp_range_walk_count(sp_int first, sp_int last, int excl, sp_int s){
-  if(s>0?(last<first||(excl&&last==first)):(last>first||(excl&&last==first)))return 0;
-  uintptr_t q=((s>0?(uintptr_t)last-(uintptr_t)first:(uintptr_t)first-(uintptr_t)last)-(excl?1:0))/sp_range_ustep(s);
+  if(sp_range_walk_none(first,last,excl,s))return 0;
+  uintptr_t q=sp_range_walk_q(first,last,excl,s);
   return q>=(uintptr_t)INTPTR_MAX?INTPTR_MAX:(sp_int)q+1;
+}
+/* ...and where that counter starts: 0, unless the walk has more passes than
+   the count holds. With a 64-bit word such a walk would take centuries to
+   reach the passes it left out; with a 32-bit one 2**31 passes take seconds,
+   so the counter starts below 0, as far as the passes past the count (a
+   walk of all 2**32 values still leaves out its last: the counter's word
+   holds one count fewer). */
+static inline sp_int sp_range_walk_from(sp_int first, sp_int last, int excl, sp_int s){
+#if UINTPTR_MAX > 0xFFFFFFFFu
+  (void)first; (void)last; (void)excl; (void)s;
+  return 0;
+#else
+  if(sp_range_walk_none(first,last,excl,s))return 0;
+  uintptr_t q=sp_range_walk_q(first,last,excl,s);
+  if(q<(uintptr_t)INTPTR_MAX)return 0;
+  return q==UINTPTR_MAX?INTPTR_MIN:(sp_int)((uintptr_t)INTPTR_MAX-1-q);
+#endif
 }
 /* Number of elements the range enumerates (0 for an empty one), honoring step.
    A count past 2**63-1 saturates there. */
 static inline sp_int sp_range_count(sp_Range r){
   return sp_range_walk_count(r.first,r.last,r.excl,sp_range_step(r));
 }
+/* ...and the counter's start for a counted walk of it (sp_range_walk_from) */
+static inline sp_int sp_range_count_from(sp_Range r){
+  return sp_range_walk_from(r.first,r.last,r.excl,sp_range_step(r));
+}
+/* The end a Range's step(s) walks to, and whether it stops short of it. An
+   endless Range (an Integer end that held nil) has the word's top for its
+   end, which a walk down from its begin never reaches: stepping down it
+   walks to the word's bottom, as the guarded walk does. */
+static inline sp_int sp_range_step_last(sp_Range r, sp_int s){return r.noend&&s<0?INTPTR_MIN:r.last;}
+static inline int sp_range_step_excl(sp_Range r, sp_int s){return r.noend&&s<0?0:(int)r.excl;}
 /* ...and as an Integer answer (Range#size, #count): a count past 2**63-1
    is the overflow of an Integer result, a RangeError, where the saturated
    count was a wrong answer. A Bignum answer is sp_range_count_v's. */

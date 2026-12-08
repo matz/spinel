@@ -6034,8 +6034,9 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
     if (!open0 && range_lit_int_span(c, recv) >= 0) {
       /* one with an Integer begin counts its passes, which a block loop's
          region takes in runs (emit_int_count_walk_head) */
-      char cnt[48]; snprintf(cnt, sizeof cnt, "sp_range_count(_t%d)", t0);
-      emit_int_count_walk_head(b, indent, cnt, NULL, NULL, NULL, 0);
+      char cnt[48], from[48];
+      snprintf(cnt, sizeof cnt, "sp_range_count(_t%d)", t0); snprintf(from, sizeof from, "sp_range_count_from(_t%d)", t0);
+      emit_int_count_walk_head(b, indent, cnt, from, NULL, NULL, NULL, 0);
     }
     else {
       char v[32], f[40], s[32], l[32];
@@ -6197,9 +6198,10 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
     else if (span == 0) {
       /* `(a..b).each`: its end may be the word's last value, which a
          counter past it would overflow, so the walk counts its passes */
-      char cnt[48], f[40], val[160];
-      snprintf(cnt, sizeof cnt, "sp_range_count(_t%d)", t); snprintf(f, sizeof f, "_t%d.first", t);
-      emit_int_count_walk_head(b, indent, cnt, f, "1", val, sizeof val);
+      char cnt[48], from[48], f[40], val[200];
+      snprintf(cnt, sizeof cnt, "sp_range_count(_t%d)", t); snprintf(from, sizeof from, "sp_range_count_from(_t%d)", t);
+      snprintf(f, sizeof f, "_t%d.first", t);
+      emit_int_count_walk_head(b, indent, cnt, from, f, "1", val, sizeof val);
       emit_indent(b, indent + 1); buf_printf(b, "lv_%s = %s;\n", p0, val);
     }
     else { Buf v; memset(&v, 0, sizeof v); char f[40], s[32], l[32];
@@ -6348,11 +6350,12 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
       /* an Integer limit within the word: the walk counts its passes,
          which a block loop's region takes in runs (emit_int_count_walk_head);
          the receiver is taken once, as the head above took it */
-      char f[48], cnt[256];
+      char f[48], cnt[256], from[256];
       if (nt_kind(nt, recv) == NK_IntegerNode) snprintf(f, sizeof f, "%s", lo.p);
       else { int tf = ++g_tmp; emit_indent(b, indent); buf_printf(b, "sp_int _t%d = %s;\n", tf, lo.p); snprintf(f, sizeof f, "_t%d", tf); }
       snprintf(cnt, sizeof cnt, "sp_range_walk_count(%s, %s, 0, %s)", f, hi.p, up ? "1" : "-1");
-      emit_int_count_walk_head(b, indent, cnt, f, up ? "1" : "-1", cval, sizeof cval);
+      snprintf(from, sizeof from, "sp_range_walk_from(%s, %s, 0, %s)", f, hi.p, up ? "1" : "-1");
+      emit_int_count_walk_head(b, indent, cnt, from, f, up ? "1" : "-1", cval, sizeof cval);
     }
     else {
       emit_indent(b, indent);
@@ -8775,10 +8778,15 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       if (range_lit_int_span(c, recv) >= 0) {
         /* one with an Integer begin and end counts its passes, which a
            block loop's region takes in runs (emit_int_count_walk_head) */
-        char cnt[128], f[40], s[32];
-        snprintf(cnt, sizeof cnt, "sp_range_walk_count(_t%d.first, _t%d.last, _t%d.excl, _t%d)", tr, tr, tr, ts2);
+        /* (an endless one stepping down walks to the word's bottom:
+           sp_range_step_last) */
+        char cnt[256], from[256], f[40], s[32];
+        snprintf(cnt, sizeof cnt, "sp_range_walk_count(_t%d.first, sp_range_step_last(_t%d, _t%d), sp_range_step_excl(_t%d, _t%d), _t%d)",
+                 tr, tr, ts2, tr, ts2, ts2);
+        snprintf(from, sizeof from, "sp_range_walk_from(_t%d.first, sp_range_step_last(_t%d, _t%d), sp_range_step_excl(_t%d, _t%d), _t%d)",
+                 tr, tr, ts2, tr, ts2, ts2);
         snprintf(f, sizeof f, "_t%d.first", tr); snprintf(s, sizeof s, "_t%d", ts2);
-        emit_int_count_walk_head(b, indent, cnt, f, s, elem, sizeof elem);
+        emit_int_count_walk_head(b, indent, cnt, from, f, s, elem, sizeof elem);
       }
       else {
         emit_indent(b, indent);

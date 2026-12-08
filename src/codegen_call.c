@@ -5829,7 +5829,8 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
      meets is that method_missing's, called with the private call's status,
      which its super words as CRuby's dispatch does. */
   /* (a send that stands for `method(name).call`: a miss is the capture's NameError, not a send's method_missing) */
-  int mcall = !mo && nt_int(nt, id, "method_call", 0) && !an_user_defines_method(c, "respond_to_missing?");
+  int mcall = !mo && nt_int(nt, id, "method_call", 0) && !an_user_defines_method(c, "respond_to_missing?") &&
+              !an_aliases_name(c, "method_missing", NULL);
   int dt = !mo && !mcall && recv >= 0 && dsend_table_ready(c) &&
            !(sp_streq(nt_str(nt, id, "name"), "public_send") && dsend_table_has_mm(c)) &&
            /* nor a send whose name is a splat's first element (its other

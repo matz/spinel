@@ -3449,6 +3449,14 @@ static int returns_are_ivars(const NodeTable *nt, int node, const char **names, 
   NodeKind k = nt_kind(nt, node);
   if (nt_is_class_mod_def_kind(k) ||
       k == NK_SingletonClassNode || k == NK_LambdaNode) return 1;
+  /* `lambda { return 7 }`: its return leaves the lambda, as one in `->`
+     does (return_in_lambda's test). A `proc`'s return leaves the method. */
+  if (k == NK_CallNode && nt_ref(nt, node, "receiver") < 0) {
+    const char *cn = nt_str(nt, node, "name");
+    int blk = nt_ref(nt, node, "block");
+    if (cn && is_lambda_constructor(cn) && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode)
+      return returns_are_ivars(nt, nt_ref(nt, node, "arguments"), names, n, max);
+  }
   if (k == NK_ReturnNode) {
     const char *nm = exit_ivar_name(nt, node);
     if (!nm) return 0;

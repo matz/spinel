@@ -16819,6 +16819,11 @@ static int enum_stream_split(Compiler *c, int id) {
     int hc = te_call(nt, te_lvread(nt, rn), hname, args >= 0 ? (last ? args : nt_clone_subtree(nt, args)) : -1,
                      last ? blk : nt_clone_subtree(nt, blk));
     nt_set_ignore_visibility(nt, hc, 1);
+    /* (the name the arm takes back where the bound receiver turns out no
+       object at all, enum_stream_unrename: not split a second time) */
+    nt_node_set_str(nt, hc, "enum_stream_from", nm);
+    nt_node_set_int(nt, hc, "enum_stream_split", 1);
+    if (nt_str(nt, id, "orig_name")) nt_node_set_str(nt, hc, "orig_name", nt_str(nt, id, "orig_name"));
     int test = te_call(nt, te_lvread(nt, rn), "instance_of?", te_args1(nt, ast_const_read(nt, c->classes[arms[a]].name)), -1);
     nt_mark_builtin_call(nt, test);   /* the class test itself, never a program's instance_of? */
     int ifn = es_if(nt, test, &hc, 1);
@@ -16882,7 +16887,10 @@ static int enum_stream_builtin_walk(Compiler *c, int id, int cid) {
 /* A call renamed onto a streaming helper whose receiver a later round
    widened past the class (`CSV.parse(text).map { }`, a Table or an Array):
    the helper is the class's alone, so the call takes back the name it was
-   written with, and the routes of any other receiver. 1 if any did. */
+   written with, and the routes of any other receiver. An arm of
+   enum_stream_split does so only where its receiver is boxed no more: bound
+   to the split's local, `x.each_codepoint` on a boxed x is an Enumerator,
+   which the arm's class test never lets through. 1 if any did. */
 static int enum_stream_unrename(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -16894,6 +16902,7 @@ static int enum_stream_unrename(Compiler *c) {
       if (!from || recv < 0) continue;
       TyKind rt = infer_type(c, recv);
       if (ty_is_object(rt) && enum_stream_serves(c, id, ty_object_class(rt), hname)) continue;
+      if (nt_int(nt, id, "enum_stream_split", 0) && (rt == TY_POLY || ty_is_unknown_or_void(rt))) continue;
       char orig[32];
       snprintf(orig, sizeof orig, "%s", from);
       nt_node_set_str(nt, id, "name", orig);

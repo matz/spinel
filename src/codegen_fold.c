@@ -2220,6 +2220,14 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
                p0, box ? "sp_box_str_new(" : hnd ? "SP_STR_HDL(" : "", ts, tpos, tms, tme, tms,
                (box || hnd) ? ")" : "");
   }
+  /* a `*rest` parameter: [match] alone, [] beside a required, optional or
+     post parameter, which takes the match */
+  {
+    char ms[160];
+    int named = p0 || block_opt_name(c, block, 0) || block_post_name(c, block, 0);
+    snprintf(ms, sizeof ms, "sp_str_substr(_t%d, _t%d + _t%d, _t%d - _t%d)", ts, tpos, tms, tme, tms);
+    emit_iter_bind_rest(c, block, named ? 1 : 0, TY_STRING, ms, g_pre, g_indent + 1);
+  }
   IterStep st; emit_iter_step_open(c, block, 0, g_indent + 1, &st);
   int save = g_indent; g_indent++;
   /* CRuby stringifies a non-string block value (gsub { 2 } -> "2"): box a

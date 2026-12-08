@@ -5875,12 +5875,21 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
     int g0 = 0, wl0 = 0;
     char lbl0[32] = "";
     if (open0) { wl0 = ++g_tmp; snprintf(lbl0, sizeof lbl0, "_wl%d", wl0); emit_indent(b, indent); buf_printf(b, "sp_int _t%d;\n", ti0); }
-    emit_indent(b, indent);
-    { char v[32], f[40], s[32], l[32];
+    if (!open0 && range_lit_int_span(c, recv) >= 0) {
+      /* one with an Integer begin counts its passes, which a block loop's
+         region takes in runs (emit_int_count_walk_head) */
+      char cnt[48], from[48];
+      snprintf(cnt, sizeof cnt, "sp_range_count(_t%d)", t0); snprintf(from, sizeof from, "sp_range_count_from(_t%d)", t0);
+      emit_int_count_walk_head(b, indent, cnt, from, NULL, NULL, NULL, 0);
+    }
+    else {
+      char v[32], f[40], s[32], l[32];
       snprintf(v, sizeof v, "_t%d", ti0); snprintf(f, sizeof f, "_t%d.first", t0);
       snprintf(s, sizeof s, "_t%d", ts0); snprintf(l, sizeof l, "_t%d", te0);
+      emit_indent(b, indent);
       if (open0) g0 = emit_range_walk_head_at(b, indent, v, 0, f, s, l, lbl0);
-      else emit_range_walk_head(b, indent, v, 1, f, s, l); }
+      else emit_range_walk_head(b, indent, v, 1, f, s, l);
+    }
     emit_loop_body(c, body, b, indent + 1);
     emit_indent(b, indent); buf_puts(b, "}\n");
     if (open0) {
@@ -6019,7 +6028,8 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
     char rbic[300]; snprintf(rbic, sizeof rbic, "lv_%s", p0);
     void *hcv = hcv_begin(c, id, body, block, p0_orig, rbic, rtrip, -1, 0, &b);
     int g = 0;
-    if (!open && range_lit_int_excl(c, recv)) {
+    int span = open ? -1 : range_lit_int_span(c, recv);
+    if (span == 1) {
       /* `(a...b).each`: a step of one up to an end it stops short of, so
          a counter climbs to it with no guard against the word's end, and
          a walk in a block loop's region polls once per run of passes as
@@ -6028,6 +6038,15 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
       emit_indent(b, indent);
       buf_printf(b, "for (sp_int _t%d = _t%d.first; _t%d < _t%d.last; _t%d++) {\n", tw, t, tw, t, tw);
       emit_indent(b, indent + 1); buf_printf(b, "lv_%s = _t%d;\n", p0, tw);
+    }
+    else if (span == 0) {
+      /* `(a..b).each`: its end may be the word's last value, which a
+         counter past it would overflow, so the walk counts its passes */
+      char cnt[48], from[48], f[40], val[200];
+      snprintf(cnt, sizeof cnt, "sp_range_count(_t%d)", t); snprintf(from, sizeof from, "sp_range_count_from(_t%d)", t);
+      snprintf(f, sizeof f, "_t%d.first", t);
+      emit_int_count_walk_head(b, indent, cnt, from, f, "1", val, sizeof val);
+      emit_indent(b, indent + 1); buf_printf(b, "lv_%s = %s;\n", p0, val);
     }
     else { Buf v; memset(&v, 0, sizeof v); char f[40], s[32], l[32];
       buf_printf(&v, "lv_%s", p0); snprintf(f, sizeof f, "_t%d.first", t);
@@ -6170,46 +6189,62 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
       char ubic[300]; snprintf(ubic, sizeof ubic, "lv_%s", p0);
       hcv = hcv_begin(c, id, body, block, p0_orig, ubic, utrip, -1, 0, &b);
     }
-    emit_indent(b, indent);
-    if (repr_of(c, argv[0]).as_ty == TY_FLOAT) {
-      buf_printf(b, "for (sp_int _t%d = ", ti); buf_puts(b, lo.p);
-      buf_puts(b, "; ");
-      if (tbr) buf_printf(b, "_t%d >= 0 && ", tbr);
-      buf_printf(b, "_t%d %s ", ti, up ? "<=" : ">="); buf_puts(b, hi.p);
-      buf_printf(b, "; _t%d%s) {\n", ti, up ? "++" : "--");
+    char cval[200] = "";
+    if (!tbw && !tbr && !tpv && repr_of(c, argv[0]).as_ty != TY_FLOAT) {
+      /* an Integer limit within the word: the walk counts its passes,
+         which a block loop's region takes in runs (emit_int_count_walk_head);
+         the receiver is taken once, as the head above took it */
+      char f[48], cnt[256], from[256];
+      if (nt_kind(nt, recv) == NK_IntegerNode) snprintf(f, sizeof f, "%s", lo.p);
+      else { int tf = ++g_tmp; emit_indent(b, indent); buf_printf(b, "sp_int _t%d = %s;\n", tf, lo.p); snprintf(f, sizeof f, "_t%d", tf); }
+      snprintf(cnt, sizeof cnt, "sp_range_walk_count(%s, %s, 0, %s)", f, hi.p, up ? "1" : "-1");
+      snprintf(from, sizeof from, "sp_range_walk_from(%s, %s, 0, %s)", f, hi.p, up ? "1" : "-1");
+      emit_int_count_walk_head(b, indent, cnt, from, f, up ? "1" : "-1", cval, sizeof cval);
     }
     else {
-      /* an Integer limit is the counter's last value: the loop steps only
-         while the next one is within it, so a limit of 2**63-1 ends the
-         loop where `_t <= limit; _t++` went past it and round forever */
-      int tg = ++g_tmp;
-      buf_printf(b, "for (sp_int _t%d = ", ti); buf_puts(b, lo.p);
-      buf_printf(b, ", _t%d = ", tg);
-      if (tbw) buf_printf(b, "_t%d >= 0 && ", tbw);
-      if (tbr) buf_printf(b, "_t%d >= 0 && ", tbr);
-      buf_printf(b, "_t%d %s ", ti, up ? "<=" : ">="); buf_puts(b, hi.p);
-      if (tpv) {
-        /* past the word: the boxed value steps on while it is within the
-           limit (the first one past is, as the limit lies ahead) */
-        buf_printf(b, "; _t%d; _t%d = _t%d.tag == SP_TAG_NIL ? (sp_int_loop_next(&_t%d, ", tg, tg, tpv, ti); buf_puts(b, hi.p);
-        buf_printf(b, ", %s) || (_t%d > 0 && (_t%d = sp_poly_add(sp_box_int(_t%d), sp_box_int(%s)), 1)))",
-                   up ? "1" : "-1", tbw, tpv, ti, up ? "1" : "-1");
-        buf_printf(b, " : (_t%d = sp_poly_add(_t%d, sp_box_int(%s)), sp_bigint_cmp((sp_Bigint *)_t%d.v.p, _t%d) %s 0)) {\n",
-                   tpv, tpv, up ? "1" : "-1", tpv, tbl, up ? "<=" : ">=");
+      emit_indent(b, indent);
+      if (repr_of(c, argv[0]).as_ty == TY_FLOAT) {
+        buf_printf(b, "for (sp_int _t%d = ", ti); buf_puts(b, lo.p);
+        buf_puts(b, "; ");
+        if (tbr) buf_printf(b, "_t%d >= 0 && ", tbr);
+        buf_printf(b, "_t%d %s ", ti, up ? "<=" : ">="); buf_puts(b, hi.p);
+        buf_printf(b, "; _t%d%s) {\n", ti, up ? "++" : "--");
       }
       else {
-        buf_printf(b, "; _t%d; _t%d = sp_int_loop_next(&_t%d, ", tg, tg, ti); buf_puts(b, hi.p);
-        buf_printf(b, ", %s)", up ? "1" : "-1");
-        if (tbw) buf_printf(b, " || (_t%d > 0 && sp_int_walk_past(%d))", tbw, up);
-        buf_puts(b, ") {\n");
+        /* an Integer limit is the counter's last value: the loop steps only
+           while the next one is within it, so a limit of 2**63-1 ends the
+           loop where `_t <= limit; _t++` went past it and round forever */
+        int tg = ++g_tmp;
+        buf_printf(b, "for (sp_int _t%d = ", ti); buf_puts(b, lo.p);
+        buf_printf(b, ", _t%d = ", tg);
+        if (tbw) buf_printf(b, "_t%d >= 0 && ", tbw);
+        if (tbr) buf_printf(b, "_t%d >= 0 && ", tbr);
+        buf_printf(b, "_t%d %s ", ti, up ? "<=" : ">="); buf_puts(b, hi.p);
+        if (tpv) {
+          /* past the word: the boxed value steps on while it is within the
+             limit (the first one past is, as the limit lies ahead) */
+          buf_printf(b, "; _t%d; _t%d = _t%d.tag == SP_TAG_NIL ? (sp_int_loop_next(&_t%d, ", tg, tg, tpv, ti); buf_puts(b, hi.p);
+          buf_printf(b, ", %s) || (_t%d > 0 && (_t%d = sp_poly_add(sp_box_int(_t%d), sp_box_int(%s)), 1)))",
+                     up ? "1" : "-1", tbw, tpv, ti, up ? "1" : "-1");
+          buf_printf(b, " : (_t%d = sp_poly_add(_t%d, sp_box_int(%s)), sp_bigint_cmp((sp_Bigint *)_t%d.v.p, _t%d) %s 0)) {\n",
+                     tpv, tpv, up ? "1" : "-1", tpv, tbl, up ? "<=" : ">=");
+        }
+        else {
+          buf_printf(b, "; _t%d; _t%d = sp_int_loop_next(&_t%d, ", tg, tg, ti); buf_puts(b, hi.p);
+          buf_printf(b, ", %s)", up ? "1" : "-1");
+          if (tbw) buf_printf(b, " || (_t%d > 0 && sp_int_walk_past(%d))", tbw, up);
+          buf_puts(b, ") {\n");
+        }
       }
     }
+    /* the walk's value: the counted walk's, else its counter */
+    if (!cval[0]) snprintf(cval, sizeof cval, "_t%d", ti);
     if (p0 && tpv) {
       emit_indent(b, indent + 1);
       buf_printf(b, "lv_%s = _t%d.tag == SP_TAG_NIL ? sp_box_int(_t%d) : _t%d;\n", p0, tpv, ti, tpv);
     }
-    else if (p0) { char ts[32]; snprintf(ts, sizeof ts, "_t%d", ti); emit_iter_param_assign(c, block, p0_orig, p0, TY_INT, ts, b, indent + 1); }
-    { char rs_es[32]; snprintf(rs_es, sizeof rs_es, "_t%d", ti);
+    else if (p0) emit_iter_param_assign(c, block, p0_orig, p0, TY_INT, cval, b, indent + 1);
+    { const char *rs_es = cval;
       int rs_np = 0; while (block_param_name(c, block, rs_np)) rs_np++;
       emit_iter_bind_rest(c, block, rs_np, TY_INT, rs_es, b, indent + 1); }
     emit_loop_body(c, body, b, indent + 1);
@@ -8583,22 +8618,36 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       emit_indent(b, indent);
       buf_printf(b, "if (_t%d.first == INTPTR_MIN) sp_raise_cls(\"ArgumentError\","
                     " \"#step for non-numeric beginless ranges is meaningless\");\n", tr);
-      emit_indent(b, indent);
-      buf_printf(b, "sp_int _t%d = _t%d.last - (_t%d.excl ? 1 : 0);\n", tl2, tr, tr);
-      int td2 = ++g_tmp;
-      emit_indent(b, indent);
-      buf_printf(b, "sp_int _t%d = _t%d.last == INTPTR_MAX ? INTPTR_MIN : _t%d.last + (_t%d.excl ? 1 : 0);\n",
-                 td2, tr, tr, tr);
-      emit_indent(b, indent);
-      { char v[32], f[40], s[32], l[80];
+      char elem[200];
+      snprintf(elem, sizeof elem, "_t%d", tv2);
+      if (range_lit_int_span(c, recv) >= 0) {
+        /* one with an Integer begin and end counts its passes, which a
+           block loop's region takes in runs (emit_int_count_walk_head) */
+        /* (an endless one stepping down walks to the word's bottom:
+           sp_range_step_last) */
+        char cnt[256], from[256], f[40], s[32];
+        snprintf(cnt, sizeof cnt, "sp_range_walk_count(_t%d.first, sp_range_step_last(_t%d, _t%d), sp_range_step_excl(_t%d, _t%d), _t%d)",
+                 tr, tr, ts2, tr, ts2, ts2);
+        snprintf(from, sizeof from, "sp_range_walk_from(_t%d.first, sp_range_step_last(_t%d, _t%d), sp_range_step_excl(_t%d, _t%d), _t%d)",
+                 tr, tr, ts2, tr, ts2, ts2);
+        snprintf(f, sizeof f, "_t%d.first", tr); snprintf(s, sizeof s, "_t%d", ts2);
+        emit_int_count_walk_head(b, indent, cnt, from, f, s, elem, sizeof elem);
+      }
+      else {
+        emit_indent(b, indent);
+        buf_printf(b, "sp_int _t%d = _t%d.last - (_t%d.excl ? 1 : 0);\n", tl2, tr, tr);
+        int td2 = ++g_tmp;
+        emit_indent(b, indent);
+        buf_printf(b, "sp_int _t%d = _t%d.last == INTPTR_MAX ? INTPTR_MIN : _t%d.last + (_t%d.excl ? 1 : 0);\n",
+                   td2, tr, tr, tr);
+        char v[32], f[40], s[32], l[80];
         snprintf(v, sizeof v, "_t%d", tv2); snprintf(f, sizeof f, "_t%d.first", tr);
         snprintf(s, sizeof s, "_t%d", ts2); snprintf(l, sizeof l, "(_t%d > 0 ? _t%d : _t%d)", ts2, tl2, td2);
-        emit_range_walk_head(b, indent, v, 1, f, s, l); }
-      if (p0) {
-        char elem[32]; snprintf(elem, sizeof elem, "_t%d", tv2);
-        emit_iter_param_assign(c, block, p0_orig, p0, TY_INT, elem, b, indent + 1);
+        emit_indent(b, indent);
+        emit_range_walk_head(b, indent, v, 1, f, s, l);
       }
-      { char rs_es[32]; snprintf(rs_es, sizeof rs_es, "_t%d", tv2);
+      if (p0) emit_iter_param_assign(c, block, p0_orig, p0, TY_INT, elem, b, indent + 1);
+      { const char *rs_es = elem;
         int rs_np = 0; while (block_param_name(c, block, rs_np)) rs_np++;
         emit_iter_bind_rest(c, block, rs_np, TY_INT, rs_es, b, indent + 1); }
       emit_loop_body(c, body, b, indent + 1);

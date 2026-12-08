@@ -5842,7 +5842,10 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
      public_send in a program with a method_missing: a private method it
      meets is that method_missing's, called with the private call's status,
      which its super words as CRuby's dispatch does. */
-  int dt = !mo && recv >= 0 && dsend_table_ready(c) &&
+  /* (a send that stands for `method(name).call`: a miss is the capture's NameError, not a send's method_missing) */
+  int mcall = !mo && nt_int(nt, id, "method_call", 0) && !an_user_defines_method(c, "respond_to_missing?") &&
+              !an_aliases_name(c, "method_missing", NULL);
+  int dt = !mo && !mcall && recv >= 0 && dsend_table_ready(c) &&
            !(sp_streq(nt_str(nt, id, "name"), "public_send") && dsend_table_has_mm(c)) &&
            /* nor a send whose name is a splat's first element (its other
               elements are the arms' own `*args.drop(1)`), nor one with a
@@ -5853,6 +5856,12 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   int *seen = sp_xcalloc((size_t)(narm > 0 ? narm : 1), sizeof(int)), nseen = 0;
   for (int k = 0; k < narm; k++) {
     if (dt && nt_str(nt, arms[k], "dyn_name") && dsend_table_answers(c, nt_str(nt, arms[k], "dyn_name"))) continue;
+    if (mcall) {
+      int ami = cplan_user(c, arms[k]).mi;
+      const char *dn = nt_str(nt, arms[k], "dyn_name");
+      if (ami >= 0 && c->scopes[ami].name && sp_streq(c->scopes[ami].name, "method_missing") &&
+          !(dn && sp_streq(dn, "method_missing"))) continue;
+    }
     /* the arm is the frame of what is asked of it (--method-table-check):
        those questions are its call's, not the send's */
     MtabMark mt_was = mtab_push(c, arms[k]);
@@ -5889,7 +5898,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
      one that does not emit leaves the NoMethodError) */
   volatile int mm_ok = 0;
   Buf mm_pre = {0, 0, 0}, mm_body = {0, 0, 0}, mm_cond = {0, 0, 0};
-  if (!mo && mm_name >= 0) {
+  if (!mo && !mcall && mm_name >= 0) {
     int sv_mm = g_n_argov;
     ArmProbe ap; arm_probe_begin(c, &ap, &mm_pre);
     /* (a name typed other than Symbol, `to_sym` of a value of several
@@ -5918,10 +5927,14 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   if (mm_done) {
     /* (the default is the method_missing call's, closed above) */
   }
-  else if (mo) {
-    buf_printf(b, "{ sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%%s' for class '%%s'\", sp_sym_to_s(_t%d), sp_poly_class_name(", t);
+  else if (mo || (mcall && recv >= 0)) {
+    /* (a class value's methods are its singleton class's, which CRuby names `#<Class:K>`) */
+    int tv = ++g_tmp;
+    buf_printf(b, "{ sp_RbVal _t%d = ", tv);
     emit_boxed(c, recv, b);
-    buf_printf(b, "))); _r%d = sp_box_nil(); } } _r%d; })", t, t);
+    buf_printf(b, "; sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%%s' for class '%%s'\", sp_sym_to_s(_t%d), "
+                  "_t%d.tag == SP_TAG_CLASS ? sp_sprintf(\"#<Class:%%s>\", sp_poly_inspect(_t%d)) : sp_poly_class_name(_t%d))); "
+                  "_r%d = sp_box_nil(); } } _r%d; })", t, tv, tv, tv, t, t);
   }
   /* a name no candidate answers is CRuby's NoMethodError naming the
      receiver ("undefined method 'with' for true"), as a literal send's is;
@@ -27716,6 +27729,14 @@ static const char *missing_vis_text(int kind) {
    or self, runs nothing. The text leads with the raise, which is how an
    operand slot knows it diverges (coerce_const_raise, text_diverges), and
    stands for holder's value, of holder's own C type. */
+/* Is call m an arm of the dispatch a `method(name).call` was rewritten to (emit_dynamic_send's mcall)? */
+static int dsend_method_call_arm(Compiler *c, int m) {
+  const DsendFrame *f = g_arm.dsend;
+  if (!f || !nt_int(c->nt, f->id, "method_call", 0) || an_user_defines_method(c, "respond_to_missing?")) return 0;
+  int na = 0; const int *arms = nt_arr(c->nt, f->id, "dyn_send_arms", &na);
+  for (int k = 0; k < na; k++) if (arms[k] == m) return 1;
+  return 0;
+}
 static void emit_missing_raise(Compiler *c, int m, int kind, const BareVisRaise *vr, const char *self, int self_cls,
                                int anon, const OrderRun *run, int holder, Buf *b) {
   char head[240];
@@ -27723,6 +27744,18 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const BareVisRaise 
   const char *name = nt_str(nt, m, "name");
   int recv = nt_ref(nt, m, "receiver");
   int argc = 0; const int *argv = call_args(nt, m, &argc);
+  if (kind == CM_NOMETHOD && recv >= 0 && dsend_method_call_arm(c, m)) {
+    /* (`method(name)` raises before its call evaluates any argument) */
+    int tv = ++g_tmp;
+    buf_printf(b, "(({ sp_RbVal _t%d = ", tv);
+    emit_boxed(c, recv, b);
+    buf_printf(b, "; sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%%s' for class '%%s'\", \"");
+    emit_c_escaped(b, name ? name : "");
+    buf_printf(b, "\", _t%d.tag == SP_TAG_CLASS ? sp_sprintf(\"#<Class:%%s>\", sp_poly_inspect(_t%d)) : sp_poly_class_name(_t%d))); })",
+               tv, tv, tv);
+    emit_raise_placeholder(c, holder, b);
+    return;
+  }
   int vis = kind == CM_PRIVATE_SELF || kind == CM_PROTECTED_SELF;
   int staged = (kind == CM_NOMETHOD || kind == CM_NOMETHOD_SELF || vis) &&
                !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING);

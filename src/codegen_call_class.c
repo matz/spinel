@@ -6428,8 +6428,10 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         else if (sp_streq(cn2, "Class")) {
           buf_printf(b, "!sp_class_is_module_val(_cl%d); })", _clt);
         }
-        else if (is_object_base_name(cn2)) {
-          buf_printf(b, "1; })");
+        /* Object, BasicObject and Kernel: every class or module value is an
+           Object, which includes Kernel; none is an instance of them */
+        else if (is_object_base_name(cn2) || sp_streq(cn2, "Kernel")) {
+          buf_printf(b, exact ? "(void)_cl%d, 0; })" : "(void)_cl%d, 1; })", _clt);
         }
         else {
           /* A module a class extends is among its singleton's ancestors, and

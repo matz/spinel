@@ -83,3 +83,12 @@ p m.seen
 puts m.go(2)
 p m.seen
 puts m.e.message
+
+# a safe-navigation writer is skipped on a nil receiver, as CRuby does
+nobody = nil
+begin
+  raise "skipped"
+rescue => nobody&.err
+  puts "safe-nav body"
+end
+p nobody

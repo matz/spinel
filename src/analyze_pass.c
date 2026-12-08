@@ -23525,6 +23525,7 @@ static int dfi_single_write(NodeTable *nt, int tgt, int rd) {
   nt_node_set_str(nt, call, "name", nmbuf);
   nt_node_set_ref(nt, call, "receiver", recv);
   nt_set_ignore_visibility(nt, call, nt_ignore_visibility(nt, tgt));
+  nt_set_safe_nav(nt, call, nt_safe_nav(nt, tgt));
   nt_node_set_ref(nt, call, "arguments", an);
   nt_node_set_ref(nt, call, "block", -1);
   return call;

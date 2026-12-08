@@ -13,3 +13,5 @@ nil
 rescued
 "instance-variable"
 n=2
+safe-nav body
+nil

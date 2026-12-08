@@ -15306,18 +15306,6 @@ sp_RbVal sp_orange_walk_start(const sp_ObjRange *r) {
   if (!ok) sp_raise_cls("TypeError", sp_sprintf("can't iterate from %s", sp_poly_class_name(r->first)));
   return r->first;
 }
-int sp_orange_walk_on(const sp_ObjRange *r, sp_RbVal v) {
-  if (r->last.tag == SP_TAG_NIL) return 1;
-  sp_bool ok = FALSE; sp_int c = sp_poly_cmp(v, r->last, &ok);
-  if (!ok || c > 0) return 0;
-  return c < 0 ? 1 : r->excl ? 0 : 2;
-}
-sp_RbVal sp_orange_walk_succ(sp_RbVal v) {
-  sp_bool ok = FALSE;
-  sp_RbVal n = sp_obj_succ_hook(v, 0, &ok);
-  if (!ok) sp_raise_nomethod(sp_nomethod_msg("succ", v));
-  return n;
-}
 sp_RbVal sp_orange_walker(const sp_ObjRange *r) {
   SP_GC_ROOT(r);
   sp_RbVal v = sp_orange_walk_start(r); SP_GC_ROOT_RBVAL(v);

@@ -2772,7 +2772,7 @@ extern sp_orange_walk_fn sp_orange_walk_lib;
 #else
 #define SP_ORANGE_WALK(r) sp_orange_to_a(r)
 #endif
-int sp_orange_walk_on(const sp_ObjRange *r, sp_RbVal v);
+static SP_UNUSED int sp_orange_walk_on(const sp_ObjRange *r, sp_RbVal v);
 sp_RbVal sp_orange_walker(const sp_ObjRange *r);
 SP_UNUSED sp_int sp_orange_walk_len(sp_ObjRange *w);
 sp_PolyArray *sp_orange_first_n(const sp_ObjRange *r, sp_int n);
@@ -14028,8 +14028,18 @@ SP_UNUSED sp_PolyArray *sp_orange_to_a(const sp_ObjRange *r);
 sp_RbVal sp_orange_walk_start(const sp_ObjRange *r);
 /* 2 for a member equal to an inclusive end: it is the last, and its succ is
    not called, as range_each_func stops (that succ may raise or not advance) */
-int sp_orange_walk_on(const sp_ObjRange *r, sp_RbVal v);
-sp_RbVal sp_orange_walk_succ(sp_RbVal v);
+static SP_UNUSED int sp_orange_walk_on(const sp_ObjRange *r, sp_RbVal v) {
+  if (r->last.tag == SP_TAG_NIL) return 1;
+  sp_bool ok = FALSE; sp_int c = sp_poly_cmp(v, r->last, &ok);
+  if (!ok || c > 0) return 0;
+  return c < 0 ? 1 : r->excl ? 0 : 2;
+}
+static SP_UNUSED sp_RbVal sp_orange_walk_succ(sp_RbVal v) {
+  sp_bool ok = FALSE;
+  sp_RbVal n = sp_obj_succ_hook(v, 0, &ok);
+  if (!ok) sp_raise_nomethod(sp_nomethod_msg("succ", v));
+  return n;
+}
 /* the boxed walk (sp_poly_iter_walk): a copy of the Range that pulls its
    next member only when the loop asks whether there is one more */
 sp_RbVal sp_orange_walker(const sp_ObjRange *r);

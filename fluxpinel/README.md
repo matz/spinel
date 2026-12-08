@@ -270,9 +270,8 @@ end
 
 On a log of one million lines, logq runs `errors.rb` in about 1.0 second.
 The same files take about 2.3 seconds in CRuby 4.0.9, and about 2.2
-seconds with YJIT or ZJIT. Spinel alone does not
-call `method_missing`, and it refuses `define_method` with a name that the
-program makes at run time.
+seconds with YJIT or ZJIT. Spinel alone refuses `define_method` with a
+name that the program makes at run time.
 
 ## How it works
 
@@ -321,6 +320,8 @@ Fluxpinel cannot yet:
 
 - see the locals of a compiled method (`eval` with a binding)
 - take a call that the compiled code cannot resolve (dynamic dispatch)
+- see a global variable of compiled code, or a constant of compiled code
+  that is not a class or a module
 - replace a method that compiled code calls directly
 - run as fast as CRuby: the interpreter is for the flexible parts of a
   program, and the native part is for its hot paths

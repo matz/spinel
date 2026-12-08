@@ -14,8 +14,8 @@ Fluxpinel serves two uses:
     configuration and glue code. A console is the interactive form: a user
     connects over a socket, reads live objects and calls AOT methods.
   - **eval.** AOT code evaluates a Ruby string.
-  - **Dynamic dispatch.** A call that AOT code cannot resolve goes to Fluxpinel:
-    `method_missing`, `define_method` and `send` with a computed name.
+  - **Dynamic dispatch.** A call that AOT code cannot resolve goes to Fluxpinel.
+    `define_method` with a computed name is one case (section 5.3).
 - **Oracle (use 2).** Fluxpinel runs a program as a reference. It does no type
   inference and no optimization. A difference between Fluxpinel and the AOT
   binary points to the analysis or the codegen of spinel. The oracle also
@@ -540,7 +540,7 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   order:
   - `lib/<name>.rb` of Fluxpinel comes first: a feature that spinel writes
     at compile time, whose package is a stub (`forwardable`), or a library
-    that spinel has no package for (`delegate`).
+    that Fluxpinel has a file of its own for (`delegate`).
   - `packages/<first>/<name>.rb` of spinel is the package. The first
     segment of the name selects the package. The file runs once, and its
     `<name>.share.rb` follows it when that file exists.
@@ -550,7 +550,7 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     `IO#winsize`, `winsize=`, `raw`, `raw!` and `noecho` (`src/global.c`),
     which an IO does not answer before the require, as in CRuby.
   - Any other name is a LoadError. spinel refuses it at compile time under
-    `--require-gate`, and ignores it with a warning otherwise.
+    `--strict-require`, and ignores it with a warning otherwise.
 - **The libraries in the binary.** The Ruby files of the libraries are in
   three directories: `packages/` and `builtins/` of spinel, and `lib/` of
   Fluxpinel. The make variable `EMBED` selects where a binary reads them.
@@ -1842,22 +1842,34 @@ owns the socket, and gives each line to the session.
 ### 5.2 eval
 
 AOT code calls `Fluxpinel.eval` with a String, and Fluxpinel evaluates it at the top
-level (section 3.6). The string sees the globals, the constants and the
-classes of the kernel. It does not see the locals of the AOT method: they
-are C variables. `eval` with a binding needs those locals, so it needs a
-change to spinel.
+level (section 3.6). The string sees the classes and the modules of the
+kernel. It does not see these things of the kernel, which are C variables:
+
+- the locals of the AOT method
+- a global variable that AOT code assigns
+- a constant that is not a class or a module
+
+A global variable of the string is in the table of Fluxpinel (section
+3.3.4). AOT code does not see it. `eval` with a binding needs the locals,
+so it needs a change to spinel.
 
 ### 5.3 Dynamic dispatch
 
-Spinel compiles a call of a method that no class defines, and the call
-raises `NoMethodError` at run time. It does not call `method_missing`, and
-it warns when a class defines one. Spinel refuses `define_method` with a
-name that the program makes at run time. For dynamic dispatch, spinel must
-emit code that hands such a call to Fluxpinel at run time. Then a class of
-the program can use `method_missing` and `define_method` with a computed
-name, and the static part of the program stays AOT code. A port of a CRuby application
-can start with the dynamic parts in Fluxpinel, and move them to AOT code one by
-one.
+Spinel resolves a call at compile time:
+
+- A call of a method that no class defines compiles. The call raises
+  `NoMethodError` at run time.
+- Spinel calls `method_missing` where the analysis knows a class of the
+  receiver that defines it (`docs/limitations.md` of spinel).
+- `send` with a computed name calls a method of the program.
+- Spinel refuses `define_method` with a name that the program makes at run
+  time.
+
+For dynamic dispatch, spinel must emit code that hands a call that it
+cannot resolve to Fluxpinel at run time. Then a class of the program can
+use `define_method` with a computed name, and the static part of the
+program stays AOT code. A port of a CRuby application can start with the
+dynamic parts in Fluxpinel, and move them to AOT code one by one.
 
 ### 5.4 A server in three settings
 

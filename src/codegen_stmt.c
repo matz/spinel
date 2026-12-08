@@ -2930,7 +2930,14 @@ int emit_poly_op_assign(Compiler *c, const char *lval, const char *op, int v,
   char tn[32];
   const char *src = capture ? op_assign_slot_src(c, lval, "sp_RbVal ", 2, v, pre_mark, tn, sizeof tn, b)
                             : lval;
-  buf_printf(b, "%s = %s(%s, %s", lval, ops[k][1], src, rb.p ? rb.p : "sp_box_nil()");
+  /* (an operator a subclass of String, Array or Hash defines: its method
+     first, as `x = x OP v` takes it, sp_poly_bsub_op; no site of its own,
+     the write's operator asked of the classes) */
+  int bsub = bsub_op_call(c, -1, op);
+  if (bsub && !sp_streq(ops[k][1], "sp_poly_bitop"))
+    buf_printf(b, "%s = sp_poly_bsub_op(\"%s\", %s, %s, %s", lval, op, ops[k][1], src, rb.p ? rb.p : "sp_box_nil()");
+  else
+    buf_printf(b, "%s = %s(%s, %s", lval, bsub ? "sp_poly_bsub_bitop" : ops[k][1], src, rb.p ? rb.p : "sp_box_nil()");
   if (sp_streq(ops[k][1], "sp_poly_bitop"))
     buf_printf(b, ", %d", sp_streq(op, "&") ? 0 : sp_streq(op, "|") ? 1 : 2);
   buf_puts(b, ");");
@@ -19724,7 +19731,11 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
         int _mi2 = call_target(c, id, _ci, op, 0, &ml);
         if (_mi2 >= 0) { poly_mi = _mi2; poly_defcls = ml.def_class; break; }
       }
-      if (poly_mi >= 0 && poly_defcls >= 0) {
+      /* (not where a subclass of String, Array or Hash defines OP: the arm
+         below tests one class, and its other arm's builtin helper skipped
+         that subclass's method; emit_poly_op_assign runs it, then the
+         helper, whose binop hook reaches the other classes' OP) */
+      if (poly_mi >= 0 && poly_defcls >= 0 && !bsub_op_call(c, id, op)) {
         int ival = nt_ref(nt, id, "value");
         Repr rhstr = repr_of(c, ival);
         TyKind rhst = rhstr.as_ty;
@@ -20288,7 +20299,12 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
                     : op && sp_streq(op, "**") ? "sp_poly_pow_recv"
                     : op && sp_streq(op, "<<") ? "sp_poly_shl"
                     : op && sp_streq(op, ">>") ? "sp_poly_shr" : NULL;
+    /* (a subclass of String, Array or Hash's own operator first, bsub_op_fn) */
+    cpf = bsub_op_fn(c, op, cpf);
     int bitop = op && is_int_bit_op(op);
+    /* (and & | ^, whose boxed slot otherwise unboxes to an Integer) */
+    if (bitop && !cpf && bsub_op_call(c, -1, op))
+      cpf = sp_streq(op, "&") ? "sp_poly_bsub_band" : sp_streq(op, "|") ? "sp_poly_bsub_bor" : "sp_poly_bsub_bxor";
     int rdcls = -1;
     /* Ruby desugars `recv.attr op= v` into a reader call AND a writer call;
        an attr_reader-only attribute raises NoMethodError for `attr=`, so a
@@ -25442,6 +25458,9 @@ void emit_index_op_write(Compiler *c, int id, Buf *b, int indent) {
          sp_streq(op, "<<") ? "sp_poly_shl" : sp_streq(op, ">>") ? "sp_poly_shr" :
          sp_streq(op, "&") ? "sp_poly_band" : sp_streq(op, "|") ? "sp_poly_bor" :
          sp_streq(op, "^") ? "sp_poly_bxor" : NULL) : NULL;
+    /* (a boxed value's operator a subclass of String, Array or Hash defines
+       runs first, as `h[k] = h[k] + v` takes it) */
+    if (vt == TY_POLY && !hbox) pf = bsub_op_fn(c, op, pf);
     int eff = g_pre && subtree_has_side_effect(c, v);
     char slot[256];
     /* An Integer slot is read with its nil, as a plain `h[k] + 1` reads it
@@ -25665,7 +25684,7 @@ void emit_index_op_write(Compiler *c, int id, Buf *b, int indent) {
       return;
     }
     emit_elem_entry(b, 0, rt, k, "set", ""); buf_printf(b, "(_t%d, _t%d, ", ta, tb);
-    if (rt == TY_POLY_ARRAY) buf_printf(b, "%s(%s, %s)", pf, slot, rhs);
+    if (rt == TY_POLY_ARRAY) buf_printf(b, "%s(%s, %s)", bsub_op_fn(c, op, pf), slot, rhs);
     else if (rt == TY_STR_ARRAY) {
       Buf rp = {0}; buf_printf(&rp, "sp_str_repeat(%s, %s)", slot, rhs);
       emit_typed_elem_hold(c, -1, rt, rp.p, b); free(rp.p);
@@ -25711,6 +25730,7 @@ void emit_index_op_write(Compiler *c, int id, Buf *b, int indent) {
         sp_streq(op, "&") ? "sp_poly_band" : sp_streq(op, "|") ? "sp_poly_bor" :
         sp_streq(op, "^") ? "sp_poly_bxor" : NULL;
     if (!pf) unsupported(c, id, "index operator assignment (poly-recv, operator)");
+    pf = bsub_op_fn(c, op, pf);
     int tc = ++g_tmp;
     int eff = g_pre && subtree_has_side_effect(c, v);
     buf_printf(b, "{ sp_RbVal _t%d = ", ta); iow_emit_recv(c, recv, b);

@@ -2523,6 +2523,9 @@ int  scope_unspliced_fn(Compiler *c, int mi);   /* the scope whose function a ho
    builtin's helper would pass by? Not a call bound to the builtin's own (a
    super, a builtin arm) (codegen_util.c) */
 int  bsub_op_call(Compiler *c, int id, const char *name);
+/* pf, an op-assign's sp_poly_<op> for `op`, or its sp_poly_bsub_<op> where a
+   subclass of String, Array or Hash defines op (bsub_op_call) */
+const char *bsub_op_fn(Compiler *c, const char *op, const char *pf);
 int  proc_form_source(Compiler *c, int s);
 int  ctor_site_on_cycle(Compiler *c, int id, int initm);
 int  ctor_init_proc_form(Compiler *c, int cid);

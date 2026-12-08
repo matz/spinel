@@ -2660,6 +2660,8 @@ static int sp_bt_is_runtime(const char *n) {
     /* the trampoline that puts the body on its own stack: runtime, not a
        Ruby frame, and it sits below every frame of the program */
     "main_stack",
+    /* exported ORange helpers (lib/sp_poly_cold.c): runtime, not Ruby frames */
+    "orange_",
     /* the body of a required file's load, below the frame its Kernel
        method keeps (spinel_rt.h, sp_Kernel_require) */
     "load_file", 0

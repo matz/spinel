@@ -52089,6 +52089,60 @@ static void mark_warn_uplevel(Compiler *c) {
   free(marked); free(names); free(nneed); free(need); free(blk);
 }
 
+typedef struct { int def_node, body, idx; } AnTxSrc;
+static int an_tx_src_cmp(const void *a, const void *b) {
+  const AnTxSrc *x = a, *y = b;
+  if (x->def_node != y->def_node) return x->def_node < y->def_node ? -1 : 1;
+  if (x->body != y->body) return x->body < y->body ? -1 : 1;
+  return x->idx < y->idx ? -1 : x->idx > y->idx;
+}
+/* Copy body locals from transplanted module sources onto their shared-body
+   class clones and finalize untyped block parameters before repr_seal, so
+   codegen never mutates local slots post-seal. */
+static void an_finalize_slots_pre_seal(Compiler *c) {
+  AnTxSrc *tx = NULL;
+  int ntx = 0, txcap = 0;
+  for (int i = 0; i < c->nscopes; i++) {
+    if (!c->scopes[i].is_transplanted_source) continue;
+    SP_VEC_ENSURE(tx, txcap, ntx + 1, 32);
+    tx[ntx++] = (AnTxSrc){ c->scopes[i].def_node, c->scopes[i].body, i };
+  }
+  if (ntx > 0) {
+    if (ntx > 1) qsort(tx, (size_t)ntx, sizeof(AnTxSrc), an_tx_src_cmp);
+    for (int si = 0; si < c->nscopes; si++) {
+      Scope *s = &c->scopes[si];
+      if (s->def_node < 0 || s->is_transplanted_source) continue;
+      int lo = 0, hi = ntx;
+      while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (tx[mid].def_node < s->def_node ||
+            (tx[mid].def_node == s->def_node && tx[mid].body < s->body)) lo = mid + 1;
+        else hi = mid;
+      }
+      if (lo >= ntx || tx[lo].def_node != s->def_node || tx[lo].body != s->body) continue;
+      Scope *src = &c->scopes[tx[lo].idx];
+      for (int k = 0; k < src->nlocals; k++) {
+        LocalVar sl = src->locals[k];  /* copy: intern may realloc */
+        if (!sl.name || scope_local(s, sl.name)) continue;
+        LocalVar *dl = scope_local_intern(s, sl.name);
+        lv_set_type(dl, sl.type);
+        dl->is_param = sl.is_param;
+        dl->is_block_param = sl.is_block_param;
+        lv_set_proc_ret(dl, sl.proc_ret);
+        { dl->is_cell = sl.is_cell; comp_touch_scope(dl->owner); }
+      }
+    }
+    free(tx);
+  }
+  for (int si = 0; si < c->nscopes; si++) {
+    Scope *sc = &c->scopes[si];
+    for (int i = 0; i < sc->nlocals; i++) {
+      LocalVar *lv = &sc->locals[i];
+      if (!lv->is_param && lv->type == TY_UNKNOWN && lv->is_block_param) lv_set_type(lv, TY_POLY);
+    }
+  }
+}
+
 void analyze_program(Compiler *c) {
   c->parsed_nodes = c->nt->count;
   /* Lower `&:name` -> `{ |_spx| _spx.name }` and `def m(...)` with bare
@@ -52226,6 +52280,7 @@ void analyze_program(Compiler *c) {
   /* the operand-order record: where each operand of a list is evaluated,
      from the settled types, before the String marks read it */
   AN_PHASE("operand_order", order_facts_build(c));
+  an_finalize_slots_pre_seal(c);
   /* the representation flags are final from here (repr.h) */
   repr_seal(c);
   /* the block bodies codegen types per arm, typed here once (#7483) */

@@ -6694,16 +6694,14 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
     if (rev) { emit_indent(b, indent); buf_printf(b, "sp_int _t%d = sp_%sArray_length(%s);\n", tn, k, rb.p); }
     /* an Integer or Float array the loop's region caches (hc_iter_begin)
        is walked through that header, as a while loop's reads are: its
-       length and its elements below the nil-free length, the rest by the
-       accessor as before. A String or object array (or a table) has no
-       nil-free length (hc_ptr_array, hp): every element below the held
-       length is read where the header holds it. */
-    char hd[48] = "", hl[48], hw[48], hr[48];
+       length and, below it, its elements in place (a slot that holds an
+       oint takes the element's nil by the accessor). A String or object
+       array (or a table) is held the same way (hc_ptr_array, hp): every
+       element below the held length is read where the header holds it. */
+    char hd[48] = "", hl[48], hw[48];
     int hp = 0;
-    if (!rev && (ty_is_num_array(rt)) &&
-        hc_array(c, recv, rt == TY_FLOAT_ARRAY, hd, hl, hw, sizeof hd))
-      hc_read_len(hd, hr, sizeof hr);
-    else if (!rev && hc_ptr_array(c, recv, hd, hl, sizeof hd)) hp = 1;
+    int hn = !rev && ty_is_num_array(rt) && hc_array(c, recv, rt == TY_FLOAT_ARRAY, hd, hl, hw, sizeof hd);
+    if (!hn && !rev && hc_ptr_array(c, recv, hd, hl, sizeof hd)) hp = 1;
     /* the element and other arrays read at the index -- a counter the body
        steps once per pass, `i = 0` ahead of the walk -- in place, behind one
        test (hcv_begin_walk), as a while over the same array reads them */
@@ -6813,10 +6811,13 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
         }
         else if (hp) buf_printf(b, "lv_%s = %s[_t%d];\n", p0, hd, t);
         else if (hd[0] && !o0) {
+          /* the walk's own bound is the cached length, so _t is in range,
+             and an in-range get is the cached element whatever its nil bit
+             (an oint slot, below, takes the nil): the element itself, as a
+             while's read below its own bound is */
           buf_printf(b, "lv_%s = ", p0);
           int cob = ehcv ? iter_cob_open(c, recv, 0, et, t, b) : 0;
-          buf_printf(b, "SP_LIKELY((unsigned long long)_t%d < (unsigned long long)%s) ? %s[_t%d] : sp_%sArray_get(%s, _t%d)",
-                     t, hr, hd, t, k, rb.p, t);
+          buf_printf(b, "%s[_t%d]", hd, t);
           if (cob) hc_cob_mark(b, 2);
           buf_puts(b, ";\n");
         }

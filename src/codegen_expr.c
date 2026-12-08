@@ -5605,12 +5605,14 @@ static void emit_ternary_ladder(Compiler *c, int id, TyKind res, int res_o, Buf 
     else arm = nt_ladder_next(nt, arm);
   }
   g_pre = sv_pre;
-  /* a `raise`/`fail` arm diverges: it produces no value to assign, so it
-     cannot ride the flat C ternary (which needs both arms to be values of
-     the result type) -- force the branch form and emit it as a statement. */
-  hoists = buf_nonempty(&last_pre) || node_is_raise(c, last_node);
+  /* a diverging arm (`raise`/`fail` or `break`/`next`/`redo`/`retry`/`return`)
+     produces no value to assign, so it cannot ride the flat C ternary (which
+     needs both arms to be values of the result type) -- force the branch form
+     and emit it as a statement. */
+  hoists = buf_nonempty(&last_pre) || node_is_raise(c, last_node) || rescue_fallback_jumps(c, last_node);
   for (int k = 0; k < n; k++)
-    hoists = hoists || buf_nonempty(&a[k].val_pre) || buf_nonempty(&a[k].cond_pre) || node_is_raise(c, a[k].then_node);
+    hoists = hoists || buf_nonempty(&a[k].val_pre) || buf_nonempty(&a[k].cond_pre) ||
+             node_is_raise(c, a[k].then_node) || rescue_fallback_jumps(c, a[k].then_node);
   if (!hoists) {
     buf_puts(b, "(");
     for (int k = 0; k < n; k++) {
@@ -5639,14 +5641,16 @@ static void emit_ternary_ladder(Compiler *c, int id, TyKind res, int res_o, Buf 
         buf_printf(b, "}\nelse if (({ %s%s; })) {\n", a[k].cond_pre.p, a[k].cond.p ? a[k].cond.p : "0");
       else buf_printf(b, "}\nelse if (%s) {\n", a[k].cond.p ? a[k].cond.p : "0");
       buf_puts(b, a[k].val_pre.p ? a[k].val_pre.p : "");
-      /* a diverging (raise/fail) arm is emitted as a statement; the result
-         temp keeps its default (never read, since the arm never returns) */
-      if (node_is_raise(c, a[k].then_node)) buf_printf(b, " %s;\n", a[k].val.p ? a[k].val.p : "0");
+      /* a diverging arm is emitted as a statement; the result temp keeps its
+         default (never read, since the arm never returns) */
+      if (node_is_raise(c, a[k].then_node) || rescue_fallback_jumps(c, a[k].then_node))
+        buf_printf(b, " %s;\n", a[k].val.p ? a[k].val.p : "0");
       else buf_printf(b, " _t%d = %s;\n", tr, a[k].val.p ? a[k].val.p : "0");
     }
     buf_puts(b, "}\nelse {\n");
     buf_puts(b, last_pre.p ? last_pre.p : "");
-    if (node_is_raise(c, last_node)) buf_printf(b, " %s;\n", last_val.p ? last_val.p : "0");
+    if (node_is_raise(c, last_node) || rescue_fallback_jumps(c, last_node))
+      buf_printf(b, " %s;\n", last_val.p ? last_val.p : "0");
     else buf_printf(b, " _t%d = %s;\n", tr, last_val.p ? last_val.p : "0");
     buf_printf(b, "} _t%d; })", tr);
   }

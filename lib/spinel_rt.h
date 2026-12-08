@@ -15210,6 +15210,8 @@ typedef struct {
   const char *ob;        /* the receiver's payload when the walk started */
   sp_String *out;
   sp_int len, pos, st, en;
+  sp_int from;           /* where the search of the last Regexp match started */
+  uint64_t hv;           /* the hash word of a long receiver's header before the block call */
   int re, bang, matched, live;
 } sp_GsubWalk;
 void sp_enum_gsub_walk_init(sp_GsubWalk *w, sp_Enumerator *e);

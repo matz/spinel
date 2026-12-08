@@ -2224,7 +2224,12 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
      post parameter, which takes the match */
   {
     char ms[160];
-    int named = p0 || block_opt_name(c, block, 0) || block_post_name(c, block, 0);
+    /* (by count: a destructured `(x, y)` has no name and takes the match as a named one does) */
+    int bpn = nt_ref(c->nt, block, "parameters");
+    int bpl = bpn >= 0 && nt_kind(c->nt, bpn) == NK_BlockParametersNode ? nt_ref(c->nt, bpn, "parameters") : -1;
+    int rn = 0, sn = 0;
+    if (bpl >= 0) { nt_arr(c->nt, bpl, "requireds", &rn); nt_arr(c->nt, bpl, "posts", &sn); }
+    int named = p0 || block_opt_name(c, block, 0) || rn > 0 || sn > 0;
     snprintf(ms, sizeof ms, "sp_str_substr(_t%d, _t%d + _t%d, _t%d - _t%d)", ts, tpos, tms, tme, tms);
     emit_iter_bind_rest(c, block, named ? 1 : 0, TY_STRING, ms, g_pre, g_indent + 1);
   }
@@ -7608,6 +7613,13 @@ int emit_enum_with_index_expr(Compiler *c, int id, Buf *b) {
   free(rb.p);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", tres, tres);
+  /* (the offset is with_index's argument: it is evaluated before the walk starts, so the walk sees a receiver
+     the offset expression changed) */
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_int _t%d = ", toff);
+  if (wargc == 1 && wargv) emit_int_expr(c, wargv[0], g_pre);
+  else buf_puts(g_pre, "0");
+  buf_puts(g_pre, ";\n");
   /* (a gsub or gsub! Enumerator's substitution is walked match by match: each search runs after the block call
      of the match before it, so it reads the pattern and the receiver as that block left them) */
   int tw = ++g_tmp;
@@ -7617,11 +7629,6 @@ int emit_enum_with_index_expr(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "sp_PolyArray *_t%d = _t%d.e ? sp_PolyArray_new() : sp_Enumerator_to_a(_t%d); SP_GC_ROOT(_t%d);\n",
              ta, tw, te, ta);
-  emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_int _t%d = ", toff);
-  if (wargc == 1 && wargv) emit_int_expr(c, wargv[0], g_pre);
-  else buf_puts(g_pre, "0");
-  buf_puts(g_pre, ";\n");
   /* (whether the answer needs each block value copied, asked once) */
   int tk = ++g_tmp;
   emit_indent(g_pre, g_indent);

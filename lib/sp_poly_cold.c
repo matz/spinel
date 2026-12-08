@@ -15885,6 +15885,9 @@ sp_RbVal sp_enum_next_boxed(sp_RbVal v) {
 #pragma GCC visibility pop
 #endif
 /* Evicted PolyHash / OpenStruct / Object-ivar cold helpers from spinel_rt.h. */
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility push(hidden)
+#endif
 sp_bool sp_poly_arr_include_eq(sp_RbVal recv, sp_RbVal v) {
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(v);
   if (SP_UNLIKELY(recv.tag == SP_TAG_OBJ && !recv.v.p)) sp_nil_recv("include?");
@@ -16147,3 +16150,6 @@ void sp_marv_hash_set_default(sp_RbVal h, sp_RbVal d) {
 sp_PolyPolyHash*sp_PolyPolyHash_rehash(sp_PolyPolyHash*h){if (SP_UNLIKELY(!h)) sp_nil_recv("rehash");if(sp_gc_is_frozen(h))sp_raise_frozen_hash_at(h,SP_BUILTIN_POLY_POLY_HASH);sp_gc_wb((void*)h);SP_GC_ROOT(h);sp_PolyPolyHash*t=sp_PolyPolyHash_new();SP_GC_ROOT(t);t->ident=h->ident;for(sp_int i=0;i<h->len;i++){sp_int oi=h->order[i];sp_PolyPolyHash_set(t,h->keys[oi],h->vals[oi]);}sp_pl_free(h->keys);sp_pl_free(h->vals);sp_pl_free(h->hs);sp_pl_free(h->order);sp_pl_free(h->occ);sp_gc_payload_resize(h,(size_t)h->cap*SP_POLYPOLYHASH_SLOT,(size_t)t->cap*SP_POLYPOLYHASH_SLOT);sp_gc_payload_resize(t,(size_t)t->cap*SP_POLYPOLYHASH_SLOT,0);h->keys=t->keys;h->vals=t->vals;h->hs=t->hs;h->order=t->order;h->occ=t->occ;h->len=t->len;h->cap=t->cap;h->mask=t->mask;t->keys=NULL;t->vals=NULL;t->hs=NULL;t->order=NULL;t->occ=NULL;t->len=0;t->cap=0;return h;}
 sp_SymPolyHash*sp_SymPolyHash_compare_by_identity(sp_SymPolyHash*h){if (SP_UNLIKELY(!h)) sp_nil_recv("compare_by_identity"); if (h->ident)return h;if(sp_gc_is_frozen(h))sp_raise_frozen_hash_at(h,SP_BUILTIN_SYM_POLY_HASH);h->ident=TRUE;return h;}
 sp_PolyPolyHash*sp_PolyPolyHash_compare_by_identity(sp_PolyPolyHash*h){if (SP_UNLIKELY(!h)) sp_nil_recv("compare_by_identity"); if (h->ident)return h;if(sp_gc_is_frozen(h))sp_raise_frozen_hash_at(h,SP_BUILTIN_POLY_POLY_HASH);h->ident=TRUE;if(h->len>0)sp_PolyPolyHash_rehash(h);return h;}
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility pop
+#endif

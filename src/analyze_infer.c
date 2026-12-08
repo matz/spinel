@@ -2587,7 +2587,7 @@ static int range_lit_int_end_node(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
   int rnode = nt_paren_single(nt, recv);
   if (rnode >= 0 && nt_kind(nt, rnode) != NK_RangeNode) {
-    int sl = local_sole_range_node(c, rnode);
+    int sl = local_sole_range_shape(c, rnode);
     if (sl >= 0) rnode = sl;
   }
   if (rnode < 0 || nt_kind(nt, rnode) != NK_RangeNode) return -1;
@@ -2595,13 +2595,15 @@ static int range_lit_int_end_node(Compiler *c, int recv) {
   return hi >= 0 && nt_kind(nt, hi) != NK_NilNode && infer_type(c, hi) == TY_INT ? rnode : -1;
 }
 int range_lit_int_end(Compiler *c, int recv) { return range_lit_int_end_node(c, recv) >= 0; }
-/* ...an exclusive one with an Integer begin too, `(a...b)`: it walks by one
-   from a up to b, which it never reaches */
-int range_lit_int_excl(Compiler *c, int recv) {
+/* ...one with an Integer begin too, `(a..b)` or `(a...b)`: it walks by one
+   from a up to b, or short of it; -1 for any other, else whether it is
+   exclusive */
+int range_lit_int_span(Compiler *c, int recv) {
   int rnode = range_lit_int_end_node(c, recv);
-  if (rnode < 0 || !nt_range_excl(c->nt, rnode)) return 0;
+  if (rnode < 0) return -1;
   int lo = nt_ref(c->nt, rnode, "left");
-  return lo >= 0 && nt_kind(c->nt, lo) != NK_NilNode && infer_type(c, lo) == TY_INT;
+  if (lo < 0 || nt_kind(c->nt, lo) == NK_NilNode || infer_type(c, lo) != TY_INT) return -1;
+  return nt_range_excl(c->nt, rnode) ? 1 : 0;
 }
 
 static int range_each_is_external(Compiler *c, int id) {

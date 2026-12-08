@@ -8716,6 +8716,24 @@ int emit_range_walk_head_at(Buf *b, int indent, const char *var, int decl, const
              g, g, step, last, var, step, var, last, step, var, g, var, step, var);
   return g;
 }
+/* The head of an Integer walk that counts its passes, `for (sp_int W = 0;
+   W < N; W++)` with N = `count` (sp_walk_count) taken once: the form a
+   block loop's region takes in runs of passes with one poll each
+   (cp_chunk_loops), where the guarded head above polls at every pass. The
+   walk's value at a pass is `first` + W * `step`, taken in unsigned so the
+   C has no overflow to test, and written to val: `step` is "1", "-1" or a C
+   text, `first` a C text read at each pass (a literal or a temp) */
+void emit_int_count_walk_head(Buf *b, int indent, const char *count, const char *first, const char *step,
+                              char *val, size_t vn) {
+  int tn = ++g_tmp, tw = ++g_tmp;
+  emit_indent(b, indent); buf_printf(b, "sp_int _t%d = %s;\n", tn, count);
+  emit_indent(b, indent); buf_printf(b, "for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) {\n", tw, tw, tn, tw);
+  if (!val) return;
+  if (sp_streq(step, "1") || sp_streq(step, "-1"))
+    snprintf(val, vn, "(sp_int)((uintptr_t)(%s) %c (uintptr_t)_t%d)", first, step[0] == '-' ? '-' : '+', tw);
+  else
+    snprintf(val, vn, "(sp_int)((uintptr_t)(%s) + (uintptr_t)_t%d * (uintptr_t)(%s))", first, tw, step);
+}
 
 /* An Integer literal as a C constant. INT64_MIN has no literal of its own:
    `-9223372036854775808LL` negates a constant too wide for long long (C reads

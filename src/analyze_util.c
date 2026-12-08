@@ -7706,8 +7706,11 @@ int call_user_yield_mi(Compiler *c, int id) {
    does a parameter or block-local of that name anywhere: it binds the
    local too, to a value the literal does not describe (`def f(r)
    r.each { }; r = (1...3)` walks the caller's Range).
-   Returns -1 when the receiver has any other origin. */
-int local_sole_range_node(Compiler *c, int recv) {
+   Returns -1 when the receiver has any other origin. `pure`: callers re-emit
+   the endpoints at the use site, so both must be literals or constant reads;
+   a caller that reads only the literal's shape (whether it has an end)
+   takes any. */
+static int local_sole_range_node_x(Compiler *c, int recv, int pure) {
   const NodeTable *nt = c->nt;
   if (recv < 0) return -1;
   NodeKind rk = nt_kind(nt, recv);
@@ -7732,7 +7735,7 @@ int local_sole_range_node(Compiler *c, int recv) {
   if (val < 0 || nt_kind(nt, val) != NK_RangeNode) return -1;
   /* callers re-emit the endpoints at the use site (take/first prefix loops),
      so both must be pure: literals or constant reads only */
-  for (int e = 0; e < 2; e++) {
+  for (int e = 0; pure && e < 2; e++) {
     int ep = nt_ref(nt, val, e ? "right" : "left");
     if (ep < 0) continue;
     NodeKind ek = nt_kind(nt, ep);
@@ -7742,6 +7745,9 @@ int local_sole_range_node(Compiler *c, int recv) {
   }
   return val;
 }
+int local_sole_range_node(Compiler *c, int recv) { return local_sole_range_node_x(c, recv, 1); }
+/* ...whatever its endpoints, for a caller that reads only its shape */
+int local_sole_range_shape(Compiler *c, int recv) { return local_sole_range_node_x(c, recv, 0); }
 
 /* A method result (`.to_sym`, `.join`, ...) or a string/symbol interpolation
    produces a fresh value that need not appear anywhere as a source literal. */

@@ -3955,6 +3955,9 @@ void emit_range_walk_head(Buf *b, int indent, const char *var, int decl, const c
                           const char *step, const char *last);
 int emit_range_walk_head_at(Buf *b, int indent, const char *var, int decl, const char *first,
                             const char *step, const char *last, const char *label);
+/* ...and of one that counts its passes, which a block loop takes in runs */
+void emit_int_count_walk_head(Buf *b, int indent, const char *count, const char *first, const char *step,
+                              char *val, size_t vn);
 /* a global's / class-level ivar's / cvar's static is an sp_oint */
 int gvar_is_oint(Compiler *c, const LocalVar *g);
 int civ_is_oint(Compiler *c, int cid, int iv);

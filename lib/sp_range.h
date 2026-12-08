@@ -91,13 +91,19 @@ static inline uintptr_t sp_range_span(sp_Range r, sp_int s){
   return s>0?(uintptr_t)r.last-(uintptr_t)r.first-(r.excl?1:0):(uintptr_t)r.first-(uintptr_t)r.last-(r.excl?1:0);
 }
 static inline uintptr_t sp_range_ustep(sp_int s){return s>0?(uintptr_t)s:(uintptr_t)0-(uintptr_t)s;}
+/* Number of values a walk from first by s (not 0) yields up to last, or
+   short of it when excl (0 for none). A count past 2**63-1 saturates there:
+   a walk that long would take centuries to reach the passes it leaves out.
+   A counted walk (emit_int_count_walk_head) takes its passes from it. */
+static inline sp_int sp_walk_count(sp_int first, sp_int last, int excl, sp_int s){
+  if(s>0?(last<first||(excl&&last==first)):(last>first||(excl&&last==first)))return 0;
+  uintptr_t q=((s>0?(uintptr_t)last-(uintptr_t)first:(uintptr_t)first-(uintptr_t)last)-(excl?1:0))/sp_range_ustep(s);
+  return q>=(uintptr_t)INTPTR_MAX?INTPTR_MAX:(sp_int)q+1;
+}
 /* Number of elements the range enumerates (0 for an empty one), honoring step.
    A count past 2**63-1 saturates there. */
 static inline sp_int sp_range_count(sp_Range r){
-  sp_int s=sp_range_step(r);
-  if(sp_range_none(r,s))return 0;
-  uintptr_t q=sp_range_span(r,s)/sp_range_ustep(s);
-  return q>=(uintptr_t)INTPTR_MAX?INTPTR_MAX:(sp_int)q+1;
+  return sp_walk_count(r.first,r.last,r.excl,sp_range_step(r));
 }
 /* ...and as an Integer answer (Range#size, #count): a count past 2**63-1
    is the overflow of an Integer result, a RangeError, where the saturated

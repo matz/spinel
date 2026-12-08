@@ -15,3 +15,8 @@ end
 p $n
 h = [{ 1 => { 2 => 3 } }, Meta.new][ARGV.size]
 p h.dig(*[1, 2].map { |x| x })
+keys = [1, :tag]
+[{ 1 => 10, :tag => 30, 2 => 20 }, Meta.new].each do |r|
+  keys = [1, :tag]
+  p r.values_at(*keys.map! { |v| v }, (keys[0] = 2))
+end

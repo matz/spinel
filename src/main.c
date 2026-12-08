@@ -475,7 +475,10 @@ static void usage(void) {
     "       spinel app.rb -S           - print C to stdout\n"
     "       spinel app.rb --print-build - print the build ingredients, compile nothing\n"
     "       spinel -e 'puts 42'        - compile inline source\n"
-    "       spinel -E app.rb a b c     - compile + run with ARGV=[a, b, c]\n\n"
+    "       spinel -E app.rb a b c     - compile + run with ARGV=[a, b, c]\n"
+    "       spinel run app.rb a b c    - run on the interpreter, with the\n"
+    "                                    command line of ruby (make fluxpinel)\n"
+    "       spinel irb                 - IRB on the interpreter\n\n"
     "Options:\n"
     "  -o FILE     Output file\n"
     "  --link ARG  Extra link input (object/archive/-lLIB); repeatable\n"
@@ -1110,6 +1113,24 @@ static int exec_companion_tool(char **argv) {
   argv[1] = tool;
   execv(tool, argv + 1);
   fprintf(stderr, "spinel: cannot run %s (build it with `make tools`)\n", tool);
+  return 4;
+}
+
+/* `spinel run ARG...`, `spinel irb ARG...`: the interpreter beside the
+   compiler runs the program (fluxpinel/, built to bin/fluxpinel by `make
+   fluxpinel`). The interpreter picks its behavior by the name it starts
+   under (fluxpinel/src/xpin.c): as `ruby` it reads the command line of
+   ruby, and as `irb` it starts IRB. Under its own name a first argument
+   such as `build` is a subcommand, which `spinel run build` does not mean.
+   The arguments pass through untouched, its exit status is the answer. */
+static int exec_interpreter(char **argv) {
+  char dir[4096];
+  exe_dir(argv[0], dir, sizeof dir);
+  char bin[4200];
+  snprintf(bin, sizeof bin, "%s/fluxpinel", dir);
+  argv[1] = sp_streq(argv[1], "irb") ? "irb" : "ruby";
+  execv(bin, argv + 1);
+  fprintf(stderr, "spinel: cannot run %s (build it with `make fluxpinel`)\n", bin);
   return 4;
 }
 
@@ -2032,6 +2053,8 @@ int main(int argc, char **argv) {
 #endif
   if (argc >= 2 && (sp_streq(argv[1], "diff") || sp_streq(argv[1], "bisect")))
     return exec_companion_tool(argv);
+  if (argc >= 2 && (sp_streq(argv[1], "run") || sp_streq(argv[1], "irb")))
+    return exec_interpreter(argv);
 
   g_ruby_description = "spinel " SP_RUBY_VERSION " (" SPINEL_RELEASE " revision " SPINEL_BUILD_REV ")";
 

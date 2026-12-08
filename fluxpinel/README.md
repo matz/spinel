@@ -563,6 +563,21 @@ runtime of spinel (`libspinel_rt`) and builds on the spinel of the same
 commit. The build of spinel and `make gate` do not read the directory of
 Fluxpinel.
 
+The command `spinel` starts the interpreter:
+
+```sh
+make fluxpinel               # in the root of the repository
+bin/spinel run script.rb arg1 arg2
+bin/spinel irb
+```
+
+- `make fluxpinel` builds the interpreter and the libraries of `--irb`. It
+  puts the link `bin/fluxpinel` beside the compiler.
+- `spinel run` takes the command line of the `ruby` command.
+- `spinel irb` starts IRB. The arguments are the options of IRB.
+- With no `bin/fluxpinel`, the two commands print a line that names
+  `make fluxpinel`. The exit status is 4.
+
 ## License
 
 Fluxpinel is released under the MIT License. See [LICENSE](LICENSE).

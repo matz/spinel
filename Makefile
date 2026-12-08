@@ -1064,6 +1064,20 @@ TOOL_LINK_OBJS = $(BUNDLED_NATIVE_OBJS) $(BUNDLED_NATIVE_MT_OBJS)
 
 tools: $(TOOL_BINS) bin/spin
 
+# ---- The interpreter ----
+
+# Fluxpinel (fluxpinel/) is the interpreter: `spinel run` and `spinel irb`
+# start bin/fluxpinel (src/main.c, exec_interpreter). This target builds
+# it, with the Ruby libraries of IRB, and links it beside the compiler. No
+# other target builds it. The build needs a ruby and libffi, and the
+# libraries come from rubygems.org the first time (fluxpinel/README.md,
+# Build from a checkout).
+.PHONY: fluxpinel
+fluxpinel: all
+	+$(MAKE) -C fluxpinel libs
+	+$(MAKE) -C fluxpinel all
+	ln -sf ../fluxpinel/build/fluxpinel bin/fluxpinel
+
 # spin: the project tool (self-hosted; see docs/spin.md). Stages the RBS
 # extractor beside the compiler when vendor/rbs is fetched: a spin-driven
 # build resolves --rbs via <dir-of-spinel>/spinel_rbs_extract, and without
@@ -2541,7 +2555,7 @@ gate-test:
 # under the gate's job server (they took 181 s one after another, the
 # longest of the gate's legs; spin-check alone is 72 s).
 gate-props:
-	+@$(MAKE) --no-print-directory alloc-report-test infer-test collect-errors-test spin-check diff-test traits-check-test ty-setter-check imemo-shadow-test bop-arity-check-test bop-callbacks-test bop-share-check-test poly-cold-test share-strings-test wrap-test process-clock-test process-fork-fail-test
+	+@$(MAKE) --no-print-directory alloc-report-test infer-test collect-errors-test spin-check diff-test run-test traits-check-test ty-setter-check imemo-shadow-test bop-arity-check-test bop-callbacks-test bop-share-check-test poly-cold-test share-strings-test wrap-test process-clock-test process-fork-fail-test
 .PHONY: process-clock-test
 process-clock-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB)
 	@CC="$(CC)" REF_RUBY="$(REF_RUBY)" ruby tools/process_clock_test.rb $(SPINEL)
@@ -3845,6 +3859,28 @@ diff-test: $(SPINEL) bin/spinel-diff
 	$(SPINEL) diff /nonexistent.rb >/dev/null 2>&1; [ $$? -eq 4 ] || { echo "diff-test: FAIL (a missing file is the tool's own error, exit 4)"; ok=0; }; \
 	rm -rf "$$TMPDIR"; \
 	[ $$ok -eq 1 ] && echo "diff-test: pass" || exit 1
+# `spinel run` and `spinel irb` start the interpreter beside the compiler
+# (src/main.c, exec_interpreter). The gate does not build the interpreter,
+# so a copy of the compiler in a directory of its own gets a script in the
+# place of the interpreter: the script gets the arguments untouched, and
+# its status is the answer. With nothing in that place, one line names
+# `make fluxpinel` and the status is 4.
+.PHONY: run-test
+run-test: $(SPINEL)
+	@D=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-runtest.XXXXXX"); ok=1; \
+	fail() { echo "run-test: FAIL ($$1: rc=$$rc)"; echo "$$out"; ok=0; }; \
+	cp $(SPINEL) $$D/spinel; \
+	for c in run irb; do \
+	  out=$$($$D/spinel $$c build a 2>&1); rc=$$?; \
+	  [ $$rc -eq 4 ] && echo "$$out" | grep -q 'build it with `make fluxpinel`' || fail "$$c with no interpreter"; \
+	done; \
+	printf '#!/bin/sh\necho "args: $$*"\nexit 7\n' > $$D/fluxpinel; chmod +x $$D/fluxpinel; \
+	for c in run irb; do \
+	  out=$$($$D/spinel $$c build -e 'p 1' -- x 2>&1); rc=$$?; \
+	  [ $$rc -eq 7 ] && [ "$$out" = "args: build -e p 1 -- x" ] || fail "$$c with the arguments and the status"; \
+	done; \
+	rm -rf "$$D"; \
+	[ $$ok -eq 1 ] && echo "run-test: pass" || exit 1
 gate-bench:
 	+@$(MAKE) --no-print-directory bench
 gate-optcarrot:

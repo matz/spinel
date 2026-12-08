@@ -492,10 +492,8 @@ static void prog_reach(const Compiler *c, unsigned char *seen, unsigned char *li
 }
 
 /* has[] (see prog_file_tops) over the nodes the program runs (seen, live:
-   prog_reach); native(ud, load), when given, for each load of a native
-   library that is a value. */
-static void prog_tops_scan(Compiler *c, unsigned char *has, const unsigned char *seen, const unsigned char *live,
-                           void (*native)(void *ud, int load), void *ud) {
+   prog_reach). */
+static void prog_tops_scan(Compiler *c, unsigned char *has, const unsigned char *seen, const unsigned char *live) {
   const NodeTable *nt = c->nt;
   int n = nt_nroots(nt);
   for (int i = 0; i < n; i++) has[i] = i > 0 && !prog_defines_only(c, i);
@@ -513,39 +511,14 @@ static void prog_tops_scan(Compiler *c, unsigned char *has, const unsigned char 
     }
     if (seen[id] && prog_load_open(nt, id))   /* an open one: every file the program runs */
       for (int t = 1; t < n; t++) has[t] |= live[t];
-    if (!seen[id] || (f > 0 && f < n && has[f]) || (f <= 0 && !native)) continue;
+    if (!seen[id] || f <= 0 || f >= n || has[f]) continue;
     int stmt = parent[id] >= 0 && nt_kind(nt, parent[id]) == NK_StatementsNode;
     if (stmt && an_node_dropped(c, id)) continue;
-    if (f > 0 && f < n) has[f] = 1;
-    else if (is_load_how_native(nt_str(nt, id, "how"))) native(ud, id);
+    has[f] = 1;
   }
   NT_FOREACH_KIND(nt, NK_CallNode, id)
     if (seen[id] && require_is_computed(nt, id))
       for (int t = 1; t < n; t++) has[t] |= live[t];
-}
-
-/* Which required files run a function of their own when loaded
-   (sp_file_N_top, emit_file_tops): has[i] for each file i below nt_nroots.
-   A file that does more than define things has one. One that only defines
-   things has nothing to run, and a load whose value nothing reads is
-   nothing; but a load that is emitted as an expression (anywhere but as a
-   statement whose value nothing reads) answers whether it ran the file, once,
-   so the file has its loaded flag and an empty function for that load to
-   call. A load of a native library
-   that stands that way as well has no file: native(ud, load) for each, and
-   for each one whose value nothing reads that sets its flag all the same
-   (prog_load_sets_flag). */
-void prog_file_tops(Compiler *c, unsigned char *has, void (*native)(void *ud, int load), void *ud) {
-  const NodeTable *nt = c->nt;
-  int n = nt_nroots(nt);
-  unsigned char *seen = sp_xcalloc((size_t)nt->count + 1, 1), *live = sp_xcalloc((size_t)n, 1);
-  prog_reach(c, seen, live);
-  prog_tops_scan(c, has, seen, live, native, ud);
-  if (native)
-    NT_FOREACH_KIND(nt, NK_LoadNode, id)
-      if (nt_int(nt, id, "target_file", -1) <= 0 && is_load_how_native(nt_str(nt, id, "how")) && prog_load_sets_flag(c, id))
-        native(ud, id);
-  free(seen); free(live);
 }
 
 /* Do features a and b name one library (an `.rb` either may carry aside)? */
@@ -556,55 +529,79 @@ static int prog_same_feature(const char *a, const char *b) {
   return a && b && al == bl && !memcmp(a, b, al);
 }
 
-/* Does load `id` set the loaded flag of what it loads where its value is
-   read by nothing, since another load reads that flag? Its file has a flag
-   (prog_file_tops' has[]: a load of it is a value, or a computed require
-   may name it), or its native library's is read by a load of the library
-   that is a value or by a computed require that may name any feature. A
-   later load would otherwise answer true, as if it ran the file first.
-   Settled once, the first time codegen asks, over the loads as they are
-   then (c->load_sets_flag, the program module's memo). */
-int prog_load_sets_flag(Compiler *c, int id) {
+/* Compute and memoize both c->file_tops_has[] (which required files need a
+   top-level function / loaded flag) and c->load_sets_flag[] (which LoadNodes
+   must set their loaded flag even in statement position) in a single
+   prog_reach + prog_tops_scan pass, settled once at codegen time. */
+static void prog_ensure_file_tops(Compiler *c) {
+  if (c->load_sets_flag) return;
   const NodeTable *nt = c->nt;
-  if (!c->load_sets_flag) {
-    int n = nt_nroots(nt), open = 0, nfeat = 0, capfeat = 0;
-    unsigned char *flags = sp_xcalloc((size_t)nt->count + 1, 1), *has = sp_xcalloc((size_t)n + 1, 1),
-                  *seen = sp_xcalloc((size_t)nt->count + 1, 1), *live = sp_xcalloc((size_t)n + 1, 1);
-    prog_reach(c, seen, live);
-    prog_tops_scan(c, has, seen, live, NULL, NULL);
-    /* the native features a load that is a value reads the flag of, each
-       once (there are as many as the native libraries at most) */
-    const char **feat = NULL;
-    const int *parent = comp_parent_map(c);
-    NT_FOREACH_KIND(nt, NK_LoadNode, v) {
-      if (!seen[v]) continue;
-      open |= prog_load_open(nt, v);
-      int st = parent[v] >= 0 && nt_kind(nt, parent[v]) == NK_StatementsNode;
-      const char *path = nt_str(nt, v, "path");
-      if (!is_load_how_native(nt_str(nt, v, "how")) || (st && an_node_dropped(c, v))) continue;
-      int k = 0;
-      while (k < nfeat && !prog_same_feature(feat[k], path)) k++;
-      if (k < nfeat) continue;
-      SP_VEC_ENSURE(feat, capfeat, nfeat + 1, 8);
-      feat[nfeat++] = path;
-    }
-    NT_FOREACH_KIND(nt, NK_CallNode, v)
-      if (seen[v] && require_is_computed(nt, v)) open = 1;
-    NT_FOREACH_KIND(nt, NK_LoadNode, v) {
-      int f = (int)nt_int(nt, v, "target_file", -1);
-      const char *path = nt_str(nt, v, "path");
-      if (!seen[v]) continue;
-      if (f > 0 && f < n) flags[v] = has[f];
-      else if (is_load_how_native(nt_str(nt, v, "how")) && !is_native_lib_at_boot(path)) {
-        int read = open;
-        for (int k = 0; k < nfeat && !read; k++) read = prog_same_feature(feat[k], path);
-        flags[v] = (unsigned char)read;
-      }
-    }
-    free(feat); free(has); free(seen); free(live);
-    c->load_sets_flag = flags;
+  int n = nt_nroots(nt), open = 0, nfeat = 0, capfeat = 0;
+  unsigned char *flags = sp_xcalloc((size_t)nt->count + 1, 1), *has = sp_xcalloc((size_t)n + 1, 1),
+                *seen = sp_xcalloc((size_t)nt->count + 1, 1), *live = sp_xcalloc((size_t)n + 1, 1);
+  prog_reach(c, seen, live);
+  prog_tops_scan(c, has, seen, live);
+  /* the native features a load that is a value reads the flag of, each
+     once (there are as many as the native libraries at most) */
+  const char **feat = NULL;
+  const int *parent = comp_parent_map(c);
+  NT_FOREACH_KIND(nt, NK_LoadNode, v) {
+    if (!seen[v]) continue;
+    open |= prog_load_open(nt, v);
+    int st = parent[v] >= 0 && nt_kind(nt, parent[v]) == NK_StatementsNode;
+    const char *path = nt_str(nt, v, "path");
+    if (!is_load_how_native(nt_str(nt, v, "how")) || (st && an_node_dropped(c, v))) continue;
+    int k = 0;
+    while (k < nfeat && !prog_same_feature(feat[k], path)) k++;
+    if (k < nfeat) continue;
+    SP_VEC_ENSURE(feat, capfeat, nfeat + 1, 8);
+    feat[nfeat++] = path;
   }
-  return id >= 0 && id < nt->count && c->load_sets_flag[id];
+  NT_FOREACH_KIND(nt, NK_CallNode, v)
+    if (seen[v] && require_is_computed(nt, v)) open = 1;
+  NT_FOREACH_KIND(nt, NK_LoadNode, v) {
+    int f = (int)nt_int(nt, v, "target_file", -1);
+    const char *path = nt_str(nt, v, "path");
+    if (!seen[v]) continue;
+    if (f > 0 && f < n) flags[v] = has[f];
+    else if (is_load_how_native(nt_str(nt, v, "how")) && !is_native_lib_at_boot(path)) {
+      int read = open;
+      for (int k = 0; k < nfeat && !read; k++) read = prog_same_feature(feat[k], path);
+      flags[v] = (unsigned char)read;
+    }
+  }
+  free(feat); free(seen); free(live);
+  c->file_tops_has = has;
+  c->load_sets_flag = flags;
+  c->load_sets_flag_n = nt->count;
+}
+
+/* Which required files run a function of their own when loaded
+   (sp_file_N_top, emit_file_tops): has[i] for each file i below nt_nroots.
+   A file that does more than define things has one. One that only defines
+   things has nothing to run, and a load whose value nothing reads is
+   nothing; but a load that is emitted as an expression (anywhere but as a
+   statement whose value nothing reads) answers whether it ran the file, once,
+   so the file has its loaded flag and an empty function for that load to
+   call. A load of a native library that stands that way as well (or sets its
+   flag for another load) has no file: native(ud, load) for each. */
+void prog_file_tops(Compiler *c, unsigned char *has, void (*native)(void *ud, int load), void *ud) {
+  const NodeTable *nt = c->nt;
+  int n = nt_nroots(nt);
+  prog_ensure_file_tops(c);
+  if (n > 0) memcpy(has, c->file_tops_has, (size_t)n);
+  if (native)
+    NT_FOREACH_KIND(nt, NK_LoadNode, id)
+      if (nt_int(nt, id, "target_file", -1) <= 0 && is_load_how_native(nt_str(nt, id, "how")) &&
+          id < c->load_sets_flag_n && c->load_sets_flag[id])
+        native(ud, id);
+}
+
+/* Does load `id` set the loaded flag of what it loads where its value is
+   read by nothing, since another load reads that flag? */
+int prog_load_sets_flag(Compiler *c, int id) {
+  prog_ensure_file_tops(c);
+  return id >= 0 && id < c->load_sets_flag_n && c->load_sets_flag[id];
 }
 
 /* Does def `def`'s body call the eval family (class_eval, module_eval,

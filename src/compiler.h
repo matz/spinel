@@ -1579,10 +1579,11 @@ typedef struct {
   struct LoadRecord *lrec;
   /* per-Compiler RBS seeding and contradiction state (analyze_rbs.c); NULL until used */
   struct RbsState *rbs;
-  /* the program module's memo of prog_load_sets_flag: [node] a load that
-     sets its loaded flag where its value is read by nothing, since another
-     load reads that flag (analyze_program.c); NULL until first asked */
+  /* the program module's memos of prog_file_tops and prog_load_sets_flag
+     (analyze_program.c); NULL until first asked at codegen time */
+  unsigned char *file_tops_has;
   unsigned char *load_sets_flag;
+  int load_sets_flag_n;
   /* the program names or makes a method by something its text does not
      spell -- a send, a method object or a define_method of a computed name,
      text it evaluates -- as an_note_written_names reads the tree; a module

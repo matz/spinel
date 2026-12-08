@@ -22,7 +22,10 @@
 # method of a required file that changes only its own class's units, a directory
 # spinel did not write, or a file in a unit set it did not list, left alone,
 # and an instance variable added to a class missing the units that read its
-# struct (whose text changed by that struct alone) and no others.
+# struct (whose text changed by that struct alone) and no others, and
+# header text that changes what a unit means without being named by it
+# (an attributed typedef redeclaration, a #pragma in a helper's body, a tag
+# defined inside __typeof__) built as the plain build builds it.
 #
 # Every build runs with SPINEL_INCREMENTAL_STRICT=1, so a split or unit
 # compile the fallback would hide fails here instead. The cache lives in
@@ -671,6 +674,61 @@ o=0
 report "23 a struct changed, and the units that read it" $o "rc=$ra/$rb/$rs miss=$mb of $ub user-unit-miss=$mu other-unit-miss=$mo user-unit-carries-Pt=$carries user-unit-diff='$dl' output='$out23' cmp-scratch=$(same "$T/b23" "$T/sc23")"
 grep '^spinel: cache: miss ' "$T/b23.err" | sed 's/^spinel: cache: /    /'
 rm -rf "$T/cache23"
+
+# --- 24 header text a name does not reach --------------------------------------
+# three ffi_source headers whose meaning the names a unit uses do not carry:
+# a typedef redeclared with an attribute (the unit using the name must carry
+# both, or __alignof__ gives 4), a #pragma inside a helper's body (it packs
+# the struct after the helper, which a unit naming only the struct would
+# lose: 8 for 5), and a tag defined inside __typeof__ (which no reading of
+# the names declares: an incomplete struct). Each --incremental build must
+# print what the plain build prints.
+cat > "$T/p24a.rb" <<'EOF'
+module Al
+  ffi_source <<~'C'
+    typedef int ReviewAligned;
+    typedef int ReviewAligned __attribute__((aligned(16)));
+    int review_align(void) { return (int)__alignof__(ReviewAligned); }
+  C
+  ffi_func :review_align, [], :int
+end
+puts Al.review_align
+EOF
+cat > "$T/p24b.rb" <<'EOF'
+module Pk
+  ffi_source <<~'C'
+    static inline int review_pack_helper(void) {
+    #pragma pack(1)
+      return 0;
+    }
+    struct ReviewPacked { char c; int i; };
+    int review_packed_size(void) { return (int)sizeof(struct ReviewPacked); }
+  C
+  ffi_func :review_packed_size, [], :int
+end
+puts Pk.review_packed_size
+EOF
+cat > "$T/p24c.rb" <<'EOF'
+module Ty
+  ffi_source <<~'C'
+    typedef __typeof__(struct ReviewTag { int x; }) ReviewAlias;
+    int review_tag_size(void) { return (int)sizeof(struct ReviewTag); }
+  C
+  ffi_func :review_tag_size, [], :int
+end
+puts Ty.review_tag_size
+EOF
+o=1; msg=
+for v in a b c; do
+  export SPINEL_CACHE_DIR=$T/cache24$v
+  ib i24$v "$T/p24$v.rb"; ri=$rc
+  "$SP" "$T/p24$v.rb" -o "$T/n24$v" > "$T/n24$v.err" 2>&1; rn=$?
+  oi=$(run_bin "$T/i24$v" 2>&1 | tr '\n' ' '); on=$(run_bin "$T/n24$v" 2>&1 | tr '\n' ' ')
+  [ $ri = 0 ] && [ $rn = 0 ] && [ -n "$on" ] && [ "$oi" = "$on" ] || o=0
+  msg="$msg $v: rc=$ri/$rn incremental='$oi' plain='$on'"
+  rm -rf "$T/cache24$v"
+done
+report "24 header text a name does not reach" $o "${msg# }"
 
 if [ $fail = 0 ]; then echo "incremental-test: pass"; else echo "incremental-test: FAILED:$failed"; fi
 exit $fail

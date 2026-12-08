@@ -1719,9 +1719,12 @@ static int cs_out_close(Out *o) {
    each name a piece uses is declared before it as it was in the header.
    Anything in the program region that is not a plain declaration (a
    directive line cc -E kept, a #pragma that applies to the declarations
-   after it whatever they name; a file-scope asm; a _Static_assert) turns
-   this off: every program unit includes sp_program.h then, as before, and
-   its key has program_hash. So does SPINEL_UNIT_SHARED_HEADER=1. */
+   after it whatever they name, in a helper's body as well; a file-scope
+   asm; a _Static_assert; a tag defined inside __typeof__) turns this off:
+   every program unit includes sp_program.h then, as before, and its key
+   has program_hash. So does SPINEL_UNIT_SHARED_HEADER=1. A typedef with an
+   attribute declares every name at its top level, typedef names included,
+   since it may redeclare one with the attribute added. */
 
 static void cs_piece_add(Split *S, int item, int decl, const Out *o) {
   if (S->npc == S->pccap) { S->pccap = S->pccap ? S->pccap * 2 : 1024; S->pc = sp_xrealloc(S->pc, sizeof *S->pc * (size_t)S->pccap); }
@@ -1800,7 +1803,16 @@ static int cs_decl_names(Split *S, size_t st, size_t en, CsNameFn fn, int node) 
       while (i < en && is_idch(t[i])) i++;
       size_t l = i - s;
       if (t[s] >= '0' && t[s] <= '9') { ptag = penum = 0; continue; }
-      if (cs_is_group_word(t + s, l)) { i = skip_group(t, i, en); continue; }
+      if (cs_is_group_word(t + s, l)) {
+        size_t g = i;
+        i = skip_group(t, i, en);
+        /* a tag defined inside __typeof__(struct T { ... }) is declared
+           there, which this reading does not see */
+        int tyof = (l == 6 && !memcmp(t + s, "typeof", 6)) || (l == 8 && !memcmp(t + s, "__typeof", 8)) ||
+                   (l == 10 && !memcmp(t + s, "__typeof__", 10));
+        if (tyof && memchr(t + g, '{', i - g)) return -1;
+        continue;
+      }
       if ((l == 6 && (!memcmp(t + s, "struct", 6))) || (l == 5 && !memcmp(t + s, "union", 5))) { ptag = 1; penum = 0; continue; }
       if (l == 4 && !memcmp(t + s, "enum", 4)) { ptag = 1; penum = 1; continue; }
       if (ptag) { fn(S, t + s, l, 1, node); ptag = 0; continue; }   /* penum stays: `enum E {` */
@@ -1875,6 +1887,37 @@ static void cs_name_decl(Split *S, const char *s, size_t l, int tag, int node) {
   if (tag == 0 && nm_find(&S->ktype, s, l) >= 0) return;   /* a type specifier */
   cs_pdecl_add(S, s, l, node);
 }
+/* The same for a typedef that carries an attribute: it may redeclare a
+   typedef name with the attribute added (`typedef int T
+   __attribute__((aligned(16)));`), which changes T, so a typedef name there
+   counts as declared too (as a type specifier it only adds pieces). */
+static void cs_name_decl_attr(Split *S, const char *s, size_t l, int tag, int node) {
+  cs_pdecl_add(S, s, l, node);
+  (void)tag;
+}
+
+/* Does [st, en) name an attribute (__attribute__, _Alignas, __declspec)? */
+static int cs_has_attr(const char *t, size_t st, size_t en) {
+  for (size_t i = st; i < en; ) {
+    if (t[i] == '"' || t[i] == '\'') { i = skip_lit(t, en, i); continue; }
+    if (!is_idch(t[i])) { i++; continue; }
+    size_t s = i;
+    while (i < en && is_idch(t[i])) i++;
+    size_t l = i - s;
+    if ((l == 13 && !memcmp(t + s, "__attribute__", 13)) || (l == 11 && !memcmp(t + s, "__attribute", 11)) ||
+        (l == 8 && !memcmp(t + s, "_Alignas", 8)) || (l == 10 && !memcmp(t + s, "__declspec", 10)))
+      return 1;
+  }
+  return 0;
+}
+
+/* Does [st, en) hold a directive line (a marker is not one)? A #pragma in
+   a helper's body applies to the declarations after the helper. */
+static int cs_has_directive(const char *t, size_t st, size_t en) {
+  for (size_t i = st; i < en; i++)
+    if (t[i] == '#' && (i == st || t[i - 1] == '\n') && !is_marker(t, i, en)) return 1;
+  return 0;
+}
 
 /* Is the program-region item a plain declaration a unit may carry or
    leave out by what it names? */
@@ -1920,7 +1963,11 @@ static int cs_closure_index(Split *S, int npg) {
       CsPiece *p = &S->pc[k];
       size_t st, hd, en;
       cs_piece_span(S, p, &st, &hd, &en);
-      if (cs_decl_names(S, st, hd, cs_name_decl, j) != 0) return 0;
+      /* a body uses names only, but a directive in it reaches past it */
+      if (hd < en && cs_has_directive(t, hd, en)) return 0;
+      int tdef = p->decl < 0 && S->it[p->item].kind == IT_HDR && starts_with_word(t, st, en, "typedef");
+      if (cs_decl_names(S, st, hd, tdef && cs_has_attr(t, st, hd) ? cs_name_decl_attr : cs_name_decl, j) != 0)
+        return 0;
       /* the name the split itself read a function or an entry by, whatever
          the reading above made of it */
       const char *nm = p->decl >= 0 ? S->decl[p->decl].name : S->it[p->item].name;

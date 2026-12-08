@@ -11674,10 +11674,12 @@ void *hc_iter_begin(Compiler *c, int id, Buf **bp) {
   snprintf(h->r.mark, sizeof h->r.mark, "/*@HCR%d@*/", h->r.id);
   h->out = *bp;
   h->c = c; h->id = id; h->splice_blk = g_block_id;
-  /* an Integer receiver's walk (`n.times`) counts to it, a bound no
-     store in the block grows; any other walks a length */
+  /* an Integer receiver's walk (`n.times`) counts to it, and a Range's
+     `each` to its end, held in a temp: bounds no store in the block
+     grows; any other walks a length */
   int recv = nt_ref(c->nt, id, "receiver");
-  h->counts = recv >= 0 && repr_of(c, recv).as_ty == TY_INT;
+  TyKind rty = recv >= 0 ? repr_of(c, recv).as_ty : TY_UNKNOWN;
+  h->counts = rty == TY_INT || (rty == TY_RANGE && sp_streq(nt_str(c->nt, id, "name"), "each"));
   g_hc = &h->r; *bp = &h->buf;
   return h;
 }
@@ -11687,11 +11689,12 @@ void *hc_iter_begin(Compiler *c, int id, Buf **bp) {
    A block loop the region holds (`n.times { }`, an Integer or Float
    Array's `each { }`, ...) polls at each pass, as an unproved while did.
    Its walk is a C `for (sp_int V = 0; V < B; V++)` over a count or a
-   length nothing in the region shrinks, so it takes the polls once per run
-   of up to SP_SIG_CHUNK passes as a while does (emit_while_loop): ahead of
-   the test, with a run that ends at the end value sp_chunk_run_end answers
-   (V counts up from 0 by one and stops below a count or a length, so it
-   never wraps), and with a plain loop with no poll where the passes left
+   length nothing in the region shrinks, or `for (sp_int V = A; V < B; V++)`
+   over an Integer Range's span (`(a...b).each { }`), so it takes the polls
+   once per run of up to SP_SIG_CHUNK passes as a while does
+   (emit_while_loop): ahead of the test, with a run that ends at the end
+   value sp_chunk_run_end answers (V counts up by one and stops below B, so
+   it never wraps), and with a plain loop with no poll where the passes left
    fit in one run and nothing in the body can grow the bound.
 
    The emitters write the walk's header and its element reads in many
@@ -11779,19 +11782,31 @@ static void cp_chunk_loops(const char *t, int plain, Buf *out) {
     const char *le = nl ? nl + 1 : p + strlen(p);
     const char *s = p;
     while (*s == ' ') s++;
-    const char *v0 = NULL, *b0 = NULL, *b1 = NULL;
+    const char *v0 = NULL, *a0 = NULL, *a1 = NULL, *b0 = NULL, *b1 = NULL;
     size_t vn = 0;
     if (!strncmp(s, "for (sp_int ", 12)) {
       v0 = s + 12;
       const char *ve = v0;
       while ((*ve >= 'a' && *ve <= 'z') || (*ve >= 'A' && *ve <= 'Z') || (*ve >= '0' && *ve <= '9') || *ve == '_') ve++;
       vn = (size_t)(ve - v0);
-      char tail[96];
-      if (vn > 0 && vn < 40 && !strncmp(ve, " = 0; ", 6) && !strncmp(ve + 6, v0, vn) && !strncmp(ve + 6 + vn, " < ", 3)) {
-        b0 = ve + 9 + vn;
+      char test[64], tail[96];
+      snprintf(test, sizeof test, "; %.*s < ", (int)vn, v0);
+      const char *lend = nl ? nl : le;
+      /* (V's first value, `= A`, ends at the test: a start other than 0
+         is an Integer Range's walk, which counts up to its end the same) */
+      if (vn > 0 && vn < 40 && !strncmp(ve, " = ", 3)) {
+        a0 = ve + 3;
+        size_t tn = strlen(test);
+        for (const char *q = a0; q + tn <= lend; q++) {
+          if (!strncmp(q, test, tn)) { a1 = q; break; }
+          if (*q == ';' || *q == ',') break;
+        }
+        if (a1 == a0) a1 = NULL;
+      }
+      if (a1) {
+        b0 = a1 + strlen(test);
         snprintf(tail, sizeof tail, "; %.*s++) {", (int)vn, v0);
         size_t tl = strlen(tail);
-        const char *lend = nl ? nl : le;
         if ((size_t)(lend - b0) > tl && !strncmp(lend - tl, tail, tl)) b1 = lend - tl;
       }
     }
@@ -11839,7 +11854,7 @@ static void cp_chunk_loops(const char *t, int plain, Buf *out) {
     buf_putn(&bound, b0, (size_t)(b1 - b0));
     int k = ++g_tmp;
     const char *bp = bd.p ? bd.p : "";
-    buf_printf(out, "%*s{\n%*s  sp_int %s = 0;\n", ind, "", ind, "", v);
+    buf_printf(out, "%*s{\n%*s  sp_int %s = %.*s;\n", ind, "", ind, "", v, (int)(a1 - a0), a0);
     if (plain) {
       buf_printf(out, "%*s  if (SP_LIKELY((%s < %s) && SP_CHUNK_FITS(%s, %s, %d, 1LL, 1, 0))) {\n", ind, "", v, bound.p,
                  v, bound.p, SP_SIG_CHUNK);

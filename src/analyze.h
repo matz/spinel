@@ -1645,6 +1645,7 @@ int range_lit_float_end(Compiler *c, int recv);   /* (1..5.5): the Float end nod
 int range_lit_endless(Compiler *c, int recv);     /* (1..): an endless literal with a begin */
 int range_lit_endless_each(Compiler *c, int recv); /* ... or an Integer begin up to Float::INFINITY, for Range#each */
 int range_lit_int_end(Compiler *c, int recv);      /* a literal with an Integer end: a walk of it stops inside the word */
+int range_lit_int_excl(Compiler *c, int recv);     /* ...exclusive, with an Integer begin: `(a...b)` */
 int reduce_tail_from_acc(Compiler *c, int tail, const char *accp, TyKind seed);
 
 /* True if `node` (a block body / statements subtree) contains a top-level

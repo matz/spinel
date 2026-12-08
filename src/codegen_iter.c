@@ -6019,7 +6019,17 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
     char rbic[300]; snprintf(rbic, sizeof rbic, "lv_%s", p0);
     void *hcv = hcv_begin(c, id, body, block, p0_orig, rbic, rtrip, -1, 0, &b);
     int g = 0;
-    { Buf v; memset(&v, 0, sizeof v); char f[40], s[32], l[32];
+    if (!open && range_lit_int_excl(c, recv)) {
+      /* `(a...b).each`: a step of one up to an end it stops short of, so
+         a counter climbs to it with no guard against the word's end, and
+         a walk in a block loop's region polls once per run of passes as
+         `n.times` does (cp_chunk_loops) */
+      int tw = ++g_tmp;
+      emit_indent(b, indent);
+      buf_printf(b, "for (sp_int _t%d = _t%d.first; _t%d < _t%d.last; _t%d++) {\n", tw, t, tw, t, tw);
+      emit_indent(b, indent + 1); buf_printf(b, "lv_%s = _t%d;\n", p0, tw);
+    }
+    else { Buf v; memset(&v, 0, sizeof v); char f[40], s[32], l[32];
       buf_printf(&v, "lv_%s", p0); snprintf(f, sizeof f, "_t%d.first", t);
       snprintf(s, sizeof s, "_t%d", ts); snprintf(l, sizeof l, "_t%d", te);
       g = emit_range_walk_head_at(b, indent, v.p, 0, f, s, l, NULL); free(v.p); }

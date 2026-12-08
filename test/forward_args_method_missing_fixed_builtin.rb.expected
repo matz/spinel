@@ -1,0 +1,10 @@
+true
+:unknown
+[2]
+[]
+[1, 2]
+[1, {key: 2}]
+true
+:wrong_count
+:missing_argument
+[{key: 3}]

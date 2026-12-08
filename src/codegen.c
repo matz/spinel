@@ -17364,7 +17364,7 @@ static void emit_obj_inspect_dispatch(Compiler *c, Buf *b) {
     }
     /* a Range subclass instance's #to_s is its Range's */
     if (tci->ary_root > 0 && comp_ary_is_range(c, i)) {
-      buf_printf(b, "    case %d: return SP_STR_BOX(sp_RangeSub_to_s((sp_RangeSub *)p));\n", i);
+      buf_printf(b, "    case %d: return sp_box_str_new(sp_RangeSub_to_s((sp_RangeSub *)p));\n", i);
       continue;
     }
     if (tci->ary_root > 0) {

@@ -5843,7 +5843,9 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     if (dt && nt_str(nt, arms[k], "dyn_name") && dsend_table_answers(c, nt_str(nt, arms[k], "dyn_name"))) continue;
     if (mcall) {
       int ami = cplan_user(c, arms[k]).mi;
-      if (ami >= 0 && c->scopes[ami].name && sp_streq(c->scopes[ami].name, "method_missing")) continue;
+      const char *dn = nt_str(nt, arms[k], "dyn_name");
+      if (ami >= 0 && c->scopes[ami].name && sp_streq(c->scopes[ami].name, "method_missing") &&
+          !(dn && sp_streq(dn, "method_missing"))) continue;
     }
     /* the arm is the frame of what is asked of it (--method-table-check):
        those questions are its call's, not the send's */

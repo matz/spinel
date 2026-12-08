@@ -6,3 +6,4 @@
 [NameError, "undefined method 'b' for class 'Tok'"]
 [NameError, "undefined method 'from_c' for class '#<Class:Tok>'"]
 [NameError, "undefined method 'zzz' for class 'Ghost'"]
+"mm x"

@@ -27,3 +27,4 @@ p SubTok.pick(names[3])
 rescue NameError => e
   p [e.class, e.message]
 end
+p Ghost.new.method([:method_missing, :zzz][ARGV.size]).call(:x, 4)

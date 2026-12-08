@@ -26358,6 +26358,17 @@ static int ty_lacks_enumerable(TyKind t) {
 /* Is the value of node `recv` one with no Enumerable? --int-overflow=promote
    holds a Rational boxed, typed poly and marked an_rat_value: the same
    Rational, with no each. */
+/* Is call id, on an explicit receiver other than self, of the name of the
+   instance method of a class it sits in? */
+static int enum_call_names_own_method(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int encl = c->nscope[id], recv = nt_ref(nt, id, "receiver");
+  if (encl < 0 || encl >= c->nscopes || recv < 0 || nt_kind(nt, recv) == NK_SelfNode) return 0;
+  const Scope *m = &c->scopes[encl];
+  const char *qn = nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : nt_str(nt, id, "name");
+  return !m->is_cmethod && m->class_id >= 0 && m->name && qn && sp_streq(m->name, qn);
+}
+
 static int recv_lacks_enumerable(Compiler *c, int recv) {
   TyKind t = infer_type(c, recv);
   return ty_lacks_enumerable(t) || (t == TY_POLY && an_rat_value(c, recv));
@@ -26649,6 +26660,16 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
       continue;
     }
     if (chained && chained[id]) continue;
+    /* A call of the enclosing method's own name, in a class's instance
+       method, on a receiver the optimistic rounds have typed a builtin
+       (`def none?(&b) = @nodes.none?(&b)`, @nodes an Array from the first
+       `Set2.new([1, 2])`): the receiver may still widen to a boxed value
+       that holds an instance of the class itself, whose own method then
+       answers. Rewritten now, onto the builtin's copy, the call is not
+       revisited, and that arm raised NoMethodError. It waits for the types
+       to settle (an_phase_enum_late). */
+    if (g_infer_optimistic && !ty_is_object(rt) && rt != TY_POLY && enum_call_names_own_method(c, id))
+      continue;
     /* an rfind a typed Array walks backwards in place (desugar_enum_named_call
        sets the flag): the copy's each walks forwards, and would answer the
        first match where the last one is wanted */

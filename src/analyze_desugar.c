@@ -25060,6 +25060,14 @@ int fold_static_is_a(Compiler *c) {
     if (copy_site && cp >= 0 && cp < n0) copy_site[cp] = copy_site[cp] == -1 ? cid : -2;
   }
   int blocks = -1;   /* merge_block_recorded, asked once a test would be decided */
+  /* The locals a fold of this pass decided as no Array, with the type that
+     said so. The fold forgets the type, and a method asking `v.is_a?(Array)`
+     seven times took seven rounds, one for each. The answer outlives the
+     type: the evidence a dropped arm takes with it leaves v the same, a
+     narrower type or nil, none of them an Array. (That v is one does not:
+     its only Array may have been written in the dropped arm.) */
+  struct { LocalVar *lv; TyKind t; } *no_ary = NULL;
+  int nno = 0, capno = 0;
   for (int id = 0; id < n0; id++) {
     NodeKind k = nt_kind(nt, id);
     if (k == NK_CaseNode) {
@@ -25110,15 +25118,24 @@ int fold_static_is_a(Compiler *c) {
     LocalVar *lv = s ? scope_local(s, vn) : NULL;
     if (!lv) continue;
     TyKind t = lv->type;
+    int ary_test = !case_eq && !exact && sp_streq(kn, "Array");
+    if (t == TY_UNKNOWN && ary_test)
+      for (int q = 0; q < nno; q++) if (no_ary[q].lv == lv) { t = no_ary[q].t; break; }
     if (t == TY_UNKNOWN || t == TY_POLY || t == TY_POLY_ARRAY || t == TY_NIL || t == TY_VOID) continue;
     if (blocks < 0) blocks = merge_block_recorded(c);
     if (blocks) continue;
     int ans = settled_local_is_a(c, t, kn, kci, exact, case_eq);
     if (ans < 0) continue;
+    if (ary_test && ans == 0 && lv->type != TY_UNKNOWN) {
+      if (nno == capno) no_ary = sp_xrealloc(no_ary, sizeof *no_ary * (size_t)(capno = capno ? capno * 2 : 16));
+      no_ary[nno].lv = lv;
+      no_ary[nno++].t = t;
+    }
     if (k == NK_UnlessNode) ans = !ans;
     if (!fold_if_arm(c, id, pred, ans, s, is_elsif, n0)) break;
     changed = 1;
   }
+  free(no_ary);
   free(is_elsif);
   free(copy_site);
   if (changed) comp_grow_node_arrays(c);

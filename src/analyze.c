@@ -35682,6 +35682,11 @@ static void wnh_widen_rets(Compiler *c, WnhRetCand *cands, int ncands) {
     for (int ci = units[u].head; ci >= 0; ci = calls[ci].next) {
       int call = calls[ci].call;
       if (comp_value_dropped(c, call)) continue;
+      /* A call whose value lands in a TY_POLY local (a box) is already
+         compatible once the call's node type updates to `want`. */
+      WnhSlot *wsl = wnh_call_write_slot(c, call, &facts);
+      LocalVar *wlv = wsl ? scope_local(wsl->sc, wsl->name) : NULL;
+      if (wlv && wlv->type == TY_POLY) continue;
       if (wnh_call_slot(c, mi, ht, call, &facts)) continue;
       int rp = comp_recv_parent(c, call);
       if (rp >= 0) {

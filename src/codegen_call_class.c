@@ -1686,9 +1686,21 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       }
       /* Ruby makes the initialize family private on every class, defined or
          not: private_method_defined? is true for all of them and the public /
-         protected / plain queries are false (#3874). */
+         protected / plain queries are false (#3874), unless the program
+         explicitly changed the visibility or undefined the method. */
       if (is_initialize_hook_name(qm)) {
-        buf_printf(b, "%d", md_priv ? 1 : 0);
+        CplanPresence pr;
+        PresenceKind pk = presence_at(c, id, ci, inherit ? CT_REACH : CT_OWN, qm, &pr);
+        if (pr.undef) { buf_puts(b, "FALSE"); return 1; }
+        if (pk != PR_ABSENT && pr.table) {
+          int v = cplan_program_method_vis(c, id, ci, qm, inherit);
+          int yes = (v == SP_VIS_PUBLIC && md_pub) || (v == SP_VIS_PROTECTED && md_prot) ||
+                    (v == SP_VIS_PRIVATE && md_priv);
+          buf_printf(b, "%d", yes);
+          return 1;
+        }
+        int ibv = inherit ? 4 : cplan_builtin_method_vis(c, id, ci, NULL, qm, 0, 1);
+        buf_printf(b, "%d", ibv >= 0 && (((ibv & 1) && md_pub) || ((ibv & 2) && md_prot) || ((ibv & 4) && md_priv)) ? 1 : 0);
         return 1;
       }
       if (name_is_synth_method(c, qm) || comp_method_is_private_helper(c, ci, qm)) { buf_puts(b, "FALSE"); return 1; }
@@ -8141,8 +8153,6 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
   if (dedit) buf_puts(b, "static int sp_refl_method_defined(sp_Class k, const char *name, int mask, int inherit);\n");
   buf_puts(b, dedit ? "static int sp_refl_method_defined_tab(" : "static int sp_refl_method_defined(");
   buf_puts(b, "sp_Class k, const char *name, int mask, int inherit) {\n  if (sp_class_sclass_p(k)) sp_raise_cls(\"NotImplementedError\", \"spinel: the methods of a singleton class held in a variable are not modeled\");\n");
-  buf_puts(b, "  if (!strcmp(name, \"initialize\") || !strcmp(name, \"initialize_copy\") ||\n"
-              "      !strcmp(name, \"initialize_clone\") || !strcmp(name, \"initialize_dup\")) return (mask & 4) != 0;\n");
   int kci = comp_core_class(c, CORE_KERNEL);
   MdChain mc;
   md_chain_index(&mc, names, nn);
@@ -8154,8 +8164,16 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
     for (int i = 0; i < nn; i++) {
       const char *qm = names[i];
       if (!md_chain_has(c, &mc, k, i)) continue;
-      if (sp_streq(qm, "initialize") || name_is_synth_method(c, qm) || comp_method_is_private_helper(c, k, qm) ||
-          cplan_undefined(c, k, 0, qm)) continue;
+      if (name_is_synth_method(c, qm) || comp_method_is_private_helper(c, k, qm)) continue;
+      if (cplan_undefined(c, k, 0, qm)) {
+        if (is_initialize_hook_name(qm)) {
+          buf_puts(&rows, "      if (!strcmp(name, \"");
+          emit_c_escaped(&rows, qm);
+          buf_puts(&rows, "\")) return 0;\n");
+          nrows++;
+        }
+        continue;
+      }
       CplanPresence pr, ow;
       cplan_table_presence(c, k, 0, qm, &pr);
       /* a native class's binding with no def of the name, as the literal branch answers it */
@@ -8241,6 +8259,8 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
     free(rows.p);
   }
   buf_puts(b, "  }\n");
+  buf_puts(b, "  if (inherit && (!strcmp(name, \"initialize\") || !strcmp(name, \"initialize_copy\") ||\n"
+              "      !strcmp(name, \"initialize_clone\") || !strcmp(name, \"initialize_dup\"))) return (mask & 4) != 0;\n");
   buf_puts(b, "  if (inherit && (mask & 1)) {\n");
   for (int u = 0; respond_universal[u]; u++) {
     buf_puts(b, "    if (!strcmp(name, \"");

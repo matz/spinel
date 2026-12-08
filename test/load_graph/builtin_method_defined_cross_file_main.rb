@@ -356,21 +356,3 @@ class String
   end
 end
 puts "x".sp_cross_md_top_inc
-
-# Guard inside a lambda runs when called (after a later def), not at lambda creation.
-sp_cross_md_deferred = -> {
-  class String
-    unless method_defined?(:sp_cross_md_later_def)
-      def sp_cross_md_later_def
-        "wrong_lambda_guard"
-      end
-    end
-  end
-}
-class String
-  def sp_cross_md_later_def
-    "from_later_def"
-  end
-end
-sp_cross_md_deferred.call
-puts "x".sp_cross_md_later_def

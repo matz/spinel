@@ -1,0 +1,10 @@
+append_features A
+done A
+included A
+prepend_features B, not mixed
+prepended B
+:foo
+:b
+B
+"tag:post"
+"tag:note"

@@ -1,0 +1,7 @@
+append_features A
+prepend_features B
+extend_object B
+append_features C
+true
+Feature
+"C"

@@ -1,0 +1,19 @@
+mixed into A (1)
+skipped B
+mixed into D (2)
+2
+:foo
+:foo
+:foo
+false
+false
+a
+mixed PA
+c
+mixed PC
+other PD
+[true, false, true, false]
+:foo
+:foo
+false
+:none

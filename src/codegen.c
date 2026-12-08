@@ -22080,6 +22080,14 @@ static int program_needs_class_machinery(Compiler *c) {
          (emit_ie_proc), which the bank defines */
       if (nm && (sp_streq(nm, "instance_eval") || sp_streq(nm, "instance_exec")))
         need = 1;
+      /* a class asked about a module or a class (`K.include?(M)`, `K < M`)
+         walks the chain with the bank's sp_class_le, in a program where no
+         class mixes a module in too */
+      int rc = nt_ref(nt, i, "receiver");
+      if (nm && rc >= 0 && rc < c->node_cap && comp_ntype_settled(c, rc) == TY_CLASS &&
+          (sp_streq(nm, "include?") || sp_streq(nm, "<") || sp_streq(nm, "<=") || sp_streq(nm, ">") ||
+           sp_streq(nm, ">=") || sp_streq(nm, "<=>")))
+        need = 1;
     }
     else if (nt_is_const_ref_kind(ty_k)) {
       const char *nm = key_name(c, i);

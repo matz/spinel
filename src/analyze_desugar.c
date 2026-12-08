@@ -12366,6 +12366,7 @@ int desugar_method_call_runtime_name(Compiler *c) {
     nt_node_set_ref(nt, id, "receiver", nt_ref(nt, m, "receiver"));
     nt_node_set_str(nt, id, "name", "send");
     nt_node_set_ref(nt, id, "arguments", na);
+    nt_node_set_int(nt, id, "method_call", 1);
     changed = 1;
   }
   free(calls);

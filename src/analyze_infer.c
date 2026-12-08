@@ -4853,6 +4853,8 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
       if (argc == 0 && sp_streq(name, "arity")) { *out = an_poly_concrete(c, id, name, TY_INT); return 1; }
       /* the rest of the Proc face on a value read out of a container (#3685) */
       if (argc == 0 && sp_streq(name, "lambda?")) { *out = an_poly_concrete(c, id, name, TY_BOOL); return 1; }
+      /* (boxed: [file, line], or nil for a Proc no block of the program made) */
+      if (argc == 0 && sp_streq(name, "source_location")) { *out = TY_POLY; return 1; }
       if (argc == 0 && sp_streq(name, "parameters")) { *out = an_poly_concrete(c, id, name, TY_POLY_ARRAY); return 1; }
       if (argc == 0 && sp_streq(name, "curry")) { *out = an_poly_concrete(c, id, name, TY_CURRY); return 1; }
       /* the count form too, but not where a reopened Object or Kernel has a

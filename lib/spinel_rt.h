@@ -12556,6 +12556,8 @@ static sp_PolyArray *sp_bm_source_location(sp_BoundMethod *m) {
    (sp_proc_at), or the Method a method's to_proc holds; nil for none (a
    Symbol's to_proc), as CRuby has it. A nil block raises NoMethodError. */
 sp_PolyArray *sp_proc_source_location(sp_Proc *p);
+/* ...and of a boxed value: a Proc's, a Method's, nil for a curried proc */
+sp_RbVal sp_poly_source_location(sp_RbVal v);
 /* #parameters from the list the bind site stamped (sp_BoundMethod.params):
    [kind] or [kind, name] per entry */
 sp_PolyArray *sp_bm_parameters(sp_BoundMethod *m);

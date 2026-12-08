@@ -14224,6 +14224,14 @@ sp_PolyArray *sp_proc_source_location(sp_Proc *p) {
   return a;
 }
 
+sp_RbVal sp_poly_source_location(sp_RbVal v) {
+  sp_PolyArray *a = NULL;
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_PROC) a = sp_proc_source_location((sp_Proc *)v.v.p);
+  else if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_METHOD) a = sp_bm_source_location((sp_BoundMethod *)v.v.p);
+  else if (!(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_CURRY)) sp_raise_nomethod(sp_nomethod_msg("source_location", v));
+  return a ? sp_box_poly_array(a) : sp_box_nil();
+}
+
 sp_PolyArray *sp_bm_parameters(sp_BoundMethod *m) {
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
   const char *p = m ? m->params : NULL;

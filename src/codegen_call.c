@@ -7358,6 +7358,10 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
       buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), (sp_int)-1)");
       return 1;
     }
+    if (crt == TY_CURRY && argc == 0 && sp_streq(name, "source_location")) {
+      buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), sp_box_nil())");
+      return 1;
+    }
     if (crt == TY_CURRY && argc == 0 && sp_streq(name, "lambda?")) {
       /* curry preserves the source proc's lambda-ness (#3052) */
       int tcl = ++g_tmp;
@@ -8375,6 +8379,10 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
   }
   /* the same reads for a Proc carried in a poly slot -- one read out of an
      Array or Hash had no arm for either (#3685) */
+  if (sp_streq(name, "source_location") && argc == 0) {
+    buf_puts(b, "sp_poly_source_location("); emit_expr(c, recv, b); buf_puts(b, ")");
+    return 1;
+  }
   if (sp_streq(name, "lambda?") && argc == 0) {
     int tv = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);

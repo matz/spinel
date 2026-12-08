@@ -1,0 +1,13 @@
+[["proc_source_location_boxed.rb", 14], ["proc_source_location_boxed.rb", 14], ["proc_source_location_boxed.rb", 14], ["proc_source_location_boxed.rb", 14], ["proc_source_location_boxed.rb", 14]]
+["proc_source_location_boxed.rb", 17]
+["proc_source_location_boxed.rb", 20]
+["proc_source_location_boxed.rb", 12]
+nil
+nil
+NoMethodError
+"undefined method 'source_location' for an instance of String"
+nil
+nil
+nil
+nil
+[["spot.rb", 1], ["proc_source_location_boxed.rb", 39]]

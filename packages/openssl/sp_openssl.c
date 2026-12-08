@@ -330,12 +330,22 @@ static SP_TLS sp_x509_out sp_x509_der_out, sp_x509_load_out, sp_x509_pem_out;
 
 static char *sp_x509_room(sp_x509_out *o, size_t n) {
   if (n > o->cap) {
-    char *q = (char *)realloc(o->p, n);
+    size_t nc = o->cap ? o->cap : 256;
+    while (nc < n) nc = nc <= SIZE_MAX / 2 ? nc * 2 : n;
+    char *q = (char *)realloc(o->p, nc);
+    if (!q && nc > n) { nc = n; q = (char *)realloc(o->p, nc); }
     if (!q) return NULL;
     o->p = q;
-    o->cap = n;
+    o->cap = nc;
   }
   return o->p;
+}
+
+static inline void sp_put_be32(unsigned char *p, uint32_t v) {
+  p[0] = (unsigned char)(v >> 24);
+  p[1] = (unsigned char)(v >> 16);
+  p[2] = (unsigned char)(v >> 8);
+  p[3] = (unsigned char)v;
 }
 
 /* An empty answer plus a reason in sp_ssl_last_error, as the EC calls answer;
@@ -369,12 +379,11 @@ static X509 *sp_x509_from_der(const char *data) {
 static int sp_x509_append(sp_x509_out *o, size_t *at, X509 *x) {
   int n = i2d_X509(x, NULL);
   unsigned char *p;
-  if (n <= 0 || !sp_x509_room(o, *at + 4 + (size_t)n)) return 0;
+  if (n <= 0 || *at > (size_t)INT_MAX - 4 || (size_t)n > (size_t)INT_MAX - 4 - *at ||
+      !sp_x509_room(o, *at + 4 + (size_t)n))
+    return 0;
   p = (unsigned char *)o->p + *at;
-  p[0] = (unsigned char)(n >> 24);
-  p[1] = (unsigned char)(n >> 16);
-  p[2] = (unsigned char)(n >> 8);
-  p[3] = (unsigned char)n;
+  sp_put_be32(p, (uint32_t)n);
   p += 4;
   if (i2d_X509(x, &p) != n) return 0;
   *at += 4 + (size_t)n;
@@ -671,15 +680,29 @@ static void sp_ssl_handshake_step(sp_ssl_conn *c) {
    exists -- the handshake may well be unfinished, and sp_ssl_want says so --
    or -1 when the connection could not be built. The handle is kept across
    calls so the handshake can be resumed. */
+static void sp_ssl_arm_nonblock(sp_ssl_conn *c) {
+  if (c->nonblock) return;
+  int fl = fcntl(c->fd, F_GETFL, 0);
+  if (fl >= 0) fcntl(c->fd, F_SETFL, fl | O_NONBLOCK);
+  c->nonblock = 1;
+}
+
+static void sp_ssl_io_want(sp_ssl_conn *c, int ret, const char *what) {
+  switch (SSL_get_error(c->ssl, ret)) {
+    case SSL_ERROR_WANT_READ:   sp_ssl_want_state = 1; break;
+    case SSL_ERROR_WANT_WRITE:  sp_ssl_want_state = 2; break;
+    case SSL_ERROR_ZERO_RETURN: sp_ssl_want_state = 3; break;
+    default:                    sp_ssl_want_state = 4; sp_ssl_note(what); break;
+  }
+}
+
 sp_int sp_ssl_connect_nb(sp_int fd, const char *sni, const char *verify_host, sp_int verify, sp_int verify_hostname,
                          sp_RbVal cert_store, const char *chain, const char *curve, const char *priv,
                          sp_int min, sp_int max) {
   int i = sp_ssl_setup(fd, sni, verify_host, verify, verify_hostname, cert_store, chain, curve, priv, min, max);
   if (i < 0) { sp_ssl_want_state = 4; return -1; }
   sp_ssl_conn *c = &sp_ssl_tab[i];
-  int fl = fcntl(c->fd, F_GETFL, 0);
-  if (fl >= 0) fcntl(c->fd, F_SETFL, fl | O_NONBLOCK);
-  c->nonblock = 1;
+  sp_ssl_arm_nonblock(c);
   sp_ssl_handshake_step(c);
   return i;
 }
@@ -711,11 +734,7 @@ const char *sp_ssl_read_nb(sp_int h, sp_int maxlen) {
      than making the caller do it (rb_io_set_nonblock), so this does too --
      once, on the first non-blocking read, and never back off again, which is
      also what CRuby leaves behind. */
-  if (!c->nonblock) {
-    int fl = fcntl(c->fd, F_GETFL, 0);
-    if (fl >= 0) fcntl(c->fd, F_SETFL, fl | O_NONBLOCK);
-    c->nonblock = 1;
-  }
+  sp_ssl_arm_nonblock(c);
   /* Bytes already decrypted answer immediately: the descriptor can be quiet
      while a whole record sits in the record layer, so asking the fd first
      would park a caller that already has data. */
@@ -730,12 +749,7 @@ const char *sp_ssl_read_nb(sp_int h, sp_int maxlen) {
     sp_str_mark_binary(out);
     return out;
   }
-  switch (SSL_get_error(c->ssl, n)) {
-    case SSL_ERROR_WANT_READ:   sp_ssl_want_state = 1; break;
-    case SSL_ERROR_WANT_WRITE:  sp_ssl_want_state = 2; break;
-    case SSL_ERROR_ZERO_RETURN: sp_ssl_want_state = 3; break;
-    default:                    sp_ssl_want_state = 4; sp_ssl_note("SSL_read"); break;
-  }
+  sp_ssl_io_want(c, n, "SSL_read");
   return sp_str_dup_external("");
 }
 
@@ -749,20 +763,11 @@ sp_int sp_ssl_write_nb(sp_int h, const char *data, sp_int n) {
   sp_ssl_want_state = 0;
   if (!c) { sp_ssl_want_state = 4; sp_ssl_note("closed TLS connection"); return 0; }
   if (n <= 0) return 0;
-  if (!c->nonblock) {
-    int fl = fcntl(c->fd, F_GETFL, 0);
-    if (fl >= 0) fcntl(c->fd, F_SETFL, fl | O_NONBLOCK);
-    c->nonblock = 1;
-  }
+  sp_ssl_arm_nonblock(c);
   sp_ssl_errbuf[0] = 0;
   int w = SSL_write(c->ssl, data, (int)n);
   if (w > 0) return w;
-  switch (SSL_get_error(c->ssl, w)) {
-    case SSL_ERROR_WANT_READ:   sp_ssl_want_state = 1; break;
-    case SSL_ERROR_WANT_WRITE:  sp_ssl_want_state = 2; break;
-    case SSL_ERROR_ZERO_RETURN: sp_ssl_want_state = 3; break;
-    default:                    sp_ssl_want_state = 4; sp_ssl_note("SSL_write"); break;
-  }
+  sp_ssl_io_want(c, w, "SSL_write");
   return 0;
 }
 
@@ -818,6 +823,8 @@ const char *sp_ssl_peer_cert(sp_int h) {
    answer itself, as sp_aes_gcm_decrypt's does. */
 const char *sp_ssl_export_keying_material(sp_int h, const char *label, sp_int length,
                                           const char *context, sp_int use_context) {
+  SP_GC_ROOT_STR(label);
+  SP_GC_ROOT_STR(context);
   sp_ssl_conn *c = sp_ssl_at(h);
   char *out;
 
@@ -912,11 +919,7 @@ static SP_TLS char sp_ec_dh_buf[SP_EC_MAX_FIELD];
 /* An empty answer plus a reason in sp_ssl_last_error; the Ruby side turns it
    into OpenSSL::PKey::ECError. Nothing here answers a short-but-nonempty
    string, so "empty" is unambiguously the failure. */
-static const char *sp_ec_fail(const char *what) {
-  sp_ssl_note(what);
-  sp_ffi_bin_len = 0;
-  return "";
-}
+static const char *sp_ec_fail(const char *what) { return sp_x509_fail(what); }
 
 static EC_GROUP *sp_ec_group(const char *curve, int *flen) {
   int nid = OBJ_txt2nid(curve);
@@ -974,7 +977,7 @@ const char *sp_ec_curve_name(const char *curve, sp_int aliases) {
   const char *name = group ? OBJ_nid2sn(EC_GROUP_get_curve_name(group)) : NULL;
   if (!group) ERR_clear_error();
   EC_GROUP_free(group);
-  return name ? name : "";
+  return sp_str_dup_external(name ? name : "");
 }
 
 /* The same boxed Integer boundary used by the JSON package: BN values must
@@ -1291,15 +1294,19 @@ static EVP_CIPHER_CTX *sp_gcm_begin(const char *name, const char *key,
   const EVP_CIPHER *c = sp_gcm_by_name(name);
   EVP_CIPHER_CTX *ctx;
   if (!c) { sp_ssl_note("unsupported cipher"); return NULL; }
-  if ((int)sp_str_byte_len(key) != EVP_CIPHER_key_length(c)) {
+  if (sp_str_byte_len(key) != (size_t)EVP_CIPHER_key_length(c)) {
     sp_ssl_note("key is not the cipher's key length");
     return NULL;
   }
-  if (sp_str_byte_len(iv) == 0) { sp_ssl_note("iv must not be empty"); return NULL; }
+  size_t iv_len = sp_str_byte_len(iv);
+  if (iv_len == 0 || iv_len > (size_t)INT_MAX) {
+    sp_ssl_note(iv_len == 0 ? "iv must not be empty" : "iv too large");
+    return NULL;
+  }
   if (!(ctx = EVP_CIPHER_CTX_new())) { sp_ssl_note("EVP_CIPHER_CTX_new"); return NULL; }
   if (!EVP_CipherInit_ex(ctx, c, NULL, NULL, NULL, enc) ||
       !EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN,
-                           (int)sp_str_byte_len(iv), NULL) ||
+                           (int)iv_len, NULL) ||
       !EVP_CipherInit_ex(ctx, NULL, NULL, (const unsigned char *)key,
                          (const unsigned char *)iv, enc)) {
     sp_ssl_note("EVP_CipherInit_ex");
@@ -1316,6 +1323,7 @@ static int sp_gcm_aad(EVP_CIPHER_CTX *ctx, const char *aad) {
   size_t n = sp_str_byte_len(aad);
   int out = 0;
   if (n == 0) return 1;
+  if (n > (size_t)INT_MAX) return 0;
   return EVP_CipherUpdate(ctx, NULL, &out, (const unsigned char *)aad, (int)n);
 }
 
@@ -1323,12 +1331,18 @@ static int sp_gcm_aad(EVP_CIPHER_CTX *ctx, const char *aad) {
    long as the plaintext and the allocation is known before any work. */
 const char *sp_aes_gcm_encrypt(const char *name, const char *key, const char *iv,
                                const char *aad, const char *plain) {
+  SP_GC_ROOT_STR(aad);
+  SP_GC_ROOT_STR(plain);
   size_t pn = sp_str_byte_len(plain);
   EVP_CIPHER_CTX *ctx;
   char *out;
   int n1 = 0, n2 = 0, ok;
 
   sp_ssl_errbuf[0] = 0;
+  if (pn > (size_t)INT_MAX - SP_GCM_TAG) {
+    sp_ssl_note("AES-GCM plaintext too large");
+    return sp_str_from_bytes("", 0);
+  }
   if (!(ctx = sp_gcm_begin(name, key, iv, 1))) return sp_str_from_bytes("", 0);
 
   out = sp_str_alloc(pn + SP_GCM_TAG);
@@ -1364,12 +1378,19 @@ const char *sp_aes_gcm_encrypt(const char *name, const char *key, const char *iv
    answer always carries a 16-byte tag, so empty is unambiguous there.) */
 const char *sp_aes_gcm_decrypt(const char *name, const char *key, const char *iv,
                                const char *aad, const char *ct, const char *tag) {
+  SP_GC_ROOT_STR(aad);
+  SP_GC_ROOT_STR(ct);
+  SP_GC_ROOT_STR(tag);
   size_t cn = sp_str_byte_len(ct);
   EVP_CIPHER_CTX *ctx;
   char *out;
   int n1 = 0, n2 = 0, ok, auth_failed = 0;
 
   sp_ssl_errbuf[0] = 0;
+  if (cn > (size_t)INT_MAX - 1) {
+    sp_ssl_note("AES-GCM ciphertext too large");
+    return sp_str_from_bytes("", 0);
+  }
   if (sp_str_byte_len(tag) != SP_GCM_TAG) {
     sp_ssl_note("auth tag must be 16 bytes");
     return sp_str_from_bytes("", 0);
@@ -1392,7 +1413,7 @@ const char *sp_aes_gcm_decrypt(const char *name, const char *key, const char *iv
     /* Never hand back a partial plaintext from a message that did not
        authenticate, not even to a caller that would discard it. */
     OPENSSL_cleanse(out, cn + 1);
-    sp_ssl_note("AES-GCM decrypt failed: auth tag did not verify");
+    sp_ssl_note(auth_failed ? "AES-GCM decrypt failed: auth tag did not verify" : "AES-GCM decrypt failed");
     return sp_str_from_bytes(auth_failed ? "\0" : "", auth_failed);
   }
   out[cn + 1] = 0;
@@ -1426,6 +1447,8 @@ static const EVP_CIPHER *sp_ctr_by_name(const char *name) {
    sp_ssl_last_error; the answer is otherwise exactly as long as the data. */
 const char *sp_aes_ctr(const char *name, const char *key, const char *iv,
                        sp_int offset, const char *data) {
+  SP_GC_ROOT_STR(key);
+  SP_GC_ROOT_STR(data);
   static const unsigned char zeros[16] = {0};
   const EVP_CIPHER *c = sp_ctr_by_name(name);
   size_t n = sp_str_byte_len(data);
@@ -1838,12 +1861,10 @@ static const char *sp_pkey_rsa_answer(EVP_PKEY *k, int priv) {
     return sp_ec_fail("out of memory");
   }
   o[0] = (unsigned char)(priv ? 3 : 2);
-  o[1] = (unsigned char)(nl >> 24); o[2] = (unsigned char)(nl >> 16);
-  o[3] = (unsigned char)(nl >> 8);  o[4] = (unsigned char)nl;
+  sp_put_be32(o + 1, (uint32_t)nl);
   BN_bn2bin(n, o + 5);
   q = o + 5 + nl;
-  q[0] = (unsigned char)(el >> 24); q[1] = (unsigned char)(el >> 16);
-  q[2] = (unsigned char)(el >> 8);  q[3] = (unsigned char)el;
+  sp_put_be32(q, (uint32_t)el);
   BN_bn2bin(e, q + 4);
   q += 4 + el;
   if (dl && i2d_RSAPrivateKey(rsa, &q) != dl) {
@@ -2278,7 +2299,7 @@ const char *sp_x509_name_oneline(const char *der) {
   }
   X509_NAME_free(name);
   n = strlen(s);
-  if (!sp_x509_room(&sp_x509_name_out, n + 1)) { OPENSSL_free(s); sp_ffi_bin_len = 0; return ""; }
+  if (!sp_x509_room(&sp_x509_name_out, n + 1)) { OPENSSL_free(s); return sp_x509_fail("out of memory"); }
   memcpy(sp_x509_name_out.p, s, n);
   OPENSSL_free(s);
   sp_ffi_bin_len = (int)n;
@@ -2287,12 +2308,11 @@ const char *sp_x509_name_oneline(const char *der) {
 
 static int sp_x509_put(sp_x509_out *o, size_t *at, const void *bytes, size_t n) {
   unsigned char *p;
-  if (n > (size_t)INT_MAX || !sp_x509_room(o, *at + 4 + n)) return 0;
+  if (*at > (size_t)INT_MAX - 4 || n > (size_t)INT_MAX - 4 - *at ||
+      !sp_x509_room(o, *at + 4 + n))
+    return 0;
   p = (unsigned char *)o->p + *at;
-  p[0] = (unsigned char)(n >> 24);
-  p[1] = (unsigned char)(n >> 16);
-  p[2] = (unsigned char)(n >> 8);
-  p[3] = (unsigned char)n;
+  sp_put_be32(p, (uint32_t)n);
   if (n) memcpy(p + 4, bytes, n);
   *at += 4 + n;
   return 1;
@@ -2310,7 +2330,7 @@ const char *sp_x509_name_entries(const char *der) {
   sp_ssl_errbuf[0] = 0;
   if (!name) { sp_x509_reason("d2i_X509_NAME"); sp_ffi_bin_len = 0; return ""; }
   count = X509_NAME_entry_count(name);
-  if (!sp_x509_room(&sp_x509_name_out, 1)) { X509_NAME_free(name); sp_ffi_bin_len = 0; return ""; }
+  if (!sp_x509_room(&sp_x509_name_out, 1)) { X509_NAME_free(name); return sp_x509_fail("out of memory"); }
   for (int i = 0; i < count; i++) {
     const X509_NAME_ENTRY *e = X509_NAME_get_entry(name, i);
     const ASN1_STRING *v = X509_NAME_ENTRY_get_data(e);
@@ -2325,8 +2345,7 @@ const char *sp_x509_name_entries(const char *der) {
       OBJ_obj2txt(longname, need + 1, obj, 0);
     else if (need >= (int)sizeof buf) {
       X509_NAME_free(name);
-      sp_ffi_bin_len = 0;
-      return "";
+      return sp_x509_fail("out of memory");
     }
     if (need <= 0) longname[0] = 0;
     label = (nid = OBJ_ln2nid(longname)) != NID_undef ? OBJ_nid2sn(nid) : longname;
@@ -2337,8 +2356,7 @@ const char *sp_x509_name_entries(const char *der) {
     if (longname != buf) OPENSSL_free(longname);
     if (!put) {
       X509_NAME_free(name);
-      sp_ffi_bin_len = 0;
-      return "";
+      return sp_x509_fail("out of memory");
     }
   }
   X509_NAME_free(name);
@@ -2762,10 +2780,9 @@ sp_int sp_ssl_accept_nb(sp_int fd, const char *chain, const char *curve, const c
   c->ssl = ssl;
   c->ctx = ctx;
   c->fd  = (int)fd;
-  c->nonblock = 1;
+  c->nonblock = 0;
+  sp_ssl_arm_nonblock(c);
   SP_ATOMIC_STORE(&c->in_use, 1, __ATOMIC_RELEASE);
-  int fl = fcntl(c->fd, F_GETFL, 0);
-  if (fl >= 0) fcntl(c->fd, F_SETFL, fl | O_NONBLOCK);
   sp_ssl_handshake_step(c);
   return i;
 }

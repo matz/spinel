@@ -21,11 +21,12 @@ static int cplan_in_closure(Compiler *c, int id, int placed);
 
 /* The plans kept per node where the node is read as itself
    (Compiler.cplan_memo), and the storage the plans handed out point into.
-   A table's plan[id], where have[id], was resolved under name[id] (a copy:
-   a rename frees the node's string). A node codegen renames for a re-entry
-   (Array#slice emitted as #[]) is resolved fresh, and not kept, while its
-   name is not the memo's. */
-struct CplanTable { CallPlan *plan; unsigned char *have; char **name; int cap; };
+   A table's entry for node id, at[id] - 1 where at[id] is set, is plan[]
+   resolved under name[] (a copy: a rename frees the node's string); the
+   entries are dense, as few nodes are asked as themselves. A node codegen
+   renames for a re-entry (Array#slice emitted as #[]) is resolved fresh, and
+   not kept, while its name is not the memo's. */
+struct CplanTable { int *at; CallPlan *plan; char **name; int cap, n, ecap; };
 struct CplanMemo {
   struct CplanTable user, refuse;   /* cplan_user's, cplan_refuse's */
   /* cplan_poly_level's memos, split by level: poly[0] for cplan_poly_arms
@@ -104,29 +105,38 @@ static void cplan_table_put(struct CplanTable *t, int id, CallPlan p, const char
   if (id >= t->cap) {
     int ncap = t->cap ? t->cap : 1024;
     while (ncap <= id) ncap *= 2;
-    t->plan = sp_xrealloc(t->plan, (size_t)ncap * sizeof *t->plan);
-    t->have = sp_xrealloc(t->have, (size_t)ncap);
-    t->name = sp_xrealloc(t->name, (size_t)ncap * sizeof *t->name);
-    memset(t->have + t->cap, 0, (size_t)(ncap - t->cap));
-    memset(t->name + t->cap, 0, (size_t)(ncap - t->cap) * sizeof *t->name);
+    t->at = sp_xrealloc(t->at, (size_t)ncap * sizeof *t->at);
+    memset(t->at + t->cap, 0, (size_t)(ncap - t->cap) * sizeof *t->at);
     t->cap = ncap;
   }
-  t->plan[id] = p;
-  free(t->name[id]);
-  t->name[id] = nm ? sp_xstrdup(nm) : NULL;
-  t->have[id] = 1;
+  int e = t->at[id] - 1;
+  if (e < 0) {
+    if (t->n == t->ecap) {
+      t->ecap = t->ecap ? 2 * t->ecap : 256;
+      t->plan = sp_xrealloc(t->plan, (size_t)t->ecap * sizeof *t->plan);
+      t->name = sp_xrealloc(t->name, (size_t)t->ecap * sizeof *t->name);
+    }
+    e = t->n++;
+    t->at[id] = e + 1;
+    t->name[e] = NULL;
+  }
+  t->plan[e] = p;
+  free(t->name[e]);
+  t->name[e] = nm ? sp_xstrdup(nm) : NULL;
 }
-/* t's plan for node id read under name nm, or NULL */
+/* t's plan for node id read under name nm, or NULL; a later put may move
+   it, so the caller copies it out */
 static const CallPlan *cplan_table_get(const struct CplanTable *t, int id, const char *nm, int *renamed) {
-  if (id >= t->cap || !t->have[id]) return NULL;
-  const char *mn = t->name[id];
-  if (mn ? nm && sp_streq(mn, nm) : !nm) return &t->plan[id];
+  if (id >= t->cap || !t->at[id]) return NULL;
+  int e = t->at[id] - 1;
+  const char *mn = t->name[e];
+  if (mn ? nm && sp_streq(mn, nm) : !nm) return &t->plan[e];
   *renamed = 1;
   return NULL;
 }
 static void cplan_table_free(struct CplanTable *t) {
-  for (int i = 0; i < t->cap; i++) free(t->name[i]);
-  free(t->plan); free(t->have); free(t->name);
+  for (int i = 0; i < t->n; i++) free(t->name[i]);
+  free(t->at); free(t->plan); free(t->name);
 }
 static void cplan_rtr_free(CplanRtrLists *e) {
   free(e->pub); free(e->priv); free((void *)e->undef_priv); free((void *)e->held_priv);
@@ -6267,7 +6277,7 @@ static unsigned ver_memo_hash(int id, int cls, const char *name, unsigned flags)
   return ver_mix(((unsigned)id * 0x9E3779B1u) ^ (((unsigned)cls + 0x7F4A7C15u) * 0x85EBCA6Bu) ^ (flags * 0x27D4EB2Fu) ^ nh);
 }
 static struct VerMemo *ver_memo_slot(Compiler *c, int id, int cls, const char *name, unsigned flags, unsigned h) {
-  if (3 * (c->ver_memo_n + 1) > c->ver_memo_cap) {   /* grown: every kept answer moves */
+  if (3 * (c->ver_memo_n + 1) > 2 * c->ver_memo_cap) {   /* grown past 2/3 full: every kept answer moves */
     struct VerMemo *old = c->ver_memo;
     int ocap = c->ver_memo_cap;
     c->ver_memo_cap = ocap ? 2 * ocap : 1024;

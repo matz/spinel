@@ -48,7 +48,10 @@ module SecureRandom
   native_func :draw, [:int], :cbinstr, "sp_crypto_random_bin"
 
   # Returns a random binary String of `n` bytes.
+  # A nil count is the default, as CRuby's Random::Formatter takes it
+  # (SecureRandom.hex(nil) is 32 characters).
   def self.random_bytes(n = 16)
+    n = 16 if n.nil?
     raise ArgumentError, "negative string size" if n < 0
     return SecureRandom.draw(n) if n <= MAX_DRAW
     out = +""

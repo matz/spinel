@@ -12965,20 +12965,22 @@ static void emit_arysub_alloc(Compiler *c, ClassInfo *ci, Buf *b) {
   /* dup / clone: a blank instance of the same class with the ivars and the
      elements copied -- a struct copy would share the element payload -- and
      for clone the frozen state (mode 1) or the one freeze: asks (2 false,
-     3 true) */
+     3 true). A String subclass's copy for +@, -@ and dedup has the bytes
+     and the class and a new object's ivars (mode 4, and 5 frozen). */
   buf_printf(b, "SP_UNUSED static void *sp_%s__dup(void *p, int mode) {\n", cn);
   buf_printf(b, "  sp_%s *o = (sp_%s *)p; SP_GC_ROOT(o);\n", cn, cn);
   buf_printf(b, "  sp_%s *d = sp_%s__alloc(); SP_GC_ROOT(d);\n", cn, cn);
-  buf_printf(b, "  { %s a = d->ary; *d = *o; d->ary = a; }\n", at);
   if (comp_ary_is_str(c, cid)) {
+    buf_printf(b, "  if (mode < 4) { %s a = d->ary; *d = *o; d->ary = a; }\n", at);
     /* the bytes and the encoding tag; frozen is the header bit */
     buf_puts(b, "  d->ary.len = 0; sp_fd_append_len(&d->ary, o->ary.data, o->ary.len);\n"
                 "  if (o->ary.binary) { d->ary.binary = 1; sp_fd_publish(&d->ary); }\n");
-    buf_puts(b, "  if (mode == 1 ? sp_gc_is_frozen(o) : mode == 3) sp_gc_freeze(d);\n");
-    if (c->classes[cid].computed_ivar_set) buf_puts(b, "  sp_bivar_copy_obj(o, d);\n");
+    buf_puts(b, "  if (mode == 1 ? sp_gc_is_frozen(o) : (mode == 3 || mode == 5)) sp_gc_freeze(d);\n");
+    if (c->classes[cid].computed_ivar_set) buf_puts(b, "  if (mode < 4) sp_bivar_copy_obj(o, d);\n");
     buf_puts(b, "  return d;\n}\n");
     return;
   }
+  buf_printf(b, "  { %s a = d->ary; *d = *o; d->ary = a; }\n", at);
   if (comp_ary_is_time(c, cid)) {
     /* the Time value itself; frozen is the header bit */
     buf_puts(b, "  d->ary = o->ary;\n");

@@ -9,6 +9,7 @@
 #include "builtin_ops.h"
 #include "analyze_internal.h"
 #include "value_pos.h"
+#include "value_origin.h"
 #include "call_plan.h"
 #include "codegen_internal.h"
 #include "sp_strtab.h"
@@ -11319,42 +11320,22 @@ static int dsend_recv_local_ok(Compiler *c, const NodeTable *nt, int n, int *run
    method not yet typed)? The type asked here, ahead of the fixpoint, then
    names only the kinds known so far (Integer), not the class the other
    value has. */
-static int dsend_recv_unsettled(Compiler *c, int n, int depth);
-typedef struct { Compiler *c; int root, depth; } DsendUnsettled;
-static int dsend_recv_unsettled_leaf(const VpLeaf *lf, void *ud) {
-  DsendUnsettled *w = ud;
-  return lf->kind == VPK_EXPR && lf->node != w->root && dsend_recv_unsettled(w->c, lf->node, w->depth + 1);
-}
-static int dsend_recv_unsettled(Compiler *c, int n, int depth) {
+static VoAction dsend_recv_unsettled_node(VoWalk *w, int n, int depth, void *ud) {
+  Compiler *c = ud;
   const NodeTable *nt = c->nt;
-  if (n < 0 || depth > 8) return 0;
   switch (nt_kind(nt, n)) {
   case NK_IntegerNode: case NK_FloatNode: case NK_SymbolNode: case NK_StringNode: case NK_NilNode:
   case NK_TrueNode: case NK_FalseNode: case NK_InterpolatedStringNode: case NK_RangeNode: case NK_HashNode:
-    return 0;
-  case NK_LocalVariableReadNode: {
-    const char *nm = nt_str(nt, n, "name");
-    Scope *sc = comp_scope_of(c, n);
-    if (!sc || !nm) return 0;
-    int si = (int)(sc - c->scopes);
-    for (int w = comp_lvw_first_sc(c, si, nm); w >= 0; w = comp_lvw_next_sc(c, w)) {
-      if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
-      const char *wn = nt_str(nt, w, "name");
-      if (wn && sp_streq(wn, nm) && comp_scope_of(c, w) == sc &&
-          dsend_recv_unsettled(c, nt_ref(nt, w, "value"), depth + 1)) return 1;
-    }
-    return 0;
-  }
-  case NK_ArrayNode: {
-    int en = 0; const int *ev = nt_arr(nt, n, "elements", &en);
-    for (int i = 0; i < en; i++) if (dsend_recv_unsettled(c, ev[i], depth + 1)) return 1;
-    return 0;
-  }
+    return VO_STOP_0;
+  case NK_LocalVariableReadNode:
   case NK_ParenthesesNode: case NK_StatementsNode: case NK_ElseNode: case NK_IfNode: case NK_UnlessNode:
   case NK_CaseNode: case NK_CaseMatchNode: case NK_BeginNode: case NK_RescueModifierNode:
-  case NK_AndNode: case NK_OrNode: {
-    DsendUnsettled w = { c, n, depth };
-    return for_each_value_position(nt, n, VPS_ALL | VP_AND_LEFT, dsend_recv_unsettled_leaf, &w);
+  case NK_AndNode: case NK_OrNode:
+    return VO_CONT;
+  case NK_ArrayNode: {
+    int en = 0; const int *ev = nt_arr(nt, n, "elements", &en);
+    for (int i = 0; i < en; i++) if (vo_walk_node(w, ev[i], depth + 1)) return VO_STOP_1;
+    return VO_STOP_0;
   }
   case NK_CallNode: {
     /* an element read of an Array the program writes out (`[w, 1][0]`) */
@@ -11362,12 +11343,26 @@ static int dsend_recv_unsettled(Compiler *c, int n, int depth) {
     int r = nt_ref(nt, n, "receiver");
     if (nm && (sp_streq(nm, "[]") || sp_streq(nm, "first") || sp_streq(nm, "last") || sp_streq(nm, "sample")) &&
         r >= 0 && call_target(c, n, -1, nm, CT_TOP, NULL) < 0)
-      return dsend_recv_unsettled(c, r, depth + 1);
-    return infer_type(c, n) == TY_UNKNOWN;
+      return vo_walk_node(w, r, depth + 1) ? VO_STOP_1 : VO_STOP_0;
+    return infer_type(c, n) == TY_UNKNOWN ? VO_STOP_1 : VO_STOP_0;
   }
   default:
-    return infer_type(c, n) == TY_UNKNOWN;
+    return infer_type(c, n) == TY_UNKNOWN ? VO_STOP_1 : VO_STOP_0;
   }
+}
+
+static int dsend_recv_unsettled(Compiler *c, int n) {
+  VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_VP_AND_LEFT | VO_FOLLOW_LOCALS | VO_LOCAL_PLAIN_ONLY,
+    .max_depth = 8,
+    .is_pred = 1,
+    .absorb = 1,
+    .capped_val = 0,
+    .cycle_val = 0,
+    .on_node = dsend_recv_unsettled_node,
+    .on_vp_special = NULL
+  };
+  return vo_walk_run(c, &cfg, n, c);
 }
 
 /* Can the name or an argument of a send (argv[0..argc)) change the variable
@@ -11925,7 +11920,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         /* a receiver whose type is not settled yet may hold an object of
            the program as well: its classes' methods are arms too, as for a
            receiver of no known kind */
-        if (dsend_recv_unsettled(c, recv, 0)) {
+        if (dsend_recv_unsettled(c, recv)) {
           /* (every class's names, in the order the walk gave them: dsn_all_names) */
           char **all = NULL; int nall = 0; const ANameHash *all_seen = NULL, *all_any = NULL;
           if (dsn_all_names(c, &all, &nall, &all_seen, &all_any))
@@ -37513,55 +37508,51 @@ static int mm_set_next_bit(const ClsSet *s, const unsigned long long *bits, int 
    conditional or sequence with a nil position, an element read of an Array
    or a Hash, a local some write of its scope gives such a value, or a call
    of a method of the program's whose body answers one. */
-typedef struct { Compiler *c; int depth, hit, root; } MmNilWalk;
-static int mm_value_may_be_nil(Compiler *c, int n, int depth);
-static int mm_nil_leaf(const VpLeaf *leaf, void *ud) {
-  MmNilWalk *w = ud;
-  if (leaf->kind == VPK_NIL) w->hit = 1;
-  else if (leaf->kind == VPK_EXPR && leaf->node != w->root) w->hit = mm_value_may_be_nil(w->c, leaf->node, w->depth + 1);
-  else if (leaf->kind == VPK_EXPR && nt_kind(w->c->nt, leaf->node) == NK_NilNode) w->hit = 1;
-  return w->hit;
+static int mm_nil_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
+  (void)w; (void)depth; (void)ud;
+  return leaf->kind == VPK_NIL ? 1 : 0;
 }
-static int mm_body_may_be_nil(Compiler *c, int body, int depth) {
-  MmNilWalk w = { c, depth, 0, body };
-  for_each_value_position(c->nt, body, VPS_ALL | VP_WRITES | VP_FOLLOW_RETURN, mm_nil_leaf, &w);
-  return w.hit;
-}
-static int mm_value_may_be_nil(Compiler *c, int n, int depth) {
+
+static VoAction mm_value_may_be_nil_node(VoWalk *w, int n, int depth, void *ud) {
+  Compiler *c = ud;
   const NodeTable *nt = c->nt;
-  if (n < 0 || depth > 6) return 0;
   NodeKind k = nt_kind(nt, n);
-  if (k == NK_NilNode || loop_answers_nil(c, n)) return 1;
-  if (k == NK_LocalVariableReadNode) {
-    const char *vn = nt_str(nt, n, "name");
-    int scope = n < nt->count ? c->nscope[n] : -1;
-    for (int w = vn ? an_local_writes_named_first(c, vn) : -1; w >= 0; w = an_local_writes_named_next(w)) {
-      if (c->nscope[w] != scope || nt_kind(nt, w) != NK_LocalVariableWriteNode || !sp_streq(nt_str(nt, w, "name"), vn)) continue;
-      if (mm_value_may_be_nil(c, nt_ref(nt, w, "value"), depth + 1)) return 1;
-    }
-    return 0;
-  }
+  if (k == NK_NilNode || loop_answers_nil(c, n)) return VO_STOP_1;
+  if (nt_is_write_kind(k) && !nt_is_op_write_kind(k) && k != NK_MatchWriteNode)
+    return vo_walk_node(w, nt_ref(nt, n, "value"), depth + 1) ? VO_STOP_1 : VO_STOP_0;
   if (k == NK_CallNode) {
     const char *cn = nt_str(nt, n, "name");
     int r = nt_ref(nt, n, "receiver");
-    if (!cn) return 0;
+    if (!cn) return VO_STOP_0;
     TyKind rt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
     if ((ty_is_array(rt) || ty_is_hash(rt)) &&
         (sp_streq(cn, "[]") || sp_streq(cn, "first") || sp_streq(cn, "last") || sp_streq(cn, "dig") ||
          sp_streq(cn, "min") || sp_streq(cn, "max") || sp_streq(cn, "find") || sp_streq(cn, "detect") ||
          sp_streq(cn, "sample") || sp_streq(cn, "pop") || sp_streq(cn, "shift") || sp_streq(cn, "delete")))
-      return 1;
+      return VO_STOP_1;
     int cls = r < 0 || nt_kind(nt, r) == NK_SelfNode ? -1 : ty_is_object(rt) ? ty_object_class(rt) : -2;
-    if (cls == -2) return 0;
+    if (cls == -2) return VO_STOP_0;
     int mi = cls < 0 ? call_target(c, n, -1, cn, CT_TOP, NULL) : call_target(c, n, cls, cn, 0, NULL);
-    if (mi < 0 || mi >= c->nscopes || c->scopes[mi].def_node < 0) return 0;
-    return mm_body_may_be_nil(c, nt_ref(nt, c->scopes[mi].def_node, "body"), depth + 1);
+    if (mi < 0 || mi >= c->nscopes || c->scopes[mi].def_node < 0) return VO_STOP_0;
+    int body = nt_ref(nt, c->scopes[mi].def_node, "body");
+    if (body < 0) return VO_STOP_1; /* empty method body returns nil */
+    return vo_walk_node(w, body, depth + 1) ? VO_STOP_1 : VO_STOP_0;
   }
-  if (k == NK_ParenthesesNode || k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode ||
-      k == NK_CaseMatchNode || k == NK_BeginNode || k == NK_RescueModifierNode ||
-      k == NK_OrNode || k == NK_AndNode || k == NK_StatementsNode)
-    return mm_body_may_be_nil(c, n, depth);
-  return 0;
+  return VO_CONT;
+}
+
+static int mm_value_may_be_nil(Compiler *c, int n) {
+  VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_VP_FOLLOW_RETURN | VO_FOLLOW_LOCALS | VO_LOCAL_PLAIN_ONLY,
+    .max_depth = 8,
+    .is_pred = 1,
+    .absorb = 1,
+    .capped_val = 0,
+    .cycle_val = 0,
+    .on_node = mm_value_may_be_nil_node,
+    .on_vp_special = mm_nil_vp_special
+  };
+  return vo_walk_run(c, &cfg, n, c);
 }
 int desugar_missing_method_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -37922,7 +37913,7 @@ int desugar_missing_method_calls(Compiler *c) {
       int nk = comp_core_class(c, CORE_NILCLASS);
       if (!object_answers && rt != TY_POLY && rt != TY_NIL && !non_nil_lit && nmiss >= 0 && nmiss < 16 &&
           nk >= 0 && nk < c->nclasses && !str_arm &&
-          ((rt == TY_INT || rt == TY_FLOAT) ? nullable_int_value(c, r) : mm_value_may_be_nil(c, r, 0))) {
+          ((rt == TY_INT || rt == TY_FLOAT) ? nullable_int_value(c, r) : mm_value_may_be_nil(c, r))) {
         int dup = 0;
         for (int i = 0; i < nmiss; i++) dup |= miss[i] == nk;
         int mu = dup ? -1 : mm_user_cached(c, id, nk, mm_cls_cache);

@@ -20873,6 +20873,140 @@ static int dmo_copy_module_def(NodeTable *nt, int call, const char *cn, int src,
   return copy;
 }
 
+static int dm_interp_name_may_be_dm(const NodeTable *nt, int call);
+
+/* The Kernel methods dmo_bind_builtin_def rewrites, and the facts about the program it reads for them, found
+   in one walk of the table and extended over the nodes added since (the table only grows; the rewrite adds
+   a def per site), so a program with many such calls is walked once. */
+static const char *const dmo_bindable[] = { "p", "format", "frozen?", "itself", "instance_variable_get",
+  "instance_variable_set", "is_a?", "class", "object_id", NULL };
+#define DMO_NBIND 9
+typedef struct {
+  int own_dm;                   /* a define_method of the program's own: a def, a literal, an interpolated name or class_eval text */
+  int defs[DMO_NBIND];          /* defs of the name */
+  int spelled[DMO_NBIND];       /* Symbol or String literals spelling the name or the name and `=` */
+  int asked[DMO_NBIND];         /* ... of them, the arguments of Kernel/Object.instance_method calls */
+  int texts[DMO_NBIND];         /* a class_eval or module_eval text that may define the name */
+} DmoBindFacts;
+static int dmo_bindable_index(const char *x) {
+  for (int k = 0; dmo_bindable[k]; k++) if (sp_streq(dmo_bindable[k], x)) return k;
+  return -1;
+}
+/* Does text t hold name x as a word of its own (no identifier character on either side of it)? */
+static int dmo_text_has_word(const char *t, const char *x) {
+  size_t xl = strlen(x);
+  for (const char *h = strstr(t, x); h; h = strstr(h + 1, x)) {
+    unsigned char l = h > t ? (unsigned char)h[-1] : 0, r = (unsigned char)h[xl];
+    if (!(isalnum(l) || l == '_' || l >= 0x80) && !(isalnum(r) || r == '_' || r >= 0x80)) return 1;
+  }
+  return 0;
+}
+/* a class_eval or module_eval call with a String text: the text is grafted after this pass, and may define a
+   define_method of the program's own (its text, or a literal part of it, contains the word) or a method by one
+   of the bindable names (a literal part holds the name as a word; a text with a `#{}` may spell each of them) */
+static void dmo_eval_text_note(const NodeTable *nt, int call, DmoBindFacts *f) {
+  const char *nm = nt_str(nt, call, "name");
+  if (!nm || !is_class_eval_text_name(nm)) return;
+  int an; const int *av = nt_call_args(nt, call, &an);
+  if (an < 1) return;
+  int pn = 1; const int *pv = av;
+  if (nt_kind(nt, av[0]) == NK_InterpolatedStringNode) pv = nt_arr(nt, av[0], "parts", &pn);
+  for (int i = 0; pv && i < pn; i++) {
+    const char *t = nt_kind(nt, pv[i]) == NK_StringNode ? nt_str(nt, pv[i], "content") : NULL;
+    if (!t) {
+      if (pv != av) for (int b = 0; b < DMO_NBIND; b++) f->texts[b] = 1;
+      continue;
+    }
+    if (strstr(t, "define_method")) f->own_dm = 1;
+    for (int b = 0; b < DMO_NBIND; b++) if (!f->texts[b] && dmo_text_has_word(t, dmo_bindable[b])) f->texts[b] = 1;
+  }
+}
+static const DmoBindFacts *dmo_bind_facts(const NodeTable *nt) {
+  static DmoBindFacts f; static const NodeTable *fnt; static int fcount = -1;
+  if (fnt != nt || nt->count < fcount) { memset(&f, 0, sizeof f); fnt = nt; fcount = 0; }
+  for (int id = fcount; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_DefNode) {
+      const char *dn = nt_str(nt, id, "name");
+      if (!dn) continue;
+      if (sp_streq(dn, "define_method")) f.own_dm = 1;
+      int b = dmo_bindable_index(dn);
+      if (b >= 0) f.defs[b]++;
+    } else if (k == NK_SymbolNode || k == NK_StringNode) {
+      const char *lit = sym_or_str_literal(nt, id);
+      if (lit && sp_streq(lit, "define_method")) f.own_dm = 1;
+      const char *v = nt_str(nt, id, k == NK_SymbolNode ? "value" : "content");
+      if (!v) continue;
+      for (int b = 0; dmo_bindable[b]; b++) {
+        size_t xl = strlen(dmo_bindable[b]);
+        if (strncmp(v, dmo_bindable[b], xl) == 0 && (v[xl] == 0 || (v[xl] == '=' && v[xl + 1] == 0))) f.spelled[b]++;
+      }
+    } else if (k == NK_CallNode) {
+      if (dm_interp_name_may_be_dm(nt, id)) f.own_dm = 1;
+      dmo_eval_text_note(nt, id, &f);
+      const char *im = nt_str(nt, id, "name");
+      int ir = nt_ref(nt, id, "receiver");
+      if (!im || !sp_streq(im, "instance_method") || ir < 0 || !nt_is_const_ref_kind(nt_kind(nt, ir))) continue;
+      const char *rn = nt_str(nt, ir, "name");
+      int in_; const int *iv = nt_call_args(nt, id, &in_);
+      if (!rn || !(sp_streq(rn, "Kernel") || sp_streq(rn, "Object")) || in_ != 1) continue;
+      const char *v = sym_or_str_literal(nt, iv[0]);
+      int b = v ? dmo_bindable_index(v) : -1;
+      if (b >= 0) f.asked[b]++;
+    }
+  }
+  fcount = nt->count;
+  return &f;
+}
+
+/* `define_method(:m, Kernel.instance_method(:x))` (or Object's: every object may take them) -> a def
+   of m that binds the builtin's method to self. The call was left for the run time, which has no UnboundMethod to
+   give it, and m was never defined. Returns the def that replaces the call, or -1. */
+static int dmo_bind_builtin_def(Compiler *c, NodeTable *nt, int call, const char *cn, int src, int blk) {
+  if (!sp_streq(cn, "define_method") || blk >= 0 || nt_kind(nt, src) != NK_CallNode) return -1;
+  const char *sm = nt_str(nt, src, "name");
+  int recv = nt_ref(nt, src, "receiver");
+  if (!sm || !sp_streq(sm, "instance_method") || nt_ref(nt, src, "block") >= 0 || recv < 0 ||
+      nt_kind(nt, recv) != NK_ConstantReadNode) return -1;
+  const char *mod = nt_str(nt, recv, "name");
+  if (!mod || !(sp_streq(mod, "Kernel") || sp_streq(mod, "Object"))) return -1;
+  int sn; const int *sv = nt_call_args(nt, src, &sn);
+  int an; const int *av = nt_call_args(nt, call, &an);
+  if (sn != 1 || an != 2) return -1;
+  const char *m = sym_or_str_literal(nt, av[0]), *x = sym_or_str_literal(nt, sv[0]);
+  if (!m || !x) return -1;
+  for (const char *q = m; *q; q++)
+    if (!((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || *q == '_' || (q > m && *q >= '0' && *q <= '9') ||
+          (q[1] == 0 && (*q == '?' || *q == '!')))) return -1;
+  for (const char *q = x; *q; q++)
+    if (!((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || *q == '_' || (q > x && *q >= '0' && *q <= '9') ||
+          (q[1] == 0 && (*q == '?' || *q == '!')))) return -1;
+  /* the Kernel methods bind_call is known to run on any object, which no builtin class overrides and which
+     take no block: bind_call runs the receiver's own method, so a name String, Array, Hash, Integer, Exception
+     and the rest define (to_s, inspect, hash, dup, freeze, puts, ...) would run theirs where Kernel's must run.
+     Every other name stays as it was. */
+  int k = dmo_bindable_index(x);
+  if (k < 0) return -1;
+  const DmoBindFacts *f = dmo_bind_facts(nt);
+  /* a def of x in the program (an override in some class) would run where Kernel's must: left as it was;
+     ... and so is a define_method, alias, attr_*, Struct member of it: any Symbol or String literal spelling x
+     (or x=), less the arguments of the Kernel/Object.instance_method(:x) calls this rewrites; ... and so is the
+     call when the program has a define_method of its own, which the call may run; ... and a class_eval or
+     module_eval text that may define x counts as a def of it */
+  if (f->own_dm || f->defs[k] || f->texts[k] || f->spelled[k] > f->asked[k]) return -1;
+  char text[1024];
+  /* (each call's arguments are passed on as an Array: a `...` def is refused for calls of the method with
+     different positional counts, and none of these names takes a block) */
+  snprintf(text, sizeof text, "def %s(*a)\n  ::%s.instance_method(:%s).bind_call(self, *a)\nend\n", m, mod, x);
+  NodeTable *tmp = sp_parse_snippet(text);
+  if (!tmp) return -1;
+  int st = nt_ref(tmp, tmp->root_id, "statements"), tn = 0;
+  const int *ts = st >= 0 ? nt_arr(tmp, st, "body", &tn) : NULL;
+  int d = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
+  nt_free(tmp);
+  return d;
+}
+
 /* The `next`s the block whose body is `id` owns: not the ones a loop or an
    inner block, lambda or def takes. With `retype` each becomes a `return`. */
 static int owned_next_walk(NodeTable *nt, int id, int depth, int retype) {
@@ -20978,7 +21112,8 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
     src = nt_ref(nt, blk, "expression");
   if (src < 0) return 0;
   if (bv[i] == id) {
-    int copy = dmo_copy_module_def(nt, id, cn, src, blk);
+    int copy = dmo_copy_module_def(nt, id, cn, src, blk), bound = 0;
+    if (copy < 0) bound = (copy = dmo_bind_builtin_def(c, nt, id, cn, src, blk)) >= 0;
     if (copy >= 0) {
       int *nb = malloc(sizeof(int) * (size_t)bn);
       if (!nb) return 0;
@@ -20986,6 +21121,15 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
       nb[i] = copy;
       nt_node_set_arr(nt, body, "body", nb, bn);
       free(nb);
+      /* the replaced call, its `Kernel.instance_method(:x)` and that name are no calls or literals any more:
+         the walks over every call in the table (desugar_builtin_method_obj, which would lower the
+         instance_method call again, and value_block_name_free once per one the new defs read) leave them out */
+      if (bound) {
+        int sn; const int *sv = nt_call_args(nt, src, &sn);
+        if (sn == 1) nt_node_set_type(nt, sv[0], "NilNode");
+        nt_node_set_type(nt, src, "NilNode");
+        nt_node_set_type(nt, id, "NilNode");
+      }
       return 1;
     }
   }

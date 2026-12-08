@@ -2359,6 +2359,7 @@ int comp_def_older(const Compiler *c, int s);
 int comp_def_oldest(const Compiler *c, int d);
 int comp_def_newer(const Compiler *c, int s);
 Scope *comp_scope_of(Compiler *c, int node_id);        /* owning scope */
+int comp_scope_has_env_child(const Compiler *c, int si); /* cached Scope.env_host check */
 
 /* Walk the local-variable writes that bind `name`, newest id first: plain
    writes, multiple-assignment/for/rescue/pattern targets, and ||= &&= op=

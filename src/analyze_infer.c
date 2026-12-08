@@ -4043,14 +4043,6 @@ static int ibx_int_op(Compiler *c, const char *n) {
   int ic = comp_core_class(c, CORE_INTEGER);
   return ic < 0 || comp_name_responder(c, ic, n, 0) < 0;
 }
-/* Does any define_method scope close over scope `si`'s locals (Scope.env_host)?
-   Checked explicitly because mark_env_captures sets lv->is_cell after
-   an_phase_infer_fixpoint, while ibx/ssv run during fixpoint. */
-static int infer_scope_has_env_child(const Compiler *c, int si) {
-  for (int i = 1; i < c->nscopes; i++)
-    if (c->scopes[i].env_host == si + 1) return 1;
-  return 0;
-}
 /* The LocalVar a write of local `name` at node w assigns: its scope's (a
    block's write of it is its scope's too), or the def's a define_method
    block closes over (Scope.env_host: scope_local answers the host's) */
@@ -4079,7 +4071,7 @@ static int ibx_local_never_nil(VoWalk *w, Compiler *c, int at, const char *name,
   VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(si, name), depth, &fr);
   if (pr != VOR_EXPLORE) return (int)pr;
   int seen = int_param, ok = 1;
-  int by_name = lv->is_cell || sc->env_host > 0 || infer_scope_has_env_child(c, si);
+  int by_name = lv->is_cell || sc->env_host > 0 || comp_scope_has_env_child(c, si);
   for (int wi = by_name ? comp_lvw_first(c, name) : comp_lvw_first_sc(c, si, name);
        wi >= 0 && ok;
        wi = by_name ? comp_lvw_next(c, wi) : comp_lvw_next_sc(c, wi)) {
@@ -13035,7 +13027,7 @@ static int ssv_local(VoWalk *w, SsvCtx *ctx, int v, int depth) {
   VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(si, vn), depth, &fr);
   if (pr != VOR_EXPLORE) return (int)pr;
   int saw = 0, saw_target = 0, ok = 1;
-  int by_name = lv->is_cell || sc->env_host > 0 || infer_scope_has_env_child(c, si);
+  int by_name = lv->is_cell || sc->env_host > 0 || comp_scope_has_env_child(c, si);
   Scope *owner_sc = &c->scopes[si];
   for (int wi = by_name ? comp_lvw_first(c, vn) : comp_lvw_first_sc(c, si, vn);
        wi >= 0 && ok;

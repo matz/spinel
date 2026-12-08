@@ -2176,7 +2176,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_int _t%d = %s(_t%d, _t%d, _t%d);\n", tm, re_next, tre, ts, tpos);
   }
   else {
-    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_int _t%d = %s(sp_re_pat_%d, _t%d, _t%d);\n", tm, re_next, reidx, ts, tpos);
+    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_int _t%d = %s(%s, _t%d, _t%d);\n", tm, re_next, re_pat_name(reidx), ts, tpos);
   }
   /* the tail after the last match by its byte count: a NUL in it ends a C
      string, and the tail was cut there */

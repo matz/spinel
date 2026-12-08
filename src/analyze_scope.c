@@ -1968,7 +1968,7 @@ static int record_write_class(Compiler *c, int id, int hdr) {
     const char *cname = nt_str(c->nt, id, "name");
     return cname && is_c_ident(cname) ? elab_rec_open(c, id, -1, cname, NULL, hdr) : -1;
   }
-  char an[48];
+  char an[128];
   snprintf(an, sizeof an, "StructAnon_%s", comp_node_tag(c, id));
   ClassInfo *cls = comp_class_new(c, an, id);
   cls->is_anon_struct = 1;
@@ -4982,7 +4982,7 @@ void register_structs(Compiler *c) {
           (pk == NK_ConstantWriteNode || pk == NK_LocalVariableWriteNode || class_def_is_class(nt, p)) &&
           (nt_ref(nt, p, "value") == id || class_def_super(nt, p) == id);
       if (is_recv || !is_write_value) {
-        char an[48];
+        char an[128];
         snprintf(an, sizeof an, "StructAnon_%s", comp_node_tag(c, id));
         /* `Ns::S = Struct.new(:a)` or a branch of a constant's write
            (`S = k.new(:x)` with k a Class value that may be Struct, split on

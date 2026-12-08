@@ -1875,6 +1875,10 @@ typedef struct {
     /* a parsed program node's base: the nearest def, class or module it is in
        (itself, for one of those), or -1 at the top level (comp_node_pbases) */
     int *pbase; int pbase_n;
+    /* the base a parsed node's tag counts in: pbase's, and in a required
+       file's tree (which node 0's does not reach) its def, class or module,
+       else the file's root (comp_node_pbases) */
+    int *tbase;
     char **pbase_keys; int *pbase_key_cnt; int pbase_key_slots, pbase_key_n;   /* key -> times seen */
   } ntag;
   /* every String slot is the shared handle (#6765); the share classes
@@ -2329,6 +2333,7 @@ void comp_stamp_new_nodes(Compiler *c, int base, int sc, int cbody);
 void comp_stamp_nodes_from(Compiler *c, int base, int ref_id);
 void comp_node_pbases(Compiler *c);   /* the parsed program nodes' bases (comp_new) */
 const char *comp_node_tag(Compiler *c, int id);
+void comp_node_tag_check(Compiler *c);   /* SPINEL_TAG_CHECK=1: no two nodes share a tag */
 void comp_name_locals(Compiler *c, int from);
 int comp_import_subtree(Compiler *c, const NodeTable *src, int root);   /* nt_import_subtree, then the locals named */   /* the locals of nodes from `from` on, named by their scope (a slot) */
 int comp_import_subtree_from(Compiler *c, const NodeTable *src, int root, int from, char how, int a);   /* ...the root given its origin first */

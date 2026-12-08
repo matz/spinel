@@ -339,6 +339,22 @@ BENCH_PJOBS = $(if $(filter -j%,$(MAKEFLAGS)),1,$(NPROC))
 # and raised RegexpError when the program ran; CRuby reports it from the parse.
 # There is no place for this in test/*.rb, whose harness needs the compile to
 # succeed, so the refusal is checked here.
+# The tags of a multi-file program's nodes are distinct (SPINEL_TAG_CHECK,
+# comp_node_tag): a block's local or a pass's temporary is named from one,
+# and a required file's nodes are counted within their own method or file.
+test-run: tag-check-test
+tag-check-test: $(SPINEL)
+	@tmp=$$(mktemp -d /tmp/spinel-tagcheck.XXXXXX); ok=1; n=0; \
+	for t in $$(grep -l 'require_relative' test/*.rb) $(wildcard test/*/main.rb); do \
+	  n=$$((n + 1)); \
+	  SPINEL_TAG_CHECK=1 $(SPINEL) "$$t" -c --force -o "$$tmp/t.c" >/dev/null 2>"$$tmp/t.err"; \
+	  if grep -q '^spinel-tag-check: parsed=' "$$tmp/t.err" && ! grep -q '^spinel-tag-check: tag ' "$$tmp/t.err"; then :; \
+	  elif ! grep -q '^spinel-tag-check' "$$tmp/t.err" && ! [ -s "$$tmp/t.c" ]; then :; \
+	  else echo "tag-check-test: FAIL ($$t)"; grep '^spinel-tag-check' "$$tmp/t.err" | sed -n 1,5p; ok=0; fi; \
+	  rm -f "$$tmp/t.c"; \
+	done; \
+	rm -rf "$$tmp"; [ $$ok = 1 ] && echo "tag-check-test: pass ($$n programs)" || exit 1
+
 re-lit-test: $(SPINEL)
 	@tmp=$$(mktemp -d /tmp/spinel-relit.XXXXXX); ok=1; \
 	printf 'p(/[z-a]/i)\n' > "$$tmp/bad.rb"; \

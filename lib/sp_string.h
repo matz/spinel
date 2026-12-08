@@ -318,12 +318,6 @@ static inline sp_String*sp_String_key_handle(const char*k){
   if(((const unsigned char*)k)[-1]==0xfd){sp_String*o=(sp_String*)(void*)((sp_str_hdr*)sp_fd_base(k))->next;if(o)return o;}
   return sp_String_new_shared(k);
 }
-/* An expression of either String face as the shared handle: a handle is
-   itself, a plain String is wrapped in a fresh one. The emitter writes it where
-   a typed handle parameter is filled from an expression whose own emitter
-   answers either (`+""`, a fresh String's builtin), and does not know which. */
-static inline sp_String*sp_string_handle_id(sp_String*h){return h;}
-#define SP_AS_STRING_HANDLE(x) _Generic((x), sp_String *: sp_string_handle_id, default: sp_String_new_shared)(x)
 /* sp_String_new_shared for a String no one else holds (a literal's copy, a
    temporary, a plain String a handle parameter reads off the boxed channel):
    the same length and marks, over a payload inside the object. */
@@ -366,8 +360,7 @@ static inline sp_String*sp_String_force_encoding(sp_String*s,int mode){
   return s;
 }
 static inline const char*sp_String_cstr(sp_String*s){return s->data;}
-/* the bytes of a handle that can be nil, NULL for nil, as its copying read
-   (sp_strbuf_read) answers */
+/* Borrow the current bytes of a nullable handle (NULL for nil). */
 static inline const char*sp_String_cstr_nil(sp_String*s){return s?s->data:NULL;}
 static inline int64_t sp_String_length(sp_String*s){return s->len;}
 

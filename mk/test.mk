@@ -339,6 +339,22 @@ BENCH_PJOBS = $(if $(filter -j%,$(MAKEFLAGS)),1,$(NPROC))
 # and raised RegexpError when the program ran; CRuby reports it from the parse.
 # There is no place for this in test/*.rb, whose harness needs the compile to
 # succeed, so the refusal is checked here.
+# The tags of a multi-file program's nodes are distinct (SPINEL_TAG_CHECK,
+# comp_node_tag): a block's local or a pass's temporary is named from one,
+# and a required file's nodes are counted within their own method or file.
+test-run: tag-check-test
+tag-check-test: $(SPINEL)
+	@tmp=$$(mktemp -d /tmp/spinel-tagcheck.XXXXXX); ok=1; n=0; \
+	for t in $$(grep -l 'require_relative' test/*.rb) $(wildcard test/*/main.rb); do \
+	  n=$$((n + 1)); \
+	  SPINEL_TAG_CHECK=1 $(SPINEL) "$$t" -c --force -o "$$tmp/t.c" >/dev/null 2>"$$tmp/t.err"; \
+	  if grep -q '^spinel-tag-check: parsed=' "$$tmp/t.err" && ! grep -q '^spinel-tag-check: tag ' "$$tmp/t.err"; then :; \
+	  elif ! grep -q '^spinel-tag-check' "$$tmp/t.err" && ! [ -s "$$tmp/t.c" ]; then :; \
+	  else echo "tag-check-test: FAIL ($$t)"; grep '^spinel-tag-check' "$$tmp/t.err" | sed -n 1,5p; ok=0; fi; \
+	  rm -f "$$tmp/t.c"; \
+	done; \
+	rm -rf "$$tmp"; [ $$ok = 1 ] && echo "tag-check-test: pass ($$n programs)" || exit 1
+
 re-lit-test: $(SPINEL)
 	@tmp=$$(mktemp -d /tmp/spinel-relit.XXXXXX); ok=1; \
 	printf 'p(/[z-a]/i)\n' > "$$tmp/bad.rb"; \
@@ -388,10 +404,9 @@ SHARE_SKIP = test/share/share_strings_fiddle.rb packages/ffi/test/%.rb packages/
 endif
 # The test/rbs-seed programs that have an .expected (their CRuby answer) run
 # under the flag too, with their signatures (--rbs test/rbs-seed/sig, added by
-# tools/share_strings_one.sh): a seed pins a slot's type (a bare String slot
-# is a byte pointer, not a handle), so the sharing decisions differ from those
-# for the same program without signatures, and no program without signatures
-# exercises them. A program that cannot run this way carries
+# tools/share_strings_one.sh): a seed pins a slot's type, so the inferred
+# types differ from those for the same program without signatures, and no
+# program without signatures exercises them. A program that cannot run this way carries
 # `# spinel: rbs-seed-no-share` (its reason in its header); one the flag
 # answers wrongly or refuses today is listed in RBS_SEED_SHARE_SKIP, with a
 # comment naming the bug it waits on. The programs are only discovered when
@@ -975,7 +990,7 @@ test-run: decisions-test
 # Each kind also has its row in the table in tools/README.md.
 DECISION_TESTS = $(call rb_grep,-l '^\# spinel: decisions$$',test test/fixtures/decisions)
 DECISION_KINDS = aon-get case-root fetch-inert fetch-slot gc-save hc-cobound hc-joint index-sum inline-force masgn-root nn-inb nn-read no-alloc \
-                 pd-hoist pow-int push-slot root-context root-elide root-frame strbuf-raw
+                 pd-hoist pow-int push-slot root-context root-elide root-frame
 decisions-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	@ok=1; tmp=$$(mktemp -d /tmp/spinel-decisions.XXXXXX); : > "$$tmp/none"; \
 	if $(SPINEL) --decisions="$$tmp/absent" test/fixtures/decisions/sites.rb -c -o "$$tmp/o.c" >"$$tmp/o.out" 2>&1; then \

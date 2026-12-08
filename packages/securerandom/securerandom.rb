@@ -223,7 +223,11 @@ module SecureRandom
       while i < size
         b = bytes.getbyte(i)
         b &= top_mask if i == 0
-        value = value * 256 + b
+        # two steps: as one write, `value = value * 256 + b` in a while is
+        # typed Bignum by the default mode's byte-radix rule, which this
+        # bounded draw does not need
+        value <<= 8
+        value |= b
         i += 1
       end
       return value if value < n

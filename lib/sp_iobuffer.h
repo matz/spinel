@@ -79,8 +79,9 @@ SP_COLD double sp_IOBuffer_get_f(sp_IOBuffer *b, sp_int ty, sp_int off);
    header when it uses IO::Buffer). `ty` is a literal at every call site, so
    the width, byte order and sign fold away and a read is a bounds check and
    a load. An in-range offset on an owned buffer or a valid slice takes that
-   path. Invalid views and offsets take the checked read. The 64-bit
-   integers read boxed through sp_IOBuffer_get_x.
+   path. Invalid views and offsets take the checked read. The unsigned
+   64-bit integers (and on a 32-bit target every integer of 32 bits or more)
+   read boxed through sp_IOBuffer_get_x.
    Width, order and sign follow iob_types in sp_iobuffer.c: the integers
    after U8/S8 come in (u, s, U, S) groups, the floats are (f32, f64, F32,
    F64), and an odd integer code is a signed type. */

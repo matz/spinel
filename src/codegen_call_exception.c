@@ -461,9 +461,10 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       int hm = sm && exc_msg_handle(c, argv[0], &mh);
       buf_puts(b, "sp_box_obj(");
       if (hm) buf_puts(b, "sp_exc_attach_msg(");
-      buf_printf(b, "sp_exc_exception((sp_Exception *)_t%d.v.p, ", t);
-      if (sm) { buf_puts(b, "sp_exc_msg_given(SP_STR_B("); emit_expr(c, argv[0], b); buf_puts(b, "))"); }
-      else buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (&(\"\\xff\")[1]) : sp_exc_msg_given(sp_poly_to_s(_t%d))", ta, ta);
+      if (sm) {
+        buf_printf(b, "sp_exc_exception((sp_Exception *)_t%d.v.p, ", t);
+        buf_puts(b, "sp_exc_msg_given(SP_STR_B("); emit_expr(c, argv[0], b); buf_puts(b, "))");
+      } else buf_printf(b, "sp_exc_exception_poly((sp_Exception *)_t%d.v.p, _t%d", t, ta);
       buf_puts(b, ")");
       if (hm) buf_printf(b, ", %s)", mh.p);
       buf_printf(b, ", _t%d.cls_id); })", t);

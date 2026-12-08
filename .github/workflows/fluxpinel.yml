@@ -1,0 +1,101 @@
+name: Fluxpinel
+
+# The checks of Fluxpinel (the directory fluxpinel) on the spinel of the
+# same commit. Fluxpinel calls the runtime of spinel, reads its builtin
+# table and runs its tests, so a change of spinel can break it. A run on
+# master tells which push did. A run on a pull request checks a change of
+# Fluxpinel before the merge.
+#
+# Nothing waits on it. It is a workflow of its own and not a required
+# check, so a failure does not stop a push or a merge. It runs on master
+# pushes, and on pull requests that change Fluxpinel, so it adds nothing
+# to the queue of the other pull requests.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+    paths:
+      - 'fluxpinel/**'
+      - '.github/workflows/fluxpinel.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# As in ci.yml. On master a running run is left to finish. A push that
+# arrives meanwhile waits as the one pending run of the group, and a newer
+# push replaces it. On a pull request a new push cancels the run of the
+# older one.
+concurrency:
+  group: fluxpinel-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: ubuntu-latest
+    runs-on: ubuntu-latest
+    # On a master push a failure only marks the job and does not fail the
+    # run, as in windows.yml: the author of the push has nothing to do. A
+    # run on a pull request or by hand fails, for its author to see.
+    continue-on-error: ${{ github.event_name == 'push' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      # The tests compare the output of Fluxpinel with CRuby 4.0.
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0"
+
+      # The FFI of Fluxpinel links libffi. apt retries a fetch that stalls.
+      - name: Install libffi
+        timeout-minutes: 10
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y libffi-dev
+
+      - name: Fetch libprism sources
+        run: make deps
+
+      - name: Build spinel
+        run: make -j$(getconf _NPROCESSORS_ONLN) all
+
+      # The gems that the tests read under CRuby (fluxpinel/Gemfile), and
+      # the Ruby libraries that --irb runs (IRB_LIBS).
+      - name: Fetch the gems and the libraries of Fluxpinel
+        working-directory: fluxpinel
+        run: |
+          make gems
+          make libs
+
+      - name: Build Fluxpinel
+        id: build
+        working-directory: fluxpinel
+        run: make -j$(getconf _NPROCESSORS_ONLN)
+
+      # Each check runs when the build passes, so one run shows every
+      # check that a push breaks.
+
+      # The tests of the interpreter against CRuby.
+      - name: make test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: fluxpinel
+        run: make test
+
+      # The tests of spinel that Fluxpinel answers right
+      # (tools/oracle_agree.txt), and the census of the builtin layer.
+      - name: make regress
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: fluxpinel
+        run: make regress
+
+      # The host build: IRB on a program that spinel compiles.
+      - name: make test-host
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: fluxpinel
+        run: make test-host

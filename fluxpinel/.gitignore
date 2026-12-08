@@ -1,0 +1,5 @@
+/build/
+/deps/
+/pregen/
+/config.mk
+/Gemfile.lock

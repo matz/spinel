@@ -1,0 +1,18 @@
+NoMethodError: undefined method 'pow' for an instance of Float
+NoMethodError: undefined method 'pow' for an instance of Float
+NoMethodError: undefined method 'pow' for an instance of Float
+NoMethodError: undefined method 'digits' for an instance of Float
+NoMethodError: undefined method '[]' for an instance of Float
+NoMethodError: undefined method 'gcdlcm' for an instance of Float
+NoMethodError: undefined method 'ceildiv' for an instance of Float
+NoMethodError: undefined method 'upto' for an instance of Float
+NoMethodError: undefined method 'downto' for an instance of Float
+NoMethodError: undefined method 'pow' for an instance of Float
+TypeError: String can't be coerced into Integer
+TypeError: no implicit conversion of String into Integer
+TypeError: no implicit conversion of String into Integer
+TypeError: not an integer
+TypeError: String can't be coerced into Integer
+TypeError: no implicit conversion of String into Integer
+TypeError: nil can't be coerced into Float
+ArgumentError: comparison of Float with String failed

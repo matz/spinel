@@ -1,0 +1,8 @@
+# A project at step 4 of the ladder: a native program.
+[package]
+name = "main"
+version = "0.1.0"
+
+[fluxpinel]
+aot = 'lib/aot.rb' # a literal string
+main = "App.main"

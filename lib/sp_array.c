@@ -106,22 +106,22 @@ sp_IntArray*sp_IntArray_slice_range(sp_IntArray*a,sp_int start,sp_int end_,sp_in
 void sp_IntArray_replace(sp_IntArray*dst,sp_IntArray*src){if(dst==src)return;if(dst->frozen){sp_raise_frozen_array_at(dst,SP_BUILTIN_INT_ARRAY);return;}dst->len=0;dst->start=0;sp_IntArray_drop_nilbits(dst);if(src->len>dst->cap)sp_IntArray_set_cap(dst,src->len);memcpy(dst->data,src->data+src->start,sizeof(sp_int)*src->len);dst->len=src->len;ia_bits_copy(dst,0,src,0,src->len);}
 /* The cold start-past-the-end splice: nil up to `s`, then the source. Kept
    apart so the splice's in-range path below is unchanged. */
-static SP_NOINLINE SP_COLD void sp_IntArray_splice_gap(sp_IntArray*a,sp_int s,const sp_int*src,sp_int srcn){
-  SP_GC_ROOT(a);
-  sp_int*sb=NULL;
-  if(srcn>0){sb=(sp_int*)sp_pl_alloc(sizeof(sp_int)*(size_t)srcn);if(!sb)sp_oom_die();memcpy(sb,src,sizeof(sp_int)*(size_t)srcn);}
-  while(a->len<s)sp_IntArray_push_nil(a);
-  for(sp_int i=0;i<srcn;i++)sp_IntArray_push(a,sb[i]);
-  sp_pl_free(sb);
-}
-static SP_NOINLINE SP_COLD void sp_FloatArray_splice_gap(sp_FloatArray*a,sp_int s,const sp_float*src,sp_int srcn){
-  SP_GC_ROOT(a);
-  sp_float*sb=NULL;
-  if(srcn>0){sb=(sp_float*)sp_pl_alloc(sizeof(sp_float)*(size_t)srcn);if(!sb)sp_oom_die();memcpy(sb,src,sizeof(sp_float)*(size_t)srcn);}
-  while(a->len<s)sp_FloatArray_push_nil(a);
-  for(sp_int i=0;i<srcn;i++)sp_FloatArray_push(a,sb[i]);
-  sp_pl_free(sb);
-}
+#define SP_DEFINE_SPLICE_GAP(T, E, PUSH_NIL, PUSH_ELEM) \
+  static SP_NOINLINE SP_COLD void T##_splice_gap(T *a, sp_int s, const E *src, sp_int srcn) { \
+    SP_GC_ROOT(a); \
+    E *sb = NULL; \
+    if (srcn > 0) { \
+      sb = (E *)sp_pl_alloc(sizeof(E) * (size_t)srcn); \
+      if (!sb) sp_oom_die(); \
+      memcpy(sb, src, sizeof(E) * (size_t)srcn); \
+    } \
+    while (a->len < s) PUSH_NIL(a); \
+    for (sp_int i = 0; i < srcn; i++) PUSH_ELEM(a, sb[i]); \
+    sp_pl_free(sb); \
+  }
+
+SP_DEFINE_SPLICE_GAP(sp_IntArray, sp_int, sp_IntArray_push_nil, sp_IntArray_push)
+SP_DEFINE_SPLICE_GAP(sp_FloatArray, sp_float, sp_FloatArray_push_nil, sp_FloatArray_push)
 /* arr[start,len] = src / arr[range] = src : remove `len` elements at `start`
    and insert the `srcn` elements of `src` in their place, shifting the tail.
    Reuses push so capacity growth + GC byte accounting stay in one place. src
@@ -237,14 +237,10 @@ void sp_FloatArray_splice_o(sp_FloatArray*a,sp_int start,sp_int len,sp_FloatArra
 /* A String array's nil is NULL, as a past-the-end `a[i] = s` pads it. The
    source strings stay reachable through the caller's array: a is not
    truncated here, so the raw snapshot needs no rooted holder. */
-static SP_NOINLINE SP_COLD void sp_StrArray_splice_gap(sp_StrArray*a,sp_int s,const sp_strelem*src,sp_int srcn){
-  SP_GC_ROOT(a);
-  sp_strelem*sb=NULL;
-  if(srcn>0){sb=(sp_strelem*)sp_pl_alloc(sizeof(sp_strelem)*(size_t)srcn);if(!sb)sp_oom_die();memcpy(sb,src,sizeof(sp_strelem)*(size_t)srcn);}
-  while(a->len<s)sp_StrArray_push_e(a,NULL);
-  for(sp_int i=0;i<srcn;i++)sp_StrArray_push_e(a,sb[i]);
-  sp_pl_free(sb);
-}
+#define SP_STRARR_PUSH_NIL(a) sp_StrArray_push_e((a), NULL)
+SP_DEFINE_SPLICE_GAP(sp_StrArray, sp_strelem, SP_STRARR_PUSH_NIL, sp_StrArray_push_e)
+#undef SP_STRARR_PUSH_NIL
+#undef SP_DEFINE_SPLICE_GAP
 void sp_StrArray_splice(sp_StrArray*a,sp_int start,sp_int len,const sp_strelem*src,sp_int srcn){
   if (SP_UNLIKELY(!a)) sp_nil_recv("[]=");
   if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_STR_ARRAY);return;}
@@ -417,61 +413,93 @@ void sp_IntArray_rotate_bang(sp_IntArray*a,sp_int n){SP_GC_ROOT(a);
    when equal elements are the same value too (no NaN, not both 0.0 and
    -0.0: sp_fsort_fits), qsort's order otherwise. */
 #define SP_SORT_SMALL 24
-static void sp_isort_ins(sp_int*v,sp_int n){for(sp_int i=1;i<n;i++){sp_int x=v[i],j=i;while(j>0&&x<v[j-1]){v[j]=v[j-1];j--;}v[j]=x;}}
-static void sp_isort_sift(sp_int*v,sp_int n,sp_int i){sp_int x=v[i];for(;;){sp_int c=2*i+1;if(c>=n)break;if(c+1<n&&v[c]<v[c+1])c++;if(!(x<v[c]))break;v[i]=v[c];i=c;}v[i]=x;}
-static void sp_isort_heap(sp_int*v,sp_int n){for(sp_int i=n/2-1;i>=0;i--)sp_isort_sift(v,n,i);for(sp_int e=n-1;e>0;e--){sp_int t=v[0];v[0]=v[e];v[e]=t;sp_isort_sift(v,e,0);}}
-static sp_int sp_isort_med3(sp_int*v,sp_int a,sp_int b,sp_int c){return v[a]<v[b]?(v[b]<v[c]?b:(v[a]<v[c]?c:a)):(v[a]<v[c]?a:(v[b]<v[c]?c:b));}
-static void sp_isort_rec(sp_int*v,sp_int n,int depth){
-  while(n>SP_SORT_SMALL){
-    if(depth--<=0){sp_isort_heap(v,n);return;}
-    sp_int m=n/2,pi;
-    if(n>128){sp_int e=n/8;pi=sp_isort_med3(v,sp_isort_med3(v,0,e,2*e),sp_isort_med3(v,m-e,m,m+e),sp_isort_med3(v,n-1-2*e,n-1-e,n-1));}
-    else pi=sp_isort_med3(v,0,m,n-1);
-    /* (the pivot first: the Hoare split then leaves both sides non-empty) */
-    {sp_int t=v[0];v[0]=v[pi];v[pi]=t;}
-    sp_int p=v[0],i=-1,j=n;
-    for(;;){do i++;while(v[i]<p);do j--;while(p<v[j]);if(i>=j)break;sp_int t=v[i];v[i]=v[j];v[j]=t;}
-    sp_int ln=j+1;
-    if(ln<n-ln){sp_isort_rec(v,ln,depth);v+=ln;n-=ln;}else{sp_isort_rec(v+ln,n-ln,depth);n=ln;}
+static int sp_sort_depth(sp_int n) { int d = 0; while (n > 1) { n >>= 1; d++; } return 2 * d + 2; }
+#define SP_DEFINE_INTROSORT(PFX, T) \
+  static void PFX##_ins(T *v, sp_int n) { \
+    for (sp_int i = 1; i < n; i++) { \
+      T x = v[i]; sp_int j = i; \
+      while (j > 0 && x < v[j - 1]) { v[j] = v[j - 1]; j--; } \
+      v[j] = x; \
+    } \
+  } \
+  static void PFX##_sift(T *v, sp_int n, sp_int i) { \
+    T x = v[i]; \
+    for (;;) { \
+      sp_int c = 2 * i + 1; \
+      if (c >= n) break; \
+      if (c + 1 < n && v[c] < v[c + 1]) c++; \
+      if (!(x < v[c])) break; \
+      v[i] = v[c]; i = c; \
+    } \
+    v[i] = x; \
+  } \
+  static void PFX##_heap(T *v, sp_int n) { \
+    for (sp_int i = n / 2 - 1; i >= 0; i--) PFX##_sift(v, n, i); \
+    for (sp_int e = n - 1; e > 0; e--) { T t = v[0]; v[0] = v[e]; v[e] = t; PFX##_sift(v, e, 0); } \
+  } \
+  static sp_int PFX##_med3(T *v, sp_int a, sp_int b, sp_int c) { \
+    return v[a] < v[b] ? (v[b] < v[c] ? b : (v[a] < v[c] ? c : a)) \
+                       : (v[a] < v[c] ? a : (v[b] < v[c] ? c : b)); \
+  } \
+  static void PFX##_rec(T *v, sp_int n, int depth) { \
+    while (n > SP_SORT_SMALL) { \
+      if (depth-- <= 0) { PFX##_heap(v, n); return; } \
+      sp_int m = n / 2, pi; \
+      if (n > 128) { \
+        sp_int e = n / 8; \
+        pi = PFX##_med3(v, PFX##_med3(v, 0, e, 2 * e), PFX##_med3(v, m - e, m, m + e), \
+                        PFX##_med3(v, n - 1 - 2 * e, n - 1 - e, n - 1)); \
+      } else { \
+        pi = PFX##_med3(v, 0, m, n - 1); \
+      } \
+      /* (the pivot first: the Hoare split then leaves both sides non-empty) */ \
+      { T t = v[0]; v[0] = v[pi]; v[pi] = t; } \
+      T p = v[0]; sp_int i = -1, j = n; \
+      for (;;) { \
+        do i++; while (v[i] < p); \
+        do j--; while (p < v[j]); \
+        if (i >= j) break; \
+        T t = v[i]; v[i] = v[j]; v[j] = t; \
+      } \
+      sp_int ln = j + 1; \
+      if (ln < n - ln) { PFX##_rec(v, ln, depth); v += ln; n -= ln; } \
+      else { PFX##_rec(v + ln, n - ln, depth); n = ln; } \
+    } \
+    PFX##_ins(v, n); \
+  } \
+  static void PFX##_core(T *v, sp_int n) { \
+    sp_int k = 1; while (k < n && !(v[k] < v[k - 1])) k++; \
+    if (k == n) return; \
+    if (k == 1) { \
+      while (k < n && v[k] < v[k - 1]) k++; \
+      if (k == n) { for (sp_int i = 0, j = n - 1; i < j; i++, j--) { T t = v[i]; v[i] = v[j]; v[j] = t; } return; } \
+    } \
+    PFX##_rec(v, n, sp_sort_depth(n)); \
   }
-  sp_isort_ins(v,n);
-}
-static int sp_sort_depth(sp_int n){int d=0;while(n>1){n>>=1;d++;}return 2*d+2;}
-static void sp_isort(sp_int*v,sp_int n){
-  if(n<2)return;
-  sp_int k=1;while(k<n&&!(v[k]<v[k-1]))k++;
-  if(k==n)return;
-  if(k==1){k=1;while(k<n&&v[k]<v[k-1])k++;if(k==n){for(sp_int i=0,j=n-1;i<j;i++,j--){sp_int t=v[i];v[i]=v[j];v[j]=t;}return;}}
-  sp_isort_rec(v,n,sp_sort_depth(n));
-}
-static void sp_fsort_ins(sp_float*v,sp_int n){for(sp_int i=1;i<n;i++){sp_float x=v[i];sp_int j=i;while(j>0&&x<v[j-1]){v[j]=v[j-1];j--;}v[j]=x;}}
-static void sp_fsort_sift(sp_float*v,sp_int n,sp_int i){sp_float x=v[i];for(;;){sp_int c=2*i+1;if(c>=n)break;if(c+1<n&&v[c]<v[c+1])c++;if(!(x<v[c]))break;v[i]=v[c];i=c;}v[i]=x;}
-static void sp_fsort_heap(sp_float*v,sp_int n){for(sp_int i=n/2-1;i>=0;i--)sp_fsort_sift(v,n,i);for(sp_int e=n-1;e>0;e--){sp_float t=v[0];v[0]=v[e];v[e]=t;sp_fsort_sift(v,e,0);}}
-static sp_int sp_fsort_med3(sp_float*v,sp_int a,sp_int b,sp_int c){return v[a]<v[b]?(v[b]<v[c]?b:(v[a]<v[c]?c:a)):(v[a]<v[c]?a:(v[b]<v[c]?c:b));}
-static void sp_fsort_rec(sp_float*v,sp_int n,int depth){
-  while(n>SP_SORT_SMALL){
-    if(depth--<=0){sp_fsort_heap(v,n);return;}
-    sp_int m=n/2,pi;
-    if(n>128){sp_int e=n/8;pi=sp_fsort_med3(v,sp_fsort_med3(v,0,e,2*e),sp_fsort_med3(v,m-e,m,m+e),sp_fsort_med3(v,n-1-2*e,n-1-e,n-1));}
-    else pi=sp_fsort_med3(v,0,m,n-1);
-    {sp_float t=v[0];v[0]=v[pi];v[pi]=t;}
-    sp_float p=v[0];sp_int i=-1,j=n;
-    for(;;){do i++;while(v[i]<p);do j--;while(p<v[j]);if(i>=j)break;sp_float t=v[i];v[i]=v[j];v[j]=t;}
-    sp_int ln=j+1;
-    if(ln<n-ln){sp_fsort_rec(v,ln,depth);v+=ln;n-=ln;}else{sp_fsort_rec(v+ln,n-ln,depth);n=ln;}
-  }
-  sp_fsort_ins(v,n);
+
+SP_DEFINE_INTROSORT(sp_isort, sp_int)
+SP_DEFINE_INTROSORT(sp_fsort, sp_float)
+#undef SP_DEFINE_INTROSORT
+
+static void sp_isort(sp_int *v, sp_int n) {
+  if (n < 2) return;
+  sp_isort_core(v, n);
 }
 /* no NaN, and not both signs of zero: equal elements are the same value */
-static int sp_fsort_fits(const sp_float*v,sp_int n){int pz=0,nz=0;for(sp_int i=0;i<n;i++){sp_float x=v[i];if(x!=x)return 0;if(x==0){if(signbit(x))nz=1;else pz=1;}}return !(pz&&nz);}
-static int _sp_float_cmp(const void*a,const void*b);
-static void sp_fsort(sp_float*v,sp_int n){
-  if(n<2)return;
-  if(!sp_fsort_fits(v,n)){qsort(v,(size_t)n,sizeof(sp_float),_sp_float_cmp);return;}
-  sp_int k=1;while(k<n&&!(v[k]<v[k-1]))k++;
-  if(k==n)return;
-  if(k==1){k=1;while(k<n&&v[k]<v[k-1])k++;if(k==n){for(sp_int i=0,j=n-1;i<j;i++,j--){sp_float t=v[i];v[i]=v[j];v[j]=t;}return;}}
-  sp_fsort_rec(v,n,sp_sort_depth(n));
+static int sp_fsort_fits(const sp_float *v, sp_int n) {
+  int pz = 0, nz = 0;
+  for (sp_int i = 0; i < n; i++) {
+    sp_float x = v[i];
+    if (x != x) return 0;
+    if (x == 0) { if (signbit(x)) nz = 1; else pz = 1; }
+  }
+  return !(pz && nz);
+}
+static int _sp_float_cmp(const void *a, const void *b);
+static void sp_fsort(sp_float *v, sp_int n) {
+  if (n < 2) return;
+  if (!sp_fsort_fits(v, n)) { qsort(v, (size_t)n, sizeof(sp_float), _sp_float_cmp); return; }
+  sp_fsort_core(v, n);
 }
 /* sort with a nil element: nil against a number is CRuby's ArgumentError
    (sp_IntArray_nil_cmp_ck), and an array of nils alone is already sorted */
@@ -1329,53 +1357,78 @@ SP_NOINLINE void sp_IntArray_push_grow(sp_IntArray *a) {
   sp_IntArray_set_cap(a, sp_array_grown_cap(a->cap));
 }
 
-SP_NOINLINE void sp_IntArray_fresh_to(sp_IntArray *a, sp_int m, sp_int n) {
-  if (m > a->cap) {
-    sp_int c = a->cap * 2;
-    if (c < m) c = m;
-    if (c > n) c = n;
-    sp_IntArray_set_cap(a, c);
-  }
-  a->len = m;
-}
-
 SP_COLD SP_NORETURN void sp_ary_size_too_big(void) {
   sp_raise_cls("ArgumentError", "array size too big");
 }
 
-SP_COLD sp_IntArray *sp_IntArray_new_nil(sp_int n) {
-  sp_IntArray *a = sp_IntArray_new_fill(n, 0);
-  if (n > 0) { SP_NILBITS_NEW_A(a); SP_NILBITS_SET_RANGE_A(a, 0, n); }
-  return a;
+static inline sp_int sp_arr_check_set_idx(sp_int i, sp_int len) {
+  sp_int orig = i;
+  if (i < 0) i += len;
+  if (i < 0) sp_raise_cls("IndexError", sp_sprintf("index %lld too small for array; minimum: %lld",
+                                                   (long long)orig, (long long)-len));
+  return i;
 }
 
-SP_COLD void sp_IntArray_drop_nilbits(sp_IntArray *a) {
-  if (a && a->nilbits) { sp_nilbits_free(a, a->nilbits, a->cap); a->nilbits = NULL; }
-}
+#define SP_IA_OFF(a) ((a)->start)
+#define SP_FA_OFF(a) ((sp_int)0)
 
-SP_NOINLINE SP_COLD void sp_IntArray_clr_nil(sp_IntArray *a, sp_int pi) {
-  sp_nilbit_clr(a->nilbits, pi);
-  if ((uint64_t)pi >= a->nil_lo && !sp_nilbit_get(a->nilbits, a->nil_lo) &&
-      (a->nil_lo = sp_nil_lo_up(a->nilbits, a->nil_lo, a->cap)) == SP_NIL_LO_NONE)
-    sp_IntArray_drop_nilbits(a);
-}
-
-SP_NOINLINE SP_COLD sp_oint sp_IntArray_take_cold(sp_IntArray *a, sp_int pi, sp_int v) {
-  if (sp_nilbit_get(a->nilbits, pi)) { sp_IntArray_clr_nil(a, pi); return sp_oint_nil(); }
-  return sp_oint_of(v);
-}
-
-SP_NOINLINE SP_COLD sp_oint sp_IntArray_oget_slow(sp_IntArray *a, sp_int i) {
-  if (!a) return sp_oint_nil();
-  if (!((unsigned long long)i < (unsigned long long)a->len)) {
-    if (i < 0) i += a->len;
-    if (i < 0 || i >= a->len) return sp_oint_nil();
+/* Shared cold nil-bitmap & checked-read ops for sp_IntArray and sp_FloatArray. */
+#define SP_DEFINE_SCALAR_COLD_OPS(T, E, OPT, ZERO, OFF) \
+  SP_NOINLINE void T##_fresh_to(T *a, sp_int m, sp_int n) { \
+    if (m > a->cap) { \
+      sp_int c = a->cap * 2; \
+      if (c < m) c = m; \
+      if (c > n) c = n; \
+      T##_set_cap(a, c); \
+    } \
+    a->len = m; \
+  } \
+  SP_COLD T *T##_new_nil(sp_int n) { \
+    T *a = T##_new_fill(n, ZERO); \
+    if (n > 0) { SP_NILBITS_NEW_A(a); SP_NILBITS_SET_RANGE_A(a, 0, n); } \
+    return a; \
+  } \
+  SP_COLD void T##_drop_nilbits(T *a) { \
+    if (a && a->nilbits) { sp_nilbits_free(a, a->nilbits, a->cap); a->nilbits = NULL; } \
+  } \
+  SP_NOINLINE SP_COLD void T##_clr_nil(T *a, sp_int pi) { \
+    sp_nilbit_clr(a->nilbits, pi); \
+    if ((uint64_t)pi >= a->nil_lo && !sp_nilbit_get(a->nilbits, a->nil_lo) && \
+        (a->nil_lo = sp_nil_lo_up(a->nilbits, a->nil_lo, a->cap)) == SP_NIL_LO_NONE) \
+      T##_drop_nilbits(a); \
+  } \
+  SP_NOINLINE SP_COLD OPT T##_take_cold(T *a, sp_int pi, E v) { \
+    if (sp_nilbit_get(a->nilbits, pi)) { T##_clr_nil(a, pi); return OPT##_nil(); } \
+    return OPT##_of(v); \
+  } \
+  SP_NOINLINE SP_COLD OPT T##_oget_slow(T *a, sp_int i) { \
+    if (!a) return OPT##_nil(); \
+    if (!((unsigned long long)i < (unsigned long long)a->len)) { \
+      if (i < 0) i += a->len; \
+      if (i < 0 || i >= a->len) return OPT##_nil(); \
+    } \
+    sp_int pi = OFF(a) + i; \
+    E v = a->data[pi]; \
+    if (a->nilbits && sp_nilbit_get(a->nilbits, pi)) return OPT##_nil(); \
+    return OPT##_of(v); \
+  } \
+  SP_NOINLINE SP_COLD E T##_get_ck_slow(T *a, sp_int i, const char *op) { \
+    return OPT##_val(T##_oget_slow(a, i), op); \
+  } \
+  SP_NOINLINE SP_COLD E T##_get_arg_slow(T *a, sp_int i) { \
+    return OPT##_arg(T##_oget_slow(a, i)); \
+  } \
+  SP_NOINLINE SP_COLD E T##_get_opnd_slow(T *a, sp_int i) { \
+    return OPT##_opnd(T##_oget_slow(a, i)); \
+  } \
+  SP_NOINLINE SP_COLD void T##_push_nil(T *a) { \
+    T##_push(a, ZERO); \
+    if (a->frozen) return; \
+    if (!a->nilbits) SP_NILBITS_NEW_A(a); \
+    SP_NILBIT_SET_A(a, OFF(a) + a->len - 1); \
   }
-  sp_int pi = a->start + i;
-  sp_int v = a->data[pi];
-  if (a->nilbits && sp_nilbit_get(a->nilbits, pi)) return sp_oint_nil();
-  return sp_oint_of(v);
-}
+
+SP_DEFINE_SCALAR_COLD_OPS(sp_IntArray, sp_int, sp_oint, 0, SP_IA_OFF)
 
 void sp_IntArray_set_slow(sp_IntArray *a, sp_int i, sp_int v) {
   if (i < 0) return;
@@ -1394,9 +1447,7 @@ void sp_IntArray_set_slow(sp_IntArray *a, sp_int i, sp_int v) {
 SP_NOINLINE SP_COLD void sp_IntArray_set_cold(sp_IntArray *a, sp_int i, sp_int v) {
   if (!a) return;
   if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_INT_ARRAY); return; }
-  sp_int orig = i;
-  if (i < 0) i += a->len;
-  if (i < 0) sp_raise_cls("IndexError", sp_sprintf("index %lld too small for array; minimum: %lld", (long long)orig, (long long)-a->len));
+  i = sp_arr_check_set_idx(i, a->len);
   if (i < a->len) {
     a->data[a->start + i] = v;
     if (SP_UNLIKELY(a->nilbits)) sp_IntArray_clr_nil(a, a->start + i);
@@ -1408,20 +1459,11 @@ SP_NOINLINE SP_COLD void sp_IntArray_set_cold(sp_IntArray *a, sp_int i, sp_int v
 SP_NOINLINE SP_COLD void sp_IntArray_set_nil(sp_IntArray *a, sp_int i) {
   if (SP_UNLIKELY(!a)) sp_nil_recv("[]=");
   if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_INT_ARRAY); return; }
-  sp_int orig = i;
-  if (i < 0) i += a->len;
-  if (i < 0) sp_raise_cls("IndexError", sp_sprintf("index %lld too small for array; minimum: %lld", (long long)orig, (long long)-a->len));
+  i = sp_arr_check_set_idx(i, a->len);
   if (i >= a->len) sp_IntArray_set_slow(a, i, 0);
   else a->data[a->start + i] = 0;
   if (!a->nilbits) SP_NILBITS_NEW_A(a);
   SP_NILBIT_SET_A(a, a->start + i);
-}
-
-SP_NOINLINE SP_COLD void sp_IntArray_push_nil(sp_IntArray *a) {
-  sp_IntArray_push(a, 0);
-  if (a->frozen) return;
-  if (!a->nilbits) SP_NILBITS_NEW_A(a);
-  SP_NILBIT_SET_A(a, a->start + a->len - 1);
 }
 
 void sp_FloatArray_fin(void *p) {
@@ -1456,37 +1498,10 @@ SP_NOINLINE void sp_FloatArray_set_cap(sp_FloatArray *a, sp_int nc) {
   if (SP_UNLIKELY(a->nilbits)) a->nilbits = sp_nilbits_resize(a, a->nilbits, bc, nc);
 }
 
-SP_NOINLINE void sp_FloatArray_fresh_to(sp_FloatArray *a, sp_int m, sp_int n) {
-  if (m > a->cap) {
-    sp_int c = a->cap * 2;
-    if (c < m) c = m;
-    if (c > n) c = n;
-    sp_FloatArray_set_cap(a, c);
-  }
-  a->len = m;
-}
-
-SP_COLD sp_FloatArray *sp_FloatArray_new_nil(sp_int n) {
-  sp_FloatArray *a = sp_FloatArray_new_fill(n, 0.0);
-  if (n > 0) { SP_NILBITS_NEW_A(a); SP_NILBITS_SET_RANGE_A(a, 0, n); }
-  return a;
-}
-
-SP_COLD void sp_FloatArray_drop_nilbits(sp_FloatArray *a) {
-  if (a && a->nilbits) { sp_nilbits_free(a, a->nilbits, a->cap); a->nilbits = NULL; }
-}
-
-SP_NOINLINE SP_COLD void sp_FloatArray_clr_nil(sp_FloatArray *a, sp_int i) {
-  sp_nilbit_clr(a->nilbits, i);
-  if ((uint64_t)i >= a->nil_lo && !sp_nilbit_get(a->nilbits, a->nil_lo) &&
-      (a->nil_lo = sp_nil_lo_up(a->nilbits, a->nil_lo, a->cap)) == SP_NIL_LO_NONE)
-    sp_FloatArray_drop_nilbits(a);
-}
-
-SP_NOINLINE SP_COLD sp_ofloat sp_FloatArray_take_cold(sp_FloatArray *a, sp_int i, sp_float v) {
-  if (sp_nilbit_get(a->nilbits, i)) { sp_FloatArray_clr_nil(a, i); return sp_ofloat_nil(); }
-  return sp_ofloat_of(v);
-}
+SP_DEFINE_SCALAR_COLD_OPS(sp_FloatArray, sp_float, sp_ofloat, 0.0, SP_FA_OFF)
+#undef SP_DEFINE_SCALAR_COLD_OPS
+#undef SP_IA_OFF
+#undef SP_FA_OFF
 
 SP_NOINLINE SP_COLD sp_ofloat sp_FloatArray_shift_cold(sp_FloatArray *a) {
   sp_ofloat r = sp_nilbit_get(a->nilbits, 0) ? sp_ofloat_nil() : sp_ofloat_of(a->data[0]);
@@ -1506,24 +1521,6 @@ SP_NOINLINE SP_COLD sp_ofloat sp_FloatArray_delete_at_cold(sp_FloatArray *a, sp_
   return r;
 }
 
-SP_NOINLINE SP_COLD sp_ofloat sp_FloatArray_oget_slow(sp_FloatArray *a, sp_int i) {
-  if (!a) return sp_ofloat_nil();
-  if (!((unsigned long long)i < (unsigned long long)a->len)) {
-    if (i < 0) i += a->len;
-    if (i < 0 || i >= a->len) return sp_ofloat_nil();
-  }
-  sp_float v = a->data[i];
-  if (a->nilbits && sp_nilbit_get(a->nilbits, i)) return sp_ofloat_nil();
-  return sp_ofloat_of(v);
-}
-
-SP_NOINLINE SP_COLD sp_int sp_IntArray_get_ck_slow(sp_IntArray *a, sp_int i, const char *op) { return sp_oint_val(sp_IntArray_oget_slow(a, i), op); }
-SP_NOINLINE SP_COLD sp_int sp_IntArray_get_arg_slow(sp_IntArray *a, sp_int i) { return sp_oint_arg(sp_IntArray_oget_slow(a, i)); }
-SP_NOINLINE SP_COLD sp_float sp_FloatArray_get_ck_slow(sp_FloatArray *a, sp_int i, const char *op) { return sp_ofloat_val(sp_FloatArray_oget_slow(a, i), op); }
-SP_NOINLINE SP_COLD sp_float sp_FloatArray_get_arg_slow(sp_FloatArray *a, sp_int i) { return sp_ofloat_arg(sp_FloatArray_oget_slow(a, i)); }
-SP_NOINLINE SP_COLD sp_int sp_IntArray_get_opnd_slow(sp_IntArray *a, sp_int i) { return sp_oint_opnd(sp_IntArray_oget_slow(a, i)); }
-SP_NOINLINE SP_COLD sp_float sp_FloatArray_get_opnd_slow(sp_FloatArray *a, sp_int i) { return sp_ofloat_opnd(sp_FloatArray_oget_slow(a, i)); }
-
 SP_NOINLINE SP_COLD void sp_FloatArray_fill_to(sp_FloatArray *a, sp_int i) {
   if (i > a->len) { if (!a->nilbits) SP_NILBITS_NEW_A(a); SP_NILBITS_SET_RANGE_A(a, a->len, i); }
   while (i >= a->len) { a->data[a->len] = 0.0; a->len++; }
@@ -1532,9 +1529,7 @@ SP_NOINLINE SP_COLD void sp_FloatArray_fill_to(sp_FloatArray *a, sp_int i) {
 SP_NOINLINE SP_COLD void sp_FloatArray_set_cold(sp_FloatArray *a, sp_int i, sp_float v) {
   if (!a) return;
   if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_FLT_ARRAY); return; }
-  sp_int orig = i;
-  if (i < 0) i += a->len;
-  if (i < 0) sp_raise_cls("IndexError", sp_sprintf("index %lld too small for array; minimum: %lld", (long long)orig, (long long)-a->len));
+  i = sp_arr_check_set_idx(i, a->len);
   while (i >= a->cap) sp_FloatArray_set_cap(a, a->cap * 2 + 1);
   if (i >= a->len) sp_FloatArray_fill_to(a, i);
   a->data[i] = v;
@@ -1544,21 +1539,12 @@ SP_NOINLINE SP_COLD void sp_FloatArray_set_cold(sp_FloatArray *a, sp_int i, sp_f
 SP_NOINLINE SP_COLD void sp_FloatArray_set_nil(sp_FloatArray *a, sp_int i) {
   if (SP_UNLIKELY(!a)) sp_nil_recv("[]=");
   if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_FLT_ARRAY); return; }
-  sp_int orig = i;
-  if (i < 0) i += a->len;
-  if (i < 0) sp_raise_cls("IndexError", sp_sprintf("index %lld too small for array; minimum: %lld", (long long)orig, (long long)-a->len));
+  i = sp_arr_check_set_idx(i, a->len);
   while (i >= a->cap) sp_FloatArray_set_cap(a, a->cap * 2 + 1);
   if (i >= a->len) sp_FloatArray_fill_to(a, i);
   a->data[i] = 0.0;
   if (!a->nilbits) SP_NILBITS_NEW_A(a);
   SP_NILBIT_SET_A(a, i);
-}
-
-SP_NOINLINE SP_COLD void sp_FloatArray_push_nil(sp_FloatArray *a) {
-  sp_FloatArray_push(a, 0.0);
-  if (a->frozen) return;
-  if (!a->nilbits) SP_NILBITS_NEW_A(a);
-  SP_NILBIT_SET_A(a, a->len - 1);
 }
 
 void sp_PtrArray_fin(void *p) {

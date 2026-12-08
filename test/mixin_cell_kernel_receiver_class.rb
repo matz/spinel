@@ -7,6 +7,11 @@
 # is set, a subclass's own method_missing answers, and the NoMethodError
 # names the receiver's class, as a version entry's does; an include in a
 # reopening of the class, after a call ran, holds only from there on.
+# (Kernel under a condition the run decides comes through a module of the
+# program: an include of Kernel itself there is refused at compile time)
+module KernelMix
+  include ::Kernel
+end
 def show
   ::Kernel.p yield
 rescue ::NoMethodError
@@ -20,7 +25,7 @@ end
 
 # a subclass's own method_missing answers where no cell is set
 class MissPlain < BasicObject
-  include ::Kernel if ::ARGV.size == 3
+  include ::KernelMix if ::ARGV.size == 3
   def t = respond_to_missing?(:x, false)
   def u = respond_to_missing?(:y, true)
 end
@@ -44,7 +49,7 @@ end
 
 # an undef of the name below the subclass ends the lookup there
 class OwnUndef < BasicObject
-  include ::Kernel if ::ARGV.size == 3
+  include ::KernelMix if ::ARGV.size == 3
   def t = respond_to_missing?(:x, false)
 end
 class OwnUndefSub < OwnUndef
@@ -56,7 +61,7 @@ end
 
 # a subclass's method_missing undefined in its own body, or in a class below it
 class UndefMiss < BasicObject
-  include ::Kernel if ::ARGV.size == 3
+  include ::KernelMix if ::ARGV.size == 3
   def t = respond_to_missing?(:x, false)
 end
 class UndefMissOwn < UndefMiss
@@ -81,7 +86,7 @@ module ModUndefMiss
   undef_method :method_missing
 end
 class ModUndef < BasicObject
-  include ::Kernel if ::ARGV.size == 3
+  include ::KernelMix if ::ARGV.size == 3
   def t = respond_to_missing?(:x, false)
 end
 class ModUndefPre < ModUndef
@@ -109,7 +114,7 @@ module NestOuter
   include ::NestInner
 end
 class Aliased < BasicObject
-  include ::Kernel if ::ARGV.size == 3
+  include ::KernelMix if ::ARGV.size == 3
   def t = respond_to_missing?(:x, false)
 end
 class AliasedSub < Aliased
@@ -122,7 +127,7 @@ end
 
 # the call's operands, run once, and its block reach a subclass's method_missing
 class BlockGiven < BasicObject
-  include ::Kernel if ::ARGV.size == 3
+  include ::KernelMix if ::ARGV.size == 3
   def c = respond_to_missing?(:c, false) { |x| x * 5 }
   def f(&blk) = respond_to_missing?(:f, true, &blk)
   def g(log) = respond_to_missing?(log.push(:g).size, false)
@@ -176,10 +181,10 @@ module ViaMix
   def self.mix = include(::Kernel)
 end
 module ViaCond
-  include ::Kernel if ::ARGV.size == 0
+  include ::KernelMix if ::ARGV.size == 0
 end
 class Cond < BasicObject
-  include ::Kernel if ::ARGV.size == 3
+  include ::KernelMix if ::ARGV.size == 3
   def t = respond_to_missing?(:x, false)
   def u = [1].map { respond_to_missing?(:x, false) }
 end
@@ -234,7 +239,7 @@ show { Single.new.t }
 
 # super that reaches no method, where the subclass has Kernel for sure
 class Sup < BasicObject
-  include ::Kernel if ::ARGV.size == 3
+  include ::KernelMix if ::ARGV.size == 3
   def to_s = super
 end
 class SupSub < Sup
@@ -261,7 +266,7 @@ show { Miss.new.t }
 
 # the NoMethodError names the receiver's class
 class Named < BasicObject
-  include ::Kernel if ::ARGV.size == 3
+  include ::KernelMix if ::ARGV.size == 3
   def t = respond_to_missing?(:x, false)
 end
 class NamedSub < Named; end
@@ -285,7 +290,7 @@ show { Late.new.t }
 class Late; include ::Kernel; end
 show { Late.new.t }
 class LateCond < BasicObject
-  include ::Kernel if ::ARGV.size == 3
+  include ::KernelMix if ::ARGV.size == 3
   def t = respond_to_missing?(:x, false)
 end
 class LateCondSub < LateCond; end
@@ -304,7 +309,7 @@ show { OwnUndefLeaf.new.t }
 
 # a subclass's method_missing made in a reopening is not there before it runs
 class LateMiss < BasicObject
-  include ::Kernel if ::ARGV.size == 3
+  include ::KernelMix if ::ARGV.size == 3
   def t = respond_to_missing?(:x, false)
 end
 class LateMissSub < LateMiss; end
@@ -338,12 +343,12 @@ show { psent.t }
 # class do, below the holder and the holder's own, with or without the
 # holder's method_missing
 class SgHold < BasicObject
-  include ::Kernel if ::ARGV.size == 3
+  include ::KernelMix if ::ARGV.size == 3
   def t = respond_to_missing?(:x, false)
 end
 class SgSub < SgHold; end
 class SgMiss < BasicObject
-  include ::Kernel if ::ARGV.size == 3
+  include ::KernelMix if ::ARGV.size == 3
   def method_missing(n, *a) = [:sg_mm, n]
   def t = respond_to_missing?(:x, false)
 end

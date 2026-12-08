@@ -209,11 +209,9 @@ TyKind masgn_el_lift_from(Compiler *c, int mw, int i);
 TyKind masgn_el_back_kind(Compiler *c, int mw, int i);
 /* Emit a program call in the destination view that takes its native String. */
 void emit_native_string_handle(Compiler *c, int id, Buf *b);
-int strbuf_self_reader_slot(Compiler *c, int id);
 int strbuf_poly_ivar_get(Compiler *c, int n);
 #define g_ivg_box_node (g_cg.arm.ivg_box_node)   /* an instance_variable_get emitted as its box (codegen_call_recv.c) */
 int strbuf_poly_ivar_mutated(Compiler *c, int n);
-int strbuf_call_reads_handle(Compiler *c, int recv);
 int strbuf_io_outbuf(Compiler *c, int id);
 int emit_io_read_nonblock_outbuf(Compiler *c, int id, Buf *b);
 const char *io_readpartial_entry(const char *name);
@@ -290,15 +288,10 @@ int operand_may_allocate(Compiler *c, int id);
 int range_boxes_new(TyKind t);
 /* Can operand `v` allocate where it stands? operand_may_allocate, less
    what builds nothing: a pure read (subtree_is_pure_read: a typed Array's
-   element, a plain field), and a shared String slot's read that hands its
-   consumer the live buffer (strbuf_read_raw). */
+   element, a plain field). */
 int operand_allocates_beside(Compiler *c, int v);
-/* Is `v` a read of a shared String slot (a local's, an ivar's, a global's
-   or a constant's) whose value form is a fresh copy of its bytes
-   (sp_strbuf_read), held by nothing until its consumer takes it? A
-   read that hands out the handle or the live buffer copies nothing, and
-   one that ran already is its temp. */
-int strbuf_read_copies(Compiler *c, int v);
+/* Is `v` a String slot's read the renderer can spell (strbuf_slot_has)? */
+int string_slot_read(Compiler *c, int v);
 int sb_shadowed_reader(const Compiler *c, int node);
 int sb_shim_args_first(Compiler *c, int id, Buf *pre, int indent);
 int str_mut_var_recv(Compiler *c, int recv);
@@ -859,6 +852,12 @@ int iow_opnd_held(Compiler *c, int id);
 void *hcv_begin(Compiler *c, int node, int body, int blk, const char *bi, const char *bic,
                 const char *trip, int trip_node, int walk, Buf **bp);
 void hcv_end(Compiler *c, void *v, int indent);
+/* `a.size.times { |i| }` inside another loop's header-cache region: reads
+   a[i] in place and leaves its polls to that loop, as a proved while
+   (codegen_stmt.c). hc_count_loop_end puts the region's proof back. */
+typedef struct { void *r; const char *bi, *ba; char *bic, *bac; int on; } HcCountSave;
+int hc_count_loop_begin(Compiler *c, int recv, int body, const char *bi, const char *bic, HcCountSave *sv);
+void hc_count_loop_end(HcCountSave *sv);
 /* an array's block walk, versioned with a counter it steps (`i = 0` ahead,
    `i += 1` last) as its index where it has one */
 void *hcv_begin_walk(Compiler *c, int node, int body, int blk, const char *trip, int trip_node, Buf **bp);
@@ -1226,8 +1225,8 @@ void unit_pragma_reset(Buf *dst);
 void unit_file_key(const NodeTable *nt, int node, char *out, size_t sz);
 
 /* Static regex-literal table: each distinct (source, flags) pair compiles once
-   to an sp_re_pat_<i> global initialized in sp_tu_init(). */
-typedef struct { char **src; int *flg; int count, cap; } CgRegexTable;
+   to a global initialized in sp_tu_init(), named by re_pat_name. */
+typedef struct { char **src; int *flg; char **name; int count, cap; } CgRegexTable;
 extern CgRegexTable g_re;
 #define g_re_src   (g_re.src)
 #define g_re_flg   (g_re.flg)
@@ -1827,9 +1826,6 @@ const char *poly_sink_unbox_fn(TyKind slot);
 const char *token_unbox_fmt(TyKind target);
 /* A node of such a type may hold NULL: not a literal, not self. */
 int node_may_be_null_nil(Compiler *c, int node);
-/* A value stored where a String handle is wanted may be nil: one the
-   never-nil list (ivs_never_nil) does not prove. */
-int stored_value_may_be_nil(Compiler *c, int v);
 /* `fn(recv)` with recv evaluated once, answering nil_c for a NULL recv. */
 void emit_null_guarded_call(Compiler *c, int recv, TyKind rt, const char *fn, const char *nil_c, Buf *b);
 void emit_unbox_text(Compiler *c, TyKind t, const char *expr, Buf *b);
@@ -1950,6 +1946,7 @@ void emit_case_expr(Compiler *c, int id, Buf *b);
 /* Find or add a RegularExpressionNode literal; returns its table index, or
    -1 if the node isn't a static regex literal. */
 int re_lit_index(Compiler *c, int nid);
+const char *re_pat_name(int i);   /* the C name of regex table entry i */
 int re_lit_node(Compiler *c, int nid);
 /* Codegen's whole-program lookups, built once and rebuilt when the node or
    scope count changes (#4966). cg_scope_nodes: the node ids whose nscope is
@@ -1996,7 +1993,6 @@ void nameset_add(NameSet *s, const char *nm);
    enclosing scope -> `(*_cell_x)`; otherwise the plain `lv_x`. Reads and
    writes share this (a cell deref is a valid lvalue). */
 void emit_local_ref(Compiler *c, int scope_node, const char *name, Buf *b);
-int strbuf_marked_yields_handle(Compiler *c, int v);
 void emit_scope_local_ref(Compiler *c, Scope *s, const char *name, Buf *b);
 void emit_typed_elem_value(Compiler *c, int node, TyKind rt, Buf *b);
 void emit_typed_elem_hold(Compiler *c, int node, TyKind rt, const char *text, Buf *b);
@@ -2082,6 +2078,8 @@ void ucall_emitted(int id);
 void ucall_refused(int id);
 /* how deep emit_inline_call_x is in spliced bodies (codegen_iter.c) */
 int inline_splice_depth(void);
+/* the call whose body emit_inline_call_x splices innermost, or -1 */
+int inline_splice_call(void);
 void inline_splice_depth_reset(int d);
 /* One refusal: where and what. Recorded in order for --emit-types. */
 typedef struct { const char *file; int line; const char *msg; } SpDiag;
@@ -3148,7 +3146,7 @@ int view_mark(void);
    (masgn_el_back_kind). root_arm names the class of the dispatch whose default arm is being written when that
    arm runs a top-level def or Object's method (cplan_self_root_override), else -1: such a method takes no self,
    or self boxed; the arm's arguments are written with it cleared (emit_dispatch_arm_text). */
-typedef struct DsendFrame { int id, depth; const struct DsendFrame *up; } DsendFrame;
+typedef struct DsendFrame { int id, depth, via, *copies; const struct DsendFrame *up; } DsendFrame;
 typedef struct MasgnBack { int mw, n; const int *tv; } MasgnBack;
 struct SwitchRtId;
 typedef struct { int pd_skip, prbd_skip, builtin_arm, send_split, each_inline, each_dispatch, gap_watch; int *gap_hit; const char *arm_cls;
@@ -3180,6 +3178,7 @@ int view_push_root_arm(int cid);
    pushed and popped like a view (view_pop) and put back by view_unwind
    (face_of, analyze.h). */
 int view_push_face(int node, TyKind kind);
+int view_push_retype_face(int node, TyKind kind);
 /* the statement whose prelude buffer `pre` is open (emit_with_prelude), and
    the innermost such statement: 0 when none is open. view_push_stmt answers
    -1 (nothing to pop) when the stack is too deep to take one. */
@@ -3304,6 +3303,7 @@ int emit_op_str_affix_any(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_pattern(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_pattern_all(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_default_proc(Compiler *c, const BopCtx *x, Buf *b);
+void ensure_hash_dproc_set_tramp(TyKind hrt);
 int emit_op_hash_to_proc(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_aref(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_has_key(Compiler *c, const BopCtx *x, Buf *b);
@@ -3706,6 +3706,8 @@ void emit_node_or_tmp(Compiler *c, int node, int tmp, Buf *b);
 /* the key of a hash store, as the kind's set takes it (codegen_stmt.c) */
 void emit_hash_store_key(Compiler *c, int key, TyKind rt, Buf *b);
 int hash_store_hold_boxed_key(Compiler *c, TyKind rt, int key, int value);
+int hash_key_removed_cvar(Compiler *c, int key);
+int hash_store_must_hold(Compiler *c, TyKind rt, int recv, int key, int value);
 int box_copies_struct(Compiler *c, int node);   /* boxing node copies a Rational, Complex or Range into a new cell */
 int hash_key_box_beside_alloc(Compiler *c, TyKind kt, int key, int value);
 TyKind hold_hash_store_key(Compiler *c, int key, TyKind rt, int temp, Buf *b);
@@ -3777,6 +3779,7 @@ int emit_unresolved_coerced_h(Compiler *c, int node, TyKind target, int handle, 
 int emit_unresolved_coerced_text(Compiler *c, int node, TyKind target, const char *txt, Buf *b);
 int emit_unresolved_coerced_text_h(Compiler *c, int node, TyKind target, int handle, const char *txt, Buf *b);
 int call_answers_no_value(Compiler *c, int node);
+int untyped_cond_node(Compiler *c, int node);   /* an if / unless / `||` / `&&` of no type, held boxed */
 void emit_reading_no_value(Compiler *c, int id, void (*emit)(Compiler *, int, Buf *), Buf *b);
 void emit_int_divisor(Compiler *c, int node, Buf *b);
 void emit_float_expr(Compiler *c, int node, Buf *b);
@@ -3841,6 +3844,8 @@ int proc_body_calls_block(Compiler *c, int id);   /* a yield, or a call of the m
 int proc_body_has_return(Compiler *c, int id);
 int scope_creates_returning_proc(Compiler *c, int si);
 int fiber_body_uses_self(Compiler *c, int id);
+/* Does the visibility check a call of a guarded name writes read self as the caller's class (dedit_caller)? */
+int dedit_site_reads_self(Compiler *c, int id);
 void emit_fiber_new(Compiler *c, int id, Buf *b, int as_gen, int size_node);
 void emit_proc_literal(Compiler *c, int create, Buf *b);
 int is_builtin_reopen(const char *name);

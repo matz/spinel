@@ -1,0 +1,13 @@
+true
+true
+30
+true
+"b"
+false
+true
+true
+:baz
+{missing: :baz}
+true
+false
+:z

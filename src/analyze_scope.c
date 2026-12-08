@@ -3,6 +3,7 @@
 #include "builtin_ops.h"
 #include "call_plan.h"
 #include "value_pos.h"
+#include "value_origin.h"
 #include "holder.h"
 #include "method_table_check.h"
 #include "sp_strtab.h"
@@ -1968,7 +1969,7 @@ static int record_write_class(Compiler *c, int id, int hdr) {
     const char *cname = nt_str(c->nt, id, "name");
     return cname && is_c_ident(cname) ? elab_rec_open(c, id, -1, cname, NULL, hdr) : -1;
   }
-  char an[48];
+  char an[128];
   snprintf(an, sizeof an, "StructAnon_%s", comp_node_tag(c, id));
   ClassInfo *cls = comp_class_new(c, an, id);
   cls->is_anon_struct = 1;
@@ -4982,7 +4983,7 @@ void register_structs(Compiler *c) {
           (pk == NK_ConstantWriteNode || pk == NK_LocalVariableWriteNode || class_def_is_class(nt, p)) &&
           (nt_ref(nt, p, "value") == id || class_def_super(nt, p) == id);
       if (is_recv || !is_write_value) {
-        char an[48];
+        char an[128];
         snprintf(an, sizeof an, "StructAnon_%s", comp_node_tag(c, id));
         /* `Ns::S = Struct.new(:a)` or a branch of a constant's write
            (`S = k.new(:x)` with k a Class value that may be Struct, split on
@@ -5109,6 +5110,10 @@ void register_attr_versions(Compiler *c) {
     int def = attr_as_def(nt, a[i].node, base, w);
     if (def < 0) continue;
     if (a[i].sg) nt_node_set_ref(nt, def, "receiver", nt_new_node(nt, "SelfNode"));
+    /* (a builtin's reopening keeps its value's instance variables apart from
+       any class's fields: the def reads and writes them as the reopening's
+       own defs do) */
+    else desugar_builtin_ivars_def(c, c->classes[a[i].cls].name, def);
     comp_grow_node_arrays(c);
     walk_scope(c, def, c->nscope[a[i].node], a[i].cls);
     if (e >= c->nscopes || c->scopes[e].def_node != def) continue;
@@ -7548,22 +7553,9 @@ static TyKind fallback_hash_variant(Compiler *c, int vnode, NodeKind rk, const c
 /* 1 iff `node` is an empty-hash producer: a bare `{}` or `Hash.new` (with no
    size/default args, or a single default/capacity arg), or a local whose every
    same-scope write is one, which yields no key/value type of its own. */
-static int node_is_empty_hash_producer_rec(Compiler *c, int node, int depth) {
+static int node_is_direct_empty_hash(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
-  if (node < 0 || depth > 16) return 0;
   NodeKind nk = nt_kind(nt, node);
-  if (nk == NK_LocalVariableReadNode) {
-    const char *vn = nt_str(nt, node, "name");
-    Scope *sc = vn ? comp_scope_of(c, node) : NULL;
-    if (!sc) return 0;
-    int sid = (int)(sc - c->scopes), saw = 0;
-    for (int w = comp_lvw_first_valued(c, sid, vn); w >= 0; w = comp_lvw_next_valued(c, w, sid, vn)) {
-      if (nt_kind(nt, w) != NK_LocalVariableWriteNode) return 0;
-      if (!node_is_empty_hash_producer_rec(c, nt_ref(nt, w, "value"), depth + 1)) return 0;
-      saw = 1;
-    }
-    return saw;
-  }
   if (nt_is_hash_kind(nk)) {
     int en = 0; nt_arr(nt, node, "elements", &en);
     return en == 0;
@@ -7591,8 +7583,55 @@ static int node_is_empty_hash_producer_rec(Compiler *c, int node, int depth) {
   }
   return 0;
 }
+
+static int scope_has_env_child(const Compiler *c, int sid) {
+  for (int i = 1; i < c->nscopes; i++)
+    if (c->scopes[i].env_host == sid + 1) return 1;
+  return 0;
+}
+
+static VoAction empty_hash_producer_node(VoWalk *w, int node, int depth, void *ud) {
+  Compiler *c = ud;
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, node) == NK_LocalVariableReadNode) {
+    const char *vn = nt_str(nt, node, "name");
+    Scope *sc = vn ? comp_scope_of(c, node) : NULL;
+    LocalVar *lv = sc ? scope_local(sc, vn) : NULL;
+    if (!sc || !lv || lv->is_param || lv->is_block_param || lv->is_cell) return VO_STOP_0;
+    int sid = (int)(sc - c->scopes);
+    if (lv->owner != sid || scope_has_env_child(c, sid)) return VO_STOP_0;
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(sid, vn), depth, &fr);
+    if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;
+    int saw = 0, ok = 1;
+    for (int wi = comp_lvw_first_sc(c, sid, vn); wi >= 0; wi = comp_lvw_next_sc(c, wi)) {
+      const char *wn = nt_str(nt, wi, "name");
+      if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, wi) != sc) continue;
+      if (nt_kind(nt, wi) != NK_LocalVariableWriteNode) { ok = 0; break; }
+      int val = nt_ref(nt, wi, "value");
+      if (val < 0 || !vo_walk_node(w, val, depth + 1)) { ok = 0; break; }
+      saw = 1;
+    }
+    return vo_pred_leave(vo_walk_memo(w), &fr, ok && saw) ? VO_STOP_1 : VO_STOP_0;
+  }
+  return node_is_direct_empty_hash(c, node) ? VO_STOP_1 : VO_STOP_0;
+}
+
 static int node_is_empty_hash_producer(Compiler *c, int node) {
-  return node_is_empty_hash_producer_rec(c, node, 0);
+  if (node < 0 || node >= c->nt->count) return 0;
+  if (nt_kind(c->nt, node) != NK_LocalVariableReadNode)
+    return node_is_direct_empty_hash(c, node);
+  VoConfig cfg = {
+    .flags = 0,
+    .max_depth = 16,
+    .is_pred = 1,
+    .absorb = 0,
+    .capped_val = 0,
+    .cycle_val = 0,
+    .on_node = empty_hash_producer_node,
+    .on_vp_special = NULL
+  };
+  return vo_walk_run(c, &cfg, node, c);
 }
 
 /* The type a write of `vt` from `vnode` brings to a slot now typed `slot`. An
@@ -7699,10 +7738,19 @@ static LoadPoint gvar_first_read(Compiler *c, const char *gname) {
 int gvar_seeded_before_read(Compiler *c, const char *gname) {
   LocalVar *g = comp_gvar(c, gname);
   if (g && g->gvar_seeded) return g->gvar_seeded == 2;
-  LoadPoint p = gvar_first_read(c, gname);
-  int yes = elab_written_before(c, ELAB_GVAR, gname, p) == ELAB_YES;
-  for (int i = 0; !yes && i < c->ngvar_aliases; i++)
-    yes = sp_streq(c->gvar_alias_to[i], gname) && elab_written_before(c, ELAB_GVAR, c->gvar_alias_from[i], p) == ELAB_YES;
+  /* (a name the record has no write of, its own or an alias's, is seeded by none wherever the first read
+     is: the slot of a constant, which gvar_is_oint asks as a global's and no global's memo keeps, walked
+     every call of the program for that point, once per constant written) */
+  int any = elab_written_ever(c, ELAB_GVAR, gname);
+  for (int i = 0; !any && i < c->ngvar_aliases; i++)
+    any = sp_streq(c->gvar_alias_to[i], gname) && elab_written_ever(c, ELAB_GVAR, c->gvar_alias_from[i]);
+  int yes = 0;
+  if (any) {
+    LoadPoint p = gvar_first_read(c, gname);
+    yes = elab_written_before(c, ELAB_GVAR, gname, p) == ELAB_YES;
+    for (int i = 0; !yes && i < c->ngvar_aliases; i++)
+      yes = sp_streq(c->gvar_alias_to[i], gname) && elab_written_before(c, ELAB_GVAR, c->gvar_alias_from[i], p) == ELAB_YES;
+  }
   if (g) g->gvar_seeded = yes ? 2 : 1;
   return yes;
 }
@@ -8228,6 +8276,27 @@ static void check_class_redeclarations(Compiler *c) {
   ANameHash decl_names; memset(&decl_names, 0, sizeof decl_names);
   int *decl_first = NULL, ndecl = 0, capdecl = 0;
   int ncw = 0; const int *cws = nt_nodes_of_kind(nt, NK_ConstantWriteNode, &ncw);
+  /* The constant writes by the name each is keyed by (key_name), each name's in the list's order: a declaration
+     asks the writes of its own name, where a scan of every write per declaration grew as the declarations times
+     the writes. */
+  ANameHash cw_names; memset(&cw_names, 0, sizeof cw_names);
+  int *cw_first = NULL, *cw_last = NULL, ncwn = 0, capcwn = 0, *cw_next = sp_xmalloc(sizeof(int) * (size_t)(ncw + 1));
+  for (int ci = 0; ci < ncw; ci++) {
+    int cw = cws[ci];
+    if (cw >= n) break;
+    cw_next[ci] = -1;
+    const char *wn = nt_kind(nt, cw) == NK_ConstantWriteNode ? key_name(c, cw) : NULL;
+    if (!wn) continue;
+    int wi = anh_find(&cw_names, wn);
+    if (wi >= 0) { cw_next[cw_last[wi]] = ci; cw_last[wi] = ci; continue; }
+    if (ncwn == capcwn) {
+      capcwn = capcwn ? 2 * capcwn : 64;
+      cw_first = sp_xrealloc(cw_first, sizeof(int) * (size_t)capcwn);
+      cw_last = sp_xrealloc(cw_last, sizeof(int) * (size_t)capcwn);
+    }
+    cw_first[ncwn] = cw_last[ncwn] = ci; ncwn++;
+    anh_add(&cw_names, wn);
+  }
   for (int id = 0; id < n; id++) {
     NodeKind k = nt_kind(nt, id);
     if (!nt_is_class_or_mod_kind(k)) continue;
@@ -8266,12 +8335,9 @@ static void check_class_redeclarations(Compiler *c) {
        judge. Both shapes are in the suite, and both tripped the first cut. */
     if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode) continue;
     { int dcid = (c->node_cbody && id < c->node_cap) ? c->node_cbody[id] : -1;
-    for (int ci = 0; ci < ncw; ci++) {
+    int wi0 = anh_find(&cw_names, nm);
+    for (int ci = wi0 >= 0 ? cw_first[wi0] : -1; ci >= 0; ci = cw_next[ci]) {
       int cw = cws[ci];
-      if (cw >= n) break;
-      if (nt_kind(nt, cw) != NK_ConstantWriteNode) continue;
-      const char *wn = key_name(c, cw);
-      if (!wn || !sp_streq(wn, nm)) continue;
       if (((c->node_cbody && cw < c->node_cap) ? c->node_cbody[cw] : -1) != dcid) continue;
       int v = nt_ref(nt, cw, "value");
       if (v < 0 || const_value_is_class_like(c, v)) continue;   /* a class/module, or unknown */
@@ -8312,6 +8378,7 @@ static void check_class_redeclarations(Compiler *c) {
     unsupported_feature(c, id, msg);
   }
   anh_free(&decl_names); free(decl_first);
+  anh_free(&cw_names); free(cw_first); free(cw_last); free(cw_next);
 }
 
 /* Resolve each class's superclass index from its ClassNode. */
@@ -8570,13 +8637,15 @@ static void mark_array_subclasses(Compiler *c) {
      reaches above its root */
   int aro = comp_core_class(c, CORE_ARRAY), hro = comp_core_class(c, CORE_HASH);
   int sro = comp_core_class(c, CORE_STRING), tro = comp_core_class(c, CORE_TIME);
+  int rro = comp_core_class(c, CORE_RANGE);
   for (int i = 0; i < c->nclasses; i++) {
     int r = i;
     for (int g = 0; c->classes[r].parent >= 0 && c->classes[r].parent != r &&
                     c->classes[r].parent != hro && c->classes[r].parent != aro &&
-                    c->classes[r].parent != sro && c->classes[r].parent != tro && g < 256; g++)
+                    c->classes[r].parent != sro && c->classes[r].parent != tro &&
+                    c->classes[r].parent != rro && g < 256; g++)
       r = c->classes[r].parent;
-    if (r == hro || r == aro || r == sro || r == tro) continue;
+    if (r == hro || r == aro || r == sro || r == tro || r == rro) continue;
     if (!class_def_is_class(c->nt, c->classes[r].def_node)) continue;
     const char *par = builtin_value_superclass(c, class_def_super(c->nt, c->classes[r].def_node));
     if (is_embedding_builtin(par)) {
@@ -8586,6 +8655,8 @@ static void mark_array_subclasses(Compiler *c) {
       if (c->classes[i].ary_str) { c->classes[r].ary_kind = TY_STRING; comp_touch_class(c->classes[r].idx); }
       c->classes[i].ary_time = sp_streq(par, "Time");
       if (c->classes[i].ary_time) { c->classes[r].ary_kind = TY_TIME; comp_touch_class(c->classes[r].idx); }
+      c->classes[i].ary_range = sp_streq(par, "Range");
+      if (c->classes[i].ary_range) { c->classes[r].ary_kind = TY_POLY; comp_touch_class(c->classes[r].idx); }
       c->has_arysub = 1;
     }
   }
@@ -13957,9 +14028,11 @@ int poly_ivar_set_class(Compiler *c, int k) {
    PX_BLOCK_PARAM a literal block's required parameter (aux: the call it
    is the block of), PX_SYMBOL a Symbol or String literal by its text,
    PX_BLOCK_WRITE a local write inside a block, PX_SUPER a `super` by its
-   method's name. A node is in one list at most, once, so one `next`
-   serves. */
-enum { PX_BLOCK_PARAM, PX_SYMBOL, PX_BLOCK_WRITE, PX_SUPER, PX_N };
+   method's name, PX_GVAR a global's read, write (`=`, `||=`, `&&=`, an
+   operator write) or multiple-assignment target by the global's resolved
+   name, PX_CVAR a class variable's by its name (pivs_var_elems). A node is
+   in one list at most, once, so one `next` serves. */
+enum { PX_BLOCK_PARAM, PX_SYMBOL, PX_BLOCK_WRITE, PX_SUPER, PX_GVAR, PX_CVAR, PX_N };
 typedef struct PivsFacts {
   struct PivsMemo { int ok; char *set; int *cls, ncls; int *hash, nhash, typed, sweep, builtin; unsigned drops;
            int *key_node, *key_kind, nkey, ckey;
@@ -14138,6 +14211,16 @@ static PivsFacts *pivs_ix_ready(Compiler *c) {
           if (us) pivs_ix_add(f, PX_SUPER, us->name, n, -1);
           break;
         }
+        case NK_GlobalVariableReadNode: case NK_GlobalVariableWriteNode: case NK_GlobalVariableOperatorWriteNode:
+        case NK_GlobalVariableOrWriteNode: case NK_GlobalVariableAndWriteNode: case NK_GlobalVariableTargetNode: {
+          const char *gn = nt_str(nt, n, "name");
+          if (gn && gn[0] == '$') pivs_ix_add(f, PX_GVAR, comp_resolve_gvar(c, gn + 1), n, -1);
+          break;
+        }
+        case NK_ClassVariableReadNode: case NK_ClassVariableWriteNode: case NK_ClassVariableOperatorWriteNode:
+        case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode: case NK_ClassVariableTargetNode:
+          pivs_ix_add(f, PX_CVAR, nt_str(nt, n, "name"), n, -1);
+          break;
         default: break;
       }
     }
@@ -14868,6 +14951,49 @@ static int pivs_var_stores(Compiler *c, NodeKind rk, const char *vn, int key, ch
   }
   return saw;
 }
+/* What the elements of the Array a global or a class variable holds can be
+   (rk its read kind, vn its name, a global's resolved): the elements of its
+   writes, each a plain `=`, and what is pushed onto it, where every read is
+   the receiver of a call that leaves it holding only those
+   (pivs_local_push_ok) and hands no reference on. A class variable is taken
+   by its name, in every class. 0 when another store or read reaches it, or
+   no write is in sight. The variable's nodes are read off the index
+   (PX_GVAR, PX_CVAR), in node order. */
+static int pivs_var_elems(Compiler *c, NodeKind rk, const char *vn, char *set, int depth) {
+  const NodeTable *nt = c->nt;
+  int glob = rk == NK_GlobalVariableReadNode, saw = 0;
+  NodeKind wk = glob ? NK_GlobalVariableWriteNode : NK_ClassVariableWriteNode;
+  int first = pivs_ix_first(c, glob ? PX_GVAR : PX_CVAR, vn);
+  /* (an operator write, `||=`, `&&=` or a multiple-assignment target) */
+  for (int w = first; w >= 0; w = c->pivs->next[w])
+    if (nt_kind(nt, w) != wk && nt_kind(nt, w) != rk) return 0;
+  /* (a store by name the walk does not see) */
+  if (!glob && (an_calls_named_first(c, "class_variable_set") >= 0 || an_calls_named_first(c, "remove_class_variable") >= 0))
+    return 0;
+  for (int w = first; w >= 0; w = c->pivs->next[w]) {
+    if (nt_kind(nt, w) != wk) continue;
+    Scope *ws = comp_scope_of(c, w);
+    if (ws && ws->def_node >= 0 && ws->name && !ws->reachable) continue;
+    if (!pivs_elems(c, nt_ref(nt, w, "value"), set, depth + 1)) return 0;
+    saw = 1;
+  }
+  if (!saw) return 0;
+  for (int r = first; r >= 0; r = c->pivs->next[r]) {
+    if (nt_kind(nt, r) != rk) continue;
+    Scope *rs = comp_scope_of(c, r);
+    if (rs && rs->def_node >= 0 && rs->name && !rs->reachable) continue;
+    int u = comp_recv_parent(c, r);
+    if (u < 0) return 0;
+    /* a call answering its receiver hands the Array on, unless its value
+       is dropped */
+    const char *un = nt_str(nt, u, "name");
+    int self = 0;
+    for (int i = 0; PIVS_SELF[i] && un && !self; i++) self = sp_streq(un, PIVS_SELF[i]);
+    if (self && !comp_value_dropped(c, u)) return 0;
+    if (!pivs_local_push_ok(c, u, set, depth)) return 0;
+  }
+  return 1;
+}
 /* The branches of a conditional, a sequence or a logical operator: each of
    its value positions is visited at one level down (the walk has no depth of
    its own), a nil by absence as the missing value it is. */
@@ -14913,9 +15039,17 @@ static int pivs_branches(Compiler *c, int v, char *set, int depth, int elems) {
     }
     /* a global, its alias resolved, as an ivar */
     case NK_GlobalVariableReadNode: {
+      if (elems && !c->pivs->hash_mode) {
+        const char *gn = nt_str(nt, v, "name");
+        return gn && pivs_var_elems(c, NK_GlobalVariableReadNode, comp_resolve_gvar(c, gn + 1), set, depth);
+      }
       if (!c->pivs->hash_mode || elems) return 0;
       const char *vn = nt_str(nt, v, "name");
       return vn && pivs_var_stores(c, NK_GlobalVariableReadNode, comp_resolve_gvar(c, vn + 1), -1, set, depth);
+    }
+    case NK_ClassVariableReadNode: {
+      const char *cn = nt_str(nt, v, "name");
+      return elems && !c->pivs->hash_mode && cn ? pivs_var_elems(c, NK_ClassVariableReadNode, cn, set, depth) : 0;
     }
     case NK_CallNode: {
       if (!c->pivs->hash_mode) return -1;

@@ -41,7 +41,7 @@ int emit_op_rational_round(Compiler *c, const BopCtx *x, Buf *b) {
        rule chooses it once the keyword hash is peeled off */
     int nd_lit = (argc == 2 &&
                   nt_kind(nt, argv[0]) == NK_IntegerNode);
-    int nd_val = nd_lit ? (int)nt_int(nt, argv[0], "value", 0) : 0;
+    long long nd_val = nd_lit ? nt_int(nt, argv[0], "value", 0) : 0;
     const char *fn = argc == 1  ? "sp_rational_round_half_i"
                    : !nd_lit    ? "sp_rational_round_half_v"
                    : nd_val > 0 ? "sp_rational_round_half_r"
@@ -120,6 +120,23 @@ int emit_op_rational_round(Compiler *c, const BopCtx *x, Buf *b) {
   return 0;
 }
 
+/* Bind and root a Bignum receiver before evaluating a second Bignum operand,
+   preserving Ruby's left-to-right evaluation order and keeping both rooted. */
+static void emit_bigint_binop_call(Compiler *c, Buf *b, const char *r, const char *fn, int arg) {
+  int tr = ++g_tmp, ta = ++g_tmp;
+  buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_Bigint *_t%d = ", tr, r, tr, ta);
+  emit_bigint_operand(c, arg, b);
+  buf_printf(b, "; SP_GC_ROOT(_t%d); %s(_t%d, _t%d); })", ta, fn, tr, ta);
+}
+
+/* Bind and root a Bignum receiver before evaluating an integer operand. */
+static void emit_bigint_intop_call(Compiler *c, Buf *b, const char *r, const char *fn, int arg) {
+  int tr = ++g_tmp, ta = ++g_tmp;
+  buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_int _t%d = ", tr, r, tr, ta);
+  emit_int_expr(c, arg, b);
+  buf_printf(b, "; %s(_t%d, _t%d); })", fn, tr, ta);
+}
+
 /* a Bignum receiver's methods */
 int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
   /* bigint methods */
@@ -144,7 +161,18 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       buf_printf(b, "sp_bigint_abs_v(%s)", r); free(rs.p); return 1;   /* (#2418) */
     }
     if (sp_streq(name, "abs2") && argc == 0) {
-      buf_printf(b, "sp_bigint_mul(%s, %s)", r, r); free(rs.p); return 1;   /* (#2424) */
+      int t = ++g_tmp;
+      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_bigint_mul(_t%d, _t%d); })",
+                 t, r, t, t, t);
+      free(rs.p); return 1;   /* (#2424) */
+    }
+    /* chr, with or without an encoding: no Bignum is a character, CRuby's
+       RangeError (the receiver and the encoding evaluated first) */
+    if (sp_streq(name, "chr") && argc <= 1) {
+      buf_printf(b, "((void)(%s), ", r);
+      if (argc == 1) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), "); }
+      buf_puts(b, "sp_raise_cls(\"RangeError\", \"bignum out of char range\"), (const char *)NULL)");
+      free(rs.p); return 1;
     }
     /* Bignum#downto(hi)/#upto(hi) with no block: materialize the Bignum sequence
        as a poly array (a Bignum range has no lazy Enumerator type) (#2305),
@@ -180,11 +208,11 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     if (sp_streq(name, "integer?") && argc == 0) {
       buf_printf(b, "((void)(%s), TRUE)", r); free(rs.p); return 1;
     }
-    if ((is_succ_alias(name)) && argc == 0) {
-      buf_printf(b, "sp_bigint_add(%s, sp_bigint_new_int(1))", r); free(rs.p); return 1;
-    }
-    if (sp_streq(name, "pred") && argc == 0) {
-      buf_printf(b, "sp_bigint_sub(%s, sp_bigint_new_int(1))", r); free(rs.p); return 1;
+    if ((is_succ_alias(name) || sp_streq(name, "pred")) && argc == 0) {
+      int t = ++g_tmp;
+      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_bigint_%s(_t%d, sp_bigint_new_int(1)); })",
+                 t, r, t, sp_streq(name, "pred") ? "sub" : "add", t);
+      free(rs.p); return 1;
     }
     if (sp_streq(name, "class") && argc == 0) {
       /* NULL is the slot's nil */
@@ -209,23 +237,25 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
                    tco, tcr, tco);
         free(rs.p); return 1;
       }
-      int tca = ++g_tmp;
-      buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);"
-                    " sp_PolyArray_push(_t%d, ", tca, tca, tca);
+      int tcr = ++g_tmp, tco = ++g_tmp, tca = ++g_tmp;
+      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", tcr, r, tcr, tco);
       emit_boxed(c, argv[0], b);
-      buf_printf(b, "); sp_PolyArray_push(_t%d, sp_box_bigint(%s)); _t%d; })", tca, r, tca);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);"
+                    " sp_PolyArray_push(_t%d, _t%d); sp_PolyArray_push(_t%d, sp_box_bigint(_t%d)); _t%d; })",
+                 tco, tca, tca, tca, tco, tca, tcr, tca);
       free(rs.p); return 1;
     }
     /* clamp(lo, hi): compare in bigint; an sp_int bound promotes (#3129) */
     if (sp_streq(name, "clamp") && argc == 2) {
-      int tcl = ++g_tmp, tch = ++g_tmp;
-      /* each bound is held across the other's evaluation and the
-         receiver's, which can allocate (#4049) */
-      buf_printf(b, "({ sp_Bigint *_t%d = ", tcl); emit_bigint_operand(c, argv[0], b);
+      int tcr = ++g_tmp, tcl = ++g_tmp, tch = ++g_tmp;
+      /* receiver and each bound evaluated once in source order and held
+         across subsequent evaluations, which can allocate (#4049) */
+      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_Bigint *_t%d = ", tcr, r, tcr, tcl);
+      emit_bigint_operand(c, argv[0], b);
       buf_printf(b, "; SP_GC_ROOT(_t%d); sp_Bigint *_t%d = ", tcl, tch); emit_bigint_operand(c, argv[1], b);
-      buf_printf(b, "; SP_GC_ROOT(_t%d); sp_bigint_cmp(%s, _t%d) < 0 ? _t%d"
-                    " : sp_bigint_cmp(%s, _t%d) > 0 ? _t%d : (%s); })",
-                 tch, r, tcl, tcl, r, tch, tch, r);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); sp_bigint_cmp(_t%d, _t%d) < 0 ? _t%d"
+                    " : sp_bigint_cmp(_t%d, _t%d) > 0 ? _t%d : _t%d; })",
+                 tch, tcr, tcl, tcl, tcr, tch, tch, tcr);
       free(rs.p); return 1;
     }
     if (sp_streq(name, "bit_length") && argc == 0) {
@@ -237,35 +267,25 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     if (sp_streq(name, "odd?") && argc == 0) {
       buf_printf(b, "(!sp_bigint_even_p(%s))", r); free(rs.p); return 1;
     }
-    if (sp_streq(name, "abs") && argc == 0) {
-      buf_printf(b, "sp_bigint_abs_v(%s)", r); free(rs.p); return 1;
-    }
-    /* round/ceil/floor: no precision -> self; a precision arg rounds to
-       10^(-ndigits) (a positive precision is a no-op on an integer) (#2303) */
+    /* round/ceil/floor/truncate: no precision -> self; a precision arg rounds
+       to 10^(-ndigits) (a positive precision is a no-op on an integer) (#2303) */
     if (is_round_family(name) && argc == 0) {
       buf_printf(b, "(%s)", r); free(rs.p); return 1;
     }
-    /* truncate(n) rounds toward zero: a negative Bignum's ceil, any other's
-       floor. It had no arm and was refused. */
-    if (sp_streq(name, "truncate") && argc == 1) {
-      int tt = ++g_tmp;
-      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_bigint_round_prec(_t%d, ({ sp_int _rnd = ",
-                 tt, r, tt, tt);
+    if (is_round_family(name) && argc == 1) {
+      int tt = ++g_tmp, tn = ++g_tmp;
+      /* a precision past a C int is a RangeError, as on a Fixnum (#6702) */
+      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_int _t%d = ", tt, r, tt, tn);
       emit_int_expr(c, argv[0], b);
-      buf_printf(b, "; sp_int_round_check_ndigits(_rnd); _rnd; }), sp_bigint_sign(_t%d) < 0 ? 2 : 1); })", tt);
+      buf_printf(b, "; sp_int_round_check_ndigits(_t%d); sp_bigint_round_prec(_t%d, _t%d, ", tn, tt, tn);
+      if (sp_streq(name, "truncate")) buf_printf(b, "sp_bigint_sign(_t%d) < 0 ? 2 : 1", tt);
+      else buf_printf(b, "%d", sp_streq(name, "floor") ? 1 : sp_streq(name, "ceil") ? 2 : 0);
+      buf_puts(b, "); })");
       free(rs.p); return 1;
     }
-    if ((sp_streq(name, "round") || sp_streq(name, "ceil") || sp_streq(name, "floor")) && argc == 1) {
-      int mode = sp_streq(name, "floor") ? 1 : sp_streq(name, "ceil") ? 2 : 0;
-      /* a precision past a C int is a RangeError, as on a Fixnum (#6702) */
-      buf_printf(b, "sp_bigint_round_prec(%s, ({ sp_int _rnd = ", r); emit_int_expr(c, argv[0], b);
-      buf_printf(b, "; sp_int_round_check_ndigits(_rnd); _rnd; }), %d)", mode); free(rs.p); return 1;
-    }
     if (sp_streq(name, "to_s") && argc == 1) {
-      /* a string-heap String already: a copy of it allocated while it was
-         held by nothing, and a collection there freed it */
-      buf_printf(b, "sp_bigint_to_s_base(%s, ", r);
-      emit_int_expr(c, argv[0], b); buf_puts(b, ")"); free(rs.p); return 1;
+      emit_bigint_intop_call(c, b, r, "sp_bigint_to_s_base", argv[0]);
+      free(rs.p); return 1;
     }
     /* digits: kept only for the poly "face table" re-entry, not reached by
        any static concrete call site any more -- see the matching comment
@@ -273,16 +293,19 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     if (sp_streq(name, "digits") && argc <= 1) {
       /* least-significant first via repeated divmod -- any radix >= 2
          (the to_s(base) text path stops at 36) */
-      int td = ++g_tmp, tb2 = ++g_tmp, tn2 = ++g_tmp, ti2 = ++g_tmp;
-      buf_printf(b, "({ sp_int _t%d = ", tb2);
+      int td = ++g_tmp, tb2 = ++g_tmp, tn2 = ++g_tmp, ti2 = ++g_tmp, tr2 = ++g_tmp;
+      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_int _t%d = ", tr2, r, tr2, tb2);
       if (argc == 1) emit_int_expr(c, argv[0], b); else buf_puts(b, "10");
-      buf_printf(b, "; if (_t%d < 2) sp_raise_cls(\"ArgumentError\", \"invalid radix\");", tb2);
-      buf_printf(b, " sp_int *_t%d = NULL; sp_int _t%d = sp_bigint_digits_buf(%s, _t%d, &_t%d);", ti2, tn2, r, tb2, ti2);
+      /* the receiver is checked before the radix, as on a Fixnum */
+      buf_printf(b, "; if (sp_bigint_sign(_t%d) < 0) sp_raise_cls(\"Math::DomainError\", \"out of domain\");", tr2);
+      buf_printf(b, " if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative radix\");", tb2);
+      buf_printf(b, " if (_t%d < 2) sp_raise_cls(\"ArgumentError\", sp_sprintf(\"invalid radix %%lld\", (long long)_t%d));", tb2, tb2);
+      buf_printf(b, " sp_int *_t%d = NULL; sp_int _t%d = sp_bigint_digits_buf(_t%d, _t%d, &_t%d);", ti2, tn2, tr2, tb2, ti2);
       buf_printf(b, " if (_t%d < 0) sp_raise_cls(\"Math::DomainError\", \"out of domain\");", tn2);
       buf_printf(b, " sp_IntArray *_t%d = sp_IntArray_new(); SP_GC_ROOT(_t%d);", td, td);
       buf_printf(b, " for (sp_int _i = 0; _i < _t%d; _i++) sp_IntArray_push(_t%d, _t%d[_i]);", tn2, td, ti2);
       buf_printf(b, " free(_t%d); _t%d; })", ti2, td);
-      return 1;
+      free(rs.p); return 1;
     }
     if (sp_streq(name, "to_f") && argc == 0) {
       buf_printf(b, "sp_bigint_to_double(%s)", r); free(rs.p); return 1;
@@ -320,7 +343,7 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       buf_puts(b, ")"); free(rs.p); return 1;
     }
     if (sp_streq(name, "pow") && argc == 1) {
-      buf_printf(b, "sp_bigint_pow(%s, ", r); emit_int_expr(c, argv[0], b); buf_puts(b, ")");
+      emit_bigint_intop_call(c, b, r, "sp_bigint_pow", argv[0]);
       free(rs.p); return 1;
     }
     /* A Float operand: CRuby divides in floats, converting the Bignum to its
@@ -387,11 +410,11 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     }
     /* Bignum modulo/%/remainder/divmod/#[]/modular-pow (#2594) */
     if ((is_modulo_alias(name)) && argc == 1) {
-      buf_printf(b, "sp_bigint_mod(%s, ", r); emit_bigint_operand(c, argv[0], b); buf_puts(b, ")");
+      emit_bigint_binop_call(c, b, r, "sp_bigint_mod", argv[0]);
       free(rs.p); return 1;
     }
     if (sp_streq(name, "remainder") && argc == 1) {
-      buf_printf(b, "sp_bigint_remainder(%s, ", r); emit_bigint_operand(c, argv[0], b); buf_puts(b, ")");
+      emit_bigint_binop_call(c, b, r, "sp_bigint_remainder", argv[0]);
       free(rs.p); return 1;
     }
     if (sp_streq(name, "divmod") && argc == 1) {
@@ -413,16 +436,16 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
          keep everything above lo for an endless range). Mirrors the int-
          receiver Range arm but over bigint ops (#3156). The slice may not fit
          sp_int for a very wide range; that truncates, like the int arm. */
-      int tr = ++g_tmp, ts = ++g_tmp;
+      int trv = ++g_tmp, tr = ++g_tmp, ts = ++g_tmp, tw = ++g_tmp;
       /* an index span: each end through to_int (sp_range_ix), so an end
          written as a Float truncates and keeps its exclusivity */
-      buf_printf(b, "({ sp_Range _t%d = sp_range_ix(", tr); emit_expr(c, argv[0], b); buf_puts(b, ")");
+      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_Range _t%d = sp_range_ix(", trv, r, trv, tr);
+      emit_expr(c, argv[0], b); buf_puts(b, ")");
       /* the open sides are the range's flags: -2**63 and 2**63-1 are bounds.
          A field as wide as a word's range is CRuby's RangeError (an
          inclusive end of 2**63-1 overflows as its end + 1 does); the
-         answer is the field's low word, so one of 64 bits or more takes no
-         mask (one that wide is no Bignum to build). */
-      int tw = ++g_tmp;
+         answer is the field's low word, so one of word-width bits or more
+         takes no mask (one that wide is no Bignum to build). */
       buf_printf(b, "; sp_int _lo%d = _t%d.nobeg"
                     " ? (sp_raise_cls(\"ArgumentError\","
                     " \"The beginless range for Integer#[] results in infinity\"), 0)"
@@ -430,38 +453,41 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
                     " uintptr_t _t%d = (uintptr_t)_t%d.last - (uintptr_t)_lo%d + (_t%d.excl ? 0 : 1);"
                     " if (!_t%d.noend && _t%d.last >= _lo%d && ((!_t%d.excl && _t%d.last == INTPTR_MAX) || _t%d > (uintptr_t)INTPTR_MAX))"
                     " sp_raise_cls(\"RangeError\", \"bignum too big to convert into 'long long'\");"
-                    " sp_Bigint *_t%d = sp_bigint_shr(%s, (int64_t)_lo%d);"
-                    " _t%d.noend || _t%d.last < _lo%d || _t%d >= 64 ? sp_bigint_to_int(_t%d)"
-                    " : sp_bigint_to_int(sp_bigint_and(_t%d,"
-                    " sp_bigint_sub(sp_bigint_shl(sp_bigint_new_int(1), (int64_t)_t%d), sp_bigint_new_int(1)))); })",
+                    " sp_int _t%d = _lo%d <= -(sp_int)(sizeof(sp_int) * 8) ? (sp_int)0 : (sp_int)sp_bigint_to_int(sp_bigint_shr(_t%d, (int64_t)_lo%d));"
+                    " _t%d.noend || _t%d.last < _lo%d || _t%d >= (uintptr_t)(sizeof(sp_int) * 8) ? _t%d"
+                    " : (sp_int)((uintptr_t)_t%d & (((uintptr_t)1 << _t%d) - 1)); })",
                  tr, tr, tr,
                  tw, tr, tr, tr,
                  tr, tr, tr, tr, tr, tw,
-                 ts, r, tr,
+                 ts, tr, trv, tr,
                  tr, tr, tr, tw, ts,
-                 ts,
-                 tw);
+                 ts, tw);
       free(rs.p); return 1;
     }
     if (sp_streq(name, "[]") && argc == 1) {
-      int tn = ++g_tmp;
-      buf_printf(b, "({ sp_int _t%d = ", tn); emit_int_expr(c, argv[0], b);
-      buf_printf(b, "; _t%d < 0 ? (sp_int)0"
-                    " : sp_bigint_to_int(sp_bigint_and(sp_bigint_shr(%s, _t%d), sp_bigint_new_int(1))); })",
-                 tn, r, tn);
+      int trv = ++g_tmp, tn = ++g_tmp;
+      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_int _t%d = ", trv, r, trv, tn);
+      /* a bit index typed Bignum past the word reads past every limb: the
+         sign bit, or 0 below bit 0 (sp_bigint_shift_count saturates it) */
+      if (repr_of(c, argv[0]).kind != RK_BOXED && repr_of(c, argv[0]).as_ty == TY_BIGINT) {
+        buf_puts(b, "sp_bigint_shift_count("); emit_expr(c, argv[0], b); buf_puts(b, ")");
+      }
+      else emit_int_expr(c, argv[0], b);
+      buf_printf(b, "; _t%d < 0 ? (sp_int)0 : (sp_int)(sp_bigint_to_int(sp_bigint_shr(_t%d, _t%d)) & 1); })",
+                 tn, trv, tn);
       free(rs.p); return 1;
     }
     if (sp_streq(name, "[]") && argc == 2) {
       /* Bignum n[start, len]: the len-bit field starting at bit `start`. */
-      int tst = ++g_tmp, tln = ++g_tmp, tsh = ++g_tmp;
-      buf_printf(b, "({ sp_int _t%d = ", tst); emit_to_int_expr(c, argv[0], b);
+      int trv = ++g_tmp, tst = ++g_tmp, tln = ++g_tmp, tsh = ++g_tmp;
+      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_int _t%d = ", trv, r, trv, tst);
+      emit_to_int_expr(c, argv[0], b);
       buf_printf(b, "; sp_int _t%d = ", tln); emit_to_int_expr(c, argv[1], b);
-      buf_printf(b, "; sp_Bigint *_t%d = sp_bigint_shr(%s, (int64_t)_t%d);"
-                    " (_t%d < 0 || _t%d < 0) ? (sp_int)0"
-                    " : sp_bigint_to_int(sp_bigint_and(_t%d,"
-                    " sp_bigint_sub(sp_bigint_shl(sp_bigint_new_int(1), (int64_t)_t%d), sp_bigint_new_int(1)))); })",
-                 tsh, r, tst,
-                 tst, tln,
+      buf_printf(b, "; (_t%d < 0 || _t%d <= 0) ? (sp_int)0 : ({ sp_int _t%d = (sp_int)sp_bigint_to_int(sp_bigint_shr(_t%d, (int64_t)_t%d));"
+                    " (uintptr_t)_t%d >= sizeof(sp_int) * 8 ? _t%d"
+                    " : (sp_int)((uintptr_t)_t%d & (((uintptr_t)1 << _t%d) - 1)); }); })",
+                 tst, tln, tsh, trv, tst,
+                 tln, tsh,
                  tsh, tln);
       free(rs.p); return 1;
     }
@@ -472,13 +498,21 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     if (sp_streq(name, "pow") && argc == 2 &&
         (repr_of(c, argv[0]).as_ty != TY_INT || repr_of(c, argv[0]).big || repr_of(c, argv[0]).kind == RK_BOXED ||
          (node_is_oint(c, argv[0]) && nullable_int_value(c, argv[0])))) {
-      buf_printf(b, "sp_bigint_powmod_arg(%s, ", r); emit_boxed(c, argv[0], b); buf_puts(b, ", ");
-      emit_bigint_operand(c, argv[1], b); buf_puts(b, ")");
+      int tr = ++g_tmp, te = ++g_tmp, tm = ++g_tmp;
+      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", tr, r, tr, te);
+      emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Bigint *_t%d = ", te, tm);
+      emit_bigint_operand(c, argv[1], b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); sp_bigint_powmod_arg(_t%d, _t%d, _t%d); })", tm, tr, te, tm);
       free(rs.p); return 1;
     }
     if (sp_streq(name, "pow") && argc == 2) {
-      buf_printf(b, "sp_bigint_powmod(%s, ", r); emit_int_expr(c, argv[0], b); buf_puts(b, ", ");
-      emit_bigint_operand(c, argv[1], b); buf_puts(b, ")");
+      int tr = ++g_tmp, te = ++g_tmp, tm = ++g_tmp;
+      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_int _t%d = ", tr, r, tr, te);
+      emit_int_expr(c, argv[0], b);
+      buf_printf(b, "; sp_Bigint *_t%d = ", tm);
+      emit_bigint_operand(c, argv[1], b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); sp_bigint_powmod(_t%d, _t%d, _t%d); })", tm, tr, te, tm);
       free(rs.p); return 1;
     }
     /* Bignum#div(Rational): the floor of the exact quotient. The Bignum
@@ -503,29 +537,34 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       free(rs.p); return 1;
     }
     if ((sp_streq(name, "div") || sp_streq(name, "gcd") || sp_streq(name, "lcm")) && argc == 1) {
-      const char *fn = sp_streq(name, "div") ? "div" : name;
-      buf_printf(b, "sp_bigint_%s(%s, ", fn, r);
-      emit_bigint_operand(c, argv[0], b); buf_puts(b, ")");
+      const char *fn = sp_streq(name, "div") ? "sp_bigint_div"
+                     : sp_streq(name, "gcd") ? "sp_bigint_gcd" : "sp_bigint_lcm";
+      emit_bigint_binop_call(c, b, r, fn, argv[0]);
       free(rs.p); return 1;
     }
     if (sp_streq(name, "ceildiv") && argc == 1) {
       /* ceil division = -((-a) div b); div is floor division */
-      buf_printf(b, "sp_bigint_sub(sp_bigint_new_int(0), sp_bigint_div(sp_bigint_sub(sp_bigint_new_int(0), %s), ", r);
-      emit_bigint_operand(c, argv[0], b); buf_puts(b, "))");
+      int tr = ++g_tmp, ta = ++g_tmp, tz = ++g_tmp, tn = ++g_tmp, tq = ++g_tmp;
+      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_Bigint *_t%d = ", tr, r, tr, ta);
+      emit_bigint_operand(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); sp_Bigint *_t%d = sp_bigint_new_int(0); SP_GC_ROOT(_t%d);"
+                    " sp_Bigint *_t%d = sp_bigint_sub(_t%d, _t%d); SP_GC_ROOT(_t%d);"
+                    " sp_Bigint *_t%d = sp_bigint_div(_t%d, _t%d); SP_GC_ROOT(_t%d);"
+                    " sp_bigint_sub(_t%d, _t%d); })",
+                 ta, tz, tz, tn, tz, tr, tn, tq, tn, ta, tq, tz, tq);
       free(rs.p); return 1;
     }
     if (is_bits_query(name) && argc == 1) {
-      int t = ++g_tmp;
-      buf_printf(b, "({ sp_Bigint *_t%d = ", t); emit_bigint_operand(c, argv[0], b);
-      /* the receiver expression below is unsequenced with this operand and can
-         allocate; no reproducer, the rule (#4049) is the reason */
+      int tr = ++g_tmp, t = ++g_tmp;
+      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_Bigint *_t%d = ", tr, r, tr, t);
+      emit_bigint_operand(c, argv[0], b);
       buf_printf(b, "; SP_GC_ROOT(_t%d); ", t);
       if (sp_streq(name, "allbits?"))
-        buf_printf(b, "(sp_bigint_cmp(sp_bigint_and(%s, _t%d), _t%d) == 0); })", r, t, t);
+        buf_printf(b, "(sp_bigint_cmp(sp_bigint_and(_t%d, _t%d), _t%d) == 0); })", tr, t, t);
       else if (sp_streq(name, "anybits?"))
-        buf_printf(b, "(sp_bigint_sign(sp_bigint_and(%s, _t%d)) != 0); })", r, t);
+        buf_printf(b, "(sp_bigint_sign(sp_bigint_and(_t%d, _t%d)) != 0); })", tr, t);
       else
-        buf_printf(b, "(sp_bigint_sign(sp_bigint_and(%s, _t%d)) == 0); })", r, t);
+        buf_printf(b, "(sp_bigint_sign(sp_bigint_and(_t%d, _t%d)) == 0); })", tr, t);
       free(rs.p); return 1;
     }
     if (sp_streq(name, "gcdlcm") && argc == 1) {
@@ -620,9 +659,11 @@ int emit_call_iter_expr_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
      receiver range (Ruby returns self) (#2415) */
   if (recv >= 0 && nt_ref(nt, id, "block") >= 0 && is_step_call(name) &&
       (repr_of(c, recv).range == TY_INT || repr_of(c, recv).range == TY_FLOAT)) {
+    int slot = g_n_argov, bound = iter_recv_bind_once(c, recv);
     buf_puts(b, "({ ");
     emit_iteration_stmt(c, id, b, 0);
     emit_expr(c, recv, b); buf_puts(b, "; })");
+    if (bound) view_unbind(slot);
     return 1;
   }
   /* n.times/upto/downto/step { ... } in expression position: run the loop
@@ -638,11 +679,11 @@ int emit_call_iter_expr_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
          repr_of(c, recv).big || an_rat_value(c, recv))))) {
     /* the receiver is read twice, by the loop and as the answer: one that
        acts (`next_n.times { }`) is bound once */
-    int bound = iter_recv_bind_once(c, recv);
+    int slot = g_n_argov, bound = iter_recv_bind_once(c, recv);
     buf_puts(b, "({ ");
     emit_iteration_stmt(c, id, b, 0);
     emit_expr(c, recv, b); buf_puts(b, "; })");
-    if (bound) view_unbind(g_n_argov - 1);
+    if (bound) view_unbind(slot);
     return 1;
   }
   /* ...and where the blockless form is not kept as its Range for the call

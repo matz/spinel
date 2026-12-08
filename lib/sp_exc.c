@@ -4,6 +4,8 @@
 #include <stdarg.h>
 #include "sp_exc_ctx.h"
 #include <errno.h>
+#include <limits.h>
+#include <stdint.h>
 #include <string.h>
 #include <stddef.h>
 #include "sp_compat.h"
@@ -702,7 +704,10 @@ void *sp_exc_apply_staged(const char *cls, const char *msg, void *obj) {sp_Strin
   if (sp_pending_exc_flags & 1) { e->xrecv = sp_pending_exc_recv; e->has_recv = 1; }
   if (sp_pending_exc_flags & 2) { e->xkey = sp_pending_exc_key; e->has_key = 1; }
   if (sp_pending_exc_flags & 4) e->result = sp_pending_exc_val;
-  if (sp_pending_exc_flags & 8) {   /* NameError#name, staged as its text */
+  /* NameError#name, staged as its text. A program that never reads a Symbol
+     has no interner installed (sp_json_sym_intern_fn stays NULL): nothing in it
+     can ask for #name, so the name is left unset there. */
+  if ((sp_pending_exc_flags & 8) && sp_json_sym_intern_fn) {
     SP_GC_ROOT(e);
     e->xname = sp_box_sym(sp_json_sym_intern_fn(sp_pending_exc_name));   /* the program's interner */
   }
@@ -1342,25 +1347,22 @@ SP_NORETURN SP_COLD void sp_stack_too_deep(void) {
 /* The per-fiber handler context (lib/sp_exc_ctx.h): the operations that touch
    only the context itself. */
 void *sp_exc_ctx_new(void) {
-#ifdef SP_CEXT
-  sp_exc_ctx_t *ctx = calloc(1, sizeof(sp_exc_ctx_t));
+  sp_exc_ctx_t *ctx = (sp_exc_ctx_t *)calloc(1, sizeof(sp_exc_ctx_t));
+  if (!ctx) sp_oom_die();
   return ctx;
-#else
-  return calloc(1, sizeof(sp_exc_ctx_t));
-#endif
 }
 void sp_exc_ctx_free(void *p) {
   sp_exc_ctx_t *x = (sp_exc_ctx_t *)p;
   if (!x) return;
 #ifdef SP_CEXT
   sp_cext_arena_context_dispose(&x->cext_arena);
-  free(x->cext_marks);
 #endif
-  free(x->es); free(x->em); free(x->ec); free(x->eo);
-  free(x->cs); free(x->ct); free(x->ctk); free(x->cv); free(x->cet);
-  free(x->bs); free(x->bv); free(x->bser); free(x->bet); free(x->shand);
-  free(x->rrf); free(x->rrem); free(x->rrcm); free(x->rrbm);
-  free(x->erm); free(x->ersm); free(x->crm); free(x);
+  free(x->ef);
+  free(x->cf);
+  free(x->bf);
+  free(x->shand);
+  free(x->rrf);
+  free(x);
 }
 /* A park's snapshot, once loaded: its arena is the thread's live one again,
    so only the context goes. */
@@ -1377,11 +1379,11 @@ void sp_exc_ctx_mark(void *p) {            /* GC: mark a suspended fiber's carri
   /* a running fiber's context is a stale copy (see `live`): its live
      handler state is the worker's, published when the worker parked */
   if (!x || x->live) return;
-  for (int i = 0; i < x->en; i++) if (x->eo[i]) sp_gc_mark(x->eo[i]);
+  for (int i = 0; i < x->en; i++) if (x->ef[i].obj) sp_gc_mark(x->ef[i].obj);
   /* a suspended fiber's proc-return chain (nodes on its preserved C stack) may
      carry an in-flight return value; mark each so it survives a GC during yield. */
   for (sp_proc_home *h = x->prhead; h; h = h->prev) sp_mark_rbval(h->val);
-  for (int i = 0; i < x->bn; i++) sp_mark_rbval(x->bv[i]);   /* carried break scopes */
+  for (int i = 0; i < x->bn; i++) sp_mark_rbval(x->bf[i].val);   /* carried break scopes */
   for (int i = 0; i < x->rn; i++) if (x->shand[i]) sp_gc_mark(x->shand[i]);  /* handled excs */
   if (x->icause) sp_gc_mark(x->icause);   /* the one a suspended ensure body runs for */
 }
@@ -1452,6 +1454,23 @@ SP_TLS int *sp_brk_recur_mark;
 SP_TLS volatile int sp_brk_top = 0;
 SP_TLS sp_proc_home *sp_proc_ret_head = NULL;
 
+/* Grow a per-fiber snapshot buffer to hold at least `need` elements.
+   The first allocation sizes to `need` (a fiber typically holds a single
+   trampoline frame); further growths double so deep nesting stays O(n). */
+static void *sp_exc_grow(void *buf, int *cap, int need, size_t elem) {
+  if (need <= *cap) return buf;
+  int nc = *cap ? *cap : need;
+  while (nc < need) {
+    if (nc > INT_MAX / 2) { nc = need; break; }
+    nc *= 2;
+  }
+  if ((size_t)nc > SIZE_MAX / elem) sp_oom_die();
+  void *p = realloc(buf, (size_t)nc * elem);
+  if (!p) sp_oom_die();
+  *cap = nc;
+  return p;
+}
+
 /* The per-fiber handler context's save and load (spinel_rt.h describes the
    context): the live prefix of every handler array into the outgoing fiber's
    context and out of the incoming one's. */
@@ -1459,61 +1478,48 @@ void sp_exc_ctx_save(void *p) {            /* current globals -> ctx */
   sp_exc_ctx_t *x = (sp_exc_ctx_t *)p;
   x->live = 0;
   int n = sp_exc_top;
-  if (n > x->ecap) { x->ecap = n;
-    x->es = (jmp_buf *)realloc(x->es, sizeof(jmp_buf) * n);
-    x->em = (const char **)realloc(x->em, sizeof(char *) * n);
-    x->ec = (const char **)realloc(x->ec, sizeof(char *) * n);
-    x->eo = (void **)realloc(x->eo, sizeof(void *) * n);
-    x->rrem = (int *)realloc(x->rrem, sizeof(int) * n);
-    x->erm = (int *)realloc(x->erm, sizeof(int) * n);
-    x->ersm = (int *)realloc(x->ersm, sizeof(int) * n); }
+  x->ef = (sp_exc_saved_frame *)sp_exc_grow(x->ef, &x->ecap, n, sizeof(*x->ef));
 #ifdef SP_CEXT
-  x->cext_marks = (sp_cext_arena_mark *)realloc(x->cext_marks, sizeof(sp_cext_arena_mark) * n);
-  if (n && !x->cext_marks) sp_oom_die();
-  for (int i = 0; i < n; ++i) x->cext_marks[i] = sp_exc_cextmark[i];
   sp_cext_arena_context_save(&x->cext_arena);
 #endif
-  for (int i = 0; i < n; i++) { memcpy(x->es[i], sp_exc_stack[i], sizeof(jmp_buf));
-    x->em[i] = sp_exc_msg[i]; x->ec[i] = sp_exc_cls[i]; x->eo[i] = sp_exc_obj[i];
-    x->erm[i] = sp_exc_rootmark[i]; x->ersm[i] = sp_rescue_mark[i];
+  for (int i = 0; i < n; i++) {
+    sp_exc_saved_frame *f = &x->ef[i];
+    memcpy(&f->jb, &sp_exc_stack[i], sizeof(jmp_buf));
+    f->msg = sp_exc_msg[i]; f->cls = sp_exc_cls[i]; f->obj = sp_exc_obj[i];
+    f->root_mark = sp_exc_rootmark[i]; f->rescue_mark = sp_rescue_mark[i];
     /* the arm's walk-path depth travels with the arm: two green threads whose
        handlers sit at the same index would otherwise share one slot, and a
        raise in one would restore the other's depth -- a HIGHER one resurrects
        frames that belong to the other context (see sp_poly_recur_mark) */
-    x->rrem[i] = sp_poly_recur_mark[i]; }
+    f->recur_mark = sp_poly_recur_mark[i];
+#ifdef SP_CEXT
+    f->cext_mark = sp_exc_cextmark[i];
+#endif
+  }
   x->en = n;
   int m = sp_catch_top;
-  if (m > x->ccap) { x->ccap = m;
-    x->cs = (jmp_buf *)realloc(x->cs, sizeof(jmp_buf) * m);
-    x->ct = (const char **)realloc(x->ct, sizeof(char *) * m);
-    x->ctk = (unsigned char *)realloc(x->ctk, sizeof(unsigned char) * m);
-    x->cv = (sp_RbVal *)realloc(x->cv, sizeof(sp_RbVal) * m);
-    x->cet = (int *)realloc(x->cet, sizeof(int) * m);
-    x->rrcm = (int *)realloc(x->rrcm, sizeof(int) * m);
-    x->crm = (int *)realloc(x->crm, sizeof(int) * m); }
-  for (int i = 0; i < m; i++) { memcpy(x->cs[i], sp_catch_stack[i], sizeof(jmp_buf));
-    x->ct[i] = sp_catch_tag[i]; x->ctk[i] = sp_catch_tag_kind[i];
-    x->cv[i] = sp_catch_val[i]; x->cet[i] = sp_catch_exc_top[i];
-    x->rrcm[i] = sp_catch_recur_mark[i]; x->crm[i] = sp_catch_rootmark[i]; }
+  x->cf = (sp_catch_saved_frame *)sp_exc_grow(x->cf, &x->ccap, m, sizeof(*x->cf));
+  for (int i = 0; i < m; i++) {
+    sp_catch_saved_frame *f = &x->cf[i];
+    memcpy(&f->jb, &sp_catch_stack[i], sizeof(jmp_buf));
+    f->tag = sp_catch_tag[i]; f->tag_kind = sp_catch_tag_kind[i];
+    f->val = sp_catch_val[i]; f->exc_top = sp_catch_exc_top[i];
+    f->recur_mark = sp_catch_recur_mark[i]; f->root_mark = sp_catch_rootmark[i];
+  }
   x->cn = m;
   int bn = sp_brk_top;
-  if (bn > x->bcap) { x->bcap = bn;
-    x->bs = (jmp_buf *)realloc(x->bs, sizeof(jmp_buf) * bn);
-    x->bv = (sp_RbVal *)realloc(x->bv, sizeof(sp_RbVal) * bn);
-    x->bser = (sp_int *)realloc(x->bser, sizeof(sp_int) * bn);
-    x->bet = (int *)realloc(x->bet, sizeof(int) * bn);
-    x->rrbm = (int *)realloc(x->rrbm, sizeof(int) * bn);
-    if (!x->bs || !x->bv || !x->bser || !x->bet || !x->rrbm) sp_oom_die(); }
-  for (int i = 0; i < bn; i++) { memcpy(x->bs[i], sp_brk_stack[i], sizeof(jmp_buf));
-    x->bv[i] = sp_brk_val[i]; x->bser[i] = sp_brk_serial[i]; x->bet[i] = sp_brk_exc_top[i];
-    x->rrbm[i] = sp_brk_recur_mark[i]; }
+  x->bf = (sp_brk_saved_frame *)sp_exc_grow(x->bf, &x->bcap, bn, sizeof(*x->bf));
+  for (int i = 0; i < bn; i++) {
+    sp_brk_saved_frame *f = &x->bf[i];
+    memcpy(&f->jb, &sp_brk_stack[i], sizeof(jmp_buf));
+    f->val = sp_brk_val[i]; f->serial = sp_brk_serial[i];
+    f->exc_top = sp_brk_exc_top[i]; f->recur_mark = sp_brk_recur_mark[i];
+  }
   x->bn = bn;
   x->prhead = sp_proc_ret_head;
   x->uk = sp_unwind_kind; x->ut = sp_unwind_target; x->ue = sp_unwind_exc_top; x->uh = sp_unwind_home;
   int rn = sp_rescue_sp;
-  if (rn > x->rcap) { x->rcap = rn;
-    x->shand = (void **)realloc(x->shand, sizeof(void *) * rn);
-    if (!x->shand) sp_oom_die(); }
+  x->shand = (void **)sp_exc_grow(x->shand, &x->rcap, rn, sizeof(*x->shand));
   for (int i = 0; i < rn; i++) x->shand[i] = sp_exc_handling[i];
   x->rn = rn; x->hooked = sp_at_exit_inherited; x->pcause = sp_pending_cause; x->icause = sp_inflight_cause;
   x->mmw = sp_exc_mm_why;
@@ -1523,9 +1529,7 @@ void sp_exc_ctx_save(void *p) {            /* current globals -> ctx */
      from an empty path rather than reading this one's frames. Almost always
      nothing to copy -- a yield lands between walks, not inside one. */
   int rrn = sp_poly_recur_top;
-  if (rrn > x->rrcap) { x->rrcap = rrn;
-    x->rrf = (sp_poly_recur_frame *)realloc(x->rrf, sizeof(sp_poly_recur_frame) * rrn);
-    if (!x->rrf) sp_oom_die(); }
+  x->rrf = (sp_poly_recur_frame *)sp_exc_grow(x->rrf, &x->rrcap, rrn, sizeof(*x->rrf));
   for (int i = 0; i < rrn; i++) x->rrf[i] = sp_poly_recur_stack[i];
   x->rrn = rrn;
 }
@@ -1533,25 +1537,36 @@ void sp_exc_ctx_load(void *p) {            /* ctx -> current globals */
   sp_exc_ctx_t *x = (sp_exc_ctx_t *)p;
   x->live = 1;
 #ifdef SP_CEXT
-  for (int i = 0; i < x->en; ++i) sp_exc_cextmark[i] = x->cext_marks[i];
   sp_cext_arena_context_load(&x->cext_arena);
 #endif
-  for (int i = 0; i < x->en; i++) { memcpy(sp_exc_stack[i], x->es[i], sizeof(jmp_buf));
-    sp_exc_msg[i] = x->em[i]; sp_exc_cls[i] = x->ec[i]; sp_exc_obj[i] = x->eo[i];
-    sp_poly_recur_mark[i] = x->rrem[i];
-    sp_exc_rootmark[i] = x->erm[i]; sp_rescue_mark[i] = x->ersm[i]; }
+  for (int i = 0; i < x->en; i++) {
+    const sp_exc_saved_frame *f = &x->ef[i];
+    memcpy(&sp_exc_stack[i], &f->jb, sizeof(jmp_buf));
+    sp_exc_msg[i] = f->msg; sp_exc_cls[i] = f->cls; sp_exc_obj[i] = f->obj;
+    sp_poly_recur_mark[i] = f->recur_mark;
+    sp_exc_rootmark[i] = f->root_mark; sp_rescue_mark[i] = f->rescue_mark;
+#ifdef SP_CEXT
+    sp_exc_cextmark[i] = f->cext_mark;
+#endif
+  }
   sp_exc_top = x->en;
   /* the marker covers one slot past top (handler consumption window); zero
      it so a stale entry from another fiber's context is never chased */
   if (x->en < SP_EXC_STACK_MAX) { sp_exc_msg[x->en] = 0; sp_exc_obj[x->en] = 0; }
-  for (int i = 0; i < x->cn; i++) { memcpy(sp_catch_stack[i], x->cs[i], sizeof(jmp_buf));
-    sp_catch_tag[i] = x->ct[i]; sp_catch_tag_kind[i] = x->ctk[i];
-    sp_catch_val[i] = x->cv[i]; sp_catch_exc_top[i] = x->cet[i];
-    sp_catch_recur_mark[i] = x->rrcm[i]; sp_catch_rootmark[i] = x->crm[i]; }
+  for (int i = 0; i < x->cn; i++) {
+    const sp_catch_saved_frame *f = &x->cf[i];
+    memcpy(&sp_catch_stack[i], &f->jb, sizeof(jmp_buf));
+    sp_catch_tag[i] = f->tag; sp_catch_tag_kind[i] = f->tag_kind;
+    sp_catch_val[i] = f->val; sp_catch_exc_top[i] = f->exc_top;
+    sp_catch_recur_mark[i] = f->recur_mark; sp_catch_rootmark[i] = f->root_mark;
+  }
   sp_catch_top = x->cn;
-  for (int i = 0; i < x->bn; i++) { memcpy(sp_brk_stack[i], x->bs[i], sizeof(jmp_buf));
-    sp_brk_val[i] = x->bv[i]; sp_brk_serial[i] = x->bser[i]; sp_brk_exc_top[i] = x->bet[i];
-    sp_brk_recur_mark[i] = x->rrbm[i]; }
+  for (int i = 0; i < x->bn; i++) {
+    const sp_brk_saved_frame *f = &x->bf[i];
+    memcpy(&sp_brk_stack[i], &f->jb, sizeof(jmp_buf));
+    sp_brk_val[i] = f->val; sp_brk_serial[i] = f->serial;
+    sp_brk_exc_top[i] = f->exc_top; sp_brk_recur_mark[i] = f->recur_mark;
+  }
   sp_brk_top = x->bn;
   sp_proc_ret_head = x->prhead;
   sp_unwind_kind = x->uk; sp_unwind_target = x->ut; sp_unwind_exc_top = x->ue; sp_unwind_home = x->uh;
@@ -1578,8 +1593,19 @@ void sp_exc_ctx_load(void *p) {            /* ctx -> current globals */
 int sp_exc_signal_of(const char *cls, const char *msg, void *ending);   /* lib/sp_cold.c */
 void sp_exc_resignal(int no);   /* lib/sp_cold.c */
 int (*sp_at_exit_run_fn)(int) = NULL;
-/* the program's at_exit drain, which answers the status to exit with */
-static int sp_exc_at_exit(int status) { return sp_at_exit_run_fn ? sp_at_exit_run_fn(status) : status; }
+/* lib/sp_sched.c: kills the other threads at an exit, once the hooks have run */
+void (*sp_exc_kill_threads_fn)(void) = NULL;
+/* the program's at_exit drain, which answers the status to exit with; then
+   the threads still alive are killed and their ensure clauses run, as
+   CRuby's are when the program ends by an exit or an uncaught raise */
+static int sp_exc_at_exit(int status) {
+  int st = sp_at_exit_run_fn ? sp_at_exit_run_fn(status) : status;
+  if (sp_exc_kill_threads_fn) sp_exc_kill_threads_fn();
+  return st;
+}
+/* The scheduler's look at main's pending interrupts as the program ends
+   (sp_sched_end_check); sp_at_exit_run calls it ahead of the hooks. */
+void (*sp_exit_check_ints_fn)(void) = NULL;
 /* Set once a hook is registered: a raise nothing takes then ends the program
    with an exception its hooks can read. A program without hooks reaches its
    end allocating nothing for it. */
@@ -1659,7 +1685,9 @@ static void *sp_exc_recover_named(const char *cls, const char *msg) {
   }
   sp_Exception *e = sp_exc_new(cls, msg);   /* launders msg into the GC heap */
   SP_GC_ROOT(e);
-  e->xname = sp_box_sym(sp_json_sym_intern_fn(nb));   /* the program's interner, which its TU installs */
+  /* (the program's interner, which its TU installs; one with no Symbol has
+     none, and nothing there reads the name) */
+  if (sp_json_sym_intern_fn) e->xname = sp_box_sym(sp_json_sym_intern_fn(nb));
   return e;
 }
 /* CRuby's tail format "<message> (<ClassName>)", prefixed by the raising frame

@@ -1,0 +1,50 @@
+"01"
+"a5a6"
+"xy-xyy-xyyy"
+"xyyy"
+"01a"
+"b"
+"0c1"
+"0aa"
+"01a"
+"a0a"
+[RuntimeError, "string modified"]
+"aaz"
+[RuntimeError, "string modified"]
+"aaz"
+[RuntimeError, "string modified"]
+"aaz"
+[RuntimeError, "string modified"]
+"aaa"
+[RuntimeError, "string modified"]
+"b"
+[RuntimeError, "string modified"]
+1
+""
+"0b"
+"0b"
+"0b"
+"01b"
+"01"
+"01"
+"abcbxx"
+"xxxxxbxx"
+[RuntimeError, "string modified"]
+"aba"
+"xxbx"
+[RuntimeError, "string modified"]
+[RuntimeError, "string modified"]
+[RuntimeError, "string modified"]
+1000
+"abc0cabcc1"
+"atrueatrue"
+"atrueatrue"
+"afalseafalse"
+"afalseafalse"
+"01"
+"01"
+"aazz"
+1
+"aaa"
+20000
+"bbbb"

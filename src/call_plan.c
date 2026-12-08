@@ -4682,6 +4682,17 @@ int cplan_string_may_undef(Compiler *c, const char *name) {
   return ci >= 0 && elab_method_versions(c, name) && builtin_instance_method_known("String", name) &&
          cplan_chain_undef(c, ci, name);
 }
+/* the def whose body holds site, through the blocks between: -1 for none */
+static int cplan_enclosing_def(Compiler *c, int site) {
+  int n;
+  const int *par = elab_node_parents(c, &n);
+  for (int d = site >= 0 && site < n ? par[site] : -1; d >= 0 && d < n; d = par[d]) {
+    NodeKind k = nt_kind(c->nt, d);
+    if (k == NK_DefNode) return d;
+    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_ProgramNode) return -1;
+  }
+  return -1;
+}
 int cplan_undef_before(Compiler *c, int site, int cls, const char *name) {
   /* (no undef on the chain: none is in force at any point, and the answer
      below is 1 only for an undef) */
@@ -4692,6 +4703,18 @@ int cplan_undef_before(Compiler *c, int site, int cls, const char *name) {
   LoadPoint p = elab_point_of(c, site);
   const LrDef *d = NULL;
   int o = p.region >= 0 && !elab_in_unplaced_block(c, site) ? elab_method_at(c, cls, name, 0, p, &d) : ELAB_UNKNOWN;
+  /* (a site in a method body runs only once its def has run: the undef in
+     force at the def is in force wherever the body runs when it is the one
+     the load phase ends with and no version of the name stands after the
+     def, so that nothing defines the name in between) */
+  if (o == ELAB_UNKNOWN && p.region < 0 && elab_in_method_body(c, site)) {
+    int def = cplan_enclosing_def(c, site);
+    LoadPoint dp = def >= 0 ? elab_point_of(c, def) : (LoadPoint){ -1, -1, -1 };
+    const LrDef *at_def = NULL;
+    if (dp.region >= 0 && elab_method_at(c, cls, name, 0, dp, &at_def) == ELAB_NO && at_def && at_def->kind == LR_UNDEF &&
+        elab_method_at(c, cls, name, 0, p, &d) == ELAB_NO && d == at_def && !elab_method_recorded_after(c, cls, name, dp))
+      o = ELAB_NO;
+  }
   if (framed) elab_plan_leave(c);
   return o == ELAB_NO && d && d->kind == LR_UNDEF;
 }
@@ -7845,7 +7868,9 @@ static int ct_on_main(Compiler *c, int id, const char *name) {
    method_missing may answer it instead. The point is asked only of a
    call that runs on main: outside the plan's frame, it rebuilds the map
    whenever a pass appended nodes since, and every call a pass asks the
-   hook for (cplan_mm_method) comes here. The same stop where a module main extends or Object includes or prepends
+   hook for (cplan_mm_method) comes here. So does an undef in main's
+   top-level table, past a singleton that answers nothing, that the record
+   places before the call (cplan_undef_before). The same stop where a module main extends or Object includes or prepends
    holds the undef (the main-chain fact's EMC_STOP), in a top-level def's call too. */
 static int ct_main_stopped(Compiler *c, int id, const char *name) {
   const LrDef *d = NULL;
@@ -7853,8 +7878,9 @@ static int ct_main_stopped(Compiler *c, int id, const char *name) {
   if (ct_runs_on_main(c, id)) {
     int framed = elab_plan_enter(c, id);
     LoadPoint p = elab_point_of(c, id);
-    stop = p.region >= 0 && elab_main_singleton_at(c, name, p, &d) == ELAB_STOP;
+    int s = p.region >= 0 ? elab_main_singleton_at(c, name, p, &d) : ELAB_UNKNOWN;
     if (framed) elab_plan_leave(c);
+    stop = s == ELAB_STOP || (s == ELAB_NO && cplan_undef_before(c, id, -1, name));
   }
   /* (or an undef in a module main extends or Object includes or prepends: the main-chain fact's stop. It holds for a
      top-level def's call too, whose self is its caller's, main or another object, both of which the fact asks) */
@@ -9315,7 +9341,9 @@ CvCtor cplan_cv_ctor_shape(Compiler *c, int id) {
   if (!nm || recv < 0 || !is_record_class_cmethod_with_args(nm) ||
       nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) return CVC_NONE;
   int aref = !is_new_name(nm);
-  if (aref ? nt_ref(nt, id, "block") >= 0 : argc == 0) return CVC_NONE;
+  /* (a `new` with no arguments builds a blank instance, unless it has a
+     block: the builtin's `new` takes that, a Hash's as its default proc) */
+  if (aref ? nt_ref(nt, id, "block") >= 0 : argc == 0 && nt_ref(nt, id, "block") < 0) return CVC_NONE;
   if (aref) {
     int ncc = 0;
     comp_cmethod_candidates(c, nm, &ncc);
@@ -11650,12 +11678,17 @@ static void sof_scan_call(const NodeTable *nt, int id, SelfOnlyFacts *fp) {
 static int sof_reach_up_name(const char *s) {
   return is_super_method_name(s) || is_unbind_name(s);
 }
+/* Is a call's name one the facts read: one sof_scan_call scans, or one
+   that reaches up (a call of none of them adds nothing to the facts)? */
+static int sof_reads_name(const char *s) {
+  return !s || is_method_relocating_call(s) || is_method_object_maker(s) || sof_reach_up_name(s);
+}
 static const SelfOnlyFacts *self_only_facts(Compiler *c) {
   if (!c->self_only) c->self_only = sp_xcalloc(1, sizeof *c->self_only);
   SelfOnlyFacts *fp = c->self_only;
   const NodeTable *nt = c->nt;
   if (fp->nt == nt && nt->sof_mark == fp->nt_count && fp->nscopes == c->nscopes &&
-      nt->count == fp->nt_count && !nt->sof_touched && nt->nsof_lit == 0)
+      nt->count == fp->nt_count && !nt->sof_touched && nt->nsof_lit == 0 && nt->nsof_ren == 0)
     return fp;
   /* Check whether any in-place edits below sof_mark touched only synthetic
      __bam_ wrapper symbol retargets (bam_sym set, non-reach_up); any other
@@ -11671,7 +11704,21 @@ static const SelfOnlyFacts *self_only_facts(Compiler *c) {
         !v || strncmp(v, "__bam_", 6) != 0)
       dirty = 1;
   }
+  /* A call renamed between two names neither of which the facts read
+     (sof_reads_name) changes no fact: of a call, the facts read its name
+     only through those, and whether a method's body calls super reads no
+     name. The emitters' re-entries rename a call and put it back (the boxed
+     `[]` as `new`, emit_boxed_class_aref), which made a walk of every
+     method's body per rename. override_settled reads names of the calls in
+     a class body (settle_call_safe): its answers are asked again, as after
+     a walk. */
+  for (int i = 0; i < nt->nsof_ren && !dirty; i++) {
+    SpSymId f = nt->sof_ren[i].from, t = nt->sof_ren[i].to;
+    if (sof_reads_name(f ? nt->sym_cstr[f] : NULL) || sof_reads_name(t ? nt->sym_cstr[t] : NULL)) dirty = 1;
+  }
+  int renamed = nt->nsof_ren > 0;
   if (fp->nt == nt && !dirty && fp->nscopes == c->nscopes && nt->count == fp->nt_count) {
+    if (renamed) memset(fp->settled, 0, (size_t)c->nscopes + 1);
     nt_sof_watch((NodeTable *)nt);
     return fp;
   }
@@ -11705,6 +11752,7 @@ static const SelfOnlyFacts *self_only_facts(Compiler *c) {
         if (any_named_scope) memset(fp->settled, 0, (size_t)c->nscopes + 1);
         else memset(fp->settled + fp->nscopes, 0, (size_t)(c->nscopes - fp->nscopes + 1));
       }
+      if (renamed) memset(fp->settled, 0, (size_t)c->nscopes + 1);
       for (int id = fp->nt_count; id < nt->count; id++) {
         NodeKind k = nt_kind(nt, id);
         if (k == NK_AliasMethodNode) {
@@ -11979,7 +12027,16 @@ static int bare_selves_of(Compiler *c, int k, int cls_side, int e, int *out, int
 static int bare_selves_walk(Compiler *c, int k, int cls_side, int e, int *out, int cap) {
   int n = 0, mod = comp_class_is_module(c, &c->classes[k]);
   if (mod && !cplan_module_runs_on_instances(c, k)) return -1;
-  for (int j = 0; j < c->nclasses; j++) {
+  /* (a class's selves are among itself and its descendants, comp_descendants, in class order: every class of the
+     program read per class asked grew as the square of the classes. A module's are its includers too: every
+     class, as before) */
+  int nd = 0, own = 0;
+  const int *ds = mod ? NULL : comp_descendants(c, k, &nd);
+  for (int q = 0; mod ? q < c->nclasses : (q < nd || !own); ) {
+    int j;
+    if (mod) j = q++;
+    else if (!own && (q >= nd || k < ds[q])) j = k, own = 1;
+    else j = ds[q++];
     if (comp_class_is_module(c, &c->classes[j])) continue;
     if (j != k && !is_descendant(c, j, k) && !(mod && class_mixes_in(c, j, k, 0))) continue;
     if (e >= 0 && !cls_side && !cplan_scope_runs_on(c, e, j)) continue;
@@ -14933,6 +14990,19 @@ static int ct_new_chain_form(Compiler *c, int id, int ci, int start, int argc, i
   if (!ct_key_check(f, unplaced ? 0 : effects, ek)) return BNF_REFUSE;
   return f->n || f->nk ? BNF_FILL : BNF_OWN;
 }
+/* See call_plan.h. */
+int cplan_builtin_init_empty(Compiler *c, int ci) {
+  if (ci < 0 || ci >= c->nclasses || !c->classes[ci].name || !is_builtin_reopen(c->classes[ci].name) ||
+      !builtin_empty_new(c->classes[ci].name))
+    return -1;
+  int mi = cplan_hook_target(c, -1, ci, "initialize", NULL);
+  if (mi < 0 || ct_behind_builtin_init(c, ci, mi)) return -1;
+  const Scope *sc = &c->scopes[mi];
+  if (sc->is_prepend_copy || sc->mixin_guarded || sc->entry == ENTRY_TABLE || !cplan_body_empty(c, mi) || sc->yields ||
+      !ct_params_plain(c, sc, 0, 0, 0))
+    return -1;
+  return mi;
+}
 /* cplan_builtin_new_form's answer, and the defaults of a BNF_FILL, BNF_EMPTY or BNF_RAISE into f */
 static int ct_builtin_new_form(Compiler *c, int id, NewFills *f) {
   int ci, own, tmp[CPT_MAX];
@@ -15370,15 +15440,21 @@ static const char *cplan_call_version_unread(Compiler *c, int id, int host, int 
         return "a builtin method of the name answers on the class's chain";
     }
   }
-  for (int s = 0; s < c->nscopes; s++) {
+  /* (the scopes of the name, in the scopes' order: a scan of every scope per definer's call grew as the scopes
+     times the calls) */
+  int nnamed = 0, *named = comp_scopes_user_named(c, nm, &nnamed);
+  const char *super_why = NULL;
+  for (int q = 0; q < nnamed && !super_why; q++) {
+    int s = named[q];
     const Scope *m = &c->scopes[s];
     const char *un = !m->entry ? comp_scope_user_name(m) : NULL;
     if (!un || m->class_id < 0 || !m->is_cmethod != !sg || !sp_streq(un, nm) || !scope_calls_super(c, s)) continue;
-    if (m->is_prepend_copy && m->class_id == cls) return "a prepended module's method of the name calls super";
-    for (int a = c->classes[m->class_id].parent; a >= 0; a = c->classes[a].parent)
-      if (a == cls) return "a subclass's method of the name calls super";
+    if (m->is_prepend_copy && m->class_id == cls) super_why = "a prepended module's method of the name calls super";
+    for (int a = c->classes[m->class_id].parent; a >= 0 && !super_why; a = c->classes[a].parent)
+      if (a == cls) super_why = "a subclass's method of the name calls super";
   }
-  return NULL;
+  free(named);
+  return super_why;
 }
 
 /* Could the program's own define_method (an_user_method_kinds) answer the receiverless define_method in
@@ -15429,6 +15505,30 @@ static int cplan_define_method_early(Compiler *c, int host, int dm, int own) {
   return elab_name_spelled(c, ds->name, own, 0) ||
          (an_user_method_kinds(c, DEFINE_METHOD_NAME) && cplan_own_define_method_answers(c, host) &&
           an_calls_named_first(c, ds->name) >= 0);
+}
+
+/* The same for a define_singleton_method in a def's body that walk_scope registers from the start on a class's
+   singleton side (the record holds the call as no version: a module's method an extend copies onto the class, `def
+   memo; define_singleton_method(:memo) { .. }; end`): right only for a class method the class does not answer yet.
+   Another class method of the name a def makes, on its chain or a subclass's (the extend's copy of the very method
+   the call is in, which the early one would replace before it ever runs), or a method every object has is answered
+   otherwise in CRuby until the body runs. */
+static int cplan_define_singleton_method_early(Compiler *c, int dm) {
+  if (dm <= 0 || dm >= c->nscopes) return 0;
+  const Scope *ds = &c->scopes[dm];
+  if (!ds->name || ds->class_id < 0 || !ds->is_cmethod || is_object_method_name(ds->name)) return 1;
+  for (int t = an_scopes_named_first(c, ds->name); t >= 0; t = an_scopes_named_next(c, ds->name, t)) {
+    const Scope *ts = &c->scopes[t];
+    /* (a method a def makes: another definer's registration, or this one's on another class, is no method the
+       class answers before its own run) */
+    if (t == dm || !ts->is_cmethod || ts->class_id < 0 || ts->def_node < 0 || nt_kind(c->nt, ts->def_node) != NK_DefNode)
+      continue;
+    for (int k = ds->class_id, h = 0; k >= 0 && k < c->nclasses && h < 64; k = c->classes[k].parent, h++)
+      if (ts->class_id == k) return 1;
+    for (int k = ts->class_id, h = 0; k >= 0 && k < c->nclasses && h < 64; k = c->classes[k].parent, h++)
+      if (k == ds->class_id) return 1;
+  }
+  return 0;
 }
 
 /* May a written call of `name` (an_written_call) reach an instance of class k (an_call_may_reach_instance)? A
@@ -15576,6 +15676,13 @@ static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t
     snprintf(buf, cap, "Module#define_method in a method body that replaces an attr_* method is not supported where "
              "the class has a subclass: a call on the subclass would keep the accessor after that body runs (see "
              "docs/limitations.md)");
+    return buf;
+  }
+  if (dsm && lit && host < 0 && hs->def_node >= 0 && nt_kind(nt, hs->def_node) == NK_DefNode &&
+      cplan_define_singleton_method_early(c, elab_def_scope_of(c, id))) {
+    snprintf(buf, cap, "Module#define_singleton_method in a method body is supported only for a method the class does "
+             "not answer yet, where the load record does not order it against the calls: it is defined from the start, "
+             "not when that method runs (see docs/limitations.md)");
     return buf;
   }
   if (!dm || host >= 0 || hs->def_node < 0 || nt_kind(nt, hs->def_node) != NK_DefNode) return NULL;
@@ -16203,10 +16310,7 @@ static void cpoly_prearms_n(Compiler *c, int id, const char *name, int argc, con
 }
 
 /* A String-typed slot may already hold the shared handle. The argument
-   temp keeps that representation so boxed arms keep its identity too. So
-   does a value whose read yields the handle (Repr.handle: a call a handle
-   parameter of one of the arms asked it of): held as the String, the temp
-   was declared the bytes and initialized with the handle. */
+   temp keeps that representation so boxed arms keep its identity too. */
 TyKind cplan_poly_arg_storage(Compiler *c, int id) {
   Repr r = repr_of(c, id);
   if (r.strbuf_src == RS_SLOT_POLY) return TY_POLY;
@@ -16214,7 +16318,7 @@ TyKind cplan_poly_arg_storage(Compiler *c, int id) {
 }
 int cplan_poly_arg_is_handle(Compiler *c, int id) {
   Repr r = repr_of(c, id);
-  return r.strbuf_src != RS_SLOT_POLY && r.as_ty == TY_STRING && (r.strbuf_src == RS_HANDLE || r.handle);
+  return r.strbuf_src == RS_HANDLE && r.as_ty == TY_STRING;
 }
 
 /* The arms the user-class loop of a poly dispatch with arguments writes. */
@@ -18439,6 +18543,15 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
        own def stands in front of where nothing reaches it behind that def.) */
     if (s < 0 || c->scopes[s].is_transplanted_source || (!c->scopes[s].replaced && scope_is_shadowed(c, s))) {
       if (ver_always_shadowed(c, vs, nv, i) || (s < 0 && ver_copy_unmet(c, &vs[i], into, sg, name))) continue;
+      /* (an instance method of Module, Class, Object or Kernel the program reopens, or a top-level def, behind a class's own class method
+         of the name: a call on the class's side that meets none of the class's versions would reach it, and no
+         call is made to it there, so it is no arm, and the entry the class's versions need is made) */
+      if (s < 0 && sg && vs[i].v->scope > 0 && vs[i].v->scope < c->nscopes) {
+        int vc = c->scopes[vs[i].v->scope].class_id;
+        const char *vn = vc >= 0 ? c->classes[vc].name : NULL;
+        if (vc < 0 || (vn && vc != into && (is_builtin_reopen(vn) || sp_streq(vn, "Module") || sp_streq(vn, "Class") ||
+                                            sp_streq(vn, "Object") || sp_streq(vn, "Kernel") || sp_streq(vn, "BasicObject")))) continue;
+      }
       return -1;
     }
     vs[nd] = vs[i];   /* (the defs, for the else arm's facts) */

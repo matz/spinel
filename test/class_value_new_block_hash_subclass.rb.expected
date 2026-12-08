@@ -1,0 +1,13 @@
+"abab"
+"22"
+Sub
+{1 => "one", ab: "abab", 2 => "22"}
+"cdcd"
+Hash
+1
+"default zz"
+Other
+true
+1
+[]
+ASub

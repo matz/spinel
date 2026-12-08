@@ -1,0 +1,47 @@
+2
+8
+2
+8
+[RegexpError, "end pattern with unmatched parenthesis: /(abbb/"]
+[RegexpError, "end pattern with unmatched parenthesis: /(abbb/"]
+[RegexpError, "end pattern with unmatched parenthesis: /(abbb/"]
+true
+false
+true
+true
+false
+true
+"a.c"
+"/a.c/i"
+4
+0
+["y", "m"]
+"2026"
+"12"
+["y", "m"]
+"2026"
+"12"
+true
+true
+true
+true
+false
+true
+true
+false
+true
+true
+true
+1
+1
+false
+true
+false
+"bb"
+"bb"
+2
+1
+2
+["k", "k", "k"]
+1
+3

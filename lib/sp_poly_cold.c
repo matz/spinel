@@ -6623,7 +6623,7 @@ sp_RbVal sp_poly_exc_acc(sp_RbVal v, const char *which) {
   if (!strcmp(which, "signo"))   return sp_box_int(sp_exc_signo_acc(e));
   if (!strcmp(which, "signm"))   { SP_GC_ROOT(e); return sp_box_str_new(sp_exc_signm_acc(e)); }
   if (!strcmp(which, "backtrace"))
-    return e->backtrace ? sp_box_obj(e->backtrace, SP_BUILTIN_STR_ARRAY) : sp_box_nil();
+    { sp_StrArray *bt = sp_exc_backtrace(e); return bt ? sp_box_obj(bt, SP_BUILTIN_STR_ARRAY) : sp_box_nil(); }
   if (!strcmp(which, "cause"))
     return e->cause ? sp_box_obj(e->cause, SP_BUILTIN_EXCEPTION) : sp_box_nil();
   if (!strcmp(which, "full_message")) {
@@ -6636,7 +6636,7 @@ sp_RbVal sp_poly_exc_acc(sp_RbVal v, const char *which) {
   }
   /* nil for an exception never raised, the frames once it was -- the
      logger gem's Formatter asks `if msg.backtrace` of a poly message */
-  if (!strcmp(which, "backtrace")) return e->backtrace ? sp_box_str_array(e->backtrace) : sp_box_nil();
+  if (!strcmp(which, "backtrace")) { sp_StrArray *bt = sp_exc_backtrace(e); return bt ? sp_box_str_array(bt) : sp_box_nil(); }
   return sp_box_nil();
 }
 

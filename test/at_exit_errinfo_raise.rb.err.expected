@@ -1,2 +1,2 @@
-from a hook (RuntimeError)
-second (Boom)
+test/at_exit_errinfo_raise.rb:36:in 'block in <main>': from a hook (RuntimeError)
+test/at_exit_errinfo_raise.rb:82:in '<main>': second (Boom)

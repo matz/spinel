@@ -4,6 +4,8 @@
    (codegen_call_arms.h). */
 
 #include "codegen_internal.h"
+#include <limits.h>   /* PATH_MAX: a required file's full path */
+#include <stdlib.h>   /* realpath */
 #include "repr.h"
 #include "codegen_poly.h"
 #include "builtin_ops.h"
@@ -303,7 +305,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
          * is valid for both shapes. CRuby returns nil for a fresh
          * exception that never had set_backtrace called; we do the
          * same. sp_StrArray_inspect handles NULL and prints "nil". */
-        buf_printf(b, "); _t%d->backtrace; })", tbt);
+        buf_printf(b, "); sp_exc_backtrace(_t%d); })", tbt);
         return 1;
       }
       { int tfm = ++g_tmp;
@@ -375,7 +377,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
        * of reading an unrelated ivar as a backtrace. The chain
        * check above already stood down for any class that defines
        * its own #backtrace. */
-      buf_printf(b, "); _t%d->backtrace; })", t);
+      buf_printf(b, "); sp_exc_backtrace(_t%d); })", t);
       return 1;
     }
   }
@@ -860,6 +862,131 @@ const char *raise_fn(const char *fn) {
   else snprintf(o, sizeof bufs[0], "%s(", fn);
   return o;
 }
+/* ---- The raise point's frame (a release build's backtrace) ----
+   CRuby's first backtrace line names the raise point: its file and line,
+   and the frame's label, which is the method it is written in (`Object#foo`
+   for a top-level def, `Foo#bar`, `Foo.baz` for a singleton method), the
+   body of a class or module (`<class:Foo>`), the top level (`<main>`, or
+   `<top (required)>` in a required file), each with `block in ` (or `block
+   (N levels) in `) before it inside blocks. A release build keeps no frames,
+   so the raise point stores its frame as static data (SP_RS) just before it
+   raises; a --debug build formats its own native frames instead. */
+
+/* The class or module path that encloses node n lexically (`A::B`), into out */
+static void raise_site_owner(Compiler *c, int n, char *out, size_t cap) {
+  const NodeTable *nt = c->nt;
+  const int *par = codegen_node_parents(c, n);
+  char acc[256] = "";
+  for (int p = par ? par[n] : -1, hops = 0; p >= 0 && hops < 100000; p = par[p], hops++) {
+    NodeKind k = nt_kind(nt, p);
+    if (k != NK_ClassNode && k != NK_ModuleNode) continue;
+    char nm[192];
+    int cp = nt_ref(nt, p, "constant_path");
+    nm[0] = 0;
+    if (cp >= 0) const_path_written(nt, cp, nm, sizeof nm);
+    if (!nm[0]) continue;
+    char t[256];
+    snprintf(t, sizeof t, "%s%s%s", nm, acc[0] ? "::" : "", acc);
+    snprintf(acc, sizeof acc, "%s", t);
+  }
+  snprintf(out, cap, "%s", acc[0] ? acc : "Object");
+}
+/* The label of the frame the code at node id runs in, into out */
+static void raise_site_label(Compiler *c, int id, char *out, size_t cap) {
+  const NodeTable *nt = c->nt;
+  const int *par = codegen_node_parents(c, id);
+  int blocks = 0, owner = -1;
+  for (int p = par ? par[id] : -1, hops = 0; p >= 0 && hops < 100000; p = par[p], hops++) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_scope_owner_kind(k)) { owner = p; break; }
+    if (nt_is_block_kind(k)) blocks++;
+  }
+  char frame[320];
+  NodeKind ok = owner >= 0 ? nt_kind(nt, owner) : NK_NONE;
+  if (ok == NK_DefNode) {
+    const char *mn = nt_str(nt, owner, "name");
+    if (!mn) mn = "";
+    int rv = nt_ref(nt, owner, "receiver");
+    NodeKind rk = rv >= 0 ? nt_kind(nt, rv) : NK_NONE;
+    /* a singleton method: `def self.m`, or a def in `class << self` */
+    int single = rk == NK_SelfNode;
+    int at = owner;
+    if (rv < 0 && par) {
+      int p = par[owner];
+      while (p >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, p))) p = par[p];
+      if (p >= 0 && nt_kind(nt, p) == NK_SingletonClassNode) { single = 1; at = p; }
+    }
+    char own[256];
+    raise_site_owner(c, at, own, sizeof own);
+    /* a def no class body encloses (in `Struct.new do`, `Class.new do`) is
+       the class's its method scope names */
+    if (sp_streq(own, "Object") && at == owner) {
+      Scope *sc = comp_scope_of(c, id);
+      if (sc && sc->class_id >= 0 && sc->class_id < c->nclasses && c->classes[sc->class_id].name)
+        snprintf(own, sizeof own, "%s", c->classes[sc->class_id].name);
+    }
+    if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
+      /* `def Foo.m`: the class the constant names */
+      char nb[256];
+      snprintf(frame, sizeof frame, "%s.%s", isa_match_class_name(c, rv, nb, sizeof nb), mn);
+    }
+    /* a singleton method of an object that is no class or module (`def
+       o.m`, and `def self.m` at the top level, main's) is named alone */
+    else if ((rv >= 0 && rk != NK_SelfNode) || (single && sp_streq(own, "Object") && at == owner))
+      snprintf(frame, sizeof frame, "%s", mn);
+    else snprintf(frame, sizeof frame, "%s%s%s", own, single ? "." : "#", mn);
+  }
+  else if (ok == NK_ClassNode || ok == NK_ModuleNode) {
+    char nm[192] = "";
+    int cp = nt_ref(nt, owner, "constant_path");
+    const char *leaf = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    snprintf(nm, sizeof nm, "%s", leaf ? leaf : "");
+    snprintf(frame, sizeof frame, "<%s:%s>", ok == NK_ClassNode ? "class" : "module", nm);
+  }
+  else if (ok == NK_SingletonClassNode) snprintf(frame, sizeof frame, "singleton class");
+  else snprintf(frame, sizeof frame, "%s", nt_int(nt, id, "node_file", 0) > 0 ? "<top (required)>" : "<main>");
+  if (blocks == 1) snprintf(out, cap, "block in %s", frame);
+  else if (blocks > 1) snprintf(out, cap, "block (%d levels) in %s", blocks, frame);
+  else snprintf(out, cap, "%s", frame);
+}
+static void raise_site_cstr(Buf *b, const char *s) {
+  buf_puts(b, "\"");
+  for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+    if (*p == '"' || *p == '\\') buf_printf(b, "\\%c", *p);
+    else if (*p < 0x20 || *p >= 0x7f || *p == '?') buf_printf(b, "\\%03o", *p);
+    else buf_printf(b, "%c", *p);
+  }
+  buf_puts(b, "\"");
+}
+/* The raise point's frame for node id, as `SP_RS(file, line, label)`: label
+   is the builtin method's that raises (`Integer#/`), or NULL for the frame the
+   code runs in. Answers 0, writing nothing, where none is kept: a --debug
+   build (its native frames name the raise), --exceptions=abort's report
+   (`Class: message` alone), and a node with no line. */
+int emit_raise_site(Compiler *c, int id, const char *label, Buf *b) {
+  if (g_debug || g_exc_abort || id < 0) return 0;
+  const NodeTable *nt = c->nt;
+  int ln = (int)nt_int(nt, id, "node_line", 0);
+  if (ln <= 0) return 0;
+  /* a builtins/ method's own code is the runtime's, not a line of the program */
+  if (nt_int(nt, id, "node_bi", 0) > 0) return 0;
+  int fi = (int)nt_int(nt, id, "node_file", 0);
+  const char *path = nt_file_path(nt, fi);
+  if (!path || !*path) path = nt->source_file;
+  if (!path || !*path) return 0;
+  /* a required file is named by its full path, as CRuby's loaded feature */
+  char full[PATH_MAX];
+  if (fi > 0 && path[0] != '/' && realpath(path, full)) path = full;
+  char lab[512];
+  if (label) snprintf(lab, sizeof lab, "%s", label);
+  else raise_site_label(c, id, lab, sizeof lab);
+  buf_puts(b, "SP_RS(");
+  raise_site_cstr(b, path);
+  buf_printf(b, ", %d, ", ln);
+  raise_site_cstr(b, lab);
+  buf_puts(b, ")");
+  return 1;
+}
 int emit_call_raise_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv) {
   int sv = g_raise_cz;
   g_raise_cz = 0;
@@ -867,8 +994,31 @@ int emit_call_raise_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const
   g_raise_cz = sv;
   return r;
 }
-/* Kernel#raise and #fail (BOPE_KERNEL_RAISE, stage 2) */
+static int emit_op_kernel_raise_call(Compiler *c, const BopCtx *x, Buf *b);
+/* Kernel#raise and #fail (BOPE_KERNEL_RAISE, stage 2): the raise, after its
+   point stores its frame (emit_raise_site). A bare `raise` keeps the frame of
+   the exception it raises again, and stores none. */
 int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b) {
+  Buf site = {0};
+  int ac = 0;
+  if (x->recv < 0) nt_call_args(c->nt, x->id, &ac);
+  if (x->recv >= 0 || ac == 0 || !emit_raise_site(c, x->id, NULL, &site)) {
+    free(site.p);
+    return emit_op_kernel_raise_call(c, x, b);
+  }
+  Buf call = {0};
+  int r = emit_op_kernel_raise_call(c, x, &call);
+  if (r) {
+    buf_puts(b, "(sp_raise_site = ");
+    buf_puts(b, site.p);
+    buf_puts(b, ", ");
+    buf_puts(b, call.p ? call.p : "");
+    buf_puts(b, ")");
+  }
+  free(site.p); free(call.p);
+  return r;
+}
+static int emit_op_kernel_raise_call(Compiler *c, const BopCtx *x, Buf *b) {
   const NodeTable *nt = c->nt;
   int id = x->id, recv = x->recv;
   /* `fail` is an exact alias of `Kernel#raise`. */

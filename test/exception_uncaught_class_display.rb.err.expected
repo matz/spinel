@@ -1,1 +1,1 @@
-Foo (Foo)
+test/exception_uncaught_class_display.rb:8:in '<main>': Foo (Foo)

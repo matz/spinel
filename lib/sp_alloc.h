@@ -767,6 +767,19 @@ static inline void *sp_gc_alloc_sized(size_t sz, void (*scn)(void *)) {
 void *sp_gc_alloc_nogc(size_t sz, void (*fin)(void *), void (*scn)(void *));
 
 SP_NORETURN void sp_raise_cls(const char *cls, const char *msg);  /* lib/sp_core.c */
+/* The frame a release build names for a raise: the file, the line and the
+   label (`Object#foo`, `block in <main>`, `Integer#/`) of the raise point,
+   as static data. The raise point stores it just before it raises, and the
+   raise takes it (sp_raise_last_site, lib/sp_exc.c), so nothing is kept
+   for a call that does not raise. SP_RS makes one at the point it is
+   written. A rescued exception keeps the pointer (sp_Exception.raise_site)
+   and formats its backtrace only when it is read (sp_exc_backtrace). */
+typedef struct sp_raise_site_s { const char *file; int line; const char *label; } sp_raise_site_t;
+extern SP_TLS const sp_raise_site_t *sp_raise_site;
+extern SP_TLS const sp_raise_site_t *sp_raise_last_site;
+/* the site of a raise whose point stored none: its backtrace is [] */
+extern const sp_raise_site_t sp_raise_site_none;
+#define SP_RS(file, line, label) ({ static const sp_raise_site_t _sp_rs = { file, line, label }; &_sp_rs; })
 /* ...with the line and column its #line / #column answer (lib/sp_exc.c) */
 SP_NORETURN void sp_raise_parse_error(const char *cls, const char *msg, sp_int line, sp_int column);
 SP_NORETURN void sp_raise_frozen_str(const char *s);              /* lib/sp_str.c */

@@ -1,1 +1,1 @@
-boom (ArgumentError)
+test/at_exit_errinfo_end_rescue.rb:6:in '<main>': boom (ArgumentError)

@@ -1,1 +1,1 @@
-receiver: no receiver is available, name: nil (NameError)
+test/exception_uncaught_raised_by_class_records_no_receiver.rb:49:in '<main>': receiver: no receiver is available, name: nil (NameError)

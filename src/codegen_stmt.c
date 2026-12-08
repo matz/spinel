@@ -13604,10 +13604,10 @@ void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *re
    * sp_raise_cls has captured the frames into sp_bt_buf since #3974, but only
    * the uncaught-drain formatter ever read them: a RESCUED exception answered
    * an empty array, so a program that logs e.backtrace saw its own message and
-   * nothing about where it came from (#4310). sp_backtrace_captured formats
-   * that same buffer, and answers an empty array when the substrate is off --
-   * a release build has no frame symbols, so it costs nothing there and the
-   * old behaviour is what it keeps.
+   * nothing about where it came from (#4310). sp_exc_take_backtrace formats
+   * that same buffer; a release build, which has no frame symbols, keeps the
+   * raise point's frame (sp_raise_site_t) and makes the backtrace of it only
+   * when it is read, so the rescue allocates nothing for it.
    *
    * The fill is idempotent: the catch-site object (whether carried from the
    * raise or materialized here) starts with backtrace == NULL and
@@ -13616,13 +13616,11 @@ void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *re
    * previous owner set, which is what #895 documents. The array allocation is
    * why this stands after the push and not before it. */
   /* The catch-site object can be OLD -- a re-raised one, a constant instance,
-     or simply one promoted between the raise and this catch -- and both
-     stores below put young values into it, so the barrier records it first.
-     After the capture, not before: the capture allocates, and a collection
-     inside it clears the record a barrier ahead of it would have made. */
-  /* (a frozen one keeps none, as CRuby leaves its backtrace nil: one given
-     it by set_backtrace is raised as a copy, sp_raise_exc) */
-  buf_printf(b, "if (_ce_%d->backtrace == NULL && !sp_gc_is_frozen((void *)_ce_%d)) { sp_StrArray *_bt = sp_backtrace_captured(); sp_gc_wb((void *)_ce_%d); _ce_%d->backtrace = _bt; }\n", rc, rc, rc, rc);
+     or simply one promoted between the raise and this catch -- and the
+     stores below put young values into it, so each takes the barrier, after
+     what allocates (sp_exc_take_backtrace's capture): a collection inside it
+     clears the record a barrier ahead of it would have made. */
+  buf_printf(b, "sp_exc_take_backtrace((sp_Exception *)_ce_%d);\n", rc);
   emit_indent(b, indent);
   /* an exception never loses a cause it already carries (#3745) */
   buf_printf(b, "if (!_ce_%d->cause) { sp_gc_wb((void *)_ce_%d); _ce_%d->cause = (sp_Exception *)sp_pending_cause; } sp_pending_cause = NULL;\n", rc, rc, rc);

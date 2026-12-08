@@ -12854,13 +12854,34 @@ SP_NORETURN SP_COLD void sp_stack_too_deep(void);   /* lib/sp_exc.c */
 /* sp_bt_format (symbol->Ruby-frame formatting) moved to lib/sp_cold.c. */
 sp_StrArray *sp_bt_format(void **buf, int n);
 
-/* Backtrace captured at the most recent raise (for Exception#backtrace). */
+/* Backtrace captured at the most recent raise (for Exception#backtrace).
+   A release build has no frames to format: it answers its raise point's
+   (sp_raise_site_trace, lib/sp_exc.c), or none. */
 static sp_StrArray *sp_backtrace_captured(void) {
 #if SP_BT_AVAILABLE
-  return sp_bt_format(sp_bt_buf, sp_bt_n);
-#else
-  return sp_StrArray_new();
+  if (sp_bt_enabled) return sp_bt_format(sp_bt_buf, sp_bt_n);
 #endif
+  return sp_raise_site_trace();
+}
+/* A rescue's exception takes the backtrace of the raise it lands from, unless
+   it has one: the frames a --debug build captured, or in a release build the
+   raise point's frame alone, kept as the site and made into its backtrace
+   when that is read (sp_exc_backtrace), so a rescue allocates nothing for it */
+static void sp_exc_take_backtrace(sp_Exception *e) {
+  /* (a frozen one takes none, as CRuby leaves its backtrace nil: one given
+     it by set_backtrace is raised as a copy, sp_raise_exc) */
+  if (e->backtrace || e->raise_site || sp_gc_is_frozen((void *)e)) return;
+#if SP_BT_AVAILABLE
+  if (sp_bt_enabled) {
+    SP_GC_ROOT(e);
+    sp_StrArray *bt = sp_bt_format(sp_bt_buf, sp_bt_n);
+    /* the barrier after the capture: the capture allocates */
+    sp_gc_wb((void *)e);
+    e->backtrace = bt;
+    return;
+  }
+#endif
+  e->raise_site = sp_raise_last_site ? sp_raise_last_site : &sp_raise_site_none;
 }
 
 /* The current stack, captured now (for Kernel#caller). */
@@ -13283,7 +13304,7 @@ static void sp_raise_exc(volatile sp_Exception *ve) {
   /* A frozen exception given a backtrace (set_backtrace) is raised as an
      unfrozen copy, which takes the cause, as CRuby raises it; one with no
      backtrace is raised itself and takes none */
-  if (e->backtrace && sp_gc_is_frozen(e)) {
+  if ((e->backtrace || e->raise_site) && sp_gc_is_frozen(e)) {
     sp_Exception *src = e; SP_GC_ROOT(src);
     sp_Exception *cp = sp_exc_dup(src); SP_GC_ROOT(cp);
     /* the ivars kept in a table beside the object (instance_variable_set
@@ -13942,10 +13963,7 @@ void sp_cext_exception_caught(void *object) {
   sp_Exception *e = (sp_Exception *)object;
   if (!e->cause) { sp_gc_wb(e); e->cause = (sp_Exception *)sp_pending_cause; }
   sp_pending_cause = NULL;
-  if (!e->backtrace) {
-    sp_StrArray *trace = sp_backtrace_captured();
-    sp_gc_wb(e); e->backtrace = trace;
-  }
+  sp_exc_take_backtrace(e);
 }
 #endif
 #ifdef SPINEL_EXT_HOST
@@ -16385,7 +16403,7 @@ static void sp_at_exit_begin(void) {
     sp_Exception *xe = (sp_Exception *)sp_at_exit_errinfo;
     sp_rescue_push(xe);
     sp_at_exit_inherited = 1;
-    if (!xe->backtrace) { sp_StrArray *xbt = sp_backtrace_captured(); sp_gc_wb((void *)xe); xe->backtrace = xbt; }
+    sp_exc_take_backtrace(xe);
   }
 }
 /* Run the at_exit hooks, most recently registered first, and answer the status
@@ -16481,7 +16499,10 @@ static int sp_at_exit_run(int status) {
       SP_GC_ROOT(eobj);
       if (ecls && sp_exc_cls_matches(ecls, "SystemExit")) st = sp_exc_exit_status(eobj);
       else {
-        sp_exc_print_uncaught(ecls ? ecls : "RuntimeError", sp_exc_msg_resolve(emsg, eobj), eobj ? ((sp_Exception *)eobj)->backtrace : NULL);
+        sp_StrArray *ebt = eobj ? sp_exc_backtrace((sp_Exception *)eobj) : NULL;
+        if (!ebt) ebt = sp_backtrace_captured();
+        SP_GC_ROOT(ebt);
+        sp_exc_print_uncaught(ecls ? ecls : "RuntimeError", sp_exc_msg_resolve(emsg, eobj), ebt);
         st = 1;
       }
       /* the hooks after this one read it as `$!` */

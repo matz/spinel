@@ -2286,6 +2286,10 @@ void an_nil_facts(Compiler *c) {
   c->nil_elem_fact = sp_xcalloc((size_t)nt->count + 1, 1);
   for (int id = 0; id < nt->count; id++)
     if (nf_elem_tracked(comp_ntype(c, id))) c->nil_elem_fact[id] = (unsigned char)(nf_elem(&f, id, 0) != 0);
+  /* Any node left at 0 (NF_UNKNOWN) was cycle/cap-tainted during nf_expr;
+     publish it conservatively as possibly nil rather than NF_UNKNOWN. */
+  for (int id = 0; id < nt->count; id++)
+    if (f.memo[id] == 0) f.memo[id] = nf_code(NFW_OPAQUE, 0);
   free(c->nil_fact);
   c->nil_fact = f.memo;
   c->nil_fact_n = nt->count;

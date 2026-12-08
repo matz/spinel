@@ -74,3 +74,6 @@ end
 
 p deep_send_aliases(t, true, 2)
 p deep_send_aliases(t, false, 3)
+
+$vo_send_op = :name
+p String.public_send($vo_send_op ||= :name)

@@ -7948,17 +7948,6 @@ static int send_name_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *
   return leaf->kind == VPK_GAVE_UP ? 1 : 0;
 }
 
-static int send_name_is_or_write_kind(NodeKind k) {
-  switch (k) {
-  case NK_CallOrWriteNode: case NK_ClassVariableOrWriteNode:
-  case NK_ConstantOrWriteNode: case NK_ConstantPathOrWriteNode:
-  case NK_GlobalVariableOrWriteNode: case NK_IndexOrWriteNode:
-  case NK_InstanceVariableOrWriteNode: case NK_LocalVariableOrWriteNode:
-    return 1;
-  default: return 0;
-  }
-}
-
 static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void *ud) {
   Compiler *c = ud;
   const NodeTable *nt = c->nt;
@@ -8014,7 +8003,8 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
     }
     return vo_pred_leave(vo_walk_memo(w), &fr, res) ? VO_STOP_1 : VO_STOP_0;
   }
-  if (nt_is_and_write_kind(k) || send_name_is_or_write_kind(k))
+  if (k == NK_CallOrWriteNode || k == NK_CallAndWriteNode ||
+      k == NK_IndexOrWriteNode || k == NK_IndexAndWriteNode)
     return VO_STOP_1;
   if (nt_is_write_kind(k) && !nt_is_op_write_kind(k) && k != NK_MatchWriteNode)
     return vo_walk_node(w, nt_ref(nt, node, "value"), depth) ? VO_STOP_1 : VO_STOP_0;

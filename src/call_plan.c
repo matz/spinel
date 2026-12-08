@@ -17899,6 +17899,19 @@ static int send_kernel_fn_of(Compiler *c, int id, int nilq) {
   if (rt == TY_POLY)
     return !builtin_some_class_answers_ahead_of(name, "Object") && (dflt || !an_user_defines_method(c, name)) &&
            !cplan_self_may_lack_kernel(c, name) && !cplan_root_answers(c, id, BARE_SELF_ANY, name, NULL);
+  /* (a class or module of the program's named by its constant, `K.send(:format, ...)`: its class side, a singleton
+     def, an extended module's or an ancestor's, has no method of the name nor an undef of it (class_side_undef), and Class's chain, or
+     Module's, has none by CRuby's tables and the program's methods. Not one below a builtin class, whose singleton
+     methods CRuby's tables hold: `File.open`, `Process.exit`; nor a function that loads a file, which the load
+     graph reads only at its written call) */
+  if (rt == TY_CLASS) {
+    int ck = const_node_class_index(c, recv);
+    if (is_require_name(name) || is_load_name(name) || is_autoload_name(name) || ck < 0 || ck >= c->nclasses || c->classes[ck].is_native_class || c->classes[ck].core_slot >= 0 ||
+        class_builtin_superclass(c, ck) >= 0 || call_target(c, id, ck, name, CT_CMETHOD, NULL) >= 0 ||
+        class_side_undef(c, id, ck, name))
+      return 0;
+    return send_kernel_builtin_cls(c, id, comp_class_is_module(c, &c->classes[ck]) ? "Module" : "Class", name);
+  }
   /* (a receiver of a builtin type, nil's included: its class's chain, by CRuby's tables and the program's methods; a
      Boolean's both classes. Not a class object, whose singleton methods its class's chain does not hold) */
   if (rt == TY_BOOL)

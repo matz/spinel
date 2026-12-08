@@ -6318,6 +6318,20 @@ void register_alias_methods(Compiler *c, int modules) {
   mtab_leave(c);
 }
 
+/* Does an undef take name from class cls's class side where call id runs: the version of it the call meets there,
+   down the class side's chain (a singleton undef of cls's or of a superclass's, an extended module's), is an undef
+   (1), or the call's window holds one beside other versions, which it may meet (2)? 0 where no undef is met. */
+int class_side_undef(Compiler *c, int id, int cls, const char *name) {
+  ElabMeet m;
+  const LrDef *ds[8];
+  elab_call_meet(c, id, cls, name, 1, 0, &m, ds, 8);
+  if (m.at == ELAB_NO) return m.d && m.d->kind == LR_UNDEF;
+  if (m.at == ELAB_YES || m.win != ELAB_YES) return m.at == ELAB_YES ? 0 : 2;
+  int undefs = 0;
+  for (int i = 0; i < m.n && i < 8; i++) undefs += ds[i] && ds[i]->kind == LR_UNDEF;
+  return !undefs ? 0 : undefs == m.n && m.n <= 8 ? 1 : 2;
+}
+
 /* Each class's undefs, from the load record (elab_entries), in the order
    the load phase runs them: a definition of the name on the same class side
    after the undef defines it again (`undef a; def a = 10`), so only an undef

@@ -9,6 +9,8 @@ class DmSubstCheck
   %w[a b].each { |n| define_method("both_#{n}") { [defined?(n), n] } }
   %w[a b].each { |n| define_method("call_#{n}") { defined?(n.upcase) } }
   %w[a b].each { |n| define_method("shad_#{n}") { |n| [defined?(n), n] } }
+  [1, 2].each { |n| define_method("lam_def_#{n}") { -> { [defined?(n), defined?((n)), defined?(n).frozen?] } } }
+  [1, 2].each { |n| define_method("lam_shad_#{n}") { ->(n) { [defined?(n), n] } } }
 
   %w[a b].each { |n| define_method("mut_#{n}") { n << "!" } }
   ["x", "y"].each { |n| define_method("mutq_#{n}") { n << "!" } }
@@ -21,6 +23,8 @@ p [c.def_i_1, c.def_i_2, c.def_s_a, c.def_s_b, c.def_sym_foo]
 p c.both_a
 p c.call_a
 p c.shad_a("override")
+p c.lam_def_2.call
+p c.lam_shad_2.call(99)
 
 [:mut_a, :mut_b, :mutq_x].each do |m|
   begin

@@ -2,6 +2,8 @@
 ["local-variable", "a"]
 "method"
 ["local-variable", "override"]
+["local-variable", "local-variable", true]
+["local-variable", 99]
 mut_a: FrozenError: can't modify frozen String: "a"
 mut_b: FrozenError: can't modify frozen String: "b"
 mutq_x: FrozenError: can't modify frozen String: "x"

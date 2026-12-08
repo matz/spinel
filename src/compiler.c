@@ -933,6 +933,9 @@ void comp_free(Compiler *c) {
   free(c->ctr_site_why_scope); free(c->ctr_site_why_node);
   free(c->oa_walked_node);
   free(c->oa_walked_kind);
+  free(c->arr_want_ptr_ids);
+  free(c->oa_buf.read_slot); free(c->oa_buf.call_ret);
+  free(c->oa_buf.claimed); free(c->oa_buf.flags);
   free(c->lvw.head); free(c->lvw.next);
   free(c->lvws.head); free(c->lvws.next);
   free(c->kind_ix.head); free(c->kind_ix.tail); free(c->kind_ix.next);

@@ -15249,6 +15249,9 @@ sp_bool sp_PolyArray_include(sp_PolyArray *a, sp_RbVal v) {
 #pragma GCC visibility pop
 #endif
 /* Evicted ORange / Enumerator / boxed-collection cold helpers from spinel_rt.h. */
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility push(hidden)
+#endif
 sp_Enumerator *sp_enum_with_gsub(sp_Enumerator *e, sp_RbVal src, sp_RbVal pat, const char *meth) {
   SP_GC_ROOT(e); SP_GC_ROOT_RBVAL(src); SP_GC_ROOT_RBVAL(pat); SP_GC_ROOT_STR(meth);
   sp_enum_with_src(e, src, meth);
@@ -15890,3 +15893,6 @@ sp_RbVal sp_enum_first_boxed(sp_RbVal v) {
 sp_RbVal sp_enum_next_boxed(sp_RbVal v) {
   return sp_Enumerator_next((sp_Enumerator *)v.v.p);
 }
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility pop
+#endif

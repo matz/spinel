@@ -22718,12 +22718,32 @@ static int chk_site_answers(const char *cls, const char *hook, const char *owner
     if (sp_streq(ok[i][0], cls) && sp_streq(ok[i][1], hook)) return 1;
   return 0;
 }
+static void refuse_conv_hook_ty(Compiler *c, int site, TyKind t, const char *hook, const char *also);
 void refuse_conv_hook_at(Compiler *c, int site, int val, const char *hook) {
   TyKind t = comp_ntype(c, val);
   /* (a literal is of its class, whatever slot holds it) */
   NodeKind vk = nt_kind(c->nt, val);
   if (t == TY_POLY && vk == NK_ArrayNode) t = TY_POLY_ARRAY;
-  else if (t == TY_POLY && vk == NK_HashNode) t = TY_POLY_POLY_HASH;  const char *cls = chk_class_of(t);
+  else if (t == TY_POLY && vk == NK_HashNode) t = TY_POLY_POLY_HASH;
+  refuse_conv_hook_ty(c, site, t, hook, NULL);
+}
+/* is cls one of the space-separated class names in also (NULL for none) */
+static int chk_named_in(const char *cls, const char *also) {
+  size_t n = cls ? strlen(cls) : 0;
+  for (const char *p = also; n && p && *p; ) {
+    const char *e = strchr(p, ' ');
+    size_t m = e ? (size_t)(e - p) : strlen(p);
+    if (m == n && strncmp(p, cls, n) == 0) return 1;
+    p = e ? e + 1 : NULL;
+  }
+  return 0;
+}
+/* the same for a value of type t (an Array's element that join converts);
+   a value of a class `also` names (space-separated, NULL for none) the
+   site converts right besides */
+static void refuse_conv_hook_ty(Compiler *c, int site, TyKind t, const char *hook, const char *also) {
+  const char *cls = chk_class_of(t);
+  if (chk_named_in(cls, also)) return;
   char msg[512];
   /* a value of a kind only the run time knows (boxed): where a reopening
      redefines the hook for a class whose typed values it misses, the boxed
@@ -22734,7 +22754,8 @@ void refuse_conv_hook_at(Compiler *c, int site, int val, const char *hook) {
          but for to_proc: a boxed `&x` takes a Proc, a Method or a Symbol,
          and raises TypeError for any other value, whatever its to_proc) */
       if (!sp_streq(chk_pairs[i][1], hook) ||
-          (!sp_streq(hook, "to_proc") && chk_site_answers(chk_pairs[i][0], hook, chk_pairs[i][0]))) continue;
+          (!sp_streq(hook, "to_proc") && chk_site_answers(chk_pairs[i][0], hook, chk_pairs[i][0])) ||
+          chk_named_in(chk_pairs[i][0], also)) continue;
       snprintf(msg, sizeof msg, "an implicit conversion through %s of a value whose class only the run time knows, "
                "where the program redefines %s#%s, is not supported: the conversion would not call it; call %s "
                "explicitly here (see docs/limitations.md)", hook, chk_pairs[i][0], hook, hook);
@@ -22821,6 +22842,80 @@ static void refuse_conv_hook_block_arg(Compiler *c, int site, int e, int depth) 
     else refuse_conv_hook_block_arg(c, site, lv[l], depth + 1);
   }
 }
+/* The builtin methods that convert an argument to a String through its
+   to_str, with the argument positions that do (bit i for argument i), on
+   a String receiver; a receiver of `File`, `Regexp` or `String` names a
+   class method; no receiver, Kernel#String. String#+ is emit_string_add_bytes's. */
+static const struct { const char *recv, *name; unsigned pos; } to_str_takers[] = {
+  { "", "concat", ~0u }, { "", "<<", ~0u }, { "", "prepend", ~0u }, { "", "insert", 2 },
+  { "", "replace", 1 }, { "", "start_with?", ~0u }, { "", "end_with?", ~0u }, { "", "include?", 1 },
+  { "", "index", 1 }, { "", "rindex", 1 }, { "", "byteindex", 1 }, { "", "byterindex", 1 },
+  { "", "split", 1 }, { "", "sub", 3 }, { "", "gsub", 3 }, { "", "sub!", 3 }, { "", "gsub!", 3 },
+  { "", "count", ~0u }, { "", "delete", ~0u }, { "", "delete!", ~0u }, { "", "squeeze", ~0u },
+  { "", "squeeze!", ~0u }, { "", "tr", 3 }, { "", "tr!", 3 }, { "", "tr_s", 3 }, { "", "tr_s!", 3 },
+  { "", "ljust", 2 }, { "", "rjust", 2 }, { "", "center", 2 }, { "", "partition", 1 },
+  { "", "rpartition", 1 }, { "", "casecmp", 1 }, { "", "casecmp?", 1 }, { "", "<=>", 1 },
+  { "", "==", 1 }, { "", "===", 1 }, { "", "each_line", 1 }, { "", "lines", 1 },
+  { "", "crypt", 1 }, { "", "chomp", 1 }, { "", "chomp!", 1 }, { "", "delete_prefix", 1 },
+  { "", "delete_prefix!", 1 }, { "", "delete_suffix", 1 }, { "", "delete_suffix!", 1 },
+  { "", "unpack", 1 }, { "", "unpack1", 1 }, { "", "encode", ~0u }, { "", "encode!", ~0u },
+  { "", "force_encoding", 1 }, { "", "scan", 1 }, { "", "match", 1 }, { "", "match?", 1 },
+  { "", "=~", 1 },
+  { "File", "join", ~0u }, { "File", "basename", ~0u }, { "File", "extname", 1 },
+  { "Regexp", "escape", 1 }, { "Regexp", "quote", 1 }, { "Regexp", "union", ~0u }, { "Regexp", "new", 1 },
+  { "String", "new", 1 }, { NULL, "String", 1 }, { NULL, NULL, 0 },
+};
+/* An argument a builtin method converts to a String (to_str_takers) of a
+   builtin class whose to_str the program redefines; and an element of the
+   Array that Array#join converts the same way. */
+static TyKind chk_type(Compiler *c, int v) {
+  /* (a value only a builtin's argument reads has no recorded type) */
+  TyKind t = comp_ntype(c, v);
+  return t == TY_UNKNOWN ? infer_type(c, v) : t;
+}
+static void refuse_to_str_takers(Compiler *c) {
+  int any = 0;
+  for (int i = 0; i < chk_n && !any; i++) any = sp_streq(chk_pairs[i][1], "to_str");
+  if (!any) return;
+  const NodeTable *nt = c->nt;
+  int cnt = 0;
+  const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &cnt);
+  for (int i = 0; i < cnt; i++) {
+    int id = ids[i];
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver");
+    if (!nm) continue;
+    if (recv >= 0 && sp_streq(nm, "join") && nt_ref(nt, id, "block") < 0 && nt_kind(nt, recv) != NK_ConstantReadNode) {
+      TyKind rt = chk_type(c, recv);
+      /* (an Array element's own to_str joins right) */
+      if (rt == TY_POLY_ARRAY) refuse_conv_hook_ty(c, id, TY_POLY, "to_str", "Array");
+      else if (ty_is_array(rt) || ty_is_obj_array(rt)) refuse_conv_hook_ty(c, id, ty_array_elem(rt), "to_str", "Array");
+      continue;
+    }
+    const char *rk = recv < 0 ? NULL : nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name")
+                   : ty_is_string(chk_type(c, recv)) ? "" : NULL;
+    if (recv >= 0 && !rk) continue;
+    unsigned pos = 0;
+    for (int q = 0; to_str_takers[q].name && !pos; q++)
+      if (sp_streq(to_str_takers[q].name, nm) &&
+          (rk ? to_str_takers[q].recv && sp_streq(to_str_takers[q].recv, rk) : !to_str_takers[q].recv))
+        pos = to_str_takers[q].pos;
+    if (!pos) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    for (int a = 0; a < an && a < 32; a++) {
+      if (!(pos & (1u << a)) || nt_kind(nt, av[a]) == NK_KeywordHashNode) continue;
+      /* (`s << 5` and `s.concat(5)` append the codepoint; String() and
+         Regexp.escape answer a Symbol right: String() calls its to_str,
+         Regexp.escape takes its name; `==` and `===` answer an Array and a
+         Symbol right: false, as their own == answers) */
+      TyKind at = chk_type(c, av[a]);
+      const char *also = sp_streq(nm, "<<") || sp_streq(nm, "concat") ? "Integer"
+                       : sp_streq(nm, "==") || sp_streq(nm, "===") ? "Array Symbol"
+                       : !rk || sp_streq(nm, "escape") || sp_streq(nm, "quote") ? "Symbol" : NULL;
+      refuse_conv_hook_ty(c, av[a], at, "to_str", also);
+    }
+  }
+}
 /* Is block-parameter or target list `id` (a ParametersNode's requireds or a
    MultiTargetNode's lefts) one a single yielded value of a hooked class
    would destructure: two or more targets, the first of a builtin class, the
@@ -22871,6 +22966,7 @@ void refuse_conv_hook_sites(Compiler *c) {
     int f = chk_destructure_first(c, lv, ln);
     if (f >= 0) refuse_conv_hook_at(c, ids[i], f, "to_ary");
   }
+  refuse_to_str_takers(c);
 }
 int desugar_conditional_defs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;

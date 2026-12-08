@@ -3092,6 +3092,154 @@ spinel: test/reject/time_parse_no_require.rb:7: Time.parse is not supported with
 spinel: test/reject/time_strptime_no_require.rb:7: Time.strptime is not supported without `require "time"`, which defines it in CRuby (see docs/limitations.md)
 == test/reject/time_strptime_no_require.rb [promote] rc=1
 spinel: test/reject/time_strptime_no_require.rb:7: Time.strptime is not supported without `require "time"`, which defines it in CRuby (see docs/limitations.md)
+== test/reject/to_str_hook_array_plus.rb [default] rc=1
+spinel: test/reject/to_str_hook_array_plus.rb:9: an implicit conversion through to_str of a value whose class only the run time knows, where the program redefines Integer#to_str, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_array_plus.rb [promote] rc=1
+spinel: test/reject/to_str_hook_array_plus.rb:9: an implicit conversion through to_str of a value whose class only the run time knows, where the program redefines Integer#to_str, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_basename.rb [default] rc=1
+spinel: test/reject/to_str_hook_basename.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_basename.rb [promote] rc=1
+spinel: test/reject/to_str_hook_basename.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_casecmp.rb [default] rc=1
+spinel: test/reject/to_str_hook_casecmp.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_casecmp.rb [promote] rc=1
+spinel: test/reject/to_str_hook_casecmp.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_center.rb [default] rc=1
+spinel: test/reject/to_str_hook_center.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_center.rb [promote] rc=1
+spinel: test/reject/to_str_hook_center.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_chomp.rb [default] rc=1
+spinel: test/reject/to_str_hook_chomp.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_chomp.rb [promote] rc=1
+spinel: test/reject/to_str_hook_chomp.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_cmp.rb [default] rc=1
+spinel: test/reject/to_str_hook_cmp.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_cmp.rb [promote] rc=1
+spinel: test/reject/to_str_hook_cmp.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_concat.rb [default] rc=1
+spinel: test/reject/to_str_hook_concat.rb:9: an implicit conversion of a value of class Symbol through Symbol#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_concat.rb [promote] rc=1
+spinel: test/reject/to_str_hook_concat.rb:9: an implicit conversion of a value of class Symbol through Symbol#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_count.rb [default] rc=1
+spinel: test/reject/to_str_hook_count.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_count.rb [promote] rc=1
+spinel: test/reject/to_str_hook_count.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_crypt.rb [default] rc=1
+spinel: test/reject/to_str_hook_crypt.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_crypt.rb [promote] rc=1
+spinel: test/reject/to_str_hook_crypt.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_delete.rb [default] rc=1
+spinel: test/reject/to_str_hook_delete.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_delete.rb [promote] rc=1
+spinel: test/reject/to_str_hook_delete.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_delete_prefix.rb [default] rc=1
+spinel: test/reject/to_str_hook_delete_prefix.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_delete_prefix.rb [promote] rc=1
+spinel: test/reject/to_str_hook_delete_prefix.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_delete_suffix.rb [default] rc=1
+spinel: test/reject/to_str_hook_delete_suffix.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_delete_suffix.rb [promote] rc=1
+spinel: test/reject/to_str_hook_delete_suffix.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_each_line.rb [default] rc=1
+spinel: test/reject/to_str_hook_each_line.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_each_line.rb [promote] rc=1
+spinel: test/reject/to_str_hook_each_line.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_encode.rb [default] rc=1
+spinel: test/reject/to_str_hook_encode.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_encode.rb [promote] rc=1
+spinel: test/reject/to_str_hook_encode.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_end_with.rb [default] rc=1
+spinel: test/reject/to_str_hook_end_with.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_end_with.rb [promote] rc=1
+spinel: test/reject/to_str_hook_end_with.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_eq.rb [default] rc=1
+spinel: test/reject/to_str_hook_eq.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_eq.rb [promote] rc=1
+spinel: test/reject/to_str_hook_eq.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_gsub.rb [default] rc=1
+spinel: test/reject/to_str_hook_gsub.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_gsub.rb [promote] rc=1
+spinel: test/reject/to_str_hook_gsub.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_include.rb [default] rc=1
+spinel: test/reject/to_str_hook_include.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_include.rb [promote] rc=1
+spinel: test/reject/to_str_hook_include.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_index.rb [default] rc=1
+spinel: test/reject/to_str_hook_index.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_index.rb [promote] rc=1
+spinel: test/reject/to_str_hook_index.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_insert.rb [default] rc=1
+spinel: test/reject/to_str_hook_insert.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_insert.rb [promote] rc=1
+spinel: test/reject/to_str_hook_insert.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_join_array.rb [default] rc=1
+spinel: test/reject/to_str_hook_join_array.rb:9: an implicit conversion through to_str of a value whose class only the run time knows, where the program redefines Integer#to_str, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_join_array.rb [promote] rc=1
+spinel: test/reject/to_str_hook_join_array.rb:9: an implicit conversion through to_str of a value whose class only the run time knows, where the program redefines Integer#to_str, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_join_file.rb [default] rc=1
+spinel: test/reject/to_str_hook_join_file.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_join_file.rb [promote] rc=1
+spinel: test/reject/to_str_hook_join_file.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_kernel_string.rb [default] rc=1
+spinel: test/reject/to_str_hook_kernel_string.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_kernel_string.rb [promote] rc=1
+spinel: test/reject/to_str_hook_kernel_string.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_ljust.rb [default] rc=1
+spinel: test/reject/to_str_hook_ljust.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_ljust.rb [promote] rc=1
+spinel: test/reject/to_str_hook_ljust.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_partition.rb [default] rc=1
+spinel: test/reject/to_str_hook_partition.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_partition.rb [promote] rc=1
+spinel: test/reject/to_str_hook_partition.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_prepend.rb [default] rc=1
+spinel: test/reject/to_str_hook_prepend.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_prepend.rb [promote] rc=1
+spinel: test/reject/to_str_hook_prepend.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_regexp_escape.rb [default] rc=1
+spinel: test/reject/to_str_hook_regexp_escape.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_regexp_escape.rb [promote] rc=1
+spinel: test/reject/to_str_hook_regexp_escape.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_regexp_union.rb [default] rc=1
+spinel: test/reject/to_str_hook_regexp_union.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_regexp_union.rb [promote] rc=1
+spinel: test/reject/to_str_hook_regexp_union.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_replace.rb [default] rc=1
+spinel: test/reject/to_str_hook_replace.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_replace.rb [promote] rc=1
+spinel: test/reject/to_str_hook_replace.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_shovel.rb [default] rc=1
+spinel: test/reject/to_str_hook_shovel.rb:9: an implicit conversion of a value of class Symbol through Symbol#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_shovel.rb [promote] rc=1
+spinel: test/reject/to_str_hook_shovel.rb:9: an implicit conversion of a value of class Symbol through Symbol#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_split.rb [default] rc=1
+spinel: test/reject/to_str_hook_split.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_split.rb [promote] rc=1
+spinel: test/reject/to_str_hook_split.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_squeeze.rb [default] rc=1
+spinel: test/reject/to_str_hook_squeeze.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_squeeze.rb [promote] rc=1
+spinel: test/reject/to_str_hook_squeeze.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_start_with.rb [default] rc=1
+spinel: test/reject/to_str_hook_start_with.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_start_with.rb [promote] rc=1
+spinel: test/reject/to_str_hook_start_with.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_string_new.rb [default] rc=1
+spinel: test/reject/to_str_hook_string_new.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_string_new.rb [promote] rc=1
+spinel: test/reject/to_str_hook_string_new.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_sub.rb [default] rc=1
+spinel: test/reject/to_str_hook_sub.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_sub.rb [promote] rc=1
+spinel: test/reject/to_str_hook_sub.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_tr.rb [default] rc=1
+spinel: test/reject/to_str_hook_tr.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_tr.rb [promote] rc=1
+spinel: test/reject/to_str_hook_tr.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_unpack.rb [default] rc=1
+spinel: test/reject/to_str_hook_unpack.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+== test/reject/to_str_hook_unpack.rb [promote] rc=1
+spinel: test/reject/to_str_hook_unpack.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
 == test/reject/top_def_calls_main_singleton_class_self.rb [default] rc=1
 spinel: test/reject/top_def_calls_main_singleton_class_self.rb:6: a top-level method's self is not modelled: this call finds main's singleton method when the method runs on main and Object's when it runs on another object
 == test/reject/top_def_calls_main_singleton_class_self.rb [promote] rc=1

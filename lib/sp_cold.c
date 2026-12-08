@@ -2839,6 +2839,7 @@ static void SP_CONSTRUCTOR sp_bt_exe_init(void) {
    without a line, leaves the frame without one (lines[i] stays 0). A return
    address is one past the call, so the call's own line is asked at addr - 1.
    The file of the line goes to files[i] (malloc'd), for sp_bt_block_depth. */
+static int sp_bt_c_source(const char *file);
 static void sp_bt_lines_ask(void **buf, int n, int *lines, char **files) {
   char exe[1024];
   Dl_info di;
@@ -2860,7 +2861,7 @@ static void sp_bt_lines_ask(void **buf, int n, int *lines, char **files) {
 #endif
   uintptr_t bias = sp_bt_load_bias(di.dli_fbase);
   char cmd[4096];
-  int o = snprintf(cmd, sizeof cmd, "%s -e '%s'", a2l, exe);
+  int o = snprintf(cmd, sizeof cmd, "%s -i -a -e '%s'", a2l, exe);
   for (int i = 0; i < n && o < (int)sizeof cmd - 32; i++)
     o += snprintf(cmd + o, sizeof cmd - (size_t)o, " 0x%lx", (unsigned long)((uintptr_t)buf[i] - 1 - bias));
   /* (a host without addr2line: the shell's complaint is not the program's
@@ -2868,15 +2869,32 @@ static void sp_bt_lines_ask(void **buf, int n, int *lines, char **files) {
   if (o < (int)sizeof cmd - 16) snprintf(cmd + o, sizeof cmd - (size_t)o, " 2>/dev/null");
   FILE *p = popen(cmd, "r");
   if (!p) return;
+  /* -i -a: each address is printed as a line "0x...", then one "file:line" for each function inlined at it,
+     innermost first. gcc may inline the raise helper of spinel_rt.h into the method that raises: the first entry is
+     then the runtime's header, and the frame's line is the one of the .rb source beneath it. */
   char line[2048];
-  for (int i = 0; i < n && SP_SIG_BLOCKING(fgets(line, sizeof line, p)); i++) {
-    lines[i] = 0;   /* answered, if with no line (sp_bt_lines keeps it) */
-    char *c = strrchr(line, ':');
-    if (c && c[1] >= '1' && c[1] <= '9') {
-      lines[i] = atoi(c + 1);
-      if (files) files[i] = strndup(line, (size_t)(c - line));
+  int idx = -1;
+  char *picked = (char *)calloc((size_t)n, 1);
+  while (picked && SP_SIG_BLOCKING(fgets(line, sizeof line, p))) {
+    size_t ll = strcspn(line, "\n");
+    line[ll] = 0;
+    if (ll > 2 && line[0] == '0' && line[1] == 'x' && strspn(line + 2, "0123456789abcdef") == ll - 2) {
+      if (++idx < n) lines[idx] = 0;   /* answered, if with no line (sp_bt_lines keeps it) */
+      continue;
     }
+    if (idx < 0 || idx >= n || picked[idx]) continue;
+    char *c = strrchr(line, ':');
+    if (!(c && c[1] >= '1' && c[1] <= '9')) continue;
+    char *f = strndup(line, (size_t)(c - line));
+    int c_src = sp_bt_c_source(f);
+    if (lines[idx] == 0 || !c_src) {
+      lines[idx] = atoi(c + 1);
+      if (files) { free(files[idx]); files[idx] = f; f = NULL; }
+    }
+    free(f);
+    if (!c_src) picked[idx] = 1;
   }
+  free(picked);
   pclose(p);
 }
 #elif defined(__APPLE__) && defined(HAVE_EXECINFO_H)
@@ -7096,6 +7114,54 @@ int64_t sp_unbox_i64(sp_RbVal v) {
 sp_RbVal sp_box_i64(int64_t v) {
   if (v >= (int64_t)INTPTR_MIN && v <= (int64_t)INTPTR_MAX) return sp_box_int((sp_int)v);
   return sp_box_bigint(sp_bigint_new_int(v));
+}
+sp_RbVal sp_box_u64(uint64_t v) {
+  if (v > (uint64_t)INT64_MAX) return sp_box_bigint(sp_bigint_new_u64(v));
+  return sp_box_i64((int64_t)v);
+}
+
+/* A Bignum into an ffi :int64 / :uint64 argument, as the ffi gem's NUM2LL
+   and NUM2ULL take it: the whole value when the C type holds it, else
+   RangeError, never its low 64 bits. An unsigned one also takes a negative
+   value down to -2**63, as its two's complement. */
+int64_t sp_ffi_i64_of_big(sp_Bigint *b) {
+  uint64_t u;
+  int neg = b && sp_bigint_sign(b) < 0;
+  if (!sp_bigint_mag_u64(b, &u) || u > (uint64_t)INT64_MAX + (neg ? 1 : 0))
+    sp_raise_cls("RangeError", "bignum too big to convert into 'long long'");
+  return neg ? (int64_t)(0 - u) : (int64_t)u;
+}
+uint64_t sp_ffi_u64_of_big(sp_Bigint *b) {
+  uint64_t u;
+  if (!sp_bigint_mag_u64(b, &u))
+    sp_raise_cls("RangeError", "bignum too big to convert into 'unsigned long long'");
+  if (!b || sp_bigint_sign(b) >= 0) return u;
+  if (u > (uint64_t)INT64_MAX + 1)
+    sp_raise_cls("RangeError", "bignum out of range of unsigned long long");
+  return 0 - u;
+}
+/* A boxed value into one: an Integer, a Bignum as above, a Float truncated
+   when the C type holds it; anything else (and a Float past the range)
+   as an ffi integer argument converts and raises */
+sp_int sp_poly_arg_int_chk_slow(sp_RbVal v);
+int64_t sp_ffi_int64_of_slow(sp_RbVal v, int is_unsigned) {
+  if (v.tag == SP_TAG_BIGINT)
+    return is_unsigned ? (int64_t)sp_ffi_u64_of_big((sp_Bigint *)v.v.p) : sp_ffi_i64_of_big((sp_Bigint *)v.v.p);
+  if (v.tag == SP_TAG_FLT) {
+    double d = v.v.f;
+    if (d >= -9223372036854775808.0 && d < (is_unsigned ? 18446744073709551616.0 : 9223372036854775808.0))
+      return d >= 9223372036854775808.0 ? (int64_t)(uint64_t)d : (int64_t)d;
+  }
+  return (int64_t)sp_poly_arg_int_chk_slow(v);
+}
+/* A boxed value as an extra argument of a variadic ffi_func: the 64 bits
+   of an Integer from -2**63 to 2**64-1, for `%lld` or `%llu`. A varargs
+   call has one C type per argument, so a value that is no Integer raises. */
+int64_t sp_ffi_vararg_i64(sp_RbVal v) {
+  if (v.tag == SP_TAG_INT) return (int64_t)v.v.i;
+  if (v.tag != SP_TAG_BIGINT) sp_raise_cls("TypeError", "ffi variadic argument: a boxed value must be an Integer");
+  sp_Bigint *b = (sp_Bigint *)v.v.p;
+  return b && sp_bigint_sign(b) < 0 ? sp_ffi_i64_of_big(b) : (int64_t)sp_ffi_u64_of_big(b);
 }
 sp_RbVal sp_box_encoding(sp_Encoding e) { sp_RbVal r; r.tag = SP_TAG_ENCODING; r.cls_id = 0; r.v.s = sp_encoding_name(e); return r; }
 /* Encoding.find(name) with a name known at run time: an Encoding answers

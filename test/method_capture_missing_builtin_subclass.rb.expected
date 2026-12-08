@@ -1,0 +1,18 @@
+true
+true
+42
+42
+1
+[:a]
+[:mm, :ok_x, [1, 2]]
+NameError
+2
+1
+[:mm, :ok_y, []]
+NameError
+"AB"
+[:mm, :ok_z, [3]]
+NameError
+:ok_q
+-1
+H

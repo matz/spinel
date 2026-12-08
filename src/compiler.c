@@ -8071,31 +8071,6 @@ void comp_stamp_nodes_from(Compiler *c, int base, int ref_id) {
                        c->node_cbody ? c->node_cbody[ref_id] : -1);
 }
 
-static const Compiler *g_ec_c;
-static const NodeTable *g_ec_nt;
-static int g_ec_nscopes = -1, g_ec_any, g_ec_cap;
-static unsigned g_ec_rew;
-static unsigned char *g_ec_has;
-
-int comp_scope_has_env_child(const Compiler *c, int si) {
-  if (!c || si < 0 || si >= c->nscopes) return 0;
-  if (g_ec_c != c || g_ec_nt != c->nt || g_ec_nscopes != c->nscopes || g_ec_rew != c->nscope_rewrites) {
-    if (c->nscopes > g_ec_cap) {
-      int ncap = c->nscopes + 64;
-      g_ec_has = sp_xrealloc(g_ec_has, (size_t)ncap);
-      g_ec_cap = ncap;
-    }
-    if (c->nscopes > 0) memset(g_ec_has, 0, (size_t)c->nscopes);
-    g_ec_any = 0;
-    for (int i = 1; i < c->nscopes; i++) {
-      int h = c->scopes[i].env_host - 1;
-      if (h >= 0 && h < c->nscopes) { g_ec_has[h] = 1; g_ec_any = 1; }
-    }
-    g_ec_c = c; g_ec_nt = c->nt; g_ec_nscopes = c->nscopes; g_ec_rew = c->nscope_rewrites;
-  }
-  return g_ec_any && g_ec_has[si];
-}
-
 /* Free file-static lookup caches owned by `c` (or `c->nt`) so multiple
    compiles in one process neither leak heap memory nor suffer pointer-reuse
    ABA collisions with a freed Compiler / NodeTable / ClassInfo array. */
@@ -8140,11 +8115,6 @@ static void comp_static_caches_free(const Compiler *c) {
   if (g_shn_c == c) {
     free(g_shn); g_shn = NULL;
     g_shn_cap = g_shn_n = g_shn_scopes = 0; g_shn_c = NULL;
-  }
-  if (g_ec_c == c || g_ec_nt == c->nt) {
-    free(g_ec_has); g_ec_has = NULL;
-    g_ec_cap = g_ec_any = 0; g_ec_nscopes = -1; g_ec_rew = 0;
-    g_ec_c = NULL; g_ec_nt = NULL;
   }
 }
 

@@ -3049,8 +3049,12 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
             else {
               /* An overflow-promoted integer (e.g. a backoff computed by
                  repeated *2) arrives as sp_Bigint*. Narrow it to the C
-                 integer the FFI arg expects, not the pointer value. */
-              buf_puts(&call_buf, "(("); buf_puts(&call_buf, ffi_c_type(spec)); buf_puts(&call_buf, ")sp_bigint_to_int(");
+                 integer the FFI arg expects, not the pointer value. A 64-bit
+                 one takes the whole value, and one past its range is the
+                 ffi gem's RangeError, not its low 64 bits. */
+              FfiInt64Kind k64 = ffi_spec_int64(spec);
+              buf_puts(&call_buf, "(("); buf_puts(&call_buf, ffi_c_type(spec));
+              buf_puts(&call_buf, k64 == FFI_U64 ? ")sp_ffi_u64_of_big(" : k64 == FFI_I64 ? ")sp_ffi_i64_of_big(" : ")sp_bigint_to_int(");
               emit_expr(c, argv[ai], &call_buf); buf_puts(&call_buf, "))");
             }
           }
@@ -3069,8 +3073,11 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           else if (hold) ffi_arg_hold(&call_buf, arg_at, &pre_buf, tb, ai);
         }
         /* Extra variadic args: promote by inferred type (int->sp_int,
-           float->double, str->const char*, ptr->void*). A poly-typed vararg
-           has no compile-time C type to promote to, so reject it loudly.
+           float->double, str->const char*, ptr->void*). A boxed vararg goes
+           as a 64-bit integer (`%lld` / `%llu`): it is what an :int64 or
+           :uint64 answer is where the Integer does not hold it, and one that
+           holds no Integer raises TypeError as it runs. Any other type has
+           no C type to promote to, so reject it loudly.
            An Integer goes at the target's Integer width, sp_int, not at
            long long: on an ILP32 target a `%d` reads 4 bytes, and an 8-byte
            long long shifted every later vararg by 4 (a following `%s` then
@@ -3090,10 +3097,12 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
             else if (at == TY_STRING) {
               emit_expr(c, argv[ai], &call_buf);
             }
+            else if (at == TY_POLY) {
+              buf_puts(&call_buf, "((long long)sp_ffi_vararg_i64("); emit_expr(c, argv[ai], &call_buf); buf_puts(&call_buf, "))");
+            }
             else {
-              /* A poly (or otherwise non-scalar) vararg has no compile-time C
-                 type -- int vs string is indistinguishable in a C varargs call,
-                 so promoting it would be a silent-wrong. Reject loudly. */
+              /* A non-scalar vararg has no compile-time C type, so promoting
+                 it would be a silent-wrong. Reject loudly. */
               free(call_buf.p);
               unsupported(c, argv[ai], "ffi variadic argument (needs a concrete int/float/str type)");
               return 1;
@@ -3102,7 +3111,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
                among them is rooted */
             if (root_strs)
               ffi_arg_to_temp(&call_buf, arg_at, &pre_buf,
-                              at == TY_STRING ? "const char *" : at == TY_FLOAT ? "double" : "sp_int",
+                              at == TY_STRING ? "const char *" : at == TY_FLOAT ? "double" : at == TY_POLY ? "long long" : "sp_int",
                               tb, ai, at == TY_STRING && ffi_str_arg_collectable(c, argv[ai]));
             else if (hold_strs && ffi_str_arg_fresh(c, fi, ai, argv, fixed_argc, is_vararg))
               ffi_arg_hold(&call_buf, arg_at, &pre_buf, tb, ai);
@@ -3181,9 +3190,16 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           if (bytes) buf_puts(b, ")");
         }
         else {
-          /* numeric / bool: cast to sp_int or sp_float */
+          /* numeric / bool: cast to sp_int or sp_float; a 64-bit integer
+             the Integer does not hold (ffi_ret_to_ty typed the call boxed)
+             answers an Integer, or a Bignum past the word */
           int ffi_ret_is_float = (sp_streq(ret_spec, "float") || sp_streq(ret_spec, "double"));
-          if (ffi_ret_is_float) {
+          if (ffi_int64_boxes(ret_spec)) {
+            buf_printf(b, "%s((%s)(%s))",
+                       ffi_spec_int64(ret_spec) == FFI_U64 ? "sp_box_u64" : "sp_box_i64",
+                       ffi_c_type(ret_spec), call_buf.p);
+          }
+          else if (ffi_ret_is_float) {
             buf_puts(b, "((sp_float)("); buf_puts(b, call_buf.p); buf_puts(b, "))");
           }
           else {
@@ -10038,13 +10054,29 @@ void emit_refl_im_params(Compiler *c, Buf *b) {
    their self (cplan_rt_site_body). */
 int emit_op_class_new(Compiler *c, const BopCtx *x, Buf *b) {
   int site;
-  if (cplan_class_new(c, x->id, &site) != CNEW_RUNTIME) { buf_printf(b, "((sp_Class){%d})", site); return 1; }
+  Buf mb; memset(&mb, 0, sizeof mb);
+  int nm = 0;
+  if (cplan_class_new(c, x->id, &site) != CNEW_RUNTIME) {
+    nm = emit_anc_dyn_mark_cls_expr(site, &mb);
+    if (nm) buf_printf(b, "(%s((sp_Class){%d}))", mb.p, site);
+    else buf_printf(b, "((sp_Class){%d})", site);
+    free(mb.p);
+    return 1;
+  }
+  nm = emit_anc_dyn_mark_cls_expr(site, &mb);
   int body = cplan_rt_site_body(c, site);
-  if (body < 0) { buf_printf(b, "sp_rtclass_new(%d, %d)", site, comp_class_is_module(c, &c->classes[site])); return 1; }
+  if (body < 0) {
+    if (nm) buf_printf(b, "(%ssp_rtclass_new(%d, %d))", mb.p, site, comp_class_is_module(c, &c->classes[site]));
+    else buf_printf(b, "sp_rtclass_new(%d, %d)", site, comp_class_is_module(c, &c->classes[site]));
+    free(mb.p);
+    return 1;
+  }
   int t = ++g_tmp;
   char cls[32];
   snprintf(cls, sizeof cls, "_t%d", t);
   buf_printf(b, "({ sp_Class _t%d = sp_rtclass_new(%d, %d); ", t, site, comp_class_is_module(c, &c->classes[site]));
+  if (nm) buf_printf(b, "(void)(%s0); ", mb.p);
+  free(mb.p);
   buf_printf(b, "(void)%s(", mc_method(c, &c->scopes[body]));
   emit_cmethod_self_cls_arg(c, body, site, cls, b);
   buf_printf(b, "); _t%d; })", t);

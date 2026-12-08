@@ -4176,7 +4176,7 @@ static VoAction hash_new_blockless_node(VoWalk *w, int node, int depth, void *ud
     LocalVar *lv = sc ? scope_local(sc, vn) : NULL;
     if (!sc || !lv || lv->is_param || lv->is_block_param || lv->is_cell || lv->maybe_unset) return VO_STOP_0;
     int si = (int)(sc - c->scopes);
-    if (lv->owner != si || comp_scope_has_env_child(c, si)) return VO_STOP_0;
+    if (lv->owner != si || sc->has_env_child) return VO_STOP_0;
     VoFrame fr;
     VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(si, vn), depth, &fr);
     if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;

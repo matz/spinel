@@ -30,7 +30,7 @@ case "$SP" in /*) ;; *) SP=$(pwd)/$SP ;; esac
 [ -x "$SP" ] || { echo "incremental-bench: build bin/spinel first" >&2; exit 2; }
 T=$(mktemp -d "${TMPDIR:-/tmp}/spinel-incremental-bench.XXXXXX") || exit 2
 trap 'rm -rf "$T"' EXIT
-unset SPINEL_NO_CACHE SPINEL_KEEP_UNITS SPINEL_UNIT_DROP_DECL 2>/dev/null
+unset SPINEL_NO_CACHE SPINEL_KEEP_UNITS SPINEL_UNIT_DROP_DECL SPINEL_UNIT_SHARED_HEADER 2>/dev/null
 SPINEL_INCREMENTAL_STRICT=1
 export SPINEL_INCREMENTAL_STRICT
 NC=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)

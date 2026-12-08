@@ -9776,11 +9776,17 @@ typedef struct {
   int allow_rbconfig;
   const unsigned char *match_hot;   /* per node: its frame reads the match state, so a match there runs */
   int core_mixed;   /* a module is mixed into a core class: String#== is still String's own, every other fold stops */
-  int eq_in_block;  /* `==` is written, or a module prepended, where the class may be String: in a block a hook may run on String, or on a constant other than String */
+  int eq_in_block;  /* `==` is written, or a module prepended, where the class may be String: in a block a hook may run on String, or on a constant other than String; or a method is written under a name from a variable */
 } PreNtCtx;
 
 static int pre_nt_is_core_op_owner(const char *nm) {
   return nm && sp_pre_is_core_op_owner(nm, strlen(nm));
+}
+
+/* Is `nm` a call that changes a method's visibility? `private :==` in a
+   reopened String makes `RUBY_ENGINE == "ruby"` raise NoMethodError. */
+static int pre_nt_is_visibility_name(const char *nm) {
+  return nm && (sp_streq(nm, "private") || sp_streq(nm, "protected"));
 }
 
 static int pre_nt_body_redefines_op(NodeTable *nt, int id, int depth) {
@@ -9807,6 +9813,16 @@ static int pre_nt_body_redefines_op(NodeTable *nt, int id, int depth) {
       if (ac == 0) return 1;
       const char *mn = vis_arg_name(nt, av[0]);
       if (!mn || sp_pre_is_folded_op(mn)) return 1;
+    }
+    /* `private :==`; `private def helper` and a bare `private` name no
+       operator, and the def is read by itself */
+    if (pre_nt_is_visibility_name(cn)) {
+      int ac = 0; const int *av = call_args(nt, id, &ac);
+      for (int i = 0; i < ac; i++) {
+        if (nt_kind(nt, av[i]) == NK_DefNode) continue;
+        const char *mn = vis_arg_name(nt, av[i]);
+        if (!mn || sp_pre_is_folded_op(mn)) return 1;
+      }
     }
   }
   for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++)
@@ -10158,7 +10174,8 @@ static int pre_nt_subtree_writes_eq(NodeTable *nt, int id, int depth) {
   if (k == NK_CallNode) {
     const char *cn = nt_str(nt, id, "name");
     if (cn && (sp_streq(cn, "define_method") || sp_streq(cn, "alias_method") ||
-               sp_streq(cn, "undef_method") || sp_streq(cn, "remove_method"))) {
+               sp_streq(cn, "undef_method") || sp_streq(cn, "remove_method") ||
+               pre_nt_is_visibility_name(cn))) {
       int ac = 0; const int *av = call_args(nt, id, &ac);
       for (int i = 0; i < ac; i++) { const char *mn = vis_arg_name(nt, av[i]); if (mn && sp_streq(mn, "==")) return 1; }
     }
@@ -10179,6 +10196,16 @@ static int pre_nt_args_name_eq(NodeTable *nt, const int *av, int ac, int first) 
   for (int i = first; i < ac; i++) {
     const char *mn = vis_arg_name(nt, av[i]);
     if (mn && sp_streq(mn, "==")) return 1;
+  }
+  return 0;
+}
+
+/* Does a private or protected call have the literal name of a folded
+   operator among its arguments (from `first`, past the name of a send)? */
+static int pre_nt_args_name_folded(NodeTable *nt, const int *av, int ac, int first) {
+  for (int i = first; i < ac; i++) {
+    const char *mn = vis_arg_name(nt, av[i]);
+    if (mn && sp_pre_is_folded_op(mn)) return 1;
   }
   return 0;
 }
@@ -10219,6 +10246,86 @@ static int pre_nt_in_block(NodeTable *nt, int id) {
   return 0;
 }
 
+static int pre_nt_name_cmp(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+/* The constants written by an assignment (`Target = String`, a multiple
+   assignment, `||=`), sorted by name: each may be String. A `class Target`
+   or `module Target` header writes a class of the program, and so does
+   `Point = Struct.new(...)`, `Class.new`, `Module.new` or `Data.define`.
+   Built once per scan: a program has one class body per class. */
+static const char **pre_nt_assigned_consts(NodeTable *nt, int n0, int *count) {
+  const char **set = NULL;
+  int n = 0, cap = 0;
+  for (int id = 0; id < n0; id++) {
+    if (nt_is_class_or_mod_kind(nt_kind(nt, id))) continue;
+    const char *wn = engine_written(nt, id);
+    if (!wn) continue;
+    int val = nt_ref(nt, id, "value");
+    if (val >= 0 && nt_kind(nt, val) == NK_CallNode) {
+      const char *cn = nt_str(nt, val, "name");
+      const char *rn = pre_nt_const_name(nt, nt_ref(nt, val, "receiver"), 1);
+      if (cn && rn && sp_streq(cn, "new") && (sp_streq(rn, "Struct") || sp_streq(rn, "Class") || sp_streq(rn, "Module"))) continue;
+      if (cn && rn && sp_streq(cn, "define") && sp_streq(rn, "Data")) continue;
+    }
+    if (n == cap) { cap = cap ? cap * 2 : 16; set = sp_xrealloc(set, (size_t)cap * sizeof *set); }
+    set[n++] = wn;
+  }
+  if (n > 1) qsort(set, (size_t)n, sizeof *set, pre_nt_name_cmp);
+  *count = n;
+  return set;
+}
+
+/* Is the constant `leaf` in the set pre_nt_assigned_consts built? */
+static int pre_nt_const_assigned(const char **set, int count, const char *leaf) {
+  return leaf && count > 0 && bsearch(&leaf, set, (size_t)count, sizeof *set, pre_nt_name_cmp) != NULL;
+}
+
+/* Does a define_method, alias_method, undef_method or remove_method call
+   take its name from a variable (from `first`, past the name of a send)?
+   A block parameter of a literal list (`[:==].each { |n| ... }`) is one:
+   the list is unrolled after this scan. */
+static int pre_nt_args_name_var(NodeTable *nt, const int *av, int ac, int first) {
+  return ac > first && !vis_arg_name(nt, av[first]);
+}
+
+/* Does a class_eval family call take a text with an interpolation
+   (`"def #{name}(o) = true"`)? */
+static int pre_nt_args_interp(NodeTable *nt, const int *av, int ac, int first) {
+  for (int i = first; i < ac; i++) {
+    if (nt_kind(nt, av[i]) == NK_InterpolatedStringNode) return 1;
+  }
+  return 0;
+}
+
+/* Is node `id` in a block of a method body, or in a lambda or the block of
+   a class_eval family call? A class method of an extended module has the
+   extending class as self (`def loosen = [:==].each { |n| define_method(n)
+   { ... } }`, called in a reopened String). A block written in a class or
+   module body has that class as self. */
+static int pre_nt_in_def_block(NodeTable *nt, int id) {
+  const int *par = nt_parents(nt);
+  int seen = 0;
+  for (int p = par ? par[id] : -1; p >= 0; p = par[p]) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_LambdaNode) return 1;
+    if (pk == NK_BlockNode) {
+      int call = par[p];
+      if (call < 0 || nt_kind(nt, call) != NK_CallNode) return 1;
+      const char *cn = nt_str(nt, call, "name");
+      if (cn && (sp_streq(cn, "class_eval") || sp_streq(cn, "module_eval") ||
+                 sp_streq(cn, "class_exec") || sp_streq(cn, "module_exec") ||
+                 sp_streq(cn, "instance_eval") || sp_streq(cn, "instance_exec"))) return 1;
+      seen = 1;
+      continue;
+    }
+    if (pk == NK_DefNode) return seen;
+    if (nt_is_class_or_mod_kind(pk)) return 0;
+  }
+  return 0;
+}
+
 static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
   int ndefs = sp_pre_define_count();
   ctx->allow_engine = 1;
@@ -10233,6 +10340,8 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
   ctx->cli_defined_only = 0;
   ctx->def_shadowed = ndefs > 0 ? sp_xcalloc((size_t)ndefs, 1) : NULL;
   ctx->match_hot = pre_nt_match_hot(nt, n0);
+  int nassigned = 0;
+  const char **assigned = pre_nt_assigned_consts(nt, n0, &nassigned);
   for (int id = 0; id < n0; id++) {
     if (nt_int(nt, id, "node_bi", 0) > 0 || nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) == SP_LIB_BUILTIN)
       continue;
@@ -10273,16 +10382,25 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
                     sp_streq(nm, "class_exec") || sp_streq(nm, "module_exec") ||
                     sp_streq(nm, "instance_eval") || sp_streq(nm, "instance_exec");
         if (owner && (mutator || evals)) ctx->core_ops_reopened = 1;
+        /* `String.send(:private, :==)`, `base.send(:private, :==)` */
+        else if (rk != 0 && pre_nt_is_visibility_name(nm) && pre_nt_args_name_folded(nt, av, ac, via)) ctx->core_ops_reopened = 1;
         /* a module mixed in by `include` or `extend` is behind String, so
            String#== is still String's own; `prepend` into String, or into a
            receiver that may be String, is in front of it */
         else if (sp_streq(nm, "prepend") && maybe_string && pre_nt_prepend_of_module(nt, av, ac, via)) ctx->core_ops_reopened = 1;
+        /* (`Target = String`, then `Target.prepend(M)`) */
+        else if (sp_streq(nm, "prepend") && rk == 1 && !owner && pre_nt_const_assigned(assigned, nassigned, leaf) &&
+                 pre_nt_prepend_of_module(nt, av, ac, via)) ctx->core_ops_reopened = 1;
         else if (owner && (sp_streq(nm, "include") || sp_streq(nm, "extend") || sp_streq(nm, "prepend"))) ctx->core_mixed = 1;
         else if (maybe_string && mutator && pre_nt_args_name_eq(nt, av, ac, via)) ctx->core_ops_reopened = 1;
         else if (maybe_string && evals && pre_nt_subtree_writes_eq(nt, id, 0)) ctx->core_ops_reopened = 1;
         /* a constant such as `Target` (`Target = String`) may be String */
         else if (rk == 1 && ((mutator && pre_nt_args_name_eq(nt, av, ac, via)) ||
                              (evals && pre_nt_subtree_writes_eq(nt, id, 0)))) ctx->eq_in_block = 1;
+        /* `base.define_method(name)` in a hook, with `name` from a literal
+           list, and `base.class_eval "def #{name}(o) = true"` */
+        else if (rk != 0 && !owner && ((mutator && pre_nt_args_name_var(nt, av, ac, via)) ||
+                                       (evals && pre_nt_args_interp(nt, av, ac, via)))) ctx->eq_in_block = 1;
         /* (`String.send(name, ...)`: a name read at run time) */
         else if (owner && !via && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")))
           ctx->core_ops_reopened = 1;
@@ -10292,12 +10410,22 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
         if (cn && rn && pre_nt_is_core_op_owner(rn) && (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")))
           ctx->core_ops_reopened = 1;   /* (a name read at run time) */
       }
+      /* `define_method(name)` with self as the receiver and `name` from a
+         literal list, in a block of a method body */
+      if (!ctx->eq_in_block && nm && nt_ref(nt, id, "receiver") < 0 &&
+          (((sp_streq(nm, "define_method") || sp_streq(nm, "alias_method") ||
+             sp_streq(nm, "undef_method") || sp_streq(nm, "remove_method")) && pre_nt_args_name_var(nt, av, ac, via)) ||
+           ((sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval") || sp_streq(nm, "instance_eval")) &&
+            pre_nt_args_interp(nt, av, ac, via))) &&
+          pre_nt_in_def_block(nt, id))
+        ctx->eq_in_block = 1;
       /* `alias_method :==, :x` or `prepend M` with self as the receiver, in
          a block */
       if (!ctx->eq_in_block && nm && nt_ref(nt, id, "receiver") < 0 &&
           ((sp_streq(nm, "prepend") && pre_nt_prepend_of_module(nt, av, ac, via)) ||
            ((sp_streq(nm, "define_method") || sp_streq(nm, "alias_method") ||
-             sp_streq(nm, "undef_method") || sp_streq(nm, "remove_method")) && pre_nt_args_name_eq(nt, av, ac, via))) &&
+             sp_streq(nm, "undef_method") || sp_streq(nm, "remove_method") ||
+             pre_nt_is_visibility_name(nm)) && pre_nt_args_name_eq(nt, av, ac, via))) &&
           pre_nt_in_block(nt, id))
         ctx->eq_in_block = 1;
       if (!ctx->core_ops_reopened && nm &&
@@ -10314,6 +10442,11 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
               if (sp_streq(nm, "prepend") && sp_streq(on, "String")) ctx->core_ops_reopened = 1;
               else ctx->core_mixed = 1;
             }
+            /* (`Target = String`, then `class Target; prepend M; end`) */
+            else if (on && pre_nt_const_assigned(assigned, nassigned, on)) {
+              if (sp_streq(nm, "prepend")) ctx->core_ops_reopened = 1;
+              else ctx->core_mixed = 1;
+            }
             break;
           }
         }
@@ -10324,6 +10457,10 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
         mo_def_is_toplevel(nt, id)) {
       if (pre_nt_body_redefines_op(nt, class_def_body(nt, id), 0)) ctx->core_ops_reopened = 1;
     }
+    /* `Target = String`, then `class Target; def ==(o) ...; end` */
+    else if (!ctx->core_ops_reopened && nt_is_class_or_mod_kind(k) && pre_nt_const_assigned(assigned, nassigned, class_def_name(nt, id)) &&
+             pre_nt_body_redefines_op(nt, class_def_body(nt, id), 0))
+      ctx->core_ops_reopened = 1;
     if (!ctx->eq_in_block && (k == NK_DefNode || k == NK_AliasMethodNode || k == NK_UndefNode)) {
       int eq = 0;
       if (k == NK_DefNode) { const char *n = nt_str(nt, id, "name"); eq = n && sp_streq(n, "==") && nt_ref(nt, id, "receiver") < 0; }
@@ -10354,6 +10491,7 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
   /* a hook of the module mixed in may run the block on String, and the
      constant may be String */
   if (ctx->core_mixed && ctx->eq_in_block) ctx->core_ops_reopened = 1;
+  free((void *)assigned);
 }
 
 int desugar_engine_branches(Compiler *c) {
@@ -26358,6 +26496,17 @@ static int ty_lacks_enumerable(TyKind t) {
 /* Is the value of node `recv` one with no Enumerable? --int-overflow=promote
    holds a Rational boxed, typed poly and marked an_rat_value: the same
    Rational, with no each. */
+/* Is call id, on an explicit receiver other than self, of the name of the
+   instance method of a class it sits in? */
+static int enum_call_names_own_method(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int encl = c->nscope[id], recv = nt_ref(nt, id, "receiver");
+  if (encl < 0 || encl >= c->nscopes || recv < 0 || nt_kind(nt, recv) == NK_SelfNode) return 0;
+  const Scope *m = &c->scopes[encl];
+  const char *qn = nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : nt_str(nt, id, "name");
+  return !m->is_cmethod && m->class_id >= 0 && m->name && qn && sp_streq(m->name, qn);
+}
+
 static int recv_lacks_enumerable(Compiler *c, int recv) {
   TyKind t = infer_type(c, recv);
   return ty_lacks_enumerable(t) || (t == TY_POLY && an_rat_value(c, recv));
@@ -26649,6 +26798,16 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
       continue;
     }
     if (chained && chained[id]) continue;
+    /* A call of the enclosing method's own name, in a class's instance
+       method, on a receiver the optimistic rounds have typed a builtin
+       (`def none?(&b) = @nodes.none?(&b)`, @nodes an Array from the first
+       `Set2.new([1, 2])`): the receiver may still widen to a boxed value
+       that holds an instance of the class itself, whose own method then
+       answers. Rewritten now, onto the builtin's copy, the call is not
+       revisited, and that arm raised NoMethodError. It waits for the types
+       to settle (an_phase_enum_late). */
+    if (g_infer_optimistic && !ty_is_object(rt) && rt != TY_POLY && enum_call_names_own_method(c, id))
+      continue;
     /* an rfind a typed Array walks backwards in place (desugar_enum_named_call
        sets the flag): the copy's each walks forwards, and would answer the
        first match where the last one is wanted */
@@ -37958,7 +38117,9 @@ int desugar_missing_cmethod_calls(Compiler *c) {
   for (int i = 0; i < n; i++) {
     int id = ids[i], r = nt_ref(nt, id, "receiver");
     const char *nm = nt_str(nt, id, "name");
-    if (r < 0 || !nm || !nt_is_const_ref_kind(nt_kind(nt, r))) continue;
+    /* (a bare call in a class body, whose self is the class, comes too where an undef takes the name away on the
+       class side: cplan_cmethod_undef_at, below) */
+    if (!nm || (r >= 0 && !nt_is_const_ref_kind(nt_kind(nt, r)))) continue;
     if (nt_int(nt, id, "mm_split", 0) || nt_int(nt, id, "defined_ask", 0) || nt_int(nt, id, "dyn_arm", 0) ||
         nt_safe_nav(nt, id)) continue;
     /* (an assignment `K.x = v` answers v, not the hook: its value is held where it is evaluated and read
@@ -37972,9 +38133,10 @@ int desugar_missing_cmethod_calls(Compiler *c) {
       if (parent[id] < 0 || !comp_scope_of(c, id) || an < 1 || nt_kind(nt, av[an - 1]) == NK_SplatNode) continue;
     }
     if (is_method_missing_method(nm)) continue;
-    int k = const_node_class_index(c, r);
+    int k = r >= 0 ? const_node_class_index(c, r) : cplan_self_class(c, id);
     if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) continue;
     if (call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) < 0) continue;
+    if (r < 0 && !cplan_cmethod_undef_at(c, id, k, nm)) continue;
     /* a public name the receiver's own kind answers, down its builtin chain, is the builtin's: Module's for a
        module, Class's for a class (`K.new`, `M.name`, `K.__id__`); a module has no `new`, so `M.new` reaches
        the hook, as in CRuby, and so does a private one (Kernel's `K.puts`, `K.printf`, `K.sleep`): a private
@@ -37988,8 +38150,11 @@ int desugar_missing_cmethod_calls(Compiler *c) {
        not the tables' last definition; an answer for a body the fixpoint has not reached yet is no proof the
        name is missing, and the rewrite is not undone, so the call waits for a later round) */
     MethodLookup ml; memset(&ml, 0, sizeof ml);
-    if (call_target(c, id, k, nm, CT_CMETHOD, &ml) >= 0 || ml.unsure || cmethod_chain_has_accessor(c, k, nm) ||
-        cmethod_chain_has_record_cmethod(c, k, nm)) continue;
+    /* (an undef in force where the call runs takes the name away, whatever copy the tables keep for the calls
+       before it: cplan_cmethod_undef_at) */
+    if (!cplan_cmethod_undef_at(c, id, k, nm) &&
+        (call_target(c, id, k, nm, CT_CMETHOD, &ml) >= 0 || ml.unsure || cmethod_chain_has_accessor(c, k, nm) ||
+         cmethod_chain_has_record_cmethod(c, k, nm))) continue;
     hit = sp_xrealloc(hit, sizeof *hit * (size_t)(nhit + 1));
     hit[nhit++] = id;
   }

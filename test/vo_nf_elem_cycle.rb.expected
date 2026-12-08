@@ -7,3 +7,5 @@
 ["NIL"]
 ["NIL"]
 ["NIL", "X", "Y"]
+RESCUED:NoMethodError
+42

@@ -21,11 +21,12 @@ static int cplan_in_closure(Compiler *c, int id, int placed);
 
 /* The plans kept per node where the node is read as itself
    (Compiler.cplan_memo), and the storage the plans handed out point into.
-   A table's plan[id], where have[id], was resolved under name[id] (a copy:
-   a rename frees the node's string). A node codegen renames for a re-entry
-   (Array#slice emitted as #[]) is resolved fresh, and not kept, while its
-   name is not the memo's. */
-struct CplanTable { CallPlan *plan; unsigned char *have; char **name; int cap; };
+   A table's entry for node id, at[id] - 1 where at[id] is set, is plan[]
+   resolved under name[] (a copy: a rename frees the node's string); the
+   entries are dense, as few nodes are asked as themselves. A node codegen
+   renames for a re-entry (Array#slice emitted as #[]) is resolved fresh, and
+   not kept, while its name is not the memo's. */
+struct CplanTable { int *at; CallPlan *plan; char **name; int cap, n, ecap; };
 struct CplanMemo {
   struct CplanTable user, refuse;   /* cplan_user's, cplan_refuse's */
   /* cplan_poly_level's memos, split by level: poly[0] for cplan_poly_arms
@@ -104,29 +105,38 @@ static void cplan_table_put(struct CplanTable *t, int id, CallPlan p, const char
   if (id >= t->cap) {
     int ncap = t->cap ? t->cap : 1024;
     while (ncap <= id) ncap *= 2;
-    t->plan = sp_xrealloc(t->plan, (size_t)ncap * sizeof *t->plan);
-    t->have = sp_xrealloc(t->have, (size_t)ncap);
-    t->name = sp_xrealloc(t->name, (size_t)ncap * sizeof *t->name);
-    memset(t->have + t->cap, 0, (size_t)(ncap - t->cap));
-    memset(t->name + t->cap, 0, (size_t)(ncap - t->cap) * sizeof *t->name);
+    t->at = sp_xrealloc(t->at, (size_t)ncap * sizeof *t->at);
+    memset(t->at + t->cap, 0, (size_t)(ncap - t->cap) * sizeof *t->at);
     t->cap = ncap;
   }
-  t->plan[id] = p;
-  free(t->name[id]);
-  t->name[id] = nm ? sp_xstrdup(nm) : NULL;
-  t->have[id] = 1;
+  int e = t->at[id] - 1;
+  if (e < 0) {
+    if (t->n == t->ecap) {
+      t->ecap = t->ecap ? 2 * t->ecap : 256;
+      t->plan = sp_xrealloc(t->plan, (size_t)t->ecap * sizeof *t->plan);
+      t->name = sp_xrealloc(t->name, (size_t)t->ecap * sizeof *t->name);
+    }
+    e = t->n++;
+    t->at[id] = e + 1;
+    t->name[e] = NULL;
+  }
+  t->plan[e] = p;
+  free(t->name[e]);
+  t->name[e] = nm ? sp_xstrdup(nm) : NULL;
 }
-/* t's plan for node id read under name nm, or NULL */
+/* t's plan for node id read under name nm, or NULL; a later put may move
+   it, so the caller copies it out */
 static const CallPlan *cplan_table_get(const struct CplanTable *t, int id, const char *nm, int *renamed) {
-  if (id >= t->cap || !t->have[id]) return NULL;
-  const char *mn = t->name[id];
-  if (mn ? nm && sp_streq(mn, nm) : !nm) return &t->plan[id];
+  if (id >= t->cap || !t->at[id]) return NULL;
+  int e = t->at[id] - 1;
+  const char *mn = t->name[e];
+  if (mn ? nm && sp_streq(mn, nm) : !nm) return &t->plan[e];
   *renamed = 1;
   return NULL;
 }
 static void cplan_table_free(struct CplanTable *t) {
-  for (int i = 0; i < t->cap; i++) free(t->name[i]);
-  free(t->plan); free(t->have); free(t->name);
+  for (int i = 0; i < t->n; i++) free(t->name[i]);
+  free(t->at); free(t->plan); free(t->name);
 }
 static void cplan_rtr_free(CplanRtrLists *e) {
   free(e->pub); free(e->priv); free((void *)e->undef_priv); free((void *)e->held_priv);
@@ -6267,7 +6277,7 @@ static unsigned ver_memo_hash(int id, int cls, const char *name, unsigned flags)
   return ver_mix(((unsigned)id * 0x9E3779B1u) ^ (((unsigned)cls + 0x7F4A7C15u) * 0x85EBCA6Bu) ^ (flags * 0x27D4EB2Fu) ^ nh);
 }
 static struct VerMemo *ver_memo_slot(Compiler *c, int id, int cls, const char *name, unsigned flags, unsigned h) {
-  if (3 * (c->ver_memo_n + 1) > c->ver_memo_cap) {   /* grown: every kept answer moves */
+  if (3 * (c->ver_memo_n + 1) > 2 * c->ver_memo_cap) {   /* grown past 2/3 full: every kept answer moves */
     struct VerMemo *old = c->ver_memo;
     int ocap = c->ver_memo_cap;
     c->ver_memo_cap = ocap ? 2 * ocap : 1024;
@@ -10495,6 +10505,16 @@ static int cm_builtin_answers(Compiler *c, int ci, const char *name) {
   return builtin_self_method_known(name, cm_self_kind(c, ci)) || (ci >= 0 && elab_record_cmethod(c, ci, name)) ||
          (cn && builtin_class_id(cn) && (builtin_cmethod_known(cn, name) || builtin_super_cmethod_known(cn, name)));
 }
+/* See call_plan.h. */
+int cplan_cmethod_undef_at(Compiler *c, int id, int ci, const char *name) {
+  /* (a call that runs after its point, in a lazy block or one the record keeps, may meet a later def: ct_meet_how) */
+  if (id < 0 || ci < 0 || ci >= c->nclasses || !name || ct_meet_after(c, id)) return 0;
+  int framed = elab_plan_enter(c, id);
+  LoadPoint p = elab_point_of(c, id);
+  int st = !elab_in_unplaced_block(c, id) && elab_cmethod_stops_at(c, ci, name, p);
+  if (framed) elab_plan_leave(c);
+  return st;
+}
 int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon) {
   const NodeTable *nt = c->nt;
   const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
@@ -10526,6 +10546,12 @@ int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon) {
   int top = (ci < 0 || recv < 0) && call_target(c, -1, -1, name, CT_TOP, NULL) >= 0;
   int oc = top && ci < 0 ? comp_core_class(c, CORE_OBJECT) : -1;
   MethodLookup cl = { .def_class = -1 }, tl = { .def_class = -1 };   /* (ML_OBJECT: Object's method answers the call; ML_BUILTIN: the builtin's) */
+  /* (an undef the record finds in force on the class side where the call runs, an extended module's among them,
+     takes the name away though the tables keep a copy for the calls before it: cplan_cmethod_undef_at) */
+  if (cm && cplan_cmethod_undef_at(c, id, ci, name)) {
+    if (anon) *anon = cm_self_name(c, ci, self_text, cap) ? -1 : ci;
+    return nt_vcall(nt, id) ? CM_NAMEERROR : CM_NOMETHOD;
+  }
   if ((!cm && !top) || (cm && (call_target(c, id, ci, name, CT_CMETHOD, &cl) >= 0 || cl.kind == ML_BUILTIN)) ||
       (top && (call_target(c, id, -1, name, CT_TOP, &tl) >= 0 || tl.kind == ML_OBJECT || tl.kind == ML_BUILTIN)))
     return CM_NONE;
@@ -11235,8 +11261,17 @@ static int ct_def_sure(Compiler *c, const LrDef *d) {
 static int ver_builtin_chain(Compiler *c, int cls, int sg, const char *name, int ar, int blk);
 /* Do the tables leave a capture of sym on class k to the two hooks: nothing of the name answers on k's chain or a
    class under it, and k's chain holds both hooks? */
+/* (does the builtin class k's chain stands on answer sym: for a subclass of Hash, Array, String or another builtin
+   class, CRuby's table of that class's instance methods, where it holds the class; the chain's builtin facts for
+   any other) */
+static int capture_builtin_root_answers(Compiler *c, int k, const char *sym) {
+  if (class_builtin_parent(c, k) == builtin_class_at(CORE_OBJECT)->id || c->classes[k].is_builtin_const)
+    return ver_builtin_chain(c, k, 0, sym, 0, 0);
+  const char *root = cu_class_root(c, k);
+  return !root || core_method_vis(root, sym, 1, NULL) != 0;
+}
 static int ct_capture_hooked(Compiler *c, int k, const char *sym, const char *const *hooks) {
-  if (k < 0 || !sym || capture_builtin_answers(c, k, sym) || ver_builtin_chain(c, k, 0, sym, 0, 0) ||
+  if (k < 0 || !sym || capture_builtin_answers(c, k, sym) || capture_builtin_root_answers(c, k, sym) ||
       ct_accessor_class(c, k, sym) >= 0)
     return 0;
   for (int i = 0; i < 2; i++)

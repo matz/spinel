@@ -1,0 +1,16 @@
+[:hook, :hi]
+:again
+:kept
+:old
+[:ehook, :lo]
+:aliased
+[:fhook, :hi]
+NoMethodError hi
+[:kid, :hi]
+NoMethodError hi
+:new
+[:bare, :hi]
+[:bare, :hi]
+NameError
+:shared_a
+:lone_missing

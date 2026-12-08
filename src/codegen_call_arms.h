@@ -202,6 +202,11 @@ void emit_presence_object(Compiler *c, const CplanPresList *l, int recv, Buf *b)
    `_sp_cls.cls_id == <class> ? (void)(gv_<cell> = 1) : (void)0`), written to
    b. 0, writing nothing, for a call that writes none. */
 int emit_vis_cell_write(Compiler *c, int id, Buf *b);
+/* Emit runtime execution-order markers (sp_anc_mark) for dynamic ancestor replay
+   when mixin statement `node` (or Class.new site `cls`) belongs to a guarded chain. */
+void emit_anc_dyn_mark(int node, Buf *b, int indent);
+int emit_anc_dyn_mark_expr(int node, Buf *b);
+int emit_anc_dyn_mark_cls_expr(int cls, Buf *b);
 /* The error visibility word `id` (private, protected, public,
    module_function) raises where it runs, written to b as
    `sp_raise_cls(...)`: a NameError for the first name it takes that the

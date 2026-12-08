@@ -11323,14 +11323,14 @@ static int lr_search_mix_m(Compiler *c, int cls, int sg, LrClass *k, int i, cons
 static int lr_search_m(Compiler *c, int cls, int sg, const char *name, int mod, LoadPoint p, int late, int vis, const LrDef **out, int depth, LrModMemo *memo);
 static int lr_search_own(Compiler *c, int cls, int sg, const char *name, LoadPoint p, int late, int vis, const LrDef **out, int *unsure, unsigned how) {
   /* (Object's own table holds main's top-level entries with its own,
-     the later answering: lr_table_twin; so does main's own step, where a
-     class's chain reaches Object by no superclass) */
+     the later answering: lr_table_twin; main's own step, which
+     follows, reads main's alone) */
   const LrHist *h = name ? lr_hist(c->lrec, cls, sg, name, 0) : NULL;
   /* (with no entry of Object's own, main's are the table's: they
      stand ahead of the modules Object includes) */
   if (name && !h && !sg && cls >= 0 && cls == lr_core(c->lrec, CORE_OBJECT) && !(how & LR_AFTER_MAIN)) h = lr_hist(c->lrec, LR_MAIN, 0, name, 0);
   const LrDef *v = NULL;
-  int o = name ? lr_own(c, h, cls >= LR_MAIN ? lr_table_twin(c, h) : NULL, p, late, vis, &v) : ELAB_NO;
+  int o = name ? lr_own(c, h, cls >= 0 ? lr_table_twin(c, h) : NULL, p, late, vis, &v) : ELAB_NO;
   if (out && v) *out = v;
   /* (a conditional def's dispatcher stands after its last arm, but the
      method is there once an arm has run: from the first arm's point on a
@@ -11638,6 +11638,12 @@ static int lr_search_found_m(Compiler *c, int cls, int sg, const char *name, int
     if (depth > lr_chain_bound(c) || cls < LR_MAIN) { o = ELAB_UNKNOWN; break; }
     if (!name && cls == mod && !sg) { o = ELAB_YES; break; }
     if (cls == oc) obj_seen = 1;
+    /* (main's top level and Object's reopening are one table, behind
+       Object's prepends: where a class reaches Object by no superclass,
+       those prepends and the table, main's entries with Object's
+       (lr_table_twin), come first, as elab_main_chain_at's Object step) */
+    if (cls == LR_MAIN && oc >= 0 && !obj_seen &&
+        (o = lr_search_one_m(c, oc, sg, name, mod, p, late, vis, out, depth, &unsure, LR_SHADOW, memo)) != ELAB_NO) break;
     if ((o = lr_search_one_m(c, cls, sg, name, mod, p, late, vis, out, depth, &unsure, 0, memo)) != ELAB_NO) break;
     /* main's top level ends the chain of a class that reaches Object by no superclass: the modules Object includes
        follow it (a search that starts at main asks main's own) */
@@ -11721,6 +11727,7 @@ typedef struct LrWalker {
   int tail_end;
   int (*skip)(void *ud, int cls, const LrMixin *m);   /* a mixin to leave out of the walk (NULL: none) */
   int (*phase)(void *ud);   /* optional walk phase (0 or 1) keyed beside mod in seen (NULL: single phase) */
+  int object_step;   /* with no core: a superclass step into main's table is Object's step (lr_walk_object), not main's own alone */
 } LrWalker;
 static int lr_walk_m(Compiler *c, const LrWalker *w, void *ud, int cls, int sg, int depth, LrModMemo *seen);
 /* mixin i of cls (class record k): nothing where its module is already among the ancestors (CRuby's no-op re-include,
@@ -11853,6 +11860,10 @@ static int lr_walk_m(Compiler *c, const LrWalker *w, void *ud, int cls, int sg, 
   for (;; depth++, cls = sup) {   /* (the superclass steps a loop, as lr_search's) */
     if (w->core && !sg && lr_object_table(c, cls)) break;   /* (Object's step is the tail's) */
     if (depth > lr_chain_bound(c)) return -1;
+    if (w->object_step && !sg && lr_object_table(c, cls)) {
+      if ((rc = lr_walk_object_m(c, w, ud, 1, depth, seen))) return rc;
+      break;
+    }
     if ((rc = lr_walk_one_m(c, w, ud, cls, sg, depth, seen))) return rc;
     if (w->builtin && (rc = w->builtin(ud, cls, sg))) return rc;
     sup = lr_super(c, cls);
@@ -11878,21 +11889,15 @@ static int lr_walk(Compiler *c, const LrWalker *w, void *ud, int cls, int sg, in
   return rc;
 }
 /* the versions of `name` along a chain: the visitor that collects them */
-typedef struct { Compiler *c; const char *name; ElabVersion *out; int n, cap, obj_seen; } LrVers_;
+typedef struct { Compiler *c; const char *name; ElabVersion *out; int n, cap, from_class; } LrVers_;
 static int lr_vv_own(void *ud, int cls, int sg) {
   LrVers_ *v = ud;
-  int o = lr_core(v->c->lrec, CORE_OBJECT);
-  if (!sg && cls >= 0 && cls == o) v->obj_seen = 1;
-  v->n = lr_hist_versions(v->c, lr_hist(v->c->lrec, cls, sg, v->name, 0), v->out, v->n, v->cap);
-  /* (main's top level ends the chain of a class that reaches Object by no
-     superclass, and Object's reopening is one table with it: its entries
-     are the chain's too, but for a reopened Kernel's defs, which the desugar
-     puts in both and are Kernel's, lr_table_twin) */
-  if (v->n >= 0 && !sg && cls == LR_MAIN && o >= 0 && !v->obj_seen) {
-    const LrHist *h = lr_hist(v->c->lrec, o, 0, v->name, 0);
-    v->obj_seen = 1;
-    if (h && !lr_kernel_only(v->c, h)) v->n = lr_hist_versions(v->c, h, v->out, v->n, v->cap);
-  }
+  const LrHist *h = lr_hist(v->c->lrec, cls, sg, v->name, 0);
+  /* (a class's chain reaches Object's step at main's: a reopened Kernel's
+     defs, which the desugar puts in Object's history and main's, are
+     Kernel's, read once with main's, lr_table_twin) */
+  if (v->from_class && !sg && cls >= 0 && cls == lr_core(v->c->lrec, CORE_OBJECT) && lr_kernel_only(v->c, h)) return 0;
+  v->n = lr_hist_versions(v->c, h, v->out, v->n, v->cap);
   return v->n < 0 ? LR_W_STOP : 0;
 }
 static int lr_vv_mixin(void *ud, int cls, int ref) {
@@ -11912,10 +11917,13 @@ static int lr_vv_mixin(void *ud, int cls, int ref) {
 }
 static int lr_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap) {
   LrVers_ v = { c, name, out, 0, cap, 0 };
-  LrWalker w = { .own = lr_vv_own, .mixin = lr_vv_mixin, .tail_end = lr_sg_tail_end(name) };
+  /* (a blank slate's chain reaches no Object: main's own alone, as it was) */
+  LrWalker w = { .own = lr_vv_own, .mixin = lr_vv_mixin, .tail_end = lr_sg_tail_end(name),
+                 .object_step = sg || cls < 0 || !class_is_blank_slate(c, cls) };
   /* (main's top level and Object's reopening are one table, with the
      includes of both behind it: Object's step, asked of either) */
   if (!sg && lr_object_table(c, cls)) return lr_walk_object(c, &w, &v, 1, 0) < 0 || v.n < 0 ? -1 : v.n;
+  v.from_class = 1;
   return lr_walk(c, &w, &v, cls, sg, 0) < 0 || v.n < 0 ? -1 : v.n;
 }
 /* Whether a method-body `alias` / `alias_method` target on `(cls, sg)` resolves to a single fixed user method

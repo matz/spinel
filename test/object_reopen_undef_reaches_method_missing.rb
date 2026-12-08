@@ -37,3 +37,27 @@ class Baz
 end
 def bye = :again
 p Baz.new.call
+
+# A module Object prepends stands ahead of Object's table: its method
+# answers past an undef of the name there, a top-level one or one in a
+# reopening of Object.
+module Pre
+  def pr1 = :prepend
+  def pr2 = :prepend
+end
+class Object
+  prepend Pre
+end
+def pr1 = :top
+undef pr1
+def pr2 = :top
+class Object
+  undef pr2
+end
+class Qux
+  def method_missing(name, *) = [:qux, name]
+  def call1 = pr1
+  def call2 = pr2
+end
+p Qux.new.call1
+p Qux.new.call2

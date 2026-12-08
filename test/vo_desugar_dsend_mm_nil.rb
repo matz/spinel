@@ -81,3 +81,21 @@ p mm_from_one_armed_if(false)
 p mm_from_one_armed_if(true)
 p mm_from_recursive(0)
 p mm_from_recursive(2)
+
+# Nested write chains and &&= on a nilable target must preserve NilClass#method_missing.
+def mm_from_nested_writes(flag)
+  it = Item.new
+  v = (a = b = c = d = e = f = g = h = i = (flag ? it : nil))
+  v.ping(3)
+end
+
+def mm_from_and_write(flag)
+  x = flag ? Item.new : nil
+  v = (x &&= Item.new)
+  v.ping(4)
+end
+
+p mm_from_nested_writes(false)
+p mm_from_nested_writes(true)
+p mm_from_and_write(false)
+p mm_from_and_write(true)

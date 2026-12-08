@@ -52,6 +52,31 @@ end
 p re_a(false).map { |x| x.nil? ? "NIL" : x.upcase }
 p re_b(true).map { |x| x.nil? ? "NIL" : x.upcase }
 
+# Distinct block params across methods so nf_expr cycle taint cannot hide
+# behind shared top-level block param `x`.
+def check_re_a
+  re_a(false).map { |xa| xa.nil? ? "NIL" : xa.upcase }
+end
+
+def check_re_b
+  re_b(true).map { |xb| xb.nil? ? "NIL" : xb.upcase }
+end
+
+p check_re_a
+p check_re_b
+
+# Mutual at(0) cycle where nf_expr NF_BUSY meets re-entrant nf_elem
+def at_a(flag)
+  [flag ? at_b(false).at(0) : "a"]
+end
+
+def at_b(flag)
+  [flag ? at_a(false).at(0) : nil]
+end
+
+p at_a(true).map { |fa| fa.nil? ? "NIL" : fa.upcase }
+p at_b(false).map { |fb| fb.nil? ? "NIL" : fb.upcase }
+
 src = [nil, "x"]
 fm = [0, 1].flat_map do |i|
   next src if i == 0

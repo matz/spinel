@@ -5070,6 +5070,18 @@ static void rcc_note(Compiler *c, int node, TyKind from, int from_h, TyKind slot
 #define RCCT(form) do { if (g_repr_check) { rcc_text_form = (form); \
     if (rcc_depth == 0) rcc_note(c, node, from, from_h, slot, slot_h, how, (form), 1); } } while (0)
 
+/* An object of a class below the slot's fits it (repr_store_fits), and C
+   needs the cast spelled (emit_obj_upcast_prefix): opens `((sp_Base *)(`,
+   which the caller closes with `))`. 0: no cast, nothing written. */
+static int emit_obj_upcast_open(Compiler *c, TyKind slot, TyKind from, Buf *b) {
+  Buf u; memset(&u, 0, sizeof u);
+  emit_obj_upcast_prefix(c, slot, from, &u);
+  if (!u.p) return 0;
+  buf_printf(b, "(%s(", u.p);
+  free(u.p);
+  return 1;
+}
+
 void emit_coerce_text_h(Compiler *c, int node, TyKind from, int from_h, TyKind slot, int slot_h, int how,
                         const char *text, const char *what, Buf *b) {
   /* (one representation: bytes into a handle slot are the String the
@@ -5080,7 +5092,9 @@ void emit_coerce_text_h(Compiler *c, int node, TyKind from, int from_h, TyKind s
   case CF_FIT:
     /* (one representation: a handle text fits a String slot as its bytes face) */
     if (slot == TY_STRING && !slot_h && from == TY_STRING && from_h) { buf_printf(b, "SP_STR_B(%s)", text); RCCT(CF_FIT); return; }
-    buf_puts(b, text);
+    { int up = emit_obj_upcast_open(c, slot, from, b);
+      buf_puts(b, text);
+      if (up) buf_puts(b, "))"); }
     RCCT(CF_FIT);
     return;
   case CF_BOX:
@@ -5258,7 +5272,9 @@ void emit_coerce_h(Compiler *c, int node, TyKind slot, int slot_h, int how, cons
       RCC(CF_FIT);
       return;
     }
-    emit_expr(c, node, b);
+    { int up = emit_obj_upcast_open(c, slot, from, b);
+      emit_expr(c, node, b);
+      if (up) buf_puts(b, "))"); }
     RCC(CF_FIT);
     return;
   case CF_CONVERT:

@@ -7819,18 +7819,26 @@ static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTa
   int top = c->scopes[mi].class_id < 0;
   if (!top && ci == comp_core_class(c, CORE_NILCLASS)) {
     /* (self is the `int self` the bool reopens take) */
+    int wrap_b = repr_method_ret_is_handle(&c->scopes[mi]) &&
+                 !native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id);
+    if (wrap_b) buf_puts(b, "sp_strbuf_read(");
     buf_printf(b, "((void)("); emit_expr_for_effect(c, recv, b);
     buf_printf(b, "), %s(0", mc_method(c, &c->scopes[mi]));
     emit_args_filled(c, mi, nt_ref(nt, id, "arguments"), ", ", b);
     emit_trailing_blk_arg(c, &c->scopes[mi], id, -1, b);
     buf_puts(b, "))");
+    if (wrap_b) buf_puts(b, ")");
     return 1;
   }
   if (!top && ci == comp_core_class(c, CORE_NUMERIC)) {
+    int wrap_b = repr_method_ret_is_handle(&c->scopes[mi]) &&
+                 !native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id);
+    if (wrap_b) buf_puts(b, "sp_strbuf_read(");
     size_t at = b->len;
     buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
     int open = emit_reopen_recv_in_order(c, id, mi, recv, 1, NULL, at, b);
     buf_puts(b, open ? "); })" : ")");
+    if (wrap_b) buf_puts(b, ")");
     return 1;
   }
   /* a method with no value (it raises, or ends in a void call) where the
@@ -7879,12 +7887,16 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         int mi = pl.mi, ci = pl.owner_ci;
         if (emit_reopen_block_call(c, id, recv, mi, NULL, b)) return 1;
         if (g_plan_check) ucall_observe(c, id, mi, ci, 0);
+        int wrap_b = repr_method_ret_is_handle(&c->scopes[mi]) &&
+                     !native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id);
+        if (wrap_b) buf_puts(b, "sp_strbuf_read(");
         size_t at = b->len;
         buf_puts(b, mc_method(c, &c->scopes[mi]));
         buf_puts(b, "(");
         int open = emit_reopen_recv_args(c, id, mi, recv, 0, NULL, at, b);
         emit_trailing_blk_arg(c, &c->scopes[mi], id, -1, b);
         buf_puts(b, open ? "); })" : ")");
+        if (wrap_b) buf_puts(b, ")");
         return 1;
       }
     }

@@ -7429,6 +7429,12 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   int body = noblk ? -1 : nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   Scope *bsc = noblk ? NULL : comp_scope_of(c, block);
+  /* the receiver first, as CRuby evaluates it before the arguments */
+  int te = ++g_tmp;
+  Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_Enumerator *_t%d = sp_enum_fresh_run(%s); SP_GC_ROOT(_t%d);\n", te, rb.p ? rb.p : "", te);
+  free(rb.p);
   /* the sought value is evaluated once, before the pull loop */
   int tneedle = 0;
   if (inc) {
@@ -7436,7 +7442,7 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
     tneedle = hold_operand_pre(c, iargv[0], TY_POLY, 1, tneedle, 1);
   }
 
-  int te = ++g_tmp, tres = ++g_tmp, tv = ++g_tmp, tg = ++g_tmp;
+  int tres = ++g_tmp, tv = ++g_tmp, tg = ++g_tmp;
   int tfn = f_ifnone ? ++g_tmp : -1;
   if (f_ifnone) {
     /* bound up front (CRuby evaluates arguments first); the found flag keeps a
@@ -7457,10 +7463,6 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
     free(pb.p);
     g_needs_proc_poly_argslot = 1;
   }
-  Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
-  emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_Enumerator *_t%d = sp_enum_fresh_run(%s); SP_GC_ROOT(_t%d);\n", te, rb.p ? rb.p : "", te);
-  free(rb.p);
   emit_indent(g_pre, g_indent);
   /* take_while collects the passing prefix; find/detect keep one element;
      include?/member? answer whether the scan ever hit the sought value */

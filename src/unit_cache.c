@@ -45,11 +45,32 @@
 #include "sha256.h"
 #include "timing.h"
 
-#ifdef _WIN32
-#define SP_SHQ "\""
-#else
-#define SP_SHQ "'"
+const char *sp_driver_temp_dir(void) {
+  const char *t = getenv("TMPDIR");
+#if defined(_WIN32)
+  if (!t || !*t) t = getenv("TEMP");
+  if (!t || !*t) t = getenv("TMP");
 #endif
+  return (t && *t) ? t : "/tmp";
+}
+
+/* Delete a flat scratch directory (pre.i, headers, unit/part files and
+   objects) without invoking a shell, so cleanup works identically on POSIX
+   and Windows. */
+void sp_driver_rm_flat_dir(const char *dir) {
+  DIR *d = opendir(dir);
+  if (d) {
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+      if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+      char p[4400];
+      int n = snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+      if (n > 0 && (size_t)n < sizeof p) remove(p);
+    }
+    closedir(d);
+  }
+  rmdir(dir);
+}
 
 /* Copy a file; the number of bytes written, or -1. A caller that needs
    the whole file compares the count with the source's size: a short copy
@@ -317,9 +338,11 @@ static int inc_lookup(const IncBuild *b, const char *key, const char *obj) {
    parallel as well; if spawn fails, falls back to system() serially.
    A failure starts nothing more; what is running drains. The index of the
    first command that failed, or -1. */
-static int inc_pool_run(char **cmds, int n, int jobs) {
+int sp_driver_pool_run(char **cmds, int n, int jobs) {
   extern char **environ;
-  pid_t *pid = sp_xcalloc((size_t)(n > 0 ? n : 1), sizeof *pid);
+  if (n <= 0) return -1;
+  if (jobs < 1) jobs = 1;
+  pid_t *pid = sp_xcalloc((size_t)n, sizeof *pid);
   int next = 0, running = 0, failed = -1;
   while (running > 0 || (next < n && failed < 0)) {
     while (running < jobs && next < n && failed < 0) {
@@ -347,6 +370,7 @@ static int inc_pool_run(char **cmds, int n, int jobs) {
       pid[k] = 0;
       running--;
       if ((!WIFEXITED(st) || WEXITSTATUS(st) != 0) && failed < 0) failed = k;
+      break;
     }
   }
   free(pid);
@@ -509,23 +533,6 @@ static void inc_stats(const IncBuild *b) {
   if (b->store_errno) fprintf(stderr, "spinel: cache: store failed (%s)\n", strerror(b->store_errno));
 }
 
-/* The work directory holds files only: the headers, the units, their
-   objects, units.txt. */
-static void inc_rm_work(const char *dir) {
-  DIR *d = opendir(dir);
-  if (d) {
-    struct dirent *e;
-    while ((e = readdir(d)) != NULL) {
-      if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
-      char p[4400];
-      snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
-      unlink(p);
-    }
-    closedir(d);
-  }
-  rmdir(dir);
-}
-
 /* Keys and lookups, before anything compiles. */
 static void inc_lookup_all(IncBuild *b) {
   double tm = sp_timing_now();
@@ -590,7 +597,7 @@ static const char *inc_compile(IncBuild *b, int jobs) {
   }
   free(miss);
   double tm = sp_timing_now();
-  int failed = inc_pool_run(cmds, m, jobs);
+  int failed = sp_driver_pool_run(cmds, m, jobs);
   char ex[96];
   snprintf(ex, sizeof ex, " units=%d miss=%d jobs=%d", b->res.n, m, jobs);
   sp_timing_end(tm, "cc_compile", ex);
@@ -634,13 +641,9 @@ static int inc_compile_link(IncBuild *b, const char *cmd, size_t src_end, int jo
    the misses, the link. */
 static int inc_build(IncBuild *b, const char *cmd, size_t src_end, const char *c_path, int jobs) {
   const IncrementalOpts *o = b->o;
-  const char *tmpd = getenv("TMPDIR");
-#if defined(_WIN32)
-  if (!tmpd || !*tmpd) tmpd = getenv("TEMP");
-  if (!tmpd || !*tmpd) tmpd = getenv("TMP");
-#endif
+  const char *tmpd = sp_driver_temp_dir();
   char why[CS_LABEL_MAX + 64] = "";
-  snprintf(b->work, sizeof b->work, "%s/spinel_inc_XXXXXX", tmpd && *tmpd ? tmpd : "/tmp");
+  snprintf(b->work, sizeof b->work, "%s/spinel_inc_XXXXXX", tmpd);
 #if defined(_WIN32)
   for (char *s = b->work; *s; s++) if (*s == '\\') *s = '/';
 #endif
@@ -665,7 +668,7 @@ static int inc_build(IncBuild *b, const char *cmd, size_t src_end, const char *c
       free(b->hit);
     }
     if (getenv("SPINEL_KEEP_UNITS")) fprintf(stderr, "spinel: units kept at %s\n", b->work);
-    else inc_rm_work(b->work);
+    else sp_driver_rm_flat_dir(b->work);
   }
   if (!why[0]) return 0;
   fprintf(stderr, "spinel: incremental: %s; %s\n", why,

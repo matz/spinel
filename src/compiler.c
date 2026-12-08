@@ -7444,10 +7444,11 @@ int comp_has_send_behind(const Compiler *c) {
 }
 void comp_scope_set_shadow(Compiler *c, int si, int kind, const char *user) {
   Scope *s = &c->scopes[si];
+  char *nu = sp_xstrdup(user);   /* (user may be the old name itself) */
   free(s->shadow_user);
+  s->shadow_user = nu;
   s->shadow = (unsigned char)kind;
-  comp_touch_scope_shape(c, si);
-  s->shadow_user = sp_xstrdup(user);
+  comp_touch_scope_shape(c, si);   /* (re-enters the scope under its shadow_user: the new one) */
   comp_scope_note_name(c, si);
   for (int i = 0; i < c->nshadow_copies; i++)
     if (c->shadow_copies[i] == si) return;

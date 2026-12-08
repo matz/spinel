@@ -2034,10 +2034,34 @@ int re_lit_index(Compiler *c, int nid) {
     g_re_cap = g_re_cap ? g_re_cap * 2 : 8;
     g_re_src = sp_xrealloc(g_re_src, sizeof(char *) * (size_t)g_re_cap);
     g_re_flg = sp_xrealloc(g_re_flg, sizeof(int) * (size_t)g_re_cap);
+    g_re.name = sp_xrealloc(g_re.name, sizeof(char *) * (size_t)g_re_cap);
   }
   g_re_src[g_re_count] = (char *)src;
   g_re_flg[g_re_count] = flg;
+  /* named by what it matches, as a frozen string literal is (`_fzl_<hash>`),
+     not by its place in the table: a literal added to one method moved the
+     number of every literal the C met after it, and renamed it in each
+     function that used it. The table holds each (source, flags) pair once;
+     two pairs whose hash is the same take `_<n>` by the order they came in */
+  {
+    unsigned hv = 2166136261u;
+    for (const char *q = src; *q; q++) hv = (hv ^ (unsigned char)*q) * 16777619u;
+    hv = (hv ^ (unsigned)flg) * 16777619u;
+    char nm[48];
+    int n = snprintf(nm, sizeof nm, "sp_re_pat_%08x", hv), k = 0;
+    for (int i = 0; i < g_re_count; i++)
+      if (!strncmp(g_re.name[i], nm, (size_t)n) && (g_re.name[i][n] == '\0' || g_re.name[i][n] == '_')) k++;
+    if (k) snprintf(nm + n, sizeof nm - (size_t)n, "_%d", k);
+    g_re.name[g_re_count] = sp_xstrdup(nm);
+  }
   return g_re_count++;
+}
+/* The C name of regex table entry i (re_lit_index): a pointer into the
+   table, which lives until the next program is emitted */
+const char *re_pat_name(int i) {
+  static char bad[32];
+  if (i < 0 || i >= g_re_count) { snprintf(bad, sizeof bad, "sp_re_pat_%d", i); return bad; }
+  return g_re.name[i];
 }
 const char *re_lit_src(Compiler *c, int nid) {
   nid = re_lit_node(c, nid);
@@ -2050,7 +2074,7 @@ const char *re_lit_src(Compiler *c, int nid) {
    Returns 1 if handled, 0 if nid is not a recognizable regex. */
 int emit_regex_pat_to_buf(Compiler *c, int nid, Buf *b) {
   int ri = re_lit_index(c, nid);
-  if (ri >= 0) { buf_printf(b, "sp_re_pat_%d", ri); return 1; }
+  if (ri >= 0) { buf_printf(b, "%s", re_pat_name(ri)); return 1; }
   NodeKind k = nt_kind(c->nt, nid);
   if (k == NK_InterpolatedRegularExpressionNode && (nt_regexp_opts(c->nt, nid) & NT_RE_ONCE)) {
     /* `/#{x}/o`: interpolated and compiled the first time it runs, the same

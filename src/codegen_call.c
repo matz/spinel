@@ -11831,7 +11831,7 @@ int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int 
       /* a :regexp binds a regex literal at the site or a value
          typed Regexp, the same pattern pointer (#5360) */
       int rl = re_lit_index(c, argv[ai]);
-      if (rl >= 0) buf_printf(cb, "sp_re_pat_%d", rl);
+      if (rl >= 0) buf_printf(cb, "%s", re_pat_name(rl));
       else if (atmp_ty[ai] == TY_REGEX) buf_puts(cb, tn);
       else { ok = 0; break; }
     }

@@ -17607,6 +17607,12 @@ int cplan_root_method(Compiler *c, int call, const char *cls, const char *name, 
     int root = cplan_root_slot(s);
     int k = comp_builtin_class_named(c, a), owner = k;
     int mi = k >= 0 ? call_target(c, call, k, name, CT_OWN, NULL) : -1;
+    /* (the own table holds a def by its own name: an alias the class makes of its own method answers there too) */
+    if (mi < 0 && k >= 0) {
+      MethodLookup aml = { .def_class = -1 };
+      int am = call_target(c, -1, k, name, CT_METHODS, &aml);
+      if (am >= 0 && aml.def_class == k && c->scopes[am].name && !sp_streq(c->scopes[am].name, name)) mi = am;
+    }
     /* a top-level def is Object's from where it runs: of the two, the
        later def answers */
     if (s == CORE_OBJECT) {

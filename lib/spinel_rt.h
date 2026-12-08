@@ -4652,7 +4652,7 @@ static sp_int sp_poly_case_int_key(sp_RbVal v, const sp_int *lbl, int n, sp_int 
   return miss;
 }
 static sp_int sp_poly_length(sp_RbVal v);
-static sp_bool sp_OpenStruct_eq(sp_OpenStruct *a, sp_OpenStruct *b);   /* defined with OpenStruct below */
+sp_bool sp_OpenStruct_eq(sp_OpenStruct *a, sp_OpenStruct *b);   /* defined with OpenStruct below */
 static sp_RbVal sp_poly_hash_get_pair_val(sp_RbVal h, sp_RbVal key, sp_bool *found) {
   sp_int n = sp_poly_length(h);
   for (sp_int i = 0; i < n; i++) {
@@ -5386,7 +5386,7 @@ static sp_RbVal sp_poly_conjugate(sp_RbVal v) {
    poly container): the endpoint as an Integer. */
 static sp_int sp_poly_range_begin(sp_RbVal v) { if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE) return ((sp_Range *)v.v.p)->first; sp_raise_poly_nomethod("begin", v); }
 static sp_int sp_poly_range_end(sp_RbVal v) { if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE) return sp_range_end_i(*(sp_Range *)v.v.p); sp_raise_poly_nomethod("end", v); }
-static SP_UNUSED sp_RbVal sp_srange_box_end(sp_StrRange r, const char *s);
+sp_RbVal sp_srange_box_end(sp_StrRange r, const char *s);
 static SP_UNUSED sp_RbVal sp_poly_srange_end_box(sp_RbVal v, int last) {
   sp_StrRange range = sp_srange_value(v.v.p);
   sp_String *end = last ? range.last : range.first;
@@ -5790,8 +5790,8 @@ static sp_PolyArray *sp_poly_user_elems(sp_RbVal v);   /* fwd: user Enumerable e
 typedef struct sp_StrPolyHash sp_StrPolyHash;
 typedef struct sp_SymPolyHash sp_SymPolyHash;
 typedef struct sp_PolyPolyHash sp_PolyPolyHash;
-static sp_bool sp_StrPolyHash_eq(sp_StrPolyHash *a, sp_StrPolyHash *b);
-static sp_bool sp_SymPolyHash_eq(sp_SymPolyHash *a, sp_SymPolyHash *b);
+sp_bool sp_StrPolyHash_eq(sp_StrPolyHash *a, sp_StrPolyHash *b);
+sp_bool sp_SymPolyHash_eq(sp_SymPolyHash *a, sp_SymPolyHash *b);
 static sp_bool sp_PolyPolyHash_eq(sp_PolyPolyHash *a, sp_PolyPolyHash *b);
 static inline int sp_poly_is_array_kind(int cls_id) {
   return cls_id == SP_BUILTIN_INT_ARRAY || cls_id == SP_BUILTIN_STR_ARRAY ||
@@ -8634,13 +8634,7 @@ sp_bool sp_PolyArray_include(sp_PolyArray *a, sp_RbVal v);
    Array's is. It reads the array itself at each step, not a copy, so a
    user == that changes the array (it can also allocate) is seen as in
    CRuby. */
-static sp_bool sp_poly_arr_include_eq(sp_RbVal recv, sp_RbVal v) {
-  SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(v);
-  if (SP_UNLIKELY(recv.tag == SP_TAG_OBJ && !recv.v.p)) sp_nil_recv("include?");
-  for (sp_int i = 0; i < sp_poly_arr_len(recv); i++)
-    if (sp_poly_rb_equal(sp_poly_arr_get(recv, i), v)) return TRUE;
-  return FALSE;
-}
+sp_bool sp_poly_arr_include_eq(sp_RbVal recv, sp_RbVal v);
 
 /* Mark the embedded GC reference inside an sp_RbVal (string or obj).
    Used as the scan hook for containers that store polymorphic values. */
@@ -8659,52 +8653,26 @@ struct sp_StrPolyHash{const char**keys;sp_RbVal*vals;const char**order;sp_int le
 void sp_StrPolyHash_fin(void*p);
 void sp_StrPolyHash_scan(void*p);
 /* set up inside a Hash subclass instance, as sp_StrIntHash_init_embedded */
-static void sp_StrPolyHash_init_cap(sp_StrPolyHash*h,sp_int cap){h->cap=cap;h->mask=cap-1;h->keys=(const char**)sp_pl_zalloc((size_t)h->cap*sizeof(const char*));h->vals=(sp_RbVal*)sp_pl_zalloc((size_t)h->cap*sizeof(sp_RbVal));h->order=(const char**)sp_pl_alloc(sizeof(const char*)*h->cap);h->len=0;h->default_v=sp_box_nil();sp_gc_payload_resize(h,0,(size_t)h->cap*SP_STRPOLYHASH_SLOT);}
-static void sp_StrPolyHash_init_embedded(sp_StrPolyHash*h){sp_StrPolyHash_init_cap(h,SP_HASH_INIT_CAP);}
-static sp_StrPolyHash*sp_StrPolyHash_new(void){sp_StrPolyHash*h=(sp_StrPolyHash*)sp_gc_alloc(sizeof(sp_StrPolyHash),sp_StrPolyHash_fin,sp_StrPolyHash_scan);sp_StrPolyHash_init_embedded(h);return h;}
-static sp_StrPolyHash*sp_StrPolyHash_new_cap(sp_int n){sp_StrPolyHash*h=(sp_StrPolyHash*)sp_gc_alloc(sizeof(sp_StrPolyHash),sp_StrPolyHash_fin,sp_StrPolyHash_scan);sp_StrPolyHash_init_cap(h,sp_hash_cap_for(n));return h;}
+void sp_StrPolyHash_init_cap(sp_StrPolyHash*h,sp_int cap);
+void sp_StrPolyHash_init_embedded(sp_StrPolyHash*h);
+sp_StrPolyHash*sp_StrPolyHash_new(void);
+sp_StrPolyHash*sp_StrPolyHash_new_cap(sp_int n);
 /* The default is a value the hash answers, and it is a temporary at the call
    site: `Hash.new([])` boxes a fresh array as the argument. sp_*Hash_new below
    is an allocation, so an unrooted default was collected before the store that
    publishes it and `h["missing"]` answered a recycled slot -- it printed as
    [...] once the freed array's memory came back as the array being inspected. */
-static sp_StrPolyHash*sp_StrPolyHash_new_with_default(sp_RbVal d){SP_GC_ROOT_RBVAL(d);sp_StrPolyHash*h=sp_StrPolyHash_new();h->default_v=d;return h;}
-static sp_StrPolyHash*sp_StrPolyHash_new_dproc(sp_strpoly_dproc_t fn,void*self){sp_StrPolyHash*h=sp_StrPolyHash_new();h->dproc=fn;h->dproc_self=self;return h;}
-static void sp_StrPolyHash_grow(sp_StrPolyHash*h){ sp_gc_wb((void*)h);sp_int oc=h->cap;const char**ok=h->keys;sp_RbVal*ov=h->vals;h->cap*=2;h->mask=h->cap-1;h->keys=(const char**)sp_pl_zalloc((size_t)h->cap*sizeof(const char*));h->vals=(sp_RbVal*)sp_pl_zalloc((size_t)h->cap*sizeof(sp_RbVal));h->order=(const char**)sp_pl_realloc(h->order,sizeof(const char*)*h->cap);h->len=0;for(sp_int i=0;i<oc;i++){if(ok[i]){sp_int idx=(sp_int)(sp_str_hash(ok[i])&h->mask);while(h->keys[idx])idx=(idx+1)&h->mask;h->keys[idx]=ok[i];h->vals[idx]=ov[i];h->len++;}}sp_pl_free(ok);sp_pl_free(ov);sp_gc_payload_resize(h,(size_t)oc*SP_STRPOLYHASH_SLOT,(size_t)h->cap*SP_STRPOLYHASH_SLOT);}
+sp_StrPolyHash*sp_StrPolyHash_new_with_default(sp_RbVal d);
+sp_StrPolyHash*sp_StrPolyHash_new_dproc(sp_strpoly_dproc_t fn,void*self);
+void sp_StrPolyHash_grow(sp_StrPolyHash*h);
 static sp_RbVal sp_StrPolyHash_get(sp_StrPolyHash*h,const char*k){if(!h)return sp_box_nil();sp_int idx=(sp_int)(sp_str_hash(k)&h->mask);while(h->keys[idx]){if(sp_str_probe_eq(h->keys[idx],k))return h->vals[idx];idx=(idx+1)&h->mask;}if(h->dproc)return h->dproc(h,k,h->dproc_self);return h->default_v;}
-static void sp_StrPolyHash_set(sp_StrPolyHash *h, const char *k, sp_RbVal v) {
-  sp_gc_wb((void *)h);
-  if (!k) {
-    sp_raise_cls("TypeError", "no implicit conversion of nil into String");
-    return;
-  }
-  if (h->len * 2 >= h->cap) sp_StrPolyHash_grow(h);
-  sp_int idx = (sp_int)(sp_str_hash(k) & h->mask);
-  while (h->keys[idx]) {
-    if (sp_str_probe_eq(h->keys[idx], k)) {
-      h->vals[idx] = v;
-      return;
-    }
-    idx = (idx + 1) & h->mask;
-  }
-  if (!sp_str_is_frozen_val(k)) {
-    SP_GC_ROOT(h);
-    SP_GC_ROOT_STR(k);
-    SP_GC_ROOT_RBVAL(v);
-    k = sp_hash_key_from_bytes(k, sp_str_byte_len(k), sp_str_is_binary(k));
-    /* Allocating the frozen copy can collect and clear the remembered set. */
-    sp_gc_wb((void *)h);
-  }
-  h->keys[idx] = k;
-  h->vals[idx] = v;
-  h->order[h->len++] = k;
-}
+void sp_StrPolyHash_set(sp_StrPolyHash *h, const char *k, sp_RbVal v);
 static sp_bool sp_StrPolyHash_has_key(sp_StrPolyHash*h,const char*k){if (SP_UNLIKELY(!h)) sp_nil_recv("key?");sp_int idx=(sp_int)(sp_str_hash(k)&h->mask);while(h->keys[idx]){if(sp_str_probe_eq(h->keys[idx],k))return TRUE;idx=(idx+1)&h->mask;}return FALSE;}
 static sp_int sp_StrPolyHash_length(sp_StrPolyHash*h){return h->len;}
-static sp_StrArray*sp_StrPolyHash_keys(sp_StrPolyHash*h){SP_GC_ROOT(h);sp_StrArray*a=sp_StrArray_new();SP_GC_ROOT(a);if (SP_UNLIKELY(!h)) sp_nil_recv("keys");for(sp_int i=0;i<h->len;i++)sp_StrArray_push_e(a,sp_String_key_handle(h->order[i]));return a;}
-static sp_PolyArray*sp_StrPolyHash_values(sp_StrPolyHash*h){SP_GC_ROOT(h);sp_PolyArray*a=sp_PolyArray_new();SP_GC_ROOT(a);for(sp_int i=0;i<h->len;i++)sp_PolyArray_push(a,sp_StrPolyHash_get(h,h->order[i]));return a;}
-static sp_bool sp_StrPolyHash_has_value(sp_StrPolyHash*h,sp_RbVal v){if (SP_UNLIKELY(!h)) sp_nil_recv("value?");for(sp_int i=0;i<h->len;i++)if(sp_poly_rb_equal(sp_StrPolyHash_get(h,h->order[i]),v))return TRUE;return FALSE;}
-static void sp_StrPolyHash_delete(sp_StrPolyHash*h,const char*k){ sp_gc_wb((void*)h);sp_int idx=(sp_int)(sp_str_hash(k)&h->mask);while(h->keys[idx]){if(sp_str_probe_eq(h->keys[idx],k)){sp_order_drop_str(h->order,h->len,h->keys[idx]);h->keys[idx]=NULL;h->vals[idx]=sp_box_nil();h->len--;sp_int j=(idx+1)&h->mask;while(h->keys[j]){sp_int nj=(sp_int)(sp_str_hash(h->keys[j])&h->mask);if((j>idx&&(nj<=idx||nj>j))||(j<idx&&nj<=idx&&nj>j)){h->keys[idx]=h->keys[j];h->vals[idx]=h->vals[j];h->keys[j]=NULL;h->vals[j]=sp_box_nil();idx=j;}j=(j+1)&h->mask;}return;}idx=(idx+1)&h->mask;}}
+sp_StrArray*sp_StrPolyHash_keys(sp_StrPolyHash*h);
+sp_PolyArray*sp_StrPolyHash_values(sp_StrPolyHash*h);
+sp_bool sp_StrPolyHash_has_value(sp_StrPolyHash*h,sp_RbVal v);
+void sp_StrPolyHash_delete(sp_StrPolyHash*h,const char*k);
 /* Hash#delete returns the removed value. Keep lookup and removal together:
    has_key/get/delete would hash and probe the same lookup key three times.
    The caller retains the frozen-hash guard used by typed deletion paths.
@@ -8714,11 +8682,11 @@ sp_RbVal sp_StrPolyHash_delete_value(sp_StrPolyHash *h, const char *k);
    StrIntHash / SymPolyHash siblings -- copy recv's entries into a
    fresh hash, then overlay other's. */
 sp_StrPolyHash*sp_StrPolyHash_merge(sp_StrPolyHash*a,sp_StrPolyHash*b);
-static void sp_StrPolyHash_update(sp_StrPolyHash*a,sp_StrPolyHash*b){if (SP_UNLIKELY(!a)) sp_nil_recv("update"); if (!b||a==b)return;SP_GC_ROOT(a);SP_GC_ROOT(b);for(sp_int i=0;i<b->len;i++)sp_StrPolyHash_set(a,b->order[i],sp_StrPolyHash_get(b,b->order[i]));}
+void sp_StrPolyHash_update(sp_StrPolyHash*a,sp_StrPolyHash*b);
 sp_StrPolyHash*sp_StrPolyHash_dup(sp_StrPolyHash*h);
-static sp_StrPolyHash*sp_StrPolyHash_replace(sp_StrPolyHash*h,sp_StrPolyHash*o){SP_GC_ROOT(h);SP_GC_ROOT(o); sp_gc_wb((void*)h);if (SP_UNLIKELY(!h)) sp_nil_recv("replace");if(h==o)return h;for(sp_int i=0;i<h->cap;i++)h->keys[i]=NULL;h->len=0;if(o)for(sp_int i=0;i<o->len;i++)sp_StrPolyHash_set(h,o->order[i],sp_StrPolyHash_get(o,o->order[i]));return h;}
+sp_StrPolyHash*sp_StrPolyHash_replace(sp_StrPolyHash*h,sp_StrPolyHash*o);
 void sp_StrPolyHash_clear(sp_StrPolyHash*h);
-static sp_bool sp_StrPolyHash_eq(sp_StrPolyHash*a,sp_StrPolyHash*b){if(!a||!b)return a==b;if(a->len!=b->len)return FALSE;for(sp_int i=0;i<a->len;i++){const char*k=a->order[i];if(!sp_StrPolyHash_has_key(b,k))return FALSE;if(!sp_poly_rb_equal(sp_StrPolyHash_get(a,k),sp_StrPolyHash_get(b,k)))return FALSE;}return TRUE;}
+sp_bool sp_StrPolyHash_eq(sp_StrPolyHash*a,sp_StrPolyHash*b);
 /* Issue #851: inspect for str_poly_hash. */
 const char*sp_StrPolyHash_inspect(sp_StrPolyHash*h);
 /* Convert a narrower StrStrHash to a StrPolyHash. Needed when the
@@ -8736,49 +8704,22 @@ sp_StrStrHash *sp_StrPolyHash_to_s_values(sp_StrPolyHash *h);
 sp_StrStrHash *sp_StrIntHash_to_s_values(sp_StrIntHash *h);
 /* Converting the replacement may collect. Hold the subject and String
    pattern before making the converted Hash. */
-static const char *sp_str_replace_hash_values(const char *subject, const char *pattern, sp_RbVal replacement, int global) {
-  SP_GC_ROOT_STR(subject);
-  SP_GC_ROOT_STR(pattern);
-  SP_GC_ROOT_RBVAL(replacement);
-  sp_StrStrHash *h = replacement.cls_id == SP_BUILTIN_STR_INT_HASH
-    ? sp_StrIntHash_to_s_values((sp_StrIntHash *)replacement.v.p)
-    : sp_StrPolyHash_to_s_values((sp_StrPolyHash *)replacement.v.p);
-  return global ? sp_str_gsub_str_str_hash(subject, pattern, h) : sp_str_sub_str_str_hash(subject, pattern, h);
-}
-static sp_StrPolyHash*sp_StrPolyHash_from_str_str_hash(sp_StrStrHash*h){SP_GC_ROOT(h);sp_StrPolyHash*r=sp_StrPolyHash_new();if(!h)return r;if(h->default_v)r->default_v=SP_SEBOX(h->default_v);for(sp_int i=0;i<h->len;i++){const char*k=h->order[i];sp_StrPolyHash_set(r,k,SP_SEBOX(sp_StrStrHash_get_e(h,k)));}if(sp_gc_is_frozen(h))sp_gc_freeze(r);return r;}
+const char *sp_str_replace_hash_values(const char *subject, const char *pattern, sp_RbVal replacement, int global);
+sp_StrPolyHash*sp_StrPolyHash_from_str_str_hash(sp_StrStrHash*h);
 /* MatchData#named_captures: {String name => group substring | nil}. A
    non-participating named group maps to nil, so the value side is poly. Lives
    here (not sp_re.c) because the typed-hash machinery is TU-coupled. */
 sp_StrPolyHash *sp_md_named_captures(sp_MatchData *m);
 /* MatchData#match_length(n): the length of group n's match in characters
    (of a binary String, bytes), or nil when the group did not participate. */
-static sp_RbVal sp_MatchData_match_length(sp_MatchData *m, sp_int i) {
-  if (!m) return sp_box_nil();
-  /* a negative n or one past the groups is CRuby's IndexError */
-  if (i < 0 || i >= m->ncap)
-    sp_raise_cls("IndexError", sp_sprintf("index %lld out of matches", (long long)i));
-  if (m->caps[i * 2] < 0) return sp_box_nil();
-  sp_oint e = sp_md_char_off(m, m->caps[i * 2 + 1]), b = sp_md_char_off(m, m->caps[i * 2]);
-  return sp_box_int(e.v - b.v);
-}
+sp_RbVal sp_MatchData_match_length(sp_MatchData *m, sp_int i);
 /* #match / #match_length given a group NAME: resolve it through the pattern
    rather than reading the symbol's id as an index (#3630). */
-static sp_RbVal sp_MatchData_match_length_name(sp_MatchData *m, const char *name) {
-  if (!m || !name) return sp_box_nil();
-  int g = sp_re_name_group(m->pat, name, m->caps, m->ncap * 2);
-  if (g < 0) sp_raise_cls("IndexError", sp_sprintf("undefined group name reference: %s", name));
-  return sp_MatchData_match_length(m, g);
-}
+sp_RbVal sp_MatchData_match_length_name(sp_MatchData *m, const char *name);
 /* GC.stat(key): the one statistic, by a Symbol's or a String's name;
    CRuby's ArgumentError for a key the collector does not keep. */
-static sp_int sp_gc_stat_key(sp_RbVal k) {
-  const char *kn = k.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)k.v.i) : sp_rbval_is_string(k) ? sp_rbval_string_bytes(k) : NULL;
-  if (!kn) sp_raise_cls("TypeError", sp_sprintf("non-hash or symbol given"));
-  sp_StrIntHash *h = sp_gc_stat();
-  if (!sp_StrIntHash_has_key(h, kn)) sp_raise_cls("ArgumentError", sp_sprintf("unknown key: %s", kn));
-  return sp_StrIntHash_get(h, kn);
-}
-static sp_StrPolyHash*sp_StrPolyHash_from_str_int_hash(sp_StrIntHash*h){SP_GC_ROOT(h);sp_StrPolyHash*r=sp_StrPolyHash_new();if(!h)return r;/* the int hash's nil default is nil in the boxed hash: read as a number, a missing key answered a number + 100 through `h[k] &&= h[k] + 100` */ r->default_v=h->default_nil?sp_box_nil():sp_box_int(h->default_v);for(sp_int i=0;i<h->len;i++){const char*k=h->order[i];sp_StrPolyHash_set(r,k,sp_box_oint(sp_StrIntHash_vget(h,k)));}if(sp_gc_is_frozen(h))sp_gc_freeze(r);return r;}
+sp_int sp_gc_stat_key(sp_RbVal k);
+sp_StrPolyHash*sp_StrPolyHash_from_str_int_hash(sp_StrIntHash*h);
 
 /* SymPolyHash: symbol keys, sp_RbVal values -- same shape as SymStrHash but with poly values. */
 /* Named struct so lib/sp_fiber.c can forward-declare it for sp_Fiber's
@@ -8792,28 +8733,28 @@ typedef struct sp_SymPolyHash{sp_sym*keys;sp_RbVal*vals;sp_sym*order;sp_int len;
 #define SP_SYMPOLYHASH_SLOT (2*sizeof(sp_sym)+sizeof(sp_RbVal))
 void sp_SymPolyHash_fin(void*p);
 void sp_SymPolyHash_scan(void*p);
-static void sp_SymPolyHash_init_cap(sp_SymPolyHash*h,sp_int cap){h->cap=cap;h->mask=cap-1;h->keys=(sp_sym*)sp_pl_alloc(sizeof(sp_sym)*(size_t)h->cap);for(sp_int i=0;i<h->cap;i++)h->keys[i]=-1;h->vals=(sp_RbVal*)sp_pl_zalloc((size_t)h->cap*sizeof(sp_RbVal));h->order=(sp_sym*)sp_pl_alloc(sizeof(sp_sym)*(size_t)h->cap);h->len=0;h->default_v=sp_box_nil();h->ident=FALSE;sp_gc_payload_resize(h,0,(size_t)h->cap*SP_SYMPOLYHASH_SLOT);}
-static void sp_SymPolyHash_init_embedded(sp_SymPolyHash*h){sp_SymPolyHash_init_cap(h,SP_HASH_INIT_CAP);}
-static sp_SymPolyHash*sp_SymPolyHash_new(void){sp_SymPolyHash*h=(sp_SymPolyHash*)sp_gc_alloc(sizeof(sp_SymPolyHash),sp_SymPolyHash_fin,sp_SymPolyHash_scan);sp_SymPolyHash_init_embedded(h);return h;}
-static sp_SymPolyHash*sp_SymPolyHash_new_cap(sp_int n){sp_SymPolyHash*h=(sp_SymPolyHash*)sp_gc_alloc(sizeof(sp_SymPolyHash),sp_SymPolyHash_fin,sp_SymPolyHash_scan);sp_SymPolyHash_init_cap(h,sp_hash_cap_for(n));return h;}
-static sp_SymPolyHash*sp_SymPolyHash_new_with_default(sp_RbVal d){SP_GC_ROOT_RBVAL(d);sp_SymPolyHash*h=sp_SymPolyHash_new();h->default_v=d;return h;}
-static sp_SymPolyHash*sp_SymPolyHash_new_dproc(sp_sympoly_dproc_t fn,void*self){sp_SymPolyHash*h=sp_SymPolyHash_new();h->dproc=fn;h->dproc_self=self;return h;}
-static void sp_SymPolyHash_grow(sp_SymPolyHash*h){ sp_gc_wb((void*)h);sp_int oc=h->cap;sp_sym*ok=h->keys;sp_RbVal*ov=h->vals;h->cap*=2;if(h->cap<=0||h->cap>(INTPTR_MAX>>8))sp_oom_die();   /* `1 << 40` is 0 in a 32-bit sp_int, which refused every growth */h->mask=h->cap-1;h->keys=(sp_sym*)sp_pl_alloc(sizeof(sp_sym)*(size_t)h->cap);for(sp_int i=0;i<h->cap;i++)h->keys[i]=-1;h->vals=(sp_RbVal*)sp_pl_zalloc((size_t)h->cap*sizeof(sp_RbVal));h->order=(sp_sym*)sp_pl_realloc(h->order,sizeof(sp_sym)*(size_t)h->cap);h->len=0;for(sp_int i=0;i<oc;i++){if(ok[i]>=0){sp_int idx=(sp_int)(((sp_int)ok[i])&h->mask);while(h->keys[idx]>=0)idx=(idx+1)&h->mask;h->keys[idx]=ok[i];h->vals[idx]=ov[i];h->len++;}}sp_pl_free(ok);sp_pl_free(ov);sp_gc_payload_resize(h,(size_t)oc*SP_SYMPOLYHASH_SLOT,(size_t)h->cap*SP_SYMPOLYHASH_SLOT);}
+void sp_SymPolyHash_init_cap(sp_SymPolyHash*h,sp_int cap);
+void sp_SymPolyHash_init_embedded(sp_SymPolyHash*h);
+sp_SymPolyHash*sp_SymPolyHash_new(void);
+sp_SymPolyHash*sp_SymPolyHash_new_cap(sp_int n);
+sp_SymPolyHash*sp_SymPolyHash_new_with_default(sp_RbVal d);
+sp_SymPolyHash*sp_SymPolyHash_new_dproc(sp_sympoly_dproc_t fn,void*self);
+void sp_SymPolyHash_grow(sp_SymPolyHash*h);
 /* miss path split out cold+noinline: the dproc check must not sit inline in
    _get -- the extra branch/code pushed the hot inlined lookup over the inline
    threshold and cost optcarrot ~35% fps (same lesson as the string-hash cache:
    hot-path inline branches regress; SP_NOINLINE the cold side). */
-static SP_NOINLINE sp_RbVal sp_SymPolyHash_miss(sp_SymPolyHash*h,sp_sym k){if(h->dproc)return h->dproc(h,k,h->dproc_self);return h->default_v;}
+SP_NOINLINE sp_RbVal sp_SymPolyHash_miss(sp_SymPolyHash*h,sp_sym k);
 static sp_RbVal sp_SymPolyHash_get(sp_SymPolyHash*h,sp_sym k){if(!h)return sp_box_nil();sp_int idx=(sp_int)(((sp_int)k)&h->mask);while(h->keys[idx]>=0){if(h->keys[idx]==k)return h->vals[idx];idx=(idx+1)&h->mask;}return sp_SymPolyHash_miss(h,k);}
 static void sp_SymPolyHash_set(sp_SymPolyHash*h,sp_sym k,sp_RbVal v){sp_gc_wb((void*)h); if(h->len*2>=h->cap)sp_SymPolyHash_grow(h);sp_int idx=(sp_int)(((sp_int)k)&h->mask);while(h->keys[idx]>=0){if(h->keys[idx]==k){h->vals[idx]=v;return;}idx=(idx+1)&h->mask;}h->keys[idx]=k;h->vals[idx]=v;h->order[h->len]=k;h->len++;}
 static sp_bool sp_SymPolyHash_has_key(sp_SymPolyHash*h,sp_sym k){sp_int idx=(sp_int)(((sp_int)k)&h->mask);while(h->keys[idx]>=0){if(h->keys[idx]==k)return TRUE;idx=(idx+1)&h->mask;}return FALSE;}
 static sp_int sp_SymPolyHash_length(sp_SymPolyHash*h){return h->len;}
-static sp_IntArray*sp_SymPolyHash_keys(sp_SymPolyHash*h){SP_GC_ROOT(h);sp_IntArray*a=sp_IntArray_new();SP_GC_ROOT(a);for(sp_int i=0;i<h->len;i++)sp_IntArray_push(a,(sp_int)h->order[i]);return a;}
-static sp_PolyArray*sp_SymPolyHash_values(sp_SymPolyHash*h){SP_GC_ROOT(h);sp_PolyArray*a=sp_PolyArray_new();SP_GC_ROOT(a);for(sp_int i=0;i<h->len;i++)sp_PolyArray_push(a,sp_SymPolyHash_get(h,h->order[i]));return a;}
-static sp_bool sp_SymPolyHash_has_value(sp_SymPolyHash*h,sp_RbVal v){if (SP_UNLIKELY(!h)) sp_nil_recv("value?");for(sp_int i=0;i<h->len;i++)if(sp_poly_rb_equal(sp_SymPolyHash_get(h,h->order[i]),v))return TRUE;return FALSE;}
-static sp_sym sp_SymPolyHash_key(sp_SymPolyHash*h,sp_RbVal v){if (SP_UNLIKELY(!h)) sp_nil_recv("key");for(sp_int i=0;i<h->len;i++)if(sp_poly_rb_equal(sp_SymPolyHash_get(h,h->order[i]),v))return h->order[i];return (sp_sym)-1;}
+sp_IntArray*sp_SymPolyHash_keys(sp_SymPolyHash*h);
+sp_PolyArray*sp_SymPolyHash_values(sp_SymPolyHash*h);
+sp_bool sp_SymPolyHash_has_value(sp_SymPolyHash*h,sp_RbVal v);
+sp_sym sp_SymPolyHash_key(sp_SymPolyHash*h,sp_RbVal v);
 sp_SymPolyHash*sp_SymPolyHash_merge(sp_SymPolyHash*a,sp_SymPolyHash*b);
-static void sp_SymPolyHash_update(sp_SymPolyHash*a,sp_SymPolyHash*b){if (SP_UNLIKELY(!a)) sp_nil_recv("update"); if (!b||a==b)return;SP_GC_ROOT(a);SP_GC_ROOT(b);for(sp_int i=0;i<b->len;i++)sp_SymPolyHash_set(a,b->order[i],sp_SymPolyHash_get(b,b->order[i]));}
+void sp_SymPolyHash_update(sp_SymPolyHash*a,sp_SymPolyHash*b);
 /* OpenStruct: a dynamic-member object (#3135). Members are named at run time
    (JSON keys, CLI args, ...) so they cannot be static C fields; the backing is
    a SymPolyHash of symbol -> boxed value. Reads of an absent member are nil,
@@ -8822,75 +8763,30 @@ static void sp_SymPolyHash_update(sp_SymPolyHash*a,sp_SymPolyHash*b){if (SP_UNLI
    Struct -- a distinct dynamic type outside static field access. */
 typedef struct sp_OpenStruct_s { sp_SymPolyHash *tbl; } sp_OpenStruct;
 void sp_OpenStruct_scan(void *p);
-static sp_OpenStruct *sp_OpenStruct_new(void){
-  sp_OpenStruct *o=(sp_OpenStruct*)sp_gc_alloc(sizeof(sp_OpenStruct),NULL,sp_OpenStruct_scan);
-  /* the table's allocation can collect and promote the new object: it is
-     rooted across it, and the store takes the barrier */
-  SP_GC_ROOT(o); o->tbl=NULL; sp_SymPolyHash *t=sp_SymPolyHash_new(); sp_gc_wb((void*)o); o->tbl=t; return o;
-}
-static sp_SymPolyHash *sp_OpenStruct_to_h(sp_OpenStruct *o);   /* defined below */
+sp_OpenStruct *sp_OpenStruct_new(void);
+sp_SymPolyHash *sp_OpenStruct_to_h(sp_OpenStruct *o);   /* defined below */
 static sp_RbVal sp_OpenStruct_get(sp_OpenStruct *o, sp_sym k){
   if(!o||!o->tbl||!sp_SymPolyHash_has_key(o->tbl,k)) return sp_box_nil();
   return sp_SymPolyHash_get(o->tbl,k);
 }
-static void sp_OpenStruct_set(sp_OpenStruct *o, sp_sym k, sp_RbVal v){
-  if(o&&sp_gc_is_frozen(o)){
-    SP_GC_ROOT(o);   /* o may be a bare temporary; the message allocates */
-    /* CRuby: a new member fails on the object, an existing one on its member
-       table, which froze with it; the receiver here is a frozen copy of it */
-    if(o->tbl&&sp_SymPolyHash_has_key(o->tbl,k)){
-      sp_SymPolyHash *tc=sp_OpenStruct_to_h(o); SP_GC_ROOT(tc);
-      sp_gc_freeze(tc);
-      sp_raise_frozen_obj(sp_box_obj(tc,SP_BUILTIN_SYM_POLY_HASH),(&("\xff" "can't modify frozen Hash")[1]));
-    }
-    sp_raise_frozen_obj(sp_box_obj(o,SP_BUILTIN_OPENSTRUCT),(&("\xff" "can't modify frozen OpenStruct")[1]));
-  }
-  if(o&&o->tbl) sp_SymPolyHash_set(o->tbl,k,v);
-}
+void sp_OpenStruct_set(sp_OpenStruct *o, sp_sym k, sp_RbVal v);
 static sp_bool sp_OpenStruct_has(sp_OpenStruct *o, sp_sym k){
   return o&&o->tbl&&sp_SymPolyHash_has_key(o->tbl,k);
 }
 /* new(a: 1, b: 2): fill from a keyword/symbol-keyed hash literal built by the
    emit. The hash's ownership transfers -- OpenStruct wraps it directly. */
-static sp_OpenStruct *sp_OpenStruct_new_from(sp_SymPolyHash *h){
-  sp_OpenStruct *o=(sp_OpenStruct*)sp_gc_alloc(sizeof(sp_OpenStruct),NULL,sp_OpenStruct_scan);
-  o->tbl=h?h:sp_SymPolyHash_new(); return o;
-}
-static sp_SymPolyHash *sp_OpenStruct_to_h(sp_OpenStruct *o){
-  /* a fresh copy so mutating the returned hash does not alter the object */
-  SP_GC_ROOT(o);      /* o may be the caller's bare temporary; the copy allocates */
-  sp_SymPolyHash *r=sp_SymPolyHash_new(); SP_GC_ROOT(r);
-  if(o&&o->tbl) for(sp_int i=0;i<o->tbl->len;i++){ sp_sym k=o->tbl->order[i]; sp_SymPolyHash_set(r,k,sp_SymPolyHash_get(o->tbl,k)); }
-  return r;
-}
+sp_OpenStruct *sp_OpenStruct_new_from(sp_SymPolyHash *h);
+sp_SymPolyHash *sp_OpenStruct_to_h(sp_OpenStruct *o);
 /* #dup / #clone: a new OpenStruct over its own copy of the member table; the
    member values stay shared. CRuby's initialize_dup and initialize_clone give
    the copy a table of its own too, except that a frozen clone shares the
    frozen table, which nothing can write. clone keeps the frozen bit, dup does
    not. */
 sp_OpenStruct *sp_OpenStruct_dup(sp_OpenStruct *o, int keep_frozen);
-static sp_bool sp_OpenStruct_eq(sp_OpenStruct *a, sp_OpenStruct *b){
-  SP_GC_ROOT(a); SP_GC_ROOT(b);   /* either may be the caller's bare temporary; a member's == can allocate */
-  if(a==b) return 1;
-  if(!a||!b||!a->tbl||!b->tbl) return 0;
-  if(a->tbl->len!=b->tbl->len) return 0;
-  for(sp_int i=0;i<a->tbl->len;i++){ sp_sym k=a->tbl->order[i];
-    if(!sp_SymPolyHash_has_key(b->tbl,k)) return 0;
-    if(!sp_poly_rb_equal(sp_SymPolyHash_get(a->tbl,k), sp_SymPolyHash_get(b->tbl,k))) return 0; }
-  return 1;
-}
+sp_bool sp_OpenStruct_eq(sp_OpenStruct *a, sp_OpenStruct *b);
 /* OpenStruct#eql? is the member table's eql?: class-strict per member, so
    OpenStruct.new(x: 1) is == but not eql? to OpenStruct.new(x: 1.0). */
-static sp_bool sp_OpenStruct_eql(sp_OpenStruct *a, sp_OpenStruct *b){
-  SP_GC_ROOT(a); SP_GC_ROOT(b);   /* either may be the caller's bare temporary; a member's eql? can allocate */
-  if(a==b) return 1;
-  if(!a||!b||!a->tbl||!b->tbl) return 0;
-  if(a->tbl->len!=b->tbl->len) return 0;
-  for(sp_int i=0;i<a->tbl->len;i++){ sp_sym k=a->tbl->order[i];
-    if(!sp_SymPolyHash_has_key(b->tbl,k)) return 0;
-    if(!sp_poly_eql(sp_SymPolyHash_get(a->tbl,k), sp_SymPolyHash_get(b->tbl,k))) return 0; }
-  return 1;
-}
+sp_bool sp_OpenStruct_eql(sp_OpenStruct *a, sp_OpenStruct *b);
 /* #inspect: #<OpenStruct a=1, b="hi"> */
 const char *sp_OpenStruct_inspect(sp_OpenStruct *o);
 /* MatchData#named_captures(symbolize_names: true) and #deconstruct_keys: the
@@ -8904,73 +8800,33 @@ static sp_sym sp_sym_intern_n(const char *s, size_t n);
 #endif
 /* An end or a member of a String Range as a value: the String, or in a
    Range of Symbols (sym) the Symbol of that name; nil for an absent end. */
-static sp_sym sp_thread_local_key_bytes(const char *key) {
-  if (!key) sp_raise_cls("TypeError", "nil is not a symbol nor a string");
-  return sp_sym_intern_n(key, sp_str_byte_len(key));
-}
+sp_sym sp_thread_local_key_bytes(const char *key);
 
 /* Warning.categories: the category Symbols, in CRuby's order, frozen */
-static SP_UNUSED sp_PolyArray *sp_warning_categories(void) {
-  sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
-  for (int i = 0; sp_warning_category(i); i++)
-    sp_PolyArray_push(r, sp_box_sym(sp_sym_intern(sp_warning_category(i))));
-  r->frozen = 1;
-  return r;
-}
+sp_PolyArray *sp_warning_categories(void);
 /* The category name of a Warning[] / Warning[]= Symbol: ArgumentError for
    a name with a NUL byte, as CRuby's, which would match a category by its
    first part */
-static SP_UNUSED const char *sp_warning_sym_name(sp_sym y) {
-  const char *n = sp_sym_to_s(y);
-  if (strlen(n) != sp_str_byte_len(n)) sp_raise_cls("ArgumentError", "string contains null byte");
-  return n;
-}
+const char *sp_warning_sym_name(sp_sym y);
 /* The category name of a boxed Warning[] / Warning[]= argument: a Symbol's
    name, or CRuby's TypeError for another value */
-static SP_UNUSED const char *sp_warning_cat_name(sp_RbVal v) {
-  if (v.tag == SP_TAG_SYM) return sp_warning_sym_name((sp_sym)v.v.i);
-  sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Symbol)",
-    v.tag == SP_TAG_NIL ? "nil" : v.tag == SP_TAG_BOOL ? (v.v.i ? "true" : "false") : sp_poly_class_name(v)));
-  return NULL;
-}
+const char *sp_warning_cat_name(sp_RbVal v);
 /* The Warning module itself through a boxed receiver (`k = [Warning, "s"][0]`):
    its [] and []= read and set the runtime's category flags, as the call
    written on Warning does; a String category is CRuby's TypeError */
 static SP_UNUSED int sp_poly_is_warning(sp_RbVal v) {
   return v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME && v.v.s && strcmp(v.v.s, "Warning") == 0;
 }
-static SP_UNUSED void sp_warning_str_cat(void) {
-  sp_raise_cls("TypeError", SPL("wrong argument type String (expected Symbol)"));
-}
+void sp_warning_str_cat(void);
 /* Errno.constants: the Errno class names, NOERROR first, then in defs/known_errors.def order */
-static SP_UNUSED sp_PolyArray *sp_errno_constants(void) {
-  sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
-  for (int i = 0; sp_errno_const_name(i); i++)
-    sp_PolyArray_push(r, sp_box_sym(sp_sym_intern(sp_errno_const_name(i))));
-  return r;
-}
+sp_PolyArray *sp_errno_constants(void);
 
-static SP_UNUSED sp_RbVal sp_srange_box_end(sp_StrRange r, const char *s) {
-  if (!s) return sp_box_nil();
-  return r.sym ? sp_box_sym(sp_sym_intern(s)) : sp_box_str_new(s);
-}
+sp_RbVal sp_srange_box_end(sp_StrRange r, const char *s);
 /* A String Range emitter's Array of members or ends reached through a boxed
    receiver (minmax): a Range of Symbols answers Symbols */
-static SP_UNUSED sp_PolyArray *sp_srange_face_items(sp_StrRange r, sp_StrArray *a) {
-  if (!r.sym) return sp_poly_to_poly_array(sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY));
-  SP_GC_ROOT(a);
-  sp_PolyArray *p = sp_PolyArray_new(); SP_GC_ROOT(p);
-  for (sp_int i = 0; i < sp_StrArray_length(a); i++) sp_PolyArray_push(p, sp_srange_box_end(r, sp_StrArray_get(a, i)));
-  return p;
-}
+sp_PolyArray *sp_srange_face_items(sp_StrRange r, sp_StrArray *a);
 /* A boxed String Range's members, as each, map and to_a walk them */
-static SP_UNUSED sp_PolyArray *sp_srange_items_poly(sp_StrRange r) {
-  sp_StrArray *sa = sp_srange_to_a(r); SP_GC_ROOT(sa);
-  if (!r.sym) return sp_StrArray_to_poly_fmt(sa);
-  sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);
-  for (sp_int i = 0; i < sp_StrArray_length(sa); i++) sp_PolyArray_push(a, sp_srange_box_end(r, sp_StrArray_get(sa, i)));
-  return a;
-}
+sp_PolyArray *sp_srange_items_poly(sp_StrRange r);
 sp_SymPolyHash *sp_md_named_captures_sym(sp_MatchData *m);
 /* MatchData#deconstruct_keys(keys): nil returns all named captures; an array
    returns requested keys in order, stopping at the first unknown name (and
@@ -8986,7 +8842,7 @@ void sp_kwargs_check(sp_SymPolyHash *h, const char *const *allowed);
 /* Hash#delete for sym_poly_hash. Removes key and re-tombstones the
    slot, shifting probe-chain successors backward and dropping the
    key from the insertion-order list. Issue #510. */
-static void sp_SymPolyHash_delete(sp_SymPolyHash*h,sp_sym k){ sp_gc_wb((void*)h);sp_int idx=(sp_int)(((sp_int)k)&h->mask);while(h->keys[idx]>=0){if(h->keys[idx]==k){sp_order_drop_int(h->order,h->len,k);h->keys[idx]=-1;h->vals[idx]=sp_box_nil();h->len--;sp_int j=(idx+1)&h->mask;while(h->keys[j]>=0){sp_int nj=(sp_int)(((sp_int)h->keys[j])&h->mask);if((j>idx&&(nj<=idx||nj>j))||(j<idx&&nj<=idx&&nj>j)){h->keys[idx]=h->keys[j];h->vals[idx]=h->vals[j];h->keys[j]=-1;h->vals[j]=sp_box_nil();idx=j;}j=(j+1)&h->mask;}return;}idx=(idx+1)&h->mask;}}
+void sp_SymPolyHash_delete(sp_SymPolyHash*h,sp_sym k);
 sp_SymPolyHash*sp_SymPolyHash_dup(sp_SymPolyHash*h);
 /* An Object.new instance's instance variables (sp_Object): get answers nil
    for one never set, set raises FrozenError on a frozen object, as CRuby. */
@@ -8994,25 +8850,14 @@ static sp_RbVal sp_Object_ivar_get(sp_Object *o, sp_sym k){
   if(!o||!o->ivars||!sp_SymPolyHash_has_key(o->ivars,k)) return sp_box_nil();
   return sp_SymPolyHash_get(o->ivars,k);
 }
-static sp_RbVal sp_Object_ivar_set(sp_Object *o, sp_sym k, sp_RbVal v){
-  if(!o) return v;
-  if(sp_gc_is_frozen(o)){ SP_GC_ROOT(o); sp_raise_frozen_obj(sp_box_obj(o,SP_BUILTIN_OBJECT),(&("\xff" "can't modify frozen Object")[1])); }
-  SP_GC_ROOT(o); SP_GC_ROOT_RBVAL(v);
-  if(!o->ivars){ sp_SymPolyHash *t=sp_SymPolyHash_new(); sp_gc_wb((void*)o); o->ivars=t; }
-  sp_SymPolyHash_set(o->ivars,k,v);
-  return v;
-}
+sp_RbVal sp_Object_ivar_set(sp_Object *o, sp_sym k, sp_RbVal v);
 static sp_bool sp_Object_ivar_defined(sp_Object *o, sp_sym k){
   return o&&o->ivars&&sp_SymPolyHash_has_key(o->ivars,k);
 }
-static sp_PolyArray *sp_Object_ivars(sp_Object *o){
-  sp_PolyArray *a=sp_PolyArray_new(); SP_GC_ROOT(a);
-  for(sp_int i=0;o&&o->ivars&&i<o->ivars->len;i++) sp_PolyArray_push(a,sp_box_sym(o->ivars->order[i]));
-  return a;
-}
-static sp_SymPolyHash*sp_SymPolyHash_replace(sp_SymPolyHash*h,sp_SymPolyHash*o){if (SP_UNLIKELY(!h)) sp_nil_recv("replace");if(h==o)return h;for(sp_int i=0;i<h->cap;i++)h->keys[i]=-1;h->len=0;if(o)for(sp_int i=0;i<o->len;i++)sp_SymPolyHash_set(h,o->order[i],sp_SymPolyHash_get(o,o->order[i]));return h;}
+sp_PolyArray *sp_Object_ivars(sp_Object *o);
+sp_SymPolyHash*sp_SymPolyHash_replace(sp_SymPolyHash*h,sp_SymPolyHash*o);
 void sp_SymPolyHash_clear(sp_SymPolyHash*h);
-static sp_bool sp_SymPolyHash_eq(sp_SymPolyHash*a,sp_SymPolyHash*b){if(!a||!b)return a==b;if(a->len!=b->len)return FALSE;for(sp_int i=0;i<a->len;i++){sp_sym k=a->order[i];if(!sp_SymPolyHash_has_key(b,k))return FALSE;if(!sp_poly_rb_equal(sp_SymPolyHash_get(a,k),sp_SymPolyHash_get(b,k)))return FALSE;}return TRUE;}
+sp_bool sp_SymPolyHash_eq(sp_SymPolyHash*a,sp_SymPolyHash*b);
 /* Hash#inspect for sym_poly_hash. CRuby 4.0 renders symbol keys
    in shorthand: `{a: 1, b: "x"}` rather than `{:a => 1, :b => "x"}`. */
 const char*sp_SymPolyHash_inspect(sp_SymPolyHash*h);
@@ -9135,12 +8980,12 @@ typedef struct sp_PolyPolyHash{sp_RbVal*keys;sp_RbVal*vals;sp_int*hs;sp_int*orde
 #define SP_POLYPOLYHASH_SLOT (2*sizeof(sp_RbVal)+2*sizeof(sp_int)+sizeof(sp_bool))
 void sp_PolyPolyHash_fin(void*p);
 void sp_PolyPolyHash_scan(void*p);
-static void sp_PolyPolyHash_init_cap(sp_PolyPolyHash*h,sp_int cap){h->cap=cap;h->mask=cap-1;h->keys=(sp_RbVal*)sp_pl_zalloc((size_t)h->cap*sizeof(sp_RbVal));h->vals=(sp_RbVal*)sp_pl_zalloc((size_t)h->cap*sizeof(sp_RbVal));h->hs=(sp_int*)sp_pl_alloc(sizeof(sp_int)*(size_t)h->cap);h->order=(sp_int*)sp_pl_alloc(sizeof(sp_int)*(size_t)h->cap);h->occ=(sp_bool*)sp_pl_zalloc((size_t)h->cap*sizeof(sp_bool));h->len=0;h->default_v=sp_box_nil();h->ident=FALSE;sp_gc_payload_resize(h,0,(size_t)h->cap*SP_POLYPOLYHASH_SLOT);}
-static void sp_PolyPolyHash_init_embedded(sp_PolyPolyHash*h){sp_PolyPolyHash_init_cap(h,SP_HASH_INIT_CAP);}
-static sp_PolyPolyHash*sp_PolyPolyHash_new(void){sp_PolyPolyHash*h=(sp_PolyPolyHash*)sp_gc_alloc(sizeof(sp_PolyPolyHash),sp_PolyPolyHash_fin,sp_PolyPolyHash_scan);sp_PolyPolyHash_init_embedded(h);return h;}
-static sp_PolyPolyHash*sp_PolyPolyHash_new_cap(sp_int n){sp_PolyPolyHash*h=(sp_PolyPolyHash*)sp_gc_alloc(sizeof(sp_PolyPolyHash),sp_PolyPolyHash_fin,sp_PolyPolyHash_scan);sp_PolyPolyHash_init_cap(h,sp_hash_cap_for(n));return h;}
-static sp_PolyPolyHash*sp_PolyPolyHash_new_with_default(sp_RbVal d){SP_GC_ROOT_RBVAL(d);sp_PolyPolyHash*h=sp_PolyPolyHash_new();h->default_v=d;return h;}
-static sp_PolyPolyHash*sp_PolyPolyHash_new_dproc(sp_polypoly_dproc_t fn,void*self){sp_PolyPolyHash*h=sp_PolyPolyHash_new();h->dproc=fn;h->dproc_self=self;return h;}
+void sp_PolyPolyHash_init_cap(sp_PolyPolyHash*h,sp_int cap);
+void sp_PolyPolyHash_init_embedded(sp_PolyPolyHash*h);
+sp_PolyPolyHash*sp_PolyPolyHash_new(void);
+sp_PolyPolyHash*sp_PolyPolyHash_new_cap(sp_int n);
+sp_PolyPolyHash*sp_PolyPolyHash_new_with_default(sp_RbVal d);
+sp_PolyPolyHash*sp_PolyPolyHash_new_dproc(sp_polypoly_dproc_t fn,void*self);
 /* The table keeps each key's hash beside it, as CRuby's does, so the
    layout a growing table does, and a delete's shift, read it rather than
    ask the key again: a key with a hash hook of its own reaches generated
@@ -9148,7 +8993,7 @@ static sp_PolyPolyHash*sp_PolyPolyHash_new_dproc(sp_polypoly_dproc_t fn,void*sel
    longer showed the collector -- or store into this very hash, from the
    middle of its own layout. Neither runs user code; the hook runs once,
    when the key arrives, or when Hash#rehash asks again. */
-static void sp_PolyPolyHash_grow(sp_PolyPolyHash*h){ sp_gc_wb((void*)h);sp_RbVal*ok=h->keys;sp_RbVal*ov=h->vals;sp_int*ohs=h->hs;sp_bool*oo=h->occ;sp_int*oord=h->order;sp_int olen=h->len,oc=h->cap;h->cap*=2;h->mask=h->cap-1;h->keys=(sp_RbVal*)sp_pl_zalloc((size_t)h->cap*sizeof(sp_RbVal));h->vals=(sp_RbVal*)sp_pl_zalloc((size_t)h->cap*sizeof(sp_RbVal));h->hs=(sp_int*)sp_pl_alloc(sizeof(sp_int)*(size_t)h->cap);h->order=(sp_int*)sp_pl_alloc(sizeof(sp_int)*(size_t)h->cap);h->occ=(sp_bool*)sp_pl_zalloc((size_t)h->cap*sizeof(sp_bool));for(sp_int i=0;i<olen;i++){sp_int oi=oord[i];sp_int idx=(sp_int)(ohs[oi]&h->mask);while(h->occ[idx])idx=(idx+1)&h->mask;h->keys[idx]=ok[oi];h->vals[idx]=ov[oi];h->hs[idx]=ohs[oi];h->occ[idx]=TRUE;h->order[i]=idx;}sp_pl_free(ok);sp_pl_free(ov);sp_pl_free(ohs);sp_pl_free(oo);sp_pl_free(oord);sp_gc_payload_resize(h,(size_t)oc*SP_POLYPOLYHASH_SLOT,(size_t)h->cap*SP_POLYPOLYHASH_SLOT);}
+void sp_PolyPolyHash_grow(sp_PolyPolyHash*h);
 /* Miss path returns default_v, which is nil unless set via Hash.new(d) /
    Hash#default= -- so plain {} hashes keep surfacing Ruby nil (#801). */
 /* miss path cold+noinline, same reason as sp_SymPolyHash_miss above. */
@@ -9161,9 +9006,9 @@ sp_bool sp_poly_equal(sp_RbVal a, sp_RbVal b);
 sp_int sp_rbval_ident_hash(sp_RbVal v);
 static inline sp_int sp_pph_hash_key(const sp_PolyPolyHash*h,sp_RbVal k){return h->ident?sp_rbval_ident_hash(k):sp_rbval_hash_key(k);}
 static inline sp_bool sp_pph_eql_key(const sp_PolyPolyHash*h,sp_RbVal a,sp_RbVal b){return h->ident?sp_poly_equal(a,b):sp_rbval_eql_key(a,b);}
-static SP_NOINLINE sp_RbVal sp_PolyPolyHash_miss(sp_PolyPolyHash*h,sp_RbVal k){if(h->dproc)return h->dproc(h,k,h->dproc_self);return h->default_v;}
+SP_NOINLINE sp_RbVal sp_PolyPolyHash_miss(sp_PolyPolyHash*h,sp_RbVal k);
 static sp_RbVal sp_PolyPolyHash_get(sp_PolyPolyHash*h,sp_RbVal k){if(!h)return sp_box_nil();SP_GC_ROOT(h);SP_GC_ROOT_RBVAL(k);sp_int hs=sp_hash_slot(sp_pph_hash_key(h,k));sp_int idx=(sp_int)(hs&h->mask);while(h->occ[idx]){if(h->hs[idx]==hs&&sp_pph_eql_key(h,h->keys[idx],k))return h->vals[idx];idx=(idx+1)&h->mask;}return sp_PolyPolyHash_miss(h,k);}
-static sp_bool sp_PolyPolyHash_has_value(sp_PolyPolyHash*h,sp_RbVal v){if (SP_UNLIKELY(!h)) sp_nil_recv("value?");for(sp_int i=0;i<h->len;i++)if(sp_poly_rb_equal(h->vals[h->order[i]],v))return TRUE;return FALSE;}
+sp_bool sp_PolyPolyHash_has_value(sp_PolyPolyHash*h,sp_RbVal v);
 /* defined with the curry machinery below; the key-typed reads and the cold
    index path all apply a curried receiver through it */
 static sp_RbVal sp_curry_call_poly(sp_Curry *c, sp_int argc, const sp_RbVal *args);
@@ -9177,31 +9022,16 @@ static int sp_poly_is_call_aref(sp_RbVal v) {
    keywords, so `g[{a: 1}]` on a `->(**x)` lambda is CRuby's ArgumentError.
    A call written with keywords, `g[a: 1]`, says so (sp_poly_index_kw). */
 static sp_RbVal sp_poly_callable_call_kw(sp_RbVal v, sp_int n, const sp_int *args, int kwpos);
-static sp_RbVal sp_poly_call_aref_kw(sp_RbVal v, sp_RbVal arg, int kwpos) {
-  _sp_proc_poly_args[0] = arg;
-  sp_int slot = sp_poly_slot_i(arg);
-  return sp_poly_callable_call_kw(v, 1, &slot, kwpos);
-}
-static sp_RbVal sp_poly_call_aref(sp_RbVal v, sp_RbVal arg) {
-  return sp_poly_call_aref_kw(v, arg, 1);
-}
+sp_RbVal sp_poly_call_aref_kw(sp_RbVal v, sp_RbVal arg, int kwpos);
+sp_RbVal sp_poly_call_aref(sp_RbVal v, sp_RbVal arg);
 /* sp_poly_call_aref for an argument its caller may have boxed for this call
    alone (a Range, a Time: a by-value struct): the box is held while the
    Proc runs */
-static sp_RbVal sp_poly_call_aref_held(sp_RbVal v, sp_RbVal arg) {
-  SP_GC_ROOT_RBVAL(arg);
-  return sp_poly_call_aref(v, arg);
-}
+sp_RbVal sp_poly_call_aref_held(sp_RbVal v, sp_RbVal arg);
 /* `recv[k: v]` / `recv[**h]` with a boxed receiver: a Proc takes the Hash
    as its keywords; anything else indexes by it as `recv[h]` does. */
 sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
-static SP_UNUSED sp_RbVal sp_poly_index_kw(sp_RbVal recv, sp_RbVal idx) {
-  if (recv.tag == SP_TAG_OBJ && recv.v.p && recv.cls_id == SP_BUILTIN_PROC) {
-    SP_GC_ROOT_RBVAL(idx);
-    return sp_poly_call_aref_kw(recv, idx, 2);
-  }
-  return sp_poly_index_poly(recv, idx);
-}
+sp_RbVal sp_poly_index_kw(sp_RbVal recv, sp_RbVal idx);
 static sp_RbVal sp_penum_call2(sp_Proc *blk, sp_RbVal v, sp_RbVal w);
 static sp_bool sp_hash_default_is_proc(void *env) {
   return env && ((sp_gc_hdr *)((char *)env - sizeof(sp_gc_hdr)))->scan == sp_Proc_scan;
@@ -9215,40 +9045,24 @@ sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key);
    `map { }.to_h`): a Struct or Data value's member Hash, whose map yields
    the [member, value] pairs Struct#to_h yields, where the value's own map
    yields its values; anything else is walked as it is. */
-static sp_RbVal sp_poly_to_h_subject(sp_RbVal v) {
-  if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && v.v.p && sp_obj_to_h_fn) {
-    sp_RbVal h = sp_obj_to_h_fn(v);
-    if (h.tag == SP_TAG_OBJ && h.cls_id == SP_BUILTIN_SYM_POLY_HASH) return h;
-  }
-  return v;
-}
+sp_RbVal sp_poly_to_h_subject(sp_RbVal v);
 void sp_PolyPolyHash_set(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal v);
 /* Marshal.dump/load hash vtable slots (sp_marshal_v.hash_new/hash_set):
    kept here (not moved to lib/sp_cold.c with the rest of the sp_marv_*
    vtable fns) since they'd otherwise force sp_PolyPolyHash_new/set --
    hot, called dozens of times elsewhere -- to
    become non-static just to save two one-line wrappers. */
-static sp_RbVal sp_marv_hash_new(void) { return sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH); }
+sp_RbVal sp_marv_hash_new(void);
 /* Hash#update / #merge! on the poly-keyed variant. Every other variant had it;
    this one did not, so a `merge` the emitter lowered here left a reference to a
    function the build never emits and the link failed (#4020). */
-static void sp_PolyPolyHash_update(sp_PolyPolyHash *a, sp_PolyPolyHash *b) {
-  if (SP_UNLIKELY(!a)) sp_nil_recv("update"); if (!b || a == b) return;
-  SP_GC_ROOT(a); SP_GC_ROOT(b);
-  for (sp_int i = 0; i < b->len; i++) {
-    sp_int idx = b->order[i];
-    sp_PolyPolyHash_set(a, b->keys[idx], b->vals[idx]);
-  }
-}
-static void sp_marv_hash_set(sp_RbVal h, sp_RbVal k, sp_RbVal v) { sp_PolyPolyHash_set((sp_PolyPolyHash *)h.v.p, k, v); }
+void sp_PolyPolyHash_update(sp_PolyPolyHash *a, sp_PolyPolyHash *b);
+void sp_marv_hash_set(sp_RbVal h, sp_RbVal k, sp_RbVal v);
 /* Marshal's read of a boxed Hash's default value, nil for none, with
    *has_proc set where a default proc stands in for it (CRuby refuses to
    dump one), and the loader's write of the one a `}` record carries. */
 sp_RbVal sp_marv_hash_default(sp_RbVal h, int *has_proc);
-static SP_UNUSED void sp_marv_hash_set_default(sp_RbVal h, sp_RbVal d) {
-  sp_gc_wb(h.v.p);
-  ((sp_PolyPolyHash *)h.v.p)->default_v = d;
-}
+void sp_marv_hash_set_default(sp_RbVal h, sp_RbVal d);
 /* Marshal.load's element into an Array subclass instance's Array, of its kind (#7449) */
 static SP_UNUSED void sp_marv_any_push(sp_RbVal a, sp_RbVal v) { (void)sp_poly_shl(a, v); }
 /* order[] holds slot indices (not keys), so iterate keys/vals by the stored
@@ -9261,10 +9075,10 @@ static sp_bool sp_PolyPolyHash_has_key(sp_PolyPolyHash*h,sp_RbVal k){if (SP_UNLI
    first of them with the last value, as CRuby's does; the arrays are then
    swapped in whole, so a hook that raises leaves the hash as it was. The
    shell they came in is emptied for its finalizer. */
-static sp_PolyPolyHash*sp_PolyPolyHash_rehash(sp_PolyPolyHash*h){if (SP_UNLIKELY(!h)) sp_nil_recv("rehash");if(sp_gc_is_frozen(h))sp_raise_frozen_hash_at(h,SP_BUILTIN_POLY_POLY_HASH);sp_gc_wb((void*)h);SP_GC_ROOT(h);sp_PolyPolyHash*t=sp_PolyPolyHash_new();SP_GC_ROOT(t);t->ident=h->ident;for(sp_int i=0;i<h->len;i++){sp_int oi=h->order[i];sp_PolyPolyHash_set(t,h->keys[oi],h->vals[oi]);}sp_pl_free(h->keys);sp_pl_free(h->vals);sp_pl_free(h->hs);sp_pl_free(h->order);sp_pl_free(h->occ);sp_gc_payload_resize(h,(size_t)h->cap*SP_POLYPOLYHASH_SLOT,(size_t)t->cap*SP_POLYPOLYHASH_SLOT);sp_gc_payload_resize(t,(size_t)t->cap*SP_POLYPOLYHASH_SLOT,0);h->keys=t->keys;h->vals=t->vals;h->hs=t->hs;h->order=t->order;h->occ=t->occ;h->len=t->len;h->cap=t->cap;h->mask=t->mask;t->keys=NULL;t->vals=NULL;t->hs=NULL;t->order=NULL;t->occ=NULL;t->len=0;t->cap=0;return h;}
+sp_PolyPolyHash*sp_PolyPolyHash_rehash(sp_PolyPolyHash*h);
 /* A Symbol is its own value, so a Symbol-keyed hash already finds its keys
    by identity; compare_by_identity only sets what the predicate answers. */
-static sp_SymPolyHash*sp_SymPolyHash_compare_by_identity(sp_SymPolyHash*h){if (SP_UNLIKELY(!h)) sp_nil_recv("compare_by_identity"); if (h->ident)return h;if(sp_gc_is_frozen(h))sp_raise_frozen_hash_at(h,SP_BUILTIN_SYM_POLY_HASH);h->ident=TRUE;return h;}
+sp_SymPolyHash*sp_SymPolyHash_compare_by_identity(sp_SymPolyHash*h);
 static sp_bool sp_PolyPolyHash_ident_p(sp_PolyPolyHash*h){if (SP_UNLIKELY(!h)) sp_nil_recv("compare_by_identity?");return h->ident;}
 static sp_bool sp_SymPolyHash_ident_p(sp_SymPolyHash*h){if (SP_UNLIKELY(!h)) sp_nil_recv("compare_by_identity?");return h->ident;}
 static sp_bool sp_hash_never_ident_p(const void*h){(void)h;return FALSE;}
@@ -9273,7 +9087,7 @@ static sp_bool sp_hash_never_ident_p(const void*h){(void)h;return FALSE;}
    that already holds entries is rebuilt under the identity hash, as CRuby
    rehashes it; entries whose keys are eql? but not equal? stay apart from
    then on, and none merge (a hash holds no two eql? keys before). */
-static sp_PolyPolyHash*sp_PolyPolyHash_compare_by_identity(sp_PolyPolyHash*h){if (SP_UNLIKELY(!h)) sp_nil_recv("compare_by_identity"); if (h->ident)return h;if(sp_gc_is_frozen(h))sp_raise_frozen_hash_at(h,SP_BUILTIN_POLY_POLY_HASH);h->ident=TRUE;if(h->len>0)sp_PolyPolyHash_rehash(h);return h;}
+sp_PolyPolyHash*sp_PolyPolyHash_compare_by_identity(sp_PolyPolyHash*h);
 /* Hash#delete in place: the backward shift the other hash kinds delete
    with, closing the hole the entry leaves so a probe that ran through it
    still reaches what lies beyond. order[] holds slot indexes here, not keys,

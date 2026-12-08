@@ -27509,7 +27509,7 @@ static void emit_gate_msg_args(Compiler *c, const char *nm, int recv, int gstage
     if (hold) emit_hold_receiver(c, recv, hold, &rb, b);
     buf_puts(b, pre.p);
   }
-  buf_printf(b, "sp_nomethod_msg%s(\"%s\", %s", gstage ? "_args" : "", nm ? nm : "?", rb.p ? rb.p : "sp_box_nil()");
+  buf_printf(b, "sp_nomethod_msg%s(\"%s\", %s", gstage ? "_args" : "", nm ? c_lit_text(nm) : "?", rb.p ? rb.p : "sp_box_nil()");
   if (gstage) buf_printf(b, ", %s", list.p);
   buf_puts(b, pre.p ? "); })" : ")");
   free(rb.p); free(pre.p); free(list.p);
@@ -29175,7 +29175,7 @@ if (recv >= 0 && nm && (grt == TY_RATIONAL || grt == TY_COMPLEX)) {
           /* a nullable scalar receiver (a String whose nil is NULL, an
              Integer or a Float that also sees nil) names nil or its class at
              run time: the slot's kind alone cannot say which the value is */
-          char gmsg[400];
+          Buf gm; memset(&gm, 0, sizeof gm);
           int recv_evaluated = 0;
           {
             int nullable_recv = recv >= 0 && (grt == TY_STRING ||
@@ -29200,24 +29200,25 @@ if (recv >= 0 && nm && (grt == TY_RATIONAL || grt == TY_COMPLEX)) {
               }
               recv_evaluated = 1;
               const char *rv = rvb.p ? rvb.p : "0";
-              char hd[96], hd2[96];
-              snprintf(hd, sizeof hd, nomethod_head(nm), nm ? nm : "?");
-              snprintf(hd2, sizeof hd2, nomethod_head(nm), nm ? nm : "?");
-              snprintf(gmsg, sizeof gmsg, "((%s)%s ? \"%s nil\" : \"%s %s\")",
-                       rv, oint_kind(grt) ? ".nil" : " == NULL",
-                       hd, hd2, rdesc);
+              const char *nl = nm ? c_lit_text(nm) : "?";
+              buf_printf(&gm, "((%s)%s ? \"", rv, oint_kind(grt) ? ".nil" : " == NULL");
+              buf_printf(&gm, nomethod_head(nm), nl);
+              buf_puts(&gm, " nil\" : \"");
+              buf_printf(&gm, nomethod_head(nm), nl);
+              buf_printf(&gm, " %s\")", rdesc);
               free(rvb.p);
             }
             else {
-              char hd[96];
-              snprintf(hd, sizeof hd, nomethod_head(nm), nm ? nm : "?");
-              snprintf(gmsg, sizeof gmsg, "\"%s %s\"", hd, rdesc);
+              Buf hd; memset(&hd, 0, sizeof hd);
+              buf_printf(&hd, nomethod_head(nm), nm ? c_lit_text(nm) : "?");
+              buf_printf(&gm, "\"%s %s\"", hd.p, rdesc);
               if (anon_ci >= 0) {
-                char head[160]; snprintf(head, sizeof head, "%s an instance of ", hd);
+                buf_puts(&hd, " an instance of ");
                 Buf ab; memset(&ab, 0, sizeof ab);
-                if (anon_class_text(c, anon_ci, NULL, head, &ab)) snprintf(gmsg, sizeof gmsg, "%s", ab.p);
-                free(ab.p);
+                if (anon_class_text(c, anon_ci, NULL, hd.p, &ab)) { free(gm.p); gm = ab; }
+                else free(ab.p);
               }
+              free(hd.p);
             }
           }
           /* A receiver that is not side-effect-free still runs, first, as
@@ -29232,14 +29233,15 @@ if (recv >= 0 && nm && (grt == TY_RATIONAL || grt == TY_COMPLEX)) {
           if (recv_run) recv_stageable = 1;
           if (sp_streq(dflt, "sp_box_nil()")) {
             buf_puts(b, "sp_raise_nomethod(");
-            emit_gate_msg(c, gmsg, recv, recv_run, rrt, recv_stageable, gstage, gac, gav, b);
+            emit_gate_msg(c, gm.p, recv, recv_run, rrt, recv_stageable, gstage, gac, gav, b);
             buf_puts(b, ")");
           }
           else {
             buf_puts(b, "(sp_raise_cls(\"NoMethodError\", ");
-            emit_gate_msg(c, gmsg, recv, recv_run, rrt, recv_stageable, gstage, gac, gav, b);
+            emit_gate_msg(c, gm.p, recv, recv_run, rrt, recv_stageable, gstage, gac, gav, b);
             buf_printf(b, "), %s)", dflt);
           }
+          free(gm.p);
         }
         return 1;
       }
@@ -32072,10 +32074,10 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
      return: the C compiler drops the NULL test of the runtime call after it
      (an element read's), which reads the slot again */
   else if (!rtext[0] && nt_kind(nt, r) == NK_InstanceVariableReadNode)
-    buf_printf(b, "sp_nil_recv(\"%s\");%s", enum_walk_name(c, id, r, cplan_call_name(nt, id)), rb.p ? " }" : "");
+    buf_printf(b, "sp_nil_recv(\"%s\");%s", c_lit_text(enum_walk_name(c, id, r, cplan_call_name(nt, id))), rb.p ? " }" : "");
   else
     buf_printf(b, "sp_nil_recv_raise(\"%s\");%s",
-               enum_walk_name(c, id, r, cplan_call_name(nt, id)), rb.p ? " }" : "");
+               c_lit_text(enum_walk_name(c, id, r, cplan_call_name(nt, id))), rb.p ? " }" : "");
   free(rb.p);
   buf_puts(b, *lead ? "\n" : " ");
   nil_operands_free(&ops);
@@ -32109,7 +32111,7 @@ void emit_nil_cold_test(Compiler *c, int id, int r, Buf *b) {
   }
   else
     buf_printf(b, ") == NULL)) sp_nil_recv_raise(\"%s\");",
-               enum_walk_name(c, id, r, cplan_call_name(c->nt, id)));
+               c_lit_text(enum_walk_name(c, id, r, cplan_call_name(c->nt, id))));
 }
 
 /* A read of an array the loop being emitted caches (hc_array) takes its

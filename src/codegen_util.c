@@ -8717,7 +8717,7 @@ int emit_range_walk_head_at(Buf *b, int indent, const char *var, int decl, const
   return g;
 }
 /* The head of an Integer walk that counts its passes, `for (sp_int W = 0;
-   W < N; W++)` with N = `count` (sp_walk_count) taken once: the form a
+   W < N; W++)` with N = `count` (sp_range_walk_count) taken once: the form a
    block loop's region takes in runs of passes with one poll each
    (cp_chunk_loops), where the guarded head above polls at every pass. The
    walk's value at a pass is `first` + W * `step`, taken in unsigned so the

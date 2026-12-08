@@ -12751,6 +12751,10 @@ int widen_hash_arg_for_store(Compiler *c, int arg, TyKind hk, TyKind hv) {
       return 0;
     }
   }
+  /* (an empty literal is still untyped here, and its own key context never sees a store made through a box) */
+  int en = -1;
+  if (nt_kind(nt, arg) == NK_HashNode) nt_arr(nt, arg, "elements", &en);
+  if (at == TY_UNKNOWN && en == 0) return want_poly_hash(c, arg);
   if (!ty_is_hash(at) || at == TY_POLY_POLY_HASH) return 0;
   TyKind folded = at;
   if (fold_evidence(&folded, 0, 0, hk, hv) && folded == at) return 0;
@@ -13355,7 +13359,7 @@ static int widen_reopen_self_arrays(Compiler *c, Scope *s, TyKind elem, int dept
     return 0;
   int ch = 0;
   for (int u = an_calls_named_first(c, s->name); u >= 0; u = an_calls_named_next(u)) {
-    if (nt_kind(nt, u) != NK_CallNode || !sp_streq(nt_str(nt, u, "name"), s->name)) continue;
+    if (nt_kind(nt, u) != NK_CallNode || !sp_streq(nt_str(nt, u, "name"), s->name) || cplan_builtin_call(c, u)) continue;
     int r = nt_ref(nt, u, "receiver");
     if (r >= 0) ch |= widen_boxed_array_sources(c, r, elem, depth + 1);
     else {
@@ -13503,6 +13507,9 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
       return ch;
     } }
   int mi = backprop_call_target(c, v);
+  /* (a builtin dup of a reopened Array's self is a copy of the same callers' Arrays) */
+  if (r >= 0 && nt_kind(nt, r) == NK_SelfNode && an == 0 && is_object_copy(nm) && (mi < 0 || cplan_builtin_call(c, v)))
+    return widen_reopen_self_arrays(c, comp_scope_of(c, r), elem, depth);
   if (mi >= 0) return widen_method_value_sources(c, v, mi, elem, depth, 0);
   /* a call no one method is resolved for, on a receiver whose class only the
      run time knows (a dispatch over the classes with a method of the name):

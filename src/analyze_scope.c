@@ -14567,6 +14567,8 @@ static int pivs_param(Compiler *c, Scope *s, const char *pn, char *set, int dept
     if (!pn) {
       int r = nt_ref(nt, u, "receiver");
       Scope *us = comp_scope_of(c, u);
+      /* (a reopened dup's `super` is this builtin call on its own self, not a caller: followed, the cycle left the self unbounded) */
+      if (cplan_builtin_call(c, u)) continue;
       /* (a receiverless call in another instance method of the same
          reopened Hash or Array has that method's self, its callers'
          receivers; in the method itself, the same self) */
@@ -14577,6 +14579,9 @@ static int pivs_param(Compiler *c, Scope *s, const char *pn, char *set, int dept
         if (!pivs_param(c, us, NULL, set, depth + 1, 0)) return 0;
         continue;
       }
+      /* (a receiverless call in a reopened Array is never a Hash's, nor the other way) */
+      if (r < 0 && us && !us->is_cmethod && pivs_reopen_self_class(c, us->class_id) &&
+          pivs_reopen_self_class(c, s->class_id) && us->class_id != s->class_id) continue;
       if (r < 0 && us && us->class_id >= 0) return 0;
       if ((nt_is_const_ref_kind(nt_kind(nt, r))) &&
           const_node_class_index(c, r) >= 0) continue;

@@ -5373,7 +5373,7 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
         buf_puts(as, "sp_pm_deconstruct_arr(");
         if (aboxed) buf_puts(as, dc.p);
         else if (ty_is_nil_or_void(art)) buf_printf(as, "(%s, sp_box_nil())", dc.p);
-        else emit_boxed_text(c, art, dc.p, as);
+        else emit_boxed_ret_call(c, &c->scopes[am], dc.p, as);
         buf_puts(as, ")");
       }
       free(dc.p);
@@ -6723,7 +6723,7 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
           buf_puts(b, "sp_pm_deconstruct_arr(");
           if (dboxed) buf_puts(b, dc.p);
           else if (ty_is_nil_or_void(rrt)) buf_printf(b, "(%s, sp_box_nil())", dc.p);
-          else emit_boxed_text(c, rrt, dc.p, b);
+          else emit_boxed_ret_call(c, &c->scopes[dm], dc.p, b);
           buf_puts(b, ")");
         }
         free(dc.p);

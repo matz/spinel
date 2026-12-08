@@ -10014,7 +10014,8 @@ static unsigned char *pre_nt_match_hot(const NodeTable *nt, int n0) {
   return hot;
 }
 
-/* A receiver of a class-changing call: 0 none, 1 a constant (the last
+/* A receiver of a class-changing call: 0 none or a singleton class
+   (`base.singleton_class`, which is never String), 1 a constant (the last
    segment is *leaf), 2 anything else (a local, a call, self), which may be
    String. */
 static int pre_nt_recv_kind(const NodeTable *nt, int recv, const char **leaf) {
@@ -10022,13 +10023,30 @@ static int pre_nt_recv_kind(const NodeTable *nt, int recv, const char **leaf) {
   if (recv < 0) return 0;
   NodeKind k = nt_kind(nt, recv);
   if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) { *leaf = nt_str(nt, recv, "name"); return *leaf ? 1 : 2; }
+  if (k == NK_CallNode && nt_ref(nt, recv, "block") < 0 && sp_streq(nt_str(nt, recv, "name"), "singleton_class")) return 0;
   return 2;
+}
+
+/* Does an eval text have `==` as a method name: at its start, after `:`, a
+   quote or `.`, or after `def`, `alias` or `undef` (`def ==(o)`,
+   `alias_method :==, :eq`)? `name == :x` compares. */
+static int pre_nt_text_names_eq(const char *c) {
+  for (const char *e = strstr(c, "=="); e; e = strstr(e + 2, "==")) {
+    if (e == c || strchr(":\"'.", e[-1])) return 1;
+    const char *w = e;
+    while (w > c && (w[-1] == ' ' || w[-1] == '\t')) w--;
+    const char *b = w;
+    while (b > c && (isalnum((unsigned char)b[-1]) || b[-1] == '_')) b--;
+    size_t n = (size_t)(w - b);
+    if ((n == 3 && !strncmp(b, "def", 3)) || (n == 5 && (!strncmp(b, "alias", 5) || !strncmp(b, "undef", 5)))) return 1;
+  }
+  return 0;
 }
 
 /* Does a subtree write the method `==`: a def, an alias or an undef of it, a
    define_method, alias_method, undef_method or remove_method call with the
-   literal name `==`, or a String literal that contains `==` (an eval
-   text)? */
+   literal name `==`, or a String literal that has `==` as a method name
+   (an eval text, pre_nt_text_names_eq)? */
 static int pre_nt_subtree_writes_eq(NodeTable *nt, int id, int depth) {
   if (id < 0 || id >= nt->count) return 0;
   if (depth > 200) return 1;
@@ -10049,7 +10067,7 @@ static int pre_nt_subtree_writes_eq(NodeTable *nt, int id, int depth) {
   if (k == NK_StringNode) {
     const char *c = nt_str(nt, id, "content");
     if (!c) c = nt_str(nt, id, "unescaped");
-    if (c && strstr(c, "==")) return 1;
+    if (c && pre_nt_text_names_eq(c)) return 1;
   }
   if (k == NK_CallNode) {
     const char *cn = nt_str(nt, id, "name");

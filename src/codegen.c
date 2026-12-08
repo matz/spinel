@@ -6443,6 +6443,14 @@ static const char *gc_temp_arr_or_nil_ivar(Compiler *c, Scope *s, const char *fn
   return 0;
 }
 
+/* A pointer local's root line in the function text, for gc_roots_take_back's
+   last-first walk. */
+typedef struct { size_t off; int local; } GcRootAt;
+static int gc_root_at_cmp_desc(const void *x, const void *y) {
+  size_t a = ((const GcRootAt *)x)->off, b = ((const GcRootAt *)y)->off;
+  return a < b ? 1 : a > b ? -1 : 0;
+}
+
 static void gc_roots_take_back(Compiler *c, Scope *s, Buf *b, size_t fn_off) {
   if (fn_off >= b->len) return;
   /* straight-line functions only: with a backward edge the text order is not
@@ -6474,20 +6482,42 @@ static void gc_roots_take_back(Compiler *c, Scope *s, Buf *b, size_t fn_off) {
      collect (gc_region_inert, strict); then the root guards nothing, and a
      call in a hot loop costs no frame (the root was the function's only
      one). A call through a pointer (`(*fn)(x)`), which the name scan does
-     not see, keeps the root. */
-  for (int i = 0; i < s->nlocals; i++) {
-    LocalVar *lv = &s->locals[i];
-    char lvname[300], rootline[340];
-    snprintf(lvname, sizeof lvname, "lv_%s", lv->name);
-    snprintf(rootline, sizeof rootline, "    SP_GC_ROOT(%s);\n", lvname);
-    char *at = strstr(b->p + fn_off, rootline);
-    if (!at) continue;
-    size_t rl = strlen(rootline);
-    const char *body = at + rl;
-    const char *end = b->p + b->len;
-    if (!gc_region_inert(body, end, lvname, 1) || gc_region_calls_through(body, end)) continue;
-    if (g_decide_on && !decide_fn("root-elide", decide_method_site(c, s), scope_local_wname(c, s->idx, lv))) continue;
-    buf_erase(b, (size_t)(at - b->p), rl);
+     not see, keeps the root.
+     The last root in the text first: each region runs to the function's end,
+     so a later root's region lies inside an earlier one's, and the later
+     root line (`SP_GC_ROOT(lv_md)`) is a name the scan does not know -- it
+     kept the earlier root (and the frame) over two Array parameters. Once
+     the later root is gone it no longer stands there; one that stays keeps
+     the earlier one too. An erasure moves only text after the roots still
+     to be checked. */
+  {
+    GcRootAt *ra = s->nlocals ? sp_xcalloc((size_t)s->nlocals, sizeof *ra) : NULL;
+    int nra = 0;
+    for (int i = 0; i < s->nlocals; i++) {
+      /* the spelling the erase below rebuilds; a name too long for it
+         keeps its root */
+      char lvname[300], rootline[340];
+      int ln = snprintf(lvname, sizeof lvname, "lv_%s", s->locals[i].name);
+      if (ln < 0 || (size_t)ln >= sizeof lvname) continue;
+      snprintf(rootline, sizeof rootline, "    SP_GC_ROOT(%s);\n", lvname);
+      char *at = strstr(b->p + fn_off, rootline);
+      if (at) { ra[nra].off = (size_t)(at - b->p); ra[nra].local = i; nra++; }
+    }
+    if (nra > 1) qsort(ra, (size_t)nra, sizeof *ra, gc_root_at_cmp_desc);
+    for (int k = 0; k < nra; k++) {
+      LocalVar *lv = &s->locals[ra[k].local];
+      char lvname[300], rootline[340];
+      snprintf(lvname, sizeof lvname, "lv_%s", lv->name);
+      snprintf(rootline, sizeof rootline, "    SP_GC_ROOT(%s);\n", lvname);
+      char *at = b->p + ra[k].off;
+      size_t rl = strlen(rootline);
+      const char *body = at + rl;
+      const char *end = b->p + b->len;
+      if (!gc_region_inert(body, end, lvname, 1) || gc_region_calls_through(body, end)) continue;
+      if (g_decide_on && !decide_fn("root-elide", decide_method_site(c, s), scope_local_wname(c, s->idx, lv))) continue;
+      buf_erase(b, ra[k].off, rl);
+    }
+    free(ra);
   }
   /* temps, by the same rule */
   for (;;) {

@@ -38141,7 +38141,11 @@ static int kwb_optional_split(Compiler *c, int call, const char *const *row, con
       NodeKind xk = x >= 0 ? nt_kind(nt, x) : NK_NONE;
       int spl = i >= 0 && xk == NK_SplatNode;
       if (spl) { x = nt_ref(nt, x, "expression"); xk = x >= 0 ? nt_kind(nt, x) : NK_NONE; }
-      if ((i < 0 && sn) || (xk != NK_LocalVariableReadNode && xk != NK_InstanceVariableReadNode)) continue;
+      /* a positional's constant, global or class variable too; the receiver's
+         constant stays, since it names the class the arms call */
+      int var = xk == NK_LocalVariableReadNode || xk == NK_InstanceVariableReadNode ||
+                (i >= 0 && (xk == NK_ConstantReadNode || xk == NK_GlobalVariableReadNode || xk == NK_ClassVariableReadNode));
+      if ((i < 0 && sn) || !var) continue;
       char an_[40];
       snprintf(an_, sizeof an_, "__kwoa%d_%d", nt->count, i + 1);
       int v = nt_clone_subtree(nt, spl ? args[i] : x);
@@ -38237,7 +38241,7 @@ static int kwt_time_shadowed(Compiler *c, const int *par, int npar) {
   return 0;
 }
 /* Are call `id`'s arguments a lone `**h` after positionals that are each a
-   leaf or a splat of a local, which every arm of the split reads again?
+   leaf, a global or class variable, or a splat of a local, which every arm of the split reads again?
    (kwb_optional_split holds the variable reads ahead of the `**` operand
    and its conversion.) */
 static int kwt_leaf_args(NodeTable *nt, int id) {
@@ -38248,7 +38252,10 @@ static int kwt_leaf_args(NodeTable *nt, int id) {
   if (en != 1 || nt_kind(nt, el[0]) != NK_AssocSplatNode || nt_ref(nt, el[0], "value") < 0) return 0;
   for (int i = 0; i + 1 < n; i++) {
     int x = nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : av[i];
-    if (x < 0 || !splat_leaf_node(nt, x) || (x != av[i] && nt_kind(nt, x) != NK_LocalVariableReadNode)) return 0;
+    NodeKind xk = x >= 0 ? nt_kind(nt, x) : NK_NONE;
+    /* (a global or a class variable too: a read that an arm can copy) */
+    int leaf = x >= 0 && (splat_leaf_node(nt, x) || xk == NK_GlobalVariableReadNode || xk == NK_ClassVariableReadNode);
+    if (!leaf || (x != av[i] && xk != NK_LocalVariableReadNode)) return 0;
   }
   return 1;
 }
@@ -38319,9 +38326,10 @@ static int kwt_arm_row(Compiler *c, int id, const char *cnm) {
     const Scope *s = &c->scopes[si];
     if (s->is_cmethod && s->class_id == core && s->name && sp_streq(s->name, cnm)) return -1;
   }
-  /* (and, as the lowering asks, no class or module of the program's makes
-     a bare `Time` something else somewhere) */
-  return kwt_time_shadowed(c, comp_parent_map(c), nt->count) ? -1 : row;
+  /* (a class or module of the program's that a bare `Time` names here has
+     its own key name, so the receiver test above has refused it: one that
+     shadows `Time` somewhere else leaves this call the core class's) */
+  return row;
 }
 /* A `**h` call on the core Time class that a pass writes after the
    lowering ran (the fold of `Time.public_send(:new, *fields, **h)`, or of a

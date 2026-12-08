@@ -9806,6 +9806,16 @@ static int anon_forward_ref(const NodeTable *nt, int v) {
   const char *nm = nt_kind(nt, v) == NK_LocalVariableReadNode ? nt_str(nt, v, "name") : NULL;
   return nm && strncmp(nm, "__anon_", 7) == 0;
 }
+/* Set while the spread default re-reads a splat-forwarded call that keeps
+   its block (emit_poly_builtin_default_spread), whose block the dispatch
+   built once: only there do the iterators below take the builtin's arm. */
+static int g_spread_blk_arm;
+/* The iterators that answer their receiver, boxed into a call answering a
+   box: `h.each_pair(*, &)` forwarded beside a program class's own each_pair. */
+static int poly_recv_iter_name(const char *name) {
+  return sp_streq(name, "each") || sp_streq(name, "each_pair") || sp_streq(name, "each_value") ||
+         sp_streq(name, "each_key") || sp_streq(name, "each_with_index") || sp_streq(name, "reverse_each");
+}
 static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const char *name,
                                         int argc, const int *argv, const int *atmp,
                                         const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr,
@@ -9858,7 +9868,12 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
   /* (a predicate's list that is not empty, quant_splat_block_split: the
      pattern's form at every count, where the block goes unused) */
   int pat_only = pred && nt_int(nt, id, "qsplat_nonempty", 0);
-  if (blk >= 0 && !pat_only && (nt_kind(nt, blk) != NK_BlockArgumentNode || (!anon_forward_ref(nt, bx) && !blk_unused))) return 0;
+  /* (a block the method reads, a literal or a forwarded `&`, goes on with
+     each count's call: `def each_pair(*, &) = h.each_pair(*, &)` beside a
+     program class's own each_pair answered without running it, and a named
+     or literal block raised NoMethodError) */
+  int keep_blk = blk >= 0 && !pat_only && !blk_unused && !builtin_read_ignores_block(name);
+  if (blk >= 0 && !pat_only && !keep_blk && (nt_kind(nt, blk) != NK_BlockArgumentNode || (!anon_forward_ref(nt, bx) && !blk_unused))) return 0;
   int sargs = nt_ref(nt, id, "arguments");
   int el[2];
   for (int k = 0; k < 2; k++) {
@@ -9886,7 +9901,7 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
     int slot = g_n_argov;
     for (int k = 0; k < n; k++) view_bind(el[k], "sp_PolyArray_get(_t%d, %d)", atmp[0], k);
     nt_node_set_ref(nt, id, "arguments", an[n]);
-    nt_node_set_ref(nt, id, "block", -1);
+    if (!keep_blk) nt_node_set_ref(nt, id, "block", -1);
     int eatmp[2] = { atmp[0], atmp[0] };
     TyKind ety[2] = { TY_POLY, TY_POLY };
     Buf one; memset(&one, 0, sizeof one);
@@ -9894,8 +9909,11 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
        splatted form's: each count asks its own, boxed where the slot is) */
     int sv_ca = g_arm.count_arm;
     if (!uni && ret == TY_POLY) g_arm.count_arm = 1;
+    int sv_sb = g_spread_blk_arm;
+    g_spread_blk_arm = keep_blk;
     int ok = emit_poly_builtin_default_at(c, id, recv, name, n, n ? el : NULL, n ? eatmp : NULL,
                                           n ? ety : NULL, NULL, ret, tv, tr, 0, &one);
+    g_spread_blk_arm = sv_sb;
     g_arm.count_arm = sv_ca;
     nt_node_set_ref(nt, id, "arguments", sargs);
     nt_node_set_ref(nt, id, "block", blk);
@@ -10215,8 +10233,11 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   const BuiltinOp *row = cplan_builtin_op_row(c, id, BOP_BOXED_FALLBACK, name, 0, NULL);
   int gathered = row && (row->flags & BOPF_ARGV);
   if (nt_ref(nt, id, "block") >= 0 && argc == 0 && !omit_block && !gathered && !iter_hands_recv(name) &&
-      !((poly_block_mutator_name(name) || poly_ary_blk_default_name(name, 0) || is_quantifier(name)) &&
+      !((poly_block_mutator_name(name) || poly_ary_blk_default_name(name, 0) || is_quantifier(name) ||
+         (g_spread_blk_arm && poly_recv_iter_name(name))) &&
         (ret == TY_POLY || comp_value_dropped(c, id))) &&
+      /* (and a Hash's transforms, whose new Hash goes into a box) */
+      !(g_spread_blk_arm && (sp_streq(name, "transform_values") || sp_streq(name, "transform_keys")) && ret == TY_POLY) &&
       /* (an in-place mutator the analysis typed as the boxed Array it
          answers, `v.map! { }` on an Array is_a? narrows out of a box: the
          arm's answer is checked against it below) */

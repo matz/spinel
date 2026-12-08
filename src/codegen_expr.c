@@ -3362,7 +3362,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     if (ct_h && op && sp_streq(op, "+")) {
       buf_printf(b, "({ %s = sp_strface_h_bytes(sp_str_plus(sp_strbuf_read(%s), ", ref.p, ref.p);
       emit_str_expr(c, v, b); buf_puts(b, ")); ");
-      emit_strbuf_slot_read(c, id, repr_of(c, id), ref.p, b);
+      emit_strbuf_node_read(c, id, ref.p, b);
       buf_puts(b, "; })");
     }
     else if (ct == TY_STRING && op && sp_streq(op, "+")) {

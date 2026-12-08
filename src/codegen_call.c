@@ -363,7 +363,7 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   int din = g_indent + 1;
 
   /* declare the initialize body's locals under renamed names */
-  emit_inlined_locals(c, &c->scopes[mi], tag, b, din);
+  emit_inlined_locals(c, &c->scopes[mi], tag, b, din, -2);
 
   /* bind params to the call args (call-site scope: renames off) */
   int args = nt_ref(nt, id, "arguments");

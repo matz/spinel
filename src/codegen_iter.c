@@ -1009,7 +1009,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   }
 
   /* declare method locals under renamed names */
-  emit_inlined_locals(c, &c->scopes[mi], tag, b, din);
+  emit_inlined_locals(c, &c->scopes[mi], tag, b, din, fwd_yield_proc ? -2 : block);
 
   char dflt_cm_self[32];
   const char *dflt_self = recv_self_deref ? selfbuf : NULL, *dflt_deref = recv_self_deref;

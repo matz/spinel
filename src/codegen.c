@@ -3523,38 +3523,81 @@ int scope_reads_callee(Compiler *c, int si) {
   return 0;
 }
 
-static int scope_performs_match(Compiler *c, int si) {
+/* Does pattern `id` (a `case/in` branch's, or a part of one) hold a Regexp,
+   which matches with its === and sets the registers? */
+static int pattern_holds_regex(Compiler *c, int id) {
+  if (id < 0) return 0;
+  NodeKind k = nt_kind(c->nt, id);
+  if (k == NK_RegularExpressionNode || k == NK_InterpolatedRegularExpressionNode) return 1;
+  if (nt_is_scope_owner_kind(k)) return 0;
+  if (k != NK_LocalVariableTargetNode && repr_of(c, id).as_ty == TY_REGEX) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(c->nt, id); nt_child_next(c->nt, &ci, &ch); )
+    if (pattern_holds_regex(c, ch)) return 1;
+  return 0;
+}
+
+/* Does node `id` write the match registers (scope_performs_match)? */
+static int node_performs_match(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   static const char *const mnames[] = {
     "=~", "!~", "match", "match?", "scan", "gsub", "gsub!", "sub", "sub!",
     "split", "slice", "index", "rindex", "partition", "rpartition",
     "start_with?", "end_with?", "grep", "grep_v", "[]", "===", NULL };
-  int nids = 0; const int *ids = cg_scope_nodes(c, si, &nids);
-  for (int k = 0; k < nids; k++) {
-    int id = ids[k];
-    if (nt_kind(nt, id) != NK_CallNode) continue;
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm) continue;
-    int hit = 0;
-    for (int k = 0; mnames[k] && !hit; k++) if (sp_streq(nm, mnames[k])) hit = 1;
-    if (!hit) continue;
-    /* only when a regexp is actually involved: the receiver or an argument */
-    int r = nt_ref(nt, id, "receiver");
-    if (r >= 0 && repr_of(c, r).as_ty == TY_REGEX) return 1;
-    int a = nt_ref(nt, id, "arguments");
-    int an = 0; const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-    for (int k = 0; k < an && av; k++)
-      if (repr_of(c, av[k]).as_ty == TY_REGEX) return 1;
-    /* gsub, sub and scan on a String set them for a String pattern too, and
-       for a pattern that is a Regexp or a String only at run time, in a
-       program that reads them */
-    if (g_reads_match_regs && r >= 0 && an > 0 && av &&
-        (sp_streq(nm, "gsub") || sp_streq(nm, "gsub!") || sp_streq(nm, "sub") ||
-         sp_streq(nm, "sub!") || sp_streq(nm, "scan"))) {
-      TyKind rt = repr_of(c, r).as_ty, pt = repr_of(c, av[0]).as_ty;
-      if ((rt == TY_STRING || rt == TY_POLY) && (pt == TY_STRING || pt == TY_POLY)) return 1;
-    }
+  /* `when /re/` matches its subject with the pattern's === (a method_missing
+     that cases on the name, then calls a method that matches too), in a
+     program that reads the registers: a hot `case` on a name pays the frame
+     only there */
+  if (nt_kind(nt, id) == NK_WhenNode) {
+    if (!g_reads_match_regs) return 0;
+    int wc = 0; const int *conds = nt_arr(nt, id, "conditions", &wc);
+    for (int w = 0; w < wc && conds; w++)
+      if (repr_of(c, conds[w]).as_ty == TY_REGEX) return 1;
+    return 0;
   }
+  /* (and `in /re/`, or a Regexp anywhere in the pattern) */
+  if (nt_kind(nt, id) == NK_InNode) return g_reads_match_regs && pattern_holds_regex(c, nt_ref(nt, id, "pattern"));
+  if (nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm) return 0;
+  int hit = 0;
+  for (int k = 0; mnames[k] && !hit; k++) if (sp_streq(nm, mnames[k])) hit = 1;
+  if (!hit) return 0;
+  /* only when a regexp is actually involved: the receiver or an argument */
+  int r = nt_ref(nt, id, "receiver");
+  if (r >= 0 && repr_of(c, r).as_ty == TY_REGEX) return 1;
+  int a = nt_ref(nt, id, "arguments");
+  int an = 0; const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  for (int k = 0; k < an && av; k++)
+    if (repr_of(c, av[k]).as_ty == TY_REGEX) return 1;
+  /* gsub, sub and scan on a String set them for a String pattern too, and
+     for a pattern that is a Regexp or a String only at run time, in a
+     program that reads them */
+  if (g_reads_match_regs && r >= 0 && an > 0 && av &&
+      (sp_streq(nm, "gsub") || sp_streq(nm, "gsub!") || sp_streq(nm, "sub") ||
+       sp_streq(nm, "sub!") || sp_streq(nm, "scan"))) {
+    TyKind rt = repr_of(c, r).as_ty, pt = repr_of(c, av[0]).as_ty;
+    if ((rt == TY_STRING || rt == TY_POLY) && (pt == TY_STRING || pt == TY_POLY)) return 1;
+  }
+  return 0;
+}
+
+static int scope_performs_match(Compiler *c, int si) {
+  int nids = 0; const int *ids = cg_scope_nodes(c, si, &nids);
+  for (int k = 0; k < nids; k++)
+    if (node_performs_match(c, ids[k])) return 1;
+  return 0;
+}
+
+/* Whether code under `id` writes the registers itself, a nested block's
+   included (a method it calls keeps its own) */
+static int subtree_performs_match(Compiler *c, int id) {
+  if (id < 0) return 0;
+  if (nt_is_scope_owner_kind(nt_kind(c->nt, id))) return 0;
+  if (node_performs_match(c, id)) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(c->nt, id); nt_child_next(c->nt, &ci, &ch); )
+    if (subtree_performs_match(c, ch)) return 1;
   return 0;
 }
 
@@ -10399,7 +10442,9 @@ void emit_inlined_local_decl(Compiler *c, LocalVar *lv, const char *rn, Buf *b, 
 static unsigned char *g_spliced;
 static int g_spliced_n, g_spliced_known;
 /* Declare inlined method `m`'s locals under renamed names. */
-void emit_inlined_locals(Compiler *c, Scope *m, int tag, Buf *b, int din) {
+/* (blk: the block the splice's yields run, -1 for none, -2 for one only
+   the run time knows, a proc) */
+void emit_inlined_locals(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk) {
   int si = (int)(m - c->scopes);
   if (si >= 0 && si < c->nscopes) {
     if (si >= g_spliced_n) {
@@ -10409,6 +10454,16 @@ void emit_inlined_locals(Compiler *c, Scope *m, int tag, Buf *b, int din) {
       g_spliced_n = n;
     }
     g_spliced[si] = 1;
+    /* A method that matches, spliced in, saves the caller's registers as its
+       function would (emit_scope_decls_ends): a call in its block to another
+       that matches, itself spliced, left that call's $1 in this body. Only
+       where the block writes none itself: a block's match is the caller's,
+       and the frame would put it back at the end of the method. */
+    if (blk != -2 && g_reads_match_regs && m->name && m->def_node >= 0 && scope_performs_match(c, si) &&
+        (blk < 0 || (nt_kind(c->nt, blk) == NK_BlockNode && !subtree_performs_match(c, nt_ref(c->nt, blk, "body"))))) {
+      emit_indent(b, din);
+      buf_printf(b, "sp_re_frame _sp_rf_y%d SP_CLEANUP(sp_re_frame_pop); sp_re_frame_push(&_sp_rf_y%d);\n", tag, tag);
+    }
   }
   for (int i = 0; i < m->nlocals; i++) {
     LocalVar *lv = &m->locals[i];
@@ -17666,7 +17721,7 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   else { emit_indent(b, indent); buf_puts(b, "{\n"); }
   int din = indent + 1;
 
-  emit_inlined_locals(c, m, tag, b, din);
+  emit_inlined_locals(c, m, tag, b, din, -2);
 
   NodeKind k = nt_kind(c->nt, id);
   int is_forwarding = k == NK_ForwardingSuperNode;

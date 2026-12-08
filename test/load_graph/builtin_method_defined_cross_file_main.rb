@@ -308,3 +308,69 @@ puts "x".sp_cross_md_lazy
 puts "x".sp_cross_md_begin
 p "x".sp_cross_md_attr
 puts "x".sp_cross_md_self_priv
+
+# Reopening nested directly inside `class Object` reopens ::String.
+class Object
+  class String
+    def sp_cross_md_in_obj
+      "from_class_object"
+    end
+  end
+end
+
+class String
+  unless method_defined?(:sp_cross_md_in_obj)
+    def sp_cross_md_in_obj
+      "wrong_obj_fallback"
+    end
+  end
+end
+
+puts "x".sp_cross_md_in_obj
+
+# Implicitly-private names (initialize_clone) must not count as public for method_defined?.
+class Hash
+  def initialize_clone(other)
+    super
+  end
+  unless method_defined?(:initialize_clone)
+    def sp_cross_md_impl_priv_ok
+      "impl_priv_kept"
+    end
+  end
+end
+puts({}.sp_cross_md_impl_priv_ok)
+
+# Top-level include into Object affects String#method_defined? at run time.
+module SpCrossMdTopMod
+  def sp_cross_md_top_inc
+    "from_top_include"
+  end
+end
+include SpCrossMdTopMod
+class String
+  unless method_defined?(:sp_cross_md_top_inc)
+    def sp_cross_md_top_inc
+      "wrong_top_inc_fallback"
+    end
+  end
+end
+puts "x".sp_cross_md_top_inc
+
+# Guard inside a lambda runs when called (after a later def), not at lambda creation.
+sp_cross_md_deferred = -> {
+  class String
+    unless method_defined?(:sp_cross_md_later_def)
+      def sp_cross_md_later_def
+        "wrong_lambda_guard"
+      end
+    end
+  end
+}
+class String
+  def sp_cross_md_later_def
+    "from_later_def"
+  end
+end
+sp_cross_md_deferred.call
+puts "x".sp_cross_md_later_def

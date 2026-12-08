@@ -43768,6 +43768,18 @@ int desugar_sclass_readers_through_class(Compiler *c) {
    method is not defined to method_defined?. Only a bare or
    `self.` method_defined? / public_method_defined? with a literal name is
    answered; anything else keeps its runtime refusal. */
+static const char *dum_top_builtin_name(const NodeTable *nt, const int *par, int cls);
+
+/* True if `site` is lexically at top level or nested directly inside ::Object
+   (so bare `class String` or `Object::String` reopens ::String). */
+static int dum_in_top_or_object(const NodeTable *nt, const int *par, int site) {
+  if (!par) return 1;
+  int hdr = elab_lexical_header(nt, par, site);
+  if (hdr < 0) return 1;
+  const char *hn = dum_top_builtin_name(nt, par, hdr);
+  return hn && sp_streq(hn, "Object");
+}
+
 static const char *dum_builtin_const_name(const NodeTable *nt, const int *par, int site, int cp) {
   if (cp < 0) return NULL;
   NodeKind ck = nt_kind(nt, cp);
@@ -43777,7 +43789,7 @@ static const char *dum_builtin_const_name(const NodeTable *nt, const int *par, i
     if (p >= 0) {
       NodeKind pk = nt_kind(nt, p);
       int is_obj = (pk == NK_ConstantReadNode &&
-                    (nt_int(nt, p, "root_anchored", 0) || !par || elab_lexical_header(nt, par, site) < 0) &&
+                    (nt_int(nt, p, "root_anchored", 0) || dum_in_top_or_object(nt, par, site)) &&
                     sp_streq(nt_str(nt, p, "name"), "Object")) ||
                    (pk == NK_ConstantPathNode && nt_ref(nt, p, "parent") < 0 &&
                     sp_streq(nt_str(nt, p, "name"), "Object"));
@@ -43785,7 +43797,7 @@ static const char *dum_builtin_const_name(const NodeTable *nt, const int *par, i
     }
     nm = nt_str(nt, cp, "name");
   } else if (ck == NK_ConstantReadNode) {
-    if (!nt_int(nt, cp, "root_anchored", 0) && par && elab_lexical_header(nt, par, site) >= 0) return NULL;
+    if (!nt_int(nt, cp, "root_anchored", 0) && !dum_in_top_or_object(nt, par, site)) return NULL;
     nm = nt_str(nt, cp, "name");
   }
   return nm && (is_builtin_class_name(nm) || is_builtin_module_name(nm)) ? nm : NULL;
@@ -43810,16 +43822,15 @@ static int dum_recv_matches_builtin(const NodeTable *nt, const int *par, int sit
     if (pk == NK_ConstantPathNode && nt_ref(nt, p, "parent") < 0 && sp_streq(nt_str(nt, p, "name"), "Object"))
       return 1;
     if (pk == NK_ConstantReadNode && sp_streq(nt_str(nt, p, "name"), "Object"))
-      return (nt_int(nt, p, "root_anchored", 0) || !par || elab_lexical_header(nt, par, site) < 0) ? 1 : 2;
+      return (nt_int(nt, p, "root_anchored", 0) || dum_in_top_or_object(nt, par, site)) ? 1 : 2;
     return 0;
   }
   if (rk == NK_ConstantReadNode) {
     const char *nm = nt_str(nt, recv, "name");
     if (!nm || !sp_streq(nm, target)) return 0;
-    if (nt_int(nt, recv, "root_anchored", 0)) return 1;
+    if (nt_int(nt, recv, "root_anchored", 0) || dum_in_top_or_object(nt, par, site)) return 1;
     int hdr = par ? elab_lexical_header(nt, par, site) : -1;
-    if (hdr < 0) return 1;
-    const char *hn = dum_top_builtin_name(nt, par, hdr);
+    const char *hn = hdr >= 0 ? dum_top_builtin_name(nt, par, hdr) : NULL;
     if (hn && sp_streq(hn, target)) return 1;
     return 2;
   }
@@ -44177,7 +44188,8 @@ static void dum_vis_collect(const NodeTable *nt, int n, DumCollect *dc) {
     int ord = (int)nt_int(nt, n, "fw_from", n);
     if (nt_ref(nt, n, "receiver") < 0 && dn && sp_streq(dn, dc->m)) {
       int may = dc->body_may || dum_node_may(dc->c, nt, dc->par, dc->gdec, dc->n0, ord);
-      dum_push_ev(dc, ord, dc->sect_may ? 0 : dc->sect, DUM_DEF, may);
+      int ev_vis = is_implicitly_private_name(dn) ? BVIS_PRIVATE : (dc->sect_may ? 0 : dc->sect);
+      dum_push_ev(dc, ord, ev_vis, DUM_DEF, may);
     }
     return;
   }
@@ -44217,7 +44229,8 @@ static void dum_vis_collect(const NodeTable *nt, int n, DumCollect *dc) {
   }
   if (k == NK_CallNode && sce_pending_stmt_defines(nt, n, dc->m)) {
     int may = dc->body_may || dum_node_may(dc->c, nt, dc->par, dc->gdec, dc->n0, n);
-    dum_push_ev(dc, n, dc->sect_may ? 0 : dc->sect, DUM_DEF, may);
+    int ev_vis = is_implicitly_private_name(dc->m) ? BVIS_PRIVATE : (dc->sect_may ? 0 : dc->sect);
+    dum_push_ev(dc, n, ev_vis, DUM_DEF, may);
     return;
   }
   if (k == NK_CallNode) {
@@ -44250,7 +44263,8 @@ static void dum_vis_collect(const NodeTable *nt, int n, DumCollect *dc) {
       }
       if (dk > 0) {
         int may = dc->body_may || dum_node_may(dc->c, nt, dc->par, dc->gdec, dc->n0, n);
-        dum_push_ev(dc, n, dc->sect_may ? 0 : dc->sect, DUM_DEF, may);
+        int ev_vis = is_implicitly_private_name(dc->m) ? BVIS_PRIVATE : (dc->sect_may ? 0 : dc->sect);
+        dum_push_ev(dc, n, ev_vis, DUM_DEF, may);
         return;
       }
     }
@@ -44338,6 +44352,17 @@ static int dum_replay_own(Compiler *c, const char *target, const char *m,
     NodeKind k = nt_kind(nt, n);
     if (k == NK_CallNode) {
       int recv = nt_ref(nt, n, "receiver");
+      /* Top-level receiverless `include M` / `prepend M` on main mixes into Object. */
+      if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && sp_streq(target, "Object") &&
+          (!par || elab_lexical_header(nt, par, n) < 0)) {
+        const char *mcn = nt_str(nt, n, "name");
+        if (mcn && (sp_streq(mcn, "include") || sp_streq(mcn, "prepend"))) {
+          if (elab_point_of(c, n).region < 0 || !placed ||
+              dum_order(c, uniq_load, nfiles, n, before) != PROG_AFTER)
+            dc.region_uncertain = 1;
+          continue;
+        }
+      }
       const char *cn = recv >= 0 && nt_kind(nt, recv) != NK_SelfNode ? nt_str(nt, n, "name") : NULL;
       if (cn) {
         int is_ur = nt_ref(nt, n, "block") < 0 && (sp_streq(cn, "undef_method") || sp_streq(cn, "remove_method"));
@@ -44586,6 +44611,12 @@ int desugar_def_unless_method_defined(Compiler *c) {
       int body = nt_ref(nt, cls, "body"), arm = -1, pub = 0;
       const char *m = cn ? dum_guard_name(nt, st, &arm, &pub) : NULL;
       if (!m || body < 0 || body >= n0) continue;
+      if (elab_point_of(c, st).region < 0) {
+        /* Guard inside a lambda/deferred block or method body: defer rather
+           than folding against the enclosing creation statement. */
+        nt_node_set_int(nt, st, "defer_md_guard", 1);
+        continue;
+      }
       int ans = dum_defined_before(c, cn, m, pub, cls, st, par, gdec, n0, uniq_load, nfiles, 0);
       if (ans < 0) {
         /* uncertain: defer past desugar_engine_branches so runtime method_defined? decides */

@@ -21,3 +21,7 @@ fallback_for_lazy
 pub_after_begin
 nil
 fallback_after_self_priv
+from_class_object
+impl_priv_kept
+from_top_include
+from_later_def

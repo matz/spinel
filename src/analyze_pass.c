@@ -16324,9 +16324,9 @@ int infer_hash_params(Compiler *c) {
       lv_set_type(lv, want); changed = 1;
       continue;
     }
-    /* Hash-only methods: widen to str_poly_hash (most common variant) */
+    /* Hash-only methods name no key kind: a String-keyed guess refuses the Symbol keys a caller hands in */
     for (int k = 0; hash_only_meths[k]; k++) {
-      if (sp_streq(name, hash_only_meths[k])) { lv_set_type(lv, TY_STR_POLY_HASH); changed = 1; break; }
+      if (sp_streq(name, hash_only_meths[k])) { lv_set_type(lv, TY_POLY_POLY_HASH); changed = 1; break; }
     }
   }
   return changed;

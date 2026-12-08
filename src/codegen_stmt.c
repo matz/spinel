@@ -7569,7 +7569,8 @@ static int emit_when_string_range(Compiler *c, int cond, int t, Buf *b) {
    the integer switch fast path generate what they did. The subject is
    rooted even when it was read from a local: a `when` operand can reassign
    that local, and the temporary is then the only reference left. */
-static int case_subject_needs_root(Compiler *c, TyKind pt, const int *whens, int nw) {
+static int when_obj_arm_dispatches(Compiler *c, int cond, TyKind pt, int subj_nil);
+static int case_subject_needs_root(Compiler *c, TyKind pt, const int *whens, int nw, int subj_nil) {
   const NodeTable *nt = c->nt;
   if (!needs_root(pt) || comp_ty_value_obj(c, pt)) return 0;
   for (int w = 0; w < nw; w++) {
@@ -7577,8 +7578,11 @@ static int case_subject_needs_root(Compiler *c, TyKind pt, const int *whens, int
     for (int k = 0; k < wc; k++) {
       if (subtree_allocates(c, conds[k])) return 1;
       /* a boxed or Method operand is called with the subject, and the call
-         can run any code (emit_when_boxed_test) */
-      if (repr_of(c, conds[k]).kind == RK_BOXED || comp_ntype(c, conds[k]) == TY_METHOD) return 1;
+         can run any code (emit_when_boxed_test); so is an object one that
+         takes the boxed test (when_obj_arm_dispatches), whose #=== may drop
+         its parameter before it collects */
+      if (repr_of(c, conds[k]).kind == RK_BOXED || comp_ntype(c, conds[k]) == TY_METHOD ||
+          when_obj_arm_dispatches(c, conds[k], pt, subj_nil)) return 1;
       /* `when *x` of anything but a typed Array boxes x and spreads it at
          run time (sp_case_splat_match), which allocates */
       if (nt_kind(nt, conds[k]) == NK_SplatNode) {
@@ -7899,6 +7903,9 @@ static void emit_when_boxed_user_arms(Compiler *c, int cond, int t, TyKind pt, i
     /* (a String subject goes to a parameter that is the shared handle through
        SP_STR_HDL, as emit_when_user_eq passes it) */
     if (raw && ty_is_string(pt) && repr_of_slot(c, wp).handle) buf_printf(b, "SP_STR_HDL(_t%d)", t);
+    /* (...and an Integer or Float one to a parameter that holds its nil
+       beside the value, `(Integer?) -> bool`, in that slot's form) */
+    else if (raw && slot_is_oint(wp)) buf_printf(b, "%s(_t%d)", oint_of(pt), t);
     else if (raw || pt == TY_POLY) buf_printf(b, "_t%d", t);
     else { char sref[24]; snprintf(sref, sizeof sref, "_t%d", t); emit_boxed_text(c, pt, sref, b); }
     buf_puts(b, ")) : ");
@@ -8456,7 +8463,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
       buf_printf(b, "; SP_GC_ROOT(_t%d); const char *_t%d = _t%d ? sp_String_cstr(_t%d) : NULL;\n", th, t, th, th);
     }
     else emit_case_scrutinee(c, pred, pt, t, ";\n", b);
-    if (case_subject_needs_root(c, pt, whens, nw)) {
+    if (case_subject_needs_root(c, pt, whens, nw, pred >= 0 && repr_of(c, pred).may_nil)) {
       emit_indent(b, indent);
       emit_gc_root_tmp(c, pt, t, b);
       buf_puts(b, "\n");
@@ -9015,7 +9022,7 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
       buf_printf(b, "; SP_GC_ROOT(_t%d); const char *_t%d = _t%d ? sp_String_cstr(_t%d) : NULL; ", th, t, th, th);
     }
     else emit_case_scrutinee(c, pred, pt, t, "; ", b);
-    if (case_subject_needs_root(c, pt, whens, nw)) { emit_gc_root_tmp(c, pt, t, b); buf_puts(b, " "); }
+    if (case_subject_needs_root(c, pt, whens, nw, pred >= 0 && repr_of(c, pred).may_nil)) { emit_gc_root_tmp(c, pt, t, b); buf_puts(b, " "); }
   }
 
   /* Fast path: `case <int> when <integer literals>` captures the branch value

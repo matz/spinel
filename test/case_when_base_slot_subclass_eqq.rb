@@ -227,3 +227,80 @@ p(Opt.new == Pt.new(3), StrictOpt.new == Pt.new(3))
   row = [0, 3, 5].map { |i| x = maybe_pt(i); case x when op then :y else :n end }
   p row unless strict
 end
+
+# a subclass #=== whose parameter holds its nil beside the number takes
+# the subject in that form
+class Gauge
+  def ===(o) = o == 1
+end
+
+class HighGauge < Gauge
+  # @rbs (Integer?) -> bool
+  def ===(o) = !o.nil? && o > 5
+end
+
+class Scale
+  def ===(o) = o == 1.5
+end
+
+class HighScale < Scale
+  # @rbs (Float?) -> bool
+  def ===(o) = !o.nil? && o > 5.0
+end
+
+# @rbs (Gauge, Integer) -> Symbol
+def gauge(pat, x)
+  case x
+  when pat then :y
+  else :n
+  end
+end
+
+# @rbs (Scale, Float) -> Symbol
+def scale(pat, x)
+  r = case x
+      when pat then :y
+      else :n
+      end
+  r
+end
+p gauge(Gauge.new, 1), gauge(HighGauge.new, 7), gauge(HighGauge.new, 2)
+p scale(Scale.new, 1.5), scale(HighScale.new, 7.5), scale(HighScale.new, 2.0)
+
+# a fresh subject stays rooted across a subclass #=== that lets go of its
+# parameter and collects: the next `when` reads it
+class Keep
+  def ===(o) = false
+end
+
+class Drop < Keep
+  def ===(o)
+    o = nil
+    a = []
+    2000.times { |i| a << ("z" * 64) + i.to_s }
+    GC.start
+    false
+  end
+end
+
+# @rbs (Keep, Integer) -> Symbol
+def keep(pat, n)
+  case "ab" + n.to_s
+  when pat then :pat
+  when "ab1" then :ab1
+  else :other
+  end
+end
+
+# @rbs (Keep, Integer) -> Symbol
+def keep_value(pat, n)
+  r = case "ab" + n.to_s
+      when pat then :pat
+      when "ab1" then :ab1
+      else :other
+      end
+  r
+end
+ks = []
+6.times { |i| ks << keep(Drop.new, i % 3) << keep_value(Drop.new, i % 3) << keep(Keep.new, 1) }
+p ks.tally

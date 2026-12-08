@@ -27,3 +27,10 @@ false
 true
 false
 [:y, :y, :y]
+:y
+:y
+:n
+:y
+:y
+:n
+{other: 8, ab1: 10}

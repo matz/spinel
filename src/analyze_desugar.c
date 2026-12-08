@@ -6346,8 +6346,20 @@ int desugar_env_enum(Compiler *c) {
        that Hash. Its read is dropped, which runs no code; an_env_value_recv_check refuses the call should the type
        still widen after. */
     int lit = nt_kind(nt, recv) == NK_ConstantReadNode && key_name(c, recv) && sp_streq(key_name(c, recv), "ENV");
-    if (lit ? g_enum_late : (!g_enum_late || nt_kind(nt, recv) == NK_ConstantReadNode ||
-                             !env_value_recv(c, recv, infer_type(c, recv)))) continue;
+    int vq = sp_streq(nm, "value?") || sp_streq(nm, "has_value?");
+    TyKind vat = TY_UNKNOWN;
+    if (vq && nt_ref(nt, id, "block") < 0) {
+      int qargs = nt_ref(nt, id, "arguments");
+      int qn = 0; const int *qav = qargs >= 0 ? nt_arr(nt, qargs, "arguments", &qn) : NULL;
+      if (qn == 1 && nt_kind(nt, qav[0]) != NK_SplatNode && nt_kind(nt, qav[0]) != NK_ForwardingArgumentsNode)
+        vat = infer_type(c, qav[0]);
+    }
+    /* (ENV.value?(x) waits for x's settled type, which says whether ENV answers nil: a parameter typed Symbol
+       in a round of the fixpoint may take a String later, and the snapshot Hash answers false) */
+    int vbad = g_enum_late && (vat == TY_SYMBOL || vat == TY_INT || vat == TY_FLOAT || vat == TY_NIL || vat == TY_BOOL);
+    if (lit && vq && !g_enum_late && vat != TY_STRING) continue;
+    if (lit ? g_enum_late && !vq : (!g_enum_late || nt_kind(nt, recv) == NK_ConstantReadNode ||
+                                    !env_value_recv(c, recv, infer_type(c, recv)))) continue;
     int is_enum = env_enum_method(nm);
     /* fetch WITH a block rides the snapshot's block-aware Hash#fetch (#2745) */
     if (!is_enum && sp_streq(nm, "fetch") && nt_ref(nt, id, "block") >= 0) is_enum = 1;
@@ -6381,6 +6393,21 @@ int desugar_env_enum(Compiler *c) {
         nt_node_set_ref(nt, id, "block", -1);
         comp_grow_node_arrays(c);
         c->nscope[ecn] = c->nscope[emn] = c->nscope[eargs] = c->nscope[id];
+        changed = 1;
+        continue;
+      }
+    }
+    if (vbad && nt_parents(nt)[id] >= 0) {
+      int qargs = nt_ref(nt, id, "arguments");
+      int qn = 0; const int *qav = qargs >= 0 ? nt_arr(nt, qargs, "arguments", &qn) : NULL;
+      {
+        int st = fwd_new_node_like(nt, id, "StatementsNode"), par = fwd_new_node_like(nt, id, "ParenthesesNode");
+        int body[2] = { qav[0], fwd_new_node_like(nt, id, "NilNode") };
+        nt_replace_child(nt, nt_parents(nt)[id], id, par);
+        nt_node_set_arr(nt, st, "body", body, 2);
+        nt_node_set_ref(nt, par, "body", st);
+        comp_grow_node_arrays(c);
+        for (int k = st; k < nt->count; k++) c->nscope[k] = c->nscope[id];
         changed = 1;
         continue;
       }

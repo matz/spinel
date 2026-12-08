@@ -1722,7 +1722,8 @@ static int cs_out_close(Out *o) {
    Anything in the program region that is not a plain declaration (a
    directive line cc -E kept, a #pragma that applies to the declarations
    after it whatever they name, in a helper's body as well; a file-scope
-   asm; a _Static_assert; a tag defined inside __typeof__) turns this off:
+   asm; a _Static_assert; a tag defined inside __typeof__; a constructor or
+   destructor, which runs though no unit names it) turns this off:
    every program unit includes sp_program.h then, as before, and its key
    has program_hash. So does SPINEL_UNIT_SHARED_HEADER=1. A typedef with an
    attribute declares every name at its top level, typedef names included,
@@ -1920,6 +1921,22 @@ static int cs_has_attr(const char *t, size_t st, size_t en) {
   return 0;
 }
 
+/* Does [st, en) name a constructor or destructor attribute? Such a helper
+   runs at startup or exit though no unit names it. */
+static int cs_has_ctor(const char *t, size_t st, size_t en) {
+  for (size_t i = st; i < en; ) {
+    if (t[i] == '"' || t[i] == '\'') { i = skip_lit(t, en, i); continue; }
+    if (!is_idch(t[i])) { i++; continue; }
+    size_t s = i;
+    while (i < en && is_idch(t[i])) i++;
+    size_t l = i - s;
+    if ((l == 11 && !memcmp(t + s, "constructor", 11)) || (l == 15 && !memcmp(t + s, "__constructor__", 15)) ||
+        (l == 10 && !memcmp(t + s, "destructor", 10)) || (l == 14 && !memcmp(t + s, "__destructor__", 14)))
+      return 1;
+  }
+  return 0;
+}
+
 /* Does [st, en) hold a directive line (a marker is not one)? A #pragma in
    a helper's body applies to the declarations after the helper. */
 static int cs_has_directive(const char *t, size_t st, size_t en) {
@@ -1974,6 +1991,8 @@ static int cs_closure_index(Split *S, int npg) {
       cs_piece_span(S, p, &st, &hd, &en);
       /* a body uses names only, but a directive in it reaches past it */
       if (hd < en && cs_has_directive(t, hd, en)) return 0;
+      /* a constructor or destructor runs though no unit names it */
+      if (cs_has_ctor(t, st, hd)) return 0;
       int tdef = p->decl < 0 && S->it[p->item].kind == IT_HDR && starts_with_word(t, st, en, "typedef");
       if (cs_decl_names(S, st, hd, tdef && cs_has_attr(t, st, hd) ? cs_name_decl_attr : cs_name_decl, j) != 0)
         return 0;

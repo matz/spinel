@@ -25,8 +25,8 @@
 # struct (whose text changed by that struct alone) and no others, and
 # header text that changes what a unit means without being named by it
 # (an attributed typedef redeclaration, a #pragma in a helper's body, a tag
-# defined inside __typeof__, a typedef name in parentheses) built as the
-# plain build builds it.
+# defined inside __typeof__, a typedef name in parentheses, a constructor
+# helper) built as the plain or shared-header build builds it.
 #
 # Every build runs with SPINEL_INCREMENTAL_STRICT=1, so a split or unit
 # compile the fallback would hide fails here instead. The cache lives in
@@ -685,7 +685,8 @@ rm -rf "$T/cache23"
 # the names declares: an incomplete struct), and typedef names in
 # parentheses (`typedef int (T);`, `((T))`, after a struct body or a comma,
 # which a unit using T must carry). Each
-# --incremental build must print what the plain build prints.
+# --incremental build must print what the plain build prints; a
+# constructor helper no unit names, what the shared-header build prints.
 cat > "$T/p24a.rb" <<'EOF'
 module Al
   ffi_source <<~'C'
@@ -746,6 +747,28 @@ for v in a b c d; do
   msg="$msg $v: rc=$ri/$rn incremental='$oi' plain='$on'"
   rm -rf "$T/cache24$v"
 done
+# a constructor helper no unit names runs at startup all the same: the
+# sliced build must not drop it, so the program keeps the shared header and
+# prints what the shared-header build prints
+cat > "$T/p24e.rb" <<'EOF'
+module Ct
+  ffi_source <<~'C'
+    #include <stdio.h>
+    static inline __attribute__((constructor)) void review_init(void) { puts("init"); }
+    int review_one(void) { return 1; }
+  C
+  ffi_func :review_one, [], :int
+end
+puts Ct.review_one
+EOF
+export SPINEL_CACHE_DIR=$T/cache24e
+ib i24e "$T/p24e.rb"; ri=$rc
+ib_env SPINEL_UNIT_SHARED_HEADER=1 SPINEL_CACHE_DIR=$T/cache24f -- s24e "$T/p24e.rb"; rs=$rc
+oi=$(run_bin "$T/i24e" 2>&1 | tr '\n' ' '); os=$(run_bin "$T/s24e" 2>&1 | tr '\n' ' ')
+case "$os" in *init*) ;; *) o=0 ;; esac
+[ $ri = 0 ] && [ $rs = 0 ] && [ "$oi" = "$os" ] || o=0
+msg="$msg e: rc=$ri/$rs incremental='$oi' shared-header='$os'"
+rm -rf "$T/cache24e" "$T/cache24f"
 report "24 header text a name does not reach" $o "${msg# }"
 
 if [ $fail = 0 ]; then echo "incremental-test: pass"; else echo "incremental-test: FAILED:$failed"; fi

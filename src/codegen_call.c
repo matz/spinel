@@ -28704,13 +28704,19 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       int hbox = hft != TY_POLY && hft != TY_UNKNOWN && hft != TY_VOID;
       int sv_ppb = g_pp_hash_boxes; g_pp_hash_boxes = hbox;
       Buf hcb; memset(&hcb, 0, sizeof hcb);
+      /* (inline, the walk a block call writes to the prelude reads the conversion above: kept inside) */
+      Buf hpre; memset(&hpre, 0, sizeof hpre);
+      CgPre sv_hpre = { NULL, 0 };
+      if (hinl) sv_hpre = cg_pre_enter(&hpre, g_indent);
       emit_call(c, id, &hcb);
+      if (hinl) cg_pre_leave(sv_hpre);
       g_pp_hash_boxes = sv_ppb;
       Buf hval; memset(&hval, 0, sizeof hval);
       if (hbox) emit_boxed_text(c, hft, hcb.p ? hcb.p : "", &hval);
       else buf_puts(&hval, hcb.p ? hcb.p : "");
       free(hcb.p);
       if (hinl) {
+        buf_puts(&hib, hpre.p ? hpre.p : "");
         buf_puts(&hib, hval.p ? hval.p : "");
         buf_puts(&hib, "; })");
         buf_puts(b, hib.p ? hib.p : "");
@@ -28718,6 +28724,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       else buf_puts(b, hval.p ? hval.p : "");
       free(hval.p);
       free(hib.p);
+      free(hpre.p);
       g_pp_hash_node = sv_pp;
       view_pop(c, fv);
       view_pop(c, vw);

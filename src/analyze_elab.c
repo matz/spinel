@@ -6810,7 +6810,7 @@ static int lr_foreign_mixin(ElabRec *x, int node, const LrMixin *m, int cls, int
   if (m->mod >= x->c->nclasses) return 0;
   if (m->mod >= 0 && !comp_class_is_module(x->c, &x->c->classes[m->mod])) return 0;
   if (m->mod < 0) {
-    int ok = 0;
+    int ok = 0, auto_retry = 0;
     if (m->ref >= 0) {
       NodeKind rk = nt_kind(nt, m->ref);
       if (rk == NK_ConstantReadNode || (rk == NK_ConstantPathNode && nt_ref(nt, m->ref, "parent") < 0))
@@ -6828,11 +6828,15 @@ static int lr_foreign_mixin(ElabRec *x, int node, const LrMixin *m, int cls, int
       }
       if (!ok && x->c->nautoloads && lr_const_path_has_autoload(x->c, m->ref)) {
         int am = lr_autoload_const_class(x->c, m->ref);
-        if (am < 0 && x->r->walk) x->r->auto_mixin_retry = 1;
-        ok = am >= 0 && am < x->c->nclasses && comp_class_is_module(x->c, &x->c->classes[am]);
+        if (am < 0 && x->r->walk) { x->r->auto_mixin_retry = 1; auto_retry = 1; }
+        ok = auto_retry || (am >= 0 && am < x->c->nclasses && comp_class_is_module(x->c, &x->c->classes[am]));
       }
     }
     if (!ok) return 0;
+    int body = lr_frame_body(nt, m->open), bn = 0;
+    const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++) if (bb[i] == node) return auto_retry ? 2 : 1;
+    return 0;
   }
   int body = lr_frame_body(nt, m->open), bn = 0;
   const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
@@ -7040,7 +7044,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
       mix = 0; naming = 0;
     }
   }
-  int foreign_all = mix && ac > 0, foreign_ok = 0;
+  int foreign_all = mix && ac > 0, foreign_ok = 0, foreign_auto_retry = 0;
   LrClass *mix_k0 = mix ? lr_class(x->r, cls) : NULL;
   int mix0 = mix_k0 ? mix_k0->nmix : 0;
   for (int j = 0; j < ac; j++) {
@@ -7150,7 +7154,9 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
       /* `K.include M` in another class's body or at the top level, on a
          class of the program: validate every operand before marking the call
          `mixin_by_record` after the loop (lr_foreign_mixin). */
-      if (lr_foreign_mixin(x, node, &k->mix[k->nmix - 1], cls, fc, sg, nested)) foreign_ok = 1;
+      int fm = lr_foreign_mixin(x, node, &k->mix[k->nmix - 1], cls, fc, sg, nested);
+      if (fm == 1) foreign_ok = 1;
+      else if (fm == 2) foreign_auto_retry = 1;
       else foreign_all = 0;
       /* include, extend or prepend on the body's own class: the module's
          hook fires after it (elab_fire_after) */
@@ -7170,14 +7176,29 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
       else lr_method(x, cls, sg, an_, node, is_undef_method_name(nm) ? LR_UNDEF : LR_REMOVE, *vs, may, NULL);
     }
   }
-  if (foreign_all && foreign_ok) {
+  if (foreign_all && foreign_ok && !foreign_auto_retry) {
     nt_node_set_int((NodeTable *)nt, node, "mixin_by_record", 1);
     if (!nested && fs == LR_FS_NONE && !sg &&
         !(cls == fc && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode))) {
       LrClass *fk = lr_class(x->r, cls);
-      for (int mi = mix0; fk && mi < fk->nmix; mi++)
-        if (fk->mix[mi].node == node && fk->mix[mi].mod >= 0)
-          lr_mix_event(x, cls, node, fk->mix[mi].ref, fk->mix[mi].mod, fk->mix[mi].kind);
+      for (int mi = mix0; fk && mi < fk->nmix; mi++) {
+        if (fk->mix[mi].node != node) continue;
+        int emod = fk->mix[mi].mod;
+        if (emod < 0 && x->c->nautoloads && lr_const_path_has_autoload(x->c, fk->mix[mi].ref)) {
+          int am = lr_autoload_const_class(x->c, fk->mix[mi].ref);
+          emod = am >= 0 && am < x->c->nclasses ? am : LR_UNKNOWN_CLASS;
+        }
+        if (emod >= 0 || emod == LR_UNKNOWN_CLASS)
+          lr_mix_event(x, cls, node, fk->mix[mi].ref, emod, fk->mix[mi].kind);
+      }
+    }
+  } else if (foreign_all && foreign_auto_retry && x->r->walk && !nested && !may && fs == LR_FS_NONE && !sg &&
+             !(cls == fc && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode))) {
+    LrClass *fk = lr_class(x->r, cls);
+    for (int mi = mix0; fk && mi < fk->nmix; mi++) {
+      if (fk->mix[mi].node != node) continue;
+      int emod = fk->mix[mi].mod >= 0 ? fk->mix[mi].mod : LR_UNKNOWN_CLASS;
+      lr_mix_event(x, cls, node, fk->mix[mi].ref, emod, fk->mix[mi].kind);
     }
   }
   /* Statement-level explicit-receiver `K.attr_reader/writer/accessor :sym...`
@@ -8697,7 +8718,7 @@ static void lr_body_builtin_sclass_mixins(Compiler *c) {
       r->hgen++;
       lr_chain_invalidate(r, cls, 1);
       nt_node_set_int((NodeTable *)nt, st, "mixin_by_record", 1);
-      nt_node_set_int((NodeTable *)nt, st, "bsm_mixin", 1);
+      nt_node_set_int((NodeTable *)nt, st, "bsm_mixin", cls + 1);
     }
   }
 }
@@ -18021,18 +18042,21 @@ static void lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Lo
   int is_main = v->cls == LR_MAIN;
   int main_ext = is_main && v->mix - 1 == LR_EXTEND;
   int main_inc = is_main && v->mix - 1 == LR_INCLUDE;
+  /* Explicit receiver (`K.include(M)` at top level or in another body,
+     including autoload retry before `mixin_by_record` is set; keep `self`
+     when `mixin_by_record` is set so `class_eval { self.include(M) }` has a
+     receiver for fallback hook calls). */
+  int rnode = !is_main ? nt_ref(nt, node, "receiver") : -1;
+  int recv = rnode >= 0 && (nt_int(nt, node, "mixin_by_record", 0) || nt_kind(nt, rnode) != NK_SelfNode) ? rnode : -1;
   /* a module the record cannot name (lr_mix_hook_unknown): `M.__send__(:included, K)`, which binds to the hook of
      the module M holds when the statement runs, or to Module's no-op */
   if (v->mod == LR_UNKNOWN_CLASS) {
-    lr_mixin_emit_call(c, v, node, frame, -1, main_ext, main_inc, out);
+    lr_mixin_emit_call(c, v, node, frame, recv, main_ext, main_inc, out);
     return;
   }
   if (v->mod < 0) return;
   if (!lr_hook_live(c, v->mod, v->name, p, &d)) return;
   int dn = d ? d->node : -1;
-  /* the receiver a record-taken mixin names (`K.include(M)` at the top level
-     or in another body) */
-  int recv = !is_main && nt_int(nt, node, "mixin_by_record", 0) ? nt_ref(nt, node, "receiver") : -1;
   /* spliced: the module's own `def self.<hook>(base)` or `class << self` /
      `class << M` `def <hook>(base)`, one required parameter (a keyword or a
      block parameter beside it is ignored: the mixin passes neither) */
@@ -18179,8 +18203,9 @@ int elab_fire_after(Compiler *c, int list, int j) {
   for (int i = first; i < r->nev; i++) {
     LrEvent *v = &r->ev[i];
     if (v->mix) {   /* a mixin's: the module's hook, after the mixin (lr_fire_mixin) */
+      int rn = nt_ref(nt, node, "receiver");
       if ((body || nt_int(nt, node, "mixin_by_record", 0) || v->cls == LR_MAIN ||
-           (v->cls == LR_UNKNOWN_CLASS && nt_ref(nt, node, "receiver") >= 0)) &&
+           (rn >= 0 && nt_kind(nt, rn) != NK_SelfNode)) &&
           v->stmt == e && v->node == node)
         lr_fire_mixin(c, v, node, frame, p, &mix);
       continue;

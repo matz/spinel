@@ -1133,6 +1133,26 @@ static int fx_takes_to_int(sp_RbVal recv, const char *name) {
 
 static int fx_enumerable_name(const char *name);
 
+/* A method of Enumerable with no block, on an Enumerator that no builtin
+   of Fluxpinel takes it for: the Array of the elements takes it. */
+static int fx_enum_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  static const char *const names[] = { "max", "min", "minmax", "sort", "tally", "uniq", "zip", "drop", "none?",
+                                       "one?", "all?", "any?", "reverse_each", NULL };
+  if (recv.tag != SP_TAG_OBJ || recv.cls_id != SP_BUILTIN_ENUMERATOR || !recv.v.p) return 0;
+  int i = 0;
+  while (names[i] && strcmp(name, names[i])) i++;
+  if (!names[i]) return 0;
+  SP_GC_ROOT_RBVAL(recv);
+  /* a predicate can stop early, so one of an Enumerator with no size
+     stays a gap; the other methods read each element in CRuby too */
+  if (name[strlen(name) - 1] == '?' && !fx_is_integer(fx_send(recv, "size", 0, NULL))) return 0;
+  sp_RbVal a = fx_send(recv, "to_a", 0, NULL);
+  SP_GC_ROOT_RBVAL(a);
+  if (!fx_is_array(a)) return 0;
+  *out = fx_send(a, name, argc, argv);
+  return 1;
+}
+
 /* A method of Enumerable with a block, on a receiver that no builtin of
    Fluxpinel takes it for: the Array of the elements takes it. The receiver
    is a Hash, a Range with an end or an Enumerator of a known finite size;
@@ -1376,6 +1396,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (fx_poly_helper(recv, name, argc, argv, out)) { fx_bop_mark(); return 1; }
   fx_bop_fn fn = fx_bop_find(recv, name, argc, argv);
   if (fn) { *out = fn(recv, argv); fx_bop_mark(); return 1; }
+  if (fx_enum_via_array(recv, name, argc, argv, out)) return 1;
   return fx_object_core(recv, name, argc, argv, out);
 }
 

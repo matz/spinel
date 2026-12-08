@@ -7703,9 +7703,12 @@ int call_user_yield_mi(Compiler *c, int id) {
    `r = (1..Float::INFINITY); r.size`. Same-name writes elsewhere -- other
    scopes, destructures, or/and/op-assigns -- disqualify conservatively
    (there is no depth field to tell a captured outer write apart), and so
-   does a parameter or block-local of that name anywhere: it binds the
-   local too, to a value the literal does not describe (`def f(r)
-   r.each { }; r = (1...3)` walks the caller's Range).
+   does a parameter or block-local of that name in the read's scope (a
+   block's or a lambda's among them) or in a def that scope closes over
+   (Scope.env_host: a define_method block reads its def's locals): it
+   binds the local too, to a value the literal does not describe (`def
+   f(r) r.each { }; r = (1...3)` walks the caller's Range). Another
+   method's parameter binds a local of its own.
    Returns -1 when the receiver has any other origin. `pure`: callers re-emit
    the endpoints at the use site, so both must be literals or constant reads;
    a caller that reads only the literal's shape (whether it has an end)
@@ -7726,7 +7729,14 @@ static int local_sole_range_node_x(Compiler *c, int recv, int pure) {
       continue;
     const char *wn = nt_str(nt, w, "name");
     if (!wn || !sp_streq(wn, vn)) continue;
-    if (binds) return -1;
+    if (binds) {
+      Scope *bs = comp_scope_of(c, w), *s = sc;
+      for (int up = 0; s && up <= c->nscopes; up++) {
+        if (s == bs) return -1;
+        s = s->env_host > 0 && s->env_host <= c->nscopes ? &c->scopes[s->env_host - 1] : NULL;
+      }
+      continue;
+    }
     if (k != NK_LocalVariableWriteNode || comp_scope_of(c, w) != sc || val >= 0)
       return -1;
     val = nt_ref(nt, w, "value");

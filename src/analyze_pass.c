@@ -22086,6 +22086,138 @@ static int dir_chdir_control_call(NodeTable *nt, int blk, int body) {
   return call;
 }
 
+/* Does the subtree hold a `redo` of the block it is the body of, one not nested in an inner loop, block, lambda
+   or def (which owns it)? */
+static int fo_own_redo(const NodeTable *nt, int id) {
+  if (id < 0) return 0;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_NONE) return 0;
+  if (k == NK_RedoNode) return 1;
+  if (nt_is_class_mod_def_kind(k) || nt_is_loop_kind(k) || k == NK_LambdaNode) return 0;
+  if (k == NK_CallNode && nt_ref(nt, id, "block") >= 0) return 0;
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); ) if (fo_own_redo(nt, ch)) return 1;
+  return 0;
+}
+
+/* Does a default of the parameters `params` (an optional or a keyword one) write the local that `req` declares? */
+static int fo_default_writes(NodeTable *nt, int params, int req) {
+  static const NodeKind wk[] = { NK_LocalVariableWriteNode, NK_LocalVariableOperatorWriteNode, NK_LocalVariableOrWriteNode,
+                                 NK_LocalVariableAndWriteNode, NK_LocalVariableTargetNode };
+  const char *nm = nt_str(nt, req, "name");
+  if (!nm) return 1;
+  int on = 0, kn = 0;
+  const int *opts = nt_arr(nt, params, "optionals", &on), *kws = nt_arr(nt, params, "keywords", &kn);
+  int roots[64], nr = 0;
+  for (int i = 0; i < on && nr < 64; i++) roots[nr++] = opts[i];
+  for (int i = 0; i < kn && nr < 64; i++) roots[nr++] = kws[i];
+  if (on + kn > 64) return 1;
+  int n = 0, hit = 0;
+  int *ids = nr > 0 ? nt_subtree_ids(nt, roots, nr, &n) : NULL;
+  for (int i = 0; i < n && !hit; i++) {
+    NodeKind k = nt_kind(nt, ids[i]);
+    for (size_t j = 0; j < sizeof wk / sizeof wk[0]; j++)
+      if (k == wk[j]) { const char *w = nt_str(nt, ids[i], "name"); hit = w && sp_streq(w, nm); break; }
+  }
+  free(ids);
+  return hit;
+}
+
+/* `File.open(path) { |f| body }` closes the file when the body ends any way: the body becomes
+   `begin body ensure close end`, whose ensure runs for a raise, break, next, return and throw out of the block.
+   The block form's own close at the normal exit then finds the file closed. The close is of a hidden copy of the
+   file: the body may assign the parameter, and a block with no parameter takes a hidden one.
+   Not rewritten, so closed at the normal exit only, as before: a block whose own `redo` would run the ensure
+   before the body runs again, a block whose parameter default writes the file's parameter before the copy
+   is taken, and a File.open whose open or close on File is the program's own. */
+int desugar_file_open_ensure(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count, ncalls = 0;
+  const int *cids = nt_nodes_of_kind(nt, NK_CallNode, &ncalls);
+  int *calls = ncalls > 0 ? sp_xmalloc(sizeof(int) * (size_t)ncalls) : NULL;
+  if (ncalls > 0) memcpy(calls, cids, sizeof(int) * (size_t)ncalls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (id >= n0) break;
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    if (!nm || !sp_streq(nm, "open") || recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    if (nt_kind(nt, recv) != NK_ConstantReadNode || !sp_streq(nt_str(nt, recv, "name"), "File")) continue;
+    if (nt_int(nt, blk, "file_ensure", 0)) continue;
+    /* a File.open of the program's own yields what it chooses: the class-side lookup of open on File that the
+       call's dispatch asks (a def self.open in File, `class << File`, define_singleton_method, a singleton
+       prepend in File's body). A top-level open is Object#open, and neither it nor an open in Kernel or another
+       module is reached: IO's singleton open is found first. */
+    int fci = class_recv_static_ci(c, recv);
+    if (fci >= 0 && call_target(c, id, fci, "open", CT_CMETHOD, NULL) >= 0) continue;
+    /* likewise a close of the program's own on File or IO: the block form's close at the normal exit does not
+       call it, and the ensure's would */
+    if (fci >= 0 && call_target(c, id, fci, "close", 0, NULL) >= 0) continue;
+    int body = nt_ref(nt, blk, "body");
+    if (body < 0 || fo_own_redo(nt, body)) continue;
+    int bparams = nt_ref(nt, blk, "parameters");
+    int params = bparams >= 0 ? nt_ref(nt, bparams, "parameters") : -1;
+    int rn = 0; const int *req = params >= 0 ? nt_arr(nt, params, "requireds", &rn) : NULL;
+    int base = nt->count;
+    char hn[64]; snprintf(hn, sizeof hn, "__fo_%s", comp_node_tag(c, id));
+    int pread = -1, first = -1;
+    if (rn >= 1 && nt_kind(nt, req[0]) == NK_RequiredParameterNode) {
+      if (fo_default_writes(nt, params, req[0])) continue;
+      Scope *es = comp_scope_of(c, id);
+      if (!es) continue;
+      /* the hidden local is a new declaration of the block's: a slot of the block's tag */
+      const char *slot = nt_slot_name(nt, hn, comp_node_tag(c, blk));
+      scope_local_intern(es, slot);
+      int src = nt_new_local_of(nt, "LocalVariableReadNode", req[0]);
+      int w = nt_new_node(nt, "LocalVariableWriteNode");
+      pread = nt_new_node(nt, "LocalVariableReadNode");
+      if (src < 0 || w < 0 || pread < 0) continue;
+      nt_node_set_str(nt, w, "name", hn); nt_node_set_str(nt, pread, "name", hn);
+      nt_set_local_name(nt, w, slot); nt_set_local_name(nt, pread, slot);
+      nt_node_set_ref(nt, w, "value", src);
+      nt_node_set_int(nt, w, "decl", blk); nt_node_set_int(nt, pread, "decl", blk);
+      first = w;
+    }
+    else if (bparams < 0) {
+      int rq = nt_new_node(nt, "RequiredParameterNode");
+      int ps = nt_new_node(nt, "ParametersNode");
+      int bp = nt_new_node(nt, "BlockParametersNode");
+      pread = nt_new_node(nt, "LocalVariableReadNode");
+      if (rq < 0 || ps < 0 || bp < 0 || pread < 0) continue;
+      nt_node_set_str(nt, rq, "name", hn);
+      nt_node_set_arr(nt, ps, "requireds", &rq, 1);
+      nt_node_set_ref(nt, bp, "parameters", ps);
+      nt_node_set_str(nt, pread, "name", hn);
+      nt_node_set_ref(nt, blk, "parameters", bp);
+      const char *slot = nt_slot_name(nt, hn, comp_node_tag(c, blk));
+      nt_set_local_name(nt, rq, slot); nt_set_local_name(nt, pread, slot);
+      nt_node_set_int(nt, rq, "decl", blk); nt_node_set_int(nt, pread, "decl", blk);
+    }
+    else continue;
+    int cl = ast_call(nt, pread, "close", -1);
+    if (cl < 0) continue;
+    nt_node_set_ref(nt, cl, "block", -1);
+    int est = ast_stmts(nt, &cl, 1);
+    int ens = nt_new_node(nt, "EnsureNode");
+    int beg = nt_new_node(nt, "BeginNode");
+    int nb = nt_new_node(nt, "StatementsNode");
+    if (est < 0 || ens < 0 || beg < 0 || nb < 0) continue;
+    nt_node_set_ref(nt, ens, "statements", est);
+    nt_node_set_ref(nt, beg, "statements", body);
+    nt_node_set_ref(nt, beg, "rescue_clause", -1);
+    nt_node_set_ref(nt, beg, "else_clause", -1);
+    nt_node_set_ref(nt, beg, "ensure_clause", ens);
+    if (first >= 0) { int nbs[2] = { first, beg }; nt_node_set_arr(nt, nb, "body", nbs, 2); }
+    else nt_node_set_arr(nt, nb, "body", &beg, 1);
+    nt_node_set_ref(nt, blk, "body", nb);
+    nt_node_set_int(nt, blk, "file_ensure", 1);
+    comp_stamp_scope_from(c, base, body);
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
 int desugar_dir_surface(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;

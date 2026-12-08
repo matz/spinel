@@ -6,4 +6,4 @@ p e.include?((s << "c"; "c"))
 t = +"xy"
 f = t.each_char
 p f.member?((t << "z"; "z"))
-p f.find(proc { :none }) { |c| c == "z" }
+p f.find((t << "w"; proc { :none })) { |c| c == "w" }

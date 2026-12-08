@@ -9,8 +9,9 @@
 #   make test   run test/*.rb under CRuby and Fluxpinel and compare, once as is
 #               and once under the GC stress and verify modes of spinel, and
 #               run the cases of the command line (test/cli.rb), `spinel
-#               run` and `spinel irb` (test/spinel_run.rb), the sessions of
-#               IRB (test/irb.rb) and IRB on a pseudo terminal
+#               run` and `spinel irb` (test/spinel_run.rb), spin on a
+#               project with [fluxpinel] (test/spin_project.rb), the
+#               sessions of IRB (test/irb.rb) and IRB on a pseudo terminal
 #               (test/irb_tty.rb)
 #   make oracle run the spinel test corpus under CRuby, Fluxpinel and AOT
 #   make agree  run the spinel test corpus under Fluxpinel only and write
@@ -500,6 +501,7 @@ test: $(BUILD)/fluxpinel $(NAMES) park-audit
 	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/console.rb $(BUILD)/fluxpinel test/console
 	ruby test/cli.rb $(BUILD)/fluxpinel
 	ruby test/spinel_run.rb $(SPINEL)/bin/spinel $(BUILD)/fluxpinel
+	ruby test/spin_project.rb $(SPINEL)/bin/spin $(SPINEL)/bin/spinel $(BUILD)/fluxpinel
 	ruby test/irb.rb $(BUILD)/fluxpinel test/irb $(IRB_LIBS_DIR)
 	ruby test/irb_tty.rb $(BUILD)/fluxpinel
 	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/irb_tty.rb $(BUILD)/fluxpinel

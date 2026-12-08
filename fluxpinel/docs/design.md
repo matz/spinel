@@ -990,8 +990,13 @@ a project. The settings are in the section `[fluxpinel]` of `spin.toml`:
   with the function `fx_xpin_ruby` is such a subcommand.
 - **The settings.** `lib/fluxpinel/xpin/settings.rb` reads the section
   `[fluxpinel]` only. Each value is a string. A name that is not a setting
-  is an error, so a wrong spelling does not pass. spin does not read the
-  section.
+  is an error, so a wrong spelling does not pass. spin reads no setting of
+  the section. It looks for the section only: with the section, `spin
+  build` and `spin run` of spinel start the interpreter with the same
+  command and arguments (`tools/spin.rb` of spinel, `hand_to_interpreter`).
+  `spin check`, `spin status` and `spin console` do so in each project.
+  The name of the process stays `spin`, so `PROG` is `spin` in the
+  messages.
 - **The steps.** They are the steps of `make host`: spinel compiles the
   file of `aot` as a kernel, the tools write `entries.c` and `ivars.c`,
   and the C compiler makes one binary. `main` is the entry of the kernel

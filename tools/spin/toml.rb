@@ -9,6 +9,7 @@ class TomlDoc
     @inline = { "" => "" }  # "table\x01key\x01ik" => inline-table member
     @keys = { "" => "" }    # "table" => newline-joined key list
     @counts = { "" => 0 }   # "[[base]]" occurrence count; entries live at "base.<i>"
+    @heads = { "" => "" }   # "table" => "1" for each [table] header, with keys or not
   end
 
   def self.parse(text)
@@ -31,6 +32,7 @@ class TomlDoc
       end
       if line.start_with?("[") && line.end_with?("]")
         table = line[1..-2].strip
+        @heads[table] = "1"
         next
       end
       eq = line.index("=")
@@ -146,6 +148,11 @@ class TomlDoc
   # number of [[base]] entries; each is a table named "base.<i>"
   def array_len(base)
     @counts.key?(base) ? @counts[base] : 0
+  end
+
+  # true when the text has the header [table], with keys or with none
+  def table?(table)
+    @heads.key?(table) && @heads[table] == "1"
   end
 
   def table_keys(table)

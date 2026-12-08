@@ -83,6 +83,11 @@ usage: spin <command> [args]
                        (one run: --allow-native-build on build/run/test/flags,
                         or SPIN_ALLOW_NATIVE_BUILD=1)
   clean                remove build/
+  check | status | console
+                       the interpreter (fluxpinel/README.md): what spinel
+                       compiles of the project, the build in the background,
+                       IRB on the project. With [fluxpinel] in spin.toml,
+                       build and run are those of the interpreter too
   flags                print the compiler flags this project implies, for a
                        build driven from outside spin (Makefile, script)
   flags --deps         print the toolchain files that build, to list as
@@ -175,6 +180,45 @@ def spinel_bin
     return File.symlink?(cand) ? File.realpath(cand) : cand
   end
   "spinel"  # PATH fallback
+end
+
+# --- the interpreter -----------------------------------------------------------
+# A project whose spin.toml has the section [fluxpinel] runs on Fluxpinel,
+# the interpreter in fluxpinel/: spinel compiles the part that the section
+# names, and the interpreter runs the remainder (fluxpinel/README.md). The
+# interpreter has the commands of such a project, and spin hands them over.
+
+# The interpreter ships beside the compiler: <dir-of-spinel>/fluxpinel. ""
+# when it is not there (`make fluxpinel` builds it in a checkout).
+def fluxpinel_bin
+  sp = spinel_bin
+  sp = which(sp) unless sp.include?("/")
+  return "" if sp == ""
+  cand = File.join(File.expand_path("..", sp), "fluxpinel")
+  File.file?(cand) && File.executable?(cand) ? cand : ""
+end
+
+# True when the spin.toml of the project has the section [fluxpinel], with
+# settings or with none.
+def fluxpinel_project?(root)
+  TomlDoc.parse(File.read(File.join(root, "spin.toml"))).table?("fluxpinel")
+end
+
+# Becomes `fluxpinel CMD ARG...`, the command of the interpreter for a
+# project. The name of the process stays spin, so the messages of the
+# interpreter name the command that the user typed. The interpreter reads
+# the project from the current directory, so the command runs at the root.
+def hand_to_interpreter(root, cmd, rest)
+  bin = fluxpinel_bin
+  if bin == ""
+    spin_die("`spin #{cmd}` of this project runs the interpreter, which is not beside spinel (build it with `make fluxpinel`)")
+  end
+  if File.realpath(root) != File.realpath(Dir.pwd)
+    spin_die("`spin #{cmd}` of this project runs the interpreter, which runs at the root of the project (#{root})")
+  end
+  $stdout.flush
+  $stderr.flush
+  exec([bin, "spin"], cmd, *rest)
 end
 
 # the compiler build revision -- the parenthesised word of
@@ -1242,6 +1286,8 @@ def manifest_keys_read(table)
   return "module\nentries" if table == "ext"
   return "init\nsources\ncflags\nlibs\ninit_imports\nrequire" if table.start_with?("cext.")
   return "workdir\ncommand\nartifacts\nfeatures\nexclude\npatches" if build_entry_table?(table)
+  # the interpreter reads these (fluxpinel/lib/fluxpinel/xpin/settings.rb)
+  return "aot\nmain\non_stale\nnotice" if table == "fluxpinel"
   ""
 end
 
@@ -2995,9 +3041,14 @@ when "trust"
   spin_die("usage: spin trust <name>") if rest.empty?
   native_trust!(rest[0])
   puts "trusted: #{rest[0]} (native build steps run without prompting)"
+when "check", "status", "console"
+  root = find_root(Dir.pwd)
+  spin_die("no spin.toml found (run `spin init`, or `spin new <name>`)") if root == ""
+  hand_to_interpreter(root, cmd, rest)
 when "build", "run", "test", "clean"
   root = find_root(Dir.pwd)
   spin_die("no spin.toml found (run `spin init`, or `spin new <name>`)") if root == ""
+  hand_to_interpreter(root, cmd, rest) if (cmd == "build" || cmd == "run") && fluxpinel_project?(root)
   if rest.include?("--allow-native-build")
     ENV["SPIN_ALLOW_NATIVE_BUILD"] = "1"
     rest = rest.reject { |a| a == "--allow-native-build" }

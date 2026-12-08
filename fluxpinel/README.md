@@ -578,6 +578,26 @@ bin/spinel irb
 - With no `bin/fluxpinel`, the two commands print a line that names
   `make fluxpinel`. The exit status is 4.
 
+The command `spin` of spinel has the subcommands of a project:
+
+```sh
+bin/spin run                 # in a project with [fluxpinel] in spin.toml
+bin/spin build
+bin/spin check
+```
+
+- The section `[fluxpinel]` in `spin.toml` selects the interpreter. With
+  the section, `spin build` and `spin run` do the work of `xpin build` and
+  `xpin run`. The section can have no setting.
+- With no section, `spin build` and `spin run` compile all of the program,
+  as they do in each project of spin.
+- `spin check`, `spin status` and `spin console` do the work of
+  `xpin check`, `xpin status` and `xpin console`.
+- The messages name `spin`, not `xpin`.
+- Run the commands in the directory of `spin.toml`.
+- With no `bin/fluxpinel`, the commands print a line that names
+  `make fluxpinel`. The exit status is 1.
+
 ## License
 
 Fluxpinel is released under the MIT License. See [LICENSE](LICENSE).

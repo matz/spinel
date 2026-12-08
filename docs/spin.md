@@ -549,6 +549,40 @@ objects are reused from the cache. `spinel --incremental` (a unit-level
 object cache) is available directly; `spin` does not use it. `spin clean`
 removes `build/`.
 
+## A project on the interpreter
+
+Fluxpinel is the interpreter in [fluxpinel/](../fluxpinel/README.md). A
+project whose `spin.toml` has the section `[fluxpinel]` runs on it: spinel
+compiles the part of the program that the section names, and the
+interpreter runs the remainder.
+
+```toml
+[fluxpinel]
+aot = "lib/aot.rb"       # the file that spinel compiles, with the files it requires
+main = "App.main"        # the method where a native program starts
+```
+
+The section can have no setting. The interpreter then runs all of the
+program, and there is nothing to build.
+
+- With the section, `spin build` and `spin run` are the commands of the
+  interpreter. `spin build` builds the native part into `build/xpin/`.
+  `spin run` starts the program at once: the native part when it is up to
+  date, and the interpreter when it is not, with a build in the
+  background.
+- `spin check`, `spin status` and `spin console` are commands of the
+  interpreter in each project. `spin check` shows what spinel compiles of
+  the project, `spin status` shows the build in the background, and
+  `spin console` opens IRB on the project.
+- With no section, `spin build` and `spin run` compile all of the program.
+- The commands run in the directory of `spin.toml`.
+
+spin starts `fluxpinel`, the binary of the interpreter beside the
+compiler. `make fluxpinel` builds it in a checkout. When it is not there,
+the commands print one line that names `make fluxpinel`, and the exit
+status is 1. [fluxpinel/README.md](../fluxpinel/README.md) describes the
+settings and the steps of a project.
+
 ## Command summary
 
 | command | what it does |
@@ -565,6 +599,7 @@ removes `build/`.
 | `spin publish [--direct]` | validate + test, then submit this release to the index |
 | `spin install [name..]` | build and copy `bin/` executables to `~/.local/bin` (`--prefix`, `--uninstall`) |
 | `spin clean` | remove `build/` |
+| `spin check` / `status` / `console` | the interpreter: what spinel compiles of the project / the build in the background / IRB on the project |
 
 Environment: `SPIN_INDEX` (index URL), `SPIN_OFFLINE=1` (cache/vendor
 only), `CC` (toolchain for package C), `SPIN_NATIVE_CACHE` (where compiled

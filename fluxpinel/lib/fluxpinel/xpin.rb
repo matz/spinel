@@ -4,9 +4,10 @@
 #
 #   xpin.rb PROG KIT_CONF NAME ARG...
 #
-# for such a subcommand. PROG is the name of the command (xpin or
-# fluxpinel), for the messages. KIT_CONF is the file of the build kit
-# (xpin/kit.rb). NAME is the subcommand.
+# for such a subcommand. PROG is the name of the command (xpin, fluxpinel,
+# or spin when spin of spinel starts the interpreter), for the messages.
+# KIT_CONF is the file of the build kit (xpin/kit.rb). NAME is the
+# subcommand.
 
 require_relative "xpin/kit"
 require_relative "xpin/settings"

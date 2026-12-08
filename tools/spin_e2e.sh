@@ -1488,4 +1488,46 @@ sleep 1.1; touch bin/testedit.rb
 OUT=$("$TE_BIN/spin" build 2>&1 | tail -1)
 case "$OUT" in *"(up to date)"*) fail "testedit: a bin edit did not rebuild" ;; esac
 
+# --- a project with [fluxpinel] goes to the interpreter ---------------------------
+# The interpreter is <dir-of-spinel>/fluxpinel. This check does not build it,
+# so a copy of spin and of the compiler in a directory of their own gets a
+# script in the place of the interpreter: the script gets the command and the
+# arguments untouched, and its status is the answer. With nothing in that
+# place, one line names `make fluxpinel` and the status is 1.
+cd "$WORK"
+FX_BIN="$WORK/fx-toolchain/bin"
+mkdir -p "$FX_BIN" "$WORK/fxapp/sub" "$WORK/fxplain"
+cp "$SPIN" "$FX_BIN/spin"
+cp "$COMPILER" "$FX_BIN/spinel"
+printf '[package]\nname = "fxapp"\nversion = "0.1.0"\n\n[fluxpinel]\naot = "lib/aot.rb"\nmain = "App.main"\non_stale = "build"\nnotice = "off"\n' > "$WORK/fxapp/spin.toml"
+printf '[package]\nname = "fxplain"\nversion = "0.1.0"\n' > "$WORK/fxplain/spin.toml"
+cd "$WORK/fxapp"
+for c in build run check status console; do
+  OUT=$("$FX_BIN/spin" $c 2>&1) && fail "fluxpinel: $c with no interpreter succeeded"
+  case "$OUT" in *'build it with `make fluxpinel`'*) ;; *) fail "fluxpinel: $c with no interpreter: $OUT" ;; esac
+done
+printf '#!/bin/sh\necho "args: $*"\nexit 7\n' > "$FX_BIN/fluxpinel"
+chmod +x "$FX_BIN/fluxpinel"
+for c in build run check status console; do
+  rc=0; OUT=$("$FX_BIN/spin" $c name -- -g x 2>&1) || rc=$?
+  expect "fluxpinel: $c hands the arguments over" "args: $c name -- -g x" "$OUT"
+  expect "fluxpinel: $c answers the status of the interpreter" 7 "$rc"
+done
+# the command runs at the root of the project
+OUT=$(cd sub && "$FX_BIN/spin" run 2>&1) && fail "fluxpinel: run in a subdirectory succeeded"
+case "$OUT" in *"runs at the root of the project"*) ;; *) fail "fluxpinel: run in a subdirectory: $OUT" ;; esac
+# the settings of the section are not unread keys, and one more key is
+[ -z "$("$FX_BIN/spin" flags 2>&1 >/dev/null)" ] || fail "fluxpinel: a setting of [fluxpinel] got a warning"
+printf 'speed = "max"\n' >> spin.toml
+"$FX_BIN/spin" flags 2>&1 >/dev/null | grep -q '^spin: spin.toml: \[fluxpinel\] speed is ignored' || fail "fluxpinel: an unread key of [fluxpinel] got no warning"
+# a section with no setting is a section
+printf '[package]\nname = "fxapp"\nversion = "0.1.0"\n\n[fluxpinel]\n' > spin.toml
+expect "fluxpinel: a section with no setting" "args: run" "$("$FX_BIN/spin" run 2>&1)"
+# a project with no section: build and run are those of spin, and check goes
+# to the interpreter
+cd "$WORK/fxplain"
+OUT=$("$FX_BIN/spin" build 2>&1) && fail "fluxpinel: build of a project with no bin succeeded"
+case "$OUT" in *"args:"*) fail "fluxpinel: build of a project with no section went to the interpreter" ;; esac
+expect "fluxpinel: check of a project with no section" "args: check" "$("$FX_BIN/spin" check 2>&1)"
+
 echo "spin-e2e: ALL GREEN"

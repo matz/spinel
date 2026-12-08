@@ -25,3 +25,8 @@ recv
 undefined method 'row' for an instance of Integer
 4
 undefined method 'row' for an instance of Integer
+1
+6
+undefined method 'row' for an instance of Integer
+1
+8

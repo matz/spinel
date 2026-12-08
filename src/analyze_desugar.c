@@ -14046,7 +14046,9 @@ static int cow_statement_dropped(Compiler *c, const int *parent, int id) {
   if (nt_is_while_or_until_kind(ok)) return 1;
   if (ok != NK_BlockNode) return 0;
   int bc = parent[owner];
-  return bc >= 0 && cplan_block_value_ignored(c, bc);
+  /* (a boxed each's block that runs as a proc too hands its value to the
+     Enumerator the receiver can be) */
+  return bc >= 0 && cplan_block_value_ignored(c, bc) && !an_block_in_collector_arm(c, bc);
 }
 
 /* `$0 += s`, `$0 ||= s`, `$0 &&= s` (and `$PROGRAM_NAME`'s): `$0 = $0 + s`,

@@ -68,3 +68,15 @@ w.row = 1
 up([w])
 p w.row
 try { up([5]) }
+
+# the each's own value read, over objects and over Integers
+def each_up(ws) = ws.each { |x| x.row += 2 }
+p each_up([w]).size, w.row
+try { each_up([5]) }
+
+# and over an object whose #each hands its block on
+class Bx
+  def initialize(w) = @w = w
+  def each(&b) = [@w].each(&b)
+end
+p each_up(Bx.new(w)).size, w.row

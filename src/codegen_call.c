@@ -19820,7 +19820,18 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
     /* ...and so does an object receiver's comparison that is itself boxed with neither operand boxed: a class
        under the receiver's defines the ==, which the receiver's own class does not see (`self == 1` in the
        superclass) */
-    if (rr.kind == RK_BOXED || a0r.kind == RK_BOXED ||
+    /* ...and so does `!=` on an object receiver whose own class has no == where a class under it defines one
+       (`self != 1` in the superclass): the receiver may be of that class, whose == answers */
+    int below_eq = 0;
+    if (!eq && recv >= 0 && ty_is_object(rt) && !comp_ty_value_obj(c, rt) && rr.kind != RK_BOXED && a0r.kind != RK_BOXED &&
+        call_target(c, id, ty_object_class(rt), "==", 0, NULL) < 0) {
+      int nd = 0; const int *ds = comp_descendants(c, ty_object_class(rt), &nd);
+      for (int q = 0; q < nd && !below_eq; q++) below_eq = call_target(c, id, ds[q], "==", CT_OWN, NULL) >= 0;
+      /* (a != of the program's own, in the class or under it, is the method to call, not =='s opposite) */
+      if (call_target(c, id, ty_object_class(rt), "!=", 0, NULL) >= 0) below_eq = 0;
+      for (int q = 0; q < nd && below_eq; q++) if (call_target(c, id, ds[q], "!=", CT_OWN, NULL) >= 0) below_eq = 0;
+    }
+    if (rr.kind == RK_BOXED || a0r.kind == RK_BOXED || below_eq ||
         (eq && recv >= 0 && ty_is_object(rt) && !comp_ty_value_obj(c, rt) && repr_of(c, id).kind == RK_BOXED &&
          call_target(c, id, ty_object_class(rt), "==", 0, NULL) < 0)) {
       if (ty_is_object(rt) && !comp_ty_value_obj(c, rt)) {

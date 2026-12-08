@@ -18952,6 +18952,13 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         if (dmi3 >= 0) changed |= bound_name != name ? bind_delegated_params(c, id, dmi3)
                                                    : bind_call_params(c, id, dmi3);
       }
+      /* (a `!=` whose receiver's class has no ==: a class under it that defines == answers for its
+         instances, codegen's boxed arm, and its parameter takes the argument) */
+      if (bound_name == name && sp_streq(name, "!=") && call_target(c, id, cid3, "==", 0, NULL) < 0)
+        for (int di = 0; di < nd3; di++) {
+          int dmi3 = call_target(c, id, ds3[di], "==", CT_OWN, NULL);
+          if (dmi3 >= 0) changed |= bind_delegated_params(c, id, dmi3);
+        }
     }
     else if (rt == TY_POLY) {
       /* Hash#replace through the box with a Hash that may carry a default

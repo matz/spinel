@@ -9587,19 +9587,12 @@ static int hc_builtin_call_ok(Compiler *c, int id, int stmt) {
   if (sp_streq(nm, "[]=") && ac == 2 && stmt && (ty_is_num_array(rt)) && ix_ok &&
       cplan_user(c, id).via != UC_REOPEN &&
       (comp_ntype(c, av[1]) == ty_array_elem(rt) || (rt == TY_INT_ARRAY && hc_promoted_int(c, av[1])))) return 1;
-  if (sp_streq(nm, "getbyte") && ac == 1 && rt == TY_STRING && comp_ntype(c, av[0]) == TY_INT) return 1;
+  if (builtin_pure_read_shape(c, id)) return 1;
   if (is_len_alias(nm) && ac == 0 && (ty_is_array(rt) || ty_is_obj_array(rt) || rt == TY_STRING))
     return 1;
-  if (sp_streq(nm, "bytesize") && ac == 0 && rt == TY_STRING) return 1;
-  if (hc_iob_read(c, id) || hc_iob_write(c, id) ||
-      (ac == 0 && sp_streq(nm, "size") && hc_iob_binding(c, id, rt, nm, 0))) return 1;
+  if (hc_iob_write(c, id) || (ac == 0 && sp_streq(nm, "size") && hc_iob_binding(c, id, rt, nm, 0))) return 1;
   int alloc = 0;
   if (ac == 0 && call_is_field_read(c, id, &alloc) && !alloc) return 1;
-  if (ac == 0 && (ty_is_int_or_float(rt))) {
-    static const char *const PURE[] = { "to_i", "to_f", "abs", "floor", "ceil", "round", "truncate",
-      "nan?", "zero?", "even?", "odd?", "-@", "infinite?", "finite?", "positive?", "negative?", NULL };
-    for (int i = 0; PURE[i]; i++) if (sp_streq(nm, PURE[i])) return 1;
-  }
   /* on a scalar, a class test is its nil test or a constant, and a negation
      is C's */
   if (ac == 0 && sp_streq(nm, "!") && (rt == TY_BOOL || rt == TY_INT || rt == TY_FLOAT)) return 1;
@@ -9609,13 +9602,71 @@ static int hc_builtin_call_ok(Compiler *c, int id, int stmt) {
         is_kind_query(nm))
       return 1;
   }
-  if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode && nt_str(nt, recv, "name") &&
+  return 0;
+}
+
+/* See codegen_internal.h. */
+int builtin_pure_read_shape(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0) return 0;
+  int ac; const int *av = nt_call_args(nt, id, &ac);
+  for (int i = 0; i < ac; i++)
+    if (!nt_type(nt, av[i]) || nt_is_nonpos_arg_kind(nt_kind(nt, av[i]))) return 0;
+  TyKind rt = comp_ntype(c, recv);
+  if (sp_streq(nm, "getbyte") && ac == 1 && rt == TY_STRING && comp_ntype(c, av[0]) == TY_INT) return 1;
+  if (sp_streq(nm, "bytesize") && ac == 0 && rt == TY_STRING) return 1;
+  if (hc_iob_read(c, id)) return 1;
+  if (ac == 0 && ty_is_int_or_float(rt)) {
+    static const char *const PURE[] = { "to_i", "to_f", "abs", "floor", "ceil", "round", "truncate",
+      "nan?", "zero?", "even?", "odd?", "-@", "infinite?", "finite?", "positive?", "negative?", NULL };
+    for (int i = 0; PURE[i]; i++) if (sp_streq(nm, PURE[i])) return 1;
+  }
+  if (nt_kind(nt, recv) == NK_ConstantReadNode && nt_str(nt, recv, "name") &&
       sp_streq(nt_str(nt, recv, "name"), "Math") && (ac == 1 || ac == 2)) {
     static const char *const MATH[] = { "sqrt", "cbrt", "exp", "log", "log2", "log10", "sin", "cos",
       "tan", "atan", "atan2", "hypot", NULL };
     for (int i = 0; MATH[i]; i++) if (sp_streq(nm, MATH[i])) return 1;
   }
   return 0;
+}
+
+/* See codegen_internal.h. */
+int builtin_read_runs_no_code(Compiler *c, int id) {
+  if (!builtin_pure_read_shape(c, id)) return 0;
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  /* (nil's NoMethodError for the name can reach a NilClass reopen or a
+     method_missing of the program's) */
+  if (nt_safe_nav(nt, id) || node_may_be_nil(c, recv)) return 0;
+  int ac; const int *av = nt_call_args(nt, id, &ac);
+  for (int i = 0; i < ac; i++) {
+    if (nt_kind(nt, av[i]) == NK_SymbolNode) continue;   /* (get_value's type) */
+    TyKind at = repr_of(c, av[i]).as_ty;
+    if ((at != TY_INT && at != TY_FLOAT) || node_may_be_nil(c, av[i])) return 0;
+  }
+  if (cplan_user(c, id).mi >= 0) return 0;
+  /* Math's module function: Math's singleton answers it ahead of anything
+     an `extend` adds (a constant holding an Integer walks its class below) */
+  const char *rn = nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
+  if (rn && sp_streq(rn, "Math")) return !cplan_builtin_overridden(c, "Math", nm);
+  /* (hc_iob_binding asked call_target that no method of the program's
+     answers get_value) */
+  if (hc_iob_read(c, id)) return 1;
+  /* No def of the name in the receiver's class or an ancestor, nor in a
+     module put ahead of one (cplan_builtin_overridden), and one of them
+     owns it: a name the class lacks (Integer#nan?, Float#even?) raises
+     NoMethodError, which a method_missing of the program's can answer. */
+  const char *cls = builtin_class_of_type(repr_of(c, recv).as_ty), *a;
+  int owned = 0;
+  for (int i = 0; cls && (a = builtin_ancestor_at(cls, i)); i++) {
+    if (cplan_builtin_overridden(c, a, nm)) return 0;
+    owned |= builtin_owns_instance_method(a, nm);
+  }
+  return owned;
 }
 
 /* Can the loop keep its arrays' headers across iterations? Collects the locals
@@ -25028,15 +25079,31 @@ enum { IOW_KEY_HASH, IOW_KEY_INT, IOW_KEY_RAW, IOW_KEY_BOXED };
    fresh receiver has no holder. A frame local of the same representation
    keeps its object unless the row marks a rebind. Other holders may also
    be dropped by a callback while the write runs. The Hash statement's
-   boxed fold already calls for this protection even beside pure operands. */
-static int iow_recv_needs_root(Compiler *c, int id, int recv, Repr rr, int fold) {
+   boxed fold already calls for this protection even beside pure operands.
+   `hoist`: the value form's temp, which the read-back after the write uses
+   inside the parent expression, beside operands the row does not list. */
+static int iow_recv_needs_root(Compiler *c, int id, int recv, Repr rr, int fold, int hoist) {
   if (view_head_held(c, recv) || view_held(recv)) return 0;
-  if (operand_may_allocate(c, recv)) return 1;
+  /* (in a statement, a pure read, `h.hz` or `@rows[i]`, answers what its
+     holder holds: operand_allocates_beside) */
+  if (hoist ? operand_may_allocate(c, recv) : operand_allocates_beside(c, recv)) return 1;
   const OpSlot *slot = op_slot_of(c, id, recv);
   if (!slot && (op_order_of(c, id) || !op_order_visited(c, id))) return 1;
   if (slot && slot->at == OPA_HOLD) return 1;
   if (!(slot && (slot->flags & OPF_ACROSS)) && !fold && !ic_node_may_call_program(c, id)) return 0;
-  if (nt_kind(c->nt, recv) != NK_LocalVariableReadNode) return 1;
+  /* An ivar, a reader's answer, ...: its holder keeps it unless the key or
+     the value can drop it or a call of the write's runs the program's code
+     (an element write's rule, store_recv_needs_root): a key that only reads
+     (`@hz[k * W + rows.get_value(:U8, o)] += r`) leaves it held, as it
+     does in `@hz[...] = r`. The boxed fold roots it beside any operand, and
+     the value form beside a parent's operand that may run after the key. */
+  if (nt_kind(c->nt, recv) != NK_LocalVariableReadNode) {
+    int args = nt_ref(c->nt, id, "arguments"), ac = 0;
+    const int *av = args >= 0 ? nt_arr(c->nt, args, "arguments", &ac) : NULL;
+    if (fold || hoist || ac != 1) return 1;
+    int ops[2] = { av[0], nt_ref(c->nt, id, "value") };
+    return store_recv_needs_root(c, id, recv, ops, 2, 1);
+  }
   HolderRef h;
   return !holder_of_node(c, recv, &h) || h.r.as_ty != rr.as_ty || h.r.cell != RC_NONE ||
          substituted_local_node(c->nt, recv) >= 0 ||
@@ -25123,7 +25190,7 @@ int emit_index_opw_hoist(Compiler *c, int id, Buf *pre, int indent) {
   int ta = ++g_tmp, tb = ++g_tmp;
   emit_indent(pre, indent);
   buf_printf(pre, "%s _t%d = %s;\n", c_type_name(rt), ta, rb.p ? rb.p : "0");
-  if (iow_recv_needs_root(c, id, recv, rr, 0)) {
+  if (iow_recv_needs_root(c, id, recv, rr, 0, 1)) {
     emit_indent(pre, indent);
     buf_printf(pre, rr.kind == RK_BOXED ? "SP_GC_ROOT_RBVAL(_t%d);\n" : "SP_GC_ROOT(_t%d);\n", ta);
   }
@@ -25323,7 +25390,7 @@ void emit_index_op_write(Compiler *c, int id, Buf *b, int indent) {
   Repr rr = repr_of(c, recv);
   TyKind rt = rr.as_ty;
   int ahead = iow_key_ahead(c, id, argv[0]);
-  int root_recv = !g_iow_recv_ref && iow_recv_needs_root(c, id, recv, rr, rr.val == TY_POLY);
+  int root_recv = !g_iow_recv_ref && iow_recv_needs_root(c, id, recv, rr, rr.val == TY_POLY, 0);
 
   int ta = ++g_tmp, tb = ++g_tmp;
 

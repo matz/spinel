@@ -893,6 +893,21 @@ int hc_iob_read(Compiler *c, int id);
    hc_iob_write: the call is a literal-typed set_value the cache writes */
 int hc_iobuf_w(Compiler *c, int recv, char *d, char *w, size_t cap);
 int hc_iob_write(Compiler *c, int id);
+/* A builtin read by its shape alone, what the header cache admits as one
+   (hc_builtin_call_ok): an Integer's or Float's own conversion or predicate
+   (to_i, abs, zero?, ...), a String's getbyte at an Integer or its bytesize,
+   an IO::Buffer's inline get_value (hc_iob_read), a Math function. Its
+   builtin runs no code and changes nothing; whether the call reaches that
+   builtin is not asked. */
+int builtin_pure_read_shape(Compiler *c, int id);
+/* ...and the call does reach it, so it runs no code of the program's: no
+   method of the program's answers the name (the call's plan, a def in the
+   receiver's class or above it, a module put ahead of one), the receiver
+   cannot be nil (nil's NoMethodError can reach a method_missing), and every
+   operand is a plain Integer or Float, which no to_int or coerce converts.
+   It may still raise or build a Bignum. What the operand-order record takes
+   as a call that cannot reassign state (order_call_runs_no_code). */
+int builtin_read_runs_no_code(Compiler *c, int id);
 /* the chunks an Integer#times loop of IO::Buffer elements runs ahead of its
    `for`, which runs from *start to *bound (src/codegen_stmt.c) */
 int hv_emit(Compiler *c, int id, const char *count, Buf *b, int indent, char *start, char *bound, size_t cap);

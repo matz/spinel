@@ -136,3 +136,40 @@ end
 puts "x".sp_cross_md_outer_only
 puts "x".sp_cross_md_prot
 puts "x".sp_cross_md_dropped
+
+# Array-form private, undef_method, and core-table miss on Enumerable.
+class String
+  def sp_cross_md_arr_priv
+    "before_arr_priv"
+  end
+  private [:sp_cross_md_arr_priv]
+
+  unless method_defined?(:sp_cross_md_arr_priv)
+    def sp_cross_md_arr_priv
+      "fallback_after_arr_priv"
+    end
+  end
+
+  def sp_cross_md_undef
+    "before_undef"
+  end
+  undef_method :sp_cross_md_undef
+
+  unless method_defined?(:sp_cross_md_undef)
+    def sp_cross_md_undef
+      "fallback_after_undef"
+    end
+  end
+end
+
+module Enumerable
+  unless method_defined?(:class)
+    def sp_cross_md_enum_no_class
+      "enum_no_class"
+    end
+  end
+end
+
+puts "x".sp_cross_md_arr_priv
+puts "x".sp_cross_md_undef
+puts [1].sp_cross_md_enum_no_class

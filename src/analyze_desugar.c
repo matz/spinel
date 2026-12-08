@@ -43247,23 +43247,93 @@ static int dum_node_may(Compiler *c, const NodeTable *nt, const int *par, const 
   return elab_point_may(c, id) || elab_point_partial(c, id);
 }
 
+enum { DUM_DEF = 1, DUM_VIS = 2, DUM_UNDEF = 3, DUM_REMOVE = 4 };
+
 typedef struct {
   int ord;
-  int vis;
-  int is_def;
+  int vis;    /* BVIS_*, or 0 when visibility is uncertain (conditional section word) */
+  int kind;
   int may;
 } DumEv;
+
+/* For each non-entry file f > 0 not yet in region 0 (e.g. a mid-body require
+   before prog_settle_files runs), find its unique unconditional LoadNode if one
+   exists; -1 if required in multiple places, conditionally, or from a method. */
+static int *dum_build_uniq_loads(Compiler *c, int *nfiles_out) {
+  const NodeTable *nt = c->nt;
+  int nf = nt_nroots(nt);
+  if (nfiles_out) *nfiles_out = nf;
+  if (nf < 2) return NULL;
+  int *u = sp_xmalloc(sizeof(int) * (size_t)nf);
+  for (int f = 0; f < nf; f++) u[f] = -1;
+  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+    int tf = (int)nt_int(nt, ld, "target_file", -1);
+    if (tf <= 0 || tf >= nf) continue;
+    int ok = elab_point_from(c, ld).region >= 0 && !elab_in_method_body(c, ld) &&
+             !elab_point_may(c, ld) && !elab_point_partial(c, ld);
+    if (!ok || u[tf] != -1) u[tf] = -2;   /* ambiguous, conditional, or in a method */
+    else u[tf] = ld;
+  }
+  for (int f = 0; f < nf; f++) if (u[f] < 0) u[f] = -1;
+  return u;
+}
+
+static LoadPoint dum_eff_point(Compiler *c, const int *uniq_load, int nfiles, int node) {
+  const NodeTable *nt = c->nt;
+  LoadPoint p = elab_point_from(c, node);
+  if (!uniq_load || p.region <= 0) return p;
+  int cur = node;
+  for (int depth = 0; depth < 16 && p.region > 0; depth++) {
+    int f = (int)nt_int(nt, cur, "node_file", 0);
+    if (f <= 0 || f >= nfiles || uniq_load[f] < 0) break;
+    cur = uniq_load[f];
+    p = elab_point_from(c, cur);
+  }
+  return p;
+}
+
+static int dum_order(Compiler *c, const int *uniq_load, int nfiles, int a, int b) {
+  if (a == b) return PROG_SAME;
+  LoadPoint pa = elab_point_from(c, a), pb = elab_point_from(c, b);
+  if (pa.region >= 0 && pa.region == pb.region) return elab_order(c, a, b);
+  pa = dum_eff_point(c, uniq_load, nfiles, a);
+  pb = dum_eff_point(c, uniq_load, nfiles, b);
+  if (pa.region < 0 || pb.region < 0 || pa.region != pb.region) return PROG_UNKNOWN;
+  if (pa.seq != pb.seq) return pa.seq < pb.seq ? PROG_BEFORE : PROG_AFTER;
+  return PROG_UNKNOWN;
+}
+
+static void dum_sort_by_order(Compiler *c, const int *uniq_load, int nfiles, int *idx, int n, const int *node_of) {
+  if (n <= 1) return;
+  if (!uniq_load) { prog_sort(c, idx, n, node_of); return; }
+  for (int i = 1; i < n; i++) {
+    int cur = idx[i], cn = node_of[cur], j = i - 1;
+    while (j >= 0) {
+      int pn = node_of[idx[j]];
+      int o = dum_order(c, uniq_load, nfiles, cn, pn);
+      int less = o == PROG_BEFORE || (o == PROG_UNKNOWN && elab_sort_key(c, cn) < elab_sort_key(c, pn));
+      if (!less) break;
+      idx[j + 1] = idx[j];
+      j--;
+    }
+    idx[j + 1] = cur;
+  }
+}
 
 typedef struct {
   Compiler *c;
   const int *par;
   const signed char *gdec;
   int n0;
+  const int *uniq_load;
+  int nfiles;
   const char *m;
   int before;
   int placed;
   int same_body;
   int body_may;
+  int unknown_order;
+  int region_uncertain;
   int sect;
   int sect_may;
   DumEv *evs;
@@ -43272,15 +43342,30 @@ typedef struct {
 
 static int dum_precedes(const DumCollect *dc, int ord) {
   if (ord == dc->before) return 0;
+  if (dc->unknown_order) return 1;
   if (!dc->placed) return dc->same_body && ord < dc->before;
   if (elab_point_from(dc->c, ord).region < 0) return dc->same_body && ord < dc->before;
-  return elab_order(dc->c, ord, dc->before) == PROG_BEFORE;
+  return dum_order(dc->c, dc->uniq_load, dc->nfiles, ord, dc->before) == PROG_BEFORE;
 }
 
-static void dum_push_ev(DumCollect *dc, int ord, int vis, int is_def, int may) {
+static void dum_push_ev(DumCollect *dc, int ord, int vis, int kind, int may) {
+  if (dc->unknown_order) {
+    dc->region_uncertain = 1;
+    return;
+  }
   if (!dum_precedes(dc, ord)) return;
   SP_VEC_ENSURE(dc->evs, dc->cap, dc->nev + 1, 8);
-  dc->evs[dc->nev++] = (DumEv){ ord, vis, is_def, may };
+  dc->evs[dc->nev++] = (DumEv){ ord, vis, kind, may };
+}
+
+static int dum_arg_matches_name(const NodeTable *nt, int arg, const char *m) {
+  int ec = 0;
+  const int *el = nt_kind(nt, arg) == NK_ArrayNode ? nt_arr(nt, arg, "elements", &ec) : NULL;
+  for (int e = 0; e < (el ? ec : 1); e++) {
+    const char *ln = vis_arg_name(nt, el ? el[e] : arg);
+    if (ln && sp_streq(ln, m)) return 1;
+  }
+  return 0;
 }
 
 static void dum_vis_collect(const NodeTable *nt, int n, DumCollect *dc) {
@@ -43290,16 +43375,41 @@ static void dum_vis_collect(const NodeTable *nt, int n, DumCollect *dc) {
     const char *dn = nt_str(nt, n, "name");
     int ord = (int)nt_int(nt, n, "fw_from", n);
     if (nt_ref(nt, n, "receiver") < 0 && dn && sp_streq(dn, dc->m)) {
-      int may = dc->body_may || dc->sect_may || dum_node_may(dc->c, nt, dc->par, dc->gdec, dc->n0, ord);
-      dum_push_ev(dc, ord, dc->sect, 1, may);
+      int may = dc->body_may || dum_node_may(dc->c, nt, dc->par, dc->gdec, dc->n0, ord);
+      dum_push_ev(dc, ord, dc->sect_may ? 0 : dc->sect, DUM_DEF, may);
     }
     return;
   }
   if (nt_is_module_body_kind(k)) return;
-  if (k == NK_CallNode && sce_pending_stmt_defines(nt, n, dc->m)) {
-    int may = dc->body_may || dc->sect_may || dum_node_may(dc->c, nt, dc->par, dc->gdec, dc->n0, n);
-    dum_push_ev(dc, n, dc->sect, 1, may);
+  if (k == NK_UndefNode) {
+    int un = 0; const int *uv = nt_arr(nt, n, "names", &un);
+    for (int q = 0; q < un; q++) {
+      if (dum_arg_matches_name(nt, uv[q], dc->m)) {
+        int umay = dc->body_may || dum_node_may(dc->c, nt, dc->par, dc->gdec, dc->n0, n);
+        dum_push_ev(dc, n, 0, DUM_UNDEF, umay);
+        break;
+      }
+    }
     return;
+  }
+  if (k == NK_CallNode && sce_pending_stmt_defines(nt, n, dc->m)) {
+    int may = dc->body_may || dum_node_may(dc->c, nt, dc->par, dc->gdec, dc->n0, n);
+    dum_push_ev(dc, n, dc->sect_may ? 0 : dc->sect, DUM_DEF, may);
+    return;
+  }
+  if (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_ref(nt, n, "block") < 0) {
+    const char *cn = nt_str(nt, n, "name");
+    if (cn && (sp_streq(cn, "undef_method") || sp_streq(cn, "remove_method"))) {
+      int an = 0; const int *av = nt_call_args(nt, n, &an);
+      for (int q = 0; q < an; q++) {
+        if (dum_arg_matches_name(nt, av[q], dc->m)) {
+          int rmay = dc->body_may || dum_node_may(dc->c, nt, dc->par, dc->gdec, dc->n0, n);
+          dum_push_ev(dc, n, 0, sp_streq(cn, "undef_method") ? DUM_UNDEF : DUM_REMOVE, rmay);
+          break;
+        }
+      }
+      return;
+    }
   }
   if (k == NK_UnlessNode && dc->gdec && n < dc->n0 && dc->gdec[n] == 1) {
     dum_vis_collect(nt, nt_ref(nt, n, "statements"), dc);
@@ -43320,12 +43430,11 @@ static void dum_vis_collect(const NodeTable *nt, int n, DumCollect *dc) {
       if (nt_kind(nt, av[q]) == NK_DefNode) {
         const char *dn = nt_str(nt, av[q], "name");
         if (nt_ref(nt, av[q], "receiver") < 0 && dn && sp_streq(dn, dc->m))
-          dum_push_ev(dc, av[q], vis, 1, wmay);
+          dum_push_ev(dc, av[q], vis, DUM_DEF, wmay);
         continue;
       }
-      const char *ln = vis_arg_name(nt, av[q]);
-      if (ln && sp_streq(ln, dc->m))
-        dum_push_ev(dc, n, vis, 0, wmay);
+      if (dum_arg_matches_name(nt, av[q], dc->m))
+        dum_push_ev(dc, n, vis, DUM_VIS, wmay);
     }
     return;
   }
@@ -43336,14 +43445,15 @@ static void dum_vis_collect(const NodeTable *nt, int n, DumCollect *dc) {
 }
 
 /* Returns 1 if definitely defined before `before`, 0 if definitely not defined,
-   -1 if uncertain (conditional definition or visibility change). */
+   -1 if uncertain (conditional definition, visibility change, or cross-region order). */
 static int dum_defined_before(Compiler *c, const char *cls, const char *m, int pub,
                               int encl_cls, int before, const int *par,
-                              const signed char *gdec, int n0, int depth) {
+                              const signed char *gdec, int n0,
+                              const int *uniq_load, int nfiles, int depth) {
   const NodeTable *nt = c->nt;
   if (!cls || depth > 16) return 0;
   int placed = elab_point_from(c, before).region >= 0;
-  DumCollect dc = { c, par, gdec, n0, m, before, placed, 0, 0, BVIS_PUBLIC, 0, NULL, 0, 0 };
+  DumCollect dc = { c, par, gdec, n0, uniq_load, nfiles, m, before, placed, 0, 0, 0, 0, BVIS_PUBLIC, 0, NULL, 0, 0 };
   const char *super = NULL;
   for (int n = 0; n < nt->count; n++) {
     NodeKind k = nt_kind(nt, n);
@@ -43352,53 +43462,92 @@ static int dum_defined_before(Compiler *c, const char *cls, const char *m, int p
     if (!ln || !sp_streq(ln, cls)) continue;
     int bd = nt_ref(nt, n, "body");
     int same = n == encl_cls || (bd >= 0 && nt_subtree_contains(nt, bd, before));
+    int unk_ord = 0;
     if (!same) {
-      if (!placed || elab_point_from(c, n).region < 0 || elab_order(c, n, before) != PROG_BEFORE) continue;
+      if (!placed || elab_point_from(c, n).region < 0) {
+        unk_ord = 1;
+      } else {
+        int ord = dum_order(c, uniq_load, nfiles, n, before);
+        if (ord == PROG_AFTER) continue;
+        if (ord != PROG_BEFORE) unk_ord = 1;
+      }
     }
     dc.same_body = same;
+    dc.unknown_order = unk_ord;
     dc.body_may = same ? 0 : dum_node_may(c, nt, par, gdec, n0, n);
     dc.sect = BVIS_PUBLIC;   /* each body starts public */
     dc.sect_may = 0;
     dum_vis_collect(nt, bd, &dc);
-    if (k == NK_ClassNode && !super) super = dum_super_builtin_name(nt, par, n);
+    if (!unk_ord && k == NK_ClassNode && !super) super = dum_super_builtin_name(nt, par, n);
   }
-  int seen = 0, vis = BVIS_PUBLIC, uncertain = 0;
-  if (dc.nev > 0) {
+  int seen = 0, vis = BVIS_PUBLIC, vis_override = 0, removed = 0, removed_uncertain = 0;
+  int uncertain = dc.region_uncertain;
+  if (!uncertain && dc.nev > 0) {
     int *idx = sp_xmalloc(sizeof(int) * (size_t)dc.nev);
     int *ord = sp_xmalloc(sizeof(int) * (size_t)dc.nev);
     for (int i = 0; i < dc.nev; i++) { idx[i] = i; ord[i] = dc.evs[i].ord; }
-    if (dc.nev > 1) prog_sort(c, idx, dc.nev, ord);
+    if (dc.nev > 1) dum_sort_by_order(c, uniq_load, nfiles, idx, dc.nev, ord);
     for (int i = 0; i < dc.nev; i++) {
       DumEv *e = &dc.evs[idx[i]];
-      if (e->is_def) {
+      if (e->kind == DUM_DEF) {
         if (e->may) {
-          if (!seen || vis != e->vis) uncertain = 1;
+          if (!seen || e->vis == 0 || vis != e->vis || removed) uncertain = 1;
+        } else if (e->vis == 0) {
+          seen = 1; removed = 0; removed_uncertain = 0; vis = 0; vis_override = 0; uncertain = 1;
         } else {
-          seen = 1; vis = e->vis; uncertain = 0;
+          seen = 1; removed = 0; removed_uncertain = 0; vis = e->vis; vis_override = 0; uncertain = 0;
         }
-      } else {
+      } else if (e->kind == DUM_VIS) {
         if (e->may) {
-          if (seen || uncertain) uncertain = 1;
+          uncertain = 1;
         } else if (seen) {
-          vis = e->vis;
+          vis = e->vis; uncertain = 0;
+        } else if (!removed) {
+          vis_override = e->vis;
+        }
+      } else if (e->kind == DUM_UNDEF) {
+        if (e->may) {
+          uncertain = 1;
+        } else {
+          seen = 0; removed = 1; removed_uncertain = 0; vis_override = 0; uncertain = 0;
+        }
+      } else if (e->kind == DUM_REMOVE) {
+        if (e->may) {
+          uncertain = 1;
+        } else {
+          seen = 0; vis_override = 0;
+          removed_uncertain = 1;   /* remove_method may expose an inherited/builtin def */
         }
       }
     }
     free(idx); free(ord);
   }
   free(dc.evs);
-  if (uncertain) return -1;
+  if (uncertain || removed_uncertain) return -1;
+  if (removed) return 0;
   /* the class's own def decides, a private one too (it hides an inherited one) */
   if (seen) return pub ? (vis == BVIS_PUBLIC) : (vis != BVIS_PRIVATE);
   if (super) {
-    int sr = dum_defined_before(c, super, m, pub, encl_cls, before, par, gdec, n0, depth + 1);
+    int sr = dum_defined_before(c, super, m, pub, encl_cls, before, par, gdec, n0, uniq_load, nfiles, depth + 1);
     if (sr != 0) return sr;
   }
   int bv = core_method_vis(cls, m, 1, NULL);
-  if (bv > 0) return pub ? ((bv & 1) != 0) : ((bv & 3) != 0);
-  if (builtin_method_known(cls, m) || builtin_object_method_known(m)) return 1;
-  if (bv < 0 && !builtin_method_known(cls, NULL)) return -1;
-  return 0;
+  if (bv > 0) {
+    if (vis_override) return pub ? (vis_override == BVIS_PUBLIC) : (vis_override != BVIS_PRIVATE);
+    return pub ? ((bv & 1) != 0) : ((bv & 3) != 0);
+  }
+  if (bv == 0) return 0;   /* known core table miss (e.g. Enumerable#class) */
+  /* Unlisted builtin class/module (bv < 0): consult arity table, else defer */
+  if (builtin_method_known(cls, m)) {
+    if (vis_override) return pub ? (vis_override == BVIS_PUBLIC) : (vis_override != BVIS_PRIVATE);
+    return 1;
+  }
+  if (is_builtin_class_name(cls) && builtin_object_method_known(m)) {
+    if (vis_override) return pub ? (vis_override == BVIS_PUBLIC) : (vis_override != BVIS_PRIVATE);
+    return 1;
+  }
+  if (builtin_method_known(cls, NULL)) return 0;
+  return -1;
 }
 static const char *dum_guard_name(const NodeTable *nt, int st, int *arm_out, int *pub_out) {
   int pred = nt_kind(nt, st) == NK_UnlessNode ? nt_ref(nt, st, "predicate") : -1;
@@ -43449,10 +43598,12 @@ int desugar_def_unless_method_defined(Compiler *c) {
     }
   }
   if (nguards > 0) {
+    int nfiles = 0;
+    int *uniq_load = dum_build_uniq_loads(c, &nfiles);
     int *gidx = sp_xmalloc(sizeof(int) * (size_t)nguards);
     int *gnod = sp_xmalloc(sizeof(int) * (size_t)nguards);
     for (int i = 0; i < nguards; i++) { gidx[i] = i; gnod[i] = guards[i].st; }
-    if (nguards > 1) prog_sort(c, gidx, nguards, gnod);
+    if (nguards > 1) dum_sort_by_order(c, uniq_load, nfiles, gidx, nguards, gnod);
     signed char *gdec = sp_xcalloc((size_t)n0, 1);
     unsigned char *dirty = sp_xcalloc((size_t)n0, 1);
     /* Hold the load map while folding guards so blanking dropped guard arms
@@ -43465,7 +43616,7 @@ int desugar_def_unless_method_defined(Compiler *c) {
       int body = nt_ref(nt, cls, "body"), arm = -1, pub = 0;
       const char *m = cn ? dum_guard_name(nt, st, &arm, &pub) : NULL;
       if (!m || body < 0 || body >= n0) continue;
-      int ans = dum_defined_before(c, cn, m, pub, cls, st, par, gdec, n0, 0);
+      int ans = dum_defined_before(c, cn, m, pub, cls, st, par, gdec, n0, uniq_load, nfiles, 0);
       if (ans < 0) {
         /* uncertain: defer past desugar_engine_branches so runtime method_defined? decides */
         nt_node_set_int(nt, st, "defer_md_guard", 1);
@@ -43504,7 +43655,7 @@ int desugar_def_unless_method_defined(Compiler *c) {
       nt_node_set_arr(nt, body, "body", out, no);
       free(out);
     }
-    free(dirty); free(gdec); free(gidx); free(gnod);
+    free(dirty); free(gdec); free(gidx); free(gnod); free(uniq_load);
   }
   free(guards);
   return changed;

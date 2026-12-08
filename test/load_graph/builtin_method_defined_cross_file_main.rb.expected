@@ -9,3 +9,6 @@ nested_ran
 bi_not_outer
 pub_override
 kept_after_dropped_arm
+fallback_after_arr_priv
+fallback_after_undef
+enum_no_class

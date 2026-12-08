@@ -7868,7 +7868,9 @@ static int ct_on_main(Compiler *c, int id, const char *name) {
    method_missing may answer it instead. The point is asked only of a
    call that runs on main: outside the plan's frame, it rebuilds the map
    whenever a pass appended nodes since, and every call a pass asks the
-   hook for (cplan_mm_method) comes here. The same stop where a module main extends or Object includes or prepends
+   hook for (cplan_mm_method) comes here. So does an undef in main's
+   top-level table, past a singleton that answers nothing, that the record
+   places before the call (cplan_undef_before). The same stop where a module main extends or Object includes or prepends
    holds the undef (the main-chain fact's EMC_STOP), in a top-level def's call too. */
 static int ct_main_stopped(Compiler *c, int id, const char *name) {
   const LrDef *d = NULL;
@@ -7876,8 +7878,9 @@ static int ct_main_stopped(Compiler *c, int id, const char *name) {
   if (ct_runs_on_main(c, id)) {
     int framed = elab_plan_enter(c, id);
     LoadPoint p = elab_point_of(c, id);
-    stop = p.region >= 0 && elab_main_singleton_at(c, name, p, &d) == ELAB_STOP;
+    int s = p.region >= 0 ? elab_main_singleton_at(c, name, p, &d) : ELAB_UNKNOWN;
     if (framed) elab_plan_leave(c);
+    stop = s == ELAB_STOP || (s == ELAB_NO && cplan_undef_before(c, id, -1, name));
   }
   /* (or an undef in a module main extends or Object includes or prepends: the main-chain fact's stop. It holds for a
      top-level def's call too, whose self is its caller's, main or another object, both of which the fact asks) */

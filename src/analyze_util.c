@@ -7751,8 +7751,11 @@ int call_user_yield_mi(Compiler *c, int id) {
    Returns -1 when the receiver has any other origin. `pure`: callers re-emit
    the endpoints at the use site, so both must be literals or constant reads;
    a caller that reads only the literal's shape (whether it has an end)
-   takes any. */
-static int local_sole_range_node_x(Compiler *c, int recv, int pure) {
+   takes any. `scoped`: a write in a scope that cannot reach the read's local
+   (another def's, a required library's) is another local, and is passed
+   over; only one in the read's own scope, or in a define_method block whose
+   environment leads back to it (env_host), counts. */
+static int local_sole_range_node_x(Compiler *c, int recv, int pure, int scoped) {
   const NodeTable *nt = c->nt;
   if (recv < 0) return -1;
   NodeKind rk = nt_kind(nt, recv);
@@ -7776,6 +7779,15 @@ static int local_sole_range_node_x(Compiler *c, int recv, int pure) {
       }
       continue;
     }
+    if (scoped) {
+      Scope *ws = comp_scope_of(c, w);
+      int reaches = 0;
+      for (int up = 0; ws && up <= c->nscopes && !reaches; up++) {
+        reaches = ws == sc;
+        ws = ws->env_host > 0 && ws->env_host <= c->nscopes ? &c->scopes[ws->env_host - 1] : NULL;
+      }
+      if (!reaches) continue;
+    }
     if (k != NK_LocalVariableWriteNode || comp_scope_of(c, w) != sc || val >= 0)
       return -1;
     val = nt_ref(nt, w, "value");
@@ -7794,9 +7806,11 @@ static int local_sole_range_node_x(Compiler *c, int recv, int pure) {
   }
   return val;
 }
-int local_sole_range_node(Compiler *c, int recv) { return local_sole_range_node_x(c, recv, 1); }
+int local_sole_range_node(Compiler *c, int recv) { return local_sole_range_node_x(c, recv, 1, 0); }
 /* ...whatever its endpoints, for a caller that reads only its shape */
-int local_sole_range_shape(Compiler *c, int recv) { return local_sole_range_node_x(c, recv, 0); }
+int local_sole_range_shape(Compiler *c, int recv) { return local_sole_range_node_x(c, recv, 0, 0); }
+/* ...passing over same-name locals of scopes that cannot reach it */
+int local_sole_range_scoped(Compiler *c, int recv) { return local_sole_range_node_x(c, recv, 0, 1); }
 
 /* A method result (`.to_sym`, `.join`, ...) or a string/symbol interpolation
    produces a fresh value that need not appear anywhere as a source literal. */

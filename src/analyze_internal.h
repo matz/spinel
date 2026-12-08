@@ -1460,6 +1460,8 @@ typedef struct {
   LoadPoint p;
 } InclSubst;
 void incl_subst(Compiler *c, NodeTable *nt, int node, const InclSubst *is, int self_mod);
+int incl_self_ivar_call(const NodeTable *nt, int node);   /* `instance_variable_get(:@x)`, `_set` or `_defined?` on self, the name a literal: its accessor kind + 1 */
+void incl_self_ivar_calls(Compiler *c, NodeTable *nt, int node, const InclSubst *is);   /* each such call of a hook's body, where self is the module: the module's accessor's */
 void incl_emit_stmt(const NodeTable *nt, int s, int **out, int *no, int *cap, char **frame);
 void incl_detach_shell(NodeTable *nt, int node, const int *out, int no);   /* an unwrapped container lets its statements go */
 int incl_hook_acts_on_param(const NodeTable *nt, int node, const char *param);

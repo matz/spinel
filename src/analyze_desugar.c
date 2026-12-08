@@ -33980,6 +33980,7 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
         cn_neutralize(nt, blk);
         nt_node_reset(nt, id, "CallNode");
         nt_node_set_str(nt, id, "name", "raise");
+        nt_node_set_int(nt, id, "eval_def_raise", 1);   /* (a feature hook with one is not spliced: lr_feat_jump) */
         int args = fwd_new_node_like(nt, id, "ArgumentsNode");
         int ex = fwd_new_node_like(nt, id, "ConstantReadNode");
         nt_node_set_str(nt, ex, "name", "NotImplementedError");
@@ -41162,6 +41163,12 @@ static int civ_hook_ivars(NodeTable *nt, int m, int node) {
       changed = 1;
     }
   }
+  /* (`defined?(@x)`, which a bare `instance_variable_defined?(:@x)` is by now) */
+  if (k == NK_DefinedNode && civ_name_ok(cbi_defined_ivar(nt, node))) {
+    char iv[256]; snprintf(iv, sizeof iv, "%s", cbi_defined_ivar(nt, node));
+    civ_ensure_accessor(nt, m, iv, 2);
+    return 1;
+  }
   if (k == NK_DefNode || k == NK_LambdaNode || k == NK_SingletonClassNode || class_def_opens_frame(nt, node)) return changed;
   int skip = -1;
   if (k == NK_CallNode) {
@@ -41170,6 +41177,17 @@ static int civ_hook_ivars(NodeTable *nt, int m, int node) {
     if (cn && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
         (is_eval_exec_family(cn) || sp_streq(cn, "define_method") || sp_streq(cn, "define_singleton_method")))
       skip = blk;
+    /* (the module's ivar by its name, on self: `instance_variable_defined?(:@x)`) */
+    int r = nt_ref(nt, node, "receiver"), ac = 0;
+    int kind = !cn ? -1 : sp_streq(cn, "instance_variable_get") ? 0 : sp_streq(cn, "instance_variable_set") ? 1 :
+               sp_streq(cn, "instance_variable_defined?") ? 3 : -1;
+    const int *av = kind >= 0 && blk < 0 && (r < 0 || nt_kind(nt, r) == NK_SelfNode) ? nt_call_args(nt, node, &ac) : NULL;
+    const char *iv0 = av && ac == (kind == 1 ? 2 : 1) ? sym_or_str_literal(nt, av[0]) : NULL;
+    if (civ_name_ok(iv0)) {
+      char iv[256]; snprintf(iv, sizeof iv, "%s", iv0);
+      civ_ensure_accessor(nt, m, iv, kind);
+      changed = 1;
+    }
   }
   int nr = nt_num_refs(nt, node);
   for (int i = 0; i < nr; i++) {
@@ -41185,16 +41203,62 @@ static int civ_hook_ivars(NodeTable *nt, int m, int node) {
   return changed;
 }
 
+/* Is dn a hook a mixin runs on its module whose body the walk may splice
+   at the mixin: included, extended, prepended, and the ones that perform
+   the mixin (append_features, extend_object, prepend_features)? */
+static int civ_mixin_hook_name(const char *dn) {
+  return dn && (sp_streq(dn, "included") || sp_streq(dn, "extended") || sp_streq(dn, "prepended") ||
+                is_hook_protocol_name(dn));
+}
+
 /* Module-hook ivar half of class-level ivar access: `C.instance_variable_set`
    etc. calls are lowered by the LW_CONST_IVAR_CALL row directly. */
 int desugar_const_ivar_access(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
+  /* the feature hooks a module gives the modules that extend it (`def
+     append_features(base)` in a module's body, ActiveSupport::Concern's):
+     each is spliced with the extending module for self, so its ivars are
+     that module's (the module's leaf name, the hook's body) */
+  int *xh = NULL, nxh = 0, cxh = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (d < n0 && nt_ref(nt, d, "receiver") < 0 && is_hook_protocol_name(nt_str(nt, d, "name"))) { nxh = 1; break; }
+  }
+  if (nxh) {
+    nxh = 0;
+    NT_FOREACH_KIND(nt, NK_ModuleNode, mod) {
+      if (mod >= n0) continue;
+      int body = class_def_body(nt, mod), bn = 0;
+      const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+      for (int j = 0; j < bn; j++)
+        if (nt_kind(nt, bb[j]) == NK_DefNode && nt_ref(nt, bb[j], "receiver") < 0 &&
+            is_hook_protocol_name(nt_str(nt, bb[j], "name")) && nt_ref(nt, bb[j], "body") >= 0) {
+          SP_VEC_ENSURE(xh, cxh, nxh + 2, 8);
+          xh[nxh++] = mod; xh[nxh++] = nt_ref(nt, bb[j], "body");
+        }
+    }
+  }
   NT_FOREACH_KIND(nt, NK_ModuleNode, mod) {
     if (mod >= n0) continue;
     const char *mn = class_def_bare_name(nt, mod);
     int m = mn ? civ_target_body(nt, mn) : -1, body = class_def_body(nt, mod), bn = 0;
     const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int j = 0; m >= 0 && nxh && j < bn; j++) {
+      int item = bb[j], ac = 0;
+      if (nt_kind(nt, item) != NK_CallNode || nt_ref(nt, item, "receiver") >= 0 || !is_extend_name(nt_str(nt, item, "name"))) continue;
+      const int *av0 = nt_call_args(nt, item, &ac);
+      int *av = ac > 0 ? sp_xmalloc(sizeof(int) * (size_t)ac) : NULL;
+      if (ac > 0) memcpy(av, av0, sizeof(int) * (size_t)ac);
+      for (int a = 0; a < ac; a++) {
+        const char *en = nt_is_const_ref_kind(nt_kind(nt, av[a])) ? nt_str(nt, av[a], "name") : NULL;
+        for (int q = 0; en && q < nxh; q += 2) {
+          const char *xn = class_def_bare_name(nt, xh[q]);
+          if (xn && sp_streq(xn, en) && civ_hook_ivars(nt, m, xh[q + 1])) changed = 1;
+        }
+      }
+      free(av);
+      bb = nt_arr(nt, body, "body", &bn);
+    }
     for (int j = 0; m >= 0 && j < bn; j++) {
       int item = bb[j], sn = 0;
       const int *sv = NULL;
@@ -41208,7 +41272,7 @@ int desugar_const_ivar_access(Compiler *c) {
         int dr = nt_ref(nt, d, "receiver");
         if (k < 0 ? (dr < 0 || nt_kind(nt, dr) != NK_SelfNode) : dr >= 0) continue;
         const char *dn = nt_str(nt, d, "name");
-        if (!dn || (!sp_streq(dn, "included") && !sp_streq(dn, "extended") && !sp_streq(dn, "prepended"))) continue;
+        if (!civ_mixin_hook_name(dn)) continue;
         int hb = nt_ref(nt, d, "body");   /* (read before the accessors are added: the add may move the body's array) */
         if (civ_hook_ivars(nt, m, hb)) {
           changed = 1;
@@ -41221,6 +41285,7 @@ int desugar_const_ivar_access(Compiler *c) {
       }
     }
   }
+  free(xh);
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
@@ -41234,6 +41299,71 @@ int desugar_const_ivar_call_at(Compiler *c, LowerCtx *lc, int id) {
   int need = 0, did = civ_const_access_at(nt, id, NULL, &need);
   if (need) did = civ_const_access_at(nt, id, lower_parents(c, lc), NULL);
   return did;
+}
+
+/* `instance_variable_get(:@x)`, `instance_variable_set(:@x, v)` or
+   `instance_variable_defined?(:@x)` with no receiver or on self, the name a
+   literal: the accessor kind (class_ivar_accessor_fmt) + 1, 0 for any other
+   node */
+int incl_self_ivar_call(const NodeTable *nt, int node) {
+  if (nt_kind(nt, node) != NK_CallNode || nt_ref(nt, node, "block") >= 0) return 0;
+  const char *cn = nt_str(nt, node, "name");
+  int kind = !cn ? -1 : sp_streq(cn, "instance_variable_get") ? 0 : sp_streq(cn, "instance_variable_set") ? 1 :
+             sp_streq(cn, "instance_variable_defined?") ? 3 : -1;
+  int r = nt_ref(nt, node, "receiver"), ac = 0;
+  if (kind < 0 || (r >= 0 && nt_kind(nt, r) != NK_SelfNode)) return 0;
+  const int *av = nt_call_args(nt, node, &ac);
+  return av && ac == (kind == 1 ? 2 : 1) && civ_name_ok(sym_or_str_literal(nt, av[0])) ? kind + 1 : 0;
+}
+
+/* Each such call of a cloned hook body, where self is the module of is: the
+   call of the module's accessor, which civ_hook_ivars made ahead of the
+   walk (`M.__spinel_civhas_x`). A block with a self of its own, a def and
+   a class body are not entered. */
+static void cbi_rewrite_access_recv(NodeTable *nt, int id, int recv);
+void incl_self_ivar_calls(Compiler *c, NodeTable *nt, int node, const InclSubst *is) {
+  if (node < 0) return;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode || k == NK_LambdaNode || k == NK_SingletonClassNode || class_def_opens_frame(nt, node)) return;
+  /* (`defined?(@x)`: the module's, `M.__spinel_civdef_x`) */
+  if (k == NK_DefinedNode && civ_name_ok(cbi_defined_ivar(nt, node))) {
+    int recv = incl_make_mod_node(c, nt, node, is);
+    cbi_rewrite_access_recv(nt, node, recv);
+    return;
+  }
+  int kind = incl_self_ivar_call(nt, node) - 1, skip = -1;
+  if (kind >= 0) {
+    int ac = 0;
+    const int *av = nt_call_args(nt, node, &ac);
+    char iv[256], mname[256];
+    snprintf(iv, sizeof iv, "%s", sym_or_str_literal(nt, av[0]));
+    snprintf(mname, sizeof mname, class_ivar_accessor_fmt[kind], iv + 1);
+    int v = kind == 1 ? av[1] : -1;
+    if (v >= 0) {
+      int na = fwd_new_node_like(nt, node, "ArgumentsNode");
+      nt_node_set_arr(nt, na, "arguments", &v, 1);
+      nt_node_set_ref(nt, node, "arguments", na);
+    }
+    else nt_node_set_ref(nt, node, "arguments", -1);
+    nt_node_set_str(nt, node, "name", mname);
+    nt_node_set_ref(nt, node, "receiver", incl_make_mod_node(c, nt, node, is));
+    if (v >= 0) incl_self_ivar_calls(c, nt, v, is);
+    return;
+  }
+  if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, node, "name");
+    int blk = nt_ref(nt, node, "block");
+    if (cn && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
+        (is_eval_exec_family(cn) || sp_streq(cn, "define_method") || sp_streq(cn, "define_singleton_method")))
+      skip = blk;
+  }
+  int *ids = NULL, n = 0, cap = 0, ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) {
+    SP_VEC_ENSURE(ids, cap, n + 1, 8);
+    ids[n++] = ch;
+  }
+  for (int i = 0; i < n; i++) if (ids[i] != skip) incl_self_ivar_calls(c, nt, ids[i], is);
+  free(ids);
 }
 
 /* Does subtree n name an ivar one of the collected accesses names? */
@@ -48304,7 +48434,7 @@ static int pum_callback_name(const char *m) {
     "inspect", "to_str", "to_ary", "to_a", "to_h", "to_hash", "to_proc", "to_sym", "to_int", "to_i", "to_f", "to_r",
     "to_c", "to_io", "to_path", "to_json", "to_set", "call", "each", "each_pair", "<=>", "==", "eql?", "equal?", "hash",
     "===", "=~", "coerce", "method_missing", "respond_to_missing?", "respond_to?", "inherited", "included", "extended",
-    "prepended", "method_added", "method_removed", "method_undefined", "singleton_method_added", "const_missing",
+    "prepended", "append_features", "extend_object", "prepend_features", "method_added", "method_removed", "method_undefined", "singleton_method_added", "const_missing",
     "marshal_dump", "marshal_load", "_dump", "_load", "encode_with", "init_with", "succ", "size", "length",
     "message", "exception", "backtrace", "full_message", "detailed_message", "close", "write", "read", "flush",
     "puts", "print", "<<", "freeze", "dup", "clone", "pretty_print", "pretty_print_cycle", "pretty_inspect",

@@ -207,8 +207,24 @@ static unsigned long imemo_struct_ver(void) {
   return g_struct_ver;
 }
 void imemo_dep_struct(void) { if (g_imemo_rec_n > 0) { imemo_struct_ver(); imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], IMEMO_KEY_STRUCT); } }
+/* (a key apart from IMEMO_KEY_STRUCT: scope_edit_gen moving there would drop the class-method answers too) */
+#define IMEMO_KEY_SCOPES (INT_MAX - 1)
+static unsigned long g_scopes_ver;
+static struct { unsigned sm, edit; int nscopes; } g_scopes_st;
+static unsigned long imemo_scopes_ver(void) {
+  Compiler *c = g_imemo_c;
+  if (c && (g_scopes_st.sm != comp_scope_index_gen() || g_scopes_st.edit != c->scope_edit_gen ||
+            g_scopes_st.nscopes != c->nscopes)) {
+    g_scopes_st.sm = comp_scope_index_gen(); g_scopes_st.edit = c->scope_edit_gen;
+    g_scopes_st.nscopes = c->nscopes;
+    g_scopes_ver = ++comp_ty_edits;
+  }
+  return g_scopes_ver;
+}
+void imemo_dep_scopes(void) { if (g_imemo_rec_n > 0) { imemo_scopes_ver(); imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], IMEMO_KEY_SCOPES); } }
 static unsigned long imemo_owner_ver(int key) {
   if (key == IMEMO_KEY_STRUCT) return imemo_struct_ver();
+  if (key == IMEMO_KEY_SCOPES) return imemo_scopes_ver();
   if (key == -1) return comp_global_ver;
   if (key >= 0) return key < comp_scope_ver_cap ? comp_scope_ver[key] : comp_global_ver;
   int k = -(key + 2);

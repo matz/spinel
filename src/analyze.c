@@ -35246,7 +35246,7 @@ static int wnh_boxed_target(Compiler *c, int w) {
    decided in one batched escape scan across all copy candidates. */
 static int wnh_copy_shape(Compiler *c, int w, const char *name, Scope *sc, const char **out_wn) {
   const NodeTable *nt = c->nt;
-  if (nt_kind(nt, w) != NK_LocalVariableWriteNode || !comp_value_dropped(c, w)) return 0;
+  if (nt_kind(nt, w) != NK_LocalVariableWriteNode || !an_value_dropped(c, comp_parent_map(c), w)) return 0;
   int v = nt_paren_single(nt, nt_ref(nt, w, "value"));
   const char *wn = nt_str(nt, w, "name");
   if (v < 0 || nt_kind(nt, v) != NK_LocalVariableReadNode ||
@@ -35856,6 +35856,8 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
       if (lv->type == p1[i].want) {
         comp_set_ntype(c, p1[i].w, p1[i].want);
         if (p1[i].sc->body >= 0) wnh_note(p1[i].sc->body);
+        if (sl && sl->go) { sl->kn |= p1[i].kn; sl->vn |= p1[i].vn; }
+        wnh_slots_add_ex(&p1_go, p1[i].sc, p1[i].wn, p1[i].ht, p1[i].want, p1[i].kn, p1[i].vn);
         continue;
       }
       if (lv->type != p1[i].ht) { comp_set_ntype(c, p1[i].id, p1[i].ht); continue; }

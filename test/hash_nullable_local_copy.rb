@@ -39,6 +39,27 @@ c4 = { 2 => 3 }
 c4 = h4
 p c4[1]
 
+# Copies inside discarded `if` branches still widen with the source local
+h5 = { 1 => 2 }
+h5[ni(0)] = 3
+if ARGV.size == 0
+  c5 = h5
+else
+  c5 = h5
+end
+p [c5[nil], c5[1]]
+
+# Second Hash literal reaching the same widened kind with a nullable value
+# still widens each_value block parameters
+def nf(x)
+  x == 0 ? nil : 1.5
+end
+h6 = { nf(0) => 1 }
+if ARGV.size == 0
+  h6 = { 1.5 => ni(0) }
+end
+h6.each_value { |v| p v }
+
 # Copy write whose expression value is returned must not widen past caller return type
 def copy_as_return(x)
   h = { 1 => ni(x) }

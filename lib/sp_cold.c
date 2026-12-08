@@ -6360,7 +6360,7 @@ const char*sp_int_chr_utf8(sp_int n){
    for US-ASCII. A code past the encoding's range is CRuby's RangeError: out
    of char range beyond 32 bits, an invalid codepoint of the encoding below. */
 static const char*sp_int_chr_byte_enc(sp_int n,sp_int max,const char*en){
-  if(n<0||n>(sp_int)0xFFFFFFFFLL)sp_raise_cls("RangeError",sp_sprintf("%lld out of char range",(long long)n));
+  if(n<0||(int64_t)n>0xFFFFFFFFLL)sp_raise_cls("RangeError",sp_sprintf("%lld out of char range",(long long)n));
   if(n>max)sp_raise_cls("RangeError",sp_sprintf("invalid codepoint 0x%llX in %s",(long long)n,en));
   return sp_int_chr(n);
 }

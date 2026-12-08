@@ -83,7 +83,7 @@ frozen_error_spec__001	PASS
 frozen_error_spec__002	REJECT
 frozen_error_spec__003	REJECT
 frozen_error_spec__004	FAIL
-full_message_spec__001	FAIL
+full_message_spec__001	PASS
 full_message_spec__002	FAIL
 full_message_spec__003	FAIL
 full_message_spec__004	FAIL
@@ -93,7 +93,7 @@ full_message_spec__007	HARNESS-SKEW
 full_message_spec__008	HARNESS-SKEW
 full_message_spec__009	FAIL
 full_message_spec__010	HARNESS-SKEW
-full_message_spec__011	FAIL
+full_message_spec__011	PASS
 full_message_spec__012	FAIL
 full_message_spec__013	FAIL
 full_message_spec__014	FAIL

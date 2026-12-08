@@ -10487,7 +10487,8 @@ static void emit_arg_first(Compiler *c, int v, int rebound, Buf *b) {
 /* The values of a call's arguments in the order CRuby runs them: each
    positional, and each keyword's value, a key that is an expression
    (`f(*xs, key(1) => v)`) ahead of it; a literal Symbol or String key has
-   nothing to run. `dsplat[i]` marks a `**` operand. The caller frees both. */
+   nothing to run. `dsplat[i]` is 1 for a `**` operand, 2 for a keyword's
+   key or value, 0 for a positional. The caller frees both. */
 static int *source_values(const NodeTable *nt, const int *argv, int argc, int *n, char **dsplat) {
   int nv = 0, cap = 8;
   int *vals = sp_xmalloc(sizeof(int) * (size_t)cap);
@@ -10505,7 +10506,7 @@ static int *source_values(const NodeTable *nt, const int *argv, int argc, int *n
       for (int p = 0; p < 2; p++) {
         if (pair[p] < 0) continue;
         if (nv == cap) { cap *= 2; vals = sp_xrealloc(vals, sizeof(int) * (size_t)cap); ds = sp_xrealloc(ds, (size_t)cap); }
-        ds[nv] = p == 1 && kv != &argv[k] && nt_kind(nt, kv[e]) == NK_AssocSplatNode;
+        ds[nv] = kv == &argv[k] ? 0 : p == 1 && nt_kind(nt, kv[e]) == NK_AssocSplatNode ? 1 : 2;
         vals[nv++] = pair[p];
       }
     }
@@ -10517,10 +10518,26 @@ static int *source_values(const NodeTable *nt, const int *argv, int argc, int *n
 
 /* Can a value after the i-th of `vals`, or a node of `after`, change what
    the i-th reads? */
-static int value_rebound(Compiler *c, const int *vals, int nv, int i, const int *after, int nafter) {
+static int value_rebound(Compiler *c, const int *vals, const char *ds, int nv, int i, const int *after, int nafter) {
   const NodeTable *nt = c->nt;
-  int x = nt_kind(nt, vals[i]) == NK_SplatNode ? nt_ref(nt, vals[i], "expression") : vals[i];
+  int spl = nt_kind(nt, vals[i]) == NK_SplatNode;
+  int x = spl ? nt_ref(nt, vals[i], "expression") : vals[i];
   for (int j = i + 1; j < nv; j++) if (read_rebound_by(c, x, vals[j])) return 1;
+  /* In a call with keywords and two splats or more, a splat's elements
+     are taken where it stands, so a later value that runs code may change
+     the Array it spreads without assigning the variable: `m(*a, a.pop, *a,
+     **kw)` passes the elements a held before the pop, and the spread is
+     held as a copy. CRuby 4.0 reads the one splat of a call with keywords
+     after the positionals that follow it (`m(*a, a.pop, **kw)` passes a's
+     elements after the pop), and so does the call here. */
+  if (spl && x >= 0) {
+    int nspl = 0, kw = 0;
+    for (int j = 0; j < nv; j++) {
+      if (ds[j]) kw = 1;
+      else if (nt_kind(nt, vals[j]) == NK_SplatNode) nspl++;
+    }
+    for (int j = i + 1; nspl > 1 && kw && j < nv; j++) if (subtree_has_side_effect(c, vals[j])) return 1;
+  }
   for (int j = 0; j < nafter; j++) if (read_rebound_by(c, x, after[j])) return 1;
   return 0;
 }
@@ -10531,7 +10548,7 @@ int args_order_matters(Compiler *c, const int *argv, int argc, const int *after,
   int *vals = source_values(c->nt, argv, argc, &nv, &ds);
   for (int i = 0; i < nv && !matters; i++) {
     eff += subtree_has_side_effect(c, vals[i]);
-    matters = eff > 1 || value_rebound(c, vals, nv, i, after, nafter);
+    matters = eff > 1 || value_rebound(c, vals, ds, nv, i, after, nafter);
   }
   free(vals); free(ds);
   return matters;
@@ -10584,7 +10601,7 @@ int emit_args_before_binding(Compiler *c, Scope *m, const int *argv, int argc, B
   int *vals = source_values(nt, argv, argc, &nv, &ds);
   for (int i = 0; i < nv; i++) {
     ev += subtree_has_side_effect(c, vals[i]);
-    if (value_rebound(c, vals, nv, i, dfl, nd)) run = 1;
+    if (value_rebound(c, vals, ds, nv, i, dfl, nd)) run = 1;
     for (int j = 0; j < nd && !run; j++) run = default_rebound_by(c, dfl[j], vals[i]);
   }
   for (int i = 0; i < nd; i++) ed += subtree_has_side_effect(c, dfl[i]);
@@ -10600,7 +10617,7 @@ void emit_args_before(Compiler *c, const int *argv, int argc, const int *after, 
   int *vals = source_values(c->nt, argv, argc, &nv, &ds);
   Buf *sv_pre = g_pre; g_pre = b;
   for (int i = 0; i < nv; i++) {
-    int rb = value_rebound(c, vals, nv, i, after, nafter);
+    int rb = value_rebound(c, vals, ds, nv, i, after, nafter);
     emit_arg_first(c, vals[i], rb, b);
   }
   g_pre = sv_pre;
@@ -10627,7 +10644,7 @@ void emit_args_off_self(Compiler *c, const int *argv, int argc, Buf *b) {
   Buf *sv_pre = g_pre; g_pre = b;
   for (int i = 0; i < nv; i++) {
     int x = nt_kind(c->nt, vals[i]) == NK_SplatNode ? nt_ref(c->nt, vals[i], "expression") : vals[i];
-    emit_arg_first(c, vals[i], value_rebound(c, vals, nv, i, NULL, 0) || fiber_body_uses_self(c, x), b);
+    emit_arg_first(c, vals[i], value_rebound(c, vals, ds, nv, i, NULL, 0) || fiber_body_uses_self(c, x), b);
   }
   g_pre = sv_pre;
   free(vals); free(ds);
@@ -11427,8 +11444,8 @@ void emit_args_run(Compiler *c, const int *argv, int argc) {
   int *vals = source_values(c->nt, argv, argc, &nv, &ds);
   for (int i = 0; i < nv; i++) {
     int v = vals[i];
-    emit_arg_first(c, v, value_rebound(c, vals, nv, i, NULL, 0), g_pre);
-    if (!ds[i]) continue;
+    emit_arg_first(c, v, value_rebound(c, vals, ds, nv, i, NULL, 0), g_pre);
+    if (ds[i] != 1) continue;
     Repr vr = repr_of(c, v);
     TyKind t = vr.as_ty;
     if (vr.kind == RK_BOXED) {

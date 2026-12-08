@@ -19021,6 +19021,29 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
           if (ty_is_untyped(at2) || ty_is_object(at2)) op_scalar = 0;
         }
       }
+      /* ...but the run-time == does reach a program's == with such an operand: `x == 5` on a boxed x that is
+         a Leaf calls Leaf#==(5). Its parameter takes a box (not the operand's own type, which is what
+         poisoned Set#==), or the dispatch's arm, guarded by the parameter's type, turned the Integer away
+         and the comparison was identity. != asks ==. Only where the facts bound the classes the receiver
+         holds: and only the classes they hold: a receiver of no known class, or one the facts
+         show to be a Symbol (`algo == :sha384`), would box the parameter of each == of the program. */
+      if (op_scalar && name && recv >= 0 && !cls_fact_unbounded(c, recv) &&
+          (sp_streq(name, "==") || sp_streq(name, "!=") || sp_streq(name, "eql?"))) {
+        const char *eqn = sp_streq(name, "eql?") ? "eql?" : "==";
+        int npc = 0;
+        const PolyCand *pcs = comp_poly_candidates_at(c, id, eqn, &npc);
+        const ClsSet *held = cls_fact_node(c, recv);
+        for (int pi = 0; pi < npc; pi++) {
+          /* (a class the receiver's facts do not hold is no candidate here) */
+          if (!held || held->all || pcs[pi].cls < 0 || !cls_set_has(held, pcs[pi].cls)) continue;
+          int pm = cplan_cand_target(c, id, eqn, &pcs[pi], 0);
+          if (pm < 0) continue;
+          int pix = arm_arg_param(c, &c->scopes[pm]);
+          if (pix < 0 || pix == c->scopes[pm].rest_idx) continue;
+          LocalVar *plv = scope_local(&c->scopes[pm], c->scopes[pm].pnames[pix]);
+          if (plv && !plv->rbs_seeded && plv->type != TY_POLY) changed |= lv_widen(plv, TY_POLY);
+        }
+      }
       if (!op_scalar) {
         int npc = 0;
         /* less the classes the receiver never holds (#8530): their

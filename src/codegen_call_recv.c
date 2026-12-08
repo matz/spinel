@@ -19133,7 +19133,7 @@ void emit_ivar_reflect_answer(Compiler *c, int id, const char *ivn, Buf *b) {
   Repr rp = repr_of(c, id);
   if (rp.kind != RK_BOXED && rp.kind != RK_NONE) {
     if (ty_is_int_or_float(rp.as_ty)) emit_unbox_nilable_text(c, rp.as_ty, ivn, b);
-    else { if (rp.handle) emit_unbox_text(c, rp.as_ty, ivn, b); else emit_unbox_bytes_text(c, rp.as_ty, ivn, b); }
+    else { if (native_handle_wanted(c, id)) emit_unbox_text(c, rp.as_ty, ivn, b); else emit_unbox_bytes_text(c, rp.as_ty, ivn, b); }
     buf_puts(b, "; })");
   }
   else buf_printf(b, "%s; })", ivn);
@@ -19450,7 +19450,7 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
         if (rp.kind != RK_BOXED && rp.kind != RK_NONE) {
           TyKind res = rp.as_ty;
           if (oint_kind(res)) { oint_open(c, id, res, b); buf_printf(b, "%s(%s)", oint_unbox(res), ivn); oint_close(c, id, b); }
-          else emit_unbox_bytes_text(c, res, ivn, b);
+          else { if (native_handle_wanted(c, id)) emit_unbox_text(c, res, ivn, b); else emit_unbox_bytes_text(c, res, ivn, b); }
         }
         else buf_puts(b, ivn);
       }
@@ -19481,7 +19481,7 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
       Repr rp = repr_of(c, id);
       if (rp.kind != RK_BOXED && rp.kind != RK_NONE) {
         if (ty_is_int_or_float(rp.as_ty)) emit_unbox_nilable_text(c, rp.as_ty, val, b);
-        else { if (rp.handle) emit_unbox_text(c, rp.as_ty, val, b); else emit_unbox_bytes_text(c, rp.as_ty, val, b); }
+        else { if (native_handle_wanted(c, id)) emit_unbox_text(c, rp.as_ty, val, b); else emit_unbox_bytes_text(c, rp.as_ty, val, b); }
       }
       else buf_puts(b, val);
       buf_puts(b, "; })");
@@ -19596,7 +19596,7 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
         /* a number answers with its nil beside the value: the call is the
            value written, nil included */
         if (oint_kind(res)) { oint_open(c, id, res, b); buf_printf(b, "%s(%s)", oint_unbox(res), ivn); oint_close(c, id, b); }
-        else { if (rp.handle) emit_unbox_text(c, res, ivn, b); else emit_unbox_bytes_text(c, res, ivn, b); }
+        else { if (native_handle_wanted(c, id)) emit_unbox_text(c, res, ivn, b); else emit_unbox_bytes_text(c, res, ivn, b); }
         buf_puts(b, "; })");
       }
       else buf_printf(b, "_ivs%d; })", tv);
@@ -19676,7 +19676,7 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
            Float answer takes it as its nil flag */
         char ivn[24]; snprintf(ivn, sizeof ivn, "_ivg%d", tv);
         if (ty_is_int_or_float(res)) emit_unbox_nilable_text(c, res, ivn, b);
-        else { if (rp.handle) emit_unbox_text(c, res, ivn, b); else emit_unbox_bytes_text(c, res, ivn, b); }
+        else { if (native_handle_wanted(c, id)) emit_unbox_text(c, res, ivn, b); else emit_unbox_bytes_text(c, res, ivn, b); }
         buf_puts(b, "; })");
       }
       else buf_printf(b, "_ivg%d; })", tv);
@@ -20178,7 +20178,7 @@ static void emit_poly_str_transform_answer(Compiler *c, int id, int recv, int ar
   Buf text = {0};
   emit_poly_str_transform(c, recv, argc, argv, name, fn, 0, &text);
   Repr ir = repr_of(c, id);
-  if (ir.as_ty == TY_STRING && (native_handle_wanted(c, id) || ir.handle)) buf_printf(b, "sp_strface_h_bytes(%s)", text.p);
+  if (ir.as_ty == TY_STRING && native_handle_wanted(c, id)) buf_printf(b, "sp_strface_h_bytes(%s)", text.p);
   else emit_coerce_bytes_text(c, id, TY_STRING, ir.as_ty, CO_HOLD, text.p, "a boxed receiver's String transform", b);
   free(text.p);
 }

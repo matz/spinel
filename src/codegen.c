@@ -2040,6 +2040,10 @@ static int stmt_expr_has_label(const char *start, const char *end, const char *l
    early-return label, even from inside a nested `({ ... })`). */
 static int stmt_expr_gotos_local(const char *start, const char *end) {
   for (const char *q = start; q < end; ) {
+    if (*q == '#' && strncmp(q, "#line", 5) == 0) {
+      while (q < end && *q != '\n') q++;
+      continue;
+    }
     if (q[0] == '/' && q + 1 < end && q[1] == '*') {
       q += 2;
       while (q + 1 < end && !(q[0] == '*' && q[1] == '/')) q++;
@@ -2072,10 +2076,10 @@ static int stmt_expr_gotos_local(const char *start, const char *end) {
 }
 
 /* Does a statement expression or block (from p past its `{`) unconditionally
-   diverge? Any top-level diverging statement diverges unless an earlier
+   diverge? Any top-level diverging statement diverges unless it or an earlier
    statement contains a `goto` (at any nesting depth) whose target label is
-   not already defined before it (so the jump could bypass the diverging
-   statement, as emit_super_inline's early-return exit label does). */
+   not already defined within `[start, stmt_end)` (so the jump could bypass the
+   diverging statement, as emit_super_inline's early-return exit label does). */
 static int stmt_expr_diverges(const char *p) {
   const char *start = p;
   int has_goto = 0;
@@ -2089,7 +2093,7 @@ static int stmt_expr_diverges(const char *p) {
       break;
     }
     if (*p == '}' || !*p) break;
-    if (text_diverges(p) && (!has_goto || stmt_expr_gotos_local(start, p))) return 1;
+    int div = text_diverges(p);
     /* to the `;` that ends the statement at its own depth, the `}` that ends
        the expression, or the `}` that closes a compound statement at that
        depth: no `;` follows `if (..) { .. }`, and the statement after it is
@@ -2097,7 +2101,17 @@ static int stmt_expr_diverges(const char *p) {
        where the call is the unresolved gate's raise, emit_boxed_blank_slate_guard) */
     int d = 0, compound = 0;
     for (; *p && (*p != ';' || d > 0); p++) {
-      if (*p == '"' || *p == '\'') {
+      if (p[0] == '/' && p[1] == '*') {
+        p += 2;
+        while (*p && !(p[0] == '*' && p[1] == '/')) p++;
+        if (!*p) return 0;
+        p++;
+      }
+      else if (p[0] == '/' && p[1] == '/') {
+        while (*p && *p != '\n') p++;
+        if (!*p) return 0;
+      }
+      else if (*p == '"' || *p == '\'') {
         char q = *p++;
         while (*p && *p != q) p += p[0] == '\\' && p[1] ? 2 : 1;
         if (!*p) return 0;
@@ -2113,6 +2127,7 @@ static int stmt_expr_diverges(const char *p) {
         if (d == 0 && *p == '}') { compound = 1; p++; break; }
       }
     }
+    if (div && (!has_goto || stmt_expr_gotos_local(start, p))) return 1;
     if (compound) continue;
     if (*p != ';') break;
     p++;
@@ -25380,8 +25395,7 @@ static void ext_emit_method_thunk(Compiler *c, int ci, int s, Buf *b) {
       ext_thunk_arg(c, fill, ex, cn, b);
       buf_printf(b, "  sp_RbVal %s = ", nm);
       if (slot_is_oint(fill)) buf_printf(b, "%s(%s)", oint_box(fill->type), cn);
-      else if (repr_of_slot(c, fill).handle) emit_boxed_text(c, repr_of_slot(c, fill).as_ty, cn, b);
-      else emit_boxed_bytes_text(c, repr_of_slot(c, fill).as_ty, cn, b);
+      else emit_boxed_text(c, repr_of_slot(c, fill).as_ty, cn, b);
       buf_printf(b, ";\n  SP_GC_ROOT_RBVAL(%s);\n", nm);
       continue;
     }

@@ -19965,6 +19965,11 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
       else if (strbuf_slot_text(c, v, b)) { }
       /* a write whose slot holds the rule's handle: that handle */
       else if (emit_strbuf_write_handle(c, v, b)) { }
+      else if (repr_of(c, v).kind == RK_BOXED) {
+        Buf vb = expr_buf(c, v);
+        emit_unbox_text(c, TY_STRING, vb.p ? vb.p : "sp_box_nil()", b);
+        free(vb.p);
+      }
       /* any other value in the String plan's form for a
          handle slot (emit_str_form's handle face), as a method's parameter
          takes it: a box that holds a String's handle hands over that

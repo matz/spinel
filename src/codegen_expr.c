@@ -1437,6 +1437,11 @@ void emit_strbuf_orw_guard(Compiler *c, const char *ref, int v, int is_or, const
   Buf *saved_pre = g_pre; g_pre = &vpre;
   if (strbuf_slot_text(c, v, &vval)) { }
   else if (emit_strbuf_write_handle(c, v, &vval)) { }
+  else if (repr_of(c, v).kind == RK_BOXED) {
+    Buf eb = expr_buf(c, v);
+    emit_unbox_text(c, TY_STRING, eb.p ? eb.p : "sp_box_nil()", &vval);
+    free(eb.p);
+  }
   /* (in the String plan's form, a box's handle) */
   else emit_str_form_handle(c, v, &vval);
   g_pre = saved_pre;
@@ -6760,6 +6765,11 @@ static TyKind emit_paren_tail(Compiler *c, int paren, int tail, Buf *b) {
     return TY_POLY;
   }
   if (oint_kind(tt) && repr_opt_producer(c, paren)) emit_oint_expr(c, tail, tt, b);
+  else if (tt == TY_STRING && native_handle_wanted(c, paren) && !native_handle_wanted(c, tail)) {
+    int nh = view_push_native_handle(tail);
+    emit_expr(c, tail, b);
+    view_pop(c, nh);
+  }
   else emit_expr(c, tail, b);
   return tt;
 }

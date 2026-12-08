@@ -452,8 +452,8 @@ typedef struct {
                        stripped the builtin answer from the dispatch (#3459),
                        and widening unconditionally instead poisoned classes
                        whose poly slots never hold a container (Set's @data). */
-  unsigned char plain_int; /* (TY_INT) int_value_plain's memo: 0 not asked, 1 being
-                       asked, 2 never holds nil, 3 may */
+  unsigned char plain_int; /* (TY_INT) int_value_plain's complete-result memo:
+                       0 unknown, 2 never holds nil, 3 may */
   signed char hcp_int; /* (--int-overflow=promote, codegen) hcp_compute's fact: 1 the
                        boxed slot only ever holds an Integer or nil, -1 not proven */
   TyKind body_write; /* (parameter) the join of what its own body assigns it, as

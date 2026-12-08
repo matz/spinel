@@ -3,6 +3,7 @@
 #include "repr.h"
 #include "holder.h"
 #include "value_pos.h"
+#include "value_origin.h"
 #include "builtin_ops.h"
 #include "implicit_calls.h"
 #include "codegen_call_arms.h"
@@ -5460,126 +5461,134 @@ static int plain_int_op(Compiler *c, int id, const char *nm) {
     }
   return 0;
 }
-typedef struct { int node; } PlainWrite;
-static PlainWrite *pw_list; static int pw_n, pw_cap;
-static const NodeTable *pw_nt; static int pw_count = -1;
-static int plain_expr(Compiler *c, int n, int depth);
-/* every local write of the program, once per node table */
-static void plain_writes_build(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  if (pw_nt == nt && pw_count == nt->count) return;
-  pw_n = 0;
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (!nt_is_lvar_write_kind(k)) continue;
-    SP_VEC_ENSURE(pw_list, pw_cap, pw_n + 1, 1024);
-    pw_list[pw_n++].node = id;
-  }
-  pw_nt = nt; pw_count = nt->count;
+static int plain_expr_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
+  (void)w; (void)leaf; (void)depth; (void)ud;
+  return 0; /* VPK_NIL (missing else / empty branch) or VPK_GAVE_UP -> may be nil */
 }
-static int plain_local(Compiler *c, LocalVar *lv, const char *name, int depth) {
+
+static int plain_local_walk(VoWalk *w, Compiler *c, Scope *s, const char *name, int depth) {
+  LocalVar *lv = s && name ? scope_local(s, name) : NULL;
   if (!lv || lv->type != TY_INT || lv->is_param || lv->is_block_param || lv->rbs_seeded ||
       lv->nullable_int || lv->box_nullable || lv->maybe_unset || lv->or_written || lv->is_cell || g_promote_mode)
     return 0;
   if (lv->plain_int == 2) return 1;
   if (lv->plain_int == 3) return 0;
-  if (lv->plain_int == 1) return 1;   /* a write that reads the local itself (x = x + 1): the others decide */
-  if (depth > 8) return 0;
-  lv->plain_int = 1;
-  plain_writes_build(c);
+  int si = (lv->owner >= 0 && lv->owner < c->nscopes) ? lv->owner : (int)(s - c->scopes);
+  VoMemo *m = vo_walk_memo(w);
+  VoFrame fr;
+  VoProbe pr = vo_pred_enter(m, vo_key_local(si, name), depth, &fr);
+  if (pr != VOR_EXPLORE) return (int)pr;
   const NodeTable *nt = c->nt;
   int ok = 1, saw = 0;
-  for (int i = 0; i < pw_n && ok; i++) {
-    int w = pw_list[i].node;
-    const char *wn = nt_str(nt, w, "name");
-    if (!wn || strcmp(wn, name)) continue;
-    Scope *ws = comp_scope_of(c, w);
+  for (int wi = comp_lvw_first_sc(c, si, name); wi >= 0 && ok; wi = comp_lvw_next_sc(c, wi)) {
+    const char *wn = nt_str(nt, wi, "name");
+    if (!wn || !sp_streq(wn, name)) continue;
+    Scope *ws = comp_scope_of(c, wi);
     if (!ws || scope_local(ws, wn) != lv) continue;
     saw = 1;
-    NodeKind k = nt_kind(nt, w);
-    if (k == NK_LocalVariableWriteNode) ok = plain_expr(c, nt_ref(nt, w, "value"), depth + 1);
-    else if (k == NK_LocalVariableOperatorWriteNode) {
-      const char *op = nt_str(nt, w, "binary_operator");
-      ok = op && plain_int_op(c, w, op) && repr_of(c, w).as_ty == TY_INT;
+    NodeKind k = nt_kind(nt, wi);
+    if (k == NK_LocalVariableWriteNode) {
+      int val = nt_ref(nt, wi, "value");
+      ok = val >= 0 && vo_walk_node(w, val, depth + 1);
+    } else if (k == NK_LocalVariableOperatorWriteNode) {
+      const char *op = nt_str(nt, wi, "binary_operator");
+      ok = op && plain_int_op(c, wi, op) && repr_of(c, wi).as_ty == TY_INT;
+    } else {
+      ok = 0;
     }
-    else ok = 0;
   }
-  lv->plain_int = (ok && saw) ? 2 : 3;
-  return lv->plain_int == 2;
+  int r = vo_pred_leave(m, &fr, ok && saw);
+  /* Persist only proven complete (non-capped, non-cycle-tainted) answers so
+     SCC-internal or depth-capped probes cannot poison later queries. */
+  unsigned char st = m->entries[fr.slot].state;
+  if (st == VOS_TRUE_COMPLETE) lv->plain_int = 2;
+  else if (st == VOS_FALSE_COMPLETE) lv->plain_int = 3;
+  return r;
 }
-static int plain_expr(Compiler *c, int n, int depth) {
+
+static VoAction plain_expr_node(VoWalk *w, int n, int depth, void *ud) {
+  Compiler *c = ud;
   const NodeTable *nt = c->nt;
-  if (n < 0) return 0;
-  n = nt_paren_single(c->nt, n);
-  if (n < 0 || repr_of(c, n).as_ty != TY_INT) return 0;
-  switch (nt_kind(nt, n)) {
-  case NK_IntegerNode: return 1;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_ParenthesesNode) {
+    int inner = nt_paren_single(nt, n);
+    if (inner != n) return (inner >= 0 && vo_walk_node(w, inner, depth)) ? VO_STOP_1 : VO_STOP_0;
+  }
+  if (repr_of(c, n).as_ty != TY_INT) return VO_STOP_0;
+  switch (k) {
+  case NK_IntegerNode:
+    return VO_STOP_1;
   case NK_LocalVariableReadNode: {
     const char *nm = nt_str(nt, n, "name");
     Scope *s = nm ? comp_scope_of(c, n) : NULL;
-    return nm && s && plain_local(c, scope_local(s, nm), nm, depth);
+    return plain_local_walk(w, c, s, nm, depth) ? VO_STOP_1 : VO_STOP_0;
   }
-  case NK_LocalVariableWriteNode: return plain_expr(c, nt_ref(nt, n, "value"), depth + 1);
-  /* `c ? a : b` and if/else: plain when every branch's last value is, and
-     there is an else (a missing one answers nil) */
-  case NK_IfNode: case NK_ElseNode: case NK_StatementsNode: {
-    NodeKind k = nt_kind(nt, n);
-    int st = k == NK_StatementsNode ? n : nt_ref(nt, n, "statements");
-    int sub = k == NK_IfNode ? nt_ref(nt, n, "subsequent") : -1;
-    if (k == NK_IfNode && sub < 0) return 0;
-    int bn = 0; const int *body = st >= 0 ? nt_arr(nt, st, "body", &bn) : NULL;
-    if (bn < 1 || !plain_expr(c, body[bn - 1], depth + 1)) return 0;
-    return k != NK_IfNode || plain_expr(c, sub, depth + 1);
+  case NK_LocalVariableWriteNode: {
+    int val = nt_ref(nt, n, "value");
+    return (val >= 0 && vo_walk_node(w, val, depth + 1)) ? VO_STOP_1 : VO_STOP_0;
   }
-  /* `a || b` and `a && b` answer one of their operands: plain when both are */
-  case NK_OrNode: case NK_AndNode:
-    return plain_expr(c, nt_ref(nt, n, "left"), depth + 1) && plain_expr(c, nt_ref(nt, n, "right"), depth + 1);
+  /* VP joins: plain when the join itself has TY_INT repr, every value position
+     is a plain INT, and no branch implicitly yields nil (plain_expr_vp_special). */
+  case NK_ParenthesesNode: case NK_StatementsNode: case NK_ElseNode:
+  case NK_IfNode: case NK_UnlessNode: case NK_CaseNode: case NK_CaseMatchNode:
+  case NK_BeginNode: case NK_RescueModifierNode: case NK_AndNode: case NK_OrNode:
+    return VO_CONT;
   case NK_CallNode: {
     const char *nm = nt_str(nt, n, "name");
     int recv = nt_ref(nt, n, "receiver");
     /* An Integer sum either returns a number or raises, even at INTPTR_MIN. */
     if (nm && recv >= 0 && is_sum_name(nm) && ty_is_array(repr_of(c, recv).as_ty) &&
-        !nt_safe_nav(nt, n) && cplan_user(c, n).dispatch == CP_NONE) return 1;
-    if (!nm || recv < 0 || nt_ref(nt, n, "block") >= 0) return 0;
-    if (nt_safe_nav(nt, n)) return 0;   /* nil&.+(1) is nil */
+        !nt_safe_nav(nt, n) && cplan_user(c, n).dispatch == CP_NONE) return VO_STOP_1;
+    if (!nm || recv < 0 || nt_ref(nt, n, "block") >= 0) return VO_STOP_0;
+    if (nt_safe_nav(nt, n)) return VO_STOP_0;   /* nil&.+(1) is nil */
     int argc; const int *argv = nt_call_args(nt, n, &argc);
     /* a collection's or String's size: a count, never nil (unless the program
        reopens the class with its own) */
     if (argc == 0 && (!strcmp(nm, "size") || !strcmp(nm, "length") || !strcmp(nm, "bytesize"))) {
       TyKind rk = repr_of(c, recv).as_ty;
       const char *cn = rk == TY_STRING ? "String" : ty_is_array(rk) ? "Array" : ty_is_hash(rk) ? "Hash" : NULL;
-      if (!cn) return 0;
+      if (!cn) return VO_STOP_0;
       int ci = comp_builtin_class_named(c, cn);
-      return ci < 0 || call_target(c, n, ci, nm, 0, NULL) < 0;
+      return (ci < 0 || call_target(c, n, ci, nm, 0, NULL) < 0) ? VO_STOP_1 : VO_STOP_0;
     }
-    /* under promote the receiver of an Integer ~ is boxed, and ~ still
-       answers a number */
-    if (repr_of(c, recv).as_ty != TY_INT &&
-        !(g_promote_mode && argc == 0 && !strcmp(nm, "~") && repr_of(c, n).as_ty == TY_INT)) return 0;
+    if (repr_of(c, recv).as_ty != TY_INT) return VO_STOP_0;
     if (argc == 0 && (!strcmp(nm, "~") || !strcmp(nm, "-@") || !strcmp(nm, "+@"))) {
       int ci = comp_core_class(c, CORE_INTEGER);
-      if (ci >= 0 && call_target(c, n, ci, nm, 0, NULL) >= 0) return 0;
+      if (ci >= 0 && call_target(c, n, ci, nm, 0, NULL) >= 0) return VO_STOP_0;
       /* ~ of any word is a number; + and - hand a nil operand's word on
          (+nil raises in CRuby, and in a C int is the identity), so they
          are plain when their operand is */
-      return !strcmp(nm, "~") || plain_expr(c, recv, depth + 1);
+      return (!strcmp(nm, "~") || vo_walk_node(w, recv, depth + 1)) ? VO_STOP_1 : VO_STOP_0;
     }
     /* an Integer's own conversion and neighbours: to_i / to_int hand the word
        on (plain when the receiver is); abs, succ and pred compute a number */
     if (argc == 0 && (!strcmp(nm, "to_i") || !strcmp(nm, "to_int") || !strcmp(nm, "abs") ||
                       !strcmp(nm, "succ") || !strcmp(nm, "pred"))) {
       int ci = comp_core_class(c, CORE_INTEGER);
-      if (ci >= 0 && call_target(c, n, ci, nm, 0, NULL) >= 0) return 0;
-      return nm[0] == 't' ? plain_expr(c, recv, depth + 1) : 1;
+      if (ci >= 0 && call_target(c, n, ci, nm, 0, NULL) >= 0) return VO_STOP_0;
+      return (nm[0] == 't' ? vo_walk_node(w, recv, depth + 1) : 1) ? VO_STOP_1 : VO_STOP_0;
     }
-    return plain_int_op(c, n, nm) && argc == 1 && repr_of(c, argv[0]).as_ty == TY_INT;
+    return (plain_int_op(c, n, nm) && argc == 1 && repr_of(c, argv[0]).as_ty == TY_INT) ? VO_STOP_1 : VO_STOP_0;
   }
-  default: return 0;
+  default:
+    return VO_STOP_0;
   }
 }
+
 int int_value_plain(Compiler *c, int node) {
-  if (g_promote_mode) return 0;
-  return plain_expr(c, node, 0);
+  if (g_promote_mode || node < 0) return 0;
+  if (nt_kind(c->nt, node) == NK_IntegerNode) return repr_of(c, node).as_ty == TY_INT;
+  VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_VP_AND_LEFT,
+    .max_depth = 12,
+    .is_pred = 1,
+    .absorb = 0,
+    .capped_val = 0,
+    .cycle_val = 1,
+    .on_node = plain_expr_node,
+    .on_vp_special = plain_expr_vp_special
+  };
+  return vo_walk_run(c, &cfg, node, c);
 }
 /* Ruby truthiness of a slot `ref` of type `t`, as a C condition: the scalar
    kinds hold nil in a form C does not read as false (an Integer or Float
@@ -7340,10 +7349,6 @@ void codegen_util_caches_free(const Compiler *c) {
   if (bo_nt == c->nt) {
     free(bo_owner); bo_owner = NULL;
     bo_nt = NULL; bo_count = -1;
-  }
-  if (pw_nt == c->nt) {
-    free(pw_list); pw_list = NULL;
-    pw_n = pw_cap = 0; pw_nt = NULL; pw_count = -1;
   }
   for (int i = 0; i < mc_ren_n; i++) { free(mc_ren_name[i]); free(mc_ren_part[i]); }
   free(mc_ren_name); free(mc_ren_part);

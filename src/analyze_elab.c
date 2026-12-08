@@ -3154,6 +3154,11 @@ static int lr_original_vis(Compiler *c, int cls, const char *name, int node);
 /* Is `name` on side sg an instance method CRuby makes private whatever word is around its def (initialize and its
    kin)? */
 static int lr_kin_name(const char *name, int sg) { return !sg && name && is_implicitly_private_name(name); }
+/* ...and one that bars a body's def of it from being a version (lr_body_def_version, lr_bform_bars): a kin name
+   but respond_to_missing?, which no `new` runs and nothing reaches but a call that names it (CRuby's respond_to?,
+   desugar_respond_to_missing's rewrite, ignoring visibility): its body version holds its private visibility
+   (lr_body_def_vis), as each version of another visibility does */
+static int lr_kin_barred(const char *name, int sg) { return lr_kin_name(name, sg) && !sp_streq(name, RESPOND_TO_MISSING_NAME); }
 static int lr_body_def_version(Compiler *c, const int *par, int n, int d, int sg);
 static void lr_method(ElabRec *x, int cls, int sg, const char *name, int node, LrKind kind, int bvis, int may, const char *target) {
   /* (a class ivar's accessor is the compiler's, no Ruby method: it has no history) */
@@ -5595,7 +5600,7 @@ static int lr_bform_bars(Compiler *c, const int *par, int n, int id, LrBodyNames
   /* (a `def m` that lands on main is a version of main's history as a class's def is of its class's: the plan
      answers main's versions, a body's among them, as Object's; a `def self.m` there is main's singleton's, which
      still bars) */
-  return lr_kin_name(nt_str(nt, id, "name"), dr >= 0) ||
+  return lr_kin_barred(nt_str(nt, id, "name"), dr >= 0) ||
          (dr >= 0 && nt_kind(nt, dr) == NK_SelfNode && !nt_int(nt, id, "kernel_def", 0) && lr_frame_main(nt, par, n, id)) ||
          (lr_body_around(nt, par, n, id) >= 0 && !lr_body_def_public(c, par, n, id, dr >= 0) && lr_body_def_barred(c, par, n, id, x));
 }
@@ -5732,7 +5737,7 @@ static int lr_body_def_version(Compiler *c, const int *par, int n, int d, int sg
   }
   const char *name = nt_str(nt, d, "name");
   int a = d < n ? par[d] : -1, w = a >= 0 && nt_kind(nt, a) == NK_ArgumentsNode ? par[a] : -1;
-  return name && !lr_kin_name(name, sg) && lr_body_name_free(c, par, n, name, w);
+  return name && !lr_kin_barred(name, sg) && lr_body_name_free(c, par, n, name, w);
 }
 /* ...is name one the program makes no entry of that bars a body's version
    of it (lr_body_forms), but node own's (a def's word: a barred

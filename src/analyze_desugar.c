@@ -13086,6 +13086,22 @@ static int rtm_exc_may_reach(Compiler *c, int k) {
   const ClassInfo *ci = &c->classes[k];
   return comp_class_is_module(c, ci) || ci->core_slot >= 0 || class_has_exc_name(c, k) || class_is_exc_subclass(c, k);
 }
+/* Is every version of class k's respond_to_missing? on its chain a def, one at least a def a method body makes
+   (LrDef.body: a class_eval's block in a method, say), and none of a body the walk does not place? A body's version
+   has no load point, so the window over a call answers any version (ELAB_SPAN_ANY); the rewritten call dispatches
+   through the version entry, whose cells tell which def has run, and whose else arm, before any has, is Kernel's
+   false, as for a held def (cond_lone). A def at a point on the chain (a subclass's own, in its body) has its cell
+   in the entry too. */
+static int rtm_body_versions_only(Compiler *c, int k) {
+  ElabVersion vs[16];
+  int n = elab_chain_versions(c, k, 0, RESPOND_TO_MISSING_NAME, vs, 16), body = 0;
+  if (n < 1) return 0;
+  for (int i = 0; i < n; i++) {
+    if (!vs[i].v || vs[i].v->kind != LR_DEF || vs[i].v->unplaced) return 0;
+    body |= vs[i].v->body != 0;
+  }
+  return body;
+}
 /* Does every respond_to_missing? the program defines that call id may
    reach stand where it runs: its def applied whenever its body runs (not
    under a run-time condition), and the version live at the call's point,
@@ -13096,7 +13112,8 @@ static int rtm_exc_may_reach(Compiler *c, int k) {
    the method-table answer, as before, and so does a def under a condition,
    unless it is a lone one the record holds (cond_lone): the call asks its
    entry, which tests the def's cell where the call runs and answers
-   Kernel's false when the def did not. A version entry is no def of the
+   Kernel's false when the def did not; so do defs that method bodies
+   make alone (rtm_body_versions_only). A version entry is no def of the
    program's, and is asked of none. So do
    a class object's call (a class's own `def self.respond_to_missing?` is
    not asked), a top-level def and one on a singleton (`def
@@ -13129,6 +13146,7 @@ static int rtm_live_at(Compiler *c, int id) {
     if (m.at == ELAB_NO && !rtm_holders_live(c, sc->class_id, elab_point_of(c, id))) continue;
     if (m.at != ELAB_UNKNOWN || m.win != ELAB_YES) return 0;
     if (held) continue;
+    if (m.n == ELAB_SPAN_ANY && rtm_body_versions_only(c, sc->class_id)) continue;
     if (m.n < 1 || m.n > 8) return 0;
     for (int i = 0; i < m.n; i++) if (!out[i]) return 0;
   }

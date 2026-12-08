@@ -103,6 +103,8 @@ void imemo_dep_global(void);
 #define IMEMO_DEP_SCOPE(i) do { if (imemo_dep_on) imemo_dep_scope(i); } while (0)
 #define IMEMO_DEP_CLASS(i) do { if (imemo_dep_on) imemo_dep_class(i); } while (0)
 #define IMEMO_DEP_GLOBAL() do { if (imemo_dep_on) imemo_dep_global(); } while (0)
+void imemo_dep_struct(void);   /* the method tables' and classes' shape, as the candidate memos stamp it */
+#define IMEMO_DEP_STRUCT() do { if (imemo_dep_on) imemo_dep_struct(); } while (0)
 /* One of those fields, for code that picks the slot first and writes it
    after: written through ty_ref_set (below, after Compiler). */
 typedef SP_TY_FIELD TyKind *TyRef;

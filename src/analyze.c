@@ -22682,6 +22682,26 @@ static void oa_recv_use(Compiler *c, OAS *sl, int S, int id, int recv, const int
        like an append it must land in a modeled consumer. */
     else if (name && sp_streq(name, "clear") && argc == 0) {
       if (!(id < nc && value_ok[id])) sl[S].alive = 0;
+      /* value_ok passes every statement of a sequence, its last one too,
+         whose value is the sequence's own: `u = (1; t.clear)`, `begin
+         t.clear end`, `[1].map { t.clear }` hand the table on to a value
+         the pass does not follow. There clear stays a removal (as before),
+         which a table of rows refuses. A method body's tail is the method's
+         value, modeled by its return slot when value_ok holds (step 1). */
+      else {
+        int st = par[id];
+        /* `y = t.clear` (value_ok's alias edge) keeps the narrowing only as a
+           statement of its own: `x = y = t.clear`, a def ending in it, or
+           `acc << (y = t.clear)` hand the table on past y. */
+        if (st >= 0 && nt_kind(nt, st) == NK_LocalVariableWriteNode) {
+          int ws = par[st];
+          if (!(ws >= 0 && nt_kind(nt, ws) == NK_StatementsNode && an_node_dropped(c, st)))
+            sl[S].removes = 1;
+        }
+        else if (st >= 0 && nt_kind(nt, st) == NK_StatementsNode &&
+                 !(par[st] >= 0 && nt_kind(nt, par[st]) == NK_DefNode) && !an_node_dropped(c, id))
+          sl[S].removes = 1;
+      }
     }
     /* the removals, sample and the searches have emitters for an object
        array only (the removes bit, checked at component resolution), and

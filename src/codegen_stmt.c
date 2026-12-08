@@ -19223,6 +19223,13 @@ static int emit_alias_absent(Compiler *c, int id, Buf *b, int indent) {
 static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, NodeKind ty_k) {
   refuse_prepass_at_emit(c, id);
   if (ty_k != NK_CallNode) return 0;
+  {   /* (a mixin a limit refuses, in a method only a computed send calls: its raise) */
+    Buf lb; memset(&lb, 0, sizeof lb);
+    int late = emit_late_mixin_limit(c, id, &lb);
+    if (late) { emit_indent(b, indent); buf_printf(b, "(void)%s;\n", lb.p); }
+    free(lb.p);
+    if (late) return 1;
+  }
   /* a method-table edit by a name the run gives past an undef or a remove (emit_dedit_undef) */
   if (dedit_edit_call(c, id) >= DEDIT_VIS) {
     Buf eb; memset(&eb, 0, sizeof eb);

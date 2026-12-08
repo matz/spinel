@@ -294,6 +294,10 @@ int an_local_writes_named_next(int id);
    its own name, `new` for an initialize, and the alias names whose chain
    leads to it. Each still has to be resolved; the list only narrows. */
 int *an_scope_call_candidates(Compiler *c, Scope *m, int *n);
+/* a name the runtime calls with no call the program writes (analyze_cls.c) */
+int an_protocol_method_name(const char *nm);
+/* Is method scope mi one that only a send of a computed name can call (analyze.c)? */
+int an_scope_send_only(Compiler *c, int mi);
 int is_arith_op(const char *op);
 int node_is_empty_container(Compiler *c, int node);
 int empty_container_copy_recv(Compiler *c, int node, int *frozen_out);

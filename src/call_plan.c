@@ -17387,6 +17387,11 @@ int cplan_nil_scalar_reach(Compiler *c, int id) {
   int core = ty_is_string(rt) ? CORE_STRING
            : rt == TY_INT ? CORE_INTEGER : rt == TY_FLOAT ? CORE_FLOAT : -1;
   if (core < 0) return 0;
+  /* (nil's own method of the name, as cplan_nil_program_method binds it, is first in NilClass's chain: the shape's
+     answer is cached, where the nil test and the binding below walk the value and the record) */
+  int nk0 = comp_core_class(c, CORE_NILCLASS);
+  MethodLookup nml = { .def_class = -1 };
+  if (nk0 < 0 || call_target(c, -1, nk0, name, CT_METHODS, &nml) < 0 || nml.def_class != nk0) return 0;
   if (core == CORE_STRING ? !repr_of(c, recv).may_nil : !nullable_int_value(c, recv)) return 0;
   int nilcls = 0, nmi = cplan_nil_program_method(c, id, name, &nilcls);
   if (nmi < 0 || !nilcls) return 0;

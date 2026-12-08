@@ -19648,10 +19648,63 @@ static int bw_value_holds_no_array(Compiler *c, int v) {
   return v >= 0 && bw_holds_no_array(infer_type(c, v));
 }
 
+/* The ivar the method mi hands back as an attr_reader does, or NULL: an
+   instance method of a program class, with no parameters, whose every exit
+   hands back that one ivar (getter_exit_ivars: `def get_buf = @buf`,
+   `@buf ||= ...`, `return @buf if ...`), its value then */
+static const char *bw_getter_ivar(Compiler *c, int mi) {
+  const NodeTable *nt = c->nt;
+  const Scope *s = mi >= 0 && mi < c->nscopes ? &c->scopes[mi] : NULL;
+  if (!s || s->is_cmethod || s->class_id < 0 || s->class_id >= c->nclasses || s->body < 0 || s->def_node < 0 ||
+      s->entry != ENTRY_NONE || s->mixin_guarded || s->nparams || s->blk_param ||
+      comp_class_is_module(c, &c->classes[s->class_id]) || nt_ref(nt, s->def_node, "parameters") >= 0)
+    return NULL;
+  const char *ivs[2];
+  return getter_exit_ivars(c, mi, ivs, 2) == 1 ? ivs[0] : NULL;
+}
+/* The method the zero-argument call `v` runs where it reads an ivar the way
+   an attr_reader's call does (bw_getter_ivar), with the class and the
+   ivar's name in sl and *ivn as ivar_src_slots gives them for that call;
+   -1 otherwise. The receiver is an object of one program class (self
+   where it has none), and no class below it answers the name by another
+   method. */
+static int bw_getter_call(Compiler *c, int v, const char **ivn, IvarSlots *sl) {
+  const NodeTable *nt = c->nt;
+  sl->cls = &sl->one; sl->n = 0;
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "block") >= 0) return -1;
+  int an;
+  nt_call_args(nt, v, &an);
+  const char *nm = nt_str(nt, v, "name");
+  Scope *sc = comp_scope_of(c, v);
+  if (an || !nm || !sc) return -1;
+  int rv = nt_ref(nt, v, "receiver"), cls = -1;
+  if (rv < 0) cls = sc->is_cmethod ? -1 : sc->class_id;
+  else {
+    TyKind rt = infer_type(c, rv);
+    if (ty_is_object(rt)) cls = ty_object_class(rt);
+  }
+  if (cls < 0 || cls >= c->nclasses || class_is_builtin_or_standin(c, cls)) return -1;
+  MtabMark mt_was = mtab_push_in(c, v);
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, v, cls, nm, 0, &ml);
+  const char *gn = bw_getter_ivar(c, mi);
+  for (int k = 0; gn && k < c->nclasses; k++) {
+    MethodLookup kl = { .def_class = -1 };
+    if (k != cls && is_descendant(c, k, cls) && call_target(c, -1, k, nm, 0, &kl) != mi) gn = NULL;
+  }
+  mtab_pop(c, mt_was);
+  int ix = gn ? comp_ivar_index(&c->classes[cls], gn) : -1;
+  if (ix < 0) return -1;
+  *ivn = c->classes[cls].ivars[ix];
+  sl->one = cls;
+  sl->n = 1;
+  return mi;
+}
+
 /* Records the source one value position `v` of a bound value gives the
    slot `dst` (bw_dst's): what it reads by reference -- a local, or an ivar
-   read directly or through an attribute reader, each class's it may be --
-   else the Array it is */
+   read directly or through an attribute reader or a getter
+   (bw_getter_call), each class's it may be -- else the Array it is */
 static void bw_bind_one(BwGraph *g, int dst, int v) {
   Compiler *c = g->c;
   const NodeTable *nt = c->nt;
@@ -19675,6 +19728,7 @@ static void bw_bind_one(BwGraph *g, int dst, int v) {
   const char *ivn = NULL;
   IvarSlots isl;
   int ncl = ivar_src_slots(c, v, &ivn, &isl);
+  if (!ncl && bw_getter_call(c, v, &ivn, &isl) >= 0) ncl = isl.n;
   for (int q = 0; q < ncl; q++) {
     int ci = isl.cls[q];
     int ivi = ivn ? comp_ivar_index(&c->classes[ci], ivn) : -1;
@@ -19761,6 +19815,40 @@ static TyKind bw_call_rt(Compiler *c, int cl, int *argc, int *hb) {
   *hb = nt_ref(nt, cl, "block") >= 0;
   int rv = nt_ref(nt, cl, "receiver");
   return rv >= 0 ? infer_type(c, rv) : BOP_KERNEL;
+}
+/* Does the builtin call of `nm` on a receiver of kind rt, one that does
+   not answer its receiver (bop_answers_recv), answer only what its
+   elements, its arguments and its block make? With a block, by its
+   iterator row: a new container of the block's values (map, and `sum { }`,
+   which is a map's) or of some elements (select, sort_by), an element
+   (`max { }`), the memo (inject) or a value it computes; not the
+   containers of elements that chunk's and slice_when's Enumerators keep
+   the receiver for. Without one, by its row and its share: one that
+   answers no Enumerator and answers no value it was handed (a count, a
+   truth, a String), an element or some of them (first, min), their sum, a
+   copy of the receiver or of some elements (dup, take, sort, uniq,
+   minmax), or a container of them and its arguments' (`+`, zip). What the
+   arguments and the block's values give is read where they are. */
+static int bw_answers_of_elems(TyKind rt, const char *nm, int argc, int hb) {
+  if (!nm) return 0;
+  if (hb) {
+    const IterRow *ir = iter_row_of(rt, nm, argc);
+    if (!ir) return 0;
+    switch (ir->answer) {
+    case IA_BLOCKVALS: case IA_SOME: case IA_ONE: case IA_MEMO: case IA_OTHER: return 1;
+    default: return 0;
+    }
+  }
+  /* (its answer as the receiver's kind resolves it: blockless combination's
+     tuples on a typed Array are an Enumerator whose source is the receiver) */
+  const BuiltinOp *op = bop_find(bop_family_of(rt), nm, argc, 0);
+  if (!op || op->result == TY_UNKNOWN || bop_native_result(op, rt) == TY_ENUMERATOR) return 0;
+  switch (bop_share(bop_family_of(rt), nm)) {
+  case BSH_PURE: case BSH_ELEM: case BSH_ELEM_N: case BSH_SUM: case BSH_SUB: case BSH_MERGE:
+  case BSH_ITER_SEL: case BSH_ITER_FIND: case BSH_ITER_SUB:
+    return 1;
+  default: return 0;
+  }
 }
 /* Is the receiver of the builtin call `cl` handed to its block: no
    iterator row has the call, or one of its values a step yields is the
@@ -20145,6 +20233,16 @@ static int bw_unlisted_reaches(Compiler *c, int id, const char *mn) {
   return nb <= 0;
 }
 
+/* Was the call `cl` bound as a read of the ivar the getter mi hands back
+   (bw_getter_call)? */
+static int bw_getter_modeled(Compiler *c, int cl, int mi) {
+  const char *ivn = NULL;
+  IvarSlots sl;
+  int m = bw_getter_call(c, cl, &ivn, &sl);
+  ivar_slots_free(&sl);
+  return m >= 0 && m == mi;
+}
+
 /* Is every call of the method `mi` one whose value bw_value_safe takes?
    The method's value is the read's then. A method a call by a runtime name
    may reach (dynamic) is not. */
@@ -20161,8 +20259,11 @@ static int bw_method_value_safe(BwReads *r, int mi) {
     const BwCaller *k = &r->calls[q];
     if (k->mi == mi || (k->mi < 0 && bw_unlisted_reaches(c, k->call, mn)))
       /* (a call a binding hands on was modeled as a reader's: this method's
-         value goes there unseen) */
-      if (r->modeled[k->call] || !bw_value_safe(r, k->call)) ok = 0;
+         value goes there unseen, but where the call is this getter's, whose
+         value its ivar's edge is -- and only there: the call's other uses,
+         a box another target takes it into or a builtin's arm beside a
+         program method's, still count, as a direct read's do) */
+      if ((r->modeled[k->call] && !bw_getter_modeled(c, k->call, mi)) || !bw_value_safe(r, k->call)) ok = 0;
   }
   /* an `x.m ||= v` (and `&&=`, `+=`) calls m for its value too */
   for (int id = 0; ok && id < nt->count && id < c->node_cap; id++) {
@@ -20377,6 +20478,11 @@ static int bw_value_safe(BwReads *r, int x) {
     int scalar_elems = r->g->query && ty_is_array(rt) && bw_holds_no_array(ty_array_elem(rt));
     if (!scalar_elems && !bw_block_elems_safe(r, e)) return 0;
     if (bop_answers_recv(rt, nt_str(nt, e, "name"), argc, hb)) return bw_value_safe(r, e);
+    /* (a query's receiver whose elements hold no Array: what its elements
+       make holds none of its Array, whatever the call's own type, which
+       may still be the general one from before the re-narrow -- `sum` on
+       the general Array is boxed -- or a copy of it, a new Array) */
+    if (scalar_elems && bw_answers_of_elems(rt, nt_str(nt, e, "name"), argc, hb)) return 1;
     if (!bw_holds_no_array(infer_type(c, e))) return 0;
     if (r->g->query) return 1;
     /* a count, a truth, a String it makes; an element is read as the

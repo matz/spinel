@@ -11,10 +11,11 @@ require "pty"
 require "io/console"
 
 # Read until `marker` has arrived: what the terminal holds may come in more
-# than one read.
+# than one read. Where nothing more comes within 5 seconds, what did arrive is
+# answered, for the comparison to show.
 def read_until(io, marker)
   out = ""
-  out = out + io.readpartial(64) until out.end_with?(marker)
+  out = out + io.readpartial(64) while !out.end_with?(marker) && IO.select([io], nil, nil, 5)
   out
 end
 

@@ -16035,8 +16035,13 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
                 if (pk->nivars != old_pn) changed = 1;
               }
               else piv = comp_ivar_index(pk, sym);
-              /* a Struct member is no ivar (#2849): the write cannot go there */
-              if (piv < 0 || (pk->is_struct && piv < pk->nmembers)) continue;
+              /* a Struct member is no ivar (#2849): an ivar of its name goes
+                 in the object's table, as a computed write's does */
+              if (piv >= 0 && pk->is_struct && piv < pk->nmembers) {
+                if (!pk->computed_ivar_set && poly_ivar_set_reaches(c, id, k)) { pk->computed_ivar_set = 1; changed = 1; }
+                continue;
+              }
+              if (piv < 0) continue;
               if (pvt == TY_NIL) nil_write_note(writes, k, sym);
               else if (!class_ivar_pinned(pk, sym)) {
                 TyKind pm = ivar_merge_with_write(pk->ivar_types[piv], pvt);
@@ -16047,6 +16052,15 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
         }
         /* a Data instance is frozen: the write raises, and lays nothing out */
         if (tcid >= 0 && tcid < c->nclasses && c->classes[tcid].is_data) tcid = -1;
+        /* an ivar of a Struct member's name: the object's table, as above */
+        if (tcid >= 0 && tcid < c->nclasses && tside == IVS_INST && c->classes[tcid].is_struct) {
+          ClassInfo *sk = &c->classes[tcid];
+          int miv = comp_inst_ivar_index(sk, sym);
+          if (miv >= 0 && miv < sk->nmembers) {
+            if (!sk->computed_ivar_set) { sk->computed_ivar_set = 1; changed = 1; }
+            tcid = -1;
+          }
+        }
         if (tcid >= 0 && tcid < c->nclasses) {
           ClassInfo *ci = &c->classes[tcid];
           int old_ni = ci->nivars;

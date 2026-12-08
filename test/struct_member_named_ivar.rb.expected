@@ -1,0 +1,28 @@
+3
+3
+4
+#<struct Mark line=1, col=2>
+1
+true
+4
+true
+[:@line]
+4
+true
+[:@line]
+4
+4
+8
+false
+nil
+"own"
+#<struct Pt a=1, b=2>
+2
+"own"
+true
+false
+[:@a]
+[]
+can't modify frozen Pt: #<struct Pt a=1, b=2>
+false
+nil

@@ -19205,12 +19205,12 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
     const char *sym = a0k == NK_SymbolNode
                         ? nt_str(nt, argv[0], "value") : nt_str(nt, argv[0], "content");
     if (sym && sym[0] == '@') {
-      /* a Struct member's name: CRuby keeps such an ivar beside the member,
-         and Spinel has one slot for both, as the typed form refuses */
+      /* a Struct member's name: the ivar is beside the member, in the
+         object's table, which inference gave the class (infer_ivar_types) */
       for (int k = 0; k < c->nclasses; k++) {
         ClassInfo *sk = &c->classes[k];
         int miv = sk->instantiated && sk->is_struct && !sk->is_data ? comp_inst_ivar_index(sk, sym) : -1;
-        if (miv >= 0 && miv < sk->nmembers && poly_ivar_set_reaches(c, id, k))
+        if (miv >= 0 && miv < sk->nmembers && !sk->computed_ivar_set && poly_ivar_set_reaches(c, id, k))
           unsupported(c, id, "instance_variable_set to an ivar absent from the fixed object layout");
       }
       /* a nil into an exception class's Integer or Float slot, which keeps
@@ -19245,8 +19245,13 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
             (iv < 0 || comp_ty_value_obj(c, ty_object(k))) && poly_ivar_set_reaches(c, id, k))
           unsupported(c, id, "instance variable write to a receiver without a writable slot");
         if (comp_ty_value_obj(c, ty_object(k))) continue;   /* by value: no reference to write through */
-        /* a Struct member is no ivar (#2849) */
-        if (iv < 0 || (c->classes[k].is_struct && iv < c->classes[k].nmembers)) continue;
+        /* a Struct member is no ivar (#2849): one of its name is in the table */
+        if (iv >= 0 && c->classes[k].is_struct && iv < c->classes[k].nmembers) {
+          if (c->classes[k].computed_ivar_set)
+            buf_printf(b, " case %d: sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), _ivs%d); break;", k, tv, sym, tv);
+          continue;
+        }
+        if (iv < 0) continue;
         TyKind t = c->classes[k].ivar_types[iv];
         char val[48]; snprintf(val, sizeof val, "_ivs%d", tv);
         buf_printf(b, " case %d: ", k);

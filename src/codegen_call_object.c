@@ -3253,7 +3253,9 @@ int emit_call_display_ivar_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       return 1;
     }
     /* (an object's own: a class-level ivar is the class object's) */
-    int div = comp_inst_ivar_index(&c->classes[dcid], ivn), have = div >= 0;
+    int div = comp_inst_ivar_index(&c->classes[dcid], ivn);
+    /* (a Struct member is no ivar, #2849) */
+    int have = div >= 0 && !(c->classes[dcid].is_struct && div < c->classes[dcid].nmembers);
     /* one nothing has set yet is not defined (ivar_set_kind) */
     if (have && ((ivar_set_kind(c, dcid, ivn) & 1) || poly_ivar_unset_marked(c, dcid, div))) {
       int tro = ++g_tmp;
@@ -3764,6 +3766,20 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
     /* A valid `@`-name not in the layout: get reads as nil (CRuby returns nil
        for an unset ivar); set has no field to write under the fixed layout. */
     if (is_set) {
+      /* an ivar of a Struct member's name, in the object's table */
+      if (recv >= 0 && !is_val && c->classes[cid].is_struct && c->classes[cid].computed_ivar_set) {
+        Repr rp = repr_of(c, id);
+        int ts = ++g_tmp;
+        char val[24]; snprintf(val, sizeof val, "_t%d", ts);
+        buf_puts(b, "({ "); int tr = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", b);
+        buf_printf(b, "sp_RbVal %s = ", val); emit_boxed(c, argv[1], b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(%s); sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), %s); ", val, tr, sym, val);
+        if (rp.kind == RK_BOXED || rp.kind == RK_NONE) buf_puts(b, val);
+        else if (oint_kind(rp.as_ty)) { oint_open(c, id, rp.as_ty, b); buf_printf(b, "%s(%s)", oint_unbox(rp.as_ty), val); oint_close(c, id, b); }
+        else emit_unbox_text(c, rp.as_ty, val, b);
+        buf_puts(b, "; })");
+        return 1;
+      }
       unsupported(c, id, "instance_variable_set to an ivar absent from the fixed object layout");
       return 1;
     }

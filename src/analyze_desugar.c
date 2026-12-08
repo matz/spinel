@@ -20332,35 +20332,6 @@ static int anon_fwd_rewrite(Compiler *c, int node, int parent, unsigned anon) {
   return changed;
 }
 
-/* The names an `extend` call names as a constant, in every call of the
-   program, whatever its receiver: a body's bare `extend M`, and a hook's
-   `base.extend(ClassMethods)`, which the walk fires on the includer once the
-   program's order is known (lr_fire_mixin), so the module's accessors must
-   be defs by then -- as attr_accessor they were not the includer's class
-   methods, and `klass.allowed_tags = ...` in the hook, or a later
-   `K.allowed_tags`, found no class method of the name. They are borrowed
-   from the node table: the rewrite below adds defs and instance variable
-   accesses, never an `extend` call, and sets no string of an existing
-   node. */
-static void extended_module_names(const NodeTable *nt, ANameHash *names) {
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm || !sp_streq(nm, "extend")) continue;
-    int ac; const int *av = nt_call_args(nt, id, &ac);
-    for (int k = 0; k < ac; k++) {
-      NodeKind ak = nt_kind(nt, av[k]);
-      const char *anm = nt_str(nt, av[k], "name");
-      if ((nt_is_const_ref_kind(ak)) && anm && !anh_has(names, anm))
-        anh_add(names, anm);
-    }
-  }
-  /* and a module whose own body says `extend self` (it extends itself) */
-  for (int m = 0; m < nt->count; m++) {
-    const char *mn = class_def_is_module(nt, m) && xs_body_extends_self(nt, m) ? class_def_name(nt, m) : NULL;
-    if (mn && !anh_has(names, mn)) anh_add(names, mn);
-  }
-}
-
 /* `def x = @x` (`def x=(value) = (@x = value)` for writer) for base, at
    call's place in the source */
 int attr_as_def(NodeTable *nt, int call, const char *base, int writer) {
@@ -20393,57 +20364,6 @@ int attr_as_def(NodeTable *nt, int call, const char *base, int writer) {
     nt_node_set_int(nt, iv, pos[k], v);
   }
   return def;
-}
-
-void desugar_extended_module_attrs(Compiler *c) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count;
-  ANameHash extended = {0};
-  extended_module_names(nt, &extended);
-  for (int m = 0; m < n0; m++) {
-    if (!class_def_is_module(nt, m)) continue;
-    const char *mn = class_def_key(c, m);
-    int body = class_def_body(nt, m);
-    int n = 0;
-    const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
-    if (!mn || !st || !anh_has(&extended, mn)) continue;
-    int *out = sp_xmalloc(sizeof(int) * (size_t)(n * 2 + 64));
-    int no = 0, cap = n * 2 + 64, rewrote = 0;
-    for (int k = 0; k < n; k++) {
-      int s = st[k];
-      const char *an = nt_kind(nt, s) == NK_CallNode && nt_ref(nt, s, "receiver") < 0 &&
-                       nt_ref(nt, s, "block") < 0 ? nt_str(nt, s, "name") : NULL;
-      int rd = an && (is_attr_reader_family(an));
-      int wr = an && (is_attr_writer_family(an));
-      int ar = nt_ref(nt, s, "arguments");
-      int ac = 0; const int *av = (rd || wr) && ar >= 0 ? nt_arr(nt, ar, "arguments", &ac) : NULL;
-      int ok = ac > 0;
-      for (int j = 0; j < ac && ok; j++) ok = nt_kind(nt, av[j]) == NK_SymbolNode && nt_str(nt, av[j], "value");
-      if (!ok) {
-        if (no == cap) { cap *= 2; out = realloc(out, sizeof(int) * (size_t)cap); if (!out) exit(1); }
-        out[no++] = s;
-        continue;
-      }
-      for (int j = 0; j < ac; j++) {
-        char base[256];
-        snprintf(base, sizeof base, "%s", nt_str(nt, av[j], "value"));
-        for (int w = 0; w < 2; w++) {
-          if (!(w ? wr : rd)) continue;
-          int d = attr_as_def(nt, s, base, w);
-          if (d < 0) continue;
-          if (no == cap) { cap *= 2; out = realloc(out, sizeof(int) * (size_t)cap); if (!out) exit(1); }
-          out[no++] = d;
-        }
-      }
-      rewrote = 1;
-    }
-    if (rewrote) {
-      nt_node_set_arr(nt, body, "body", out, no);
-      comp_grow_node_arrays(c);
-    }
-    free(out);
-  }
-  anh_free(&extended);
 }
 
 static const struct { NodeKind local; const char *global; } dmc_kinds[] = {
@@ -31211,50 +31131,24 @@ static int alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int k, i
   return 2;
 }
 
-int desugar_inherited_aliases(Compiler *c) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0;
-  for (int m = 0; m < n0; m++) {
-    if (!class_def_is_class(nt, m)) continue;
-    const char *cls = class_def_key(c, m);
-    if (!cls) continue;
-    /* a reopened primitive's alias of the builtin's own method (prim_alias_rewrite_stmt) */
-    int prim = class_def_super(nt, m) < 0 && (sp_streq(cls, "Symbol") || sp_streq(cls, "String") ||
-                                             sp_streq(cls, "Integer") || sp_streq(cls, "Float"));
-    if (!prim && class_def_super(nt, m) < 0) continue;   /* only a subclass inherits */
-    int body = class_def_body(nt, m);
-    int n = 0; const int *st0 = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
-    if (n == 0) continue;
-    int *st = malloc(sizeof(int) * (size_t)n), *out = sp_xmalloc(sizeof(int) * (size_t)n * 2);
-    if (!st || !out) { fprintf(stderr, "out of memory\n"); exit(1); }
-    memcpy(st, st0, sizeof(int) * (size_t)n);
-    int no = 0, grew = 0;
-    for (int k = 0; k < n; k++) {
-      int s = st[k], repl = -1, add = -1;
-      int did = prim ? prim_alias_rewrite_stmt(nt, cls, s, n0, &repl) : alias_rewrite_stmt(nt, cls, body, k, s, n0, &repl, &add);
-      out[no++] = did == 1 ? repl : s;
-      if (did == 2) out[no++] = add;
-      if (did) grew = changed = 1;
-    }
-    if (grew) nt_node_set_arr(nt, body, "body", out, no);
-    free(st); free(out);
-  }
-  if (changed) comp_grow_node_arrays(c);
-  return changed;
-}
-
-/* The row: alias_rewrite_stmt at one statement of a subclass's body. A row
-   so that an alias the walk splices into a body later (a hook's
-   `base.class_eval do alias_method :regular_writer, :[]= end`) is
-   rewritten as one written in the body is. */
+/* The row: alias_rewrite_stmt / prim_alias_rewrite_stmt at one statement of
+   a subclass's or reopened primitive's body. Rewrites both aliases written in
+   the body and aliases the walk splices into a body later (e.g. a hook's
+   `base.class_eval do alias_method :regular_writer, :[]= end`). */
 int desugar_body_inherited_alias_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int m = lc->owner;
-  if (m < 0 || !class_def_is_class(nt, m) || class_def_super(nt, m) < 0 || class_def_body(nt, m) != lc->body) return 0;
+  if (m < 0 || !class_def_is_class(nt, m) || class_def_body(nt, m) != lc->body) return 0;
   const char *cls = class_def_key(c, m);
+  if (!cls) return 0;
+  /* a reopened primitive's alias of the builtin's own method (prim_alias_rewrite_stmt) */
+  int prim = class_def_super(nt, m) < 0 && (sp_streq(cls, "Symbol") || sp_streq(cls, "String") ||
+                                            sp_streq(cls, "Integer") || sp_streq(cls, "Float"));
+  if (!prim && class_def_super(nt, m) < 0) return 0;
   int k = lower_stmt_at(nt, lc, id), repl = -1, add = -1;
-  if (!cls || k < 0) return 0;
-  int did = alias_rewrite_stmt(nt, cls, lc->body, k, id, nt->count, &repl, &add);
+  if (k < 0) return 0;
+  int did = prim ? prim_alias_rewrite_stmt(nt, cls, id, nt->count, &repl)
+                 : alias_rewrite_stmt(nt, cls, lc->body, k, id, nt->count, &repl, &add);
   if (!did) return 0;
   int n = 0; const int *st = nt_arr(nt, lc->body, "body", &n);
   int *out = malloc(sizeof(int) * (size_t)(n + 1)), no = 0;
@@ -33091,50 +32985,31 @@ static int scm_rewrite_stmt(NodeTable *nt, int id, int st, int in_body) {
   return 1;
 }
 
-int desugar_singleton_class_meta(Compiler *c) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  int *parent = NULL, changed = 0, n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
-    int r = nt_ref(nt, id, "receiver");
-    if (r < 0 || nt_kind(nt, r) != NK_CallNode || !nt_str(nt, r, "name") ||
-        !sp_streq(nt_str(nt, r, "name"), "singleton_class")) continue;
-    if (!parent && !(parent = an_parent_map(nt))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    if (parent[id] >= 0 && nt_kind(nt, parent[id]) != NK_StatementsNode && scm_lift_attr_value(c, nt, parent, id)) {
-      free(parent);   /* the body changed */
-      if (!(parent = an_parent_map(nt))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-      changed = 1;
-    }
-    /* a statement of the program's body or of a class or module body */
-    int st = parent[id], owner = st >= 0 ? parent[st] : -1;
-    if (st < 0 || nt_kind(nt, st) != NK_StatementsNode) continue;
-    int top = prog_is_root_stmts(c, st);
-    int in_body = owner >= 0 && (nt_is_class_or_mod_kind(nt_kind(nt, owner)));
-    if (!top && !in_body) in_body = scm_body_eval_block(nt, parent, owner);
-    if (!top && !in_body) continue;
-    int did = scm_rewrite_stmt(nt, id, st, in_body);
-    if (did == 2) { free(parent); parent = NULL; }   /* the body changed */
-    changed |= did != 0;
-  }
-  free(parent);
-  if (changed) comp_grow_node_arrays(c);
-  return changed;
-}
-
-/* The row: scm_rewrite_stmt at one statement of a class or module body. A
-   row so that a statement the walk splices into a body later (a hook's
-   `base.class_eval do singleton_class.alias_method :a, :b end`, the
-   block's statements the includer's own where they land) is rewritten as
-   one written in the body is. */
+/* The row: `Foo.singleton_class.attr_accessor :a` -> `class << Foo; ...; end`
+   and `singleton_class.alias_method :a, :b` in a body, at top level, in a
+   class_eval block, or spliced into a body by the walk later. */
 int desugar_body_singleton_class_meta_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   int r = nt_ref(nt, id, "receiver");
   if (r < 0 || nt_kind(nt, r) != NK_CallNode || !nt_str(nt, r, "name") ||
       !sp_streq(nt_str(nt, r, "name"), "singleton_class")) return 0;
-  NodeKind ok = lc->owner >= 0 ? nt_kind(nt, lc->owner) : NK_NilNode;
-  if (!nt_is_class_or_mod_kind(ok)) return 0;
-  return scm_rewrite_stmt(nt, id, lc->body, 1) != 0;
+  const int *parent = lower_parents(c, lc);
+  int changed = 0;
+  if (parent[id] >= 0 && nt_kind(nt, parent[id]) != NK_StatementsNode && scm_lift_attr_value(c, nt, parent, id)) {
+    lc->parent_live = 0;
+    parent = lower_parents(c, lc);
+    changed = 1;
+  }
+  int st = parent[id], owner = st >= 0 ? parent[st] : -1;
+  if (st < 0 || nt_kind(nt, st) != NK_StatementsNode) return changed;
+  int top = prog_is_root_stmts(c, st);
+  int in_body = owner >= 0 && (nt_is_class_or_mod_kind(nt_kind(nt, owner)));
+  if (!top && !in_body) in_body = scm_body_eval_block(nt, parent, owner);
+  if (!top && !in_body) return changed;
+  int did = scm_rewrite_stmt(nt, id, st, in_body);
+  if (did == 2) lc->parent_live = 0;
+  return changed || did != 0;
 }
 
 /* What a class builder (Class.new, Module.new) call makes that the program
@@ -39453,18 +39328,14 @@ int desugar_builtin_qualified_const_reads(Compiler *c) {
 
 /* desugar_builtin_reopen_self_calls' class half as a row, for one statement
    of a builtin class's reopening: a def's bare calls, and a define_method's
-   block's, of a builtin method of the class and no method the class's
-   bodies define, are the builtin value's own (`self.split`). Run after the
-   step, it rewrites nothing the step did not; it is there for the statements
-   the walk splices into the reopening (a hook's `base.class_eval { def
-   words = split(" ") }` on String), which lower_span lowers by the rows that
-   have run. */
+   block's (including inside compound statements like if/unless), of a
+   builtin method of the class and no method the class's bodies define, are
+   the builtin value's own (`self.split`). Also handles statements spliced
+   into the reopening later by the walk. */
 int desugar_builtin_reopen_self_calls_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int owner = lc->owner;
   if (owner < 0 || !class_def_is_class(nt, owner) || class_def_body(nt, owner) != lc->body) return 0;
-  NodeKind k = nt_kind(nt, id);
-  if (k != NK_DefNode && k != NK_CallNode) return 0;
   const char *cn = class_def_key(c, owner);
   if (!cn || !rbself_builtin(cn)) return 0;
   char *defs[512]; int nd = 0, n0 = nt->count, changed = 0;
@@ -39486,9 +39357,8 @@ int desugar_builtin_reopen_self_calls_at(Compiler *c, LowerCtx *lc, int id) {
 int desugar_builtin_reopen_self_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
-  /* Collect all module and class definitions in 0..n0 once, along with all
-     include/prepend/extend calls and direct body-statement class owners, so
-     neither loop rescans 0..n0 per module or per builtin reopening. */
+  /* Module half only: class reopenings are handled directly by the
+     LW_BUILTIN_REOPEN_SELF_CALLS row. */
   int *mods = NULL, nmods = 0, cmods = 0;
   int *clss = NULL, nclss = 0, cclss = 0;
   for (int m = 0; m < n0; m++) {
@@ -39534,24 +39404,6 @@ int desugar_builtin_reopen_self_calls(Compiler *c) {
     }
     free(stmt_cls);
     free(mix);
-  }
-  for (int ci = 0; ci < nclss; ci++) {
-    int m = clss[ci];
-    const char *cn = class_def_key(c, m);
-    if (!cn || !rbself_builtin(cn)) continue;
-    /* the methods every body of the class defines */
-    char *defs[512]; int nd = 0;
-    for (int ci2 = 0; ci2 < nclss; ci2++) {
-      int m2 = clss[ci2];
-      const char *cn2 = class_def_key(c, m2);
-      if (!cn2 || !sp_streq(cn2, cn)) continue;
-      int b2 = class_def_body(nt, m2);
-      int bn2 = 0; const int *bs2 = b2 >= 0 ? nt_arr(nt, b2, "body", &bn2) : NULL;
-      for (int k = 0; k < bn2 && nd < 512; k++)
-        if (nt_kind(nt, bs2[k]) == NK_DefNode && nt_str(nt, bs2[k], "name"))
-          defs[nd++] = (char *)nt_str(nt, bs2[k], "name");
-    }
-    rbself_defs(nt, class_def_body(nt, m), defs, nd, &changed, rbself_kind(cn));
   }
   free(mods);
   free(clss);
@@ -40604,10 +40456,11 @@ static int civ_hook_ivars(NodeTable *nt, int m, int node) {
   return changed;
 }
 
+/* Module-hook ivar half of class-level ivar access: `C.instance_variable_set`
+   etc. calls are lowered by the LW_CONST_IVAR_CALL row directly. */
 int desugar_const_ivar_access(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
-  int *parent = NULL;
   NT_FOREACH_KIND(nt, NK_ModuleNode, mod) {
     if (mod >= n0) continue;
     const char *mn = class_def_bare_name(nt, mod);
@@ -40639,16 +40492,6 @@ int desugar_const_ivar_access(Compiler *c) {
       }
     }
   }
-  for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
-    int need = 0, did = civ_const_access_at(nt, id, parent, &need);
-    if (need) {
-      if (!parent) parent = an_parent_map(nt);
-      if (parent) did = civ_const_access_at(nt, id, parent, NULL);
-    }
-    changed |= did;
-  }
-  free(parent);
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
@@ -41587,25 +41430,38 @@ int desugar_builtin_ivars(Compiler *c) {
       xc_push(&nb, &nnb, bs[k]);
     }
     if (attrs) { nt_node_set_arr(nt, body, "body", nb, nnb); changed = 1; }
-    for (int k = 0; k < nnb; k++) {
-      int d = nb[k];
-      /* `private def m ...`: the def is the call's argument */
-      if (nt_kind(nt, d) == NK_CallNode && nt_str(nt, d, "name") &&
-          visibility_of_name(nt_str(nt, d, "name"))) {
-        int ac; const int *av = nt_call_args(nt, d, &ac);
-        d = ac == 1 ? av[0] : -1;
+    /* Builtin class reopenings' defs are lowered by the LW_BUILTIN_IVARS row
+       (which also handles defs spliced into reopenings later); only module
+       reopenings / builtin-hosted modules run biv_def here. */
+    if (class_def_is_module(nt, m)) {
+      for (int k = 0; k < nnb; k++) {
+        int d = nb[k];
+        /* `private def m ...`: the def is the call's argument */
+        if (nt_kind(nt, d) == NK_CallNode && nt_str(nt, d, "name") &&
+            visibility_of_name(nt_str(nt, d, "name"))) {
+          int ac; const int *av = nt_call_args(nt, d, &ac);
+          d = ac == 1 ? av[0] : -1;
+        }
+        if (d < 0 || nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0) continue;
+        int before = nt->count;
+        g_biv_collect = mode == BIV_TABLE ? biv_family(fam_of) : BIVF_NONE;
+        biv_def(c, nt, d, mode);
+        g_biv_collect = BIVF_NONE;
+        if (nt->count != before) changed = 1;
       }
-      if (d < 0 || nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0) continue;
-      int before = nt->count;
-      g_biv_collect = mode == BIV_TABLE ? biv_family(fam_of) : BIVF_NONE;
-      biv_def(c, nt, d, mode);
-      g_biv_collect = BIVF_NONE;
-      if (nt->count != before) changed = 1;
     }
     free(nb); free(bs);
   }
-  changed |= biv_subclasses(c, nt, n0);
   biv_hosts_free(&hosts);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
+/* Subclass pass for builtin ivars: runs after LW_BUILTIN_IVARS has collected
+   the ivar names kept in the builtin table (g_biv_kept). */
+int desugar_builtin_ivars_subclasses(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = biv_subclasses(c, nt, nt->count);
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }

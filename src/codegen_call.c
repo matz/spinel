@@ -7776,7 +7776,21 @@ int emit_scalar_class_test(Compiler *c, int node, TyKind t, const char *cn, int 
     buf_printf(b, "; _t%d.tag != SP_TAG_NIL && !sp_poly_is_str_subclass(_t%d); })", ts, ts);
     return 1;
   }
-  int nilyes = ty_matches_class(c, TY_NIL, cn, mod, exact) == 1;
+  int nilyes = ty_matches_class(c, TY_NIL, cn, mod, exact);
+  if (nilyes < 0) {
+    if (mod >= 0 && !exact && builtin_reopen_includes_module(c, mod)) {
+      g_needs_class_machinery = 1;
+      int tn = ++g_tmp;
+      buf_puts(b, "({ "); emit_res_ctype(c, t, oint_kind(t), b); buf_printf(b, " _t%d = ", tn);
+      if (oint_kind(t)) emit_oint_expr(c, node, t, b); else emit_expr(c, node, b);
+      buf_puts(b, "; ");
+      if (oint_kind(t)) buf_printf(b, "_t%d.nil", tn);
+      else buf_printf(b, "_t%d == NULL", tn);
+      buf_printf(b, " ? sp_poly_is_a(sp_box_nil(), ((sp_Class){%d, NULL})) : %d; })", mod, yes);
+      return 1;
+    }
+    return 0;
+  }
   int univ = !exact && is_object_root(cn);
   if (univ || yes == nilyes) return 0;   /* equal answers need no nil test */
   int tn = ++g_tmp;

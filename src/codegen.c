@@ -24448,14 +24448,24 @@ static void emit_builtin_reopen_mod_arms(Compiler *c, int **mods, const int *nmo
     int bid = builtin_class_id(c->classes[ci].name);
     if (bid >= 0) continue;
     buf_printf(b, "        if(cur.cls_id==%d){", bid);
+    char ***guards = incs ? am->prep_g : am->inc_g;
     for (int q = nmods[ci] - 1; q >= 0; q--) {
       int m = mods[ci][q];
       int mb = m < 0 ? m : reopened_builtin_class_id(c, m);
       if (!incs && mb && builtin_chain_has_module(bid, mb)) continue;
       if (!incs && mods_at && super_has_module(c, ci, m, mods_at[ci][q], am)) continue;
+      const char *g = guards && guards[ci] ? guards[ci][q] : NULL;
+      int gnamed = g && strstr(g, "sp_anc_g") != NULL;
+      if (gnamed) buf_printf(b, "{signed char _gm[%d]={0};", g_anc_ng);
+      if (g) buf_printf(b, "if(%s){", g);
       emit_anc_mod_step(b, m);
       if (incs && m >= 0)
-        for (int r = nincs[m] - 1; r >= 0; r--) emit_anc_mod_step(b, incs[m][r]);
+        for (int r = nincs[m] - 1; r >= 0; r--) {
+          const char *ig = am->inc_g && am->inc_g[m] ? am->inc_g[m][r] : NULL;
+          emit_anc_guarded_step(b, incs[m][r], ig);
+        }
+      if (g) buf_puts(b, "}");
+      if (gnamed) buf_puts(b, "}");
     }
     buf_puts(b, "}\n");
   }
@@ -24613,8 +24623,7 @@ static void anc_close_includes(Compiler *c, int **cls_incs, int **cls_inc_at, in
           for (int j = 0; j < nout; j++) if (out[j] == m) { dup = 1; if (anc_ran_earlier(c, fr_at[nfr], out_at[j])) out_at[j] = fr_at[nfr]; }
           if (!dup) { out = sp_xrealloc(out, sizeof(int) * (size_t)(nout + 1)); out_at = sp_xrealloc(out_at, sizeof(int) * (size_t)(nout + 1)); out_at[nout] = fr_at[nfr]; out[nout++] = m; }
           /* (a module's prepends go in front of it in the closure, behind
-             their cells if guarded; also covers guarded includes of M where
-             desugar_module_prepends did not expand K.include(M)) */
+             their cells if guarded) */
           int mat = fr_at[nfr];
           for (int j = cls_npreps[m] - 1; m >= 0 && m < c->nclasses && j >= 0; j--) {
             int pm = cls_preps[m][j];

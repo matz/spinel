@@ -1380,6 +1380,8 @@ ElabEntry *elab_body_aliases(Compiler *c, int *n);
    method is the name's own? */
 int elab_attr_mixed(Compiler *c, const ElabEntry *e);
 void elab_attr_scope(Compiler *c, const ElabEntry *e, int scope);
+int elab_copy_attr_origin(Compiler *c, const ElabEntry *ce, ElabEntry *out);
+void elab_copy_set_scope(Compiler *c, const ElabEntry *ce, int scope);
 /* is accessor entry e (elab_replaced_attrs) the only kind of version its history holds: no def replaces it, and it is
    a method of its own because a method body's word sets its class side's visibility? */
 int elab_attr_lone(Compiler *c, const ElabEntry *e);

@@ -1614,7 +1614,10 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	awk '/^[a-z].* sp_copy\(.*\{$$/,/^}/' "$$tmp/icp.c" | grep -q 'sp_chunk_run_end(' || { echo "infer-test: FAIL (an each_with_index whose block stores into an array polls at each pass)"; ok=0; }; \
 	awk '/^[a-z].* sp_copy\(.*\{$$/,/^}/' "$$tmp/icp.c" | grep -q 'SP_CHUNK_FITS(' && { echo "infer-test: FAIL (an each_with_index whose block stores into an array runs a plain loop with no poll, though the store may grow the length it walks)"; ok=0; }; \
 	awk '/^[a-z].* sp_until_zero\(.*\{$$/,/^}/' "$$tmp/icp.c" | grep -q 'sp_chunk_run_end(' || { echo "infer-test: FAIL (a block loop whose pass may raise polls at each pass, so a raise mid-run is not tested)"; ok=0; }; \
-	grep -q '/\*@CP' "$$tmp/icp.c" "$$tmp/lcr.c" "$$tmp/lcw.c" && { echo "infer-test: FAIL (a block loop's poll marks were left in the C)"; ok=0; }; \
+	$(SPINEL) test/range_each_chunked_polls.rb -c --no-line-map -o "$$tmp/rcp.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (range_each_chunked_polls: -c)"; ok=0; }; \
+	for f in rsum revens rfill runtil_zero; do awk "/^[a-z].* sp_$$f\\(.*\\{\$$/,/^}/" "$$tmp/rcp.c" | grep -q 'sp_chunk_run_end(' || { echo "infer-test: FAIL (an Integer Range's each in a block loop's region polls at each pass, not once per run: $$f)"; ok=0; }; done; \
+	awk '/^[a-z].* sp_rfill\(.*\{$$/,/^}/' "$$tmp/rcp.c" | grep -q 'SP_CHUNK_FITS(' || { echo "infer-test: FAIL (a Range's each whose block stores into an array has no plain loop, though no store moves the Range's end)"; ok=0; }; \
+	grep -q '/\*@CP' "$$tmp/icp.c" "$$tmp/lcr.c" "$$tmp/lcw.c" "$$tmp/rcp.c" && { echo "infer-test: FAIL (a block loop's poll marks were left in the C)"; ok=0; }; \
 	$(SPINEL) test/iter_chunked_polls.rb -c -o "$$tmp/icl.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (iter_chunked_polls: -c with the line map)"; ok=0; }; \
 	for f in isum wsum byte_total; do awk "/^[a-z].* sp_$$f\\(.*\\{\$$/,/^}/" "$$tmp/icl.c" | grep -q 'sp_chunk_run_end(' || { echo "infer-test: FAIL (with the line map's #line directives in its body, a block loop polls at each pass: $$f)"; ok=0; }; done; \
 	$(SPINEL) test/iter_chunked_polls.rb --int-overflow=promote -c --no-line-map -o "$$tmp/icpp.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (iter_chunked_polls: -c promote)"; ok=0; }; \

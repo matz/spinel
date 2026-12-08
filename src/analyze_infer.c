@@ -2583,16 +2583,25 @@ int range_lit_endless_each(Compiler *c, int recv) { return range_lit_endless_x(c
 /* A literal Range with an Integer end, written as the receiver or held by a
    local whose only assignment it is: a walk of it stops inside the word.
    (Any other Range may be endless, which walks on past 2**63 - 1.) */
-int range_lit_int_end(Compiler *c, int recv) {
+static int range_lit_int_end_node(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
   int rnode = nt_paren_single(nt, recv);
   if (rnode >= 0 && nt_kind(nt, rnode) != NK_RangeNode) {
     int sl = local_sole_range_node(c, rnode);
     if (sl >= 0) rnode = sl;
   }
-  if (rnode < 0 || nt_kind(nt, rnode) != NK_RangeNode) return 0;
+  if (rnode < 0 || nt_kind(nt, rnode) != NK_RangeNode) return -1;
   int hi = nt_ref(nt, rnode, "right");
-  return hi >= 0 && nt_kind(nt, hi) != NK_NilNode && infer_type(c, hi) == TY_INT;
+  return hi >= 0 && nt_kind(nt, hi) != NK_NilNode && infer_type(c, hi) == TY_INT ? rnode : -1;
+}
+int range_lit_int_end(Compiler *c, int recv) { return range_lit_int_end_node(c, recv) >= 0; }
+/* ...an exclusive one with an Integer begin too, `(a...b)`: it walks by one
+   from a up to b, which it never reaches */
+int range_lit_int_excl(Compiler *c, int recv) {
+  int rnode = range_lit_int_end_node(c, recv);
+  if (rnode < 0 || !nt_range_excl(c->nt, rnode)) return 0;
+  int lo = nt_ref(c->nt, rnode, "left");
+  return lo >= 0 && nt_kind(c->nt, lo) != NK_NilNode && infer_type(c, lo) == TY_INT;
 }
 
 static int range_each_is_external(Compiler *c, int id) {

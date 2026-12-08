@@ -3,7 +3,8 @@
 # region and kept it. A block parameter's root comes first in the text though
 # its local is last, and goes with them (`lmlb`). One that allocates after its
 # reads keeps both roots (`mix`): the C call takes the parameters before the
-# allocating argument runs.
+# allocating argument runs. A parameter whose name is too long for the pass
+# keeps its root (`long_len`).
 #: (Array[Float] ls, Array[Float] md, Integer c, Float s) -> Float
 def lml(ls, md, c, s) = -0.5 * ls[c] + (s * s) / md[c]
 
@@ -12,6 +13,11 @@ def lmlb(ls, md, c, &blk) = -0.5 * ls[c] + 1.0 / md[c]
 
 #: (Array[Integer] a, Array[Integer] b, Integer n) -> Integer
 def mix(a, b, n) = a[n] + b[n.to_s.size]
+
+#: (Array[Integer]) -> Integer
+def long_len(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.length
+end
 
 ls = Array.new(8) { |k| k * 0.25 }
 md = Array.new(8) { |k| 1.0 + k }
@@ -26,3 +32,4 @@ p v
 p mix([1, 2, 3], [10, 20, 30, 40], 2)
 GC.start
 p mix(Array.new(3) { |k| k * 2 }, Array.new(5) { |k| k * 100 }, 2)
+p long_len([1, 2, 3])

@@ -6494,8 +6494,12 @@ static void gc_roots_take_back(Compiler *c, Scope *s, Buf *b, size_t fn_off) {
     GcRootAt *ra = s->nlocals ? sp_xcalloc((size_t)s->nlocals, sizeof *ra) : NULL;
     int nra = 0;
     for (int i = 0; i < s->nlocals; i++) {
-      char rootline[340];
-      snprintf(rootline, sizeof rootline, "    SP_GC_ROOT(lv_%s);\n", s->locals[i].name);
+      /* the spelling the erase below rebuilds; a name too long for it
+         keeps its root */
+      char lvname[300], rootline[340];
+      int ln = snprintf(lvname, sizeof lvname, "lv_%s", s->locals[i].name);
+      if (ln < 0 || (size_t)ln >= sizeof lvname) continue;
+      snprintf(rootline, sizeof rootline, "    SP_GC_ROOT(%s);\n", lvname);
       char *at = strstr(b->p + fn_off, rootline);
       if (at) { ra[nra].off = (size_t)(at - b->p); ra[nra].local = i; nra++; }
     }

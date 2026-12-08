@@ -1814,6 +1814,12 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
     emit_ctype(c, rt, g_pre);
     buf_printf(g_pre, " _t%d = %s;\n", trecv, rb.p ? rb.p : "NULL"); free(rb.p);
     emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", trecv);
+    const char *fcls = array_frozen_cls(rt);
+    if (!fcls) fcls = "SP_BUILTIN_POLY_ARRAY";
+    if (bang) {
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, %s);\n", trecv, trecv, trecv, fcls);
+    }
     emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_EqlSet _t%d = { NULL }; SP_GC_ROOT(_t%d.vals); SP_GC_ROOT(_t%d.tbl); sp_eqlset_init(&_t%d);\n", tseen, tseen, tseen, tseen);
     emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d);\n", rk, tres, rk, tres);
     emit_indent(g_pre, g_indent); buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {\n", ti, ti, trecv, ti);
@@ -1874,7 +1880,12 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
     if (bang) {
       int tm = ++g_tmp, tn = ++g_tmp, to = ++g_tmp;
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_int _t%d = _t%d->len, _t%d = _t%d->len; ", tn, tres, to, trecv);
+      buf_printf(g_pre, "sp_int _t%d = _t%d->len, _t%d = _t%d->len;\n", tn, tres, to, trecv);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "if (_t%d != _t%d) {\n", tn, to);
+      emit_indent(g_pre, g_indent + 1);
+      buf_printf(g_pre, "if (_t%d->frozen) sp_raise_frozen_array_at(_t%d, %s);\n", trecv, trecv, fcls);
+      emit_indent(g_pre, g_indent + 1);
       /* an Integer or Float receiver's nil bits are cut with its length */
       if (sp_streq(rk, "Int") || sp_streq(rk, "Float")) buf_printf(g_pre, "sp_%sArray_cut(_t%d, 0);", rk, trecv);
       else buf_printf(g_pre, "_t%d->len = 0;", trecv);
@@ -1883,6 +1894,7 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, " for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) ", tm, tm, tn, tm);
       emit_elem_entry(g_pre, 0, rt, rk, "push", keep_nil ? "_o" : "");
       buf_printf(g_pre, "(_t%d, sp_%sArray_%s%s(_t%d, _t%d));\n", trecv, rk, keep_nil ? "oget" : "get", keep_nil ? "" : esfx, tres, tm);
+      emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
       /* the receiver, or nil when nothing was removed */
       char self[16]; snprintf(self, sizeof self, "_t%d", trecv);
       buf_printf(b, "(_t%d != _t%d ? ", tn, to); emit_boxed_text(c, rt, self, b); buf_puts(b, " : sp_box_nil())");
@@ -1912,7 +1924,10 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_EqlSet _t%d = { NULL }; SP_GC_ROOT(_t%d.vals); SP_GC_ROOT(_t%d.tbl); sp_eqlset_init(&_t%d);\n", tseen, tseen, tseen, tseen);
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", tres, tres);
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {\n", ti, ti, tarr, ti);
-  char es[64]; snprintf(es, sizeof es, "_t%d->data[_t%d]", tarr, ti);
+  int tel = ++g_tmp;
+  emit_indent(g_pre, g_indent + 1);
+  buf_printf(g_pre, "sp_RbVal _t%d = _t%d->data[_t%d]; SP_GC_ROOT_RBVAL(_t%d);\n", tel, tarr, ti, tel);
+  char es[64]; snprintf(es, sizeof es, "_t%d", tel);
   char vals[96]; snprintf(vals, sizeof vals, "sp_yielded_args(_t%d, %s)", tpair, es);
   if (gather) emit_boxed_step_binds(c, block, vals, g_pre, g_indent + 1, 0);
   else if (lone) {
@@ -1932,10 +1947,17 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
   if (bang) {
     int tm = ++g_tmp, tn = ++g_tmp;
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_int _t%d = _t%d->len; _t%d->len = 0; for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) sp_PolyArray_push(_t%d, _t%d->data[_t%d]);\n",
-               tn, tarr, tarr, tm, tm, tres, tm, tarr, tres, tm);
-    emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_poly_arr_writeback(_t%d, _t%d);\n", trecv, tarr);
-    buf_printf(b, "(_t%d->len == _t%d ? sp_box_nil() : _t%d)", tarr, tn, trecv);
+    buf_printf(g_pre, "sp_int _t%d = _t%d->len;\n", tn, tarr);
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "if (_t%d->len != _t%d) {\n", tres, tn);
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "if (sp_poly_array_frozen(_t%d)) sp_raise_frozen_array_at(_t%d.v.p, _t%d.cls_id);\n", trecv, trecv, trecv);
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "_t%d->len = 0; for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) sp_PolyArray_push(_t%d, _t%d->data[_t%d]);\n",
+               tarr, tm, tm, tres, tm, tarr, tres, tm);
+    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_poly_arr_writeback(_t%d, _t%d);\n", trecv, tarr);
+    emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+    buf_printf(b, "(_t%d->len == _t%d ? sp_box_nil() : _t%d)", tres, tn, trecv);
   }
   else buf_printf(b, "sp_box_poly_array(_t%d)", tres);
   return 1;

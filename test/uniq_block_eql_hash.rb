@@ -70,3 +70,55 @@ m_ints = ints + ints
 r_ints = m_ints.uniq! { |x| x }
 p [r_ints.equal?(m_ints), m_ints.length]
 p m_ints.uniq! { |x| x }
+
+class FreezeKey
+  attr_reader :v
+  def initialize(target, v)
+    @target = target
+    @v = v
+  end
+  def hash
+    @target.freeze if @v == 2
+    @v.hash
+  end
+  def eql?(other)
+    other.is_a?(FreezeKey) && @v == other.v
+  end
+end
+
+pre_frozen = [1, 2, 1].freeze
+ran = false
+begin
+  pre_frozen.uniq! { |x| ran = true; x }
+  p :no_error
+rescue FrozenError
+  p [:pre_frozen, ran, pre_frozen]
+end
+
+f_typed = [1, 2, 1]
+begin
+  f_typed.uniq! { |x| FreezeKey.new(f_typed, x) }
+  p :no_error
+rescue FrozenError
+  p [:typed_freeze_dup, f_typed]
+end
+
+f_typed_nodup = [1, 2, 3]
+p [f_typed_nodup.uniq! { |x| FreezeKey.new(f_typed_nodup, x) }, f_typed_nodup]
+
+f_boxed = [1, "b", 1]
+begin
+  box(f_boxed).uniq! { |x| FreezeKey.new(f_boxed, x == "b" ? 2 : x) }
+  p :no_error
+rescue FrozenError
+  p [:boxed_freeze_dup, f_boxed]
+end
+
+f_boxed_nodup = [1, "b", 3]
+p [box(f_boxed_nodup).uniq! { |x| FreezeKey.new(f_boxed_nodup, x == "b" ? 2 : x) }, f_boxed_nodup]
+
+mut_u = [1, "b"]
+p [box(mut_u).uniq { |x| mut_u[0] = 9; x }, mut_u]
+
+mut_b = [1, "b", 1]
+p [box(mut_b).uniq! { |x| mut_b[0] = 9; x }, mut_b]

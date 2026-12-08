@@ -222,9 +222,27 @@ static unsigned long imemo_scopes_ver(void) {
   return g_scopes_ver;
 }
 void imemo_dep_scopes(void) { if (g_imemo_rec_n > 0) { imemo_scopes_ver(); imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], IMEMO_KEY_SCOPES); } }
+/* (group keys count down from below IMEMO_KEY_SCOPES: no scope index reaches INT_MAX / 2) */
+#define IMEMO_KEY_GROUP_TOP (INT_MAX - 2)
+#define IMEMO_KEY_GROUP_MIN (INT_MAX / 2)
+static const void **g_grp; static int g_grp_n, g_grp_cap;
+int imemo_group_key(const void *ent) {
+  if (g_grp_n >= IMEMO_KEY_GROUP_TOP - IMEMO_KEY_GROUP_MIN) return -1;
+  SP_VEC_ENSURE(g_grp, g_grp_cap, g_grp_n + 1, 256);
+  g_grp[g_grp_n] = ent;
+  return IMEMO_KEY_GROUP_TOP - g_grp_n++;
+}
+void imemo_group_reset(void) { g_grp_n = 0; }
+void imemo_dep_group(int key) { if (g_imemo_rec_n > 0) { imemo_struct_ver(); imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], key); } }
 static unsigned long imemo_owner_ver(int key) {
   if (key == IMEMO_KEY_STRUCT) return imemo_struct_ver();
   if (key == IMEMO_KEY_SCOPES) return imemo_scopes_ver();
+  if (key >= IMEMO_KEY_GROUP_MIN) {
+    int i = IMEMO_KEY_GROUP_TOP - key;
+    if (i >= g_grp_n) return ULONG_MAX;
+    unsigned long v = imemo_struct_ver(), m = comp_pc_group_ver(g_grp[i]);
+    return v > m ? v : m;
+  }
   if (key == -1) return comp_global_ver;
   if (key >= 0) return key < comp_scope_ver_cap ? comp_scope_ver[key] : comp_global_ver;
   int k = -(key + 2);

@@ -2178,6 +2178,27 @@ static sp_RbVal fx_respond_to(sp_RbVal r, sp_RbVal a, sp_RbVal all) {
   return sp_box_bool(sp_poly_truthy(fx_invoke(m, r, 2, args)));
 }
 
+/* The keywords of clone, and of initialize_clone of Object: freeze: alone, which is nil, true or false. Its value,
+   nil for none. Another key is an unknown keyword. */
+static sp_RbVal fx_clone_kwargs(sp_RbVal h) {
+  sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(h);
+  sp_RbVal fk = sp_box_sym(sp_sym_intern("freeze")), fz = sp_box_nil();
+  sp_int unknown = kw->len - (sp_PolyPolyHash_has_key(kw, fk) ? 1 : 0);
+  if (unknown > 0) {
+    const char *s = "";
+    SP_GC_ROOT_STR(s);
+    for (sp_int i = 0; i < kw->len; i++) {
+      sp_RbVal key = kw->keys[kw->order[i]];
+      if (!sp_poly_eq(key, fk)) s = sp_sprintf("%s%s%s", s, *s ? ", " : "", sp_poly_inspect(key));
+    }
+    sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword%s: %s", unknown > 1 ? "s" : "", s));
+  }
+  if (sp_PolyPolyHash_has_key(kw, fk)) fz = sp_PolyPolyHash_get(kw, fk);
+  if (fz.tag != SP_TAG_NIL && fz.tag != SP_TAG_BOOL)
+    sp_raise_cls("ArgumentError", sp_sprintf("unexpected value for freeze: %s", fx_class_of(fz)->name));
+  return fz;
+}
+
 static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (argc == 2 && !strcmp(name, "respond_to?")) {
     *out = fx_respond_to(r, argv[0], argv[1]);
@@ -2189,7 +2210,12 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     *out = fx_method_names(r, name, nmask, argc == 0 || sp_poly_truthy(argv[0]));
     return 1;
   }
-  if (argc == 0) {
+  /* a dup or clone of an object of the program takes no argument, but the keywords of clone */
+  if (argc > 0 && (!strcmp(name, "dup") || !strcmp(name, "clone")) && fx_is_fx_object(r) && !fx_is_native_obj(r) &&
+      !(argc == 1 && name[0] == 'c' && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash))
+    fx_arity_error(argc, 0, 0, 0);
+  /* clone(freeze: v) goes with the calls of no argument */
+  if (argc == 0 || (argc == 1 && !strcmp(name, "clone") && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash)) {
     if (!strcmp(name, "class")) {
       FxClass *k = r.tag == SP_TAG_CLASS ? fx_builtin(sp_poly_class_name(r)) : fx_class_of(r);
       *out = fx_class_box(k);
@@ -2201,7 +2227,7 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     if (!strcmp(name, "frozen?")) {
       int heap = r.tag == SP_TAG_OBJ && r.v.p && !sp_poly_is_rat_kind(r) && r.cls_id != SP_BUILTIN_COMPLEX;
       FxClass *k = fx_class_value(r);
-      *out = sp_box_bool(k ? k->frozen : heap ? sp_gc_is_frozen(r.v.p) : 1);
+      *out = sp_box_bool(k ? k->frozen : heap ? sp_gc_is_frozen(r.v.p) || fx_proc_frozen(r) : 1);
       return 1;
     }
     if (!strcmp(name, "freeze")) {
@@ -2209,15 +2235,19 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       if (k) k->frozen = 1;
       else if (fx_is_fx_object(r) || (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_EXCEPTION && r.v.p))
         sp_gc_freeze(r.v.p);
+      else if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_PROC && r.v.p) ((FxProc *)r.v.p)->p.frozen = 1;
       *out = r;
       return 1;
     }
     if (!strcmp(name, "itself")) { *out = r; return 1; }
     /* dup and clone of an object of the program: a new instance with the
-       ivars, and initialize_copy of the program when it defines one; clone
-       keeps the frozen flag */
-    if ((!strcmp(name, "dup") || !strcmp(name, "clone")) && fx_is_fx_object(r) && !fx_is_native_obj(r) &&
-        !fx_bsub_tail(r) && !fx_record_of(fx_class_of(r))) {
+       ivars, then initialize_dup or initialize_clone of the program, else
+       its initialize_copy. clone keeps the singleton class and the frozen
+       flag, which freeze: sets or clears; a Data stays frozen. */
+    int ckw = argc == 1 && !strcmp(name, "clone") && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash;
+    if (argc == ckw && (!strcmp(name, "dup") || !strcmp(name, "clone")) && fx_is_fx_object(r) && !fx_is_native_obj(r) &&
+        !fx_bsub_tail(r)) {
+      SP_GC_ROOT_RBVAL(r);
       FxObject *o = (FxObject *)r.v.p;
       FxClass *c = fx_class_by_id(o->cls_id);
       sp_RbVal cp = fx_new_object(c);
@@ -2227,8 +2257,23 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
         sp_gc_wb(cp.v.p);
         ((FxObject *)cp.v.p)->iv = iv;
       }
-      if (fx_find_method(fx_lookup_class(r), sp_sym_intern("initialize_copy"))) fx_send(cp, "initialize_copy", 1, &r);
-      if (name[0] == 'c' && sp_gc_is_frozen(r.v.p)) sp_gc_freeze(cp.v.p);
+      sp_RbVal fz = ckw ? fx_clone_kwargs(argv[0]) : sp_box_nil();
+      FxClass *sg = name[0] == 'c' ? fx_singleton_of(r, 0) : NULL;
+      if (sg) {
+        fx_singleton_of(cp, 1)->super = sg;
+        fx_methods_gen++;
+      }
+      FxClass *lk = fx_lookup_class(cp);
+      const char *hook = name[0] == 'd' ? "initialize_dup" : "initialize_clone";
+      if (fx_find_method(lk, sp_sym_intern(hook))) {
+        sp_RbVal av[2] = { r, ckw ? argv[0] : sp_box_nil() };
+        if (fz.tag != SP_TAG_NIL) L.kwhash = argv[0].v.p;
+        fx_send(cp, hook, fz.tag != SP_TAG_NIL ? 2 : 1, av);
+      } else if (fx_find_method(lk, sp_sym_intern("initialize_copy"))) {
+        fx_send(cp, "initialize_copy", 1, &r);
+      }
+      int data = fx_record_of(c) && fx_record_of(c)->record == FX_REC_DATA;
+      if (data || (name[0] == 'c' && (fz.tag == SP_TAG_NIL ? sp_gc_is_frozen(r.v.p) : fz.v.b))) sp_gc_freeze(cp.v.p);
       *out = cp;
       return 1;
     }

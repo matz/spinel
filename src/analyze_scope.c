@@ -12985,6 +12985,14 @@ void specialize_inherited_cls_new(Compiler *c) {
       const char *rn4 = nt_str(nt, r4, "name");
       if (rn4 && (sp_streq(rn4, "class") || sp_streq(rn4, "superclass"))) called_direct = 1;
     }
+    /* ... or if a super in a class method reaches it (by an alias's name
+       too: `def self.new(*a) = super` into `alias_method :new, :civil`),
+       which is emitted against this source */
+    for (int id = 0; id < node_count && !called_direct; id++) {
+      if (!nt_is_super_kind(nt_kind(nt, id))) continue;
+      Scope *es = comp_scope_of(c, id);
+      if (es && es->is_cmethod && es->class_id >= 0 && cplan_super_target(c, id, es, NULL) == s) called_direct = 1;
+    }
     /* ... or if the defining class itself escapes as a value a dynamic
        receiver's call can reach */
     if (!called_direct && class_value_escapes(c, src->class_id) &&

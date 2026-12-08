@@ -4173,10 +4173,11 @@ static void cm_self_cls_visit(Compiler *c, CmSelfClsWalk *w, int si) {
       /* and any other super runs the method it reaches on that class, which
          may read it even where this body does not */
       if ((nt_is_super_kind(nt_kind(c->nt, nid))) && !cplan_core_hook(c, nid)) { ans = 1; break; }
-      /* a site class's bare `new` or `allocate` (a copy an inherited
-         method gets is the site's too) builds the class it is called on,
-         which may be one made at run time (emit_ctor_rt_arg) */
-      if (cplan_rt_site(c, s->class_id) && nt_kind(c->nt, nid) == NK_CallNode && nt_ref(c->nt, nid, "receiver") < 0 &&
+      /* a bare `new` or `allocate` builds the class it is called on: a
+         descendant a super or a version entry's arm runs the method for,
+         or for a site class one made at run time (emit_ctor_rt_arg; a copy
+         an inherited method gets is the site's too) */
+      if (nt_kind(c->nt, nid) == NK_CallNode && nt_ref(c->nt, nid, "receiver") < 0 &&
           (is_new_name(nt_str(c->nt, nid, "name")) || allocate_on_own_class(c, nid) >= 0)) { ans = 1; break; }
       NodeKind ty_k = nt_kind(c->nt, nid);
       /* a method-table edit by a run-time name edits the class it is called on (dedit_edit_call) */

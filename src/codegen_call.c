@@ -19817,7 +19817,12 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
        must dispatch (sp_poly_eq would compare object identity), e.g. the
        `self == o` body of a hash key's #eql?. == falls through to the generic
        user-method call; != (derived from == in Ruby) negates it here. */
-    if (rr.kind == RK_BOXED || a0r.kind == RK_BOXED) {
+    /* ...and so does an object receiver's comparison that is itself boxed with neither operand boxed: a class
+       under the receiver's defines the ==, which the receiver's own class does not see (`self == 1` in the
+       superclass) */
+    if (rr.kind == RK_BOXED || a0r.kind == RK_BOXED ||
+        (eq && recv >= 0 && ty_is_object(rt) && !comp_ty_value_obj(c, rt) && repr_of(c, id).kind == RK_BOXED &&
+         call_target(c, id, ty_object_class(rt), "==", 0, NULL) < 0)) {
       if (ty_is_object(rt) && !comp_ty_value_obj(c, rt)) {
         MethodLookup ueq_ml = { .def_class = -1 };
         int ueq_mi = call_target(c, id, ty_object_class(rt), "==", 0, &ueq_ml), ueq_def = ueq_ml.def_class;

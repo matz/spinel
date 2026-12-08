@@ -13442,6 +13442,17 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
     emit_identity_equal(c, recv, argv[0], rt, a0, b);
     return 1;
   }
+  /* (an eql? that is itself boxed: a class under the receiver's defines it, which the receiver's own class
+     does not see; the boxed receiver's class answers at run time through the program's eql? table, and Object's identity where it has none) */
+  if (recv >= 0 && ty_is_object(rt) && argc == 1 && sp_streq(name, "eql?") &&
+      repr_of(c, id).kind == RK_BOXED && !comp_ty_value_obj(c, rt) &&
+      call_target(c, id, ty_object_class(rt), name, 0, NULL) < 0 &&
+      call_target(c, id, ty_object_class(rt), "eql?", CT_METHODS, NULL) < 0) {
+    buf_puts(b, "sp_box_bool(");
+    emit_poly_cmp_ordered(c, "sp_poly_eql_strict_obj", recv, argv[0], b);
+    buf_puts(b, ")");
+    return 1;
+  }
   if (recv >= 0 && ty_is_object(rt) && argc == 1 &&
       (is_eql_or_equal(name)) &&
       call_target(c, id, ty_object_class(rt), name, 0, NULL) < 0 &&

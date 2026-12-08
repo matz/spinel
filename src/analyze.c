@@ -26217,13 +26217,32 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
     }
   }
   if (added_iw && ncands > 1) qsort(cands, (size_t)ncands, sizeof(int), eh_int_cmp);
+  /* (a key operation on self in a reopened Hash's instance method is one on
+     the receiver of each call of the method: those follow the key
+     operations, each with the call's receiver in via_recv) */
+  int *via_recv = NULL, nbase = ncands;
   for (int ci_cand = 0; ci_cand < ncands; ci_cand++) {
     int id = cands[ci_cand];
     NodeKind idk = nt_kind(nt, id);
     int is_idx_write = (idk == NK_IndexOrWriteNode || idk == NK_IndexAndWriteNode ||
                         idk == NK_IndexOperatorWriteNode || idk == NK_IndexTargetNode);
     if (idk != NK_CallNode && !is_idx_write) continue;
-    int recv = nt_ref(nt, id, "receiver");
+    int recv = ci_cand >= nbase ? via_recv[ci_cand - nbase] : nt_ref(nt, id, "receiver");
+    if (ci_cand < nbase && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode)) {
+      Scope *ms = comp_scope_of(c, id);
+      int k = ms ? ms->class_id : -1;
+      const char *kn = k >= 0 && k < c->nclasses ? class_ruby_name(c, k) : NULL;
+      if (ms && ms->def_node >= 0 && ms->name && !ms->is_cmethod && kn && sp_streq(kn, "Hash"))
+        for (int q = an_calls_named_first(c, ms->name); q >= 0; q = an_calls_named_next(q)) {
+          int qr = nt_ref(nt, q, "receiver");
+          if (qr < 0 || nt_kind(nt, qr) == NK_SelfNode) continue;
+          SP_VEC_ENSURE(cands, ccands, ncands + 1, 32);
+          via_recv = sp_xrealloc(via_recv, sizeof *via_recv * (size_t)(ncands + 1 - nbase));
+          cands[ncands] = id;
+          via_recv[ncands++ - nbase] = qr;
+        }
+      continue;
+    }
     if (recv < 0 || recv >= c->node_cap) continue;
     /* A `tap` / `then` block parameter is another name for the call's own
        receiver, so a key operation through it says the same thing about the
@@ -26466,7 +26485,7 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
       }
     }
   }
-  free(cands);
+  free(cands); free(via_recv);
   free((void *)tp_name);
   free(tp_recv);
   return changed;

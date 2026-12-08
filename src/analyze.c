@@ -27670,6 +27670,28 @@ static int ctor_writes_ivar(Compiler *c, int ci, const char *ivname) {
   }
   return 0;
 }
+/* Does an initialize in ci's chain write @<name> a literal nil, the write
+   cw_build leaves out of the seeds (#3143)? Only a write outside any block
+   of the initialize counts: a block may run with another self
+   (`b.instance_eval { @v = nil }` writes b's ivar). */
+static int ctor_writes_ivar_nil(Compiler *c, int ci, const char *ivname) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int k = ci, hop = 0; k >= 0 && hop < 64; k = c->classes[k].parent, hop++) {
+    int ms[VER_MAX_ARMS], whole, n = cplan_new_initializers(c, k, ms, VER_MAX_ARMS, &whole);
+    for (int i = 0; i < n; i++)
+      NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, id) {
+        const char *wn = nt_str(nt, id, "name");
+        if (!(id < c->node_cap && c->nscope[id] == ms[i] && wn && sp_streq(wn, ivname) &&
+              nt_kind(nt, nt_ref(nt, id, "value")) == NK_NilNode)) continue;
+        int in_block = 0;
+        for (int p = par[id], g = 0; p >= 0 && g < 400 && nt_kind(nt, p) != NK_DefNode; p = par[p], g++)
+          if (nt_kind(nt, p) == NK_BlockNode || nt_kind(nt, p) == NK_LambdaNode) { in_block = 1; break; }
+        if (!in_block) return 1;
+      }
+  }
+  return 0;
+}
 
 /* Both mutation probes below ask "over EVERY call whose receiver names this
    local (or this ivar), was it mutated in place?" -- and the promotion asks
@@ -48137,11 +48159,22 @@ static void an_phase_post_fixpoint(Compiler *c) {
       if (class_ivar_pinned(cl, ivname)) continue;  /* --rbs seed pins the type */
       TyKind t = cl->ivar_types[iv];
       /* TY_INT is exempt: the generated constructor already seeds int ivars
-         with their nil bit set (emit_ivar_nil_inits), so a pre-write read is nil
-         through the nullable-int machinery without widening to poly. So is
-         TY_STRING: its field is the String's handle, NULL (nil) until written. */
-      if (t != TY_FLOAT &&
-          t != TY_SYMBOL && t != TY_BOOL) continue;
+         with their nil bit set (emit_ivar_nil_inits), so a pre-write read is
+         nil through the nullable-int machinery without widening to poly. So
+         is TY_STRING: its field is the String's handle, NULL (nil) until
+         written. A TY_FLOAT ivar is exempt only where the constructor seeds
+         that nil bit for certain (every one with a nil bit starts nil,
+         emit_ivar_nil_inits_from): one initialize need not assign
+         (ivar_assigned_in_initialize, the test ivar_has_nilbit applies), or
+         one an initialize writes a literal nil, which marks it nullable
+         (mark_nullable_int_locals, a later phase). A Float only a helper of
+         initialize writes has no nil bit: ivar_assigned_in_initialize
+         follows the call, but not a read before the write through the
+         reader or another method (`def setup = (p v; @v = 1.5)`), which
+         must find nil in a boxed field. */
+      if (t == TY_FLOAT && (!ivar_assigned_in_initialize(c, ci, ivname) || ctor_writes_ivar_nil(c, ci, ivname)))
+        continue;
+      if (t != TY_FLOAT && t != TY_SYMBOL && t != TY_BOOL) continue;
       ivar_set_type(cl, iv, TY_POLY);
       ivar_backstop_changed = 1;
       /* Also patch the node-type cache for all InstanceVariableReadNode and

@@ -374,7 +374,7 @@ int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, in
 int hoist_ctor_block(Compiler *c, int id, Buf *b);
 int struct_nil_fills(const ClassInfo *k);
 int collect_class_constants(Compiler *c, int ci, int inherit, const char **out, const char **shown,
-                            int max, int n, int depth);
+                            int max);
 void emit_class_id_is(Compiler *c, int cname, const char *expr, Buf *b);
 int emit_reopen_arm_test(Compiler *c, int kmi, const char *name, const char *cls, const char *raise, Buf *b);
 /* The ArgumentError text of Module#name / to_s / inspect given these

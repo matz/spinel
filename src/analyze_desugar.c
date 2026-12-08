@@ -14319,7 +14319,7 @@ static void cow_fact_like(NodeTable *nt, int node, int recv) {
    Any other receiver (`reg.value |= bit` through a reader, `self.reg.x`,
    `regs[0].x`) is evaluated once into a fresh local first, as CRuby does,
    and both calls read that local; those were refused outright (#4826). */
-int desugar_call_op_write(Compiler *c) {
+int desugar_call_op_write(Compiler *c, int settled) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int *parent = NULL;
@@ -14363,8 +14363,10 @@ int desugar_call_op_write(Compiler *c) {
     int boxed_native = 0;
     TyKind crt = has_def_writer ? TY_UNKNOWN : infer_type(c, recv);
     /* Nor has a receiver that is no object of the program's (an Integer, an
-       Array, a Class value): the reader call is its NoMethodError */
-    int no_store = !ty_is_object(crt) && crt != TY_POLY && !ty_is_nil_void_or_unknown(crt);
+       Array, a Class value): the reader call is its NoMethodError. A nil
+       may yet widen to an object, until the types are settled */
+    int no_store = !ty_is_object(crt) && crt != TY_POLY &&
+                   !(settled ? ty_is_unknown_or_void(crt) : ty_is_nil_void_or_unknown(crt));
     if (crt == TY_POLY)
       for (int k = 0; k < c->nclasses && !boxed_native; k++)
         if (c->classes[k].is_native_class && comp_native_method_find(c, k, attr, 0, 0) >= 0 &&
@@ -14491,9 +14493,10 @@ static void cow_bind_temp(NodeTable *nt, int tw, int tr1, int tr2, const char *t
    `known` read out of a Hash of mixed values), a Class value
    (`self.class.memo ||= v` in a module the classes include), or a builtin
    without the reader, which raises CRuby's NoMethodError, has no pairing in
-   the emitter either and takes the same two calls. A user-object receiver
-   keeps the emitter's own pairing. */
-int desugar_call_or_write_reopen(Compiler *c) {
+   the emitter either and takes the same two calls. So does nil, once the
+   types are settled: it may widen to an object before. A user-object
+   receiver keeps the emitter's own pairing. */
+int desugar_call_or_write_reopen(Compiler *c, int settled) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const NodeKind ckinds[] = { NK_CallOrWriteNode, NK_CallAndWriteNode };
   int changed = 0;
@@ -14507,7 +14510,7 @@ int desugar_call_or_write_reopen(Compiler *c) {
     /* (under defined? nothing runs: the operator write stays, "assignment") */
     if (recv < 0 || !attr || val < 0 || defined_operand(nt, id)) continue;
     TyKind rt = infer_type(c, recv);
-    if (ty_is_nil_void_or_unknown(rt)) continue;
+    if (settled ? ty_is_unknown_or_void(rt) : ty_is_nil_void_or_unknown(rt)) continue;
     free(wname);
     wname = setter_name_of(attr);
     /* an object of a native class (or a subclass's) that binds both halves,

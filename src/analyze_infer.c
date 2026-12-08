@@ -13135,10 +13135,18 @@ static VoAction ssv_value_node(VoWalk *w, int v, int depth, void *ud) {
       ctx->set[ci] = 1;
       return VO_STOP_1;
     }
-    /* File.open / File.new / IO.new: a handle, no program class */
-    return (rn && ci < 0 && (sp_streq(rn, "File") || sp_streq(rn, "IO")) &&
-            (sp_streq(un, "open") || sp_streq(un, "new")))
-             ? VO_STOP_1 : VO_STOP_0;
+    /* File.open / File.new / IO.open / IO.new without a block returns the IO
+       handle; with a block (or `...` forwarding) it returns the block's result,
+       which can be any class. */
+    if (rn && ci < 0 && (sp_streq(rn, "File") || sp_streq(rn, "IO")) &&
+        (sp_streq(un, "open") || sp_streq(un, "new")) &&
+        nt_ref(nt, v, "block") < 0) {
+      int an = 0; const int *av = nt_call_args(nt, v, &an);
+      for (int i = 0; i < an; i++)
+        if (nt_kind(nt, av[i]) == NK_ForwardingArgumentsNode) return VO_STOP_0;
+      return VO_STOP_1;
+    }
+    return VO_STOP_0;
   }
   default:
     return VO_STOP_0;

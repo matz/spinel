@@ -37518,8 +37518,15 @@ static VoAction mm_value_may_be_nil_node(VoWalk *w, int n, int depth, void *ud) 
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, n);
   if (k == NK_NilNode || loop_answers_nil(c, n)) return VO_STOP_1;
+  if (k == NK_LocalVariableAndWriteNode) {
+    const char *vn = nt_str(nt, n, "name");
+    Scope *sc = vn ? comp_scope_of(c, n) : NULL;
+    if (sc && vo_walk_local(w, sc, vn, depth + 1)) return VO_STOP_1;
+    return vo_walk_node(w, nt_ref(nt, n, "value"), depth) ? VO_STOP_1 : VO_STOP_0;
+  }
+  if (nt_is_and_write_kind(k)) return VO_STOP_1;
   if (nt_is_write_kind(k) && !nt_is_op_write_kind(k) && k != NK_MatchWriteNode)
-    return vo_walk_node(w, nt_ref(nt, n, "value"), depth + 1) ? VO_STOP_1 : VO_STOP_0;
+    return vo_walk_node(w, nt_ref(nt, n, "value"), depth) ? VO_STOP_1 : VO_STOP_0;
   if (k == NK_CallNode) {
     const char *cn = nt_str(nt, n, "name");
     int r = nt_ref(nt, n, "receiver");
@@ -37544,7 +37551,7 @@ static VoAction mm_value_may_be_nil_node(VoWalk *w, int n, int depth, void *ud) 
 static int mm_value_may_be_nil(Compiler *c, int n) {
   VoConfig cfg = {
     .flags = VO_FOLLOW_VP | VO_VP_FOLLOW_RETURN | VO_FOLLOW_LOCALS | VO_LOCAL_PLAIN_ONLY,
-    .max_depth = 8,
+    .max_depth = 12,
     .is_pred = 1,
     .absorb = 1,
     .capped_val = 0,

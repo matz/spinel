@@ -14225,6 +14225,7 @@ sp_PolyArray *sp_proc_source_location(sp_Proc *p) {
 }
 
 sp_PolyArray *sp_bm_parameters(sp_BoundMethod *m) {
+  SP_GC_ROOT(m);   /* `1.5.method(:round).parameters` hands over a Method nothing else holds */
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
   const char *p = m ? m->params : NULL;
   while (p && *p) {

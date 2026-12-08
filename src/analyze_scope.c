@@ -810,9 +810,27 @@ static int dm_writes_var(const NodeTable *nt, int node, const char *nm) {
   return 0;
 }
 
+static int dm_is_defined_var(NodeTable *nt, int ch, const char *nm) {
+  if (ch < 0 || nt_kind(nt, ch) != NK_DefinedNode) return 0;
+  int v = nt_paren_single(nt, nt_ref(nt, ch, "value"));
+  if (v < 0 || nt_kind(nt, v) != NK_LocalVariableReadNode) return 0;
+  const char *rn = nt_str(nt, v, "name");
+  return rn && sp_streq(rn, nm);
+}
+
+static int dm_make_local_var_str(NodeTable *nt) {
+  int s = nt_new_node(nt, "StringNode");
+  nt_node_set_str(nt, s, "content", "local-variable");
+  nt_node_set_int(nt, s, "fzl", 1);
+  return s;
+}
+
 /* Replace every unshadowed LocalVariableReadNode of `nm` in `node`'s subtree
-   with a fresh clone of literal `lit`. Stops at inner defs/classes/modules and
-   at blocks/lambdas whose parameters bind `nm`. */
+   with a fresh clone of literal `lit`, and fold direct `defined?(nm)` /
+   `defined?((nm))` to the frozen String `"local-variable"` so nested lambdas
+   or blocks do not retain an uncaptured read of the unrolled loop variable.
+   Stops at inner defs/classes/modules and at blocks/lambdas whose parameters
+   bind `nm`. */
 static void dm_subst_var(NodeTable *nt, int node, const char *nm, int lit) {
   if (node < 0 || !nm || lit < 0) return;
   NodeKind k = nt_kind(nt, node);
@@ -820,6 +838,7 @@ static void dm_subst_var(NodeTable *nt, int node, const char *nm, int lit) {
   if (k == NK_SingletonClassNode) {
     int expr = nt_ref(nt, node, "expression");
     if (expr >= 0) {
+      if (dm_is_defined_var(nt, expr, nm)) { nt_replace_child(nt, node, expr, dm_make_local_var_str(nt)); return; }
       if (nt_kind(nt, expr) == NK_LocalVariableReadNode) {
         const char *rn = nt_str(nt, expr, "name");
         if (rn && sp_streq(rn, nm)) { nt_replace_child(nt, node, expr, nt_clone_subtree(nt, lit)); return; }
@@ -833,12 +852,13 @@ static void dm_subst_var(NodeTable *nt, int node, const char *nm, int lit) {
   for (int j = 0; j < nr; j++) {
     int ch = nt_ref_at(nt, node, j);
     if (ch < 0) continue;
+    if (dm_is_defined_var(nt, ch, nm)) {
+      nt_replace_child(nt, node, ch, dm_make_local_var_str(nt));
+      continue;
+    }
     if (nt_kind(nt, ch) == NK_LocalVariableReadNode) {
       const char *rn = nt_str(nt, ch, "name");
       if (rn && sp_streq(rn, nm)) {
-        /* Preserve `defined?(v)` -> `"local-variable"` instead of turning the
-           direct operand into a literal (`"expression"`). */
-        if (k == NK_DefinedNode) continue;
         nt_replace_child(nt, node, ch, nt_clone_subtree(nt, lit));
         continue;
       }
@@ -854,6 +874,10 @@ static void dm_subst_var(NodeTable *nt, int node, const char *nm, int lit) {
     for (int m = 0; m < an; m++) {
       int ch = ids[m];
       if (ch < 0) continue;
+      if (dm_is_defined_var(nt, ch, nm)) {
+        nt_replace_child(nt, node, ch, dm_make_local_var_str(nt));
+        continue;
+      }
       if (nt_kind(nt, ch) == NK_LocalVariableReadNode) {
         const char *rn = nt_str(nt, ch, "name");
         if (rn && sp_streq(rn, nm)) {

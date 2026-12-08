@@ -17237,12 +17237,120 @@ static int fwd_nil_leaf(const VpLeaf *leaf, void *ud) {
     a->hit = 1;
   return a->hit;
 }
+/* The writes of each local name, met on each path from a program's root
+   (the walks below follow every path, a node two parents hold through
+   each), with the path that reached each: asked of every forwarded local,
+   a walk of the whole scope apiece (the whole program at the top level) made
+   desugar_value_callable_forwards grow with the square of the program. Kept
+   while the node table is as it was built; a rewrite makes it again. */
+typedef struct { const char *name; int node, off, len; } FwdWrite;
+static struct {
+  const NodeTable *nt; unsigned version; unsigned long edits; int count;
+  FwdWrite *w; int nw, cw;
+  int *pool; int np, cp;
+  int *head, *next, nb;     /* by name: a chain of indices into w */
+  unsigned char *reached;   /* the nodes some path from the root meets */
+} fwi;
+
+static int fwd_write_kind(NodeKind k) {
+  return nt_is_write_kind(k) || nt_is_target_kind(k) || k == NK_OptionalParameterNode ||
+         k == NK_OptionalKeywordParameterNode;
+}
+static void fwi_walk(const NodeTable *nt, int e, int **path, int *np, int *cp) {
+  if (e < 0 || e >= nt->count) return;
+  fwi.reached[e] = 1;
+  NodeKind k = nt_kind(nt, e);
+  const char *en = fwd_write_kind(k) ? nt_str(nt, e, "name") : NULL;
+  if (en) {
+    SP_VEC_ENSURE(fwi.w, fwi.cw, fwi.nw + 1, 64);
+    SP_VEC_ENSURE(fwi.pool, fwi.cp, fwi.np + *np, 1024);
+    memcpy(fwi.pool + fwi.np, *path, sizeof(int) * (size_t)*np);
+    fwi.w[fwi.nw++] = (FwdWrite){ en, e, fwi.np, *np };
+    fwi.np += *np;
+  }
+  SP_VEC_ENSURE(*path, *cp, *np + 1, 64);
+  (*path)[(*np)++] = e;
+  const SpNode *nd = &nt->nodes[e];
+  for (int j = 0, nr = nt_num_refs(nt, e); j < nr; j++) fwi_walk(nt, nt_ref_at(nt, e, j), path, np, cp);
+  for (int j = 0; j < nd->na; j++)
+    for (int q = 0; q < nd->a[j].n; q++) fwi_walk(nt, nd->a[j].ids[q], path, np, cp);
+  (*np)--;
+}
+static void fwi_fresh(const NodeTable *nt) {
+  if (fwi.nt == nt && fwi.version == nt->version && fwi.edits == nt->edits && fwi.count == nt->count) return;
+  free(fwi.reached); free(fwi.head); free(fwi.next);
+  fwi.nw = fwi.np = 0;
+  fwi.nt = nt; fwi.version = nt->version; fwi.edits = nt->edits; fwi.count = nt->count;
+  fwi.reached = sp_xcalloc((size_t)nt->count + 1, 1);
+  int *path = NULL, np = 0, cp = 0;
+  /* (each file a program requires has a root of its own, as du_parent_map
+     walks them) */
+  fwi_walk(nt, nt->root_id, &path, &np, &cp);
+  for (int r = 0; r < nt->count; r++)
+    if (!fwi.reached[r] && nt_kind(nt, r) == NK_ProgramNode) fwi_walk(nt, r, &path, &np, &cp);
+  free(path);
+  fwi.nb = 64;
+  while (fwi.nb < 2 * fwi.nw) fwi.nb *= 2;
+  fwi.head = sp_xmalloc(sizeof(int) * (size_t)fwi.nb);
+  fwi.next = sp_xmalloc(sizeof(int) * (size_t)(fwi.nw + 1));
+  for (int b = 0; b < fwi.nb; b++) fwi.head[b] = -1;
+  for (int i = fwi.nw - 1; i >= 0; i--) {
+    unsigned b = sp_strhash(fwi.w[i].name) & (unsigned)(fwi.nb - 1);
+    fwi.next[i] = fwi.head[b]; fwi.head[b] = i;
+  }
+}
+/* The first write of `name` after index i (-1 to start) on a path through
+   root, *at set to root's place on that path; -1 when there is none */
+static int fwi_next(const char *name, int root, int i, int *at) {
+  for (i = i < 0 ? fwi.head[sp_strhash(name) & (unsigned)(fwi.nb - 1)] : fwi.next[i]; i >= 0; i = fwi.next[i]) {
+    const FwdWrite *w = &fwi.w[i];
+    if (!sp_streq(w->name, name)) continue;
+    if (w->node == root) { *at = w->len; return i; }
+    for (int d = 0; d < w->len; d++) if (fwi.pool[w->off + d] == root) { *at = d; return i; }
+  }
+  return -1;
+}
+
 /* Can a write of local `name` in subtree e store nil: a write whose value
    may be nil (`b = flag ? pr : nil`, `b = nil`) or a parameter whose default
    is? A nested def, class or module has locals of its own and is not
    searched; a block or a lambda writes the local of its scope and is. This
    runs ahead of the nil fact (analyze_nil.c), which is not known yet. */
+static int fwd_local_writes_nil_walk(Compiler *c, int e, const char *name, int top, int depth);
+/* Is write node w (of `name`) one that may store nil, as the walk below
+   asks of it? */
+static int fwd_write_may_nil(Compiler *c, int w, int depth) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, w);
+  if (k != NK_LocalVariableWriteNode && k != NK_LocalVariableAndWriteNode && k != NK_LocalVariableOrWriteNode &&
+      k != NK_LocalVariableTargetNode && k != NK_OptionalParameterNode && k != NK_OptionalKeywordParameterNode) return 0;
+  if (k == NK_LocalVariableTargetNode) return 1;
+  FwdNilLeaf a = { c, 0, depth };
+  for_each_value_position(nt, nt_ref(nt, w, "value"), VP_AND_LEFT | VP_WRITES | VPS_ALL, fwd_nil_leaf, &a);
+  return a.hit;
+}
+/* ...asked of the scope root e (top), from the index of the writes: one met
+   on a path through e with no def, class or module between e and it. A root
+   no path from the program's root meets is walked */
 static int fwd_local_writes_nil(Compiler *c, int e, const char *name, int top, int depth) {
+  const NodeTable *nt = c->nt;
+  if (e < 0 || e >= nt->count) return 0;
+  fwi_fresh(nt);
+  if (!top || !fwi.reached[e]) return fwd_local_writes_nil_walk(c, e, name, top, depth);
+  int at = 0;
+  for (int i = fwi_next(name, e, -1, &at); i >= 0; i = fwi_next(name, e, i, &at)) {
+    const FwdWrite *w = &fwi.w[i];
+    int owned = 0;
+    for (int d = at + 1; d < w->len && !owned; d++) owned = nt_is_scope_owner_kind(nt_kind(nt, fwi.pool[w->off + d]));
+    if (w->node != e && owned) continue;
+    if (w->node == e && nt_is_scope_owner_kind(nt_kind(nt, e)) && !top) continue;
+    int node = w->node;
+    if (fwd_write_may_nil(c, node, depth)) return 1;
+    fwi_fresh(nt);   /* (the leaf's own asks may have made it again: the index is the same) */
+  }
+  return 0;
+}
+static int fwd_local_writes_nil_walk(Compiler *c, int e, const char *name, int top, int depth) {
   const NodeTable *nt = c->nt;
   if (e < 0 || e >= nt->count) return 0;
   NodeKind k = nt_kind(nt, e);
@@ -17259,10 +17367,10 @@ static int fwd_local_writes_nil(Compiler *c, int e, const char *name, int top, i
     if (a.hit) return 1;
   }
   const SpNode *nd = &nt->nodes[e];
-  for (int j = 0, nr = nt_num_refs(nt, e); j < nr; j++) if (fwd_local_writes_nil(c, nt_ref_at(nt, e, j), name, 0, depth)) return 1;
+  for (int j = 0, nr = nt_num_refs(nt, e); j < nr; j++) if (fwd_local_writes_nil_walk(c, nt_ref_at(nt, e, j), name, 0, depth)) return 1;
   for (int j = 0; j < nd->na; j++)
     for (int q = 0; q < nd->a[j].n; q++)
-      if (fwd_local_writes_nil(c, nd->a[j].ids[q], name, 0, depth)) return 1;
+      if (fwd_local_writes_nil_walk(c, nd->a[j].ids[q], name, 0, depth)) return 1;
   return 0;
 }
 /* May the local read cx, other than a block's own `&b`, answer nil where the
@@ -17294,7 +17402,18 @@ static int fwd_local_closure_written(Compiler *c, int cx) {
   const char *cn = nt_str(nt, cx, "name");
   Scope *ms = comp_scope_of(c, cx);
   int root = ms ? (ms->def_node >= 0 ? ms->def_node : (ms->body >= 0 ? ms->body : nt->root_id)) : nt->root_id;
-  return !cn || fwd_subtree_writes(nt, root, cn, 1, 0);
+  if (!cn) return 1;
+  /* (from the index of the writes: one met on a path through root below a
+     block or a lambda at or under root; a root no path meets is walked) */
+  fwi_fresh(nt);
+  if (root < 0 || root >= nt->count || !fwi.reached[root]) return fwd_subtree_writes(nt, root, cn, 1, 0);
+  int at = 0;
+  for (int i = fwi_next(cn, root, -1, &at); i >= 0; i = fwi_next(cn, root, i, &at)) {
+    const FwdWrite *w = &fwi.w[i];
+    if (w->node == root || !(nt_is_write_kind(nt_kind(nt, w->node)) || nt_is_target_kind(nt_kind(nt, w->node)))) continue;
+    for (int d = at; d < w->len; d++) if (nt_is_block_kind(nt_kind(nt, fwi.pool[w->off + d]))) return 1;
+  }
+  return 0;
 }
 /* Does reading e again where the block runs answer what reading it now
    does, and run nothing: no operand, a literal, self, a constant, or a local

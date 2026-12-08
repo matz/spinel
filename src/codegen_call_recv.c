@@ -20145,7 +20145,8 @@ static int hold_poly_operand_h(Compiler *c, int node, int *out_h, Buf *b) {
   Repr ar = repr_of(c, node);
   int t = hold_operand(c, node, ar.as_ty, 0, tf, 1, " ", b);
   *out_h = ar.as_ty == TY_STRING &&
-           (one_face_is(t, node) || (t == tf && ar.strbuf_src == RS_HANDLE) || view_held_handle(node));
+           (one_face_is(t, node) || (t == tf && ar.strbuf_src == RS_HANDLE) ||
+            view_held_handle(node) || ran_first_handle(node) == t);
   return t;
 }
 

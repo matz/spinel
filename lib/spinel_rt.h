@@ -12894,6 +12894,7 @@ static void sp_exc_take_backtrace(sp_Exception *e) {
     /* the barrier after the capture: the capture allocates */
     sp_gc_wb((void *)e);
     e->backtrace = bt;
+    e->raise_site = &sp_raise_site_none;   /* (a raise's frames) */
     return;
   }
 #endif

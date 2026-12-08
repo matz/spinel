@@ -3682,6 +3682,9 @@ static const LowerRow lower_rows[] = {
     "each_with_object", "builtins/enumerable" },
   /* to_set is Set.new(recv.to_a) */
   { LR_TO_SET, "to_set", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, "Set", "set" },
+  /* e.backtrace_locations: Locations of the frames e.backtrace answers */
+  { LR_BT_LOCATIONS, "backtrace_locations", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_NO_BLOCK, 0, 0, 0,
+    "__sp_backtrace_locations", "backtrace_locations" },
 };
 #define LOWER_ROW_N ((int)(sizeof lower_rows / sizeof lower_rows[0]))
 

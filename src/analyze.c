@@ -17696,6 +17696,63 @@ int desugar_system_options_at(Compiler *c, LowerCtx *lc, int id) {
   return 1;
 }
 
+/* e.backtrace_locations -> __sp_backtrace_locations(e): the Locations of
+   the frames e.backtrace answers, made when they are read
+   (packages/backtrace_locations, which the parser loads for the call).
+   Only when that method is there. A program's own instance method of the
+   name (an exception class's) keeps every call; its singleton method
+   (`def self.backtrace_locations`) keeps the calls on a constant, a class
+   or module, which no exception is. */
+static int g_btl_const_own;
+int desugar_backtrace_locations_gate(Compiler *c, LowerCtx *lc) {
+  const NodeTable *nt = c->nt;
+  const LowerRow *row = lower_row_of(LR_BT_LOCATIONS);
+  int helper = 0, inst = 0;
+  g_btl_const_own = 0;
+  const int *par = NULL;
+  int npar = 0;
+  for (int id = 0; id < lc->n0; id++) {
+    if (nt_kind(nt, id) != NK_DefNode) continue;
+    const char *dn = nt_str(nt, id, "name");
+    if (!dn) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 && sp_streq(dn, row->target)) helper = 1;
+    if (!sp_streq(dn, row->name)) continue;
+    if (recv >= 0) { g_btl_const_own = 1; continue; }
+    /* (a def in `class << self` is the singleton's too) */
+    if (!par) par = elab_node_parents(c, &npar);
+    int p = par && id < npar ? par[id] : -1;
+    while (p >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, p))) p = par[p];
+    if (p >= 0 && nt_kind(nt, p) == NK_SingletonClassNode) g_btl_const_own = 1;
+    else inst = 1;
+  }
+  return helper && !inst;
+}
+static int btl_keeps_call(const NodeTable *nt, int id) {
+  int recv = nt_ref(nt, id, "receiver");
+  NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
+  return g_btl_const_own && (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode);
+}
+int desugar_backtrace_locations_left(Compiler *c, LowerCtx *lc, int id) {
+  return lower_row_nt(c->nt, id, LR_BT_LOCATIONS) != NULL && !btl_keeps_call(c->nt, id);
+}
+int desugar_backtrace_locations_at(Compiler *c, LowerCtx *lc, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const LowerRow *r = lower_row_nt(nt, id, LR_BT_LOCATIONS);
+  if (!r) return 0;
+  if (btl_keeps_call(nt, id)) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  int an = nt_new_node(nt, "ArgumentsNode");
+  if (recv < 0 || an < 0) return 0;
+  nt_node_set_arr(nt, an, "arguments", &recv, 1);
+  nt_node_set_str(nt, id, "name", r->target);
+  nt_node_set_ref(nt, id, "receiver", -1);
+  nt_node_set_ref(nt, id, "arguments", an);
+  comp_grow_node_arrays(c);
+  c->nscope[an] = c->nscope[id];
+  return 1;
+}
+
 /* `cmd` / %x(cmd #{x}) -> `("cmd"), when the program defines a method
    named ` itself: CRuby runs a backtick literal as a receiverless call of
    that name, so a user's `def `(cmd)` answers it wherever self reaches the
@@ -45052,6 +45109,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_MARSHAL_RESTORE);            /* Marshal.restore -> Marshal.load */
   lower_run(c, &lc, LW_SOCKET_OPEN);                /* TCPSocket.open(h, p) -> TCPSocket.new(h, p) */
   lower_run(c, &lc, LW_SYSTEM_OPTIONS);             /* system(..., out:) -> spawn + wait */
+  lower_run(c, &lc, LW_BACKTRACE_LOCATIONS);        /* e.backtrace_locations -> __sp_backtrace_locations(e) */
   lower_run(c, &lc, LW_IO_POPEN_BLOCK);             /* IO.popen(cmd) { } -> pipe + spawn + wait */
   lower_run(c, &lc, LW_USER_BACKTICK);              /* `cmd` -> `("cmd") beside a def of ` */
   lower_run(c, &lc, LW_LITERAL_UNDEF_METHOD);       /* undef_method :a in a body -> undef a */

@@ -65,8 +65,11 @@ typedef struct sp_Exception_s {
                               /* a release build's rescued exception: the frame
                                  of its raise point (sp_raise_site_t, static
                                  data), which its backtrace is made of when it is
-                                 first read (sp_exc_backtrace); NULL for one
-                                 never rescued, or whose backtrace is made */
+                                 first read (sp_exc_backtrace), and kept after,
+                                 as the mark of a backtrace a raise made
+                                 (sp_exc_bt_from_raise); NULL for one never
+                                 rescued, or given its backtrace by
+                                 #set_backtrace */
 } sp_Exception;
 /* The message of a class method's super that finds no method
    (sp_raise_super_nomethod): CRuby builds its text from the receiving class
@@ -198,6 +201,9 @@ sp_StrArray *sp_raise_site_trace(void);
 /* Exception#backtrace: the stored one, made from the raise point's frame on
    the first read (sp_Exception.raise_site), or NULL for none */
 sp_StrArray *sp_exc_backtrace(sp_Exception *e);
+/* set by sp_exc_backtrace_arg for an Array of Thread::Backtrace::Location,
+   taken by the #set_backtrace it is given to */
+extern SP_TLS int sp_exc_bt_arg_locations;
 
 /* --debug: each line of block code, by the C function it was compiled into,
    with how many blocks deep it is, so a backtrace frame there reads

@@ -6592,6 +6592,17 @@ const char *sp_exc_attrs_super(sp_Exception *self, sp_int argc, const sp_RbVal *
   return self->msg;
 }
 
+/* Exception#backtrace_locations (packages/backtrace_locations) asks of
+   receiver v: 1 when its backtrace is the frames of a raise, 0 when it has
+   none (an exception never raised) or #set_backtrace gave it its Strings,
+   for which CRuby answers nil. Any other receiver's backtrace is its own. */
+sp_int sp_exc_bt_from_raise(sp_RbVal v) {
+  if (!(v.tag == SP_TAG_OBJ && v.v.p &&
+        (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id))))
+    return 1;
+  return ((sp_Exception *)v.v.p)->raise_site != NULL;
+}
+
 sp_RbVal sp_poly_exc_acc(sp_RbVal v, const char *which) {
   /* a user exception subclass boxes under its own class id; its object is
      an sp_Exception all the same */
@@ -13693,6 +13704,21 @@ sp_StrArray *sp_exc_backtrace_arg(sp_RbVal v) {
   }
   if (v.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(v.cls_id)) sp_raise_cls("TypeError", bad);
   sp_int n = sp_poly_length(v);
+  /* an Array of Thread::Backtrace::Location (packages/backtrace_locations):
+     their Strings, and the exception's backtrace_locations answers them
+     again (sp_exc_bt_arg_locations, read by sp_Exception_set_backtrace) */
+  int locs = n > 0;
+  for (sp_int i = 0; i < n && locs; i++) {
+    sp_RbVal e = sp_poly_arr_get(v, i);
+    locs = e.tag == SP_TAG_OBJ && e.v.p && !strcmp(sp_poly_class_name(e), "Thread::Backtrace::Location");
+  }
+  if (locs) {
+    SP_GC_ROOT_RBVAL(v);
+    sp_StrArray *a = sp_StrArray_new(); SP_GC_ROOT(a);
+    for (sp_int i = 0; i < n; i++) sp_StrArray_push_e(a, sp_String_new_shared(sp_poly_to_s(sp_poly_arr_get(v, i))));
+    sp_exc_bt_arg_locations = 1;
+    return a;
+  }
   for (sp_int i = 0; i < n; i++)
     { sp_RbVal e = sp_poly_arr_get(v, i); if (!(sp_rbval_is_string(e))) sp_raise_cls("TypeError", bad); }
   return sp_poly_as_str_array(v);

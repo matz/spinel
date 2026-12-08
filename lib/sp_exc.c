@@ -593,7 +593,9 @@ sp_RbVal sp_Exception_set_backtrace(sp_Exception *e, sp_StrArray *bt) {
   SP_GC_ROOT(bt);
   sp_gc_wb((void *)e);   /* the receiver may be old; bt is not */
   e->backtrace = bt;
-  e->raise_site = NULL;   /* (a nil one is nil, not the raise point's) */
+  /* (a nil one is nil, not the raise point's; Locations are answered again) */
+  e->raise_site = bt && sp_exc_bt_arg_locations ? &sp_raise_site_none : NULL;
+  sp_exc_bt_arg_locations = 0;
   return bt ? sp_box_obj(bt, SP_BUILTIN_STR_ARRAY) : sp_box_nil();
 }
 /* cls_name is rodata -- every caller passes a bare literal, and the scan below
@@ -1268,6 +1270,7 @@ SP_TLS int sp_exc_user_raise = 0;
 SP_TLS const sp_raise_site_t *sp_raise_site = NULL;
 SP_TLS const sp_raise_site_t *sp_raise_last_site = NULL;
 const sp_raise_site_t sp_raise_site_none = { NULL, 0, NULL };
+SP_TLS int sp_exc_bt_arg_locations = 0;
 SP_NORETURN SP_COLD void sp_raise_zerodiv_at(const sp_raise_site_t *s) {
   sp_raise_site = s;
   sp_raise_cls("ZeroDivisionError", "divided by 0");
@@ -1297,7 +1300,6 @@ sp_StrArray *sp_exc_backtrace(sp_Exception *e) {
     sp_StrArray *bt = sp_raise_site_format(e->raise_site);
     sp_gc_wb((void *)e);
     e->backtrace = bt;
-    e->raise_site = NULL;
   }
   return e->backtrace;
 }

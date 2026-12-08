@@ -1787,17 +1787,20 @@ sp_File *sp_io_stdin(void) {
 sp_File *sp_io_console(void) {
   sp_File *f = SP_ATOMIC_LOAD(&sp_io_console_f, __ATOMIC_ACQUIRE);
   SP_GC_ROOT(f);
-  while (!f || f->closed) {
+  while (!f || SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) {   /* (a close on another thread writes it so) */
     int fd = open("/dev/tty", O_RDWR | O_CLOEXEC);
     if (fd < 0) return NULL;
-    sp_File *made = sp_io_fdopen(fd, "r+");
+    sp_File *made = sp_io_fdopen(fd, SPL("r+"));   /* (a marked literal: the File keeps it as its mode, sp_File_scan) */
     SP_GC_ROOT(made);
     made->path = SPL("/dev/tty");
     made->is_file = 1;
     made->sync_on = 1;
     SP_ATOMIC_STORE(&sp_gc_mark_static_streams_hook, sp_io_mark_static_streams, __ATOMIC_RELEASE);
     if (SP_ATOMIC_CAS(&sp_io_console_f, &f, made, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return made;
-    sp_File_close(made);   /* (f is now the File another thread published) */
+    /* (f is now the File another thread published; made was never seen by
+       anyone: its FILE is closed here and the finalizer finds none) */
+    fclose(made->fp);
+    made->fp = NULL;
   }
   return f;
 }

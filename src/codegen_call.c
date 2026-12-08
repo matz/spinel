@@ -2309,6 +2309,11 @@ typedef struct { TyKind ret, got; } ClsValueProbe;
 static void cls_value_probe_fn(Compiler *c, int id, void *ctx, Buf *nb) {
   ClsValueProbe *pr = ctx;
   TyKind got = infer_type(c, id);
+  /* Class#freeze answers the class itself, an sp_Class (emit_class_call),
+     whatever the call's own type, the join with the program's own freeze,
+     says */
+  const char *pn = nt_str(c->nt, id, "name");
+  if (got != TY_UNKNOWN && pn && sp_streq(pn, "freeze") && nt_ref(c->nt, id, "arguments") < 0) got = TY_CLASS;
   if (got == TY_UNKNOWN || (pr->ret != TY_POLY && got != pr->ret) ||
       (oint_kind(got) && node_is_oint(c, id))) return;
   pr->got = got;

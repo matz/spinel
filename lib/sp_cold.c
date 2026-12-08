@@ -6035,12 +6035,124 @@ void sp_range_freeze(sp_RbVal v) {
   }
 }
 sp_bool sp_range_frozen(sp_RbVal v) {
+  /* (an instance of a program's subclass of Range is frozen by its header
+     bit, as any object of the program's is) */
+  if (sp_gc_is_frozen(v.v.p)) return TRUE;
   switch (v.cls_id) {
     case SP_BUILTIN_RANGE: return !((sp_Range *)v.v.p)->unfrozen;
     case SP_BUILTIN_FLOAT_RANGE: return !((sp_FloatRange *)v.v.p)->unfrozen;
     case SP_BUILTIN_STR_RANGE: return !((sp_StrRange *)v.v.p)->unfrozen;
+    case SP_BUILTIN_TIME_RANGE: return !((sp_TimeRange *)v.v.p)->unfrozen;
+    case SP_BUILTIN_OBJ_RANGE: return !((sp_ObjRange *)v.v.p)->unfrozen;
   }
   return TRUE;
+}
+
+/* Range.allocate: a Range that has no ends yet, `nil..nil` until its
+   initialize gives it them (sp_range_initialize_poly), and not frozen. */
+sp_RbVal sp_range_allocate(void) {
+  sp_Range v = sp_range_new_o(sp_oint_nil(), sp_oint_nil(), 0);
+  v.unfrozen = 1;
+  return sp_box_range(v);
+}
+
+/* ---- a Range subclass instance's Range (sp_RangeSub, sp_alloc.h) ---- */
+void sp_RangeSub_init_embedded(sp_RangeSub *r) {
+  memset(r, 0, sizeof *r);
+  r->u.i = sp_range_new_o(sp_oint_nil(), sp_oint_nil(), 0);
+  r->u.i.unfrozen = 1;
+  r->kind = SP_BUILTIN_RANGE;
+}
+/* the ends its kind keeps on the heap */
+void sp_RangeSub_scan(void *p) {
+  sp_RangeSub *r = (sp_RangeSub *)p;
+  switch (r->kind) {
+    case SP_BUILTIN_STR_RANGE: sp_gc_mark(r->u.s.first); sp_gc_mark(r->u.s.last); break;
+    case SP_BUILTIN_TIME_RANGE:
+      if (r->u.t.first) sp_gc_mark(r->u.t.first);
+      if (r->u.t.last) sp_gc_mark(r->u.t.last);
+      break;
+    case SP_BUILTIN_OBJ_RANGE:
+      sp_mark_rbval(r->u.o.first); sp_mark_rbval(r->u.o.last);
+      if (r->u.o.wbuf) sp_gc_mark(r->u.o.wbuf);
+      sp_mark_rbval(r->u.o.wcur);
+      break;
+    default: break;
+  }
+}
+/* The id an instance is boxed under: its Range's kind (sp_box_obj). Its
+   class is read back off its own scan (sp_bsub_cls_fn). A box made before
+   its initialize says the Integer Range `nil..nil` it starts as, and goes on
+   saying so: sp_rangesub_set keeps such an instance an Integer Range. */
+int sp_rangesub_kind(void *p) {
+  sp_RangeSub *r = (sp_RangeSub *)p;
+  if (!r) return SP_BUILTIN_RANGE;
+  if (!(r->set & SP_RANGESUB_SET)) r->set |= SP_RANGESUB_BOXED;
+  return (int)r->kind;
+}
+/* The instance's Range as a Range of no subclass: a copy of its ends. */
+sp_RbVal sp_rangesub_plain(void *p) {
+  sp_RangeSub *r = (sp_RangeSub *)p;
+  if (!r) return sp_box_nil();
+  SP_GC_ROOT(r);
+  switch ((int)r->kind) {
+    case SP_BUILTIN_FLOAT_RANGE: return sp_box_frange(r->u.f);
+    case SP_BUILTIN_STR_RANGE: return sp_box_srange(r->u.s);
+    case SP_BUILTIN_TIME_RANGE: return sp_box_trange(sp_trange_new(r->u.t.first, r->u.t.last, r->u.t.excl));
+    case SP_BUILTIN_OBJ_RANGE: return sp_box_orange(sp_orange_new(r->u.o.first, r->u.o.last, r->u.o.excl));
+    default: return sp_box_range(r->u.i);
+  }
+}
+/* Range#initialize on the instance: the ends of rng, a boxed Range the call
+   built from its arguments, become its own. A second call is CRuby's
+   NameError, one on a frozen instance its FrozenError. */
+const char *sp_frozen_what(sp_RbVal v, const char *what);
+void *sp_rangesub_set(void *p, sp_RbVal rng) {
+  sp_RangeSub *r = (sp_RangeSub *)p;
+  if (sp_gc_is_frozen(p)) {
+    SP_GC_ROOT(p);
+    sp_RbVal self = sp_box_obj(p, SP_BUILTIN_RANGE_SUB);
+    const char *what = sp_frozen_what(self, &("\xff" "can't modify frozen Range")[1]);
+    SP_GC_ROOT_STR(what);
+    const char *ins = sp_poly_inspect_fn ? sp_poly_inspect_fn(self) : "";
+    SP_GC_ROOT_STR(ins);
+    sp_raise_cls("FrozenError", sp_str_concat3(what, &("\xff" ": ")[1], ins));
+  }
+  if (r->set & SP_RANGESUB_SET) sp_raise_cls("NameError", "'initialize' called twice");
+  if (rng.tag != SP_TAG_OBJ || !rng.v.p) return p;
+  /* a box of it made before this says an Integer Range, and the kind is the
+     box's to say, not the object's: ends of another kind cannot reach it */
+  if ((r->set & SP_RANGESUB_BOXED) && rng.cls_id != SP_BUILTIN_RANGE)
+    sp_raise_cls("NotImplementedError",
+                 "Range#initialize with ends that are not Integers, on a Range a value already holds, is not supported by spinel");
+  switch (rng.cls_id) {
+    case SP_BUILTIN_RANGE: r->u.i = *(sp_Range *)rng.v.p; r->u.i.unfrozen = 1; break;
+    case SP_BUILTIN_FLOAT_RANGE: r->u.f = *(sp_FloatRange *)rng.v.p; r->u.f.unfrozen = 1; break;
+    case SP_BUILTIN_STR_RANGE: r->u.s = *(sp_StrRange *)rng.v.p; r->u.s.unfrozen = 1; break;
+    case SP_BUILTIN_TIME_RANGE: r->u.t = *(sp_TimeRange *)rng.v.p; r->u.t.unfrozen = 1; break;
+    case SP_BUILTIN_OBJ_RANGE: r->u.o = *(sp_ObjRange *)rng.v.p; r->u.o.unfrozen = 1; break;
+    default: return p;
+  }
+  r->kind = rng.cls_id;
+  r->set |= SP_RANGESUB_SET;
+  sp_gc_wb(p);   /* (the ends an old instance now holds) */
+  return p;
+}
+/* dup / clone: the ends are shared, as a Range's copy shares them; the copy
+   is frozen as its mode says (1: as the receiver is, 3: frozen, else not) */
+void sp_rangesub_copy(sp_RangeSub *d, const sp_RangeSub *o, int mode) {
+  *d = *o;
+  if (d->kind == SP_BUILTIN_OBJ_RANGE) { d->u.o.wbuf = NULL; d->u.o.wcur = sp_box_nil(); d->u.o.wnext = 0; d->u.o.wdone = 0; }
+  int fz = mode == 1 ? sp_gc_is_frozen((void *)o) : mode == 3;
+  switch (d->kind) {
+    case SP_BUILTIN_RANGE: d->u.i.unfrozen = !fz; break;
+    case SP_BUILTIN_FLOAT_RANGE: d->u.f.unfrozen = !fz; break;
+    case SP_BUILTIN_STR_RANGE: d->u.s.unfrozen = !fz; break;
+    case SP_BUILTIN_TIME_RANGE: d->u.t.unfrozen = !fz; break;
+    case SP_BUILTIN_OBJ_RANGE: d->u.o.unfrozen = !fz; break;
+    default: break;
+  }
+  if (fz) ((sp_gc_hdr *)((char *)d - sizeof(sp_gc_hdr)))->frozen = 1;
 }
 
 /* `Range#include?`/`#cover?` on the boxed (SP_TAG_OBJ cls_id
@@ -6179,7 +6291,7 @@ const char *sp_int_codepoint_to_str_in(const char *recv, sp_int n) {
 /* sp_IntArray lives in sp_array.h (hot core inline) + lib/sp_array.c
    (cold ops). The Integer methods that happen to build an IntArray stay
    here; they call the inline sp_IntArray_new / _push from sp_array.h. */
-sp_IntArray*sp_int_digits(sp_int n,sp_int base){if(base<0)sp_raise_cls("ArgumentError","negative radix");if(base<2)sp_raise_cls("ArgumentError",sp_sprintf("invalid radix %lld",(long long)base));if(n<0)sp_raise_cls("Math::DomainError","out of domain");sp_IntArray*a=sp_IntArray_new();if(n==0){sp_IntArray_push(a,0);return a;}while(n>0){sp_IntArray_push(a,n%base);n/=base;}return a;}
+sp_IntArray*sp_int_digits(sp_int n,sp_int base){/* the receiver is checked before the radix, as CRuby does */if(n<0)sp_raise_cls("Math::DomainError","out of domain");if(base<0)sp_raise_cls("ArgumentError","negative radix");if(base<2)sp_raise_cls("ArgumentError",sp_sprintf("invalid radix %lld",(long long)base));sp_IntArray*a=sp_IntArray_new();if(n==0){sp_IntArray_push(a,0);return a;}while(n>0){sp_IntArray_push(a,n%base);n/=base;}return a;}
 /* Integer#bit_length: bits in the two's-complement representation excluding
    the sign bit (a negative n counts the bits of ~n). */
 sp_int sp_int_bit_length(sp_int n){unsigned long long x=(n<0)?(unsigned long long)(~n):(unsigned long long)n;sp_int b=0;if(x>=1ULL<<32){b+=32;x>>=32;}if(x>=1ULL<<16){b+=16;x>>=16;}if(x>=1ULL<<8){b+=8;x>>=8;}if(x>=1ULL<<4){b+=4;x>>=4;}if(x>=1ULL<<2){b+=2;x>>=2;}if(x>=1ULL<<1){b+=1;x>>=1;}return b+(sp_int)x;}
@@ -7372,7 +7484,7 @@ sp_RbVal sp_trange_send(sp_TimeRange *r, const char *n, int argc, sp_RbVal a0) {
     if (!strcmp(n, "to_s")) return sp_box_str_new(sp_trange_to_s(r));
     if (!strcmp(n, "inspect")) return sp_box_str_new(sp_trange_inspect(r));
     if (!strcmp(n, "hash")) return sp_box_int(sp_trange_hash(r));
-    if (!strcmp(n, "frozen?")) return sp_box_bool(!r->unfrozen);
+    if (!strcmp(n, "frozen?")) return sp_box_bool(!r->unfrozen || sp_gc_is_frozen((void *)r));
     if (!strcmp(n, "to_a") || !strcmp(n, "entries")) return sp_trange_to_a(r);
     if (!strcmp(n, "count")) return sp_trange_count(r);
     if (!strcmp(n, "size") || !strcmp(n, "each") || !strcmp(n, "sum")) { sp_trange_iterate_raise(); return sp_box_nil(); }

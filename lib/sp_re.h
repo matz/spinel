@@ -27,6 +27,7 @@
 #define SP_RE_F_NOENCODING    32
 #define SP_RE_F_ENC_EUCJP     64
 #define SP_RE_F_ENC_SJIS      128
+#define SP_RE_F_ENC_BINARY    256  /* BINARY with no //n: a union over a BINARY operand */
 
 /* ---- regexp engine ABI (implemented in build/regexp/) ---- */
 typedef struct mrb_regexp_pattern mrb_regexp_pattern;
@@ -94,6 +95,7 @@ sp_int sp_re_match(mrb_regexp_pattern *pat, const char *str);
 sp_int sp_re_match_at(mrb_regexp_pattern *pat, const char *str, sp_int pos);
 sp_bool sp_re_start_with(mrb_regexp_pattern *pat, const char *str);
 sp_int sp_re_match_next(mrb_regexp_pattern *pat, const char *str, sp_int pos);
+sp_int sp_re_match_next_kept(mrb_regexp_pattern *pat, const char *str, const char *kept, sp_int pos);
 sp_int sp_re_rindex(mrb_regexp_pattern *pat, const char *str);
 sp_StrArray *sp_re_rpartition(mrb_regexp_pattern *pat, const char *str);
 sp_bool sp_re_match_p(mrb_regexp_pattern *pat, const char *str);
@@ -142,6 +144,10 @@ const char *sp_re_to_s_str(void *pat);
 sp_int sp_re_options(void *pat);
 sp_bool sp_re_fixed_encoding_p(void *pat);
 int sp_re_encoding_kind(void *pat);
+uint32_t sp_re_union_flag(void *pat);   /* the flags a BINARY operand gives Regexp.union */
+uint32_t sp_re_union_str_flag(const char *s);   /* ...and a BINARY String operand with a high byte */
+const char *sp_re_union_part(void *pat, uint32_t *flags);
+const char *sp_re_union_part_str(const char *s, uint32_t *flags);
 sp_int sp_re_hash(void *pat);
 sp_bool sp_re_eq(void *a, void *b);
 sp_bool sp_re_casefold_p(void *pat);

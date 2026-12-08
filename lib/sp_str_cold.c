@@ -172,7 +172,10 @@ const char *sp_sym_inspect_key(const char *name) {SP_GC_ROOT_STR(name);
    only up to it silently truncated the result (the opportunistic NUL policy --
    fix what is met). U+0000 maps to itself and encodes as the one byte. */
 static const char*sp_str_case_bin(const char*s,int mode){size_t l=sp_str_byte_len(s);char*r=sp_str_alloc_raw(l+1);for(size_t i=0;i<l;i++){unsigned char c=(unsigned char)s[i];int lo=c>=0x61&&c<=0x7A,up=c>=0x41&&c<=0x5A;int toup=mode==0||(mode==3&&i==0);int todn=mode==1||(mode==3&&i>0);if(mode==2)c=lo?c-32:up?c+32:c;else if(toup&&lo)c-=32;else if(todn&&up)c+=32;r[i]=(char)c;}r[l]=0;sp_str_set_len(r,l);sp_str_mark_binary(r);return r;}
-static const char*sp_str_case_map(const char*s,uint32_t(*fn)(uint32_t),int up){SP_GC_ROOT_STR(s);if(sp_str_is_binary(s))return sp_str_case_bin(s,up?0:1);
+/* The Unicode case mappings read characters: a UTF-8 String with bytes that
+   are none is CRuby's ArgumentError (its :ascii option reads bytes) */
+static void sp_str_case_valid(const char*s){if(!sp_str_valid_encoding(s))sp_raise_cls("ArgumentError","input string invalid");}
+static const char*sp_str_case_map(const char*s,uint32_t(*fn)(uint32_t),int up){SP_GC_ROOT_STR(s);if(sp_str_is_binary(s))return sp_str_case_bin(s,up?0:1);sp_str_case_valid(s);
   size_t l=sp_str_byte_len(s);char*r=sp_str_alloc_raw(l*3+1);size_t oi=0;
   for(size_t i=0;i<l;){uint32_t cp;int n=sp_utf8_decode(s+i,&cp);i+=(size_t)n;
     uint32_t m=fn(cp);
@@ -209,7 +212,7 @@ sp_bool sp_str_casecmp_p(const char*a,const char*b){if(!a)sp_nil_recv("casecmp?"
 }
 const char*sp_str_upcase(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("upcase");return sp_str_case_map(s,sp_uc_toupper,1);}
 const char*sp_str_downcase(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("downcase");return sp_str_case_map(s,sp_uc_tolower,0);}
-static const char*sp_str_swapcase_f(const char*s,uint32_t(*fu)(uint32_t),uint32_t(*fl)(uint32_t)){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("swapcase");if(sp_str_is_binary(s))return sp_str_case_bin(s,2);size_t l=sp_str_byte_len(s);char*r=sp_str_alloc_raw(l*3+1);size_t oi=0;for(size_t i=0;i<l;){uint32_t cp;int n=sp_utf8_decode(s+i,&cp);i+=(size_t)n;
+static const char*sp_str_swapcase_f(const char*s,uint32_t(*fu)(uint32_t),uint32_t(*fl)(uint32_t)){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("swapcase");if(sp_str_is_binary(s))return sp_str_case_bin(s,2);sp_str_case_valid(s);size_t l=sp_str_byte_len(s);char*r=sp_str_alloc_raw(l*3+1);size_t oi=0;for(size_t i=0;i<l;){uint32_t cp;int n=sp_utf8_decode(s+i,&cp);i+=(size_t)n;
     uint32_t up=fu(cp),lo=fl(cp);uint32_t to[3];int k;
     /* where CRuby's swapcase is neither ("ǅ" swaps to "dž") */
     if(fu==sp_uc_toupper&&(k=sp_uc_special_of(SP_UC_SWAP,cp,to))){for(int j=0;j<k;j++)oi+=(size_t)sp_utf8_encode(to[j],r+oi);}
@@ -222,7 +225,7 @@ else oi+=(size_t)sp_utf8_encode(cp,r+oi);}r[oi]=0;sp_str_set_len(r,oi);return r;
 const char*sp_str_swapcase(const char*s){return sp_str_swapcase_f(s,sp_uc_toupper,sp_uc_tolower);}
 /* downcase(:fold): the full Unicode case folding ("ß" folds to "ss"); a
    BINARY String folds A-Z only (#11345) */
-const char*sp_str_downcase_fold(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("downcase");if(sp_str_is_binary(s))return sp_str_case_bin(s,1);
+const char*sp_str_downcase_fold(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("downcase");if(sp_str_is_binary(s))return sp_str_case_bin(s,1);sp_str_case_valid(s);
   size_t l=sp_str_byte_len(s);char*r=sp_str_alloc_raw(l*3+1);size_t oi=0;
   for(size_t i=0;i<l;){uint32_t cp;int n=sp_utf8_decode(s+i,&cp);i+=(size_t)n;
     if(n==1&&cp>=0x80){r[oi++]=(char)cp;continue;}
@@ -383,7 +386,7 @@ const char*sp_str_sub(const char*s,const char*pat,const char*rep){SP_GC_ROOT_STR
 /* (CRuby's capitalize answers the receiver itself for an empty String, in
    every encoding and option: the bytes come back as they are, so the box of
    the answer is the receiver's String) */
-static const char*sp_str_capitalize_f(const char*s,uint32_t(*fu)(uint32_t),uint32_t(*fl)(uint32_t)){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("capitalize");if(sp_str_byte_len(s)==0)return s;if(sp_str_is_binary(s))return sp_str_case_bin(s,3);size_t l=sp_str_byte_len(s);char*r=sp_str_alloc_raw(l*3+1);size_t oi=0;int first=1;for(size_t i=0;i<l;){uint32_t cp;int n=sp_utf8_decode(s+i,&cp);i+=(size_t)n;if(first){
+static const char*sp_str_capitalize_f(const char*s,uint32_t(*fu)(uint32_t),uint32_t(*fl)(uint32_t)){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("capitalize");if(sp_str_byte_len(s)==0)return s;if(sp_str_is_binary(s))return sp_str_case_bin(s,3);sp_str_case_valid(s);size_t l=sp_str_byte_len(s);char*r=sp_str_alloc_raw(l*3+1);size_t oi=0;int first=1;for(size_t i=0;i<l;){uint32_t cp;int n=sp_utf8_decode(s+i,&cp);i+=(size_t)n;if(first){
   /* the first character's titlecase ("ǆ" is "ǅ", "ß" is "Ss"); a Turkic
      mapping of i/I first */
   uint32_t u=fu(cp);
@@ -433,7 +436,80 @@ const char*sp_str_undump(const char*s){SP_GC_ROOT_STR(s);
   }
   out[oi]=0;sp_str_set_len(out,oi);return sp_str_bin_like(s,out);   /* the dumped String's encoding, as CRuby's undump keeps it */
 }
-const char*sp_str_succ_impl(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("succ");size_t l=sp_str_byte_len(s);if(l==0){char*r=sp_str_alloc_raw(1);r[0]=0;sp_str_set_len(r,0);return sp_str_bin_like(s,r);}/* a BINARY String's bytes are its characters: no alphanumeric among them, and the last byte steps with a carry (0xFF to 0x00, a 0x01 prepended past the first byte), as CRuby's does */if(sp_str_is_binary(s)){sp_int k=(sp_int)l-1;while(k>=0&&!((((unsigned char)s[k])>='0'&&((unsigned char)s[k])<='9')||(((unsigned char)s[k])>='a'&&((unsigned char)s[k])<='z')||(((unsigned char)s[k])>='A'&&((unsigned char)s[k])<='Z')))k--;if(k<0){char*r=sp_str_alloc_raw(l+2);memcpy(r+1,s,l);r[l+1]=0;sp_int i=(sp_int)l;for(;i>=1;i--){if((unsigned char)r[i]!=0xFF){r[i]=(char)((unsigned char)r[i]+1);break;}r[i]=0;}if(i>=1){memmove(r,r+1,l);r[l]=0;sp_str_set_len(r,l);}else{r[0]=1;sp_str_set_len(r,l+1);}return sp_str_bin_like(s,r);}}else{/* Find start of last codepoint */size_t lc=l-1;while(lc>0&&((unsigned char)s[lc]&0xC0)==0x80)lc--;if((unsigned char)s[lc]>=0x80){/* Multibyte tail: increment its codepoint */uint32_t cp;sp_utf8_decode(s+lc,&cp);cp++;char enc[4];int el=sp_utf8_encode(cp,enc);char*r=sp_str_alloc_raw(lc+el+1);memcpy(r,s,lc);memcpy(r+lc,enc,el);r[lc+el]=0;sp_str_set_len(r,lc+(size_t)el);return sp_str_bin_like(s,r);}}/* ASCII tail: CRuby's alnum-aware carry. The rightmost alphanumeric
+/* CRuby's rb_enc_precise_mbclen for UTF-8 over p..e: the length of the
+   character there, 0 when the bytes are the start of one cut short, -1 when
+   they are no character */
+static int sp_succ_mbclen(const unsigned char *p, const unsigned char *e) {
+  if (p >= e) return 0;
+  unsigned c = p[0];
+  if (c < 0x80) return 1;
+  int n = (c >= 0xC2 && c <= 0xDF) ? 2 : (c >= 0xE0 && c <= 0xEF) ? 3 : (c >= 0xF0 && c <= 0xF4) ? 4 : 0;
+  if (!n) return -1;
+  for (int i = 1; i < n; i++) {
+    if (p + i >= e) return 0;
+    unsigned b = p[i];
+    unsigned lo = 0x80, hi = 0xBF;
+    if (i == 1) {
+      if (c == 0xE0) lo = 0xA0;
+      else if (c == 0xED) hi = 0x9F;
+      else if (c == 0xF0) lo = 0x90;
+      else if (c == 0xF4) hi = 0x8F;
+    }
+    if (b < lo || b > hi) return -1;
+  }
+  return n;
+}
+/* CRuby's enc_succ_char: the next byte sequence of the same length that is
+   one character; 1 when it was found, 0 when every byte wrapped to 0x00 */
+static int sp_succ_char(unsigned char *p, int len) {
+  for (;;) {
+    int i;
+    for (i = len - 1; i >= 0 && p[i] == 0xFF; i--) p[i] = 0;
+    if (i < 0) return 0;
+    p[i]++;
+    int l = sp_succ_mbclen(p, p + len);
+    if (l > 0) {
+      if (l == len) return 1;
+      memset(p + l, 0xFF, (size_t)(len - l));
+    }
+    if (l < 0 && i < len - 1) {
+      int len2;
+      for (len2 = len - 1; 0 < len2; len2--)
+        if (sp_succ_mbclen(p, p + len2) >= 0) break;
+      memset(p + len2 + 1, 0xFF, (size_t)(len - (len2 + 1)));
+    }
+  }
+}
+/* String#succ of a UTF-8 String with no alphanumeric, as CRuby's str_succ
+   has it: the characters from the right step to the next character of
+   their length (bytes that are no character are passed over), a wrap
+   carries into the one to the left, and a carry out of the first prepends
+   "\x01". `s` holds `l` bytes. */
+static char *sp_str_succ_nonalnum(const char *s, size_t l) {
+  char *r = sp_str_alloc_raw(l + 2);
+  memcpy(r + 1, s, l); r[l + 1] = 0;
+  unsigned char *b = (unsigned char *)r + 1, *e = b + l, *q = e;
+  size_t carry_pos = 0;
+  while (q > b) {
+    q--;
+    while (q > b && (*q & 0xC0) == 0x80) q--;
+    int cl = sp_succ_mbclen(q, e);
+    if (cl <= 0) continue;
+    unsigned char tmp[4];
+    memcpy(tmp, q, (size_t)cl);
+    int found = sp_succ_char(tmp, cl);
+    memcpy(q, tmp, (size_t)cl);
+    if (found) { memmove(r, r + 1, l + 1); sp_str_set_len(r, l); return r; }
+    /* wrapped to \0...\0: on to the next character of that length */
+    if (sp_succ_mbclen(q, q + cl) != cl) sp_succ_char(q, cl);
+    carry_pos = (size_t)(q - b);
+  }
+  memmove(r, r + 1, carry_pos);
+  r[carry_pos] = 1;
+  sp_str_set_len(r, l + 1);
+  return r;
+}
+const char*sp_str_succ_impl(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("succ");size_t l=sp_str_byte_len(s);if(l==0){char*r=sp_str_alloc_raw(1);r[0]=0;sp_str_set_len(r,0);return sp_str_bin_like(s,r);}/* a BINARY String's bytes are its characters: no alphanumeric among them, and the last byte steps with a carry (0xFF to 0x00, a 0x01 prepended past the first byte), as CRuby's does */if(sp_str_is_binary(s)){sp_int k=(sp_int)l-1;while(k>=0&&!((((unsigned char)s[k])>='0'&&((unsigned char)s[k])<='9')||(((unsigned char)s[k])>='a'&&((unsigned char)s[k])<='z')||(((unsigned char)s[k])>='A'&&((unsigned char)s[k])<='Z')))k--;if(k<0){char*r=sp_str_alloc_raw(l+2);memcpy(r+1,s,l);r[l+1]=0;sp_int i=(sp_int)l;for(;i>=1;i--){if((unsigned char)r[i]!=0xFF){r[i]=(char)((unsigned char)r[i]+1);break;}r[i]=0;}if(i>=1){memmove(r,r+1,l);r[l]=0;sp_str_set_len(r,l);}else{r[0]=1;sp_str_set_len(r,l+1);}return sp_str_bin_like(s,r);}}else{/* no ASCII alphanumeric: CRuby steps the characters themselves (a letter above ASCII steps the same way to its next character) */{size_t ai=0;while(ai<l&&!((s[ai]>=0x30&&s[ai]<=0x39)||((s[ai]|0x20)>=0x61&&(s[ai]|0x20)<=0x7a)))ai++;if(ai==l)return sp_str_bin_like(s,sp_str_succ_nonalnum(s,l));}/* Find start of last codepoint */size_t lc=l-1;while(lc>0&&((unsigned char)s[lc]&0xC0)==0x80)lc--;if((unsigned char)s[lc]>=0x80){/* Multibyte tail: increment its codepoint */uint32_t cp;sp_utf8_decode(s+lc,&cp);cp++;char enc[4];int el=sp_utf8_encode(cp,enc);char*r=sp_str_alloc_raw(lc+el+1);memcpy(r,s,lc);memcpy(r+lc,enc,el);r[lc+el]=0;sp_str_set_len(r,lc+(size_t)el);return sp_str_bin_like(s,r);}}/* ASCII tail: CRuby's alnum-aware carry. The rightmost alphanumeric
    increments; a wrap (9->0, z->a, Z->A) carries into the adjacent character
    when it is alphanumeric of any class, else into the nearest alphanumeric
    to the left of the SAME class (digit vs alpha); with no carry target left,
@@ -479,22 +555,41 @@ const char*sp_str_succ_n(const char*s,sp_int n){SP_GC_ROOT_STR(s);for(sp_int i=0
    so \1-\9 expand to nothing; \\ -> \, \& and \0 -> the whole match; any other
    \c keeps both characters. Returns a malloc'd C string the caller frees.
    Returns NULL when the replacement has no backslash (caller uses rep as-is). */
+static void sc_buf_reserve(char **buf, size_t *cap, size_t len, size_t add) {
+  if (len >= SIZE_MAX || add > SIZE_MAX - 1 - len) sp_oom_die();
+  size_t need = len + add + 1;
+  if (need <= *cap) return;
+  size_t nc = *cap ? *cap : 64;
+  while (nc < need) nc = nc <= SIZE_MAX / 2 ? nc * 2 : need;
+  char *p = (char *)realloc(*buf, nc);
+  if (!p) sp_oom_die();
+  *buf = p;
+  *cap = nc;
+}
+static void sc_buf_append(char **buf, size_t *len, size_t *cap, const char *src, size_t n) {
+  sc_buf_reserve(buf, cap, *len, n);
+  if (n) memcpy(*buf + *len, src, n);
+  *len += n;
+}
+static void sc_buf_push(char **buf, size_t *len, size_t *cap, char c) {
+  sc_buf_reserve(buf, cap, *len, 1);
+  (*buf)[(*len)++] = c;
+}
 static char *sp_str_rep_expand(const char *rep, const char *match, size_t mlen, size_t *olen) {
   size_t rl = sp_str_byte_len(rep);
   if (!rep || !memchr(rep, '\\', rl)) return NULL;
-  size_t cap = rl + mlen + 1, ol = 0;
-  char *out = (char *)malloc(cap);
+  char *out = NULL; size_t ol = 0, cap = 0;
+  sc_buf_reserve(&out, &cap, rl, mlen);
   for (size_t i = 0; i < rl; i++) {
     if (rep[i] == '\\' && i + 1 < rl) {
       char d = rep[i + 1]; i++;
-      if (d == '\\') { if (ol + 1 >= cap) { cap = cap * 2 + 1; out = (char *)realloc(out, cap); } out[ol++] = '\\'; }
-      else if (d == '&' || d == '0') { if (ol + mlen >= cap) { cap = (ol + mlen) * 2 + 1; out = (char *)realloc(out, cap); } memcpy(out + ol, match, mlen); ol += mlen; }
+      if (d == '\\') sc_buf_push(&out, &ol, &cap, '\\');
+      else if (d == '&' || d == '0') sc_buf_append(&out, &ol, &cap, match, mlen);
       else if (d >= '1' && d <= '9') { /* no capture groups: empty */ }
-      else { if (ol + 2 >= cap) { cap = cap * 2 + 1; out = (char *)realloc(out, cap); } out[ol++] = '\\'; out[ol++] = d; }
+      else { sc_buf_push(&out, &ol, &cap, '\\'); sc_buf_push(&out, &ol, &cap, d); }
     }
     else {
-      if (ol + 1 >= cap) { cap = cap * 2 + 1; out = (char *)realloc(out, cap); }
-      out[ol++] = rep[i];
+      sc_buf_push(&out, &ol, &cap, rep[i]);
     }
   }
   out[ol] = 0;
@@ -518,8 +613,10 @@ const char*sp_str_gsub(const char*s,const char*pat,const char*rep){SP_GC_ROOT_ST
     sp_re_sub_matched=1;
     /* Empty pattern: insert rep between every codepoint + at start/end.
        Result size: (chars+1) * rl + sl. */
+    if (sl >= SIZE_MAX - 1 || (rl > 0 && sl + 1 > (SIZE_MAX - sl - 1) / rl)) sp_oom_die();
     size_t cap=sl+(rl*(sl+1))+1;
     char*out=(char*)malloc(cap);
+    if (!out) sp_oom_die();
     size_t ol=0;
     memcpy(out+ol,rp,rl); ol+=rl;
     for(size_t i=0;i<sl;){
@@ -532,19 +629,16 @@ const char*sp_str_gsub(const char*s,const char*pat,const char*rep){SP_GC_ROOT_ST
     if(sp_re_track_last)sp_re_set_lit_match(s,(sp_int)sl,(sp_int)sl);   /* `$~`: the last, empty, match at the end */
     char*r=sp_str_alloc(ol); memcpy(r,out,ol); sp_str_set_len(r,ol); free(out); if(rep_exp)free(rep_exp); return sp_str_bin_cat_like(s,rep,r);
   }
-  size_t cap=(sl*2)+1;
-  char*out=(char*)malloc(cap);
-  size_t ol=0;
+  char*out=NULL; size_t ol=0, cap=0;
+  sc_buf_reserve(&out, &cap, 0, sl);
   const char*p=s;const char*se=s+sl;const char*last=NULL;
   while(p<se){
     const char*f=sp_bytestr(p,(size_t)(se-p),pat,pl);
-    if(!f){size_t n=(size_t)(se-p);if(ol+n>=cap){cap=((ol+n)*2)+1;out=(char*)realloc(out,cap);}memcpy(out+ol,p,n);ol+=n;break;}
+    if(!f){sc_buf_append(&out,&ol,&cap,p,(size_t)(se-p));break;}
     sp_re_sub_matched=1;
     last=f;
-    size_t n=(size_t)(f-p);
-    if(ol+n+rl>=cap){cap=((ol+n+rl)*2)+1;out=(char*)realloc(out,cap);}
-    memcpy(out+ol,p,n);ol+=n;
-    memcpy(out+ol,rp,rl);ol+=rl;
+    sc_buf_append(&out,&ol,&cap,p,(size_t)(f-p));
+    sc_buf_append(&out,&ol,&cap,rp,rl);
     p=f+pl;
   }
   /* `$~` is the last match, or nil when there was none */

@@ -1,0 +1,15 @@
+true
+true
+false
+false
+true
+true
+false
+true
+true
+true
+true
+false
+false
+NoMethodError: undefined method 'start_with?' for nil
+NoMethodError: undefined method 'end_with?' for an instance of Integer

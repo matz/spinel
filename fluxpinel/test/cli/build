@@ -1,0 +1,2 @@
+# A program with the name of a subcommand (test/cli/cases.rb).
+p [:the_file_build, ARGV]

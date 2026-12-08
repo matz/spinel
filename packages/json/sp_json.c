@@ -87,8 +87,10 @@ SP_COLD static SP_NOINLINE void jb_grow_heap(jbuf *b, size_t cap) {
   b->cap = cap;
 }
 static void jb_add(jbuf *b, const char *s, size_t n) {
-  if (b->len + n + 1 > b->cap) {
-    size_t cap = (b->len + n + 1) * 2;
+  if (SP_UNLIKELY(n >= b->cap - b->len)) {
+    if (n > SIZE_MAX - b->len - 1) sp_oom_die();
+    size_t need = b->len + n + 1;
+    size_t cap = need > SIZE_MAX / 2 ? need : need * 2;
     if (b->heap) jb_grow_heap(b, cap);
     else if (b->stk) {
       char *q = (char *)malloc(cap);
@@ -109,7 +111,7 @@ static void jb_add(jbuf *b, const char *s, size_t n) {
    jb_add's room for a terminator), where a one-byte copy through jb_add was a
    call and a memcpy per comma and colon */
 static inline void jb_c(jbuf *b, char c) {
-  if (b->len + 2 <= b->cap) { b->p[b->len++] = c; return; }
+  if (b->cap - b->len >= 2) { b->p[b->len++] = c; return; }
   jb_add(b, &c, 1);
 }
 /* Hand the buffer to the collector before running code that may not come back.
@@ -456,6 +458,17 @@ void sp_json_walk_keep(void *w, void *st) { ((jbuf *)w)->hook_state = st; }
 int sp_json_walk_depth(void *w) { return ((jbuf *)w)->hook_depth; }
 int sp_json_walk_dump(void *w) { return ((jbuf *)w)->dump; }
 
+static sp_RbVal sp_json_user_hook(sp_RbVal v, sp_RbVal st, sp_int depth) {
+  SP_GC_ROOT_RBVAL(v);
+  SP_GC_ROOT_RBVAL(st);
+  jbuf w; memset(&w, 0, sizeof w);
+  w.hook_state = st.tag == SP_TAG_OBJ && st.cls_id >= 0 ? st.v.p : NULL;
+  w.hook_depth = (int)depth;
+  SP_GC_ROOT(w.hook_state);
+  const char *t = sp_obj_to_json_fn(sp_json_user_view(v), &w);
+  return t ? sp_box_str_new(t) : sp_box_nil();
+}
+
 /* JSON.__user_call: a program object's own #to_json called through the
    generated hook with the State walk's State st, at its depth, as json's
    generator calls obj.to_json(state): its String, CRuby's TypeError for an
@@ -463,13 +476,7 @@ int sp_json_walk_dump(void *w) { return ((jbuf *)w)->dump; }
    (the State walk calls the method itself) */
 sp_RbVal sp_json_user_call(sp_RbVal v, sp_RbVal st, sp_int depth) {
   if (!sp_obj_to_json_fn || v.tag != SP_TAG_OBJ || !v.v.p) return sp_box_nil();
-  SP_GC_ROOT_RBVAL(v);
-  SP_GC_ROOT_RBVAL(st);
-  jbuf w; memset(&w, 0, sizeof w);
-  w.hook_state = st.tag == SP_TAG_OBJ ? st.v.p : NULL;
-  w.hook_depth = (int)depth;
-  const char *t = sp_obj_to_json_fn(sp_json_user_view(v), &w);
-  return t ? sp_box_str_new(t) : sp_box_nil();
+  return sp_json_user_hook(v, st, depth);
 }
 
 /* JSON.__user_json: what an object's or a Symbol's own #to_json answers --
@@ -479,13 +486,7 @@ sp_RbVal sp_json_user_call(sp_RbVal v, sp_RbVal st, sp_int depth) {
    walk's State st at its depth, as json's generator calls obj.to_json(state). */
 sp_RbVal sp_json_user_text(sp_RbVal v, sp_RbVal st, sp_int depth) {
   if (!sp_obj_to_json_fn || !((v.tag == SP_TAG_OBJ && v.v.p) || v.tag == SP_TAG_SYM)) return sp_box_nil();
-  SP_GC_ROOT_RBVAL(st);
-  jbuf w; memset(&w, 0, sizeof w);
-  w.hook_state = st.tag == SP_TAG_OBJ ? st.v.p : NULL;
-  w.hook_depth = (int)depth;
-  SP_GC_ROOT(w.hook_state);
-  const char *t = sp_obj_to_json_fn(sp_json_user_view(v), &w);
-  return t ? sp_box_str_new(t) : sp_box_nil();
+  return sp_json_user_hook(v, st, depth);
 }
 
 /* A program #to_json whose answer may be of any class, as the generated
@@ -925,21 +926,23 @@ static void sp_json_val_b(jbuf *b, sp_RbVal v, int depth) {
   if (v.tag != SP_TAG_OBJ) { sp_json_leaf_b(b, v); return; }
   int kind = sp_json_kind_fn ? sp_json_kind_fn(v) : 0;
   if (kind == 1 || kind == 2) {
+    SP_GC_ROOT_RBVAL(v);
     const char *uj = sp_json_bsub_json(b, v);
     if (uj) { jb_gcs(b, uj, (size_t)sp_str_byte_len(uj)); return; }
-  }
-  if (kind == 1) {  /* array */
-    if (depth >= sp_json_max_depth(b)) sp_json_too_deep(b);
-    sp_int n = sp_json_len_fn(v);
-    jb_c(b, '[');
-    for (sp_int i = 0; i < n; i++) {
-      if (i) jb_c(b, ',');
-      sp_json_val_b(b, sp_json_aref_fn(v, i), depth + 1);
+    if (kind == 1) {  /* array */
+      if (depth >= sp_json_max_depth(b)) sp_json_too_deep(b);
+      sp_int n = sp_json_len_fn(v);
+      jb_c(b, '[');
+      for (sp_int i = 0; i < n; i++) {
+        /* an element's own #to_json may have shortened the Array */
+        if (i && b->heap && i >= sp_json_len_fn(v)) break;
+        if (i) jb_c(b, ',');
+        sp_json_val_b(b, sp_json_aref_fn(v, i), depth + 1);
+      }
+      jb_c(b, ']');
+      return;
     }
-    jb_c(b, ']');
-    return;
-  }
-  if (kind == 2) {  /* hash */
+    /* kind == 2: hash */
     if (depth >= sp_json_max_depth(b)) sp_json_too_deep(b);
     sp_int n = sp_json_len_fn(v);
     jb_c(b, '{');
@@ -1026,26 +1029,27 @@ static void sp_json_pretty_val(jbuf *b, sp_RbVal v, int depth) {
   if (v.tag == SP_TAG_OBJ) {
     int kind = sp_json_kind_fn ? sp_json_kind_fn(v) : 0;
     if (kind == 1 || kind == 2) {   /* (an Array or Hash subclass's own #to_json) */
+      SP_GC_ROOT_RBVAL(v);
       const char *uj = sp_json_bsub_json(b, v);
       if (uj) { sp_json_pretty_user(b, uj, depth); return; }
-    }
-    if (kind == 1) {  /* array */
-      if (depth >= sp_json_max_depth(b)) sp_json_too_deep(b);
-      sp_int n = sp_json_len_fn(v);
-      if (n == 0) { jb_add(b, "[]", 2); return; }
-      jb_c(b, '[');
-      for (sp_int i = 0; i < n; i++) {
-        if (i) jb_c(b, ',');
+      if (kind == 1) {  /* array */
+        if (depth >= sp_json_max_depth(b)) sp_json_too_deep(b);
+        sp_int n = sp_json_len_fn(v);
+        if (n == 0) { jb_add(b, "[]", 2); return; }
+        jb_c(b, '[');
+        for (sp_int i = 0; i < n; i++) {
+          if (i && b->heap && i >= sp_json_len_fn(v)) break;
+          if (i) jb_c(b, ',');
+          jb_c(b, '\n');
+          sp_json_indent(b, depth + 1);
+          sp_json_pretty_val(b, sp_json_aref_fn(v, i), depth + 1);
+        }
         jb_c(b, '\n');
-        sp_json_indent(b, depth + 1);
-        sp_json_pretty_val(b, sp_json_aref_fn(v, i), depth + 1);
+        sp_json_indent(b, depth);
+        jb_c(b, ']');
+        return;
       }
-      jb_c(b, '\n');
-      sp_json_indent(b, depth);
-      jb_c(b, ']');
-      return;
-    }
-    if (kind == 2) {  /* hash */
+      /* kind == 2: hash */
       if (depth >= sp_json_max_depth(b)) sp_json_too_deep(b);
       sp_int n = sp_json_len_fn(v);
       if (n == 0) { jb_add(b, "{}", 2); return; }
@@ -1300,8 +1304,8 @@ static const char *jp_string(jrd *j) {
     sp_str_set_len(r, n);
     return r;
   }
-  jbuf b; memset(&b, 0, sizeof b);
-#define JP_STR_RAISE(at, msg) do { free(b.p); jp_raise(j, (at), (msg), 1); } while (0)
+  char stk[JB_STACK_N]; jbuf b; JB_ON_STACK(b, stk);
+#define JP_STR_RAISE(at, msg) do { jb_release(&b); jp_raise(j, (at), (msg), 1); } while (0)
   const char *seg = s, *e = s;
   while (e < q) {
     if (*e != '\\') { jb_c(&b, *e++); continue; }
@@ -1639,6 +1643,7 @@ sp_RbVal sp_json_parse(const char *s) { return sp_json_parse_limit(s, SP_JSON_MA
 /* With SP_JSON_PF_DECIMAL the answer is [tree, floats]: each float of the
    document is its text, a String in the tree that is also in `floats`. */
 sp_RbVal sp_json_parse_flags(const char *s, sp_int max_nesting, sp_int flags) {
+  SP_GC_ROOT_STR(s);
   sp_RbVal dec = sp_box_nil();
   SP_GC_ROOT_RBVAL(dec);
   if (flags & SP_JSON_PF_DECIMAL) dec = sp_box_poly_array(sp_PolyArray_new());

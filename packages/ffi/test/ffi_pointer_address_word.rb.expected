@@ -1,0 +1,19 @@
+8
+48
+32
+64
+80
+true
+1024
+true
+true
+true
+true
+NameError
+nil
+RangeError
+RangeError
+TypeError: wrong argument type, expected Integer or FFI::Pointer
+TypeError: wrong argument type, expected Integer or FFI::Pointer
+TypeError: wrong argument type, expected Integer or FFI::Pointer
+TypeError: wrong argument type, expected Integer or FFI::Pointer

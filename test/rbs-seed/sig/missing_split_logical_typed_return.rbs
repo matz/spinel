@@ -1,0 +1,6 @@
+class MslWidget
+  @value: MslGadget
+  def initialize: (MslGadget value) -> void
+  def either: (String key, ?bool force) -> MslGadget
+  def both: (String key, ?bool force) -> MslGadget
+end

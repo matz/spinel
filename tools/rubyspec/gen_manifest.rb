@@ -36,7 +36,11 @@ BYDESIGN = [
   # limitations.md "By design": a Ruby 2.x keyword shim, and the string-named
   # Struct form
   /Proc#ruby2_keywords is not supported/,
-  /Struct\.new with a string name/
+  /Struct\.new with a string name/,
+  # the compiler's own wording for an encoding it does not carry: String is
+  # UTF-8 / binary only (#11891), so a fallback: option on String#encode has
+  # nothing to fall back from
+  /String#encode with the fallback/
 ].freeze
 
 # An example that compiles but dies on a reflection call: the method-table
@@ -46,10 +50,26 @@ BYDESIGN = [
 # Float.instance_method(:arg)`, `Kernel.private_instance_methods(false)
 # .should.include?(:Array)` -- so they would otherwise sit on the frontier.
 BYDESIGN_ERROR = [
+  # String is UTF-8 / binary only (#11891): a transcode to UTF-16/32, EUC-JP,
+  # ISO-8859-x and the like is refused at run time with this message
+  /spinel has UTF-8, ASCII-8BIT and US-ASCII only/,
+  # spinel always compiles String literals frozen (the project's own tests
+  # run CRuby with --enable-frozen-string-literal); the oracle here does not,
+  # so an example that mutates a literal dies with FrozenError by design
+  /can't modify frozen String/,
   /undefined method '(instance_method|public_instance_method|instance_methods|private_instance_methods|public_instance_methods|protected_instance_methods|methods|public_methods|private_methods|protected_methods|singleton_methods|owner|unbind)' for /
 ].freeze
 
+# A FAIL carries no diagnostic (only "MSPEC-DONE pass=N fail=M") and a few
+# ERRORs die with a message that says nothing about why (a wrong exception, a
+# wrong Encoding): the examples that need an unsupported encoding are named in
+# bydesign_names.txt as <suite>/<example>. The suite is read from the results
+# file's name (rubyspec-results-core-string.tsv or core-string.tsv).
+BYDESIGN_NAMES = File.readlines(File.join(__dir__, "bydesign_names.txt"), chomp: true)
+                     .reject { |l| l.empty? || l.start_with?("#") }.to_h { |n| [n, true] }.freeze
+
 results = ARGV[0] or abort "usage: gen_manifest.rb RESULTS_TSV"
+suite = File.basename(results)[/(language|core-[a-z]+)/, 1]
 
 # read as bytes: an ERROR row carries the last line the example printed,
 # which need not be valid in the locale's encoding (or in any)
@@ -69,18 +89,20 @@ rows.each do |name, status, detail|
     status = "REJECT-BYDESIGN"
   elsif status == "ERROR" && detail && BYDESIGN_ERROR.any? { |re| re =~ detail }
     status = "ERROR-BYDESIGN"
+  elsif %w[FAIL ERROR REJECT].include?(status) && suite && BYDESIGN_NAMES["#{suite}/#{name}"]
+    status = "#{status}-BYDESIGN"
   end
   counts[status] += 1
   puts "#{name}\t#{status}"
 end
 
 pass = counts["PASS"]
-bydesign = counts["REJECT-BYDESIGN"] + counts["ERROR-BYDESIGN"]
+bydesign = counts.sum { |k, v| k.end_with?("-BYDESIGN") ? v : 0 }
 skew = counts["HARNESS-SKEW"]
 total = counts.values.sum
 denom = total - bydesign - skew
 warn "manifest: #{pass} PASS / #{counts["FAIL"]} FAIL / #{counts["REJECT"]} REJECT " \
      "/ #{counts["REJECT-BYDESIGN"]} REJECT-BYDESIGN / #{counts["ERROR"]} ERROR " \
-     "/ #{counts["ERROR-BYDESIGN"]} ERROR-BYDESIGN / #{skew} SKEW"
+     "/ #{counts["ERROR-BYDESIGN"]} ERROR-BYDESIGN / #{counts["FAIL-BYDESIGN"]} FAIL-BYDESIGN / #{skew} SKEW"
 warn format("adjusted score: %d/%d = %.1f%% (denominator excludes by-design and skew)",
             pass, denom, 100.0 * pass / denom)

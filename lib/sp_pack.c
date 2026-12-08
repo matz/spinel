@@ -197,13 +197,13 @@ static void pk_flt_directive(char spec, double v, char **buf, size_t *len, size_
       break;
     }
     case 'F': case 'f': {
-      float f = (float)v;
+      float f = isnan(v) ? (float)NAN : (float)v;   /* any NaN is the quiet one, as CRuby VALUE_to_float has it */
       memcpy(tmp, &f, 4);
       pk_append(buf, len, cap, tmp, 4);
       break;
     }
     case 'e': case 'g': {
-      float f = (float)v;
+      float f = isnan(v) ? (float)NAN : (float)v;   /* any NaN is the quiet one, as CRuby VALUE_to_float has it */
       uint32_t bits; memcpy(&bits, &f, 4);
       pk_put_bits(tmp, bits, 4, spec == 'g');
       pk_append(buf, len, cap, tmp, 4);
@@ -631,8 +631,10 @@ static void pk_str_bytes_directive(char spec, int64_t count, const char *s, size
     for (size_t bi = 0; bi < (n + 1) / 2; bi++) {
       char c0 = (2 * bi < n && 2 * bi < sl) ? s[2 * bi] : '0';
       char c1 = (2 * bi + 1 < n && 2 * bi + 1 < sl) ? s[2 * bi + 1] : '0';
-      int hi = (c0 >= '0' && c0 <= '9') ? c0 - '0' : (c0 | 0x20) - 'a' + 10;
-      int lo = (c1 >= '0' && c1 <= '9') ? c1 - '0' : (c1 | 0x20) - 'a' + 10;
+      /* CRuby's nibble of any byte: an ASCII letter's low bits plus 9, any
+         other byte's low bits ("z" is 3, a byte of "é" its low four bits) */
+      int hi = (((unsigned char)c0 | 0x20) >= 'a' && ((unsigned char)c0 | 0x20) <= 'z') ? ((c0 & 15) + 9) & 15 : c0 & 15;
+      int lo = (((unsigned char)c1 | 0x20) >= 'a' && ((unsigned char)c1 | 0x20) <= 'z') ? ((c1 & 15) + 9) & 15 : c1 & 15;
       char byte = (char)((spec == 'H') ? ((hi << 4) | lo) : ((lo << 4) | hi));
       pk_append(buf, len, cap, &byte, 1);
     }
@@ -679,9 +681,8 @@ static int pk_is_str_spec(char spec) {
 }
 
 /* One String directive over element `e` (`have` 0: the elements ran out,
-   which raises), shared by the four pack entry points so a typed
-   Array's element converts as a poly one's does. Even a zero byte count
-   consumes one element. */
+   which raises), used by pk_pack_run so a typed Array's element converts
+   as a poly one's does. Even a zero byte count consumes one element. */
 static void pk_str_spec(char spec, int64_t count, sp_RbVal e, int have,
                         char **buf, size_t *len, size_t *cap) {
   size_t sl = 0;
@@ -705,10 +706,9 @@ static void pk_str_spec(char spec, int64_t count, sp_RbVal e, int have,
 
 /* X backs the output up; @ pads with NUL to (or truncates to) an absolute
    length. Both were dropped, so the packed bytes came out shifted (#3553).
-   Shared by the four pack entry points, whose prologues are otherwise
-   identical. Returns 1 when it handled the directive (caller should
-   `continue`), 0 for any other spec. A star counts zero for X, @ and x;
-   none of them consumes an array element. */
+   Used by pk_pack_run. Returns 1 when it handled the directive (caller
+   should `continue`), 0 for any other spec. A star counts zero for X, @
+   and x; none of them consumes an array element. */
 static inline int pk_cursor_directive(char spec, int64_t count, char **buf, size_t *len, size_t *cap) {
   if (spec == 'X') {
     size_t back = count < 0 ? 0 : (size_t)count;
@@ -761,136 +761,6 @@ static int pk_fmt_utf8(const char *fmt) {
   return u;
 }
 
-const char *sp_IntArray_pack(sp_IntArray *arr, const char *fmt) {SP_GC_ROOT(arr);
-  if (SP_UNLIKELY(!arr)) sp_nil_recv("pack"); if (!fmt) return sp_str_empty;
-  size_t cap = 64;
-  char *buf = (char *)malloc(cap);
-  if (!buf) { perror("malloc"); exit(1); }
-  size_t len = 0;
-  sp_int idx = 0;
-  const char *p = fmt;
-  while (*p) {
-    char spec = *p++;
-    spec = pk_native_spec(spec, p);
-    if (spec == ' ' || spec == '\t' || spec == '\n' || spec == '\v' || spec == '\f' || spec == '\r') continue;
-    if (spec == '#') { while (*p && *p != '\n') p++; continue; }   /* a comment, to the end of the line */
-    int big = 0;
-    int64_t count = pk_parse_count_mods(spec, &p, &big, buf);
-    if (pk_cursor_directive(spec, count, &buf, &len, &cap)) continue;
-    /* a String directive converts the element as CRuby does: an Integer
-       is no String (TypeError), a nil element (its bit) is nil */
-    if (pk_is_str_spec(spec)) {
-      int have = idx < arr->len;
-      pk_str_spec(spec, count, have ? sp_IntArray_box_elem(arr, idx) : sp_box_int(0), have, &buf, &len, &cap);
-      idx++;
-      continue;
-    }
-    /* w: BER-compressed integers (base-128, high bit = continuation). */
-    if (spec == 'w') {
-      int64_t wc = count < 0 ? arr->len - idx : count;
-      for (int64_t k = 0; k < wc; k++) {
-        if (idx < arr->len && sp_IntArray_elem_nil(arr, idx)) pk_nil_elem(0, buf);
-        int64_t sv = (idx < arr->len) ? arr->data[arr->start + idx] : (pk_too_few(buf), 0); idx++;
-        pk_ber_int(sv, &buf, &len, &cap);
-      }
-      continue;
-    }
-    if (count < 0) count = arr->len - idx;
-    if (count < 0) count = 0;
-    if (pk_is_flt_spec(spec)) {
-      for (int64_t k = 0; k < count; k++) {
-        if (idx < arr->len && sp_IntArray_elem_nil(arr, idx)) pk_nil_elem(1, buf);
-        double dv = (idx < arr->len) ? (double)arr->data[arr->start + idx] : (pk_too_few(buf), 0.0);
-        idx++;
-        pk_flt_directive(spec, dv, &buf, &len, &cap);
-      }
-      continue;
-    }
-    for (int64_t k = 0; k < count; k++) {
-      int64_t v = (idx < arr->len) ? arr->data[arr->start + idx] : pk_missing_int(spec, buf);
-      if (idx < arr->len && sp_IntArray_elem_nil(arr, idx) && pk_int_directive_consumes(spec)) pk_nil_elem(0, buf);
-      idx++;
-      if (!pk_int_directive(spec, v, big, &buf, &len, &cap)) idx--;
-    }
-  }
-  /* Hand back via GC-tracked sp_str_alloc so the main file's GC
-     can free the buffer. */
-  char *r = sp_str_alloc(len);
-  memcpy(r, buf, len);
-  sp_str_set_len(r, len);
-  if (!pk_fmt_utf8(fmt)) sp_str_mark_binary(r);   /* pack answers ASCII-8BIT bytes: inspect them \xNN */
-  free(buf);
-  return r;
-}
-
-/* Pack a Float array: the float/double directives pack the element's
-   IEEE-754 encoding directly; the integer directives truncate toward zero
-   via pk_flt_to_int (CRuby coerces Float through an exact Integer the same
-   way, so [1.5].pack("C") is "\x01" and NaN/Infinity raise
-   FloatDomainError). Mirrors sp_IntArray_pack otherwise -- note
-   sp_FloatArray has no `start` offset field. */
-const char *sp_FloatArray_pack(sp_FloatArray *arr, const char *fmt) {
-  if (SP_UNLIKELY(!arr)) sp_nil_recv("pack"); if (!fmt) return sp_str_empty;
-  size_t cap = 64;
-  char *buf = (char *)malloc(cap);
-  if (!buf) { perror("malloc"); exit(1); }
-  size_t len = 0;
-  sp_int idx = 0;
-  const char *p = fmt;
-  while (*p) {
-    char spec = *p++;
-    spec = pk_native_spec(spec, p);
-    if (spec == ' ' || spec == '\t' || spec == '\n' || spec == '\v' || spec == '\f' || spec == '\r') continue;
-    if (spec == '#') { while (*p && *p != '\n') p++; continue; }   /* a comment, to the end of the line */
-    int big = 0;
-    int64_t count = pk_parse_count_mods(spec, &p, &big, buf);
-    if (pk_cursor_directive(spec, count, &buf, &len, &cap)) continue;
-    /* a String directive converts the element as CRuby does: a Float is no
-       String (TypeError), a nil element (its bit) is nil */
-    if (pk_is_str_spec(spec)) {
-      int have = idx < arr->len;
-      pk_str_spec(spec, count, have ? sp_FloatArray_box_elem(arr, idx) : sp_box_float(0.0), have, &buf, &len, &cap);
-      idx++;
-      continue;
-    }
-    if (spec == 'w') {
-      int64_t wc = count < 0 ? arr->len - idx : count;
-      for (int64_t k = 0; k < wc; k++) {
-        if (idx >= arr->len) pk_too_few(buf);
-        if (sp_FloatArray_elem_nil(arr, idx)) pk_nil_elem(0, buf);
-        sp_float v = arr->data[idx++];
-        pk_ber_poly(sp_box_float(v), &buf, &len, &cap);
-      }
-      continue;
-    }
-    if (count < 0) count = arr->len - idx;
-    if (count < 0) count = 0;
-    if (pk_is_flt_spec(spec)) {
-      for (int64_t k = 0; k < count; k++) {
-        double dv = (idx < arr->len) ? arr->data[idx] : (pk_too_few(buf), 0.0);
-        if (idx < arr->len && sp_FloatArray_elem_nil(arr, idx)) pk_nil_elem(1, buf);
-        idx++;
-        pk_flt_directive(spec, dv, &buf, &len, &cap);
-      }
-      continue;
-    }
-    for (int64_t k = 0; k < count; k++) {
-      if (idx < arr->len && sp_FloatArray_elem_nil(arr, idx) && pk_int_directive_consumes(spec)) pk_nil_elem(0, buf);
-      int64_t v = (idx < arr->len)
-                  ? (spec == 'U' ? pk_flt_to_u(arr->data[idx], buf) : pk_flt_to_int(arr->data[idx], buf))
-                  : pk_missing_int(spec, buf);
-      idx++;
-      if (!pk_int_directive(spec, v, big, &buf, &len, &cap)) idx--;
-    }
-  }
-  char *r = sp_str_alloc(len);
-  memcpy(r, buf, len);
-  sp_str_set_len(r, len);
-  if (!pk_fmt_utf8(fmt)) sp_str_mark_binary(r);   /* pack answers ASCII-8BIT bytes: inspect them \xNN */
-  free(buf);
-  return r;
-}
-
 /* p: a count of elements, each a String's address (nil's NULL), a
    pointer-sized J as CRuby packs it; P: one, its count the length of what
    it points to (#9349). A boxed element wrote nothing. */
@@ -908,80 +778,34 @@ static void pk_ptr_poly(char spec, int64_t count, sp_PolyArray *arr, sp_int *idx
   }
 }
 
-const char *sp_PolyArray_pack(sp_PolyArray *arr, const char *fmt) {SP_GC_ROOT(arr);
-  if (SP_UNLIKELY(!arr)) sp_nil_recv("pack"); if (!fmt) return sp_str_empty;
-  size_t cap = 64;
-  char *buf = (char *)malloc(cap);
-  if (!buf) { perror("malloc"); exit(1); }
-  size_t len = 0;
-  sp_int idx = 0;
-  const char *p = fmt;
-  while (*p) {
-    char spec = *p++;
-    spec = pk_native_spec(spec, p);
-    if (spec == ' ' || spec == '\t' || spec == '\n' || spec == '\v' || spec == '\f' || spec == '\r') continue;
-    if (spec == '#') { while (*p && *p != '\n') p++; continue; }   /* a comment, to the end of the line */
-    int big = 0;
-    int64_t count = pk_parse_count_mods(spec, &p, &big, buf);
-    if (pk_cursor_directive(spec, count, &buf, &len, &cap)) continue;
-    /* a/A/Z, m/M, H/h, B/b, u: consume one element, converted as CRuby
-       converts it (pk_str_elem_bytes) */
-    if (pk_is_str_spec(spec)) {
-      int have = idx < arr->len;
-      pk_str_spec(spec, count, have ? arr->data[idx] : sp_box_nil(), have, &buf, &len, &cap);
-      idx++;
-      continue;
-    }
-    /* w: BER-compressed integers (base-128, high bit = continuation). */
-    if (spec == 'w') {
-      int64_t wc = count < 0 ? arr->len - idx : count;
-      for (int64_t k = 0; k < wc; k++) {
-        if (idx >= arr->len) pk_too_few(buf);
-        pk_ber_poly(arr->data[idx++], &buf, &len, &cap);
-      }
-      continue;
-    }
-    if (spec == 'p' || spec == 'P') {
-      pk_ptr_poly(spec, count, arr, &idx, &buf, &len, &cap);
-      continue;
-    }
-    if (count < 0) count = arr->len - idx;
-    if (count < 0) count = 0;
-    if (pk_is_flt_spec(spec)) {
-      for (int64_t k = 0; k < count; k++) {
-        /* a poly array's nil is a tagged one, which pk_poly_to_flt reads as
-           0.0; it raises here as a typed array's nil bit does */
-        if (idx < arr->len && arr->data[idx].tag == SP_TAG_NIL) pk_nil_elem(1, buf);
-        double dv = (idx < arr->len) ? pk_poly_to_flt(arr->data[idx]) : (pk_too_few(buf), 0.0);
-        idx++;
-        pk_flt_directive(spec, dv, &buf, &len, &cap);
-      }
-      continue;
-    }
-    for (int64_t k = 0; k < count; k++) {
-      /* converted only for a directive that takes the element: `x` packs a
-         NUL and leaves it, so a nil under it (`[1, nil].pack("qx")`) is not
-         converted, as the typed arrays' nil-bit check already skips it */
-      int64_t v = pk_int_directive_consumes(spec)
-                  ? (idx < arr->len ? (spec == 'U' ? pk_poly_to_u(arr->data[idx], buf)
-                                                   : pk_poly_to_int(arr->data[idx], buf))
-                                    : (pk_too_few(buf), 0))
-                  : 0;
-      idx++;
-      if (!pk_int_directive(spec, v, big, &buf, &len, &cap)) idx--;
-    }
+typedef enum { PK_SRC_INT, PK_SRC_FLT, PK_SRC_POLY, PK_SRC_STR } PkSrcKind;
+
+static inline sp_int pk_src_len(PkSrcKind kind, const void *arr) {
+  switch (kind) {
+    case PK_SRC_INT:  return ((const sp_IntArray *)arr)->len;
+    case PK_SRC_FLT:  return ((const sp_FloatArray *)arr)->len;
+    case PK_SRC_POLY: return ((const sp_PolyArray *)arr)->len;
+    case PK_SRC_STR:  return ((const sp_StrArray *)arr)->len;
   }
-  char *r = sp_str_alloc(len);
-  memcpy(r, buf, len);
-  sp_str_set_len(r, len);
-  if (!pk_fmt_utf8(fmt)) sp_str_mark_binary(r);   /* pack answers ASCII-8BIT bytes: inspect them \xNN */
-  free(buf);
-  return r;
+  return 0;
 }
 
-/* Keep ordinary packing on its original entry; only keyword calls seed it. */
-const char *sp_PolyArray_pack_buffer(sp_PolyArray *arr, const char *fmt, const char *initial) {SP_GC_ROOT(arr);
-  if (SP_UNLIKELY(!arr)) sp_nil_recv("pack"); if (!fmt) return sp_str_empty;
+static sp_RbVal pk_src_str_elem(PkSrcKind kind, void *arr, sp_int idx, int have) {
+  switch (kind) {
+    case PK_SRC_INT:  return have ? sp_IntArray_box_elem((sp_IntArray *)arr, idx) : sp_box_int(0);
+    case PK_SRC_FLT:  return have ? sp_FloatArray_box_elem((sp_FloatArray *)arr, idx) : sp_box_float(0.0);
+    case PK_SRC_POLY: return have ? ((sp_PolyArray *)arr)->data[idx] : sp_box_nil();
+    case PK_SRC_STR:  return SP_SEBOX(have ? sp_StrArray_get_e((sp_StrArray *)arr, idx) : NULL);
+  }
+  return sp_box_nil();
+}
+
+static const char *pk_pack_run(PkSrcKind kind, void *arr, const char *fmt, const char *initial) {
+  if (SP_UNLIKELY(!arr)) sp_nil_recv("pack");
+  if (!fmt) return sp_str_empty;
+  SP_GC_ROOT(arr);
+  SP_GC_ROOT_STR(fmt);
+  SP_GC_ROOT_STR(initial);
   size_t cap = 64;
   char *buf = (char *)malloc(cap);
   if (!buf) { perror("malloc"); exit(1); }
@@ -1000,125 +824,145 @@ const char *sp_PolyArray_pack_buffer(sp_PolyArray *arr, const char *fmt, const c
     /* a/A/Z, m/M, H/h, B/b, u: consume one element, converted as CRuby
        converts it (pk_str_elem_bytes) */
     if (pk_is_str_spec(spec)) {
-      int have = idx < arr->len;
-      pk_str_spec(spec, count, have ? arr->data[idx] : sp_box_nil(), have, &buf, &len, &cap);
+      int have = idx < pk_src_len(kind, arr);
+      pk_str_spec(spec, count, pk_src_str_elem(kind, arr, idx, have), have, &buf, &len, &cap);
       idx++;
+      continue;
+    }
+    if (kind == PK_SRC_STR) {
+      sp_StrArray *sa = (sp_StrArray *)arr;
+      if (count == 0 || (count < 0 && idx == sa->len)) continue;
+      /* `p` takes a count of elements, each its string's address, a
+         pointer-sized J as CRuby packs it (nil, NULL); `P`'s count is the
+         length of the one structure it points to (#9349) */
+      if (spec == 'p') {
+        int64_t n = count < 0 ? sa->len - idx : count;
+        for (int64_t k = 0; k < n; k++) {
+          if (idx >= sa->len) pk_too_few(buf);
+          pk_int_directive('J', (int64_t)(intptr_t)sp_StrArray_get(sa, idx), pk_host_big(), &buf, &len, &cap);
+          idx++;
+        }
+        continue;
+      }
+      if (idx >= sa->len) pk_too_few(buf);
+      const char *elem = sp_StrArray_get(sa, idx);
+      int is_nil = (sp_StrArray_get_e(sa, idx) == NULL);
+      idx++;
+      if (spec == 'P') {
+        pk_int_directive('J', (int64_t)(intptr_t)elem, pk_host_big(), &buf, &len, &cap);
+      } else if (pk_is_flt_spec(spec)) {
+        free(buf);
+        sp_raise_cls("TypeError", is_nil ? "can't convert nil into Float" : "can't convert String into Float");
+      } else if (strchr("cCsSlLqQnNvVjJiIUw", spec)) {
+        free(buf);
+        sp_raise_cls("TypeError", is_nil ? "no implicit conversion of nil into Integer"
+                                         : "no implicit conversion of String into Integer");
+      }
       continue;
     }
     /* w: BER-compressed integers (base-128, high bit = continuation). */
     if (spec == 'w') {
-      int64_t wc = count < 0 ? arr->len - idx : count;
+      int64_t wc = count < 0 ? pk_src_len(kind, arr) - idx : count;
       for (int64_t k = 0; k < wc; k++) {
-        if (idx >= arr->len) pk_too_few(buf);
-        pk_ber_poly(arr->data[idx++], &buf, &len, &cap);
+        if (kind == PK_SRC_INT) {
+          sp_IntArray *ia = (sp_IntArray *)arr;
+          if (idx < ia->len && sp_IntArray_elem_nil(ia, idx)) pk_nil_elem(0, buf);
+          int64_t sv = (idx < ia->len) ? ia->data[ia->start + idx] : (pk_too_few(buf), 0);
+          idx++;
+          pk_ber_int(sv, &buf, &len, &cap);
+        } else if (kind == PK_SRC_FLT) {
+          sp_FloatArray *fa = (sp_FloatArray *)arr;
+          if (idx >= fa->len) pk_too_few(buf);
+          if (sp_FloatArray_elem_nil(fa, idx)) pk_nil_elem(0, buf);
+          pk_ber_poly(sp_box_float(fa->data[idx++]), &buf, &len, &cap);
+        } else {
+          sp_PolyArray *pa = (sp_PolyArray *)arr;
+          if (idx >= pa->len) pk_too_few(buf);
+          pk_ber_poly(pa->data[idx++], &buf, &len, &cap);
+        }
       }
       continue;
     }
-    if (spec == 'p' || spec == 'P') {
-      pk_ptr_poly(spec, count, arr, &idx, &buf, &len, &cap);
+    if (kind == PK_SRC_POLY && (spec == 'p' || spec == 'P')) {
+      pk_ptr_poly(spec, count, (sp_PolyArray *)arr, &idx, &buf, &len, &cap);
       continue;
     }
-    if (count < 0) count = arr->len - idx;
+    if (count < 0) count = pk_src_len(kind, arr) - idx;
     if (count < 0) count = 0;
     if (pk_is_flt_spec(spec)) {
       for (int64_t k = 0; k < count; k++) {
-        /* a poly array's nil is a tagged one, which pk_poly_to_flt reads as
-           0.0; it raises here as a typed array's nil bit does */
-        if (idx < arr->len && arr->data[idx].tag == SP_TAG_NIL) pk_nil_elem(1, buf);
-        double dv = (idx < arr->len) ? pk_poly_to_flt(arr->data[idx]) : (pk_too_few(buf), 0.0);
+        double dv;
+        if (kind == PK_SRC_INT) {
+          sp_IntArray *ia = (sp_IntArray *)arr;
+          if (idx < ia->len && sp_IntArray_elem_nil(ia, idx)) pk_nil_elem(1, buf);
+          dv = (idx < ia->len) ? (double)ia->data[ia->start + idx] : (pk_too_few(buf), 0.0);
+        } else if (kind == PK_SRC_FLT) {
+          sp_FloatArray *fa = (sp_FloatArray *)arr;
+          dv = (idx < fa->len) ? fa->data[idx] : (pk_too_few(buf), 0.0);
+          if (idx < fa->len && sp_FloatArray_elem_nil(fa, idx)) pk_nil_elem(1, buf);
+        } else {
+          sp_PolyArray *pa = (sp_PolyArray *)arr;
+          if (idx < pa->len && pa->data[idx].tag == SP_TAG_NIL) pk_nil_elem(1, buf);
+          dv = (idx < pa->len) ? pk_poly_to_flt(pa->data[idx]) : (pk_too_few(buf), 0.0);
+        }
         idx++;
         pk_flt_directive(spec, dv, &buf, &len, &cap);
       }
       continue;
     }
     for (int64_t k = 0; k < count; k++) {
-      /* converted only for a directive that takes the element: `x` packs a
-         NUL and leaves it, so a nil under it (`[1, nil].pack("qx")`) is not
-         converted, as the typed arrays' nil-bit check already skips it */
-      int64_t v = pk_int_directive_consumes(spec)
-                  ? (idx < arr->len ? (spec == 'U' ? pk_poly_to_u(arr->data[idx], buf)
-                                                   : pk_poly_to_int(arr->data[idx], buf))
-                                    : (pk_too_few(buf), 0))
-                  : 0;
+      int64_t v;
+      if (kind == PK_SRC_INT) {
+        sp_IntArray *ia = (sp_IntArray *)arr;
+        v = (idx < ia->len) ? ia->data[ia->start + idx] : pk_missing_int(spec, buf);
+        if (idx < ia->len && sp_IntArray_elem_nil(ia, idx) && pk_int_directive_consumes(spec)) pk_nil_elem(0, buf);
+      } else if (kind == PK_SRC_FLT) {
+        sp_FloatArray *fa = (sp_FloatArray *)arr;
+        if (idx < fa->len && sp_FloatArray_elem_nil(fa, idx) && pk_int_directive_consumes(spec)) pk_nil_elem(0, buf);
+        v = (idx < fa->len)
+            ? (spec == 'U' ? pk_flt_to_u(fa->data[idx], buf) : pk_flt_to_int(fa->data[idx], buf))
+            : pk_missing_int(spec, buf);
+      } else {
+        sp_PolyArray *pa = (sp_PolyArray *)arr;
+        v = pk_int_directive_consumes(spec)
+            ? (idx < pa->len ? (spec == 'U' ? pk_poly_to_u(pa->data[idx], buf)
+                                            : pk_poly_to_int(pa->data[idx], buf))
+                             : (pk_too_few(buf), 0))
+            : 0;
+      }
       idx++;
       if (!pk_int_directive(spec, v, big, &buf, &len, &cap)) idx--;
     }
   }
+  /* Hand back via GC-tracked sp_str_alloc so the main file's GC can free it.
+     A supplied buffer keeps its encoding unless the template selects UTF-8. */
   char *r = sp_str_alloc(len);
   memcpy(r, buf, len);
   sp_str_set_len(r, len);
-  /* A supplied buffer keeps its encoding unless the template selects UTF-8. */
   if (!pk_fmt_utf8(fmt) && (!initial || sp_str_is_binary(initial))) sp_str_mark_binary(r);   /* pack answers ASCII-8BIT bytes: inspect them \xNN */
   free(buf);
   return r;
 }
 
-/* Pack a String array. Only the string directives are meaningful for String
-   elements (CRuby raises TypeError for numeric directives on a String), so we
-   handle a/A/Z padding and m/M base64/quoted-printable; other directives emit
-   nothing. Reads the real byte length (embedded NULs survive base64). */
+const char *sp_IntArray_pack(sp_IntArray *arr, const char *fmt) {
+  return pk_pack_run(PK_SRC_INT, arr, fmt, NULL);
+}
+
+const char *sp_FloatArray_pack(sp_FloatArray *arr, const char *fmt) {
+  return pk_pack_run(PK_SRC_FLT, arr, fmt, NULL);
+}
+
+const char *sp_PolyArray_pack(sp_PolyArray *arr, const char *fmt) {
+  return pk_pack_run(PK_SRC_POLY, arr, fmt, NULL);
+}
+
+/* Keep ordinary packing on its original entry; only keyword calls seed it. */
+const char *sp_PolyArray_pack_buffer(sp_PolyArray *arr, const char *fmt, const char *initial) {
+  return pk_pack_run(PK_SRC_POLY, arr, fmt, initial);
+}
+
 const char *sp_StrArray_pack(sp_StrArray *arr, const char *fmt) {
-  if (SP_UNLIKELY(!arr)) sp_nil_recv("pack"); if (!fmt) return sp_str_empty;
-  size_t cap = 64;
-  char *buf = (char *)malloc(cap);
-  if (!buf) { perror("malloc"); exit(1); }
-  size_t len = 0;
-  sp_int idx = 0;
-  const char *p = fmt;
-  while (*p) {
-    char spec = *p++;
-    spec = pk_native_spec(spec, p);
-    if (spec == ' ' || spec == '\t' || spec == '\n' || spec == '\v' || spec == '\f' || spec == '\r') continue;
-    if (spec == '#') { while (*p && *p != '\n') p++; continue; }   /* a comment, to the end of the line */
-    int big = 0;
-    int64_t count = pk_parse_count_mods(spec, &p, &big, buf);
-    if (pk_cursor_directive(spec, count, &buf, &len, &cap)) continue;
-    /* a nil element (NULL) is nil to the String directives: padding for
-       a A Z B b H h, "" for M, and the TypeError m and u raise */
-    if (pk_is_str_spec(spec)) {
-      int have = idx < arr->len;
-      pk_str_spec(spec, count, SP_SEBOX(have ? sp_StrArray_get_e(arr, idx) : NULL), have, &buf, &len, &cap);
-      idx++;
-      continue;
-    }
-    if (count == 0 || (count < 0 && idx == arr->len)) continue;
-    /* `p` takes a count of elements, each its string's address, a
-       pointer-sized J as CRuby packs it (nil, NULL); `P`'s count is the
-       length of the one structure it points to (#9349) */
-    if (spec == 'p') {
-      int64_t n = count < 0 ? arr->len - idx : count;
-      for (int64_t k = 0; k < n; k++) {
-        if (idx >= arr->len) pk_too_few(buf);
-        pk_int_directive('J', (int64_t)(intptr_t)sp_StrArray_get(arr, idx), pk_host_big(), &buf, &len, &cap);
-        idx++;
-      }
-      continue;
-    }
-    if (idx >= arr->len) pk_too_few(buf);
-    const char *elem = sp_StrArray_get(arr, idx);
-    int is_nil = (sp_StrArray_get_e(arr, idx) == NULL);
-    idx++;
-    if (spec == 'P') {
-      pk_int_directive('J', (int64_t)(intptr_t)elem, pk_host_big(), &buf, &len, &cap);
-    }
-    else if (pk_is_flt_spec(spec)) {
-      free(buf);
-      sp_raise_cls("TypeError", is_nil ? "can't convert nil into Float" : "can't convert String into Float");
-    }
-    else if (strchr("cCsSlLqQnNvVjJiIUw", spec)) {
-      /* a numeric directive cannot take a String element: CRuby's TypeError
-         (the directive was silently dropped before) */
-      free(buf);
-      sp_raise_cls("TypeError", is_nil ? "no implicit conversion of nil into Integer"
-                                       : "no implicit conversion of String into Integer");
-    }
-  }
-  char *r = sp_str_alloc(len);
-  memcpy(r, buf, len);
-  sp_str_set_len(r, len);
-  if (!pk_fmt_utf8(fmt)) sp_str_mark_binary(r);   /* pack answers ASCII-8BIT bytes: inspect them \xNN */
-  free(buf);
-  return r;
+  return pk_pack_run(PK_SRC_STR, arr, fmt, NULL);
 }
 
 /* ---------- Unpack entry point ---------- */

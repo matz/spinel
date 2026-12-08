@@ -181,6 +181,7 @@ int builtin_read_ignores_block(const char *nm);
 int builtin_ignores_block_at(Compiler *c, int id, const char *nm);
 int call_block_arg_callable(Compiler *c, int id);
 int call_ignored_block_drops(Compiler *c, int id);
+int call_block_reaches_no_method_missing(Compiler *c, int id);
 int class_inherits_builtin_exception(Compiler *c, int ci);
 /* 1 if super node n, in instance method mi `inspect` / `to_s` of a plain
    class, reaches Kernel's, which builds a new String each call. */
@@ -305,6 +306,8 @@ int scope_body_value(Compiler *c, int mi);
 int scope_calls_super(Compiler *c, int s);   /* analyze.c */
 /* The expressions whose value method scope mi answers (its body's and each
    `return`'s; see analyze_pass.c). Answers the count, or -1. */
+enum { VL_NIL = 1 };
+int comp_method_leaves(Compiler *c, int mi, int *out, int cap, int opts, int *has_nil_out);
 int method_value_leaves(Compiler *c, int mi, int *out, int cap);
 int method_value_leaves_or_nil(Compiler *c, int mi, int *out, int cap);
 int cmethod_receiver_class(Compiler *c, int mi, int ci);
@@ -688,6 +691,7 @@ int param_src_misfits(Compiler *c, Scope *m, LocalVar *p, TyKind ct, const int *
 void call_layout(Compiler *c, Scope *m, const int *argv, int argc, ArgLayout *L);
 int layout_plain_arg(Compiler *c, Scope *m, const int *argv, const ArgLayout *L, int i);
 int call_param_arg(Compiler *c, Scope *m, const int *argv, int argc, int i);
+int spliced_rest_poison(Compiler *c, Scope *m);
 int unassigned_param_read(Compiler *c, Scope *sc, int n);
 int param_rest_misfits(Compiler *c, Scope *m, LocalVar *p, TyKind ct, const int *argv, int an);
 int opt_before_required(Compiler *c, Scope *m);                 /* codegen_fold.c */
@@ -885,6 +889,8 @@ int desugar_to_hash_splat(Compiler *c);
 int desugar_kernel_array_conv(Compiler *c);
 int desugar_splat_to_a(Compiler *c);
 int desugar_builtin_splat_forward(Compiler *c);
+int desugar_boxed_splat_arity_raise(Compiler *c);
+int desugar_boxed_lazy_ignored_block(Compiler *c);
 int desugar_scrub_bang_block(Compiler *c);
 int desugar_match_block(Compiler *c);
 void an_blockless_arm_name(NodeTable *nt, int arm, int id);   /* a renamed call's blockless arm takes the written name */
@@ -947,6 +953,7 @@ int desugar_bare_spawn(Compiler *c);
 int desugar_json_state_to_json(Compiler *c);
 int desugar_copy_hook_supers(Compiler *c);
 int desugar_kw_init_zsuper(Compiler *c);
+int desugar_kw_init_hash_new(Compiler *c);
 int desugar_json_parse_core(Compiler *c);
 int desugar_bare_class_self_calls(Compiler *c);
 int desugar_ie_bare_object_calls(Compiler *c);
@@ -960,9 +967,9 @@ int desugar_index_assign_value(Compiler *c);
 int desugar_io_console_modes(Compiler *c);
 int desugar_reader_index_write(Compiler *c);
 int class_eval_on_body_self(Compiler *c, int call);   /* the block runs as the statements of the body the call stands in, self its class */
-int incl_give_self(Compiler *c, NodeTable *nt, int node, const char *cname);
+int incl_give_self(Compiler *c, NodeTable *nt, int node, int cls);
 int cb_walk_give_self(Compiler *c, int frame);
-int desugar_sclass_hooks(Compiler *c);
+int elab_has_singleton_method(Compiler *c, int cls, const char *name, LoadPoint p);
 int desugar_socket_constants(Compiler *c);
 int desugar_file_constants(Compiler *c);
 int refuse_instance_eval_defs(Compiler *c);
@@ -986,8 +993,11 @@ const LowerRow *lower_row_nt(const NodeTable *nt, int id, int family);   /* the 
 int desugar_builtin_class_eval(Compiler *c);
 int desugar_kernel_reopen(Compiler *c);
 int desugar_top_public_object(Compiler *c);
-int desugar_singleton_class_mixin(Compiler *c);
-int desugar_explicit_receiver_mixin(Compiler *c);
+int is_builtin_module_mixin_name(const char *leaf);
+const char *builtin_explicit_mixin_name(const NodeTable *nt, int st, int *is_sclass);
+int toplevel_include_object_eligible(Compiler *c, int st);
+const char *method_body_builtin_sclass_mixin(const NodeTable *nt, int st);
+void elab_ensure_builtin_mixin_class(Compiler *c, int node, const char *leaf);
 int desugar_table_loop_const_sets(Compiler *c);
 int desugar_table_loop_defines(Compiler *c);
 int desugar_attr_const_splat(Compiler *c);
@@ -1143,6 +1153,11 @@ void lower_finish(Compiler *c, LowerCtx *lc);   /* frees; under the check, repor
 /* the rows' functions, in the files that own the rewrites */
 LowerFn desugar_nil_block_arg_at, desugar_nil_block_arg_left;               /* analyze_desugar.c */
 LowerFn desugar_guarded_include_at, desugar_guarded_include_left;         /* analyze_desugar.c */
+/* A def made for a builtin class's reopening named cn after the step ran (a
+   conditional attr_*'s version, register_attr_versions): its instance
+   variables read and write the builtin value's, as desugar_builtin_ivars
+   rewrites the reopening's own defs. 1 when it rewrote any. */
+int desugar_builtin_ivars_def(Compiler *c, const char *cn, int d);
 LowerGate desugar_guarded_include_gate;
 LowerGate desugar_thread_start_gate, desugar_marshal_restore_gate, desugar_socket_open_gate;   /* analyze.c */
 LowerGate desugar_system_options_gate, desugar_io_popen_block_gate;
@@ -1410,6 +1425,7 @@ int desugar_object_method_builtin_overrides(Compiler *c);
 int desugar_body_ivars(Compiler *c);
 int desugar_const_ivar_access(Compiler *c);
 int desugar_class_eval_ivars(Compiler *c);
+int cev_body_has_own_ivar(Compiler *c, int body);
 int desugar_builtin_ivars(Compiler *c);
 int desugar_send_aliases(Compiler *c);
 int desugar_ext_forwarders(Compiler *c);
@@ -1418,28 +1434,30 @@ void elab_prov_free_leaves(void);
 int elab_prov_any(void);
 int desugar_inherited_aliases(Compiler *c);
 int desugar_builtin_alias_calls(Compiler *c);
+int desugar_core_initialize_calls(Compiler *c);
+int desugar_random_number_calls(Compiler *c);
 int desugar_readers_over_inherited_defs(Compiler *c);
 int desugar_inline_struct_blocks(Compiler *c);
 int desugar_singleton_class_meta(Compiler *c);
 int desugar_class_new_blocks(Compiler *c, HostStep *h);
 int desugar_extend_enumerable(Compiler *c, HostStep *h);
+int desugar_include_math_methods(Compiler *c, HostStep *h);
 /* An included / extended / prepended hook body spliced at its mixin
    (elab_fire_after, at the walk's mixin event): what the cloned body is
-   rewritten with, the hook's
-   parameter, the including class's name (NULL: the class is self), the
-   mixin's argument naming the module, the module node whose body defines
-   the hook, and a node naming the including class that a read of the
-   parameter becomes a copy of (-1: cls's name) */
+   rewritten with: the hook's parameter, the mixin's argument naming the
+   module, the module's class id and load point (for singleton-method lookup
+   and rooted paths when mod_rooted is set), and a node naming the including
+   class that a read of the parameter becomes a copy of (-1: SelfNode). */
 typedef struct {
-  const char *param, *cls;
-  int mod, hook_mod, cls_node;
+  const char *param;
+  int mod, mod_cls, mod_rooted, cls_node;
+  LoadPoint p;
 } InclSubst;
-void incl_subst(const Compiler *c, NodeTable *nt, int node, const InclSubst *is, int self_mod);
+void incl_subst(Compiler *c, NodeTable *nt, int node, const InclSubst *is, int self_mod);
 void incl_emit_stmt(const NodeTable *nt, int s, int **out, int *no, int *cap, char **frame);
 void incl_detach_shell(NodeTable *nt, int node, const int *out, int no);   /* an unwrapped container lets its statements go */
 int incl_hook_acts_on_param(const NodeTable *nt, int node, const char *param);
-int incl_hook_called(const NodeTable *nt, int body, const char *param);
-int incl_hook_returns(const NodeTable *nt, int node);   /* a `return` that leaves the hook */
+int incl_hook_called(const NodeTable *nt, int body, const char *param, int acts_known);
 int desugar_struct_block_anonymous(Compiler *c);
 int desugar_eval_method_block(Compiler *c);
 int desugar_singleton_body_self(Compiler *c);
@@ -1572,6 +1590,7 @@ void expand_struct_forwarding_super(Compiler *c);
 void refuse_super_init_value(Compiler *c);
 void refuse_initialize_call_value(Compiler *c);
 void refuse_readonly_global_write(Compiler *c);
+void refuse_cond_core_mixins(Compiler *c);   /* analyze_desugar.c: a builtin module's include or extend under a run-time condition */
 /* Defined in codegen.c; the analyzer uses it to specialize/type a
    `rescue <UserExc> => e` binding (#1415). */
 int class_is_exc_subclass(Compiler *c, int ci);
@@ -1616,6 +1635,7 @@ int comp_class_is_module(Compiler *c, const ClassInfo *ci);
 int poly_ivar_set_class(Compiler *c, int k);
 int is_builtin_reopen(const char *name);
 char **dsend_candidates(Compiler *c, int *out_n);
+int dsend_builtin_name(Compiler *c, const char *n);   /* a builtin answers the name, on some value or class value */
 int exc_reopen_definers(Compiler *c, const char *mname, int *out, int max);
 int exc_builtin_reopen_initialize(Compiler *c, int id, const char *cn, int argc, const int *argv);   /* codegen_call.c */
 

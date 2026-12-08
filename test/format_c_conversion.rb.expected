@@ -1,0 +1,27 @@
+[ArgumentError, "invalid character"]
+[TypeError, "no implicit conversion from nil to integer"]
+"\u0002"
+"\u0000"
+[ArgumentError, "invalid character"]
+"\xED\xA0\x80"
+[TypeError, "no implicit conversion of Symbol into Integer"]
+[RangeError, "float 1e+20 out of range of integer"]
+[RangeError, "bignum too big to convert into 'long'"]
+[RangeError, "integer 2147483648 too big to convert to 'int'"]
+[ArgumentError, "invalid character"]
+[RangeError, "integer 1099511627776 too big to convert to 'int'"]
+[RangeError, "float NaN out of range of integer"]
+[TypeError, "no implicit conversion of Array into Integer"]
+[TypeError, "no implicit conversion of true into Integer"]
+"é"
+""
+"  a|"
+"😀  |"
+"\u007F"
+"\u{10FFFF}"
+[ArgumentError, "invalid character"]
+[TypeError, "no implicit conversion from nil to integer"]
+"\u0002"
+"AB"
+[ArgumentError, "invalid character"]
+"B"

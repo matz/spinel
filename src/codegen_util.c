@@ -3,6 +3,7 @@
 #include "repr.h"
 #include "holder.h"
 #include "value_pos.h"
+#include "value_origin.h"
 #include "builtin_ops.h"
 #include "implicit_calls.h"
 #include "codegen_call_arms.h"
@@ -857,26 +858,16 @@ int subtree_may_allocate(Compiler *c, int id) {
   if (subtree_allocates(c, id)) return 1;
   return id >= 0 && !decide_node(c->nt, id, "no-alloc", NULL);
 }
-/* subtree_may_allocate, plus the one allocation the node table cannot show:
-   an ordinary read of a String handle slot renders as a view of the live
-   buffer. The checks are strbuf_slot_text's, without the emission it does,
-   on the read inside any parentheses (`(a) == b`). A node the binder ran
-   into a temp first answers no: reading its temp allocates nothing, though
-   its evaluation did (subtree_may_allocate asks that). */
+/* subtree_may_allocate, excluding a node the binder already ran into a temp:
+   reading its temp allocates nothing, though its evaluation did. Reading a
+   String handle slot (sp_strbuf_read) borrows the live buffer and allocates
+   nothing either. */
 int operand_may_allocate(Compiler *c, int id) {
   int inner = nt_paren_single(c->nt, id);
   /* a node the binder ran into a temp first is read as that temp, which
      allocates nothing, whatever its subtree does */
   if (view_ran_first(id) || (inner >= 0 && view_ran_first(inner))) return 0;
-  if (subtree_may_allocate(c, id)) return 1;
-  id = inner;
-  if (id < 0 || repr_of(c, id).handle) return 0;
-  if (strbuf_local_name(c, id)) return 1;
-  if (repr_self_shared(c, id)) return 1;
-  if (repr_static_read_kind(nt_kind(c->nt, id)) && repr_static_share(c, id)) return 1;
-  if (nt_kind(c->nt, id) != NK_InstanceVariableReadNode) return 0;
-  HolderRef h;
-  return holder_of_node_slot(c, id, &h) && h.idx >= 0 && repr_of_ivar(c, h.cid, h.idx).handle;
+  return subtree_may_allocate(c, id);
 }
 /* True if evaluating the subtree at `id` can be observed by, or can observe,
    a sibling argument's evaluation: any call (a user method, a mutating builtin,
@@ -2044,10 +2035,34 @@ int re_lit_index(Compiler *c, int nid) {
     g_re_cap = g_re_cap ? g_re_cap * 2 : 8;
     g_re_src = sp_xrealloc(g_re_src, sizeof(char *) * (size_t)g_re_cap);
     g_re_flg = sp_xrealloc(g_re_flg, sizeof(int) * (size_t)g_re_cap);
+    g_re.name = sp_xrealloc(g_re.name, sizeof(char *) * (size_t)g_re_cap);
   }
   g_re_src[g_re_count] = (char *)src;
   g_re_flg[g_re_count] = flg;
+  /* named by what it matches, as a frozen string literal is (`_fzl_<hash>`),
+     not by its place in the table: a literal added to one method moved the
+     number of every literal the C met after it, and renamed it in each
+     function that used it. The table holds each (source, flags) pair once;
+     two pairs whose hash is the same take `_<n>` by the order they came in */
+  {
+    unsigned hv = 2166136261u;
+    for (const char *q = src; *q; q++) hv = (hv ^ (unsigned char)*q) * 16777619u;
+    hv = (hv ^ (unsigned)flg) * 16777619u;
+    char nm[48];
+    int n = snprintf(nm, sizeof nm, "sp_re_pat_%08x", hv), k = 0;
+    for (int i = 0; i < g_re_count; i++)
+      if (!strncmp(g_re.name[i], nm, (size_t)n) && (g_re.name[i][n] == '\0' || g_re.name[i][n] == '_')) k++;
+    if (k) snprintf(nm + n, sizeof nm - (size_t)n, "_%d", k);
+    g_re.name[g_re_count] = sp_xstrdup(nm);
+  }
   return g_re_count++;
+}
+/* The C name of regex table entry i (re_lit_index): a pointer into the
+   table, which lives until the next program is emitted */
+const char *re_pat_name(int i) {
+  static char bad[32];
+  if (i < 0 || i >= g_re_count) { snprintf(bad, sizeof bad, "sp_re_pat_%d", i); return bad; }
+  return g_re.name[i];
 }
 const char *re_lit_src(Compiler *c, int nid) {
   nid = re_lit_node(c, nid);
@@ -2060,7 +2075,7 @@ const char *re_lit_src(Compiler *c, int nid) {
    Returns 1 if handled, 0 if nid is not a recognizable regex. */
 int emit_regex_pat_to_buf(Compiler *c, int nid, Buf *b) {
   int ri = re_lit_index(c, nid);
-  if (ri >= 0) { buf_printf(b, "sp_re_pat_%d", ri); return 1; }
+  if (ri >= 0) { buf_printf(b, "%s", re_pat_name(ri)); return 1; }
   NodeKind k = nt_kind(c->nt, nid);
   if (k == NK_InterpolatedRegularExpressionNode && (nt_regexp_opts(c->nt, nid) & NT_RE_ONCE)) {
     /* `/#{x}/o`: interpolated and compiled the first time it runs, the same
@@ -2346,8 +2361,7 @@ int typed_elem_hold_may_make(Compiler *c, int node, TyKind rt) {
   if (k == NK_NilNode) return 0;
   /* a frozen literal is held as its own static object (strbuf_new_of_text) */
   if (k == NK_StringNode && repr_frozen_literal(c, node)) return 0;
-  int var = repr_var_read_kind(k);
-  return !(var && repr_of(c, node).handle);
+  return 1;
 }
 void emit_local_ref(Compiler *c, int scope_node, const char *name, Buf *b) {
   emit_scope_local_ref(c, scope_node >= 0 ? comp_scope_of(c, scope_node) : NULL, name, b);
@@ -3028,17 +3042,6 @@ static int ivs_never_nil(Compiler *c, int v) {
     default:
       return 0;
   }
-}
-/* May a value stored where a String handle is wanted be nil? Not one the list
-   above proves never is. nil.dup is nil, so a dup is proven only with its
-   receiver. */
-int stored_value_may_be_nil(Compiler *c, int v) {
-  v = nt_paren_single(c->nt, v);
-  if (!node_may_be_null_nil(c, v)) return 0;
-  if (nt_kind(c->nt, v) == NK_ParenthesesNode || !ivs_never_nil(c, v)) return 1;
-  if (nt_kind(c->nt, v) == NK_CallNode && sp_streq(nt_str(c->nt, v, "name"), "dup"))
-    return stored_value_may_be_nil(c, nt_ref(c->nt, v, "receiver"));
-  return 0;
 }
 /* Does the subtree under `n` write ivar `ivn`? Past the depth it follows,
    it answers that it may. */
@@ -3842,33 +3845,6 @@ int sb_shim_args_first(Compiler *c, int id, Buf *pre, int indent) {
   cg_pre_leave(sv_pre);
   return mark;
 }
-/* Does demand-marked call `v` render as a handle itself? A reader call, a
-   container's element read and a call that answers its receiver (`h << x
-   << y`, `h.freeze`) do. A call on a String that makes a new one -- `+"lit"`,
-   `s.dup`, `s + t` -- renders as that String, which the demand marked to be
-   wrapped as a fresh handle where it is stored. */
-int strbuf_marked_yields_handle(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  if (nt_kind(nt, v) != NK_CallNode) return 0;
-  if (repr_call_returns_handle(c, v)) return 1;
-  int r = nt_ref(nt, v, "receiver");
-  TyKind rt = r >= 0 ? repr_of(c, r).as_ty : TY_UNKNOWN;
-  /* A yielding call can inline into the requested handle slot. A field
-     reader can take its handle from the slot it reads. */
-  if (ty_is_object(rt)) {
-    int mi = cplan_user(c, v).mi;
-    if (mi >= 0) return c->scopes[mi].yields || an_memo_reader_ivar(c, mi);
-  }
-  if (!ty_is_string(rt)) return 1;
-  const char *nm = nt_str(nt, v, "name");
-  /* (so does any builtin answering its receiver, whatever
-     its count of arguments, `prepend(a, b)`, and a bang, whose nil the
-     reader of its handle has tested) */
-  return nm && (is_append_concat(nm) || str_self_call(nt, v) ||
-                (nt_ref(nt, v, "block") < 0 &&
-                 (bop_answers_self(TY_STRING, nm, call_plain_argc(c, v), 0) == BOPF_SELF ||
-                  bop_share_self_answer(nm, 0))));
-}
 /* is call n `instance_variable_get(:@x)` (a literal name)
    on a boxed receiver, which an Object or Kernel method's `@x` reads as
    (its self is any class)? Its read is a box holding the handle where the
@@ -3900,10 +3876,6 @@ int strbuf_poly_ivar_mutated(Compiler *c, int n) {
     int iv = comp_ivar_index(&c->classes[k], ivn);
     if (iv >= 0 && (ty_is_string(c->classes[k].ivar_types[iv]))) return 1;
   }
-  return 0;
-}
-int strbuf_call_reads_handle(Compiler *c, int recv) {
-  (void)c; (void)recv;
   return 0;
 }
 /* The handle text of recv's slot, appended to b of any length, and with b
@@ -4090,12 +4062,6 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
   /* a demand-marked reader call typed as the handle (external reader
      mutation, e.g. `subs[0].topic << x`): the emitted read IS the sp_String*
      expression. */
-  /* strbuf_handle_demand is the same demand carried without the type: a mark
-     made after the node-type cache is finalized cannot move the type without
-     moving the call off the surface that dispatches it (see compiler.h). */
-  /* (not a conversion over a String the rule shares, nor a boxed to_s: its
-     String arm reads the bytes, and its route answers the receiver's
-     handle, or the box's) */
   /* (an Object method's `@x` through its boxed self: the handle the box
      holds, read as the box) */
   if (strbuf_poly_ivar_get(c, recv) && strbuf_poly_ivar_mutated(c, recv) && !arg_ran_first(recv, 0)) {
@@ -4107,26 +4073,6 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
     int fit = rb3.p != NULL;
     if (fit) buf_printf(b, "SP_STR_HDL(%s)", rb3.p);   /* (one representation: of either face) */
     free(rb3.p);
-    return fit;
-  }
-  if (strbuf_call_reads_handle(c, recv) &&
-      !((repr_string_conversion_operand(c, recv) >= 0 || repr_boxed_to_s_operand(c, recv) >= 0))) {
-    if (!b) return 1;
-    Buf rb2; memset(&rb2, 0, sizeof rb2);
-    /* (what the read put ahead of the statement goes with
-       a declined read, or the call runs there and again where it is read) */
-    Buf *pre = g_pre;
-    size_t pre_mark = pre ? pre->len : 0;
-    emit_expr(c, recv, &rb2);
-    int fit = rb2.p != NULL;
-    /* (one representation: the read can be of any face, the box's, the
-       bytes' or the handle's) */
-    if (fit) buf_printf(b, "SP_STR_HDL(%s)", rb2.p);
-    else if (pre && g_pre == pre && pre->len > pre_mark) {
-      pre->len = pre_mark;
-      pre->p[pre_mark] = '\0';
-    }
-    free(rb2.p);
     return fit;
   }
   /* a constant read off a Class value (`k::BUF`) holding the handle: the
@@ -5515,126 +5461,134 @@ static int plain_int_op(Compiler *c, int id, const char *nm) {
     }
   return 0;
 }
-typedef struct { int node; } PlainWrite;
-static PlainWrite *pw_list; static int pw_n, pw_cap;
-static const NodeTable *pw_nt; static int pw_count = -1;
-static int plain_expr(Compiler *c, int n, int depth);
-/* every local write of the program, once per node table */
-static void plain_writes_build(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  if (pw_nt == nt && pw_count == nt->count) return;
-  pw_n = 0;
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (!nt_is_lvar_write_kind(k)) continue;
-    SP_VEC_ENSURE(pw_list, pw_cap, pw_n + 1, 1024);
-    pw_list[pw_n++].node = id;
-  }
-  pw_nt = nt; pw_count = nt->count;
+static int plain_expr_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
+  (void)w; (void)leaf; (void)depth; (void)ud;
+  return 0; /* VPK_NIL (missing else / empty branch) or VPK_GAVE_UP -> may be nil */
 }
-static int plain_local(Compiler *c, LocalVar *lv, const char *name, int depth) {
+
+static int plain_local_walk(VoWalk *w, Compiler *c, Scope *s, const char *name, int depth) {
+  LocalVar *lv = s && name ? scope_local(s, name) : NULL;
   if (!lv || lv->type != TY_INT || lv->is_param || lv->is_block_param || lv->rbs_seeded ||
       lv->nullable_int || lv->box_nullable || lv->maybe_unset || lv->or_written || lv->is_cell || g_promote_mode)
     return 0;
   if (lv->plain_int == 2) return 1;
   if (lv->plain_int == 3) return 0;
-  if (lv->plain_int == 1) return 1;   /* a write that reads the local itself (x = x + 1): the others decide */
-  if (depth > 8) return 0;
-  lv->plain_int = 1;
-  plain_writes_build(c);
+  int si = (lv->owner >= 0 && lv->owner < c->nscopes) ? lv->owner : (int)(s - c->scopes);
+  VoMemo *m = vo_walk_memo(w);
+  VoFrame fr;
+  VoProbe pr = vo_pred_enter(m, vo_key_local(si, name), depth, &fr);
+  if (pr != VOR_EXPLORE) return (int)pr;
   const NodeTable *nt = c->nt;
   int ok = 1, saw = 0;
-  for (int i = 0; i < pw_n && ok; i++) {
-    int w = pw_list[i].node;
-    const char *wn = nt_str(nt, w, "name");
-    if (!wn || strcmp(wn, name)) continue;
-    Scope *ws = comp_scope_of(c, w);
+  for (int wi = comp_lvw_first_sc(c, si, name); wi >= 0 && ok; wi = comp_lvw_next_sc(c, wi)) {
+    const char *wn = nt_str(nt, wi, "name");
+    if (!wn || !sp_streq(wn, name)) continue;
+    Scope *ws = comp_scope_of(c, wi);
     if (!ws || scope_local(ws, wn) != lv) continue;
     saw = 1;
-    NodeKind k = nt_kind(nt, w);
-    if (k == NK_LocalVariableWriteNode) ok = plain_expr(c, nt_ref(nt, w, "value"), depth + 1);
-    else if (k == NK_LocalVariableOperatorWriteNode) {
-      const char *op = nt_str(nt, w, "binary_operator");
-      ok = op && plain_int_op(c, w, op) && repr_of(c, w).as_ty == TY_INT;
+    NodeKind k = nt_kind(nt, wi);
+    if (k == NK_LocalVariableWriteNode) {
+      int val = nt_ref(nt, wi, "value");
+      ok = val >= 0 && vo_walk_node(w, val, depth + 1);
+    } else if (k == NK_LocalVariableOperatorWriteNode) {
+      const char *op = nt_str(nt, wi, "binary_operator");
+      ok = op && plain_int_op(c, wi, op) && repr_of(c, wi).as_ty == TY_INT;
+    } else {
+      ok = 0;
     }
-    else ok = 0;
   }
-  lv->plain_int = (ok && saw) ? 2 : 3;
-  return lv->plain_int == 2;
+  int r = vo_pred_leave(m, &fr, ok && saw);
+  /* Persist only proven complete (non-capped, non-cycle-tainted) answers so
+     SCC-internal or depth-capped probes cannot poison later queries. */
+  unsigned char st = m->entries[fr.slot].state;
+  if (st == VOS_TRUE_COMPLETE) lv->plain_int = 2;
+  else if (st == VOS_FALSE_COMPLETE) lv->plain_int = 3;
+  return r;
 }
-static int plain_expr(Compiler *c, int n, int depth) {
+
+static VoAction plain_expr_node(VoWalk *w, int n, int depth, void *ud) {
+  Compiler *c = ud;
   const NodeTable *nt = c->nt;
-  if (n < 0) return 0;
-  n = nt_paren_single(c->nt, n);
-  if (n < 0 || repr_of(c, n).as_ty != TY_INT) return 0;
-  switch (nt_kind(nt, n)) {
-  case NK_IntegerNode: return 1;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_ParenthesesNode) {
+    int inner = nt_paren_single(nt, n);
+    if (inner != n) return (inner >= 0 && vo_walk_node(w, inner, depth)) ? VO_STOP_1 : VO_STOP_0;
+  }
+  if (repr_of(c, n).as_ty != TY_INT) return VO_STOP_0;
+  switch (k) {
+  case NK_IntegerNode:
+    return VO_STOP_1;
   case NK_LocalVariableReadNode: {
     const char *nm = nt_str(nt, n, "name");
     Scope *s = nm ? comp_scope_of(c, n) : NULL;
-    return nm && s && plain_local(c, scope_local(s, nm), nm, depth);
+    return plain_local_walk(w, c, s, nm, depth) ? VO_STOP_1 : VO_STOP_0;
   }
-  case NK_LocalVariableWriteNode: return plain_expr(c, nt_ref(nt, n, "value"), depth + 1);
-  /* `c ? a : b` and if/else: plain when every branch's last value is, and
-     there is an else (a missing one answers nil) */
-  case NK_IfNode: case NK_ElseNode: case NK_StatementsNode: {
-    NodeKind k = nt_kind(nt, n);
-    int st = k == NK_StatementsNode ? n : nt_ref(nt, n, "statements");
-    int sub = k == NK_IfNode ? nt_ref(nt, n, "subsequent") : -1;
-    if (k == NK_IfNode && sub < 0) return 0;
-    int bn = 0; const int *body = st >= 0 ? nt_arr(nt, st, "body", &bn) : NULL;
-    if (bn < 1 || !plain_expr(c, body[bn - 1], depth + 1)) return 0;
-    return k != NK_IfNode || plain_expr(c, sub, depth + 1);
+  case NK_LocalVariableWriteNode: {
+    int val = nt_ref(nt, n, "value");
+    return (val >= 0 && vo_walk_node(w, val, depth + 1)) ? VO_STOP_1 : VO_STOP_0;
   }
-  /* `a || b` and `a && b` answer one of their operands: plain when both are */
-  case NK_OrNode: case NK_AndNode:
-    return plain_expr(c, nt_ref(nt, n, "left"), depth + 1) && plain_expr(c, nt_ref(nt, n, "right"), depth + 1);
+  /* VP joins: plain when the join itself has TY_INT repr, every value position
+     is a plain INT, and no branch implicitly yields nil (plain_expr_vp_special). */
+  case NK_ParenthesesNode: case NK_StatementsNode: case NK_ElseNode:
+  case NK_IfNode: case NK_UnlessNode: case NK_CaseNode: case NK_CaseMatchNode:
+  case NK_BeginNode: case NK_RescueModifierNode: case NK_AndNode: case NK_OrNode:
+    return VO_CONT;
   case NK_CallNode: {
     const char *nm = nt_str(nt, n, "name");
     int recv = nt_ref(nt, n, "receiver");
     /* An Integer sum either returns a number or raises, even at INTPTR_MIN. */
     if (nm && recv >= 0 && is_sum_name(nm) && ty_is_array(repr_of(c, recv).as_ty) &&
-        !nt_safe_nav(nt, n) && cplan_user(c, n).dispatch == CP_NONE) return 1;
-    if (!nm || recv < 0 || nt_ref(nt, n, "block") >= 0) return 0;
-    if (nt_safe_nav(nt, n)) return 0;   /* nil&.+(1) is nil */
+        !nt_safe_nav(nt, n) && cplan_user(c, n).dispatch == CP_NONE) return VO_STOP_1;
+    if (!nm || recv < 0 || nt_ref(nt, n, "block") >= 0) return VO_STOP_0;
+    if (nt_safe_nav(nt, n)) return VO_STOP_0;   /* nil&.+(1) is nil */
     int argc; const int *argv = nt_call_args(nt, n, &argc);
     /* a collection's or String's size: a count, never nil (unless the program
        reopens the class with its own) */
     if (argc == 0 && (!strcmp(nm, "size") || !strcmp(nm, "length") || !strcmp(nm, "bytesize"))) {
       TyKind rk = repr_of(c, recv).as_ty;
       const char *cn = rk == TY_STRING ? "String" : ty_is_array(rk) ? "Array" : ty_is_hash(rk) ? "Hash" : NULL;
-      if (!cn) return 0;
+      if (!cn) return VO_STOP_0;
       int ci = comp_builtin_class_named(c, cn);
-      return ci < 0 || call_target(c, n, ci, nm, 0, NULL) < 0;
+      return (ci < 0 || call_target(c, n, ci, nm, 0, NULL) < 0) ? VO_STOP_1 : VO_STOP_0;
     }
-    /* under promote the receiver of an Integer ~ is boxed, and ~ still
-       answers a number */
-    if (repr_of(c, recv).as_ty != TY_INT &&
-        !(g_promote_mode && argc == 0 && !strcmp(nm, "~") && repr_of(c, n).as_ty == TY_INT)) return 0;
+    if (repr_of(c, recv).as_ty != TY_INT) return VO_STOP_0;
     if (argc == 0 && (!strcmp(nm, "~") || !strcmp(nm, "-@") || !strcmp(nm, "+@"))) {
       int ci = comp_core_class(c, CORE_INTEGER);
-      if (ci >= 0 && call_target(c, n, ci, nm, 0, NULL) >= 0) return 0;
+      if (ci >= 0 && call_target(c, n, ci, nm, 0, NULL) >= 0) return VO_STOP_0;
       /* ~ of any word is a number; + and - hand a nil operand's word on
          (+nil raises in CRuby, and in a C int is the identity), so they
          are plain when their operand is */
-      return !strcmp(nm, "~") || plain_expr(c, recv, depth + 1);
+      return (!strcmp(nm, "~") || vo_walk_node(w, recv, depth + 1)) ? VO_STOP_1 : VO_STOP_0;
     }
     /* an Integer's own conversion and neighbours: to_i / to_int hand the word
        on (plain when the receiver is); abs, succ and pred compute a number */
     if (argc == 0 && (!strcmp(nm, "to_i") || !strcmp(nm, "to_int") || !strcmp(nm, "abs") ||
                       !strcmp(nm, "succ") || !strcmp(nm, "pred"))) {
       int ci = comp_core_class(c, CORE_INTEGER);
-      if (ci >= 0 && call_target(c, n, ci, nm, 0, NULL) >= 0) return 0;
-      return nm[0] == 't' ? plain_expr(c, recv, depth + 1) : 1;
+      if (ci >= 0 && call_target(c, n, ci, nm, 0, NULL) >= 0) return VO_STOP_0;
+      return (nm[0] == 't' ? vo_walk_node(w, recv, depth + 1) : 1) ? VO_STOP_1 : VO_STOP_0;
     }
-    return plain_int_op(c, n, nm) && argc == 1 && repr_of(c, argv[0]).as_ty == TY_INT;
+    return (plain_int_op(c, n, nm) && argc == 1 && repr_of(c, argv[0]).as_ty == TY_INT) ? VO_STOP_1 : VO_STOP_0;
   }
-  default: return 0;
+  default:
+    return VO_STOP_0;
   }
 }
+
 int int_value_plain(Compiler *c, int node) {
-  if (g_promote_mode) return 0;
-  return plain_expr(c, node, 0);
+  if (g_promote_mode || node < 0) return 0;
+  if (nt_kind(c->nt, node) == NK_IntegerNode) return repr_of(c, node).as_ty == TY_INT;
+  VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_VP_AND_LEFT,
+    .max_depth = 12,
+    .is_pred = 1,
+    .absorb = 0,
+    .capped_val = 0,
+    .cycle_val = 1,
+    .on_node = plain_expr_node,
+    .on_vp_special = plain_expr_vp_special
+  };
+  return vo_walk_run(c, &cfg, node, c);
 }
 /* Ruby truthiness of a slot `ref` of type `t`, as a C condition: the scalar
    kinds hold nil in a form C does not read as false (an Integer or Float
@@ -7396,10 +7350,6 @@ void codegen_util_caches_free(const Compiler *c) {
     free(bo_owner); bo_owner = NULL;
     bo_nt = NULL; bo_count = -1;
   }
-  if (pw_nt == c->nt) {
-    free(pw_list); pw_list = NULL;
-    pw_n = pw_cap = 0; pw_nt = NULL; pw_count = -1;
-  }
   for (int i = 0; i < mc_ren_n; i++) { free(mc_ren_name[i]); free(mc_ren_part[i]); }
   free(mc_ren_name); free(mc_ren_part);
   mc_ren_name = mc_ren_part = NULL; mc_ren_n = mc_ren_cap = 0;
@@ -7783,6 +7733,52 @@ int builtin_reopen_includes_module(Compiler *c, int mod) {
   }
   return 0;
 }
+/* Does module `em` reach `mod` through any chain of included or prepended
+   modules (cycle-safe, no fixed depth cap)? */
+static int mod_closure_reaches(Compiler *c, int em, int mod) {
+  if (em < 0 || em >= c->nclasses || mod < 0 || mod >= c->nclasses) return 0;
+  if (em == mod) return 1;
+  unsigned char *seen = sp_xcalloc((size_t)c->nclasses, 1);
+  int *stk = sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
+  int top = 0, hit = 0;
+  seen[em] = 1;
+  stk[top++] = em;
+  while (top > 0) {
+    int cur = stk[--top];
+    const ClassInfo *km = &c->classes[cur];
+    for (int i = 0; i < km->nincluded_mods; i++) {
+      int sub = km->included_mods[i];
+      if (sub == mod) { hit = 1; goto done; }
+      if (sub >= 0 && sub < c->nclasses && !seen[sub]) { seen[sub] = 1; stk[top++] = sub; }
+    }
+    for (int i = 0; i < km->nprepended_mods; i++) {
+      int sub = km->prepended_mods[i];
+      if (sub == mod) { hit = 1; goto done; }
+      if (sub >= 0 && sub < c->nclasses && !seen[sub]) { seen[sub] = 1; stk[top++] = sub; }
+    }
+  }
+done:
+  free(seen);
+  free(stk);
+  return hit;
+}
+/* Is program module `mod` brought into any class by a guarded (conditional or
+   method-body) include or prepend (with a mixin_anc_cell)? */
+int module_has_guarded_mixin(Compiler *c, int mod) {
+  if (!c->n_prepend_cells || mod < 0 || mod >= c->nclasses ||
+      !comp_class_is_module(c, &c->classes[mod])) return 0;
+  for (int ci = 0; ci < c->nclasses; ci++) {
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
+    for (int i = 0; i < nmx; i++) {
+      if (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) continue;
+      if (mx[i].node < 0 || !nt_int(c->nt, mx[i].node, "mixin_anc_cell", 0)) continue;
+      int em = elab_mixin_module(c, &mx[i]);
+      if (em >= 0 && mod_closure_reaches(c, em, mod)) return 1;
+    }
+  }
+  return 0;
+}
 /* Is class entry `cid` the program's reopening of a builtin module
    (`module Comparable; def m; end`)? A builtin value (an Integer, a
    String, an Array) carries no program class id, so an is_a? or a `when`
@@ -7901,7 +7897,7 @@ void emit_frozen_obj_guard(Compiler *c, int cid, const char *selfexpr, Buf *b) {
   /* an Array subclass instance is frozen as its Array is (#7449); a Hash
      subclass instance, as its Hash is, by the header bit, and a String
      subclass instance as its String handle is, by the same bit */
-  if (c->classes[cid].ary_root > 0 && !c->classes[cid].ary_hash && !c->classes[cid].ary_str && !c->classes[cid].ary_time) buf_printf(b, "if ((%s)->ary.frozen) ", selfexpr);
+  if (c->classes[cid].ary_root > 0 && !c->classes[cid].ary_hash && !c->classes[cid].ary_str && !c->classes[cid].ary_time && !c->classes[cid].ary_range) buf_printf(b, "if ((%s)->ary.frozen) ", selfexpr);
   else buf_printf(b, "if (sp_gc_is_frozen((void *)%s)) ", selfexpr);
   buf_printf(b,
       "sp_raise_frozen_obj(sp_box_obj((void *)%s, %d), (&(\"\\xff\" \"can't modify frozen %s\")[1])); ",

@@ -1,3 +1,4 @@
+# spinel: int64
 # Struct#[], #[]= and #dig take a Float offset as CRuby does: it is cut to the
 # Integer it converts to; an out-of-range one names that offset in its error.
 S = Struct.new(:a, :b)

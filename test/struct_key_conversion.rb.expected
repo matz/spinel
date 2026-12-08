@@ -1,0 +1,51 @@
+[TypeError, "no implicit conversion from nil to integer"]
+[TypeError, "no implicit conversion from nil to integer"]
+[TypeError, "no implicit conversion from nil to integer"]
+2
+2
+[1, 9]
+2
+2
+[1, 9]
+[IndexError, "offset 2 too large for struct(size:2)"]
+nil
+[IndexError, "offset 2 too large for struct(size:2)"]
+[IndexError, "offset -3 too small for struct(size:2)"]
+nil
+[IndexError, "offset -3 too small for struct(size:2)"]
+1
+1
+[9, 2]
+[NameError, "no member 'z' in struct"]
+nil
+[NameError, "no member 'z' in struct"]
+2
+2
+[1, 9]
+[NameError, "no member 'w' in struct"]
+nil
+[NameError, "no member 'w' in struct"]
+[TypeError, "no implicit conversion of true into Integer"]
+[TypeError, "no implicit conversion of true into Integer"]
+[TypeError, "no implicit conversion of true into Integer"]
+[TypeError, "no implicit conversion of Array into Integer"]
+[TypeError, "no implicit conversion of Array into Integer"]
+[TypeError, "no implicit conversion of Array into Integer"]
+[TypeError, "no implicit conversion of Range into Integer"]
+[TypeError, "no implicit conversion of Range into Integer"]
+[TypeError, "no implicit conversion of Range into Integer"]
+[RangeError, "integer 3000000000 too big to convert to 'int'"]
+nil
+[RangeError, "integer 3000000000 too big to convert to 'int'"]
+[TypeError, "no implicit conversion from nil to integer"]
+[TypeError, "no implicit conversion from nil to integer"]
+[TypeError, "no implicit conversion from nil to integer"]
+[TypeError, "no implicit conversion of true into Integer"]
+[IndexError, "offset 2 too large for struct(size:2)"]
+[IndexError, "offset -3 too small for struct(size:2)"]
+nil
+nil
+2
+[TypeError, "no implicit conversion of Array into Integer"]
+[RangeError, "float NaN out of range of integer"]
+[NameError, "no member 'w' in struct"]

@@ -1,0 +1,13 @@
+"f00"
+"f11"
+"f0o"
+"fOo"
+"  ab  "
+"**ab**"
+["foo"]
+"wrong number of arguments (given 3, expected 1..2)"
+[[1, 2], {x: 3}]
+[[1], {y: 2}, 7]
+"f00"
+1
+{b: 1}

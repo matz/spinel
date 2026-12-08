@@ -297,9 +297,11 @@ int64_t sp_time_zone_arg_off(const char *z, int *is_utc_out) {
   }
   if (n <= -86400 || n >= 86400) sp_raise_cls("ArgumentError", "utc_offset out of range");
   return n;
-invalid:
+invalid: {
+  SP_GC_ROOT_STR(z);
   sp_raise_cls("ArgumentError", sp_sprintf("\"+HH:MM\", \"-HH:MM\", \"UTC\" or \"A\"..\"I\",\"K\"..\"Z\" expected for utc_offset: %s", z));
   return 0;
+}
 }
 
 /* Re-read a Time in the zone the argument names (#3698). */
@@ -568,16 +570,14 @@ const char *sp_timev_strftime(sp_Time t, const char *fmt) { return sp_timev_strf
 /* a program's format String, a NUL among its bytes: CRuby copies one like
    any other byte, where reading it as a C string ended the format there */
 const char *sp_time_strftime_s(const sp_Time *t, const char *fmt) {
+  int bin = sp_str_is_binary(fmt);
   const char *r = sp_timev_strftime_n(*t, fmt, sp_str_byte_len(fmt));
   /* a BINARY format answers a BINARY String, as CRuby's */
-  if (sp_str_is_binary(fmt)) {
-    size_t n = sp_str_byte_len(r);
-    char *b = sp_str_alloc(n); memcpy(b, r, n); sp_str_mark_binary(b);
-    return b;
-  }
+  if (bin) sp_str_mark_binary((char *)r);
   return r;
 }
-static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) {SP_GC_ROOT_STR(fmt);
+static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) {
+  if (!fmt) return sp_str_alloc(0);
   const char *fend = fmt + flen;
   /* is_utc is a 3-state kind, not a flag: kind 2 is a fixed offset whose
      civil fields are the UTC ones shifted by utc_off. Reading it as a
@@ -601,7 +601,13 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
     }
     while (*p == ':') { colon++; p++; }
     int width = -1;
-    if (*p >= '0' && *p <= '9') { width = 0; while (*p >= '0' && *p <= '9') width = width * 10 + (*p++ - '0'); }
+    if (*p >= '0' && *p <= '9') {
+      width = 0;
+      while (*p >= '0' && *p <= '9') {
+        if (width < 1000000) width = width * 10 + (*p - '0');
+        p++;
+      }
+    }
     /* the E / O locale modifiers select an alternative representation the C
        locale does not have, so the unmodified directive is what they mean (#3705) */
     while ((*p == 'E' || *p == 'O') && p[1]) p++;
@@ -611,18 +617,11 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
     char val[128]; val[0] = 0;
     if (d == '%') { val[0] = '%'; val[1] = 0; }
     else if (d == 's') snprintf(val, sizeof val, "%lld", (long long)t.tv_sec);
-    else if (d == 'L') {
-      /* a width on %L asks for that many fractional digits, not left padding
-         of the millisecond count (#3705) */
-      int lw = width > 0 ? width : 3;
+    else if (d == 'L' || d == 'N') {
+      /* a width on %L/%N asks for that many fractional digits, not left
+         padding of the millisecond/nanosecond count (#3705) */
+      int w = width > 0 ? width : (d == 'L' ? 3 : 9);
       char nb[24]; snprintf(nb, sizeof nb, "%09ld", (long)t.tv_nsec);
-      if (lw <= 9) { memcpy(val, nb, (size_t)lw); val[lw] = 0; }
-      else { strcpy(val, nb); for (int i = 9; i < lw && i < 120; i++) val[i] = '0'; val[lw < 120 ? lw : 120] = 0; }
-      width = -1;
-    }
-    else if (d == 'N') {
-      int w = width > 0 ? width : 9;
-      char nb[16]; snprintf(nb, sizeof nb, "%09ld", (long)t.tv_nsec);
       if (w <= 9) { memcpy(val, nb, (size_t)w); val[w] = 0; }
       else { strcpy(val, nb); for (int i = 9; i < w && i < 120; i++) val[i] = '0'; val[w < 120 ? w : 120] = 0; }
       width = -1;  /* width consumed by the subsecond precision */
@@ -790,9 +789,9 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
     (void)tok;
     for (size_t k = v0; k < vl && oi < sizeof(out) - 2; k++) out[oi++] = val[k];
   }
-  out[oi] = 0;
-  if (memchr(out, 0, oi)) { char *r = sp_str_alloc(oi); memcpy(r, out, oi); return r; }
-  return sp_str_dup_external(out);
+  char *r = sp_str_alloc(oi);
+  if (oi) memcpy(r, out, oi);
+  return r;
 }
 
 /* RFC 3339 zone suffix: "Z" for a UTC time, "+HH:MM" otherwise. `off` is
@@ -1394,6 +1393,44 @@ sp_Time *sp_time_new_utc(int64_t y, int64_t mo, int64_t d, int64_t h, int64_t mi
 sp_Time *sp_time_new_off(int64_t y, int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s, int64_t off) { return sp_time_ref(sp_timev_new_off(y, mo, d, h, mi, s, off)); }
 sp_Time *sp_time_with_usec(const sp_Time *t, int64_t usec) { return sp_time_ref(sp_timev_with_usec(*t, usec)); }
 sp_Time *sp_time_with_usec_f(const sp_Time *t, double usec) { return sp_time_ref(sp_timev_with_usec_f(*t, usec)); }
+/* Time#_dump: CRuby's time_mdump, two little-endian 32-bit words of the
+   UTC broken-down time,
+     1 << 31 | utc? << 30 | (year - 1900) << 14 | (mon - 1) << 10 | mday << 5 | hour
+     min << 26 | sec << 20 | usec
+   (the zone, offset and nanoseconds past the microsecond CRuby keeps as
+   the String's instance variables, which the bytes do not hold). A year
+   the 16 bits do not hold is refused rather than cut. */
+const char *sp_time_mdump(const sp_Time *t) {
+  sp_Time u = sp_timev_utc(*t);
+  int64_t year = sp_timev_year(u);
+  if (year < 1900 || year >= 1900 + 0xffff) sp_raise_cls("ArgumentError", "year too big to marshal");
+  uint32_t p = 1UL << 31 | (uint32_t)(t->is_utc == 1) << 30 | (uint32_t)(year - 1900) << 14 |
+               (uint32_t)(sp_timev_mon(u) - 1) << 10 | (uint32_t)sp_timev_mday(u) << 5 | (uint32_t)sp_timev_hour(u);
+  uint32_t s = (uint32_t)sp_timev_min(u) << 26 | (uint32_t)sp_timev_sec(u) << 20 | (uint32_t)(u.tv_nsec / 1000);
+  char *b = sp_str_alloc(8);
+  for (int i = 0; i < 4; i++) { b[i] = (char)(p >> (8 * i) & 0xff); b[4 + i] = (char)(s >> (8 * i) & 0xff); }
+  b[8] = 0;
+  sp_str_set_len(b, 8);
+  sp_str_mark_binary(b);
+  return b;
+}
+/* Time._load: CRuby's time_mload over the 8 bytes. With the top bit clear
+   the words are the seconds and microseconds of the epoch (the old form),
+   a local Time; with it set, the broken-down UTC time time_mdump wrote,
+   UTC where its flag says so and local otherwise. */
+sp_Time *sp_time_mload(const char *str) {
+  if (!str || sp_str_byte_len(str) != 8) sp_raise_cls("TypeError", "marshaled time format differ");
+  const unsigned char *q = (const unsigned char *)str;
+  uint32_t p = 0, s = 0;
+  for (int i = 0; i < 4; i++) { p |= (uint32_t)q[i] << (8 * i); s |= (uint32_t)q[4 + i] << (8 * i); }
+  if (!(p & (1UL << 31))) return sp_time_ref(sp_timev_add_nsec(sp_timev_at_int((int64_t)p), (int64_t)s * 1000));
+  p &= ~(1UL << 31);
+  int gmt = (int)(p >> 30 & 1);
+  sp_Time u = sp_timev_new_utc((int64_t)(p >> 14 & 0xffff) + 1900, (int64_t)(p >> 10 & 0xf) + 1, (int64_t)(p >> 5 & 0x1f),
+                               (int64_t)(p & 0x1f), (int64_t)(s >> 26 & 0x3f), (int64_t)(s >> 20 & 0x3f));
+  u = sp_timev_add_nsec(u, (int64_t)(s & 0xfffff) * 1000);
+  return sp_time_ref(gmt ? u : sp_timev_localtime(u));
+}
 sp_Time *sp_time_utc(const sp_Time *t) { return sp_time_ref(sp_timev_utc(*t)); }
 sp_Time *sp_time_localtime(const sp_Time *t) { return sp_time_ref(sp_timev_localtime(*t)); }
 void sp_time_vtm(const sp_Time *t, struct tm *bd, int32_t *off, char *zbuf) { sp_timev_vtm(*t, bd, off, zbuf); }

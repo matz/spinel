@@ -1154,7 +1154,8 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
            (not a passed-on block's `break`, which leaves the method it was
            given to: the method's value does not hold it) */
         NodeKind ie_tk = ie_bn > 0 ? nt_kind(nt, ie_bb[ie_bn - 1]) : NK_NilNode;
-        if (ie_tk == NK_NextNode || (ie_tk == NK_BreakNode && !nt_call_has_block_arg(nt, id))) last_as_stmt = 1;
+        if (ie_tk == NK_NextNode || (ie_tk == NK_BreakNode && !nt_call_has_block_arg(nt, id)) ||
+            (ie_tk == NK_CallNode && elab_body_mixin_guarded(c, ie_bb[ie_bn - 1]))) last_as_stmt = 1;
         int upto = last_as_stmt ? ie_bn : ie_bn - 1;
         int saved_discard = g_ie_discard_value; g_ie_discard_value = 0;
         /* A break/next that binds to the splice (not a nested loop) needs a C
@@ -2110,7 +2111,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
            result, emit the natural form and default the nil arm to match. */
         int tsn = ++g_tmp;
         /* (an attribute assignment marked to hand out its handle answers it) */
-        int ret2_h = (native_handle_wanted(c, id) || (repr_of(c, id).handle && repr_write_share(c, id)));
+        int ret2_h = native_handle_wanted(c, id);
         TyKind ret2 = ret2_h ? TY_STRING : repr_of(c, id).as_ty;
         Buf rsn = expr_buf(c, recv);
         emit_indent(g_pre, g_indent);
@@ -2259,9 +2260,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
            and so does a String Array's element read written as the handle
            the Array holds: the nil arm and the slot of a hoisted guard are
            that handle's) */
-        int ret2_h = (native_handle_wanted(c, id) ||
-                      (repr_of(c, id).handle && repr_write_share(c, id)) ||
-                      typed_elem_read_raw(rrt, id));
+        int ret2_h = native_handle_wanted(c, id) || typed_elem_read_raw(rrt, id);
         TyKind ret2 = ret2_h ? TY_STRING : repr_of(c, id).as_ty;
         /* The temp lives in g_pre (statement scope), not an inline ({ }):
            the re-entered dispatch hoists its (substituted) receiver into
@@ -3445,7 +3444,7 @@ static int emit_data_ivar_set(Compiler *c, int id, int recv, int value, int cid,
 static int ivar_set_slot_read(Compiler *c, int id, TyKind mt) {
   if (!repr_ivar_is_handle(mt)) return 0;
   Repr rp = repr_of(c, id);
-  return rp.as_ty == TY_STRING && rp.kind != RK_BOXED && !rp.handle && !comp_value_dropped(c, id);
+  return rp.as_ty == TY_STRING && rp.kind != RK_BOXED && !comp_value_dropped(c, id);
 }
 
 /* The receiver of an instance_variable_set, taken into `_t<t>` before the
@@ -3676,7 +3675,7 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
         else buf_puts(b, ")");
         free(lhs.p);
       }
-      else if (mt_h && (repr_of(c, id).handle || native_handle_wanted(c, id))) {
+      else if (mt_h && native_handle_wanted(c, id)) {
         /* the caller asked for the HANDLE (a demand, or the read marked as
            the handle itself), not a reading of it. The out-of-line reader
            answers the same way for the same demand;

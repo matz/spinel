@@ -1,0 +1,13 @@
+# @NAME@ for ruby-build (rbenv install @NAME@). make rbenv-def writes
+# this file from tools/rbenv_def.in, with the SHA-256 of the source
+# archive of the release.
+#
+# The archive builds with a C compiler, make and libffi. It holds the
+# source of spinel and the libraries of IRB, so the build fetches nothing
+# and needs no other Ruby.
+
+build_package_fluxpinel() {
+  capture_command "$MAKE" install PREFIX="$PREFIX_PATH"
+}
+
+install_package "@NAME@" "@URL@#@SHA@" fluxpinel

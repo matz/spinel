@@ -834,6 +834,12 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_residual_array_holding_string_decides_a_branch.rb [promote] rc=1
 spinel: test/reject/class_macro_residual_array_holding_string_decides_a_branch.rb:15: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_constant_a_nested_module_of_its_name.rb [default] rc=1
+spinel: test/reject/class_macro_residual_constant_a_nested_module_of_its_name.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_constant_a_nested_module_of_its_name.rb [promote] rc=1
+spinel: test/reject/class_macro_residual_constant_a_nested_module_of_its_name.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_residual_constant_after_a_const_set_on_self.rb [default] rc=1
 spinel: test/reject/class_macro_residual_constant_after_a_const_set_on_self.rb:11: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
 spinel: test/reject/class_macro_residual_constant_after_a_const_set_on_self.rb:21: warning: uninitialized constant Todo::X: only the top level defines it, which a path through a class or module does not reach (raises NameError when reached)
@@ -1498,6 +1504,14 @@ spinel: 1 refusal, nothing written
 == test/reject/define_method_unread_name_in_body_call.rb [promote] rc=1
 spinel: test/reject/define_method_unread_name_in_body_call.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/define_singleton_method_extended_memo.rb [default] rc=1
+spinel: test/reject/define_singleton_method_extended_memo.rb:9: Module#define_singleton_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_memo.rb [promote] rc=1
+spinel: test/reject/define_singleton_method_extended_memo.rb:9: Module#define_singleton_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_replaces_itself.rb [default] rc=1
+spinel: test/reject/define_singleton_method_extended_replaces_itself.rb:8: Module#define_singleton_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_replaces_itself.rb [promote] rc=1
+spinel: test/reject/define_singleton_method_extended_replaces_itself.rb:8: Module#define_singleton_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/defined_super_builtin_singleton.rb [default] rc=1
 spinel: test/reject/defined_super_builtin_singleton.rb:6: unsupported defined?(super) where the method super reaches is not known at compile time: node N (DefinedNode)
 spinel: 1 refusal, nothing written
@@ -2252,6 +2266,36 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/retry_in_ensure.rb:12: Invalid retry (SyntaxError)
 == test/reject/retry_in_ensure.rb [promote] rc=1
 spinel: test/reject/retry_in_ensure.rb:12: Invalid retry (SyntaxError)
+== test/reject/ruby_engine_guard_alias_export.rb [default] rc=1
+spinel: test/reject/ruby_engine_guard_alias_export.rb:8: unsupported call: node N (CallNode `class_eval`) recv=ConstantReadNode/ty48 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/ruby_engine_guard_alias_export.rb [promote] rc=1
+spinel: test/reject/ruby_engine_guard_alias_export.rb:8: unsupported call: node N (CallNode `class_eval`) recv=ConstantReadNode/ty48 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/ruby_engine_guard_instance_exec.rb [default] rc=1
+spinel: test/reject/ruby_engine_guard_instance_exec.rb:3: unsupported call: node N (CallNode `define_method`) recv=SelfNode/ty48 argc=1 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/ruby_engine_guard_instance_exec.rb [promote] rc=1
+spinel: test/reject/ruby_engine_guard_instance_exec.rb:3: unsupported call: node N (CallNode `define_method`) recv=SelfNode/ty48 argc=1 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/ruby_engine_guard_parallel_assign.rb [default] rc=1
+spinel: test/reject/ruby_engine_guard_parallel_assign.rb:8: unsupported multiple assignment constant target: node N (MultiWriteNode)
+spinel: 1 refusal, nothing written
+== test/reject/ruby_engine_guard_parallel_assign.rb [promote] rc=1
+spinel: test/reject/ruby_engine_guard_parallel_assign.rb:8: unsupported multiple assignment constant target: node N (MultiWriteNode)
+spinel: 1 refusal, nothing written
+== test/reject/ruby_engine_guard_self_include.rb [default] rc=1
+spinel: test/reject/ruby_engine_guard_self_include.rb:8: include / prepend on a Class held in a variable is not supported by AOT compilation: the ancestor chain is baked at compile time, so the class must be named by a constant. Write `K.include(M)` (or `include M` inside `class K ... end`) for each class (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/ruby_engine_guard_self_include.rb [promote] rc=1
+spinel: test/reject/ruby_engine_guard_self_include.rb:8: include / prepend on a Class held in a variable is not supported by AOT compilation: the ancestor chain is baked at compile time, so the class must be named by a constant. Write `K.include(M)` (or `include M` inside `class K ... end`) for each class (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/ruby_engine_guard_singleton_hook.rb [default] rc=1
+spinel: test/reject/ruby_engine_guard_singleton_hook.rb:3: unsupported call: node N (CallNode `define_method`) recv=LocalVariableReadNode/ty48 argc=1 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/ruby_engine_guard_singleton_hook.rb [promote] rc=1
+spinel: test/reject/ruby_engine_guard_singleton_hook.rb:3: unsupported call: node N (CallNode `define_method`) recv=LocalVariableReadNode/ty48 argc=1 arg0ty7
+spinel: 1 refusal, nothing written
 == test/reject/runtime_condition_def_initialize_in_block.rb [default] rc=1
 spinel: test/reject/runtime_condition_def_initialize_in_block.rb:7: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
 spinel: 1 refusal, nothing written
@@ -2336,6 +2380,22 @@ spinel: 1 refusal, nothing written
 == test/reject/runtime_condition_def_singleton_methods.rb [promote] rc=1
 spinel: test/reject/runtime_condition_def_singleton_methods.rb:8: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
 spinel: 1 refusal, nothing written
+== test/reject/runtime_condition_def_to_ary_builtin_reopen.rb [default] rc=1
+spinel: test/reject/runtime_condition_def_to_ary_builtin_reopen.rb:7: a def of to_ary in a reopened builtin class (String) under a condition only the run time decides is not supported: the implicit conversions would not call it; define it unconditionally (see docs/limitations.md)
+== test/reject/runtime_condition_def_to_ary_builtin_reopen.rb [promote] rc=1
+spinel: test/reject/runtime_condition_def_to_ary_builtin_reopen.rb:7: a def of to_ary in a reopened builtin class (String) under a condition only the run time decides is not supported: the implicit conversions would not call it; define it unconditionally (see docs/limitations.md)
+== test/reject/runtime_condition_extend_builtin_module.rb [default] rc=1
+spinel: test/reject/runtime_condition_extend_builtin_module.rb:6: extend of the builtin module Enumerable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Enumerable's methods would answer as if it had not run; extend it unconditionally (see docs/limitations.md)
+== test/reject/runtime_condition_extend_builtin_module.rb [promote] rc=1
+spinel: test/reject/runtime_condition_extend_builtin_module.rb:6: extend of the builtin module Enumerable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Enumerable's methods would answer as if it had not run; extend it unconditionally (see docs/limitations.md)
+== test/reject/runtime_condition_include_builtin_module.rb [default] rc=1
+spinel: test/reject/runtime_condition_include_builtin_module.rb:7: include of the builtin module Comparable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Comparable's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
+== test/reject/runtime_condition_include_builtin_module.rb [promote] rc=1
+spinel: test/reject/runtime_condition_include_builtin_module.rb:7: include of the builtin module Comparable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Comparable's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
+== test/reject/runtime_condition_include_kernel_blank_slate.rb [default] rc=1
+spinel: test/reject/runtime_condition_include_kernel_blank_slate.rb:7: include of the builtin module Kernel under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Kernel's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
+== test/reject/runtime_condition_include_kernel_blank_slate.rb [promote] rc=1
+spinel: test/reject/runtime_condition_include_kernel_blank_slate.rb:7: include of the builtin module Kernel under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Kernel's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
 == test/reject/self_call_in_block_still_reaches_class_method.rb [default] rc=1
 spinel: test/reject/self_call_in_block_still_reaches_class_method.rb:8: undefined method '[]=' for a Class: no class in the program defines a class method '[]=' (NoMethodError)
 spinel: 1 refusal, nothing written
@@ -2618,10 +2678,10 @@ spinel: test/reject/subclass_hash_zsuper_fwd_counts.rb:7: `...` forwarded into a
 spinel: test/reject/subclass_hash_zsuper_keyword.rb:7: a bare `super` from a method with keyword or `**` parameters into a builtin whose keyword parameters are not known is not supported yet; pass the arguments explicitly
 == test/reject/subclass_hash_zsuper_keyword.rb [promote] rc=1
 spinel: test/reject/subclass_hash_zsuper_keyword.rb:7: a bare `super` from a method with keyword or `**` parameters into a builtin whose keyword parameters are not known is not supported yet; pass the arguments explicitly
-== test/reject/subclass_range.rb [default] rc=1
-spinel: test/reject/subclass_range.rb:3: class Span < Range: subclassing Range is not supported yet (a subclass would answer differently from CRuby); wrap a Range in an instance variable instead
-== test/reject/subclass_range.rb [promote] rc=1
-spinel: test/reject/subclass_range.rb:3: class Span < Range: subclassing Range is not supported yet (a subclass would answer differently from CRuby); wrap a Range in an instance variable instead
+== test/reject/subclass_range_class_new.rb [default] rc=1
+spinel: test/reject/subclass_range_class_new.rb:5: Class.new(Range) without a block is not supported yet (the call makes its class at run time); declare it as `class Name < Range`
+== test/reject/subclass_range_class_new.rb [promote] rc=1
+spinel: test/reject/subclass_range_class_new.rb:5: Class.new(Range) without a block is not supported yet (the call makes its class at run time); declare it as `class Name < Range`
 == test/reject/subclass_thread_queue.rb [default] rc=1
 spinel: test/reject/subclass_thread_queue.rb:3: class Jobs < Queue: subclassing Queue is not supported yet (a subclass would answer differently from CRuby); wrap a Queue in an instance variable instead
 == test/reject/subclass_thread_queue.rb [promote] rc=1

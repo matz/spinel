@@ -1,0 +1,7 @@
+[:own_mm, :hi, [1]]
+[:sub_mm, :hi]
+:base
+[:inc_mm, :hi]
+:later
+[:later_mm, :hi]
+"undefined method 'hi' for an instance of Plain"

@@ -47,8 +47,7 @@ typedef struct Repr {
                              String, Array, Hash or IO the nil fact
                              (analyze_nil.c, #7444) says may be; any other
                              pointer whose NULL is its nil */
-  unsigned handle:1;      /* a read or slot that yields the shared String handle */
-  unsigned read_raw:1;    /* a handle read whose consumer only reads bytes */
+  unsigned handle:1;      /* a slot that holds the shared String handle */
   unsigned dyn_cls:1;     /* an object of a class with subclasses: its box
                              reads the class id from the object */
   unsigned exc:1;         /* held as an sp_Exception, or as a user exception
@@ -208,7 +207,6 @@ typedef enum {
   RF_NULLABLE_DYN,  /* a pointer whose class id is read from the object */
   RF_VOBJ,          /* a value-type object, boxed by copy */
   RF_STRBUF_HANDLE, /* the shared String's existing handle */
-  RF_STRBUF_FRESH,  /* a fresh handle around a String value */
   RF_PTR_ARRAY,     /* a nested table or object array, stamped */
   RF_YIELD,         /* a yield lowered to a proc call answering boxed */
   RF_SPECIAL,       /* a shape-specific box: a splat, an empty literal,

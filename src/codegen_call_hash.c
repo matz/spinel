@@ -81,11 +81,54 @@ int emit_op_hash_pattern_all(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
+/* The dproc that default_proc= installs on a hash of variant hrt, named
+   _sp_hash_dproc_set_<variant>: it calls the Proc held in dproc_self with
+   the hash and the boxed key. There is one per variant, so
+   Hash#default_proc matches a Proc given to default_proc= by the dproc
+   pointer and returns that Proc. */
+void ensure_hash_dproc_set_tramp(TyKind hrt) {
+  const char *hn = ty_hash_cname(hrt);
+  char key[96];
+  snprintf(key, sizeof key, " _sp_hash_dproc_set_%s(", hn);
+  if (g_procs.p && strstr(g_procs.p, key)) return;
+  TyKind kt = ty_hash_key(hrt);
+  const char *keyct = kt == TY_SYMBOL ? "sp_sym" : kt == TY_STRING ? "const char *" : "sp_RbVal";
+  const char *kbox = kt == TY_SYMBOL ? "sp_box_sym(_key)"
+                   : kt == TY_STRING ? "sp_box_str_new(_key)" : "_key";
+  buf_printf(&g_proc_protos,
+    "static sp_RbVal _sp_hash_dproc_set_%s(sp_%sHash *_self_h, %s _key, void *_dproc_self);\n",
+    hn, hn, keyct);
+  buf_printf(&g_procs,
+    "static sp_RbVal _sp_hash_dproc_set_%s(sp_%sHash *_self_h, %s _key, void *_dproc_self) {\n"
+    "  SP_GC_ROOT(_self_h);\n"
+    "  SP_GC_ROOT(_dproc_self);\n"
+    "  sp_RbVal _boxed_key = %s;\n"
+    "  SP_GC_ROOT_RBVAL(_boxed_key);\n"
+    "  return sp_penum_call2((sp_Proc *)_dproc_self,"
+    " sp_box_nullable_obj((void *)_self_h, %s), _boxed_key);\n}\n",
+    hn, hn, keyct, kbox, hash_box_cls(hrt));
+}
+
+/* Does the program call default_proc= anywhere? Only then can a hash's
+   dproc be _sp_hash_dproc_set_<variant>. */
+static int prog_calls_default_proc_set(Compiler *c) {
+  static const Compiler *memo_c; static int memo;
+  if (memo_c == c) return memo;
+  memo_c = c; memo = 0;
+  NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+    const char *nm = nt_str(c->nt, id, "name");
+    if (nm && sp_streq(nm, "default_proc=")) { memo = 1; break; }
+  }
+  return memo;
+}
+
 /* Hash#default_proc: wrap the stored Hash.new{} dproc (a raw C fn +
    captures pointer) in a first-class Proc via a per-variant trampoline
    that adapts the sp_proc_call ABI (boxed side-channel args) back to the
    dproc signature. A hash without a dproc -- or a variant that cannot
-   carry one -- yields NULL (nil). */
+   carry one -- yields NULL (nil). A Proc given to default_proc= is
+   returned as it was given, so lambda? and equal? match it, and a hash of
+   another variant that it is copied to calls it with its own box. */
 int emit_op_hash_default_proc(Compiler *c, const BopCtx *x, Buf *b) {
   int recv = x->recv;
   TyKind rt = x->rt;
@@ -110,6 +153,13 @@ int emit_op_hash_default_proc(Compiler *c, const BopCtx *x, Buf *b) {
   char key[64];
   snprintf(key, sizeof key, " _hdp_tramp_%s(", hnn);
   if (!g_procs.p || !strstr(g_procs.p, key)) {
+    int set = prog_calls_default_proc_set(c);
+    char set_check[128] = "";
+    if (set) {
+      ensure_hash_dproc_set_tramp(rt);
+      snprintf(set_check, sizeof set_check,
+               "  if (h->dproc == _sp_hash_dproc_set_%s) return (sp_Proc *)h->dproc_self;\n", hnn);
+    }
     if (!g_needs_proc_poly_argslot) {
       g_needs_proc_poly_argslot = 1;
       buf_puts(&g_proc_protos, "extern SP_TLS sp_RbVal _sp_proc_poly_args[SP_PROC_ARG_SLOTS];\n");
@@ -128,11 +178,12 @@ int emit_op_hash_default_proc(Compiler *c, const BopCtx *x, Buf *b) {
          change a Proc already returned */
       "static sp_Proc *_hdp_%s(sp_%sHash *h) {\n"
       "  if (!h || !h->dproc) return NULL;\n"
+      "%s"
       "  SP_GC_ROOT(h);\n"
       "  sp_%sHash *snap = sp_%sHash_new(); SP_GC_ROOT(snap);\n"
       "  snap->dproc = h->dproc; snap->dproc_self = h->dproc_self;\n"
       "  return sp_proc_new_meta((void *)_hdp_tramp_%s, snap, sp_bm_cap_scan, 2, FALSE, 0, NULL, NULL);\n}\n",
-      hnn, hnn, hnn, hnn, hnn, kexpr, hnn, hnn, hnn, hnn, hnn);
+      hnn, hnn, hnn, hnn, hnn, kexpr, hnn, hnn, set_check, hnn, hnn, hnn);
   }
   buf_printf(b, "_hdp_%s(", hnn);
   emit_expr(c, recv, b);
@@ -608,6 +659,20 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
     if (cvk != TY_UNKNOWN) emit_boxed_text(c, cvk, cv.p ? cv.p : "NULL", b);
     else if (dyn) { buf_puts(b, "sp_kw_splat_conv("); emit_boxed(c, argv[0], b); buf_puts(b, ", 0)"); }
     else emit_boxed(c, argv[0], b);
+    buf_printf(b, ", %d); _t%d; })", keep_default, th);
+    free(cv.p);
+    return 1;
+  }
+  /* a boxed argument into a receiver of another variant (`h.replace(x)`
+     with x a Hash.new(1) held boxed): the run time checks it is a Hash and
+     writes its entries, default and default proc back into the receiver,
+     the call's answer (not where the call is typed another variant) */
+  if (ty_is_hash(rt) && cvk == TY_UNKNOWN && !dyn && ot == TY_POLY && repr_of(c, argv[0]).kind == RK_BOXED &&
+      repr_of(c, x->id).as_ty == rt) {
+    int th = ++g_tmp;
+    buf_printf(b, "({ %s _t%d = ", c_type_name(rt), th); emit_expr(c, recv, b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); (void)sp_poly_hash_replace(sp_box_obj(_t%d, %s), ", th, th, hash_box_cls(rt));
+    emit_boxed(c, argv[0], b);
     buf_printf(b, ", %d); _t%d; })", keep_default, th);
     free(cv.p);
     return 1;

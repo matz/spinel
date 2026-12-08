@@ -1226,6 +1226,12 @@ int cplan_target_binds(Compiler *c, int id, int mi);
    else -- a define_method block, an accessor, a wrapper the compiler made --
    takes every count. */
 int cplan_def_takes_argc(Compiler *c, int mi, int argc);
+/* The program's initialize a reopened builtin class ci (Array, Hash, String,
+   Object) runs in place of the builtin's own, where it is empty, takes plain
+   positional parameters and yields to nothing: its `new` builds the
+   builtin's empty value from any arguments its parameters take. -1 for any
+   other class or initialize. */
+int cplan_builtin_init_empty(Compiler *c, int ci);
 /* Can class method mi be the arm of call id, a call with argc arguments
    (splat of them splats) on a Class value known only at run time? A
    candidate that cannot is not a possible receiver for THAT call site --

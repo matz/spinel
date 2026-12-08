@@ -1,0 +1,88 @@
+reverse: [2, 1, 3]
+reverse 1: ArgumentError: wrong number of arguments (given 1, expected 0)
+sort: [1, 2, 3]
+sort blk: [3, 2, 1]
+sort 1: ArgumentError: wrong number of arguments (given 1, expected 0)
+sort 1 blk: ArgumentError: wrong number of arguments (given 1, expected 0)
+sort 2: ArgumentError: wrong number of arguments (given 2, expected 0)
+minmax: [1, 3]
+minmax blk: [3, 1]
+minmax 1: ArgumentError: wrong number of arguments (given 1, expected 0)
+max: 3
+max blk: 1
+max 2: [3, 2]
+max 2 blk: [1, 2]
+min: 1
+min blk: 3
+min 2: [1, 2]
+min 2 blk: [3, 2]
+first: 3
+first 2: [3, 1]
+sum: 6
+sum 10: 16
+sum blk: 12
+sum 10 blk: 22
+sum 1 2: ArgumentError: wrong number of arguments (given 2, expected 0..1)
+include: true
+size: 3
+to_a: [3, 1, 2]
+each_slice: [[3, 1], [2]]
+each_slice 0: ArgumentError: wrong number of arguments (given 0, expected 1)
+reverse: NoMethodError: undefined method 'reverse' for an instance of Range
+reverse 1: NoMethodError: undefined method 'reverse' for an instance of Range
+sort: [1, 2, 3, 4]
+sort blk: [4, 3, 2, 1]
+sort 1: ArgumentError: wrong number of arguments (given 1, expected 0)
+sort 1 blk: ArgumentError: wrong number of arguments (given 1, expected 0)
+sort 2: ArgumentError: wrong number of arguments (given 2, expected 0)
+minmax: [1, 4]
+minmax blk: [4, 1]
+minmax 1: ArgumentError: wrong number of arguments (given 1, expected 0)
+max: 4
+max blk: 1
+max 2: [4, 3]
+max 2 blk: [1, 2]
+min: 1
+min blk: 4
+min 2: [1, 2]
+min 2 blk: [4, 3]
+first: 1
+first 2: [1, 2]
+sum: 10
+sum 10: 20
+sum blk: 20
+sum 10 blk: 30
+sum 1 2: ArgumentError: wrong number of arguments (given 2, expected 0..1)
+include: true
+size: 4
+to_a: [1, 2, 3, 4]
+each_slice: [[1, 2], [3, 4]]
+each_slice 0: ArgumentError: wrong number of arguments (given 0, expected 1)
+reverse: [2, 1, 3]
+reverse blk: [2, 1, 3]
+reverse 1: ArgumentError: wrong number of arguments (given 1, expected 0)
+reverse 1 blk: ArgumentError: wrong number of arguments (given 1, expected 0)
+sort: [1, 2, 3]
+sort blk: [3, 2, 1]
+sort 1: ArgumentError: wrong number of arguments (given 1, expected 0)
+minmax: [1, 3]
+minmax blk: [3, 1]
+minmax 1: ArgumentError: wrong number of arguments (given 1, expected 0)
+upcase: NoMethodError: undefined method 'upcase' for an instance of Array
+size: 3
+size 1: ArgumentError: wrong number of arguments (given 1, expected 0)
+include: true
+reverse: "olleh"
+reverse blk: "olleh"
+reverse 1: ArgumentError: wrong number of arguments (given 1, expected 0)
+reverse 1 blk: ArgumentError: wrong number of arguments (given 1, expected 0)
+sort: NoMethodError: undefined method 'sort' for an instance of String
+sort blk: NoMethodError: undefined method 'sort' for an instance of String
+sort 1: NoMethodError: undefined method 'sort' for an instance of String
+minmax: NoMethodError: undefined method 'minmax' for an instance of String
+minmax blk: NoMethodError: undefined method 'minmax' for an instance of String
+minmax 1: NoMethodError: undefined method 'minmax' for an instance of String
+upcase: "HELLO"
+size: 5
+size 1: ArgumentError: wrong number of arguments (given 1, expected 0)
+include: true

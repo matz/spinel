@@ -1,0 +1,15 @@
+foo_value = 1
+foo_valeu
+[1].frist
+"str".upcsae
+def helper_one = 1
+helper_on
+h = { apple: 1 }
+(h.fetch(:aple) rescue $!.detailed_message(highlight: false))
+no_name_near_this
+Strng
+class Outer; class Innner; end; end
+Outer::Inner
+Flie.basename("a/b")
+1 + 1
+exit

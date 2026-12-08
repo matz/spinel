@@ -1121,7 +1121,11 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
                sp_streq(name, "p") ? "fflush(stdout); " : "");   /* p flushes, as CRuby's does */
     char tv[16]; snprintf(tv, sizeof tv, "_t%d", t);
     /* a nullable number printed and handed on answers its oint */
-    if (oint_kind(at) && node_is_oint(c, id)) buf_printf(b, "%s(%s)", oint_unbox(at), tv);
+    /* (the call's own value boxed, where its argument is typed: a yield's
+       value at one site of a yielding method whose `p yield` answers every
+       site's, boxed) */
+    if (repr_of(c, id).kind == RK_BOXED && repr_of(c, argv[0]).kind != RK_BOXED) buf_puts(b, tv);
+    else if (oint_kind(at) && node_is_oint(c, id)) buf_printf(b, "%s(%s)", oint_unbox(at), tv);
     else emit_unbox_text(c, at, tv, b);
     buf_puts(b, "; })");
     return 1;

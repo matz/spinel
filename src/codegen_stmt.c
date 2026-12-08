@@ -7847,8 +7847,27 @@ static int when_boxed_arm_gone(Compiler *c, int cond, int k) {
   return c->classes[k].instantiated &&
          !c->classes[k].is_native_class && !comp_class_is_module(c, &c->classes[k]) && when_eqq_gone(c, cond, k);
 }
+/* Can a boxed `when` arm call ws, a class's #===, with a subject of type pt:
+   one plain parameter, boxed or of the subject's own type, and an answer
+   that is a boolean, a boxed value or an object? */
+static int when_boxed_eqq_passable(Compiler *c, const Scope *ws, TyKind pt) {
+  LocalVar *wp = ws->nparams == 1 ? scope_local((Scope *)ws, ws->pnames[0]) : NULL;
+  int raw = wp && wp->type == pt && pt != TY_POLY;
+  int ret_ptr = needs_root(ws->ret) && !comp_ty_value_obj(c, ws->ret);
+  return wp && (wp->type == TY_POLY || raw) && ws->rest_idx < 0 && ws->kwrest_idx < 0 && !ws->blk_param &&
+         (ws->ret == TY_BOOL || ws->ret == TY_POLY || ret_ptr);
+}
+/* Can the pattern of `when cond` be an object of class k? A boxed one may be
+   any; one typed as a class (when_obj_arm_dispatches) is that class or one
+   below it, and the arms of the others are never taken. */
+static int when_arm_may_be(Compiler *c, int cond, int k) {
+  TyKind wt = comp_ntype(c, cond);
+  if (repr_of(c, cond).kind == RK_BOXED || !ty_is_object(wt)) return 1;
+  return k == ty_object_class(wt) || is_descendant(c, k, ty_object_class(wt));
+}
 static void emit_when_boxed_user_arms(Compiler *c, int cond, int t, TyKind pt, int tpw, Buf *b) {
   for (int k = 0; k < c->nclasses; k++) {
+    if (!when_arm_may_be(c, cond, k)) continue;
     if (when_boxed_arm_gone(c, cond, k)) {
       buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ? ", tpw, tpw, k);
       emit_nomethod_raise_boxed(b, "===", tpw, "(sp_bool)0");
@@ -7863,8 +7882,7 @@ static void emit_when_boxed_user_arms(Compiler *c, int cond, int t, TyKind pt, i
     LocalVar *wp = ws->nparams == 1 ? scope_local(ws, ws->pnames[0]) : NULL;
     int raw = wp && wp->type == pt && pt != TY_POLY;
     int ret_ptr = needs_root(ws->ret) && !comp_ty_value_obj(c, ws->ret);
-    if (!wp || (wp->type != TY_POLY && !raw) || ws->rest_idx >= 0 || ws->kwrest_idx >= 0 || ws->blk_param ||
-        (ws->ret != TY_BOOL && ws->ret != TY_POLY && !ret_ptr)) {
+    if (!when_boxed_eqq_passable(c, ws, pt)) {
       unsupported_feature(c, cond, "a `when` pattern held boxed whose class's #=== takes or answers "
                                    "a value this arm cannot pass");
       return;
@@ -7948,9 +7966,47 @@ static int emit_when_class_cmethod_eq(Compiler *c, int cond, int t, TyKind pt, B
   return r;
 }
 
+/* The method `when <obj>` runs for an object of class k: its own #===, or
+   Kernel#=== reaching its #== (its scope index, the #== one offset so the two
+   never compare equal), or -1 for the builtin's identity alone. */
+static int when_obj_eqq_of(Compiler *c, int cond, int k) {
+  int wn = ic_operand_host(c, cond);
+  int mi = cplan_implied_target(c, wn, cond, k, "===", 0, NULL);
+  if (mi >= 0) return mi;
+  mi = cplan_implied_target(c, wn, cond, k, "==", 0, NULL);
+  return mi >= 0 ? c->nscopes + mi : -1;
+}
+/* `when <obj>` whose arm is typed as a class a built descendant of which
+   answers #=== another way -- its own #===, or its own #== that Kernel#===
+   reaches: the object may be that descendant, and the typed arm called the
+   static class's method for every object it held. Such an arm takes the
+   boxed test, which dispatches on the object's class. */
+static int when_obj_arm_dispatches(Compiler *c, int cond, TyKind pt) {
+  TyKind wt = comp_ntype(c, cond);
+  if (!ty_is_object(wt) || comp_ty_value_obj(c, wt)) return 0;
+  int wcid = ty_object_class(wt), nd = 0;
+  const int *ds = comp_descendants(c, wcid, &nd);
+  if (nd == 0) return 0;
+  int own = when_obj_eqq_of(c, cond, wcid), differs = 0;
+  for (int i = 0; i < nd && !differs; i++)
+    if (c->classes[ds[i]].ctor_reachable && when_obj_eqq_of(c, cond, ds[i]) != own) differs = 1;
+  if (!differs) return 0;
+  /* ...and only where the boxed test can call every #=== of the family it
+     would: one it cannot (a parameter typed apart from the subject, an
+     answer neither boolean nor boxed nor an object, a rest) was refused
+     there, where the typed arm compiled */
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!when_arm_may_be(c, cond, k) || !when_boxed_arm_class(c, cond, k)) continue;
+    MethodLookup wml = { .def_class = -1 };
+    int weq = cplan_implied_target(c, ic_operand_host(c, cond), cond, k, "===", 0, &wml);
+    if (weq >= 0 && wml.def_class >= 0 && !when_boxed_eqq_passable(c, &c->scopes[weq], pt)) return 0;
+  }
+  return 1;
+}
+
 static int when_boxed_has_user_arm(Compiler *c, int cond) {
   for (int k = 0; k < c->nclasses; k++)
-    if (when_boxed_arm_class(c, cond, k) || when_boxed_arm_gone(c, cond, k)) return 1;
+    if (when_arm_may_be(c, cond, k) && (when_boxed_arm_class(c, cond, k) || when_boxed_arm_gone(c, cond, k))) return 1;
   return 0;
 }
 
@@ -8556,7 +8612,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
              subject, via the proc-call ABI (mirrors the case-as-value arm) */
           /* a Proc read out of a container arrives boxed: dispatch on the tag
              so it is CALLED and not compared (#3683) */
-          else if (repr_of(c, conds[j]).kind == RK_BOXED) emit_when_boxed_test(c, conds[j], t, pt, b);
+          else if (repr_of(c, conds[j]).kind == RK_BOXED || when_obj_arm_dispatches(c, conds[j], pt)) emit_when_boxed_test(c, conds[j], t, pt, b);
           else if (comp_ntype(c, conds[j]) == TY_METHOD) emit_when_method_test(c, conds[j], typed_t, typed_pt, b);
           else if (comp_ntype(c, conds[j]) == TY_PROC) emit_when_proc_test(c, conds[j], typed_t, typed_pt, b);
           /* `when *arr`: membership -- any element of the splatted array
@@ -9059,7 +9115,7 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
                  emit_when_lambda_inline(c, conds[j], typed_t, typed_t == t ? th : -1, typed_pt, pred, b)) { /* literal lambda inlined */ }
         /* a Proc read out of a container arrives boxed: dispatch on the tag so
            it is CALLED and not compared (#3683) */
-        else if (repr_of(c, conds[j]).kind == RK_BOXED) emit_when_boxed_test(c, conds[j], t, pt, b);
+        else if (repr_of(c, conds[j]).kind == RK_BOXED || when_obj_arm_dispatches(c, conds[j], pt)) emit_when_boxed_test(c, conds[j], t, pt, b);
         else if (comp_ntype(c, conds[j]) == TY_METHOD) emit_when_method_test(c, conds[j], typed_t, typed_pt, b);
         else if (comp_ntype(c, conds[j]) == TY_PROC) {
           /* `when <proc>`: Proc#=== calls the proc with the subject. The

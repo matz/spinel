@@ -1025,13 +1025,13 @@ int emit_call_raise_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const
 }
 static int emit_op_kernel_raise_call(Compiler *c, const BopCtx *x, Buf *b);
 /* Kernel#raise and #fail (BOPE_KERNEL_RAISE, stage 2): the raise, after its
-   point stores its frame (emit_raise_site). A bare `raise` keeps the frame of
-   the exception it raises again, and stores none. */
+   point stores its frame (emit_raise_site). A bare `raise` stores one too:
+   the RuntimeError it raises where no exception is being handled has it,
+   and one it raises again keeps its own (sp_raise_cls takes no frame for a
+   re-raise). */
 int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b) {
   Buf site = {0};
-  int ac = 0;
-  if (x->recv < 0) nt_call_args(c->nt, x->id, &ac);
-  if (x->recv >= 0 || ac == 0 || !emit_raise_site(c, x->id, NULL, &site)) {
+  if (x->recv >= 0 || !emit_raise_site(c, x->id, NULL, &site)) {
     free(site.p);
     return emit_op_kernel_raise_call(c, x, b);
   }

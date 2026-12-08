@@ -479,6 +479,7 @@ sp_IntArray *sp_File_set_winsize(sp_File *f, sp_IntArray *size); /* #winsize= [r
 sp_File *sp_io_stdout(void);
 sp_File *sp_io_stderr(void);
 sp_File *sp_io_stdin(void);
+sp_File *sp_io_console(void);   /* IO.console: the controlling terminal, or NULL */
 
 /* File metadata predicates (libc/WinAPI only; defined in sp_io.c). */
 sp_bool sp_file_directory(const char *path);

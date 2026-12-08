@@ -4,6 +4,7 @@
 #include "call_plan.h"
 #include "implicit_calls.h"
 #include "method_table_check.h"
+#include "value_origin.h"
 #include <errno.h>
 #include <limits.h>
 
@@ -1328,8 +1329,7 @@ int const_path_in_closed_builtin(Compiler *c, int id) {
     if (nt->count > memo_cap) {
       memo_cap = nt->count * 2;
       free(memo);
-      memo = malloc((size_t)memo_cap);
-      if (!memo) { fprintf(stderr, "out of memory\n"); exit(1); }
+      memo = sp_xmalloc((size_t)memo_cap);
     }
     memset(memo, -1, (size_t)memo_cap);
     memo_ver = nt->version; memo_ncls = c->nclasses;
@@ -2520,8 +2520,7 @@ int class_ivar_static_ci(Compiler *c, int node) {
     if (nt->count > memo_cap) {
       memo_cap = nt->count * 2;
       free(memo);
-      memo = malloc(sizeof *memo * (size_t)memo_cap);
-      if (!memo) { fprintf(stderr, "out of memory\n"); exit(1); }
+      memo = sp_xmalloc(sizeof *memo * (size_t)memo_cap);
     }
     memset(memo, 0, sizeof *memo * (size_t)memo_cap);
     memo_ver = nt->version; memo_ncls = c->nclasses;
@@ -4161,32 +4160,77 @@ ConstDefinedPresence const_defined_presence(Compiler *c, int rk, const char *cgn
 /* Does this receiver denote a Hash built by a blockless `Hash.new` (or an
    empty Hash literal)? Such a hash carries no default block. Traces a local's
    writes the way hash_new_default_arg does (#3568). */
-int hash_new_blockless(Compiler *c, int recv) {
+static int hash_new_blockless_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
+  (void)w; (void)leaf; (void)depth; (void)ud;
+  return 0; /* VPK_NIL / VPK_GAVE_UP -> not provably a blockless Hash */
+}
+
+static VoAction hash_new_blockless_node(VoWalk *w, int node, int depth, void *ud) {
+  Compiler *c = ud;
   const NodeTable *nt = c->nt;
-  if (recv < 0 || nt_kind(nt, recv) == NK_NONE) return 0;
-  NodeKind k = nt_kind(nt, recv);
-  if (nt_is_hash_kind(k)) return 1;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_hash_kind(k)) return VO_STOP_1;
   if (k == NK_LocalVariableReadNode) {
-    const char *vn = nt_str(nt, recv, "name");
-    Scope *sc = vn ? comp_scope_of(c, recv) : NULL;
-    if (!sc) return 0;
-    int found = 0;
-    for (int w = comp_lvw_first_valued(c, (int)(sc - c->scopes), vn); w >= 0; w = comp_lvw_next_valued(c, w, (int)(sc - c->scopes), vn)) {
-      if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
-      int val = nt_ref(nt, w, "value");
-      if (val < 0 || !hash_new_blockless(c, val)) return 0;
+    const char *vn = nt_str(nt, node, "name");
+    Scope *sc = vn ? comp_scope_of(c, node) : NULL;
+    LocalVar *lv = sc ? scope_local(sc, vn) : NULL;
+    if (!sc || !lv || lv->is_param || lv->is_block_param || lv->is_cell || lv->maybe_unset) return VO_STOP_0;
+    int si = (int)(sc - c->scopes);
+    if (lv->owner != si || comp_scope_has_env_child(c, si)) return VO_STOP_0;
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(si, vn), depth, &fr);
+    if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;
+    int found = 0, ok = 1;
+    for (int wi = comp_lvw_first_sc(c, si, vn); wi >= 0; wi = comp_lvw_next_sc(c, wi)) {
+      const char *wn = nt_str(nt, wi, "name");
+      if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, wi) != sc) continue;
+      if (nt_kind(nt, wi) != NK_LocalVariableWriteNode) { ok = 0; break; }
+      int val = nt_ref(nt, wi, "value");
+      if (val < 0 || !vo_walk_node(w, val, depth + 1)) { ok = 0; break; }
       found = 1;
     }
-    return found;
+    return vo_pred_leave(vo_walk_memo(w), &fr, ok && found) ? VO_STOP_1 : VO_STOP_0;
   }
-  if (k != NK_CallNode) return 0;
-  const char *nm = nt_str(nt, recv, "name");
-  if (!nm || !sp_streq(nm, "new")) return 0;
-  int cr = nt_ref(nt, recv, "receiver");
-  if (cr < 0 || nt_kind(nt, cr) != NK_ConstantReadNode) return 0;
-  const char *cn = nt_str(nt, cr, "name");
-  if (!cn || !sp_streq(cn, "Hash")) return 0;
-  return nt_ref(nt, recv, "block") < 0;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, node, "name");
+    if (!nm || !sp_streq(nm, "new")) return VO_STOP_0;
+    int cr = nt_ref(nt, node, "receiver");
+    if (cr < 0 || nt_kind(nt, cr) != NK_ConstantReadNode) return VO_STOP_0;
+    const char *cn = nt_str(nt, cr, "name");
+    if (!cn || !sp_streq(cn, "Hash")) return VO_STOP_0;
+    return nt_ref(nt, node, "block") < 0 ? VO_STOP_1 : VO_STOP_0;
+  }
+  /* Follow VP joins / plain writes only inside a local's RHS (depth > 0), never
+     at the top-level receiver: codegen_call_hash.c folds `recv.default_proc`
+     without emitting `recv`, so folding an inline conditional/sequence receiver
+     would drop its side effects. */
+  if (depth > 0) {
+    if (k == NK_LocalVariableWriteNode) {
+      int val = nt_ref(nt, node, "value");
+      return (val >= 0 && vo_walk_node(w, val, depth + 1)) ? VO_STOP_1 : VO_STOP_0;
+    }
+    if (k == NK_ParenthesesNode || k == NK_StatementsNode || k == NK_ElseNode ||
+        k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode ||
+        k == NK_CaseMatchNode || k == NK_BeginNode || k == NK_RescueModifierNode ||
+        k == NK_AndNode || k == NK_OrNode)
+      return VO_CONT;
+  }
+  return VO_STOP_0;
+}
+
+int hash_new_blockless(Compiler *c, int recv) {
+  if (recv < 0 || nt_kind(c->nt, recv) == NK_NONE) return 0;
+  VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_VP_AND_LEFT,
+    .max_depth = 16,
+    .is_pred = 1,
+    .absorb = 0,
+    .capped_val = 0,
+    .cycle_val = 0,
+    .on_node = hash_new_blockless_node,
+    .on_vp_special = hash_new_blockless_vp_special
+  };
+  return vo_walk_run(c, &cfg, recv, c);
 }
 
 int struct_member_idx(Compiler *c, ClassInfo *sc, int keynode) {
@@ -4333,6 +4377,9 @@ int ie_forwards_block_tail(Compiler *c, int node) {
   if (!nm || !is_instance_eval_family(nm)) return 0;
   int blk = nt_ref(nt, node, "block");
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || !call_forwards_own_block(c, node)) return 0;
+  /* (a site that binds its receiver to the Proc at run time splices no
+     block: the method answers what its one function returns, boxed) */
+  if (nt_int(nt, node, "ie_usite", 0)) return 0;
   /* on self, or on a receiver of one known class, whose self the block takes
      (a boxed receiver is dispatched by class at run time: the block's value
      there is that of each class's body) */
@@ -4703,9 +4750,8 @@ static int yvt_callee_index(Compiler *c, int cid) {
     if (cid >= yci_cap) {
       int cap = c->nt->count > cid + 1 ? c->nt->count : cid + 1;
       free(yci_ans); free(yci_stamp);
-      yci_ans = malloc(sizeof(int) * (size_t)cap);
+      yci_ans = sp_xmalloc(sizeof(int) * (size_t)cap);
       yci_stamp = sp_xcalloc((size_t)cap, sizeof(unsigned));
-      if (!yci_ans || !yci_stamp) { free(yci_ans); free(yci_stamp); yci_ans = NULL; yci_stamp = NULL; yci_cap = 0; return yvt_callee_index_scan(c, cid); }
       yci_cap = cap;
     }
     yci_edits = edits;
@@ -6210,6 +6256,14 @@ TyKind method_call_ret(Compiler *c, int mi, int call_id) {
      block, the call site passes a proc and reads what the one function
      returns, which sites with blocks of different types box */
   if (!is_yield && c->scopes[mi].blk_param_value_use && is_blk_param_call(c, last, mi))
+    return c->scopes[mi].ret;
+  /* A tail that calls the &block param (or hands it to instance_exec or a
+     super) of a method no call splices -- it calls itself, or returns
+     explicitly, so it is the one function with &blk a proc parameter
+     (yields stays 0) -- answers what that function returns, which sites
+     with blocks of different types box. */
+  if (!is_yield && !c->scopes[mi].yields && c->scopes[mi].blk_param && c->scopes[mi].blk_param[0] &&
+      (is_blk_param_call(c, last, mi) || ie_forwards_block_tail(c, last) || super_hands_block_tail(c, last, mi, 0)))
     return c->scopes[mi].ret;
   /* A yield-tailed inlined method, or a tail that calls the &block param:
      the block is spliced per call site, so use that site's block body type. */
@@ -7720,7 +7774,6 @@ static int node_is_container_read(const NodeTable *nt, int n) {
    its runtime value is one of those literals, which the arm set already covers.
    Only a computed name is rejected, so it fails loudly at build time rather than
    silently raising the wrong NoMethodError for a method the arms never built. */
-static int send_name_is_computed(Compiler *c, int arg, int depth);
 
 /* Does subtree n build a name no literal spells: an interpolated Symbol or
    String, or a to_sym / intern of something? */
@@ -7770,7 +7823,16 @@ static int container_read_holds_computed(Compiler *c, int arg) {
   static const NodeKind wk[] = { NK_ConstantWriteNode, NK_LocalVariableWriteNode, NK_InstanceVariableWriteNode };
   for (int k = 0; k < 3; k++)
     NT_FOREACH_KIND(nt, wk[k], w)
-      if (container_same(c, r, w) && subtree_builds_name(nt, nt_ref(nt, w, "value"), 0)) return 1;
+      if (container_same(c, r, w)) {
+        int wv = nt_ref(nt, w, "value");
+        if (subtree_builds_name(nt, wv, 0)) return 1;
+        /* a local read out of a method's result (`pr = self.class.table[key]`, `pr = proxy(key)[0]`): the
+           names are whatever that method's tables hold, built where this walk does not look */
+        if (wk[k] == NK_LocalVariableWriteNode && wv >= 0 && nt_kind(nt, wv) == NK_CallNode) {
+          int wr = nt_ref(nt, wv, "receiver");
+          if (wr >= 0 && nt_kind(nt, wr) == NK_CallNode && nt_ref(nt, wr, "receiver") >= 0) return 1;
+        }
+      }
   /* ... and the elements stored into it (`X[k] = v`, `X << v`, `X.push(v)`) */
   NT_FOREACH_KIND(nt, NK_CallNode, w) {
     const char *wn = nt_str(nt, w, "name");
@@ -7808,37 +7870,17 @@ static int node_builds_unnamed_object(Compiler *c, int n) {
   if (call_target(c, n, k, "new", CT_CMETHOD, NULL) >= 0) return 0;
   return !an_user_defines_method(c, "to_str");
 }
-typedef struct { Compiler *c; int depth; int hit; } NameVpWalk;
-static int name_vp_leaf(const VpLeaf *leaf, void *ud) {
-  NameVpWalk *w = ud;
-  const NodeTable *nt = w->c->nt;
-  if (leaf->kind == VPK_GAVE_UP) { w->hit = 1; return 1; }
-  if (leaf->kind != VPK_EXPR) return 0;
-  int n = leaf->node;
-  if (node_is_container_read(nt, n)) w->hit = container_read_holds_computed(w->c, n);
-  else if (node_builds_unnamed_object(w->c, n)) w->hit = 0;
-  else if (node_is_computed_name(nt, n)) w->hit = 1;
-  else if (nt_is_lvar_or_ivar_read_kind(nt_kind(nt, n)) && w->depth < 4)
-    w->hit = send_name_is_computed(w->c, n, w->depth + 1);
-  return w->hit;
-}
-static int value_is_computed_name(Compiler *c, int n, int depth) {
-  NameVpWalk w = { c, depth, 0 };
-  for_each_value_position(c->nt, n, VPS_ALL | VP_WRITES | VP_BEGIN_BOTH, name_vp_leaf, &w);
-  return w.hit;
-}
-
 /* Is the parameter `vn` of the method owning `arg` handed a computed name by
    a caller (#8592)? `handle(name) = public_send(name)` called with
    `"on_#{ev}".to_sym` reaches names no literal spells, so its send takes the
    complete arm set a computed name takes. A caller's argument that is itself
-   a parameter asks the same of its own callers, a few levels deep. The
-   answer is memoized per (scope, parameter) and dropped when the node table
-   grew, since the callers are found by one walk over the program's calls. */
-static int param_handed_computed_name(Compiler *c, int arg, const char *vn, int depth) {
+   a parameter asks the same of its own callers, a few levels deep. Complete
+   (non-capped, non-cycle-tainted) answers are memoized per (scope, parameter)
+   and dropped when the node table grew. */
+static int param_handed_computed_name(VoWalk *w, Compiler *c, int arg, const char *vn, int depth) {
   const NodeTable *nt = c->nt;
   Scope *sc = comp_scope_of(c, arg);
-  if (!sc || !sc->name || sc->def_node < 0 || depth > 4) return 0;
+  if (!sc || !sc->name || sc->def_node < 0) return 0;
   LocalVar *lv = scope_local(sc, vn);
   if (!lv || !lv->is_param) return 0;
   int pi = -1;
@@ -7857,9 +7899,10 @@ static int param_handed_computed_name(Compiler *c, int arg, const char *vn, int 
     c->send_param_memo_nodes = nt->count;
   }
   if (key >= 0 && c->send_param_memo && c->send_param_memo[key]) return c->send_param_memo[key] == 2;
-  /* (3: being answered. A method_missing's own forwarding send takes an arm
-     that hands the parameter back to it, at this depth: the cycle names nothing) */
-  if (key >= 0 && c->send_param_memo) c->send_param_memo[key] = 3;
+  VoMemo *m = vo_walk_memo(w);
+  VoFrame fr;
+  VoProbe pr = vo_pred_enter(m, vo_key_param(si, pi), depth, &fr);
+  if (pr != VOR_EXPLORE) return (int)pr;
   int res = 0;
   /* the calls of the method's name, off the calls-by-name index: every
      call of the program was read for each parameter asked about. An
@@ -7898,55 +7941,123 @@ static int param_handed_computed_name(Compiler *c, int arg, const char *vn, int 
     }
     NodeKind xk = nt_kind(nt, x);
     if (nt_is_nonpos_arg_kind(xk)) continue;
-    if (send_name_is_computed(c, x, mm_hop ? depth : depth + 1)) res = 1;
+    if (vo_walk_node(w, x, mm_hop ? depth : depth + 1)) res = 1;
   }
-  /* the memo may have been rebuilt by a deeper call: write only into the live one */
-  if (key >= 0 && c->send_param_memo && c->send_param_memo_nodes == nt->count && key < c->send_param_memo_n)
-    c->send_param_memo[key] = res ? 2 : 1;
-  return res;
+  int r = vo_pred_leave(m, &fr, res);
+  /* Cache only proven complete (non-capped, non-cycle-tainted) results so
+     depth-capped or SCC-internal answers cannot poison future queries. */
+  unsigned char st = m->entries[fr.slot].state;
+  if ((st == VOS_TRUE_COMPLETE || st == VOS_FALSE_COMPLETE) &&
+      key >= 0 && c->send_param_memo && c->send_param_memo_nodes == nt->count && key < c->send_param_memo_n)
+    c->send_param_memo[key] = (st == VOS_TRUE_COMPLETE) ? 2 : 1;
+  return r;
 }
 
-static int send_name_is_computed(Compiler *c, int arg, int depth) {
+static int send_name_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
+  (void)w; (void)depth; (void)ud;
+  return leaf->kind == VPK_GAVE_UP ? 1 : 0;
+}
+
+static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void *ud) {
+  Compiler *c = ud;
   const NodeTable *nt = c->nt;
-  NodeKind ak = nt_kind(nt, arg);
-  if (!nt_is_lvar_or_ivar_read_kind(ak)) return value_is_computed_name(c, arg, depth);
+  NodeKind k = nt_kind(nt, node);
   /* an instance variable holds what its writes store (`@name = name` in
      initialize, then `send(@name)`, #12025): one that stores a computed
      name, or a variable handed one, holds a name no literal spells */
-  if (ak == NK_InstanceVariableReadNode) {
-    const char *iv = nt_str(nt, arg, "name");
-    int nw = 0;
-    const int *ws = iv && depth < 4 ? nt_nodes_of_kind(nt, NK_InstanceVariableWriteNode, &nw) : NULL;
-    for (int i = 0; i < nw; i++) {
+  if (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableOrWriteNode ||
+      k == NK_InstanceVariableAndWriteNode) {
+    if (k != NK_InstanceVariableReadNode &&
+        vo_walk_node(w, nt_ref(nt, node, "value"), depth)) return VO_STOP_1;
+    const char *iv = nt_str(nt, node, "name");
+    if (!iv) return VO_STOP_0;
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_slot(VOK_IVAR, 0, iv), depth, &fr);
+    if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;
+    int nw = 0, res = 0;
+    const int *ws = nt_nodes_of_kind(nt, NK_InstanceVariableWriteNode, &nw);
+    for (int i = 0; i < nw && !res; i++) {
       const char *wn = nt_str(nt, ws[i], "name");
       if (!wn || !sp_streq(wn, iv)) continue;
-      if (value_is_computed_name(c, nt_ref(nt, ws[i], "value"), depth)) return 1;
+      if (vo_walk_node(w, nt_ref(nt, ws[i], "value"), depth + 1)) res = 1;
     }
-    return 0;
+    return vo_pred_leave(vo_walk_memo(w), &fr, res) ? VO_STOP_1 : VO_STOP_0;
   }
-  if (ak != NK_LocalVariableReadNode) return 0;
-  const char *vn = nt_str(nt, arg, "name");
-  int scope = (arg >= 0 && arg < nt->count) ? c->nscope[arg] : -1;
-  if (!vn) return 0;
-  int written = 0;
-  for (int id = an_local_writes_named_first(c, vn); id >= 0; id = an_local_writes_named_next(id)) {
-    if (c->nscope[id] != scope) continue;
-    const char *wn = nt_str(nt, id, "name");
-    if (!wn || !sp_streq(wn, vn)) continue;
-    written = 1;
-    /* a local bound to such an element (`step = PLAN[i]; send(step)`) is
-       that element */
-    /* and one bound to another local (`t = s`, as `&s` binds the Symbol it
-       is passed) is that local */
-    if (value_is_computed_name(c, nt_ref(nt, id, "value"), depth)) return 1;
+  if (k == NK_LocalVariableReadNode || k == NK_LocalVariableOrWriteNode ||
+      k == NK_LocalVariableAndWriteNode) {
+    if (k != NK_LocalVariableReadNode &&
+        vo_walk_node(w, nt_ref(nt, node, "value"), depth)) return VO_STOP_1;
+    const char *vn = nt_str(nt, node, "name");
+    Scope *sc = vn ? comp_scope_of(c, node) : NULL;
+    if (!vn || !sc) return VO_STOP_0;
+    int si = (int)(sc - c->scopes);
+    int first_w = -1;
+    for (int id = comp_lvw_first_sc(c, si, vn); id >= 0; id = comp_lvw_next_sc(c, id)) {
+      if (nt_kind(nt, id) != NK_LocalVariableWriteNode || comp_scope_of(c, id) != sc) continue;
+      const char *wn = nt_str(nt, id, "name");
+      if (wn && sp_streq(wn, vn)) { first_w = id; break; }
+    }
+    /* a parameter no statement of the method rebinds: the names its callers hand it */
+    if (first_w < 0) return param_handed_computed_name(w, c, node, vn, depth) ? VO_STOP_1 : VO_STOP_0;
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(si, vn), depth, &fr);
+    if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;
+    int res = 0;
+    for (int id = first_w; id >= 0 && !res; id = comp_lvw_next_sc(c, id)) {
+      if (nt_kind(nt, id) != NK_LocalVariableWriteNode || comp_scope_of(c, id) != sc) continue;
+      const char *wn = nt_str(nt, id, "name");
+      if (!wn || !sp_streq(wn, vn)) continue;
+      /* a local bound to an element (`step = PLAN[i]; send(step)`) or another
+         local (`t = s`, as `&s` binds the Symbol it is passed) is that value */
+      if (vo_walk_node(w, nt_ref(nt, id, "value"), depth + 1)) res = 1;
+    }
+    return vo_pred_leave(vo_walk_memo(w), &fr, res) ? VO_STOP_1 : VO_STOP_0;
   }
-  /* a parameter no statement of the method rebinds: the names its callers hand it */
-  if (!written) return param_handed_computed_name(c, arg, vn, depth);
-  return 0;
+  if (k == NK_CallOrWriteNode || k == NK_CallAndWriteNode ||
+      k == NK_IndexOrWriteNode || k == NK_IndexAndWriteNode)
+    return VO_STOP_1;
+  if (nt_is_write_kind(k) && !nt_is_op_write_kind(k) && k != NK_MatchWriteNode)
+    return vo_walk_node(w, nt_ref(nt, node, "value"), depth) ? VO_STOP_1 : VO_STOP_0;
+  if (node_is_container_read(nt, node))
+    return container_read_holds_computed(c, node) ? VO_STOP_1 : VO_STOP_0;
+  if (node_builds_unnamed_object(c, node))
+    return VO_STOP_0;
+  if (node_is_computed_name(nt, node))
+    return VO_STOP_1;
+  return VO_CONT;
 }
 
 int an_send_name_is_computed(Compiler *c, int arg) {
-  return send_name_is_computed(c, arg, 0);
+  const NodeTable *nt = c->nt;
+  if (arg < 0 || arg >= nt->count) return 0;
+  /* O(1) fast path for leaf literals and direct calls: desugar_dynamic_send
+     queries every CallNode's first argument across the program. */
+  switch (nt_kind(nt, arg)) {
+  case NK_IntegerNode: case NK_FloatNode: case NK_SymbolNode: case NK_StringNode:
+  case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_SelfNode:
+  case NK_ArrayNode: case NK_HashNode: case NK_RangeNode:
+  case NK_ConstantReadNode: case NK_ConstantPathNode:
+    return 0;
+  case NK_InterpolatedStringNode: case NK_InterpolatedSymbolNode:
+    return 1;
+  case NK_CallNode:
+    if (node_is_container_read(nt, arg)) return container_read_holds_computed(c, arg);
+    if (node_builds_unnamed_object(c, arg)) return 0;
+    return 1;
+  default:
+    break;
+  }
+  VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_VP_BEGIN_BOTH,
+    .max_depth = 12,
+    .is_pred = 1,
+    .absorb = 1,
+    .capped_val = 0,
+    .cycle_val = 0,
+    .on_node = send_name_is_computed_node,
+    .on_vp_special = send_name_vp_special
+  };
+  return vo_walk_run(c, &cfg, arg, c);
 }
 
 int an_indexed_each_source(const NodeTable *nt, int recv) {
@@ -8341,13 +8452,13 @@ int an_kernel_backtick_recv(Compiler *c, int id, int recv, int fresh, int in_def
    receivers a poly dispatch's builtin default reaches that have no Kernel
    method of the name. */
 int *an_blank_slates_lacking(Compiler *c, const char *name, int *n) {
-  int *out = NULL;
+  int *out = NULL, cap = 0;
   *n = 0;
   mtab_enter(c);   /* (the candidate owner of the blank slates that lack name: every class is asked by design, no call's question) */
   for (int k = 0; k < c->nclasses; k++) {
     if (!c->classes[k].instantiated || !class_is_blank_slate(c, k) || comp_method_in_chain(c, k, name, NULL) >= 0)
       continue;
-    out = sp_xrealloc(out, sizeof(int) * (size_t)(*n + 1));
+    SP_VEC_ENSURE(out, cap, *n + 1, 8);
     out[(*n)++] = k;
   }
   mtab_leave(c);

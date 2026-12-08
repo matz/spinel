@@ -270,9 +270,8 @@ end
 
 On a log of one million lines, logq runs `errors.rb` in about 1.0 second.
 The same files take about 2.3 seconds in CRuby 4.0.9, and about 2.2
-seconds with YJIT or ZJIT. Spinel alone does not
-call `method_missing`, and it refuses `define_method` with a name that the
-program makes at run time.
+seconds with YJIT or ZJIT. Spinel alone refuses `define_method` with a
+name that the program makes at run time.
 
 ## How it works
 
@@ -321,6 +320,9 @@ Fluxpinel cannot yet:
 
 - see the locals of a compiled method (`eval` with a binding)
 - take a call that the compiled code cannot resolve (dynamic dispatch)
+- see a global variable that compiled code assigns, or a constant of
+  compiled code that is not a class or a module (a special global of
+  the runtime, such as `$LOAD_PATH`, is the same on the two sides)
 - replace a method that compiled code calls directly
 - run as fast as CRuby: the interpreter is for the flexible parts of a
   program, and the native part is for its hot paths
@@ -560,6 +562,21 @@ Fluxpinel is a directory of the repository of spinel. It links against the
 runtime of spinel (`libspinel_rt`) and builds on the spinel of the same
 commit. The build of spinel and `make gate` do not read the directory of
 Fluxpinel.
+
+The command `spinel` starts the interpreter:
+
+```sh
+make fluxpinel               # in the root of the repository
+bin/spinel run script.rb arg1 arg2
+bin/spinel irb
+```
+
+- `make fluxpinel` builds the interpreter and the libraries of `--irb`. It
+  puts the link `bin/fluxpinel` beside the compiler.
+- `spinel run` takes the command line of the `ruby` command.
+- `spinel irb` starts IRB. The arguments are the options of IRB.
+- With no `bin/fluxpinel`, the two commands print a line that names
+  `make fluxpinel`. The exit status is 4.
 
 ## License
 

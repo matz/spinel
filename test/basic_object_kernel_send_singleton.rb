@@ -1,6 +1,11 @@
 # send and public_send with a literal name on an object of a BasicObject
 # subclass that includes Kernel, and Object's methods on such an object
 # after `def e.single` gave it a singleton class.
+# (Kernel under a condition the run decides comes through a module of the
+# program: an include of Kernel itself there is refused at compile time)
+module KernelMix
+  include ::Kernel
+end
 class E < BasicObject
   include ::Kernel
   def initialize(v) = @v = v
@@ -35,7 +40,7 @@ try(:bare_public) { b.public_send(:plain) }
 try(:bare_under) { b.__send__(:plain) }
 # A class whose include of Kernel is skipped at run time has no send.
 class D < BasicObject
-  include ::Kernel if ::ARGV.size > 0
+  include ::KernelMix if ::ARGV.size > 0
   def initialize(v) = @v = v
   def plain = @v
 end

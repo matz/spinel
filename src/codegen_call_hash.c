@@ -453,7 +453,8 @@ int emit_op_hash_fetch(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, "; sp_RbVal _t%d = ", tk); emit_boxed(c, argv[0], b);
     buf_puts(b, "; sp_exc_stage_recv(");
     emit_boxed_text(c, rt, htmp, b);
-    buf_printf(b, "); sp_raise_key_not_found(_t%d); %s; })", tk, miss_v);
+    buf_puts(b, "); "); emit_key_not_found_open(c, x->id, b);
+    buf_printf(b, "_t%d); %s; })", tk, miss_v);
     if (rd) buf_puts(b, ")");
     return 1;
   }
@@ -491,7 +492,7 @@ int emit_op_hash_fetch(Compiler *c, const BopCtx *x, Buf *b) {
                hn, ks, th, tk, hn, vo ? "vget" : "get", vo ? "" : ks, typed_elem_store_sfx(rt), th, tk);
   buf_puts(b, "sp_exc_stage_recv(");
   emit_boxed_text(c, rt, htmp, b);
-  buf_puts(b, "), sp_raise_key_not_found(");
+  buf_puts(b, "), "); emit_key_not_found_open(c, x->id, b);
   if (tb >= 0) buf_printf(b, "_t%d", tb);
   else if (ks[0]) buf_printf(b, "%s(_t%d)", oint_box(kt), tk);
   else emit_boxed_text(c, kt, keytmp, b);
@@ -659,6 +660,20 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
     if (cvk != TY_UNKNOWN) emit_boxed_text(c, cvk, cv.p ? cv.p : "NULL", b);
     else if (dyn) { buf_puts(b, "sp_kw_splat_conv("); emit_boxed(c, argv[0], b); buf_puts(b, ", 0)"); }
     else emit_boxed(c, argv[0], b);
+    buf_printf(b, ", %d); _t%d; })", keep_default, th);
+    free(cv.p);
+    return 1;
+  }
+  /* a boxed argument into a receiver of another variant (`h.replace(x)`
+     with x a Hash.new(1) held boxed): the run time checks it is a Hash and
+     writes its entries, default and default proc back into the receiver,
+     the call's answer (not where the call is typed another variant) */
+  if (ty_is_hash(rt) && cvk == TY_UNKNOWN && !dyn && ot == TY_POLY && repr_of(c, argv[0]).kind == RK_BOXED &&
+      repr_of(c, x->id).as_ty == rt) {
+    int th = ++g_tmp;
+    buf_printf(b, "({ %s _t%d = ", c_type_name(rt), th); emit_expr(c, recv, b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); (void)sp_poly_hash_replace(sp_box_obj(_t%d, %s), ", th, th, hash_box_cls(rt));
+    emit_boxed(c, argv[0], b);
     buf_printf(b, ", %d); _t%d; })", keep_default, th);
     free(cv.p);
     return 1;

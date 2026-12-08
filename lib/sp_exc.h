@@ -61,6 +61,20 @@ typedef struct sp_Exception_s {
                                  was given, which #message answers itself
                                  (sp_exc_attach_msg). Read the message
                                  through sp_exc_message / sp_exc_msg_text. */
+  const struct sp_raise_site_s *raise_site;
+                              /* a release build's rescued exception: the frame
+                                 of its raise point (sp_raise_site_t, static
+                                 data), which its backtrace is made of when it is
+                                 first read (sp_exc_backtrace), and kept after,
+                                 as the mark of a backtrace a raise made
+                                 (sp_exc_bt_from_raise); NULL for one never
+                                 rescued, or given its backtrace by
+                                 #set_backtrace */
+  sp_RbVal bt_locs;           /* #backtrace_locations' Array, made on the first
+                                 call and answered again by the next, as CRuby
+                                 keeps it (packages/backtrace_locations);
+                                 valid when has_bt_locs */
+  sp_bool has_bt_locs;
 } sp_Exception;
 /* The message of a class method's super that finds no method
    (sp_raise_super_nomethod): CRuby builds its text from the receiving class
@@ -185,6 +199,16 @@ sp_bool sp_exc_eq(sp_Exception *a, sp_Exception *b);
  * and is updated in place. Returns the boxed value so chained assignments
  * (`e = e.set_backtrace(bt)`) work. */
 sp_RbVal sp_Exception_set_backtrace(sp_Exception *e, sp_StrArray *bt);
+/* A release build's backtrace of the last raise: its raise point's frame
+   (sp_raise_site_t, sp_alloc.h), or an empty Array for a point that stored
+   none */
+sp_StrArray *sp_raise_site_trace(void);
+/* Exception#backtrace: the stored one, made from the raise point's frame on
+   the first read (sp_Exception.raise_site), or NULL for none */
+sp_StrArray *sp_exc_backtrace(sp_Exception *e);
+/* set by sp_exc_backtrace_arg for an Array of Thread::Backtrace::Location,
+   taken by the #set_backtrace it is given to */
+extern SP_TLS int sp_exc_bt_arg_locations;
 
 /* --debug: each line of block code, by the C function it was compiled into,
    with how many blocks deep it is, so a backtrace frame there reads

@@ -1,0 +1,11 @@
+[:mm, :printf, ["x%d", 1]]
+[:mm, :puts, [1, 2]]
+[:mm, :format, ["%d", 2]]
+[:mm, :sleep, [0]]
+[:mm, :exit, [3]]
+"K"
+K
+[:mod, :puts, [:a]]
+[:mod, :print, []]
+"M"
+[]

@@ -173,6 +173,7 @@ static char *ir_strndup(const char *s, size_t n) {
 static ir_nfact *ir_nfact_for(const ir_file *f, const pm_node_t *node) {
     for (int i = 0; i < g_nnf; i++) if (g_nf[i].node == node) return &g_nf[i];
     SP_VEC_ENSURE(g_nf, g_cnf, g_nnf + 1, 32);
+    g_nf_sorted = 0;
     ir_nfact *fa = &g_nf[g_nnf++];
     memset(fa, 0, sizeof *fa);
     fa->node = node;
@@ -1092,7 +1093,7 @@ static void ir_apply_def(const ir_file *f, ir_target *t) {
     }
 
     char *ret = NULL;
-    char **ptypes = (char **) calloc((size_t) (np ? np : 1), sizeof(char *));
+    char **ptypes = (char **) sp_xcalloc((size_t) (np ? np : 1), sizeof(char *));
     ir_ann *by = NULL;    /* the annotation a fact is reported at */
     if (!bad && !skip && first_sig >= 0) {
         ir_ann *a = t->anns[first_sig];

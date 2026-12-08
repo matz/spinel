@@ -1,0 +1,61 @@
+"é /x"
+"\u00e9\u2028/x"
+"é\u2028\/x"
+"\u00e9\u2028/x"
+"é\u2028\/x"
+"é /x"
+"é /x"
+"é"
+"\u00e9"
+"é/"
+"\u00e9/"
+"\u00e9/"
+"\u00e9"
+"é"
+["\u00e9\u2028/x","\u00e9","\u00e9/","\u00e9","é"]
+["é\u2028\/x","é","é\/","é","é"]
+["é /x","é","é/","é","é"]
+"\u00e9\u2028/x"
+{
+  "k": "é"
+}
+["é"]
+"\u00e9/"
+"é\u2028\/x"
+"é"
+wrong number of arguments (given 2, expected 0..1)
+[:blk, :to_s]
+"b"
+[:blk, :to_s]
+wrong number of arguments (given 2, expected 0..1)
+[:to_s]
+"c"
+[:to_s]
+TypeError: wrong argument type Integer (expected String)
+TypeError: wrong argument type nil (expected String)
+TypeError: wrong argument type Symbol (expected String)
+TypeError: wrong argument type Array (expected String)
+"ok"
+"é/"
+"é/"
+"\u00e9/"
+"é\/"
+"é/"
+TypeError: wrong argument type Integer (expected String)
+TypeError: wrong argument type Symbol (expected String)
+"é/"
+"é/"
+TypeError: no implicit conversion of Integer into Proc
+"é/"
+"\u00e9/"
+TypeError: no implicit conversion of true into Proc
+TypeError: no implicit conversion of String into Proc
+"é/"
+"é\/"
+"é/"
+"é/"
+"é/"
+"é/"
+"é/"
+"é/"
+"\u00e9/"

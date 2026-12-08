@@ -1,1 +1,1 @@
-config file not found (ConfigError)
+test/exception_uncaught_own_to_s.rb:11:in '<main>': config file not found (ConfigError)

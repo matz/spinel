@@ -203,18 +203,24 @@ sp_StringIO *sp_StringIO_new_si(sp_int cls_id, const char *init, sp_int flags) {
   return s;
 }
 const char *sp_poly_class_name(sp_RbVal v);   /* the runtime's: a boxed object's class name */
-static void sio_mode_type_error(sp_RbVal mode) {
-  char msg[128];
-  const char *k = mode.tag == SP_TAG_SYM ? "Symbol" : mode.tag == SP_TAG_FLT ? "Float" :
-                  mode.tag == SP_TAG_BOOL ? (mode.v.b ? "true" : "false") :
-                  mode.tag == SP_TAG_OBJ ? sp_poly_class_name(mode) : "Object";
+static const char *sio_src_name(sp_RbVal v) {
+  if (v.tag == SP_TAG_NIL) return "nil";
+  if (v.tag == SP_TAG_BOOL) return v.v.b ? "true" : "false";
+  return sp_poly_class_name(v);
+}
+static SP_NORETURN void sio_type_error(sp_RbVal v, const char *into) {
+  char msg[160];
+  snprintf(msg, sizeof msg, "no implicit conversion of %s into %s", sio_src_name(v), into);
+  sp_raise_cls("TypeError", msg);
+}
+static SP_NORETURN void sio_mode_type_error(sp_RbVal mode) {
+  const char *k = sio_src_name(mode);
   /* new(string, mode: "r", ...): keyword options CRuby takes, which this
      constructor cannot read */
   if (strcmp(k, "Hash") == 0)
     sp_raise_cls("NotImplementedError", "StringIO.new's keyword options (mode:, binmode:, ...) are not supported here: "
                                         "pass the mode as the second argument");
-  snprintf(msg, sizeof msg, "no implicit conversion of %s into String", k);
-  sp_raise_cls("TypeError", msg);
+  sio_type_error(mode, "String");
 }
 sp_StringIO *sp_StringIO_new_sa(sp_int cls_id, const char *init, sp_RbVal mode) {
   SP_GC_ROOT_STR(init);
@@ -358,7 +364,10 @@ const char *sp_StringIO_getc(sp_StringIO *s) {SP_GC_ROOT(s); sio_check_read(s); 
      mark, or a borrowed String's header */
   int binary = sio_is_binary(s);
   int64_t cl = sio_char_len(s->buf + s->pos, s->len - s->pos, binary);
-  char *gc = sp_str_alloc_raw(cl + 1); memcpy(gc, s->buf + s->pos, cl); gc[cl] = '\0'; sp_str_set_len(gc, (size_t)cl); if (binary) sp_str_mark_binary(gc); s->pos += cl; return gc; }
+  char *gc = sio_take(s->buf + s->pos, cl, binary);
+  s->pos += cl;
+  return gc;
+}
 sp_RbVal sp_StringIO_getbyte(sp_StringIO *s) { sio_check_read(s); sio_sync(s); if (s->pos >= s->len) return sp_box_nil(); return sp_box_int((int64_t)(unsigned char)s->buf[s->pos++]); }
 /* readbyte and readchar: getbyte and getc that raise EOFError at the end */
 sp_int sp_StringIO_readbyte(sp_StringIO *s) { sio_check_read(s); sio_sync(s); if (s->pos >= s->len) sp_raise_cls("EOFError", "end of file reached"); return (int64_t)(unsigned char)s->buf[s->pos++]; }
@@ -376,9 +385,11 @@ sp_bool sp_StringIO_eof_p(sp_StringIO *s) { sio_check_read(s); sio_sync(s); retu
 /* truncate(n): cut to n, or extend with NUL bytes to n, as CRuby's does
    (File#truncate's shape); a negative n is CRuby's Errno::EINVAL */
 sp_int sp_StringIO_truncate(sp_StringIO *s, sp_int l) {
-  sio_sync(s);
+  SP_GC_ROOT(s);
   if (l < 0) sp_raise_cls("Errno::EINVAL", "Invalid argument");
   sio_check_write(s);
+  if (!sio_trylock(s)) sio_lock_wait(s);
+  sio_sync(s);
   if (l < s->len) { sio_own(s); s->len = l; s->buf[l] = '\0'; sio_publish(s); }
   else if (l > s->len) {
     int64_t pos = s->pos;
@@ -389,6 +400,7 @@ sp_int sp_StringIO_truncate(sp_StringIO *s, sp_int l) {
     s->pos = pos;
     sio_publish(s);
   }
+  sio_unlock(s);
   return 0;
 }
 void sp_StringIO_close(sp_StringIO *s) { s->closed |= SIO_SIDES; }
@@ -436,11 +448,20 @@ sp_StringIO *sp_StringIO_shl(sp_StringIO *s, const char *str) { sio_write(s, str
 static const char *sio_getline(sp_StringIO *s, const char *sep, sp_int limit, sp_bool chomp) {SP_GC_ROOT(s);SP_GC_ROOT_STR(sep);
   sio_sync(s);
   if (s->pos >= s->len) return NULL;
+  int binary = sio_is_binary(s);
   const char *st = s->buf + s->pos, *e = s->buf + s->len, *p;
   int64_t w = 0;
   if (limit > 0 && (size_t)limit < (size_t)(e - st)) {
     const char *le = st + limit;
-    while (le < e && ((unsigned char)*le & 0xC0) == 0x80) le++;
+    if (!binary && ((unsigned char)*le & 0xC0) == 0x80) {
+      const char *b = le;
+      while (b > st && le - b < 3 && ((unsigned char)b[-1] & 0xC0) == 0x80) b--;
+      if (b > st) {
+        b--;
+        int64_t cl = sio_char_len(b, e - b, 0);
+        if (b + cl > le) le = b + cl;
+      }
+    }
     e = le;
   }
   int64_t n = sep ? (int64_t)sp_str_byte_len(sep) : 0;
@@ -478,10 +499,7 @@ static const char *sio_getline(sp_StringIO *s, const char *sep, sp_int limit, sp
     }
   }
   int64_t ll = (e - st) - w;
-  char *r = sp_str_alloc_raw(ll + 1);
-  memcpy(r, st, (size_t)ll);
-  r[ll] = '\0';
-  sp_str_set_len(r, (size_t)ll);
+  char *r = sio_take(st, ll, binary);
   s->pos = e - s->buf;
   s->lineno++;
   return r;
@@ -491,39 +509,6 @@ static const char *sio_getline(sp_StringIO *s, const char *sep, sp_int limit, sp
 const char *sp_StringIO_gets_sep(sp_StringIO *s, const char *sep) {SP_GC_ROOT(s);SP_GC_ROOT_STR(sep);
   sio_check_read(s);
   return sio_getline(s, sep, -1, 0);
-}
-
-/* The name CRuby's conversion errors give a value: nil, true and false
-   spell themselves, Integer, Float, String and Symbol their own name, a class
-   of the program, an Array and a Hash theirs, and any other builtin class
-   "Object". */
-static const char *sio_src_name(sp_RbVal v) {
-  if (sp_rbval_is_string(v)) return "String";
-  switch (v.tag) {
-    case SP_TAG_NIL: return "nil";
-    case SP_TAG_BOOL: return v.v.b ? "true" : "false";
-    case SP_TAG_INT: return "Integer";
-    case SP_TAG_FLT: return "Float";
-    case SP_TAG_SYM: return "Symbol";
-    default: break;
-  }
-  if (v.tag == SP_TAG_OBJ) {
-    if (v.cls_id >= 0 && sp_obj_cls_name_fn) {
-      const char *cn = sp_obj_cls_name_fn((int)v.cls_id);
-      if (cn) return cn;
-    }
-    if (sp_json_kind_fn) {
-      int k = sp_json_kind_fn(v);
-      if (k == 1) return "Array";
-      if (k == 2) return "Hash";
-    }
-  }
-  return "Object";
-}
-static void sio_type_error(sp_RbVal v, const char *into) {
-  char msg[160];
-  snprintf(msg, sizeof msg, "no implicit conversion of %s into %s", sio_src_name(v), into);
-  sp_raise_cls("TypeError", msg);
 }
 
 /* A limit as the caller wrote it: an Integer or a Float (truncated), nil for
@@ -622,7 +607,7 @@ static const char *sio_gets_n(sp_StringIO *s, const sp_RbVal *a, int n) {SP_GC_R
   sio_check_read(s);
   const char *sep; sp_int limit; sp_bool chomp;
   sio_line_args(a, n, &sep, &limit, &chomp);
-  if (limit == 0) return sp_str_empty;
+  if (limit == 0) return sio_take("", 0, sio_is_binary(s));
   return sio_getline(s, sep, limit, chomp);
 }
 const char *sp_StringIO_gets_a1(sp_StringIO *s, sp_RbVal a) {SP_GC_ROOT(s);SP_GC_ROOT_RBVAL(a); return sio_gets_n(s, &a, 1); }
@@ -778,16 +763,20 @@ sp_StringIO *sp_StringIO_new_h(sp_int cls_id, sp_String *str) {SP_GC_ROOT(str);
   sio_sync(s);
   return s;
 }
-/* with a mode: "w" truncates the String, "a" writes at its end */
-sp_StringIO *sp_StringIO_new_hm(sp_int cls_id, sp_String *str, const char *mode) {SP_GC_ROOT(str);SP_GC_ROOT_STR(mode);
-  sio_mode_check(str && sp_String_is_frozen(str), mode);
-  sp_StringIO *s = sp_StringIO_new_h(cls_id, str);
-  SP_GC_ROOT(s);
+static void sio_apply_mode(sp_StringIO *s, const char *mode) {
+  SP_GC_ROOT(s); SP_GC_ROOT_STR(mode);
   char m0 = mode ? mode[0] : 0;
   if (m0 == 'w') sp_StringIO_truncate(s, 0);
   s->closed = sio_mode_sides(mode);
   s->closed |= s->closed << 2;
   if (m0 == 'a') s->closed |= SIO_APPEND;
+}
+/* with a mode: "w" truncates the String, "a" writes at its end */
+sp_StringIO *sp_StringIO_new_hm(sp_int cls_id, sp_String *str, const char *mode) {SP_GC_ROOT(str);SP_GC_ROOT_STR(mode);
+  sio_mode_check(str && sp_String_is_frozen(str), mode);
+  sp_StringIO *s = sp_StringIO_new_h(cls_id, str);
+  SP_GC_ROOT(s);
+  sio_apply_mode(s, mode);
   return s;
 }
 /* StringIO.new: over a String of its own, which #string answers */
@@ -806,11 +795,7 @@ void sp_StringIO_init_h(sp_StringIO *s, sp_int cls_id, sp_String *str) {SP_GC_RO
 void sp_StringIO_init_hm(sp_StringIO *s, sp_int cls_id, sp_String *str, const char *mode) {SP_GC_ROOT(s);SP_GC_ROOT(str);SP_GC_ROOT_STR(mode);
   sio_mode_check(str && sp_String_is_frozen(str), mode);
   sp_StringIO_init_h(s, cls_id, str);
-  char m0 = mode ? mode[0] : 0;
-  if (m0 == 'w') sp_StringIO_truncate(s, 0);
-  s->closed = sio_mode_sides(mode);
-  s->closed |= s->closed << 2;
-  if (m0 == 'a') s->closed |= SIO_APPEND;
+  sio_apply_mode(s, mode);
 }
 void sp_StringIO_init_hn(sp_StringIO *s, sp_int cls_id) {SP_GC_ROOT(s);
   sp_StringIO_init_h(s, cls_id, sp_String_new_fresh(sp_str_empty));

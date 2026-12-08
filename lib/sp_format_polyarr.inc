@@ -39,8 +39,10 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
         q++;
       }
       if (!overflow && argnum > 0 && *q == '$') {
+        /* (CRuby's words: the number, and the count of unnumbered ones before) */
+        if (used_named) { free(buf); sp_raise_cls("ArgumentError", sp_sprintf("numbered(%lld) after named", (long long)argnum)); }
+        if (used_sequential) { free(buf); sp_raise_cls("ArgumentError", sp_sprintf("numbered(%lld) after unnumbered(%lld)", (long long)argnum, (long long)idx)); }
         idx = argnum - 1; p = q + 1;
-        if (used_sequential || used_named) { free(buf); sp_raise_cls("ArgumentError", "numbered(1) after unnumbered(1)"); }
         used_numbered = TRUE; this_numbered = TRUE;
       }
     }
@@ -90,6 +92,19 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
         char wbuf[24]; int wl = snprintf(wbuf, sizeof wbuf, "%lld", wnum);
         if (sl + (size_t)wl < sizeof(spec) - 8) { memcpy(spec + sl, wbuf, (size_t)wl); sl += (size_t)wl; }
         p++;
+      }
+      /* `N$` after the flags, width or precision (`%*1$.*2$3$d`): the
+         argument the conversion takes, a numbered reference */
+      else if (c >= '1' && c <= '9' && !this_numbered && ({
+                 const char *dq = p; while (dq < pend && *dq >= '0' && *dq <= '9') dq++;
+                 dq < pend && *dq == '$'; })) {
+        sp_int argnum = 0;
+        while (*p >= '0' && *p <= '9' && argnum < 100000000) argnum = argnum * 10 + (*p++ - '0');
+        while (*p >= '0' && *p <= '9') p++;
+        p++;   /* the `$` */
+        if (used_sequential || used_named) { free(buf); sp_raise_cls("ArgumentError", sp_sprintf("numbered(%lld) after unnumbered(%lld)", (long long)argnum, (long long)idx)); }
+        idx = argnum - 1;
+        used_numbered = TRUE; this_numbered = TRUE;
       }
       else if (c == '-' || c == '+' || c == ' ' || c == '#' || c == '0' || c == '.' || (c >= '0' && c <= '9')) { spec[sl++] = c; p++; }
       else if ((c == '<' || c == '{') && !have_named) {

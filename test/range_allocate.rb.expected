@@ -1,0 +1,20 @@
+[FrozenError, "can't modify frozen Range: 0..1"]
+[FrozenError, "can't modify frozen Range: 0..1"]
+nil..nil
+Range
+false
+[ArgumentError, "wrong number of arguments (given 0, expected 2..3)"]
+[ArgumentError, "wrong number of arguments (given 1, expected 2..3)"]
+[ArgumentError, "wrong number of arguments (given 4, expected 2..3)"]
+[ArgumentError, "bad value for range"]
+1..5
+true
+[1, 2, 3, 4, 5]
+true
+[FrozenError, "can't modify frozen Range: 1..5"]
+0...3
+[0, 1, 2]
+nil..nil
+false
+2..3
+false

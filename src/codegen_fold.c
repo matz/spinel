@@ -7460,11 +7460,12 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   int body = noblk ? -1 : nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   Scope *bsc = noblk ? NULL : comp_scope_of(c, block);
-  /* the receiver first, as CRuby evaluates it before the arguments */
-  int te = ++g_tmp;
+  /* the receiver first, as CRuby evaluates it before the arguments; its run
+     starts after them, which a source they change is read through */
+  int trecv = ++g_tmp, te = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_Enumerator *_t%d = sp_enum_fresh_run(%s); SP_GC_ROOT(_t%d);\n", te, rb.p ? rb.p : "", te);
+  buf_printf(g_pre, "sp_Enumerator *_t%d = %s; SP_GC_ROOT(_t%d);\n", trecv, rb.p ? rb.p : "", trecv);
   free(rb.p);
   /* the sought value is evaluated once, before the pull loop */
   int tneedle = 0;
@@ -7494,6 +7495,8 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
     free(pb.p);
     g_needs_proc_poly_argslot = 1;
   }
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_Enumerator *_t%d = sp_enum_fresh_run(_t%d); SP_GC_ROOT(_t%d);\n", te, trecv, te);
   emit_indent(g_pre, g_indent);
   /* take_while collects the passing prefix; find/detect keep one element;
      include?/member? answer whether the scan ever hit the sought value */

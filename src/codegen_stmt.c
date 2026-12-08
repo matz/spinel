@@ -9220,15 +9220,37 @@ enum { HC_INT, HC_FLOAT, HC_STR, HC_IOB, HC_PTR };
    is as long as its names: no length decides whether a loop is cached) */
 typedef struct { char *recv; int kind; int nf; Buf guard; } HcEntry;   /* nf: hc_array_nilfree asked;
                                                        guard: Float locals whose nil zeroes _hcn */
+/* a call the region admitted that can grow an array (hc_builtin_call_ok): an
+   element write (HCG_STORE) or a push onto an Integer or Float Array
+   (HCG_PUSH_INT, HCG_PUSH_FLOAT) */
+enum { HCG_STORE = 1, HCG_PUSH_INT, HCG_PUSH_FLOAT };
+typedef struct { int id; int kind; } HcGrow;
 typedef struct { int id; int n; HcEntry e[16]; NameSet wl, wi; char mark[32];
-                 const char *bi, *ba; char *bic, *bac; int inl; int iter_nest; } HcRegion;
+                 const char *bi, *ba; char *bic, *bac; int inl; int iter_nest;
+                 HcGrow *grow; int ngrow, cgrow; } HcRegion;
                  /* bi/ba: see hc_bounded_index (bic/bac, their C variables);
                     inl: see hc_close; iter_nest: a block loop's region, the
-                    poll nest of that loop's body (hc_iter_poll_mark) */
+                    poll nest of that loop's body (hc_iter_poll_mark);
+                    grow: the calls its admission took that can grow an
+                    array, which hc_after_stmt and hc_subtree_stores read */
 static HcRegion *g_hc = NULL;
 static void hc_region_free(HcRegion *r) {
   for (int i = 0; i < r->n; i++) { free(r->e[i].recv); free(r->e[i].guard.p); }
-  free(r->wl.v); free(r->wi.v);
+  free(r->wl.v); free(r->wi.v); free(r->grow);
+}
+/* (a body a splice walks again, a yield's, notes its calls once) */
+static void hc_note_grow(HcRegion *r, int id, int kind) {
+  if (!r) return;
+  for (int i = 0; i < r->ngrow; i++) if (r->grow[i].id == id) return;
+  if (r->ngrow == r->cgrow) {
+    r->cgrow = r->cgrow ? r->cgrow * 2 : 8;
+    r->grow = sp_xrealloc(r->grow, (size_t)r->cgrow * sizeof *r->grow);
+  }
+  r->grow[r->ngrow++] = (HcGrow){ id, kind };
+}
+static int hc_grow_kind(const HcRegion *r, int id) {
+  for (int i = 0; r && i < r->ngrow; i++) if (r->grow[i].id == id) return r->grow[i].kind;
+  return 0;
 }
 /* the loops' own numbering: drawn from g_tmp, it would renumber every temp
    after a loop that qualifies and then caches nothing */
@@ -9499,10 +9521,10 @@ static int hc_user_call(Compiler *c, int id) {
   const Scope *m = &c->scopes[pl.mi];
   return m->def_node >= 0 && !m->yields && !m->is_proc_form && m->name && !sp_streq(m->name, "initialize");
 }
-static int hc_builtin_call_ok(Compiler *c, int id, int stmt);
+static int hc_builtin_call_ok(Compiler *c, int id, int stmt, HcRegion *r);
 static int hc_quiet_callee(Compiler *c, int mi);
-static int hc_call_ok(Compiler *c, int id, int stmt) {
-  return hc_builtin_call_ok(c, id, stmt) || (hc_user_call(c, id) && hc_quiet_callee(c, cplan_user(c, id).mi));
+static int hc_call_ok(Compiler *c, int id, int stmt, HcRegion *r) {
+  return hc_builtin_call_ok(c, id, stmt, r) || (hc_user_call(c, id) && hc_quiet_callee(c, cplan_user(c, id).mi));
 }
 /* ---- A quiet callee: a method whose call leaves every header as it was ----
 
@@ -9542,7 +9564,7 @@ static int hc_quiet_node(Compiler *c, int n) {
     case NK_CallNode:
       if (nt_ref(nt, n, "block") >= 0) return 0;
       if (hc_user_call(c, n)) { if (!hc_quiet_callee(c, cplan_user(c, n).mi)) return 0; }
-      else if (!hc_builtin_call_ok(c, n, 0) || subtree_pass_grows(c, n)) return 0;
+      else if (!hc_builtin_call_ok(c, n, 0, NULL) || subtree_pass_grows(c, n)) return 0;
       break;
     default:
       return 0;
@@ -9570,7 +9592,56 @@ static int hc_quiet_callee(Compiler *c, int mi) {
   g_hcq[mi] = (signed char)ok;
   return ok;
 }
-static int hc_builtin_call_ok(Compiler *c, int id, int stmt) {
+/* (r, the region whose body holds the call, notes a call that can grow an
+   array; NULL where none is admitted, a quiet callee's) */
+/* Is push id emitted as a statement of its own (emit_stmt), which
+   hc_after_stmt follows with the refresh? Only then may it be admitted.
+   Single parentheses around it are its own (`(a << i)`). It is such a
+   statement where it is one of the statements of a loop, block or method
+   body, or any but the last of a multi-statement `(s; ...)`, whose last
+   emit_paren_tail emits as an expression; and where it ends the branch of
+   an `if` / `unless` / `else` that is itself such a statement (`push if c`,
+   `c ? 0 : push`). Anywhere else it is part of an expression, with no
+   statement of its own after it: an operand of `&&` / `||`
+   (`c && (a << i)`), the tail of `(s; push)`, a `case` or `begin` body,
+   and an `if` in parentheses (`(push if c)`, `(c ? 0 : push)`), whose
+   parentheses emit it as an expression: only parentheses right around the
+   push are its own. */
+static int hc_push_own_stmt(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  const int push = id;
+  for (int g = 0; g < 256; g++) {
+    int st = id >= 0 && id < nt->count ? par[id] : -1;
+    if (st < 0) return 0;
+    NodeKind sk = nt_kind(nt, st);
+    /* an `else` / `elsif` of an if that is a statement: the if decides */
+    if ((sk == NK_IfNode || sk == NK_UnlessNode) &&
+        (nt_kind(nt, id) == NK_ElseNode || nt_kind(nt, id) == NK_IfNode) && nt_ref(nt, st, "predicate") != id) {
+      id = st; continue;
+    }
+    if (sk != NK_StatementsNode) return 0;
+    int bn = 0; const int *bs = nt_arr(nt, st, "body", &bn);
+    int last = bn > 0 && bs[bn - 1] == id;
+    int ow = par[st];
+    if (ow < 0) return 0;
+    switch (nt_kind(nt, ow)) {
+      case NK_ParenthesesNode:
+        if (bn == 1 && (id == push || nt_kind(nt, id) == NK_ParenthesesNode)) { id = ow; continue; }
+        return !last;
+      case NK_WhileNode: case NK_UntilNode: case NK_ForNode: case NK_BlockNode: case NK_LambdaNode:
+      case NK_DefNode: case NK_ClassNode: case NK_ModuleNode: case NK_SingletonClassNode: case NK_ProgramNode:
+        return 1;
+      case NK_IfNode: case NK_UnlessNode: case NK_ElseNode:
+        if (!last) return 1;
+        id = ow; continue;
+      default:
+        return 0;
+    }
+  }
+  return 0;
+}
+static int hc_builtin_call_ok(Compiler *c, int id, int stmt, HcRegion *r) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
@@ -9593,7 +9664,25 @@ static int hc_builtin_call_ok(Compiler *c, int id, int stmt) {
   if (sp_streq(nm, "[]") && ac == 1 && (ty_is_array(rt) || ty_is_obj_array(rt)) && ix_ok) return 1;
   if (sp_streq(nm, "[]=") && ac == 2 && stmt && (ty_is_num_array(rt)) && ix_ok &&
       cplan_user(c, id).via != UC_REOPEN &&
-      (comp_ntype(c, av[1]) == ty_array_elem(rt) || (rt == TY_INT_ARRAY && hc_promoted_int(c, av[1])))) return 1;
+      (comp_ntype(c, av[1]) == ty_array_elem(rt) || (rt == TY_INT_ARRAY && hc_promoted_int(c, av[1])))) {
+    hc_note_grow(r, id, HCG_STORE);
+    return 1;
+  }
+  /* ...and a push of one such value onto one (the row of `<<`, `push` or
+     `append` with one value: not two, whose second is read after the first
+     is pushed), as a statement whose value is thrown away (an_node_dropped:
+     `stmt` holds for the last statement of an `if` whose value is read too,
+     and such a push is emitted as a value; and a statement of its own,
+     hc_push_own_stmt, not part of an expression such as `c && (a << i)`):
+     like a store past the length, it grows (and so may move) its array, and
+     the statement reads the headers again after it (hc_after_stmt). */
+  const BuiltinOp *op = stmt && ty_is_num_array(rt) ? cplan_builtin_op_row(c, id, rt, nm, 0, NULL) : NULL;
+  if (op && op->emit == BOPE_ARRAY_PUSH && cplan_user(c, id).via != UC_REOPEN &&
+      (comp_ntype(c, av[0]) == ty_array_elem(rt) || (rt == TY_INT_ARRAY && hc_promoted_int(c, av[0]))) &&
+      an_node_dropped(c, id) && hc_push_own_stmt(c, id)) {
+    hc_note_grow(r, id, rt == TY_FLOAT_ARRAY ? HCG_PUSH_FLOAT : HCG_PUSH_INT);
+    return 1;
+  }
   if (builtin_pure_read_shape(c, id)) return 1;
   if (is_len_alias(nm) && ac == 0 && (ty_is_array(rt) || ty_is_obj_array(rt) || rt == TY_STRING))
     return 1;
@@ -9758,8 +9847,11 @@ static int hc_node_ok(Compiler *c, int id, int stmt, HcRegion *r) {
   switch (nt_kind(nt, id)) {
     case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_IntegerNode:
     case NK_FloatNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_SelfNode:
-    case NK_ConstantReadNode: case NK_SymbolNode:
+    case NK_SymbolNode:
       return 1;
+    /* a read that autoloads runs the loaded file's code, which can change
+       an array a cached header holds */
+    case NK_ConstantReadNode: return !an_const_read_effect(c, id).autoload;
     case NK_StatementsNode: kids_stmt = 1; break;
     case NK_ParenthesesNode: kids_stmt = stmt; break;
     /* a Range literal (an Integer Range's `each` walks one) is a value its
@@ -9805,7 +9897,7 @@ static int hc_node_ok(Compiler *c, int id, int stmt, HcRegion *r) {
       /* a nested block loop (hc_block_loop) runs inside this region, as a
          nested while does */
       if (stmt && hc_block_loop(c, id)) return hc_block_loop_ok(c, id, r);
-      if (!hc_call_ok(c, id, stmt)) return 0;
+      if (!hc_call_ok(c, id, stmt, r)) return 0;
       break;
     case NK_IndexOperatorWriteNode: {
       int rv = nt_ref(nt, id, "receiver");
@@ -10037,6 +10129,110 @@ int hc_string(Compiler *c, int recv, char *d, char *l, size_t cap) {
 
 const char *hc_mark(void) { return g_hc ? g_hc->mark : ""; }
 
+/* After the statement id in a region: a push the region's admission took
+   (hc_builtin_call_ok noted it, with its array's kind) reads the headers
+   again, whichever emitter wrote it, as a store's slow path does. Only its
+   receiver's: the push grows that
+   array, and so may move it, and its realloc touches no other object. Its
+   mark is the region's, then the receiver's kind (I or F; A for all), `{`,
+   the receiver's text and HC_PUSH_END, which hc_close turns into a
+   statement that reloads the entries of that kind whose array is the
+   receiver, or into nothing in a region that caches nothing. */
+#define HC_PUSH_END "/*@HCPE@*/"
+static char *hc_var_text(Compiler *c, int n);
+static int hc_builtin_call_ok(Compiler *c, int id, int stmt, HcRegion *r);
+/* Does the subtree at n change no variable and run no code but the reads
+   and scalar operators the cache admits in a value (hc_builtin_call_ok with
+   no statement: no store, no push)? Then a variable read before it and
+   after it names the same object. A write or target of any kind, a yield,
+   a super, a constant read that autoloads or any other call answers 0. */
+static int hc_arg_inert(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0) return 1;
+  switch (nt_kind(nt, n)) {
+    case NK_LocalVariableWriteNode: case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode:
+    case NK_LocalVariableOperatorWriteNode: case NK_LocalVariableTargetNode:
+    case NK_InstanceVariableWriteNode: case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode:
+    case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableTargetNode:
+    case NK_GlobalVariableWriteNode: case NK_GlobalVariableOrWriteNode: case NK_GlobalVariableAndWriteNode:
+    case NK_GlobalVariableOperatorWriteNode: case NK_GlobalVariableTargetNode:
+    case NK_ClassVariableWriteNode: case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode:
+    case NK_ClassVariableOperatorWriteNode: case NK_ClassVariableTargetNode:
+    case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode:
+    case NK_ConstantOperatorWriteNode: case NK_ConstantTargetNode: case NK_ConstantPathWriteNode:
+    case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode: case NK_ConstantPathOperatorWriteNode:
+    case NK_ConstantPathTargetNode:
+    case NK_IndexOrWriteNode: case NK_IndexAndWriteNode: case NK_IndexOperatorWriteNode: case NK_IndexTargetNode:
+    case NK_CallOrWriteNode: case NK_CallAndWriteNode: case NK_CallOperatorWriteNode: case NK_CallTargetNode:
+    case NK_MultiWriteNode: case NK_MultiTargetNode: case NK_MatchWriteNode:
+    case NK_YieldNode: case NK_SuperNode: case NK_ForwardingSuperNode:
+    case NK_BlockNode: case NK_LambdaNode: case NK_DefNode:
+      return 0;
+    case NK_CallNode:
+      if (!hc_builtin_call_ok(c, n, 0, NULL)) return 0;
+      break;
+    /* (an autoload runs the loaded file's code) */
+    case NK_ConstantReadNode: case NK_ConstantPathNode:
+      if (an_const_read_effect(c, n).autoload) return 0;
+      break;
+    default:
+      break;
+  }
+  { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (!hc_arg_inert(c, ch)) return 0; }
+  return 1;
+}
+/* Is the receiver at n a plain read, whose text read again after the push
+   loads the same array and runs no code: a local, an ivar, or a reader the
+   emitter lowers to a field load that builds no copy (call_is_field_read,
+   implicit_self_is_field_read) of such a read or of self (`h.items`,
+   `@h.items`, `items`)? */
+static int hc_recv_plain(Compiler *c, int n, int depth) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || depth > 8) return 0;
+  switch (nt_kind(nt, n)) {
+    case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode:
+      return 1;
+    case NK_CallNode: {
+      int r = nt_ref(nt, n, "receiver"), alloc = 0;
+      if (r < 0) return implicit_self_is_field_read(c, n);
+      if (!call_is_field_read(c, n, &alloc) || alloc) return 0;
+      return nt_kind(nt, r) == NK_SelfNode || hc_recv_plain(c, r, depth + 1);
+    }
+    default:
+      return 0;
+  }
+}
+void hc_after_stmt(Compiler *c, int id, Buf *b, int indent) {
+  const NodeTable *nt = c->nt;
+  /* (a parenthesized push, `(a << x)`, is emitted as the value of its
+     parentheses, which are the statement) */
+  if (!g_hc || id < 0) return;
+  id = nt_paren_single(nt, id);
+  int k = hc_grow_kind(g_hc, id);
+  if (k != HCG_PUSH_INT && k != HCG_PUSH_FLOAT) return;
+  int rv = nt_ref(nt, id, "receiver");
+  /* (the receiver's own entries, by its text: hc_close. Its text runs again
+     after the statement, so it names the array pushed onto only when it is
+     a plain read, hc_recv_plain, which neither picks another array then nor
+     runs code twice (`(a.length < 8 ? a : b) << i`, `pick(a, b) << i`), and
+     the push's argument changes nothing it reads (`a << (a = b; 1)` pushes
+     onto the old `a`), hc_arg_inert; else, or for a text that holds a temp,
+     every entry of the kind reloads, A) */
+  int an = 0; const int *av = nt_call_args(nt, id, &an);
+  char *x = an == 1 && hc_recv_plain(c, rv, 0) && hc_arg_inert(c, av[0]) ? hc_var_text(c, rv) : NULL;
+  /* at the end of the statement's last line, which a region that caches
+     nothing leaves as it was; on a line of its own after a directive */
+  size_t ls = b->len;
+  int nl = ls > 0 && b->p[ls - 1] == '\n';
+  if (nl) { ls--; while (ls > 0 && b->p[ls - 1] != '\n') ls--; }
+  size_t f = ls;
+  while (f < b->len && (b->p[f] == ' ' || b->p[f] == '\t')) f++;
+  if (nl && f < b->len && b->p[f] != '#') b->p[--b->len] = 0;
+  else { nl = 0; emit_indent(b, indent); }
+  buf_printf(b, "%s%c{%s" HC_PUSH_END "\n", hc_mark(), !x ? 'A' : k == HCG_PUSH_FLOAT ? 'F' : 'I', x ? x : "");
+  free(x);
+}
+
 /* Is recv a receiver the loop being emitted can cache? Its read runs no
    code, the loop assigns nothing it reads, and the loop itself runs none
    (hc_node_ok), so every read of it in one pass answers the same value. */
@@ -10199,13 +10395,16 @@ int loop_keeps_sig_poll(Compiler *c, int body) {
 static int hc_pass_slow(Compiler *c, int body) {
   return (body >= 0 && g_promote_mode) || loop_pass_grows(c, body);
 }
-/* Does a body the cache took hold an element write (`x[j] = v`)? It is the
-   one node such a body admits that can grow an array (hc_call_ok), and it
-   may grow any array of its kind, since two names can denote one. */
-static int hc_subtree_stores(const NodeTable *nt, int id) {
+/* Does a body region r took hold an element write (`x[j] = v`) or a push
+   (`x << v`)? They are the calls such a body admits that can grow an array,
+   which its admission noted (hc_builtin_call_ok), and each may grow any
+   array of its kind, since two names can denote one. (Without a region
+   nothing was proved of the body: it may.) */
+static int hc_subtree_stores(const HcRegion *r, const NodeTable *nt, int id) {
+  if (!r) return 1;
   if (id < 0) return 0;
-  if (nt_kind(nt, id) == NK_CallNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "[]=")) return 1;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (hc_subtree_stores(nt, _ch)) return 1; }
+  if (hc_grow_kind(r, id)) return 1;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (hc_subtree_stores(r, nt, _ch)) return 1; }
   return 0;
 }
 /* The C text a local or instance variable read renders as, on the heap; a
@@ -10595,7 +10794,7 @@ static void *hcv_begin_ex(Compiler *c, int node, int body, int blk, const char *
      loop's parameter is its count only while the body leaves it alone; a
      trip the loop reads again at each pass, through trip_node, holds only
      while the body leaves that alone) */
-  if (!g_hc || !trip || !*trip || body < 0 || hc_subtree_stores(c->nt, body) ||
+  if (!g_hc || !trip || !*trip || body < 0 || hc_subtree_stores(g_hc, c->nt, body) ||
       (bi && !bic) || (bi && blk >= 0 && !bi_steps && (subtree_changes_local(c, body, bi) || hcv_binds(c, body, bi))) ||
       (trip_node >= 0 && !hcv_node_stable(c, body, blk, trip_node)) ||
       strlen(trip) >= sizeof ((HcVer *)0)->trip) return NULL;
@@ -10608,7 +10807,7 @@ static void *hcv_begin_ex(Compiler *c, int node, int body, int blk, const char *
   if (ysb == -2) return NULL;
   if (ysb >= 0) {
     ublk = g_block_id; ubody = ysb;
-    if (hc_subtree_stores(c->nt, ubody)) return NULL;
+    if (hc_subtree_stores(g_hc, c->nt, ubody)) return NULL;
     if (trip_node >= 0 && !hcv_node_stable(c, ubody, ublk, trip_node)) return NULL;
   }
   /* (the next emit_loop_body is this loop's, which leaves the polls; hcv_end
@@ -10659,7 +10858,7 @@ int hc_count_loop_begin(Compiler *c, int recv, int body, const char *bi, const c
   const char *an = nt_str(nt, av, "name");
   TyKind at = comp_ntype(c, av);
   /* hc_yield_body is -1 only for a body with no yield and no call of &blk */
-  if (hc_subtree_stores(nt, body) || hc_pass_slow(c, body) || hc_yield_body(c, body, g_block_id) != -1 ||
+  if (hc_subtree_stores(r, c->nt, body) || hc_pass_slow(c, body) || hc_yield_body(c, body, g_block_id) != -1 ||
       hc_subtree_loops(nt, body) || (sig_polls() && loop_keeps_sig_poll(c, body))) return 0;
   if (subtree_changes_local(c, body, bi) || hcv_binds(c, body, bi) || subtree_changes_local(c, body, an)) return 0;
   char hd[64], hl[64], hw[64];
@@ -10920,10 +11119,18 @@ static int hc_in_splice_or_expr(void) { return g_expr_depth > 0 || g_block_id >=
    an expression or in a spliced body (inl) may sit in a macro's argument
    (`SP_STR_B(({ ... }))`, an Enumerable method of enumerable.rb
    interpolated), where no directive is seen: its refresh is written out at
-   each place instead. */
+   each place instead. A push's mark (hc_after_stmt) becomes a statement
+   that reloads the entries of its receiver's kind whose array is that
+   receiver, _SP_HCRI<id>(p) or _SP_HCRF<id>(p), defined where one is used. */
 static void hc_close(HcRegion *r, const char *loop, Buf *b, int indent) {
   Buf rd; memset(&rd, 0, sizeof rd);
+  Buf rdk[2]; memset(rdk, 0, sizeof rdk);   /* a push's refresh, Int and Float, of its receiver _p */
   char call[32]; snprintf(call, sizeof call, ", _SP_HCR%d()", r->id);
+  int pushes[2] = {0, 0};   /* (defined only where a push marks the loop) */
+  for (const char *q = loop; (q = strstr(q, r->mark)); ) {
+    q += strlen(r->mark);
+    if ((q[0] == 'I' || q[0] == 'F') && q[1] == '{') pushes[q[0] == 'F'] = 1;
+  }
   if (r->n > 0) {
     emit_indent(b, indent); buf_puts(b, "{\n");
     for (int i = 0; i < r->n; i++) {
@@ -10949,6 +11156,7 @@ static void hc_close(HcRegion *r, const char *loop, Buf *b, int indent) {
       buf_puts(b, "\n");
     }
     buf_puts(&rd, "({ ");
+    for (int k = 0; k < 2; k++) buf_puts(&rdk[k], "({ ");
     for (int i = 0; i < r->n; i++) {
       const char *rv = r->e[i].recv;
       if (r->e[i].kind == HC_STR)
@@ -10961,37 +11169,61 @@ static void hc_close(HcRegion *r, const char *loop, Buf *b, int indent) {
         buf_printf(&rd, "{ sp_IOBuffer *_b = %s; _hcd%d_%d = sp_iob_view(_b, &_hcl%d_%d); _hcw%d_%d = sp_iob_view_wlen(_b, _hcl%d_%d); } ",
                    rv, r->id, i, r->id, i, r->id, i, r->id, i);
       else {
-        buf_printf(&rd, "{ sp_%sArray *_a = %s; _hcd%d_%d = _a ? _a->data%s : NULL; _hcl%d_%d = _a ? _a->len : 0; _hcr%d_%d = _a ? SP_%s_NILFREE_LEN(_a) : 0; _hcw%d_%d = _a && !_a->frozen ? _hcr%d_%d : 0; ",
+        Buf ent; memset(&ent, 0, sizeof ent);
+        buf_printf(&ent, "{ sp_%sArray *_a = %s; _hcd%d_%d = _a ? _a->data%s : NULL; _hcl%d_%d = _a ? _a->len : 0; _hcr%d_%d = _a ? SP_%s_NILFREE_LEN(_a) : 0; _hcw%d_%d = _a && !_a->frozen ? _hcr%d_%d : 0; ",
                    r->e[i].kind == HC_INT ? "Int" : "Float", rv, r->id, i,
                    r->e[i].kind == HC_INT ? " + _a->start" : "", r->id, i, r->id, i,
                    r->e[i].kind == HC_INT ? "INT" : "FLOAT", r->id, i, r->id, i);
         if (r->e[i].nf)
-          buf_printf(&rd, "_hcn%d_%d = _a%s ? SP_%s_NILFREE_LEN(_a) : 0; _hcwn%d_%d = _a && !_a->frozen ? _hcn%d_%d : 0; ",
+          buf_printf(&ent, "_hcn%d_%d = _a%s ? SP_%s_NILFREE_LEN(_a) : 0; _hcwn%d_%d = _a && !_a->frozen ? _hcn%d_%d : 0; ",
                      r->id, i, r->e[i].guard.p ? r->e[i].guard.p : "",
                      r->e[i].kind == HC_INT ? "INT" : "FLOAT", r->id, i, r->id, i);
-        buf_puts(&rd, "} ");
+        buf_puts(&ent, "} ");
+        buf_puts(&rd, ent.p);
+        buf_printf(&rdk[r->e[i].kind == HC_FLOAT], "if ((void *)(%s) == (void *)(_p)) %s", rv, ent.p);
+        free(ent.p);
       }
     }
     buf_puts(&rd, "(void)0; })");
-    if (!r->inl) buf_printf(b, "#define _SP_HCR%d() %s\n", r->id, rd.p);
+    for (int k = 0; k < 2; k++) buf_puts(&rdk[k], "(void)0; })");
+    if (!r->inl) {
+      buf_printf(b, "#define _SP_HCR%d() %s\n", r->id, rd.p);
+      for (int k = 0; k < 2; k++) if (pushes[k]) buf_printf(b, "#define _SP_HCR%c%d(_p) %s\n", "IF"[k], r->id, rdk[k].p);
+    }
     emit_indent(b, indent + 1);
     if (r->inl) buf_printf(b, "%s;\n", rd.p);
     else buf_printf(b, "_SP_HCR%d();\n", r->id);
   }
   /* the marks, replaced */
   const char *p = loop;
-  size_t ml = strlen(r->mark);
-  for (const char *q; (q = strstr(p, r->mark)); p = q + ml) {
+  size_t ml = strlen(r->mark), el = strlen(HC_PUSH_END);
+  for (const char *q; (q = strstr(p, r->mark)); ) {
     buf_putn(b, p, (size_t)(q - p));
+    p = q + ml;
+    /* (a push's, a statement of its own: hc_after_stmt) */
+    const char *pe = (p[0] == 'I' || p[0] == 'F' || p[0] == 'A') && p[1] == '{' ? strstr(p, HC_PUSH_END) : NULL;
+    if (pe) {
+      int k = p[0] == 'F', xl = (int)(pe - p - 2);
+      const char *x = p + 2;
+      /* (written out where no directive is seen: the receiver is _p) */
+      if (r->n > 0 && p[0] == 'A') buf_printf(b, " %s;", r->inl ? rd.p : call + 2);
+      else if (r->n > 0 && r->inl) buf_printf(b, " ({ __typeof__(%.*s) _p = %.*s; %s; });", xl, x, xl, x, rdk[k].p);
+      else if (r->n > 0) buf_printf(b, " _SP_HCR%c%d(%.*s);", "IF"[k], r->id, xl, x);
+      p = pe + el;
+      continue;
+    }
     if (r->n > 0 && r->inl) buf_printf(b, ", %s", rd.p);
     else if (r->n > 0) buf_puts(b, call);
   }
   buf_puts(b, p);
   if (r->n > 0) {
-    if (!r->inl) buf_printf(b, "#undef _SP_HCR%d\n", r->id);
+    if (!r->inl) {
+      buf_printf(b, "#undef _SP_HCR%d\n", r->id);
+      for (int k = 0; k < 2; k++) if (pushes[k]) buf_printf(b, "#undef _SP_HCR%c%d\n", "IF"[k], r->id);
+    }
     emit_indent(b, indent); buf_puts(b, "}\n");
   }
-  free(rd.p);
+  free(rd.p); free(rdk[0].p); free(rdk[1].p);
 }
 
 static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_until);
@@ -11281,8 +11513,8 @@ static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_unti
      the same of the block a yield in the body splices in (hc_yield_body). */
   int ysb = hc_yield_body(c, body, g_block_id);
   int quiet = polls_in_cond && (g_uses_threads || g_uses_finalizers) && g_loop_poll.poll_nest > 0 &&
-              !hc_subtree_stores(nt, body) && !hc_pass_slow(c, body) &&
-              (ysb < 0 || !hc_subtree_stores(nt, ysb));
+              !hc_subtree_stores(pr, c->nt, body) && !hc_pass_slow(c, body) &&
+              (ysb < 0 || !hc_subtree_stores(pr, c->nt, ysb));
   char trip[64] = "";
   if (proved) {
     Buf hcc; memset(&hcc, 0, sizeof hcc);
@@ -11371,7 +11603,7 @@ static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_unti
        way, so its own test ends it within that run: a counted loop's bound
        is one the body leaves as it is, and a proved loop's length grows only
        through a store, so one that stores keeps the runs. */
-    if (chunk && (cstep || !hc_subtree_stores(nt, body))) {
+    if (chunk && (cstep || !hc_subtree_stores(pr, c->nt, body))) {
       emit_indent(b, indent);
       buf_printf(b, "if (SP_LIKELY((%s) && SP_CHUNK_FITS(%s, %s, %d, %lldLL, %d, %d))) {\n", ccond.p, ci, cbound,
                  SP_SIG_CHUNK, cstp, cop[0] == '<', cop[1] == '=');
@@ -11649,7 +11881,7 @@ void hc_iter_end(void *hv, Buf **bp, int indent, int keep) {
       int body = blk >= 0 ? nt_ref(nt, blk, "body") : -1;
       int sb = hc_yield_body(h->c, body, h->splice_blk);
       if (body >= 0 && sb != -2 && cp_body_runs(h->c, body) && (sb < 0 || cp_body_runs(h->c, sb))) {
-        cp_chunk_loops(t, h->counts || (!hc_subtree_stores(nt, body) && (sb < 0 || !hc_subtree_stores(nt, sb))), &ch);
+        cp_chunk_loops(t, h->counts || (!hc_subtree_stores(&h->r, nt, body) && (sb < 0 || !hc_subtree_stores(&h->r, nt, sb))), &ch);
         t = ch.p ? ch.p : "";
       }
       cp_strip(t, &st);
@@ -14961,6 +15193,7 @@ void emit_stmt(Compiler *c, int id, Buf *b, int indent) {
   if (nt_kind(c->nt, id) == NK_CallNode && call_is_setter_assign(c->nt, id))
     g_setter_stmt_id = id;
   emit_with_prelude(c, id, b, indent, emit_stmt_inner);
+  hc_after_stmt(c, id, b, indent);
   if (nt_kind(c->nt, id) == NK_ConstantWriteNode || nt_kind(c->nt, id) == NK_ConstantPathWriteNode)
     emit_class_presence_store(c, id, b, indent);
   g_setter_stmt_id = saved_setter;

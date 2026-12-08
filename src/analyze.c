@@ -19821,7 +19821,11 @@ static void bw_bind(BwGraph *g, int dst, int val) {
   for_each_value_position(g->c->nt, val, BW_VP, bw_bind_leaf, &b);
 }
 
-/* The arguments `av` of a call into the parameters of the method `mi` */
+/* The arguments `av` of a call into the parameters of the method `mi`. A
+   query leaves out the receiver a builtin Enumerable method's copy takes
+   into a box (its parameter picked while the receiver was the general
+   Array): bw_value_safe judges that receiver by the builtin's rows */
+static const char *bw_enum_copy_of(Compiler *c, int mi);
 static void bw_bind_params(BwGraph *g, int mi, const int *av, int an) {
   Compiler *c = g->c;
   if (mi < 0 || mi >= c->nscopes) return;
@@ -19834,6 +19838,7 @@ static void bw_bind_params(BwGraph *g, int mi, const int *av, int an) {
     LocalVar *p = m->pnames[k] ? scope_local(m, m->pnames[k]) : NULL;
     if (!p) continue;
     int dst = bw_dst(g, p->type, p->rbs_seeded, bw_local_id(g, p));
+    if (dst == -3 && k == 0 && g->query && bw_enum_copy_of(c, mi)) continue;
     if (a >= 0) bw_bind(g, dst, a);
     /* no plain argument: a splat's element, a forwarded one, which may be
        another typed Array */
@@ -19875,9 +19880,10 @@ static TyKind bw_call_rt(Compiler *c, int cl, int *argc, int *hb) {
    elements, its arguments and its block make? With a block, by its
    iterator row: a new container of the block's values (map, and `sum { }`,
    which is a map's) or of some elements (select, sort_by), an element
-   (`max { }`), the memo (inject) or a value it computes; not the
-   containers of elements that chunk's and slice_when's Enumerators keep
-   the receiver for. Without one, by its row and its share: one that
+   (`max { }`), the memo (inject), a value it computes, or the containers
+   of elements a walk of every element builds (group_by, partition); not
+   the ones that chunk's and slice_when's Enumerators keep the receiver
+   for. Without one, by its row and its share: one that
    answers no Enumerator and answers no value it was handed (a count, a
    truth, a String), an element or some of them (first, min), their sum, a
    copy of the receiver or of some elements (dup, take, sort, uniq,
@@ -19890,6 +19896,10 @@ static int bw_answers_of_elems(TyKind rt, const char *nm, int argc, int hb) {
     if (!ir) return 0;
     switch (ir->answer) {
     case IA_BLOCKVALS: case IA_SOME: case IA_ONE: case IA_MEMO: case IA_OTHER: return 1;
+    /* (containers of the elements a walk of every element builds, group_by's
+       and partition's; chunk_while's and slice_when's run when their
+       Enumerator is) */
+    case IA_GROUPS: case IA_PARTS: return ir->runs == IR_EACH;
     default: return 0;
     }
   }
@@ -19904,17 +19914,58 @@ static int bw_answers_of_elems(TyKind rt, const char *nm, int argc, int hb) {
   default: return 0;
   }
 }
-/* Is the receiver of the builtin call `cl` handed to its block: no
-   iterator row has the call, or one of its values a step yields is the
-   receiver itself (tap, then)? */
-static int bw_block_sees_recv(Compiler *c, int cl) {
-  int argc, hb;
-  TyKind rt = bw_call_rt(c, cl, &argc, &hb);
+/* Is the receiver of the builtin call of `nm` on a receiver of kind rt
+   handed to its block: no iterator row has the call, or one of its values
+   a step yields is the receiver itself (tap, then)? */
+static int bw_row_sees_recv(TyKind rt, const char *nm, int argc, int hb) {
   if (!hb) return 0;
-  const IterRow *ir = iter_row_of(rt, nt_str(c->nt, cl, "name"), argc);
+  const IterRow *ir = iter_row_of(rt, nm, argc);
   if (!ir) return 1;
   for (int i = 0; i < ir->nyield && i < 3; i++) if (ir->yield[i] == YS_RECV) return 1;
   return 0;
+}
+static int bw_block_sees_recv(Compiler *c, int cl) {
+  int argc, hb;
+  TyKind rt = bw_call_rt(c, cl, &argc, &hb);
+  return bw_row_sees_recv(rt, nt_str(c->nt, cl, "name"), argc, hb);
+}
+/* The builtin Enumerable method whose builtins/ definition the method mi
+   is a per-site copy of (desugar_builtins' `__enum_find__0`, enum_bi on
+   its def, whose first parameter takes the receiver: arity_recv_slot), else
+   NULL: not a copy of the program's own definition of the name (a
+   reopening's, enum_own_def; one the program gives Enumerable), nor one
+   whose walk raises under another name (enum_walk_as) */
+static const char *bw_enum_copy_of(Compiler *c, int mi) {
+  const NodeTable *nt = c->nt;
+  const Scope *m = mi >= 0 && mi < c->nscopes ? &c->scopes[mi] : NULL;
+  int d = m ? m->def_node : -1;
+  if (d < 0 || m->nparams < 1 || !m->pnames[0] || !is_reopen_self_name(m->pnames[0])) return NULL;
+  int bi = (int)nt_int(nt, d, "enum_bi", -1);
+  if (bi < 0 || bi >= sp_builtin_enum_names_n || nt_int(nt, d, "enum_own_def", 0) ||
+      nt_pass_flag(nt, d, NT_PF_ENUM_PROG_DEF) || nt_str(nt, d, "enum_walk_as"))
+    return NULL;
+  return sp_builtin_enum_names[bi];
+}
+/* The builtin Enumerable method the call `cl` runs where it is the call
+   desugar_builtins made of one on the receiver `n` (`x.find { }` runs
+   `__enum_find__0(x) { }`): its one target is a copy of the builtins/
+   definition (bw_enum_copy_of) and `n` its first argument. *argc counts
+   the arguments after the receiver; *hb is whether it has a block: a
+   literal one, or a Symbol's (`&:abs`). NULL otherwise, and for a block
+   passed by value (`&blk`), which may be nil at run time, when the copy
+   answers an Enumerator of the receiver. */
+static const char *bw_enum_copy_call(Compiler *c, int cl, int n, int *argc, int *hb) {
+  const NodeTable *nt = c->nt;
+  int an, t[CPT_MAX];
+  const int *av = nt_call_args(nt, cl, &an);
+  if (nt_ref(nt, cl, "receiver") >= 0 || !av || an < 1 || av[0] != n || cplan_targets(c, cl, t, CPT_MAX) != 1) return NULL;
+  int blk = nt_ref(nt, cl, "block");
+  if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode &&
+      !(nt_kind(nt, blk) == NK_BlockArgumentNode && nt_kind(nt, nt_ref(nt, blk, "expression")) == NK_SymbolNode))
+    return NULL;
+  *argc = an - 1;
+  *hb = blk >= 0;
+  return bw_enum_copy_of(c, t[0]);
 }
 /* Is the call `gen` the core Enumerator's generator (`Enumerator.new { }`):
    its constant names the core class, not a program's own Enumerator? */
@@ -20480,6 +20531,12 @@ static int bw_value_safe(BwReads *r, int x) {
   if (k != VPU_ENDED) return 0;
   int e = up.parent, n = up.node;
   NodeKind ek = nt_kind(nt, e);
+  /* (a query's read as the receiver or an argument of a call in the arm of
+     a builtin Enumerable method's copy that never runs, enum_dead_arm: the
+     copy serves a call with a literal block, and the arm for none answers
+     an Enumerator of the receiver) */
+  int dc = ek == NK_ArgumentsNode ? r->parent[e] : e;
+  if (r->g->query && dc >= 0 && nt_kind(nt, dc) == NK_CallNode && nt_int(nt, dc, "enum_dead_arm", 0)) return 1;
   if (r->modeled[x]) {
     /* handed on by a binding the graph follows: the value of a write, which
        is the same Array and goes on, or an argument -- and a writer's
@@ -20510,8 +20567,39 @@ static int bw_value_safe(BwReads *r, int x) {
   /* tested */
   if ((ek == NK_IfNode || ek == NK_UnlessNode || ek == NK_WhileNode || ek == NK_UntilNode) && nt_ref(nt, e, "predicate") == n)
     return 1;
-  /* an argument of `puts` or `print` (nil), or of `p` (the argument) */
   int cl = bw_arg_call(nt, r->parent, e, n);
+  /* (a query's Array whose elements hold no Array, as the receiver of a
+     builtin Enumerable method's copy, `__enum_find__0(x) { }`: judged as
+     the builtin's receiver, below, by its rows) */
+  int eargc, ehb;
+  const char *enm = cl >= 0 && r->g->query ? bw_enum_copy_call(c, cl, n, &eargc, &ehb) : NULL;
+  if (enm) {
+    TyKind rt = infer_type(c, n);
+    if (!ty_is_array(rt) || !bw_holds_no_array(ty_array_elem(rt)) || bw_row_sees_recv(rt, enm, eargc, ehb)) return 0;
+    if (bop_answers_recv(rt, enm, eargc, ehb)) return bw_value_safe(r, cl);
+    return bw_answers_of_elems(rt, enm, eargc, ehb);
+  }
+  /* (a query's Array whose elements hold no Array, as an argument of a
+     builtin on an Array, without a block, that keeps none of its arguments
+     (include?, count) or only their elements (`+`, zip, concat), or answers
+     some of its receiver's (`-`): no row of those answers a value it was
+     handed. One that keeps none compares the argument itself with each
+     element (`e == x`, `x === e`): only where those elements are scalars
+     or Strings (bw_holds_no_array), whose comparison is the builtin's,
+     does it keep none; a program's object's `==` may store it) */
+  if (cl >= 0 && r->g->query && nt_ref(nt, cl, "receiver") >= 0 && bw_builtin_call(c, cl)) {
+    TyKind at = infer_type(c, n);
+    int argc, hb;
+    TyKind rt = bw_call_rt(c, cl, &argc, &hb);
+    const char *cn = nt_str(nt, cl, "name");
+    if (!ty_is_array(at) || !bw_holds_no_array(ty_array_elem(at)) || !ty_is_array(rt) || hb || !cn) return 0;
+    const BuiltinOp *op = bop_find(bop_family_of(rt), cn, argc, 0);
+    if (!op || op->result == TY_UNKNOWN || bop_native_result(op, rt) == TY_ENUMERATOR) return 0;
+    int sh = bop_share(bop_family_of(rt), cn);
+    if (sh == BSH_PURE) return bw_holds_no_array(ty_array_elem(rt));
+    return sh == BSH_SUB || sh == BSH_MERGE;
+  }
+  /* an argument of `puts` or `print` (nil), or of `p` (the argument) */
   if (cl >= 0) {
     const char *cn = nt_str(nt, cl, "name");
     if (!cn || nt_ref(nt, cl, "receiver") >= 0 || nt_ref(nt, cl, "block") >= 0 || !bw_builtin_call(c, cl)) return 0;

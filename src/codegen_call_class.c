@@ -1651,6 +1651,12 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   int md_body = (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) ? self_class_body(c, id) : -1;
   if (md_family && md_body >= 0 && elab_method_at(c, md_body, name, 1, elab_point_of(c, id), NULL) != ELAB_NO)
     md_family = 0;
+  /* a constant defined nowhere: its NameError, before any argument runs */
+  if (md_family && recv >= 0 && const_read_raises(c, recv)) {
+    buf_puts(b, "((void)("); emit_expr(c, recv, b);
+    buf_printf(b, "), %s)", raise_tail_value_node(c, id));
+    return 1;
+  }
   /* a constant path receiver (`CGI::EscapeExt.method_defined?`, cgi/escape.rb)
      names its class by the leaf, as constant paths resolve here */
   if (md_family && recv >= 0 && argc >= 1 && nt_type(nt, recv) &&

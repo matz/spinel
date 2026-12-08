@@ -1,1 +1,1 @@
-key not found: :b (KeyError)
+test/at_exit_errinfo_runtime.rb:9:in 'Hash#fetch': key not found: :b (KeyError)

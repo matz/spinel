@@ -10412,8 +10412,9 @@ static int int_arms_round_divide(Compiler *c, int id, Buf *b, const NodeTable *n
     buf_printf(b, "({ sp_int _t%d = (%s); sp_int _t%d = ", tr, r, tb);
     /* a divisor that may be nil: the coercion TypeError */
     if (!emit_int_opnd_maybe_nil(c, argv[0], 0, b)) emit_int_expr(c, argv[0], b);
-    buf_printf(b, "; sp_IntArray *_t%d = sp_IntArray_new(); sp_IntArray_push(_t%d, sp_idiv(_t%d, _t%d));"
-                  " sp_IntArray_push(_t%d, sp_imod(_t%d, _t%d)); _t%d; })", o, o, tr, tb, o, tr, tb, o);
+    buf_printf(b, "; sp_IntArray *_t%d = sp_IntArray_new(); sp_IntArray_push(_t%d, ", o, o);
+    emit_int_divmod_open(c, id, "divmod", "sp_idiv", argv[0], b);
+    buf_printf(b, "_t%d, _t%d)); sp_IntArray_push(_t%d, sp_imod(_t%d, _t%d)); _t%d; })", tr, tb, o, tr, tb, o);
   }
   else if (sp_streq(name, "div") && argc == 1 && repr_of(c, argv[0]).as_ty == TY_FLOAT) {
     /* Integer#div(Float) floors the real quotient (7.div(2.5) == 2) (#2425);
@@ -10449,7 +10450,7 @@ static int int_arms_round_divide(Compiler *c, int id, Buf *b, const NodeTable *n
   }
   else if (is_div_or_modulo(name) && argc == 1 &&
            int_divisor_coerce_fail(c, r, argv[0], b)) {}
-  else if (sp_streq(name, "div") && argc == 1) { buf_printf(b, "sp_idiv(%s, ", r); emit_int_divisor(c, argv[0], b); buf_puts(b, ")"); }
+  else if (sp_streq(name, "div") && argc == 1) { emit_int_divmod_open(c, id, "div", "sp_idiv", argv[0], b); buf_printf(b, "%s, ", r); emit_int_divisor(c, argv[0], b); buf_puts(b, ")"); }
   else if ((sp_streq(name, "gcd") || sp_streq(name, "lcm")) && argc == 1 &&
            (repr_of(c, argv[0]).as_ty == TY_FLOAT ||
             repr_of(c, argv[0]).as_ty == TY_STRING ||
@@ -10497,7 +10498,7 @@ static int int_arms_round_divide(Compiler *c, int id, Buf *b, const NodeTable *n
     else buf_printf(b, "sp_int_modulo_boxed(%s, ", r);
     emit_expr(c, argv[0], b); buf_puts(b, ")");
   }
-  else if (sp_streq(name, "modulo") && argc == 1) { buf_printf(b, "sp_imod(%s, ", r); emit_int_divisor(c, argv[0], b); buf_puts(b, ")"); }
+  else if (sp_streq(name, "modulo") && argc == 1) { emit_int_divmod_open(c, id, "modulo", "sp_imod", argv[0], b); buf_printf(b, "%s, ", r); emit_int_divisor(c, argv[0], b); buf_puts(b, ")"); }
   else if (sp_streq(name, "remainder") && argc == 1 && repr_of(c, argv[0]).as_ty == TY_FLOAT) {
     /* x - y * (x/y).truncate, in doubles (7.remainder(2.5) is 2.0); a zero
        divisor raises like every other division-derived operation (#3649) */

@@ -3417,6 +3417,8 @@ int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b);
    backtrace): label the raising builtin method's, or NULL for the frame the
    code at id runs in; 0 where none is kept (codegen_call_exception.c) */
 int emit_raise_site(Compiler *c, int id, const char *label, Buf *b);
+void emit_key_not_found_open(Compiler *c, int id, Buf *b);   /* Hash#fetch's KeyError, with its frame */
+void emit_int_divmod_open(Compiler *c, int id, const char *op, const char *fn, int divisor, Buf *b);   /* Integer#/, #%, #div, #modulo, #divmod (sp_idiv / sp_imod), with their frame */
 int emit_op_kernel_require(Compiler *c, const BopCtx *x, Buf *b);
 /* The emitter of Kernel's function `name` (a row of bop_kernel_fn) that renders at `stage` of the emission chain,
    over call id with receiver recv (-1: none): the row bop_kernel_fn answers for the call's count and block. 0 and nothing written when no row has the call or its
@@ -3792,6 +3794,7 @@ int call_answers_no_value(Compiler *c, int node);
 int untyped_cond_node(Compiler *c, int node);   /* an if / unless / `||` / `&&` of no type, held boxed */
 void emit_reading_no_value(Compiler *c, int id, void (*emit)(Compiler *, int, Buf *), Buf *b);
 void emit_int_divisor(Compiler *c, int node, Buf *b);
+int int_divisor_nonzero_const(Compiler *c, int node);   /* a divisor no / or % can raise for */
 void emit_float_expr(Compiler *c, int node, Buf *b);
 void emit_float_coerce_expr(Compiler *c, int node, Buf *b);
 /* Emit `node` as a scalar operand: like a plain emit_expr, except an

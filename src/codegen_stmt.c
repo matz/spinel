@@ -2870,7 +2870,13 @@ int emit_scalar_op_assign(Compiler *c, const char *lval, TyKind t, const char *o
      binary form: a raw C `lv_x *= y` silently wrapped where `x * y` raised.
      Bitwise ops map straight to the C operator (fixed-width wrap, same as the
      binary `x << y` path). */
-  if (fn) buf_printf(b, "%s = %s%s(%s, %s)%s;", lval, wo, fn, src, rhs, wc);
+  /* (a divisor that may be 0 raises with its frame: the line of v, the op-assign's) */
+  if (fn && t == TY_INT && is_div_or_mod(op)) {
+    buf_printf(b, "%s = %s", lval, wo);
+    emit_int_divmod_open(c, v, op, fn, v, b);
+    buf_printf(b, "%s, %s)%s;", src, rhs, wc);
+  }
+  else if (fn) buf_printf(b, "%s = %s%s(%s, %s)%s;", lval, wo, fn, src, rhs, wc);
   else if (is_shift && nt_kind(nt, v) != NK_IntegerNode)
     buf_printf(b, "%s = %ssp_int_%s_ck(%s, (%s))%s;", lval, wo, sp_streq(op, "<<") ? "shl" : "shr", src, rhs, wc);
   else if (bitop) buf_printf(b, "%s = %s(%s %s (%s))%s;", lval, wo, src, op, rhs, wc);

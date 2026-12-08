@@ -987,6 +987,35 @@ int emit_raise_site(Compiler *c, int id, const char *label, Buf *b) {
   buf_puts(b, ")");
   return 1;
 }
+/* The opening of Hash#fetch's KeyError raise for the fetch at node id:
+   `sp_raise_key_not_found_at(<its frame>, `, or the frameless one */
+void emit_key_not_found_open(Compiler *c, int id, Buf *b) {
+  Buf s = {0};
+  if (emit_raise_site(c, id, "Hash#fetch", &s)) {
+    buf_puts(b, "sp_raise_key_not_found_at(");
+    buf_puts(b, s.p);
+    buf_puts(b, ", ");
+  }
+  else buf_puts(b, "sp_raise_key_not_found(");
+  free(s.p);
+}
+/* The opening of the Integer method op (`/`, `%`, `div`, `modulo`,
+   `divmod`) at node id whose divisor may be 0, whose C helper fn is sp_idiv
+   or sp_imod: `sp_idiv_at(<its frame>, `, or plain `fn(` where none is kept
+   (a divisor that is a constant other than 0 raises nothing) */
+void emit_int_divmod_open(Compiler *c, int id, const char *op, const char *fn, int divisor, Buf *b) {
+  Buf s = {0};
+  int q = sp_streq(fn, "sp_idiv"), m = sp_streq(fn, "sp_imod");
+  char lab[64];
+  snprintf(lab, sizeof lab, "Integer#%s", op);
+  if ((q || m) && !(divisor >= 0 && int_divisor_nonzero_const(c, divisor)) && emit_raise_site(c, id, lab, &s)) {
+    buf_printf(b, "%s(", q ? "sp_idiv_at" : "sp_imod_at");
+    buf_puts(b, s.p);
+    buf_puts(b, ", ");
+  }
+  else buf_printf(b, "%s(", fn);
+  free(s.p);
+}
 int emit_call_raise_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv) {
   int sv = g_raise_cz;
   g_raise_cz = 0;

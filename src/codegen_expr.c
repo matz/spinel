@@ -933,6 +933,12 @@ static int fold_int_const_name(Compiler *c, const char *name, long long *out, in
   return fold_int_node(c, nt_ref(c->nt, wnode, "value"), out, depth);
 }
 
+/* Is the divisor node a constant other than 0, which no Integer#/ or #% by
+   it can raise for (emit_int_divmod_open keeps no frame for it)? */
+int int_divisor_nonzero_const(Compiler *c, int node) {
+  long long v;
+  return fold_int_node(c, node, &v, 0) && v != 0;
+}
 /* Emit an integer divisor operand, substituting a compile-time-constant
    value with its literal so the C compiler can strength-reduce `/`/`%` by
    a constant. Falls back to the normal expression emit otherwise. Folding

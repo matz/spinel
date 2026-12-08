@@ -244,6 +244,17 @@ static inline sp_int sp_imod(sp_int a, sp_int b) {
   if ((r != 0) && ((r ^ b) < 0)) r += b;
   return r;
 }
+/* Integer#/ and #% whose divisor may be 0, with the raise point's frame
+   (sp_raise_site_t): the frame is only read on the raise's path, so the
+   division itself is sp_idiv's and sp_imod's */
+static inline sp_int sp_idiv_at(const sp_raise_site_t *s, sp_int a, sp_int b) {
+  if (SP_UNLIKELY(b == 0)) sp_raise_zerodiv_at(s);
+  return sp_idiv(a, b);
+}
+static inline sp_int sp_imod_at(const sp_raise_site_t *s, sp_int a, sp_int b) {
+  if (SP_UNLIKELY(b == 0)) sp_raise_zerodiv_at(s);
+  return sp_imod(a, b);
+}
 /* master's _nn spellings (operands it knows are never its nil sentinel):
    out of band no helper tests a sentinel, so each is the plain one */
 static inline sp_int sp_idiv_nn(sp_int a, sp_int b) { return sp_idiv(a, b); }
@@ -9054,8 +9065,10 @@ static void sp_key_insp_run(void *p) {
   k->text = sp_poly_inspect(k->key);
 }
 /* A program object's own #inspect that raises does not replace the
-   KeyError: the key is named by its default #<Name:0x...>, as CRuby's. */
-SP_NORETURN static void sp_raise_key_not_found(sp_RbVal key) {
+   KeyError: the key is named by its default #<Name:0x...>, as CRuby's.
+   site is the raise point's frame (sp_raise_site_t), stored once the key
+   is inspected: an inspect that raises and rescues takes none of it. */
+SP_NORETURN static void sp_raise_key_not_found_at(const sp_raise_site_t *site, sp_RbVal key) {
   /* The caller staged the receiver; a raise inside the key's inspect clears it. */
   sp_RbVal recv = sp_pending_exc_recv;
   int has_recv = sp_pending_exc_flags & 1;
@@ -9069,8 +9082,11 @@ SP_NORETURN static void sp_raise_key_not_found(sp_RbVal key) {
   SP_GC_ROOT_STR(ins);
   if (has_recv) sp_exc_stage_recv(recv);
   sp_exc_stage_key(key);
-  sp_raise_cls("KeyError", sp_sprintf("key not found: %s", ins));
+  const char *text = sp_sprintf("key not found: %s", ins);
+  sp_raise_site = site;
+  sp_raise_cls("KeyError", text);
 }
+SP_NORETURN static SP_UNUSED void sp_raise_key_not_found(sp_RbVal key) { sp_raise_key_not_found_at(NULL, key); }
 /* Array#join for a mixed-element (poly) array: to_s each element via
    sp_poly_to_s and concatenate with sep. Mirrors sp_StrArray_join for
    the boxed-element case. */

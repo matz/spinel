@@ -7705,7 +7705,7 @@ int exc_subclass_defines_cmp(Compiler *c) {
    text. The key node is boxed so sp_raise_key_not_found can inspect any key
    type; re-evaluating it on the (aborting) miss path is harmless. */
 static void emit_key_not_found(Compiler *c, int key_node, Buf *b) {
-  buf_puts(b, "sp_raise_key_not_found(");
+  emit_key_not_found_open(c, key_node, b);
   emit_boxed(c, key_node, b);
   buf_puts(b, ")");
 }
@@ -21153,12 +21153,14 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
         int trr = ++g_tmp;
         buf_printf(b, "({ sp_int _t%d = ", trr);
         if (isdivmod) emit_int_divisor(c, argv[0], b); else emit_scalar_operand(c, argv[0], "0", b);
-        buf_printf(b, "; %s(", int_arith_fn(name));
+        buf_puts(b, "; ");
+        emit_int_divmod_open(c, id, name, int_arith_fn(name), argv[0], b);
         emit_scalar_operand_op(c, recv, name, b);
         buf_printf(b, ", _t%d); })", trr);
         return 1;
       }
-      buf_printf(b, "%s(", int_arith_fn(name));
+      /* (a divisor that may be 0 raises with its frame) */
+      emit_int_divmod_open(c, id, name, int_arith_fn(name), argv[0], b);
       /* a receiver that can be nil raises NoMethodError naming the operator;
          a nil right operand the coercion TypeError */
       emit_scalar_operand_op(c, recv, name, b); buf_puts(b, ", ");

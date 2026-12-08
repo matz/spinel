@@ -1268,6 +1268,10 @@ SP_TLS int sp_exc_user_raise = 0;
 SP_TLS const sp_raise_site_t *sp_raise_site = NULL;
 SP_TLS const sp_raise_site_t *sp_raise_last_site = NULL;
 const sp_raise_site_t sp_raise_site_none = { NULL, 0, NULL };
+SP_NORETURN SP_COLD void sp_raise_zerodiv_at(const sp_raise_site_t *s) {
+  sp_raise_site = s;
+  sp_raise_cls("ZeroDivisionError", "divided by 0");
+}
 /* Is file the program's? A site written in the runtime's own C (a helper
    that raises for another helper, not for a line of the program) is not. */
 static int sp_raise_site_program_file(const char *file) {

@@ -780,6 +780,9 @@ extern SP_TLS const sp_raise_site_t *sp_raise_last_site;
 /* the site of a raise whose point stored none: its backtrace is [] */
 extern const sp_raise_site_t sp_raise_site_none;
 #define SP_RS(file, line, label) ({ static const sp_raise_site_t _sp_rs = { file, line, label }; &_sp_rs; })
+/* ZeroDivisionError "divided by 0" from the raise point s: one call out of
+   line, so a division whose divisor may be 0 adds no more to its own code */
+SP_NORETURN SP_COLD void sp_raise_zerodiv_at(const sp_raise_site_t *s);   /* lib/sp_exc.c */
 /* ...with the line and column its #line / #column answer (lib/sp_exc.c) */
 SP_NORETURN void sp_raise_parse_error(const char *cls, const char *msg, sp_int line, sp_int column);
 SP_NORETURN void sp_raise_frozen_str(const char *s);              /* lib/sp_str.c */

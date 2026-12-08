@@ -1889,7 +1889,7 @@ typedef struct {
   struct { int ans, nodefs, obj_rtm, count, ncls; unsigned version, tgen, shape; unsigned long edits; } rtm_memo;
   /* fi_fiber_stack_risk's answer (codegen.c), 1 + it (0 unasked), and the
      table/class state it read. */
-  struct { int ans, count, ncls, has_lrec; unsigned version, shape; unsigned long edits; } fiber_risk_memo;
+  struct { int ans, count, ncls; unsigned version, shape; unsigned long edits; } fiber_risk_memo;
   /* Per-class cache for class_builtin_superclass (codegen.c): 0 unasked,
      non-zero cached negative builtin class id. Keyed on nt->const_ver (so
      non-constant desugar splits do not flush it), elab_const_keys_gen,

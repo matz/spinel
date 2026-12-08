@@ -37,11 +37,8 @@
    the scope walk (the builtins/ per-call-site copies) and after it, of
    nodes later passes add.
 
-   prog_order and prog_sort read the map (analyze_program.c), by the rank of
-   the top-level statement holding each node and node ids within one, which
-   is the order they gave before the map. SPINEL_ELAB_CHECK=1 compares each
-   of their answers with the full points' (elab_order) and reports where the
-   two differ. */
+   elab_order and prog_sort (analyze_program.c) read the map directly by
+   statement order (elab_sort_key). */
 
 #include "analyze_internal.h"
 #include "builtin_names.h"
@@ -56,8 +53,8 @@
 int g_dump_load_record = 0;
 
 /* One walked statement. top is the index of the top-level statement (or
-   file root) holding it, and rank, on that one, its place in the order
-   prog_order reads: each file's statements in their list order, a placed
+   file root) holding it, and rank, on that one, its top-level list rank
+   (elab_top_place): each file's statements in their list order, a placed
    file's right after its load (a BEGIN block keeps its place in the list
    there; the walk runs it first). -1 outside region 0. last is the last
    statement of the bodies it runs, which run before it completes. partial:
@@ -1501,9 +1498,8 @@ int elab_cmp(LoadPoint a, LoadPoint b) {
   return a.seq == b.seq ? PROG_SAME : a.seq < b.seq ? PROG_BEFORE : PROG_AFTER;
 }
 
-/* The place prog_order reads (analyze_program.c): node's file (-1 under no
-   file's root) and the rank of the top-level statement holding it (-1 in a
-   file the load graph does not place). */
+/* Node's file (-1 under no file's root) and the top-level list rank of the
+   statement holding it (-1 in a file the load graph does not place). */
 void elab_top_place(Compiler *c, int node, int *file, int *rank) {
   LoadRecord *r = elab_fresh(c);
   int e = node >= 0 && node < r->n ? r->at[node] : -1;
@@ -18642,7 +18638,7 @@ int elab_const_at(Compiler *c, int node, const char *name, LoadPoint p, const Lr
   /* (the name the node carries, or its key: the record has the name written) */
   if (name && ((nm && sp_streq(name, nm)) || (ky && sp_streq(name, ky)))) name = lr_written_name(c->nt, node);
   if (p.region < 0) p = elab_point_of(c, node);
-  if (!c->lrec || !lr_ready(c, p)) return ELAB_UNKNOWN;
+  if (!lr_ready(c, p)) return ELAB_UNKNOWN;
   return lr_root_read(c->nt, node) ? lr_const_in(c, LR_MAIN, name, p, p.region < 0, 1, out, 0, LR_KEY_CONST)
                                  : lr_const_at(c, node, name, p, out, LR_KEY_CONST);
 }
@@ -19981,47 +19977,12 @@ static LrCheck *lr_family(LoadRecord *r, const char *reader) {
   return &r->fam[LR_CHECK_MAX - 1];
 }
 
-static const char *lr_order_name(int o) {
-  return o == PROG_BEFORE ? "before" : o == PROG_AFTER ? "after" : o == PROG_SAME ? "same" : "unknown";
-}
-
 static void lr_node_desc(Compiler *c, int id, char *buf, size_t sz) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = elab_fresh(c);
   if (id < 0 || id >= r->n) { snprintf(buf, sz, "%d", id); return; }
   snprintf(buf, sz, "%d(%s line %d file %d at #%d)", id, nt_type(nt, id), (int)nt_int(nt, id, "node_line", 0),
            (int)nt_int(nt, id, "node_file", 0), r->at[id]);
-}
-
-/* prog_order answered `now` for (a, b), asked by `reader` */
-void elab_check_order(Compiler *c, const char *reader, int a, int b, int now) {
-  LoadRecord *r = lr_get(c);
-  int rec = elab_order(c, a, b);
-  LrCheck *f = lr_family(r, reader);
-  f->asked++;
-  if (rec == now) return;
-  f->differ++;
-  if (r->shown++ >= LR_CHECK_SHOW) return;
-  char da[96], db[96];
-  lr_node_desc(c, a, da, sizeof da); lr_node_desc(c, b, db, sizeof db);
-  fprintf(stderr, "spinel-elab-check: order reader=\"%s\" a=%s b=%s now=%s record=%s\n",
-          reader, da, db, lr_order_name(now), lr_order_name(rec));
-}
-
-/* prog_sort put the nodes of v in the order `now`; the record's is `rec` */
-void elab_check_sort(Compiler *c, const int *now, const int *rec, int n, const int *node_of) {
-  LoadRecord *r = lr_get(c);
-  LrCheck *f = lr_family(r, "prog_sort");
-  int moved = 0, first = -1;
-  for (int i = 0; i < n; i++) if (now[i] != rec[i]) { moved++; if (first < 0) first = i; }
-  f->asked++;
-  if (!moved) return;
-  f->differ++;
-  if (r->shown++ >= LR_CHECK_SHOW) return;
-  char da[96], db[96];
-  lr_node_desc(c, node_of ? node_of[now[first]] : now[first], da, sizeof da);
-  lr_node_desc(c, node_of ? node_of[rec[first]] : rec[first], db, sizeof db);
-  fprintf(stderr, "spinel-elab-check: sort n=%d moved=%d at=%d now=%s record=%s\n", n, moved, first, da, db);
 }
 
 /* The map the walk made as it went (was, wbits: each node's point at its

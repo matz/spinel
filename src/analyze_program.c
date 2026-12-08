@@ -16,9 +16,9 @@
        require reaches is taken out), whether a `rescue LoadError` clause
        runs, from the requires its begin's body runs (prog_rescue_runs), and
        which files have a function of their own when loaded (prog_file_tops);
-     - the program's top-level statements in load order (prog_top_stmts):
-       a load at the top level runs its file's top level there, once; and
-       with them the files no load there places (prog_visit_files);
+     - the program's top-level statements in load order (prog_top_stmts /
+       prog_top_seq): a load at the top level runs its file's top level there,
+       once;
      - what the program refuses for now: a require that resolves to no file
        at compile time, an autoload (prog_refuse_loads), and the statements the readers of the top level
        in order would have to place across a load (prog_refuse_order). */
@@ -355,63 +355,6 @@ int *prog_top_seq(const Compiler *c, int *n, int **file) {
   return q.stmt;
 }
 
-/* The program's files in load order, for a pass that reads what an
-   earlier statement defined: fn(ud, stmt, file) for each top-level
-   statement as prog_top_seq orders them, then fn(ud, root, file) for each
-   file none of them is in (one no load at the top level places, or the
-   entry when it has no statement). */
-void prog_visit_files(const Compiler *c, void (*fn)(void *ud, int node, int file), void *ud) {
-  int n = nt_nroots(c->nt), sn = 0, *file = NULL;
-  int *seq = prog_top_seq(c, &sn, &file);
-  unsigned char *seen = sp_xcalloc((size_t)(n > 0 ? n : 1), 1);
-  for (int k = 0; k < sn; k++) { seen[file[k]] = 1; fn(ud, seq[k], file[k]); }
-  for (int f = 0; f < n; f++)
-    if (!seen[f] && nt_root(c->nt, f) >= 0) fn(ud, nt_root(c->nt, f), f);
-  free(seen); free(seq); free(file);
-}
-
-/* ---- the program's order ----
-   One order, the parse's (#10305): node ids are a file's own order (flatten
-   numbers a file's nodes as it walks its tree), and between files the load
-   graph's, which each placed file's root carries (prog_load_by): a file's
-   top level runs at the top-level statement that first loads it, after that
-   statement and before the file's next one. The load-phase record
-   (analyze_elab.c) ranks the top-level statements in the order they run,
-   from the entry, each file's root ranked at its entry, ahead of its
-   statements; a node takes the rank of its file's top-level statement
-   holding it, and node ids order only the nodes of one statement. A file
-   the parse does not place (another require may run it first: one under a
-   condition, in a method or a block, or any file once a require's path is
-   computed at run time) runs at a time the text does not fix: its nodes
-   have no rank, and against another file no order. A node under no file's
-   root (one a desugaring made and hung nowhere) keeps the id order it had.
-   The record's own points also order the statements inside one top-level
-   statement (class bodies, the blocks run at once); prog_order does not
-   read them yet, and SPINEL_ELAB_CHECK=1 reports where they would answer
-   otherwise (elab_check_order). */
-static int prog_order_now(Compiler *c, int a, int b) {
-  if (a == b) return PROG_SAME;
-  if (a < 0 || b < 0) return a < b ? PROG_BEFORE : PROG_AFTER;
-  int fa, fb, ra, rb;
-  elab_top_place(c, a, &fa, &ra);
-  elab_top_place(c, b, &fb, &rb);
-  if (fa < 0 || fb < 0) return a < b ? PROG_BEFORE : PROG_AFTER;
-  /* two top-level statements by their ranks, in one file too: a statement
-     the parse or a desugaring put in a file's list (a boot library's load
-     ahead of the entry's statements) has ids past the file's own */
-  if (ra >= 0 && rb >= 0 && ra != rb) return ra < rb ? PROG_BEFORE : PROG_AFTER;
-  if (fa == fb) return a < b ? PROG_BEFORE : PROG_AFTER;   /* one statement's nodes, as flatten numbered them */
-  /* a file a require inside the statement places runs within it: the record's order */
-  if (ra >= 0 && ra == rb) return elab_order(c, a, b);
-  return PROG_UNKNOWN;
-}
-static int prog_order_for(Compiler *c, int a, int b, const char *reader) {
-  int o = prog_order_now(c, a, b);
-  if (elab_check_on(c)) elab_check_order(c, reader, a, b, o);
-  return o;
-}
-int prog_order(Compiler *c, int a, int b) { return prog_order_for(c, a, b, "prog_order"); }
-
 /* v[0..n) sorted by key[], stably (a merge sort): key[i] is v[i]'s */
 static void prog_sort_keyed(int *v, long long *key, int n) {
   long long *tkey = sp_xmalloc(sizeof(long long) * (size_t)n);
@@ -432,45 +375,14 @@ static void prog_sort_keyed(int *v, long long *key, int n) {
   free(tkey); free(tmp);
 }
 
-/* Sort v[0..n) into the program's order of the nodes they stand for:
-   node_of[v[i]] when node_of is given, else v[i]. By the rank of the
-   top-level statement holding each node, and the nodes of one statement by
-   id, as prog_order answers for two of them; a node that runs at no known
-   point (one under no root, which a desugaring hung nowhere, or one of a
-   file the load graph does not place) after all the others, by id, so the
-   order is a total one even where prog_order answers by ids or UNKNOWN. */
+/* Sort v[0..n) into the load record's statement order of the nodes they stand
+   for (node_of[v[i]] when node_of is given, else v[i]), with node id as the
+   tiebreaker inside one statement and unattached nodes last. */
 void prog_sort(Compiler *c, int *v, int n, const int *node_of) {
   if (n < 2) return;
   long long *key = sp_xmalloc(sizeof(long long) * (size_t)n);
-  int *was = elab_check_on(c) ? sp_xmalloc(sizeof(int) * (size_t)n) : NULL;
-  if (!key || (elab_check_on(c) && !was)) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  if (was) memcpy(was, v, sizeof(int) * (size_t)n);
-  for (int i = 0; i < n; i++) {
-    int id = node_of ? node_of[v[i]] : v[i], f = -1, r = 0;
-    elab_top_place(c, id, &f, &r);
-    if (f < 0) r = -1;
-    key[i] = ((long long)(r >= 0 ? r : INT_MAX) << 32) | (unsigned)id;
-  }
+  for (int i = 0; i < n; i++) key[i] = elab_sort_key(c, node_of ? node_of[v[i]] : v[i]);
   prog_sort_keyed(v, key, n);
-  /* statements of a file a require places share the rank of the statement
-     holding it: within a rank, by the statement the record runs first (the
-     id order above stays within one statement) */
-  for (int f = 1; f < nt_nroots(c->nt); f++) {
-    if (nt_root(c->nt, f) < 0 || nt_int(c->nt, nt_root(c->nt, f), "load_stmt", -1) < 0) continue;
-    for (int i = 0; i < n; i++) {
-      int id = node_of ? node_of[v[i]] : v[i], fl = -1, r = 0;
-      elab_top_place(c, id, &fl, &r);
-      key[i] = ((long long)(fl >= 0 && r >= 0 ? r : INT_MAX) << 32) | (unsigned)(elab_sort_key(c, id) >> 32);
-    }
-    prog_sort_keyed(v, key, n);
-    break;
-  }
-  if (was) {   /* SPINEL_ELAB_CHECK: the record's order of the same nodes */
-    for (int i = 0; i < n; i++) key[i] = elab_sort_key(c, node_of ? node_of[was[i]] : was[i]);
-    prog_sort_keyed(was, key, n);
-    elab_check_sort(c, v, was, n, node_of);
-    free(was);
-  }
   free(key);
 }
 

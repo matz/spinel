@@ -31307,7 +31307,7 @@ static int send_alias_leaf_followable(RodIndex *x, const NodeTable *nt, const ch
 }
 /* Does statement `st` run before the alias? Node ids are one file's own
    order. Two files run in the load graph's order, which the
-   load record knows only after this pass (prog_order): a statement of
+   load record knows only after this pass (elab_order): a statement of
    another file is not taken. */
 static int send_alias_runs_before(const NodeTable *nt, int st, int alias) {
   if (st >= alias) return 0;

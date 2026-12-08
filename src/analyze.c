@@ -278,10 +278,10 @@ void ani_free(ANameIndex *x) { free(x->e); x->e = NULL; x->n = x->cap = 0; }
        reads;
    (3) text evaluated: an eval with an argument or with no literal block, an
        exec, a trap or a trace_var with no literal block, `binding`, ERB;
-   (4) a file not read: a require left standing in the table (the parser
-       splices away each one it resolves), or g_require_unread, which stays
-       clear only where the program's text proves every file it loads was
-       read (spinel_parse.c);
+   (4) a file not read: a require CallNode left standing in the table (the
+       parser turns each resolved one into a LoadNode), or g_require_unread,
+       which stays clear only where the program's text proves every file it
+       loads was read (spinel_parse.c);
    (5) a module mixed in: an include, a prepend or an extend with an
        argument that is no literal (`s.prepend("x")` is String's), a hook
        beneath them called by hand, or one of those six words as a def or
@@ -3275,7 +3275,6 @@ int a_proc_create_or_lifted(Compiler *c, int id) {
 int an_mark_kept_blocks(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int ch = 0;
-  if (!c->lrec) return 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int blk = nt_ref(nt, id, "block"), runs;
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_int(nt, id, "blk_kept", 0) ||
@@ -7196,7 +7195,7 @@ static int qc_header_runs_first(Compiler *c, const int *par, int hd, int w) {
     }
     return 0;
   }
-  return prog_order(c, hd, w) == PROG_BEFORE;
+  return elab_order(c, hd, w) == PROG_BEFORE;
 }
 /* `Bar = Class.new { }` (or Module.new) and a header `class Bar` in the
    same body, where the write may run without the header or the header
@@ -41437,8 +41436,8 @@ static int cm_alias_order_unproven(Compiler *c, const int *par, int id, int an) 
   long long cl = nt_int(nt, id, "node_line", 0), al = nt_int(nt, an, "node_line", 0);
   if (cl <= 0) return 0;
   if (nt_int(nt, id, "node_file", 0) != nt_int(nt, an, "node_file", 0)) {
-    /* two files: the program's order (prog_order); none known is no proof */
-    int o = prog_order(c, id, an);
+    /* two files: the load record's order (elab_order); none known is no proof */
+    int o = elab_order(c, id, an);
     if (o == PROG_UNKNOWN) return 1;
     if (o == PROG_AFTER) return 0;
   }

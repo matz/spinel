@@ -2297,20 +2297,33 @@ void an_nil_facts(Compiler *c) {
     nf_returns(&f, rets, nrets);
     if (!f.changed) break;
   }
-  /* the node facts, from the settled slots */
+  /* the element facts first, from the settled slots, so f.ememo is populated
+     for cyclic arrays before the final nf_expr sweep */
   memset(f.memo, 0, (size_t)nt->count + 1);
   memset(f.ememo, 0, (size_t)nt->count + 1);
   f.round++;
-  for (int id = 0; id < nt->count; id++) (void)nf_expr(&f, id);
-  /* the element facts, from the same settled slots */
   free(c->nil_elem_fact);
   c->nil_elem_fact = sp_xcalloc((size_t)nt->count + 1, 1);
   for (int id = 0; id < nt->count; id++)
     if (nf_elem_tracked(comp_ntype(c, id))) c->nil_elem_fact[id] = (unsigned char)(nf_elem(&f, id, 0) != 0);
-  /* Any node left at 0 (NF_UNKNOWN) was cycle/cap-tainted during nf_expr;
-     publish it conservatively as possibly nil rather than NF_UNKNOWN. */
-  for (int id = 0; id < nt->count; id++)
-    if (f.memo[id] == 0) f.memo[id] = nf_code(NFW_OPAQUE, 0);
+  /* the node facts, from the same settled slots; keep any still-tainted
+     (e.g. depth-capped) node's result off f.memo during the sweep and publish
+     its conservative join nf_or(r, NFW_ELEM_NIL) afterward so written nil
+     reasons are preserved for cplan_nil_written instead of collapsing to
+     NFW_OPAQUE. */
+  unsigned char *tainted_fact = NULL;
+  for (int id = 0; id < nt->count; id++) {
+    int r = nf_expr(&f, id);
+    if (f.memo[id] == 0) {
+      if (!tainted_fact) tainted_fact = sp_xcalloc((size_t)nt->count + 1, 1);
+      tainted_fact[id] = nf_code(nf_or(r, NFW_ELEM_NIL), 0);
+    }
+  }
+  if (tainted_fact) {
+    for (int id = 0; id < nt->count; id++)
+      if (f.memo[id] == 0) f.memo[id] = tainted_fact[id];
+    free(tainted_fact);
+  }
   free(c->nil_fact);
   c->nil_fact = f.memo;
   c->nil_fact_n = nt->count;

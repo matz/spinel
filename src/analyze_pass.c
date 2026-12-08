@@ -5,6 +5,7 @@
 #include "builtin_ops.h"
 #include "call_plan.h"
 #include "value_pos.h"
+#include "value_origin.h"
 #include "repr.h"
 #include "holder.h"
 #include "method_table_check.h"
@@ -5808,21 +5809,13 @@ static int push_escape_widen(Compiler *c, int id, int recv, int is_push, TyKind 
   return widen_arg_array(c, recv);
 }
 
-typedef struct {
-  const char *name;
-  int scope, depth, levels;
-  int next;   /* (the next visit of the same hash bucket, -1 at the end) */
-} ContainerLocalVisit;
 /* The levels a value is handed on through, a parameter's callers' or a
    `super`'s arguments: one each, as block_reach counts a block's forwards. */
 enum { HAND_ON_LEVELS = 16 };
 typedef struct {
   int *items, count, capacity;
   int small[32];
-  ContainerLocalVisit *locals;
-  int nlocals, local_capacity;
-  ContainerLocalVisit small_locals[8];
-  int *lhead, lbuckets;   /* (scope, name) -> its visits, once there are many */
+  VoMemo seen;  /* 2D (depth, levels) Pareto-dominated visits per local/call/slot */
   int levels;   /* (the hand-ons the walk is in: container_hand_on) */
   int builders; /* collect the Array constructors whose elements a store reaches */
   int calls;    /* take a row `Array.new(n, v)` builds too (container_block_rows) */
@@ -5830,8 +5823,7 @@ typedef struct {
 static void container_literals(Compiler *c, int n, ContainerLiterals *out, int depth);
 static void free_container_literals(ContainerLiterals *list) {
   if (list->items != list->small) free(list->items);
-  if (list->locals != list->small_locals) free(list->locals);
-  free(list->lhead);
+  vo_memo_free(&list->seen);
 }
 static int value_node_or_self(const NodeTable *nt, int n);
 /* Sets the Hash literals value `v` hands over to `want`. A chain of locals
@@ -10136,73 +10128,6 @@ static void add_container_literal(ContainerLiterals *out, int n, int nodes) {
   out->items[out->count++] = n;
 }
 
-/* Revisit a slot only from a path no earlier visit bounds, where the depth
-   or the hand-on bound permits more of its producers to be reached: a
-   visit at no greater depth with no more hand-ons reached all this one
-   can. Each visit is kept as it was, as two visits' smaller bounds taken
-   together are no one path's; a visit this one bounds is replaced. Keep
-   separate visits for an element read's intermediate collection of
-   receiver literals. */
-static unsigned container_local_bucket(const ContainerLiterals *out, int scope, const char *name) {
-  return (sp_strhash(name) ^ ((unsigned)scope * 0x9e3779b1u)) & (unsigned)(out->lbuckets - 1);
-}
-static void container_local_index(ContainerLiterals *out) {
-  int nb = 64;
-  while (nb < out->nlocals * 2) nb *= 2;
-  free(out->lhead);
-  out->lhead = sp_xmalloc(sizeof *out->lhead * (size_t)nb);
-  out->lbuckets = nb;
-  for (int b = 0; b < nb; b++) out->lhead[b] = -1;
-  for (int i = 0; i < out->nlocals; i++) {
-    unsigned b = container_local_bucket(out, out->locals[i].scope, out->locals[i].name);
-    out->locals[i].next = out->lhead[b];
-    out->lhead[b] = i;
-  }
-}
-static int container_local_seen(ContainerLiterals *out, int scope, const char *name, int depth) {
-  int bounded = -1;
-  /* (the bucket's chain runs newest first: the earliest bounded visit is the one replaced, as the scan in order picks) */
-  for (int i = out->lhead ? out->lhead[container_local_bucket(out, scope, name)] : (out->nlocals ? 0 : -1);
-       i >= 0;
-       i = out->lhead ? out->locals[i].next : (i + 1 < out->nlocals ? i + 1 : -1)) {
-    ContainerLocalVisit *visit = &out->locals[i];
-    if (visit->scope != scope || !sp_streq(visit->name, name)) continue;
-    if (visit->depth <= depth && visit->levels <= out->levels) return 1;
-    if ((bounded < 0 || i < bounded) && depth <= visit->depth && out->levels <= visit->levels) bounded = i;
-  }
-  if (bounded >= 0) {
-    out->locals[bounded].depth = depth;
-    out->locals[bounded].levels = out->levels;
-    return 0;
-  }
-  if (!out->locals) {
-    out->locals = out->small_locals;
-    out->local_capacity = (int)(sizeof out->small_locals / sizeof *out->small_locals);
-  } else if (out->nlocals == out->local_capacity) {
-    int capacity = out->local_capacity * 2;
-    ContainerLocalVisit *larger = sp_xmalloc(sizeof *larger * (size_t)capacity);
-    memcpy(larger, out->locals, sizeof *larger * (size_t)out->nlocals);
-    if (out->locals != out->small_locals) free(out->locals);
-    out->locals = larger;
-    out->local_capacity = capacity;
-  }
-  out->locals[out->nlocals++] = (ContainerLocalVisit){name, scope, depth, out->levels, -1};
-  if (!out->lhead && out->nlocals > 16) container_local_index(out);
-  else if (out->lhead && out->nlocals * 2 > out->lbuckets) container_local_index(out);
-  else if (out->lhead) {
-    unsigned b = container_local_bucket(out, scope, name);
-    out->locals[out->nlocals - 1].next = out->lhead[b];
-    out->lhead[b] = out->nlocals - 1;
-  }
-  return 0;
-}
-/* The same for the call `call`, whose answers the walk follows
-   (container_literals, a call of a method of the program): kept among the
-   locals' visits under a scope no local has, one per call node. */
-static int container_call_seen(ContainerLiterals *out, int call, int depth) {
-  return container_local_seen(out, -2 - call, "", depth);
-}
-
 /* The container literals local `nm` of scope sc can hold (container_literals,
    a local's read): its writes' values, and for a method's parameter what its
    callers pass there, a `super`'s too (container_super_literals). */
@@ -10224,7 +10149,7 @@ static void container_local_literals(Compiler *c, Scope *sc, const char *nm, Con
   /* A sole assignment from another local is the same container. Follow
      those aliases iteratively, without spending a level of nested values. */
   while (1) {
-    if (container_local_seen(out, si, nm, depth)) return;
+    if (vo_seen_2d(&out->seen, vo_key_local(si, nm), depth, out->levels)) return;
     if (!out->builders) break;
     int w = comp_lvw_first_valued(c, si, nm);
     LocalVar *lv = scope_local(sc, nm);
@@ -10491,8 +10416,13 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
     const char *key = named_slot_name(c, n);
     int cls = fam == NS_IVAR ? ivar_node_class(c, n)
             : fam == NS_CVAR && key ? holder_cvar_owner(c, n, key, holder_cbody(c, n)) : -1;
-    ClWrites x = { out, depth };
-    if (key) slot_writes_each(c, fam, key, cls, container_write_literals, &x);
+    if (key) {
+      VoKeyKind vk = fam == NS_IVAR ? VOK_IVAR : fam == NS_CVAR ? VOK_CVAR
+                   : fam == NS_GVAR ? VOK_GVAR : VOK_CONST;
+      if (vo_seen_2d(&out->seen, vo_key_slot(vk, cls, key), depth, out->levels)) return;
+      ClWrites x = { out, depth };
+      slot_writes_each(c, fam, key, cls, container_write_literals, &x);
+    }
     return;
   }
   const char *nm = nt_str(nt, n, "name");
@@ -10538,7 +10468,7 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
            arguments), so a visit another one bounds adds no literal. A
            chain of methods answering calls was otherwise followed once
            per path to each call */
-        if (container_call_seen(out, n, depth)) return;
+        if (vo_seen_2d(&out->seen, vo_key_call(n), depth, out->levels)) return;
         for (int t = 0; t < ntg; t++) {
           int lv[16];
           int nl = targets[t] >= 0 ? method_value_leaves_or_nil(c, targets[t], lv, 16) : 0;
@@ -16308,63 +16238,81 @@ static int widen_proc_params_poly(Compiler *c, int ref) {
 }
 
 /* The proc literals a block argument's value can be: the literal itself,
-   either arm of a conditional, the last statement of parentheses, or any
-   write to the local it reads. Up to `max` are stored in `out`; the count
-   found is returned (it may pass `max`). `depth` counts the writes followed,
-   which bounds a local assigned from itself. */
+   any value position (conditionals, begin/rescue/case, parens, ||/&&), or
+   any plain write to a local it reads. Up to `max` unique literals are
+   stored in `out`; the unique count found is returned. */
 typedef struct {
   Compiler *c;
   int *out;
-  int max, n, depth;
-} ProcArms;
-static int proc_literals_reaching(Compiler *c, int ref, int *out, int max, int depth);
-static int proc_arm(const VpLeaf *leaf, void *ud) {
-  ProcArms *a = ud;
-  if (leaf->kind == VPK_EXPR)
-    a->n += proc_literals_reaching(a->c, leaf->node, a->out + (a->n < a->max ? a->n : a->max),
-                                   a->n < a->max ? a->max - a->n : 0, a->depth + 1);
-  return 0;
-}
-static int proc_literals_reaching(Compiler *c, int ref, int *out, int max, int depth) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  if (ref < 0 || depth > 16) return 0;
-  NodeKind k = nt_kind(nt, ref);
-  if (k == NK_LambdaNode || is_proc_create(c, ref)) {
-    if (max > 0) out[0] = ref;
-    return 1;
+  int max, n;
+} ProcReachCtx;
+
+static VoAction proc_reach_node(VoWalk *w, int ref, int depth, void *ud) {
+  (void)w; (void)depth;
+  ProcReachCtx *p = ud;
+  NodeKind k = nt_kind(p->c->nt, ref);
+  if (k == NK_LambdaNode || is_proc_create(p->c, ref)) {
+    for (int i = 0; i < p->n && i < p->max; i++) if (p->out[i] == ref) return VO_STOP_0;
+    if (p->n < p->max) p->out[p->n] = ref;
+    p->n++;
+    return VO_STOP_0;
   }
-  int n = 0;
-  if (k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_CaseMatchNode ||
-      k == NK_BeginNode || k == NK_RescueModifierNode || k == NK_OrNode || k == NK_AndNode ||
-      k == NK_ParenthesesNode) {
-    ProcArms a = { c, out, max, 0, depth };
-    for_each_value_position(nt, ref, VPS_ALL, proc_arm, &a);
-    return a.n;
-  }
-  if (k == NK_LocalVariableReadNode) {
-    const char *vn = nt_str(nt, ref, "name");
-    Scope *sc = vn ? comp_scope_of(c, ref) : NULL;
-    if (!sc) return 0;
-    for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
-      const char *wn = nt_str(nt, w, "name");
-      if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != sc) continue;
-      n += proc_literals_reaching(c, nt_ref(nt, w, "value"), out + (n < max ? n : max), n < max ? max - n : 0, depth + 1);
-    }
-  }
-  return n;
+  return VO_CONT;
 }
 
-/* `m(&pr)` where `pr` is one of several proc literals, chosen at run time
-   (`pr = cond ? lambda { |s| ... } : lambda { |s| ... }`): no literal can be
-   spliced, so `m` calls the proc it is handed, and the arguments travel the
-   boxed side-channel. Nothing at the call site types any of the literals'
-   parameters, which then read their argument as the default Integer. Widen
-   them to POLY, as for a proc that may be nil (the call site's own arm). */
+static int proc_literals_reaching(Compiler *c, int ref, int *out, int max) {
+  ProcReachCtx ctx = { c, out, max, 0 };
+  static const VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_FOLLOW_LOCALS | VO_LOCAL_PLAIN_ONLY,
+    .max_depth = 16,
+    .on_node = proc_reach_node,
+  };
+  (void)vo_walk_run(c, &cfg, ref, &ctx);
+  return ctx.n;
+}
+
+/* True when `ref` resolves along a single straight-line path (a literal,
+   single-expression parentheses, or a chain of single-write non-param
+   locals) to one proc literal with no run-time choice. */
+static int single_static_proc(Compiler *c, int ref) {
+  const NodeTable *nt = c->nt;
+  for (int d = 0; d <= 16 && ref >= 0; d++) {
+    ref = nt_paren_single(nt, ref);
+    NodeKind k = nt_kind(nt, ref);
+    if (k == NK_LambdaNode || is_proc_create(c, ref)) return 1;
+    if (k == NK_LocalVariableReadNode) {
+      Scope *sc = comp_scope_of(c, ref);
+      const char *nm = nt_str(nt, ref, "name");
+      if (!sc || !nm) return 0;
+      LocalVar *lv = scope_local(sc, nm);
+      if (lv && (lv->is_param || lv->is_block_param)) return 0;
+      int si = (int)(sc - c->scopes), val = -1, nw = 0;
+      for (int wi = comp_lvw_first_valued(c, si, nm); wi >= 0; wi = comp_lvw_next_valued(c, wi, si, nm)) {
+        if (++nw > 1 || nt_kind(nt, wi) != NK_LocalVariableWriteNode) return 0;
+        val = nt_ref(nt, wi, "value");
+      }
+      if (nw != 1 || val < 0) return 0;
+      ref = val;
+      continue;
+    }
+    return 0;
+  }
+  return 0;
+}
+
+/* `m(&pr)` where `pr` is not a single static proc literal (chosen at run time
+   across branches/writes, mixed with a non-literal call, or wrapped in a
+   non-trivial expression): no literal can be spliced, so `m` calls the proc
+   it is handed, and the arguments travel the boxed side-channel. Nothing at
+   the call site types any of the literals' parameters, which then read their
+   argument as the default Integer. Widen them to POLY, as for a proc that may
+   be nil (the call site's own arm). */
 static int widen_reaching_literals_poly(Compiler *c, int bexpr) {
   NodeTable *nt = (NodeTable *)c->nt;
+  if (single_static_proc(c, bexpr)) return 0;
   int lits[16];
-  int nl = proc_literals_reaching(c, bexpr, lits, 16, 0);
-  if (nl < 2) return 0;
+  int nl = proc_literals_reaching(c, bexpr, lits, 16);
+  if (nl == 0) return 0;
   if (nl > 16) nl = 16;
   int changed = 0;
   for (int i = 0; i < nl; i++) {
@@ -17964,6 +17912,11 @@ static int widen_stream_writer_params(Compiler *c) {
 static int bare_new_bind_params(Compiler *c, int id, Scope *s) {
   const NodeTable *nt = c->nt;
   int changed = 0, cls = s->class_id;
+  /* ...or to the class's own `new` the call reaches (cplan_user_new: a
+     version entry's arm reaches its version), which codegen calls there
+     (emit_call_class_method_arms) and whose value the call answers */
+  int un = cplan_user_new(c, id, cls);
+  if (un >= 0 && &c->scopes[un] != s && !c->scopes[un].yields) return bind_call_params(c, id, un);
   int si = cplan_hook_target(c, id, cls, "initialize", NULL), sl = cplan_hook_target(c, -1, cls, "initialize", NULL);
   int initmi = si >= 0 && si != sl ? si : sl;
   if (initmi >= 0) changed |= bind_call_params(c, id, initmi);
@@ -22169,7 +22122,7 @@ int desugar_dir_surface(Compiler *c) {
             /* a local is bound as well: a later argument may assign it */
             if (foreach_arg_inert(nt, v) && nt_kind(nt, v) != NK_LocalVariableReadNode) continue;
             if (hk >= 8) { bad = 1; break; }
-            char tnm[48]; snprintf(tnm, sizeof tnm, "__foreach_a%d_%d", hk++, id);
+            char tnm[128]; snprintf(tnm, sizeof tnm, "__foreach_a%d_%s", hk++, comp_node_tag(c, id));
             int w = nt_new_node(nt, "LocalVariableWriteNode");
             int rd = nt_new_node(nt, "LocalVariableReadNode");
             Scope *sc = comp_scope_of(c, id);

@@ -118,6 +118,7 @@ static void comp_ver_grow(unsigned long **ver, int *cap, int need) {
 }
 
 static void comp_node_ords(Compiler *c);
+static void comp_node_pbases_walk(Compiler *c, int *stack, int sp, int *capp, int **stackp, int froot);
 
 AutoloadRegistration *comp_autoloads(const Compiler *c, int node, int *count) {
   *count = 0;
@@ -237,8 +238,9 @@ Compiler *comp_new(const NodeTable *nt) {
    among the nodes of its base, the builtin method it sits in, so an edit to
    one builtin method renames nothing outside it. A program node counts the
    same way within the def, class or module it is in (comp_node_pbases), so
-   an edit to one method renames nothing in another; only a node outside
-   every def and class is numbered among the program's such nodes. A node a
+   an edit to one method renames nothing in another; a node outside every
+   def and class counts within its file (the entry's among the program's
+   such nodes, a required file's within the file's root). A node a
    rewrite appends is named after its origin instead (appended_tag). */
 static void bi_base_reserve(Compiler *c, int b) {
   if (b < c->ntag.bi_base_cap) return;
@@ -305,17 +307,59 @@ void comp_node_pbases(Compiler *c) {
   const NodeTable *nt = c->nt;
   int n = nt->count;
   c->ntag.pbase = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+  c->ntag.tbase = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
   /* -2 until walked: a top-level node's -1 then also says it was */
-  for (int i = 0; i < n; i++) c->ntag.pbase[i] = -2;
+  for (int i = 0; i < n; i++) c->ntag.tbase[i] = -2;
   c->ntag.pbase_n = n;
-  if (n <= 0) return;
+  if (n <= 0) { c->ntag.pbase[0] = c->ntag.tbase[0] = -1; return; }
   int cap = n * 2;
   int *stack = sp_xmalloc(sizeof(int) * (size_t)cap);
-  int sp = 0;
-  stack[sp++] = 0; stack[sp++] = -1;   /* node, base */
+  /* the tree from node 0 first (the entry file), then each other file's from
+     its root (nt_root): a required file's tree hangs off no node of another,
+     so its nodes were all numbered among the program's top-level ones and an
+     edit to one file renamed every block local of every file after it. A
+     required file's root is a base of its own (`f<file number>`), so its
+     top-level nodes count within it; a def or class directly in it is keyed
+     as one at the entry's top level is, without the file's key. pbase, which
+     the analysis reads, keeps what the walk from node 0 alone gives (-1 for
+     the other files' nodes); tbase is the base the tags count in. */
+  int nf = nt->nfile_roots, reached0 = 0;
+  for (int f = 0; f < (nf > 0 ? nf : 1); f++) {
+    int r = f == 0 ? 0 : nt_root(nt, f);
+    if (r < 0 || r >= n || c->ntag.tbase[r] != -2) continue;
+    int sp = 0, root_base = -1;
+    if (f > 0) {
+      char key[32];
+      snprintf(key, sizeof key, "f%d", f);
+      int dup = pbase_key_count(c, key);
+      char root[32];
+      snprintf(root, sizeof root, "%s", key);
+      while (dup) { snprintf(key, sizeof key, "%s_d%d", root, dup++); if (!pbase_key_count(c, key)) break; }
+      bi_base_reserve(c, r);
+      c->ntag.bi_base_key[r] = sp_xstrdup(key);
+      root_base = r;
+    }
+    stack[sp++] = r; stack[sp++] = root_base;   /* node, base */
+    comp_node_pbases_walk(c, stack, sp, &cap, &stack, root_base);
+    if (f == 0) {
+      reached0 = 1;
+      for (int i = 0; i < n; i++) c->ntag.pbase[i] = c->ntag.tbase[i] == -2 ? -1 : c->ntag.tbase[i];
+    }
+  }
+  if (!reached0) for (int i = 0; i < n; i++) c->ntag.pbase[i] = -1;
+  free(stack);
+  for (int i = 0; i < n; i++) if (c->ntag.tbase[i] == -2) c->ntag.tbase[i] = -1;   /* not reached: no base */
+}
+
+/* The walk of comp_node_pbases from the nodes on its stack: each node's base
+   into tbase, each def and class a base keyed under its own (a file root,
+   `froot`, lends no key). */
+static void comp_node_pbases_walk(Compiler *c, int *stack, int sp, int *capp, int **stackp, int froot) {
+  const NodeTable *nt = c->nt;
+  int n = nt->count, cap = *capp;
   while (sp > 0) {
     int base = stack[--sp], k = stack[--sp];
-    if (k < 0 || k >= n || c->ntag.pbase[k] != -2) continue;
+    if (k < 0 || k >= n || c->ntag.tbase[k] != -2) continue;
     NodeKind kk = nt_kind(nt, k);
     int is_def = kk == NK_DefNode;
     int is_cls = nt_is_module_body_kind(kk);
@@ -325,7 +369,7 @@ void comp_node_pbases(Compiler *c) {
          starts with a digit, and the length tells an `x3f` spelled for one
          byte from three, so no two definitions spell one key */
       char key[128]; size_t o = 0;
-      if (base >= 0 && c->ntag.bi_base_key[base]) o = (size_t)snprintf(key, 64, "%s_", c->ntag.bi_base_key[base]);
+      if (base >= 0 && base != froot && c->ntag.bi_base_key[base]) o = (size_t)snprintf(key, 64, "%s_", c->ntag.bi_base_key[base]);
       if (o > 63) o = 63;
       const char *nm = NULL;
       if (is_def) {
@@ -364,13 +408,14 @@ void comp_node_pbases(Compiler *c) {
       c->ntag.bi_base_key[k] = sp_xstrdup(key);
       base = k;
     }
-    c->ntag.pbase[k] = base;
+    c->ntag.tbase[k] = base;
     /* a child two nodes share is pushed by each */
     int nr = nt_num_refs(nt, k), na = nt_num_arrs(nt, k), need = nr;
     for (int i = 0; i < na; i++) { int cnt = 0; nt_arr_at(nt, k, i, &cnt); need += cnt; }
     if (sp + need * 2 > cap) {
       while (sp + need * 2 > cap) cap *= 2;
       stack = sp_xrealloc(stack, sizeof(int) * (size_t)cap);
+      *stackp = stack; *capp = cap;
     }
     for (int i = nr - 1; i >= 0; i--) { int r = nt_ref_at(nt, k, i); if (r >= 0 && r < n) { stack[sp++] = r; stack[sp++] = base; } }
     for (int i = na - 1; i >= 0; i--) {
@@ -378,8 +423,6 @@ void comp_node_pbases(Compiler *c) {
       for (int j = cnt - 1; j >= 0; j--) if (ids[j] >= 0 && ids[j] < n) { stack[sp++] = ids[j]; stack[sp++] = base; }
     }
   }
-  free(stack);
-  for (int i = 0; i < n; i++) if (c->ntag.pbase[i] == -2) c->ntag.pbase[i] = -1;   /* not reached: no base */
 }
 
 static void comp_node_base_key(Compiler *c, int b) {
@@ -410,7 +453,7 @@ static void comp_node_base_key(Compiler *c, int b) {
 static int comp_node_base(Compiler *c, int k) {
   const NodeTable *nt = c->nt;
   int b = (int)nt_int(nt, k, "node_bi", 0) - 1;
-  if (b < 0 && k < c->ntag.pbase_n) b = c->ntag.pbase[k];
+  if (b < 0 && k < c->ntag.pbase_n) b = c->ntag.tbase[k];
   return b >= 0 && b < nt->count ? b : -1;
 }
 
@@ -587,6 +630,43 @@ const char *comp_node_tag(Compiler *c, int id) {
   char *t = c->ntag.tag_ring[c->ntag.tag_next++ & 7];
   parsed_tag(c, id, t, sizeof c->ntag.tag_ring[0]);
   return t;
+}
+
+/* SPINEL_TAG_CHECK=1: are the tags distinct? Every name the compiler
+   invents from a node (a block's local, a temporary of a desugar pass) is
+   unique in its scope because no two nodes share a tag; a name a pass
+   reads back by its spelling would then name another node's value. Each
+   parsed node's tag and each appended node's named so far (after the C is
+   made, every one a name was made from), one set: the count of each kind
+   and of the tags given twice, the first few spelled, on stderr. */
+void comp_node_tag_check(Compiler *c) {
+  int np = c->ntag.ord_parsed, na = 0;
+  for (int i = 0; i < c->ntag.tag_cap; i++) if (c->ntag.tag[i] && *c->ntag.tag[i]) na++;
+  int slots = 1024;
+  while (slots < (np + na) * 2) slots *= 2;
+  char **set = sp_xcalloc((size_t)slots, sizeof(char *));
+  int *who = sp_xcalloc((size_t)slots, sizeof(int));
+  int dups = 0;
+  for (int pass = 0; pass < 2; pass++) {
+    int n = pass ? c->ntag.tag_cap : np;
+    for (int i = 0; i < n; i++) {
+      char t[64];
+      const char *tag;
+      if (pass) { tag = c->ntag.tag[i]; if (!tag || !*tag) continue; }
+      else { parsed_tag(c, i, t, sizeof t); tag = t; }
+      int id = pass ? c->ntag.ord_parsed + i : i;
+      unsigned j = sp_strhash(tag) & (unsigned)(slots - 1);
+      while (set[j] && strcmp(set[j], tag)) j = (j + 1) & (unsigned)(slots - 1);
+      if (set[j]) {
+        if (dups++ < 10) fprintf(stderr, "spinel-tag-check: tag %s of node %d and of node %d\n", tag, who[j], id);
+        continue;
+      }
+      set[j] = sp_xstrdup(tag); who[j] = id;
+    }
+  }
+  fprintf(stderr, "spinel-tag-check: parsed=%d appended=%d duplicates=%d\n", np, na, dups);
+  for (int j = 0; j < slots; j++) free(set[j]);
+  free(set); free(who);
 }
 
 /* Resize the per-node arrays after the node table grew (e.g. an AST subtree
@@ -780,7 +860,7 @@ void comp_free(Compiler *c) {
   free(c->node_elide_setjmp);
   free(c->cls_fact); cls_pool_free(c->cls_pool, c->ncls_pool); free(c->cls_bk_sub); free(c->cls_bk_sub_ok); cplan_send_owners_free(c); cplan_root_ahead_free(c); cplan_memo_free(c); attr_call_index_free(c); ivar_walk_memo_free(c); slot_write_index_free(c);
   free(c->send_param_memo);
-  free(c->ntag.ord); free(c->ntag.base); free(c->ntag.pbase);
+  free(c->ntag.ord); free(c->ntag.base); free(c->ntag.pbase); free(c->ntag.tbase);
   for (int k = 0; k < c->ntag.tag_cap; k++) if (c->ntag.tag[k] && *c->ntag.tag[k]) free(c->ntag.tag[k]);
   free(c->ntag.tag);
   free_str_vec(c->ntag.pbase_keys, c->ntag.pbase_key_slots); free(c->ntag.pbase_key_cnt);
@@ -1316,7 +1396,7 @@ void slot_rule(Compiler *c, LocalVar *lv, TyKind t, int node, const char *reason
 
 int slot_set(Compiler *c, LocalVar *lv, TyKind merged, TyKind t, int node) {
   int held = 0;
-  if (!lv->range_held && !c->range_unheld && (t == TY_RANGE || value_may_be_range(c, node))) { lv->range_held = 1; held = 1; }
+  if (!lv->range_held && !c->range_unheld && (t == TY_RANGE || comp_ty_is_rangesub(c, t) || value_may_be_range(c, node))) { lv->range_held = 1; held = 1; }
   if (merged == lv->type) {
     if (!ty_degraded(merged) && merged != TY_UNKNOWN && node >= 0) lv->last_src = node;
     return held;
@@ -1393,7 +1473,8 @@ static int range_value_arm(const VpLeaf *leaf, void *ud) {
   if (leaf->kind == VPK_GAVE_UP) return 1;
   if (leaf->kind != VPK_EXPR) return 0;
   int node = leaf->node;
-  if (comp_ntype(c, node) == TY_RANGE) return 1;
+  /* (an instance of a Range subclass is a Range) */
+  if (comp_ntype(c, node) == TY_RANGE || comp_ty_is_rangesub(c, comp_ntype(c, node))) return 1;
   switch (nt_kind(nt, node)) {
   case NK_LocalVariableReadNode: return local_range_held(c, node);
   case NK_RangeNode: return 1;
@@ -1418,7 +1499,7 @@ static int range_value_arm(const VpLeaf *leaf, void *ud) {
    `elsif` ladder or of a chain of `||`. */
 int value_may_be_range(Compiler *c, int node) {
   if (node < 0) return 0;
-  if (comp_ntype(c, node) == TY_RANGE) return 1;
+  if (comp_ntype(c, node) == TY_RANGE || comp_ty_is_rangesub(c, comp_ntype(c, node))) return 1;
   return for_each_value_position(c->nt, node, VP_AND_LEFT | VPS_ALL, range_value_arm, c);
 }
 
@@ -3232,7 +3313,7 @@ int comp_ty_ary_root(Compiler *c, TyKind t) {
    Hash or a String */
 int comp_ty_arysub_array(Compiler *c, TyKind t) {
   return comp_ty_ary_root(c, t) >= 0 && !c->classes[ty_object_class(t)].ary_hash &&
-         !c->classes[ty_object_class(t)].ary_str;
+         !c->classes[ty_object_class(t)].ary_str && !c->classes[ty_object_class(t)].ary_range;
 }
 /* An Array subclass nothing is ever put into holds boxed values, as an empty
    `[]` that never settles does. While the inference is still optimistic an
@@ -3254,6 +3335,9 @@ int comp_ary_is_str(Compiler *c, int cid) {
 int comp_ary_is_time(Compiler *c, int cid) {
   return comp_ary_root(c, cid) >= 0 && c->classes[cid].ary_time;
 }
+int comp_ary_is_range(Compiler *c, int cid) {
+  return comp_ary_root(c, cid) >= 0 && c->classes[cid].ary_range;
+}
 /* Whether type t is an instance of a Time subclass. Such an instance is
    its Time: Time's comparisons take it as an operand (boxed, it is
    SP_BUILTIN_TIME, so the boxed operand arms read its Time). */
@@ -3266,7 +3350,7 @@ int comp_ty_is_timesub(Compiler *c, TyKind t) {
          !comp_time_reopen_defines(c, "eql?") && !comp_time_reopen_defines(c, "===");
 }
 /* The builtin cid's chain embeds as the flag the comp_arysub_answer family
-   takes: 0 Array, 1 Hash, 2 String */
+   takes: 0 Array, 1 Hash, 2 String, 3 Time, 4 Range */
 static int comp_arysub_str_boxed(const char *n) {
   return an_str_mutator_name(n) || sp_streq(n, "<<") || sp_streq(n, "concat") ||
          sp_streq(n, "replace") || sp_streq(n, "clear") || sp_streq(n, "prepend") ||
@@ -3274,11 +3358,12 @@ static int comp_arysub_str_boxed(const char *n) {
          sp_streq(n, "force_encoding") || sp_streq(n, "frozen?");
 }
 int comp_arysub_emb(Compiler *c, int cid) {
-  return comp_ary_is_time(c, cid) ? 3 : comp_ary_is_str(c, cid) ? 2 : comp_ary_is_hash(c, cid) ? 1 : 0;
+  return comp_ary_is_range(c, cid) ? 4 : comp_ary_is_time(c, cid) ? 3 : comp_ary_is_str(c, cid) ? 2 : comp_ary_is_hash(c, cid) ? 1 : 0;
 }
 /* The core id cid's chain embeds: CORE_ARRAY, CORE_HASH or CORE_STRING. */
 int comp_arysub_builtin(Compiler *c, int cid) {
-  return comp_ary_is_time(c, cid) ? CORE_TIME : comp_ary_is_str(c, cid) ? CORE_STRING : comp_ary_is_hash(c, cid) ? CORE_HASH : CORE_ARRAY;
+  return comp_ary_is_range(c, cid) ? CORE_RANGE : comp_ary_is_time(c, cid) ? CORE_TIME :
+         comp_ary_is_str(c, cid) ? CORE_STRING : comp_ary_is_hash(c, cid) ? CORE_HASH : CORE_ARRAY;
 }
 /* An Array subclass instance is an Array already: CRuby (rb_check_array_type)
    takes it as it is and never calls its own #to_ary. */
@@ -3327,6 +3412,20 @@ int comp_arysub_builtin_name(Compiler *c, int id, int cid, const char *n) {
   if (comp_ary_is_time(c, cid)) {
     if (comp_builtin_kind_reopen_mi(c, id, TY_TIME, n) >= 0) return 1;
     return builtin_instance_method_known("Time", n) || sp_streq(n, "__sp_time_set") || is_arysub_kernel_name(n);
+  }
+  /* a Range subclass's construction gives it its ends through
+     __sp_range_set (rewrite_array_subclass_new) */
+  if (comp_ary_is_range(c, cid)) {
+    /* (a method the program's reopening of Range adds runs on the Range) */
+    if (ro >= 0) {
+      MethodLookup rl = { .def_class = -1 };
+      if (call_target(c, id, ro, n, 0, &rl) >= 0 && rl.def_class == ro) return 1;
+    }
+    /* (and one Range takes from Enumerable, which the boxed Range answers) */
+    const char *ow = NULL;
+    if (core_method_vis("Range", n, 1, &ow) == 1 && ow && (sp_streq(ow, "Range") || sp_streq(ow, "Enumerable"))) return 1;
+    return builtin_instance_method_known("Range", n) || sp_streq(n, "__sp_range_set") || sp_streq(n, "initialize") ||
+           is_arysub_kernel_name(n);
   }
   if (comp_builtin_kind_reopen_mi(c, id, hash ? TY_POLY_POLY_HASH : TY_POLY_ARRAY, n) >= 0) return 1;
   if (!hash) return comp_array_method_name(n);
@@ -3434,14 +3533,14 @@ int comp_arysub_call(Compiler *c, int id, TyKind rt, TyKind *kind) {
    argument as an Array (bop_args_as_builtin). Every Array kind reads the
    same family rows. */
 static int arysub_call_flags(Compiler *c, int id, int hash, int args_builtin) {
-  /* hash: 0 an Array, 1 a Hash, 2 a String, 3 a Time (comp_arysub_emb) */
+  /* hash: 0 an Array, 1 a Hash, 2 a String, 3 a Time, 4 a Range (comp_arysub_emb) */
   const char *n = nt_str(c->nt, id, "name");
   int args = nt_ref(c->nt, id, "arguments"), argc = 0;
   if (!n) return 0;
   if (args >= 0) nt_arr(c->nt, args, "arguments", &argc);
   int blk = nt_ref(c->nt, id, "block") >= 0;
   /* and every Hash kind the Hash family's */
-  TyKind fam = hash == 3 ? TY_TIME : hash == 2 ? TY_STRING : hash ? TY_POLY_POLY_HASH : TY_POLY_ARRAY;
+  TyKind fam = hash == 4 ? TY_RANGE : hash == 3 ? TY_TIME : hash == 2 ? TY_STRING : hash ? TY_POLY_POLY_HASH : TY_POLY_ARRAY;
   return args_builtin ? bop_args_as_builtin(fam, n, argc, blk)
                       : bop_answers_self(fam, n, argc, blk);
 }
@@ -3455,6 +3554,17 @@ static int comp_time_reopen_defines(Compiler *c, const char *n) {
   return ro >= 0 && n && comp_method_in_class(c, ro, n) >= 0;
 }
 int comp_arysub_self_result(Compiler *c, int id, int hash) {
+  /* Range's iterations with a block and its freeze answer the Range they
+     ran on: the instance */
+  if (hash == 4) {
+    const char *n = nt_str(c->nt, id, "name");
+    if (!n) return 0;
+    if (sp_streq(n, "__sp_range_set") || sp_streq(n, "initialize") || sp_streq(n, "freeze")) return 1;
+    return nt_ref(c->nt, id, "block") >= 0 &&
+           (sp_streq(n, "each") || sp_streq(n, "each_entry") || sp_streq(n, "reverse_each") ||
+            sp_streq(n, "each_with_index") || sp_streq(n, "each_slice") || sp_streq(n, "each_cons") ||
+            sp_streq(n, "step") || sp_streq(n, "%"));
+  }
   /* Time's conversions in place answer the Time they changed: the instance */
   if (hash == 3) {
     const char *n = nt_str(c->nt, id, "name");
@@ -3486,6 +3596,28 @@ int comp_arysub_args_viewed(Compiler *c, int id, TyKind rt) {
     return sp_streq(n, "puts") && call_target(c, id, -1, n, CT_TOP, NULL) < 0;
   int emb = ty_is_hash(rt) ? 1 : (ty_is_string(rt)) ? 2 : 0;
   return (array_new_copies(rt) || emb) && arysub_call_flags(c, id, emb, 1);
+}
+
+/* Whether a Range subclass instance among the arguments of call `id`, on a
+   receiver of type rt (TY_UNKNOWN: none), is read as its Range, boxed under
+   its kind: a builtin's method knows a Range only by that box (`a[r]`,
+   `(1..3) == r`, `rand(r)`), where a method of the program's takes the
+   instance. The builtins are the calls on a value of a builtin type, the
+   builtin calls on an instance that is its builtin, and Kernel's rand. */
+int comp_rangesub_args_viewed(Compiler *c, int id, TyKind rt) {
+  const NodeTable *nt = c->nt;
+  const char *n = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  if (!n || sp_streq(n, "__sp_range_set")) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0) return sp_streq(n, "rand") && call_target(c, id, -1, n, CT_TOP, NULL) < 0;
+  if (ty_is_object(rt)) {
+    TyKind k = TY_UNKNOWN;
+    return comp_ty_ary_root(c, rt) >= 0 && comp_arysub_call(c, id, rt, &k);
+  }
+  return rt != TY_UNKNOWN && rt != TY_POLY && rt != TY_CLASS && rt != TY_NIL && rt != TY_VOID;
+}
+int comp_ty_is_rangesub(Compiler *c, TyKind t) {
+  return ty_is_object(t) && comp_ary_is_range(c, ty_object_class(t));
 }
 
 /* `Array(x)`: of an Array subclass instance x it is x itself (Kernel#Array
@@ -4527,7 +4659,7 @@ TyKind native_spec_to_ty(const char *spec) {
   if (sp_streq(spec, "nstring")) return TY_STRING; /* NULL-able string, unboxed */
   if (sp_streq(spec, "cstring")) return TY_STRING; /* borrowed C string (static buffer): call site dups */
   if (sp_streq(spec, "cbinstr")) return TY_STRING; /* borrowed C bytes + sp_ffi_bin_len: call site dups exactly */
-  if (sp_streq(spec, "regexp")) return TY_REGEX;   /* regex-literal arg -> sp_re_pat_<n> */
+  if (sp_streq(spec, "regexp")) return TY_REGEX;   /* regex-literal arg -> sp_re_pat_<hash> */
   if (sp_streq(spec, "int"))    return TY_INT;
   if (sp_streq(spec, "float"))  return TY_FLOAT;
   if (sp_streq(spec, "bool"))   return TY_BOOL;
@@ -5855,7 +5987,7 @@ int comp_cv_arm_class(Compiler *c, int k) {
    Struct or Data class, an Array or Hash subclass (not a String or Time one) */
 int comp_class_builds_by_aref(Compiler *c, int k) {
   ClassInfo *ci = &c->classes[k];
-  return ci->is_struct || ci->is_data || (comp_ary_root(c, k) >= 0 && !ci->ary_str && !ci->ary_time);
+  return ci->is_struct || ci->is_data || (comp_ary_root(c, k) >= 0 && !ci->ary_str && !ci->ary_time && !ci->ary_range);
 }
 void comp_descendants_reset(void) {
   for (int i = 0; i < desc_nclasses; i++) free(desc_lists[i]);

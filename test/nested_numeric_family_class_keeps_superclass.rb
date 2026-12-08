@@ -24,7 +24,7 @@ class D < Numeric
   def to_f; 2.0; end
 end
 p Math.sqrt(D.new)
-p Math.acos(MathSpecs::Float.new(0.5))
+p Math.acos(MathSpecs::Float.new(1.0))
 p Math.atan2(MathSpecs::Float.new, MathSpecs::Float.new)
 p Math.ldexp(MathSpecs::Float.new, 2)
 p Math.frexp(MathSpecs::Float.new)

@@ -135,7 +135,7 @@ static inline void sp_builtin_cls_ids_distinct(int id) {
     case SP_BUILTIN_BIG_RATIONAL: case SP_BUILTIN_FLOAT_RANGE:
     case SP_BUILTIN_STR_RANGE: case SP_BUILTIN_OPENSTRUCT:
     case SP_BUILTIN_RANDOM: case SP_BUILTIN_ARGF: case SP_BUILTIN_TIME_RANGE: case SP_BUILTIN_OBJ_RANGE:
-    case SP_BUILTIN_ENV:
+    case SP_BUILTIN_ENV: case SP_BUILTIN_RANGE_SUB:
     case SP_BUILTIN_PROCESS_STATUS:   /* agentwm/dvtm: Process.waitpid2's boxed
                                           return value, dispatches signaled?/exited?/
                                           termsig/... via runtime type tag. */
@@ -764,8 +764,13 @@ static void sp_gc_pool_relink(sp_gc_hdr *h) {
 /* Per-class free-list pool boilerplate. SP_POOL_DEFINE(CLS) goes at
    file scope, near the class _new function. SP_POOL_NEW(CLS, scan)
    replaces the body of an `sp_gc_alloc(sizeof(sp_CLS), NULL, scan)`
-   call, popping from the per-class free-list if non-empty. */
+   call, popping from the per-class free-list if non-empty.
+   SP_POOL_DEFAULT_MAX caps each class's list; what a sweep frees past it
+   goes back to the allocator. A build that cannot spare the memory (every
+   object a malloc, a small heap) sets it lower. */
+#ifndef SP_POOL_DEFAULT_MAX
 #define SP_POOL_DEFAULT_MAX 1048576L
+#endif
 /* Pool concurrency (threaded build). The free lists stay SHARED across
    workers. Pushes (recycle) happen only during the stop-the-world sweep,
    where every mutator is parked -- but the sweep itself is PARALLEL
@@ -4232,6 +4237,51 @@ SP_UNUSED sp_bool sp_range_cover_srange(sp_Range a, sp_StrRange b);
    anything else cannot be compared with it (CRuby's ArgumentError). Any
    other end converts as an Integer bound does. */
 static sp_int sp_poly_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparable);
+static SP_UNUSED sp_RbVal sp_range_new_box(sp_RbVal f, sp_RbVal l, sp_int x);
+/* Range#initialize called by name on an instance of a subclass of Range the
+   program's: the count CRuby takes, its errors for a frozen instance and for
+   one that has its ends (sp_rangesub_set's), then the ends. */
+static SP_UNUSED void *sp_rangesub_initialize(void *p, int argc, sp_RbVal f, sp_RbVal l, sp_RbVal x) {
+  if (argc < 2 || argc > 3) {
+    char m[80];
+    snprintf(m, sizeof m, "wrong number of arguments (given %d, expected 2..3)", argc);
+    sp_raise_cls("ArgumentError", sp_str_dup_external(m));
+  }
+  SP_GC_ROOT(p);
+  sp_rangesub_set(p, sp_box_nil());
+  return sp_rangesub_set(p, sp_range_new_box(f, l, !(x.tag == SP_TAG_NIL || (x.tag == SP_TAG_BOOL && !x.v.b))));
+}
+/* Range#initialize called by name on a boxed value. An instance of a
+   subclass takes its ends (sp_rangesub_initialize); a Range Range.allocate
+   made takes them where it is and is frozen, as every Range with ends is;
+   any other Range is frozen (CRuby's FrozenError) or has its ends (its
+   NameError). The allocated Range is an Integer Range to every value that
+   holds it, so ends of another kind cannot reach it. */
+static inline int sp_poly_is_range_kind(int cls_id);
+static SP_UNUSED sp_RbVal sp_range_initialize_poly(sp_RbVal r, int argc, sp_RbVal f, sp_RbVal l, sp_RbVal x) {
+  if (r.tag != SP_TAG_OBJ || !r.v.p || !sp_poly_is_range_kind(r.cls_id)) sp_raise_nomethod(sp_nomethod_msg("initialize", r));
+  if (sp_bsub_cls_fn && sp_bsub_cls_fn(r) >= 0) { sp_rangesub_initialize(r.v.p, argc, f, l, x); return sp_box_nil(); }
+  if (argc < 2 || argc > 3) {
+    char m[80];
+    snprintf(m, sizeof m, "wrong number of arguments (given %d, expected 2..3)", argc);
+    sp_raise_cls("ArgumentError", sp_str_dup_external(m));
+  }
+  SP_GC_ROOT_RBVAL(r);
+  if (sp_range_frozen(r)) {
+    const char *ins = sp_poly_inspect(r);
+    SP_GC_ROOT_STR(ins);
+    sp_raise_cls("FrozenError", sp_str_concat3(&("\xff" "can't modify frozen Range")[1], &("\xff" ": ")[1], ins));
+  }
+  sp_Range *p = (sp_Range *)r.v.p;
+  if (r.cls_id != SP_BUILTIN_RANGE || !p->nobeg || !p->noend) sp_raise_cls("NameError", "'initialize' called twice");
+  sp_RbVal nb = sp_range_new_box(f, l, !(x.tag == SP_TAG_NIL || (x.tag == SP_TAG_BOOL && !x.v.b)));
+  if (nb.cls_id != SP_BUILTIN_RANGE)
+    sp_raise_cls("NotImplementedError",
+                 "Range#initialize with ends that are not Integers, on a Range a value already holds, is not supported by spinel");
+  *p = *(sp_Range *)nb.v.p;
+  p->unfrozen = 0;
+  return sp_box_nil();
+}
 static SP_UNUSED sp_RbVal sp_range_new_box(sp_RbVal f, sp_RbVal l, sp_int x) {
   int fn = f.tag == SP_TAG_NIL, ln = l.tag == SP_TAG_NIL;
   int fs = sp_rbval_is_string(f), ls = sp_rbval_is_string(l);
@@ -4252,7 +4302,9 @@ static SP_UNUSED sp_RbVal sp_range_new_box(sp_RbVal f, sp_RbVal l, sp_int x) {
     if ((ft || lt) && (ft || fn) && (lt || ln))
       return sp_box_trange(sp_trange_new(ft ? (sp_Time *)f.v.p : NULL, lt ? (sp_Time *)l.v.p : NULL, x));
     if (ft || lt) sp_raise_cls("ArgumentError", "bad value for range");
-    int fo = f.tag == SP_TAG_OBJ && f.cls_id >= 0, lo = l.tag == SP_TAG_OBJ && l.cls_id >= 0;
+    /* (a plain Object too, which compares with nothing but itself) */
+    int fo = f.tag == SP_TAG_OBJ && (f.cls_id >= 0 || f.cls_id == SP_BUILTIN_OBJECT);
+    int lo = l.tag == SP_TAG_OBJ && (l.cls_id >= 0 || l.cls_id == SP_BUILTIN_OBJECT);
     if ((fo || lo) && (fo || fn) && (lo || ln)) {
       if (fo && lo) { sp_bool ok = FALSE; sp_poly_cmp(f, l, &ok); if (!ok) sp_raise_cls("ArgumentError", "bad value for range"); }
       return sp_box_orange(sp_orange_new(f, l, x));
@@ -13634,7 +13686,9 @@ static void sp_throw(const char *tag, int kind, sp_RbVal val) {
    ~200 bytes) shifts every hot TLS variable's layout and cost optcarrot
    ~8% fps in a program that never breaks from a block. TLS holds only
    the pointers, so break-free programs pay nothing. */
+#ifndef SP_BRK_STACK_MAX
 #define SP_BRK_STACK_MAX 1024
+#endif
 extern SP_TLS jmp_buf *sp_brk_stack;              /* lazily allocated */
 extern SP_TLS sp_RbVal *sp_brk_val;
 extern SP_TLS sp_int *sp_brk_serial;
@@ -14293,7 +14347,9 @@ sp_IntArray *sp_file_binread_bytes(const char *path);
    here and drops it, so between `at_exit { }` and the hook actually
    running this array is the only reference to the Proc and to the
    environment it captured. */
+#ifndef SP_AT_EXIT_MAX
 #define SP_AT_EXIT_MAX 256
+#endif
 struct sp_Proc;
 static struct sp_Proc *sp_at_exit_hooks[SP_AT_EXIT_MAX];
 static sp_int sp_at_exit_count = 0;
@@ -14624,7 +14680,7 @@ static sp_RbVal sp_orange_send(sp_ObjRange *r, const char *n, int argc, sp_RbVal
     if (!strcmp(n, "to_s")) return sp_box_str_new(sp_orange_to_s(r));
     if (!strcmp(n, "inspect")) return sp_box_str_new(sp_orange_inspect(r));
     if (!strcmp(n, "hash")) return sp_box_int(sp_orange_hash(r));
-    if (!strcmp(n, "frozen?")) return sp_box_bool(!r->unfrozen);
+    if (!strcmp(n, "frozen?")) return sp_box_bool(!r->unfrozen || sp_gc_is_frozen((void *)r));
   }
   if (argc == 1) {
     if (!strcmp(n, "cover?")) return sp_box_bool(sp_orange_cover(r, a0));
@@ -15145,6 +15201,21 @@ sp_RbVal sp_enum_with_index_kept(sp_Enumerator *e, sp_PolyArray *items, sp_PolyA
    returns it); 2 for group_by, whose String keys are copied as a Hash
    copies one; 0 otherwise */
 int sp_enum_with_index_copies(sp_Enumerator *e);
+/* with_index over a gsub or gsub! Enumerator: one substitution's walk (sp_poly_cold.c). e is NULL for another
+   Enumerator. The with_index loop roots pat, s and out. */
+typedef struct {
+  sp_Enumerator *e;
+  sp_RbVal pat;          /* the Regexp, or the String pattern, read at each search */
+  const char *s;         /* a kept copy of the subject: the target of the last match's registers */
+  const char *ob;        /* the receiver's payload when the walk started */
+  sp_String *out;
+  sp_int len, pos, st, en;
+  int re, bang, matched, live;
+} sp_GsubWalk;
+void sp_enum_gsub_walk_init(sp_GsubWalk *w, sp_Enumerator *e);
+int sp_enum_gsub_walk_next(sp_GsubWalk *w, sp_PolyArray *items);
+void sp_enum_gsub_walk_put(sp_GsubWalk *w, sp_RbVal v);
+sp_RbVal sp_enum_gsub_walk_finish(sp_GsubWalk *w);
 /* __enum_named's Enumerator: a copy of the each Enumerator e labeled m, so a
    stored Enumerator a blockless call was made on keeps its own label (its
    each answers itself); a generator's, whose run a copy would share, is

@@ -5101,20 +5101,20 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
     int reidx = re_lit_index(c, pat);
     if (reidx >= 0) {
       if (pt == TY_STRING) {
-        buf_printf(b, "(_t%d != NULL && sp_re_match(sp_re_pat_%d, _t%d) >= 0)", t, reidx, t);
+        buf_printf(b, "(_t%d != NULL && sp_re_match(%s, _t%d) >= 0)", t, re_pat_name(reidx), t);
         return 1;
       }
       if (pt == TY_POLY) {
-        buf_printf(b, "sp_re_case_eq(sp_re_pat_%d, _t%d)", reidx, t);
+        buf_printf(b, "sp_re_case_eq(%s, _t%d)", re_pat_name(reidx), t);
         return 1;
       }
       if (pt == TY_SYMBOL) {
-        buf_printf(b, "sp_re_case_eq(sp_re_pat_%d, sp_box_sym(_t%d))", reidx, t);
+        buf_printf(b, "sp_re_case_eq(%s, sp_box_sym(_t%d))", re_pat_name(reidx), t);
         return 1;
       }
       if (re_case_eq_obj_subject(c, pat, pt)) {
         char sref[32]; snprintf(sref, sizeof sref, "_t%d", t);
-        buf_printf(b, "sp_re_case_eq(sp_re_pat_%d, ", reidx); emit_boxed_text(c, pt, sref, b); buf_puts(b, ")");
+        buf_printf(b, "sp_re_case_eq(%s, ", re_pat_name(reidx)); emit_boxed_text(c, pt, sref, b); buf_puts(b, ")");
         return 1;
       }
       if (pt == TY_NIL || pt == TY_INT || pt == TY_FLOAT || pt == TY_BOOL) {
@@ -7734,7 +7734,8 @@ static void emit_case_obj_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
         buf_puts(b, " })");
       }
       else if (ty_is_object(pt) || ty_is_object(ct)) {
-        buf_puts(b, "sp_poly_eq(");
+        /* (a Range subclass instance covers, as a Range does) */
+        buf_puts(b, comp_ty_is_rangesub(c, ct) ? "sp_poly_case_eq(" : "sp_poly_eq(");
         emit_boxed(c, cond, b);
         buf_puts(b, ", ");
         emit_boxed_text(c, pt, sref2, b);
@@ -8063,17 +8064,17 @@ static int emit_when_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b)
     else buf_printf(b, "(_t%d == NULL)", t);
   }
   else if (reidx >= 0 && pt == TY_STRING) {
-    buf_printf(b, "(sp_re_match(sp_re_pat_%d, _t%d) >= 0)", reidx, t);
+    buf_printf(b, "(sp_re_match(%s, _t%d) >= 0)", re_pat_name(reidx), t);
   }
   else if (reidx >= 0 && pt == TY_POLY) {
-    buf_printf(b, "sp_re_case_eq(sp_re_pat_%d, _t%d)", reidx, t);
+    buf_printf(b, "sp_re_case_eq(%s, _t%d)", re_pat_name(reidx), t);
   }
   else if (reidx >= 0 && pt == TY_SYMBOL) {
-    buf_printf(b, "sp_re_case_eq(sp_re_pat_%d, sp_box_sym(_t%d))", reidx, t);
+    buf_printf(b, "sp_re_case_eq(%s, sp_box_sym(_t%d))", re_pat_name(reidx), t);
   }
   else if ((reidx >= 0 || comp_ntype(c, cond) == TY_REGEX) && re_case_eq_obj_subject(c, cond, pt)) {
     char sref[32]; snprintf(sref, sizeof sref, "_t%d", t);
-    if (reidx >= 0) buf_printf(b, "sp_re_case_eq(sp_re_pat_%d, ", reidx);
+    if (reidx >= 0) buf_printf(b, "sp_re_case_eq(%s, ", re_pat_name(reidx));
     else { buf_puts(b, "sp_re_case_eq("); emit_expr(c, cond, b); buf_puts(b, ", "); }
     emit_boxed_text(c, pt, sref, b); buf_puts(b, ")");
   }
@@ -12122,7 +12123,8 @@ static void emit_for(Compiler *c, int id, Buf *b, int indent, const char *result
      method whose return the inference widened to poly (two return paths, a
      built hash and an empty literal) made every `for` over its result a
      no-op (#4184). */
-  if (cr.kind == RK_BOXED || ct == TY_UNKNOWN) {
+  /* (a Range subclass instance is walked as its Range, boxed) */
+  if (cr.kind == RK_BOXED || ct == TY_UNKNOWN || comp_ty_is_rangesub(c, ct)) {
     int ta = ++g_tmp, ti = ++g_tmp, tv = ++g_tmp;
     /* A boxed collection is walked as its items (sp_poly_for_subject), but
        an Integer Range -- one whose ends were decided at run time,
@@ -21907,7 +21909,8 @@ static int tail_receiver_matches_slot(Repr value, TyKind slot) {
    blockless m, whose answer the value form gives (emit_with_index_expr,
    emit_enum_with_index_expr): the collection of a map, collect, select,
    filter or reject over any receiver, and the receiver of an each over an
-   Array or an Integer Range, which the value form answers itself. The
+   Array or an Integer Range, which the value form answers itself, and the
+   substitution of a gsub or gsub! over a String. The
    statement form walks the same elements and drops that answer, so at a
    method's tail the method answered nil. A stored
    Enumerator and the other walks stay with the statement form: the run time
@@ -21916,9 +21919,15 @@ static int tail_receiver_matches_slot(Repr value, TyKind slot) {
 static int with_index_answer_known(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, id, "receiver");
-  if (r < 0 || nt_kind(nt, r) != NK_CallNode || nt_ref(nt, r, "block") >= 0 ||
-      nt_ref(nt, r, "arguments") >= 0) return 0;
+  if (r < 0 || nt_kind(nt, r) != NK_CallNode || nt_ref(nt, r, "block") >= 0) return 0;
   const char *m = nt_str(nt, r, "name");
+  /* a blockless gsub or gsub! of a String: the substitution with the
+     block's values (sp_enum_gsub_walk_finish) */
+  if (m && (sp_streq(m, "gsub") || sp_streq(m, "gsub!")) && repr_of(c, r).as_ty == TY_ENUMERATOR) {
+    int x = nt_ref(nt, r, "receiver");
+    return x >= 0 && repr_of(c, x).as_ty == TY_STRING;
+  }
+  if (nt_ref(nt, r, "arguments") >= 0) return 0;
   if (ty_iter_shape(m) != TY_ITER_NONE) return 1;
   if (!m || !is_each_name(m)) return 0;
   int x = nt_ref(nt, r, "receiver");

@@ -11831,7 +11831,7 @@ int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int 
       /* a :regexp binds a regex literal at the site or a value
          typed Regexp, the same pattern pointer (#5360) */
       int rl = re_lit_index(c, argv[ai]);
-      if (rl >= 0) buf_printf(cb, "sp_re_pat_%d", rl);
+      if (rl >= 0) buf_printf(cb, "%s", re_pat_name(rl));
       else if (atmp_ty[ai] == TY_REGEX) buf_puts(cb, tn);
       else { ok = 0; break; }
     }
@@ -28229,6 +28229,33 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
   if (recv >= 0) {
     Repr grtr = repr_of(c, recv);
     TyKind grt = grtr.as_ty;
+    /* Range#initialize called by name on a Range, or on a boxed value that
+       no class's initialize takes (the inference's rule): the runtime's */
+    {
+      const char *inm = nt_str(nt, id, "name");
+      int plain = 1;
+      for (int i = 0; i < argc; i++) {
+        NodeKind ak = nt_kind(nt, argv[i]);
+        if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) plain = 0;
+      }
+      if (inm && sp_streq(inm, "initialize") && plain &&
+          (grt == TY_RANGE || grt == TY_FLOAT_RANGE || grt == TY_STR_RANGE || grt == TY_TIME_RANGE || grt == TY_OBJ_RANGE ||
+           (grt == TY_POLY && ((g_arm.builtin_arm && g_arm.pd_skip == id) || !an_user_defines_method(c, inm))))) {
+        int t = ++g_tmp, x[3];
+        buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_boxed(c, recv, b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", t);
+        for (int i = 0; i < 3; i++) {
+          x[i] = ++g_tmp;
+          buf_printf(b, "sp_RbVal _t%d = ", x[i]);
+          if (i < argc) emit_boxed(c, argv[i], b);
+          else buf_puts(b, i == 2 ? "sp_box_bool(0)" : "sp_box_nil()");
+          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", x[i]);
+        }
+        for (int i = 3; i < argc; i++) { buf_puts(b, "(void)("); emit_boxed(c, argv[i], b); buf_puts(b, "); "); }
+        buf_printf(b, "sp_range_initialize_poly(_t%d, %d, _t%d, _t%d, _t%d); })", t, argc, x[0], x[1], x[2]);
+        return 1;
+      }
+    }
     /* compare_by_identity? on a poly-carried value resolves here, not at the
        gate: every spinel hash is value-keyed (the mutating variant is a
        compile error), so a hash answers false and anything else raises
@@ -33456,7 +33483,11 @@ void emit_call(Compiler *c, int id, Buf *b) {
     int rv = nt_ref(c->nt, id, "receiver");
     TyKind rk = rv >= 0 ? repr_of(c, rv).as_ty : TY_UNKNOWN;
     const char *nm = nt_str(c->nt, id, "name");
-    if ((rk == TY_TIME_RANGE || rk == TY_OBJ_RANGE) && nm && emit_builtin_op(c, id, rv, rk, nm, b)) return;
+    /* (an argument that is a Range subclass instance is read as its Range
+       first: emit_arysub_call's view, which comes back here) */
+    int rsub = 0, ran; const int *rav = nt_call_args(c->nt, id, &ran);
+    for (int i = 0; i < ran && c->has_arysub; i++) rsub |= comp_ty_is_rangesub(c, repr_of(c, rav[i]).as_ty);
+    if ((rk == TY_TIME_RANGE || rk == TY_OBJ_RANGE) && nm && !rsub && emit_builtin_op(c, id, rv, rk, nm, b)) return;
   }
   int fm = frange_index_view(c, id);
   if (fm >= 0) {

@@ -159,7 +159,10 @@ static void sp_mar_w_range_bound(sp_mar_buf *b, sp_RbVal end, int symbol_name) {
    Float end beside an Integer begin in fend; a Float Range records which
    ends it was written without, or as Integers (sp_types.h); a String Range
    writes its endpoint handles and holds NULL for an absent end. */
-static void sp_mar_w_range(sp_mar_buf *b, sp_RbVal v) {
+static void sp_mar_w_range_as(sp_mar_buf *b, sp_RbVal v, const char *nm);
+static void sp_mar_w_range(sp_mar_buf *b, sp_RbVal v) { sp_mar_w_range_as(b, v, "Range"); }
+/* (nm: the class the record names, Range or a subclass of it the program's) */
+static void sp_mar_w_range_as(sp_mar_buf *b, sp_RbVal v, const char *nm) {
   sp_RbVal bg = mk_nil(), ed = mk_nil();
   int excl, symbol_names = 0;
   SP_GC_ROOT_RBVAL(bg); SP_GC_ROOT_RBVAL(ed);
@@ -183,7 +186,7 @@ static void sp_mar_w_range(sp_mar_buf *b, sp_RbVal v) {
     else if (!q->noend) ed = mk_int(q->last);
     excl = sp_range_excl_end(*q) != 0;
   }
-  sp_mar_b(b, 'o'); sp_mar_sym(b, "Range"); sp_mar_long(b, 3);
+  sp_mar_b(b, 'o'); sp_mar_sym(b, nm); sp_mar_long(b, 3);
   sp_mar_sym(b, "excl"); sp_mar_w(b, mk_bool(excl));
   sp_mar_sym(b, "begin"); sp_mar_w_range_bound(b, bg, symbol_names);
   sp_mar_sym(b, "end"); sp_mar_w_range_bound(b, ed, symbol_names);
@@ -234,6 +237,15 @@ void sp_mar_w_body(sp_mar_buf *b, sp_RbVal v) {
    bytes (`"`), and its encoding is one more ivar, `:E` true, written first
    unless the String is binary; an Array's or a Hash's is its elements. */
 void sp_mar_w_bsub(sp_mar_buf *b, const char *nm, sp_RbVal v, long niv) {
+  /* a Range subclass instance is an `o` record of its class, as CRuby
+     writes it: the Range's three ends, and its instance variables around
+     it (`I`), which the caller writes */
+  if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE)) {
+    if (niv) sp_mar_b(b, 'I');
+    sp_mar_w_range_as(b, v, nm);
+    if (niv) sp_mar_long(b, niv);
+    return;
+  }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STRBUF) {
     sp_String *h = (sp_String *)v.v.p;
     int bin = h && h->binary;
@@ -525,6 +537,7 @@ static sp_RbVal sp_mar_r_bsub(sp_mar_rd *r, int ivars) {
    for a Float end (an Integer begin with a Float end is an Integer Range that
    keeps the Float, as a literal 1..2.5 is), else an Integer Range, nil ends
    standing for an absent one. Any other end class has no Range kind here. */
+static sp_RbVal sp_mar_range_of(sp_RbVal bg, sp_RbVal ed, int excl);
 static sp_RbVal sp_mar_r_range(sp_mar_rd *r) {
   sp_RbVal bg = mk_nil(), ed = mk_nil();
   int excl = 0;
@@ -538,6 +551,9 @@ static sp_RbVal sp_mar_r_range(sp_mar_rd *r) {
     else if (!strcmp(kn, "begin")) bg = val;
     else if (!strcmp(kn, "end")) ed = val;
   }
+  return sp_mar_range_of(bg, ed, excl);
+}
+static sp_RbVal sp_mar_range_of(sp_RbVal bg, sp_RbVal ed, int excl) {
   int bs = sp_rbval_is_string(bg), es = sp_rbval_is_string(ed);
   int bf = bg.tag == SP_TAG_FLT, ef = ed.tag == SP_TAG_FLT;
   int bi = bg.tag == SP_TAG_INT, ei = ed.tag == SP_TAG_INT;
@@ -613,6 +629,21 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
       if (r->pos < r->len && r->s[r->pos] == 'C') { r->pos++; return sp_mar_r_bsub(r, 1); }
       sp_RbVal inner = sp_mar_r(r); SP_GC_ROOT_RBVAL(inner);
       long nivar = sp_mar_rlong(r);
+      /* (an instance of a subclass of Range: the instance variables around
+         its record are its own, set by the class's loader) */
+      int rk = inner.tag == SP_TAG_OBJ && inner.v.p && sp_bsub_cls_fn && sp_obj_cls_name_fn &&
+               (inner.cls_id == SP_BUILTIN_RANGE || inner.cls_id == SP_BUILTIN_FLOAT_RANGE || inner.cls_id == SP_BUILTIN_STR_RANGE ||
+                inner.cls_id == SP_BUILTIN_TIME_RANGE || inner.cls_id == SP_BUILTIN_OBJ_RANGE) ? sp_bsub_cls_fn(inner) : -1;
+      if (rk >= 0) {
+        sp_RbVal riv = sp_marshal_v.arr_new(); SP_GC_ROOT_RBVAL(riv);
+        for (long i = 0; i < nivar; i++) {
+          sp_marshal_v.arr_push(riv, sp_mar_r(r));
+          sp_marshal_v.arr_push(riv, sp_mar_r(r));
+        }
+        int ok = 0;
+        if (nivar) sp_marshal_v.obj_load(sp_obj_cls_name_fn(rk), inner, riv, &ok);
+        return inner;
+      }
       for (long i = 0; i < nivar; i++) {
         sp_RbVal k = sp_mar_r(r);
         sp_RbVal val = sp_mar_r(r);
@@ -666,6 +697,31 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
         sp_marshal_v.arr_push(iv, sp_mar_r(r));   /* ivar value  */
       }
       if (n) sp_marshal_v.obj_load(cn, v, iv, &ok);
+      /* an instance of a subclass of Range: the record's ends (excl, begin,
+         end, read by name among the instance variables) are its Range's.
+         The value the loader made said the Range it had before them, so it
+         is boxed again, for the link too. */
+      if (v.tag == SP_TAG_OBJ && v.v.p && sp_bsub_cls_fn && sp_bsub_cls_fn(v) >= 0 &&
+          (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE ||
+           v.cls_id == SP_BUILTIN_TIME_RANGE || v.cls_id == SP_BUILTIN_OBJ_RANGE)) {
+        sp_RbVal bg = mk_nil(), ed = mk_nil();
+        int excl = 0, have = 0;
+        SP_GC_ROOT_RBVAL(bg); SP_GC_ROOT_RBVAL(ed);
+        for (long i = 0; i < n; i++) {
+          sp_RbVal k = sp_json_aref_fn(iv, 2 * i), val = sp_json_aref_fn(iv, 2 * i + 1);
+          const char *kn = (k.tag == SP_TAG_SYM && sp_sym_name_fn) ? sp_sym_name_fn((sp_sym)k.v.i) : "";
+          if (!strcmp(kn, "excl")) { excl = val.tag == SP_TAG_BOOL && val.v.i != 0; have |= 1; }
+          else if (!strcmp(kn, "begin")) { bg = val; have |= 2; }
+          else if (!strcmp(kn, "end")) { ed = val; have |= 4; }
+        }
+        if (have == 7) {
+          sp_RbVal rng = sp_mar_range_of(bg, ed, excl);
+          ((sp_RangeSub *)v.v.p)->set &= ~(sp_int)SP_RANGESUB_BOXED;
+          sp_rangesub_set(v.v.p, rng);
+          v = sp_box_obj(v.v.p, SP_BUILTIN_RANGE_SUB);
+          r->objs[id] = v;
+        }
+      }
       return v;
     }
     case 'l': {

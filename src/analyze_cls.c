@@ -2264,7 +2264,7 @@ static int cf_container_class(Compiler *c, int k) {
 static int cf_object_container_class(Compiler *c, int k) {
   if (k < 0 || k >= c->nclasses) return 0;
   ClassInfo *ci = &c->classes[k];
-  return ci->ary_root && !ci->ary_str && !ci->ary_time;
+  return ci->ary_root && !ci->ary_str && !ci->ary_time && !ci->ary_range;
 }
 
 /* an iteration that drops its block's values */
@@ -7011,6 +7011,8 @@ int cls_fact_may_hold_builtin(Compiler *c, int node, int core) {
   for (int k = cls_set_next(s, -1); k >= 0 && k < c->cls_fact_ncls; k = cls_set_next(s, k)) {
     int rk = c->classes[k].core_slot;
     if (rk >= 0 && (core < 0 || core >= CORE_N || builtin_core_is_a(core, rk) || builtin_core_is_a(rk, core))) return 1;
+    /* an instance of a Range subclass is a Range */
+    if (rk < 0 && core == CORE_RANGE && comp_ary_is_range(c, k)) return 1;
   }
   if (core < 0 || core >= CORE_N) return 0;
   const unsigned long long *sub = cls_bk_subtree(c, core);

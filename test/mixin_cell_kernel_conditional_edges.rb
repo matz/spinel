@@ -4,7 +4,10 @@
 # the blank slate Kernel where the module's own include did not run. A call whose
 # operands run code evaluates them before it finds no method, and a blank slate's own
 # method_missing answers a Kernel-row name where no cell is set.
-module CondKernel; include ::Kernel if ::ARGV.size == 3; end
+# (Kernel under a condition the run decides comes through a module of the
+# program: an include of Kernel itself there is refused at compile time)
+module KernelMix; include ::Kernel; end
+module CondKernel; include ::KernelMix if ::ARGV.size == 3; end
 class ViaMethod < BasicObject
   def self.setup = include(::CondKernel)
   setup

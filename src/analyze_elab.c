@@ -37,11 +37,8 @@
    the scope walk (the builtins/ per-call-site copies) and after it, of
    nodes later passes add.
 
-   prog_order and prog_sort read the map (analyze_program.c), by the rank of
-   the top-level statement holding each node and node ids within one, which
-   is the order they gave before the map. SPINEL_ELAB_CHECK=1 compares each
-   of their answers with the full points' (elab_order) and reports where the
-   two differ. */
+   elab_order and prog_sort (analyze_program.c) read the map directly by
+   statement order (elab_sort_key). */
 
 #include "analyze_internal.h"
 #include "builtin_names.h"
@@ -56,8 +53,8 @@
 int g_dump_load_record = 0;
 
 /* One walked statement. top is the index of the top-level statement (or
-   file root) holding it, and rank, on that one, its place in the order
-   prog_order reads: each file's statements in their list order, a placed
+   file root) holding it, and rank, on that one, its top-level list rank
+   (elab_top_place): each file's statements in their list order, a placed
    file's right after its load (a BEGIN block keeps its place in the list
    there; the walk runs it first). -1 outside region 0. last is the last
    statement of the bodies it runs, which run before it completes. partial:
@@ -82,9 +79,11 @@ int g_dump_load_record = 0;
    around it (ElabPos.blk, skip, unsure): how far a module_function there
    reaches (lr_word_reach). whole: it runs whenever its file's top level
    does, at that top level or in a class or module body of such a statement
-   (not in a branch, a loop or a block), which lr_stmt_dominates lifts to
-   the require that loads the file. */
-typedef struct { int node, file, region, top, rank, depth, frame, last, rep; unsigned char may, partial, fmay, fpartial, kept; int list, up, nrun; unsigned char runs, bmay, blk, skip, unsure, whole; } LrStmt;
+   (not in a branch, a loop or a block), after no statement of its list
+   that may leave it early (nojump:
+   a return, a break, a next, a throw, lr_jumps), which lr_stmt_dominates
+   lifts to the require that loads the file. */
+typedef struct { int node, file, region, top, rank, depth, frame, last, rep; unsigned char may, partial, fmay, fpartial, kept; int list, up, nrun; unsigned char runs, bmay, blk, skip, unsure, whole, nojump; } LrStmt;
 
 /* The extent of a body (the record's, from the record alone: syntax and lr_rta's
    own call binding, never types): the code that runs when something else does,
@@ -157,10 +156,14 @@ typedef struct LrSlotPoint { int region, sure, any, next; } LrSlotPoint;
 struct LoadRecord {
   LrStmt *st; int nst, cst;  /* the walked statements, in the order they run: seq is the index */
   int *at;                   /* [n] each node's statement; -1 under no file's root */
+  int *lastin, nlastin;      /* [nlastin] by a statement list's node: the last statement the walk recorded in it, -1 for none
+                                (lr_add); the walk's alone, apart from the map the call plan's frame swaps (lr_plan_swap) */
   unsigned char *bits;       /* [n] LR_* */
   int n, ncap, nregion;
   int *site_load, nsite_load; /* [nsite_load] by file: the require (a LoadNode) a file the load order places at a require that is no
                                 top-level statement is entered at (elab_site_file, elab_file's nested loads); -1 for any other file */
+  unsigned char *site_cut;    /* [nsite_load] by file: that require is in a rescue modifier's expression or a rescued begin's body
+                                within its statement, so a raise in the file may end it there and the statement after it run */
   signed char *once; int nonce; unsigned long once_of;   /* [nonce] by node, in the call plan's frame: elab_blocks_run_at_once's answer + 1, 0 for not asked yet; of the histories at hgen once_of */
   struct ElabWalk *walk;     /* the registration's walk, while it runs (elab_walk_enter) */
   ANameHash cfirst; struct LrCallSt *cfirst_cs; int cfirst_done;   /* the statements of region 0 that call each name outside a method body, and whether a call is elsewhere (elab_accessor_first), of the nodes below cfirst_done (lr_calls_scan) */
@@ -389,6 +392,7 @@ static int lr_named(Compiler *c, const char *name);
    them, and registered what they define. Its last statement is not known
    until the walk leaves it (elab_walk_leave): until then it completes
    after any point. */
+static int lr_jumps(const NodeTable *nt, int node);
 static int lr_add(ElabWalk *w, int node, ElabPos *pos) {
   LoadRecord *r = w->r;
   if (w->reg) lr_record_upto(r, r->nst);
@@ -396,9 +400,31 @@ static int lr_add(ElabWalk *w, int node, ElabPos *pos) {
   int k = r->nst++;
   r->st[k] = (LrStmt){ node, pos->file, w->region, pos->top < 0 ? k : pos->top, -1, pos->depth, pos->frame, w->reg ? INT_MAX : k, pos->rep, pos->may, pos->partial, pos->fmay, pos->fpartial, pos->kept, pos->list, pos->e };
   r->st[k].bmay = pos->bmay; r->st[k].blk = pos->blk; r->st[k].skip = pos->skip; r->st[k].unsure = pos->unsure;
-  { int u = pos->e; NodeKind uk = u >= 0 ? nt_kind(w->c->nt, r->st[u].node) : NK_ProgramNode;
-    r->st[k].whole = u < 0 || ((uk == NK_ClassNode || uk == NK_ModuleNode || uk == NK_SingletonClassNode) &&
-                               r->st[u].whole && r->st[u].file == pos->file); }
+  { const NodeTable *nt = w->c->nt;
+    int u = pos->e, prev = -1;
+    NodeKind uk = u >= 0 ? nt_kind(nt, r->st[u].node) : NK_ProgramNode;
+    /* (the statement before it in its list: the last one recorded since its
+       parent was, or for a top-level statement, since its file's root was;
+       the list's last statement, lastin, unless the list is another
+       parent's too, which the records since are searched for) */
+    int lo = u;
+    if (u < 0 && pos->file >= 0) { int fr = r->at[nt_root(nt, pos->file)]; if (fr >= 0 && fr < k) lo = fr; }
+    if (pos->list >= r->nlastin) {
+      int cap = r->nlastin ? r->nlastin : 256;
+      while (cap <= pos->list) cap *= 2;
+      r->lastin = sp_xrealloc(r->lastin, sizeof(int) * (size_t)cap);
+      for (int i = r->nlastin; i < cap; i++) r->lastin[i] = -1;
+      r->nlastin = cap;
+    }
+    int li = pos->list >= 0 ? r->lastin[pos->list] : -1;
+    if (li > lo && li < k && r->st[li].list == pos->list && r->st[li].up == u && r->st[li].file == pos->file) prev = li;
+    for (int j = k - 1; li >= 0 && prev < 0 && pos->list >= 0 && j > lo; j--)
+      if (r->st[j].list == pos->list && r->st[j].up == u && r->st[j].file == pos->file) prev = j;
+    if (pos->list >= 0) r->lastin[pos->list] = k;
+    r->st[k].nojump = pos->list < 0 || prev < 0 || (r->st[prev].nojump && !lr_jumps(nt, r->st[prev].node));
+    r->st[k].whole = r->st[k].nojump &&
+                     (u < 0 || ((uk == NK_ClassNode || uk == NK_ModuleNode || uk == NK_SingletonClassNode) &&
+                                r->st[u].whole && r->st[u].file == pos->file)); }
   r->at[node] = k; r->placed++;
   pos->e = k; pos->top = r->st[k].top; pos->kind = EP_SPINE;
   /* a class header: a bare Object or Module method in its body is a call on
@@ -775,12 +801,35 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site);
 /* The file a require at `id`, standing at pos, places (prog_site_places),
    entered where the walk is: its statements follow the require's and share
    the rank of the top-level statement holding it. */
+/* Does a load (load: that node, -1 any) stand under node in a rescue modifier's expression or a rescued begin's
+   body, where a raise in the file it loads ends the load and the rescue goes on? */
+static int lr_load_rescued(const NodeTable *nt, int node, int load, int cut) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_LoadNode && (load < 0 || node == load)) return cut;
+  if (k == NK_DefNode || k == NK_LambdaNode) return 0;
+  int ex = k == NK_RescueModifierNode ? nt_ref(nt, node, "expression") :
+           k == NK_BeginNode && nt_ref(nt, node, "rescue_clause") >= 0 ? nt_ref(nt, node, "statements") : -1;
+  for (int i = 0, nr = nt_num_refs(nt, node); i < nr; i++) {
+    int ch = nt_ref_at(nt, node, i);
+    if (lr_load_rescued(nt, ch, load, cut || ch == ex)) return 1;
+  }
+  for (int i = 0, na = nt_num_arrs(nt, node); i < na; i++) {
+    int m = 0;
+    const int *ids = nt_arr_at(nt, node, i, &m);
+    for (int j = 0; j < m; j++) if (lr_load_rescued(nt, ids[j], load, cut)) return 1;
+  }
+  return 0;
+}
 static void elab_site_file(ElabWalk *w, int id, const ElabPos *pos) {
   int t = prog_site_places(w->c, id);
   if (t < 0 || w->entered[t]) return;
   int share = w->share;
   w->share = 1;
-  if (t < w->r->nsite_load) w->r->site_load[t] = id;
+  if (t < w->r->nsite_load) {
+    w->r->site_load[t] = id;
+    w->r->site_cut[t] = pos->e >= 0 && lr_load_rescued(w->c->nt, w->r->st[pos->e].node, id, 0);
+  }
   elab_file(w, t, pos);
   w->share = share;
 }
@@ -1004,7 +1053,10 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site) {
     if (s >= 0 && w->r->st[s].top == s) w->r->st[s].rank = w->region == 0 ? (w->share ? w->rank : w->rank++) : -1;
     int t = prog_ordered_load(c, v);
     if (t >= 0 && !w->entered[t]) {
-      if (site && t < w->r->nsite_load) w->r->site_load[t] = v;   /* (a file entered at a require: its loads are entered the same way) */
+      if (site && t < w->r->nsite_load) {   /* (a file entered at a require: its loads are entered the same way) */
+        w->r->site_load[t] = v;
+        w->r->site_cut[t] = lr_load_rescued(nt, v, -1, 0);
+      }
       elab_file(w, t, site);
     }
   }
@@ -1028,10 +1080,15 @@ static void elab_points_walk(Compiler *c, int reg) {
   ElabWalk w = { c, r, sp_xcalloc((size_t)nroots, 1), 0, 0, reg, 0 };
   if (!w.entered) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   r->n = 0; r->nst = 0; r->nregion = 1;
+  for (int i = 0; i < r->nlastin; i++) r->lastin[i] = -1;
   lr_chain_bump_gen(r);
   lr_fit(r, nt->count);
-  if (nroots > r->nsite_load) { r->site_load = sp_xrealloc(r->site_load, sizeof(int) * (size_t)nroots); r->nsite_load = nroots; }
-  for (int f = 0; f < r->nsite_load; f++) r->site_load[f] = -1;
+  if (nroots > r->nsite_load) {
+    r->site_load = sp_xrealloc(r->site_load, sizeof(int) * (size_t)nroots);
+    r->site_cut = sp_xrealloc(r->site_cut, (size_t)nroots);
+    r->nsite_load = nroots;
+  }
+  for (int f = 0; f < r->nsite_load; f++) r->site_load[f] = -1, r->site_cut[f] = 0;
   if (reg) r->walk = &w;
   elab_file(&w, 0, NULL);
   for (int f = 1; f < nroots; f++)   /* the files no load places, a region each */
@@ -1501,9 +1558,8 @@ int elab_cmp(LoadPoint a, LoadPoint b) {
   return a.seq == b.seq ? PROG_SAME : a.seq < b.seq ? PROG_BEFORE : PROG_AFTER;
 }
 
-/* The place prog_order reads (analyze_program.c): node's file (-1 under no
-   file's root) and the rank of the top-level statement holding it (-1 in a
-   file the load graph does not place). */
+/* Node's file (-1 under no file's root) and the top-level list rank of the
+   statement holding it (-1 in a file the load graph does not place). */
 void elab_top_place(Compiler *c, int node, int *file, int *rank) {
   LoadRecord *r = elab_fresh(c);
   int e = node >= 0 && node < r->n ? r->at[node] : -1;
@@ -10911,8 +10967,8 @@ static int lr_stmt_dominates(const LoadRecord *r, int node, LoadPoint p) {
       x = up;
     }
     /* (only a statement that runs whenever the file's top level does: not one in a branch of it, a loop or a
-       block, LrStmt.whole) */
-    int seq = sv->whole ? lr_site_seq(r, sv->file) : -1;
+       block, LrStmt.whole; nor past a require a rescue in its statement may end early, site_cut) */
+    int seq = sv->whole && !r->site_cut[sv->file] ? lr_site_seq(r, sv->file) : -1;
     sv = seq >= 0 && seq != (int)(sv - r->st) ? &r->st[seq] : NULL;
     if (sv && (sv->region < 0 || sv->list < 0)) sv = NULL;
   }
@@ -18642,7 +18698,7 @@ int elab_const_at(Compiler *c, int node, const char *name, LoadPoint p, const Lr
   /* (the name the node carries, or its key: the record has the name written) */
   if (name && ((nm && sp_streq(name, nm)) || (ky && sp_streq(name, ky)))) name = lr_written_name(c->nt, node);
   if (p.region < 0) p = elab_point_of(c, node);
-  if (!c->lrec || !lr_ready(c, p)) return ELAB_UNKNOWN;
+  if (!lr_ready(c, p)) return ELAB_UNKNOWN;
   return lr_root_read(c->nt, node) ? lr_const_in(c, LR_MAIN, name, p, p.region < 0, 1, out, 0, LR_KEY_CONST)
                                  : lr_const_at(c, node, name, p, out, LR_KEY_CONST);
 }
@@ -19981,47 +20037,12 @@ static LrCheck *lr_family(LoadRecord *r, const char *reader) {
   return &r->fam[LR_CHECK_MAX - 1];
 }
 
-static const char *lr_order_name(int o) {
-  return o == PROG_BEFORE ? "before" : o == PROG_AFTER ? "after" : o == PROG_SAME ? "same" : "unknown";
-}
-
 static void lr_node_desc(Compiler *c, int id, char *buf, size_t sz) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = elab_fresh(c);
   if (id < 0 || id >= r->n) { snprintf(buf, sz, "%d", id); return; }
   snprintf(buf, sz, "%d(%s line %d file %d at #%d)", id, nt_type(nt, id), (int)nt_int(nt, id, "node_line", 0),
            (int)nt_int(nt, id, "node_file", 0), r->at[id]);
-}
-
-/* prog_order answered `now` for (a, b), asked by `reader` */
-void elab_check_order(Compiler *c, const char *reader, int a, int b, int now) {
-  LoadRecord *r = lr_get(c);
-  int rec = elab_order(c, a, b);
-  LrCheck *f = lr_family(r, reader);
-  f->asked++;
-  if (rec == now) return;
-  f->differ++;
-  if (r->shown++ >= LR_CHECK_SHOW) return;
-  char da[96], db[96];
-  lr_node_desc(c, a, da, sizeof da); lr_node_desc(c, b, db, sizeof db);
-  fprintf(stderr, "spinel-elab-check: order reader=\"%s\" a=%s b=%s now=%s record=%s\n",
-          reader, da, db, lr_order_name(now), lr_order_name(rec));
-}
-
-/* prog_sort put the nodes of v in the order `now`; the record's is `rec` */
-void elab_check_sort(Compiler *c, const int *now, const int *rec, int n, const int *node_of) {
-  LoadRecord *r = lr_get(c);
-  LrCheck *f = lr_family(r, "prog_sort");
-  int moved = 0, first = -1;
-  for (int i = 0; i < n; i++) if (now[i] != rec[i]) { moved++; if (first < 0) first = i; }
-  f->asked++;
-  if (!moved) return;
-  f->differ++;
-  if (r->shown++ >= LR_CHECK_SHOW) return;
-  char da[96], db[96];
-  lr_node_desc(c, node_of ? node_of[now[first]] : now[first], da, sizeof da);
-  lr_node_desc(c, node_of ? node_of[rec[first]] : rec[first], db, sizeof db);
-  fprintf(stderr, "spinel-elab-check: sort n=%d moved=%d at=%d now=%s record=%s\n", n, moved, first, da, db);
 }
 
 /* The map the walk made as it went (was, wbits: each node's point at its
@@ -20432,7 +20453,7 @@ void elab_free(Compiler *c) {
   if (r->bnames) { lr_body_names_free(r->bnames); free(r->bnames); }
   for (int i = 0; i < r->nhdr; i++) free(r->hdr[i].leaf);
   free(r->hdr); free(r->hdr_head);
-  free(r->st); free(r->at); free(r->bits); free(r->site_load); free(r->dscope); free(r->bown); free(r->ddef); free(r->rend); free(r->rinst); free(r->rentry); free(r->rmade); free(r->ext); free(r->extix); free(r->cread); free(r->once); free(r->nb); free(r->nb_of); free(r->nbh); free(r->nbf); free(r);
+  free(r->st); free(r->at); free(r->lastin); free(r->bits); free(r->site_load); free(r->site_cut); free(r->dscope); free(r->bown); free(r->ddef); free(r->rend); free(r->rinst); free(r->rentry); free(r->rmade); free(r->ext); free(r->extix); free(r->cread); free(r->once); free(r->nb); free(r->nb_of); free(r->nbh); free(r->nbf); free(r);
   c->lrec = NULL;
 }
 

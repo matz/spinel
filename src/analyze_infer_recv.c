@@ -1475,9 +1475,19 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
    of pins pushed; -1 when an argument is a String subclass's, read as a
    copy, with nothing pushed. */
 static int arysub_arg_pins_push(Compiler *c, int id, TyKind rt) {
-  if (!comp_arysub_args_viewed(c, id, rt)) return 0;
   int an; const int *av = nt_call_args(c->nt, id, &an);
   int np = 0;
+  /* a Range subclass instance a builtin's call takes is its Range, boxed
+     (comp_rangesub_args_viewed) */
+  if (!comp_arysub_args_viewed(c, id, rt)) {
+    if (!comp_rangesub_args_viewed(c, id, rt)) return 0;
+    for (int i = 0; i < an && np < 8; i++) {
+      if (an_face_pinned(av[i]) || !comp_ty_is_rangesub(c, infer_type(c, av[i]))) continue;
+      an_retype_push(av[i], TY_POLY);
+      np++;
+    }
+    return np;
+  }
   for (int i = 0; i < an && np < 8; i++) {
     TyKind at = infer_type(c, av[i]);
     if (comp_ty_ary_root(c, at) < 0) continue;
@@ -1517,6 +1527,8 @@ int infer_arysub_call(Compiler *c, int id, TyKind *out) {
   if (an >= 0 && comp_ty_arysub_array(c, infer_type(c, an))) { *out = infer_type(c, an); return 1; }
   /* already re-inferring this receiver as its builtin: face_of reads the
      newest pin and the codegen face, so ask every pin of the inference */
+  /* (Kernel's function taking a Range subclass instance as its Range) */
+  if (recv < 0 && comp_rangesub_args_viewed(c, id, TY_UNKNOWN)) return infer_arysub_arg_call(c, id, TY_UNKNOWN, out);
   if (recv < 0 || face_of(recv) != TY_UNKNOWN || an_face_pinned(recv)) return 0;
   TyKind rt = infer_type(c, recv), k = TY_UNKNOWN;
   if (!comp_arysub_call(c, id, rt, &k)) return infer_arysub_arg_call(c, id, rt, out);
@@ -1527,7 +1539,9 @@ int infer_arysub_call(Compiler *c, int id, TyKind *out) {
              (hash == 3 && comp_timesub_copy_name(c, nt_str(c->nt, id, "name")));
   TyKind r = TY_UNKNOWN;
   if (k != TY_UNKNOWN) {
-    an_face_push(recv, k);
+    /* (a Range subclass instance is its Range boxed: no face) */
+    if (hash == 4) an_retype_push(recv, k);
+    else an_face_push(recv, k);
     /* the arguments it reads as Arrays, as the emitter views them too */
     int np = arysub_arg_pins_push(c, id, k);
     r = np < 0 ? TY_UNKNOWN : infer_call(c, id);

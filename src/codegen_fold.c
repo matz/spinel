@@ -2176,7 +2176,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_int _t%d = %s(_t%d, _t%d, _t%d);\n", tm, re_next, tre, ts, tpos);
   }
   else {
-    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_int _t%d = %s(sp_re_pat_%d, _t%d, _t%d);\n", tm, re_next, reidx, ts, tpos);
+    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_int _t%d = %s(%s, _t%d, _t%d);\n", tm, re_next, re_pat_name(reidx), ts, tpos);
   }
   /* the tail after the last match by its byte count: a NUL in it ends a C
      string, and the tail was cut there */
@@ -2219,6 +2219,14 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "lv_%s = %ssp_str_substr(_t%d, _t%d + _t%d, _t%d - _t%d)%s;\n",
                p0, box ? "sp_box_str_new(" : hnd ? "SP_STR_HDL(" : "", ts, tpos, tms, tme, tms,
                (box || hnd) ? ")" : "");
+  }
+  /* a `*rest` parameter: [match] alone, [] beside a required, optional or
+     post parameter, which takes the match */
+  {
+    char ms[160];
+    int named = p0 || block_opt_name(c, block, 0) || block_post_name(c, block, 0);
+    snprintf(ms, sizeof ms, "sp_str_substr(_t%d, _t%d + _t%d, _t%d - _t%d)", ts, tpos, tms, tme, tms);
+    emit_iter_bind_rest(c, block, named ? 1 : 0, TY_STRING, ms, g_pre, g_indent + 1);
   }
   IterStep st; emit_iter_step_open(c, block, 0, g_indent + 1, &st);
   int save = g_indent; g_indent++;
@@ -7600,9 +7608,15 @@ int emit_enum_with_index_expr(Compiler *c, int id, Buf *b) {
   free(rb.p);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", tres, tres);
+  /* (a gsub or gsub! Enumerator's substitution is walked match by match: each search runs after the block call
+     of the match before it, so it reads the pattern and the receiver as that block left them) */
+  int tw = ++g_tmp;
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_PolyArray *_t%d = sp_Enumerator_to_a(_t%d); SP_GC_ROOT(_t%d);\n",
-             ta, te, ta);
+  buf_printf(g_pre, "sp_GsubWalk _t%d; sp_enum_gsub_walk_init(&_t%d, _t%d); SP_GC_ROOT_RBVAL(_t%d.pat); SP_GC_ROOT_STR(_t%d.s); SP_GC_ROOT(_t%d.out);\n",
+             tw, tw, te, tw, tw, tw);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_PolyArray *_t%d = _t%d.e ? sp_PolyArray_new() : sp_Enumerator_to_a(_t%d); SP_GC_ROOT(_t%d);\n",
+             ta, tw, te, ta);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "sp_int _t%d = ", toff);
   if (wargc == 1 && wargv) emit_int_expr(c, wargv[0], g_pre);
@@ -7613,8 +7627,8 @@ int emit_enum_with_index_expr(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "int _t%d = sp_enum_with_index_copies(_t%d);\n", tk, te);
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++) {\n",
-             ti, ti, ta, ti);
+  buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d.e ? sp_enum_gsub_walk_next(&_t%d, _t%d) : _t%d < sp_PolyArray_length(_t%d); _t%d++) {\n",
+             ti, tw, tw, ta, ti, ta, ti);
   Scope *bs = comp_scope_of(c, block);
   if (p0) {
     LocalVar *b0 = p0_orig ? scope_local(bs, p0_orig) : NULL;
@@ -7647,7 +7661,9 @@ int emit_enum_with_index_expr(Compiler *c, int id, Buf *b) {
     char dv[24]; snprintf(dv, sizeof dv, "_t%d", tv);
     emit_block_value_into(c, block, dv, 1, g_indent + 1);
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "sp_PolyArray_push(_t%d, _t%d ? sp_enum_with_index_copy(_t%d, _t%d) : _t%d);\n", tres, tk, tk, tv, tv);
+    buf_printf(g_pre, "if (_t%d.e) sp_enum_gsub_walk_put(&_t%d, _t%d);\n", tw, tw, tv);
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "else sp_PolyArray_push(_t%d, _t%d ? sp_enum_with_index_copy(_t%d, _t%d) : _t%d);\n", tres, tk, tk, tv, tv);
   }
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   /* The kept answer is boxed, whatever the enumerator's method. The
@@ -7655,8 +7671,8 @@ int emit_enum_with_index_expr(Compiler *c, int id, Buf *b) {
      by it (an sp_StrArray * for a map over Strings, through a boxed
      receiver whose other arms are user methods) and the box could not be
      assigned to it, so a concrete type is unboxed here. */
-  char kept[96];
-  snprintf(kept, sizeof kept, "sp_enum_with_index_kept(_t%d, _t%d, _t%d)", te, ta, tres);
+  char kept[160];
+  snprintf(kept, sizeof kept, "(_t%d.e ? sp_enum_gsub_walk_finish(&_t%d) : sp_enum_with_index_kept(_t%d, _t%d, _t%d))", tw, tw, te, ta, tres);
   Repr kr = repr_of(c, id);
   TyKind kt = kr.as_ty;
   if (kr.kind == RK_BOXED || kt == TY_POLY || kt == TY_UNKNOWN || kt == TY_NIL || kt == TY_VOID) buf_puts(b, kept);

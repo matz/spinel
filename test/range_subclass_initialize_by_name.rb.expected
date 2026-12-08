@@ -1,0 +1,3 @@
+3..4
+[FrozenError, "can't modify frozen Range: 0..1"]
+[FrozenError, "can't modify frozen Range: 1..2"]

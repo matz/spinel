@@ -114,8 +114,7 @@ static void bi_put(Str *bi, const char *kind, const char *val) {
 }
 static void bi_put_toks(Str *bi, const char *kind, const char *toks) {
   if (!toks || !*toks) return;
-  char *d = strdup(toks);
-  if (!d) return;
+  char *d = sp_xstrdup(toks);
   for (char *t = strtok(d, " \t"); t; t = strtok(NULL, " \t")) bi_put(bi, kind, t);
   free(d);
 }
@@ -146,8 +145,7 @@ static void add_host_libs(Str *cmd, Str *bi, int uses_crypt) {
    space), and into the --print-build report by kind. */
 static void add_platform_flags(Str *cmd, Str *bi, const char *flags, const char *lib_dir) {
   if (!flags || !*flags) return;
-  char *d = strdup(flags);
-  if (!d) return;
+  char *d = sp_xstrdup(flags);
   for (char *t = strtok(d, " "); t; t = strtok(NULL, " ")) {
     char tok[4200];
     const char *at = strstr(t, "@LIB@");
@@ -179,19 +177,9 @@ static int proc_id(void) {
   return (int)getpid();
 }
 
-static const char *temp_dir(void) {
-  const char *t = getenv("TMPDIR");
-#if defined(_WIN32)
-  if (!t || !*t) t = getenv("TEMP");
-  if (!t || !*t) t = getenv("TMP");
-#endif
-  if (!t || !*t) t = "/tmp";
-  return t;
-}
-
 /* Build "<tmpdir>/spinel_<tag>_<pid>_<n><ext>" into `out`. */
 static void make_temp_path(char *out, size_t sz, const char *tag, int n, const char *ext) {
-  snprintf(out, sz, "%s%cspinel_%s_%d_%d%s", temp_dir(), PATH_SEP, tag, proc_id(), n, ext);
+  snprintf(out, sz, "%s%cspinel_%s_%d_%d%s", sp_driver_temp_dir(), PATH_SEP, tag, proc_id(), n, ext);
 }
 
 /* The file a bare command name runs, found on PATH as the shell finds it:
@@ -386,52 +374,24 @@ static int cc_part_cmp(const void *a, const void *b) {
   return x - y;
 }
 
-/* Delete a flat scratch directory (pre.i, header, part files and objects)
-   without invoking a shell, so cleanup works identically on POSIX and Windows. */
-static void remove_split_dir(const char *dir) {
-  DIR *d = opendir(dir);
-  if (d) {
-    struct dirent *e;
-    while ((e = readdir(d)) != NULL) {
-      if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
-      char p[4400];
-      snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
-      remove(p);
-    }
-    closedir(d);
-  }
-  rmdir(dir);
-}
-
-/* Shell quote character for literal paths: single quotes on POSIX (preserving
-   `$` / backticks / backslashes), double quotes on Windows cmd.exe (where
-   single quotes are passed literally). */
-#ifdef _WIN32
-#define SP_SHQ "\""
-#else
-#define SP_SHQ "'"
-#endif
-
 static int cc_split_build(const char *cmd, size_t src_at, size_t src_end,
                           const char *c_path, int jobs) {
-  extern char **environ;
   if (jobs > 64) jobs = 64;
   int nparts = g_split_parts > jobs ? g_split_parts : jobs;
   if (nparts > 256) nparts = 256;
   /* the scratch goes where TMPDIR (or TEMP/TMP on Windows) says, /tmp by
      default: a large program's preprocessed unit and parts take several GB (#9267) */
-  const char *tmpd = temp_dir();
+  const char *tmpd = sp_driver_temp_dir();
   char dir[4096];
   snprintf(dir, sizeof dir, "%s/spinel_split_XXXXXX", tmpd);
 #if defined(_WIN32)
   for (char *s = dir; *s; s++) if (*s == '\\') *s = '/';
 #endif
   if (!mkdtemp(dir)) return -1;
-  char flags[16384];
-  if (src_at >= sizeof flags) { remove_split_dir(dir); return -1; }
+  char *flags = sp_xmalloc(src_at + 1);
   memcpy(flags, cmd, src_at); flags[src_at] = 0;
   char pre[4200]; snprintf(pre, sizeof pre, "%s/pre.i", dir);
-  size_t cl = strlen(flags) + strlen(c_path) + strlen(pre) + 64;
+  size_t cl = src_at + strlen(c_path) + strlen(pre) + 64;
   char *c1 = sp_xmalloc(cl);
   /* -E keeps the line markers: csplit.c replays them, so the parts know which
      lines are system headers and which are the .rb (#8579). */
@@ -447,43 +407,28 @@ static int cc_split_build(const char *cmd, size_t src_at, size_t src_end,
   sp_timing_end(tm_split, "cc_split", "");
   double tm_cc = sp_timing_now();
   /* the parts through `jobs` slots, the biggest first */
-  int *order = sp_xmalloc(sizeof(int) * (size_t)nparts);
-  off_t *bytes = sp_xcalloc((size_t)nparts, sizeof(off_t));
-  pid_t *pids = sp_xcalloc((size_t)nparts, sizeof(pid_t));
-  for (int k = 0; k < nparts; k++) {
-    struct stat pst;
-    order[k] = k;
-    if (rc == 0 && stat(parts[k], &pst) == 0) bytes[k] = pst.st_size;
-  }
-  cc_part_bytes = bytes;
-  qsort(order, (size_t)nparts, sizeof order[0], cc_part_cmp);
-  int next = 0, running = 0;
-  while (rc == 0 && (next < nparts || running > 0)) {
-    while (rc == 0 && next < nparts && running < jobs) {
-      int k = order[next++];
-      size_t ql = strlen(flags) + 2 * strlen(parts[k]) + 64;
-      char *q = sp_xmalloc(ql);
-      snprintf(q, ql, "%s -c " SP_SHQ "%s" SP_SHQ " -o " SP_SHQ "%s.o" SP_SHQ, flags, parts[k], parts[k]);
-      fflush(NULL);
-      char *sh_argv[] = { (char *)"sh", (char *)"-c", q, NULL };
-      pid_t p = 0;
-      /* posix_spawn works on both POSIX and Windows (lib/win32 implements
-         posix_spawn over CreateProcess, whereas fork returns ENOSYS) */
-      int sp_rc = posix_spawn(&p, "/bin/sh", NULL, NULL, sh_argv, environ);
-      free(q);
-      if (sp_rc != 0 || p <= 0) { rc = -1; break; }
-      pids[k] = p; running++;
+  if (rc == 0) {
+    int *order = sp_xmalloc(sizeof(int) * (size_t)nparts);
+    off_t *bytes = sp_xcalloc((size_t)nparts, sizeof(off_t));
+    for (int k = 0; k < nparts; k++) {
+      struct stat pst;
+      order[k] = k;
+      if (stat(parts[k], &pst) == 0) bytes[k] = pst.st_size;
     }
-    if (running == 0) break;
-    int st = 0;
-    pid_t done = wait(&st);
-    if (done < 0) { if (errno == EINTR) continue; rc = -1; break; }
-    for (int k = 0; k < nparts; k++)
-      if (pids[k] == done) { pids[k] = 0; running--; if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) rc = -1; break; }
+    cc_part_bytes = bytes;
+    qsort(order, (size_t)nparts, sizeof order[0], cc_part_cmp);
+    cc_part_bytes = NULL;
+    char **cmds = sp_xmalloc(sizeof(char *) * (size_t)nparts);
+    for (int i = 0; i < nparts; i++) {
+      int k = order[i];
+      size_t ql = src_at + 2 * strlen(parts[k]) + 64;
+      cmds[i] = sp_xmalloc(ql);
+      snprintf(cmds[i], ql, "%s -c " SP_SHQ "%s" SP_SHQ " -o " SP_SHQ "%s.o" SP_SHQ, flags, parts[k], parts[k]);
+    }
+    if (sp_driver_pool_run(cmds, nparts, jobs) >= 0) rc = -1;
+    for (int i = 0; i < nparts; i++) free(cmds[i]);
+    free(cmds); free(order); free(bytes);
   }
-  /* (a failure stops starting parts; the ones still running are waited for) */
-  for (int k = 0; k < nparts; k++) if (pids[k] > 0) { int st = 0; while (waitpid(pids[k], &st, 0) < 0 && errno == EINTR) { } }
-  free(pids); free(order); free(bytes);
   { char ex[48]; snprintf(ex, sizeof ex, " jobs=%d parts=%d", jobs, nparts); sp_timing_end(tm_cc, "cc_compile", ex); }
   double tm_lk = sp_timing_now();
   if (rc == 0) {
@@ -499,8 +444,9 @@ static int cc_split_build(const char *cmd, size_t src_at, size_t src_end,
   }
   sp_timing_end(tm_lk, "cc_link", "");
   /* the pieces are scratch either way */
-  if (!getenv("SPINEL_KEEP_SPLIT")) remove_split_dir(dir);
+  if (!getenv("SPINEL_KEEP_SPLIT")) sp_driver_rm_flat_dir(dir);
   else fprintf(stderr, "spinel: split kept at %s\n", dir);
+  free(flags);
   free(parts);
   return rc;
 }
@@ -1890,6 +1836,19 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
 /* Link the emitted C file into a native/WASI binary (or emit --print-build
    ingredients / --incremental unit directory), and run it in -E mode. Takes
    ownership of csrc. */
+static int paths_refer_same_file(const char *a, const char *b) {
+  if (!a || !b) return 0;
+#if !defined(_WIN32)
+  struct stat sa, sb;
+  if (stat(a, &sa) == 0 && stat(b, &sb) == 0)
+    return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+#endif
+  char *ra = realpath(a, NULL), *rb = realpath(b, NULL);
+  int same = ra && rb && strcmp(ra, rb) == 0;
+  free(ra); free(rb);
+  return same;
+}
+
 static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_define,
                           const char *cc_width_flag, int target_i386, const char *basename,
                           const char *c_path, int c_is_temp, char *csrc) {
@@ -1916,7 +1875,7 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
   int uses_cext, gc_none;
   const char *rt_lib = runtime_archive(csrc, uses_threads, o->target_wasi, o->exc_abort ? (o->want_g ? 2 : 1) : 0, &uses_cext, &gc_none);
   free(csrc);
-  if (!rt_lib) { if (c_is_temp) remove(c_path); return 1; }
+  if (!rt_lib) goto fail_early;
   /* wasm has no threads without SharedArrayBuffer and no stack switching
      without asyncify: the runtime archive there is the single-threaded one,
      and a program that reaches for Thread is refused here, where the reason
@@ -1925,8 +1884,7 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
     const char *tname = o->target_em ? "wasm32-emscripten" : "wasm32-wasi";
     if (uses_threads) {
       fprintf(stderr, "spinel: Thread, Mutex, Queue and ConditionVariable are not available on %s\n", tname);
-      if (c_is_temp) remove(c_path);
-      return 1;
+      goto fail_early;
     }
     /* (a --debug or -g build's abort runtime gives the full uncaught report) */
     static char wrt[128];
@@ -1937,16 +1895,22 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
     if (o->run_mode) {
       if (o->target_em) fprintf(stderr, "spinel: -E cannot run a wasm32-emscripten build; build it and run it with node or a browser\n");
       else fprintf(stderr, "spinel: -E cannot run a wasm32-wasi module; build it and run it with wasmtime\n");
-      if (c_is_temp) remove(c_path);
-      return 1;
+      goto fail_early;
     }
   }
   int cc_newlib = (!o->target_wasi && !sp_streq(o->cc_cmd, "cc")) ? probe_newlib(o->cc_cmd) : 0;
   if (cc_newlib && uses_threads) {
     fprintf(stderr, "spinel: Thread, Mutex, Queue and ConditionVariable are not available on newlib\n");
-    if (c_is_temp) remove(c_path);
-    return 1;
+    goto fail_early;
   }
+  goto ready_to_link;
+fail_early:
+  free(ffi_links.p);
+  free(ffi_cflags.p);
+  free(native_objs.p);
+  if (c_is_temp) remove(c_path);
+  return 1;
+ready_to_link:;
 
   /* Output binary path: -E uses a temp so the cwd stays clean. */
   char bin_path[4096];
@@ -1959,6 +1923,12 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
   }
   else {
     snprintf(bin_path, sizeof bin_path, "%s%s", o->output ? o->output : basename, o->output ? "" : o->target_em ? ".js" : o->target_wasi ? ".wasm" : EXE_SUFFIX);
+    if (!o->eval_used && !o->output && !o->print_build && !(o->c_only && inc_flags.on) &&
+        paths_refer_same_file(o->source, bin_path)) {
+      fprintf(stderr, "spinel: default output '%s' would overwrite source '%s' (use -o to specify an output path)\n",
+              bin_path, o->source);
+      goto fail_early;
+    }
   }
 
   Str cmd = {0};
@@ -2045,6 +2015,14 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
   return run_rc ? 1 : 0;
 }
 
+static char g_eval_cleanup_path[4096];
+static void cleanup_eval_temp(void) {
+  if (g_eval_cleanup_path[0] &&
+      (remove(g_eval_cleanup_path) == 0 || errno == ENOENT)) {
+    g_eval_cleanup_path[0] = '\0';
+  }
+}
+
 int main(int argc, char **argv) {
 #ifdef SP_WORK_COUNT
   atexit(work_report);
@@ -2070,6 +2048,8 @@ int main(int argc, char **argv) {
   if (o.eval_used) {
     make_temp_path(eval_path, sizeof eval_path, "eval", 0, ".rb");
     if (!write_text_file(eval_path, o.eval_src.p ? o.eval_src.p : "")) return 1;
+    snprintf(g_eval_cleanup_path, sizeof g_eval_cleanup_path, "%s", eval_path);
+    atexit(cleanup_eval_temp);
     o.source = eval_path;
     g_opt_eval_path = eval_path;
   }
@@ -2122,8 +2102,8 @@ int main(int argc, char **argv) {
     if (sl) b = sl + 1;
     strncpy(basename, b, sizeof basename - 1);
     basename[sizeof basename - 1] = '\0';
-    char *dot = strstr(basename, ".rb");
-    if (dot && dot[3] == '\0') *dot = '\0';
+    size_t bl = strlen(basename);
+    if (bl > 3 && strcmp(basename + bl - 3, ".rb") == 0) basename[bl - 3] = '\0';
   }
 
   if (extract_rbs_seeds(argv[0], o.rbs_dir)) return 1;
@@ -2159,7 +2139,7 @@ int main(int argc, char **argv) {
   const char *cc_width_flag = probe_target_platform(o.cc_cmd, o.target_wasi, &sp_target_int_bits, &target_i386);
   double tm_front = sp_timing_now();
   NodeTable *nt = sp_parse_file(o.source, argv[0]);
-  if (eval_path[0]) remove(eval_path);
+  cleanup_eval_temp();
   if (!nt) {
     /* an inline RBS error has been reported at the annotation */
     if (!sp_inline_rbs_failed && !sp_parse_reported) fprintf(stderr, "spinel: parse failed for '%s'\n", o.source);

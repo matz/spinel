@@ -256,7 +256,7 @@ eql_spec__001	PASS
 eql_spec__sh001	PASS
 eql_spec__sh002	PASS
 eql_spec__sh003	HARNESS-SKEW
-eql_spec__sh004	REJECT
+eql_spec__sh004	PASS
 eql_spec__sh005	REJECT-BYDESIGN
 equal_value_spec__001	PASS
 equal_value_spec__002	REJECT-BYDESIGN
@@ -264,7 +264,7 @@ equal_value_spec__003	PASS
 equal_value_spec__sh001	PASS
 equal_value_spec__sh002	PASS
 equal_value_spec__sh003	HARNESS-SKEW
-equal_value_spec__sh004	REJECT
+equal_value_spec__sh004	PASS
 equal_value_spec__sh005	REJECT-BYDESIGN
 exclude_end_spec__001	ERROR
 exclude_end_spec__002	ERROR
@@ -283,7 +283,7 @@ first_spec__sh001	PASS
 frozen_spec__001	PASS
 frozen_spec__002	PASS
 frozen_spec__003	REJECT
-frozen_spec__004	ERROR
+frozen_spec__004	PASS
 hash_spec__001	PASS
 hash_spec__002	PASS
 hash_spec__003	PASS
@@ -366,12 +366,12 @@ include_spec__sh012	PASS
 include_spec__sh013	PASS
 include_spec__sh014	PASS
 initialize_spec__001	ERROR
-initialize_spec__002	ERROR
-initialize_spec__003	ERROR
-initialize_spec__004	ERROR
-initialize_spec__005	ERROR
-initialize_spec__006	ERROR
-initialize_spec__007	ERROR
+initialize_spec__002	PASS
+initialize_spec__003	PASS
+initialize_spec__004	PASS
+initialize_spec__005	PASS
+initialize_spec__006	PASS
+initialize_spec__007	PASS
 inspect_spec__001	PASS
 inspect_spec__002	REJECT-BYDESIGN
 inspect_spec__003	PASS

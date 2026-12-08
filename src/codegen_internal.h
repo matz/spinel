@@ -1225,8 +1225,8 @@ void unit_pragma_reset(Buf *dst);
 void unit_file_key(const NodeTable *nt, int node, char *out, size_t sz);
 
 /* Static regex-literal table: each distinct (source, flags) pair compiles once
-   to an sp_re_pat_<i> global initialized in sp_tu_init(). */
-typedef struct { char **src; int *flg; int count, cap; } CgRegexTable;
+   to a global initialized in sp_tu_init(), named by re_pat_name. */
+typedef struct { char **src; int *flg; char **name; int count, cap; } CgRegexTable;
 extern CgRegexTable g_re;
 #define g_re_src   (g_re.src)
 #define g_re_flg   (g_re.flg)
@@ -1946,6 +1946,7 @@ void emit_case_expr(Compiler *c, int id, Buf *b);
 /* Find or add a RegularExpressionNode literal; returns its table index, or
    -1 if the node isn't a static regex literal. */
 int re_lit_index(Compiler *c, int nid);
+const char *re_pat_name(int i);   /* the C name of regex table entry i */
 int re_lit_node(Compiler *c, int nid);
 /* Codegen's whole-program lookups, built once and rebuilt when the node or
    scope count changes (#4966). cg_scope_nodes: the node ids whose nscope is
@@ -3177,6 +3178,7 @@ int view_push_root_arm(int cid);
    pushed and popped like a view (view_pop) and put back by view_unwind
    (face_of, analyze.h). */
 int view_push_face(int node, TyKind kind);
+int view_push_retype_face(int node, TyKind kind);
 /* the statement whose prelude buffer `pre` is open (emit_with_prelude), and
    the innermost such statement: 0 when none is open. view_push_stmt answers
    -1 (nothing to pop) when the stack is too deep to take one. */

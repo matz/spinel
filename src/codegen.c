@@ -5120,19 +5120,16 @@ static int fi_fiber_stack_risk_scan(Compiler *c) {
    there; on the process stack the same frame has megabytes to sit in. */
 int fi_fiber_stack_risk(Compiler *c) {
   const NodeTable *nt = c->nt;
-  int has_lrec = c->lrec != NULL;
   unsigned shape = comp_class_shape_gen();
   if (!c->fiber_risk_memo.ans || c->fiber_risk_memo.count != nt->count ||
       c->fiber_risk_memo.version != nt->version || c->fiber_risk_memo.edits != nt->edits ||
-      c->fiber_risk_memo.ncls != c->nclasses || c->fiber_risk_memo.shape != shape ||
-      c->fiber_risk_memo.has_lrec != has_lrec) {
+      c->fiber_risk_memo.ncls != c->nclasses || c->fiber_risk_memo.shape != shape) {
     c->fiber_risk_memo.ans = 1 + fi_fiber_stack_risk_scan(c);
     c->fiber_risk_memo.count = nt->count;
     c->fiber_risk_memo.version = nt->version;
     c->fiber_risk_memo.edits = nt->edits;
     c->fiber_risk_memo.ncls = c->nclasses;
     c->fiber_risk_memo.shape = shape;
-    c->fiber_risk_memo.has_lrec = has_lrec;
   }
   return c->fiber_risk_memo.ans == 2;
 }
@@ -12728,6 +12725,9 @@ void arysub_box_id(Compiler *c, TyKind t, Buf *b) {
   if (comp_ary_is_str(c, oc)) { buf_puts(b, "SP_BUILTIN_STRBUF"); return; }
   /* a Time subclass instance is boxed as its Time, which it starts with */
   if (comp_ary_is_time(c, oc)) { buf_puts(b, "SP_BUILTIN_TIME"); return; }
+  /* a Range subclass instance is boxed as its Range, whose kind the
+     instance itself says: sp_box_obj reads it for this id */
+  if (comp_ary_is_range(c, oc)) { buf_puts(b, "SP_BUILTIN_RANGE_SUB"); return; }
   /* a Hash subclass instance is boxed as its Hash */
   if (comp_ary_is_hash(c, oc)) { buf_puts(b, hash_box_cls(comp_ary_kind(c, oc))); return; }
   switch (comp_ary_kind(c, oc)) {
@@ -12792,6 +12792,7 @@ static unsigned char program_bsub_flags(Compiler *c) {
     if (c->classes[k].ary_hash) f |= 1;
     if (c->classes[k].ary_str) f |= 2;
     if (c->classes[k].ary_time) f |= 4;
+    if (c->classes[k].ary_range) f |= 8;
   }
   c->bsub_ncls = c->nclasses + 1;
   c->bsub_shape = shape;
@@ -12801,6 +12802,7 @@ static unsigned char program_bsub_flags(Compiler *c) {
 static int program_has_hashsub(Compiler *c) { return (program_bsub_flags(c) & 1) != 0; }
 int program_has_strsub(Compiler *c) { return (program_bsub_flags(c) & 2) != 0; }
 int program_has_timesub(Compiler *c) { return (program_bsub_flags(c) & 4) != 0; }
+int program_has_rangesub(Compiler *c) { return (program_bsub_flags(c) & 8) != 0; }
 
 /* Whether the boxed value `v` is an instance of a String subclass that
    answers `name` itself (comp_strsub_own_classes), as a C test; 0 when no
@@ -12850,6 +12852,9 @@ static void emit_arysub_machinery(Compiler *c, Buf *b) {
   if (program_has_hashsub(c)) buf_puts(b, "||sp_poly_is_hash_kind(v.cls_id)");
   if (program_has_strsub(c)) buf_puts(b, "||v.cls_id==SP_BUILTIN_STRBUF");
   if (program_has_timesub(c)) buf_puts(b, "||v.cls_id==SP_BUILTIN_TIME");
+  if (program_has_rangesub(c))
+    buf_puts(b, "||v.cls_id==SP_BUILTIN_RANGE||v.cls_id==SP_BUILTIN_FLOAT_RANGE||v.cls_id==SP_BUILTIN_STR_RANGE"
+                "||v.cls_id==SP_BUILTIN_TIME_RANGE||v.cls_id==SP_BUILTIN_OBJ_RANGE");
   buf_puts(b, "))return -1;\n");
   buf_puts(b, "  void(*s)(void*)=((sp_gc_hdr*)((char*)v.v.p-sizeof(sp_gc_hdr)))->scan;\n");
   for (int k = 0; k < c->nclasses; k++)
@@ -12882,6 +12887,7 @@ static void emit_timesub_copy(Compiler *c, Buf *b) {
 const char *arysub_array_ctype(Compiler *c, int cid) {
   if (comp_ary_is_str(c, cid)) return "sp_String";
   if (comp_ary_is_time(c, cid)) return "sp_Time";
+  if (comp_ary_is_range(c, cid)) return "sp_RangeSub";
   if (comp_ary_is_hash(c, cid)) {
     static char hb[32];
     snprintf(hb, sizeof hb, "sp_%sHash", ty_hash_cname(comp_ary_kind(c, cid)));
@@ -12910,7 +12916,7 @@ static void emit_arysub_alloc(Compiler *c, ClassInfo *ci, Buf *b) {
   int hash = comp_ary_is_hash(c, cid);
   buf_printf(b, "  sp_%s *self = (sp_%s *)sp_gc_alloc(sizeof(sp_%s), ", cn, cn, cn);
   /* a Time is a value: nothing to free */
-  if (sp_streq(at, "sp_PolyArray") || sp_streq(at, "sp_Time")) buf_puts(b, "NULL");
+  if (sp_streq(at, "sp_PolyArray") || sp_streq(at, "sp_Time") || sp_streq(at, "sp_RangeSub")) buf_puts(b, "NULL");
   else buf_printf(b, "%s_fin", at);
   /* a String subclass's handle frees its payload as a String does */
   buf_printf(b, ", sp_%s__gc_scan);\n", cn);
@@ -12939,6 +12945,13 @@ static void emit_arysub_alloc(Compiler *c, ClassInfo *ci, Buf *b) {
     /* the Time value itself; frozen is the header bit */
     buf_puts(b, "  d->ary = o->ary;\n");
     buf_puts(b, "  if (mode == 1 ? sp_gc_is_frozen(o) : mode == 3) sp_gc_freeze(d);\n");
+    buf_puts(b, "  return d;\n}\n");
+    return;
+  }
+  if (comp_ary_is_range(c, cid)) {
+    /* the Range's ends, and the frozen state its copy takes */
+    buf_puts(b, "  sp_rangesub_copy(&d->ary, &o->ary, mode);\n");
+    if (c->classes[cid].computed_ivar_set) buf_puts(b, "  sp_bivar_copy_obj(o, d);\n");
     buf_puts(b, "  return d;\n}\n");
     return;
   }
@@ -13136,6 +13149,8 @@ static void emit_class_scan(Compiler *c, ClassInfo *ci, Buf *b) {
     if (sp_streq(at, "sp_PolyArray") || sp_streq(at, "sp_StrArray") ||
         (comp_ary_is_hash(c, cid) && !sp_streq(at, "sp_IntIntHash")))
       buf_printf(b, "  %s_scan(p);\n", at);
+    /* the ends a Range of its kind keeps on the heap */
+    if (comp_ary_is_range(c, cid)) buf_puts(b, "  sp_RangeSub_scan(p);\n");
   }
   if (is_exc_iv) {
     buf_puts(b, "  sp_mark_string(o->msg);\n");
@@ -16373,6 +16388,11 @@ static void emit_obj_inspect_dispatch(Compiler *c, Buf *b) {
     /* a Time subclass instance's #to_s is its Time's */
     if (tci->ary_root > 0 && comp_ary_is_time(c, i)) {
       buf_printf(b, "    case %d: return SP_STR_BOX(sp_Time_to_s((sp_Time *)p));\n", i);
+      continue;
+    }
+    /* a Range subclass instance's #to_s is its Range's */
+    if (tci->ary_root > 0 && comp_ary_is_range(c, i)) {
+      buf_printf(b, "    case %d: return SP_STR_BOX(sp_RangeSub_to_s((sp_RangeSub *)p));\n", i);
       continue;
     }
     if (tci->ary_root > 0) {
@@ -20394,7 +20414,7 @@ static int program_has_guarded_exc_mixin(Compiler *c) {
 }
 static void emit_regex_section(Compiler *c, Buf *b) {
   for (int i = 0; i < g_re_count; i++) {
-    buf_printf(b, "static mrb_regexp_pattern *sp_re_pat_%d;\n", i);
+    buf_printf(b, "static mrb_regexp_pattern *%s;\n", re_pat_name(i));
   }
   /* sp_tu_init wires the hooks below. When none apply (a trivial program uses
      no symbols, regex, class machinery, or heap globals) neither the function
@@ -20723,10 +20743,10 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     for (int i = 0; i < g_re_count; i++) {
       buf_puts(b, "  sp_re_startup_err = NULL;\n");
       buf_puts(b, "  if (setjmp(sp_re_startup_jmp) == 0) {\n");
-      buf_printf(b, "    sp_re_pat_%d = re_compile(", i);
+      buf_printf(b, "    %s = re_compile(", re_pat_name(i));
       emit_str_literal(b, g_re_src[i]);
       buf_printf(b, ", %d, %d);\n", (int)strlen(g_re_src[i]), g_re_flg[i]);
-      buf_printf(b, "  }\nelse {\n    (void)sp_re_pat_%d;\n    sp_re_startup_fail();\n  }\n", i);
+      buf_printf(b, "  }\nelse {\n    (void)%s;\n    sp_re_startup_fail();\n  }\n", re_pat_name(i));
     }
   }
   /* From here on (runtime Regexp.new / dynamic patterns), a compile error
@@ -22502,7 +22522,7 @@ static void scan_prologue_features(Compiler *c) {
        (`class A < Array; end; p A.new([1])`), though its slots are typed as
        the class */
     for (int k = 0; k < c->nclasses && !polyish; k++)
-      if (comp_ary_root(c, k) >= 0 && !comp_ary_is_str(c, k) && !comp_ary_is_time(c, k)) polyish = 1;
+      if (comp_ary_root(c, k) >= 0 && !comp_ary_is_str(c, k) && !comp_ary_is_time(c, k) && !comp_ary_is_range(c, k)) polyish = 1;
 #undef SP_TT
     g_tu_poly_values = polyish;
     if (polyish) { g_emit_sym_rt = 1; g_emit_class_names = 1; }
@@ -27076,13 +27096,17 @@ static const char *file_top_storage(void) { return g_debug ? "" : "static "; }
 /* ...and the flag of each native library whose require stands as a value
    (native_load_flag), once. */
 typedef struct { Compiler *c; Buf *b; } NativeFlags;
+static void emit_native_flag_decl(Buf *b, const char *fl) {
+  char decl[128];
+  snprintf(decl, sizeof decl, "static int %s;\n", fl);
+  if (!b->p || !strstr(b->p, decl)) buf_puts(b, decl);
+}
 static void emit_native_flag(void *ud, int load) {
   NativeFlags *q = ud;
-  char fl[96], decl[128];
+  char fl[96];
   if (is_native_lib_at_boot(nt_str(q->c->nt, load, "path"))) return;
   native_load_flag(q->c->nt, load, fl, sizeof fl);
-  snprintf(decl, sizeof decl, "static int %s;\n", fl);
-  if (!q->b->p || !strstr(q->b->p, decl)) buf_puts(q->b, decl);
+  emit_native_flag_decl(q->b, fl);
 }
 /* What a path computed when it runs and known to no set may name
    (sp_require_search): each file of the program with its flag and
@@ -27351,6 +27375,7 @@ char *codegen_program(const NodeTable *nt) {
   memset(&g_proc_protos, 0, sizeof g_proc_protos);
   if (g_pool_fwd) memset(g_pool_fwd, 0, (size_t)g_pool_fwd_n);
   unit_reset();
+  for (int i = 0; i < g_re_count; i++) free(g_re.name[i]);
   g_re_count = 0;
   buf_puts(&b, "/* Generated by Spinel AOT compiler */\n");
   /* ext mode: the program-hook family (sp_sym_to_s, sp_class_to_s, ...) gets
@@ -28244,6 +28269,7 @@ char *codegen_program(const NodeTable *nt) {
   if (g_plan_check) ucall_report(c);
   sp_timing_end(tcg, "cg_finish", "");
   cg_slow_report(c);
+  if (getenv("SPINEL_TAG_CHECK")) comp_node_tag_check(c);
   comp_free(c);
   if (types_out && !g_opt_emit_types_keep_c) return sp_xstrdup("");
   return b.p;

@@ -5855,7 +5855,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
       /* a Regexp separator splits with the engine, the way the expression
          arm does; it is the one class the pattern slot must not word as a
          wrong argument */
-      else if (reli >= 0) buf_printf(b, "sp_re_split(sp_re_pat_%d, %s);\n", reli, rb.p ? rb.p : "");
+      else if (reli >= 0) buf_printf(b, "sp_re_split(%s, %s);\n", re_pat_name(reli), rb.p ? rb.p : "");
       else if (repr_of(c, sp_argv[0]).as_ty == TY_REGEX) {
         buf_puts(b, "sp_re_split("); emit_expr(c, sp_argv[0], b);
         buf_printf(b, ", %s);\n", rb.p ? rb.p : "");
@@ -5866,7 +5866,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     }
     else {
       int reli = re_lit_index(c, sp_argv[0]);
-      if (reli >= 0) buf_printf(b, "sp_re_split_limit(sp_re_pat_%d, %s, ", reli, rb.p ? rb.p : "");
+      if (reli >= 0) buf_printf(b, "sp_re_split_limit(%s, %s, ", re_pat_name(reli), rb.p ? rb.p : "");
       else if (repr_of(c, sp_argv[0]).as_ty == TY_REGEX) {
         buf_puts(b, "sp_re_split_limit("); emit_expr(c, sp_argv[0], b);
         buf_printf(b, ", %s, ", rb.p ? rb.p : "");
@@ -5951,14 +5951,14 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
       emit_indent(b, indent);
       buf_printf(b, "const char *_t%d = NULL; SP_GC_ROOT_STR(_t%d);\n", ti, ti);
       emit_indent(b, indent);
-      buf_printf(b, "while ((_t%d = sp_re_scan_next(sp_re_pat_%d, &_t%d)) != NULL) {\n", ti, sc_re, tm);
+      buf_printf(b, "while ((_t%d = sp_re_scan_next(%s, &_t%d)) != NULL) {\n", ti, re_pat_name(sc_re), tm);
       snprintf(sc_get, sizeof sc_get, "_t%d", ti);
       snprintf(sc_get_e, sizeof sc_get_e, "SP_STR_HDL(_t%d)", ti);
     }
     else {
     if (sc_re >= 0)
-      buf_printf(b, "sp_StrArray *_t%d = sp_re_scan(sp_re_pat_%d, %s);\n",
-                 tm, sc_re, rb.p ? rb.p : "");
+      buf_printf(b, "sp_StrArray *_t%d = sp_re_scan(%s, %s);\n",
+                 tm, re_pat_name(sc_re), rb.p ? rb.p : "");
     else {
       buf_printf(b, "sp_StrArray *_t%d = sp_str_scan(%s, ", tm, rb.p ? rb.p : "");
       emit_expr(c, sc_argv[0], b); buf_puts(b, ");\n");
@@ -6631,6 +6631,14 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
        boxed value cannot return.) */
     int ewa = with_index_each_array(c, id);
     if (ewa >= 0 && ty_is_array(repr_of(c, ewa).as_ty)) return 0;
+    /* ...nor `str.gsub(pat).with_index { }` and its gsub!: the expression path sets the match variables to each
+       match before its block call and runs the substitution, which a gsub! writes to the receiver
+       (emit_enum_with_index_expr) */
+    if (nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "block") < 0) {
+      const char *gm = nt_str(nt, recv, "name");
+      int gx = nt_ref(nt, recv, "receiver");
+      if (gm && (sp_streq(gm, "gsub") || sp_streq(gm, "gsub!")) && gx >= 0 && repr_of(c, gx).as_ty == TY_STRING) return 0;
+    }
     int wargc; const int *wargv = nt_call_args(nt, id, &wargc);
     if (wargc <= 1) {
       const char *p1_orig = block_param_name(c, block, 1);

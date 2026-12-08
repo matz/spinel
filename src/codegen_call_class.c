@@ -8157,20 +8157,25 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
   MdChain mc;
   md_chain_index(&mc, names, nn);
   buf_puts(b, "  switch ("); emit_class_value_key(c, -1, "k", b); buf_puts(b, ") {\n");
+  static const char *const init_hooks[4] = { "initialize", "initialize_copy", "initialize_clone", "initialize_dup" };
   for (int k = 0; k < c->nclasses; k++) {
     Buf rows; memset(&rows, 0, sizeof rows);
     int nrows = 0;
+    unsigned init_emitted = 0;
     md_chain_class(c, &mc, k);
     for (int i = 0; i < nn; i++) {
       const char *qm = names[i];
       if (!md_chain_has(c, &mc, k, i)) continue;
       if (name_is_synth_method(c, qm) || comp_method_is_private_helper(c, k, qm)) continue;
+      int hidx = -1;
+      for (int h = 0; h < 4; h++) if (sp_streq(qm, init_hooks[h])) { hidx = h; break; }
       if (cplan_undefined(c, k, 0, qm)) {
-        if (is_initialize_hook_name(qm)) {
+        if (hidx >= 0) {
           buf_puts(&rows, "      if (!strcmp(name, \"");
           emit_c_escaped(&rows, qm);
           buf_puts(&rows, "\")) return 0;\n");
           nrows++;
+          init_emitted |= (1u << hidx);
         }
         continue;
       }
@@ -8183,6 +8188,7 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
         emit_c_escaped(&rows, qm);
         buf_printf(&rows, "\")) return (%d & mask) != 0;\n", vb ? vb : 1);
         nrows++;
+        if (hidx >= 0) init_emitted |= (1u << hidx);
         continue;
       }
       if (!pr.table) continue;
@@ -8203,6 +8209,24 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
         buf_puts(&rows, ") & mask) != 0;\n");
       } else buf_printf(&rows, "\")) return (inherit || %d) && (%d & mask) != 0;\n", own, vis);
       nrows++;
+      if (hidx >= 0) init_emitted |= (1u << hidx);
+    }
+    for (int h = 0; h < 4; h++) {
+      if (init_emitted & (1u << h)) continue;
+      const char *hm = init_hooks[h];
+      if (only && !refl_names_has(&asked, hm)) continue;
+      if (cplan_undefined(c, k, 0, hm)) {
+        buf_printf(&rows, "      if (!strcmp(name, \"%s\")) return 0;\n", hm);
+        nrows++;
+      } else {
+        int bv0 = cplan_builtin_method_vis(c, -1, k, NULL, hm, 0, 1);
+        if (bv0 > 0) {
+          int bv1 = cplan_builtin_method_vis(c, -1, k, NULL, hm, 1, 1);
+          buf_printf(&rows, "      if (!strcmp(name, \"%s\")) return ((inherit ? %d : %d) & mask) != 0;\n",
+                     hm, bv1 > 0 ? bv1 : 4, bv0);
+          nrows++;
+        }
+      }
     }
     nrows += refl_md_kernel_rows(c, k, only ? &asked : NULL, &rows);
     if (k == kci) nrows += refl_md_kernel_module_rows(c, kci, names, nn, only ? &asked : NULL, &rows);

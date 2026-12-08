@@ -44602,7 +44602,7 @@ int desugar_def_unless_method_defined(Compiler *c) {
     if (!has_guard) continue;
     if (!par) par = comp_parent_map(c);
     const char *cn = dum_top_builtin_name(nt, par, cls);
-    if (cn && elab_source_values_const(c, cn)) cn = NULL;
+    if (cn && (elab_source_values_const(c, cn) || elab_source_values_const(c, "Object"))) cn = NULL;
     for (int i = 0; i < bn; i++) {
       if (!dum_guard_name(nt, bs[i], NULL, NULL)) continue;
       if (!cn) nt_node_set_int(nt, bs[i], "defer_md_guard", 1);
@@ -44628,7 +44628,7 @@ int desugar_def_unless_method_defined(Compiler *c) {
       int cls = guards[gidx[gi]].cls, st = guards[gidx[gi]].st;
       if (nt_kind(nt, cls) == NK_NilNode || nt_kind(nt, st) != NK_UnlessNode) continue;
       const char *cn = dum_top_builtin_name(nt, par, cls);
-      if (cn && elab_source_values_const(c, cn)) cn = NULL;
+      if (cn && (elab_source_values_const(c, cn) || elab_source_values_const(c, "Object"))) cn = NULL;
       int body = nt_ref(nt, cls, "body"), arm = -1, pub = 0;
       const char *m = cn ? dum_guard_name(nt, st, &arm, &pub) : NULL;
       if (!m || body < 0 || body >= n0) continue;

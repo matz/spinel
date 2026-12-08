@@ -27,3 +27,17 @@ class Hash
   end
 end
 puts $sp_ce_pub_result
+
+# Undef-only initialize hooks and builtin-owned own-only queries via runtime class values.
+class String
+  undef_method :initialize_clone
+end
+class SpInitOwnPlain; end
+k_str = String
+k_plain = SpInitOwnPlain
+p [
+  k_str.private_method_defined?(:initialize_clone),
+  k_str.private_method_defined?(:initialize, false),
+  k_plain.private_method_defined?(:initialize),
+  k_plain.private_method_defined?(:initialize, false),
+]

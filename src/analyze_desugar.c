@@ -11182,14 +11182,28 @@ static int dsend_class_names(Compiler *c, int cls, char ***out) {
   return n;
 }
 
+/* (the names one ask has gone through, each with what it found: a name reached by more than one alias is asked
+   once, and one being asked, or past the list's room, is not excluded) */
+typedef struct DsendAritySeen { const char *name[24]; signed char res[24]; int n; } DsendAritySeen;
+static int dsend_arity_excludes_in(Compiler *c, const char *name, int argc, DsendAritySeen *seen);
+static int dsend_arity_excludes_at(Compiler *c, const char *name, int argc, DsendAritySeen *seen) {
+  for (int i = 0; i < seen->n; i++) if (sp_streq(seen->name[i], name)) return seen->res[i];
+  if (seen->n >= 24) return 0;
+  int slot = seen->n++;
+  seen->name[slot] = name; seen->res[slot] = 0;
+  int r = dsend_arity_excludes_in(c, name, argc, seen);
+  seen->res[slot] = (signed char)r;
+  return r;
+}
 /* Does every definition of `name` in the program refuse `argc` positional
    arguments? A name the program does not define (a builtin's) is never
-   excluded; an attr reader takes none, an attr writer exactly one. */
+   excluded; an attr reader takes none, an attr writer exactly one; an alias
+   takes what the method it names takes. */
 /* The scopes of the name come off the scopes-by-name index (every named
    scope from 1 up; scope 0 is asked by itself): asked per candidate name of
    every send site, each ask compared the name with every scope of the
    program, 118,000 on a Rails application, a fifth of the pass. */
-static int dsend_defined_arity_excludes(Compiler *c, const char *name, int argc) {
+static int dsend_arity_excludes_in(Compiler *c, const char *name, int argc, DsendAritySeen *seen) {
   int defined = 0;
   for (int s = c->nscopes > 0 ? 0 : -1; s >= 0;
        s = s == 0 ? an_scopes_named_first(c, name) : an_scopes_named_next(c, name, s)) {
@@ -11204,8 +11218,22 @@ static int dsend_defined_arity_excludes(Compiler *c, const char *name, int argc)
     ClassInfo *cl = &c->classes[ci];
     if (comp_is_reader(cl, name)) { defined = 1; if (argc == 0) return 0; }
     if (is_w && comp_is_writer(cl, wbase)) { defined = 1; if (argc == 1) return 0; }
+    /* (an alias of a method of another name: the method's own counts; one the program does not define, a
+       builtin's, is never excluded) */
+    for (int i = 0; i < cl->naliases; i++) {
+      if (!cl->alias_new[i] || !cl->alias_old[i] || !sp_streq(cl->alias_new[i], name)) continue;
+      if (sp_streq(cl->alias_old[i], name)) continue;
+      defined = 1;
+      /* (one that took a builtin's method, alias_builtin, takes what the builtin does, whatever another class
+         defines under the name) */
+      if (cl->alias_builtin[i] || !dsend_arity_excludes_at(c, cl->alias_old[i], argc, seen)) return 0;
+    }
   }
   return defined;
+}
+static int dsend_defined_arity_excludes(Compiler *c, const char *name, int argc) {
+  DsendAritySeen seen = { .n = 0 };
+  return dsend_arity_excludes_at(c, name, argc, &seen);
 }
 
 /* The copy of each builtin (or own Enumerable) method that a call a pass

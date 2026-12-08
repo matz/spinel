@@ -3739,18 +3739,22 @@ static int proc_call_name(const char *cn) {
    such literals quadratic. A (scope, name) key holds the first literal with
    that parameter, a local's reads and its reads that call a Proc. */
 typedef struct { const Scope *s; const char *nm; int lit, reads, calls; } PplEnt;
-static PplEnt *ppl_tab = NULL; static int ppl_cap = 0;
+static PplEnt *ppl_tab = NULL; static int ppl_cap = 0, ppl_n = 0;
 static signed char *ppl_sight = NULL;   /* per literal: bit 1 when its calls are all in sight, bit 2 when nothing reads it */
 static const NodeTable *ppl_nt = NULL; static int ppl_ntc = -1;
 
 /* The entry of (s, nm): made when `add`, else NULL when there is none. The
-   build adds at most one entry per node, into a table twice that size. */
+   build adds at most one entry per node it visits, and counts those nodes
+   first into a table twice that size: it holds the entries it hands out
+   (wl), so the table never moves. */
 static PplEnt *ppl_slot_at(const Scope *s, const char *nm, int add) {
   unsigned h = sp_strhash(nm) ^ (unsigned)((uintptr_t)s >> 4);
   int j = (int)(h & (unsigned)(ppl_cap - 1));
   while (ppl_tab[j].nm && !(ppl_tab[j].s == s && sp_streq(ppl_tab[j].nm, nm))) j = (j + 1) & (ppl_cap - 1);
   if (!ppl_tab[j].nm) {
     if (!add) return NULL;
+    /* (a slot stays empty, or the probes above never end) */
+    if (++ppl_n >= ppl_cap) { fprintf(stderr, "spinel: proc literal index overflow\n"); exit(1); }
     ppl_tab[j].s = s; ppl_tab[j].nm = nm; ppl_tab[j].lit = -1;
   }
   return &ppl_tab[j];
@@ -3761,24 +3765,40 @@ static void ppl_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   int n = nt->count;
   free(ppl_tab); free(ppl_sight);
-  ppl_cap = 64;
-  while (ppl_cap < 2 * n + 2) ppl_cap *= 2;
+  /* the keys the passes below can add, at most one per node they visit: the
+     literals' parameters, the reads, the Symbol arguments (the attr_reader
+     family's) and the local writes; the table is sized from those, not from
+     the whole node table. lits holds (literal, its parameters node). */
+  int *lits = NULL, nlits = 0, clits = 0;
+  long keys = 0;
+  static const char *const lists[] = { "requireds", "optionals", "posts" };
+  for (int id = 0; id < n; id++) {
+    if (!is_proc_create(c, id)) continue;
+    int pn = a_proc_params_node(c, id);
+    if (pn >= 0 && nt_kind(nt, pn) == NK_BlockParametersNode) pn = nt_ref(nt, pn, "parameters");
+    if (pn < 0) continue;
+    SP_VEC_ENSURE(lits, clits, 2 * nlits + 2, 64);
+    lits[2 * nlits] = id; lits[2 * nlits++ + 1] = pn;
+    for (int l = 0; l < 3; l++) { int pc = 0; nt_arr(nt, pn, lists[l], &pc); keys += pc; }
+  }
+  static const NodeKind kk[] = { NK_LocalVariableReadNode, NK_ConstantReadNode, NK_ConstantPathNode,
+                                 NK_InstanceVariableReadNode, NK_GlobalVariableReadNode,
+                                 NK_SymbolNode, NK_LocalVariableWriteNode };
+  for (int k = 0; k < (int)(sizeof kk / sizeof *kk); k++) { int kn = 0; nt_nodes_of_kind(nt, kk[k], &kn); keys += kn; }
+  ppl_cap = 64; ppl_n = 0;
+  while (ppl_cap < 2 * keys + 2) ppl_cap *= 2;
   ppl_tab = sp_xcalloc((size_t)ppl_cap, sizeof *ppl_tab);
   ppl_sight = sp_xcalloc((size_t)(n > 0 ? n : 1), 1);
   int *recv_call = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
   int *nw = sp_xcalloc((size_t)(n > 0 ? n : 1), sizeof(int));
   PplEnt **wl = sp_xcalloc((size_t)(n > 0 ? n : 1), sizeof(PplEnt *));
   if (!ppl_tab || !ppl_sight || !recv_call || !nw || !wl) {
-    free(recv_call); free(nw); free(wl); ppl_nt = NULL; return;
+    free(lits); free(recv_call); free(nw); free(wl); ppl_nt = NULL; return;
   }
   for (int i = 0; i < n; i++) recv_call[i] = -1;
-  for (int id = 0; id < n; id++) {
-    if (!is_proc_create(c, id)) continue;
-    int pn = a_proc_params_node(c, id);
-    if (pn >= 0 && nt_kind(nt, pn) == NK_BlockParametersNode) pn = nt_ref(nt, pn, "parameters");
-    if (pn < 0) continue;
+  for (int li = 0; li < nlits; li++) {
+    int id = lits[2 * li], pn = lits[2 * li + 1];
     Scope *sc = comp_scope_of(c, id);
-    static const char *const lists[] = { "requireds", "optionals", "posts" };
     for (int l = 0; l < 3; l++) {
       int pc = 0; const int *ps = nt_arr(nt, pn, lists[l], &pc);
       for (int k = 0; k < pc; k++) {
@@ -3789,6 +3809,7 @@ static void ppl_build(Compiler *c) {
       }
     }
   }
+  free(lits);
   NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
     const char *rn = nt_str(nt, r, "name");
     if (rn) ppl_slot(comp_scope_of(c, r), rn)->reads++;
@@ -29873,7 +29894,7 @@ void analyze_pass_caches_free(const Compiler *c) {
   free(ivn_we_cache.we); memset(&ivn_we_cache, 0, sizeof ivn_we_cache);
 
   free(ppl_tab); free(ppl_sight);
-  ppl_tab = NULL; ppl_sight = NULL; ppl_cap = 0; ppl_nt = NULL; ppl_ntc = -1;
+  ppl_tab = NULL; ppl_sight = NULL; ppl_cap = ppl_n = 0; ppl_nt = NULL; ppl_ntc = -1;
 
   free(cve_cache.esc);
   cve_cache.esc = NULL; cve_cache.n = cve_cache.count = cve_cache.round = -1;

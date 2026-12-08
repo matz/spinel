@@ -1829,7 +1829,7 @@ void nt_free(NodeTable *nt) {
   free(nt->par_old);
   if (nt->holders) { free(nt->holders->par); free(nt->holders->stamp); free(nt->holders); }
   for (int i = 0; i < nt->nsplits; i++) { free(nt->splits[i].buf); free(nt->splits[i].names); }
-  free(nt->splits);
+  free(nt->splits); free(nt->split_at);
   free(nt->build_scope);
   if (nt->slots) {
     for (int i = 0; i < nt->slots->n; i++) { free(nt->slots->slot[i]); free(nt->slots->written[i]); }
@@ -2559,12 +2559,18 @@ const char *const *nt_scope_locals(const NodeTable *nt, int id, int *out_n) {
   const char *s = nt_str(nt, id, "locals");
   if (out_n) *out_n = 0;
   if (!s || !*s) return NULL;
-  if (id >= t->nsplits) {
-    int old = t->nsplits;
-    SP_VEC_ENSURE(t->splits, t->nsplits, id + 1, 16);
-    memset(t->splits + old, 0, (size_t)(t->nsplits - old) * sizeof *t->splits);
+  if (id >= t->nsplit_at) {
+    int old = t->nsplit_at;
+    SP_VEC_ENSURE(t->split_at, t->nsplit_at, id + 1, 16);
+    memset(t->split_at + old, 0, (size_t)(t->nsplit_at - old) * sizeof *t->split_at);
   }
-  struct NtScopeSplit *e = &t->splits[id];
+  if (!t->split_at[id]) {
+    SP_VEC_ENSURE(t->splits, t->csplits, t->nsplits + 1, 16);
+    t->splits[t->nsplits] = (struct NtScopeSplit){0};
+    t->split_at[id] = ++t->nsplits;
+  }
+  /* (the entries move as they grow; the names handed out are their own) */
+  struct NtScopeSplit *e = &t->splits[t->split_at[id] - 1];
   if (e->src != s) {
     int n = 1;
     for (const char *p = s; *p; p++) if (*p == ',') n++;

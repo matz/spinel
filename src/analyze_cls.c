@@ -575,7 +575,7 @@ static inline size_t cf_eh_hash(unsigned long long key, size_t mask) {
   return (size_t)key & mask;
 }
 static int cf_mark(CF *f, unsigned long long key) {
-  if (f->ehn * 3 >= f->ehcap) {
+  if (f->ehn * 3 >= f->ehcap * 2) {
     size_t ncap = f->ehcap ? f->ehcap * 2 : ((size_t)1 << 16);
     unsigned long long *nh = sp_xcalloc(ncap, sizeof *nh);
     size_t nmask = ncap - 1;

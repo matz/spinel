@@ -51500,6 +51500,36 @@ static int rec_node_ix_first(const RecNodeIx *ix, const Scope *sc, const char *n
   return lo;
 }
 
+typedef struct {
+  int *head, *to, *next;
+  int nkeys, n, cap;
+} RecDepList;
+
+static void rec_dep_init(RecDepList *d, int nkeys) {
+  d->nkeys = nkeys;
+  d->head = nkeys > 0 ? sp_xmalloc((size_t)nkeys * sizeof(int)) : NULL;
+  for (int i = 0; i < nkeys; i++) d->head[i] = -1;
+  d->to = d->next = NULL;
+  d->n = d->cap = 0;
+}
+
+static void rec_dep_add(RecDepList *d, int key, int val) {
+  if (key < 0 || key >= d->nkeys) return;
+  if (d->n >= d->cap) {
+    d->cap = d->cap ? d->cap * 2 : 64;
+    d->to = sp_xrealloc(d->to, (size_t)d->cap * sizeof(int));
+    d->next = sp_xrealloc(d->next, (size_t)d->cap * sizeof(int));
+  }
+  d->to[d->n] = val;
+  d->next[d->n] = d->head[key];
+  d->head[key] = d->n++;
+}
+
+static void rec_dep_free(RecDepList *d) {
+  free(d->head); free(d->to); free(d->next);
+  memset(d, 0, sizeof *d);
+}
+
 /* The final reconciliation and checks: hash literals and locals against their variables, operators on poly receivers, the rounds over the ivars' final types, lifted proc captures, array-or-nil slots, late poly arrays, then the seed contradictions and the late refusals (analyze_program's steps, in their order) */
 static void an_phase_reconcile_check(Compiler *c) {
   /* Reconcile a hash literal's node type with the variable it initializes.
@@ -51591,22 +51621,20 @@ static void an_phase_reconcile_check(Compiler *c) {
      build at all (#3500). */
   RecLocals wide_poly = { NULL, 0, 0 };
   RecNodeIx wp_ix = { NULL, 0, 0, 0 };
-  const int *wpar = comp_parent_map(c);
+  RecDepList wp_deps = { 0 };
   int *wq = NULL, wqn = 0, wqcap = 0;
   int *wnext = NULL, wnextn = 0, wnextcap = 0;
-  int wscan_all = 1;
+  int first_round = 1;
   for (;;) {
     wide_poly.n = 0;
-    if (wscan_all) {
-      wqn = 0;
-      NT_FOREACH_KIND(c->nt, NK_LocalVariableWriteNode, id) {
-        SP_VEC_ENSURE(wq, wqcap, wqn + 1, 64);
-        wq[wqn++] = id;
-      }
-      wscan_all = 0;
-    }
-    for (int wi = 0; wi < wqn; wi++) {
-      int id = wq[wi];
+    int n_all_w = 0;
+    const int *all_w = first_round ? nt_nodes_of_kind(c->nt, NK_LocalVariableWriteNode, &n_all_w) : NULL;
+    int ncand = first_round ? n_all_w : wqn;
+    const int *cand = first_round ? all_w : wq;
+    first_round = 0;
+    for (int wi = 0; wi < ncand; wi++) {
+      int id = cand[wi];
+      if (nt_kind(c->nt, id) != NK_LocalVariableWriteNode) continue;
       const char *nm = nt_str(c->nt, id, "name");
       Scope *lsc = comp_scope_of(c, id);
       LocalVar *lv = nm && lsc ? scope_local(lsc, nm) : NULL;
@@ -51659,6 +51687,18 @@ static void an_phase_reconcile_check(Compiler *c) {
       NK_LocalVariableTargetNode, NK_LocalVariableOrWriteNode
     };
     rec_node_ix_build(c, &wp_ix, lv_kinds, sizeof lv_kinds / sizeof lv_kinds[0]);
+    if (!wp_deps.head) {
+      rec_dep_init(&wp_deps, c->nt->count);
+      NT_FOREACH_KIND(c->nt, NK_LocalVariableWriteNode, wid) {
+        int v = nt_ref(c->nt, wid, "value");
+        if (v < 0) continue;
+        rec_dep_add(&wp_deps, v, wid);
+        if (nt_kind(c->nt, v) == NK_CallNode) {
+          int vr = nt_ref(c->nt, v, "receiver");
+          if (vr >= 0) rec_dep_add(&wp_deps, vr, wid);
+        }
+      }
+    }
     wnextn = 0;
     for (int wi = 0; wi < wide_poly.n; wi++) {
       const Scope *wsc = wide_poly.v[wi].sc;
@@ -51670,37 +51710,20 @@ static void an_phase_reconcile_check(Compiler *c) {
         if (ty_is_hash(comp_ntype(c, nid2)) || comp_ntype(c, nid2) == TY_RATIONAL ||
             comp_ntype(c, nid2) == TY_COMPLEX) {
           comp_set_ntype(c, nid2, TY_POLY);
-          /* Queue only writes whose RHS or RHS receiver was just stamped.
-             Fall back to a full write scan if a stamped node has multiple parents. */
-          int shared = c->nt->par_nref && nid2 < c->nt->par_cap && c->nt->par_nref[nid2] > 1;
-          int p = nid2 < c->nt->count ? wpar[nid2] : -1;
-          if (shared) {
-            wscan_all = 1;
-          } else if (p >= 0 && nt_kind(c->nt, p) == NK_LocalVariableWriteNode && nt_ref(c->nt, p, "value") == nid2) {
+          for (int e = wp_deps.head[nid2]; e >= 0; e = wp_deps.next[e]) {
             SP_VEC_ENSURE(wnext, wnextcap, wnextn + 1, 32);
-            wnext[wnextn++] = p;
-          } else if (p >= 0 && nt_kind(c->nt, p) == NK_CallNode && nt_ref(c->nt, p, "receiver") == nid2) {
-            if (c->nt->par_nref && p < c->nt->par_cap && c->nt->par_nref[p] > 1) {
-              wscan_all = 1;
-            } else {
-              int pp = p < c->nt->count ? wpar[p] : -1;
-              if (pp >= 0 && nt_kind(c->nt, pp) == NK_LocalVariableWriteNode && nt_ref(c->nt, pp, "value") == p) {
-                SP_VEC_ENSURE(wnext, wnextcap, wnextn + 1, 32);
-                wnext[wnextn++] = pp;
-              }
-            }
+            wnext[wnextn++] = wp_deps.to[e];
           }
         }
         widened_a_read = 1;
       }
     }
-    if (!wscan_all && !wnextn) break;
-    if (!wscan_all) {
-      int *tw = wq; wq = wnext; wnext = tw;
-      int tc = wqcap; wqcap = wnextcap; wnextcap = tc;
-      wqn = wnextn;
-    }
+    if (!wnextn) break;
+    int *tw = wq; wq = wnext; wnext = tw;
+    int tc = wqcap; wqcap = wnextcap; wnextcap = tc;
+    wqn = wnextn;
   }
+  rec_dep_free(&wp_deps);
   free(wq);
   free(wnext);
   free(wp_ix.v);
@@ -51790,23 +51813,22 @@ static void an_phase_reconcile_check(Compiler *c) {
      these calls answers the widened type too, and so does its own caller. One
      pass left `def m = self.class.key` declared sp_sym while the dispatch it
      returns had become sp_RbVal, which does not compile (#4053). */
-  char *wnode = sp_xcalloc((size_t)c->nt->count, 1);
-  unsigned char *widened_sc = sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
-  ANameHash all_widened_names = { 0 };
-  const int *cpar = comp_parent_map(c);
-  int *cqueue = NULL, cqn = 0, cqcap = 0;
-  for (int wround = 0; ; wround++) {
-    int wdid = 0;
-    ANameHash widened_names = { 0 };
+  {
+    unsigned char *widened_sc = sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
+    int *squeue = NULL, sqn = 0, sqcap = 0, sq_head = 0;
+    RecDepList ts_deps = { 0 };
+    RecDepList recv_calls = { 0 };
+    RecDepList sc_callers = { 0 };
+    int *sc_tail = sp_xmalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1) * sizeof(int));
     for (int s = 0; s < c->nscopes; s++) {
+      sc_tail[s] = -1;
       Scope *sc = &c->scopes[s];
       if (sc->ret == TY_POLY || sc->ret == TY_UNKNOWN || sc->ret == TY_VOID) continue;
-      if (sc->class_id < 0 || sc->class_id >= c->nclasses || sc->body < 0) continue;
+      if (sc->class_id < 0 || sc->class_id >= c->nclasses || sc->body < 0 || sc->ret_rbs_seeded) continue;
       int bn = 0; const int *bb = nt_arr(c->nt, sc->body, "body", &bn);
       if (!bb || bn < 1) continue;
       int tail = bb[bn - 1];
       NodeKind tk = nt_kind(c->nt, tail);
-      if (tk == NK_NONE) continue;
       if (tk == NK_InstanceVariableReadNode) {
         const char *ivn = nt_str(c->nt, tail, "name");
         int iv = ivn ? comp_ivar_index(&c->classes[sc->class_id], ivn) : -1;
@@ -51814,40 +51836,63 @@ static void an_phase_reconcile_check(Compiler *c) {
         /* a slot only the backstop made poly, of an ivar never set: its
            read answers nil (infer_uncached), and so does the method */
         if (!class_ivar_pinned(&c->classes[sc->class_id], ivn) && ivar_never_set_in(c, ivn, sc->class_id)) continue;
-      }
-      /* the value is a call THIS pass widened: the method answers it. Only a
-         call this pass touched -- a tail call that was already poly says nothing
-         about a return the passes above deliberately narrowed, and an --rbs seed
-         pinned the return on purpose. */
-      else if (!(wnode && tk == NK_CallNode && wnode[tail])) continue;
-      if (sc->ret_rbs_seeded) continue;
-      scope_set_ret(sc, TY_POLY);
-      wdid = 1;
-      widened_sc[s] = 1;
-      if (sc->name) {
-        if (!anh_has(&widened_names, sc->name)) anh_add(&widened_names, sc->name);
-        if (!anh_has(&all_widened_names, sc->name)) anh_add(&all_widened_names, sc->name);
-      }
-      comp_set_ntype(c, tail, TY_POLY);
-      if (comp_ntype(c, sc->body) != TY_UNKNOWN) comp_set_ntype(c, sc->body, TY_POLY);
-    }
-    if (!wdid) { anh_free(&widened_names); break; }
-    /* the callers were typed from the old return, and a call still carrying
-       the container type hands the boxed value to a typed helper, which does
-       not compile. Walk newly widened method names, and whenever a call widens
-       to TY_POLY, enqueue any parent call whose receiver it is and whose name
-       has widened in this or an earlier round (so `B.key.length` widens
-       regardless of whether `length` or `key` widened first). */
-    cqn = 0;
-    for (int ni = 0; ni < widened_names.n; ni++) {
-      const char *cn = widened_names.key[ni];
-      for (int cid = an_calls_named_first(c, cn); cid >= 0; cid = an_calls_named_next(cid)) {
-        SP_VEC_ENSURE(cqueue, cqcap, cqn + 1, 32);
-        cqueue[cqn++] = cid;
+        sc_tail[s] = tail;
+        SP_VEC_ENSURE(squeue, sqcap, sqn + 1, 32);
+        squeue[sqn++] = s;
+      } else if (tk == NK_CallNode) {
+        /* Only a call THIS pass widens schedules this scope; a tail call that
+           was already poly says nothing about a return narrowed above. */
+        if (!ts_deps.head) rec_dep_init(&ts_deps, c->nt->count);
+        sc_tail[s] = tail;
+        rec_dep_add(&ts_deps, tail, s);
       }
     }
-    for (;;) {
-      int shared_rescan = 0;
+    ANameHash all_widened_names = { 0 };
+    int *cqueue = NULL, cqn = 0, cqcap = 0;
+    while (sq_head < sqn) {
+      ANameHash new_names = { 0 };
+      int batch_start = sq_head, batch_end = sqn;
+      for (; sq_head < batch_end; sq_head++) {
+        int s = squeue[sq_head];
+        if (widened_sc[s]) continue;
+        Scope *sc = &c->scopes[s];
+        scope_set_ret(sc, TY_POLY);
+        widened_sc[s] = 1;
+        if (sc->name && !anh_has(&all_widened_names, sc->name)) {
+          anh_add(&all_widened_names, sc->name);
+          anh_add(&new_names, sc->name);
+        }
+        int tail = sc_tail[s];
+        if (tail >= 0) comp_set_ntype(c, tail, TY_POLY);
+        if (comp_ntype(c, sc->body) != TY_UNKNOWN) comp_set_ntype(c, sc->body, TY_POLY);
+      }
+      if (!recv_calls.head) {
+        rec_dep_init(&recv_calls, c->nt->count);
+        NT_FOREACH_KIND(c->nt, NK_CallNode, cid) {
+          int r = nt_ref(c->nt, cid, "receiver");
+          if (r >= 0) rec_dep_add(&recv_calls, r, cid);
+        }
+      }
+      if (!sc_callers.head) rec_dep_init(&sc_callers, c->nscopes);
+      /* Walk each widened method name's calls once ever (indexing non-hitting
+         object/class callers by target scope in sc_callers); for subsequent
+         scopes sharing a name, enqueue only their indexed callers. */
+      cqn = 0;
+      for (int ni = 0; ni < new_names.n; ni++) {
+        const char *cn = new_names.key[ni];
+        for (int cid = an_calls_named_first(c, cn); cid >= 0; cid = an_calls_named_next(cid)) {
+          SP_VEC_ENSURE(cqueue, cqcap, cqn + 1, 32);
+          cqueue[cqn++] = cid;
+        }
+      }
+      for (int bi = batch_start; bi < batch_end; bi++) {
+        int s = squeue[bi];
+        for (int e = sc_callers.head[s]; e >= 0; e = sc_callers.next[e]) {
+          SP_VEC_ENSURE(cqueue, cqcap, cqn + 1, 32);
+          cqueue[cqn++] = sc_callers.to[e];
+        }
+        sc_callers.head[s] = -1;
+      }
       for (int qi = 0; qi < cqn; qi++) {
         int cid = cqueue[qi];
         if (nt_kind(c->nt, cid) != NK_CallNode) continue;
@@ -51864,7 +51909,10 @@ static void an_phase_reconcile_check(Compiler *c) {
            unchanged calls this very scope, and its call was left at the old type */
         if (!hits && ty_is_object(rt)) {
           int t = call_target(c, cid, ty_object_class(rt), cn, 0, NULL);
-          hits = t >= 0 && t < c->nscopes && widened_sc[t];
+          if (t >= 0 && t < c->nscopes) {
+            if (widened_sc[t]) hits = 1;
+            else rec_dep_add(&sc_callers, t, cid);
+          }
         }
         /* `Klass.m` / `obj.class.m`: a class-method call reaching a widened scope. */
         if (!hits && rt == TY_CLASS) {
@@ -51879,43 +51927,45 @@ static void an_phase_reconcile_check(Compiler *c) {
           }
           if (rci >= 0) {
             int t = call_target(c, cid, rci, cn, CT_CMETHOD, NULL);
-            hits = t >= 0 && t < c->nscopes && widened_sc[t] && c->scopes[t].is_cmethod;
+            if (t >= 0 && t < c->nscopes && c->scopes[t].is_cmethod) {
+              if (widened_sc[t]) hits = 1;
+              else rec_dep_add(&sc_callers, t, cid);
+            }
           }
         }
         if (!hits) continue;
         if (comp_ntype(c, cid) != TY_UNKNOWN && comp_ntype(c, cid) != TY_VOID && comp_ntype(c, cid) != TY_POLY) {
           comp_set_ntype(c, cid, TY_POLY);
-          if (wnode) wnode[cid] = 1;
-          if (c->nt->par_nref && cid < c->nt->par_cap && c->nt->par_nref[cid] > 1) {
-            shared_rescan = 1;
-          } else {
-            int p = cid < c->nt->count ? cpar[cid] : -1;
-            if (p >= 0 && nt_kind(c->nt, p) == NK_CallNode && nt_ref(c->nt, p, "receiver") == cid) {
-              const char *pn = nt_str(c->nt, p, "name");
-              if (pn && anh_has(&all_widened_names, pn)) {
-                SP_VEC_ENSURE(cqueue, cqcap, cqn + 1, 32);
-                cqueue[cqn++] = p;
+          if (ts_deps.head) {
+            for (int e = ts_deps.head[cid]; e >= 0; e = ts_deps.next[e]) {
+              int ds = ts_deps.to[e];
+              if (!widened_sc[ds]) {
+                SP_VEC_ENSURE(squeue, sqcap, sqn + 1, 32);
+                squeue[sqn++] = ds;
               }
+            }
+          }
+          for (int e = recv_calls.head[cid]; e >= 0; e = recv_calls.next[e]) {
+            int pc = recv_calls.to[e];
+            const char *pn = nt_str(c->nt, pc, "name");
+            if (pn && anh_has(&all_widened_names, pn)) {
+              SP_VEC_ENSURE(cqueue, cqcap, cqn + 1, 32);
+              cqueue[cqn++] = pc;
             }
           }
         }
       }
-      if (!shared_rescan) break;
-      cqn = 0;
-      for (int ni = 0; ni < all_widened_names.n; ni++) {
-        const char *cn = all_widened_names.key[ni];
-        for (int cid = an_calls_named_first(c, cn); cid >= 0; cid = an_calls_named_next(cid)) {
-          SP_VEC_ENSURE(cqueue, cqcap, cqn + 1, 32);
-          cqueue[cqn++] = cid;
-        }
-      }
+      anh_free(&new_names);
     }
-    anh_free(&widened_names);
+    anh_free(&all_widened_names);
+    rec_dep_free(&ts_deps);
+    rec_dep_free(&recv_calls);
+    rec_dep_free(&sc_callers);
+    free(sc_tail);
+    free(squeue);
+    free(cqueue);
+    free(widened_sc);
   }
-  anh_free(&all_widened_names);
-  free(cqueue);
-  free(widened_sc);
-  free(wnode);
 
   /* A proc form holds its block as a real parameter, so a nested block that
      yields and is itself lifted to a standalone proc has to capture it -- the
@@ -51972,17 +52022,17 @@ static void an_phase_reconcile_check(Compiler *c) {
      array is the widest kind. */
   {
     RecNodeIx wl_reads = { NULL, 0, 0, 0 };
+    RecDepList wl_deps = { 0 };
     static const NodeKind read_kind[] = { NK_LocalVariableReadNode };
-    const int *lpar = comp_parent_map(c);
     int *lq = NULL, lqn = 0, lqcap = 0;
     int *lnext = NULL, lnextn = 0, lnextcap = 0;
-    int lscan_all = 1;
+    int first_late = 1;
     for (;;) {
       int n_all_w = 0;
-      const int *all_w = lscan_all ? nt_nodes_of_kind(c->nt, NK_LocalVariableWriteNode, &n_all_w) : NULL;
-      int ncand = lscan_all ? n_all_w : lqn;
-      const int *cand = lscan_all ? all_w : lq;
-      lscan_all = 0;
+      const int *all_w = first_late ? nt_nodes_of_kind(c->nt, NK_LocalVariableWriteNode, &n_all_w) : NULL;
+      int ncand = first_late ? n_all_w : lqn;
+      const int *cand = first_late ? all_w : lq;
+      first_late = 0;
       lnextn = 0;
       for (int wi = 0; wi < ncand; wi++) {
         int id = cand[wi];
@@ -52000,19 +52050,21 @@ static void an_phase_reconcile_check(Compiler *c) {
         if (ty_is_object(lv->type) && comp_ntype(c, v) == TY_POLY) {
           lv_set_type(lv, TY_POLY);
           rec_node_ix_build(c, &wl_reads, read_kind, 1);
+          if (!wl_deps.head) {
+            rec_dep_init(&wl_deps, c->nt->count);
+            NT_FOREACH_KIND(c->nt, NK_LocalVariableWriteNode, wid) {
+              int wv = nt_ref(c->nt, wid, "value");
+              if (wv >= 0) rec_dep_add(&wl_deps, wv, wid);
+            }
+          }
           for (int k = rec_node_ix_first(&wl_reads, sc, wn);
                k < wl_reads.n && wl_reads.v[k].sc == sc && sp_streq(wl_reads.v[k].name, wn); k++) {
             int rid = wl_reads.v[k].nid;
             if (comp_ntype(c, rid) == TY_POLY) continue;
             comp_set_ntype(c, rid, TY_POLY);
-            if (c->nt->par_nref && rid < c->nt->par_cap && c->nt->par_nref[rid] > 1) {
-              lscan_all = 1;
-            } else {
-              int p = rid < c->nt->count ? lpar[rid] : -1;
-              if (p >= 0 && nt_kind(c->nt, p) == NK_LocalVariableWriteNode && nt_ref(c->nt, p, "value") == rid) {
-                SP_VEC_ENSURE(lnext, lnextcap, lnextn + 1, 32);
-                lnext[lnextn++] = p;
-              }
+            for (int e = wl_deps.head[rid]; e >= 0; e = wl_deps.next[e]) {
+              SP_VEC_ENSURE(lnext, lnextcap, lnextn + 1, 32);
+              lnext[lnextn++] = wl_deps.to[e];
             }
           }
           continue;
@@ -52028,13 +52080,12 @@ static void an_phase_reconcile_check(Compiler *c) {
              k < wl_reads.n && wl_reads.v[k].sc == sc && sp_streq(wl_reads.v[k].name, wn); k++)
           comp_set_ntype(c, wl_reads.v[k].nid, TY_POLY_ARRAY);
       }
-      if (!lscan_all && !lnextn) break;
-      if (!lscan_all) {
-        int *tl = lq; lq = lnext; lnext = tl;
-        int tc = lqcap; lqcap = lnextcap; lnextcap = tc;
-        lqn = lnextn;
-      }
+      if (!lnextn) break;
+      int *tl = lq; lq = lnext; lnext = tl;
+      int tc = lqcap; lqcap = lnextcap; lnextcap = tc;
+      lqn = lnextn;
     }
+    rec_dep_free(&wl_deps);
     free(wl_reads.v);
     free(lq);
     free(lnext);

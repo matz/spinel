@@ -17807,6 +17807,12 @@ static int bind_case_eqq_subjects(Compiler *c, int *changed, int *any) {
    reached with an explicit receiver), -1 where it binds none or the call is a builtin's */
 static int plan_top_def_target(Compiler *c, int id) {
   if (cplan_builtin_call(c, id)) return -1;
+  /* (the plan is asked only where a top-level def of the name, or one an alias names it by, exists: building it for every call was most of the time here) */
+  const char *nm = nt_str(c->nt, id, "name");
+  if (nm && an_scopes_named_top_def(c, nm) < 0) {
+    int tm = call_target(c, -1, -1, nm, CT_TOP, NULL);
+    if (tm < 0 || c->scopes[tm].class_id >= 0 || c->scopes[tm].is_cmethod) return -1;
+  }
   const CallPlan tp = cplan_user_fresh(c, id);
   return tp.mi >= 0 && tp.via == UC_REOPEN && tp.dispatch == CP_DIRECT && c->scopes[tp.mi].class_id < 0 && !c->scopes[tp.mi].is_cmethod ? tp.mi : -1;
 }

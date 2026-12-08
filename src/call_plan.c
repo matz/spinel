@@ -2470,20 +2470,23 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p) {
   }
   NodeKind rk = nt_kind(nt, recv);
   TyKind rt = comp_ntype(c, recv);
+  int sci = self_class_static_ci(c, recv);   /* `self.class` naming one class */
+  int bci = rk == NK_SelfNode ? class_body_self_ci(c, recv) : -1;   /* a class body's self */
+  int cref = nt_is_const_ref_kind(rk) ? const_node_class_ref(c, recv) : CLASS_REF_NONE;
+  int cci = sci >= 0 ? sci : bci >= 0 ? bci : (cref >= 0 ? cref : -1);
+  if (rt == TY_UNKNOWN && (cci >= 0 || cref != CLASS_REF_NONE)) rt = TY_CLASS;
   /* a Class reopen's own method answers a class value first, as the
      inference arm for Range / Time / IO / Class receivers does (not a
      builtin module's, which is no Class: a Module reopening's answers it,
      class_reopen_cmethod) */
   if (rt == TY_CLASS && !(nt_is_const_ref_kind(rk) && is_builtin_module_name(nt_str(nt, recv, "name")) &&
-                          const_node_class_index(c, recv) < 0)) {
+                          cci < 0)) {
     int kci = comp_core_class(c, CORE_CLASS);
     int kmi = kci >= 0 ? call_target(c, id, kci, name, 0, NULL) : -1;
     if (kmi >= 0) { cplan_set(p, kmi, kci, UC_REOPEN, CP_DIRECT); return; }
   }
-  int sci = self_class_static_ci(c, recv);   /* `self.class` naming one class */
-  int bci = rk == NK_SelfNode ? class_body_self_ci(c, recv) : -1;   /* a class body's self */
   if (sci >= 0 || bci >= 0 || (nt_is_const_ref_kind(rk))) {
-    int ci = sci >= 0 ? sci : bci >= 0 ? bci : const_node_class_index(c, recv);
+    int ci = cci;
     /* (`Module.x`, where the Class reopening gives x too: Class's, module_const_class_cmethod) */
     { int kmi = sci < 0 && bci < 0 ? module_const_class_cmethod(c, id, ci, name) : -1;
       if (kmi >= 0) { cplan_set(p, kmi, c->scopes[kmi].class_id, UC_CMETH, CP_DIRECT); return; } }

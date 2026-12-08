@@ -11261,8 +11261,17 @@ static int ct_def_sure(Compiler *c, const LrDef *d) {
 static int ver_builtin_chain(Compiler *c, int cls, int sg, const char *name, int ar, int blk);
 /* Do the tables leave a capture of sym on class k to the two hooks: nothing of the name answers on k's chain or a
    class under it, and k's chain holds both hooks? */
+/* (does the builtin class k's chain stands on answer sym: for a subclass of Hash, Array, String or another builtin
+   class, CRuby's table of that class's instance methods, where it holds the class; the chain's builtin facts for
+   any other) */
+static int capture_builtin_root_answers(Compiler *c, int k, const char *sym) {
+  if (class_builtin_parent(c, k) == builtin_class_at(CORE_OBJECT)->id || c->classes[k].is_builtin_const)
+    return ver_builtin_chain(c, k, 0, sym, 0, 0);
+  const char *root = cu_class_root(c, k);
+  return !root || core_method_vis(root, sym, 1, NULL) != 0;
+}
 static int ct_capture_hooked(Compiler *c, int k, const char *sym, const char *const *hooks) {
-  if (k < 0 || !sym || capture_builtin_answers(c, k, sym) || ver_builtin_chain(c, k, 0, sym, 0, 0) ||
+  if (k < 0 || !sym || capture_builtin_answers(c, k, sym) || capture_builtin_root_answers(c, k, sym) ||
       ct_accessor_class(c, k, sym) >= 0)
     return 0;
   for (int i = 0; i < 2; i++)

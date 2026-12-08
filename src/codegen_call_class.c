@@ -8268,6 +8268,16 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
           emit_c_escaped(b, asked.v[q]);
           buf_printf(b, "\")) return ((inherit ? %d : %d) & mask) != 0;\n", vi, vo);
         }
+        if (!only) {
+          for (int h = 0; h < 4; h++) {
+            const char *hm = init_hooks[h];
+            if (refl_names_has(&asked, hm)) continue;
+            int bv0 = cplan_builtin_method_vis(c, -1, -1, bn, hm, 0, 1);
+            int bv1 = cplan_builtin_method_vis(c, -1, -1, bn, hm, 1, 1);
+            buf_printf(b, "      if (!strcmp(name, \"%s\")) return ((inherit ? %d : %d) & mask) != 0;\n",
+                       hm, bv1 > 0 ? bv1 : 4, bv0 > 0 ? bv0 : 0);
+          }
+        }
         buf_puts(b, "      sp_raise_cls(\"NotImplementedError\", \"spinel: method_defined? on ");
         emit_c_escaped(b, bn);
         buf_puts(b, " held in a variable is modeled for a method name written in the program\");\n");

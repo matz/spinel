@@ -16,3 +16,14 @@ p [
   k_pln.private_method_defined?(:initialize, false),
   k_pln.private_method_defined?(:initialize, true),
 ]
+
+cn = ARGV.empty? ? "String" : "Array"
+hook1 = ARGV.empty? ? :initialize : :initialize_copy
+hook2 = ARGV.empty? ? :initialize_copy : :initialize
+kd = Object.const_get(cn)
+p [
+  kd.private_method_defined?(hook1),
+  kd.private_method_defined?(hook1, false),
+  kd.private_method_defined?(hook2),
+  kd.private_method_defined?(hook2, false),
+]

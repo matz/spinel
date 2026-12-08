@@ -682,8 +682,9 @@ rm -rf "$T/cache23"
 # both, or __alignof__ gives 4), a #pragma inside a helper's body (it packs
 # the struct after the helper, which a unit naming only the struct would
 # lose: 8 for 5), a tag defined inside __typeof__ (which no reading of
-# the names declares: an incomplete struct), and a typedef whose name is in
-# parentheses (`typedef int (T);`, which a unit using T must carry). Each
+# the names declares: an incomplete struct), and typedef names in
+# parentheses (`typedef int (T);`, `((T))`, after a struct body or a comma,
+# which a unit using T must carry). Each
 # --incremental build must print what the plain build prints.
 cat > "$T/p24a.rb" <<'EOF'
 module Al
@@ -724,7 +725,12 @@ cat > "$T/p24d.rb" <<'EOF'
 module Pa
   ffi_source <<~'C'
     typedef int (ReviewParen);
-    int review_paren_size(void) { return (int)sizeof(ReviewParen); }
+    typedef int ((ReviewNested));
+    typedef struct { int a; } (ReviewAnon);
+    typedef int ReviewX, (ReviewY);
+    int review_paren_size(void) {
+      return (int)(sizeof(ReviewParen) + sizeof(ReviewNested) + sizeof(ReviewAnon) + sizeof(ReviewY));
+    }
   C
   ffi_func :review_paren_size, [], :int
 end

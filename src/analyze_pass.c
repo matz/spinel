@@ -2391,20 +2391,16 @@ static int attr_writer_call_any(Compiler *c, int call, void *ctx) { (void)c; (vo
 static int reader_ivar_set_outside(Compiler *c, int cls, const char *ivn) {
   return attr_writer_calls(c, cls, ivn, attr_writer_call_any, NULL) != 0;
 }
-/* The array source walk's context (array_src_walk): the method each level
-   of the walk is in (meth, -1 for none), so a call back into one answers
-   what the method does, and the slots it is following (nslot of them,
-   each a family, a class and a name: an ivar's class, a class variable's
-   owner or -1 for a global or a constant), so a value that reaches one
-   again (`k.v = k.v`, two attributes handed each other, `$a = $b; $b =
-   $a`) answers what that slot holds, which the walk is following already.
-   (The family tells a global's name, held without its `$`, from a
-   constant's key.) */
+/* Context for the array/hash source walk (`array_src_walk`, `hash_src_walk`):
+   the method each level of the walk is in (`meth`/`meth_sidx`, -1 for none)
+   so a call back into one answers what the method does, and two `VoMemo`s
+   tracking visited/active slots (ivars, cvars, globals, constants) and nodes
+   dynamically (`check_memo` for `apply == 0`, `apply_memo` for `apply == 1`)
+   with no fixed slot cap. */
 typedef struct {
   int meth[8], meth_sidx[8];
-  int nslot, slfam[8], slcls[8], slsidx[8];
-  const char *slname[8];
   int is_hash, has_seed;
+  VoKey seed_key;
   VoFrame seed_fr;
   VoMemo check_memo; /* apply == 0: universal predicate (max_depth=6, absorb=0, capped=0, cycle=1) */
   VoMemo apply_memo; /* apply == 1: collect/mark-all (vo_seen) */
@@ -2429,12 +2425,12 @@ static VoKey src_slot_key(int fam, int cls, const char *name) {
   return vo_key_slot(k, cls, name);
 }
 static void src_walk_seed_ivar(SrcWalk *st, int cls, const char *ivn) {
-  st->slfam[0] = NS_IVAR; st->slcls[0] = cls; st->slname[0] = ivn;
-  if (vo_pred_enter(&st->check_memo, vo_key_slot(VOK_IVAR, cls, ivn), 0, &st->seed_fr) == VOR_EXPLORE)
+  VoKey k = vo_key_slot(VOK_IVAR, cls, ivn);
+  if (vo_pred_enter(&st->check_memo, k, 0, &st->seed_fr) == VOR_EXPLORE) {
     st->has_seed = 1;
-  st->slsidx[0] = st->has_seed ? st->seed_fr.stack_idx : -1;
-  st->nslot = 1;
-  (void)vo_seen(&st->apply_memo, vo_key_slot(VOK_IVAR, cls, ivn), 0);
+    st->seed_key = k;
+  }
+  (void)vo_seen(&st->apply_memo, k, 0);
 }
 static int src_walk_meth_active(SrcWalk *st, int mi, int depth, int apply) {
   for (int d = 0; d < depth; d++) {
@@ -2446,20 +2442,6 @@ static int src_walk_meth_active(SrcWalk *st, int mi, int depth, int apply) {
           st->check_memo.cur_max_depth = depth;
       }
       return 1;
-    }
-  }
-  return 0;
-}
-static int src_walk_follows(SrcWalk *st, int fam, int cls, const char *name, int apply, int depth) {
-  for (int i = 0; i < st->nslot; i++) {
-    if (st->slfam[i] == fam && st->slcls[i] == cls && sp_streq(st->slname[i], name)) {
-      if (!apply) {
-        if (st->slsidx[i] < st->check_memo.cur_cyc_min)
-          st->check_memo.cur_cyc_min = st->slsidx[i];
-        if (depth > st->check_memo.cur_max_depth)
-          st->check_memo.cur_max_depth = depth;
-      }
-      return i + 1;
     }
   }
   return 0;
@@ -11885,41 +11867,7 @@ static int ivar_src_walk(Compiler *c, int v, int icls, const char *ivn, int appl
   }
   const char *ivk = ci->ivars[ivi];
   VoKey skey = vo_key_slot(VOK_IVAR, icls, ivk);
-  VoFrame sfr;
-  int entered_check = 0;
-  int follow = src_walk_follows(st, NS_IVAR, icls, ivk, apply, depth);
-  if (follow) {
-    if (!apply) return 1;
-    if (!(st->has_seed && follow == 1) && !is_hash && !struct_member_set_by_new(c, icls, ivi) &&
-        !c->ivar_widen_src[v]) {
-      c->ivar_widen_src[v] = 1;
-      return 1;
-    }
-    return 0;
-  }
-  if (!apply) {
-    VoProbe sp = vo_pred_enter(&st->check_memo, skey, depth, &sfr);
-    if (sp != VOR_EXPLORE) return (int)sp;
-    entered_check = 1;
-  }
-  if (st->nslot == 8) {
-    if (entered_check) { vo_pred_note_cap(&st->check_memo); return vo_pred_leave(&st->check_memo, &sfr, 0); }
-    return 0;
-  }
   IvWalkEntry *m = !is_hash && depth == 0 ? ivar_walk_memo_at(c, icls, ivi) : NULL;
-  if (m && !apply && m->check_at == comp_ty_edits + 1) {
-    if (depth + m->sub_h > st->check_memo.cur_max_depth)
-      st->check_memo.cur_max_depth = depth + m->sub_h;
-    if (m->hit_cap) st->check_memo.cur_hit_cap = 1;
-    return entered_check ? vo_pred_leave(&st->check_memo, &sfr, m->check) : m->check;
-  }
-  /* (an apply that changed nothing changes nothing again but the read's
-     own mark) */
-  if (m && apply && m->apply_at == comp_ty_edits + 1) {
-    if (m->member || c->ivar_widen_src[v]) return 0;
-    c->ivar_widen_src[v] = 1;
-    return 1;
-  }
   /* A Struct member the constructor sets widens now, as the alias step
      widens it (alias_side): the constructions' arguments widen with it
      in the rounds that follow (struct_new_types_members_at), or keep it
@@ -11927,32 +11875,46 @@ static int ivar_src_walk(Compiler *c, int v, int icls, const char *ivn, int appl
      (`k.v = [+"s"]`, a member's setter) is one more write, whose value
      is followed as the class's own writes are (attr_writer_calls). */
   int member = struct_member_set_by_new(c, icls, ivi);
-  st->slfam[st->nslot] = NS_IVAR; st->slcls[st->nslot] = icls; st->slname[st->nslot] = ivk;
-  st->slsidx[st->nslot++] = entered_check ? sfr.stack_idx : -1;
-  int fresh = member ? 1 : ivar_writes_fresh(c, icls, ivn, 0, NULL, st, depth);
-  AttrArgWalk aw = { st, depth, 0, 0, 0 };
-  int writer = fresh >= 0 && call_answers(c, -1, icls, ivn + 1, CT_WRITER, NULL);
-  int ok = fresh >= 0 && !attr_writer_calls(c, icls, ivn, slot_write_walk, &aw) &&
-           !(writer && attr_op_writes(c, icls, ivn + 1, slot_write_walk, &aw)) &&
-           !(!member && struct_super_member_values(c, icls, ivi, &aw)) && (fresh || aw.n);
-  if (m && !apply && st->check_memo.cur_cyc_min >= sfr.stack_idx &&
-      (st->nslot == 1 || !st->check_memo.cur_hit_cap)) {
-    int sh = st->check_memo.cur_max_depth > depth ? st->check_memo.cur_max_depth - depth : 0;
-    m->check = (unsigned char)ok;
-    m->sub_h = (unsigned char)(sh > 255 ? 255 : sh);
-    m->hit_cap = (unsigned char)st->check_memo.cur_hit_cap;
-    m->check_at = comp_ty_edits + 1;
+  if (!apply) {
+    VoFrame sfr;
+    VoProbe sp = vo_pred_enter(&st->check_memo, skey, depth, &sfr);
+    if (sp != VOR_EXPLORE) return (int)sp;
+    if (m && m->check_at == comp_ty_edits + 1) {
+      if (depth + m->sub_h > st->check_memo.cur_max_depth)
+        st->check_memo.cur_max_depth = depth + m->sub_h;
+      if (m->hit_cap) st->check_memo.cur_hit_cap = 1;
+      return vo_pred_leave(&st->check_memo, &sfr, m->check);
+    }
+    int fresh = member ? 1 : ivar_writes_fresh(c, icls, ivn, 0, NULL, st, depth);
+    AttrArgWalk aw = { st, depth, 0, 0, 0 };
+    int writer = fresh >= 0 && call_answers(c, -1, icls, ivn + 1, CT_WRITER, NULL);
+    int ok = fresh >= 0 && !attr_writer_calls(c, icls, ivn, slot_write_walk, &aw) &&
+             !(writer && attr_op_writes(c, icls, ivn + 1, slot_write_walk, &aw)) &&
+             !(!member && struct_super_member_values(c, icls, ivi, &aw)) && (fresh || aw.n);
+    if (m && st->check_memo.cur_cyc_min >= sfr.stack_idx) {
+      int sh = st->check_memo.cur_max_depth > depth ? st->check_memo.cur_max_depth - depth : 0;
+      m->check = (unsigned char)ok;
+      m->sub_h = (unsigned char)(sh > 255 ? 255 : sh);
+      m->hit_cap = (unsigned char)st->check_memo.cur_hit_cap;
+      m->check_at = comp_ty_edits + 1;
+    }
+    return vo_pred_leave(&st->check_memo, &sfr, ok);
   }
-  if (!ok || !apply) {
-    st->nslot--;
-    return entered_check ? vo_pred_leave(&st->check_memo, &sfr, ok) : ok;
+  if (st->has_seed && skey.id == st->seed_key.id && sp_streq(skey.name, st->seed_key.name))
+    return 0;
+  /* (an apply that changed nothing changes nothing again but the read's
+     own mark) */
+  if (m && m->apply_at == comp_ty_edits + 1) {
+    if (m->member || c->ivar_widen_src[v]) return 0;
+    c->ivar_widen_src[v] = 1;
+    return 1;
   }
   if (vo_seen(&st->apply_memo, skey, depth)) {
-    st->nslot--;
     if (!is_hash && !member && !c->ivar_widen_src[v]) { c->ivar_widen_src[v] = 1; return 1; }
     return 0;
   }
-  aw.apply = 1; aw.ch = 0;
+  int writer = call_answers(c, -1, icls, ivn + 1, CT_WRITER, NULL);
+  AttrArgWalk aw = { st, depth, 1, 0, 0 };
   attr_writer_calls(c, icls, ivn, slot_write_walk, &aw);
   if (writer) attr_op_writes(c, icls, ivn + 1, slot_write_walk, &aw);
   if (!member) struct_super_member_values(c, icls, ivi, &aw);
@@ -11965,7 +11927,6 @@ static int ivar_src_walk(Compiler *c, int v, int icls, const char *ivn, int appl
     ch |= alias_ivar_widened(c, NULL, &sd, want, 1);
   }
   else ivar_writes_fresh(c, icls, ivn, 1, &ch, st, depth);
-  st->nslot--;
   if (m && !ch) { m->member = (unsigned char)member; m->apply_at = comp_ty_edits + 1; }
   if (!is_hash && !member && !c->ivar_widen_src[v]) { c->ivar_widen_src[v] = 1; ch = 1; }
   return ch;
@@ -11974,8 +11935,8 @@ static int ivar_src_walk(Compiler *c, int v, int icls, const char *ivn, int appl
    a class variable or a constant (named_array_slot), or is a write of one,
    which answers what the slot then holds: every write of the slot leaves a
    value the walk follows (slot_write_walk), as an ivar's writes do, and with
-   apply those widen and so does the slot. The slot is on st's set while
-   its writes are walked, keyed by the class variable's owner (-1 for a
+   apply those widen and so does the slot. The slot is tracked in st's VoMemo
+   while its writes are walked, keyed by the class variable's owner (-1 for a
    global or a constant) and named_slot_name; a slot with no write holds
    none. */
 static int named_src_walk(Compiler *c, int v, int apply, SrcWalk *st, int depth) {
@@ -12001,12 +11962,6 @@ static int named_src_walk(Compiler *c, int v, int apply, SrcWalk *st, int depth)
     ty_ref_set(c, ns, want);
     return 1;
   }
-  if (src_walk_follows(st, fam, cls, nm, apply, depth))
-    return !apply;
-  if (st->nslot == 8) {
-    if (!apply) vo_pred_note_cap(&st->check_memo);
-    return 0;
-  }
   VoKey skey = src_slot_key(fam, cls, nm);
   VoFrame sfr;
   if (!apply) {
@@ -12015,13 +11970,10 @@ static int named_src_walk(Compiler *c, int v, int apply, SrcWalk *st, int depth)
   } else if (vo_seen(&st->apply_memo, skey, depth)) {
     return 0;
   }
-  st->slfam[st->nslot] = fam; st->slcls[st->nslot] = cls; st->slname[st->nslot] = nm;
-  st->slsidx[st->nslot++] = !apply ? sfr.stack_idx : -1;
   /* (a class variable of another class is another slot, unless that class
      inherits it) */
   SlotWritesWalk x = { { st, depth, apply, 0, 0 }, 0 };
   int stop = slot_writes_each(c, fam, nm, cls, slot_writes_walk_one, &x);
-  st->nslot--;
   if (!apply) return vo_pred_leave(&st->check_memo, &sfr, x.saw && !stop);
   if (*ns != want) { ty_ref_set(c, ns, want); x.aw.ch = 1; }
   return x.aw.ch;
@@ -12091,9 +12043,11 @@ static int const_path_value_src_walk(Compiler *c, int v, int apply, SrcWalk *st,
   if (n < 0) return -2;
   int w[16], ok = n > 0, ch = 0;
   for (int i = 0; i < n && ok; i++) ok = (w[i] = const_writes_head(c, keys[i])) >= 0;
-  for (int i = 0; i < n && ok; i++) ok = named_src_walk(c, w[i], 0, st, depth) == 1;
   if (!ok) return 0;
-  if (!apply) return 1;
+  if (!apply) {
+    for (int i = 0; i < n && ok; i++) ok = named_src_walk(c, w[i], 0, st, depth) == 1;
+    return ok;
+  }
   for (int i = 0; i < n; i++) ch |= named_src_walk(c, w[i], 1, st, depth);
   return ch;
 }
@@ -12376,12 +12330,12 @@ static int array_src_walk_body(Compiler *c, int v, int pinned, int apply, SrcWal
   if (nicl > 0) {
     /* (a read on a receiver of several classes reads one slot of each, all
        of which must be followed before any widens) */
-    int ch = 0, ok = 1;
-    if (nicl == 1) ch = ivar_src_walk(c, v, isl.cls[0], ivn, apply, st, depth);
-    else {
-      for (int q = 0; q < nicl && ok; q++) ok = ivar_src_walk(c, v, isl.cls[q], ivn, 0, st, depth);
-      if (ok && !apply) ch = 1;
-      for (int q = 0; ok && apply && q < nicl; q++) ch |= ivar_src_walk(c, v, isl.cls[q], ivn, 1, st, depth);
+    int ch = 0;
+    if (!apply) {
+      ch = 1;
+      for (int q = 0; q < nicl && ch; q++) ch = ivar_src_walk(c, v, isl.cls[q], ivn, 0, st, depth);
+    } else {
+      for (int q = 0; q < nicl; q++) ch |= ivar_src_walk(c, v, isl.cls[q], ivn, 1, st, depth);
     }
     ivar_slots_free(&isl);
     return ch;
@@ -12541,12 +12495,12 @@ static int hash_src_walk_body(Compiler *c, int v, int apply, SrcWalk *st, int de
   IvarSlots isl;
   int nicl = ivar_value_slots(c, v, &ivn, &isl);
   if (nicl > 0) {
-    int ch = 0, ok = 1;
-    if (nicl == 1) ch = ivar_src_walk(c, v, isl.cls[0], ivn, apply, st, depth);
-    else {
-      for (int q = 0; q < nicl && ok; q++) ok = ivar_src_walk(c, v, isl.cls[q], ivn, 0, st, depth);
-      if (ok && !apply) ch = 1;
-      for (int q = 0; ok && apply && q < nicl; q++) ch |= ivar_src_walk(c, v, isl.cls[q], ivn, 1, st, depth);
+    int ch = 0;
+    if (!apply) {
+      ch = 1;
+      for (int q = 0; q < nicl && ch; q++) ch = ivar_src_walk(c, v, isl.cls[q], ivn, 0, st, depth);
+    } else {
+      for (int q = 0; q < nicl; q++) ch |= ivar_src_walk(c, v, isl.cls[q], ivn, 1, st, depth);
     }
     ivar_slots_free(&isl);
     return ch;

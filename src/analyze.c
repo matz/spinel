@@ -835,6 +835,9 @@ static int cr_live_call_event(CrLive *lv, int s, int id, const char *call, int c
     int nc = call && is_new_name(call) ? const_node_class_index(c, r) : -1;
     if (nc >= 0 && !c->classes[nc].is_struct && comp_cmethod_in_chain(c, nc, "new", NULL) >= 0 && cplan_user_new(c, id, nc) < 0) call = "";
     cr_live_add(lv, s, CR_CONST_CALL, cr_live_read_name(c, r), call, -1, persist);
+    /* (a constant that holds a value, no class it names: the classes it may
+       hold are those the program names, as a call on a variable's) */
+    if (cr_live_slot_read(lv, r) && !cr_live_recv_instance(lv, id, call)) cr_live_add(lv, s, CR_DYN_CALL, NULL, call, -1, 0);
     int p = rk == NK_ConstantPathNode ? nt_ref(nt, r, "parent") : -1;
     if (p >= 0 && !nt_is_const_ref_kind(nt_kind(nt, p)))
       cr_live_collect(lv, s, p, cls, persist);

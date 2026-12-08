@@ -2174,6 +2174,11 @@ the compiler writes itself holds; nor any ivar once the program calls
 through a boxed value the analysis cannot bound, is reported as assigned
 from the start, as before.
 
+A multiple assignment, and a `for` loop with several indexes, marks its
+ivar targets assigned after the last target is written. When a later
+target's writer raises (`@x, o.v = 1, 2` with a raising `v=`), `@x`
+holds its value but `defined?(@x)` still answers nil.
+
 CRuby lists an object's ivars in the order they were first assigned, which
 differs between the objects of a class that assigns some of them on some
 paths only. In a class such a read reaches, whose ivars `initialize` does

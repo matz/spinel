@@ -64,3 +64,23 @@ p Second.new.run { |x| x + 1 }
 p Third.new.run { |x| [x] }
 p Third.new.run { |x| x == 4 }
 p Third.new.run { |x| x * 1.5 }
+
+# blocks that reach the method through methods forwarding them, and procs
+class Source
+  def run = yield(4)
+  def call_on = yield(5)
+end
+class Relay < Source
+  def run = super
+end
+def first_relay(&blk) = Relay.new.run(&blk)
+def second_relay(&blk) = Relay.new.run(&blk)
+p first_relay { |x| "s#{x}" }
+p second_relay { |x| x + 1 }
+def first_call(&blk) = Source.new.call_on(&blk)
+def second_call(&blk) = Source.new.call_on(&blk)
+def outer_first(&blk) = first_call(&blk)
+def outer_second(&blk) = second_call(&blk)
+p outer_first { |x| "s#{x}" }
+p outer_second { |x| x + 1 }
+p first_call { |x| [x] }

@@ -5217,6 +5217,8 @@ TyKind yield_value_type(Compiler *c, int mi) {
   }
   c->an.yvt_mi_init = saved_init; c->an.yvt_mi_init_mi = saved_init_mi;
   prog_sort(c, site, nsite, y->ids);
+  /* does the first site that answers decide (a method spliced per site), or do all of them join (yvt_unify_all)? */
+  int first = (c->scopes[mi].yields || c->scopes[mi].is_lowered_yield) && !c->an.yvt_unify_all;
   for (int ii; (ii = si < nsite ? site[si++] : -1) >= 0; ) {
     int cid = y->ids[ii];
     /* A `callee(...)` forward carries its block implicitly inside the `...`
@@ -5236,7 +5238,7 @@ TyKind yield_value_type(Compiler *c, int mi) {
          enclosing method's own block forwarded on. */
       if (!call_forwards_own_block(c, cid)) {
         TyKind pt = yvt_proc_arg_value(c, blk);
-        if (c->scopes[mi].yields || c->scopes[mi].is_lowered_yield) { result = pt; break; }
+        if (first) { result = pt; break; }
         result = ty_unify(result, pt);
         continue;
       }
@@ -5248,7 +5250,7 @@ TyKind yield_value_type(Compiler *c, int mi) {
       if (ft == TY_UNKNOWN && emi >= 0 &&
           (c->scopes[emi].is_proc_form || (c->scopes[emi].def_node >= 0 && nt_str(nt, c->scopes[emi].def_node, "bam_sym"))))
         pf_fwd = 1;
-      if (c->scopes[mi].yields || c->scopes[mi].is_lowered_yield) {
+      if (first) {
         if (ft != TY_UNKNOWN) { result = ft; break; }
         continue;
       }
@@ -5267,7 +5269,7 @@ TyKind yield_value_type(Compiler *c, int mi) {
        non-inlined method (an escaping &block called via the proc ABI) has one
        body, so its block value type must unify ALL call sites (string + int
        block -> poly). */
-    if ((c->scopes[mi].yields || c->scopes[mi].is_lowered_yield) && !c->an.yvt_unify_all) { result = bt; break; }
+    if (first) { result = bt; break; }
     result = ty_unify(result, bt);
   }
   /* A proc form forwarding its block (`def self.f(a, &) = g(a, &)` called

@@ -2151,7 +2151,8 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, "const char *_t%d = sp_strbuf_read_own(_t%d);\n", ts, trv);
   }
   else {
-    int lh = recv_r.kind != RK_BOXED && logic_value_handle(c, recv);
+    int lh = recv_r.kind != RK_BOXED &&
+             (arg_ran_first(recv, 0) ? view_held_handle(recv) : logic_value_handle(c, recv));
     if (g_sub_bang_id == id)
       buf_printf(g_pre, lh ? "const char *_t%d = sp_strbuf_read(%s);\n" : "const char *_t%d = %s;\n",
                  ts, rb.p ? rb.p : "sp_str_empty");

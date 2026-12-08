@@ -4118,11 +4118,6 @@ void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends) {
       }
     }
     else {
-      /* A BLOCK parameter the analyzer never typed still needs storage: the
-         loop emitter binds it, and an empty literal receiver leaves no element
-         type to infer, so `[].each_with_index { |x, i| }` referenced an
-         undeclared lv_x (#3853). A boxed slot is what the binding writes. */
-      if (lv->type == TY_UNKNOWN && lv->is_block_param) lv_set_storage_type(lv, TY_POLY);
       int vol = has_begin && (all_vol || name_list_has(volnames, nvol, lv->name));
       declare_local(c, b, lv, vol);
     }
@@ -5454,12 +5449,11 @@ static int method_inline_force(Compiler *c, Scope *s) {
   const NodeTable *nt = c->nt;
   /* One set per program, fixed at the first ask: the prototypes'. It used to
      be rebuilt whenever the node table grew, and emitting the C grows it all
-     along (the call a generic builtin entry is written from, bi_generic_fn,
-     a refused method's raise body, deferred_raise_body): Campfire's 10,252
-     scopes rebuilt it 177 times. Those nodes count toward the hint's totals,
-     so a later build could answer differently and leave a definition
-     disagreeing with its own prototype. Now every definition agrees with its
-     prototype; only a new table or a new scope count asks again. */
+     along (the call a generic builtin entry is written from, bi_generic_fn):
+     Campfire's 10,252 scopes rebuilt it 177 times. Those nodes count toward the
+     hint's totals, so a later build could answer differently and leave a
+     definition disagreeing with its own prototype. Now every definition agrees
+     with its prototype; only a new table or a new scope count asks again. */
   if (g_fi_nt != nt || g_fi_nscopes != c->nscopes || !g_fi_state)
     fi_build(c);
   if (!g_fi_state) return 0;
@@ -6175,49 +6169,31 @@ static void emit_compiler_state_method(Compiler *c, Scope *s, Buf *b) {
   (void)cn;
 }
 
-/* An `include M` into a user class clones M's instance methods into a scope
-   owned by the class, but that clone *shares* the source's body AST and only
-   registers the params -- the body locals stay on the source scope, which
-   codegen skips (is_transplanted_source). Since codegen emits the clone, its
-   declarations would be missing and every `lv_<name>` body reference would be
-   undeclared (#1435). Copy the source's body locals onto the clone, reusing
-   their already-inferred types. Gated on a shared body so the builtin-target
-   clone (which re-walks its own body copy and registers its own locals) is
-   left untouched. */
-static void inherit_transplant_locals(Compiler *c, Scope *s) {
-  if (s->def_node < 0 || s->is_transplanted_source) return;
-  static struct {
-    Compiler *c;
-    int nscopes;
-    unsigned sidx_gen;
-    int *srcs;
-    int n, cap;
-  } cache;
-  unsigned sgen = comp_scope_index_gen();
-  if (cache.c != c || cache.nscopes != c->nscopes || cache.sidx_gen != sgen) {
-    cache.n = 0;
-    for (int i = 0; i < c->nscopes; i++) {
-      if (!c->scopes[i].is_transplanted_source) continue;
-      SP_VEC_ENSURE(cache.srcs, cache.cap, cache.n + 1, 32);
-      cache.srcs[cache.n++] = i;
-    }
-    cache.c = c; cache.nscopes = c->nscopes; cache.sidx_gen = sgen;
+/* Emit a method stub whose body raises NotImplementedError with `msg`. */
+static void emit_raise_stub_body(Compiler *c, Scope *s, const char *msg, Buf *b) {
+  emit_line_directive(c, s->def_node, b);
+  emit_method_signature(c, s, b);
+  buf_puts(b, " {\n");
+  {
+    Buf site = {0};
+    if (emit_raise_site(c, s->body >= 0 ? s->body : s->def_node, NULL, &site))
+      buf_printf(b, "  sp_raise_site = %s;\n", site.p);
+    free(site.p);
   }
-  for (int ti = 0; ti < cache.n; ti++) {
-    Scope *src = &c->scopes[cache.srcs[ti]];
-    if (src == s || !src->is_transplanted_source ||
-        src->def_node != s->def_node || src->body != s->body) continue;
-    for (int k = 0; k < src->nlocals; k++) {
-      LocalVar sl = src->locals[k];  /* copy: intern may realloc src->locals */
-      if (!sl.name || scope_local(s, sl.name)) continue;
-      LocalVar *dl = scope_local_intern(s, sl.name);
-      lv_set_storage_type(dl, sl.type);
-      dl->is_param = sl.is_param;
-      dl->is_block_param = sl.is_block_param;
-      lv_set_proc_ret(dl, sl.proc_ret);
-      { dl->is_cell = sl.is_cell; comp_touch_scope(dl->owner); }
-    }
-    break;
+  buf_puts(b, "  sp_raise_cls(\"NotImplementedError\", \"");
+  emit_c_escaped(b, msg);
+  buf_puts(b, "\");\n");
+  if (method_is_void(s)) {
+    /* A `return <value>;` in a void function is a constraint violation that
+       MinGW gcc flags under -Werror (-Wno-all doesn't cover -Wreturn-type
+       there); emit an empty body instead. */
+    buf_puts(b, "}\n");
+  }
+  else {
+    const char *z = method_ret_zero(c, s);
+    buf_puts(b, "  return ");
+    buf_puts(b, z ? z : "0");
+    buf_puts(b, ";\n}\n");
   }
 }
 
@@ -8196,24 +8172,10 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
   if (sg_refused ||
       (s->class_id >= 0 && !s->is_cmethod && s->name && c->classes[s->class_id].is_value_type &&
        comp_trampoline_kind(c, (int)(s - c->scopes)))) {
-    emit_method_signature(c, s, b);
-    buf_printf(b, " {\n  sp_raise_cls(\"NotImplementedError\", \"%s\");\n",
-               sg_refused ? sg_refused : "instance_eval of a proc on a by-value object");
-    if (method_is_void(s)) {
-      /* A `return <value>;` in a void function is a constraint violation that
-         MinGW gcc flags under -Werror (-Wno-all doesn't cover -Wreturn-type
-         there); emit an empty body instead. */
-      buf_puts(b, "}\n");
-    }
-    else {
-      buf_puts(b, "  return ");
-      buf_puts(b, method_ret_zero(c, s));
-      buf_puts(b, ";\n}\n");
-    }
+    emit_raise_stub_body(c, s, sg_refused ? sg_refused : "instance_eval of a proc on a by-value object", b);
     g_cg = sv_cg; free(ypr9.p);
     return;
   }
-  inherit_transplant_locals(c, s);
   /* Map the whole function (signature + SP_GC_SAVE prologue + local decls,
      before the first body stmt) to the `def` line, so a breakpoint on the method
      lands on the .rb source rather than the generated C -- which is deleted after
@@ -22875,34 +22837,13 @@ void emit_state_release(Compiler *c, EmitUnitState *s, int rollback) {
     }                                                         \
   } while (0)
 
-/* --defer-refusals: the statements `raise NotImplementedError, msg`, in
-   scope `scope`, positioned as `like` -- the body a refused method is
-   emitted with instead, so its callers still have it to call. */
-static int deferred_raise_body(Compiler *c, int like, int scope, const char *msg) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  int st = nt_new_node(nt, "StatementsNode"), call = nt_new_node(nt, "CallNode");
-  int args = nt_new_node(nt, "ArgumentsNode"), cls = nt_new_node(nt, "ConstantReadNode");
-  int str = nt_new_node(nt, "StringNode");
-  if (st < 0 || call < 0 || args < 0 || cls < 0 || str < 0) return -1;
-  comp_grow_node_arrays(c);
-  int ids[5] = { st, call, args, cls, str };
-  for (int i = 0; i < 5; i++) {
-    c->nscope[ids[i]] = scope;
-    nt_node_set_int(nt, ids[i], "node_line", nt_int(nt, like, "node_line", 0));
-    nt_node_set_int(nt, ids[i], "node_file", nt_int(nt, like, "node_file", 0));
-  }
-  nt_node_set_str(nt, call, "name", "raise");
-  nt_node_set_ref(nt, call, "receiver", -1);
-  nt_node_set_ref(nt, call, "block", -1);
-  nt_node_set_str(nt, cls, "name", "NotImplementedError");
-  nt_node_set_str(nt, str, "content", msg);
-  nt_node_set_str(nt, str, "unescaped", msg);
-  int av[2] = { cls, str };
-  nt_node_set_arr(nt, args, "arguments", av, 2);
-  nt_node_set_ref(nt, call, "arguments", args);
-  nt_node_set_arr(nt, st, "body", &call, 1);
-  comp_set_ntype(c, cls, TY_CLASS); comp_set_ntype(c, str, TY_STRING); comp_set_ntype(c, call, TY_VOID); comp_set_ntype(c, st, TY_VOID);
-  return st;
+/* --defer-refusals / orphan methods: emit a method stub raising
+   NotImplementedError with `msg` directly, without constructing synthetic AST
+   nodes or mutating Scope.body. */
+static void emit_deferred_raise_method(Compiler *c, Scope *s, const char *msg, Buf *b) {
+  char grp[UNIT_TAG_MAX];
+  unit_begin_in(b, mc_method(c, s) + 3, method_unit_group(c, s, grp, sizeof grp));
+  emit_raise_stub_body(c, s, msg, b);
 }
 
 /* An instance method of a program class (not a module, a builtin reopening
@@ -27966,13 +27907,7 @@ char *codegen_program(const NodeTable *nt) {
         g_ndiags--;
         free((char *)g_diags[g_ndiags].file); free((char *)g_diags[g_ndiags].msg);
       }
-      int ob = c->scopes[s].body;
-      int nb = deferred_raise_body(c, ob, s, dmsg);
-      if (nb >= 0) {
-        { c->scopes[s].body = nb; comp_touch_scope(c->scopes[s].idx); }
-        EMIT_COLLECT_UNIT(emit_method(c, &c->scopes[s], body, loop_callee));
-        { c->scopes[s].body = ob; comp_touch_scope(c->scopes[s].idx); }
-      }
+      emit_deferred_raise_method(c, &c->scopes[s], dmsg, body);
       continue;
     }
     /* --defer-refusals: a refused method is emitted again with a body that
@@ -27985,13 +27920,7 @@ char *codegen_program(const NodeTable *nt) {
       const SpDiag *d = &g_diags[g_ndiags - 1];
       if (d->line > 0) snprintf(dmsg, sizeof dmsg, "%s:%d: %s", d->file ? d->file : "?", d->line, d->msg);
       else snprintf(dmsg, sizeof dmsg, "%s", d->msg);
-      int ob = c->scopes[s].body;
-      int nb = deferred_raise_body(c, ob, s, dmsg);
-      if (nb >= 0) {
-        { c->scopes[s].body = nb; comp_touch_scope(c->scopes[s].idx); }
-        EMIT_COLLECT_UNIT(emit_method(c, &c->scopes[s], body, loop_callee));
-        { c->scopes[s].body = ob; comp_touch_scope(c->scopes[s].idx); }
-      }
+      emit_deferred_raise_method(c, &c->scopes[s], dmsg, body);
     }
   }
   elab_hold(c, 0);

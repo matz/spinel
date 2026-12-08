@@ -29,3 +29,11 @@ test/while_mul_keeps_local_kind.rb
 # bytes_to_i multiplies a local from 0 past 2^64: the default mode grows
 # it into a Bignum (#10094), which wrap never makes
 test/bigint_op_assign_nilable_int.rb
+# a loop builds a local a byte at a time (n * 256 + b, (n << 8) | b) past
+# 2^64 (past 2^32 on a 32-bit target, or from a program's own getbyte): the
+# default mode grows it into a Bignum, which wrap never makes
+test/byte_radix_accumulator_32bit.rb
+test/byte_radix_accumulator_bignum.rb
+test/byte_radix_accumulator_own_index.rb
+test/byte_radix_accumulator_own_mod.rb
+test/byte_radix_accumulator_program_getbyte.rb

@@ -1,3 +1,3 @@
 hook 2 err (registered last, runs first)
 hook 1 err (registered first, runs last)
-boom (ArgumentError)
+test/at_exit_runs_on_uncaught.rb:11:in '<main>': boom (ArgumentError)

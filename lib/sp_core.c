@@ -851,15 +851,6 @@ sp_int sp_str_oct(const char*s){SP_GC_ROOT_STR(s);
   return sign*val;
 }
 
-/* Float#round(n) and its siblings at a positive digit count. Scaling by 10**n
-   and rounding the product reads the product's OWN representation error as
-   part of the value: 64.781995 * 1e5 is 6478199.4999999991, so the digit that
-   should round up rounds down and the answer comes out a decimal short. CRuby
-   compensates by asking whether the next step up is still <= the input, which
-   is what makes 64.781995.round(5) answer 64.782 rather than 64.78199. The
-   floor/ceil forms compensate the same way, from the other side.
-   nd <= 0 answers an Integer and is the caller's own path; this is the Float
-   half. (#3983) */
 /* Float#round / #floor / #ceil / #truncate at a POSITIVE digit count, laid
    out as CRuby lays it out (numeric.c: flo_round, rb_float_floor,
    rb_float_ceil). Scaling by a power of ten and rounding the product reads the
@@ -874,39 +865,101 @@ sp_int sp_str_oct(const char*s){SP_GC_ROOT_STR(s);
    The two guards decide whether the digit being asked for is inside the
    double's reach at all: past it the value is unchanged, short of it the value
    rounds away to zero. A digit count a power of ten cannot represent exactly
-   (>= DBL_DIG) goes through the decimal conversion, which is exact, in place
-   of CRuby's rational arithmetic. */
-/* The round family past DBL_DIG digits, decided on the value's own decimal
-   expansion rather than on a scaled product. The cut digit and what follows it
-   settle the tie the same way CRuby's rational arithmetic does, which the
-   library conversion alone cannot: it breaks exact ties to even, and Ruby's
-   default breaks them away from zero. */
-static double sp_prec_decimal_round(double x, intptr_t nd, int op) {
-  char buf[512];
-  int extra = 25;
-  snprintf(buf, sizeof buf, "%.*f", (int)nd + extra, x);
+   (>= DBL_DIG) is CRuby's rational arithmetic, which the exact decimal
+   expansion below answers the same. */
+
+/* CRuby's round_half_up / round_half_down / round_half_even (numeric.c):
+   x * s rounded to an integral double, with the tie read off x itself rather
+   than off the product, which may have rounded across it. */
+double sp_round_half_scaled(double x, double s, int op) {
+  double f, xs = x * s;
+  if (op == SP_PREC_HALF_EVEN) {
+    double u, v, us, vs, uf, d;
+    v = modf(x, &u);
+    us = u * s; vs = v * s;
+    if (x > 0.0) {
+      f = floor(vs); uf = us + f; d = vs - f;
+      if (d > 0.5) d = 1.0;
+      else if (d == 0.5 || (uf + 0.5) / s <= x) d = fmod(uf, 2.0);
+      else d = 0.0;
+      return us + (f + d);
+    }
+    if (x < 0.0) {
+      f = ceil(vs); uf = us + f; d = f - vs;
+      if (d > 0.5) d = 1.0;
+      else if (d == 0.5 || (uf - 0.5) / s >= x) d = fmod(-uf, 2.0);
+      else d = 0.0;
+      return us + (f - d);
+    }
+    return us + x;
+  }
+  f = round(xs);
+  if (op == SP_PREC_HALF_DOWN) {
+    if (x > 0) { if ((f - 0.5) / s >= x) f -= 1; }
+    else { if ((f + 0.5) / s <= x) f += 1; }
+    return f;
+  }
+  if (s == 1.0) return f;
+  if (x > 0) { if ((f + 0.5) / s <= x) f += 1; }
+  else { if ((f - 0.5) / s >= x) f -= 1; }
+  return f;
+}
+
+/* The round family past DBL_DIG digits: CRuby converts the Float to its
+   exact Rational, rounds that at the digit, and converts back. A double's
+   decimal expansion is finite (1074 fraction digits at most), and printing
+   all of it is exact, so the digits past the cut settle floor, ceil and every
+   tie rule as the Rational does; the kept digits plus the carry are the
+   rounded Rational, and strtod is its correctly rounded conversion. */
+static double sp_prec_decimal_op(double x, intptr_t nd, int op) {
+  /* 309 integer digits, a point and 1100 fraction digits */
+  char buf[1500];
+  int neg = signbit(x) != 0;
+  snprintf(buf, sizeof buf, "%.1100f", fabs(x));
   char *dot = strchr(buf, '.');
   if (!dot) return x;
-  char *cut = dot + 1 + (int)nd;      /* the first digit past the cut */
-  char cutd = *cut;
-  int tail_nonzero = 0;
-  for (char *q = cut + 1; *q; q++) if (*q != '0') { tail_nonzero = 1; break; }
-  *cut = '\0';                        /* the truncation toward zero */
-  double r = strtod(buf, NULL);
-  int away;
-  if (cutd > '5') away = 1;
-  else if (cutd < '5') away = 0;
-  else if (tail_nonzero) away = 1;
-  else if (op == SP_PREC_HALF_DOWN) away = 0;
-  else if (op == SP_PREC_HALF_EVEN) {
-    char last = cut[-1];
-    away = (last >= '0' && last <= '9') ? ((last - '0') % 2 != 0) : 0;
+  /* the kept digits, the integer part then nd fraction digits, as one
+     magnitude with a spare leading digit for the carry */
+  char m[1500];
+  size_t il = (size_t)(dot - buf);
+  m[0] = '0';
+  memcpy(m + 1, buf, il);
+  memcpy(m + 1 + il, dot + 1, (size_t)nd);
+  size_t ml = 1 + il + (size_t)nd;
+  m[ml] = '\0';
+  const char *cut = dot + 1 + nd;
+  int rest = 0;                 /* any nonzero digit past the cut */
+  for (const char *q = cut; *q; q++) if (*q != '0') { rest = 1; break; }
+  int cmp;                      /* the part past the cut against a half */
+  if (*cut > '5') cmp = 1;
+  else if (*cut < '5') cmp = -1;
+  else {
+    cmp = 0;
+    for (const char *q = cut + 1; *q; q++) if (*q != '0') { cmp = 1; break; }
   }
-  else away = 1;                      /* the default: ties leave zero behind */
-  if (!away) return r;
-  double step = 1.0 / pow(10, (double)nd);
-  snprintf(buf, sizeof buf, "%.*f", (int)nd, x < 0.0 ? r - step : r + step);
-  return strtod(buf, NULL);
+  int up;
+  switch (op) {
+    case SP_PREC_FLOOR: up = neg && rest; break;
+    case SP_PREC_CEIL: up = !neg && rest; break;
+    case SP_PREC_HALF_DOWN: up = cmp > 0; break;
+    case SP_PREC_HALF_EVEN: up = cmp > 0 || (cmp == 0 && (m[ml - 1] - '0') % 2 != 0); break;
+    default: up = cmp >= 0; break;
+  }
+  if (up) {
+    size_t i = ml;
+    while (i-- > 0) {
+      if (m[i] == '9') { m[i] = '0'; continue; }
+      m[i]++;
+      break;
+    }
+  }
+  int zero = 1;
+  for (size_t i = 0; i < ml; i++) if (m[i] != '0') { zero = 0; break; }
+  /* a Rational that rounded to zero converts to +0.0, whatever its sign */
+  if (zero) return 0.0;
+  char out[1600];
+  snprintf(out, sizeof out, "%s%.*s.%se0", neg ? "-" : "", (int)(ml - (size_t)nd), m, m + ml - nd);
+  return strtod(out, NULL);
 }
 static int sp_prec_overflow(intptr_t nd, int binexp) {
   return nd >= (DBL_DIG + 2) - (binexp > 0 ? binexp / 4 : binexp / 3 - 1);
@@ -915,10 +968,16 @@ static int sp_prec_underflow(intptr_t nd, int binexp) {
   return nd < -(binexp > 0 ? binexp / 3 + 1 : binexp / 4);
 }
 double sp_float_prec_op(double x, intptr_t nd, int op) {
-  if (x == 0.0 || !isfinite(x) || nd <= 0) return x;
-  if (op == SP_PREC_TRUNC) return sp_float_prec_op(x, nd, signbit(x) ? SP_PREC_CEIL : SP_PREC_FLOOR);
+  /* the digit count is a C int in CRuby, converted before anything else */
+  sp_int_round_check_ndigits(nd);
+  if (x == 0.0 || nd <= 0) return x;
+  if (op == SP_PREC_TRUNC) op = signbit(x) ? SP_PREC_CEIL : SP_PREC_FLOOR;
+  int rnd = op != SP_PREC_FLOOR && op != SP_PREC_CEIL;
+  /* round leaves a NaN or an infinity as it is; floor and ceil take it on
+     through the guards, where frexp reports no exponent for it */
+  if (rnd && !isfinite(x)) return x;
   int binexp = 0;
-  frexp(x, &binexp);
+  if (isfinite(x)) frexp(x, &binexp);
   if (sp_prec_overflow(nd, binexp)) return x;
   if (sp_prec_underflow(nd, binexp)) {
     /* round leaves zero whatever the sign; floor keeps a negative value's own
@@ -927,51 +986,17 @@ double sp_float_prec_op(double x, intptr_t nd, int op) {
     else if (op == SP_PREC_CEIL && x > 0.0) { /* likewise */ }
     else return 0.0;
   }
-  /* Past DBL_DIG digits a power of ten is no longer exact, so the scaled form
-     reads its own error as part of the value; CRuby rounds those by rational.
-     The decimal conversion is the same exact answer. floor and ceil keep the
-     scaled form -- that is what CRuby answers for them. */
-  if (nd >= DBL_DIG && op != SP_PREC_FLOOR && op != SP_PREC_CEIL) return sp_prec_decimal_round(x, nd, op);
-  double s = pow(10, (double)nd);
-  double xs = x * s;
-  if (!isfinite(s) || !isfinite(xs)) return x;
-  double f;
-  switch (op) {
-    case SP_PREC_FLOOR: {
-      f = floor(xs);
-      double res = (f + 1) / s;
-      return res > x ? f / s : res;
-    }
-    case SP_PREC_CEIL:
-      return ceil(xs) / s;
-    case SP_PREC_HALF_EVEN: {
-      /* the tie is decided on the fractional part alone, so the integral part
-         is split off first and only rejoined at the end */
-      double u, v, us, vs, ff, d, uf;
-      v = modf(x, &u);
-      us = u * s; vs = v * s;
-      if (x > 0.0) {
-        ff = floor(vs); uf = us + ff; d = vs - ff;
-        if (d > 0.5) d = 1.0;
-        else if (d == 0.5 || (uf + 0.5) / s <= x) d = fmod(uf, 2.0);
-        else d = 0.0;
-        return (us + ff + d) / s;
-      }
-      ff = ceil(vs); uf = us + ff; d = ff - vs;
-      if (d > 0.5) d = 1.0;
-      else if (d == 0.5 || (uf - 0.5) / s >= x) d = fmod(-uf, 2.0);
-      else d = 0.0;
-      return (us + ff - d) / s;
-    }
-    case SP_PREC_HALF_DOWN:
-      f = round(xs);
-      if (x > 0) { if ((f - 0.5) / s >= x) f -= 1; }
-      else { if ((f + 0.5) / s <= x) f += 1; }
-      return f / s;
-    default:
-      f = round(xs);
-      if (x > 0) { if ((f + 0.5) / s <= x) f += 1; }
-      else { if ((f - 0.5) / s >= x) f -= 1; }
-      return f / s;
+  if (nd >= DBL_DIG) {
+    /* CRuby's Rational of a NaN or an infinity is its FloatDomainError */
+    if (!isfinite(x)) sp_raise_cls("FloatDomainError", isnan(x) ? "NaN" : x > 0 ? "Infinity" : "-Infinity");
+    return sp_prec_decimal_op(x, nd, op);
   }
+  double s = pow(10, (double)nd);
+  if (op == SP_PREC_FLOOR) {
+    double f = floor(x * s);
+    double res = (f + 1) / s;
+    return res > x ? f / s : res;
+  }
+  if (op == SP_PREC_CEIL) return ceil(x * s) / s;
+  return sp_round_half_scaled(x, s, op) / s;
 }

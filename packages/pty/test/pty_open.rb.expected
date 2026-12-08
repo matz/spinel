@@ -1,0 +1,15 @@
+IO
+File
+true
+true
+true
+[24, 80]
+"out\r\n"
+"in\n"
+true
+true
+true
+true
+"in\r\nprompt> "
+"blk\r\n"
+[true, true]

@@ -262,9 +262,12 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   }
   /* Integer#&, #| and #^ fail to coerce an operand with no integer in it
      (emit_int_operand_fail), so the call answers only where the receiver
-     is nil: nil's own boolean (`x & true` of a nil x is false) */
+     is nil: nil's own boolean (`x & true` of a nil x is false). A receiver
+     that is never nil answers nothing, and the call keeps the Integer the
+     raising expression is typed in every other operator (`(5 | "x") + 1`
+     was a Boolean operand of `+`, refused). */
   if (rt == TY_INT && argc == 1 && recv >= 0 &&
-      is_bit_op(name)) {
+      is_bit_op(name) && nullable_int_value(c, recv)) {
     TyKind at = infer_type(c, argv[0]);
     if (at == TY_FLOAT || at == TY_STRING || at == TY_NIL || at == TY_SYMBOL || at == TY_BOOL ||
         ty_is_array(at) || ty_is_hash(at)) { *out = TY_BOOL; return 1; }
@@ -538,6 +541,8 @@ int infer_hash_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         int bbody = nt_ref(nt, blk, "body");
         int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
         TyKind bvt = bn > 0 ? infer_type(c, bb[bn - 1]) : vt;
+        /* (with every `next`'s value, which the block answers as well) */
+        if (bn > 0 && bvt != TY_UNKNOWN) bvt = block_value_join_ty(c, bbody, bvt);
         if (bvt != vt) { *out = TY_POLY; return 1; }
       }
       { *out = vt; return 1; }
@@ -1261,6 +1266,8 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         int fb = nt_ref(nt, fblk, "body");
         int fn = 0; const int *fbb = fb >= 0 ? nt_arr(nt, fb, "body", &fn) : NULL;
         TyKind bt = fn > 0 ? infer_type(c, fbb[fn - 1]) : TY_NIL;
+        /* (with every `next`'s value, which the block answers as well) */
+        if (bt != TY_UNKNOWN && fb >= 0) bt = block_value_join_ty(c, fb, bt);
         { *out = (bt == TY_UNKNOWN || bt == et) ? et : TY_POLY; return 1; }
       }
       { *out = et; return 1; }
@@ -1462,25 +1469,49 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   return 0;
 }
 
-/* An Array method given an Array subclass instance as the Array it compares,
-   combines or copies (comp_arysub_args_viewed): answered with the argument
-   pinned to the instance's Array, as the emitter views it (#7449). The face
-   pins one node, so it is the first such argument. */
-static int infer_arysub_arg_call(Compiler *c, int id, TyKind rt, TyKind *out) {
-  if (!comp_arysub_args_viewed(c, id, rt)) return 0;
+/* Pin each Array subclass instance among the arguments of call `id` to its
+   Array, as the emitter views them, when the call (on a receiver of type rt)
+   reads its arguments as Arrays (comp_arysub_args_viewed, #7449). The number
+   of pins pushed; -1 when an argument is a String subclass's, read as a
+   copy, with nothing pushed. */
+static int arysub_arg_pins_push(Compiler *c, int id, TyKind rt) {
   int an; const int *av = nt_call_args(c->nt, id, &an);
-  for (int i = 0; i < an; i++) {
+  int np = 0;
+  /* a Range subclass instance a builtin's call takes is its Range, boxed
+     (comp_rangesub_args_viewed) */
+  if (!comp_arysub_args_viewed(c, id, rt)) {
+    if (!comp_rangesub_args_viewed(c, id, rt)) return 0;
+    for (int i = 0; i < an && np < 8; i++) {
+      if (an_face_pinned(av[i]) || !comp_ty_is_rangesub(c, infer_type(c, av[i]))) continue;
+      an_retype_push(av[i], TY_POLY);
+      np++;
+    }
+    return np;
+  }
+  for (int i = 0; i < an && np < 8; i++) {
     TyKind at = infer_type(c, av[i]);
     if (comp_ty_ary_root(c, at) < 0) continue;
     TyKind k = comp_ary_kind(c, ty_object_class(at));
-    /* a String subclass's, read as a copy */
-    if (k == TY_UNKNOWN) { *out = TY_UNKNOWN; return 1; }
+    if (k == TY_UNKNOWN) {
+      for (int j = 0; j < np; j++) an_face_pop();
+      return -1;
+    }
     an_face_push(av[i], k);
-    *out = infer_call(c, id);
-    an_face_pop();
-    return 1;
+    np++;
   }
-  return 0;
+  return np;
+}
+
+/* An Array method given an Array subclass instance as the Array it compares,
+   combines or copies: answered with the arguments pinned to the instances'
+   Arrays. */
+static int infer_arysub_arg_call(Compiler *c, int id, TyKind rt, TyKind *out) {
+  int np = arysub_arg_pins_push(c, id, rt);
+  if (np < 0) { *out = TY_UNKNOWN; return 1; }
+  if (np == 0) return 0;
+  *out = infer_call(c, id);
+  for (int j = 0; j < np; j++) an_face_pop();
+  return 1;
 }
 
 /* A call on an Array subclass instance that Array answers (#7449): the call
@@ -1496,6 +1527,8 @@ int infer_arysub_call(Compiler *c, int id, TyKind *out) {
   if (an >= 0 && comp_ty_arysub_array(c, infer_type(c, an))) { *out = infer_type(c, an); return 1; }
   /* already re-inferring this receiver as its builtin: face_of reads the
      newest pin and the codegen face, so ask every pin of the inference */
+  /* (Kernel's function taking a Range subclass instance as its Range) */
+  if (recv < 0 && comp_rangesub_args_viewed(c, id, TY_UNKNOWN)) return infer_arysub_arg_call(c, id, TY_UNKNOWN, out);
   if (recv < 0 || face_of(recv) != TY_UNKNOWN || an_face_pinned(recv)) return 0;
   TyKind rt = infer_type(c, recv), k = TY_UNKNOWN;
   if (!comp_arysub_call(c, id, rt, &k)) return infer_arysub_arg_call(c, id, rt, out);
@@ -1506,9 +1539,18 @@ int infer_arysub_call(Compiler *c, int id, TyKind *out) {
              (hash == 3 && comp_timesub_copy_name(c, nt_str(c->nt, id, "name")));
   TyKind r = TY_UNKNOWN;
   if (k != TY_UNKNOWN) {
-    an_face_push(recv, k);
-    r = infer_call(c, id);
+    /* (a Range subclass instance is its Range boxed: no face) */
+    if (hash == 4) an_retype_push(recv, k);
+    else an_face_push(recv, k);
+    /* the arguments it reads as Arrays, as the emitter views them too */
+    int np = arysub_arg_pins_push(c, id, k);
+    r = np < 0 ? TY_UNKNOWN : infer_call(c, id);
+    for (int j = 0; j < np; j++) an_face_pop();
     an_face_pop();
+    /* a String method called on the boxed face whose call has no type of
+       its own there (slice! and setbyte, whose value is another object
+       than the receiver): the dispatch's value, boxed */
+    if (r == TY_UNKNOWN && k == TY_POLY && hash == 2 && !self) r = TY_POLY;
   }
   *out = self && (c->an.infer_ignore_brk || !call_breaks(c, id)) ? rt : r;
   return 1;
@@ -1604,7 +1646,7 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         if (it >= 0 && ot == TY_UNKNOWN && g_infer_optimistic) { *out = TY_UNKNOWN; return 1; }
         if (it >= 0 && (ot == TY_INT || ot == TY_POLY)) {
           *out = comp_iob_ty_is_float(it) ? TY_FLOAT
-               : comp_iob_ty_is_64(it) ? TY_POLY : TY_INT;
+               : comp_iob_ty_reads_boxed(it) ? TY_POLY : TY_INT;
           return 1;
         }
       }
@@ -2324,7 +2366,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         { "ctime",      0, 0, 0,             TY_STRING }, { "subsec",     0, 0, 0,             TY_POLY   },
         { "iso8601",    0, 0, APR_FEAT_TIME, TY_STRING }, { "xmlschema",  0, 0, APR_FEAT_TIME, TY_STRING },
         { "httpdate",   0, 0, APR_FEAT_TIME, TY_STRING }, { "rfc2822",    0, 0, APR_FEAT_TIME, TY_STRING },
-        { "rfc822",     0, 0, APR_FEAT_TIME, TY_STRING },
+        { "rfc822",     0, 0, APR_FEAT_TIME, TY_STRING }, { "_dump",      0, 1, 0,             TY_STRING },
         { NULL, 0, 0, 0, TY_UNKNOWN }
       };
       const AnPolyRule *tr = an_poly_rule_find(c, AN_POLY_TIME_UDR_RULES, name, argc, argv, has_blk);

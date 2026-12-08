@@ -59,6 +59,7 @@ sp_Time sp_timev_s_xmlschema(const char *s);
 sp_Time sp_timev_s_parse(const char *s);
 sp_Time sp_timev_new(int64_t y, int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s);
 int64_t sp_time_month_arg(const char *s);
+int64_t sp_time_str_field(const char *s);
 sp_Time sp_timev_new_utc(int64_t y, int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s);
 sp_Time sp_timev_new_off(int64_t y, int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s, int64_t off);
 sp_Time sp_timev_with_usec(sp_Time t, int64_t usec);
@@ -125,6 +126,9 @@ sp_Time *sp_time_s_parse_sym(sp_Time *(*parse)(const char *), const char *name);
 sp_Time *sp_time_in_zone_s_bang(sp_Time *t, const char *z);
 sp_Time *sp_time_now(void);
 sp_Time *sp_time_at_int(int64_t sec);
+/* Time#_dump and Time._load: Marshal's 8 bytes of a Time */
+const char *sp_time_mdump(const sp_Time *t);
+sp_Time *sp_time_mload(const char *s);
 sp_Time *sp_time_norm(const sp_Time *t);
 sp_Time *sp_time_add_nsec(const sp_Time *t, int64_t ns);
 sp_Time *sp_time_in_zone_i(const sp_Time *t, int64_t off);

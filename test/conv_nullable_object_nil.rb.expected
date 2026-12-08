@@ -10,6 +10,9 @@
 [:fetch, TypeError, "no implicit conversion from nil to integer"]
 [:take, TypeError, "no implicit conversion from nil to integer"]
 [:insert, TypeError, "no implicit conversion from nil to integer"]
+[:urandom, TypeError, "no implicit conversion of nil into Integer"]
+1
+[:srand, TypeError, "no implicit conversion of nil into Integer"]
 [:oint_answer, TypeError, "no implicit conversion from nil to integer"]
 6
 [:plus, TypeError, "no implicit conversion of nil into String"]

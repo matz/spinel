@@ -1,0 +1,5 @@
+# A package with C code, for the projects deps and depaot.
+[package]
+name = "gauge"
+version = "0.1.0"
+sources = ["sp_gauge.c"]

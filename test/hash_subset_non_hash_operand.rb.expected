@@ -1,0 +1,21 @@
+true
+true
+false
+false
+true
+< no implicit conversion of Integer into Hash
+<= no implicit conversion of Integer into Hash
+> no implicit conversion of Integer into Hash
+>= no implicit conversion of Integer into Hash
+< no implicit conversion of nil into Hash
+<= no implicit conversion of nil into Hash
+> no implicit conversion of nil into Hash
+>= no implicit conversion of nil into Hash
+< no implicit conversion of Array into Hash
+<= no implicit conversion of Array into Hash
+> no implicit conversion of Array into Hash
+>= no implicit conversion of Array into Hash
+< no implicit conversion of String into Hash
+<= no implicit conversion of String into Hash
+> no implicit conversion of String into Hash
+>= no implicit conversion of String into Hash

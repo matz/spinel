@@ -1,0 +1,6 @@
+deconstruct_keys must return Hash
+asked [:x]
+deconstruct_keys must return Hash
+asked [:y]
+deconstruct_keys must return Hash
+1

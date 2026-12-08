@@ -1,0 +1,13 @@
+[NameError, "uninitialized constant AS::Missing", :Missing]
+[NameError, "uninitialized constant AS::In::Gone", :Gone]
+[NameError, "uninitialized constant AS::Missing", :Missing]
+"uninitialized constant AS::In::Gone"
+"uninitialized constant AS::Missing"
+"uninitialized constant AS::Missing"
+"uninitialized constant AS::In::Gone"
+"uninitialized constant AS::Nope"
+"uninitialized constant File::Missing"
+"uninitialized constant Holder::Target"
+"uninitialized constant Nope"
+"uninitialized constant Nope"
+NoMethodError

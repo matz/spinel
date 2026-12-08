@@ -596,6 +596,12 @@ void *sp_pl_realloc(void *p, size_t newn);   /* lib/sp_slab.c: a slab block know
 /* SP_BUILTIN_ENV (-54) too */
 #define SP_BUILTIN_TIME_RANGE    (-52)  /* a Range of Times (sp_TimeRange *) */
 #define SP_BUILTIN_OBJ_RANGE     (-53)  /* a Range of the program's objects (sp_ObjRange *) */
+/* Not the id of any value: what the compiler names for an instance of a
+   program's subclass of Range, whose Range is of the kind its ends made it.
+   sp_box_obj puts the id of that kind (sp_rangesub_kind) in the box, so a
+   boxed instance is a Range of one of the five kinds above. */
+#define SP_BUILTIN_RANGE_SUB     (-55)
+int sp_rangesub_kind(void *p);
 #define SP_BUILTIN_YIELDER       (-49)  /* Enumerator::Yielder: the generator's
                                           block parameter as a VALUE, for a
                                           proc inside the body that captures
@@ -627,7 +633,11 @@ static inline sp_RbVal sp_box_float(sp_float v){ sp_RbVal r; r.tag = SP_TAG_FLT;
    uninitialized here make two `true`s unequal (a garbage-dependent hash). */
 static inline sp_RbVal sp_box_bool(sp_bool v)  { sp_RbVal r; r.tag = SP_TAG_BOOL; r.cls_id = 0; r.v.i = (v != 0); return r; }
 static inline sp_RbVal sp_box_nil(void)         { sp_RbVal r; r.tag = SP_TAG_NIL;  r.cls_id = 0; r.v.i = 0; return r; }
-static inline sp_RbVal sp_box_obj(void *p, int cls_id) { sp_RbVal r; r.tag = SP_TAG_OBJ; r.cls_id = cls_id; r.v.p = p; return r; }
+static inline sp_RbVal sp_box_obj(void *p, int cls_id) {
+  sp_RbVal r; r.tag = SP_TAG_OBJ; r.cls_id = cls_id; r.v.p = p;
+  if (SP_UNLIKELY(cls_id == SP_BUILTIN_RANGE_SUB)) r.cls_id = sp_rangesub_kind(p);
+  return r;
+}
 static inline sp_RbVal sp_box_sym(sp_sym v)     { if (v == (sp_sym)-1) { sp_RbVal n; n.tag = SP_TAG_NIL; n.cls_id = 0; n.v.i = 0; return n; } sp_RbVal r; r.tag = SP_TAG_SYM;  r.cls_id = 0; r.v.i = (sp_int)v; return r; }  /* (sp_sym)-1 is the nilable-symbol sentinel: box it as nil, never as :"" */
 static inline sp_RbVal sp_box_poly_array(void *p) { return sp_box_obj(p, SP_BUILTIN_POLY_ARRAY); }
 
@@ -757,6 +767,22 @@ static inline void *sp_gc_alloc_sized(size_t sz, void (*scn)(void *)) {
 void *sp_gc_alloc_nogc(size_t sz, void (*fin)(void *), void (*scn)(void *));
 
 SP_NORETURN void sp_raise_cls(const char *cls, const char *msg);  /* lib/sp_core.c */
+/* The frame a release build names for a raise: the file, the line and the
+   label (`Object#foo`, `block in <main>`, `Integer#/`) of the raise point,
+   as static data. The raise point stores it just before it raises, and the
+   raise takes it (sp_raise_last_site, lib/sp_exc.c), so nothing is kept
+   for a call that does not raise. SP_RS makes one at the point it is
+   written. A rescued exception keeps the pointer (sp_Exception.raise_site)
+   and formats its backtrace only when it is read (sp_exc_backtrace). */
+typedef struct sp_raise_site_s { const char *file; int line; const char *label; } sp_raise_site_t;
+extern SP_TLS const sp_raise_site_t *sp_raise_site;
+extern SP_TLS const sp_raise_site_t *sp_raise_last_site;
+/* the site of a raise whose point stored none: its backtrace is [] */
+extern const sp_raise_site_t sp_raise_site_none;
+#define SP_RS(file, line, label) ({ static const sp_raise_site_t _sp_rs = { file, line, label }; &_sp_rs; })
+/* ZeroDivisionError "divided by 0" from the raise point s: one call out of
+   line, so a division whose divisor may be 0 adds no more to its own code */
+SP_NORETURN SP_COLD void sp_raise_zerodiv_at(const sp_raise_site_t *s);   /* lib/sp_exc.c */
 /* ...with the line and column its #line / #column answer (lib/sp_exc.c) */
 SP_NORETURN void sp_raise_parse_error(const char *cls, const char *msg, sp_int line, sp_int column);
 SP_NORETURN void sp_raise_frozen_str(const char *s);              /* lib/sp_str.c */
@@ -963,6 +989,9 @@ static inline sp_bool sp_int_mul_overflow_p(sp_int a, sp_int b, sp_int *r) {
    chr/digits/bit_length/bit_range/to_s_base/opt variants/pow. ---- */
 const char *sp_int_chr(sp_int n);
 const char *sp_int_chr_utf8(sp_int n);
+const char *sp_int_chr_ascii(sp_int n);
+const char *sp_int_chr_binary(sp_int n);
+const char *sp_int_chr_enc(sp_int n, sp_RbVal enc);
 const char *sp_int_codepoint_to_str(sp_int n);
 const char *sp_int_codepoint_to_str_in(const char *recv, sp_int n);
 sp_IntArray *sp_int_digits(sp_int n, sp_int base);
@@ -1163,6 +1192,27 @@ sp_Time *sp_trange_step_next(const sp_TimeRange *r, const sp_Time *t, double sec
 typedef struct { sp_RbVal first; sp_RbVal last; sp_int excl; sp_int unfrozen;
                  sp_PolyArray *wbuf; sp_RbVal wcur; sp_int wnext; sp_int wdone; } sp_ObjRange;
 sp_ObjRange *sp_orange_new(sp_RbVal first, sp_RbVal last, sp_int excl);
+/* What an instance of a program's subclass of Range starts with: its Range,
+   of the kind its ends made it (`kind`, the SP_BUILTIN_*RANGE id the
+   instance is boxed with), so a pointer to the instance is a pointer to
+   that Range and the runtime's boxed Range paths take it as one. Before its
+   `initialize` gives it its ends (`set`) it is `nil..nil`, as CRuby's
+   allocated Range is. It is not frozen, as CRuby's is not. */
+typedef struct {
+  union { sp_Range i; sp_FloatRange f; sp_StrRange s; sp_TimeRange t; sp_ObjRange o; } u;
+  sp_int kind;
+  sp_int set;     /* SP_RANGESUB_* */
+} sp_RangeSub;
+#define SP_RANGESUB_SET   1   /* its initialize has given it its ends */
+#define SP_RANGESUB_BOXED 2   /* it was boxed before that, as the Integer Range `nil..nil` is */
+void sp_RangeSub_init_embedded(sp_RangeSub *r);
+void sp_RangeSub_scan(void *p);
+void *sp_rangesub_set(void *p, sp_RbVal rng);
+sp_RbVal sp_rangesub_plain(void *p);
+sp_RbVal sp_range_allocate(void);
+const char *sp_RangeSub_to_s(sp_RangeSub *r);
+const char *sp_RangeSub_inspect(sp_RangeSub *r);
+void sp_rangesub_copy(sp_RangeSub *d, const sp_RangeSub *o, int mode);
 sp_RbVal sp_box_orange(sp_ObjRange *r);
 sp_RbVal sp_orange_first(const sp_ObjRange *r);
 sp_RbVal sp_orange_last(const sp_ObjRange *r);

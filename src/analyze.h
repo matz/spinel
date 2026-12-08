@@ -191,12 +191,13 @@ int require_is_computed(const NodeTable *nt, int id);
 int prog_load_path_seeded(const NodeTable *nt);
 void prog_top_stmts(const Compiler *c, void (*fn)(void *ud, int stmt), void *ud);
 int *prog_top_seq(const Compiler *c, int *n, int **file);
-void prog_visit_files(const Compiler *c, void (*fn)(void *ud, int node, int file), void *ud);
-/* Does node a run before node b, as the program runs its files
-   (analyze_program.c)? PROG_UNKNOWN where no order is known: a file loaded
-   only from a method, a condition or a block, against another file. */
+/* Order verdicts returned by elab_order / elab_cmp / prog_cmp_run:
+   PROG_UNKNOWN where no order is known (e.g. a file loaded only from a
+   method, condition, or block, against another file). Note that elab_order
+   falls back to node-ID order (PROG_BEFORE / PROG_AFTER) when either node
+   has no placement or both share a statement, which breaks ties rather than
+   establishing a proven execution order. */
 enum { PROG_BEFORE = -1, PROG_SAME = 0, PROG_AFTER = 1, PROG_UNKNOWN = 2 };
-int prog_order(Compiler *c, int a, int b);
 void prog_sort(Compiler *c, int *v, int n, const int *node_of);
 int prog_cmp_run(Compiler *c, int a, int b, int at, const char *reader);   /* program order in the record's run order: BEGIN first */
 /* The load-phase record (analyze_elab.c, #9898): where each statement of
@@ -224,10 +225,9 @@ int elab_in_method_body(Compiler *c, int node);
 int elab_cmp(LoadPoint a, LoadPoint b);
 int elab_order(Compiler *c, int a, int b);
 void elab_top_place(Compiler *c, int node, int *file, int *rank);
+int elab_map_builds(const Compiler *c);
 long long elab_sort_key(Compiler *c, int node);
 int elab_check_on(Compiler *c);
-void elab_check_order(Compiler *c, const char *reader, int a, int b, int now);
-void elab_check_sort(Compiler *c, const int *now, const int *rec, int n, const int *node_of);
 void elab_dump(Compiler *c, FILE *out);
 void elab_free(Compiler *c);
 void elab_note_const_writes(Compiler *c);   /* the source's constant writes, before any pass */
@@ -587,6 +587,8 @@ int elab_cvar_cref_at(Compiler *c, int node);
    module's histories: defs, define_methods, attrs, aliases, module_function
    copies, undefs and removes (not visibility changes) */
 int elab_method_versions(Compiler *c, const char *name);
+/* ...does one of them on cls's instance side lookup, not a visibility change, stand after p or unordered against it? */
+int elab_method_recorded_after(Compiler *c, int cls, const char *name, LoadPoint p);
 /* ...the i-th name the record holds versions of, in no order; NULL past the last */
 const char *elab_version_name(Compiler *c, int i);
 /* may a call of `name` reach a replaced version: does some class's (or
@@ -1104,6 +1106,7 @@ int elab_mixed_at(Compiler *c, int cls, int sg, int mod, LoadPoint p);
    completed before p, on every path? (a constant: one the top level writes,
    Object's) */
 int elab_written_before(Compiler *c, ElabVar kind, const char *name, LoadPoint p);
+int elab_written_ever(Compiler *c, ElabVar kind, const char *name);
 /* a write a pass adds after the record: stmt, a statement of the load
    phase that writes a global or main's instance variable */
 void elab_record_write(Compiler *c, int stmt);
@@ -1170,6 +1173,12 @@ int elab_const_at(Compiler *c, int node, const char *name, LoadPoint p, const Lr
    own (Math::PI) is no write, and is the caller's to rule out
    (elab_scopes_hold_builtin_consts). */
 int elab_const_written_only_by(Compiler *c, const char *name, const LrDef *d);
+/* Does a send of a name the run gives have to raise NotImplementedError
+   where it reaches remove_const, const_set or an eval of a String? The
+   record leaves such a send out of a constant's finality (lr_final_index),
+   so where a constant may be taken as bound once, those calls, which could
+   change it, are refused at run time (emit_dynamic_send). */
+int elab_dsend_guards_consts(Compiler *c);
 /* May a class or module whose body holds node (lexically), or an ancestor
    of one, hold a builtin's own constants (Math's PI, Process's Status),
    which neither the record nor elab_const_written_only_by sees? Also 1
@@ -1381,6 +1390,8 @@ ElabEntry *elab_body_aliases(Compiler *c, int *n);
    method is the name's own? */
 int elab_attr_mixed(Compiler *c, const ElabEntry *e);
 void elab_attr_scope(Compiler *c, const ElabEntry *e, int scope);
+int elab_copy_attr_origin(Compiler *c, const ElabEntry *ce, ElabEntry *out);
+void elab_copy_set_scope(Compiler *c, const ElabEntry *ce, int scope);
 /* is accessor entry e (elab_replaced_attrs) the only kind of version its history holds: no def replaces it, and it is
    a method of its own because a method body's word sets its class side's visibility? */
 int elab_attr_lone(Compiler *c, const ElabEntry *e);
@@ -1640,6 +1651,12 @@ int reduce_tail_from_acc(Compiler *c, int tail, const char *accp, TyKind seed);
    `break` that binds to the enclosing block -- i.e. not captured by a nested
    loop or block-bearing call. */
 int block_has_top_break(Compiler *c, int node);
+/* A `break v` that leaves the loop whose body (or predicate) is `root`. */
+int loop_has_valued_break(Compiler *c, int root);
+int loop_answers_nil(Compiler *c, int v);
+/* A rescue modifier's nil-typed try that answers its nil on some path
+   (analyze_infer.c): one of its value positions does. */
+int rescue_try_answers_nil(Compiler *c, int e);
 /* A `while true` / `until false` with no break of its own: it never
    completes normally, so it answers no value. */
 int loop_never_completes(Compiler *c, int node);
@@ -1677,9 +1694,11 @@ int face_active(void);
    types while an arm is emitted, 0 outside the emission */
 int view_depth(void);
 void an_face_push(int node, TyKind kind);
+void an_retype_push(int node, TyKind kind);   /* a pin that is no face (a Range subclass instance as its Range) */
 void an_face_pop(void);
 int an_face_pinned(int node);
 int view_face_top(int *node, TyKind *kind);   /* codegen_view.c */
+int view_face_top_is_retype(void);            /* codegen_view.c: the top face only retypes its node */
 /* Name of a block's idx-th required parameter, or NULL. */
 const char *block_param_name(Compiler *c, int block, int idx);
 int native_call_ret_plain_num(Compiler *c, int v);   /* a native method declared :int / :float */

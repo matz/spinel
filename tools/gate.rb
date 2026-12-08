@@ -121,8 +121,8 @@ module Gate
     Change.new("#{mb}:", "#{h}:", [mb, h], [h])
   end
 
-  # The test harness (RUN_ONE_TEST) reads test/foo.rb.expected and, without
-  # one, runs CRuby for the expected output; a test/foo.expected is never read.
+  # The test harness (RUN_ONE_TEST) reads test/foo.rb.expected and fails
+  # test/foo.rb without one, with this message; a test/foo.expected is never read.
   def no_expected_error(t, changed)
     alt = t.sub(/\.rb\z/, ".expected")
     hint = changed.include?(alt) || File.exist?(alt) ? "; rename #{alt}: the harness reads only #{t}.expected" : ""

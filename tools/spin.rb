@@ -784,14 +784,16 @@ def ensure_native_allowed(name, command)
   exit 1
 end
 
-# Content hasher: prefer sha256, fall back for platforms without coreutils
-# naming (macOS ships shasum). cksum is the POSIX floor -- weak, but this is
-# a cache key, not a security boundary.
+# Content hasher: the first SHA-256 command of this host that prints the
+# hash of "abc" before any name: coreutils' sha256sum, Perl's shasum, then the
+# BSDs' own (sha256 -r on OpenBSD and FreeBSD, cksum -a sha256 on OpenBSD and
+# NetBSD). cksum is the POSIX floor -- weak, but
+# this is a cache key, not a security boundary.
+SPIN_SHA256_ABC = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 def native_hasher
   return $spin_hasher if $spin_hasher != ""
-  ["sha256sum", "shasum -a 256", "cksum"].each do |h|
-    probe = sh_read("command -v " + h.split(" ")[0])
-    if probe != ""
+  ["sha256sum", "shasum -a 256", "sha256 -r", "cksum -a sha256"].each do |h|
+    if sh_read("printf abc | " + h + " 2>/dev/null").split(" ")[0].to_s == SPIN_SHA256_ABC
       $spin_hasher = h
       return h
     end
@@ -2104,13 +2106,38 @@ def cmd_test(prj, files, regen, extra)
   end
   # Incremental-build freshness bound: a test binary newer than every project
   # input AND the compiler binary may be reused without recompiling (#3202).
-  need = inputs_mtime(prj)
+  # Each test binary's bound is the project's inputs outside test/, the
+  # files of test/ that are no test of their own (fixtures, subdirectories),
+  # its own test file and the files it require_relative's: an edit to one
+  # test no longer rebuilds every other.
+  need = inputs_mtime(prj, tests: false)
   cm = File.exist?(spinel_bin) ? File.mtime(spinel_bin).to_i : 0
   need = cm if cm > need
+  td = File.join(prj.root, "test")
+  Dir.glob(File.join(td, "**", "*")).each do |f|
+    next unless File.file?(f)
+    next if File.dirname(f) == td && f.end_with?(".rb")
+    m = File.mtime(f).to_i
+    need = m if m > need
+  end
+  test_need = lambda do |t|
+    src = File.join(td, t)
+    n = need
+    next n unless File.file?(src)
+    m = File.mtime(src).to_i
+    n = m if m > n
+    File.read(src).scan(/require_relative\s*\(?\s*["']([^"']+)["']/).each do |(r)|
+      dep = File.expand_path(r.end_with?(".rb") ? r : r + ".rb", td)
+      next unless File.file?(dep)
+      m = File.mtime(dep).to_i
+      n = m if m > n
+    end
+    n
+  end
   bins = tests.map { |t| File.join(tdir, t[0..-4]) }
-  # A binary newer than the freshness bound is still valid -- reuse it (marked
+  # A binary newer than its freshness bound is still valid -- reuse it (marked
   # "(cached)") and skip the dominant recompile cost.
-  cached = tests.map { |t| b = File.join(tdir, t[0..-4]); extra == "" && File.exist?(b) && File.mtime(b).to_i > need }
+  cached = tests.map { |t| b = File.join(tdir, t[0..-4]); extra == "" && File.exist?(b) && File.mtime(b).to_i > test_need.call(t) }
   # Phase 1: compile every stale test in PARALLEL. cc is the whole cost (the
   # spinel frontend is ~1ms) and the files are independent, so hand the compile
   # commands to `xargs -P` and let it saturate the cores -- ~ncores faster than

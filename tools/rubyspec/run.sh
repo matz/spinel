@@ -59,7 +59,12 @@ RC_HARNESS=1
 RC_FP=
 if [ "${GATE_CACHE:-1}" != 0 ]; then
   RC_ROOT=$(cd "$(dirname "$SPINEL")/.." && pwd)
-  RC_FP=$(cd "$RC_ROOT" && RC_CC=cc "$RC" fp lib/libspinel_rt.a lib/libspinel_rt_mt.a packages/*/*.o \
+  # The packages' objects a program links, not their _pic.o twins: those are
+  # for shared objects (Makefile, runtime-pic), no example links one, and the
+  # corpus leg builds them while this leg runs, so counting them gave the
+  # next gate another fingerprint and every example ran again.
+  RC_FP=$(cd "$RC_ROOT" && RC_CC=cc "$RC" fp lib/libspinel_rt.a lib/libspinel_rt_mt.a \
+    $(ls packages/*/*.o 2>/dev/null | grep -v '_pic\.o$') \
     src/main.c src/csplit.c -- "rubyspec $RC_HARNESS $GATE")
   if [ -n "$RC_FP" ] && [[ $("$SPINEL" --help 2>&1) == *'SPINEL_SKIP_BUILD_IF='* ]]; then
     CACHE_HIT="$CACHE_SCRIPT"

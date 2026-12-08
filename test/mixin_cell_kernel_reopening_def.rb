@@ -6,6 +6,11 @@
 # was made counts from where it runs (the holder's answer before it). The
 # same holds for such a method of a module the subclass includes or
 # prepends, and for one a def under a condition makes, where it ran.
+# (Kernel under a condition the run decides comes through a module of the
+# program: an include of Kernel itself there is refused at compile time)
+module KernelMix
+  include ::Kernel
+end
 def show
   ::Kernel.p yield
 rescue ::NoMethodError
@@ -13,7 +18,7 @@ rescue ::NoMethodError
 end
 
 class Holder < BasicObject
-  include ::Kernel if ::ARGV.size == 3
+  include ::KernelMix if ::ARGV.size == 3
   def t = respond_to_missing?(:x, false)
 end
 

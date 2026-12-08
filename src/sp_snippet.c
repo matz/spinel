@@ -1,6 +1,7 @@
 /* Whether a String a class body evaluates (`class_eval "..."`) can be read
- * as the body's own code (included into spinel_parse.c, which uses it to
- * parse such a String in the body's frame). */
+ * as the body's own code (used by spinel_parse.c to parse such a String in
+ * the body's frame). */
+#include "spinel_parse_internal.h"
 
 /* ---- may a string module_eval / class_eval be read as the body's own code?
    The class_eval graft (sce_graft) parses the text a class body evaluates in the
@@ -54,7 +55,7 @@ static bool sp_snippet_visit(const pm_node_t *n, void *data) {
   }
 }
 /* 1 when parsed `root` reads the same spliced into the body (above) */
-static int sp_snippet_graftable(const pm_parser_t *parser, const pm_node_t *root) {
+int sp_snippet_graftable(const pm_parser_t *parser, const pm_node_t *root) {
   SpSnipScan s = { parser, 0, 0 };
   pm_visit_node(root, sp_snippet_visit, &s);
   return !s.bad;

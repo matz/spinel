@@ -1,4 +1,4 @@
-/* prism_eval.c -- the parse-side evaluator (included into spinel_parse.c).
+/* prism_eval.c -- the parse-side evaluator.
  *
  * The value a Prism expression has when the compiler can know it: nil, true,
  * false, an Integer, a String, a Symbol and an Array of these, with the
@@ -12,35 +12,9 @@
  * Caller-specific nodes (compile-time constants, `defined?`, custom call
  * evaluation) are supplied through optional hooks. Answers 0 where the value
  * is not known for certain. */
-#include "ct_value.h"
-
-static long long pm_int_value(const pm_integer_t *integer);
-static int pm_int_overflows(const pm_integer_t *integer);
-
-typedef struct { char *name; Mv v; } PevVar;
-typedef struct PevCtx PevCtx;
-typedef struct {
-  /* caller-specific nodes: constants, `defined?` */
-  int (*node)(PevCtx *c, pm_node_t *n, Mv *out);
-  /* optional full call override (NULL: use pev_eval_call) */
-  int (*call)(PevCtx *c, pm_call_node_t *n, Mv *out);
-} PevHooks;
-struct PevCtx {
-  const pm_parser_t *parser;
-  PevVar *loc; int nloc, loc_cap;
-  int full;               /* a table was full: the evaluation cannot be trusted */
-  const PevHooks *hooks;
-  /* the directory of the file the expression is in, where it is asked what
-     path it builds: `__dir__`, `File.dirname(__FILE__)`, `File.join`,
-     `File.expand_path` and `freeze` are known only then (NULL: they are not) */
-  const char *dir;
-  void *user;             /* caller state for hooks */
-  int depth;              /* recursion guard (max 64) */
-  int borrow_str;         /* borrow PM_STRING_NODE bytes (s + slen) without malloc */
-  int pre_mode;           /* restrict evaluation to constant-guard node subset */
-};
-
-static int pev_eval(PevCtx *c, pm_node_t *n, Mv *out);
+#include <stdlib.h>
+#include <string.h>
+#include "spinel_parse_internal.h"
 
 /* `File.join` of Strings: a "/" between them, none doubled */
 static int pev_file_join(Mv *v, int n, Mv *out) {
@@ -59,23 +33,28 @@ static int pev_file_join(Mv *v, int n, Mv *out) {
 
 /* the path forms of a context that has a directory (PevCtx.dir): 1 and the
    value, 0 when not known, -1 when the call is none of them */
-static int pev_path_call(PevCtx *c, pm_call_node_t *n, const char *name, Mv *out) {
+static int pev_path_call(PevCtx *c, pm_call_node_t *n, Mv *out) {
   pm_node_list_t *args = n->arguments ? &n->arguments->arguments : NULL;
   size_t argc = args ? args->size : 0;
-  int file = n->receiver && PM_NODE_TYPE(n->receiver) == PM_CONSTANT_READ_NODE;
-  if (file) file = sp_pm_name_is(c->parser, ((pm_constant_read_node_t *)n->receiver)->name, "File");
-  if (!n->receiver && !argc && strcmp(name, "__dir__") == 0) { *out = mv_str(c->dir, strlen(c->dir), MV_STR); return 1; }
-  if (n->receiver && !argc && strcmp(name, "freeze") == 0) return pev_eval(c, n->receiver, out);
-  if (file && argc == 1 && strcmp(name, "dirname") == 0 && PM_NODE_TYPE(args->nodes[0]) == PM_SOURCE_FILE_NODE) {
+  int file = n->receiver && PM_NODE_TYPE(n->receiver) == PM_CONSTANT_READ_NODE &&
+             sp_pm_name_is(c->parser, ((pm_constant_read_node_t *)n->receiver)->name, "File");
+  if (!n->receiver && !argc && sp_pm_name_is(c->parser, n->name, "__dir__")) {
+    *out = mv_str(c->dir, strlen(c->dir), MV_STR);
+    return 1;
+  }
+  if (n->receiver && !argc && sp_pm_name_is(c->parser, n->name, "freeze"))
+    return pev_eval(c, n->receiver, out);
+  if (file && argc == 1 && sp_pm_name_is(c->parser, n->name, "dirname") &&
+      PM_NODE_TYPE(args->nodes[0]) == PM_SOURCE_FILE_NODE) {
     *out = mv_str(c->dir, strlen(c->dir), MV_STR);
     return 1;
   }
   if (!file || !argc || argc > 16) return -1;
   Mv v[16];
-  int expand = strcmp(name, "expand_path") == 0;
+  int expand = sp_pm_name_is(c->parser, n->name, "expand_path");
   /* `File.expand_path("../x", __FILE__)`: __FILE__ is read as a directory,
      so its first `..` is the file's own directory and x is beside it */
-  if (file && expand && argc == 2 && PM_NODE_TYPE(args->nodes[1]) == PM_SOURCE_FILE_NODE) {
+  if (expand && argc == 2 && PM_NODE_TYPE(args->nodes[1]) == PM_SOURCE_FILE_NODE) {
     Mv lit;
     if (!pev_eval(c, args->nodes[0], &lit) || lit.k != MV_STR) return 0;
     if (lit.s[0] == '/') { *out = lit; return 1; }
@@ -83,7 +62,7 @@ static int pev_path_call(PevCtx *c, pm_call_node_t *n, const char *name, Mv *out
     Mv pair[2] = { mv_str(c->dir, strlen(c->dir), MV_STR), mv_str(lit.s + 3, strlen(lit.s + 3), MV_STR) };
     return pev_file_join(pair, 2, out);
   }
-  if (!expand && strcmp(name, "join") != 0) return -1;
+  if (!expand && !sp_pm_name_is(c->parser, n->name, "join")) return -1;
   if (expand && argc > 2) return -1;
   for (size_t i = 0; i < argc; i++) {
     if (PM_NODE_TYPE(args->nodes[i]) == PM_SPLAT_NODE || !pev_eval(c, args->nodes[i], &v[i])) return 0;
@@ -104,31 +83,35 @@ static int pev_path_call(PevCtx *c, pm_call_node_t *n, const char *name, Mv *out
   return pev_file_join(pair, 2, out);
 }
 
-static Mv *pev_lookup(PevVar *vars, int n, const char *name) {
-  for (int i = n - 1; i >= 0; i--) if (strcmp(vars[i].name, name) == 0) return &vars[i].v;
+static Mv *pev_lookup_n(PevVar *vars, int n, const char *name, size_t len) {
+  for (int i = n - 1; i >= 0; i--)
+    if (strlen(vars[i].name) == len && memcmp(vars[i].name, name, len) == 0)
+      return &vars[i].v;
   return NULL;
 }
 
 /* Set `name` in a table of `cap` variables; 0 when it was full and the name is new */
 static int pev_set(PevVar *vars, int *n, int cap, const char *name, Mv v) {
-  Mv *p = pev_lookup(vars, *n, name);
+  Mv *p = pev_lookup_n(vars, *n, name, strlen(name));
   if (p) { *p = v; return 1; }
   if (*n >= cap) return 0;
-  vars[*n].name = strdup(name); vars[*n].v = v; (*n)++;
+  vars[*n].name = sp_xstrdup(name); vars[*n].v = v; (*n)++;
   return 1;
 }
 /* Bind local `name` in an evaluation: its table full makes the evaluation untrusted (`full`) */
-static void pev_bind(PevCtx *c, const char *name, Mv v) {
+void pev_bind(PevCtx *c, const char *name, Mv v) {
   if (!c->loc || !pev_set(c->loc, &c->nloc, c->loc_cap, name, v)) c->full = 1;
 }
 
 
 static int pev_eval_list(PevCtx *c, pm_node_list_t *l, Mv *out) {
   Mv v; memset(&v, 0, sizeof v); v.k = MV_ARR;
-  v.a = calloc(l->size + 1, sizeof(Mv)); v.n = (int)l->size;
+  v.a = sp_xcalloc(l->size + 1, sizeof(Mv)); v.n = (int)l->size;
   for (size_t i = 0; i < l->size; i++) {
-    if (PM_NODE_TYPE(l->nodes[i]) == PM_SPLAT_NODE) return 0;
-    if (!pev_eval(c, l->nodes[i], &v.a[i])) return 0;
+    if (PM_NODE_TYPE(l->nodes[i]) == PM_SPLAT_NODE || !pev_eval(c, l->nodes[i], &v.a[i])) {
+      free(v.a);
+      return 0;
+    }
   }
   *out = v;
   return 1;
@@ -174,29 +157,29 @@ static int pev_pattern(pm_node_t *n, PevCtx *c, MvPat *pt) {
 }
 
 static int pev_eval_call(PevCtx *c, pm_call_node_t *n, Mv *out) {
-  char *name = sp_pool_str(c->parser, n->name);
-  int ok = 0;
+  if (n->block) return 0;
+  if (c->dir) {
+    int pr = pev_path_call(c, n, out);
+    if (pr >= 0) return pr;
+  }
   pm_node_list_t *args = n->arguments ? &n->arguments->arguments : NULL;
   size_t argc = args ? args->size : 0;
-  if (n->block) goto done;
-  if (c->dir) {
-    int r = pev_path_call(c, n, name, out);
-    if (r >= 0) { ok = r; goto done; }
-  }
-  if (!n->receiver || PM_NODE_TYPE(n->receiver) == PM_SELF_NODE) goto done;
+  if (!n->receiver || PM_NODE_TYPE(n->receiver) == PM_SELF_NODE || argc > 2) return 0;
   Mv r;
-  if (!pev_eval(c, n->receiver, &r)) goto done;
-  if (argc == 2 && (strcmp(name, "gsub") == 0 || strcmp(name, "sub") == 0) && r.k == MV_STR && mv_ascii(r.s)) {
-    MvPat pt; Mv rep;
-    if (pev_pattern(args->nodes[0], c, &pt) && pev_eval(c, args->nodes[1], &rep) && rep.k == MV_STR)
-      ok = mv_sub(r, &pt, rep.s, name[0] == 'g', out);
-    goto done;
+  if (!pev_eval(c, n->receiver, &r)) return 0;
+  if (argc == 2) {
+    int is_gsub = sp_pm_name_is(c->parser, n->name, "gsub");
+    if ((is_gsub || sp_pm_name_is(c->parser, n->name, "sub")) && r.k == MV_STR && mv_ascii(r.s)) {
+      MvPat pt; Mv rep;
+      if (pev_pattern(args->nodes[0], c, &pt) && pev_eval(c, args->nodes[1], &rep) && rep.k == MV_STR)
+        return mv_sub(r, &pt, rep.s, is_gsub, out);
+    }
+    return 0;
   }
   Mv a0; memset(&a0, 0, sizeof a0);
-  if (argc == 1 && !pev_eval(c, args->nodes[0], &a0)) goto done;
-  if (argc > 1) goto done;
-  ok = mv_call(name, r, (int)argc, a0, out);
-done:
+  if (argc == 1 && !pev_eval(c, args->nodes[0], &a0)) return 0;
+  char *name = sp_pool_str(c->parser, n->name);
+  int ok = mv_call(name, r, (int)argc, a0, out);
   free(name);
   return ok;
 }
@@ -209,9 +192,9 @@ static int pev_eval_node(PevCtx *c, pm_node_t *n, Mv *out) {
   case PM_FALSE_NODE: *out = mv_nil(); out->k = MV_FALSE; return 1;
   case PM_INTEGER_NODE: {
     pm_integer_t *iv = &((pm_integer_node_t *)n)->value;
-    if (pm_int_overflows(iv)) return 0;
+    if (sp_pm_int_overflows(iv)) return 0;
     *out = mv_nil(); out->k = MV_INT;
-    out->i = pm_int_value(iv);
+    out->i = sp_pm_int_value(iv);
     return 1;
   }
   case PM_STRING_NODE: {
@@ -243,10 +226,9 @@ static int pev_eval_node(PevCtx *c, pm_node_t *n, Mv *out) {
   }
   case PM_ARRAY_NODE: return c->pre_mode ? 0 : pev_eval_list(c, &((pm_array_node_t *)n)->elements, out);
   case PM_LOCAL_VARIABLE_READ_NODE: {
-    if (c->pre_mode) return 0;
-    char *nm = sp_pool_str(c->parser, ((pm_local_variable_read_node_t *)n)->name);
-    Mv *v = pev_lookup(c->loc, c->nloc, nm);
-    free(nm);
+    if (c->pre_mode || c->nloc == 0) return 0;
+    const pm_constant_t *nm = sp_pm_constant(c->parser, ((pm_local_variable_read_node_t *)n)->name);
+    Mv *v = pev_lookup_n(c->loc, c->nloc, (const char *)nm->start, nm->length);
     if (!v) return 0;
     *out = *v; return 1;
   }
@@ -303,7 +285,7 @@ static int pev_eval_node(PevCtx *c, pm_node_t *n, Mv *out) {
   }
 }
 
-static int pev_eval(PevCtx *c, pm_node_t *n, Mv *out) {
+int pev_eval(PevCtx *c, pm_node_t *n, Mv *out) {
   if (c->depth > 64) return 0;
   c->depth++;
   int ok = pev_eval_node(c, n, out);

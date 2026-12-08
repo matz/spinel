@@ -1,0 +1,12 @@
+[:a, :b]
+:own
+[:p, [:c, :base]]
+[:p, [:c, :extended]]
+[:p, :e2]
+"C"
+"M>C"
+"M>D"
+"M>D"
+[true, true, :bsm_inc]
+[true, nil, :bsm_prep]
+[[CeSelfC], :ce_ok]

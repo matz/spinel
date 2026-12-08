@@ -531,15 +531,15 @@ static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
      `"abc".to_c` raised where CRuby answers (0+0i). */
   if (parsed && strict) { while (*fin == ' ' || *fin == '\t') fin++; if (*fin != '\0') parsed = 0; }
   if (!s && strict) {
-    if (sp_convert_soft) { sp_convert_failed = 1; return (sp_Complex){ 0.0, 0.0, 0 }; }
+    if (sp_convert_soft) { sp_convert_failed = 1; return sp_complex_new(0.0, 0.0, 0); }
     sp_raise_cls("TypeError", "can't convert nil into Complex");
   }
   if (!parsed) {
-    if (!strict) return (sp_Complex){ 0.0, 0.0, 0 };
-    if (sp_convert_soft) { sp_convert_failed = 1; return (sp_Complex){ 0.0, 0.0, 0 }; }
+    if (!strict) return sp_complex_new(0.0, 0.0, 0);
+    if (sp_convert_soft) { sp_convert_failed = 1; return sp_complex_new(0.0, 0.0, 0); }
     sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): \"%s\"", s ? s : ""));
   }
-  return (sp_Complex){ (sp_float)re, (sp_float)im, fl };
+  return sp_complex_new((sp_float)re, (sp_float)im, fl);
 }
 /* String#to_c: a leading complex, the rest ignored, (0+0i) when none. */
 sp_Complex sp_str_to_c(const char *s) { return sp_str_to_c_impl(s, 0); }
@@ -2671,16 +2671,27 @@ static int sp_bt_is_runtime(const char *n) {
   return 0;
 }
 
-/* Extract the symbol token from a backtrace_symbols line. Two formats:
+/* Extract the symbol token from a backtrace_symbols line. Three formats:
      - glibc/Linux: "<module>(<symbol>+0x<off>) [0x<addr>]". The symbol is
        empty for unresolved frames (static or stripped fns) -> skip.
      - macOS:       "<idx> <image> <addr> <symbol> + <off>".
+     - libexecinfo (the BSDs): "0x<addr> <<symbol>+0x<off>> at <module>",
+       "<???>" for an unresolved frame.
    Returns NULL if it isn't a keepable user frame. Detect Linux by the '('
    that delimits the symbol (the macOS format has none). */
 static const char *sp_bt_symbol(const char *line, char *raw, size_t rawcap, int *cold) {
   char sym[256];
   const char *lp = strchr(line, '(');
-  if (lp) {                                       /* glibc/Linux paren form */
+  const char *lt = (line[0] == '0' && line[1] == 'x') ? strstr(line, " <") : 0;
+  if (lt) {                                       /* libexecinfo */
+    const char *p = lt + 2;
+    const char *end = p;
+    while (*end && *end != '+' && *end != '>') end++;
+    size_t len = (size_t)(end - p);
+    if (len == 0 || len > 250 || *p == '?') return 0;
+    memcpy(sym, p, len); sym[len] = 0;
+  }
+  else if (lp) {                                  /* glibc/Linux paren form */
     const char *p = lp + 1;
     const char *end = p;
     while (*end && *end != '+' && *end != ')') end++;
@@ -2771,10 +2782,56 @@ else {                                        /* macOS: "<idx> <image> <addr> <s
   return strdup(out);
 }
 
-#if defined(__linux__) && defined(HAVE_EXECINFO_H)
+#if (defined(__linux__) || defined(__FreeBSD__) || defined(__OpenBSD__)) && defined(HAVE_EXECINFO_H)
 #include <dlfcn.h>
 #include <elf.h>
 #include <link.h>
+#ifndef ElfW
+#define ElfW(type) Elf_##type
+#endif
+/* The address a symbol's st_value is added to for the image whose ELF header is at fbase: the load address of a
+   shared object or PIE (ET_DYN), 0 for a non-PIE executable (ET_EXEC), whose st_value is already absolute. */
+static uintptr_t sp_bt_load_bias(const void *fbase) {
+  const ElfW(Ehdr) *eh = (const ElfW(Ehdr) *)fbase;
+  return eh->e_type == ET_DYN ? (uintptr_t)fbase : 0;
+}
+#if defined(__FreeBSD__) || defined(__OpenBSD__)
+#include <paths.h>
+/* The program's own absolute path, found at startup before the program can change its working directory. No
+   /proc/self/exe here: dladdr names the program as the loader was given it, which may be relative ("./bt") or a bare
+   name found through PATH, and the symbolizer runs after the program may have called Dir.chdir. */
+static char sp_bt_exe_path[PATH_MAX];
+static void sp_bt_exe_find(const char *name) {
+  if (!name || !*name) return;
+  if (strchr(name, '/')) {
+    if (!realpath(name, sp_bt_exe_path)) sp_bt_exe_path[0] = 0;
+    return;
+  }
+  /* execvp's search: an empty component (leading, trailing or doubled colon) is the current directory, and a
+     directory or other non-regular file named name is passed over */
+  const char *envpath = getenv("PATH");   /* unset: execvp searches _PATH_DEFPATH */
+  for (const char *path = envpath ? envpath : _PATH_DEFPATH; path; ) {
+    const char *end = strchr(path, ':');
+    size_t len = end ? (size_t)(end - path) : strlen(path);
+    const char *dir = len ? path : ".";
+    size_t dlen = len ? len : 1;
+    char cand[PATH_MAX];
+    struct stat st;
+    if (dlen + 1 + strlen(name) < sizeof cand) {
+      memcpy(cand, dir, dlen);
+      cand[dlen] = '/';
+      strcpy(cand + dlen + 1, name);
+      if (stat(cand, &st) == 0 && S_ISREG(st.st_mode) && access(cand, X_OK) == 0 && realpath(cand, sp_bt_exe_path)) return;
+    }
+    path = end ? end + 1 : NULL;
+  }
+  sp_bt_exe_path[0] = 0;
+}
+static void SP_CONSTRUCTOR sp_bt_exe_init(void) {
+  Dl_info di;
+  if (dladdr((void *)sp_bt_exe_init, &di)) sp_bt_exe_find(di.dli_fname);
+}
+#endif
 /* The source line of each return address, from the DWARF the debug build
    carries: addr2line reads the program's own file, and the generated C's #line
    directives make the line one of the .rb source. Run once per backtrace, for
@@ -2784,18 +2841,26 @@ else {                                        /* macOS: "<idx> <image> <addr> <s
    The file of the line goes to files[i] (malloc'd), for sp_bt_block_depth. */
 static void sp_bt_lines_ask(void **buf, int n, int *lines, char **files) {
   char exe[1024];
-  ssize_t el = readlink("/proc/self/exe", exe, sizeof exe - 1);
-  if (el <= 0) return;
-  exe[el] = 0;   /* readlink writes no NUL: end the path before searching it */
-  if (strchr(exe, '\'')) return;
   Dl_info di;
   /* the program's own load address, from a function of it: buf is the
      frames sp_bt_lines has no line for yet, and its first may be any of them */
   if (!dladdr((void *)sp_bt_lines_ask, &di) || !di.dli_fbase) return;
-  const ElfW(Ehdr) *eh = (const ElfW(Ehdr) *)di.dli_fbase;
-  uintptr_t bias = eh->e_type == ET_DYN ? (uintptr_t)di.dli_fbase : 0;
+  ssize_t el = readlink("/proc/self/exe", exe, sizeof exe - 1);
+  if (el > 0) exe[el] = 0;   /* readlink writes no NUL: end the path before searching it */
+#if defined(__FreeBSD__) || defined(__OpenBSD__)
+  else if (!sp_bt_exe_path[0] || snprintf(exe, sizeof exe, "%s", sp_bt_exe_path) >= (int)sizeof exe) return;   /* no /proc (the BSDs): the path found at startup */
+#else
+  else return;
+#endif
+  if (strchr(exe, '\'')) return;
+#ifdef __OpenBSD__
+  const char *a2l = "llvm-addr2line";   /* the base system's GNU addr2line is too old to read clang's DWARF 5 */
+#else
+  const char *a2l = "addr2line";
+#endif
+  uintptr_t bias = sp_bt_load_bias(di.dli_fbase);
   char cmd[4096];
-  int o = snprintf(cmd, sizeof cmd, "addr2line -e '%s'", exe);
+  int o = snprintf(cmd, sizeof cmd, "%s -e '%s'", a2l, exe);
   for (int i = 0; i < n && o < (int)sizeof cmd - 32; i++)
     o += snprintf(cmd + o, sizeof cmd - (size_t)o, " 0x%lx", (unsigned long)((uintptr_t)buf[i] - 1 - bias));
   /* (a host without addr2line: the shell's complaint is not the program's
@@ -2849,7 +2914,7 @@ static void sp_bt_lines_ask(void **buf, int n, int *lines, char **files) {
 }
 #endif
 
-#if (defined(__linux__) || defined(__APPLE__)) && defined(HAVE_EXECINFO_H)
+#if (defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)) && defined(HAVE_EXECINFO_H)
 #ifdef SP_THREADS
 #include <pthread.h>
 /* only the threaded runtime runs Ruby on more than one OS thread; the other
@@ -2958,6 +3023,34 @@ static int sp_bt_c_source(const char *file) {
   return l > 2 && file[l - 2] == '.' && (file[l - 1] == 'c' || file[l - 1] == 'h');
 }
 
+#ifdef __OpenBSD__
+#include <dlfcn.h>
+#include <link.h>
+/* OpenBSD's dladdr answers the nearest exported symbol below an address
+   whatever the symbol's size, so a static function's frame took the name of
+   the function before it in the program. glibc's checks the size: a frame
+   of the program here is named only when it lies within its symbol. */
+static int sp_bt_within_symbol(void *addr) {
+  Dl_info di, self;
+  if (!dladdr(addr, &di) || !di.dli_saddr) return 0;
+  if (!dladdr((void *)sp_bt_within_symbol, &self) || di.dli_fbase != self.dli_fbase) return 1;
+  uintptr_t base = (uintptr_t)di.dli_fbase, bias = sp_bt_load_bias(di.dli_fbase);
+  const Elf_Sym *sym = NULL;
+  const Elf_Word *hash = NULL;
+  for (const Elf_Dyn *d = _DYNAMIC; d->d_tag != DT_NULL; d++) {
+    uintptr_t v = (uintptr_t)d->d_un.d_ptr;
+    if (v < base) v += base;
+    if (d->d_tag == DT_SYMTAB) sym = (const Elf_Sym *)v;
+    else if (d->d_tag == DT_HASH) hash = (const Elf_Word *)v;
+  }
+  if (!sym || !hash) return 1;
+  for (Elf_Word k = 0; k < hash[1]; k++)
+    if (bias + sym[k].st_value == (uintptr_t)di.dli_saddr && sym[k].st_size)
+      return (uintptr_t)addr < (uintptr_t)di.dli_saddr + sym[k].st_size;
+  return 1;
+}
+#endif
+
 sp_StrArray *sp_bt_format(void **buf, int n) {
   sp_StrArray *a = sp_StrArray_new();
   SP_GC_ROOT(a);
@@ -2971,6 +3064,10 @@ sp_StrArray *sp_bt_format(void **buf, int n) {
   if (!at) return a;
   for (int i = 0; i < n; i++) at[i] = i > 0 ? (void *)((char *)buf[i] - 1) : buf[i];
   char **syms = backtrace_symbols(at, n);
+#ifdef __OpenBSD__
+  for (int i = 0; syms && i < n; i++)
+    if (!sp_bt_within_symbol(at[i])) syms[i] = (char *)"0x0 <???>";
+#endif
   free(at);
   if (!syms) return a;
   const char *src = (sp_bt_srcfile && sp_bt_srcfile[0]) ? sp_bt_srcfile : "(spinel)";
@@ -6035,12 +6132,124 @@ void sp_range_freeze(sp_RbVal v) {
   }
 }
 sp_bool sp_range_frozen(sp_RbVal v) {
+  /* (an instance of a program's subclass of Range is frozen by its header
+     bit, as any object of the program's is) */
+  if (sp_gc_is_frozen(v.v.p)) return TRUE;
   switch (v.cls_id) {
     case SP_BUILTIN_RANGE: return !((sp_Range *)v.v.p)->unfrozen;
     case SP_BUILTIN_FLOAT_RANGE: return !((sp_FloatRange *)v.v.p)->unfrozen;
     case SP_BUILTIN_STR_RANGE: return !((sp_StrRange *)v.v.p)->unfrozen;
+    case SP_BUILTIN_TIME_RANGE: return !((sp_TimeRange *)v.v.p)->unfrozen;
+    case SP_BUILTIN_OBJ_RANGE: return !((sp_ObjRange *)v.v.p)->unfrozen;
   }
   return TRUE;
+}
+
+/* Range.allocate: a Range that has no ends yet, `nil..nil` until its
+   initialize gives it them (sp_range_initialize_poly), and not frozen. */
+sp_RbVal sp_range_allocate(void) {
+  sp_Range v = sp_range_new_o(sp_oint_nil(), sp_oint_nil(), 0);
+  v.unfrozen = 1;
+  return sp_box_range(v);
+}
+
+/* ---- a Range subclass instance's Range (sp_RangeSub, sp_alloc.h) ---- */
+void sp_RangeSub_init_embedded(sp_RangeSub *r) {
+  memset(r, 0, sizeof *r);
+  r->u.i = sp_range_new_o(sp_oint_nil(), sp_oint_nil(), 0);
+  r->u.i.unfrozen = 1;
+  r->kind = SP_BUILTIN_RANGE;
+}
+/* the ends its kind keeps on the heap */
+void sp_RangeSub_scan(void *p) {
+  sp_RangeSub *r = (sp_RangeSub *)p;
+  switch (r->kind) {
+    case SP_BUILTIN_STR_RANGE: sp_gc_mark(r->u.s.first); sp_gc_mark(r->u.s.last); break;
+    case SP_BUILTIN_TIME_RANGE:
+      if (r->u.t.first) sp_gc_mark(r->u.t.first);
+      if (r->u.t.last) sp_gc_mark(r->u.t.last);
+      break;
+    case SP_BUILTIN_OBJ_RANGE:
+      sp_mark_rbval(r->u.o.first); sp_mark_rbval(r->u.o.last);
+      if (r->u.o.wbuf) sp_gc_mark(r->u.o.wbuf);
+      sp_mark_rbval(r->u.o.wcur);
+      break;
+    default: break;
+  }
+}
+/* The id an instance is boxed under: its Range's kind (sp_box_obj). Its
+   class is read back off its own scan (sp_bsub_cls_fn). A box made before
+   its initialize says the Integer Range `nil..nil` it starts as, and goes on
+   saying so: sp_rangesub_set keeps such an instance an Integer Range. */
+int sp_rangesub_kind(void *p) {
+  sp_RangeSub *r = (sp_RangeSub *)p;
+  if (!r) return SP_BUILTIN_RANGE;
+  if (!(r->set & SP_RANGESUB_SET)) r->set |= SP_RANGESUB_BOXED;
+  return (int)r->kind;
+}
+/* The instance's Range as a Range of no subclass: a copy of its ends. */
+sp_RbVal sp_rangesub_plain(void *p) {
+  sp_RangeSub *r = (sp_RangeSub *)p;
+  if (!r) return sp_box_nil();
+  SP_GC_ROOT(r);
+  switch ((int)r->kind) {
+    case SP_BUILTIN_FLOAT_RANGE: return sp_box_frange(r->u.f);
+    case SP_BUILTIN_STR_RANGE: return sp_box_srange(r->u.s);
+    case SP_BUILTIN_TIME_RANGE: return sp_box_trange(sp_trange_new(r->u.t.first, r->u.t.last, r->u.t.excl));
+    case SP_BUILTIN_OBJ_RANGE: return sp_box_orange(sp_orange_new(r->u.o.first, r->u.o.last, r->u.o.excl));
+    default: return sp_box_range(r->u.i);
+  }
+}
+/* Range#initialize on the instance: the ends of rng, a boxed Range the call
+   built from its arguments, become its own. A second call is CRuby's
+   NameError, one on a frozen instance its FrozenError. */
+const char *sp_frozen_what(sp_RbVal v, const char *what);
+void *sp_rangesub_set(void *p, sp_RbVal rng) {
+  sp_RangeSub *r = (sp_RangeSub *)p;
+  if (sp_gc_is_frozen(p)) {
+    SP_GC_ROOT(p);
+    sp_RbVal self = sp_box_obj(p, SP_BUILTIN_RANGE_SUB);
+    const char *what = sp_frozen_what(self, &("\xff" "can't modify frozen Range")[1]);
+    SP_GC_ROOT_STR(what);
+    const char *ins = sp_poly_inspect_fn ? sp_poly_inspect_fn(self) : "";
+    SP_GC_ROOT_STR(ins);
+    sp_raise_cls("FrozenError", sp_str_concat3(what, &("\xff" ": ")[1], ins));
+  }
+  if (r->set & SP_RANGESUB_SET) sp_raise_cls("NameError", "'initialize' called twice");
+  if (rng.tag != SP_TAG_OBJ || !rng.v.p) return p;
+  /* a box of it made before this says an Integer Range, and the kind is the
+     box's to say, not the object's: ends of another kind cannot reach it */
+  if ((r->set & SP_RANGESUB_BOXED) && rng.cls_id != SP_BUILTIN_RANGE)
+    sp_raise_cls("NotImplementedError",
+                 "Range#initialize with ends that are not Integers, on a Range a value already holds, is not supported by spinel");
+  switch (rng.cls_id) {
+    case SP_BUILTIN_RANGE: r->u.i = *(sp_Range *)rng.v.p; r->u.i.unfrozen = 1; break;
+    case SP_BUILTIN_FLOAT_RANGE: r->u.f = *(sp_FloatRange *)rng.v.p; r->u.f.unfrozen = 1; break;
+    case SP_BUILTIN_STR_RANGE: r->u.s = *(sp_StrRange *)rng.v.p; r->u.s.unfrozen = 1; break;
+    case SP_BUILTIN_TIME_RANGE: r->u.t = *(sp_TimeRange *)rng.v.p; r->u.t.unfrozen = 1; break;
+    case SP_BUILTIN_OBJ_RANGE: r->u.o = *(sp_ObjRange *)rng.v.p; r->u.o.unfrozen = 1; break;
+    default: return p;
+  }
+  r->kind = rng.cls_id;
+  r->set |= SP_RANGESUB_SET;
+  sp_gc_wb(p);   /* (the ends an old instance now holds) */
+  return p;
+}
+/* dup / clone: the ends are shared, as a Range's copy shares them; the copy
+   is frozen as its mode says (1: as the receiver is, 3: frozen, else not) */
+void sp_rangesub_copy(sp_RangeSub *d, const sp_RangeSub *o, int mode) {
+  *d = *o;
+  if (d->kind == SP_BUILTIN_OBJ_RANGE) { d->u.o.wbuf = NULL; d->u.o.wcur = sp_box_nil(); d->u.o.wnext = 0; d->u.o.wdone = 0; }
+  int fz = mode == 1 ? sp_gc_is_frozen((void *)o) : mode == 3;
+  switch (d->kind) {
+    case SP_BUILTIN_RANGE: d->u.i.unfrozen = !fz; break;
+    case SP_BUILTIN_FLOAT_RANGE: d->u.f.unfrozen = !fz; break;
+    case SP_BUILTIN_STR_RANGE: d->u.s.unfrozen = !fz; break;
+    case SP_BUILTIN_TIME_RANGE: d->u.t.unfrozen = !fz; break;
+    case SP_BUILTIN_OBJ_RANGE: d->u.o.unfrozen = !fz; break;
+    default: break;
+  }
+  if (fz) ((sp_gc_hdr *)((char *)d - sizeof(sp_gc_hdr)))->frozen = 1;
 }
 
 /* `Range#include?`/`#cover?` on the boxed (SP_TAG_OBJ cls_id
@@ -6147,6 +6356,29 @@ const char*sp_int_chr_utf8(sp_int n){
   else{*p++=(char)(0xF0|(n>>18));*p++=(char)(0x80|((n>>12)&0x3F));*p++=(char)(0x80|((n>>6)&0x3F));*p++=(char)(0x80|(n&0x3F));}
   *p=0;sp_str_set_len(s,(size_t)(p-s));return s;
 }
+/* Integer#chr(Encoding::US_ASCII) and chr(Encoding::BINARY): one byte, 7-bit
+   for US-ASCII. A code past the encoding's range is CRuby's RangeError: out
+   of char range beyond 32 bits, an invalid codepoint of the encoding below. */
+static const char*sp_int_chr_byte_enc(sp_int n,sp_int max,const char*en){
+  if(n<0||(int64_t)n>0xFFFFFFFFLL)sp_raise_cls("RangeError",sp_sprintf("%lld out of char range",(long long)n));
+  if(n>max)sp_raise_cls("RangeError",sp_sprintf("invalid codepoint 0x%llX in %s",(long long)n,en));
+  return sp_int_chr(n);
+}
+const char*sp_int_chr_ascii(sp_int n){return sp_int_chr_byte_enc(n,127,"US-ASCII");}
+const char*sp_int_chr_binary(sp_int n){return sp_int_chr_byte_enc(n,255,"ASCII-8BIT");}
+/* Integer#chr(enc) with an encoding known only at run time (an Encoding
+   or a name, resolved as Encoding.find does: an unknown name is its
+   ArgumentError). Spinel's Strings are UTF-8 or ASCII-8BIT, so another
+   encoding has no String to answer. */
+const char*sp_int_chr_enc(sp_int n,sp_RbVal enc){
+  sp_RbVal e=sp_encoding_find(enc);
+  const char*en=e.v.s;
+  if(!strcmp(en,"UTF-8"))return sp_int_chr_utf8(n);
+  if(!strcmp(en,"ASCII-8BIT"))return sp_int_chr_binary(n);
+  if(!strcmp(en,"US-ASCII"))return sp_int_chr_ascii(n);
+  sp_raise_cls("NotImplementedError",sp_sprintf("Integer#chr to %s: spinel's Strings are UTF-8 or ASCII-8BIT",en));
+  return NULL;
+}
 /* Issue #882: `"hello" << 33` should append the character with
    that codepoint, not the decimal digits. UTF-8 encode (1..4 bytes)
    and return a NUL-terminated string. */
@@ -6179,7 +6411,7 @@ const char *sp_int_codepoint_to_str_in(const char *recv, sp_int n) {
 /* sp_IntArray lives in sp_array.h (hot core inline) + lib/sp_array.c
    (cold ops). The Integer methods that happen to build an IntArray stay
    here; they call the inline sp_IntArray_new / _push from sp_array.h. */
-sp_IntArray*sp_int_digits(sp_int n,sp_int base){if(base<0)sp_raise_cls("ArgumentError","negative radix");if(base<2)sp_raise_cls("ArgumentError",sp_sprintf("invalid radix %lld",(long long)base));if(n<0)sp_raise_cls("Math::DomainError","out of domain");sp_IntArray*a=sp_IntArray_new();if(n==0){sp_IntArray_push(a,0);return a;}while(n>0){sp_IntArray_push(a,n%base);n/=base;}return a;}
+sp_IntArray*sp_int_digits(sp_int n,sp_int base){/* the receiver is checked before the radix, as CRuby does */if(n<0)sp_raise_cls("Math::DomainError","out of domain");if(base<0)sp_raise_cls("ArgumentError","negative radix");if(base<2)sp_raise_cls("ArgumentError",sp_sprintf("invalid radix %lld",(long long)base));sp_IntArray*a=sp_IntArray_new();if(n==0){sp_IntArray_push(a,0);return a;}while(n>0){sp_IntArray_push(a,n%base);n/=base;}return a;}
 /* Integer#bit_length: bits in the two's-complement representation excluding
    the sign bit (a negative n counts the bits of ~n). */
 sp_int sp_int_bit_length(sp_int n){unsigned long long x=(n<0)?(unsigned long long)(~n):(unsigned long long)n;sp_int b=0;if(x>=1ULL<<32){b+=32;x>>=32;}if(x>=1ULL<<16){b+=16;x>>=16;}if(x>=1ULL<<8){b+=8;x>>=8;}if(x>=1ULL<<4){b+=4;x>>=4;}if(x>=1ULL<<2){b+=2;x>>=2;}if(x>=1ULL<<1){b+=1;x>>=1;}return b+(sp_int)x;}
@@ -6887,6 +7119,9 @@ static const char *sp_encoding_canon(const char *n) {
     if (!strcasecmp(n, sp_encoding_names[i][0])) return sp_encoding_names[i][1];
   return NULL;
 }
+/* sp_encoding_canon for the other runtime units (String#undump's
+   force_encoding suffix) */
+const char *sp_encoding_canon_name(const char *n) { return n ? sp_encoding_canon(n) : NULL; }
 /* The encoding in a mode such as "r:utf-8": 1 for ASCII-8BIT, 0 for another
    encoding (a read is UTF-8 here), -1 for a name no encoding has */
 static int sp_io_mode_enc(const char *name) {
@@ -7372,7 +7607,7 @@ sp_RbVal sp_trange_send(sp_TimeRange *r, const char *n, int argc, sp_RbVal a0) {
     if (!strcmp(n, "to_s")) return sp_box_str_new(sp_trange_to_s(r));
     if (!strcmp(n, "inspect")) return sp_box_str_new(sp_trange_inspect(r));
     if (!strcmp(n, "hash")) return sp_box_int(sp_trange_hash(r));
-    if (!strcmp(n, "frozen?")) return sp_box_bool(!r->unfrozen);
+    if (!strcmp(n, "frozen?")) return sp_box_bool(!r->unfrozen || sp_gc_is_frozen((void *)r));
     if (!strcmp(n, "to_a") || !strcmp(n, "entries")) return sp_trange_to_a(r);
     if (!strcmp(n, "count")) return sp_trange_count(r);
     if (!strcmp(n, "size") || !strcmp(n, "each") || !strcmp(n, "sum")) { sp_trange_iterate_raise(); return sp_box_nil(); }
@@ -7566,13 +7801,15 @@ sp_RbVal sp_complex_comp_v(sp_float v, int is_f) {
    on an all-Integer complex; hypot is always a Float. #abs2 is Integer iff
    both components are Integer-classed. */
 sp_RbVal sp_complex_abs_v(sp_Complex a) {
-  if (a.fl == 0 && a.im == 0) return sp_complex_comp_v(a.re < 0 ? -a.re : a.re, 0);
-  if (a.fl == 0 && a.re == 0) return sp_complex_comp_v(a.im < 0 ? -a.im : a.im, 0);
+  int ints = !sp_complex_re_is_f(a) && !sp_complex_im_is_f(a);
+  sp_float re = sp_complex_re_f(a), im = sp_complex_im_f(a);
+  if (ints && im == 0) return sp_complex_comp_v(re < 0 ? -re : re, 0);
+  if (ints && re == 0) return sp_complex_comp_v(im < 0 ? -im : im, 0);
   return sp_box_float(sp_complex_abs(a));
 }
 sp_RbVal sp_complex_abs2_v(sp_Complex a) {
   sp_float v = sp_complex_abs2(a);
-  if (a.fl == 0) return sp_complex_comp_v(v, 0);
+  if (!sp_complex_re_is_f(a) && !sp_complex_im_is_f(a)) return sp_complex_comp_v(v, 0);
   return sp_box_float(v);
 }
 unsigned char sp_class_frozen_map[4096];
@@ -8243,7 +8480,7 @@ sp_float sp_brat_to_f(sp_BigRational *r) {SP_GC_ROOT(r);
 sp_RbVal sp_marv_arr_new(void) { return sp_box_poly_array(sp_PolyArray_new()); }
 void sp_marv_arr_push(sp_RbVal a, sp_RbVal v) {SP_GC_ROOT_RBVAL(a);SP_GC_ROOT_RBVAL(v); sp_PolyArray_push((sp_PolyArray *)a.v.p, v); }
 /* a loaded Complex keeps each part's kind (fl), which its eql?, hash and inspect read */
-sp_RbVal sp_marv_box_complex(sp_float re, sp_float im, int fl) { sp_Complex c; c.re = re; c.im = im; c.fl = (unsigned char)fl; return sp_box_complex(c); }
+sp_RbVal sp_marv_box_complex(sp_float re, sp_float im, int fl) { return sp_box_complex(sp_complex_new(re, im, (unsigned)fl)); }
 sp_RbVal sp_marv_box_rational(sp_int n, sp_int d) { return sp_box_rational(sp_rational_new(n, d)); }
 void sp_marv_raise(const char *cls, const char *msg) {SP_GC_ROOT_STR(msg); sp_raise_cls(cls, msg); }
 
@@ -8610,6 +8847,58 @@ int sp_enc_dummy(const char *n) {
                                        "ISO-2022-JP-KDDI", "CP50220", "CP50221", NULL };
   for (int i = 0; DUMMY[i]; i++) if (!strcmp(n, DUMMY[i])) return 1;
   return 0;
+}
+/* String#encode's newline options, read as CRuby's econv option preparation
+   does: a `newline:` (:universal, :crlf, :cr or :lf) wins over the flags;
+   otherwise each truthy flag (universal_newline:, crlf_newline:,
+   cr_newline:, lf_newline:) adds its decorator, and more than one has no
+   converter. Answers 0 for none, else 1 universal, 2 crlf, 3 cr, 4 lf. */
+int sp_enc_newline_mode(sp_RbVal nl, sp_RbVal univ, sp_RbVal crlf, sp_RbVal cr, sp_RbVal lf) {
+  static const char *const NAMES[] = { "universal", "crlf", "cr", "lf" };
+  if (nl.tag != SP_TAG_NIL) {
+    const char *sn = nl.tag == SP_TAG_SYM && sp_sym_name_fn ? sp_sym_name_fn((sp_sym)nl.v.i) : NULL;
+    if (!sn) sp_raise_cls("ArgumentError", "unexpected value for newline option");
+    for (int i = 0; i < 4; i++) if (!strcmp(sn, NAMES[i])) return i + 1;
+    sp_raise_cls("ArgumentError", sp_sprintf("unexpected value for newline option: %s", sn));
+  }
+  sp_RbVal fl[4] = { univ, crlf, cr, lf };
+  int mode = 0, n = 0;
+  char names[96]; size_t nl_len = 0;
+  names[0] = 0;
+  for (int i = 0; i < 4; i++) {
+    if (!(fl[i].tag != SP_TAG_NIL && !(fl[i].tag == SP_TAG_BOOL && !fl[i].v.b))) continue;
+    mode = i + 1; n++;
+    nl_len += (size_t)snprintf(names + nl_len, sizeof names - nl_len, "%s%s_newline", n > 1 ? "," : "", NAMES[i]);
+  }
+  if (n > 1) sp_raise_cls("Encoding::ConverterNotFoundError", sp_sprintf("code converter not found (%s)", names));
+  return mode;
+}
+/* The newline decorator `mode` (sp_enc_newline_mode) over encode's answer:
+   universal and lf read CRLF and CR as LF, crlf writes each LF as CRLF and
+   cr as CR. The answer keeps the String's encoding. */
+const char *sp_str_newline_apply(const char *s, int mode) {
+  if (!mode || !s) return s;
+  SP_GC_ROOT_STR(s);
+  size_t n = sp_str_byte_len(s);
+  char *buf = (char *)malloc(n * 2 + 1);
+  if (!buf) { perror("malloc"); exit(1); }
+  size_t o = 0;
+  for (size_t i = 0; i < n; i++) {
+    char ch = s[i];
+    if (mode == 1 || mode == 4) {
+      if (ch == '\r') { buf[o++] = '\n'; if (i + 1 < n && s[i + 1] == '\n') i++; }
+      else buf[o++] = ch;
+    }
+    else if (ch == '\n') {
+      buf[o++] = '\r';
+      if (mode == 2) buf[o++] = '\n';
+    }
+    else buf[o++] = ch;
+  }
+  const char *r = sp_str_from_bytes(buf, o);
+  free(buf);
+  if (sp_str_is_binary(s)) sp_str_as_binary(r);
+  return r;
 }
 static int sp_enc_kw_replace(sp_RbVal v) {   /* `invalid: :replace` / `undef: :replace` */
   return v.tag == SP_TAG_SYM && sp_sym_name_fn && sp_sym_name_fn((sp_sym)v.v.i) &&

@@ -58,7 +58,7 @@ sp_PolyArray *sp_proc_parameters_ids(sp_Proc *p, int mode, sp_sym req_id, sp_sym
   }
   return r;
 }
-sp_PolyArray *sp_proc_parameters(sp_Proc *p) { SP_GC_ROOT(p); sp_PolyArray *r = sp_PolyArray_new(); if (!p || p->param_count <= 0 || !p->param_kinds) return r; SP_GC_ROOT(r); for (sp_int i = 0; i < p->param_count; i++) { sp_PolyArray *pair = sp_PolyArray_new(); sp_PolyArray_push(pair, sp_box_sym(p->param_kinds[i])); if (p->param_names && p->param_names[i] >= 0) sp_PolyArray_push(pair, sp_box_sym(p->param_names[i])); sp_PolyArray_push(r, sp_box_poly_array(pair)); } return r; }
+sp_PolyArray *sp_proc_parameters(sp_Proc *p) { return sp_proc_parameters_ids(p, 1, 0, 0); }
 void sp_curry_scan(void *p) { sp_Curry *c = (sp_Curry *)p; if (c->target) sp_gc_mark(c->target); for (sp_int i = 0; i < c->nargs; i++) sp_mark_rbval(c->args[i]); }
 sp_Curry *sp_curry_new(sp_Proc *p) {
   SP_GC_ROOT(p);  /* the target proc has no other root across this alloc */
@@ -90,7 +90,9 @@ sp_Curry *sp_curry_new_n(sp_Proc *p, sp_int n, sp_int max) {
 }
 /* Each accumulated argument is stored boxed so a non-int arg (a String, an
    object, ...) keeps its type through the deferred call (#3183). */
-sp_Curry *sp_curry_apply(sp_Curry *c, sp_RbVal arg) {SP_GC_ROOT_RBVAL(arg);
+sp_Curry *sp_curry_apply(sp_Curry *c, sp_RbVal arg) {
+  if (!c) return NULL;
+  SP_GC_ROOT_RBVAL(arg);
   /* root the source accumulator: in a chained apply it is only referenced
      from a C argument slot, and this allocation can collect */
   SP_GC_ROOT(c);
@@ -154,8 +156,81 @@ sp_int sp_method_proc_tramp(void *cap, sp_int argc, sp_int *args) {
      `args` are the laundered copies and carry no class, so the boxed
      channel is the argument source here, exactly as in the legacy scalar
      gate. Beyond eight slots there is no cast spelled below; decline. */
+  #define SP_BM_SET_PR(EXPR) (_pr = (EXPR))
+  #define SP_BM_SET_RI(EXPR) (_ri = (EXPR))
+  #define SP_BM_CALL_VOID(EXPR) (EXPR)
+  #define SP_BM_DISPATCH_8(RET, AT, ARG, EMIT) do { \
+    if (m->recv_bound) { \
+      switch (argc) { \
+        case 0: EMIT(((RET (*)(void *))(uintptr_t)m->fn)(m->self)); break; \
+        case 1: EMIT(((RET (*)(void *, AT))(uintptr_t)m->fn)(m->self, ARG(0))); break; \
+        case 2: EMIT(((RET (*)(void *, AT, AT))(uintptr_t)m->fn)(m->self, ARG(0), ARG(1))); break; \
+        case 3: EMIT(((RET (*)(void *, AT, AT, AT))(uintptr_t)m->fn)(m->self, ARG(0), ARG(1), ARG(2))); break; \
+        case 4: EMIT(((RET (*)(void *, AT, AT, AT, AT))(uintptr_t)m->fn)(m->self, ARG(0), ARG(1), ARG(2), ARG(3))); break; \
+        case 5: EMIT(((RET (*)(void *, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(m->self, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4))); break; \
+        case 6: EMIT(((RET (*)(void *, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(m->self, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5))); break; \
+        case 7: EMIT(((RET (*)(void *, AT, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(m->self, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6))); break; \
+        default: EMIT(((RET (*)(void *, AT, AT, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(m->self, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7))); break; \
+      } \
+    } else { \
+      switch (argc) { \
+        case 0: EMIT(((RET (*)(void))(uintptr_t)m->fn)()); break; \
+        case 1: EMIT(((RET (*)(AT))(uintptr_t)m->fn)(ARG(0))); break; \
+        case 2: EMIT(((RET (*)(AT, AT))(uintptr_t)m->fn)(ARG(0), ARG(1))); break; \
+        case 3: EMIT(((RET (*)(AT, AT, AT))(uintptr_t)m->fn)(ARG(0), ARG(1), ARG(2))); break; \
+        case 4: EMIT(((RET (*)(AT, AT, AT, AT))(uintptr_t)m->fn)(ARG(0), ARG(1), ARG(2), ARG(3))); break; \
+        case 5: EMIT(((RET (*)(AT, AT, AT, AT, AT))(uintptr_t)m->fn)(ARG(0), ARG(1), ARG(2), ARG(3), ARG(4))); break; \
+        case 6: EMIT(((RET (*)(AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5))); break; \
+        case 7: EMIT(((RET (*)(AT, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6))); break; \
+        default: EMIT(((RET (*)(AT, AT, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7))); break; \
+      } \
+    } \
+  } while (0)
+  #define SP_BM_DISPATCH_16(RET, AT, ARG, EMIT) do { \
+    if (m->recv_bound) { \
+      switch (argc) { \
+        case 0: EMIT(((RET (*)(void *))(uintptr_t)m->fn)(m->self)); break; \
+        case 1: EMIT(((RET (*)(void *, AT))(uintptr_t)m->fn)(m->self, ARG(0))); break; \
+        case 2: EMIT(((RET (*)(void *, AT, AT))(uintptr_t)m->fn)(m->self, ARG(0), ARG(1))); break; \
+        case 3: EMIT(((RET (*)(void *, AT, AT, AT))(uintptr_t)m->fn)(m->self, ARG(0), ARG(1), ARG(2))); break; \
+        case 4: EMIT(((RET (*)(void *, AT, AT, AT, AT))(uintptr_t)m->fn)(m->self, ARG(0), ARG(1), ARG(2), ARG(3))); break; \
+        case 5: EMIT(((RET (*)(void *, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(m->self, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4))); break; \
+        case 6: EMIT(((RET (*)(void *, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(m->self, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5))); break; \
+        case 7: EMIT(((RET (*)(void *, AT, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(m->self, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6))); break; \
+        case 8: EMIT(((RET (*)(void *, AT, AT, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(m->self, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7))); break; \
+        case 9: EMIT(((RET (*)(void *, AT, AT, AT, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(m->self, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7), ARG(8))); break; \
+        case 10: EMIT(((RET (*)(void *, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(m->self, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7), ARG(8), ARG(9))); break; \
+        case 11: EMIT(((RET (*)(void *, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(m->self, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7), ARG(8), ARG(9), ARG(10))); break; \
+        case 12: EMIT(((RET (*)(void *, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(m->self, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7), ARG(8), ARG(9), ARG(10), ARG(11))); break; \
+        case 13: EMIT(((RET (*)(void *, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(m->self, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7), ARG(8), ARG(9), ARG(10), ARG(11), ARG(12))); break; \
+        case 14: EMIT(((RET (*)(void *, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(m->self, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7), ARG(8), ARG(9), ARG(10), ARG(11), ARG(12), ARG(13))); break; \
+        case 15: EMIT(((RET (*)(void *, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(m->self, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7), ARG(8), ARG(9), ARG(10), ARG(11), ARG(12), ARG(13), ARG(14))); break; \
+        default: EMIT(((RET (*)(void *, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(m->self, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7), ARG(8), ARG(9), ARG(10), ARG(11), ARG(12), ARG(13), ARG(14), ARG(15))); break; \
+      } \
+    } else { \
+      switch (argc) { \
+        case 0: EMIT(((RET (*)(void))(uintptr_t)m->fn)()); break; \
+        case 1: EMIT(((RET (*)(AT))(uintptr_t)m->fn)(ARG(0))); break; \
+        case 2: EMIT(((RET (*)(AT, AT))(uintptr_t)m->fn)(ARG(0), ARG(1))); break; \
+        case 3: EMIT(((RET (*)(AT, AT, AT))(uintptr_t)m->fn)(ARG(0), ARG(1), ARG(2))); break; \
+        case 4: EMIT(((RET (*)(AT, AT, AT, AT))(uintptr_t)m->fn)(ARG(0), ARG(1), ARG(2), ARG(3))); break; \
+        case 5: EMIT(((RET (*)(AT, AT, AT, AT, AT))(uintptr_t)m->fn)(ARG(0), ARG(1), ARG(2), ARG(3), ARG(4))); break; \
+        case 6: EMIT(((RET (*)(AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5))); break; \
+        case 7: EMIT(((RET (*)(AT, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6))); break; \
+        case 8: EMIT(((RET (*)(AT, AT, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7))); break; \
+        case 9: EMIT(((RET (*)(AT, AT, AT, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7), ARG(8))); break; \
+        case 10: EMIT(((RET (*)(AT, AT, AT, AT, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7), ARG(8), ARG(9))); break; \
+        case 11: EMIT(((RET (*)(AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7), ARG(8), ARG(9), ARG(10))); break; \
+        case 12: EMIT(((RET (*)(AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7), ARG(8), ARG(9), ARG(10), ARG(11))); break; \
+        case 13: EMIT(((RET (*)(AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7), ARG(8), ARG(9), ARG(10), ARG(11), ARG(12))); break; \
+        case 14: EMIT(((RET (*)(AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7), ARG(8), ARG(9), ARG(10), ARG(11), ARG(12), ARG(13))); break; \
+        case 15: EMIT(((RET (*)(AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7), ARG(8), ARG(9), ARG(10), ARG(11), ARG(12), ARG(13), ARG(14))); break; \
+        default: EMIT(((RET (*)(AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT, AT))(uintptr_t)m->fn)(ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7), ARG(8), ARG(9), ARG(10), ARG(11), ARG(12), ARG(13), ARG(14), ARG(15))); break; \
+      } \
+    } \
+  } while (0)
   if (m->poly_abi) {
-    if (m->unbound || argc != m->poly_fixed || argc > 8)
+    if (m->unbound || argc < 0 || argc != m->poly_fixed || argc > 8)
       sp_raise_cls("NoMethodError", "undefined method 'call' for an instance of Method");
     /* The poly ABI shares the legacy stamp's ret kinds: a poly return takes
        the sp_RbVal cast, a void body the void cast (wasm checks the callee
@@ -164,92 +239,14 @@ sp_int sp_method_proc_tramp(void *cap, sp_int argc, sp_int *args) {
        every caller publishes (the raw sp_int `args` are the laundered
        copies and carry no class). */
     #define PB(i) _sp_proc_poly_args[i]
-    sp_RbVal _pr;
+    sp_RbVal _pr = sp_box_nil();
     if (m->legacy_ret == SP_BM_RET_POLY) {
-      if (m->recv_bound) {
-        switch (argc) {
-          case 0: _pr = ((sp_RbVal (*)(void *))(uintptr_t)m->fn)(m->self); break;
-          case 1: _pr = ((sp_RbVal (*)(void *, sp_RbVal))(uintptr_t)m->fn)(m->self, PB(0)); break;
-          case 2: _pr = ((sp_RbVal (*)(void *, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(m->self, PB(0), PB(1)); break;
-          case 3: _pr = ((sp_RbVal (*)(void *, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(m->self, PB(0), PB(1), PB(2)); break;
-          case 4: _pr = ((sp_RbVal (*)(void *, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(m->self, PB(0), PB(1), PB(2), PB(3)); break;
-          case 5: _pr = ((sp_RbVal (*)(void *, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(m->self, PB(0), PB(1), PB(2), PB(3), PB(4)); break;
-          case 6: _pr = ((sp_RbVal (*)(void *, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(m->self, PB(0), PB(1), PB(2), PB(3), PB(4), PB(5)); break;
-          case 7: _pr = ((sp_RbVal (*)(void *, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(m->self, PB(0), PB(1), PB(2), PB(3), PB(4), PB(5), PB(6)); break;
-          default: _pr = ((sp_RbVal (*)(void *, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(m->self, PB(0), PB(1), PB(2), PB(3), PB(4), PB(5), PB(6), PB(7)); break;
-        }
-      }
-      else {
-        switch (argc) {
-          case 0: _pr = ((sp_RbVal (*)(void))(uintptr_t)m->fn)(); break;
-          case 1: _pr = ((sp_RbVal (*)(sp_RbVal))(uintptr_t)m->fn)(PB(0)); break;
-          case 2: _pr = ((sp_RbVal (*)(sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(PB(0), PB(1)); break;
-          case 3: _pr = ((sp_RbVal (*)(sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(PB(0), PB(1), PB(2)); break;
-          case 4: _pr = ((sp_RbVal (*)(sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(PB(0), PB(1), PB(2), PB(3)); break;
-          case 5: _pr = ((sp_RbVal (*)(sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(PB(0), PB(1), PB(2), PB(3), PB(4)); break;
-          case 6: _pr = ((sp_RbVal (*)(sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(PB(0), PB(1), PB(2), PB(3), PB(4), PB(5)); break;
-          case 7: _pr = ((sp_RbVal (*)(sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(PB(0), PB(1), PB(2), PB(3), PB(4), PB(5), PB(6)); break;
-          default: _pr = ((sp_RbVal (*)(sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(PB(0), PB(1), PB(2), PB(3), PB(4), PB(5), PB(6), PB(7)); break;
-        }
-      }
-    }
-    else if (m->legacy_ret == SP_BM_RET_NIL) {
-      if (m->recv_bound) {
-        switch (argc) {
-          case 0: ((void (*)(void *))(uintptr_t)m->fn)(m->self); break;
-          case 1: ((void (*)(void *, sp_RbVal))(uintptr_t)m->fn)(m->self, PB(0)); break;
-          case 2: ((void (*)(void *, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(m->self, PB(0), PB(1)); break;
-          case 3: ((void (*)(void *, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(m->self, PB(0), PB(1), PB(2)); break;
-          case 4: ((void (*)(void *, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(m->self, PB(0), PB(1), PB(2), PB(3)); break;
-          case 5: ((void (*)(void *, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(m->self, PB(0), PB(1), PB(2), PB(3), PB(4)); break;
-          case 6: ((void (*)(void *, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(m->self, PB(0), PB(1), PB(2), PB(3), PB(4), PB(5)); break;
-          case 7: ((void (*)(void *, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(m->self, PB(0), PB(1), PB(2), PB(3), PB(4), PB(5), PB(6)); break;
-          default: ((void (*)(void *, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(m->self, PB(0), PB(1), PB(2), PB(3), PB(4), PB(5), PB(6), PB(7)); break;
-        }
-      }
-      else {
-        switch (argc) {
-          case 0: ((void (*)(void))(uintptr_t)m->fn)(); break;
-          case 1: ((void (*)(sp_RbVal))(uintptr_t)m->fn)(PB(0)); break;
-          case 2: ((void (*)(sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(PB(0), PB(1)); break;
-          case 3: ((void (*)(sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(PB(0), PB(1), PB(2)); break;
-          case 4: ((void (*)(sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(PB(0), PB(1), PB(2), PB(3)); break;
-          case 5: ((void (*)(sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(PB(0), PB(1), PB(2), PB(3), PB(4)); break;
-          case 6: ((void (*)(sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(PB(0), PB(1), PB(2), PB(3), PB(4), PB(5)); break;
-          case 7: ((void (*)(sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(PB(0), PB(1), PB(2), PB(3), PB(4), PB(5), PB(6)); break;
-          default: ((void (*)(sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(PB(0), PB(1), PB(2), PB(3), PB(4), PB(5), PB(6), PB(7)); break;
-        }
-      }
-      _pr = sp_box_nil();
-    }
-    else {
-      sp_int _ri;
-      if (m->recv_bound) {
-        switch (argc) {
-          case 0: _ri = ((sp_int (*)(void *))(uintptr_t)m->fn)(m->self); break;
-          case 1: _ri = ((sp_int (*)(void *, sp_RbVal))(uintptr_t)m->fn)(m->self, PB(0)); break;
-          case 2: _ri = ((sp_int (*)(void *, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(m->self, PB(0), PB(1)); break;
-          case 3: _ri = ((sp_int (*)(void *, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(m->self, PB(0), PB(1), PB(2)); break;
-          case 4: _ri = ((sp_int (*)(void *, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(m->self, PB(0), PB(1), PB(2), PB(3)); break;
-          case 5: _ri = ((sp_int (*)(void *, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(m->self, PB(0), PB(1), PB(2), PB(3), PB(4)); break;
-          case 6: _ri = ((sp_int (*)(void *, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(m->self, PB(0), PB(1), PB(2), PB(3), PB(4), PB(5)); break;
-          case 7: _ri = ((sp_int (*)(void *, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(m->self, PB(0), PB(1), PB(2), PB(3), PB(4), PB(5), PB(6)); break;
-          default: _ri = ((sp_int (*)(void *, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(m->self, PB(0), PB(1), PB(2), PB(3), PB(4), PB(5), PB(6), PB(7)); break;
-        }
-      }
-      else {
-        switch (argc) {
-          case 0: _ri = ((sp_int (*)(void))(uintptr_t)m->fn)(); break;
-          case 1: _ri = ((sp_int (*)(sp_RbVal))(uintptr_t)m->fn)(PB(0)); break;
-          case 2: _ri = ((sp_int (*)(sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(PB(0), PB(1)); break;
-          case 3: _ri = ((sp_int (*)(sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(PB(0), PB(1), PB(2)); break;
-          case 4: _ri = ((sp_int (*)(sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(PB(0), PB(1), PB(2), PB(3)); break;
-          case 5: _ri = ((sp_int (*)(sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(PB(0), PB(1), PB(2), PB(3), PB(4)); break;
-          case 6: _ri = ((sp_int (*)(sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(PB(0), PB(1), PB(2), PB(3), PB(4), PB(5)); break;
-          case 7: _ri = ((sp_int (*)(sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(PB(0), PB(1), PB(2), PB(3), PB(4), PB(5), PB(6)); break;
-          default: _ri = ((sp_int (*)(sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal, sp_RbVal))(uintptr_t)m->fn)(PB(0), PB(1), PB(2), PB(3), PB(4), PB(5), PB(6), PB(7)); break;
-        }
-      }
+      SP_BM_DISPATCH_8(sp_RbVal, sp_RbVal, PB, SP_BM_SET_PR);
+    } else if (m->legacy_ret == SP_BM_RET_NIL) {
+      SP_BM_DISPATCH_8(void, sp_RbVal, PB, SP_BM_CALL_VOID);
+    } else {
+      sp_int _ri = 0;
+      SP_BM_DISPATCH_8(sp_int, sp_RbVal, PB, SP_BM_SET_RI);
       _pr = sp_bm_box_ret(m, sp_bm_norm_ret(m, _ri));
     }
     #undef PB
@@ -271,7 +268,8 @@ sp_int sp_method_proc_tramp(void *cap, sp_int argc, sp_int *args) {
      so declining here only affects a Method that travelled through a poly
      slot; raise the same NoMethodError the poly-call gate produces instead of
      reading garbage. */
-  if (!m->legacy_int_abi || m->unbound || argc > 16 || m->legacy_fixed > 16 || (m->legacy_ret == SP_BM_RET_POLY && m->legacy_fixed > 8) ||
+  if (!m->legacy_int_abi || m->unbound || argc < 0 || argc > 16 || m->legacy_fixed > 16 ||
+      (m->legacy_ret == SP_BM_RET_POLY && (argc > 8 || m->legacy_fixed > 8)) ||
       (m->legacy_rest ? argc < m->legacy_fixed : argc != m->legacy_fixed) ||
       !sp_bm_sig_scalar_only(m->legacy_sig, m->legacy_fixed))
     sp_raise_cls("NoMethodError", "undefined method 'call' for an instance of Method");
@@ -292,119 +290,33 @@ sp_int sp_method_proc_tramp(void *cap, sp_int argc, sp_int *args) {
       sp_raise_cls("NoMethodError", "undefined method 'call' for an instance of Method");
   /* A proc publishes its result through the boxed side-channel, which every
      generated proc body writes; this trampoline only returned it, so a caller
-     reading the slot saw a stale value (#3692). The casts below already assume
-     the target's sp_int ABI, so box the same answer. */
-  #define SP_BM_TRAMP_RET(EXPR) do { sp_int _r = sp_bm_norm_ret(m, (EXPR)); _sp_proc_poly_ret = sp_bm_box_ret(m, _r); return _r; } while (0)
-  /* A poly-returning target answers a 16-byte sp_RbVal in two registers that
-     no sp_int cast can read: take the sp_RbVal cast, publish the value in the
-     boxed slot and return 0, the way a generated poly-valued proc body does. */
-  #define SP_BM_TRAMP_POLY(EXPR) do { _sp_proc_poly_ret = (EXPR); return 0; } while (0)
+     reading the slot saw a stale value (#3692). A poly-returning target
+     answers a 16-byte sp_RbVal; a nil-returning target is a C void function
+     (wasm checks the callee's signature at the call and traps); any other
+     target returns sp_int. */
+  #define A(i) args[i]
   if (m->legacy_ret == SP_BM_RET_POLY) {
-    if (!m->recv_bound) {
-      switch (argc) {
-        case 0: SP_BM_TRAMP_POLY(((sp_RbVal (*)(void))(uintptr_t)m->fn)());
-        case 1: SP_BM_TRAMP_POLY(((sp_RbVal (*)(sp_int))(uintptr_t)m->fn)(args[0]));
-        case 2: SP_BM_TRAMP_POLY(((sp_RbVal (*)(sp_int, sp_int))(uintptr_t)m->fn)(args[0], args[1]));
-        case 3: SP_BM_TRAMP_POLY(((sp_RbVal (*)(sp_int, sp_int, sp_int))(uintptr_t)m->fn)(args[0], args[1], args[2]));
-        case 4: SP_BM_TRAMP_POLY(((sp_RbVal (*)(sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(args[0], args[1], args[2], args[3]));
-        case 5: SP_BM_TRAMP_POLY(((sp_RbVal (*)(sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(args[0], args[1], args[2], args[3], args[4]));
-        case 6: SP_BM_TRAMP_POLY(((sp_RbVal (*)(sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(args[0], args[1], args[2], args[3], args[4], args[5]));
-        case 7: SP_BM_TRAMP_POLY(((sp_RbVal (*)(sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(args[0], args[1], args[2], args[3], args[4], args[5], args[6]));
-        default: SP_BM_TRAMP_POLY(((sp_RbVal (*)(sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7]));
-      }
-    }
-    switch (argc) {
-      case 0: SP_BM_TRAMP_POLY(((sp_RbVal (*)(void *))(uintptr_t)m->fn)(m->self));
-      case 1: SP_BM_TRAMP_POLY(((sp_RbVal (*)(void *, sp_int))(uintptr_t)m->fn)(m->self, args[0]));
-      case 2: SP_BM_TRAMP_POLY(((sp_RbVal (*)(void *, sp_int, sp_int))(uintptr_t)m->fn)(m->self, args[0], args[1]));
-      case 3: SP_BM_TRAMP_POLY(((sp_RbVal (*)(void *, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, args[0], args[1], args[2]));
-      case 4: SP_BM_TRAMP_POLY(((sp_RbVal (*)(void *, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, args[0], args[1], args[2], args[3]));
-      case 5: SP_BM_TRAMP_POLY(((sp_RbVal (*)(void *, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, args[0], args[1], args[2], args[3], args[4]));
-      case 6: SP_BM_TRAMP_POLY(((sp_RbVal (*)(void *, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, args[0], args[1], args[2], args[3], args[4], args[5]));
-      case 7: SP_BM_TRAMP_POLY(((sp_RbVal (*)(void *, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, args[0], args[1], args[2], args[3], args[4], args[5], args[6]));
-      default: SP_BM_TRAMP_POLY(((sp_RbVal (*)(void *, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7]));
-    }
+    sp_RbVal _pr = sp_box_nil();
+    SP_BM_DISPATCH_8(sp_RbVal, sp_int, A, SP_BM_SET_PR);
+    _sp_proc_poly_ret = _pr;
+    return 0;
   }
-  #undef SP_BM_TRAMP_POLY
-  /* A nil-returning target is a C void function: call it as one. The sp_int
-     casts below read a leftover register on a native target and box nil
-     regardless; wasm checks the callee's signature at the call and traps. */
   if (m->legacy_ret == SP_BM_RET_NIL) {
-    #define SP_BM_TRAMP_VOID(EXPR) do { (EXPR); _sp_proc_poly_ret = sp_box_nil(); return 0; } while (0)
-    #define A(i) args[i]
-    if (!m->recv_bound) {
-      switch (argc) {
-        case 0: SP_BM_TRAMP_VOID(((void (*)(void))(uintptr_t)m->fn)());
-        case 1: SP_BM_TRAMP_VOID(((void (*)(sp_int))(uintptr_t)m->fn)(A(0)));
-        case 2: SP_BM_TRAMP_VOID(((void (*)(sp_int, sp_int))(uintptr_t)m->fn)(A(0), A(1)));
-        case 3: SP_BM_TRAMP_VOID(((void (*)(sp_int, sp_int, sp_int))(uintptr_t)m->fn)(A(0), A(1), A(2)));
-        case 4: SP_BM_TRAMP_VOID(((void (*)(sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(A(0), A(1), A(2), A(3)));
-        case 5: SP_BM_TRAMP_VOID(((void (*)(sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(A(0), A(1), A(2), A(3), A(4)));
-        case 6: SP_BM_TRAMP_VOID(((void (*)(sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(A(0), A(1), A(2), A(3), A(4), A(5)));
-        case 7: SP_BM_TRAMP_VOID(((void (*)(sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(A(0), A(1), A(2), A(3), A(4), A(5), A(6)));
-        default: SP_BM_TRAMP_VOID(((void (*)(sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(A(0), A(1), A(2), A(3), A(4), A(5), A(6), A(7)));
-      }
-    }
-    switch (argc) {
-      case 0: SP_BM_TRAMP_VOID(((void (*)(void *))(uintptr_t)m->fn)(m->self));
-      case 1: SP_BM_TRAMP_VOID(((void (*)(void *, sp_int))(uintptr_t)m->fn)(m->self, A(0)));
-      case 2: SP_BM_TRAMP_VOID(((void (*)(void *, sp_int, sp_int))(uintptr_t)m->fn)(m->self, A(0), A(1)));
-      case 3: SP_BM_TRAMP_VOID(((void (*)(void *, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, A(0), A(1), A(2)));
-      case 4: SP_BM_TRAMP_VOID(((void (*)(void *, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, A(0), A(1), A(2), A(3)));
-      case 5: SP_BM_TRAMP_VOID(((void (*)(void *, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, A(0), A(1), A(2), A(3), A(4)));
-      case 6: SP_BM_TRAMP_VOID(((void (*)(void *, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, A(0), A(1), A(2), A(3), A(4), A(5)));
-      case 7: SP_BM_TRAMP_VOID(((void (*)(void *, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, A(0), A(1), A(2), A(3), A(4), A(5), A(6)));
-      default: SP_BM_TRAMP_VOID(((void (*)(void *, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, A(0), A(1), A(2), A(3), A(4), A(5), A(6), A(7)));
-    }
-    #undef A
-    #undef SP_BM_TRAMP_VOID
+    SP_BM_DISPATCH_16(void, sp_int, A, SP_BM_CALL_VOID);
+    _sp_proc_poly_ret = sp_box_nil();
+    return 0;
   }
-  /* A top-level method has no self parameter. The self-ful casts below would
-     put `m->self` (NULL) in the leading C slot, shifting every argument by
-     one -- `[method(:top_add)][0].to_proc.call(1, 2)` answered 1 instead of 3
-     (#4395). Select the cast by whether the Method carries a receiver, the
-     same way the emitted `.call`/`[]` arms do. */
-  if (!m->recv_bound) {
-    switch (argc) {
-      case 0: SP_BM_TRAMP_RET(((sp_int (*)(void))(uintptr_t)m->fn)());
-      case 1: SP_BM_TRAMP_RET(((sp_int (*)(sp_int))(uintptr_t)m->fn)(args[0]));
-      case 2: SP_BM_TRAMP_RET(((sp_int (*)(sp_int, sp_int))(uintptr_t)m->fn)(args[0], args[1]));
-      case 3: SP_BM_TRAMP_RET(((sp_int (*)(sp_int, sp_int, sp_int))(uintptr_t)m->fn)(args[0], args[1], args[2]));
-      case 4: SP_BM_TRAMP_RET(((sp_int (*)(sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(args[0], args[1], args[2], args[3]));
-      case 5: SP_BM_TRAMP_RET(((sp_int (*)(sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(args[0], args[1], args[2], args[3], args[4]));
-      case 6: SP_BM_TRAMP_RET(((sp_int (*)(sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(args[0], args[1], args[2], args[3], args[4], args[5]));
-      case 7: SP_BM_TRAMP_RET(((sp_int (*)(sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(args[0], args[1], args[2], args[3], args[4], args[5], args[6]));
-      case 8: SP_BM_TRAMP_RET(((sp_int (*)(sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7]));
-      case 9: SP_BM_TRAMP_RET(((sp_int (*)(sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8]));
-      case 10: SP_BM_TRAMP_RET(((sp_int (*)(sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9]));
-      case 11: SP_BM_TRAMP_RET(((sp_int (*)(sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9], args[10]));
-      case 12: SP_BM_TRAMP_RET(((sp_int (*)(sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9], args[10], args[11]));
-      case 13: SP_BM_TRAMP_RET(((sp_int (*)(sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9], args[10], args[11], args[12]));
-      case 14: SP_BM_TRAMP_RET(((sp_int (*)(sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9], args[10], args[11], args[12], args[13]));
-      case 15: SP_BM_TRAMP_RET(((sp_int (*)(sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9], args[10], args[11], args[12], args[13], args[14]));
-      default: SP_BM_TRAMP_RET(((sp_int (*)(sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9], args[10], args[11], args[12], args[13], args[14], args[15]));
-    }
-  }
-  switch (argc) {
-    case 0: SP_BM_TRAMP_RET(((sp_int (*)(void *))(uintptr_t)m->fn)(m->self));
-    case 1: SP_BM_TRAMP_RET(((sp_int (*)(void *, sp_int))(uintptr_t)m->fn)(m->self, args[0]));
-    case 2: SP_BM_TRAMP_RET(((sp_int (*)(void *, sp_int, sp_int))(uintptr_t)m->fn)(m->self, args[0], args[1]));
-    case 3: SP_BM_TRAMP_RET(((sp_int (*)(void *, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, args[0], args[1], args[2]));
-    case 4: SP_BM_TRAMP_RET(((sp_int (*)(void *, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, args[0], args[1], args[2], args[3]));
-    case 5: SP_BM_TRAMP_RET(((sp_int (*)(void *, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, args[0], args[1], args[2], args[3], args[4]));
-    case 6: SP_BM_TRAMP_RET(((sp_int (*)(void *, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, args[0], args[1], args[2], args[3], args[4], args[5]));
-    case 7: SP_BM_TRAMP_RET(((sp_int (*)(void *, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, args[0], args[1], args[2], args[3], args[4], args[5], args[6]));
-    case 8: SP_BM_TRAMP_RET(((sp_int (*)(void *, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7]));
-    case 9: SP_BM_TRAMP_RET(((sp_int (*)(void *, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8]));
-    case 10: SP_BM_TRAMP_RET(((sp_int (*)(void *, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9]));
-    case 11: SP_BM_TRAMP_RET(((sp_int (*)(void *, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9], args[10]));
-    case 12: SP_BM_TRAMP_RET(((sp_int (*)(void *, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9], args[10], args[11]));
-    case 13: SP_BM_TRAMP_RET(((sp_int (*)(void *, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9], args[10], args[11], args[12]));
-    case 14: SP_BM_TRAMP_RET(((sp_int (*)(void *, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9], args[10], args[11], args[12], args[13]));
-    case 15: SP_BM_TRAMP_RET(((sp_int (*)(void *, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9], args[10], args[11], args[12], args[13], args[14]));
-    default: SP_BM_TRAMP_RET(((sp_int (*)(void *, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int, sp_int))(uintptr_t)m->fn)(m->self, args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9], args[10], args[11], args[12], args[13], args[14], args[15]));
-  }
-  #undef SP_BM_TRAMP_RET
+  sp_int _ri = 0;
+  SP_BM_DISPATCH_16(sp_int, sp_int, A, SP_BM_SET_RI);
+  #undef A
+  #undef SP_BM_DISPATCH_16
+  #undef SP_BM_DISPATCH_8
+  #undef SP_BM_CALL_VOID
+  #undef SP_BM_SET_RI
+  #undef SP_BM_SET_PR
+  sp_int _r = sp_bm_norm_ret(m, _ri);
+  _sp_proc_poly_ret = sp_bm_box_ret(m, _r);
+  return _r;
 }
 sp_Proc *sp_method_to_proc(sp_BoundMethod *m) {
   SP_GC_ROOT(m);   /* `&method(:m)` hands over a Method nothing else holds */

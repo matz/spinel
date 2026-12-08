@@ -260,10 +260,14 @@ static int call_is_poly_field_read(Compiler *c, int id) {
 /* See order_plan.h. An index read of a boxed value runs Ruby code only
    through a `[]` of the program's, a Hash's default block, or the index's
    own methods (to_int, hash, eql?); with none of them it is a lookup (a
-   poly Array of Arrays). */
+   poly Array of Arrays). A builtin read the call reaches (`x.abs`,
+   `s.getbyte(i)`, `buf.get_value(:U8, i)`: builtin_read_runs_no_code) runs
+   none either. */
 int order_call_runs_no_code(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  if (scalar_op_runs_no_code(c, id) || order_typed_index(c, id) || order_typed_len(c, id)) return 1;
+  if (scalar_op_runs_no_code(c, id) || order_typed_index(c, id) || order_typed_len(c, id) ||
+      builtin_read_runs_no_code(c, id))
+    return 1;
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
   int a = nt_ref(nt, id, "arguments"); int ac = 0;

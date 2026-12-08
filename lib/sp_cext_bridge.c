@@ -7,6 +7,7 @@
 #include <string.h>
 #include <strings.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <stdarg.h>
 #include <math.h>
@@ -103,10 +104,13 @@ static VALUE lookup(const char *name) {
 /* Paths the running Init has defined, so rb_const_defined answers as the
  * recorder did: from the extension's own definitions and the builtins it
  * knows, never from the program's Ruby state. */
-static char **init_paths;
-static long *init_slots;
-static sp_cext_extension **init_owners;
-static size_t init_path_count;
+typedef struct {
+    char *path;
+    long slot;
+    sp_cext_extension *owner;
+} InitPath;
+static InitPath *init_paths;
+static size_t init_path_count, init_path_cap;
 static char *qualified(VALUE outer, const char *name) {
     const char *parent = class_name(outer);
     size_t len = strlen(parent) + strlen(name) + 3;
@@ -119,15 +123,18 @@ static void init_path(const char *path, long slot) {
     if (!binding) return;
     char *copy = strdup(path);
     if (!copy) rb_raise(rb_eNoMemError, "C extension Init path allocation failed");
-    /* Not raised between realloc and the assignment: the Init unwinder walks init_paths. */
-    char **next = realloc(init_paths, (init_path_count + 1) * sizeof(*next));
-    if (next) init_paths = next;
-    long *slots = next ? realloc(init_slots, (init_path_count + 1) * sizeof(*slots)) : NULL;
-    if (slots) init_slots = slots;
-    sp_cext_extension **owners = slots ? realloc(init_owners, (init_path_count + 1) * sizeof(*owners)) : NULL;
-    if (owners) init_owners = owners;
-    if (!next || !slots || !owners) { free(copy); rb_raise(rb_eNoMemError, "C extension Init path allocation failed"); }
-    init_slots[init_path_count] = slot; init_owners[init_path_count] = binding; init_paths[init_path_count++] = copy;
+    if (init_path_count == init_path_cap) {
+        size_t ncap = init_path_cap ? init_path_cap * 2 : 16;
+        if (ncap < init_path_cap || ncap > SIZE_MAX / sizeof(*init_paths)) {
+            free(copy);
+            rb_raise(rb_eNoMemError, "C extension Init path allocation failed");
+        }
+        InitPath *next = realloc(init_paths, ncap * sizeof(*init_paths));
+        if (!next) { free(copy); rb_raise(rb_eNoMemError, "C extension Init path allocation failed"); }
+        init_paths = next;
+        init_path_cap = ncap;
+    }
+    init_paths[init_path_count++] = (InitPath){ copy, slot, binding };
 }
 static VALUE define_path(const char *full) { init_path(full, -1); return lookup(full); }
 static VALUE define_under(VALUE outer, const char *name) {
@@ -172,7 +179,7 @@ int rb_const_defined(VALUE outer,ID id) {
     if(!binding)rb_raise(rb_eRuntimeError,"rb_const_defined outside Init is unsupported");
     for(int i=0;recorder_builtins[i];i++)if(!strcmp(recorder_builtins[i],name))return 1;
     char *full=qualified(outer,name);int found=0;
-    for(size_t i=0;i<init_path_count && !found;i++)found=!strcmp(init_paths[i],full);
+    for(size_t i=0;i<init_path_count && !found;i++)found=!strcmp(init_paths[i].path,full);
     free(full);return found;
 }
 void rb_define_const(VALUE o,const char *n,VALUE v) {
@@ -210,14 +217,14 @@ static void sp_cext_init_locked(sp_cext_extension *extension) {
         }
         init_roots=previous_roots;free(addresses);binding=previous;
         next_function=previous_function;next_constant=previous_constant;next_anonymous=previous_anonymous;
-        while(init_path_count>previous_paths)free(init_paths[--init_path_count]);
+        while(init_path_count>previous_paths)free(init_paths[--init_path_count].path);
         sp_cext_arena_restore(mark);sp_gc_nroots=roots;
         cext_exit_resume(left);
     }
     sp_exc_arm(frame);
     init_roots=&journal;binding=extension;next_function=0;next_constant=0;next_anonymous=0;extension->init();
     sp_exc_disarm();init_roots=previous_roots;free(addresses);binding=previous;
-    while(init_path_count>previous_paths)free(init_paths[--init_path_count]);
+    while(init_path_count>previous_paths)free(init_paths[--init_path_count].path);
     next_function=previous_function;next_constant=previous_constant;next_anonymous=previous_anonymous;
     extension->initialized=1;
     sp_cext_arena_restore(mark);
@@ -977,7 +984,7 @@ VALUE rb_const_get(VALUE receiver, ID id) {
     /* Not dispatched for a constant this extension's Init defined: the recorder answers it from its binding, so no stub exists. */
     if (binding) {
         char *full = qualified(receiver, rb_id2name(id)); long slot = -1;
-        for (size_t i = init_path_count; i-- > 0 && slot < 0;) if (!strcmp(init_paths[i], full)) slot = init_slots[i] >= 0 && init_owners[i] == binding ? init_slots[i] : -2;
+        for (size_t i = init_path_count; i-- > 0 && slot < 0;) if (!strcmp(init_paths[i].path, full)) slot = init_paths[i].slot >= 0 && init_paths[i].owner == binding ? init_paths[i].slot : -2;
         free(full);
         if (slot >= 0) return binding->constants[slot];
     }

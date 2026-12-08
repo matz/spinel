@@ -1,0 +1,40 @@
+["test/backtrace_locations_raise_frame.rb", 4, "Gauge#read", "read"]
+test/backtrace_locations_raise_frame.rb:4:in 'Gauge#read'
+"test/backtrace_locations_raise_frame.rb:4:in 'Gauge#read'"
+true
+Thread::Backtrace::Location
+["test/backtrace_locations_raise_frame.rb", 7, "block in Gauge#each_dial", "each_dial"]
+test/backtrace_locations_raise_frame.rb:7:in 'block in Gauge#each_dial'
+"test/backtrace_locations_raise_frame.rb:7:in 'block in Gauge#each_dial'"
+true
+Thread::Backtrace::Location
+["test/backtrace_locations_raise_frame.rb", 10, "Gauge.calibrate", "calibrate"]
+test/backtrace_locations_raise_frame.rb:10:in 'Gauge.calibrate'
+"test/backtrace_locations_raise_frame.rb:10:in 'Gauge.calibrate'"
+true
+Thread::Backtrace::Location
+["test/backtrace_locations_raise_frame.rb", 30, "block in <main>", "<main>"]
+test/backtrace_locations_raise_frame.rb:30:in 'block in <main>'
+"test/backtrace_locations_raise_frame.rb:30:in 'block in <main>'"
+true
+Thread::Backtrace::Location
+["test/backtrace_locations_raise_frame.rb", 31, "Hash#fetch", "fetch"]
+test/backtrace_locations_raise_frame.rb:31:in 'Hash#fetch'
+"test/backtrace_locations_raise_frame.rb:31:in 'Hash#fetch'"
+true
+Thread::Backtrace::Location
+["test/backtrace_locations_raise_frame.rb", 4, "Gauge#read", "read"]
+test/backtrace_locations_raise_frame.rb:4:in 'Gauge#read'
+"test/backtrace_locations_raise_frame.rb:4:in 'Gauge#read'"
+true
+Thread::Backtrace::Location
+false
+7
+["each_dial"]
+7
+nil
+nil
+"first"
+true
+[4]
+false

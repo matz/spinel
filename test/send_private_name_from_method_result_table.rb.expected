@@ -1,0 +1,3 @@
+"t foo"
+true
+undefined method 'bar_test' for an instance of M

@@ -6515,8 +6515,7 @@ int is_handler_proc_block(Compiler *c, int id) {
     return hrk == NK_ConstantReadNode &&
     nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Signal");
   }
-  if (env_value_recv(c, recv, infer_type(c, recv)) &&
-      is_select_bang(name))
+  if (is_select_bang(name) && env_value_recv(c, recv, infer_type(c, recv)))
     return 1;
   return 0;
 }

@@ -5466,7 +5466,13 @@ static int plain_expr_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void 
   return 0; /* VPK_NIL (missing else / empty branch) or VPK_GAVE_UP -> may be nil */
 }
 
-static int plain_local_walk(VoWalk *w, Compiler *c, Scope *s, const char *name, int depth) {
+typedef struct {
+  Compiler *c;
+  int steps;
+} PlainIntCtx;
+
+static int plain_local_walk(VoWalk *w, PlainIntCtx *ctx, Scope *s, const char *name, int depth) {
+  Compiler *c = ctx->c;
   LocalVar *lv = s && name ? scope_local(s, name) : NULL;
   if (!lv || lv->type != TY_INT || lv->is_param || lv->is_block_param || lv->rbs_seeded ||
       lv->nullable_int || lv->box_nullable || lv->maybe_unset || lv->or_written || lv->is_cell || g_promote_mode)
@@ -5475,6 +5481,12 @@ static int plain_local_walk(VoWalk *w, Compiler *c, Scope *s, const char *name, 
   if (lv->plain_int == 3) return 0;
   int si = (lv->owner >= 0 && lv->owner < c->nscopes) ? lv->owner : (int)(s - c->scopes);
   VoMemo *m = vo_walk_memo(w);
+  /* Bound dense cyclic copy rings where Tarjan cannot cache non-root TRUE
+     answers; mark the enclosing frame capped so lv->plain_int is never poisoned. */
+  if (++ctx->steps > 512) {
+    vo_pred_note_cap(m);
+    return 0;
+  }
   VoFrame fr;
   VoProbe pr = vo_pred_enter(m, vo_key_local(si, name), depth, &fr);
   if (pr != VOR_EXPLORE) return (int)pr;
@@ -5507,7 +5519,8 @@ static int plain_local_walk(VoWalk *w, Compiler *c, Scope *s, const char *name, 
 }
 
 static VoAction plain_expr_node(VoWalk *w, int n, int depth, void *ud) {
-  Compiler *c = ud;
+  PlainIntCtx *ctx = ud;
+  Compiler *c = ctx->c;
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, n);
   if (k == NK_ParenthesesNode) {
@@ -5521,7 +5534,7 @@ static VoAction plain_expr_node(VoWalk *w, int n, int depth, void *ud) {
   case NK_LocalVariableReadNode: {
     const char *nm = nt_str(nt, n, "name");
     Scope *s = nm ? comp_scope_of(c, n) : NULL;
-    return plain_local_walk(w, c, s, nm, depth) ? VO_STOP_1 : VO_STOP_0;
+    return plain_local_walk(w, ctx, s, nm, depth) ? VO_STOP_1 : VO_STOP_0;
   }
   case NK_LocalVariableWriteNode: {
     int val = nt_ref(nt, n, "value");
@@ -5588,7 +5601,8 @@ int int_value_plain(Compiler *c, int node) {
     .on_node = plain_expr_node,
     .on_vp_special = plain_expr_vp_special
   };
-  return vo_walk_run(c, &cfg, node, c);
+  PlainIntCtx ctx = { c, 0 };
+  return vo_walk_run(c, &cfg, node, &ctx);
 }
 /* Ruby truthiness of a slot `ref` of type `t`, as a C condition: the scalar
    kinds hold nil in a form C does not read as false (an Integer or Float
@@ -7650,77 +7664,80 @@ int eq_family(TyKind t) {
   if (t == TY_OBJ_RANGE) return 9;
   return 0;
 }
-/* Does class index k include program module `mod`, directly or through a
-   module it includes? */
-/* The modules class index k includes, by the `include` statements of its
-   bodies as written (a module with no methods transplants nothing, so the
-   analysis's included_mods misses it) and by what the analysis recorded. */
-static int tmc_body_includes(const Compiler *c, int k, int mod) {
-  const NodeTable *nt = c->nt;
-  const char *kn = c->classes[k].name, *mn = c->classes[mod].name;
-  if (!kn || !mn) return 0;
-  int ndk = 0; const NodeKind *dk = class_def_kinds(&ndk);
-  for (int dh = 0; dh < ndk; dh++)
-    for (int m = comp_kind_first((Compiler *)c, dk[dh]); m >= 0; m = comp_kind_next((Compiler *)c, m)) {
-      if (nt_kind(nt, m) != dk[dh] || !class_def_opens_frame(nt, m)) continue;
-      const char *cn = class_def_key(c, m);
-      if (!cn || !sp_streq(cn, kn)) continue;
-      int body = class_def_body(nt, m), bn = 0;
-      const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
-      for (int i = 0; i < bn; i++) {
-        if (nt_kind(nt, bb[i]) != NK_CallNode || nt_ref(nt, bb[i], "receiver") >= 0) continue;
-        const char *cl = nt_str(nt, bb[i], "name");
-        if (!cl || !sp_streq(cl, "include")) continue;
-        int an; const int *av = nt_call_args(nt, bb[i], &an);
-        for (int a = 0; a < an; a++) {
-          NodeKind ak = nt_kind(nt, av[a]);
-          if (nt_is_const_ref_kind(ak)) {
-            int aci = const_node_class_index((Compiler *)c, av[a]);
-            if (aci >= 0) { if (aci == mod) return 1; continue; }
-          }
-          const char *an2 = nt_kind_is_constant(ak) ? nt_str(nt, av[a], "name") : NULL;
-          if (an2 && sp_streq(an2, mn)) return 1;
-        }
-      }
-    }
-  return 0;
-}
+/* Is module `mod` included or prepended by class/module `k`, directly or
+   through another mixed-in module? Consults the load record as well as
+   analysis's included_mods / prepended_mods.
+   Returns 1 (definitely), -1 (conditionally / may not run), or 0 (no). */
 static int tmc_includes(const Compiler *c, int k, int mod) {
   if (k < 0 || k >= c->nclasses || mod < 0 || mod >= c->nclasses) return 0;
   unsigned char sbuf[256];
-  int wbuf[256];
-  unsigned char *seen = c->nclasses <= 256 ? (memset(sbuf, 0, (size_t)c->nclasses), sbuf) : sp_xcalloc((size_t)c->nclasses, 1);
-  int *work = c->nclasses <= 256 ? wbuf : sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
-  int top = 0, found = 0;
-  seen[k] = 1;
-  work[top++] = k;
-  while (top > 0 && !found) {
+  int wbuf[512];
+  unsigned char wsbuf[512];
+  int nc = c->nclasses;
+  unsigned char *seen = nc <= 256 ? (memset(sbuf, 0, (size_t)nc), sbuf) : sp_xcalloc((size_t)nc, 1);
+  int *work = nc <= 256 ? wbuf : sp_xmalloc(sizeof(int) * (size_t)(2 * nc));
+  unsigned char *wsure = nc <= 256 ? wsbuf : sp_xmalloc((size_t)(2 * nc));
+  int top = 0, uncertain = 0, definite = 0;
+  seen[k] = 2;
+  work[top] = k; wsure[top++] = 1;
+  while (top > 0 && !definite) {
     int cur = work[--top];
-    if (tmc_body_includes(c, cur, mod)) { found = 1; break; }
+    int csure = wsure[top];
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins((Compiler *)c, cur, &nmx);
+    for (int i = 0; i < nmx; i++) {
+      if (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) continue;
+      int x = elab_mixin_module((Compiler *)c, &mx[i]);
+      int nsure = csure && mx[i].applied && !mx[i].cond && !mx[i].may && !mx[i].unplaced;
+      if (x == mod) {
+        if (nsure) { definite = 1; break; }
+        uncertain = 1;
+      } else if (x >= 0 && x < nc) {
+        unsigned char need = nsure ? 2 : 1;
+        if (seen[x] < need) { seen[x] = need; work[top] = x; wsure[top++] = (unsigned char)nsure; }
+      }
+    }
+    if (definite) break;
     const ClassInfo *ci = &c->classes[cur];
     for (int m = 0; m < ci->nincluded_mods; m++) {
       int x = ci->included_mods[m];
-      if (x == mod) { found = 1; break; }
-      if (x >= 0 && x < c->nclasses && !seen[x]) { seen[x] = 1; work[top++] = x; }
-    }
-    if (found) break;
-    /* through a module this class includes by statement */
-    for (int x = 0; x < c->nclasses; x++)
-      if (x != cur && x != mod && !seen[x] &&
-          comp_class_is_module((Compiler *)c, (ClassInfo *)&c->classes[x]) &&
-          tmc_body_includes(c, cur, x)) {
-        seen[x] = 1;
-        work[top++] = x;
+      int in_rec = 0;
+      for (int i = 0; i < nmx; i++)
+        if (mx[i].kind == LR_INCLUDE && elab_mixin_module((Compiler *)c, &mx[i]) == x) { in_rec = 1; break; }
+      if (in_rec) continue;
+      if (x == mod) {
+        if (csure) { definite = 1; break; }
+        uncertain = 1;
+      } else if (x >= 0 && x < nc) {
+        unsigned char need = csure ? 2 : 1;
+        if (seen[x] < need) { seen[x] = need; work[top] = x; wsure[top++] = (unsigned char)csure; }
       }
+    }
+    if (definite) break;
+    for (int m = 0; m < ci->nprepended_mods; m++) {
+      int x = ci->prepended_mods[m];
+      int in_rec = 0;
+      for (int i = 0; i < nmx; i++)
+        if (mx[i].kind == LR_PREPEND && elab_mixin_module((Compiler *)c, &mx[i]) == x) { in_rec = 1; break; }
+      if (in_rec) continue;
+      if (x == mod) {
+        if (csure) { definite = 1; break; }
+        uncertain = 1;
+      } else if (x >= 0 && x < nc) {
+        unsigned char need = csure ? 2 : 1;
+        if (seen[x] < need) { seen[x] = need; work[top] = x; wsure[top++] = (unsigned char)csure; }
+      }
+    }
   }
   if (seen != sbuf) free(seen);
   if (work != wbuf) free(work);
-  return found;
+  if (wsure != wsbuf) free(wsure);
+  return definite ? 1 : (uncertain ? -1 : 0);
 }
 /* Is program module `cn` among the ancestors of the builtin class `self_cls`
    by way of a program reopening of it or of a builtin ancestor (`class Hash;
    include DeepMergeable; end`, `class Numeric; include M; end`, `module
-   Enumerable; include M; end`)? */
+   Enumerable; include M; end`)? Returns 1 (definitely), -1 (maybe), 0 (no). */
 static int tmc_prog_module_in_builtin(Compiler *c, const char *self_cls, int mod) {
   if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) return 0;
   const char *chain[8]; int n = 0;
@@ -7733,11 +7750,15 @@ static int tmc_prog_module_in_builtin(Compiler *c, const char *self_cls, int mod
       (n > 1 && sp_streq(chain[1], "Numeric"))) chain[n++] = "Comparable";
   chain[n++] = "Object";
   chain[n++] = "Kernel";
+  int uncertain = 0;
   for (int i = 0; i < n; i++) {
     int k = comp_builtin_class_named(c, chain[i]);
-    if (k >= 0 && tmc_includes(c, k, mod)) return 1;
+    if (k < 0) continue;
+    int r = tmc_includes(c, k, mod);
+    if (r == 1) return 1;
+    if (r < 0) uncertain = 1;
   }
-  return 0;
+  return uncertain ? -1 : 0;
 }
 /* Is program module `mod` mixed into some builtin class (or builtin
    module) by a reopening of it, directly or through another module? */
@@ -7746,7 +7767,7 @@ int builtin_reopen_includes_module(Compiler *c, int mod) {
   for (int k = 0; k < c->nclasses; k++) {
     const char *n = c->classes[k].name;
     if (!n || builtin_class_id(n) == 0) continue;
-    if (tmc_includes(c, k, mod)) return 1;
+    if (tmc_includes(c, k, mod) != 0) return 1;
   }
   return 0;
 }
@@ -7876,7 +7897,8 @@ int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact) 
                                      t == TY_TIME_RANGE || t == TY_OBJ_RANGE ||
                                      t == TY_ENUMERATOR)) return 1;
   /* a program module the program mixed into this builtin by reopening it */
-  if (tmc_prog_module_in_builtin(c, self_cls, mod)) return 1;
+  int bm = tmc_prog_module_in_builtin(c, self_cls, mod);
+  if (bm != 0) return bm;
   return 0;
 }
 

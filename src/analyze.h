@@ -1169,6 +1169,12 @@ int elab_const_at(Compiler *c, int node, const char *name, LoadPoint p, const Lr
    own (Math::PI) is no write, and is the caller's to rule out
    (elab_scopes_hold_builtin_consts). */
 int elab_const_written_only_by(Compiler *c, const char *name, const LrDef *d);
+/* Does a send of a name the run gives have to raise NotImplementedError
+   where it reaches remove_const, const_set or an eval of a String? The
+   record leaves such a send out of a constant's finality (lr_final_index),
+   so where a constant may be taken as bound once, those calls, which could
+   change it, are refused at run time (emit_dynamic_send). */
+int elab_dsend_guards_consts(Compiler *c);
 /* May a class or module whose body holds node (lexically), or an ancestor
    of one, hold a builtin's own constants (Math's PI, Process's Status),
    which neither the record nor elab_const_written_only_by sees? Also 1
@@ -1380,6 +1386,8 @@ ElabEntry *elab_body_aliases(Compiler *c, int *n);
    method is the name's own? */
 int elab_attr_mixed(Compiler *c, const ElabEntry *e);
 void elab_attr_scope(Compiler *c, const ElabEntry *e, int scope);
+int elab_copy_attr_origin(Compiler *c, const ElabEntry *ce, ElabEntry *out);
+void elab_copy_set_scope(Compiler *c, const ElabEntry *ce, int scope);
 /* is accessor entry e (elab_replaced_attrs) the only kind of version its history holds: no def replaces it, and it is
    a method of its own because a method body's word sets its class side's visibility? */
 int elab_attr_lone(Compiler *c, const ElabEntry *e);

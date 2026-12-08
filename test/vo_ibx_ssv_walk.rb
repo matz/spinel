@@ -74,3 +74,30 @@ end
 
 p capture_via_tuple
 p capture_via_or_write(true)
+
+# File.open with a block returns the block's result, not an IO handle.
+class BlkBuf
+  def initialize
+    @buf = []
+  end
+
+  def write(s)
+    @buf << "blk:" + s.to_s
+    s.to_s.bytesize
+  end
+
+  def contents
+    @buf.join
+  end
+end
+
+def capture_via_file_open_block
+  old_err = $stderr
+  blk_writer = BlkBuf.new
+  $stderr = File.open(File::NULL) { blk_writer }
+  warn "hello_blk"
+  $stderr = old_err
+  blk_writer.contents
+end
+
+p capture_via_file_open_block

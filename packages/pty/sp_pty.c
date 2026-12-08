@@ -39,6 +39,7 @@
 #endif
 #include "spinel/runtime.h"
 #include <errno.h>
+#include <pthread.h>
 #include <fcntl.h>
 #include <pwd.h>
 #include <signal.h>
@@ -117,6 +118,37 @@ sp_int sp_pty_open_master(void) {
   m = sp_pty_above_std(m);
   if (m < 0) sp_pty_raise_errno(errno, "/dev/ptmx");
   return (sp_int)m;
+}
+
+/* master's slave device path into buf: ptsname_r on Linux; elsewhere
+   ptsname, whose answer is one buffer for the process, read and copied
+   under a lock so that two threads opening terminals at once each get their
+   own. 0, or -1 with errno set. */
+static int sp_pty_name(int master, char *buf, size_t size) {
+#ifdef __linux__
+  return ptsname_r(master, buf, size) == 0 ? 0 : -1;
+#else
+  static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+  pthread_mutex_lock(&lock);
+  const char *n = ptsname(master);
+  int e = errno;
+  if (n) { strncpy(buf, n, size - 1); buf[size - 1] = 0; }
+  pthread_mutex_unlock(&lock);
+  errno = e;
+  return n ? 0 : -1;
+#endif
+}
+
+/* The device path of master's slave, for PTY.open to open it by. The
+   caller owns master and closes it when this raises. */
+const char *sp_pty_slave_name(sp_int master) {
+  char n[256];
+  if (sp_pty_name((int)master, n, sizeof n) < 0) sp_pty_raise_errno(errno, "ptsname");
+  size_t len = strlen(n);
+  char *r = sp_str_alloc_raw(len + 1);
+  memcpy(r, n, len + 1);
+  sp_str_set_len(r, len);
+  return r;
 }
 
 /* A second descriptor on the master for the writer CRuby hands back beside
@@ -294,13 +326,7 @@ sp_int sp_pty_spawn_child(sp_int master, sp_int writer, sp_RbVal env, sp_RbVal a
   const char *fail_what = NULL;
   pid_t pid = -1;
   char slave[256];
-#ifdef __linux__
-  if (ptsname_r(m, slave, sizeof slave) != 0) { fail = errno; fail_what = "ptsname"; }
-#else
-  const char *pn = ptsname(m);
-  if (pn) { strncpy(slave, pn, sizeof slave - 1); slave[sizeof slave - 1] = 0; }
-  else { fail = errno; fail_what = "ptsname"; }
-#endif
+  if (sp_pty_name(m, slave, sizeof slave) < 0) { fail = errno; fail_what = "ptsname"; }
   if (!fail && sp_io_make_pipe(err_pipe) < 0) { fail = errno; fail_what = "pipe"; err_pipe[0] = err_pipe[1] = -1; }
   if (!fail) {
     err_pipe[0] = sp_pty_above_std(err_pipe[0]);

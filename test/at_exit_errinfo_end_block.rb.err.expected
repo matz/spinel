@@ -1,1 +1,1 @@
-disk (IOError)
+test/at_exit_errinfo_end_block.rb:3:in '<main>': disk (IOError)

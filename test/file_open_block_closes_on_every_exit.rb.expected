@@ -1,0 +1,16 @@
+:valve
+:kernel_open
+by_raise: :raised closed=true
+by_read_error: :eisdir closed=true
+by_break: :broke closed=true
+by_return: :returned closed=true
+by_next: [10, 20] closed=true
+by_throw: :thrown closed=true
+by_write_raise: :write_raised closed=true
+by_normal: :open closed=true
+by_inner_close: 7 closed=true
+by_reassign: :reassigned closed=true
+by_two_params: :two_params closed=true
+by_no_param: :no_param freed=true
+by_value: :value freed=true
+by_default_write: 7 freed=true

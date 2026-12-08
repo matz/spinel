@@ -4176,6 +4176,7 @@ static VoAction hash_new_blockless_node(VoWalk *w, int node, int depth, void *ud
     LocalVar *lv = sc ? scope_local(sc, vn) : NULL;
     if (!sc || !lv || lv->is_param || lv->is_block_param || lv->is_cell || lv->maybe_unset) return VO_STOP_0;
     int si = (int)(sc - c->scopes);
+    if (lv->owner != si || comp_scope_has_env_child(c, si)) return VO_STOP_0;
     VoFrame fr;
     VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(si, vn), depth, &fr);
     if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;
@@ -7964,7 +7965,10 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
   /* an instance variable holds what its writes store (`@name = name` in
      initialize, then `send(@name)`, #12025): one that stores a computed
      name, or a variable handed one, holds a name no literal spells */
-  if (k == NK_InstanceVariableReadNode) {
+  if (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableOrWriteNode ||
+      k == NK_InstanceVariableAndWriteNode) {
+    if (k != NK_InstanceVariableReadNode &&
+        vo_walk_node(w, nt_ref(nt, node, "value"), depth)) return VO_STOP_1;
     const char *iv = nt_str(nt, node, "name");
     if (!iv) return VO_STOP_0;
     VoFrame fr;
@@ -7979,7 +7983,10 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
     }
     return vo_pred_leave(vo_walk_memo(w), &fr, res) ? VO_STOP_1 : VO_STOP_0;
   }
-  if (k == NK_LocalVariableReadNode) {
+  if (k == NK_LocalVariableReadNode || k == NK_LocalVariableOrWriteNode ||
+      k == NK_LocalVariableAndWriteNode) {
+    if (k != NK_LocalVariableReadNode &&
+        vo_walk_node(w, nt_ref(nt, node, "value"), depth)) return VO_STOP_1;
     const char *vn = nt_str(nt, node, "name");
     Scope *sc = vn ? comp_scope_of(c, node) : NULL;
     if (!vn || !sc) return VO_STOP_0;
@@ -8006,8 +8013,11 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
     }
     return vo_pred_leave(vo_walk_memo(w), &fr, res) ? VO_STOP_1 : VO_STOP_0;
   }
+  if (k == NK_CallOrWriteNode || k == NK_CallAndWriteNode ||
+      k == NK_IndexOrWriteNode || k == NK_IndexAndWriteNode)
+    return VO_STOP_1;
   if (nt_is_write_kind(k) && !nt_is_op_write_kind(k) && k != NK_MatchWriteNode)
-    return vo_walk_node(w, nt_ref(nt, node, "value"), depth + 1) ? VO_STOP_1 : VO_STOP_0;
+    return vo_walk_node(w, nt_ref(nt, node, "value"), depth) ? VO_STOP_1 : VO_STOP_0;
   if (node_is_container_read(nt, node))
     return container_read_holds_computed(c, node) ? VO_STOP_1 : VO_STOP_0;
   if (node_builds_unnamed_object(c, node))
@@ -8039,7 +8049,7 @@ int an_send_name_is_computed(Compiler *c, int arg) {
   }
   VoConfig cfg = {
     .flags = VO_FOLLOW_VP | VO_VP_BEGIN_BOTH,
-    .max_depth = 8,
+    .max_depth = 12,
     .is_pred = 1,
     .absorb = 1,
     .capped_val = 0,

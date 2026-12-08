@@ -1,0 +1,9 @@
+"a1"
+"b2"
+"c2"
+[NameError, "undefined method 'zzz' for class 'Tok'"]
+[NameError, "undefined method 'zzz' for class '#<Class:Tok>'"]
+[NameError, "undefined method 'b' for class 'Tok'"]
+[NameError, "undefined method 'from_c' for class '#<Class:Tok>'"]
+[NameError, "undefined method 'zzz' for class 'Ghost'"]
+"mm x"

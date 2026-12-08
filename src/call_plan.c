@@ -21,11 +21,12 @@ static int cplan_in_closure(Compiler *c, int id, int placed);
 
 /* The plans kept per node where the node is read as itself
    (Compiler.cplan_memo), and the storage the plans handed out point into.
-   A table's plan[id], where have[id], was resolved under name[id] (a copy:
-   a rename frees the node's string). A node codegen renames for a re-entry
-   (Array#slice emitted as #[]) is resolved fresh, and not kept, while its
-   name is not the memo's. */
-struct CplanTable { CallPlan *plan; unsigned char *have; char **name; int cap; };
+   A table's entry for node id, at[id] - 1 where at[id] is set, is plan[]
+   resolved under name[] (a copy: a rename frees the node's string); the
+   entries are dense, as few nodes are asked as themselves. A node codegen
+   renames for a re-entry (Array#slice emitted as #[]) is resolved fresh, and
+   not kept, while its name is not the memo's. */
+struct CplanTable { int *at; CallPlan *plan; char **name; int cap, n, ecap; };
 struct CplanMemo {
   struct CplanTable user, refuse;   /* cplan_user's, cplan_refuse's */
   /* cplan_poly_level's memos, split by level: poly[0] for cplan_poly_arms
@@ -104,29 +105,38 @@ static void cplan_table_put(struct CplanTable *t, int id, CallPlan p, const char
   if (id >= t->cap) {
     int ncap = t->cap ? t->cap : 1024;
     while (ncap <= id) ncap *= 2;
-    t->plan = sp_xrealloc(t->plan, (size_t)ncap * sizeof *t->plan);
-    t->have = sp_xrealloc(t->have, (size_t)ncap);
-    t->name = sp_xrealloc(t->name, (size_t)ncap * sizeof *t->name);
-    memset(t->have + t->cap, 0, (size_t)(ncap - t->cap));
-    memset(t->name + t->cap, 0, (size_t)(ncap - t->cap) * sizeof *t->name);
+    t->at = sp_xrealloc(t->at, (size_t)ncap * sizeof *t->at);
+    memset(t->at + t->cap, 0, (size_t)(ncap - t->cap) * sizeof *t->at);
     t->cap = ncap;
   }
-  t->plan[id] = p;
-  free(t->name[id]);
-  t->name[id] = nm ? sp_xstrdup(nm) : NULL;
-  t->have[id] = 1;
+  int e = t->at[id] - 1;
+  if (e < 0) {
+    if (t->n == t->ecap) {
+      t->ecap = t->ecap ? 2 * t->ecap : 256;
+      t->plan = sp_xrealloc(t->plan, (size_t)t->ecap * sizeof *t->plan);
+      t->name = sp_xrealloc(t->name, (size_t)t->ecap * sizeof *t->name);
+    }
+    e = t->n++;
+    t->at[id] = e + 1;
+    t->name[e] = NULL;
+  }
+  t->plan[e] = p;
+  free(t->name[e]);
+  t->name[e] = nm ? sp_xstrdup(nm) : NULL;
 }
-/* t's plan for node id read under name nm, or NULL */
+/* t's plan for node id read under name nm, or NULL; a later put may move
+   it, so the caller copies it out */
 static const CallPlan *cplan_table_get(const struct CplanTable *t, int id, const char *nm, int *renamed) {
-  if (id >= t->cap || !t->have[id]) return NULL;
-  const char *mn = t->name[id];
-  if (mn ? nm && sp_streq(mn, nm) : !nm) return &t->plan[id];
+  if (id >= t->cap || !t->at[id]) return NULL;
+  int e = t->at[id] - 1;
+  const char *mn = t->name[e];
+  if (mn ? nm && sp_streq(mn, nm) : !nm) return &t->plan[e];
   *renamed = 1;
   return NULL;
 }
 static void cplan_table_free(struct CplanTable *t) {
-  for (int i = 0; i < t->cap; i++) free(t->name[i]);
-  free(t->plan); free(t->have); free(t->name);
+  for (int i = 0; i < t->n; i++) free(t->name[i]);
+  free(t->at); free(t->plan); free(t->name);
 }
 static void cplan_rtr_free(CplanRtrLists *e) {
   free(e->pub); free(e->priv); free((void *)e->undef_priv); free((void *)e->held_priv);
@@ -1494,12 +1504,13 @@ static int cplan_super_text(Compiler *c, int id, const Scope *s0, const char *bo
   if (comp_class_is_module(c, ci)) return BSUP_NONE;
   if (builtin_owner_kind(bowner) == BOWN_STRUCT) return BSUP_STRUCT_TEXT;
   /* (a reopened Array's, Hash's or String's own inspect or to_s is the one the program's replaced: its super is
-     Kernel's, the default text of the value) */
+     Kernel's, the default text of the value. So is the super of Object's reopening and of a module mixed into
+     Object, its copy there) */
   int core = is_builtin_reopen(ci->name) ? builtin_core_class_slot(ci->name) : -1;
-  if ((core == CORE_ARRAY || core == CORE_HASH || core == CORE_STRING) && s->class_id == comp_core_class(c, core) &&
+  if ((core == CORE_ARRAY || core == CORE_HASH || core == CORE_STRING || core == CORE_OBJECT) && s->class_id == comp_core_class(c, core) &&
       !s->is_prepend_copy)
     return BSUP_OBJ_TEXT;
-  /* (any other reopened builtin -- Exception, Object -- keeps the emission it had) */
+  /* (any other reopened builtin -- Exception -- keeps the emission it had) */
   if (is_builtin_reopen(ci->name) || ci->is_native_class || ci->nsub_root > 0) return BSUP_NONE;
   return builtin_owner_kind(bowner) == BOWN_KERNEL ? BSUP_OBJ_TEXT : BSUP_NONE;
 }
@@ -1888,6 +1899,22 @@ static BsuperArm cplan_super_instance_arm(Compiler *c, int id, const Scope *s, c
       if (cplan_super_count_fails(c, id, s, uname, own, &exp) >= 0) return BSUP_ARITY;
       if (cplan_super_gathers(c, id, s)) return BSUP_OBJ_INIT;
     }
+  }
+  /* json's Object#to_json, which a program with the json package reaches from a to_json of a plain class, of
+     Object's reopening or of a module mixed into Object (its copy there): `to_s.to_json`, whatever arguments it
+     takes (bowner is json's module of Object's methods). Not a module's own body, nor a class under a
+     builtin that has its own (an Array, Hash or String subclass: another bowner) */
+  if (bowner && sp_streq(bowner, "JSON::Ext::Generator::GeneratorMethods::Object") && sp_streq(uname, "to_json") &&
+      sp_feature_required("json") && !comp_class_is_module(c, ci) &&
+      !class_is_blank_slate(c, cid)) {
+    /* (it takes one argument at most: a count the run gives, a splat's or a bare super's rest, is checked there;
+       keywords and a `(...)` are not rendered) */
+    const char *root = comp_super_builtin_root(c, cid, NULL);
+    unsigned sh = cplan_super_args_shape(c, id, s);
+    int counted = (sh & SAS_SPLAT) ? (!fwd || (s->rest_idx >= 0 && s->pnames[s->rest_idx] != NULL))
+                                   : cplan_super_argc(c, id, s) >= 0 && cplan_super_argc(c, id, s) <= 1;
+    if (root && builtin_core_class_slot(root) == CORE_OBJECT && !(sh & (SAS_FWD | SAS_UNSPELLED | SAS_KW)) && counted)
+      return BSUP_JSON_TEXT;
   }
   if (any_exc_reopen(c) && exc) {
     int xr[8], xn = exc_reopen_definers(c, uname, xr, 8);
@@ -6250,7 +6277,7 @@ static unsigned ver_memo_hash(int id, int cls, const char *name, unsigned flags)
   return ver_mix(((unsigned)id * 0x9E3779B1u) ^ (((unsigned)cls + 0x7F4A7C15u) * 0x85EBCA6Bu) ^ (flags * 0x27D4EB2Fu) ^ nh);
 }
 static struct VerMemo *ver_memo_slot(Compiler *c, int id, int cls, const char *name, unsigned flags, unsigned h) {
-  if (3 * (c->ver_memo_n + 1) > c->ver_memo_cap) {   /* grown: every kept answer moves */
+  if (3 * (c->ver_memo_n + 1) > 2 * c->ver_memo_cap) {   /* grown past 2/3 full: every kept answer moves */
     struct VerMemo *old = c->ver_memo;
     int ocap = c->ver_memo_cap;
     c->ver_memo_cap = ocap ? 2 * ocap : 1024;
@@ -17387,6 +17414,11 @@ int cplan_nil_scalar_reach(Compiler *c, int id) {
   int core = ty_is_string(rt) ? CORE_STRING
            : rt == TY_INT ? CORE_INTEGER : rt == TY_FLOAT ? CORE_FLOAT : -1;
   if (core < 0) return 0;
+  /* (nil's own method of the name, as cplan_nil_program_method binds it, is first in NilClass's chain: the shape's
+     answer is cached, where the nil test and the binding below walk the value and the record) */
+  int nk0 = comp_core_class(c, CORE_NILCLASS);
+  MethodLookup nml = { .def_class = -1 };
+  if (nk0 < 0 || call_target(c, -1, nk0, name, CT_METHODS, &nml) < 0 || nml.def_class != nk0) return 0;
   if (core == CORE_STRING ? !repr_of(c, recv).may_nil : !nullable_int_value(c, recv)) return 0;
   int nilcls = 0, nmi = cplan_nil_program_method(c, id, name, &nilcls);
   if (nmi < 0 || !nilcls) return 0;
@@ -17607,6 +17639,12 @@ int cplan_root_method(Compiler *c, int call, const char *cls, const char *name, 
     int root = cplan_root_slot(s);
     int k = comp_builtin_class_named(c, a), owner = k;
     int mi = k >= 0 ? call_target(c, call, k, name, CT_OWN, NULL) : -1;
+    /* (the own table holds a def by its own name: an alias the class makes of its own method answers there too) */
+    if (mi < 0 && k >= 0) {
+      MethodLookup aml = { .def_class = -1 };
+      int am = call_target(c, -1, k, name, CT_METHODS, &aml);
+      if (am >= 0 && aml.def_class == k && c->scopes[am].name && !sp_streq(c->scopes[am].name, name)) mi = am;
+    }
     /* a top-level def is Object's from where it runs: of the two, the
        later def answers */
     if (s == CORE_OBJECT) {
@@ -17899,6 +17937,19 @@ static int send_kernel_fn_of(Compiler *c, int id, int nilq) {
   if (rt == TY_POLY)
     return !builtin_some_class_answers_ahead_of(name, "Object") && (dflt || !an_user_defines_method(c, name)) &&
            !cplan_self_may_lack_kernel(c, name) && !cplan_root_answers(c, id, BARE_SELF_ANY, name, NULL);
+  /* (a class or module of the program's named by its constant, `K.send(:format, ...)`: its class side, a singleton
+     def, an extended module's or an ancestor's, has no method of the name nor an undef of it (class_side_undef), and Class's chain, or
+     Module's, has none by CRuby's tables and the program's methods. Not one below a builtin class, whose singleton
+     methods CRuby's tables hold: `File.open`, `Process.exit`; nor a function that loads a file, which the load
+     graph reads only at its written call) */
+  if (rt == TY_CLASS) {
+    int ck = const_node_class_index(c, recv);
+    if (is_require_name(name) || is_load_name(name) || is_autoload_name(name) || ck < 0 || ck >= c->nclasses || c->classes[ck].is_native_class || c->classes[ck].core_slot >= 0 ||
+        class_builtin_superclass(c, ck) >= 0 || call_target(c, id, ck, name, CT_CMETHOD, NULL) >= 0 ||
+        class_side_undef(c, id, ck, name))
+      return 0;
+    return send_kernel_builtin_cls(c, id, comp_class_is_module(c, &c->classes[ck]) ? "Module" : "Class", name);
+  }
   /* (a receiver of a builtin type, nil's included: its class's chain, by CRuby's tables and the program's methods; a
      Boolean's both classes. Not a class object, whose singleton methods its class's chain does not hold) */
   if (rt == TY_BOOL)

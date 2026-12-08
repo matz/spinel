@@ -4,11 +4,11 @@
 # (make rubyspec-gate); *-BYDESIGN rows are permanent exclusions
 # (docs/limitations.md); the rest record the frontier. Regenerate
 # deliberately, reviewing the diff, never by hand.
-backtrace_locations_spec__001	REJECT
-backtrace_locations_spec__002	REJECT
-backtrace_locations_spec__003	REJECT
+backtrace_locations_spec__001	PASS
+backtrace_locations_spec__002	PASS
+backtrace_locations_spec__003	PASS
 backtrace_locations_spec__004	HARNESS-SKEW
-backtrace_locations_spec__005	REJECT
+backtrace_locations_spec__005	PASS
 backtrace_spec__001	PASS
 backtrace_spec__002	PASS
 backtrace_spec__003	PASS
@@ -83,7 +83,7 @@ frozen_error_spec__001	PASS
 frozen_error_spec__002	REJECT
 frozen_error_spec__003	REJECT
 frozen_error_spec__004	FAIL
-full_message_spec__001	FAIL
+full_message_spec__001	PASS
 full_message_spec__002	FAIL
 full_message_spec__003	FAIL
 full_message_spec__004	FAIL
@@ -93,7 +93,7 @@ full_message_spec__007	HARNESS-SKEW
 full_message_spec__008	HARNESS-SKEW
 full_message_spec__009	FAIL
 full_message_spec__010	HARNESS-SKEW
-full_message_spec__011	FAIL
+full_message_spec__011	PASS
 full_message_spec__012	FAIL
 full_message_spec__013	FAIL
 full_message_spec__014	FAIL
@@ -172,10 +172,10 @@ receiver_spec__006	PASS
 receiver_spec__007	PASS
 receiver_spec__008	PASS
 result_spec__001	HARNESS-SKEW
-set_backtrace_spec__001	REJECT
+set_backtrace_spec__001	PASS
 set_backtrace_spec__sh001	PASS
 set_backtrace_spec__sh002	PASS
-set_backtrace_spec__sh003	REJECT
+set_backtrace_spec__sh003	PASS
 set_backtrace_spec__sh004	PASS
 set_backtrace_spec__sh005	PASS
 set_backtrace_spec__sh006	PASS

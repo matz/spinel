@@ -59,6 +59,7 @@ sp_Time sp_timev_s_xmlschema(const char *s);
 sp_Time sp_timev_s_parse(const char *s);
 sp_Time sp_timev_new(int64_t y, int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s);
 int64_t sp_time_month_arg(const char *s);
+int64_t sp_time_str_field(const char *s);
 sp_Time sp_timev_new_utc(int64_t y, int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s);
 sp_Time sp_timev_new_off(int64_t y, int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s, int64_t off);
 sp_Time sp_timev_with_usec(sp_Time t, int64_t usec);

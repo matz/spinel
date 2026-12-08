@@ -3,6 +3,9 @@
    editing builtins/ or boot/rides packages; `make boot-tables-check` fails when
    this file is stale. */
 
+static const char *const sp_gen_boot_backtrace_locations[] = {
+  "c:Thread::Backtrace", "l:__sp_backtrace_locations"
+};
 static const char *const sp_gen_boot_builtins_comparable[] = {
   "l:__cmp_repr", "m:between?", "m:clamp"
 };
@@ -79,6 +82,7 @@ static const char *const sp_gen_boot_unicode_normalize[] = {
 
 typedef struct { const char *lib; const char *const *entries; int n; } SpBootEntryTable;
 static const SpBootEntryTable sp_gen_boot_tables[] = {
+  { "backtrace_locations", sp_gen_boot_backtrace_locations, 2 },
   { "builtins/comparable", sp_gen_boot_builtins_comparable, 3 },
   { "builtins/enumerable", sp_gen_boot_builtins_enumerable, 33 },
   { "builtins/enumerator", sp_gen_boot_builtins_enumerator, 15 },

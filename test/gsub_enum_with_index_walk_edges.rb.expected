@@ -1,0 +1,40 @@
+"string modified"
+700
+"bbaa"
+"0é1"
+[48, 195, 169, 49]
+true
+"0a1é2日3b4"
+true
+"0a1b2c3"
+"0"
+"1é2日3"
+"-é-日-"
+"-é-日-"
+[48, 195, 49, 169, 50]
+#<Encoding:BINARY (ASCII-8BIT)>
+[48, 195, 49, 169, 50]
+#<Encoding:BINARY (ASCII-8BIT)>
+[48, 195, 49, 169, 50]
+#<Encoding:BINARY (ASCII-8BIT)>
+[120, 195, 48, 169, 122]
+#<Encoding:BINARY (ASCII-8BIT)>
+"incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8"
+"xéz"
+#<Encoding:UTF-8>
+"ax"
+"b"
+"a"
+1
+"ax"
+"b"
+"xa0 a1"
+"b"
+5
+"0a1a2a3"
+""
+3
+"01"
+"3b4"
+"3b4"
+[[1, 10], [3, 11]]

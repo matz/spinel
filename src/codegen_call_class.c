@@ -10038,13 +10038,29 @@ void emit_refl_im_params(Compiler *c, Buf *b) {
    their self (cplan_rt_site_body). */
 int emit_op_class_new(Compiler *c, const BopCtx *x, Buf *b) {
   int site;
-  if (cplan_class_new(c, x->id, &site) != CNEW_RUNTIME) { buf_printf(b, "((sp_Class){%d})", site); return 1; }
+  Buf mb; memset(&mb, 0, sizeof mb);
+  int nm = 0;
+  if (cplan_class_new(c, x->id, &site) != CNEW_RUNTIME) {
+    nm = emit_anc_dyn_mark_cls_expr(site, &mb);
+    if (nm) buf_printf(b, "(%s((sp_Class){%d}))", mb.p, site);
+    else buf_printf(b, "((sp_Class){%d})", site);
+    free(mb.p);
+    return 1;
+  }
+  nm = emit_anc_dyn_mark_cls_expr(site, &mb);
   int body = cplan_rt_site_body(c, site);
-  if (body < 0) { buf_printf(b, "sp_rtclass_new(%d, %d)", site, comp_class_is_module(c, &c->classes[site])); return 1; }
+  if (body < 0) {
+    if (nm) buf_printf(b, "(%ssp_rtclass_new(%d, %d))", mb.p, site, comp_class_is_module(c, &c->classes[site]));
+    else buf_printf(b, "sp_rtclass_new(%d, %d)", site, comp_class_is_module(c, &c->classes[site]));
+    free(mb.p);
+    return 1;
+  }
   int t = ++g_tmp;
   char cls[32];
   snprintf(cls, sizeof cls, "_t%d", t);
   buf_printf(b, "({ sp_Class _t%d = sp_rtclass_new(%d, %d); ", t, site, comp_class_is_module(c, &c->classes[site]));
+  if (nm) buf_printf(b, "(void)(%s0); ", mb.p);
+  free(mb.p);
   buf_printf(b, "(void)%s(", mc_method(c, &c->scopes[body]));
   emit_cmethod_self_cls_arg(c, body, site, cls, b);
   buf_printf(b, "); _t%d; })", t);

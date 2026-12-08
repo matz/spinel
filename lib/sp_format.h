@@ -86,6 +86,11 @@ sp_Rational sp_float_rationalize0(sp_float f);         /* Float#rationalize (no 
 /* ---- more Complex ops relocated from spinel_rt.h (sp_box_int/float in
    sp_alloc.h, sp_complex_abs/abs2 already declared above). ---- */
 sp_RbVal sp_complex_comp_v(sp_float v, int is_f);
+/* A Complex's part as the real it stands for: an Integer part (no
+   SP_CPLX_RE_F / SP_CPLX_IM_F) as an Integer while it fits, so a Rational or
+   an Integer compares against it exactly; else the Float */
+static inline sp_RbVal sp_complex_re_box(sp_Complex z) { return sp_complex_comp_v(sp_complex_re_f(z), sp_complex_re_is_f(z)); }
+static inline sp_RbVal sp_complex_im_box(sp_Complex z) { return sp_complex_comp_v(sp_complex_im_f(z), sp_complex_im_is_f(z)); }
 sp_RbVal sp_complex_abs_v(sp_Complex a);
 sp_RbVal sp_complex_abs2_v(sp_Complex a);
 

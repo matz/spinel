@@ -575,7 +575,7 @@ static inline size_t cf_eh_hash(unsigned long long key, size_t mask) {
   return (size_t)key & mask;
 }
 static int cf_mark(CF *f, unsigned long long key) {
-  if (f->ehn * 3 >= f->ehcap) {
+  if (f->ehn * 3 >= f->ehcap * 2) {
     size_t ncap = f->ehcap ? f->ehcap * 2 : ((size_t)1 << 16);
     unsigned long long *nh = sp_xcalloc(ncap, sizeof *nh);
     size_t nmask = ncap - 1;
@@ -1773,6 +1773,14 @@ static void cf_target_any(CF *f, int t) {
 /* The write a multiple assignment makes through target t, `r.b` or `r[i]`: the call `r.b = e` or `r[i] = e`,
    where e is what a local in t's place would take of val (cf_masgn_targets), or a value of every class
    for val < 0 (a splat's rest). The call's classes take e as a single assignment's would. */
+/* whether a runtime class or module the program reopens defines `nm`
+   (the methods cf_call_known's builtin path binds for a builtin receiver) */
+static int cf_open_answers(CF *f, int v, const char *nm) {
+  for (int i = 0; i < f->nopen; i++)
+    if (call_target(f->c, v, f->open[i], nm, 0, NULL) >= 0) return 1;
+  return 0;
+}
+
 static void cf_call_known(CF *f, int v, int pidx, int recv_el, const char *nm, const int *argv, int argc, int blk);
 static void cf_call_any_at(CF *f, int v, const char *nm, const int *argv, int argc, int blk, int line);
 static void cf_target_write(CF *f, int t, int val) {
@@ -3669,8 +3677,10 @@ static void cf_call_known(CF *f, int v, int pidx, int recv_el, const char *nm, c
          (which the fact does not track) -- no Class object, as any
          builtin's answer may be (cf_bv_set): `map[self.name] = proxy`
          made every value the Hash gave out a possible Class object, and a
-         call on it a possible class method's */
-      if (argc == 0 && blk < 0 && sp_streq(nm, "name")) { cf_add_set(f, v, cf_bv_nil_set(f, CORE_STRING)); continue; }
+         call on it a possible class method's. A runtime class the program
+         reopens with its own `name` (`class Module; def name`) answers
+         instead, through the builtin path's open-class binding */
+      if (argc == 0 && blk < 0 && sp_streq(nm, "name") && !cf_open_answers(f, v, nm)) { cf_add_set(f, v, cf_bv_nil_set(f, CORE_STRING)); continue; }
       builtin = 1;
       continue;
     }

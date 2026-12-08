@@ -1,0 +1,15 @@
+test/raise_frame_release.rb:12:in 'Shape#area'
+test/raise_frame_release.rb:16:in 'block in Shape#each_side'
+test/raise_frame_release.rb:20:in 'block (2 levels) in Shape#nested'
+test/raise_frame_release.rb:24:in 'Shape.build'
+test/raise_frame_release.rb:28:in 'Shape.make'
+test/raise_frame_release.rb:34:in 'Geo::Line#len'
+test/raise_frame_release.rb:38:in 'Shape.parse'
+test/raise_frame_release.rb:41:in 'Pair#sum'
+test/raise_frame_release.rb:53:in 'block in <main>'
+test/raise_frame_release.rb:12:in 'Shape#area'
+test/raise_frame_release.rb:12:in 'Shape#area'
+test/raise_frame_release.rb:75:in '<main>'
+test/raise_frame_release.rb:12:in 'Shape#area'
+test/raise_frame_release.rb:84:in '<main>': fm (ArgumentError)
+nil

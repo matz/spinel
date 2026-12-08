@@ -1,1 +1,1 @@
-uninitialized constant Search::Base (NameError)
+test/superclass_missing_in_module.rb:10:in '<module:Search>': uninitialized constant Search::Base (NameError)

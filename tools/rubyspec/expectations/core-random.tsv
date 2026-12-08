@@ -11,10 +11,10 @@ bytes_spec__sh001	PASS
 bytes_spec__sh002	PASS
 bytes_spec__sh003	PASS
 bytes_spec__sh004	PASS
-bytes_spec__sh005	ERROR
-bytes_spec__sh006	ERROR
-bytes_spec__sh007	ERROR
-bytes_spec__sh008	ERROR
+bytes_spec__sh005	PASS
+bytes_spec__sh006	PASS
+bytes_spec__sh007	PASS
+bytes_spec__sh008	PASS
 default_spec__001	HARNESS-SKEW
 equal_value_spec__001	REJECT
 equal_value_spec__002	REJECT
@@ -69,8 +69,8 @@ rand_spec__034	FAIL
 rand_spec__035	PASS
 rand_spec__sh001	PASS
 rand_spec__sh002	PASS
-rand_spec__sh003	ERROR
-rand_spec__sh004	ERROR
+rand_spec__sh003	PASS
+rand_spec__sh004	PASS
 random_number_spec__sh001	REJECT
 random_number_spec__sh002	REJECT
 random_number_spec__sh003	ERROR

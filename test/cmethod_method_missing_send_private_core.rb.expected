@@ -1,0 +1,8 @@
+"2"
+"3"
+[:mm, :format, ["%d", 4]]
+[:mm, :format, ["%d", 5]]
+"ff"
+[:mod, :format, ["%d", 6]]
+"002.5"
+out

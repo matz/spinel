@@ -457,6 +457,7 @@ void *sp_json_walk_state(void *w) { return ((jbuf *)w)->hook_state; }
 void sp_json_walk_keep(void *w, void *st) { ((jbuf *)w)->hook_state = st; }
 int sp_json_walk_depth(void *w) { return ((jbuf *)w)->hook_depth; }
 int sp_json_walk_dump(void *w) { return ((jbuf *)w)->dump; }
+int sp_json_walk_esc(void *w) { return ((jbuf *)w)->esc; }
 
 static sp_RbVal sp_json_user_hook(sp_RbVal v, sp_RbVal st, sp_int depth) {
   SP_GC_ROOT_RBVAL(v);
@@ -546,22 +547,21 @@ static const char *sp_json_string_answer(sp_RbVal r) {
 const char *sp_json_user_answer(sp_RbVal r) {
   return sp_json_string_answer(r);
 }
-static void sp_json_obj_text_b(jbuf *b, sp_RbVal v) {
-  /* a class's own #to_s: its answer must be a String, as the generator
-     takes it (`to_s.to_json`); anything else is CRuby's TypeError, where
-     an interpolation (sp_poly_to_s) falls back to the default text */
+/* The text Object#to_json writes for v: a class's own #to_s, whose answer
+   must be a String, as the generator takes it (`to_s.to_json`); anything
+   else is CRuby's TypeError, where an interpolation (sp_poly_to_s) falls
+   back to the default text. A super that is Object#to_json reads it too. */
+const char *sp_json_object_text(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && v.v.p && sp_obj_to_s_fn) {
     SP_GC_ROOT_RBVAL(v);
     int found = 0;
     sp_RbVal r = sp_obj_to_s_fn(v.cls_id, v.v.p, &found);
-    if (found) {
-      const char *us = sp_json_string_answer(r);
-      SP_GC_ROOT_STR(us);
-      jb_rstr(b, us);
-      return;
-    }
+    if (found) return sp_json_string_answer(r);
   }
-  const char *t = sp_poly_to_s(v);
+  return sp_poly_to_s(v);
+}
+static void sp_json_obj_text_b(jbuf *b, sp_RbVal v) {
+  const char *t = sp_json_object_text(v);
   SP_GC_ROOT_STR(t);
   jb_rstr(b, t);
 }

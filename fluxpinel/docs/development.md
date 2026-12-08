@@ -218,8 +218,12 @@ the branch that spinel tests. `tools/optcarrot.rb` then runs
 The workflow `.github/workflows/fluxpinel.yml` of spinel runs the checks
 of Fluxpinel. It runs at these times:
 
-- On each push to the master of spinel.
-- On a pull request that changes a file of the directory `fluxpinel`.
+- On a push to the master of spinel. A run in progress goes to its end.
+  When more than one push arrives in that time, only the newest of them
+  gets a run.
+- On a pull request to master that changes a file of the directory
+  `fluxpinel` or the workflow file.
+- When a person starts it by hand.
 
 The job does these steps:
 
@@ -230,7 +234,7 @@ The job does these steps:
 
 A failure on master does not stop a push or a merge. The maintainer of
 Fluxpinel corrects it. The job does not run on a pull request that
-changes no file of the directory `fluxpinel`.
+changes none of these files.
 
 A push or a pull request that changes the directory `fluxpinel` alone
 does not start the workflow `ci.yml` of spinel.

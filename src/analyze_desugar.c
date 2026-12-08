@@ -1840,6 +1840,8 @@ static int me_leaf_defined(const NodeTable *nt, const char *leaf) {
 typedef struct { int stmt; char *name; } ScePending;
 static ScePending *g_sce_pend;
 static int g_sce_npend, g_sce_cpend;
+static int *g_sce_vis;
+static int g_sce_nvis, g_sce_cvis;
 static void sce_pending_add(int stmt, const char *name) {
   if (g_sce_npend == g_sce_cpend) {
     g_sce_cpend = g_sce_cpend ? g_sce_cpend * 2 : 16;
@@ -1849,9 +1851,22 @@ static void sce_pending_add(int stmt, const char *name) {
   g_sce_pend[g_sce_npend].stmt = stmt;
   g_sce_pend[g_sce_npend++].name = sp_xstrdup(name);
 }
+static void sce_pending_vis_add(int stmt) {
+  for (int i = 0; i < g_sce_nvis; i++) if (g_sce_vis[i] == stmt) return;
+  if (g_sce_nvis == g_sce_cvis) {
+    g_sce_cvis = g_sce_cvis ? g_sce_cvis * 2 : 8;
+    g_sce_vis = sp_xrealloc(g_sce_vis, sizeof *g_sce_vis * (size_t)g_sce_cvis);
+  }
+  g_sce_vis[g_sce_nvis++] = stmt;
+}
+static int sce_pending_stmt_has_vis(int s) {
+  for (int i = 0; i < g_sce_nvis; i++) if (g_sce_vis[i] == s) return 1;
+  return 0;
+}
 void sce_pending_clear(void) {
   for (int i = 0; i < g_sce_npend; i++) free(g_sce_pend[i].name);
   g_sce_npend = 0;
+  g_sce_nvis = 0;
 }
 /* Every name the texts of a statement define, read from each text's nodes
    (elab_text_names), or the statement marked unreadable: a name or form the
@@ -44434,6 +44449,18 @@ int desugar_sclass_readers_through_class(Compiler *c) {
    method is not defined to method_defined?. Only a bare or
    `self.` method_defined? / public_method_defined? with a literal name is
    answered; anything else keeps its runtime refusal. */
+static const char *dum_top_builtin_name(const NodeTable *nt, const int *par, int cls);
+
+/* True if `site` is lexically at top level or nested directly inside ::Object
+   (so bare `class String` or `Object::String` reopens ::String). */
+static int dum_in_top_or_object(const NodeTable *nt, const int *par, int site) {
+  if (!par) return 1;
+  int hdr = elab_lexical_header(nt, par, site);
+  if (hdr < 0) return 1;
+  const char *hn = dum_top_builtin_name(nt, par, hdr);
+  return hn && sp_streq(hn, "Object");
+}
+
 static const char *dum_builtin_const_name(const NodeTable *nt, const int *par, int site, int cp) {
   if (cp < 0) return NULL;
   NodeKind ck = nt_kind(nt, cp);
@@ -44443,7 +44470,7 @@ static const char *dum_builtin_const_name(const NodeTable *nt, const int *par, i
     if (p >= 0) {
       NodeKind pk = nt_kind(nt, p);
       int is_obj = (pk == NK_ConstantReadNode &&
-                    (nt_int(nt, p, "root_anchored", 0) || !par || elab_lexical_header(nt, par, site) < 0) &&
+                    (nt_int(nt, p, "root_anchored", 0) || dum_in_top_or_object(nt, par, site)) &&
                     sp_streq(nt_str(nt, p, "name"), "Object")) ||
                    (pk == NK_ConstantPathNode && nt_ref(nt, p, "parent") < 0 &&
                     sp_streq(nt_str(nt, p, "name"), "Object"));
@@ -44451,7 +44478,7 @@ static const char *dum_builtin_const_name(const NodeTable *nt, const int *par, i
     }
     nm = nt_str(nt, cp, "name");
   } else if (ck == NK_ConstantReadNode) {
-    if (!nt_int(nt, cp, "root_anchored", 0) && par && elab_lexical_header(nt, par, site) >= 0) return NULL;
+    if (!nt_int(nt, cp, "root_anchored", 0) && !dum_in_top_or_object(nt, par, site)) return NULL;
     nm = nt_str(nt, cp, "name");
   }
   return nm && (is_builtin_class_name(nm) || is_builtin_module_name(nm)) ? nm : NULL;
@@ -44476,16 +44503,15 @@ static int dum_recv_matches_builtin(const NodeTable *nt, const int *par, int sit
     if (pk == NK_ConstantPathNode && nt_ref(nt, p, "parent") < 0 && sp_streq(nt_str(nt, p, "name"), "Object"))
       return 1;
     if (pk == NK_ConstantReadNode && sp_streq(nt_str(nt, p, "name"), "Object"))
-      return (nt_int(nt, p, "root_anchored", 0) || !par || elab_lexical_header(nt, par, site) < 0) ? 1 : 2;
+      return (nt_int(nt, p, "root_anchored", 0) || dum_in_top_or_object(nt, par, site)) ? 1 : 2;
     return 0;
   }
   if (rk == NK_ConstantReadNode) {
     const char *nm = nt_str(nt, recv, "name");
     if (!nm || !sp_streq(nm, target)) return 0;
-    if (nt_int(nt, recv, "root_anchored", 0)) return 1;
+    if (nt_int(nt, recv, "root_anchored", 0) || dum_in_top_or_object(nt, par, site)) return 1;
     int hdr = par ? elab_lexical_header(nt, par, site) : -1;
-    if (hdr < 0) return 1;
-    const char *hn = dum_top_builtin_name(nt, par, hdr);
+    const char *hn = hdr >= 0 ? dum_top_builtin_name(nt, par, hdr) : NULL;
     if (hn && sp_streq(hn, target)) return 1;
     return 2;
   }
@@ -44843,7 +44869,8 @@ static void dum_vis_collect(const NodeTable *nt, int n, DumCollect *dc) {
     int ord = (int)nt_int(nt, n, "fw_from", n);
     if (nt_ref(nt, n, "receiver") < 0 && dn && sp_streq(dn, dc->m)) {
       int may = dc->body_may || dum_node_may(dc->c, nt, dc->par, dc->gdec, dc->n0, ord);
-      dum_push_ev(dc, ord, dc->sect_may ? 0 : dc->sect, DUM_DEF, may);
+      int ev_vis = is_implicitly_private_name(dn) ? BVIS_PRIVATE : (dc->sect_may ? 0 : dc->sect);
+      dum_push_ev(dc, ord, ev_vis, DUM_DEF, may);
     }
     return;
   }
@@ -44881,9 +44908,14 @@ static void dum_vis_collect(const NodeTable *nt, int n, DumCollect *dc) {
     }
     return;
   }
+  if (k == NK_CallNode && sce_pending_stmt_has_vis(n)) {
+    if (dc->unknown_order || dum_precedes(dc, n)) dc->region_uncertain = 1;
+    return;
+  }
   if (k == NK_CallNode && sce_pending_stmt_defines(nt, n, dc->m)) {
     int may = dc->body_may || dum_node_may(dc->c, nt, dc->par, dc->gdec, dc->n0, n);
-    dum_push_ev(dc, n, dc->sect_may ? 0 : dc->sect, DUM_DEF, may);
+    int ev_vis = is_implicitly_private_name(dc->m) ? BVIS_PRIVATE : (dc->sect_may ? 0 : dc->sect);
+    dum_push_ev(dc, n, ev_vis, DUM_DEF, may);
     return;
   }
   if (k == NK_CallNode) {
@@ -44916,7 +44948,8 @@ static void dum_vis_collect(const NodeTable *nt, int n, DumCollect *dc) {
       }
       if (dk > 0) {
         int may = dc->body_may || dum_node_may(dc->c, nt, dc->par, dc->gdec, dc->n0, n);
-        dum_push_ev(dc, n, dc->sect_may ? 0 : dc->sect, DUM_DEF, may);
+        int ev_vis = is_implicitly_private_name(dc->m) ? BVIS_PRIVATE : (dc->sect_may ? 0 : dc->sect);
+        dum_push_ev(dc, n, ev_vis, DUM_DEF, may);
         return;
       }
     }
@@ -45004,6 +45037,17 @@ static int dum_replay_own(Compiler *c, const char *target, const char *m,
     NodeKind k = nt_kind(nt, n);
     if (k == NK_CallNode) {
       int recv = nt_ref(nt, n, "receiver");
+      /* Top-level receiverless `include M` / `prepend M` on main mixes into Object. */
+      if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && sp_streq(target, "Object") &&
+          (!par || elab_lexical_header(nt, par, n) < 0)) {
+        const char *mcn = nt_str(nt, n, "name");
+        if (mcn && (sp_streq(mcn, "include") || sp_streq(mcn, "prepend"))) {
+          if (elab_point_of(c, n).region < 0 || !placed ||
+              dum_order(c, uniq_load, nfiles, n, before) != PROG_AFTER)
+            dc.region_uncertain = 1;
+          continue;
+        }
+      }
       const char *cn = recv >= 0 && nt_kind(nt, recv) != NK_SelfNode ? nt_str(nt, n, "name") : NULL;
       if (cn) {
         int is_ur = nt_ref(nt, n, "block") < 0 && (sp_streq(cn, "undef_method") || sp_streq(cn, "remove_method"));
@@ -45224,6 +45268,7 @@ int desugar_def_unless_method_defined(Compiler *c) {
     if (!has_guard) continue;
     if (!par) par = comp_parent_map(c);
     const char *cn = dum_top_builtin_name(nt, par, cls);
+    if (cn && (elab_source_values_const(c, cn) || elab_source_values_const(c, "Object"))) cn = NULL;
     for (int i = 0; i < bn; i++) {
       if (!dum_guard_name(nt, bs[i], NULL, NULL)) continue;
       if (!cn) nt_node_set_int(nt, bs[i], "defer_md_guard", 1);
@@ -45249,9 +45294,16 @@ int desugar_def_unless_method_defined(Compiler *c) {
       int cls = guards[gidx[gi]].cls, st = guards[gidx[gi]].st;
       if (nt_kind(nt, cls) == NK_NilNode || nt_kind(nt, st) != NK_UnlessNode) continue;
       const char *cn = dum_top_builtin_name(nt, par, cls);
+      if (cn && (elab_source_values_const(c, cn) || elab_source_values_const(c, "Object"))) cn = NULL;
       int body = nt_ref(nt, cls, "body"), arm = -1, pub = 0;
       const char *m = cn ? dum_guard_name(nt, st, &arm, &pub) : NULL;
       if (!m || body < 0 || body >= n0) continue;
+      if (elab_point_of(c, st).region < 0) {
+        /* Guard inside a lambda/deferred block or method body: defer rather
+           than folding against the enclosing creation statement. */
+        nt_node_set_int(nt, st, "defer_md_guard", 1);
+        continue;
+      }
       int ans = dum_defined_before(c, cn, m, pub, cls, st, par, gdec, n0, uniq_load, nfiles, 0);
       if (ans < 0) {
         /* uncertain: defer past desugar_engine_branches so runtime method_defined? decides */
@@ -45730,12 +45782,36 @@ static void sce_declare_stmt(Compiler *c, const NodeTable *t, int stmts_in, int 
     if (w) { char buf[512]; snprintf(buf, sizeof buf, "%s=", v); sce_pending_add(stmt, buf); }
   }
 }
+static int sce_node_has_vis(const NodeTable *t, int id) {
+  if (id < 0) return 0;
+  NodeKind k = nt_kind(t, id);
+  if (k == NK_DefNode || nt_is_module_body_kind(k)) return 0;
+  if (k == NK_UndefNode || k == NK_AliasMethodNode) return 1;
+  if (k == NK_CallNode) {
+    int recv = nt_ref(t, id, "receiver");
+    if (recv < 0 || nt_kind(t, recv) == NK_SelfNode) {
+      const char *cn = nt_str(t, id, "name");
+      if (cn && (visibility_of_name(cn) || is_undef_method_name(cn) || is_remove_method_name(cn) ||
+                 sp_streq(cn, "include") || sp_streq(cn, "prepend") || is_alias_method_name(cn) ||
+                 is_send_family(cn)))
+        return 1;
+    }
+  }
+  const SpNode *nd = &t->nodes[id];
+  for (int j = 0, nr = nt_num_refs(t, id); j < nr; j++)
+    if (sce_node_has_vis(t, nt_ref_at(t, id, j))) return 1;
+  for (int j = 0; j < nd->na; j++)
+    for (int q = 0; q < nd->a[j].n; q++)
+      if (sce_node_has_vis(t, nd->a[j].ids[q])) return 1;
+  return 0;
+}
 /* The defs of a text's statements ss[0..sn), and of the class_eval texts
    among them, which run in the text's frame (parsed as the text was, for
    their names) */
 static void sce_declare(Compiler *c, const NodeTable *t, int stmts_in, const int *ss, int sn, int stmt, int body_id,
                         const SnipFrame *sf, int allow_fw, int outer_blocked) {
   for (int i = 0; i < sn; i++) {
+    if (sce_node_has_vis(t, ss[i])) sce_pending_vis_add(stmt);
     sce_declare_stmt(c, t, stmts_in, ss[i], stmt, body_id, allow_fw);
     int str = sce_eval_string(t, ss[i]);
     char *text = str >= 0 ? sce_text(t, str, NULL, NULL) : NULL;
@@ -50055,6 +50131,7 @@ void analyze_desugar_caches_free(const Compiler *c) {
   ew_list_clear(&g_ew_owners); ew_list_clear(&g_ew_bodies);
   sce_pending_clear();
   free(g_sce_pend); g_sce_pend = NULL; g_sce_cpend = 0;
+  free(g_sce_vis); g_sce_vis = NULL; g_sce_cvis = 0;
   free(g_enum_send_copy); g_enum_send_copy = NULL; g_enum_send_copy_n = 0;
   for (int i = 0; i < g_enum_reopen_names_n; i++) free(g_enum_reopen_names[i]);
   free(g_enum_reopen_names); g_enum_reopen_names = NULL; g_enum_reopen_names_n = 0;

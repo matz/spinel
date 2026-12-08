@@ -296,7 +296,7 @@ struct LoadRecord {
   struct LrSettle *set; int nset, cset;   /* the answers recorded ahead of a later region, to recompute (lr_settle_regions) */
   unsigned char unseen;      /* elab_runs_unseen's memo: 1 no, 2 yes */
   unsigned char consts;      /* lr_const_seen's memo: 1 the program makes constants only as it writes them, 2 not */
-  struct { int node; char *name; } *srcw; int nsrcw, csrcw;   /* the constant writes the source has, before any pass (elab_note_const_writes) */
+  struct { int node; char *name; unsigned char is_hdr; } *srcw; int nsrcw, csrcw;   /* the constant writes the source has, before any pass (elab_note_const_writes) */
   /* ...by name (lr_srcw_index): each write's next of the same name, and each name's first and last write, over
      the first nsrcw_ix of them (the list only grows, and a write keeps its name) */
   int *srcw_nx, *srcw_first, *srcw_last, nsrcw_ix, csrcw_ix, csrcw_names; ANameHash srcw_names;
@@ -17381,13 +17381,13 @@ static int lr_srcw_next(const LoadRecord *cr, const NodeTable *nt, const char *n
   if (i >= 0 && (i >= r->nsrcw || !sp_streq(r->srcw[i].name, name))) {   /* (no write of the name: the scan) */
     for (i++; i < r->nsrcw; i++) {
       NodeKind wk = nt_kind(nt, r->srcw[i].node);
-      if (sp_streq(r->srcw[i].name, name) && !(values && (nt_is_class_or_mod_kind(wk)))) return i;
+      if (sp_streq(r->srcw[i].name, name) && !(values && (r->srcw[i].is_hdr || nt_is_class_or_mod_kind(wk)))) return i;
     }
     return -1;
   }
   int k = i < 0 ? anh_find(&r->srcw_names, name) : -1;
   for (i = i < 0 ? (k >= 0 ? r->srcw_first[k] : -1) : r->srcw_nx[i]; i >= 0; i = r->srcw_nx[i])
-    if (!(values && nt_is_class_or_mod_kind(nt_kind(nt, r->srcw[i].node)))) return i;
+    if (!(values && (r->srcw[i].is_hdr || nt_is_class_or_mod_kind(nt_kind(nt, r->srcw[i].node))))) return i;
   return -1;
 }
 
@@ -19521,6 +19521,7 @@ void elab_note_const_writes(Compiler *c) {
       SP_VEC_ENSURE(r->srcw, r->csrcw, r->nsrcw + 1, 64);
       r->srcw[r->nsrcw].node = v[i];
       r->srcw[r->nsrcw].name = sp_xstrdup(nm);
+      r->srcw[r->nsrcw].is_hdr = (unsigned char)nt_is_class_or_mod_kind(kinds[k]);
       r->nsrcw++;
     }
   }
@@ -19538,6 +19539,7 @@ void elab_note_spliced_const_write(Compiler *c, int node) {
   SP_VEC_ENSURE(r->srcw, r->csrcw, r->nsrcw + 1, 64);
   r->srcw[r->nsrcw].node = node;
   r->srcw[r->nsrcw].name = sp_xstrdup(nm);
+  r->srcw[r->nsrcw].is_hdr = (unsigned char)nt_is_class_or_mod_kind(nt_kind(c->nt, node));
   r->nsrcw++;
   r->fin_of.builds = -1;   /* (the final index is made again at the next ask) */
 }
@@ -19780,7 +19782,23 @@ int elab_dsend_guards_consts(Compiler *c) {
 /* See analyze.h. */
 int elab_source_values_const(Compiler *c, const char *name) {
   LoadRecord *r = lr_get(c);
-  return lr_srcw_next(r, c->nt, name, -1, 1) >= 0 || lr_call_writes_const_in_tree(r, c->nt, NULL, name, 0);
+  if (lr_srcw_next(r, c->nt, name, -1, 1) >= 0 || lr_call_writes_const_in_tree(r, c->nt, NULL, name, 0))
+    return 1;
+  /* (and as the tree has it now: a pass lowers a literal const_set to a write,
+     which the source's writes taken before any pass do not hold) */
+  const NodeTable *nt = c->nt;
+  int nk = 0;
+  const NodeKind *wk = elab_const_write_kinds(&nk);
+  for (int k = 0; k < nk; k++) {
+    if (wk[k] == NK_ClassNode || wk[k] == NK_ModuleNode) continue;
+    int wn = 0;
+    const int *wv = nt_nodes_of_kind(nt, wk[k], &wn);
+    for (int i = 0; i < wn; i++) {
+      const char *w = lr_const_written(nt, wv[i]);
+      if (w && sp_streq(w, name)) return 1;
+    }
+  }
+  return 0;
 }
 
 /* May the program write a constant, one already held included, under a
@@ -19865,7 +19883,7 @@ static void lr_final_index(Compiler *c) {
   for (int i = 0; i < r->nsrcw; i++) {
     struct LrFinal *f = lr_final(r, r->srcw[i].name, 1);
     NodeKind wk = nt_kind(nt, r->srcw[i].node);
-    if (nt_is_class_or_mod_kind(wk)) f->headers++;
+    if (r->srcw[i].is_hdr || nt_is_class_or_mod_kind(wk)) f->headers++;
     else f->writes++;
     const char *now = lr_const_written(nt, r->srcw[i].node);
     if (!now || !sp_streq(now, r->srcw[i].name)) f->unseen = 1;

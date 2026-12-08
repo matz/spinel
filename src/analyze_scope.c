@@ -14579,8 +14579,8 @@ static int pivs_param(Compiler *c, Scope *s, const char *pn, char *set, int dept
         if (!pivs_param(c, us, NULL, set, depth + 1, 0)) return 0;
         continue;
       }
-      /* (a receiverless call in a reopened Array is never a Hash's, nor the other way) */
-      if (r < 0 && us && !us->is_cmethod && pivs_reopen_self_class(c, us->class_id) &&
+      /* (a receiverless call in a reopened Array is never a Hash's, nor the other way; in a block instance_exec may rebind it) */
+      if (r < 0 && us && !us->is_cmethod && !node_inside_block(c, u) && pivs_reopen_self_class(c, us->class_id) &&
           pivs_reopen_self_class(c, s->class_id) && us->class_id != s->class_id) continue;
       if (r < 0 && us && us->class_id >= 0) return 0;
       if ((nt_is_const_ref_kind(nt_kind(nt, r))) &&

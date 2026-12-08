@@ -23,19 +23,19 @@
 # guessable -- it carries the date, the pid and 32 bits of `rand`, the
 # same shape CRuby's `Dir::Tmpname` builds -- so what keeps a caller
 # from being handed a file someone else prepared is O_EXCL, which the
-# "x" mode character asks for: a name that already exists is an
+# File::EXCL flag asks for: a name that already exists is an
 # Errno::EEXIST and another attempt, never a handle onto their file.
 #
-# NOT ACCEPTED, and each for a reason in the runtime rather than in the
-# corpus:
+# OPTIONS. `mode:` is CRuby's extra integer open flags, ORed with
+# RDWR|CREAT|EXCL as CRuby does (so a String mode is a NoMethodError
+# there too); `encoding:` is passed to File.open; `binmode:` is applied
+# with #binmode once the file is open. `create(anonymous: true)` is the
+# create-then-unlink CRuby falls back to where O_TMPFILE is missing, with
+# one difference: CRuby rewraps the descriptor as `File.new(fd, path:
+# "#{tmpdir}/")`, which spinel's File.new does not take, so the unlinked
+# File's #path still names the file it was. `textmode:` is not accepted.
 #
-# * `mode:`, CRuby's extra integer open flags. `File::RDWR` and its
-#   siblings are not defined in spinel, so a caller has nothing to pass
-#   and nothing to combine. `binmode:` is accepted instead, which is
-#   the one option of the set that means anything on a POSIX open.
-# * An `encoding:`/`textmode:` pair, for the same reason.
-#
-# THE ONE DIVERGENCE WORTH NAMING. CRuby's block form asks
+# ONE MORE DIVERGENCE WORTH NAMING. CRuby's block form asks
 # `File.identical?(file, file.path)` before it unlinks, so a block that
 # renamed something else onto its own temp path does not have that
 # other file removed underneath it. `File.identical?` here takes two
@@ -74,8 +74,8 @@ class Tempfile
   # file is closed after, but NOT removed: CRuby leaves that to the
   # finalizer, and so to the exit sweep here. It answers the block's value;
   # without a block, the Tempfile.
-  def self.open(basename = "", tmpdir = nil, max_try: nil, binmode: false, perm: 0600)
-    tempfile = new(basename, tmpdir, max_try: max_try, binmode: binmode, perm: perm)
+  def self.open(basename = "", tmpdir = nil, max_try: nil, binmode: false, perm: 0600, mode: 0, encoding: nil)
+    tempfile = new(basename, tmpdir, max_try: max_try, binmode: binmode, perm: perm, mode: mode, encoding: encoding)
     return tempfile unless block_given?
     begin
       yield tempfile
@@ -90,8 +90,28 @@ class Tempfile
   # here would hand a caller a group- or world-readable temp file out of a
   # method whose whole contract is that nobody else can open it, and would
   # answer differently from CRuby for the same program.
-  def self.create(basename = "", tmpdir = nil, max_try: nil, binmode: false, perm: 0600, &block)
-    file = create_file(basename, tmpdir, max_try, binmode)
+  def self.create(basename = "", tmpdir = nil, max_try: nil, binmode: false, perm: 0600, mode: 0,
+                  encoding: nil, anonymous: false, &block)
+    file = create_file(basename, tmpdir, max_try, binmode, mode, encoding)
+    if anonymous
+      # Gone from the directory before anyone sees it: only this
+      # descriptor reaches the data, and closing it is the cleanup. A
+      # name someone else removed first is an error for the caller, and
+      # the descriptor is closed then rather than left to the exit (there
+      # is no finalizer here to close it, as CRuby's would).
+      begin
+        File.unlink(file.path)
+      rescue SystemCallError
+        file.close
+        raise
+      end
+      return file unless block
+      begin
+        return yield(file)
+      ensure
+        file.close unless file.closed?
+      end
+    end
     return file unless block
 
     path = file.path
@@ -114,7 +134,7 @@ class Tempfile
 
   # The open File for a new, unique, owner-only file: what create and new
   # both start from.
-  def self.create_file(basename, tmpdir, max_try, binmode)
+  def self.create_file(basename, tmpdir, max_try, binmode, mode = 0, encoding = nil)
     prefix, suffix = split_basename(basename)
     parent = tmpdir ? File.path(tmpdir) : Dir.tmpdir
     raise ArgumentError, "empty parent path" if parent.empty?
@@ -122,11 +142,12 @@ class Tempfile
     tries = max_try || MAX_TRY
     raise ArgumentError, "max_try must be positive" if tries < 1
 
-    # "w" so the open creates, "+" so the caller can read back what it
+    # CREAT so the open creates, RDWR so the caller can read back what it
     # wrote -- a temp file written and then handed to something that
-    # reads it is the ordinary use -- and "x" for O_EXCL. The mode
-    # truncates, which on a file that cannot already exist is nothing.
-    mode = binmode ? "wbx+" : "wx+"
+    # reads it is the ordinary use -- and EXCL so it cannot be a file
+    # that was already there. The caller's flags are ORed in, as CRuby's
+    # `mode |= File::RDWR|File::CREAT|File::EXCL` does.
+    flags = mode | File::RDWR | File::CREAT | File::EXCL
     date = Time.now.strftime("%Y%m%d")
 
     file = nil
@@ -135,35 +156,53 @@ class Tempfile
       # CRuby appends the counter only from the second attempt, so the
       # common case is the name without one.
       counter = i == 0 ? "" : "-#{i}"
-      path = "#{parent}/#{prefix}#{date}-#{Process.pid}-" \
-             "#{rand(0x100000000).to_s(36)}#{counter}#{suffix}"
+      path = File.join(parent, "#{prefix}#{date}-#{Process.pid}-" \
+                               "#{rand(0x100000000).to_s(36)}#{counter}#{suffix}")
       begin
-        file = File.open(path, mode, 0600)
+        file = encoding ? File.open(path, flags, 0600, encoding: encoding) : File.open(path, flags, 0600)
         break
       rescue Errno::EEXIST
         i += 1
       end
     end
     raise Errno::EEXIST, "cannot generate temporary file name" if file.nil?
+    file.binmode if binmode
     file
   end
 
   # `"probe"` or `%w[probe .img]` -- CRuby accepts either, and the array
   # form is how a caller asks for a SUFFIX, which matters when whatever
   # reads the file back looks at its extension.
+  # Each part must be a String (or convert to one with #to_str), as
+  # CRuby's Dir::Tmpname checks, and loses any "/" so the name stays in
+  # the directory it was asked for.
   def self.split_basename(basename)
     if basename.is_a?(Array)
-      prefix = basename.length > 0 ? basename[0].to_s : ""
-      suffix = basename.length > 1 ? basename[1].to_s : ""
-      return [prefix, suffix]
+      prefix = basename.length > 0 ? basename[0] : nil
+      suffix = basename.length > 1 ? basename[1] : nil
+    else
+      prefix = basename
+      suffix = nil
     end
-    [basename.to_s, ""]
+    pre = String.try_convert(prefix)
+    raise ArgumentError, "unexpected prefix: #{prefix.inspect}" if pre.nil?
+    suf = ""
+    unless suffix.nil?
+      suf = String.try_convert(suffix)
+      raise ArgumentError, "unexpected suffix: #{suffix.inspect}" if suf.nil?
+    end
+    [pre.delete("/"), suf.delete("/")]
   end
 
   # `perm:` is accepted and ignored, as create's is.
-  def initialize(basename = "", tmpdir = nil, max_try: nil, binmode: false, perm: 0600)
-    @tmpfile = Tempfile.create_file(basename, tmpdir, max_try, binmode)
+  def initialize(basename = "", tmpdir = nil, max_try: nil, binmode: false, perm: 0600, mode: 0, encoding: nil)
+    @tmpfile = Tempfile.create_file(basename, tmpdir, max_try, binmode, mode, encoding)
     @binmode = binmode
+    # what #open reopens with: the caller's flags and RDWR, without the
+    # CREAT|EXCL that only the first open needs (CRuby keeps @mode and
+    # @opts the same way)
+    @mode = mode | File::RDWR
+    @encoding = encoding
     @unlinked = false
     @@pending[@tmpfile.path] = Process.pid
   end
@@ -189,7 +228,7 @@ class Tempfile
   alias delete unlink
 
   def close(unlink_now = false)
-    @tmpfile.close
+    _close
     unlink_now ? unlink : nil
   end
 
@@ -197,12 +236,19 @@ class Tempfile
     close(true)
   end
 
+  # The close itself, without the unlink: protected, as CRuby's is.
+  protected def _close
+    @tmpfile.close
+  end
+
   # Reopen the closed file for reading and writing, from the start, and
   # answer self. Its content is kept: CRuby drops the create and exclusive
-  # flags here, and keeps binmode.
+  # flags here, and keeps the rest of the mode: flags (an APPEND file
+  # still appends), encoding: and binmode.
   def open
     @tmpfile.close unless @tmpfile.closed?
-    @tmpfile = File.open(@tmpfile.path, "r+")
+    path = @tmpfile.path
+    @tmpfile = @encoding ? File.open(path, @mode, encoding: @encoding) : File.open(path, @mode)
     @tmpfile.binmode if @binmode
     self
   end
@@ -275,6 +321,7 @@ class Tempfile
   def fileno = @tmpfile.fileno
   def binmode = @tmpfile.binmode
   def binmode? = @tmpfile.binmode?
+  def external_encoding = @tmpfile.external_encoding
   def truncate(length) = @tmpfile.truncate(length)
   def stat = @tmpfile.stat
   def chmod(mode) = @tmpfile.chmod(mode)

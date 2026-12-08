@@ -31,7 +31,10 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 K=30
 while [ $# -gt 0 ]; do
   case "$1" in
-    -k) K=$2; shift 2 ;;
+    -k) K=$2; shift 2
+        # check 22 splits the classes at Model$((K / 2)), past Service0
+        case "$K" in ''|*[!0-9]*) K=0 ;; esac
+        [ "$K" -ge 2 ] || { echo "incremental-test: -k takes 2 or more" >&2; exit 2; } ;;
     *) break ;;
   esac
 done
@@ -590,7 +593,7 @@ split22() {  # split22 SRC DIR: SRC's classes in DIR/part1.rb and DIR/part2.rb, 
     { if (w == 1) print > (d "/part1.rb"); else if (w == 2) print > (d "/part2.rb"); else print > (d "/prog.rb") }' "$1"
 }
 split22 "$T/base.rb" "$T/s22a"
-awk '/^class Service1$/ {f = 1} f && /^    n.times do \|j\|$/ {sub(/n.times/, "q = n + 1; q *= 2; n.times"); f = 0} {print}' \
+awk '/^class Service0$/ {f = 1} f && /^    n.times do \|j\|$/ {sub(/n.times/, "q = n + 1; q *= 2; n.times"); f = 0} {print}' \
   "$T/s22a/part1.rb" > "$T/s22a/part1e.rb"
 u22() {  # u22 PART1 NAME [FLAG...]: the sorted unit hashes with PART1 as the first file
   _p=$1; _n=$2; shift 2
@@ -605,7 +608,7 @@ cp_=$(comm -13 "$T/u22p.h" "$T/u22pe.h" | wc -l | tr -d ' ')
 cg_=$(comm -13 "$T/u22g.h" "$T/u22ge.h" | wc -l | tr -d ' ')
 # (and each unit that changed is one of the edited class's)
 oth=$(for n in u22pe u22ge; do comm -13 "$T/${n%e}.h" "$T/$n.h" | while read -r h; do
-  awk -v h="$h" '$3 == h {print $1}' "$T/$n/units.txt"; done; done | grep -vc '__Service1_')
+  awk -v h="$h" '$3 == h {print $1}' "$T/$n/units.txt"; done; done | grep -vc '__Service0_')
 o=0; [ "$cp_" -ge 1 ] && [ "$cp_" -le 4 ] && [ "$cg_" -ge 1 ] && [ "$cg_" -le 4 ] && [ "$oth" = 0 ] && o=1
 report "22 nodes added in a required file" $o "changed units: plain=$cp_ -g=$cg_ (limit 4), not the edited class's: $oth, of $(grep -c '' "$T/u22p.h")"
 

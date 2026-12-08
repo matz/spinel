@@ -3,6 +3,7 @@
 #include "builtin_ops.h"
 #include "call_plan.h"
 #include "value_pos.h"
+#include "value_origin.h"
 #include "holder.h"
 #include "method_table_check.h"
 #include "sp_strtab.h"
@@ -7552,22 +7553,9 @@ static TyKind fallback_hash_variant(Compiler *c, int vnode, NodeKind rk, const c
 /* 1 iff `node` is an empty-hash producer: a bare `{}` or `Hash.new` (with no
    size/default args, or a single default/capacity arg), or a local whose every
    same-scope write is one, which yields no key/value type of its own. */
-static int node_is_empty_hash_producer_rec(Compiler *c, int node, int depth) {
+static int node_is_direct_empty_hash(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
-  if (node < 0 || depth > 16) return 0;
   NodeKind nk = nt_kind(nt, node);
-  if (nk == NK_LocalVariableReadNode) {
-    const char *vn = nt_str(nt, node, "name");
-    Scope *sc = vn ? comp_scope_of(c, node) : NULL;
-    if (!sc) return 0;
-    int sid = (int)(sc - c->scopes), saw = 0;
-    for (int w = comp_lvw_first_valued(c, sid, vn); w >= 0; w = comp_lvw_next_valued(c, w, sid, vn)) {
-      if (nt_kind(nt, w) != NK_LocalVariableWriteNode) return 0;
-      if (!node_is_empty_hash_producer_rec(c, nt_ref(nt, w, "value"), depth + 1)) return 0;
-      saw = 1;
-    }
-    return saw;
-  }
   if (nt_is_hash_kind(nk)) {
     int en = 0; nt_arr(nt, node, "elements", &en);
     return en == 0;
@@ -7595,8 +7583,55 @@ static int node_is_empty_hash_producer_rec(Compiler *c, int node, int depth) {
   }
   return 0;
 }
+
+static int scope_has_env_child(const Compiler *c, int sid) {
+  for (int i = 1; i < c->nscopes; i++)
+    if (c->scopes[i].env_host == sid + 1) return 1;
+  return 0;
+}
+
+static VoAction empty_hash_producer_node(VoWalk *w, int node, int depth, void *ud) {
+  Compiler *c = ud;
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, node) == NK_LocalVariableReadNode) {
+    const char *vn = nt_str(nt, node, "name");
+    Scope *sc = vn ? comp_scope_of(c, node) : NULL;
+    LocalVar *lv = sc ? scope_local(sc, vn) : NULL;
+    if (!sc || !lv || lv->is_param || lv->is_block_param || lv->is_cell) return VO_STOP_0;
+    int sid = (int)(sc - c->scopes);
+    if (lv->owner != sid || scope_has_env_child(c, sid)) return VO_STOP_0;
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(sid, vn), depth, &fr);
+    if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;
+    int saw = 0, ok = 1;
+    for (int wi = comp_lvw_first_sc(c, sid, vn); wi >= 0; wi = comp_lvw_next_sc(c, wi)) {
+      const char *wn = nt_str(nt, wi, "name");
+      if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, wi) != sc) continue;
+      if (nt_kind(nt, wi) != NK_LocalVariableWriteNode) { ok = 0; break; }
+      int val = nt_ref(nt, wi, "value");
+      if (val < 0 || !vo_walk_node(w, val, depth + 1)) { ok = 0; break; }
+      saw = 1;
+    }
+    return vo_pred_leave(vo_walk_memo(w), &fr, ok && saw) ? VO_STOP_1 : VO_STOP_0;
+  }
+  return node_is_direct_empty_hash(c, node) ? VO_STOP_1 : VO_STOP_0;
+}
+
 static int node_is_empty_hash_producer(Compiler *c, int node) {
-  return node_is_empty_hash_producer_rec(c, node, 0);
+  if (node < 0 || node >= c->nt->count) return 0;
+  if (nt_kind(c->nt, node) != NK_LocalVariableReadNode)
+    return node_is_direct_empty_hash(c, node);
+  VoConfig cfg = {
+    .flags = 0,
+    .max_depth = 16,
+    .is_pred = 1,
+    .absorb = 0,
+    .capped_val = 0,
+    .cycle_val = 0,
+    .on_node = empty_hash_producer_node,
+    .on_vp_special = NULL
+  };
+  return vo_walk_run(c, &cfg, node, c);
 }
 
 /* The type a write of `vt` from `vnode` brings to a slot now typed `slot`. An

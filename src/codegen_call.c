@@ -5698,12 +5698,17 @@ static void emit_dynamic_send_table_call(Compiler *c, int id, int rnode, int t, 
    dispatch, reached through other calls (emit_dynamic_send) */
 #define DSEND_REENTRY_MAX 1024
 
-/* Does the program define a method of the name (a def, in any class)? Its
-   method, not the builtin, is what a send of the name reaches where it does */
-static int dsend_program_defines(Compiler *c, const char *name) {
-  for (int mi = 0; mi < c->nscopes; mi++) {
-    int d = c->scopes[mi].def_node;
-    if (d >= 0 && nt_kind(c->nt, d) == NK_DefNode && c->scopes[mi].name && sp_streq(c->scopes[mi].name, name)) return 1;
+/* Is the name one of send `id`'s receiver's own methods that took no arm for
+   its count (dyn_arity_miss)? That method, not the builtin, is what the name
+   reaches, and its ArgumentError the answer */
+static int dsend_arity_missed(const NodeTable *nt, int id, const char *name) {
+  const char *list = nt_str(nt, id, "dyn_arity_miss");
+  size_t n = strlen(name);
+  for (const char *p = list; p && *p; ) {
+    const char *e = strchr(p, '\n');
+    size_t len = e ? (size_t)(e - p) : strlen(p);
+    if (len == n && !strncmp(p, name, n)) return 1;
+    p = e ? e + 1 : p + len;
   }
   return 0;
 }
@@ -5828,6 +5833,67 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     buf_printf(b, "sp_sym _t%d = %s", t, nb.p ? nb.p : "(sp_sym)-1");
   }
   free(rpre.p); free(npre.p); free(nb.p);
+  /* a name that could change a constant the compiler took as bound once,
+     which the record does not count a send of a computed name as
+     (elab_dsend_guards_consts): remove_const, const_set and the String
+     forms of the evals, each with the arguments it takes (a splat may hold
+     them). public_send reaches neither private one, remove_const nor eval;
+     a receiver that is no Class or Module value has none but eval and
+     instance_eval; and the receiver's own method of the name is the one
+     the name reaches: an arm, or the ArgumentError of a count no arm takes
+     (dyn_arity_miss). A receiver whose type is wider than a Class value
+     (a Class or an instance, [Ghost.new, Box]) is tested at run time: a
+     value that is no Class or Module takes the default, its own method or
+     method_missing. Where an arm of the name answers some classes (a
+     program's `def self.remove_const`), any other Class value is guarded
+     ahead of the switch, as the arm would raise NoMethodError for it. */
+  int dflt_label = 0, fin_n = 0, fin_sid[8], fin_any[8];
+  const char *fin_name[8];
+  Buf fin_cls = {0, 0, 0};
+  if (!mo && elab_dsend_guards_consts(c)) {
+    static const struct { const char *name; int min, priv; } fin_writers[] = {
+      { "remove_const", 1, 1 }, { "const_set", 2, 0 }, { "eval", 1, 1 },
+      { "class_eval", 1, 0 }, { "module_eval", 1, 0 }, { "instance_eval", 1, 0 }, { NULL, 0, 0 } };
+    int rn = recv >= 0 ? recv : narm > 0 ? nt_ref(nt, arms[0], "receiver") : -1;
+    TyKind gt = rn >= 0 ? repr_of(c, rn).as_ty : TY_UNKNOWN;
+    int mod_ok = rn < 0 || gt == TY_CLASS || gt == TY_POLY || ty_is_unknown_or_void(gt);
+    int po = sp_streq(nt_str(nt, id, "name"), "public_send"), splat = (int)nt_int(nt, id, "dsend_splat_name", 0);
+    for (int j = 0; j < argc && !splat; j++) {
+      NodeKind k = nt_kind(nt, argv[j]);
+      splat = k == NK_SplatNode || k == NK_ForwardingArgumentsNode;
+    }
+    int crecv = dsr && !recv_held ? nt_ref(nt, arms[0], "receiver") : recv;
+    if (crecv >= 0 && (gt == TY_POLY || gt == TY_CLASS)) emit_boxed(c, crecv, &fin_cls);
+    for (int i = 0; fin_writers[i].name; i++) {
+      const char *nm = fin_writers[i].name;
+      if (po && fin_writers[i].priv) continue;
+      int any_recv = sp_streq(nm, "eval") || sp_streq(nm, "instance_eval");
+      if (!mod_ok && !any_recv) continue;
+      if (dsend_arity_missed(nt, id, nm)) continue;
+      if (!splat && argc - 1 < fin_writers[i].min) continue;
+      int sid = comp_sym_intern(c, nm), armed = 0;
+      for (int k = 0; k < narm && !armed; k++) {
+        const char *an = nt_str(nt, arms[k], "dyn_name");
+        armed = an && sp_streq(an, nm);
+      }
+      if (armed && !any_recv && fin_cls.p) {
+        int tv = ++g_tmp;
+        buf_printf(b, "; if (_t%d == %d) { sp_RbVal _t%d = %s; if (_t%d.tag == SP_TAG_CLASS", t, sid, tv, fin_cls.p, tv);
+        char tvn[24], key[64]; snprintf(tvn, sizeof tvn, "_t%d", tv);
+        for (int k = 0; k < c->nclasses; k++) {
+          if (call_target(c, id, k, nm, CT_CMETHOD, NULL) < 0) continue;
+          const char *crn = class_ruby_name(c, k) ? class_ruby_name(c, k) : c->classes[k].name;
+          buf_printf(b, " && !(%s == %d || (_t%d.cls_id == SP_CLASS_BY_NAME && _t%d.v.s && strcmp(_t%d.v.s, \"%s\") == 0))",
+                     class_value_key(c, -1, tvn, key, sizeof key), k, tv, tv, tv, crn);
+        }
+        buf_printf(b, ") sp_raise_cls(\"NotImplementedError\", \"spinel: a constant compiled as bound once is changed through a "
+                      "computed-name send of %s\"); }", nm);
+      }
+      fin_sid[fin_n] = sid; fin_any[fin_n] = any_recv; fin_name[fin_n++] = nm;
+    }
+    /* (a Class value's own test only where the type is wider) */
+    if (gt != TY_POLY) { free(fin_cls.p); memset(&fin_cls, 0, sizeof fin_cls); }
+  }
   /* a switch over the name's symbol, not an `if ... else if` chain: one arm
      per method name the program defines, and a chain of thousands nested
      each `else` a level deeper, past what clang's parser has stack for */
@@ -5888,44 +5954,27 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     buf_printf(b, "case %d: { sp_raise_cls(\"NotImplementedError\", \"spinel: a send of %s by a name the run gives is not supported\"); "
                   "_r%d = sp_box_nil(); break; }\n", sid, send_family_names[i], t);
   }
-  /* a name that could change a constant the compiler took as bound once,
-     which the record does not count a send of a computed name as
-     (elab_dsend_guards_consts): remove_const, const_set and the String
-     forms of the evals, each with the arguments it takes (a splat may hold
-     them). public_send reaches neither private one, remove_const nor eval;
-     a receiver that is no Class or Module value has none but eval and
-     instance_eval; and a program's own method of the name, which a count
-     its arms do not take answers with an ArgumentError (dyn_arity_miss),
-     is the one the name reaches. */
-  if (!mo && elab_dsend_guards_consts(c)) {
-    static const struct { const char *name; int min, priv; } fin_writers[] = {
-      { "remove_const", 1, 1 }, { "const_set", 2, 0 }, { "eval", 1, 1 },
-      { "class_eval", 1, 0 }, { "module_eval", 1, 0 }, { "instance_eval", 1, 0 }, { NULL, 0, 0 } };
-    int rn = recv >= 0 ? recv : narm > 0 ? nt_ref(nt, arms[0], "receiver") : -1;
-    TyKind gt = rn >= 0 ? repr_of(c, rn).as_ty : TY_UNKNOWN;
-    int mod_ok = rn < 0 || gt == TY_CLASS || gt == TY_POLY || ty_is_unknown_or_void(gt);
-    int po = sp_streq(nt_str(nt, id, "name"), "public_send"), splat = (int)nt_int(nt, id, "dsend_splat_name", 0);
-    for (int j = 0; j < argc && !splat; j++) {
-      NodeKind k = nt_kind(nt, argv[j]);
-      splat = k == NK_SplatNode || k == NK_ForwardingArgumentsNode;
+  /* the guards decided ahead of the switch (fin_n), as cases for the names
+     no arm took */
+  for (int i = 0; i < fin_n; i++) {
+    int dup = 0;
+    for (int q = 0; q < nseen && !dup; q++) dup = seen[q] == fin_sid[i];
+    if (dup) continue;
+    buf_printf(b, "case %d: { ", fin_sid[i]);
+    if (fin_cls.p && !fin_any[i]) {
+      buf_printf(b, "if ((%s).tag != SP_TAG_CLASS) goto _sp_dflt%d; ", fin_cls.p, t);
+      dflt_label = 1;
     }
-    for (int i = 0; fin_writers[i].name; i++) {
-      if (po && fin_writers[i].priv) continue;
-      if (!mod_ok && !sp_streq(fin_writers[i].name, "eval") && !sp_streq(fin_writers[i].name, "instance_eval")) continue;
-      if (dsend_program_defines(c, fin_writers[i].name)) continue;
-      if (!splat && argc - 1 < fin_writers[i].min) continue;
-      int sid = comp_sym_intern(c, fin_writers[i].name), dup = 0;
-      for (int q = 0; q < nseen && !dup; q++) dup = seen[q] == sid;
-      if (dup) continue;
-      buf_printf(b, "case %d: { sp_raise_cls(\"NotImplementedError\", \"spinel: a constant compiled as bound once is changed through a "
-                    "computed-name send of %s\"); _r%d = sp_box_nil(); break; }\n", sid, fin_writers[i].name, t);
-      seen = sp_xrealloc(seen, sizeof(int) * (size_t)(nseen + narm + 8));
-      seen[nseen++] = sid;
-    }
+    buf_printf(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: a constant compiled as bound once is changed through a "
+                  "computed-name send of %s\"); _r%d = sp_box_nil(); break; }\n", fin_name[i], t);
+    seen = sp_xrealloc(seen, sizeof(int) * (size_t)(nseen + narm + 8));
+    seen[nseen++] = fin_sid[i];
   }
+  free(fin_cls.p);
   if (!mo) emit_dynamic_send_arity_cases(c, id, recv_held || !dsr ? recv : nt_ref(nt, arms[0], "receiver"), t, seen, nseen, dt, b);
   free(seen);
   buf_puts(b, "default: ");
+  if (dflt_label) buf_printf(b, "_sp_dflt%d: ; ", t);
   if (dt) {
     emit_dynamic_send_table_call(c, id, recv_held || !dsr ? recv : nt_ref(nt, arms[0], "receiver"), t, b);
     view_pop(c, dsend_view);

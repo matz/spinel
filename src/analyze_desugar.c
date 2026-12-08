@@ -14231,7 +14231,7 @@ int desugar_gets_sets_lastline(Compiler *c) {
          $_ in a frame that reads it; one with arguments is not that call */
       int gargs = nt_ref(nt, id, "arguments"), gac = 0;
       if (gargs >= 0) nt_arr(nt, gargs, "arguments", &gac);
-      if (gac != 0 || !comp_bare_gets_is_argf(c, 1)) continue;
+      if (gac != 0 || !comp_bare_gets_is_argf(c, id, 1)) continue;
     }
     Scope *sc = comp_scope_of(c, id);
     if (sc && !sc->reachable) continue;

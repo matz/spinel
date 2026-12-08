@@ -918,7 +918,7 @@ int emit_op_kernel_input(Compiler *c, const BopCtx *x, Buf *b) {
      would be dropped here), and only in the programs comp_bare_gets_is_argf
      admits (a send's, cplan_send_kernel_fn, on a receiver with Kernel):
      inference reads the same answer, so the two never disagree. */
-  int argf = argc == 0 && comp_bare_gets_is_argf(c, cplan_send_kernel_fn(c, id));
+  int argf = argc == 0 && comp_bare_gets_is_argf(c, id, cplan_send_kernel_fn(c, id));
   if (sp_streq(name, "gets") && argf) {
     buf_puts(b, "sp_argf_gets()");
     return 1;

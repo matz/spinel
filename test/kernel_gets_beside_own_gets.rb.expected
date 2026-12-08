@@ -1,0 +1,10 @@
+"one\n"
+"two\n"
+"own"
+"piped\n"
+"own"
+"a\n"
+"b\n"
+"three\n"
+nil
+NoMethodError

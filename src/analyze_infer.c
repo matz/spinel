@@ -8178,7 +8178,7 @@ static int infer_kernel_bare(Compiler *c, int id, const NodeTable *nt, const cha
     if (kr && argc >= kr->argc_min && !(kr->flags & BOPF_INFERRED) && kr->result != TY_UNKNOWN && kr->result != TY_VOID &&
         (int)kr->result >= 0 && !cplan_kernel_owned_in_tree(c, id)) { *out = kr->result; return 1; } }
   /* ARGF's next line, or nil; readline's raises EOFError at the end */
-  if (is_line_read(name) && argc == 0 && comp_bare_gets_is_argf(c, cplan_send_kernel_fn(c, id)))
+  if (is_line_read(name) && argc == 0 && comp_bare_gets_is_argf(c, id, cplan_send_kernel_fn(c, id)))
     { *out = TY_STRING; return 1; }
   return 0;
 }

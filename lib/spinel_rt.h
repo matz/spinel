@@ -8282,6 +8282,15 @@ static void sp_eqlset_add(sp_EqlSet *s, sp_RbVal v) {
   sp_int at = sp_eqlset_slot(s, v, h);
   if (!sp_eqlset_data(s)[2 * at]) sp_eqlset_put(s, at, v, h);
 }
+/* Keeps v unless a value it is eql? to is kept already; returns TRUE if added. */
+static sp_bool sp_eqlset_insert(sp_EqlSet *s, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);
+  sp_int h = sp_rbval_hash_key(v);
+  sp_int at = sp_eqlset_slot(s, v, h);
+  if (sp_eqlset_data(s)[2 * at]) return FALSE;
+  sp_eqlset_put(s, at, v, h);
+  return TRUE;
+}
 static sp_bool sp_eqlset_has(sp_EqlSet *s, sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
   sp_int h = sp_rbval_hash_key(v);

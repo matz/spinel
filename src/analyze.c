@@ -36202,8 +36202,648 @@ static int ivar_target_nullable(Compiler *c, int t) {
   }
   return changed;
 }
+
+/* Propagate nilable-scalar marks through ivar writes, setters, and Struct/Data paths. */
+static int mark_nullable_ivar_struct_round(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  MethodLookup ml = { .def_class = -1 };
+  int changed = 0;
+  /* An IVAR written from such a value hands its nil to every reader,
+     including the attr_reader a caller goes through (`W.new(r.p_).v`). The
+     slot keeps its scalar C type, its nil in its nil byte, so only the
+     boxing has to know (#3505). */
+  NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, id) {
+    int v = nt_ref(nt, id, "value");
+    if (v < 0) continue;
+    Scope *s = comp_scope_of(c, id);
+    int cid = s ? s->class_id : -1;
+    /* inside `r.instance_eval { @x = nil }` the ivar is the receiver's */
+    if (ie_class_of(c, id) >= 0) cid = ie_class_of(c, id);
+    if (cid < 0) cid = c->toplevel_class;
+    if (cid < 0 || cid >= c->nclasses) continue;
+    ClassInfo *ci = &c->classes[cid];
+    int iv = comp_ivar_index(ci, nt_str(nt, id, "name"));
+    if (iv < 0 || ci->ivar_nullable_int[iv]) continue;
+    if (!ty_is_int_or_float(ci->ivar_types[iv])) continue;
+    if (nullable_int_value(c, v) || infer_type(c, v) == TY_POLY) { { ci->ivar_nullable_int[iv] = 1; comp_touch_class(ci->idx); } changed = 1; }
+  }
+  /* ... and through a multiple assignment: a target the right side can
+     leave nil (`@@g, @@h = 7`, `bx.v, bx.w = nil, 6`, `o.x, o.y = 3`)
+     holds that nil -- a class variable, an ivar, an attribute's ivar */
+  NT_FOREACH_KIND(nt, NK_MultiWriteNode, mw) {
+    int mv = nt_ref(nt, mw, "value");
+    int ln = 0; const int *ls = nt_arr(nt, mw, "lefts", &ln);
+    int rn2 = 0; const int *rs2 = nt_arr(nt, mw, "rights", &rn2);
+    int mrest = nt_ref(nt, mw, "rest");
+    int lit = mv >= 0 && nt_kind(nt, mv) == NK_ArrayNode;
+    int en = 0; const int *ev = lit ? nt_arr(nt, mv, "elements", &en) : NULL;
+    int has_splat = 0;
+    for (int e = 0; e < en; e++) if (nt_kind(nt, ev[e]) == NK_SplatNode) has_splat = 1;
+    TyKind mvt = mv >= 0 ? infer_type(c, mv) : TY_UNKNOWN;
+    int scalar_rhs = !lit && mv >= 0 && !cplan_masgn_takes_apart(c, mw, mv, mvt);
+    for (int pass = 0; pass < 2; pass++) {
+      int n = pass ? rn2 : ln; const int *tg = pass ? rs2 : ls;
+      for (int j = 0; j < n; j++) {
+        int t = tg[j];
+        NodeKind tk = nt_kind(nt, t);
+        if (tk != NK_ClassVariableTargetNode && tk != NK_InstanceVariableTargetNode && tk != NK_CallTargetNode) continue;
+        /* can this position be nil */
+        int may_nil;
+        if (lit && !has_splat) {
+          /* a left takes element j; a right after the rest counts from the
+             end, and an element the lefts took leaves it nil */
+          int pos = pass ? (en - rn2 + j) : j;
+          may_nil = (pos < 0 || pos >= en || (pass && pos < ln)) ? 1 : nullable_int_value(c, ev[pos]);
+        }
+        else if (scalar_rhs) may_nil = pass || j > 0 || nullable_int_value(c, mv);
+        /* a constant Array of a known length (or a conditional of
+           such): a left within it takes that element of each literal
+           the constant can be */
+        else if (!pass && mrest < 0) may_nil = masgn_const_pos_may_nil(c, mv, j);
+        else may_nil = 1;   /* an array of unknown length, or a boxed value */
+        if (!may_nil) continue;
+        ClassInfo *ci = NULL; int iv = -1, is_cv = 0;
+        if (tk == NK_ClassVariableTargetNode) { iv = cvar_slot(c, t, &ci); is_cv = 1; }
+        else if (tk == NK_InstanceVariableTargetNode) {
+          changed |= ivar_target_nullable(c, t);
+          continue;
+        }
+        else {
+          int trc = nt_ref(nt, t, "receiver");
+          const char *wn = nt_str(nt, t, "name");
+          size_t wl = wn ? strlen(wn) : 0;
+          TyKind rt = trc >= 0 ? infer_type(c, trc) : TY_UNKNOWN;
+          if (!ty_is_object(rt) || wl < 2 || wl > 255) continue;
+          int cid = ty_object_class(rt);
+          char base[256];
+          if (!setter_base_name(wn, base, sizeof base)) memcpy(base, wn, wl + 1);
+          if (call_attr_target(c, -1, cid, base, CT_WRITER, &ml)) {
+            char ivb[300];
+            snprintf(ivb, sizeof ivb, "@%s", comp_resolve_alias(c, cid, base));
+            ci = &c->classes[ml.def_class >= 0 ? ml.def_class : cid];
+            iv = comp_ivar_index(ci, ivb);
+          }
+          else iv = struct_member_slot(c, cid, base, &ci);
+        }
+        if (iv < 0 || !ci) continue;
+        if (is_cv) {
+          if (ci->cvar_nullable_int[iv]) continue;
+          if (!ty_is_int_or_float(ci->cvar_types[iv])) continue;
+          ci->cvar_nullable_int[iv] = 1; changed = 1;
+        }
+        else changed |= ivar_slot_mark_nullable(ci, iv);
+      }
+    }
+  }
+  /* ... and `o.send(:x=, v)`: the attr writer's ivar takes v */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *sn = nt_str(nt, id, "name");
+    if (!sn || (!is_send_family(sn))) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    int ca = nt_ref(nt, id, "arguments");
+    int an = 0; const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
+    if (recv < 0 || an != 2 || nt_kind(nt, av[0]) != NK_SymbolNode) continue;
+    const char *wn = nt_str(nt, av[0], "value");
+    char base[256];
+    if (!setter_base_name(wn, base, sizeof base)) continue;
+    TyKind rt = infer_type(c, recv);
+    if (!ty_is_object(rt)) continue;
+    int cid = ty_object_class(rt);
+    ClassInfo *ci = NULL; int iv = -1;
+    if (call_attr_target(c, -1, cid, base, CT_WRITER, &ml)) {
+      char ivb[300];
+      snprintf(ivb, sizeof ivb, "@%s", comp_resolve_alias(c, cid, base));
+      ci = &c->classes[ml.def_class >= 0 ? ml.def_class : cid];
+      iv = comp_ivar_index(ci, ivb);
+    }
+    if (iv < 0 || !ci || ci->ivar_nullable_int[iv]) continue;
+    if (!ty_is_int_or_float(ci->ivar_types[iv])) continue;
+    if (nullable_int_value(c, av[1])) { { ci->ivar_nullable_int[iv] = 1; comp_touch_class(ci->idx); } changed = 1; }
+  }
+  /* ... and through a setter that is no ivar write in the program: an
+     attr_writer's or a Struct member's `o.x = v` */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *wn = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver");
+    char base[256];
+    /* a writer called by name (`o.send(:x=, v)` desugars to it) as well
+       as the assignment syntax; the comparison operators are no writers */
+    if (recv < 0 || !setter_base_name(wn, base, sizeof base)) continue;
+    int ca = nt_ref(nt, id, "arguments");
+    int an = 0; const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
+    TyKind rt = infer_type(c, recv);
+    if (an != 1 || (!ty_is_object(rt) && rt != TY_POLY)) continue;
+    if (!nullable_int_value(c, av[0])) continue;
+    /* a boxed receiver's write reaches the member of every class that
+       takes it, as `s[:x] = v` below does (#8769) */
+    for (int cid = ty_is_object(rt) ? ty_object_class(rt) : 0; cid < c->nclasses; cid++) {
+      if (ty_is_object(rt) && cid != ty_object_class(rt)) break;
+      ClassInfo *ci = NULL; int iv = -1;
+      if (call_attr_target(c, -1, cid, base, CT_WRITER, &ml)) {
+        char ivb[300];
+        snprintf(ivb, sizeof ivb, "@%s", comp_resolve_alias(c, cid, base));
+        ci = &c->classes[ml.def_class >= 0 ? ml.def_class : cid];
+        iv = comp_ivar_index(ci, ivb);
+      }
+      else if (call_target(c, id, cid, wn, 0, NULL) < 0) iv = struct_member_slot(c, cid, base, &ci);
+      if (iv < 0 || ci->ivar_nullable_int[iv]) continue;
+      if (!ty_is_int_or_float(ci->ivar_types[iv])) continue;
+      { ci->ivar_nullable_int[iv] = 1; comp_touch_class(ci->idx); } changed = 1;
+    }
+  }
+  /* A Struct's or Data's custom initialize forwarding its parameters
+     through `super`: a parameter that can hold nil (a `song: nil`
+     default) reaches the member of its name, or of its position */
+  for (int si = 1; si < c->nscopes; si++) {
+    Scope *is = &c->scopes[si];
+    if (!is->name || !sp_streq(is->name, "initialize") || is->is_cmethod || is->class_id < 0) continue;
+    int k = is->class_id, sc = -1;
+    for (int hop = 0; k >= 0 && hop < 64; k = c->classes[k].parent, hop++)
+      if (c->classes[k].is_struct || c->classes[k].is_data) { sc = k; break; }
+    if (sc < 0) continue;
+    ClassInfo *sci = &c->classes[sc];
+    for (int pi = 0; pi < is->nparams; pi++) {
+      const char *pn = is->pnames ? is->pnames[pi] : NULL;
+      LocalVar *pv = pn ? scope_local(is, pn) : NULL;
+      if (!pv || !pv->nullable_int) continue;
+      char ivb[300]; snprintf(ivb, sizeof ivb, "@%s", pn);
+      int m = comp_ivar_index(sci, ivb);
+      if (m < 0 || m >= sci->nmembers) m = pi < sci->nmembers ? pi : -1;
+      if (m < 0 || sci->ivar_nullable_int[m]) continue;
+      if (!ty_is_int_or_float(sci->ivar_types[m])) continue;
+      { sci->ivar_nullable_int[m] = 1; comp_touch_class(sci->idx); } changed = 1;
+    }
+  }
+  /* ... and an explicit `super(...)` (mark_struct_super_nullable) */
+  NT_FOREACH_KIND(nt, NK_SuperNode, su) changed |= mark_struct_super_nullable(c, su);
+  /* `super` from a Data's own `with` that no ancestor defines is the
+     builtin Data#with (emit_super_data_with): `super(k: v)` hands member
+     k the value v, and a bare super hands each keyword parameter that
+     can hold nil to the member of its name */
+  for (int pass = 0; pass < 2; pass++) {
+    NT_FOREACH_KIND(nt, pass ? NK_ForwardingSuperNode : NK_SuperNode, su) {
+      Scope *ws = comp_scope_of(c, su);
+      if (!ws || !ws->name || !sp_streq(ws->name, "with") || ws->is_cmethod || ws->class_id < 0) continue;
+      ClassInfo *sci = &c->classes[ws->class_id];
+      if (!sci->is_struct || !sci->is_data ||
+          (sci->parent >= 0 && call_target(c, -1, sci->parent, "with", CT_METHODS, NULL) >= 0)) continue;
+      if (pass) {
+        for (int pi = 0; pi < ws->nparams; pi++) {
+          const char *pn = ws->pnames ? ws->pnames[pi] : NULL;
+          LocalVar *pv = pn && pi != ws->kwrest_idx ? scope_local(ws, pn) : NULL;
+          if (!pv || !pv->nullable_int || !callee_param_is_declared_kwarg(c, ws, pn)) continue;
+          char ivb[300]; snprintf(ivb, sizeof ivb, "@%s", pn);
+          int m = comp_ivar_index(sci, ivb);
+          if (m < 0 || m >= sci->nmembers || sci->ivar_nullable_int[m]) continue;
+          if (!ty_is_int_or_float(sci->ivar_types[m])) continue;
+          { sci->ivar_nullable_int[m] = 1; comp_touch_class(sci->idx); } changed = 1;
+        }
+        continue;
+      }
+      int sa = nt_ref(nt, su, "arguments"), san = 0;
+      const int *sav = sa >= 0 ? nt_arr(nt, sa, "arguments", &san) : NULL;
+      if (san != 1 || nt_kind(nt, sav[0]) != NK_KeywordHashNode) continue;
+      int kn = 0; const int *kv = nt_arr(nt, sav[0], "elements", &kn);
+      changed |= mark_with_kw_nullable(c, ws->class_id, kv, kn);
+    }
+  }
+  /* `s[:x] = v` / `s["x"] = v` / `s[0] = v` on a Struct (or a boxed value
+     that can be one): the member takes v, nil included */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *sn = nt_str(nt, id, "name");
+    int srecv = nt_ref(nt, id, "receiver");
+    if (!sn || !sp_streq(sn, "[]=") || srecv < 0) continue;
+    int sa = nt_ref(nt, id, "arguments"); int san = 0;
+    const int *sav = sa >= 0 ? nt_arr(nt, sa, "arguments", &san) : NULL;
+    if (san != 2) continue;
+    if (nt_kind(nt, sav[1]) != NK_NilNode && !nullable_int_value(c, sav[1])) continue;
+    NodeKind kk = nt_kind(nt, sav[0]);
+    if (kk != NK_SymbolNode && kk != NK_StringNode && kk != NK_IntegerNode) continue;
+    TyKind srt = infer_type(c, srecv);
+    int only = ty_is_object(srt) ? ty_object_class(srt) : -1;
+    if (only < 0 && srt != TY_POLY) continue;
+    for (int k = 0; k < c->nclasses; k++) {
+      if (only >= 0 && k != only) continue;
+      ClassInfo *sci = &c->classes[k];
+      if (!sci->is_struct || sci->nmembers <= 0) continue;
+      int m = -1;
+      if (kk == NK_IntegerNode) {
+        long long ix = nt_int(nt, sav[0], "value", 0);
+        if (ix < 0) ix += sci->nmembers;
+        if (ix >= 0 && ix < sci->nmembers) m = (int)ix;
+      }
+      else {
+        const char *mn = kk == NK_SymbolNode ? nt_str(nt, sav[0], "value") : nt_str(nt, sav[0], "content");
+        char ivb[300]; snprintf(ivb, sizeof ivb, "@%s", mn ? mn : "");
+        int iv = mn ? comp_ivar_index(sci, ivb) : -1;
+        if (iv >= 0 && iv < sci->nmembers) m = iv;
+      }
+      if (m < 0 || sci->ivar_nullable_int[m]) continue;
+      if (!ty_is_int_or_float(sci->ivar_types[m])) continue;
+      { sci->ivar_nullable_int[m] = 1; comp_touch_class(sci->idx); } changed = 1;
+    }
+  }
+  /* `d.with(x: v)` on a Struct or Data: the copy's member takes v, nil
+     included (#8508) */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *wn = nt_str(nt, id, "name");
+    int wrecv = nt_ref(nt, id, "receiver");
+    if (!wn || !sp_streq(wn, "with") || wrecv < 0) continue;
+    int wa = nt_ref(nt, id, "arguments"); int wan = 0;
+    const int *wav = wa >= 0 ? nt_arr(nt, wa, "arguments", &wan) : NULL;
+    if (wan != 1 || nt_kind(nt, wav[0]) != NK_KeywordHashNode) continue;
+    TyKind wrt = infer_type(c, wrecv);
+    if (wrt == TY_POLY) {
+      int pn = 0; const int *pe = nt_arr(nt, wav[0], "elements", &pn);
+      changed |= mark_with_kw_nullable(c, -1, pe, pn);
+      continue;
+    }
+    if (!ty_is_object(wrt)) continue;
+    ClassInfo *sci = &c->classes[ty_object_class(wrt)];
+    if (!sci->is_struct || sci->nmembers <= 0) continue;
+    /* with an initialize of its own the values are its keywords'
+       (struct_with_binds_initialize): a given nil is the nil of the
+       keyword it names, and so is a nil the copy takes from the receiver */
+    int wimi = cplan_hook_target(c, -1, sci->idx, "initialize", NULL);
+    if (wimi >= 0 && call_target(c, -1, sci->idx, "with", CT_METHODS, NULL) < 0) {
+      changed |= mark_nullable_params_of_call(c, id, wimi);
+      Scope *wm = &c->scopes[wimi];
+      for (int k = 0; k < wm->nparams; k++) {
+        const char *pk = wm->pnames[k];
+        LocalVar *p = pk ? scope_local(wm, pk) : NULL;
+        if (!p || (!ty_is_int_or_float(p->type)) || p->nullable_int ||
+            !callee_param_is_declared_kwarg(c, wm, pk) || kwh_lookup(nt, wav[0], pk) >= 0 ||
+            param_strict(c, wimi, k, NULL, NULL)) continue;
+        char ivb[300]; snprintf(ivb, sizeof ivb, "@%s", pk);
+        int m = comp_ivar_index(sci, ivb);
+        if (m < 0 || m >= sci->nmembers || (!sci->ivar_nullable_int[m] && sci->ivar_types[m] != TY_NIL)) continue;
+        p->nullable_int = 1; changed = 1;
+      }
+      continue;
+    }
+    /* a Hash literal under `**` gives its members as literal keywords do */
+    int kn = 0; const int *ke = nt_arr(nt, wav[0], "elements", &kn);
+    changed |= mark_with_kw_nullable(c, sci->idx, ke, kn);
+  }
+  /* `o.instance_variable_set(:@x, v)` with a nil, or a nullable number,
+     stores it in the ivar as a plain write would. */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *sn = nt_str(nt, id, "name");
+    int srecv = nt_ref(nt, id, "receiver");
+    if (!sn || !sp_streq(sn, "instance_variable_set") || srecv < 0) continue;
+    int sa = nt_ref(nt, id, "arguments"); int san = 0;
+    const int *sav = sa >= 0 ? nt_arr(nt, sa, "arguments", &san) : NULL;
+    if (san != 2 || nt_kind(nt, sav[0]) != NK_SymbolNode) continue;
+    TyKind srt = infer_type(c, srecv);
+    int scid = ty_is_object(srt) ? ty_object_class(srt) : -1;
+    if (scid < 0 && nt_kind(nt, srecv) == NK_SelfNode) { Scope *ss = comp_scope_of(c, id); scid = ss ? ss->class_id : -1; }
+    const char *ivn0 = nt_str(nt, sav[0], "value");
+    if (!ivn0 || !ivn0[0]) continue;
+    char ivn[300]; snprintf(ivn, sizeof ivn, "%s%s", ivn0[0] == '@' ? "" : "@", ivn0);   /* the symbol's text, with or without its `@` */
+    /* a boxed receiver can be an instance of any class: every class with
+       an Integer or Float ivar of that name can be handed the nil */
+    if (scid < 0 && srt == TY_POLY && (nt_kind(nt, sav[1]) == NK_NilNode || nullable_int_value(c, sav[1]))) {
+      for (int k = 0; k < c->nclasses; k++) {
+        ClassInfo *pci = &c->classes[k];
+        int piv = comp_ivar_index(pci, ivn);
+        if (piv < 0 || pci->ivar_nullable_int[piv]) continue;
+        if (!ty_is_int_or_float(pci->ivar_types[piv])) continue;
+        { pci->ivar_nullable_int[piv] = 1; comp_touch_class(pci->idx); } changed = 1;
+      }
+      continue;
+    }
+    if (scid < 0 || scid >= c->nclasses) continue;
+    ClassInfo *sci = NULL; int siv = -1;
+    for (int k = scid; k >= 0 && siv < 0; k = c->classes[k].parent) { sci = &c->classes[k]; siv = comp_ivar_index(sci, ivn); }
+    if (siv < 0 || sci->ivar_nullable_int[siv]) continue;
+    if (!ty_is_int_or_float(sci->ivar_types[siv])) continue;
+    if (nt_kind(nt, sav[1]) == NK_NilNode || nullable_int_value(c, sav[1])) { { sci->ivar_nullable_int[siv] = 1; comp_touch_class(sci->idx); } changed = 1; }
+  }
+  /* A Struct's generated constructor sets its members: from a nil
+     argument, or to nil when the construction does not supply one
+     (`S.new(1)` of two members; a Data raises instead). */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int recv = nt_ref(nt, id, "receiver");
+    /* (a Class value's `[]` on a record builds as its `new`, cplan_as_new) */
+    if (!cplan_as_new(c, id, -1)) continue;
+    NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
+    /* the classes the receiver can be: a class value chosen at run time
+       (`(c ? A : B).new`, `[A, B][i].new`) is each of them */
+    int ks[8], nk = 0;
+    if (rk == NK_SelfNode) {
+      /* `new(...)` / `self.new(...)` in a class method of the Struct / Data
+         itself (`def self.of(path, line = nil) = new(path:, line:)`) */
+      Scope *ns = comp_scope_of(c, id);
+      if (ns && ns->is_cmethod && ns->class_id >= 0) ks[nk++] = ns->class_id;
+    }
+    else nk = new_recv_classes(c, recv, ks, 8);
+    /* a class value no analysis names (`Object.const_get(x).new`): the
+       run-time switch constructs any Struct of the program with the
+       arguments given and nil for the rest (#9093: a typed member got 0.0
+       where CRuby has nil); an argument that may be nil makes its member
+       nullable there too, as the arguments' types reach the members
+       (struct_new_types_members_at) */
+    int every = nk == 0 && new_recv_every_class(c, recv);
+    int nloop = every ? c->nclasses : nk;
+    for (int q = 0; q < nloop; q++) {
+    int k = every ? q : ks[q];
+    if (k < 0 || !(c->classes[k].is_struct || c->classes[k].is_data) ||
+        cplan_hook_target(c, rk == NK_SelfNode ? -1 : id, k, "initialize", NULL) >= 0) continue;
+    ClassInfo *ci = &c->classes[k];
+    int an; const int *av = nt_call_args(nt, id, &an);
+    /* a splat or a `**` member is boxed (struct_new_types_members) */
+    int plain = !nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_BLOCK);
+    int kwh = an == 1 && nt_kind(nt, av[0]) == NK_KeywordHashNode && ci->kw_init != -1 ? av[0] : -1;
+    int kn = 0; const int *ke = kwh >= 0 ? nt_arr(nt, kwh, "elements", &kn) : NULL;
+    for (int e = 0; e < kn && plain; e++) plain = nt_kind(nt, ke[e]) == NK_AssocNode;
+    if (!plain) continue;
+    for (int m = 0; m < ci->nivars; m++) {
+      if (ci->ivar_nullable_int[m] || (!ty_is_int_or_float(ci->ivar_types[m]))) continue;
+      int vnode = kwh < 0 && m < an ? av[m] : -1;
+      for (int e = 0; e < kn; e++) {
+        int key = nt_ref(nt, ke[e], "key");
+        const char *kv = nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+        if (kv && sp_streq(kv, ci->ivars[m] + 1)) vnode = nt_ref(nt, ke[e], "value");
+      }
+      if (vnode < 0 ? !ci->is_data : nullable_int_value(c, vnode)) {
+        { ci->ivar_nullable_int[m] = 1; comp_touch_class(ci->idx); } changed = 1;
+      }
+    }
+    }
+  }
+  return changed;
+}
+
+/* Propagate nilable-scalar marks through call arguments, block params, and destructuring. */
+static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth, int nimeth,
+                                           int **cm_cls_p, int *cm_cap_p) {
+  const NodeTable *nt = c->nt;
+  int *cm_cls = *cm_cls_p, cm_cap = *cm_cap_p;
+  int changed = 0;
+  /* A PARAMETER bound from such a value carries nil into the callee,
+     where boxing it (`other.inspect`, `x == other`) has the same problem the
+     local marking exists to prevent. */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int recv = nt_ref(nt, id, "receiver");
+    int mi = recv < 0 ? comp_self_call_mi(c, id, nt_str(nt, id, "name"))
+                      : call_target(c, id, -1, nt_str(nt, id, "name"), CT_TOP, NULL);
+    /* a bare `new(...)` in a class method or a class body builds an
+       instance of that class: initialize's parameters take the nil, as
+       `W.new(k)`'s do below (#8572) */
+    if (mi < 0 && recv < 0 && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "new")) {
+      Scope *bs = comp_scope_of(c, id);
+      int bk = bs->def_node >= 0 ? (bs->is_cmethod ? bs->class_id : -1)
+             : (c->node_cbody && id < c->node_cap ? c->node_cbody[id] : -1);
+      if (bk >= 0) mi = cplan_hook_target(c, bs->def_node >= 0 ? -1 : id, bk, "initialize", NULL);
+    }
+    changed |= mark_nullable_params_of_new(c, id, mi);
+    if (mi < 0 && recv >= 0) {
+      TyKind rt = infer_type(c, recv);
+      if (ty_is_object(rt))
+        mi = call_target(c, id, ty_object_class(rt), nt_str(nt, id, "name"), 0, NULL);
+      /* a builtin-typed receiver calling a method the program adds to
+         Object that no builtin row serves: codegen's Object fallback
+         reaches it, so the nil its arguments carry marks it (`12.enc(nil)`) */
+      else if (rt != TY_POLY && rt != TY_UNKNOWN && rt != TY_VOID &&
+               !nt_is_const_ref_kind(nt_kind(nt, recv)) &&
+               nt_str(nt, id, "name")) {
+        int oci = comp_core_class(c, CORE_OBJECT);
+        int omi = oci >= 0 ? call_target(c, id, oci, nt_str(nt, id, "name"), CT_OWN, NULL) : -1;
+        int ba = nt_ref(nt, id, "arguments"); int bac = 0;
+        if (ba >= 0) nt_arr(nt, ba, "arguments", &bac);
+        if (omi >= 0 && !bop_find(rt, nt_str(nt, id, "name"), bac, nt_ref(nt, id, "block") >= 0)) mi = omi;
+        /* ... and a method the program defines on the builtin class itself
+           (`class Float; def <(other)`): the reopen answers the call, so
+           the nil an argument can be reaches its parameter, which holds it
+           beside the value */
+        int bcn = builtin_class_of_type(rt) ? core_of_type(rt) : -1;
+        int bci = bcn >= 0 ? comp_core_class(c, bcn) : -1;
+        int bmi = bci >= 0 ? call_target(c, id, bci, nt_str(nt, id, "name"), CT_OWN, NULL) : -1;
+        if (bmi >= 0) mi = bmi;
+      }
+      /* `W.new(k)` binds initialize's parameters, and `W.build(k)` a class
+         method's: neither receiver is an instance, so the arm above cannot
+         see them and the nil stopped at the constructor (#3505). A
+         scoped receiver (`Views::Inbox.label(@page)`) resolves by its leaf
+         name, the key classes are indexed under (#5091). */
+      else if (nt_is_const_ref_kind(nt_kind(nt, recv))) {
+        const char *cnm = nt_str(nt, id, "name");
+        int rci = const_node_class_index(c, recv);
+        if (rci >= 0)
+          mi = is_new_name(cnm) ? cplan_hook_target(c, id, rci, "initialize", NULL)
+                                    : call_target(c, id, rci, cnm, CT_CMETHOD, NULL);
+        /* a class method `new` the class has (`alias_method :new, :civil`
+           in `class << self`, or a def) is what the call runs: its
+           parameters take the nil too, as a call by the method's own name
+           gives them */
+        int nmi = rci >= 0 && is_new_name(cnm) ? call_target(c, id, rci, cnm, CT_CMETHOD, NULL) : -1;
+        if (nmi >= 0 && nmi != mi) changed |= mark_nullable_params_of_call(c, id, nmi);
+      }
+    }
+    /* `m.call(v)` on a Method, or on the Proc its to_proc made, is the only
+       site of a method reached that way: it binds each method the receiver
+       may hold (method_recv_nodes). A bound builtin's wrapper carries its
+       receiver in the first parameter and is left alone. */
+    const char *cn = nt_str(nt, id, "name");
+    /* a boxed receiver binds whichever method of the name its class has:
+       the dispatch's arms are every one of them, which the lookups above
+       cannot name, and each takes the nil an argument can be */
+    int kf = mi < 0 && recv >= 0 && cn && nt_ref(nt, id, "arguments") >= 0 ?
+             named_method_first(imeth, nimeth, cn) : nimeth;
+    if (kf < nimeth && sp_streq(imeth[kf].name, cn) && infer_type(c, recv) == TY_POLY) {
+      /* a call with no arguments hands no parameter a nil, and a name no
+         instance method has reaches no arm */
+      for (int k = kf; k < nimeth && sp_streq(imeth[k].name, cn); k++)
+        if (method_takes_call_args(c, &c->scopes[imeth[k].mi], id) &&   /* only a method that takes the call's arguments is its callee */
+            !cls_fact_excludes(c, recv, c->scopes[imeth[k].mi].class_id))   /* ... of a class the receiver can hold (#8530) */
+          changed |= mark_nullable_params_of_call(c, id, imeth[k].mi);
+    }
+    else if (mi >= 0) changed |= mark_nullable_params_of_call(c, id, mi);
+    /* a bare call where self is main reaches the method of a module the
+       top level includes, a copy of its own where that module took it
+       from another (`include IM` in M, `include M` at the top): the first
+       method of the name, which the line above marks, is not that copy,
+       and the nil reached a parameter the call never binds (#9193) */
+    if (recv < 0 && cn && nt_ref(nt, id, "arguments") >= 0 && self_is_main(c, id))
+      for (int k = 0; k < c->ntoplevel_includes; k++) {
+        int tmi = call_target(c, id, c->toplevel_includes[k], cn, 0, NULL);
+        if (tmi >= 0 && tmi != mi) changed |= mark_nullable_params_of_call(c, id, tmi);
+      }
+    /* a class value, boxed or not (`[Q, R].each { |o| o.cm(k: nil) }`),
+       binds the class method of the name any class has */
+    else if (recv >= 0 && cn && nt_ref(nt, id, "arguments") >= 0 &&
+             (infer_type(c, recv) == TY_CLASS || infer_type(c, recv) == TY_POLY)) {
+      /* (only a class with a class-side scope of the name, or a pin of the call, answers CT_OWN: asking every class for each such call was a twentieth of a large program's compile) */
+      if (!c->ver_built || cplan_pinned(c, id))
+        for (int k = 0; k < c->nclasses; k++) {
+          int cmi = call_target(c, id, k, cn, CT_OWN | CT_CMETHOD, NULL);   /* an inherited one is its definer's */
+          if (cmi >= 0) changed |= mark_nullable_params_of_call(c, id, cmi);
+        }
+      else {
+        int nk = 0;
+        for (int s = an_scopes_named_first(c, cn); s >= 0; s = an_scopes_named_next(c, cn, s)) {
+          int sk = c->scopes[s].class_id;
+          if (!c->scopes[s].is_cmethod || sk < 0 || sk >= c->nclasses) continue;
+          if (nk == cm_cap) {
+            cm_cap = cm_cap ? 2 * cm_cap : 16;
+            cm_cls = sp_xrealloc(cm_cls, sizeof(int) * (size_t)cm_cap);
+          }
+          cm_cls[nk++] = sk;
+        }
+        if (nk > 1) qsort(cm_cls, (size_t)nk, sizeof(int), qc_int_order);
+        for (int j = 0; j < nk; j++) {
+          if (j > 0 && cm_cls[j] == cm_cls[j - 1]) continue;
+          int cmi = call_target(c, id, cm_cls[j], cn, CT_OWN | CT_CMETHOD, NULL);   /* an inherited one is its definer's */
+          if (cmi >= 0) changed |= mark_nullable_params_of_call(c, id, cmi);
+        }
+      }
+    }
+    if (recv >= 0 && cn && is_call_alias(cn) && mi < 0) {
+      TyKind rt = infer_type(c, recv);
+      int *mns = NULL;
+      int nmn = rt == TY_METHOD ? method_recv_nodes(c, recv, &mns)
+              : rt == TY_PROC ? proc_to_proc_method_nodes(c, recv, &mns) : 0;
+      for (int j = 0; j < nmn; j++) {
+        int tmi = method_obj_target_mi(c, mns[j]);
+        if (tmi >= 0 && !method_call_param_shift(c, mns[j], tmi))
+          changed |= mark_nullable_params_of_call(c, id, tmi);
+      }
+      free(mns);
+    }
+  }
+  /* ... and a Thread.new block's Integer or Float parameter takes the nil
+     its argument can be */
+  changed |= mark_nullable_thread_params(c);
+  /* ... and a `super` with arguments binds the method it reaches */
+  NT_FOREACH_KIND(nt, NK_SuperNode, id) {
+    Scope *ss = comp_scope_of(c, id);
+    if (!ss || ss->class_id < 0 || !ss->name || comp_super_is_class_new(c, id)) continue;
+    int smi = cplan_super_target(c, id, ss, NULL);
+    if (smi >= 0) changed |= mark_nullable_params_of_call(c, id, smi);
+  }
+  NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, id) {
+    Scope *ss = comp_scope_of(c, id);
+    if (!ss || ss->class_id < 0 || !ss->name || comp_super_is_class_new(c, id)) continue;
+    int smi = cplan_super_target(c, id, ss, NULL);
+    if (smi >= 0) changed |= mark_nullable_params_of_zsuper(c, id, smi);
+  }
+  /* A BLOCK parameter bound from such a value: the sites that bind the
+     block -- each yield of the method the call reaches, or an
+     instance_exec's own arguments -- typed again by the binding plan
+     (block_site_types), which records a value that may be nil as BS_NIL.
+     An Integer or a Float required or optional stays that type, its
+     binders handing the nil through, so it is marked here as
+     block_settle_types marks one during inference: a value the rounds above
+     made nilable since (a local copied from a missed read) was not one yet
+     then, and `yield(i == 0 ? nil : i)` left `Integer === a` true. */
+  {
+    char *hot = NULL;
+    for (int si = 1; si < c->nscopes; si++) {
+      if (!c->scopes[si].yields) continue;
+      const int *sites = NULL;
+      int ns = block_sites(c, si, &sites);
+      for (int k = 0; k < ns; k++) {
+        int a = nt_ref(nt, sites[k], "arguments"); int an = 0;
+        const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+        if (!av || !site_args_may_be_nil(c, av, an)) continue;
+        if (!hot) hot = sp_xcalloc((size_t)c->nscopes, 1);
+        hot[si] = 1;
+        break;
+      }
+    }
+    NT_FOREACH_KIND(nt, NK_CallNode, u) {
+      int blk = nt_ref(nt, u, "block");
+      if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+      const char *un = nt_str(nt, u, "name");
+      int iex = un && sp_streq(un, "instance_exec");
+      int ia = iex ? nt_ref(nt, u, "arguments") : -1; int ian = 0;
+      const int *iav = ia >= 0 ? nt_arr(nt, ia, "arguments", &ian) : NULL;
+      if (iex ? !(iav && site_args_may_be_nil(c, iav, ian)) : !hot) continue;
+      Scope *bs = comp_scope_of(c, blk);
+      BlockSig bsig;
+      block_sig(c, nt_ref(nt, blk, "parameters"), 0, &bsig);
+      int np = bsig.P + bsig.O + bsig.Q;
+      if (!bs || (np == 0 && bsig.nk == 0)) continue;
+      TyKind *pos = sp_xcalloc((size_t)(np + bsig.nk + 1), sizeof(TyKind));
+      char *absent = sp_xcalloc((size_t)np + 1, 1);
+      if (iex) block_site_types(c, &bsig, iav, ian, pos, absent, pos + np);
+      else for (int si = 1; si < c->nscopes; si++) {
+        if (!hot[si] || !an_call_targets_scope(c, u, si, &c->scopes[si])) continue;
+        const int *sites = NULL;
+        int ns = block_sites(c, si, &sites);
+        for (int k = 0; k < ns; k++) {
+          int a = block_site_args(c, si, sites[k], u); int an = 0;
+          const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+          block_site_types(c, &bsig, av, an, pos, absent, pos + np);
+        }
+      }
+      /* the posts after a splat too: `|a, *r, b|` binds b from the last
+         argument */
+      for (int i = 0; i < np; i++) {
+        if (!(absent[i] & BS_NIL)) continue;
+        const char *pnm = block_sig_name(c, &bsig, i);
+        LocalVar *pv = pnm ? scope_local(bs, pnm) : NULL;
+        if (!pv || (!ty_is_int_or_float(pv->type)) || pv->nullable_int) continue;
+        pv->nullable_int = 1; changed = 1;
+      }
+      /* a keyword the sites bind (`yield(k: a)`) from arguments that may
+         be nil: the binding plan keeps no per-key nil, so the slot holds
+         its nil beside the value whenever a site may pass one */
+      for (int ki = 0; ki < bsig.nk; ki++) {
+        const char *kn = block_keyword_name(c, blk, ki);
+        LocalVar *pv = kn ? scope_local(bs, kn) : NULL;
+        if (!pv || (!ty_is_int_or_float(pv->type)) || pv->nullable_int) continue;
+        pv->nullable_int = 1; changed = 1;
+      }
+      free(pos); free(absent);
+    }
+    free(hot);
+  }
+  /* A destructuring target the right side cannot supply gets nil, through a
+     target node rather than a write node of its own -- `a, b, *c, d, e = 1`
+     leaves nil in every int slot after the first. */
+  NT_FOREACH_KIND(nt, NK_MultiWriteNode, id) {
+    int v = nt_ref(nt, id, "value");
+    /* how many values the right side statically supplies: an array literal
+       supplies its elements, a scalar supplies exactly one, and anything
+       else (an array-valued call or local) is only known at runtime. */
+    int supply = 0;
+    if (masgn_tuple_rhs(nt, v)) nt_arr(nt, v, "elements", &supply);
+    else if (v >= 0 && nt_kind(nt, v) != NK_NilNode && !ty_is_array(infer_type(c, v))) supply = 1;
+    int tn2 = 0; const int *tv2 = nt_arr(nt, id, "lefts", &tn2);
+    int en2 = 0; const int *ev2 = masgn_tuple_rhs(nt, v) ? nt_arr(nt, v, "elements", &en2) : NULL;
+    for (int k = 0; tv2 && k < tn2; k++) {
+      if (nt_kind(nt, tv2[k]) != NK_LocalVariableTargetNode) continue;
+      /* A target the right side supplies takes that value, which can be
+         nil as a plain write's can: `a, b = z, 0` with z an
+         Integer that may be nil left `a >= 0` comparing it as a number. */
+      if (k < supply) {
+        int sv2 = ev2 ? (k < en2 ? ev2[k] : -1) : v;
+        if (sv2 < 0 || !nullable_int_value(c, sv2)) continue;
+      }
+      const char *tn = nt_str(nt, tv2[k], "name");
+      Scope *ts = tn ? comp_scope_of(c, tv2[k]) : NULL;
+      LocalVar *tl = ts ? scope_local(ts, tn) : NULL;
+      if (tl && (ty_is_int_or_float(tl->type)) && !tl->nullable_int) { tl->nullable_int = 1; changed = 1; }
+    }
+    /* a target after the splat is supplied only when the right side is long
+       enough, which a static count almost never proves */
+    int rn2 = 0; const int *rv2 = nt_arr(nt, id, "rights", &rn2);
+    for (int k = 0; rv2 && k < rn2; k++) {
+      if (nt_kind(nt, rv2[k]) != NK_LocalVariableTargetNode) continue;
+      const char *tn = nt_str(nt, rv2[k], "name");
+      Scope *ts = tn ? comp_scope_of(c, rv2[k]) : NULL;
+      LocalVar *tl = ts ? scope_local(ts, tn) : NULL;
+      if (tl && (ty_is_int_or_float(tl->type)) && !tl->nullable_int) { tl->nullable_int = 1; changed = 1; }
+    }
+  }
+  *cm_cls_p = cm_cls;
+  *cm_cap_p = cm_cap;
+  return changed;
+}
+
 static void mark_nullable_int_locals(Compiler *c) {
-  const NodeTable *nt = c->nt; MethodLookup ml = { .def_class = -1 };
+  const NodeTable *nt = c->nt;
   int *cm_cls = NULL, cm_cap = 0;
   /* A scalar local a read can reach before any write starts as its nil and
      carries it (du_read_maybe_unset); the rounds below spread the mark */
@@ -36576,369 +37216,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       }
     }
     changed |= nullable_table_row_params(c);
-    /* An IVAR written from such a value hands its nil to every reader,
-       including the attr_reader a caller goes through (`W.new(r.p_).v`). The
-       slot keeps its scalar C type, its nil in its nil byte, so only the
-       boxing has to know (#3505). */
-    NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, id) {
-      int v = nt_ref(nt, id, "value");
-      if (v < 0) continue;
-      Scope *s = comp_scope_of(c, id);
-      int cid = s ? s->class_id : -1;
-      /* inside `r.instance_eval { @x = nil }` the ivar is the receiver's */
-      if (ie_class_of(c, id) >= 0) cid = ie_class_of(c, id);
-      if (cid < 0) cid = c->toplevel_class;
-      if (cid < 0 || cid >= c->nclasses) continue;
-      ClassInfo *ci = &c->classes[cid];
-      int iv = comp_ivar_index(ci, nt_str(nt, id, "name"));
-      if (iv < 0 || ci->ivar_nullable_int[iv]) continue;
-      if (!ty_is_int_or_float(ci->ivar_types[iv])) continue;
-      if (nullable_int_value(c, v) || infer_type(c, v) == TY_POLY) { { ci->ivar_nullable_int[iv] = 1; comp_touch_class(ci->idx); } changed = 1; }
-    }
-    /* ... and through a multiple assignment: a target the right side can
-       leave nil (`@@g, @@h = 7`, `bx.v, bx.w = nil, 6`, `o.x, o.y = 3`)
-       holds that nil -- a class variable, an ivar, an attribute's ivar */
-    NT_FOREACH_KIND(nt, NK_MultiWriteNode, mw) {
-      int mv = nt_ref(nt, mw, "value");
-      int ln = 0; const int *ls = nt_arr(nt, mw, "lefts", &ln);
-      int rn2 = 0; const int *rs2 = nt_arr(nt, mw, "rights", &rn2);
-      int mrest = nt_ref(nt, mw, "rest");
-      int lit = mv >= 0 && nt_kind(nt, mv) == NK_ArrayNode;
-      int en = 0; const int *ev = lit ? nt_arr(nt, mv, "elements", &en) : NULL;
-      int has_splat = 0;
-      for (int e = 0; e < en; e++) if (nt_kind(nt, ev[e]) == NK_SplatNode) has_splat = 1;
-      TyKind mvt = mv >= 0 ? infer_type(c, mv) : TY_UNKNOWN;
-      int scalar_rhs = !lit && mv >= 0 && !cplan_masgn_takes_apart(c, mw, mv, mvt);
-      for (int pass = 0; pass < 2; pass++) {
-        int n = pass ? rn2 : ln; const int *tg = pass ? rs2 : ls;
-        for (int j = 0; j < n; j++) {
-          int t = tg[j];
-          NodeKind tk = nt_kind(nt, t);
-          if (tk != NK_ClassVariableTargetNode && tk != NK_InstanceVariableTargetNode && tk != NK_CallTargetNode) continue;
-          /* can this position be nil */
-          int may_nil;
-          if (lit && !has_splat) {
-            /* a left takes element j; a right after the rest counts from the
-               end, and an element the lefts took leaves it nil */
-            int pos = pass ? (en - rn2 + j) : j;
-            may_nil = (pos < 0 || pos >= en || (pass && pos < ln)) ? 1 : nullable_int_value(c, ev[pos]);
-          }
-          else if (scalar_rhs) may_nil = pass || j > 0 || nullable_int_value(c, mv);
-          /* a constant Array of a known length (or a conditional of
-             such): a left within it takes that element of each literal
-             the constant can be */
-          else if (!pass && mrest < 0) may_nil = masgn_const_pos_may_nil(c, mv, j);
-          else may_nil = 1;   /* an array of unknown length, or a boxed value */
-          if (!may_nil) continue;
-          ClassInfo *ci = NULL; int iv = -1, is_cv = 0;
-          if (tk == NK_ClassVariableTargetNode) { iv = cvar_slot(c, t, &ci); is_cv = 1; }
-          else if (tk == NK_InstanceVariableTargetNode) {
-            changed |= ivar_target_nullable(c, t);
-            continue;
-          }
-          else {
-            int trc = nt_ref(nt, t, "receiver");
-            const char *wn = nt_str(nt, t, "name");
-            size_t wl = wn ? strlen(wn) : 0;
-            TyKind rt = trc >= 0 ? infer_type(c, trc) : TY_UNKNOWN;
-            if (!ty_is_object(rt) || wl < 2 || wl > 255) continue;
-            int cid = ty_object_class(rt);
-            char base[256];
-            if (!setter_base_name(wn, base, sizeof base)) memcpy(base, wn, wl + 1);
-            if (call_attr_target(c, -1, cid, base, CT_WRITER, &ml)) {
-              char ivb[300];
-              snprintf(ivb, sizeof ivb, "@%s", comp_resolve_alias(c, cid, base));
-              ci = &c->classes[ml.def_class >= 0 ? ml.def_class : cid];
-              iv = comp_ivar_index(ci, ivb);
-            }
-            else iv = struct_member_slot(c, cid, base, &ci);
-          }
-          if (iv < 0 || !ci) continue;
-          if (is_cv) {
-            if (ci->cvar_nullable_int[iv]) continue;
-            if (!ty_is_int_or_float(ci->cvar_types[iv])) continue;
-            ci->cvar_nullable_int[iv] = 1; changed = 1;
-          }
-          else changed |= ivar_slot_mark_nullable(ci, iv);
-        }
-      }
-    }
-    /* ... and `o.send(:x=, v)`: the attr writer's ivar takes v */
-    NT_FOREACH_KIND(nt, NK_CallNode, id) {
-      const char *sn = nt_str(nt, id, "name");
-      if (!sn || (!is_send_family(sn))) continue;
-      int recv = nt_ref(nt, id, "receiver");
-      int ca = nt_ref(nt, id, "arguments");
-      int an = 0; const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
-      if (recv < 0 || an != 2 || nt_kind(nt, av[0]) != NK_SymbolNode) continue;
-      const char *wn = nt_str(nt, av[0], "value");
-      char base[256];
-      if (!setter_base_name(wn, base, sizeof base)) continue;
-      TyKind rt = infer_type(c, recv);
-      if (!ty_is_object(rt)) continue;
-      int cid = ty_object_class(rt);
-      ClassInfo *ci = NULL; int iv = -1;
-      if (call_attr_target(c, -1, cid, base, CT_WRITER, &ml)) {
-        char ivb[300];
-        snprintf(ivb, sizeof ivb, "@%s", comp_resolve_alias(c, cid, base));
-        ci = &c->classes[ml.def_class >= 0 ? ml.def_class : cid];
-        iv = comp_ivar_index(ci, ivb);
-      }
-      if (iv < 0 || !ci || ci->ivar_nullable_int[iv]) continue;
-      if (!ty_is_int_or_float(ci->ivar_types[iv])) continue;
-      if (nullable_int_value(c, av[1])) { { ci->ivar_nullable_int[iv] = 1; comp_touch_class(ci->idx); } changed = 1; }
-    }
-    /* ... and through a setter that is no ivar write in the program: an
-       attr_writer's or a Struct member's `o.x = v` */
-    NT_FOREACH_KIND(nt, NK_CallNode, id) {
-      const char *wn = nt_str(nt, id, "name");
-      int recv = nt_ref(nt, id, "receiver");
-      char base[256];
-      /* a writer called by name (`o.send(:x=, v)` desugars to it) as well
-         as the assignment syntax; the comparison operators are no writers */
-      if (recv < 0 || !setter_base_name(wn, base, sizeof base)) continue;
-      int ca = nt_ref(nt, id, "arguments");
-      int an = 0; const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
-      TyKind rt = infer_type(c, recv);
-      if (an != 1 || (!ty_is_object(rt) && rt != TY_POLY)) continue;
-      if (!nullable_int_value(c, av[0])) continue;
-      /* a boxed receiver's write reaches the member of every class that
-         takes it, as `s[:x] = v` below does (#8769) */
-      for (int cid = ty_is_object(rt) ? ty_object_class(rt) : 0; cid < c->nclasses; cid++) {
-        if (ty_is_object(rt) && cid != ty_object_class(rt)) break;
-        ClassInfo *ci = NULL; int iv = -1;
-        if (call_attr_target(c, -1, cid, base, CT_WRITER, &ml)) {
-          char ivb[300];
-          snprintf(ivb, sizeof ivb, "@%s", comp_resolve_alias(c, cid, base));
-          ci = &c->classes[ml.def_class >= 0 ? ml.def_class : cid];
-          iv = comp_ivar_index(ci, ivb);
-        }
-        else if (call_target(c, id, cid, wn, 0, NULL) < 0) iv = struct_member_slot(c, cid, base, &ci);
-        if (iv < 0 || ci->ivar_nullable_int[iv]) continue;
-        if (!ty_is_int_or_float(ci->ivar_types[iv])) continue;
-        { ci->ivar_nullable_int[iv] = 1; comp_touch_class(ci->idx); } changed = 1;
-      }
-    }
-    /* A Struct's or Data's custom initialize forwarding its parameters
-       through `super`: a parameter that can hold nil (a `song: nil`
-       default) reaches the member of its name, or of its position */
-    for (int si = 1; si < c->nscopes; si++) {
-      Scope *is = &c->scopes[si];
-      if (!is->name || !sp_streq(is->name, "initialize") || is->is_cmethod || is->class_id < 0) continue;
-      int k = is->class_id, sc = -1;
-      for (int hop = 0; k >= 0 && hop < 64; k = c->classes[k].parent, hop++)
-        if (c->classes[k].is_struct || c->classes[k].is_data) { sc = k; break; }
-      if (sc < 0) continue;
-      ClassInfo *sci = &c->classes[sc];
-      for (int pi = 0; pi < is->nparams; pi++) {
-        const char *pn = is->pnames ? is->pnames[pi] : NULL;
-        LocalVar *pv = pn ? scope_local(is, pn) : NULL;
-        if (!pv || !pv->nullable_int) continue;
-        char ivb[300]; snprintf(ivb, sizeof ivb, "@%s", pn);
-        int m = comp_ivar_index(sci, ivb);
-        if (m < 0 || m >= sci->nmembers) m = pi < sci->nmembers ? pi : -1;
-        if (m < 0 || sci->ivar_nullable_int[m]) continue;
-        if (!ty_is_int_or_float(sci->ivar_types[m])) continue;
-        { sci->ivar_nullable_int[m] = 1; comp_touch_class(sci->idx); } changed = 1;
-      }
-    }
-    /* ... and an explicit `super(...)` (mark_struct_super_nullable) */
-    NT_FOREACH_KIND(nt, NK_SuperNode, su) changed |= mark_struct_super_nullable(c, su);
-    /* `super` from a Data's own `with` that no ancestor defines is the
-       builtin Data#with (emit_super_data_with): `super(k: v)` hands member
-       k the value v, and a bare super hands each keyword parameter that
-       can hold nil to the member of its name */
-    for (int pass = 0; pass < 2; pass++) {
-      NT_FOREACH_KIND(nt, pass ? NK_ForwardingSuperNode : NK_SuperNode, su) {
-        Scope *ws = comp_scope_of(c, su);
-        if (!ws || !ws->name || !sp_streq(ws->name, "with") || ws->is_cmethod || ws->class_id < 0) continue;
-        ClassInfo *sci = &c->classes[ws->class_id];
-        if (!sci->is_struct || !sci->is_data ||
-            (sci->parent >= 0 && call_target(c, -1, sci->parent, "with", CT_METHODS, NULL) >= 0)) continue;
-        if (pass) {
-          for (int pi = 0; pi < ws->nparams; pi++) {
-            const char *pn = ws->pnames ? ws->pnames[pi] : NULL;
-            LocalVar *pv = pn && pi != ws->kwrest_idx ? scope_local(ws, pn) : NULL;
-            if (!pv || !pv->nullable_int || !callee_param_is_declared_kwarg(c, ws, pn)) continue;
-            char ivb[300]; snprintf(ivb, sizeof ivb, "@%s", pn);
-            int m = comp_ivar_index(sci, ivb);
-            if (m < 0 || m >= sci->nmembers || sci->ivar_nullable_int[m]) continue;
-            if (!ty_is_int_or_float(sci->ivar_types[m])) continue;
-            { sci->ivar_nullable_int[m] = 1; comp_touch_class(sci->idx); } changed = 1;
-          }
-          continue;
-        }
-        int sa = nt_ref(nt, su, "arguments"), san = 0;
-        const int *sav = sa >= 0 ? nt_arr(nt, sa, "arguments", &san) : NULL;
-        if (san != 1 || nt_kind(nt, sav[0]) != NK_KeywordHashNode) continue;
-        int kn = 0; const int *kv = nt_arr(nt, sav[0], "elements", &kn);
-        changed |= mark_with_kw_nullable(c, ws->class_id, kv, kn);
-      }
-    }
-    /* `s[:x] = v` / `s["x"] = v` / `s[0] = v` on a Struct (or a boxed value
-       that can be one): the member takes v, nil included */
-    NT_FOREACH_KIND(nt, NK_CallNode, id) {
-      const char *sn = nt_str(nt, id, "name");
-      int srecv = nt_ref(nt, id, "receiver");
-      if (!sn || !sp_streq(sn, "[]=") || srecv < 0) continue;
-      int sa = nt_ref(nt, id, "arguments"); int san = 0;
-      const int *sav = sa >= 0 ? nt_arr(nt, sa, "arguments", &san) : NULL;
-      if (san != 2) continue;
-      if (nt_kind(nt, sav[1]) != NK_NilNode && !nullable_int_value(c, sav[1])) continue;
-      NodeKind kk = nt_kind(nt, sav[0]);
-      if (kk != NK_SymbolNode && kk != NK_StringNode && kk != NK_IntegerNode) continue;
-      TyKind srt = infer_type(c, srecv);
-      int only = ty_is_object(srt) ? ty_object_class(srt) : -1;
-      if (only < 0 && srt != TY_POLY) continue;
-      for (int k = 0; k < c->nclasses; k++) {
-        if (only >= 0 && k != only) continue;
-        ClassInfo *sci = &c->classes[k];
-        if (!sci->is_struct || sci->nmembers <= 0) continue;
-        int m = -1;
-        if (kk == NK_IntegerNode) {
-          long long ix = nt_int(nt, sav[0], "value", 0);
-          if (ix < 0) ix += sci->nmembers;
-          if (ix >= 0 && ix < sci->nmembers) m = (int)ix;
-        }
-        else {
-          const char *mn = kk == NK_SymbolNode ? nt_str(nt, sav[0], "value") : nt_str(nt, sav[0], "content");
-          char ivb[300]; snprintf(ivb, sizeof ivb, "@%s", mn ? mn : "");
-          int iv = mn ? comp_ivar_index(sci, ivb) : -1;
-          if (iv >= 0 && iv < sci->nmembers) m = iv;
-        }
-        if (m < 0 || sci->ivar_nullable_int[m]) continue;
-        if (!ty_is_int_or_float(sci->ivar_types[m])) continue;
-        { sci->ivar_nullable_int[m] = 1; comp_touch_class(sci->idx); } changed = 1;
-      }
-    }
-    /* `d.with(x: v)` on a Struct or Data: the copy's member takes v, nil
-       included (#8508) */
-    NT_FOREACH_KIND(nt, NK_CallNode, id) {
-      const char *wn = nt_str(nt, id, "name");
-      int wrecv = nt_ref(nt, id, "receiver");
-      if (!wn || !sp_streq(wn, "with") || wrecv < 0) continue;
-      int wa = nt_ref(nt, id, "arguments"); int wan = 0;
-      const int *wav = wa >= 0 ? nt_arr(nt, wa, "arguments", &wan) : NULL;
-      if (wan != 1 || nt_kind(nt, wav[0]) != NK_KeywordHashNode) continue;
-      TyKind wrt = infer_type(c, wrecv);
-      if (wrt == TY_POLY) {
-        int pn = 0; const int *pe = nt_arr(nt, wav[0], "elements", &pn);
-        changed |= mark_with_kw_nullable(c, -1, pe, pn);
-        continue;
-      }
-      if (!ty_is_object(wrt)) continue;
-      ClassInfo *sci = &c->classes[ty_object_class(wrt)];
-      if (!sci->is_struct || sci->nmembers <= 0) continue;
-      /* with an initialize of its own the values are its keywords'
-         (struct_with_binds_initialize): a given nil is the nil of the
-         keyword it names, and so is a nil the copy takes from the receiver */
-      int wimi = cplan_hook_target(c, -1, sci->idx, "initialize", NULL);
-      if (wimi >= 0 && call_target(c, -1, sci->idx, "with", CT_METHODS, NULL) < 0) {
-        changed |= mark_nullable_params_of_call(c, id, wimi);
-        Scope *wm = &c->scopes[wimi];
-        for (int k = 0; k < wm->nparams; k++) {
-          const char *pk = wm->pnames[k];
-          LocalVar *p = pk ? scope_local(wm, pk) : NULL;
-          if (!p || (!ty_is_int_or_float(p->type)) || p->nullable_int ||
-              !callee_param_is_declared_kwarg(c, wm, pk) || kwh_lookup(nt, wav[0], pk) >= 0 ||
-              param_strict(c, wimi, k, NULL, NULL)) continue;
-          char ivb[300]; snprintf(ivb, sizeof ivb, "@%s", pk);
-          int m = comp_ivar_index(sci, ivb);
-          if (m < 0 || m >= sci->nmembers || (!sci->ivar_nullable_int[m] && sci->ivar_types[m] != TY_NIL)) continue;
-          p->nullable_int = 1; changed = 1;
-        }
-        continue;
-      }
-      /* a Hash literal under `**` gives its members as literal keywords do */
-      int kn = 0; const int *ke = nt_arr(nt, wav[0], "elements", &kn);
-      changed |= mark_with_kw_nullable(c, sci->idx, ke, kn);
-    }
-    /* `o.instance_variable_set(:@x, v)` with a nil, or a nullable number,
-       stores it in the ivar as a plain write would. */
-    NT_FOREACH_KIND(nt, NK_CallNode, id) {
-      const char *sn = nt_str(nt, id, "name");
-      int srecv = nt_ref(nt, id, "receiver");
-      if (!sn || !sp_streq(sn, "instance_variable_set") || srecv < 0) continue;
-      int sa = nt_ref(nt, id, "arguments"); int san = 0;
-      const int *sav = sa >= 0 ? nt_arr(nt, sa, "arguments", &san) : NULL;
-      if (san != 2 || nt_kind(nt, sav[0]) != NK_SymbolNode) continue;
-      TyKind srt = infer_type(c, srecv);
-      int scid = ty_is_object(srt) ? ty_object_class(srt) : -1;
-      if (scid < 0 && nt_kind(nt, srecv) == NK_SelfNode) { Scope *ss = comp_scope_of(c, id); scid = ss ? ss->class_id : -1; }
-      const char *ivn0 = nt_str(nt, sav[0], "value");
-      if (!ivn0 || !ivn0[0]) continue;
-      char ivn[300]; snprintf(ivn, sizeof ivn, "%s%s", ivn0[0] == '@' ? "" : "@", ivn0);   /* the symbol's text, with or without its `@` */
-      /* a boxed receiver can be an instance of any class: every class with
-         an Integer or Float ivar of that name can be handed the nil */
-      if (scid < 0 && srt == TY_POLY && (nt_kind(nt, sav[1]) == NK_NilNode || nullable_int_value(c, sav[1]))) {
-        for (int k = 0; k < c->nclasses; k++) {
-          ClassInfo *pci = &c->classes[k];
-          int piv = comp_ivar_index(pci, ivn);
-          if (piv < 0 || pci->ivar_nullable_int[piv]) continue;
-          if (!ty_is_int_or_float(pci->ivar_types[piv])) continue;
-          { pci->ivar_nullable_int[piv] = 1; comp_touch_class(pci->idx); } changed = 1;
-        }
-        continue;
-      }
-      if (scid < 0 || scid >= c->nclasses) continue;
-      ClassInfo *sci = NULL; int siv = -1;
-      for (int k = scid; k >= 0 && siv < 0; k = c->classes[k].parent) { sci = &c->classes[k]; siv = comp_ivar_index(sci, ivn); }
-      if (siv < 0 || sci->ivar_nullable_int[siv]) continue;
-      if (!ty_is_int_or_float(sci->ivar_types[siv])) continue;
-      if (nt_kind(nt, sav[1]) == NK_NilNode || nullable_int_value(c, sav[1])) { { sci->ivar_nullable_int[siv] = 1; comp_touch_class(sci->idx); } changed = 1; }
-    }
-    /* A Struct's generated constructor sets its members: from a nil
-       argument, or to nil when the construction does not supply one
-       (`S.new(1)` of two members; a Data raises instead). */
-    NT_FOREACH_KIND(nt, NK_CallNode, id) {
-      int recv = nt_ref(nt, id, "receiver");
-      /* (a Class value's `[]` on a record builds as its `new`, cplan_as_new) */
-      if (!cplan_as_new(c, id, -1)) continue;
-      NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
-      /* the classes the receiver can be: a class value chosen at run time
-         (`(c ? A : B).new`, `[A, B][i].new`) is each of them */
-      int ks[8], nk = 0;
-      if (rk == NK_SelfNode) {
-        /* `new(...)` / `self.new(...)` in a class method of the Struct / Data
-           itself (`def self.of(path, line = nil) = new(path:, line:)`) */
-        Scope *ns = comp_scope_of(c, id);
-        if (ns && ns->is_cmethod && ns->class_id >= 0) ks[nk++] = ns->class_id;
-      }
-      else nk = new_recv_classes(c, recv, ks, 8);
-      /* a class value no analysis names (`Object.const_get(x).new`): the
-         run-time switch constructs any Struct of the program with the
-         arguments given and nil for the rest (#9093: a typed member got 0.0
-         where CRuby has nil); an argument that may be nil makes its member
-         nullable there too, as the arguments' types reach the members
-         (struct_new_types_members_at) */
-      int every = nk == 0 && new_recv_every_class(c, recv);
-      int nloop = every ? c->nclasses : nk;
-      for (int q = 0; q < nloop; q++) {
-      int k = every ? q : ks[q];
-      if (k < 0 || !(c->classes[k].is_struct || c->classes[k].is_data) ||
-          cplan_hook_target(c, rk == NK_SelfNode ? -1 : id, k, "initialize", NULL) >= 0) continue;
-      ClassInfo *ci = &c->classes[k];
-      int an; const int *av = nt_call_args(nt, id, &an);
-      /* a splat or a `**` member is boxed (struct_new_types_members) */
-      int plain = !nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_BLOCK);
-      int kwh = an == 1 && nt_kind(nt, av[0]) == NK_KeywordHashNode && ci->kw_init != -1 ? av[0] : -1;
-      int kn = 0; const int *ke = kwh >= 0 ? nt_arr(nt, kwh, "elements", &kn) : NULL;
-      for (int e = 0; e < kn && plain; e++) plain = nt_kind(nt, ke[e]) == NK_AssocNode;
-      if (!plain) continue;
-      for (int m = 0; m < ci->nivars; m++) {
-        if (ci->ivar_nullable_int[m] || (!ty_is_int_or_float(ci->ivar_types[m]))) continue;
-        int vnode = kwh < 0 && m < an ? av[m] : -1;
-        for (int e = 0; e < kn; e++) {
-          int key = nt_ref(nt, ke[e], "key");
-          const char *kv = nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
-          if (kv && sp_streq(kv, ci->ivars[m] + 1)) vnode = nt_ref(nt, ke[e], "value");
-        }
-        if (vnode < 0 ? !ci->is_data : nullable_int_value(c, vnode)) {
-          { ci->ivar_nullable_int[m] = 1; comp_touch_class(ci->idx); } changed = 1;
-        }
-      }
-      }
-    }
+    changed |= mark_nullable_ivar_struct_round(c);
     /* ... and through a class variable */
     NT_FOREACH_KIND(nt, NK_ClassVariableWriteNode, id) {
       int v = nt_ref(nt, id, "value");
@@ -36979,263 +37257,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       if (!ty_is_int_or_float(ci->cvar_types[cv])) continue;
       ci->cvar_nullable_int[cv] = 1; changed = 1;
     }
-    /* A PARAMETER bound from such a value carries nil into the callee,
-       where boxing it (`other.inspect`, `x == other`) has the same problem the
-       local marking exists to prevent. */
-    NT_FOREACH_KIND(nt, NK_CallNode, id) {
-      int recv = nt_ref(nt, id, "receiver");
-      int mi = recv < 0 ? comp_self_call_mi(c, id, nt_str(nt, id, "name"))
-                        : call_target(c, id, -1, nt_str(nt, id, "name"), CT_TOP, NULL);
-      /* a bare `new(...)` in a class method or a class body builds an
-         instance of that class: initialize's parameters take the nil, as
-         `W.new(k)`'s do below (#8572) */
-      if (mi < 0 && recv < 0 && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "new")) {
-        Scope *bs = comp_scope_of(c, id);
-        int bk = bs->def_node >= 0 ? (bs->is_cmethod ? bs->class_id : -1)
-               : (c->node_cbody && id < c->node_cap ? c->node_cbody[id] : -1);
-        if (bk >= 0) mi = cplan_hook_target(c, bs->def_node >= 0 ? -1 : id, bk, "initialize", NULL);
-      }
-      changed |= mark_nullable_params_of_new(c, id, mi);
-      if (mi < 0 && recv >= 0) {
-        TyKind rt = infer_type(c, recv);
-        if (ty_is_object(rt))
-          mi = call_target(c, id, ty_object_class(rt), nt_str(nt, id, "name"), 0, NULL);
-        /* a builtin-typed receiver calling a method the program adds to
-           Object that no builtin row serves: codegen's Object fallback
-           reaches it, so the nil its arguments carry marks it (`12.enc(nil)`) */
-        else if (rt != TY_POLY && rt != TY_UNKNOWN && rt != TY_VOID &&
-                 !nt_is_const_ref_kind(nt_kind(nt, recv)) &&
-                 nt_str(nt, id, "name")) {
-          int oci = comp_core_class(c, CORE_OBJECT);
-          int omi = oci >= 0 ? call_target(c, id, oci, nt_str(nt, id, "name"), CT_OWN, NULL) : -1;
-          int ba = nt_ref(nt, id, "arguments"); int bac = 0;
-          if (ba >= 0) nt_arr(nt, ba, "arguments", &bac);
-          if (omi >= 0 && !bop_find(rt, nt_str(nt, id, "name"), bac, nt_ref(nt, id, "block") >= 0)) mi = omi;
-          /* ... and a method the program defines on the builtin class itself
-             (`class Float; def <(other)`): the reopen answers the call, so
-             the nil an argument can be reaches its parameter, which holds it
-             beside the value */
-          int bcn = builtin_class_of_type(rt) ? core_of_type(rt) : -1;
-          int bci = bcn >= 0 ? comp_core_class(c, bcn) : -1;
-          int bmi = bci >= 0 ? call_target(c, id, bci, nt_str(nt, id, "name"), CT_OWN, NULL) : -1;
-          if (bmi >= 0) mi = bmi;
-        }
-        /* `W.new(k)` binds initialize's parameters, and `W.build(k)` a class
-           method's: neither receiver is an instance, so the arm above cannot
-           see them and the nil stopped at the constructor (#3505). A
-           scoped receiver (`Views::Inbox.label(@page)`) resolves by its leaf
-           name, the key classes are indexed under (#5091). */
-        else if (nt_is_const_ref_kind(nt_kind(nt, recv))) {
-          const char *cnm = nt_str(nt, id, "name");
-          int rci = const_node_class_index(c, recv);
-          if (rci >= 0)
-            mi = is_new_name(cnm) ? cplan_hook_target(c, id, rci, "initialize", NULL)
-                                      : call_target(c, id, rci, cnm, CT_CMETHOD, NULL);
-          /* a class method `new` the class has (`alias_method :new, :civil`
-             in `class << self`, or a def) is what the call runs: its
-             parameters take the nil too, as a call by the method's own name
-             gives them */
-          int nmi = rci >= 0 && is_new_name(cnm) ? call_target(c, id, rci, cnm, CT_CMETHOD, NULL) : -1;
-          if (nmi >= 0 && nmi != mi) changed |= mark_nullable_params_of_call(c, id, nmi);
-        }
-      }
-      /* `m.call(v)` on a Method, or on the Proc its to_proc made, is the only
-         site of a method reached that way: it binds each method the receiver
-         may hold (method_recv_nodes). A bound builtin's wrapper carries its
-         receiver in the first parameter and is left alone. */
-      const char *cn = nt_str(nt, id, "name");
-      /* a boxed receiver binds whichever method of the name its class has:
-         the dispatch's arms are every one of them, which the lookups above
-         cannot name, and each takes the nil an argument can be */
-      int kf = mi < 0 && recv >= 0 && cn && nt_ref(nt, id, "arguments") >= 0 ?
-               named_method_first(imeth, nimeth, cn) : nimeth;
-      if (kf < nimeth && sp_streq(imeth[kf].name, cn) && infer_type(c, recv) == TY_POLY) {
-        /* a call with no arguments hands no parameter a nil, and a name no
-           instance method has reaches no arm */
-        for (int k = kf; k < nimeth && sp_streq(imeth[k].name, cn); k++)
-          if (method_takes_call_args(c, &c->scopes[imeth[k].mi], id) &&   /* only a method that takes the call's arguments is its callee */
-              !cls_fact_excludes(c, recv, c->scopes[imeth[k].mi].class_id))   /* ... of a class the receiver can hold (#8530) */
-            changed |= mark_nullable_params_of_call(c, id, imeth[k].mi);
-      }
-      else if (mi >= 0) changed |= mark_nullable_params_of_call(c, id, mi);
-      /* a bare call where self is main reaches the method of a module the
-         top level includes, a copy of its own where that module took it
-         from another (`include IM` in M, `include M` at the top): the first
-         method of the name, which the line above marks, is not that copy,
-         and the nil reached a parameter the call never binds (#9193) */
-      if (recv < 0 && cn && nt_ref(nt, id, "arguments") >= 0 && self_is_main(c, id))
-        for (int k = 0; k < c->ntoplevel_includes; k++) {
-          int tmi = call_target(c, id, c->toplevel_includes[k], cn, 0, NULL);
-          if (tmi >= 0 && tmi != mi) changed |= mark_nullable_params_of_call(c, id, tmi);
-        }
-      /* a class value, boxed or not (`[Q, R].each { |o| o.cm(k: nil) }`),
-         binds the class method of the name any class has */
-      else if (recv >= 0 && cn && nt_ref(nt, id, "arguments") >= 0 &&
-               (infer_type(c, recv) == TY_CLASS || infer_type(c, recv) == TY_POLY)) {
-        /* (only a class with a class-side scope of the name, or a pin of the call, answers CT_OWN: asking every class for each such call was a twentieth of a large program's compile) */
-        if (!c->ver_built || cplan_pinned(c, id))
-          for (int k = 0; k < c->nclasses; k++) {
-            int cmi = call_target(c, id, k, cn, CT_OWN | CT_CMETHOD, NULL);   /* an inherited one is its definer's */
-            if (cmi >= 0) changed |= mark_nullable_params_of_call(c, id, cmi);
-          }
-        else {
-          int nk = 0;
-          for (int s = an_scopes_named_first(c, cn); s >= 0; s = an_scopes_named_next(c, cn, s)) {
-            int sk = c->scopes[s].class_id;
-            if (!c->scopes[s].is_cmethod || sk < 0 || sk >= c->nclasses) continue;
-            if (nk == cm_cap) {
-              cm_cap = cm_cap ? 2 * cm_cap : 16;
-              cm_cls = sp_xrealloc(cm_cls, sizeof(int) * (size_t)cm_cap);
-            }
-            cm_cls[nk++] = sk;
-          }
-          if (nk > 1) qsort(cm_cls, (size_t)nk, sizeof(int), qc_int_order);
-          for (int j = 0; j < nk; j++) {
-            if (j > 0 && cm_cls[j] == cm_cls[j - 1]) continue;
-            int cmi = call_target(c, id, cm_cls[j], cn, CT_OWN | CT_CMETHOD, NULL);   /* an inherited one is its definer's */
-            if (cmi >= 0) changed |= mark_nullable_params_of_call(c, id, cmi);
-          }
-        }
-      }
-      if (recv >= 0 && cn && is_call_alias(cn) && mi < 0) {
-        TyKind rt = infer_type(c, recv);
-        int *mns = NULL;
-        int nmn = rt == TY_METHOD ? method_recv_nodes(c, recv, &mns)
-                : rt == TY_PROC ? proc_to_proc_method_nodes(c, recv, &mns) : 0;
-        for (int j = 0; j < nmn; j++) {
-          int tmi = method_obj_target_mi(c, mns[j]);
-          if (tmi >= 0 && !method_call_param_shift(c, mns[j], tmi))
-            changed |= mark_nullable_params_of_call(c, id, tmi);
-        }
-        free(mns);
-      }
-    }
-    /* ... and a Thread.new block's Integer or Float parameter takes the nil
-       its argument can be */
-    changed |= mark_nullable_thread_params(c);
-    /* ... and a `super` with arguments binds the method it reaches */
-    NT_FOREACH_KIND(nt, NK_SuperNode, id) {
-      Scope *ss = comp_scope_of(c, id);
-      if (!ss || ss->class_id < 0 || !ss->name || comp_super_is_class_new(c, id)) continue;
-      int smi = cplan_super_target(c, id, ss, NULL);
-      if (smi >= 0) changed |= mark_nullable_params_of_call(c, id, smi);
-    }
-    NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, id) {
-      Scope *ss = comp_scope_of(c, id);
-      if (!ss || ss->class_id < 0 || !ss->name || comp_super_is_class_new(c, id)) continue;
-      int smi = cplan_super_target(c, id, ss, NULL);
-      if (smi >= 0) changed |= mark_nullable_params_of_zsuper(c, id, smi);
-    }
-    /* A BLOCK parameter bound from such a value: the sites that bind the
-       block -- each yield of the method the call reaches, or an
-       instance_exec's own arguments -- typed again by the binding plan
-       (block_site_types), which records a value that may be nil as BS_NIL.
-       An Integer or a Float required or optional stays that type, its
-       binders handing the nil through, so it is marked here as
-       block_settle_types marks one during inference: a value the rounds above
-       made nilable since (a local copied from a missed read) was not one yet
-       then, and `yield(i == 0 ? nil : i)` left `Integer === a` true. */
-    {
-      char *hot = NULL;
-      for (int si = 1; si < c->nscopes; si++) {
-        if (!c->scopes[si].yields) continue;
-        const int *sites = NULL;
-        int ns = block_sites(c, si, &sites);
-        for (int k = 0; k < ns; k++) {
-          int a = nt_ref(nt, sites[k], "arguments"); int an = 0;
-          const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-          if (!av || !site_args_may_be_nil(c, av, an)) continue;
-          if (!hot) hot = sp_xcalloc((size_t)c->nscopes, 1);
-          hot[si] = 1;
-          break;
-        }
-      }
-      NT_FOREACH_KIND(nt, NK_CallNode, u) {
-        int blk = nt_ref(nt, u, "block");
-        if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
-        const char *un = nt_str(nt, u, "name");
-        int iex = un && sp_streq(un, "instance_exec");
-        int ia = iex ? nt_ref(nt, u, "arguments") : -1; int ian = 0;
-        const int *iav = ia >= 0 ? nt_arr(nt, ia, "arguments", &ian) : NULL;
-        if (iex ? !(iav && site_args_may_be_nil(c, iav, ian)) : !hot) continue;
-        Scope *bs = comp_scope_of(c, blk);
-        BlockSig bsig;
-        block_sig(c, nt_ref(nt, blk, "parameters"), 0, &bsig);
-        int np = bsig.P + bsig.O + bsig.Q;
-        if (!bs || (np == 0 && bsig.nk == 0)) continue;
-        TyKind *pos = sp_xcalloc((size_t)(np + bsig.nk + 1), sizeof(TyKind));
-        char *absent = sp_xcalloc((size_t)np + 1, 1);
-        if (iex) block_site_types(c, &bsig, iav, ian, pos, absent, pos + np);
-        else for (int si = 1; si < c->nscopes; si++) {
-          if (!hot[si] || !an_call_targets_scope(c, u, si, &c->scopes[si])) continue;
-          const int *sites = NULL;
-          int ns = block_sites(c, si, &sites);
-          for (int k = 0; k < ns; k++) {
-            int a = block_site_args(c, si, sites[k], u); int an = 0;
-            const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-            block_site_types(c, &bsig, av, an, pos, absent, pos + np);
-          }
-        }
-        /* the posts after a splat too: `|a, *r, b|` binds b from the last
-           argument */
-        for (int i = 0; i < np; i++) {
-          if (!(absent[i] & BS_NIL)) continue;
-          const char *pnm = block_sig_name(c, &bsig, i);
-          LocalVar *pv = pnm ? scope_local(bs, pnm) : NULL;
-          if (!pv || (!ty_is_int_or_float(pv->type)) || pv->nullable_int) continue;
-          pv->nullable_int = 1; changed = 1;
-        }
-        /* a keyword the sites bind (`yield(k: a)`) from arguments that may
-           be nil: the binding plan keeps no per-key nil, so the slot holds
-           its nil beside the value whenever a site may pass one */
-        for (int ki = 0; ki < bsig.nk; ki++) {
-          const char *kn = block_keyword_name(c, blk, ki);
-          LocalVar *pv = kn ? scope_local(bs, kn) : NULL;
-          if (!pv || (!ty_is_int_or_float(pv->type)) || pv->nullable_int) continue;
-          pv->nullable_int = 1; changed = 1;
-        }
-        free(pos); free(absent);
-      }
-      free(hot);
-    }
-    /* A destructuring target the right side cannot supply gets nil, through a
-       target node rather than a write node of its own -- `a, b, *c, d, e = 1`
-       leaves nil in every int slot after the first. */
-    NT_FOREACH_KIND(nt, NK_MultiWriteNode, id) {
-      int v = nt_ref(nt, id, "value");
-      /* how many values the right side statically supplies: an array literal
-         supplies its elements, a scalar supplies exactly one, and anything
-         else (an array-valued call or local) is only known at runtime. */
-      int supply = 0;
-      if (masgn_tuple_rhs(nt, v)) nt_arr(nt, v, "elements", &supply);
-      else if (v >= 0 && nt_kind(nt, v) != NK_NilNode && !ty_is_array(infer_type(c, v))) supply = 1;
-      int tn2 = 0; const int *tv2 = nt_arr(nt, id, "lefts", &tn2);
-      int en2 = 0; const int *ev2 = masgn_tuple_rhs(nt, v) ? nt_arr(nt, v, "elements", &en2) : NULL;
-      for (int k = 0; tv2 && k < tn2; k++) {
-        if (nt_kind(nt, tv2[k]) != NK_LocalVariableTargetNode) continue;
-        /* A target the right side supplies takes that value, which can be
-           nil as a plain write's can: `a, b = z, 0` with z an
-           Integer that may be nil left `a >= 0` comparing it as a number. */
-        if (k < supply) {
-          int sv2 = ev2 ? (k < en2 ? ev2[k] : -1) : v;
-          if (sv2 < 0 || !nullable_int_value(c, sv2)) continue;
-        }
-        const char *tn = nt_str(nt, tv2[k], "name");
-        Scope *ts = tn ? comp_scope_of(c, tv2[k]) : NULL;
-        LocalVar *tl = ts ? scope_local(ts, tn) : NULL;
-        if (tl && (ty_is_int_or_float(tl->type)) && !tl->nullable_int) { tl->nullable_int = 1; changed = 1; }
-      }
-      /* a target after the splat is supplied only when the right side is long
-         enough, which a static count almost never proves */
-      int rn2 = 0; const int *rv2 = nt_arr(nt, id, "rights", &rn2);
-      for (int k = 0; rv2 && k < rn2; k++) {
-        if (nt_kind(nt, rv2[k]) != NK_LocalVariableTargetNode) continue;
-        const char *tn = nt_str(nt, rv2[k], "name");
-        Scope *ts = tn ? comp_scope_of(c, rv2[k]) : NULL;
-        LocalVar *tl = ts ? scope_local(ts, tn) : NULL;
-        if (tl && (ty_is_int_or_float(tl->type)) && !tl->nullable_int) { tl->nullable_int = 1; changed = 1; }
-      }
-    }
+    changed |= mark_nullable_param_block_round(c, imeth, nimeth, &cm_cls, &cm_cap);
     if (!changed) { converged = 1; break; }
   }
   /* Running out of rounds means some slot that CAN hold nil is still

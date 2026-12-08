@@ -1677,6 +1677,10 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
       int singleton = 0;
       const char *cls = caller ? fx_bt_builtin_cls(recv, name, &singleton) : NULL;
       int d __attribute__((cleanup(fx_bt_builtin_exit))) = cls ? fx_bt_builtin_enter(cls, name, singleton) : -1;
+      /* append_features and prepend_features are private methods of Module: a call with a receiver
+         raises, and a send or a super reaches the builtin one */
+      if (check && k && k->is_module && argc == 1 && (!strcmp(name, "append_features") || !strcmp(name, "prepend_features")))
+        return fx_denied(recv, name, argc, argv, blk, FX_MISS_PRIVATE);
       if (fx_class_core(NULL, recv, name, argc, argv, blk, &out)) return out;
       /* a method of a reopened Class or Module, unless a singleton undef hides it; one of Object comes after
          the builtin methods, below, and so does one of Kernel or

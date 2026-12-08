@@ -1616,6 +1616,22 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
   int v = nt_ref(nt, id, "value");
   if (recv < 0 || !attr || v < 0) return 0;
   TyKind rt = repr_of(c, recv).as_ty;
+  /* nil, or a local that only ever holds it, which no reopening and no
+     top-level def (a private method of nil's too) gives the reader: the reader call's NoMethodError (any other builtin is the two calls by now,
+     desugar_call_or_write_reopen) */
+  Scope *rs = nt_kind(nt, recv) == NK_LocalVariableReadNode ? comp_scope_of(c, recv) : NULL;
+  LocalVar *rlv = rs ? scope_local(rs, nt_str(nt, recv, "name")) : NULL;
+  if (rt == TY_NIL || (rlv && rlv->nil_only)) {
+    for (int k = 0; k < c->nclasses; k++)
+      if (c->classes[k].name && is_builtin_reopen(c->classes[k].name) &&
+          (call_target(c, id, k, attr, 0, NULL) >= 0 || call_attr_target(c, id, k, attr, CT_ATTR, NULL))) return 0;
+    for (int m = 1; m < c->nscopes; m++)
+      if (c->scopes[m].class_id < 0 && c->scopes[m].name && sp_streq(c->scopes[m].name, attr)) return 0;
+    buf_printf(b, "(sp_raise_poly_nomethod(\"%s\", ", attr);
+    emit_boxed(c, recv, b);
+    buf_printf(b, "), %s)", raise_tail_value_node(c, id));
+    return 1;
+  }
   if (!ty_is_object(rt)) return 0;
   int cid = ty_object_class(rt);
   /* (each half as the version live at this write, as the two calls it

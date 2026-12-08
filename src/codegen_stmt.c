@@ -9596,10 +9596,14 @@ static int hc_quiet_callee(Compiler *c, int mi) {
    an `if` / `unless` / `else` that is itself such a statement (`push if c`,
    `c ? 0 : push`). Anywhere else it is part of an expression, with no
    statement of its own after it: an operand of `&&` / `||`
-   (`c && (a << i)`), the tail of `(s; push)`, a `case` or `begin` body. */
+   (`c && (a << i)`), the tail of `(s; push)`, a `case` or `begin` body,
+   and an `if` in parentheses (`(push if c)`, `(c ? 0 : push)`), whose
+   parentheses emit it as an expression: only parentheses right around the
+   push are its own. */
 static int hc_push_own_stmt(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
+  const int push = id;
   for (int g = 0; g < 256; g++) {
     int st = id >= 0 && id < nt->count ? par[id] : -1;
     if (st < 0) return 0;
@@ -9616,7 +9620,7 @@ static int hc_push_own_stmt(Compiler *c, int id) {
     if (ow < 0) return 0;
     switch (nt_kind(nt, ow)) {
       case NK_ParenthesesNode:
-        if (bn == 1) { id = ow; continue; }
+        if (bn == 1 && (id == push || nt_kind(nt, id) == NK_ParenthesesNode)) { id = ow; continue; }
         return !last;
       case NK_WhileNode: case NK_UntilNode: case NK_ForNode: case NK_BlockNode: case NK_LambdaNode:
       case NK_DefNode: case NK_ClassNode: case NK_ModuleNode: case NK_SingletonClassNode: case NK_ProgramNode:
@@ -9836,8 +9840,11 @@ static int hc_node_ok(Compiler *c, int id, int stmt, HcRegion *r) {
   switch (nt_kind(nt, id)) {
     case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_IntegerNode:
     case NK_FloatNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_SelfNode:
-    case NK_ConstantReadNode: case NK_SymbolNode:
+    case NK_SymbolNode:
       return 1;
+    /* a read that autoloads runs the loaded file's code, which can change
+       an array a cached header holds */
+    case NK_ConstantReadNode: return !an_const_read_effect(c, id).autoload;
     case NK_StatementsNode: kids_stmt = 1; break;
     case NK_ParenthesesNode: kids_stmt = stmt; break;
     /* a Range literal (an Integer Range's `each` walks one) is a value its
@@ -10131,7 +10138,7 @@ static int hc_builtin_call_ok(Compiler *c, int id, int stmt, HcRegion *r);
    and scalar operators the cache admits in a value (hc_builtin_call_ok with
    no statement: no store, no push)? Then a variable read before it and
    after it names the same object. A write or target of any kind, a yield,
-   a super or any other call answers 0. */
+   a super, a constant read that autoloads or any other call answers 0. */
 static int hc_arg_inert(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   if (n < 0) return 1;
@@ -10156,6 +10163,10 @@ static int hc_arg_inert(Compiler *c, int n) {
       return 0;
     case NK_CallNode:
       if (!hc_builtin_call_ok(c, n, 0, NULL)) return 0;
+      break;
+    /* (an autoload runs the loaded file's code) */
+    case NK_ConstantReadNode: case NK_ConstantPathNode:
+      if (an_const_read_effect(c, n).autoload) return 0;
       break;
     default:
       break;

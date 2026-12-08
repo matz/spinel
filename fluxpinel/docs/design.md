@@ -1861,7 +1861,9 @@ Spinel resolves a call at compile time:
   `NoMethodError` at run time.
 - Spinel calls `method_missing` where the analysis knows a class of the
   receiver that defines it (`docs/limitations.md` of spinel).
-- `send` with a computed name calls a method of the program.
+- `send` with a computed name calls a method of the program. Spinel
+  refuses a shape that its dispatch by name does not cover
+  (`test/defer/deferred_runtime_send.rb` of spinel).
 - Spinel refuses `define_method` with a name that the program makes at run
   time.
 

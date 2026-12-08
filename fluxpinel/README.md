@@ -320,8 +320,9 @@ Fluxpinel cannot yet:
 
 - see the locals of a compiled method (`eval` with a binding)
 - take a call that the compiled code cannot resolve (dynamic dispatch)
-- see a global variable of compiled code, or a constant of compiled code
-  that is not a class or a module
+- see a global variable that compiled code assigns, or a constant of
+  compiled code that is not a class or a module (a special global of
+  the runtime, such as `$LOAD_PATH`, is the same on the two sides)
 - replace a method that compiled code calls directly
 - run as fast as CRuby: the interpreter is for the flexible parts of a
   program, and the native part is for its hot paths

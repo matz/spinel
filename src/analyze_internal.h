@@ -1590,6 +1590,7 @@ void expand_struct_forwarding_super(Compiler *c);
 void refuse_super_init_value(Compiler *c);
 void refuse_initialize_call_value(Compiler *c);
 void refuse_readonly_global_write(Compiler *c);
+void refuse_cond_core_mixins(Compiler *c);   /* analyze_desugar.c: a builtin module's include or extend under a run-time condition */
 /* Defined in codegen.c; the analyzer uses it to specialize/type a
    `rescue <UserExc> => e` binding (#1415). */
 int class_is_exc_subclass(Compiler *c, int ci);

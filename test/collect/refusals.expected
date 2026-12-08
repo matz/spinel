@@ -2318,6 +2318,18 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/runtime_condition_def_to_ary_builtin_reopen.rb:7: a def of to_ary in a reopened builtin class (String) under a condition only the run time decides is not supported: the implicit conversions would not call it; define it unconditionally (see docs/limitations.md)
 == test/reject/runtime_condition_def_to_ary_builtin_reopen.rb [promote] rc=1
 spinel: test/reject/runtime_condition_def_to_ary_builtin_reopen.rb:7: a def of to_ary in a reopened builtin class (String) under a condition only the run time decides is not supported: the implicit conversions would not call it; define it unconditionally (see docs/limitations.md)
+== test/reject/runtime_condition_extend_builtin_module.rb [default] rc=1
+spinel: test/reject/runtime_condition_extend_builtin_module.rb:6: extend of the builtin module Enumerable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Enumerable's methods would answer as if it had not run; extend it unconditionally (see docs/limitations.md)
+== test/reject/runtime_condition_extend_builtin_module.rb [promote] rc=1
+spinel: test/reject/runtime_condition_extend_builtin_module.rb:6: extend of the builtin module Enumerable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Enumerable's methods would answer as if it had not run; extend it unconditionally (see docs/limitations.md)
+== test/reject/runtime_condition_include_builtin_module.rb [default] rc=1
+spinel: test/reject/runtime_condition_include_builtin_module.rb:7: include of the builtin module Comparable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Comparable's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
+== test/reject/runtime_condition_include_builtin_module.rb [promote] rc=1
+spinel: test/reject/runtime_condition_include_builtin_module.rb:7: include of the builtin module Comparable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Comparable's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
+== test/reject/runtime_condition_include_kernel_blank_slate.rb [default] rc=1
+spinel: test/reject/runtime_condition_include_kernel_blank_slate.rb:7: include of the builtin module Kernel under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Kernel's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
+== test/reject/runtime_condition_include_kernel_blank_slate.rb [promote] rc=1
+spinel: test/reject/runtime_condition_include_kernel_blank_slate.rb:7: include of the builtin module Kernel under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Kernel's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
 == test/reject/self_call_in_block_still_reaches_class_method.rb [default] rc=1
 spinel: test/reject/self_call_in_block_still_reaches_class_method.rb:8: undefined method '[]=' for a Class: no class in the program defines a class method '[]=' (NoMethodError)
 spinel: 1 refusal, nothing written

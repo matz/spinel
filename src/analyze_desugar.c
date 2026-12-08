@@ -22542,10 +22542,31 @@ static int cdef_builtin_reopen_answers(Compiler *c, int cls, const char *name) {
   return cn && !strstr(cn, "__") && (is_builtin_class_name(cn) || is_builtin_module_name(cn)) &&
          !is_object_base_name(cn) && builtin_method_arity(cn, name, &a);
 }
-/* A def of to_ary in a reopened builtin class under an `if` or `unless`
-   only the run time decides has no use, and answered as if it had not run
-   (the implicit destructuring of a block's `|a, b|` did not call it).
-   Refused at compile time. */
+/* The builtin module a receiverless `include` or `extend` names among its
+   arguments (`Comparable`, `::Kernel`), or NULL. */
+static const char *cdef_core_mixin_name(const NodeTable *nt, int id) {
+  const char *cn = nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "receiver") < 0 ? nt_str(nt, id, "name") : NULL;
+  if (!cn || (!sp_streq(cn, "include") && !sp_streq(cn, "extend"))) return NULL;
+  int an; const int *av = nt_call_args(nt, id, &an);
+  for (int i = 0; i < an; i++) {
+    NodeKind ak = nt_kind(nt, av[i]);
+    const char *mn = ak == NK_ConstantReadNode || (ak == NK_ConstantPathNode && nt_ref(nt, av[i], "parent") < 0)
+                     ? nt_str(nt, av[i], "name") : NULL;
+    if (mn && is_builtin_module_name(mn)) return mn;
+  }
+  return NULL;
+}
+/* The includes and extends of a builtin module under a run-time condition
+   in a class or module body, with the class node each is in, for
+   refuse_cond_core_mixins */
+static int (*ccm_v)[2];
+static int ccm_n, ccm_cap;
+/* Two shapes under an `if` or `unless` only the run time decides have no
+   use, and answered as if they had not run: a def of to_ary in a reopened
+   builtin class (the implicit destructuring of a block's `|a, b|` did not
+   call it), refused here, and an include or extend of a builtin module in a
+   class or module body (the ancestry and the module's methods), kept for
+   refuse_cond_core_mixins, which needs the class records. */
 static void cdef_refuse_no_use(Compiler *c, NodeTable *nt, const CondDef *v, int n) {
   char msg[512];
   for (int i = 0; i < n; i++) {
@@ -22557,7 +22578,55 @@ static void cdef_refuse_no_use(Compiler *c, NodeTable *nt, const CondDef *v, int
                "(see docs/limitations.md)", class_def_key(c, v[i].cls));
       unsupported_feature_collect(c, v[i].def, msg);
     }
+    if (v[i].lf >= 0 && !v[i].cm && cdef_core_mixin_name(nt, v[i].lf)) {
+      SP_VEC_ENSURE(ccm_v, ccm_cap, ccm_n + 1, 8);
+      ccm_v[ccm_n][0] = v[i].lf;
+      ccm_v[ccm_n++][1] = v[i].cls;
+    }
   }
+}
+/* Does the ancestry of the class or module of class node `cls` hold builtin
+   module `mod` already, as the class records tell, apart from the mixin
+   under a run-time condition: through the superclass's chain for an
+   include, the singleton side's for an extend? Then the mixin changes
+   nothing whether it runs or not. */
+static int ccm_held(Compiler *c, int cls, const char *mod, int ext) {
+  int k = comp_class_of_def(c, cls);
+  if (k < 0) k = comp_class_at_ruby_path(c, class_def_key(c, cls));
+  if (k < 0 || k >= c->nclasses) return 0;
+  int p = c->classes[k].parent;
+  if (ext) {
+    /* (a class or module object is an Object: Kernel is on its singleton side) */
+    if (sp_streq(mod, "Kernel")) return 1;
+    int mi = comp_builtin_class_named(c, mod);
+    return mi >= 0 && p >= 0 && comp_class_singleton_has_module(c, p, mi);
+  }
+  if (comp_class_is_module(c, &c->classes[k])) return 0;
+  if (sp_streq(mod, "Kernel")) return !class_is_blank_slate(c, k) || (p >= 0 && comp_chain_includes_core(c, p, mod));
+  if (p >= 0 && comp_chain_includes_core(c, p, mod)) return 1;
+  if (p >= 0 && sp_streq(mod, "Enumerable") && comp_enum_behind(c, p)) return 1;
+  for (int q = p, d = 0; sp_streq(mod, "Comparable") && q >= 0 && q < c->nclasses && d < c->nclasses; q = c->classes[q].parent, d++)
+    if (comp_comparable_reaches(c, q)) return 1;
+  int bp = class_builtin_parent(c, k);
+  return bp != 0 && builtin_class_mixes_module(bp, mod);
+}
+/* An include or extend of a builtin module under a run-time condition (kept
+   by cdef_refuse_no_use) is refused at compile time unless the ancestry
+   holds the module already. */
+void refuse_cond_core_mixins(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  char msg[512];
+  for (int i = 0; i < ccm_n; i++) {
+    int id = ccm_v[i][0];
+    const char *mn = cdef_core_mixin_name(nt, id), *w = nt_str(nt, id, "name");
+    if (!mn || ccm_held(c, ccm_v[i][1], mn, sp_streq(w, "extend"))) continue;
+    snprintf(msg, sizeof msg, "%s of the builtin module %s under a condition only the run time decides is not "
+             "supported where the ancestry does not hold it already: the ancestry and %s's methods would answer "
+             "as if it had not run; %s it unconditionally (see docs/limitations.md)", w, mn, mn, w);
+    unsupported_feature_collect(c, id, msg);
+  }
+  free(ccm_v);
+  ccm_v = NULL; ccm_n = ccm_cap = 0;
 }
 int desugar_conditional_defs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;

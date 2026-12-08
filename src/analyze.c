@@ -45033,6 +45033,7 @@ static void an_phase_class_structure(Compiler *c) {
   register_sg_civ_after_extends(c);
   register_builtin_bare_new(c);
   AN_STEP_V("register_prepends", register_prepends(c));
+  refuse_cond_core_mixins(c);   /* ...once the classes' chains are known */
   /* (the classes, their attrs and mixins are registered: a read of an ivar
      nothing sets becomes the nil it always answers) */
   AN_STEP_V("rewrite_never_set_ivar_reads", rewrite_never_set_ivar_reads(c));

@@ -83,3 +83,41 @@ fm = [0, 1].flat_map do |i|
   ["y"]
 end
 p fm.map { |x| x.nil? ? "NIL" : x.upcase }
+
+# Tainted nil_fact reason: a conditional nil receiver whose other arm triggers
+# a depth-capped nf_elem walk must retain its written nil reason for cplan_nil
+# rather than collapsing to NFW_OPAQUE.
+class TaintBox
+  attr_reader :v
+  def initialize(v)
+    @v = v
+  end
+end
+
+def tb_c0; [TaintBox.new(42)]; end
+def tb_c1; tb_c0; end; def tb_c2; tb_c1; end; def tb_c3; tb_c2; end
+def tb_c4; tb_c3; end; def tb_c5; tb_c4; end; def tb_c6; tb_c5; end
+def tb_c7; tb_c6; end; def tb_c8; tb_c7; end; def tb_c9; tb_c8; end
+def tb_c10; tb_c9; end; def tb_c11; tb_c10; end; def tb_c12; tb_c11; end
+def tb_c13; tb_c12; end; def tb_c14; tb_c13; end; def tb_c15; tb_c14; end
+def tb_c16; tb_c15; end; def tb_c17; tb_c16; end; def tb_c18; tb_c17; end
+def tb_c19; tb_c18; end; def tb_c20; tb_c19; end; def tb_c21; tb_c20; end
+def tb_c22; tb_c21; end; def tb_c23; tb_c22; end; def tb_c24; tb_c23; end
+def tb_c25; tb_c24; end; def tb_c26; tb_c25; end; def tb_c27; tb_c26; end
+def tb_c28; tb_c27; end; def tb_c29; tb_c28; end; def tb_c30; tb_c29; end
+def tb_c31; tb_c30; end; def tb_c32; tb_c31; end; def tb_c33; tb_c32; end
+def tb_c34; tb_c33; end
+
+def tainted_box_v(flag)
+  (begin
+    _s = 1
+    flag ? tb_c34.at(0) : nil
+  end).v
+end
+
+begin
+  p tainted_box_v(false)
+rescue NoMethodError => e
+  puts "RESCUED:#{e.class}"
+end
+p tainted_box_v(true)

@@ -385,6 +385,17 @@ sp_int sp_re_match_next(mrb_regexp_pattern *pat, const char *str, sp_int pos) {S
   sp_re_set_last_match(pat, str, caps, n);
   return sp_re_caps[0] - pos;
 }
+/* sp_re_match_next for a subject whose bytes a block may write in place: the search reads str, and the registers
+   take kept, a kept copy of str made before the walk, so a match does not copy the subject. */
+sp_int sp_re_match_next_kept(mrb_regexp_pattern *pat, const char *str, const char *kept, sp_int pos) {SP_GC_ROOT_STR(str); SP_GC_ROOT_STR(kept);
+  if (pos == 0) sp_re_check_subject(str);
+  if (!str) return -1;
+  int caps[64];
+  int n = spinel_re_exec(pat, str, (int64_t)sp_str_byte_len(str), pos, caps, 64, sp_str_is_binary(str));
+  if (n <= 0 || caps[0] < 0) return -1;
+  sp_re_set_last_match(pat, kept, caps, n);
+  return sp_re_caps[0] - pos;
+}
 /* MatchData#inspect: CRuby's #<MatchData "full" 1:"g1" ...> (named groups
    render by name; unmatched groups render nil). */
 const char *sp_MatchData_inspect(sp_MatchData *m) {SP_GC_ROOT(m);

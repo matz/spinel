@@ -15192,6 +15192,21 @@ sp_RbVal sp_enum_with_index_kept(sp_Enumerator *e, sp_PolyArray *items, sp_PolyA
    returns it); 2 for group_by, whose String keys are copied as a Hash
    copies one; 0 otherwise */
 int sp_enum_with_index_copies(sp_Enumerator *e);
+/* with_index over a gsub or gsub! Enumerator: one substitution's walk (sp_poly_cold.c). e is NULL for another
+   Enumerator. The with_index loop roots pat, s and out. */
+typedef struct {
+  sp_Enumerator *e;
+  sp_RbVal pat;          /* the Regexp, or the String pattern, read at each search */
+  const char *s;         /* a kept copy of the subject: the target of the last match's registers */
+  const char *ob;        /* the receiver's payload when the walk started */
+  sp_String *out;
+  sp_int len, pos, st, en;
+  int re, bang, matched, live;
+} sp_GsubWalk;
+void sp_enum_gsub_walk_init(sp_GsubWalk *w, sp_Enumerator *e);
+int sp_enum_gsub_walk_next(sp_GsubWalk *w, sp_PolyArray *items);
+void sp_enum_gsub_walk_put(sp_GsubWalk *w, sp_RbVal v);
+sp_RbVal sp_enum_gsub_walk_finish(sp_GsubWalk *w);
 /* __enum_named's Enumerator: a copy of the each Enumerator e labeled m, so a
    stored Enumerator a blockless call was made on keeps its own label (its
    each answers itself); a generator's, whose run a copy would share, is

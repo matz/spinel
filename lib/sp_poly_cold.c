@@ -7022,10 +7022,12 @@ sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk) {
   sp_String *out = sp_String_new(""); SP_GC_ROOT(out);
   out->binary = sp_str_is_binary(s);
   sp_int pos = 0; int matched = 0;
+  /* (a miss leaves the registers at the last match, which `$~` reads once the call returns: nil for no match) */
+  sp_re_clear_last_match();
   while (pos <= len) {
     sp_int st, en;
     if (re) {
-      if (sp_re_match_at((mrb_regexp_pattern *)pat.v.p, s, pos) < 0) break;
+      if (sp_re_match_next((mrb_regexp_pattern *)pat.v.p, s, pos) < 0) break;
       sp_re_sub_matched = 1;
       st = sp_re_caps[0]; en = sp_re_caps[1];
     }
@@ -7033,6 +7035,7 @@ sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk) {
       const char *h = plen <= len - pos ? (const char *)memmem(s + pos, (size_t)(len - pos), ps, (size_t)plen) : NULL;
       if (!h) break;
       st = (sp_int)(h - s); en = st + plen;
+      sp_re_set_lit_match(s, st, en);
     }
     matched = 1;
     sp_String_append_n(out, s + pos, (size_t)(st - pos));
@@ -7046,6 +7049,116 @@ sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk) {
   if (!bang) return sp_box_str_new(res);
   if (!matched) return sp_box_nil();
   return sp_poly_str_become(recv, res);
+}
+/* with_index over a gsub or gsub! Enumerator: the walk of one substitution, driven by the with_index loop
+   (emit_enum_with_index_expr). w->e stays NULL for another Enumerator. Each search reads the receiver's bytes
+   and a String pattern's bytes as they are then, as CRuby reads them.
+   The match registers take a copy of the subject. For a subject of up to SP_GSUB_WALK_SNAP bytes each match
+   copies it, so `$~` has the bytes of its own search, as in CRuby, which embeds a String of up to 615 bytes. A longer
+   subject is copied once, before the walk, so its matches do not copy it. */
+#define SP_GSUB_WALK_SNAP 615
+void sp_enum_gsub_walk_init(sp_GsubWalk *w, sp_Enumerator *e) {
+  memset(w, 0, sizeof *w);
+  w->pat = sp_box_nil();
+  if (!e || !e->meth || (strncmp(e->meth, "gsub(", 5) != 0 && strncmp(e->meth, "gsub!(", 6) != 0)) return;
+  SP_GC_ROOT(e);
+  /* an object of the program is its #to_str, as CRuby converts it */
+  sp_RbVal pat = sp_poly_pattern_conv(e->sub_pat);
+  SP_GC_ROOT_RBVAL(pat);
+  int re = pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX;
+  if (!re && !sp_rbval_is_string(pat)) sp_scan_bad_pattern(pat);
+  const char *cur = sp_poly_to_s(e->source);
+  const char *s = sp_str_keep(cur); SP_GC_ROOT_STR(s);
+  sp_String *out = sp_String_new("");
+  out->binary = sp_str_is_binary(s);
+  w->pat = pat; w->re = re; w->bang = e->meth[4] == '!';
+  w->live = sp_rbval_is_string(e->source);
+  w->ob = cur; w->s = s; w->len = (sp_int)sp_str_byte_len(s); w->out = out;
+  /* (a miss leaves the registers at the last match, which `$~` reads once the call returns: nil for no match) */
+  sp_re_clear_last_match();
+  w->e = e;
+}
+/* the subject's bytes now: the receiver's payload, which sp_enum_gsub_walk_put has found at its first address and
+   byte length */
+static const char *sp_enum_gsub_walk_text(sp_GsubWalk *w) {
+  return w->live ? sp_poly_to_s(w->e->source) : w->s;
+}
+/* The header of a subject past SP_GSUB_WALK_SNAP bytes that a block can write in place, or NULL. CRuby raises
+   for a write of such a subject, whose bytes it shares with the match. The header's hash word is 0 after a
+   write of the bytes (sp_fd_publish, the setbyte functions), so sp_enum_gsub_walk_next sets it to the hash
+   before a block call and sp_enum_gsub_walk_put reads it after. */
+static sp_str_hdr *sp_enum_gsub_walk_hdr(sp_GsubWalk *w, const char *cur) {
+  if (!w->live || w->len <= SP_GSUB_WALK_SNAP) return NULL;
+  unsigned char m = ((const unsigned char *)cur)[-1];
+  return m == 0xfd || m == 0xfe ? ((sp_str_hdr *)(cur - 1)) - 1 : NULL;
+}
+/* The next match at or after w->pos: the block's first argument is pushed onto items (the match's text, or for
+   a String pattern the pattern, the object CRuby passes), and the match registers are set to the match. 0 once
+   the subject has no further match. */
+int sp_enum_gsub_walk_next(sp_GsubWalk *w, sp_PolyArray *items) {
+  if (w->pos > w->len) return 0;
+  const char *s = sp_enum_gsub_walk_text(w);
+  int snap = w->live && w->len <= SP_GSUB_WALK_SNAP;
+  sp_int st, en;
+  if (w->re) {
+    mrb_regexp_pattern *rp = (mrb_regexp_pattern *)w->pat.v.p;
+    if ((snap ? sp_re_match_next(rp, s, w->pos) : sp_re_match_next_kept(rp, s, w->s, w->pos)) < 0) return 0;
+    sp_re_sub_matched = 1;
+    st = sp_re_caps[0]; en = sp_re_caps[1];
+  }
+  else {
+    const char *ps = sp_poly_to_s(w->pat);
+    sp_int plen = (sp_int)sp_str_byte_len(ps), left = w->len - w->pos;
+    const char *h = plen <= left ? (const char *)memmem(s + w->pos, (size_t)left, ps, (size_t)plen) : NULL;
+    if (!h) return 0;
+    st = (sp_int)(h - s); en = st + plen;
+    sp_re_set_lit_match(snap ? s : w->s, st, en);
+  }
+  /* (the registers' copy of the subject, which sp_enum_gsub_walk_finish sets them to again) */
+  if (sp_re_last_str) w->s = sp_re_last_str;
+  s = sp_enum_gsub_walk_text(w);
+  w->matched = 1; w->st = st; w->en = en;
+  sp_str_hdr *hd = sp_enum_gsub_walk_hdr(w, s);
+  if (hd && !hd->hash) { uint64_t h = sp_str_hash(s); hd->hash = h ? h : 1; }
+  sp_String_append_n(w->out, s + w->pos, (size_t)(st - w->pos));
+  sp_PolyArray_push(items, w->re ? sp_box_str_new(sp_str_substr(s, st, en - st)) : w->pat);
+  return 1;
+}
+/* After the block call of the match: the block's value v is appended as the String it is now, so a String the
+   block returns again for a later match keeps this match's bytes. A receiver whose bytes the block moved or
+   whose byte length it changed raises RuntimeError, as CRuby's gsub and gsub! do. */
+void sp_enum_gsub_walk_put(sp_GsubWalk *w, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);
+  sp_String_append_bin(w->out, sp_poly_to_s(v));
+  const char *cur = sp_enum_gsub_walk_text(w);
+  /* (CRuby compares the address and the byte length of the receiver bytes. A subject of up to SP_GSUB_WALK_SNAP
+     bytes is embedded there and has one address, so only its byte length is compared.) */
+  if (w->live) {
+    if ((sp_int)sp_str_byte_len(cur) != w->len || (cur != w->ob && w->len > SP_GSUB_WALK_SNAP))
+      sp_raise_cls("RuntimeError", "string modified");
+    w->ob = cur;
+    sp_str_hdr *hd = sp_enum_gsub_walk_hdr(w, cur);
+    if (hd && !hd->hash) sp_raise_cls("RuntimeError", "string modified");
+  }
+  if (w->en == w->st) {
+    if (w->st < w->len) sp_String_append_n(w->out, cur + w->st, 1);
+    w->pos = w->en + 1;
+  }
+  else w->pos = w->en;
+}
+/* The substitution's value, once no match is left: the new String, or for gsub! the receiver with the new
+   contents, nil where nothing matched. The match registers are those of the last match (a block may have
+   matched something else since), or cleared where the subject had no match. */
+sp_RbVal sp_enum_gsub_walk_finish(sp_GsubWalk *w) {
+  if (!w->matched) sp_re_clear_last_match();
+  else if (w->re) (void)sp_re_match_next((mrb_regexp_pattern *)w->pat.v.p, w->s, w->st);
+  else sp_re_set_lit_match(w->s, w->st, w->en);
+  const char *s = sp_enum_gsub_walk_text(w);
+  if (w->pos < w->len) sp_String_append_n(w->out, s + w->pos, (size_t)(w->len - w->pos));
+  const char *res = sp_str_dup(w->out->data); SP_GC_ROOT_STR(res);
+  if (!w->bang) return sp_box_str_new(res);
+  if (!w->matched) return sp_box_nil();
+  return sp_poly_str_become(w->e->source, res);
 }
 
 sp_int sp_proc_compose_fn(void *cap, sp_int argc, sp_int *args) {

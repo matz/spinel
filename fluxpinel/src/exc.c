@@ -326,6 +326,20 @@ static void fx_mark_copy(const sp_Exception *from, sp_Exception *to) {
   if (n) fx_mark_note(to, n);
 }
 
+/* The mark and the ivars of the exception from go to its copy to. */
+static void fx_exc_copy_state(sp_RbVal from, sp_RbVal to) {
+  SP_GC_ROOT_RBVAL(from);
+  SP_GC_ROOT_RBVAL(to);
+  fx_mark_copy((const sp_Exception *)from.v.p, (sp_Exception *)to.v.p);
+  sp_RbVal names = fx_send(from, "instance_variables", 0, NULL);
+  SP_GC_ROOT_RBVAL(names);
+  for (sp_int i = 0; i < sp_poly_length(names); i++) {
+    sp_RbVal args[2] = { sp_poly_arr_get(names, i), sp_box_nil() };
+    args[1] = fx_send(from, "instance_variable_get", 1, args);
+    fx_send(to, "instance_variable_set", 2, args);
+  }
+}
+
 /* The name that the node n reads, for the search of the node of the error:
    the method of a call or of an operator assignment, or a constant. */
 static int fx_mark_name(const pm_node_t *n, sp_sym *out) {
@@ -574,14 +588,7 @@ static int fx_exc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
     SP_GC_ROOT_RBVAL(r);
     sp_RbVal c = fx_exc_box(name[0] == 'c' ? sp_exc_clone(e) : sp_exc_dup(e));
     SP_GC_ROOT_RBVAL(c);
-    fx_mark_copy(e, (sp_Exception *)c.v.p);
-    sp_RbVal names = fx_send(r, "instance_variables", 0, NULL);
-    SP_GC_ROOT_RBVAL(names);
-    for (sp_int i = 0; i < sp_poly_length(names); i++) {
-      sp_RbVal args[2] = { sp_poly_arr_get(names, i), sp_box_nil() };
-      args[1] = fx_send(r, "instance_variable_get", 1, args);
-      fx_send(c, "instance_variable_set", 2, args);
-    }
+    fx_exc_copy_state(r, c);
     *out = c;
     return 1;
   }
@@ -653,10 +660,28 @@ static const char *fx_exc_message_hook(sp_Exception *e) {
   return s;
 }
 
+/* The runtime copies an exception: it raises a frozen exception that has
+   a backtrace as a copy (sp_raise_exc), and exception(msg) of the runtime
+   makes one. The copy takes the ivars that the walker keeps for the
+   exception. The hook of a kernel, which copies its own, runs first. */
+static void (*fx_exc_copy_kernel)(void *, void *);
+
+static void fx_exc_copy_hook(void *from, void *to) {
+  if (fx_exc_copy_kernel) fx_exc_copy_kernel(from, to);
+  FX_HOOKED({
+    if (fx_exc_has_holder(from))
+      fx_exc_copy_state(fx_exc_box((sp_Exception *)from), fx_exc_box((sp_Exception *)to));
+    else
+      fx_mark_copy((const sp_Exception *)from, (sp_Exception *)to);
+  });
+}
+
 static void fx_exc_hooks(void) {
   sp_user_exc_parent_fn = fx_exc_parent;
   sp_user_exc_to_s_fn = fx_exc_to_s_hook;
   sp_user_exc_message_fn = fx_exc_message_hook;
+  fx_exc_copy_kernel = sp_exc_bivar_copy_fn;
+  sp_exc_bivar_copy_fn = fx_exc_copy_hook;
 }
 
 #undef FX_IS

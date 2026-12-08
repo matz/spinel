@@ -383,7 +383,9 @@ static void fx_bt_land(sp_Exception *e) {
   if (keep) return;
   L.bt = NULL;
   L.bt_node = NULL;
-  if (e && e->backtrace) return;
+  /* a frozen exception takes no trace, as in the code of spinel: the
+     runtime raises a frozen exception that has one as a copy */
+  if (e && (e->backtrace || sp_gc_is_frozen(e))) return;
   SP_GC_SAVE();
   if (e) { SP_GC_ROOT(e); }
   FxFrameStack *s = fx_fs();
@@ -3376,7 +3378,7 @@ static sp_Exception *fx_caught_obj(FxCaught *c) {
   if (c->msg && !sp_exc_msg_empty_given(c->msg) && e->msg) c->msg = e->msg;
   c->obj = e;
   /* the backtrace that the landing read (fx_bt_land) for a raise by name */
-  if (!e->backtrace && L.bt) {
+  if (!e->backtrace && L.bt && !sp_gc_is_frozen(e)) {
     sp_Exception_set_backtrace(e, L.bt);
     fx_mark_note(e, L.bt_node);
   }

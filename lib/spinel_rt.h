@@ -11811,8 +11811,26 @@ static sp_RbVal sp_poly_join_v(sp_RbVal v, const char *sep) {
   return sp_box_str_new(sp_poly_join(v, sep));
 }
 sp_RbVal sp_poly_fiber_join(sp_RbVal v);
-static sp_PolyArray*sp_PolyPolyHash_keys(sp_PolyPolyHash*h){SP_GC_ROOT(h);sp_PolyArray*a=sp_PolyArray_new_cap(h->len);for(sp_int i=0;i<h->len;i++)a->data[i]=h->keys[h->order[i]];a->len=h->len;return a;}
-static sp_PolyArray*sp_PolyPolyHash_values(sp_PolyPolyHash*h){SP_GC_ROOT(h);sp_PolyArray*a=sp_PolyArray_new_cap(h->len);for(sp_int i=0;i<h->len;i++)a->data[i]=h->vals[h->order[i]];a->len=h->len;return a;}
+static sp_PolyArray *sp_PolyPolyHash_keys(sp_PolyPolyHash *h) {
+  if (SP_UNLIKELY(!h)) sp_nil_recv("keys");
+  SP_GC_ROOT(h);
+  sp_PolyArray *a = sp_PolyArray_new_cap(h->len);
+  SP_GC_ROOT(a);
+  while (SP_UNLIKELY(a->cap < h->len)) sp_PolyArray_grow_to(a, h->len);
+  for (sp_int i = 0; i < h->len; i++) a->data[i] = h->keys[h->order[i]];
+  a->len = h->len;
+  return a;
+}
+static sp_PolyArray *sp_PolyPolyHash_values(sp_PolyPolyHash *h) {
+  if (SP_UNLIKELY(!h)) sp_nil_recv("values");
+  SP_GC_ROOT(h);
+  sp_PolyArray *a = sp_PolyArray_new_cap(h->len);
+  SP_GC_ROOT(a);
+  while (SP_UNLIKELY(a->cap < h->len)) sp_PolyArray_grow_to(a, h->len);
+  for (sp_int i = 0; i < h->len; i++) a->data[i] = h->vals[h->order[i]];
+  a->len = h->len;
+  return a;
+}
 
 /* Hash#keys / #values on a poly receiver -- e.g. an evidence-free empty `{}`
    that stayed poly, or a hash read back out of a poly slot. Dispatch on the
@@ -11895,7 +11913,12 @@ const char*sp_PolyPolyHash_inspect(sp_PolyPolyHash*h);
    and stays as a same-type round-trip. */
 static sp_PolyPolyHash*sp_StrIntHash_invert_poly(sp_StrIntHash*h){SP_GC_ROOT(h);sp_PolyPolyHash*r=sp_PolyPolyHash_new();SP_GC_ROOT(r);if (SP_UNLIKELY(!h)) sp_nil_recv("invert");for(sp_int i=0;i<h->len;i++)sp_PolyPolyHash_set(r,sp_box_oint(sp_StrIntHash_vget(h,h->order[i])),sp_box_str_new(h->order[i]));return r;}
 static sp_PolyPolyHash*sp_IntStrHash_invert(sp_IntStrHash*h){SP_GC_ROOT(h);sp_PolyPolyHash*r=sp_PolyPolyHash_new();if (SP_UNLIKELY(!h)) sp_nil_recv("invert");for(sp_int i=0;i<h->len;i++)sp_PolyPolyHash_set(r,SP_SEBOX(sp_IntStrHash_get_e(h,h->order[i])),sp_box_int(h->order[i]));return r;}
-static sp_bool sp_PolyPolyHash_eq(sp_PolyPolyHash*a,sp_PolyPolyHash*b){if(a==b)return TRUE;if(!a||!b||a->len!=b->len)return FALSE;if(a->len==0)return TRUE;SP_GC_ROOT(a);SP_GC_ROOT(b);for(sp_int i=0;i<a->len;i++){sp_int ai=a->order[i];sp_RbVal k=a->keys[ai],va=a->vals[ai];SP_GC_ROOT_RBVAL(va);sp_int bi=sp_PolyPolyHash_find_slot(b,k);if(bi<0)return FALSE;if(!sp_poly_rb_equal(va,b->vals[bi]))return FALSE;}return TRUE;}
+static sp_bool sp_PolyPolyHash_eq(sp_PolyPolyHash *a, sp_PolyPolyHash *b) {
+  if (a == b) return TRUE;
+  if (!a || !b || a->len != b->len) return FALSE;
+  if (a->len == 0) return TRUE;
+  return sp_poly_hash_eq_cross(sp_box_obj(a, SP_BUILTIN_POLY_POLY_HASH), sp_box_obj(b, SP_BUILTIN_POLY_POLY_HASH), FALSE);
+}
 /* --- cross-variant hash equality ------------------------------------------
    Boxed key/value of the i-th insertion-ordered pair, per variant. */
 void sp_poly_hash_pair_i(sp_RbVal h, sp_int i, sp_RbVal *k, sp_RbVal *v);

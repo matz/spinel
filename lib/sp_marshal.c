@@ -595,17 +595,15 @@ static long sp_mar_rlong(sp_mar_rd *r) {
 static char *sp_mar_rstr(sp_mar_rd *r, long n) {
   if (n < 0) n = 0;
   size_t want = (size_t)n;
-  if (want == SIZE_MAX) sp_oom_die();
-  char *out = sp_str_alloc_raw(want + 1);
   size_t avail = r->pos < r->len ? r->len - r->pos : 0;
   size_t take = want < avail ? want : avail;
+  char *out = sp_str_alloc_raw(take + 1);
   if (take > 0) {
     memcpy(out, r->s + r->pos, take);
     r->pos += take;
   }
-  if (take < want) memset(out + take, 0, want - take);
-  out[want] = 0;
-  sp_str_set_len(out, want);
+  out[take] = 0;
+  sp_str_set_len(out, take);
   return out;
 }
 /* Reserve the next object-link id (nil placeholder so a self-ref resolves). */
@@ -621,10 +619,6 @@ static int sp_mar_reg(sp_mar_rd *r) {
   int id = r->nobj; r->objs[r->nobj++] = mk_nil(); return id;
 }
 static sp_sym mar_intern(const char *name) { return sp_marshal_v.sym_intern ? sp_marshal_v.sym_intern(name) : 0; }
-static sp_sym mar_intern_n(const char *name, size_t len) {
-  if (sp_sym_intern_n_fn) return sp_sym_intern_n_fn(name, len);
-  return mar_intern(name);
-}
 static sp_RbVal sp_mar_r(sp_mar_rd *r);
 /* `C`: an instance of a user subclass of Array or Hash (#7449), its class,
    the builtin's record, and with `ivars` (an `I` around it) the ivars after
@@ -743,13 +737,14 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
       long n = sp_mar_rlong(r);
       size_t want = n > 0 ? (size_t)n : 0;
       size_t avail = r->pos < r->len ? r->len - r->pos : 0;
+      size_t take = want <= avail ? want : avail;
       sp_sym sym;
-      if (sp_sym_intern_n_fn && want <= avail) {
-        sym = sp_sym_intern_n_fn(r->s + r->pos, want);
-        r->pos += want;
+      if (sp_sym_intern_n_fn) {
+        sym = sp_sym_intern_n_fn(take ? r->s + r->pos : "", take);
+        r->pos += take;
       } else {
         char *name = sp_mar_rstr(r, n); SP_GC_ROOT(name);
-        sym = mar_intern_n(name, want);
+        sym = mar_intern(name);
       }
       if (r->nsym >= r->csym) {
         size_t nc = r->csym ? (size_t)r->csym * 2 : 16;

@@ -382,6 +382,7 @@ void fx_tu_init(void) {
   sp_stack_overflow_raise_fn = sp_raise_stack_overflow;
   sp_stack_guard_init();
   sp_json_sym_intern_fn = sp_sym_intern;
+  sp_sym_intern_n_fn = sp_sym_intern_n;
 #endif
   sp_class_name_fn = fx_class_to_s;
   sp_gc_mark_globals_hook = fx_mark_globals;

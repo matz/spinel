@@ -363,7 +363,8 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
       } \
       return r; \
     } \
-    T *r = T##_new_cap(h->len); \
+    T *r = (T *)sp_gc_alloc(sizeof(T), T##_fin, SCAN); \
+    T##_init_cap(r, sp_hash_cap_for(h->len)); \
     r->default_v = h->default_v; \
     r->default_nil = h->default_nil; \
     memcpy(r->order, h->order, (size_t)h->len * sizeof(SP_HK_##KK##_TYPE)); \
@@ -652,7 +653,8 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
       sp_gc_payload_resize(r, 0, (size_t)cap * T##_slot_bytes); \
       return r; \
     } \
-    T *r = T##_new_cap(h->len); \
+    T *r = (T *)sp_gc_alloc(sizeof(T), T##_fin, SCAN); \
+    T##_init_cap(r, sp_hash_cap_for(h->len)); \
     r->default_v = h->default_v; \
     memcpy(r->order, h->order, (size_t)h->len * sizeof(SP_HK_##KK##_TYPE)); \
     r->len = h->len; \

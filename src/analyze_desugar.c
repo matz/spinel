@@ -42072,6 +42072,7 @@ typedef struct { char **v; int n; } BivNames;
 static BivNames g_biv_kept[BIVF_N];
 static int g_biv_collect = BIVF_NONE;   /* the family a reopening's rewrite records into */
 static const BivNames *g_biv_only;      /* a subclass's rewrite: these names alone */
+static int g_biv_struct;                /* the rewrite is a Struct's (desugar_struct_member_ivars) */
 static int biv_family(const char *cn) {
   if (!cn) return BIVF_NONE;
   if (sp_streq(cn, "Array")) return BIVF_ARRAY;
@@ -42152,8 +42153,10 @@ static void biv_rewrite(Compiler *c, NodeTable *nt, int node, int mode) {
       biv_is_reflective_set(nt, node))
     c->bivar_table = 1;
   if (k == NK_InstanceVariableTargetNode && biv_takes(nt_str(nt, node, "name")))
-    unsupported_feature(c, node, "an instance variable of a builtin value as a multiple-assignment target: "
-                                 "assign it on its own (`@a = x`)");
+    unsupported_feature(c, node, g_biv_struct ? "an instance variable named as a Struct member as a multiple-assignment target: "
+                                                "assign it on its own (`@a = x`)"
+                                              : "an instance variable of a builtin value as a multiple-assignment target: "
+                                                "assign it on its own (`@a = x`)");
   if (k == NK_DefinedNode) {
     int v = nt_ref(nt, node, "value");
     if (v >= 0 && nt_kind(nt, v) == NK_InstanceVariableReadNode && nt_str(nt, v, "name") && biv_takes(nt_str(nt, v, "name"))) {
@@ -42619,6 +42622,123 @@ int desugar_builtin_ivars(Compiler *c) {
 int desugar_builtin_ivars_subclasses(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = biv_subclasses(c, nt, nt->count);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
+/* ---- an ivar named as a Struct member, in the Struct's own methods -------
+ *
+ *   S = Struct.new(:x) do
+ *     def own = @x
+ *     def put(v) = (@x = v)
+ *   end
+ *
+ * A member is no instance variable in CRuby: `@x` in S's method is the
+ * instance's own ivar beside the member, nil until written, the one
+ * instance_variable_get(:@x) reads. The holder keeps the member in a slot
+ * named @x, so the method's `@x` read and wrote the member. It reads and
+ * writes the ivar through the reflective calls instead (biv_def's
+ * BIV_OBJECT form), which keep it in the object's table beside the member
+ * (infer_ivar_types); the member's accessors keep the slot. Only the
+ * members' names are rewritten: another ivar stays a field. The classes are
+ * a Struct.new write's block, a class under a Struct.new call, a class under
+ * one of those, and a reopening of any of them, by name; a class of the
+ * same name elsewhere reads the same ivar through the same call. A Data
+ * class is left alone. */
+typedef struct { const char *name; BivNames mem; } SmivStruct;
+static int smiv_find(const SmivStruct *v, int n, const char *name) {
+  for (int i = 0; name && i < n; i++) if (v[i].name && sp_streq(v[i].name, name)) return i;
+  return -1;
+}
+static void smiv_members(NodeTable *nt, int call, BivNames *out) {
+  int ac; const int *av = nt_call_args(nt, call, &ac);
+  for (int i = 0; i < ac; i++) {
+    const char *m = nt_kind(nt, av[i]) == NK_SymbolNode ? nt_str(nt, av[i], "value") : NULL;
+    char ivb[256];
+    if (!m) continue;
+    snprintf(ivb, sizeof ivb, "@%s", m);
+    biv_names_add(out, ivb);
+  }
+}
+/* class definition m's Struct, by its superclass or its name: -1 for none */
+static int smiv_struct_of(Compiler *c, NodeTable *nt, int m, SmivStruct **v, int *n) {
+  int rec = class_def_record(nt, m);
+  if (rec >= 0) {
+    if (class_def_record_is_data(nt, rec)) return -1;
+    SmivStruct e = { nt_kind(nt, m) == NK_ConstantWriteNode ? class_def_bare_key(c, m) : NULL, { NULL, 0 } };
+    smiv_members(nt, rec, &e.mem);
+    *v = sp_xrealloc(*v, sizeof **v * (size_t)(*n + 1));
+    (*v)[(*n)++] = e;
+    return *n - 1;
+  }
+  if (nt_kind(nt, m) != NK_ClassNode) return -1;
+  const char *cn = class_def_bare_key(c, m);
+  int sup = class_def_super(nt, m);
+  if (sup < 0) return smiv_find(*v, *n, cn);
+  if (class_def_is_record_call(nt, sup) && class_def_record_is_data(nt, sup)) return -1;
+  int from = nt_kind(nt, sup) == NK_ConstantReadNode ? smiv_find(*v, *n, nt_key_name(nt, sup)) : -1;
+  if (!class_def_is_record_call(nt, sup) && from < 0) return -1;
+  SmivStruct e = { cn, { NULL, 0 } };
+  if (from >= 0)
+    for (int i = 0; i < (*v)[from].mem.n; i++) biv_names_add(&e.mem, (*v)[from].mem.v[i]);
+  else smiv_members(nt, sup, &e.mem);
+  *v = sp_xrealloc(*v, sizeof **v * (size_t)(*n + 1));
+  (*v)[(*n)++] = e;
+  return *n - 1;
+}
+int desugar_struct_member_ivars(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  SmivStruct *v = NULL; int nv = 0;
+  int *of = sp_xmalloc(sizeof(int) * (size_t)(n0 ? n0 : 1));
+  for (int m = 0; m < n0; m++) of[m] = -2;
+  /* (a class under a Struct may come before it in the source: the walk
+     repeats until no definition finds its Struct) */
+  for (int again = 1; again;) {
+    again = 0;
+    for (int m = 0; m < n0; m++) {
+      if (of[m] != -2) continue;
+      NodeKind k = nt_kind(nt, m);
+      if (k != NK_ClassNode && k != NK_ConstantWriteNode && k != NK_LocalVariableWriteNode) { of[m] = -1; continue; }
+      if (k != NK_ClassNode && class_def_record(nt, m) < 0) { of[m] = -1; continue; }
+      int s = smiv_struct_of(c, nt, m, &v, &nv);
+      if (s >= 0) { of[m] = s; again = 1; }
+    }
+  }
+  for (int m = 0; m < n0; m++) {
+    if (of[m] < 0 || !v[of[m]].mem.n) continue;
+    int body = class_def_body(nt, m);
+    if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
+    int bn = 0; const int *bs0 = nt_arr(nt, body, "body", &bn);
+    int *bs = sp_xmalloc(sizeof(int) * (size_t)(bn ? bn : 1));
+    memcpy(bs, bs0, sizeof(int) * (size_t)bn);
+    g_biv_only = &v[of[m]].mem;
+    g_biv_struct = 1;
+    for (int k = 0; k < bn; k++) {
+      int d = bs[k];
+      /* `private def m ...`: the def is the call's argument */
+      if (nt_kind(nt, d) == NK_CallNode && nt_str(nt, d, "name") && visibility_of_name(nt_str(nt, d, "name"))) {
+        int ac; const int *av = nt_call_args(nt, d, &ac);
+        d = ac == 1 ? av[0] : -1;
+      }
+      if (d < 0 || nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0) continue;
+      /* a member's bind_call helper (desugar_bind_member_helpers) is the
+         accessor, which reads the member */
+      const char *dn = nt_str(nt, d, "name");
+      if (dn && !strncmp(dn, "__bind ", 7)) continue;
+      int before = nt->count;
+      biv_def(c, nt, d, BIV_OBJECT);
+      if (nt->count != before) changed = 1;
+    }
+    g_biv_only = NULL;
+    g_biv_struct = 0;
+    free(bs);
+  }
+  for (int i = 0; i < nv; i++) {
+    for (int j = 0; j < v[i].mem.n; j++) free(v[i].mem.v[j]);
+    free(v[i].mem.v);
+  }
+  free(v); free(of);
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }

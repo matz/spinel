@@ -99,10 +99,22 @@ p utf.byterindex(/é/, 3), md($~)
 p utf.byterindex(/é/, 1), md($~)
 p utf.byterindex(/a/, 0), md($~)
 p "é".byterindex(/(?=.)/, 2), md($~)
+p "a😀b😀".byterindex(/a|😀/, 5), md($~)
+p "ababa".byterindex(/(?<=a)b/, 2), md($~)
+p "ababa".byterindex(/(?<=a)b/, 4), md($~)
 bin = "héllo".b
 p bin.byterindex(/\xA9/n), md($~)
 p bin.byterindex(/\xC3/n, 2), md($~)
 p bin.byterindex(/\xC3/n, 1), md($~)
+
+# Long greedy runs, trailing misses, split greedy, and early-only hits
+long_a = "a" * 10000
+p long_a.byterindex(/(a+)/), $~[1], $~.byteoffset(0)
+p (long_a + "b").byterindex(/a+/), $~[0], $~.byteoffset(0)
+p ("a" * 5000 + "x" * 5000).byterindex(/(a+)/), $~[1], $~.byteoffset(0)
+p ("a" + "x" * 10000).byterindex(/a/), $~[0], $~.byteoffset(0)
+/(stale)/ =~ "stale"
+p ("x" * 10000).byterindex(/y/), md($~)
 
 # ---- 3. String#gsub and String#sub ----
 # Zero matches: fresh copy, preserves encoding, clears $~, bang returns nil

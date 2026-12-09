@@ -71,6 +71,52 @@ const char *builtin_name_kw_taken(const char *name, int npos);
    or a BALK of a library the program requires.
    The `**` split's gate. */
 int builtin_name_kwless(const char *name);
+/* Accepted positional counts projected from builtin_arity.inc (builtin_names.c). */
+typedef struct {
+  const char *cls;
+  const char *m;
+  int min;
+  int max;
+  const char *lo_exp;
+  const char *hi_exp;
+  int blk_min;
+  int blk_max;
+  const char *blk_lo_exp;
+  const char *blk_hi_exp;
+  const char *feature;
+} SpAritySpec;
+int builtin_method_arity(const char *cls, const char *m, int *out);
+int builtin_method_known(const char *cls, const char *m);
+int builtin_method_known_any(const char *m);
+int builtin_method_fixed_any(const char *m);
+const char *builtin_method_params(const char *owner, const char *m, int *in_c);
+int builtin_class_arity_spec(const char *cls, const char *m, int *min, int *max,
+                             const char **lo_exp, const char **hi_exp);
+int builtin_class_arity_spec_blk(const char *cls, const char *m, int *min, int *max,
+                                 const char **lo_exp, const char **hi_exp);
+int builtin_class_arity_unproved(const char *cls, const char *m);
+int builtin_counts_when_walked(const char *cls, const char *m);
+int builtin_splat_forward_bounded(const char *m, int cap);
+int builtin_name_arity_span(const char *name, int with_block, int *lo, int *hi);
+int builtin_recv_arity_span(const char *name, int *lo, int *hi);
+int builtin_recv_owner_classes(const char *name, const char **out, int cap);
+int builtin_method_names(const char *cls, const char **out, int cap);
+int builtin_cmethod_known(const char *cls, const char *name);
+int builtin_cmethod_takes_argc(const char *cls, const char *name, int argc);
+int builtin_cmethod_known_any(const char *name);
+int builtin_cmethod_name_any(const char *name);
+int builtin_cmethod_span(const char *cls, const char *name, int *lo, int *hi);
+int builtin_kernel_fn_span(const char *name, int with_block, int *lo, int *hi);
+int builtin_super_cmethod_known(const char *cls, const char *name);
+void builtin_cmethod_each(const char *cls, void (*fn)(void *, const char *), void *ud);
+int builtin_io_method_known(const char *m);
+const SpAritySpec *builtin_arity_spec_find(const char *cls, const char *name, int cside, int every_lib);
+int builtin_arity_spec_row(const char *cls, const char *name, int cside,
+                           int with_block, int argc, char *exp, size_t n);
+const char *builtin_arity_expected(const char *cls, const char *name, int with_block, int argc,
+                                   char *exp, size_t n);
+int builtin_arity_admits(const char *cls, const char *name, int argc);
+int builtin_arity_tables_agree(void);
 int is_method_name_reflection(const char *n); /* send family, method public_method instance_method define_method define_singleton_method alias_method singleton_method respond_to? method_defined? */
 int is_code_eval_name(const char *n);  /* eval class_eval module_eval instance_eval: given its code as a String */
 int is_symbol_conversion(const char *n); /* to_sym intern: a Symbol made of a value */

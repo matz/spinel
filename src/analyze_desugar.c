@@ -40353,6 +40353,10 @@ int desugar_builtin_qualified_const_reads(Compiler *c) {
    builtin method of the class and no method the class's bodies define, are
    the builtin value's own (`self.split`). Also handles statements spliced
    into the reopening later by the walk. */
+static int rbself_id_cmp(const void *a, const void *b) {
+  int x = *(const int *)a, y = *(const int *)b;
+  return (x > y) - (x < y);
+}
 int desugar_builtin_reopen_self_calls_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int owner = lc->owner;
@@ -40360,8 +40364,18 @@ int desugar_builtin_reopen_self_calls_at(Compiler *c, LowerCtx *lc, int id) {
   const char *cn = class_def_key(c, owner);
   if (!cn || !rbself_builtin(cn)) return 0;
   char *defs[512]; int nd = 0, n0 = nt->count, changed = 0;
-  for (int m2 = 0; m2 < n0; m2++) {
-    if (!class_def_is_class(nt, m2)) continue;
+  /* (the class definitions, in the table's order: the kinds a class's definition can be, class_def_kinds) */
+  int *cds = NULL, ncd = 0, ccd = 0, ndk = 0;
+  const NodeKind *dk = class_def_kinds(&ndk);
+  for (int dh = 0; dh < ndk; dh++)
+    NT_FOREACH_KIND(nt, dk[dh], d) {
+      if (d >= n0 || !class_def_is_class(nt, d)) continue;
+      SP_VEC_ENSURE(cds, ccd, ncd + 1, 32);
+      cds[ncd++] = d;
+    }
+  if (ncd > 1) qsort(cds, (size_t)ncd, sizeof *cds, rbself_id_cmp);
+  for (int ci = 0; ci < ncd; ci++) {
+    int m2 = cds[ci];
     const char *cn2 = class_def_key(c, m2);
     if (!cn2 || !sp_streq(cn2, cn)) continue;
     int b2 = class_def_body(nt, m2);
@@ -40370,6 +40384,7 @@ int desugar_builtin_reopen_self_calls_at(Compiler *c, LowerCtx *lc, int id) {
       if (nt_kind(nt, bs2[q]) == NK_DefNode && nt_str(nt, bs2[q], "name"))
         defs[nd++] = (char *)nt_str(nt, bs2[q], "name");
   }
+  free(cds);
   rbself_defs(nt, id, defs, nd, &changed, rbself_kind(cn));
   if (changed) comp_grow_node_arrays(c);
   return changed;

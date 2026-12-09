@@ -37062,9 +37062,24 @@ static int mm_path_node(NodeTable *nt, int like, const char *qn) {
     char seg[256];
     if (len == 0 || len >= sizeof seg) return -1;
     memcpy(seg, p, len); seg[len] = 0;
-    int cp = fwd_new_node_like(nt, like, "ConstantPathNode");
-    nt_node_set_str(nt, cp, "name", seg);
-    nt_node_set_ref(nt, cp, "parent", path);
+    /* (made whole, it bumps no const_ver: a bump per split made every
+       reader keyed on it, class_is_blank_slate's table and the class
+       reference memo among them, rebuild per split. The readers:
+       class_is_blank_slate and class_builtin_superclass read the classes'
+       superclass nodes and constant writes, the path-write names the
+       constant-path writes and targets, ekh_sites_ensure keys on the node
+       count too, and the class reference memo holds no entry for a node
+       made since; program_has_basic_object, and program_has_blank_slate
+       through it, scans the constant reads by name, so a BasicObject
+       segment keeps the bump) */
+    int cp;
+    if (is_basic_object_name(seg)) {
+      cp = fwd_new_node_like(nt, like, "ConstantPathNode");
+      nt_node_set_str(nt, cp, "name", seg);
+      nt_node_set_ref(nt, cp, "parent", path);
+    }
+    else cp = nt_new_const_path(nt, like, seg, path);
+    if (cp < 0) return -1;
     nt_node_set_int(nt, cp, "class_test", 1);
     path = cp;
     p = e ? e + 2 : NULL;

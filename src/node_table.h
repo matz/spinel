@@ -842,6 +842,14 @@ int *nt_node_swap_arr(NodeTable *nt, int id, const char *key, const int *ids, in
 void nt_node_restore_arr(NodeTable *nt, int id, const char *key, int *held, int n);
 /* A new local variable read of name, counted in read_version. */
 int  nt_new_local_read(NodeTable *nt, const char *name);
+/* A new ConstantPathNode `parent::name` (`::name` for parent -1), its place
+   copied from like, named and linked as it is made. Its making bumps no
+   const_ver, as nt_new_node's append of a constant read does not: no
+   reader keyed on const_ver has seen the node. A caller whose name a
+   by-name scan of the constant reads looks for (program_has_basic_object's
+   BasicObject) names the node by nt_node_set_str instead, which bumps it.
+   -1 on OOM. */
+int  nt_new_const_path(NodeTable *nt, int like, const char *name, int parent);
 /* The table's version when an index was built, with its two counted parts.
    nt_stamp_holds answers whether every version bump since was a local
    variable read appended (nt_new_local_read) or, with renames, a call's name

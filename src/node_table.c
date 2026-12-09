@@ -1262,6 +1262,18 @@ int nt_new_local_read(NodeTable *nt, const char *name) {
   nt->read_version += nt->version - v;
   return id;
 }
+int nt_new_const_path(NodeTable *nt, int like, const char *name, int parent) {
+  unsigned cv = nt->const_ver;
+  int id = nt_new_node(nt, "ConstantPathNode");
+  if (id < 0) return -1;
+  nt_copy_loc(nt, id, like);
+  nt_node_set_str(nt, id, "name", name);
+  nt_node_set_ref(nt, id, "parent", parent);
+  /* (made whole before any reader sees it: an append, as nt_new_node's of a
+     constant read, which bumps no const_ver) */
+  nt->const_ver = cv;
+  return id;
+}
 NtStamp nt_stamp(const NodeTable *nt) {
   NtStamp s = { nt->version, nt->read_version, nt->rename_version };
   return s;

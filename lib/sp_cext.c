@@ -16,7 +16,10 @@ typedef struct sp_cext_handle {
     size_t pins;
     unsigned marked;
     unsigned in_pinned;
-} sp_cext_handle;
+    /* a handle's address is its VALUE: on a 32-bit target the struct is 28 bytes, and a handle
+       inside a chunk at an address ending in 0x0c read as a Symbol (SYMBOL_P); 16-byte alignment
+       keeps every handle clear of the immediate tags, as malloc's alignment did */
+} __attribute__((aligned(16))) sp_cext_handle;
 
 static void *allocate(size_t bytes) {
     void *p = malloc(bytes);

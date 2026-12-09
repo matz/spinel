@@ -42719,12 +42719,14 @@ static void smiv_lower_op_writes(NodeTable *nt, int node) {
   }
 }
 /* A member's ivar among multiple-assignment targets: the target becomes a
-   fresh local, and the ivar is written from it after the assignment, which
-   answers its value as before:
-     @x, @y = 1, 2  ->  (__r = (__t, @y = 1, 2); @x = __t; __r)
-   The write then takes the reflective form (biv_rewrite). */
-static int g_smiv_tmp;
-static void smiv_masgn_targets(NodeTable *nt, int holder, int **ws, int *nw) {
+   call of a writer the Struct is given for it, `__smiv x=` (spaced, as
+   __bind's are, so no def of the program's names it), on self:
+     @x, self.seen = 1, 2  ->  self.__smiv x=, self.seen = 1, 2
+   so the assignment writes its targets in their order, as CRuby's does; the
+   writer's `@x = v` takes the reflective form (biv_rewrite). The names that
+   need one are collected in g_smiv_writers. */
+static BivNames g_smiv_writers;
+static void smiv_masgn_targets(NodeTable *nt, int holder) {
   static const char *const lists[] = { "lefts", "rights" };
   for (int l = 0; l < 2; l++) {
     int n = 0; const int *ts0 = nt_arr(nt, holder, lists[l], &n);
@@ -42734,17 +42736,17 @@ static void smiv_masgn_targets(NodeTable *nt, int holder, int **ws, int *nw) {
       int t = i < n ? ts[i] : (l == 0 ? nt_ref(nt, holder, "rest") : -1);
       if (t >= 0 && nt_kind(nt, t) == NK_SplatNode) t = nt_ref(nt, t, "expression");
       if (t < 0) continue;
-      if (nt_kind(nt, t) == NK_MultiTargetNode) { smiv_masgn_targets(nt, t, ws, nw); continue; }
+      if (nt_kind(nt, t) == NK_MultiTargetNode) { smiv_masgn_targets(nt, t); continue; }
       if (nt_kind(nt, t) != NK_InstanceVariableTargetNode || !biv_names_has(g_biv_only, nt_str(nt, t, "name"))) continue;
-      char ivb[256], tmp[48];
+      char ivb[256], wn[300];
       snprintf(ivb, sizeof ivb, "%s", nt_str(nt, t, "name"));
-      snprintf(tmp, sizeof tmp, "__smiv_t%d", g_smiv_tmp++);
-      nt_node_reset_keep_loc(nt, t, "LocalVariableTargetNode");
-      nt_node_set_str(nt, t, "name", tmp);
-      int w = fwd_new_node_like(nt, t, "InstanceVariableWriteNode");
-      nt_node_set_str(nt, w, "name", ivb);
-      nt_node_set_ref(nt, w, "value", local_read_like(nt, t, tmp));
-      xc_push(ws, nw, w);
+      snprintf(wn, sizeof wn, "__smiv %s=", ivb + 1);
+      int self = fwd_new_node_like(nt, t, "SelfNode");
+      nt_node_reset_keep_loc(nt, t, "CallTargetNode");
+      nt_node_set_str(nt, t, "name", wn);
+      nt_node_set_ref(nt, t, "receiver", self);
+      nt_set_ignore_visibility(nt, t, 1);
+      biv_names_add(&g_smiv_writers, ivb);
     }
     free(ts);
   }
@@ -42753,6 +42755,19 @@ static void smiv_masgns(NodeTable *nt, int node) {
   if (node < 0) return;
   NodeKind k = nt_kind(nt, node);
   if (nt_is_scope_owner_kind(k) || k == NK_DefinedNode) return;
+  if (k == NK_CallNode && cbi_self_changing_block(nt, node)) {
+    /* the receiver and arguments are this method's code, a block is not */
+    smiv_masgns(nt, nt_ref(nt, node, "receiver"));
+    int an = nt_ref(nt, node, "arguments"), ac = 0;
+    const int *av0 = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+    int *av = sp_xmalloc(sizeof(int) * (size_t)(ac ? ac : 1));
+    if (ac) memcpy(av, av0, sizeof(int) * (size_t)ac);
+    for (int i = 0; i < ac; i++)
+      if (nt_kind(nt, av[i]) != NK_BlockArgumentNode && nt_kind(nt, av[i]) != NK_LambdaNode) smiv_masgns(nt, av[i]);
+    free(av);
+    return;
+  }
+  if (k == NK_MultiWriteNode) smiv_masgn_targets(nt, node);
   int nr = nt_num_refs(nt, node);
   for (int i = 0; i < nr; i++) smiv_masgns(nt, nt_ref_at(nt, node, i));
   int na = nt_num_arrs(nt, node);
@@ -42763,48 +42778,25 @@ static void smiv_masgns(NodeTable *nt, int node) {
     for (int j = 0; j < cnt; j++) smiv_masgns(nt, cp[j]);
     free(cp);
   }
-  if (k != NK_MultiWriteNode) return;
-  int *ws = NULL, nw = 0;
-  smiv_masgn_targets(nt, node, &ws, &nw);
-  if (!nw) return;
-  /* the assignment moves into a node of its own; this one becomes the
-     sequence around it */
-  int mw = fwd_new_node_like(nt, node, "MultiWriteNode");
-  int ln = 0, rn = 0;
-  const int *ls = nt_arr(nt, node, "lefts", &ln), *rs = nt_arr(nt, node, "rights", &rn);
-  int *lc = sp_xmalloc(sizeof(int) * (size_t)(ln + rn + 1));
-  memcpy(lc, ls, sizeof(int) * (size_t)ln);
-  memcpy(lc + ln, rs, sizeof(int) * (size_t)rn);
-  nt_node_set_arr(nt, mw, "lefts", lc, ln);
-  nt_node_set_arr(nt, mw, "rights", lc + ln, rn);
-  free(lc);
-  nt_node_set_ref(nt, mw, "rest", nt_ref(nt, node, "rest"));
-  nt_node_set_ref(nt, mw, "value", nt_ref(nt, node, "value"));
-  char rtmp[48];
-  snprintf(rtmp, sizeof rtmp, "__smiv_t%d", g_smiv_tmp++);
-  int rw = fwd_new_node_like(nt, node, "LocalVariableWriteNode");
-  nt_node_set_str(nt, rw, "name", rtmp);
-  nt_node_set_ref(nt, rw, "value", mw);
-  int *body = sp_xmalloc(sizeof(int) * (size_t)(nw + 2));
-  body[0] = rw;
-  memcpy(body + 1, ws, sizeof(int) * (size_t)nw);
-  body[nw + 1] = local_read_like(nt, node, rtmp);
-  int st = fwd_new_node_like(nt, node, "StatementsNode");
-  nt_node_set_arr(nt, st, "body", body, nw + 2);
-  nt_node_reset_keep_loc(nt, node, "ParenthesesNode");
-  nt_node_set_ref(nt, node, "body", st);
-  free(body); free(ws);
 }
 /* one of the Struct's instance methods: biv_def's rewrite, the members'
    names alone */
 static void smiv_def(Compiler *c, NodeTable *nt, int d) {
   int ps = nt_ref(nt, d, "parameters"), body = nt_ref(nt, d, "body");
-  smiv_masgns(nt, ps);
-  smiv_masgns(nt, body);
   smiv_lower_op_writes(nt, ps);
   smiv_lower_op_writes(nt, body);
   biv_rewrite(c, nt, ps, BIV_OBJECT);
   biv_rewrite(c, nt, body, BIV_OBJECT);
+}
+/* the instance def statement st of a class body holds (`private def m`
+   too), or -1 */
+static int smiv_def_of(NodeTable *nt, int st) {
+  int d = st;
+  if (nt_kind(nt, d) == NK_CallNode && nt_str(nt, d, "name") && visibility_of_name(nt_str(nt, d, "name"))) {
+    int ac; const int *av = nt_call_args(nt, d, &ac);
+    d = ac == 1 ? av[0] : -1;
+  }
+  return d >= 0 && nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0 ? d : -1;
 }
 int desugar_struct_member_ivars(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -42842,8 +42834,33 @@ int desugar_struct_member_ivars(Compiler *c) {
       if (nt_kind(nt, bs[k]) == NK_CallNode && biv_attr_kept(nt, bs[k], g_biv_only) && biv_attr_defs(nt, bs[k], &nb, &nnb)) { attrs = 1; continue; }
       xc_push(&nb, &nnb, bs[k]);
     }
-    if (attrs) { nt_node_set_arr(nt, body, "body", nb, nnb); changed = 1; }
     free(bs);
+    /* the multiple assignments first, for the writers they call */
+    for (int k = 0; k < nnb; k++) {
+      int d = smiv_def_of(nt, nb[k]);
+      if (d < 0) continue;
+      smiv_masgns(nt, nt_ref(nt, d, "parameters"));
+      smiv_masgns(nt, nt_ref(nt, d, "body"));
+    }
+    for (int w = 0; w < g_smiv_writers.n; w++) {
+      char wn[300];
+      snprintf(wn, sizeof wn, "__smiv %s=", g_smiv_writers.v[w] + 1);
+      int have = 0;
+      for (int k = 0; k < nnb && !have; k++) {
+        int d = smiv_def_of(nt, nb[k]);
+        have = d >= 0 && nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), wn);
+      }
+      if (have) continue;
+      int wr = fwd_new_node_like(nt, body, "InstanceVariableWriteNode");
+      nt_node_set_str(nt, wr, "name", g_smiv_writers.v[w]);
+      nt_node_set_ref(nt, wr, "value", local_read_like(nt, body, "val"));
+      int d = ma_def(nt, wn, 0, 1, wr, nt_int(nt, body, "node_line", 0));
+      if (d >= 0) { xc_push(&nb, &nnb, d); attrs = 1; }
+    }
+    for (int w = 0; w < g_smiv_writers.n; w++) free(g_smiv_writers.v[w]);
+    free(g_smiv_writers.v);
+    g_smiv_writers = (BivNames){ NULL, 0 };
+    if (attrs) { nt_node_set_arr(nt, body, "body", nb, nnb); changed = 1; }
     bs = nb; bn = nnb;
     for (int k = 0; k < bn; k++) {
       int d = bs[k];

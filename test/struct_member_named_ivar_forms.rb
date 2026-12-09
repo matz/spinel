@@ -43,3 +43,17 @@ Sd = Struct.new(:x) do
 end
 d = Sd.new(1)
 p d.d1, d.d2, d.d3, d.instance_variables, d.d4, d.x, d.instance_variable_get(:@x)
+
+# its targets are written in their order: a setter after the ivar reads
+# the ivar's new value, one before it the old
+So = Struct.new(:x) do
+  attr_reader :seen
+  def observed=(v)
+    @seen = [@x, v]
+  end
+  def go = (@x, self.observed = 1, 2; [@x, seen, x])
+  def back = (self.observed, @x = 3, 4; [@x, seen, x])
+end
+o = So.new(:m)
+p o.go, o.back
+p So.instance_methods(false).sort, So.private_instance_methods(false)

@@ -15633,6 +15633,18 @@ int pivs_callables(Compiler *c, int call, int *out, int cap) {
   memcpy(out, f->memo[m].hash, sizeof(int) * (size_t)f->memo[m].nhash);
   return f->memo[m].nhash;
 }
+/* Give class k, and every class under it, the object's table for the
+   ivars beside its Struct members: an inherited method's write reaches a
+   subclass instance. Answers whether any class took it. */
+static int struct_ivar_table_under(Compiler *c, int k) {
+  int changed = 0;
+  for (int d = 0; d < c->nclasses; d++) {
+    if (c->classes[d].computed_ivar_set) continue;
+    for (int x = d; x >= 0; x = c->classes[x].parent)
+      if (x == k) { c->classes[d].computed_ivar_set = 1; changed = 1; break; }
+  }
+  return changed;
+}
 /* Can the boxed receiver of instance_variable_set call `call` be an
    instance of class k (one poly_ivar_set_class takes)? Every class can
    when the analysis cannot bound them. */
@@ -16038,7 +16050,7 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
               /* a Struct member is no ivar (#2849): an ivar of its name goes
                  in the object's table, as a computed write's does */
               if (piv >= 0 && pk->is_struct && piv < pk->nmembers) {
-                if (!pk->computed_ivar_set && poly_ivar_set_reaches(c, id, k)) { pk->computed_ivar_set = 1; changed = 1; }
+                if (poly_ivar_set_reaches(c, id, k) && struct_ivar_table_under(c, k)) changed = 1;
                 continue;
               }
               if (piv < 0) continue;
@@ -16057,7 +16069,7 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
           ClassInfo *sk = &c->classes[tcid];
           int miv = comp_inst_ivar_index(sk, sym);
           if (miv >= 0 && miv < sk->nmembers) {
-            if (!sk->computed_ivar_set) { sk->computed_ivar_set = 1; changed = 1; }
+            if (struct_ivar_table_under(c, tcid)) changed = 1;
             tcid = -1;
           }
         }

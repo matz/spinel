@@ -496,7 +496,7 @@ static inline int sp_slab_owns(const void *p) { return (uintptr_t)p - sp_slab_ba
  * the calling worker's size-class chunks, in the current epoch's young
  * generation; sp_slab_alloc_raw a payload no sweep frees. A block's generation, mark and finalizer bit live in its chunk's
  * bitmaps, which is what the sweep reads (sp_slab_sweep_worker) and the
- * mark sets (sp_slab_mark). A size past the largest class, or the allocator
+ * mark sets (sp_slab_mark_claimed). A size past the largest class, or the allocator
  * off (SPINEL_GC_SLAB=0), falls back to calloc/malloc, and such a block goes
  * on the young/old LISTS instead; sp_slab_owns tells the two apart by
  * address: every chunk lives inside one reserved range. sp_slab_release, at
@@ -515,9 +515,10 @@ void  sp_slab_mark_pinned(void);         /* the mark's roots: the pinned Strings
 int   sp_slab_is_live(const void *p);    /* allocated, in some generation */
 void  sp_slab_describe(const void *p);   /* the verifiers: what the bitmaps say about a slot */
 void  sp_slab_verify_all(void);          /* SPINEL_GC_VERIFY: the bitmaps against their invariants */
-/* the mark: sets the slot's mark bit, promotes a young slot (unless `aging`
-   keeps it young); 0 when the slot was already marked this cycle */
-int   sp_slab_mark(const void *p, int aging, int *was_young);
+/* the mark: caller has already claimed the object's header mark stamp; sets
+   the slot's mark bit and (when `promote`) its old bit. `par` selects atomic
+   bitmap updates for parallel mark vs plain writes under serial STW mark. */
+void  sp_slab_mark_claimed(const void *p, int promote, int par);
 extern unsigned sp_slab_epoch;
 extern SP_TLS unsigned long sp_slab_frees;   /* this thread's explicit frees, counted */
 void  sp_slab_epoch_flip(void);          /* under the barrier: new allocations go to the other parity */

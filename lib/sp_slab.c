@@ -895,7 +895,7 @@ static void *sp_gc_alloc_or_collect(size_t need, void (*fin)(void *)) {
   void *p = sp_slab_alloc_body(need, 0, fin != NULL, 1, 1);
   if (SP_EXPECT(p != NULL, 1)) return p;
 #ifndef SP_GC_NONE
-  sp_gc_full_next = 1;
+  SP_ATOMIC_STORE(&sp_gc_full_next, 1, __ATOMIC_RELAXED);
 #ifdef SP_THREADS
   sp_gc_collect_request();
 #else
@@ -1271,27 +1271,34 @@ void *sp_pl_realloc(void *p, size_t newn) {
 }
 
 /* ---- the mark ----
-   The mark bit of a slot, set by whichever marker reaches it first, and
-   promotion: a young slot the mark reaches becomes old here, which is what
-   the concurrent sweep needs (it will not write the bit, and it frees what
-   is young and unmarked). `aging` keeps a first-time survivor young: the
-   sweep carries it into the next epoch instead. Returns 0 when the slot
-   was already marked this cycle, else 1, with *was_young telling a promotion
-   (or an aged survivor) from an old object reached again. */
-int sp_slab_mark(const void *p, int aging, int *was_young) {
+   The caller (sp_gc_mark) has already claimed the object's header mark stamp
+   and determined whether it was young (`promote`). Because only the winning
+   marker reaches here for a given slot, neither `mark[w]` nor `old[w]` needs
+   to be pre-loaded; under serial STW mark (`par == 0`) plain writes suffice
+   with zero locked instructions, while parallel mark (`par != 0`) uses
+   relaxed atomic fetch-or so markers hitting distinct bits in the same word
+   stay race-free. */
+void sp_slab_mark_claimed(const void *p, int promote, int par) {
   sp_slab_loc l; sp_slab_locate(p, &l);
-  if (bm_load(&l.bm->mark[l.w]) & l.bit) { *was_young = 0; return 0; }
-  uint64_t o = bm_or(&l.bm->mark[l.w], l.bit);
-  if (o & l.bit) { *was_young = 0; return 0; }
-  if (!sf_load_rlx(&l.ch->has_mark)) sf_store_rlx(&l.ch->has_mark, 1);
-  uint64_t ow = bm_load(&l.bm->old[l.w]);
-  if (ow & l.bit) { *was_young = 0; return 1; }
-  *was_young = 1;
-  if (!aging) {
-    bm_or(&l.bm->old[l.w], l.bit);
-    if (!sf_load_rlx(&l.ch->has_old)) sf_store_rlx(&l.ch->has_old, 1);
+#ifdef SP_THREADS
+  if (par) {
+    SP_ATOMIC_FETCH_OR((sp_bm_aword *)&l.bm->mark[l.w], l.bit, __ATOMIC_RELAXED);
+    if (!sf_load_rlx(&l.ch->has_mark)) sf_store_rlx(&l.ch->has_mark, 1);
+    if (promote) {
+      SP_ATOMIC_FETCH_OR((sp_bm_aword *)&l.bm->old[l.w], l.bit, __ATOMIC_RELAXED);
+      if (!sf_load_rlx(&l.ch->has_old)) sf_store_rlx(&l.ch->has_old, 1);
+    }
+    return;
   }
-  return 1;
+#else
+  (void)par;
+#endif
+  l.bm->mark[l.w] |= l.bit;
+  if (!l.ch->has_mark) l.ch->has_mark = 1;
+  if (promote) {
+    l.bm->old[l.w] |= l.bit;
+    if (!l.ch->has_old) l.ch->has_old = 1;
+  }
 }
 /* ---- the sweep ----
    Under the barrier, before the sweep of the epoch that just closed starts:

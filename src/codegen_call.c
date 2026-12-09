@@ -5445,6 +5445,38 @@ static void emit_dyn_name_sym(Compiler *c, int sym, Buf *b) {
    switch over the name's symbol for arm, a call of the arm's name, unless
    a case of its name came first (seen) or the arm does not resolve or
    cannot be emitted. */
+/* An arm of a dynamic send that is only its receiver's method_missing: the
+   split desugar_missing_method_calls made of the call, `recv.instance_of?(K)
+   ? (__mm_why_set(0); recv.method_missing(:name, args, &blk)) : recv.name(args)`,
+   with no method of the name (the else call resolves to none) and the
+   method_missing mm_mi. Its predicate, the instance_of? test, is answered
+   into *pred, and the class it names into *cls. */
+static int dsend_arm_only_mm(Compiler *c, int arm, int mm_mi, int *pred, const char **cls) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, arm) != NK_IfNode) return 0;
+  int pr = nt_ref(nt, arm, "predicate"), ts = nt_ref(nt, arm, "statements"), el = nt_ref(nt, arm, "subsequent");
+  if (pr < 0 || ts < 0 || el < 0 || nt_kind(nt, pr) != NK_CallNode || !sp_streq(nt_str(nt, pr, "name"), "instance_of?")) return 0;
+  int pn = 0; const int *pv = nt_call_args(nt, pr, &pn);
+  if (pn != 1 || !nt_is_const_ref_kind(nt_kind(nt, pv[0])) || !nt_str(nt, pv[0], "name")) return 0;
+  int tn = 0; const int *tv = nt_arr(nt, ts, "body", &tn);
+  if (tn != 1) return 0;
+  int x = tv[0];
+  if (nt_kind(nt, x) == NK_ParenthesesNode) x = nt_ref(nt, x, "body");
+  int xn = 0; const int *xv = x >= 0 && nt_kind(nt, x) == NK_StatementsNode ? nt_arr(nt, x, "body", &xn) : NULL;
+  if (xn != 2 || nt_kind(nt, xv[0]) != NK_CallNode || !sp_streq(nt_str(nt, xv[0], "name"), "__mm_why_set")) return 0;
+  int wn = 0; const int *wv = nt_call_args(nt, xv[0], &wn);
+  if (wn != 1 || nt_kind(nt, wv[0]) != NK_IntegerNode || nt_int(nt, wv[0], "value", -1) != 0) return 0;
+  int mm = xv[1];
+  if (nt_kind(nt, mm) != NK_CallNode || !sp_streq(nt_str(nt, mm, "name"), "method_missing") ||
+      nt_int(nt, mm, "mm_why", 0) != 1 || cplan_user(c, mm).mi != mm_mi) return 0;
+  int es = nt_ref(nt, el, "statements");
+  int en = 0; const int *ev = es >= 0 ? nt_arr(nt, es, "body", &en) : NULL;
+  if (en != 1 || nt_kind(nt, ev[0]) != NK_CallNode || cplan_user(c, ev[0]).mi >= 0 ||
+      !ty_is_unknown_or_void(repr_of(c, ev[0]).as_ty)) return 0;
+  *pred = pr; *cls = nt_str(nt, pv[0], "name");
+  return 1;
+}
+
 static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen, int *nseen, Buf *b) {
   const NodeTable *nt = c->nt;
   TyKind at = repr_of(c, arm).as_ty;
@@ -5947,8 +5979,37 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
            !nt_int(nt, id, "dsend_splat_name", 0) &&
            !(nt_ref(nt, id, "block") >= 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode);
   int *seen = sp_xcalloc((size_t)(narm > 0 ? narm : 1), sizeof(int)), nseen = 0;
+  /* The arms that are only the receiver's method_missing (dsend_arm_only_mm),
+     where the default is that same method_missing with no guard: one case
+     for all their names, which tests the arms' common predicate and goes to
+     the default, whose call hands the method the same symbol, or raises the
+     arms' NoMethodError. Emitted an arm each, the method_missing -- and a
+     literal block spliced into it -- came once per name, and a send nested
+     in its own block multiplied the output by the count at each level.
+     Should the default not emit, the arms are emitted as they were
+     (mm_left). */
+  int mm_skip = -1, *mm_left = NULL, nmm_left = 0, mm_pred = -1;
+  const char *mm_cls = NULL;
+  if (!mo && !mcall && !dt && recv >= 0) {
+    for (int k = 0; k < narm && mm_skip < 0; k++)
+      if (nt_int(nt, arms[k], "dsend_mm", 0) && nt_ref(nt, arms[k], "dsend_mm_guard") < 0) mm_skip = cplan_user(c, arms[k]).mi;
+    if (mm_skip >= 0) mm_left = sp_xcalloc((size_t)(narm > 0 ? narm : 1), sizeof(int));
+  }
   for (int k = 0; k < narm; k++) {
     if (dt && nt_str(nt, arms[k], "dyn_name") && dsend_table_answers(c, nt_str(nt, arms[k], "dyn_name"))) continue;
+    { int pr = -1; const char *pc = NULL;
+      const char *dn = nt_str(nt, arms[k], "dyn_name");
+      if (mm_skip >= 0 && dn && !sp_streq(dn, "method_missing") && dsend_arm_only_mm(c, arms[k], mm_skip, &pr, &pc) &&
+          (!mm_cls || sp_streq(mm_cls, pc))) {
+        int sid = comp_sym_intern(c, dn), dup = 0;
+        for (int q = 0; q < nseen && !dup; q++) dup = seen[q] == sid;
+        for (int q = 0; q < nmm_left && !dup; q++) dup = comp_sym_intern(c, nt_str(nt, mm_left[q], "dyn_name")) == sid;
+        if (!dup) {
+          if (mm_pred < 0) { mm_pred = pr; mm_cls = pc; }
+          mm_left[nmm_left++] = arms[k];
+        }
+        continue;
+      } }
     if (mcall) {
       int ami = cplan_user(c, arms[k]).mi;
       const char *dn = nt_str(nt, arms[k], "dyn_name");
@@ -5988,11 +6049,18 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     seen[nseen++] = fin_sid[i];
   }
   free(fin_cls.p);
-  if (!mo) emit_dynamic_send_arity_cases(c, id, recv_held || !dsr ? recv : nt_ref(nt, arms[0], "receiver"), t, seen, nseen, dt, b);
-  free(seen);
-  buf_puts(b, "default: ");
-  if (dflt_label) buf_printf(b, "_sp_dflt%d: ; ", t);
+  /* (the arity cases are no arm left to the default: theirs is taken first) */
+  if (nmm_left) {
+    seen = sp_xrealloc(seen, sizeof(int) * (size_t)(nseen + nmm_left + 1));
+    for (int k = 0; k < nmm_left; k++) seen[nseen + k] = comp_sym_intern(c, nt_str(nt, mm_left[k], "dyn_name"));
+  }
+  if (!mo) emit_dynamic_send_arity_cases(c, id, recv_held || !dsr ? recv : nt_ref(nt, arms[0], "receiver"), t, seen, nmm_left ? nseen + nmm_left : nseen, dt, b);
+  if (!nmm_left) {
+    buf_puts(b, "default: ");
+    if (dflt_label) buf_printf(b, "_sp_dflt%d: ; ", t);
+  }
   if (dt) {
+    free(seen); free(mm_left);
     emit_dynamic_send_table_call(c, id, recv_held || !dsr ? recv : nt_ref(nt, arms[0], "receiver"), t, b);
     view_pop(c, dsend_view);
     view_unbind(sv_nargov);
@@ -6026,6 +6094,39 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     arm_probe_end(c, &ap, mm_ok);
     view_unbind(sv_mm);
   }
+  if (nmm_left) {
+    /* the arms left to the default: one case that tests their predicate, or
+       each its own where the default did not emit or the test does not */
+    Buf gc = {0, 0, 0}, gpre = {0, 0, 0};
+    volatile int g_ok = 0;
+    if (mm_ok && !mm_cond.p) {
+      ArmProbe gp; arm_probe_begin(c, &gp, &gpre);
+      if (setjmp(g_unsup_recover) == 0) { emit_cond(c, mm_pred, &gc); g_ok = 1; }
+      else arm_probe_dropped(&gp);
+      arm_probe_end(c, &gp, g_ok);
+    }
+    if (g_ok) {
+      for (int k = 0; k < nmm_left; k++) buf_printf(b, "case %d: ", comp_sym_intern(c, nt_str(nt, mm_left[k], "dyn_name")));
+      buf_puts(b, "{ ");
+      if (gpre.p && gpre.len) buf_puts(b, gpre.p);
+      buf_printf(b, "if (%s) goto _sp_dflt%d; sp_raise_nomethod(sp_nomethod_msg(sp_sym_to_s(_t%d), ", gc.p ? gc.p : "0", t, t);
+      emit_boxed(c, recv, b);
+      buf_printf(b, ")); _r%d = sp_box_nil(); break; }\n", t);
+      dflt_label = 1;
+    }
+    else {
+      int nsk = nseen;
+      for (int k = 0; k < nmm_left; k++) {
+        MtabMark mt_was = mtab_push(c, mm_left[k]);
+        emit_dynamic_send_arm(c, mm_left[k], t, mo, seen, &nsk, b);
+        mtab_pop(c, mt_was);
+      }
+    }
+    free(gc.p); free(gpre.p);
+    buf_puts(b, "default: ");
+    if (dflt_label) buf_printf(b, "_sp_dflt%d: ; ", t);
+  }
+  free(seen); free(mm_left);
   if (mm_ok) {
     buf_puts(b, "{ ");
     if (mm_pre.p && mm_pre.len) buf_puts(b, mm_pre.p);

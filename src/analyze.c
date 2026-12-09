@@ -18868,8 +18868,8 @@ int desugar_user_backtick_at(Compiler *c, LowerCtx *lc, int id) {
 }
 
 /* IO.popen(cmd, mode) { |io| ... } / IO.popen(cmd, &:read) ->
-   IO.__sp_popen(...): the block form reads the command's output through a
-   pipe and reaps the child (builtins/io_popen.rb, spliced by the parser).
+   IO.__sp_popen(...): the block form reads the command's output, or writes
+   its input, through a pipe and reaps the child (builtins/io_popen.rb, spliced by the parser).
    Only when that method is there and the call has a block (LR_POPEN_BLOCK's
    row); the blockless form keeps its refusal. */
 int desugar_io_popen_block_gate(Compiler *c, LowerCtx *lc) {
@@ -18884,13 +18884,13 @@ int desugar_io_popen_block_gate(Compiler *c, LowerCtx *lc) {
 static const LowerRow *popen_block_site(const NodeTable *nt, int id) {
   const LowerRow *r = lower_row_nt(nt, id, LR_POPEN_BLOCK);
   if (!r) return NULL;
-  /* only a read: the mode, when given, is a literal "r", "rb", "rt", ...
-     A write mode or one known only at run time keeps the compile-time
+  /* only a read or a write: the mode, when given, is a literal "r", "wb", ...
+     A mode of both ("r+") or one known only at run time keeps the compile-time
      refusal (#7199) rather than a NotImplementedError when it runs. */
   int an; const int *av = nt_call_args(nt, id, &an);
   if (an >= 2 && nt_kind(nt, av[1]) != NK_KeywordHashNode) {
     const char *mode = nt_kind(nt, av[1]) == NK_StringNode ? nt_str(nt, av[1], "content") : NULL;
-    if (!mode || mode[0] != 'r' || strchr(mode, '+')) return NULL;
+    if (!mode || (mode[0] != 'r' && mode[0] != 'w') || strchr(mode, '+')) return NULL;
   }
   return r;
 }

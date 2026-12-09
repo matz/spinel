@@ -1,0 +1,172 @@
+== String#inspect & String#dump ==
+plain inspect len=0: 2 ok=true
+plain dump len=0: 2 ok=true
+plain inspect len=5: 7 ok=true
+plain dump len=5: 7 ok=true
+plain inspect len=20: 22 ok=true
+plain dump len=20: 22 ok=true
+plain inspect len=1500: 1502 ok=true
+plain dump len=1500: 1502 ok=true
+esc inspect: "\""
+esc dump: "\""
+esc inspect: "\\"
+esc dump: "\\"
+esc inspect: "\#{x}"
+esc dump: "\#{x}"
+esc inspect: "\#$g"
+esc dump: "\#$g"
+esc inspect: "\#@i"
+esc dump: "\#@i"
+esc inspect: "\#@@c"
+esc dump: "\#@@c"
+esc inspect: "#a"
+esc dump: "#a"
+esc inspect: "#"
+esc dump: "#"
+esc inspect: "\#{"
+esc dump: "\#{"
+esc inspect: "\#$"
+esc dump: "\#$"
+esc inspect: "\#@"
+esc dump: "\#@"
+esc inspect: "a\"b\\c\#{d}"
+esc dump: "a\"b\\c\#{d}"
+ctrl utf8 inspect: "\u0000\u0001\u0002\u0003\u0004\u0005\u0006\a\b\t\n\v\f\r\u000E\u000F\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001A\e\u001C\u001D\u001E\u001F\u007F"
+ctrl utf8 dump: "\x00\x01\x02\x03\x04\x05\x06\a\b\t\n\v\f\r\x0E\x0F\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1A\e\x1C\x1D\x1E\x1F\x7F"
+ctrl bin inspect: "\x00\x01\x02\x03\x04\x05\x06\a\b\t\n\v\f\r\x0E\x0F\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1A\e\x1C\x1D\x1E\x1F\x7F"
+ctrl bin dump: "\x00\x01\x02\x03\x04\x05\x06\a\b\t\n\v\f\r\x0E\x0F\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1A\e\x1C\x1D\x1E\x1F\x7F"
+nul+digit inspect: "\u00001"
+nul+digit dump: "\x001"
+mid nul inspect: "a\u0000b\u0000c"
+mid nul dump: "a\x00b\x00c"
+u8 inspect: "café"
+u8 dump: "caf\u00E9"
+u8 inspect: "日本語"
+u8 dump: "\u65E5\u672C\u8A9E"
+u8 inspect: "😀"
+u8 dump: "\u{1F600}"
+u8 inspect: "\u0080\u0085\u009F"
+u8 dump: "\u0080\u0085\u009F"
+u8 inspect: "\u2028\u2029"
+u8 dump: "\u2028\u2029"
+u8 inspect: "\u0378"
+u8 dump: "\u0378"
+u8 inspect: "\u{E0080}"
+u8 dump: "\u{E0080}"
+u8 inspect: "a\u2028b😀c"
+u8 dump: "a\u2028b\u{1F600}c"
+badu8 inspect: "a\x80b"
+badu8 dump: "a\x80b"
+badu8 inspect: "\xC3"
+badu8 dump: "\xC3"
+badu8 inspect: "\xC0\xAF"
+badu8 dump: "\xC0\xAF"
+badu8 inspect: "\xED\xA0\x80"
+badu8 dump: "\xED\xA0\x80"
+badu8 inspect: "\xED\xB0\x80"
+badu8 dump: "\xED\xB0\x80"
+badu8 inspect: "\xF4\x90\x80\x80"
+badu8 dump: "\xF4\x90\x80\x80"
+badu8 inspect: "\xFF\xFE"
+badu8 dump: "\xFF\xFE"
+bin ascii inspect: "hello" enc=UTF-8
+bin ascii dump: "hello" enc=ASCII-8BIT
+bin high inspect: "ab\x00\x7F\x80\xC3\xA9\xFF"
+bin high dump: "ab\x00\x7F\x80\xC3\xA9\xFF" enc=ASCII-8BIT
+long_esc inspect len=2882 prefix="a\n\t\"\\#\u0001\u2028éa\n\t\"\\#\u0001
+long_esc dump len=3122 prefix="a\n\t\"\\#\x01\u2028\u00E9a\n\t\"\\#\x0
+long_bin inspect len=5602 prefix="\x00\x01\x80\xFF\x00\x01\x80\xFF\x00\x0
+long_bin dump len=5602 prefix="\x00\x01\x80\xFF\x00\x01\x80\xFF\x00\x0
+sym: :"a\x00"
+sym: :"a\x00b"
+sym: :foo
+sym: :foo?
+sym: :foo!
+sym: :foo=
+sym: :@a
+sym: :@@a
+sym: :$a
+sym: :+
+sym: :[]
+sym: :[]=
+sym: :<=>
+sym: :"a b"
+sym: :café
+sym: :"é\u0000"
+sym: :""
+== Array#inspect & Hash#inspect ==
+empty mut: []x {}y [] {}
+arr_mix: [0, 1, -1, 42, -999999999, true, false, nil, :foo, :foo?, :foo!, :foo=, :@a, :@@a, :$a, :+, :"a b", :"a\x00b", :café, "str\n\"", 1.5]
+h_sym_keys: {foo: 0, foo?: 1, foo!: 2, "foo=": 3, "@a": 4, "@@a": 5, "$a": 6, "+": 7, "[]": 8, "a b": 9, "a\x00b": 10, café: 11, "9a": 12, "": 13}
+h_non_sym: {1 => :one, "two" => 2, true => false, nil => nil, [3] => {a: 4}}
+sibling: [[1, 2], [1, 2]]
+cyc_a: [1, [...]]
+cyc_h: {a: 1, self: {...}}
+caught arr boom: inspect boom
+after arr boom: [1, OK, :ok]
+caught hash boom: inspect boom
+after hash boom: {a: OK, b: 2}
+big_arr len=1173 head=[-100, :item_1, -74, :item_3, -48, :item_5, -22, : tail=8, :item_147, 1824, :item_149]
+big_hash len=1073 head={k_0: 0, k_1: 7, k_2: 14, k_3: 21, k_4: 28, k_5: 3 tail=97: 679, k_98: 686, k_99: 693}
+== IO::Buffer#hexdump & #inspect ==
+b0 hexdump: nil
+b0 inspect: #<IO::Buffer 0xADDR+0 NULL>
+for('') hexdump: ""
+for('') inspect: #<IO::Buffer 0xADDR+0 EXTERNAL READONLY SLICE>
+freed hexdump: nil
+freed inspect: #<IO::Buffer 0xADDR+0 NULL>
+b20 default:
+0x00000000  30 31 32 33 34 35 36 37 38 39 41 42 43 44 45 46 0123456789ABCDEF
+0x00000010  00 1f 7f ff                                     ....
+b20 w=4:
+0x00000000  30 31 32 33 0123
+0x00000004  34 35 36 37 4567
+0x00000008  38 39 41 42 89AB
+0x0000000c  43 44 45 46 CDEF
+0x00000010  00 1f 7f ff ....
+b20 w=7 off=3 len=10:
+0x00000003  33 34 35 36 37 38 39 3456789
+0x0000000a  41 42 43             ABC
+b20 len=0: ""
+b20 tail default: 0x00000012  7f ff                                           ..
+b20 tail explicit: 0x00000012  7f ff                   ..
+b20 inspect:
+#<IO::Buffer 0xADDR+20 INTERNAL>
+0x00000000  30 31 32 33 34 35 36 37 38 39 41 42 43 44 45 46 0123456789ABCDEF
+0x00000010  00 1f 7f ff                                     ....
+b256 hexdump len=1231
+0x00000000  00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f ................
+0x00000010  10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f ................
+0x00000020  20 21 22 23 24 25 26 27 28 29 2a 2b 2c 2d 2e 2f  !"#$%&'()*+,-./
+0x00000030  30 31 32 33 34 35 36 37 38 39 3a 3b 3c 3d 3e 3f 0123456789:;<=>?
+0x00000040  40 41 42 43 44 45 46 47 48 49 4a 4b 4c 4d 4e 4f @ABCDEFGHIJKLMNO
+0x00000050  50 51 52 53 54 55 56 57 58 59 5a 5b 5c 5d 5e 5f PQRSTUVWXYZ[\]^_
+0x00000060  60 61 62 63 64 65 66 67 68 69 6a 6b 6c 6d 6e 6f `abcdefghijklmno
+0x00000070  70 71 72 73 74 75 76 77 78 79 7a 7b 7c 7d 7e 7f pqrstuvwxyz{|}~.
+0x00000080  80 81 82 83 84 85 86 87 88 89 8a 8b 8c 8d 8e 8f ................
+0x00000090  90 91 92 93 94 95 96 97 98 99 9a 9b 9c 9d 9e 9f ................
+0x000000a0  a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af ................
+0x000000b0  b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 ba bb bc bd be bf ................
+0x000000c0  c0 c1 c2 c3 c4 c5 c6 c7 c8 c9 ca cb cc cd ce cf ................
+0x000000d0  d0 d1 d2 d3 d4 d5 d6 d7 d8 d9 da db dc dd de df ................
+0x000000e0  e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 ea eb ec ed ee ef ................
+0x000000f0  f0 f1 f2 f3 f4 f5 f6 f7 f8 f9 fa fb fc fd fe ff ................
+b256 inspect:
+#<IO::Buffer 0xADDR+256 INTERNAL>
+0x00000000  00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f ................
+0x00000010  10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f ................
+0x00000020  20 21 22 23 24 25 26 27 28 29 2a 2b 2c 2d 2e 2f  !"#$%&'()*+,-./
+0x00000030  30 31 32 33 34 35 36 37 38 39 3a 3b 3c 3d 3e 3f 0123456789:;<=>?
+0x00000040  40 41 42 43 44 45 46 47 48 49 4a 4b 4c 4d 4e 4f @ABCDEFGHIJKLMNO
+0x00000050  50 51 52 53 54 55 56 57 58 59 5a 5b 5c 5d 5e 5f PQRSTUVWXYZ[\]^_
+0x00000060  60 61 62 63 64 65 66 67 68 69 6a 6b 6c 6d 6e 6f `abcdefghijklmno
+0x00000070  70 71 72 73 74 75 76 77 78 79 7a 7b 7c 7d 7e 7f pqrstuvwxyz{|}~.
+0x00000080  80 81 82 83 84 85 86 87 88 89 8a 8b 8c 8d 8e 8f ................
+0x00000090  90 91 92 93 94 95 96 97 98 99 9a 9b 9c 9d 9e 9f ................
+0x000000a0  a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af ................
+0x000000b0  b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 ba bb bc bd be bf ................
+0x000000c0  c0 c1 c2 c3 c4 c5 c6 c7 c8 c9 ca cb cc cd ce cf ................
+0x000000d0  d0 d1 d2 d3 d4 d5 d6 d7 d8 d9 da db dc dd de df ................
+0x000000e0  e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 ea eb ec ed ee ef ................
+0x000000f0  f0 f1 f2 f3 f4 f5 f6 f7 f8 f9 fa fb fc fd fe ff ................
+b300 inspect lines=18 last=(and 44 more bytes not printed)

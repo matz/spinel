@@ -59,8 +59,86 @@ static int sp_cp_inspect_escapes(uint32_t cp) {
     else hi = mid;
   }
   const char *gc = re_prop_gc_names[re_prop_gc_runs[lo] & ((1u << RE_PROP_GC_BITS) - 1)];
-  return !strcmp(gc, "Cc") || !strcmp(gc, "Zl") || !strcmp(gc, "Zp") ||
-         !strcmp(gc, "Cs") || !strcmp(gc, "Cn");
+  return (gc[0] == 'C' && (gc[1] == 'c' || gc[1] == 's' || gc[1] == 'n')) ||
+         (gc[0] == 'Z' && (gc[1] == 'l' || gc[1] == 'p'));
+}
+
+static const char SP_HEX_UP[] = "0123456789ABCDEF";
+
+static inline char *sp_w_hex2(char *w, unsigned char c) {
+  w[0] = '\\';
+  w[1] = 'x';
+  w[2] = SP_HEX_UP[c >> 4];
+  w[3] = SP_HEX_UP[c & 0x0F];
+  return w + 4;
+}
+
+static inline char *sp_w_u4(char *w, uint32_t cp) {
+  w[0] = '\\';
+  w[1] = 'u';
+  w[2] = SP_HEX_UP[(cp >> 12) & 0x0F];
+  w[3] = SP_HEX_UP[(cp >> 8) & 0x0F];
+  w[4] = SP_HEX_UP[(cp >> 4) & 0x0F];
+  w[5] = SP_HEX_UP[cp & 0x0F];
+  return w + 6;
+}
+
+static inline char *sp_w_ubrace(char *w, uint32_t cp) {
+  w[0] = '\\';
+  w[1] = 'u';
+  w[2] = '{';
+  w += 3;
+  char tmp[8];
+  int n = 0;
+  uint32_t v = cp;
+  do {
+    tmp[n++] = SP_HEX_UP[v & 0x0F];
+    v >>= 4;
+  } while (v);
+  while (n > 0) *w++ = tmp[--n];
+  *w++ = '}';
+  return w;
+}
+
+/* Stack-backed, GC-rooted scratch buffer: stays on the stack for short
+   outputs (<= 1024 bytes) and spills on demand to a GC-allocated string
+   (zero malloc/free, unwind-safe if sp_str_alloc raises SystemStackError). */
+typedef struct {
+  char *buf;
+  size_t len;
+  size_t cap;
+  char *gbuf;
+} sp_sbuf;
+
+static SP_NOINLINE void sp_sbuf_grow(sp_sbuf *b, size_t need) {
+  if (need > SIZE_MAX - b->len) sp_oom_die();
+  size_t min_cap = b->len + need;
+  size_t nc = b->cap;
+  while (nc < min_cap) {
+    if (nc > SIZE_MAX / 2) { nc = min_cap; break; }
+    nc *= 2;
+  }
+  char *nb = sp_str_alloc(nc);
+  if (b->len) memcpy(nb, b->buf, b->len);
+  b->buf = nb;
+  b->gbuf = nb;
+  b->cap = nc;
+}
+
+static inline void sp_sbuf_ensure(sp_sbuf *b, size_t need) {
+  if (SP_UNLIKELY(need > b->cap - b->len)) sp_sbuf_grow(b, need);
+}
+
+static inline int sp_str_inspect_plain_ascii(const char *s, size_t sl) {
+  for (size_t i = 0; i < sl; i++) {
+    unsigned char c = (unsigned char)s[i];
+    if (SP_UNLIKELY((unsigned)(c - 0x20) >= 0x5fu || c == '"' || c == '\\')) return 0;
+    if (SP_UNLIKELY(c == '#') && i + 1 < sl) {
+      unsigned char nx = (unsigned char)s[i + 1];
+      if (nx == '{' || nx == '$' || nx == '@') return 0;
+    }
+  }
+  return 1;
 }
 
 /* Hex-digit value, used by sp_str_undump's \xNN / \uNNNN unescape. */
@@ -69,44 +147,96 @@ static int _sp_hexval(unsigned char d){return (d<='9')?(d-'0'):(tolower(d)-'a'+1
 /* gsub/sub replacement backslash expansion (defined near sp_str_gsub). */
 static char *sp_str_rep_expand(const char *rep, const char *match, size_t mlen, size_t *olen);
 /* String#inspect: wrap in double quotes and escape \, ", \n, \t, \r,
-   plus any non-printable byte as \xNN. Output is always ASCII-safe. */
-static const char*sp_str_inspect_x(const char*s,int xctl){SP_GC_ROOT_STR(s);if(!s){char*r=sp_str_alloc_raw(4);r[0]='n';r[1]='i';r[2]='l';r[3]=0;return r;}size_t sl=sp_str_byte_len(s);size_t cap=(sl*6)+3;char*r=sp_str_alloc_raw(cap);size_t o=0;r[o++]='"';for(size_t i=0;i<sl;i++){unsigned char c=(unsigned char)s[i];if(c=='\\'||c=='"'){r[o++]='\\';r[o++]=c;}
-/* `#` is escaped only where it would start an interpolation (#3558) */
-else if(c=='#'&&i+1<sl&&(s[i+1]=='{'||s[i+1]=='$'||s[i+1]=='@')){r[o++]='\\';r[o++]='#';}
-else if(c=='\a'){r[o++]='\\';r[o++]='a';}
-else if(c=='\b'){r[o++]='\\';r[o++]='b';}
-else if(c=='\t'){r[o++]='\\';r[o++]='t';}
-else if(c=='\n'){r[o++]='\\';r[o++]='n';}
-else if(c=='\v'){r[o++]='\\';r[o++]='v';}
-else if(c=='\f'){r[o++]='\\';r[o++]='f';}
-else if(c=='\r'){r[o++]='\\';r[o++]='r';}
-else if(c==0x1b){r[o++]='\\';r[o++]='e';}
-else if(c<0x20||c==0x7f){/* other control bytes render as \uNNNN (UTF-8 default, matching CRuby source-literal strings); a BINARY string -- what pack and Random#bytes answer -- renders \xNN as CRuby does for ASCII-8BIT (#3553), and so does a US-ASCII Symbol name */if(xctl){snprintf(r+o,5,"\\x%02X",c);o+=4;}else{snprintf(r+o,7,"\\u%04X",c);o+=6;}}
-/* A byte that is not part of a valid UTF-8 sequence escapes as \xNN, the way
-   CRuby renders it: `"a\x80b".inspect` is "a\x80b". Passing the raw byte
-   through made the inspect output itself invalid UTF-8, so a terminal drew
-   U+FFFD -- inspect lost the one thing it was being asked about. An overlong
-   form, a surrogate half and a code point past U+10FFFF are no character
-   either: each of their bytes escapes ("\xED\xB0\x80", not "\uDC00"). A
-   BINARY string escapes every high byte, as the control-byte arm above
-   already does for it. A valid sequence is copied through unchanged. */
-else if(c>=0x80){
-  int extra=sp_str_is_binary(s)?0:sp_utf8_valid_len((const unsigned char*)s+i,sl-i)-1;
-  int ok=extra>0;
-  if(!ok){snprintf(r+o,5,"\\x%02X",c);o+=4;}
-  else{
-    /* a valid character that does not print is spelled by its codepoint,
-       as CRuby does: "\u0080", "\u2028", "\u{E0080}" */
-    uint32_t cp=(uint32_t)(c&(extra==1?0x1F:extra==2?0x0F:0x07));
-    for(int k=1;k<=extra;k++)cp=(cp<<6)|((unsigned char)s[i+(size_t)k]&0x3F);
-    if(sp_cp_inspect_escapes(cp)){
-      if(cp>0xFFFF){int w=snprintf(r+o,12,"\\u{%X}",(unsigned)cp);o+=(size_t)w;}
-      else{snprintf(r+o,7,"\\u%04X",(unsigned)cp);o+=6;}
+   plus any non-printable byte as \xNN / \uNNNN. */
+static const char *sp_str_inspect_x(const char *s, int xctl) {
+  SP_GC_ROOT_STR(s);
+  if (!s) {
+    char *r = sp_str_alloc(3);
+    r[0] = 'n'; r[1] = 'i'; r[2] = 'l';
+    sp_str_mark_ascii7(r);
+    return r;
+  }
+  size_t sl = sp_str_byte_len(s);
+  if (sp_str_inspect_plain_ascii(s, sl)) {
+    char *r = sp_str_alloc(sl + 2);
+    r[0] = '"';
+    if (sl) memcpy(r + 1, s, sl);
+    r[sl + 1] = '"';
+    sp_str_mark_ascii7(r);
+    return r;
+  }
+  int bin = sp_str_is_binary(s);
+  int ascii = 1;
+  char sb[1024];
+  sp_sbuf out = { sb, 0, sizeof(sb), NULL };
+  SP_GC_ROOT_STR(out.gbuf);
+  out.buf[out.len++] = '"';
+  for (size_t i = 0; i < sl; i++) {
+    sp_sbuf_ensure(&out, 12);
+    char *w = out.buf + out.len;
+    unsigned char c = (unsigned char)s[i];
+    if (c >= 0x20 && c < 0x7f) {
+      if (c == '\\' || c == '"') { *w++ = '\\'; *w++ = (char)c; }
+      /* `#` is escaped only where it would start an interpolation (#3558) */
+      else if (c == '#' && i + 1 < sl && (s[i + 1] == '{' || s[i + 1] == '$' || s[i + 1] == '@')) {
+        *w++ = '\\'; *w++ = '#';
+      } else {
+        *w++ = (char)c;
+      }
+    } else if (c < 0x20) {
+      switch (c) {
+        case '\a': *w++ = '\\'; *w++ = 'a'; break;
+        case '\b': *w++ = '\\'; *w++ = 'b'; break;
+        case '\t': *w++ = '\\'; *w++ = 't'; break;
+        case '\n': *w++ = '\\'; *w++ = 'n'; break;
+        case '\v': *w++ = '\\'; *w++ = 'v'; break;
+        case '\f': *w++ = '\\'; *w++ = 'f'; break;
+        case '\r': *w++ = '\\'; *w++ = 'r'; break;
+        case 0x1b: *w++ = '\\'; *w++ = 'e'; break;
+        default:
+          /* other control bytes render as \uNNNN (UTF-8 default, matching CRuby
+             source-literal strings); a BINARY string -- what pack and Random#bytes
+             answer -- renders \xNN as CRuby does for ASCII-8BIT (#3553), and so
+             does a US-ASCII Symbol name */
+          w = xctl ? sp_w_hex2(w, c) : sp_w_u4(w, c);
+          break;
+      }
+    } else if (c == 0x7f) {
+      w = xctl ? sp_w_hex2(w, c) : sp_w_u4(w, c);
+    } else {
+      /* A byte that is not part of a valid UTF-8 sequence escapes as \xNN, the
+         way CRuby renders it: `"a\x80b".inspect` is "a\x80b". An overlong form,
+         a surrogate half and a code point past U+10FFFF are no character either:
+         each of their bytes escapes ("\xED\xB0\x80", not "\uDC00"). A BINARY
+         string escapes every high byte. A valid sequence is copied through
+         unchanged unless it is non-printable. */
+      int extra = bin ? 0 : sp_utf8_valid_len((const unsigned char *)s + i, sl - i) - 1;
+      if (extra <= 0) {
+        w = sp_w_hex2(w, c);
+      } else {
+        /* a valid character that does not print is spelled by its codepoint,
+           as CRuby does: "\u0080", "\u2028", "\u{E0080}" */
+        uint32_t cp = (uint32_t)(c & (extra == 1 ? 0x1F : extra == 2 ? 0x0F : 0x07));
+        for (int k = 1; k <= extra; k++)
+          cp = (cp << 6) | ((unsigned char)s[i + (size_t)k] & 0x3F);
+        if (sp_cp_inspect_escapes(cp)) {
+          w = cp > 0xFFFFu ? sp_w_ubrace(w, cp) : sp_w_u4(w, cp);
+        } else {
+          for (int k = 0; k <= extra; k++) *w++ = s[i + (size_t)k];
+          ascii = 0;
+        }
+        i += (size_t)extra;
+      }
     }
-    else for(int k=0;k<=extra;k++)r[o++]=s[i+(size_t)k];
-    i+=(size_t)extra;}
+    out.len = (size_t)(w - out.buf);
+  }
+  sp_sbuf_ensure(&out, 1);
+  out.buf[out.len++] = '"';
+  char *r = sp_str_alloc(out.len);
+  memcpy(r, out.buf, out.len);
+  if (ascii) sp_str_mark_ascii7(r);
+  return r;
 }
-else{r[o++]=(char)c;}}r[o++]='"';r[o]=0;sp_str_set_len(r,o);return r;}
 const char*sp_str_inspect(const char*s){return sp_str_inspect_x(s,s&&sp_str_is_binary(s));}
 /* A Symbol with an ASCII name is US-ASCII in CRuby: :"a\x00" */
 static const char*sp_sym_name_quote(const char*n){return sp_str_inspect_x(n,n&&(sp_str_is_binary(n)||sp_str_ascii_only(n)));}
@@ -364,90 +494,140 @@ const char*sp_str_capitalize_ascii(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_
 /* rb_str_quote_unprintable in CRuby's string.c; bin is set for an
    ASCII-8BIT String */
 const char *sp_str_quote_unprintable(const char *s, size_t n, int bin) {
-  int printable = 1;
+  SP_GC_ROOT_STR(s);
+  int printable = 1, ascii = 1;
   for (size_t i = 0; i < n && printable; i++) {
     unsigned char ch = (unsigned char)s[i];
     if (ch < 0x20 || ch == 0x7f || (ch >= 0x80 && bin)) printable = 0;
     else if (ch >= 0x80) {
+      ascii = 0;
       int len = sp_utf8_valid_len((const unsigned char *)s + i, n - i);
       if (!len) { printable = 0; break; }
       uint32_t cp = len == 2 ? ch & 0x1F : len == 3 ? ch & 0x0F : ch & 0x07;
-      for (int j = 1; j < len; j++) cp = (cp << 6) | ((unsigned char)s[i + j] & 0x3F);
+      for (int j = 1; j < len; j++) cp = (cp << 6) | ((unsigned char)s[i + (size_t)j] & 0x3F);
       /* rb_enc_isprint, which takes U+0085 where String#inspect escapes it */
       if (sp_cp_inspect_escapes(cp) && cp != 0x85) printable = 0;
       i += (size_t)len - 1;
     }
   }
-  if (printable) return sp_str_from_bytes(s, n);
-  size_t cap = n * 10 + 1, o = 0;
-  char *buf = (char *)malloc(cap);
-  if (!buf) return sp_str_from_bytes(s, n);
-  for (size_t i = 0; i < n; i++) {
-    unsigned char ch = (unsigned char)s[i];
-    const char *esc = ch == '\n' ? "\\n" : ch == '\r' ? "\\r" : ch == '\t' ? "\\t" : ch == '\f' ? "\\f"
-                    : ch == '\v' ? "\\v" : ch == '\b' ? "\\b" : ch == '\a' ? "\\a" : ch == 033 ? "\\e"
-                    : ch == 0x7f ? "\\c?" : ch == 0 ? "\\0" : NULL;
-    if (esc) { o += (size_t)snprintf(buf + o, cap - o, "%s", esc); continue; }
-    if (ch >= 0x20 && ch < 0x7f) { buf[o++] = (char)ch; continue; }
-    if (ch < 0x20) { o += (size_t)snprintf(buf + o, cap - o, bin ? "\\x%02X" : "\\u%04X", ch); continue; }
-    int len = bin ? 0 : sp_utf8_valid_len((const unsigned char *)s + i, n - i);
-    uint32_t cp = len == 2 ? ch & 0x1F : len == 3 ? ch & 0x0F : ch & 0x07;
-    for (int j = 1; j < len; j++) cp = (cp << 6) | ((unsigned char)s[i + j] & 0x3F);
-    if (!len) { o += (size_t)snprintf(buf + o, cap - o, "\\x%02X", ch); continue; }
-    o += (size_t)snprintf(buf + o, cap - o, cp > 0xFFFF ? "\\u{%X}" : "\\u%04X", cp);
-    i += (size_t)len - 1;
+  if (printable) {
+    const char *r = sp_str_from_bytes(s, n);
+    if (ascii) sp_str_mark_ascii7(r);
+    return r;
   }
-  const char *r = sp_str_from_bytes(buf, o);
-  free(buf);
+  char sb[1024];
+  sp_sbuf out = { sb, 0, sizeof(sb), NULL };
+  SP_GC_ROOT_STR(out.gbuf);
+  for (size_t i = 0; i < n; i++) {
+    sp_sbuf_ensure(&out, 12);
+    char *w = out.buf + out.len;
+    unsigned char ch = (unsigned char)s[i];
+    if (ch >= 0x20 && ch < 0x7f) {
+      *w++ = (char)ch;
+    } else if (ch < 0x20) {
+      switch (ch) {
+        case '\n': *w++ = '\\'; *w++ = 'n'; break;
+        case '\r': *w++ = '\\'; *w++ = 'r'; break;
+        case '\t': *w++ = '\\'; *w++ = 't'; break;
+        case '\f': *w++ = '\\'; *w++ = 'f'; break;
+        case '\v': *w++ = '\\'; *w++ = 'v'; break;
+        case '\b': *w++ = '\\'; *w++ = 'b'; break;
+        case '\a': *w++ = '\\'; *w++ = 'a'; break;
+        case 033:  *w++ = '\\'; *w++ = 'e'; break;
+        case 0:    *w++ = '\\'; *w++ = '0'; break;
+        default:   w = bin ? sp_w_hex2(w, ch) : sp_w_u4(w, ch); break;
+      }
+    } else if (ch == 0x7f) {
+      *w++ = '\\'; *w++ = 'c'; *w++ = '?';
+    } else {
+      int len = bin ? 0 : sp_utf8_valid_len((const unsigned char *)s + i, n - i);
+      if (!len) {
+        w = sp_w_hex2(w, ch);
+      } else {
+        uint32_t cp = (uint32_t)(len == 2 ? (ch & 0x1F) : len == 3 ? (ch & 0x0F) : (ch & 0x07));
+        for (int j = 1; j < len; j++) cp = (cp << 6) | ((unsigned char)s[i + (size_t)j] & 0x3F);
+        w = cp > 0xFFFFu ? sp_w_ubrace(w, cp) : sp_w_u4(w, cp);
+        i += (size_t)len - 1;
+      }
+    }
+    out.len = (size_t)(w - out.buf);
+  }
+  const char *r = sp_str_from_bytes(out.buf, out.len);
+  sp_str_mark_ascii7(r);
   return r;
 }
 
-/* String#dump: a double-quoted, escaped form that sp_str_undump reverses.
-   UTF-8 high bytes pass through literally (undump copies them back), so a
-   dump/undump round-trip is byte-identical. */
-const char*sp_str_dump(const char*s){SP_GC_ROOT_STR(s);
-  if(!s)sp_nil_recv("dump");
-  size_t n=sp_str_byte_len(s);   /* a NUL is a byte to escape, not the end */
-  char*out=sp_str_alloc_raw((n*4)+3);size_t oi=0;
-  int bin=sp_str_is_binary(s);
-  out[oi++]='"';
-  for(size_t i=0;i<n;i++){
-    unsigned char c=(unsigned char)s[i];
-    if(c=='"'){out[oi++]='\\';out[oi++]='"';}
-    else if(c=='\\'){out[oi++]='\\';out[oi++]='\\';}
-    /* `#` is escaped only where it would start an interpolation (#3558) */
-    else if(c=='#'&&i+1<n&&(s[i+1]=='{'||s[i+1]=='$'||s[i+1]=='@')){out[oi++]='\\';out[oi++]='#';}
-    else if(c=='\n'){out[oi++]='\\';out[oi++]='n';}
-    else if(c=='\t'){out[oi++]='\\';out[oi++]='t';}
-    else if(c=='\r'){out[oi++]='\\';out[oi++]='r';}
-    else if(c=='\f'){out[oi++]='\\';out[oi++]='f';}
-    else if(c=='\v'){out[oi++]='\\';out[oi++]='v';}
-    else if(c=='\a'){out[oi++]='\\';out[oi++]='a';}
-    else if(c=='\b'){out[oi++]='\\';out[oi++]='b';}
-    else if(c==27){out[oi++]='\\';out[oi++]='e';}
-    /* CRuby dumps a NUL as \x00, never \0: the short form would run into a
-       following digit (`"\0" "1"` dumps as "\x001", not "\01") */
-    else if(c==0){out[oi++]='\\';out[oi++]='x';out[oi++]='0';out[oi++]='0';}
-    /* DEL is a control byte too: \x7F, as CRuby writes it */
-    else if(c<0x20||c==0x7f){oi+=(size_t)sprintf(out+oi,"\\x%02X",c);}
-    /* #dump promises a pure-ASCII, re-evaluable form: a non-ASCII character
-       is written as its \uXXXX escape (#3558) */
-    /* a BINARY String's high bytes are bytes, each \xXX */
-    else if(c>=0x80&&bin){oi+=(size_t)sprintf(out+oi,"\\x%02X",c);}
-    else if(c>=0x80){
-      /* a byte that starts no valid character is the byte alone: a lead
-         byte without its continuation bytes (\xD8\x00 is no U+0600), an
-         overlong form, a surrogate half, a code point past U+10FFFF */
-      int extra=sp_utf8_valid_len((const unsigned char*)s+i,n-i)-1;
-      if(extra<1){oi+=(size_t)sprintf(out+oi,"\\x%02X",c);continue;}
-      unsigned cp=c&(extra==1?0x1Fu:extra==2?0x0Fu:0x07u);
-      for(int k=0;k<extra;k++)cp=(cp<<6)|((unsigned char)s[++i]&0x3Fu);
-      if(cp>0xFFFFu)oi+=(size_t)sprintf(out+oi,"\\u{%X}",cp);
-      else oi+=(size_t)sprintf(out+oi,"\\u%04X",cp);
-    }
-    else{out[oi++]=(char)c;}
+/* String#dump: a double-quoted, escaped form that sp_str_undump reverses. */
+const char *sp_str_dump(const char *s) {
+  SP_GC_ROOT_STR(s);
+  if (!s) sp_nil_recv("dump");
+  size_t n = sp_str_byte_len(s);   /* a NUL is a byte to escape, not the end */
+  int bin = sp_str_is_binary(s);
+  if (sp_str_inspect_plain_ascii(s, n)) {
+    char *r = sp_str_alloc(n + 2);
+    r[0] = '"';
+    if (n) memcpy(r + 1, s, n);
+    r[n + 1] = '"';
+    sp_str_mark_ascii7(r);
+    if (bin) sp_str_mark_binary(r);
+    return r;
   }
-  out[oi++]='"';out[oi]=0;sp_str_set_len(out,oi);if(bin)sp_str_mark_binary(out);return out;
+  char sb[1024];
+  sp_sbuf out = { sb, 0, sizeof(sb), NULL };
+  SP_GC_ROOT_STR(out.gbuf);
+  out.buf[out.len++] = '"';
+  for (size_t i = 0; i < n; i++) {
+    sp_sbuf_ensure(&out, 12);
+    char *w = out.buf + out.len;
+    unsigned char c = (unsigned char)s[i];
+    if (c >= 0x20 && c < 0x7f) {
+      if (c == '"' || c == '\\') { *w++ = '\\'; *w++ = (char)c; }
+      /* `#` is escaped only where it would start an interpolation (#3558) */
+      else if (c == '#' && i + 1 < n && (s[i + 1] == '{' || s[i + 1] == '$' || s[i + 1] == '@')) {
+        *w++ = '\\'; *w++ = '#';
+      } else {
+        *w++ = (char)c;
+      }
+    } else if (c < 0x20) {
+      switch (c) {
+        case '\n': *w++ = '\\'; *w++ = 'n'; break;
+        case '\t': *w++ = '\\'; *w++ = 't'; break;
+        case '\r': *w++ = '\\'; *w++ = 'r'; break;
+        case '\f': *w++ = '\\'; *w++ = 'f'; break;
+        case '\v': *w++ = '\\'; *w++ = 'v'; break;
+        case '\a': *w++ = '\\'; *w++ = 'a'; break;
+        case '\b': *w++ = '\\'; *w++ = 'b'; break;
+        case 27:   *w++ = '\\'; *w++ = 'e'; break;
+        /* CRuby dumps a NUL as \x00, never \0: the short form would run into a
+           following digit (`"\0" "1"` dumps as "\x001", not "\01") */
+        default:   w = sp_w_hex2(w, c); break;
+      }
+    } else if (c == 0x7f || bin) {
+      /* DEL is a control byte (\x7F); a BINARY String's high bytes are bytes, each \xXX */
+      w = sp_w_hex2(w, c);
+    } else {
+      /* #dump promises a pure-ASCII, re-evaluable form: a non-ASCII character
+         is written as its \uXXXX escape (#3558); a byte that starts no valid
+         character is the byte alone as \xXX. */
+      int extra = sp_utf8_valid_len((const unsigned char *)s + i, n - i) - 1;
+      if (extra < 1) {
+        w = sp_w_hex2(w, c);
+      } else {
+        uint32_t cp = (uint32_t)(c & (extra == 1 ? 0x1Fu : extra == 2 ? 0x0Fu : 0x07u));
+        for (int k = 0; k < extra; k++)
+          cp = (cp << 6) | ((unsigned char)s[++i] & 0x3Fu);
+        w = cp > 0xFFFFu ? sp_w_ubrace(w, cp) : sp_w_u4(w, cp);
+      }
+    }
+    out.len = (size_t)(w - out.buf);
+  }
+  sp_sbuf_ensure(&out, 1);
+  out.buf[out.len++] = '"';
+  char *r = sp_str_alloc(out.len);
+  memcpy(r, out.buf, out.len);
+  sp_str_mark_ascii7(r);
+  if (bin) sp_str_mark_binary(r);
+  return r;
 }
 const char*sp_str_delete_prefix(const char*s,const char*p){SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(p);if(!s)sp_nil_recv("delete_prefix");if(!p)return sp_str_one_answer(s);size_t sl=sp_str_byte_len(s),pl=sp_str_byte_len(p);if(pl<=sl&&memcmp(s,p,pl)==0){char*r=sp_str_alloc_raw(sl-pl+1);memcpy(r,s+pl,sl-pl+1);sp_str_set_len(r,sl-pl);return sp_str_bin_like(s,r);}char*r=sp_str_alloc_raw(sl+1);memcpy(r,s,sl+1);sp_str_set_len(r,sl);return sp_str_bin_like(s,r);}
 const char*sp_str_delete_suffix(const char*s,const char*p){SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(p);if(!s)sp_nil_recv("delete_suffix");if(!p)return sp_str_one_answer(s);size_t sl=sp_str_byte_len(s),pl=sp_str_byte_len(p);if(pl<=sl&&memcmp(s+sl-pl,p,pl)==0){char*r=sp_str_alloc_raw(sl-pl+1);memcpy(r,s,sl-pl);r[sl-pl]=0;sp_str_set_len(r,sl-pl);return sp_str_bin_like(s,r);}char*r=sp_str_alloc_raw(sl+1);memcpy(r,s,sl+1);sp_str_set_len(r,sl);return sp_str_bin_like(s,r);}

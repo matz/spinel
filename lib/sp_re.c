@@ -1138,17 +1138,6 @@ sp_oint sp_re_byteindex_opt(mrb_regexp_pattern *pat, const char *str, sp_int sta
   if (n <= 0 || caps[0] < 0) return sp_oint_nil();
   return sp_oint_of((sp_int)caps[0]);
 }
-static int re_has_gpos(mrb_regexp_pattern *pat) {
-  const char *src = sp_re_source(pat);
-  uint32_t len = sp_re_source_len(pat);
-  for (uint32_t i = 0; i + 1 < len; i++) {
-    if (src[i] == '\\') {
-      if (src[i + 1] == 'G') return 1;
-      i++;
-    }
-  }
-  return 0;
-}
 /* String#byterindex(regexp[, start]): last match starting at or before BYTE
    offset `start`, answered as a byte offset (nil on miss). */
 sp_oint sp_re_byterindex_opt(mrb_regexp_pattern *pat, const char *str, sp_int start) {
@@ -1160,43 +1149,57 @@ sp_oint sp_re_byterindex_opt(mrb_regexp_pattern *pat, const char *str, sp_int st
   if (start < 0) { if (sp_re_track_last) sp_re_clear_last_match(); return sp_oint_nil(); }
   if (start > bl) start = bl;
   sp_str_byte_pos_check(str, bl, start);
-  /* Probe `start` once first so a match right at `start` (including anchors
-     and zero-width matches at end-of-string) returns in O(1). */
+  /* Probe `start` once first so a match right at `start` (including anchors,
+     \G, and zero-width matches at end-of-string) returns in O(1).
+     \G is fixed to `start` for the entire search (matching CRuby), so every
+     probe in [lo, hi - 1] is independent of `lo` and backward galloping +
+     binary search finds the rightmost match in O(log start) probes for both
+     plain and \G patterns while deferring engine-limit errors until no match
+     exists to the right. */
   int bin = sp_str_is_binary(str);
   int caps[64], at;
-  int n = re_exec_attempt(pat, str, (int64_t)bl, start, caps, 64, bin, &at);
+  int n = re_exec_attempt_range_raw(pat, str, (int64_t)bl, start, start, start, caps, 64, bin, &at);
+  if (n < 0) spinel_re_raise_err(n);
   if (n > 0 && caps[0] >= 0 && (sp_int)at == start) {
     if (sp_re_track_last) sp_re_set_last_match(pat, str, caps, n);
     return sp_oint_of(caps[0]);
   }
   int lastcaps[64], lastn = 0;
   sp_int last = -1;
-  if (re_has_gpos(pat)) {
-    /* \G depends on the search's start offset, so keep the forward scan. */
-    int64_t pos = 0;
-    while (pos < (int64_t)start) {
-      n = re_exec_attempt(pat, str, (int64_t)bl, pos, caps, 64, bin, &at);
-      if (n <= 0 || caps[0] < 0 || at < 0 || (sp_int)at >= start) break;
+  int64_t hi = (int64_t)start;
+  int64_t best_at = -1;
+  int64_t search_lo = 0;
+  int limit_err = 0;
+  int64_t step = 1;
+  while (hi > 0) {
+    int64_t lo = hi > step ? hi - step : 0;
+    n = re_exec_attempt_range_raw(pat, str, (int64_t)bl, lo, hi - 1, start, caps, 64, bin, &at);
+    if (n > 0 && caps[0] >= 0 && at >= 0 && (int64_t)at < hi) {
+      best_at = (int64_t)at;
       last = caps[0];
       if (sp_re_track_last) {
         lastn = n > 64 ? 64 : n;
         memcpy(lastcaps, caps, sizeof(int) * (size_t)lastn);
       }
-      pos = (int64_t)at + 1;
+      search_lo = best_at + 1;
+      break;
     }
-  } else {
-    /* Without \G, re_exec_attempt(..., pos, ...) finds the leftmost valid match
-       start >= pos independently of pos (skipping UTF-8 interior bytes on its
-       own). Gallop backward from `start` to bracket the rightmost match in
-       [best_at, hi - 1], then binary search to locate the exact rightmost
-       start in O(log start) probes without quadratic work on misses or long
-       greedy runs. */
-    int64_t hi = (int64_t)start;
-    int64_t best_at = -1;
-    int64_t step = 1;
-    while (hi > 0) {
-      int64_t lo = hi > step ? hi - step : 0;
-      n = re_exec_attempt(pat, str, (int64_t)bl, lo, caps, 64, bin, &at);
+    if (n < 0) {
+      /* An earlier position in [lo, hi - 1] hit an engine limit; defer raising
+         until we confirm no valid match exists to its right in (lo, hi - 1]. */
+      if (lo == hi - 1) spinel_re_raise_err(n);
+      search_lo = lo;
+      limit_err = n;
+      break;
+    }
+    hi = lo;
+    step = step <= (INT64_MAX / 2) ? step * 2 : INT64_MAX;
+  }
+  if (best_at >= 0 || limit_err < 0) {
+    int64_t lo = search_lo;
+    while (lo < hi) {
+      int64_t mid = lo + (hi - lo) / 2;
+      n = re_exec_attempt_range_raw(pat, str, (int64_t)bl, mid, hi - 1, start, caps, 64, bin, &at);
       if (n > 0 && caps[0] >= 0 && at >= 0 && (int64_t)at < hi) {
         best_at = (int64_t)at;
         last = caps[0];
@@ -1204,29 +1207,21 @@ sp_oint sp_re_byterindex_opt(mrb_regexp_pattern *pat, const char *str, sp_int st
           lastn = n > 64 ? 64 : n;
           memcpy(lastcaps, caps, sizeof(int) * (size_t)lastn);
         }
-        break;
-      }
-      hi = lo;
-      step = step <= (INT64_MAX / 2) ? step * 2 : INT64_MAX;
-    }
-    if (best_at >= 0) {
-      int64_t lo = best_at + 1;
-      while (lo < hi) {
-        int64_t mid = lo + (hi - lo) / 2;
-        n = re_exec_attempt(pat, str, (int64_t)bl, mid, caps, 64, bin, &at);
-        if (n > 0 && caps[0] >= 0 && at >= 0 && (int64_t)at < hi) {
-          best_at = (int64_t)at;
-          last = caps[0];
-          if (sp_re_track_last) {
-            lastn = n > 64 ? 64 : n;
-            memcpy(lastcaps, caps, sizeof(int) * (size_t)lastn);
-          }
-          lo = best_at + 1;
-        } else {
-          hi = mid;
-        }
+        limit_err = 0;
+        lo = best_at + 1;
+      } else if (n < 0) {
+        /* If [mid, hi - 1] is a single position, it is the rightmost unresolved
+           position and hit the limit -- propagate the error now. Otherwise,
+           narrow to [mid, hi - 1] so positions in (mid, hi - 1] are checked
+           before propagating. */
+        if (mid == hi - 1) spinel_re_raise_err(n);
+        limit_err = n;
+        lo = mid;
+      } else {
+        hi = mid;
       }
     }
+    if (best_at < 0 && limit_err < 0) spinel_re_raise_err(limit_err);
   }
   if (last < 0) {
     if (sp_re_track_last) sp_re_clear_last_match();

@@ -700,6 +700,12 @@ int mrb_re_exec(mrb_state *mrb, const mrb_regexp_pattern *pat,
             const char *str, mrb_int len, mrb_int start,
             int *captures, int captures_size, mrb_bool binary);
 
+/* Execute a match with explicit start_limit and \G anchor position `gpos`.
+   Returns number of captures filled (0 = no match), or RE_OVER_*_LIMIT / RE_NOMEM. */
+int mrb_re_exec_range(mrb_state *mrb, const mrb_regexp_pattern *pat,
+            const char *str, mrb_int len, mrb_int start, mrb_int start_limit, mrb_int gpos,
+            int *captures, int captures_size, mrb_bool binary);
+
 /* Execute a match backward: the last match that starts at or before `limit`.
    Answers as mrb_re_exec() does, and clears the capture buffer itself before
    each of the searches it makes, having to make more than one. */

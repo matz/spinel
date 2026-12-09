@@ -11989,7 +11989,15 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     if (lv && lv->type != TY_UNKNOWN && !lv->is_cell) declare_local(c, pb, lv, proc_local_needs_volatile(c, create, lv));
   }
   free(dlocals.v);
-  if (ret_ptr) {
+  /* (a `x.n += 1` still written as one is a store with no value, kept where
+     nothing reads the block's answer, cow_statement_dropped) */
+  int last_n = 0;
+  const int *last_b = body >= 0 ? nt_arr(nt, body, "body", &last_n) : NULL;
+  if (last_n > 0 && nt_kind(nt, last_b[last_n - 1]) == NK_CallOperatorWriteNode) {
+    emit_stmts(c, body, pb, 1);
+    buf_puts(pb, "  _sp_proc_poly_ret = sp_box_nil();\n  return 0;\n");
+  }
+  else if (ret_ptr) {
     /* launder a heap-pointer return through the sp_int slot: emit the body's
        leading statements, then a prelude-wrapped `return (sp_int)(uintptr_t)(<value>)`.
        The last expression may itself need a prelude (e.g. array allocation), so wrap

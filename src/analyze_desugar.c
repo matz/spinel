@@ -14077,7 +14077,9 @@ static int cow_statement_dropped(Compiler *c, const int *parent, int id) {
   if (nt_is_while_or_until_kind(ok)) return 1;
   if (ok != NK_BlockNode) return 0;
   int bc = parent[owner];
-  return bc >= 0 && cplan_block_value_ignored(c, bc);
+  /* (a boxed each's block that runs as a proc too hands its value to the
+     Enumerator the receiver can be) */
+  return bc >= 0 && cplan_block_value_ignored(c, bc) && !an_block_in_collector_arm(c, bc);
 }
 
 /* `$0 += s`, `$0 ||= s`, `$0 &&= s` (and `$PROGRAM_NAME`'s): `$0 = $0 + s`,
@@ -14348,7 +14350,7 @@ static void cow_fact_like(NodeTable *nt, int node, int recv) {
    Any other receiver (`reg.value |= bit` through a reader, `self.reg.x`,
    `regs[0].x`) is evaluated once into a fresh local first, as CRuby does,
    and both calls read that local; those were refused outright (#4826). */
-int desugar_call_op_write(Compiler *c) {
+int desugar_call_op_write(Compiler *c, int settled) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int *parent = NULL;
@@ -14390,7 +14392,13 @@ int desugar_call_op_write(Compiler *c) {
        symbols, reached through the box as any reader and writer call is
        (`ss.pos -= 1` on a value that is a String or a StringScanner) */
     int boxed_native = 0;
-    if (!has_def_writer && infer_type(c, recv) == TY_POLY)
+    TyKind crt = has_def_writer ? TY_UNKNOWN : infer_type(c, recv);
+    /* Nor has a receiver that is no object of the program's (an Integer, an
+       Array, a Class value): the reader call is its NoMethodError. A nil
+       may yet widen to an object, until the types are settled */
+    int no_store = !ty_is_object(crt) && crt != TY_POLY &&
+                   !(settled ? ty_is_unknown_or_void(crt) : ty_is_nil_void_or_unknown(crt));
+    if (crt == TY_POLY)
       for (int k = 0; k < c->nclasses && !boxed_native; k++)
         if (c->classes[k].is_native_class && comp_native_method_find(c, k, attr, 0, 0) >= 0 &&
             comp_native_method_find(c, k, wname, 1, 0) >= 0) boxed_native = 1;
@@ -14399,7 +14407,7 @@ int desugar_call_op_write(Compiler *c) {
          desugar_defined_method_call has looked through any parentheses
          around it, so the defined? names it as its value. */
       if (defined_operand(nt, id)) continue;
-      if (!boxed_native && !is_pow_op(op)) {
+      if (!boxed_native && !no_store && !is_pow_op(op)) {
         if (!parent) parent = an_parent_map(nt);
         if (!parent) continue;
         if (cow_statement_dropped(c, parent, id)) continue;
@@ -14515,10 +14523,14 @@ static void cow_bind_temp(NodeTable *nt, int tw, int tr1, int tr2, const char *t
    so it was refused. It is the two calls Ruby means, on the receiver
    evaluated once:
      (__cow_N = recv; __cow_N.attr || (__cow_N.attr = value))
-   A receiver that may be one of several kinds, or a Class value, has no
-   pairing in the emitter either and takes the same two calls. A
-   user-object receiver keeps the emitter's own pairing. */
-int desugar_call_or_write_reopen(Compiler *c) {
+   A receiver that may be one of several kinds (`known.is_alias_for ||= x`,
+   `known` read out of a Hash of mixed values), a Class value
+   (`self.class.memo ||= v` in a module the classes include), or a builtin
+   without the reader, which raises CRuby's NoMethodError, has no pairing in
+   the emitter either and takes the same two calls. So does nil, once the
+   types are settled: it may widen to an object before. A user-object
+   receiver keeps the emitter's own pairing. */
+int desugar_call_or_write_reopen(Compiler *c, int settled) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const NodeKind ckinds[] = { NK_CallOrWriteNode, NK_CallAndWriteNode };
   int changed = 0;
@@ -14532,7 +14544,7 @@ int desugar_call_or_write_reopen(Compiler *c) {
     /* (under defined? nothing runs: the operator write stays, "assignment") */
     if (recv < 0 || !attr || val < 0 || defined_operand(nt, id)) continue;
     TyKind rt = infer_type(c, recv);
-    if (ty_is_nil_void_or_unknown(rt)) continue;
+    if (settled ? ty_is_unknown_or_void(rt) : ty_is_nil_void_or_unknown(rt)) continue;
     free(wname);
     wname = setter_name_of(attr);
     /* an object of a native class (or a subclass's) that binds both halves,
@@ -14554,20 +14566,6 @@ int desugar_call_or_write_reopen(Compiler *c) {
         native_pair = 2;
       }
     }
-    /* both halves defined by a reopening of a builtin, or a receiver that
-       may be one of several kinds (`known.is_alias_for ||= x`, `known` read
-       out of a Hash of mixed values), which the two calls dispatch on as
-       any call does; a user object's pairing stays the emitter's */
-    int has_def_writer = 0, has_def_reader = 0;
-    /* and a Class value (`self.class.memo ||= v` in a module the classes
-       include), whose halves are class methods: the calls reach them */
-    if (rt == TY_POLY || rt == TY_CLASS || native_pair) has_def_writer = has_def_reader = 1;
-    for (int q = 0; q < c->nclasses && !(has_def_writer && has_def_reader); q++) {
-      if (!c->classes[q].name || !is_builtin_reopen(c->classes[q].name)) continue;
-      if (call_target(c, id, q, wname, 0, NULL) >= 0) has_def_writer = 1;
-      if (call_target(c, id, q, attr, 0, NULL) >= 0) has_def_reader = 1;
-    }
-    if (!has_def_writer || !has_def_reader) continue;
     char tname[48]; snprintf(tname, sizeof tname, "__cow_%s", comp_node_tag(c, id));
     int first = nt->count;
     int tw = nt_new_node(nt, "LocalVariableWriteNode");

@@ -1,0 +1,15 @@
+""
+undefined method 'to_s=' for nil
+no implicit conversion of Integer into String
+undefined method 'inspect=' for nil
+private method 'row' called for nil
+private method 'row' called for nil
+private method 'row' called for nil
+private method 'row' called for nil
+undefined method 'col' for nil
+undefined method 'col' for nil
+3
+2
+depth 4
+depth 5
+5

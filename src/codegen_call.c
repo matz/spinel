@@ -2163,10 +2163,10 @@ int emit_reopen_arm_test(Compiler *c, int kmi, const char *name, const char *cls
      it extends: Class itself answers it, no other class, reopen_copy_cmethod) */
   int rc0 = comp_core_class(c, CORE_CLASS_REOPEN);
   if (rc0 >= 0 && kmi >= 0 && c->scopes[kmi].class_id == rc0 && reopen_copy_cmethod(c, -1, rc0, name, 0) != kmi) {
-    char tt[512];
-    snprintf(tt, sizeof tt, "!sp_class_nil_p(%s) && !sp_class_sclass_p(%s) && (%s).cls_id == %d", cls, cls, cls, builtin_class_id("Class"));
-    if (raise) buf_printf(b, " default: if (!(%s)) { %s; break; } ", tt, raise);
-    else buf_printf(b, "(%s) ? ", tt);
+    /* (a switch's arm of its own, Class's key: the default stays the one other arms may need, a Module
+       reopening's copy's, 2) */
+    if (raise) { buf_printf(b, " case %d: ", builtin_class_id("Class")); return 2; }
+    buf_printf(b, "(!sp_class_nil_p(%s) && !sp_class_sclass_p(%s) && (%s).cls_id == %d) ? ", cls, cls, cls, builtin_class_id("Class"));
     return 1;
   }
   if (kmi != class_reopen_cmethod(c, -1, -1, name)) return 0;
@@ -2658,7 +2658,7 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
   Buf *glab8 = sp_xmalloc(sizeof(Buf) * (size_t)nc8);
   for (int i = 0; i < nc8; i++) {
     int rarm8 = emit_reopen_arm_test(c, cmi8[i], name, rcls8, rraise8, b);
-    rdef8 |= rarm8;
+    rdef8 |= rarm8 == 1;
     if (cexp8[i][0]) {
       if (!rarm8) buf_printf(b, " case %d: ", ccls8[i]);
       emit_poly_arity_raise(b, cexp8[i]);

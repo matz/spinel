@@ -19423,6 +19423,12 @@ static const char *an_reader_ivar_name(Compiler *c, int call, const char *mname,
 static void widen_ivars_read_into_poly(Compiler *c) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, id) {
+    /* the slot being written must already be a poly array: that is what says
+       the program puts something in it the ivar's element type cannot hold */
+    Scope *ws = comp_scope_of(c, id);
+    const char *wn = nt_str(nt, id, "name");
+    LocalVar *wl = (ws && wn) ? scope_local(ws, wn) : NULL;
+    if (!wl || wl->type != TY_POLY_ARRAY) continue;
     int v = nt_ref(nt, id, "value");
     if (v < 0 || nt_kind(nt, v) != NK_CallNode) continue;
     { int ca = nt_ref(nt, v, "arguments");
@@ -19437,12 +19443,6 @@ static void widen_ivars_read_into_poly(Compiler *c) {
     int rcls = ty_object_class(rt);
     const char *ivn = an_reader_ivar_name(c, v, mname, rcls);
     if (!ivn) continue;
-    /* the slot being written must already be a poly array: that is what says
-       the program puts something in it the ivar's element type cannot hold */
-    Scope *ws = comp_scope_of(c, id);
-    const char *wn = nt_str(nt, id, "name");
-    LocalVar *wl = (ws && wn) ? scope_local(ws, wn) : NULL;
-    if (!wl || wl->type != TY_POLY_ARRAY) continue;
     int ivi = comp_ivar_index(&c->classes[rcls], ivn);
     if (ivi < 0) continue;
     TyKind ivt = c->classes[rcls].ivar_types[ivi];
@@ -19466,15 +19466,81 @@ static void widen_ivars_from_pushed_params(Compiler *c) {
       int ivi = comp_ivar_index(k, ivn);
       if (ivi < 0) continue;
       TyKind ivt = k->ivar_types[ivi];
-      if (ty_is_array(ivt) && !ty_is_ptr_array(ivt)) ivar_set_type(k, ivi, TY_POLY_ARRAY);
+      if (ty_is_array(ivt) && !ty_is_ptr_array(ivt) && ivt != TY_POLY_ARRAY) {
+        ivar_set_type(k, ivi, TY_POLY_ARRAY);
+      }
     }
     ivar_slots_free(&isl);
   }
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+  /* Pre-collect the scopes (and their callable names, including aliases and
+     `new` for `initialize`) that actually have a push-widened or boxed-hazard
+     parameter, so only calls that can target them are inspected. */
+  unsigned char *sc_haz = sp_xcalloc((size_t)c->nscopes + 1, 1);
+  ANameHash haz_names = { 0 };
+  for (int s = 0; s < c->nscopes; s++) {
+    Scope *m = &c->scopes[s];
+    int has = 0;
+    for (int k = 0; k < m->nparams && !has; k++) {
+      LocalVar *p = m->pnames[k] ? scope_local(m, m->pnames[k]) : NULL;
+      if (!p) continue;
+      if (p->push_widened ||
+          (p->type == TY_POLY && (p->boxed_push_elem != TY_UNKNOWN || p->store_val_src ||
+                                  p->store_elems_src || p->store_splat_src || p->store_rest_src)))
+        has = 1;
+    }
+    if (!has) continue;
+    sc_haz[s] = 1;
+    if (m->name && !anh_has(&haz_names, m->name)) anh_add(&haz_names, m->name);
+    const char *un = comp_scope_user_name(m);
+    if (un && !anh_has(&haz_names, un)) anh_add(&haz_names, un);
+  }
+  for (int i = 0; i < c->nver_entries; i++) {
+    const struct VerEntry *e = &c->ver_entries[i];
+    if (e->scope >= 0 && e->scope < c->nscopes && sc_haz[e->scope] && e->name && !anh_has(&haz_names, e->name))
+      anh_add(&haz_names, e->name);
+  }
+  for (int i = 0; i < c->nver_pins; i++) {
+    int ps = c->ver_pins[i].scope, pn = c->ver_pins[i].node;
+    if (ps >= 0 && ps < c->nscopes && sc_haz[ps] && pn >= 0 && pn < nt->count && nt_kind(nt, pn) == NK_CallNode) {
+      const char *pnm = nt_str(nt, pn, "name");
+      if (pnm && !anh_has(&haz_names, pnm)) anh_add(&haz_names, pnm);
+    }
+  }
+  for (int more = 1; more && haz_names.n > 0; ) {
+    more = 0;
+    if (anh_has(&haz_names, "initialize") && !anh_has(&haz_names, "new")) {
+      anh_add(&haz_names, "new");
+      more = 1;
+    }
+    for (int ci = 0; ci < c->nclasses; ci++) {
+      const ClassInfo *cl = &c->classes[ci];
+      for (int ai = 0; ai < cl->naliases; ai++) {
+        const char *anm = cl->alias_new[ai], *onm = cl->alias_old[ai];
+        if (anm && onm && anh_has(&haz_names, onm) && !anh_has(&haz_names, anm)) {
+          anh_add(&haz_names, anm);
+          more = 1;
+        }
+      }
+    }
+  }
+  if (haz_names.n == 0) {
+    free(sc_haz);
+    anh_free(&haz_names);
+    return;
+  }
+  const char **qnames = sp_xmalloc(sizeof(*qnames) * (size_t)(haz_names.n + 1));
+  for (int i = 0; i < haz_names.n; i++) qnames[i] = haz_names.key[i];
+  qnames[haz_names.n] = NULL;
+  int *cids = NULL, ncids = an_calls_named_any(c, qnames, nt->count, &cids);
+  free(qnames);
+  for (int ci_call = 0; ci_call < ncids; ci_call++) {
+    int id = cids[ci_call];
     const char *name = nt_str(nt, id, "name");
     if (!name) continue;
     int an; const int *av = nt_call_args(nt, id, &an);
     if (!av || an == 0) continue;
+    Scope *asc = comp_scope_of(c, id);
+    if (!asc || asc->class_id < 0) continue;
     /* resolve the callee scope */
     int recv = nt_ref(nt, id, "receiver");
     int mi = -1;
@@ -19495,10 +19561,8 @@ static void widen_ivars_from_pushed_params(Compiler *c) {
                                      : call_target(c, id, rci, name, CT_CMETHOD, NULL);
       }
     }
-    if (mi < 0) continue;
+    if (mi < 0 || mi >= c->nscopes || !sc_haz[mi]) continue;
     Scope *m = &c->scopes[mi];
-    Scope *asc = comp_scope_of(c, id);
-    if (!asc || asc->class_id < 0) continue;
     ClassInfo *acls = &c->classes[asc->class_id];
     /* each parameter against the argument the call's layout hands it */
     ArgLayout L;
@@ -19547,6 +19611,9 @@ static void widen_ivars_from_pushed_params(Compiler *c) {
     }
     arg_layout_free(&L);
   }
+  free(cids);
+  free(sc_haz);
+  anh_free(&haz_names);
 }
 
 /* A typed Array slot `t` that a general Array bound into it must widen to
@@ -20693,6 +20760,25 @@ static int bw_value_safe(BwReads *r, int x) {
   return 0;
 }
 
+static int bw_act_name_add(ANameHash *h, unsigned char **kind, int *cap, const char *nm, unsigned char k) {
+  if (!nm || !k) return 0;
+  int ix = anh_find(h, nm);
+  if (ix < 0) {
+    anh_add(h, nm);
+    ix = h->n - 1;
+    SP_VEC_ENSURE(*kind, *cap, ix + 1, 64);
+    (*kind)[ix] = k;
+    return 1;
+  }
+  if (k > (*kind)[ix]) { (*kind)[ix] = k; return 1; }
+  return 0;
+}
+
+static int bw_is_plain_nonarray_lit(NodeKind k) {
+  return k == NK_IntegerNode || k == NK_FloatNode || k == NK_StringNode || k == NK_SymbolNode ||
+         k == NK_TrueNode || k == NK_FalseNode || k == NK_NilNode || k == NK_RegularExpressionNode;
+}
+
 /* Builds widen_bound_from_general_slots' graph from the types as they
    stand: the slots, the ones that may move (in) and the bindings. query:
    for bw_sites_held_typed, which follows where a typed Array goes rather
@@ -20767,35 +20853,121 @@ static void bw_graph_build(Compiler *c, BwGraph *g, int query) {
     free(own);
   }
 
+  /* Pre-classify each scope's parameter activity for bw_bind_params:
+     0: all parameters have dst == -2 (bw_bind_params is a no-op)
+     1: only dst == -3 parameters (boxed/escaped: plain atomic literals are no-ops)
+     2: at least one dst >= 0 or dst == -1 parameter (typed-array slot)
+     Any call whose name cannot reach an active scope skips cplan_entries. */
+  unsigned char *sc_act = sp_xcalloc((size_t)c->nscopes + 1, 1);
+  ANameHash act_names = { 0 };
+  unsigned char *act_kind = NULL, mm_act = 0;
+  int act_cap = 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    Scope *m = &c->scopes[s];
+    unsigned char k = 0;
+    for (int pi = 0; pi < m->nparams && k < 2; pi++) {
+      LocalVar *p = m->pnames[pi] ? scope_local(m, m->pnames[pi]) : NULL;
+      if (!p) continue;
+      int dst = bw_dst(g, p->type, p->rbs_seeded, bw_local_id(g, p));
+      if (dst == -2) continue;
+      if (dst == -3 && pi == 0 && g->query && bw_enum_copy_of(c, s)) continue;
+      unsigned char pk = dst == -3 ? 1 : 2;
+      if (pk > k) k = pk;
+    }
+    sc_act[s] = k;
+    if (!k) continue;
+    bw_act_name_add(&act_names, &act_kind, &act_cap, m->name, k);
+    bw_act_name_add(&act_names, &act_kind, &act_cap, comp_scope_user_name(m), k);
+  }
+  for (int i = 0; i < c->nver_entries; i++) {
+    const struct VerEntry *e = &c->ver_entries[i];
+    if (e->scope >= 0 && e->scope < c->nscopes && sc_act[e->scope] && e->name)
+      bw_act_name_add(&act_names, &act_kind, &act_cap, e->name, sc_act[e->scope]);
+  }
+  static const char *const cmp_ops[] = { "==", "<", "<=", ">", ">=", "between?", "clamp", NULL };
+  static const char *const eq_ops[] = { "!=", "===", NULL };
+  for (int more = 1; more && act_names.n > 0; ) {
+    more = 0;
+    int ix;
+    if ((ix = anh_find(&act_names, "initialize")) >= 0)
+      more |= bw_act_name_add(&act_names, &act_kind, &act_cap, "new", act_kind[ix]);
+    if ((ix = anh_find(&act_names, "to_s")) >= 0)
+      more |= bw_act_name_add(&act_names, &act_kind, &act_cap, "message", act_kind[ix]);
+    if ((ix = anh_find(&act_names, "<=>")) >= 0) {
+      unsigned char k = act_kind[ix];
+      for (int oi = 0; cmp_ops[oi]; oi++)
+        more |= bw_act_name_add(&act_names, &act_kind, &act_cap, cmp_ops[oi], k);
+    }
+    if ((ix = anh_find(&act_names, "==")) >= 0) {
+      unsigned char k = act_kind[ix];
+      for (int oi = 0; eq_ops[oi]; oi++)
+        more |= bw_act_name_add(&act_names, &act_kind, &act_cap, eq_ops[oi], k);
+    }
+    for (int ci = 0; ci < c->nclasses; ci++) {
+      const ClassInfo *cl = &c->classes[ci];
+      for (int ai = 0; ai < cl->naliases; ai++) {
+        const char *anm = cl->alias_new[ai], *onm = cl->alias_old[ai];
+        int oix = anm && onm ? anh_find(&act_names, onm) : -1;
+        if (oix >= 0) more |= bw_act_name_add(&act_names, &act_kind, &act_cap, anm, act_kind[oix]);
+      }
+    }
+  }
+  {
+    int mm_ix = anh_find(&act_names, METHOD_MISSING_NAME);
+    if (mm_ix >= 0 && act_kind[mm_ix] > mm_act) mm_act = act_kind[mm_ix];
+  }
+
   /* a call's arguments into each method it may enter; where the plan
      cannot list them, every method of the names that hold them */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int an; const int *av = nt_call_args(nt, id, &an);
     if (!av || an == 0) continue;
+    unsigned char ck = mm_act;
+    if (ck < 2) {
+      if (c->ver_pin_bits && id < c->ver_pin_bits_cap && (c->ver_pin_bits[id >> 3] & (1u << (id & 7)))) ck = 2;
+      else {
+        const char *nm = nt_str(nt, id, "name"), *on = nt_str(nt, id, "orig_name");
+        if ((nm && is_send_family(nm)) || (on && is_send_family(on))) ck = 2;
+        else {
+          int ix;
+          if (nm && (ix = anh_find(&act_names, nm)) >= 0 && act_kind[ix] > ck) ck = act_kind[ix];
+          if (on && (ix = anh_find(&act_names, on)) >= 0 && act_kind[ix] > ck) ck = act_kind[ix];
+        }
+      }
+    }
+    if (!ck) continue;
+    if (ck == 1) {
+      int all_lit = 1;
+      for (int a = 0; a < an && all_lit; a++) all_lit = bw_is_plain_nonarray_lit(nt_kind(nt, av[a]));
+      if (all_lit) continue;
+    }
     int ent[CPT_MAX];
     int ne = cplan_entries(c, id, ent, CPT_MAX);
     if (ne != CPT_UNKNOWN) {
-      for (int q = 0; q < ne; q++) bw_bind_params(g, ent[q], av, an);
+      for (int q = 0; q < ne; q++)
+        if (ent[q] >= 0 && ent[q] < c->nscopes && sc_act[ent[q]]) bw_bind_params(g, ent[q], av, an);
       continue;
     }
     const char *bn[2];
     int nb = cplan_entries_bound_names(c, id, bn);
-    for (int oi = 0; oi < c->nscopes; oi++)
-      for (int q = 0; q < nb; q++)
-        if (bn[q] && c->scopes[oi].name && sp_streq(c->scopes[oi].name, bn[q])) bw_bind_params(g, oi, av, an);
+    for (int q = 0; q < nb; q++)
+      for (int oi = an_scopes_named_first(c, bn[q]); oi >= 0; oi = an_scopes_named_next(c, bn[q], oi))
+        if (sc_act[oi]) bw_bind_params(g, oi, av, an);
   }
+  free(sc_act);
+  free(act_kind);
+  anh_free(&act_names);
   /* an ivar's write, direct, by an attribute writer's name on any receiver,
      or by instance_variable_set's literal name, into the name's slot; a
      name computed at run time may be any ivar's */
-  for (int wn = 0; wn < nt->count && wn < c->node_cap; wn++) {
-    NodeKind wk = nt_kind(nt, wn);
-    if (wk == NK_InstanceVariableWriteNode) {
-      int val = nt_ref(nt, wn, "value");
-      if (comp_scope_of(c, wn)->is_cmethod) bw_bind(g, -1, val);   /* a class's own ivar (or another's, instance_eval) */
-      bw_bind(g, bw_ivar_dst(g, bw_ivar_name_id(g, nt_str(nt, wn, "name"))), val);
-      continue;
-    }
-    if (wk != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, wn) {
+    if (wn >= c->node_cap) break;
+    int val = nt_ref(nt, wn, "value");
+    if (comp_scope_of(c, wn)->is_cmethod) bw_bind(g, -1, val);   /* a class's own ivar (or another's, instance_eval) */
+    bw_bind(g, bw_ivar_dst(g, bw_ivar_name_id(g, nt_str(nt, wn, "name"))), val);
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, wn) {
+    if (wn >= c->node_cap) break;
     const char *nm = nt_str(nt, wn, "name");
     int an; const int *av = nt_call_args(nt, wn, &an);
     if (!nm || !av) continue;
@@ -20807,14 +20979,16 @@ static void bw_graph_build(Compiler *c, BwGraph *g, int query) {
     }
     char base[256], ivb[300];
     if (an != 1 || is_aref_name(nm) || !name_is_plain_setter(nm) || !setter_base_name(nm, base, sizeof base)) continue;
+    snprintf(ivb, sizeof ivb, "@%s", base);
+    int dst = bw_ivar_dst(g, bw_ivar_name_id(g, ivb));
+    if (dst == -2) continue;
     /* a call the plan binds to one method of the program's: its parameter
        takes the argument (cplan_entries above), and the ivar writes in its
        body bind it on; any other, an attribute writer among them (no
        method scope), may write @name */
     CallPlan wp = cplan_user_fresh(c, wn);
     if (wp.mi >= 0 && wp.dispatch == CP_DIRECT && !wp.by_name) continue;
-    snprintf(ivb, sizeof ivb, "@%s", base);
-    bw_bind(g, bw_ivar_dst(g, bw_ivar_name_id(g, ivb)), av[0]);
+    bw_bind(g, dst, av[0]);
   }
   NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, wn) {
     const char *n = nt_str(nt, wn, "name");
@@ -21161,6 +21335,19 @@ static int widen_bound_from_general_slots(Compiler *c) {
   const NodeTable *nt = c->nt;
   /* the late widenings above changed types the plan's held answers read */
   cplan_targets_drop();
+  int has_cand = 0;
+  for (int i = 0; !has_cand && i < c->nscopes; i++)
+    for (int k = 0; k < c->scopes[i].nlocals; k++) {
+      const LocalVar *lv = &c->scopes[i].locals[k];
+      if (widens_to_general(lv->type) && !lv->rbs_seeded) { has_cand = 1; break; }
+    }
+  for (int i = 0; !has_cand && i < c->nclasses; i++) {
+    ClassInfo *ci = &c->classes[i];
+    if (ci->is_struct || ci->is_data) continue;
+    for (int k = 0; k < ci->nivars; k++)
+      if (widens_to_general(ci->ivar_types[k]) && !class_ivar_pinned(ci, ci->ivars[k])) { has_cand = 1; break; }
+  }
+  if (!has_cand) return 0;
   BwGraph g;
   bw_graph_build(c, &g, 0);
 
@@ -48852,17 +49039,10 @@ static void an_phase_method_backstops(Compiler *c) {
   /* Collect the names referenced by `method(:sym)` nodes once (they are
      rare), instead of rescanning every node per scope: the old shape was
      O(scopes * nodes) and dominated the post-fixpoint tail on large trees. */
-  const char **msym_names = NULL;
-  int msym_n = 0, msym_cap = 0;
-  for (int id = 0; id < c->nt->count; id++) {
-    NodeKind nk = nt_kind(c->nt, id);
-    if (nk != NK_CallNode) continue;
-    const char *nm = nt_str(c->nt, id, "name");
-    if (!nm || !sp_streq(nm, "method")) continue;
+  ANameHash msym_set; memset(&msym_set, 0, sizeof msym_set);
+  for (int id = an_calls_named_first(c, "method"); id >= 0; id = an_calls_named_next(id)) {
     const char *msym = method_sym_arg(c, id);
-    if (!msym) continue;
-    msym_names = an_grow(msym_names, msym_n, &msym_cap, sizeof(*msym_names));
-    msym_names[msym_n++] = msym;
+    if (msym && !anh_has(&msym_set, msym)) anh_add(&msym_set, msym);
   }
   /* The evidence for those parameters: what the program passes at every
      DYNAMIC call of a Method value (`.call` / `.()` / `[]` on a receiver
@@ -48874,18 +49054,20 @@ static void an_phase_method_backstops(Compiler *c) {
      splats a boxed array and widens every position. A position no dynamic
      site reaches keeps the int default it always had. */
   int ndyn = 0;
-  for (int s = 0; msym_n > 0 && s < c->nscopes; s++)
+  for (int s = 0; msym_set.n > 0 && s < c->nscopes; s++)
     if (c->scopes[s].nparams > ndyn) ndyn = c->scopes[s].nparams;
   TyKind *dyn_arg = sp_xcalloc((size_t)ndyn + 1, sizeof *dyn_arg);
   int *dyn_seen = sp_xcalloc((size_t)ndyn + 1, sizeof *dyn_seen);   /* (zeroed: TY_UNKNOWN, unseen) */
-  if (msym_n > 0) {
+  if (msym_set.n > 0) {
     AnMethodHolders mholders = {0};
     an_method_holders_build(c, &mholders);
     int meth_procs = an_program_makes_method_procs(c, &mholders);
-    NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+    static const char *const dyn_names[] = { "call", "()", "[]", "===", NULL };
+    int *dids = NULL, ndids = an_calls_named_any(c, dyn_names, c->nt->count, &dids);
+    for (int di = 0; di < ndids; di++) {
+      int id = dids[di];
       const char *nm = nt_str(c->nt, id, "name");
-      if (!nm || (!sp_streq(nm, "call") && !sp_streq(nm, "()") && !sp_streq(nm, "[]") &&
-                  !sp_streq(nm, "==="))) continue;
+      if (!nm) continue;
       int r = nt_ref(c->nt, id, "receiver");
       if (r < 0) continue;
       TyKind rt = comp_ntype(c, r);
@@ -48912,25 +49094,24 @@ static void an_phase_method_backstops(Compiler *c) {
       }
       an_dyn_evidence_add(c, av, an, dyn_arg, dyn_seen, ndyn);
     }
+    free(dids);
     /* `run(&m)` with a Method m the analysis does not name (an instance
        variable, a constant, a parameter): each place run calls its block
        calls m's target */
-    NT_FOREACH_KIND(c->nt, NK_CallNode, u) {
+    int *baids = NULL, nba = an_calls_with_block_arg(c, c->nt->count, &baids);
+    for (int bi = 0; bi < nba; bi++) {
+      int u = baids[bi];
       int ba = nt_ref(c->nt, u, "block");
       int bx = ba >= 0 && nt_kind(c->nt, ba) == NK_BlockArgumentNode ? nt_ref(c->nt, ba, "expression") : -1;
       if (bx < 0 || !an_block_arg_unnamed_method(c, &mholders, bx)) continue;
       AnDynEvidence ev = {dyn_arg, dyn_seen, ndyn};
       method_obj_block_sites_each(c, cplan_user_fresh(c, u).mi, u, 0, an_dyn_evidence_site, &ev);
     }
+    free(baids);
     free(mholders.scope); free(mholders.name); free(mholders.memo[0]); free(mholders.memo[1]);
   }
-  /* (the names as a set: compared one by one with every reachable scope's
-     name, thousands of `method(:sym)` names against 118,000 scopes on a
-     Rails application were most of this phase) */
-  ANameHash msym_set; memset(&msym_set, 0, sizeof msym_set);
-  for (int i = 0; i < msym_n; i++) if (!anh_has(&msym_set, msym_names[i])) anh_add(&msym_set, msym_names[i]);
   int msym_pinned = 0;
-  for (int s = 0; s < c->nscopes; s++) {
+  for (int s = 0; msym_set.n > 0 && s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
     if (!sc->reachable || !sc->name) continue;
     int taken = anh_has(&msym_set, sc->name);
@@ -48998,7 +49179,7 @@ static void an_phase_method_backstops(Compiler *c) {
       if (sc->ret == TY_UNKNOWN) { scope_set_ret(sc, TY_INT); msym_pinned = 1; }
     }
   }
-  free(msym_names); anh_free(&msym_set); free(dyn_arg); free(dyn_seen);
+  anh_free(&msym_set); free(dyn_arg); free(dyn_seen);
   /* A pin here is a type change after the fixpoint: what the body computes
      from that parameter -- an ivar it stores, the return it becomes -- and
      every direct caller of the method still carry the types they had before

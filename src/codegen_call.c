@@ -7056,9 +7056,16 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
       int tr9 = ++g_tmp;
       buf_printf(b, "({ const char *_a%d = ", tr9);
       emit_expr(c, argv[0], b);
-      buf_printf(b, "; SP_GC_ROOT_STR(_a%d); sp_convert_soft = 1; sp_convert_failed = 0;"
-                    " sp_Rational _t%d = sp_str_to_r_strict(_a%d); sp_convert_soft = 0;"
-                    " sp_convert_failed ? sp_box_nil() : sp_box_rational(_t%d); })", tr9, tr9, tr9, tr9);
+      /* (under promote, a value past an sp_int is the big Rational
+         sp_str_to_r_strict_v reads, as the strict call's is) */
+      if (g_promote_mode)
+        buf_printf(b, "; SP_GC_ROOT_STR(_a%d); sp_convert_soft = 1; sp_convert_failed = 0;"
+                      " sp_RbVal _t%d = sp_str_to_r_strict_v(_a%d); sp_convert_soft = 0;"
+                      " sp_convert_failed ? sp_box_nil() : _t%d; })", tr9, tr9, tr9, tr9);
+      else
+        buf_printf(b, "; SP_GC_ROOT_STR(_a%d); sp_convert_soft = 1; sp_convert_failed = 0;"
+                      " sp_Rational _t%d = sp_str_to_r_strict(_a%d); sp_convert_soft = 0;"
+                      " sp_convert_failed ? sp_box_nil() : sp_box_rational(_t%d); })", tr9, tr9, tr9, tr9);
       return 1;
     }
     /* A boxed argument, which may hold a Bignum or a big Rational, answers

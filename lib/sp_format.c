@@ -560,15 +560,21 @@ static int sp_rstrict_number(const char **pp, sp_int *num, sp_int *den, int *ovf
   if (*p == 'e' || *p == 'E') {
     const char *q = p + 1;
     int esign = 1, anye = 0, big = 0;
-    sp_int ev = 0;
+    /* in a long long, which holds an int's limits on a build whose sp_int
+       is 32 bits: there INT_MAX + 1 was INT_MIN, and every negative exponent
+       was past it */
+    long long ev = 0;
     if (*q == '+') q++; else if (*q == '-') { esign = -1; q++; }
-    while (*q >= '0' && *q <= '9') { if (!big && sp_rstrict_mul_add(&ev, 10, *q - '0')) big = 1; q++; anye = 1; }
+    while (*q >= '0' && *q <= '9') {
+      if (!big && (ev = ev * 10 + (*q - '0')) > (long long)INT_MAX + 1) big = 1;
+      q++; anye = 1;
+    }
     if (anye) {
-      if (big || ev > (esign > 0 ? (sp_int)INT_MAX : (sp_int)INT_MAX + 1)) {
+      if (big || ev > (esign > 0 ? (long long)INT_MAX : (long long)INT_MAX + 1)) {
         if (*num == 0) return 2;
         *ovf = 1;
       }
-      for (sp_int k = 0; *num != 0 && k < ev && !*ovf; k++) *ovf = sp_rstrict_mul_add(esign > 0 ? num : den, 10, 0);
+      for (long long k = 0; *num != 0 && k < ev && !*ovf; k++) *ovf = sp_rstrict_mul_add(esign > 0 ? num : den, 10, 0);
       p = q;
     }
   }
@@ -601,16 +607,23 @@ sp_Rational sp_str_to_r_strict_ex(const char *s, int *ovf_out) {SP_GC_ROOT_STR(s
     p++;
     /* the denominator is a number of the same form: "1/2.5" is 2/5 */
     sp_int dn = 0, dd = 1;
-    got = sp_rstrict_number(&p, &dn, &dd, &ovf);
+    /* read on a flag of its own, so a numerator past an sp_int does not hide
+       a zero here: zeros never overflow dn, so dn is 0 just for a zero */
+    int dovf = 0;
+    got = sp_rstrict_number(&p, &dn, &dd, &dovf);
     if (got == 0) return sp_rstrict_bad(s);
     if (got == 2) return sp_rstrict_fail("ArgumentError", "exponent is too large");
-    if (dn == 0 && !ovf) return sp_rstrict_fail("ZeroDivisionError", "divided by 0");
+    if (dn == 0) return sp_rstrict_fail("ZeroDivisionError", "divided by 0");
+    ovf |= dovf;
     if (!ovf && (sp_rstrict_mul_add(&num, dd, 0) || sp_rstrict_mul_add(&den, dn, 0))) ovf = 1;
   }
   while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\f' || *p == '\v') p++;
   if (*p) return sp_rstrict_bad(s);
   if (ovf && ovf_out) { *ovf_out = 1; return sp_rational_new(0, 1); }
-  if (ovf) return sp_str_to_r_strict_wide(s);
+  /* the text is valid: what the wide reader raises is a value out of range,
+     no failed conversion, so exception: false does not soften it, and the
+     flag is off before the raise could leave it set */
+  if (ovf) { sp_convert_soft = 0; return sp_str_to_r_strict_wide(s); }
   return sp_rational_new(sign * num, den);
 }
 /* The products of two sp_int fit a 128-bit integer on the 64-bit build and a

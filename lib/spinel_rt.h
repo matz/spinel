@@ -2547,6 +2547,13 @@ static sp_RbVal sp_brat_add_poly(sp_RbVal a, sp_RbVal b) { sp_Bigint *an,*ad,*bn
 static sp_RbVal sp_brat_sub_poly(sp_RbVal a, sp_RbVal b) { sp_Bigint *an,*ad,*bn,*bd; sp_poly_to_brat(a,&an,&ad); SP_GC_ROOT(an); SP_GC_ROOT(ad); sp_poly_to_brat(b,&bn,&bd); SP_GC_ROOT(bn); SP_GC_ROOT(bd); sp_Bigint *l = sp_bigint_mul(an,bd); SP_GC_ROOT(l); sp_Bigint *r = sp_bigint_mul(bn,ad); SP_GC_ROOT(r); sp_Bigint *num = sp_bigint_sub(l,r); SP_GC_ROOT(num); return SP_BRAT_BOX(num, sp_bigint_mul(ad,bd)); }
 static sp_RbVal sp_brat_mul_poly(sp_RbVal a, sp_RbVal b) { sp_Bigint *an,*ad,*bn,*bd; sp_poly_to_brat(a,&an,&ad); SP_GC_ROOT(an); SP_GC_ROOT(ad); sp_poly_to_brat(b,&bn,&bd); SP_GC_ROOT(bn); SP_GC_ROOT(bd); sp_Bigint *num = sp_bigint_mul(an,bn); SP_GC_ROOT(num); return SP_BRAT_BOX(num, sp_bigint_mul(ad,bd)); }
 static sp_RbVal sp_brat_div_poly(sp_RbVal a, sp_RbVal b) { sp_Bigint *an,*ad,*bn,*bd; sp_poly_to_brat(a,&an,&ad); SP_GC_ROOT(an); SP_GC_ROOT(ad); sp_poly_to_brat(b,&bn,&bd); SP_GC_ROOT(bn); SP_GC_ROOT(bd); if (sp_bigint_sign(bn) == 0) sp_raise_cls("ZeroDivisionError", "divided by 0"); sp_Bigint *num = sp_bigint_mul(an,bd); SP_GC_ROOT(num); return SP_BRAT_BOX(num, sp_bigint_mul(ad,bn)); }
+/* A String's strict value, boxed: under promote big where it leaves an sp_int */
+#ifdef SP_INT_OVERFLOW_MODE_PROMOTE
+static SP_UNUSED sp_RbVal sp_str_to_r_strict_v(const char *s);   /* below */
+# define SP_STR_TO_R_STRICT_BOXED(s) sp_str_to_r_strict_v(s)
+#else
+# define SP_STR_TO_R_STRICT_BOXED(s) sp_box_rational(sp_str_to_r_strict(s))
+#endif
 /* Kernel#Rational on boxed arguments, answered boxed: a Bignum or a big
    Rational among them makes the big Rational, which an sp_Rational's sp_int
    pair cannot hold (where sp_poly_kernel_rational raises RangeError for it);
@@ -2559,8 +2566,8 @@ static SP_UNUSED sp_RbVal sp_poly_kernel_rational_v(sp_RbVal a, sp_RbVal b, int 
      no number is ArgumentError, where String#to_r answers 0. A nil beside it
      is the TypeError first) */
   if (argc == 1 || (a.tag != SP_TAG_NIL && b.tag != SP_TAG_NIL)) {
-    if (sp_rbval_is_string(a)) a = sp_box_rational(sp_str_to_r_strict(sp_rbval_string_bytes(a) ? sp_rbval_string_bytes(a) : sp_str_empty));
-    if (argc == 2 && sp_rbval_is_string(b)) b = sp_box_rational(sp_str_to_r_strict(sp_rbval_string_bytes(b) ? sp_rbval_string_bytes(b) : sp_str_empty));
+    if (sp_rbval_is_string(a)) a = SP_STR_TO_R_STRICT_BOXED(sp_rbval_string_bytes(a) ? sp_rbval_string_bytes(a) : sp_str_empty);
+    if (argc == 2 && sp_rbval_is_string(b)) b = SP_STR_TO_R_STRICT_BOXED(sp_rbval_string_bytes(b) ? sp_rbval_string_bytes(b) : sp_str_empty);
   }
   if (argc == 1) {
     if (a.tag == SP_TAG_BIGINT) return SP_BRAT_BOX((sp_Bigint *)a.v.p, sp_bigint_new_int(1));
@@ -2624,35 +2631,51 @@ static SP_UNUSED sp_RbVal sp_float_to_r_v(double f) {
   else d = sp_bigint_shl(d, -e);
   return SP_BRAT_BOX(n, d);
 }
+/* One number of the text the strict reader has checked,
+   digits[.digits][e[sign]digits] with `_`s, at *pp: its digits into dig, and
+   the power of ten they are scaled by. *huge for an exponent past 100000 on
+   digits that are no zero (a zero is not scaled). */
+static SP_UNUSED const char *sp_rstrict_v_scan(const char *p, char *dig, long long *scale, int *huge) {
+  size_t ni = 0; long long fl = 0, ex = 0; int eneg = 0, nz = 0;
+  for (; (*p >= '0' && *p <= '9') || *p == '_'; p++) if (*p != '_') { nz |= *p != '0'; dig[ni++] = *p; }
+  if (*p == '.') for (p++; (*p >= '0' && *p <= '9') || *p == '_'; p++) if (*p != '_') { nz |= *p != '0'; dig[ni++] = *p; fl++; }
+  if (*p == 'e' || *p == 'E') {
+    p++;
+    if (*p == '+') p++; else if (*p == '-') { eneg = 1; p++; }
+    for (; *p >= '0' && *p <= '9'; p++) if (ex <= 100000) ex = ex * 10 + (*p - '0');
+  }
+  if (!ni) dig[ni++] = '0';
+  dig[ni] = 0;
+  *huge = nz && ex > 100000;
+  *scale = nz ? (eneg ? -ex : ex) - fl : 0;
+  return p;
+}
 /* Kernel#Rational(String): the strict reader's value, or, where its digits,
-   scale or exponent leave sp_int, the same text read into Bignums */
+   scale or exponent leave sp_int, the same text read into Bignums: the
+   numerator and the denominator alike, each a number with its own fraction
+   and exponent ("1/2e19" is 1/20000000000000000000) */
 static SP_UNUSED sp_RbVal sp_str_to_r_strict_v(const char *s) {
   int ovf = 0;
   sp_Rational r = sp_str_to_r_strict_ex(s, &ovf);
   if (!ovf) return sp_box_rational(r);
-  /* the reader has checked the text: [ws][sign]digits[.digits][e[sign]digits][/digits][ws] */
+  sp_convert_soft = 0;   /* a valid text: the RangeError below is not softened (sp_str_to_r_strict_ex) */
+  /* the reader has checked the text: [ws][sign]number[/number][ws] */
   size_t n = strlen(s);
-  char *num = (char *)malloc(n + 2), *den = (char *)malloc(n + 2);
-  if (!num || !den) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  size_t ni = 0, di = 0; long long fl = 0, ex = 0; int neg = 0, eneg = 0, ehuge = 0;
+  char *nd = (char *)malloc(n + 2), *dd = (char *)malloc(n + 2);
+  if (!nd || !dd) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  long long ns = 0, ds = 0; int neg = 0, huge = 0, dhuge = 0;
   const char *p = s;
   while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\f' || *p == '\v') p++;
   if (*p == '+') p++; else if (*p == '-') { neg = 1; p++; }
-  for (; (*p >= '0' && *p <= '9') || *p == '_'; p++) if (*p != '_') num[ni++] = *p;
-  if (*p == '.') for (p++; (*p >= '0' && *p <= '9') || *p == '_'; p++) if (*p != '_') { num[ni++] = *p; fl++; }
-  if (*p == 'e' || *p == 'E') {
-    p++;
-    if (*p == '+') p++; else if (*p == '-') { eneg = 1; p++; }
-    for (; *p >= '0' && *p <= '9'; p++) { ex = ex * 10 + (*p - '0'); if (ex > 100000) ehuge = 1; }
-  }
-  if (*p == '/') for (p++; (*p >= '0' && *p <= '9') || *p == '_'; p++) if (*p != '_') den[di++] = *p;
-  if (!ni) num[ni++] = '0';
-  num[ni] = 0; den[di] = 0;
-  if (ehuge) { free(num); free(den); sp_raise_cls("RangeError", "Rational out of range"); }
-  sp_Bigint *bn = sp_bigint_new_str(num, 10); SP_GC_ROOT(bn);
-  sp_Bigint *bd = di ? sp_bigint_new_str(den, 10) : sp_bigint_new_int(1); SP_GC_ROOT(bd);
-  free(num); free(den);
-  long long scale = (eneg ? -ex : ex) - fl;
+  p = sp_rstrict_v_scan(p, nd, &ns, &huge);
+  if (*p == '/') p = sp_rstrict_v_scan(p + 1, dd, &ds, &dhuge);
+  else { dd[0] = '1'; dd[1] = 0; }
+  if (huge || dhuge) { free(nd); free(dd); sp_raise_cls("RangeError", "Rational out of range"); }
+  sp_Bigint *bn = sp_bigint_new_str(nd, 10); SP_GC_ROOT(bn);
+  sp_Bigint *bd = sp_bigint_new_str(dd, 10); SP_GC_ROOT(bd);
+  free(nd); free(dd);
+  /* n * 10**ns / (d * 10**ds) */
+  long long scale = ns - ds;
   sp_Bigint *ten = sp_bigint_new_int(10); SP_GC_ROOT(ten);
   if (scale > 0) bn = sp_bigint_mul(bn, sp_bigint_pow(ten, scale));
   else if (scale < 0) bd = sp_bigint_mul(bd, sp_bigint_pow(ten, -scale));

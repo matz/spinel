@@ -411,3 +411,104 @@ puts "str sub seed blk: #{r_cs_blk.inspect} cls=#{r_cs_blk.class}"
 # Compensated Float sum(0.0) { ... } and sum(0) { ... }
 puts "comp float 0.0: #{poly([1, 2, 3]).sum(0.0) { |x| x * 0.1 }}"
 puts "comp float 0: #{poly([1, 2, 3]).sum(0) { |x| x * 0.1 }}"
+
+# ---- 7. Array#sum live length when String subclass + mutates source ----
+
+class AppendStr < String
+  def initialize(s, src)
+    super(s)
+    @src = src
+  end
+  def +(other)
+    @src << "b" if @src.length == 1
+    AppendStr.new(super(other), @src)
+  end
+end
+
+sum_app = ["a"]
+r_app = poly(sum_app).sum(AppendStr.new("x", sum_app))
+puts "sum str sub append: r=#{r_app.inspect} cls=#{r_app.class} src=#{sum_app.inspect}"
+
+sum_app_mix = [1]; sum_app_mix.clear; sum_app_mix << "a"
+r_app_mix = poly(sum_app_mix).sum(AppendStr.new("x", sum_app_mix))
+puts "sum mix str sub append: r=#{r_app_mix.inspect} cls=#{r_app_mix.class} src=#{sum_app_mix.inspect}"
+
+class ShrinkStr < String
+  def initialize(s, src)
+    super(s)
+    @src = src
+  end
+  def +(other)
+    @src.pop if @src.length > 1
+    ShrinkStr.new(super(other), @src)
+  end
+end
+
+sum_shr = ["a", "b", "c"]
+r_shr = poly(sum_shr).sum(ShrinkStr.new("x", sum_shr))
+puts "sum str sub shrink: r=#{r_shr.inspect} src=#{sum_shr.inspect}"
+
+# Non-Array Enumerable with String subclass seed (materialized path)
+puts "sum enum str sub: #{poly(["a", "b"].each).sum(CustomStr.new("x")).inspect}"
+
+# ---- 8. Symbol arrays containing nil with select!/reject! ----
+
+sym_nil = [:a, nil, :bb, nil, :c]
+r_sn = poly(sym_nil).select! { |x| x.nil? || x == :c }
+puts "sym nil select!: r=#{r_sn.inspect} a=#{sym_nil.inspect}"
+
+sym_nil2 = [:a, nil, :bb, :c]
+r_sn2 = poly(sym_nil2).reject! { |x| x == :a }
+puts "sym nil reject!: r=#{r_sn2.inspect} a=#{sym_nil2.inspect}"
+
+# ---- 9. Block-form uniq on 0/1/2+ element Arrays and Enumerables ----
+
+class Unhashable
+  def initialize(boom = true)
+    @boom = boom
+  end
+  def hash
+    raise "hash called" if @boom
+    1
+  end
+end
+
+u1_ran = []
+r_u1 = poly([42]).uniq { |x| u1_ran << x; Unhashable.new }
+puts "uniq 1-elem arr: r=#{r_u1.inspect} ran=#{u1_ran.inspect}"
+
+r_u0 = poly([]).uniq { raise "block ran" }
+puts "uniq 0-elem arr: r=#{r_u0.inspect}"
+
+u1_frz = [42].freeze
+r_u1f = poly(u1_frz).uniq { Unhashable.new }
+puts "uniq 1-elem frozen: r=#{r_u1f.inspect} frozen=#{r_u1f.frozen?} same=#{r_u1f.equal?(u1_frz)}"
+
+begin
+  poly([1, 2]).uniq { Unhashable.new }
+  puts "uniq 2-elem arr: NO RAISE"
+rescue RuntimeError => e
+  puts "uniq 2-elem arr: #{e.class}: #{e.message}"
+end
+
+u2_clr = [1, 2]
+begin
+  poly(u2_clr).uniq { |x| u2_clr.clear; Unhashable.new }
+  puts "uniq 2-elem clear: NO RAISE"
+rescue RuntimeError => e
+  puts "uniq 2-elem clear: #{e.class}: #{e.message}"
+end
+
+begin
+  poly([42].each).uniq { Unhashable.new }
+  puts "uniq 1-elem enum: NO RAISE"
+rescue RuntimeError => e
+  puts "uniq 1-elem enum: #{e.class}: #{e.message}"
+end
+
+begin
+  poly(1..1).uniq { Unhashable.new }
+  puts "uniq 1-elem range: NO RAISE"
+rescue RuntimeError => e
+  puts "uniq 1-elem range: #{e.class}: #{e.message}"
+end

@@ -77,3 +77,16 @@ str sub seed: "xa!b!" cls=CustomStr
 str sub seed blk: "xa!b!" cls=CustomStr
 comp float 0.0: 0.6000000000000001
 comp float 0: 0.6000000000000001
+sum str sub append: r="xab" cls=AppendStr src=["a", "b"]
+sum mix str sub append: r="xab" cls=AppendStr src=["a", "b"]
+sum str sub shrink: r="xab" src=["a"]
+sum enum str sub: "xa!b!"
+sym nil select!: r=[nil, nil, :c] a=[nil, nil, :c]
+sym nil reject!: r=[nil, :bb, :c] a=[nil, :bb, :c]
+uniq 1-elem arr: r=[42] ran=[]
+uniq 0-elem arr: r=[]
+uniq 1-elem frozen: r=[42] frozen=false same=false
+uniq 2-elem arr: RuntimeError: hash called
+uniq 2-elem clear: RuntimeError: hash called
+uniq 1-elem enum: RuntimeError: hash called
+uniq 1-elem range: RuntimeError: hash called

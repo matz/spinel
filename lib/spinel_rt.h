@@ -11232,7 +11232,7 @@ static sp_RbVal sp_poly_sum_seed(sp_RbVal v, sp_RbVal seed) {
         sp_RbVal acc = sp_box_str_new(r);
         if (run == n) return acc;
         SP_GC_ROOT_RBVAL(acc);
-        for (sp_int k = run; k < n; k++) acc = sp_poly_bsub_add(acc, sp_poly_sum_item(v, items, k));
+        for (sp_int k = run; k < sp_poly_arr_len(v); k++) acc = sp_poly_bsub_add(acc, sp_poly_sum_item(v, items, k));
         return acc;
       }
     }
@@ -11273,7 +11273,7 @@ static sp_RbVal sp_poly_sum_seed(sp_RbVal v, sp_RbVal seed) {
         sp_RbVal acc = sp_box_str_new(r);
         if (run == n) return acc;
         SP_GC_ROOT_RBVAL(acc);
-        for (sp_int k = run; k < n; k++) acc = sp_poly_bsub_add(acc, sp_poly_sum_item(v, items, k));
+        for (sp_int k = run; k < (items ? n : sp_poly_arr_len(v)); k++) acc = sp_poly_bsub_add(acc, sp_poly_sum_item(v, items, k));
         return acc;
       }
     }
@@ -11327,7 +11327,7 @@ static sp_RbVal sp_poly_sum_seed(sp_RbVal v, sp_RbVal seed) {
       acc = sp_box_float(i < n ? f : f + c);
     }
   }
-  for (; i < n; i++) acc = sp_poly_bsub_add(acc, sp_poly_sum_item(v, items, i));
+  for (; i < (items ? n : sp_poly_arr_len(v)); i++) acc = sp_poly_bsub_add(acc, sp_poly_sum_item(v, items, i));
   return acc;
 }
 /* The same fold one value at a time, for a sum with a block: the block's
@@ -16080,8 +16080,7 @@ static void sp_poly_arr_store_kept(sp_RbVal recv, sp_int i2, sp_RbVal elem) {
     case SP_BUILTIN_SYM_ARRAY: {
       sp_IntArray *a = (sp_IntArray *)recv.v.p;
       if (SP_UNLIKELY(a->frozen)) sp_raise_frozen_array_at(a, SP_BUILTIN_SYM_ARRAY);
-      if (SP_LIKELY(elem.tag == SP_TAG_SYM)) sp_IntArray_set(a, i2, elem.v.i);
-      else sp_IntArray_set_nil(a, i2);
+      sp_IntArray_set(a, i2, elem.tag == SP_TAG_SYM ? elem.v.i : (sp_int)(sp_sym)-1);
       return;
     }
     case SP_BUILTIN_FLT_ARRAY: {
@@ -16462,10 +16461,19 @@ static sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
       }
       return self;
     case SP_PENUM_UNIQ: {
+      /* Array#uniq with <= 1 elements returns a copy without yielding or hashing
+         (CRuby's rb_ary_uniq); Enumerable#uniq still yields and hashes. */
+      sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
+      if (live) {
+        sp_int alen = sp_poly_arr_len(walk);
+        if (alen <= 1) {
+          if (alen == 1) sp_PolyArray_push(out, sp_poly_arr_get(walk, 0));
+          return sp_box_poly_array(out);
+        }
+      }
       /* the first element of each block value, in order, keyed by #hash/#eql? */
       sp_EqlSet seen = { NULL }; SP_GC_ROOT(seen.vals); SP_GC_ROOT(seen.tbl);
       sp_eqlset_init(&seen);
-      sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
       sp_RbVal e = sp_box_nil(), k = sp_box_nil();
       SP_GC_ROOT_RBVAL(e); SP_GC_ROOT_RBVAL(k);
       for (sp_int i = 0; i < SP_PENUM_LEN; i++) {

@@ -112,5 +112,24 @@ puts "scrub_blk: #{"a\xFFb".scrub { |b| "<#{b.bytesize}>" }}"
 puts "cp_ascii: #{"A\0z".codepoints.inspect} #{"".codepoints.inspect}"
 puts "cp_bin: #{"\x00\xFF".b.codepoints.inspect}"
 puts "cp_utf8: #{"a\u00E9あ".codepoints.inspect} #{try { "a\xFF".codepoints }[0]}"
+puts "cp_utf8_mb: #{"\u00E9あ\u{1F600}z\u00E9\u{10FFFF}".codepoints.inspect}"
+puts "cp_utf8_big: #{("\u{1F600}" * 500).codepoints.length} #{("\u{1F600}" * 500).codepoints.uniq.inspect}"
+puts "cp_utf8_err: #{try { "\xFF".codepoints }[0]} #{try { "a\xF0\x9F\x98".codepoints }[0]} #{try { "\xC0\xAF".codepoints }[0]} #{try { ("\u{1F600}" * 500 + "\xFF").codepoints }[0]}"
 puts "chars: #{"a\0b".chars.map(&:bytes).inspect} #{"a\u00E9\xFF".chars.map(&:bytes).inspect} #{"\xC3\xA9".b.chars.map(&:bytes).inspect}"
 puts "rev: #{"abcdef".reverse} #{"".reverse.inspect} #{"a\0b\0c".reverse.bytes.inspect} #{"a\u00E9あ".reverse} #{"\x01\x80\xFF".b.reverse.bytes.inspect}"
+
+# 10. Large (> 1024 bytes) exact-sized shrinkage paths for tr, tr_s, delete, squeeze
+big_a = "a" * 2000
+big_ab = ("a" * 1000) + "b" + ("a" * 1000)
+big_tr_s = ("a" * 1200) + "bbb" + ("a" * 1200)
+big_bin = ("\xFF".b * 1500) + "\x01".b + ("\xFF".b * 500)
+puts "big_tr_del: #{big_a.tr("a", "").inspect} #{big_ab.tr("a", "").inspect} #{big_bin.tr("\xFF".b, "").bytes.inspect} #{big_bin.tr("\xFF".b, "").encoding.name}"
+puts "big_tr_s: #{big_a.tr_s("a", "b").inspect} #{big_tr_s.tr_s("a", "b").inspect} #{big_a.tr_s("a", "").inspect} #{big_ab.tr_s("a", "").inspect}"
+puts "big_tr_s_bin: #{big_bin.tr_s("\xFF".b, "\xFE".b).bytes.inspect} #{big_bin.tr_s("\xFF".b, "\xFE".b).encoding.name}"
+puts "big_delete: #{big_a.delete("a").inspect} #{big_ab.delete("a").inspect} #{big_ab.delete("a-z", "^b").inspect} #{big_bin.delete("\xFF".b).bytes.inspect}"
+puts "big_squeeze: #{big_a.squeeze.inspect} #{big_ab.squeeze.inspect} #{big_tr_s.squeeze("a").inspect} #{big_tr_s.squeeze("a-z", "^b").inspect} #{big_bin.squeeze.bytes.inspect}"
+big_u = ("あ" * 600) + "い" + ("あ" * 600)
+big_u_only = "あ" * 600
+big_u_run = ("あ" * 400) + ("い" * 400) + ("う" * 400)
+puts "big_u_del: #{big_u_only.delete("あ").inspect} #{big_u.delete("あ").inspect} #{big_u.delete("あ-お", "^い").inspect}"
+puts "big_u_sq: #{big_u_only.squeeze.inspect} #{big_u.squeeze.inspect} #{big_u_run.squeeze("あ").length} #{big_u_run.squeeze("あ-お", "^い").length}"

@@ -52,5 +52,15 @@ scrub_blk: a<1>b
 cp_ascii: [65, 0, 122] []
 cp_bin: [0, 255]
 cp_utf8: [97, 233, 12354] ArgumentError
+cp_utf8_mb: [233, 12354, 128512, 122, 233, 1114111]
+cp_utf8_big: 500 [128512]
+cp_utf8_err: ArgumentError ArgumentError ArgumentError ArgumentError
 chars: [[97], [0], [98]] [[97], [195, 169], [255]] [[195], [169]]
 rev: fedcba "" [99, 0, 98, 0, 97] あéa [255, 128, 1]
+big_tr_del: "" "b" [1] ASCII-8BIT
+big_tr_s: "b" "bbbbb" "" "b"
+big_tr_s_bin: [254, 1, 254] ASCII-8BIT
+big_delete: "" "b" "b" [1]
+big_squeeze: "a" "aba" "abbba" "abbba" [255, 1, 255]
+big_u_del: "" "い" "い"
+big_u_sq: "あ" "あいあ" 801 402

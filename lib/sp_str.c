@@ -1828,29 +1828,40 @@ sp_IntArray *sp_str_codepoints_all(const char *s) {
   size_t bl = sp_str_byte_len(s);
   int bin = sp_str_is_binary(s);
   if (bin || sp_bytes_all_ascii(s, bl)) {
+    if (bl > SIZE_MAX / sizeof(sp_int)) sp_oom_die();
     sp_IntArray *a = sp_IntArray_new_fresh((sp_int)bl);
     for (size_t i = 0; i < bl; i++) a->data[i] = (sp_int)(unsigned char)s[i];
     return a;
   }
-  sp_IntArray *a = sp_IntArray_new_cap((sp_int)bl);
-  SP_GC_ROOT(a);
   const char *end = s + bl, *p = s;
+  size_t nchars = 0;
+  while (p < end) {
+    if ((unsigned char)*p < 0x80) {
+      p++;
+    } else {
+      int n = sp_utf8_valid_len((const unsigned char *)p, (size_t)(end - p));
+      if (!n) sp_raise_cls("ArgumentError", SPL("invalid byte sequence in UTF-8"));
+      p += n;
+    }
+    nchars++;
+  }
+  if (nchars > SIZE_MAX / sizeof(sp_int)) sp_oom_die();
+  sp_IntArray *a = sp_IntArray_new_fresh((sp_int)nchars);
   sp_int len = 0;
+  p = s;
+  end = s + bl;
   while (p < end) {
     uint32_t cp;
-    int n = 1;
+    int n;
     if ((unsigned char)*p < 0x80) {
       cp = (unsigned char)*p;
+      n = 1;
     } else {
-      if (!sp_utf8_valid_len((const unsigned char *)p, (size_t)(end - p)))
-        sp_raise_cls("ArgumentError", SPL("invalid byte sequence in UTF-8"));
       n = sp_utf8_decode(p, &cp);
     }
-    if (p + n > end) n = (int)(end - p);
     a->data[len++] = (sp_int)cp;
     p += n;
   }
-  a->len = len;
   return a;
 }
 sp_IntArray*sp_str_codepoints(const char*s){return sp_str_codepoints_all(s);}
@@ -1940,6 +1951,33 @@ static int sp_tr_build_tables(const uint32_t *fcps, size_t fn, int negate,
   }
   return 1;
 }
+/* Filter bytes of `s` (length `bl`) dropping those where `drop[b] != 0`,
+   allocating an exact-sized result. Caller must root `s` across allocation. */
+static char *sp_str_filter_bytes(const char *s, size_t bl, const uint8_t drop[256], int bin) {
+  char *r;
+  if (bl <= 1024) {
+    char sb[1024];
+    size_t n = 0;
+    for (size_t i = 0; i < bl; i++) {
+      unsigned char b = (unsigned char)s[i];
+      if (!drop[b]) sb[n++] = (char)b;
+    }
+    r = sp_str_alloc(n);
+    if (n) memcpy(r, sb, n);
+  } else {
+    size_t keep = 0;
+    for (size_t i = 0; i < bl; i++) keep += !drop[(unsigned char)s[i]];
+    r = sp_str_alloc(keep);
+    size_t n = 0;
+    for (size_t i = 0; i < bl; i++) {
+      unsigned char b = (unsigned char)s[i];
+      if (!drop[b]) r[n++] = (char)b;
+    }
+  }
+  if (bin) sp_str_mark_binary(r);
+  else sp_str_mark_ascii7(r);
+  return r;
+}
 /* Issue #798: guard NULL inputs (CRuby treats nil/no-op gracefully). */
 const char *sp_str_tr(const char *s, const char *from, const char *to) {
   SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(from); SP_GC_ROOT_STR(to);
@@ -1983,17 +2021,7 @@ const char *sp_str_tr(const char *s, const char *from, const char *to) {
   if (tn == 0 && all_ascii) {
     if (fcps != fstack) free(fcps);
     if (tcps != tstack) free(tcps);
-    char *r = sp_str_alloc_raw(bl + 1);
-    size_t n = 0;
-    for (size_t i = 0; i < bl; i++) {
-      unsigned char b = (unsigned char)s[i];
-      if (!hit[b]) r[n++] = (char)b;
-    }
-    r[n] = 0;
-    sp_str_set_len(r, n);
-    if (bin) sp_str_mark_binary(r);
-    else sp_str_mark_ascii7(r);
-    return r;
+    return sp_str_filter_bytes(s, bl, hit, bin);
   }
   if (bl > (SIZE_MAX - 1) / 4) {
     if (fcps != fstack) free(fcps);
@@ -2070,26 +2098,65 @@ const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
   if (one_to_one) {
     if (fcps != fstack) free(fcps);
     if (tcps != tstack) free(tcps);
-    char *r = sp_str_alloc_raw(bl + 1);
-    size_t n = 0;
-    int last_emit = -1;
-    int last_was_tr = 0;
-    for (size_t i = 0; i < bl; i++) {
-      unsigned char b = (unsigned char)s[i];
-      if (hit[b]) {
-        unsigned char em = map[b];
-        if (last_was_tr && (int)em == last_emit) continue;
-        r[n++] = (char)em;
-        last_emit = (int)em;
-        last_was_tr = 1;
-      } else {
-        r[n++] = (char)b;
-        last_emit = (int)b;
-        last_was_tr = 0;
+    char *r;
+    if (bl <= 1024) {
+      char sb[1024];
+      size_t n = 0;
+      int last_emit = -1;
+      int last_was_tr = 0;
+      for (size_t i = 0; i < bl; i++) {
+        unsigned char b = (unsigned char)s[i];
+        if (hit[b]) {
+          unsigned char em = map[b];
+          if (last_was_tr && (int)em == last_emit) continue;
+          sb[n++] = (char)em;
+          last_emit = (int)em;
+          last_was_tr = 1;
+        } else {
+          sb[n++] = (char)b;
+          last_emit = (int)b;
+          last_was_tr = 0;
+        }
+      }
+      r = sp_str_alloc(n);
+      if (n) memcpy(r, sb, n);
+    } else {
+      size_t out_len = 0;
+      int last_emit = -1;
+      int last_was_tr = 0;
+      for (size_t i = 0; i < bl; i++) {
+        unsigned char b = (unsigned char)s[i];
+        if (hit[b]) {
+          unsigned char em = map[b];
+          if (last_was_tr && (int)em == last_emit) continue;
+          out_len++;
+          last_emit = (int)em;
+          last_was_tr = 1;
+        } else {
+          out_len++;
+          last_emit = (int)b;
+          last_was_tr = 0;
+        }
+      }
+      r = sp_str_alloc(out_len);
+      size_t n = 0;
+      last_emit = -1;
+      last_was_tr = 0;
+      for (size_t i = 0; i < bl; i++) {
+        unsigned char b = (unsigned char)s[i];
+        if (hit[b]) {
+          unsigned char em = map[b];
+          if (last_was_tr && (int)em == last_emit) continue;
+          r[n++] = (char)em;
+          last_emit = (int)em;
+          last_was_tr = 1;
+        } else {
+          r[n++] = (char)b;
+          last_emit = (int)b;
+          last_was_tr = 0;
+        }
       }
     }
-    r[n] = 0;
-    sp_str_set_len(r, n);
     if (bin) sp_str_mark_binary(r);
     else sp_str_mark_ascii7(r);
     return r;
@@ -2097,17 +2164,7 @@ const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
   if (tn == 0 && all_ascii) {
     if (fcps != fstack) free(fcps);
     if (tcps != tstack) free(tcps);
-    char *r = sp_str_alloc_raw(bl + 1);
-    size_t n = 0;
-    for (size_t i = 0; i < bl; i++) {
-      unsigned char b = (unsigned char)s[i];
-      if (!hit[b]) r[n++] = (char)b;
-    }
-    r[n] = 0;
-    sp_str_set_len(r, n);
-    if (bin) sp_str_mark_binary(r);
-    else sp_str_mark_ascii7(r);
-    return r;
+    return sp_str_filter_bytes(s, bl, hit, bin);
   }
   if (bl > (SIZE_MAX - 1) / 4) {
     if (fcps != fstack) free(fcps);
@@ -2184,15 +2241,38 @@ const char *sp_str_delete_n(const char *s, const char **chars, sp_int n) {
   sp_cset_multi_init(&cm, bin, chars, n);
   size_t bl = sp_str_byte_len(s);
   int all_ascii = bin || sp_bytes_all_ascii(s, bl);
-  char *r = sp_str_alloc_raw(bl + 1);
-  size_t m = 0;
   if (all_ascii) {
-    for (size_t i = 0; i < bl; i++) {
-      unsigned char b = (unsigned char)s[i];
-      if (!cm.tab[b]) r[m++] = (char)b;
-    }
-  } else {
+    sp_cset_multi_free(&cm);
+    return sp_str_filter_bytes(s, bl, cm.tab, bin);
+  }
+  char *r;
+  if (bl <= 1024) {
+    char sb[1024];
+    size_t m = 0;
     const char *p = s, *pe = s + bl;
+    while (p < pe) {
+      uint32_t cp;
+      int cn = sp_utf8_decode(p, &cp);
+      int in_set = cp < 256 ? cm.tab[cp] : sp_cset_multi_has_hi(&cm, cp);
+      if (!in_set) { memcpy(sb + m, p, (size_t)cn); m += (size_t)cn; }
+      p += cn;
+    }
+    sp_cset_multi_free(&cm);
+    r = sp_str_alloc(m);
+    if (m) memcpy(r, sb, m);
+  } else {
+    size_t out_len = 0;
+    const char *p = s, *pe = s + bl;
+    while (p < pe) {
+      uint32_t cp;
+      int cn = sp_utf8_decode(p, &cp);
+      int in_set = cp < 256 ? cm.tab[cp] : sp_cset_multi_has_hi(&cm, cp);
+      if (!in_set) out_len += (size_t)cn;
+      p += cn;
+    }
+    r = sp_str_alloc(out_len);
+    size_t m = 0;
+    p = s; pe = s + bl;
     while (p < pe) {
       uint32_t cp;
       int cn = sp_utf8_decode(p, &cp);
@@ -2200,12 +2280,8 @@ const char *sp_str_delete_n(const char *s, const char **chars, sp_int n) {
       if (!in_set) { memcpy(r + m, p, (size_t)cn); m += (size_t)cn; }
       p += cn;
     }
+    sp_cset_multi_free(&cm);
   }
-  sp_cset_multi_free(&cm);
-  r[m] = 0;
-  sp_str_set_len(r, m);
-  if (bin) sp_str_mark_binary(r);
-  else if (all_ascii) sp_str_mark_ascii7(r);
   return r;
 }
 const char *sp_str_delete(const char *s, const char *chars) {
@@ -2220,17 +2296,64 @@ const char *sp_str_squeeze(const char *s) {
   size_t bl = sp_str_byte_len(s);
   int bin = sp_str_is_binary(s);
   int all_ascii = bin || sp_bytes_all_ascii(s, bl);
-  char *r = sp_str_alloc_raw(bl + 1);
-  size_t n = 0;
+  char *r;
   if (all_ascii) {
-    int prev = -1;
-    for (size_t i = 0; i < bl; i++) {
-      unsigned char b = (unsigned char)s[i];
-      if ((int)b != prev) { r[n++] = (char)b; prev = (int)b; }
+    if (bl <= 1024) {
+      char sb[1024];
+      size_t n = 0;
+      int prev = -1;
+      for (size_t i = 0; i < bl; i++) {
+        unsigned char b = (unsigned char)s[i];
+        if ((int)b != prev) { sb[n++] = (char)b; prev = (int)b; }
+      }
+      r = sp_str_alloc(n);
+      if (n) memcpy(r, sb, n);
+    } else {
+      size_t out_len = 0;
+      int prev = -1;
+      for (size_t i = 0; i < bl; i++) {
+        unsigned char b = (unsigned char)s[i];
+        if ((int)b != prev) { out_len++; prev = (int)b; }
+      }
+      r = sp_str_alloc(out_len);
+      size_t n = 0;
+      prev = -1;
+      for (size_t i = 0; i < bl; i++) {
+        unsigned char b = (unsigned char)s[i];
+        if ((int)b != prev) { r[n++] = (char)b; prev = (int)b; }
+      }
     }
-  } else {
+    if (bin) sp_str_mark_binary(r);
+    else sp_str_mark_ascii7(r);
+    return r;
+  }
+  if (bl <= 1024) {
+    char sb[1024];
+    size_t n = 0;
     uint32_t prev = 0xFFFFFFFFu;
     const char *p = s, *pe = s + bl;
+    while (p < pe) {
+      uint32_t cp;
+      int cn = sp_utf8_decode(p, &cp);
+      if (cp != prev) { memcpy(sb + n, p, (size_t)cn); n += (size_t)cn; prev = cp; }
+      p += cn;
+    }
+    r = sp_str_alloc(n);
+    if (n) memcpy(r, sb, n);
+  } else {
+    size_t out_len = 0;
+    uint32_t prev = 0xFFFFFFFFu;
+    const char *p = s, *pe = s + bl;
+    while (p < pe) {
+      uint32_t cp;
+      int cn = sp_utf8_decode(p, &cp);
+      if (cp != prev) { out_len += (size_t)cn; prev = cp; }
+      p += cn;
+    }
+    r = sp_str_alloc(out_len);
+    size_t n = 0;
+    prev = 0xFFFFFFFFu;
+    p = s; pe = s + bl;
     while (p < pe) {
       uint32_t cp;
       int cn = sp_utf8_decode(p, &cp);
@@ -2238,10 +2361,6 @@ const char *sp_str_squeeze(const char *s) {
       p += cn;
     }
   }
-  r[n] = 0;
-  sp_str_set_len(r, n);
-  if (bin) sp_str_mark_binary(r);
-  else if (all_ascii) sp_str_mark_ascii7(r);
   return r;
 }
 const char *sp_str_squeeze_n(const char *s, const char **chars, sp_int n) {
@@ -2253,18 +2372,73 @@ const char *sp_str_squeeze_n(const char *s, const char **chars, sp_int n) {
   sp_cset_multi_init(&cm, bin, chars, n);
   size_t bl = sp_str_byte_len(s);
   int all_ascii = bin || sp_bytes_all_ascii(s, bl);
-  char *r = sp_str_alloc_raw(bl + 1);
-  size_t m = 0;
+  char *r;
   if (all_ascii) {
-    int prev = -1;
-    for (size_t i = 0; i < bl; i++) {
-      unsigned char b = (unsigned char)s[i];
-      if (!cm.tab[b]) { r[m++] = (char)b; prev = -1; }
-      else if ((int)b != prev) { r[m++] = (char)b; prev = (int)b; }
+    sp_cset_multi_free(&cm);
+    if (bl <= 1024) {
+      char sb[1024];
+      size_t m = 0;
+      int prev = -1;
+      for (size_t i = 0; i < bl; i++) {
+        unsigned char b = (unsigned char)s[i];
+        if (!cm.tab[b]) { sb[m++] = (char)b; prev = -1; }
+        else if ((int)b != prev) { sb[m++] = (char)b; prev = (int)b; }
+      }
+      r = sp_str_alloc(m);
+      if (m) memcpy(r, sb, m);
+    } else {
+      size_t out_len = 0;
+      int prev = -1;
+      for (size_t i = 0; i < bl; i++) {
+        unsigned char b = (unsigned char)s[i];
+        if (!cm.tab[b]) { out_len++; prev = -1; }
+        else if ((int)b != prev) { out_len++; prev = (int)b; }
+      }
+      r = sp_str_alloc(out_len);
+      size_t m = 0;
+      prev = -1;
+      for (size_t i = 0; i < bl; i++) {
+        unsigned char b = (unsigned char)s[i];
+        if (!cm.tab[b]) { r[m++] = (char)b; prev = -1; }
+        else if ((int)b != prev) { r[m++] = (char)b; prev = (int)b; }
+      }
     }
-  } else {
+    if (bin) sp_str_mark_binary(r);
+    else sp_str_mark_ascii7(r);
+    return r;
+  }
+  if (bl <= 1024) {
+    char sb[1024];
+    size_t m = 0;
     uint32_t prev = 0xFFFFFFFFu;
     const char *p = s, *pe = s + bl;
+    while (p < pe) {
+      uint32_t cp;
+      int cn = sp_utf8_decode(p, &cp);
+      int in_set = cp < 256 ? cm.tab[cp] : sp_cset_multi_has_hi(&cm, cp);
+      if (!in_set) { memcpy(sb + m, p, (size_t)cn); m += (size_t)cn; prev = 0xFFFFFFFFu; }
+      else if (cp != prev) { memcpy(sb + m, p, (size_t)cn); m += (size_t)cn; prev = cp; }
+      p += cn;
+    }
+    sp_cset_multi_free(&cm);
+    r = sp_str_alloc(m);
+    if (m) memcpy(r, sb, m);
+  } else {
+    size_t out_len = 0;
+    uint32_t prev = 0xFFFFFFFFu;
+    const char *p = s, *pe = s + bl;
+    while (p < pe) {
+      uint32_t cp;
+      int cn = sp_utf8_decode(p, &cp);
+      int in_set = cp < 256 ? cm.tab[cp] : sp_cset_multi_has_hi(&cm, cp);
+      if (!in_set) { out_len += (size_t)cn; prev = 0xFFFFFFFFu; }
+      else if (cp != prev) { out_len += (size_t)cn; prev = cp; }
+      p += cn;
+    }
+    r = sp_str_alloc(out_len);
+    size_t m = 0;
+    prev = 0xFFFFFFFFu;
+    p = s; pe = s + bl;
     while (p < pe) {
       uint32_t cp;
       int cn = sp_utf8_decode(p, &cp);
@@ -2273,12 +2447,8 @@ const char *sp_str_squeeze_n(const char *s, const char **chars, sp_int n) {
       else if (cp != prev) { memcpy(r + m, p, (size_t)cn); m += (size_t)cn; prev = cp; }
       p += cn;
     }
+    sp_cset_multi_free(&cm);
   }
-  sp_cset_multi_free(&cm);
-  r[m] = 0;
-  sp_str_set_len(r, m);
-  if (bin) sp_str_mark_binary(r);
-  else if (all_ascii) sp_str_mark_ascii7(r);
   return r;
 }
 const char *sp_str_squeeze_chars(const char *s, const char *cs) {

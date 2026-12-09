@@ -242,18 +242,20 @@ static sp_Bigint *sp_bigint_powmod_core(sp_Bigint *base, intptr_t exp_i, sp_Bigi
   int neg_mod = c.sn < 0;
   if (neg_mod) c.sn = 1;
   trim(&c);
-  if (c.sz > (MRB_BIGINT_BIT_LIMIT / 2) / DIG_SIZE) {
-    mpz_clear(sp_mpz_ctx, &c);
-    sp_raise_cls("RangeError", "modulus too large");
-  }
   int mod_one = c.sz == 1 && c.p[0] == 1;
   mpz_init(sp_mpz_ctx, &b);
   mpz_mod(sp_mpz_ctx, &b, &base->mpz, &c);
   if (b.sn < 0 && !uzero_p(&b)) mpz_add(sp_mpz_ctx, &b, &b, &c);
-  mpz_t r_t;
-  mpz_init(sp_mpz_ctx, &r_t);
   int exp_pos = exp_b ? (sp_bigint_sign(exp_b) > 0) : (exp_i > 0);
-  if (!mod_one && !((zero_p(&b) || uzero_p(&b)) && exp_pos)) {
+  mpz_t r_t;
+  mpz_init_set_int(sp_mpz_ctx, &r_t, (!mod_one && !exp_pos) ? 1 : 0);
+  if (!mod_one && exp_pos && !zero_p(&b) && !uzero_p(&b)) {
+    if (c.sz > (MRB_BIGINT_BIT_LIMIT / 2) / DIG_SIZE) {
+      mpz_clear(sp_mpz_ctx, &r_t);
+      mpz_clear(sp_mpz_ctx, &b);
+      mpz_clear(sp_mpz_ctx, &c);
+      sp_raise_cls("RangeError", "modulus too large");
+    }
     if (exp_b) mpz_powm(sp_mpz_ctx, &r_t, &b, &exp_b->mpz, &c);
     else mpz_powm_i(sp_mpz_ctx, &r_t, &b, exp_i, &c);
   }

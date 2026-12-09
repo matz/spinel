@@ -116,6 +116,11 @@ p [:ii_merge_nils, ii_m_nil1.merge(ii_m_nil2), ii_m_nil1.merge(ii_m_nil2).keys, 
 ii_u = {1 => 10, 2 => 20}
 ii_u.update(ii_b)
 p [:ii_update, ii_u, ii_u.keys]
+ii_u_empty_def = Hash.new(42)
+ii_u_empty_def[1] = 1
+ii_u_empty_def.clear
+ii_u_empty_def.update(ii_def_rhs)
+p [:ii_update_empty_def, ii_u_empty_def, ii_u_empty_def.default, ii_u_empty_def[999]]
 ii_u2 = {1 => 10}
 ii_u2.merge!(ii_large)
 p [:ii_merge_bang_large, ii_u2.length, ii_u2[0], ii_u2[1], ii_u2[499]]
@@ -201,8 +206,13 @@ p [:si_sparse, si_dst, si_dst == si_sparse, si_sparse == si_dst]
 si_def_e = Hash.new(11)
 si_def_e["x"] = 1
 si_def_e.clear
-si_m_e = si_def_e.merge(si_b)
+si_def_rhs = Hash.new(88)
+si_def_rhs["b"] = 20
+si_def_rhs["d"] = 4
+si_m_e = si_def_e.merge(si_def_rhs)
 p [:si_merge_empty_lhs, si_m_e, si_m_e.default, si_m_e["missing"]]
+si_def_e.update(si_def_rhs)
+p [:si_update_empty_def, si_def_e, si_def_e.default, si_def_e["missing"]]
 p [:si_merge, si_a.merge(si_b), si_a.merge(si_b).keys]
 
 si_nil = {"a" => nil, "b" => 2, "c" => nil}
@@ -247,8 +257,13 @@ p [:ss_sparse, ss_dst, ss_dst == ss_sparse, ss_sparse == ss_dst, ss_sparse.dup =
 ss_def_e = Hash.new("fallback")
 ss_def_e["x"] = "y"
 ss_def_e.clear
-ss_m_e = ss_def_e.merge(ss_b)
+ss_def_rhs = Hash.new("other")
+ss_def_rhs["b"] = "20"
+ss_def_rhs["d"] = "4"
+ss_m_e = ss_def_e.merge(ss_def_rhs)
 p [:ss_merge_empty_lhs, ss_m_e, ss_m_e.default, ss_m_e["missing"]]
+ss_def_e.update(ss_def_rhs)
+p [:ss_update_empty_def, ss_def_e, ss_def_e.default, ss_def_e["missing"]]
 p [:ss_merge, ss_a.merge(ss_b), ss_a.merge(ss_b).keys]
 
 # invert: empty, unique, duplicate values, large, mutable value isolation
@@ -299,8 +314,13 @@ p [:is_sparse, is_dst, is_dst.keys, is_dst.values, is_dst == is_sparse, is_spars
 is_def_e = Hash.new("none")
 is_def_e[1] = "a"
 is_def_e.clear
-is_m_e = is_def_e.merge(is_b)
+is_def_rhs = Hash.new("other")
+is_def_rhs[2] = "TWO"
+is_def_rhs[4] = "four"
+is_m_e = is_def_e.merge(is_def_rhs)
 p [:is_merge_empty_lhs, is_m_e, is_m_e.default, is_m_e[999]]
+is_def_e.update(is_def_rhs)
+p [:is_update_empty_def, is_def_e, is_def_e.default, is_def_e[999]]
 p [:is_merge, is_a.merge(is_b), is_a.merge(is_b).keys, is_empty.keys, is_empty.values, is_empty.to_a]
 
 # ---- 5. Overwrite-only & partial-overlap large merges, and sparse cleared-nil hashes ----
@@ -383,3 +403,22 @@ sp_cln_si_rep2 = {"z" => 1}
 sp_cln_si_rep2.replace(sp_cln_si)
 sp_cln_si_m2 = {"k499" => 999, "keep" => 1}.merge(sp_cln_si)
 p [:sp_cln_si_live_nil, sp_cln_si_rep2, sp_cln_si_rep2.values, sp_cln_si_m2, sp_cln_si_m2.values]
+
+# Same-capacity sparse nil-bearing replace (receiver with and without nil values)
+sp_two_nil = {0 => nil}
+i = 0
+while i < 200
+  sp_two_nil[i] = nil
+  i += 1
+end
+i = 0
+while i < 198
+  sp_two_nil.delete(i)
+  i += 1
+end
+sp_same_with_nil = {1 => nil, 2 => 2}
+sp_same_with_nil.replace(sp_two_nil)
+sp_same_no_nil = {1 => 10, 2 => 20}
+sp_same_no_nil.replace(sp_two_nil)
+p [:sp_same_cap_nil, sp_same_with_nil, sp_same_with_nil.keys, sp_same_with_nil.values,
+   sp_same_no_nil, sp_same_no_nil.keys, sp_same_no_nil.values]

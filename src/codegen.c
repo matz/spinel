@@ -1109,12 +1109,13 @@ static int conv_dflt_reads_local(Compiler *c, int node) {
   if (node < 0) return 0;
   NodeKind k = nt_kind(c->nt, node);
   if (k == NK_LocalVariableReadNode || k == NK_YieldNode) return 1;
-  const SpNode *nd = &c->nt->nodes[node];
   for (int i = 0, _nr = nt_num_refs(c->nt, node); i < _nr; i++)
     if (conv_dflt_reads_local(c, nt_ref_at(c->nt, node, i))) return 1;
-  for (int i = 0; i < nd->na; i++)
-    for (int j = 0; j < nd->a[i].n; j++)
-      if (conv_dflt_reads_local(c, nd->a[i].ids[j])) return 1;
+  for (int i = 0, _na = nt_num_arrs(c->nt, node); i < _na; i++) {
+    int _an = 0; const int *_ids = nt_arr_at(c->nt, node, i, &_an);
+    for (int j = 0; j < _an; j++)
+      if (conv_dflt_reads_local(c, _ids[j])) return 1;
+  }
   return 0;
 }
 
@@ -22388,10 +22389,11 @@ static int scope_types_unseen(Compiler *c, int si) {
 static void scan_mark_subtree(const NodeTable *nt, int root, unsigned char *m, int depth) {
   if (root < 0 || root >= nt->count || depth > 200 || m[root]) return;
   m[root] = 1;
-  const SpNode *nd = &nt->nodes[root];
   for (int i = 0, _nr = nt_num_refs(nt, root); i < _nr; i++) scan_mark_subtree(nt, nt_ref_at(nt, root, i), m, depth + 1);
-  for (int i = 0; i < nd->na; i++)
-    for (int j = 0; j < nd->a[i].n; j++) scan_mark_subtree(nt, nd->a[i].ids[j], m, depth + 1);
+  for (int i = 0, _na = nt_num_arrs(nt, root); i < _na; i++) {
+    int _an = 0; const int *_ids = nt_arr_at(nt, root, i, &_an);
+    for (int j = 0; j < _an; j++) scan_mark_subtree(nt, _ids[j], m, depth + 1);
+  }
 }
 /* ...nor do the arguments of the FFI and native-binding directives, which
    the analysis reads and no code evaluates (`ffi_func :f, [:int], :int`),

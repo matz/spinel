@@ -14815,10 +14815,8 @@ static int cext_pin_array_producer(Compiler *c, int v) {
    * refs and array refs are rewired in place so borrowed argument vectors
    * held by another active call-plan query remain valid. */
   for (int parent = 0; parent < base; parent++) {
-    SpNode *node = &nt->nodes[parent];
     nt_replace_ref_in_place(nt, parent, v, parens);
-    for (int a = 0; a < node->na; a++) for (int j = 0; j < node->a[a].n; j++)
-      if (node->a[a].ids[j] == v) { node->a[a].ids[j] = parens; nt_parents_moved(nt, parent, v, parens); }
+    nt_replace_arr_in_place(nt, parent, v, parens);
   }
   nt->version++;
   for (int q = 0; q < c->nscopes; q++) {
@@ -20956,10 +20954,9 @@ static void rehome_block_body(Compiler *c, int body, int encl) {
     int nid = stack[--sp];
     if (nid < 0 || nid >= nt->count) continue;
     if (c->nscope[nid] == bsi) { c->nscope[nid] = encl; c->nscope_rewrites++; }
-    const SpNode *nd = &nt->nodes[nid];
-    int nr = nt_num_refs(nt, nid);
+    int nr = nt_num_refs(nt, nid), na = nt_num_arrs(nt, nid);
     int more = nr;
-    for (int i2 = 0; i2 < nd->na; i2++) more += nd->a[i2].n;
+    for (int i2 = 0; i2 < na; i2++) { int an = 0; nt_arr_at(nt, nid, i2, &an); more += an; }
     if (sp + more > cap) {
       while (sp + more > cap) cap *= 2;
       int *g = (int *)realloc(stack, sizeof(int) * (size_t)cap);
@@ -20967,8 +20964,10 @@ static void rehome_block_body(Compiler *c, int body, int encl) {
       stack = g;
     }
     for (int i2 = 0; i2 < nr; i2++) stack[sp++] = nt_ref_at(nt, nid, i2);
-    for (int i2 = 0; i2 < nd->na; i2++)
-      for (int j2 = 0; j2 < nd->a[i2].n; j2++) stack[sp++] = nd->a[i2].ids[j2];
+    for (int i2 = 0; i2 < na; i2++) {
+      int an = 0; const int *ids = nt_arr_at(nt, nid, i2, &an);
+      for (int j2 = 0; j2 < an; j2++) stack[sp++] = ids[j2];
+    }
   }
   free(stack);
 }
@@ -21259,21 +21258,19 @@ static void ie_subtree_retarget(Compiler *c, int root, const char *tmp, int dept
     }
     else ie_subtree_retarget(c, ch, tmp, depth + 1);
   }
-  SpNode *nd = &nt->nodes[root];
-  for (int i = 0; i < nd->na; i++) {
-    for (int j = 0; j < nd->a[i].n; j++) {
-      int ch = nd->a[i].ids[j];
+  for (int i = 0, na = nt_num_arrs(nt, root); i < na; i++) {
+    int an = 0; nt_arr_at(nt, root, i, &an);
+    for (int j = 0; j < an; j++) {
+      int ch = nt_arr_at(nt, root, i, &an)[j];
       if (ch >= 0 && nt_kind(nt, ch) == NK_SelfNode) {
         int rd = nt_new_node(nt, "LocalVariableReadNode");
         if (rd < 0) return;
         nt_node_set_str(nt, rd, "name", tmp);
         comp_grow_node_arrays(c);
         c->nscope[rd] = c->nscope[root];
-        nd = &nt->nodes[root];
-        nd->a[i].ids[j] = rd; nt_parents_moved(nt, root, ch, rd);
+        nt_set_arr_elem_at(nt, root, i, j, rd);
       }
       else ie_subtree_retarget(c, ch, tmp, depth + 1);
-      nd = &nt->nodes[root];
     }
   }
 }
@@ -21367,16 +21364,17 @@ static int once_block_jump(const NodeTable *nt, int node, NodeKind k, int depth)
   if (nk == k) return node;
   if (nk == NK_WhileNode || nk == NK_UntilNode || nk == NK_ForNode || nk == NK_BlockNode ||
       nk == NK_LambdaNode || nk == NK_DefNode || nk == NK_ClassNode || nk == NK_ModuleNode) return -1;
-  const SpNode *nd = &nt->nodes[node];
   for (int i = 0, _nr = nt_num_refs(nt, node); i < _nr; i++) {
     int f = once_block_jump(nt, nt_ref_at(nt, node, i), k, depth + 1);
     if (f >= 0) return f;
   }
-  for (int i = 0; i < nd->na; i++)
-    for (int j = 0; j < nd->a[i].n; j++) {
-      int f = once_block_jump(nt, nd->a[i].ids[j], k, depth + 1);
+  for (int i = 0, _na = nt_num_arrs(nt, node); i < _na; i++) {
+    int _an = 0; const int *_ids = nt_arr_at(nt, node, i, &_an);
+    for (int j = 0; j < _an; j++) {
+      int f = once_block_jump(nt, _ids[j], k, depth + 1);
       if (f >= 0) return f;
     }
+  }
   return -1;
 }
 
@@ -22166,12 +22164,13 @@ static int subtree_proc_captures_name(Compiler *c, int root, const char *nm, int
     const char *rn = nt_str(nt, root, "name");
     if (rn && sp_streq(rn, nm)) return 1;
   }
-  const SpNode *nd = &nt->nodes[root];
   for (int i = 0, _nr = nt_num_refs(nt, root); i < _nr; i++)
     if (subtree_proc_captures_name(c, nt_ref_at(nt, root, i), nm, now_proc, depth + 1)) return 1;
-  for (int i = 0; i < nd->na; i++)
-    for (int j = 0; j < nd->a[i].n; j++)
-      if (subtree_proc_captures_name(c, nd->a[i].ids[j], nm, now_proc, depth + 1)) return 1;
+  for (int i = 0, _na = nt_num_arrs(nt, root); i < _na; i++) {
+    int _an = 0; const int *_ids = nt_arr_at(nt, root, i, &_an);
+    for (int j = 0; j < _an; j++)
+      if (subtree_proc_captures_name(c, _ids[j], nm, now_proc, depth + 1)) return 1;
+  }
   return 0;
 }
 
@@ -22188,10 +22187,11 @@ static void subtree_rename_local(NodeTable *nt, int root, const char *oldn, cons
       else { nt_node_set_str(nt, root, "wname", newn); nt_node_set_int(nt, root, "decl", -1); }
     }
   }
-  const SpNode *nd = &nt->nodes[root];
   for (int i = 0, _nr = nt_num_refs(nt, root); i < _nr; i++) subtree_rename_local(nt, nt_ref_at(nt, root, i), oldn, newn, model, depth + 1);
-  for (int i = 0; i < nd->na; i++)
-    for (int j = 0; j < nd->a[i].n; j++) subtree_rename_local(nt, nd->a[i].ids[j], oldn, newn, model, depth + 1);
+  for (int i = 0, _na = nt_num_arrs(nt, root); i < _na; i++) {
+    int _an = 0; const int *_ids = nt_arr_at(nt, root, i, &_an);
+    for (int j = 0; j < _an; j++) subtree_rename_local(nt, _ids[j], oldn, newn, model, depth + 1);
+  }
 }
 
 /* An INLINED iterator block whose param is captured by a proc it creates:
@@ -25332,14 +25332,15 @@ static int rows_param_read_only(const NodeTable *nt, int n, const char *pn, int 
   }
   int rcv = k == NK_CallNode ? nt_ref(nt, n, "receiver") : -1;
   int rcv_ok = rcv >= 0 && !array_mutator_name(nt_str(nt, n, "name"));
-  const SpNode *nd = &nt->nodes[n];
   for (int j = 0, _nr = nt_num_refs(nt, n); j < _nr; j++) {
     int ch = nt_ref_at(nt, n, j);
     if (!rows_param_read_only(nt, ch, pn, ch == rcv && rcv_ok)) return 0;
   }
-  for (int j = 0; j < nd->na; j++)
-    for (int e = 0; e < nd->a[j].n; e++)
-      if (!rows_param_read_only(nt, nd->a[j].ids[e], pn, 0)) return 0;
+  for (int j = 0, _na = nt_num_arrs(nt, n); j < _na; j++) {
+    int _an = 0; const int *_ids = nt_arr_at(nt, n, j, &_an);
+    for (int e = 0; e < _an; e++)
+      if (!rows_param_read_only(nt, _ids[e], pn, 0)) return 0;
+  }
   return 1;
 }
 

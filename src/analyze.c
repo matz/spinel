@@ -3535,12 +3535,13 @@ static int a_subtree_has_yield(const NodeTable *nt, int id, int depth) {
   if (k == NK_YieldNode) return 1;
   /* a nested block or lambda has its own yield target */
   if (nt_is_block_kind(k)) return 0;
-  const SpNode *nd = &nt->nodes[id];
   for (int i = 0, _nr = nt_num_refs(nt, id); i < _nr; i++)
     if (a_subtree_has_yield(nt, nt_ref_at(nt, id, i), depth + 1)) return 1;
-  for (int i = 0; i < nd->na; i++)
-    for (int j = 0; j < nd->a[i].n; j++)
-      if (a_subtree_has_yield(nt, nd->a[i].ids[j], depth + 1)) return 1;
+  for (int i = 0, _na = nt_num_arrs(nt, id); i < _na; i++) {
+    int _an = 0; const int *_ids = nt_arr_at(nt, id, i, &_an);
+    for (int j = 0; j < _an; j++)
+      if (a_subtree_has_yield(nt, _ids[j], depth + 1)) return 1;
+  }
   return 0;
 }
 
@@ -22964,10 +22965,11 @@ static int enum_copy_site(Compiler *c, const Scope *sc) {
 static void oa_mark_subtree(const NodeTable *nt, int id, unsigned char *dead) {
   if (id < 0 || id >= nt->count || dead[id]) return;
   dead[id] = 1;
-  const SpNode *nd = &nt->nodes[id];
   for (int j = 0, _nr = nt_num_refs(nt, id); j < _nr; j++) oa_mark_subtree(nt, nt_ref_at(nt, id, j), dead);
-  for (int j = 0; j < nd->na; j++)
-    for (int k = 0; k < nd->a[j].n; k++) oa_mark_subtree(nt, nd->a[j].ids[k], dead);
+  for (int j = 0, _na = nt_num_arrs(nt, id); j < _na; j++) {
+    int _an = 0; const int *_ids = nt_arr_at(nt, id, j, &_an);
+    for (int k = 0; k < _an; k++) oa_mark_subtree(nt, _ids[k], dead);
+  }
 }
 
 /* Put back the pin this pass cleared on its way in, for a slot it did not
@@ -42602,8 +42604,7 @@ int bo_shallow_copy(NodeTable *nt, int id) {
   nt_pass_flag_set(nt, nc, NT_PF_NODE_IN_PLACE);
   nd = &nt->nodes[id];
   nt_copy_refs(nt, nc, id);
-  nd = &nt->nodes[id];
-  for (int j = 0; j < nd->na; j++) nt_node_set_arr(nt, nc, nd->a[j].key, nd->a[j].ids, nd->a[j].n);
+  nt_copy_arrs(nt, nc, id);
   return nc;
 }
 /* The statements that hold a call's operands in temps while its block operand
@@ -46217,14 +46218,15 @@ static void reject_retry_in_ensure(Compiler *c, int id, int ctx, int depth) {
   int in_rescue = k == NK_RescueNode ? nt_ref(nt, id, "statements") : -1;
   NodeKind ty_k = nt_kind(nt, id);
   int in_ensure = ty_k == NK_EnsureNode ? nt_ref(nt, id, "statements") : -1;
-  const SpNode *nd = &nt->nodes[id];
   for (int i = 0, _nr = nt_num_refs(nt, id); i < _nr; i++) {
     int ch = nt_ref_at(nt, id, i);
     reject_retry_in_ensure(c, ch, ch >= 0 && ch == in_rescue ? 1 : ch >= 0 && ch == in_ensure ? 2 : ctx, depth + 1);
   }
-  for (int i = 0; i < nd->na; i++)
-    for (int j = 0; j < nd->a[i].n; j++)
-      reject_retry_in_ensure(c, nd->a[i].ids[j], ctx, depth + 1);
+  for (int i = 0, _na = nt_num_arrs(nt, id); i < _na; i++) {
+    int _an = 0; const int *_ids = nt_arr_at(nt, id, i, &_an);
+    for (int j = 0; j < _an; j++)
+      reject_retry_in_ensure(c, _ids[j], ctx, depth + 1);
+  }
 }
 
 /* --exceptions=abort: a construct that catches what a frame unwinds has no

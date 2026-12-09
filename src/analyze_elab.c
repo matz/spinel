@@ -9614,7 +9614,10 @@ static void lr_copy_scopes(Compiler *c) {
     for (int j = 0; j < r->hist[i].n; j++) {
       LrDef *v = &r->hist[i].v[j];
       if (v->kind != LR_COPY || v->scope > 0 || !v->target) continue;
-      if (v->body) { v->scope = lr_body_copy_scope(c, r->hist[i].a, v); continue; }
+      if (v->body || (v->unplaced == LR_UNPLACED_LATER && v->node >= 0 && v->node < r->n && (r->bits[v->node] & LR_LATE))) {
+        v->scope = lr_body_copy_scope(c, r->hist[i].a, v);
+        continue;
+      }
       const LrDef *d = lr_alias_origin(c, r->hist[i].a, v);
       if (d) v->scope = d->scope;
     }
@@ -20858,11 +20861,26 @@ ElabEntry *elab_entries(Compiler *c, unsigned mask, int *n) {
       const LrDef *d = &h->v[j];
       if (!(mask >> d->kind & 1)) continue;
       /* (a body's module_function copy: the method it makes, whose version cell tells whether it is there yet; none
-         where the body never runs) */
-      int ap = d->body && d->kind == LR_COPY ? (lr_run_points(c), lr_def_from(c->lrec, d->body) != LR_NEVER) : lr_applied(c, h, d);
+         where the body never runs. A barred body's module_function recorded unplaced by lr_unplaced_words still
+         surfaces as a body entry when more than one def may be live (d->scope <= 0), so analyze_scope refuses the
+         ambiguous copy rather than letting callers hit a bogus undefined-method error.) */
+      int late_ambig_copy = !d->body && d->kind == LR_COPY && d->unplaced == LR_UNPLACED_LATER &&
+                            d->scope <= 0 && d->node >= 0 && d->node < r->n && (r->bits[d->node] & LR_LATE);
+      int ap;
+      if (d->body && d->kind == LR_COPY) {
+        lr_run_points(c);
+        ap = lr_def_from(c->lrec, d->body) != LR_NEVER;
+      }
+      else if (late_ambig_copy) {
+        int pb = lr_body_around(c->nt, lr_par(c, 0), r->n, d->node);
+        lr_run_points(c);
+        ap = pb >= 0 ? lr_def_from(c->lrec, pb) != LR_NEVER : 1;
+      }
+      else ap = lr_applied(c, h, d);
       if (ap != 1 && !(ap == 2 && (mask & ELAB_ENTRY_MAY))) continue;
       v = lr_grow(v, &cap, k, sizeof *v);
-      v[k++] = (LrEntryKey){ { h->a, h->b, d->kind, d->node, h->name, d->target, d->scope, d->body != 0 }, elab_sort_key(c, d->node),
+      v[k++] = (LrEntryKey){ { h->a, h->b, d->kind, d->node, h->name, d->target, d->scope,
+                               d->body != 0 || late_ambig_copy }, elab_sort_key(c, d->node),
                              lr_entry_arg(c->nt, d->node, h->name, d->kind == LR_WRITER) };
     }
   }

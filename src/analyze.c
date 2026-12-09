@@ -55805,8 +55805,27 @@ static void an_finalize_slots_pre_seal(Compiler *c) {
   }
 }
 
+/* `PTY.spawn(...) { }` is the package's own method for it, __spawn_block: the
+   two forms answer an Array and nil, and one method answering either would
+   box every caller's reader and writer (packages/pty/pty.rb). Before anything
+   reads the calls; only where the package is loaded. */
+static void lower_pty_spawn_block(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int have = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), "__spawn_block")) have = 1;
+  if (!have) return;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    if (recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !sp_streq(nt_str(nt, id, "name"), "spawn")) continue;
+    if (!nt_is_const_ref_kind(nt_kind(nt, recv)) || !sp_streq(nt_str(nt, recv, "name"), "PTY")) continue;
+    if (nt_kind(nt, recv) == NK_ConstantPathNode && nt_ref(nt, recv, "parent") >= 0) continue;   /* (another module's PTY) */
+    nt_node_set_str(nt, id, "name", "__spawn_block");
+  }
+}
+
 void analyze_program(Compiler *c) {
   c->parsed_nodes = c->nt->count;
+  lower_pty_spawn_block(c);
   /* Lower `&:name` -> `{ |_spx| _spx.name }` and `def m(...)` with bare
      `super` in Hash/Array subclasses on the NodeTable before any analysis
      pass inspects the AST, so written-name/symbol tracking and pruning see

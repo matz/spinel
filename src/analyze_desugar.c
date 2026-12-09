@@ -31164,6 +31164,118 @@ int desugar_alias_method_string_names_at(Compiler *c, LowerCtx *lc, int id) {
   return changed;
 }
 
+/* `alias_method m, m`, the new name the old, both a read of one local: a library silences CRuby's "method redefined"
+   warning so (`silence_redefinition_of_method`), and it gives no method a definition it did not have. With a name
+   the run time gives, no pass could read it, and the call was refused. It becomes what it does: the name as a Symbol
+   where the class has a method of it (a module also finds Object's, as CRuby's alias does), else CRuby's NameError.
+     if method_defined?(m) || private_method_defined?(m) ||
+        (!is_a?(Class) && (Object.method_defined?(m) || Object.private_method_defined?(m)))
+       m.to_sym
+     else
+       raise NameError.new("undefined method '#{m}' for #{is_a?(Class) ? "class" : "module"} '#{self}'", m.to_sym)
+     end */
+static int alias_self_local_arg(const NodeTable *nt, int id) {
+  if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) return -1;
+  int r = nt_ref(nt, id, "receiver");
+  if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return -1;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || !sp_streq(nm, "alias_method")) return -1;
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  if (ac != 2 || nt_kind(nt, av[0]) != NK_LocalVariableReadNode || nt_kind(nt, av[1]) != NK_LocalVariableReadNode) return -1;
+  const char *a = nt_str(nt, av[0], "name"), *b = nt_str(nt, av[1], "name");
+  if (!a || !b || !sp_streq(a, b) || nt_int(nt, av[0], "depth", 0) != nt_int(nt, av[1], "depth", 0)) return -1;
+  return av[0];
+}
+int desugar_alias_method_self_left(Compiler *c, LowerCtx *lc, int id) {
+  return alias_self_local_arg(c->nt, id) >= 0;
+}
+/* (a call `recv.name(args)` shaped like node like; recv -1 for none) */
+static int sa_call(NodeTable *nt, int like, int recv, const char *name, const int *args, int n) {
+  int cn = fwd_new_node_like(nt, like, "CallNode");
+  nt_node_set_str(nt, cn, "name", name);
+  if (recv >= 0) nt_node_set_ref(nt, cn, "receiver", recv);
+  if (n > 0) {
+    int an = fwd_new_node_like(nt, like, "ArgumentsNode");
+    nt_node_set_arr(nt, an, "arguments", args, n);
+    nt_node_set_ref(nt, cn, "arguments", an);
+  }
+  return cn;
+}
+static int sa_const(NodeTable *nt, int like, const char *name) {
+  int k = fwd_new_node_like(nt, like, "ConstantReadNode");
+  nt_node_set_str(nt, k, "name", name);
+  return k;
+}
+static int sa_read(NodeTable *nt, int like, const char *name, int depth) {
+  int r = fwd_new_node_like(nt, like, "LocalVariableReadNode");
+  nt_node_set_str(nt, r, "name", name);
+  nt_node_set_int(nt, r, "depth", depth);
+  return r;
+}
+static int sa_or(NodeTable *nt, int like, int l, int r) {
+  int o = fwd_new_node_like(nt, like, "OrNode");
+  nt_node_set_ref(nt, o, "left", l); nt_node_set_ref(nt, o, "right", r);
+  return o;
+}
+static int sa_stmts(NodeTable *nt, int like, int s) {
+  int st = fwd_new_node_like(nt, like, "StatementsNode");
+  nt_node_set_arr(nt, st, "body", &s, 1);
+  return st;
+}
+static int sa_embed(NodeTable *nt, int like, int e) {
+  int es = fwd_new_node_like(nt, like, "EmbeddedStatementsNode");
+  nt_node_set_ref(nt, es, "statements", sa_stmts(nt, like, e));
+  return es;
+}
+static int sa_is_class(NodeTable *nt, int like) {
+  int k = sa_const(nt, like, "Class");
+  return sa_call(nt, like, -1, "is_a?", &k, 1);
+}
+static int sa_defined(NodeTable *nt, int like, int recv, const char *nm, int depth) {
+  int a = sa_read(nt, like, nm, depth), b = sa_read(nt, like, nm, depth);
+  return sa_or(nt, like, sa_call(nt, like, recv, "method_defined?", &a, 1),
+               sa_call(nt, like, recv >= 0 ? sa_const(nt, like, "Object") : -1, "private_method_defined?", &b, 1));
+}
+int desugar_alias_method_self_at(Compiler *c, LowerCtx *lc, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int a0 = alias_self_local_arg(nt, id);
+  if (a0 < 0) return 0;
+  char *nm = sp_xstrdup(nt_str(nt, a0, "name"));
+  int depth = nt_int(nt, a0, "depth", 0);
+  /* the predicate */
+  int own = sa_defined(nt, id, -1, nm, depth);
+  int notcls = sa_call(nt, id, sa_is_class(nt, id), "!", NULL, 0);
+  int obj = sa_defined(nt, id, sa_const(nt, id, "Object"), nm, depth);
+  int mod = fwd_new_node_like(nt, id, "AndNode");
+  nt_node_set_ref(nt, mod, "left", notcls); nt_node_set_ref(nt, mod, "right", obj);
+  int pred = sa_or(nt, id, own, mod);
+  /* the name, and the NameError */
+  int ok = sa_call(nt, id, sa_read(nt, id, nm, depth), "to_sym", NULL, 0);
+  int kind = fwd_new_node_like(nt, id, "IfNode");
+  nt_node_set_ref(nt, kind, "predicate", sa_is_class(nt, id));
+  nt_node_set_ref(nt, kind, "statements", sa_stmts(nt, id, nt_new_frozen_str_like(nt, id, "class")));
+  int kel = fwd_new_node_like(nt, id, "ElseNode");
+  nt_node_set_ref(nt, kel, "statements", sa_stmts(nt, id, nt_new_frozen_str_like(nt, id, "module")));
+  nt_node_set_ref(nt, kind, "subsequent", kel);
+  int msg = fwd_new_node_like(nt, id, "InterpolatedStringNode");
+  int parts[7] = { nt_new_frozen_str_like(nt, id, "undefined method '"), sa_embed(nt, id, sa_read(nt, id, nm, depth)),
+                   nt_new_frozen_str_like(nt, id, "' for "), sa_embed(nt, id, kind), nt_new_frozen_str_like(nt, id, " '"),
+                   sa_embed(nt, id, fwd_new_node_like(nt, id, "SelfNode")), nt_new_frozen_str_like(nt, id, "'") };
+  nt_node_set_arr(nt, msg, "parts", parts, 7);
+  int nargs[2] = { msg, sa_call(nt, id, sa_read(nt, id, nm, depth), "to_sym", NULL, 0) };
+  int exc = sa_call(nt, id, sa_const(nt, id, "NameError"), "new", nargs, 2);
+  int rz = sa_call(nt, id, -1, "raise", &exc, 1);
+  int el = fwd_new_node_like(nt, id, "ElseNode");
+  nt_node_set_ref(nt, el, "statements", sa_stmts(nt, id, rz));
+  /* the call becomes the conditional, in place */
+  nt_node_reset_keep_loc(nt, id, "IfNode");
+  nt_node_set_ref(nt, id, "predicate", pred);
+  nt_node_set_ref(nt, id, "statements", sa_stmts(nt, id, ok));
+  nt_node_set_ref(nt, id, "subsequent", el);
+  free(nm);
+  return 1;
+}
+
 /* A receiverless `alias_method :new, :old` whose value is used */
 static int alias_value_call(const NodeTable *nt, int id) {
   if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0 ||

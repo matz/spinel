@@ -34,11 +34,16 @@ module Fluxpinel
       # the name of the program in the binary: /@fluxpinel/app/...
       APP = "app"
       EMBED_ROOT = "/@fluxpinel"
-      # A place that spinel refuses: a line `spinel: FILE:LINE: ...` on its
-      # stderr (docs/limitations.md of spinel). The count that spinel writes
-      # after the places is not the sign: spinel stops with no count at
-      # some places, such as `binding` as an object.
-      REFUSED = /\Aspinel: [^:]+:\d+: /
+      # A line of spinel about a place of the program: `spinel: FILE:LINE:
+      # TEXT` on its stderr (docs/limitations.md of spinel). FILE can have
+      # a colon. Such a line is a place that spinel refuses, with two
+      # exceptions: a warning, and a syntax error that spinel finds after
+      # the parse. The count that spinel writes after the places is not
+      # the sign of a refusal: spinel stops with no count at some places,
+      # such as `binding` as an object.
+      PLACE = /\Aspinel: (.+?:\d+): (.*)\z/
+      WARNING = "warning: "
+      SYNTAX_ERROR = "(SyntaxError)"
 
       def initialize(prog, kit, root)
         @prog = prog
@@ -48,8 +53,12 @@ module Fluxpinel
 
       def run(args)
         file, out = arguments(args)
-        raise Failure, "#{file} is not a file" unless File.file?(File.expand_path(file, @root))
+        raise Failure, "#{file} is not a file" unless File.file?(at(file))
         out ||= File.basename(file, ".rb")
+        # spinel and the link write the binary over a file of that name
+        if File.identical?(at(out), at(file))
+          raise Failure, "#{out} is the Ruby file itself: give the binary another name with -o"
+        end
         Dir.mktmpdir("xpin-compile") do |work|
           @work = work
           @log = File.join(work, "build.log")
@@ -62,6 +71,15 @@ module Fluxpinel
       end
 
       private
+
+      # The path of a name that the user gave, from the directory of the
+      # user. A `..` stays in the path: the system resolves it after the
+      # links, as it does for spinel. File.expand_path drops a `..` with
+      # the name before it, and a link before a `..` then gives another
+      # file.
+      def at(name)
+        name.start_with?("/") ? name : File.join(@root, name)
+      end
 
       def arguments(args)
         rest = args.dup
@@ -81,7 +99,8 @@ module Fluxpinel
       # place, the lines of the places go to the user, as the reason for
       # the interpreter. Any other failure (a syntax error, a failure of
       # the C compiler) is the failure of the command, with the output of
-      # spinel.
+      # spinel. A syntax error is a failure with the interpreter too, so
+      # one such place is enough for the failure.
       def native(file, out)
         text = File.join(@work, "spinel.out")
         ok = system("cd #{@root.shellescape} && #{[@kit.spinel, file, '-o', out].shelljoin} > #{text.shellescape} 2>&1")
@@ -90,11 +109,12 @@ module Fluxpinel
           lines.each { |l| $stderr.puts l }
           return true
         end
-        refused = lines.grep(REFUSED).map { |l| l.delete_prefix("spinel: ").sub(/: node \d+ \(.*\z/, "") }
-        if refused.empty?
+        places = lines.filter_map { |l| l.match(PLACE)&.captures }.reject { |_, why| why.start_with?(WARNING) }
+        if places.empty? || places.any? { |_, why| why.end_with?(SYNTAX_ERROR) }
           lines.each { |l| $stderr.puts l }
           raise Failure, "spinel failed on #{file}"
         end
+        refused = places.map { |place, why| "#{place}: #{why.sub(/: node \d+ \(.*\z/, '')}" }
         refused.each { |l| $stderr.puts "#{@prog}: #{l}" }
         say "spinel does not compile #{refused.size == 1 ? 'that place' : 'those places'}, " \
             "so the interpreter goes in the binary"
@@ -103,13 +123,13 @@ module Fluxpinel
 
       def with_interpreter(file, out)
         File.write(@log, "")
-        main = File.realpath(File.expand_path(file, @root))
+        main = File.realpath(at(file))
         files = sources(file, main)
         base = base_of(files)
-        pairs = files.map { |f| "#{APP}/#{f.delete_prefix(base)}=#{f}" }
+        pairs = files.flat_map { |f| ["#{APP}/#{f.delete_prefix(base)}", f] }
         tool("embed_gen.rb", "packages=#{@kit.packages}", "builtins=#{@kit.builtins}", "lib=#{@kit.lib}",
              "--file", *pairs, to: "embed.inc")
-        binary = File.expand_path(out, @root)
+        binary = at(out)
         link("#{EMBED_ROOT}/#{APP}/#{main.delete_prefix(base)}", file, binary + ".tmp")
         File.rename(binary + ".tmp", binary)
       end

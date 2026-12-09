@@ -1,15 +1,16 @@
 # embed_gen.rb -- the Ruby files of the libraries, as a table of C.
 #
 # Usage: ruby tools/embed_gen.rb NAME=DIR... [--extra NAME=DIR...]
-#                                [--file PATH=FILE...] > embed.inc
+#                                [--file PATH FILE...] > embed.inc
 #
 # Each NAME=DIR is a directory of Ruby files and its name in the binary:
 # DIR/a/b.rb goes in as /@fluxpinel/NAME/a/b.rb. Before --extra, the
 # directories are those of the libraries: a directory named test is not a
 # part of a library and does not go in. After --extra, they are the
 # directories of a program (EMBED_EXTRA of the Makefile), and each .rb file
-# goes in. After --file, each PATH=FILE is one file of a program
-# (`xpin compile`): FILE goes in as /@fluxpinel/PATH. The output is
+# goes in. After --file, each pair of PATH and FILE is one file of a
+# program (`xpin compile`): FILE goes in as /@fluxpinel/PATH. The two are
+# two arguments, as the name of a file can have a `=`. The output is
 #
 #   static const struct { const char *path; const unsigned char *src; size_t len; } fx_embed_files[]
 #
@@ -19,25 +20,19 @@
 
 ROOT = "/@fluxpinel"
 
-abort "usage: ruby tools/embed_gen.rb NAME=DIR... [--extra NAME=DIR...] [--file PATH=FILE...]" if ARGV.empty?
+abort "usage: ruby tools/embed_gen.rb NAME=DIR... [--extra NAME=DIR...] [--file PATH FILE...]" if ARGV.empty?
+
+dirs = ARGV.dup
+at = dirs.index("--file")
+singles = at ? dirs.slice!(at..).drop(1) : []
+abort "embed_gen: --file takes pairs of PATH and FILE" if singles.size.odd?
 
 extra = false
-single = false
 names = {}
-files = ARGV.flat_map do |arg|
+files = dirs.flat_map do |arg|
   if arg == "--extra"
     extra = true
     next []
-  end
-  if arg == "--file"
-    single = true
-    next []
-  end
-  if single
-    path, file = arg.split("=", 2)
-    abort "embed_gen: #{arg} is not PATH=FILE" if file.nil? || path.empty? || path.start_with?("/")
-    abort "embed_gen: no file #{file}" unless File.file?(file)
-    next [["#{ROOT}/#{path}", File.binread(file)]]
   end
   name, dir = arg.split("=", 2)
   abort "embed_gen: #{arg} is not NAME=DIR" if dir.nil? || name.empty?
@@ -48,6 +43,11 @@ files = ARGV.flat_map do |arg|
   rels = Dir.glob("**/*.rb", base: dir)
   rels = rels.reject { |rel| rel.split("/").include?("test") } unless extra
   rels.map { |rel| ["#{ROOT}/#{name}/#{rel}", File.binread(File.join(dir, rel))] }
+end
+singles.each_slice(2) do |path, file|
+  abort "embed_gen: the path #{path} is not a path under #{ROOT}" if path.empty? || path.start_with?("/")
+  abort "embed_gen: no file #{file}" unless File.file?(file)
+  files << ["#{ROOT}/#{path}", File.binread(file)]
 end
 # the order of strcmp: by the bytes
 files.sort_by! { |path, _| path.b }

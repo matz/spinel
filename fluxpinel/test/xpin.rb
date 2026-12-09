@@ -383,6 +383,28 @@ def section_compile(checks, root, _prefix, _sources)
              st.exitstatus == 1 && err.include?("bin/bad.rb:2: syntax error found\n") &&
              err.end_with?("xpin: spinel failed on bin/bad.rb\n") && !File.exist?(File.join(dir, "bad")), out + err]
   File.delete(File.join(dir, "bin/bad.rb"))
+  # a file with no .rb has the name of its binary
+  File.write(File.join(dir, "tool"), "puts 1\n")
+  out, err, st = run(XPIN, "compile", "tool", dir: dir)
+  checks << ["failure: a binary with the name of the Ruby file",
+             st.exitstatus == 1 && err == "xpin: tool is the Ruby file itself: give the binary another name with -o\n" &&
+             File.read(File.join(dir, "tool")) == "puts 1\n", out + err]
+  File.delete(File.join(dir, "tool"))
+  source = File.read(File.join(dir, "bin/plain.rb"))
+  out, err, st = run(XPIN, "compile", "bin/plain.rb", "-o", "bin/../bin/plain.rb", dir: dir)
+  checks << ["failure: -o with the path of the Ruby file",
+             st.exitstatus == 1 && err.start_with?("xpin: bin/../bin/plain.rb is the Ruby file itself: ") &&
+             File.read(File.join(dir, "bin/plain.rb")) == source, out + err]
+  # link/.. is bin for the system, and the directory of the project for
+  # File.expand_path
+  FileUtils.mkdir_p(File.join(dir, "bin/sub"))
+  File.symlink("bin/sub", File.join(dir, "link"))
+  out, err, st = run(XPIN, "compile", "bin/plain.rb", "-o", "link/../plain.rb", dir: dir)
+  checks << ["failure: -o with a .. after a link to a directory",
+             st.exitstatus == 1 && err.start_with?("xpin: link/../plain.rb is the Ruby file itself: ") &&
+             File.read(File.join(dir, "bin/plain.rb")) == source, out + err]
+  File.delete(File.join(dir, "link"))
+  Dir.rmdir(File.join(dir, "bin/sub"))
   plain, err, st = compile_to(root, dir, "plain")
   checks << ["compile: spinel compiles the program, and the command adds no line",
              st.success? && err == "bin/plain.rb -> plain\n", err]
@@ -427,11 +449,35 @@ def section_compile_reads(checks, root, _prefix, _sources)
   checks << ["compile: the binary does not read RUBYLIB", st.success? && out.lines[1] == "[]\n", out + err]
 end
 
+# xpin compile: which lines of spinel are refused places. A warning is not
+# one, and a syntax error that spinel finds after the parse is the failure
+# of the command. The name of a file can have a colon and a `=`.
+def section_compile_places(checks, root, _prefix, _sources)
+  odd = "bin/a:b=c.rb"
+  again = "n = 0\nbegin\n  n += 1\n  raise \"again\" if n < 2\nrescue\n  begin\n    nil\n  ensure\n    retry\n  end\nend\np n\n"
+  # spinel warns of the first line, and refuses the second line
+  dir = project(root, "compile", odd => "# frozen_string_literal: false\nputs eval(ARGV[0])\n", "bin/again.rb" => again)
+  out, err, st = run(XPIN, "compile", "bin/again.rb", dir: dir)
+  checks << ["failure: a syntax error that spinel tells with its place",
+             st.exitstatus == 1 && err == "spinel: bin/again.rb:9: Invalid retry (SyntaxError)\n" \
+                                          "xpin: spinel failed on bin/again.rb\n" && !File.exist?(File.join(dir, "again")),
+             out + err]
+  _, err, st = run(XPIN, "compile", odd, "-o", "odd", dir: dir)
+  head = "xpin: #{odd}:2: unsupported eval of a runtime string is not supported by AOT compilation " \
+         "(define the code statically)\n" \
+         "xpin: spinel does not compile that place, so the interpreter goes in the binary\n" \
+         "xpin: built odd with the interpreter in "
+  checks << ["compile: a warning of spinel is not a refused place, in a file with : and = in its name",
+             st.success? && err.start_with?(head) && err.lines.size == 3, err]
+  out, err, st = run(File.join(dir, "odd"), "1 + 2", dir: dir)
+  checks << ["compile: the binary of that file runs", st.success? && out == "3\n" && err.empty?, out + err]
+end
+
 # The sections in threads, and their checks in the order of the list.
 # XPIN_TEST_SERIAL in the environment runs them one after another, to read
 # the load of one section alone.
 SECTIONS = %i[section_aot section_main section_packages section_background section_failed section_failures
-              section_commands section_compile section_compile_reads].freeze
+              section_commands section_compile section_compile_reads section_compile_places].freeze
 checks = []
 Dir.mktmpdir do |root|
   root = File.realpath(root)

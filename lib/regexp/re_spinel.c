@@ -413,22 +413,80 @@ int spinel_re_exec(const mrb_regexp_pattern *pat, const char *str, mrb_int len, 
   spinel_re_raise_err(n);
 }
 
+/* Fast-reject (and literal fast-accept) when an exec_range probe is pinned to a
+   single start position (start == start_limit): mirrors the engine's own
+   prefix / first_bytes pre-checks without scanning the rest of the subject. */
+static inline int re_single_pos_fast(const mrb_regexp_pattern *p, const char *str,
+                                     mrb_int len, mrb_int start,
+                                     int *captures, int captures_size, int binary,
+                                     int *handled) {
+  *handled = 0;
+  if (start < 0 || start > len) return 0;
+  if (p->prefix_len > 0) {
+    if (len - start < (mrb_int)p->prefix_len ||
+        memcmp(str + start, p->prefix, p->prefix_len) != 0) {
+      *handled = 1;
+      return 0;
+    }
+    if (p->is_literal && (start == 0 || binary)) {
+      if (captures && captures_size >= 2) {
+        captures[0] = (int)start;
+        captures[1] = (int)(start + p->prefix_len);
+      }
+      *handled = 1;
+      return 2;
+    }
+  } else if (p->has_first_bytes) {
+    if (start >= len) { *handled = 1; return 0; }
+    uint8_t b = (uint8_t)str[start];
+    if (!(p->first_bytes[b >> 3] & (1u << (b & 7)))) {
+      *handled = 1;
+      return 0;
+    }
+  }
+  return 0;
+}
+
+int spinel_re_exec_range(const mrb_regexp_pattern *pat, const char *str, mrb_int len,
+                         mrb_int start, mrb_int start_limit, mrb_int gpos,
+                         int *captures, int captures_size, int binary) {
+  const mrb_regexp_pattern *p = re_prog(pat);
+  if (start == start_limit) {
+    int handled;
+    int r = re_single_pos_fast(p, str, len, start, captures, captures_size, binary, &handled);
+    if (handled) return r;
+  }
+  int n = mrb_re_exec_range(&re_mrb, p, str, len, start, start_limit, gpos,
+                            captures, captures_size, (mrb_bool)(binary != 0));
+  if (n >= 0) return n;
+  spinel_re_raise_err(n);
+}
+
 /* Non-raising range probe with explicit start_limit and \G position `gpos`.
    Returns >0 on match (setting *attempt), 0 on miss, or a negative engine
    limit code (RE_OVER_STEP_LIMIT / RE_OVER_STACK_LIMIT); OOM aborts immediately. */
 int re_exec_attempt_range_raw(const mrb_regexp_pattern *pat, const char *str, mrb_int len,
                               mrb_int start, mrb_int start_limit, mrb_int gpos,
                               int *captures, int captures_size, int binary, int *attempt) {
-  uint16_t keep_slot = re_prog(pat)->keep_slot;
+  const mrb_regexp_pattern *p = re_prog(pat);
+  if (start == start_limit) {
+    int handled;
+    int r = re_single_pos_fast(p, str, len, start, captures, captures_size, binary, &handled);
+    if (handled) {
+      *attempt = r > 0 ? (int)start : -1;
+      return r;
+    }
+  }
+  uint16_t keep_slot = p->keep_slot;
   if (!keep_slot) {
-    int n = mrb_re_exec_range(&re_mrb, re_prog(pat), str, len, start, start_limit, gpos,
+    int n = mrb_re_exec_range(&re_mrb, p, str, len, start, start_limit, gpos,
                               captures, captures_size, (mrb_bool)(binary != 0));
     if (n == RE_NOMEM) re_nomem();
     *attempt = n > 0 && captures_size > 0 ? captures[0] : -1;
     return n;
   }
   int full[RE_MAX_CAPTURES * 2 + 2];
-  int n = mrb_re_exec_range(&re_mrb, re_prog(pat), str, len, start, start_limit, gpos,
+  int n = mrb_re_exec_range(&re_mrb, p, str, len, start, start_limit, gpos,
                             full, keep_slot + 2, (mrb_bool)(binary != 0));
   if (n == RE_NOMEM) re_nomem();
   *attempt = n > 0 ? full[keep_slot] : -1;

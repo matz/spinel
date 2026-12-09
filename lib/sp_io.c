@@ -483,11 +483,13 @@ static unsigned int sp_io_uses_settled(sp_File *f) {
 }
 /* The stream, with a use taken; NULL when a close has begun. */
 static FILE *sp_io_try_use(sp_File *f) {
-  unsigned int u = sp_io_uses_settled(f);
-  do {
+  /* (each value tried is settled and checked: one the CAS hands back may
+     carry a reopen's hold or a close begun meanwhile) */
+  for (unsigned int u = sp_io_uses_settled(f);;) {
     if (u & SP_IO_CLOSING) return NULL;
     if (u & SP_IO_REOPENING) { u = sp_io_uses_settled(f); continue; }
-  } while (!SP_ATOMIC_CAS(&f->uses, &u, u + 1, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED));
+    if (SP_ATOMIC_CAS(&f->uses, &u, u + 1, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) break;
+  }
   return SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED);
 }
 /* The same, raising CRuby's IOError for a close from another thread. */
@@ -1906,11 +1908,11 @@ static int sp_io_close_handle(sp_File *f) {
      closing bit owns the close; the other finds it already taken. The owner
      takes a use of its own, so a user leaving meanwhile cannot release the
      FILE under it. */
-  unsigned int u = sp_io_uses_settled(f);
-  do {
+  for (unsigned int u = sp_io_uses_settled(f);;) {
     if (u & SP_IO_CLOSING) return 0;
     if (u & SP_IO_REOPENING) { u = sp_io_uses_settled(f); continue; }
-  } while (!SP_ATOMIC_CAS(&f->uses, &u, (u + 1) | SP_IO_CLOSING, 1, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
+    if (SP_ATOMIC_CAS(&f->uses, &u, (u + 1) | SP_IO_CLOSING, 1, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) break;
+  }
   SP_ATOMIC_STORE(&f->closed, 1, __ATOMIC_RELAXED);
   sp_sched_ev_forget(fileno(SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED)));
   /* a thread still inside a read or write releases the FILE when it leaves */
@@ -4637,13 +4639,22 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
        the handle against new ones until the stream is settled. It reaches
        no safepoint while it holds the handle, as the uses that wait for it
        reach none (sp_io_try_use). A close that comes first leaves the
-       handle closed and the reopen raises, as one after the close does */
+       handle closed and the reopen raises, as one after the close does.
+       The wait raises nothing, so the descriptor opened above is closed on
+       every way out: it polls the collector's stop and the preemption, as a
+       loop's back-edge does, which deliver no #raise and run no trap (a
+       Thread.pass would). A holder needs no turn of this worker: a spawn's
+       flush runs outside the world, and a read on another worker spans no
+       park */
     for (;;) {
       unsigned int u = 0;
       if (SP_ATOMIC_CAS(&f->uses, &u, SP_IO_REOPENING, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) break;
       if (u & SP_IO_CLOSING) { close(fd); sp_raise_cls("IOError", "stream closed in another thread"); }
-      extern void sp_Thread_pass(void);
-      sp_Thread_pass();
+#ifdef SP_THREADS
+      extern void sp_safepoint(void);
+      sp_safepoint();
+      sched_yield();
+#endif
     }
     nf = freopen(path ? path : "", sm, f->fp);
     int e = errno;

@@ -4776,6 +4776,7 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
        only caller) has no return of its own: the proc form's is its
        answer. */
     int pf = mi >= 0 && c->scopes[mi].yields ? scope_proc_form_of(c, mi) : -1;
+    if (pf >= 0) IMEMO_DEP_SCOPE(pf);
     int pf_known = pf >= 0 && !ty_is_unknown_or_void(c->scopes[pf].ret);
     if (mi >= 0 && c->scopes[mi].ret == TY_UNKNOWN && !pf_known) continue;
     if (mi >= 0) {

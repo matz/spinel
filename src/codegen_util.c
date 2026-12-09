@@ -7566,7 +7566,16 @@ int proc_form_live(Compiler *c, int s) {
   Scope *pf = &c->scopes[s];
   if (!pf->is_proc_form || pf->reachable) return 1;
   int si = proc_form_source(c, s);
-  return si < 0 || c->scopes[si].reachable;
+  if (si < 0 || c->scopes[si].reachable) return 1;
+  /* A version entry made for the arguments of some calls has no clone of its
+     own and runs the one of the entry of its name (pf_by_name): a call it
+     answers names that clone though nothing reaches the entry it was made
+     from. */
+  const Scope *src = &c->scopes[si];
+  if (src->entry && src->name)
+    for (int e = an_scopes_named_first(c, src->name); e >= 0; e = an_scopes_named_next(c, src->name, e))
+      if (c->scopes[e].entry && c->scopes[e].reachable && c->scopes[e].pf_by_name && comp_scope_pf_clone(c, &c->scopes[e]) == s) return 1;
+  return 0;
 }
 /* The method proc form `s` was cloned from, or -1. */
 int proc_form_source(Compiler *c, int s) {

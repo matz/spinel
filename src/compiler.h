@@ -3211,6 +3211,7 @@ int        comp_reader_in_chain(Compiler *c, int class_id, const char *name, int
 int        comp_writer_in_chain(Compiler *c, int class_id, const char *name, int *def_class);
 /* A strict subclass answers `name` (a method or a reader in its chain). */
 int        comp_subclass_answers(Compiler *c, int class_id, const char *name);
+int        comp_chain_builtin_answers(Compiler *c, int cid, const char *name);   /* a builtin answers name with a receiver on cid's chain (its builtin root and above, Kernel's public methods, a builtin module); not a private one; an unknown root answers */
 /* ...one that may have instances (ctor_reachable): a class the dispatch on a receiver's class gives an arm */
 int        comp_built_subclass_answers(Compiler *c, int class_id, const char *name);
 void       comp_add_reader(ClassInfo *ci, const char *name);

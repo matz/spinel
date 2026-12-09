@@ -4955,6 +4955,19 @@ static int subclass_answers(Compiler *c, int class_id, const char *name, int bui
   return ans;
 }
 int comp_subclass_answers(Compiler *c, int class_id, const char *name) { return subclass_answers(c, class_id, name, 0); }
+/* Does a builtin answer name, called with a receiver, on class cid's
+   chain: the builtin class the chain stands on (a Hash, an Array or a
+   String subclass's) or one above it, Kernel's public methods too (`tap`,
+   `then`), or a builtin module the chain includes? A private one
+   (Kernel's `select`, `format`) answers no such call: CRuby raises
+   NoMethodError for it, as for a name nothing has. An unknown root
+   answers, so a caller that acts on "nothing answers" does not. */
+int comp_chain_builtin_answers(Compiler *c, int cid, const char *name) {
+  const char *root = comp_super_builtin_root(c, cid, NULL);
+  if (!root) return 1;
+  if (builtin_answers_ahead_of(root, name, NULL) && core_method_vis(root, name, 1, NULL) != 4) return 1;
+  return comp_chain_core_answers(c, cid, name);
+}
 int comp_built_subclass_answers(Compiler *c, int class_id, const char *name) { return subclass_answers(c, class_id, name, 1); }
 int comp_writer_in_chain(Compiler *c, int class_id, const char *name, int *def_class) {
   if (g_method_table_check) mtab_read(c, MT_WRITER_IN_CHAIN, class_id, MTS_INST, name);

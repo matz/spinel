@@ -3039,6 +3039,18 @@ static int a_call_lifts_block(Compiler *c, int id) {
           if (npc > 0) return 1;
         }
       }
+      /* An object typed a class whose chain lacks the name, where a class
+         below defines it (a method's answer declared as the base class):
+         the call dispatches on the runtime class the same way, to the
+         subclass's proc-form clone (pf_wanted), with the block as a real proc */
+      else if (ty_is_object(rt) && mi < 0 && !comp_chain_builtin_answers(c, ty_object_class(rt), name)) {
+        int rci = ty_object_class(rt);
+        for (int k = 0; k < c->nclasses; k++) {
+          if (k == rci || !is_descendant(c, k, rci)) continue;
+          int mk = call_target(c, id, k, name, 0, NULL);
+          if (mk >= 0 && !c->scopes[mk].is_cmethod && a_scope_takes_block(&c->scopes[mk])) return 1;
+        }
+      }
     }
   }
   /* A yielding method of Object's (a reopening's, or a module's it
@@ -31110,6 +31122,18 @@ static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
       Scope *rs = comp_scope_of(c, recv);
       LocalVar *lv = rs ? scope_local(rs, nt_str(nt, recv, "name")) : NULL;
       if (lv && lv->is_param) return 1;
+    }
+    /* a receiver typed a class above the asker's whose own chain lacks the
+       name (a method's answer declared as the base class) reaches the
+       asker's method only by the class switch on the boxed receiver, which
+       calls the clone: with none, its arm was dropped and the call raised
+       NoMethodError for an object that has the method. (Not a name the
+       chain's builtin answers, a Hash subclass's `each`: the builtin runs.) */
+    if (recv >= 0 && asker && asker->class_id >= 0 && !asker->is_cmethod) {
+      TyKind rt = infer_type(c, recv);
+      int rci = ty_is_object(rt) ? ty_object_class(rt) : -1;
+      if (rci >= 0 && rci != asker->class_id && is_descendant(c, asker->class_id, rci) &&
+          comp_method_in_chain(c, rci, name, NULL) < 0 && !comp_chain_builtin_answers(c, rci, name)) return 1;
     }
     /* a Class value known only at run time dispatches the same way */
     if (recv >= 0 && infer_type(c, recv) == TY_CLASS && class_recv_is_dynamic(c, recv)) return 1;

@@ -9134,9 +9134,19 @@ static int proc_does_nonlocal_return(Compiler *c, int create) {
      poly receiver's dispatch materializes it) leaves the home frame just like
      an explicit proc literal, so a `return` in it is non-local too. An inlined
      block's `return` is the method's own and never reaches here. */
+  /* (asked as a pure read: the analysis re-derives the receiver's type,
+     and recorded, its answer replaced the boxed view of a dispatch the call
+     is re-entered under -- a receiver of a class whose subclass alone
+     answers the name -- and the arm cast the boxed temp as a pointer) */
   { int lblk = nt_ref(c->nt, create, "block");
     NodeKind lbk = nt_kind(c->nt, lblk);
-    if (lbk == NK_BlockNode && a_block_is_lifted(c, create))
+    int lifted = 0;
+    if (lbk == NK_BlockNode) {
+      an_pure_read_begin();
+      lifted = a_block_is_lifted(c, create);
+      an_pure_read_end();
+    }
+    if (lifted)
       return proc_body_has_return(c, nt_ref(c->nt, lblk, "body"));
     /* So does a boxed receiver's `each { }` whose block also runs as a proc
        beside its inline walk, for a collector's Enumerator the value may be

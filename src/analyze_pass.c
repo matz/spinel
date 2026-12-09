@@ -26132,6 +26132,29 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
           mi = rp.mi;
       }
       if (ty_is_object(rt0)) mi = call_target(c, id, ty_object_class(rt0), name, 0, NULL);
+      /* A receiver typed a class whose chain lacks the name, below which a
+         class defines it: the call switches on the class and runs that
+         method's proc-form clone (pf_wanted), so the block takes what it
+         yields -- or, with several such methods, the box, as a boxed
+         receiver's block over several candidates does. Left untyped until
+         the late backstop boxed them, a `return v` in the block never
+         reached the enclosing method's return type, and a method lowered
+         for its returning proc read the boxed value as its tail's type.
+         Not a name a builtin answers on the receiver's chain (a Hash or an
+         Array subclass's `each`): an instance of a class without the
+         method runs the builtin, which hands the block its own values. */
+      if (mi < 0 && ty_is_object(rt0) && !comp_chain_builtin_answers(c, ty_object_class(rt0), name)) {
+        int rci = ty_object_class(rt0), found = -1, several = 0;
+        for (int k = 0; k < c->nclasses && !several; k++) {
+          if (k == rci || !is_descendant(c, k, rci)) continue;
+          int km = call_target(c, id, k, name, 0, NULL);
+          if (km < 0 || km == found || c->scopes[km].is_cmethod || cplan_forwarded_yield_target(c, km) < 0) continue;
+          if (found >= 0) several = 1;
+          else found = km;
+        }
+        if (several) return changed | block_params_box(c, block) | 2;
+        mi = found;
+      }
       /* Class.new { |...| }: the yielding method is Class#initialize.
          A ConstantPATH receiver counts: `N::Conn` names a class as much as
          `Conn` does, and reading only the bare form left `mi` unresolved,

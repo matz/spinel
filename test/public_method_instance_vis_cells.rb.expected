@@ -1,0 +1,5 @@
+[:pub1, 3, 9, 5, 2, 1]
+[:pub_priv, "NameError", :pm, true, 2]
+[:pub_priv_self, 200, "NameError", "NameError", "NameError"]
+[:pub_prot, "NameError", :pm, true, 3]
+[:pub2, 13, 5, 2, 4]

@@ -5726,23 +5726,91 @@ static int lr_body_dsm_unsure(Compiler *c, LrBodyNames *x, int node) {
    and for module_function, a name the module object has a builtin method of
    (Kernel's private puts): its copy's version would stand over a builtin's,
    as a class-method word's on one would */
+static int lr_body_self_targets(Compiler *c, const int *par, int n, int id, int cls, int *out, int cap, const unsigned char *kids);
+static int lr_body_self_cm_ok(const NodeTable *nt, const LrBodyNames *x, int cm, int rv) {
+  return cm >= 0 && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) && !x->anon && !x->subany;
+}
+/* While walking the program, find any unopened NK_ClassNode whose superclass
+   (directly or transitively through other class headers) descends from cls,
+   so lr_body_word_barred stays pending until all subclass headers open. */
+static int lr_bform_sub_pending(Compiler *c, LrBodyNames *x, int n, int cm, int cls) {
+  const NodeTable *nt = c->nt;
+  const char *ck = NULL;
+  lr_body_header_subclassed(c, x, cm, &ck);
+  int nh = 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, h) { if (h < n && nt_ref(nt, h, "superclass") >= 0) nh++; }
+  if (!nh) return -1;
+  int *hs = sp_xmalloc(sizeof(int) * (size_t)nh);
+  const char **hkey = sp_xmalloc(sizeof(char *) * (size_t)nh);
+  const char **skey = sp_xmalloc(sizeof(char *) * (size_t)nh);
+  unsigned char *in = sp_xcalloc((size_t)nh, 1);
+  int k = 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, h) {
+    if (h >= n || nt_ref(nt, h, "superclass") < 0) continue;
+    hs[k] = h;
+    hkey[k] = lr_body_key(c, x, h, 0);
+    skey[k] = lr_body_ref_key(c, x, lr_leaf(nt, nt_ref(nt, h, "superclass")), 0);
+    int oc = elab_header_class(c, h, NULL, NULL);
+    if (!skey[k] || (ck && sp_streq(skey[k], ck))) in[k] = 1;
+    else if (oc >= 0) {
+      for (int a = oc, d = 0; a >= 0 && d < lr_chain_bound(c); a = lr_super(c, a), d++)
+        if (a == cls) { in[k] = 1; break; }
+    }
+    k++;
+  }
+  for (int changed = 1; changed; ) {
+    changed = 0;
+    for (int i = 0; i < nh; i++) {
+      if (in[i] || !skey[i]) continue;
+      for (int j = 0; j < nh; j++)
+        if (in[j] && hkey[j] && sp_streq(skey[i], hkey[j])) { in[i] = 1; changed = 1; break; }
+    }
+  }
+  int pend = -1;
+  for (int i = 0; i < nh; i++)
+    if (in[i] && elab_header_class(c, hs[i], NULL, NULL) == LR_UNKNOWN_CLASS) { pend = hs[i]; break; }
+  free(hs); free(hkey); free(skey); free(in);
+  return pend;
+}
 static int lr_body_word_barred(Compiler *c, const int *par, int n, int node, LrBodyNames *x) {
   const NodeTable *nt = c->nt;
   int cls, sg;
   lr_word_side(c, par, n, node, -1, &cls, &sg);
+  int cm = lr_body_cmethod(nt, par, n, node);
+  int rv = nt_ref(nt, node, "receiver");
+  int mf = lr_word_is_mf(nt, node);
+  int self_cm = !mf && lr_body_self_cm_ok(nt, x, cm, rv);
   if (x->mm || !lr_body_followed(c, par, n, node) ||
-      lr_body_self_unsure(c, x, lr_body_cmethod(nt, par, n, node), cls))
+      (!self_cm && lr_body_self_unsure(c, x, cm, cls)))
     return 1;
   int untold = lr_body_word(nt, node) == BVIS_PROTECTED && lr_body_def(nt, par, n, node) >= 0;
-  int mf = lr_word_is_mf(nt, node), copies, reach = lr_word_reach(c, node, cls, sg, &copies, NULL);
-  for (int k = 0; k < reach && lr_word_name(nt, node, k, 1); k++) {
-    const char *nm = lr_word_name(nt, node, k, 1);
-    if (!lr_body_names_owns(c, x, cls, sg, nm) || (sg && lr_cside_unfollowed(x, nm)) ||
-        (untold && anh_has(&x->untold, nm)) ||
-        (mf && cplan_class_builtin_has(c, cls, nm)))
-      return 1;
+  int *tgts = NULL, ntgt = 1, single = cls;
+  if (self_cm && lr_body_self_unsure(c, x, cm, cls)) {
+    if (c->lrec->walk) {
+      int pend = lr_bform_sub_pending(c, x, n, cm, cls);
+      if (pend >= 0) { lr_bform_miss(c->lrec, pend); return 1; }
+    }
+    tgts = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
+    ntgt = lr_body_self_targets(c, par, n, node, cls, tgts, c->nclasses + 1, NULL);
   }
-  return 0;
+  const int *ts = tgts ? tgts : &single;
+  int elems = ntgt > 1 ? elab_word_elems(nt, node) : -1;
+  int barred = 0;
+  for (int t = 0; t < ntgt && !barred; t++) {
+    int tc = ts[t], copies, reach = lr_word_reach(c, node, tc, sg, &copies, NULL);
+    if (ntgt > 1 && reach < elems) { barred = 1; break; }
+    for (int k = 0; k < reach && lr_word_name(nt, node, k, 1); k++) {
+      const char *nm = lr_word_name(nt, node, k, 1);
+      if (!lr_body_names_owns(c, x, tc, sg, nm) || (sg && lr_cside_unfollowed(x, nm)) ||
+          (untold && anh_has(&x->untold, nm)) ||
+          (mf && cplan_class_builtin_has(c, tc, nm))) {
+        barred = 1;
+        break;
+      }
+    }
+  }
+  free(tgts);
+  return barred;
 }
 /* ...does a body's definer call at node (lr_body_call) bar its names, keeping the form they have where the record
    holds no body versions? Where the tree does not spell the class self is (lr_call_side reading no receiver: an
@@ -5762,10 +5830,10 @@ static int lr_body_call_barred(Compiler *c, const int *par, int n, int node, LrB
   lr_call_side(c, par, n, node, -1, &cls, &sg);
   int cm = lr_body_cmethod(c->nt, par, n, node);
   int rv = nt_ref(c->nt, node, "receiver");
-  int self_cm = cm >= 0 && (rv < 0 || nt_kind(c->nt, rv) == NK_SelfNode) && !x->anon;
+  int self_cm = lr_body_self_cm_ok(c->nt, x, cm, rv);
   if (cls < 0 || lr_chain_open(c, cls) || comp_class_is_module(c, &c->classes[cls]) ||
       (!kw && an_user_method_reaches(c, nt_str(c->nt, node, "name"), 1)) ||
-      (!kw_undef && ((!self_cm || rm_or_un || kind == LR_ALIAS) && lr_body_self_unsure(c, x, cm, cls))) ||
+      (!kw_undef && !self_cm && lr_body_self_unsure(c, x, cm, cls)) ||
       (!kw_undef && lr_body_dsm_unsure(c, x, node)) ||
       (kind == LR_ALIAS ? lr_body_def_word(c, par, n, node) != 0 : !rm_or_un && lr_body_def_vis(c, par, n, node, sg) != BVIS_PUBLIC) ||
       (!sg && x->osg))
@@ -5785,7 +5853,7 @@ static int lr_body_call_barred(Compiler *c, const int *par, int n, int node, LrB
    the definer's blocks belongs to)? Not where the tree spells no class self is (lr_call_side: an instance method's
    self is an object), on a chain the record does not hold, or in a class method or a define_singleton_method's block
    a call may run on a subclass (lr_body_self_unsure, lr_body_dsm_unsure: the call defines on the class it runs on).
-   2 for a define_singleton_method in a class method that a subclass may run, where every class it may run on is one
+   2 for a define_method or define_singleton_method in a class method that a subclass may run, where every class it may run on is one
    of the program's (no anonymous subclass, no superclass the tree does not fix): it defines on the class the run is
    on, and the environment of its block is kept per class (emit_env_store) */
 static int lr_body_owner_fixed(Compiler *c, const int *par, int n, int node, LrBodyNames *x) {
@@ -5795,7 +5863,8 @@ static int lr_body_owner_fixed(Compiler *c, const int *par, int n, int node, LrB
   int d = lr_body_cmethod(c->nt, par, n, node);
   if (!lr_body_self_unsure(c, x, d, cls)) return 1;
   return d >= 0 && !x->anon && !x->subany && nt_kind(c->nt, node) == NK_CallNode &&
-         is_define_singleton_method_name(nt_str(c->nt, node, "name")) ? 2 : 0;
+         (is_define_singleton_method_name(nt_str(c->nt, node, "name")) ||
+          is_define_method_name(nt_str(c->nt, node, "name"))) ? 2 : 0;
 }
 /* ...does a body's non-public def at node d bar its name (lr_body_forms)? In a body that may reach code the record
    cannot follow (lr_body_followed), in a class method a call may run on a subclass, which the word the def's value is
@@ -5859,6 +5928,12 @@ static void lr_body_forms(Compiler *c, const int *par, int n) {
     if (k == NK_CallNode && (!nm || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) || !(vis || is_method_naming_call(nm)))) continue;
     if (k == NK_CallNode && lr_body_call(c, id) >= 0 && lr_body_around(nt, par, n, id) >= 0)
       r->bown[id] = lr_body_owner_fixed(c, par, n, id, &x);
+    else if (k == NK_CallNode && lr_body_word(nt, id) && !lr_word_is_mf(nt, id) &&
+             lr_body_around(nt, par, n, id) >= 0) {
+      int wcls, wsg, cm = lr_body_cmethod(nt, par, n, id);
+      lr_word_side(c, par, n, id, -1, &wcls, &wsg);
+      if (lr_body_self_cm_ok(nt, &x, cm, recv) && lr_body_self_unsure(c, &x, cm, wcls)) r->bown[id] = 3;
+    }
     r->bform_pend = -1;
     int bars = lr_bform_bars(c, par, n, id, &x), hdr = r->bform_pend;
     if (!bars || (k != NK_DefNode && k != NK_AliasMethodNode && k != NK_UndefNode && k != NK_CallNode)) continue;
@@ -8315,10 +8390,12 @@ static int lr_body_self_targets(Compiler *c, const int *par, int n, int id, int 
     if (pk == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, p, "expression")) == NK_SelfNode)
       in_sclass = 1;
   }
-  /* A receiverless `def m` directly in a class method defines on the lexical
-     class, not on `self` (only `def self.m`, or `def m` inside `class << self`,
-     targets the receiving subclass). */
-  if (nt_kind(nt, id) == NK_DefNode && rv < 0 && !in_sclass) return 1;
+  /* Receiverless `def m`, `alias`, and `undef` directly in a class method
+     target the lexical class, not `self` (only `def self.m` or forms inside
+     `class << self`, or method calls like `alias_method`/`undef_method`, target
+     the receiving subclass). */
+  NodeKind ik = nt_kind(nt, id);
+  if ((ik == NK_DefNode || ik == NK_AliasMethodNode || ik == NK_UndefNode) && rv < 0 && !in_sclass) return 1;
   if (kids && !kids[cls]) return 1;
   int ntgt = 1;
   for (int k = 0; k < c->nclasses && ntgt < cap; k++) {
@@ -8329,14 +8406,15 @@ static int lr_body_self_targets(Compiler *c, const int *par, int n, int id, int 
   }
   return ntgt;
 }
-typedef struct { int id, body, cls, sg, vis, fixed; const char *nm, *target; } LrBodyAl;
+typedef struct { int id, body, cls, sg, vis, fixed; unsigned char multi; const char *nm, *target; } LrBodyAl;
 typedef struct { int cls, sg, mod, ref; LrMixKind kind; } LrBodyMix;
-static int lr_body_alias_target_fixed(Compiler *c, int cls, int sg, int body, const char *target,
+static int lr_body_alias_target_fixed(Compiler *c, int cls, int sg, int body, int sub_cls, const char *target,
                                       const LrBodyAl *al, int nal, const LrBodyMix *bmix, int nbmix, int *bvis);
 static void lr_body_versions(Compiler *c) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
   const int *par = lr_par(c, 0);
+  lr_body_forms(c, par, r->n);
   int nh = 0, ch = 0;
   int *hooked = NULL;
   int *tgts = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
@@ -8347,7 +8425,9 @@ static void lr_body_versions(Compiler *c) {
     if ((nt_kind(nt, id) != NK_DefNode && !word && call < 0) || !lr_body_version_of(c, par, id, &body, &cls, &sg)) continue;
     if (call == LR_ALIAS) continue;   /* (recorded after body mixins and unplaced vis words: lr_body_aliases) */
     const char *nm = call >= 0 ? elab_call_form_name(nt, id, 0, b, sizeof b, NULL) : word ? lr_word_name(nt, id, 0, 1) : nt_str(nt, id, "name");
-    int ntgt = (!word && call != LR_REMOVE && call != LR_UNDEF) ? lr_body_self_targets(c, par, r->n, id, cls, tgts, c->nclasses + 1, kids) : (tgts[0] = cls, 1);
+    int ntgt = (!word || (id < r->nbown && r->bown[id] == 3))
+      ? lr_body_self_targets(c, par, r->n, id, cls, tgts, c->nclasses + 1, kids)
+      : (tgts[0] = cls, 1);
     int multi = ntgt > 1;
     ElabRec x = { c, r, .unplaced = 1, .body = body };
     /* (a definer call: each name it defines, public, as in a method body; a define_singleton_method's on the
@@ -8367,14 +8447,18 @@ static void lr_body_versions(Compiler *c) {
       }
       continue;
     }
-    const LrHist *h = lr_hist(r, cls, sg, nm, 0);
-    int have = 0;
-    for (int j = 0; h && j < h->n && !have; j++) have = h->v[j].node == id;
     if (word) {   /* (have: a class body's own statement, lr_body_defs; the defs it takes, after their versions, below) */
-      /* (the names as far as the word reaches, module_function's private only where it copies none: lr_word_reach) */
-      int mfc, mfr = lr_word_reach(c, id, cls, sg, &mfc, NULL);
-      for (int k = 0; !have && k < mfr && lr_word_name(nt, id, k, 0); k++)
-        lr_method(&x, cls, sg, lr_word_name(nt, id, k, 0), id, LR_VIS, mfc ? word : BVIS_PRIVATE, !lr_runs_with_body(nt, par, r->n, id, body), NULL);
+      int cond = multi || !lr_runs_with_body(nt, par, r->n, id, body);
+      for (int t = 0; t < ntgt; t++) {
+        x.multi = (unsigned char)(multi ? (t ? 2 : 1) : 0);
+        int tc = tgts[t], have = 0;
+        const LrHist *h = lr_hist(r, tc, sg, nm, 0);
+        for (int j = 0; h && j < h->n && !have; j++) have = h->v[j].node == id;
+        /* (the names as far as the word reaches, module_function's private only where it copies none: lr_word_reach) */
+        int mfc, mfr = lr_word_reach(c, id, tc, sg, &mfc, NULL);
+        for (int k = 0; !have && k < mfr && lr_word_name(nt, id, k, 0); k++)
+          lr_method(&x, tc, sg, lr_word_name(nt, id, k, 0), id, LR_VIS, mfc ? word : BVIS_PRIVATE, cond, NULL);
+      }
       continue;
     }
     int cond = multi || !lr_runs_with_body(nt, par, r->n, id, body);
@@ -8412,27 +8496,31 @@ static void lr_body_aliases(Compiler *c) {
   const int *par = lr_par(c, 0);
   int nal = 0, cal = 0;
   LrBodyAl *al = NULL;
+  int *tgts = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
+  unsigned char *kids = lr_class_kids(c);
   for (int id = 0; id < r->n; id++) {
     int body, cls, sg;
     char b[ELAB_FORM_NAME_CAP];
     if (lr_body_call(c, id) != LR_ALIAS || !lr_body_version_of(c, par, id, &body, &cls, &sg)) continue;
     const char *nm = elab_call_form_name(nt, id, 0, b, sizeof b, NULL);
-    const LrHist *h = lr_hist(r, cls, sg, nm, 0);
-    int have = 0;
-    for (int j = 0; h && j < h->n && !have; j++) have = h->v[j].node == id;
     const char *tg = lr_body_alias_target(nt, id);
-    if (!have && nm && tg) {
-      if (nal == cal) al = sp_xrealloc(al, sizeof *al * (size_t)(cal = cal ? 2 * cal : 16));
-      al[nal++] = (LrBodyAl){ id, body, cls, sg, BVIS_PUBLIC, 0, nm, tg };
+    if (!nm || !tg) continue;
+    int ntgt = lr_body_self_targets(c, par, r->n, id, cls, tgts, c->nclasses + 1, kids);
+    for (int t = 0; t < ntgt; t++) {
+      int tc = tgts[t], have = 0;
+      const LrHist *h = lr_hist(r, tc, sg, nm, 0);
+      for (int j = 0; h && j < h->n && !have; j++) have = h->v[j].node == id;
+      if (!have) {
+        if (nal == cal) al = sp_xrealloc(al, sizeof *al * (size_t)(cal = cal ? 2 * cal : 16));
+        al[nal++] = (LrBodyAl){ id, body, tc, sg, BVIS_PUBLIC, 0, (unsigned char)(ntgt > 1 ? (t ? 2 : 1) : 0), nm, tg };
+      }
     }
   }
-  if (!nal) return;
+  if (!nal) { free(tgts); free(kids); return; }
   /* Collect unrecorded late/body include/prepend/extend calls (e.g. on a superclass, with extend,
      or skipped by lr_body_mixins) so fixed-target checks cannot miss a mixin that runs later. */
   int nbmix = 0, cbmix = 0;
   LrBodyMix *bmix = NULL;
-  int *tgts = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
-  unsigned char *kids = lr_class_kids(c);
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (id >= r->n || !(r->bits[id] & LR_LATE)) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -8469,12 +8557,13 @@ static void lr_body_aliases(Compiler *c) {
   }
   free(tgts); free(kids);
   for (int i = 0; i < nal; i++)
-    al[i].fixed = lr_body_alias_target_fixed(c, al[i].cls, al[i].sg, al[i].body, al[i].target, al, nal, bmix, nbmix, &al[i].vis);
+    al[i].fixed = lr_body_alias_target_fixed(c, al[i].cls, al[i].sg, al[i].body, al[i].multi == 2 ? al[i].cls : -1,
+                                             al[i].target, al, nal, bmix, nbmix, &al[i].vis);
   int al_absent = 0;
   for (int i = 0; i < nal; i++) {
-    ElabRec x = { c, r, .unplaced = 1, .body = al[i].body };
+    ElabRec x = { c, r, .unplaced = 1, .body = al[i].body, .multi = al[i].multi };
     lr_method(&x, al[i].cls, al[i].sg, al[i].nm, al[i].id, LR_ALIAS, al[i].vis,
-              !lr_runs_with_body(nt, par, r->n, al[i].id, al[i].body), al[i].fixed ? al[i].target : NULL);
+              al[i].multi || !lr_runs_with_body(nt, par, r->n, al[i].id, al[i].body), al[i].fixed ? al[i].target : NULL);
     if (!al[i].fixed) {
       LrHist *mh = lr_hist(r, al[i].cls, al[i].sg, al[i].nm, 0);
       for (int j = mh ? mh->n - 1 : -1; j >= 0; j--)
@@ -9956,15 +10045,64 @@ int elab_body_extend_guarded(Compiler *c, int call) {
          !nt_int(c->nt, call, "body_extend_declined", 0);
 }
 /* See analyze.h */
+int elab_body_call_targets(Compiler *c, int call, int *tgts, int cap, int *sg) {
+  LoadRecord *r = elab_fresh(c);
+  const int *par = r->recorded && call >= 0 && call < r->n && lr_body_call(c, call) >= 0 ? lr_par(c, 0) : NULL;
+  char b[ELAB_FORM_NAME_CAP];
+  int cls = -1, s = 0;
+  const char *nm = par ? elab_call_form_name(c->nt, call, 0, b, sizeof b, NULL) : NULL;
+  if (!nm || !lr_body_target(c, par, r->n, call, 0, &cls, &s)) return 0;
+  if (sg) *sg = s;
+  int *cand = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
+  int nc = lr_body_self_targets(c, par, r->n, call, cls, cand, c->nclasses + 1, NULL);
+  int nt = 0;
+  for (int t = 0; t < nc && nt < cap; t++) {
+    const LrHist *h = lr_hist(r, cand[t], s, nm, 0);
+    for (int j = 0; h && j < h->n; j++)
+      if (h->v[j].node == call && h->v[j].body && !h->v[j].absent) { tgts[nt++] = cand[t]; break; }
+  }
+  free(cand);
+  return nt;
+}
+/* See analyze.h */
+int elab_body_word_targets(Compiler *c, int word, int *tgts, int cap, int *sg) {
+  LoadRecord *r = elab_fresh(c);
+  const int *par = r->recorded && word >= 0 && word < r->n && lr_body_word(c->nt, word) ? lr_par(c, 0) : NULL;
+  int cls = -1, s = 0;
+  if (!par || !lr_body_target(c, par, r->n, word, 0, &cls, &s)) return 0;
+  if (sg) *sg = s;
+  lr_body_forms(c, par, r->n);
+  if (word >= r->nbown || r->bown[word] != 3) {
+    if (cap > 0) tgts[0] = cls;
+    return 1;
+  }
+  return lr_body_self_targets(c, par, r->n, word, cls, tgts, cap, NULL);
+}
+/* See analyze.h */
 int elab_body_alias_scope(Compiler *c, int call) {
   LoadRecord *r = elab_fresh(c);
   const int *par = r->recorded && call >= 0 && call < r->n && lr_body_call(c, call) == LR_ALIAS ? lr_par(c, 0) : NULL;
   char b[ELAB_FORM_NAME_CAP];
   int cls, sg;
   const char *nm = par ? elab_call_form_name(c->nt, call, 0, b, sizeof b, NULL) : NULL;
-  const LrHist *h = nm && lr_body_target(c, par, r->n, call, 0, &cls, &sg) ? lr_hist(r, cls, sg, nm, 0) : NULL;
-  for (int j = 0; h && j < h->n; j++) if (h->v[j].node == call && h->v[j].body && !h->v[j].absent) return h->v[j].scope;
-  return 0;
+  if (!nm || !lr_body_target(c, par, r->n, call, 0, &cls, &sg)) return 0;
+  int *cand = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
+  int nc = lr_body_self_targets(c, par, r->n, call, cls, cand, c->nclasses + 1, NULL);
+  int first = 0, any = 0;
+  for (int t = 0; t < nc; t++) {
+    const LrHist *h = lr_hist(r, cand[t], sg, nm, 0);
+    int found = 0;
+    for (int j = 0; h && j < h->n; j++)
+      if (h->v[j].node == call && h->v[j].body && !h->v[j].absent) {
+        found = 1; any = 1;
+        if (h->v[j].scope <= 0) { free(cand); return 0; }
+        if (!first) first = h->v[j].scope;
+        break;
+      }
+    if (nc > 1 && !found) { free(cand); return 0; }
+  }
+  free(cand);
+  return any ? first : 0;
 }
 
 static int lr_refl_has(char *const *l, int n, const char *name);
@@ -10725,6 +10863,30 @@ int elab_method_body_word(Compiler *c, const char *name, int sg) {
   const LrVers *x = r && r->recorded && name ? lr_vers(r, name) : NULL;
   for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink)
     if ((sg || !r->hist[i].b) && lr_body_word_of(&r->hist[i])) return 1;
+  return 0;
+}
+int elab_class_body_word(Compiler *c, int cls, int sg, const char *name, int desc) {
+  LoadRecord *r = c->lrec;
+  const LrVers *x = r && r->recorded && name && cls >= 0 ? lr_vers(r, name) : NULL;
+  int nd = 0;
+  const int *ds = desc && x ? comp_descendants(c, cls, &nd) : NULL;
+  for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink) {
+    const LrHist *h = &r->hist[i];
+    if ((!sg && h->b) || !lr_body_word_of(h)) continue;
+    int a = h->a;
+    if (a < LR_MAIN || a == cls || a == LR_MAIN) return 1;
+    if (a >= 0 && comp_class_is_module(c, &c->classes[a])) {
+      if (lr_may_mix_in(c, cls, a)) return 1;
+      for (int j = 0; j < nd; j++)
+        if (lr_may_mix_in(c, ds[j], a)) return 1;
+    }
+    for (int k = lr_super(c, cls), d = 0; k >= 0 && d < lr_chain_bound(c); k = lr_super(c, k), d++)
+      if (k == a) return 1;
+    if (desc && a >= 0) {
+      for (int k = lr_super(c, a), d = 0; k >= 0 && d < lr_chain_bound(c); k = lr_super(c, k), d++)
+        if (k == cls) return 1;
+    }
+  }
   return 0;
 }
 /* (a visibility word's name, or a send's that may be one: vis_word_call) */
@@ -12637,6 +12799,7 @@ static int lr_chain_versions(Compiler *c, int cls, int sg, const char *name, Ela
 typedef struct {
   Compiler *c;
   LoadPoint bp;
+  int sub_cls;
   const char *target;
   const LrBodyAl *al;
   int nal;
@@ -12724,6 +12887,29 @@ static int lr_baf_before(Compiler *c, LoadPoint bp, int node) {
   LoadPoint p = elab_point_of(c, node);
   return p.region >= 0 && p.region == bp.region && p.seq < bp.seq && !elab_point_may(c, node) && !elab_point_partial(c, node);
 }
+static int lr_event_hooks(Compiler *c);
+static int lr_baf_sub_first_def(Compiler *c, LoadPoint bp, int sub_cls, int node) {
+  LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  if (sub_cls < 0 || sub_cls + 1 >= r->ncls || bp.region < 0 || node < 0) return 0;
+  if (lr_named(c, "inherited") || lr_named(c, "const_added") || lr_named(c, METHOD_MISSING_NAME) || lr_event_hooks(c)) return 0;
+  const LrClass *kc = &r->cls[sub_cls + 1];
+  if (!kc->nopen || kc->vconst) return 0;
+  int cnode = kc->open[0].node, body = kc->open[0].body;
+  if (cnode < 0 || nt_kind(nt, cnode) != NK_ClassNode || body < 0) return 0;
+  LoadPoint cp = elab_point_of(c, cnode), p = elab_point_of(c, node);
+  if (cp.region != bp.region || p.region != bp.region ||
+      elab_point_may(c, cnode) || elab_point_partial(c, cnode) ||
+      elab_point_may(c, node) || elab_point_partial(c, node))
+    return 0;
+  int ns = 0;
+  const int *st = nt_arr(nt, body, "body", &ns);
+  for (int i = 0; i < ns; i++) {
+    if (nt_kind(nt, st[i]) != NK_DefNode || nt_ref(nt, st[i], "receiver") >= 0) return 0;
+    if (st[i] == node) return 1;
+  }
+  return 0;
+}
 static int lr_baf_bvis(int vis) {
   return vis == SP_VIS_PRIVATE ? BVIS_PRIVATE : vis == SP_VIS_PROTECTED ? BVIS_PROTECTED : BVIS_PUBLIC;
 }
@@ -12759,7 +12945,8 @@ static int lr_baf_own(void *ud, int cls, int sg) {
   if (ndef != 1 || !def ||
       (def->kind != LR_DEF && def->kind != LR_DEFINE_METHOD && def->kind != LR_ALIAS) ||
       ((def->kind == LR_DEF || def->kind == LR_DEFINE_METHOD) && def->scope <= 0) ||
-      !lr_baf_before(b->c, b->bp, def->node)) {
+      !(lr_baf_before(b->c, b->bp, def->node) ||
+        (b->sub_cls >= 0 && cls == b->sub_cls && lr_baf_sub_first_def(b->c, b->bp, b->sub_cls, def->node)))) {
     b->ambig = 1;
     return LR_W_STOP;
   }
@@ -12804,9 +12991,9 @@ static int lr_baf_core(void *ud, int core) {
   }
   return 0;
 }
-static int lr_body_alias_target_fixed(Compiler *c, int cls, int sg, int body, const char *target,
+static int lr_body_alias_target_fixed(Compiler *c, int cls, int sg, int body, int sub_cls, const char *target,
                                       const LrBodyAl *al, int nal, const LrBodyMix *bmix, int nbmix, int *bvis) {
-  LrBaf b = { c, elab_point_of(c, body), target, al, nal, bmix, nbmix, 0, 0, BVIS_PUBLIC, NULL, 0 };
+  LrBaf b = { c, elab_point_of(c, body), sub_cls, target, al, nal, bmix, nbmix, 0, 0, BVIS_PUBLIC, NULL, 0 };
   LrWalker w = { .own = lr_baf_own, .mixin = lr_baf_mixin, .builtin = lr_baf_builtin, .core = lr_baf_core, .unsure = lr_baf_mixin, .tail_end = lr_sg_tail_end(target), .skip = lr_baf_skip };
   int rc = !sg && lr_object_table(c, cls) ? lr_walk_object(c, &w, &b, 1, 0) : lr_walk(c, &w, &b, cls, sg, 0);
   free(b.mod_state);
@@ -13269,7 +13456,7 @@ int elab_method_vis_tied(Compiler *c, int cls, const char *name, int def_cls, Lo
   }
   return tied;
 }
-int elab_version_word(Compiler *c, const ElabVersion *ev, int i, int *node, int *vis, int *elem) {
+int elab_version_word(Compiler *c, const ElabVersion *ev, int i, int *node, int *vis, int *elem, int *only) {
   LoadRecord *r = c->lrec;
   const LrHist *h = r && r->recorded && ev->hist >= 0 && ev->hist < r->nhist ? &r->hist[ev->hist] : NULL;
   const LrHist *t = lr_table_twin(c, h);
@@ -13277,6 +13464,7 @@ int elab_version_word(Compiler *c, const ElabVersion *ev, int i, int *node, int 
   if (!w) return -1;
   if (w->kind != LR_VIS) return 0;
   *node = w->node, *vis = w->vis;
+  if (only) *only = w->multi ? h->a : -1;
   /* (the element of the word that names it, the first of the elements it is: a word runs the names in order) */
   *elem = -1;
   for (int k = 0, n = elab_word_elems(c->nt, w->node); *elem < 0 && k < n; k++) {
@@ -14132,7 +14320,7 @@ int elab_version_by_class(Compiler *c, const ElabVersion *ev) {
 static int lr_hist_has_multi_own(const LrHist *h) {
   for (int j = 0; h && j < h->n; j++) {
     LrKind k = (LrKind)h->v[j].kind;
-    if (h->v[j].multi > 1 && (k == LR_DEF || k == LR_DEFINE_METHOD || k == LR_READER || k == LR_WRITER)) return 1;
+    if (h->v[j].multi > 1 && (k == LR_DEF || k == LR_DEFINE_METHOD || k == LR_READER || k == LR_WRITER || k == LR_ALIAS)) return 1;
   }
   return 0;
 }

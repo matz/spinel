@@ -21488,9 +21488,12 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
      resolved at analyze time into real method scopes; emit nothing here. */
   if (ty_k == NK_CallNode) {
     const char *cnm = nt_str(nt, id, "name");
-    if (cnm && is_define_method_name(cnm) && nt_ref(nt, id, "receiver") < 0) {
-      emit_env_store(c, id, b, indent);
-      return;
+    if (cnm && is_define_method_name(cnm)) {
+      int dm_recv = nt_ref(nt, id, "receiver");
+      if (dm_recv < 0 || (nt_kind(nt, dm_recv) == NK_SelfNode && elab_def_scope_of(c, id) > 0)) {
+        emit_env_store(c, id, b, indent);
+        return;
+      }
     }
     /* define_singleton_method on a supported target (no receiver, `self`, or a
        class-constant / namespaced-class receiver) is resolved into a class-method

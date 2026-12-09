@@ -2375,7 +2375,9 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
         dm_cn = nt_str(nt, id, "name");
       }
     }
-    int dm_is_dm  = dm_cn && sp_streq(dm_cn, "define_method") && dm_recv < 0;
+    int dm_is_dm  = dm_cn && sp_streq(dm_cn, "define_method") &&
+                    (dm_recv < 0 || (nt_kind(c->nt, dm_recv) == NK_SelfNode &&
+                                     class_id >= 0 && (scope_idx == 0 || c->scopes[scope_idx].is_cmethod)));
     int dm_is_dsm = dm_cn && sp_streq(dm_cn, "define_singleton_method");
     /* define_singleton_method registers a class method on the resolved target:
        a class constant receiver, `self` in a class body, or no receiver (the

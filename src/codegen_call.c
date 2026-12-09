@@ -23031,6 +23031,63 @@ int emit_vis_word_absent(Compiler *c, int id, int decl, Buf *b) {
   free(wb.p);
   return r;
 }
+static const char *body_self_cls(Compiler *c, int id, char *buf, size_t cap) {
+  Scope *sc = comp_scope_of(c, id);
+  if (sc && sc->is_cmethod) {
+    if (sc->yields || cmethod_takes_self_cls(c, sc)) return cmethod_self_cls(c, sc);
+    snprintf(buf, cap, "((sp_Class){%d, NULL})", sc->class_id);
+    return buf;
+  }
+  return "_sp_cls";
+}
+static int emit_vis_word_absent_for(Compiler *c, int id, int vcid, int cm, int mod, int arr, int ta,
+                                    const char *cw, const char *cs, const char *ct, int van, const int *vav,
+                                    int decl, Buf *b) {
+  const NodeTable *nt = c->nt;
+  Buf seq; memset(&seq, 0, sizeof seq);   /* (what the word runs name by name where a cell decides a name or a write waits for its place) */
+  for (int vi = 0; vi < van; vi++) {
+    const char *mn = vis_arg_name(nt, vav[vi]);
+    if (!mn && nt_kind(nt, vav[vi]) == NK_DefNode && nt_ref(nt, vav[vi], "receiver") >= 0) mn = nt_str(nt, vav[vi], "name");
+    if (!mn && ta) {
+      int te = ++g_tmp;
+      buf_printf(b, " { sp_RbVal _t%d = sp_PolyArray_get(_t%d, %d); if (_t%d.tag != SP_TAG_SYM && !sp_rbval_is_string(_t%d))"
+                 " { %s%ssp_raise_cls(\"TypeError\", sp_sprintf(\"%%s is not a symbol nor a string\", sp_poly_inspect(_t%d))); } }",
+                 te, ta, vi, te, te, cw, ct, te);
+    }
+    if (!mn) continue;
+    CplanPresArm pa;
+    cplan_word_elem_presence(c, id, vi, vcid, mn, g_class_body_id >= 0 || arr, decl, &pa);
+    if (pa.ans == PRA_NO) {
+      if (ta || *cw || seq.len) buf_printf(b, ta ? " %s%s" : "(%s%s", cw, ta ? ct : cs);
+      if (seq.len) buf_printf(b, "%s, ", seq.p);
+      emit_word_missing(c, mn, cm, mod, vcid, b);
+      buf_puts(b, ta ? "; })" : *cw || seq.len ? ")" : "");
+      free(seq.p);
+      return 1;
+    }
+    if (pa.ans == PRA_CELLS) {
+      if (seq.len) buf_puts(&seq, ", ");
+      buf_puts(&seq, "(");
+      emit_cells_answer(c, &pa.cells, &seq);
+      buf_puts(&seq, " ? (void)0 : (void)");
+      emit_word_missing(c, mn, cm, mod, vcid, &seq);
+      buf_puts(&seq, ")");
+    }
+    Buf ew; memset(&ew, 0, sizeof ew);
+    if (emit_vis_cell_writes(c, id, vi, &ew)) buf_printf(&seq, "%s%s", seq.len ? ", " : "", ew.p);
+    free(ew.p);
+  }
+  if (ta) {
+    int ts = ++g_tmp;
+    buf_printf(b, " %s%sconst char *_t%d = sp_PolyArray_inspect(_t%d); SP_GC_ROOT_STR(_t%d);"
+               " sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s is not a symbol nor a string\", _t%d)); })", cw, ct, ts, ta, ts, ts);
+    free(seq.p);
+    return 1;
+  }
+  if (seq.len) buf_printf(b, "%s%s%s", cw, *cw ? ", " : "", seq.p);
+  free(seq.p);
+  return seq.len > 0;
+}
 static int emit_vis_word_absent_x(Compiler *c, int id, const char *cw, int decl, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *cs = *cw ? ", " : "", *ct = *cw ? "; " : "";
@@ -23067,12 +23124,35 @@ static int emit_vis_word_absent_x(Compiler *c, int id, const char *cw, int decl,
     free(cn.p);
     return 1;
   }
-  /* (module_function given an Array checks each element as private's does, in order: an element that is no name
-     raises TypeError for itself, as a name with no method raises NameError; then its copy loop raises TypeError for
-     the Array, `[:a] is not a symbol nor a string`, having made the names private, lr_word_reach. The Array is built
-     first, once, as the call's argument is) */
+  /* Multi-target visibility word in an inherited class method: dispatch checks per receiving class. */
+  if (!mfw && g_class_body_id < 0 && vcid >= 0) {
+    int *tgts = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
+    int ntgt = elab_body_word_targets(c, id, tgts, c->nclasses + 1, NULL);
+    if (ntgt > 1) {
+      int any = 0;
+      Buf *cases = sp_xcalloc((size_t)ntgt, sizeof *cases);
+      for (int t = 0; t < ntgt; t++) {
+        int tmod = comp_class_is_module(c, &c->classes[tgts[t]]);
+        any |= emit_vis_word_absent_for(c, id, tgts[t], cm, tmod, arr, 0, "", "", "", van, vav, decl, &cases[t]);
+      }
+      if (any) {
+        buf_puts(b, "({ ");
+        if (*cw) buf_printf(b, "(void)(%s); ", cw);
+        buf_puts(b, "switch (");
+        { char scb[48]; emit_class_value_key(c, -1, body_self_cls(c, id, scb, sizeof scb), b); }
+        buf_puts(b, ") { ");
+        for (int t = 0; t < ntgt; t++)
+          if (cases[t].len) buf_printf(b, "case %d: (void)(%s); break; ", tgts[t], cases[t].p);
+        buf_puts(b, "} 0; })");
+      }
+      for (int t = 0; t < ntgt; t++) free(cases[t].p);
+      free(cases);
+      free(tgts);
+      return any;
+    }
+    free(tgts);
+  }
   int ta = arr && mfw ? ++g_tmp : 0;
-  Buf seq; memset(&seq, 0, sizeof seq);   /* (what the word runs name by name where a cell decides a name or a write waits for its place) */
   if (ta) {
     buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta, ta);
     for (int vi = 0; vi < van; vi++) {
@@ -23081,55 +23161,7 @@ static int emit_vis_word_absent_x(Compiler *c, int id, const char *cw, int decl,
       buf_puts(b, ");");
     }
   }
-  for (int vi = 0; vi < van; vi++) {
-    const char *mn = vis_arg_name(nt, vav[vi]);
-    if (!mn && nt_kind(nt, vav[vi]) == NK_DefNode && nt_ref(nt, vav[vi], "receiver") >= 0) mn = nt_str(nt, vav[vi], "name");
-    if (!mn && ta) {
-      int te = ++g_tmp;
-      buf_printf(b, " { sp_RbVal _t%d = sp_PolyArray_get(_t%d, %d); if (_t%d.tag != SP_TAG_SYM && !sp_rbval_is_string(_t%d))"
-                 " { %s%ssp_raise_cls(\"TypeError\", sp_sprintf(\"%%s is not a symbol nor a string\", sp_poly_inspect(_t%d))); } }",
-                 te, ta, vi, te, te, cw, ct, te);
-    }
-    if (!mn) continue;
-    /* the name is defined where the word runs, as the call plan answers (cplan_word_elem_presence); a method body's
-       word has no form that applies it to a builtin method yet: a name it takes raises, as it did, and an Array's,
-       which it read none of, still does not */
-    CplanPresArm pa;
-    cplan_word_elem_presence(c, id, vi, vcid, mn, g_class_body_id >= 0 || arr, decl, &pa);
-    if (pa.ans == PRA_NO) {
-      if (ta || *cw || seq.len) buf_printf(b, ta ? " %s%s" : "(%s%s", cw, ta ? ct : cs);
-      if (seq.len) buf_printf(b, "%s, ", seq.p);
-      emit_word_missing(c, mn, cm, mod, vcid, b);
-      buf_puts(b, ta ? "; })" : *cw || seq.len ? ")" : "");
-      free(seq.p);
-      return 1;
-    }
-    /* (a name the run's cells decide is tested where the word reaches it: absent, the word raises NameError there, the names
-       ahead of it already changed; the names it changes are written as it passes them, cplan_vis_cell_after) */
-    if (pa.ans == PRA_CELLS) {
-      if (seq.len) buf_puts(&seq, ", ");
-      buf_puts(&seq, "(");
-      emit_cells_answer(c, &pa.cells, &seq);
-      buf_puts(&seq, " ? (void)0 : (void)");
-      emit_word_missing(c, mn, cm, mod, vcid, &seq);
-      buf_puts(&seq, ")");
-    }
-    Buf ew; memset(&ew, 0, sizeof ew);
-    if (emit_vis_cell_writes(c, id, vi, &ew)) buf_printf(&seq, "%s%s", seq.len ? ", " : "", ew.p);
-    free(ew.p);
-  }
-  if (ta) {
-    int ts = ++g_tmp;
-    buf_printf(b, " %s%sconst char *_t%d = sp_PolyArray_inspect(_t%d); SP_GC_ROOT_STR(_t%d);"
-               " sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s is not a symbol nor a string\", _t%d)); })", cw, ct, ts, ta, ts, ts);
-    free(seq.p);
-    return 1;
-  }
-  /* (a word that tests a name the run decides, or writes a cell as it passes a name, is its own code: the cells ahead of the
-     word's own writes, then each name in order) */
-  if (seq.len) buf_printf(b, "%s%s%s", cw, *cw ? ", " : "", seq.p);
-  free(seq.p);
-  return seq.len > 0;
+  return emit_vis_word_absent_for(c, id, vcid, cm, mod, arr, ta, cw, cs, ct, van, vav, decl, b);
 }
 /* ...the NameError a visibility word raises for a name no method of the class has where it runs (the class side's is its
    singleton class's: `#<Class:K>`, a module's too) */
@@ -23150,19 +23182,16 @@ static int emit_vis_cell_writes(Compiler *c, int id, int elem, Buf *b) {
     if (!g || we != elem) continue;
     if (n++) buf_puts(b, ", ");
     /* (the class the include ran on) */
-    if (only >= 0) { emit_class_value_key(c, -1, "_sp_cls", b); buf_printf(b, " == %d ? (void)(", only); }
+    if (only >= 0) { char scb[48]; emit_class_value_key(c, -1, body_self_cls(c, id, scb, sizeof scb), b); buf_printf(b, " == %d ? (void)(", only); }
     buf_printf(b, repr_slot_kind(c, g) == RK_BOXED ? "gv_%s = sp_box_int(%dLL)" : "gv_%s = %dLL", g->name, v);
     if (only >= 0) buf_puts(b, ") : (void)0");
   }
   return n > 0;
 }
 int emit_vis_cell_write(Compiler *c, int id, Buf *b) { return emit_vis_cell_writes(c, id, -1, b); }
-/* See codegen_call_arms.h. */
-int emit_body_remove_undef(Compiler *c, int id, Buf *b, int indent, int expr) {
+static void emit_body_remove_steps_for(Compiler *c, int id, int cls, Buf *b, int indent, int expr) {
   CplanBodyRemove step;
-  if (!cplan_body_remove_step(c, id, 0, &step)) return 0;
-  if (expr) buf_puts(b, "({ ");
-  for (int k = 0; cplan_body_remove_step(c, id, k, &step); k++) {
+  for (int k = 0; cplan_body_remove_step(c, id, cls, k, &step); k++) {
     const char *cn = step.cls >= 0 && class_ruby_name(c, step.cls)
       ? class_ruby_name(c, step.cls)
       : (step.cls >= 0 ? c->classes[step.cls].name : "");
@@ -23179,9 +23208,9 @@ int emit_body_remove_undef(Compiler *c, int id, Buf *b, int indent, int expr) {
     } else {
       buf_puts(b, "undefined method '");
       emit_c_escaped(b, step.name);
-      buf_puts(b, "' for class '");
+      buf_puts(b, step.sg ? "' for class '#<Class:" : "' for class '");
       emit_c_escaped(b, cn);
-      buf_puts(b, "'\");");
+      buf_puts(b, step.sg ? ">'\");" : "'\");");
     }
     buf_puts(b, expr ? " " : "\n");
     if (step.write_gvar) {
@@ -23191,6 +23220,33 @@ int emit_body_remove_undef(Compiler *c, int id, Buf *b, int indent, int expr) {
       buf_puts(b, expr ? " " : "\n");
     }
   }
+}
+/* See codegen_call_arms.h. */
+int emit_body_remove_undef(Compiler *c, int id, Buf *b, int indent, int expr) {
+  int *tgts = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
+  int ntgt = cplan_body_remove_targets(c, id, tgts, c->nclasses + 1);
+  if (ntgt <= 0) { free(tgts); return 0; }
+  CplanBodyRemove step;
+  if (!cplan_body_remove_step(c, id, tgts[0], 0, &step)) { free(tgts); return 0; }
+  if (expr) buf_puts(b, "({ ");
+  if (ntgt == 1) {
+    emit_body_remove_steps_for(c, id, tgts[0], b, indent, expr);
+  } else {
+    if (!expr) emit_indent(b, indent);
+    buf_puts(b, "switch (");
+    { char scb[48]; emit_class_value_key(c, -1, body_self_cls(c, id, scb, sizeof scb), b); }
+    buf_puts(b, expr ? ") { " : ") {\n");
+    for (int t = 0; t < ntgt; t++) {
+      if (!expr) emit_indent(b, indent + 1);
+      buf_printf(b, expr ? "case %d: { " : "case %d: {\n", tgts[t]);
+      emit_body_remove_steps_for(c, id, tgts[t], b, indent + 2, expr);
+      if (!expr) emit_indent(b, indent + 1);
+      buf_puts(b, expr ? "} break; " : "} break;\n");
+    }
+    if (!expr) emit_indent(b, indent);
+    buf_puts(b, expr ? "} " : "}\n");
+  }
+  free(tgts);
   if (expr) {
     Repr r = repr_of(c, id);
     buf_puts(b, r.kind == RK_BOXED ? "sp_box_nil(); })" : "0; })");
@@ -23232,12 +23288,12 @@ static void emit_class_cells_answer(Compiler *c, const CplanCells *cs, int els, 
   while (open-- >= 0) buf_puts(b, ")");
 }
 /* See codegen_call_arms.h. */
-void emit_capture_closed_cells(Compiler *c, int id, const char *mn, int ci, const char *cn, Buf *b) {
+void emit_capture_closed_cells(Compiler *c, int id, const char *mn, int ci, int sg, const char *cn, Buf *b) {
   const int masks[3] = { 1, 7, 2 };   /* (public, any, protected: core_bit_of_vis) */
   const char *const pre[3] = { "if (!", "; sp_raise_cls(\"NameError\", sp_sprintf(", " ? (" };
   CplanCells cs[3];
   for (int k = 0; k < 3; k++)
-    if (!cplan_cmethod_presence(c, id, ci, mn, masks[k], 0, &cs[k])) return;
+    if (!cplan_capture_presence(c, id, ci, sg, mn, masks[k], &cs[k])) return;
   for (int k = 0; k < 3; k++) {
     buf_puts(b, pre[k]);
     emit_class_cells_answer(c, &cs[k], cs[k].els, b);
@@ -23246,8 +23302,12 @@ void emit_capture_closed_cells(Compiler *c, int id, const char *mn, int ci, cons
     emit_str_literal(b, mn);
     buf_puts(b, ")");
   }
-  buf_printf(b, " ? \"method '%%s' for class '#<Class:%s>' is protected\" : \"method '%%s' for class '#<Class:%s>' is private\") : "
-                "\"undefined method '%%s' for class '#<Class:%s>'\", \"", cn, cn, cn);
+  const char *fmt = sg
+    ? " ? \"method '%%s' for class '#<Class:%s>' is protected\" : \"method '%%s' for class '#<Class:%s>' is private\") : "
+      "\"undefined method '%%s' for class '#<Class:%s>'\", \""
+    : " ? \"method '%%s' for class '%s' is protected\" : \"method '%%s' for class '%s' is private\") : "
+      "\"undefined method '%%s' for class '%s'\", \"";
+  buf_printf(b, fmt, cn, cn, cn);
   emit_c_escaped(b, mn);
   buf_puts(b, "\")); } ");
 }

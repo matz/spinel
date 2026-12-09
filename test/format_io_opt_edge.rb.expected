@@ -17,6 +17,15 @@ wide 42: 140:00000000..00002a | 150:0b000000..101010 | 135:00000000..000052
 wide -1: 140:..ffffff..ffffff | 150:0b..1111..111111 | 135:..777777..777777
 wide -255: 140:..ffffff..ffff01 | 150:0b..1111..000001 | 135:..777777..777401
 wide -9223372036854775808: 140:..ffffff..000000 | 150:0b..1111..000000 | 135:..777777..000000
+empty_prec0: ""|"ab"|"ab"|"a0b"
+overflow: ArgumentError: width too big
+overflow: ArgumentError: precision too big
+overflow: ArgumentError: width too big
+overflow: ArgumentError: precision too big
+overflow: ArgumentError: width too big
+overflow: ArgumentError: precision too big
+overflow: ArgumentError: width too big
+overflow: ArgumentError: precision too big
 short=ok num=000042 hex=0000beef flt=3.25 pct=% ch=A
 no_spec_short_literal_only
 true

@@ -21,6 +21,26 @@ end
   puts "wide #{v}: #{s1.bytesize}:#{s1[0, 8]}..#{s1[-6, 6]} | #{s2.bytesize}:#{s2[0, 8]}..#{s2[-6, 6]} | #{s3.bytesize}:#{s3[0, 8]}..#{s3[-6, 6]}"
 end
 
+# Width/precision overflow on binary/octal/hex (Fixnum & Bignum, short & heap buf) + valid empty "%.0x" % 0
+puts "empty_prec0: #{("%.0x" % 0).inspect}|#{("a%.0xb" % 0).inspect}|#{("a%#.0xb" % 0).inspect}|#{("a%#.0ob" % 0).inspect}"
+[
+  -> { "a%2147483648xb" % 1 },
+  -> { "a%.2147483648xb" % 1 },
+  -> { (("P" * 530) + "%2147483648x") % 1 },
+  -> { (("P" * 530) + "%.2147483648x") % 1 },
+  -> { "a%2147483648bb" % 1 },
+  -> { "a%.2147483648ob" % -1 },
+  -> { "a%2147483648xb" % (1 << 100) },
+  -> { "a%.2147483648xb" % (1 << 100) }
+].each do |fn|
+  begin
+    res = fn.call
+    puts "no_overflow: #{res.inspect}"
+  rescue => e
+    puts "overflow: #{e.class}: #{e.message}"
+  end
+end
+
 # 2. sprintf / % short (< 512 B) and long (> 512 B) formats, literal chunks, embedded NULs, errors
 puts sprintf("short=%s num=%06d hex=%08x flt=%.2f pct=%% ch=%c", "ok", 42, 0xbeef, 3.25, 65)
 puts sprintf("no_spec_short_literal_only")

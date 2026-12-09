@@ -33345,29 +33345,31 @@ enum {
 };
 static unsigned char *nn_flags;
 static int *nn_cand;               /* per node: an in-bounds `a[i]`, slot + 1 */
+static uint32_t *nn_frame_gen;     /* per frame root: nn_part_gen when computed lazily */
+static int *nn_fcand; static int nn_nfcand, nn_cfcand;
 static int nn_cap;
 static int nn_ready;               /* the bitmaps describe the current state */
 static int nn_busy;                /* the facts are being recomputed */
 static int nn_inferring;           /* recomputed during type inference */
 static unsigned nn_epoch = 1, nn_done_epoch;
+static uint32_t nn_part_gen = 1;
+static unsigned nn_part_epoch;
+static const Compiler *nn_part_c;
+static const NodeTable *nn_part_nt;
+static int nn_part_count = -1;
+static unsigned nn_part_ver;
+static unsigned long nn_part_edits;
 
 static void nn_compute_now(Compiler *c, int reuse);
+static int nn_ensure_node(int id);
 static void nn_mark(int id, unsigned char bit) { nn_flags[id] |= bit; }
 
-/* During inference the facts are recomputed lazily, once per round, on the
-   first question asked of them; the nullable marking recomputes them at the
-   start of each of its rounds (nn_compute). */
-static int nn_fresh(void) {
-  if (nn_busy) return 0;
-  if (nn_inferring && nn_done_epoch != nn_epoch && nn_c) nn_compute_now(nn_c, 0);
-  return nn_ready;
-}
 /* The two questions the rest of the compiler asks of the facts. Each fact
    used is a decision (src/decide.c), keyed by the read's position and, for a
    local, the name it was written with: a refused one leaves the read as
    possibly nil, which is what it was before the fact was proven. */
 static int nn_marked(int id, unsigned char bit) {
-  return id >= 0 && nn_fresh() && id < nn_cap && (nn_flags[id] & bit);
+  return id >= 0 && nn_ensure_node(id) && id < nn_cap && (nn_flags[id] & bit);
 }
 static int nn_read_nonnil(Compiler *c, int id) {
   if (!nn_marked(id, NNB_NONNIL)) return 0;
@@ -33381,7 +33383,7 @@ static int nn_index_inbounds(Compiler *c, int id) {
    element, never the nil past the end (whether the element itself can be
    nil is the nil fact's NFW_ELEM_NIL, asked apart) */
 int an_elem_read_in_bounds(Compiler *c, int id) {
-  return id >= 0 && nn_fresh() && id < nn_cap && nn_cand[id] &&
+  return id >= 0 && nn_ensure_node(id) && id < nn_cap && nn_cand[id] &&
          ty_is_ptr_array(comp_ntype(c, nt_ref(c->nt, id, "receiver"))) &&
          decide_node(c->nt, id, "nn-inb-ptr", NULL);
 }
@@ -33424,7 +33426,7 @@ static int *nn_vhash; static int nn_vhcap;
 
 /* ivar slots, by name across every class: a block run by instance_exec, or a
    method a subclass inherits, reads the name on another class's object */
-typedef struct { const char *name; int *occ; int nocc, cocc; } NNIvar;
+typedef struct { const char *name; } NNIvar;
 static NNIvar *nn_ivars; static int nn_nivars, nn_civars;
 static int *nn_ihash; static int nn_ihcap;
 
@@ -33564,11 +33566,19 @@ static void nn_pre(Compiler *c, int id, int par, int ctx, int loopout, int dep) 
   if (id < 0 || id >= nn_cap) return;
   NodeKind k = nt_kind(nt, id);
   if (nt_is_scope_owner_kind(k)) return;
+  nn_flags[id] = 0;
+  nn_cand[id] = 0;
+  nn_retry[id] = 0;
+  nn_jump[id] = 0;
+  nn_ctxpar[id] = -1;
+  nn_ctxdep[id] = 0;
   nn_par[id] = par;
   nn_frame[id] = nn_cur_frame;
   nn_seq[id] = nn_seqc++;
+  nn_send[id] = 0;
   nn_ctx[id] = ctx;
   nn_loopout[id] = loopout;
+  if (par < 0 || nt_kind(nt, par) != NK_StatementsNode) { nn_stlist[id] = -1; nn_stidx[id] = 0; }
   int cctx = ctx, cloop = loopout, cdep = dep;
   if (nt_is_block_kind(k)) {
     nn_ctxpar[id] = ctx; nn_ctxdep[id] = dep + 1;
@@ -33585,10 +33595,7 @@ static void nn_pre(Compiler *c, int id, int par, int ctx, int loopout, int dep) 
       if (pk == NK_ForNode || pk == NK_BlockNode || pk == NK_LambdaNode) break;
     }
   if (nn_is_local_node(k)) nn_occur(c, id, ctx);
-  if (nn_is_ivar_node(k)) {
-    int iv = nn_ivar(nt_str(nt, id, "name"));
-    if (iv >= 0) nn_push(&nn_ivars[iv].occ, &nn_ivars[iv].nocc, &nn_ivars[iv].cocc, id);
-  }
+  if (nn_is_ivar_node(k)) (void)nn_ivar(nt_str(nt, id, "name"));
   if (nn_is_param_node(k)) {
     nn_occur(c, id, ctx);
     int kv = nn_var(nn_local_of(c, id));
@@ -34354,7 +34361,7 @@ int an_int_nonneg(Compiler *c, int id) {
 static int pow_exp_marks(Compiler *c, int id, int exp) {
   const NodeTable *nt = c->nt;
   if (exp < 0 || nt_kind(nt, exp) == NK_IntegerNode || infer_type(c, exp) != TY_INT) return 0;
-  if (comp_pow_signed(c, id) || !nn_fresh()) return 0;
+  if (comp_pow_signed(c, id) || nn_busy || (!nn_ready && !(nn_inferring && nn_c))) return 0;
   if (an_int_nonneg(c, exp) && decide_node(nt, id, "pow-int", NULL)) return 0;
   comp_set_pow_signed(c, id, 1);
   return 1;
@@ -34567,7 +34574,10 @@ static void nn_visit(Compiler *c, int id, NNF *f, int ctx) {
     nn_visit_args(c, nt_ref(nt, id, "arguments"), f, ctx);
     if (!nn_dry) {
       int s = nn_index_in_range(c, id, f);
-      if (s) nn_cand[id] = s;
+      if (s) {
+        if (!nn_cand[id]) nn_push(&nn_fcand, &nn_nfcand, &nn_cfcand, id);
+        nn_cand[id] = s;
+      }
       if (nn_diff_ordered(c, id, f)) nn_mark(id, NNB_SIGN);
     }
     int blk = nt_ref(nt, id, "block");
@@ -34780,7 +34790,6 @@ static void nn_reset(void) {
   for (int k = 0; k < nn_nvars; k++) { free(nn_vars[k].w); free(nn_vars[k].corr); free(nn_vars[k].occ); }
   nn_nvars = 0;
   if (nn_vhash) for (int k = 0; k < nn_vhcap; k++) nn_vhash[k] = -1;
-  for (int k = 0; k < nn_nivars; k++) free(nn_ivars[k].occ);
   nn_nivars = 0;
   if (nn_ihash) for (int k = 0; k < nn_ihcap; k++) nn_ihash[k] = -1;
 }
@@ -34792,16 +34801,226 @@ static void nn_alloc(int cap) {
   int ncap = nn_alloc_cap ? nn_alloc_cap * 2 : cap;
   while (ncap < cap) ncap *= 2;
   nn_alloc_cap = ncap;
-  free(nn_flags); free(nn_cand); free(nn_par); free(nn_ctx);
+  free(nn_flags); free(nn_cand); free(nn_frame_gen); free(nn_par); free(nn_ctx);
   free(nn_seq); free(nn_send); free(nn_ctxpar); free(nn_ctxdep); free(nn_stlist); free(nn_stidx);
   free(nn_loopout); free(nn_retry); free(nn_jump); free(nn_defbody); free(nn_frame);
   size_t n = (size_t)ncap + 1;
-  nn_flags = sp_xmalloc(n); nn_retry = sp_xmalloc(n);
-  nn_jump = sp_xmalloc(n); nn_defbody = sp_xmalloc(n); nn_frame = sp_xmalloc(sizeof(int) * n);
-  nn_cand = sp_xmalloc(sizeof(int) * n); nn_par = sp_xmalloc(sizeof(int) * n); nn_ctx = sp_xmalloc(sizeof(int) * n);
+  nn_flags = sp_xcalloc(n, 1); nn_retry = sp_xcalloc(n, 1);
+  nn_jump = sp_xcalloc(n, 1); nn_defbody = sp_xcalloc(n, 1); nn_frame = sp_xmalloc(sizeof(int) * n);
+  nn_cand = sp_xcalloc(n, sizeof(int)); nn_frame_gen = sp_xcalloc(n, sizeof(uint32_t));
+  nn_par = sp_xmalloc(sizeof(int) * n); nn_ctx = sp_xmalloc(sizeof(int) * n);
   nn_seq = sp_xmalloc(sizeof(int) * n); nn_send = sp_xmalloc(sizeof(int) * n); nn_ctxpar = sp_xmalloc(sizeof(int) * n);
   nn_ctxdep = sp_xmalloc(sizeof(int) * n); nn_stlist = sp_xmalloc(sizeof(int) * n);
   nn_stidx = sp_xmalloc(sizeof(int) * n); nn_loopout = sp_xmalloc(sizeof(int) * n);
+  nn_part_gen = 1;
+  nn_done_epoch = 0;
+}
+
+/* Whole-program flags read by nn_visit: cached separately from the per-frame
+   pre-walk so single-frame lazy inference never walks all 5,000 roots. */
+static const Compiler *nn_gflag_c;
+static const NodeTable *nn_gflag_nt;
+static int nn_gflag_count = -1, nn_gflag_nclasses = -1, nn_gflag_nscopes = -1;
+static unsigned nn_gflag_ver, nn_gflag_sgen, nn_gflag_shape, nn_gflag_tgen, nn_gflag_sc_edit;
+static unsigned long nn_gflag_edits;
+static int nn_hash_procs_static;
+
+static void nn_global_flags_sync(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  unsigned sgen = comp_scope_index_gen(), shape = comp_class_shape_gen(), tgen = comp_table_gen;
+  int moving = comp_scope_move_depth() != 0;
+  if (moving || nn_gflag_c != c || nn_gflag_nt != nt || nn_gflag_count != nt->count ||
+      nn_gflag_ver != nt->version || nn_gflag_edits != nt->edits ||
+      nn_gflag_nclasses != c->nclasses || nn_gflag_nscopes != c->nscopes ||
+      nn_gflag_sgen != sgen || nn_gflag_shape != shape || nn_gflag_tgen != tgen ||
+      nn_gflag_sc_edit != c->scope_edit_gen) {
+    if (!moving) {
+      nn_gflag_c = c; nn_gflag_nt = nt;
+      nn_gflag_count = nt->count; nn_gflag_ver = nt->version; nn_gflag_edits = nt->edits;
+      nn_gflag_nclasses = c->nclasses; nn_gflag_nscopes = c->nscopes;
+      nn_gflag_sgen = sgen; nn_gflag_shape = shape; nn_gflag_tgen = tgen;
+      nn_gflag_sc_edit = c->scope_edit_gen;
+    } else {
+      nn_gflag_c = NULL;
+    }
+    /* Pause imemo dependency recording: comp_name_responders_nodep calls
+       imemo_dep_global() on a miss, which would taint an enclosing infer_type. */
+    int saved_imemo_dep = imemo_dep_on;
+    imemo_dep_on = 0;
+    /* the names of nn_named the program defines methods for, asked of the
+       methods themselves: the facts can be computed while the analysis
+       derives a builtin-only answer, under which an_user_defines_method
+       answers no. A class's singleton methods (`def self.raise`) count too:
+       a receiverless call in a class method finds them first. */
+    nn_user_named = 0;
+    for (int i = 0; nn_named[i]; i++) {
+      const char *nm = nn_named[i];
+      int own = comp_method_index(c, nm) >= 0;
+      if (!own) {
+        int n0 = -1, n1 = -1;
+        comp_name_responders_nodep(c, nm, 0, &n0);
+        if (n0 > 0) own = 1;
+        else {
+          comp_name_responders_nodep(c, nm, 1, &n1);
+          if (n1 > 0) own = 1;
+          else if (n0 < 0 || n1 < 0) {
+            for (int k = 0; k < c->nclasses && !own; k++)
+              own = (n0 < 0 && comp_method_in_chain(c, k, nm, NULL) >= 0) ||
+                    (n1 < 0 && comp_cmethod_in_chain(c, k, nm, NULL) >= 0);
+          }
+        }
+      }
+      if (own) nn_user_named |= 1u << i;
+    }
+    imemo_dep_on = saved_imemo_dep;
+    /* reflection that reads or writes an ivar by name, or an Array reopened by
+       the program, leaves no ivar slot to reason about */
+    nn_no_ivar_slots = nn_no_local_slots = nn_array_reopened = comp_core_class(c, CORE_ARRAY) >= 0;
+    /* ... and a reopened Integer, Float or class above them can give `<` or
+       `+` a method that takes a nil (nn_operands_nonnil) */
+    static const int reopen[] = { CORE_NILCLASS, CORE_INTEGER, CORE_FLOAT, CORE_NUMERIC, CORE_COMPARABLE,
+                                  CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, -1 };
+    nn_numeric_reopened = 0;
+    for (int i = 0; reopen[i] >= 0; i++) if (comp_core_class(c, reopen[i]) >= 0) nn_numeric_reopened = 1;
+    nn_nattrs = 0;
+    nn_polls_run_code = 0;
+    nn_hash_procs_static = 0;
+    NT_FOREACH_KIND(nt, NK_CallNode, a) {
+      const char *an = nt_str(nt, a, "name");
+      if (!an) continue;
+      switch (an[0]) {
+      case 'a':
+        if (strncmp(an, "attr", 4) == 0) {
+          int ca = nt_ref(nt, a, "arguments"); int na = 0;
+          const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &na) : NULL;
+          for (int i = 0; i < na; i++) {
+            SP_VEC_ENSURE(nn_attrs, nn_cattrs, nn_nattrs + 1, 16);
+            /* a name not spelled as a symbol could be any */
+            nn_attrs[nn_nattrs++] = nt_kind(nt, av[i]) == NK_SymbolNode ? nt_str(nt, av[i], "value") : NULL;
+          }
+        }
+        break;
+      case 'd':
+        if (sp_streq(an, "define_finalizer")) nn_polls_run_code = 1;
+        else if (sp_streq(an, "default_proc=")) nn_hash_procs_static = 1;
+        break;
+      case 'i':
+        if (strncmp(an, "instance_variable", 17) == 0) nn_no_ivar_slots = 1;
+        break;
+      case 'l':
+        if (strncmp(an, "local_variable_", 15) == 0) nn_no_local_slots = 1;
+        break;
+      case 'n':
+        if (!nn_hash_procs_static && sp_streq(an, "new") && nt_ref(nt, a, "block") >= 0) {
+          int r = nt_ref(nt, a, "receiver");
+          if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) && sp_streq(key_name(c, r), "Hash"))
+            nn_hash_procs_static = 1;
+        }
+        break;
+      case 'r':
+        if (sp_streq(an, "remove_instance_variable")) nn_no_ivar_slots = 1;
+        break;
+      case 't':
+        if (sp_streq(an, "trap")) nn_polls_run_code = 1;
+        break;
+      default:
+        break;
+      }
+    }
+    /* ... or names it to send or method */
+    NT_FOREACH_KIND(nt, NK_SymbolNode, y) {
+      const char *sv = nt_str(nt, y, "value");
+      if (!sv) continue;
+      char c0 = sv[0];
+      if (c0 == 'i' && strncmp(sv, "instance_variable", 17) == 0) nn_no_ivar_slots = 1;
+      else if (c0 == 'r' && sp_streq(sv, "remove_instance_variable")) nn_no_ivar_slots = 1;
+      else if (c0 == 'l' && strncmp(sv, "local_variable_", 15) == 0) nn_no_local_slots = 1;
+      else if (c0 == 'd' && sp_streq(sv, "default_proc=")) nn_hash_procs_static = 1;
+    }
+    /* An ivar fact holds from a test to the next write or call; code that can
+       run between two statements (another thread, a signal handler, a
+       finalizer) could write the ivar in between */
+    nn_no_ivar_facts = nn_no_ivar_slots || nn_polls_run_code;
+    if (!nn_no_ivar_facts) {
+      static const char *const async[] = { "Thread", "Queue", "SizedQueue", "Mutex", "Monitor", "ConditionVariable",
+                                           "Signal", "ObjectSpace", NULL };
+      NT_FOREACH_KIND(nt, NK_ConstantReadNode, k)
+        if (nn_name_in(key_name(c, k), async)) { nn_no_ivar_facts = 1; break; }
+      if (!nn_no_ivar_facts)
+        NT_FOREACH_KIND(nt, NK_ConstantPathNode, k)
+          if (nn_name_in(key_name(c, k), async)) { nn_no_ivar_facts = 1; break; }
+    }
+  }
+  /* A Hash's [] runs the program's code only through a default proc: one
+     Hash.new with a block (Hash's own or through a constant naming it), or
+     default_proc= (named or sent), can make any Hash's do. The typed-hash
+     check depends on comp_ntype(c, a) which settles during inference. */
+  nn_hash_procs = nn_hash_procs_static;
+  if (!nn_hash_procs) {
+    for (int a = an_calls_named_first(c, "new"); a >= 0; a = an_calls_named_next(a)) {
+      if (nt_ref(nt, a, "block") >= 0 && nt_ref(nt, a, "receiver") >= 0 && ty_is_hash(comp_ntype(c, a))) {
+        nn_hash_procs = 1;
+        break;
+      }
+    }
+  }
+}
+
+/* Per-variable structural properties (flag shapes, write contexts, index iterators). */
+static void nn_vars_shape(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  for (int k = 0; k < nn_nvars; k++) {
+    NNVar *v = &nn_vars[k];
+    for (int o = 0; o < v->nocc; o++) {
+      int w = v->occ[o];
+      NodeKind wk = nt_kind(nt, w);
+      if (wk == NK_LocalVariableReadNode || nn_is_param_node(wk)) {
+        if (nn_is_param_node(wk) && nn_iter_index(c, w)) v->iter_index = 1;
+        continue;
+      }
+      int wc = nn_ctx[w];
+      if (!v->allw_set) { v->allw_ctx = wc; v->allw_set = 1; } else if (v->allw_ctx != wc) v->allw_ctx = -2;
+      int val = nt_ref(nt, w, "value");
+      NodeKind vk = val >= 0 ? nt_kind(nt, val) : NK_NilNode;
+      if (wk != NK_LocalVariableWriteNode || (vk != NK_TrueNode && vk != NK_FalseNode)) v->bad_flag = 1;
+      if (wk == NK_LocalVariableWriteNode && vk == NK_TrueNode) v->has_true = 1;
+    }
+    /* a parameter bound to an iterator's index is no other parameter */
+    if (v->iter_index) for (int o = 0; o < v->nocc; o++)
+      if (nn_is_param_node(nt_kind(nt, v->occ[o])) && !nn_iter_index(c, v->occ[o])) v->iter_index = 0;
+  }
+}
+
+/* Per-variable nullable write lists + flag correlations. */
+static void nn_vars_facts(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  for (int k = 0; k < nn_nvars; k++) {
+    NNVar *v = &nn_vars[k];
+    v->nw = 0; v->ncorr = 0; v->cache_ctx = -3;
+    for (int o = 0; o < v->nocc; o++) {
+      int w = v->occ[o];
+      NodeKind wk = nt_kind(nt, w);
+      if (wk == NK_LocalVariableReadNode || nn_is_param_node(wk)) continue;
+      int nullable = wk == NK_LocalVariableTargetNode ||
+                     (wk != NK_LocalVariableOperatorWriteNode && !nn_nonnil_value(c, nt_ref(nt, w, "value")));
+      if (nullable) nn_push(&v->w, &v->nw, &v->cw, w);
+    }
+  }
+  nn_corr(c);
+}
+
+static void nn_mark_fcands(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  /* an in-bounds read of a nil-free array reads an element that is one. A
+     candidate's array is an Integer or Float one (nn_rel_of), whose
+     nil-freeness the static nil mark answers for every name of it, a
+     parameter's and an ivar's too: no nil, and no gap a write past the
+     end left, can be in it at run time (elem_nil_reach_expr) */
+  for (int i = 0; i < nn_nfcand; i++) {
+    int id = nn_fcand[i];
+    if (!nn_cand[id] || !nn_int_array(comp_ntype(c, nt_ref(nt, id, "receiver")))) continue;
+    if (!elem_nil_reach_expr(c, nt_ref(nt, id, "receiver"))) nn_mark(id, NNB_INB);
+  }
 }
 
 /* The program's shape, which the facts' rounds share: parents, contexts,
@@ -34812,6 +35031,7 @@ static const NodeTable *nn_struct_nt;
 static int nn_struct_count = -1, nn_struct_nclasses = -1, nn_struct_nscopes = -1;
 static unsigned nn_struct_ver, nn_struct_sgen, nn_struct_shape, nn_struct_sc_edit, nn_struct_lgen;
 static unsigned long nn_struct_edits;
+static int nn_struct_full;
 static void nn_structure(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (nn_cap != nt->count) nn_alloc(nt->count);
@@ -34820,6 +35040,7 @@ static void nn_structure(Compiler *c) {
   nn_struct_nclasses = c->nclasses; nn_struct_nscopes = c->nscopes;
   nn_struct_sgen = comp_scope_index_gen(); nn_struct_shape = comp_class_shape_gen();
   nn_struct_sc_edit = c->scope_edit_gen; nn_struct_lgen = comp_locals_gen();
+  nn_struct_full = 1;
   size_t n = (size_t)nn_cap + 1;
   memset(nn_retry, 0, n); memset(nn_jump, 0, n); memset(nn_defbody, 0, n);
   memset(nn_ctxdep, 0, sizeof(int) * n); memset(nn_seq, 0, sizeof(int) * n); memset(nn_send, 0, sizeof(int) * n);
@@ -34846,159 +35067,124 @@ static void nn_structure(Compiler *c) {
 #undef NN_ROOT
   free(done);
   for (int i = 0; i < nn_nroots; i++) { nn_cur_frame = nn_roots[i]; nn_pre(c, nn_roots[i], -1, -1, -1, 0); }
-  /* the flags' shapes, the contexts the writes sit in, the index iterators */
-  for (int k = 0; k < nn_nvars; k++) {
-    NNVar *v = &nn_vars[k];
-    for (int o = 0; o < v->nocc; o++) {
-      int w = v->occ[o];
-      NodeKind wk = nt_kind(nt, w);
-      if (wk == NK_LocalVariableReadNode || nn_is_param_node(wk)) {
-        if (nn_is_param_node(wk) && nn_iter_index(c, w)) v->iter_index = 1;
-        continue;
-      }
-      int wc = nn_ctx[w];
-      if (!v->allw_set) { v->allw_ctx = wc; v->allw_set = 1; } else if (v->allw_ctx != wc) v->allw_ctx = -2;
-      int val = nt_ref(nt, w, "value");
-      NodeKind vk = val >= 0 ? nt_kind(nt, val) : NK_NilNode;
-      if (wk != NK_LocalVariableWriteNode || (vk != NK_TrueNode && vk != NK_FalseNode)) v->bad_flag = 1;
-      if (wk == NK_LocalVariableWriteNode && vk == NK_TrueNode) v->has_true = 1;
-    }
-    /* a parameter bound to an iterator's index is no other parameter */
-    if (v->iter_index) for (int o = 0; o < v->nocc; o++)
-      if (nn_is_param_node(nt_kind(nt, v->occ[o])) && !nn_iter_index(c, v->occ[o])) v->iter_index = 0;
-  }
-  /* the names of nn_named the program defines methods for, asked of the
-     methods themselves: the facts can be computed while the analysis
-     derives a builtin-only answer, under which an_user_defines_method
-     answers no. A class's singleton methods (`def self.raise`) count too:
-     a receiverless call in a class method finds them first. */
-  nn_user_named = 0;
-  for (int i = 0; nn_named[i]; i++) {
-    int own = comp_method_index(c, nn_named[i]) >= 0;
-    for (int k = 0; k < c->nclasses && !own; k++)
-      own = comp_method_in_chain(c, k, nn_named[i], NULL) >= 0 ||
-            comp_cmethod_in_chain(c, k, nn_named[i], NULL) >= 0;
-    if (own) nn_user_named |= 1u << i;
-  }
-  /* reflection that reads or writes an ivar by name, or an Array reopened by
-     the program, leaves no ivar slot to reason about */
-  nn_no_ivar_slots = nn_no_local_slots = nn_array_reopened = comp_core_class(c, CORE_ARRAY) >= 0;
-  /* ... and a reopened Integer, Float or class above them can give `<` or
-     `+` a method that takes a nil (nn_operands_nonnil) */
-  static const int reopen[] = { CORE_NILCLASS, CORE_INTEGER, CORE_FLOAT, CORE_NUMERIC, CORE_COMPARABLE,
-                               CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, -1 };
-  nn_numeric_reopened = 0;
-  for (int i = 0; reopen[i] >= 0; i++) if (comp_core_class(c, reopen[i]) >= 0) nn_numeric_reopened = 1;
-  nn_nattrs = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, a) {
-    const char *an = nt_str(nt, a, "name");
-    if (an && strncmp(an, "attr", 4) == 0) {
-      int ca = nt_ref(nt, a, "arguments"); int na = 0;
-      const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &na) : NULL;
-      for (int i = 0; i < na; i++) {
-        SP_VEC_ENSURE(nn_attrs, nn_cattrs, nn_nattrs + 1, 16);
-        /* a name not spelled as a symbol could be any */
-        nn_attrs[nn_nattrs++] = nt_kind(nt, av[i]) == NK_SymbolNode ? nt_str(nt, av[i], "value") : NULL;
-      }
-    }
-    if (an && (strncmp(an, "instance_variable", 17) == 0 || sp_streq(an, "remove_instance_variable"))) nn_no_ivar_slots = 1;
-    if (an && strncmp(an, "local_variable_", 15) == 0) nn_no_local_slots = 1;
-  }
-  /* ... or names it to send or method */
-  NT_FOREACH_KIND(nt, NK_SymbolNode, y) {
-    const char *sv = nt_str(nt, y, "value");
-    if (sv && (strncmp(sv, "instance_variable", 17) == 0 || sp_streq(sv, "remove_instance_variable"))) nn_no_ivar_slots = 1;
-    if (sv && strncmp(sv, "local_variable_", 15) == 0) nn_no_local_slots = 1;
-  }
-  /* An ivar fact holds from a test to the next write or call; code that can
-     run between two statements (another thread, a signal handler, a
-     finalizer) could write the ivar in between */
-  nn_no_ivar_facts = nn_no_ivar_slots;
-  static const char *const async[] = { "Thread", "Queue", "SizedQueue", "Mutex", "Monitor", "ConditionVariable",
-                                       "Signal", "ObjectSpace", NULL };
-  /* A trap handler or a finalizer runs on this thread at a poll -- a loop's
-     back edge, a method's entry -- and can shrink an array between a test
-     of i < a.size and a read the test guards (nn_loop_entry). Another
-     thread's write is a data race (docs/thread.md), as the header cache of
-     a while takes it */
-  nn_polls_run_code = 0;
-  NT_FOREACH_KIND(nt, NK_ConstantReadNode, k) if (nn_name_in(key_name(c, k), async)) nn_no_ivar_facts = 1;
-  NT_FOREACH_KIND(nt, NK_ConstantPathNode, k) if (nn_name_in(key_name(c, k), async)) nn_no_ivar_facts = 1;
-  NT_FOREACH_KIND(nt, NK_CallNode, a) {
-    const char *an = nt_str(nt, a, "name");
-    if (an && (sp_streq(an, "trap") || sp_streq(an, "define_finalizer"))) nn_polls_run_code = 1;
-  }
-  /* A Hash's [] runs the program's code only through a default proc: one
-     Hash.new with a block (Hash's own or through a constant naming it), or
-     default_proc= (named or sent), can make any Hash's do */
-  nn_hash_procs = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, a) {
-    const char *an = nt_str(nt, a, "name");
-    int r = nt_ref(nt, a, "receiver");
-    if (an && sp_streq(an, "default_proc=")) nn_hash_procs = 1;
-    if (an && sp_streq(an, "new") && nt_ref(nt, a, "block") >= 0 && r >= 0 &&
-        (ty_is_hash(comp_ntype(c, a)) || (nt_is_const_ref_kind(nt_kind(nt, r)) && sp_streq(key_name(c, r), "Hash"))))
-      nn_hash_procs = 1;
-  }
-  NT_FOREACH_KIND(nt, NK_SymbolNode, y) {
-    const char *sv = nt_str(nt, y, "value");
-    if (sv && sp_streq(sv, "default_proc=")) nn_hash_procs = 1;
-  }
-  if (nn_polls_run_code) nn_no_ivar_facts = 1;
+  nn_vars_shape(c);
+  nn_global_flags_sync(c);
 }
 
 /* The facts themselves, which depend on the marks: the writes that can leave
    each local nil, the flags, the walk, the nil-free arrays. */
 static void nn_facts(Compiler *c) {
-  const NodeTable *nt = c->nt;
   size_t n = (size_t)nn_cap + 1;
   memset(nn_flags, 0, n);
   memset(nn_cand, 0, sizeof(int) * n);
-  for (int k = 0; k < nn_nvars; k++) {
-    NNVar *v = &nn_vars[k];
-    v->nw = 0; v->ncorr = 0; v->cache_ctx = -3;
-    for (int o = 0; o < v->nocc; o++) {
-      int w = v->occ[o];
-      NodeKind wk = nt_kind(nt, w);
-      if (wk == NK_LocalVariableReadNode || nn_is_param_node(wk)) continue;
-      int nullable = wk == NK_LocalVariableTargetNode ||
-                     (wk != NK_LocalVariableOperatorWriteNode && !nn_nonnil_value(c, nt_ref(nt, w, "value")));
-      if (nullable) nn_push(&v->w, &v->nw, &v->cw, w);
-    }
-  }
-  nn_corr(c);
+  nn_nfcand = 0;
+  nn_vars_facts(c);
   for (int i = 0; i < nn_nroots; i++) {
     NNF f; memset(&f, 0, sizeof f);
     nn_nlog = 0;
     nn_visit(c, nn_roots[i], &f, -1);
   }
-  /* an in-bounds read of a nil-free array reads an element that is one. A
-     candidate's array is an Integer or Float one (nn_rel_of), whose
-     nil-freeness the static nil mark answers for every name of it, a
-     parameter's and an ivar's too: no nil, and no gap a write past the
-     end left, can be in it at run time (elem_nil_reach_expr) */
-  for (int id = 0; id < nn_cap; id++) {
-    if (!nn_cand[id] || !nn_int_array(comp_ntype(c, nt_ref(nt, id, "receiver")))) continue;
-    if (!elem_nil_reach_expr(c, nt_ref(nt, id, "receiver"))) nn_mark(id, NNB_INB);
-  }
+  nn_mark_fcands(c);
 }
 
 static void nn_compute_now(Compiler *c, int reuse) {
   const NodeTable *nt = c->nt;
   nn_busy = 1;
-  nn_done_epoch = nn_epoch;
   mtab_enter(c);   /* (whole-program facts) */
-  int struct_ok = nn_struct_c == c && nn_struct_nt == nt &&
+  int struct_ok = nn_struct_full && nn_struct_c == c && nn_struct_nt == nt &&
                   nn_struct_count == nt->count && nn_struct_ver == nt->version &&
                   nn_struct_edits == nt->edits && nn_struct_nclasses == c->nclasses &&
                   nn_struct_nscopes == c->nscopes && nn_struct_sgen == comp_scope_index_gen() &&
                   nn_struct_shape == comp_class_shape_gen() && nn_struct_sc_edit == c->scope_edit_gen &&
                   nn_struct_lgen == comp_locals_gen();
-  if (!(reuse && nn_struct_count == nt->count) && !struct_ok) nn_structure(c);
+  if (!(reuse && nn_struct_full && nn_struct_count == nt->count) && !struct_ok) nn_structure(c);
+  else nn_global_flags_sync(c);
   nn_facts(c);
   mtab_leave(c);
+  nn_done_epoch = nn_epoch;
   nn_busy = 0;
   nn_ready = 1;
+}
+
+/* Compute nil/sign facts for one frame (DefNode, or a local-free Class/Module/
+   SingletonClass/Program body) during lazy inference, avoiding whole-program
+   nn_structure + nn_visit across thousands of unrelated methods. */
+static int nn_ensure_node(int id) {
+  if (nn_busy) return 0;
+  if (!nn_inferring) return nn_ready;
+  if (!nn_c) return 0;
+  if (nn_done_epoch == nn_epoch) return nn_ready;
+  Compiler *c = nn_c;
+  const NodeTable *nt = c->nt;
+  if (id < 0 || id >= nt->count) return 0;
+  if (nn_cap != nt->count) nn_alloc(nt->count);
+  if (nn_part_c != c || nn_part_nt != nt || nn_part_epoch != nn_epoch ||
+      nn_part_count != nt->count || nn_part_ver != nt->version || nn_part_edits != nt->edits) {
+    nn_part_c = c; nn_part_nt = nt; nn_part_epoch = nn_epoch;
+    nn_part_count = nt->count; nn_part_ver = nt->version; nn_part_edits = nt->edits;
+    if (++nn_part_gen == 0) {
+      memset(nn_frame_gen, 0, sizeof(uint32_t) * ((size_t)nn_alloc_cap + 1));
+      nn_part_gen = 1;
+    }
+  }
+  const int *par = nt_parents((NodeTable *)nt);
+  const int *nref = nt->par_nref;
+  int fr = id, owner = -1, shared = 0;
+  for (int p = id, steps = 0; p >= 0 && p < nt->count && steps <= nt->count; steps++) {
+    NodeKind pk = nt_kind(nt, p);
+    if (nt_is_scope_owner_kind(pk) || pk == NK_ProgramNode) { owner = p; break; }
+    if (nref && nref[p] > 1) { shared = 1; break; }
+    fr = p;
+    p = par[p];
+  }
+  if (!shared && owner >= 0) {
+    NodeKind ok = nt_kind(nt, owner);
+    int pr = -1, body = -1;
+    if (ok == NK_DefNode) {
+      pr = nt_ref(nt, owner, "parameters");
+      body = nt_ref(nt, owner, "body");
+      if (fr == pr) return 0;   /* nn_visit never walks DefNode parameters */
+    } else if (ok == NK_ClassNode || ok == NK_ModuleNode || ok == NK_SingletonClassNode) {
+      body = nt_ref(nt, owner, "body");
+    } else if (ok == NK_ProgramNode) {
+      body = nt_ref(nt, owner, "statements");
+    }
+    if (fr == body && fr >= 0 && fr < nn_cap) {
+      if (nn_frame_gen[fr] == nn_part_gen) return 1;
+      nn_busy = 1;
+      nn_struct_full = 0;
+      mtab_enter(c);
+      nn_global_flags_sync(c);
+      nn_reset();
+      nn_seqc = 0;
+      nn_nfcand = 0;
+      if (pr >= 0 && pr < nn_cap) { nn_cur_frame = pr; nn_pre(c, pr, -1, -1, -1, 0); }
+      const char *dn = ok == NK_DefNode ? nt_str(nt, owner, "name") : NULL;
+      nn_defbody[fr] = ok == NK_DefNode ? (dn && sp_streq(dn, "initialize") ? 2 : 1) : 0;
+      nn_cur_frame = fr;
+      nn_pre(c, fr, -1, -1, -1, 0);
+      if (ok != NK_DefNode && nn_nvars > 0) {
+        /* Non-DefNode frame has locals that may share c->scopes[0] across
+           frames: fall back to full nn_compute_now for exactness. */
+        mtab_leave(c);
+        nn_busy = 0;
+        nn_compute_now(c, 0);
+        return nn_ready;
+      }
+      nn_vars_shape(c);
+      nn_vars_facts(c);
+      NNF f; memset(&f, 0, sizeof f);
+      nn_nlog = 0;
+      nn_visit(c, fr, &f, -1);
+      nn_mark_fcands(c);
+      nn_frame_gen[fr] = nn_part_gen;
+      mtab_leave(c);
+      nn_busy = 0;
+      return 1;
+    }
+  }
+  nn_compute_now(c, 0);
+  return nn_ready;
 }
 
 /* The facts for a round of the nullable marking. The tree does not change
@@ -53999,6 +54185,9 @@ static void an_phase_nullable_returns(Compiler *c, const NodeTypes *promoted) {
   free(settled.ty);
   free(rc.seen);
   c->an.ret_no_new_poly = 0;
+  /* infer_block_params above entered lazy nn_inference_round; settle whole-program
+     nn facts once so storage/value_types/codegen never compute frames lazily. */
+  nn_compute(c, 0);
 }
 /* the node table's size when the analysis began: the calls the program
    wrote are below it, the ones a rewrite made above (an_written_call) */
@@ -54712,14 +54901,20 @@ void analyze_caches_free(Compiler *c) {
   nn_reset();
   free(nn_vars); free(nn_vhash); nn_vars = NULL; nn_vhash = NULL; nn_cvars = nn_vhcap = 0;
   free(nn_ivars); free(nn_ihash); nn_ivars = NULL; nn_ihash = NULL; nn_civars = nn_ihcap = 0;
-  free(nn_flags); free(nn_cand); free(nn_par); free(nn_ctx);
+  free(nn_flags); free(nn_cand); free(nn_frame_gen); free(nn_fcand); free(nn_par); free(nn_ctx);
   free(nn_seq); free(nn_send); free(nn_ctxpar); free(nn_ctxdep);
   free(nn_stlist); free(nn_stidx); free(nn_loopout);
   free(nn_retry); free(nn_jump); free(nn_defbody); free(nn_frame);
   nn_flags = nn_retry = nn_jump = nn_defbody = NULL;
-  nn_cand = nn_par = nn_ctx = nn_seq = nn_send = nn_ctxpar = nn_ctxdep = NULL;
+  nn_cand = nn_fcand = nn_par = nn_ctx = nn_seq = nn_send = nn_ctxpar = nn_ctxdep = NULL;
+  nn_frame_gen = NULL; nn_nfcand = nn_cfcand = 0;
   nn_stlist = nn_stidx = nn_loopout = nn_frame = NULL;
   nn_cap = nn_alloc_cap = nn_ready = 0; nn_c = NULL;
+  nn_done_epoch = nn_part_epoch = 0; nn_part_gen = 1;
+  nn_part_c = NULL; nn_part_nt = NULL; nn_part_count = -1;
+  nn_gflag_c = NULL; nn_gflag_nt = NULL;
+  nn_gflag_count = nn_gflag_nclasses = nn_gflag_nscopes = -1;
+  nn_struct_full = 0;
   free(nn_attrs); nn_attrs = NULL; nn_nattrs = nn_cattrs = 0;
   free(nn_log); nn_log = NULL; nn_nlog = nn_clog = 0;
   free(nn_roots); nn_roots = NULL; nn_nroots = nn_croots = 0;

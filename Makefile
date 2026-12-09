@@ -2692,8 +2692,8 @@ bop-arity-check-test: $(SPINEL)
 	@$(SPINEL) --check-bop-arity
 
 # Committed identity observations; the gate needs no reference CRuby.
-build/csrc/builtin_ops-share-check.o: src/builtin_ops.c src/builtin_share_spec.inc $(SPINEL_HDRS) | build/csrc
-	$(CC) $(CFLAGS) -DSP_BOP_SHARE_CHECK -Isrc -Ibuild/csrc -c $< -o $@
+build/csrc/builtin_ops-share-check.o: src/builtin_ops.c tools/builtin_share_spec.inc $(SPINEL_HDRS) | build/csrc
+	$(CC) $(CFLAGS) -DSP_BOP_SHARE_CHECK -Isrc -Ibuild/csrc -Itools -c $< -o $@
 
 build/csrc/main-share-check.o: src/main.c build/csrc/spinel_rev.h $(SPINEL_HDRS) | build/csrc
 	$(CC) $(CFLAGS) -DSP_BOP_SHARE_CHECK -Isrc -Ibuild/csrc -c $< -o $@

@@ -5929,6 +5929,8 @@ typedef struct {
   int calls;    /* take a row `Array.new(n, v)` builds too (container_block_rows) */
 } ContainerLiterals;
 static void container_literals(Compiler *c, int n, ContainerLiterals *out, int depth);
+static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, int depth);
+static unsigned wbas_shared_gen(void);
 static void free_container_literals(ContainerLiterals *list) {
   if (list->items != list->small) free(list->items);
   vo_memo_free(&list->seen);
@@ -10546,7 +10548,73 @@ static void container_block_param_rows(Compiler *c, int n, const char *nm, Conta
     return;
   }
 }
+/* The answers of container_literals asked from outside any walk of its own
+   (a fresh list: no literal and no visit in it yet), kept while the
+   generation of infer_param_types' shared walks holds (wbas_shared_gen).
+   That pass asks one value again for each parameter a call binds, and a
+   parameter's literals follow every caller's argument, several levels up:
+   on a large program nearly every ask repeated one of the same generation,
+   and the walks were most of the pass. A generation ends wherever the walk
+   or the pass may write the analysis state (wbas_touch), so an answer kept
+   is the one the walk would give again. The tree's version and edits are
+   part of the key, for a splice the generation does not see. */
+typedef struct {
+  unsigned gen; int n, depth, builders, calls;
+  unsigned ver; unsigned long edits;
+  int *items, count;
+} ClMemo;
+enum { CL_MEMO_SLOTS = 1 << 16, CL_MEMO_PROBE = 16 };
+static ClMemo *cl_memo;
+static int cl_walking;
+static unsigned cl_memo_hash(int n, int depth, int builders, int calls) {
+  return ((unsigned)n * 2654435761u ^ (unsigned)(depth * 4 + builders * 2 + calls) * 40503u) & (CL_MEMO_SLOTS - 1);
+}
+static ClMemo *cl_memo_find(const NodeTable *nt, unsigned gen, int n, int depth, int builders, int calls, int put) {
+  if (!cl_memo) cl_memo = sp_xcalloc(CL_MEMO_SLOTS, sizeof *cl_memo);
+  unsigned h = cl_memo_hash(n, depth, builders, calls);
+  for (int i = 0; i < CL_MEMO_PROBE; i++, h = (h + 1) & (CL_MEMO_SLOTS - 1)) {
+    ClMemo *e = &cl_memo[h];
+    int live = e->gen == gen && e->ver == nt->version && e->edits == nt->edits;
+    if (live && e->n == n && e->depth == depth && e->builders == builders && e->calls == calls) return e;
+    if (!live) {
+      if (!put) return NULL;
+      free(e->items);
+      memset(e, 0, sizeof *e);
+      e->gen = gen; e->n = n; e->depth = depth; e->builders = builders; e->calls = calls;
+      e->ver = nt->version; e->edits = nt->edits;
+      e->count = -1;
+      return e;
+    }
+  }
+  return NULL;
+}
 static void container_literals(Compiler *c, int n, ContainerLiterals *out, int depth) {
+  const NodeTable *nt = c->nt;
+  unsigned gen = !cl_walking && !imemo_dep_on && out->count == 0 && out->levels == 0 && out->seen.n == 0
+                 ? wbas_shared_gen() : 0;
+  if (!gen) {
+    cl_walking++;
+    container_literals_walk(c, n, out, depth);
+    cl_walking--;
+    return;
+  }
+  ClMemo *e = cl_memo_find(nt, gen, n, depth, out->builders, out->calls, 0);
+  if (e && e->count >= 0) {
+    for (int q = 0; q < e->count; q++) add_container_literal(out, e->items[q], nt->count);
+    return;
+  }
+  cl_walking++;
+  container_literals_walk(c, n, out, depth);
+  cl_walking--;
+  /* (the walk may have ended the generation: its answer is kept only under the one it began in) */
+  if (wbas_shared_gen() != gen) return;
+  e = cl_memo_find(nt, gen, n, depth, out->builders, out->calls, 1);
+  if (!e) return;
+  e->items = out->count ? sp_xmalloc(sizeof *e->items * (size_t)out->count) : NULL;
+  if (out->count) memcpy(e->items, out->items, sizeof *e->items * (size_t)out->count);
+  e->count = out->count;
+}
+static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, int depth) {
   const NodeTable *nt = c->nt;
   n = value_node_or_self(nt, n);   /* `(a; [1])` is the literal */
   if (n < 0 || depth > 4) return;
@@ -13205,6 +13273,8 @@ static struct { int cap; WbasRec *rec[2]; } wbas_memo;
 static struct { int cap, used; const LocalVar **key; WbasRec *rec; } wbas_lmemo;
 static unsigned wbas_gen = 1, wbas_gen_next = 1;
 static int wbas_shared = 0;
+/* the generation container_literals keeps its answers under: 0 outside infer_param_types' shared walks */
+static unsigned wbas_shared_gen(void) { return wbas_shared ? wbas_gen : 0; }
 static void wbas_touch(void) {
   if (++wbas_gen_next == 0) {
     for (int f = 0; f < 2; f++)

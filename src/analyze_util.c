@@ -8900,10 +8900,11 @@ static int si_walk(Compiler *c, SiFacts *f, int from, int id, int depth) {
     si_call_targets(c, f, from, id, nm, r, rt, &hit);
   }
   if (hit) return 1;
-  const SpNode *nd = &nt->nodes[id];
   for (int j = 0, _nr = nt_num_refs(nt, id); j < _nr; j++) if (si_walk(c, f, from, nt_ref_at(nt, id, j), depth + 1)) return 1;
-  for (int j = 0; j < nd->na; j++)
-    for (int i = 0; i < nd->a[j].n; i++) if (si_walk(c, f, from, nd->a[j].ids[i], depth + 1)) return 1;
+  for (int j = 0, _na = nt_num_arrs(nt, id); j < _na; j++) {
+    int _an = 0; const int *_ids = nt_arr_at(nt, id, j, &_an);
+    for (int i = 0; i < _an; i++) if (si_walk(c, f, from, _ids[i], depth + 1)) return 1;
+  }
   return 0;
 }
 
@@ -8913,10 +8914,11 @@ static int si_has_yield(const NodeTable *nt, int id, int depth) {
   NodeKind k = nt_kind(nt, id);
   if (k == NK_YieldNode) return 1;
   if (nt_is_scope_owner_kind(k)) return 0;
-  const SpNode *nd = &nt->nodes[id];
   for (int j = 0, _nr = nt_num_refs(nt, id); j < _nr; j++) if (si_has_yield(nt, nt_ref_at(nt, id, j), depth + 1)) return 1;
-  for (int j = 0; j < nd->na; j++)
-    for (int i = 0; i < nd->a[j].n; i++) if (si_has_yield(nt, nd->a[j].ids[i], depth + 1)) return 1;
+  for (int j = 0, _na = nt_num_arrs(nt, id); j < _na; j++) {
+    int _an = 0; const int *_ids = nt_arr_at(nt, id, j, &_an);
+    for (int i = 0; i < _an; i++) if (si_has_yield(nt, _ids[i], depth + 1)) return 1;
+  }
   return 0;
 }
 /* The body of the block or lambda node id when it is kept to run later

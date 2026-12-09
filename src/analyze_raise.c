@@ -979,12 +979,13 @@ int an_subtree_has_local_jump(const NodeTable *nt, int id) {
   if (nt_is_class_mod_def_kind(k) ||
       k == NK_SingletonClassNode || k == NK_LambdaNode)
     return 0;
-  const SpNode *nd = &nt->nodes[id];
   for (int i = 0, _nr = nt_num_refs(nt, id); i < _nr; i++)
     if (an_subtree_has_local_jump(nt, nt_ref_at(nt, id, i))) return 1;
-  for (int i = 0; i < nd->na; i++)
-    for (int j = 0; j < nd->a[i].n; j++)
-      if (an_subtree_has_local_jump(nt, nd->a[i].ids[j])) return 1;
+  for (int i = 0, _na = nt_num_arrs(nt, id); i < _na; i++) {
+    int _an = 0; const int *_ids = nt_arr_at(nt, id, i, &_an);
+    for (int j = 0; j < _an; j++)
+      if (an_subtree_has_local_jump(nt, _ids[j])) return 1;
+  }
   return 0;
 }
 

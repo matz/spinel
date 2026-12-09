@@ -4070,12 +4070,13 @@ static int sg_contains_in(const NodeTable *nt, int root, int id, int depth, int 
   if (root < 0 || root >= nt->count || depth > 300) return 0;
   if (root == id) return 1;
   if (skip_defs && depth > 0 && nt_kind(nt, root) == NK_DefNode) return 0;
-  const SpNode *nd = &nt->nodes[root];
   for (int i = 0, _nr = nt_num_refs(nt, root); i < _nr; i++)
     if (sg_contains_in(nt, nt_ref_at(nt, root, i), id, depth + 1, skip_defs)) return 1;
-  for (int i = 0; i < nd->na; i++)
-    for (int j = 0; j < nd->a[i].n; j++)
-      if (sg_contains_in(nt, nd->a[i].ids[j], id, depth + 1, skip_defs)) return 1;
+  for (int i = 0, _na = nt_num_arrs(nt, root); i < _na; i++) {
+    int _an = 0; const int *_ids = nt_arr_at(nt, root, i, &_an);
+    for (int j = 0; j < _an; j++)
+      if (sg_contains_in(nt, _ids[j], id, depth + 1, skip_defs)) return 1;
+  }
   return 0;
 }
 

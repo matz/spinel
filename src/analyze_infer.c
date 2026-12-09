@@ -14837,17 +14837,18 @@ static int why_node_origin(Compiler *c, int id, TyKind t) {
      node's own type is derived from: an `if`'s, `while`'s or `case`'s
      predicate and a `when`'s conditions decide which arm, not what the
      arm is worth, and a poly there is not where this poly came from */
-  const SpNode *n = &nt->nodes[id];
   for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) {
     int ch = nt_ref_at(nt, id, i);
     const char *rk = nt_ref_key_at(nt, id, i);
     if (rk && !strcmp(rk, "predicate")) continue;
     if (ch != id && ty_degraded(comp_ntype_settled(c, ch))) return ch;
   }
-  for (int i = 0; i < n->na; i++) {
-    if (n->a[i].key && sp_streq(n->a[i].key, "conditions")) continue;
-    for (int k = 0; k < n->a[i].n; k++) {
-      int ch = n->a[i].ids[k];
+  for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
+    const char *ak = nt_arr_key_at(nt, id, i);
+    if (ak && !strcmp(ak, "conditions")) continue;
+    int an = 0; const int *ids = nt_arr_at(nt, id, i, &an);
+    for (int k = 0; k < an; k++) {
+      int ch = ids[k];
       if (ch != id && ty_degraded(comp_ntype_settled(c, ch))) return ch;
     }
   }

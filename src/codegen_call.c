@@ -13556,12 +13556,13 @@ static int ctor_default_reads_self(Compiler *c, Scope *m, int node, int depth) {
                call_attr_target(c, -1, m->class_id, cn, CT_ATTR, NULL) ||
                builtin_instance_method_known(c->classes[m->class_id].name, cn))) return 1;
   }
-  const SpNode *nd = &nt->nodes[node];
   for (int i = 0, _nr = nt_num_refs(nt, node); i < _nr; i++)
     if (ctor_default_reads_self(c, m, nt_ref_at(nt, node, i), depth + 1)) return 1;
-  for (int i = 0; i < nd->na; i++)
-    for (int j = 0; j < nd->a[i].n; j++)
-      if (ctor_default_reads_self(c, m, nd->a[i].ids[j], depth + 1)) return 1;
+  for (int i = 0, _na = nt_num_arrs(nt, node); i < _na; i++) {
+    int _an = 0; const int *_ids = nt_arr_at(nt, node, i, &_an);
+    for (int j = 0; j < _an; j++)
+      if (ctor_default_reads_self(c, m, _ids[j], depth + 1)) return 1;
+  }
   return 0;
 }
 
@@ -21723,12 +21724,13 @@ static int brk_block_direct_only(Compiler *c, const NodeTable *nt, int node, int
                sp_streq(nm, "binding") || sp_streq(nm, "instance_exec") || sp_streq(nm, "instance_eval")))
       return 0;
   }
-  const SpNode *nd = &nt->nodes[node];
   for (int i = 0, _nr = nt_num_refs(nt, node); i < _nr; i++)
     if (!brk_block_direct_only(c, nt, nt_ref_at(nt, node, i), depth + 1)) return 0;
-  for (int i = 0; i < nd->na; i++)
-    for (int j = 0; j < nd->a[i].n; j++)
-      if (!brk_block_direct_only(c, nt, nd->a[i].ids[j], depth + 1)) return 0;
+  for (int i = 0, _na = nt_num_arrs(nt, node); i < _na; i++) {
+    int _an = 0; const int *_ids = nt_arr_at(nt, node, i, &_an);
+    for (int j = 0; j < _an; j++)
+      if (!brk_block_direct_only(c, nt, _ids[j], depth + 1)) return 0;
+  }
   return 1;
 }
 /* Is the call a builtin class's reopened yielding method, reached through
@@ -28077,16 +28079,17 @@ static int node_self_kept(Compiler *c, int root, int id, int depth) {
     const char *rn = rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode ? nt_str(nt, rv, "name") : NULL;
     if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && is_block_self_call(rn, nt_str(nt, root, "name"))) own = blk;
   }
-  const SpNode *nd = &nt->nodes[root];
   for (int i = 0, _nr = nt_num_refs(nt, root); i < _nr; i++) {
     int r = node_self_kept(c, nt_ref_at(nt, root, i), id, depth + 1);
     if (r >= 0) return nt_ref_at(nt, root, i) == own ? 0 : r;
   }
-  for (int i = 0; i < nd->na; i++)
-    for (int j = 0; j < nd->a[i].n; j++) {
-      int r = node_self_kept(c, nd->a[i].ids[j], id, depth + 1);
+  for (int i = 0, _na = nt_num_arrs(nt, root); i < _na; i++) {
+    int _an = 0; const int *_ids = nt_arr_at(nt, root, i, &_an);
+    for (int j = 0; j < _an; j++) {
+      int r = node_self_kept(c, _ids[j], id, depth + 1);
       if (r >= 0) return r;
     }
+  }
   return -1;
 }
 int emit_unresolved_call(Compiler *c, int id, Buf *b) {

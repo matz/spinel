@@ -160,3 +160,7 @@
 [97, 233, 12354, 128512, 0, 122]
 [0, 128, 255]
 [:err, "ArgumentError", "invalid byte sequence in UTF-8"]
+=== cross-thread mutation ===
+[8, 8, true, true]
+[15, 233, 97, 97]
+[63, 63, 233, 233, 233, 233, 233, 233, 233]

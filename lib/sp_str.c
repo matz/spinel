@@ -1110,10 +1110,22 @@ static size_t sp_utf8_valid_byte_offset(const char *s, size_t blen, sp_int char_
   }
   return (size_t)(p - (const unsigned char *)s);
 }
+/* Under SP_THREADS, sp_str_lcache is worker-local TLS and sp_str_lcache_drop
+   only clears the mutating worker's slots. Only immutable markers can safely
+   reuse cached length/validity across threads. */
+static inline int sp_str_lcache_safe(const char *s) {
+#ifdef SP_THREADS
+  unsigned char m = ((const unsigned char *)s)[-1];
+  return m == 0xf1 || m == 0xff || m == 0xfb || m == 0xfa;
+#else
+  (void)s;
+  return 1;
+#endif
+}
 /* Whether s is in sp_str_lcache (which only admits valid UTF-8). If cl_out is
    non-NULL, stores its cached char_len. */
 static int sp_str_lcache_valid_cl(const char *s, sp_int *cl_out) {
-  if (!sp_str_cacheable(s)) return 0;
+  if (!sp_str_lcache_safe(s) || !sp_str_cacheable(s)) return 0;
   unsigned h = sp_str_lcache_hash(s);
   for (unsigned w = 0; w < SP_STR_LCACHE_WAYS; w++) {
     if (sp_str_lcache[h + w].s == s) {
@@ -1949,10 +1961,16 @@ sp_IntArray *sp_str_codepoints_all(const char *s) {
     return a;
   }
   sp_int cl = 0;
-  if (!sp_str_lcache_valid_cl(s, &cl)) {
-    int valid = 0;
-    cl = sp_str_measure(s, &valid);
-    if (!valid) sp_raise_cls("ArgumentError", SPL("invalid byte sequence in UTF-8"));
+  if (sp_str_lcache_safe(s)) {
+    if (!sp_str_lcache_valid_cl(s, &cl)) {
+      int valid = 0;
+      cl = sp_str_measure(s, &valid);
+      if (!valid) sp_raise_cls("ArgumentError", SPL("invalid byte sequence in UTF-8"));
+    }
+  } else {
+    int ascii = 0;
+    if (!sp_utf8_validate_count((const unsigned char *)s, bl, &cl, &ascii))
+      sp_raise_cls("ArgumentError", SPL("invalid byte sequence in UTF-8"));
   }
   size_t nchars = (size_t)cl;
   if (nchars > SIZE_MAX / sizeof(sp_int)) sp_oom_die();
@@ -2790,7 +2808,7 @@ const char *sp_str_scrub_utf8(const char *s, const char *repl) {
     sp_str_mark_ascii7(res);
     return res;
   }
-  if (!sp_str_is_binary(s) && sp_str_valid_encoding(s)) {
+  if (!sp_str_is_binary(s) && sp_str_lcache_safe(s) && sp_str_valid_encoding(s)) {
     char *res = sp_str_alloc((size_t)bl);
     if (bl) memcpy(res, s, (size_t)bl);
     if (bl == 0 || sp_str_is_ascii7(s)) sp_str_mark_ascii7(res);

@@ -282,3 +282,27 @@ p u_cp.length
 p u_cp.codepoints
 p "\x00\x80\xFF".b.codepoints
 p try_op { "a\xFFb".dup.force_encoding("UTF-8").codepoints }
+
+# --- Cross-thread mutation under Mutex before codepoints and scrub ---
+puts "=== cross-thread mutation ==="
+mu = Mutex.new
+s_cp = +("é" * 8)
+s_sc = +("é" * 8)
+# Prime any per-thread length/validity metadata on the main thread first
+p [s_cp.length, s_cp.codepoints.length, s_sc.valid_encoding?, s_sc.scrub == s_sc]
+t = Thread.new do
+  mu.synchronize do
+    i = 2
+    while i < 16
+      s_cp.setbyte(i, 97)
+      i += 1
+    end
+    s_sc.setbyte(0, 0xFF)
+  end
+end
+t.join
+mu.synchronize do
+  cps_after = s_cp.codepoints
+  p [cps_after.length, cps_after[0], cps_after[1], cps_after[14]]
+  p s_sc.scrub("?").codepoints
+end

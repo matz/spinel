@@ -46,7 +46,14 @@ static inline int sp_utf8_encode(uint32_t cp,char*out){if(cp<0x80){out[0]=(char)
    it a scan loop over a built-up string rewalked the whole buffer per index. */
 static inline int sp_str_cacheable(const char *s) {
   unsigned char m = ((const unsigned char *)s)[-1];
+#ifdef SP_THREADS
+  /* sp_str_lcache is per-worker TLS and sp_str_lcache_drop only clears the
+     mutating worker's slots, so mutable strings (0xfd, 0xfe) cannot safely
+     live in sp_str_lcache under SP_THREADS. */
+  return m == 0xf1 || m == 0xff || m == 0xfb || m == 0xfa;
+#else
   return m == 0xfe || m == 0xff || m == 0xf1 || m == 0xfd || m == 0xfb || m == 0xfa;
+#endif
 }
 /* 8-byte SWAR check: 1 iff every byte in s[0..n) is 7-bit ASCII (< 0x80).
    Uses memcpy into uint64_t for strict-aliasing and alignment safety. */

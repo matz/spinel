@@ -2071,7 +2071,11 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     };
     const AnPolyRule *rr = an_poly_rule_find(c, AN_POLY_RE_RULES, name, argc, argv, has_blk);
     if (rr) {
-      if (poly_recv_cls_method_owns(c, id, name)) {
+      /* (the emission's twin: a Class value the receiver may hold answers by
+         its class method of the name, which the general dispatch arms also
+         where a class of the program gives the name an instance arm) */
+      if (poly_recv_cls_method_owns(c, id, name) ||
+          (cplan_boxed_own_arm(c, name, argc) && cplan_boxed_cmethod(c, id, name))) {
         if (cls_fact_may_hold_builtin(c, recv, CORE_REGEXP)) { *out = TY_POLY; return 1; }
       } else {
         *out = rr->ret; return 1;

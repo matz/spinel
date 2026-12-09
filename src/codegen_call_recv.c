@@ -20644,6 +20644,14 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
     int native_owns = 0;
     for (int k = 0; want_rx && k < c->nclasses && !native_owns; k++)
       native_owns = c->classes[k].is_native_class && comp_poly_arm_defines(c, k, name);
+    /* (a Class value the receiver may hold answers by its class method of the
+       name. Where a class of the program gives the name an instance arm too
+       (cplan_boxed_own_arm), that dispatch serves the call and arms the class
+       methods with the instance methods, also for a receiver the walk leaves
+       unbounded (cplan_boxed_cmethod): the Regexp's arm alone raised
+       NoMethodError for the class) */
+    if (want_rx && !native_owns && !poly_recv_cls_method_owns(c, id, name) &&
+        cplan_boxed_own_arm(c, name, argc) && cplan_boxed_cmethod(c, id, name)) want_rx = 0;
     if (want_rx && (native_owns || poly_recv_cls_method_owns(c, id, name))) {
       want_rx = 0;
       if (nt_kind(nt, recv) == NK_LocalVariableReadNode && repr_of(c, id).kind == RK_BOXED) {

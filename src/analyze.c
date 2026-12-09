@@ -16763,21 +16763,34 @@ static int demr_is_non_enum_literal(NodeKind k) {
   }
 }
 
-static int demr_is_enum_blockless_name(const char *nm) {
+static int demr_is_enum_terminal_name(const char *nm) {
   switch (nm[0]) {
-  case 'c': return sp_streq(nm, "count") || sp_streq(nm, "compact") || sp_streq(nm, "cycle");
-  case 'e': return sp_streq(nm, "each_slice") || sp_streq(nm, "each_cons") || sp_streq(nm, "each_entry");
-  case 'f': return sp_streq(nm, "first") || sp_streq(nm, "find_index");
+  case 'c': return sp_streq(nm, "count") || sp_streq(nm, "compact");
+  case 'f': return sp_streq(nm, "find_index");
   case 'i': return sp_streq(nm, "include?") || sp_streq(nm, "inject") || sp_streq(nm, "index");
   case 'j': return sp_streq(nm, "join");
   case 'm': return sp_streq(nm, "member?") || sp_streq(nm, "min") || sp_streq(nm, "max") || sp_streq(nm, "minmax");
-  case 'r': return sp_streq(nm, "reduce") || sp_streq(nm, "reverse") || sp_streq(nm, "reverse_each");
+  case 'r': return sp_streq(nm, "reduce") || sp_streq(nm, "reverse");
   case 's': return sp_streq(nm, "sum") || sp_streq(nm, "sort");
   case 't': return sp_streq(nm, "tally") || sp_streq(nm, "to_h");
   case 'u': return sp_streq(nm, "uniq");
   case 'z': return sp_streq(nm, "zip");
   default: return 0;
   }
+}
+
+static int demr_is_enum_regroup_name(const char *nm) {
+  switch (nm[0]) {
+  case 'c': return sp_streq(nm, "cycle");
+  case 'e': return sp_streq(nm, "each_slice") || sp_streq(nm, "each_cons") || sp_streq(nm, "each_entry");
+  case 'r': return sp_streq(nm, "reverse_each");
+  default: return 0;
+  }
+}
+
+static int demr_is_enum_blockless_name(const char *nm) {
+  return demr_is_enum_terminal_name(nm) || demr_is_enum_regroup_name(nm) ||
+         sp_streq(nm, "first");
 }
 
 static int demr_is_candidate(Compiler *c, const NodeTable *nt, int id, const char *nm) {
@@ -17348,13 +17361,8 @@ static int desugar_enum_method_recv(Compiler *c) {
       /* Blockless Enumerable terminals a materialized enumerator does not lower
          natively (unlike to_a/next/peek/size/first/take/with_index) also delegate
          through the element array: `enum.count` -> `enum.to_a.count`. */
-      int enum_terminal = 0;
+      int enum_terminal = blk < 0 && demr_is_enum_terminal_name(nm);
       if (blk < 0) {
-        static const char *const term[] = {
-          "count", "include?", "member?", "sum", "min", "max", "minmax",
-          "sort", "reduce", "inject", "tally", "to_h", "uniq", "reverse",
-          "find_index", "index", "join", "compact", "zip", NULL };
-        for (int t = 0; term[t]; t++) if (sp_streq(nm, term[t])) { enum_terminal = 1; break; }
         /* bare `first` returns the single first element, which the materialized
            enumerator does not lower natively (only the counted first(n) does),
            so it delegates through the element array too (#2994) */
@@ -17431,10 +17439,7 @@ static int desugar_enum_method_recv(Compiler *c) {
       /* the blockless grouping/cycling Enumerables answer an Enumerator of their
          own; delegating through to_a gives the Array forms, which are wired
          (#3604) */
-      int enum_regroup = blk < 0 &&
-          (sp_streq(nm, "each_slice") || sp_streq(nm, "each_cons") ||
-           sp_streq(nm, "each_entry") || sp_streq(nm, "cycle") ||
-           sp_streq(nm, "reverse_each"));
+      int enum_regroup = blk < 0 && demr_is_enum_regroup_name(nm);
       /* (a blockless window of a window, `a.each_slice(2).each_cons(2)`,
          regroups the windows the receiver yields: no chain arm reads it) */
       if ((!recv_is_index_enum || ((enum_regroup || (is_each_name(nm) && blk >= 0)) && recv_is_slice_enum)) &&

@@ -271,6 +271,13 @@ static void sp_crypto_sha256_blocks(uint32_t H[8], const uint8_t *p, size_t n) {
 #endif /* SP_HAVE_ARM_SHA2 */
 
 static void sp_crypto_store_be32(uint8_t *out, const uint32_t *H, int n) {
+#if SP_HAVE_ARM_SHA2
+    if (n == 8) {
+        vst1q_u8(out,      vrev32q_u8(vreinterpretq_u8_u32(vld1q_u32(H))));
+        vst1q_u8(out + 16, vrev32q_u8(vreinterpretq_u8_u32(vld1q_u32(H + 4))));
+        return;
+    }
+#endif
     for (int i = 0; i < n; i++) {
         out[i*4]   = (uint8_t)(H[i] >> 24);
         out[i*4+1] = (uint8_t)(H[i] >> 16);
@@ -1254,73 +1261,78 @@ const char *sp_crypto_sha512_b64(const char *msg) {SP_GC_ROOT_STR(msg);
 
 /* ---------- HMAC-SHA256 (RFC 2104) ---------- */
 
+/* Precompute the inner (ipad) and outer (opad) SHA-256 chaining midstates
+ * for key. Both pad blocks are 64 bytes, so each midstate absorbs the first
+ * 64 bytes of its hash and can be reused across messages (e.g. PBKDF2). */
+static void sp_crypto_hmac_sha256_midstate(const uint8_t *key, size_t klen,
+                                           uint32_t H_ipad[8], uint32_t H_opad[8]) {
+    static const uint32_t iv[8] = {
+        0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
+        0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19
+    };
+    uint8_t kpad[64], pad[64];
+    size_t i;
+    if (klen > 64) {
+        sp_crypto_sha256(key, klen, kpad);
+        for (i = 32; i < 64; i++) kpad[i] = 0;
+    } else {
+        for (i = 0; i < klen; i++) kpad[i] = key[i];
+        for (i = klen; i < 64; i++) kpad[i] = 0;
+    }
+    memcpy(H_ipad, iv, sizeof(iv));
+    for (i = 0; i < 64; i++) pad[i] = kpad[i] ^ 0x36;
+    sp_crypto_sha256_blocks(H_ipad, pad, 1);
+    memcpy(H_opad, iv, sizeof(iv));
+    for (i = 0; i < 64; i++) pad[i] = kpad[i] ^ 0x5c;
+    sp_crypto_sha256_blocks(H_opad, pad, 1);
+}
+
+/* HMAC-SHA256 of msg using precomputed key midstates; leaves the 8 digest
+ * words in H_out (host word order, big-endian via sp_crypto_store_be32). */
+static void sp_crypto_hmac_sha256_finish_words(const uint32_t H_ipad[8],
+                                               const uint32_t H_opad[8],
+                                               const uint8_t *msg, size_t mlen,
+                                               uint32_t H_out[8]) {
+    uint32_t H[8];
+    uint8_t buf[64];
+    size_t i;
+    /* inner = SHA256(ipad || msg). Stream both segments through the
+     * compression to avoid allocating ipad||msg. */
+    memcpy(H, H_ipad, sizeof(H));
+    size_t full = mlen & ~((size_t)63);
+    if (full) sp_crypto_sha256_blocks(H, msg, full / 64);
+    size_t rem = mlen - full;
+    for (i = 0; i < rem; i++) buf[i] = msg[full + i];
+    buf[rem] = 0x80;
+    if (rem >= 56) {
+        for (i = rem + 1; i < 64; i++) buf[i] = 0;
+        sp_crypto_sha256_blocks(H, buf, 1);
+        for (i = 0; i < 56; i++) buf[i] = 0;
+    } else {
+        for (i = rem + 1; i < 56; i++) buf[i] = 0;
+    }
+    uint64_t bits = (uint64_t)(64 + mlen) * 8;
+    for (i = 0; i < 8; i++) buf[56 + i] = (uint8_t)(bits >> (56 - 8*i));
+    sp_crypto_sha256_blocks(H, buf, 1);
+    /* outer = SHA256(opad || inner), total length (64 + 32) * 8 = 768 bits. */
+    sp_crypto_store_be32(buf, H, 8);
+    buf[32] = 0x80;
+    for (i = 33; i < 56; i++) buf[i] = 0;
+    buf[56] = 0; buf[57] = 0; buf[58] = 0; buf[59] = 0;
+    buf[60] = 0; buf[61] = 0; buf[62] = 0x03; buf[63] = 0x00;
+    memcpy(H_out, H_opad, 8 * sizeof(uint32_t));
+    sp_crypto_sha256_blocks(H_out, buf, 1);
+}
+
 /* HMAC-SHA256 of msg under key: the inner hash over the padded key and the
  * message, the outer one over the padded key and that digest. */
 static void sp_crypto_hmac_sha256(const uint8_t *key, size_t klen,
                                   const uint8_t *msg, size_t mlen,
                                   uint8_t out[32]) {
-    uint8_t kpad[64], ipad[64], opad[64], inner[32];
-    size_t i;
-    if (klen > 64) {
-        sp_crypto_sha256(key, klen, kpad);
-        for (i = 32; i < 64; i++) kpad[i] = 0;
-    }
-else {
-        for (i = 0; i < klen; i++) kpad[i] = key[i];
-        for (i = klen; i < 64; i++) kpad[i] = 0;
-    }
-    for (i = 0; i < 64; i++) {
-        ipad[i] = kpad[i] ^ 0x36;
-        opad[i] = kpad[i] ^ 0x5c;
-    }
-    /* inner = SHA256(ipad || msg). Stream both segments through the
-     * compression to avoid allocating ipad||msg. */
-    {
-        uint32_t H[8] = {
-            0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
-            0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19
-        };
-        sp_crypto_sha256_blocks(H, ipad, 1);
-        uint8_t buf[64];
-        size_t full = mlen & ~((size_t)63);
-        if (full) sp_crypto_sha256_blocks(H, msg, full / 64);
-        size_t rem = mlen - full;
-        for (i = 0; i < rem; i++) buf[i] = msg[full + i];
-        buf[rem] = 0x80;
-        if (rem >= 56) {
-            for (i = rem + 1; i < 64; i++) buf[i] = 0;
-            sp_crypto_sha256_blocks(H, buf, 1);
-            for (i = 0; i < 56; i++) buf[i] = 0;
-        }
-else {
-            for (i = rem + 1; i < 56; i++) buf[i] = 0;
-        }
-        uint64_t bits = (uint64_t)(64 + mlen) * 8;
-        for (i = 0; i < 8; i++) buf[56 + i] = (uint8_t)(bits >> (56 - 8*i));
-        sp_crypto_sha256_blocks(H, buf, 1);
-        for (i = 0; i < 8; i++) {
-            inner[i*4]   = (uint8_t)(H[i] >> 24);
-            inner[i*4+1] = (uint8_t)(H[i] >> 16);
-            inner[i*4+2] = (uint8_t)(H[i] >> 8);
-            inner[i*4+3] = (uint8_t)(H[i]);
-        }
-    }
-    /* outer = SHA256(opad || inner) */
-    {
-        uint32_t H[8] = {
-            0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
-            0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19
-        };
-        sp_crypto_sha256_blocks(H, opad, 1);
-        uint8_t buf[64];
-        for (i = 0; i < 32; i++) buf[i] = inner[i];
-        buf[32] = 0x80;
-        for (i = 33; i < 56; i++) buf[i] = 0;
-        uint64_t bits = (uint64_t)(64 + 32) * 8;
-        for (i = 0; i < 8; i++) buf[56 + i] = (uint8_t)(bits >> (56 - 8*i));
-        sp_crypto_sha256_blocks(H, buf, 1);
-        sp_crypto_store_be32(out, H, 8);
-    }
+    uint32_t H_ipad[8], H_opad[8], H_out[8];
+    sp_crypto_hmac_sha256_midstate(key, klen, H_ipad, H_opad);
+    sp_crypto_hmac_sha256_finish_words(H_ipad, H_opad, msg, mlen, H_out);
+    sp_crypto_store_be32(out, H_out, 8);
 }
 
 static SP_TLS char sp_crypto_hmac_hex_buf[65];
@@ -1605,7 +1617,17 @@ const char *sp_crypto_pbkdf2_sha256_b64url_len(const char *password, const char 
         sp_crypto_pbkdf2_b64url_buf[0] = '\0';
         return sp_crypto_pbkdf2_b64url_buf;
     }
-    memcpy(salted, salt, slen);
+    if (slen) memcpy(salted, salt, slen);
+    /* Precompute the HMAC ipad/opad SHA-256 midstates once for password,
+       and pre-pad a 64-byte scratch block for 32-byte inputs (64 + 32 = 96
+       bytes = 768 bits). Each inner PBKDF2 iteration then runs 2 SHA-256
+       compressions (inner + outer) instead of rebuilding pads and running 4. */
+    uint32_t H_ipad[8], H_opad[8];
+    sp_crypto_hmac_sha256_midstate((const uint8_t *)password, plen, H_ipad, H_opad);
+    uint8_t buf[64];
+    memset(buf + 32, 0, 32);
+    buf[32] = 0x80;
+    buf[62] = 0x03; /* be64((64 + 32) * 8 = 768) */
     /* PBKDF2 (RFC 8018 sec 5.2): DK = T(1) || T(2) || ... , each block
        T(i) = F(password, salt, iters, i) and 32 bytes wide for SHA-256.
        Blocks are independent -- only the INT(i) suffix on the salt
@@ -1613,20 +1635,27 @@ const char *sp_crypto_pbkdf2_sha256_b64url_len(const char *password, const char 
     uint8_t dk[64];
     int block, done = 0;
     for (block = 1; done < dklen; block++) {
-        uint8_t U[32], T[32];
-        int b, it, take;
+        uint32_t H[8], T[8];
+        uint8_t T_bytes[32];
+        int k, it, take;
         salted[slen+0] = (uint8_t)((block >> 24) & 0xff);
         salted[slen+1] = (uint8_t)((block >> 16) & 0xff);
         salted[slen+2] = (uint8_t)((block >> 8) & 0xff);
         salted[slen+3] = (uint8_t)(block & 0xff);
-        sp_crypto_hmac_sha256((const uint8_t *)password, plen, salted, slen + 4, U);
-        memcpy(T, U, 32);
+        sp_crypto_hmac_sha256_finish_words(H_ipad, H_opad, salted, slen + 4, H);
+        memcpy(T, H, sizeof(T));
         for (it = 1; it < iters; it++) {
-            sp_crypto_hmac_sha256((const uint8_t *)password, plen, U, 32, U);
-            for (b = 0; b < 32; b++) T[b] ^= U[b];
+            sp_crypto_store_be32(buf, H, 8);
+            memcpy(H, H_ipad, sizeof(H));
+            sp_crypto_sha256_blocks(H, buf, 1);
+            sp_crypto_store_be32(buf, H, 8);
+            memcpy(H, H_opad, sizeof(H));
+            sp_crypto_sha256_blocks(H, buf, 1);
+            for (k = 0; k < 8; k++) T[k] ^= H[k];
         }
+        sp_crypto_store_be32(T_bytes, T, 8);
         take = (dklen - done < 32) ? (dklen - done) : 32;
-        memcpy(dk + done, T, take);
+        memcpy(dk + done, T_bytes, (size_t)take);
         done += take;
     }
     sp_crypto_b64url_bytes(dk, dklen, sp_crypto_pbkdf2_b64url_buf);

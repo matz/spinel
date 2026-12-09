@@ -487,15 +487,19 @@ static const char *sio_getline(sp_StringIO *s, const char *sep, sp_int limit, sp
     if (chomp && pend) w = e - pend;
   }
   else if (n == 1) {
-    if ((p = memchr(st, sep[0], (size_t)(e - st))) != NULL) {
+    if ((p = memchr(st, (unsigned char)sep[0], (size_t)(e - st))) != NULL) {
       e = p + 1;
       if (chomp) w = (p > st && p[-1] == '\r') + 1;
     }
   }
   else if (n < (e - st) + (chomp ? 1 : 0)) {
     /* unless chomping, a separator that would end the stream anyway does not matter */
-    for (p = st; p + n <= e; ++p) {
-      if (memcmp(p, sep, (size_t)n) == 0) { e = p + n; if (chomp) w = n; break; }
+    const char *last = e - n;
+    unsigned char s0 = (unsigned char)sep[0];
+    p = st;
+    while (p <= last && (p = (const char *)memchr(p, s0, (size_t)(last - p) + 1)) != NULL) {
+      if (memcmp(p + 1, sep + 1, (size_t)(n - 1)) == 0) { e = p + n; if (chomp) w = n; break; }
+      p++;
     }
   }
   int64_t ll = (e - st) - w;

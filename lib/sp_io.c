@@ -10,6 +10,7 @@
 #define _GNU_SOURCE   /* pipe2 */
 #endif
 #include "sp_io.h"
+#include "sp_net.h"
 #include "sp_gc.h"   /* sp_mark_string */
 #include "sp_string.h" /* sp_String, for readpartial into a buffer */
 #include <stdlib.h>
@@ -1378,6 +1379,22 @@ static int sp_io_pipe_write_nb(sp_File *f, int fd) {
    family, CRuby's "rb_io_syswrite" for IO#syswrite, whose EPIPE on STDOUT is
    reported, where IO#write's ends the program by SIGPIPE (sp_exc_signal_of
    reads the "write - <STDOUT>" tail) */
+/* Cache SO_TYPE once on the handle: 1 SOCK_STREAM, 2 SOCK_DGRAM, 3 other
+   (e.g. SOCK_SEQPACKET, where Linux write(2) sets MSG_EOR while send(2)
+   without MSG_EOR does not). */
+static unsigned char sp_sock_wstream(sp_File *f, int fd) {
+  unsigned char ws = f->wstream;
+  if (!ws) {
+    int sotype = 0; socklen_t solen = sizeof sotype;
+    if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &sotype, &solen) == 0)
+      ws = sotype == SOCK_STREAM ? 1 : sotype == SOCK_DGRAM ? 2 : 3;
+    else
+      ws = 3;
+    f->wstream = ws;
+  }
+  return ws;
+}
+
 static sp_int sp_sock_write_op(sp_File *f, const char *s, size_t n, const char *op) {
   double deadline = n ? sp_io_deadline(f) : -1.0;
   /* the descriptor under a use (sp_io_use), let go only across the parks */
@@ -1416,11 +1433,7 @@ static sp_int sp_sock_write_op(sp_File *f, const char *s, size_t n, const char *
       /* A datagram or seqpacket send is one message: shortening it would
          deliver two where the caller wrote one, and would hide the EMSGSIZE
          the kernel owes an over-long payload. Only a byte stream is capped. */
-      if (!f->wstream) {
-        int sotype = 0; socklen_t solen = sizeof sotype;
-        f->wstream = (getsockopt(fd, SOL_SOCKET, SO_TYPE, &sotype, &solen) == 0 &&
-                      sotype == SOCK_STREAM) ? 1 : 2;
-      }
+      (void)sp_sock_wstream(f, fd);
       /* Linux honours MSG_DONTWAIT: the send returns what fit, or EAGAIN,
          and the park below takes it from there, so the two extra syscalls
          of the room query are not paid on the hot path there. Darwin and
@@ -2652,33 +2665,26 @@ sp_int sp_sock_addrinfo_hint(sp_RbVal v, sp_int is_family) {
 /* Socket.getaddrinfo(host, port [, family [, socktype]]): a family or socktype
    of 0 (nil) leaves it unrestricted, as in CRuby. */
 sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, sp_int socktype) {SP_GC_ROOT_STR(host);
-  extern int sp_net_getaddrinfo_at(const char *host, int port, int want_family, int socktype, int idx,
-                                   int *family, int *stype, int *proto,
-                                   char *ipbuf, int ipcap, int *port_out);
+  sp_net_addr_row rows[64];
+  int n = sp_net_getaddrinfo_all(host, (int)port, (int)family, (int)socktype, rows, 64);
+  if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo");
   sp_PolyArray *out = sp_PolyArray_new();
   SP_GC_ROOT(out);
-  for (int i = 0; i < 64; i++) {
-    int fam = 0, stype = 0, proto = 0, p = 0;
-    char ip[64];
-    if (sp_net_getaddrinfo_at(host, (int)port, (int)family, (int)socktype, i, &fam, &stype, &proto,
-                              ip, (int)sizeof ip, &p) != 0) {
-      sp_sock_raise_if_unresolved("getaddrinfo");
-      break;
-    }
-    const char *ips = sp_str_from_bytes(ip, strlen(ip));
+  for (int i = 0; i < n; i++) {
+    const char *ips = sp_str_from_bytes(rows[i].ip, strlen(rows[i].ip));
     SP_GC_ROOT_STR(ips);   /* held across the row's allocation */
     sp_PolyArray *row = sp_PolyArray_new();
     SP_GC_ROOT(row);
-    sp_PolyArray_push(row, sp_box_str_new(fam == AF_INET6 ? SPL("AF_INET6") : SPL("AF_INET")));
-    sp_PolyArray_push(row, sp_box_int((sp_int)p));
+    sp_PolyArray_push(row, sp_box_str_new(rows[i].family == AF_INET6 ? SPL("AF_INET6") : SPL("AF_INET")));
+    sp_PolyArray_push(row, sp_box_int((sp_int)rows[i].port));
     /* The numeric host and IP share one String in this row. */
     sp_RbVal address = sp_box_str_new(ips);
     SP_GC_ROOT_RBVAL(address);
     sp_PolyArray_push(row, address);
     sp_PolyArray_push(row, address);
-    sp_PolyArray_push(row, sp_box_int((sp_int)fam));
-    sp_PolyArray_push(row, sp_box_int((sp_int)stype));
-    sp_PolyArray_push(row, sp_box_int((sp_int)proto));
+    sp_PolyArray_push(row, sp_box_int((sp_int)rows[i].family));
+    sp_PolyArray_push(row, sp_box_int((sp_int)rows[i].socktype));
+    sp_PolyArray_push(row, sp_box_int((sp_int)rows[i].protocol));
     sp_PolyArray_push(out, sp_box_poly_array(row));
   }
   return out;
@@ -3644,40 +3650,136 @@ const char *sp_File_readpartial_or_nil(sp_File *f, sp_int n) {SP_GC_ROOT(f);
   return r;
 }
 
+#define SP_RP_STACK_MAX 4096
+#define SP_RP_TLS_MAX   65536
+static SP_TLS char  *sp_rp_tls_buf = NULL;
+static SP_TLS size_t sp_rp_tls_cap = 0;
+
+static char *sp_rp_tls_get(size_t need) {
+  if (sp_rp_tls_cap < need) {
+    char *nb = (char *)realloc(sp_rp_tls_buf, need);
+    if (!nb) sp_raise_cls("NoMemoryError", "failed to allocate memory");
+    sp_rp_tls_buf = nb;
+    sp_rp_tls_cap = need;
+  }
+  return sp_rp_tls_buf;
+}
+
+static const char *sp_rp_set_buf(sp_String *buf, const char *src, size_t got) {
+  if (sp_String_is_immutable(buf)) sp_raise_frozen_str(buf->data);
+  if (got > 0) {
+    if (!sp_fd_grow(buf, (int64_t)got)) sp_raise_cls("NoMemoryError", "failed to allocate memory");
+    memcpy(buf->data, src, got);
+  }
+  buf->len = (int64_t)got;
+  buf->data[got] = 0;
+  sp_fd_publish(buf);
+  return buf->data;
+}
+
+static const char *sp_rp_clear_buf(sp_String *buf) {
+  if (sp_String_is_immutable(buf)) sp_raise_frozen_str(buf->data);
+  buf->len = 0;
+  buf->data[0] = 0;
+  sp_fd_publish(buf);
+  return NULL;
+}
+
 /* readpartial(n, buf) with buf a shared String handle: buf's bytes become
-   the bytes read, and keep buf's encoding. On a handle with own_buf they go
-   from rbuf straight into buf's room, with no String between: the wait and
-   the fill park before buf is touched, and the copy (sp_io_rbuf_take) holds
-   rlock and never parks, so buf is not written across a park. A read
-   longer than rbuf with nothing held, or a handle without own_buf, reads a
-   String as before and copies it into buf. NULL at the end of the stream,
-   with buf emptied; else buf's bytes. The caller has checked that buf can
-   change. */
+   the bytes read, and keep buf's encoding. For n <= SP_RP_TLS_MAX (64 KiB),
+   reads stage into a stack buffer (<= 4 KiB) or per-worker TLS scratch buffer
+   (never held across a park) before checking immutability and copying the
+   exact byte count into buf: zero GC allocations, zero per-call malloc/free,
+   no speculative over-growth on buf, and no mutation of a concurrently frozen
+   buf under SP_THREADS. Larger reads fall back to sp_File_readpartial_or_nil.
+   NULL at the end of the stream, with buf emptied; else buf's bytes. */
 const char *sp_File_readpartial_into(sp_File *f, sp_int n, sp_String *buf) {SP_GC_ROOT(f); SP_GC_ROOT(buf);
   sp_io_check_readable(f);
   if (n < 0) sp_raise_cls("EOFError", "end of file reached");
-  if (n > 0 && f->own_buf && ((size_t)n <= SP_IO_RBUF_MIN || sp_io_pending(f))) {
-    sp_io_wait_readable(f);
-    for (;;) {
-      if (!sp_io_pending(f) && !sp_io_rbuf_fill_as(f, NULL, (size_t)n)) break;
-      size_t pend = sp_io_pending(f), want = (size_t)n < pend ? (size_t)n : pend;
-      if (!sp_fd_grow(buf, (int64_t)want)) sp_raise_cls("NoMemoryError", "failed to allocate memory");
-      size_t got = sp_io_rbuf_take(f, buf->data, want);
-      if (!got) continue;   /* another reader took them first */
-      buf->len = (int64_t)got;
-      buf->data[got] = 0;
-      sp_fd_publish(buf);
-      return buf->data;
-    }
-    buf->len = 0;
-    buf->data[0] = 0;
-    sp_fd_publish(buf);
-    return NULL;
+  if (sp_String_is_immutable(buf)) sp_raise_frozen_str(buf->data);
+  if (n == 0) return sp_rp_set_buf(buf, "", 0);
+  if ((size_t)n > SP_IO_STR_MAX_LEN) sp_raise_cls("NoMemoryError", "failed to allocate memory");
+  if ((size_t)n > SP_RP_TLS_MAX) {
+    const char *r = sp_File_readpartial_or_nil(f, n);
+    SP_GC_ROOT_STR(r);
+    sp_String_set_bin(buf, r ? r : sp_str_empty_binary());
+    return r ? buf->data : NULL;
   }
-  const char *r = n == 0 ? sp_str_empty_binary() : sp_File_readpartial_or_nil(f, n);
-  SP_GC_ROOT_STR(r);
-  sp_String_set_bin(buf, r ? r : sp_str_empty_binary());
-  return r ? buf->data : NULL;
+  char sb[SP_RP_STACK_MAX];
+  if (f->own_buf) {
+    if ((size_t)n <= SP_IO_RBUF_MIN) {
+      for (;;) {
+        if (!sp_io_pending(f) && !sp_io_rbuf_fill_as(f, NULL, (size_t)n))
+          return sp_rp_clear_buf(buf);
+        if (sp_String_is_immutable(buf)) sp_raise_frozen_str(buf->data);
+        size_t pend = sp_io_pending(f), want = (size_t)n < pend ? (size_t)n : pend;
+        char *tmp = want <= sizeof sb ? sb : sp_rp_tls_get(want);
+        size_t got = sp_io_rbuf_take(f, tmp, want);
+        if (!got) continue;   /* another reader took them first */
+        return sp_rp_set_buf(buf, tmp, got);
+      }
+    }
+    int parked = 0;
+    for (;;) {
+      if (sp_String_is_immutable(buf)) sp_raise_frozen_str(buf->data);
+      char *tmp = sp_rp_tls_get((size_t)n);
+      FILE *fp = sp_io_use(f);
+      int fd = fileno(fp);
+      sp_io_rlock(f);
+      size_t held = f->rlen - f->rpos;
+      ssize_t r;
+      if (held) {
+        r = (ssize_t)(held < (size_t)n ? held : (size_t)n);
+        memcpy(tmp, f->rbuf + f->rpos, (size_t)r);
+        f->rpos += (size_t)r;
+      }
+      else r = sp_io_own_read(f, fd, tmp, (size_t)n);
+      int e = errno;
+      sp_io_runlock(f);
+      sp_io_unuse(f);
+      if (r > 0) {
+        if (!held && (!parked || (size_t)r == (size_t)n)) { f->park_first = 0; f->park_first_run = 0; }
+        return sp_rp_set_buf(buf, tmp, (size_t)r);
+      }
+      if (r == 0) return sp_rp_clear_buf(buf);
+      if (e == EINTR) continue;
+      if (e != EAGAIN && e != EWOULDBLOCK) { errno = e; sp_io_raise_read_errno(NULL); }
+      f->park_first = 1;
+      sp_io_rbuf_park(f, fd);
+      parked = 1;
+    }
+  }
+  /* !f->own_buf (regular files, stdio streams): park before touching scratch
+     or buf, then drain pending stdio bytes or read(2) into tmp. */
+  if (!sp_io_wait_readable(f)) return sp_rp_clear_buf(buf);
+  if (sp_String_is_immutable(buf)) sp_raise_frozen_str(buf->data);
+  char *tmp = (size_t)n <= sizeof sb ? sb : sp_rp_tls_get((size_t)n);
+  ssize_t got;
+  int fe = 0;
+  FILE *fp = sp_io_use(f);
+  flockfile(fp);
+  long pend = (long)sp_io_pending(f);
+  if (pend > 0) {
+    size_t want = (size_t)n < (size_t)pend ? (size_t)n : (size_t)pend;
+    /* (bytes stdio holds: the drain does not block, so it runs outside
+       SP_SIG_BLOCKING, and no default signal is raised under the lock.
+       getc takes an ungetc byte first; an unbuffered fread on FreeBSD
+       skips it and reads the descriptor) */
+    sp_io_clear_stale(fp);
+    got = 0;
+    for (int c; (size_t)got < want && (c = getc_unlocked(fp)) != EOF; ) tmp[got++] = (char)c;
+    if ((size_t)got < want) fe = sp_io_read_errno(f);
+    funlockfile(fp);
+  }
+  else {
+    funlockfile(fp);
+    do { got = SP_SIG_BLOCKING(read(fileno(fp), tmp, (size_t)n)); } while (got < 0 && errno == EINTR);
+  }
+  { int e = errno; sp_io_unuse(f); errno = e; }
+  if (fe) sp_io_raise_read_error(f, fe, 0);
+  if (got < 0) sp_file_raise_errno("read", "");
+  if (got == 0) return sp_rp_clear_buf(buf);
+  return sp_rp_set_buf(buf, tmp, (size_t)got);
 }
 
 /* readpartial / sysread: EOFError at the end of the stream. */
@@ -3738,11 +3840,21 @@ const char *sp_sock_read_nb(sp_File *f, sp_int len, sp_bool exc, sp_bool is_recv
     n = (ssize_t)sp_io_take(f, buf, want);
   }
   if (n == 0) {   /* nothing held, or another reader took it first */
-    int saved = sp_io_nb_begin(fileno(fp));
-    do { n = read(fileno(fp), buf, (size_t)len); } while (n < 0 && errno == EINTR);
-    int e = errno;
-    sp_io_nb_end(fileno(fp), saved);
-    errno = e;
+    int fd = fileno(fp);
+    int did_nb = 0;
+#if defined(MSG_DONTWAIT) && !defined(_WIN32)
+    if (f->is_sock) {
+      do { n = recv(fd, buf, (size_t)len, MSG_DONTWAIT); } while (n < 0 && errno == EINTR);
+      if (n >= 0 || errno != ENOTSOCK) did_nb = 1;
+    }
+#endif
+    if (!did_nb) {
+      int saved = sp_io_nb_begin(fd);
+      do { n = read(fd, buf, (size_t)len); } while (n < 0 && errno == EINTR);
+      int e = errno;
+      sp_io_nb_end(fd, saved);
+      errno = e;
+    }
   }
   { int e = errno; sp_io_unuse(f); errno = e; }
   if (n > 0) {
@@ -3776,12 +3888,27 @@ const char *sp_sock_read_nb(sp_File *f, sp_int len, sp_bool exc, sp_bool is_recv
    names carry no marker byte). A poly operand takes the _poly entry, or
    the _n entry once converted, which keep its bytes past a NUL. */
 static sp_oint sp_sock_write_nb_len(sp_File *f, const char *data, size_t len, sp_bool exc) {SP_GC_ROOT(f);SP_GC_ROOT_STR(data);
-  ssize_t n;
+  ssize_t n = -1;
+  int we = 0;
   int fd = sp_io_fd_use(f);
-  int saved = sp_io_nb_begin(fd);
-  do { n = write(fd, data ? data : "", len); } while (n < 0 && errno == EINTR);
-  int we = errno;
-  sp_io_nb_end(fd, saved);
+  int did_nb = 0;
+#if defined(__linux__) && defined(MSG_DONTWAIT)
+  /* Linux honours MSG_DONTWAIT on send(2) even on a blocking socket (Darwin
+     and the BSDs ignore it and sleep when the send buffer is full), so a
+     SOCK_STREAM / SOCK_DGRAM write_nonblock avoids the global sp_io_nb_mu +
+     fcntl round-trip. SOCK_SEQPACKET keeps write(2) so Linux sets MSG_EOR. */
+  if (f->is_sock && sp_sock_wstream(f, fd) <= 2) {
+    do { n = send(fd, data ? data : "", len, MSG_DONTWAIT); } while (n < 0 && errno == EINTR);
+    we = errno;
+    if (n >= 0 || we != ENOTSOCK) did_nb = 1;
+  }
+#endif
+  if (!did_nb) {
+    int saved = sp_io_nb_begin(fd);
+    do { n = write(fd, data ? data : "", len); } while (n < 0 && errno == EINTR);
+    we = errno;
+    sp_io_nb_end(fd, saved);
+  }
   sp_io_fd_unuse(f);
   errno = we;
   if (n >= 0) return sp_oint_of((sp_int)n);
@@ -4356,6 +4483,7 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
   f->path = other->path;
   f->mode = other->mode;
   f->shut = other->shut;        /* the sides the other socket has shut, none for a file */
+  f->wstream = 0;
   f->lineno = 0;
   return f;
 }

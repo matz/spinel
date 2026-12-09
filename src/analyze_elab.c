@@ -275,6 +275,7 @@ struct LoadRecord {
   struct LrChain *chains; int nchains;
   size_t chain_entries;
   unsigned chain_gen, chain_shape;
+  unsigned mix_edits;   /* bumped at each change of a class's mixins or superclass (lr_chain_invalidate): LrClass.plain's stamp */
   unsigned *chain_mark; int chain_mark_n; unsigned chain_stamp;
   unsigned char last_def_write;   /* 1 when lr_last_before hit a definite write (for lr_const_in memo replay) */
   int *mby, *mby_at, mby_unknown; struct { int nhist, ncls, recorded; unsigned ver; } mby_of;   /* lr_mixed_by: who mixes each module in, as (class + 1) * 2 + singleton, CSR by module + 1 */
@@ -1662,6 +1663,7 @@ typedef struct LrHist { int a, b; unsigned hash; char *name; LrDef *v; int n, ca
    there (has_sup); LR_UNKNOWN_CLASS when it is not a class the record knows */
 typedef struct LrClass { LrOpen *open; int nopen, copen; LrMixin *mix; int nmix, cmix, sup, sup_ref; unsigned char has_sup, unheld, vconst, auto_computed;
                          int ob_n, ob_cnt; unsigned ob_ver; unsigned long ob_edits;   /* (elab_class_bodies: the table state its bodies were read at, ob_n of them) */
+                         unsigned plain_at; unsigned char plain;   /* lr_mixins_plain's yes, at LoadRecord.mix_edits + 1 == plain_at */
 } LrClass;   /* vconst: a header in a value wrote its constant (lr_nested_header) */   /* unheld: the module is mixed onto a receiver the record holds no class of (an object, `o.extend M`) */
 /* LR_NEW: a header's entity names a new class; LR_BUILTIN: it reopens a
    builtin, the class registration names (LrHeader.want) */
@@ -2099,6 +2101,7 @@ static void lr_chain_bump_gen(LoadRecord *r) {
   }
 }
 static void lr_chain_invalidate(LoadRecord *r, int cls, int sg) {
+  if (r) r->mix_edits++;
   if (!r || !r->chains || cls < LR_MAIN) return;
   if (!sg && (cls == LR_MAIN || (cls >= 0 && (cls == lr_core(r, CORE_OBJECT) ||
                                               cls == lr_core(r, CORE_MODULE) ||
@@ -17506,6 +17509,50 @@ static int lr_owner_last(Compiler *c, int key, int owner, const char *name, Load
   return o != ELAB_NO || key != LR_KEY_EITHER ? o : lr_last_before(c, lr_hist(r, LR_KEY_AUTO, owner, name, 0), NULL, p, late, 0, out);
 }
 
+/* Are the prepends and includes of class record k plain, whatever the name: each one's duplicate answer settled
+   and not unknown (LrMixin.dup), and each one not already among the ancestors a program module that is not a
+   builtin's reopening, has no superclass, and whose own are plain in turn? The search of a constant (lr_const_in_m)
+   then finds in them only what their modules' own histories hold, and nothing in them makes it unsure. A yes is
+   kept until the next change of a mixin or a superclass (LoadRecord.mix_edits); a cycle, a builtin module or a
+   deep chain answers no. */
+static int lr_mod_plain(Compiler *c, int mod, int depth);
+static int lr_mixins_plain(Compiler *c, LrClass *k, int depth) {
+  LoadRecord *r = c->lrec;
+  if (!k) return 0;
+  if (k->plain && k->plain_at == r->mix_edits + 1) return 1;
+  if (depth > 8) return 0;
+  for (int i = 0; i < k->nmix; i++) {
+    LrMixin *m = &k->mix[i];
+    if (m->kind != LR_PREPEND && m->kind != LR_INCLUDE) continue;
+    if (!m->dup || (m->dup & LR_DUP_ASKING) || m->dup - 1 == ELAB_UNKNOWN) return 0;
+    if (m->dup - 1 == ELAB_YES) continue;
+    if (!lr_mod_plain(c, m->mod, depth + 1)) return 0;
+  }
+  k->plain = 1;
+  k->plain_at = r->mix_edits + 1;
+  return 1;
+}
+static int lr_mod_plain(Compiler *c, int mod, int depth) {
+  if (mod < 0 || mod >= c->nclasses) return 0;
+  const ClassInfo *ci = &c->classes[mod];
+  if (!comp_class_is_module(c, ci) || ci->parent >= 0 || builtin_mixin_module_id(ci->name)) return 0;
+  LrClass *k = lr_class(c->lrec, mod);
+  return k && !k->has_sup && lr_mixins_plain(c, k, depth);
+}
+/* Does a module hold a constant or an autoload of name: a history of it on a module's constants (LoadRecord.nix)?
+   With none, a plain module (lr_mixins_plain) answers no for it. */
+static int lr_module_holds_const(Compiler *c, const char *name) {
+  LoadRecord *r = c->lrec;
+  const struct LrNix *x = lr_nix_find(r, name);
+  for (int i = 0; x && i < x->n; i++) {
+    const LrHist *h = &r->hist[x->h[i]];
+    if (h->a != LR_KEY_CONST && h->a != LR_KEY_AUTO) continue;
+    int cls = h->b - 2;
+    if (cls >= 0 && cls < c->nclasses && comp_class_is_module(c, &c->classes[cls])) return 1;   /* (a plain module's own: lr_const_owner) */
+  }
+  return 0;
+}
+
 /* The constants of cls and its ancestors at p: its own, its mixins' (the
    last first), then its superclass's, and with top Object's after a
    class's. A scoped read (`A::B`) leaves Object's out, as CRuby does. */
@@ -17585,6 +17632,8 @@ static int lr_const_in_m(Compiler *c, int cls, const char *name, LoadPoint p, in
         if (cls >= 0 && builtin_mixin_module_id(c->classes[cls].name) &&
             !is_constless_builtin_name(c->classes[cls].name)) { o = ELAB_UNKNOWN; own = 1; break; }
       }
+      /* (mixins that are all plain where no module holds the name answer no: passed over, lr_mixins_plain) */
+      if (!ok && name && !lr_module_holds_const(c, name) && lr_mixins_plain(c, k, 0)) continue;
       for (int i = k ? k->nmix - 1 : -1, j = ok ? ok->nmix - 1 : -1; i >= 0 || j >= 0; ) {
         int po = i >= 0 && j >= 0 ? elab_cmp(elab_point_of(c, k->mix[i].node), elab_point_of(c, ok->mix[j].node)) : PROG_AFTER;
         if (po == PROG_UNKNOWN) unsure = 1;   /* (which one leads is not known) */

@@ -26559,6 +26559,62 @@ static int empty_hash_write_shape(const NodeTable *nt, int v, int *is_or) {
   return -1;
 }
 
+typedef struct {
+  const char *name;
+  int owner;
+  int pdef;
+  int tlo;
+  int tn;
+  unsigned char kind;
+  unsigned char has_or;
+} EkhSlotMemo;
+
+typedef struct {
+  EkhSlotMemo *ents;
+  int cap;
+  int used;
+} EkhSlotTab;
+
+static unsigned ekh_slot_hash(unsigned char kind, int owner, const char *name) {
+  return sp_strhash(name) ^ ((unsigned)owner * 2654435761u) ^ ((unsigned)kind * 2246822519u);
+}
+
+static const EkhSlotMemo *ekh_slot_find(const EkhSlotTab *t, unsigned char kind, int owner, const char *name) {
+  if (!t->cap) return NULL;
+  unsigned mask = (unsigned)(t->cap - 1);
+  unsigned h = ekh_slot_hash(kind, owner, name) & mask;
+  while (t->ents[h].name) {
+    if (t->ents[h].kind == kind && t->ents[h].owner == owner &&
+        sp_streq(t->ents[h].name, name))
+      return &t->ents[h];
+    h = (h + 1) & mask;
+  }
+  return NULL;
+}
+
+static void ekh_slot_put(EkhSlotTab *t, unsigned char kind, int owner, const char *name,
+                         int pdef, int tlo, int tn, unsigned char has_or) {
+  if (2 * (t->used + 1) > t->cap) {
+    int ocap = t->cap;
+    EkhSlotMemo *oents = t->ents;
+    t->cap = ocap ? ocap * 2 : 128;
+    t->ents = sp_xcalloc((size_t)t->cap, sizeof(*t->ents));
+    unsigned mask = (unsigned)(t->cap - 1);
+    for (int i = 0; i < ocap; i++) {
+      if (!oents[i].name) continue;
+      unsigned h = ekh_slot_hash(oents[i].kind, oents[i].owner, oents[i].name) & mask;
+      while (t->ents[h].name) h = (h + 1) & mask;
+      t->ents[h] = oents[i];
+    }
+    free(oents);
+  }
+  unsigned mask = (unsigned)(t->cap - 1);
+  unsigned h = ekh_slot_hash(kind, owner, name) & mask;
+  while (t->ents[h].name) h = (h + 1) & mask;
+  t->ents[h] = (EkhSlotMemo){ name, owner, pdef, tlo, tn, kind, has_or };
+  t->used++;
+}
+
 static void ekh_sites_ensure(Compiler *c) {
   const NodeTable *nt = c->nt;
   unsigned six_gen = comp_scope_index_gen(), csh_gen = comp_class_shape_gen();
@@ -26617,6 +26673,7 @@ static void ekh_sites_ensure(Compiler *c) {
      the receiver of each call of the method: those follow the key
      operations, each with the call's receiver in via_recv) */
   int *via_recv = NULL, cvia = 0, nbase = ncands;
+  EkhSlotTab slot_memo = { 0 };
   for (int ci_cand = 0; ci_cand < ncands; ci_cand++) {
     int id = cands[ci_cand];
     NodeKind idk = nt_kind(nt, id);
@@ -26666,19 +26723,21 @@ static void ekh_sites_ensure(Compiler *c) {
     { int lit = ekh_memo_literal(c, recv, 0);
       if (lit >= 0) recv = lit; }
     NodeKind rk = nt_kind(nt, recv);
-    int tlo = ekh_sc.ntpool, pdef = -1, has_or = 0;
+    int tlo = ekh_sc.ntpool, tn = 0, pdef = -1, has_or = 0;
     unsigned char kind = EKH_DIRECT;
     if (nt_is_hash_kind(rk)) {
       int en = 0; nt_arr(nt, recv, "elements", &en);
       if (en != 0) continue;
       SP_VEC_ENSURE(ekh_sc.tpool, ekh_sc.ctpool, ekh_sc.ntpool + 1, 256);
       ekh_sc.tpool[ekh_sc.ntpool++] = recv;
+      tn = 1;
     }
     else if (!nt_is_lvar_or_ivar_read_kind(rk)) {
       int lits[8], nlits = ekh_value_literals(nt, recv, lits, 8);
       if (nlits == 0) continue;
       SP_VEC_ENSURE(ekh_sc.tpool, ekh_sc.ctpool, ekh_sc.ntpool + nlits, 256);
       for (int l = 0; l < nlits; l++) ekh_sc.tpool[ekh_sc.ntpool++] = lits[l];
+      tn = nlits;
     }
     else if (rk == NK_InstanceVariableReadNode) {
       kind = EKH_IVAR;
@@ -26686,55 +26745,87 @@ static void ekh_sites_ensure(Compiler *c) {
       Scope *rs = comp_scope_of(c, recv);
       int rcid = rs ? rs->class_id : -1;
       if (!ivn || rcid < 0) continue;
-      for (int r = ivw_shared_first(c, ivn); r >= 0; r = ivw_shared_next(r)) {
-        int w = ivw_shared_node(r);
-        if (nt_kind(nt, w) != NK_InstanceVariableWriteNode) continue;
-        const char *wn = nt_str(nt, w, "name");
-        Scope *ws = comp_scope_of(c, w);
-        if (!wn || !sp_streq(wn, ivn) || !ws || ws->class_id != rcid) continue;
-        int w_or = 0;
-        int wv = empty_hash_write_shape(nt, nt_ref(nt, w, "value"), &w_or);
-        if (w_or) { has_or = 1; continue; }
-        if (wv < 0 || wv >= c->node_cap) continue;
-        SP_VEC_ENSURE(ekh_sc.tpool, ekh_sc.ctpool, ekh_sc.ntpool + 1, 256);
-        ekh_sc.tpool[ekh_sc.ntpool++] = wv;
+      const EkhSlotMemo *me = ekh_slot_find(&slot_memo, EKH_IVAR, rcid, ivn);
+      if (me) {
+        tlo = me->tlo;
+        tn = me->tn;
+        has_or = me->has_or;
       }
-      if (has_or) ekh_sc.ntpool = tlo;
-      else if (ekh_sc.ntpool == tlo) continue;
+      else {
+        for (int r = ivw_shared_first(c, ivn); r >= 0; r = ivw_shared_next(r)) {
+          int w = ivw_shared_node(r);
+          if (nt_kind(nt, w) != NK_InstanceVariableWriteNode) continue;
+          const char *wn = nt_str(nt, w, "name");
+          Scope *ws = comp_scope_of(c, w);
+          if (!wn || !sp_streq(wn, ivn) || !ws || ws->class_id != rcid) continue;
+          int w_or = 0;
+          int wv = empty_hash_write_shape(nt, nt_ref(nt, w, "value"), &w_or);
+          if (w_or) { has_or = 1; continue; }
+          if (wv < 0 || wv >= c->node_cap) continue;
+          SP_VEC_ENSURE(ekh_sc.tpool, ekh_sc.ctpool, ekh_sc.ntpool + 1, 256);
+          ekh_sc.tpool[ekh_sc.ntpool++] = wv;
+        }
+        if (has_or) ekh_sc.ntpool = tlo;
+        tn = ekh_sc.ntpool - tlo;
+        ekh_slot_put(&slot_memo, EKH_IVAR, rcid, ivn, -1, tlo, tn, (unsigned char)has_or);
+      }
+      if (!has_or && tn == 0) continue;
     }
     else {
       kind = EKH_LOCAL;
       const char *ln = nt_str(nt, recv, "name");
       Scope *sc = comp_scope_of(c, recv);
       if (!ln || !sc) continue;
-      int is_param = 0;
-      for (int pi = 0; pi < sc->nparams; pi++) {
-        if (!sc->pnames[pi] || !sp_streq(sc->pnames[pi], ln)) continue;
-        is_param = 1;
-        int dn = sc->pdefault[pi];
-        if (dn >= 0 && dn < c->node_cap && nt_is_hash_kind(nt_kind(nt, dn))) {
-          int den = 0; nt_arr(nt, dn, "elements", &den);
-          if (den == 0) pdef = dn;
-        }
-        break;
+      int si = (int)(sc - c->scopes);
+      const EkhSlotMemo *me = ekh_slot_find(&slot_memo, EKH_LOCAL, si, ln);
+      if (me) {
+        pdef = me->pdef;
+        tlo = me->tlo;
+        tn = me->tn;
+        has_or = me->has_or;
       }
-      int si = (int)(sc - c->scopes), nw_plain = 0, non_empty = 0;
-      for (int w = comp_lvw_first_valued(c, si, ln); w >= 0; w = comp_lvw_next_valued(c, w, si, ln)) {
-        if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
-        int w_or = 0;
-        int wv = empty_hash_write_shape(nt, nt_ref(nt, w, "value"), &w_or);
-        if (w_or) { has_or = 1; continue; }
-        if (wv < 0) { non_empty = 1; break; }
-        nw_plain = 1;
-        if (wv < c->node_cap) {
-          SP_VEC_ENSURE(ekh_sc.tpool, ekh_sc.ctpool, ekh_sc.ntpool + 1, 256);
-          ekh_sc.tpool[ekh_sc.ntpool++] = wv;
+      else {
+        int is_param = 0;
+        for (int pi = 0; pi < sc->nparams; pi++) {
+          if (!sc->pnames[pi] || !sp_streq(sc->pnames[pi], ln)) continue;
+          is_param = 1;
+          int dn = sc->pdefault[pi];
+          if (dn >= 0 && dn < c->node_cap && nt_is_hash_kind(nt_kind(nt, dn))) {
+            int den = 0; nt_arr(nt, dn, "elements", &den);
+            if (den == 0) pdef = dn;
+          }
+          break;
         }
-      }
-      if (non_empty) {
-        has_or = 0;
-        ekh_sc.ntpool = tlo;
-        if (!is_param) {
+        int nw_plain = 0, non_empty = 0;
+        for (int w = comp_lvw_first_valued(c, si, ln); w >= 0; w = comp_lvw_next_valued(c, w, si, ln)) {
+          if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
+          int w_or = 0;
+          int wv = empty_hash_write_shape(nt, nt_ref(nt, w, "value"), &w_or);
+          if (w_or) { has_or = 1; continue; }
+          if (wv < 0) { non_empty = 1; break; }
+          nw_plain = 1;
+          if (wv < c->node_cap) {
+            SP_VEC_ENSURE(ekh_sc.tpool, ekh_sc.ctpool, ekh_sc.ntpool + 1, 256);
+            ekh_sc.tpool[ekh_sc.ntpool++] = wv;
+          }
+        }
+        if (non_empty) {
+          has_or = 0;
+          ekh_sc.ntpool = tlo;
+          if (!is_param) {
+            int srcs[32], ns = hash_literal_sources(c, recv, srcs, 32);
+            for (int q = 0; q < ns; q++) {
+              int en = 0; nt_arr(nt, srcs[q], "elements", &en);
+              if (en != 0 || srcs[q] >= c->node_cap) continue;
+              SP_VEC_ENSURE(ekh_sc.tpool, ekh_sc.ctpool, ekh_sc.ntpool + 1, 256);
+              ekh_sc.tpool[ekh_sc.ntpool++] = srcs[q];
+            }
+          }
+        }
+        else if (has_or) {
+          ekh_sc.ntpool = tlo;
+        }
+        else if (!nw_plain && !is_param) {
           int srcs[32], ns = hash_literal_sources(c, recv, srcs, 32);
           for (int q = 0; q < ns; q++) {
             int en = 0; nt_arr(nt, srcs[q], "elements", &en);
@@ -26743,26 +26834,17 @@ static void ekh_sites_ensure(Compiler *c) {
             ekh_sc.tpool[ekh_sc.ntpool++] = srcs[q];
           }
         }
+        tn = ekh_sc.ntpool - tlo;
+        ekh_slot_put(&slot_memo, EKH_LOCAL, si, ln, pdef, tlo, tn, (unsigned char)has_or);
       }
-      else if (has_or) {
-        ekh_sc.ntpool = tlo;
-      }
-      else if (!nw_plain && !is_param) {
-        int srcs[32], ns = hash_literal_sources(c, recv, srcs, 32);
-        for (int q = 0; q < ns; q++) {
-          int en = 0; nt_arr(nt, srcs[q], "elements", &en);
-          if (en != 0 || srcs[q] >= c->node_cap) continue;
-          SP_VEC_ENSURE(ekh_sc.tpool, ekh_sc.ctpool, ekh_sc.ntpool + 1, 256);
-          ekh_sc.tpool[ekh_sc.ntpool++] = srcs[q];
-        }
-      }
-      if (pdef < 0 && !has_or && ekh_sc.ntpool == tlo) continue;
+      if (pdef < 0 && !has_or && tn == 0) continue;
     }
     SP_VEC_ENSURE(ekh_sc.sites, ekh_sc.csites, ekh_sc.nsites + 1, 128);
     ekh_sc.sites[ekh_sc.nsites++] = (EkhSite){
-      recv, av[0], pdef, tlo, ekh_sc.ntpool - tlo, kind, (unsigned char)merging, (unsigned char)has_or
+      recv, av[0], pdef, tlo, tn, kind, (unsigned char)merging, (unsigned char)has_or
     };
   }
+  free(slot_memo.ents);
   free(cands); free(via_recv);
   anh_free(&tp_names);
   free(tp_recv);

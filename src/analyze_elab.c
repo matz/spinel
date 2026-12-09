@@ -253,7 +253,7 @@ struct LoadRecord {
      def on the stack its answer rests on such a guess of (low), and the
      most the defs of its cycle above it answered (mx); while any is asked
      the memo answers stored are journaled too */
-  struct LrDask { int def, low; const char *key; unsigned char g, mx; } dask[LR_DEFINES_DEPTH + 2]; int ndask;
+  struct LrDask { int def, low; const char *key; unsigned char g, mx, ahead; } dask[LR_DEFINES_DEPTH + 2]; int ndask;
   struct { int a, b; const char *name; } *anon_jr; int nanon_jr, canon_jr;
   const char *watch; char *watch_key[2];   /* ...the name a def-watching ask looks for (lr_between_redefines: lr_node_defines counts a def of it as one that defines) and its two memo keys (lr_body_defines: plain, direct), so the answers it keeps are its own */
   unsigned char watch_sg;   /* ...and whether a def of it on a receiver (`def Base.sfx`) counts too (elab_stmt_may_redefine) */
@@ -5243,6 +5243,10 @@ static int lr_body_word_frame(Compiler *c, const int *par, int n, int node) {
    method is a version as any other: the copies an include, extend or prepend makes are the module's def
    versions, whose arms read the module's visibility cell the word writes. */
 static int lr_call_defines(Compiler *c, const char *nm, int direct, int depth, int plain);
+static int lr_call_node_defines(Compiler *c, int n, int direct, int depth);
+static const char *lr_super_name_in(Compiler *c, const int *par, int lim, int n);
+static int lr_super_uses_block(Compiler *c, const char *name);
+static int lr_variable_op_write(NodeKind k);
 static int lr_marshal_load(Compiler *c, int n);
 static int lr_call_plain(Compiler *c, int n);
 /* ...is call n a class_eval, class_exec, module_eval or module_exec with a literal block and no argument (`C.class_eval { def zz; end }`),
@@ -5257,12 +5261,13 @@ static int lr_block_eval(Compiler *c, int n) {
 /* ...does the method body around node (lr_body_around; none: yes) call only
    code the record can follow? Each call it makes itself (in no def nested
    in it, nor a word it holds: those are its own entries) is asked what the
-   methods it may run may do, read from the tree (lr_call_defines with
-   LR_DEFINES_TREE); a super or a yield is code it cannot follow. A body
-   whose call may reach a send, a super, a yield, an eval or a definition
-   form that way is followed as one that may do anything: a non-public
-   entry it makes is no body's version, the readers its calls reach
-   answering from the start,
+   methods it may run may do, read from the tree (lr_call_node_defines /
+   lr_call_defines with LR_DEFINES_TREE, unwrapping literal send and
+   followable super); a yield, a dynamic send, or an unfollowable super is
+   code it cannot follow. A body whose call may reach a dynamic send, a
+   yield, an eval or an unfollowed definition form that way is followed as
+   one that may do anything: a non-public entry it makes is no body's
+   version, the readers its calls reach answering from the start,
    whose answer for a version is its own visibility where CRuby has no
    method yet. So a non-public def or a word in such a body bars its names,
    which keep the public answer they have where the record holds no body
@@ -5279,11 +5284,29 @@ static int lr_body_followed(Compiler *c, const int *par, int n, int node) {
   for (int i = 0; i < m && ok; i++) {
     int id = ids[i], own = 1;
     NodeKind k = nt_kind(nt, id);
-    if (!nt_is_multi_src_kind(k)) continue;
+    if (!nt_is_multi_src_kind(k) && k != NK_BlockArgumentNode && k != NK_ForwardingArgumentsNode &&
+        k != NK_LoadNode && !lr_variable_op_write(k)) continue;
     for (int v = id; own && v >= 0 && v < n && v != body; v = par[v])
       own = v == id || (nt_kind(nt, v) != NK_DefNode && !(nt_kind(nt, v) == NK_CallNode && lr_body_word(nt, v)));
-    if (!own || (k == NK_CallNode && lr_body_word(nt, id))) continue;
-    ok = k == NK_CallNode && (lr_block_eval(c, id) || lr_call_defines(c, nt_str(nt, id, "name"), LR_DEFINES_TREE, 0, lr_call_plain(c, id)) != LR_OPAQUE_DEFINES);
+    if (!own || (k == NK_CallNode && (lr_body_word(nt, id) || nt_int(nt, id, "body_hook", 0)))) continue;
+    if (k == NK_CallNode)
+      ok = lr_block_eval(c, id) || lr_call_node_defines(c, id, LR_DEFINES_TREE, 0) != LR_OPAQUE_DEFINES;
+    else if (nt_is_super_kind(k)) {
+      const char *sup = lr_super_name_in(c, par, n, id);
+      int sblk = nt_ref(nt, id, "block");
+      int fwd_blk = sblk < 0 || nt_kind(nt, sblk) != NK_BlockNode;
+      ok = sup != NULL && (!fwd_blk || !lr_super_uses_block(c, sup)) &&
+           lr_call_defines(c, sup, LR_DEFINES_TREE, 0, 0) != LR_OPAQUE_DEFINES;
+    }
+    else if (k == NK_BlockArgumentNode) {
+      int be = nt_ref(nt, id, "expression");
+      ok = nt_kind(nt, be) == NK_SymbolNode &&
+           lr_call_defines(c, nt_str(nt, be, "value"), LR_DEFINES_TREE, 0, 0) != LR_OPAQUE_DEFINES;
+    }
+    else if (lr_variable_op_write(k))
+      ok = lr_call_defines(c, nt_str(nt, id, "binary_operator"), LR_DEFINES_TREE, 0, 0) != LR_OPAQUE_DEFINES;
+    else
+      ok = 0;
   }
   free(ids);
   lr_version(r, LR_KEY_DEFINES, body, "follows", (LrDef){ body, LR_OPAQUE, (unsigned char)ok, 0, 0, NULL });
@@ -6025,11 +6048,13 @@ static int lr_body_name_free_at(Compiler *c, const int *par, int n, const char *
    entry of that bars it (lr_body_def_version)? Its version opens where the
    body first runs, so the def is no definition the record cannot follow
    (lr_node_defines). Asked first
-   while the walk records, where a class it has not reached yet answers no,
-   and kept (LR_KEY_HELD): a yes is then the answer of the whole record, and
-   a def it does not hold, which lr_body_versions may still record, counts
-   as a definition the record cannot follow, so the calls that run its body
-   stay opaque. SPINEL_ELAB_CHECK asks it again of the finished record
+   while the walk records, where a class it has not reached yet answers no
+   (left unkept until the walk finishes so later asks see the opened class),
+   and kept once true or once recorded (LR_KEY_HELD): a yes is then the
+   answer of the whole record, and a def it does not hold, which
+   lr_body_versions may still record, counts as a definition the record
+   cannot follow, so the calls that run its body stay opaque.
+   SPINEL_ELAB_CHECK asks it again of the finished record
    (lr_check_held). */
 static int lr_body_holds(Compiler *c, int def) {
   LoadRecord *r = c->lrec;
@@ -6038,12 +6063,13 @@ static int lr_body_holds(Compiler *c, int def) {
   return def < r->n && r->at[def] >= 0 && (r->bits[def] & LR_LATE) && lr_body_around(c->nt, par, r->n, def) >= 0 &&
          lr_body_target(c, par, r->n, def, 1, &cls, &sg) && lr_body_def_version(c, par, r->n, def, sg);
 }
-/* ...its first answer, kept */
+/* ...kept once true or once recorded */
 static int lr_body_held(Compiler *c, int def) {
   const LrHist *h = lr_hist(c->lrec, LR_KEY_HELD, def, "", 0);
   if (h && h->n) return h->v[h->n - 1].vis;
   int held = lr_body_holds(c, def);
-  lr_version(c->lrec, LR_KEY_HELD, def, "", (LrDef){ def, LR_OPAQUE, (unsigned char)held, 0, 0, NULL });
+  if (held || c->lrec->recorded)
+    lr_version(c->lrec, LR_KEY_HELD, def, "", (LrDef){ def, LR_OPAQUE, (unsigned char)held, 0, 0, NULL });
   return held;
 }
 
@@ -6291,11 +6317,16 @@ static int lr_callee_defines(Compiler *c, const char *name, int direct, int dept
          another method of the name, which the names hold too, so its body
          only adds to the answer. That answer is kept apart from the one
          asked once the walk has reached it) */
-      if (!tree && !r->recorded && !held && lr_def_ahead(c, d[i].node, p))   /* (a watching ask's under keys of its own) */
-        o = lr_most(o, lr_body_defines_as(c, d[i].node, direct, depth + 1,
-                                          r->watch ? r->watch_ahead_key[direct != 0] : direct ? "ahead-direct" : "ahead"));
-      else if (!tree && !r->recorded && (p.region < 0 ? !held : p.seq >= r->frontier))
+      if (!tree && !r->recorded && !held && lr_def_ahead(c, d[i].node, p)) {   /* (a watching ask's under keys of its own) */
+        int a = lr_body_defines_as(c, d[i].node, direct, depth + 1,
+                                   r->watch ? r->watch_ahead_key[direct != 0] : direct ? "ahead-direct" : "ahead");
+        if (a == LR_OPAQUE_DEFINES && r->ndask > 0) r->dask[r->ndask - 1].ahead = 1;
+        o = lr_most(o, a);
+      }
+      else if (!tree && !r->recorded && (p.region < 0 ? !held : p.seq >= r->frontier)) {
+        if (r->ndask > 0) r->dask[r->ndask - 1].ahead = 1;
         return LR_OPAQUE_DEFINES;
+      }
       else o = lr_most(o, lr_body_defines(c, d[i].node, direct, depth + 1));
       if (o == LR_OPAQUE_DEFINES) return o;
     }
@@ -6640,10 +6671,8 @@ static int lr_variable_op_write(NodeKind k) {
    Thread's, Fiber's, Hash's) runs or keeps the block it is given, the
    caller's, and one that walks its argument (Set's) walks it as a call of
    each on the argument does, which its caller's ask reads */
-static const char *lr_super_name(Compiler *c, int n) {
+static const char *lr_super_name_in(Compiler *c, const int *par, int lim, int n) {
   const NodeTable *nt = c->nt;
-  const int *par = lr_par(c, 1);
-  int lim = c->lrec->n;
   for (int p = par && n >= 0 && n < lim ? par[n] : -1; p >= 0 && p < lim; p = par[p]) {
     NodeKind k = nt_kind(nt, p);
     if (k == NK_DefNode) {
@@ -6657,10 +6686,15 @@ static const char *lr_super_name(Compiler *c, int n) {
     if (k == NK_BlockNode) {
       int call = par[p];
       const char *cn = call >= 0 && call < lim && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
-      if (!cn || is_send_family(cn) || is_load_effect_call(cn) || sp_streq(cn, "new") || sp_streq(cn, "define")) return NULL;
+      if (!cn || is_send_family(cn) || is_load_effect_call(cn) || sp_streq(cn, "new") || sp_streq(cn, "define") ||
+          sp_streq(cn, "proc") || sp_streq(cn, "lambda")) return NULL;
     }
   }
   return NULL;
+}
+
+static const char *lr_super_name(Compiler *c, int n) {
+  return lr_super_name_in(c, lr_par(c, 1), c->lrec->n, n);
 }
 
 /* Does subtree n write local `name` (an assignment or a target of it, at
@@ -6710,7 +6744,8 @@ static int lr_block_def(Compiler *c, int n, int *blocks) {
     if (k == NK_BlockNode) {
       int call = par[p];
       const char *cn = call >= 0 && call < lim && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
-      if (!cn || is_send_family(cn) || is_eval_exec_family(cn) || is_load_effect_call(cn) || sp_streq(cn, "new") || sp_streq(cn, "define"))
+      if (!cn || is_send_family(cn) || is_eval_exec_family(cn) || is_load_effect_call(cn) || sp_streq(cn, "new") || sp_streq(cn, "define") ||
+          sp_streq(cn, "proc") || sp_streq(cn, "lambda"))
         return -1;
     }
   }
@@ -6756,6 +6791,31 @@ static int lr_node_defines(Compiler *c, int n, int direct, int depth) {
   r->nodes_depth--;
   return o;
 }
+/* What does CallNode `n` (already excluding followed visibility words and
+   lr_block_eval) define when run: unwraps literal send/__send__/public_send
+   (checking any program method of each send name on the way) and symbol-arg
+   inject/reduce. Shared by lr_node_defines_at and lr_body_followed. */
+static int lr_call_node_defines(Compiler *c, int n, int direct, int depth) {
+  const NodeTable *nt = c->nt;
+  int used = 0;
+  const char *nm = nt_str(nt, n, "name"), *sent = call_sent_name(nt, n, &used);
+  int o = lr_call_defines(c, sent, direct, depth, lr_call_plain(c, n));
+  int an = 0, a = nt_ref(nt, n, "arguments");
+  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  for (int i = 0; sent != nm && nm && is_send_family(nm) && o != LR_OPAQUE_DEFINES; nm = i < an ? vis_arg_name(nt, av[i++]) : NULL)
+    if (lr_named(c, nm)) o = lr_most(o, lr_callee_defines(c, nm, direct, depth));
+  /* (inject and reduce with no block call the method their last argument
+     names on the accumulator: `[x, y].inject(:plus)` runs x.plus(y), a
+     call of that name; one the source does not spell may run any method.
+     So does one a send runs, `send(:inject, :plus)`: its arguments are
+     the ones after the names the sends take) */
+  int blk = nt_ref(nt, n, "block");
+  if (o != LR_OPAQUE_DEFINES && sent && (is_reduce_alias(sent)) && (an - used == 1 || an - used == 2) &&
+      (blk < 0 || (nt_kind(nt, blk) != NK_BlockNode && nt_kind(nt, blk) != NK_BlockArgumentNode)))
+    o = lr_most(o, lr_call_defines(c, vis_arg_name(nt, av[an - 1]), direct, depth, 0));
+  return o;
+}
+
 static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
   static const NodeKind kinds[] = {
     NK_DefNode, NK_AliasMethodNode, NK_AliasGlobalVariableNode, NK_UndefNode, NK_YieldNode,
@@ -6797,29 +6857,8 @@ static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
      walk, which recorded the body without it: a check after the graft
      reads the body as the walk did) */
   if (k == NK_CallNode && nt_int(nt, n, "body_hook", 0)) return o;
-  /* (a send of a name the source spells runs the method of that name:
-     `__send__(:plus, k)` does what `plus(k)` does; one of a name it cannot
-     read is a call the record cannot read, call_sent_name's NULL. A
-     program's own method of each send's name on the way, which a receiver
-     may answer instead (`x.__send__(:public_send, :m)`), is asked too) */
-  if (k == NK_CallNode && !word && !lr_block_eval(c, n)) {
-    int used = 0;
-    const char *nm = nt_str(nt, n, "name"), *sent = call_sent_name(nt, n, &used);
-    o = lr_most(o, lr_call_defines(c, sent, direct, depth, lr_call_plain(c, n)));
-    int an = 0, a = nt_ref(nt, n, "arguments");
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-    for (int i = 0; sent != nm && nm && is_send_family(nm) && o != LR_OPAQUE_DEFINES; nm = i < an ? vis_arg_name(nt, av[i++]) : NULL)
-      if (lr_named(c, nm)) o = lr_most(o, lr_callee_defines(c, nm, direct, depth));
-    /* (inject and reduce with no block call the method their last argument
-       names on the accumulator: `[x, y].inject(:plus)` runs x.plus(y), a
-       call of that name; one the source does not spell may run any method.
-       So does one a send runs, `send(:inject, :plus)`: its arguments are
-       the ones after the names the sends take) */
-    int blk = nt_ref(nt, n, "block");
-    if (o != LR_OPAQUE_DEFINES && sent && (is_reduce_alias(sent)) && (an - used == 1 || an - used == 2) &&
-        (blk < 0 || (nt_kind(nt, blk) != NK_BlockNode && nt_kind(nt, blk) != NK_BlockArgumentNode)))
-      o = lr_most(o, lr_call_defines(c, vis_arg_name(nt, av[an - 1]), direct, depth, 0));
-  }
+  if (k == NK_CallNode && !word && !lr_block_eval(c, n))
+    o = lr_most(o, lr_call_node_defines(c, n, direct, depth));
   if (lr_variable_op_write(k)) o = lr_most(o, lr_call_defines(c, nt_str(nt, n, "binary_operator"), direct, depth, 0));
   if (o != LR_OPAQUE_DEFINES && !direct && !word && lr_node_dispatches(nt, n)) o = lr_most(o, lr_callbacks_define(c, depth));
   for (int i = 0, nr = nt_num_refs(nt, n); i < nr && o != LR_OPAQUE_DEFINES; i++)
@@ -6858,7 +6897,7 @@ static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
    the check to the root. */
 static int lr_body_defines(Compiler *c, int def, int direct, int depth) {
   LoadRecord *r = c->lrec;
-  return lr_body_defines_as(c, def, direct, depth, r->watch ? r->watch_key[direct != 0] : direct == LR_DEFINES_TREE ? "tree" : direct ? "direct" : "");
+  return lr_body_defines_as(c, def, direct, depth, direct == LR_DEFINES_TREE ? "tree" : r->watch ? r->watch_key[direct != 0] : direct ? "direct" : "");
 }
 /* ...memoized under key */
 static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const char *key) {
@@ -6876,8 +6915,8 @@ static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const
   }
   if (depth > LR_DEFINES_DEPTH || r->ndask >= (int)(sizeof r->dask / sizeof *r->dask)) return LR_OPAQUE_DEFINES;
   int jr0 = r->nanon_jr, me = r->ndask++, o = 0, none = (int)(sizeof r->dask / sizeof *r->dask);
-  r->dask[me].def = def; r->dask[me].key = key;
-  r->dask[me].g = me ? r->dask[me - 1].g : 0;
+  r->dask[me].def = def; r->dask[me].key = key; r->dask[me].ahead = 0;
+  r->dask[me].g = (me && r->dask[me - 1].key == key) ? r->dask[me - 1].g : 0;
   for (;;) {
     r->dask[me].low = none; r->dask[me].mx = 0;
     lr_version(r, LR_KEY_DEFINES, def, key, (LrDef){ def, LR_OPAQUE, r->dask[me].g, 0, 0, NULL });   /* while it is asked */
@@ -6889,8 +6928,18 @@ static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const
     r->dask[me].g = (unsigned char)most;
   }
   r->ndask--;
-  LrHist *m = lr_hist(r, LR_KEY_DEFINES, def, key, 0);
-  m->v[m->n - 1].vis = (unsigned char)o;
+  if (r->dask[me].ahead && !r->recorded) {
+    /* Answer depended on an unreached ahead def before the walk finished:
+       roll back its memo (and any inner memos made under its guess) and
+       propagate to an enclosing !tree ask. */
+    if (me > 0 && r->dask[me - 1].key && !sp_streq(r->dask[me - 1].key, "tree"))
+      r->dask[me - 1].ahead = 1;
+    lr_journal_drop(r, jr0);
+  }
+  else {
+    LrHist *m = lr_hist(r, LR_KEY_DEFINES, def, key, 0);
+    m->v[m->n - 1].vis = (unsigned char)o;
+  }
   if (r->dask[me].low < me) {   /* (a def of a cycle whose root is under it: the root checks its answer) */
     struct LrDask *up = &r->dask[me - 1];
     if (r->dask[me].low < up->low) up->low = r->dask[me].low;
@@ -14608,11 +14657,47 @@ static void lr_rta_node(LrRta *t, int id) {
   int recv, an, ac = 0, d;
   const int *av;
   switch (k) {
-    case NK_SuperNode: case NK_ForwardingSuperNode:
+    case NK_SuperNode: case NK_ForwardingSuperNode: {
       d = elab_body_def(t->c, id);
-      if (d < 0) lr_rta_all(t, 0);
-      else lr_rta_call(t, nt_str(nt, d, "name"), RQ_INST | RQ_CLASS);
+      if (d < 0) { lr_rta_all(t, 0); return; }
+      const char *snm = nt_str(nt, d, "name");
+      int sg = 0, cls = elab_def_definee(t->c, d, &sg);
+      if (cls < 0) {
+        int si = d < t->r->ndscope ? t->r->dscope[d] : 0;
+        const Scope *sc = si > 0 && si < t->c->nscopes ? &t->c->scopes[si] : NULL;
+        if (sc) { cls = sc->class_id; sg = sc->is_cmethod; }
+      }
+      int recorded_on = 0;
+      if (cls >= 0 && cls < t->c->nclasses && snm && lr_super_name(t->c, id) != NULL && elab_body_def(t->c, d) < 0) {
+        const LrHist *h = lr_hist(t->r, cls, sg ? 1 : 0, snm, 0);
+        for (int j = 0; h && j < h->n && !recorded_on; j++)
+          recorded_on = h->v[j].node == d;
+      }
+      if (recorded_on && sg && !comp_class_is_module(t->c, &t->c->classes[cls]) && !lr_chain_open(t->c, cls)) {
+        /* A class method's super searches only above its defining class:
+           singleton mixins on cls, cls's superclass chain, Object/BasicObject
+           singleton chains, and instance methods on Class/Module/Object/Kernel
+           -- never sibling subclasses. */
+        lr_rta_call(t, snm, RQ_INST);
+        const LrClass *kc = lr_class(t->r, cls);
+        int ext = 0;
+        for (int j = 0; kc && j < kc->nmix && !ext; j++)
+          ext = elab_mix_on_singleton(kc->mix[j].kind);
+        if (ext) lr_rta_call(t, snm, RQ_CLASS);
+        else {
+          int sup = lr_super(t->c, cls);
+          if (sup >= LR_MAIN) lr_rta_chain(t, snm, sup, 0);
+          int obj = lr_core(t->r, CORE_OBJECT), bobj = lr_core(t->r, CORE_BASIC_OBJECT);
+          if (obj >= 0 && obj != cls && cls != bobj) lr_rta_chain(t, snm, obj, 0);
+          if (bobj >= 0 && bobj != cls) lr_rta_chain(t, snm, bobj, 0);
+        }
+      }
+      else if (recorded_on && !sg && !comp_class_is_module(t->c, &t->c->classes[cls]))
+        lr_rta_call(t, snm, RQ_INST);
+      else
+        lr_rta_call(t, snm, RQ_INST | RQ_CLASS);
       return;
+    }
     case NK_DefNode:
       /* a def the record did not record: from here; and a C extension's
          dispatch stub, the way its C code calls the program (a method's,
@@ -16817,7 +16902,7 @@ int elab_builtin_lambda(Compiler *c, int call, const int *parent) {
    read of its frame by name (is_local_reflection:
    `binding.local_variable_get(:b)`)? Read from the tree alone, so the
    answer is the same while the record is made and after. */
-static int lr_def_uses_block(const NodeTable *nt, int def) {
+static int lr_def_uses_block(const NodeTable *nt, int def, int count_super) {
   int ps = nt_ref(nt, def, "parameters"), bp = ps >= 0 ? nt_ref(nt, ps, "block") : -1, n = 0, uses = 0;
   const char *bn = bp >= 0 ? nt_str(nt, bp, "name") : NULL;
   int *ids = nt_subtree_ids((NodeTable *)nt, &def, 1, &n);
@@ -16825,7 +16910,7 @@ static int lr_def_uses_block(const NodeTable *nt, int def) {
     const char *nm = nt_str(nt, ids[i], "name");
     switch (nt_kind(nt, ids[i])) {
       case NK_YieldNode: case NK_ForwardingArgumentsNode: uses = 1; break;
-      case NK_SuperNode: case NK_ForwardingSuperNode: uses = nt_ref(nt, ids[i], "block") < 0; break;
+      case NK_SuperNode: case NK_ForwardingSuperNode: uses = count_super && nt_ref(nt, ids[i], "block") < 0; break;
       case NK_BlockArgumentNode: uses = nt_ref(nt, ids[i], "expression") < 0; break;
       case NK_LocalVariableReadNode: uses = bn && nm && sp_streq(nm, bn); break;
       case NK_CallNode: uses = nm && is_local_reflection(nm); break;
@@ -16834,6 +16919,22 @@ static int lr_def_uses_block(const NodeTable *nt, int def) {
   }
   free(ids);
   return uses;
+}
+
+/* May a super of `name` that forwards its caller's block reach a method that
+   runs or inspects that block? Checked over r->defs of `name` (with
+   count_super = 0, since a chained super only reaches another def of `name`
+   in the same list, a core method of `name`, or method_missing). */
+static int lr_super_uses_block(Compiler *c, const char *name) {
+  const LoadRecord *r = c->lrec;
+  int nn = 0, nd = 0;
+  if (!name || r->names_any || r->nanon || core_method_name_any(name) || lr_named(c, "method_missing")) return 1;
+  lr_name_range(r->names, r->nnames, sizeof *r->names, name, &nn);
+  const LrSite *d = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, name, &nd);
+  if (!nd || nd < nn) return 1;
+  for (int i = 0; i < nd; i++)
+    if (lr_def_uses_block(c->nt, d[i].node, 0)) return 1;
+  return 0;
 }
 
 /* Does the program take a method named `name` away anywhere: an undef, an
@@ -16879,7 +16980,7 @@ static int lr_name_drops_block(Compiler *c, const char *name) {
   const LrSite *d = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, name, &nd);
   if (!nd || nd < nn) return 0;
   for (int i = 0; i < nd; i++)
-    if (lr_def_uses_block(c->nt, d[i].node)) return 0;
+    if (lr_def_uses_block(c->nt, d[i].node, 1)) return 0;
   return !lr_name_taken_away(c->nt, name);
 }
 

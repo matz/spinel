@@ -4654,7 +4654,7 @@ int is_codegen_intrinsic_name(const char *n) {
    a module in or refine, load a file, or run code it cannot follow from
    the call (a send, an eval, a block or proc called) */
 int is_load_effect_call(const char *n) {
-  return n && (visibility_of_name(n) || is_method_naming_call(n) || is_mixin_call(n) || is_refine_name(n) ||
+  return n && (visibility_of_name(n) || class_method_vis_of_name(n) || is_method_naming_call(n) || is_mixin_call(n) || is_refine_name(n) ||
                is_using_name(n) || is_code_eval_name(n) || is_eval_exec_family(n) || is_rebinding_reach_call(n) ||
                is_const_set_name(n) || is_remove_const_name(n) || is_const_visibility_name(n) || is_cvar_write_name(n) ||
                is_ivar_remove_name(n) || is_file_load_name(n));

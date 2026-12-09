@@ -8,6 +8,7 @@
  */
 
 #include <ctype.h>
+#include <limits.h>
 #include "sp_core.h"
 #include <math.h>
 #include <stdio.h>
@@ -540,33 +541,92 @@ sp_Time sp_timev_getlocal_off(sp_Time t, int64_t off) {
   return t;
 }
 
-/* is_utc selects gmtime vs localtime, off is UTC offset in seconds,
-   zbuf is the timezone abbreviation (8 bytes). The offset is computed
+/* Exact inverse of sp_time_civil_epoch: convert epoch seconds to broken-down
+   UTC civil fields in O(1) using Howard Hinnant's civil_from_days algorithm.
+   Returns 1 on success, 0 if tm_year would overflow int (leaving bd zeroed,
+   matching gmtime_r returning NULL). */
+static int sp_time_epoch_to_tm(int64_t sec, struct tm *bd) {
+  memset(bd, 0, sizeof(*bd));
+  /* Floored Euclidean division by 86400; avoids sec - 86399 underflow at INT64_MIN. */
+  int64_t days = sec / 86400;
+  int64_t rem = sec % 86400;
+  if (rem < 0) {
+    days--;
+    rem += 86400;
+  }
+  int64_t z = days + 719468;
+  int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+  int64_t doe = z - era * 146097;                                      /* [0, 146096] */
+  int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; /* [0, 399] */
+  int64_t y = yoe + era * 400;
+  int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);               /* [0, 365] */
+  int64_t mp = (5 * doy + 2) / 153;                                    /* [0, 11] */
+  int64_t d = doy - (153 * mp + 2) / 5 + 1;                            /* [1, 31] */
+  int64_t m = mp + (mp < 10 ? 3 : -9);                                 /* [1, 12] */
+  y += (m <= 2);
+  int64_t tm_yr = y - 1900;
+  if (tm_yr < INT_MIN || tm_yr > INT_MAX) return 0;
+
+  /* 1970-01-01 was Thursday (wday = 4). Reduce days % 7 first to avoid overflow. */
+  int wday = (int)(days % 7) + 4;
+  if (wday < 0) wday += 7;
+  else if (wday >= 7) wday -= 7;
+
+  /* Convert March-based doy (0..365) to January-based tm_yday (0..365).
+     For m >= 3, y == yoe + era * 400 so leap(y) depends only on yoe. */
+  int yday;
+  if (m <= 2) {
+    yday = (int)(doy - 306);
+  } else {
+    int leap = ((yoe & 3) == 0 && (yoe % 100 != 0 || yoe == 0));
+    yday = (int)doy + 59 + leap;
+  }
+
+  int r3600 = (int)(rem % 3600);
+  bd->tm_year  = (int)tm_yr;
+  bd->tm_mon   = (int)(m - 1);
+  bd->tm_mday  = (int)d;
+  bd->tm_hour  = (int)(rem / 3600);
+  bd->tm_min   = r3600 / 60;
+  bd->tm_sec   = r3600 % 60;
+  bd->tm_wday  = wday;
+  bd->tm_yday  = yday;
+  bd->tm_isdst = 0;
+  return 1;
+}
+
+static inline int sp_time_add_off(int64_t sec, int32_t off, int64_t *out) {
+  if (off > 0 ? sec > INT64_MAX - off : sec < INT64_MIN - off) return 0;
+  *out = sec + (int64_t)off;
+  return 1;
+}
+
+/* is_utc selects civil conversion vs localtime, off is UTC offset in seconds,
+   zbuf is the timezone abbreviation (SP_TIME_ZBUF bytes). The offset is computed
    (sp_time_local_offset), not read from %z: MSVCRT's %z emits the
    timezone name, not ±HHMM. */
 void sp_timev_vtm(sp_Time t, struct tm *bd, int32_t *off, char *zbuf) {
-  time_t s = (time_t)t.tv_sec;
   if (t.is_utc == 2) {
     /* fixed offset: the civil value is the UTC civil value shifted east */
-    time_t sh = s + (time_t)t.utc_off;
-    if (!gmtime_r(&sh, bd)) memset(bd, 0, sizeof(*bd));
+    int64_t sh;
+    if (!sp_time_add_off(t.tv_sec, t.utc_off, &sh) || !sp_time_epoch_to_tm(sh, bd))
+      memset(bd, 0, sizeof(*bd));
     if (off) *off = t.utc_off;
     if (zbuf) zbuf[0] = 0;
-  }
-else if (t.is_utc) {
-    if (!gmtime_r(&s, bd)) memset(bd, 0, sizeof(*bd));
+  } else if (t.is_utc) {
+    sp_time_epoch_to_tm(t.tv_sec, bd);
     if (off) *off = 0;
     if (zbuf) { zbuf[0]='U'; zbuf[1]='T'; zbuf[2]='C'; zbuf[3]=0; }
-  }
-else if (sp_time_lfixed(t)) {
+  } else if (sp_time_lfixed(t)) {
     /* a local Time whose zone was fixed: the UTC civil value shifted by the kept offset */
-    time_t sh = s + (time_t)t.utc_off;
-    if (!gmtime_r(&sh, bd)) memset(bd, 0, sizeof(*bd));
+    int64_t sh;
+    if (!sp_time_add_off(t.tv_sec, t.utc_off, &sh) || !sp_time_epoch_to_tm(sh, bd))
+      memset(bd, 0, sizeof(*bd));
     bd->tm_isdst = t.ldst;
     if (off) *off = t.utc_off;
     if (zbuf) snprintf(zbuf, SP_TIME_ZBUF, "%s", t.lzn ? t.lzn : "");
-  }
-else {
+  } else {
+    time_t s = (time_t)t.tv_sec;
     int ok = sp_time_local_tm(s, bd) != NULL;
     if (!ok) memset(bd, 0, sizeof(*bd));
     if (off) *off = ok ? sp_time_tm_offset(bd, s) : 0;
@@ -611,19 +671,73 @@ static inline void sp_time_put2(char *p, int v) {
   p[1] = (char)('0' + uv % 10);
 }
 
+/* C-locale English weekday and month names matching CRuby's locale-independent
+   Time#strftime, Time#httpdate, and Time#rfc2822. */
+static const char sp_wday_abbr[7][4] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+static const char *const sp_wday_full[7] = {
+  "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"
+};
+static const uint8_t sp_wday_full_len[7] = { 6, 6, 7, 9, 8, 6, 8 };
+static const char sp_mon_abbr[12][4] = {
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+};
+static const char sp_mon_abbr_up[12][4] = {
+  "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+  "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"
+};
+static const char *const sp_mon_full[12] = {
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December"
+};
+static const uint8_t sp_mon_full_len[12] = { 7, 8, 5, 5, 3, 4, 4, 6, 9, 7, 8, 8 };
+
+/* Format signed 64-bit integer v in base 10 into buf (must hold >= 22 bytes). */
+static size_t sp_time_i64_str(char *buf, int64_t v) {
+  char tmp[24];
+  size_t n = 0;
+  int neg = v < 0;
+  uint64_t mag = neg ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
+  do {
+    tmp[n++] = (char)('0' + (mag % 10));
+    mag /= 10;
+  } while (mag);
+  size_t k = 0;
+  if (neg) buf[k++] = '-';
+  while (n > 0) buf[k++] = tmp[--n];
+  buf[k] = 0;
+  return k;
+}
+
 /* A year as Ruby writes it: zero-padded to four digits with the sign in
    front ("0012", "-0012", "10000"); a positive `width` is the whole field,
    sign included, as in "%4Y" ("-012"). C's %Y is not portable here: glibc
    does not pad it at all, and macOS pads a negative year inside the sign
-   ("-012" for "-0012"). Returns the length written, as snprintf does. */
-static int sp_time_year_field(char *buf, size_t cap, long yr, int width) {
-  const char *sign = yr < 0 ? "-" : "";
-  unsigned long mag = yr < 0 ? 0UL - (unsigned long)yr : (unsigned long)yr;
-  int digits = width > 0 ? width - (yr < 0) : 4;
-  return snprintf(buf, cap, "%s%0*lu", sign, digits > 0 ? digits : 1, mag);
+   ("-012" for "-0012"). Returns the full length that would be written,
+   matching snprintf. */
+static int sp_time_year_field(char *buf, size_t cap, int64_t yr, int width) {
+  int neg = yr < 0;
+  uint64_t mag = neg ? (uint64_t)0 - (uint64_t)yr : (uint64_t)yr;
+  int digits = width > 0 ? width - neg : 4;
+  if (digits < 1) digits = 1;
+  char tmp[24];
+  int nd = 0;
+  do {
+    tmp[nd++] = (char)('0' + (mag % 10));
+    mag /= 10;
+  } while (mag);
+  int pad = digits > nd ? digits - nd : 0;
+  int total = neg + pad + nd;
+  if (cap == 0) return total;
+  size_t pos = 0;
+  if (neg && pos + 1 < cap) buf[pos++] = '-';
+  for (int i = 0; i < pad && pos + 1 < cap; i++) buf[pos++] = '0';
+  while (nd > 0 && pos + 1 < cap) buf[pos++] = tmp[--nd];
+  buf[pos] = 0;
+  return total;
 }
 
-static int sp_time_year_str(char *buf, size_t cap, long yr) {
+static int sp_time_year_str(char *buf, size_t cap, int64_t yr) {
   if (yr >= 0 && yr <= 9999 && cap >= 5) {
     unsigned y = (unsigned)yr;
     buf[0] = (char)('0' + y / 1000);
@@ -640,7 +754,7 @@ static int sp_time_year_str(char *buf, size_t cap, long yr) {
    (sep is ' ' for to_s/inspect, 'T' for ISO 8601), avoiding strftime
    and snprintf on the common path. */
 static size_t sp_time_civil_fmt(char *buf, size_t cap, const struct tm *b, char sep) {
-  int year = sp_time_year_str(buf, cap, (long)b->tm_year + 1900);
+  int year = sp_time_year_str(buf, cap, (int64_t)b->tm_year + 1900);
   if (year < 0 || (size_t)year + 16 > cap) return 0;
   char *p = buf + year;
   p[0] = '-';
@@ -657,11 +771,10 @@ static size_t sp_time_civil_fmt(char *buf, size_t cap, const struct tm *b, char 
   return (size_t)year + 15;
 }
 
-/* Ruby-compatible strftime: C strftime handles the standard directives, but
-   Ruby adds %L/%N (subsec), %s (epoch, which C's %s would take through a LOCAL
-   mktime), %P (lowercase am/pm), the %:z/%::z colon offsets, and width/flag
-   modifiers (%3S, %6N, %10Y). Walk the format, compute those directly, and
-   pad; delegate a bare standard directive to strftime. (#2635, #2636) */
+/* Ruby-compatible strftime: format all common C-locale text, numeric,
+   composite, sub-second, epoch, and offset directives directly without
+   libc strftime/snprintf, delegating only week-number directives
+   (%U/%W/%V/%G/%g) and unfixed-local %Z to libc strftime. (#2635, #2636) */
 static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen);
 const char *sp_timev_strftime(sp_Time t, const char *fmt) { return sp_timev_strftime_n(t, fmt, strlen(fmt)); }
 /* a program's format String, a NUL among its bytes: CRuby copies one like
@@ -677,9 +790,7 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
   if (!fmt) return sp_str_alloc(0);
   const char *fend = fmt + flen;
   /* is_utc is a 3-state kind, not a flag: kind 2 is a fixed offset whose
-     civil fields are the UTC ones shifted by utc_off. Reading it as a
-     boolean sent kind 2 down the gmtime branch, so every field directive
-     rendered UTC under a %z that correctly said otherwise. sp_timev_vtm
+     civil fields are the UTC ones shifted by utc_off. sp_timev_vtm
      resolves all three kinds. */
   struct tm tmv;
   int32_t tm_off;
@@ -692,214 +803,420 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
     if (*p != '%') { out[oi++] = *p; continue; }
     const char *tok = p++;
     int upcase = 0, downcase = 0, pad0 = 0, padsp = 0, nopad = 0, colon = 0;
-    for (;; p++) {
+    for (; p < fend; p++) {
       if (*p == '^') upcase = 1; else if (*p == '#') downcase = 1;
       else if (*p == '0') pad0 = 1; else if (*p == '_') padsp = 1;
       else if (*p == '-') nopad = 1; else break;
     }
-    while (*p == ':') { colon++; p++; }
+    while (p < fend && *p == ':') { colon++; p++; }
     int width = -1;
-    if (*p >= '0' && *p <= '9') {
+    if (p < fend && *p >= '0' && *p <= '9') {
       width = 0;
-      while (*p >= '0' && *p <= '9') {
+      while (p < fend && *p >= '0' && *p <= '9') {
         if (width < 1000000) width = width * 10 + (*p - '0');
         p++;
       }
     }
     /* the E / O locale modifiers select an alternative representation the C
        locale does not have, so the unmodified directive is what they mean (#3705) */
-    while ((*p == 'E' || *p == 'O') && p[1]) p++;
-    char d = *p;
+    while (p + 1 < fend && (*p == 'E' || *p == 'O')) p++;
     /* a format ending in a bare `%` is invalid, not a literal one (#3705) */
-    if (!d) sp_raise_cls("ArgumentError", "invalid format");
-    char val[128]; val[0] = 0;
-    if (d == '%') { val[0] = '%'; val[1] = 0; }
-    else if (d == 's') snprintf(val, sizeof val, "%lld", (long long)t.tv_sec);
-    else if (d == 'L' || d == 'N') {
-      /* a width on %L/%N asks for that many fractional digits, not left
-         padding of the millisecond/nanosecond count (#3705) */
-      int w = width > 0 ? width : (d == 'L' ? 3 : 9);
-      char nb[24]; snprintf(nb, sizeof nb, "%09ld", (long)t.tv_nsec);
-      if (w <= 9) { memcpy(val, nb, (size_t)w); val[w] = 0; }
-      else { strcpy(val, nb); for (int i = 9; i < w && i < 120; i++) val[i] = '0'; val[w < 120 ? w : 120] = 0; }
-      width = -1;  /* width consumed by the subsecond precision */
+    if (p >= fend) sp_raise_cls("ArgumentError", "invalid format");
+    char d = *p;
+    char val[128];
+    size_t vl = 0;
+    int is_space_pad_num = 0;
+    int is_zero_pad_num = 0;
+    int width_pad_space = 0;
+    switch (d) {
+    case '%':
+      val[0] = '%'; vl = 1; width_pad_space = 1;
+      break;
+    case 'n':
+      val[0] = '\n'; vl = 1; width_pad_space = 1;
+      break;
+    case 't':
+      val[0] = '\t'; vl = 1; width_pad_space = 1;
+      break;
+    case 'a': {
+      unsigned wd = (unsigned)tmv.tm_wday < 7 ? (unsigned)tmv.tm_wday : 0;
+      memcpy(val, sp_wday_abbr[wd], 3); vl = 3; width_pad_space = 1;
+      break;
     }
-    else if (d == 'z') {
-      /* bare %z computed from the receiver's own offset, never C strftime's
-         tm_gmtoff -- that field is filled from the tm's construction path and
-         varies by platform, and a fixed-offset time (is_utc == 2) has no tm
-         representation at all (#2635) */
-      long off = (long)tm_off;
-      char sign = off < 0 ? '-' : '+';
-      long a = off < 0 ? -off : off;
-      int oh = (int)(a / 3600), om = (int)((a / 60) % 60), os = (int)(a % 60);
-      if (!colon) {
-        snprintf(val, sizeof val, "%c%02d%02d", sign, oh, om);
-      }
-      else if (colon >= 3) {
-        /* %:::z collapses to the minimal precision that loses nothing */
-        if (os) snprintf(val, sizeof val, "%c%02d:%02d:%02d", sign, oh, om, os);
-        else if (om) snprintf(val, sizeof val, "%c%02d:%02d", sign, oh, om);
-        else snprintf(val, sizeof val, "%c%02d", sign, oh);
-      }
-      else if (colon == 2) snprintf(val, sizeof val, "%c%02d:%02d:%02d", sign, oh, om, os);
-      else snprintf(val, sizeof val, "%c%02d:%02d", sign, oh, om);
+    case 'A': {
+      unsigned wd = (unsigned)tmv.tm_wday < 7 ? (unsigned)tmv.tm_wday : 0;
+      vl = sp_wday_full_len[wd];
+      memcpy(val, sp_wday_full[wd], vl);
+      width_pad_space = 1;
+      break;
     }
-    else if (d == 'P') { char b2[16]; strftime(b2, sizeof b2, "%p", &tmv); for (char *q = b2; *q; q++) *q = (char)tolower((unsigned char)*q); strcpy(val, b2); }
-    /* CRuby names a UTC time "UTC", not the C locale's "GMT"; a fixed-offset
-       time has no zone NAME at all, so %Z is empty there (Time#zone is nil). */
-    else if (d == 'Z' && t.is_utc) { if (t.is_utc == 1) strcpy(val, "UTC"); else val[0] = 0; }
-    /* (a local Time's kept zone name: the broken-down form gmtime made has none) */
-    else if (d == 'Z' && sp_time_lfixed(t)) {
-      const char *z = t.lzn ? t.lzn : "";
-      size_t zl = strlen(z);
-      if (zl < sizeof val) memcpy(val, z, zl + 1);
-      /* (a name past the field buffer goes to the output whole) */
-      else { for (size_t k = 0; k < zl && oi < sizeof(out) - 2; k++) out[oi++] = z[k]; continue; }
+    case 'b':
+    case 'h': {
+      unsigned mo = (unsigned)tmv.tm_mon < 12 ? (unsigned)tmv.tm_mon : 0;
+      memcpy(val, sp_mon_abbr[mo], 3); vl = 3; width_pad_space = 1;
+      break;
     }
-    /* Ruby's %Y is zero-padded to four digits; C's is not, so a year below
-       1000 came out "1" where CRuby writes "0001". Ruby keeps the sign
-       outside the padding, so -1 is "-0001". The directives that contain
-       the year (%F, %c, %v) take it from the same place, and the century
-       and two-digit year round toward minus infinity, as Integer#div and
-       #% do: -12 is century -1, year 88. */
-    else if (d == 'Y' || d == 'G') {
-      long yr = (long)tmv.tm_year + 1900;
-      if (d == 'G') {
-        /* the ISO 8601 week-based year: C computes it, Ruby formats it */
-        char gb[32];
-        if (strftime(gb, sizeof gb, "%G", &tmv)) yr = strtol(gb, NULL, 10);
-      }
-      /* the bare directive pads to four digits; a width, `_` or `-` takes
-         the signed number and the padding below sizes it (the sign counts
-         toward the width, and zeros go after it) */
-      if (width > 0 || padsp || nopad) {
-        snprintf(val, sizeof val, "%ld", yr);
-        if (width <= 0 && padsp) width = 4 + (yr < 0);
-      }
-      else sp_time_year_str(val, sizeof val, yr);
+    case 'B': {
+      unsigned mo = (unsigned)tmv.tm_mon < 12 ? (unsigned)tmv.tm_mon : 0;
+      vl = sp_mon_full_len[mo];
+      memcpy(val, sp_mon_full[mo], vl);
+      width_pad_space = 1;
+      break;
     }
-    else if (d == 'F') {
-      int yn = sp_time_year_str(val, sizeof val, (long)tmv.tm_year + 1900);
+    case 'p':
+      val[0] = tmv.tm_hour < 12 ? 'A' : 'P'; val[1] = 'M'; vl = 2; width_pad_space = 1;
+      break;
+    case 'P':
+      val[0] = tmv.tm_hour < 12 ? 'a' : 'p'; val[1] = 'm'; vl = 2; width_pad_space = 1;
+      break;
+    case 'T':
+    case 'X':
+      sp_time_put2(val, tmv.tm_hour);
+      val[2] = ':';
+      sp_time_put2(val + 3, tmv.tm_min);
+      val[5] = ':';
+      sp_time_put2(val + 6, tmv.tm_sec);
+      vl = 8; width_pad_space = 1; nopad = 0;
+      break;
+    case 'R':
+      sp_time_put2(val, tmv.tm_hour);
+      val[2] = ':';
+      sp_time_put2(val + 3, tmv.tm_min);
+      vl = 5; width_pad_space = 1; nopad = 0;
+      break;
+    case 'r': {
+      int h12 = tmv.tm_hour % 12;
+      if (h12 == 0) h12 = 12;
+      sp_time_put2(val, h12);
+      val[2] = ':';
+      sp_time_put2(val + 3, tmv.tm_min);
+      val[5] = ':';
+      sp_time_put2(val + 6, tmv.tm_sec);
+      val[8] = ' ';
+      val[9] = tmv.tm_hour < 12 ? 'A' : 'P';
+      val[10] = 'M';
+      vl = 11; width_pad_space = 1; downcase = 0; nopad = 0;
+      break;
+    }
+    case 'D':
+    case 'x': {
+      int64_t yr = (int64_t)tmv.tm_year + 1900;
+      int64_t cen = yr >= 0 ? yr / 100 : (yr - 99) / 100;
+      sp_time_put2(val, tmv.tm_mon + 1);
+      val[2] = '/';
+      sp_time_put2(val + 3, tmv.tm_mday);
+      val[5] = '/';
+      sp_time_put2(val + 6, (int)(yr - cen * 100));
+      vl = 8; width_pad_space = 1; nopad = 0;
+      break;
+    }
+    case 'F': {
+      int yn = sp_time_year_str(val, sizeof val, (int64_t)tmv.tm_year + 1900);
       if (yn > 0 && (size_t)yn + 7 <= sizeof val) {
         val[yn] = '-';
         sp_time_put2(val + yn + 1, tmv.tm_mon + 1);
         val[yn + 3] = '-';
         sp_time_put2(val + yn + 4, tmv.tm_mday);
-        val[yn + 6] = 0;
+        vl = (size_t)yn + 6;
       }
+      width_pad_space = 1; nopad = 0;
+      break;
     }
-    else if (d == 'C' || d == 'y' || d == 'x' || d == 'D') {
-      long yr = (long)tmv.tm_year + 1900;
-      long cen = yr >= 0 ? yr / 100 : -((-yr + 99) / 100);
-      long yy = yr - cen * 100;
-      if (d == 'C') snprintf(val, sizeof val, "%02ld", cen);
-      else if (d == 'y') snprintf(val, sizeof val, "%02ld", yy);
-      else snprintf(val, sizeof val, "%02d/%02d/%02ld", tmv.tm_mon + 1, tmv.tm_mday, yy);
+    case 'c': {
+      unsigned wd = (unsigned)tmv.tm_wday < 7 ? (unsigned)tmv.tm_wday : 0;
+      unsigned mo = (unsigned)tmv.tm_mon < 12 ? (unsigned)tmv.tm_mon : 0;
+      memcpy(val, sp_wday_abbr[wd], 3);
+      val[3] = ' ';
+      memcpy(val + 4, sp_mon_abbr[mo], 3);
+      val[7] = ' ';
+      val[8] = tmv.tm_mday >= 10 ? (char)('0' + tmv.tm_mday / 10) : ' ';
+      val[9] = (char)('0' + tmv.tm_mday % 10);
+      val[10] = ' ';
+      sp_time_put2(val + 11, tmv.tm_hour);
+      val[13] = ':';
+      sp_time_put2(val + 14, tmv.tm_min);
+      val[16] = ':';
+      sp_time_put2(val + 17, tmv.tm_sec);
+      val[19] = ' ';
+      int yn = sp_time_year_str(val + 20, sizeof val - 20, (int64_t)tmv.tm_year + 1900);
+      vl = yn > 0 && 20 + (size_t)yn < sizeof val ? 20 + (size_t)yn : 20;
+      width_pad_space = 1; downcase = 0; nopad = 0;
+      break;
     }
-    else if (d == 'c') {
-      size_t n = strftime(val, sizeof val, "%a %b %e %H:%M:%S ", &tmv);
-      if (n) sp_time_year_str(val + n, sizeof val - n, (long)tmv.tm_year + 1900);
-    }
-    else if (d == 'v') {
+    case 'v': {
       /* "%e-%^b-%4Y": the year four wide, sign included */
-      size_t n = strftime(val, sizeof val, "%e-%b-", &tmv);
-      for (size_t k = 0; k < n; k++) val[k] = (char)toupper((unsigned char)val[k]);
-      if (n) sp_time_year_field(val + n, sizeof val - n, (long)tmv.tm_year + 1900, 4);
+      unsigned mo = (unsigned)tmv.tm_mon < 12 ? (unsigned)tmv.tm_mon : 0;
+      val[0] = tmv.tm_mday >= 10 ? (char)('0' + tmv.tm_mday / 10) : ' ';
+      val[1] = (char)('0' + tmv.tm_mday % 10);
+      val[2] = '-';
+      memcpy(val + 3, sp_mon_abbr_up[mo], 3);
+      val[6] = '-';
+      int64_t yr = (int64_t)tmv.tm_year + 1900;
+      int yn = (yr >= 0 && yr <= 9999)
+        ? sp_time_year_str(val + 7, sizeof val - 7, yr)
+        : sp_time_year_field(val + 7, sizeof val - 7, yr, 4);
+      vl = yn > 0 && 7 + (size_t)yn < sizeof val ? 7 + (size_t)yn : 7;
+      width_pad_space = 1; downcase = 0; nopad = 0;
+      break;
     }
-    else if (d == 'g') {
+    case 's':
+      vl = sp_time_i64_str(val, t.tv_sec);
+      break;
+    case 'L':
+    case 'N': {
+      /* a width on %L/%N asks for that many fractional digits, not left
+         padding of the millisecond/nanosecond count (#3705) */
+      int w = width > 0 ? width : (d == 'L' ? 3 : 9);
+      uint32_t ns = (uint32_t)t.tv_nsec;
+      char nb[9];
+      for (int i = 8; i >= 0; i--) { nb[i] = (char)('0' + ns % 10); ns /= 10; }
+      if (w <= 9) {
+        memcpy(val, nb, (size_t)w);
+        vl = (size_t)w;
+      } else {
+        int lim = w < 120 ? w : 120;
+        memcpy(val, nb, 9);
+        memset(val + 9, '0', (size_t)(lim - 9));
+        vl = (size_t)lim;
+      }
+      width = -1;  /* width consumed by the subsecond precision */
+      nopad = padsp = 0;
+      break;
+    }
+    case 'z': {
+      /* bare %z computed from the receiver's own offset, never C strftime's
+         tm_gmtoff -- that field is filled from the tm's construction path and
+         varies by platform, and a fixed-offset time (is_utc == 2) has no tm
+         representation at all (#2635) */
+      int64_t off = (int64_t)tm_off;
+      int64_t a = off < 0 ? -off : off;
+      int oh = (int)(a / 3600), om = (int)((a / 60) % 60), os = (int)(a % 60);
+      val[0] = off < 0 ? '-' : '+';
+      sp_time_put2(val + 1, oh);
+      if (colon == 0) {
+        sp_time_put2(val + 3, om);
+        vl = 5;
+      } else if (colon == 1) {
+        val[3] = ':';
+        sp_time_put2(val + 4, om);
+        vl = 6;
+      } else if (colon == 2) {
+        val[3] = ':';
+        sp_time_put2(val + 4, om);
+        val[6] = ':';
+        sp_time_put2(val + 7, os);
+        vl = 9;
+      } else {
+        /* %:::z collapses to the minimal precision that loses nothing */
+        vl = 3;
+        if (os) {
+          val[3] = ':'; sp_time_put2(val + 4, om);
+          val[6] = ':'; sp_time_put2(val + 7, os);
+          vl = 9;
+        } else if (om) {
+          val[3] = ':'; sp_time_put2(val + 4, om);
+          vl = 6;
+        }
+      }
+      break;
+    }
+    case 'Z':
+      width_pad_space = 1;
+      /* CRuby names a UTC time "UTC", not the C locale's "GMT"; a fixed-offset
+         time has no zone NAME at all, so %Z is empty there (Time#zone is nil). */
+      if (t.is_utc) {
+        if (t.is_utc == 1) { memcpy(val, "UTC", 3); vl = 3; }
+        else vl = 0;
+      } else if (sp_time_lfixed(t)) {
+        const char *z = t.lzn ? t.lzn : "";
+        size_t zl = strlen(z);
+        if (zl < sizeof val) { memcpy(val, z, zl); vl = zl; }
+        else {
+          size_t avail = oi < sizeof(out) - 2 ? (sizeof(out) - 2) - oi : 0;
+          size_t copy = zl < avail ? zl : avail;
+          if (copy) { memcpy(out + oi, z, copy); oi += copy; }
+          continue;
+        }
+      } else {
+        vl = strftime(val, sizeof val, "%Z", &tmv);
+      }
+      break;
+    case 'C': {
+      int64_t yr = (int64_t)tmv.tm_year + 1900;
+      int64_t cen = yr >= 0 ? yr / 100 : (yr - 99) / 100;
+      if (cen >= 0 && cen <= 99) { sp_time_put2(val, (int)cen); vl = 2; }
+      else vl = sp_time_i64_str(val, cen);
+      is_zero_pad_num = (cen >= 0);
+      break;
+    }
+    case 'y': {
+      int64_t yr = (int64_t)tmv.tm_year + 1900;
+      int64_t cen = yr >= 0 ? yr / 100 : (yr - 99) / 100;
+      sp_time_put2(val, (int)(yr - cen * 100));
+      vl = 2;
+      is_zero_pad_num = 1;
+      break;
+    }
+    case 'Y':
+    case 'G': {
+      int64_t yr = (int64_t)tmv.tm_year + 1900;
+      if (d == 'G') {
+        /* the ISO 8601 week-based year: C computes it, Ruby formats it */
+        char gb[32];
+        if (strftime(gb, sizeof gb, "%G", &tmv)) yr = (int64_t)strtoll(gb, NULL, 10);
+      }
+      /* the bare directive pads to four digits; a width, `_` or `-` takes
+         the signed number and the padding below sizes it (the sign counts
+         toward the width, and zeros go after it) */
+      if (width > 0 || padsp || nopad) {
+        vl = sp_time_i64_str(val, yr);
+        if (width <= 0 && padsp) width = 4 + (yr < 0);
+      } else {
+        int yn = sp_time_year_str(val, sizeof val, yr);
+        vl = yn > 0 && (size_t)yn < sizeof val ? (size_t)yn : 0;
+      }
+      break;
+    }
+    case 'g': {
       /* the ISO week-based year's last two digits, rounded as %y is */
       char gb[32];
-      long gy = strftime(gb, sizeof gb, "%G", &tmv) ? strtol(gb, NULL, 10) : (long)tmv.tm_year + 1900;
-      long gc = gy >= 0 ? gy / 100 : -((-gy + 99) / 100);
-      snprintf(val, sizeof val, "%02ld", gy - gc * 100);
+      int64_t gy = strftime(gb, sizeof gb, "%G", &tmv)
+        ? (int64_t)strtoll(gb, NULL, 10)
+        : (int64_t)tmv.tm_year + 1900;
+      int64_t gc = gy >= 0 ? gy / 100 : (gy - 99) / 100;
+      sp_time_put2(val, (int)(gy - gc * 100));
+      vl = 2;
+      is_zero_pad_num = 1;
+      break;
     }
-    /* the numeric fields, as the C locale's strftime writes them (two
-       digits zero-padded, %e %k %l space-padded, %j three digits, %u %w
-       one), written from the fields where each was a call of strftime */
-    else if (strchr("dHMSmjeklIuw", d)) {
-      int v = 0, w = 2, sp = 0;
-      switch (d) {
-        case 'd': v = tmv.tm_mday; break;
-        case 'e': v = tmv.tm_mday; sp = 1; break;
-        case 'H': v = tmv.tm_hour; break;
-        case 'k': v = tmv.tm_hour; sp = 1; break;
-        case 'I': v = tmv.tm_hour % 12 ? tmv.tm_hour % 12 : 12; break;
-        case 'l': v = tmv.tm_hour % 12 ? tmv.tm_hour % 12 : 12; sp = 1; break;
-        case 'M': v = tmv.tm_min; break;
-        case 'S': v = tmv.tm_sec; break;
-        case 'm': v = tmv.tm_mon + 1; break;
-        case 'j': v = tmv.tm_yday + 1; w = 3; break;
-        case 'u': v = tmv.tm_wday ? tmv.tm_wday : 7; w = 1; break;
-        case 'w': v = tmv.tm_wday; w = 1; break;
-      }
-      if (v < 0 || v > 999) snprintf(val, sizeof val, sp ? "%*d" : "%0*d", w, v);
-      else {
-        char dg[3] = { (char)('0' + v / 100), (char)('0' + v / 10 % 10), (char)('0' + v % 10) };
-        int nd = v >= 100 ? 3 : v >= 10 ? 2 : 1, k = 0;
-        for (int i = nd; i < w; i++) val[k++] = sp ? ' ' : '0';
-        for (int i = 3 - nd; i < 3; i++) val[k++] = dg[i];
-        val[k] = 0;
-      }
+    case 'd':
+      sp_time_put2(val, tmv.tm_mday); vl = 2; is_zero_pad_num = 1;
+      break;
+    case 'm':
+      sp_time_put2(val, tmv.tm_mon + 1); vl = 2; is_zero_pad_num = 1;
+      break;
+    case 'H':
+      sp_time_put2(val, tmv.tm_hour); vl = 2; is_zero_pad_num = 1;
+      break;
+    case 'M':
+      sp_time_put2(val, tmv.tm_min); vl = 2; is_zero_pad_num = 1;
+      break;
+    case 'S':
+      sp_time_put2(val, tmv.tm_sec); vl = 2; is_zero_pad_num = 1;
+      break;
+    case 'I': {
+      int h12 = tmv.tm_hour % 12;
+      if (h12 == 0) h12 = 12;
+      sp_time_put2(val, h12); vl = 2; is_zero_pad_num = 1;
+      break;
     }
-    else if (strchr("aAbBcCdDeFgGhHIjklmMnprRSTtuUvVwWxXyYzZ", d)) {
-      /* a standard Ruby directive: format the bare `%X` (we redo width/case
-         ourselves for portability) */
+    case 'e':
+      val[0] = tmv.tm_mday >= 10 ? (char)('0' + tmv.tm_mday / 10) : ' ';
+      val[1] = (char)('0' + tmv.tm_mday % 10);
+      vl = 2; is_space_pad_num = 1; width_pad_space = 1;
+      break;
+    case 'k':
+      val[0] = tmv.tm_hour >= 10 ? (char)('0' + tmv.tm_hour / 10) : ' ';
+      val[1] = (char)('0' + tmv.tm_hour % 10);
+      vl = 2; is_space_pad_num = 1; width_pad_space = 1;
+      break;
+    case 'l': {
+      int h12 = tmv.tm_hour % 12;
+      if (h12 == 0) h12 = 12;
+      val[0] = h12 >= 10 ? (char)('0' + h12 / 10) : ' ';
+      val[1] = (char)('0' + h12 % 10);
+      vl = 2; is_space_pad_num = 1; width_pad_space = 1;
+      break;
+    }
+    case 'j': {
+      int yday1 = tmv.tm_yday + 1;
+      val[0] = (char)('0' + (yday1 / 100) % 10);
+      val[1] = (char)('0' + (yday1 / 10) % 10);
+      val[2] = (char)('0' + yday1 % 10);
+      vl = 3; is_zero_pad_num = 1;
+      break;
+    }
+    case 'u':
+      val[0] = (char)('0' + (tmv.tm_wday ? tmv.tm_wday : 7)); vl = 1;
+      break;
+    case 'w':
+      val[0] = (char)('0' + tmv.tm_wday); vl = 1;
+      break;
+    case 'U':
+    case 'W':
+    case 'V': {
       char f2[3] = { '%', d, 0 };
-      strftime(val, sizeof val, f2, &tmv);
+      vl = strftime(val, sizeof val, f2, &tmv);
+      is_zero_pad_num = 1;
+      break;
     }
-    else {
+    default: {
       /* not a Ruby Time#strftime directive (e.g. `%+`): emit the token
          verbatim -- CRuby does, and a platform's C strftime must not interpret
          it (macOS treats `%+` as date(1), glibc leaves it literal). */
       size_t tl = (size_t)(p - tok) + 1;
-      if (tl < sizeof val) { memcpy(val, tok, tl); val[tl] = 0; }
+      if (tl < sizeof val) { memcpy(val, tok, tl); vl = tl; }
       width = -1; upcase = downcase = 0;
+      break;
     }
-    if (upcase) for (char *q = val; *q; q++) *q = (char)toupper((unsigned char)*q);
+    }
     /* `%#` changes the field's case as a WHOLE: all-uppercase becomes
-       lowercase, anything else becomes uppercase. Per-character swapcase
-       instead turned "January" into "jANUARY" where CRuby answers
-       "JANUARY" -- only fields that are already uppercase (%p, %Z) agreed. */
+       lowercase, anything else becomes uppercase. Runs before `^` so
+       `%^#p` -> "pm" and `%^#a` -> "FRI", matching CRuby. */
     if (downcase) {
       int has_lower = 0;
-      for (char *q = val; *q; q++) if (islower((unsigned char)*q)) { has_lower = 1; break; }
-      for (char *q = val; *q; q++)
-        *q = has_lower ? (char)toupper((unsigned char)*q) : (char)tolower((unsigned char)*q);
+      for (size_t k = 0; k < vl; k++)
+        if (val[k] >= 'a' && val[k] <= 'z') { has_lower = 1; break; }
+      if (has_lower) {
+        for (size_t k = 0; k < vl; k++)
+          if (val[k] >= 'a' && val[k] <= 'z') val[k] = (char)(val[k] - 'a' + 'A');
+      } else {
+        for (size_t k = 0; k < vl; k++)
+          if (val[k] >= 'A' && val[k] <= 'Z') val[k] = (char)(val[k] - 'A' + 'a');
+      }
+    } else if (upcase) {
+      for (size_t k = 0; k < vl; k++)
+        if (val[k] >= 'a' && val[k] <= 'z') val[k] = (char)(val[k] - 'a' + 'A');
     }
-    /* the `-` (no-pad) and `_` (space-pad) modifiers rework the default zero
-       padding that C strftime already applied to a numeric field (#3090) */
     /* the space-padded fields (%e / %k / %l) take `-` (strip) and `0` (zero
        pad) the same way the zero-padded ones take `-` and `_` (#3705) */
-    if ((nopad || pad0) && val[0] == ' ') {
-      size_t sp0 = 0; while (val[sp0] == ' ' && val[sp0 + 1] != 0) sp0++;
-      if (nopad) memmove(val, val + sp0, strlen(val) - sp0 + 1);
-      else for (size_t k = 0; k < sp0; k++) val[k] = '0';
+    if (is_space_pad_num && (nopad || pad0) && vl > 0 && val[0] == ' ') {
+      size_t sp0 = 0;
+      while (sp0 + 1 < vl && val[sp0] == ' ') sp0++;
+      if (nopad) { memmove(val, val + sp0, vl - sp0); vl -= sp0; }
+      else { for (size_t k = 0; k < sp0; k++) val[k] = '0'; }
     }
-    if ((nopad || padsp) && val[0]) {
-      int all_digit = 1;
-      for (char *q = val; *q; q++) if (!isdigit((unsigned char)*q)) { all_digit = 0; break; }
-      if (all_digit) {
-        size_t z = 0; while (val[z] == '0' && val[z + 1] != 0) z++;  /* keep the last digit */
-        if (nopad) memmove(val, val + z, strlen(val) - z + 1);
-        else for (size_t k = 0; k < z; k++) val[k] = ' ';
+    /* the `-` (no-pad) and `_` (space-pad) modifiers rework the default zero
+       padding on numeric fields (#3090) */
+    if (is_zero_pad_num && (nopad || padsp) && vl > 0) {
+      size_t z = 0;
+      while (z + 1 < vl && val[z] == '0') z++;  /* keep the last digit */
+      if (z > 0) {
+        if (nopad) { memmove(val, val + z, vl - z); vl -= z; }
+        else { for (size_t k = 0; k < z; k++) val[k] = ' '; }
       }
     }
-    size_t vl = strlen(val), v0 = 0;
+    size_t v0 = 0;
     if (width > 0 && !nopad && vl < (size_t)width) {
-      /* CRuby pads a width with zeros for a number and with spaces for
-         text (%A %a %B %b %h %p %P %Z), for the composites (%c %x %X %D %F
-         %T %R %r %v), for the blank-padded numbers (%e %k %l) and for %n
-         %t %%; a `0` or `_` flag picks the character either way. Every
-         directive took zeros, so "%10A" was "000Tuesday". */
-      char pc = padsp ? ' ' : pad0 ? '0' : (strchr("AaBbhpPZcxXDFTRrvektlnt%", d) ? ' ' : '0');
+      /* CRuby pads a width with zeros for numbers and with spaces for text,
+         composites, blank-padded numbers (%e %k %l), and %n %t %%; a `0` or
+         `_` flag overrides the character either way. */
+      char pc = padsp ? ' ' : pad0 ? '0' : (width_pad_space ? ' ' : '0');
       /* zeros go after a sign, as CRuby pads "%10s" of -5 to "-000000005"
          and "%10z" to "+000000000"; spaces go before it */
-      if (pc == '0' && (val[0] == '-' || val[0] == '+') && oi < sizeof(out) - 2) { out[oi++] = val[0]; v0 = 1; }
-      for (size_t k = vl; k < (size_t)width && oi < sizeof(out) - 2; k++) out[oi++] = pc;
+      if (pc == '0' && vl > 0 && (val[0] == '-' || val[0] == '+') && oi < sizeof(out) - 2) {
+        out[oi++] = val[0];
+        v0 = 1;
+      }
+      size_t pad_n = (size_t)width - vl;
+      size_t avail = oi < sizeof(out) - 2 ? (sizeof(out) - 2) - oi : 0;
+      if (pad_n > avail) pad_n = avail;
+      if (pad_n) { memset(out + oi, pc, pad_n); oi += pad_n; }
     }
-    (void)tok;
-    for (size_t k = v0; k < vl && oi < sizeof(out) - 2; k++) out[oi++] = val[k];
+    size_t rem_len = vl - v0;
+    size_t avail = oi < sizeof(out) - 2 ? (sizeof(out) - 2) - oi : 0;
+    if (rem_len > avail) rem_len = avail;
+    if (rem_len) { memcpy(out + oi, val + v0, rem_len); oi += rem_len; }
   }
   char *r = sp_str_alloc(oi);
   if (oi) memcpy(r, out, oi);
@@ -930,13 +1247,67 @@ static size_t sp_time_iso_zone(char *buf, size_t n, size_t cap, sp_Time t, int32
   return 6;
 }
 
+/* Write "<Wday>, DD <Mon> <Year> HH:MM:SS " (RFC 1123 / RFC 2822 prefix)
+   into buf, returning length written (0 on overflow). */
+static size_t sp_time_rfc_prefix(char *buf, size_t cap, const struct tm *b) {
+  if (cap < 32) return 0;
+  unsigned wd = (unsigned)b->tm_wday < 7 ? (unsigned)b->tm_wday : 0;
+  unsigned mo = (unsigned)b->tm_mon < 12 ? (unsigned)b->tm_mon : 0;
+  char *p = buf;
+  memcpy(p, sp_wday_abbr[wd], 3); p += 3;
+  *p++ = ',';
+  *p++ = ' ';
+  sp_time_put2(p, b->tm_mday); p += 2;
+  *p++ = ' ';
+  memcpy(p, sp_mon_abbr[mo], 3); p += 3;
+  *p++ = ' ';
+  int yn = sp_time_year_str(p, cap - (size_t)(p - buf), (int64_t)b->tm_year + 1900);
+  if (yn <= 0 || (size_t)(p - buf) + (size_t)yn + 11 > cap) return 0;
+  p += yn;
+  *p++ = ' ';
+  sp_time_put2(p, b->tm_hour); p += 2;
+  *p++ = ':';
+  sp_time_put2(p, b->tm_min); p += 2;
+  *p++ = ':';
+  sp_time_put2(p, b->tm_sec); p += 2;
+  *p++ = ' ';
+  return (size_t)(p - buf);
+}
+
 /* Time#httpdate (RFC 1123, always GMT) and Time#rfc2822, whose UTC time
    is written -0000 as CRuby's time.rb does. */
 const char *sp_timev_httpdate(sp_Time t) {
-  return sp_timev_strftime(sp_timev_utc(t), "%a, %d %b %Y %H:%M:%S GMT");
+  char buf[64];
+  struct tm b;
+  sp_timev_vtm(sp_timev_utc(t), &b, NULL, NULL);
+  size_t n = sp_time_rfc_prefix(buf, sizeof(buf), &b);
+  if (n == 0 || n + 4 > sizeof(buf)) return sp_str_empty;
+  memcpy(buf + n, "GMT", 4);
+  n += 3;
+  const char *r = sp_str_from_bytes(buf, n);
+  sp_str_mark_ascii7(r);
+  return r;
 }
 const char *sp_timev_rfc2822(sp_Time t) {
-  return sp_timev_strftime(t, t.is_utc == 1 ? "%a, %d %b %Y %H:%M:%S -0000" : "%a, %d %b %Y %H:%M:%S %z");
+  char buf[64];
+  struct tm b;
+  int32_t off;
+  sp_timev_vtm(t, &b, &off, NULL);
+  size_t n = sp_time_rfc_prefix(buf, sizeof(buf), &b);
+  if (n == 0 || n + 6 > sizeof(buf)) return sp_str_empty;
+  if (t.is_utc == 1) {
+    memcpy(buf + n, "-0000", 6);
+  } else {
+    int64_t a = off < 0 ? -(int64_t)off : (int64_t)off;
+    buf[n] = off < 0 ? '-' : '+';
+    sp_time_put2(buf + n + 1, (int)(a / 3600));
+    sp_time_put2(buf + n + 3, (int)((a / 60) % 60));
+    buf[n + 5] = 0;
+  }
+  n += 5;
+  const char *r = sp_str_from_bytes(buf, n);
+  sp_str_mark_ascii7(r);
+  return r;
 }
 
 /* RFC 3339 / iso8601. sp_timev_vtm resolves the civil fields and the offset
@@ -1339,7 +1710,7 @@ sp_Time sp_timev_s_httpdate(const char *date) {SP_GC_ROOT_STR(date);
       (year = tp_digits(q + 1, 4, 4, &q)) >= 0 && *q == ' ' &&
       tp_hms(q + 1, &h, &mi, &s, &q) && *q == ' ' &&
       tp_word(q + 1, (const char *const[]){ "GMT" }, 1, &q) >= 0 && tp_skip_ws(q) == end)
-    return sp_timev_utc(sp_timev_s_rfc2822(date));
+    return sp_timev_new_utc(year, mon + 1, day, h, mi, s);
   /* RFC 850: "Sunday, 06-Nov-94 08:49:37 GMT" */
   if (tp_word(p, tp_wday_long, 7, &q) >= 0 && q[0] == ',' && q[1] == ' ' &&
       (day = tp_digits(q + 2, 2, 2, &q)) >= 0 && *q == '-' &&

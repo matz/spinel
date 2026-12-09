@@ -15,3 +15,4 @@ t { Rational(["1/2e19", 1][0]) }
 t { Rational("1e400/0") }
 t { Rational("1e400/0", exception: false) }
 t { Rational("1/2e19", exception: false) }
+t { Rational("1/0.00000000000000000000000000000000000000001") }

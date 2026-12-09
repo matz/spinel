@@ -52,6 +52,11 @@ t { Complex(ctext, exception: false) }
 t { Rational("1/0", exception: false) }
 # a zero denominator under a numerator past an int, and a strict reading after it
 t { Rational("1e400/0", exception: false) }
+# a denominator whose digits pass an sp_int before its last one is no zero
+t { Rational("0.00000000000000000001/0.00000000000000000001") }
+t { Rational("0.00000000000000000001/0.00000000000000000001", exception: false) }
+t { Rational("1/0.000000000000000000000") }
+t { Rational("1e400/0.0000000000000000000000") }
 t { Rational("1" + "0" * 30 + "/0", exception: false) }
 t { Rational("1e400/0") }
 t { Rational(["x", 1][0]) }

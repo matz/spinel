@@ -24,6 +24,10 @@ nil
 [ArgumentError, "invalid value for convert(): \"1+\""]
 nil
 nil
+(1/1)
+(1/1)
+[ZeroDivisionError, "divided by 0"]
+[ZeroDivisionError, "divided by 0"]
 nil
 [ZeroDivisionError, "divided by 0"]
 [ArgumentError, "invalid value for convert(): \"x\""]

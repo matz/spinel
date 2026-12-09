@@ -50254,6 +50254,36 @@ static int an_hash_changed_since(Compiler *c, const NodeTypes *before) {
     if (ty_is_hash(before->ty[id]) && infer_type(c, id) != before->ty[id]) return 1;
   return 0;
 }
+/* Only a still-nil parameter needs the late nil-only decision revisited.
+   Follow its bound argument across calls until no further slot widens. */
+static void widen_late_nil_params(Compiler *c, const NodeTypes *before) {
+  int changed;
+  do {
+    changed = 0;
+    infer_memo_boundary();
+    NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+      if (nt_ref(c->nt, id, "arguments") < 0) continue;
+      Scope *caller = comp_scope_of(c, id);
+      if (caller && !caller->reachable) continue;
+      int entries[CPT_MAX], n = cplan_entries(c, id, entries, CPT_MAX);
+      for (int j = 0; j < n; j++) {
+        if (entries[j] < 0) continue;
+        Scope *m = &c->scopes[entries[j]];
+        for (int i = 0; i < m->nparams; i++) {
+          LocalVar *p = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
+          if (!p || p->type != TY_NIL || p->rbs_seeded) continue;
+          int arg = arg_layout_param_node(c, m, id, i, NULL);
+          if (arg >= 0 && arg < before->n && before->ty[arg] == TY_NIL &&
+              infer_type(c, arg) == TY_POLY) {
+            lv_set_type(p, TY_POLY);
+            changed = 1;
+          }
+        }
+      }
+    }
+  } while (changed);
+}
+
 static void an_phase_late_widen(Compiler *c, NodeTypes *promote_before) {
   /* A non-parameter local that inference never resolved holds a value of unknown
      static type -- a block param bound to an element of a poly receiver, or a
@@ -50262,6 +50292,35 @@ static void an_phase_late_widen(Compiler *c, NodeTypes *promote_before) {
      through the tag-dispatching poly paths. Method params are excluded: the
      backstop above already pins or drops those. Set before the node-type cache
      is rebuilt so reads of the local see poly. */
+  /* The locals a write can give a value other than nil, which the slot's
+     type need not show: `s = nil` then `(s ||= []) << x` left s at TY_NIL,
+     and as nil_only `s&.first` answered nil (infer_call_inner) */
+  const NodeTable *lnt = c->nt;
+  LocalVar **nonnil = NULL; int nnn = 0, nncap = 0;
+  for (int id = 0; id < lnt->count; id++) {
+    NodeKind k = nt_kind(lnt, id);
+    if (k == NK_LocalVariableWriteNode) {
+      int v = nt_ref(lnt, id, "value");
+      if (v >= 0 && nt_kind(lnt, v) == NK_NilNode) continue;
+    }
+    else if (k != NK_LocalVariableOrWriteNode && k != NK_LocalVariableAndWriteNode &&
+             k != NK_LocalVariableOperatorWriteNode && k != NK_LocalVariableTargetNode) continue;
+    const char *wn = nt_str(lnt, id, "name");
+    Scope *ws = wn ? comp_scope_of(c, id) : NULL;
+    LocalVar *wl = ws ? scope_local(ws, wn) : NULL;
+    if (!wl || wl->type != TY_NIL) continue;
+    if (nnn == nncap) { nncap = nncap ? nncap * 2 : 16; nonnil = sp_xrealloc(nonnil, (size_t)nncap * sizeof *nonnil); }
+    nonnil[nnn++] = wl;
+  }
+  if (nnn) {
+    NodeTypes before;
+    node_types_take(c, &before);
+    for (int k = 0; k < nnn; k++)
+      if (!nonnil[k]->rbs_seeded) lv_set_type(nonnil[k], TY_POLY);
+    /* Bind the widened arguments before marking the remaining slots nil-only. */
+    widen_late_nil_params(c, &before);
+    free(before.ty);
+  }
   for (int s = 0; s < c->nscopes; s++)
     for (int i = 0; i < c->scopes[s].nlocals; i++) {
       LocalVar *blv = &c->scopes[s].locals[i];
@@ -50272,6 +50331,7 @@ static void an_phase_late_widen(Compiler *c, NodeTypes *promote_before) {
          its pinned type. */
       if (blv->type == TY_NIL && !blv->rbs_seeded) { lv_set_type(blv, TY_POLY); blv->nil_only = 1; }
     }
+  free(nonnil);
 
   /* A method whose body tail is one of the locals just declared poly still
      carries an UNKNOWN return, which emits a `void` C function -- the value
@@ -50299,7 +50359,10 @@ static void an_phase_late_widen(Compiler *c, NodeTypes *promote_before) {
       if (sc->body < 0) continue;
       if (sc->ret == TY_NIL && !sc->ret_rbs_seeded && !sc->ret_specialized &&
           !sc->cs_synth && !sc->is_lowered_yield) {
-        if (infer_type(c, sc->body) == TY_POLY) { scope_set_ret(sc, TY_POLY); lifted = 1; }
+        /* (or a call on it whose own type is not nil: `h&.size`, which
+           answers nil or the Integer, so the method returns either) */
+        TyKind bt = infer_type(c, sc->body);
+        if (bt == TY_POLY || (!ty_is_unknown_or_void(bt) && bt != TY_NIL)) { scope_set_ret(sc, TY_POLY); lifted = 1; }
         continue;
       }
       if (sc->ret != TY_UNKNOWN) continue;

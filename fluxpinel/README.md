@@ -361,6 +361,11 @@ build/fluxpinel -v
 
 - The runtime of spinel runs inside. A builtin method calls the runtime
   function of spinel where one exists.
+- A plain String literal is frozen, as in the code that spinel compiles.
+  A change of such a String raises a FrozenError. Two literals of the same
+  text are one object. A `# frozen_string_literal: false` comment changes
+  nothing, as in spinel. `--disable=frozen-string-literal` gives the
+  mutable literals of `ruby`.
 - An Integer that overflows becomes a Bignum, as in CRuby (the promote
   mode of spinel). `make INT_OVERFLOW=RAISE` builds an interpreter that
   raises a RangeError on an overflow. A host build (`make host`) raises by
@@ -380,8 +385,8 @@ The command line takes a part of the options of `ruby`:
 - `--enable=list` and `--disable=list` (or `--enable-name`), for the
   features `gems` (`Gem` and `RbConfig` before the program; a `require` of
   `rubygems` or `rbconfig` defines them when they are off) and
-  `frozen_string_literal`; the other features of `ruby` are accepted and
-  change nothing, as Fluxpinel has none of them
+  `frozen_string_literal`, which are on by default; the other features of
+  `ruby` are accepted and change nothing, as Fluxpinel has none of them
 
 With no script and no `-e`, Fluxpinel reads the program from stdin. `-v`
 prints the version of Fluxpinel (one integer in `VERSION`), the commit of

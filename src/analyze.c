@@ -2869,6 +2869,7 @@ static int a_call_lifts_block(Compiler *c, int id) {
         int sc = comp_core_class(c, CORE_STRING);
         int sm = sc >= 0 ? call_target(c, id, sc, name, 0, NULL) : -1;
         if (sm >= 0 && c->scopes[sm].yields) return 1;
+        if (a_reopen_yielder_takes_block(c, id, rt, name)) return 1;
       }
       /* (a Range of Strings, Floats, Times or objects runs the reopening's yielding method with self boxed, through the
          same proc form as an Integer Range's: a `return` in the block leaves for the method around the call) */

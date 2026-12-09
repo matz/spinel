@@ -334,7 +334,9 @@ module OpenSSL
     def self.read(data)
       blob = Native.pkey_read(data)
       raise PKeyError, Native.last_error if blob.empty?
-      return RSA.from_read(blob) if blob.getbyte(0) >= 2
+      kind = blob.getbyte(0)
+      return PKey.ed25519_from_read(blob) if kind >= 4
+      return RSA.from_read(blob) if kind >= 2
       curve_len = blob.getbyte(1)
       curve = blob.byteslice(4, curve_len)
       bytes = blob.byteslice(4 + curve_len, blob.bytesize - 4 - curve_len)
@@ -357,13 +359,41 @@ module OpenSSL
       key
     end
 
-    # Signing from a raw Ed25519 seed; other PKey algorithms use EC or RSA.
+    # An Ed25519 key: from a raw seed, which signs and verifies, or from
+    # PKey.read, which also reads a public key (SubjectPublicKeyInfo, PEM or
+    # DER) that only verifies. Other PKey algorithms use EC or RSA.
     class PKey
       def initialize
         raise TypeError, "PKey is an abstract class"
       end
 
+      # Not CRuby's: PKey.read's answer for an Ed25519 key, 4 and the public
+      # bytes or 5 and the seed.
+      def self.ed25519_from_read(blob)
+        key = PKey.allocate
+        bytes = blob.byteslice(1, 32)
+        if blob.getbyte(0) == 5
+          key.instance_variable_set(:@seed, bytes)
+        else
+          key.instance_variable_set(:@public_bytes, bytes)
+        end
+        key
+      end
+
+      def oid
+        raise RuntimeError, "PKey is not initialized" if @seed.nil? && @public_bytes.nil?
+        "ED25519"
+      end
+
+      # CRuby's: the 32 public bytes, from a public key or from the seed.
+      def raw_public_key
+        return @public_bytes.dup unless @public_bytes.nil?
+        raise RuntimeError, "PKey is not initialized" if @seed.nil?
+        Native.ed25519_public(@seed)
+      end
+
       def sign(digest, data)
+        raise PKeyError, "EVP_DigestSign: not a private key" if @seed.nil? && !@public_bytes.nil?
         raise RuntimeError, "PKey is not initialized" if @seed.nil?
         unless digest.nil? || digest.is_a?(OpenSSL::Digest)
           name = OpenSSL.send(:comparison_string, digest)
@@ -378,7 +408,7 @@ module OpenSSL
       end
 
       def verify(digest, signature, data)
-        raise RuntimeError, "PKEY wasn't initialized!" if @seed.nil?
+        raise RuntimeError, "PKEY wasn't initialized!" if @seed.nil? && @public_bytes.nil?
         md = 0
         unless nil.equal?(digest)
           if OpenSSL::Digest === digest
@@ -393,7 +423,11 @@ module OpenSSL
         begin
           signature = OpenSSL.send(:comparison_string, signature)
           data = OpenSSL.send(:comparison_string, data)
-          result = Native.ed25519_verify(@seed, signature, data, md)
+          result = if @seed.nil?
+                     Native.ed25519_verify_public(@public_bytes, signature, data, md)
+                   else
+                     Native.ed25519_verify(@seed, signature, data, md)
+                   end
           raise PKeyError, Native.last_error if result < 0
           result == 1
         ensure
@@ -459,7 +493,9 @@ module OpenSSL
           key = RSA.pkcs1_public(source)
           raise PKeyError, "Neither PUB key nor PRIV key" if key.nil?
         else
-          raise PKeyError, "incorrect pkey type: id-ecPublicKey" if blob.getbyte(0) < 2
+          kind = blob.getbyte(0)
+          raise PKeyError, "incorrect pkey type: id-ecPublicKey" if kind < 2
+          raise PKeyError, "incorrect pkey type: ED25519" if kind >= 4
           key = RSA.from_read(blob)
         end
         components!(key.n_bytes, key.e_bytes, key.private? ? key.to_der : "")

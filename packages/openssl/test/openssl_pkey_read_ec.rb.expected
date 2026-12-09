@@ -8,8 +8,8 @@ false
 true
 true
 OpenSSL::PKey::RSA
-"unsupported key type: ED25519 (this package reads EC and RSA keys)"
+OpenSSL::PKey::PKey
 "Could not parse PKey"
 OpenSSL::PKey::RSA
-"unsupported key type: DH (this package reads EC and RSA keys)"
+"unsupported key type: DH (this package reads EC, RSA and Ed25519 keys)"
 "EC key without its key bytes"

@@ -1,0 +1,10 @@
+[OpenSSL::PKey::PKey, "ED25519", true]
+[true, false, false, false]
+[OpenSSL::PKey::PKey, "ED25519", true]
+[true, false, false, false]
+["ED25519", true, true]
+true
+[OpenSSL::PKey::PKeyError, "EVP_DigestSign: not a private key"]
+[OpenSSL::PKey::PKeyError, "incorrect pkey type: ED25519"]
+[OpenSSL::PKey::PKeyError, "incorrect pkey type: ED25519"]
+OpenSSL::PKey::PKeyError

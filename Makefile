@@ -2217,6 +2217,10 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB)
 	  $(SPINEL) test/$$t.rb -c --no-line-map -o "$$tmp/oasa.c" >/dev/null 2>&1 || { echo "infer-test: FAIL ($$t: -c)"; ok=0; continue; }; \
 	  grep -qE '^static [^(]*sp_FloatArray \* sp_Member_fit\(' "$$tmp/oasa.c" || { echo "infer-test: FAIL ($$t: an Array of objects from Array.new(0) { C.new } grouped with a Float Array its block reads boxed that Float Array)"; ok=0; }; \
 	done; \
+	$(SPINEL) test/float_table_row_alias_opassign.rb -c --no-line-map -o "$$tmp/ftra.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (float_table_row_alias_opassign: -c)"; ok=0; }; \
+	grep -qE '^static [^(]*sp_PtrArray \* sp_build\(' "$$tmp/ftra.c" && grep -qE '^static [^(]*sp_float sp_total\(sp_PtrArray \*' "$$tmp/ftra.c" || { echo "infer-test: FAIL (float_table_row_alias_opassign: row = t[i] beside an op-assign through each's row grouped the table with its rows and boxed both)"; ok=0; }; \
+	$(SPINEL) test/int_table_row_alias_opassign.rb -c --no-line-map -o "$$tmp/itra.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (int_table_row_alias_opassign: -c)"; ok=0; }; \
+	grep -qE '^static [^(]*sp_int sp_widths\(sp_PtrArray \*' "$$tmp/itra.c" || { echo "infer-test: FAIL (int_table_row_alias_opassign: a top-level table read as the general Array decided the table's site kind and boxed it with its rows)"; ok=0; }; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "infer-test: pass (2 of 2)"; else exit 1; fi
 

@@ -1,0 +1,42 @@
+arg %d
+arg 2
+undefined method 'nope' for an instance of O
+nil
+arg %d
+arg 2
+"2"
+arg %d
+arg 2
+["%d", 2, nil]
+arg %s
+undefined method 'nope' for an instance of O
+nil
+arg %s
+private method 'format' called for an instance of O
+nil
+arg %s
+["%s", 0, nil]
+arg %d
+arg 5
+undefined method 'nope' for an instance of O
+nil
+arg %d
+arg 6
+["%d", "6", nil]
+arg 7
+arg 8
+undefined method 'nope' for an instance of O
+nil
+arg 9
+undefined method 'nope' for an instance of Integer
+nil
+arg 9
+[9, 0, nil]
+arg {q: 1}
+undefined method 'nope' for an instance of Q
+nil
+ZeroDivisionError: divided by 0
+nil
+arg later
+NoMethodError: undefined method 'nope' for an instance of Q
+nil

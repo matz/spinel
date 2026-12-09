@@ -1,0 +1,5 @@
+arg m
+[:mm, ["m"]]
+arg m
+undefined method 'nope' for an instance of M
+nil

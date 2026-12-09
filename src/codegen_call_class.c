@@ -5708,13 +5708,14 @@ static void cls_value_eval_for_effect(Compiler *c, int e, Buf *b) {
 /* Does a builtin class or module value recv (Integer, Comparable, or one
    only the run knows) answer name by the program's reopened Class or Module
    (class_reopen_cmethod)? A constant names which one it is; any other value
-   does when the Module reopening's method is the one every class and module
-   answers by, the Class reopening giving none */
+   does when the Module reopening's instance method is the one every class and
+   module answers by, the Class reopening defining none of its own
+   (reopen_copy_cmethod: not a `def self.x` of either, which only Module or
+   Class answers) */
 static int builtin_cls_reopen_answers(Compiler *c, int id, int recv, const char *name) {
   if (recv >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, recv))) return class_reopen_cmethod(c, id, recv, name) >= 0;
   int rc = comp_core_class(c, CORE_CLASS_REOPEN), mm = module_reopen_class(c);
-  return mm >= 0 && call_target(c, id, mm, name, CT_OWN | CT_CMETHOD, NULL) >= 0 &&
-         (rc < 0 || call_target(c, id, rc, name, CT_OWN | CT_CMETHOD, NULL) < 0);
+  return reopen_copy_cmethod(c, id, mm, name, 1) >= 0 && reopen_copy_cmethod(c, id, rc, name, 1) < 0;
 }
 int builtin_cmethod_name_any(const char *name);
 static int cls_value_call_unanswered(Compiler *c, int id, const char *name) {

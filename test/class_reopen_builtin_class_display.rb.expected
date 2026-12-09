@@ -1,0 +1,24 @@
+C
+M
+C
+M
+CI
+MI
+C M
+C
+M
+CI
+MI
+"hi Comparable"
+"hi Integer"
+1
+"hi Bar"
+:em
+:own
+false
+false
+undefined method 'em' for class Integer
+undefined method 'own' for class Integer
+:em
+:own
+undefined method 'em' for class Integer

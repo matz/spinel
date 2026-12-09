@@ -218,7 +218,9 @@ static const char *nt_intern_key(NodeTable *nt, const char *key, size_t klen) {
 }
 
 static char *nt_val_alloc(NodeTable *nt, const char *val, size_t vlen, unsigned char *pooled) {
-  if (vlen <= 64 && memchr(val, '\0', vlen) == NULL) {
+  int has_nul = vlen > 0 && memchr(val, '\0', vlen) != NULL;
+  if (has_nul) nt->has_nul_str = 1;
+  if (vlen <= 64 && !has_nul) {
     *pooled = 1;
     SpSymId sid = nt_sym_intern(nt, val, vlen);
     return (char *)nt->sym_cstr[sid];

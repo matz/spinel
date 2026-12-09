@@ -11880,7 +11880,6 @@ static const SelfOnlyFacts *self_only_facts(Compiler *c) {
     if (an) sof_push(&fp->named, &fp->nnamed, &fp->cnamed, an);
     else fp->dynamic = 1;
   }
-  ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
   /* A Method `obj.method(x)` makes runs obj's own lookup of the name, as a
      call does: only its super_method, or an unbind bound to another object,
      runs an ancestor's on a subclass's self. Without either in the program
@@ -11888,22 +11887,27 @@ static const SelfOnlyFacts *self_only_facts(Compiler *c) {
      aasm's `record.method(subject)`, whose arms name each method, had
      Date#marshal_load's `initialize(jd, sg, nil, ...)` checked against
      DateTime's. */
-  int reach_up = 0;
-  for (int i = 0; i < n && !reach_up; i++) {
-    const char *cn = nt_str(nt, ids[i], "name");
-    reach_up = sof_reach_up_name(cn);
-  }
-  static const NodeKind lit_kinds[] = { NK_SymbolNode, NK_StringNode };
-  for (size_t q = 0; q < sizeof lit_kinds / sizeof lit_kinds[0] && !reach_up; q++) {
-    int ln = 0;
-    const int *lids = nt_nodes_of_kind(nt, lit_kinds[q], &ln);
-    for (int i = 0; i < ln && !reach_up; i++) {
-      const char *v = nt_str(nt, lids[i], lit_kinds[q] == NK_SymbolNode ? "value" : "content");
-      reach_up = sof_reach_up_name(v);
+  int reach_up = an_calls_named_first(c, "super_method") >= 0 || an_calls_named_first(c, "unbind") >= 0;
+  if (!reach_up &&
+      (nt->has_nul_str || nt_sym_lookup(nt, "super_method", 12) || nt_sym_lookup(nt, "unbind", 6))) {
+    static const NodeKind lit_kinds[] = { NK_SymbolNode, NK_StringNode };
+    for (size_t q = 0; q < sizeof lit_kinds / sizeof lit_kinds[0] && !reach_up; q++) {
+      int ln = 0;
+      const int *lids = nt_nodes_of_kind(nt, lit_kinds[q], &ln);
+      for (int i = 0; i < ln && !reach_up; i++) {
+        const char *v = nt_str(nt, lids[i], lit_kinds[q] == NK_SymbolNode ? "value" : "content");
+        reach_up = sof_reach_up_name(v);
+      }
     }
   }
   fp->reach_up = reach_up;
-  for (int i = 0; i < n; i++) sof_scan_call(nt, ids[i], fp);
+  static const char *const sof_call_names[] = {
+    "alias_method", "remove_method", "instance_method", "public_instance_method",
+    "method", "public_method", "singleton_method", NULL
+  };
+  for (int qi = 0; sof_call_names[qi]; qi++)
+    for (int id = an_calls_named_first(c, sof_call_names[qi]); id >= 0; id = an_calls_named_next(id))
+      sof_scan_call(nt, id, fp);
   if (fp->nsup) qsort(fp->sup, (size_t)fp->nsup, sizeof *fp->sup, sof_cmp);
   if (fp->nnamed) qsort(fp->named, (size_t)fp->nnamed, sizeof *fp->named, sof_cmp);
   if (fp->nbnamed) qsort(fp->bnamed, (size_t)fp->nbnamed, sizeof *fp->bnamed, sof_cmp);

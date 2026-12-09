@@ -40045,12 +40045,32 @@ static int kwb_seq(NodeTable *nt, const int *st, int n) {
   int p = ast_paren(nt, s);
   return p;
 }
+/* Kernel's raise of `cls`, whatever raise the program defines */
+static int kwb_raise(NodeTable *nt, const char *cls, int msg) {
+  int ra[2] = { kwb_const(nt, cls), msg };
+  int r = sd_call(nt, "raise", -1, ra, 2);
+  nt_node_set_int(nt, r, "kernel_recv", 1);
+  nt_mark_builtin_call(nt, r);
+  return r;
+}
+/* The Hash of the `**` operand in local hn: nil is none, and an answer of
+   to_hash that is no Hash is CRuby's TypeError */
 static int kwb_conv(NodeTable *nt, Scope *sc, const char *hn) {
-  int hc = kwb_const(nt, "Hash"), eh = nt_new_node(nt, "HashNode");
+  int hc = kwb_const(nt, "Hash"), eh = nt_new_node(nt, "HashNode"), hc2 = kwb_const(nt, "Hash");
   nt_node_set_arr(nt, eh, "elements", NULL, 0);
+  char tn[40];
+  snprintf(tn, sizeof tn, "%st", hn);
+  int cn = sd_bcall(nt, "to_s", sd_bcall(nt, "class", kwb_lv(nt, sc, hn, -1), NULL, 0), NULL, 0);
+  int cn2 = nt_clone_subtree(nt, cn), into = nt_new_frozen_str_like(nt, -1, " into Hash ("), gives = nt_new_frozen_str_like(nt, -1, "#to_hash gives ");
+  int got = sd_if(nt, sd_bcall(nt, "nil?", kwb_lv(nt, sc, tn, -1), NULL, 0), nt_new_frozen_str_like(nt, -1, "nil"),
+                  sd_bcall(nt, "to_s", sd_bcall(nt, "class", kwb_lv(nt, sc, tn, -1), NULL, 0), NULL, 0));
+  int end = nt_new_frozen_str_like(nt, -1, ")"), msg = nt_new_frozen_str_like(nt, -1, "can't convert ");
+  int parts[6] = { cn, into, cn2, gives, got, end };
+  for (int i = 0; i < 6; i++) msg = sd_bcall(nt, "+", msg, &parts[i], 1);
+  int st[2] = { kwb_lv(nt, sc, tn, sd_call(nt, "to_hash", kwb_lv(nt, sc, hn, -1), NULL, 0)),
+                sd_if(nt, sd_bcall(nt, "is_a?", kwb_lv(nt, sc, tn, -1), &hc2, 1), kwb_lv(nt, sc, tn, -1), kwb_raise(nt, "TypeError", msg)) };
   return sd_if(nt, sd_bcall(nt, "nil?", kwb_lv(nt, sc, hn, -1), NULL, 0), eh,
-               sd_if(nt, sd_bcall(nt, "is_a?", kwb_lv(nt, sc, hn, -1), &hc, 1), kwb_lv(nt, sc, hn, -1),
-                     sd_call(nt, "to_hash", kwb_lv(nt, sc, hn, -1), NULL, 0)));
+               sd_if(nt, sd_bcall(nt, "is_a?", kwb_lv(nt, sc, hn, -1), &hc, 1), kwb_lv(nt, sc, hn, -1), kwb_seq(nt, st, 2)));
 }
 static int kwb_reject(NodeTable *nt, Scope *sc, const char *xn) {
   int one = nt_new_node(nt, "IntegerNode");
@@ -40061,11 +40081,10 @@ static int kwb_reject(NodeTable *nt, Scope *sc, const char *xn) {
   int lb = nt_new_frozen_str_like(nt, -1, "["), rb = nt_new_frozen_str_like(nt, -1, "]"), co = nt_new_frozen_str_like(nt, -1, ": ");
   int ls = sd_bcall(nt, "delete_suffix", sd_bcall(nt, "delete_prefix", sd_bcall(nt, "inspect", kwb_lv(nt, sc, xn, -1),
                                                                                  NULL, 0), &lb, 1), &rb, 1);
-  int ra[2] = { kwb_const(nt, "ArgumentError"),
-                sd_bcall(nt, "+", sd_bcall(nt, "+", sd_bcall(nt, "+", nt_new_frozen_str_like(nt, -1, "unknown keyword"), &pl, 1), &co, 1),
-                         &ls, 1) };
+  int msg = sd_bcall(nt, "+", sd_bcall(nt, "+", sd_bcall(nt, "+", nt_new_frozen_str_like(nt, -1, "unknown keyword"), &pl, 1), &co, 1),
+                     &ls, 1);
   return sd_if(nt, sd_bcall(nt, "empty?", kwb_lv(nt, sc, xn, -1), NULL, 0), nt_new_node(nt, "NilNode"),
-               sd_call(nt, "raise", -1, ra, 2));
+               kwb_raise(nt, "ArgumentError", msg));
 }
 /* The one keyword `key` (`dflt` the node kind of its default) a builtin takes, out of the `**h` that passes it:
    `key: (hn = h; vn = hn's conversion; kn = vn.keys; xn = kn - [key]; xn empty or the unknown keyword raises;
@@ -40105,7 +40124,18 @@ static int kwb_explicit(NodeTable *nt, const char *kname, const char *dflt, int 
         raise(ArgumentError, "expected true or false as exception: " + e.inspect))
 
    an unknown keyword raising where v is read (kwb_explicit). A literal
-   `exception: true` is the call without it. */
+   `exception: true` is the call without it. Two operands of Rational or
+   Complex have no nil-answering arm: theirs is the strict form, a failed
+   conversion rescued (conv_soft_pair). */
+static int conv_soft_pair(NodeTable *nt, int strict) {
+  int ex[2] = { kwb_const(nt, "ArgumentError"), kwb_const(nt, "TypeError") }, nil = nt_new_node(nt, "NilNode");
+  int rs = nt_new_node(nt, "RescueNode"), bg = nt_new_node(nt, "BeginNode");
+  nt_node_set_arr(nt, rs, "exceptions", ex, 2);
+  nt_node_set_ref(nt, rs, "statements", ast_stmts(nt, &nil, 1));
+  nt_node_set_ref(nt, bg, "statements", ast_stmts(nt, &strict, 1));
+  nt_node_set_ref(nt, bg, "rescue_clause", rs);
+  return bg;
+}
 int desugar_conv_keywords(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const char *const names[] = { "Integer", "Float", "Rational", "Complex", NULL };
@@ -40116,7 +40146,7 @@ int desugar_conv_keywords(Compiler *c) {
     char name[16];
     snprintf(name, sizeof name, "%s", nt_str(nt, id, "name"));
     /* (a program's own conversion binds its own keywords) */
-    if (an_scopes_named_first(c, name) >= 1) continue;
+    if (an_scopes_named_first(c, name) >= 1 && cplan_user_fresh(c, id).mi >= 0) continue;
     int an = nt_ref(nt, id, "arguments"), n = 0, en = 0, args[4], kw[4];
     const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
     if (n < 2 || n > 3 || nt_kind(nt, av[n - 1]) != NK_KeywordHashNode || nt_argv_has_splat(nt, av, n)) continue;
@@ -40125,7 +40155,7 @@ int desugar_conv_keywords(Compiler *c) {
     int k0 = en == 1 && nt_kind(nt, el[0]) == NK_AssocNode ? nt_ref(nt, el[0], "key") : -1, v = -1;
     if (k0 >= 0 && nt_kind(nt, k0) == NK_SymbolNode && kwb_is(nt_str(nt, k0, "value"), "exception")) {
       v = nt_ref(nt, el[0], "value");
-      if (nt_kind(nt, v) == NK_FalseNode) continue;
+      if (nt_kind(nt, v) == NK_FalseNode && (n == 2 || kwb_is(name, "Integer") || kwb_is(name, "Float"))) continue;
     }
     if (en == 0 || nt_kind(nt, v) == NK_TrueNode) {
       nt_node_set_arr(nt, an, "arguments", args, n - 1);
@@ -40150,13 +40180,15 @@ int desugar_conv_keywords(Compiler *c) {
     nt_node_set_arr(nt, kh, "elements", &as, 1);
     kw[pos] = kh;
     int insp = sd_bcall(nt, "inspect", nt_clone_subtree(nt, e), NULL, 0);
-    int ra[2] = { kwb_const(nt, "ArgumentError"),
-                  sd_bcall(nt, "+", nt_new_frozen_str_like(nt, -1, "expected true or false as exception: "), &insp, 1) };
-    int strict = sd_call(nt, name, -1, args, pos), soft = sd_call(nt, name, -1, kw, pos + 1);
+    int bad = kwb_raise(nt, "ArgumentError",
+                        sd_bcall(nt, "+", nt_new_frozen_str_like(nt, -1, "expected true or false as exception: "), &insp, 1));
+    int pair = pos == 2 && !kwb_is(name, "Integer") && !kwb_is(name, "Float");
+    int strict = sd_call(nt, name, -1, args, pos), soft = sd_call(nt, name, -1, kw, pair ? pos : pos + 1);
     if (nt_int(nt, id, "kernel_recv", 0)) { nt_node_set_int(nt, strict, "kernel_recv", 1); nt_node_set_int(nt, soft, "kernel_recv", 1); }
+    if (pair) soft = conv_soft_pair(nt, soft);
     int tn = nt_new_node(nt, "TrueNode"), fn = nt_new_node(nt, "FalseNode");
     pre[npre++] = sd_if(nt, sd_bcall(nt, "equal?", nt_clone_subtree(nt, e), &tn, 1), strict,
-                        sd_if(nt, sd_bcall(nt, "equal?", e, &fn, 1), soft, sd_call(nt, "raise", -1, ra, 2)));
+                        sd_if(nt, sd_bcall(nt, "equal?", e, &fn, 1), soft, bad));
     nt_node_set_type(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", ast_stmts(nt, pre, npre));
     nt_node_set_ref(nt, id, "arguments", -1);

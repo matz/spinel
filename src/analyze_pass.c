@@ -9733,20 +9733,34 @@ static int recv_class_set_at(Compiler *c, int recv, char *set, int depth) {
    (class_value_escapes). */
 static struct { char *set; int call, ok, n, count; } rcs_cache = { NULL, -1, 0, -1, -1 };
 
-/* Does the program define an instance method `class` or `superclass` of its
-   own (`def class = B`)? Then `x.class` answers what that method does, not x's
-   class (counted once per scope count) */
-static int program_defines_class_reader(Compiler *c) {
-  static int at = -1, ans = 0;
-  if (at == c->nscopes) return ans;
-  ans = 0;
-  for (int i = 0; i < c->nscopes && !ans; i++) {
+/* The program's own defs of `class` (instance side) and `superclass` (class
+   side), listed once per scope count: x.class answers what such a def
+   returns, not x's class (`def class = B`) */
+static int *crd_scopes, crd_n, crd_at = -1;
+static void class_readers_list(Compiler *c) {
+  if (crd_at == c->nscopes) return;
+  crd_n = 0;
+  for (int i = 0; i < c->nscopes; i++) {
     const Scope *sc = &c->scopes[i];
-    ans = !sc->is_cmethod && sc->class_id >= 0 && sc->name &&
-          (sp_streq(sc->name, "class") || sp_streq(sc->name, "superclass"));
+    if (sc->class_id < 0 || !sc->name) continue;
+    if (sp_streq(sc->name, sc->is_cmethod ? "superclass" : "class")) {
+      crd_scopes = sp_xrealloc(crd_scopes, sizeof *crd_scopes * (size_t)(crd_n + 1));
+      crd_scopes[crd_n++] = i;
+    }
   }
-  at = c->nscopes;
-  return ans;
+  crd_at = c->nscopes;
+}
+/* May `x.class` (side 0) or `K.superclass` (side 1), x an instance of k or of
+   a class below it, run such a def: one on k's chain, below k, or in a module */
+static int class_reader_may_run(Compiler *c, int k, int side) {
+  class_readers_list(c);
+  for (int i = 0; i < crd_n; i++) {
+    const Scope *sc = &c->scopes[crd_scopes[i]];
+    if (sc->is_cmethod != side) continue;
+    int d = sc->class_id;
+    if (d == k || is_descendant(c, k, d) || is_descendant(c, d, k) || comp_class_is_module(c, &c->classes[d])) return 1;
+  }
+  return 0;
 }
 
 int dynamic_new_may_reach(Compiler *c, int call_id, int cid) {
@@ -9760,8 +9774,7 @@ int dynamic_new_may_reach(Compiler *c, int call_id, int cid) {
   }
   else if (nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "name") &&
            (sp_streq(nt_str(nt, recv, "name"), "class") ||
-            sp_streq(nt_str(nt, recv, "name"), "superclass")) &&
-           !program_defines_class_reader(c)) {
+            sp_streq(nt_str(nt, recv, "name"), "superclass"))) {
     int of = nt_ref(nt, recv, "receiver");
     if (sp_streq(nt_str(nt, recv, "name"), "class") &&
         (of < 0 || nt_kind(nt, of) == NK_SelfNode) && s && !s->is_cmethod && s->class_id >= 0)
@@ -9773,12 +9786,14 @@ int dynamic_new_may_reach(Compiler *c, int call_id, int cid) {
     else if (sp_streq(nt_str(nt, recv, "name"), "superclass") && of >= 0 &&
              (nt_is_const_ref_kind(nt_kind(nt, of))) &&
              const_node_class_index(c, of) >= 0) {
+      if (class_reader_may_run(c, const_node_class_index(c, of), 1)) return 1;
       for (int a = c->classes[const_node_class_index(c, of)].parent; a >= 0; a = c->classes[a].parent)
         if (a == cid) return 1;
       return 0;
     }
     else return 1;
   }
+  if (self_cid >= 0 && class_reader_may_run(c, self_cid, 0)) return 1;
   if (self_cid >= 0) return cid == self_cid || is_descendant(c, cid, self_cid);
   /* a receiver that is one of a known set of constants reaches just those */
   if (rcs_cache.call != call_id || rcs_cache.n != c->nclasses || rcs_cache.count != nt->count) {

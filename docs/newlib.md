@@ -25,7 +25,8 @@ sources together into its firmware with the board's own cross compiler.
 ## What you need
 
 - A cross compiler whose C library is newlib, such as arm-none-eabi-gcc or
-  an ESP32 toolchain's gcc.
+  an ESP32 toolchain's gcc, or picolibc, which defines `__NEWLIB__` too
+  (`--specs=picolibc.specs`).
 - The system calls any newlib program needs from the board (`_write`,
   `_read`, `_sbrk`, `_gettimeofday`, ...): the board's own, or semihosting
   (`--specs=rdimon.specs`).
@@ -170,7 +171,8 @@ runtime calls, such as `getline` and `lstat`. `lib/newlib/sp_newlib.c`
 defines each one the runtime reaches as a weak function: it fails with
 `ENOSYS`, or answers as a board with no processes, users or signals does
 (`getuid` is 0, `sigprocmask` succeeds, `umask` is 022); `getline` and
-`lstat` call newlib's `__getline` and `stat`.
+`lstat` call newlib's `__getline` and `stat` (picolibc has `getline` of
+its own).
 
 Four calls are inline functions of the `lib/newlib` header that declares
 them, where the environment does not declare them, so they need no archive:
@@ -257,4 +259,14 @@ M-profile core (Cortex-M33, Cortex-M0+) runs as:
 ```sh
 make newlib-test NEWLIB_ARCH="-mcpu=cortex-m33 -mthumb" NEWLIB_RUN="qemu-arm -cpu cortex-m33"
 make newlib-test NEWLIB_ARCH="-mcpu=cortex-m0plus -mthumb" NEWLIB_RUN="qemu-arm -cpu cortex-m0"
+```
+
+picolibc's startup code does not run under `qemu-arm`; a Cortex-M3 board
+under `qemu-system-arm` runs it, with `test/newlib/board.c` for the calls
+its semihosting leaves out:
+
+```sh
+make newlib-test NEWLIB_CC="arm-none-eabi-gcc --specs=picolibc.specs" \
+  NEWLIB_ARCH="-mcpu=cortex-m3 -mthumb" NEWLIB_LDFLAGS="--oslib=semihost --crt0=hosted" \
+  NEWLIB_RUN="qemu-system-arm -M mps2-an385 -nographic -monitor none -serial none -semihosting-config enable=on,target=native -kernel"
 ```

@@ -1,13 +1,15 @@
 # embed_gen.rb -- the Ruby files of the libraries, as a table of C.
 #
-# Usage: ruby tools/embed_gen.rb NAME=DIR... [--extra NAME=DIR...] > embed.inc
+# Usage: ruby tools/embed_gen.rb NAME=DIR... [--extra NAME=DIR...]
+#                                [--file PATH=FILE...] > embed.inc
 #
 # Each NAME=DIR is a directory of Ruby files and its name in the binary:
 # DIR/a/b.rb goes in as /@fluxpinel/NAME/a/b.rb. Before --extra, the
 # directories are those of the libraries: a directory named test is not a
 # part of a library and does not go in. After --extra, they are the
 # directories of a program (EMBED_EXTRA of the Makefile), and each .rb file
-# goes in. The output is
+# goes in. After --file, each PATH=FILE is one file of a program
+# (`xpin compile`): FILE goes in as /@fluxpinel/PATH. The output is
 #
 #   static const struct { const char *path; const unsigned char *src; size_t len; } fx_embed_files[]
 #
@@ -17,14 +19,25 @@
 
 ROOT = "/@fluxpinel"
 
-abort "usage: ruby tools/embed_gen.rb NAME=DIR... [--extra NAME=DIR...]" if ARGV.empty?
+abort "usage: ruby tools/embed_gen.rb NAME=DIR... [--extra NAME=DIR...] [--file PATH=FILE...]" if ARGV.empty?
 
 extra = false
+single = false
 names = {}
 files = ARGV.flat_map do |arg|
   if arg == "--extra"
     extra = true
     next []
+  end
+  if arg == "--file"
+    single = true
+    next []
+  end
+  if single
+    path, file = arg.split("=", 2)
+    abort "embed_gen: #{arg} is not PATH=FILE" if file.nil? || path.empty? || path.start_with?("/")
+    abort "embed_gen: no file #{file}" unless File.file?(file)
+    next [["#{ROOT}/#{path}", File.binread(file)]]
   end
   name, dir = arg.split("=", 2)
   abort "embed_gen: #{arg} is not NAME=DIR" if dir.nil? || name.empty?

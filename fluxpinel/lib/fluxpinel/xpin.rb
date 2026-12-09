@@ -15,6 +15,7 @@ require_relative "xpin/record"
 require_relative "xpin/state"
 require_relative "xpin/fills"
 require_relative "xpin/build"
+require_relative "xpin/compile"
 require_relative "xpin/run"
 require_relative "xpin/status"
 require_relative "xpin/check"
@@ -31,6 +32,7 @@ module Fluxpinel
       prog, kit_conf, name, *args = argv
       case name
       when "build" then Build.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
+      when "compile" then return Compile.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
       when "run" then Run.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
       when "status" then return Status.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)
       when "check" then return Check.new(prog, Kit.read(kit_conf), Dir.pwd).run(args)

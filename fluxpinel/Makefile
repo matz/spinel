@@ -215,12 +215,18 @@ KIT = $(FX_HOME)/kit
 KIT_SPINEL = $(FX_HOME)/spinel
 KIT_GEN = $(KIT)/gen
 KIT_CONF = $(KIT)/kit.conf
+KIT_LIB = $(FX_HOME)/lib
 else
 KIT = $(CURDIR)
 KIT_SPINEL = $(SPINEL)
 KIT_GEN = $(CURDIR)/$(BUILD)
 KIT_CONF = $(CURDIR)/$(BUILD)/kit.conf
+KIT_LIB = $(CURDIR)/lib
 endif
+# The three directories of the Ruby files of the libraries, which
+# `xpin compile` puts in a binary (tools/embed_gen.rb).
+KIT_PACKAGES = $(KIT_SPINEL)/packages
+KIT_BUILTINS = $(KIT_SPINEL)/builtins
 # The runtime of spinel holds a String as its handle (SP_ONE_STRING).
 BASE_CFLAGS = -O2 -g -std=gnu11 -ffp-contract=off -DSP_ONE_STRING $(RT_CFLAGS) \
          $(LIB_DIR_FLAGS) -DFX_FFI=$(FFI) \
@@ -319,6 +325,9 @@ $(BUILD)/kit.conf: FORCE
 	   printf 'src=%s\n' '$(KIT)/src'; \
 	   printf 'tools=%s\n' '$(KIT)/tools'; \
 	   printf 'kernel=%s\n' '$(KIT)/kernel'; \
+	   printf 'packages=%s\n' '$(KIT_PACKAGES)'; \
+	   printf 'builtins=%s\n' '$(KIT_BUILTINS)'; \
+	   printf 'lib=%s\n' '$(KIT_LIB)'; \
 	   printf 'overflow=%s\n' '$(KIT_OVERFLOW)'; \
 	   printf 'cpath=%s\n' '$(KIT_CPATH)'; \
 	   printf 'library_path=%s\n' '$(KIT_LIBRARY_PATH)'; } > $@.tmp
@@ -743,7 +752,7 @@ INSTALL_BUILD = $(BUILD)/install
 INSTALL_TO = $(DESTDIR)$(PREFIX)
 INSTALL_HOME = $(DESTDIR)$(FX_HOME)
 # The tools and the generated files of the build kit.
-KIT_TOOLS = tools/entry_gen.rb tools/ivar_gen.rb tools/c_box.rb
+KIT_TOOLS = tools/entry_gen.rb tools/ivar_gen.rb tools/c_box.rb tools/embed_gen.rb
 KIT_GEN_FILES = bop_gen_out.c off.flags prelude.inc responds.inc gem_dirs.h libprism.a
 install:
 	@test -n "$(PREFIX)" || { echo "make install: set PREFIX, the directory of the install" >&2; exit 1; }
@@ -773,7 +782,10 @@ install:
 	cp -R $(SPINEL)/include $(INSTALL_HOME)/spinel/include
 	cd $(SPINEL) && find lib -type f \( -name '*.h' -o -name '*.inc' \) \
 	  -not -path 'lib/wasi/*' -not -path 'lib/win32/*' | tar -cf - -T - | tar -xf - -C $(INSTALL_HOME)/spinel
-	cp $(RT_ARCHIVE) $(INSTALL_HOME)/spinel/lib
+	# the archive of the interpreter, and the one that spinel links for a
+	# program with no thread (xpin compile). spinel finds its lib
+	# directory by the second one.
+	cp $(sort $(RT_ARCHIVE) $(SPINEL)/lib/libspinel_rt.a) $(INSTALL_HOME)/spinel/lib
 
 TEST_PREFIX = $(CURDIR)/$(INSTALL_BUILD)/prefix
 test-install:

@@ -11,7 +11,7 @@ module Fluxpinel
   module Xpin
     class Kit
       NAMES = %w[stamp cc cflags libs off_flags native_flags spinel spin src tools kernel
-                 overflow cpath library_path].freeze
+                 packages builtins lib overflow cpath library_path].freeze
 
       def self.read(path)
         unless File.file?(path)

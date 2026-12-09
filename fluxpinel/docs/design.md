@@ -1276,8 +1276,16 @@ names its files with `require_relative`.
     the stderr of spinel. The count that spinel writes after the places
     is not the sign: spinel stops with no count at some places, such as
     `binding` as an object.
+  - A line `spinel: FILE:LINE: warning: ...` is a warning of spinel and
+    not a refused place.
+  - A place that ends with `(SyntaxError)` is a syntax error that spinel
+    finds after the parse. CRuby does not run such a program, so the
+    command fails.
   - Any other failure of spinel is the failure of the command. A syntax
     error and a failure of the C compiler are such failures.
+- **The name of the binary.** With no `-o`, it is the name of the file
+  with no `.rb`. The command fails before it runs spinel when the binary
+  is the Ruby file itself: the binary replaces a file of its name.
 - **The files of the program.** `spinel FILE --dump-load-graph` names
   each file that the program requires. The list comes from the requires
   and not from the calls, so it has a file that only an `eval` uses. The
@@ -1285,7 +1293,7 @@ names its files with `require_relative`.
 - **The table of the binary.** `tools/embed_gen.rb` of the kit writes the
   table of `EMBED=1` (section 3.3.6). The table has the Ruby files of the
   three library directories (`packages`, `builtins` and `lib` of
-  `kit.conf`) and the files of the program (`--file PATH=FILE`). A file
+  `kit.conf`) and the files of the program (`--file PATH FILE`). A file
   of the program is under `/@fluxpinel/app`, at its path from the
   directory that holds each file of the program.
 - **The binary.** The C compiler makes it from the source of Fluxpinel

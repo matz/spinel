@@ -30466,6 +30466,10 @@ int desugar_io_console_modes(Compiler *c) {
     if (rt != TY_IO) {
       if (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) continue;   /* a top-level def answers on any receiver */
       for (int k = 0; k < c->nclasses && !owned; k++) owned = call_target(c, id, k, nm, CT_OWN, NULL) >= 0;
+      /* (a block form or getch on a value that may not be an IO keeps its call behind the IO test, as a
+         program class's: a native-bound class answers the name too, StringScanner#getch, which no
+         CT_OWN target shows) */
+      if (!bang) owned = 1;
     }
     if (bang && owned) continue;   /* raw! or cooked! on a value that may be a program class: its own call */
     int kbase = nt->count;

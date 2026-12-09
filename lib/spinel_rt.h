@@ -2558,6 +2558,13 @@ static sp_RbVal sp_brat_div_poly(sp_RbVal a, sp_RbVal b) { sp_Bigint *an,*ad,*bn
    TypeError sp_poly_kernel_rational1 raises. */
 static SP_UNUSED sp_RbVal sp_poly_kernel_rational_v(sp_RbVal a, sp_RbVal b, int argc, int strict1) {
   SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+  /* (a String by Kernel's strict reader, as a typed one is read: text that is
+     no number is ArgumentError, where String#to_r answers 0. A nil beside it
+     is the TypeError first) */
+  if (argc == 1 || (a.tag != SP_TAG_NIL && b.tag != SP_TAG_NIL)) {
+    if (sp_rbval_is_string(a)) a = sp_box_rational(sp_str_to_r_strict(sp_rbval_string_bytes(a) ? sp_rbval_string_bytes(a) : sp_str_empty));
+    if (argc == 2 && sp_rbval_is_string(b)) b = sp_box_rational(sp_str_to_r_strict(sp_rbval_string_bytes(b) ? sp_rbval_string_bytes(b) : sp_str_empty));
+  }
   if (argc == 1) {
     if (a.tag == SP_TAG_BIGINT) return SP_BRAT_BOX((sp_Bigint *)a.v.p, sp_bigint_new_int(1));
     if (sp_poly_is_brat(a)) return a;

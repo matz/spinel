@@ -1344,6 +1344,13 @@ static int yield_operator_site_type(const Compiler *c, int id, TyKind *out) {
      Array site already from the receiver == TY_STRING branch above
      (Array has no #+/#-/#// on an Integer or Float argument to collide
      with), so only `*` needs its own Array case. */
+  /* Array#+ of an Array: the receiver's own kind where the elements agree,
+     the boxed Array otherwise, as emit_op_array_plus builds it (a Float
+     Array block's `yield + [0]` beside a mixed Array block's) */
+  if (ty_is_array(rt) && sp_streq(op, "+") && ty_is_array(at)) {
+    *out = rt != TY_POLY_ARRAY && ty_array_elem(at) == ty_array_elem(rt) ? rt : TY_POLY_ARRAY;
+    return 1;
+  }
   if (ty_is_array(rt) && sp_streq(op, "*")) {
     if (ty_is_string(at)) { *out = TY_STRING; return 1; }
     if (ty_is_int_or_float(at)) { *out = rt; return 1; }

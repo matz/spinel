@@ -10296,8 +10296,13 @@ int head_held_box(Compiler *c, int node) {
 
 /* See codegen_internal.h. */
 void hold_string_handle_decl(Compiler *c, int node, int t, int root, Buf *b) {
-  Buf hh; memset(&hh, 0, sizeof hh);
+  Buf hh, pre, *sv_pre = g_pre;
+  memset(&hh, 0, sizeof hh);
+  memset(&pre, 0, sizeof pre);
+  g_pre = &pre;
   emit_strbuf_handle_of(c, node, &hh);
+  g_pre = sv_pre;
+  if (pre.p) { buf_puts(b, pre.p); free(pre.p); }
   buf_printf(b, "sp_String *_t%d = SP_STR_HDL(%s);", t, hh.p ? hh.p : "NULL");
   if (root) buf_printf(b, " SP_GC_ROOT(_t%d);", t);
   free(hh.p);
@@ -10326,11 +10331,16 @@ int hold_operand(Compiler *c, int node, TyKind ty, int boxed, int t, int root, c
     buf_puts(b, sep);
     return t;
   }
-  Buf vb; memset(&vb, 0, sizeof vb);
+  Buf vb, pre, *sv_pre = g_pre;
+  memset(&vb, 0, sizeof vb);
+  memset(&pre, 0, sizeof pre);
+  g_pre = &pre;
   if (boxed) emit_boxed(c, node, &vb); else emit_expr(c, node, &vb);
+  g_pre = sv_pre;
   /* the head's temp, read unconverted: no copy, no second root */
   int h = head_held_read(c, node, vb.p);
   if (h >= 0) {
+    if (pre.p) { buf_puts(b, pre.p); free(pre.p); }
     free(vb.p);
     return h;
   }
@@ -10339,6 +10349,7 @@ int hold_operand(Compiler *c, int node, TyKind ty, int boxed, int t, int root, c
      (SP_STR_B); a bytes temp of it was a view the other operands could
      move (`s.concat(s, s)` grew the payload under it). */
   if (!boxed && ty == TY_STRING && repr_of(c, node).strbuf_src == RS_HANDLE) {
+    if (pre.p) { buf_puts(b, pre.p); free(pre.p); }
     hold_string_handle_decl(c, node, t, root, b);
     buf_puts(b, sep);
     free(vb.p);
@@ -10349,10 +10360,12 @@ int hold_operand(Compiler *c, int node, TyKind ty, int boxed, int t, int root, c
   int rh = !boxed && ty == TY_STRING && vb.p ? ran_first_read_handle(node) : -1;
   char rd[40];
   if (rh >= 0 && snprintf(rd, sizeof rd, "sp_strbuf_read(_t%d)", rh) > 0 && sp_streq(vb.p, rd)) {
+    if (pre.p) { buf_puts(b, pre.p); free(pre.p); }
     free(vb.p);
     one_face_mark(rh, node);
     return rh;
   }
+  if (pre.p) { buf_puts(b, pre.p); free(pre.p); }
   /* boxed from the head's temp, which roots what the box wraps */
   int wrap = !root || (boxed && head_held_box(c, node));
   /* (one representation: a String of either face is held as its handle,

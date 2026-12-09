@@ -2309,17 +2309,35 @@ static int emit_str_operand_list(Compiler *c, const BopCtx *x, const char *fn, c
   if (boxed && cplan_boxed_own_arm(c, x->name, argc)) return 0;
   if (boxed) {
     t = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _t%d = ", t);
-    if (x->rtext) buf_puts(b, x->rtext); else emit_boxed(c, x->recv, b);
+    buf_puts(b, "({ ");
+    if (x->rtext) buf_printf(b, "sp_RbVal _t%d = %s", t, x->rtext);
+    else {
+      Buf rb = {0}, *sv_pre = g_pre;
+      g_pre = b;
+      emit_boxed(c, x->recv, &rb);
+      g_pre = sv_pre;
+      buf_printf(b, " sp_RbVal _t%d = %s", t, rb.p ? rb.p : "sp_box_nil()");
+      free(rb.p);
+    }
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", t);
   } else t = str_mut_open(c, x, &chk, b);
   int splat = nt_argv_has_splat(c->nt, argv, argc);
-  if (splat) emit_gather_call_args(c, argv, argc, a, b);
+  if (splat) {
+    Buf *sv_pre = g_pre;
+    g_pre = b;
+    emit_gather_call_args(c, argv, argc, a, b);
+    g_pre = sv_pre;
+  }
   else if (argc) {
     buf_printf(b, " sp_RbVal _t%d[%d];", a, argc);
     for (int i = 0; i < argc; i++) {
-      buf_printf(b, " _t%d[%d] = ", a, i); emit_boxed(c, argv[i], b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d[%d]);", a, i);
+      Buf ab = {0}, *sv_pre = g_pre;
+      buf_puts(b, " ");
+      g_pre = b;
+      emit_boxed(c, argv[i], &ab);
+      g_pre = sv_pre;
+      buf_printf(b, " _t%d[%d] = %s; SP_GC_ROOT_RBVAL(_t%d[%d]);", a, i, ab.p ? ab.p : "sp_box_nil()", a, i);
+      free(ab.p);
     }
   }
   emit_block_arg_check_staged(c, x->id, b);

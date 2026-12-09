@@ -1016,7 +1016,9 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
                    tb, tb, ta, tb);
         return 1;
       }
-      buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), sp_box_nil())");
+      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
+      buf_puts(b, "); (void)("); emit_expr_for_effect(c, argv[0], b);
+      buf_puts(b, "); sp_box_nil(); })");
       return 1;
     }
     /* Array <=> Array: lexicographic element-wise compare, or nil when an
@@ -1322,7 +1324,8 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         buf_printf(b, "; sp_poly_time_cmp_arg(_t%d, _t%d) %s 0; })", tt, tu, name);
         return 1;
       }
-      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b);
+      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
+      buf_puts(b, "); (void)("); emit_expr_for_effect(c, argv[0], b);
       buf_puts(b, "); sp_raise_cls(\"ArgumentError\", \"comparison of Time with an incompatible value failed\"); 0; })");
       return 1;
     }

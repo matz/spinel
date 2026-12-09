@@ -9250,11 +9250,15 @@ static int dedit_has_block(Compiler *c, int n, int depth) {
    log once its name's cell is set (sp_dedit_vis_check): the receiver, a
    program object, is checked ahead of the call, held in a temp where
    reading it twice would run it twice. */
+int dedit_site_pending(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  return id != g_dedit_site && nt_kind(nt, id) == NK_CallNode && dedit_on(c) &&
+         (DEDIT_HAS(DEDIT_VIS) || DEDIT_HAS(DEDIT_ALIAS)) && id < g_de.nread && dedit_site_call(c, id) &&
+         dedit_cell(c, nt_str(nt, id, "name")) >= 0;
+}
 int emit_dedit_site(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (id == g_dedit_site || nt_kind(nt, id) != NK_CallNode || !dedit_on(c) ||
-      (!DEDIT_HAS(DEDIT_VIS) && !DEDIT_HAS(DEDIT_ALIAS)) || id >= g_de.nread || !dedit_site_call(c, id))
-    return 0;
+  if (!dedit_site_pending(c, id)) return 0;
   const char *nm = nt_str(nt, id, "name");
   int cell = dedit_cell(c, nm), recv = nt_ref(nt, id, "receiver");
   if (cell < 0) return 0;

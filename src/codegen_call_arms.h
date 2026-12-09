@@ -260,6 +260,7 @@ void emit_dedit_entry(Compiler *c, const Scope *s, const char *self, int spliced
 int emit_dedit_observer(Compiler *c, int id, Buf *b);
 /* ...a call from outside a visibility edit may close, which checks the log ahead of the call (0 where call id is
    none), and whether a call is one CRuby lets reach a private or protected method (self's, a send's) */
+int dedit_site_pending(Compiler *c, int id);
 int emit_dedit_site(Compiler *c, int id, Buf *b);
 /* the call emit_dedit_site emits as a public one's, where the log opened its method (-1 outside that arm): its
    target is the method itself, which the lookup answers without its visibility, not the plan's entry that tests

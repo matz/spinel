@@ -14,6 +14,7 @@
 #include "codegen_poly.h"
 #include "builtin_ops.h"
 #include "call_plan.h"
+#include "order_plan.h"
 #include "codegen_call_arms.h"
 
 /* ---- nil out of band: an emitter whose C result is an sp_oint / sp_ofloat
@@ -3261,6 +3262,28 @@ static int arysub_bind(Compiler *c, int n, TyKind k, int keep, int *held) {
   return slot;
 }
 
+/* Hold and bind an earlier non-subclass operand ahead of a subclass argument
+   bound into g_pre by arysub_view_open, when order_plan marks it AHEAD/HOLD
+   (or unvisited code). Returns its binding slot, or -1 if left unbound. */
+static int arysub_order_hold_before(Compiler *c, int id, int node) {
+  if (node < 0 || g_n_argov >= MAX_ARG_OVERRIDE || view_held(node) || arg_ran_first(node, 0)) return -1;
+  const OpSlot *s = op_slot_of(c, id, node);
+  if (s ? !(s->at == OPA_AHEAD || s->at == OPA_HOLD)
+        : (op_order_visited(c, id) || !order_runs_code(c, node)))
+    return -1;
+  Repr r = repr_of(c, node);
+  if (ty_is_nil_void_or_unknown(r.as_ty) || r.kind == RK_STRUCT) return -1;
+  if (r.as_ty == TY_STRING && r.kind != RK_BOXED) {
+    Buf hb = {0};
+    int slot = hold_string_handle(c, node, &hb);
+    if (slot >= 0) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s\n", hb.p); }
+    free(hb.p);
+    return slot;
+  }
+  hold_and_bind_pre(c, node, 1);
+  return g_n_argov - 1;
+}
+
 /* Bind and retype the receiver of call `id` when the call is Array's on an
    Array subclass instance, and the arguments the call reads as Arrays
    (comp_arysub_args_viewed); 0 when there is neither. */
@@ -3313,23 +3336,32 @@ static int arysub_view_open(Compiler *c, int id, ArysubView *v) {
   int an; const int *av = nt_call_args(nt, id, &an);
   int want = 0;
   for (int i = 0; i < an; i++) want |= comp_ty_ary_root(c, repr_of(c, av[i]).as_ty) >= 0;
-  if (want && comp_arysub_args_viewed(c, id, rt)) {
+  int ary_args = want && comp_arysub_args_viewed(c, id, rt);
+  int rng_args = !ary_args && want && comp_rangesub_args_viewed(c, id, rt0);
+  if (ary_args || rng_args) {
+    int last_sub = -1;
+    for (int i = 0; i < an; i++) {
+      TyKind at = repr_of(c, av[i]).as_ty;
+      if (ary_args ? comp_ty_ary_root(c, at) >= 0 : comp_ty_is_rangesub(c, at)) last_sub = i;
+    }
+    if (last_sub >= 0 && v->vr < 0) {
+      int rslot = arysub_order_hold_before(c, id, recv);
+      if (rslot >= 0 && v->bound < 0) v->bound = rslot;
+    }
     for (int i = 0; i < an && v->nv < 16; i++) {
       TyKind at = repr_of(c, av[i]).as_ty;
-      if (comp_ty_ary_root(c, at) < 0) continue;
-      TyKind ak = comp_ary_kind(c, ty_object_class(at));
+      int is_sub = ary_args ? comp_ty_ary_root(c, at) >= 0 : comp_ty_is_rangesub(c, at);
+      if (!is_sub) {
+        if (i < last_sub) {
+          int aslot = arysub_order_hold_before(c, id, av[i]);
+          if (aslot >= 0 && v->bound < 0) v->bound = aslot;
+        }
+        continue;
+      }
+      TyKind ak = ary_args ? comp_ary_kind(c, ty_object_class(at)) : TY_POLY;
       int slot = arysub_bind(c, av[i], ak, 0, NULL);
       if (v->bound < 0) v->bound = slot;
       v->views[v->nv++] = view_push(c, av[i], ak);
-    }
-  }
-  /* a Range subclass instance a builtin's call takes is its Range, boxed */
-  else if (want && comp_rangesub_args_viewed(c, id, rt0)) {
-    for (int i = 0; i < an && v->nv < 16; i++) {
-      if (!comp_ty_is_rangesub(c, repr_of(c, av[i]).as_ty)) continue;
-      int slot = arysub_bind(c, av[i], TY_POLY, 0, NULL);
-      if (v->bound < 0) v->bound = slot;
-      v->views[v->nv++] = view_push(c, av[i], TY_POLY);
     }
   }
   return v->bound >= 0;

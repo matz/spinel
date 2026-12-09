@@ -41187,6 +41187,27 @@ static int civ_target_body(NodeTable *nt, const char *cn) {
   }
   return found;
 }
+/* Does a module body's statement list hold a mixin hook the loop of desugar_const_ivar_access's modules reads:
+   `def self.included` and kin, or such a def in `class << self`? */
+static int civ_mixin_hook_name(const char *dn);
+static int civ_body_has_hook(const NodeTable *nt, const int *bb, int bn) {
+  for (int j = 0; j < bn; j++) {
+    int item = bb[j], sn = 0;
+    const int *sv = NULL;
+    if (nt_kind(nt, item) == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, item, "expression")) == NK_SelfNode) {
+      int sb = nt_ref(nt, item, "body");
+      sv = sb >= 0 && nt_kind(nt, sb) == NK_StatementsNode ? nt_arr(nt, sb, "body", &sn) : NULL;
+    }
+    for (int k = -1; k < sn; k++) {
+      int d = k < 0 ? item : sv[k];
+      if (nt_kind(nt, d) != NK_DefNode) continue;
+      int dr = nt_ref(nt, d, "receiver");
+      if (k < 0 ? (dr < 0 || nt_kind(nt, dr) != NK_SelfNode) : dr >= 0) continue;
+      if (civ_mixin_hook_name(nt_str(nt, d, "name"))) return 1;
+    }
+  }
+  return 0;
+}
 /* how many distinct classes or modules of the program have the plain name
    cn: the nodes that open a frame under it, told apart by their own keys
    (ee_own_key: a reopening has its first opening's) */
@@ -41653,8 +41674,10 @@ int desugar_const_ivar_access(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_ModuleNode, mod) {
     if (mod >= n0) continue;
     const char *mn = class_def_bare_name(nt, mod);
-    int m = mn ? civ_target_body(nt, mn) : -1, body = class_def_body(nt, mod), bn = 0;
+    int body = class_def_body(nt, mod), bn = 0;
     const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    /* (the class of the name only for a module the loops below can act on: a scan of the definitions each) */
+    int m = mn && (nxh || civ_body_has_hook(nt, bb, bn)) ? civ_target_body(nt, mn) : -1;
     for (int j = 0; m >= 0 && nxh && j < bn; j++) {
       int item = bb[j], ac = 0;
       if (nt_kind(nt, item) != NK_CallNode || nt_ref(nt, item, "receiver") >= 0 || !is_extend_name(nt_str(nt, item, "name"))) continue;

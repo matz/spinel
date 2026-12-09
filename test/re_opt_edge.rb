@@ -116,6 +116,26 @@ p ("a" + "x" * 10000).byterindex(/a/), $~[0], $~.byteoffset(0)
 /(stale)/ =~ "stale"
 p ("x" * 10000).byterindex(/y/), md($~)
 
+# \G semantics and long greedy \G alternation in byterindex
+/(stale)/ =~ "stale"
+p "abc".byterindex(/\Ga/), md($~)
+p "abc".byterindex(/\Gb/, 1), md($~)
+/(stale)/ =~ "stale"
+p "abc".byterindex(/\Gb/, 2), md($~)
+p "abc".byterindex(/\Gc/, 2), md($~)
+p "abc".byterindex(/a.\Gc/, 2), md($~)
+p "abc".byterindex(/a\Gb/, 1), md($~)
+p "abc".byterindex(/abc\G/), md($~)
+p "ab".byterindex(/\G/), md($~)
+p "abc".byterindex(/\G[bc]|a/, 2), md($~)
+p "abc".byterindex(/\G[bc]|a/, 1), md($~)
+p "abc".byterindex(/\G[bc]|a/), md($~)
+p (long_a + "b").byterindex(/\Gz|a+/), $~[0], $~.byteoffset(0)
+p (long_a + "b").byterindex(/\Gz|a+/, 5000), $~[0], $~.byteoffset(0)
+
+# Backtracking-heavy prefix must not mask a clean match to its right
+p ("a" * 40 + "b" + "c" * 100).byterindex(/(?:(a+)+\1z|b)/), md($~)
+
 # ---- 3. String#gsub and String#sub ----
 # Zero matches: fresh copy, preserves encoding, clears $~, bang returns nil
 /(stale)/ =~ "stale"

@@ -37,6 +37,8 @@ int spinel_re_exec(const mrb_regexp_pattern *pat, const char *str, int64_t len, 
 /* spinel_re_exec that also answers where the matching attempt began, which a \K
    leaves short of group 0's start (lib/regexp/re_spinel.c) */
 int re_exec_attempt(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start, int *captures, int captures_size, int binary, int *attempt);
+int re_exec_attempt_range_raw(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start, int64_t start_limit, int64_t gpos, int *captures, int captures_size, int binary, int *attempt);
+SP_NORETURN void spinel_re_raise_err(int err);
 /* named-capture introspection (lib/regexp/re_compile.c) */
 int re_num_named(const mrb_regexp_pattern *pat);
 const char *re_named_name(const mrb_regexp_pattern *pat, int i, int *group_out);

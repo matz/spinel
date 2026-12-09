@@ -1,0 +1,34 @@
+[TypeError, "not a real"]
+[TypeError, "not a real"]
+nil
+nil
+[TypeError, "not a real"]
+(1+2i)
+nil
+nil
+nil
+nil
+(2/5)
+(2/5)
+(1/20)
+(1/20)
+(3/4)
+(-3/400)
+[ZeroDivisionError, "divided by 0"]
+[ArgumentError, "exponent is too large"]
+[ArgumentError, "exponent is too large"]
+[ArgumentError, "invalid value for convert(): \"x\""]
+[ArgumentError, "invalid value for convert(): \"1/x\""]
+[ZeroDivisionError, "divided by 0"]
+[ZeroDivisionError, "divided by 0"]
+[ArgumentError, "invalid value for convert(): \"1+\""]
+nil
+nil
+(1/1)
+(1/1)
+[ZeroDivisionError, "divided by 0"]
+[ZeroDivisionError, "divided by 0"]
+nil
+[ZeroDivisionError, "divided by 0"]
+[ArgumentError, "invalid value for convert(): \"x\""]
+(0/1)

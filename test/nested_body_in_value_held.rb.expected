@@ -7,3 +7,6 @@
 :def
 :def
 [2, 3, 5, 6]
+[2, 3, 5, 6]
+nil
+"constant"

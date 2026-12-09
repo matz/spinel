@@ -116,35 +116,11 @@ class Date
       raise TypeError, "no implicit conversion of #{name} into String"
     end
 
-    # Pre-compiled regex constants for sp_run
-    SP_WHITESPACE     = /[ \t\n\r\v\f]+/
-    SP_COLONS         = /:+/
-    SP_EO_CHECK       = /[EO]/
-    SP_E_COMBO        = /E[cCxXyY]/
-    SP_O_COMBO        = /O[deHImMSuUVwWy]/
-    SP_ALPHA3         = /[A-Za-z]{3}/
-    SP_SIGN           = /[+-]/
-    SP_SPACE_OR_DIGIT = / \d|\d{1,2}/
-    SP_AMPM_DOT       = /[AaPp]\.[Mm]\./
-    SP_AMPM           = /[AaPp][Mm]/
-    SP_NUM_CHECK      = /\d|%[EO]?[CDdeFGgHIjkLlMmNQRrSsTUuVvWwXxYy0-9]/
-    SP_DIGITS_1       = /\d/
-    SP_DIGITS_2       = /\d{1,2}/
-    SP_DIGITS_3       = /\d{1,3}/
-    SP_DIGITS_4       = /\d{1,4}/
-    SP_DIGITS_9       = /\d{1,9}/
-    SP_DIGITS_MAX     = /\d+/
-    private_constant :SP_WHITESPACE, :SP_COLONS, :SP_EO_CHECK, :SP_E_COMBO,
-                     :SP_O_COMBO, :SP_ALPHA3, :SP_SIGN, :SP_SPACE_OR_DIGIT,
-                     :SP_AMPM_DOT, :SP_AMPM, :SP_NUM_CHECK,
-                     :SP_DIGITS_1, :SP_DIGITS_2, :SP_DIGITS_3, :SP_DIGITS_4,
-                     :SP_DIGITS_9, :SP_DIGITS_MAX
-
     # Scan an optional leading sign, returning -1 for '-' and 1 otherwise
     # (a '+' or no sign at all). When no sign is present the scanner is left
-    # untouched, since SP_SIGN does not match and #scan does not advance.
+    # untouched, since /[+-]/ does not match and #scan does not advance.
     def sp_scan_sign(sc)
-      sc.scan(SP_SIGN) == '-' ? -1 : 1
+      sc.scan(/[+-]/) == '-' ? -1 : 1
     end
 
     # Convert an already-scanned numeric field, validate it against an inclusive
@@ -166,8 +142,8 @@ class Date
 
       until fmt_sc.eos?
         # Whitespace in format: skip any whitespace in both format and string
-        if fmt_sc.skip(SP_WHITESPACE)
-          str_sc.skip(SP_WHITESPACE)
+        if fmt_sc.skip(/[ \t\n\r\v\f]+/)
+          str_sc.skip(/[ \t\n\r\v\f]+/)
           next
         end
 
@@ -182,16 +158,16 @@ class Date
         fmt_sc.skip(/%/) # skip '%'
 
         # Handle colon modifiers: %:z, %::z, %:::z
-        if fmt_sc.scan(SP_COLONS)
+        if fmt_sc.scan(/:+/)
           throw(:sp_fail) unless fmt_sc.skip(/z/)
           str_sc.pos = sp_zone(str, str_sc.pos, str.bytesize, hash)
           next
         end
 
         # Handle E/O locale modifiers
-        if fmt_sc.check(SP_EO_CHECK)
-          if fmt_sc.check(SP_E_COMBO) || fmt_sc.check(SP_O_COMBO)
-            fmt_sc.skip(SP_EO_CHECK) # skip modifier, fall through to spec
+        if fmt_sc.check(/[EO]/)
+          if fmt_sc.check(/E[cCxXyY]/) || fmt_sc.check(/O[deHImMSuUVwWy]/)
+            fmt_sc.skip(/[EO]/) # skip modifier, fall through to spec
           else
             # Invalid combo: match '%' literally in string
             throw(:sp_fail) if str_sc.eos? || str_sc.peek(1) != '%'
@@ -205,41 +181,41 @@ class Date
 
         case spec
         when 65, 97 # 'A', 'a'
-          s3 = str_sc.scan(SP_ALPHA3)
+          s3 = str_sc.scan(/[A-Za-z]{3}/)
           throw(:sp_fail) unless s3
           key = compute_3key(s3)
-          entry = ABBR_DAY_3KEY[key]
+          entry = Date.__send__(:sp_abbr_day_3key)[key]
           throw(:sp_fail) unless entry
           wday_i = entry[0]
           remaining = entry[1] - 3
           if remaining > 0
             tail = str_sc.peek(remaining)
-            if tail.length == remaining && tail.downcase == DAY_LOWER_STRS[wday_i][3..]
+            if tail.length == remaining && tail.downcase == Date.__send__(:sp_day_lower_strs)[wday_i][3..]
               str_sc.pos += remaining
             end
           end
           hash[:wday] = wday_i
 
         when 66, 98, 104 # 'B', 'b', 'h'
-          s3 = str_sc.scan(SP_ALPHA3)
+          s3 = str_sc.scan(/[A-Za-z]{3}/)
           throw(:sp_fail) unless s3
           key = compute_3key(s3)
-          entry = ABBR_MONTH_3KEY[key]
+          entry = Date.__send__(:sp_abbr_month_3key)[key]
           throw(:sp_fail) unless entry
           mon_i = entry[0]
           remaining = entry[1] - 3
           if remaining > 0
             tail = str_sc.peek(remaining)
-            if tail.length == remaining && tail.downcase == MONTH_LOWER_STRS[mon_i][3..]
+            if tail.length == remaining && tail.downcase == Date.__send__(:sp_month_lower_strs)[mon_i][3..]
               str_sc.pos += remaining
             end
           end
           hash[:mon] = mon_i
 
         when 67 # 'C'
-          num_next = !fmt_sc.eos? && fmt_sc.check(SP_NUM_CHECK)
+          num_next = !fmt_sc.eos? && fmt_sc.check(/\d|%[EO]?[CDdeFGgHIjkLlMmNQRrSsTUuVvWwXxYy0-9]/)
           sign = sp_scan_sign(str_sc)
-          s = str_sc.scan(num_next ? SP_DIGITS_2 : SP_DIGITS_MAX)
+          s = str_sc.scan(num_next ? /\d{1,2}/ : /\d+/)
           throw(:sp_fail) unless s
           hash[:_cent] = sign * s.to_i
 
@@ -250,52 +226,52 @@ class Date
           str_sc.pos = sp_run(str, str_sc.pos, '%m/%d/%y', hash)
 
         when 100, 101 # 'd', 'e'
-          sp_store_int(hash, :mday, str_sc.scan(SP_SPACE_OR_DIGIT), 1, 31)
+          sp_store_int(hash, :mday, str_sc.scan(/ \d|\d{1,2}/), 1, 31)
 
         when 70 # 'F'
           str_sc.pos = sp_run(str, str_sc.pos, '%Y-%m-%d', hash)
 
         when 71 # 'G'
           sign = sp_scan_sign(str_sc)
-          num_next = !fmt_sc.eos? && fmt_sc.check(SP_NUM_CHECK)
-          s = str_sc.scan(num_next ? SP_DIGITS_4 : SP_DIGITS_MAX)
+          num_next = !fmt_sc.eos? && fmt_sc.check(/\d|%[EO]?[CDdeFGgHIjkLlMmNQRrSsTUuVvWwXxYy0-9]/)
+          s = str_sc.scan(num_next ? /\d{1,4}/ : /\d+/)
           throw(:sp_fail) unless s
           hash[:cwyear] = sign * s.to_i
 
         when 103 # 'g'
-          n = sp_store_int(hash, :cwyear, str_sc.scan(SP_DIGITS_2), 0, 99)
+          n = sp_store_int(hash, :cwyear, str_sc.scan(/\d{1,2}/), 0, 99)
           hash[:_cent] ||= n >= 69 ? 19 : 20
 
         when 72, 107 # 'H', 'k'
-          sp_store_int(hash, :hour, str_sc.scan(SP_SPACE_OR_DIGIT), 0, 24)
+          sp_store_int(hash, :hour, str_sc.scan(/ \d|\d{1,2}/), 0, 24)
 
         when 73, 108 # 'I', 'l'
-          sp_store_int(hash, :hour, str_sc.scan(SP_SPACE_OR_DIGIT), 1, 12)
+          sp_store_int(hash, :hour, str_sc.scan(/ \d|\d{1,2}/), 1, 12)
 
         when 106 # 'j'
-          sp_store_int(hash, :yday, str_sc.scan(SP_DIGITS_3), 1, 366)
+          sp_store_int(hash, :yday, str_sc.scan(/\d{1,3}/), 1, 366)
 
         when 76 # 'L'
           sign = sp_scan_sign(str_sc)
           osi = str_sc.pos
-          num_next = !fmt_sc.eos? && fmt_sc.check(SP_NUM_CHECK)
-          s = str_sc.scan(num_next ? SP_DIGITS_3 : SP_DIGITS_MAX)
+          num_next = !fmt_sc.eos? && fmt_sc.check(/\d|%[EO]?[CDdeFGgHIjkLlMmNQRrSsTUuVvWwXxYy0-9]/)
+          s = str_sc.scan(num_next ? /\d{1,3}/ : /\d+/)
           throw(:sp_fail) unless s
           n = s.to_i
           n = -n if sign == -1
           hash[:sec_fraction] = Rational(n, 10**(str_sc.pos - osi))
 
         when 77 # 'M'
-          sp_store_int(hash, :min, str_sc.scan(SP_DIGITS_2), 0, 59)
+          sp_store_int(hash, :min, str_sc.scan(/\d{1,2}/), 0, 59)
 
         when 109 # 'm'
-          sp_store_int(hash, :mon, str_sc.scan(SP_DIGITS_2), 1, 12)
+          sp_store_int(hash, :mon, str_sc.scan(/\d{1,2}/), 1, 12)
 
         when 78 # 'N'
           sign = sp_scan_sign(str_sc)
           osi = str_sc.pos
-          num_next = !fmt_sc.eos? && fmt_sc.check(SP_NUM_CHECK)
-          s = str_sc.scan(num_next ? SP_DIGITS_9 : SP_DIGITS_MAX)
+          num_next = !fmt_sc.eos? && fmt_sc.check(/\d|%[EO]?[CDdeFGgHIjkLlMmNQRrSsTUuVvWwXxYy0-9]/)
+          s = str_sc.scan(num_next ? /\d{1,9}/ : /\d+/)
           throw(:sp_fail) unless s
           n = s.to_i
           n = -n if sign == -1
@@ -314,7 +290,7 @@ class Date
           else
             throw(:sp_fail)
           end
-          unless str_sc.scan(SP_AMPM_DOT) || str_sc.scan(SP_AMPM)
+          unless str_sc.scan(/[AaPp]\.[Mm]\./) || str_sc.scan(/[AaPp][Mm]/)
             throw(:sp_fail)
           end
           hash[:_merid] = merid
@@ -324,7 +300,7 @@ class Date
           if str_sc.skip(/-/)
             sign = -1
           end
-          s = str_sc.scan(SP_DIGITS_MAX)
+          s = str_sc.scan(/\d+/)
           throw(:sp_fail) unless s
           n = s.to_i
           n = -n if sign == -1
@@ -337,14 +313,14 @@ class Date
           str_sc.pos = sp_run(str, str_sc.pos, '%I:%M:%S %p', hash)
 
         when 83 # 'S'
-          sp_store_int(hash, :sec, str_sc.scan(SP_DIGITS_2), 0, 60)
+          sp_store_int(hash, :sec, str_sc.scan(/\d{1,2}/), 0, 60)
 
         when 115 # 's'
           sign = 1
           if str_sc.skip(/-/)
             sign = -1
           end
-          s = str_sc.scan(SP_DIGITS_MAX)
+          s = str_sc.scan(/\d+/)
           throw(:sp_fail) unless s
           n = s.to_i
           n = -n if sign == -1
@@ -354,22 +330,22 @@ class Date
           str_sc.pos = sp_run(str, str_sc.pos, '%H:%M:%S', hash)
 
         when 85 # 'U'
-          sp_store_int(hash, :wnum0, str_sc.scan(SP_DIGITS_2), 0, 53)
+          sp_store_int(hash, :wnum0, str_sc.scan(/\d{1,2}/), 0, 53)
 
         when 117 # 'u'
-          sp_store_int(hash, :cwday, str_sc.scan(SP_DIGITS_1), 1, 7)
+          sp_store_int(hash, :cwday, str_sc.scan(/\d/), 1, 7)
 
         when 86 # 'V'
-          sp_store_int(hash, :cweek, str_sc.scan(SP_DIGITS_2), 1, 53)
+          sp_store_int(hash, :cweek, str_sc.scan(/\d{1,2}/), 1, 53)
 
         when 118 # 'v'
           str_sc.pos = sp_run(str, str_sc.pos, '%e-%b-%Y', hash)
 
         when 87 # 'W'
-          sp_store_int(hash, :wnum1, str_sc.scan(SP_DIGITS_2), 0, 53)
+          sp_store_int(hash, :wnum1, str_sc.scan(/\d{1,2}/), 0, 53)
 
         when 119 # 'w'
-          sp_store_int(hash, :wday, str_sc.scan(SP_DIGITS_1), 0, 6)
+          sp_store_int(hash, :wday, str_sc.scan(/\d/), 0, 6)
 
         when 88 # 'X'
           str_sc.pos = sp_run(str, str_sc.pos, '%H:%M:%S', hash)
@@ -379,13 +355,13 @@ class Date
 
         when 89 # 'Y'
           sign = sp_scan_sign(str_sc)
-          num_next = !fmt_sc.eos? && fmt_sc.check(SP_NUM_CHECK)
-          s = str_sc.scan(num_next ? SP_DIGITS_4 : SP_DIGITS_MAX)
+          num_next = !fmt_sc.eos? && fmt_sc.check(/\d|%[EO]?[CDdeFGgHIjkLlMmNQRrSsTUuVvWwXxYy0-9]/)
+          s = str_sc.scan(num_next ? /\d{1,4}/ : /\d+/)
           throw(:sp_fail) unless s
           hash[:year] = sign * s.to_i
 
         when 121 # 'y'
-          n = sp_store_int(hash, :year, str_sc.scan(SP_DIGITS_2), 0, 99)
+          n = sp_store_int(hash, :year, str_sc.scan(/\d{1,2}/), 0, 99)
           hash[:_cent] ||= n >= 69 ? 19 : 20
 
         when 90, 122 # 'Z', 'z'
@@ -414,16 +390,11 @@ class Date
 
     # Fast path for %Y-%m-%d / %F format.
     # Uses match? + byteslice to avoid StringScanner allocation overhead.
-    STRPTIME_YMD_EXACT = /\A\d{4}-\d{2}-\d{2}\z/
-    STRPTIME_YMD_PREFIX = /\A\d{4}-\d{2}-\d{2}/
-    STRPTIME_YMD_GENERAL = /\A([+-]?\d+)-(\d{1,2})-(\d{1,2})(.*)\z/m
-    private_constant :STRPTIME_YMD_EXACT, :STRPTIME_YMD_PREFIX, :STRPTIME_YMD_GENERAL
-
     def internal_strptime_ymd(str)
       slen = str.bytesize
 
       # Fast path for "YYYY-MM-DD" (exactly 10 chars)
-      if slen == 10 && STRPTIME_YMD_EXACT.match?(str)
+      if slen == 10 && /\A\d{4}-\d{2}-\d{2}\z/.match?(str)
         year = str.byteslice(0, 4).to_i
         mon  = str.byteslice(5, 2).to_i
         mday = str.byteslice(8, 2).to_i
@@ -432,7 +403,7 @@ class Date
       end
 
       # Medium path for "YYYY-MM-DD..." (10+ chars, standard 4-digit year with leftover)
-      if slen > 10 && STRPTIME_YMD_PREFIX.match?(str)
+      if slen > 10 && /\A\d{4}-\d{2}-\d{2}/.match?(str)
         year = str.byteslice(0, 4).to_i
         mon  = str.byteslice(5, 2).to_i
         mday = str.byteslice(8, 2).to_i
@@ -444,7 +415,7 @@ class Date
       end
 
       # General path for signed years, short years, etc.
-      m = STRPTIME_YMD_GENERAL.match(str)
+      m = /\A([+-]?\d+)-(\d{1,2})-(\d{1,2})(.*)\z/m.match(str)
       return nil unless m
       year = m[1].to_i
       mon  = m[2].to_i
@@ -459,14 +430,11 @@ class Date
     # Parse %Y-%m-%d and directly create Date object.
     # Returns Date object on success, nil on failure.
     # Uses match? + byteslice to avoid StringScanner allocation overhead.
-    STRPTIME_YMD_GENERAL_EXACT = /\A([+-]?\d+)-(\d{1,2})-(\d{1,2})\z/
-    private_constant :STRPTIME_YMD_GENERAL_EXACT
-
     def internal_strptime_ymd_to_date(str, sg)
       slen = str.bytesize
 
       # Fast path for exactly "YYYY-MM-DD" (10 chars, positive 4-digit year)
-      if slen == 10 && STRPTIME_YMD_EXACT.match?(str)
+      if slen == 10 && /\A\d{4}-\d{2}-\d{2}\z/.match?(str)
         year = str.byteslice(0, 4).to_i
         mon  = str.byteslice(5, 2).to_i
         mday = str.byteslice(8, 2).to_i
@@ -478,7 +446,7 @@ class Date
       end
 
       # General path for signed years, non-standard lengths
-      m = STRPTIME_YMD_GENERAL_EXACT.match(str)
+      m = /\A([+-]?\d+)-(\d{1,2})-(\d{1,2})\z/.match(str)
       return nil unless m
       year = m[1].to_i
       mon  = m[2].to_i
@@ -492,31 +460,28 @@ class Date
 
     # Fast path for "%a %b %d %Y" format.
     # Uses single regex match to avoid StringScanner allocation.
-    STRPTIME_ABDY_PAT = /\A([A-Za-z]{3})([A-Za-z]*) +([A-Za-z]{3})([A-Za-z]*) +(\d{1,2}) +([+-]?\d+)/
-    private_constant :STRPTIME_ABDY_PAT
-
     def internal_strptime_abdy(str)
-      m = STRPTIME_ABDY_PAT.match(str)
+      m = /\A([A-Za-z]{3})([A-Za-z]*) +([A-Za-z]{3})([A-Za-z]*) +(\d{1,2}) +([+-]?\d+)/.match(str)
       return nil unless m
 
       # Validate weekday via 3-byte key lookup
       key = compute_3key(m[1])
-      entry = ABBR_DAY_3KEY[key]
+      entry = Date.__send__(:sp_abbr_day_3key)[key]
       return nil unless entry
       wday = entry[0]
       day_rest = m[2]
       unless day_rest.empty?
-        return nil unless day_rest.length == entry[1] - 3 && day_rest.downcase == DAY_LOWER_STRS[wday][3..]
+        return nil unless day_rest.length == entry[1] - 3 && day_rest.downcase == Date.__send__(:sp_day_lower_strs)[wday][3..]
       end
 
       # Validate month via 3-byte key lookup
       key = compute_3key(m[3])
-      entry = ABBR_MONTH_3KEY[key]
+      entry = Date.__send__(:sp_abbr_month_3key)[key]
       return nil unless entry
       mon = entry[0]
       mon_rest = m[4]
       unless mon_rest.empty?
-        return nil unless mon_rest.length == entry[1] - 3 && mon_rest.downcase == MONTH_LOWER_STRS[mon][3..]
+        return nil unless mon_rest.length == entry[1] - 3 && mon_rest.downcase == Date.__send__(:sp_month_lower_strs)[mon][3..]
       end
 
       mday = m[5].to_i
@@ -532,27 +497,27 @@ class Date
     # Parse "%a %b %d %Y" and directly create Date object.
     # Uses single regex match to avoid StringScanner allocation.
     def internal_strptime_abdy_to_date(str, sg)
-      m = STRPTIME_ABDY_PAT.match(str)
+      m = /\A([A-Za-z]{3})([A-Za-z]*) +([A-Za-z]{3})([A-Za-z]*) +(\d{1,2}) +([+-]?\d+)/.match(str)
       return nil unless m
       return nil unless m.post_match.empty?
 
       # Validate weekday via 3-byte key lookup
       key = compute_3key(m[1])
-      entry = ABBR_DAY_3KEY[key]
+      entry = Date.__send__(:sp_abbr_day_3key)[key]
       return nil unless entry
       day_rest = m[2]
       unless day_rest.empty?
-        return nil unless day_rest.length == entry[1] - 3 && day_rest.downcase == DAY_LOWER_STRS[entry[0]][3..]
+        return nil unless day_rest.length == entry[1] - 3 && day_rest.downcase == Date.__send__(:sp_day_lower_strs)[entry[0]][3..]
       end
 
       # Validate month via 3-byte key lookup
       key = compute_3key(m[3])
-      entry = ABBR_MONTH_3KEY[key]
+      entry = Date.__send__(:sp_abbr_month_3key)[key]
       return nil unless entry
       mon = entry[0]
       mon_rest = m[4]
       unless mon_rest.empty?
-        return nil unless mon_rest.length == entry[1] - 3 && mon_rest.downcase == MONTH_LOWER_STRS[mon][3..]
+        return nil unless mon_rest.length == entry[1] - 3 && mon_rest.downcase == Date.__send__(:sp_month_lower_strs)[mon][3..]
       end
 
       mday = m[5].to_i
@@ -567,7 +532,11 @@ class Date
     # Parse zone from string at position si; update hash[:zone] and hash[:offset].
     # Returns new si on success; throws :sp_fail on failure.
     def sp_zone(str, si, slen, hash)
-      m = STRPTIME_ZONE_PAT.match(str[si..])
+      m = /\A(
+        (?:gmt|utc?)?[-+]\d+(?:[,.:]\d+(?::\d+)?)?
+        |(?-i:[[:alpha:].\s]+)(?:standard|daylight)\s+time\b
+        |(?-i:[[:alpha:]]+)(?:\s+dst)?\b
+      )/ix.match(str[si..])
       throw(:sp_fail) unless m
       zone_str = m[1]
       hash[:zone]   = zone_str
@@ -608,7 +577,7 @@ class Date
       elsif len == 1 && (c0 == 'Z' || c0 == 'z')
         return 0
       elsif len <= 3
-        off = ZONE_TABLE[zone_str.downcase]
+        off = sp_zone_lookup(zone_str.downcase)
         return off if off
       end
 
@@ -633,7 +602,7 @@ class Date
       end
 
       shrunk = s[0, l].gsub(/[[:space:]]+/, ' ').strip
-      if (offset = ZONE_TABLE[shrunk.downcase])
+      if (offset = sp_zone_lookup(shrunk.downcase))
         return dst ? offset + 3600 : offset
       end
 
@@ -713,7 +682,7 @@ class Date
       keys.count { |sym| hash.key?(sym) }
     end
 
-    def sp_complete_frags(klass, hash)
+    def sp_complete_frags(hash, is_dt = false)
       # Fast path: detect :civil case (most common) without iterating all entries
       k = nil
       a = nil
@@ -751,7 +720,7 @@ class Date
         best_k = nil
         best_a = nil
         best_n = 0
-        COMPLETE_FRAGS_TAB.each do |ek, ea|
+        Date.__send__(:sp_complete_frags_tab).each do |ek, ea|
           n = sp_count_keys(hash, ea)
           if n > best_n
             best_k = ek
@@ -816,7 +785,7 @@ class Date
         end
       end
 
-      if k == :time && klass <= DateTime
+      if k == :time && is_dt
         hash[:jd] ||= Date.today.jd
       end
 
@@ -898,7 +867,7 @@ class Date
     def internal_new_by_frags(hash, sg)
       raise Error, 'invalid date' if hash.nil?
       hash = sp_rewrite_frags(hash)
-      hash = sp_complete_frags(Date, hash)
+      hash = sp_complete_frags(hash, false)
       jd   = sp_valid_date_frags_p(hash, sg)
       raise Error, 'invalid date' if jd.nil?
       new_from_jd(jd, sg)

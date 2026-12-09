@@ -1,0 +1,106 @@
+=== subset ===
+false
+true
+false
+true
+false
+true
+false
+true
+false
+true
+true
+[:big_eq, true, false, true, false]
+[:big_sub, true, true, true, true]
+[:big_diff, false, false]
+[:cross_si_sp, true, true, true]
+[:cross_si_nil, true, false]
+[:cross_ii, true, false, false]
+[:cbi_rehash_sum, true, 2, 1, 2, 4]
+[:nan_key, true, true, false]
+[:nan_val, false, true, false]
+[:mut_del_a, true, true, false]
+[:mut_add_b, false, true, true]
+[:mut_val_eq, true]
+[:mut_bulk_del_subset, true, 51]
+[:mut_interior_shift_subset, false]
+=== pattern_match_and_data ===
+[:pm_hit, [0, 250, 499]]
+[:pm_miss, :missed]
+[:data_with, {x: 1, y: 20}, {x: 10, y: 2}]
+=== first ===
+[:first_empty, nil]
+[:first_one, [:a, 1]]
+[:first_si, ["x", 10]]
+[:first_ss, ["x", "a"]]
+[:first_is, [1, "a"]]
+[:first_ii, [1, 10]]
+[:first_sp, ["x", 10]]
+[:first_sym, [:a, 1]]
+[:first_pp, [1, :one]]
+[:first_big, [0, 0]]
+=== hash_brackets ===
+[:hb_empty_splat, {}]
+[:hb_flat_sym, {a: 3, b: 2}]
+[:hb_flat_mix, {"a" => 1, 2 => :b}]
+[:hb_odd, "odd number of arguments for Hash"]
+[:hb_pairs_empty, {}]
+[:hb_pairs_1_2, {a: nil, b: 2}]
+[:hb_pairs_mix, {1 => "a", "b" => nil}]
+[:hb_pairs_to_ary, {from_to_ary: 42, b: 2}]
+[:hb_pairs_bad_len3, "invalid number of elements (3 for 1..2)"]
+[:hb_pairs_bad_len0, "invalid number of elements (0 for 1..2)"]
+[:hb_pairs_bad_elem, "wrong element type Integer at 0 (expected array)"]
+[:hb_strip_def, {a: 1}, nil, nil]
+[:hb_strip_dproc, {a: 1}, true, nil]
+[:hb_hash_pp, {1 => :a, "b" => 2}]
+[:hb_hash_si, {"x" => 10, "y" => 20}]
+[:hb_flat_obj_range, 2, :first, 2, 0]
+[:hb_pairs_obj_range, 2, 10, :p1, 0]
+[:hb_pairs_obj_range_clear, 1, :first_only, nil, 0]
+[:hb_pairs_order, 10, :mutated]
+=== compact ===
+[:cmp_empty, {}]
+[:cmp_sym, {a: 1, c: 3}]
+[:cmp_pp, {1 => "a", c: false}]
+[:cmp_si_nil, {"a" => 1, "c" => 3}]
+[:cmp_def, {a: 1}, 77]
+[:cmp_sym_dproc, 1, [:from_dp, :missing], [:from_dp, 123], false]
+[:cmp_blk_dproc, 1, [:blk_dp, :missing], [:blk_dp, 123]]
+[:cmp_sparse, {k199: 42}]
+[:cmp_count_hashes, 0, 2, 10, 30]
+=== sum_arr ===
+[:sum_empty, []]
+[:sum_init, [:start, :a, 1, :b, 2]]
+[:sum_si, ["x", 1, "y", 2]]
+[:sum_pp, [0, 1, :a, "b", 2]]
+=== slice ===
+[:slice_basic, {c: 3, a: 1}]
+[:slice_si, {"b" => 2}]
+[:slice_ii, {2 => 20}]
+[:slice_dup_keys, {a: 1}]
+[:slice_def, nil]
+[:slice_hash_calls, 3, 1, 100]
+=== merge_blk ===
+[:merge_blk_basic, {a: 1, b: 22, c: 30}]
+[:merge_blk_hash_calls, 2, 30, 30]
+[:merge_blk_del_collider, 1, 22, false]
+[:merge_blk_mut_ak, 1, [:old, :new]]
+[:merge_eql_mut_val, 20, 25]
+[:merge_collide_del_a_hit_b, [20, 5], 1, 25, false]
+[:merge_eql_grow_true, [30, 5], 21, 35]
+[:merge_eql_clear_false, nil, 1, 5]
+=== rehash ===
+[:before_rehash, nil]
+[:after_rehash, :val]
+[:rehash_empty, {}]
+[:rehash_big, 200, 0, 199]
+[:rehash_frozen, :ok]
+=== invert ===
+[:inv_si, {1 => "a", 2 => "b"}]
+[:inv_si_dup, {1 => "b"}]
+[:inv_is, {"a" => 1, "b" => 2}]
+[:inv_is_dup, {"a" => 2}]
+[:inv_si_nil, {1 => "a", nil => "b"}]
+[:inv_empty, {}]
+[:inv_big, 200, "k0", "k199"]

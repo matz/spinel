@@ -1,0 +1,14 @@
+1
+nil
+18446744073709551616
+1
+"first"
+42
+nil
+1
+0
+nil
+[1, :named]
+[1, :named]
+"can't modify frozen Class: F"
+F

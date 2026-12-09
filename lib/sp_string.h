@@ -69,6 +69,25 @@ static inline void sp_fd_publish(sp_String *s){
   if (SP_EXPECT(s->binary != 0, 0)) h->size |= SP_STR_SIZE_BINARY;
   sp_str_lcache_drop(s->data);
 }
+static inline int sp_fd_is_ascii7(const sp_String *s){
+  return (sp_str_hdr_size_load((const sp_str_hdr *)sp_fd_base(s->data)) & SP_STR_SIZE_ASCII7) != 0;
+}
+static inline void sp_fd_mark_ascii7(sp_String *s){
+  ((sp_str_hdr *)sp_fd_base(s->data))->size |= SP_STR_SIZE_ASCII7;
+}
+static inline void sp_fd_sync_binary(sp_String *s){
+  if (SP_UNLIKELY((int)s->binary != sp_str_is_binary(s->data))) {
+    int a7 = (s->len == 0) || sp_fd_is_ascii7(s);
+    if (!s->binary) sp_str_as_text(s->data);
+    sp_fd_publish(s);
+    if (a7) sp_fd_mark_ascii7(s);
+  }
+}
+static inline int sp_bytes_all_ascii7_small(const char *t, size_t tl){
+  for (size_t i = 0; i < tl; i++)
+    if ((unsigned char)t[i] >= 0x80) return 0;
+  return 1;
+}
 /* A handle whose payload sits inside its own GC object, right after the
    struct (sp_String_new_fresh): no malloc and no finalizer, which are most of
    what a handle costs to make and to collect. Its first growth moves the
@@ -113,6 +132,7 @@ static inline sp_String*sp_String_new_len(const char*s,int64_t len){
   r->len=len;r->cap=cap;r->data=data;r->binary=0;sp_fd_own(r);
   {sp_gc_hdr*h=(sp_gc_hdr*)((char*)r-sizeof(sp_gc_hdr));h->size+=r->cap+SP_FD_OVH;sp_gc_bytes_add(r->cap+SP_FD_OVH);}
   sp_fd_publish(r);
+  if(len==0)sp_fd_mark_ascii7(r);
   return r;
 }
 static inline sp_String*sp_String_new(const char*s){return sp_String_new_len(s,(int64_t)strlen(s));}
@@ -126,6 +146,7 @@ static inline void sp_String_init_embedded(sp_String*r){
   r->data=sp_fd_setup(raw);r->data[0]=0;r->len=0;r->cap=cap;r->binary=0;sp_fd_own(r);
   {sp_gc_hdr*h=(sp_gc_hdr*)((char*)r-sizeof(sp_gc_hdr));h->size+=r->cap+SP_FD_OVH;sp_gc_bytes_add(r->cap+SP_FD_OVH);}
   sp_fd_publish(r);
+  sp_fd_mark_ascii7(r);
 }
 /* The same over a payload inside the object, when it fits: for a String the
    handle is made for and nobody else holds, a literal or a temporary handed to
@@ -144,6 +165,7 @@ static inline sp_String*sp_String_new_inline_len(const char*s,int64_t len){
   memcpy(data,tmp,(size_t)len);data[len]=0;
   r->len=len;r->cap=cap;r->data=data;r->binary=0;sp_fd_own(r);
   sp_fd_publish(r);
+  if(len==0)sp_fd_mark_ascii7(r);
   return r;
 }
 /* Foreign code can lend static bytes or a pointer into a managed String.
@@ -152,9 +174,11 @@ static inline sp_String *sp_String_from_cstr(const char *s) {
   return s ? sp_String_new_inline_len(s, (int64_t)strlen(s)) : NULL;
 }
 static inline sp_String *sp_String_from_cbinstr(const char *s, int len) {
-  sp_String *value = sp_String_new_inline_len(s ? s : "", s && len > 0 ? len : 0);
+  int64_t n = s && len > 0 ? len : 0;
+  sp_String *value = sp_String_new_inline_len(s ? s : "", n);
   value->binary = 1;
   sp_fd_publish(value);
+  if (n == 0) sp_fd_mark_ascii7(value);
   return value;
 }
 
@@ -173,18 +197,33 @@ static inline void sp_String_append(sp_String*s,const char*t){if (SP_UNLIKELY(!s
    NUL is preserved (Ruby String#<< / concat on a marked spinel string). */
 /* Replace the buffer contents in place (the handle stays stable, so every
    alias and container holding it observes the new value; #3227). */
-static inline void sp_String_set_bin(sp_String*s,const char*t){if(!s||!t)return;if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}s->len=0;sp_fd_append_len(s,t,(int64_t)sp_str_byte_len(t));}
+static inline void sp_String_set_bin(sp_String*s,const char*t){
+  if(!s||!t)return;
+  if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
+  size_t tl=sp_str_byte_len(t);
+  int a7=(tl==0)||sp_str_is_ascii7(t);
+  s->len=0;
+  sp_fd_append_len(s,t,(int64_t)tl);
+  if(a7)sp_fd_mark_ascii7(s);
+}
 /* The bytes a read put into its (len, outbuf) buffer: binary-safe, and the
    buffer becomes ASCII-8BIT, as CRuby's readpartial/sysread/read_nonblock
    leave it. */
-static inline void sp_String_set_read_bytes(sp_String*s,const char*t){if(!s||!t)return;sp_String_set_bin(s,t);s->binary=1;sp_fd_publish(s);}
+static inline void sp_String_set_read_bytes(sp_String*s,const char*t){
+  if(!s||!t)return;
+  sp_String_set_bin(s,t);
+  int a7=(s->len==0)||sp_fd_is_ascii7(s);
+  s->binary=1;sp_fd_publish(s);
+  if(a7)sp_fd_mark_ascii7(s);
+}
 /* sp_String_set_bin taking t's encoding as well: a splice whose result
    the compatibility rule made binary (or text) leaves the handle so */
 static inline void sp_String_set_bin_enc(sp_String*s,const char*t){
   if(!s||!t)return;
   sp_String_set_bin(s,t);
-  if(sp_str_is_binary(t)){s->binary=1;sp_fd_publish(s);}
-  else if(s->binary){s->binary=0;sp_str_as_text(s->data);sp_fd_publish(s);}
+  int a7=(s->len==0)||sp_fd_is_ascii7(s);
+  if(sp_str_is_binary(t)){s->binary=1;sp_fd_publish(s);if(a7)sp_fd_mark_ascii7(s);}
+  else if(s->binary){s->binary=0;sp_str_as_text(s->data);sp_fd_publish(s);if(a7)sp_fd_mark_ascii7(s);}
 }
 /* The encoding `s << t` leaves s in, read before t's tl bytes go in, as
    CRuby's compatibility rule picks it (sp_str_cat_binary): an ASCII-only
@@ -199,20 +238,36 @@ static inline void sp_String_append_enc(sp_String*s,const char*t,size_t tl){
   if(SP_EXPECT((int)s->binary==tb,1))return;
   for(size_t i=0;i<tl;i++)
     if((unsigned char)t[i]>=0x80){
-      if(!sp_str_ascii_only(s->data))sp_str_enc_incompatible((int)s->binary);
+      if(s->len>0&&!sp_fd_is_ascii7(s)&&!sp_str_ascii_only(s->data))sp_str_enc_incompatible((int)s->binary);
       if(tb)s->binary=1;
       else{s->binary=0;sp_str_as_text(s->data);}
       return;
     }
 }
-/* the first tl bytes of t: the append form of an interpolation (emit_interp_append) */
-static inline void sp_String_append_n(sp_String*s,const char*t,size_t tl){if (SP_UNLIKELY(!s)) sp_nil_recv("<<"); if (!t)return;if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}sp_String_append_enc(s,t,tl);sp_fd_append_len(s,t,(int64_t)tl);}
+/* the first tl bytes of t: the append form of an interpolation (emit_interp_append).
+   Callers such as gsub tails and rb_str_cat may pass interior or raw C pointers
+   without a sp_str_hdr at t[-1], so ASCII7 preservation verifies short spans
+   directly on t[0..tl-1] rather than trusting t[-1]. */
+static inline void sp_String_append_n(sp_String*s,const char*t,size_t tl){
+  if (SP_UNLIKELY(!s)) sp_nil_recv("<<"); if (!t)return;
+  if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
+  if(tl==0){sp_fd_sync_binary(s);return;}
+  int recv_a7=(s->len==0)||sp_fd_is_ascii7(s);
+  int keep_a7=recv_a7&&tl<=64&&sp_bytes_all_ascii7_small(t,tl);
+  if(!keep_a7)sp_String_append_enc(s,t,tl);
+  sp_fd_append_len(s,t,(int64_t)tl);
+  if(keep_a7)sp_fd_mark_ascii7(s);
+}
 static inline void sp_String_append_bin(sp_String*s,const char*t){
   if (SP_UNLIKELY(!s)) sp_nil_recv("<<"); if (!t)return;
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
   size_t tl=sp_str_byte_len(t);
-  sp_String_append_enc(s,t,tl);
+  if(tl==0){sp_fd_sync_binary(s);return;}
+  int t_a7=sp_str_is_ascii7(t);
+  if(!t_a7)sp_String_append_enc(s,t,tl);
+  int keep_a7=(s->len==0||sp_fd_is_ascii7(s))&&t_a7;
   sp_fd_append_len(s,t,(int64_t)tl);
+  if(keep_a7)sp_fd_mark_ascii7(s);
 }
 /* concat(a, b, ...) with the arguments already taken (CRuby's
    rb_str_concat_multi: every argument is a value before the first change, so
@@ -229,31 +284,68 @@ static inline void sp_String_append_bin(sp_String*s,const char*t){
 static inline void sp_String_concat_multi(sp_String *s, int n, sp_String *const *a) {
   if (SP_UNLIKELY(!s)) sp_nil_recv("concat");
   if (sp_String_is_immutable(s)) { sp_raise_frozen_str(s->data); return; }
-  {
-    int bin = (int)s->binary, high = 0;   /* high: an argument before brought high bytes */
-    for (int i = 0; i < n; i++) {
-      if (!a[i]) continue;
-      int tb = sp_str_is_binary(a[i]->data);
-      if (tb == bin) { if (!high && a[i] != s) high = !sp_str_ascii_only(a[i]->data); continue; }
-      if (sp_str_ascii_only(a[i]->data)) continue;
-      if (high || !sp_str_ascii_only(s->data)) sp_str_enc_incompatible(bin);
-      bin = tb; high = 1;
-    }
-  }
-  char *kept = NULL;
-  int64_t kept_len = s->len;
-  for (int i = 0; i < n && !kept; i++)
-    if (a[i] == s) {
-      kept = (char *)malloc((size_t)kept_len + 1);
-      if (!kept) sp_oom_die();
-      memcpy(kept, s->data, (size_t)kept_len);
-    }
+  int64_t orig_len = s->len;
+  int orig_a7 = (orig_len == 0) || sp_fd_is_ascii7(s);
+  int bin = (int)s->binary, high = 0;   /* high: an argument before brought high bytes */
+  int all_a7 = 1, has_self = 0;
+  size_t total_len = 0;
   for (int i = 0; i < n; i++) {
-    if (!a[i]) continue;
-    if (a[i] == s) sp_fd_append_len(s, kept, kept_len);
-    else sp_String_append_n(s, a[i]->data, (size_t)a[i]->len);
+    sp_String *ai = a[i];
+    if (!ai) continue;
+    int64_t al = ai->len;
+    if (al > 0) {
+      if ((size_t)al > SIZE_MAX - total_len) sp_oom_die();
+      total_len += (size_t)al;
+      if (ai == s) has_self = 1;
+    }
+    int ai_a7 = (al == 0) || sp_str_is_ascii7(ai->data);
+    if (!ai_a7) all_a7 = 0;
+    int tb = sp_str_is_binary(ai->data);
+    if (tb == bin) {
+      if (!high && ai != s && !ai_a7) high = !sp_str_ascii_only(ai->data);
+      continue;
+    }
+    if (ai_a7 || sp_str_ascii_only(ai->data)) continue;
+    if (high || (!orig_a7 && !sp_str_ascii_only(s->data))) sp_str_enc_incompatible(bin);
+    bin = tb; high = 1;
   }
-  free(kept);
+  if (total_len == 0) { sp_fd_sync_binary(s); return; }
+  uint64_t new_len = (uint64_t)orig_len + (uint64_t)total_len;
+  if (new_len < (uint64_t)orig_len || new_len > (uint64_t)(INT64_MAX / 2 - 16) ||
+      new_len > (uint64_t)(SIZE_MAX / 2 - SP_FD_OVH - 16)) sp_oom_die();
+  char self_stack[512];
+  char *self_copy = NULL;
+  if (has_self) {
+    if ((size_t)orig_len <= sizeof(self_stack)) {
+      self_copy = self_stack;
+    } else {
+      self_copy = (char *)malloc((size_t)orig_len);
+      if (!self_copy) sp_oom_die();
+    }
+    memcpy(self_copy, s->data, (size_t)orig_len);
+  }
+  if (!sp_fd_grow(s, (int64_t)new_len)) {
+    if (self_copy && self_copy != self_stack) free(self_copy);
+    return;
+  }
+  char *dst = s->data + orig_len;
+  for (int i = 0; i < n; i++) {
+    sp_String *ai = a[i];
+    if (!ai) continue;
+    size_t al = (size_t)(ai == s ? orig_len : ai->len);
+    if (al == 0) continue;
+    memcpy(dst, ai == s ? self_copy : ai->data, al);
+    dst += al;
+  }
+  if (self_copy && self_copy != self_stack) free(self_copy);
+  s->len = (int64_t)new_len;
+  s->data[s->len] = 0;
+  if (bin != (int)s->binary) {
+    s->binary = (unsigned)bin;
+    if (!bin) sp_str_as_text(s->data);
+  }
+  sp_fd_publish(s);
+  if (orig_a7 && all_a7) sp_fd_mark_ascii7(s);
 }
 /* Handle wrap for CODEGEN-emitted sources only: every spinel-emitted string
    carries a marker byte at s[-1], so the frozen state (0xf1: an explicit
@@ -287,6 +379,7 @@ static inline sp_String*sp_String_adopt(const char*s,sp_String*o){
   o->binary=(h->size&SP_STR_SIZE_BINARY)!=0;
   if(mk!=0xfe)sp_String_freeze(o);
   ((unsigned char*)s)[-1]=0xfd;
+  if(o->len==0)h->size|=SP_STR_SIZE_ASCII7;
   return o;
 }
 /* A static of one byte or none (0xff: the character table s[i] answers
@@ -333,8 +426,10 @@ static inline sp_String*sp_String_new_fresh(const char*s){
   sp_String *lh = sp_String_of_literal(s);
   if (lh) return lh;
   int64_t len=(int64_t)sp_str_byte_len(s);
+  int a7=(len==0)||sp_str_is_ascii7(s);
   sp_String*r=sp_String_new_inline_len(s,len);
   if(bin){r->binary=1;sp_fd_publish(r);}
+  if(a7)sp_fd_mark_ascii7(r);
   if(frozen){sp_gc_hdr*h=(sp_gc_hdr*)((char*)r-sizeof(sp_gc_hdr));h->frozen=1;}
   return r;
 }
@@ -342,8 +437,11 @@ static inline sp_String*sp_String_new_fresh(const char*s){
 static inline sp_String*sp_String_new_unfrozen(const char*s){
   if(!s)return NULL;
   int bin=sp_str_is_binary(s);
-  sp_String*r=sp_String_new_inline_len(s,(int64_t)sp_str_byte_len(s));
+  int64_t len=(int64_t)sp_str_byte_len(s);
+  int a7=(len==0)||sp_str_is_ascii7(s);
+  sp_String*r=sp_String_new_inline_len(s,len);
   if(bin){r->binary=1;sp_fd_publish(r);}
+  if(a7)sp_fd_mark_ascii7(r);
   return r;
 }
 /* force_encoding / encode! on a handle: the ASCII-8BIT tag goes on the
@@ -353,10 +451,12 @@ static inline sp_String*sp_String_new_unfrozen(const char*s){
 static inline sp_String*sp_String_force_encoding(sp_String*s,int mode){
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return s;}
   if(mode<0)return s;
+  int a7=(s->len==0)||sp_fd_is_ascii7(s);
   s->binary=(unsigned)mode;
   sp_str_hdr*h=(sp_str_hdr*)sp_fd_base(s->data);
   if(mode)h->size|=SP_STR_SIZE_BINARY;else h->size&=~SP_STR_SIZE_BINARY;
   sp_str_lcache_drop(s->data);
+  if(a7)sp_fd_mark_ascii7(s);
   return s;
 }
 static inline const char*sp_String_cstr(sp_String*s){return s->data;}

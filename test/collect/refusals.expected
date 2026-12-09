@@ -152,6 +152,44 @@ spinel: test/reject/alias_rebinds_after_class_body_call.rb:8: `a` is called in t
 spinel: test/reject/alias_runtime_name_hook.rb:5: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty7
 == test/reject/alias_runtime_name_hook.rb [promote] rc=1
 spinel: test/reject/alias_runtime_name_hook.rb:5: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty7
+== test/reject/alias_runtime_name_hook_folded.rb [default] rc=1
+spinel: test/reject/alias_runtime_name_hook_folded.rb:5: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty49
+spinel: 1 refusal, nothing written
+== test/reject/alias_runtime_name_hook_folded.rb [promote] rc=1
+spinel: test/reject/alias_runtime_name_hook_folded.rb:5: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty49
+spinel: 1 refusal, nothing written
+== test/reject/alias_runtime_name_hook_module.rb [default] rc=1
+spinel: test/reject/alias_runtime_name_hook_module.rb:10: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty7
+== test/reject/alias_runtime_name_hook_module.rb [promote] rc=1
+spinel: test/reject/alias_runtime_name_hook_module.rb:10: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty7
+== test/reject/alias_runtime_name_hook_module_subclass_sub.rb [default] rc=1
+spinel: test/reject/alias_runtime_name_hook_module_subclass_sub.rb:4: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/alias_runtime_name_hook_module_subclass_sub.rb [promote] rc=1
+spinel: test/reject/alias_runtime_name_hook_module_subclass_sub.rb:4: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/alias_runtime_name_hook_reopened_module_subclass.rb [default] rc=1
+spinel: test/reject/alias_runtime_name_hook_reopened_module_subclass.rb:6: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/alias_runtime_name_hook_reopened_module_subclass.rb [promote] rc=1
+spinel: test/reject/alias_runtime_name_hook_reopened_module_subclass.rb:6: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/alias_runtime_name_hook_string.rb [default] rc=1
+spinel: test/reject/alias_runtime_name_hook_string.rb:5: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty7
+== test/reject/alias_runtime_name_hook_string.rb [promote] rc=1
+spinel: test/reject/alias_runtime_name_hook_string.rb:5: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty7
+== test/reject/alias_runtime_name_own_predicate.rb [default] rc=1
+spinel: test/reject/alias_runtime_name_own_predicate.rb:7: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty49
+spinel: 1 refusal, nothing written
+== test/reject/alias_runtime_name_own_predicate.rb [promote] rc=1
+spinel: test/reject/alias_runtime_name_own_predicate.rb:7: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty49
+spinel: 1 refusal, nothing written
+== test/reject/alias_runtime_name_own_raise.rb [default] rc=1
+spinel: test/reject/alias_runtime_name_own_raise.rb:8: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty49
+spinel: 1 refusal, nothing written
+== test/reject/alias_runtime_name_own_raise.rb [promote] rc=1
+spinel: test/reject/alias_runtime_name_own_raise.rb:8: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty49
+spinel: 1 refusal, nothing written
 == test/reject/alias_runtime_name_seen.rb [default] rc=1
 spinel: test/reject/alias_runtime_name_seen.rb:4: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty7
 == test/reject/alias_runtime_name_seen.rb [promote] rc=1
@@ -272,6 +310,10 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/bare_const_unreachable_const_missing.rb:9: uninitialized constant B::X (NameError): the program defines it only as A::X, which CRuby's lookup from B (its lexical scope, then its ancestors) does not reach; CRuby then calls const_missing (or raises NameError), which spinel does not follow here
 == test/reject/bare_const_unreachable_const_missing.rb [promote] rc=1
 spinel: test/reject/bare_const_unreachable_const_missing.rb:9: uninitialized constant B::X (NameError): the program defines it only as A::X, which CRuby's lookup from B (its lexical scope, then its ancestors) does not reach; CRuby then calls const_missing (or raises NameError), which spinel does not follow here
+== test/reject/basic_object_method_missing_super.rb [default] rc=1
+spinel: test/reject/basic_object_method_missing_super.rb:13: a super in the program's own BasicObject#method_missing is not supported: no method stands above it, so CRuby calls method_missing again for the name and, where no hook answers it, recurses until SystemStackError
+== test/reject/basic_object_method_missing_super.rb [promote] rc=1
+spinel: test/reject/basic_object_method_missing_super.rb:13: a super in the program's own BasicObject#method_missing is not supported: no method stands above it, so CRuby calls method_missing again for the name and, where no hook answers it, recurses until SystemStackError
 == test/reject/bind_call_class_value_block_target.rb [default] rc=1
 spinel: test/reject/bind_call_class_value_block_target.rb:12: unsupported call: node N (CallNode `bind_call`) recv=CallNode/ty0 argc=1 arg0ty1001
 spinel: 1 refusal, nothing written
@@ -346,12 +388,6 @@ spinel: test/reject/builder_conditional_beside_header.rb:7: a Bar = Class.new or
 spinel: test/reject/builder_header_apart_under_rescue.rb:6: a Foo = Class.new or Module.new that may run without a `class Foo` or `module Foo` in the same body, or the header without it, is not supported: spinel cannot tell whether the header reopens the built class; write the two together or rename one of them
 == test/reject/builder_header_apart_under_rescue.rb [promote] rc=1
 spinel: test/reject/builder_header_apart_under_rescue.rb:6: a Foo = Class.new or Module.new that may run without a `class Foo` or `module Foo` in the same body, or the header without it, is not supported: spinel cannot tell whether the header reopens the built class; write the two together or rename one of them
-== test/reject/builtin_guarded_prepend_kwsplat_check_both_sides.rb [default] rc=1
-spinel: test/reject/builtin_guarded_prepend_kwsplat_check_both_sides.rb:10: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
-spinel: 1 refusal, nothing written
-== test/reject/builtin_guarded_prepend_kwsplat_check_both_sides.rb [promote] rc=1
-spinel: test/reject/builtin_guarded_prepend_kwsplat_check_both_sides.rb:10: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
-spinel: 1 refusal, nothing written
 == test/reject/builtin_include_in_method.rb [default] rc=1
 spinel: test/reject/builtin_include_in_method.rb:7: String.include(...) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time, so a class cannot be restructured through an explicit receiver. Move the `include` inside `class String ... end` (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -369,30 +405,6 @@ spinel: test/reject/builtin_new_refused_as_rescue_value.rb:7: a builtin class's 
 spinel: 1 refusal, nothing written
 == test/reject/builtin_new_refused_as_rescue_value.rb [promote] rc=1
 spinel: test/reject/builtin_new_refused_as_rescue_value.rb:7: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
-spinel: 1 refusal, nothing written
-== test/reject/builtin_prepended_forward_check_then_raise.rb [default] rc=1
-spinel: test/reject/builtin_prepended_forward_check_then_raise.rb:11: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
-spinel: 1 refusal, nothing written
-== test/reject/builtin_prepended_forward_check_then_raise.rb [promote] rc=1
-spinel: test/reject/builtin_prepended_forward_check_then_raise.rb:11: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
-spinel: 1 refusal, nothing written
-== test/reject/builtin_prepended_forward_drops_keywords.rb [default] rc=1
-spinel: test/reject/builtin_prepended_forward_drops_keywords.rb:10: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
-spinel: 1 refusal, nothing written
-== test/reject/builtin_prepended_forward_drops_keywords.rb [promote] rc=1
-spinel: test/reject/builtin_prepended_forward_drops_keywords.rb:10: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
-spinel: 1 refusal, nothing written
-== test/reject/builtin_prepended_forward_kwsplat_positional.rb [default] rc=1
-spinel: test/reject/builtin_prepended_forward_kwsplat_positional.rb:11: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
-spinel: 1 refusal, nothing written
-== test/reject/builtin_prepended_forward_kwsplat_positional.rb [promote] rc=1
-spinel: test/reject/builtin_prepended_forward_kwsplat_positional.rb:11: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
-spinel: 1 refusal, nothing written
-== test/reject/builtin_prepended_initialize_new.rb [default] rc=1
-spinel: test/reject/builtin_prepended_initialize_new.rb:13: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
-spinel: 1 refusal, nothing written
-== test/reject/builtin_prepended_initialize_new.rb [promote] rc=1
-spinel: test/reject/builtin_prepended_initialize_new.rb:13: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
 spinel: 1 refusal, nothing written
 == test/reject/builtin_singleton_alias_call_unordered_block.rb [default] rc=1
 spinel: test/reject/builtin_singleton_alias_call_unordered_block.rb:3: Time.stamp: a call that may run before the singleton alias of a builtin's class method is made (written in a block, on the alias's line, or beside an alias that is not plain class-body code) is not supported; see docs/limitations.md
@@ -604,6 +616,42 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_file_load_in_a_method.rb [promote] rc=1
 spinel: test/reject/class_macro_after_a_file_load_in_a_method.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_kept_block_of_a_program_instance_exec.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_kept_block_of_a_program_instance_exec.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_kept_block_of_a_program_instance_exec.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_kept_block_of_a_program_instance_exec.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_kept_computed_send_with_no_argument.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_kept_computed_send_with_no_argument.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_kept_computed_send_with_no_argument.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_kept_computed_send_with_no_argument.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_method_a_symbol_block_makes.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_method_a_symbol_block_makes.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_method_a_symbol_block_makes.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_method_a_symbol_block_makes.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_method_an_inject_makes.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_method_an_inject_makes.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_method_an_inject_makes.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_method_an_inject_makes.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_method_of_to_proc_called.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_method_of_to_proc_called.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_method_of_to_proc_called.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_method_of_to_proc_called.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_stored_define_singleton_method.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_stored_define_singleton_method.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_stored_define_singleton_method.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_stored_define_singleton_method.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_alias_name_a_builtin_runs_a_stored_block.rb [default] rc=1
 spinel: test/reject/class_macro_after_alias_name_a_builtin_runs_a_stored_block.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -658,6 +706,66 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_alias_of_a_load_effect_name_whose_def_defines.rb [promote] rc=1
 spinel: test/reject/class_macro_after_alias_of_a_load_effect_name_whose_def_defines.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_own_load_a_subclass_aliases.rb [default] rc=1
+spinel: test/reject/class_macro_after_an_own_load_a_subclass_aliases.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_own_load_a_subclass_aliases.rb [promote] rc=1
+spinel: test/reject/class_macro_after_an_own_load_a_subclass_aliases.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_own_load_a_subclass_undefines.rb [default] rc=1
+spinel: test/reject/class_macro_after_an_own_load_a_subclass_undefines.rb:13: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_own_load_a_subclass_undefines.rb [promote] rc=1
+spinel: test/reject/class_macro_after_an_own_load_a_subclass_undefines.rb:13: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_own_load_beside_a_comparable_that_is_kernel.rb [default] rc=1
+spinel: test/reject/class_macro_after_an_own_load_beside_a_comparable_that_is_kernel.rb:13: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_own_load_beside_a_comparable_that_is_kernel.rb [promote] rc=1
+spinel: test/reject/class_macro_after_an_own_load_beside_a_comparable_that_is_kernel.rb:13: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_own_load_beside_a_const_missing.rb [default] rc=1
+spinel: test/reject/class_macro_after_an_own_load_beside_a_const_missing.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_own_load_beside_a_const_missing.rb [promote] rc=1
+spinel: test/reject/class_macro_after_an_own_load_beside_a_const_missing.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_own_load_beside_a_const_set_comparable.rb [default] rc=1
+spinel: test/reject/class_macro_after_an_own_load_beside_a_const_set_comparable.rb:15: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_own_load_beside_a_const_set_comparable.rb [promote] rc=1
+spinel: test/reject/class_macro_after_an_own_load_beside_a_const_set_comparable.rb:15: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_own_load_beside_a_prepend_features.rb [default] rc=1
+spinel: test/reject/class_macro_after_an_own_load_beside_a_prepend_features.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_own_load_beside_a_prepend_features.rb [promote] rc=1
+spinel: test/reject/class_macro_after_an_own_load_beside_a_prepend_features.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_own_load_defined_after_the_call.rb [default] rc=1
+spinel: test/reject/class_macro_after_an_own_load_defined_after_the_call.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_own_load_defined_after_the_call.rb [promote] rc=1
+spinel: test/reject/class_macro_after_an_own_load_defined_after_the_call.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_own_load_of_a_reopened_module.rb [default] rc=1
+spinel: test/reject/class_macro_after_an_own_load_of_a_reopened_module.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_own_load_of_a_reopened_module.rb [promote] rc=1
+spinel: test/reject/class_macro_after_an_own_load_of_a_reopened_module.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_own_load_removed_through_a_def.rb [default] rc=1
+spinel: test/reject/class_macro_after_an_own_load_removed_through_a_def.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_own_load_removed_through_a_def.rb [promote] rc=1
+spinel: test/reject/class_macro_after_an_own_load_removed_through_a_def.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_own_load_with_a_builtin_mixed_in.rb [default] rc=1
+spinel: test/reject/class_macro_after_an_own_load_with_a_builtin_mixed_in.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_own_load_with_a_builtin_mixed_in.rb [promote] rc=1
+spinel: test/reject/class_macro_after_an_own_load_with_a_builtin_mixed_in.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_attr_name_a_builtin_runs_a_stored_block.rb [default] rc=1
 spinel: test/reject/class_macro_after_attr_name_a_builtin_runs_a_stored_block.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: test/reject/class_macro_after_attr_name_a_builtin_runs_a_stored_block.rb:13: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
@@ -707,6 +815,12 @@ spinel: test/reject/class_macro_after_cycle_read_under_guess.rb:7: Module#define
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_cycle_read_under_guess.rb [promote] rc=1
 spinel: test/reject/class_macro_after_cycle_read_under_guess.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_dropped_def_name_a_builtin_runs_a_stored_block.rb [default] rc=1
+spinel: test/reject/class_macro_after_dropped_def_name_a_builtin_runs_a_stored_block.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_dropped_def_name_a_builtin_runs_a_stored_block.rb [promote] rc=1
+spinel: test/reject/class_macro_after_dropped_def_name_a_builtin_runs_a_stored_block.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_inject_of_a_defining_name.rb [default] rc=1
 spinel: test/reject/class_macro_after_inject_of_a_defining_name.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
@@ -1588,10 +1702,6 @@ spinel: test/reject/def_delegators_splat.rb:10: def_delegators with arguments ot
 spinel: test/reject/define_method_body_alias_of_capturing.rb:7: Module#define_method in a method body with a block that reads or writes that method's locals where the program aliases the name it defines (the alias would keep the environment of one run) is not supported (see docs/limitations.md)
 == test/reject/define_method_body_alias_of_capturing.rb [promote] rc=1
 spinel: test/reject/define_method_body_alias_of_capturing.rb:7: Module#define_method in a method body with a block that reads or writes that method's locals where the program aliases the name it defines (the alias would keep the environment of one run) is not supported (see docs/limitations.md)
-== test/reject/define_method_body_named_capture_write.rb [default] rc=1
-spinel: test/reject/define_method_body_named_capture_write.rb:7: Module#define_method in a method body with a block that writes a local of that method through a regex's named capture is not supported (see docs/limitations.md)
-== test/reject/define_method_body_named_capture_write.rb [promote] rc=1
-spinel: test/reject/define_method_body_named_capture_write.rb:7: Module#define_method in a method body with a block that writes a local of that method through a regex's named capture is not supported (see docs/limitations.md)
 == test/reject/define_method_body_nested_definer_captures.rb [default] rc=1
 spinel: test/reject/define_method_body_nested_definer_captures.rb:7: Module#define_method in a method body with a block that reads or writes a local from outside it, where the definer is inside another definer's block is not supported (see docs/limitations.md)
 == test/reject/define_method_body_nested_definer_captures.rb [promote] rc=1
@@ -1712,14 +1822,54 @@ spinel: 1 refusal, nothing written
 == test/reject/define_method_unread_name_in_body_call.rb [promote] rc=1
 spinel: test/reject/define_method_unread_name_in_body_call.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/define_singleton_method_extended_memo.rb [default] rc=1
-spinel: test/reject/define_singleton_method_extended_memo.rb:9: Module#define_singleton_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
-== test/reject/define_singleton_method_extended_memo.rb [promote] rc=1
-spinel: test/reject/define_singleton_method_extended_memo.rb:9: Module#define_singleton_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_memo_added_hook.rb [default] rc=1
+spinel: test/reject/define_singleton_method_extended_memo_added_hook.rb:7: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_memo_added_hook.rb [promote] rc=1
+spinel: test/reject/define_singleton_method_extended_memo_added_hook.rb:7: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_memo_block_given.rb [default] rc=1
+spinel: test/reject/define_singleton_method_extended_memo_block_given.rb:7: Module#define_singleton_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_memo_block_given.rb [promote] rc=1
+spinel: test/reject/define_singleton_method_extended_memo_block_given.rb:7: Module#define_singleton_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_memo_class_dup.rb [default] rc=1
+spinel: test/reject/define_singleton_method_extended_memo_class_dup.rb:8: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_memo_class_dup.rb [promote] rc=1
+spinel: test/reject/define_singleton_method_extended_memo_class_dup.rb:8: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_memo_own_definer.rb [default] rc=1
+spinel: test/reject/define_singleton_method_extended_memo_own_definer.rb:12: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_memo_own_definer.rb [promote] rc=1
+spinel: test/reject/define_singleton_method_extended_memo_own_definer.rb:12: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_memo_own_methods.rb [default] rc=1
+spinel: test/reject/define_singleton_method_extended_memo_own_methods.rb:8: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_memo_own_methods.rb [promote] rc=1
+spinel: test/reject/define_singleton_method_extended_memo_own_methods.rb:8: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_memo_private.rb [default] rc=1
+spinel: test/reject/define_singleton_method_extended_memo_private.rb:8: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_memo_private.rb [promote] rc=1
+spinel: test/reject/define_singleton_method_extended_memo_private.rb:8: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_memo_private_class_method.rb [default] rc=1
+spinel: test/reject/define_singleton_method_extended_memo_private_class_method.rb:8: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_memo_private_class_method.rb [promote] rc=1
+spinel: test/reject/define_singleton_method_extended_memo_private_class_method.rb:8: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_memo_removed.rb [default] rc=1
+spinel: test/reject/define_singleton_method_extended_memo_removed.rb:8: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_memo_removed.rb [promote] rc=1
+spinel: test/reject/define_singleton_method_extended_memo_removed.rb:8: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_memo_runtime_class.rb [default] rc=1
+spinel: test/reject/define_singleton_method_extended_memo_runtime_class.rb:8: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_memo_runtime_class.rb [promote] rc=1
+spinel: test/reject/define_singleton_method_extended_memo_runtime_class.rb:8: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_memo_signature.rb [default] rc=1
+spinel: test/reject/define_singleton_method_extended_memo_signature.rb:8: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_memo_signature.rb [promote] rc=1
+spinel: test/reject/define_singleton_method_extended_memo_signature.rb:8: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_memo_super.rb [default] rc=1
+spinel: test/reject/define_singleton_method_extended_memo_super.rb:7: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
+== test/reject/define_singleton_method_extended_memo_super.rb [promote] rc=1
+spinel: test/reject/define_singleton_method_extended_memo_super.rb:7: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
 == test/reject/define_singleton_method_extended_replaces_itself.rb [default] rc=1
-spinel: test/reject/define_singleton_method_extended_replaces_itself.rb:8: Module#define_singleton_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+spinel: test/reject/define_singleton_method_extended_replaces_itself.rb:8: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
 == test/reject/define_singleton_method_extended_replaces_itself.rb [promote] rc=1
-spinel: test/reject/define_singleton_method_extended_replaces_itself.rb:8: Module#define_singleton_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+spinel: test/reject/define_singleton_method_extended_replaces_itself.rb:8: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
 == test/reject/define_singleton_method_inherited_env_removed.rb [default] rc=1
 spinel: test/reject/define_singleton_method_inherited_env_removed.rb:7: Module#define_singleton_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
 == test/reject/define_singleton_method_inherited_env_removed.rb [promote] rc=1
@@ -1822,11 +1972,11 @@ spinel: test/reject/ffi_ptr_ruby_object.rb:11: unsupported ffi pointer argument 
 spinel: 1 refusal, nothing written
 == test/reject/ffi_source_undeclared_call.rb [default] rc=0
 == test/reject/ffi_source_undeclared_call.rb [promote] rc=0
-== test/reject/fiber_prepended_initialize_block_given.rb [default] rc=1
-spinel: test/reject/fiber_prepended_initialize_block_given.rb:14: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
+== test/reject/fiber_prepended_initialize_early_return.rb [default] rc=1
+spinel: test/reject/fiber_prepended_initialize_early_return.rb:14: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
 spinel: 1 refusal, nothing written
-== test/reject/fiber_prepended_initialize_block_given.rb [promote] rc=1
-spinel: test/reject/fiber_prepended_initialize_block_given.rb:14: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
+== test/reject/fiber_prepended_initialize_early_return.rb [promote] rc=1
+spinel: test/reject/fiber_prepended_initialize_early_return.rb:14: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
 spinel: 1 refusal, nothing written
 == test/reject/file_read_other_options.rb [default] rc=1
 spinel: test/reject/file_read_other_options.rb:8: File.read with options other than an encoding (UTF-8 or BINARY) is not supported
@@ -1938,18 +2088,6 @@ spinel: 1 refusal, nothing written
 == test/reject/initialize_entry_raise_yielding.rb [promote] rc=1
 spinel: test/reject/initialize_entry_raise_yielding.rb:17: a construction of a class whose initialize takes optional parameters and is redefined (a later `def initialize`), where the construction may run before or after the redefinition: the constructor would run the last definition; give the definitions the same parameters with no defaults
 spinel: 1 refusal, nothing written
-== test/reject/initialize_versions_bare_super_new.rb [default] rc=1
-spinel: test/reject/initialize_versions_bare_super_new.rb:10: a construction of a class whose initialize takes optional parameters and is redefined (a later `def initialize`), where the construction may run before or after the redefinition: the constructor would run the last definition; give the definitions the same parameters with no defaults
-spinel: 1 refusal, nothing written
-== test/reject/initialize_versions_bare_super_new.rb [promote] rc=1
-spinel: test/reject/initialize_versions_bare_super_new.rb:10: a construction of a class whose initialize takes optional parameters and is redefined (a later `def initialize`), where the construction may run before or after the redefinition: the constructor would run the last definition; give the definitions the same parameters with no defaults
-spinel: 1 refusal, nothing written
-== test/reject/initialize_versions_super_new.rb [default] rc=1
-spinel: test/reject/initialize_versions_super_new.rb:9: a construction of a class whose initialize takes optional parameters and is redefined (a later `def initialize`), where the construction may run before or after the redefinition: the constructor would run the last definition; give the definitions the same parameters with no defaults
-spinel: 1 refusal, nothing written
-== test/reject/initialize_versions_super_new.rb [promote] rc=1
-spinel: test/reject/initialize_versions_super_new.rb:9: a construction of a class whose initialize takes optional parameters and is redefined (a later `def initialize`), where the construction may run before or after the redefinition: the constructor would run the last definition; give the definitions the same parameters with no defaults
-spinel: 1 refusal, nothing written
 == test/reject/instance_eval_def_shadowed_path.rb [default] rc=1
 spinel: test/reject/instance_eval_def_shadowed_path.rb:10: a method defined in an instance_eval block on a receiver other than a class or module the program names is not supported: name the receiver (`def Klass.m`) instead
 == test/reject/instance_eval_def_shadowed_path.rb [promote] rc=1
@@ -1974,10 +2112,50 @@ spinel: 1 refusal, nothing written
 == test/reject/instance_exec_refusal_moved_scope.rb [promote] rc=1
 spinel: test/reject/instance_exec_refusal_moved_scope.rb:15: ObjectSpace is not supported by AOT compilation: there is no class-keyed allocation registry to walk -- the GC tracks bytes, not a live-object index (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/integer_reopen_branch_bignum.rb [default] rc=1
+spinel: test/reject/integer_reopen_branch_bignum.rb:15: unsupported call: node N (CallNode `bstamp`) recv=CallNode/ty4 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/integer_reopen_branch_bignum.rb [promote] rc=1
+spinel: test/reject/integer_reopen_branch_bignum.rb:15: unsupported call: node N (CallNode `bstamp`) recv=CallNode/ty4 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/integer_reopen_opaque_bignum.rb [default] rc=1
+spinel: test/reject/integer_reopen_opaque_bignum.rb:15: unsupported call: node N (CallNode `ostamp`) recv=CallNode/ty4 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/integer_reopen_opaque_bignum.rb [promote] rc=1
+spinel: test/reject/integer_reopen_opaque_bignum.rb:15: unsupported call: node N (CallNode `ostamp`) recv=CallNode/ty4 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/integer_reopen_versions_def_bignum.rb [default] rc=1
+spinel: test/reject/integer_reopen_versions_def_bignum.rb:10: unsupported call: node N (CallNode `vstamp`) recv=CallNode/ty4 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/integer_reopen_versions_def_bignum.rb [promote] rc=1
+spinel: test/reject/integer_reopen_versions_def_bignum.rb:10: unsupported call: node N (CallNode `vstamp`) recv=CallNode/ty4 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/integer_reopen_versions_lambda_bignum.rb [default] rc=1
+spinel: test/reject/integer_reopen_versions_lambda_bignum.rb:10: unsupported call: node N (CallNode `lstamp`) recv=CallNode/ty4 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/integer_reopen_versions_lambda_bignum.rb [promote] rc=1
+spinel: test/reject/integer_reopen_versions_lambda_bignum.rb:10: unsupported call: node N (CallNode `lstamp`) recv=CallNode/ty4 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/integer_reopen_versions_send_bignum.rb [default] rc=1
+spinel: test/reject/integer_reopen_versions_send_bignum.rb:8: unsupported call: node N (CallNode `nstamp`) recv=CallNode/ty4 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/integer_reopen_versions_send_bignum.rb [promote] rc=1
+spinel: test/reject/integer_reopen_versions_send_bignum.rb:8: unsupported call: node N (CallNode `nstamp`) recv=CallNode/ty4 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/integer_reopen_visibility_names_bignum.rb [default] rc=1
+spinel: test/reject/integer_reopen_visibility_names_bignum.rb:12: unsupported call: node N (CallNode `dvstamp`) recv=CallNode/ty4 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/integer_reopen_visibility_names_bignum.rb [promote] rc=1
+spinel: test/reject/integer_reopen_visibility_names_bignum.rb:12: unsupported call: node N (CallNode `dvstamp`) recv=CallNode/ty4 argc=0
+spinel: 1 refusal, nothing written
 == test/reject/io_gets_last_line_mixed_receiver.rb [default] rc=1
 spinel: test/reject/io_gets_last_line_mixed_receiver.rb:9: IO#gets or IO#readline (or StringIO's) in a method that reads $_: this call does not set $_ here (its receiver may also be a class with a gets of its own), so $_ would not be the line just read. Keep the line in a variable instead
 == test/reject/io_gets_last_line_mixed_receiver.rb [promote] rc=1
 spinel: test/reject/io_gets_last_line_mixed_receiver.rb:9: IO#gets or IO#readline (or StringIO's) in a method that reads $_: this call does not set $_ here (its receiver may also be a class with a gets of its own), so $_ would not be the line just read. Keep the line in a variable instead
+== test/reject/io_gets_last_line_mixed_receiver_tilde.rb [default] rc=1
+spinel: test/reject/io_gets_last_line_mixed_receiver_tilde.rb:9: IO#gets or IO#readline (or StringIO's) in a method that reads $_: this call does not set $_ here (its receiver may also be a class with a gets of its own), so $_ would not be the line just read. Keep the line in a variable instead
+== test/reject/io_gets_last_line_mixed_receiver_tilde.rb [promote] rc=1
+spinel: test/reject/io_gets_last_line_mixed_receiver_tilde.rb:9: IO#gets or IO#readline (or StringIO's) in a method that reads $_: this call does not set $_ here (its receiver may also be a class with a gets of its own), so $_ would not be the line just read. Keep the line in a variable instead
 == test/reject/io_popen.rb [default] rc=1
 spinel: test/reject/io_popen.rb:4: IO.popen is not supported (Open3.capture2 / capture3 or Process.spawn cover its uses)
 spinel: 1 refusal, nothing written
@@ -2138,6 +2316,10 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/main_chain_conditional_include.rb:8: a call of a name that a mixin of main or Object defines, where that mixin runs under a condition or from a method that may not have run: CRuby finds its method only once the mixin has run
 == test/reject/main_chain_conditional_include.rb [promote] rc=1
 spinel: test/reject/main_chain_conditional_include.rb:8: a call of a name that a mixin of main or Object defines, where that mixin runs under a condition or from a method that may not have run: CRuby finds its method only once the mixin has run
+== test/reject/main_chain_conditional_module_include.rb [default] rc=1
+spinel: test/reject/main_chain_conditional_module_include.rb:9: a call of a name that a mixin of main or Object defines, where that mixin runs under a condition or from a method that may not have run: CRuby finds its method only once the mixin has run
+== test/reject/main_chain_conditional_module_include.rb [promote] rc=1
+spinel: test/reject/main_chain_conditional_module_include.rb:9: a call of a name that a mixin of main or Object defines, where that mixin runs under a condition or from a method that may not have run: CRuby finds its method only once the mixin has run
 == test/reject/map_bang_with_index_untyped_proc.rb [default] rc=1
 spinel: test/reject/map_bang_with_index_untyped_proc.rb:6: map!.with_index with a block whose value is untyped, on a typed Array
 spinel: 1 refusal, nothing written
@@ -2308,12 +2490,6 @@ spinel: 1 refusal, nothing written
 == test/reject/object_method_ivar_native_slot.rb [promote] rc=1
 spinel: test/reject/object_method_ivar_native_slot.rb:4: unsupported instance variable write to a receiver without a writable slot: node N (CallNode `instance_variable_set`) recv=SelfNode/ty49 argc=2 arg0ty7
 spinel: 1 refusal, nothing written
-== test/reject/object_method_ivar_struct_slot.rb [default] rc=1
-spinel: test/reject/object_method_ivar_struct_slot.rb:3: unsupported instance_variable_set to an ivar absent from the fixed object layout: node N (CallNode `instance_variable_set`) recv=SelfNode/ty49 argc=2 arg0ty7
-spinel: 1 refusal, nothing written
-== test/reject/object_method_ivar_struct_slot.rb [promote] rc=1
-spinel: test/reject/object_method_ivar_struct_slot.rb:3: unsupported instance_variable_set to an ivar absent from the fixed object layout: node N (CallNode `instance_variable_set`) recv=SelfNode/ty49 argc=2 arg0ty7
-spinel: 1 refusal, nothing written
 == test/reject/object_receiver_include_alias.rb [default] rc=1
 spinel: test/reject/object_receiver_include_alias.rb:8: Object.include(...) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time, so a class cannot be restructured through an explicit receiver. Move the `include` inside `class Object ... end` (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -2326,6 +2502,10 @@ spinel: 1 refusal, nothing written
 == test/reject/own_include_class_method_super.rb [promote] rc=1
 spinel: test/reject/own_include_class_method_super.rb:15: a class method `include` of the program that may call super or a builtin mixin is not supported by AOT compilation: the builtin mixin would add a module as the program runs, and a class's ancestors are fixed at compile time. Mix the module in with the builtin form, or define the method without it (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/path_header_namespace_held_value.rb [default] rc=1
+spinel: test/reject/path_header_namespace_held_value.rb:13: `module Holder::HMAC`: the compiler does not resolve the value Holder holds (written at line 12) to a class or module, and line 19 reads HMAC through another namespace; write the namespace's own name
+== test/reject/path_header_namespace_held_value.rb [promote] rc=1
+spinel: test/reject/path_header_namespace_held_value.rb:13: `module Holder::HMAC`: the compiler does not resolve the value Holder holds (written at line 12) to a class or module, and line 19 reads HMAC through another namespace; write the namespace's own name
 == test/reject/pattern_value_const_range.rb [default] rc=1
 spinel: test/reject/pattern_value_const_range.rb:7: unsupported value constant pattern other than an Integer, Float, String or Symbol: node N (ConstantPathNode)
 spinel: 1 refusal, nothing written
@@ -2394,20 +2574,6 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/rational_pow_bignum.rb:7: the receiver of a Float `**` given a Rational, which no conversion keeps in its sp_float slot
 spinel: 1 refusal, nothing written
 == test/reject/rational_pow_bignum.rb [promote] rc=0
-== test/reject/record_capture_in_lambda_before_def.rb [default] rc=1
-spinel: test/reject/record_capture_in_lambda_before_def.rb:5: a Method of a Struct or Data class's class method, made where the method's def may not have run yet: CRuby raises NameError before the def runs
-spinel: 1 refusal, nothing written
-== test/reject/record_capture_in_lambda_before_def.rb [promote] rc=1
-spinel: test/reject/record_capture_in_lambda_before_def.rb:5: a Method of a Struct or Data class's class method, made where the method's def may not have run yet: CRuby raises NameError before the def runs
-spinel: 1 refusal, nothing written
-== test/reject/record_sclass_in_method_body.rb [default] rc=1
-spinel: test/reject/record_sclass_in_method_body.rb:6: `class << K` in a method body, on a class Struct.new or Data.define makes, is not supported: its methods are defined from the start, not when that method runs (see docs/limitations.md)
-== test/reject/record_sclass_in_method_body.rb [promote] rc=1
-spinel: test/reject/record_sclass_in_method_body.rb:6: `class << K` in a method body, on a class Struct.new or Data.define makes, is not supported: its methods are defined from the start, not when that method runs (see docs/limitations.md)
-== test/reject/record_sclass_self_in_class_method.rb [default] rc=1
-spinel: test/reject/record_sclass_self_in_class_method.rb:5: `class << K` in a method body, on a class Struct.new or Data.define makes, is not supported: its methods are defined from the start, not when that method runs (see docs/limitations.md)
-== test/reject/record_sclass_self_in_class_method.rb [promote] rc=1
-spinel: test/reject/record_sclass_self_in_class_method.rb:5: `class << K` in a method body, on a class Struct.new or Data.define makes, is not supported: its methods are defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/recursive_default_reads_block.rb [default] rc=1
 spinel: test/reject/recursive_default_reads_block.rb:5: unsupported default of `m`'s parameter `y` that calls `m` again with that argument omitted (one reading the caller's block or `super` cannot be moved into a method of its own): node N (ParenthesesNode)
 spinel: 1 refusal, nothing written
@@ -2521,12 +2687,6 @@ spinel: test/reject/ruby_engine_guard_singleton_hook.rb:3: unsupported call: nod
 spinel: 1 refusal, nothing written
 == test/reject/ruby_engine_guard_singleton_hook.rb [promote] rc=1
 spinel: test/reject/ruby_engine_guard_singleton_hook.rb:3: unsupported call: node N (CallNode `define_method`) recv=LocalVariableReadNode/ty48 argc=1 arg0ty7
-spinel: 1 refusal, nothing written
-== test/reject/runtime_condition_def_initialize_in_block.rb [default] rc=1
-spinel: test/reject/runtime_condition_def_initialize_in_block.rb:7: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
-spinel: 1 refusal, nothing written
-== test/reject/runtime_condition_def_initialize_in_block.rb [promote] rc=1
-spinel: test/reject/runtime_condition_def_initialize_in_block.rb:7: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
 spinel: 1 refusal, nothing written
 == test/reject/runtime_condition_def_list_inherited.rb [default] rc=1
 spinel: test/reject/runtime_condition_def_list_inherited.rb:11: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md

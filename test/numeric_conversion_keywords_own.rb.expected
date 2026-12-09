@@ -1,0 +1,16 @@
+nil
+nil
+["q", 7]
+(1+2i)
+(1+2i)
+(1/2)
+(1/2)
+nil
+nil
+divided by 0
+nil
+can't convert Bad to Hash (Bad#to_hash gives NilClass)
+can't convert Bad to Hash (Bad#to_hash gives NilClass)
+123
+expected true or false as exception: 5
+unknown keyword: :a

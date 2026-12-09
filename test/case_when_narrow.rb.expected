@@ -1,0 +1,21 @@
+ABC!
+2.6
+3
+point 3
+other nil
+other 7
+text 2
+text 2
+rewritten 2
+other
+x,xx
+no
+matched 42
+not #<Picky:0x>
+not "s"
+"Float"
+"else"
+"Float"
+"else"
+"Symbol"
+"else"

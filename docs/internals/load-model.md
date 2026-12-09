@@ -572,7 +572,7 @@ NoMethodError. A default of the block's parameters that reads one of those local
 environment (`env_bind_begin`: one statement expression binds it ahead of the default's own code, the statements
 it hoists included, and raises the NoMethodError there where the definer has not run). A method with an
 environment is never spliced into a call site (the yield-inlining pass skips it), so its prologue always loads it. The call plan refuses a block that yields to the method's
-block, writes one of them through a regex's named capture, is a definer inside another definer's block and reads or writes a local from outside its own block (the method's or the outer block's: only a def's locals have cells), closes over the method's locals where a run may define the method on
+block, is a definer inside another definer's block and reads or writes a local from outside its own block (the method's or the outer block's: only a def's locals have cells), closes over the method's locals where a run may define the method on
 another class or object than the one it is registered on
 (`elab_body_call_owner`, set with the bars in `lr_body_forms`:
 `lr_body_owner_fixed`), or closes over the method's locals where the program aliases its name
@@ -649,12 +649,13 @@ gathers (`lr_body_names_read`), so each ask is a lookup:
 - any body word in a program that defines `method_missing` or
   `respond_to_missing?`: the entry's else arm and the presence readers
   answer from the table there;
-- a word or a non-public def in a body whose own calls may reach a send,
-  a super, a yield, an eval or a definition form, itself or through a
-  method of the program it calls (`lr_body_followed`, read from the tree
-  alone: `lr_body_defines` with `LR_DEFINES_TREE`, where every def and
-  word counts as followed, so the answer is the same while the walk
-  records and after it): the readers those calls reach answer from the
+- a word or a non-public def in a body whose own calls may reach a dynamic
+  send, an unfollowable super, a yield, an eval or an unfollowed definition
+  form, itself or through a method of the program it calls (`lr_body_followed`,
+  read from the tree alone: `lr_call_node_defines` / `lr_body_defines` with
+  `LR_DEFINES_TREE`, unwrapping literal `send` and followable `super`, where
+  every def and word counts as followed, so the answer is the same while the
+  walk records and after it): the readers those calls reach answer from the
   start, where a version would be its own visibility before CRuby has the
   method;
 - a word or a non-public def in a class method a call may run on a
@@ -978,7 +979,7 @@ followed too (`lr_block_eval`): it runs its block once with the class for
 self, so what it defines is what its block holds, a def there being the
 body's version under the conditions around the call. These still make the
 body's calls opaque, and the reader answers from the start: a reader reached
-through `super`, a literal `send` or `public_send`, or a Proc kept in a
+through an unfollowable `super`, a dynamic `send`, or a Proc kept in a
 constant; a reader that makes a lambda, or takes a block and calls it; a
 body that passes its block on to the reader (`look(&b)`); and a body that
 calls itself.
@@ -1096,11 +1097,19 @@ method lowers to (`BSP_OBJECT`, `cplan_object_self_path`): a builtin-only call
 on self, which has the builtin's type (`dup`, `freeze` answer self); a name
 that reads a block (`tap`) is the else arm only where the entry takes one, but
 `then`, which without one answers an Enumerator, the builtin's own form. The
-runtime's hash hook, which hashes a user object held in a value or a Hash key,
-runs the entry the calls of `hash` asked (`cplan_hook_entry`), so it answers as
-the call does, and the table's method where no call asked one. The hook is a
-caller of that entry, which a hashed key reaches (`cr_mark_implied`), so it is
-emitted where no call binds it. One
+runtime's operator and protocol hooks (`sp_gen_obj_hash`, `sp_gen_obj_eql`,
+`sp_obj_cmp_dispatch`, `sp_obj_eq_dispatch`, `sp_user_binop_dispatch`,
+`sp_user_eql_dispatch`, `sp_user_coerce_dispatch`, `sp_user_aset_dispatch`)
+run the chain version entry (`cplan_hook_entry`) demanded by `ver_need_hooks`
+whenever an instance may span multiple versions or an absent interval, and keep
+the table's method otherwise. Reachability marks those entries whenever their
+operator or protocol is reached (`cr_mark_hook_entries`), so they are emitted
+even where no direct call binds them. Where a hook cannot delegate absence to
+an entry's else arm (`coerce`, which must leave the hook unhandled for
+`TypeError`, or a late override over a builtin such as `Struct#==` or
+`Kernel#<=>` where `ver_entry_make` keeps `VK_KEEP`), the hook guards its arm
+with `cplan_hook_live_cells` (`VerGuard.chain`) and falls back to the builtin
+behavior until a version is live. One
 compromise stays: an open history's entry, which every call shares, runs the
 method its super reaches (`VK_SUPER`) without asking whether that method's own
 def has run yet, so a super that may meet no version, in a method such an else
@@ -1222,7 +1231,7 @@ its later definitions (the raise rescued), one that calls back into code of
 another region before them, or an autoload of a constant already defined,
 which never loads its file. `--dump-load-graph` prints the
 files and what each require resolves to. What the load model does not
-compile it refuses by name (`prog_refuse_loads`, `prog_refuse_order`).
+compile it refuses by name (`prog_refuse_loads`).
 
 How the load stage's lowerings (`lower_run`, `src/analyze_lower.c`) and
 splices place the nodes they make in the record is described when that

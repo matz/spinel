@@ -15,10 +15,11 @@
 #   make oracle run the spinel test corpus under CRuby, Fluxpinel and AOT
 #   make agree  run the spinel test corpus under Fluxpinel only and write
 #               the tests that give the CRuby answer to
-#               tools/oracle_agree.txt
+#               tools/oracle_agree.txt; do the same for the programs that
+#               spinel refuses (tools/reject_agree.txt)
 #   make regress
 #               run the tests of tools/oracle_agree.txt under Fluxpinel
-#               only
+#               only, and the programs of tools/reject_agree.txt
 #   make test-embed
 #               build with the libraries in the binary (EMBED=1) and run
 #               the tests on that build
@@ -215,12 +216,22 @@ KIT = $(FX_HOME)/kit
 KIT_SPINEL = $(FX_HOME)/spinel
 KIT_GEN = $(KIT)/gen
 KIT_CONF = $(KIT)/kit.conf
+KIT_LIB = $(FX_HOME)/lib
+KIT_IRB_LIBS = $(FX_HOME)/libs
 else
 KIT = $(CURDIR)
 KIT_SPINEL = $(SPINEL)
 KIT_GEN = $(CURDIR)/$(BUILD)
 KIT_CONF = $(CURDIR)/$(BUILD)/kit.conf
+KIT_LIB = $(CURDIR)/lib
+KIT_IRB_LIBS = $(IRB_LIBS_DIR)
 endif
+# The three directories of the Ruby files of the libraries, which
+# `xpin compile` puts in a binary (tools/embed_gen.rb). KIT_IRB_LIBS is
+# the directory of the libraries of --irb, which `xpin compile --with-irb`
+# puts in a binary too.
+KIT_PACKAGES = $(KIT_SPINEL)/packages
+KIT_BUILTINS = $(KIT_SPINEL)/builtins
 # The runtime of spinel holds a String as its handle (SP_ONE_STRING).
 BASE_CFLAGS = -O2 -g -std=gnu11 -ffp-contract=off -DSP_ONE_STRING $(RT_CFLAGS) \
          $(LIB_DIR_FLAGS) -DFX_FFI=$(FFI) \
@@ -319,6 +330,10 @@ $(BUILD)/kit.conf: FORCE
 	   printf 'src=%s\n' '$(KIT)/src'; \
 	   printf 'tools=%s\n' '$(KIT)/tools'; \
 	   printf 'kernel=%s\n' '$(KIT)/kernel'; \
+	   printf 'packages=%s\n' '$(KIT_PACKAGES)'; \
+	   printf 'builtins=%s\n' '$(KIT_BUILTINS)'; \
+	   printf 'lib=%s\n' '$(KIT_LIB)'; \
+	   printf 'irb_libs=%s\n' '$(KIT_IRB_LIBS)'; \
 	   printf 'overflow=%s\n' '$(KIT_OVERFLOW)'; \
 	   printf 'cpath=%s\n' '$(KIT_CPATH)'; \
 	   printf 'library_path=%s\n' '$(KIT_LIBRARY_PATH)'; } > $@.tmp
@@ -656,13 +671,20 @@ oracle: $(BUILD)/fluxpinel
 agree: $(BUILD)/fluxpinel
 	ruby tools/oracle.rb --spinel $(SPINEL) --fluxpinel $(BUILD)/fluxpinel --timeout $(ORACLE_TIMEOUT) \
 	  --int-overflow promote --out $(BUILD)/agree --agree tools/oracle_agree.txt
+	ruby tools/reject.rb --spinel $(SPINEL) --fluxpinel $(BUILD)/fluxpinel --timeout $(ORACLE_TIMEOUT) \
+	  --out $(BUILD)/agree-reject --agree tools/reject_agree.txt
 	$(MAKE) regress
 
 # The tests of the agree list, under Fluxpinel only. It finds in seconds a
-# change of spinel that breaks Fluxpinel.
+# change of spinel that breaks Fluxpinel. The programs that spinel refuses
+# (test/reject of spinel) have a list of their own, tools/reject_agree.txt:
+# the refusals that the interpreter covers. CRuby gives their answer in the
+# run (tools/reject.rb).
 regress: $(BUILD)/fluxpinel
 	ruby tools/oracle.rb --spinel $(SPINEL) --fluxpinel $(BUILD)/fluxpinel --timeout $(ORACLE_TIMEOUT) \
 	  --int-overflow promote --out $(BUILD)/regress --regress tools/oracle_agree.txt
+	ruby tools/reject.rb --spinel $(SPINEL) --fluxpinel $(BUILD)/fluxpinel --timeout $(ORACLE_TIMEOUT) \
+	  --out $(BUILD)/regress-reject --regress tools/reject_agree.txt
 	ruby tools/builtin_census.rb $(BUILD)/manifest.tsv $(BUILD)/regress/shadowed.txt
 
 # The counts of the builtin layer (docs/design.md, section 3.2.2): the
@@ -743,7 +765,7 @@ INSTALL_BUILD = $(BUILD)/install
 INSTALL_TO = $(DESTDIR)$(PREFIX)
 INSTALL_HOME = $(DESTDIR)$(FX_HOME)
 # The tools and the generated files of the build kit.
-KIT_TOOLS = tools/entry_gen.rb tools/ivar_gen.rb tools/c_box.rb
+KIT_TOOLS = tools/entry_gen.rb tools/ivar_gen.rb tools/c_box.rb tools/embed_gen.rb
 KIT_GEN_FILES = bop_gen_out.c off.flags prelude.inc responds.inc gem_dirs.h libprism.a
 install:
 	@test -n "$(PREFIX)" || { echo "make install: set PREFIX, the directory of the install" >&2; exit 1; }
@@ -773,7 +795,10 @@ install:
 	cp -R $(SPINEL)/include $(INSTALL_HOME)/spinel/include
 	cd $(SPINEL) && find lib -type f \( -name '*.h' -o -name '*.inc' \) \
 	  -not -path 'lib/wasi/*' -not -path 'lib/win32/*' | tar -cf - -T - | tar -xf - -C $(INSTALL_HOME)/spinel
-	cp $(RT_ARCHIVE) $(INSTALL_HOME)/spinel/lib
+	# the archive of the interpreter, and the one that spinel links for a
+	# program with no thread (xpin compile). spinel finds its lib
+	# directory by the second one.
+	cp $(sort $(RT_ARCHIVE) $(SPINEL)/lib/libspinel_rt.a) $(INSTALL_HOME)/spinel/lib
 
 TEST_PREFIX = $(CURDIR)/$(INSTALL_BUILD)/prefix
 test-install:

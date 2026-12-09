@@ -1,0 +1,36 @@
+desc Encode: "Encode timestamps"
+desc Decode: "Decode timestamps"
+desc Plain: nil
+desc Command: nil
+desc PrivateUsage: nil
+desc PublicUsage: "usage-inst"
+desc IntUsage: 42
+desc String: nil
+banner Encode: "Encode timestamps"
+banner Plain: nil
+"base"
+nil
+nil
+"i0"
+"c1"
+"g1"
+"b1"
+"i1"
+"base"
+"c1"
+"g1"
+"i1"
+"b1"
+["big", nil, 3]
+["cmd-src", nil, "abc"]
+["monday", nil, 6]
+nomethod: NoMethodError
+["c1", "i1", 2]
+["c1", 1]
+[:secret_err, NoMethodError]
+[:secret_send, "hidden", "c1"]
+[:frozen_direct, FrozenError, "orig"]
+[:frozen_poly, FrozenError, "orig"]
+[:float_civ, 1.5, 1.5]
+["custom_name", "String", "inst_name"]
+[:stopped, nil]

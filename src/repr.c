@@ -91,22 +91,13 @@ int repr_cg_ctx_is_plain(int node) {
 }
 
 static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx);
+static int repr_cache_eligible(const Compiler *c, int node);
+static Repr repr_of_plain_cached(const Compiler *c, int node);
 static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx);
 static int node_has_oint_form_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
   return node >= 0 && (nt_kind(c->nt, node) == NK_NilNode || repr_of_ctx(c, node, ctx).kind == RK_OPT);
 }
 
-/* Codegen asks this while a view overrides a node's type (a re-entered
-   call on its receiver boxed), and the analysis it asks (nullable_int_value)
-   re-derives a receiver's type: asked as a pure read, as repr_of asks
-   (an_pure_read_begin), so the derived type is not recorded over the
-   view's. */
-int node_is_oint(Compiler *c, int node) {
-  an_pure_read_begin();
-  int r = node_is_oint_ctx(c, node, repr_ctx_codegen());
-  an_pure_read_end();
-  return r;
-}
 static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
   const NodeTable *nt = c->nt;
   if (node < 0) return 0;
@@ -362,6 +353,10 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
          method written out nearer in the chain overrides the reader */
       if (an2 == 0 && blk < 0 && mi < 0 && ml.kind == ML_ATTR)
         return reader_ivar_has_nilbit(c, cid, nm) || dispatch_answers_nil(c, node, cid, nm, -1);
+      /* a class with no method of the name while classes below it have one
+         (#4023): the boxed dispatch's answer, whose nil the analysis marks
+         (nullable_int_value, poly_dispatch_nullable) */
+      if (mi < 0 && cplan_subclass_dispatch(c, node, cid, nm)) return nullable_int_value(c, node);
     }
     else if (nt_is_const_ref_kind(nt_kind(nt, r))) {
       int rci = const_node_class_index(c, r);
@@ -804,6 +799,13 @@ int repr_has_opt(const Compiler *c, int node) {
   return node >= 0 && (nt_kind(c->nt, node) == NK_NilNode || repr_opt_kind(c, node) != TY_UNKNOWN);
 }
 
+int repr_opt_producer(const Compiler *c, int node) {
+  if (node < 0) return 0;
+  if (nt_kind(c->nt, node) == NK_NilNode) return 1;
+  if (!ty_is_int_or_float(comp_ntype(c, node))) return 0;
+  return (int)repr_of(c, node).opt_producer;
+}
+
 /* repr.h: the write's slot holds the rule's handle */
 int repr_write_share(const Compiler *c, int node) {
   if (node < 0) return 0;
@@ -958,10 +960,10 @@ static int repr_env_string_handle(Compiler *c, int v) {
   int recv = nt_ref(nt, v, "receiver");
   if (!env_value_recv(c, recv, comp_ntype(c, recv))) return 0;
   const char *name = nt_str(nt, v, "name");
-  if (bop_share_named(BOP_ENV, name) != BSH_FETCH) return 0;
+  if (!is_fetch_name(name) && !is_delete_name(name)) return 0;
   if (nt_ref(nt, v, "block") >= 0) {
     int tail = env_delete_block_value(c, v);
-    return tail >= 0 && ty_is_string(repr_of(c, tail).as_ty);
+    return tail >= 0 && ty_is_string(repr_as_ty(c, tail));
   }
   int argc = 0; const int *argv = call_args(nt, v, &argc);
   return argc == 2 && repr_is_strbuf(repr_of(c, argv[1]));
@@ -1102,7 +1104,7 @@ int repr_boxed_to_s_operand(Compiler *c, int v) {
    String its instance keeps (#9258), and self there is the object, never a
    String slot. */
 static int scope_self_is_string(const Compiler *c, int scope) {
-  if (scope < 0) return 0;
+  if (scope < 0 || scope >= c->nscopes) return 0;
   const Scope *s = &c->scopes[scope];
   return !s->is_cmethod && s->class_id >= 0 && s->class_id == comp_core_class(c, CORE_STRING);
 }
@@ -1117,22 +1119,26 @@ int repr_self_string_object(const Compiler *c, int scope) {
   return !s->is_cmethod && s->class_id >= 0 && comp_ary_is_str((Compiler *)c, s->class_id);
 }
 
+static int repr_class_is_boxed_self(const Compiler *c, int cls_id) {
+  if (cls_id < 0 || cls_id >= c->nclasses) return 0;
+  static const int cores[] = { CORE_OBJECT, CORE_NUMERIC, CORE_ARRAY, CORE_HASH };
+  for (size_t i = 0; i < sizeof cores / sizeof cores[0]; i++)
+    if (cls_id == comp_core_class(c, cores[i])) return 1;
+  /* (a Range's too, where a Range of another kind reaches the reopening's methods: g_range_self_boxed) */
+  return g_range_self_boxed && cls_id == comp_core_class(c, CORE_RANGE);
+}
+
 /* Is self of instance method `scope` a boxed value (sp_RbVal)? It is in a
    reopening of Object, Numeric, Array or Hash: any value of the builtin, or
    an instance of a program class below it, is the receiver. */
 int repr_self_boxed(const Compiler *c, int scope) {
-  if (scope < 0) return 0;
+  if (scope < 0 || scope >= c->nscopes) return 0;
   const Scope *s = &c->scopes[scope];
-  if (s->is_cmethod || s->class_id < 0) return 0;
-  static const int cores[] = { CORE_OBJECT, CORE_NUMERIC, CORE_ARRAY, CORE_HASH };
-  for (size_t i = 0; i < sizeof cores / sizeof cores[0]; i++)
-    if (s->class_id == comp_core_class(c, cores[i])) return 1;
-  /* (a Range's too, where a Range of another kind reaches the reopening's methods: g_range_self_boxed) */
-  return g_range_self_boxed && s->class_id == comp_core_class(c, CORE_RANGE);
+  return !s->is_cmethod && repr_class_is_boxed_self(c, s->class_id);
 }
 
 int repr_self_shared(const Compiler *c, int node) {
-  if (node < 0 || nt_kind(c->nt, node) != NK_SelfNode) return 0;
+  if (node < 0 || nt_kind(c->nt, node) != NK_SelfNode || nt_pass_flag(c->nt, node, NT_PF_SCLASS_VALUE)) return 0;
   Scope *s = comp_scope_of((Compiler *)c, node);
   return s && repr_self_handle(c, (int)(s - c->scopes));
 }
@@ -1155,6 +1161,51 @@ static int repr_user_answers_self(Compiler *c, int v) {
   }
   return 1;
 }
+/* Receiver type for method dispatch, coercing untyped empty literals
+   (`[].m` -> poly array, `{}.m` -> str-keyed poly hash, the same C type the
+   emitters build for the bare literals). */
+TyKind comp_recv_type(Compiler *c, int recv) {
+  TyKind t = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;
+  if (t != TY_UNKNOWN || recv < 0) return t;
+  NodeKind k = nt_kind(c->nt, recv);
+  int en = 0;
+  if (k == NK_ArrayNode) {
+    nt_arr(c->nt, recv, "elements", &en);
+    if (en == 0) return TY_POLY_ARRAY;
+  }
+  else if (nt_is_hash_kind(k)) {
+    nt_arr(c->nt, recv, "elements", &en);
+    if (en == 0) return TY_STR_POLY_HASH;
+  }
+  return t;
+}
+
+int one_str_elem_call(Compiler *c, int v, TyKind rt) {
+  const NodeTable *nt = c->nt;
+  if (v < 0) return 0;
+  /* (a parenthesized sequence is its last statement) */
+  while (v >= 0 && nt_kind(nt, v) == NK_ParenthesesNode) {
+    int body = nt_ref(nt, v, "body"), n = 0;
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    v = n >= 1 ? st[n - 1] : -1;
+  }
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
+  /* (a read whose emitter answers a box, a fetch with a default or a poly
+     index's, is no handle source) */
+  { TyKind vt0 = comp_ntype(c, v); if (!ty_is_string(vt0)) return 0; }
+  int recv0 = nt_ref(nt, v, "receiver");
+  if (rt == TY_UNKNOWN && recv0 >= 0) rt = comp_ntype(c, recv0);
+  /* (an Array's reads and removals of one element, which the runtime
+     answers as the element, are the builtin's unless the program gives
+     Array a method of the name: strh_call_op) */
+  if (rt == TY_STR_ARRAY) return strh_call_op(c, v, TY_STR_ARRAY) != STRH_NONE;
+  if (rt != TY_STR_STR_HASH && rt != TY_INT_STR_HASH) return 0;
+  const char *nm = nt_str(nt, v, "name");
+  int argc; const int *av = nt_call_args(nt, v, &argc);
+  if (!nm || nt_ref(nt, v, "block") >= 0 || nt_argv_has(nt, av, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return 0;
+  return argc == 1 && (sp_streq(nm, "[]") || sp_streq(nm, "fetch") || sp_streq(nm, "delete"));
+}
+
 /* A builtin receiver conversion on a String keeps its handle, and so does
    a reopening's conversion that answers self. The seal, the route emitter
    and boxed-form prediction use the same fact. */
@@ -1260,6 +1311,21 @@ static int repr_may_nil(TyKind t, int fact) {
   return nil_fact_tracked(t) ? fact : ty_null_is_nil(t);
 }
 
+TyKind repr_as_ty(const Compiler *c, int node) {
+  if (!comp_node_in(c, node)) return TY_UNKNOWN;
+  TyKind t = comp_ntype(c, node);
+  /* A begin with no inferred result still carries a boxed Ruby value.
+     An enclosing statement sequence exposes the same representation. */
+  if (t == TY_UNKNOWN) {
+    int value = node;
+    NodeKind kind = nt_kind(c->nt, node);
+    if (kind == NK_ParenthesesNode || kind == NK_StatementsNode)
+      vp_one(c->nt, node, VPS_NONE | VP_PARENS_ONLY, &value);
+    if (nt_kind(c->nt, value) == NK_BeginNode) t = TY_POLY;
+  }
+  return t;
+}
+
 static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx) {
   Repr r;
   memset(&r, 0, sizeof r);
@@ -1268,16 +1334,7 @@ static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx) {
   r.untyped = 1;
   if (!comp_node_in(c, node)) return r;
   r.ty = comp_ntype_settled(c, node);
-  r.as_ty = comp_ntype(c, node);
-  /* A begin with no inferred result still carries a boxed Ruby value.
-     An enclosing statement sequence exposes the same representation. */
-  if (r.as_ty == TY_UNKNOWN) {
-    int value = node;
-    NodeKind kind = nt_kind(c->nt, node);
-    if (kind == NK_ParenthesesNode || kind == NK_StatementsNode)
-      vp_one(c->nt, node, VPS_NONE | VP_PARENS_ONLY, &value);
-    if (nt_kind(c->nt, value) == NK_BeginNode) r.as_ty = TY_POLY;
-  }
+  r.as_ty = repr_as_ty(c, node);
   repr_layout(&r, r.as_ty);
   r.narrowed = comp_nilnarrow_of(c, node);
   r.handle = 0;
@@ -1311,16 +1368,24 @@ static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx) {
 
 static int repr_cache_eligible(const Compiler *c, int node) {
   return c->repr_sealed && c->node_repr && node >= 0 && node < c->node_repr_cap &&
-         !sp_yield_site_type_hook && view_depth() == 0 && !imemo_dep_on &&
-         !ivs_in_flight() && comp_ty_edits != 0;
+         g_block_id < 0 && view_depth() == 0 && comp_scope_move_depth() == 0 &&
+         c->nt->nstr_swaps == 0 && c->nt->str_swap_overflow == 0 &&
+         !imemo_dep_on && !ivs_in_flight() && comp_ty_edits != 0;
 }
 
 static inline unsigned repr_cache_epoch(Compiler *c) {
+  unsigned long ty_edits = comp_ty_edits - comp_view_ty_edits;
+  unsigned ivs_gen = ivs_flush_gen();
+  unsigned char hook = (unsigned char)((sp_yield_site_type_hook != NULL) | (g_scopes_settled ? 2 : 0));
   if (c->node_repr_epoch == 0 ||
-      c->node_repr_ty_edits != comp_ty_edits ||
-      c->node_repr_nt_edits != c->nt->edits) {
-    c->node_repr_ty_edits = comp_ty_edits;
+      c->node_repr_ty_edits != ty_edits ||
+      c->node_repr_nt_edits != c->nt->edits ||
+      c->node_repr_ivs_gen != ivs_gen ||
+      c->node_repr_hook != hook) {
+    c->node_repr_ty_edits = ty_edits;
     c->node_repr_nt_edits = c->nt->edits;
+    c->node_repr_ivs_gen = ivs_gen;
+    c->node_repr_hook = hook;
     if (++c->node_repr_epoch == 0) {
       memset(c->node_repr_ver, 0, sizeof(*c->node_repr_ver) * (size_t)c->node_repr_cap);
       c->node_repr_epoch = 1;
@@ -1768,6 +1833,8 @@ void repr_seal(Compiler *c) {
   c->node_repr_epoch = 0;
   c->node_repr_ty_edits = 0;
   c->node_repr_nt_edits = 0;
+  c->node_repr_ivs_gen = 0;
+  c->node_repr_hook = 0;
   c->node_repr_cap = 0;
   if (n > 0) {
     c->node_repr = sp_xcalloc((size_t)n, sizeof *c->node_repr);
@@ -1820,7 +1887,7 @@ int repr_static_share(const Compiler *c, int node) {
   /* `k::BUF` off a Class value has no one holder: it is the handle when
      every slot its class can name is */
   if (nt_kind(c->nt, node) == NK_ConstantPathNode &&
-      const_path_on_class_value(c, node, repr_of(c, nt_ref(c->nt, node, "parent")).as_ty))
+      const_path_on_class_value(c, node, repr_as_ty(c, nt_ref(c->nt, node, "parent"))))
     return const_class_value_share(c, node);
   return holder_of_node(c, node, &h) && h.r.handle;
 }
@@ -1944,6 +2011,82 @@ TyKind repr_method_ret_ty(const Scope *sc) {
 
 int repr_method_ret_is_handle(const Scope *sc) {
   return repr_method_ret_ty(sc) == TY_STRING;
+}
+
+int method_is_void(const Scope *s) {
+  return !is_scalar_ret(repr_method_ret_ty(s));
+}
+
+/* A method's Integer or Float return that can be nil (the analysis's
+   ret_nullable_int, an RBS `Integer?`) is an sp_oint / sp_ofloat. */
+int method_ret_is_oint(const Scope *s) {
+  return s && (s->ret_nullable_int || s->ret_rbs_nilable) && oint_kind(repr_method_ret_ty(s));
+}
+
+static int class_method_self_by_value(const Compiler *c, int cls_id, int mi) {
+  if (cls_id < 0 || cls_id >= c->nclasses || !c->classes[cls_id].is_value_type) return 0;
+  if (mi < 0) return 1;
+  if (mi >= c->nscopes) return 0;
+  const Scope *s = &c->scopes[mi];
+  return s->name && !is_initialize_name(s->name);
+}
+
+/* Does instance method s of a by-value class take self by value: every one but
+   an initialize, which keeps a pointer to populate the fields during
+   construction (its version entry, which forwards to the versions, too). */
+int scope_takes_self_by_value(const Compiler *c, const Scope *s) {
+  if (!s || s->is_cmethod || s->class_id < 0) return 0;
+  return class_method_self_by_value(c, s->class_id, (int)(s - c->scopes));
+}
+
+ScopeSelfKind repr_self_kind_for(const Compiler *c, int cls_id, int mi) {
+  if (cls_id < 0 || cls_id >= c->nclasses) return SA_SELF_NONE;
+  const char *cn = c->classes[cls_id].c_name;
+  const char *rn = c->classes[cls_id].name;
+  if (cls_id == comp_core_class(c, CORE_STRING)) return SA_SELF_STRBUF;
+  if (cn && is_string_class_name(cn)) return SA_SELF_STR_BYTES;
+  if (cn && sp_streq(cn, "Integer")) return SA_SELF_INT;
+  if (cn && sp_streq(cn, "Float")) return SA_SELF_FLOAT;
+  if (cn && sp_streq(cn, "Symbol")) return SA_SELF_SYM;
+  if (cn && sp_streq(cn, "NilClass")) return SA_SELF_NIL;
+  if (cn && is_boolean_class_name(cn)) return SA_SELF_BOOL;
+  if (repr_class_is_boxed_self(c, cls_id)) return SA_SELF_BOXED;
+  if (cn && sp_streq(cn, "Range")) return SA_SELF_RANGE;
+  if (cn && sp_streq(cn, "Time")) return SA_SELF_TIME;
+  if (cn && sp_streq(cn, "Thread")) return SA_SELF_THREAD;
+  if (cn && sp_streq(cn, "Fiber")) return SA_SELF_FIBER;
+  if (rn && sp_streq(rn, "Random")) return SA_SELF_RANDOM;
+  if (rn && is_exc_name(rn)) return SA_SELF_EXC;
+  if (io_family_class((Compiler *)c, cls_id)) return SA_SELF_IO;
+  if (cn && sp_streq(cn, "Class")) return SA_SELF_CLASS;
+  if (class_method_self_by_value(c, cls_id, mi)) return SA_SELF_VOBJ;
+  return SA_SELF_PTR;
+}
+
+ScopeAbi repr_scope_abi(Compiler *c, int si) {
+  ScopeAbi abi;
+  memset(&abi, 0, sizeof abi);
+  abi.ret_ty = TY_UNKNOWN;
+  if (!c || si < 0 || si >= c->nscopes) return abi;
+  Scope *s = &c->scopes[si];
+  abi.ret_ty = repr_method_ret_ty(s);
+  abi.ret_void = (unsigned)(!is_scalar_ret(abi.ret_ty));
+  abi.ret_oint = (unsigned)(!abi.ret_void && method_ret_is_oint(s));
+  abi.ret_handle = (unsigned)(!abi.ret_void && abi.ret_ty == TY_STRING);
+  abi.has_blk_param = (unsigned)(s->blk_param && s->blk_param[0] && !s->yields);
+  if (s->is_cmethod) {
+    if (cmethod_takes_self_cls(c, s)) {
+      abi.takes_self_cls = 1;
+      abi.self_kind = SA_SELF_CLS;
+    }
+    return abi;
+  }
+  if (s->class_id >= 0) {
+    abi.takes_self = 1;
+    abi.self_kind = repr_self_kind_for(c, s->class_id, si);
+    abi.self_deref = abi.self_kind == SA_SELF_VOBJ ? "." : "->";
+  }
+  return abi;
 }
 
 /* a method's value: its nilable scalar (ret_nullable_int, or an RBS

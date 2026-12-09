@@ -324,6 +324,7 @@ static void fx_safepoint(void) {
    worker and on another with more; a pass alone came back before the woken
    waiter ran, and the holder took the lock again ahead of it. The holder
    takes it back after the waiter's own quantum. */
+#ifdef SP_THREADS
 static void fx_lock_slice(void) {
   double now = fx_mono_now();
   if (now - fx_lock_slice_at < FX_LOCK_SLICE_SEC) return;
@@ -331,9 +332,12 @@ static void fx_lock_slice(void) {
   int w = SP_ATOMIC_LOAD(&fx_lock_waiters, __ATOMIC_RELAXED);
   FX_UNLOCKED(for (int i = 0; i < 20 && SP_ATOMIC_LOAD(&fx_lock_waiters, __ATOMIC_RELAXED) >= w; i++) sp_sleep(0.0001));
 }
+#endif
 static void fx_poll(void) {
   if (SP_UNLIKELY(SP_SAFEPOINT_POLL())) fx_safepoint();
+#ifdef SP_THREADS
   if (SP_UNLIKELY(SP_ATOMIC_LOAD(&fx_lock_waiters, __ATOMIC_RELAXED))) fx_lock_slice();
+#endif
   if (SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_fin_pending_flag, __ATOMIC_RELAXED))) FX_UNLOCKED(sp_fin_run_pending());
   /* a signal that came outside a wait of the runtime: the Proc of its trap
      runs here, and SIGINT or SIGTERM with no trap raises here (main.c) */
@@ -355,6 +359,11 @@ static void fx_mark_globals(void) {
   sp_re_mark_globals();
   sp_mark_dyn_syms();
 #endif
+  /* The objects of a Marshal.load in progress are in a table of the
+     reader, which only this call shows to the collector. The code that
+     spinel emits calls it for a program that names Marshal. A kernel that
+     names it marks the table too, and a second mark changes nothing. */
+  sp_marshal_mark_active();
   if (fx_mark_hook) fx_mark_hook();
 }
 

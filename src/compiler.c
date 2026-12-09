@@ -1849,6 +1849,7 @@ void comp_class_rename(Compiler *c, int i, const char *name) {
   ci->core_slot = nested_leaf ? -1 : (short)builtin_core_class_slot(name);
   comp_class_path_moved_at(i);
   comp_touch_class(i);
+  c->node_class_sets++;
   comp_node_class_invalidate(c);
 }
 
@@ -4954,6 +4955,19 @@ static int subclass_answers(Compiler *c, int class_id, const char *name, int bui
   return ans;
 }
 int comp_subclass_answers(Compiler *c, int class_id, const char *name) { return subclass_answers(c, class_id, name, 0); }
+/* Does a builtin answer name, called with a receiver, on class cid's
+   chain: the builtin class the chain stands on (a Hash, an Array or a
+   String subclass's) or one above it, Kernel's public methods too (`tap`,
+   `then`), or a builtin module the chain includes? A private one
+   (Kernel's `select`, `format`) answers no such call: CRuby raises
+   NoMethodError for it, as for a name nothing has. An unknown root
+   answers, so a caller that acts on "nothing answers" does not. */
+int comp_chain_builtin_answers(Compiler *c, int cid, const char *name) {
+  const char *root = comp_super_builtin_root(c, cid, NULL);
+  if (!root) return 1;
+  if (builtin_answers_ahead_of(root, name, NULL) && core_method_vis(root, name, 1, NULL) != 4) return 1;
+  return comp_chain_core_answers(c, cid, name);
+}
 int comp_built_subclass_answers(Compiler *c, int class_id, const char *name) { return subclass_answers(c, class_id, name, 1); }
 int comp_writer_in_chain(Compiler *c, int class_id, const char *name, int *def_class) {
   if (g_method_table_check) mtab_read(c, MT_WRITER_IN_CHAIN, class_id, MTS_INST, name);
@@ -6709,8 +6723,10 @@ int comp_kind_next(const Compiler *c, int id) {
    symbol or string spelling the name (define_method, a dynamic send,
    attr_reader; not the literal a retargeted send's name was), or a symbol
    built at run time, which may reach the call through include, extend
-   or a reopened Object or Kernel. Nor when it reads `$_` through a `print` with no arguments (a
-   symbol or string spelling `print` counts too), or through a unary `~`. Nor
+   or a reopened Object or Kernel. Nor when it may read `$_` through a
+   `print` of splats alone or a `print` it names as a symbol or a string (a
+   `print` with no arguments is given `$_`, and a `~` on a Regexp reads it
+   as `$_` does). Nor
    when it names BasicObject, whose instances have no Kernel#gets, unless the
    call's self is known to have Kernel (kernel_self: a send whose target is
    Kernel's function, cplan_send_kernel_fn): a bare call may run with one as
@@ -6751,17 +6767,11 @@ static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
       int splats_only = 1;
       for (int k = 0; k < ac; k++)
         if (nt_kind(nt, av[k]) != NK_SplatNode) splats_only = 0;
-      if (cn && sp_streq(cn, "print") && splats_only) found |= BGS_LAST;
-      /* `~re` is Regexp#~, a match against $_. `~5`, `~x` and `~self` are
-         Integer#~ (builtins/integer.rb spells the last in bit_length, so any
-         program that requires securerandom has one), and a bare gets beside
-         them is still ARGF's. Syntax only: a regexp literal, interpolated or
-         not, is the match; a Regexp held in a variable is not seen. */
-      if (cn && sp_streq(cn, "~") && ac == 0) {
-        int rcv = nt_ref(nt, i, "receiver");
-        if (rcv < 0 || nt_kind(nt, rcv) == NK_RegularExpressionNode ||
-            nt_kind(nt, rcv) == NK_InterpolatedRegularExpressionNode) found |= BGS_LAST;
-      }
+      /* a print of splats alone may print $_ (`print(*[])`); one with no
+         arguments is given $_ (desugar_print_last_line), and a ~ on a
+         Regexp reads it as `$_` does (desugar_gets_sets_lastline) */
+      if (cn && sp_streq(cn, "print") && splats_only && ac > 0) found |= BGS_LAST;
+      if (cn && sp_streq(cn, "~") && ac == 0 && nt_ref(nt, i, "receiver") < 0) found |= BGS_LAST;
     }
     if (v && sp_streq(v, "gets")) found |= BGS_OWN;
     if (v && sp_streq(v, "print")) found |= BGS_LAST;
@@ -7656,6 +7666,10 @@ const char *comp_scope_def_name(Compiler *c, const Scope *s) {
   const char *u = comp_scope_user_name(s);
   /* (a define_method's copy an alias made keeps the name of the method it copies) */
   if (s->name && s->def_node >= 0 && nt_kind(c->nt, s->def_node) != NK_DefNode && s->alias_of) return s->alias_of;
+  /* (the method a define_singleton_method makes in place of the module method it stands in answers that name,
+     dsm_memo_name) */
+  if (s->name && s->def_node >= 0 && nt_kind(c->nt, s->def_node) == NK_CallNode && strncmp(s->name, "__memo ", 7) == 0)
+    return s->name + 7;
   if (!s->name || s->def_node < 0 || nt_kind(c->nt, s->def_node) != NK_DefNode) return u;
   const char *dn = nt_str(c->nt, s->def_node, "name");
   if (!dn) return u;
@@ -7895,6 +7909,11 @@ int allocate_on_own_class(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver");
   /* (a class method `allocate` of the program's own answers the call) */
   if (cplan_own_allocate(c, id, cid)) return -1;
+  /* (self in a reopened builtin's instance method is the builtin's boxed
+     value, or a subclass's, with no struct of the reopening's: its
+     `self.class` is a class value, and so is self in its class method:
+     cplan_class_value_allocate) */
+  if (is_builtin_reopen(c->classes[cid].name)) return -1;
   if (s->is_cmethod) return (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) ? cid : -1;
   return self_class_base_ci(c, recv);
 }
@@ -8050,9 +8069,7 @@ const char *comp_class_base_display_fn(Compiler *c) {
    none. The call plan answers it at node
    site, the class constant a puts prints; -1 for the table behind the run-time
    dispatcher, which no call stands behind. */
-int cls_user_display_mi(Compiler *c, int site, int k, const char *nm) {
-  if (k < 0 || k >= c->nclasses || is_builtin_reopen(c->classes[k].name)) return -1;
-  int mi = cplan_implied_target(c, ic_operand_host(c, site), site, k, nm, CT_CMETHOD, NULL);
+static int cls_display_mi_ok(Compiler *c, int mi, const char *nm) {
   if (mi < 0) return -1;
   const Scope *s = &c->scopes[mi];
   if (!s->reachable || s->yields) return -1;
@@ -8060,9 +8077,20 @@ int cls_user_display_mi(Compiler *c, int site, int k, const char *nm) {
     return -1;
   return mi;
 }
+int cls_user_display_mi(Compiler *c, int site, int k, const char *nm) {
+  if (k < 0 || k >= c->nclasses || is_builtin_reopen(c->classes[k].name)) return -1;
+  return cls_display_mi_ok(c, cplan_implied_target(c, ic_operand_host(c, site), site, k, nm, CT_CMETHOD, NULL), nm);
+}
+/* ...the method a builtin class or module value displays by (sp_class_user_to_s and the like): the reopened Class's
+   own instance method (cls 1), or the reopened Module's (cls 0), as their copies run on it (reopen_copy_cmethod) */
+int cls_reopen_display_mi(Compiler *c, int cls, const char *nm) {
+  int k = cls ? comp_core_class(c, CORE_CLASS_REOPEN) : module_reopen_class(c);
+  int mi = cls_display_mi_ok(c, reopen_copy_cmethod(c, -1, k, nm, 1), nm);
+  return mi >= 0 && cmethod_takes_self_cls(c, &c->scopes[mi]) ? mi : -1;
+}
 int prog_has_cls_user_display(Compiler *c, const char *nm) {
   for (int k = 0; k < c->nclasses; k++) if (cls_user_display_mi(c, -1, k, nm) >= 0) return 1;
-  return 0;
+  return cls_reopen_display_mi(c, 1, nm) >= 0 || cls_reopen_display_mi(c, 0, nm) >= 0;
 }
 /* ... and for to_s, the table behind the program's own class method to_s */
 const char *comp_class_display_fn(Compiler *c) {

@@ -969,9 +969,9 @@ module URI
   # `mailto:to?hname=hvalue&...`: the addresses before the "?", and the
   # headers after it as [name, value] pairs, both as written.
   class MailTo < Generic
-    # CRuby's, with its `\g<hfield>` call spelled out.
-    HFIELD = "(?:%\\h\\h|[!$'-.0-;@-Z_a-z~])*=(?:%\\h\\h|[!$'-.0-;@-Z_a-z~])*"
-    HEADER_REGEXP = Regexp.new("\\A#{HFIELD}(?:&#{HFIELD})*\\z")
+    # CRuby's, with its `\g<hfield>` call spelled out as a literal regexp so
+    # requiring uri does not run Regexp.new at load time.
+    HEADER_REGEXP = /\A(?:%\h\h|[!$'-.0-;@-Z_a-z~])*=(?:%\h\h|[!$'-.0-;@-Z_a-z~])*(?:&(?:%\h\h|[!$'-.0-;@-Z_a-z~])*=(?:%\h\h|[!$'-.0-;@-Z_a-z~])*)*\z/
     EMAIL_REGEXP = /\A[a-zA-Z0-9.!\#$%&'*+\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\z/
 
     def self.component
@@ -1233,23 +1233,34 @@ module URI
 
   # The scheme registry URI.parse and URI.for pick a class from: the
   # bundled schemes, and what URI.register_scheme adds, by upper-case name.
-  SCHEMES = {
-    "WS" => WS, "WSS" => WSS, "HTTP" => HTTP, "HTTPS" => HTTPS, "LDAP" => LDAP,
-    "FTP" => FTP, "FILE" => File, "LDAPS" => LDAPS, "MAILTO" => MailTo,
-  }
+  # Built lazily on first lookup, in a helper separate from the @schemes
+  # slot write so requiring uri without parsing does not open every scheme
+  # class at load time.
+  def self.default_schemes
+    {
+      "WS" => WS, "WSS" => WSS, "HTTP" => HTTP, "HTTPS" => HTTPS, "LDAP" => LDAP,
+      "FTP" => FTP, "FILE" => File, "LDAPS" => LDAPS, "MAILTO" => MailTo,
+    }
+  end
+  private_class_method :default_schemes
+
+  def self.schemes
+    @schemes ||= default_schemes
+  end
+  private_class_method :schemes
 
   def self.register_scheme(scheme, klass)
-    SCHEMES[scheme.to_s.upcase] = klass
+    schemes[scheme.to_s.upcase] = klass
   end
 
   def self.scheme_list
-    SCHEMES.dup
+    schemes.dup
   end
 
   # The class a scheme's URI is, +default+ for one not registered.
   def self.scheme_class(scheme, default = Generic)
     return default if scheme.nil? || !scheme.ascii_only?
-    k = SCHEMES[scheme.upcase]
+    k = schemes[scheme.upcase]
     k.nil? ? default : k
   end
 
@@ -1498,8 +1509,8 @@ module URI
   class RFC2396_Parser
     include RFC2396_REGEXP
 
-    def initialize(opts = {})
-      @opts = opts
+    def initialize(opts = nil)
+      @opts = opts.nil? || opts.empty? ? nil : opts.dup
       @pattern = nil
       @regexp = nil
     end
@@ -1507,13 +1518,25 @@ module URI
     # Built on first use rather than in initialize: RFC2396_PARSER is made at
     # load, and its tables were then compiled into every program requiring uri.
     def pattern
-      @pattern = initialize_pattern(@opts) if @pattern.nil?
-      @pattern
+      return @pattern unless @pattern.nil?
+      p = @opts.nil? ? RFC2396_Parser.default_pattern : initialize_pattern(@opts).freeze
+      @pattern = p unless frozen?
+      p
     end
 
     def regexp
-      @regexp = initialize_regexp(pattern) if @regexp.nil?
-      @regexp
+      return @regexp unless @regexp.nil?
+      r = @opts.nil? ? RFC2396_Parser.default_regexp : initialize_regexp(pattern).freeze
+      @regexp = r unless frozen?
+      r
+    end
+
+    def self.default_pattern
+      @default_pattern ||= build_pattern(nil).freeze
+    end
+
+    def self.default_regexp
+      @default_regexp ||= build_regexp(default_pattern).freeze
     end
 
     def split(uri)
@@ -1620,14 +1643,14 @@ module URI
     # Each pattern is its template with the ones before it filled in, by one
     # loop: written out as CRuby's interpolations, every one was its own join
     # in the C, and the two tables were a large part of a uri program's build.
-    def initialize_pattern(opts = {})
+    def self.build_pattern(opts = nil)
       v = {
-        "{ESCAPED}" => opts[:ESCAPED] || PATTERN::ESCAPED,
-        "{UNRESERVED}" => opts[:UNRESERVED] || PATTERN::UNRESERVED,
-        "{RESERVED}" => opts[:RESERVED] || PATTERN::RESERVED,
-        "{DOMLABEL}" => opts[:DOMLABEL] || PATTERN::DOMLABEL,
-        "{TOPLABEL}" => opts[:TOPLABEL] || PATTERN::TOPLABEL,
-        "{HOSTNAME}" => opts[:HOSTNAME] || "(?:[a-zA-Z0-9\\-.]|%\\h\\h)+",
+        "{ESCAPED}" => (opts && opts[:ESCAPED]) || PATTERN::ESCAPED,
+        "{UNRESERVED}" => (opts && opts[:UNRESERVED]) || PATTERN::UNRESERVED,
+        "{RESERVED}" => (opts && opts[:RESERVED]) || PATTERN::RESERVED,
+        "{DOMLABEL}" => (opts && opts[:DOMLABEL]) || PATTERN::DOMLABEL,
+        "{TOPLABEL}" => (opts && opts[:TOPLABEL]) || PATTERN::TOPLABEL,
+        "{HOSTNAME}" => (opts && opts[:HOSTNAME]) || "(?:[a-zA-Z0-9\\-.]|%\\h\\h)+",
         "{HEX}" => PATTERN::HEX,
         "{ALPHA}" => PATTERN::ALPHA,
       }
@@ -1709,7 +1732,7 @@ module URI
       ret
     end
 
-    def initialize_regexp(pattern)
+    def self.build_regexp(pattern)
       v = {}
       pattern.each { |k, s| v["{#{k}}"] = s }
       ret = {}
@@ -1736,6 +1759,14 @@ module URI
       ]
       keys.size.times { |i| ret[keys[i]] = Regexp.new(templates[i].gsub(/\{[A-Z][A-Z0-9_]*\}/, v), extended[i] == 1 ? Regexp::EXTENDED : 0) }
       ret
+    end
+
+    def initialize_pattern(opts = {})
+      RFC2396_Parser.build_pattern(opts)
+    end
+
+    def initialize_regexp(pattern)
+      RFC2396_Parser.build_regexp(pattern)
     end
 
 
@@ -1773,18 +1804,18 @@ module URI
     | (?<reg-name>(?:%\h\h|[!$&-.0-9;=A-Z_a-z~])*+)
     ]x
     USERINFO = /(?:%\h\h|[!$&-.0-9:;=A-Z_a-z~])*+/
-    SCHEME = %r[[A-Za-z][+\-.0-9A-Za-z]*+].source
-    SEG = %r[(?:%\h\h|[!$&-.0-9:;=@A-Z_a-z~/])].source
-    SEG_NC = %r[(?:%\h\h|[!$&-.0-9;=@A-Z_a-z~])].source
-    FRAGMENT = %r[(?:%\h\h|[!$&-.0-9:;=@A-Z_a-z~/?])*+].source
+    SCHEME = "[A-Za-z][+\\-.0-9A-Za-z]*+"
+    SEG = "(?:%\\h\\h|[!$&-.0-9:;=@A-Z_a-z~/])"
+    SEG_NC = "(?:%\\h\\h|[!$&-.0-9;=@A-Z_a-z~])"
+    FRAGMENT = "(?:%\\h\\h|[!$&-.0-9:;=@A-Z_a-z~/?])*+"
     RFC3986_URI = %r[\A
-    (?<seg>#{SEG}){0}
+    (?<seg>(?:%\h\h|[!$&-.0-9:;=@A-Z_a-z~/])){0}
     (?<URI>
-      (?<scheme>#{SCHEME}):
+      (?<scheme>[A-Za-z][+\-.0-9A-Za-z]*+):
       (?<hier-part>//
         (?<authority>
-          (?:(?<userinfo>#{USERINFO.source})@)?
-          (?<host>#{HOST.source.delete(" \n")})
+          (?:(?<userinfo>(?:%\h\h|[!$&-.0-9:;=A-Z_a-z~])*+)@)?
+          (?<host>(?<IP-literal>\[(?:(?<IPv6address>(?:\h{1,4}:){6}(?<ls32>\h{1,4}:\h{1,4}|(?<IPv4address>(?<dec-octet>[1-9]\d|1\d{2}|2[0-4]\d|25[0-5]|\d)\.\g<dec-octet>\.\g<dec-octet>\.\g<dec-octet>))|::(?:\h{1,4}:){5}\g<ls32>|\h{1,4}?::(?:\h{1,4}:){4}\g<ls32>|(?:(?:\h{1,4}:)?\h{1,4})?::(?:\h{1,4}:){3}\g<ls32>|(?:(?:\h{1,4}:){,2}\h{1,4})?::(?:\h{1,4}:){2}\g<ls32>|(?:(?:\h{1,4}:){,3}\h{1,4})?::\h{1,4}:\g<ls32>|(?:(?:\h{1,4}:){,4}\h{1,4})?::\g<ls32>|(?:(?:\h{1,4}:){,5}\h{1,4})?::\h{1,4}|(?:(?:\h{1,4}:){,6}\h{1,4})?::)|(?<IPvFuture>v\h++\.[!$&-.0-9:;=A-Z_a-z~]++))\])|\g<IPv4address>|(?<reg-name>(?:%\h\h|[!$&-.0-9;=A-Z_a-z~])*+))
           (?::(?<port>\d*+))?
         )
         (?<path-abempty>(?:/\g<seg>*+)?)
@@ -1793,36 +1824,58 @@ module URI
       | (?<path-empty>)
       )
       (?:\?(?<query>[^\#]*+))?
-      (?:\#(?<fragment>#{FRAGMENT}))?
+      (?:\#(?<fragment>(?:%\h\h|[!$&-.0-9:;=@A-Z_a-z~/?])*+))?
     )\z]x
     RFC3986_relative_ref = %r[\A
-    (?<seg>#{SEG}){0}
+    (?<seg>(?:%\h\h|[!$&-.0-9:;=@A-Z_a-z~/])){0}
     (?<relative-ref>
       (?<relative-part>//
         (?<authority>
-          (?:(?<userinfo>#{USERINFO.source})@)?
-          (?<host>#{HOST.source.delete(" \n")}(?<!/))?
+          (?:(?<userinfo>(?:%\h\h|[!$&-.0-9:;=A-Z_a-z~])*+)@)?
+          (?<host>(?<IP-literal>\[(?:(?<IPv6address>(?:\h{1,4}:){6}(?<ls32>\h{1,4}:\h{1,4}|(?<IPv4address>(?<dec-octet>[1-9]\d|1\d{2}|2[0-4]\d|25[0-5]|\d)\.\g<dec-octet>\.\g<dec-octet>\.\g<dec-octet>))|::(?:\h{1,4}:){5}\g<ls32>|\h{1,4}?::(?:\h{1,4}:){4}\g<ls32>|(?:(?:\h{1,4}:)?\h{1,4})?::(?:\h{1,4}:){3}\g<ls32>|(?:(?:\h{1,4}:){,2}\h{1,4})?::(?:\h{1,4}:){2}\g<ls32>|(?:(?:\h{1,4}:){,3}\h{1,4})?::\h{1,4}:\g<ls32>|(?:(?:\h{1,4}:){,4}\h{1,4})?::\g<ls32>|(?:(?:\h{1,4}:){,5}\h{1,4})?::\h{1,4}|(?:(?:\h{1,4}:){,6}\h{1,4})?::)|(?<IPvFuture>v\h++\.[!$&-.0-9:;=A-Z_a-z~]++))\])|\g<IPv4address>|(?<reg-name>(?:%\h\h|[!$&-.0-9;=A-Z_a-z~])*+)(?<!/))?
           (?::(?<port>\d*+))?
         )
         (?<path-abempty>(?:/\g<seg>*+)?)
       | (?<path-absolute>/\g<seg>*+)
-      | (?<path-noscheme>#{SEG_NC}++(?:/\g<seg>*+)?)
+      | (?<path-noscheme>(?:%\h\h|[!$&-.0-9;=@A-Z_a-z~])++(?:/\g<seg>*+)?)
       | (?<path-empty>)
       )
       (?:\?(?<query>[^#]*+))?
-      (?:\#(?<fragment>#{FRAGMENT}))?
+      (?:\#(?<fragment>(?:%\h\h|[!$&-.0-9:;=@A-Z_a-z~/?])*+))?
     )\z]x
 
-    attr_reader :regexp
-
     def initialize
-      @regexp = default_regexp
+      @regexp = nil
+    end
+
+    def regexp
+      return @regexp unless @regexp.nil?
+      r = RFC3986_Parser.default_regexp
+      @regexp = r unless frozen?
+      r
+    end
+
+    def self.default_regexp
+      @default_regexp ||= {
+        SCHEME: URI::SCHEME,
+        USERINFO: URI::USERINFO,
+        HOST: URI::HOST,
+        ABS_PATH: URI::ABS_PATH,
+        REL_PATH: URI::REL_PATH,
+        QUERY: URI::QUERY,
+        FRAGMENT: URI::FRAGMENT,
+        OPAQUE: URI::OPAQUE,
+        PORT: URI::PORT,
+      }.freeze
     end
 
     def split(uri)
       unless uri.is_a?(String)
-        raise InvalidURIError, "bad URI (is not URI?): #{uri.inspect}" unless uri.is_a?(Generic)
-        uri = uri.to_s
+        begin
+          uri = uri.to_str
+        rescue NoMethodError
+          raise InvalidURIError, "bad URI (is not URI?): #{uri.inspect}"
+        end
       end
       raise InvalidURIError, "URI must be ascii only #{uri.dump}" unless uri.ascii_only?
       if (m = RFC3986_URI.match(uri))
@@ -1881,22 +1934,12 @@ module URI
     private
 
     def default_regexp
-      {
-        SCHEME: %r[\A#{SCHEME}\z],
-        USERINFO: %r[\A#{USERINFO}\z],
-        HOST: %r[\A#{HOST}\z],
-        ABS_PATH: %r[\A/#{SEG}*+\z],
-        REL_PATH: %r[\A(?!/)#{SEG}++\z],
-        QUERY: %r[\A(?:%\h\h|[!$&-.0-9:;=@A-Z_a-z~/?])*+\z],
-        FRAGMENT: %r[\A#{FRAGMENT}\z],
-        OPAQUE: %r[\A(?:[^/].*)?\z],
-        PORT: /\A[\x09\x0a\x0c\x0d ]*+\d*[\x09\x0a\x0c\x0d ]*\z/,
-      }
+      RFC3986_Parser.default_regexp
     end
   end
 
-  RFC2396_PARSER = RFC2396_Parser.new
-  RFC3986_PARSER = RFC3986_Parser.new
+  RFC2396_PARSER = RFC2396_Parser.new.freeze
+  RFC3986_PARSER = RFC3986_Parser.new.freeze
   DEFAULT_PARSER = RFC3986_PARSER
   PARSER = RFC3986_PARSER
   Parser = RFC3986_Parser
@@ -2017,25 +2060,69 @@ module URI
 
   # CRuby sets these from the default parser's #regexp table when it loads
   # (URI.parser=, which cannot rebind a constant here, is absent).
-  SCHEME = RFC3986_PARSER.regexp[:SCHEME]
-  USERINFO = RFC3986_PARSER.regexp[:USERINFO]
-  HOST = RFC3986_PARSER.regexp[:HOST]
-  ABS_PATH = RFC3986_PARSER.regexp[:ABS_PATH]
-  REL_PATH = RFC3986_PARSER.regexp[:REL_PATH]
-  QUERY = RFC3986_PARSER.regexp[:QUERY]
-  FRAGMENT = RFC3986_PARSER.regexp[:FRAGMENT]
-  OPAQUE = RFC3986_PARSER.regexp[:OPAQUE]
-  PORT = RFC3986_PARSER.regexp[:PORT]
+  # Written as static regexp literals and shared by RFC3986_Parser.default_regexp
+  # so requiring uri does not eagerly build the parser's regexp table.
+  SCHEME = /\A[A-Za-z][+\-.0-9A-Za-z]*+\z/
+  USERINFO = /\A(?-mix:(?:%\h\h|[!$&-.0-9:;=A-Z_a-z~])*+)\z/
+  HOST = %r[\A(?x-mi:
+      (?<IP-literal>\[(?:
+          (?<IPv6address>
+            (?:\h{1,4}:){6}
+            (?<ls32>\h{1,4}:\h{1,4}
+            | (?<IPv4address>(?<dec-octet>[1-9]\d|1\d{2}|2[0-4]\d|25[0-5]|\d)
+                \.\g<dec-octet>\.\g<dec-octet>\.\g<dec-octet>)
+            )
+          | ::(?:\h{1,4}:){5}\g<ls32>
+          | \h{1,4}?::(?:\h{1,4}:){4}\g<ls32>
+          | (?:(?:\h{1,4}:)?\h{1,4})?::(?:\h{1,4}:){3}\g<ls32>
+          | (?:(?:\h{1,4}:){,2}\h{1,4})?::(?:\h{1,4}:){2}\g<ls32>
+          | (?:(?:\h{1,4}:){,3}\h{1,4})?::\h{1,4}:\g<ls32>
+          | (?:(?:\h{1,4}:){,4}\h{1,4})?::\g<ls32>
+          | (?:(?:\h{1,4}:){,5}\h{1,4})?::\h{1,4}
+          | (?:(?:\h{1,4}:){,6}\h{1,4})?::
+          )
+        | (?<IPvFuture>v\h++\.[!$&-.0-9:;=A-Z_a-z~]++)
+        )\])
+    | \g<IPv4address>
+    | (?<reg-name>(?:%\h\h|[!$&-.0-9;=A-Z_a-z~])*+)
+    )\z]
+  ABS_PATH = %r[\A/(?:%\h\h|[!$&-.0-9:;=@A-Z_a-z~/])*+\z]
+  REL_PATH = %r[\A(?!/)(?:%\h\h|[!$&-.0-9:;=@A-Z_a-z~/])++\z]
+  QUERY = %r[\A(?:%\h\h|[!$&-.0-9:;=@A-Z_a-z~/?])*+\z]
+  FRAGMENT = %r[\A(?:%\h\h|[!$&-.0-9:;=@A-Z_a-z~/?])*+\z]
+  OPAQUE = %r[\A(?:[^/].*)?\z]
+  PORT = /\A[\x09\x0a\x0c\x0d ]*+\d*[\x09\x0a\x0c\x0d ]*\z/
 
   # The byte tables CRuby's codecs read: each byte to its "%XX" (a space
   # as "+" for www-form), and each "%XX" in any letter case to its byte.
-  TBLENCURICOMP_ = (0..255).map { |i| [i.chr, format("%%%02X", i)] }.to_h
-  TBLENCWWWCOMP_ = TBLENCURICOMP_.merge({ " " => "+" })
-  TBLDECWWWCOMP_ = (0..255).flat_map do |i|
+  # Built directly without Hash#merge so load time does not dispatch #merge.
+  TBLENCURICOMP_ = {}
+  TBLENCWWWCOMP_ = {}
+  TBLDECWWWCOMP_ = { "+" => " " }
+  hex_up = "0123456789ABCDEF"
+  hex_lo = "0123456789abcdef"
+  i = 0
+  while i < 256
+    ch = i.chr
     h = i >> 4
     l = i & 15
-    [format("%%%X%X", h, l), format("%%%x%X", h, l), format("%%%X%x", h, l), format("%%%x%x", h, l)].map { |k| [k, i.chr] }
-  end.to_h.merge({ "+" => " " })
+    hu = hex_up[h, 1]
+    lu = hex_up[l, 1]
+    pct = "%#{hu}#{lu}"
+    TBLENCURICOMP_[ch] = pct
+    TBLENCWWWCOMP_[ch] = (i == 32 ? "+" : pct)
+    TBLDECWWWCOMP_[pct] = ch
+    if h >= 10
+      hl = hex_lo[h, 1]
+      TBLDECWWWCOMP_["%#{hl}#{lu}"] = ch
+      TBLDECWWWCOMP_["%#{hl}#{hex_lo[l, 1]}"] = ch if l >= 10
+    end
+    TBLDECWWWCOMP_["%#{hu}#{hex_lo[l, 1]}"] = ch if l >= 10
+    i += 1
+  end
+  TBLENCURICOMP_.freeze
+  TBLENCWWWCOMP_.freeze
+  TBLDECWWWCOMP_.freeze
 
   module Util
     # A scheme class's components from an Array (after the scheme) or a

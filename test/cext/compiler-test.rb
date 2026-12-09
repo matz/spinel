@@ -39,6 +39,17 @@ Dir.mktmpdir('spinel-cext-compiler-') do |tmp|
   File.write(missing_reference, "require_relative 'sample'; CextBox.new\n")
   out, err, status = Open3.capture3(File.join(ROOT, 'bin/spinel'), '-c', missing_reference, '-o', File.join(tmp, 'missing-reference.c'))
   raise "missing external class reference accepted: #{out}#{err}" if status.success? || !err.include?('C extension class was not registered')
+  # A fresh Array a builtin call makes, handed to C, is held in a slot pinned
+  # to the general Array; the typed Array assigned to it must not read as a
+  # change of that slot every round
+  producer = File.join(tmp, 'producer.rb')
+  File.write(producer, "class CextRubyOwner; class Failure < StandardError; end; end\nrequire_relative 'sample'\n" \
+                       "def nums(s)\n  w = [s.to_i, 2]\n  w + Array.new(2, 0)\nend\n" \
+                       "box = CextBox.new\nbox.store(nums('1'))\np box.get\n")
+  out, err, status = Open3.capture3(File.join(ROOT, 'bin/spinel'), producer, '--link', File.join(tmp, 'sample.a'), '-o', exe + '-producer')
+  raise "array producer: #{out}#{err}" unless status.success?
+  raise "array producer: the fixpoint ran to its cap\n#{err}" if err.include?('did not converge')
+  raise 'array producer: wrong value' unless command(exe + '-producer') == "[1, 2, 0, 0]\n"
   actual = command(exe)
   ['SPINEL_GC_STRESS', 'SPINEL_GC_MINOR', 'SPINEL_GC_SLAB'].each do |mode|
     value = mode == 'SPINEL_GC_SLAB' ? '0' : '1'

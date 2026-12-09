@@ -1,5 +1,4 @@
-YAML dates (Date) are not supported in Spinel's psych
-YAML timestamps (Time) are not supported in Spinel's psych
+YAML dates (Date) require `require "date"` in Spinel's psych
 loading a Regexp from YAML is not supported in Spinel's psych
 loading a Foo from YAML is not supported in Spinel's psych
 loading a Psych::Set from YAML is not supported in Spinel's psych

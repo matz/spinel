@@ -46,7 +46,34 @@ static inline int sp_utf8_encode(uint32_t cp,char*out){if(cp<0x80){out[0]=(char)
    it a scan loop over a built-up string rewalked the whole buffer per index. */
 static inline int sp_str_cacheable(const char *s) {
   unsigned char m = ((const unsigned char *)s)[-1];
+#ifdef SP_THREADS
+  /* sp_str_lcache is per-worker TLS and sp_str_lcache_drop only clears the
+     mutating worker's slots, so mutable strings (0xfd, 0xfe) cannot safely
+     live in sp_str_lcache under SP_THREADS. */
+  return m == 0xf1 || m == 0xff || m == 0xfb || m == 0xfa;
+#else
   return m == 0xfe || m == 0xff || m == 0xf1 || m == 0xfd || m == 0xfb || m == 0xfa;
+#endif
+}
+/* 8-byte SWAR check: 1 iff every byte in s[0..n) is 7-bit ASCII (< 0x80).
+   Uses memcpy into uint64_t for strict-aliasing and alignment safety. */
+static inline int sp_bytes_all_ascii(const char *s, size_t n) {
+  size_t i = 0;
+  for (; i + 8 <= n; i += 8) {
+    uint64_t w;
+    memcpy(&w, s + i, sizeof(w));
+    if (w & 0x8080808080808080ULL) return 0;
+  }
+  for (; i < n; i++)
+    if ((unsigned char)s[i] >= 0x80) return 0;
+  return 1;
+}
+/* The eight bytes of w with 'A'..'Z' made lowercase, the rest unchanged
+   (the C locale's tolower, which no setlocale changes here). */
+static inline uint64_t sp_ascii_fold8(uint64_t w) {
+  const uint64_t ones = 0x0101010101010101ULL, high = 0x8080808080808080ULL;
+  uint64_t x = w & ~high, ge_a = x + (0x80 - 'A') * ones, gt_z = x + (0x80 - 'Z' - 1) * ones;
+  return w | ((ge_a & ~gt_z & ~w & high) >> 2);
 }
 /* Byte-exact comparison of two heap strings. strcmp stops at the first NUL,
    so two strings that differ only after one compared equal and sorted equal --
@@ -63,10 +90,8 @@ static inline int sp_str_cmp_bytes(const char *a, const char *b) {
      not comparable, and ASCII-8BIT sorts before UTF-8 (rb_str_cmp). Both
      ASCII-only stays 0, the way sp_str_eq answers true for it. */
   { int ba = sp_str_is_binary(a), bb = sp_str_is_binary(b);
-    if (ba == bb) return 0;
-    for (size_t i = 0; i < la; i++)
-      if ((unsigned char)a[i] >= 0x80) return ba ? -1 : 1;
-    return 0; }
+    if (ba == bb || sp_bytes_all_ascii(a, la)) return 0;
+    return ba ? -1 : 1; }
 }
 static inline void sp_str_split_push(sp_StrArray*a,const char*p,size_t n){
   char*r=sp_str_alloc_raw(n+1);
@@ -289,44 +314,59 @@ sp_oint sp_str_rindex_opt(const char *s, const char *sub);
    dereference NULL on either side. nil-vs-string equality is false in
    Ruby; nil == nil is true, so falling back to pointer equality on the
    NULL path covers both. */
-static inline int sp_str_eq(const char*a,const char*b){
-  if(a==b)return 1;
-  if(!a||!b)return 0;
-  if(strcmp(a,b)!=0)return 0;
-  /* strcmp equality is only prefix equality when a length header records
-     an embedded NUL ("a\0b" vs "a"): confirm byte-exact equality. The
-     miss path above stays a single strcmp. */
-  size_t la=sp_str_byte_len(a);
-  if(la!=sp_str_byte_len(b)||memcmp(a,b,la)!=0)return 0;
-  /* CRuby's rb_str_comparable: equal bytes are equal strings only when the
-     encodings are comparable -- the same encoding, or both operands ASCII
-     only. spinel has two, so the question is the BINARY tag; the ASCII scan
-     runs only when the tags disagree about bytes that already matched, which
-     keeps every ordinary comparison at the two reads above. */
-  if(sp_str_is_binary(a)==sp_str_is_binary(b))return 1;
-  for(size_t i=0;i<la;i++)if((unsigned char)a[i]>=0x80)return 0;
-  return 1;
+static SP_NOINLINE int sp_str_eq_slow(const char *a, const char *b) {
+  /* (the callers test NULL first; said again here so a constant-propagated
+     copy of a NULL operand at -O2 is not read through by -Wnonnull) */
+  if (!a || !b) return a == b;
+  int has_a = sp_str_has_hdr(a), has_b = sp_str_has_hdr(b);
+  if (has_a && has_b) {
+    const sp_str_hdr *ha = ((const sp_str_hdr *)(a - 1)) - 1;
+    const sp_str_hdr *hb = ((const sp_str_hdr *)(b - 1)) - 1;
+    size_t la = ha->len != SP_STR_LEN_UNSET ? (size_t)ha->len : strlen(a);
+    size_t lb = hb->len != SP_STR_LEN_UNSET ? (size_t)hb->len : strlen(b);
+    if (la != lb || memcmp(a, b, la) != 0) return 0;
+    if (((sp_str_hdr_size_load(ha) ^ sp_str_hdr_size_load(hb)) & SP_STR_SIZE_BINARY) == 0) return 1;
+    return sp_bytes_all_ascii(a, la);
+  }
+  if (!has_a && !has_b) return strcmp(a, b) == 0;
+  if (strcmp(a, b) != 0) return 0;
+  const char *hs = has_a ? a : b;
+  const sp_str_hdr *hh = ((const sp_str_hdr *)(hs - 1)) - 1;
+  size_t sl = strlen(has_a ? b : a);
+  if (hh->len != SP_STR_LEN_UNSET && hh->len != sl) return 0;
+  if (!(sp_str_hdr_size_load(hh) & SP_STR_SIZE_BINARY)) return 1;
+  return sp_bytes_all_ascii(hs, sl);
 }
-/* The key compare of a Hash's probe loop. A key that matches is walked twice
-   by sp_str_eq, by strcmp and then by memcmp; when both Strings carry their
-   length, the length and one memcmp answer. Only the test for the same String
-   is inline, so a lookup that finds its own key runs the loop it ran; any
-   other pair -- a literal without a header among them -- takes sp_str_eq.
-   Most pairs a probe meets differ in their first byte, where strcmp stopped
-   too, so that byte is tested before the headers are read. */
-static SP_NOINLINE int sp_str_key_eq(const char*a,const char*k){
-  if(!a||!k||*a!=*k)return 0;
-  if(sp_str_has_hdr(a)&&sp_str_has_hdr(k)){
-    uint32_t la=(((const sp_str_hdr*)(a-1))-1)->len,lk=(((const sp_str_hdr*)(k-1))-1)->len;
-    if(la!=SP_STR_LEN_UNSET&&lk!=SP_STR_LEN_UNSET){
-      if(la!=lk||memcmp(a,k,la)!=0)return 0;
-      /* comparable encodings, as sp_str_eq */
-      if(sp_str_is_binary(a)==sp_str_is_binary(k))return 1;
-      for(uint32_t i=0;i<la;i++)if((unsigned char)a[i]>=0x80)return 0;
-      return 1;
+static inline int sp_str_eq(const char *a, const char *b) {
+  if (a == b) return 1;
+  if (!a || !b || a[0] != b[0]) return 0;
+  if (sp_str_has_hdr(a) && sp_str_has_hdr(b)) {
+    const sp_str_hdr *ha = ((const sp_str_hdr *)(a - 1)) - 1;
+    const sp_str_hdr *hb = ((const sp_str_hdr *)(b - 1)) - 1;
+    uint32_t la = ha->len, lb = hb->len;
+    if (SP_LIKELY(la != SP_STR_LEN_UNSET && lb != SP_STR_LEN_UNSET)) {
+      if (la != lb || memcmp(a, b, la) != 0) return 0;
+      if (SP_LIKELY(((sp_str_hdr_size_load(ha) ^ sp_str_hdr_size_load(hb)) & SP_STR_SIZE_BINARY) == 0)) return 1;
+      return sp_bytes_all_ascii(a, la);
     }
   }
-  return sp_str_eq(a,k);
+  return sp_str_eq_slow(a, b);
+}
+/* The key compare of a Hash's probe loop. Kept out-of-line so sp_str_probe_eq
+   keeps only the same-pointer check inline. */
+static SP_NOINLINE int sp_str_key_eq(const char *a, const char *k) {
+  if (!a || !k || *a != *k) return 0;
+  if (sp_str_has_hdr(a) && sp_str_has_hdr(k)) {
+    const sp_str_hdr *ha = ((const sp_str_hdr *)(a - 1)) - 1;
+    const sp_str_hdr *hk = ((const sp_str_hdr *)(k - 1)) - 1;
+    uint32_t la = ha->len, lk = hk->len;
+    if (la != SP_STR_LEN_UNSET && lk != SP_STR_LEN_UNSET) {
+      if (la != lk || memcmp(a, k, la) != 0) return 0;
+      if (((sp_str_hdr_size_load(ha) ^ sp_str_hdr_size_load(hk)) & SP_STR_SIZE_BINARY) == 0) return 1;
+      return sp_bytes_all_ascii(a, la);
+    }
+  }
+  return sp_str_eq_slow(a, k);
 }
 static inline int sp_str_probe_eq(const char*a,const char*k){return a==k||sp_str_key_eq(a,k);}
 /* `s == "lit"` for a literal of n ASCII bytes, none of them NUL, that the
@@ -416,7 +456,7 @@ static SP_NOINLINE uint64_t sp_str_hash_miss(const char*s,unsigned char m){
   if(sp_str_marker_has_hdr(m)){
     sp_str_hdr*hd=((sp_str_hdr*)(s-1))-1;
     if(SP_UNLIKELY(hd->len>(size_t)(q-s)))return sp_str_hash_miss_nul(s,m);
-    if(hi&&(hd->size&SP_STR_SIZE_BINARY))h^=0x9e3779b97f4a7c15ULL;
+    if(hi&&(sp_str_hdr_size_load(hd)&SP_STR_SIZE_BINARY))h^=0x9e3779b97f4a7c15ULL;
     /* A retired view uses the hash word for its mark generation. */
     if(m==0xfd||m==0xf9)return h;
     hd->hash=h?h:1;

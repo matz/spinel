@@ -110,9 +110,16 @@ int sp_net_socket(int domain, int type, int protocol);
 /* The EAI_* code of the lookup a -1 above failed on, or 0 when it was not
    a lookup that failed; reading it clears it. */
 int sp_net_take_resolution_error(void);
-int sp_net_getaddrinfo_at(const char *host, int port, int want_family, int socktype, int idx,
-                          int *family, int *stype, int *proto,
-                          char *ipbuf, int ipcap, int *port_out);
+typedef struct {
+    int  family;
+    int  socktype;
+    int  protocol;
+    int  port;
+    char ip[64];
+} sp_net_addr_row;
+
+int sp_net_getaddrinfo_all(const char *host, int port, int want_family, int socktype,
+                           sp_net_addr_row *rows, int cap);
 
 /* ---- socket options ----
  * The integer-valued options, which is what Ruby programs reach for

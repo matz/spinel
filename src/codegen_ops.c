@@ -155,7 +155,7 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
      can call a C helper that answers the oint itself (IO#getbyte), which
      its text does not show. */
   int tlift = x->op->result == TY_INT && x->op->name &&
-              (is_len_alias(x->op->name) || sp_streq(x->op->name, "count")) && node_is_oint(c, x->id) &&
+              (is_len_alias(x->op->name) || sp_streq(x->op->name, "count")) && repr_opt_producer(c, x->id) &&
               !strstr(tmpl, "$[") && !strstr(tmpl, "$<") && !strstr(tmpl, "$O") && !strstr(tmpl, "$N") &&
               !strstr(tmpl, "oint") && !strstr(tmpl, "_o(") && !strstr(tmpl, "_opt");
   if (tlift) buf_printf(b, "%s(", oint_of(x->op->result));
@@ -169,7 +169,7 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
         /* The ordinary bytes view of a native call has already read
            its handle. A held temp may still be a handle itself. */
         int read = rface && x->recv >= 0 && !arg_ran_first(x->recv, 0) &&
-                   repr_of(c, x->recv).as_ty == TY_STRING && repr_native_call_handle(c, x->recv);
+                   repr_as_ty(c, x->recv) == TY_STRING && repr_native_call_handle(c, x->recv);
         if (rface && !read) { Buf fb; memset(&fb, 0, sizeof fb); buf_printf(&fb, "SP_STR_B(%s)", x->rtext); r = fb.p; }
         else r = sp_xstrdup(x->rtext);
         buf_puts(b, r);
@@ -249,12 +249,12 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
     }
     else if (p[0] == '$' && (p[1] == '<' || p[1] == '>')) {
       TyKind rk = bop_native_result(x->op, x->rt);
-      if (!oint_kind(rk)) rk = repr_of(c, x->id).as_ty;
+      if (!oint_kind(rk)) rk = repr_as_ty(c, x->id);
       /* (a row its facts type boxed for this call, BOPX_BOXED_USE, answers
          the oint boxed: not a row answered boxed by a dispatch that boxes
          the row's own answer, emit_builtin_op_arm_boxed) */
       if (oint_kind(rk) && op_row_boxed(c, x)) buf_printf(b, p[1] == '<' ? "%s(" : ")", oint_box(rk));
-      else if (oint_kind(rk) && !node_is_oint(c, x->id)) buf_printf(b, p[1] == '<' ? "%s(" : ")", oint_arg(rk));
+      else if (oint_kind(rk) && !repr_opt_producer(c, x->id)) buf_printf(b, p[1] == '<' ? "%s(" : ")", oint_arg(rk));
       /* a String Array's element is its handle: the node's text where it
          is the raw read, else the bytes */
       else if (typed_elem_is_handle(x->rt) && !typed_elem_read_raw(x->rt, x->id))
@@ -265,8 +265,8 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
        where the consumer takes the oint (node_is_oint) */
     else if (p[0] == '$' && (p[1] == '[' || p[1] == ']')) {
       TyKind rk = bop_native_result(x->op, x->rt);
-      if (!oint_kind(rk)) rk = repr_of(c, x->id).as_ty;
-      if (oint_kind(rk) && node_is_oint(c, x->id)) buf_printf(b, p[1] == '[' ? "%s(" : ")", oint_of(rk));
+      if (!oint_kind(rk)) rk = repr_as_ty(c, x->id);
+      if (oint_kind(rk) && repr_opt_producer(c, x->id)) buf_printf(b, p[1] == '[' ? "%s(" : ")", oint_of(rk));
       p++;
     }
     else if (p[0] == '$' && p[1] == 'K') {
@@ -325,9 +325,9 @@ static int emit_op_array_first(Compiler *c, const BopCtx *x, Buf *b) {
   const char *ak = x->rt == TY_POLY_ARRAY ? "Poly" : array_kind(x->rt);
   TyKind et = ty_array_elem(x->rt);
   if (oint_kind(et)) {
-    if (!node_is_oint(c, x->id)) buf_printf(b, "%s(", oint_arg(et));
+    if (!repr_opt_producer(c, x->id)) buf_printf(b, "%s(", oint_arg(et));
     buf_printf(b, "sp_%sArray_oget(%s, 0)", ak ? ak : "", r);
-    if (!node_is_oint(c, x->id)) buf_puts(b, ")");
+    if (!repr_opt_producer(c, x->id)) buf_puts(b, ")");
   }
   else {
     int rd = typed_elem_read_open(x->rt, x->id, b);
@@ -349,9 +349,9 @@ static int emit_op_array_pop_shift(Compiler *c, const BopCtx *x, Buf *b) {
   const char *ak = x->rt == TY_POLY_ARRAY ? "Poly" : array_kind(x->rt);
   TyKind et = ty_array_elem(x->rt);
   if (oint_kind(et)) {
-    if (!node_is_oint(c, x->id)) buf_printf(b, "%s(", oint_arg(et));
+    if (!repr_opt_producer(c, x->id)) buf_printf(b, "%s(", oint_arg(et));
     buf_printf(b, "sp_%sArray_%s_o(%s)", ak ? ak : "", x->name, r);
-    if (!node_is_oint(c, x->id)) buf_puts(b, ")");
+    if (!repr_opt_producer(c, x->id)) buf_puts(b, ")");
   }
   else {
     int rd = typed_elem_read_open(x->rt, x->id, b);
@@ -455,7 +455,7 @@ static void plan_check_observe(Compiler *c, int id, TyKind rt, const BuiltinOp *
      its own; inference records no row for it (an_bop_find), so answering
      without one is what the row says. The call still has to have been
      typed: an untyped one stays unrecorded. */
-  if (!inf && (op->flags & BOPF_INFERRED) && repr_of(c, id).as_ty != TY_UNKNOWN) return;
+  if (!inf && (op->flags & BOPF_INFERRED) && repr_as_ty(c, id) != TY_UNKNOWN) return;
   /* A different name is a different call: codegen renamed the node to emit
      it (a String bang's value form runs the plain method), so the row
      inference chose for the original name says nothing about this one. */
@@ -501,7 +501,7 @@ static void plan_check_observe(Compiler *c, int id, TyKind rt, const BuiltinOp *
 static int emit_op_string_unpack(Compiler *c, const BopCtx *x, Buf *b) {
   BuiltinOp op = *x->op;
   BopCtx y = *x;
-  op.arg = repr_of(c, x->id).as_ty == TY_INT_ARRAY ? "sp_str_unpack_ints($r, $s0)" : "sp_str_unpack($r, $s0)";
+  op.arg = repr_as_ty(c, x->id) == TY_INT_ARRAY ? "sp_str_unpack_ints($r, $s0)" : "sp_str_unpack($r, $s0)";
   y.op = &op;
   return emit_op_template(c, &y, b);
 }

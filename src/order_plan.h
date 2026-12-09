@@ -69,9 +69,6 @@ typedef struct {
   int n, cap;
   int *node;
 } OpList;
-/* The operands of `owner` into l (its buffer reused, oplist_free frees it):
-   1, or 0 when the node owns no list. */
-void oplist_free(OpList *l);
 
 /* ---- the record ----
    One row per list whose answer is not "nothing bound": where each operand
@@ -110,7 +107,6 @@ const OpOrder *op_order_of(const Compiler *c, int owner);
 int op_order_visited(const Compiler *c, int owner);
 /* The slot of `node` in owner's row, or NULL. */
 const OpSlot *op_slot_of(const Compiler *c, int owner, int node);
-/* Does an AHEAD operand of its list run after `node` before the consumer? */
 
 /* --dump-order (1; 2 with =all, the lists that have no row too) */
 extern int g_dump_order;

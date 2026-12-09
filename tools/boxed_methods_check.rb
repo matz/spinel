@@ -3,7 +3,8 @@
 # Boxed-method drift check: every method name src/builtin_ops.c's bop_rows
 # registers for IO, Thread, Mutex, ConditionVariable and Queue must be in
 # the respond_to? lists a BOXED receiver of that class answers from
-# (lib/sp_poly_cold.c: uni[] for each class, and for an IO the family lists
+# (lib/sp_poly_cold.c and lib/spinel_rt_responds_generated.h:
+# sp_gen_responds_object[] for each class, and for an IO the family lists
 # of sp_io_responds_core that a boxed handle reads), or in
 # KNOWN_GAPS below. A name the typed path calls and the boxed path does
 # not is the shape of boxcar items 11 and 205 (an IO read back out of an
@@ -23,7 +24,7 @@ module BoxedMethodsCheck
   ROOT = File.expand_path("..", __dir__)
   KINDS = { "IO" => "IO", "THREAD" => "Thread", "MUTEX" => "Mutex",
             "CONDVAR" => "ConditionVariable", "QUEUE" => "Queue" }.freeze
-  SHARED_LISTS = %w[uni].freeze
+  SHARED_LISTS = %w[uni sp_gen_responds_object].freeze
   # sp_io_responds's lists for a boxed handle: the names both faces call and
   # the boxed-only names (the *_t lists are the typed-only names)
   # (consolem: io/console's names, in a program that requires it)
@@ -66,7 +67,7 @@ module BoxedMethodsCheck
   end
 
   def c_list(rt, name)
-    body = rt[/static const char \*const #{Regexp.escape(name)}\[\] = \{(.*?)NULL \};/m, 1]
+    body = rt[/static const char \*const #{Regexp.escape(name)}\[\] = \{(.*?)NULL\s*\};/m, 1]
     body ? body.scan(/"([^"]+)"/).flatten : []
   end
 
@@ -91,9 +92,11 @@ module BoxedMethodsCheck
   def run
     ops = File.read(File.join(ROOT, "src/builtin_ops.c"))
     rt = File.read(File.join(ROOT, "lib/sp_poly_cold.c"))
+    require_relative "gen_respond_to_tables"
+    gen = GenRespondToTables.generate(rt)
     raise "no IO rows found in src/builtin_ops.c" if row_names(ops).fetch("IO", []).empty?
     raise "no iom[] list found in lib/sp_poly_cold.c" if c_list(rt, "iom").empty?
-    found = problems(ops, rt)
+    found = problems(ops, "#{rt}\n#{gen}")
     found.each { |line| warn "boxed-methods-check: #{line}" }
     puts "boxed-methods-check: #{found.empty? ? "OK" : "#{found.size} problem(s)"}"
     found.empty? ? 0 : 1

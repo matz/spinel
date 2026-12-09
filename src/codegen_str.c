@@ -29,7 +29,7 @@ static int str_handle_slot(Compiler *c, int v, Buf *b) {
    the existing payload owner or materialize the new String it answers. */
 static void str_handle_value(Compiler *c, int v, Buf *b) {
   /* (a nil that is no bare read -- a call answering nil -- runs first) */
-  if (repr_of(c, v).as_ty == TY_NIL) {
+  if (repr_as_ty(c, v) == TY_NIL) {
     if (subtree_is_pure_read(c, v)) buf_puts(b, "NULL");
     else { buf_puts(b, "({ (void)("); emit_expr_for_effect(c, v, b); buf_puts(b, "); NULL; })"); }
     return;

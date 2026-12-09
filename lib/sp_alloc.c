@@ -177,6 +177,9 @@ static size_t sp_gc_sat_mul(size_t v, size_t k) {
    because that runs at the end of every collection. */
 static void sp_gc_stats_emit(void);
 static void sp_gc_stats_report(void) {
+#ifdef SP_NO_GC_PHASES
+  return;   /* no GC clock (FPU-less MCUs): the [gc] line is timing too, and its doubles stay out of the link */
+#endif
   static int on = -1;
   static double last = 0;
   if (on < 0) {
@@ -384,20 +387,22 @@ void *sp_gc_alloc_nogc(size_t sz, void (*fin)(void *), void (*scn)(void *)) {
   /* as the slow paths of sp_slab.c: raise ahead of malloc with stack to spare */
   if (SP_EXPECT(sp_stack_headroom_low_fn && sp_stack_headroom_low_fn(), 0)) sp_stack_too_deep_fn();
   size_t need = sizeof(sp_gc_hdr) + sz;
-  sp_gc_hdr *h = (sp_gc_hdr *)sp_slab_alloc(need);
-  h->finalize = fin; h->scan = scn; h->size = need; h->marked = 0; h->old = 0; h->dirty = 0;
-  if (fin) sp_slab_set_fin(h);
-  if (sp_alloc_report_on) sp_alloc_report_count((void *)scn, sz);
-  SP_HEAP_LOCK();
-  SP_GC_HEAP_PUSH(h); sp_gc_bytes_add(need);
-  SP_HEAP_UNLOCK();
+  /* sp_slab_alloc_obj uses the per-worker slab bump-pointer fast path,
+     zero-fills the slot, writes finalize/scan/size, and sets the fin bit
+     inline when fin != NULL. Both SP_GC_HEAP_PUSH and sp_gc_bytes_add are
+     per-worker / lock-free under SP_THREADS (matching sp_gc_alloc_full), so
+     no global sp_heap_lock is needed here. */
+  sp_gc_hdr *h = (sp_gc_hdr *)sp_slab_alloc_obj(need, fin, scn);
+  if (SP_EXPECT(sp_alloc_report_on, 0)) sp_alloc_report_count((void *)scn, sz);
+  SP_GC_HEAP_PUSH(h);
+  sp_gc_bytes_add(need);
 #ifndef SP_GC_NONE
   /* A collection this allocation may not run (a Bignum operation's
      operands are temporaries nothing roots) is asked of the next safe point
      the program has, a loop's back-edge or a method's entry: a loop whose
      only allocations come this way (`s = (s * 75 + 74) % m`) otherwise never
      collected, and its memory grew with its round count (#11106). */
-  if (SP_GC_CTR_GET(sp_gc_bytes) > SP_GC_CTR_GET(sp_gc_threshold) && !sp_gc_poll_due) {
+  if (SP_EXPECT(SP_GC_CTR_GET(sp_gc_bytes) > SP_GC_CTR_GET(sp_gc_threshold) && !sp_gc_poll_due, 0)) {
     sp_gc_poll_due = 1;
     SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
   }
@@ -482,43 +487,60 @@ SP_CONSTRUCTOR static void sp_alloc_install_hooks(void) {
    with no locale dependency (pure integer arithmetic; see sp_dtoa.c); the
    fixed vs scientific layout is Ruby's Float#to_s rule (which differs from
    %g's), preserved from the previous strtod-probe implementation. */
-/* (a fixed text as a String, its length set: one left unset read as empty
-   where the String was appended to, `0.0.to_s << "a"`) */
-static const char *sp_float_text(const char *t, size_t n) {
-  char *r = sp_str_alloc_raw(n + 1);
-  memcpy(r, t, n + 1);
-  sp_str_set_len(r, n);
-  return r;
-}
-const char *sp_float_to_s(sp_float f) {
-  if(f!=f)return sp_float_text("NaN",3);
-  if(f==HUGE_VAL||f==-HUGE_VAL)return f<0?sp_float_text("-Infinity",9):sp_float_text("Infinity",8);
-  if(f==0.0)return signbit(f)?sp_float_text("-0.0",4):sp_float_text("0.0",3);
+size_t sp_float_format(sp_float f, char out[64]) {
+  if (f != f) { memcpy(out, "NaN", 4); return 3; }
+  if (f == HUGE_VAL || f == -HUGE_VAL) {
+    if (f < 0) { memcpy(out, "-Infinity", 10); return 9; }
+    memcpy(out, "Infinity", 9); return 8;
+  }
+  if (f == 0.0) {
+    if (signbit(f)) { memcpy(out, "-0.0", 5); return 4; }
+    memcpy(out, "0.0", 4); return 3;
+  }
   int neg = signbit(f);
   char digits[32]; int dlen;
   int exp = sp_float_shortest(neg ? -f : f, digits, &dlen);
   int decpt = exp + 1;   /* number of digits before the decimal point in fixed form */
-  char *out=sp_str_alloc_raw(64);int o=0;
-  if(neg)out[o++]='-';
+  int o = 0;
+  if (neg) out[o++] = '-';
   /* fixed notation when the point sits within the digits (a fractional part,
      dlen>decpt) OR the integer part is <= 15 digits; a longer integer-valued
      value (dlen<=decpt, decpt>15) prints scientific like CRuby (#2593). */
-  if(decpt>0&&(decpt<=15||dlen>decpt)){
-    if(decpt<dlen){memcpy(out+o,digits,decpt);o+=decpt;out[o++]='.';memcpy(out+o,digits+decpt,dlen-decpt);o+=(dlen-decpt);}
-    else{memcpy(out+o,digits,dlen);o+=dlen;for(int i=dlen;i<decpt;i++)out[o++]='0';out[o++]='.';out[o++]='0';}
+  if (decpt > 0 && (decpt <= 15 || dlen > decpt)) {
+    if (decpt < dlen) {
+      memcpy(out + o, digits, (size_t)decpt); o += decpt;
+      out[o++] = '.';
+      memcpy(out + o, digits + decpt, (size_t)(dlen - decpt)); o += dlen - decpt;
+    } else {
+      memcpy(out + o, digits, (size_t)dlen); o += dlen;
+      for (int i = dlen; i < decpt; i++) out[o++] = '0';
+      out[o++] = '.'; out[o++] = '0';
+    }
+  } else if (decpt <= 0 && decpt > -4) {
+    out[o++] = '0'; out[o++] = '.';
+    for (int i = decpt; i < 0; i++) out[o++] = '0';
+    memcpy(out + o, digits, (size_t)dlen); o += dlen;
+  } else {
+    out[o++] = digits[0]; out[o++] = '.';
+    if (dlen == 1) out[o++] = '0';
+    else { memcpy(out + o, digits + 1, (size_t)(dlen - 1)); o += dlen - 1; }
+    out[o++] = 'e'; int e = decpt - 1;
+    if (e >= 0) out[o++] = '+'; else { out[o++] = '-'; e = -e; }
+    if (e < 10) { out[o++] = '0'; out[o++] = (char)('0' + e); }
+    else if (e < 100) { out[o++] = (char)('0' + e / 10); out[o++] = (char)('0' + e % 10); }
+    else if (e < 1000) { out[o++] = (char)('0' + e / 100); out[o++] = (char)('0' + (e / 10) % 10); out[o++] = (char)('0' + e % 10); }
+    else o += snprintf(out + o, 16, "%d", e);
   }
-  else if(decpt<=0&&decpt>-4){
-    out[o++]='0';out[o++]='.';for(int i=decpt;i<0;i++)out[o++]='0';memcpy(out+o,digits,dlen);o+=dlen;
-  }
-  else{
-    out[o++]=digits[0];out[o++]='.';
-    if(dlen==1)out[o++]='0';else{memcpy(out+o,digits+1,dlen-1);o+=(dlen-1);}
-    out[o++]='e';int e=decpt-1;
-    if(e>=0)out[o++]='+';else{out[o++]='-';e=-e;}
-    if(e<10){out[o++]='0';out[o++]=(char)('0'+e);}
-    else o+=snprintf(out+o,16,"%d",e);
-  }
-  out[o]=0;sp_str_set_len(out,(size_t)o);return out;
+  out[o] = 0;
+  return (size_t)o;
+}
+const char *sp_float_to_s(sp_float f) {
+  char buf[64];
+  size_t n = sp_float_format(f, buf);
+  char *r = sp_str_alloc(n);
+  memcpy(r, buf, n);
+  (((sp_str_hdr *)(r - 1)) - 1)->size |= SP_STR_SIZE_ASCII7;
+  return r;
 }
 
 #ifndef SP_NO_ALLOC_REPORT
@@ -627,9 +649,9 @@ void sp_alloc_report_tag(void *scan, const char *name) {
    backtrace_symbols reads only the DYNAMIC symbol table, and user methods are
    `static` C functions, so on its own it names nothing the user wrote: every
    site came out as `./app(+0x1bf67) [0x55..]`. The executable's full symbol
-   table (.symtab) does carry the static functions whenever the binary was not
-   stripped -- which --profile and -g builds guarantee and the default build
-   leaves in place -- so on ELF the dump reads it from /proc/self/exe, once,
+   table (.symtab) carries the static functions whenever the binary was not
+   stripped -- which `--profile` and `-g` builds keep (default release builds
+   strip local/debug symbols) -- so on ELF the dump reads it from /proc/self/exe, once,
    and names the function containing the return address. When `--profile`
    also wrote `<exe>.symbols.json` beside the binary, that C name is turned
    into the Ruby name it was emitted for (`sp_Foo_bar` -> `Foo#bar`).

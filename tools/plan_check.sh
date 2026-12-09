@@ -125,6 +125,11 @@ rfw=$(grep -c ': plan-check: refuse-wrong:' "$OUT")
 irc=$(grep -c ': plan-check: iter-row-error:' "$OUT")
 grep ': plan-check: iter-row-error:' "$OUT" | head -20
 echo "plan-check: iterator rows: $irc errors"
+# the per-name index of the load record's histories against a scan of every chain entry it skips (analyze_elab.c
+# lr_chain_holders_check): a lookup that reads it must ask the same entries the scan does
+nix=$(grep -c ': plan-check: name-index:' "$OUT")
+grep ': plan-check: name-index:' "$OUT" | head -20
+echo "plan-check: name index: $nix differences"
 # The programs listed here each pin a row flagged BOPF_INFERRED (inference
 # types the call in a rule of its own, so it records no row). Beside the
 # corpus-wide unrecorded count above, a listed program must also compile:
@@ -169,4 +174,4 @@ if ! grep -q '^test/call_plan_conversion.rb: plan-check: conversion-agree:' "$OU
 fi
 echo "plan-check: strict programs: $sc failures"
 rm -f "$OUT"
-[ "$cv" -eq 0 ] && [ "$nc" -eq 0 ] && [ "$nu" -eq 0 ] && [ "$nr" -eq 0 ] && [ "$uc" -eq 0 ] && [ "$ur" -eq 0 ] && [ "$pc" -eq 0 ] && [ "$pf" -eq 0 ] && [ "$pm" -eq 0 ] && [ "$ppc" -eq 0 ] && [ "$ppm" -eq 0 ] && [ "$ppe" -eq 0 ] && [ "$rfw" -eq 0 ] && [ "$irc" -eq 0 ] && [ "$sc" -eq 0 ]
+[ "$cv" -eq 0 ] && [ "$nc" -eq 0 ] && [ "$nu" -eq 0 ] && [ "$nr" -eq 0 ] && [ "$uc" -eq 0 ] && [ "$ur" -eq 0 ] && [ "$pc" -eq 0 ] && [ "$pf" -eq 0 ] && [ "$pm" -eq 0 ] && [ "$ppc" -eq 0 ] && [ "$ppm" -eq 0 ] && [ "$ppe" -eq 0 ] && [ "$rfw" -eq 0 ] && [ "$irc" -eq 0 ] && [ "$nix" -eq 0 ] && [ "$sc" -eq 0 ]

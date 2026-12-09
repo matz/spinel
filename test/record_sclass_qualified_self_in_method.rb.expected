@@ -1,0 +1,7 @@
+[true, true, Class, nil, "#<Class:QualSclassMod::D>", "#<Class:QualSclassMod::D>", "#<Class:QualSclassMod::D>", nil, true]
+[true, true, Class, nil, "#<Class:QualSclassMod::D>", "#<Class:QualSclassMod::D>", "#<Class:QualSclassMod::D>", nil, true]
+["#<Class:QualSclassMod::D>", "#<Class:QualSclassMod::D>", "#<Class:UnqualSclassK>"]
+["#<Class:QualSclassMod::D>", QualSclassMod::D]
+[true, "#<Class:SclassHost>"]
+[true, "#<Class:QualSclassMod::D>"]
+[true, true, Class, nil, "#<Class:QualSclassMod::D>", "#<Class:QualSclassMod::D>"]

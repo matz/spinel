@@ -82,7 +82,7 @@ def section_aot(checks, root, prefix, sources)
   checks << ["aot: the interpreter gives the output of CRuby", st.success? && out == want, out + err]
   # xpin check makes no binary
   out, err, st = run(XPIN, "check", dir: dir)
-  head = "step 2: a native part (aot = \"lib/aot.rb\")\nthe native part has 2 files:\n  lib/aot.rb\n  lib/tally.rb\n" \
+  head = "step 2: a native part (native_root = \"lib/aot.rb\")\nthe native part has 2 files:\n  lib/aot.rb\n  lib/tally.rb\n" \
          "spinel compiles each line of the native part\n"
   checks << ["check: the step, the files and no refusal",
              st.success? && err.empty? && out.start_with?(head) && out.match?(/^\d+ parameters or returns with no type /) &&
@@ -107,7 +107,9 @@ def section_aot(checks, root, prefix, sources)
   out, err, st = run(XPIN, "check", "lib/nope.rb", dir: dir)
   checks << ["failure: a check of no file", st.exitstatus == 1 && err == "xpin: lib/nope.rb is not a file\n", out + err]
   out, err, st = run(XPIN, "build", dir: dir)
-  checks << ["aot: xpin build", st.success? && out.empty? && err.include?("built build/xpin/fluxpinel in "), out + err]
+  checks << ["aot: xpin build, and no executable with no --executables",
+             st.success? && out.empty? && err.include?("built build/xpin/fluxpinel in ") &&
+             !File.exist?(File.join(dir, "build/xpin/bin")), out + err]
   build_err = err
   built = File.join(dir, "build/xpin/fluxpinel")
   out, err, st = run(XPIN, "run", "app", "--", "x", "y", dir: dir)
@@ -165,7 +167,7 @@ def section_main(checks, root, _prefix, _sources)
   want = "native main: 3\n1 + 2 => 3\nApp.twice(21) => 42\n2**64 => 18446744073709551616\n"
   out, err, st = run(XPIN, "check", "--types", dir: dir)
   checks << ["check: a native program, and an Integer with a type",
-             st.success? && out.start_with?("step 4: a native program, which starts at App.main (aot = \"lib/aot.rb\")\n" \
+             st.success? && out.start_with?("step 4: a native program, which starts at App.main (native_root = \"lib/aot.rb\")\n" \
                                             "the native part has 1 file:\n  lib/aot.rb\n") &&
              out.include?("of Integer, which is a boxed value in a binary of xpin build:\n  lib/aot.rb:16:18: parameter `n` of `twice`\n") &&
              !out.include?("with no type"), out + err]
@@ -218,6 +220,13 @@ def section_packages(checks, root, prefix, sources)
           "(a package has C code, which the interpreter alone does not have)\n"
   checks << ["depaot: xpin run builds first, and the native part and the program use the package",
              st.success? && out == "meter=15\napp=11\ntrue\ntrue\n" && err.start_with?(first), out + err]
+  # the executable has the package inside: the require of it finds the
+  # file in a directory of the binary
+  out, err, st = run(XPIN, "build", "--executables", "--allow-native-build", dir: dir)
+  built = File.join(dir, "build/xpin/bin/app")
+  out, err, st = run(built, dir: root) if st.success?
+  checks << ["depaot: the executable has the package inside",
+             st.success? && out == "meter=15\napp=11\ntrue\ntrue\n" && err.empty?, out + err]
 end
 
 # a build in the background: xpin run does not wait for it
@@ -236,7 +245,7 @@ def section_background(checks, root, _prefix, _sources)
   out, err, st = run(XPIN, "run", "--", "x", "y", dir: dir)
   checks << ["background: xpin run starts no second build",
              st.success? && out == want && err.end_with?("and a build runs now (xpin status shows it)\n"), out + err]
-  # IRB in the interpreter, after the file of aot: the class is Ruby there
+  # IRB in the interpreter, after the file of native_root: the class is Ruby there
   out, err, st = run(XPIN, "console", *IRB_OPTIONS, dir: dir, input: "Tally.instance_method(:total).source_location.nil?\n")
   checks << ["console: IRB runs in the interpreter while a build runs",
              st.success? && out.include?("=> false\n") &&
@@ -289,13 +298,16 @@ def section_failures(checks, root, _prefix, _sources)
   toml ="[package]\nname = \"t\"\n\n[fluxpinel]\n"
   [
     ["no spin.toml", { "spin.toml" => nil }, /\Axpin: no spin\.toml in /],
-    ["no aot", { "spin.toml" => toml }, /spin\.toml: \[fluxpinel\] has no aot/],
-    ["a setting that is not one", { "spin.toml" => toml + "aot = \"lib/aot.rb\"\nkernel = \"x\"\n" },
-     /spin\.toml:6: \[fluxpinel\] has no setting kernel \(the settings: aot, main, on_stale, notice\)/],
-    ["a value that is not a string", { "spin.toml" => toml + "aot = [\"lib/aot.rb\"]\n" },
-     /spin\.toml:5: the value of aot is not a string/],
-    ["an aot that is not a file", { "spin.toml" => toml + "aot = \"lib/nope.rb\"\n" }, /aot names lib\/nope\.rb, which is not a file/],
-    ["a main that is not a method", { "spin.toml" => toml + "aot = \"lib/aot.rb\"\nmain = \"main\"\n" },
+    ["no native_root", { "spin.toml" => toml }, /spin\.toml: \[fluxpinel\] has no native_root/],
+    ["the name aot, which is not a setting", { "spin.toml" => toml + "aot = \"lib/aot.rb\"\n" },
+     /spin\.toml:5: \[fluxpinel\] has no setting aot \(the settings: native_root, main, on_stale, notice\)/],
+    ["a setting that is not one", { "spin.toml" => toml + "native_root = \"lib/aot.rb\"\nkernel = \"x\"\n" },
+     /spin\.toml:6: \[fluxpinel\] has no setting kernel \(the settings: native_root, main, on_stale, notice\)/],
+    ["a value that is not a string", { "spin.toml" => toml + "native_root = [\"lib/aot.rb\"]\n" },
+     /spin\.toml:5: the value of native_root is not a string/],
+    ["a native_root that is not a file", { "spin.toml" => toml + "native_root = \"lib/nope.rb\"\n" },
+     /native_root names lib\/nope\.rb, which is not a file/],
+    ["a main that is not a method", { "spin.toml" => toml + "native_root = \"lib/aot.rb\"\nmain = \"main\"\n" },
      /main is not a method of a class or a module/],
     ["a file that spinel refuses", { "lib/tally.rb" => "class Tally\n  def broken(\nend\n" },
      /\Axpin: spin reads the packages\nxpin: spinel compiles lib\/aot\.rb\nxpin: the build failed\. The end of build\/xpin\/build\.log:\n.*tally\.rb/m]
@@ -306,7 +318,82 @@ def section_failures(checks, root, _prefix, _sources)
     checks << ["failure: #{what}", ok, out + err]
   end
   out, err, st = run(XPIN, "build", "x", dir: root)
-  checks << ["failure: an argument", st.exitstatus == 1 && err == "xpin: build takes --allow-native-build and no other argument\n", out + err]
+  checks << ["failure: an argument",
+             st.exitstatus == 1 && err == "xpin: build takes --allow-native-build and --executables, and no other argument\n", out + err]
+end
+
+# xpin build --executables: each bin/NAME.rb has an executable, with the
+# files of the program inside and the native part. An executable runs
+# after the project is gone, and it reads a script of the machine at each
+# run.
+def section_executables(checks, root, _prefix, _sources)
+  # (a copy of its own: the section of main has the copy with no edit)
+  out, err, st = run(XPIN, "build", "--executables", dir: project(root, "main", "note" => "a copy\n"))
+  checks << ["failure: --executables in a project with main",
+             st.exitstatus == 1 && err.end_with?("spin.toml: main makes the binary the program, so the project has no --executables\n"),
+             out + err]
+  out, err, st = run(XPIN, "build", "--executables", dir: project(root, "aot", "bin/app.rb" => nil))
+  checks << ["failure: --executables in a project with no program",
+             st.exitstatus == 1 && err == "xpin: --executables needs a program: the project has no bin/NAME.rb\n", out + err]
+  dir = project(root, "executables")
+  args = ["b a b c", "plug/query.rb"]
+  FileUtils.mkdir_p(File.join(dir, "plug"))
+  File.write(File.join(dir, "plug/query.rb"), "p [:script, COUNT.total, COUNT.top]\n")
+  want, = Open3.capture2("ruby", "bin/wordcount.rb", *args, chdir: dir)
+  want_total, = Open3.capture2("ruby", "-I", ".", "bin/total.rb", "x", "y", chdir: dir)
+  # an executable of an earlier build, whose program is not there now
+  FileUtils.mkdir_p(File.join(dir, "build/xpin/bin"))
+  File.write(File.join(dir, "build/xpin/bin/old"), "")
+  out, err, st = run(XPIN, "build", "--executables", dir: dir)
+  checks << ["executables: the build tells each executable, and removes one with no program",
+             st.success? && !File.exist?(File.join(dir, "build/xpin/bin/old")) &&
+             err.include?("xpin: the C compiler makes build/xpin/bin/total, with bin/total.rb inside\n") &&
+             err.include?("xpin: the C compiler makes build/xpin/bin/wordcount, with bin/wordcount.rb inside\n") &&
+             err.match?(%r{^xpin: built build/xpin/fluxpinel, build/xpin/bin/total, build/xpin/bin/wordcount in [\d.]+ s$}),
+             out + err]
+  out, err, st = run(File.join(dir, "build/xpin/fluxpinel"), "bin/wordcount.rb", *args, dir: dir)
+  checks << ["executables: the binary of the project runs a program as a file", st.success? && out == want && err.empty?, out + err]
+  # a build that fails at an executable leaves each output of the build
+  # before it
+  outputs = %w[fluxpinel built bin/total bin/wordcount].map { |f| File.join(dir, "build/xpin", f) }
+  before = outputs.map { |f| File.file?(f) && [File.stat(f).ino, File.stat(f).mtime] }
+  File.write(File.join(dir, "bin/aa.rb"), "def broken(\nend\n")
+  out, err, st = run(XPIN, "build", "--executables", dir: dir)
+  checks << ["failure: a build that fails at an executable leaves the outputs of the build before it",
+             st.exitstatus == 1 && err.include?("xpin: the C compiler makes build/xpin/bin/aa, with bin/aa.rb inside\n") &&
+             before.all? && outputs.map { |f| File.file?(f) && [File.stat(f).ino, File.stat(f).mtime] } == before &&
+             !File.exist?(File.join(dir, "build/xpin/bin/aa")), out + err]
+  File.delete(File.join(dir, "bin/aa.rb"))
+  away = File.join(root, "executables-away")
+  FileUtils.mkdir_p(File.join(away, "plug"))
+  %w[wordcount total].each do |name|
+    built = File.join(dir, "build/xpin/bin", name)
+    FileUtils.mv(built, File.join(away, name)) if File.file?(built)
+  end
+  FileUtils.cp(File.join(dir, "plug/query.rb"), File.join(away, "plug/query.rb"))
+  FileUtils.rm_rf(dir)
+  # the keyword parameter and the private method of the native class run
+  # from the source in the executable
+  out, err, st = run(File.join(away, "wordcount"), *args, dir: away)
+  checks << ["executables: an executable gives the output of CRuby after the project is gone",
+             st.success? && out == want && err.empty?, out + err]
+  out, err, st = run(File.join(away, "total"), "x", "y", dir: away)
+  checks << ["executables: the second program has an executable of its own",
+             st.success? && out == want_total && err.empty?, out + err]
+  File.write(File.join(away, "plug/query.rb"), "p [:script, COUNT.top(n: 3)]\n")
+  out, err, st = run(File.join(away, "wordcount"), *args, dir: away)
+  checks << ["executables: a change of the script takes effect with no build",
+             st.success? && out.lines.last == "[:script, [\"b\", \"a\", \"c\"]]\n" && err.empty?, out + err]
+  out, err, st = run(File.join(away, "wordcount"), "--irb", dir: away)
+  checks << ["executables: an executable has no option, each argument is in ARGV",
+             st.success? && out == "1 words\n[\"--irb\"]\n[\"bin/wordcount.rb\", true, 1]\n" && err.empty?, out + err]
+  # each file of the program is below bin, and the program requires one
+  # from the directory of the project, which is above them
+  dir = project(root, "below")
+  out, err, st = run(XPIN, "build", "--executables", dir: dir)
+  out, err, st = run(File.join(dir, "build/xpin/bin/app"), dir: root) if st.success?
+  checks << ["executables: a require from the directory of the project, above each file of the program",
+             st.success? && out == "meter=6\ntrue\n" && err.empty?, out + err]
 end
 
 # xpin init and xpin add, which the spin of the kit does, and IRB for a
@@ -322,7 +409,7 @@ def section_commands(checks, root, _prefix, _sources)
   out, err, st = run(XPIN, "init", dir: dir)
   toml = File.file?(File.join(dir, "spin.toml")) ? File.read(File.join(dir, "spin.toml")) : ""
   checks << ["init: xpin init writes spin.toml with the settings as comments",
-             st.success? && out == "wrote spin.toml\n" && toml.include?("\n# [fluxpinel]\n# aot = \"lib/aot.rb\""), out + err + toml]
+             st.success? && out == "wrote spin.toml\n" && toml.include?("\n# [fluxpinel]\n# native_root = \"lib/native.rb\""), out + err + toml]
   out, err, st = run(XPIN, "init", dir: dir)
   checks << ["failure: xpin init with a spin.toml", st.exitstatus == 1 && err == "xpin: #{dir}/spin.toml is there already\n", out + err]
   out, err, st = run(XPIN, "check", dir: dir)
@@ -346,11 +433,202 @@ def section_commands(checks, root, _prefix, _sources)
                                             "a package has C code: "), out + err]
 end
 
+# Builds bin/NAME.rb of the project in dir with `xpin compile`, then moves
+# the binary to a directory of its own. It answers the path of the binary,
+# stderr and the status of the compile.
+def compile_to(root, dir, name)
+  _, err, st = run(XPIN, "compile", "bin/#{name}.rb", "-o", name, dir: dir)
+  away = File.join(root, "compiled-#{name}")
+  FileUtils.mkdir_p(away)
+  FileUtils.mv(File.join(dir, name), away) if File.file?(File.join(dir, name))
+  [File.join(away, name), err, st]
+end
+
+# xpin compile: a program that spinel refuses is a binary with the
+# interpreter and the files of the program, and a program that spinel
+# compiles is a binary of spinel alone. Each binary runs after the project
+# is gone.
+def section_compile(checks, root, _prefix, _sources)
+  dir = project(root, "compile")
+  args = ["Ruby", "1 + 2", "[3, 4].sum"]
+  want, = Open3.capture2("ruby", "bin/calc.rb", *args, chdir: dir)
+  want_plain, = Open3.capture2("ruby", "bin/plain.rb", "x", chdir: dir)
+  out, err, st = run(XPIN, "compile", dir: dir)
+  checks << ["failure: xpin compile with no file",
+             st.exitstatus == 1 && err == "xpin: compile takes one file (xpin compile [--with-irb] FILE [-o OUT])\n", out + err]
+  out, err, st = run(XPIN, "compile", "bin/calc.rb", "-o", dir: dir)
+  checks << ["failure: -o with no name",
+             st.exitstatus == 1 && err == "xpin: -o needs the name of the binary (xpin compile [--with-irb] FILE [-o OUT])\n", out + err]
+  out, err, st = run(XPIN, "compile", "--nope", "bin/calc.rb", dir: dir)
+  checks << ["failure: an option that compile does not have",
+             st.exitstatus == 1 && err == "xpin: compile has no option --nope (xpin compile [--with-irb] FILE [-o OUT])\n", out + err]
+  out, err, st = run(XPIN, "compile", "bin/nope.rb", dir: dir)
+  checks << ["failure: a compile of no file", st.exitstatus == 1 && err == "xpin: bin/nope.rb is not a file\n", out + err]
+  File.write(File.join(dir, "bin/bad.rb"), "def broken(\nend\n")
+  out, err, st = run(XPIN, "compile", "bin/bad.rb", dir: dir)
+  checks << ["failure: a file that spinel does not read",
+             st.exitstatus == 1 && err.include?("bin/bad.rb:2: syntax error found\n") &&
+             err.end_with?("xpin: spinel failed on bin/bad.rb\n") && !File.exist?(File.join(dir, "bad")), out + err]
+  File.delete(File.join(dir, "bin/bad.rb"))
+  # a file with no .rb has the name of its binary
+  File.write(File.join(dir, "tool"), "puts 1\n")
+  out, err, st = run(XPIN, "compile", "tool", dir: dir)
+  checks << ["failure: a binary with the name of the Ruby file",
+             st.exitstatus == 1 && err == "xpin: tool is the Ruby file itself: give the binary another name with -o\n" &&
+             File.read(File.join(dir, "tool")) == "puts 1\n", out + err]
+  File.delete(File.join(dir, "tool"))
+  source = File.read(File.join(dir, "bin/plain.rb"))
+  out, err, st = run(XPIN, "compile", "bin/plain.rb", "-o", "bin/../bin/plain.rb", dir: dir)
+  checks << ["failure: -o with the path of the Ruby file",
+             st.exitstatus == 1 && err.start_with?("xpin: bin/../bin/plain.rb is the Ruby file itself: ") &&
+             File.read(File.join(dir, "bin/plain.rb")) == source, out + err]
+  # link/.. is bin for the system, and the directory of the project for
+  # File.expand_path
+  FileUtils.mkdir_p(File.join(dir, "bin/sub"))
+  File.symlink("bin/sub", File.join(dir, "link"))
+  out, err, st = run(XPIN, "compile", "bin/plain.rb", "-o", "link/../plain.rb", dir: dir)
+  checks << ["failure: -o with a .. after a link to a directory",
+             st.exitstatus == 1 && err.start_with?("xpin: link/../plain.rb is the Ruby file itself: ") &&
+             File.read(File.join(dir, "bin/plain.rb")) == source, out + err]
+  File.delete(File.join(dir, "link"))
+  Dir.rmdir(File.join(dir, "bin/sub"))
+  plain, err, st = compile_to(root, dir, "plain")
+  checks << ["compile: spinel compiles the program, and the command adds no line",
+             st.success? && err == "bin/plain.rb -> plain\n", err]
+  calc, err, st = compile_to(root, dir, "calc")
+  head = "xpin: lib/formula.rb:2: unsupported eval of a runtime string is not supported by AOT compilation " \
+         "(define the code statically)\n" \
+         "xpin: spinel does not compile that place, so the interpreter goes in the binary\n" \
+         "xpin: built calc with the interpreter in "
+  checks << ["compile: the place that spinel refuses, and the notice of the interpreter",
+             st.success? && err.start_with?(head) && err.lines.size == 3, err]
+  FileUtils.rm_rf(dir)
+  out, err, st = run(plain, "x", dir: File.dirname(plain))
+  checks << ["compile: the binary of spinel gives the output of CRuby", st.success? && out == want_plain && err.empty?, out + err]
+  out, err, st = run(calc, *args, dir: File.dirname(calc))
+  checks << ["compile: the binary with the interpreter gives the output of CRuby", st.success? && out == want && err.empty?, out + err]
+  out, err, st = run(calc, "--irb", "2", dir: File.dirname(calc))
+  checks << ["compile: the binary has no option, each argument is in ARGV",
+             st.success? && out.start_with?("hello, --irb\n2 = 2\n{\"args\":2}\n") && err.empty?, out + err]
+end
+
+# xpin compile: the binary with the interpreter reads the libraries and
+# the files of the program from the binary, and a file that only an `eval`
+# uses is in it. A path that the program gets when it runs is a file of
+# the machine.
+def section_compile_reads(checks, root, _prefix, _sources)
+  # a copy of its own, with where.rb as its one program
+  dir = project(root, "compile", "bin/calc.rb" => nil, "bin/plain.rb" => nil, "lib/formula.rb" => nil)
+  want_scope, = Open3.capture2("ruby", "bin/scope.rb", "x", chdir: dir)
+  where, err, st = compile_to(root, dir, "where")
+  checks << ["compile: a program with a library", st.success?, err]
+  # spinel stops at `binding` with the line of the place and no count
+  scope, err, st = compile_to(root, dir, "scope")
+  head = "xpin: bin/scope.rb:5: undefined local variable or method 'binding' for main (NameError)\n" \
+         "xpin: spinel does not compile that place, so the interpreter goes in the binary\n"
+  checks << ["compile: a place that spinel refuses with no count", st.success? && err.start_with?(head), err]
+  FileUtils.rm_rf(dir)
+  out, err, st = run(scope, "x", dir: File.dirname(scope))
+  checks << ["compile: the binary of that program gives the output of CRuby", st.success? && out == want_scope && err.empty?, out + err]
+  out, err, st = run(where, dir: File.dirname(where))
+  checks << ["compile: each file that the binary reads is in the binary",
+             st.success? && out == "\"/@fluxpinel/app/bin\"\n[]\n[]\n\"hello, 1\"\n" && err.empty?, out + err]
+  out, err, st = Open3.capture3(ENV_OF_RUN.merge("RUBYLIB" => "/nope"), where, chdir: File.dirname(where))
+  checks << ["compile: the binary does not read RUBYLIB", st.success? && out.lines[1] == "[]\n", out + err]
+  # a script of the machine, with a file next to it: no build between the
+  # two runs
+  plug = File.join(File.dirname(where), "plug")
+  FileUtils.mkdir_p(plug)
+  File.write(File.join(plug, "part.rb"), "PART = 2\n")
+  File.write(File.join(plug, "query.rb"), "require_relative \"part\"\np [:query, 1, PART]\n")
+  out, err, st = run(where, "plug/query.rb", dir: File.dirname(where))
+  checks << ["compile: the binary reads a file of the machine that the program loads when it runs",
+             st.success? && out.lines.last == "[:query, 1, 2]\n" && err.empty?, out + err]
+  File.write(File.join(plug, "query.rb"), "p [:query, 2]\n")
+  out, err, st = run(where, File.join(plug, "query.rb"), dir: File.dirname(where))
+  checks << ["compile: a change of that file takes effect with no build",
+             st.success? && out.lines.last == "[:query, 2]\n" && err.empty?, out + err]
+end
+
+# xpin compile: which lines of spinel are refused places. A warning is not
+# one, and a syntax error that spinel finds after the parse is the failure
+# of the command. The name of a file can have a colon and a `=`, and it
+# can be the name of the binary with .tmp: the link writes over no file.
+def section_compile_places(checks, root, _prefix, _sources)
+  odd = "bin/a:b=c.tmp"
+  text = "# frozen_string_literal: false\nputs eval(ARGV[0])\n"
+  again = "n = 0\nbegin\n  n += 1\n  raise \"again\" if n < 2\nrescue\n  begin\n    nil\n  ensure\n    retry\n  end\nend\np n\n"
+  # spinel warns of the first line, and refuses the second line
+  dir = project(root, "compile", odd => text, "bin/again.rb" => again)
+  out, err, st = run(XPIN, "compile", "bin/again.rb", dir: dir)
+  checks << ["failure: a syntax error that spinel tells with its place",
+             st.exitstatus == 1 && err == "spinel: bin/again.rb:9: Invalid retry (SyntaxError)\n" \
+                                          "xpin: spinel failed on bin/again.rb\n" && !File.exist?(File.join(dir, "again")),
+             out + err]
+  refused = "xpin: #{odd}:2: unsupported eval of a runtime string is not supported by AOT compilation " \
+            "(define the code statically)\n" \
+            "xpin: spinel does not compile that place, so the interpreter goes in the binary\n"
+  _, err, st = run(XPIN, "compile", odd, "-o", "nope/odd", dir: dir)
+  checks << ["failure: a binary in a directory that is not there",
+             st.exitstatus == 1 && err == refused + "xpin: cannot write the binary nope/odd: No such file or directory\n", err]
+  binary = odd.delete_suffix(".tmp")
+  before = Dir.children(File.join(dir, "bin")).sort
+  _, err, st = run(XPIN, "compile", odd, "-o", binary, dir: dir)
+  checks << ["compile: a warning of spinel is not a refused place, in a file with : and = in its name",
+             st.success? && err.start_with?(refused + "xpin: built #{binary} with the interpreter in ") &&
+             err.lines.size == 3, err]
+  checks << ["compile: the Ruby file with the name of the binary and .tmp stays, and the binary is the one new file",
+             File.read(File.join(dir, odd)) == text &&
+             Dir.children(File.join(dir, "bin")).sort == (before + [File.basename(binary)]).sort,
+             Dir.children(File.join(dir, "bin")).sort.inspect]
+  out, err, st = run(File.join(dir, binary), "1 + 2", dir: dir)
+  checks << ["compile: the binary of that file runs", st.success? && out == "3\n" && err.empty?, out + err]
+end
+
+# xpin compile --with-irb: the binary with the interpreter has IRB too.
+# It runs the program as a binary with no IRB does. With --irb, it loads
+# the program and opens IRB, and each file of IRB is in the binary. The
+# option does not take a program that spinel compiles.
+def section_compile_irb(checks, root, _prefix, _sources)
+  # the main file has no .rb in its name, and its top level reads
+  # TOPLEVEL_BINDING: --irb loads the file by its path as it is, after the
+  # constant is there
+  shell = "require_relative \"../lib/greet\"\nrequire_relative \"../lib/formula\"\nTOP = TOPLEVEL_BINDING\n\n" \
+          "if __FILE__ == $0\n  puts Greet.hello(ARGV.first || \"world\")\n  puts Formula.value(ARGV[1] || \"1\")\nend\n"
+  dir = project(root, "compile", "bin/shell" => shell)
+  want, = Open3.capture2("ruby", "bin/shell", "Ruby", "6 * 7", chdir: dir)
+  out, err, st = run(XPIN, "compile", "--with-irb", "bin/plain.rb", dir: dir)
+  checks << ["failure: --with-irb for a program that spinel compiles",
+             st.exitstatus == 1 && !File.exist?(File.join(dir, "plain")) &&
+             err == "xpin: spinel compiles bin/plain.rb with no interpreter, and IRB needs the interpreter: " \
+                    "--with-irb takes a program that spinel refuses\n", out + err]
+  _, err, st = run(XPIN, "compile", "bin/shell", "--with-irb", "-o", "shell", dir: dir)
+  away = File.join(root, "compiled-shell")
+  FileUtils.mkdir_p(away)
+  FileUtils.mv(File.join(dir, "shell"), away) if File.file?(File.join(dir, "shell"))
+  binary = File.join(away, "shell")
+  checks << ["compile: --with-irb makes the binary with the interpreter and IRB",
+             st.success? && err.lines.last.start_with?("xpin: built shell with the interpreter and IRB in "), err]
+  FileUtils.rm_rf(dir)
+  out, err, st = run(binary, "Ruby", "6 * 7", dir: away)
+  checks << ["compile: the binary with IRB runs the program, with the output of CRuby", st.success? && out == want && err.empty?, out + err]
+  out, err, st = run(binary, "Ruby", "2", "--irb", dir: away)
+  checks << ["compile: --irb is an option as the first argument only", st.success? && out == "hello, Ruby\n2\n" && err.empty?, out + err]
+  input = "Greet.hello(\"irb\")\nFormula.value(\"6 * 7\")\n$0\nTOP.equal?(TOPLEVEL_BINDING)\n" \
+          "($LOAD_PATH + $LOADED_FEATURES).reject { |f| f.start_with?(\"/@fluxpinel/\") }\n"
+  out, err, st = run(binary, "--irb", *IRB_OPTIONS.drop(1), dir: away, input: input)
+  checks << ["compile: --irb opens IRB with the program loaded and not run, and reads each file from the binary",
+             st.success? && err.empty? && !out.include?("hello, world") &&
+             ["=> \"hello, irb\"\n", "=> 42\n", "=> \"irb\"\n", "=> true\n", "=> []\n"].all? { |line| out.include?(line) },
+             out + err]
+end
+
 # The sections in threads, and their checks in the order of the list.
 # XPIN_TEST_SERIAL in the environment runs them one after another, to read
 # the load of one section alone.
 SECTIONS = %i[section_aot section_main section_packages section_background section_failed section_failures
-              section_commands].freeze
+              section_executables section_commands section_compile section_compile_reads section_compile_places
+              section_compile_irb].freeze
 checks = []
 Dir.mktmpdir do |root|
   root = File.realpath(root)

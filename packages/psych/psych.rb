@@ -18,13 +18,15 @@
 #
 # Tags read as Psych's ToRuby reads them. A tag naming a class (!ruby/object,
 # !ruby/regexp, !!set, a timestamp...) asks the class loader first, so an
-# unpermitted class raises DisallowedClass as in Psych. Not here, raised as
-# NotImplementedError where a program reaches them: building such an object
-# once the load permits its class (a Date or Time included) or under
-# unsafe_load, an Encoding (!ruby/encoding), an ordered map (!!omap),
-# `freeze: true`, dumping a value Psych would tag (a Range, a program's own
-# object), and a collection as a mapping key in a dump. Psych.parse and
-# the event and node APIs (Psych::Nodes, Psych::Handler) are not provided.
+# unpermitted class raises DisallowedClass as in Psych. Timestamps load as
+# Time (and dates as Date when `date` is required) once permitted or under
+# unsafe_load. Not here, raised as NotImplementedError where a program reaches
+# them: loading a Date without `require "date"`, building another tagged
+# class once permitted or under unsafe_load, an Encoding (!ruby/encoding), an
+# ordered map (!!omap), `freeze: true`, dumping a value Psych would tag (a
+# Date, Time, Range, a program's own object), and a collection as a mapping
+# key in a dump. Psych.parse and the event and node APIs (Psych::Nodes,
+# Psych::Handler) are not provided.
 
 module Psych
   VERSION = "5.3.1"
@@ -110,10 +112,52 @@ module Psych
     # Struct, a program's own class): the class loader's answer for a class
     # the load does not permit, and NotImplementedError for one it does,
     # since this package builds only Strings, numbers, Symbols, true, false,
-    # nil, Arrays and Hashes.
+    # nil, Time, Date (when `date` is required), Arrays and Hashes.
     def build_class(name)
       raise DisallowedClass.new("load", name) unless permits?(name)
       raise NotImplementedError, "loading a #{name} from YAML is not supported in Spinel's psych"
+    end
+
+    # Psych::ScalarScanner#parse_time: UTC for 'Z', local at the same epoch
+    # when no offset is written, or Time.new with the parsed UTC offset.
+    def parse_time(string)
+      date, time = string.split(/[Tt]|\s+/, 2)
+      yy, m, dd = date.match(/^(-?\d{4})-(\d{1,2})-(\d{1,2})/).captures.map { |x| x.to_i }
+      md = time.match(/(\d+:\d+:\d+)(?:\.(\d*))?\s*(Z|[-+]\d+(:\d\d)?)?/)
+      hh, mm, ss = md[1].split(":").map { |x| x.to_i }
+      return string if hh == 24 && (mm != 0 || ss != 0)
+      fstr = md[2]
+      nsec = fstr && !fstr.empty? ? fstr[0, 9].ljust(9, "0").to_i : 0
+
+      zone = md[3]
+      if zone == "Z" || !zone
+        t = Time.utc(yy, m, dd, hh, mm, ss)
+        t = t + Rational(nsec, 1_000_000_000) if nsec > 0
+        return zone ? t : t.getlocal
+      end
+
+      tz = zone.match(/^([+\-]?\d{1,2}):?(\d{1,2})?$/).captures.compact.map { |digit| Integer(digit, 10) }
+      offset = tz[0] * 3600
+      if offset < 0
+        offset -= (tz[1] || 0) * 60
+      else
+        offset += (tz[1] || 0) * 60
+      end
+
+      t = Time.new(yy, m, dd, hh, mm, ss, offset)
+      nsec > 0 ? t + Rational(nsec, 1_000_000_000) : t
+    rescue ArgumentError
+      string
+    end
+
+    def parse_date(string)
+      if defined?(Date) && defined?(Date::GREGORIAN)
+        Date.strptime(string, "%F", Date::GREGORIAN)
+      else
+        raise NotImplementedError, 'YAML dates (Date) require `require "date"` in Spinel\'s psych'
+      end
+    rescue ArgumentError
+      string
     end
 
     def tokenize(string)
@@ -134,11 +178,11 @@ module Psych
       elsif string.match?(TIME_RE)
         return :sp_time if @for_dump
         raise DisallowedClass.new("load", "Time") unless permits?("Time")
-        raise NotImplementedError, "YAML timestamps (Time) are not supported in Spinel's psych"
+        parse_time(string)
       elsif string.match?(DATE_RE)
         return :sp_date if @for_dump
         raise DisallowedClass.new("load", "Date") unless permits?("Date")
-        raise NotImplementedError, "YAML dates (Date) are not supported in Spinel's psych"
+        parse_date(string)
       elsif string.match?(/^\+?\.inf$/i)
         Float::INFINITY
       elsif string.match?(/^-\.inf$/i)

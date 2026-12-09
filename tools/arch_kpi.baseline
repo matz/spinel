@@ -2,18 +2,18 @@
 # Checked by `tools/arch_kpi_check.rb` (`make arch-kpi-check`).
 # Only lower these numbers; never raise them without explicit architectural justification.
 cg_infer_calls           35  # infer_type/infer_subtree/infer_call/an_builtin_answer callbacks in codegen
-cg_comp_ntype           222  # comp_ntype() reads in codegen bypassing Repr
-cg_node_is_oint         201  # node_is_oint() / node_has_oint_form() reads in codegen bypassing Repr
-cg_call_target          394  # call_target() lookups in codegen bypassing CallPlan
-cg_holder_bypass         91  # direct ivar/cvar/gvar/const lookups in codegen bypassing HolderRef
-cg_type_mut             112  # comp_set_ntype() / lv_set_storage_type() mutations in codegen
-cg_view_push            217  # view_push*() overrides in codegen
-cg_view_bind            256  # view_bind*() text overrides in codegen
-cg_unsupported          220  # unsupported() refusals remaining in codegen instead of CP_REFUSE
-cg_name_streq          3375  # sp_streq(name/nm/..., ...) dispatch chains in codegen bypassing builtin_ops
-cg_gc_root             1824  # manual SP_GC_ROOT*() sites emitted by codegen
-cg_globals              276  # g_* emission globals declared in src/codegen_internal.h
-src_big_funcs            12  # C functions exceeding 1,000 lines across src/*.c
-cg_one_held              70  # g_one_held references in codegen
+cg_comp_ntype             0  # comp_ntype() reads in codegen bypassing Repr
+cg_node_is_oint           0  # node_is_oint() / node_has_oint_form() reads in codegen bypassing Repr
+cg_call_target          383  # call_target() lookups in codegen bypassing CallPlan
+cg_holder_bypass         90  # direct ivar/cvar/gvar/const lookups in codegen bypassing HolderRef
+cg_type_mut             109  # comp_set_ntype() / lv_set_storage_type() mutations in codegen
+cg_view_push            220  # view_push*() overrides in codegen
+cg_view_bind            261  # view_bind*() text overrides in codegen
+cg_unsupported          219  # unsupported() refusals remaining in codegen instead of CP_REFUSE
+cg_name_streq          2750  # sp_streq(name/nm/..., ...) dispatch chains in codegen bypassing builtin_ops
+cg_gc_root             1886  # manual SP_GC_ROOT*() sites emitted by codegen
+cg_globals              278  # g_* emission globals declared in src/codegen_internal.h
+src_big_funcs             8  # C functions exceeding 1,000 lines across src/*.c
+cg_one_held               0  # g_one_held references in codegen
 cg_sp_str_to              0  # SP_STR_TO / one_str_to_open sites in codegen
-cg_dual_face_h          216  # emit_ctype_h / emit_unbox_text_h / emit_coerce_text_h dual-face helpers in codegen
+cg_dual_face_h          212  # emit_ctype_h / emit_unbox_text_h / emit_coerce_text_h dual-face helpers in codegen

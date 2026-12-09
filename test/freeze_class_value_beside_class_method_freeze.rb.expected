@@ -1,0 +1,14 @@
+Callback#freeze
+Chain#freeze
+[true, true]
+Registry.freeze
+false
+true
+true
+true
+false
+false
+Integer
+true
+Callback#freeze
+true

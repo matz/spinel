@@ -1,0 +1,56 @@
+ascii_loop_ok=true len=300 bytes=300
+after_e: len=301 bytes=302 last=é a7=false valid=true
+after_emoji: len=302 bytes=306 last=😀 prev=é a7=false valid=true
+after_Z: len=303 bytes=307 last=Z a7=false valid=true
+inv_before: len=5 a7=true valid=true
+inv_after: len=6 bytes=6 a7=false valid=false
+bin_ascii: enc=ASCII-8BIT len=850 bytes=850 a7=true valid=true
+bin_to_utf8: enc=UTF-8 len=4 bytes=5 last=é a7=false valid=true
+utf8_to_bin: enc=ASCII-8BIT len=4 bytes=4 a7=false valid=true
+err5_ok: enc=ASCII-8BIT bytes=1
+err6_ok: enc=UTF-8 bytes=2 val=é
+c1: val=start:alpha:beta len=16 a7=true valid=true
+c1_empty: val=start:alpha:beta len=16 a7=true
+c1_utf8: val=start:alpha:betaé len=17 bytes=18 a7=false valid=true
+cs_small: val=ababab len=6 a7=true
+cs_mixed: val=xy[xy]xy len=8 a7=true
+cl_large: len=1800 bytes=1800 eq=true a7=true
+ce_self_bin: enc=ASCII-8BIT bytes=7 a7=false
+cb_bin_to_utf8: enc=UTF-8 val=abcdefé len=7 a7=false
+a1_ok: enc=ASCII-8BIT bytes=1
+a2_ok: enc=UTF-8 val=é
+a3_ok: enc=UTF-8 val=abc a7=true
+a4_ok: enc=UTF-8 val=abc a7=true
+fz_shl_ok:0
+fz_shl_empty_ok:0
+fz_concat_ok:0
+fz_concat0_ok:0
+fz_shl_ok:3
+fz_shl_empty_ok:3
+fz_concat_ok:3
+fz_concat0_ok:3
+ip_ascii: len=30 a7=true valid=true
+ip_utf8: len=32 bytes=33 a7=false valid=true
+adv1: len=28 bytes=29 last=é a7=false valid=true
+adv2: len=28 bytes=28 a7=false valid=false
+bin_empty_gsub: ASCII-8BIT,ASCII-8BIT,ASCII-8BIT,ASCII-8BIT,ASCII-8BIT lens=0,0,0,0,0
+fe_bin: enc=ASCII-8BIT len=5 a7=true valid=true
+fe_utf8: enc=UTF-8 len=5 a7=true valid=true
+fe_nonascii_bin: enc=ASCII-8BIT len=7 a7=false valid=true
+fe_nonascii_utf8: enc=UTF-8 len=6 a7=false valid=true
+sub_ascii: len=3 a7=true valid=true
+sub_utf8: len=4 bytes=5 a7=false valid=true
+[]
+[1]
+[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+r500: len=500 first=1 last=500
+r2000: len=1000 first=1 last=1000
+[-10, -9, -8, -7, -6]
+[1, 2, 3, 4]
+[]
+[]
+[10, 11, 12, 13, 14]
+[[1, 10], [2, 11], [3, 12]]
+[[1, 1], [2, 2], [3, 3], [4, nil], [5, nil]]
+[[1, 1], [2, 2], [3, nil]]
+[[1, nil], [2, nil], [3, nil]]

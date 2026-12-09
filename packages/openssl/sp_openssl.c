@@ -18,6 +18,9 @@
    plaintext socket surface stays exactly as it was; this unit only adds the
    record layer on top of a descriptor. Closing a connection here does not
    close the fd -- Ruby's IO owns that. */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+# define _GNU_SOURCE /* dirfd, struct stat st_mtim/st_ctim under strict -std=c11 */
+#endif
 #include "spinel/runtime.h"
 #include <openssl/ssl.h>
 #include <openssl/err.h>
@@ -33,10 +36,21 @@
 #include <openssl/hmac.h>
 #if !defined(LIBRESSL_VERSION_NUMBER) && OPENSSL_VERSION_NUMBER >= 0x30000000L
 # include <openssl/decoder.h>
+# include <openssl/core_names.h>
+# include <openssl/params.h>
 #endif
 #include <limits.h>
+#include <stdlib.h>
 #include <string.h>
 #include <fcntl.h>
+#if !defined(_WIN32)
+# include <dirent.h>
+# include <errno.h>
+# include <sys/stat.h>
+# if defined(SP_THREADS)
+#  include <pthread.h>
+# endif
+#endif
 
 #if !defined(LIBRESSL_VERSION_NUMBER) && OPENSSL_VERSION_NUMBER >= 0x30000000L
 # define SP_MD_FETCH(name) EVP_MD_fetch(NULL, name, NULL)
@@ -45,6 +59,47 @@
 # define SP_MD_FETCH(name) EVP_get_digestbyname(name)
 # define SP_MD_FREE(md) ((void)(md))
 #endif
+
+static int sp_ascii_streq_ci(const char *a, const char *b) {
+  for (; *a && *b; a++, b++) {
+    unsigned char ca = (unsigned char)*a, cb = (unsigned char)*b;
+    if (ca >= 'A' && ca <= 'Z') ca += 'a' - 'A';
+    if (cb >= 'A' && cb <= 'Z') cb += 'a' - 'A';
+    if (ca != cb) return 0;
+  }
+  return *a == *b;
+}
+
+enum {
+  SP_MD_SHA256 = 0,
+  SP_MD_SHA512,
+  SP_MD_SHA1,
+  SP_MD_SHA384,
+  SP_MD_MD5,
+  SP_MD_SHA224,
+  SP_MD_CACHE_COUNT
+};
+
+static const char *const sp_md_cache_names[SP_MD_CACHE_COUNT] = {
+  "SHA256", "SHA512", "SHA1", "SHA384", "MD5", "SHA224"
+};
+
+static SP_TLS const EVP_MD *sp_md_cache[SP_MD_CACHE_COUNT];
+
+static int sp_md_cache_slot(const char *name) {
+  if (!name) return -1;
+  unsigned char c0 = (unsigned char)name[0] | 0x20;
+  if (c0 == 's') {
+    if (sp_ascii_streq_ci(name, "SHA256")) return SP_MD_SHA256;
+    if (sp_ascii_streq_ci(name, "SHA512")) return SP_MD_SHA512;
+    if (sp_ascii_streq_ci(name, "SHA1"))   return SP_MD_SHA1;
+    if (sp_ascii_streq_ci(name, "SHA384")) return SP_MD_SHA384;
+    if (sp_ascii_streq_ci(name, "SHA224")) return SP_MD_SHA224;
+  } else if (c0 == 'm') {
+    if (sp_ascii_streq_ci(name, "MD5"))    return SP_MD_MD5;
+  }
+  return -1;
+}
 
 static const EVP_MD *sp_openssl_md(const char *name) {
   const EVP_MD *md;
@@ -72,7 +127,30 @@ static const EVP_MD *sp_openssl_md(const char *name) {
   return md;
 }
 
+/* Cached lookup for the 6 standard digest names; sets *owned = 0 when returning
+   a thread-local cached handle (callers must NOT free it) and *owned = 1 when
+   dynamically fetched via sp_openssl_md (callers must SP_MD_FREE it). */
+static const EVP_MD *sp_openssl_md_get(const char *name, int *owned) {
+  if (!name) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
+  int slot = sp_md_cache_slot(name);
+  if (slot >= 0) {
+    const EVP_MD *md = sp_md_cache[slot];
+    if (!md) {
+      ERR_clear_error();
+      md = SP_MD_FETCH(sp_md_cache_names[slot]);
+      if (md) sp_md_cache[slot] = md;
+    }
+    if (md) {
+      *owned = 0;
+      return md;
+    }
+  }
+  *owned = 1;
+  return sp_openssl_md(name);
+}
+
 static SP_TLS unsigned char sp_openssl_digest_bytes[EVP_MAX_MD_SIZE];
+static SP_TLS EVP_MD_CTX *sp_digest_ctx;
 
 typedef struct { const EVP_MD *md; int owned; } sp_verify_digest;
 
@@ -102,33 +180,115 @@ void sp_openssl_verify_digest_free(sp_int ref) {
 
 const char *sp_openssl_digest(const char *name, const char *data) {
   if (!data) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
-  const EVP_MD *md = sp_openssl_md(name);
+  int owned = 0;
+  const EVP_MD *md = sp_openssl_md_get(name, &owned);
+  if (!sp_digest_ctx) {
+    sp_digest_ctx = EVP_MD_CTX_new();
+    if (!sp_digest_ctx) {
+      if (owned) SP_MD_FREE(md);
+      sp_raise_cls("OpenSSL::Digest::DigestError", "EVP_Digest failed");
+    }
+  }
   unsigned int size = 0;
-  int ok = EVP_Digest(data, sp_str_byte_len(data), sp_openssl_digest_bytes, &size, md, NULL);
-  SP_MD_FREE(md);
+  int ok = EVP_DigestInit_ex(sp_digest_ctx, md, NULL) == 1 &&
+           EVP_DigestUpdate(sp_digest_ctx, data, sp_str_byte_len(data)) == 1 &&
+           EVP_DigestFinal_ex(sp_digest_ctx, sp_openssl_digest_bytes, &size) == 1;
+  if (!ok || owned) {
+    EVP_MD_CTX_reset(sp_digest_ctx);
+    if (!ok) ERR_clear_error();
+  }
+  if (owned) SP_MD_FREE(md);
   if (!ok) sp_raise_cls("OpenSSL::Digest::DigestError", "EVP_Digest failed");
   sp_ffi_bin_len = (int)size;
   return (const char *)sp_openssl_digest_bytes;
 }
 
 static SP_TLS unsigned char sp_openssl_hmac_bytes[EVP_MAX_MD_SIZE];
+#if !defined(LIBRESSL_VERSION_NUMBER) && OPENSSL_VERSION_NUMBER >= 0x30000000L
+static SP_TLS EVP_MAC *sp_hmac_mac;
+static SP_TLS EVP_MAC_CTX *sp_hmac_ctx_cache[SP_MD_CACHE_COUNT];
+#else
+static SP_TLS HMAC_CTX *sp_hmac_ctx;
+#endif
 
 const char *sp_openssl_hmac(const char *name, const char *key, const char *data) {
   if (!key || !data) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
-  const EVP_MD *md = sp_openssl_md(name);
-  unsigned int size = 0;
-  unsigned char *out;
+  int slot = sp_md_cache_slot(name);
+  int owned = 0;
+  const EVP_MD *md = sp_openssl_md_get(name, &owned);
   size_t key_size = sp_str_byte_len(key);
   if (key_size > INT_MAX) {
-    SP_MD_FREE(md);
+    if (owned) SP_MD_FREE(md);
     sp_raise_cls("ArgumentError", "key is too long");
   }
-  out = HMAC(md, key, (int)key_size, (const unsigned char *)data,
-             sp_str_byte_len(data), sp_openssl_hmac_bytes, &size);
-  SP_MD_FREE(md);
-  if (!out) sp_raise_cls("OpenSSL::Digest::DigestError", "HMAC failed");
+#if !defined(LIBRESSL_VERSION_NUMBER) && OPENSSL_VERSION_NUMBER >= 0x30000000L
+  if (slot >= 0) {
+    if (!sp_hmac_mac) sp_hmac_mac = EVP_MAC_fetch(NULL, "HMAC", NULL);
+    EVP_MAC_CTX *ctx = sp_hmac_ctx_cache[slot];
+    if (!ctx && sp_hmac_mac) {
+      ctx = EVP_MAC_CTX_new(sp_hmac_mac);
+      if (ctx) {
+        OSSL_PARAM params[2];
+        params[0] = OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST,
+                                                     (char *)sp_md_cache_names[slot], 0);
+        params[1] = OSSL_PARAM_construct_end();
+        if (EVP_MAC_CTX_set_params(ctx, params) == 1) {
+          sp_hmac_ctx_cache[slot] = ctx;
+        } else {
+          EVP_MAC_CTX_free(ctx);
+          ctx = NULL;
+        }
+      }
+    }
+    if (ctx) {
+      size_t out_len = 0;
+      int ok = EVP_MAC_init(ctx, (const unsigned char *)key, key_size, NULL) == 1 &&
+               EVP_MAC_update(ctx, (const unsigned char *)data, sp_str_byte_len(data)) == 1 &&
+               EVP_MAC_final(ctx, sp_openssl_hmac_bytes, &out_len, sizeof sp_openssl_hmac_bytes) == 1;
+      if (owned) SP_MD_FREE(md);
+      if (!ok) {
+        EVP_MAC_CTX_free(sp_hmac_ctx_cache[slot]);
+        sp_hmac_ctx_cache[slot] = NULL;
+        ERR_clear_error();
+        sp_raise_cls("OpenSSL::Digest::DigestError", "HMAC failed");
+      }
+      sp_ffi_bin_len = (int)out_len;
+      return (const char *)sp_openssl_hmac_bytes;
+    }
+    ERR_clear_error();
+  }
+  unsigned int size = 0;
+  unsigned char *out = HMAC(md, key, (int)key_size, (const unsigned char *)data,
+                            sp_str_byte_len(data), sp_openssl_hmac_bytes, &size);
+  if (owned) SP_MD_FREE(md);
+  if (!out) {
+    ERR_clear_error();
+    sp_raise_cls("OpenSSL::Digest::DigestError", "HMAC failed");
+  }
   sp_ffi_bin_len = (int)size;
   return (const char *)sp_openssl_hmac_bytes;
+#else
+  (void)slot;
+  if (!sp_hmac_ctx) {
+    sp_hmac_ctx = HMAC_CTX_new();
+    if (!sp_hmac_ctx) {
+      if (owned) SP_MD_FREE(md);
+      sp_raise_cls("OpenSSL::Digest::DigestError", "HMAC failed");
+    }
+  }
+  unsigned int size = 0;
+  int ok = HMAC_Init_ex(sp_hmac_ctx, key, (int)key_size, md, NULL) == 1 &&
+           HMAC_Update(sp_hmac_ctx, (const unsigned char *)data, sp_str_byte_len(data)) == 1 &&
+           HMAC_Final(sp_hmac_ctx, sp_openssl_hmac_bytes, &size) == 1;
+  if (!ok) {
+    HMAC_CTX_reset(sp_hmac_ctx);
+    ERR_clear_error();
+  }
+  if (owned) SP_MD_FREE(md);
+  if (!ok) sp_raise_cls("OpenSSL::Digest::DigestError", "HMAC failed");
+  sp_ffi_bin_len = (int)size;
+  return (const char *)sp_openssl_hmac_bytes;
+#endif
 }
 
 sp_int sp_openssl_fixed_length_secure_compare(const char *a, const char *b) {
@@ -543,6 +703,214 @@ static int sp_ssl_verify_chain(X509_STORE_CTX *sctx, void *arg) {
   return X509_verify_cert(sctx);
 }
 
+#if !defined(_WIN32)
+typedef struct {
+  int     exists;
+  dev_t   dev;
+  ino_t   ino;
+  off_t   size;
+  int64_t mtime_sec;
+  int64_t mtime_nsec;
+  int64_t ctime_sec;
+  int64_t ctime_nsec;
+} sp_path_fp;
+
+typedef struct {
+  sp_path_fp file;
+  sp_path_fp dir;
+} sp_ca_fp;
+
+static sp_path_fp sp_path_fp_from_stat(const struct stat *st, int want_dir) {
+  sp_path_fp fp;
+  memset(&fp, 0, sizeof fp);
+  if (want_dir ? !S_ISDIR(st->st_mode) : !S_ISREG(st->st_mode)) return fp;
+  fp.exists = 1;
+  fp.dev = st->st_dev;
+  fp.ino = st->st_ino;
+  fp.size = st->st_size;
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__)
+  fp.mtime_sec  = (int64_t)st->st_mtimespec.tv_sec;
+  fp.mtime_nsec = (int64_t)st->st_mtimespec.tv_nsec;
+  fp.ctime_sec  = (int64_t)st->st_ctimespec.tv_sec;
+  fp.ctime_nsec = (int64_t)st->st_ctimespec.tv_nsec;
+#else
+  fp.mtime_sec  = (int64_t)st->st_mtim.tv_sec;
+  fp.mtime_nsec = (int64_t)st->st_mtim.tv_nsec;
+  fp.ctime_sec  = (int64_t)st->st_ctim.tv_sec;
+  fp.ctime_nsec = (int64_t)st->st_ctim.tv_nsec;
+#endif
+  return fp;
+}
+
+static sp_path_fp sp_stat_fp(const char *path, int want_dir) {
+  sp_path_fp fp;
+  memset(&fp, 0, sizeof fp);
+  if (!path || !*path) return fp;
+  struct stat st;
+  if (stat(path, &st) != 0) return fp;
+  return sp_path_fp_from_stat(&st, want_dir);
+}
+
+static int sp_path_fp_eq(const sp_path_fp *a, const sp_path_fp *b) {
+  return a->exists == b->exists &&
+         a->dev == b->dev &&
+         a->ino == b->ino &&
+         a->size == b->size &&
+         a->mtime_sec == b->mtime_sec &&
+         a->mtime_nsec == b->mtime_nsec &&
+         a->ctime_sec == b->ctime_sec &&
+         a->ctime_nsec == b->ctime_nsec;
+}
+
+static int sp_ca_fp_eq(const sp_ca_fp *a, const sp_ca_fp *b) {
+  return sp_path_fp_eq(&a->file, &b->file) && sp_path_fp_eq(&a->dir, &b->dir);
+}
+
+#if defined(SP_THREADS)
+static pthread_mutex_t sp_default_ca_mu = PTHREAD_MUTEX_INITIALIZER;
+# define SP_CA_LOCK()   pthread_mutex_lock(&sp_default_ca_mu)
+# define SP_CA_UNLOCK() pthread_mutex_unlock(&sp_default_ca_mu)
+#else
+# define SP_CA_LOCK()   ((void)0)
+# define SP_CA_UNLOCK() ((void)0)
+#endif
+
+static X509_STORE *sp_default_ca_store = NULL;
+static sp_ca_fp    sp_default_ca_fp;
+
+/* Returns 1 if `path` contains any non-dotfile entry, cannot be opened or
+   read cleanly, or its opened directory descriptor does not match
+   `expected_fp`; returns 0 only if the exact directory identified by
+   `expected_fp` is scanned to clean EOF with no non-dotfile entries
+   (OpenSSL's hash-dir and file-store lookups ignore dotfiles such as
+   Homebrew's `.keepme` placeholder and only load `<8hex>.<n>` / non-dot
+   files). */
+static int sp_dir_has_cert_entries(const char *path, const sp_path_fp *expected_fp) {
+  if (!path || !*path || !expected_fp || !expected_fp->exists) return 1;
+  DIR *d = opendir(path);
+  if (!d) return 1;
+  int fd = dirfd(d);
+  struct stat st;
+  if (fd < 0 || fstat(fd, &st) != 0) {
+    closedir(d);
+    return 1;
+  }
+  sp_path_fp opened_fp = sp_path_fp_from_stat(&st, 1);
+  if (!opened_fp.exists || !sp_path_fp_eq(&opened_fp, expected_fp)) {
+    closedir(d);
+    return 1;
+  }
+  int found = 0;
+  struct dirent *de;
+  for (;;) {
+    errno = 0;
+    de = readdir(d);
+    if (!de) {
+      if (errno != 0) found = 1;
+      break;
+    }
+    if (de->d_name[0] != '.') {
+      found = 1;
+      break;
+    }
+  }
+  closedir(d);
+  return found;
+}
+
+static void sp_ssl_default_store_drop(void) {
+  X509_STORE *old;
+  SP_CA_LOCK();
+  old = sp_default_ca_store;
+  sp_default_ca_store = NULL;
+  memset(&sp_default_ca_fp, 0, sizeof sp_default_ca_fp);
+  SP_CA_UNLOCK();
+  if (old) X509_STORE_free(old);
+}
+
+/* Returns a caller-owned reference (X509_STORE_up_ref'd) to the cached
+   compiled-in default OS trust store, or NULL to fall back to uncached
+   SSL_CTX_set_default_verify_paths. Callers MUST X509_STORE_free the
+   returned pointer after SSL_CTX_set1_cert_store.
+
+   Safety properties:
+   1. Bypasses the cache whenever SSL_CERT_FILE or SSL_CERT_DIR is set in the
+      environment, and loads strictly from the compiled-in `def_file` bundle
+      via X509_STORE_load_locations(fresh, def_file, NULL) (never reading env
+      vars and never attaching `def_dir`).
+   2. Refuses to cache whenever `def_dir` contains any non-dotfile entries,
+      so in-place modifications to individual cert files or symlink targets
+      inside `def_dir` are always seen via uncached default-path loading.
+   3. Fingerprints both `def_file` and `def_dir` via stat() on every lookup,
+      invalidating immediately if `def_file` changes on disk OR if any file
+      is added to `def_dir`. */
+static X509_STORE *sp_ssl_default_store(void) {
+  if (getenv(X509_get_default_cert_file_env()) != NULL ||
+      getenv(X509_get_default_cert_dir_env()) != NULL)
+    return NULL;
+
+  const char *def_file = X509_get_default_cert_file();
+  const char *def_dir  = X509_get_default_cert_dir();
+  sp_ca_fp cur;
+  cur.file = sp_stat_fp(def_file, 0);
+  cur.dir  = sp_stat_fp(def_dir, 1);
+  if (!cur.file.exists) {
+    sp_ssl_default_store_drop();
+    return NULL;
+  }
+
+  SP_CA_LOCK();
+  if (sp_default_ca_store && sp_ca_fp_eq(&sp_default_ca_fp, &cur)) {
+    X509_STORE *hit = sp_default_ca_store;
+    if (X509_STORE_up_ref(hit) == 1) {
+      SP_CA_UNLOCK();
+      return hit;
+    }
+  }
+  SP_CA_UNLOCK();
+
+  if (cur.dir.exists && sp_dir_has_cert_entries(def_dir, &cur.dir)) {
+    sp_ssl_default_store_drop();
+    return NULL;
+  }
+
+  X509_STORE *fresh = X509_STORE_new();
+  if (!fresh) return NULL;
+  if (!X509_STORE_load_locations(fresh, def_file, NULL)) {
+    X509_STORE_free(fresh);
+    ERR_clear_error();
+    return NULL;
+  }
+
+  sp_ca_fp after;
+  after.file = sp_stat_fp(def_file, 0);
+  after.dir  = sp_stat_fp(def_dir, 1);
+  if (!sp_ca_fp_eq(&cur, &after)) {
+    /* OS trust store changed while loading; fall back to uncached load. */
+    X509_STORE_free(fresh);
+    return NULL;
+  }
+
+  X509_STORE *old = NULL;
+  X509_STORE *ret = fresh;
+  SP_CA_LOCK();
+  if (sp_default_ca_store && sp_ca_fp_eq(&sp_default_ca_fp, &cur) &&
+      X509_STORE_up_ref(sp_default_ca_store) == 1) {
+    ret = sp_default_ca_store;
+    old = fresh;
+  } else if (X509_STORE_up_ref(fresh) == 1) {
+    old = sp_default_ca_store;
+    sp_default_ca_store = fresh;
+    sp_default_ca_fp = cur;
+  }
+  SP_CA_UNLOCK();
+  if (old) X509_STORE_free(old);
+  return ret;
+}
+#else
+static X509_STORE *sp_ssl_default_store(void) { return NULL; }
+#endif
+
 static int sp_ssl_setup(sp_int fd, const char *sni, const char *verify_host, sp_int verify, sp_int verify_hostname,
                         sp_RbVal cert_store, const char *chain, const char *curve, const char *priv,
                         sp_int min, sp_int max) {
@@ -555,29 +923,38 @@ static int sp_ssl_setup(sp_int fd, const char *sni, const char *verify_host, sp_
      nothing promises they are at the same address; OpenSSL refuses a retry
      from a moved buffer unless this is set. */
   SSL_CTX_set_mode(ctx, SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+
+  X509_STORE *custom_store = NULL;
+  if (cert_store.tag != SP_TAG_NIL) {
+    sp_X509_Store *store = (sp_X509_Store *)cert_store.v.p;
+    if (store && store->store) custom_store = store->store;
+  }
+
   if (verify) {
-    /* The trust anchors are the operating system's. Nothing is bundled here,
-       so a CA the OS stops trusting stops being trusted with it. */
-    if (!SSL_CTX_set_default_verify_paths(ctx)) {
-      sp_ssl_note("no system trust store");
-      SSL_CTX_free(ctx);
-      return -1;
+    if (!custom_store) {
+      /* The trust anchors are the operating system's. Nothing is bundled here,
+         so a CA the OS stops trusting stops being trusted with it. */
+      X509_STORE *def = sp_ssl_default_store();
+      if (def) {
+        SSL_CTX_set1_cert_store(ctx, def);
+        X509_STORE_free(def);
+      } else if (!SSL_CTX_set_default_verify_paths(ctx)) {
+        sp_ssl_note("no system trust store");
+        SSL_CTX_free(ctx);
+        return -1;
+      }
     }
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
-  }
-else {
+  } else {
     SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
   }
 
   /* Apply custom cert store if provided (Ruby X509::Store object) */
-  if (cert_store.tag != SP_TAG_NIL) {
-    sp_X509_Store *store = (sp_X509_Store *)cert_store.v.p;
-    if (store && store->store) {
-      /* SSL_CTX_set1_cert_store increments the reference count,
-       * so the caller (SSLContext#cert_store) retains ownership and
-       * remains reusable. */
-      SSL_CTX_set1_cert_store(ctx, store->store);
-    }
+  if (custom_store) {
+    /* SSL_CTX_set1_cert_store increments the reference count,
+     * so the caller (SSLContext#cert_store) retains ownership and
+     * remains reusable. */
+    SSL_CTX_set1_cert_store(ctx, custom_store);
   }
   if (!sp_ssl_use_chain(ctx, chain, curve, priv)) { SSL_CTX_free(ctx); return -1; }
 
@@ -984,7 +1361,23 @@ const char *sp_ec_curve_name(const char *curve, sp_int aliases) {
    stay exact even when ordinary Ruby arithmetic uses machine integers. */
 sp_Bigint *sp_bigint_new_str(const char *s, int base);
 static sp_RbVal sp_openssl_bn_answer(BIGNUM *bn) {
-  char *hex = bn ? BN_bn2hex(bn) : NULL;
+  if (!bn) {
+    ERR_clear_error();
+    sp_raise_cls("OpenSSL::BNError", "BIGNUM conversion failed");
+  }
+  /* Fast path: magnitude fits in [0, INTPTR_MAX] and in a single BN_ULONG word
+     (note: -2^63 has BN_num_bits == 64 and falls through so INTPTR_MIN stays a
+     normalized SP_TAG_BIGINT, matching sp_box_bigint). */
+  int max_bits = (int)(sizeof(BN_ULONG) * 8) - 1;
+  if (max_bits > (int)(sizeof(sp_int) * 8) - 1) max_bits = (int)(sizeof(sp_int) * 8) - 1;
+  if (BN_num_bits(bn) <= max_bits) {
+    BN_ULONG w = BN_get_word(bn);
+    int neg = BN_is_negative(bn);
+    BN_free(bn);
+    int64_t v = neg ? -(int64_t)w : (int64_t)w;
+    return sp_box_i64(v);
+  }
+  char *hex = BN_bn2hex(bn);
   BN_free(bn);
   if (!hex) {
     ERR_clear_error();
@@ -1010,21 +1403,38 @@ static const char *sp_openssl_integer_decimal(sp_RbVal value) {
   return decimal;
 }
 
-sp_int sp_openssl_bn_compare(sp_RbVal left_value, sp_RbVal right_value) {
-  SP_GC_ROOT_RBVAL(left_value);
-  SP_GC_ROOT_RBVAL(right_value);
-  const char *left = sp_openssl_integer_decimal(left_value); SP_GC_ROOT_STR(left);
-  const char *right = sp_openssl_integer_decimal(right_value); SP_GC_ROOT_STR(right);
-  BIGNUM *a = NULL, *b = NULL;
-  int ok = left && right && BN_dec2bn(&a, left) && BN_dec2bn(&b, right);
-  int result = ok ? BN_cmp(a, b) : 0;
-  BN_free(a);
-  BN_free(b);
-  if (!ok) {
-    ERR_clear_error();
-    sp_raise_cls("OpenSSL::BNError", "BIGNUM comparison failed");
+static sp_int sp_openssl_bn_cmp_bigint_int(sp_Bigint *b, sp_int i) {
+  if (!b) return (0 > i) - (0 < i);
+  int bsign = sp_bigint_sign(b);
+  if (i == 0) return (bsign > 0) - (bsign < 0);
+  if (i > 0) {
+    if (bsign <= 0) return -1;
+    if (sp_bigint_bit_length(b) >= 64) return 1;
+    int64_t bv = sp_bigint_to_int(b);
+    return (bv > (int64_t)i) - (bv < (int64_t)i);
   }
-  return (result > 0) - (result < 0);
+  if (bsign >= 0) return 1;
+  if (sp_bigint_bit_length(b) >= 64) return -1;
+  int64_t bv = sp_bigint_to_int(b);
+  return (bv > (int64_t)i) - (bv < (int64_t)i);
+}
+
+sp_int sp_openssl_bn_compare(sp_RbVal left_value, sp_RbVal right_value) {
+  if ((left_value.tag != SP_TAG_INT && left_value.tag != SP_TAG_BIGINT) ||
+      (right_value.tag != SP_TAG_INT && right_value.tag != SP_TAG_BIGINT))
+    sp_raise_cls("TypeError", "Cannot convert into OpenSSL::BN");
+  if (left_value.tag == SP_TAG_INT && right_value.tag == SP_TAG_INT)
+    return (left_value.v.i > right_value.v.i) - (left_value.v.i < right_value.v.i);
+  if (left_value.tag == SP_TAG_BIGINT && right_value.tag == SP_TAG_BIGINT) {
+    sp_Bigint *a = (sp_Bigint *)left_value.v.p;
+    sp_Bigint *b = (sp_Bigint *)right_value.v.p;
+    if (!a || !b) return !a && !b ? 0 : a ? sp_openssl_bn_cmp_bigint_int(a, 0) : -sp_openssl_bn_cmp_bigint_int(b, 0);
+    int r = sp_bigint_cmp(a, b);
+    return (r > 0) - (r < 0);
+  }
+  if (left_value.tag == SP_TAG_BIGINT)
+    return sp_openssl_bn_cmp_bigint_int((sp_Bigint *)left_value.v.p, right_value.v.i);
+  return -sp_openssl_bn_cmp_bigint_int((sp_Bigint *)right_value.v.p, left_value.v.i);
 }
 
 sp_RbVal sp_openssl_bn_integer(const char *bytes, sp_int base) {SP_GC_ROOT_STR(bytes);
@@ -1042,24 +1452,117 @@ sp_RbVal sp_openssl_bn_integer(const char *bytes, sp_int base) {SP_GC_ROOT_STR(b
 }
 
 static SP_TLS sp_x509_out sp_openssl_bn_out;
+
+static int sp_openssl_fmt_i64_dec(int64_t v, char *buf) {
+  char rev[24];
+  int n = 0, len = 0;
+  uint64_t mag = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
+  if (mag == 0) {
+    buf[0] = '0';
+    return 1;
+  }
+  while (mag) {
+    rev[n++] = (char)('0' + (mag % 10));
+    mag /= 10;
+  }
+  if (v < 0) buf[len++] = '-';
+  while (n > 0) buf[len++] = rev[--n];
+  return len;
+}
+
 const char *sp_openssl_bn_string(sp_RbVal value, sp_int base) {
   SP_GC_ROOT_RBVAL(value);
-  const char *decimal = sp_openssl_integer_decimal(value); SP_GC_ROOT_STR(decimal);
+  if (value.tag != SP_TAG_INT && value.tag != SP_TAG_BIGINT)
+    sp_raise_cls("TypeError", "Cannot convert into OpenSSL::BN");
+  if (base != 0 && base != 2 && base != 10 && base != 16)
+    sp_openssl_bn_radix_error(base);
+
+  if (value.tag == SP_TAG_INT) {
+    int64_t v = (int64_t)value.v.i;
+    unsigned char tmp[32];
+    int len = 0;
+    if (base == 10) {
+      len = sp_openssl_fmt_i64_dec(v, (char *)tmp);
+    } else if (base == 16) {
+      static const char hex_upper[] = "0123456789ABCDEF";
+      if (v == 0) {
+        tmp[len++] = '0';
+      } else {
+        uint64_t mag = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
+        int nb = 8;
+        while (nb > 1 && ((mag >> ((nb - 1) * 8)) & 0xff) == 0) nb--;
+        if (v < 0) tmp[len++] = '-';
+        for (int i = nb - 1; i >= 0; i--) {
+          unsigned byte = (unsigned)((mag >> (i * 8)) & 0xff);
+          tmp[len++] = (unsigned char)hex_upper[byte >> 4];
+          tmp[len++] = (unsigned char)hex_upper[byte & 0xf];
+        }
+      }
+    } else if (base == 2) {
+      if (v != 0) {
+        uint64_t mag = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
+        int nb = 8;
+        while (nb > 1 && ((mag >> ((nb - 1) * 8)) & 0xff) == 0) nb--;
+        for (int i = nb - 1; i >= 0; i--)
+          tmp[len++] = (unsigned char)((mag >> (i * 8)) & 0xff);
+      }
+    } else { /* base == 0 (MPI) */
+      len = 4;
+      if (v == 0) {
+        tmp[0] = tmp[1] = tmp[2] = tmp[3] = 0;
+      } else {
+        uint64_t mag = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
+        int nb = 8;
+        while (nb > 1 && ((mag >> ((nb - 1) * 8)) & 0xff) == 0) nb--;
+        unsigned top = (unsigned)((mag >> ((nb - 1) * 8)) & 0xff);
+        int ext = (top & 0x80) != 0;
+        sp_put_be32(tmp, (uint32_t)(nb + ext));
+        if (ext) {
+          tmp[len++] = v < 0 ? 0x80 : 0x00;
+          for (int i = nb - 1; i >= 0; i--)
+            tmp[len++] = (unsigned char)((mag >> (i * 8)) & 0xff);
+        } else {
+          tmp[len++] = (unsigned char)(v < 0 ? (top | 0x80) : top);
+          for (int i = nb - 2; i >= 0; i--)
+            tmp[len++] = (unsigned char)((mag >> (i * 8)) & 0xff);
+        }
+      }
+    }
+    if (!sp_x509_room(&sp_openssl_bn_out, (size_t)len + 1)) {
+      ERR_clear_error();
+      sp_raise_cls("OpenSSL::BNError", "BIGNUM conversion failed");
+    }
+    if (len > 0) memcpy(sp_openssl_bn_out.p, tmp, (size_t)len);
+    sp_openssl_bn_out.p[len] = '\0';
+    sp_ffi_bin_len = len;
+    return sp_openssl_bn_out.p;
+  }
+
+  const char *decimal = sp_bigint_to_s((sp_Bigint *)value.v.p);
+  SP_GC_ROOT_STR(decimal);
+  if (base == 10) {
+    size_t len = sp_str_byte_len(decimal);
+    if (len > (size_t)INT_MAX || !sp_x509_room(&sp_openssl_bn_out, len + 1)) {
+      ERR_clear_error();
+      sp_raise_cls("OpenSSL::BNError", "BIGNUM conversion failed");
+    }
+    memcpy(sp_openssl_bn_out.p, decimal, len);
+    sp_openssl_bn_out.p[len] = '\0';
+    sp_ffi_bin_len = (int)len;
+    return sp_openssl_bn_out.p;
+  }
+
   BIGNUM *bn = NULL;
   char *text = NULL;
   int length = -1;
   ERR_clear_error();
   if (decimal && BN_dec2bn(&bn, decimal)) {
-    if (base == 10 || base == 16) {
-      text = base == 10 ? BN_bn2dec(bn) : BN_bn2hex(bn);
+    if (base == 16) {
+      text = BN_bn2hex(bn);
       if (text && strlen(text) <= INT_MAX) length = (int)strlen(text);
     }
     else if (base == 2) length = BN_num_bytes(bn);
-    else if (base == 0) length = BN_bn2mpi(bn, NULL);
-    else {
-      BN_free(bn);
-      sp_openssl_bn_radix_error(base);
-    }
+    else length = BN_bn2mpi(bn, NULL);
   }
   if (length >= 0 && sp_x509_room(&sp_openssl_bn_out, (size_t)length + 1)) {
     if (text) memcpy(sp_openssl_bn_out.p, text, (size_t)length);
@@ -1273,25 +1776,50 @@ const char *sp_ec_dh(const char *curve, const char *priv, const char *peer) {
 
 #define SP_GCM_TAG 16
 
+static SP_TLS const EVP_CIPHER *sp_gcm_ciphers[2];
+static SP_TLS EVP_CIPHER_CTX *sp_gcm_ctx[2];       /* 0: decrypt, 1: encrypt */
+static SP_TLS const EVP_CIPHER *sp_gcm_last_c[2];
+static SP_TLS size_t sp_gcm_last_ivlen[2];
+
 /* aes-128-gcm / aes-256-gcm only, by name, per #4221: a mode that has not been
    run against vectors must not start working by accident because EVP knows it.
    The Ruby side refuses other names before reaching here; this is the second
    half of the same gate, for a caller that arrives another way. */
 static const EVP_CIPHER *sp_gcm_by_name(const char *name) {
+  int slot = -1;
   /* strcmp, not a length-aware compare: a cipher name is a C string by
      construction -- it has no embedded NUL and the literals here have none. */
-  if (strcmp(name, "aes-128-gcm") == 0) return EVP_aes_128_gcm();
-  if (strcmp(name, "aes-256-gcm") == 0) return EVP_aes_256_gcm();
-  return NULL;
+  if (strcmp(name, "aes-128-gcm") == 0) slot = 0;
+  else if (strcmp(name, "aes-256-gcm") == 0) slot = 1;
+  else return NULL;
+  const EVP_CIPHER *c = sp_gcm_ciphers[slot];
+  if (!c) {
+#if !defined(LIBRESSL_VERSION_NUMBER) && OPENSSL_VERSION_NUMBER >= 0x30000000L
+    c = EVP_CIPHER_fetch(NULL, slot == 0 ? "AES-128-GCM" : "AES-256-GCM", NULL);
+#else
+    c = slot == 0 ? EVP_aes_128_gcm() : EVP_aes_256_gcm();
+#endif
+    if (c) sp_gcm_ciphers[slot] = c;
+  }
+  return c;
+}
+
+static void sp_gcm_reset(int enc) {
+  int dir = enc ? 1 : 0;
+  if (sp_gcm_ctx[dir]) EVP_CIPHER_CTX_reset(sp_gcm_ctx[dir]);
+  sp_gcm_last_c[dir] = NULL;
+  sp_gcm_last_ivlen[dir] = 0;
 }
 
 /* Shared setup: the cipher, the key and an IV of any length GCM accepts.
-   EVP_CTRL_AEAD_SET_IVLEN is set unconditionally rather than only for a
-   non-default length -- it is free, and it means a 12-byte IV takes the same
-   path as any other rather than a second one that is never tested. */
+   Reuses the thread-local EVP_CIPHER_CTX (one per direction) and skips
+   re-selecting the cipher/ivlen when unchanged so OpenSSL 3.x keeps the
+   provider algctx allocated across calls. Callers must NOT free the returned
+   ctx; call sp_gcm_reset(enc) on any error. */
 static EVP_CIPHER_CTX *sp_gcm_begin(const char *name, const char *key,
                                     const char *iv, int enc) {
   const EVP_CIPHER *c = sp_gcm_by_name(name);
+  int dir = enc ? 1 : 0;
   EVP_CIPHER_CTX *ctx;
   if (!c) { sp_ssl_note("unsupported cipher"); return NULL; }
   if (sp_str_byte_len(key) != (size_t)EVP_CIPHER_key_length(c)) {
@@ -1303,16 +1831,31 @@ static EVP_CIPHER_CTX *sp_gcm_begin(const char *name, const char *key,
     sp_ssl_note(iv_len == 0 ? "iv must not be empty" : "iv too large");
     return NULL;
   }
-  if (!(ctx = EVP_CIPHER_CTX_new())) { sp_ssl_note("EVP_CIPHER_CTX_new"); return NULL; }
-  if (!EVP_CipherInit_ex(ctx, c, NULL, NULL, NULL, enc) ||
+  if (!sp_gcm_ctx[dir] && !(sp_gcm_ctx[dir] = EVP_CIPHER_CTX_new())) {
+    sp_ssl_note("EVP_CIPHER_CTX_new");
+    return NULL;
+  }
+  ctx = sp_gcm_ctx[dir];
+  if (sp_gcm_last_c[dir] == c && sp_gcm_last_ivlen[dir] == iv_len) {
+    if (!EVP_CipherInit_ex(ctx, NULL, NULL, (const unsigned char *)key,
+                           (const unsigned char *)iv, dir)) {
+      sp_ssl_note("EVP_CipherInit_ex");
+      sp_gcm_reset(dir);
+      return NULL;
+    }
+    return ctx;
+  }
+  if (!EVP_CipherInit_ex(ctx, c, NULL, NULL, NULL, dir) ||
       !EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN,
                            (int)iv_len, NULL) ||
       !EVP_CipherInit_ex(ctx, NULL, NULL, (const unsigned char *)key,
-                         (const unsigned char *)iv, enc)) {
+                         (const unsigned char *)iv, dir)) {
     sp_ssl_note("EVP_CipherInit_ex");
-    EVP_CIPHER_CTX_free(ctx);
+    sp_gcm_reset(dir);
     return NULL;
   }
+  sp_gcm_last_c[dir] = c;
+  sp_gcm_last_ivlen[dir] = iv_len;
   return ctx;
 }
 
@@ -1352,8 +1895,8 @@ const char *sp_aes_gcm_encrypt(const char *name, const char *key, const char *iv
        EVP_CipherFinal_ex(ctx, (unsigned char *)out + n1, &n2) &&
        EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, SP_GCM_TAG,
                            (unsigned char *)out + pn);
-  EVP_CIPHER_CTX_free(ctx);
   if (!ok || (size_t)(n1 + n2) != pn) {
+    sp_gcm_reset(1);
     sp_ssl_note("AES-GCM encrypt failed");
     return sp_str_from_bytes("", 0);
   }
@@ -1408,8 +1951,8 @@ const char *sp_aes_gcm_decrypt(const char *name, const char *key, const char *iv
     ok = EVP_CipherFinal_ex(ctx, (unsigned char *)out + 1 + n1, &n2);
     auth_failed = !ok;
   }
-  EVP_CIPHER_CTX_free(ctx);
   if (!ok || (size_t)(n1 + n2) != cn) {
+    sp_gcm_reset(0);
     /* Never hand back a partial plaintext from a message that did not
        authenticate, not even to a caller that would discard it. */
     OPENSSL_cleanse(out, cn + 1);
@@ -1434,11 +1977,27 @@ const char *sp_aes_gcm_decrypt(const char *name, const char *key, const char *iv
 
    Same rule as sp_gcm_by_name: the three names are the gate, not whatever
    EVP knows. */
+static SP_TLS const EVP_CIPHER *sp_ctr_ciphers[3];
+static SP_TLS EVP_CIPHER_CTX *sp_ctr_ctx;
+static SP_TLS const EVP_CIPHER *sp_ctr_last_c;
+
 static const EVP_CIPHER *sp_ctr_by_name(const char *name) {
-  if (strcmp(name, "aes-128-ctr") == 0) return EVP_aes_128_ctr();
-  if (strcmp(name, "aes-192-ctr") == 0) return EVP_aes_192_ctr();
-  if (strcmp(name, "aes-256-ctr") == 0) return EVP_aes_256_ctr();
-  return NULL;
+  int slot = -1;
+  if (strcmp(name, "aes-128-ctr") == 0) slot = 0;
+  else if (strcmp(name, "aes-192-ctr") == 0) slot = 1;
+  else if (strcmp(name, "aes-256-ctr") == 0) slot = 2;
+  else return NULL;
+  const EVP_CIPHER *c = sp_ctr_ciphers[slot];
+  if (!c) {
+#if !defined(LIBRESSL_VERSION_NUMBER) && OPENSSL_VERSION_NUMBER >= 0x30000000L
+    static const char *const names[3] = { "AES-128-CTR", "AES-192-CTR", "AES-256-CTR" };
+    c = EVP_CIPHER_fetch(NULL, names[slot], NULL);
+#else
+    c = slot == 0 ? EVP_aes_128_ctr() : slot == 1 ? EVP_aes_192_ctr() : EVP_aes_256_ctr();
+#endif
+    if (c) sp_ctr_ciphers[slot] = c;
+  }
+  return c;
 }
 
 /* The ciphertext of data at byte offset `offset` of the message the IV
@@ -1477,18 +2036,25 @@ const char *sp_aes_ctr(const char *name, const char *key, const char *iv,
     carry = sum >> 8;
     blocks >>= 8;
   }
-  if (!(ctx = EVP_CIPHER_CTX_new())) { sp_ssl_note("EVP_CIPHER_CTX_new"); return sp_str_from_bytes("", 0); }
+  if (!sp_ctr_ctx && !(sp_ctr_ctx = EVP_CIPHER_CTX_new())) {
+    sp_ssl_note("EVP_CIPHER_CTX_new");
+    return sp_str_from_bytes("", 0);
+  }
+  ctx = sp_ctr_ctx;
   out = sp_str_alloc(n);
-  ok = EVP_EncryptInit_ex(ctx, c, NULL, (const unsigned char *)key, counter) &&
+  const EVP_CIPHER *init_c = (sp_ctr_last_c == c) ? NULL : c;
+  ok = EVP_EncryptInit_ex(ctx, init_c, NULL, (const unsigned char *)key, counter) &&
        (offset % 16 == 0 ||
         EVP_EncryptUpdate(ctx, skipped, &run, zeros, (int)(offset % 16))) &&
        EVP_EncryptUpdate(ctx, (unsigned char *)out, &got, (const unsigned char *)data, (int)n);
-  EVP_CIPHER_CTX_free(ctx);
   OPENSSL_cleanse(skipped, sizeof skipped);
   if (!ok || (size_t)got != n) {
+    EVP_CIPHER_CTX_reset(ctx);
+    sp_ctr_last_c = NULL;
     sp_ssl_note("AES-CTR update failed");
     return sp_str_from_bytes("", 0);
   }
+  sp_ctr_last_c = c;
   out[n] = 0;
   sp_str_set_len(out, n);
   return sp_str_as_binary(out);
@@ -1542,13 +2108,9 @@ const char *sp_ecdsa_sign(const char *curve, const char *priv, const char *diges
 # pragma GCC diagnostic push
 # pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #endif
-  if ((k = EC_KEY_new()) && EC_KEY_set_group(k, g) && EC_KEY_set_private_key(k, d)) {
-    EC_POINT *pub = EC_POINT_new(g);
-    if (pub && EC_POINT_mul(g, pub, d, NULL, NULL, NULL) && EC_KEY_set_public_key(k, pub))
-      sig = ECDSA_do_sign((const unsigned char *)digest,
-                          (int)sp_str_byte_len(digest), k);
-    EC_POINT_free(pub);
-  }
+  if ((k = EC_KEY_new()) && EC_KEY_set_group(k, g) && EC_KEY_set_private_key(k, d))
+    sig = ECDSA_do_sign((const unsigned char *)digest,
+                        (int)sp_str_byte_len(digest), k);
   if (k) EC_KEY_free(k);
 #if defined(__GNUC__) || defined(__clang__)
 # pragma GCC diagnostic pop
@@ -2482,27 +3044,28 @@ const char *sp_x509_build(const char *base, const char *fields, const char *curv
   size_t flen = sp_str_byte_len(fields), at = 0;
   int signing = sp_str_byte_len(key) > 0;
   const EVP_MD *md = NULL;
+  int md_owned = 0;
   X509 *x;
 
   sp_ssl_errbuf[0] = 0;
   ERR_clear_error();
   /* first, as it raises DigestError for a name OpenSSL does not know, and
      nothing is allocated yet */
-  if (signing) md = sp_openssl_md(md_name);
+  if (signing) md = sp_openssl_md_get(md_name, &md_owned);
   if (sp_str_byte_len(base) == 0) x = X509_new();
-  else if (!(x = sp_x509_from_der(base))) { SP_MD_FREE(md); return sp_x509_fail("d2i_X509"); }
-  if (!x) { SP_MD_FREE(md); return sp_x509_fail("X509_new"); }
+  else if (!(x = sp_x509_from_der(base))) { if (md_owned) SP_MD_FREE(md); return sp_x509_fail("d2i_X509"); }
+  if (!x) { if (md_owned) SP_MD_FREE(md); return sp_x509_fail("X509_new"); }
   while (at < flen) {
     size_t n;
     char code;
-    if (flen - at < 5) { X509_free(x); SP_MD_FREE(md); return sp_x509_fail("malformed certificate fields"); }
+    if (flen - at < 5) { X509_free(x); if (md_owned) SP_MD_FREE(md); return sp_x509_fail("malformed certificate fields"); }
     code = (char)f[at];
     n = ((size_t)f[at + 1] << 24) | ((size_t)f[at + 2] << 16) | ((size_t)f[at + 3] << 8) | f[at + 4];
     at += 5;
-    if (n > flen - at) { X509_free(x); SP_MD_FREE(md); return sp_x509_fail("malformed certificate fields"); }
+    if (n > flen - at) { X509_free(x); if (md_owned) SP_MD_FREE(md); return sp_x509_fail("malformed certificate fields"); }
     if (!sp_x509_apply(x, code, f + at, n)) {
       X509_free(x);
-      SP_MD_FREE(md);
+      if (md_owned) SP_MD_FREE(md);
       sp_x509_reason(NULL);
       sp_ffi_bin_len = 0;
       return "";
@@ -2512,7 +3075,7 @@ const char *sp_x509_build(const char *base, const char *fields, const char *curv
   if (signing) {
     EVP_PKEY *k = curve[0] ? sp_ec_evp_private(curve, key) : sp_rsa_evp_private(key);
     int ok = k && X509_sign(x, k, md) > 0;
-    SP_MD_FREE(md);
+    if (md_owned) SP_MD_FREE(md);
     EVP_PKEY_free(k);
     if (!ok) { X509_free(x); sp_x509_reason("X509_sign"); sp_ffi_bin_len = 0; return ""; }
   }

@@ -29,6 +29,9 @@
 #define mrb_re_ctype sp_re_mrb_re_ctype
 #define mrb_re_ctype_span sp_re_mrb_re_ctype_span
 #define mrb_re_exec sp_re_mrb_re_exec
+#define mrb_re_exec_at sp_re_mrb_re_exec_at
+#define mrb_re_exec_range sp_re_mrb_re_exec_range
+#define mrb_re_find_literal sp_re_mrb_re_find_literal
 #define mrb_re_flags_cat sp_re_mrb_re_flags_cat
 #define mrb_re_free sp_re_mrb_re_free
 #define mrb_re_is_word_char sp_re_mrb_re_is_word_char

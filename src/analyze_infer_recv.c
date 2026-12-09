@@ -632,7 +632,7 @@ int infer_hash_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     if (sp_streq(name, "merge") && argc == 1) {
       TyKind at = argc >= 1 ? infer_type(c, argv[0]) : TY_UNKNOWN;
       if (ty_is_object(at)) {
-        int hmi = cplan_implied_target(c, id, argv[0], ty_object_class(at), "to_hash", CIT_TABLE, NULL);
+        int hmi = cplan_implied_target(c, id, argv[0], ty_object_class(at), "to_hash", 0, NULL);
         if (hmi >= 0 && ty_is_hash((TyKind)c->scopes[hmi].ret) && (TyKind)c->scopes[hmi].ret != rt)
           { *out = TY_POLY_POLY_HASH; return 1; }
       }
@@ -1605,7 +1605,9 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         const CallPlan p = cplan_user_fresh(c, id);
         if (p.mi >= 0) an_user_call_record(c, id, p.mi, p.via, p.owner_ci);
       }
-      *out = TY_POLY; return 1;
+      /* (typed by what the dispatch's arms answer: boxed, an Integer every
+         subclass's method answered turned the caller's locals poly) */
+      *out = an_subclass_dispatch_ret(c, id, name); return 1;
     }
     /* a class's own respond_to? -- or is_a?, instance_of?, == and the rest
        below -- is the call's answer, which the emitter dispatches to: typed
@@ -1668,34 +1670,45 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
        class only when each bound is statically that class or nil (a nil
        bound clamps one-sided and is never returned); a mixed-class or
        Integer-endpoint (range form) bound can be returned as-is, so the
-       result is boxed. */
-    if (sp_streq(name, "clamp") && argc == 2 &&
-        cplan_implied_target(c, id, nt_ref(nt, id, "receiver"), cid, "<=>", CIT_TABLE, NULL) >= 0 && class_is_comparable(c, cid)) {
-      TyKind lo = infer_type(c, argv[0]), hi = infer_type(c, argv[1]);
-      { *out = ((lo == rt || lo == TY_NIL) && (hi == rt || hi == TY_NIL)) ? rt : TY_POLY; return 1; }
+       result is boxed. Skip when the class undef'd the method itself (the
+       undef guard raises NoMethodError) or answers it itself; subclass
+       overrides were already handled by cplan_subclass_dispatch above. */
+    if (sp_streq(name, "clamp") && argc == 2 && class_is_comparable(c, cid) &&
+        !call_answers(c, id, cid, name, 0, NULL)) {
+      int und = cplan_undef_at(c, id, cid, name);
+      if (!(und > 0 || (und < 0 && cplan_undef_stops(c, id, cid, name)))) {
+        TyKind lo = infer_type(c, argv[0]), hi = infer_type(c, argv[1]);
+        { *out = ((lo == rt || lo == TY_NIL) && (hi == rt || hi == TY_NIL)) ? rt : TY_POLY; return 1; }
+      }
     }
     if (sp_streq(name, "clamp") && argc == 1 && infer_type(c, argv[0]) == TY_RANGE &&
-        cplan_implied_target(c, id, nt_ref(nt, id, "receiver"), cid, "<=>", CIT_TABLE, NULL) >= 0 && class_is_comparable(c, cid)) {
-      /* a literal range with same-class endpoints unfolds to the object
-         clamp, whose result is one of the three same-class values */
-      int rn2 = nt_paren_single(nt, argv[0]);
-      if (rn2 >= 0 && nt_kind(nt, rn2) == NK_RangeNode) {
-        int rlo2 = nt_ref(nt, rn2, "left"), rhi2 = nt_ref(nt, rn2, "right");
-        /* two-sided, beginless (`..hi`), and endless (`lo..`) object ranges all
-           unfold to sp_obj_clamp, whose result is one of the same-class values;
-           the missing side becomes a nil bound. Mirror the codegen guard. */
-        int has_lo2 = rlo2 >= 0 && nt_kind(nt, rlo2) != NK_NilNode;
-        int has_hi2 = rhi2 >= 0 && nt_kind(nt, rhi2) != NK_NilNode;
-        int lo_obj2 = has_lo2 && infer_type(c, rlo2) == rt;
-        int hi_obj2 = has_hi2 && infer_type(c, rhi2) == rt;
-        if ((lo_obj2 || hi_obj2) && (!has_lo2 || lo_obj2) && (!has_hi2 || hi_obj2)) { *out = rt; return 1; }
+        class_is_comparable(c, cid) && !call_answers(c, id, cid, name, 0, NULL)) {
+      int und = cplan_undef_at(c, id, cid, name);
+      if (!(und > 0 || (und < 0 && cplan_undef_stops(c, id, cid, name)))) {
+        /* a literal range with same-class endpoints unfolds to the object
+           clamp, whose result is one of the three same-class values */
+        int rn2 = nt_paren_single(nt, argv[0]);
+        if (rn2 >= 0 && nt_kind(nt, rn2) == NK_RangeNode) {
+          int rlo2 = nt_ref(nt, rn2, "left"), rhi2 = nt_ref(nt, rn2, "right");
+          /* two-sided, beginless (`..hi`), and endless (`lo..`) object ranges all
+             unfold to sp_obj_clamp, whose result is one of the same-class values;
+             the missing side becomes a nil bound. Mirror the codegen guard. */
+          int has_lo2 = rlo2 >= 0 && nt_kind(nt, rlo2) != NK_NilNode;
+          int has_hi2 = rhi2 >= 0 && nt_kind(nt, rhi2) != NK_NilNode;
+          int lo_obj2 = has_lo2 && infer_type(c, rlo2) == rt;
+          int hi_obj2 = has_hi2 && infer_type(c, rhi2) == rt;
+          if ((lo_obj2 || hi_obj2) && (!has_lo2 || lo_obj2) && (!has_hi2 || hi_obj2)) { *out = rt; return 1; }
+        }
+        { *out = TY_POLY; return 1; }
       }
-      { *out = TY_POLY; return 1; }
     }
     /* Comparable#between?(lo, hi) on an object with `<=>` is a boolean
        (class_is_comparable: without the module there is none). */
-    if (sp_streq(name, "between?") && argc == 2 &&
-        cplan_implied_target(c, id, nt_ref(nt, id, "receiver"), cid, "<=>", CIT_TABLE, NULL) >= 0 && class_is_comparable(c, cid)) { *out = TY_BOOL; return 1; }
+    if (sp_streq(name, "between?") && argc == 2 && class_is_comparable(c, cid) &&
+        !call_answers(c, id, cid, name, 0, NULL)) {
+      int und = cplan_undef_at(c, id, cid, name);
+      if (!(und > 0 || (und < 0 && cplan_undef_stops(c, id, cid, name)))) { *out = TY_BOOL; return 1; }
+    }
     /* default Object#<=> (no user method): 0 or nil, so poly (#2686). */
     if (sp_streq(name, "<=>") && argc == 1 &&
         call_target(c, id, cid, "<=>", 0, NULL) < 0) { *out = TY_POLY; return 1; }
@@ -2071,7 +2084,11 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     };
     const AnPolyRule *rr = an_poly_rule_find(c, AN_POLY_RE_RULES, name, argc, argv, has_blk);
     if (rr) {
-      if (poly_recv_cls_method_owns(c, id, name)) {
+      /* (the emission's twin: a Class value the receiver may hold answers by
+         its class method of the name, which the general dispatch arms also
+         where a class of the program gives the name an instance arm) */
+      if (poly_recv_cls_method_owns(c, id, name) ||
+          (cplan_boxed_own_arm(c, name, argc) && cplan_boxed_cmethod(c, id, name))) {
         if (cls_fact_may_hold_builtin(c, recv, CORE_REGEXP)) { *out = TY_POLY; return 1; }
       } else {
         *out = rr->ret; return 1;
@@ -2446,13 +2463,16 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     if (pr2) { *out = pr2->ret; return 1; }
   }
   /* Time accessors on a poly value (#3311), declined when any class exposes a
-     reader of the name (e.g. Struct member `day`, #3239). */
+     reader of the name (e.g. Struct member `day`, #3239): the call is that
+     reader's then. The builtin's own answer (an_builtin_answer, which a
+     dispatch's default arm asks for a Time beside the reader's class) is the
+     Integer still. */
   if (recv >= 0 && rt == TY_POLY && argc == 0 && !has_blk &&
       !an_user_recv_defines_method(c, name) &&
       (sp_streq(name, "year") || sp_streq(name, "mon") || sp_streq(name, "month") ||
        sp_streq(name, "mday") || sp_streq(name, "day") || sp_streq(name, "hour") ||
        sp_streq(name, "sec") || sp_streq(name, "wday") || sp_streq(name, "yday"))) {
-    if (!comp_name_reader_any(c, name)) { *out = TY_INT; return 1; }
+    if (an_builtin_only_p() || !comp_name_reader_any(c, name)) { *out = TY_INT; return 1; }
   }
   /* Data#with on a poly value (a Data read out of a container) returns a new
      Data instance, boxed poly (#2890). */
@@ -2467,7 +2487,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     /* a block goes to each class's `&blk`; a yielding initialize has none,
        and takes a literal spliced into its arm -- this one, or the one a
        yielding method forwarding its own block inlines with (codegen's
-       ctor_block_dispatchable) */
+       ctor_block_arm_refused) */
     int blk = nt_ref(nt, id, "block");
     int blk_ok = blk < 0 || nt_kind(nt, blk) == NK_BlockNode;
     if (!blk_ok && nt_kind(nt, blk) == NK_BlockArgumentNode) {

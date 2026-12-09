@@ -1,0 +1,13 @@
+["included:Host", "prepended:Host", "extended:ExtTarget"]
+12
+[:from_hook_mod, 12, "prep:host"]
+:from_hook_mod
+18
+:escaped_secret
+:anc_secret
+:child_anc_secret
+:mod_super_anc
+:base_secret
+:base_secret
+{"x" => 1}
+{"y" => 2}

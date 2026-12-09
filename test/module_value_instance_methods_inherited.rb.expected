@@ -1,0 +1,19 @@
+[:guarded, :hello, :own]
+[:own, :hello]
+[:guarded]
+[:own_priv, :secret]
+[:own_priv]
+[:kid_prot, :guarded, :base_prot]
+[:kid_prot, :guarded, :base_prot]
+[:kid_prot]
+[:base_prot]
+[:guarded]
+[:secret]
+[:kid_priv, :secret, :base_priv]
+true
+false
+true
+[[:kid_prot, :guarded, :base_prot], [:kid_priv]]
+[[:base_prot], [:base_priv]]
+[:kid_prot, :guarded, :base_prot]
+[:kid_priv, :secret, :base_priv]

@@ -134,7 +134,7 @@ void an_arm_facts(Compiler *c) {
       const char *q0 = block_param_name(c, block, 0);
       Scope *qs = q0 ? comp_scope_of(c, block) : NULL;
       LocalVar *qv = qs ? scope_local(qs, q0) : NULL;
-      TyKind rk = repr_of(c, r).as_ty;
+      TyKind rk = repr_as_ty(c, r);
       if (qv && qv->type != rk && rk != TY_UNKNOWN) arm_record(c, block, qv, rk);
       continue;
     }

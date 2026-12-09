@@ -31,6 +31,19 @@
    before a "--", it listens and then runs the entry with the other
    arguments.
 
+   A binary of `xpin compile` has its program inside (FX_PROGRAM, the
+   path of the main file in the table of FX_EMBED). It takes no option and
+   no FILE.rb: each argument goes to ARGV, as in a binary that spinel
+   compiles. FX_PROGRAM_NAME is the path of the main file as the user gave
+   it to the compile: $0 and the __FILE__ of that file.
+
+   A binary of `xpin compile --with-irb` has the libraries of IRB in the
+   table too. FX_IRB_LIBS names their lib directories in the table, for
+   $LOAD_PATH. With --irb as the first argument, the binary requires its
+   main file and then opens IRB, as `irb -r ./FILE.rb` does: $0 is "irb",
+   and the arguments after --irb are the options of IRB. Any other
+   argument goes to ARGV as it is.
+
    spinel_rt.h declares hooks as static, so all Fluxpinel code that uses the
    runtime is one TU. This file includes the others in order. */
 
@@ -108,12 +121,18 @@ static void fx_load_path_add(const char *list, int at) {
 
 /* The directories of the build, after -I and RUBYLIB: those of the
    packages of the project (FX_XPIN_LOAD_PATH, which `xpin build` writes
-   from the -I of `spin flags`), then the gem directories. */
+   from the -I of `spin flags`), then the gem directories. A binary of
+   `xpin compile` (FX_PROGRAM) has no gem directory of the build: they
+   are directories of the machine of the build, and the binary reads no
+   file of it. With --with-irb, its gem directories are those of the
+   table (FX_IRB_LIBS). */
 static void fx_gem_load_path(void) {
 #ifdef FX_XPIN_LOAD_PATH
   fx_load_path_add(FX_XPIN_LOAD_PATH, -1);
 #endif
-#ifdef FX_GEM_DIRS
+#ifdef FX_IRB_LIBS
+  fx_load_path_add(FX_IRB_LIBS, -1);
+#elif defined(FX_GEM_DIRS) && !defined(FX_PROGRAM)
   fx_load_path_add(FX_GEM_DIRS, -1);
 #endif
 }
@@ -164,8 +183,9 @@ static const char fx_usage[] =
   "  --irb-port PORT Open IRB to each telnet connection on 127.0.0.1:PORT\n"
   "  --console       Read Ruby from stdin, one line at a time, as irb does\n"
   "  --enable=list   Turn features on, --disable=list off: gems (Gem and\n"
-  "                  RbConfig before the program), frozen_string_literal; the\n"
-  "                  other features of ruby are accepted and change nothing\n";
+  "                  RbConfig before the program), frozen_string_literal\n"
+  "                  (both are on by default); the other features of ruby\n"
+  "                  are accepted and change nothing\n";
 
 /* A wrong command line ends Fluxpinel, as it ends ruby. fx_options runs
    before the runtime starts, so these use no string of the runtime. */
@@ -181,9 +201,9 @@ static __attribute__((noreturn)) void fx_opt_invalid(const char *dash, const cha
 
 /* The features of --enable=list and --disable=list, or of --enable-name:
    the names of ruby, in any case, with - for _, each one in the list that
-   commas separate. Fluxpinel has gems and frozen_string_literal; the other
-   names change nothing, and "all" names them all. A name ruby does not
-   know gets its two warnings, and the program runs. */
+   commas separate. Fluxpinel has gems and frozen_string_literal, both on
+   by default; the other names change nothing, and "all" names them all.
+   A name ruby does not know gets its two warnings, and the program runs. */
 static void fx_opt_features(int on, const char *list, const char *opt) {
   static const char *const names[] = { "gems", "error_highlight", "did_you_mean", "syntax_suggest", "rubyopt",
                                        "frozen_string_literal", "yjit", "zjit", "all", NULL };
@@ -311,6 +331,24 @@ static const char *fx_opt_dir(const char *dir) {
   return abs;
 }
 
+/* What loads before the main program, in its frame (fx_before_main of
+   load.c): the libraries of -r, then with --irb the main file of a binary
+   with IRB, then the port of --irb-port opens. The main file loads by its
+   path in the table as it is, so its name needs no .rb. */
+static void fx_main_requires(void) {
+  for (int i = 0; i < fx_opt.nlibs; i++) {
+    fx_require_option(fx_opt.libs[i]);
+    if (L.ctl != FX_CTL_NONE) return;
+  }
+#ifdef FX_PROGRAM
+  if (fx_irb) {
+    fx_require_exact(FX_PROGRAM);
+    if (L.ctl != FX_CTL_NONE) return;
+  }
+#endif
+  if (fx_irb_port) fx_irb_listen();
+}
+
 /* The main program, as the command line names it: the code of -e, the
    file, or stdin. Then -c checks it, or the libraries of -r load and the
    program runs. With --irb, the libraries of -r load and IRB starts. */
@@ -318,7 +356,10 @@ static void fx_run_main(void) {
   SP_GC_SAVE();
   sp_StrArray *lp = sp_get_load_path();
   for (int i = 0; i < fx_opt.ndirs; i++) fx_strs_insert(lp, i, sp_str_dup(fx_opt_dir(fx_opt.dirs[i])));
+#ifndef FX_PROGRAM
+  /* (a binary of `xpin compile` is no ruby command: it reads no RUBYLIB) */
   fx_load_path_add(getenv("RUBYLIB"), fx_opt.ndirs);
+#endif
   fx_gem_load_path();
   if (fx_opt.verbose >= 0)
     fx_gvar_set("$VERBOSE", fx_opt.verbose == 0 ? sp_box_nil() : sp_box_bool(fx_opt.verbose == 2));
@@ -326,6 +367,21 @@ static void fx_run_main(void) {
   size_t len;
   const char *real = L.path;
   int file = 0;   /* the program is a file, not -e, stdin or --irb */
+#ifdef FX_PROGRAM
+  if (fx_irb) {
+    /* --irb of a binary with IRB (FX_IRB_LIBS): the main program is the
+       start of IRB, and the main file of the binary loads before it */
+    buf = strdup(fx_irb_src);
+    len = sizeof fx_irb_src - 1;
+  } else {
+    /* the main file of the binary: its real path is the one in the table,
+       so a require_relative finds the other files of the program there */
+    buf = fx_read_file(FX_PROGRAM, &len);
+    if (!buf) fx_opt_fail("the binary has no file ", FX_PROGRAM, "LoadError");
+    real = FX_PROGRAM;
+    file = 1;
+  }
+#else
   if (fx_irb) {
     buf = strdup(fx_irb_src);
     len = sizeof fx_irb_src - 1;
@@ -341,20 +397,14 @@ static void fx_run_main(void) {
     if (r) real = r;
     file = 1;
   }
+#endif
   FxSource *s = fx_parse_main(L.path, real, buf, len);
   s->file = (uint8_t)file;
   if (fx_opt.check) {
     puts("Syntax OK");
     return;
   }
-  for (int i = 0; i < fx_opt.nlibs; i++) {
-    fx_require_option(fx_opt.libs[i]);
-    if (L.ctl != FX_CTL_NONE) return;
-  }
-  if (fx_irb_port) {
-    fx_irb_listen();
-    if (L.ctl != FX_CTL_NONE) return;
-  }
+  fx_before_main = fx_main_requires;
   fx_run_main_source(s);
 }
 #endif
@@ -480,6 +530,21 @@ int main(int argc, char **argv) {
   }
   L.args = argv + 1 + skip;
   L.nargs = argc - 1 - skip;
+#elif defined(FX_PROGRAM)
+  /* the program is in the binary: no option, no subcommand, and no name
+     of the command to read */
+  L.path = FX_PROGRAM_NAME;
+  L.args = argv + 1;
+  L.nargs = argc - 1;
+#ifdef FX_IRB_LIBS
+  /* a binary with IRB: --irb ARG... opens IRB with ARG... as its options */
+  if (argc > 1 && !strcmp(argv[1], "--irb")) {
+    fx_irb = fx_gap_raises = 1;
+    L.path = "irb";
+    L.args++;
+    L.nargs--;
+  }
+#endif
 #else
   /* the name of the command picks the behavior (xpin.c) */
   int as = fx_invoked_as(argv[0]);

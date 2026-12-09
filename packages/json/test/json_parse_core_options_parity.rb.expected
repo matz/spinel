@@ -1,0 +1,20 @@
+{"a" => 1}
+{a: 1}
+{"a" => 1}
+{"a" => 2}
+[NaN, Infinity, -Infinity]
+[1, 2]
+["a\tb"]
+[[[1]]]
+[[[1]]]
+[[1]]
+{"via" => "to_str"}
+{via: "to_str"}
+dup_false: JSON::ParserError
+dup_nil: JSON::ParserError
+nesting_to_int: JSON::NestingError
+nesting_true: no implicit conversion of true into Integer
+nesting_big: RangeError
+src_nil: no implicit conversion of nil into String
+src_true: no implicit conversion of true into String
+src_false: no implicit conversion of false into String

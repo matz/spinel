@@ -36,8 +36,9 @@ static void sp_String_splice_in(sp_String *s, size_t b, size_t e, const char *v,
   }
   size_t bl = (size_t)s->len, nl = bl - (e - b) + vl;
   const unsigned char *o = (const unsigned char *)s->data;
-  int ascii7 = sp_str_is_ascii7(s->data) && sp_bytes_ascii(v, vl) && sp_bytes_ascii(s->data + b, e - b) &&
-               (b == 0 || o[b - 1] < 0x80) && (e == bl || o[e] < 0x80);
+  int ascii7 = nl == 0 ||
+               (sp_str_is_ascii7(s->data) && sp_bytes_ascii(v, vl) && sp_bytes_ascii(s->data + b, e - b) &&
+                (b == 0 || o[b - 1] < 0x80) && (e == bl || o[e] < 0x80));
   if (!sp_fd_grow(s, (int64_t)nl)) { free(own); return; }
   char *d = s->data;
   memmove(d + b + vl, d + e, bl - e);
@@ -190,7 +191,7 @@ const char *sp_str_keep_copy(const char *s) { return sp_str_concat(s, sp_str_emp
    a copy, whose payload is the key (sp_hash_key_str, sp_hash_key_from_bytes) */
 const char *sp_hash_key_from_bytes(const char *data, size_t len, int bin) {
   sp_String *h = sp_String_new_inline_len(data, (int64_t)len);
-  if (bin) { h->binary = 1; sp_fd_publish(h); }
+  if (bin) { h->binary = 1; sp_fd_publish(h); if (len == 0) sp_fd_mark_ascii7(h); }
   sp_String_freeze(h);
   return h->data;
 }
@@ -222,8 +223,10 @@ SP_NOINLINE sp_String *sp_String_new_shared_make(const char *s) {
   int bin = sp_str_is_binary(s);
   int frozen = sp_str_is_frozen_val(s);
   int64_t len = (int64_t)sp_str_byte_len(s);
+  int a7 = (len == 0) || sp_str_is_ascii7(s);
   sp_String *r = sp_String_new_inline_len(s, len);
   if (bin) { r->binary = 1; sp_fd_publish(r); }
+  if (a7) sp_fd_mark_ascii7(r);
   if (frozen) { sp_gc_hdr *h = (sp_gc_hdr *)((char *)r - sizeof(sp_gc_hdr)); h->frozen = 1; }
   return r;
 }

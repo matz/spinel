@@ -1,0 +1,29 @@
+[1, 0, 1, 1, 0, 0, 1, :hit, :miss, nil]
+[0, 0, 0, 0, 0, 0, 0, :miss, :miss, nil]
+[0, 1, 0, 0, 0, 0, 0, :miss, :hit, :pat]
+[1, 0, 1, 1, 0, 0, 1, :hit, :miss, nil]
+[:y, :y]
+[:n, :y]
+[:n, :y]
+[:n, :n]
+true
+[:y, :n]
+[:hit, 1, :miss, 2]
+[:miss, 1, :miss, 2]
+[:miss, 1, :hit, 2]
+[:hit, 1, :miss, 2]
+true
+[:n, :n]
+[:y, :n]
+true
+[:y, :y]
+[:y, :y]
+[:n, :n]
+[:n, :y]
+[:n, :y]
+true
+false
+[:n, :y, :y, :y]
+true
+false
+[:y, :y, :y]

@@ -59,7 +59,8 @@ class Date
       return +strftime_hms
     when '%m/%d/%y', '%D', '%x'
       internal_civil unless @year
-      return "#{PAD2[@month]}/#{PAD2[@day]}/#{PAD2[@year % 100]}"
+      pad2 = Date.__send__(:sp_pad2)
+      return "#{pad2[@month]}/#{pad2[@day]}/#{pad2[@year % 100]}"
     when '%Y-%m-%dT%H:%M:%S%z'
       internal_civil unless @year
       return "#{fast_ymd}T#{strftime_hms}#{strftime_zoff}"
@@ -71,7 +72,7 @@ class Date
       w = (@jd + 1) % 7
       y = @year
       y_s = y >= 1000 ? y.to_s : (y >= 0 ? format('%04d', y) : format('-%04d', -y))
-      return "#{DAY_FULL_COMMA[w]}#{MONTH_FULL_SPACE[@month]}#{PAD2[@day]}, #{y_s}"
+      return "#{DAYNAMES[w]}, #{MONTHNAMES[@month]} #{Date.__send__(:sp_pad2)[@day]}, #{y_s}"
     end
 
     result = +''.encode(fmt.encoding)
@@ -165,8 +166,18 @@ class Date
       # When it is not, the C extension emits the original text verbatim,
       # including any width, colons, and flags, so restore and emit it here.
       if locale_mod
-        valid = locale_mod == 69 ? STRFTIME_E_VALID_BYTES : STRFTIME_O_VALID_BYTES  # 69='E'
-        unless valid.include?(spec)
+        valid = if locale_mod == 69 # 'E'
+                  case spec
+                  when 99, 67, 120, 88, 121, 89 then true
+                  else false
+                  end
+                else # 'O'
+                  case spec
+                  when 100, 101, 72, 107, 73, 108, 109, 77, 83, 117, 85, 86, 119, 87, 121 then true
+                  else false
+                  end
+                end
+        unless valid
           result << '%' << fmt[spec_start...sc.charpos]
           next
         end
@@ -194,7 +205,7 @@ class Date
     d_s = d < 10 ? " #{d}" : d.to_s
     y = @year
     y_s = y >= 1000 ? y.to_s : (y >= 0 ? format('%04d', y) : format('-%04d', -y))
-    "#{ASCTIME_PREFIX[w][@month]}#{d_s} #{strftime_hms} #{y_s}"
+    "#{ABBR_DAYNAMES[w]} #{ABBR_MONTHNAMES[@month]} #{d_s} #{strftime_hms} #{y_s}"
   end
 
   # Inline fast path for common specs with default formatting (no flags/width)
@@ -212,20 +223,20 @@ class Date
       end
     when 109 # 'm'
       internal_civil unless @year
-      PAD2[@month]
+      Date.__send__(:sp_pad2)[@month]
     when 100 # 'd'
       internal_civil unless @year
-      PAD2[@day]
+      Date.__send__(:sp_pad2)[@day]
     when 101 # 'e'
       internal_civil unless @year
       d = @day
       d < 10 ? " #{d}" : d.to_s
     when 72  # 'H'
-      PAD2[internal_hour]
+      Date.__send__(:sp_pad2)[internal_hour]
     when 77  # 'M'
-      PAD2[internal_min]
+      Date.__send__(:sp_pad2)[internal_min]
     when 83  # 'S'
-      PAD2[internal_sec]
+      Date.__send__(:sp_pad2)[internal_sec]
     when 97  # 'a'
       ABBR_DAYNAMES[(@jd + 1) % 7]
     when 65  # 'A'
@@ -261,7 +272,7 @@ class Date
       cwday.to_s
     when 121 # 'y'
       internal_civil unless @year
-      PAD2[@year % 100]
+      Date.__send__(:sp_pad2)[@year % 100]
     when 90  # 'Z'
       zone_str
     when 122 # 'z'
@@ -279,7 +290,8 @@ class Date
       strftime_hms
     when 68, 120  # 'D', 'x'
       internal_civil unless @year
-      "#{PAD2[@month]}/#{PAD2[@day]}/#{PAD2[@year % 100]}"
+      pad2 = Date.__send__(:sp_pad2)
+      "#{pad2[@month]}/#{pad2[@day]}/#{pad2[@year % 100]}"
     when 82  # 'R'
       strftime_hm
     when 114  # 'r'
@@ -372,8 +384,22 @@ class Date
     when 37  # '%'
       fmt_str('%', width, flags)
     else
-      # Try composite (includes '+', see STRFTIME_COMPOSITE_BYTE)
-      expansion = STRFTIME_COMPOSITE_BYTE[spec]
+      # Try composite (includes '+')
+      expansion = case spec
+                  when 43  then '%a %b %e %H:%M:%S %Z %Y'  # '+'
+                  when 99  then '%a %b %e %H:%M:%S %Y'     # 'c'
+                  when 68  then '%m/%d/%y'                 # 'D'
+                  when 70  then '%Y-%m-%d'                 # 'F'
+                  when 110 then "\n"                       # 'n'
+                  when 114 then '%I:%M:%S %p'              # 'r'
+                  when 82  then '%H:%M'                    # 'R'
+                  when 116 then "\t"                       # 't'
+                  when 84  then '%H:%M:%S'                 # 'T'
+                  when 118 then '%e-%^b-%4Y'               # 'v'
+                  when 88  then '%H:%M:%S'                 # 'X'
+                  when 120 then '%m/%d/%y'                 # 'x'
+                  else nil
+                  end
       if expansion
         s = internal_strftime(expansion)
         fmt_str(s, width, flags)
@@ -499,13 +525,14 @@ class Date
   # Fast path helper: format '%Y-%m-%d' without allocation overhead
   def fast_ymd
     y = @year
-    suffix = MONTH_DAY_SUFFIX[@month][@day]
+    m = @month
+    d = @day
     if y >= 1000
-      y.to_s << suffix
+      "#{y}-#{m < 10 ? '0' : ''}#{m}-#{d < 10 ? '0' : ''}#{d}"
     elsif y >= 0
-      format('%04d', y) << suffix
+      format('%04d-%02d-%02d', y, m, d)
     else
-      format('-%04d', -y) << suffix
+      format('-%04d-%02d-%02d', -y, m, d)
     end
   end
 

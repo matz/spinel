@@ -292,9 +292,9 @@ one integer.
 its entries and a name for the build directory.
 
 ```sh
-make host HOST=build/logq HOST_NAME=logq KERNEL=examples/logq/app.rb \
-  KERNEL_MAIN=Logq.main \
-  KERNEL_ENTRIES=Logq.main,Logq.all,Logq.where,Logq.slower,Logq.where_block,Logq.top,Logq.count_by
+make host HOST=build/calc HOST_NAME=calc KERNEL=examples/calc/app.rb \
+  KERNEL_MAIN=Calc.main \
+  KERNEL_ENTRIES=Calc.main
 ```
 
 `make host` makes the kernel C again after a change of these variables or

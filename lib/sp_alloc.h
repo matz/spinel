@@ -268,9 +268,17 @@ static inline char *sp_str_alloc_raw(size_t total_with_null) {
   return s;
 }
 
+static inline uint32_t sp_str_hdr_size_load(const sp_str_hdr *h) {
+#ifdef SP_THREADS
+  return SP_ATOMIC_LOAD(&h->size, __ATOMIC_RELAXED);
+#else
+  return h->size;
+#endif
+}
+
 static inline int sp_str_is_binary(const char *s) {
   if (!s || !sp_str_has_hdr(s)) return 0;
-  return (((const sp_str_hdr *)(s - 1)) - 1)->size & SP_STR_SIZE_BINARY ? 1 : 0;
+  return sp_str_hdr_size_load(((const sp_str_hdr *)(s - 1)) - 1) & SP_STR_SIZE_BINARY ? 1 : 0;
 }
 static inline void sp_str_mark_binary(char *s) {
   if (!s || !sp_str_has_hdr(s)) return;
@@ -282,7 +290,7 @@ static inline void sp_str_mark_binary(char *s) {
 static inline uint32_t sp_str_fixed_width_flags(const char *s, size_t *out) {
   if (s && sp_str_has_hdr(s)) {
     const sp_str_hdr *h = ((const sp_str_hdr *)(s - 1)) - 1;
-    uint32_t flags = h->size & (SP_STR_SIZE_BINARY | SP_STR_SIZE_ASCII7);
+    uint32_t flags = sp_str_hdr_size_load(h) & (SP_STR_SIZE_BINARY | SP_STR_SIZE_ASCII7);
     if (flags && h->len != SP_STR_LEN_UNSET) {
       *out = h->len;
       return flags;
@@ -307,18 +315,22 @@ static inline const char *sp_str_as_text(const char *s) {
 }
 static inline int sp_str_is_ascii7(const char *s) {
   if (!s || !sp_str_has_hdr(s)) return 0;
-  return (((const sp_str_hdr *)(s - 1)) - 1)->size & SP_STR_SIZE_ASCII7 ? 1 : 0;
+  return sp_str_hdr_size_load(((const sp_str_hdr *)(s - 1)) - 1) & SP_STR_SIZE_ASCII7 ? 1 : 0;
 }
 static inline void sp_str_mark_ascii7(const char *s) {
   if (!s || !sp_str_has_hdr(s)) return;
   sp_str_hdr *h = ((sp_str_hdr *)(s - 1)) - 1;
-  if (h->size & SP_STR_SIZE_ASCII7) return;
+  if (sp_str_hdr_size_load(h) & SP_STR_SIZE_ASCII7) return;
   /* a frozen literal's header is read-only (fzl_emit_defs): a 7-bit one has
      the bit from the start. Non-ASCII literals are left unmarked. The test, the
      marker and the link sp_String_of_literal reads, also passes over a
      frozen slab String whose stale link is odd: that one is walked again. */
   if (((const unsigned char *)s)[-1] == 0xf1 && ((uintptr_t)h->next & 1)) return;
+#ifdef SP_THREADS
+  SP_ATOMIC_FETCH_OR(&h->size, SP_STR_SIZE_ASCII7, __ATOMIC_RELAXED);
+#else
   h->size |= SP_STR_SIZE_ASCII7;
+#endif
 }
 
 static inline size_t sp_str_byte_len(const char *s) {
@@ -499,6 +511,9 @@ static inline const char *sp_int_to_s(sp_int n) {
    large, so it lives out-of-line in sp_alloc.c rather than inlining into every
    TU that formats a float. */
 const char *sp_float_to_s(sp_float f);
+/* Format f into caller-provided out[64] (NUL-terminated) with Ruby's exact
+   Float#to_s rules; returns byte length (never allocates). */
+size_t sp_float_format(sp_float f, char out[64]);
 
 /* ---- container payloads: a hash's tables, an array's data ----
    The blocks a container keeps beside its object (bucket arrays, an
@@ -510,8 +525,8 @@ const char *sp_float_to_s(sp_float f);
    two apart by address. A payload freed by the program (a grow, a rehash)
    goes into the thread's batched free list like a sweep's would. */
 static inline void *sp_pl_alloc(size_t n) { return sp_slab_alloc_raw(n); }
-static inline void *sp_pl_zalloc(size_t n) { void *p = sp_slab_alloc_raw(n); memset(p, 0, n); return p; }
-static inline void sp_pl_free(void *p) { if (p) sp_slab_free(p); }
+static inline void *sp_pl_zalloc(size_t n) { return sp_slab_zalloc_raw(n); }
+static inline void sp_pl_free(void *p) { if (p) sp_slab_free_raw(p); }
 void *sp_pl_realloc(void *p, size_t newn);   /* lib/sp_slab.c: a slab block knows its size class, a malloc block is realloc'd */
 
 /* ---- object construction (shared so lib C files can build values) ----
@@ -853,8 +868,17 @@ static inline void sp_PolyArray_init_embedded(sp_PolyArray *a) {
 }
 static inline sp_PolyArray *sp_PolyArray_new(void) {
   if (sp_slab_on > 0) {
-    sp_PolyArray *a = (sp_PolyArray *)sp_gc_alloc(sizeof(sp_PolyArray), NULL, sp_PolyArray_scan);
-    a->data = a->inl; a->cap = SP_POLYARR_INLINE; a->len = 0;
+    sp_PolyArray *a;
+    /* Skip zeroing the 128-byte inl[8] payload: every scanner/reader bounds
+       strictly by a->len. Keep sp_gc_alloc when alloc reporting is active so
+       PolyArray attributes to sp_PolyArray_scan ("Array"). */
+    if (SP_EXPECT(!sp_alloc_report_on, 1)) {
+      a = (sp_PolyArray *)sp_gc_alloc_born(sizeof(sp_PolyArray));
+      ((sp_gc_hdr *)((char *)a - sizeof(sp_gc_hdr)))->scan = sp_PolyArray_scan;
+    } else {
+      a = (sp_PolyArray *)sp_gc_alloc(sizeof(sp_PolyArray), NULL, sp_PolyArray_scan);
+    }
+    a->data = a->inl; a->len = 0; a->cap = SP_POLYARR_INLINE; a->frozen = 0; a->head = 0;
     return a;
   }
   sp_gc_hdr *ph = sp_polyarr_pool_head;

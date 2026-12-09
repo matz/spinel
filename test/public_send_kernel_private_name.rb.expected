@@ -1,0 +1,10 @@
+6
+8
+private method 'puts' called for an instance of Foo
+private method 'puts' called for an instance of Foo
+private method 'format' called for an instance of Foo
+private method 'format' called for an instance of Foo
+private method 'sprintf' called for an instance of Foo
+private method 'sprintf' called for an instance of Foo
+"5"
+"Fmt#format [\"%d\", 6]"

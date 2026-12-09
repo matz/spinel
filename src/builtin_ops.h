@@ -539,6 +539,11 @@ static inline int bop_returns_handle(const BuiltinOp *op) {
 int bop_row_count(void);
 const BuiltinOp *bop_row(int i);
 const BuiltinOp *bop_find(TyKind rt, const char *name, int argc, int has_block);
+/* Whether `name` is Array#pack (whose 2-arg form writes into its buffer keyword). */
+static inline int bop_is_array_pack_buffer(const char *name) {
+  const BuiltinOp *op = bop_find(BOP_ANY_ARRAY, name, 2, 0);
+  return op && op->emit == BOPE_ARRAY_PACK_BUFFER;
+}
 /* Kernel's hand-lowered functions (format, rand, puts, raise, loop, ...) have rows of their own, one per name
    and arity form, apart from bop_rows until the dispatch default renders them. The first row that fits `name`
    with argc arguments (and a block when has_block) and is rendered at `stage` (-1: at any), else the row of
@@ -908,6 +913,9 @@ typedef enum {
 #define IRF_SHAPE_BOXED  16   /* the block-shape desugar reads the row on a
                                  boxed receiver too (of the Array and Hash
                                  rows, only these) */
+#define IRF_PAIRS        32   /* the answer takes the block's values apart, as
+                                 [key, value] pairs (to_h); with no block,
+                                 the elements are those values */
 /* How often an iterator runs its block (IterRow.runs): IR_ELEMS, the
    default, is read off the values a step yields (iter_row_runs): at most once
    per element, and not at all for some (uniq and sort_by! skip it for a short
@@ -938,6 +946,9 @@ const IterRow *iter_row(TyKind fam, const char *name, int argc, unsigned skip);
    one that yields to its block before it answers? (The load-phase record
    asks it of a block whose receiver is not typed yet.) */
 int iter_row_named(const char *name);
+/* Does family fam's row for `name` take the block's values apart as
+   [key, value] pairs (IRF_PAIRS: to_h)? */
+int iter_row_pairs(TyKind fam, const char *name);
 /* Does Object's builtin of `name` run its block before it answers, on
    any receiver: an any-receiver iterator row of a name Object's surface
    answers (tap, then, yield_self)? */

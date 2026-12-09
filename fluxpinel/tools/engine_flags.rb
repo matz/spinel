@@ -15,8 +15,8 @@ end
 
 values = {
   "FX_RUBY_VERSION" => find(analyze, /^#define SP_RUBY_VERSION "([^"]+)"/, "SP_RUBY_VERSION"),
-  "FX_RUBY_RELEASE_DATE" => find(codegen, /sp_str_ruby_release_date", "\\"([^\\]+)/, "RUBY_RELEASE_DATE"),
-  "FX_RUBY_REVISION" => find(codegen, /sp_str_ruby_revision", "\\"([^\\]+)/, "RUBY_REVISION"),
-  "FX_RUBY_COPYRIGHT" => find(codegen, /sp_str_ruby_copyright", "\\"([^\\]+)/, "RUBY_COPYRIGHT"),
+  "FX_RUBY_RELEASE_DATE" => find(codegen, /sp_str_ruby_release_date", +"\\"([^\\]+)/, "RUBY_RELEASE_DATE"),
+  "FX_RUBY_REVISION" => find(codegen, /sp_str_ruby_revision", +"\\"([^\\]+)/, "RUBY_REVISION"),
+  "FX_RUBY_COPYRIGHT" => find(codegen, /sp_str_ruby_copyright", +"\\"([^\\]+)/, "RUBY_COPYRIGHT"),
 }
 puts values.map { |k, v| "-D#{k}='\"#{v}\"'" }.join(" ")

@@ -1,0 +1,24 @@
+hi
+3
+true
+true
+yx
+3
+3
+closed
+true
+"to file"
+sent
+"out"
+true
+Errno::ENOENT
+"fd 0 specified twice"
+"fd 0 specified twice"
+"fd 1 specified twice"
+"invalid access mode wr"
+"wrong exec redirect action"
+"wrong exec redirect symbol: bogus"
+"wrong exec redirect symbol: bogus"
+0
+c3a9
+#<Encoding:BINARY (ASCII-8BIT)>

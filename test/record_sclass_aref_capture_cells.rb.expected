@@ -1,0 +1,28 @@
+#<struct S1 a=1, b=nil>
+:ae
+[:custom_aref, 1, 2]
+[:custom_new, 3, 4]
+#<data D1 v=7>
+[:data_aref, 7]
+false
+nil
+false
+false
+false
+true
+"method"
+:holder_mk
+false
+false
+false
+true
+:s2_mk
+false
+true
+:ok_inner
+NameError
+:d3_mk
+false
+true
+:c1_mk
+[true, true]

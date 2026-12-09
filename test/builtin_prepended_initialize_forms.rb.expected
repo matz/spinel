@@ -1,0 +1,42 @@
+[:kept, :also, 99]
+[:kept, :also, "foo"]
+[:kept, :also, nil]
+[ArgumentError, "unknown keyword: :foo"]
+[ArgumentError, "unknown keyword: :foo"]
+[ArgumentError, "unknown keyword: :foo"]
+1
+[TypeError, "no implicit conversion of String into Integer"]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+1
+[ArgumentError, "unknown keyword: :foo"]
+11
+[0, 10, 20, :tail]
+[:v, :v, :tail]
+[:skipped]
+[6, 6, nil]
+[55, :tail]
+[:x, :x, :tail]
+[1, 2, 1, 2, 2, 2]
+"hi!"
+"!"
+"kw"
+["hi", "ASCII-8BIT", [:cap, :enc]]
+[ArgumentError, "unknown keyword: :foo"]
+[ArgumentError, "unknown keyword: :\"a\\\"b\""]
+[:mk]
+[TypeError, "no implicit conversion of String into Integer"]
+[["hi"], []]
+2000
+true
+[[[2000, 1, 2], {in: "+09:00"}], [[2000, 1, 2], {in: "+09:00"}], [[2000, 1, 2], {}]]
+[[true, true, true, true], 42]
+[[true, true, true, true], 99]
+["NoMethodError"]
+[nil, :tail]
+2025
+[true, true, false]
+[false, false]
+[false, true, false, false, false]
+[true, false, true, true, true]
+[false, true]
+[true, false, false]

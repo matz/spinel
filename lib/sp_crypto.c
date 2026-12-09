@@ -51,12 +51,83 @@
 #elif defined(SP_HAVE_GETENTROPY) && SP_HAVE_GETENTROPY
 #  include <unistd.h>  /* getentropy */
 #endif
-#if SP_HAVE_ARM_SHA2
+#if !defined(SP_PORTABLE) && defined(__AARCH64EL__) && defined(__ARM_FEATURE_SHA512) && defined(__ARM_NEON) && defined(__has_include)
+# if __has_include(<arm_neon.h>)
+#  define SP_HAVE_ARM_SHA512 1
+# endif
+#endif
+#ifndef SP_HAVE_ARM_SHA512
+# define SP_HAVE_ARM_SHA512 0
+#endif
+
+#if SP_HAVE_ARM_SHA2 || SP_HAVE_ARM_SHA512
 #include <arm_neon.h>
 #elif SP_HAVE_X86_SHA
 #include <immintrin.h>    /* SHA-256 on the x86 SHA extensions */
 #include <cpuid.h>        /* ... where the CPU says it has them */
 #endif
+
+static SP_INLINE SP_UNUSED uint32_t sp_crypto_rotl32(uint32_t x, int n) {
+    return (x << n) | (x >> (32 - n));
+}
+
+static SP_INLINE SP_UNUSED uint32_t sp_crypto_bswap32(uint32_t x) {
+#if SP_HAS_BUILTIN(__builtin_bswap32) || (!defined(SP_PORTABLE) && SP_GNUC_PREREQ(4, 3))
+    return __builtin_bswap32(x);
+#else
+    return ((x & 0x000000ffu) << 24) |
+           ((x & 0x0000ff00u) <<  8) |
+           ((x & 0x00ff0000u) >>  8) |
+           ((x & 0xff000000u) >> 24);
+#endif
+}
+
+static SP_INLINE SP_UNUSED uint64_t sp_crypto_bswap64(uint64_t x) {
+#if SP_HAS_BUILTIN(__builtin_bswap64) || (!defined(SP_PORTABLE) && SP_GNUC_PREREQ(4, 3))
+    return __builtin_bswap64(x);
+#else
+    return ((x & 0x00000000000000ffULL) << 56) |
+           ((x & 0x000000000000ff00ULL) << 40) |
+           ((x & 0x0000000000ff0000ULL) << 24) |
+           ((x & 0x00000000ff000000ULL) <<  8) |
+           ((x & 0x000000ff00000000ULL) >>  8) |
+           ((x & 0x0000ff0000000000ULL) >> 24) |
+           ((x & 0x00ff000000000000ULL) >> 40) |
+           ((x & 0xff00000000000000ULL) >> 56);
+#endif
+}
+
+static SP_INLINE SP_UNUSED uint32_t sp_crypto_load_be32(const uint8_t *p) {
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    uint32_t v;
+    memcpy(&v, p, sizeof(v));
+    return sp_crypto_bswap32(v);
+#elif defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    uint32_t v;
+    memcpy(&v, p, sizeof(v));
+    return v;
+#else
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8)  |  (uint32_t)p[3];
+#endif
+}
+
+static SP_INLINE SP_UNUSED uint64_t sp_crypto_load_be64(const uint8_t *p) {
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    uint64_t v;
+    memcpy(&v, p, sizeof(v));
+    return sp_crypto_bswap64(v);
+#elif defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    uint64_t v;
+    memcpy(&v, p, sizeof(v));
+    return v;
+#else
+    return ((uint64_t)p[0] << 56) | ((uint64_t)p[1] << 48) |
+           ((uint64_t)p[2] << 40) | ((uint64_t)p[3] << 32) |
+           ((uint64_t)p[4] << 24) | ((uint64_t)p[5] << 16) |
+           ((uint64_t)p[6] << 8)  |  (uint64_t)p[7];
+#endif
+}
 
 /* ---------- SHA-256 ----------
  * FIPS-180-4. Compact reference implementation -- public domain.
@@ -386,28 +457,131 @@ static void sp_crypto_sha1_blocks(uint32_t H[5], const uint8_t *p, size_t n) {
     H[4] = e;
 }
 #else
-static void sp_crypto_sha1_block(uint32_t H[5], const uint8_t b[64]) {
-    uint32_t w[80], a, sa, sb, sc, sd, se, f, k;
-    int i;
-    for (i = 0; i < 16; i++) {
-        w[i] = ((uint32_t)b[i*4] << 24) | ((uint32_t)b[i*4+1] << 16) |
-               ((uint32_t)b[i*4+2] << 8) |  (uint32_t)b[i*4+3];
+/* Unrolled 80-round portable SHA-1 compression over n 64-byte blocks: four
+ * branchless 20-round passes with 5-round in-place register rotation, a 16-word
+ * ring-buffer message schedule, and H[0..4] kept register-resident across
+ * blocks. */
+#define SPC_SHA1_W(i) (w[(i) & 15] = sp_crypto_rotl32( \
+    w[((i) + 13) & 15] ^ w[((i) + 8) & 15] ^ w[((i) + 2) & 15] ^ w[(i) & 15], 1))
+#define SPC_SHA1_STEP(f, a, b, c, d, e, k, wval) do { \
+    (e) += sp_crypto_rotl32((a), 5) + (f) + (k) + (wval); \
+    (b) = sp_crypto_rotl32((b), 30); \
+} while (0)
+
+static SP_NOINLINE void sp_crypto_sha1_blocks_c(uint32_t H[5], const uint8_t *p, size_t n) {
+    uint32_t h0 = H[0], h1 = H[1], h2 = H[2], h3 = H[3], h4 = H[4];
+    for (; n > 0; n--, p += 64) {
+        uint32_t w[16];
+        for (int i = 0; i < 16; i++)
+            w[i] = sp_crypto_load_be32(p + i * 4);
+        uint32_t a = h0, b = h1, c = h2, d = h3, e = h4;
+
+        /* Rounds 0..19: Ch(b, c, d) = d ^ (b & (c ^ d)), K = 0x5A827999 */
+        SPC_SHA1_STEP(d ^ (b & (c ^ d)), a, b, c, d, e, 0x5A827999u, w[0]);
+        SPC_SHA1_STEP(c ^ (a & (b ^ c)), e, a, b, c, d, 0x5A827999u, w[1]);
+        SPC_SHA1_STEP(b ^ (e & (a ^ b)), d, e, a, b, c, 0x5A827999u, w[2]);
+        SPC_SHA1_STEP(a ^ (d & (e ^ a)), c, d, e, a, b, 0x5A827999u, w[3]);
+        SPC_SHA1_STEP(e ^ (c & (d ^ e)), b, c, d, e, a, 0x5A827999u, w[4]);
+
+        SPC_SHA1_STEP(d ^ (b & (c ^ d)), a, b, c, d, e, 0x5A827999u, w[5]);
+        SPC_SHA1_STEP(c ^ (a & (b ^ c)), e, a, b, c, d, 0x5A827999u, w[6]);
+        SPC_SHA1_STEP(b ^ (e & (a ^ b)), d, e, a, b, c, 0x5A827999u, w[7]);
+        SPC_SHA1_STEP(a ^ (d & (e ^ a)), c, d, e, a, b, 0x5A827999u, w[8]);
+        SPC_SHA1_STEP(e ^ (c & (d ^ e)), b, c, d, e, a, 0x5A827999u, w[9]);
+
+        SPC_SHA1_STEP(d ^ (b & (c ^ d)), a, b, c, d, e, 0x5A827999u, w[10]);
+        SPC_SHA1_STEP(c ^ (a & (b ^ c)), e, a, b, c, d, 0x5A827999u, w[11]);
+        SPC_SHA1_STEP(b ^ (e & (a ^ b)), d, e, a, b, c, 0x5A827999u, w[12]);
+        SPC_SHA1_STEP(a ^ (d & (e ^ a)), c, d, e, a, b, 0x5A827999u, w[13]);
+        SPC_SHA1_STEP(e ^ (c & (d ^ e)), b, c, d, e, a, 0x5A827999u, w[14]);
+
+        SPC_SHA1_STEP(d ^ (b & (c ^ d)), a, b, c, d, e, 0x5A827999u, w[15]);
+        SPC_SHA1_STEP(c ^ (a & (b ^ c)), e, a, b, c, d, 0x5A827999u, SPC_SHA1_W(16));
+        SPC_SHA1_STEP(b ^ (e & (a ^ b)), d, e, a, b, c, 0x5A827999u, SPC_SHA1_W(17));
+        SPC_SHA1_STEP(a ^ (d & (e ^ a)), c, d, e, a, b, 0x5A827999u, SPC_SHA1_W(18));
+        SPC_SHA1_STEP(e ^ (c & (d ^ e)), b, c, d, e, a, 0x5A827999u, SPC_SHA1_W(19));
+
+        /* Rounds 20..39: Parity(b, c, d) = b ^ c ^ d, K = 0x6ED9EBA1 */
+        SPC_SHA1_STEP(b ^ c ^ d, a, b, c, d, e, 0x6ED9EBA1u, SPC_SHA1_W(20));
+        SPC_SHA1_STEP(a ^ b ^ c, e, a, b, c, d, 0x6ED9EBA1u, SPC_SHA1_W(21));
+        SPC_SHA1_STEP(e ^ a ^ b, d, e, a, b, c, 0x6ED9EBA1u, SPC_SHA1_W(22));
+        SPC_SHA1_STEP(d ^ e ^ a, c, d, e, a, b, 0x6ED9EBA1u, SPC_SHA1_W(23));
+        SPC_SHA1_STEP(c ^ d ^ e, b, c, d, e, a, 0x6ED9EBA1u, SPC_SHA1_W(24));
+
+        SPC_SHA1_STEP(b ^ c ^ d, a, b, c, d, e, 0x6ED9EBA1u, SPC_SHA1_W(25));
+        SPC_SHA1_STEP(a ^ b ^ c, e, a, b, c, d, 0x6ED9EBA1u, SPC_SHA1_W(26));
+        SPC_SHA1_STEP(e ^ a ^ b, d, e, a, b, c, 0x6ED9EBA1u, SPC_SHA1_W(27));
+        SPC_SHA1_STEP(d ^ e ^ a, c, d, e, a, b, 0x6ED9EBA1u, SPC_SHA1_W(28));
+        SPC_SHA1_STEP(c ^ d ^ e, b, c, d, e, a, 0x6ED9EBA1u, SPC_SHA1_W(29));
+
+        SPC_SHA1_STEP(b ^ c ^ d, a, b, c, d, e, 0x6ED9EBA1u, SPC_SHA1_W(30));
+        SPC_SHA1_STEP(a ^ b ^ c, e, a, b, c, d, 0x6ED9EBA1u, SPC_SHA1_W(31));
+        SPC_SHA1_STEP(e ^ a ^ b, d, e, a, b, c, 0x6ED9EBA1u, SPC_SHA1_W(32));
+        SPC_SHA1_STEP(d ^ e ^ a, c, d, e, a, b, 0x6ED9EBA1u, SPC_SHA1_W(33));
+        SPC_SHA1_STEP(c ^ d ^ e, b, c, d, e, a, 0x6ED9EBA1u, SPC_SHA1_W(34));
+
+        SPC_SHA1_STEP(b ^ c ^ d, a, b, c, d, e, 0x6ED9EBA1u, SPC_SHA1_W(35));
+        SPC_SHA1_STEP(a ^ b ^ c, e, a, b, c, d, 0x6ED9EBA1u, SPC_SHA1_W(36));
+        SPC_SHA1_STEP(e ^ a ^ b, d, e, a, b, c, 0x6ED9EBA1u, SPC_SHA1_W(37));
+        SPC_SHA1_STEP(d ^ e ^ a, c, d, e, a, b, 0x6ED9EBA1u, SPC_SHA1_W(38));
+        SPC_SHA1_STEP(c ^ d ^ e, b, c, d, e, a, 0x6ED9EBA1u, SPC_SHA1_W(39));
+
+        /* Rounds 40..59: Maj(b, c, d) = ((b | c) & d) | (b & c), K = 0x8F1BBCDC */
+        SPC_SHA1_STEP(((b | c) & d) | (b & c), a, b, c, d, e, 0x8F1BBCDCu, SPC_SHA1_W(40));
+        SPC_SHA1_STEP(((a | b) & c) | (a & b), e, a, b, c, d, 0x8F1BBCDCu, SPC_SHA1_W(41));
+        SPC_SHA1_STEP(((e | a) & b) | (e & a), d, e, a, b, c, 0x8F1BBCDCu, SPC_SHA1_W(42));
+        SPC_SHA1_STEP(((d | e) & a) | (d & e), c, d, e, a, b, 0x8F1BBCDCu, SPC_SHA1_W(43));
+        SPC_SHA1_STEP(((c | d) & e) | (c & d), b, c, d, e, a, 0x8F1BBCDCu, SPC_SHA1_W(44));
+
+        SPC_SHA1_STEP(((b | c) & d) | (b & c), a, b, c, d, e, 0x8F1BBCDCu, SPC_SHA1_W(45));
+        SPC_SHA1_STEP(((a | b) & c) | (a & b), e, a, b, c, d, 0x8F1BBCDCu, SPC_SHA1_W(46));
+        SPC_SHA1_STEP(((e | a) & b) | (e & a), d, e, a, b, c, 0x8F1BBCDCu, SPC_SHA1_W(47));
+        SPC_SHA1_STEP(((d | e) & a) | (d & e), c, d, e, a, b, 0x8F1BBCDCu, SPC_SHA1_W(48));
+        SPC_SHA1_STEP(((c | d) & e) | (c & d), b, c, d, e, a, 0x8F1BBCDCu, SPC_SHA1_W(49));
+
+        SPC_SHA1_STEP(((b | c) & d) | (b & c), a, b, c, d, e, 0x8F1BBCDCu, SPC_SHA1_W(50));
+        SPC_SHA1_STEP(((a | b) & c) | (a & b), e, a, b, c, d, 0x8F1BBCDCu, SPC_SHA1_W(51));
+        SPC_SHA1_STEP(((e | a) & b) | (e & a), d, e, a, b, c, 0x8F1BBCDCu, SPC_SHA1_W(52));
+        SPC_SHA1_STEP(((d | e) & a) | (d & e), c, d, e, a, b, 0x8F1BBCDCu, SPC_SHA1_W(53));
+        SPC_SHA1_STEP(((c | d) & e) | (c & d), b, c, d, e, a, 0x8F1BBCDCu, SPC_SHA1_W(54));
+
+        SPC_SHA1_STEP(((b | c) & d) | (b & c), a, b, c, d, e, 0x8F1BBCDCu, SPC_SHA1_W(55));
+        SPC_SHA1_STEP(((a | b) & c) | (a & b), e, a, b, c, d, 0x8F1BBCDCu, SPC_SHA1_W(56));
+        SPC_SHA1_STEP(((e | a) & b) | (e & a), d, e, a, b, c, 0x8F1BBCDCu, SPC_SHA1_W(57));
+        SPC_SHA1_STEP(((d | e) & a) | (d & e), c, d, e, a, b, 0x8F1BBCDCu, SPC_SHA1_W(58));
+        SPC_SHA1_STEP(((c | d) & e) | (c & d), b, c, d, e, a, 0x8F1BBCDCu, SPC_SHA1_W(59));
+
+        /* Rounds 60..79: Parity(b, c, d) = b ^ c ^ d, K = 0xCA62C1D6 */
+        SPC_SHA1_STEP(b ^ c ^ d, a, b, c, d, e, 0xCA62C1D6u, SPC_SHA1_W(60));
+        SPC_SHA1_STEP(a ^ b ^ c, e, a, b, c, d, 0xCA62C1D6u, SPC_SHA1_W(61));
+        SPC_SHA1_STEP(e ^ a ^ b, d, e, a, b, c, 0xCA62C1D6u, SPC_SHA1_W(62));
+        SPC_SHA1_STEP(d ^ e ^ a, c, d, e, a, b, 0xCA62C1D6u, SPC_SHA1_W(63));
+        SPC_SHA1_STEP(c ^ d ^ e, b, c, d, e, a, 0xCA62C1D6u, SPC_SHA1_W(64));
+
+        SPC_SHA1_STEP(b ^ c ^ d, a, b, c, d, e, 0xCA62C1D6u, SPC_SHA1_W(65));
+        SPC_SHA1_STEP(a ^ b ^ c, e, a, b, c, d, 0xCA62C1D6u, SPC_SHA1_W(66));
+        SPC_SHA1_STEP(e ^ a ^ b, d, e, a, b, c, 0xCA62C1D6u, SPC_SHA1_W(67));
+        SPC_SHA1_STEP(d ^ e ^ a, c, d, e, a, b, 0xCA62C1D6u, SPC_SHA1_W(68));
+        SPC_SHA1_STEP(c ^ d ^ e, b, c, d, e, a, 0xCA62C1D6u, SPC_SHA1_W(69));
+
+        SPC_SHA1_STEP(b ^ c ^ d, a, b, c, d, e, 0xCA62C1D6u, SPC_SHA1_W(70));
+        SPC_SHA1_STEP(a ^ b ^ c, e, a, b, c, d, 0xCA62C1D6u, SPC_SHA1_W(71));
+        SPC_SHA1_STEP(e ^ a ^ b, d, e, a, b, c, 0xCA62C1D6u, SPC_SHA1_W(72));
+        SPC_SHA1_STEP(d ^ e ^ a, c, d, e, a, b, 0xCA62C1D6u, SPC_SHA1_W(73));
+        SPC_SHA1_STEP(c ^ d ^ e, b, c, d, e, a, 0xCA62C1D6u, SPC_SHA1_W(74));
+
+        SPC_SHA1_STEP(b ^ c ^ d, a, b, c, d, e, 0xCA62C1D6u, SPC_SHA1_W(75));
+        SPC_SHA1_STEP(a ^ b ^ c, e, a, b, c, d, 0xCA62C1D6u, SPC_SHA1_W(76));
+        SPC_SHA1_STEP(e ^ a ^ b, d, e, a, b, c, 0xCA62C1D6u, SPC_SHA1_W(77));
+        SPC_SHA1_STEP(d ^ e ^ a, c, d, e, a, b, 0xCA62C1D6u, SPC_SHA1_W(78));
+        SPC_SHA1_STEP(c ^ d ^ e, b, c, d, e, a, 0xCA62C1D6u, SPC_SHA1_W(79));
+
+        h0 += a; h1 += b; h2 += c; h3 += d; h4 += e;
     }
-    for (i = 16; i < 80; i++) {
-        a = w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16];
-        w[i] = (a << 1) | (a >> 31);
-    }
-    sa = H[0]; sb = H[1]; sc = H[2]; sd = H[3]; se = H[4];
-    for (i = 0; i < 80; i++) {
-        if (i < 20)      { f = (sb & sc) | (~sb & sd);         k = 0x5A827999; }
-        else if (i < 40) { f = sb ^ sc ^ sd;                   k = 0x6ED9EBA1; }
-        else if (i < 60) { f = (sb & sc) | (sb & sd) | (sc & sd); k = 0x8F1BBCDC; }
-        else             { f = sb ^ sc ^ sd;                   k = 0xCA62C1D6; }
-        uint32_t t = ((sa << 5) | (sa >> 27)) + f + se + k + w[i];
-        se = sd; sd = sc; sc = (sb << 30) | (sb >> 2); sb = sa; sa = t;
-    }
-    H[0] += sa; H[1] += sb; H[2] += sc; H[3] += sd; H[4] += se;
+    H[0] = h0; H[1] = h1; H[2] = h2; H[3] = h3; H[4] = h4;
 }
+#undef SPC_SHA1_W
+#undef SPC_SHA1_STEP
 
 #if SP_HAVE_X86_SHA
 /* SHA-1 on the x86 SHA extensions. sha1rnds4 runs four rounds and takes the
@@ -488,7 +662,7 @@ static void sp_crypto_sha1_blocks(uint32_t H[5], const uint8_t *p, size_t n) {
         return;
     }
 #endif
-    for (; n > 0; n--, p += 64) sp_crypto_sha1_block(H, p);
+    sp_crypto_sha1_blocks_c(H, p, n);
 }
 #endif /* SP_HAVE_ARM_SHA2 */
 
@@ -578,55 +752,114 @@ const char *sp_crypto_sha1_bin(const char *msg) {SP_GC_ROOT_STR(msg);
  * protocol checks a blob by the base64 MD5 of its bytes (#4631). Do not use
  * for new security designs. Compact reference implementation, public domain. */
 
-static const uint32_t sp_crypto_md5_k[64] = {
-    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
-    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
-    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
-    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
-    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
-    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
-    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
-    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391
-};
-static const uint8_t sp_crypto_md5_r[64] = {
-    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
-    5,  9, 14, 20, 5,  9, 14, 20, 5,  9, 14, 20, 5,  9, 14, 20,
-    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
-    6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21
-};
+#define SPC_MD5_STEP(f, a, b, c, d, x, k, s) do { \
+    (a) += (f) + (x) + (k);                       \
+    (a) = (b) + sp_crypto_rotl32((a), (s));       \
+} while (0)
 
-static void sp_crypto_md5_block(uint32_t H[4], const uint8_t b[64]) {
-    uint32_t w[16], a, bb, c, d, f, t;
-    int i, g;
-    for (i = 0; i < 16; i++) {
-        w[i] = (uint32_t)b[i*4] | ((uint32_t)b[i*4+1] << 8) |
-               ((uint32_t)b[i*4+2] << 16) | ((uint32_t)b[i*4+3] << 24);
+/* Unrolled 64-round MD5 compression over n 64-byte blocks with H[0..3] kept
+ * register-resident across blocks, compile-time round constants/shifts/word
+ * indices, and in-place rotated (a, b, c, d). */
+static SP_NOINLINE void sp_crypto_md5_blocks(uint32_t *H, const uint8_t *p, size_t n) {
+    uint32_t h0 = H[0], h1 = H[1], h2 = H[2], h3 = H[3];
+    for (; n > 0; n--, p += 64) {
+        uint32_t w[16];
+        for (int i = 0; i < 16; i++) {
+            const uint8_t *q = p + i * 4;
+            w[i] = (uint32_t)q[0] | ((uint32_t)q[1] << 8) |
+                   ((uint32_t)q[2] << 16) | ((uint32_t)q[3] << 24);
+        }
+        uint32_t a = h0, b = h1, c = h2, d = h3;
+
+        /* Round 1: F(b, c, d) = d ^ (b & (c ^ d)) */
+        SPC_MD5_STEP(d ^ (b & (c ^ d)), a, b, c, d, w[0],  0xd76aa478u,  7);
+        SPC_MD5_STEP(c ^ (a & (b ^ c)), d, a, b, c, w[1],  0xe8c7b756u, 12);
+        SPC_MD5_STEP(b ^ (d & (a ^ b)), c, d, a, b, w[2],  0x242070dbu, 17);
+        SPC_MD5_STEP(a ^ (c & (d ^ a)), b, c, d, a, w[3],  0xc1bdceeeu, 22);
+        SPC_MD5_STEP(d ^ (b & (c ^ d)), a, b, c, d, w[4],  0xf57c0fafu,  7);
+        SPC_MD5_STEP(c ^ (a & (b ^ c)), d, a, b, c, w[5],  0x4787c62au, 12);
+        SPC_MD5_STEP(b ^ (d & (a ^ b)), c, d, a, b, w[6],  0xa8304613u, 17);
+        SPC_MD5_STEP(a ^ (c & (d ^ a)), b, c, d, a, w[7],  0xfd469501u, 22);
+        SPC_MD5_STEP(d ^ (b & (c ^ d)), a, b, c, d, w[8],  0x698098d8u,  7);
+        SPC_MD5_STEP(c ^ (a & (b ^ c)), d, a, b, c, w[9],  0x8b44f7afu, 12);
+        SPC_MD5_STEP(b ^ (d & (a ^ b)), c, d, a, b, w[10], 0xffff5bb1u, 17);
+        SPC_MD5_STEP(a ^ (c & (d ^ a)), b, c, d, a, w[11], 0x895cd7beu, 22);
+        SPC_MD5_STEP(d ^ (b & (c ^ d)), a, b, c, d, w[12], 0x6b901122u,  7);
+        SPC_MD5_STEP(c ^ (a & (b ^ c)), d, a, b, c, w[13], 0xfd987193u, 12);
+        SPC_MD5_STEP(b ^ (d & (a ^ b)), c, d, a, b, w[14], 0xa679438eu, 17);
+        SPC_MD5_STEP(a ^ (c & (d ^ a)), b, c, d, a, w[15], 0x49b40821u, 22);
+
+        /* Round 2: G(b, c, d) = c ^ (d & (b ^ c)) */
+        SPC_MD5_STEP(c ^ (d & (b ^ c)), a, b, c, d, w[1],  0xf61e2562u,  5);
+        SPC_MD5_STEP(b ^ (c & (a ^ b)), d, a, b, c, w[6],  0xc040b340u,  9);
+        SPC_MD5_STEP(a ^ (b & (d ^ a)), c, d, a, b, w[11], 0x265e5a51u, 14);
+        SPC_MD5_STEP(d ^ (a & (c ^ d)), b, c, d, a, w[0],  0xe9b6c7aau, 20);
+        SPC_MD5_STEP(c ^ (d & (b ^ c)), a, b, c, d, w[5],  0xd62f105du,  5);
+        SPC_MD5_STEP(b ^ (c & (a ^ b)), d, a, b, c, w[10], 0x02441453u,  9);
+        SPC_MD5_STEP(a ^ (b & (d ^ a)), c, d, a, b, w[15], 0xd8a1e681u, 14);
+        SPC_MD5_STEP(d ^ (a & (c ^ d)), b, c, d, a, w[4],  0xe7d3fbc8u, 20);
+        SPC_MD5_STEP(c ^ (d & (b ^ c)), a, b, c, d, w[9],  0x21e1cde6u,  5);
+        SPC_MD5_STEP(b ^ (c & (a ^ b)), d, a, b, c, w[14], 0xc33707d6u,  9);
+        SPC_MD5_STEP(a ^ (b & (d ^ a)), c, d, a, b, w[3],  0xf4d50d87u, 14);
+        SPC_MD5_STEP(d ^ (a & (c ^ d)), b, c, d, a, w[8],  0x455a14edu, 20);
+        SPC_MD5_STEP(c ^ (d & (b ^ c)), a, b, c, d, w[13], 0xa9e3e905u,  5);
+        SPC_MD5_STEP(b ^ (c & (a ^ b)), d, a, b, c, w[2],  0xfcefa3f8u,  9);
+        SPC_MD5_STEP(a ^ (b & (d ^ a)), c, d, a, b, w[7],  0x676f02d9u, 14);
+        SPC_MD5_STEP(d ^ (a & (c ^ d)), b, c, d, a, w[12], 0x8d2a4c8au, 20);
+
+        /* Round 3: H(b, c, d) = b ^ c ^ d */
+        SPC_MD5_STEP(b ^ c ^ d,         a, b, c, d, w[5],  0xfffa3942u,  4);
+        SPC_MD5_STEP(a ^ b ^ c,         d, a, b, c, w[8],  0x8771f681u, 11);
+        SPC_MD5_STEP(d ^ a ^ b,         c, d, a, b, w[11], 0x6d9d6122u, 16);
+        SPC_MD5_STEP(c ^ d ^ a,         b, c, d, a, w[14], 0xfde5380cu, 23);
+        SPC_MD5_STEP(b ^ c ^ d,         a, b, c, d, w[1],  0xa4beea44u,  4);
+        SPC_MD5_STEP(a ^ b ^ c,         d, a, b, c, w[4],  0x4bdecfa9u, 11);
+        SPC_MD5_STEP(d ^ a ^ b,         c, d, a, b, w[7],  0xf6bb4b60u, 16);
+        SPC_MD5_STEP(c ^ d ^ a,         b, c, d, a, w[10], 0xbebfbc70u, 23);
+        SPC_MD5_STEP(b ^ c ^ d,         a, b, c, d, w[13], 0x289b7ec6u,  4);
+        SPC_MD5_STEP(a ^ b ^ c,         d, a, b, c, w[0],  0xeaa127fau, 11);
+        SPC_MD5_STEP(d ^ a ^ b,         c, d, a, b, w[3],  0xd4ef3085u, 16);
+        SPC_MD5_STEP(c ^ d ^ a,         b, c, d, a, w[6],  0x04881d05u, 23);
+        SPC_MD5_STEP(b ^ c ^ d,         a, b, c, d, w[9],  0xd9d4d039u,  4);
+        SPC_MD5_STEP(a ^ b ^ c,         d, a, b, c, w[12], 0xe6db99e5u, 11);
+        SPC_MD5_STEP(d ^ a ^ b,         c, d, a, b, w[15], 0x1fa27cf8u, 16);
+        SPC_MD5_STEP(c ^ d ^ a,         b, c, d, a, w[2],  0xc4ac5665u, 23);
+
+        /* Round 4: I(b, c, d) = c ^ (b | ~d) */
+        SPC_MD5_STEP(c ^ (b | ~d),      a, b, c, d, w[0],  0xf4292244u,  6);
+        SPC_MD5_STEP(b ^ (a | ~c),      d, a, b, c, w[7],  0x432aff97u, 10);
+        SPC_MD5_STEP(a ^ (d | ~b),      c, d, a, b, w[14], 0xab9423a7u, 15);
+        SPC_MD5_STEP(d ^ (c | ~a),      b, c, d, a, w[5],  0xfc93a039u, 21);
+        SPC_MD5_STEP(c ^ (b | ~d),      a, b, c, d, w[12], 0x655b59c3u,  6);
+        SPC_MD5_STEP(b ^ (a | ~c),      d, a, b, c, w[3],  0x8f0ccc92u, 10);
+        SPC_MD5_STEP(a ^ (d | ~b),      c, d, a, b, w[10], 0xffeff47du, 15);
+        SPC_MD5_STEP(d ^ (c | ~a),      b, c, d, a, w[1],  0x85845dd1u, 21);
+        SPC_MD5_STEP(c ^ (b | ~d),      a, b, c, d, w[8],  0x6fa87e4fu,  6);
+        SPC_MD5_STEP(b ^ (a | ~c),      d, a, b, c, w[15], 0xfe2ce6e0u, 10);
+        SPC_MD5_STEP(a ^ (d | ~b),      c, d, a, b, w[6],  0xa3014314u, 15);
+        SPC_MD5_STEP(d ^ (c | ~a),      b, c, d, a, w[13], 0x4e0811a1u, 21);
+        SPC_MD5_STEP(c ^ (b | ~d),      a, b, c, d, w[4],  0xf7537e82u,  6);
+        SPC_MD5_STEP(b ^ (a | ~c),      d, a, b, c, w[11], 0xbd3af235u, 10);
+        SPC_MD5_STEP(a ^ (d | ~b),      c, d, a, b, w[2],  0x2ad7d2bbu, 15);
+        SPC_MD5_STEP(d ^ (c | ~a),      b, c, d, a, w[9],  0xeb86d391u, 21);
+
+        h0 += a; h1 += b; h2 += c; h3 += d;
     }
-    a = H[0]; bb = H[1]; c = H[2]; d = H[3];
-    for (i = 0; i < 64; i++) {
-        if (i < 16)      { f = (bb & c) | (~bb & d); g = i; }
-        else if (i < 32) { f = (d & bb) | (~d & c);  g = (5*i + 1) & 15; }
-        else if (i < 48) { f = bb ^ c ^ d;           g = (3*i + 5) & 15; }
-        else             { f = c ^ (bb | ~d);        g = (7*i) & 15; }
-        t = d; d = c; c = bb;
-        uint32_t x = a + f + sp_crypto_md5_k[i] + w[g];
-        bb = bb + ((x << sp_crypto_md5_r[i]) | (x >> (32 - sp_crypto_md5_r[i])));
-        a = t;
-    }
-    H[0] += a; H[1] += bb; H[2] += c; H[3] += d;
+    H[0] = h0; H[1] = h1; H[2] = h2; H[3] = h3;
 }
+#undef SPC_MD5_STEP
 
 static void sp_crypto_md5(const uint8_t *msg, size_t len, uint8_t out[16]) {
     uint32_t H[4] = { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476 };
     uint8_t buf[64];
     size_t i, full = len & ~((size_t)63);
-    for (i = 0; i < full; i += 64) sp_crypto_md5_block(H, msg + i);
+    if (full) sp_crypto_md5_blocks(H, msg, full / 64);
     size_t rem = len - full;
     for (i = 0; i < rem; i++) buf[i] = msg[full + i];
     buf[rem] = 0x80;
     if (rem >= 56) {
         for (i = rem + 1; i < 64; i++) buf[i] = 0;
-        sp_crypto_md5_block(H, buf);
+        sp_crypto_md5_blocks(H, buf, 1);
         for (i = 0; i < 56; i++) buf[i] = 0;
     }
     else {
@@ -634,7 +867,7 @@ static void sp_crypto_md5(const uint8_t *msg, size_t len, uint8_t out[16]) {
     }
     uint64_t bits = (uint64_t)len * 8;   /* little-endian length, unlike SHA */
     for (i = 0; i < 8; i++) buf[56 + i] = (uint8_t)(bits >> (8*i));
-    sp_crypto_md5_block(H, buf);
+    sp_crypto_md5_blocks(H, buf, 1);
     for (i = 0; i < 4; i++) {
         out[i*4]   = (uint8_t)(H[i]);
         out[i*4+1] = (uint8_t)(H[i] >> 8);
@@ -675,10 +908,6 @@ const char *sp_crypto_md5_bin(const char *msg) {SP_GC_ROOT_STR(msg);
  * count (8 bytes) and the partial block (64 bytes), copied in and out of a
  * binary String, so a digest object keeps no more than that between calls.
  */
-
-static void sp_crypto_md5_blocks(uint32_t *H, const uint8_t *p, size_t n) {
-    for (; n > 0; n--, p += 64) sp_crypto_md5_block(H, p);
-}
 
 typedef struct {
     int words;            /* chaining words: 8, 5 or 4 */
@@ -891,6 +1120,75 @@ static const sp_crypto_sha512_alg sp_crypto_alg_sha512 = {
     }
 };
 
+#if SP_HAVE_ARM_SHA512
+static SP_INLINE uint64x2_t sp_crypto_load_be64x2(const uint8_t *p) {
+    return vreinterpretq_u64_u8(vrev64q_u8(vld1q_u8(p)));
+}
+
+#define SPC_SHA512_ARM_STEP(ab, cd, ef, gh, w, ki) do { \
+    uint64x2_t _wk = vaddq_u64((w), vld1q_u64(sp_crypto_sha512_k + (ki))); \
+    uint64x2_t _t  = vaddq_u64((gh), vextq_u64(_wk, _wk, 1)); \
+    uint64x2_t _t1 = vsha512hq_u64(_t, vextq_u64((ef), (gh), 1), vextq_u64((cd), (ef), 1)); \
+    uint64x2_t _nef = vaddq_u64((cd), _t1); \
+    uint64x2_t _nab = vsha512h2q_u64(_t1, (cd), (ab)); \
+    (gh) = (ef); (ef) = _nef; (cd) = (ab); (ab) = _nab; \
+} while (0)
+
+#define SPC_SHA512_ARM_SCHED(w0, w1, w4, w5, w7) \
+    ((w0) = vsha512su1q_u64(vsha512su0q_u64((w0), (w1)), (w7), vextq_u64((w4), (w5), 1)))
+
+/* ARMv8.2 SHA-512 hardware block compression: two rounds per step across
+ * 128-bit state pairs {a,b}, {c,d}, {e,f}, {g,h}, unrolled by 16 rounds to
+ * eliminate schedule register shuffles and the inner branch. Shared by both
+ * SHA-512 and SHA-384. */
+static void sp_crypto_sha512_blocks(uint64_t H[8], const uint8_t *p, size_t n) {
+    uint64x2_t ab = vld1q_u64(H + 0);
+    uint64x2_t cd = vld1q_u64(H + 2);
+    uint64x2_t ef = vld1q_u64(H + 4);
+    uint64x2_t gh = vld1q_u64(H + 6);
+    for (; n > 0; n--, p += 128) {
+        uint64x2_t ab0 = ab, cd0 = cd, ef0 = ef, gh0 = gh;
+        uint64x2_t w0 = sp_crypto_load_be64x2(p + 0);
+        uint64x2_t w1 = sp_crypto_load_be64x2(p + 16);
+        uint64x2_t w2 = sp_crypto_load_be64x2(p + 32);
+        uint64x2_t w3 = sp_crypto_load_be64x2(p + 48);
+        uint64x2_t w4 = sp_crypto_load_be64x2(p + 64);
+        uint64x2_t w5 = sp_crypto_load_be64x2(p + 80);
+        uint64x2_t w6 = sp_crypto_load_be64x2(p + 96);
+        uint64x2_t w7 = sp_crypto_load_be64x2(p + 112);
+
+        for (int i = 0; i < 64; i += 16) {
+            SPC_SHA512_ARM_STEP(ab, cd, ef, gh, w0, i + 0);  SPC_SHA512_ARM_SCHED(w0, w1, w4, w5, w7);
+            SPC_SHA512_ARM_STEP(ab, cd, ef, gh, w1, i + 2);  SPC_SHA512_ARM_SCHED(w1, w2, w5, w6, w0);
+            SPC_SHA512_ARM_STEP(ab, cd, ef, gh, w2, i + 4);  SPC_SHA512_ARM_SCHED(w2, w3, w6, w7, w1);
+            SPC_SHA512_ARM_STEP(ab, cd, ef, gh, w3, i + 6);  SPC_SHA512_ARM_SCHED(w3, w4, w7, w0, w2);
+            SPC_SHA512_ARM_STEP(ab, cd, ef, gh, w4, i + 8);  SPC_SHA512_ARM_SCHED(w4, w5, w0, w1, w3);
+            SPC_SHA512_ARM_STEP(ab, cd, ef, gh, w5, i + 10); SPC_SHA512_ARM_SCHED(w5, w6, w1, w2, w4);
+            SPC_SHA512_ARM_STEP(ab, cd, ef, gh, w6, i + 12); SPC_SHA512_ARM_SCHED(w6, w7, w2, w3, w5);
+            SPC_SHA512_ARM_STEP(ab, cd, ef, gh, w7, i + 14); SPC_SHA512_ARM_SCHED(w7, w0, w3, w4, w6);
+        }
+        SPC_SHA512_ARM_STEP(ab, cd, ef, gh, w0, 64);
+        SPC_SHA512_ARM_STEP(ab, cd, ef, gh, w1, 66);
+        SPC_SHA512_ARM_STEP(ab, cd, ef, gh, w2, 68);
+        SPC_SHA512_ARM_STEP(ab, cd, ef, gh, w3, 70);
+        SPC_SHA512_ARM_STEP(ab, cd, ef, gh, w4, 72);
+        SPC_SHA512_ARM_STEP(ab, cd, ef, gh, w5, 74);
+        SPC_SHA512_ARM_STEP(ab, cd, ef, gh, w6, 76);
+        SPC_SHA512_ARM_STEP(ab, cd, ef, gh, w7, 78);
+
+        ab = vaddq_u64(ab, ab0);
+        cd = vaddq_u64(cd, cd0);
+        ef = vaddq_u64(ef, ef0);
+        gh = vaddq_u64(gh, gh0);
+    }
+    vst1q_u64(H + 0, ab);
+    vst1q_u64(H + 2, cd);
+    vst1q_u64(H + 4, ef);
+    vst1q_u64(H + 6, gh);
+}
+#undef SPC_SHA512_ARM_STEP
+#undef SPC_SHA512_ARM_SCHED
+#else
 static SP_INLINE uint64_t sp_crypto_rotr64(uint64_t x, int n) {
     return (x >> n) | (x << (64 - n));
 }
@@ -912,11 +1210,11 @@ static SP_INLINE uint64_t sp_crypto_sha512_s1(uint64_t x) {
 }
 
 static SP_INLINE uint64_t sp_crypto_sha512_ch(uint64_t x, uint64_t y, uint64_t z) {
-    return (x & y) ^ (~x & z);
+    return z ^ (x & (y ^ z));
 }
 
 static SP_INLINE uint64_t sp_crypto_sha512_maj(uint64_t x, uint64_t y, uint64_t z) {
-    return (x & y) ^ (x & z) ^ (y & z);
+    return (x & y) | ((x | y) & z);
 }
 
 static SP_INLINE void sp_crypto_sha512_round(uint64_t a, uint64_t b, uint64_t c, uint64_t *d,
@@ -927,50 +1225,66 @@ static SP_INLINE void sp_crypto_sha512_round(uint64_t a, uint64_t b, uint64_t c,
     *h = t1 + sp_crypto_sha512_S0(a) + sp_crypto_sha512_maj(a, b, c);
 }
 
-static SP_INLINE uint64_t sp_crypto_sha512_word(uint64_t w[16], int j, int i) {
-    if (j)
-        w[i] += sp_crypto_sha512_s1(w[(i + 14) & 15]) + w[(i + 9) & 15] +
-                sp_crypto_sha512_s0(w[(i + 1) & 15]);
+static SP_INLINE uint64_t sp_crypto_sha512_next(uint64_t w[16], int i) {
+    w[i] += sp_crypto_sha512_s1(w[(i + 14) & 15]) + w[(i + 9) & 15] +
+            sp_crypto_sha512_s0(w[(i + 1) & 15]);
     return w[i];
 }
 
-static SP_NOINLINE void sp_crypto_sha512_block(uint64_t H[8], const uint8_t p[128]) {
-    uint64_t w[16];
-    uint64_t a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
-    int i, j;
-    for (i = 0; i < 16; i++) {
-        const uint8_t *q = p + i * 8;
-        w[i] = ((uint64_t)q[0] << 56) | ((uint64_t)q[1] << 48) |
-               ((uint64_t)q[2] << 40) | ((uint64_t)q[3] << 32) |
-               ((uint64_t)q[4] << 24) | ((uint64_t)q[5] << 16) |
-               ((uint64_t)q[6] << 8)  |  (uint64_t)q[7];
-    }
-    for (j = 0; j < 5; j++) {
-        const uint64_t *k = sp_crypto_sha512_k + 16 * j;
-        sp_crypto_sha512_round(a, b, c, &d, e, f, g, &h, k[0]  + sp_crypto_sha512_word(w, j, 0));
-        sp_crypto_sha512_round(h, a, b, &c, d, e, f, &g, k[1]  + sp_crypto_sha512_word(w, j, 1));
-        sp_crypto_sha512_round(g, h, a, &b, c, d, e, &f, k[2]  + sp_crypto_sha512_word(w, j, 2));
-        sp_crypto_sha512_round(f, g, h, &a, b, c, d, &e, k[3]  + sp_crypto_sha512_word(w, j, 3));
-        sp_crypto_sha512_round(e, f, g, &h, a, b, c, &d, k[4]  + sp_crypto_sha512_word(w, j, 4));
-        sp_crypto_sha512_round(d, e, f, &g, h, a, b, &c, k[5]  + sp_crypto_sha512_word(w, j, 5));
-        sp_crypto_sha512_round(c, d, e, &f, g, h, a, &b, k[6]  + sp_crypto_sha512_word(w, j, 6));
-        sp_crypto_sha512_round(b, c, d, &e, f, g, h, &a, k[7]  + sp_crypto_sha512_word(w, j, 7));
-        sp_crypto_sha512_round(a, b, c, &d, e, f, g, &h, k[8]  + sp_crypto_sha512_word(w, j, 8));
-        sp_crypto_sha512_round(h, a, b, &c, d, e, f, &g, k[9]  + sp_crypto_sha512_word(w, j, 9));
-        sp_crypto_sha512_round(g, h, a, &b, c, d, e, &f, k[10] + sp_crypto_sha512_word(w, j, 10));
-        sp_crypto_sha512_round(f, g, h, &a, b, c, d, &e, k[11] + sp_crypto_sha512_word(w, j, 11));
-        sp_crypto_sha512_round(e, f, g, &h, a, b, c, &d, k[12] + sp_crypto_sha512_word(w, j, 12));
-        sp_crypto_sha512_round(d, e, f, &g, h, a, b, &c, k[13] + sp_crypto_sha512_word(w, j, 13));
-        sp_crypto_sha512_round(c, d, e, &f, g, h, a, &b, k[14] + sp_crypto_sha512_word(w, j, 14));
-        sp_crypto_sha512_round(b, c, d, &e, f, g, h, &a, k[15] + sp_crypto_sha512_word(w, j, 15));
-    }
-    H[0] += a; H[1] += b; H[2] += c; H[3] += d;
-    H[4] += e; H[5] += f; H[6] += g; H[7] += h;
-}
+/* Portable SHA-512 block compression: single multi-block entry (no per-block
+ * call overhead), rounds 0..15 peeled out (no schedule branch), big-endian
+ * words loaded via memcpy + bswap64, and H[0..7] accumulated at block end so
+ * a..h and w[0..15] stay register-resident without spilling during the 80 rounds. */
+static SP_NOINLINE void sp_crypto_sha512_blocks(uint64_t H[8], const uint8_t *p, size_t n) {
+    for (; n > 0; n--, p += 128) {
+        uint64_t w[16];
+        for (int i = 0; i < 16; i++)
+            w[i] = sp_crypto_load_be64(p + i * 8);
+        uint64_t a = H[0], b = H[1], c = H[2], d = H[3];
+        uint64_t e = H[4], f = H[5], g = H[6], h = H[7];
 
-static void sp_crypto_sha512_blocks(uint64_t H[8], const uint8_t *p, size_t n) {
-    for (; n > 0; n--, p += 128) sp_crypto_sha512_block(H, p);
+        const uint64_t *k = sp_crypto_sha512_k;
+        sp_crypto_sha512_round(a, b, c, &d, e, f, g, &h, k[0]  + w[0]);
+        sp_crypto_sha512_round(h, a, b, &c, d, e, f, &g, k[1]  + w[1]);
+        sp_crypto_sha512_round(g, h, a, &b, c, d, e, &f, k[2]  + w[2]);
+        sp_crypto_sha512_round(f, g, h, &a, b, c, d, &e, k[3]  + w[3]);
+        sp_crypto_sha512_round(e, f, g, &h, a, b, c, &d, k[4]  + w[4]);
+        sp_crypto_sha512_round(d, e, f, &g, h, a, b, &c, k[5]  + w[5]);
+        sp_crypto_sha512_round(c, d, e, &f, g, h, a, &b, k[6]  + w[6]);
+        sp_crypto_sha512_round(b, c, d, &e, f, g, h, &a, k[7]  + w[7]);
+        sp_crypto_sha512_round(a, b, c, &d, e, f, g, &h, k[8]  + w[8]);
+        sp_crypto_sha512_round(h, a, b, &c, d, e, f, &g, k[9]  + w[9]);
+        sp_crypto_sha512_round(g, h, a, &b, c, d, e, &f, k[10] + w[10]);
+        sp_crypto_sha512_round(f, g, h, &a, b, c, d, &e, k[11] + w[11]);
+        sp_crypto_sha512_round(e, f, g, &h, a, b, c, &d, k[12] + w[12]);
+        sp_crypto_sha512_round(d, e, f, &g, h, a, b, &c, k[13] + w[13]);
+        sp_crypto_sha512_round(c, d, e, &f, g, h, a, &b, k[14] + w[14]);
+        sp_crypto_sha512_round(b, c, d, &e, f, g, h, &a, k[15] + w[15]);
+
+        for (int j = 1; j < 5; j++) {
+            k = sp_crypto_sha512_k + 16 * j;
+            sp_crypto_sha512_round(a, b, c, &d, e, f, g, &h, k[0]  + sp_crypto_sha512_next(w, 0));
+            sp_crypto_sha512_round(h, a, b, &c, d, e, f, &g, k[1]  + sp_crypto_sha512_next(w, 1));
+            sp_crypto_sha512_round(g, h, a, &b, c, d, e, &f, k[2]  + sp_crypto_sha512_next(w, 2));
+            sp_crypto_sha512_round(f, g, h, &a, b, c, d, &e, k[3]  + sp_crypto_sha512_next(w, 3));
+            sp_crypto_sha512_round(e, f, g, &h, a, b, c, &d, k[4]  + sp_crypto_sha512_next(w, 4));
+            sp_crypto_sha512_round(d, e, f, &g, h, a, b, &c, k[5]  + sp_crypto_sha512_next(w, 5));
+            sp_crypto_sha512_round(c, d, e, &f, g, h, a, &b, k[6]  + sp_crypto_sha512_next(w, 6));
+            sp_crypto_sha512_round(b, c, d, &e, f, g, h, &a, k[7]  + sp_crypto_sha512_next(w, 7));
+            sp_crypto_sha512_round(a, b, c, &d, e, f, g, &h, k[8]  + sp_crypto_sha512_next(w, 8));
+            sp_crypto_sha512_round(h, a, b, &c, d, e, f, &g, k[9]  + sp_crypto_sha512_next(w, 9));
+            sp_crypto_sha512_round(g, h, a, &b, c, d, e, &f, k[10] + sp_crypto_sha512_next(w, 10));
+            sp_crypto_sha512_round(f, g, h, &a, b, c, d, &e, k[11] + sp_crypto_sha512_next(w, 11));
+            sp_crypto_sha512_round(e, f, g, &h, a, b, c, &d, k[12] + sp_crypto_sha512_next(w, 12));
+            sp_crypto_sha512_round(d, e, f, &g, h, a, b, &c, k[13] + sp_crypto_sha512_next(w, 13));
+            sp_crypto_sha512_round(c, d, e, &f, g, h, a, &b, k[14] + sp_crypto_sha512_next(w, 14));
+            sp_crypto_sha512_round(b, c, d, &e, f, g, h, &a, k[15] + sp_crypto_sha512_next(w, 15));
+        }
+        H[0] += a; H[1] += b; H[2] += c; H[3] += d;
+        H[4] += e; H[5] += f; H[6] += g; H[7] += h;
+    }
 }
+#endif /* SP_HAVE_ARM_SHA512 */
 
 static void sp_crypto_store_be64(uint8_t *out, const uint64_t *H, int n) {
     for (int i = 0; i < n; i++) {
@@ -995,7 +1309,7 @@ static void sp_crypto_sha512_finish(uint64_t H[8], uint8_t buf[128],
     buf[rem] = 0x80;
     if (rem >= 112) {
         for (i = rem + 1; i < 128; i++) buf[i] = 0;
-        sp_crypto_sha512_block(H, buf);
+        sp_crypto_sha512_blocks(H, buf, 1);
         for (i = 0; i < 112; i++) buf[i] = 0;
     }
     else {
@@ -1007,7 +1321,7 @@ static void sp_crypto_sha512_finish(uint64_t H[8], uint8_t buf[128],
         buf[112 + i] = (uint8_t)(bits_hi >> (56 - 8 * i));
         buf[120 + i] = (uint8_t)(bits_lo >> (56 - 8 * i));
     }
-    sp_crypto_sha512_block(H, buf);
+    sp_crypto_sha512_blocks(H, buf, 1);
     sp_crypto_store_be64(out, H, out_words);
 }
 
@@ -1072,7 +1386,7 @@ static void sp_crypto_sha512_stream_update(const sp_crypto_sha512_alg *alg, cons
             sp_crypto_sha512_stream_store(out, H, count_lo, count_hi, pend);
             return;
         }
-        sp_crypto_sha512_block(H, pend);
+        sp_crypto_sha512_blocks(H, pend, 1);
     }
     size_t full = len & ~((size_t)127);
     if (full) sp_crypto_sha512_blocks(H, p, full / 128);
@@ -1521,14 +1835,25 @@ else if (rem == 2) {
 
 static SP_TLS char sp_crypto_b64u_dec_buf[SPC_B64U_BUFSIZE];
 
-static int sp_crypto_b64u_val(char c) {
-    if (c >= 'A' && c <= 'Z') return c - 'A';
-    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-    if (c >= '0' && c <= '9') return c - '0' + 52;
-    if (c == '-') return 62;
-    if (c == '_') return 63;
-    return -1;
-}
+/* RFC 4648 §5 Base64URL decode table: 0..63 for valid alphabet chars, -1 otherwise. */
+static const int8_t sp_crypto_b64u_lut[256] = {
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,62,-1,-1,
+    52,53,54,55,56,57,58,59,60,61,-1,-1,-1,-1,-1,-1,
+    -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,
+    15,16,17,18,19,20,21,22,23,24,25,-1,-1,-1,-1,63,
+    -1,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,
+    41,42,43,44,45,46,47,48,49,50,51,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1
+};
 
 const char *sp_crypto_b64url_decode(const char *src) {SP_GC_ROOT_STR(src);
     size_t n = strlen(src);
@@ -1539,35 +1864,35 @@ const char *sp_crypto_b64url_decode(const char *src) {SP_GC_ROOT_STR(src);
         return sp_crypto_b64u_dec_buf;
     }
     while (i + 4 <= n) {
-        int a = sp_crypto_b64u_val(src[i]);
-        int b = sp_crypto_b64u_val(src[i+1]);
-        int c = sp_crypto_b64u_val(src[i+2]);
-        int d = sp_crypto_b64u_val(src[i+3]);
-        if (a < 0 || b < 0 || c < 0 || d < 0) {
+        int a = sp_crypto_b64u_lut[(unsigned char)src[i]];
+        int b = sp_crypto_b64u_lut[(unsigned char)src[i+1]];
+        int c = sp_crypto_b64u_lut[(unsigned char)src[i+2]];
+        int d = sp_crypto_b64u_lut[(unsigned char)src[i+3]];
+        if ((a | b | c | d) < 0) {
             sp_crypto_b64u_dec_buf[0] = '\0'; sp_ffi_bin_len = 0;
             return sp_crypto_b64u_dec_buf;
         }
         uint32_t v = (uint32_t)a << 18 | (uint32_t)b << 12
                    | (uint32_t)c <<  6 | (uint32_t)d;
-        sp_crypto_b64u_dec_buf[j++] = (v >> 16) & 0xff;
-        sp_crypto_b64u_dec_buf[j++] = (v >>  8) & 0xff;
-        sp_crypto_b64u_dec_buf[j++] =  v        & 0xff;
+        sp_crypto_b64u_dec_buf[j++] = (char)((v >> 16) & 0xff);
+        sp_crypto_b64u_dec_buf[j++] = (char)((v >>  8) & 0xff);
+        sp_crypto_b64u_dec_buf[j++] = (char)( v        & 0xff);
         i += 4;
     }
     size_t rem = n - i;
     if (rem == 2) {
-        int a = sp_crypto_b64u_val(src[i]);
-        int b = sp_crypto_b64u_val(src[i+1]);
-        if (a < 0 || b < 0) { sp_crypto_b64u_dec_buf[0] = '\0'; sp_ffi_bin_len = 0; return sp_crypto_b64u_dec_buf; }
-        sp_crypto_b64u_dec_buf[j++] = (a << 2) | (b >> 4);
+        int a = sp_crypto_b64u_lut[(unsigned char)src[i]];
+        int b = sp_crypto_b64u_lut[(unsigned char)src[i+1]];
+        if ((a | b) < 0) { sp_crypto_b64u_dec_buf[0] = '\0'; sp_ffi_bin_len = 0; return sp_crypto_b64u_dec_buf; }
+        sp_crypto_b64u_dec_buf[j++] = (char)((a << 2) | (b >> 4));
     }
-else if (rem == 3) {
-        int a = sp_crypto_b64u_val(src[i]);
-        int b = sp_crypto_b64u_val(src[i+1]);
-        int c = sp_crypto_b64u_val(src[i+2]);
-        if (a < 0 || b < 0 || c < 0) { sp_crypto_b64u_dec_buf[0] = '\0'; sp_ffi_bin_len = 0; return sp_crypto_b64u_dec_buf; }
-        sp_crypto_b64u_dec_buf[j++] = (a << 2) | (b >> 4);
-        sp_crypto_b64u_dec_buf[j++] = ((b & 0xf) << 4) | (c >> 2);
+    else if (rem == 3) {
+        int a = sp_crypto_b64u_lut[(unsigned char)src[i]];
+        int b = sp_crypto_b64u_lut[(unsigned char)src[i+1]];
+        int c = sp_crypto_b64u_lut[(unsigned char)src[i+2]];
+        if ((a | b | c) < 0) { sp_crypto_b64u_dec_buf[0] = '\0'; sp_ffi_bin_len = 0; return sp_crypto_b64u_dec_buf; }
+        sp_crypto_b64u_dec_buf[j++] = (char)((a << 2) | (b >> 4));
+        sp_crypto_b64u_dec_buf[j++] = (char)(((b & 0xf) << 4) | (c >> 2));
     }
     sp_crypto_b64u_dec_buf[j] = '\0';
     sp_ffi_bin_len = (int)j;   /* the decoded bytes may hold a NUL: bind it `:binstr` */

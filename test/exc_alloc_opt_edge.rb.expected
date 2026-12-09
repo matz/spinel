@@ -1,0 +1,45 @@
+std StandardError: bare=true std=true
+std RuntimeError: bare=true std=true
+std ArgumentError: bare=true std=true
+std KeyError: bare=true std=true
+std StopIteration: bare=true std=true
+std CustomStdErr: bare=true std=true
+std CustomRunErr: bare=true std=true
+std TaggedErr: bare=true std=true
+key_as_index=KeyError:k:true:false
+stop_as_index=StopIteration:st:true:false
+eagain_as_ewouldblock=true:true
+waitr_mod=true:false:true
+user_mod=true:true
+nonstd NoMemoryError: bare=false top=true
+nonstd ScriptError: bare=false top=true
+nonstd LoadError: bare=false top=true
+nonstd NotImplementedError: bare=false top=true
+nonstd SyntaxError: bare=false top=true
+nonstd Exception: bare=false top=true
+nonstd CustomTopExc: bare=false top=true
+fsl: eq=true id=true fz=true fz_err=true
+iso: orig=hello world msg=hello
+mut: same=true val=alpha_beta_gamma
+dup: same=true e=dup_base! e2=dup_base!
+empty: "" fz=true
+nomsg: "RuntimeError"
+nul: [97, 0, 98]
+reraise: reraised_msg
+mt_bigint=7894,6604,5314,4024
+polyarr=20:13:13:s3
+dsend1=base:1
+dsend2=base:2
+dsend3=priv:3
+dsend_priv_refused=true
+dsend_before=true
+dsend_mm_before=mm:dyn_later:10
+dsend_mm1=mm:always_missing:1
+dsend_mm2=mm:always_missing:2
+dsend_mm3=base:9
+dsend_after1=mixed:20
+dsend_after2=mixed:21
+dsend_mm_after=mixed:22
+dsend_mm_still=mm:always_missing:3
+dsend_flex_ok=defm:7
+dsend_flex_no=true

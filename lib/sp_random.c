@@ -1,6 +1,7 @@
 /* sp_random.c -- the shared Kernel-level PRNG stream and the Random
    instance methods (see sp_random.h). */
 #include <time.h>
+#include <stdlib.h>
 #include <string.h>
 #include "sp_random.h"
 #include "sp_crypto.h"   /* sp_crypto_entropy: the one secure source */
@@ -14,7 +15,9 @@
 #define SP_PCG_MULT 6364136223846793005ULL
 #define SP_PCG_INC  1442695040888963407ULL
 
-uint32_t sp_pcg32_adv(uint64_t *state) {
+/* Internal always-inlined step so hot loops (including -fPIC builds) keep the
+   64-bit state in a register without PLT/call overhead. */
+static SP_INLINE uint32_t sp_pcg32_step(uint64_t *state) {
   uint64_t old = *state;
   *state = old * SP_PCG_MULT + SP_PCG_INC;
   /* output: xorshift-high folds the state, then a random rotate */
@@ -23,14 +26,18 @@ uint32_t sp_pcg32_adv(uint64_t *state) {
   return (xs >> rot) | (xs << ((32 - rot) & 31));
 }
 
+uint32_t sp_pcg32_adv(uint64_t *state) {
+  return sp_pcg32_step(state);
+}
+
 /* The PCG init sequence: zero the state, step, add the seed, then mix.
    The extra mixing rounds keep nearby seeds from producing correlated
    early output. */
 void sp_pcg_seed(uint64_t *state, uint64_t seed) {
   *state = 0;
-  (void)sp_pcg32_adv(state);
+  (void)sp_pcg32_step(state);
   *state += seed;
-  for (int i = 0; i < 10; i++) (void)sp_pcg32_adv(state);
+  for (int i = 0; i < 10; i++) (void)sp_pcg32_step(state);
 }
 
 /* Per-worker (SP_TLS) in the threaded build: the generator has no
@@ -53,8 +60,8 @@ uint64_t sp_krand_next(void) {
     sp_kernel_seed = init;
     sp_krand_srand((uint64_t)init);
   }
-  uint64_t hi = sp_pcg32_adv(&sp_krand_state);
-  return (hi << 32) | sp_pcg32_adv(&sp_krand_state);
+  uint64_t hi = sp_pcg32_step(&sp_krand_state);
+  return (hi << 32) | sp_pcg32_step(&sp_krand_state);
 }
 
 /* ---- Random instance methods ---- */
@@ -72,10 +79,44 @@ static SP_TLS struct { char guard[_Alignof(sp_Random)]; sp_Random r; } sp_random
     = { .guard = { [_Alignof(sp_Random) - 1] = (char)SP_STATIC_GUARD } };
 #define sp_random_default (sp_random_default_box.r)
 
+/* Resolve the underlying PCG state pointer for `r`, lazily auto-seeding the
+   per-worker default Kernel stream once if needed. */
+static SP_INLINE uint64_t *sp_random_state(sp_Random *r) {
+  if (r == &sp_random_default) {
+    if (!sp_krand_seeded) {
+      sp_int init = sp_Random_new_seed();
+      sp_kernel_seed = init;
+      sp_krand_srand((uint64_t)init);
+    }
+    return &sp_krand_state;
+  }
+  return &r->state;
+}
+
+/* Fill `dst[0..len-1]` with little-endian bytes drawn 4 bytes per PCG32 step,
+   keeping the 64-bit state register-resident across the loop (preventing
+   char* aliasing reloads). */
+static void sp_random_fill_bytes(uint64_t *state, unsigned char *dst, size_t len) {
+  uint64_t s = *state;
+  size_t i = 0;
+  for (; i + 4 <= len; i += 4) {
+    uint32_t w = sp_pcg32_step(&s);
+    dst[i]     = (unsigned char)(w);
+    dst[i + 1] = (unsigned char)(w >> 8);
+    dst[i + 2] = (unsigned char)(w >> 16);
+    dst[i + 3] = (unsigned char)(w >> 24);
+  }
+  if (i < len) {
+    uint32_t w = sp_pcg32_step(&s);
+    for (; i < len; i++, w >>= 8) dst[i] = (unsigned char)(w & 0xffu);
+  }
+  *state = s;
+}
+
 static uint64_t sp_random_raw_next(sp_Random *r) {
   if (r == &sp_random_default) return sp_krand_next();
-  uint64_t hi = sp_pcg32_adv(&r->state);
-  return (hi << 32) | sp_pcg32_adv(&r->state);
+  uint64_t hi = sp_pcg32_step(&r->state);
+  return (hi << 32) | sp_pcg32_step(&r->state);
 }
 
 /* Uniform uint64_t in [0, bound) for bound >= 1 without modulo bias.
@@ -237,7 +278,10 @@ sp_Random *sp_random_default_get(void) {
 const char *sp_Random_bytes(sp_Random *r, sp_int n) {SP_GC_ROOT(r);
   if (n < 0) sp_raise_cls("ArgumentError", "negative string size (or size too big)");
   char *b = sp_str_alloc((size_t)n);
-  for (sp_int i = 0; i < n; i++) b[i] = (char)(sp_random_next(r) & 0xff);
+  if (n > 0) {
+    if (!r) memset(b, 0, (size_t)n);
+    else sp_random_fill_bytes(sp_random_state(r), (unsigned char *)b, (size_t)n);
+  }
   b[n] = 0;
   sp_str_set_len(b, (size_t)n);
   sp_str_mark_binary(b);
@@ -350,33 +394,35 @@ sp_int sp_kernel_srand(sp_int seed) {
   sp_krand_srand((uint64_t)seed);
   return prev;
 }
-/* Random#rand(Bignum bound): a uniform Bigint in [0, bound). Composed from
-   32-bit chunks of the instance stream; accumulating two extra chunks past
-   the bound keeps the modulo bias around 2^-64. A non-positive bound raises
-   ArgumentError like the sp_int form (#3058). */
-typedef struct sp_Bigint sp_Bigint;
-extern sp_Bigint *sp_bigint_new_int(int64_t v);
-extern sp_Bigint *sp_bigint_mul(sp_Bigint *a, sp_Bigint *b);
-extern sp_Bigint *sp_bigint_add(sp_Bigint *a, sp_Bigint *b);
-extern sp_Bigint *sp_bigint_mod(sp_Bigint *a, sp_Bigint *b);
-extern int sp_bigint_cmp(sp_Bigint *a, sp_Bigint *b);
-extern const char *sp_bigint_to_s(sp_Bigint *b);
+/* Random#rand(Bignum bound): a uniform Bigint in [0, bound) with zero modulo
+   bias, via rejection sampling on `bits = sp_bigint_bit_length(bound)` drawn
+   directly into a little-endian byte buffer (stack for <= 1024 bits, heap
+   fallback above). Since 2^(bits - 1) <= bound < 2^bits, each draw succeeds
+   with probability >= 1/2 (expected <= 2 draws), avoiding per-word Bigint
+   multiplications and final modulo. A non-positive bound raises ArgumentError
+   like the sp_int form (#3058). */
+extern sp_Bigint *sp_bigint_from_le_bytes(int negative, const unsigned char *bytes, size_t n);
 sp_Bigint *sp_bigint_rand(sp_Random *r, sp_Bigint *bound) {SP_GC_ROOT(r);
   SP_GC_ROOT(bound);
-  sp_Bigint *zero = sp_bigint_new_int(0);
-  SP_GC_ROOT(zero);
-  if (sp_bigint_cmp(bound, zero) <= 0)
+  if (sp_bigint_sign(bound) <= 0)
     sp_raise_cls("ArgumentError", sp_sprintf("invalid argument - %s", sp_bigint_to_s(bound)));
-  sp_Bigint *acc = zero;
-  SP_GC_ROOT(acc);
-  sp_Bigint *b32 = sp_bigint_new_int((int64_t)1 << 32);
-  SP_GC_ROOT(b32);
-  int extra = 2;
-  while (extra > 0) {
-    sp_Bigint *chunk = sp_bigint_new_int((int64_t)(sp_random_next(r) & 0xffffffffULL));
-    SP_GC_ROOT(chunk);
-    acc = sp_bigint_add(sp_bigint_mul(acc, b32), chunk);
-    if (sp_bigint_cmp(acc, bound) >= 0) extra--;
+  if (!r) return sp_bigint_new_int(0);
+  intptr_t bits = sp_bigint_bit_length(bound);
+  if (bits <= 0) return sp_bigint_new_int(0);
+  size_t nbytes = ((size_t)bits + 7u) >> 3;
+  unsigned int rem_bits = (unsigned int)(bits & 7);
+  unsigned char top_mask = rem_bits ? (unsigned char)((1u << rem_bits) - 1u) : 0xffu;
+  unsigned char sb[128];
+  unsigned char *buf = (nbytes <= sizeof(sb)) ? sb : (unsigned char *)malloc(nbytes);
+  if (!buf) sp_raise_cls("NoMemoryError", "failed to allocate memory");
+  uint64_t *state = sp_random_state(r);
+  sp_Bigint *cand;
+  for (;;) {
+    sp_random_fill_bytes(state, buf, nbytes);
+    buf[nbytes - 1] &= top_mask;
+    cand = sp_bigint_from_le_bytes(0, buf, nbytes);
+    if (sp_bigint_cmp(cand, bound) < 0) break;
   }
-  return sp_bigint_mod(acc, bound);
+  if (buf != sb) free(buf);
+  return cand;
 }

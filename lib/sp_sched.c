@@ -176,9 +176,8 @@ int                   sp_active_workers = 1;   /* exported: worker count */   /*
 static int            g_nparked  = 0;   /* workers parked at the barrier right now */
 /* The fiber each parked worker was running when it published its roots (a green
    thread, or the worker's root fiber for an idle/main worker). The collector
-   marks these: green-thread fibers are also reached via sp_fiber_list_head, but a
-   worker's root fiber is not on that list, so without this a helper collector
-   would miss the main thread's top-level roots. */
+   marks these so a helper collector does not miss another worker's running
+   chain or the main thread's top-level roots. */
 static sp_Fiber      *g_parked_fiber[2 * SP_MAX_WORKERS];   /* up to 2 per worker: current + root */
 static int            g_n_parked_fiber = 0;
 static int            g_stw_active = 0; /* a collection is in progress */
@@ -1077,7 +1076,7 @@ void sp_stw_collect(void) { sp_stw_collect_impl(0); }
    any threaded program calling GC.start hung (#3781). Forced: an explicit
    request collects even when neither heap is over its trigger. */
 void sp_gc_collect_request(void) {
-  sp_gc_full_next = 1;   /* GC.start: a full collection (sp_gc_collect) */
+  SP_ATOMIC_STORE(&sp_gc_full_next, 1, __ATOMIC_RELAXED);   /* GC.start: a full collection (sp_gc_collect) */
 #ifdef SP_THREADS
   sp_stw_collect_impl(1);
 #else
@@ -1433,6 +1432,7 @@ static int         g_ev_any = 0;   /* non-zero once any worker has brought up it
 static unsigned long long g_ev_arms = 0, g_ev_adds = 0, g_ev_lost = 0, g_ev_timeouts = 0, g_ev_backstop = 0;
 #endif
 static sp_thread *g_all = NULL;          /* registry of live threads, for GC rooting */
+static uint64_t   g_reg_gen = 1;         /* bumped under REG_LOCK on every g_all mutation */
 
 #ifdef SP_EV_BACKEND
 /* Bring up the event set once, lazily: a program with no I/O park never pays
@@ -2298,6 +2298,7 @@ static void reg_add(sp_thread *t) {
   t->all_prev = NULL; t->all_next = g_all;
   if (g_all) g_all->all_prev = t;
   g_all = t;
+  g_reg_gen++;
   REG_UNLOCK();
 }
 /* Is any green thread other than the caller alive? A blocking syscall answers
@@ -2385,6 +2386,7 @@ static void reg_remove(sp_thread *t) {
   else if (g_all == t) g_all = t->all_next;
   if (t->all_next) t->all_next->all_prev = t->all_prev;
   t->all_prev = t->all_next = NULL;
+  g_reg_gen++;
   REG_UNLOCK();
 }
 
@@ -2459,9 +2461,8 @@ static void sp_sched_globals_mark(void) {
     sp_sched_mark_fiber_injects(g_main_root);
   }
 #ifdef SP_THREADS
-  /* Mark each parked worker's published roots. Reaches the per-worker root fibers
-     (idle/main workers) that are not on sp_fiber_list_head; green-thread fibers
-     are also covered here (harmless re-mark) and via the suspended-fibers hook. */
+  /* Mark each parked worker's published roots, reaching idle/main worker root
+     fibers as well as green-thread chains (harmless re-mark). */
   for (int i = 0; i < g_n_parked_fiber; i++) sp_fiber_mark_chain(g_parked_fiber[i]);   /* and the resumers waiting on it */
 #endif
   if (g_prev_globals_hook) g_prev_globals_hook();
@@ -3909,12 +3910,30 @@ sp_int sp_Thread_list_count(void) {
   REG_UNLOCK();
   return n;
 }
+static SP_TLS uint64_t   g_tlist_gen = 0;
+static SP_TLS sp_int     g_tlist_idx = 0;
+static SP_TLS sp_thread *g_tlist_cur = NULL;
+
 sp_thread *sp_Thread_list_at(sp_int i) {
-  if (i <= 0) return &g_main_thread;
+  if (i <= 0) {
+    g_tlist_gen = 0;
+    g_tlist_idx = 0;
+    g_tlist_cur = NULL;
+    return &g_main_thread;
+  }
   REG_LOCK();
-  sp_thread *t = g_all;
-  while (t && !thread_listed(t)) t = t->all_next;
-  for (sp_int k = 1; t && k < i; k++) do t = t->all_next; while (t && !thread_listed(t));
+  sp_thread *t;
+  if (g_tlist_gen == g_reg_gen && g_tlist_cur && i == g_tlist_idx + 1) {
+    t = g_tlist_cur->all_next;
+    while (t && !thread_listed(t)) t = t->all_next;
+  } else {
+    t = g_all;
+    while (t && !thread_listed(t)) t = t->all_next;
+    for (sp_int k = 1; t && k < i; k++) do t = t->all_next; while (t && !thread_listed(t));
+  }
+  g_tlist_gen = g_reg_gen;
+  g_tlist_idx = i;
+  g_tlist_cur = t;
   REG_UNLOCK();
   return t ? t : &g_main_thread;
 }
@@ -5644,8 +5663,9 @@ sp_thread *sp_Thread_raise(sp_thread *t, const char *cls, const char *msg, void 
 
 static void sp_queue_scan(void *p) {
   sp_queue *q = (sp_queue *)p;
+  sp_int mask = q->cap - 1;
   for (sp_int i = 0; i < q->len; i++)
-    sp_mark_rbval(q->buf[(q->head + i) % q->cap]);
+    sp_mark_rbval(q->buf[(q->head + i) & mask]);
 }
 static void sp_queue_fin(void *p) { sp_queue *q = (sp_queue *)p; free(q->buf); }
 
@@ -5749,9 +5769,11 @@ static int sp_queue_push_impl(sp_queue *q, sp_RbVal v, int non_block,
   }
   if (q->len == q->cap) {
     sp_int nc = q->cap * 2;
-    sp_RbVal *nb = (sp_RbVal *)malloc(sizeof(sp_RbVal) * nc);
+    sp_RbVal *nb = (sp_RbVal *)malloc(sizeof(sp_RbVal) * (size_t)nc);
     if (!nb) { wl_unlock(&q->wl); sp_raise_cls("NoMemoryError", "failed to grow queue"); }
-    for (sp_int i = 0; i < q->len; i++) nb[i] = q->buf[(q->head + i) % q->cap];
+    sp_int first = q->cap - q->head;
+    memcpy(nb, q->buf + q->head, sizeof(sp_RbVal) * (size_t)first);
+    if (q->head > 0) memcpy(nb + first, q->buf, sizeof(sp_RbVal) * (size_t)q->head);
     free(q->buf);
     q->buf = nb; q->cap = nc; q->head = 0;
   }
@@ -5763,7 +5785,7 @@ static int sp_queue_push_impl(sp_queue *q, sp_RbVal v, int non_block,
      collection clears the bit: the barrier has to follow the last point
      that can collect, as run_thread_once's second one does. */
   sp_gc_wb((void *)q);
-  q->buf[(q->head + q->len) % q->cap] = v;
+  q->buf[(q->head + q->len) & (q->cap - 1)] = v;
   q->len++;
   sp_thread *w = wl_take_one(&q->pop_waiters);   /* hand the new value to a waiting popper */
   wl_unlock(&q->wl);
@@ -5787,7 +5809,7 @@ sp_bool sp_Queue_push_timeout(sp_queue *q, sp_RbVal v, double seconds) {
    freed slot goes to a parked pusher. */
 static sp_RbVal sp_queue_take(sp_queue *q) {
   sp_RbVal v = q->buf[q->head];
-  q->head = (q->head + 1) % q->cap;
+  q->head = (q->head + 1) & (q->cap - 1);
   q->len--;
   sp_thread *w = q->max > 0 ? wl_take_one(&q->push_waiters) : NULL;   /* a slot freed up */
   wl_unlock(&q->wl);
@@ -6118,18 +6140,24 @@ void sp_Monitor_exit(sp_mutex *m) {
 /* Every read and write of `owner` outside the scheduler lock is atomic, since
    the uncontended lock/unlock paths above no longer take it. */
 sp_bool sp_Mutex_try_lock(sp_mutex *m) {
-  sp_mutex_held_reserve(g_current);
-  SCHED_LOCK();
-  sp_bool r;
-  if (sp_mutex_mine(m, g_current) && m->reentrant) { m->depth++; r = 1; }
-  else {
-    sp_thread *expect = NULL;
-    r = SP_ATOMIC_CAS(&m->owner, &expect, g_current, 0,
-                                    __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 1 : 0;
-    if (r) { SP_ATOMIC_STORE(&m->owner_fiber, sp_fiber_current_uid(), __ATOMIC_RELAXED); sp_mutex_held_link(m, g_current); }
+  sp_thread *self = g_current;
+  sp_thread *cur = SP_ATOMIC_LOAD(&m->owner, __ATOMIC_RELAXED);
+  if (cur != NULL) {
+    if (cur == self && m->reentrant &&
+        SP_ATOMIC_LOAD(&m->owner_fiber, __ATOMIC_RELAXED) == sp_fiber_current_uid()) {
+      m->depth++;
+      return 1;
+    }
+    return 0;
   }
-  SCHED_UNLOCK();
-  return r;
+  sp_mutex_held_reserve(self);
+  sp_thread *expect = NULL;
+  if (!SP_ATOMIC_CAS(&m->owner, &expect, self, 0,
+                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+    return 0;
+  SP_ATOMIC_STORE(&m->owner_fiber, sp_fiber_current_uid(), __ATOMIC_RELAXED);
+  sp_mutex_held_link(m, self);
+  return 1;
 }
 sp_bool sp_Mutex_locked(sp_mutex *m) { return SP_ATOMIC_LOAD(&m->owner, __ATOMIC_SEQ_CST) != NULL; }
 sp_bool sp_Mutex_owned(sp_mutex *m)  { return sp_mutex_mine(m, g_current); }
@@ -6212,21 +6240,16 @@ static sp_RbVal sp_CondVar_wait_timeout_impl(sp_condvar *cv, sp_mutex *m, double
    this path does not touch it. */
 static sp_RbVal sp_CondVar_wait_nb_impl(sp_condvar *cv, sp_mutex *m) {
   (void)cv;
-  SCHED_LOCK();
-  if (!sp_mutex_mine(m, g_current)) {
-    SCHED_UNLOCK();
+  sp_thread *self = g_current;
+  if (!sp_mutex_mine(m, self))
     sp_mutex_unlock_raise(m);
-  }
-  if (sp_thread_inject_pending(g_current)) {
-    SCHED_UNLOCK();
+  if (sp_thread_inject_pending(self))
     sp_fiber_fire_inject_if_pending();
-    SCHED_LOCK();
-  }
   sp_fiber_defer_inject();
-  sp_mutex_held_unlink(m, g_current);
+  sp_mutex_held_unlink(m, self);
   SP_ATOMIC_STORE(&m->owner, NULL, __ATOMIC_SEQ_CST);
-  sp_mutex_wake_waiter(m);   /* under m's own wait lock */
-  SCHED_UNLOCK();
+  if (SP_ATOMIC_LOAD(&m->nwaiters, __ATOMIC_SEQ_CST) != 0)
+    sp_mutex_wake_waiter(m);   /* under m's own wait lock */
   sp_mutex_relock(m, 1);
   sp_fiber_undefer_inject();
   sp_fiber_fire_inject_if_pending();
@@ -6372,6 +6395,7 @@ static void sp_sched_fork_child(void) {
     t->all_prev = t->all_next = NULL;
   }
   g_all = NULL;   /* (the main thread is no entry of it) */
+  g_reg_gen++;
   /* the run queues, the timers, the I/O waiters and the counts: all theirs */
   memset(&g_grq, 0, sizeof g_grq);
   memset(g_lrq, 0, sizeof g_lrq);

@@ -58,7 +58,7 @@ puts msg { "s".instance_eval("Nope") }
 puts msg { Outer.instance_eval("Nope") }
 puts msg { Outer.singleton_class.class_eval("Nope") }
 puts msg { class << Outer; Nope; end }
-puts msg { class << "s"; Nope; end }
+puts msg { class << +"s"; Nope; end }
 puts msg { Object.new.instance_eval("Nope") }
 puts msg { instance_eval("Nope") }
 puts msg { Mod.module_eval("Nope") }

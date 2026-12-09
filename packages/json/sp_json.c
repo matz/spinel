@@ -18,6 +18,9 @@
 sp_Bigint *sp_bigint_new_str(const char *s, int base);   /* the runtime archive (sp_bigint.c) */
 const char *sp_poly_to_s(sp_RbVal v);                   /* the runtime archive (sp_poly_cold.c) */
 const char *sp_str_inspect(const char *s);              /* the runtime archive (sp_str_cold.c) */
+typedef struct sp_SymPolyHash sp_SymPolyHash;
+sp_SymPolyHash *sp_SymPolyHash_new(void);               /* the runtime archive (sp_poly_cold.c) */
+sp_RbVal sp_poly_set_poly(sp_RbVal v, sp_RbVal key, sp_RbVal val); /* the runtime archive (sp_poly_cold.c) */
 
 /* A 0xff-marked rodata literal, so sp_str_byte_len reads its length correctly
    (matches spinel_rt.h's SPL). Used for the fixed tokens true/false/null. */
@@ -86,24 +89,25 @@ SP_COLD static SP_NOINLINE void jb_grow_heap(jbuf *b, size_t cap) {
   b->p = b->heap = q;
   b->cap = cap;
 }
-static void jb_add(jbuf *b, const char *s, size_t n) {
-  if (SP_UNLIKELY(n >= b->cap - b->len)) {
-    if (n > SIZE_MAX - b->len - 1) sp_oom_die();
-    size_t need = b->len + n + 1;
-    size_t cap = need > SIZE_MAX / 2 ? need : need * 2;
-    if (b->heap) jb_grow_heap(b, cap);
-    else if (b->stk) {
-      char *q = (char *)malloc(cap);
-      if (!q) sp_oom_die();
-      if (b->len) memcpy(q, b->p, b->len);
-      b->p = q; b->stk = 0;
-      b->cap = cap;
-    } else {
-      b->p = (char *)realloc(b->p, cap);
-      if (!b->p) sp_oom_die();
-      b->cap = cap;
-    }
+SP_COLD static SP_NOINLINE void jb_grow(jbuf *b, size_t n) {
+  if (n > SIZE_MAX - b->len - 1) sp_oom_die();
+  size_t need = b->len + n + 1;
+  size_t cap = need > SIZE_MAX / 2 ? need : need * 2;
+  if (b->heap) jb_grow_heap(b, cap);
+  else if (b->stk) {
+    char *q = (char *)malloc(cap);
+    if (!q) sp_oom_die();
+    if (b->len) memcpy(q, b->p, b->len);
+    b->p = q; b->stk = 0;
+    b->cap = cap;
+  } else {
+    b->p = (char *)realloc(b->p, cap);
+    if (!b->p) sp_oom_die();
+    b->cap = cap;
   }
+}
+static SP_ALWAYS_INLINE inline void jb_add(jbuf *b, const char *s, size_t n) {
+  if (SP_UNLIKELY(n >= b->cap - b->len)) jb_grow(b, n);
   memcpy(b->p + b->len, s, n);
   b->len += n;
 }
@@ -111,8 +115,8 @@ static void jb_add(jbuf *b, const char *s, size_t n) {
    jb_add's room for a terminator), where a one-byte copy through jb_add was a
    call and a memcpy per comma and colon */
 static inline void jb_c(jbuf *b, char c) {
-  if (b->cap - b->len >= 2) { b->p[b->len++] = c; return; }
-  jb_add(b, &c, 1);
+  if (SP_UNLIKELY(b->cap - b->len < 2)) jb_grow(b, 1);
+  b->p[b->len++] = c;
 }
 /* Hand the buffer to the collector before running code that may not come back.
    The allocation here can collect, and that is safe at exactly this moment:
@@ -285,36 +289,73 @@ static void jb_u16(jbuf *b, unsigned u) {
                 "0123456789abcdef"[(u >> 4) & 15], "0123456789abcdef"[u & 15] };
   jb_add(b, t, 6);
 }
+static const char *jb_plain_prefix_script(const char *p, const char *end) {
+  while (end - p >= JB_SCAN_BYTES) {
+    unsigned char special = 0;
+    for (int i = 0; i < JB_SCAN_BYTES; i++) {
+      unsigned char c = (unsigned char)p[i];
+      special |= (c < 0x20) | (c >= 0x80) | (c == '"') | (c == '\\') | (c == '/');
+    }
+    if (special) break;
+    p += JB_SCAN_BYTES;
+  }
+  return p;
+}
 static SP_NOINLINE void jb_strn_esc(jbuf *b, const char *s, size_t n) {
   jb_c(b, '"');
-  const unsigned char *p = (const unsigned char *)s, *end = p + (s ? n : 0);
-  while (p < end) {
-    unsigned c = *p;
-    if (c < 0x80) {
-      char e = jb_esc[c];
-      if (!e && c == '/' && (b->esc & JB_ESC_SCRIPT)) e = '/';
-      if (!e) jb_c(b, (char)c);
-      else if (e == 'u') jb_u16(b, c);
-      else { char t[2] = { '\\', e }; jb_add(b, t, 2); }
-      p++;
-      continue;
+  if (s) {
+    const unsigned char *run = (const unsigned char *)s;
+    const unsigned char *p = run, *end = run + n;
+    const unsigned char *next_scan = n >= JB_SCAN_BYTES ? p : end;
+    int ascii = (b->esc & JB_ESC_ASCII) != 0;
+    int script = (b->esc & JB_ESC_SCRIPT) != 0;
+    while (p < end) {
+      unsigned c = *p;
+      if (c < 0x80) {
+        char e = jb_esc[c];
+        if (!e && c == '/' && script) e = '/';
+        if (!e) {
+          if (p >= next_scan) {
+            p = (const unsigned char *)(script
+                  ? jb_plain_prefix_script((const char *)p, (const char *)end)
+                  : jb_plain_prefix((const char *)p, (const char *)end));
+            next_scan = end - p >= JB_SCAN_BYTES ? p + JB_SCAN_BYTES : end;
+            continue;
+          }
+          p++;
+          continue;
+        }
+        if (p > run) jb_add(b, (const char *)run, (size_t)(p - run));
+        if (e == 'u') jb_u16(b, c);
+        else { char t[2] = { '\\', e }; jb_add(b, t, 2); }
+        run = ++p;
+        continue;
+      }
+      size_t k = jb_utf8_len(p, end);
+      if (!k) {
+        if (!b->raw) jb_bad_utf8(b, s, n);
+        p++;   /* a re-read user document's byte, kept as is in the run */
+        continue;
+      }
+      if (ascii) {
+        if (p > run) jb_add(b, (const char *)run, (size_t)(p - run));
+        unsigned cp = k == 2 ? (c & 0x1Fu) : k == 3 ? (c & 0x0Fu) : (c & 0x07u);
+        for (size_t i = 1; i < k; i++) cp = (cp << 6) | (p[i] & 0x3Fu);
+        if (cp >= 0x10000) { cp -= 0x10000; jb_u16(b, 0xD800 + (cp >> 10)); jb_u16(b, 0xDC00 + (cp & 0x3FF)); }
+        else jb_u16(b, cp);
+        p += k;
+        run = p;
+      } else if (script && k == 3 && c == 0xE2 && p[1] == 0x80 && (p[2] == 0xA8 || p[2] == 0xA9)) {
+        /* U+2028 (E2 80 A8) and U+2029 (E2 80 A9) under script_safe */
+        if (p > run) jb_add(b, (const char *)run, (size_t)(p - run));
+        jb_u16(b, p[2] == 0xA8 ? 0x2028u : 0x2029u);
+        p += 3;
+        run = p;
+      } else {
+        p += k;
+      }
     }
-    size_t k = jb_utf8_len(p, end);
-    if (!k) {
-      if (!b->raw) jb_bad_utf8(b, s, n);
-      jb_c(b, (char)c);   /* a re-read user document's byte, as it is */
-      p++;
-      continue;
-    }
-    unsigned cp = k == 2 ? (c & 0x1Fu) : k == 3 ? (c & 0x0Fu) : (c & 0x07u);
-    for (size_t i = 1; i < k; i++) cp = (cp << 6) | (p[i] & 0x3Fu);
-    if (b->esc & JB_ESC_ASCII) {
-      if (cp >= 0x10000) { cp -= 0x10000; jb_u16(b, 0xD800 + (cp >> 10)); jb_u16(b, 0xDC00 + (cp & 0x3FF)); }
-      else jb_u16(b, cp);
-    }
-    else if (cp == 0x2028 || cp == 0x2029) jb_u16(b, cp);
-    else jb_add(b, (const char *)p, k);
-    p += k;
+    if (p > run) jb_add(b, (const char *)run, (size_t)(p - run));
   }
   jb_c(b, '"');
 }
@@ -375,7 +416,7 @@ static void sp_json_key_b(jbuf *b, sp_RbVal k) {
      an Array, an object of the program's own. It is written through this
      buffer, so the walk's options escape it too, and rooted while the buffer
      grows. */
-  if (k.tag == SP_TAG_OBJ) jb_to_heap(b);
+  if (k.tag == SP_TAG_OBJ || k.tag == SP_TAG_CLASS) jb_to_heap(b);
   const char *kt = sp_poly_to_s_fn ? sp_poly_to_s_fn(k) : "";
   SP_GC_ROOT_STR(kt);
   jb_rstr(b, kt);
@@ -932,6 +973,7 @@ static void sp_json_val_b(jbuf *b, sp_RbVal v, int depth) {
     if (kind == 1) {  /* array */
       if (depth >= sp_json_max_depth(b)) sp_json_too_deep(b);
       sp_int n = sp_json_len_fn(v);
+      if (n == 0) { jb_add(b, "[]", 2); return; }
       jb_c(b, '[');
       for (sp_int i = 0; i < n; i++) {
         /* an element's own #to_json may have shortened the Array */
@@ -945,17 +987,20 @@ static void sp_json_val_b(jbuf *b, sp_RbVal v, int depth) {
     /* kind == 2: hash */
     if (depth >= sp_json_max_depth(b)) sp_json_too_deep(b);
     sp_int n = sp_json_len_fn(v);
+    if (n == 0) { jb_add(b, "{}", 2); return; }
     jb_c(b, '{');
+    /* the pair outlives the Hash slot it came from while the key's #to_s
+       runs, should that #to_s take it out of the Hash; hoisted out of the
+       loop so each entry avoids pushing and popping two GC roots */
+    sp_RbVal k = sp_box_nil(), val = sp_box_nil();
+    SP_GC_ROOT_RBVAL(k);
+    SP_GC_ROOT_RBVAL(val);
     for (sp_int i = 0; i < n; i++) {
-      /* a key's own #to_s may have emptied the Hash */
-      if (i >= sp_json_len_fn(v)) break;
+      /* a key's own #to_s may have emptied the Hash (only after user code
+         moves the buffer onto the heap) */
+      if (i && b->heap && i >= sp_json_len_fn(v)) break;
       if (i) jb_c(b, ',');
-      sp_RbVal k, val;
       sp_json_hpair_fn(v, i, &k, &val);
-      /* the pair outlives the Hash slot it came from while the key's #to_s
-         runs, should that #to_s take it out of the Hash */
-      SP_GC_ROOT_RBVAL(k);
-      SP_GC_ROOT_RBVAL(val);
       b->hook_depth = depth + 1;   /* (a key's own hook runs inside the Hash, as the State's depth is there) */
       sp_json_key_b(b, k);
       jb_c(b, ':');
@@ -998,8 +1043,37 @@ static void sp_json_val_b(jbuf *b, sp_RbVal v, int depth) {
    containers multiline with the closer at the parent's indent; empty
    containers stay "{}" / "[]". Scalars delegate to the flat serializer. */
 
-static void sp_json_indent(jbuf *b, int depth) {
-  for (int i = 0; i < depth; i++) jb_add(b, "  ", 2);
+static const char sp_json_indent_buf[67] =
+  ",\n"
+  "        " "        " "        " "        "
+  "        " "        " "        " "        ";
+SP_COLD static SP_NOINLINE void sp_json_indent_deep(jbuf *b, int comma, int depth) {
+  const char *src = comma ? sp_json_indent_buf : sp_json_indent_buf + 1;
+  size_t pfx = comma ? 2 : 1;
+  jb_add(b, src, pfx + 64);
+  int rem = depth - 32;
+  while (rem > 32) {
+    jb_add(b, sp_json_indent_buf + 2, 64);
+    rem -= 32;
+  }
+  jb_add(b, sp_json_indent_buf + 2, (size_t)rem * 2);
+}
+static inline void sp_json_indent_line(jbuf *b, int comma, int depth) {
+  if (SP_LIKELY(depth <= 32)) {
+    const char *src = comma ? sp_json_indent_buf : sp_json_indent_buf + 1;
+    size_t n = (comma ? 2u : 1u) + (size_t)depth * 2u;
+    if (SP_LIKELY(n <= 16 && b->cap - b->len > 16)) {
+      /* Fixed 16-byte copy: compiles to a single vector load/store with no
+         libc memcpy call; both src (>= 65 bytes) and dst (> 16 bytes free)
+         are strictly in bounds, and b->len advances by the exact length n. */
+      memcpy(b->p + b->len, src, 16);
+      b->len += n;
+      return;
+    }
+    jb_add(b, src, n);
+    return;
+  }
+  sp_json_indent_deep(b, comma, depth);
 }
 
 static void sp_json_pretty_val(jbuf *b, sp_RbVal v, int depth);
@@ -1039,13 +1113,10 @@ static void sp_json_pretty_val(jbuf *b, sp_RbVal v, int depth) {
         jb_c(b, '[');
         for (sp_int i = 0; i < n; i++) {
           if (i && b->heap && i >= sp_json_len_fn(v)) break;
-          if (i) jb_c(b, ',');
-          jb_c(b, '\n');
-          sp_json_indent(b, depth + 1);
+          sp_json_indent_line(b, i != 0, depth + 1);
           sp_json_pretty_val(b, sp_json_aref_fn(v, i), depth + 1);
         }
-        jb_c(b, '\n');
-        sp_json_indent(b, depth);
+        sp_json_indent_line(b, 0, depth);
         jb_c(b, ']');
         return;
       }
@@ -1054,22 +1125,19 @@ static void sp_json_pretty_val(jbuf *b, sp_RbVal v, int depth) {
       sp_int n = sp_json_len_fn(v);
       if (n == 0) { jb_add(b, "{}", 2); return; }
       jb_c(b, '{');
+      sp_RbVal k = sp_box_nil(), val = sp_box_nil();
+      SP_GC_ROOT_RBVAL(k);
+      SP_GC_ROOT_RBVAL(val);
       for (sp_int i = 0; i < n; i++) {
-        if (i >= sp_json_len_fn(v)) break;   /* as in the compact walk */
-        if (i) jb_c(b, ',');
-        jb_c(b, '\n');
-        sp_json_indent(b, depth + 1);
-        sp_RbVal k, val;
+        if (i && b->heap && i >= sp_json_len_fn(v)) break;   /* as in the compact walk */
+        sp_json_indent_line(b, i != 0, depth + 1);
         sp_json_hpair_fn(v, i, &k, &val);
-        SP_GC_ROOT_RBVAL(k);
-        SP_GC_ROOT_RBVAL(val);
         b->hook_depth = depth + 1;   /* (as in the compact walk) */
         sp_json_key_b(b, k);
         jb_add(b, ": ", 2);
         sp_json_pretty_val(b, val, depth + 1);
       }
-      jb_c(b, '\n');
-      sp_json_indent(b, depth);
+      sp_json_indent_line(b, 0, depth);
       jb_c(b, '}');
       return;
     }
@@ -1144,14 +1212,14 @@ const char *sp_json_generate_with(sp_RbVal v, int esc, int allow_nan, int limit_
    itself: `held`, an array the parse roots, made at the first key cached. */
 #define JP_KEYS 63
 #define JP_KEY_MAX 55
-typedef struct { const char *key; size_t len; } jkey;
+typedef struct { const char *key; size_t len; sp_sym sym; } jkey;
 typedef struct {
   const char *p, *end;
   const char *start;
   int allow_duplicate_key;
-  /* JSON.parse's allow_nan, allow_trailing_comma and
-     allow_control_characters */
-  int allow_nan, allow_trailing_comma, allow_control_characters;
+  /* JSON.parse's allow_nan, allow_trailing_comma,
+     allow_control_characters, and symbolize_names */
+  int allow_nan, allow_trailing_comma, allow_control_characters, symbolize;
   sp_int max_nesting;           /* zero disables the nesting check */
   int in_array;                 /* arrays open around the read */
   int nkeys; jkey keys[JP_KEYS];   /* by length, then bytes */
@@ -1217,28 +1285,40 @@ static SP_NORETURN void jp_raise(jrd *j, const char *at, const char *msg, int fr
   sp_raise_parse_error("JSON::ParserError", m, line, column);
 }
 /* Whitespace, and the comments json 2.18.0 takes by default between tokens
-   (`// ...` to the end of the line, `/ * ... * /`). */
-static void jp_ws(jrd *j) {
-  while (j->p < j->end) {
-    char c = *j->p;
-    if (c == ' ' || c == '\t' || c == '\n' || c == '\r') { j->p++; continue; }
-    if (c != '/') break;
-    const char *start = j->p++;
-    if (j->p < j->end && *j->p == '/') {
-      const char *nl = memchr(j->p, '\n', (size_t)(j->end - j->p));
-      j->p = nl ? nl + 1 : j->end;
+   (`// ...` to the end of the line, `/ * ... * /`). Comments are rare so
+   keep them out-of-line and inline the whitespace fast path. */
+SP_COLD static SP_NOINLINE void jp_ws_comment(jrd *j) {
+  const char *start = j->p++;
+  if (j->p < j->end && *j->p == '/') {
+    const char *nl = (const char *)memchr(j->p, '\n', (size_t)(j->end - j->p));
+    j->p = nl ? nl + 1 : j->end;
+  } else if (j->p < j->end && *j->p == '*') {
+    j->p++;
+    for (;;) {
+      const char *star = (const char *)memchr(j->p, '*', (size_t)(j->end - j->p));
+      if (!star) jp_raise(j, start, "unterminated comment, expected closing '*/'", 0);
+      j->p = star + 1;
+      if (j->p < j->end && *j->p == '/') { j->p++; break; }
     }
-    else if (j->p < j->end && *j->p == '*') {
-      j->p++;
-      for (;;) {
-        const char *star = memchr(j->p, '*', (size_t)(j->end - j->p));
-        if (!star) jp_raise(j, start, "unterminated comment, expected closing '*/'", 0);
-        j->p = star + 1;
-        if (j->p < j->end && *j->p == '/') { j->p++; break; }
-      }
-    }
-    else jp_raise(j, start, "unexpected token ", 1);
+  } else {
+    jp_raise(j, start, "unexpected token ", 1);
   }
+}
+static inline void jp_ws(jrd *j) {
+  const char *p = j->p, *end = j->end;
+  while (p < end) {
+    unsigned char c = (unsigned char)*p;
+    if (c > ' ') {
+      if (SP_LIKELY(c != '/')) break;
+      j->p = p;
+      jp_ws_comment(j);
+      p = j->p;
+      continue;
+    }
+    if (c == ' ' || c == '\t' || c == '\n' || c == '\r') { p++; continue; }
+    break;
+  }
+  j->p = p;
 }
 static sp_RbVal jp_value(jrd *j, int depth);
 
@@ -1252,23 +1332,157 @@ static void jp_check_nesting(jrd *j, int depth) {
 }
 
 /* The four hex digits at `h` (the input holds them), or -1. */
-static long jp_hex4(const char *h) {
-  long cp = 0;
-  for (int i = 0; i < 4; i++) {
-    char c = h[i];
-    cp <<= 4;
-    if (c >= '0' && c <= '9') cp |= c - '0';
-    else if (c >= 'a' && c <= 'f') cp |= c - 'a' + 10;
-    else if (c >= 'A' && c <= 'F') cp |= c - 'A' + 10;
-    else return -1;
-  }
-  return cp;
+static const signed char jp_hex_val[256] = {
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+   0, 1, 2, 3, 4, 5, 6, 7, 8, 9,-1,-1,-1,-1,-1,-1,
+  -1,10,11,12,13,14,15,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,10,11,12,13,14,15,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+};
+static inline long jp_hex4(const char *h) {
+  int a = jp_hex_val[(unsigned char)h[0]];
+  int b = jp_hex_val[(unsigned char)h[1]];
+  int c = jp_hex_val[(unsigned char)h[2]];
+  int d = jp_hex_val[(unsigned char)h[3]];
+  if ((a | b | c | d) < 0) return -1;
+  return (long)((a << 12) | (b << 8) | (c << 4) | d);
 }
-static void jp_utf8(jbuf *b, unsigned cp) {
-  if (cp < 0x80) jb_c(b, (char)cp);
-  else if (cp < 0x800) { jb_c(b, (char)(0xC0 | (cp >> 6))); jb_c(b, (char)(0x80 | (cp & 0x3F))); }
-  else if (cp < 0x10000) { jb_c(b, (char)(0xE0 | (cp >> 12))); jb_c(b, (char)(0x80 | ((cp >> 6) & 0x3F))); jb_c(b, (char)(0x80 | (cp & 0x3F))); }
-  else { jb_c(b, (char)(0xF0 | (cp >> 18))); jb_c(b, (char)(0x80 | ((cp >> 12) & 0x3F))); jb_c(b, (char)(0x80 | ((cp >> 6) & 0x3F))); jb_c(b, (char)(0x80 | (cp & 0x3F))); }
+/* Advance P over plain JSON string bytes (not '"', not '\\', and not < 0x20),
+   ORing bit 7 of all skipped bytes into *hi_out. Returns the first special
+   byte or end. Uses 8-byte SWAR for leading/trailing short spans (so short
+   keys land directly on '"' with no scalar re-scan) and 16-byte vectorizable
+   blocks across long runs. */
+/* Out-of-line continuation of jp_scan_plain for runs >= 8 bytes: 16-byte
+   compiler-vectorizable blocks followed by 8-byte SWAR and scalar tail. */
+static SP_NOINLINE const char *jp_scan_plain_long(const char *p, const char *end, unsigned char *hi_out) {
+  unsigned char hi = *hi_out;
+  while (end - p >= JB_SCAN_BYTES) {
+    unsigned char special = 0, b_or = 0;
+    for (int i = 0; i < JB_SCAN_BYTES; i++) {
+      unsigned char c = (unsigned char)p[i];
+      b_or |= c;
+      special |= (c < 0x20) | (c == '"') | (c == '\\');
+    }
+    if (special) break;
+    hi |= b_or;
+    p += JB_SCAN_BYTES;
+  }
+#if !defined(SP_PORTABLE) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && (defined(__GNUC__) || defined(__clang__))
+  while (end - p >= 8) {
+    uint64_t w;
+    memcpy(&w, p, 8);
+    uint64_t xq = w ^ 0x2222222222222222ULL;
+    uint64_t xb = w ^ 0x5c5c5c5c5c5c5c5cULL;
+    uint64_t m = ((~((w | 0x8080808080808080ULL) - 0x2020202020202020ULL) & ~w)
+                | ((xq - 0x0101010101010101ULL) & ~xq)
+                | ((xb - 0x0101010101010101ULL) & ~xb))
+               & 0x8080808080808080ULL;
+    if (m) {
+      unsigned idx = (unsigned)SP_CTZ64(m) >> 3;
+      if (idx && ((w & ((1ULL << (idx * 8)) - 1)) & 0x8080808080808080ULL)) hi |= 0x80;
+      *hi_out = hi;
+      return p + idx;
+    }
+    if (w & 0x8080808080808080ULL) hi |= 0x80;
+    p += 8;
+  }
+#endif
+  while (p < end) {
+    unsigned char c = (unsigned char)*p;
+    if (c < 0x20 || c == '"' || c == '\\') break;
+    hi |= c;
+    p++;
+  }
+  *hi_out = hi;
+  return p;
+}
+static inline const char *jp_scan_plain(const char *p, const char *end, unsigned char *hi_out) {
+#if !defined(SP_PORTABLE) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && (defined(__GNUC__) || defined(__clang__))
+  if (SP_LIKELY(end - p >= 8)) {
+    uint64_t w;
+    memcpy(&w, p, 8);
+    uint64_t xq = w ^ 0x2222222222222222ULL;
+    uint64_t xb = w ^ 0x5c5c5c5c5c5c5c5cULL;
+    uint64_t m = ((~((w | 0x8080808080808080ULL) - 0x2020202020202020ULL) & ~w)
+                | ((xq - 0x0101010101010101ULL) & ~xq)
+                | ((xb - 0x0101010101010101ULL) & ~xb))
+               & 0x8080808080808080ULL;
+    if (m) {
+      unsigned idx = (unsigned)SP_CTZ64(m) >> 3;
+      if (idx && ((w & ((1ULL << (idx * 8)) - 1)) & 0x8080808080808080ULL)) *hi_out |= 0x80;
+      return p + idx;
+    }
+    if (w & 0x8080808080808080ULL) *hi_out |= 0x80;
+    return jp_scan_plain_long(p + 8, end, hi_out);
+  }
+#else
+  if (end - p >= JB_SCAN_BYTES) return jp_scan_plain_long(p, end, hi_out);
+#endif
+  unsigned char hi = *hi_out;
+  while (p < end) {
+    unsigned char c = (unsigned char)*p;
+    if (c < 0x20 || c == '"' || c == '\\') break;
+    hi |= c;
+    p++;
+  }
+  *hi_out = hi;
+  return p;
+}
+/* Same scan with allow_control_characters: only '"' and '\\' stop the scan. */
+static SP_NOINLINE const char *jp_scan_plain_ctrl(const char *p, const char *end, unsigned char *hi_out) {
+#if !defined(SP_PORTABLE) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && (defined(__GNUC__) || defined(__clang__))
+  uint64_t hi_w = 0;
+  while (end - p >= 8) {
+    uint64_t w;
+    memcpy(&w, p, 8);
+    uint64_t xq = w ^ 0x2222222222222222ULL;
+    uint64_t xb = w ^ 0x5c5c5c5c5c5c5c5cULL;
+    uint64_t m = (((xq - 0x0101010101010101ULL) & ~xq)
+                | ((xb - 0x0101010101010101ULL) & ~xb))
+               & 0x8080808080808080ULL;
+    if (m) {
+      unsigned idx = (unsigned)SP_CTZ64(m) >> 3;
+      if (idx) hi_w |= w & ((1ULL << (idx * 8)) - 1);
+      if (hi_w & 0x8080808080808080ULL) *hi_out |= 0x80;
+      return p + idx;
+    }
+    hi_w |= w;
+    p += 8;
+  }
+  if (hi_w & 0x8080808080808080ULL) *hi_out |= 0x80;
+#else
+  while (end - p >= JB_SCAN_BYTES) {
+    unsigned char special = 0, b_or = 0;
+    for (int i = 0; i < JB_SCAN_BYTES; i++) {
+      unsigned char c = (unsigned char)p[i];
+      b_or |= c;
+      special |= (c == '"') | (c == '\\');
+    }
+    if (special) break;
+    *hi_out |= b_or;
+    p += JB_SCAN_BYTES;
+  }
+#endif
+  unsigned char hi = *hi_out;
+  while (p < end) {
+    unsigned char c = (unsigned char)*p;
+    if (c == '"' || c == '\\') break;
+    hi |= c;
+    p++;
+  }
+  *hi_out = hi;
+  return p;
 }
 /* Parse a "..." string (cursor at the opening quote) into a GC string.
    As in json 2.18.0, the string's end is found first (a backslash skips the
@@ -1284,69 +1498,109 @@ static void jp_utf8(jbuf *b, unsigned cp) {
    it twice there (`"a\<TAB>"` reads as `aa\<TAB>`), which json 2.19 fixed by
    raising an invalid escape; this follows 2.19. */
 static const char *jp_string(jrd *j) {
-  const char *s = j->p + 1, *q = s;
+  const char *s = j->p + 1, *q = s, *end = j->end;
   int escaped = 0;
-  while (q < j->end && *q != '"') {
-    if (*q == '\\') { escaped = 1; q += 2; continue; }
-    if ((unsigned char)*q < 0x20 && !j->allow_control_characters)
-      jp_raise(j, q, "invalid ASCII control character in string: ", 1);
-    q++;
+  unsigned char hi = 0;
+  int allow_ctrl = j->allow_control_characters;
+  for (;;) {
+    q = allow_ctrl ? jp_scan_plain_ctrl(q, end, &hi) : jp_scan_plain(q, end, &hi);
+    if (q >= end) jp_raise(j, q, "unexpected end of input, expected closing \"", 0);
+    unsigned char c = (unsigned char)*q;
+    if (c == '"') break;
+    if (c == '\\') { escaped = 1; q += 2; continue; }
+    jp_raise(j, q, "invalid ASCII control character in string: ", 1);
   }
-  if (q >= j->end) jp_raise(j, q, "unexpected end of input, expected closing \"", 0);
   j->p = q + 1;
+  size_t raw_len = (size_t)(q - s);
   /* the common string has no escape: its bytes are the input's, copied once
-     into a string of their length, where a byte-at-a-time buffer grew by
-     realloc and was copied again */
+     into a string of their length */
   if (!escaped) {
-    size_t n = (size_t)(q - s);
-    char *r = sp_str_alloc(n);
-    memcpy(r, s, n);
-    sp_str_set_len(r, n);
+    char *r = sp_str_alloc(raw_len);
+    if (raw_len) memcpy(r, s, raw_len);
+    sp_str_set_len(r, raw_len);
+    if (!(hi & 0x80)) sp_str_mark_ascii7(r);
     return r;
   }
-  char stk[JB_STACK_N]; jbuf b; JB_ON_STACK(b, stk);
-#define JP_STR_RAISE(at, msg) do { jb_release(&b); jp_raise(j, (at), (msg), 1); } while (0)
+  /* Unescaped UTF-8 length is always <= raw_len (every escape shrinks: \n is
+     2->1, \uXXXX is 6->1..3, surrogate pair is 12->4), so allocate one GC
+     string directly with no scratch buffer, no realloc, and no second copy.
+     Any jp_raise longjmp leaves r for the collector with nothing to free. */
+  char *r = sp_str_alloc_raw(raw_len + 1);
+  size_t out = 0;
+  unsigned char out_hi = hi;
   const char *seg = s, *e = s;
   while (e < q) {
-    if (*e != '\\') { jb_c(&b, *e++); continue; }
+    const char *bs = (const char *)memchr(e, '\\', (size_t)(q - e));
+    if (!bs) {
+      size_t rem = (size_t)(q - e);
+      memcpy(r + out, e, rem);
+      out += rem;
+      break;
+    }
+    if (bs > e) {
+      size_t span = (size_t)(bs - e);
+      memcpy(r + out, e, span);
+      out += span;
+      e = bs;
+    }
     char x = e[1];   /* the scan above skipped it, so it is before q */
     switch (x) {
       /* json 2.18.0 copies a '"' or '/' as the start of the next run */
-      case '"': case '/': jb_c(&b, x); seg = e + 1; e += 2; continue;
-      case '\\': jb_c(&b, '\\'); break;
-      case 'n': jb_c(&b, '\n'); break;  case 't': jb_c(&b, '\t'); break;
-      case 'r': jb_c(&b, '\r'); break;  case 'b': jb_c(&b, '\b'); break;
-      case 'f': jb_c(&b, '\f'); break;
+      case '"': case '/': r[out++] = x; seg = e + 1; e += 2; continue;
+      case '\\': r[out++] = '\\'; break;
+      case 'n':  r[out++] = '\n'; break;  case 't': r[out++] = '\t'; break;
+      case 'r':  r[out++] = '\r'; break;  case 'b': r[out++] = '\b'; break;
+      case 'f':  r[out++] = '\f'; break;
       case 'u': {
-        if (q - e < 6) JP_STR_RAISE(seg, "incomplete unicode character escape sequence at ");
+        if (q - e < 6) jp_raise(j, seg, "incomplete unicode character escape sequence at ", 1);
         long cp = jp_hex4(e + 2);
-        if (cp < 0) JP_STR_RAISE(e, "incomplete unicode character escape sequence at ");
+        if (cp < 0) jp_raise(j, e, "incomplete unicode character escape sequence at ", 1);
         /* a high surrogate needs a low one after it, as CRuby's parser has
            it ("\ud800x" and "\ud800A" raise); a lone low surrogate is
            written as its bytes, as there */
         if (cp >= 0xD800 && cp <= 0xDBFF) {
-          if (q - e < 12 || e[6] != '\\' || e[7] != 'u') JP_STR_RAISE(seg, "incomplete surrogate pair at ");
+          if (q - e < 12 || e[6] != '\\' || e[7] != 'u') jp_raise(j, seg, "incomplete surrogate pair at ", 1);
           long lo = jp_hex4(e + 8);
-          if (lo < 0) JP_STR_RAISE(e + 6, "incomplete unicode character escape sequence at ");
-          if (lo < 0xDC00 || lo > 0xDFFF) JP_STR_RAISE(seg, "invalid surrogate pair at ");
+          if (lo < 0) jp_raise(j, e + 6, "incomplete unicode character escape sequence at ", 1);
+          if (lo < 0xDC00 || lo > 0xDFFF) jp_raise(j, seg, "invalid surrogate pair at ", 1);
           cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
           e += 6;
         }
-        jp_utf8(&b, (unsigned)cp);
+        unsigned u = (unsigned)cp;
+        if (u < 0x80) {
+          r[out++] = (char)u;
+        } else {
+          out_hi |= 0x80;
+          if (u < 0x800) {
+            r[out++] = (char)(0xC0 | (u >> 6));
+            r[out++] = (char)(0x80 | (u & 0x3F));
+          } else if (u < 0x10000) {
+            r[out++] = (char)(0xE0 | (u >> 12));
+            r[out++] = (char)(0x80 | ((u >> 6) & 0x3F));
+            r[out++] = (char)(0x80 | (u & 0x3F));
+          } else {
+            r[out++] = (char)(0xF0 | (u >> 18));
+            r[out++] = (char)(0x80 | ((u >> 12) & 0x3F));
+            r[out++] = (char)(0x80 | ((u >> 6) & 0x3F));
+            r[out++] = (char)(0x80 | (u & 0x3F));
+          }
+        }
         e += 4;
         break;
       }
       default:
-        if (j->allow_control_characters) JP_STR_RAISE(e, "invalid escape character in string: ");
-        if (x == '\n') JP_STR_RAISE(e, "Invalid unescaped newline character (\\n) in string: ");
-        if ((unsigned char)x < 0x20) JP_STR_RAISE(e, "invalid ASCII control character in string: ");
-        JP_STR_RAISE(e, "invalid escape character in string: ");
+        if (j->allow_control_characters) jp_raise(j, e, "invalid escape character in string: ", 1);
+        if (x == '\n') jp_raise(j, e, "Invalid unescaped newline character (\\n) in string: ", 1);
+        if ((unsigned char)x < 0x20) jp_raise(j, e, "invalid ASCII control character in string: ", 1);
+        jp_raise(j, e, "invalid escape character in string: ", 1);
     }
     e += 2;
     seg = e;
   }
-#undef JP_STR_RAISE
-  return jb_finish(&b);
+  r[out] = '\0';
+  sp_str_set_len(r, out);
+  if (!(out_hi & 0x80)) sp_str_mark_ascii7(r);
+  return r;
 }
 /* An object's key: the frozen key the Hash stores as is, made from the
    input's bytes in one allocation where a String read for it was copied
@@ -1354,33 +1608,73 @@ static const char *jp_string(jrd *j) {
    array. A key with an escape or a control character is read as a String,
    which the Hash copies. */
 static const char *jp_key(jrd *j) {
-  const char *s = j->p + 1, *q = s;
-  while (q < j->end && *q != '"' && *q != '\\' && (unsigned char)*q >= 0x20) q++;
+  const char *s = j->p + 1;
+  unsigned char hi = 0;
+  const char *q = jp_scan_plain(s, j->end, &hi);
   if (q >= j->end || *q != '"') return jp_string(j);
   size_t n = (size_t)(q - s);
   j->p = q + 1;
   int lead = n ? (unsigned char)s[0] : 0;
-  if (!j->in_array || n > JP_KEY_MAX || !((lead >= 'a' && lead <= 'z') || (lead >= 'A' && lead <= 'Z')))
-    return sp_hash_key_from_bytes(s, n, 0);
-  int lo = 0, hi = j->nkeys;
-  while (lo < hi) {
-    int mid = (lo + hi) / 2;
+  if (!j->in_array || n > JP_KEY_MAX || !((lead >= 'a' && lead <= 'z') || (lead >= 'A' && lead <= 'Z'))) {
+    const char *k = sp_hash_key_from_bytes(s, n, 0);
+    if (!(hi & 0x80)) sp_str_mark_ascii7(k);
+    return k;
+  }
+  int lo = 0, hi_i = j->nkeys;
+  while (lo < hi_i) {
+    int mid = (lo + hi_i) / 2;
     const jkey *e = &j->keys[mid];
     int c = e->len < n ? -1 : e->len > n ? 1 : memcmp(e->key, s, n);
     if (c == 0) return e->key;
-    if (c < 0) lo = mid + 1; else hi = mid;
+    if (c < 0) lo = mid + 1; else hi_i = mid;
   }
   if (j->nkeys < JP_KEYS && j->held->tag == SP_TAG_NIL) *j->held = sp_box_poly_array(sp_PolyArray_new());
   const char *k = sp_hash_key_from_bytes(s, n, 0);
+  if (!(hi & 0x80)) sp_str_mark_ascii7(k);
   if (j->nkeys < JP_KEYS) {
     sp_String *owner = sp_str_fd_owner(k);
     SP_GC_ROOT(owner);
     sp_PolyArray_push((sp_PolyArray *)j->held->v.p, sp_box_obj(owner, SP_BUILTIN_STRBUF));
     memmove(&j->keys[lo + 1], &j->keys[lo], sizeof(jkey) * (size_t)(j->nkeys - lo));
-    j->keys[lo].key = k; j->keys[lo].len = n;
+    j->keys[lo].key = k; j->keys[lo].len = n; j->keys[lo].sym = 0;
     j->nkeys++;
   }
   return k;
+}
+/* An object's key under symbolize_names: intern directly to sp_sym without
+   allocating an intermediate frozen String or StrPolyHash, caching
+   (input_bytes, len) -> sp_sym in j->keys[] inside arrays. The input string
+   is rooted for the whole parse, so cached slices stay valid with no `held`
+   array needed. */
+static sp_sym jp_sym_key(jrd *j) {
+  const char *s = j->p + 1;
+  unsigned char hi = 0;
+  const char *q = jp_scan_plain(s, j->end, &hi);
+  if (q >= j->end || *q != '"') {
+    const char *ks = jp_string(j);
+    SP_GC_ROOT_STR(ks);
+    return sp_sym_intern_n_fn(ks, sp_str_byte_len(ks));
+  }
+  size_t n = (size_t)(q - s);
+  j->p = q + 1;
+  int lead = n ? (unsigned char)s[0] : 0;
+  if (!j->in_array || n > JP_KEY_MAX || !((lead >= 'a' && lead <= 'z') || (lead >= 'A' && lead <= 'Z')))
+    return sp_sym_intern_n_fn(s, n);
+  int lo = 0, hi_i = j->nkeys;
+  while (lo < hi_i) {
+    int mid = (lo + hi_i) / 2;
+    const jkey *e = &j->keys[mid];
+    int c = e->len < n ? -1 : e->len > n ? 1 : memcmp(e->key, s, n);
+    if (c == 0) return e->sym;
+    if (c < 0) lo = mid + 1; else hi_i = mid;
+  }
+  sp_sym sym = sp_sym_intern_n_fn(s, n);
+  if (j->nkeys < JP_KEYS) {
+    memmove(&j->keys[lo + 1], &j->keys[lo], sizeof(jkey) * (size_t)(j->nkeys - lo));
+    j->keys[lo].key = s; j->keys[lo].len = n; j->keys[lo].sym = sym;
+    j->nkeys++;
+  }
+  return sym;
 }
 /* A decimal of at most 15 significant digits (an integer below 2^53, so an
    exact double) scaled by a power of ten within 10^22 (each an exact double)
@@ -1421,56 +1715,60 @@ static int jp_float_exact(int neg, const char *ip, const char *ie, const char *f
 #endif
 }
 static sp_RbVal jp_number(jrd *j) {
-  const char *start = j->p;
-  int is_float = 0;
-  if (j->p < j->end && *j->p == '-') j->p++;
-  const char *ds = j->p;
+  const char *p = j->p, *end = j->end, *start = p;
+  int neg = 0, is_float = 0;
+  if (p < end && *p == '-') { neg = 1; p++; }
+  const char *ds = p;
   /* integer part (RFC 8259 s6): a lone 0, or 1-9 then digits -- no leading
      zeros. Every malformed number is json 2.18.0's "invalid number" at its
-     start, its sign included. */
-  while (j->p < j->end && *j->p >= '0' && *j->p <= '9') j->p++;
-  if (j->p == ds || (*ds == '0' && j->p - ds > 1)) jp_raise(j, start, "invalid number: ", 1);
+     start, its sign included. Accumulate unsigned digits in the same pass so
+     integers of <= 18 digits return directly without a second loop. */
+  uint64_t uv = 0;
+  while (p < end && (unsigned char)(*p - '0') <= 9u) {
+    uv = uv * 10u + (uint64_t)(*p - '0');
+    p++;
+  }
+  if (p == ds || (*ds == '0' && p - ds > 1)) { j->p = p; jp_raise(j, start, "invalid number: ", 1); }
+  if (p >= end || (*p != '.' && *p != 'e' && *p != 'E')) {
+    j->p = p;
+    if (p - ds <= 18) return sp_box_i64(neg ? -(int64_t)uv : (int64_t)uv);
+  }
   /* the integer digits end at de; the fraction's and the exponent's are
      empty (at de) without one */
-  const char *de = j->p, *fs = de, *fe = de, *es = de, *ee = de;
+  const char *de = p, *fs = de, *fe = de, *es = de, *ee = de;
   int xneg = 0;
   /* fraction: '.' then at least one digit */
-  if (j->p < j->end && *j->p == '.') {
-    is_float = 1; j->p++;
-    fs = j->p;
-    while (j->p < j->end && *j->p >= '0' && *j->p <= '9') j->p++;
-    if (j->p == fs) jp_raise(j, start, "invalid number: ", 1);
-    fe = j->p;
+  if (p < end && *p == '.') {
+    is_float = 1; p++;
+    fs = p;
+    while (p < end && (unsigned char)(*p - '0') <= 9u) p++;
+    if (p == fs) { j->p = p; jp_raise(j, start, "invalid number: ", 1); }
+    fe = p;
   }
   /* exponent: e/E, optional sign, then at least one digit */
-  if (j->p < j->end && (*j->p == 'e' || *j->p == 'E')) {
-    is_float = 1; j->p++;
-    if (j->p < j->end && (*j->p == '+' || *j->p == '-')) xneg = *j->p++ == '-';
-    es = j->p;
-    while (j->p < j->end && *j->p >= '0' && *j->p <= '9') j->p++;
-    if (j->p == es) jp_raise(j, start, "invalid number: ", 1);
-    ee = j->p;
+  if (p < end && (*p == 'e' || *p == 'E')) {
+    is_float = 1; p++;
+    if (p < end && (*p == '+' || *p == '-')) xneg = *p++ == '-';
+    es = p;
+    while (p < end && (unsigned char)(*p - '0') <= 9u) p++;
+    if (p == es) { j->p = p; jp_raise(j, start, "invalid number: ", 1); }
+    ee = p;
   }
-  size_t n = (size_t)(j->p - start);
+  j->p = p;
+  size_t n = (size_t)(p - start);
   if (is_float && j->dec) {
     char *t = sp_str_alloc(n);
     memcpy(t, start, n);
     sp_str_set_len(t, n);
+    sp_str_mark_ascii7(t);
     sp_RbVal str = sp_box_str_new(t);
     SP_GC_ROOT_RBVAL(str);
     sp_PolyArray_push((sp_PolyArray *)j->dec->v.p, str);
     return str;
   }
-  /* an Integer of at most 18 digits cannot pass int64: its value is read
-     straight off the input, with no copy for strtoll */
-  if (!is_float && n - (*start == '-') <= 18) {
-    long long v = 0;
-    for (const char *d = start + (*start == '-'); d < j->p; d++) v = v * 10 + (*d - '0');
-    return sp_box_i64((int64_t)(*start == '-' ? -v : v));
-  }
   if (is_float) {
     double f;
-    if (jp_float_exact(*start == '-', ds, de, fs, fe, xneg, es, ee, &f))
+    if (jp_float_exact(neg, ds, de, fs, fe, xneg, es, ee, &f))
       return sp_box_float(f);
   }
   /* the digits as a C string: a stack buffer for the usual width, the heap
@@ -1524,7 +1822,45 @@ static void jp_duplicate(jrd *j, const char *at, const char *key) {
   const char *msg = sp_sprintf("duplicate key %s", name); SP_GC_ROOT_STR(msg);
   jp_raise(j, at, msg, 0);
 }
+static sp_RbVal jp_object_sym(jrd *j, int depth) {
+  const char *start = j->p;
+  j->p++;  /* '{' */
+  sp_RbVal box = sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH);
+  SP_GC_ROOT_RBVAL(box);
+  const char *duplicate = NULL; SP_GC_ROOT_STR(duplicate);
+  jp_ws(j);
+  if (j->p < j->end && *j->p == '}') { j->p++; return box; }
+  jp_check_nesting(j, depth);
+  for (int first = 1;; first = 0) {
+    if (j->p >= j->end || *j->p != '"')
+      jp_raise(j, j->p, first ? "expected object key, got " : "expected object key, got: ", 1);
+    sp_sym skey = jp_sym_key(j);
+    jp_ws(j);
+    if (j->p >= j->end || *j->p != ':') {
+      if (first) jp_raise(j, j->p, "expected ':' after object key", 0);
+      jp_raise(j, j->p, "expected ':' after object key, got: ", 1);
+    }
+    j->p++;
+    sp_RbVal v = jp_value(j, depth + 1);
+    int check_duplicate = !j->allow_duplicate_key && !duplicate;
+    sp_int before = check_duplicate ? sp_json_len_fn(box) : 0;
+    sp_poly_set_poly(box, sp_box_sym(skey), v);
+    if (check_duplicate && before == sp_json_len_fn(box))
+      duplicate = sp_sym_name_fn ? sp_sym_name_fn(skey) : sp_str_empty;
+    jp_ws(j);
+    if (j->p < j->end && *j->p == ',') {
+      j->p++; jp_ws(j);
+      if (j->allow_trailing_comma && j->p < j->end && *j->p == '}') { j->p++; break; }
+      continue;
+    }
+    if (j->p < j->end && *j->p == '}') { j->p++; break; }
+    jp_raise(j, j->p, "expected ',' or '}' after object value, got: ", 1);
+  }
+  if (duplicate) jp_duplicate(j, start, duplicate);
+  return box;
+}
 static sp_RbVal jp_object(jrd *j, int depth) {
+  if (j->symbolize) return jp_object_sym(j, depth);
   const char *start = j->p;
   j->p++;  /* '{' */
   sp_RbVal box = sp_json_mk_hash_fn();
@@ -1534,11 +1870,12 @@ static sp_RbVal jp_object(jrd *j, int depth) {
   if (j->p < j->end && *j->p == '}') { j->p++; return box; }
   jp_check_nesting(j, depth);
   /* json 2.18.0 words the first key's errors without the colon after "got" */
+  const char *key = NULL;
+  SP_GC_ROOT_STR(key);   /* survive the value parse; hoisted out of the loop */
   for (int first = 1;; first = 0) {
     if (j->p >= j->end || *j->p != '"')
       jp_raise(j, j->p, first ? "expected object key, got " : "expected object key, got: ", 1);
-    const char *key = jp_key(j);
-    SP_GC_ROOT_STR(key);   /* survive the value parse; the hash stores the ptr */
+    key = jp_key(j);
     jp_ws(j);
     if (j->p >= j->end || *j->p != ':') {
       if (first) jp_raise(j, j->p, "expected ':' after object key", 0);
@@ -1593,13 +1930,15 @@ static sp_RbVal jp_value(jrd *j, int depth) {
 }
 
 static sp_RbVal jp_parse(const char *s, sp_int max_nesting, int allow_duplicate_key,
-                         int allow_nan, int allow_trailing_comma, int allow_control_characters, sp_RbVal *dec);
+                         int allow_nan, int allow_trailing_comma, int allow_control_characters,
+                         int symbolize, sp_RbVal *dec);
 sp_RbVal sp_json_parse_with(const char *s, sp_int max_nesting, int allow_duplicate_key,
                             int allow_nan, int allow_trailing_comma, int allow_control_characters) {
-  return jp_parse(s, max_nesting, allow_duplicate_key, allow_nan, allow_trailing_comma, allow_control_characters, NULL);
+  return jp_parse(s, max_nesting, allow_duplicate_key, allow_nan, allow_trailing_comma, allow_control_characters, 0, NULL);
 }
 static sp_RbVal jp_parse(const char *s, sp_int max_nesting, int allow_duplicate_key,
-                         int allow_nan, int allow_trailing_comma, int allow_control_characters, sp_RbVal *dec) {
+                         int allow_nan, int allow_trailing_comma, int allow_control_characters,
+                         int symbolize, sp_RbVal *dec) {
   /* The reader walks `s` in place while the parse allocates every container
      and string it builds, so the input has to stay rooted for the whole walk:
      a caller passing it straight in (`JSON.parse File.read path`) holds it in
@@ -1615,6 +1954,7 @@ static sp_RbVal jp_parse(const char *s, sp_int max_nesting, int allow_duplicate_
   j.allow_nan = allow_nan;
   j.allow_trailing_comma = allow_trailing_comma;
   j.allow_control_characters = allow_control_characters;
+  j.symbolize = symbolize;
   j.in_array = 0; j.nkeys = 0; j.held = &held; j.dec = dec;
   j.p = s ? s : "";
   j.start = j.p;
@@ -1647,11 +1987,12 @@ sp_RbVal sp_json_parse_flags(const char *s, sp_int max_nesting, sp_int flags) {
   sp_RbVal dec = sp_box_nil();
   SP_GC_ROOT_RBVAL(dec);
   if (flags & SP_JSON_PF_DECIMAL) dec = sp_box_poly_array(sp_PolyArray_new());
+  int direct_sym = (flags & SP_JSON_PF_SYMBOLIZE) && sp_json_symbolize_fn && sp_sym_intern_n_fn;
   sp_RbVal v = jp_parse(s, max_nesting, (flags & SP_JSON_PF_DUPLICATES) != 0, (flags & SP_JSON_PF_NAN) != 0,
                         (flags & SP_JSON_PF_TRAILING) != 0, (flags & SP_JSON_PF_CONTROL) != 0,
-                        (flags & SP_JSON_PF_DECIMAL) ? &dec : NULL);
+                        direct_sym, (flags & SP_JSON_PF_DECIMAL) ? &dec : NULL);
   SP_GC_ROOT_RBVAL(v);
-  if ((flags & SP_JSON_PF_SYMBOLIZE) && sp_json_symbolize_fn) v = sp_json_symbolize_fn(v);
+  if ((flags & SP_JSON_PF_SYMBOLIZE) && !direct_sym && sp_json_symbolize_fn) v = sp_json_symbolize_fn(v);
   if (!(flags & SP_JSON_PF_DECIMAL)) return v;
   sp_RbVal pair = sp_box_poly_array(sp_PolyArray_new());
   SP_GC_ROOT_RBVAL(pair);

@@ -74,18 +74,29 @@ typedef struct { const char *key; unsigned disc; long long val; }    SpIntField;
 typedef struct { const char *key; unsigned disc; int ref; }          SpRefField;
 typedef struct { const char *key; unsigned disc; int *ids; int n; }  SpArrField;
 
-/* Hot inline integer presence bits in SpNode.himask. */
+/* Hot inline integer presence bits in SpNode.himask (bits 0..3). */
 #define NT_HI_DECL   (1u << 0)  /* SpNode.decl holds "decl" */
 #define NT_HI_DEPTH  (1u << 1)  /* SpNode.depth holds "depth" (when 0..255) */
 #define NT_HI_VALUE  (1u << 2)  /* SpNode.hval holds "value" */
 #define NT_HI_FLAGS  (1u << 3)  /* SpNode.hval holds "flags" */
+/* Hot inline array key tag in SpNode.himask (bits 4..5):
+   0 = none, 1 = "body", 2 = "arguments", 3 = "elements". */
+#define NT_HARR_SHIFT 4
+#define NT_HARR_MASK  (3u << NT_HARR_SHIFT)
+#define NT_HARR_NONE  0u
+#define NT_HARR_BODY  1u
+#define NT_HARR_ARGS  2u
+#define NT_HARR_ELEMS 3u
+#define NT_HARR_TAG(nd) (((unsigned)(nd)->himask & NT_HARR_MASK) >> NT_HARR_SHIFT)
 
 typedef struct {
   SpStrField *s;
   SpIntField *i;
   SpRefField *r;
   SpArrField *a;
-  char *content;       /* F content, NULL if none */
+  /* inline hot array slot for "body" / "arguments" / "elements" (key tag in
+     himask bits 4..5 via NT_HARR_*; element count in harr_n). */
+  int *harr;
   long long hval;      /* inline hot int slot: "value" or "flags" (per himask) */
   /* the four position ints nearly every node has (node_line, node_file,
      node_col, node_bi: nt_pos_slot), held here instead of among i.
@@ -102,14 +113,16 @@ typedef struct {
   SpSymId name_sym;
   /* inline "decl" scope node id (valid when himask & NT_HI_DECL). */
   int decl;
+  /* element count of inline hot array harr (valid when NT_HARR_TAG != 0). */
+  int harr_n;
   unsigned short ns, cs;
   unsigned short ni, ci;
-  unsigned short nr, cr;
-  unsigned short na, ca;
   /* packed Prism call/literal/desugar boolean int flags (bits 0..13, tracked
      in cmask for nt_int default and nt_dump; bits 14..15 mirror presence of
      "vis_enforce" and "send_blind" string fields). */
   unsigned short cflags, cmask;
+  unsigned char nr, cr;
+  unsigned char na, ca;
   unsigned char posmask, himask, kind, pm_flags, rmask, depth;
   unsigned char hpos[6];
 } SpNode;
@@ -288,9 +301,9 @@ typedef struct {
      (nt_mark_builtin_call): none, and no call is marked, which an ask can
      tell without a node read (a clone copies a marked node's mark) */
   int builtin_marks;
-  /* lazy per-node bitset of compiler-pass boolean annotations (NT_PF_*),
+  /* lazy per-node 64-bit bitset of compiler-pass boolean annotations (NT_PF_*),
      kept out of SpNode.i string-keyed int bags and carried across clone/swap/import */
-  unsigned *pass_flags;
+  uint64_t *pass_flags;
   int pass_flags_cap;
   /* lazy dense per-node value-constant entity id (ConstId + 1, 0 = none),
      seeded by elab_const_keys, carried across clone/swap/import, cleared on
@@ -842,6 +855,14 @@ int *nt_node_swap_arr(NodeTable *nt, int id, const char *key, const int *ids, in
 void nt_node_restore_arr(NodeTable *nt, int id, const char *key, int *held, int n);
 /* A new local variable read of name, counted in read_version. */
 int  nt_new_local_read(NodeTable *nt, const char *name);
+/* A new ConstantPathNode `parent::name` (`::name` for parent -1), its place
+   copied from like, named and linked as it is made. Its making bumps no
+   const_ver, as nt_new_node's append of a constant read does not: no
+   reader keyed on const_ver has seen the node. A caller whose name a
+   by-name scan of the constant reads looks for (program_has_basic_object's
+   BasicObject) names the node by nt_node_set_str instead, which bumps it.
+   -1 on OOM. */
+int  nt_new_const_path(NodeTable *nt, int like, const char *name, int parent);
 /* The table's version when an index was built, with its two counted parts.
    nt_stamp_holds answers whether every version bump since was a local
    variable read appended (nt_new_local_read) or, with renames, a call's name
@@ -1153,29 +1174,27 @@ static inline void nt_set_attr_write(NodeTable *nt, int id, int on) {
   if (on || nt_attr_write(nt, id)) nt_node_set_int(nt, id, "attr_write", on ? 1 : 0);
 }
 /* Typed compiler-pass boolean annotations stored in NodeTable.pass_flags
-   instead of string-keyed SpNode.i entries. Cloned, swapped, imported, and
-   reset automatically alongside the node. */
-enum {
-  NT_PF_BUILTIN_ONLY        = 1u << 0,
-  NT_PF_ENGINE_CHECK        = 1u << 1,
-  NT_PF_SCLASS_VALUE        = 1u << 2,
-  NT_PF_ENUM_PROG_DEF       = 1u << 3,
-  NT_PF_NODE_IN_PLACE       = 1u << 4,
-  NT_PF_HASH_BRACKETS       = 1u << 5,
-  NT_PF_BIV_SHARED          = 1u << 6,
-  NT_PF_PRIVATE_HELPER      = 1u << 7,
-  NT_PF_EVENT_HOOK          = 1u << 8,
-  NT_PF_DESUGAR_BUILTIN     = 1u << 9,
-  NT_PF_BX_DONE             = 1u << 10,
-  NT_PF_SG_UNTRACED_REFUSED = 1u << 11,
-  NT_PF_MASGN_EV            = 1u << 12,
-  NT_PF_DIR_AREF            = 1u << 13,  /* a Dir.glob call written as Dir[] */
-};
-void nt_pass_flag_set(NodeTable *nt, int id, unsigned flag);
-void nt_pass_flag_clear(NodeTable *nt, int id, unsigned flag);
+   (64-bit per node) instead of string-keyed SpNode.i entries. Cloned, swapped,
+   imported, and reset automatically alongside the node. */
+#define NT_PF_BUILTIN_ONLY        (UINT64_C(1) << 0)
+#define NT_PF_ENGINE_CHECK        (UINT64_C(1) << 1)
+#define NT_PF_SCLASS_VALUE        (UINT64_C(1) << 2)
+#define NT_PF_ENUM_PROG_DEF       (UINT64_C(1) << 3)
+#define NT_PF_NODE_IN_PLACE       (UINT64_C(1) << 4)
+#define NT_PF_HASH_BRACKETS       (UINT64_C(1) << 5)
+#define NT_PF_BIV_SHARED          (UINT64_C(1) << 6)
+#define NT_PF_PRIVATE_HELPER      (UINT64_C(1) << 7)
+#define NT_PF_EVENT_HOOK          (UINT64_C(1) << 8)
+#define NT_PF_DESUGAR_BUILTIN     (UINT64_C(1) << 9)
+#define NT_PF_BX_DONE             (UINT64_C(1) << 10)
+#define NT_PF_SG_UNTRACED_REFUSED (UINT64_C(1) << 11)
+#define NT_PF_MASGN_EV            (UINT64_C(1) << 12)
+#define NT_PF_DIR_AREF            (UINT64_C(1) << 13)  /* a Dir.glob call written as Dir[] */
+void nt_pass_flag_set(NodeTable *nt, int id, uint64_t flag);
+void nt_pass_flag_clear(NodeTable *nt, int id, uint64_t flag);
 /* Gives dst every pass flag src has, for a copy made field by field. */
 void nt_pass_flags_copy(NodeTable *nt, int dst, int src);
-static inline int nt_pass_flag(const NodeTable *nt, int id, unsigned flag) {
+static inline int nt_pass_flag(const NodeTable *nt, int id, uint64_t flag) {
   if (id < 0 || id >= nt->pass_flags_cap || !nt->pass_flags) return 0;
   return (nt->pass_flags[id] & flag) != 0;
 }
@@ -1243,11 +1262,22 @@ NT_INLINE int nt_ref(const NodeTable *nt, int id, const char *key) {
   }
   return nt_ref_d(nt, id, key, sp_field_disc(key));
 }
-static inline const int *nt_arr_d(const NodeTable *nt, int id, const char *key, unsigned d, int *out_n) {
-  NT_WORK();
-  if (out_n) *out_n = 0;
-  if (id < 0 || id >= nt->count) return NULL;
-  const SpNode *nd = &nt->nodes[id];
+/* Is `id` a constant reference whose parent chain contains only constant
+   references (no computed parent expression such as `(expr)::D`)? */
+static inline int nt_is_static_const_ref(const NodeTable *nt, int id) {
+  if (id < 0 || !nt_is_const_ref_kind(nt_kind(nt, id))) return 0;
+  for (int x = id; x >= 0; x = nt_kind(nt, x) == NK_ConstantPathNode ? nt_ref(nt, x, "parent") : -1)
+    if (!nt_is_const_ref_kind(nt_kind(nt, x))) return 0;
+  return 1;
+}
+extern const char *const NT_HARR_KEYS[4];
+NT_INLINE unsigned nt_hot_arr_tag(const char *key) {
+  if (nt_key_eq(key, "body"))      return NT_HARR_BODY;
+  if (nt_key_eq(key, "arguments")) return NT_HARR_ARGS;
+  if (nt_key_eq(key, "elements"))  return NT_HARR_ELEMS;
+  return NT_HARR_NONE;
+}
+static inline const int *nt_arr_cold(const SpNode *nd, const char *key, unsigned d, int *out_n) {
   for (int j = 0; j < nd->na; j++)
     if (nd->a[j].disc == d && sp_streq(nd->a[j].key, key)) {
       if (out_n) *out_n = nd->a[j].n;
@@ -1255,7 +1285,25 @@ static inline const int *nt_arr_d(const NodeTable *nt, int id, const char *key, 
     }
   return NULL;
 }
+static inline const int *nt_arr_d(const NodeTable *nt, int id, const char *key, unsigned d, int *out_n) {
+  NT_WORK();
+  if (out_n) *out_n = 0;
+  if (id < 0 || id >= nt->count) return NULL;
+  return nt_arr_cold(&nt->nodes[id], key, d, out_n);
+}
 NT_INLINE const int *nt_arr(const NodeTable *nt, int id, const char *key, int *out_n) {
+  unsigned tag = nt_hot_arr_tag(key);
+  if (tag) {
+    NT_WORK();
+    if (out_n) *out_n = 0;
+    if (id < 0 || id >= nt->count) return NULL;
+    const SpNode *nd = &nt->nodes[id];
+    if ((unsigned)(nd->himask & NT_HARR_MASK) == (tag << NT_HARR_SHIFT)) {
+      if (out_n) *out_n = nd->harr_n;
+      return nd->harr;
+    }
+    return nd->na ? nt_arr_cold(nd, key, sp_field_disc(key), out_n) : NULL;
+  }
   return nt_arr_d(nt, id, key, sp_field_disc(key), out_n);
 }
 /* Return the argument array of a CallNode / YieldNode / SuperNode `id`,
@@ -1553,8 +1601,36 @@ const char *nt_ref_key_at(const NodeTable *nt, int id, int i);
 void       nt_set_ref_at(NodeTable *nt, int id, int i, int child);
 void       nt_copy_refs(NodeTable *nt, int dst_id, int src_id);
 void       nt_replace_ref_in_place(NodeTable *nt, int parent, int old_child, int new_child);
-int        nt_num_arrs(const NodeTable *nt, int id);
-const int *nt_arr_at(const NodeTable *nt, int id, int i, int *out_n);
+static inline int nt_num_arrs(const NodeTable *nt, int id) {
+  if (id < 0 || id >= nt->count) return 0;
+  const SpNode *nd = &nt->nodes[id];
+  return (NT_HARR_TAG(nd) ? 1 : 0) + (int)nd->na;
+}
+static inline const int *nt_arr_at(const NodeTable *nt, int id, int i, int *out_n) {
+  if (out_n) *out_n = 0;
+  if (id < 0 || id >= nt->count || i < 0) return NULL;
+  const SpNode *nd = &nt->nodes[id];
+  if (NT_HARR_TAG(nd)) {
+    if (i == 0) { if (out_n) *out_n = nd->harr_n; return nd->harr; }
+    i--;
+  }
+  if (i >= nd->na) return NULL;
+  if (out_n) *out_n = nd->a[i].n;
+  return nd->a[i].ids;
+}
+static inline const char *nt_arr_key_at(const NodeTable *nt, int id, int i) {
+  if (id < 0 || id >= nt->count || i < 0) return NULL;
+  const SpNode *nd = &nt->nodes[id];
+  unsigned htag = NT_HARR_TAG(nd);
+  if (htag) {
+    if (i == 0) return NT_HARR_KEYS[htag];
+    i--;
+  }
+  return i < nd->na ? nd->a[i].key : NULL;
+}
+void       nt_set_arr_elem_at(NodeTable *nt, int id, int arr_i, int elem_j, int child);
+void       nt_copy_arrs(NodeTable *nt, int dst_id, int src_id);
+void       nt_replace_arr_in_place(NodeTable *nt, int parent, int old_child, int new_child);
 
 /* Flat iterator over a node's non-negative children (refs first, then each
    array field's elements in field order). Function-based so break, continue

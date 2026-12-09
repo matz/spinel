@@ -150,10 +150,9 @@ enum re_opcode {
                         says the absent may not reach past it, so the round
                         records how far the absent may still reach and the
                         scan goes on at the next position. */
-  /* spinel: \G, assert the position this search started from, which the
-     backtracking engine keeps as bt_state::gpos; the pattern needs that
-     engine */
-  RE_GPOS,
+  RE_GPOS            /* \G, assert the position this search started from,
+                        which the backtracking engine keeps as
+                        bt_state::gpos; the pattern needs that engine */
 };
 
 /* RE_LOOK_END::a. The polarity says what a matched sub-pattern means. The
@@ -204,7 +203,6 @@ typedef struct {
   uint32_t *ranges;
   uint32_t num_ranges;
   uint32_t range_capa;
-  mrb_bool negated;
   mrb_bool utf8_any;  /* match any non-ASCII byte if true */
 #ifdef RE_UNICODE_CTYPE
   /* What the POSIX brackets in the class hold above ASCII, as re_ctype bits:
@@ -251,32 +249,56 @@ typedef struct {
   uint16_t group;
 } re_named_capture;
 
-/* Compiled regexp pattern */
+/* Inline byte buffer for short prefix / required literals (<= pointer size):
+   avoids a heap allocation for the common case of short strings. */
+#define RE_INLINE_BYTES sizeof(uint8_t*)
+
+typedef union {
+  uint8_t *ptr;
+  uint8_t inl[RE_INLINE_BYTES];
+} re_bytebuf;
+
+#define RE_PAT_PREFIX(pat) \
+  ((pat)->prefix_len <= RE_INLINE_BYTES ? (pat)->prefix.inl : (pat)->prefix.ptr)
+#define RE_PAT_REQUIRED(pat) \
+  ((pat)->required_len <= RE_INLINE_BYTES ? (pat)->required.inl : (pat)->required.ptr)
+
+/* Compiled regexp pattern, ordered by field alignment to minimize padding. */
 typedef struct mrb_regexp_pattern {
-  re_inst *code;          /* bytecode array */
-  uint32_t code_len;      /* number of instructions */
+  re_inst *code;          /* bytecode array (NULL when is_literal) */
   re_charclass *classes;   /* character class table */
+  re_named_capture *named_captures; /* entries followed inline by name bytes */
+  re_bytebuf prefix;       /* literal prefix bytes (inline if prefix_len <= RE_INLINE_BYTES) */
+  re_bytebuf required;     /* required literal bytes (inline if required_len <= RE_INLINE_BYTES) */
+  uint8_t *first_bytes;    /* 32-byte first-byte bitmap; allocated only when
+                              has_first_bytes && first_byte_count == 0 */
+  /* Cached VM state for pike_vm as one block [t0 | t1 | visited] (avoids
+     malloc per mrb_re_exec call); NULL until the first pike_vm search. */
+  void *cached_vm;
+  uint32_t code_len;      /* number of instructions (non-zero once compiled) */
+  uint32_t flags;
+  uint32_t end_reach;      /* the most bytes any path consumes before it
+                              reaches end_anchor */
+  uint32_t required_max_off; /* maximum byte distance from attempt start to
+                                the first required literal occurrence, or
+                                UINT32_MAX when unbounded */
+  uint32_t cached_gen;     /* the highest key a search has marked
+                              cached visited[] with: the next search's
+                              keys start above it */
+  int cached_list_capa;    /* capacity of cached thread lists */
   uint16_t num_classes;
   uint16_t num_captures;   /* number of capture groups (including group 0) */
-  uint32_t flags;
-  re_named_capture *named_captures;
-  char *named_arena;       /* owned storage for named_captures[i].name; NULL if num_named == 0 */
   uint16_t num_named;
-  uint16_t keep_slot;      /* spinel: the even capture slot past the groups
+  uint16_t keep_slot;      /* the even capture slot past the groups
                               where a \K records its position, or 0 for a
                               pattern with no \K; see keep_apply() */
-  mrb_bool has_backref;    /* true if pattern uses \1-\9 */
-  mrb_bool needs_backtrack; /* true if pattern needs backtracking engine */
-  uint8_t *prefix;         /* literal prefix bytes for fast skip (or NULL) */
   uint8_t prefix_len;      /* length of prefix (0 = no prefix) */
-  uint8_t first_bytes[32]; /* bitmap of possible first bytes, all 256 */
-  mrb_bool has_first_bytes; /* true if first_bytes is usable for skipping */
+  uint8_t required_len;    /* length of required literal (0 = none) */
   uint8_t first_byte_count; /* how many bytes first_byte[] holds (1..3), or 0
-                               when the set is wider and only the bitmap
-                               serves; meaningful only under has_first_bytes */
+                              when the set is wider and first_bytes serves;
+                              meaningful only under has_first_bytes */
   uint8_t first_byte[3];   /* the whole first-byte set when it is this small,
                               so the skip can memchr instead of walking */
-  mrb_bool is_literal;     /* true if pattern is pure literal (no metacharacters) */
   uint8_t anchor;          /* the anchor every branch asserts before consuming
                               input (the weakest across branches), so the
                               engines scan only positions it can pass: line
@@ -288,27 +310,12 @@ typedef struct mrb_regexp_pattern {
                               end_reach bytes of where its attempt began, the
                               weakest across paths: RE_END_EOT for \z,
                               RE_END_EOTNL for \Z, RE_END_EOL for $, or
-                              RE_END_NONE. An attempt that begins further than
-                              that from every place the assertion can pass
-                              cannot match, so the engines start no attempt
-                              there; see skip_to_end_window(). */
-  uint32_t end_reach;      /* the most bytes any path consumes before it
-                              reaches that assertion */
-  uint8_t *required;       /* bytes every match holds somewhere at or after
-                              where its attempt began (or NULL): a subject
-                              that holds them nowhere past the search's start
-                              holds no match, which is answered without a
-                              single attempt; see compute_required() */
-  uint8_t required_len;
-  /* Cached VM state for pike_vm (avoids malloc per mrb_re_exec call), NULL
-     until the first search that uses it takes it (spinel) */
-  uint32_t *cached_visited;     /* generation-based visited array */
-  uint32_t cached_gen;          /* the highest key a search has marked
-                                   cached_visited with: the next search's
-                                   keys start above it */
-  void *cached_threads[2];      /* curr/next thread lists */
-  int cached_list_capa;         /* capacity of cached thread lists */
-  mrb_bool cache_in_use;        /* re-entrancy guard */
+                              RE_END_NONE; see skip_to_end_window(). */
+  mrb_bool has_backref;    /* true if pattern uses \1-\9 */
+  mrb_bool needs_backtrack; /* true if pattern needs backtracking engine */
+  mrb_bool has_first_bytes; /* true if first_byte[] or first_bytes is usable */
+  uint8_t is_literal;      /* 0 = none, 1 = exact literal, 2 = case-insensitive ASCII literal */
+  mrb_bool cache_in_use;   /* re-entrancy guard */
 } mrb_regexp_pattern;
 
 /* mrb_regexp_pattern::anchor. Ordered by how much each restricts where a
@@ -491,7 +498,7 @@ typedef struct {
   ((uint32_t)((depth) < RE_MAX_PASS ? (depth) : RE_MAX_PASS) + 1)
 
 /* Capacity of one pike_vm thread list, shared by the VM and by the cache it
-   takes for the pattern so the two cannot drift. An instruction
+   allocates for the pattern so the two cannot drift. An instruction
    enqueues at most one thread per pass, and threads waiting on a later sp are
    carried over from the previous step on top of that. */
 #define RE_LIST_CAPA(code_len, depth) \
@@ -514,6 +521,11 @@ void mrb_re_compile(mrb_state *mrb, mrb_regexp_pattern *pat, const char *pattern
 /* Free a compiled pattern */
 void mrb_re_free(mrb_state *mrb, mrb_regexp_pattern *pat);
 
+/* Find the first occurrence of literal `needle` (`nlen` bytes) in `[sp, str_end)`
+   using the engine's two-end memchr search, or NULL if absent. */
+const char *mrb_re_find_literal(const uint8_t *needle, mrb_int nlen,
+                                const char *sp, const char *str_end);
+
 /* Append the set flags among RE_FLAG_MULTILINE/IGNORECASE/EXTENDED to `str`
    as letters, in the order Regexp#to_s and Regexp#inspect write them
    (m, i, x). Shared so a compile error can quote a pattern the way
@@ -522,7 +534,13 @@ void mrb_re_free(mrb_state *mrb, mrb_regexp_pattern *pat);
 void mrb_re_flags_cat(mrb_state *mrb, mrb_value str, uint32_t flags);
 
 /* Word character (\w) test */
-mrb_bool mrb_re_is_word_char(uint32_t c);
+static inline mrb_bool
+mrb_re_is_word_char(uint32_t c)
+{
+  return ((c | 32u) - (uint32_t)'a' <= (uint32_t)('z' - 'a')) ||
+         (c - (uint32_t)'0' <= 9u) ||
+         c == '_';
+}
 
 /* The two foldings whose result is an ASCII letter. Every build carries them,
    whether or not it has the Unicode table, so that folding "ASCII only" covers
@@ -619,7 +637,9 @@ mrb_re_charlen(const char *s, const char *end, mrb_bool binary)
 static inline uint32_t
 mrb_re_decode_char(const char *s, const char *end, int *len, mrb_bool binary)
 {
-  if (binary) {
+  /* ASCII is answered here without calling into the UTF-8 decoder, matching
+     mrb_re_charlen() above. */
+  if (binary || (s < end && (uint8_t)*s < 0x80)) {
     if (len) *len = 1;
     return (uint8_t)*s;
   }
@@ -700,7 +720,22 @@ int mrb_re_exec(mrb_state *mrb, const mrb_regexp_pattern *pat,
             const char *str, mrb_int len, mrb_int start,
             int *captures, int captures_size, mrb_bool binary);
 
-/* Execute a match backward: the last match that starts at or before `limit`.
+/* Execute a match anchored at byte offset `start` (start_limit == start):
+   only a match whose attempt begins at `start` is considered, while the
+   match itself may read through the end of `str`. Answers as mrb_re_exec(). */
+int mrb_re_exec_at(mrb_state *mrb, const mrb_regexp_pattern *pat,
+                   const char *str, mrb_int len, mrb_int start,
+                   int *captures, int captures_size, mrb_bool binary);
+
+/* Execute a match whose attempt begins between `start` and `start_limit`,
+   with \G asserting at `gpos` rather than at `start`; the match itself may
+   read through the end of `str`. Answers as mrb_re_exec(). */
+int mrb_re_exec_range(mrb_state *mrb, const mrb_regexp_pattern *pat,
+                      const char *str, mrb_int len, mrb_int start, mrb_int start_limit,
+                      mrb_int gpos, int *captures, int captures_size, mrb_bool binary);
+
+/* Execute a match backward: the last match that starts at or before `limit`,
+   which is also where \G asserts, as for CRuby's rindex.
    Answers as mrb_re_exec() does, and clears the capture buffer itself before
    each of the searches it makes, having to make more than one. */
 int mrb_re_rexec(mrb_state *mrb, const mrb_regexp_pattern *pat,

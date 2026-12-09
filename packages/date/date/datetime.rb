@@ -242,18 +242,29 @@ class DateTime < Date
   #				#=> "H13.02.03T04:05:06.123456789+07:00"
   def jisx0301(n = 0)
     n = _num_to_int(n)
-    ERA_TABLE.each do |start_jd, era, base_year|
-      if @jd >= start_jd
-        era_year = year - base_year
-        if n <= 0
-          return format('%s%02d.%02d.%02dT%02d:%02d:%02d%s',
-                        era, era_year, month, day, hour, min, sec, zone)
-        else
-          sf   = sec_fraction
-          frac = '.' + (sf * (10**n)).to_i.to_s.rjust(n, '0')
-          return format('%s%02d.%02d.%02dT%02d:%02d:%02d%s%s',
-                        era, era_year, month, day, hour, min, sec, frac, zone)
-        end
+    era = nil
+    base_year = 0
+    if @jd >= 2458605       # Reiwa (2019-05-01)
+      era = 'R'; base_year = 2018
+    elsif @jd >= 2447535    # Heisei (1989-01-08)
+      era = 'H'; base_year = 1988
+    elsif @jd >= 2424875    # Showa (1926-12-25)
+      era = 'S'; base_year = 1925
+    elsif @jd >= 2419614    # Taisho (1912-07-30)
+      era = 'T'; base_year = 1911
+    elsif @jd >= 2405160    # Meiji (1873-01-01)
+      era = 'M'; base_year = 1867
+    end
+    if era
+      era_year = year - base_year
+      if n <= 0
+        return format('%s%02d.%02d.%02dT%02d:%02d:%02d%s',
+                      era, era_year, month, day, hour, min, sec, zone)
+      else
+        sf   = sec_fraction
+        frac = '.' + (sf * (10**n)).to_i.to_s.rjust(n, '0')
+        return format('%s%02d.%02d.%02dT%02d:%02d:%02d%s%s',
+                      era, era_year, month, day, hour, min, sec, frac, zone)
       end
     end
     iso8601(n)
@@ -855,7 +866,7 @@ class DateTime < Date
       raise Date::Error, 'invalid date' if hash.nil?
       hash = sp_rewrite_frags(hash)
       orig_sec = hash[:sec]
-      hash = sp_complete_frags(DateTime, hash)
+      hash = sp_complete_frags(hash, true)
       jd   = sp_valid_date_frags_p(hash, sg)
       raise Date::Error, 'invalid date' if jd.nil?
 
@@ -962,24 +973,28 @@ class DateTime < Date
   # Overrides of the Date strftime time-part helpers (see Date#strftime_hms):
   # a DateTime renders its actual time instead of the Date literals.
   def strftime_hms
-    "#{PAD2[@hour]}:#{PAD2[@min]}:#{PAD2[@sec]}"
+    pad2 = Date.__send__(:sp_pad2)
+    "#{pad2[@hour]}:#{pad2[@min]}:#{pad2[@sec]}"
   end
 
   def strftime_hm
-    "#{PAD2[@hour]}:#{PAD2[@min]}"
+    pad2 = Date.__send__(:sp_pad2)
+    "#{pad2[@hour]}:#{pad2[@min]}"
   end
 
   def strftime_r12
+    pad2 = Date.__send__(:sp_pad2)
     h = @hour % 12
     h = 12 if h == 0
-    "#{PAD2[h]}:#{PAD2[@min]}:#{PAD2[@sec]} #{@hour < 12 ? 'AM' : 'PM'}"
+    "#{pad2[h]}:#{pad2[@min]}:#{pad2[@sec]} #{@hour < 12 ? 'AM' : 'PM'}"
   end
 
   def strftime_zoff
+    pad2 = Date.__send__(:sp_pad2)
     of = @of
     sign = of < 0 ? '-' : '+'
     abs = of.abs
-    "#{sign}#{PAD2[abs / 3600]}#{PAD2[(abs % 3600) / 60]}"
+    "#{sign}#{pad2[abs / 3600]}#{pad2[(abs % 3600) / 60]}"
   end
 
   def _init_marshal_defaults

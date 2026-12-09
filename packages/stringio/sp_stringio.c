@@ -115,29 +115,12 @@ static void sio_grow(sp_StringIO *sio, int64_t need) {SP_GC_ROOT(sio);
     return;
   }
   sio_own(sio); int64_t req = sio->pos + need; if (req <= sio->cap) return; int64_t nc = sio->cap ? sio->cap : 64; while (nc < req) nc *= 2; char *nb = (char *)realloc(sio->buf, nc + 1); if (!nb) sp_oom_die(); sio->buf = nb; sio->cap = nc; }
-/* under the StringIO's lock */
-static void sio_put_locked(sp_StringIO *sio, const char *d, int64_t dl) {
-  sio_sync(sio);
-  if (sio->closed & SIO_APPEND) sio->pos = sio->len;
-  /* A to_s result can be the stream's own String. Growth can move it,
-     and writes can overlap it even when its capacity is sufficient. */
-  uintptr_t offset = (uintptr_t)d - (uintptr_t)sio->buf;
-  sp_bool aliases = dl > 0 && offset < (uintptr_t)sio->len;
-  sio_grow(sio, dl);
-  if (aliases) d = sio->buf + offset;
-  if (sio->pos > sio->len) memset(sio->buf + sio->len, 0, sio->pos - sio->len);
-  memmove(sio->buf + sio->pos, d, (size_t)dl);
-  sio->pos += dl;
-  if (sio->pos > sio->len) sio->len = sio->pos;
-  sio->buf[sio->len] = '\0';
-  sio_publish(sio);
-}
 /* The bytes, and for puts (line) the newline they do not end with, as one
    write: another thread's line does not fall between them, as under CRuby.
    A worker waiting for the lock lets a collection run, and the bytes may be
-   a String nothing roots (the display String sio_write_val makes for an
-   Integer), a literal or a byte on the stack, which no root takes: a write
-   that has to wait writes a copy of them. */
+   a String nothing roots (or a stack buffer in sio_write_val), a literal or
+   a byte on the stack, which no root takes: a write that has to wait writes
+   a copy of them. */
 static const char *sio_wide_enc_name(int e) {
   return e == 3 ? "UTF-16LE" : e == 4 ? "UTF-16BE" : e == 5 ? "UTF-32LE" : "UTF-32BE";
 }
@@ -161,12 +144,26 @@ static int64_t sio_write_ln(sp_StringIO *sio, const char *d, int64_t dl, int lin
     }
     sio_lock_wait(sio);
   }
-  sio_put_locked(sio, d, dl);
-  int64_t w = dl;
-  if (line && (dl == 0 || sio->buf[sio->pos - 1] != '\n')) { sio_put_locked(sio, "\n", 1); w++; }
+  sio_sync(sio);
+  if (sio->closed & SIO_APPEND) sio->pos = sio->len;
+  int add_nl = line && (dl == 0 || d[dl - 1] != '\n');
+  int64_t total = dl + add_nl;
+  /* A to_s result can be the stream's own String. Growth can move it,
+     and writes can overlap it even when its capacity is sufficient. */
+  uintptr_t offset = (uintptr_t)d - (uintptr_t)sio->buf;
+  sp_bool aliases = dl > 0 && !copy && offset < (uintptr_t)sio->len;
+  sio_grow(sio, total);
+  if (aliases) d = sio->buf + offset;
+  if (sio->pos > sio->len) memset(sio->buf + sio->len, 0, (size_t)(sio->pos - sio->len));
+  if (dl > 0) memmove(sio->buf + sio->pos, d, (size_t)dl);
+  if (add_nl) sio->buf[sio->pos + dl] = '\n';
+  sio->pos += total;
+  if (sio->pos > sio->len) sio->len = sio->pos;
+  sio->buf[sio->len] = '\0';
+  sio_publish(sio);
   sio_unlock(sio);
   free(copy);
-  return w;
+  return total;
 }
 static int64_t sio_write(sp_StringIO *sio, const char *d, int64_t dl) { return sio_write_ln(sio, d, dl, 0); }
 
@@ -487,15 +484,19 @@ static const char *sio_getline(sp_StringIO *s, const char *sep, sp_int limit, sp
     if (chomp && pend) w = e - pend;
   }
   else if (n == 1) {
-    if ((p = memchr(st, sep[0], (size_t)(e - st))) != NULL) {
+    if ((p = memchr(st, (unsigned char)sep[0], (size_t)(e - st))) != NULL) {
       e = p + 1;
       if (chomp) w = (p > st && p[-1] == '\r') + 1;
     }
   }
   else if (n < (e - st) + (chomp ? 1 : 0)) {
     /* unless chomping, a separator that would end the stream anyway does not matter */
-    for (p = st; p + n <= e; ++p) {
-      if (memcmp(p, sep, (size_t)n) == 0) { e = p + n; if (chomp) w = n; break; }
+    const char *last = e - n;
+    unsigned char s0 = (unsigned char)sep[0];
+    p = st;
+    while (p <= last && (p = (const char *)memchr(p, s0, (size_t)(last - p) + 1)) != NULL) {
+      if (memcmp(p + 1, sep + 1, (size_t)(n - 1)) == 0) { e = p + n; if (chomp) w = n; break; }
+      p++;
     }
   }
   int64_t ll = (e - st) - w;
@@ -656,11 +657,74 @@ const char *sp_StringIO_readline(sp_StringIO *s) {SP_GC_ROOT(s);
 }
 
 sp_RbVal sp_StringIO_readlines(sp_StringIO *s) {SP_GC_ROOT(s);
+#ifdef SP_THREADS
+  /* Snapshot the remaining bytes and advance pos/lineno atomically under the
+     stream lock so a concurrent write/string= cannot invalidate s->buf mid-scan,
+     then build the GC String array after unlocking (never hold lock across GC). */
+  char stk[4096];
+  char *snap = NULL;
+  int64_t rem = 0;
+  int binary = 0;
+  if (!sio_trylock(s)) sio_lock_wait(s);
+  if (s->closed & SIO_NO_READ) {
+    sio_unlock(s);
+    sp_raise_cls("IOError", "not opened for reading");
+  }
+  sio_sync(s);
+  int64_t pos = s->pos, len = s->len;
+  if (pos < len) {
+    rem = len - pos;
+    binary = sio_is_binary(s);
+    snap = (size_t)rem <= sizeof(stk) ? stk : (char *)malloc((size_t)rem);
+    if (!snap) { sio_unlock(s); sp_oom_die(); }
+    memcpy(snap, s->buf + pos, (size_t)rem);
+    int64_t lines = 0;
+    const char *p = snap, *end = snap + rem;
+    while (p < end) {
+      const char *nl = (const char *)memchr(p, '\n', (size_t)(end - p));
+      p = nl ? nl + 1 : end;
+      lines++;
+    }
+    s->pos = len;
+    s->lineno += lines;
+  }
+  sio_unlock(s);
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
-  const char *l;
-  while ((l = sp_StringIO_gets(s)) != NULL) sp_PolyArray_push(a, sp_box_str_new(l));
+  if (rem > 0) {
+    const char *p = snap, *end = snap + rem;
+    while (p < end) {
+      const char *nl = (const char *)memchr(p, '\n', (size_t)(end - p));
+      int64_t ll = nl ? (nl - p) + 1 : (end - p);
+      char *r = sio_take(p, ll, binary);
+      sp_PolyArray_push(a, sp_box_str_new(r));
+      p += ll;
+    }
+    if (snap != stk) free(snap);
+  }
   return sp_box_poly_array(a);
+#else
+  sio_check_read(s);
+  sio_sync(s);
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  int64_t pos = s->pos, len = s->len;
+  if (pos >= len) return sp_box_poly_array(a);
+  int binary = sio_is_binary(s);
+  int64_t lineno = s->lineno;
+  while (pos < len) {
+    const char *st = s->buf + pos;
+    const char *nl = (const char *)memchr(st, '\n', (size_t)(len - pos));
+    int64_t ll = nl ? (nl - st) + 1 : (len - pos);
+    char *r = sio_take(st, ll, binary);
+    pos += ll;
+    lineno++;
+    s->pos = pos;
+    s->lineno = lineno;
+    sp_PolyArray_push(a, sp_box_str_new(r));
+  }
+  return sp_box_poly_array(a);
+#endif
 }
 
 /* Boxed-value writer behind the variadic print/puts arms. print writes the
@@ -668,6 +732,7 @@ sp_RbVal sp_StringIO_readlines(sp_StringIO *s) {SP_GC_ROOT(s);
    line, via the generic container hooks) and terminates lines. A value kind
    this in-memory stream can't render raises rather than writing garbage. */
 static int64_t sio_write_val(sp_StringIO *s, sp_RbVal v, int is_puts) {SP_GC_ROOT(s);SP_GC_ROOT_RBVAL(v);
+  char ibuf[24];
   const char *t = NULL;
   size_t n = 0;
   if (sp_rbval_is_string(v)) {
@@ -675,9 +740,21 @@ static int64_t sio_write_val(sp_StringIO *s, sp_RbVal v, int is_puts) {SP_GC_ROO
     if (t) n = sp_str_byte_len(t);
   }
   else switch (v.tag) {
-    case SP_TAG_INT: t = sp_int_to_s(v.v.i); n = strlen(t); break;
+    case SP_TAG_INT: {
+      int64_t val = v.v.i;
+      uint64_t u = val < 0 ? (uint64_t)0 - (uint64_t)val : (uint64_t)val;
+      char *p = ibuf + sizeof(ibuf);
+      do {
+        *--p = (char)('0' + (u % 10));
+        u /= 10;
+      } while (u != 0);
+      if (val < 0) *--p = '-';
+      t = p;
+      n = (size_t)((ibuf + sizeof(ibuf)) - p);
+      break;
+    }
     case SP_TAG_FLT: t = sp_float_to_s(v.v.f); n = strlen(t); break;
-    case SP_TAG_BOOL: t = v.v.b ? "true" : "false"; n = strlen(t); break;
+    case SP_TAG_BOOL: t = v.v.b ? "true" : "false"; n = v.v.b ? 4 : 5; break;
     case SP_TAG_NIL: break;  /* puts nil -> bare newline; print nil -> nothing */
     default:
       /* puts asks an object of the program's for to_ary first, as CRuby's does */
@@ -813,10 +890,13 @@ const char *sp_StringIO_set_string(sp_StringIO *s, const char *str) {SP_GC_ROOT(
 }
 sp_String *sp_StringIO_set_string_h(sp_StringIO *s, sp_String *str) {SP_GC_ROOT(s);SP_GC_ROOT(str);
   if (!str) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
+  int ro_bit = sp_String_is_frozen(str) ? 2 : 0;
+  if (!sio_trylock(s)) sio_lock_wait(s);
   sio_reopen(s);
   s->str = str;
-  s->ro = (s->ro & 1) | (sp_String_is_frozen(str) ? 2 : 0);
+  s->ro = (s->ro & 1) | ro_bit;
   sio_sync(s);
+  sio_unlock(s);
   return str;
 }
 /* #string as the shared handle itself. One opened on no handle takes one
@@ -849,7 +929,8 @@ void sp_StringIO_ungetbytes(sp_StringIO *s, const char *d) {SP_GC_ROOT(s);SP_GC_
     sp_raise_cls("IOError", "not modifiable string");
   /* the bytes may be the stream's own (s.ungetc(s.string)): copy them
      before the buffer moves */
-  char *copy = (char *)malloc((size_t)dl);
+  char stk[64];
+  char *copy = (size_t)dl <= sizeof(stk) ? stk : (char *)malloc((size_t)dl);
   if (!copy) sp_oom_die();
   memcpy(copy, d, (size_t)dl);
   if (!sio_trylock(s)) sio_lock_wait(s);
@@ -876,7 +957,7 @@ void sp_StringIO_ungetbytes(sp_StringIO *s, const char *d) {SP_GC_ROOT(s);SP_GC_
   b[s->len] = '\0';
   sio_publish(s);
   sio_unlock(s);
-  free(copy);
+  if (copy != stk) free(copy);
 }
 
 /* #binmode / #set_encoding: CRuby's strio_binmode / strio_set_encoding -- the

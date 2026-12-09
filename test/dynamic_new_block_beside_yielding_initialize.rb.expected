@@ -1,0 +1,13 @@
+Validators::PresenceValidator
+presence K rec -
+presence K splat -
+Validators::LengthValidator
+length K rec
+length K splat
+Validators::PresenceValidator
+presence K rec blk
+presence K splat blk
+cmd 1
+2
+"Point"
+"custom 4 pr"

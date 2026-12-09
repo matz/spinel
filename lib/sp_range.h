@@ -196,8 +196,11 @@ static inline sp_IntArray *sp_range_first_n(sp_Range r, sp_int n){
   sp_int s=sp_range_step(r), cnt=sp_range_count(r);
   if(r.noend&&s>0&&n>cnt)sp_raise_cls("RangeError","integer overflow in Range#first");
   if(cnt>n)cnt=n;
-  sp_IntArray *a=sp_IntArray_new(); SP_GC_ROOT(a);
-  for(sp_int i=0;i<cnt;i++)sp_IntArray_push(a,r.first+i*s);
+  if(cnt<=0)return sp_IntArray_new();
+  sp_IntArray *a=sp_IntArray_new_cap(cnt);
+  uintptr_t v=(uintptr_t)r.first, step=(uintptr_t)s;
+  for(sp_int i=0;i<cnt;i++){a->data[i]=(sp_int)v;v+=step;}
+  a->len=cnt;
   return a;
 }
 /* The first n elements of the range, or all of them when it has fewer:
@@ -208,8 +211,12 @@ static inline sp_IntArray *sp_range_to_ia_first(sp_Range r, sp_int n){
   sp_int s=sp_range_step(r);
   sp_int cnt=r.noend?n:sp_range_count(r);
   if(cnt>n)cnt=n;
-  sp_IntArray *a=sp_IntArray_new();
-  for(sp_int i=0;i<cnt;i++)sp_IntArray_push(a,r.first+i*s);
+  if(cnt<=0)return sp_IntArray_new();
+  if(cnt>SP_ARY_MAX_SIZE)sp_ary_size_too_big();
+  sp_IntArray *a=sp_IntArray_new_cap(cnt);
+  uintptr_t v=(uintptr_t)r.first, step=(uintptr_t)s;
+  for(sp_int i=0;i<cnt;i++){a->data[i]=(sp_int)v;v+=step;}
+  a->len=cnt;
   return a;
 }
 /* A Float limit of upto / downto as an Integer bound, floor (upto) or ceil

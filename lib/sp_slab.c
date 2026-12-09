@@ -74,6 +74,7 @@
 #include <stdint.h>
 #include <sys/mman.h>
 #include <time.h>
+#define SP_SLAB_IMPL   /* keeps the real sp_slab_on here under SP_NO_SLAB (sp_gc.h) */
 #include "sp_gc.h"
 #include "sp_alloc.h"   /* sp_gc_alloc is here: the collector's bookkeeping around the claim */
 
@@ -87,6 +88,14 @@
 int (*sp_stack_headroom_low_fn)(void);
 void (*sp_stack_too_deep_fn)(void);
 #define SP_SLAB_STACK_CHECK() do { if (SP_EXPECT(sp_stack_headroom_low_fn && sp_stack_headroom_low_fn(), 0)) sp_stack_too_deep_fn(); } while (0)
+/* SP_NO_SLAB (sp_gc.h): the allocation front below stays (it is the
+   program's sp_gc_alloc), but never takes the slab path, so the chunks,
+   bitmaps and per-worker tables leave the link with the rest. */
+#ifdef SP_NO_SLAB
+#define SP_SLAB_LIVE 0
+#else
+#define SP_SLAB_LIVE (sp_slab_on > 0)
+#endif
 #ifndef MAP_ANONYMOUS
 #define MAP_ANONYMOUS MAP_ANON
 #endif
@@ -143,7 +152,11 @@ typedef struct sp_slab_chunk {
   uint8_t in_use;                     /* holds a class; 0 = empty, on the global pool */
   uint8_t touched;                    /* has resident pages since the last release */
   uint8_t reusable;                   /* released as MADV_FREE_REUSABLE (macOS): reuse it first */
-  uint8_t _pad[64 - sizeof(void *) * 3 - 4 - 2 * 3 - 4];   /* a 64-byte header on any pointer width */
+  uint8_t has_young[2];               /* chunk may have young slots in epoch 0/1 */
+  uint8_t has_mark;                   /* chunk may have mark bits set */
+  uint8_t has_old;                    /* chunk may have old slots */
+  uint8_t has_parked;                 /* chunk may have parked (pooled) headers */
+  uint8_t _pad[64 - sizeof(void *) * 3 - 4 - 2 * 3 - 9];   /* a 64-byte header on any pointer width */
 } sp_slab_chunk;
 typedef char sp_slab_chunk_is_one_line[sizeof(sp_slab_chunk) == 64 ? 1 : -1];
 
@@ -239,6 +252,7 @@ typedef uint64_t sp_bm_aword __attribute__((aligned(8)));
 typedef uint64_t sp_bm_aword;
 #endif
 static inline uint64_t bm_or(uint64_t *p, uint64_t v) { return SP_ATOMIC_FETCH_OR((sp_bm_aword *)p, v, __ATOMIC_ACQ_REL); }
+static inline uint64_t bm_or_rlx(uint64_t *p, uint64_t v) { return SP_ATOMIC_FETCH_OR((sp_bm_aword *)p, v, __ATOMIC_RELAXED); }
 static inline uint64_t bm_and(uint64_t *p, uint64_t v) { return SP_ATOMIC_FETCH_AND((sp_bm_aword *)p, v, __ATOMIC_ACQ_REL); }
 static inline uint64_t bm_load(const uint64_t *p) { return SP_ATOMIC_LOAD((const sp_bm_aword *)p, __ATOMIC_ACQUIRE); }
 static inline void bm_store(uint64_t *p, uint64_t v) { SP_ATOMIC_STORE((sp_bm_aword *)p, v, __ATOMIC_RELEASE); }
@@ -257,8 +271,16 @@ static inline void bm_store(uint64_t *p, uint64_t v) { SP_ATOMIC_STORE((sp_bm_aw
    Aging's carry into the current epoch would be a second writer, which is
    one more reason it stays off with the slab on. */
 static inline uint64_t bm_or_owned(uint64_t *p, uint64_t v) { uint64_t o = SP_ATOMIC_LOAD((sp_bm_aword *)p, __ATOMIC_RELAXED); SP_ATOMIC_STORE((sp_bm_aword *)p, o | v, __ATOMIC_RELEASE); return o; }
+static inline uint8_t sf_load(const uint8_t *p) { return SP_ATOMIC_LOAD(p, __ATOMIC_ACQUIRE); }
+static inline uint8_t sf_load_rlx(const uint8_t *p) { return SP_ATOMIC_LOAD(p, __ATOMIC_RELAXED); }
+static inline void sf_store(uint8_t *p, uint8_t v) { SP_ATOMIC_STORE(p, v, __ATOMIC_RELEASE); }
+static inline void sf_store_rlx(uint8_t *p, uint8_t v) { SP_ATOMIC_STORE(p, v, __ATOMIC_RELAXED); }
 #else
 static inline uint64_t bm_or_owned(uint64_t *p, uint64_t v) { uint64_t o = *p; *p = o | v; return o; }
+static inline uint8_t sf_load(const uint8_t *p) { return *p; }
+static inline uint8_t sf_load_rlx(const uint8_t *p) { return *p; }
+static inline void sf_store(uint8_t *p, uint8_t v) { *p = v; }
+static inline void sf_store_rlx(uint8_t *p, uint8_t v) { *p = v; }
 #endif
 #ifndef SP_THREADS
 static inline uint64_t bm_or(uint64_t *p, uint64_t v) { uint64_t o = *p; *p = o | v; return o; }
@@ -533,6 +555,11 @@ static int sp_slab_run(sp_slab_worker *wk, int cls, int payload) {
       run = keep;
       if (!run) { m = wk->wmask[cls]; continue; }
     }
+    if (!payload) {
+      sp_slab_chunk *ch = sp_slab_chunk_of(wk->wbase[cls]);
+      unsigned e = sp_slab_epoch & 1;
+      if (!sf_load_rlx(&ch->has_young[e])) sf_store(&ch->has_young[e], 1);
+    }
     unsigned i = (unsigned)SP_CTZ64(run), n = (unsigned)SP_POPCOUNT64(run);
     wk->rnext[payload][cls] = wk->wbase[cls] + (size_t)i * csize;
     wk->rend[payload][cls] = wk->rnext[payload][cls] + (size_t)n * csize;
@@ -630,6 +657,8 @@ static SP_NOINLINE void *sp_slab_refill(sp_slab_worker *wk, int cls, unsigned cs
       while (wi > hi && !SP_ATOMIC_CAS(&sp_slab_wk_hi, &hi, wi, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {} }
     ch->on_avail = 0;
     ch->in_use = 1;
+    ch->has_young[0] = 0; ch->has_young[1] = 0;
+    ch->has_mark = 0; ch->has_old = 0; ch->has_parked = 0;
     /* onto the owner's owned list: the sweep of this worker walks it */
     ch->own_prev = NULL;
     ch->own_next = wk->owned;
@@ -701,8 +730,10 @@ static SP_INLINE void sp_slab_zero_small(void *p, unsigned csize) {
    caller can collect and try again (may_fail). */
 static SP_NOINLINE void *sp_slab_alloc_slow(size_t need, int payload, int zero, int may_fail) {
   SP_SLAB_STACK_CHECK();
+#ifndef SP_NO_SLAB
   if (SP_EXPECT(sp_slab_on < 0, 0)) sp_slab_init();
-  if (sp_slab_on && need <= SP_SLAB_MAX) {
+#endif
+  if (SP_SLAB_LIVE && need <= SP_SLAB_MAX) {
     int cls = sp_slab_cls_of[(need + 15) >> 4];
     unsigned csize = sp_slab_csize[cls];
     sp_slab_worker *wk = &sp_slab_wk[SP_SLAB_WID()];
@@ -732,7 +763,7 @@ static SP_NOINLINE void *sp_slab_alloc_slow(size_t need, int payload, int zero, 
    collect and try again); the entry points below take sp_slab_alloc_in,
    which ends the program instead. */
 static SP_INLINE void *sp_slab_alloc_body(size_t need, int payload, int fin, int zero, int may_fail) {
-  if (SP_EXPECT(sp_slab_on > 0 && need <= SP_SLAB_MAX, 1)) {
+  if (SP_EXPECT(SP_SLAB_LIVE && need <= SP_SLAB_MAX, 1)) {
     int cls = sp_slab_cls_of[(need + 15) >> 4];
     sp_slab_worker *wk = &sp_slab_wk[SP_SLAB_WID()];
     char *p = wk->rnext[payload][cls];
@@ -754,7 +785,7 @@ static SP_INLINE void *sp_slab_alloc_body(size_t need, int payload, int fin, int
     }
   }
   void *p = sp_slab_alloc_slow(need, payload, zero, may_fail);
-  if (fin && p && sp_slab_on > 0 && sp_slab_owns(p)) {
+  if (fin && p && SP_SLAB_LIVE && sp_slab_owns(p)) {
     sp_slab_loc l; sp_slab_locate(p, &l);
     bm_or(&l.bm->fin[l.w], l.bit);
   }
@@ -793,6 +824,9 @@ int sp_gc_alloc_fast_ok = 0;
 static void *sp_gc_alloc_full(size_t sz, void (*fin)(void *), void (*scn)(void *));
 void *sp_gc_alloc(size_t sz, void (*fin)(void *), void (*scn)(void *)) {
   size_t need = sizeof(sp_gc_hdr) + sz;
+#ifdef SP_NO_SLAB
+  (void)need; return sp_gc_alloc_full(sz, fin, scn);   /* no slab: the lean front never applies */
+#endif
   if (SP_EXPECT(!SP_GC_CTR_GET(sp_gc_alloc_fast_ok) || need > 256, 0)) return sp_gc_alloc_full(sz, fin, scn);
   if (SP_EXPECT(SP_GC_CTR_GET(sp_gc_bytes) > SP_GC_CTR_GET(sp_gc_threshold), 0)) return sp_gc_alloc_full(sz, fin, scn);
   int cls = sp_slab_cls_of[(need + 15) >> 4];
@@ -819,6 +853,9 @@ void *sp_gc_alloc(size_t sz, void (*fin)(void *), void (*scn)(void *)) {
    slab's had (#10651). */
 void *sp_gc_alloc_born(size_t sz) {
   size_t need = sizeof(sp_gc_hdr) + sz;
+#ifdef SP_NO_SLAB
+  (void)need; return sp_gc_alloc_full(sz, NULL, NULL);
+#endif
   if (SP_EXPECT(!SP_GC_CTR_GET(sp_gc_alloc_fast_ok) || need > 256, 0)) return sp_gc_alloc_full(sz, NULL, NULL);
   if (SP_EXPECT(SP_GC_CTR_GET(sp_gc_bytes) > SP_GC_CTR_GET(sp_gc_threshold), 0)) return sp_gc_alloc_full(sz, NULL, NULL);
   int cls = sp_slab_cls_of[(need + 15) >> 4];
@@ -838,6 +875,9 @@ void *sp_gc_alloc_born(size_t sz) {
    the finalizer test goes, and the zeroing is that many stores with no jump
    into them. Whatever sp_gc_alloc hands to the full form, this does too. */
 static SP_INLINE void *sp_gc_alloc_lean(size_t need, void (*scn)(void *), unsigned csize) {
+#ifdef SP_NO_SLAB
+  (void)csize; return sp_gc_alloc_full(need - sizeof(sp_gc_hdr), NULL, scn);
+#endif
   int cls = (int)(csize - 32) >> 4;
   if (SP_EXPECT(!SP_GC_CTR_GET(sp_gc_alloc_fast_ok), 0)) return sp_gc_alloc_full(need - sizeof(sp_gc_hdr), NULL, scn);
   if (SP_EXPECT(SP_GC_CTR_GET(sp_gc_bytes) > SP_GC_CTR_GET(sp_gc_threshold), 0)) return sp_gc_alloc_full(need - sizeof(sp_gc_hdr), NULL, scn);
@@ -876,7 +916,7 @@ static void *sp_gc_alloc_or_collect(size_t need, void (*fin)(void *)) {
   void *p = sp_slab_alloc_body(need, 0, fin != NULL, 1, 1);
   if (SP_EXPECT(p != NULL, 1)) return p;
 #ifndef SP_GC_NONE
-  sp_gc_full_next = 1;
+  SP_ATOMIC_STORE(&sp_gc_full_next, 1, __ATOMIC_RELAXED);
 #ifdef SP_THREADS
   sp_gc_collect_request();
 #else
@@ -912,7 +952,7 @@ static SP_NOINLINE void *sp_gc_alloc_full(size_t sz, void (*fin)(void *), void (
      allocation that came this way -- one past 256 bytes, a run that ran dry,
      a collection due -- and their next allocations missed on it. The byte
      count was made per-worker for the same reason (sp_gc_bytes_add). */
-  { int ok = sp_gc_stress_checked && sp_slab_on > 0 && !sp_slab_verify_on && !sp_alloc_report_on;
+  { int ok = sp_gc_stress_checked && SP_SLAB_LIVE && !sp_slab_verify_on && !sp_alloc_report_on;
     if (SP_GC_CTR_GET(sp_gc_alloc_fast_ok) != ok) SP_GC_CTR_SET(sp_gc_alloc_fast_ok, ok); }
   return (char *)h + sizeof(sp_gc_hdr);
 #else
@@ -932,7 +972,7 @@ static SP_NOINLINE void *sp_gc_alloc_full(size_t sz, void (*fin)(void *), void (
   if (SP_EXPECT(sp_alloc_report_on, 0)) sp_alloc_report_count((void *)scn, sz);
   SP_GC_HEAP_PUSH(h); sp_gc_bytes_add(need);
   if (SP_EXPECT(sp_slab_verify_on, 0)) sp_slab_note(h, 1);
-  SP_GC_CTR_SET(sp_gc_alloc_fast_ok, sp_gc_stress_checked && sp_slab_on > 0 && !sp_slab_verify_on && !sp_alloc_report_on);
+  SP_GC_CTR_SET(sp_gc_alloc_fast_ok, sp_gc_stress_checked && SP_SLAB_LIVE && !sp_slab_verify_on && !sp_alloc_report_on);
   SP_HEAP_UNLOCK();
   return (char *)h + sizeof(sp_gc_hdr);
 #endif
@@ -946,7 +986,12 @@ void *sp_slab_alloc(size_t need) {
 /* A block no sweep frees: a container's payload, dying by an explicit free */
 void *sp_slab_alloc_raw(size_t need) {
   void *p = sp_slab_alloc_in(need, 1, 0, 0);
-  if (sp_slab_verify_on) sp_slab_note(p, 3);
+  if (SP_EXPECT(sp_slab_verify_on, 0)) sp_slab_note(p, 3);
+  return p;
+}
+void *sp_slab_zalloc_raw(size_t need) {
+  void *p = sp_slab_alloc_in(need, 1, 0, 1);
+  if (SP_EXPECT(sp_slab_verify_on, 0)) sp_slab_note(p, 3);
   return p;
 }
 /* the header gained a finalizer or a recycler after its allocation */
@@ -1003,6 +1048,7 @@ void sp_slab_park(void *h) {
   if (sp_slab_on <= 0 || !sp_slab_owns(h)) return;
   sp_slab_loc l; sp_slab_locate(h, &l);
   bm_or(&l.bm->pin[l.w], l.bit);
+  if (!sf_load_rlx(&l.ch->has_parked)) sf_store(&l.ch->has_parked, 1);
 }
 /* A pooled header handed out again: into the current epoch, and unpinned
    -- in that order, since the owner's search reads pin before young
@@ -1010,9 +1056,11 @@ void sp_slab_park(void *h) {
 void sp_slab_relive(void *h) {
   if (sp_slab_on <= 0 || !sp_slab_owns(h)) return;
   sp_slab_loc l; sp_slab_locate(h, &l);
-  bm_or(&l.bm->young[sp_slab_epoch & 1][l.w], l.bit);
+  unsigned e = sp_slab_epoch & 1;
+  bm_or(&l.bm->young[e][l.w], l.bit);
+  if (!sf_load_rlx(&l.ch->has_young[e])) sf_store(&l.ch->has_young[e], 1);
   bm_and(&l.bm->pin[l.w], ~l.bit);
-  if (sp_slab_verify_on) sp_slab_note(h, 5 + 10 * (int)(sp_slab_epoch & 1));
+  if (sp_slab_verify_on) sp_slab_note(h, 5 + 10 * (int)e);
 }
 /* ---- SPINEL_GC_STRESS=2: the quarantine ----
    A slot a sweep frees is the next slot its class hands out, and until then
@@ -1200,6 +1248,29 @@ void sp_slab_free(void *p) {
   sp_slab_avail_push(l.ch);
 }
 
+/* Dedicated free for raw payloads (kind 1): only the pin bitmap is ever set,
+   so clearing it touches one bitmap cache line instead of all six. */
+void sp_slab_free_raw(void *p) {
+  if (!sp_slab_owns(p)) { free(p); return; }
+  sp_slab_loc l; sp_slab_locate(p, &l);
+  if (SP_EXPECT(sp_slab_verify_on, 0)) {
+    uint64_t other = (bm_load(&l.bm->young[0][l.w]) | bm_load(&l.bm->young[1][l.w]) |
+                      bm_load(&l.bm->old[l.w]) | bm_load(&l.bm->mark[l.w]) |
+                      bm_load(&l.bm->fin[l.w])) & l.bit;
+    if (other) {
+      fprintf(stderr, "*** SPINEL_GC_VERIFY: sp_slab_free_raw on non-raw slot %p:\n", p);
+      sp_slab_describe(p);
+      sp_slab_history(p);
+      abort();
+    }
+  }
+  if (SP_EXPECT(sp_slab_quar != NULL, 0)) { sp_slab_frees++; if (sp_slab_verify_on) sp_slab_note(p, 6); sp_slab_quarantine(l.ch, l.bm, l.w, l.bit, 1); return; }
+  bm_and(&l.bm->pin[l.w], ~l.bit);
+  sp_slab_frees++;
+  if (SP_EXPECT(sp_slab_verify_on, 0)) sp_slab_note(p, 6);
+  sp_slab_avail_push(l.ch);
+}
+
 /* A container payload resized: a slab block's capacity is its size class,
    so a smaller or equal request keeps the block, a larger one moves to a
    fresh block (slab or malloc, by size) and frees the old; a malloc block
@@ -1216,27 +1287,39 @@ void *sp_pl_realloc(void *p, size_t newn) {
   if (newn <= have) return p;
   void *q = sp_slab_alloc_raw(newn);
   memcpy(q, p, have);
-  sp_slab_free(p);
+  sp_slab_free_raw(p);
   return q;
 }
 
 /* ---- the mark ----
-   The mark bit of a slot, set by whichever marker reaches it first, and
-   promotion: a young slot the mark reaches becomes old here, which is what
-   the concurrent sweep needs (it will not write the bit, and it frees what
-   is young and unmarked). `aging` keeps a first-time survivor young: the
-   sweep carries it into the next epoch instead. Returns 0 when the slot
-   was already marked this cycle, else 1, with *was_young telling a promotion
-   (or an aged survivor) from an old object reached again. */
-int sp_slab_mark(const void *p, int aging, int *was_young) {
+   The caller (sp_gc_mark) has already claimed the object's header mark stamp
+   and determined whether it was young (`promote`). Because only the winning
+   marker reaches here for a given slot, neither `mark[w]` nor `old[w]` needs
+   to be pre-loaded; under serial STW mark (`par == 0`) plain writes suffice
+   with zero locked instructions, while parallel mark (`par != 0`) uses
+   relaxed atomic fetch-or so markers hitting distinct bits in the same word
+   stay race-free. */
+void sp_slab_mark_claimed(const void *p, int promote, int par) {
   sp_slab_loc l; sp_slab_locate(p, &l);
-  uint64_t o = bm_or(&l.bm->mark[l.w], l.bit);
-  if (o & l.bit) { *was_young = 0; return 0; }
-  uint64_t ow = bm_load(&l.bm->old[l.w]);
-  if (ow & l.bit) { *was_young = 0; return 1; }
-  *was_young = 1;
-  if (!aging) bm_or(&l.bm->old[l.w], l.bit);
-  return 1;
+#ifdef SP_THREADS
+  if (par) {
+    bm_or_rlx(&l.bm->mark[l.w], l.bit);
+    if (!sf_load_rlx(&l.ch->has_mark)) sf_store_rlx(&l.ch->has_mark, 1);
+    if (promote) {
+      bm_or_rlx(&l.bm->old[l.w], l.bit);
+      if (!sf_load_rlx(&l.ch->has_old)) sf_store_rlx(&l.ch->has_old, 1);
+    }
+    return;
+  }
+#else
+  (void)par;
+#endif
+  l.bm->mark[l.w] |= l.bit;
+  if (!l.ch->has_mark) l.ch->has_mark = 1;
+  if (promote) {
+    l.bm->old[l.w] |= l.bit;
+    if (!l.ch->has_old) l.ch->has_old = 1;
+  }
 }
 /* ---- the sweep ----
    Under the barrier, before the sweep of the epoch that just closed starts:
@@ -1263,8 +1346,12 @@ static void sp_slab_runs_release_worker(sp_slab_worker *wk) {
   }
 }
 void sp_slab_runs_release(void) {
+#ifdef SP_NO_SLAB
+  return;
+#endif
   if (sp_slab_on <= 0) return;
   for (int g = 0; g < (SP_SLAB_NWK + 63) / 64; g++) {
+    if (!bm_load(&sp_slab_cut[g])) continue;
     for (uint64_t cut = bm_and(&sp_slab_cut[g], 0); cut; cut &= cut - 1)
       sp_slab_runs_release_worker(&sp_slab_wk[g * 64 + (int)SP_CTZ64(cut)]);
   }
@@ -1315,29 +1402,62 @@ void sp_slab_sweep_worker(int wid, int full, int aging, int (*die)(void *hdr), s
   SP_ATOMIC_STORE(&wk->sweeping, 1, __ATOMIC_RELEASE);
   for (sp_slab_chunk *ch = SP_ATOMIC_LOAD(&wk->owned, __ATOMIC_ACQUIRE); ch; ch = ch->own_next) {
     if (!ch->in_use) continue;
+    int hy = sf_load(&ch->has_young[pe]);
+    int hm = sf_load(&ch->has_mark);
+    int ho = sf_load(&ch->has_old);
+    int hp = sf_load(&ch->has_parked);
+    if (!sp_slab_verify_on && !hy && !hm && !hp && !(full && ho)) {
+      acc.slots += ch->nslots;
+      continue;
+    }
     sp_slab_bm *bm = sp_slab_bm_of(ch);
     unsigned nw = (ch->nslots + 63) >> 6;
     unsigned csize = sp_slab_csize[ch->cls];
     size_t freed = 0;
+    uint64_t any_old = 0;
+    int still_parked = 0;
     for (unsigned w = 0; w < nw; w++) {
-      uint64_t yv = bm_load(&bm->young[pe][w]);
-      uint64_t ov = bm_load(&bm->old[w]);
-      uint64_t mv = bm_load(&bm->mark[w]);
-      uint64_t pv = bm_load(&bm->pin[w]);
+      uint64_t yv = (hy || sp_slab_verify_on) ? bm_load(&bm->young[pe][w]) : 0;
+      uint64_t ov = (ho || sp_slab_verify_on) ? bm_load(&bm->old[w]) : 0;
+      uint64_t mv = (hm || sp_slab_verify_on) ? bm_load(&bm->mark[w]) : 0;
+      uint64_t pv = 0;
+      if (SP_EXPECT(sp_slab_verify_on, 0)) {
+        if ((!hy && yv) || (!hm && mv) || (!ho && ov)) {
+          fprintf(stderr, "*** SPINEL_GC_VERIFY: slab summary flag clear with live bits: wid=%u cls=%u w=%u hy=%d yv=%016llx hm=%d mv=%016llx ho=%d ov=%016llx\n",
+                  ch->wid, ch->cls, w, hy, (unsigned long long)yv, hm, (unsigned long long)mv, ho, (unsigned long long)ov);
+          abort();
+        }
+      }
       /* the headers a pool holds (pinned, in no generation, with their
          finalizer bit) are resident like any live object: the object budget
          is sized from them too, as it was when the lists counted them */
-      if (pv) {
-        uint64_t parked_now = pv & bm_load(&bm->fin[w]) & ~(yv | ov | bm_load(&bm->young[e][w]));
-        if (parked_now) acc.parked += (size_t)SP_POPCOUNT64(parked_now) * csize;
+      if (hp || sp_slab_verify_on) {
+        pv = bm_load(&bm->pin[w]);
+        if (pv) {
+          uint64_t parked_now = pv & bm_load(&bm->fin[w]) & ~(yv | ov | bm_load(&bm->young[e][w]));
+          if (parked_now) {
+            if (SP_EXPECT(sp_slab_verify_on && !hp, 0)) {
+              fprintf(stderr, "*** SPINEL_GC_VERIFY: slab has_parked clear with parked bits: wid=%u cls=%u w=%u parked=%016llx\n",
+                      ch->wid, ch->cls, w, (unsigned long long)parked_now);
+              abort();
+            }
+            acc.parked += (size_t)SP_POPCOUNT64(parked_now) * csize;
+            still_parked = 1;
+          }
+        }
       }
       /* A word with nothing to reclaim can still have marks to clear. */
       if (!yv && !mv && !(full && ov)) continue;
+      if (!hp && !sp_slab_verify_on) pv = bm_load(&bm->pin[w]);
       uint64_t dead = yv & ~mv & ~ov & ~pv;
       if (full) dead |= ov & ~mv & ~pv;
       if (aging) {
         uint64_t carry = yv & mv & ~ov;
-        if (carry) { bm_or(&bm->young[e][w], carry); acc.kept_young += (size_t)SP_POPCOUNT64(carry) * csize; }
+        if (carry) {
+          bm_or(&bm->young[e][w], carry);
+          if (!sf_load_rlx(&ch->has_young[e])) sf_store(&ch->has_young[e], 1);
+          acc.kept_young += (size_t)SP_POPCOUNT64(carry) * csize;
+        }
       }
       /* a dead object with a finalizer or a recycler: the callback runs it
          and says whether the slot is freed or kept. A pooled header stays
@@ -1346,44 +1466,53 @@ void sp_slab_sweep_worker(int wid, int full, int aging, int (*die)(void *hdr), s
          once, and that thread's relive undoes the pin. So nothing here
          writes a kept slot's bits after the callback: it is either still
          pinned or already alive again, and either way it is not dead. */
-      uint64_t fdead = dead & bm_load(&bm->fin[w]);
-      uint64_t parked = 0;
-      if (fdead) {
-        /* what the pass costs per slot is the finalizers it runs: the rest is
-           a few words per chunk (the object budget's mark-share gate reads
-           `swept` as the sweep's per-slot work, sp_gc_retune_object) */
-        acc.swept += (size_t)SP_POPCOUNT64(fdead);
-        /* pinned as a word before any callback runs, unpinned as a word for
-           those the callbacks freed: a slot the recycler kept is pinned by
-           then, whatever its pool did with the header meanwhile */
-        bm_or(&bm->pin[w], fdead);
-        uint64_t left = fdead, freed_now = 0;
-        while (left) {
-          unsigned i = (unsigned)SP_CTZ64(left);
-          left &= left - 1;
-          if (die(sp_slab_chunk_base(ch) + (size_t)((w << 6) + i) * csize)) freed_now |= (uint64_t)1 << i;
+      uint64_t fdead = 0, freed_now = 0, parked = 0;
+      if (dead) {
+        fdead = dead & bm_load(&bm->fin[w]);
+        if (fdead) {
+          /* what the pass costs per slot is the finalizers it runs: the rest is
+             a few words per chunk (the object budget's mark-share gate reads
+             `swept` as the sweep's per-slot work, sp_gc_retune_object) */
+          acc.swept += (size_t)SP_POPCOUNT64(fdead);
+          /* pinned as a word before any callback runs, unpinned as a word for
+             those the callbacks freed: a slot the recycler kept is pinned by
+             then, whatever its pool did with the header meanwhile */
+          bm_or(&bm->pin[w], fdead);
+          uint64_t left = fdead;
+          while (left) {
+            unsigned i = (unsigned)SP_CTZ64(left);
+            left &= left - 1;
+            if (die(sp_slab_chunk_base(ch) + (size_t)((w << 6) + i) * csize)) freed_now |= (uint64_t)1 << i;
+          }
+          if (freed_now) bm_and(&bm->pin[w], ~freed_now);
+          parked = fdead & ~freed_now;
         }
-        if (freed_now) bm_and(&bm->pin[w], ~freed_now);
-        parked = fdead & ~freed_now;
-      }
-      if (parked) {
-        dead &= ~parked;
-        acc.parked += (size_t)SP_POPCOUNT64(parked) * csize;   /* this cycle's, beside the ones counted above */
-        if (sp_slab_verify_on) { uint64_t v = parked; while (v) { unsigned b = (unsigned)SP_CTZ64(v); v &= v - 1; sp_slab_note(sp_slab_chunk_base(ch) + (size_t)((w << 6) + b) * csize, 8 + 10 * (int)pe); } }
+        if (parked) {
+          dead &= ~parked;
+          still_parked = 1;
+          acc.parked += (size_t)SP_POPCOUNT64(parked) * csize;   /* this cycle's, beside the ones counted above */
+          if (sp_slab_verify_on) { uint64_t v = parked; while (v) { unsigned b = (unsigned)SP_CTZ64(v); v &= v - 1; sp_slab_note(sp_slab_chunk_base(ch) + (size_t)((w << 6) + b) * csize, 8 + 10 * (int)pe); } }
+        }
       }
       if (sp_slab_verify_on) { uint64_t v = yv & ~dead; while (v) { unsigned b = (unsigned)SP_CTZ64(v); v &= v - 1; sp_slab_note(sp_slab_chunk_base(ch) + (size_t)((w << 6) + b) * csize, 30 + (int)pe); } }
       if (dead) {
-        if (fdead | (dead & bm_load(&bm->fin[w]))) bm_and(&bm->fin[w], ~dead);
+        if (freed_now) bm_and(&bm->fin[w], ~freed_now);
         if (full && (ov & dead)) bm_and(&bm->old[w], ~dead);
         freed += (size_t)SP_POPCOUNT64(dead);
         if (sp_slab_verify_on) { uint64_t v = dead; while (v) { unsigned b = (unsigned)SP_CTZ64(v); v &= v - 1; sp_slab_note(sp_slab_chunk_base(ch) + (size_t)((w << 6) + b) * csize, 7); } }
         if (SP_EXPECT(sp_slab_quar != NULL, 0)) sp_slab_quarantine(ch, bm, w, dead, 0);
       }
+      if (full) any_old |= ov & ~dead;
       /* the epoch's word is spent: dead, promoted or carried, every bit is
          accounted for. So are the marks: the next cycle starts clean. */
-      bm_store(&bm->young[pe][w], 0);
-      bm_store(&bm->mark[w], 0);
+      if (yv) bm_store(&bm->young[pe][w], 0);
+      if (mv) bm_store(&bm->mark[w], 0);
     }
+    if (hy) sf_store(&ch->has_young[pe], 0);
+    if (hm) sf_store(&ch->has_mark, 0);
+    if (full && ho && !any_old) sf_store(&ch->has_old, 0);
+    if (still_parked) { if (!hp) sf_store(&ch->has_parked, 1); }
+    else if (hp) sf_store(&ch->has_parked, 0);
     acc.slots += ch->nslots;
     if (freed) { acc.freed_slots += freed; sp_slab_avail_push(ch); }
     if (sp_slab_verify_on) sp_slab_verify_chunk(ch, "after its sweep");
@@ -1541,6 +1670,8 @@ void sp_slab_release_worker(int wid) {
           memset(sp_slab_bm_of(c2), 0, sizeof(sp_slab_bm));
           c2->in_use = 0; c2->on_avail = 1; c2->reusable = (uint8_t)(released && SP_SLAB_REUSABLE);
           c2->touched = (uint8_t)(touched && !released);
+          c2->has_young[0] = 0; c2->has_young[1] = 0;
+          c2->has_mark = 0; c2->has_old = 0; c2->has_parked = 0;
           c2->nslots = 0; c2->hint = 0;
           if (c2 == run_end) break;
         }
@@ -1571,7 +1702,9 @@ void sp_slab_release_worker(int wid) {
    nobody else will walk. Under the barrier. */
 void sp_slab_release_from(int first) {
   if (sp_slab_on <= 0) return;
-  for (int w = first; w < SP_SLAB_NWK; w++) {
+  int hi = SP_ATOMIC_LOAD(&sp_slab_wk_hi, __ATOMIC_ACQUIRE);
+  if (hi >= SP_SLAB_NWK) hi = SP_SLAB_NWK - 1;
+  for (int w = first; w <= hi; w++) {
     sp_slab_worker *wk = &sp_slab_wk[w];
     for (int cls = 0; cls < SP_SLAB_NCLS; cls++) {
       if (!wk->avail[cls]) continue;

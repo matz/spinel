@@ -157,9 +157,119 @@ void sp_poly_recur_leave(sp_int mark) {
   sp_poly_recur_pop((int)mark);
 }
 
+/* Stack-backed, GC-rooted scratch buffer for sp_inspect_container:
+   stays on the stack for short outputs (<= 256 bytes) and spills on demand to
+   a GC-allocated string (zero malloc, zero finalizer, 100% unwind-safe if a
+   nested #inspect raises). */
+typedef struct {
+  char *buf;
+  size_t len;
+  size_t cap;
+  char *gbuf;
+  char sb[256];
+} sp_ibuf;
+
+static SP_NOINLINE void sp_ibuf_grow(sp_ibuf *b, size_t need) {
+  if (need > SIZE_MAX - b->len) sp_oom_die();
+  size_t min_cap = b->len + need;
+  size_t nc = b->cap;
+  while (nc < min_cap) {
+    if (nc > SIZE_MAX / 2) { nc = min_cap; break; }
+    nc *= 2;
+  }
+  char *nb = sp_str_alloc(nc);
+  if (b->len) memcpy(nb, b->buf, b->len);
+  b->buf = nb;
+  b->gbuf = nb;
+  b->cap = nc;
+}
+
+static inline void sp_ibuf_ensure(sp_ibuf *b, size_t need) {
+  if (SP_UNLIKELY(need > b->cap - b->len)) sp_ibuf_grow(b, need);
+}
+
+static inline void sp_ibuf_append_mem(sp_ibuf *b, const char *p, size_t n) {
+  sp_ibuf_ensure(b, n);
+  if (n) { memcpy(b->buf + b->len, p, n); b->len += n; }
+}
+
+static inline void sp_ibuf_append_str(sp_ibuf *b, const char *s) {
+  if (!s) return;
+  size_t n = sp_str_byte_len(s);
+  sp_ibuf_ensure(b, n);
+  if (n) { memcpy(b->buf + b->len, s, n); b->len += n; }
+}
+
+/* Matches sp_sym_inspect_key's label rule in a single byte-exact pass:
+   identifier (ASCII letter/_/high byte, followed by ASCII alnum/_/high byte)
+   with optional trailing ? or !, and no embedded NULs. */
+static inline int sp_sym_label_p(const char *p, size_t len) {
+  if (!p || len == 0) return 0;
+  unsigned char c = (unsigned char)p[0];
+  if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80)) return 0;
+  size_t end = len;
+  unsigned char last = (unsigned char)p[len - 1];
+  if (last == '?' || last == '!') end--;
+  for (size_t i = 1; i < end; i++) {
+    c = (unsigned char)p[i];
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+          (c >= '0' && c <= '9') || c == '_' || c >= 0x80)) return 0;
+  }
+  return 1;
+}
+
+/* Format a single element/value into b. Scalars (Int/Nil/Bool/Symbol) format
+   inline with zero temporary GC allocations; Objects/Strings/etc. dispatch
+   through sp_poly_inspect_fn so reopened String#inspect and custom #inspect
+   work identically. `tmp_root` keeps any returned GC string rooted across a
+   buffer growth. */
+static inline void sp_ibuf_append_val(sp_ibuf *b, sp_RbVal val, const char **tmp_root) {
+  switch (val.tag) {
+    case SP_TAG_INT: {
+      sp_ibuf_ensure(b, SP_W_INT_MAX);
+      char *end = sp_w_int(b->buf + b->len, val.v.i);
+      b->len = (size_t)(end - b->buf);
+      return;
+    }
+    case SP_TAG_NIL:
+      sp_ibuf_append_mem(b, "nil", 3);
+      return;
+    case SP_TAG_BOOL:
+      if (val.v.b) sp_ibuf_append_mem(b, "true", 4);
+      else         sp_ibuf_append_mem(b, "false", 5);
+      return;
+    case SP_TAG_SYM: {
+      sp_sym sid = (sp_sym)val.v.i;
+      if (sid == (sp_sym)-1) {
+        sp_ibuf_append_mem(b, "nil", 3);
+        return;
+      }
+      const char *name = sp_sym_name_fn ? sp_sym_name_fn(sid) : sp_str_empty;
+      size_t nl = sp_str_byte_len(name);
+      if (sp_sym_label_p(name, nl) || sp_sym_simple_p(name)) {
+        *tmp_root = name;
+        sp_ibuf_ensure(b, 1 + nl);
+        b->buf[b->len++] = ':';
+        if (nl) { memcpy(b->buf + b->len, name, nl); b->len += nl; }
+      } else {
+        const char *ins = sp_sym_inspect_name(name);
+        *tmp_root = ins;
+        sp_ibuf_append_str(b, ins);
+      }
+      return;
+    }
+    default: {
+      const char *ins = sp_poly_inspect_fn(val);
+      *tmp_root = ins;
+      sp_ibuf_append_str(b, ins);
+      return;
+    }
+  }
+}
+
 const char *sp_inspect_container(sp_RbVal v) {
-  /* The container is live across the sp_String allocations below; root it so a
-     GC mid-inspect can't free it -- otherwise inspecting a freshly built,
+  /* The container is live across allocations below; root it so a GC
+     mid-inspect can't free it -- otherwise inspecting a freshly built,
      otherwise-unrooted collection (e.g. `p hash.flat_map { ... }`) is a
      use-after-free under GC pressure. */
   SP_GC_ROOT_RBVAL(v);
@@ -171,38 +281,73 @@ const char *sp_inspect_container(sp_RbVal v) {
      in full -- only the one the walk is standing inside is elided. */
   if (sp_poly_recur_seen(SP_POLY_RECUR_INSPECT, v.v.p, NULL))
     return kind == 1 ? SPL("[...]") : SPL("{...}");
+  if (n == 0) {
+    char *r = sp_str_alloc(2);
+    if (kind == 1) { r[0] = '['; r[1] = ']'; }
+    else           { r[0] = '{'; r[1] = '}'; }
+    sp_str_mark_ascii7(r);
+    return r;
+  }
+  sp_ibuf b;
+  b.buf = b.sb;
+  b.len = 0;
+  b.cap = sizeof(b.sb);
+  b.gbuf = NULL;
+  SP_GC_ROOT_STR(b.gbuf);
+  const char *tmp = NULL;
+  SP_GC_ROOT_STR(tmp);
   int rmark = sp_poly_recur_push(SP_POLY_RECUR_INSPECT, v.v.p, NULL);
   if (kind == 1) {  /* array: [e0, e1, ...] */
-    sp_String *s = sp_String_new("[");
-    SP_GC_ROOT(s);
+    sp_RbVal elem = sp_box_nil();
+    SP_GC_ROOT_RBVAL(elem);
+    b.buf[b.len++] = '[';
     for (sp_int i = 0; i < n; i++) {
-      if (i) sp_String_append(s, ", ");
-      sp_String_append(s, sp_poly_inspect_fn(sp_json_aref_fn(v, i)));
+      if (i) sp_ibuf_append_mem(&b, ", ", 2);
+      elem = sp_json_aref_fn(v, i);
+      sp_ibuf_append_val(&b, elem, &tmp);
     }
-    sp_String_append(s, "]");
-    sp_poly_recur_pop(rmark);
-    return sp_str_dup(s->data);
+    sp_ibuf_append_mem(&b, "]", 1);
+  } else {
+    /* hash: {k => v, ...}, with the `sym: v` shorthand for a Symbol key. */
+    sp_RbVal k = sp_box_nil(), val = sp_box_nil();
+    SP_GC_ROOT_RBVAL(k);
+    SP_GC_ROOT_RBVAL(val);
+    b.buf[b.len++] = '{';
+    for (sp_int i = 0; i < n; i++) {
+      if (i) sp_ibuf_append_mem(&b, ", ", 2);
+      sp_json_hpair_fn(v, i, &k, &val);
+      if (k.tag == SP_TAG_SYM) {
+        sp_sym sid = (sp_sym)k.v.i;
+        if (sid == (sp_sym)-1) {
+          sp_ibuf_append_mem(&b, "nil => ", 7);
+        } else {
+          const char *name = sp_sym_name_fn ? sp_sym_name_fn(sid) : sp_str_empty;
+          size_t nl = sp_str_byte_len(name);
+          if (sp_sym_label_p(name, nl)) {
+            tmp = name;
+            sp_ibuf_ensure(&b, nl + 2);
+            memcpy(b.buf + b.len, name, nl);
+            b.buf[b.len + nl] = ':';
+            b.buf[b.len + nl + 1] = ' ';
+            b.len += nl + 2;
+          } else {
+            tmp = sp_sym_inspect_key(name);
+            sp_ibuf_append_str(&b, tmp);
+            sp_ibuf_append_mem(&b, ": ", 2);
+          }
+        }
+      } else {
+        sp_ibuf_append_val(&b, k, &tmp);
+        sp_ibuf_append_mem(&b, " => ", 4);
+      }
+      sp_ibuf_append_val(&b, val, &tmp);
+    }
+    sp_ibuf_append_mem(&b, "}", 1);
   }
-  /* hash: {k => v, ...}, with the `sym: v` shorthand for a Symbol key. */
-  sp_String *s = sp_String_new("{");
-  SP_GC_ROOT(s);
-  for (sp_int i = 0; i < n; i++) {
-    if (i) sp_String_append(s, ", ");
-    sp_RbVal k, val;
-    sp_json_hpair_fn(v, i, &k, &val);
-    if (k.tag == SP_TAG_SYM) {
-      sp_String_append(s, sp_sym_inspect_key(sp_sym_name_fn ? sp_sym_name_fn((sp_sym)k.v.i) : ""));
-      sp_String_append(s, ": ");
-    }
-    else {
-      sp_String_append(s, sp_poly_inspect_fn(k));
-      sp_String_append(s, " => ");
-    }
-    sp_String_append(s, sp_poly_inspect_fn(val));
-  }
-  sp_String_append(s, "}");
   sp_poly_recur_pop(rmark);
-  return sp_str_dup(s->data);
+  char *r = sp_str_alloc(b.len);
+  memcpy(r, b.buf, b.len);
+  return r;
 }
 
 /* Array#inspect for heterogeneous poly arrays. Each element dispatches

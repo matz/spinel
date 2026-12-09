@@ -143,9 +143,40 @@ static const IobType iob_types[SP_IOB_TY__COUNT] = {
 
 int sp_IOBuffer_type_of(const char *name) {
   if (!name) return -1;
-  for (int i = 0; i < SP_IOB_TY__COUNT; i++)
-    if (strcmp(iob_types[i].name, name) == 0) return i;
-  return -1;
+  switch (name[0]) {
+    case 'U':
+      if (name[1] == '8' && name[2] == '\0') return SP_IOB_TY_U8;
+      if (name[1] == '1' && name[2] == '6' && name[3] == '\0') return SP_IOB_TY_U16;
+      if (name[1] == '3' && name[2] == '2' && name[3] == '\0') return SP_IOB_TY_U32;
+      if (name[1] == '6' && name[2] == '4' && name[3] == '\0') return SP_IOB_TY_U64;
+      return -1;
+    case 'S':
+      if (name[1] == '8' && name[2] == '\0') return SP_IOB_TY_S8;
+      if (name[1] == '1' && name[2] == '6' && name[3] == '\0') return SP_IOB_TY_S16;
+      if (name[1] == '3' && name[2] == '2' && name[3] == '\0') return SP_IOB_TY_S32;
+      if (name[1] == '6' && name[2] == '4' && name[3] == '\0') return SP_IOB_TY_S64;
+      return -1;
+    case 'u':
+      if (name[1] == '1' && name[2] == '6' && name[3] == '\0') return SP_IOB_TY_u16;
+      if (name[1] == '3' && name[2] == '2' && name[3] == '\0') return SP_IOB_TY_u32;
+      if (name[1] == '6' && name[2] == '4' && name[3] == '\0') return SP_IOB_TY_u64;
+      return -1;
+    case 's':
+      if (name[1] == '1' && name[2] == '6' && name[3] == '\0') return SP_IOB_TY_s16;
+      if (name[1] == '3' && name[2] == '2' && name[3] == '\0') return SP_IOB_TY_s32;
+      if (name[1] == '6' && name[2] == '4' && name[3] == '\0') return SP_IOB_TY_s64;
+      return -1;
+    case 'f':
+      if (name[1] == '3' && name[2] == '2' && name[3] == '\0') return SP_IOB_TY_f32;
+      if (name[1] == '6' && name[2] == '4' && name[3] == '\0') return SP_IOB_TY_f64;
+      return -1;
+    case 'F':
+      if (name[1] == '3' && name[2] == '2' && name[3] == '\0') return SP_IOB_TY_F32;
+      if (name[1] == '6' && name[2] == '4' && name[3] == '\0') return SP_IOB_TY_F64;
+      return -1;
+    default:
+      return -1;
+  }
 }
 
 static int iob_decode_type(sp_RbVal type) {
@@ -362,8 +393,13 @@ static sp_IOBuffer *iob_alloc_obj(sp_int cls_id) {
 }
 
 sp_int sp_IOBuffer_page_size(void) {
+  static sp_int cached_page_size = 0;
+  sp_int v = SP_ATOMIC_LOAD(&cached_page_size, __ATOMIC_RELAXED);
+  if (SP_LIKELY(v > 0)) return v;
   long ps = sysconf(_SC_PAGESIZE);
-  return ps > 0 ? (sp_int)ps : 4096;
+  v = ps > 0 ? (sp_int)ps : 4096;
+  SP_ATOMIC_STORE(&cached_page_size, v, __ATOMIC_RELAXED);
+  return v;
 }
 
 static void iob_allocate(sp_IOBuffer *b, int64_t size, uint32_t flags, int flags_given) {
@@ -735,22 +771,125 @@ sp_bool sp_IOBuffer_eq(sp_IOBuffer *b, sp_RbVal other) {
 
 /* ---- rendering ---- */
 
-/* One hexdump line into `out` (which has room): "0x%08x  " + width slots of
-   "%02x " (or three spaces past the end) + the printable-ASCII column. */
+#ifndef SP_IO_STR_MAX_LEN
+#define SP_IO_STR_MAX_LEN ((size_t)SP_STR_SIZE_MASK - sizeof(sp_str_hdr) - 2)
+#endif
+
+static const char IOB_HEX[] = "0123456789abcdef";
+
+static inline size_t iob_addr_digits(uint64_t addr) {
+  if (SP_LIKELY(addr <= 0xFFFFFFFFULL)) return 8;
+  size_t d = 8;
+  uint64_t v = addr >> 32;
+  while (v) { d++; v >>= 4; }
+  return d;
+}
+
+static inline char *iob_w_addr(char *w, uint64_t addr) {
+  w[0] = '0';
+  w[1] = 'x';
+  w += 2;
+  if (SP_LIKELY(addr <= 0xFFFFFFFFULL)) {
+    uint32_t a = (uint32_t)addr;
+    w[0] = IOB_HEX[(a >> 28) & 0xF];
+    w[1] = IOB_HEX[(a >> 24) & 0xF];
+    w[2] = IOB_HEX[(a >> 20) & 0xF];
+    w[3] = IOB_HEX[(a >> 16) & 0xF];
+    w[4] = IOB_HEX[(a >> 12) & 0xF];
+    w[5] = IOB_HEX[(a >> 8) & 0xF];
+    w[6] = IOB_HEX[(a >> 4) & 0xF];
+    w[7] = IOB_HEX[a & 0xF];
+    w[8] = ' ';
+    return w + 9;
+  }
+  char tmp[16];
+  int n = 0;
+  uint64_t v = addr;
+  while (v) { tmp[n++] = IOB_HEX[v & 0xF]; v >>= 4; }
+  while (n > 0) *w++ = tmp[--n];
+  *w++ = ' ';
+  return w;
+}
+
+/* One hexdump line into `out` (which has exact room): "0x%08x  " + width slots
+   of "%02x " (or three spaces past the end) + the printable-ASCII column. */
 static size_t iob_hexline(char *out, const uint8_t *base, int64_t addr, int64_t end, int64_t width) {
-  char *w = out;
-  w += sprintf(w, "0x%08llx ", (unsigned long long)addr);
-  for (int64_t i = 0; i < width; i++) {
-    if (addr + i < end) w += sprintf(w, " %02x", base[addr + i]);
-    else { memcpy(w, "   ", 3); w += 3; }
+  char *w = iob_w_addr(out, (uint64_t)addr);
+  int64_t rem = end - addr;
+  int64_t chunk = rem < width ? rem : width;
+  const uint8_t *p = base + addr;
+  for (int64_t i = 0; i < chunk; i++) {
+    uint8_t c = p[i];
+    w[0] = ' ';
+    w[1] = IOB_HEX[c >> 4];
+    w[2] = IOB_HEX[c & 0x0F];
+    w += 3;
+  }
+  if (chunk < width) {
+    size_t pad = (size_t)(width - chunk) * 3;
+    memset(w, ' ', pad);
+    w += pad;
   }
   *w++ = ' ';
-  for (int64_t i = 0; i < width && addr + i < end; i++) {
-    uint8_t c = base[addr + i];
+  for (int64_t i = 0; i < chunk; i++) {
+    uint8_t c = p[i];
     *w++ = (c >= 0x20 && c < 0x7f) ? (char)c : '.';
   }
-  *w = '\0';
   return (size_t)(w - out);
+}
+
+/* Exact byte length of iob_hexdump_into(dst, base, off, len, width).
+   Preconditions: off >= 0, len >= 0, width >= 1, off + len <= INT64_MAX.
+   `width` is caller data, so every derived size is overflow-checked and
+   bounded by SP_IO_STR_MAX_LEN before allocation. */
+static size_t iob_hexdump_exact_len(int64_t off, int64_t len, int64_t width) {
+  if (len == 0) return 0;
+  uint64_t ulen = (uint64_t)len;
+  uint64_t uwidth = (uint64_t)width;
+  /* ceiling division without the additive form: len + width - 1 itself
+     overflows for a near-INT64_MAX width */
+  uint64_t nlines = ulen / uwidth + (ulen % uwidth != 0);
+  uint64_t w3, fixed_per_line, fixed_total, addr_digits = 0, total;
+  if (sp_ckd_mul_u64(uwidth, 3ULL, &w3) ||
+      sp_ckd_add_u64(w3, 4ULL, &fixed_per_line) ||
+      sp_ckd_mul_u64(nlines, fixed_per_line, &fixed_total))
+    sp_oom_die();
+  uint64_t last_addr = (uint64_t)off + (nlines - 1) * uwidth;
+  if (SP_LIKELY(last_addr <= 0xFFFFFFFFULL)) {
+    if (sp_ckd_mul_u64(nlines, 8ULL, &addr_digits)) sp_oom_die();
+  } else {
+    uint64_t cur = (uint64_t)off;
+    uint64_t rem = nlines;
+    while (rem > 0) {
+      size_t d = iob_addr_digits(cur);
+      uint64_t limit = d == 16 ? UINT64_MAX : ((1ULL << (d * 4)) - 1);
+      uint64_t count = (limit - cur) / uwidth + 1;
+      if (count > rem) count = rem;
+      uint64_t add;
+      if (sp_ckd_mul_u64(count, (uint64_t)d, &add) ||
+          sp_ckd_add_u64(addr_digits, add, &addr_digits))
+        sp_oom_die();
+      rem -= count;
+      if (rem > 0) cur += count * uwidth;
+    }
+  }
+  if (sp_ckd_add_u64(fixed_total, addr_digits, &total) ||
+      sp_ckd_add_u64(total, nlines - 1, &total) ||
+      sp_ckd_add_u64(total, ulen, &total) ||
+      total > (uint64_t)SP_IO_STR_MAX_LEN)
+    sp_oom_die();
+  return (size_t)total;
+}
+
+static size_t iob_hexdump_into(char *dst, const uint8_t *base, int64_t off, int64_t len, int64_t width) {
+  int64_t end = off + len;
+  size_t used = 0;
+  for (int64_t a = off; a < end; a += width) {
+    if (a > off) dst[used++] = '\n';
+    used += iob_hexline(dst + used, base, a, end, width);
+    if (width >= end - a) break;
+  }
+  return used;
 }
 
 static const char *iob_hexdump(sp_IOBuffer *b, int64_t off, int64_t len, int64_t width, int len_given) {
@@ -765,34 +904,13 @@ static const char *iob_hexdump(sp_IOBuffer *b, int64_t off, int64_t len, int64_t
   if (len < 0) iob_arg("Length can't be negative!");
   if (off > b->size) off = b->size;
   if (len > b->size - off) len = b->size - off;
-  int64_t end = off + len;
-  /* ceiling division without the additive form: len + width - 1 itself
-     overflows for a near-INT64_MAX width */
-  int64_t nlines = len / width + (len % width != 0);
-  /* per line: the address prefix ("0x" + up to 16 hex digits + two spaces),
-     width * 3 hex slots, a separator, width ASCII chars, the newline and
-     NUL -- and `width` is caller data, so every derived size is checked
-     before it reaches malloc (a huge width made the product wrap and the
-     sprintf write past a too-small block). */
-  uint64_t line_max, total;
-  if (sp_ckd_mul_u64((uint64_t)width, (uint64_t)4, &line_max) ||
-      sp_ckd_add_u64(line_max, (uint64_t)40, &line_max) ||
-      sp_ckd_mul_u64((uint64_t)(nlines > 0 ? nlines : 1), line_max, &total) ||
-      total > (uint64_t)1 << 40)
-    sp_oom_die();
-  char *tmp = (char *)malloc((size_t)total);
-  if (!tmp) sp_oom_die();
-  size_t used = 0;
-  const uint8_t *base = iob_base(b);
-  for (int64_t a = off; a < end; a += width) {
-    if (a > off) tmp[used++] = '\n';
-    used += iob_hexline(tmp + used, base, a, end, width);
-  }
-  char *r = sp_str_alloc_raw(used + 1);
-  memcpy(r, tmp, used);
+  size_t exact = iob_hexdump_exact_len(off, len, width);
+  char *r = sp_str_alloc_raw(exact + 1);
+  const uint8_t *base = iob_ptr(b);
+  size_t used = iob_hexdump_into(r, base, off, len, width);
   r[used] = '\0';
   sp_str_set_len(r, used);
-  free(tmp);
+  sp_str_mark_ascii7(r);
   return r;
 }
 const char *sp_IOBuffer_hexdump0(sp_IOBuffer *b) { return iob_hexdump(b, 0, 0, 16, 0); }
@@ -826,6 +944,7 @@ const char *sp_IOBuffer_to_s(sp_IOBuffer *b) {
   char *r = sp_str_alloc_raw(n + 1);
   memcpy(r, hd, n + 1);
   sp_str_set_len(r, n);
+  sp_str_mark_ascii7(r);
   return r;
 }
 
@@ -838,22 +957,23 @@ const char *sp_IOBuffer_inspect(sp_IOBuffer *b) {
     char *r0 = sp_str_alloc_raw(n + 1);
     memcpy(r0, hd, n + 1);
     sp_str_set_len(r0, n);
+    sp_str_mark_ascii7(r0);
     return r0;
   }
-  const char *dump = iob_hexdump(b, 0, shown, 16, 1);
-  SP_GC_ROOT_STR(dump);
-  size_t dn = sp_str_byte_len(dump);
+  size_t dn = iob_hexdump_exact_len(0, shown, 16);
   char tail[64];
   tail[0] = '\0';
   if (b->size > shown)
     snprintf(tail, sizeof tail, "\n(and %lld more bytes not printed)", (long long)(b->size - shown));
   size_t tn = strlen(tail);
   char *r = sp_str_alloc_raw(n + 1 + dn + tn + 1);
+  const uint8_t *base = iob_ptr(b);
   memcpy(r, hd, n);
   r[n] = '\n';
-  memcpy(r + n + 1, dump, dn);
-  memcpy(r + n + 1 + dn, tail, tn + 1);
-  sp_str_set_len(r, n + 1 + dn + tn);
+  size_t used = iob_hexdump_into(r + n + 1, base, 0, shown, 16);
+  memcpy(r + n + 1 + used, tail, tn + 1);
+  sp_str_set_len(r, n + 1 + used + tn);
+  sp_str_mark_ascii7(r);
   return r;
 }
 

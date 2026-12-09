@@ -1,0 +1,57 @@
+true
+true
+false
+true
+false
+true
+false
+true
+false
+false
+false
+true
+58
+module Helper
+  def self.name_of(path)
+    path
+  end
+end
+"module"
+"Helper"
+"end\nend\n"
+nil
+""
+#<Encoding:BINARY (ASCII-8BIT)>
+5
+["module Helper", "  def self.name_of(path)"]
+3
+MODULE HELPER
+  DEF SELF.NAME_OF(PATH)
+    PATH
+  END
+END
+34
+57
+"module Helper\n"
+1
+0
+""
+nil
+[]
+[]
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+["# a\n\n", "# b\n# c\n"]
+["# a", "# b\n# c\n"]
+"# a\n\n"
+"# b\n# c\n"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+Errno::ENOENT: No such file or directory @ rb_sysopen - /@fluxpinel/app/absent.rb
+Errno::ENOENT: No such file or directory @ rb_sysopen - /@fluxpinel/app/absent.rb
+ArgumentError: negative length -1 given
+ArgumentError: negative offset -1 given
+true
+"# The"

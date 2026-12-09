@@ -1,0 +1,31 @@
+:dyn
+:fallback
+:dyn_c
+:fallback_c
+:fallback_s
+false
+true
+:only_when_no_trig
+:hidden
+:visible
+:sub_dyn
+:sub_fallback
+false
+false
+:own_const_dyn
+:str_dyn
+:from_mix
+true
+false
+true
+true
+[true, false, false]
+[true, false, false]
+[false, true, true]
+[true, true, true]
+[false, true]
+[false, true, false]
+[true, false, true]
+[:def, :yes]
+[:missing]
+[:builtin, :changed]

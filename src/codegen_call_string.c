@@ -4,6 +4,7 @@
    (codegen_call_arms.h). */
 
 #include "codegen_internal.h"
+#include "order_plan.h"
 #include "repr.h"
 #include "codegen_poly.h"
 #include "builtin_ops.h"
@@ -47,7 +48,7 @@ static const char *boxed_number_value(char *text, TyKind at, char **val) {
    the TypeError naming the operand's class. */
 static int re_operand_at_runtime(Compiler *c, int arg, TyKind a0) {
   if (a0 == TY_STRING || a0 == TY_NIL) return 0;
-  if (ty_is_object(a0) && cplan_implied_target(c, ic_operand_host(c, arg), arg, ty_object_class(a0), "to_str", CIT_TABLE, NULL) >= 0) return 0;
+  if (ty_is_object(a0) && cplan_implied_target(c, ic_operand_host(c, arg), arg, ty_object_class(a0), "to_str", 0, NULL) >= 0) return 0;
   return 1;
 }
 /* A matcher's operand as the `const char *` subject; `strict` is
@@ -186,7 +187,7 @@ int emit_call_regexp_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
   size_t mark = g_pre->len;
   int t0 = g_tmp, sv = g_n_argov, tr = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb);
-  if (oint_kind(rt) && node_is_oint(c, recv)) {
+  if (oint_kind(rt) && repr_opt_producer(c, recv)) {
     emit_oint_expr(c, recv, rt, &rb);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(rt), tr, rb.p ? rb.p : "0");
@@ -218,13 +219,14 @@ static void emit_match_block_tail(Compiler *c, int id, int tm, int tr2, Buf *b) 
   buf_printf(b, "); sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d); if (_t%d) { ",
              tr2, tr2, tm);
   emit_match_param_bind(c, mblk, tm, b);
+  emit_block_fresh_locals(c, mblk, b, 0);
   emit_match_block_body(c, mbb, mbn, tr2, b);
   buf_printf(b, "} _t%d; })", tr2);
 }
 
 static void emit_numeric_match_nomethod(Compiler *c, int id, const char *name, int recv, TyKind rt, Buf *b) {
   const char *tn = rt == TY_FLOAT ? "Float" : "Integer";
-  const char *dv = default_value_from_compiler(c, repr_of(c, id).as_ty);
+  const char *dv = default_value_from_compiler(c, repr_as_ty(c, id));
   buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
   buf_printf(b, "), (sp_raise_cls(\"NoMethodError\", \"undefined method '%s' for an instance of %s\"), %s))",
              name, tn, dv ? dv : "sp_box_nil()");
@@ -402,16 +404,16 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
   /* Regexp#==/!=/eql?/equal? against a Regexp (by pattern source; equal?
      by identity), #hash (the source's, #3681/#3816) and the receiver-only
      readers below: builtin-op rows (builtin_ops.c) */
-  if (recv >= 0 && repr_of(c, recv).as_ty == TY_REGEX &&
+  if (recv >= 0 && repr_as_ty(c, recv) == TY_REGEX &&
       emit_builtin_op(c, id, recv, TY_REGEX, name, b)) return 1;
   /* A Regexp is never equal to an operand of any other type: answer false
      rather than rejecting the program (#3632). */
-  if (recv >= 0 && repr_of(c, recv).as_ty == TY_REGEX && argc == 1 &&
+  if (recv >= 0 && repr_as_ty(c, recv) == TY_REGEX && argc == 1 &&
       (is_class_compare(name)) &&
-      repr_of(c, argv[0]).as_ty != TY_REGEX && repr_of(c, argv[0]).kind != RK_BOXED) {
+      repr_as_ty(c, argv[0]) != TY_REGEX && repr_of(c, argv[0]).kind != RK_BOXED) {
     /* except nil against the slot's own nil, the NULL pattern */
     int ne = !is_equality_name(name);
-    if (repr_of(c, argv[0]).as_ty == TY_NIL && !is_eql_or_equal(name)) {
+    if (repr_as_ty(c, argv[0]) == TY_NIL && !is_eql_or_equal(name)) {
       int tn = ++g_tmp;
       buf_printf(b, "({ void *_t%d = (void *)(", tn); emit_expr(c, recv, b); buf_puts(b, "); (void)(");
       emit_boxed(c, argv[0], b);
@@ -428,12 +430,12 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
      answers Object's to_s and <=>. Exactly these names: `!=` and `==` against
      nil keep their own arm (a NULL handle IS nil), which claiming every
      protocol name here shadowed. */
-  if (recv >= 0 && (repr_of(c, recv).as_ty == TY_IO || repr_of(c, recv).as_ty == TY_DIR) &&
+  if (recv >= 0 && (repr_as_ty(c, recv) == TY_IO || repr_as_ty(c, recv) == TY_DIR) &&
       ((argc == 0 && is_to_s_name(name)) || (argc == 1 && is_spaceship_name(name)) ||
-       (repr_of(c, recv).as_ty == TY_IO && argc == 1 &&
+       (repr_as_ty(c, recv) == TY_IO && argc == 1 &&
         is_equality_name(name))) &&
       emit_native_object_protocol(c, id, b)) return 1;
-  if (recv >= 0 && repr_of(c, recv).as_ty == TY_REGEX && argc == 0) {
+  if (recv >= 0 && repr_as_ty(c, recv) == TY_REGEX && argc == 0) {
     const RegexpUnaryArm *rua = lookup_regexp_unary_arm(name);
     if (rua) {
       if (rua->op == RUA_NULL_GUARDED) {
@@ -456,7 +458,7 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
      which a stored one gets as the block form (desugar_stored_enum_each).
      The #inspect names the pattern, as CRuby's does. */
   if (recv >= 0 && rt == TY_STRING && argc == 1 && (sp_streq(name, "gsub") || sp_streq(name, "gsub!")) &&
-      nt_ref(nt, id, "block") < 0 && repr_of(c, id).as_ty == TY_ENUMERATOR) {
+      nt_ref(nt, id, "block") < 0 && repr_as_ty(c, id) == TY_ENUMERATOR) {
     int gre = re_lit_index(c, argv[0]);
     Repr pr = repr_of(c, argv[0]);
     TyKind pt = pr.as_ty;
@@ -599,13 +601,13 @@ no_gsub_enum:
       }
     }
     else if ((mop == MOP_MATCH_P || mop == MOP_MATCH) && ty_is_string(rt) &&
-             repr_of(c, argv[0]).as_ty == TY_STRING) {
+             repr_as_ty(c, argv[0]) == TY_STRING) {
       int mp = mop == MOP_MATCH_P;
       /* ...and with the position to start at (`s.match("c", 3)`): the
          receiver, the pattern and the position run in order, a nil receiver
          raises once they have, and the source is compiled then */
       if (argc == 2 &&
-          (repr_of(c, argv[1]).as_ty == TY_INT || yield_site_type(c, argv[1]) == TY_POLY) &&
+          (repr_as_ty(c, argv[1]) == TY_INT || yield_site_type(c, argv[1]) == TY_POLY) &&
           nt_kind(nt, argv[1]) != NK_SplatNode &&
           nt_ref(nt, id, "block") < 0) {
         int tr = ++g_tmp, ts = ++g_tmp, tp = ++g_tmp;
@@ -703,7 +705,7 @@ no_gsub_enum:
          const char* slot and the generated C did not compile. */
       const char *a0nt = nt_type(nt, argv[0]);
       NodeKind a0nk = nt_kind(nt, argv[0]);
-      int is_regex_val_arg = !is_interp_arg && argc >= 1 && repr_of(c, argv[0]).as_ty == TY_REGEX
+      int is_regex_val_arg = !is_interp_arg && argc >= 1 && repr_as_ty(c, argv[0]) == TY_REGEX
                              && a0nt && a0nk != NK_RegularExpressionNode
                              && !ty_is_object(rt);
       /* a boxed receiver's match? or match that a class answers too
@@ -848,7 +850,7 @@ no_gsub_enum:
     {
       NodeKind rk = nt_kind(nt, recv);
       int is_interp_recv = rk == NK_InterpolatedRegularExpressionNode;
-      int is_regex_lv_recv = !is_interp_recv && recv >= 0 && repr_of(c, recv).as_ty == TY_REGEX;
+      int is_regex_lv_recv = !is_interp_recv && recv >= 0 && repr_as_ty(c, recv) == TY_REGEX;
       if (is_interp_recv || is_regex_lv_recv) {
         Buf rp = {0};
         if (emit_regex_dyn_pat(c, recv, is_regex_lv_recv, &rp)) {
@@ -883,8 +885,8 @@ no_gsub_enum:
               }
               else if (a0 == TY_NIL) {
                 /* nil is the one non-String `re =~ x` accepts: it answers nil
-                   rather than raising (#3633) */
-                buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), sp_box_nil())");
+                   rather than raising (#3633), and clears $~ as a miss does */
+                buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), sp_re_clear_last_match(), sp_box_nil())");
               }
               else {
                 /* a boxed operand, a Symbol, an object (#to_str), or a
@@ -904,7 +906,7 @@ no_gsub_enum:
                 buf_printf(b, "(sp_re_match(%s, ", rp.p); emit_expr(c, argv[0], b); buf_puts(b, ") < 0)");
               }
               else if (a0 == TY_NIL) {
-                buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), (sp_bool)1)");
+                buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), sp_re_clear_last_match(), (sp_bool)1)");
               }
               else {
                 /* a nil subject (NULL) does not match: true */
@@ -1019,7 +1021,7 @@ no_gsub_enum:
        object of a class of the program's that is no Array and has no to_ary
        is one argument, whose %s is its to_s, as CRuby formats it boxed. */
     int plain_obj = ty_is_object(at) && class_builtin_parent(c, ty_object_class(at)) == -116 &&
-                    cplan_implied_target(c, id, argv[0], ty_object_class(at), "to_ary", CIT_TABLE, NULL) < 0;
+                    cplan_implied_target(c, id, argv[0], ty_object_class(at), "to_ary", 0, NULL) < 0;
     if (at == TY_POLY || plain_obj) {
       const char *fend = emit_str_format_held(c, recv, argv[0], -1, b);
       if (!fend) { buf_printf(b, "%s(", str_format_fn(c, recv)); emit_expr(c, recv, b); }
@@ -1106,7 +1108,7 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     return 1;
   case RCA_TRY_CONVERT:
     /* Regexp.try_convert(x) -> x if it is a Regexp, else nil */
-    if (repr_of(c, argv[0]).as_ty == TY_REGEX) {
+    if (repr_as_ty(c, argv[0]) == TY_REGEX) {
       buf_puts(b, "sp_box_regexp((void *)("); emit_expr(c, argv[0], b); buf_puts(b, "))");
     }
     else if (emit_try_convert_boxed(c, "Regexp", argv[0], b)) {}
@@ -1140,7 +1142,7 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     /* a name selects a named group of the pattern that last matched; it was
        read through the integer slot, where the pointer became a wild index
        (#3653) */
-    TyKind lmat = repr_of(c, argv[0]).as_ty;
+    TyKind lmat = repr_as_ty(c, argv[0]);
     if (nt_is_str_or_sym_kind(ak)) {
       buf_puts(b, "sp_re_named_capture(sp_re_last_pat, ");
       if (ak == NK_SymbolNode) emit_str_literal(b, nt_str(nt, argv[0], "value"));
@@ -1224,7 +1226,7 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       return 1;
     /* a lone Regexp built at run time is the answer itself, as a literal is */
     if (nops == 1 && !re_lit_src(c, ops[0]) && repr_of(c, ops[0]).kind != RK_BOXED &&
-        repr_of(c, ops[0]).as_ty == TY_REGEX) {
+        repr_as_ty(c, ops[0]) == TY_REGEX) {
       emit_expr(c, ops[0], b);
       return 1;
     }
@@ -1237,7 +1239,7 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     }
     /* ...and so is a lone operand of another kind, boxed for the check: a
        Symbol is escaped by name, anything else is the TypeError */
-    if (nops == 1 && !re_lit_src(c, ops[0]) && repr_of(c, ops[0]).as_ty != TY_STRING &&
+    if (nops == 1 && !re_lit_src(c, ops[0]) && repr_as_ty(c, ops[0]) != TY_STRING &&
         nt_kind(nt, ops[0]) != NK_SplatNode) {
       buf_puts(b, "sp_re_union_one("); emit_boxed(c, ops[0], b); buf_puts(b, ")");
       return 1;
@@ -1298,10 +1300,10 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       buf_puts(b, re_src_has_backref(nt_str(nt, argv[0], "unescaped")) ? "FALSE" : "TRUE");
     /* a pattern reached through a variable, or given as a String source, is
        inspected at run time rather than assumed linear (#3684) */
-    else if (repr_of(c, argv[0]).as_ty == TY_STRING) {
+    else if (repr_as_ty(c, argv[0]) == TY_STRING) {
       buf_puts(b, "sp_re_src_linear_time("); emit_expr(c, argv[0], b); buf_puts(b, ")");
     }
-    else if (repr_of(c, argv[0]).as_ty == TY_REGEX) {
+    else if (repr_as_ty(c, argv[0]) == TY_REGEX) {
       buf_puts(b, "sp_re_src_linear_time(sp_re_source((void *)(");
       emit_expr(c, argv[0], b); buf_puts(b, ")))");
     }
@@ -1358,7 +1360,7 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
       return 1;
     }
     if ((is_slice_alias(name)) && argc == 1 &&
-        (repr_of(c, argv[0]).as_ty == TY_INT || repr_of(c, argv[0]).kind == RK_BOXED)) {
+        (repr_as_ty(c, argv[0]) == TY_INT || repr_of(c, argv[0]).kind == RK_BOXED)) {
       buf_puts(b, "sp_str_char_at_or_nil(sp_sym_to_s("); emit_expr(c, recv, b); buf_puts(b, "), ");
       emit_int_expr(c, argv[0], b); buf_puts(b, ")");
       return 1;
@@ -1517,7 +1519,7 @@ int emit_call_symbol_misc_arms(Compiler *c, Buf *b, const char *name, int recv, 
   }
   if (recv >= 0 && rt == TY_SYMBOL && argc == 1 &&
       (is_eql_or_equal(name)) &&
-      repr_of(c, argv[0]).as_ty == TY_SYMBOL) {
+      repr_as_ty(c, argv[0]) == TY_SYMBOL) {
     buf_puts(b, "(("); emit_expr(c, recv, b); buf_puts(b, ") == (");
     emit_expr(c, argv[0], b); buf_puts(b, "))");
     return 1;
@@ -1530,9 +1532,9 @@ int emit_call_symbol_misc_arms(Compiler *c, Buf *b, const char *name, int recv, 
 int emit_op_string_scan_checked(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
-  TyKind t = repr_of(c, argv[0]).as_ty;
+  TyKind t = repr_as_ty(c, argv[0]);
   if (t == TY_STRING || t == TY_REGEX || t == TY_UNKNOWN) return 0;
-  buf_printf(b, "%s(%s, ", repr_of(c, x->id).as_ty == TY_POLY_ARRAY ? "sp_scan_boxed_poly" : "sp_scan_boxed", x->rtext);
+  buf_printf(b, "%s(%s, ", repr_as_ty(c, x->id) == TY_POLY_ARRAY ? "sp_scan_boxed_poly" : "sp_scan_boxed", x->rtext);
   emit_boxed(c, argv[0], b);
   buf_puts(b, ")");
   return 1;
@@ -1879,10 +1881,10 @@ int str_fresh_value(Compiler *c, int n) {
     }
     return nt_kind(nt, tail) == NK_YieldNode ? 0 : str_fresh_value(c, tail);
   }
-  if (nt_kind(nt, n) != NK_CallNode || nt_ref(nt, n, "block") >= 0 || repr_of(c, n).as_ty != TY_STRING) return 0;
+  if (nt_kind(nt, n) != NK_CallNode || nt_ref(nt, n, "block") >= 0 || repr_as_ty(c, n) != TY_STRING) return 0;
   int r = nt_ref(nt, n, "receiver");
   const char *nm = nt_str(nt, n, "name");
-  if (r < 0 || !nm || repr_of(c, r).as_ty != TY_STRING || comp_builtin_kind_reopen_mi(c, n, TY_STRING, nm) >= 0)
+  if (r < 0 || !nm || repr_as_ty(c, r) != TY_STRING || comp_builtin_kind_reopen_mi(c, n, TY_STRING, nm) >= 0)
     return 0;
   int self = bop_answers_self(TY_STRING, nm, call_plain_argc(c, n), 0);
   if (self & BOPF_SELF_CLASS) {
@@ -2024,10 +2026,18 @@ static int str_mut_inert(Compiler *c, int n, int later_effects) {
    is. A pure read is left where it is used unless a later operand can
    change what it reads, or, with `changed`, code runs between its turn and
    its use anyway (a conversion of an operand ahead of it). */
-static void str_mut_hold_as(Compiler *c, const int *argv, int argc, int i, int as_index, int changed,
+static void str_mut_hold_as(Compiler *c, int id, const int *argv, int argc, int i, int as_index, int changed,
                             StrMutOp *o, Buf *b) {
   int n = argv[i], later = changed;
-  for (int j = i + 1; j < argc && !later; j++) later |= subtree_has_side_effect(c, argv[j]);
+  if (!later) {
+    if (op_order_visited(c, id)) {
+      const OpSlot *os = op_slot_of(c, id, n);
+      later = os && os->at == OPA_HOLD;
+    }
+    else {
+      for (int j = i + 1; j < argc && !later; j++) later |= subtree_has_side_effect(c, argv[j]);
+    }
+  }
   Repr r = repr_of(c, n);
   TyKind ty = r.as_ty;
   int boxed = r.kind == RK_BOXED || ty == TY_POLY || ty == TY_NIL || ty == TY_VOID || ty == TY_UNKNOWN ||
@@ -2039,8 +2049,8 @@ static void str_mut_hold_as(Compiler *c, const int *argv, int argc, int i, int a
   o->t = hold_operand(c, n, boxed ? TY_POLY : ty, boxed, ++g_tmp, 1, "", b);
   if (!boxed) view_bind_temp(n, o->t);
 }
-static void str_mut_hold(Compiler *c, const int *argv, int argc, int i, int as_index, StrMutOp *o, Buf *b) {
-  str_mut_hold_as(c, argv, argc, i, as_index, 0, o, b);
+static void str_mut_hold(Compiler *c, int id, const int *argv, int argc, int i, int as_index, StrMutOp *o, Buf *b) {
+  str_mut_hold_as(c, id, argv, argc, i, as_index, 0, o, b);
 }
 
 /* The sp_int index operand o reads as: an Integer as it is; any other
@@ -2071,7 +2081,7 @@ static int str_mut_convert(Compiler *c, const StrMutOp *o, int recv, Buf *b) {
   ConvHold *hold0 = g_conv_hold;
   g_conv_hold = NULL;
   if (recv >= 0) {
-    if (!o->boxed && ty_is_object(repr_of(c, o->node).as_ty))
+    if (!o->boxed && ty_is_object(repr_as_ty(c, o->node)))
       buf_printf(b, " int _one%d = sp_str_aset_single_byte(_t%d);", ts, recv);
     else
       buf_printf(b, " int _one%d = 0;", ts);
@@ -2138,7 +2148,7 @@ int emit_op_string_aset(Compiler *c, const BopCtx *x, Buf *b) {
   const int *argv = call_args(c->nt, x->id, &argc);
   int re = re_lit_index(c, argv[0]);
   Repr r0 = repr_of(c, argv[0]);
-  TyKind k0 = r0.kind == RK_BOXED ? TY_POLY : repr_of(c, argv[0]).as_ty;
+  TyKind k0 = r0.kind == RK_BOXED ? TY_POLY : repr_as_ty(c, argv[0]);
   int rx = re >= 0 || k0 == TY_REGEX;
   int form = argc == 3 ? (rx ? SA_RE_N : k0 == TY_POLY ? SA_BOX_N : SA_SPAN)
            : rx ? SA_RE : k0 == TY_RANGE ? SA_RANGE : k0 == TY_STRING ? SA_STR
@@ -2146,9 +2156,9 @@ int emit_op_string_aset(Compiler *c, const BopCtx *x, Buf *b) {
   int chk, t = str_mut_open(c, x, &chk, b), mark = g_n_argov;
   StrMutOp k[2], v;
   for (int i = 0; i < argc - 1; i++)
-    str_mut_hold(c, argv, argc, i, i == 1 || form == SA_INDEX || form == SA_SPAN || form == SA_BOX || form == SA_BOX_N,
-                 &k[i], b);
-  str_mut_hold(c, argv, argc, argc - 1, 0, &v, b);
+    str_mut_hold_as(c, x->id, argv, argc, i, i == 1 || form == SA_INDEX || form == SA_SPAN || form == SA_BOX || form == SA_BOX_N,
+                    i == 0 && form == SA_RE_N && re < 0, &k[i], b);
+  str_mut_hold(c, x->id, argv, argc, argc - 1, 0, &v, b);
   str_mut_nil_check(x, t, chk, b);
   Buf sp = {0}, cs = {0};
   str_mut_bytes(&cs, t);
@@ -2231,8 +2241,8 @@ int emit_op_string_insert(Compiler *c, const BopCtx *x, Buf *b) {
   const int *argv = call_args(c->nt, x->id, &argc);
   int chk, t = str_mut_open(c, x, &chk, b), mark = g_n_argov;
   StrMutOp a, v;
-  str_mut_hold(c, argv, argc, 0, 1, &a, b);
-  str_mut_hold(c, argv, argc, 1, 0, &v, b);
+  str_mut_hold(c, x->id, argv, argc, 0, 1, &a, b);
+  str_mut_hold(c, x->id, argv, argc, 1, 0, &v, b);
   str_mut_nil_check(x, t, chk, b);
   /* the index converts first (a Float truncated toward zero, anything but
      an Integer CRuby's TypeError), then the value */
@@ -2275,7 +2285,7 @@ int emit_op_string_bytesplice(Compiler *c, const BopCtx *x, Buf *b) {
      it reads, where Ruby has read it already.) */
   for (int i = 0; i < argc; i++) {
     StrMutOp o;
-    str_mut_hold_as(c, argv, argc, i, 0, i > 0, &o, b);
+    str_mut_hold_as(c, x->id, argv, argc, i, 0, i > 0, &o, b);
     if (o.t >= 0 && o.boxed) view_bind_temp(o.node, o.t);
   }
   str_mut_nil_check(x, t, chk, b);
@@ -2309,17 +2319,35 @@ static int emit_str_operand_list(Compiler *c, const BopCtx *x, const char *fn, c
   if (boxed && cplan_boxed_own_arm(c, x->name, argc)) return 0;
   if (boxed) {
     t = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _t%d = ", t);
-    if (x->rtext) buf_puts(b, x->rtext); else emit_boxed(c, x->recv, b);
+    buf_puts(b, "({ ");
+    if (x->rtext) buf_printf(b, "sp_RbVal _t%d = %s", t, x->rtext);
+    else {
+      Buf rb = {0}, *sv_pre = g_pre;
+      g_pre = b;
+      emit_boxed(c, x->recv, &rb);
+      g_pre = sv_pre;
+      buf_printf(b, " sp_RbVal _t%d = %s", t, rb.p ? rb.p : "sp_box_nil()");
+      free(rb.p);
+    }
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", t);
   } else t = str_mut_open(c, x, &chk, b);
   int splat = nt_argv_has_splat(c->nt, argv, argc);
-  if (splat) emit_gather_call_args(c, argv, argc, a, b);
+  if (splat) {
+    Buf *sv_pre = g_pre;
+    g_pre = b;
+    emit_gather_call_args(c, argv, argc, a, b);
+    g_pre = sv_pre;
+  }
   else if (argc) {
     buf_printf(b, " sp_RbVal _t%d[%d];", a, argc);
     for (int i = 0; i < argc; i++) {
-      buf_printf(b, " _t%d[%d] = ", a, i); emit_boxed(c, argv[i], b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d[%d]);", a, i);
+      Buf ab = {0}, *sv_pre = g_pre;
+      buf_puts(b, " ");
+      g_pre = b;
+      emit_boxed(c, argv[i], &ab);
+      g_pre = sv_pre;
+      buf_printf(b, " _t%d[%d] = %s; SP_GC_ROOT_RBVAL(_t%d[%d]);", a, i, ab.p ? ab.p : "sp_box_nil()", a, i);
+      free(ab.p);
     }
   }
   emit_block_arg_check_staged(c, x->id, b);
@@ -2375,13 +2403,13 @@ int emit_op_string_slice(Compiler *c, const BopCtx *x, Buf *b) {
   if (!x->t0 && emit_string_slice_poly(c, x, argv[0], argc == 2, b)) return 1;
   int re = re_lit_index(c, argv[0]);
   Repr r0 = repr_of(c, argv[0]);
-  TyKind k0 = r0.kind == RK_BOXED ? TY_POLY : repr_of(c, argv[0]).as_ty;
+  TyKind k0 = r0.kind == RK_BOXED ? TY_POLY : repr_as_ty(c, argv[0]);
   int rx = re >= 0 || k0 == TY_REGEX;
   int sform = argc == 1 && k0 == TY_STRING, rform = argc == 1 && k0 == TY_RANGE;
   int chk, t = str_mut_open(c, x, &chk, b), mark = g_n_argov;
   StrMutOp a0, a1;
-  str_mut_hold(c, argv, argc, 0, !(rx || sform || rform), &a0, b);
-  if (argc == 2) str_mut_hold(c, argv, argc, 1, 1, &a1, b);
+  str_mut_hold_as(c, x->id, argv, argc, 0, !(rx || sform || rform), rx && argc == 2 && re < 0, &a0, b);
+  if (argc == 2) str_mut_hold(c, x->id, argv, argc, 1, 1, &a1, b);
   str_mut_nil_check(x, t, chk, b);
   buf_printf(b, " if (sp_String_is_frozen(_t%d)) sp_raise_frozen_str(_t%d->data);", t, t);
   Buf cs; memset(&cs, 0, sizeof cs);

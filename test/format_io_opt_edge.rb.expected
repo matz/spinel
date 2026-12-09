@@ -1,0 +1,88 @@
+0: 0|0|0|0|0|0|0|0|0|00000000|00000000|00000000|+0| 0|+0000000|0         |||0||0000000000|0000000000|0000000000
+1: 1|1|1|1|1|0b1|01|0x1|0X1|00000001|00000001|00000001|+1| 1|+0000001|1         |1|1|01|0x1|0x00000001|0b00000001|0000000001
+255: 11111111|11111111|377|ff|FF|0b11111111|0377|0xff|0XFF|000000ff|11111111|00000377|+ff| ff|+00000ff|ff        |ff|377|0377|0xff|0x000000ff|0b11111111|0000000377
+256: 100000000|100000000|400|100|100|0b100000000|0400|0x100|0X100|00000100|100000000|00000400|+100| 100|+0000100|100       |100|400|0400|0x100|0x00000100|0b100000000|0000000400
+-1: ..1|..1|..7|..f|..F|0b..1|..7|0x..f|0X..F|..ffffff|..111111|..777777|-1|-1|-0000001|..f       |..f|..7|..7|0x..f|0x..ffffff|0b..111111|..77777777
+-2: ..10|..10|..76|..fe|..FE|0b..10|..76|0x..fe|0X..FE|..fffffe|..111110|..777776|-2|-2|-0000002|..fe      |..fe|..76|..76|0x..fe|0x..fffffe|0b..111110|..77777776
+-7: ..1001|..1001|..71|..f9|..F9|0b..1001|..71|0x..f9|0X..F9|..fffff9|..111001|..777771|-7|-7|-0000007|..f9      |..f9|..71|..71|0x..f9|0x..fffff9|0b..111001|..77777771
+-8: ..1000|..1000|..70|..f8|..F8|0b..1000|..70|0x..f8|0X..F8|..fffff8|..111000|..777770|-8|-8|-0000008|..f8      |..f8|..70|..70|0x..f8|0x..fffff8|0b..111000|..77777770
+-15: ..10001|..10001|..761|..f1|..F1|0b..10001|..761|0x..f1|0X..F1|..fffff1|..110001|..777761|-f|-f|-000000f|..f1      |..f1|..761|..761|0x..f1|0x..fffff1|0b..110001|..77777761
+-16: ..10000|..10000|..760|..f0|..F0|0b..10000|..760|0x..f0|0X..F0|..fffff0|..110000|..777760|-10|-10|-0000010|..f0      |..f0|..760|..760|0x..f0|0x..fffff0|0b..110000|..77777760
+-255: ..100000001|..100000001|..7401|..f01|..F01|0b..100000001|..7401|0x..f01|0X..F01|..ffff01|..100000001|..777401|-ff|-ff|-00000ff|..f01     |..f01|..7401|..7401|0x..f01|0x..ffff01|0b..100000001|..77777401
+-256: ..100000000|..100000000|..7400|..f00|..F00|0b..100000000|..7400|0x..f00|0X..F00|..ffff00|..100000000|..777400|-100|-100|-0000100|..f00     |..f00|..7400|..7400|0x..f00|0x..ffff00|0b..100000000|..77777400
+9223372036854775807: 111111111111111111111111111111111111111111111111111111111111111|111111111111111111111111111111111111111111111111111111111111111|777777777777777777777|7fffffffffffffff|7FFFFFFFFFFFFFFF|0b111111111111111111111111111111111111111111111111111111111111111|0777777777777777777777|0x7fffffffffffffff|0X7FFFFFFFFFFFFFFF|7fffffffffffffff|111111111111111111111111111111111111111111111111111111111111111|777777777777777777777|+7fffffffffffffff| 7fffffffffffffff|+7fffffffffffffff|7fffffffffffffff|7fffffffffffffff|777777777777777777777|0777777777777777777777|0x7fffffffffffffff|0x7fffffffffffffff|0b111111111111111111111111111111111111111111111111111111111111111|0777777777777777777777
+-9223372036854775808: ..1000000000000000000000000000000000000000000000000000000000000000|..1000000000000000000000000000000000000000000000000000000000000000|..7000000000000000000000|..f8000000000000000|..F8000000000000000|0b..1000000000000000000000000000000000000000000000000000000000000000|..7000000000000000000000|0x..f8000000000000000|0X..F8000000000000000|..f8000000000000000|..1000000000000000000000000000000000000000000000000000000000000000|..7000000000000000000000|-8000000000000000|-8000000000000000|-8000000000000000|..f8000000000000000|..f8000000000000000|..7000000000000000000000|..7000000000000000000000|0x..f8000000000000000|0x..f8000000000000000|0b..1000000000000000000000000000000000000000000000000000000000000000|..7000000000000000000000
+wide 0: 140:00000000..000000 | 150:00000000..000000 | 135:00000000..000000
+wide 42: 140:00000000..00002a | 150:0b000000..101010 | 135:00000000..000052
+wide -1: 140:..ffffff..ffffff | 150:0b..1111..111111 | 135:..777777..777777
+wide -255: 140:..ffffff..ffff01 | 150:0b..1111..000001 | 135:..777777..777401
+wide -9223372036854775808: 140:..ffffff..000000 | 150:0b..1111..000000 | 135:..777777..000000
+empty_prec0: ""|"ab"|"ab"|"a0b"
+overflow: ArgumentError: width too big
+overflow: ArgumentError: precision too big
+overflow: ArgumentError: width too big
+overflow: ArgumentError: precision too big
+overflow: ArgumentError: width too big
+overflow: ArgumentError: precision too big
+overflow: ArgumentError: width too big
+overflow: ArgumentError: precision too big
+short=ok num=000042 hex=0000beef flt=3.25 pct=% ch=A
+no_spec_short_literal_only
+true
+long_res: 606 AAMIDBBBBB BB00001234CCCC
+nul_short: 8 [97, 0, 98, 55, 0, 99, 122, 0]
+nul_long: 527 [120, 120, 120, 0, 57, 0, 101, 110, 100, 0]
+hi-000f
+537
+KeyError: key{missing} not found
+KeyError: key{missing} not found
+ArgumentError: too few arguments
+ArgumentError: too few arguments
+ArgumentError: malformed format string - %q
+ArgumentError: malformed format string - %q
+ArgumentError: invalid value for Integer(): "not_int"
+ArgumentError: invalid value for Integer(): "not_int"
+ArgumentError: invalid value for Float(): "not_flt"
+ArgumentError: invalid value for Float(): "not_flt"
+ArgumentError: unnumbered(1) mixed with numbered
+ArgumentError: unnumbered(1) mixed with numbered
+XYabcdef
+abcXYdef
+abcdefXY
+abcdefXY
+abcdeXYf
+界あいうえお
+あい世界うえお
+あいうえお末
+あいうえお端
+あいう中えお
+sn: 6 [97, 88, 0, 89, 0, 99]
+bi_nul: 5 [97, 0, 0, 90, 98]
+inv: 5 [255, 90, 227, 129, 130] enc=UTF-8
+inv2: 6 [255, 97, 81, 227, 129, 130] enc=UTF-8
+b1: aXYc enc=ASCII-8BIT
+u1: aXYc enc=UTF-8
+b2: [97, 195, 169, 99] enc=UTF-8
+u2: [97, 255, 99] enc=ASCII-8BIT
+bi_ascii_bin: aXYbc
+bi_bin_ascii: aXYbc
+compat_err: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+compat_err2: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+idx_err: IndexError
+p1_raw: count=7 lens=[6, 1, 8, 9, 70001, 12, 10]
+p1_raw_nul: [119, 105, 116, 104, 0, 110, 117, 108, 10]
+p1_raw_last: "last_no_nl"
+p1_chomp: count=7 lens=[5, 0, 6, 8, 70000, 11, 10]
+p1_chomp_vals: ["first", "", "second", "after_giant", "last_no_nl"]
+p2_pipe: [2, 3, 1, 401, 4]
+p2_pipe_chomp: ["\"a\"", "\"b\\r\"", "\"\"", "len=400", "\"tail\""]
+p3_nul: [[110, 49, 0], [0], [110, 50, 0], [101, 110, 100]]
+p3_nul_chomp: ["n1", "", "n2", "end"]
+p4_para: count=3 lens=[25, 7, 302]
+p4_para_chomp: ["para1 line1\npara1 line2", "para2", 300]
+p4_multi: ["あいう", "len=300", "end"]
+p4_limit_utf8: "あい"
+pipe_t0: count=20 max=700 sum=785
+pipe_t1: count=20 max=700 sum=785
+pipe_t2: count=20 max=700 sum=785
+pipe_t3: count=20 max=700 sum=785

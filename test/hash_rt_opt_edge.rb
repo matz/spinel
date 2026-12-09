@@ -299,3 +299,164 @@ sc_os2 = OpenStruct.new(zzz: 2, aaa: boom)
 p [:sc_os_eq, sc_os1 == sc_os2, sc_os1.eql?(sc_os2)]
 p [:sc_os_raise, begin; OpenStruct.new(aaa: boom, zzz: 1) == OpenStruct.new(aaa: 2, zzz: 2); rescue RuntimeError => e; e.message; end]
 
+# 8. Cross-layout merge when #hash mutates the source hash (deletes later entry / clears)
+class MutMergeKey
+  attr_reader :id
+  def initialize(id, mode = nil, target = nil, del_key = nil)
+    @id = id
+    @mode = mode
+    @target = target
+    @del_key = del_key
+    @armed = false
+  end
+  def arm!
+    @armed = true
+  end
+  def hash
+    if @armed && @target
+      @armed = false
+      if @mode == :clear
+        @target.clear
+      else
+        @target.delete(@del_key)
+      end
+    end
+    @id * 37 + 11
+  end
+  def eql?(other)
+    other.is_a?(MutMergeKey) && @id == other.id
+  end
+end
+
+mk2 = MutMergeKey.new(2)
+mk3 = MutMergeKey.new(3)
+mb_last = {}
+mk1_last = MutMergeKey.new(1, :del, mb_last, mk3)
+mb_last[mk1_last] = :v1
+mb_last[mk2] = :v2
+mb_last[mk3] = :v3
+mk1_last.arm!
+mres_last = box_val({ "x" => 1 }).merge(box_val(mb_last))
+p [:merge_mut_del_last, mres_last.keys.map { |k| k.is_a?(MutMergeKey) ? k.id : k }, mres_last.values]
+
+mb_mid = {}
+mk1_mid = MutMergeKey.new(1, :del, mb_mid, mk2)
+mb_mid[mk1_mid] = :v1
+mb_mid[mk2] = :v2
+mb_mid[mk3] = :v3
+mk1_mid.arm!
+mres_mid = box_val({ "x" => 1 }).merge(box_val(mb_mid))
+p [:merge_mut_del_mid, mres_mid.keys.map { |k| k.is_a?(MutMergeKey) ? k.id : k }, mres_mid.values]
+
+mb_clr = {}
+mk1_clr = MutMergeKey.new(1, :clear, mb_clr, nil)
+mb_clr[mk1_clr] = :v1
+mb_clr[mk2] = :v2
+mb_clr[mk3] = :v3
+mk1_clr.arm!
+mres_clr = box_val({ "x" => 1 }).merge(box_val(mb_clr))
+p [:merge_mut_clear, mres_clr.keys.map { |k| k.is_a?(MutMergeKey) ? k.id : k }, mres_clr.values]
+
+# Direct cross-layout merge (sp_poly_hash_merge) and block merge (sp_poly_hash_merge_blk)
+mb_dir = {}
+mk1_dir = MutMergeKey.new(1, :del, mb_dir, mk3)
+mb_dir[mk1_dir] = :v1
+mb_dir[mk2] = :v2
+mb_dir[mk3] = :v3
+mk1_dir.arm!
+mres_dir = ({ "x" => 1 }).merge(mb_dir)
+p [:merge_mut_direct, mres_dir.keys.map { |k| k.is_a?(MutMergeKey) ? k.id : k }, mres_dir.values]
+
+mb_blk = {}
+mk1_blk = MutMergeKey.new(1, :del, mb_blk, mk3)
+mb_blk[mk1_blk] = :v1
+mb_blk[mk2] = :v2
+mb_blk[mk3] = :v3
+mblk = proc { |_k, _o, nv| nv }
+mrecv_blk = box_val({ MutMergeKey.new(1) => :old })
+mk1_blk.arm!
+mres_blk = mrecv_blk.merge!(box_val(mb_blk), &mblk)
+p [:merge_mut_blk, mres_blk.keys.map { |k| k.is_a?(MutMergeKey) ? k.id : k }, mres_blk.values]
+
+# Deleting current key or earlier key during #hash / merge! block / cross-layout ==
+class MutSelfKey < MutMergeKey
+  def hash
+    if @armed && @target
+      @armed = false
+      @target.delete(self)
+    end
+    @id * 37 + 11
+  end
+end
+mb_del_cur = {}
+mk1_cur = MutSelfKey.new(1, :del, mb_del_cur, nil)
+mb_del_cur[mk1_cur] = :v1
+mb_del_cur[mk2] = :v2
+mb_del_cur[mk3] = :v3
+mk1_cur.arm!
+mres_cur = box_val({ "x" => 1 }).merge(box_val(mb_del_cur))
+p [:merge_mut_del_cur, mres_cur.keys.map { |k| k.is_a?(MutMergeKey) ? k.id : k }, mres_cur.values]
+
+mb_del_cur_dir = {}
+mk1_cur_dir = MutSelfKey.new(1, :del, mb_del_cur_dir, nil)
+mb_del_cur_dir[mk1_cur_dir] = :v1
+mb_del_cur_dir[mk2] = :v2
+mb_del_cur_dir[mk3] = :v3
+mk1_cur_dir.arm!
+mres_cur_dir = ({ "x" => 1 }).merge(mb_del_cur_dir)
+p [:merge_mut_del_cur_dir, mres_cur_dir.keys.map { |k| k.is_a?(MutMergeKey) ? k.id : k }, mres_cur_dir.values]
+
+mb_del_prev = {}
+mk1_prev = MutMergeKey.new(1)
+mk2_prev = MutMergeKey.new(2, :del, mb_del_prev, mk1_prev)
+mb_del_prev[mk1_prev] = :v1
+mb_del_prev[mk2_prev] = :v2
+mb_del_prev[mk3] = :v3
+mk2_prev.arm!
+mres_prev = box_val({ "x" => 1 }).merge(box_val(mb_del_prev))
+p [:merge_mut_del_prev, mres_prev.keys.map { |k| k.is_a?(MutMergeKey) ? k.id : k }, mres_prev.values]
+
+mb_blk_cur = { "a" => 10, "b" => 20, "c" => 30 }
+mrecv_blk_cur = box_val({ "a" => 1 })
+del_blk = proc { |k, _o, nv| mb_blk_cur.delete(k); nv }
+mres_blk_cur = mrecv_blk_cur.merge!(box_val(mb_blk_cur), &del_blk)
+p [:merge_mut_blk_del_cur, mres_blk_cur.keys, mres_blk_cur.values]
+
+class MutEqVal
+  def initialize(target, key)
+    @target = target
+    @key = key
+  end
+  def ==(_other)
+    @target.delete(@key)
+    true
+  end
+end
+eq_a = {}
+eq_a["a"] = MutEqVal.new(eq_a, "a")
+eq_a["b"] = 1
+eq_b = { "a" => 1, "b" => 2, 0 => 0 }
+eq_b.delete(0)
+p [:poly_eq_del_cur, box_val(eq_a) == box_val(eq_b)]
+
+eq_ca = {}
+eq_ca["a"] = MutEqVal.new(eq_ca, "a")
+eq_ca["b"] = 1
+eq_cb = { "a" => 1, "b" => 2 }
+p [:cross_eq_del_cur, box_val(eq_ca) == box_val(eq_cb)]
+
+# 9. keys/values across inline-capacity boundary (0, 1, 8, 9, 24)
+[0, 1, 8, 9, 24].each do |cnt|
+  hp = {}
+  hs = {}
+  i = 0
+  while i < cnt
+    hp[KeyBox.new(i)] = (i % 2 == 0) ? i : "v#{i}"
+    hs["k#{i}"] = (i % 2 == 0) ? i : "s#{i}"
+    i += 1
+  end
+  p [:kv_cnt, cnt, hp.keys.map(&:v), hp.values, hs.keys, hs.values]
+end
+hsym = { a: 1, b: "2", c: 3, d: "4", e: 5, f: "6", g: 7, h: "8", i: 9, j: "10" }
+p [:kv_sym10, hsym.keys, hsym.values]
+

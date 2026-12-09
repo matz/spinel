@@ -6,6 +6,7 @@
 #include "sp_dtoa.h"    /* sp_format_float (locale-independent %g) */
 #include <stdio.h>
 #include <string.h>
+#include <limits.h>   /* INT_MAX: the exponent CRuby reads */
 #include "sp_time.h"   /* sp_timev_inspect_v / sp_timev_to_s_v */
 #include "sp_range.h"  /* sp_range_inspect */
 
@@ -103,8 +104,8 @@ const char *sp_Range_inspect(sp_Range *r) {
    zone kind and offset, the year in Ruby's form. A gmtime + strftime
    rendering here called every Time UTC, and C's %Y left a year below 1000
    unpadded on glibc. */
-const char *sp_Time_inspect(sp_Time *t) {SP_GC_ROOT(t); return sp_timev_inspect_v(*t); }
-const char *sp_Time_to_s(sp_Time *t)    {SP_GC_ROOT(t); return sp_timev_to_s_v(*t); }
+const char *sp_Time_inspect(sp_Time *t) {SP_GC_ROOT(t); return sp_timev_inspect_v(*sp_time_fix(t)); }
+const char *sp_Time_to_s(sp_Time *t)    {SP_GC_ROOT(t); return sp_timev_to_s_v(*sp_time_fix(t)); }
 
 /* ---- Complex arithmetic ---- */
 /* Component-class (fl) propagation mirrors CRuby's numeric tower: add/sub act
@@ -130,8 +131,8 @@ sp_Complex sp_complex_add(sp_Complex a, sp_Complex b) { sp_Complex c; c.re = a.r
    times a zero is no NaN. af, bf: the part is a Float. */
 static double sp_complex_safe_mul(double a, int af, double b, int bf) {
   int az = a == 0, bz = b == 0;
-  if (!az && bz && af && !isnan(a)) a = signbit(a) ? -1.0 : 1.0;
-  if (!bz && az && bf && !isnan(b)) b = signbit(b) ? -1.0 : 1.0;
+  if (!az && bz && (af || isinf(a)) && !isnan(a)) a = signbit(a) ? -1.0 : 1.0;
+  if (!bz && az && (bf || isinf(b)) && !isnan(b)) b = signbit(b) ? -1.0 : 1.0;
   return a * b;
 }
 sp_Complex sp_complex_mul(sp_Complex a, sp_Complex b) {
@@ -453,10 +454,17 @@ sp_Complex sp_complex_pow_c(sp_Complex z, sp_Complex w) {
 sp_Complex sp_complex_pow(sp_Complex a, sp_int e) {
   if (e < 0 && a.re == 0.0 && a.im == 0.0)
     sp_raise_cls("ZeroDivisionError", "divided by 0");   /* (#2965) */
-  sp_Complex r; r.re = 1; r.im = 0; r.fl = 0;
-  sp_int k = e < 0 ? -e : e;
-  for (sp_int i = 0; i < k; i++) r = sp_complex_mul(r, a);
-  if (e < 0) { sp_Complex one; one.re = 1; one.im = 0; one.fl = 0; r = sp_complex_div(one, r); }
+  sp_Complex r = { 1, 0, 0 };
+  if (e == 0) return r;
+  uint64_t k = e < 0 ? (uint64_t)0 - (uint64_t)e : (uint64_t)e;
+  sp_Complex base = a;
+  int has_r = 0;
+  while (k > 0) {
+    if (k & 1) { r = has_r ? sp_complex_mul(r, base) : base; has_r = 1; }
+    k >>= 1;
+    if (k) base = sp_complex_mul(base, base);
+  }
+  if (e < 0) { sp_Complex one = { 1, 0, 0 }; r = sp_complex_div(one, r); }
   return r;
 }
 /* Complex ** Rational: a whole-number exponent (den 1) stays exact via the
@@ -470,6 +478,22 @@ sp_Complex sp_complex_pow_rational(sp_Complex z, sp_Rational w) {
    Intermediate products use a wider type; a result that does not fit back into
    sp_int raises RangeError (mruby promotes to Bigint -- a later phase can too).
    A 128-bit integer covers the 64-bit build (see sp_rat_wide below); int64 covers two int32 operands losslessly. */
+/* Lemire's parallel-ctz Stein binary GCD on unsigned magnitudes (v != 0). */
+static SP_INLINE uintptr_t sp_rat_ugcd(uintptr_t u, uintptr_t v) {
+  if (u == 0) return v;
+  if (v == 1) return 1;
+  int shift = SP_CTZ64((uint64_t)(u | v));
+  u >>= SP_CTZ64((uint64_t)u);
+  v >>= SP_CTZ64((uint64_t)v);
+  while (u != v) {
+    uintptr_t diff = u - v;
+    int tz = SP_CTZ64((uint64_t)diff);
+    if (u > v) { u = v; v = diff; }
+    else { v = (uintptr_t)0 - diff; }
+    v >>= tz;
+  }
+  return u << shift;
+}
 sp_Rational sp_rational_new(sp_int n, sp_int d) {
   sp_Rational r;
   if (d == 0) { r.num = n; r.den = 0; return r; }
@@ -477,9 +501,8 @@ sp_Rational sp_rational_new(sp_int n, sp_int d) {
      the numerator: negating a -2**63 end first overflowed */
   uintptr_t a = n < 0 ? (uintptr_t)0 - (uintptr_t)n : (uintptr_t)n;
   uintptr_t b = d < 0 ? (uintptr_t)0 - (uintptr_t)d : (uintptr_t)d;
-  uintptr_t g = a, h = b;
-  while (h) { uintptr_t t = h; h = g % h; g = t; }
-  a /= g; b /= g;
+  uintptr_t g = sp_rat_ugcd(a, b);
+  if (g > 1) { a /= g; b /= g; }
   uintptr_t neg = (n < 0) != (d < 0);
   if (b > (uintptr_t)INTPTR_MAX || a > (uintptr_t)INTPTR_MAX + neg)
     sp_raise_cls("RangeError", "Rational out of sp_int range");
@@ -517,71 +540,100 @@ sp_Rational sp_str_to_r_strict(const char *s) { return sp_str_to_r_strict_ex(s, 
 /* ...and with `ovf`, a literal whose value overflows sets *ovf and answers
    0/1 rather than being valued here: --int-overflow=promote values it as
    a big Rational (sp_str_to_r_strict_v) */
-sp_Rational sp_str_to_r_strict_ex(const char *s, int *ovf_out) {SP_GC_ROOT_STR(s);
-  const char *p = s;
-  if (!p) {
-    if (sp_convert_soft) { sp_convert_failed = 1; return sp_rational_new(0, 1); }
-    sp_raise_cls("TypeError", "can't convert nil into Rational");
-  }
-  while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\f' || *p == '\v') p++;
-  sp_int sign = 1;
-  if (*p == '+') p++;
-  else if (*p == '-') { sign = -1; p++; }
-  sp_int num = 0, den = 1;
-  int any = 0, ovf = 0;
+/* One number of Kernel#Rational's text, at *pp: digits (`_` between them), a
+   fraction and an exponent, as num/den. 0 for no digit; 2 for a zero with an
+   exponent past an int, CRuby's "exponent is too large" (a number that is no
+   zero overflows, *ovf, and is valued as before). A zero is not scaled: its
+   exponent only has to be read. *nz is whether a digit is no zero: once the
+   digits overflow they are no longer added up, so *num can be 0 for
+   "0.00000000000000000001", which is no zero. */
+static int sp_rstrict_number(const char **pp, sp_int *num, sp_int *den, int *ovf, int *nzp) {
+  const char *p = *pp;
+  int any = 0, nz = 0;
+  *num = 0; *den = 1;
   while ((*p >= '0' && *p <= '9') || *p == '_') {
-    if (*p != '_') { ovf |= !ovf && sp_rstrict_mul_add(&num, 10, *p - '0'); any = 1; }
+    if (*p != '_') { *ovf |= !*ovf && sp_rstrict_mul_add(num, 10, *p - '0'); any = 1; nz |= *p != '0'; }
     p++;
   }
   if (*p == '.') {
     p++;
     while ((*p >= '0' && *p <= '9') || *p == '_') {
       if (*p != '_') {
-        ovf |= !ovf && (sp_rstrict_mul_add(&num, 10, *p - '0') || sp_rstrict_mul_add(&den, 10, 0));
-        any = 1;
+        *ovf |= !*ovf && (sp_rstrict_mul_add(num, 10, *p - '0') || sp_rstrict_mul_add(den, 10, 0));
+        any = 1; nz |= *p != '0';
       }
       p++;
     }
   }
-  if (!any) {
-    if (sp_convert_soft) { sp_convert_failed = 1; return sp_rational_new(0, 1); }
-    sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): \"%s\"", s));
-  }
+  if (!any) return 0;
+  *nzp = nz;
   if (*p == 'e' || *p == 'E') {
     const char *q = p + 1;
-    sp_int esign = 1;
+    int esign = 1, anye = 0, big = 0;
+    /* in a long long, which holds an int's limits on a build whose sp_int
+       is 32 bits: there INT_MAX + 1 was INT_MIN, and every negative exponent
+       was past it */
+    long long ev = 0;
     if (*q == '+') q++; else if (*q == '-') { esign = -1; q++; }
-    sp_int ev = 0; int anye = 0;
-    while (*q >= '0' && *q <= '9') { ovf |= !ovf && sp_rstrict_mul_add(&ev, 10, *q - '0'); q++; anye = 1; }
+    while (*q >= '0' && *q <= '9') {
+      if (!big && (ev = ev * 10 + (*q - '0')) > (long long)INT_MAX + 1) big = 1;
+      q++; anye = 1;
+    }
     if (anye) {
-      for (sp_int k = 0; k < ev && !ovf; k++) ovf = sp_rstrict_mul_add(esign > 0 ? &num : &den, 10, 0);
+      if (big || ev > (esign > 0 ? (long long)INT_MAX : (long long)INT_MAX + 1)) {
+        if (!nz) return 2;
+        *ovf = 1;
+      }
+      for (long long k = 0; nz && k < ev && !*ovf; k++) *ovf = sp_rstrict_mul_add(esign > 0 ? num : den, 10, 0);
       p = q;
     }
   }
+  *pp = p;
+  return 1;
+}
+static SP_COLD sp_Rational sp_rstrict_fail(const char *cls, const char *msg) {
+  if (sp_convert_soft) { sp_convert_failed = 1; return sp_rational_new(0, 1); }
+  sp_raise_cls(cls, msg);
+  return sp_rational_new(0, 1);
+}
+static SP_COLD sp_Rational sp_rstrict_bad(const char *s) {
+  if (sp_convert_soft) { sp_convert_failed = 1; return sp_rational_new(0, 1); }
+  sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): \"%s\"", s));
+  return sp_rational_new(0, 1);
+}
+sp_Rational sp_str_to_r_strict_ex(const char *s, int *ovf_out) {SP_GC_ROOT_STR(s);
+  const char *p = s;
+  if (!p) return sp_rstrict_fail("TypeError", "can't convert nil into Rational");
+  while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\f' || *p == '\v') p++;
+  sp_int sign = 1;
+  if (*p == '+') p++;
+  else if (*p == '-') { sign = -1; p++; }
+  sp_int num = 0, den = 1;
+  int ovf = 0, nz = 0;
+  int got = sp_rstrict_number(&p, &num, &den, &ovf, &nz);
+  if (got == 0) return sp_rstrict_bad(s);
+  if (got == 2) return sp_rstrict_fail("ArgumentError", "exponent is too large");
   if (*p == '/') {
     p++;
-    sp_int d2 = 0; int anyd = 0, z = 1;
-    while ((*p >= '0' && *p <= '9') || *p == '_') {
-      if (*p != '_') { ovf |= !ovf && sp_rstrict_mul_add(&d2, 10, *p - '0'); z &= *p == '0'; anyd = 1; }
-      p++;
-    }
-    if (!anyd) {
-      if (sp_convert_soft) { sp_convert_failed = 1; return sp_rational_new(0, 1); }
-      sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): \"%s\"", s));
-    }
-    if (z) {
-      if (sp_convert_soft) { sp_convert_failed = 1; return sp_rational_new(0, 1); }
-      sp_raise_cls("ZeroDivisionError", "divided by 0");
-    }
-    if (!ovf && sp_rstrict_mul_add(&den, d2, 0)) ovf = 1;
+    /* the denominator is a number of the same form: "1/2.5" is 2/5 */
+    sp_int dn = 0, dd = 1;
+    /* a zero by its digits, not by dn, which digits past an sp_int leave
+       unsummed, and whatever the numerator's overflow */
+    int dovf = 0, dnz = 0;
+    got = sp_rstrict_number(&p, &dn, &dd, &dovf, &dnz);
+    if (got == 0) return sp_rstrict_bad(s);
+    if (got == 2) return sp_rstrict_fail("ArgumentError", "exponent is too large");
+    if (!dnz) return sp_rstrict_fail("ZeroDivisionError", "divided by 0");
+    ovf |= dovf;
+    if (!ovf && (sp_rstrict_mul_add(&num, dd, 0) || sp_rstrict_mul_add(&den, dn, 0))) ovf = 1;
   }
   while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\f' || *p == '\v') p++;
-  if (*p) {
-    if (sp_convert_soft) { sp_convert_failed = 1; return sp_rational_new(0, 1); }
-    sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): \"%s\"", s));
-  }
+  if (*p) return sp_rstrict_bad(s);
   if (ovf && ovf_out) { *ovf_out = 1; return sp_rational_new(0, 1); }
-  if (ovf) return sp_str_to_r_strict_wide(s);
+  /* the text is valid: what the wide reader raises is a value out of range,
+     no failed conversion, so exception: false does not soften it, and the
+     flag is off before the raise could leave it set */
+  if (ovf) { sp_convert_soft = 0; return sp_str_to_r_strict_wide(s); }
   return sp_rational_new(sign * num, den);
 }
 /* The products of two sp_int fit a 128-bit integer on the 64-bit build and a
@@ -638,6 +690,29 @@ static sp_int sp_rat_fit(sp_rat_wide v) {
    do (1577923200/1), and only a value that stays too wide after the
    reduction raises. */
 sp_Rational sp_rational_new_i64(int64_t n, int64_t d);
+static SP_INLINE int sp_rat_ctz_uwide(sp_rat_uwide x) {
+#if INTPTR_MAX > 0x7fffffff && SP_HAVE_INT128
+  uint64_t lo = (uint64_t)x;
+  return lo ? SP_CTZ64(lo) : 64 + SP_CTZ64((uint64_t)(x >> 64));
+#else
+  return SP_CTZ64((uint64_t)x);
+#endif
+}
+static SP_INLINE sp_rat_uwide sp_rat_ugcd_wide(sp_rat_uwide u, sp_rat_uwide v) {
+  if (u == 0) return v;
+  if (v == 1) return 1;
+  int shift = sp_rat_ctz_uwide(u | v);
+  u >>= sp_rat_ctz_uwide(u);
+  v >>= sp_rat_ctz_uwide(v);
+  while (u != v) {
+    sp_rat_uwide diff = u - v;
+    int tz = sp_rat_ctz_uwide(diff);
+    if (u > v) { u = v; v = diff; }
+    else { v = (sp_rat_uwide)0 - diff; }
+    v >>= tz;
+  }
+  return u << shift;
+}
 static sp_Rational sp_rational_new_wide(sp_rat_wide n, sp_rat_wide d) {
   if (d == 0) sp_raise_cls("ZeroDivisionError", "divided by 0");
   /* reduced over the magnitudes, taken unsigned in sp_rat_wide's full width
@@ -645,9 +720,8 @@ static sp_Rational sp_rational_new_wide(sp_rat_wide n, sp_rat_wide d) {
      long long), before the sign moves to the numerator */
   sp_rat_uwide a = n < 0 ? (sp_rat_uwide)0 - (sp_rat_uwide)n : (sp_rat_uwide)n;
   sp_rat_uwide b = d < 0 ? (sp_rat_uwide)0 - (sp_rat_uwide)d : (sp_rat_uwide)d;
-  sp_rat_uwide g = a, h = b;
-  while (h) { sp_rat_uwide t = h; h = g % h; g = t; }
-  a /= g; b /= g;
+  sp_rat_uwide g = sp_rat_ugcd_wide(a, b);
+  if (g > 1) { a /= g; b /= g; }
   int neg = (n < 0) != (d < 0);
   if (b > (sp_rat_uwide)INTPTR_MAX || a > (sp_rat_uwide)INTPTR_MAX + (sp_rat_uwide)neg)
     sp_raise_cls("RangeError", "Rational out of sp_int range");

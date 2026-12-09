@@ -17905,6 +17905,66 @@ void elab_place_path(Compiler *c, int node, int path, const ElabPos *pos) {
        x = nt_kind(nt, x) == NK_ConstantPathNode ? nt_ref(nt, x, "parent") : -1)
     lr_place(r, x, &q);
 }
+/* The path headers whose namespace is a constant holding a value the
+   record does not follow (elab_header_entity), each once */
+typedef struct { int node, write; char *ns, *leaf; } ElabUnplacedHdr;
+static ElabUnplacedHdr *g_unplaced_hdr; static int g_nunplaced_hdr, g_cunplaced_hdr;
+static void elab_unplaced_header_note(int node, const char *ns, const char *leaf, int write) {
+  for (int i = 0; i < g_nunplaced_hdr; i++) if (g_unplaced_hdr[i].node == node) return;
+  if (g_nunplaced_hdr == g_cunplaced_hdr) {
+    g_cunplaced_hdr = g_cunplaced_hdr ? 2 * g_cunplaced_hdr : 8;
+    g_unplaced_hdr = sp_xrealloc(g_unplaced_hdr, sizeof *g_unplaced_hdr * (size_t)g_cunplaced_hdr);
+  }
+  g_unplaced_hdr[g_nunplaced_hdr++] = (ElabUnplacedHdr){ node, write, sp_xstrdup(ns), sp_xstrdup(leaf) };
+}
+/* After the walk, once the classes have their names: a header of
+   elab_unplaced_header_note opened its leaf where only the namespace
+   constant's reads find it. A read of the leaf through another namespace
+   no class of the program is at (`Widget::Leaf`, the class the value is),
+   or a reflective ask of the leaf by name on another receiver
+   (`Widget.const_defined?(:Leaf)`), would answer as if the header had not
+   run, where CRuby finds the class: the header is refused where it stands */
+void elab_unplaced_headers_check(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  for (int i = 0; i < g_nunplaced_hdr; i++) {
+    ElabUnplacedHdr *u = &g_unplaced_hdr[i];
+    int bad = -1;
+    NT_FOREACH_KIND(nt, NK_ConstantPathNode, cp) {
+      if (bad >= 0) break;
+      const char *ln = lr_written_name(nt, cp);
+      int p = nt_ref(nt, cp, "parent");
+      if (!ln || p < 0 || !sp_streq(ln, u->leaf)) continue;
+      if (nt_kind(nt, p) == NK_ConstantReadNode && sp_streq(nt_str(nt, p, "name"), u->ns)) continue;
+      char path[512] = "";
+      const_path_written(nt, cp, path, sizeof path);
+      if (path[0] && comp_class_at_ruby_path(c, path) < 0) bad = cp;
+    }
+    NT_FOREACH_KIND(nt, NK_CallNode, cl) {
+      if (bad >= 0) break;
+      const char *nm = nt_str(nt, cl, "name");
+      if (!nm || !(sp_streq(nm, "const_defined?") || sp_streq(nm, "const_get") || sp_streq(nm, "const_source_location"))) continue;
+      int rv = nt_ref(nt, cl, "receiver");
+      if (rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode && sp_streq(nt_str(nt, rv, "name"), u->ns)) continue;
+      int ac = 0; const int *av = nt_call_args(nt, cl, &ac);
+      if (ac < 1) continue;
+      NodeKind ak = nt_kind(nt, av[0]);
+      const char *an = ak == NK_SymbolNode ? nt_str(nt, av[0], "value")
+                     : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+      if (an && sp_streq(an, u->leaf)) bad = cl;
+    }
+    if (bad >= 0) {
+      char msg[640];
+      snprintf(msg, sizeof msg,
+               "`%s %s::%s`: the compiler does not resolve the value %s holds (written at line %d) to a class "
+               "or module, and line %d reads %s through another namespace; write the namespace's own name",
+               nt_kind(nt, u->node) == NK_ModuleNode ? "module" : "class", u->ns, u->leaf, u->ns,
+               (int)nt_int(nt, u->write, "node_line", 0), (int)nt_int(nt, bad, "node_line", 0), u->leaf);
+      unsupported_feature(c, u->node, msg);
+    }
+  }
+  for (int i = 0; i < g_nunplaced_hdr; i++) { free(g_unplaced_hdr[i].ns); free(g_unplaced_hdr[i].leaf); }
+  free(g_unplaced_hdr); g_unplaced_hdr = NULL; g_nunplaced_hdr = g_cunplaced_hdr = 0;
+}
 int elab_header_entity(Compiler *c, int node, const ElabPos *pos) {
   LoadRecord *r = c->lrec;
   const NodeTable *nt = c->nt;
@@ -17932,24 +17992,16 @@ int elab_header_entity(Compiler *c, int node, const ElabPos *pos) {
   /* A namespace that is a constant the program writes a value to that the
      record does not follow to a class (`Holder = [Widget].first; module
      Holder::Leaf`): the header opens Leaf in whatever class the value is,
-     which nothing here can name. Opened anywhere else it answers for
-     another constant (a read through the real owner raised NameError, or
-     a class of another namespace sharing the leaf was reopened), so it is
-     refused where it stands */
+     which nothing here can name. Reads through Holder answer for the class
+     the header opens; a read through the real owner does not
+     (elab_unplaced_headers_check, after the walk) */
   if (h->owner == LR_UNKNOWN_CLASS && par >= 0 && nt_kind(nt, par) == NK_ConstantReadNode && !lr_root_read(nt, par)) {
     const char *pnm = lr_written_name(nt, par);
     const LrDef *pd = NULL;
     int at = lr_anchor(c, par);
-    if (pnm && lr_const_at(c, at, pnm, elab_point_of(c, at), &pd, LR_KEY_CONST) == ELAB_YES &&
-        pd && pd->node >= 0 && nt_kind(nt, pd->node) == NK_ConstantWriteNode) {
-      char msg[512];
-      snprintf(msg, sizeof msg,
-               "`%s %s::%s`: the compiler does not resolve the value %s holds (written at line %d) to a class "
-               "or module; write the namespace's own name",
-               nt_kind(nt, node) == NK_ModuleNode ? "module" : "class", pnm, h->leaf ? h->leaf : "",
-               pnm, (int)nt_int(nt, pd->node, "node_line", 0));
-      unsupported_feature(c, node, msg);
-    }
+    if (pnm && h->leaf && lr_const_at(c, at, pnm, elab_point_of(c, at), &pd, LR_KEY_CONST) == ELAB_YES &&
+        pd && pd->node >= 0 && nt_kind(nt, pd->node) == NK_ConstantWriteNode)
+      elab_unplaced_header_note(node, pnm, h->leaf, pd->node);
   }
   if ((int)(h - r->hdr) < r->hdr_ol_done) r->hdr_ol_done = -1;
   const LrDef *d = NULL;

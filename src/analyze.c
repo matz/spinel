@@ -47870,6 +47870,7 @@ static void an_phase_desugar_register(Compiler *c) {
   sce_pending_clear();   /* (the class_eval texts left to the walk are grafted there) */
   AN_STEP_V("elab_program", elab_program(c, &hs));   /* walk_scope of each file's top level, and the load record */
   an_work_step(c, "elab_prov_apply", elab_prov_apply);   /* the nested classes take their names, by the rule (qc_rule_qualifies) */
+  elab_unplaced_headers_check(c);   /* (a path header through a value the record does not follow, read through another namespace) */
   scope_read_keys_from(NULL);
   an_work_step(c, "qualify_colliding_reads", qualify_colliding_reads);
   /* a def in a `K.instance_eval { }` block defines K's class method (the

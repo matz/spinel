@@ -559,6 +559,7 @@ void elab_builder_entity(Compiler *c, int node, const ElabPos *pos);
 void elab_header_opened(Compiler *c, int node, int cls, int made);
 int elab_rec_open(Compiler *c, int node, int cp, const char *cname, const char *rname, int encl);
 void elab_prov_apply(Compiler *c);
+void elab_unplaced_headers_check(Compiler *c);
 void header_parent_encloses(Compiler *c, int par, int child, const char *leaf, int named);
 enum { ELAB_SITE_SURE = 2 };
 void elab_load_sites(Compiler *c, int stmt, void (*fn)(void *ud, int load, int in_place), void *ud);

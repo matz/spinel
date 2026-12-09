@@ -231,7 +231,7 @@ static int sp_system_run(const char *prog, int argc, const char *const *argv, ch
       argv = (const char *const *)words;
     }
   }
-  fflush(NULL);
+  sp_flush_std_streams();
   int exec_errno = 0;
   int pid = sp_system_start(via_shell ? argv[0] : NULL, prog ? prog : argv[0],
                             (char *const *)argv, envp, -1, -1, &exec_errno);

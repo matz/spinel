@@ -1731,7 +1731,9 @@ spinel, so the list tells which refusals the interpreter covers.
   keeps that so.
 - **The answer.** It is the stdout and the exit status of a program. Most
   of these programs have no `.expected` file, so `tools/reject.rb` runs
-  CRuby for the answer, with `--enable-frozen-string-literal`.
+  CRuby for the answer, with `--enable-frozen-string-literal`. CRuby and
+  Fluxpinel run with `TZ=UTC`, so the time zone of the machine does not
+  change an answer.
 - **The list.** `make agree` writes `tools/reject_agree.txt`: the names of
   the programs that Fluxpinel answers as CRuby does. `make regress` runs
   only these programs and fails when one no longer gives the CRuby

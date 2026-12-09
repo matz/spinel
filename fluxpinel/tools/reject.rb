@@ -14,7 +14,8 @@
 # The answer of a program is its stdout and its exit status. The answer of
 # CRuby comes from a run of CRuby here: test/reject has no .expected file
 # for most programs. CRuby runs with --enable-frozen-string-literal, as a
-# String literal is frozen in spinel and in Fluxpinel.
+# String literal is frozen in spinel and in Fluxpinel. The two run with
+# TZ=UTC, so the time zone of the machine does not change an answer.
 #
 # tools/reject_unstable.tsv lists the programs whose answer is not stable
 # (a random choice, for one). The tool does not run them.
@@ -65,10 +66,13 @@ if opts[:regress]
 end
 names -= UNSTABLE
 
+# the environment of each run: one time zone on each machine
+ENV_OF_RUN = { "TZ" => "UTC" }.freeze
+
 # [stdout, the first line of stderr, status] of a command on a program, in
 # the spinel tree. The status is 124 on a timeout.
 def answer(cmd, name, limit)
-  out, err, st = RunLimited.capture3({}, [*cmd, "#{DIR}/#{name}.rb"], limit: limit, chdir: SPINEL_DIR, binmode: true)
+  out, err, st = RunLimited.capture3(ENV_OF_RUN, [*cmd, "#{DIR}/#{name}.rb"], limit: limit, chdir: SPINEL_DIR, binmode: true)
   [out.b, err.b.lines.first.to_s.strip, st]
 end
 

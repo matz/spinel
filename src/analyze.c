@@ -539,10 +539,113 @@ static int cr_has_super(const NodeTable *nt, int id) {
   return 0;
 }
 
+/* Bottom-up cache for scope_calls_super: marks ancestors of every SuperNode /
+   ForwardingSuperNode up to (but not crossing) NK_DefNode via nt_parents, so
+   scope_calls_super is O(1) per scope instead of walking every method body. */
+static struct {
+  const NodeTable *nt;
+  unsigned ver;
+  unsigned long edits;
+  int count;
+  uint32_t *gen;
+  int cap;
+  uint32_t cur;
+  int any;
+  int fallback;
+} cr_sup_cache;
+
+static void cr_sup_cache_free(void) {
+  free(cr_sup_cache.gen);
+  memset(&cr_sup_cache, 0, sizeof cr_sup_cache);
+}
+
+static void cr_sup_cache_sync(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  unsigned ver = nt->version - nt->str_swap_ver;
+  unsigned long edits = nt->edits - nt->int_edits;
+  if (cr_sup_cache.nt == nt && cr_sup_cache.ver == ver &&
+      cr_sup_cache.edits == edits && cr_sup_cache.count == nt->count)
+    return;
+  cr_sup_cache.nt = nt;
+  cr_sup_cache.ver = ver;
+  cr_sup_cache.edits = edits;
+  cr_sup_cache.count = nt->count;
+  cr_sup_cache.fallback = 0;
+  int ns1 = 0, ns2 = 0;
+  const int *s1 = nt_nodes_of_kind(nt, NK_SuperNode, &ns1);
+  const int *s2 = nt_nodes_of_kind(nt, NK_ForwardingSuperNode, &ns2);
+  if (ns1 + ns2 == 0) {
+    cr_sup_cache.any = 0;
+    return;
+  }
+  cr_sup_cache.any = 1;
+  if (nt->count > cr_sup_cache.cap) {
+    int ncap = cr_sup_cache.cap ? cr_sup_cache.cap * 2 : 1024;
+    while (ncap < nt->count) ncap *= 2;
+    free(cr_sup_cache.gen);
+    cr_sup_cache.gen = sp_xcalloc((size_t)ncap, sizeof(uint32_t));
+    cr_sup_cache.cap = ncap;
+    cr_sup_cache.cur = 0;
+  }
+  if (++cr_sup_cache.cur == 0) {
+    memset(cr_sup_cache.gen, 0, (size_t)cr_sup_cache.cap * sizeof(uint32_t));
+    cr_sup_cache.cur = 1;
+  }
+  uint32_t cur = cr_sup_cache.cur;
+  uint32_t *gen = cr_sup_cache.gen;
+  const int *par = nt_parents((NodeTable *)nt);
+  const int *nref = nt->par_nref;
+  int shared[64], nshared = 0;
+  for (int pass = 0; pass < 2; pass++) {
+    const int *sv = pass ? s2 : s1;
+    int sn = pass ? ns2 : ns1;
+    for (int i = 0; i < sn; i++) {
+      for (int p = sv[i]; p >= 0 && p < nt->count; p = par[p]) {
+        if (nt_kind(nt, p) == NK_DefNode) break;
+        if (gen[p] == cur) break;
+        gen[p] = cur;
+        if (nref && nref[p] > 1) {
+          if (nshared < 64) shared[nshared++] = p;
+          else cr_sup_cache.fallback = 1;
+        }
+      }
+    }
+  }
+  /* If any marked node has >1 parent, verify every parent is a DefNode (shared
+     method body). Only a non-DefNode second parent could miss another ancestor
+     path, in which case we fall back to exact top-down cr_has_super. */
+  if (nshared > 0 && !cr_sup_cache.fallback) {
+    int def_refs[64] = {0};
+    NT_FOREACH_KIND(nt, NK_DefNode, d) {
+      int ch;
+      for (NtChildIter ci = nt_children(nt, d); nt_child_next(nt, &ci, &ch); ) {
+        for (int j = 0; j < nshared; j++)
+          if (ch == shared[j]) def_refs[j]++;
+      }
+    }
+    for (int j = 0; j < nshared; j++) {
+      if (def_refs[j] < nref[shared[j]]) { cr_sup_cache.fallback = 1; break; }
+    }
+  }
+}
+
 static int cr_scope_has_super(Compiler *c, int s) {
   const Scope *sc = &c->scopes[s];
-  return cr_has_super(c->nt, sc->body) ||
-         (sc->def_node >= 0 && cr_has_super(c->nt, nt_ref(c->nt, sc->def_node, "parameters")));
+  cr_sup_cache_sync(c);
+  if (!cr_sup_cache.any) return 0;
+  if (cr_sup_cache.fallback) {
+    return cr_has_super(c->nt, sc->body) ||
+           (sc->def_node >= 0 && cr_has_super(c->nt, nt_ref(c->nt, sc->def_node, "parameters")));
+  }
+  uint32_t cur = cr_sup_cache.cur;
+  const uint32_t *gen = cr_sup_cache.gen;
+  int cap = cr_sup_cache.cap;
+  if (sc->body >= 0 && sc->body < cap && gen[sc->body] == cur) return 1;
+  if (sc->def_node >= 0) {
+    int pr = nt_ref(c->nt, sc->def_node, "parameters");
+    if (pr >= 0 && pr < cap && gen[pr] == cur) return 1;
+  }
+  return 0;
 }
 /* Does scope s call `super` (cr_scope_has_super) -- the exception text
    dispatch asks it of a #message / #to_s override */
@@ -54841,6 +54944,7 @@ int refl_im_params_call(Compiler *c, int id) {
 /* Free all file-static heap caches owned by analyze.c (called from comp_free). */
 void analyze_caches_free(Compiler *c) {
   scopes_by_name_free(c);
+  cr_sup_cache_free();
   for (int i = 0; i < g_cr_live_dyn.n; i++) free((char *)g_cr_live_dyn.key[i]);
   for (int i = 0; i < g_cr_live_adm.n; i++) free((char *)g_cr_live_adm.key[i]);
   anh_free(&g_cr_live_dyn); anh_free(&g_cr_live_adm);

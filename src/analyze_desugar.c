@@ -37091,14 +37091,20 @@ static int mm_has_super(const NodeTable *nt, int n) {
    the body, a new node be one. desugar_missing_method_calls asks it for
    every call site and every class the receiver can be, each round, and
    the walk over a framework's method_missing bodies was most of a large
-   program's fixpoint. 0: not asked; 1: no super; 2: a super. */
+   program's fixpoint. 0: not asked; 1: no super; 2: a super.
+   Held (mm_super_hold) while desugar_missing_method_calls splits: a split
+   copies and moves what its method holds and writes no super of its own, so
+   a method has one after it where it had one before. Without the hold each
+   split dropped the answers, and the asks after it walked the bodies again. */
 static signed char *mm_super_memo;
+static int mm_super_held;
 static int mm_super_n;
 static unsigned long mm_super_edits;
 static unsigned mm_super_version;
-static int mm_scope_has_super(Compiler *c, int mi) {
+static void mm_super_sync(Compiler *c) {
   const NodeTable *nt = c->nt;
-  if (!mm_super_memo || mm_super_n < c->nscopes || mm_super_edits != nt->edits || mm_super_version != nt->version) {
+  if (!mm_super_memo || mm_super_n < c->nscopes ||
+      (!mm_super_held && (mm_super_edits != nt->edits || mm_super_version != nt->version))) {
     if (mm_super_n < c->nscopes) {
       free(mm_super_memo);
       mm_super_n = c->nscopes;
@@ -37107,7 +37113,15 @@ static int mm_scope_has_super(Compiler *c, int mi) {
     memset(mm_super_memo, 0, (size_t)mm_super_n);
     mm_super_edits = nt->edits; mm_super_version = nt->version;
   }
-  if (!mm_super_memo[mi]) mm_super_memo[mi] = mm_has_super(nt, c->scopes[mi].body) ? 2 : 1;
+}
+static void mm_super_hold(Compiler *c, int on) {
+  mm_super_held = 0;
+  if (on) mm_super_sync(c);   /* (what is held is the table's as it stands now) */
+  mm_super_held = on;
+}
+static int mm_scope_has_super(Compiler *c, int mi) {
+  mm_super_sync(c);
+  if (!mm_super_memo[mi]) mm_super_memo[mi] = mm_has_super(c->nt, c->scopes[mi].body) ? 2 : 1;
   return mm_super_memo[mi] == 2;
 }
 /* The supers of method_missing def d (its own: not a nested def's or a
@@ -38655,6 +38669,7 @@ int desugar_missing_method_calls(Compiler *c) {
      parent's, lr_par. Without the hold the first question after each
      split rebuilt the map, #12542) */
   elab_hold(c, 1);
+  mm_super_hold(c, 1);
   for (int id = 0; id < n0; id++) {
     /* (a dynamic send's arm is split as the call it stands for is: a class the receiver may be that misses
        the name, `size` another class answers, or whose method a public_send cannot reach, takes it to
@@ -39289,6 +39304,7 @@ int desugar_missing_method_calls(Compiler *c) {
   c->an.vsite_hold = 0;
   c->an.vsite_hold_ready = 0;
   elab_hold(c, 0);
+  mm_super_hold(c, 0);
   free(g_mm_sends.n);
   g_mm_sends = (MmSends){ 0 };
   free(parent);

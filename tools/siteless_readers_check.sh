@@ -41,6 +41,7 @@ FUNCS="
 src/analyze_infer.c:class_any_cmethod_eqq
 src/analyze_util.c:class_coerce_emittable
 src/codegen.c:emit_cls_user_display_hooks
+src/codegen.c:emit_builtin_cls_reopen_display
 src/codegen.c:emit_exc_reinit_dispatch
 src/codegen.c:emit_struct_default_inspect
 src/codegen.c:inspect_ivars_pick_scope

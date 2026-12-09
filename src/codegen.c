@@ -26519,6 +26519,32 @@ int pp_prints_by_rt(Compiler *c) {
     for (int i = 0; i < c->nclasses && !val; i++) val = record_pp_skips_inspect(c, -1, i);
   return val;
 }
+/* The arm of those hooks for a builtin class or module value (Integer,
+   Comparable): the program's reopened Class or Module defines the reader, and
+   the builtin, which no class of the program's own table stands for, answers
+   with that method run on it. Class's comes first for a class, as CRuby's
+   ancestors have it. */
+static void emit_builtin_cls_reopen_display(Compiler *c, const char *nm, Buf *b) {
+  int kmi[2] = { -1, -1 };   /* (Class's, Module's) */
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *kn = c->classes[k].name;
+    int w = !kn ? -1 : sp_streq(kn, "Class") ? 0 : sp_streq(kn, "Module") ? 1 : -1;
+    if (w < 0 || kmi[w] >= 0) continue;
+    int mi = cls_user_display_mi(c, -1, k, nm);
+    if (mi >= 0 && cmethod_takes_self_cls(c, &c->scopes[mi])) kmi[w] = mi;
+  }
+  if (kmi[0] < 0 && kmi[1] < 0) return;
+  buf_puts(b, "if(c.cls_id<0&&!sp_class_nil_p(c)&&!sp_class_sclass_p(c)){");
+  for (int w = 0; w < 2; w++) {
+    if (kmi[w] < 0) continue;
+    if (w == 0) buf_puts(b, "if(!sp_class_is_module_val(c))");
+    buf_puts(b, "return ");
+    emit_zero_arg_boxed_call(c, kmi[w], "c", b);
+    buf_puts(b, ";");
+  }
+  buf_puts(b, "}");
+}
+
 /* sp_class_user_to_s / sp_class_user_inspect: a class's own class method
    to_s or inspect (cls_user_display_mi) for the class printed, NULL for any
    other, which prints by its name; sp_class_user_name, its name, for the
@@ -26551,7 +26577,9 @@ static void emit_cls_user_display_hooks(Compiler *c, Buf *b) {
       buf_puts(b, ";");
       free(self.p);
     }
-    buf_puts(b, "default:*found=0;return sp_box_nil();}}\n");
+    buf_puts(b, "default:");
+    emit_builtin_cls_reopen_display(c, nms[q], b);
+    buf_puts(b, "*found=0;return sp_box_nil();}}\n");
   }
   /* a raise out of the program's name is caught, as CRuby's rb_protect does: nil, so the inspect answers */
   if (cls_user_name_hook(c))

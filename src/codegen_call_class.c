@@ -5705,6 +5705,17 @@ static void cls_value_eval_for_effect(Compiler *c, int e, Buf *b) {
   buf_printf(b, "(void)(%s); ", eb.p ? eb.p : "0");
   free(eb.p);
 }
+/* Does a builtin class or module value recv (Integer, Comparable, or one
+   only the run knows) answer name by the program's reopened Class or Module
+   (class_reopen_cmethod)? A constant names which one it is; any other value
+   does when the Module reopening's method is the one every class and module
+   answers by, the Class reopening giving none */
+static int builtin_cls_reopen_answers(Compiler *c, int id, int recv, const char *name) {
+  if (recv >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, recv))) return class_reopen_cmethod(c, id, recv, name) >= 0;
+  int rc = comp_core_class(c, CORE_CLASS_REOPEN), mm = module_reopen_class(c);
+  return mm >= 0 && call_target(c, id, mm, name, CT_OWN | CT_CMETHOD, NULL) >= 0 &&
+         (rc < 0 || call_target(c, id, rc, name, CT_OWN | CT_CMETHOD, NULL) < 0);
+}
 int builtin_cmethod_name_any(const char *name);
 static int cls_value_call_unanswered(Compiler *c, int id, const char *name) {
   int n = 0;
@@ -5958,6 +5969,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         (argc == 0 || class_name_reader_argc_raises(c, id, name, argc, argv))) {
       int ncc = 0;
       if (class_recv_user_cmethod(c, id, recv, name) >= 0) cls_shadowed = 1;
+      else if (class_recv_static_ci(c, recv) < 0 && builtin_cls_reopen_answers(c, id, recv, name)) cls_shadowed = 1;
       else if (class_recv_static_ci(c, recv) < 0 && class_recv_is_dynamic(c, recv)) {
         comp_cmethod_candidates(c, name, &ncc);
         if (ncc > 0) cls_shadowed = 1;
@@ -7338,7 +7350,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       int exc_recv = ort == TY_EXCEPTION || (ocid >= 0 && class_is_exc_subclass(c, ocid));
       /* (a call bound to the builtin's own reader, whatever the program defines, cplan_builtin_call: Module's) */
       int bi = cplan_builtin_call(c, id);
-      if (!bi && cplan_class_reader_overridden(c, ort, name)) return 0;
+      if (!bi && (cplan_class_reader_overridden(c, ort, name) || builtin_cls_reopen_answers(c, id, recv, name))) return 0;
       /* An exception's `name`: the exception classes that define it
          themselves -- a program one, or a reopened builtin one -- answer by
          the class's name, the nearest up its ancestry first

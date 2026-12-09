@@ -2158,11 +2158,15 @@ int emit_reopen_arm_test(Compiler *c, int kmi, const char *name, const char *cls
   Buf t; memset(&t, 0, sizeof t);
   char pv[256], key[512]; snprintf(pv, sizeof pv, "(%s)", cls);
   class_value_key(c, -1, pv, key, sizeof key);
-  buf_printf(&t, "!sp_class_nil_p(%s) && !sp_class_is_module_val(%s) && ((%s).cls_id < 0 || ((%s).cls_id != SP_CLASS_BY_NAME", cls, cls, cls, cls);
   int rc = comp_core_class(c, CORE_CLASS_REOPEN), kdef = c->scopes[kmi].def_node;
+  /* (the Module reopening's method a module answers by too, the Class
+     reopening's only a class: Class's answers ahead of it for a class) */
+  int mod_ok = rc < 0 || call_target(c, -1, rc, name, CT_OWN | CT_CMETHOD, NULL) < 0;
+  buf_printf(&t, "!sp_class_nil_p(%s)%s%s%s && ((%s).cls_id < 0 || ((%s).cls_id != SP_CLASS_BY_NAME",
+             cls, mod_ok ? "" : " && !sp_class_is_module_val(", mod_ok ? "" : cls, mod_ok ? "" : ")", cls, cls);
   mtab_enter(c);   /* (the candidate owner of the classes whose class side answers name otherwise: every class is asked by design, no call's question) */
   for (int k = 0; k < c->nclasses; k++) {
-    if (k == rc || comp_class_is_module(c, &c->classes[k])) continue;
+    if (k == rc || (!mod_ok && comp_class_is_module(c, &c->classes[k]))) continue;
     int own = comp_cmethod_in_chain(c, k, name, NULL);
     if (own >= 0 && own != kmi && c->scopes[own].def_node != kdef)
       buf_printf(&t, " && %s != %d", key, k);

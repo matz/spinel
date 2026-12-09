@@ -3279,6 +3279,7 @@ static sp_int sp_poly_slot_kinds(sp_RbVal v, int strs, int c0, int c1, int c2, i
    Both are cold by construction: the object case is the rare one, and keeping
    it off sp_poly_to_i's inlined fast path is worth 5-7% on optcarrot. */
 sp_int sp_poly_arg_int_obj(sp_RbVal v);
+sp_IntArray *sp_poly_winsize_arg(sp_RbVal v);
 sp_String *sp_poly_arg_str_obj(sp_RbVal v);
 /* A boxed value entering a `const char *` ARGUMENT slot. sp_poly_to_s cannot
    carry the protocol the way sp_poly_to_i does: its object arm renders through

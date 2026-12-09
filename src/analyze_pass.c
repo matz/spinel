@@ -10523,6 +10523,9 @@ static void container_elem_literals(Compiler *c, int r, ContainerLiterals *out, 
       int el = nt_kind(nt, ev[e]) == NK_AssocNode ? nt_ref(nt, ev[e], "value") : ev[e];
       NodeKind ek = nt_kind(nt, el);
       if (ek == NK_ArrayNode || ek == NK_HashNode) container_literals(c, el, out, depth + 1);
+      /* (a row a fill builds, `[Array.new(3, 0)]`, as container_block_rows takes one) */
+      else if (out->calls && array_new_fill_call(c, value_node_or_self(nt, el)))
+        add_container_literal(out, value_node_or_self(nt, el), nt->count);
     }
   }
   free_container_literals(&outer);

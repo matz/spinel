@@ -24,3 +24,12 @@ Person.gen([:s=, :x][ARGV.size])
 Person.gen(:"t#{"x"}")
 p Person.tail([:s=, :x][ARGV.size])
 p Person.tail(:"t#{"x"}")
+# a tail case whose subject writes temps ahead of its statement
+def fmt(n, code)
+  case sprintf("%d", n)
+  when "1" then 10
+  when "2" then eval(code); 20
+  else 30
+  end
+end
+p fmt([1, 2][ARGV.size], "3"), fmt(3, "3")

@@ -23561,6 +23561,12 @@ void defer_done(Compiler *c, DeferMark *m) {
    not, with the text and state as they were, when it refused again or has
    no finer form (a tail `case` with an empty arm or no else: its nil has
    no statement to answer it). */
+/* the statement `case` in tail mode, under a statement's own prelude (its
+   subject's temps go to g_pre, as emit_stmt gives every statement one) */
+static void emit_case_tail_stmt(Compiler *c, int id, Buf *b, int indent) {
+  g_case_tail = 1;
+  emit_case(c, id, b, indent);
+}
 static int defer_retry_finer(Compiler *c, int st, Buf *b, int indent, int tail) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, st);
@@ -23579,7 +23585,7 @@ static int defer_retry_finer(Compiler *c, int st, Buf *b, int indent, int tail) 
   DeferMark dm; defer_mark(c, &dm, b);
   volatile int ok = 0;
   if (setjmp(g_unsup_recover) == 0) {
-    if (k == NK_CaseNode) { g_case_tail = 1; emit_case(c, st, b, indent); }
+    if (k == NK_CaseNode) emit_with_prelude(c, st, b, indent, emit_case_tail_stmt);
     else if (tail) emit_stmts_tail(c, body, b, indent);
     else emit_stmts(c, body, b, indent);
     ok = 1;

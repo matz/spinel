@@ -1642,6 +1642,7 @@ TyKind block_store_value_ty(Compiler *c, int body, int tail, TyKind joined, TyKi
 int range_enum_redispatch(Compiler *c, int id);
 int hash_enum_redispatch(Compiler *c, int id);
 int an_reopen_owner(Compiler *c, int id, int cn);   /* a builtin class reopen's method of the call's name, or -1 */
+int an_reopen_owner_named(Compiler *c, int id, int cn, const char *name);
 int range_lit_float_end(Compiler *c, int recv);   /* (1..5.5): the Float end node, else -1 */
 int range_lit_endless(Compiler *c, int recv);     /* (1..): an endless literal with a begin */
 int range_lit_endless_each(Compiler *c, int recv); /* ... or an Integer begin up to Float::INFINITY, for Range#each */

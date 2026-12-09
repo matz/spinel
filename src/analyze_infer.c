@@ -6830,7 +6830,7 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
       }
       if (nt_ref(nt, cur, "block") < 0) { ok = 0; break; }
       if (!is_map_alias(nm) && !sp_streq(nm, "select") &&
-          !sp_streq(nm, "filter") && !sp_streq(nm, "reject") && !sp_streq(nm, "take_while") &&
+          !sp_streq(nm, "filter") && !sp_streq(nm, "find_all") && !sp_streq(nm, "reject") && !sp_streq(nm, "take_while") &&
           !sp_streq(nm, "drop_while") &&
           !sp_streq(nm, "filter_map") && !sp_streq(nm, "flat_map") &&
           !sp_streq(nm, "collect_concat")) { ok = 0; break; }
@@ -10647,6 +10647,10 @@ int an_reopen_owner(Compiler *c, int id, int cn) {
   if (mi >= 0 && c->scopes[mi].is_include_copy && builtin_method_known(core_class_name(cn), name) &&
       (cn == CORE_SYMBOL || cn == CORE_RANGE)) return -1;
   return mi;
+}
+int an_reopen_owner_named(Compiler *c, int id, int cn, const char *name) {
+  if (cplan_builtin_call(c, id)) return -1;
+  return reopen_owner_of(c, id, cn, name);
 }
 
 static TyKind infer_call_prelude(Compiler *c, int id) {

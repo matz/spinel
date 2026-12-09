@@ -16918,8 +16918,10 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
       }
       /* an Array or Range reopening's own find_all (or one a module it
          includes gives it) answers the call, ahead of select */
-      if ((ty_is_array(frt) || frt == TY_RANGE || frt_open) &&
-          an_reopen_owner(c, id, frt == TY_RANGE ? CORE_RANGE : CORE_ARRAY) < 0) {
+      int fa_enum = frt == TY_ENUMERATOR && nt_ref(nt, id, "block") >= 0;
+      if ((ty_is_array(frt) || frt == TY_RANGE || frt_open || fa_enum) &&
+          an_reopen_owner(c, id, frt == TY_RANGE ? CORE_RANGE : fa_enum ? CORE_ENUMERATOR : CORE_ARRAY) < 0 &&
+          !(fa_enum && an_reopen_owner_named(c, id, CORE_ENUMERATOR, "select") >= 0)) {
         nt_node_set_str(nt, id, "name", "select");
         /* a blockless one's Enumerator still says find_all */
         if (nt_ref(nt, id, "block") < 0) nt_node_set_str(nt, id, "enum_label", "find_all");

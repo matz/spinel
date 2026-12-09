@@ -3805,6 +3805,33 @@ static void refuse_struct_string_name(Compiler *c, int val) {
   exit(1);
 }
 
+/* The member names of record call `val` as register_struct_members reads
+   them (a Symbol, a String after the first argument, a name the compiler
+   computes, a splat of a list it reads), without "@": into out (at most
+   cap), their count. A name it cannot read is left out; the registration
+   refuses it. */
+int struct_member_names(Compiler *c, int val, const char **out, int cap) {
+  const NodeTable *nt = c->nt;
+  int an; const int *argv = nt_call_args(nt, val, &an);
+  int data = class_def_record_is_data(nt, val), n = 0;
+  for (int a = 0; a < an && n < cap; a++) {
+    NodeKind k = nt_kind(nt, argv[a]);
+    if (k == NK_KeywordHashNode) continue;
+    if (k == NK_SplatNode) {
+      int se = nt_ref(nt, argv[a], "expression");
+      const char *syms[128];
+      int en = se >= 0 ? resolve_symbol_list(c, se, syms, 128, 0) : -1;
+      for (int e = 0; e < en && n < cap; e++) if (syms[e]) out[n++] = syms[e];
+      continue;
+    }
+    if (a == 0 && !data && k == NK_NilNode) continue;
+    int str = 0;
+    const char *m = resolve_member_symbol(c, argv[a], &str);
+    if (m && !(str && a == 0 && !data)) out[n++] = m;
+  }
+  return n;
+}
+
 void register_struct_members(Compiler *c, ClassInfo *cls, int val) {
   const NodeTable *nt = c->nt;
   cls->is_struct = 1;
@@ -15633,11 +15660,14 @@ int pivs_callables(Compiler *c, int call, int *out, int cap) {
   memcpy(out, f->memo[m].hash, sizeof(int) * (size_t)f->memo[m].nhash);
   return f->memo[m].nhash;
 }
-/* Give class k, and every class under it, the object's table for the
-   ivars beside its Struct members: an inherited method's write reaches a
-   subclass instance. Answers whether any class took it. */
+/* Give class k's Struct family the object's table for the ivars beside its
+   members: the class the Struct.new call made, and every class under it.
+   An inherited method's write reaches a subclass instance, and a write on
+   a subclass instance is read by the methods it inherits, which are
+   compiled for the class above. Answers whether any class took it. */
 static int struct_ivar_table_under(Compiler *c, int k) {
   int changed = 0;
+  while (k >= 0 && c->classes[k].parent >= 0 && c->classes[c->classes[k].parent].is_struct) k = c->classes[k].parent;
   for (int d = 0; d < c->nclasses; d++) {
     if (c->classes[d].computed_ivar_set) continue;
     for (int x = d; x >= 0; x = c->classes[x].parent)

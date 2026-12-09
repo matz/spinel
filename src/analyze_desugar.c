@@ -40832,13 +40832,10 @@ static int cev_self_changing_block(const NodeTable *nt, int call) {
 
 /* `@x op= v` / `@x ||= v` / `@x &&= v` spelled as the plain read and write
    the accessor rewrite handles: `@x = @x op v`, `@x || @x = v`, `@x && @x = v` */
-void cbi_lower_op_writes(NodeTable *nt, int node) {
-  if (node < 0) return;
+/* (the one node: an ivar's op-write, as above) */
+static void cbi_lower_op_write_at(NodeTable *nt, int node) {
   NodeKind k = nt_kind(nt, node);
-  if (nt_is_scope_owner_kind(k))
-    return;
-  if (k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableOrWriteNode ||
-      k == NK_InstanceVariableAndWriteNode) {
+  {
     const char *iv = nt_str(nt, node, "name");
     const char *op = k == NK_InstanceVariableOperatorWriteNode ? nt_str(nt, node, "binary_operator") : NULL;
     int v = nt_ref(nt, node, "value");
@@ -40869,6 +40866,17 @@ void cbi_lower_op_writes(NodeTable *nt, int node) {
       }
     }
   }
+}
+static int cbi_ivar_op_write_kind(NodeKind k) {
+  return k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableOrWriteNode ||
+         k == NK_InstanceVariableAndWriteNode;
+}
+void cbi_lower_op_writes(NodeTable *nt, int node) {
+  if (node < 0) return;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_scope_owner_kind(k))
+    return;
+  if (cbi_ivar_op_write_kind(k)) cbi_lower_op_write_at(nt, node);
   int nr = nt_num_refs(nt, node);
   for (int i = 0; i < nr; i++) cbi_lower_op_writes(nt, nt_ref_at(nt, node, i));
   int na = nt_num_arrs(nt, node);
@@ -42650,13 +42658,13 @@ static int smiv_find(const SmivStruct *v, int n, const char *name) {
   for (int i = 0; name && i < n; i++) if (v[i].name && sp_streq(v[i].name, name)) return i;
   return -1;
 }
-static void smiv_members(NodeTable *nt, int call, BivNames *out) {
-  int ac; const int *av = nt_call_args(nt, call, &ac);
-  for (int i = 0; i < ac; i++) {
-    const char *m = nt_kind(nt, av[i]) == NK_SymbolNode ? nt_str(nt, av[i], "value") : NULL;
+/* (the members as the class registers them: struct_member_names) */
+static void smiv_members(Compiler *c, int call, BivNames *out) {
+  const char *nm[256];
+  int n = struct_member_names(c, call, nm, 256);
+  for (int i = 0; i < n; i++) {
     char ivb[256];
-    if (!m) continue;
-    snprintf(ivb, sizeof ivb, "@%s", m);
+    snprintf(ivb, sizeof ivb, "@%s", nm[i]);
     biv_names_add(out, ivb);
   }
 }
@@ -42666,7 +42674,7 @@ static int smiv_struct_of(Compiler *c, NodeTable *nt, int m, SmivStruct **v, int
   if (rec >= 0) {
     if (class_def_record_is_data(nt, rec)) return -1;
     SmivStruct e = { nt_kind(nt, m) == NK_ConstantWriteNode ? class_def_bare_key(c, m) : NULL, { NULL, 0 } };
-    smiv_members(nt, rec, &e.mem);
+    smiv_members(c, rec, &e.mem);
     *v = sp_xrealloc(*v, sizeof **v * (size_t)(*n + 1));
     (*v)[(*n)++] = e;
     return *n - 1;
@@ -42681,10 +42689,122 @@ static int smiv_struct_of(Compiler *c, NodeTable *nt, int m, SmivStruct **v, int
   SmivStruct e = { cn, { NULL, 0 } };
   if (from >= 0)
     for (int i = 0; i < (*v)[from].mem.n; i++) biv_names_add(&e.mem, (*v)[from].mem.v[i]);
-  else smiv_members(nt, sup, &e.mem);
+  else smiv_members(c, sup, &e.mem);
   *v = sp_xrealloc(*v, sizeof **v * (size_t)(*n + 1));
   (*v)[(*n)++] = e;
   return *n - 1;
+}
+/* A member's `@x op= v` (and ||=, &&=) as the read and the write, as
+   biv_def lowers them, the members' alone: another ivar's keeps its form.
+   One that is defined?'s operand keeps it too, which answers "assignment"
+   without running it. */
+static void smiv_lower_op_writes(NodeTable *nt, int node) {
+  if (node < 0) return;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_scope_owner_kind(k)) return;
+  if (k == NK_DefinedNode) {
+    int v = nt_ref(nt, node, "value");
+    if (v >= 0 && cbi_ivar_op_write_kind(nt_kind(nt, v))) { smiv_lower_op_writes(nt, nt_ref(nt, v, "value")); return; }
+  }
+  if (cbi_ivar_op_write_kind(k) && biv_names_has(g_biv_only, nt_str(nt, node, "name"))) cbi_lower_op_write_at(nt, node);
+  int nr = nt_num_refs(nt, node);
+  for (int i = 0; i < nr; i++) smiv_lower_op_writes(nt, nt_ref_at(nt, node, i));
+  int na = nt_num_arrs(nt, node);
+  for (int i = 0; i < na; i++) {
+    int cnt = 0; const int *ids = nt_arr_at(nt, node, i, &cnt);
+    int *cp = cnt > 0 ? sp_xmalloc(sizeof(int) * (size_t)cnt) : NULL;
+    if (cnt > 0) memcpy(cp, ids, sizeof(int) * (size_t)cnt);
+    for (int j = 0; j < cnt; j++) smiv_lower_op_writes(nt, cp[j]);
+    free(cp);
+  }
+}
+/* A member's ivar among multiple-assignment targets: the target becomes a
+   fresh local, and the ivar is written from it after the assignment, which
+   answers its value as before:
+     @x, @y = 1, 2  ->  (__r = (__t, @y = 1, 2); @x = __t; __r)
+   The write then takes the reflective form (biv_rewrite). */
+static int g_smiv_tmp;
+static void smiv_masgn_targets(NodeTable *nt, int holder, int **ws, int *nw) {
+  static const char *const lists[] = { "lefts", "rights" };
+  for (int l = 0; l < 2; l++) {
+    int n = 0; const int *ts0 = nt_arr(nt, holder, lists[l], &n);
+    int *ts = sp_xmalloc(sizeof(int) * (size_t)(n ? n : 1));
+    memcpy(ts, ts0, sizeof(int) * (size_t)n);
+    for (int i = 0; i <= n; i++) {
+      int t = i < n ? ts[i] : (l == 0 ? nt_ref(nt, holder, "rest") : -1);
+      if (t >= 0 && nt_kind(nt, t) == NK_SplatNode) t = nt_ref(nt, t, "expression");
+      if (t < 0) continue;
+      if (nt_kind(nt, t) == NK_MultiTargetNode) { smiv_masgn_targets(nt, t, ws, nw); continue; }
+      if (nt_kind(nt, t) != NK_InstanceVariableTargetNode || !biv_names_has(g_biv_only, nt_str(nt, t, "name"))) continue;
+      char ivb[256], tmp[48];
+      snprintf(ivb, sizeof ivb, "%s", nt_str(nt, t, "name"));
+      snprintf(tmp, sizeof tmp, "__smiv_t%d", g_smiv_tmp++);
+      nt_node_reset_keep_loc(nt, t, "LocalVariableTargetNode");
+      nt_node_set_str(nt, t, "name", tmp);
+      int w = fwd_new_node_like(nt, t, "InstanceVariableWriteNode");
+      nt_node_set_str(nt, w, "name", ivb);
+      nt_node_set_ref(nt, w, "value", local_read_like(nt, t, tmp));
+      xc_push(ws, nw, w);
+    }
+    free(ts);
+  }
+}
+static void smiv_masgns(NodeTable *nt, int node) {
+  if (node < 0) return;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_scope_owner_kind(k) || k == NK_DefinedNode) return;
+  int nr = nt_num_refs(nt, node);
+  for (int i = 0; i < nr; i++) smiv_masgns(nt, nt_ref_at(nt, node, i));
+  int na = nt_num_arrs(nt, node);
+  for (int i = 0; i < na; i++) {
+    int cnt = 0; const int *ids = nt_arr_at(nt, node, i, &cnt);
+    int *cp = cnt > 0 ? sp_xmalloc(sizeof(int) * (size_t)cnt) : NULL;
+    if (cnt > 0) memcpy(cp, ids, sizeof(int) * (size_t)cnt);
+    for (int j = 0; j < cnt; j++) smiv_masgns(nt, cp[j]);
+    free(cp);
+  }
+  if (k != NK_MultiWriteNode) return;
+  int *ws = NULL, nw = 0;
+  smiv_masgn_targets(nt, node, &ws, &nw);
+  if (!nw) return;
+  /* the assignment moves into a node of its own; this one becomes the
+     sequence around it */
+  int mw = fwd_new_node_like(nt, node, "MultiWriteNode");
+  int ln = 0, rn = 0;
+  const int *ls = nt_arr(nt, node, "lefts", &ln), *rs = nt_arr(nt, node, "rights", &rn);
+  int *lc = sp_xmalloc(sizeof(int) * (size_t)(ln + rn + 1));
+  memcpy(lc, ls, sizeof(int) * (size_t)ln);
+  memcpy(lc + ln, rs, sizeof(int) * (size_t)rn);
+  nt_node_set_arr(nt, mw, "lefts", lc, ln);
+  nt_node_set_arr(nt, mw, "rights", lc + ln, rn);
+  free(lc);
+  nt_node_set_ref(nt, mw, "rest", nt_ref(nt, node, "rest"));
+  nt_node_set_ref(nt, mw, "value", nt_ref(nt, node, "value"));
+  char rtmp[48];
+  snprintf(rtmp, sizeof rtmp, "__smiv_t%d", g_smiv_tmp++);
+  int rw = fwd_new_node_like(nt, node, "LocalVariableWriteNode");
+  nt_node_set_str(nt, rw, "name", rtmp);
+  nt_node_set_ref(nt, rw, "value", mw);
+  int *body = sp_xmalloc(sizeof(int) * (size_t)(nw + 2));
+  body[0] = rw;
+  memcpy(body + 1, ws, sizeof(int) * (size_t)nw);
+  body[nw + 1] = local_read_like(nt, node, rtmp);
+  int st = fwd_new_node_like(nt, node, "StatementsNode");
+  nt_node_set_arr(nt, st, "body", body, nw + 2);
+  nt_node_reset_keep_loc(nt, node, "ParenthesesNode");
+  nt_node_set_ref(nt, node, "body", st);
+  free(body); free(ws);
+}
+/* one of the Struct's instance methods: biv_def's rewrite, the members'
+   names alone */
+static void smiv_def(Compiler *c, NodeTable *nt, int d) {
+  int ps = nt_ref(nt, d, "parameters"), body = nt_ref(nt, d, "body");
+  smiv_masgns(nt, ps);
+  smiv_masgns(nt, body);
+  smiv_lower_op_writes(nt, ps);
+  smiv_lower_op_writes(nt, body);
+  biv_rewrite(c, nt, ps, BIV_OBJECT);
+  biv_rewrite(c, nt, body, BIV_OBJECT);
 }
 int desugar_struct_member_ivars(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -42714,6 +42834,17 @@ int desugar_struct_member_ivars(Compiler *c) {
     memcpy(bs, bs0, sizeof(int) * (size_t)bn);
     g_biv_only = &v[of[m]].mem;
     g_biv_struct = 1;
+    /* `attr_accessor :x` naming a member defines x to read the ivar, as
+       CRuby's does, ahead of the member's own reader: it becomes the defs
+       it stands for, which the rewrite below takes */
+    int *nb = NULL, nnb = 0, attrs = 0;
+    for (int k = 0; k < bn; k++) {
+      if (nt_kind(nt, bs[k]) == NK_CallNode && biv_attr_kept(nt, bs[k], g_biv_only) && biv_attr_defs(nt, bs[k], &nb, &nnb)) { attrs = 1; continue; }
+      xc_push(&nb, &nnb, bs[k]);
+    }
+    if (attrs) { nt_node_set_arr(nt, body, "body", nb, nnb); changed = 1; }
+    free(bs);
+    bs = nb; bn = nnb;
     for (int k = 0; k < bn; k++) {
       int d = bs[k];
       /* `private def m ...`: the def is the call's argument */
@@ -42727,7 +42858,7 @@ int desugar_struct_member_ivars(Compiler *c) {
       const char *dn = nt_str(nt, d, "name");
       if (dn && !strncmp(dn, "__bind ", 7)) continue;
       int before = nt->count;
-      biv_def(c, nt, d, BIV_OBJECT);
+      smiv_def(c, nt, d);
       if (nt->count != before) changed = 1;
     }
     g_biv_only = NULL;

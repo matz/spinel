@@ -25,3 +25,10 @@ class Pt3 < Pt; end
 q = Pt3.new(7)
 q.keep(8)
 p q.instance_variable_get(:@a), q.a, q.instance_variables
+
+# a write on the subclass instance, read by the method it inherits
+Gb = Struct.new(:x) { def get = @x }
+class Gs < Gb; end
+gs = Gs.new(1)
+gs.instance_variable_set(:@x, 2)
+p gs.get, gs.x, Gb.new(5).get

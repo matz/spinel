@@ -40394,6 +40394,15 @@ int desugar_builtin_reopen_self_calls_at(Compiler *c, LowerCtx *lc, int id) {
   const char *cn = class_def_key(c, owner);
   if (!cn || !rbself_builtin(cn)) return 0;
   char *defs[512]; int nd = 0, n0 = nt->count, changed = 0;
+  /* (the names the bodies define are kept while the table holds: the lowering asks them for each statement of
+     each reopening, and most statements change nothing) */
+  static struct { const Compiler *c; const NodeTable *nt; char cn[128]; int count; unsigned version; unsigned long edits; char *defs[512]; int nd; } memo;
+  if (memo.c == c && memo.nt == nt && sp_streq(memo.cn, cn) && memo.count == nt->count && memo.version == nt->version &&
+      memo.edits == nt->edits) {
+    rbself_defs(nt, id, memo.defs, memo.nd, &changed, rbself_kind(cn));
+    if (changed) comp_grow_node_arrays(c);
+    return changed;
+  }
   /* (the class definitions, in the table's order: the kinds a class's definition can be, class_def_kinds) */
   int *cds = NULL, ncd = 0, ccd = 0, ndk = 0;
   const NodeKind *dk = class_def_kinds(&ndk);
@@ -40415,6 +40424,11 @@ int desugar_builtin_reopen_self_calls_at(Compiler *c, LowerCtx *lc, int id) {
         defs[nd++] = (char *)nt_str(nt, bs2[q], "name");
   }
   free(cds);
+  memo.c = c; memo.nt = nt; memo.count = nt->count; memo.version = nt->version; memo.edits = nt->edits;
+  memo.nd = nd;
+  if (strlen(cn) < sizeof memo.cn) strcpy(memo.cn, cn);
+  else memo.c = NULL;
+  memcpy(memo.defs, defs, sizeof(char *) * (size_t)nd);
   rbself_defs(nt, id, defs, nd, &changed, rbself_kind(cn));
   if (changed) comp_grow_node_arrays(c);
   return changed;

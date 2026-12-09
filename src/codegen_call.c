@@ -5385,6 +5385,41 @@ static int dsend_arm_only_mm(Compiler *c, int arm, int mm_mi, int *pred, const c
   return 1;
 }
 
+/* The arguments of a computed send whose lookup fails, run for their effects ahead of the NoMethodError, as CRuby
+   evaluates them before it looks the name up: a splat's and a keyword's operand (av: the arguments after the name).
+   The statements an operand puts ahead of its value stay in the case, which runs only for that name. */
+static void emit_dsend_miss_one(Compiler *c, int e, Buf *b) {
+  Buf *outer_pre = g_pre, pre, eb;
+  memset(&pre, 0, sizeof pre); memset(&eb, 0, sizeof eb);
+  g_pre = &pre;
+  emit_expr_for_effect(c, e, &eb);
+  g_pre = outer_pre;
+  buf_drain_to(&pre, b);
+  buf_printf(b, "(void)(%s); ", eb.p ? eb.p : "0");
+  free(eb.p);
+}
+static void emit_dsend_miss_args(Compiler *c, const int *av, int ac, Buf *b) {
+  const NodeTable *nt = c->nt;
+  for (int k = 0; av && k < ac; k++) {
+    int a = av[k], ne = 0;
+    NodeKind ak = nt_kind(nt, a);
+    const int *ev = ak == NK_KeywordHashNode || ak == NK_HashNode ? nt_arr(nt, a, "elements", &ne) : &a;
+    if (ev == &a) ne = 1;
+    for (int j = 0; j < ne; j++) {
+      int e = ev[j];
+      NodeKind ek = nt_kind(nt, e);
+      if (ek == NK_SplatNode || ek == NK_AssocSplatNode) e = nt_ref(nt, e, "expression");
+      else if (ek == NK_AssocNode) {
+        int key = nt_ref(nt, e, "key");
+        if (key >= 0 && subtree_has_side_effect(c, key)) emit_dsend_miss_one(c, key, b);
+        e = nt_ref(nt, e, "value");
+      }
+      else if (ek == NK_BlockArgumentNode) continue;
+      if (e >= 0 && subtree_has_side_effect(c, e)) emit_dsend_miss_one(c, e, b);
+    }
+  }
+}
+
 static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen, int *nseen, Buf *b) {
   const NodeTable *nt = c->nt;
   TyKind at = repr_of(c, arm).as_ty;
@@ -5396,11 +5431,13 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
     if (dup) return; }
   /* a public_send of Kernel's private function on self (desugar_dynamic_send's dsend_kernel_priv) */
   if (nt_int(nt, arm, "dsend_kernel_priv", 0)) {
-    Buf sb; memset(&sb, 0, sizeof sb);
+    Buf sb, ab; memset(&sb, 0, sizeof sb); memset(&ab, 0, sizeof ab);
     emit_boxed(c, nt_ref(nt, arm, "receiver"), &sb);
-    buf_printf(b, "case %d: { sp_raise_nomethod(sp_nomethod_msg(\"%s\", %s)); _r%d = sp_box_nil(); break; }\n",
-               comp_sym_intern(c, nm), nm, sb.p ? sb.p : "sp_box_nil()", t);
-    free(sb.p);
+    int aa = nt_ref(nt, arm, "arguments"), an = 0;
+    emit_dsend_miss_args(c, aa >= 0 ? nt_arr(nt, aa, "arguments", &an) : NULL, an, &ab);
+    buf_printf(b, "case %d: { %ssp_raise_nomethod(sp_nomethod_msg(\"%s\", %s)); _r%d = sp_box_nil(); break; }\n",
+               comp_sym_intern(c, nm), ab.p ? ab.p : "", nm, sb.p ? sb.p : "sp_box_nil()", t);
+    free(sb.p); free(ab.p);
     seen[(*nseen)++] = comp_sym_intern(c, nm);
     return;
   }
@@ -6028,7 +6065,9 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
       for (int k = 0; k < nmm_left; k++) buf_printf(b, "case %d: ", comp_sym_intern(c, nt_str(nt, mm_left[k], "dyn_name")));
       buf_puts(b, "{ ");
       if (gpre.p && gpre.len) buf_puts(b, gpre.p);
-      buf_printf(b, "if (%s) goto _sp_dflt%d; sp_raise_nomethod(sp_nomethod_msg(sp_sym_to_s(_t%d), ", gc.p ? gc.p : "0", t, t);
+      buf_printf(b, "if (%s) goto _sp_dflt%d; ", gc.p ? gc.p : "0", t);
+      emit_dsend_miss_args(c, argv + 1, argc - 1, b);
+      buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(sp_sym_to_s(_t%d), ", t);
       emit_boxed(c, recv, b);
       buf_printf(b, ")); _r%d = sp_box_nil(); break; }\n", t);
       dflt_label = 1;
@@ -6054,6 +6093,8 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     else buf_printf(b, "_r%d = %s; } } _r%d; })", t, mm_body.p ? mm_body.p : "sp_box_nil()", t);
   }
   int mm_done = mm_ok && !mm_cond.p;
+  /* (a method_missing guard's prelude, run ahead of its test, may hold the arguments' statements already) */
+  int miss_args = !(mm_ok && mm_pre.p && mm_pre.len);
   free(mm_pre.p); free(mm_body.p); free(mm_cond.p);
   if (mm_done) {
     /* (the default is the method_missing call's, closed above) */
@@ -6071,11 +6112,17 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
      receiver ("undefined method 'with' for true"), as a literal send's is;
      a receiver with side effects was read once into its temp above */
   else if (recv >= 0) {
-    buf_printf(b, "{ sp_raise_nomethod(sp_nomethod_msg(sp_sym_to_s(_t%d), ", t);
+    buf_puts(b, "{ ");
+    if (miss_args) emit_dsend_miss_args(c, argv + 1, argc - 1, b);
+    buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(sp_sym_to_s(_t%d), ", t);
     emit_boxed(c, recv, b);
     buf_printf(b, ")); _r%d = sp_box_nil(); } } _r%d; })", t, t);
   }
-  else buf_printf(b, "{ sp_raise_cls(\"NoMethodError\", sp_sprintf(\"undefined method '%%s'\", sp_sym_to_s(_t%d))); _r%d = sp_box_nil(); } } _r%d; })", t, t, t);
+  else {
+    buf_puts(b, "{ ");
+    if (miss_args) emit_dsend_miss_args(c, argv + 1, argc - 1, b);
+    buf_printf(b, "sp_raise_cls(\"NoMethodError\", sp_sprintf(\"undefined method '%%s'\", sp_sym_to_s(_t%d))); _r%d = sp_box_nil(); } } _r%d; })", t, t, t);
+  }
   view_pop(c, dsend_view);
   view_unbind(sv_nargov);
   return 1;

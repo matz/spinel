@@ -3903,6 +3903,88 @@ static size_t cdefer_fill_start(const Buf *b, size_t from, size_t arrow) {
   return (pc == ' ' || pc == '\n' || pc == ';' || pc == '{' || pc == '}') ? q : (size_t)-1;
 }
 
+/* cdefer_finish reads the method's C once, not once per cell: a def a
+   validator's dispatch inlines into can hold some thousand lazy cells in
+   C tens of megabytes long. The scan below notes every `_cell_<name>`
+   token with the state the per-cell scan would see there (open
+   parentheses, statements, brace depth), and the edits for every cell are
+   made in one pass at the end, in the order one cell after another would
+   leave them. */
+typedef struct {
+  size_t pos, name;   /* the token, and its name past the `_cell_` */
+  int nlen, pd, stmt, bd;
+} CdOcc;
+typedef struct {
+  size_t off;
+  int after;          /* put behind the text before it (else ahead of the text after it) */
+  int k, seq;
+  char *text;
+} CdIns;
+static const char *g_cd_text;
+static int cd_occ_cmp(const void *a, const void *b) {
+  const CdOcc *x = a, *y = b;
+  int n = x->nlen < y->nlen ? x->nlen : y->nlen;
+  int r = memcmp(g_cd_text + x->name, g_cd_text + y->name, (size_t)n);
+  if (r) return r;
+  if (x->nlen != y->nlen) return x->nlen < y->nlen ? -1 : 1;
+  return x->pos < y->pos ? -1 : x->pos > y->pos;
+}
+/* The edits at one offset come out as one cell after another would leave
+   them: those behind the text before (a later cell's nearer it) ahead of
+   those ahead of the text after (an earlier cell's nearer it). */
+static int cd_ins_cmp(const void *a, const void *b) {
+  const CdIns *x = a, *y = b;
+  if (x->off != y->off) return x->off < y->off ? -1 : 1;
+  if (x->after != y->after) return x->after ? -1 : 1;
+  if (x->k != y->k) return x->after ? (x->k > y->k ? -1 : 1) : (x->k < y->k ? -1 : 1);
+  return x->seq > y->seq ? -1 : x->seq < y->seq;
+}
+/* the occurrences of name nm (length nl) in v, sorted by name then offset:
+   the first one's index, *cnt how many */
+static int cd_occ_find(const CdOcc *v, int n, const char *nm, size_t nl, int *cnt) {
+  int lo = 0, hi = n;
+  while (lo < hi) {
+    int mid = (lo + hi) / 2;
+    const CdOcc *o = &v[mid];
+    size_t m = (size_t)o->nlen < nl ? (size_t)o->nlen : nl;
+    int r = memcmp(g_cd_text + o->name, nm, m);
+    if (!r) r = (size_t)o->nlen < nl ? -1 : (size_t)o->nlen > nl;
+    if (r < 0) lo = mid + 1; else hi = mid;
+  }
+  int e = lo;
+  while (e < n && (size_t)v[e].nlen == nl && !memcmp(g_cd_text + v[e].name, nm, nl)) e++;
+  *cnt = e - lo;
+  return lo;
+}
+/* every `<pre><name>` in p[from, len) with no identifier character ahead
+   of it (at from, none is looked at) and its name the longest run there */
+static CdOcc *cd_tokens(const char *p, size_t from, size_t len, const char *pre, int *n) {
+  size_t pl = strlen(pre);
+  CdOcc *v = NULL; int cnt = 0, cap = 0;
+  for (size_t i = from; i + pl <= len; ) {
+    const char *h = memchr(p + i, pre[0], len - i);
+    if (!h) break;
+    i = (size_t)(h - p);
+    if (i + pl > len) break;
+    if (memcmp(p + i, pre, pl) || (i > from && cdefer_ident(p[i-1]))) { i++; continue; }
+    size_t e = i + pl;
+    while (e < len && cdefer_ident(p[e])) e++;
+    if (e > i + pl) {
+      SP_VEC_ENSURE(v, cap, cnt + 1, 64);
+      v[cnt++] = (CdOcc){ i, i + pl, (int)(e - i - pl), 0, 0, 0 };
+    }
+    i = e > i ? e : i + 1;
+  }
+  *n = cnt;
+  return v;
+}
+
+typedef struct { size_t at, len; const char *lazy; } Swap;
+static int cd_swap_cmp(const void *a, const void *b) {
+  const Swap *x = a, *y = b;
+  return x->at < y->at ? -1 : x->at > y->at;
+}
+
 /* The method's C, written from `from` on: for each lazy cell, put its
    allocation ahead of each statement that hands `_cell_x` to a closure, or
    back on entry when the C uses `_cell_x` some other way (see above).
@@ -3913,97 +3995,208 @@ static size_t cdefer_fill_start(const Buf *b, size_t from, size_t arrow) {
    statement around it must not use `_cell_x` anywhere else: a store through
    a `_cell_x` read before the cell is made would land on the stack slot. */
 static void cdefer_finish(Buf *b, size_t from) {
+  if (!b->p || from > b->len) return;
   /* (the proc-return frame's landing, `setjmp(_h.jb)`, only returns
      `_h.val`: nothing past it reads a cell) */
   int sj = 0;
   for (size_t i = from; i + 7 <= b->len; i++)
     if (b->p[i] == 's' && !strncmp(b->p + i, "setjmp(", 7) && strncmp(b->p + i + 7, "_h.jb)", 6)) { sj = 1; break; }
-  for (int k = 0; k < g_cdefer_n; k++) {
-    const char *nm = g_cdefer_v[k].name;
-    /* an inlined method's cell: its entry-form declaration becomes the lazy
-       one when it is in this C exactly once; otherwise it stays as written
-       and the rest of this entry finds no lazy declaration to place */
-    if (g_cdefer_v[k].eager) {
+
+  /* an inlined method's cell: its entry-form declaration becomes the lazy
+     one when it is in this C exactly once; otherwise it stays as written
+     and the rest of this entry finds no lazy declaration to place */
+  int neager = 0;
+  for (int k = 0; k < g_cdefer_n; k++) neager += g_cdefer_v[k].eager != NULL;
+  if (neager) {
+    int nt = 0;
+    g_cd_text = b->p;
+    CdOcc *tv = cd_tokens(b->p, from, b->len, "_cell_", &nt);
+    qsort(tv, (size_t)nt, sizeof *tv, cd_occ_cmp);
+    Swap *sw = NULL; int nsw = 0, capsw = 0;
+    for (int k = 0; k < g_cdefer_n; k++) {
       const char *e = g_cdefer_v[k].eager;
-      char *at = strstr(b->p + from, e);
-      if (!at || strstr(at + 1, e)) continue;
-      size_t off = (size_t)(at - b->p);
-      buf_erase(b, off, strlen(e));
-      buf_insert_at(b, off, g_cdefer_v[k].lazy);
+      if (!e) continue;
+      const char *nm = g_cdefer_v[k].name;
+      size_t nl = strlen(nm), el = strlen(e);
+      /* where `_cell_<nm>` stands in it, as a whole name: every copy of it
+         in the C is a token the scan found */
+      size_t off = (size_t)-1;
+      for (const char *q = strstr(e, "_cell_"); q; q = strstr(q + 1, "_cell_")) {
+        size_t o = (size_t)(q - e);
+        if (o > 0 && !cdefer_ident(e[o-1]) && !strncmp(q + 6, nm, nl) && !cdefer_ident(q[6 + nl])) { off = o; break; }
+      }
+      size_t at = (size_t)-1; int found = 0;
+      if (off == (size_t)-1) {
+        /* (not expected: the declaration names its cell) */
+        const char *h = strstr(b->p + from, e);
+        if (h && !strstr(h + 1, e)) { at = (size_t)(h - b->p); found = 1; }
+      } else {
+        int cnt, first = cd_occ_find(tv, nt, nm, nl, &cnt);
+        for (int j = first; j < first + cnt && found < 2; j++) {
+          size_t p = tv[j].pos;
+          if (p < from + off || p - off + el > b->len || memcmp(b->p + p - off, e, el)) continue;
+          if (!found) at = p - off;
+          found++;
+        }
+      }
+      if (found != 1) continue;
+      SP_VEC_ENSURE(sw, capsw, nsw + 1, 16);
+      sw[nsw++] = (Swap){ at, el, g_cdefer_v[k].lazy };
     }
-    char tok[512], decl[1100];
-    snprintf(tok, sizeof tok, "_cell_%s", nm);
-    snprintf(decl, sizeof decl, "*_cell_%s = &_cellv_%s;", nm, nm);
-    size_t tn = strlen(tok), dn = strlen(decl);
-    size_t decl_end = 0;
-    /* each use: where its statement starts and ends (a fill), the C
-       statement it is in, and whether that is nested in an expression */
-    typedef struct { size_t s0, s1, ar; int stmt, nested, is_fill; } Use;
-    Use *use = NULL; int nuse = 0, capuse = 0;
-    int bad = sj;
-    int pd = 0, str = 0, chr = 0, cmt = 0, stmt = 0;   /* open parentheses, outside literals and comments */
-    /* `_cell_x = (T *)sp_gc_alloc(...)`, a block's local made afresh for a
-       run of the block: the form above roots `_cellh_x`, not `_cell_x`, so
-       the fresh cell goes into both. Not where another declaration of the
-       name (an inlined call's cell, a lifted block's) is in scope: from the
-       brace depth `shd` it was made at until that brace closes. */
-    size_t *rea = NULL; int nrea = 0, caprea = 0;
-    int bd = 0, shd = -1;
-    /* (scanned to the end whatever it finds: the declaration is where an
-       entry allocation goes) */
-    for (size_t i = from; i + tn <= b->len; i++) {
-      char x = b->p[i];
-      if (cmt) { if (x == '*' && b->p[i+1] == '/') { cmt = 0; i++; } continue; }
+    free(tv);
+    if (nsw) {
+      qsort(sw, (size_t)nsw, sizeof *sw, cd_swap_cmp);
+      Buf nb; memset(&nb, 0, sizeof nb);
+      size_t pos = 0;
+      for (int i = 0; i < nsw; i++) {
+        buf_putn(&nb, b->p + pos, sw[i].at - pos);
+        buf_puts(&nb, sw[i].lazy);
+        pos = sw[i].at + sw[i].len;
+      }
+      buf_putn(&nb, b->p + pos, b->len - pos);
+      free(b->p);
+      b->p = nb.p; b->len = nb.len; b->cap = nb.cap;
+    }
+    free(sw);
+  }
+
+  /* the tokens, with the state the scan of one cell would see at each */
+  const char *P = b->p;
+  size_t L = b->len;
+  CdOcc *ov = NULL; int no = 0, capo = 0;
+  int *gmin = NULL;   /* the least brace depth a `}` leaves between token j-1 and j */
+  int capg = 0;
+  {
+    int pd = 0, str = 0, chr = 0, cmt = 0, stmt = 0, bd = 0, mn = INT_MAX;
+    for (size_t i = from; i < L; i++) {
+      char x = P[i];
+      if (cmt) { if (x == '*' && P[i+1] == '/') { cmt = 0; i++; } continue; }
       if (str) { if (x == '\\') i++; else if (x == '"') str = 0; continue; }
       if (chr) { if (x == '\\') i++; else if (x == '\'') chr = 0; continue; }
-      if (x == '/' && b->p[i+1] == '*') { cmt = 1; i++; continue; }
+      if (x == '/' && P[i+1] == '*') { cmt = 1; i++; continue; }
       if (x == '"') { str = 1; continue; }
       if (x == '\'') { chr = 1; continue; }
       if (x == '(') { pd++; continue; }
       if (x == ')') { pd--; continue; }
       if (x == '{') bd++;
-      if (x == '}') { bd--; if (shd > bd) shd = -1; }
+      if (x == '}') { bd--; if (bd < mn) mn = bd; }
       if (!pd && (x == ';' || x == '{' || x == '}')) { stmt++; continue; }
       if (x == '{' || x == '}') continue;
-      if (x != '_' || strncmp(b->p + i, tok, tn)) continue;
-      if ((i > from && cdefer_ident(b->p[i-1])) || (i + tn < b->len && cdefer_ident(b->p[i+tn]))) continue;
-      size_t at = i; i += tn - 1;
-      Use u = { 0, 0, 0, stmt, pd > 0, 0 };
-      if (at > from && b->p[at-1] == '*') {
+      if (x != '_' || i + 6 > L || memcmp(P + i, "_cell_", 6) || (i > from && cdefer_ident(P[i-1]))) continue;
+      size_t e = i + 6;
+      while (e < L && cdefer_ident(P[e])) e++;
+      if (e == i + 6) continue;
+      SP_VEC_ENSURE(ov, capo, no + 1, 64);
+      SP_VEC_ENSURE(gmin, capg, no + 1, 64);
+      ov[no] = (CdOcc){ i, i + 6, (int)(e - i - 6), pd, stmt, bd };
+      gmin[no++] = mn;
+      mn = INT_MAX;
+      i = e - 1;
+    }
+  }
+  /* the least of gmin over a run of tokens: a sparse table */
+  int lg = 1;
+  while ((1 << lg) <= no) lg++;
+  int **rmq = sp_xmalloc(sizeof(int *) * (size_t)lg);
+  rmq[0] = gmin;
+  for (int l = 1; l < lg; l++) {
+    rmq[l] = sp_xmalloc(sizeof(int) * (size_t)(no ? no : 1));
+    for (int j = 0; j + (1 << l) <= no; j++) {
+      int a = rmq[l-1][j], c2 = rmq[l-1][j + (1 << (l-1))];
+      rmq[l][j] = a < c2 ? a : c2;
+    }
+  }
+  typedef struct { CdOcc o; int g; } CdOccG;   /* a token and its place in position order */
+  CdOccG *sv = sp_xmalloc(sizeof(CdOccG) * (size_t)(no ? no : 1));
+  for (int j = 0; j < no; j++) { sv[j].o = ov[j]; sv[j].g = j; }
+  g_cd_text = P;
+  /* (CdOcc first in CdOccG: sorting by name then position needs only it) */
+  qsort(sv, (size_t)no, sizeof *sv, cd_occ_cmp);
+
+  /* where the scan's `*_cellh_<nm> = NULL;` declarations stand, the first of each name */
+  int nh = 0;
+  CdOcc *hv = cd_tokens(P, from, L, "_cellh_", &nh);
+  /* (no identifier ahead: `*` is, for the ones that count) */
+  qsort(hv, (size_t)nh, sizeof *hv, cd_occ_cmp);
+  const char *pe = strstr(P + from, CDEFER_PARAMS_END);
+
+  CdIns *ins = NULL; int nins = 0, capins = 0;
+#define CD_INS(OFF, AFTER, K, TXT) do { SP_VEC_ENSURE(ins, capins, nins + 1, 32); \
+    ins[nins] = (CdIns){ (OFF), (AFTER), (K), nins, (TXT) }; nins++; } while (0)
+  for (int k = 0; k < g_cdefer_n; k++) {
+    const char *nm = g_cdefer_v[k].name;
+    char tok[512], decl[1100];
+    snprintf(tok, sizeof tok, "_cell_%s", nm);
+    snprintf(decl, sizeof decl, "*_cell_%s = &_cellv_%s;", nm, nm);
+    size_t tn = strlen(tok), dn = strlen(decl), nl = tn - 6;
+    size_t decl_end = 0;
+    typedef struct { size_t s0, s1, ar; int stmt, nested, is_fill; } Use;
+    Use *use = NULL; int nuse = 0, capuse = 0;
+    int bad = sj;
+    size_t *rea = NULL; int nrea = 0, caprea = 0;
+    int shd = -1, prevg = -1;
+    int cnt = 0, first = 0;
+    {
+      /* (cd_occ_find reads CdOcc rows; CdOccG rows lead with one) */
+      int lo = 0, hi = no;
+      while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        const CdOcc *o = &sv[mid].o;
+        size_t m = (size_t)o->nlen < nl ? (size_t)o->nlen : nl;
+        int r = memcmp(P + o->name, nm, m);
+        if (!r) r = (size_t)o->nlen < nl ? -1 : (size_t)o->nlen > nl;
+        if (r < 0) lo = mid + 1; else hi = mid;
+      }
+      first = lo;
+      while (lo < no && (size_t)sv[lo].o.nlen == nl && !memcmp(P + sv[lo].o.name, nm, nl)) lo++;
+      cnt = lo - first;
+    }
+    for (int t = first; t < first + cnt; t++) {
+      const CdOcc *o = &sv[t].o;
+      int g = sv[t].g;
+      if (shd >= 0 && prevg >= 0 && prevg + 1 <= g) {
+        int a = prevg + 1, len = g - a + 1, l = 0;
+        while ((2 << l) <= len) l++;
+        int m1 = rmq[l][a], m2 = rmq[l][g - (1 << l) + 1];
+        if ((m1 < m2 ? m1 : m2) < shd) shd = -1;
+      }
+      prevg = g;
+      size_t at = o->pos;
+      int pd = o->pd, bd = o->bd;
+      Use u = { 0, 0, 0, o->stmt, pd > 0, 0 };
+      if (at > from && P[at-1] == '*') {
         size_t st = at - 1;
-        if (!strncmp(b->p + st, decl, dn)) { if (decl_end) bad = 1; decl_end = st + dn; continue; }
+        if (!strncmp(P + st, decl, dn)) { if (decl_end) bad = 1; decl_end = st + dn; continue; }
         /* not its address (`&*_cell_x`, `&(*_cell_x)`) */
-        if (st > from && (b->p[st-1] == '&' || (b->p[st-1] == '(' && st - 1 > from && b->p[st-2] == '&'))) { bad = 1; continue; }
+        if (st > from && (P[st-1] == '&' || (P[st-1] == '(' && st - 1 > from && P[st-2] == '&'))) { bad = 1; continue; }
         /* and not another declaration (`T *_cell_x = ...`) */
         size_t p = st;
-        while (p > from && b->p[p-1] == ' ') p--;
-        if (p > from && (cdefer_ident(b->p[p-1]) || b->p[p-1] == '*')) {
+        while (p > from && P[p-1] == ' ') p--;
+        if (p > from && (cdefer_ident(P[p-1]) || P[p-1] == '*')) {
           size_t w = p;
-          while (w > from && cdefer_ident(b->p[w-1])) w--;
-          if (!(p - w == 6 && !strncmp(b->p + w, "return", 6))) { bad = 1; if (shd < 0) shd = bd; }
+          while (w > from && cdefer_ident(P[w-1])) w--;
+          if (!(p - w == 6 && !strncmp(P + w, "return", 6))) { bad = 1; if (shd < 0) shd = bd; }
         }
       }
       else {
         /* `<lvalue>->c_<f> = _cell_x;` */
-        size_t p = at, q, fe, s0 = (size_t)-1;
-        while (p > from && b->p[p-1] == ' ') p--;
-        if (decl_end && shd < 0 && p > from && strchr(";{}\n", b->p[p-1]) &&
-            !strncmp(b->p + at + tn, " = (", 4)) {
+        size_t p = at, q = 0, fe, s0 = (size_t)-1;
+        while (p > from && P[p-1] == ' ') p--;
+        if (decl_end && shd < 0 && p > from && strchr(";{}\n", P[p-1]) &&
+            !strncmp(P + at + tn, " = (", 4)) {
           SP_VEC_ENSURE(rea, caprea, nrea + 1, 4);
           rea[nrea++] = at;
         }
-        if (at + tn < b->len && b->p[at+tn] == ';' && p > from && b->p[p-1] == '=') {
+        if (at + tn < L && P[at+tn] == ';' && p > from && P[p-1] == '=') {
           q = p - 1;
-          while (q > from && b->p[q-1] == ' ') q--;
+          while (q > from && P[q-1] == ' ') q--;
           fe = q;
-          while (q > from && cdefer_ident(b->p[q-1])) q--;
-          if (fe - q > 2 && !strncmp(b->p + q, "c_", 2) && q >= from + 2 && b->p[q-2] == '-' && b->p[q-1] == '>')
+          while (q > from && cdefer_ident(P[q-1])) q--;
+          if (fe - q > 2 && !strncmp(P + q, "c_", 2) && q >= from + 2 && P[q-2] == '-' && P[q-1] == '>')
             s0 = cdefer_fill_start(b, from, q - 2);
         }
         if (s0 == (size_t)-1) { bad = 1; continue; }
         u.s0 = s0; u.s1 = at + tn + 1; u.ar = q - 2; u.is_fill = 1;
-        if (!pd) stmt++;   /* (its `;`, skipped with it; one inside parentheses counts none) */
-        i = at + tn;
       }
       SP_VEC_ENSURE(use, capuse, nuse + 1, 8);
       use[nuse++] = u;
@@ -4016,24 +4209,23 @@ static void cdefer_finish(Buf *b, size_t from) {
     if (!decl_end) bad = 0, nuse = 0;   /* (not this method's: nothing to place) */
     if (bad && decl_end)
       for (int r = nrea - 1; r >= 0; r--) {
-        char t[600]; snprintf(t, sizeof t, "_cellh_%s = ", nm);
-        buf_insert_at(b, rea[r], t);
+        Buf t; memset(&t, 0, sizeof t);
+        buf_printf(&t, "_cellh_%s = ", nm);
+        CD_INS(rea[r], 0, k, t.p);
       }
     free(rea);
     if (bad) {
       /* on entry, right after the slot's declarations, or after those of
          the parameters still to be rooted there (CDEFER_PARAMS_END) */
       Buf t; memset(&t, 0, sizeof t);
-      char *pe = strstr(b->p + from, CDEFER_PARAMS_END);
-      if (pe && (size_t)(pe - b->p) > decl_end) {
+      if (pe && (size_t)(pe - P) > decl_end) {
         buf_printf(&t, "    %s\n", g_cdefer_v[k].alloc);
-        buf_insert_at(b, (size_t)(pe - b->p), t.p);
+        CD_INS((size_t)(pe - P), 0, k, t.p);
       }
       else {
         buf_printf(&t, "\n    %s", g_cdefer_v[k].alloc);
-        buf_insert_at(b, decl_end, t.p);
+        CD_INS(decl_end, 1, k, t.p);
       }
-      free(t.p);
     }
     else
       for (int f = nuse - 1; f >= 0; f--) {
@@ -4041,26 +4233,52 @@ static void cdefer_finish(Buf *b, size_t from) {
         Buf t; memset(&t, 0, sizeof t);
         /* The holder can be older than the cell just made (a capture struct
            made first and promoted while rooted): the store is recorded. */
-        buf_printf(&t, " sp_gc_wb((void *)%.*s); }", (int)(use[f].ar - use[f].s0), b->p + use[f].s0);
-        buf_insert_at(b, use[f].s1, t.p);
-        t.len = 0; if (t.p) t.p[0] = '\0';
-        buf_printf(&t, "{ if (!_cellh_%s) { %s } ", nm, g_cdefer_v[k].alloc);
-        buf_insert_at(b, use[f].s0, t.p);
-        free(t.p);
+        buf_printf(&t, " sp_gc_wb((void *)%.*s); }", (int)(use[f].ar - use[f].s0), P + use[f].s0);
+        CD_INS(use[f].s1, 1, k, t.p);
+        Buf t2; memset(&t2, 0, sizeof t2);
+        buf_printf(&t2, "{ if (!_cellh_%s) { %s } ", nm, g_cdefer_v[k].alloc);
+        CD_INS(use[f].s0, 0, k, t2.p);
       }
     if (!bad && decl_end) {
       /* the tag gc_wb_cells reads: this cell's barrier goes on `_cellh_x`.
          A cell made on entry keeps it on `_cell_x`, which a fresh cell per
          block run or an inner declaration of the name moves off `_cellh_x`. */
-      char hd[600];
-      snprintf(hd, sizeof hd, "*_cellh_%s = NULL;", nm);
-      char *h = strstr(b->p + from, hd);
-      if (h) buf_insert_at(b, (size_t)(h - b->p) + strlen(hd), CDEFER_TAG);
+      int hc, hf = cd_occ_find(hv, nh, nm, nl, &hc);
+      for (int j = hf; j < hf + hc; j++) {
+        size_t h = hv[j].pos;
+        if (h < from + 1 || P[h-1] != '*' || h + 7 + nl + 8 > L || strncmp(P + h + 7 + nl, " = NULL;", 8)) continue;
+        CD_INS(h + 7 + nl + 8, 1, k, sp_xstrdup(CDEFER_TAG));
+        break;
+      }
     }
     free(use);
   }
-  char *pe = b->p && from <= b->len ? strstr(b->p + from, CDEFER_PARAMS_END) : NULL;
-  if (pe) buf_erase(b, (size_t)(pe - b->p), strlen(CDEFER_PARAMS_END));
+#undef CD_INS
+  for (int l = 1; l < lg; l++) free(rmq[l]);
+  free(rmq); free(gmin); free(ov); free(sv); free(hv);
+
+  if (nins || pe) {
+    qsort(ins, (size_t)nins, sizeof *ins, cd_ins_cmp);
+    size_t extra = 0;
+    for (int i = 0; i < nins; i++) extra += strlen(ins[i].text);
+    Buf nb; memset(&nb, 0, sizeof nb);
+    buf_reserve(&nb, L + extra);
+    size_t pos = 0, pel = strlen(CDEFER_PARAMS_END), peo = pe ? (size_t)(pe - P) : (size_t)-1;
+    for (int i = 0; i <= nins; i++) {
+      size_t to = i < nins ? ins[i].off : L;
+      /* (the marker comes out: whatever went ahead of it stays) */
+      if (peo != (size_t)-1 && peo >= pos && peo < to) {
+        buf_putn(&nb, P + pos, peo - pos);
+        pos = peo + pel;
+        peo = (size_t)-1;
+      }
+      if (to > pos) buf_putn(&nb, P + pos, to - pos), pos = to;
+      if (i < nins) { buf_puts(&nb, ins[i].text); free(ins[i].text); }
+    }
+    free(b->p);
+    b->p = nb.p; b->len = nb.len; b->cap = nb.cap;
+  }
+  free(ins);
 }
 
 static void cdefer_clear(void) {

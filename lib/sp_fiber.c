@@ -1338,7 +1338,10 @@ else{f->raised=1;f->raised_cls=_cc;f->raised_msg=sp_exc_cur_msg();f->raised_obj=
   /* back to the fiber it returns to, whose transfer answers the block's result */
   sp_Fiber*home=f->return_to&&f->return_to->state!=3?f->return_to:sp_thread_main_fiber();
   if(!home||home==f)home=sp_sched_home_fiber();
-  home->resumed_value=f->yielded_value;sp_fiber_current=home;
+  home->resumed_value=f->yielded_value;
+  if(home->exc_ctx)sp_exc_ctx_load(home->exc_ctx);
+  sp_fiber_restore_roots(home);
+  sp_fiber_current=home;
   SP_TSAN_SWITCH(home);sp_ctx_swap(&f->ctx,&home->ctx);}
 else{SP_TSAN_SWITCH(f->caller_fiber);sp_ctx_swap(&f->ctx,&f->caller_ctx);}}
 /* A fiber belongs to the thread that made it (CRuby's rule). */
@@ -1461,13 +1464,10 @@ static SP_INLINE sp_RbVal sp_fiber_switch(sp_Fiber*f,sp_Fiber*prev,sp_RbVal val)
 else{/* the root fiber is the implicit running coroutine: it has no mmap'd
    stack/body, so it must never be ctx_make'd. Its context was already
    saved into root.ctx by the first transfer away from it, so transferring
-   back just swaps to that saved context. */f->state=1;sp_ctx_swap(&prev->ctx,&f->ctx);}/* Do NOT re-save f's exception context or roots here. When f yielded back it
-   already saved its own (its transfer's pre-swap save); the live TLS now holds
-   prev's, which f restored before switching to us. Re-saving would clobber f's
-   saved state with prev's -- losing a blocked/sleeping thread's roots/handlers
-   and freeing its live locals on the next collection -- and, since f may already
-   be running on another worker (woken between its switch-out and here), that
-   write races that worker's load of f's context. We only restore prev's. */sp_exc_ctx_load(prev->exc_ctx);sp_fiber_restore_roots(prev);sp_fiber_current=prev;sp_fiber_reap_dead();return prev->resumed_value;}
+   back just swaps to that saved context. */f->state=1;sp_ctx_swap(&prev->ctx,&f->ctx);}/* Do NOT re-save f's exception context or roots here, and do NOT reload prev's:
+   whoever switched back to prev (sp_fiber_switch or sp_fiber_trampoline) already
+   saved its own state (if alive), loaded prev->exc_ctx, restored prev's roots,
+   and set sp_fiber_current = prev before swapping to &prev->ctx. */sp_fiber_current=prev;sp_fiber_reap_dead();return prev->resumed_value;}
 static sp_RbVal sp_Fiber_transfer_core(sp_Fiber*f,sp_RbVal val){SP_GC_ROOT(f);sp_fiber_check_thread(f);sp_fiber_check_transfer(f);sp_Fiber*prev=sp_fiber_current;
   /* it returns where its transferrer would: to that fiber if it was resumed */
   if (f != &sp_fiber_root && f != prev) {

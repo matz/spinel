@@ -34,6 +34,15 @@ typedef struct sp_ev_waiter {
 /* (#8702) a one-word spin lock guarding one object's waiter list. */
 typedef int sp_wlock;
 
+/* Doubly-linked FIFO waiter queue (Mutex, ConditionVariable, Queue, Thread#join).
+   Push back/front, pop front, arbitrary unlink, and count are all O(1) under
+   the owning object's wait lock. */
+typedef struct sp_waitq {
+  struct sp_thread *head;
+  struct sp_thread *tail;
+  sp_int            count;
+} sp_waitq;
+
 typedef struct sp_thread {
 #ifdef SP_CEXT
   void (*cext_unblock)(void *);
@@ -87,7 +96,7 @@ typedef struct sp_thread {
                                       going into a blocking call gives it back (sched_unplace_locked) */
   double            readied_at;  /* SPINEL_SCHED_STATS=2: when it was last put on a run queue */
   struct sp_thread *rq_next;     /* run-queue link while RUNNABLE */
-  struct sp_thread *joiners;     /* threads parked in #join/#value on this one */
+  sp_waitq          joiners;     /* threads parked in #join/#value on this one */
   sp_wlock          join_wl;     /* guards joiners: its death drains them under it (#8702) */
   sp_ev_waiter      ev0;         /* its entry in the per-DESCRIPTOR waiter list for io_fd: a
                                     readiness event names an fd, and every thread parked on
@@ -98,7 +107,9 @@ typedef struct sp_thread {
                                     is -1 while it is in use (#4528) */
   int               io_nset;
   struct sp_thread *wait_next;   /* link within the wait list it is parked on */
-  struct sp_thread **wait_head;  /* head of that wait list, so #kill/#raise can unpark it */
+  struct sp_thread *wait_prev;   /* predecessor in wait_q, for O(1) arbitrary unlink */
+  sp_waitq         *wait_q;      /* primitive waiter queue it is parked on, or NULL */
+  struct sp_thread **wait_head;  /* head of an I/O or sleep wait list, so #kill/#raise can unpark it */
   struct sp_thread *io_prev;     /* the waiter before it on the I/O waiter list, for an O(1) unlink */
   struct sp_thread *all_next, *all_prev;  /* registry of live threads (GC roots) */
   void             *tls;         /* thread-local storage (Thread#[] / #[]=); lazily allocated */
@@ -305,8 +316,8 @@ typedef struct sp_queue {
   sp_RbVal         *buf;          /* ring buffer of queued values */
   sp_int           head, len, cap;
   sp_int           max;          /* SizedQueue capacity; 0 = unbounded Queue */
-  struct sp_thread *pop_waiters;  /* threads blocked in #pop on an empty queue */
-  struct sp_thread *push_waiters; /* threads blocked in #push on a full SizedQueue */
+  sp_waitq          pop_waiters;  /* threads blocked in #pop on an empty queue */
+  sp_waitq          push_waiters; /* threads blocked in #push on a full SizedQueue */
   int               closed;
   sp_wlock          wl;           /* (#8702) guards all of the above */
 } sp_queue;
@@ -336,7 +347,7 @@ void       sp_Queue_clear(sp_queue *q);             /* #clear */
 typedef struct sp_mutex {
   struct sp_thread *owner;     /* NULL = unlocked */
   _Alignas(8) unsigned long long owner_fiber; /* the uid of owner's Fiber that holds it: owned? is per Fiber, as CRuby's */
-  struct sp_thread *waiters;   /* threads blocked in #lock */
+  sp_waitq          waiters;   /* threads blocked in #lock */
   /* Monitor is a REENTRANT mutex, and that is the whole reason it exists:
      `m.synchronize { m.synchronize { } }` is the ordinary way to write a
      method that is safe to call from another synchronized method of the same
@@ -368,7 +379,7 @@ sp_bool   sp_Mutex_owned(sp_mutex *m);      /* #owned? */
 
 /* ---- ConditionVariable (wait/signal/broadcast over a Mutex) ---- */
 typedef struct sp_condvar {
-  struct sp_thread *waiters;   /* threads blocked in #wait */
+  sp_waitq          waiters;   /* threads blocked in #wait */
   sp_wlock wl;                 /* guards `waiters` (#8702) */
 } sp_condvar;
 

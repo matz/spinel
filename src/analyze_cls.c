@@ -1878,29 +1878,32 @@ static int cf_ret_arity(CF *f, int mi);
    `r[i] = v`), whose value is its argument? */
 static int cf_attr_write_value(CF *f, int v) {
   const NodeTable *nt = f->nt;
+  /* (a value that is no node, an element a nested target is bound from, is
+     asked through its parent: cf_masgn_targets) */
+  if (v >= f->nnodes) return 0;
   for (int d = 0; v >= 0 && d < 16 && nt_kind(nt, v) == NK_ParenthesesNode; d++) v = cf_tail(f, nt_ref(nt, v, "body"));
-  return v >= 0 && nt_kind(nt, v) == NK_CallNode && nt_attr_write(nt, v);
+  return v >= 0 && v < f->nnodes && nt_kind(nt, v) == NK_CallNode && nt_attr_write(nt, v);
 }
 /* every ivar target under the multiple-assignment node mw, at any depth,
    takes anything */
+static void cf_masgn_ivars_all(CF *f, int mw);
+static void cf_masgn_ivar_all(CF *f, int t) {
+  const NodeTable *nt = f->nt;
+  if (t < 0) return;
+  if (nt_kind(nt, t) == NK_InstanceVariableTargetNode) {
+    int els[64]; int n = cf_ivar_els(f, t, nt_str(nt, t, "name"), els, 64);
+    for (int j = 0; j < n; j++) cf_all(f, els[j]);
+  } else if (nt_kind(nt, t) == NK_MultiTargetNode) cf_masgn_ivars_all(f, t);
+}
 static void cf_masgn_ivars_all(CF *f, int mw) {
   const NodeTable *nt = f->nt;
   static const char *const parts[] = { "lefts", "rights" };
-  int ts[66], tn = 0;
   for (int a = 0; a < 2; a++) {
     int n = 0; const int *xs = nt_arr(nt, mw, parts[a], &n);
-    for (int i = 0; i < n && tn < 64; i++) ts[tn++] = xs[i];
+    for (int i = 0; i < n; i++) cf_masgn_ivar_all(f, xs[i]);
   }
   int r = nt_ref(nt, mw, "rest");
-  if (r >= 0 && nt_kind(nt, r) == NK_SplatNode) ts[tn++] = nt_ref(nt, r, "expression");
-  for (int i = 0; i < tn; i++) {
-    int t = ts[i];
-    if (t < 0) continue;
-    if (nt_kind(nt, t) == NK_InstanceVariableTargetNode) {
-      int els[64]; int n = cf_ivar_els(f, t, nt_str(nt, t, "name"), els, 64);
-      for (int j = 0; j < n; j++) cf_all(f, els[j]);
-    } else if (nt_kind(nt, t) == NK_MultiTargetNode) cf_masgn_ivars_all(f, t);
-  }
+  if (r >= 0 && nt_kind(nt, r) == NK_SplatNode) cf_masgn_ivar_all(f, nt_ref(nt, r, "expression"));
 }
 static void cf_masgn_targets(CF *f, int mw, int val, int depth, const int *pv) {
   const NodeTable *nt = f->nt;
@@ -1952,6 +1955,9 @@ static void cf_masgn_targets(CF *f, int mw, int val, int depth, const int *pv) {
         int e = -1;
         if (val >= 0) { e = cf_entry(f, -(t + 2), "#mt"); cf_flow(f, val, e); cf_load(f, val, e); }
         cf_masgn_targets(f, t, e, depth + 1, NULL);
+        /* (an assignment's value is not what its call takes: the ivars
+           under it take anything, as an ivar target of it does above) */
+        if (cf_attr_write_value(f, val)) cf_masgn_ivars_all(f, t);
       }
       /* (past the bound, the ivars under it take anything, as cf_node
          leaves them to this walk: cf_masgn_target) */

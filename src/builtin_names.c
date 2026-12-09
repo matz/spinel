@@ -3105,6 +3105,10 @@ int is_forwardable_reserved_name(const char *n) {
   return n && (strcmp(n, "__id__") == 0 || strcmp(n, "__send__") == 0);
 }
 
+static inline unsigned bi_pair_hash(const char *a, const char *b) {
+  return sp_strhash(a) ^ (sp_strhash(b) * 2654435761u);
+}
+
 /* The builtins whose keyword hash is one more positional, from CRuby's own
    facts (builtin_arity.inc): BAK the instance methods, BALK a library's,
    with the library (io/console's IO#winsize), which hold where
@@ -3156,24 +3160,100 @@ static const struct { const char *cls, *m, *key; int cside, max; } sp_builtin_kw
 #undef BALC
 #undef BALK
 #undef BAP
+
+/* O(1) hash indices over sp_builtin_kwpos_tbl, sp_builtin_cmeth_kwpos_tbl and
+   sp_builtin_kw_taken_tbl, built once on first lookup. */
+static int *bi_kwpos_ht = NULL;
+static unsigned bi_kwpos_mask = 0;
+static SpStrSet bi_kwpos_core_mset;
+static SpStrIntMap bi_kwpos_lib_by_m;
+static int *bi_kwpos_lib_next = NULL;
+static int *bi_cmeth_kwpos_ht = NULL;
+static unsigned bi_cmeth_kwpos_mask = 0;
+static SpStrSet bi_cmeth_kwpos_mset;
+static SpStrIntMap bi_kwt_by_m;
+static int *bi_kwt_next = NULL;
+static int bi_kw_ready = 0;
+
+static void bi_kw_init(void) {
+  if (bi_kw_ready) return;
+  size_t n = 0;
+  while (sp_builtin_kwpos_tbl[n].cls) n++;
+  if (n > 0) {
+    size_t cap = 16; while (cap < n * 4) cap <<= 1;
+    bi_kwpos_ht = sp_xmalloc(cap * sizeof(int));
+    memset(bi_kwpos_ht, -1, cap * sizeof(int));
+    bi_kwpos_mask = (unsigned)(cap - 1);
+    bi_kwpos_lib_next = sp_xmalloc(n * sizeof(int));
+    for (size_t i = 0; i < n; i++) {
+      const char *k = sp_builtin_kwpos_tbl[i].cls, *m = sp_builtin_kwpos_tbl[i].m;
+      unsigned h = bi_pair_hash(k, m) & bi_kwpos_mask;
+      while (bi_kwpos_ht[h] >= 0) h = (h + 1) & bi_kwpos_mask;
+      bi_kwpos_ht[h] = (int)i;
+      if (!sp_builtin_kwpos_tbl[i].feature)
+        sp_strset_add_ref(&bi_kwpos_core_mset, m, (int)cap);
+    }
+    for (int i = (int)n - 1; i >= 0; i--) {
+      bi_kwpos_lib_next[i] = -1;
+      if (sp_builtin_kwpos_tbl[i].feature) {
+        const char *m = sp_builtin_kwpos_tbl[i].m;
+        bi_kwpos_lib_next[i] = sp_strint_get(&bi_kwpos_lib_by_m, m, -1);
+        sp_strint_put_ref(&bi_kwpos_lib_by_m, m, i, 64);
+      }
+    }
+  }
+  size_t nc = 0;
+  while (sp_builtin_cmeth_kwpos_tbl[nc].cls) nc++;
+  if (nc > 0) {
+    size_t cap = 16; while (cap < nc * 4) cap <<= 1;
+    bi_cmeth_kwpos_ht = sp_xmalloc(cap * sizeof(int));
+    memset(bi_cmeth_kwpos_ht, -1, cap * sizeof(int));
+    bi_cmeth_kwpos_mask = (unsigned)(cap - 1);
+    for (size_t i = 0; i < nc; i++) {
+      const char *k = sp_builtin_cmeth_kwpos_tbl[i].cls, *m = sp_builtin_cmeth_kwpos_tbl[i].m;
+      unsigned h = bi_pair_hash(k, m) & bi_cmeth_kwpos_mask;
+      while (bi_cmeth_kwpos_ht[h] >= 0) {
+        int j = bi_cmeth_kwpos_ht[h];
+        if (sp_streq(sp_builtin_cmeth_kwpos_tbl[j].cls, k) && sp_streq(sp_builtin_cmeth_kwpos_tbl[j].m, m)) break;
+        h = (h + 1) & bi_cmeth_kwpos_mask;
+      }
+      if (bi_cmeth_kwpos_ht[h] < 0) bi_cmeth_kwpos_ht[h] = (int)i;
+      sp_strset_add_ref(&bi_cmeth_kwpos_mset, m, (int)cap);
+    }
+  }
+  size_t nt = 0;
+  while (sp_builtin_kw_taken_tbl[nt].cls) nt++;
+  if (nt > 0) {
+    bi_kwt_next = sp_xmalloc(nt * sizeof(int));
+    for (int i = (int)nt - 1; i >= 0; i--) {
+      const char *m = sp_builtin_kw_taken_tbl[i].m;
+      bi_kwt_next[i] = sp_strint_get(&bi_kwt_by_m, m, -1);
+      sp_strint_put_ref(&bi_kwt_by_m, m, i, 16);
+    }
+  }
+  bi_kw_ready = 1;
+}
+
 /* See builtin_names.h. */
 int builtin_library_fact_holds(const char *feature) {
   return !feature || sp_feature_required(feature);
 }
 /* See builtin_names.h. */
 const char *builtin_kw_taken(const char *cls, const char *name, int cside) {
-  for (int i = 0; cls && name && sp_builtin_kw_taken_tbl[i].cls; i++)
-    if (sp_builtin_kw_taken_tbl[i].cside == cside && sp_streq(sp_builtin_kw_taken_tbl[i].cls, cls) &&
-        sp_streq(sp_builtin_kw_taken_tbl[i].m, name))
+  if (!cls || !name) return NULL;
+  if (!bi_kw_ready) bi_kw_init();
+  for (int i = sp_strint_get(&bi_kwt_by_m, name, -1); i >= 0; i = bi_kwt_next[i])
+    if (sp_builtin_kw_taken_tbl[i].cside == cside && sp_streq(sp_builtin_kw_taken_tbl[i].cls, cls))
       return sp_builtin_kw_taken_tbl[i].key;
   return NULL;
 }
 /* See builtin_names.h. */
 const char *builtin_name_kw_taken(const char *name, int npos) {
+  if (!name) return NULL;
+  if (!bi_kw_ready) bi_kw_init();
   const char *key = NULL;
   int at_max = 0;
-  for (int i = 0; name && sp_builtin_kw_taken_tbl[i].cls; i++) {
-    if (!sp_streq(sp_builtin_kw_taken_tbl[i].m, name)) continue;
+  for (int i = sp_strint_get(&bi_kwt_by_m, name, -1); i >= 0; i = bi_kwt_next[i]) {
     if (key && !sp_streq(key, sp_builtin_kw_taken_tbl[i].key)) return NULL;
     key = sp_builtin_kw_taken_tbl[i].key;
     if (npos >= sp_builtin_kw_taken_tbl[i].max) at_max = 1;
@@ -3188,11 +3268,16 @@ const char *builtin_name_kw_taken(const char *name, int npos) {
 int builtin_kw_positional(const char *cls, const char *name, int cside) {
   if (!cls || !name) return -1;
   if (builtin_kw_taken(cls, name, cside)) return 2;
+  if (!bi_kw_ready) bi_kw_init();
   if (cside) {
     int kw = bop_class_keywords(cls, name);
     if (kw >= 0) return !kw;
-    for (int i = 0; sp_builtin_cmeth_kwpos_tbl[i].cls; i++)
-      if (sp_streq(sp_builtin_cmeth_kwpos_tbl[i].cls, cls) && sp_streq(sp_builtin_cmeth_kwpos_tbl[i].m, name)) return 1;
+    if (bi_cmeth_kwpos_ht) {
+      unsigned h = bi_pair_hash(cls, name) & bi_cmeth_kwpos_mask;
+      for (int i; (i = bi_cmeth_kwpos_ht[h]) >= 0; h = (h + 1) & bi_cmeth_kwpos_mask)
+        if (sp_streq(sp_builtin_cmeth_kwpos_tbl[i].cls, cls) && sp_streq(sp_builtin_cmeth_kwpos_tbl[i].m, name))
+          return 1;
+    }
     return -1;
   }
   int fa, min, max;
@@ -3200,20 +3285,23 @@ int builtin_kw_positional(const char *cls, const char *name, int cside) {
   if (builtin_method_arity(cls, name, &fa)) { if (fa >= 0) return 1; }
   else if (builtin_method_fixed_any(name) && builtin_class_arity_spec(cls, name, &min, &max, &lo, &hi) && min == max)
     return 1;
-  for (int i = 0; sp_builtin_kwpos_tbl[i].cls; i++)
-    if (sp_streq(sp_builtin_kwpos_tbl[i].cls, cls) && sp_streq(sp_builtin_kwpos_tbl[i].m, name) &&
-        builtin_library_fact_holds(sp_builtin_kwpos_tbl[i].feature))
-      return 1;
+  if (bi_kwpos_ht) {
+    unsigned h = bi_pair_hash(cls, name) & bi_kwpos_mask;
+    for (int i; (i = bi_kwpos_ht[h]) >= 0; h = (h + 1) & bi_kwpos_mask)
+      if (sp_streq(sp_builtin_kwpos_tbl[i].cls, cls) && sp_streq(sp_builtin_kwpos_tbl[i].m, name) &&
+          builtin_library_fact_holds(sp_builtin_kwpos_tbl[i].feature))
+        return 1;
+  }
   return -1;
 }
 /* See builtin_names.h. */
 int builtin_name_kwless(const char *name) {
   if (!name) return 0;
   if (bop_name_kwless(name) || bop_class_name_kwless(name) || builtin_method_fixed_any(name)) return 1;
-  for (int i = 0; sp_builtin_kwpos_tbl[i].cls; i++)
-    if (sp_streq(sp_builtin_kwpos_tbl[i].m, name) && builtin_library_fact_holds(sp_builtin_kwpos_tbl[i].feature)) return 1;
-  for (int i = 0; sp_builtin_cmeth_kwpos_tbl[i].cls; i++)
-    if (sp_streq(sp_builtin_cmeth_kwpos_tbl[i].m, name)) return 1;
+  if (!bi_kw_ready) bi_kw_init();
+  if (sp_strset_has(&bi_kwpos_core_mset, name) || sp_strset_has(&bi_cmeth_kwpos_mset, name)) return 1;
+  for (int i = sp_strint_get(&bi_kwpos_lib_by_m, name, -1); i >= 0; i = bi_kwpos_lib_next[i])
+    if (builtin_library_fact_holds(sp_builtin_kwpos_tbl[i].feature)) return 1;
   return 0;
 }
 
@@ -3250,7 +3338,7 @@ static const struct { const char *cls, *m; } self_fact_rows[] = {
    builtin_arity.inc: BAI, BAM, BAS), built once on first lookup. */
 static int *bi_names_ht = NULL;
 static unsigned bi_names_mask = 0;
-static SpStrSet bi_mname_set, bi_below_set;
+static SpStrSet bi_mname_set, bi_below_set, bi_cls_set;
 static int bi_names_ready = 0;
 
 static void bi_names_init(void) {
@@ -3262,7 +3350,7 @@ static void bi_names_init(void) {
   bi_names_mask = (unsigned)(cap - 1);
   for (size_t i = 0; i < n; i++) {
     const char *k = self_fact_rows[i].cls, *m = self_fact_rows[i].m;
-    unsigned h = (sp_strhash(k) ^ (sp_strhash(m) * 2654435761u)) & bi_names_mask;
+    unsigned h = bi_pair_hash(k, m) & bi_names_mask;
     while (bi_names_ht[h] >= 0) {
       int j = bi_names_ht[h];
       if (sp_streq(self_fact_rows[j].cls, k) && sp_streq(self_fact_rows[j].m, m)) break;
@@ -3270,6 +3358,7 @@ static void bi_names_init(void) {
     }
     if (bi_names_ht[h] < 0) bi_names_ht[h] = (int)i;
     sp_strset_add_ref(&bi_mname_set, m, (int)cap);
+    sp_strset_add_ref(&bi_cls_set, k, 256);
     if (!sp_streq(k, "Object") && !sp_streq(k, "Kernel") && !sp_streq(k, "BasicObject"))
       sp_strset_add_ref(&bi_below_set, m, (int)cap);
   }
@@ -3279,7 +3368,7 @@ static void bi_names_init(void) {
 int builtin_instance_method_known(const char *cls, const char *m) {
   if (!cls || !m) return 0;
   if (!bi_names_ready) bi_names_init();
-  unsigned h = (sp_strhash(cls) ^ (sp_strhash(m) * 2654435761u)) & bi_names_mask;
+  unsigned h = bi_pair_hash(cls, m) & bi_names_mask;
   for (int i; (i = bi_names_ht[h]) >= 0; h = (h + 1) & bi_names_mask)
     if (sp_streq(self_fact_rows[i].cls, cls) && sp_streq(self_fact_rows[i].m, m)) return 1;
   return 0;
@@ -3326,12 +3415,44 @@ static const struct { const char *owner, *m, *params; int cside; } sp_builtin_pa
 #undef BALC
 #undef BALK
 #undef BAP
+
+static int *bi_params_ht = NULL;
+static unsigned bi_params_mask = 0;
+static int bi_params_ready = 0;
+
+static void bi_params_init(void) {
+  if (bi_params_ready) return;
+  size_t n = 0;
+  while (sp_builtin_params_tbl[n].owner) n++;
+  if (n > 0) {
+    size_t cap = 16; while (cap < n * 4) cap <<= 1;
+    bi_params_ht = sp_xmalloc(cap * sizeof(int));
+    memset(bi_params_ht, -1, cap * sizeof(int));
+    bi_params_mask = (unsigned)(cap - 1);
+    for (size_t i = 0; i < n; i++) {
+      const char *o = sp_builtin_params_tbl[i].owner, *m = sp_builtin_params_tbl[i].m;
+      unsigned h = bi_pair_hash(o, m) & bi_params_mask;
+      while (bi_params_ht[h] >= 0) {
+        int j = bi_params_ht[h];
+        if (sp_streq(sp_builtin_params_tbl[j].owner, o) && sp_streq(sp_builtin_params_tbl[j].m, m)) break;
+        h = (h + 1) & bi_params_mask;
+      }
+      if (bi_params_ht[h] < 0) bi_params_ht[h] = (int)i;
+    }
+  }
+  bi_params_ready = 1;
+}
+
 /* The parameters CRuby lists for owner's instance method m, as
    sp_BoundMethod.params carries them ("kind[:name]" entries separated by
    spaces); NULL where the facts have none. *in_c (when given) is set to
    whether CRuby writes the method in C. */
 const char *builtin_method_params(const char *owner, const char *m, int *in_c) {
-  for (int i = 0; owner && m && sp_builtin_params_tbl[i].owner; i++)
+  if (!owner || !m) return NULL;
+  if (!bi_params_ready) bi_params_init();
+  if (!bi_params_ht) return NULL;
+  unsigned h = bi_pair_hash(owner, m) & bi_params_mask;
+  for (int i; (i = bi_params_ht[h]) >= 0; h = (h + 1) & bi_params_mask)
     if (sp_streq(sp_builtin_params_tbl[i].owner, owner) && sp_streq(sp_builtin_params_tbl[i].m, m)) {
       if (in_c) *in_c = sp_builtin_params_tbl[i].cside;
       return sp_builtin_params_tbl[i].params;
@@ -3361,13 +3482,605 @@ int builtin_method_plain_params(const char *owner, const char *m, int *req, int 
   }
   return 1;
 }
+
+/* Method#arity and accepted positional counts projected from builtin_arity.inc. */
+#define BAK(...)
+#define BACK(...)
+#define BAKT(...)
+#define BAP(...)
+#define BAL(...)
+#define BALC(...)
+#define BALK(...)
+#define BAI(c,m,a,...) {c,m,a},
+#define BAM(c,m,a) {c,m,a},
+#define BAS(...)
+#define BAC(...)
+static const struct { const char *cls; const char *m; int a; } sp_builtin_arity_tbl[] = {
+#include "builtin_arity.inc"
+  {NULL, NULL, 0}
+};
+#undef BAI
+#undef BAM
+#undef BAS
+#undef BAC
+#define BAI(c,m,a,...) {c,m,__VA_ARGS__,NULL},
+#define BAM(...)
+#define BAS(...) {__VA_ARGS__,NULL},
+#define BAC(...)
+static const SpAritySpec
+sp_builtin_arity_spec_tbl[] = {
+#include "builtin_arity.inc"
+  {NULL, NULL, 0, 0, NULL, NULL, 0, 0, NULL, NULL, NULL}
+};
+#undef BAI
+#undef BAM
+#undef BAS
+#undef BAC
+#undef BAL
+#undef BALC
+#undef BALK
+#define BAI(...)
+#define BAM(...)
+#define BAS(...)
+#define BAC(...)
+#define BAL(f, ...) {__VA_ARGS__, f},
+#define BALC(...)
+#define BALK(...)
+static const SpAritySpec
+sp_builtin_lib_arity_spec_tbl[] = {
+#include "builtin_arity.inc"
+  {NULL, NULL, 0, 0, NULL, NULL, 0, 0, NULL, NULL, NULL}
+};
+#undef BAL
+#undef BALC
+#undef BALK
+#define BAL(...)
+#define BALC(f, ...) {__VA_ARGS__, f},
+#define BALK(...)
+static const SpAritySpec
+sp_builtin_lib_cmeth_arity_spec_tbl[] = {
+#include "builtin_arity.inc"
+  {NULL, NULL, 0, 0, NULL, NULL, 0, 0, NULL, NULL, NULL}
+};
+#undef BAL
+#undef BALC
+#undef BAC
+#define BAL(...)
+#define BALC(...)
+#define BAC(...) {__VA_ARGS__,NULL},
+static const SpAritySpec
+sp_builtin_cmeth_arity_spec_tbl[] = {
+#include "builtin_arity.inc"
+  {NULL, NULL, 0, 0, NULL, NULL, 0, 0, NULL, NULL, NULL}
+};
+#undef BAI
+#undef BAM
+#undef BAS
+#undef BAC
+#undef BAK
+#undef BACK
+#undef BAKT
+#undef BAL
+#undef BALC
+#undef BALK
+#undef BAP
+
+/* O(1) hash tables over sp_builtin_arity_tbl, built once on first lookup. */
+static int *bi_arity_ht = NULL;
+static unsigned bi_arity_mask = 0;
+static SpStrSet bi_amname_set, bi_afixed_set;
+static SpStrIntMap bi_arity_by_cls, bi_arity_by_m;
+static int *bi_arity_cls_next = NULL;
+static int *bi_arity_m_next = NULL;
+static int bi_arity_ready = 0;
+
+static void bi_arity_init(void) {
+  if (bi_arity_ready) return;
+  size_t n = 0;
+  while (sp_builtin_arity_tbl[n].cls) n++;
+  if (n > 0) {
+    size_t cap = 16; while (cap < n * 4) cap <<= 1;
+    bi_arity_ht = sp_xmalloc(cap * sizeof(int));
+    memset(bi_arity_ht, -1, cap * sizeof(int));
+    bi_arity_mask = (unsigned)(cap - 1);
+    bi_arity_cls_next = sp_xmalloc(n * sizeof(int));
+    bi_arity_m_next = sp_xmalloc(n * sizeof(int));
+    for (size_t i = 0; i < n; i++) {
+      const char *k = sp_builtin_arity_tbl[i].cls, *m = sp_builtin_arity_tbl[i].m;
+      if (!m) continue;
+      unsigned h = bi_pair_hash(k, m) & bi_arity_mask;
+      while (bi_arity_ht[h] >= 0) {
+        int j = bi_arity_ht[h];
+        if (sp_streq(sp_builtin_arity_tbl[j].cls, k) && sp_streq(sp_builtin_arity_tbl[j].m, m)) break;
+        h = (h + 1) & bi_arity_mask;
+      }
+      if (bi_arity_ht[h] < 0) bi_arity_ht[h] = (int)i;
+      sp_strset_add_ref(&bi_amname_set, m, (int)cap);
+      if (sp_builtin_arity_tbl[i].a >= 0)
+        sp_strset_add_ref(&bi_afixed_set, m, (int)cap);
+    }
+    for (int i = (int)n - 1; i >= 0; i--) {
+      const char *k = sp_builtin_arity_tbl[i].cls, *m = sp_builtin_arity_tbl[i].m;
+      bi_arity_cls_next[i] = sp_strint_get(&bi_arity_by_cls, k, -1);
+      sp_strint_put_ref(&bi_arity_by_cls, k, i, 128);
+      if (m) {
+        bi_arity_m_next[i] = sp_strint_get(&bi_arity_by_m, m, -1);
+        sp_strint_put_ref(&bi_arity_by_m, m, i, cap);
+      } else {
+        bi_arity_m_next[i] = -1;
+      }
+    }
+  }
+  bi_arity_ready = 1;
+}
+
+int builtin_method_arity(const char *cls, const char *m, int *out) {
+  if (!cls) return 0;
+  if (!bi_arity_ready) bi_arity_init();
+  if (!m) {
+    int i = sp_strint_get(&bi_arity_by_cls, cls, -1);
+    if (i >= 0) { *out = sp_builtin_arity_tbl[i].a; return 1; }
+    return 0;
+  }
+  if (!bi_arity_ht) return 0;
+  unsigned h = bi_pair_hash(cls, m) & bi_arity_mask;
+  for (int i; (i = bi_arity_ht[h]) >= 0; h = (h + 1) & bi_arity_mask)
+    if (sp_streq(sp_builtin_arity_tbl[i].cls, cls) && sp_streq(sp_builtin_arity_tbl[i].m, m))
+      { *out = sp_builtin_arity_tbl[i].a; return 1; }
+  return 0;
+}
+int builtin_method_known(const char *cls, const char *m) {
+  int a;
+  return builtin_method_arity(cls, m, &a);
+}
+/* Does any builtin class have a method `m`? */
+int builtin_method_known_any(const char *m) {
+  if (!m) return 0;
+  if (!bi_arity_ready) bi_arity_init();
+  return sp_strset_has(&bi_amname_set, m);
+}
+/* ...of a fixed Method#arity? */
+int builtin_method_fixed_any(const char *m) {
+  if (!m) return 0;
+  if (!bi_arity_ready) bi_arity_init();
+  return sp_strset_has(&bi_afixed_set, m);
+}
+
+/* O(1) hash indices over the instance, class, and library SpAritySpec tables,
+   built once on first lookup. */
+static int *bi_ispec_ht = NULL;
+static unsigned bi_ispec_mask = 0;
+static SpStrIntMap bi_ispec_by_cls, bi_ispec_by_m;
+static int *bi_ispec_cls_next = NULL;
+static int *bi_ispec_m_next = NULL;
+static int *bi_lib_ispec_ht = NULL;
+static unsigned bi_lib_ispec_mask = 0;
+static int *bi_cspec_ht = NULL;
+static unsigned bi_cspec_mask = 0;
+static SpStrSet bi_cspec_mset, bi_cspec_all_mset;
+static SpStrIntMap bi_cspec_by_cls, bi_cspec_by_m;
+static int *bi_cspec_cls_next = NULL;
+static int *bi_cspec_m_next = NULL;
+static int *bi_lib_cspec_ht = NULL;
+static unsigned bi_lib_cspec_mask = 0;
+static int bi_spec_ready = 0;
+
+static void bi_spec_init(void) {
+  if (bi_spec_ready) return;
+  size_t ni = 0;
+  while (sp_builtin_arity_spec_tbl[ni].cls) ni++;
+  if (ni > 0) {
+    size_t cap = 16; while (cap < ni * 4) cap <<= 1;
+    bi_ispec_ht = sp_xmalloc(cap * sizeof(int));
+    memset(bi_ispec_ht, -1, cap * sizeof(int));
+    bi_ispec_mask = (unsigned)(cap - 1);
+    bi_ispec_cls_next = sp_xmalloc(ni * sizeof(int));
+    bi_ispec_m_next = sp_xmalloc(ni * sizeof(int));
+    for (size_t i = 0; i < ni; i++) {
+      const char *k = sp_builtin_arity_spec_tbl[i].cls, *m = sp_builtin_arity_spec_tbl[i].m;
+      if (!m) continue;
+      unsigned h = bi_pair_hash(k, m) & bi_ispec_mask;
+      while (bi_ispec_ht[h] >= 0) {
+        int j = bi_ispec_ht[h];
+        if (sp_streq(sp_builtin_arity_spec_tbl[j].cls, k) && sp_streq(sp_builtin_arity_spec_tbl[j].m, m)) break;
+        h = (h + 1) & bi_ispec_mask;
+      }
+      if (bi_ispec_ht[h] < 0) bi_ispec_ht[h] = (int)i;
+    }
+    for (int i = (int)ni - 1; i >= 0; i--) {
+      const char *k = sp_builtin_arity_spec_tbl[i].cls, *m = sp_builtin_arity_spec_tbl[i].m;
+      bi_ispec_cls_next[i] = sp_strint_get(&bi_ispec_by_cls, k, -1);
+      sp_strint_put_ref(&bi_ispec_by_cls, k, i, 256);
+      if (m) {
+        bi_ispec_m_next[i] = sp_strint_get(&bi_ispec_by_m, m, -1);
+        sp_strint_put_ref(&bi_ispec_by_m, m, i, cap);
+      } else {
+        bi_ispec_m_next[i] = -1;
+      }
+    }
+  }
+  size_t nli = 0;
+  while (sp_builtin_lib_arity_spec_tbl[nli].cls) nli++;
+  if (nli > 0) {
+    size_t cap = 16; while (cap < nli * 4) cap <<= 1;
+    bi_lib_ispec_ht = sp_xmalloc(cap * sizeof(int));
+    memset(bi_lib_ispec_ht, -1, cap * sizeof(int));
+    bi_lib_ispec_mask = (unsigned)(cap - 1);
+    for (size_t i = 0; i < nli; i++) {
+      const char *k = sp_builtin_lib_arity_spec_tbl[i].cls, *m = sp_builtin_lib_arity_spec_tbl[i].m;
+      if (!m) continue;
+      unsigned h = bi_pair_hash(k, m) & bi_lib_ispec_mask;
+      while (bi_lib_ispec_ht[h] >= 0) h = (h + 1) & bi_lib_ispec_mask;
+      bi_lib_ispec_ht[h] = (int)i;
+    }
+  }
+  size_t nc = 0;
+  while (sp_builtin_cmeth_arity_spec_tbl[nc].cls) nc++;
+  if (nc > 0) {
+    size_t cap = 16; while (cap < nc * 4) cap <<= 1;
+    bi_cspec_ht = sp_xmalloc(cap * sizeof(int));
+    memset(bi_cspec_ht, -1, cap * sizeof(int));
+    bi_cspec_mask = (unsigned)(cap - 1);
+    bi_cspec_cls_next = sp_xmalloc(nc * sizeof(int));
+    bi_cspec_m_next = sp_xmalloc(nc * sizeof(int));
+    for (size_t i = 0; i < nc; i++) {
+      const char *k = sp_builtin_cmeth_arity_spec_tbl[i].cls, *m = sp_builtin_cmeth_arity_spec_tbl[i].m;
+      if (!m) continue;
+      unsigned h = bi_pair_hash(k, m) & bi_cspec_mask;
+      while (bi_cspec_ht[h] >= 0) {
+        int j = bi_cspec_ht[h];
+        if (sp_streq(sp_builtin_cmeth_arity_spec_tbl[j].cls, k) && sp_streq(sp_builtin_cmeth_arity_spec_tbl[j].m, m)) break;
+        h = (h + 1) & bi_cspec_mask;
+      }
+      if (bi_cspec_ht[h] < 0) bi_cspec_ht[h] = (int)i;
+      sp_strset_add_ref(&bi_cspec_mset, m, (int)cap);
+      sp_strset_add_ref(&bi_cspec_all_mset, m, (int)cap);
+    }
+    for (int i = (int)nc - 1; i >= 0; i--) {
+      const char *k = sp_builtin_cmeth_arity_spec_tbl[i].cls, *m = sp_builtin_cmeth_arity_spec_tbl[i].m;
+      bi_cspec_cls_next[i] = sp_strint_get(&bi_cspec_by_cls, k, -1);
+      sp_strint_put_ref(&bi_cspec_by_cls, k, i, 256);
+      if (m) {
+        bi_cspec_m_next[i] = sp_strint_get(&bi_cspec_by_m, m, -1);
+        sp_strint_put_ref(&bi_cspec_by_m, m, i, cap);
+      } else {
+        bi_cspec_m_next[i] = -1;
+      }
+    }
+  }
+  size_t nlc = 0;
+  while (sp_builtin_lib_cmeth_arity_spec_tbl[nlc].cls) nlc++;
+  if (nlc > 0) {
+    size_t cap = 16; while (cap < nlc * 4) cap <<= 1;
+    bi_lib_cspec_ht = sp_xmalloc(cap * sizeof(int));
+    memset(bi_lib_cspec_ht, -1, cap * sizeof(int));
+    bi_lib_cspec_mask = (unsigned)(cap - 1);
+    for (size_t i = 0; i < nlc; i++) {
+      const char *k = sp_builtin_lib_cmeth_arity_spec_tbl[i].cls, *m = sp_builtin_lib_cmeth_arity_spec_tbl[i].m;
+      if (!m) continue;
+      unsigned h = bi_pair_hash(k, m) & bi_lib_cspec_mask;
+      while (bi_lib_cspec_ht[h] >= 0) h = (h + 1) & bi_lib_cspec_mask;
+      bi_lib_cspec_ht[h] = (int)i;
+      sp_strset_add_ref(&bi_cspec_all_mset, m, 256);
+    }
+  }
+  bi_spec_ready = 1;
+}
+
+static const SpAritySpec *bi_ispec_core(const char *cls, const char *m) {
+  if (!cls || !m) return NULL;
+  if (!bi_spec_ready) bi_spec_init();
+  if (!bi_ispec_ht) return NULL;
+  unsigned h = bi_pair_hash(cls, m) & bi_ispec_mask;
+  for (int i; (i = bi_ispec_ht[h]) >= 0; h = (h + 1) & bi_ispec_mask)
+    if (sp_streq(sp_builtin_arity_spec_tbl[i].cls, cls) && sp_streq(sp_builtin_arity_spec_tbl[i].m, m))
+      return &sp_builtin_arity_spec_tbl[i];
+  return NULL;
+}
+
+static const SpAritySpec *bi_cspec_core(const char *cls, const char *m) {
+  if (!cls || !m) return NULL;
+  if (!bi_spec_ready) bi_spec_init();
+  if (!bi_cspec_ht) return NULL;
+  unsigned h = bi_pair_hash(cls, m) & bi_cspec_mask;
+  for (int i; (i = bi_cspec_ht[h]) >= 0; h = (h + 1) & bi_cspec_mask)
+    if (sp_streq(sp_builtin_cmeth_arity_spec_tbl[i].cls, cls) && sp_streq(sp_builtin_cmeth_arity_spec_tbl[i].m, m))
+      return &sp_builtin_cmeth_arity_spec_tbl[i];
+  return NULL;
+}
+
+/* The row of one spec table (cside: 0 instance, 1 class/module) for (cls, name);
+   takes in the rows of the libraries the program requires
+   (builtin_library_fact_holds), or of every library when every_lib (the
+   --check-bop-arity check, which has no program). */
+const SpAritySpec *builtin_arity_spec_find(const char *cls, const char *name, int cside, int every_lib) {
+  if (!cls || !name) return NULL;
+  if (!bi_spec_ready) bi_spec_init();
+  const SpAritySpec *r = cside ? bi_cspec_core(cls, name) : bi_ispec_core(cls, name);
+  if (r) return r;
+  const SpAritySpec *lib = cside ? sp_builtin_lib_cmeth_arity_spec_tbl : sp_builtin_lib_arity_spec_tbl;
+  const int *ht = cside ? bi_lib_cspec_ht : bi_lib_ispec_ht;
+  unsigned mask = cside ? bi_lib_cspec_mask : bi_lib_ispec_mask;
+  if (!ht) return NULL;
+  unsigned h = bi_pair_hash(cls, name) & mask;
+  for (int i; (i = ht[h]) >= 0; h = (h + 1) & mask)
+    if (sp_streq(lib[i].cls, cls) && sp_streq(lib[i].m, name) &&
+        (every_lib || builtin_library_fact_holds(lib[i].feature)))
+      return &lib[i];
+  return NULL;
+}
+
+/* That row read for the bare or the block-carrying call. Answers whether
+   the table has the row; exp receives CRuby's wording when argc falls
+   outside the accepted counts. */
+int builtin_arity_spec_row(const char *cls, const char *name, int cside,
+                           int with_block, int argc, char *exp, size_t n) {
+  const SpAritySpec *r = builtin_arity_spec_find(cls, name, cside, 0);
+  if (!r) return 0;
+  int mn = with_block ? r->blk_min : r->min;
+  int mx = with_block ? r->blk_max : r->max;
+  const char *lo = with_block ? r->blk_lo_exp : r->lo_exp;
+  const char *hi = with_block ? r->blk_hi_exp : r->hi_exp;
+  if (mn >= 0 && argc < mn && lo) snprintf(exp, n, "%s", lo);
+  else if (mx >= 0 && argc > mx && hi) snprintf(exp, n, "%s", hi);
+  return 1;
+}
+
+/* Method#arity of a Numeric method that Integer and Float inherit (abs2,
+   quo, +@, step): the Method#arity rows are each class's own methods, so
+   these have only the counts the class accepts. One count is the arity, a
+   range -(min + 1), as CRuby gives a method with optional parameters. The
+   two classes agree on every name both have. */
+int builtin_numeric_arity(const char *m, int *out) {
+  if (!builtin_numeric_owns("Integer", m)) return 0;
+  /* clone and dup have no row for either class: clone takes only the
+     keyword `freeze:`, so CRuby gives it -1, and dup takes nothing */
+  if (is_object_copy(m)) { *out = sp_streq(m, "clone") ? -1 : 0; return 1; }
+  const SpAritySpec *ri = bi_ispec_core("Integer", m), *rf = bi_ispec_core("Float", m);
+  const SpAritySpec *r = NULL;
+  if (ri && ri->min >= 0) r = ri;
+  if (rf && rf->min >= 0 && (!r || rf < r)) r = rf;
+  if (r) {
+    *out = r->max == r->min ? r->min : -(r->min + 1);
+    return 1;
+  }
+  return 0;
+}
+/* CRuby's accepted positional counts for cls#m without a block, and its
+   "expected" texts for a call below and above them (NULL where no count
+   is too few): 1 when the table proves them, 0 for a name it does not
+   have or an unbounded maximum (*max -1). */
+int builtin_class_arity_spec(const char *cls, const char *m, int *min, int *max,
+                             const char **lo_exp, const char **hi_exp) {
+  const SpAritySpec *r = bi_ispec_core(cls, m);
+  if (!r || r->min < 0) return 0;
+  *min = r->min; *max = r->max; *lo_exp = r->lo_exp; *hi_exp = r->hi_exp;
+  return r->max >= 0;
+}
+/* Does cls's builtin `m`, called with no block, answer its Enumerator before
+   it counts its arguments (RETURN_SIZED_ENUMERATOR ahead of rb_check_arity),
+   so a count it does not take raises only when the Enumerator is walked? */
+int builtin_counts_when_walked(const char *cls, const char *m) {
+  return cls && m && sp_streq(cls, "Array") && sp_streq(m, "permutation");
+}
+/* Does every one of Array, Hash, String and Range that has a method `m`
+   take at most cap arguments, with a block and without, and some one of
+   them have it? (desugar_builtin_splat_forward spreads a splat into those
+   counts once the receiver is typed.) */
+int builtin_splat_forward_bounded(const char *m, int cap) {
+  static const char *const cls[] = { "Array", "Hash", "String", "Range", NULL };
+  if (!m) return 0;
+  int found = 0;
+  for (int k = 0; cls[k]; k++) {
+    const SpAritySpec *r = bi_ispec_core(cls[k], m);
+    if (!r) continue;
+    if (r->min < 0 || r->max < 0 || r->max > cap || !r->hi_exp ||
+        r->blk_min < 0 || r->blk_max < 0 || r->blk_max > cap || !r->blk_hi_exp) return 0;
+    found = 1;
+  }
+  return found;
+}
+/* Has cls a row for m whose blockless counts the probe could not prove? */
+int builtin_class_arity_unproved(const char *cls, const char *m) {
+  const SpAritySpec *r = bi_ispec_core(cls, m);
+  return r ? r->min < 0 : 0;
+}
+/* builtin_class_arity_spec's counts for the call with a block */
+int builtin_class_arity_spec_blk(const char *cls, const char *m, int *min, int *max,
+                                 const char **lo_exp, const char **hi_exp) {
+  const SpAritySpec *r = bi_ispec_core(cls, m);
+  if (!r || r->blk_min < 0) return 0;
+  *min = r->blk_min; *max = r->blk_max; *lo_exp = r->blk_lo_exp; *hi_exp = r->blk_hi_exp;
+  return r->blk_max >= 0;
+}
+/* Is `m` a method the builtin File (IO and its Enumerable included) has? */
+int builtin_io_method_known(const char *m) {
+  if (!m) return 0;
+  if (bi_ispec_core("File", m)) return 1;
+  /* the table leaves out these */
+  static const char *const more[] = {
+    "print", "puts", "write", "syswrite", "gets", "readline", "readlines", NULL
+  };
+  return builtin_name_in(m, more);
+}
+/* The counts some builtin class takes for `name`, over every class with a
+   row for it (skip_kernel: but Kernel's, whose functions no call with a
+   receiver reaches). */
+static int builtin_arity_span_rows(const char *name, int with_block, int skip_kernel, int *lo, int *hi) {
+  if (!name) return 0;
+  if (!bi_arity_ready) bi_arity_init();
+  if (!bi_spec_ready) bi_spec_init();
+  int found = 0, l = 0, h = 0;
+  for (int i = sp_strint_get(&bi_arity_by_m, name, -1); i >= 0; i = bi_arity_m_next[i]) {
+    const char *cls = sp_builtin_arity_tbl[i].cls;
+    if (skip_kernel && sp_streq(cls, "Kernel")) continue;
+    const SpAritySpec *sp = bi_ispec_core(cls, name);
+    if (sp && (with_block ? sp->blk_min : sp->min) >= 0) continue;
+    int a = sp_builtin_arity_tbl[i].a;
+    int rl = a >= 0 ? a : -a - 1, rh = a >= 0 ? a : -1;
+    if (!found) { l = rl; h = rh; found = 1; continue; }
+    if (rl < l) l = rl;
+    if (h >= 0 && (rh < 0 || rh > h)) h = rh;
+  }
+  for (int i = sp_strint_get(&bi_ispec_by_m, name, -1); i >= 0; i = bi_ispec_m_next[i]) {
+    const SpAritySpec *r = &sp_builtin_arity_spec_tbl[i];
+    if (skip_kernel && sp_streq(r->cls, "Kernel")) continue;
+    int rl = with_block ? r->blk_min : r->min, rh = with_block ? r->blk_max : r->max;
+    if (rl < 0) continue;
+    if (!found) { l = rl; h = rh; found = 1; continue; }
+    if (rl < l) l = rl;
+    if (h >= 0 && (rh < 0 || rh > h)) h = rh;
+  }
+  if (found) { *lo = l; *hi = h; }
+  return found;
+}
+int builtin_name_arity_span(const char *name, int with_block, int *lo, int *hi) {
+  return builtin_arity_span_rows(name, with_block, 0, lo, hi);
+}
+/* ...as a call with a receiver reaches it, blockless */
+int builtin_recv_arity_span(const char *name, int *lo, int *hi) {
+  return builtin_arity_span_rows(name, 0, 1, lo, hi);
+}
+/* The classes with a row for `name` that a call with a receiver reaches
+   (Kernel's aside), each once, into out (up to cap): how many, or -1 where
+   Object or BasicObject has one, which every value answers. */
+int builtin_recv_owner_classes(const char *name, const char **out, int cap) {
+  if (!name) return 0;
+  if (!bi_arity_ready) bi_arity_init();
+  if (!bi_spec_ready) bi_spec_init();
+  int n = 0;
+  for (int pass = 0; pass < 2; pass++) {
+    int i = sp_strint_get(pass ? &bi_ispec_by_m : &bi_arity_by_m, name, -1);
+    const int *nxt = pass ? bi_ispec_m_next : bi_arity_m_next;
+    for (; i >= 0; i = nxt[i]) {
+      const char *cls = pass ? sp_builtin_arity_spec_tbl[i].cls : sp_builtin_arity_tbl[i].cls;
+      if (!cls || sp_streq(cls, "Kernel")) continue;
+      if (sp_streq(cls, "Object") || sp_streq(cls, "BasicObject")) return -1;
+      int seen = 0;
+      for (int k = 0; k < n && !seen; k++) seen = sp_streq(out[k], cls);
+      if (seen) continue;
+      if (n >= cap) return -1;
+      out[n++] = cls;
+    }
+  }
+  return n;
+}
+int builtin_method_names(const char *cls, const char **out, int cap) {
+  if (!cls) return 0;
+  if (!bi_arity_ready) bi_arity_init();
+  if (!bi_spec_ready) bi_spec_init();
+  int n = 0;
+  for (int i = sp_strint_get(&bi_arity_by_cls, cls, -1); i >= 0 && n < cap; i = bi_arity_cls_next[i])
+    out[n++] = sp_builtin_arity_tbl[i].m;
+  for (int i = sp_strint_get(&bi_ispec_by_cls, cls, -1); i >= 0 && n < cap; i = bi_ispec_cls_next[i])
+    out[n++] = sp_builtin_arity_spec_tbl[i].m;
+  return n;
+}
+/* The counts a builtin class or module's own class method cls.name takes
+   (Math.sqrt, Integer.sqrt), blockless: 1 where the table proves a bounded
+   range */
+int builtin_cmethod_span(const char *cls, const char *name, int *lo, int *hi) {
+  const SpAritySpec *r = bi_cspec_core(cls, name);
+  if (!r) return 0;
+  *lo = r->min; *hi = r->max;
+  return r->min >= 0 && r->max >= 0;
+}
+int builtin_kernel_fn_span(const char *name, int with_block, int *lo, int *hi) {
+  const SpAritySpec *r = bi_cspec_core("Kernel", name);
+  if (!r) return 0;
+  *lo = with_block ? r->blk_min : r->min;
+  *hi = with_block ? r->blk_max : r->max;
+  return *lo >= 0;
+}
+int builtin_cmethod_known(const char *cls, const char *name) {
+  if (!cls || !name) return 0;
+  /* Kernel module functions also occur in the instance method table. */
+  return builtin_arity_spec_find(cls, name, 1, 0) != NULL ||
+         (is_kernel_module_name(cls) &&
+          (builtin_method_known(cls, name) || is_kernel_module_function(name)));
+}
+/* Does builtin cls's class method name take argc positional arguments (a
+   method the arity table lacks, a Kernel function, is taken as taking
+   them)? */
+int builtin_cmethod_takes_argc(const char *cls, const char *name, int argc) {
+  const SpAritySpec *r = cls && name ? builtin_arity_spec_find(cls, name, 1, 0) : NULL;
+  if (!r) return 1;
+  return !(r->min >= 0 && argc < r->min) && !(r->max >= 0 && argc > r->max);
+}
+/* Does any builtin class or module have a class method of this name? */
+int builtin_cmethod_known_any(const char *name) {
+  if (!name) return 0;
+  if (!bi_spec_ready) bi_spec_init();
+  return sp_strset_has(&bi_cspec_mset, name);
+}
+/* ...or a library's, whether or not the program requires it: a name no
+   row of either class method table holds is no builtin's class method
+   (Kernel's module functions aside, which its instance rows hold) */
+int builtin_cmethod_name_any(const char *name) {
+  if (!name) return 0;
+  if (!bi_spec_ready) bi_spec_init();
+  return sp_strset_has(&bi_cspec_all_mset, name);
+}
+void builtin_cmethod_each(const char *cls, void (*fn)(void *, const char *), void *ud) {
+  if (!cls || !fn) return;
+  if (!bi_spec_ready) bi_spec_init();
+  for (int i = sp_strint_get(&bi_cspec_by_cls, cls, -1); i >= 0; i = bi_cspec_cls_next[i])
+    fn(ud, sp_builtin_cmeth_arity_spec_tbl[i].m);
+}
+int builtin_super_cmethod_known(const char *cls, const char *name) {
+  if (!cls || !name) return 0;
+  if (is_kernel_module_name(cls) && builtin_cmethod_known(cls, name)) return 1;
+  int bid = builtin_class_id(cls);
+  if (!bid) return 0;
+  int parent = builtin_class_parent_id(bid);
+  if (!bi_spec_ready) bi_spec_init();
+  for (int i = sp_strint_get(&bi_cspec_by_m, name, -1); i >= 0; i = bi_cspec_m_next[i])
+    if (builtin_class_id(sp_builtin_cmeth_arity_spec_tbl[i].cls) == parent) return 1;
+  return 0;
+}
+/* The Method#arity table against the spec table both come from (the same
+   generator, the same CRuby): a fixed arity n is exactly the counts n..n,
+   and -n-1 at least n required. A C method that counts its own arguments
+   reads -1 and its spec row is narrower, which is no contradiction. */
+int builtin_arity_tables_agree(void) {
+  int checked = 0, bad = 0;
+  for (int i = 0; sp_builtin_arity_tbl[i].cls; i++) {
+    const char *cls = sp_builtin_arity_tbl[i].cls, *m = sp_builtin_arity_tbl[i].m;
+    int a = sp_builtin_arity_tbl[i].a;
+    const SpAritySpec *sp = bi_ispec_core(cls, m);
+    if (!sp || sp->min < 0) continue;   /* no row, or the bare side unproved */
+    checked++;
+    if (a >= 0 ? sp->min == a && sp->max == a : sp->min >= -a - 1) continue;
+    fprintf(stderr, "check-bop-arity: %s#%s: Method#arity %d, counts %d..%d\n", cls, m, a,
+            sp->min, sp->max);
+    bad++;
+  }
+  fprintf(stderr, "check-bop-arity: %d Method#arity rows checked, %d against their counts\n",
+          checked, bad);
+  return bad;
+}
+/* The count CRuby expects of cls#name for a call of argc arguments (with a
+   block when with_block), into exp, when the instance arity table refuses
+   the count; NULL when it admits it or has no row. */
+const char *builtin_arity_expected(const char *cls, const char *name, int with_block, int argc,
+                                   char *exp, size_t n) {
+  exp[0] = 0;
+  if (!builtin_arity_spec_row(cls, name, 0, with_block, argc, exp, n)) return NULL;
+  return exp[0] ? exp : NULL;
+}
+int builtin_arity_admits(const char *cls, const char *name, int argc) {
+  char exp[64];
+  exp[0] = 0;
+  if (!builtin_arity_spec_row(cls, name, 0, 0, argc, exp, sizeof exp)) return 1;
+  return exp[0] == 0;
+}
+
 /* Does Spinel have values of table class k: a builtin class row, a synthetic slot, or a class the arity facts
    list (StringScanner, Set, StringIO)? */
 static int bmt_held(const char *k) {
   if (builtin_core_class_slot(k) >= 0) return 1;
-  for (unsigned i = 0; i < sizeof self_fact_rows / sizeof self_fact_rows[0]; i++)
-    if (!strcmp(self_fact_rows[i].cls, k)) return 1;
-  return 0;
+  if (!bi_names_ready) bi_names_init();
+  return sp_strset_has(&bi_cls_set, k);
 }
 /* The next class of CRuby's tables, from table *i on, that Spinel has as a value and that answers m ahead of
    Object (Integer#to_s, Exception#message): a lookup reaches its method before a top-level def, which is

@@ -86,7 +86,9 @@ else{/* result didn't fit the stack temp; re-render at full width (sp_str_alloc 
    or the "..", the '#' prefix and the width. `digits` is the body: for a
    two's-complement value (`twos`) the digits that differ from the infinite
    run of sign digits plus one leading sign digit, else the magnitude (empty
-   for 0). It writes at most osz bytes and answers how many it wrote. */
+   for 0). It writes at most osz bytes and answers how many it wrote, or a
+   negative error code on overflow/allocation failure (-1 for width overflow,
+   -2 for precision/body-size overflow). */
 static int fmt_binary_emit(const char *spec, size_t sl, char conv, int neg, int nonzero,
                            const char *digits0, int dn0, char *out, size_t osz) {
   int base = (conv == 'o') ? 8 : (conv == 'x' || conv == 'X') ? 16 : 2;
@@ -106,7 +108,7 @@ static int fmt_binary_emit(const char *spec, size_t sl, char conv, int neg, int 
   int width = 0;
   for (; i < sl && spec[i] >= '0' && spec[i] <= '9'; i++) {
     int d = spec[i] - '0';
-    if (width > (INT_MAX - d) / 10) return 0;
+    if (width > (INT_MAX - d) / 10) return -1;
     width = (width * 10) + d;
   }
   int prec = -1;
@@ -114,7 +116,7 @@ static int fmt_binary_emit(const char *spec, size_t sl, char conv, int neg, int 
     i++; prec = 0;
     for (; i < sl && spec[i] >= '0' && spec[i] <= '9'; i++) {
       int d = spec[i] - '0';
-      if (prec > (INT_MAX - d) / 10) return 0;
+      if (prec > (INT_MAX - d) / 10) return -2;
       prec = (prec * 10) + d;
     }
   }
@@ -125,7 +127,7 @@ static int fmt_binary_emit(const char *spec, size_t sl, char conv, int neg, int 
   char padc = twos ? topd : '0';
   if (prec >= 0) {
     int target = twos ? (prec - 2) : prec;
-    if (target - dn0 > 0) t2 = target - dn0;
+    if (target > dn0) t2 = target - dn0;
     f_zero = 0;  /* precision disables 0-flag for integer conversions */
   }
   /* octal's alternate form has no letter: it just guarantees a leading 0, so
@@ -146,11 +148,11 @@ static int fmt_binary_emit(const char *spec, size_t sl, char conv, int neg, int 
   }
   int head = (sign ? 1 : 0) + (prefix0 ? (prefix1 ? 2 : 1) : 0) + (twos ? 2 : 0);
   size_t bn_u = (size_t)head + (size_t)t2 + (size_t)dn0 + (size_t)oct_zero;
-  if (bn_u > (size_t)INT_MAX) return 0;
+  if (bn_u > (size_t)INT_MAX) return -2;
   int bn = (int)bn_u;
   char body_sb[128];
   char *body = (bn_u < sizeof(body_sb)) ? body_sb : (char *)malloc(bn_u + 1);
-  if (!body) return 0;
+  if (!body) return -2;
   int b = 0;
   if (sign) body[b++] = sign;
   if (prefix0) { body[b++] = prefix0; if (prefix1) body[b++] = prefix1; }
@@ -262,9 +264,11 @@ int sp_fmt_binary_big(const char *spec, size_t sl, char conv, const char *mag,
     else if (spec[i] != '-' && spec[i] != '#' && spec[i] != '0') break;
   }
   int twos = neg && !f_plus && !f_space;
-  int ml = (int)strlen(mag);
-  char *d = (char *)malloc((size_t)ml + 2);
-  if (!d) return 0;
+  size_t ml_u = strlen(mag);
+  if (ml_u > (size_t)(INT_MAX - 2)) return -2;
+  int ml = (int)ml_u;
+  char *d = (char *)malloc(ml_u + 2);
+  if (!d) return -2;
   int dn = 0;
   #define FB_VAL(ch) ((ch) >= 'a' ? (ch) - 'a' + 10 : (ch) >= 'A' ? (ch) - 'A' + 10 : (ch) - '0')
   #define FB_DIG(v) ((char)((v) < 10 ? '0' + (v) : (upper ? 'A' : 'a') + ((v) - 10)))
@@ -3348,11 +3352,21 @@ static int sp_File_tail_incomplete(const unsigned char *s, size_t len) {
 }
 
 /* Worker-local reusable scratch buffer for synchronous stdio getdelim reads
-   in sp_File_gets_sep. Ownership is taken into stack locals before calling
-   getdelim and returned afterward if cap <= 65536, so re-entrancy, signals,
-   and giant lines never alias or pin memory. */
+   in sp_File_gets_sep. Ownership stays in the TLS slot across sp_io_getdelim
+   (non-own_buf streams never park or run Ruby callbacks during getdelim), so
+   a signal unwinding via longjmp (SP_SIG_BLOCKING) cannot leak it; it is then
+   detached into stack locals before sp_str_alloc (which may trigger GC and
+   synchronous finalizers in SP_THREADS) and returned if cap <= 65536. */
 static SP_TLS char *sp_gets_tls_buf = NULL;
 static SP_TLS size_t sp_gets_tls_cap = 0;
+
+static inline void sp_gets_tls_trim(void) {
+  if (sp_gets_tls_cap > 65536) {
+    free(sp_gets_tls_buf);
+    sp_gets_tls_buf = NULL;
+    sp_gets_tls_cap = 0;
+  }
+}
 
 const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool chomp) {SP_GC_ROOT(f);SP_GC_ROOT_STR(sep);
   SP_IO_OPEN(f);
@@ -3377,18 +3391,16 @@ const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool 
       r = sp_io_rbuf_getdelim_str(f, delim, chomp);
       if (!r) return NULL;
     } else {
+      sp_gets_tls_trim();
+      ssize_t got = sp_io_getdelim(f, &sp_gets_tls_buf, &sp_gets_tls_cap, delim);
+      if (got < 0) {
+        sp_gets_tls_trim();
+        return NULL;
+      }
       char *buf = sp_gets_tls_buf;
       size_t bcap = sp_gets_tls_cap;
       sp_gets_tls_buf = NULL;
       sp_gets_tls_cap = 0;
-      ssize_t got = sp_io_getdelim(f, &buf, &bcap, delim);
-      if (got < 0) {
-        if (buf) {
-          if (bcap <= 65536 && !sp_gets_tls_buf) { sp_gets_tls_buf = buf; sp_gets_tls_cap = bcap; }
-          else free(buf);
-        }
-        return NULL;
-      }
       size_t n = (size_t)got;
       /* chomp strips the delimiter, and for "\n" strips a preceding "\r" too */
       if (chomp && n && (unsigned char)buf[n - 1] == (unsigned char)delim) {

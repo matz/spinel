@@ -197,6 +197,11 @@ else {
             wide = w2;
             wn = sp_fmt_binary_big(spec, sl, conv, bs, wide, wsz);
           }
+          if (wn < 0) {
+            free(wide);
+            SP_FMT_FREE();
+            sp_raise_cls("ArgumentError", wn == -2 ? "precision too big" : "width too big");
+          }
         }
         else {
         /* The sign and base flags belong to the digits, not to the %s that
@@ -264,6 +269,11 @@ else {
           if (!w2) { wn = (int)sizeof(tmp); free(wide); wide = NULL; break; }
           wide = w2;
           wn = sp_fmt_binary(spec, sl, conv, lv, wide, wsz);
+        }
+        if (wn < 0) {
+          free(wide);
+          SP_FMT_FREE();
+          sp_raise_cls("ArgumentError", wn == -2 ? "precision too big" : "width too big");
         }
       }
       }

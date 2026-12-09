@@ -1,0 +1,8 @@
+mutex: done=11 rescued=1 killed_ensure=1
+queue: nw=5,2,0 tmo=nil rescued=1 killed=1 vals=:ok,nil
+szqueue: nw=4,2,1,0 tmo=nil rescued=1 pushed=2
+condvar: tmo=nil rescued_owned=true killed=1 woken=2
+join: tmo=nil rescued=1 ok=2 main=true val=done
+fiber_thread: res=caught_ok log=child_rescued:fiber-sleep-boom,r1:yielded_after_rescue,child_ensure,r2:child_done,thread_ensure
+transfer: c:200,root_got:from_c,root_rescued:root-err,e_got:from_d,e_rescued:e-err,e_res:e_done
+ev_io: close_err=ioerror keep=ping reuse=pong

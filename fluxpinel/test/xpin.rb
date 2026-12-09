@@ -346,11 +346,92 @@ def section_commands(checks, root, _prefix, _sources)
                                             "a package has C code: "), out + err]
 end
 
+# Builds bin/NAME.rb of the project in dir with `xpin compile`, then moves
+# the binary to a directory of its own. It answers the path of the binary,
+# stderr and the status of the compile.
+def compile_to(root, dir, name)
+  _, err, st = run(XPIN, "compile", "bin/#{name}.rb", "-o", name, dir: dir)
+  away = File.join(root, "compiled-#{name}")
+  FileUtils.mkdir_p(away)
+  FileUtils.mv(File.join(dir, name), away) if File.file?(File.join(dir, name))
+  [File.join(away, name), err, st]
+end
+
+# xpin compile: a program that spinel refuses is a binary with the
+# interpreter and the files of the program, and a program that spinel
+# compiles is a binary of spinel alone. Each binary runs after the project
+# is gone.
+def section_compile(checks, root, _prefix, _sources)
+  dir = project(root, "compile")
+  args = ["Ruby", "1 + 2", "[3, 4].sum"]
+  want, = Open3.capture2("ruby", "bin/calc.rb", *args, chdir: dir)
+  want_plain, = Open3.capture2("ruby", "bin/plain.rb", "x", chdir: dir)
+  out, err, st = run(XPIN, "compile", dir: dir)
+  checks << ["failure: xpin compile with no file",
+             st.exitstatus == 1 && err == "xpin: compile takes one file (xpin compile FILE [-o OUT])\n", out + err]
+  out, err, st = run(XPIN, "compile", "bin/calc.rb", "-o", dir: dir)
+  checks << ["failure: -o with no name",
+             st.exitstatus == 1 && err == "xpin: -o needs the name of the binary (xpin compile FILE [-o OUT])\n", out + err]
+  out, err, st = run(XPIN, "compile", "--nope", "bin/calc.rb", dir: dir)
+  checks << ["failure: an option that compile does not have",
+             st.exitstatus == 1 && err == "xpin: compile has no option --nope (xpin compile FILE [-o OUT])\n", out + err]
+  out, err, st = run(XPIN, "compile", "bin/nope.rb", dir: dir)
+  checks << ["failure: a compile of no file", st.exitstatus == 1 && err == "xpin: bin/nope.rb is not a file\n", out + err]
+  File.write(File.join(dir, "bin/bad.rb"), "def broken(\nend\n")
+  out, err, st = run(XPIN, "compile", "bin/bad.rb", dir: dir)
+  checks << ["failure: a file that spinel does not read",
+             st.exitstatus == 1 && err.include?("bin/bad.rb:2: syntax error found\n") &&
+             err.end_with?("xpin: spinel failed on bin/bad.rb\n") && !File.exist?(File.join(dir, "bad")), out + err]
+  File.delete(File.join(dir, "bin/bad.rb"))
+  plain, err, st = compile_to(root, dir, "plain")
+  checks << ["compile: spinel compiles the program, and the command adds no line",
+             st.success? && err == "bin/plain.rb -> plain\n", err]
+  calc, err, st = compile_to(root, dir, "calc")
+  head = "xpin: lib/formula.rb:2: unsupported eval of a runtime string is not supported by AOT compilation " \
+         "(define the code statically)\n" \
+         "xpin: spinel does not compile that place, so the interpreter goes in the binary\n" \
+         "xpin: built calc with the interpreter in "
+  checks << ["compile: the place that spinel refuses, and the notice of the interpreter",
+             st.success? && err.start_with?(head) && err.lines.size == 3, err]
+  FileUtils.rm_rf(dir)
+  out, err, st = run(plain, "x", dir: File.dirname(plain))
+  checks << ["compile: the binary of spinel gives the output of CRuby", st.success? && out == want_plain && err.empty?, out + err]
+  out, err, st = run(calc, *args, dir: File.dirname(calc))
+  checks << ["compile: the binary with the interpreter gives the output of CRuby", st.success? && out == want && err.empty?, out + err]
+  out, err, st = run(calc, "--irb", "2", dir: File.dirname(calc))
+  checks << ["compile: the binary has no option, each argument is in ARGV",
+             st.success? && out.start_with?("hello, --irb\n2 = 2\n{\"args\":2}\n") && err.empty?, out + err]
+end
+
+# xpin compile: the binary with the interpreter reads the libraries and
+# the files of the program from the binary, and a file that only an `eval`
+# uses is in it.
+def section_compile_reads(checks, root, _prefix, _sources)
+  # a copy of its own, with where.rb as its one program
+  dir = project(root, "compile", "bin/calc.rb" => nil, "bin/plain.rb" => nil, "lib/formula.rb" => nil)
+  want_scope, = Open3.capture2("ruby", "bin/scope.rb", "x", chdir: dir)
+  where, err, st = compile_to(root, dir, "where")
+  checks << ["compile: a program with a library", st.success?, err]
+  # spinel stops at `binding` with the line of the place and no count
+  scope, err, st = compile_to(root, dir, "scope")
+  head = "xpin: bin/scope.rb:5: undefined local variable or method 'binding' for main (NameError)\n" \
+         "xpin: spinel does not compile that place, so the interpreter goes in the binary\n"
+  checks << ["compile: a place that spinel refuses with no count", st.success? && err.start_with?(head), err]
+  FileUtils.rm_rf(dir)
+  out, err, st = run(scope, "x", dir: File.dirname(scope))
+  checks << ["compile: the binary of that program gives the output of CRuby", st.success? && out == want_scope && err.empty?, out + err]
+  out, err, st = run(where, dir: File.dirname(where))
+  checks << ["compile: each file that the binary reads is in the binary",
+             st.success? && out == "\"/@fluxpinel/app/bin\"\n[]\n[]\n\"hello, 1\"\n" && err.empty?, out + err]
+  out, err, st = Open3.capture3(ENV_OF_RUN.merge("RUBYLIB" => "/nope"), where, chdir: File.dirname(where))
+  checks << ["compile: the binary does not read RUBYLIB", st.success? && out.lines[1] == "[]\n", out + err]
+end
+
 # The sections in threads, and their checks in the order of the list.
 # XPIN_TEST_SERIAL in the environment runs them one after another, to read
 # the load of one section alone.
 SECTIONS = %i[section_aot section_main section_packages section_background section_failed section_failures
-              section_commands].freeze
+              section_commands section_compile section_compile_reads].freeze
 checks = []
 Dir.mktmpdir do |root|
   root = File.realpath(root)

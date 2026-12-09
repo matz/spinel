@@ -175,6 +175,25 @@ The version has four commands. They are one binary:
 | `xpin status` | Show the progress of a build in the background. |
 | `xpin console [-- ARGS]` | Open IRB with the native part loaded. `ARGS` are options of IRB. |
 | `xpin doctor` | Check the C compiler and the files that a build needs. |
+| `xpin compile FILE [-o OUT]` | Make one binary from a Ruby file. It needs no `spin.toml`. |
+
+`xpin compile` gives the file to spinel first. A program that spinel
+compiles is a binary of spinel, with no interpreter. When spinel refuses a
+place of the program, the binary is the interpreter with the files of the
+program inside:
+
+```console
+$ xpin compile bin/calc.rb -o calc
+xpin: lib/formula.rb:2: unsupported eval of a runtime string is not supported by AOT compilation (define the code statically)
+xpin: spinel does not compile that place, so the interpreter goes in the binary
+xpin: built calc with the interpreter in 27.4 s
+$ ./calc Ruby "1 + 2"
+```
+
+The binary takes no option of `ruby`: each argument goes to `ARGV`. It
+reads no file of the program and no file of Fluxpinel when it runs, so a
+copy of the binary runs in each directory. The interpreter runs all of
+the program in such a binary.
 
 Fluxpinel has no RubyGems and no Bundler. A library comes as a package of
 spin, so that one line of `spin.toml` serves the interpreter and the

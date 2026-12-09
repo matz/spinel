@@ -92,6 +92,7 @@ static const struct fx_xpin_cmd {
   { "init",    fx_xpin_ruby,   "Write a spin.toml for the project" },
   { "add",     fx_xpin_ruby,   "Add a package to the project" },
   { "build",   fx_xpin_ruby,   "Build the native part that the settings name" },
+  { "compile", fx_xpin_ruby,   "Make one binary from a Ruby file" },
   { "run",     fx_xpin_ruby,   "Run the program the fastest way that is ready" },
   { "check",   fx_xpin_ruby,   "Show the step of the project and what stops the next one" },
   { "status",  fx_xpin_ruby,   "Show the progress of a build in the background" },

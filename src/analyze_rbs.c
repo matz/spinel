@@ -2687,6 +2687,22 @@ static void check_strict_rbs_contradictions(Compiler *c) {
   strict_rbs_check_calls(c);
   if (c->rbs && c->rbs->seed_bad) exit(1);
 }
+/* Does a version that entry e runs, other than method mi, take a value of type val as its parameter i? e hands every
+   version what its calls pass, and only one runs: in `class Lazy < Set` under an `if`, Lazy's store(Integer, ...) or,
+   where the body has not run, Set's store(String, ...). What one of them takes is no contradiction of the other's
+   signature, whose arm raises TypeError at run time if such a value reaches it. */
+static int seed_entry_arm_takes(Compiler *c, int e, int mi, int i, TyKind val) {
+  int to[VER_MAX_ARMS + 1], n = ver_entry_targets(c, e, to, NULL);
+  for (int k = 0; k < n; k++) {
+    if (to[k] < 0 || to[k] == mi || i >= c->scopes[to[k]].nparams) continue;
+    Scope *t = &c->scopes[to[k]];
+    LocalVar *lv = t->pnames[i] ? scope_local(t, t->pnames[i]) : NULL;
+    if (!lv) continue;
+    TyKind slot = lv->rbs_type != TY_UNKNOWN ? lv->rbs_type : lv->type;
+    if (slot == TY_POLY || !seed_contradicts(c, slot, val, 0)) return 1;
+  }
+  return 0;
+}
 
 void check_seed_contradictions(Compiler *c) {
   if (g_opt_strict_rbs) { check_strict_rbs_contradictions(c); return; }
@@ -2957,6 +2973,7 @@ void check_seed_contradictions(Compiler *c) {
       if (slot == TY_POLY_ARRAY &&
           (ty_is_prim_array(val))) continue;
       if (!seed_contradicts(c, slot, val, 0)) continue;
+      if (in && in->entry != ENTRY_NONE && seed_entry_arm_takes(c, (int)(in - c->scopes), mi, i, val)) continue;
       /* An arm of a runtime-name send (`send(name, h)`, `method(name).call(h)`)
          runs only when the name selects this method, and the arm set holds
          every method the program names anywhere. Judging the arm as a call

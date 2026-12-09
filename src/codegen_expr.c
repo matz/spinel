@@ -1633,6 +1633,51 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
   int may_private = nt_ignore_visibility(nt, id);
   int rvis = may_private ? SP_VIS_PUBLIC : method_vis_for_caller(c, id, cid, attr);
   int wvis = may_private ? SP_VIS_PUBLIC : method_vis_for_caller(c, id, cid, wn);
+  /* A protected half whose owner is below the caller's class is open when self is an instance of the owner, which
+     the run time tells (cplan_protected_self_below): the pair is written twice, closed (the half raises) under the
+     test and open after it. */
+  static int orw_open_id = -1;
+  if (!may_private && orw_open_id != id && g_prot_declared != id) {
+    int sv_pd1 = g_prot_declared; g_prot_declared = id;
+    int rdv = method_vis_for_caller(c, id, cid, attr), wdv = method_vis_for_caller(c, id, cid, wn);
+    g_prot_declared = sv_pd1;
+    const char *half = rdv != rvis ? attr : wdv != wvis ? wn : NULL;
+    int owner = -1;
+    Buf cond = {0};
+    if (half && cplan_method_vis(c, id, cid, half, 0, &owner) == SP_VIS_PROTECTED &&
+        protected_self_cond(c, id, owner, cid, &cond)) {
+      Buf closed = {0}, cpre = {0}, open = {0}, opre = {0};
+      Buf *sv_pre = g_pre;
+      int sv_pd2 = g_prot_declared; g_prot_declared = id;
+      g_pre = &cpre;
+      int okc = emit_call_or_write_via_methods(c, id, is_or, &closed);
+      g_prot_declared = sv_pd2;
+      orw_open_id = id;
+      g_pre = &opre;
+      int oko = emit_call_or_write_via_methods(c, id, is_or, &open);
+      orw_open_id = -1;
+      g_pre = sv_pre;
+      if (okc && oko) {
+        emit_protected_self_split(cond.p, &closed, &cpre, &open, &opre, b);
+        free(cond.p); free(closed.p); free(cpre.p); free(open.p); free(opre.p);
+        return 1;
+      }
+      /* (two attr halves: the open form is the field store its caller writes. The closed form goes ahead of the
+         statement, under the test.) */
+      if (okc && !oko) {
+        emit_indent(g_pre, g_indent); buf_printf(g_pre, "if (%s) {\n", cond.p);
+        if (cpre.p) buf_puts(g_pre, cpre.p);
+        emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "(void)%s;\n", closed.p ? closed.p : "0");
+        emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+        free(cond.p); free(closed.p); free(cpre.p); free(open.p); free(opre.p);
+        return 0;
+      }
+      free(closed.p); free(cpre.p); free(open.p); free(opre.p);
+      rvis = rdv; wvis = wdv;
+    }
+    else if (half) { rvis = rdv; wvis = wdv; }
+    free(cond.p);
+  }
   /* No reader at all -- no method, no attribute, no method_missing to
      answer it -- is the reader call's NoMethodError, raised before the
      value runs. The field-store way below has no ivar to store into. */

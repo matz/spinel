@@ -1680,6 +1680,11 @@ int cplan_protected_owner_open(Compiler *c, int caller, int singleton, int owner
    (cplan_block_self_untold) */
 enum { CPLAN_SELF_UNKNOWN = -2 };
 int cplan_protected_caller(Compiler *c, int id, int caller);
+extern int g_prot_declared;
+/* Is OWNER, a protected method's class, a proper descendant of call id's caller (a method of an instance, an explicit
+   receiver): the caller's self may be an instance of OWNER at run time. RCV is the receiver's class (-1: not
+   told), whose method_missing takes the refused call. */
+int cplan_protected_self_below(Compiler *c, int id, int owner, int rcv);
 /* The facts of the tree alone cplan_block_self_untold asks of its caller:
    takes, may the program define a method nm (or a method_missing);
    subclassed, may a class of the program's have the class whose class

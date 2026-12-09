@@ -632,6 +632,9 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
       return 1;
     }
     free(vb.p);
+    /* ... and a protected one whose owner is below the caller's class raises under the test of self, ahead of
+       the body */
+    if (as_expr ? g_pre != NULL : 1) emit_protected_self_closed_ahead(c, id, as_expr ? g_pre : b, as_expr ? g_indent : indent);
   }
   /* A `return` inside the yielding method used to bail here -- but a bailed
      block call falls back to a plain function call against a symbol that is
@@ -3371,8 +3374,13 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
     int v = view_push(c, recv, ty_object(k));  /* so the inline entry classifies the receiver */
     size_t before = sw.len;
     int rv = result >= 0 ? view_push(c, id, TY_POLY) : -1;
+    /* an arm's value form: the raise under the test of self goes in the arm, ahead of the store, where the arm's
+       receiver is declared (the inlined value's own goes to the caller's prelude, outside the switch) */
+    int sv_gid = g_prot_guard_id;
+    if (result >= 0 && emit_protected_self_closed_ahead(c, id, &sw, indent + 1)) g_prot_guard_id = id;
     if (result >= 0) buf_printf(&sw, "_t%d = ", result);
     int armed = emit_inline_call_x(c, id, &sw, indent + 1, result >= 0);
+    g_prot_guard_id = sv_gid;
     if (result >= 0) { buf_puts(&sw, ";\n"); view_pop(c, rv); }
     int empty = !armed || sw.len == before;
     g_inline_recv_expr = sv_expr;

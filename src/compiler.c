@@ -8050,9 +8050,7 @@ const char *comp_class_base_display_fn(Compiler *c) {
    none. The call plan answers it at node
    site, the class constant a puts prints; -1 for the table behind the run-time
    dispatcher, which no call stands behind. */
-int cls_user_display_mi(Compiler *c, int site, int k, const char *nm) {
-  if (k < 0 || k >= c->nclasses || is_builtin_reopen(c->classes[k].name)) return -1;
-  int mi = cplan_implied_target(c, ic_operand_host(c, site), site, k, nm, CT_CMETHOD, NULL);
+static int cls_display_mi_ok(Compiler *c, int mi, const char *nm) {
   if (mi < 0) return -1;
   const Scope *s = &c->scopes[mi];
   if (!s->reachable || s->yields) return -1;
@@ -8060,9 +8058,20 @@ int cls_user_display_mi(Compiler *c, int site, int k, const char *nm) {
     return -1;
   return mi;
 }
+int cls_user_display_mi(Compiler *c, int site, int k, const char *nm) {
+  if (k < 0 || k >= c->nclasses || is_builtin_reopen(c->classes[k].name)) return -1;
+  return cls_display_mi_ok(c, cplan_implied_target(c, ic_operand_host(c, site), site, k, nm, CT_CMETHOD, NULL), nm);
+}
+/* ...the method a builtin class or module value displays by (sp_class_user_to_s and the like): the reopened Class's
+   own instance method (cls 1), or the reopened Module's (cls 0), as their copies run on it (reopen_copy_cmethod) */
+int cls_reopen_display_mi(Compiler *c, int cls, const char *nm) {
+  int k = cls ? comp_core_class(c, CORE_CLASS_REOPEN) : module_reopen_class(c);
+  int mi = cls_display_mi_ok(c, reopen_copy_cmethod(c, -1, k, nm, 1), nm);
+  return mi >= 0 && cmethod_takes_self_cls(c, &c->scopes[mi]) ? mi : -1;
+}
 int prog_has_cls_user_display(Compiler *c, const char *nm) {
   for (int k = 0; k < c->nclasses; k++) if (cls_user_display_mi(c, -1, k, nm) >= 0) return 1;
-  return 0;
+  return cls_reopen_display_mi(c, 1, nm) >= 0 || cls_reopen_display_mi(c, 0, nm) >= 0;
 }
 /* ... and for to_s, the table behind the program's own class method to_s */
 const char *comp_class_display_fn(Compiler *c) {

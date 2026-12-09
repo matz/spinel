@@ -26567,14 +26567,7 @@ int pp_prints_by_rt(Compiler *c) {
    with that method run on it. Class's comes first for a class, as CRuby's
    ancestors have it. */
 static void emit_builtin_cls_reopen_display(Compiler *c, const char *nm, Buf *b) {
-  int kmi[2] = { -1, -1 };   /* (Class's, Module's) */
-  for (int k = 0; k < c->nclasses; k++) {
-    const char *kn = c->classes[k].name;
-    int w = !kn ? -1 : sp_streq(kn, "Class") ? 0 : sp_streq(kn, "Module") ? 1 : -1;
-    if (w < 0 || kmi[w] >= 0) continue;
-    int mi = cls_user_display_mi(c, -1, k, nm);
-    if (mi >= 0 && cmethod_takes_self_cls(c, &c->scopes[mi])) kmi[w] = mi;
-  }
+  int kmi[2] = { cls_reopen_display_mi(c, 1, nm), cls_reopen_display_mi(c, 0, nm) };   /* (Class's, Module's) */
   if (kmi[0] < 0 && kmi[1] < 0) return;
   buf_puts(b, "if(c.cls_id<0&&!sp_class_nil_p(c)&&!sp_class_sclass_p(c)){");
   for (int w = 0; w < 2; w++) {

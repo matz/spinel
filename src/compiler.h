@@ -2727,6 +2727,7 @@ int comp_class_kw_init(Compiler *c, int ci);   /* inspects with the keyword_init
 const char *comp_class_inspect_suffix(Compiler *c, int ci, const char *name);   /* a keyword-init Struct class's inspect suffix, else "" */
 const char *comp_class_base_display_fn(Compiler *c);
 int cls_user_display_mi(Compiler *c, int site, int k, const char *nm);
+int cls_reopen_display_mi(Compiler *c, int cls, const char *nm);   /* a builtin class value's: the reopened Class's (cls) or Module's */
 int prog_has_cls_user_display(Compiler *c, const char *nm);
 /* Does the program make a handle of class Socket (Socket.new, .pair,
    .for_fd ...)? Only then can an accept meet a Socket server, whose
@@ -2875,7 +2876,8 @@ const char *time_strict_parser_call(Compiler *c, int id);
    directly in); ignored for constant receivers. */
 int        class_eval_reopen_class(Compiler *c, int id, int enclosing_class);
 int        class_reopen_cmethod(Compiler *c, int call, int recv, const char *name); /* a method the program adds to Class (or to Module), run by `call` (-1: no call) */
-int        module_reopen_class(Compiler *c);   /* the `class Module` reopening, or -1 */
+int        module_reopen_class(Compiler *c);
+int        reopen_copy_cmethod(Compiler *c, int call, int k, const char *name, int own);   /* a reopening's copy of a Class or Module instance method, not its `def self.x` */   /* the `class Module` reopening, or -1 */
 int        class_reopen_own_cmethod(Compiler *c, int si);   /* scope si is either reopening's own copy of its method */
 int        module_const_class_cmethod(Compiler *c, int call, int ci, const char *name);   /* `Module.x`: Class's copy where both reopenings give x */
 int        comp_ivar_index(ClassInfo *ci, const char *name);  /* -1 if none */

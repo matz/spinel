@@ -2154,6 +2154,16 @@ static int kwh_elem_named(Compiler *c, int kwn, const int *kwels, const char *pn
 }
 int emit_reopen_arm_test(Compiler *c, int kmi, const char *name, const char *cls,
                                 const char *raise, Buf *b) {
+  /* (the Class reopening's own singleton method, a `def self.x` or a module
+     it extends: Class itself answers it, no other class, reopen_copy_cmethod) */
+  int rc0 = comp_core_class(c, CORE_CLASS_REOPEN);
+  if (rc0 >= 0 && kmi >= 0 && c->scopes[kmi].class_id == rc0 && reopen_copy_cmethod(c, -1, rc0, name, 0) != kmi) {
+    char tt[512];
+    snprintf(tt, sizeof tt, "!sp_class_nil_p(%s) && !sp_class_sclass_p(%s) && (%s).cls_id == %d", cls, cls, cls, builtin_class_id("Class"));
+    if (raise) buf_printf(b, " default: if (!(%s)) { %s; break; } ", tt, raise);
+    else buf_printf(b, "(%s) ? ", tt);
+    return 1;
+  }
   if (kmi != class_reopen_cmethod(c, -1, -1, name)) return 0;
   /* a core class, or a program's class whose own class methods (its chain's)
      do not define the name otherwise: a class value self in an included
@@ -2165,8 +2175,9 @@ int emit_reopen_arm_test(Compiler *c, int kmi, const char *name, const char *cls
   class_value_key(c, -1, pv, key, sizeof key);
   int rc = comp_core_class(c, CORE_CLASS_REOPEN), kdef = c->scopes[kmi].def_node;
   /* (the Module reopening's method a module answers by too, the Class
-     reopening's only a class: Class's answers ahead of it for a class) */
-  int mod_ok = rc < 0 || call_target(c, -1, rc, name, CT_OWN | CT_CMETHOD, NULL) < 0;
+     reopening's only a class: Class's answers ahead of it for a class. The
+     Class reopening's copy of Module's method is Module's) */
+  int mod_ok = rc < 0 || reopen_copy_cmethod(c, -1, rc, name, 1) < 0;
   buf_printf(&t, "!sp_class_nil_p(%s)%s%s%s && ((%s).cls_id < 0 || ((%s).cls_id != SP_CLASS_BY_NAME",
              cls, mod_ok ? "" : " && !sp_class_is_module_val(", mod_ok ? "" : cls, mod_ok ? "" : ")", cls, cls);
   mtab_enter(c);   /* (the candidate owner of the classes whose class side answers name otherwise: every class is asked by design, no call's question) */

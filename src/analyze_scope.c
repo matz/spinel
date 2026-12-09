@@ -1260,6 +1260,31 @@ int module_reopen_class(Compiler *c) {
   int k = comp_core_class(c, CORE_MODULE);
   return k >= 0 && sp_streq(c->classes[k].name, "Module") && c->classes[k].enclosing_class < 0 ? k : -1;
 }
+/* ...the class-side copy reopening k (the Class one or the Module one) holds of
+   an instance method of Class, or of Module, which register_extends makes on it
+   as on every class and module: name's, or -1. Not a `def self.x` of the
+   reopening's, which Class or Module itself answers and no other class or
+   module does. own: an instance method of k's alone (the Class reopening's own,
+   not its copy of Module's) */
+int reopen_copy_cmethod(Compiler *c, int call, int k, const char *name, int own) {
+  int mi = k >= 0 && name ? call_target(c, call, k, name, CT_OWN | CT_CMETHOD, NULL) : -1;
+  if (mi < 0) return -1;
+  int r[2] = { comp_core_class(c, CORE_CLASS_REOPEN), module_reopen_class(c) };
+  for (int i = 0; i < 2; i++) {
+    if (r[i] < 0 || (own && r[i] != k)) continue;
+    int src = call_target(c, -1, r[i], name, 0, NULL);
+    if (src >= 0 && c->scopes[src].def_node == c->scopes[mi].def_node) return mi;
+  }
+  /* (a module prepended or included into the reopening, which its copies
+     stand for too; not one the reopening extends, which is Class's or
+     Module's own singleton method, as a `def self.x` is) */
+  const Scope *s = &c->scopes[mi];
+  int om = s->origin_module_ci - 1;
+  if (own || !s->is_extend_copy || om < 0 || om == k) return -1;
+  const ClassInfo *kc = &c->classes[k];
+  for (int e = 0; e < kc->nextended_mods; e++) if (kc->extended_mods[e] == om) return -1;
+  return mi;
+}
 /* ...a method the program adds to Class, or to Module, on a builtin class
    constant (a builtin module's, Module's alone): the reopening's own copy,
    which register_extends makes on it, as on each class and module of the
@@ -1274,9 +1299,14 @@ int class_reopen_cmethod(Compiler *c, int call, int recv, const char *name) {
     int ci = cn ? const_node_class_index(c, recv) : -1;
     if (!cn || !builtin_class_id(cn) || (ci >= 0 && call_target(c, call, ci, name, CT_CMETHOD, NULL) >= 0)) return -1;
     is_mod = is_builtin_module_name(cn);
+    /* (`Class.x`: the Class reopening's own singleton method too, a `def self.x` or a module it extends) */
+    if (cm >= 0 && sp_streq(cn, "Class")) {
+      int own = call_target(c, call, cm, name, CT_OWN | CT_CMETHOD, NULL);
+      if (own >= 0) return own;
+    }
   }
-  int r = cm >= 0 && !is_mod ? call_target(c, call, cm, name, CT_OWN | CT_CMETHOD, NULL) : -1;
-  return r >= 0 || mm < 0 ? r : call_target(c, call, mm, name, CT_OWN | CT_CMETHOD, NULL);
+  int r = cm >= 0 && !is_mod ? reopen_copy_cmethod(c, call, cm, name, 0) : -1;
+  return r >= 0 || mm < 0 ? r : reopen_copy_cmethod(c, call, mm, name, 0);
 }
 /* `Module.x` where the Class reopening and the Module reopening both give
    x: Module is a Class, so Class's answers ahead of Module's, whose copy on

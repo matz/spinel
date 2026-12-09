@@ -576,7 +576,7 @@ static int hdr_cp_cmp(const void *a, const void *b) { int x = *(const int *)a, y
 static int const_node_names_header(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   /* (the parent map would answer, but it walks the whole table after each edit; the headers are few) */
-  if (!c->hdr_cp || c->hdr_cp_count != nt->count || c->hdr_cp_ver != nt->version || c->hdr_cp_edits != nt->edits) {
+  if (!c->hdr_cp || c->hdr_cp_ver != nt->const_ver) {
     int ncl = 0, nmo = 0;
     const int *cl = nt_nodes_of_kind(nt, NK_ClassNode, &ncl);
     const int *mo = nt_nodes_of_kind(nt, NK_ModuleNode, &nmo);
@@ -586,7 +586,7 @@ static int const_node_names_header(Compiler *c, int id) {
     for (int i = 0; i < nmo; i++) v[n++] = nt_ref(nt, mo[i], "constant_path");
     qsort(v, (size_t)n, sizeof(int), hdr_cp_cmp);
     c->hdr_cp = v; c->hdr_cp_n = n;
-    c->hdr_cp_count = nt->count; c->hdr_cp_ver = nt->version; c->hdr_cp_edits = nt->edits;
+    c->hdr_cp_ver = nt->const_ver;
   }
   return bsearch(&id, c->hdr_cp, (size_t)c->hdr_cp_n, sizeof(int), hdr_cp_cmp) != NULL;
 }
@@ -819,7 +819,11 @@ int const_node_class_ref(Compiler *c, int id) {
   for (int d = 0; src >= 0 && d < 8; d++) {
     if (src < c->node_cap && c->node_class_epoch[src] == UINT32_MAX) {
       int r = c->node_class[src];
-      comp_node_set_class(c, id, r);
+      if (id >= c->node_cap) comp_grow_node_arrays(c);
+      if (id < c->node_cap) {
+        c->node_class[id] = r;
+        c->node_class_epoch[id] = UINT32_MAX;
+      }
       return CLASS_REF_IS_CORE(r) ? comp_class_ref_from_core(c, CLASS_REF_TO_CORE(r)) : r;
     }
     src = nt_clone_source(nt, src);
@@ -1371,19 +1375,20 @@ static int const_path_write_reaches(Compiler *c, int t, int k) {
    Compiler (c->const_writes): const_path_misses_toplevel, the builtin
    names and a constant read's nil question each walked every write. */
 struct ConstWrites {
-  const NodeTable *nt; unsigned ver; int count, gen;
+  const NodeTable *nt; unsigned cver; unsigned long csets; int gen, nclasses;
   ANameHash names;
-  int *head[2], cap, *next;
+  int *head[2], cap, *next, next_cap;
+  int *listed, nlisted, clisted;
 };
 void const_writes_free(Compiler *c) {
   struct ConstWrites *cw = c->const_writes;
   if (!cw) return;
   anh_free(&cw->names);
-  free(cw->head[0]); free(cw->head[1]); free(cw->next); free(cw);
+  free(cw->head[0]); free(cw->head[1]); free(cw->next); free(cw->listed); free(cw);
   c->const_writes = NULL;
 }
 static void cw_add(struct ConstWrites *cw, int list, const char *nm, int node) {
-  if (!nm || cw->next[node] != -2) return;
+  if (!nm || node < 0 || node >= cw->next_cap || cw->next[node] != -2) return;
   int k = anh_find(&cw->names, nm);
   if (k < 0) {
     anh_add(&cw->names, nm); k = cw->names.n - 1;
@@ -1397,18 +1402,32 @@ static void cw_add(struct ConstWrites *cw, int list, const char *nm, int node) {
   }
   cw->next[node] = cw->head[list][k];
   cw->head[list][k] = node;
+  if (cw->nlisted >= cw->clisted) {
+    cw->clisted = cw->clisted ? cw->clisted * 2 : 64;
+    cw->listed = sp_xrealloc(cw->listed, sizeof(int) * (size_t)cw->clisted);
+  }
+  cw->listed[cw->nlisted++] = node;
 }
-/* The index, rebuilt when the tree or the keys changed */
+/* The index, rebuilt only when constant-write/target nodes or key mappings changed */
 static struct ConstWrites *const_writes_of(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (!c->const_writes) c->const_writes = sp_xcalloc(1, sizeof *c->const_writes);
   struct ConstWrites *cw = c->const_writes;
-  if (cw->nt != nt || cw->ver != nt->version || cw->count != nt->count || cw->gen != elab_const_keys_gen(c)) {
+  int kgen = elab_const_keys_gen(c);
+  if (cw->nt != nt || cw->cver != nt->const_ver || cw->gen != kgen ||
+      cw->csets != c->node_class_sets || cw->nclasses != c->nclasses) {
     anh_free(&cw->names); memset(&cw->names, 0, sizeof cw->names);
-    free(cw->next);
-    cw->next = sp_xmalloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
-    for (int n = 0; n < nt->count; n++) cw->next[n] = -2;   /* not listed */
-    cw->nt = nt; cw->ver = nt->version; cw->count = nt->count; cw->gen = elab_const_keys_gen(c);
+    for (int i = 0; i < cw->nlisted; i++) cw->next[cw->listed[i]] = -2;
+    cw->nlisted = 0;
+    if (nt->count > cw->next_cap) {
+      int ncap = cw->next_cap ? cw->next_cap * 2 : 256;
+      while (ncap < nt->count) ncap *= 2;
+      cw->next = sp_xrealloc(cw->next, sizeof(int) * (size_t)ncap);
+      for (int n = cw->next_cap; n < ncap; n++) cw->next[n] = -2;
+      cw->next_cap = ncap;
+    }
+    cw->nt = nt; cw->cver = nt->const_ver; cw->gen = kgen;
+    cw->csets = c->node_class_sets; cw->nclasses = c->nclasses;
     static const NodeKind writes[] = { NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode,
                                        NK_ConstantOperatorWriteNode, NK_ConstantTargetNode };
     for (int i = 0; i < 5; i++)
@@ -1446,7 +1465,7 @@ int const_writes_next(Compiler *c, int node) {
    Comparable as String::NAME, into Enumerable as Array::NAME: the ancestors
    of a builtin without constants are builtins too, and the program's
    reopenings are all they can add. */
-struct BuiltinGiven { const NodeTable *nt; unsigned ver, mixins; int ncls, ncon, dynamic; const int *cbody; ANameHash names; };
+struct BuiltinGiven { const NodeTable *nt; unsigned ver, raw_ver, mixins; int ncls, ncon, dynamic, built_clean; const int *cbody; ANameHash names; };
 void builtin_given_free(Compiler *c) {
   if (!c->builtin_given) return;
   anh_free(&c->builtin_given->names);
@@ -1530,18 +1549,38 @@ static void builtin_given_build(Compiler *c, struct BuiltinGiven *g) {
 }
 /* stale when the tree, the class table, a mixin recorded after the classes
    were counted (c->mixin_gen) or the class-body map changed */
+static int bg_swaps_harmless(const NodeTable *nt) {
+  if (nt->str_swap_overflow) return 0;
+  for (int i = 0; i < nt->nstr_swaps; i++) {
+    const NtStrSwap *sw = &nt->str_swaps[i];
+    NodeKind k = nt_kind(nt, sw->id);
+    if (k == NK_CallNode) {
+      if ((sw->old_val && is_mixin_call(sw->old_val)) ||
+          (sw->new_val && is_mixin_call(sw->new_val))) return 0;
+    } else {
+      return 0;
+    }
+  }
+  return 1;
+}
 static int program_gives_builtin_const(Compiler *c, const char *nm) {
   struct BuiltinGiven *g = c->builtin_given;
   if (!g) {
     g = c->builtin_given = sp_xcalloc(1, sizeof *g);
     if (!g) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   }
-  if (g->nt != c->nt || g->ver != c->nt->version || g->ncls != c->nclasses || g->ncon != c->nconsts || g->mixins != c->mixin_gen ||
-      g->cbody != c->node_cbody) {
+  const NodeTable *nt = c->nt;
+  unsigned nver = nt->version - nt->str_swap_ver;
+  int hit = g->nt == nt && g->ncls == c->nclasses && g->ncon == c->nconsts &&
+            g->mixins == c->mixin_gen && g->cbody == c->node_cbody &&
+            (g->raw_ver == nt->version || (g->built_clean && g->ver == nver && bg_swaps_harmless(nt)));
+  if (!hit) {
     anh_free(&g->names);
     memset(&g->names, 0, sizeof g->names);
     g->dynamic = 0;
-    g->nt = c->nt; g->ver = c->nt->version; g->ncls = c->nclasses; g->ncon = c->nconsts; g->mixins = c->mixin_gen; g->cbody = c->node_cbody;
+    g->nt = nt; g->ver = nver; g->raw_ver = nt->version;
+    g->built_clean = (nt->nstr_swaps == 0 && !nt->str_swap_overflow);
+    g->ncls = c->nclasses; g->ncon = c->nconsts; g->mixins = c->mixin_gen; g->cbody = c->node_cbody;
     builtin_given_build(c, g);
   }
   return g->dynamic || anh_has(&g->names, nm);

@@ -1889,9 +1889,8 @@ typedef struct {
      (share.h) are rebuilt as the
      analysis goes for the questions still asked of them. */
   /* the constant_path of every class and module header, sorted (const_node_names_header), and the table it was read from */
-  int *hdr_cp, hdr_cp_n, hdr_cp_count;
+  int *hdr_cp, hdr_cp_n;
   unsigned hdr_cp_ver;
-  unsigned long hdr_cp_edits;
   /* respond_to_missing_defined's answer, 1 + it (0 unasked), and the state it read: the tree's (count, version,
      edits) and the class tables' comp_name_reader_any keys on */
   struct { int ans, nodefs, obj_rtm, count, ncls; unsigned version, tgen, shape; unsigned long edits; } rtm_memo;

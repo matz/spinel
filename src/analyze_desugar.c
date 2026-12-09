@@ -12456,6 +12456,12 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       }
       else if (splat_src < 0 && !rest_variadic && !builtin_recv && !sock_name &&
           dsend_defined_arity_excludes(c, use[k], nrest)) { dsend_note_arity_miss(&amiss, use[k]); continue; }
+      /* (a public_send reaches no Kernel function on self, which the arm
+         below would make the bare call: Kernel's are private, and the
+         send's miss raises NoMethodError, which names the method private) */
+      if (sp_streq(nm, "public_send") && recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && !sock_name &&
+          (is_kernel_module_function(use[k]) || kernel_private_method(use[k])) && !dsend_self_may_define(c, id, use[k]))
+        continue;
       /* (an arm with no argument has no arguments
          node, as the literal call it stands for has none: the String
          routes ask for the absence of one, and an empty node made a reader

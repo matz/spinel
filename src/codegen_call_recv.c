@@ -20491,7 +20491,9 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
       /* ...and a Range of objects (Dates) steps by its begin's own `+ n`
          (sp_orange_send), which no face arm serves */
       buf_printf(b, "); else if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OBJ_RANGE && _t%d.v.p) "
-                    "_t%d = sp_orange_send((sp_ObjRange *)_t%d.v.p, \"step\", 1, ", tv, tv, tv, tr, tv);
+                    "_t%d = sp_orange_send((sp_ObjRange *)_t%d.v.p, \"%s\", 1, ", tv, tv, tv, tr, tv,
+                 /* (a `%` the desugar renamed step keeps its label: step_pct) */
+                 sp_streq(name, "%") || nt_int(nt, id, "step_pct", 0) ? "%" : "step");
       emit_boxed(c, argv[0], b);
       buf_printf(b, "); else _t%d = ", tr);
       int slot = view_bind_temp(recv, tv);

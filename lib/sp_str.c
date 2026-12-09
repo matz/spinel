@@ -2245,43 +2245,26 @@ const char *sp_str_delete_n(const char *s, const char **chars, sp_int n) {
     sp_cset_multi_free(&cm);
     return sp_str_filter_bytes(s, bl, cm.tab, bin);
   }
-  char *r;
-  if (bl <= 1024) {
-    char sb[1024];
-    size_t m = 0;
-    const char *p = s, *pe = s + bl;
-    while (p < pe) {
-      uint32_t cp;
-      int cn = sp_utf8_decode(p, &cp);
-      int in_set = cp < 256 ? cm.tab[cp] : sp_cset_multi_has_hi(&cm, cp);
-      if (!in_set) { memcpy(sb + m, p, (size_t)cn); m += (size_t)cn; }
-      p += cn;
-    }
-    sp_cset_multi_free(&cm);
-    r = sp_str_alloc(m);
-    if (m) memcpy(r, sb, m);
-  } else {
-    size_t out_len = 0;
-    const char *p = s, *pe = s + bl;
-    while (p < pe) {
-      uint32_t cp;
-      int cn = sp_utf8_decode(p, &cp);
-      int in_set = cp < 256 ? cm.tab[cp] : sp_cset_multi_has_hi(&cm, cp);
-      if (!in_set) out_len += (size_t)cn;
-      p += cn;
-    }
-    r = sp_str_alloc(out_len);
-    size_t m = 0;
-    p = s; pe = s + bl;
-    while (p < pe) {
-      uint32_t cp;
-      int cn = sp_utf8_decode(p, &cp);
-      int in_set = cp < 256 ? cm.tab[cp] : sp_cset_multi_has_hi(&cm, cp);
-      if (!in_set) { memcpy(r + m, p, (size_t)cn); m += (size_t)cn; }
-      p += cn;
-    }
-    sp_cset_multi_free(&cm);
+  char sb[1024];
+  char *buf = sb;
+  if (bl > sizeof(sb)) {
+    if (bl > SIZE_MAX - 1) { sp_cset_multi_free(&cm); sp_oom_die(); }
+    buf = (char *)malloc(bl + 1);
+    if (!buf) { sp_cset_multi_free(&cm); sp_oom_die(); }
   }
+  size_t m = 0;
+  const char *p = s, *pe = s + bl;
+  while (p < pe) {
+    uint32_t cp;
+    int cn = sp_utf8_decode(p, &cp);
+    int in_set = cp < 256 ? cm.tab[cp] : sp_cset_multi_has_hi(&cm, cp);
+    if (!in_set) { memcpy(buf + m, p, (size_t)cn); m += (size_t)cn; }
+    p += cn;
+  }
+  sp_cset_multi_free(&cm);
+  char *r = sp_str_alloc(m);
+  if (m) memcpy(r, buf, m);
+  if (buf != sb) free(buf);
   return r;
 }
 const char *sp_str_delete(const char *s, const char *chars) {
@@ -2407,48 +2390,28 @@ const char *sp_str_squeeze_n(const char *s, const char **chars, sp_int n) {
     else sp_str_mark_ascii7(r);
     return r;
   }
-  if (bl <= 1024) {
-    char sb[1024];
-    size_t m = 0;
-    uint32_t prev = 0xFFFFFFFFu;
-    const char *p = s, *pe = s + bl;
-    while (p < pe) {
-      uint32_t cp;
-      int cn = sp_utf8_decode(p, &cp);
-      int in_set = cp < 256 ? cm.tab[cp] : sp_cset_multi_has_hi(&cm, cp);
-      if (!in_set) { memcpy(sb + m, p, (size_t)cn); m += (size_t)cn; prev = 0xFFFFFFFFu; }
-      else if (cp != prev) { memcpy(sb + m, p, (size_t)cn); m += (size_t)cn; prev = cp; }
-      p += cn;
-    }
-    sp_cset_multi_free(&cm);
-    r = sp_str_alloc(m);
-    if (m) memcpy(r, sb, m);
-  } else {
-    size_t out_len = 0;
-    uint32_t prev = 0xFFFFFFFFu;
-    const char *p = s, *pe = s + bl;
-    while (p < pe) {
-      uint32_t cp;
-      int cn = sp_utf8_decode(p, &cp);
-      int in_set = cp < 256 ? cm.tab[cp] : sp_cset_multi_has_hi(&cm, cp);
-      if (!in_set) { out_len += (size_t)cn; prev = 0xFFFFFFFFu; }
-      else if (cp != prev) { out_len += (size_t)cn; prev = cp; }
-      p += cn;
-    }
-    r = sp_str_alloc(out_len);
-    size_t m = 0;
-    prev = 0xFFFFFFFFu;
-    p = s; pe = s + bl;
-    while (p < pe) {
-      uint32_t cp;
-      int cn = sp_utf8_decode(p, &cp);
-      int in_set = cp < 256 ? cm.tab[cp] : sp_cset_multi_has_hi(&cm, cp);
-      if (!in_set) { memcpy(r + m, p, (size_t)cn); m += (size_t)cn; prev = 0xFFFFFFFFu; }
-      else if (cp != prev) { memcpy(r + m, p, (size_t)cn); m += (size_t)cn; prev = cp; }
-      p += cn;
-    }
-    sp_cset_multi_free(&cm);
+  char sb[1024];
+  char *buf = sb;
+  if (bl > sizeof(sb)) {
+    if (bl > SIZE_MAX - 1) { sp_cset_multi_free(&cm); sp_oom_die(); }
+    buf = (char *)malloc(bl + 1);
+    if (!buf) { sp_cset_multi_free(&cm); sp_oom_die(); }
   }
+  size_t m = 0;
+  uint32_t prev = 0xFFFFFFFFu;
+  const char *p = s, *pe = s + bl;
+  while (p < pe) {
+    uint32_t cp;
+    int cn = sp_utf8_decode(p, &cp);
+    int in_set = cp < 256 ? cm.tab[cp] : sp_cset_multi_has_hi(&cm, cp);
+    if (!in_set) { memcpy(buf + m, p, (size_t)cn); m += (size_t)cn; prev = 0xFFFFFFFFu; }
+    else if (cp != prev) { memcpy(buf + m, p, (size_t)cn); m += (size_t)cn; prev = cp; }
+    p += cn;
+  }
+  sp_cset_multi_free(&cm);
+  r = sp_str_alloc(m);
+  if (m) memcpy(r, buf, m);
+  if (buf != sb) free(buf);
   return r;
 }
 const char *sp_str_squeeze_chars(const char *s, const char *cs) {

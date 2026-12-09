@@ -3215,7 +3215,7 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
     if (vt == TY_RATIONAL || vt == TY_INT) {
       const char *fn = op[0] == '+' ? "add" : op[0] == '-' ? "sub" : op[0] == '*' ? "mul" : "div";
       buf_printf(b, "%s = sp_rational_%s(%s, ", lval, fn, lv_op_assign_src(c, lval, t, cap, rtn, sizeof rtn));
-      emit_rat_coerce(c, v, b);
+      emit_rat_arith_operand(c, v, b);
       buf_puts(b, ");\n");
       return;
     }
@@ -11674,12 +11674,13 @@ void *hc_iter_begin(Compiler *c, int id, Buf **bp) {
   snprintf(h->r.mark, sizeof h->r.mark, "/*@HCR%d@*/", h->r.id);
   h->out = *bp;
   h->c = c; h->id = id; h->splice_blk = g_block_id;
-  /* an Integer receiver's walk (`n.times`) counts to it, and a Range's
-     `each` to its end, held in a temp: bounds no store in the block
-     grows; any other walks a length */
+  /* an Integer receiver's walk (`n.times`, `upto`) counts to it, and a
+     Range's `each` and `step` to its end or a count of passes, held in a
+     temp: bounds no store in the block grows; any other walks a length */
   int recv = nt_ref(c->nt, id, "receiver");
   TyKind rty = recv >= 0 ? repr_of(c, recv).as_ty : TY_UNKNOWN;
-  h->counts = rty == TY_INT || (rty == TY_RANGE && sp_streq(nt_str(c->nt, id, "name"), "each"));
+  const char *nm = nt_str(c->nt, id, "name");
+  h->counts = rty == TY_INT || (rty == TY_RANGE && (sp_streq(nm, "each") || sp_streq(nm, "step")));
   g_hc = &h->r; *bp = &h->buf;
   return h;
 }
@@ -11688,9 +11689,11 @@ void *hc_iter_begin(Compiler *c, int id, Buf **bp) {
 
    A block loop the region holds (`n.times { }`, an Integer or Float
    Array's `each { }`, ...) polls at each pass, as an unproved while did.
-   Its walk is a C `for (sp_int V = 0; V < B; V++)` over a count or a
-   length nothing in the region shrinks, or `for (sp_int V = A; V < B; V++)`
-   over an Integer Range's span (`(a...b).each { }`), so it takes the polls
+   Its walk is a C `for (sp_int V = 0; V < B; V++)` over a count (the
+   passes of `(a..b).each { }`, `a.upto(b) { }`, `downto` or a Range's
+   `step`, emit_int_count_walk_head) or a length nothing in the region
+   shrinks, or `for (sp_int V = A; V < B; V++)` over an Integer Range's
+   span (`(a...b).each { }`), so it takes the polls
    once per run of up to SP_SIG_CHUNK passes as a while does
    (emit_while_loop): ahead of the test, with a run that ends at the end
    value sp_chunk_run_end answers (V counts up by one and stops below B, so
@@ -17653,7 +17656,9 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         emit_indent(b, indent);
         char cgx[80]; typed_elem_getf(cgx, sizeof cgx, st, k, "_t%d, %dLL", tarr, i);
         buf_printf(b, "cst_%s = ", cnm_rt);
-        if (sp_streq(k, "Poly") && !ty_is_untyped(cv_rt->type)) {
+        /* (one representation: a handle constant takes the element itself) */
+        if (sp_streq(k, "Str") && ch.r.handle) buf_printf(b, "sp_StrArray_get_e(_t%d, %dLL)", tarr, i);
+        else if (sp_streq(k, "Poly") && !ty_is_untyped(cv_rt->type)) {
           emit_unbox_text_h(c, ch.r.as_ty, ch.r.handle, cgx, b);  /* typed constant from a poly tuple */
         }
         else
@@ -19204,6 +19209,10 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
               free(vb.p);
               return 1;
             }
+            free(vb.p);
+            /* a protected writer whose owner is below the caller's class: the raise under the test of self, ahead
+               of the store */
+            if (an >= 1) emit_protected_self_closed_ahead(c, id, b, indent);
             if (an >= 1) {
               int rc = ty_object_class(rt);
               char ivn[sizeof base + 1]; snprintf(ivn, sizeof ivn, "@%s", base);

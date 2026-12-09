@@ -273,7 +273,8 @@ TEST_PCH_OPT := $(if $(filter-out -O% -Wno-% -ffp-contract=off -g -g0 -g1 -g2 -g
 # inputs can share a header, even if the driver accepts other spellings.
 TEST_LOCAL_CFLAGS := -O | -O[0-3] | -Og | -Os | -Oz | -Ofast | \
   -g | -g[0-3] | -D?* | -U?* | -std=* | -Wall | -Wextra | -Werror | -Werror=* | -Wno-* | \
-  -ffp-contract=* | -fbracket-depth=* | -ffunction-sections | -fdata-sections | -Ilib/win32
+  -ffp-contract=* | -fbracket-depth=* | -ffunction-sections | -fdata-sections | -Ilib/win32 | \
+  -m32 | -msse2 | -mfpmath=* | -mcmodel=*
 TEST_INDIRECT_OPTS := @* | --* | -specs | -specs=* | \
   -I* | -F* | -i* | -vfsoverlay* | --sysroot* | -resource-dir* | -B* | \
   -fmodule-file* | -fmodule-map-file* | -Xclang | -Xpreprocessor | -Xlinker | -Wp,*
@@ -298,14 +299,19 @@ SP_LIB_HDRS := $(wildcard lib/*.h) $(PLATFORM_HDRS)
 .PHONY: test-pch
 test-pch: $(TEST_PCHS)
 
-# A flag TEST_WARN_SUPPRESS adds that TEST_LOCAL_CFLAGS does not list turns the
-# PCH and the result cache off for every test, with no message. Only the flags
-# this file adds per compiler are checked: CC and CFLAGS are the user's.
+# A flag TEST_WARN_SUPPRESS or SEC_FLAGS adds that TEST_LOCAL_CFLAGS does not
+# list turns the PCH and the result cache off for every test, with no message.
+# Only the flags the build adds per compiler and target are checked: CC and
+# CFLAGS are the user's, and so is any of the variables below when given on
+# the command line or in the environment: the check is skipped then, and the
+# run keeps the textual fallback.
+TEST_PCH_FLAG_INPUTS := TEST_WARN_SUPPRESS SEC_FLAGS PLATFORM_FLAGS FP_FLAGS
+TEST_PCH_CHECKED_FLAGS = $(if $(filter-out file undefined,$(foreach v,$(TEST_PCH_FLAG_INPUTS),$(origin $(v)))),,$(TEST_WARN_SUPPRESS) $(SEC_FLAGS))
 .PHONY: test-pch-flags-check
 test-pch-flags-check:
-	@for arg in $(TEST_WARN_SUPPRESS); do \
+	@for arg in $(TEST_PCH_CHECKED_FLAGS); do \
 	  case "$$arg" in ($(TEST_LOCAL_CFLAGS)) ;; (*) \
-	    echo "test-pch-flags-check: TEST_WARN_SUPPRESS has $$arg, which TEST_LOCAL_CFLAGS does not list; add it there if it reads no file"; exit 1;; esac; \
+	    echo "test-pch-flags-check: TEST_WARN_SUPPRESS or SEC_FLAGS has $$arg, which TEST_LOCAL_CFLAGS does not list; add it there if it reads no file"; exit 1;; esac; \
 	done
 
 $(PCH_ROOT)/nopoly/spinel_rt.h.gch: PCH_TU_DEFINE := -DSP_TU_NO_POLY_RENDER=1
@@ -3318,7 +3324,9 @@ endif
 #     processes or threads' timing, or the GC's counters, so such a program is
 #     never cached: tools/result_cache.sh's `nocache` scans the test and every
 #     local file it requires for those identifiers, and `# spinel: no-cache` in
-#     a test opts out anything the scan does not see. A test without
+#     a test opts out anything the scan does not see. The environment that a
+#     bundled package reads for the program (optparse's POSIXLY_CORRECT, pp's
+#     COLUMNS; RC_ENV there) is part of the fingerprint instead. A test without
 #     .expected compares against CRuby's run and is never cached either.
 # A reused pass leaves <test>.ok.cached beside the .ok, so
 # `ls build/test-results/*.cached | wc -l` counts what was skipped.
@@ -3330,6 +3338,22 @@ GATE_CACHE ?= 1
 export GATE_CACHE
 RESULT_CACHE_HARNESS := 2
 RESULT_CACHE_FP = $(if $(filter 0,$(GATE_CACHE)),off,$(eval RESULT_CACHE_FP := $(shell RC_CC="$(CC)" tools/result_cache.sh fp $(SP_RT_LIB) $(SP_RT_MT_LIB) $(BUNDLED_NATIVE_OBJS) $(BUNDLED_NATIVE_MT_OBJS) $(SPINEL_TIMEOUT) -- pch $(PCH_ROOT) $(PCH_FLAGS)))$(RESULT_CACHE_FP))
+# result-cache-env-test: a cached pass is not reused under another value of
+# the environment a bundled package reads. Unset and set POSIXLY_CORRECT, and
+# a COLUMNS, each give their own fingerprint; a variable no package reads
+# leaves it alone. (An empty POSIXLY_CORRECT is not compared: macOS's /bin/sh,
+# bash 3.2 in POSIX mode, rewrites any value to "y", and the tests it starts
+# see that same "y".)
+.PHONY: result-cache-env-test
+result-cache-env-test:
+	@fp() { env -u POSIXLY_CORRECT -u COLUMNS "$$@" sh tools/result_cache.sh fp -- t; }; \
+	base=$$(fp) && on=$$(fp POSIXLY_CORRECT=1) && \
+	cols=$$(fp COLUMNS=40) && other=$$(fp SPINEL_RESULT_CACHE_ENV_TEST=1) || { echo "result-cache-env-test: FAIL (fp failed)"; exit 1; }; \
+	n=$$(printf '%s\n' "$$base" "$$on" "$$cols" | sort -u | wc -l); \
+	if [ $$n -ne 3 ]; then echo "result-cache-env-test: FAIL (POSIXLY_CORRECT unset/set and COLUMNS share a fingerprint)"; exit 1; fi; \
+	if [ "$$other" != "$$base" ]; then echo "result-cache-env-test: FAIL (an unrelated variable changed the fingerprint)"; exit 1; fi; \
+	echo "result-cache-env-test: pass"
+gate-props: result-cache-env-test
 # A `<test>.rb.opt` file beside a test names the C optimization flag it is
 # compiled with (`-O0`), for a test whose C is a shape the optimizer does not
 # finish: test/cmethod_chain_reachability.rb's 24-deep static-inline chain,

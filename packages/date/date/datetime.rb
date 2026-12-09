@@ -982,17 +982,34 @@ class DateTime < Date
     "#{sign}#{PAD2[abs / 3600]}#{PAD2[(abs % 3600) / 60]}"
   end
 
+  def _init_marshal_defaults
+    @jd            = 0
+    @start         = 2299161.0
+    @hour          = 0
+    @min           = 0
+    @sec           = 0
+    @sec_fraction  = 0r
+    @of            = 0
+  end
+
   def _init_datetime(jd, h, m, s, sf, of, sg)
-    @jd            = Integer(jd)
+    jd = Integer(jd)
+    start = Float(sg.to_f)
+    h = Integer(h)
+    m = Integer(m)
+    s = Integer(s)
+    sf = Rational(sf)
+    of = of.to_i
+    @jd            = jd
     # Store the cutover as a Float so #start/#hash/marshal stay consistent
     # (see Date#initialize).
-    @start         = Float(sg.to_f)
+    @start         = start
     @day_fraction  = nil
-    @hour          = Integer(h)
-    @min           = Integer(m)
-    @sec           = Integer(s)
-    @sec_fraction  = Rational(sf)
-    @of            = of.to_i
+    @hour          = h
+    @min           = m
+    @sec           = s
+    @sec_fraction  = sf
+    @of            = of
     # Initialize lazily-computed (inherited from Date) civil ivars up front so
     # every DateTime instance shares a single object shape.
     @year          = nil

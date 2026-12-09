@@ -268,13 +268,14 @@ jobs:
   # SPINEL_INT_BITS). Every generated program links -lcrypt, hence the
   # i386 libcrypt; gcc-multilib brings the 32-bit libc and libgcc.
   #
-  # sccache, exactly as the posix lanes have it. Without it this lane
-  # compiled every per-test TU cold and its corpus slice took 370 s where
-  # the gcc lane's took 120 s (run 35701579214 on #4797): the -m32 compile
-  # itself costs the same as the 64-bit one (measured locally, cold, both
-  # 148 s for the same slice), the whole difference was the cache. The
-  # -m32 flag is part of sccache's key, so this lane's entries never
-  # collide with the 64-bit gcc lane's.
+  # sccache, exactly as the posix lanes have it. Under gcc it cached the
+  # per-test TUs too: without it a corpus slice took 370 s where the gcc
+  # lane's took 120 s (run 35701579214 on #4797). Under clang the per-test
+  # compiles load the precompiled spinel_rt.h with -include-pch, which
+  # sccache forwards uncached, and the result cache skips a test whose
+  # inputs did not change; sccache keeps the build's objects. The -m32 flag
+  # is part of every one of these keys, so this lane's entries never
+  # collide with a 64-bit lane's.
   #
   # master pushes only, not pull requests. A commit that changes the runtime
   # headers, or codegen every program goes through, misses sccache for the

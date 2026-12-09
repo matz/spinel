@@ -33,6 +33,7 @@ src/analyze_desugar.c dsend_name_is_helper which subclasses answer the name
 src/analyze_desugar.c user_block_method which classes answer the name
 src/analyze_infer.c an_user_ret_disagrees the return of every class's method of the name
 src/analyze_infer.c infer_poly_operand_call comp_name_responders which classes answer the name
+src/analyze_infer.c infer_poly_user_dispatch comp_name_responders which classes answer the name
 src/analyze_pass.c class_owns_getter which classes define the getter
 src/analyze_pass.c infer_block_params_call_arms comp_name_responders which classes answer the name
 src/analyze_scope.c cm_call_names which classes answer the name

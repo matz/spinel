@@ -1,0 +1,45 @@
+Pt(3)
+Pt(3)
+#<Pt 3>
+Pt(3)
+#<Pt 3>
+-1
+true
+bob
+"bob"
+true
+true
+false
+L:Pt(1)
+I:#<Pt 1>
+L:Pt(1),bob
+[1, 2]
+[1, 2]
+["bob", #<Pt 3>]
+amy
+[true, true]
+zed
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+1
+2
+3
+#<SimpleDelegator:XX>
+#<SimpleDelegator:XX @delegate_sd_obj=hidden>
+#<SimpleDelegator:XX>
+#<SimpleDelegator:XX>
+vis
+vis
+L:#<Loud:XX>
+I:#<Loud:XX @delegate_sd_obj=hidden>

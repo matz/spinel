@@ -3970,6 +3970,19 @@ static void emit_rat_kernel_arg(Compiler *c, int node, Buf *b) {
   }
   emit_rat_coerce(c, node, b);
 }
+/* The Integer operand of a Rational's arithmetic (`+ - * / quo div`, and
+   their op-writes): as emit_rat_coerce, but an Integer that can be nil (an
+   ivar an allocate may leave unset) is the TypeError CRuby's coerce raises
+   at run time, not a store the program is refused for. */
+void emit_rat_arith_operand(Compiler *c, int node, Buf *b) {
+  if (repr_of(c, node).as_ty == TY_INT && repr_opt_kind(c, node) == TY_INT && node_may_be_nil(c, node)) {
+    int t = ++g_tmp;
+    buf_printf(b, "({ sp_oint _t%d = ", t); emit_oint_expr(c, node, TY_INT, b);
+    buf_printf(b, "; if (_t%d.nil) sp_raise_cls(\"TypeError\", \"nil can't be coerced into Rational\"); sp_rational_new(_t%d.v, 1); })", t, t);
+    return;
+  }
+  emit_rat_coerce(c, node, b);
+}
 void emit_rat_coerce(Compiler *c, int node, Buf *b) {
   if (repr_of(c, node).as_ty == TY_RATIONAL) { emit_expr(c, node, b); return; }
   if (repr_of(c, node).as_ty == TY_FLOAT) {
@@ -10110,6 +10123,13 @@ static int kwh_values_held(const NodeTable *nt, int kwh) {
     if (!arg_ran_first(nt_ref(nt, el[e], "value"), 0)) return 0;
   return 1;
 }
+/* A splatted key list (values_at, dig, ...) whose operand runs code: the
+   default arm reads the list the dispatch already holds, which the ordinary
+   re-entry would build a second time (`h.values_at(*ks.map { })`). */
+static int poly_default_splat_held(Compiler *c, int id, const char *name, int arg) {
+  return nt_kind(c->nt, arg) == NK_SplatNode && poly_splat_keyed(name) && !is_line_read(name) &&
+         subtree_has_side_effect(c, arg);
+}
 static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int argc, const int *argv,
                             const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, TyKind bt, int slot_o,
                             int omit_block, int gathered, int tv, int root_mi, Buf *nb, char **arm_pre, int *box_o) {
@@ -10122,11 +10142,11 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
   int spread = gathered || poly_default_obj_spreads(c, id, name);
   int last_splat = spread ? poly_last_splat(nt, argc, argv) : -1;
   for (int a = 0; a < argc; a++) {
-    if (nt_kind(nt, argv[a]) == NK_SplatNode && spread) {
+    if (nt_kind(nt, argv[a]) == NK_SplatNode && (spread || poly_default_splat_held(c, id, name, argv[a]))) {
       int ex = nt_ref(nt, argv[a], "expression");
       if (ex >= 0) {
         view_bind_temp(ex, atmp[a]);
-        view_push(c, ex, TY_POLY_ARRAY);
+        view_push(c, ex, spread ? TY_POLY_ARRAY : atmp_ty[a]);
       }
       continue;
     }
@@ -10292,7 +10312,7 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
     /* (a splat into Object's own method reads the list its temp holds:
        bi_default_probe; another argument with a side effect beside it
        would be read again, and declines) */
-    if (is_splat && (obj_spread || gathered)) continue;
+    if (is_splat && (obj_spread || gathered || poly_default_splat_held(c, id, name, argv[a]))) continue;
     if (obj_spread && ns_obj > 0 && subtree_has_side_effect(c, argv[a])) return 0;
     /* (one ahead of the last splat is read from its temp, bi_default_probe:
        a temp of another type than the argument is no value it can read) */
@@ -12420,7 +12440,13 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
           emit_expr(c, argv[a], &sval);
           g_pre = sv_pre;
           buf_drain_to(&spre, b);
-          buf_printf(b, "sp_PolyArray *_t%d = %s; SP_GC_ROOT(_t%d); ", atmp[a], sval.p ? sval.p : "NULL", atmp[a]);
+          /* a later argument that runs code can change the list the splat
+             handed over (`*keys, (keys[0] = 2)`): the arms read the elements
+             the splat had when it ran */
+          int later_runs = 0;
+          for (int z = a + 1; z < argc && !later_runs; z++) later_runs = subtree_has_side_effect(c, argv[z]);
+          buf_printf(b, "sp_PolyArray *_t%d = %s%s%s; SP_GC_ROOT(_t%d); ", atmp[a], later_runs ? "sp_PolyArray_dup(" : "",
+                     sval.p ? sval.p : "NULL", later_runs ? ")" : "", atmp[a]);
           free(sval.p);
           ran |= subtree_has_side_effect(c, argv[a]);
           continue;
@@ -22369,6 +22395,43 @@ int emit_object_methods_reflection(Compiler *c, int id, int recv, int cid, const
   int pid = c->classes[cid].is_singleton_of && !c->classes[cid].is_value_type
             ? c->classes[cid].parent : -1;
   if (pid >= 0 && !an_object_methods_listable(c, id, pid, name)) pid = -1;
+  /* a slot typed as a class may hold an object of a class below it, whose
+     list is its own: the object's class picks the list at run time */
+  if (pid < 0 && !c->classes[cid].is_value_type) {
+    int nd = 0, nk = 0;
+    const int *ds = comp_descendants(c, cid, &nd);
+    int *ks = nd > 0 ? sp_xcalloc((size_t)nd, sizeof *ks) : NULL;
+    for (int i = 0; i < nd; i++) {
+      int k = ds[i];
+      if (!c->classes[k].instantiated) continue;
+      /* (an object of a singleton class lists as the class it was made from
+         until its `def obj.m` runs: listed as that class, as a boxed one is) */
+      if (c->classes[k].is_singleton_of) k = c->classes[k].is_singleton_of - 1;
+      if (k == cid) continue;
+      /* (one that answers the name itself, or whose list is not made here,
+         leaves the class's list for every object, as before) */
+      if (!an_object_methods_listable(c, id, k, name)) { nk = 0; break; }
+      ks[nk++] = ds[i];
+    }
+    if (nk > 0) {
+      int t = ++g_tmp;
+      buf_printf(b, "({ void *_r%d = (void *)(", t);
+      emit_expr(c, recv, b);
+      buf_printf(b, "); sp_PolyArray *_a%d; switch (_r%d ? sp_obj_cls_id_of(_r%d) : -1) {", t, t, t);
+      for (int i = 0; i < nk; i++) {
+        int k = c->classes[ks[i]].is_singleton_of ? c->classes[ks[i]].is_singleton_of - 1 : ks[i];
+        buf_printf(b, " case %d: _a%d = ", ks[i], t);
+        emit_object_methods_list(c, id, k, name, pub, prot, sg, all, arg, b);
+        buf_puts(b, "; break;");
+      }
+      buf_printf(b, " default: _a%d = ", t);
+      emit_object_methods_list(c, id, cid, name, pub, prot, sg, all, arg, b);
+      buf_printf(b, "; break; } _a%d; })", t);
+      free(ks);
+      return 1;
+    }
+    free(ks);
+  }
   int t = ++g_tmp;
   if (pid >= 0) {
     buf_printf(b, "({ void *_r%d = (void *)(", t);
@@ -27216,6 +27279,106 @@ static void vis_precheck_key(Compiler *c, int k, int tv, Buf *b) {
   if (c->classes[k].ary_root > 0) buf_printf(b, "sp_bsub_cls_of(_t%d) == %d", tv, k);
   else buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d", tv, tv, k);
 }
+/* A protected method of class k's chain that call id may reach from a method whose class is a proper ancestor of the
+   method's owner: the call is open when self, at run time, is an instance of the owner. Writes ` && !(self is
+   kind_of owner)` for the raise's condition; 0 (nothing written) where the caller is unknown, in a class method
+   or a block that may run with another self. */
+int protected_self_cond(Compiler *c, int id, int owner, int rcv, Buf *b) {
+  if (!g_self || !cplan_protected_self_below(c, id, owner, rcv)) return 0;
+  Scope *cs = comp_scope_of(c, id);
+  /* a boxed self (a reopened Object, Numeric, Array or Hash): its class is the value's, an Array or other builtin
+     subclass's off its scan (sp_bsub_cls_of), any other object's its cls_id */
+  if (cs && repr_self_boxed(c, (int)(cs - c->scopes))) {
+    int t = ++g_tmp;
+    buf_printf(b, "!({ sp_RbVal _t%d = %s; int _sk%d = ", t, g_self, t);
+    if (program_has_arysub(c)) buf_printf(b, "sp_bsub_cls_of(_t%d); if (_sk%d < 0) _sk%d = ", t, t, t);
+    buf_printf(b, "_t%d.tag == SP_TAG_OBJ ? (int)_t%d.cls_id : -1; "
+                  "_sk%d >= 0 && sp_class_le((sp_Class){_sk%d}, (sp_Class){%d}); })", t, t, t, t, owner);
+    return 1;
+  }
+  buf_printf(b, "!sp_class_le((sp_Class){sp_obj_cls_id_of((void *)%s)}, (sp_Class){%d})", g_self, owner);
+  return 1;
+}
+static int emit_protected_self_open(Compiler *c, int id, int k, const char *vnm, Buf *b) {
+  int owner = -1;
+  if (cplan_method_vis(c, id, k, vnm, 0, &owner) != SP_VIS_PROTECTED) return 0;
+  Buf t = {0};
+  int r = protected_self_cond(c, id, owner, k, &t);
+  if (r) { buf_puts(b, " && "); buf_puts(b, t.p); }
+  free(t.p);
+  return r;
+}
+/* The two forms of a call that is open when self is an instance of a protected method's owner: `closed` raises
+   the protected NoMethodError, under cond (self is no instance of the owner), and `open` is the call. Each form
+   evaluates the receiver and the arguments, and one of them runs. Statements a form hoisted (cpre, opre) run with
+   their form: the closed form's under cond, ahead of its raise, and the open form's after the test. */
+void emit_protected_self_split(const char *cond, Buf *closed, Buf *cpre, Buf *open, Buf *opre, Buf *b) {
+  if (!(cpre->p && cpre->p[0]) && !(opre->p && opre->p[0])) {
+    buf_printf(b, "({ if (%s) (void)%s; %s; })", cond, closed->p ? closed->p : "0", open->p ? open->p : "");
+    return;
+  }
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "if (%s) {\n", cond);
+  if (cpre->p) buf_puts(g_pre, cpre->p);
+  emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "(void)%s;\n", closed->p ? closed->p : "0");
+  emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  if (opre->p) buf_puts(g_pre, opre->p);
+  buf_puts(b, open->p ? open->p : "");
+}
+/* A typed receiver's call of a protected method whose owner is below the caller's class: the call runs when self is an
+   instance of the owner, else raises the protected NoMethodError. 1 when it wrote the call. */
+int g_prot_guard_id = -1;   /* the call whose open form is being written: its test of self is written already */
+/* The test of self call id needs (protected_self_cond) into cond, and its closed form (the raise) into closed, with
+   the statements that form hoists into cpre; 0 where the call needs none. */
+static int protected_self_closed(Compiler *c, int id, Buf *cond, Buf *closed, Buf *cpre) {
+  if (g_prot_guard_id == id || !g_self) return 0;
+  /* (a `&.` call's nil test goes first: the guard re-enters on its non-nil path, sn_guard_pending) */
+  if (sn_guard_pending(c, id)) return 0;
+  CplanVisRefusal vr;
+  int sv_pd1 = g_prot_declared; g_prot_declared = id;
+  int ok = cplan_vis_refusal_begin(c, id, &vr);
+  if (ok) cplan_vis_refusal_finish(c, id, &vr);
+  g_prot_declared = sv_pd1;
+  if (!ok || vr.kind != CVR_INSTANCE || vr.vis != SP_VIS_PROTECTED || !vr.plain || vr.at_main) return 0;
+  int owner = -1;
+  if (cplan_method_vis(c, id, vr.vcid, vr.vnm, 0, &owner) != SP_VIS_PROTECTED) return 0;
+  if (!protected_self_cond(c, id, owner, vr.vcid, cond)) return 0;
+  Buf *sv_pre = g_pre;
+  int sv_pd2 = g_prot_declared; g_prot_declared = id;
+  g_pre = cpre;
+  emit_vis_refusal_guard_vis(c, id, SP_VIS_PROTECTED, closed);
+  g_prot_declared = sv_pd2;
+  g_pre = sv_pre;
+  return 1;
+}
+/* A call that a path ahead of emit_call writes itself (an attr writer's field store, the inlined body of a yielding
+   method): the closed form of its test of self, as a statement into out at indent, ahead of what the path writes,
+   which is the open form. 1 when it wrote it. */
+int emit_protected_self_closed_ahead(Compiler *c, int id, Buf *out, int indent) {
+  Buf cond = {0}, closed = {0}, cpre = {0};
+  int r = protected_self_closed(c, id, &cond, &closed, &cpre);
+  if (r) {
+    emit_indent(out, indent); buf_printf(out, "if (%s) {\n", cond.p);
+    if (cpre.p) buf_puts(out, cpre.p);
+    emit_indent(out, indent + 1); buf_printf(out, "(void)%s;\n", closed.p ? closed.p : "0");
+    emit_indent(out, indent); buf_puts(out, "}\n");
+  }
+  free(cond.p); free(closed.p); free(cpre.p);
+  return r;
+}
+static int emit_protected_self_guard(Compiler *c, int id, Buf *b) {
+  Buf cond = {0}, closed = {0}, cpre = {0}, open = {0}, opre = {0};
+  if (!protected_self_closed(c, id, &cond, &closed, &cpre)) { free(cond.p); free(closed.p); free(cpre.p); return 0; }
+  Buf *sv_pre = g_pre;
+  int sv_gid = g_prot_guard_id;
+  g_prot_guard_id = id;
+  g_pre = &opre;
+  emit_call(c, id, &open);
+  g_prot_guard_id = sv_gid;
+  g_pre = sv_pre;
+  emit_protected_self_split(cond.p, &closed, &cpre, &open, &opre, b);
+  free(cond.p); free(closed.p); free(cpre.p); free(open.p); free(opre.p);
+  return 1;
+}
 void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
   const NodeTable *nt = c->nt;
   int vrecv = nt_ref(nt, id, "receiver");
@@ -27273,13 +27436,18 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
     /* a protected method is open to the caller by the same rules as a
        typed receiver's call (method_vis_for_caller): a descendant, a class
        including the declaring module, a call inside that module */
+    int sv_pd3 = g_prot_declared; g_prot_declared = id;
     int vis = plain ? method_vis_for_caller(c, id, k, vnm) : cplan_method_vis(c, id, k, vnm, 0, NULL);
+    g_prot_declared = sv_pd3;
     if (vis == SP_VIS_PUBLIC || cplan_guarded_call_visibility(c, id, k, vnm)) continue;
     const char *vrn = class_ruby_name(c, k) ? class_ruby_name(c, k) : c->classes[k].name;
     {
       char head[200]; snprintf(head, sizeof head, "%s method '%s' called for an instance of ",
                                vis == SP_VIS_PRIVATE ? "private" : "protected", vnm);
       buf_puts(b, "if ("); vis_precheck_key(c, k, tv, b);
+      /* a protected method's owner below the caller's class: the caller's self may be an instance of it (a
+         superclass's method run on a subclass's object), which the run time tells */
+      if (vis == SP_VIS_PROTECTED && plain) emit_protected_self_open(c, id, k, vnm, b);
       buf_printf(b, ") { sp_exc_stage_recv(_t%d); sp_raise_cls(\"NoMethodError\", ", tv);
       char tvp[32]; snprintf(tvp, sizeof tvp, "_t%d.v.p", tv);
       if (!anon_class_text(c, k, tvp, head, b)) buf_printf(b, "(&(\"\\xff\" \"%s%s\")[1])", head, vrn);
@@ -33660,6 +33828,23 @@ static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* `<proc>.binding.receiver` (proc_binding_selves): the self the proc's
+   literal stamped. A curry is no block of the program's, which CRuby
+   answers with ArgumentError; a boxed value answers by its class. */
+static int emit_proc_binding_receiver(Compiler *c, int id, Buf *b) {
+  int bnd = nt_ref(c->nt, id, "receiver");
+  int pr = bnd >= 0 ? nt_ref(c->nt, bnd, "receiver") : -1;
+  TyKind pt = pr >= 0 ? comp_ntype(c, pr) : TY_UNKNOWN;
+  if (pt == TY_PROC) { buf_puts(b, "sp_proc_binding_receiver("); emit_expr(c, pr, b); buf_puts(b, ")"); return 1; }
+  if (pt == TY_POLY) { buf_puts(b, "sp_poly_binding_receiver("); emit_boxed(c, pr, b); buf_puts(b, ")"); return 1; }
+  if (pt == TY_CURRY) {
+    buf_puts(b, "({ (void)("); emit_expr_for_effect(c, pr, b);
+    buf_puts(b, "); sp_raise_cls(\"ArgumentError\", \"Can't create Binding from C level Proc\"); sp_box_nil(); })");
+    return 1;
+  }
+  return 0;
+}
+
 void emit_call(Compiler *c, int id, Buf *b) {
   { int bsm = nt_int(c->nt, id, "bsm_mixin", 0);
     if (bsm > 0) {
@@ -33697,6 +33882,7 @@ void emit_call(Compiler *c, int id, Buf *b) {
     return;
   }
   if (emit_core_class_aref_test(c, id, b)) return;
+  if (nt_int(c->nt, id, "proc_binding_recv", 0) && emit_proc_binding_receiver(c, id, b)) return;
   if (emit_call_fetch_default_first(c, id, b)) return;
   if (emit_call_env_box_read(c, id, b)) return;
   if (sp_streq(nt_str(c->nt, id, "name"), "===") &&
@@ -33711,6 +33897,7 @@ void emit_call(Compiler *c, int id, Buf *b) {
     return;
   }
   if (emit_pinned_vis_raise(c, id, b)) return;
+  if (emit_protected_self_guard(c, id, b)) return;
   if (emit_autoload_register(c, id, b)) return;
   if (emit_or_take_back(c, id, b, emit_range_literal_cover)) return;
   if (emit_call_on_missing_builtin_path(c, id, b)) return;

@@ -1,0 +1,4 @@
+"piped\n"
+"own"
+NoMethodError
+[:print, :puts]

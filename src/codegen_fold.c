@@ -7465,11 +7465,12 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   int body = noblk ? -1 : nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   Scope *bsc = noblk ? NULL : comp_scope_of(c, block);
-  /* the receiver first, as CRuby evaluates it before the arguments */
-  int te = ++g_tmp;
+  /* the receiver first, as CRuby evaluates it before the arguments; its run
+     starts after them, which a source they change is read through */
+  int trecv = ++g_tmp, te = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_Enumerator *_t%d = sp_enum_fresh_run(%s); SP_GC_ROOT(_t%d);\n", te, rb.p ? rb.p : "", te);
+  buf_printf(g_pre, "sp_Enumerator *_t%d = %s; SP_GC_ROOT(_t%d);\n", trecv, rb.p ? rb.p : "", trecv);
   free(rb.p);
   /* the sought value is evaluated once, before the pull loop */
   int tneedle = 0;
@@ -7499,6 +7500,8 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
     free(pb.p);
     g_needs_proc_poly_argslot = 1;
   }
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_Enumerator *_t%d = sp_enum_fresh_run(_t%d); SP_GC_ROOT(_t%d);\n", te, trecv, te);
   emit_indent(g_pre, g_indent);
   /* take_while collects the passing prefix; find/detect keep one element;
      include?/member? answer whether the scan ever hit the sought value */
@@ -8910,11 +8913,15 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
            types (an arm of a run-time dispatch this call may never take:
            `m.classify("gear")` over two modules whose classify take a String
            and an Array): the seed's TypeError where the call runs, as a boxed
-           argument's check raises it (emit_rbs_checked_text), not a refusal */
+           argument's check raises it (emit_rbs_checked_text), not a refusal.
+           So does a `bool` one (a class value's `new` reaching a seeded
+           initialize's entry with an object of another class), which names
+           no class of its own. */
         else if (p && p->rbs_seeded && !ty_is_unknown_or_void(at) &&
                  repr_coerce_text_form(c, provided, at, pt, CO_HOLD) == CF_REFUSE &&
-                 (ty_is_array(pt) || ty_is_hash(pt) || conv_cls_name_of(c, pt))) {
-          const char *want = ty_is_array(pt) ? "Array" : ty_is_hash(pt) ? "Hash" : conv_cls_name_of(c, pt);
+                 (ty_is_array(pt) || ty_is_hash(pt) || pt == TY_BOOL || conv_cls_name_of(c, pt))) {
+          const char *want = ty_is_array(pt) ? "Array" : ty_is_hash(pt) ? "Hash" : pt == TY_BOOL ? "true or false"
+                           : conv_cls_name_of(c, pt);
           int tv = ++g_tmp;
           buf_printf(out, "({ sp_RbVal _t%d = ", tv);
           emit_boxed(c, provided, out);

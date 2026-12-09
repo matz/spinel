@@ -918,7 +918,7 @@ int emit_op_kernel_input(Compiler *c, const BopCtx *x, Buf *b) {
      would be dropped here), and only in the programs comp_bare_gets_is_argf
      admits (a send's, cplan_send_kernel_fn, on a receiver with Kernel):
      inference reads the same answer, so the two never disagree. */
-  int argf = argc == 0 && comp_bare_gets_is_argf(c, cplan_send_kernel_fn(c, id));
+  int argf = argc == 0 && comp_bare_gets_is_argf(c, id, cplan_send_kernel_fn(c, id));
   if (sp_streq(name, "gets") && argf) {
     buf_puts(b, "sp_argf_gets()");
     return 1;
@@ -963,6 +963,15 @@ int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
     /* (and one an alias captured ahead of a redefinition runs under the
        alias, alias_capture_earlier_def: the name its def has) */
     const char *mn = s ? comp_scope_def_name(c, s) : NULL;
+    /* (a proc form's name carries its "#pf" mark for super, comp_scope_def_name:
+       the method's name is the one written, as CRuby answers it through
+       `target.send(name, &block)`) */
+    char pfb[320];
+    size_t mnl = mn ? strlen(mn) : 0;
+    if (s && s->is_proc_form && mnl > 3 && strcmp(mn + mnl - 3, "#pf") == 0) {
+      snprintf(pfb, sizeof pfb, "%.*s", (int)(mnl - 3), mn);
+      mn = pfb;
+    }
     /* (a method an alias of an inherited def made runs under the alias's
        own name, which no call site writes: the scope's) */
     if (mn && mn[0] && sp_streq(name, "__callee__"))

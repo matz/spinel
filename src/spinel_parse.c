@@ -2133,51 +2133,6 @@ static void flat_class(int id, const pm_class_node_t *n) {
   g_in_basic_object -= is_bo;
 }
 
-static int flatten_node(const pm_node_t *node) {
-  if (!node) return -1;
-
-  int id = node_counter++;
-  pm_node_type_t t = PM_NODE_TYPE(node);
-  if (!g_flat_builtin && g_flat_sites.g && !g_require_unread)
-    sp_note_load_site(t, node);
-  /* Every node of a builtins/ file except its ProgramNode and top-level
-     StatementsNode is stamped with the builtin node it counts from (+1). */
-  int in_bi = g_flat_builtin && t != PM_PROGRAM_NODE && node != g_flat.top_stmts;
-  if (in_bi) {
-    if (g_bi_base < 0 || t == PM_DEF_NODE) g_bi_base = id;
-    emit_int(id, "node_bi", g_bi_base + 1);
-  }
-
-  /* Stamp every node with its source file, line, and column (from Prism's
-     per-file parse, adjusted only for `#<SPINEL_SOURCE>` display markers). */
-  pm_line_column_t lc = pm_newline_list_line_column(&g_parser->newline_list,
-                                                    node->location.start,
-                                                    g_parser->start_line);
-  int orig = (int)lc.line;
-  int fid = g_flat_file;
-  const SpDispSpan *disp = sp_disp_lookup(orig);
-  if (disp) {
-    /* The file the node is written in, kept apart from the marker's:
-       the load graph places a node by the file that holds it */
-    if (disp->file != fid) emit_int(id, "node_src_file", (long long)fid);
-    orig = disp->line; fid = disp->file;
-  }
-  emit_int(id, "node_line", (long long)orig);
-  emit_int(id, "node_file", (long long)fid);
-  emit_int(id, "node_col", (long long)lc.column);
-  if (g_emit_end) {
-    /* Prism's end is exclusive; the display map is line-based, so the end
-       line goes through it the way the start line does */
-    pm_line_column_t le = pm_newline_list_line_column(&g_parser->newline_list,
-                                                      node->location.end,
-                                                      g_parser->start_line);
-    int eorig = (int)le.line;
-    const SpDispSpan *edisp = sp_disp_lookup(eorig);
-    if (edisp) eorig = edisp->line;
-    emit_int(id, "node_end_line", (long long)eorig);
-    emit_int(id, "node_end_col", (long long)le.column);
-  }
-
 #define N(kind) nt_put_kind(out_nt, id, NK_##kind)
 #define S(field, val) emit_str(id, field, val)
 #define I(field, val) emit_int(id, field, val)
@@ -2185,90 +2140,9 @@ static int flatten_node(const pm_node_t *node) {
 #define A(field, list) emit_node_array(id, field, list)
 #define NAME(field, cid) emit_const_name(id, field, cid)
 
+/* Variable, constant, index, and call-assign node flattening (called from flatten_node). */
+static int flatten_var_node(pm_node_type_t t, const pm_node_t *node, int id) {
   switch (t) {
-  case PM_PROGRAM_NODE: {
-    pm_program_node_t *n = (pm_program_node_t *)node;
-    N(ProgramNode);
-    const pm_node_t *prev_top = g_flat.top_stmts;
-    g_flat.top_stmts = (const pm_node_t *)n->statements;
-    flat_scoped(id, "statements", (pm_node_t *)n->statements);
-    g_flat.top_stmts = prev_top;
-    break;
-  }
-  case PM_STATEMENTS_NODE:
-    N(StatementsNode);
-    if (g_in_pattern && ((pm_statements_node_t *)node)->body.size == 1)
-      emit_pattern_array(id, "body", &((pm_statements_node_t *)node)->body);
-    else
-      flatten_statements(id, &((pm_statements_node_t *)node)->body);
-    break;
-  case PM_CLASS_NODE:
-    flat_class(id, (pm_class_node_t *)node);
-    break;
-  case PM_MODULE_NODE: {
-    pm_module_node_t *n = (pm_module_node_t *)node;
-    N(ModuleNode);
-    out_scope_locals(id, &n->locals);
-    R("constant_path", n->constant_path);
-    flat_scoped(id, "body", n->body);
-    break;
-  }
-  case PM_SINGLETON_CLASS_NODE: {
-    /* `class << self; ...; end` -- the singleton class block. We
-       only support `expression == SelfNode` today (i.e. the
-       enclosing class/module's singleton). The body is flattened
-       up one level so codegen sees `attr_accessor :x` / `def foo`
-       inside the parent ClassNode/ModuleNode body, and the
-       SingletonClassNode marker survives so dispatch can route
-       methods/accessors to the class-method path. */
-    pm_singleton_class_node_t *n = (pm_singleton_class_node_t *)node;
-    N(SingletonClassNode);
-    R("expression", n->expression);
-    flat_scoped(id, "body", n->body);
-    break;
-  }
-  case PM_DEF_NODE:
-    N(DefNode);
-    flat_def(id, (const pm_def_node_t *)node);
-    break;
-  case PM_CALL_NODE: {
-    pm_call_node_t *n = (pm_call_node_t *)node;
-    if (sp_flatten_call_as(id, n)) break;
-    /* A require / require_relative call that did not resolve to a LoadNode
-       (e.g. receiver other than Kernel/self, splat, or bad arity) may load an
-       unread file at run time. */
-    if (!g_flat_builtin && g_flat_sites.g && !g_require_unread &&
-        (sp_pm_name_is(g_parser, n->name, "require") || sp_pm_name_is(g_parser, n->name, "require_relative")))
-      g_require_unread = 1;
-    N(CallNode);
-    NAME("name", n->name);
-    /* a bare `warn`: the line and file it was written in, which `uplevel: 0`
-       prints ahead of the message -- stamped as __LINE__ and __FILE__ are,
-       since node positions exist only under the line map. `Kernel.warn` is
-       the same call. */
-    if ((!n->receiver || PM_NODE_TYPE(n->receiver) == PM_CONSTANT_READ_NODE) &&
-        sp_pm_name_is(g_parser, n->name, "warn")) {
-      int32_t wl = pm_newline_list_line(&g_parser->newline_list, node->location.start, g_parser->start_line);
-      I("warn_line", (long long)wl);
-      char *owned = NULL;
-      const char *ap = sp_flat_required_path(&owned);
-      emit_str(id, "warn_path", ap ? ap : g_source_file);
-      free(owned);
-    }
-    R("receiver", n->receiver);
-    R("arguments", n->arguments);
-    R("block", n->block);
-    emit_call_flags(id, node);
-    /* `__dir__` in a required file is that file's directory: carry the file
-       for the compile-time folds, which otherwise see only the entry script */
-    if (!n->receiver && !n->arguments && sp_pm_name_is(g_parser, n->name, "__dir__")) {
-      char *owned = NULL;
-      const char *ap = sp_flat_required_path(&owned);
-      if (ap) emit_str(id, "src_file", ap);
-      free(owned);
-    }
-    break;
-  }
   case PM_CONSTANT_WRITE_NODE: {
     pm_constant_write_node_t *n = (pm_constant_write_node_t *)node;
     N(ConstantWriteNode);
@@ -2598,6 +2472,269 @@ static int flatten_node(const pm_node_t *node) {
     { const SpGvarAlias *ga = sp_gvar_alias_of(n->name);   /* a write of `alias $NEW $special`'s $NEW */
       if (ga && ga->kind == SP_GA_GVAR) emit_str(id, "name", ga->to);
       else NAME("name", n->name); }
+    break;
+  }
+  default:
+    return 0;
+  }
+  return 1;
+}
+
+/* Pattern-matching node flattening (called from flatten_node). */
+static int flatten_pattern_node(pm_node_type_t t, const pm_node_t *node, int id) {
+  switch (t) {
+  case PM_MATCH_REQUIRED_NODE: {
+    /* Rightward assignment: `expr => var` (Ruby 3.0+). When the
+       pattern is a single LocalVariableTargetNode, this is just
+       `var = expr` and we lower it to a LocalVariableWriteNode so
+       the codegen reuses the regular assignment path. Full pattern
+       matching (array / hash patterns, pinned vars) is out of scope
+       and falls through to the unknown-node passthrough. */
+    const pm_match_required_node_t *n = (const pm_match_required_node_t *)node;
+    const pm_node_t *pat = sp_unwrap_pattern(n->pattern);
+    if (pat && PM_NODE_TYPE_P(pat, PM_LOCAL_VARIABLE_TARGET_NODE)) {
+      const pm_local_variable_target_node_t *t = (const pm_local_variable_target_node_t *)pat;
+      N(LocalVariableWriteNode);
+      emit_local(id, t->name, t->depth);
+      R("value", n->value);
+    }
+else {
+      N(MatchRequiredNode);
+      R("value", n->value);
+      int prev = g_in_pattern;
+      g_in_pattern = 1;
+      emit_ref(id, "pattern", pat);
+      g_in_pattern = prev;
+    }
+    break;
+  }
+  case PM_MATCH_PREDICATE_NODE: {
+    /* `expr in pattern`: a boolean one-line pattern test (Ruby 3.0+). */
+    const pm_match_predicate_node_t *n = (const pm_match_predicate_node_t *)node;
+    N(MatchPredicateNode);
+    R("value", n->value);
+    int prev = g_in_pattern;
+    g_in_pattern = 1;
+    emit_pattern_ref(id, "pattern", n->pattern);
+    g_in_pattern = prev;
+    break;
+  }
+  case PM_ALTERNATION_PATTERN_NODE: {
+    const pm_alternation_pattern_node_t *n = (const pm_alternation_pattern_node_t *)node;
+    N(AlternationPatternNode);
+    emit_pattern_ref(id, "left", n->left);
+    emit_pattern_ref(id, "right", n->right);
+    break;
+  }
+  case PM_ARRAY_PATTERN_NODE: {
+    /* `case x in [a, b, c]`. requireds is the list of fixed-position
+       sub-patterns. rest / posts cover `[a, *, c]`. constant covers
+       `Foo[a, b]` (Foo() destructuring). Minimal initial support:
+       emit requireds as a node-id array; rest / posts / constant
+       handled later when the codegen path catches up. Issue #669. */
+    const pm_array_pattern_node_t *n = (const pm_array_pattern_node_t *)node;
+    N(ArrayPatternNode);
+    R("constant", n->constant);
+    emit_pattern_array(id, "requireds", &n->requireds);
+    R("rest", n->rest);
+    emit_pattern_array(id, "posts", &n->posts);
+    break;
+  }
+  case PM_HASH_PATTERN_NODE: {
+    /* `case x in {a:, b: 2}`. elements is a list of AssocNodes
+       (key + sub-pattern); a `:b:` shorthand binds the key's symbol
+       as a same-named LV. Constant covers `Foo[a:]` destructuring
+       (not yet handled by codegen). Rest covers `**rest` (also not
+       yet handled). Issue #805. */
+    const pm_hash_pattern_node_t *n = (const pm_hash_pattern_node_t *)node;
+    N(HashPatternNode);
+    R("constant", n->constant);
+    A("elements", &n->elements);
+    R("rest", n->rest);
+    break;
+  }
+  case PM_FIND_PATTERN_NODE: {
+    /* `case x in [*a, b, *c]` -- find-anywhere pattern with leading
+       and trailing wildcards plus required middle elements.
+       Currently surfaces all three slots so the codegen can match
+       on length + extract requireds; the find-anywhere semantics
+       (variable-position match) are not yet implemented but the
+       shape no longer drops to UnsupportedNode. Issue #805. */
+    const pm_find_pattern_node_t *n = (const pm_find_pattern_node_t *)node;
+    N(FindPatternNode);
+    R("constant", n->constant);
+    R("left", (const pm_node_t *)n->left);
+    emit_pattern_array(id, "requireds", &n->requireds);
+    R("right", n->right);
+    break;
+  }
+  case PM_CAPTURE_PATTERN_NODE: {
+    /* `case x in pat => var` -- match `pat`, bind matched value to
+       `var` (LocalVariableTargetNode). Issue #884. */
+    const pm_capture_pattern_node_t *n = (const pm_capture_pattern_node_t *)node;
+    N(CapturePatternNode);
+    emit_pattern_ref(id, "value", (const pm_node_t *)n->value);
+    R("target", n->target);
+    break;
+  }
+  case PM_PINNED_EXPRESSION_NODE: {
+    /* `case x in ^(expr)`. The pinned expression is evaluated at
+       match time and compared by `==` against the scrutinee. */
+    const pm_pinned_expression_node_t *n = (const pm_pinned_expression_node_t *)node;
+    N(PinnedExpressionNode);
+    int prev = g_in_pattern;
+    g_in_pattern = 0;
+    R("expression", n->expression);
+    g_in_pattern = prev;
+    break;
+  }
+  case PM_PINNED_VARIABLE_NODE: {
+    /* `case x in ^var`. The wrapped variable can be any read-shape
+       node prism emits for `^var` -- LocalVariableReadNode,
+       InstanceVariableReadNode, ClassVariableReadNode,
+       GlobalVariableReadNode, ConstantReadNode,
+       NumberedReferenceReadNode, BackReferenceReadNode. Routed to
+       the same `@nd_expression` slot as PinnedExpressionNode so the
+       codegen treats them uniformly -- both are "match the scrutinee
+       by `==` against this expression". */
+    pm_pinned_variable_node_t *n = (pm_pinned_variable_node_t *)node;
+    N(PinnedVariableNode);
+    R("expression", n->variable);
+    break;
+  }
+  default:
+    return 0;
+  }
+  return 1;
+}
+
+static int flatten_node(const pm_node_t *node) {
+  if (!node) return -1;
+
+  int id = node_counter++;
+  pm_node_type_t t = PM_NODE_TYPE(node);
+  if (!g_flat_builtin && g_flat_sites.g && !g_require_unread)
+    sp_note_load_site(t, node);
+  /* Every node of a builtins/ file except its ProgramNode and top-level
+     StatementsNode is stamped with the builtin node it counts from (+1). */
+  int in_bi = g_flat_builtin && t != PM_PROGRAM_NODE && node != g_flat.top_stmts;
+  if (in_bi) {
+    if (g_bi_base < 0 || t == PM_DEF_NODE) g_bi_base = id;
+    emit_int(id, "node_bi", g_bi_base + 1);
+  }
+
+  /* Stamp every node with its source file, line, and column (from Prism's
+     per-file parse, adjusted only for `#<SPINEL_SOURCE>` display markers). */
+  pm_line_column_t lc = pm_newline_list_line_column(&g_parser->newline_list,
+                                                    node->location.start,
+                                                    g_parser->start_line);
+  int orig = (int)lc.line;
+  int fid = g_flat_file;
+  const SpDispSpan *disp = sp_disp_lookup(orig);
+  if (disp) {
+    /* The file the node is written in, kept apart from the marker's:
+       the load graph places a node by the file that holds it */
+    if (disp->file != fid) emit_int(id, "node_src_file", (long long)fid);
+    orig = disp->line; fid = disp->file;
+  }
+  emit_int(id, "node_line", (long long)orig);
+  emit_int(id, "node_file", (long long)fid);
+  emit_int(id, "node_col", (long long)lc.column);
+  if (g_emit_end) {
+    /* Prism's end is exclusive; the display map is line-based, so the end
+       line goes through it the way the start line does */
+    pm_line_column_t le = pm_newline_list_line_column(&g_parser->newline_list,
+                                                      node->location.end,
+                                                      g_parser->start_line);
+    int eorig = (int)le.line;
+    const SpDispSpan *edisp = sp_disp_lookup(eorig);
+    if (edisp) eorig = edisp->line;
+    emit_int(id, "node_end_line", (long long)eorig);
+    emit_int(id, "node_end_col", (long long)le.column);
+  }
+
+  switch (t) {
+  case PM_PROGRAM_NODE: {
+    pm_program_node_t *n = (pm_program_node_t *)node;
+    N(ProgramNode);
+    const pm_node_t *prev_top = g_flat.top_stmts;
+    g_flat.top_stmts = (const pm_node_t *)n->statements;
+    flat_scoped(id, "statements", (pm_node_t *)n->statements);
+    g_flat.top_stmts = prev_top;
+    break;
+  }
+  case PM_STATEMENTS_NODE:
+    N(StatementsNode);
+    if (g_in_pattern && ((pm_statements_node_t *)node)->body.size == 1)
+      emit_pattern_array(id, "body", &((pm_statements_node_t *)node)->body);
+    else
+      flatten_statements(id, &((pm_statements_node_t *)node)->body);
+    break;
+  case PM_CLASS_NODE:
+    flat_class(id, (pm_class_node_t *)node);
+    break;
+  case PM_MODULE_NODE: {
+    pm_module_node_t *n = (pm_module_node_t *)node;
+    N(ModuleNode);
+    out_scope_locals(id, &n->locals);
+    R("constant_path", n->constant_path);
+    flat_scoped(id, "body", n->body);
+    break;
+  }
+  case PM_SINGLETON_CLASS_NODE: {
+    /* `class << self; ...; end` -- the singleton class block. We
+       only support `expression == SelfNode` today (i.e. the
+       enclosing class/module's singleton). The body is flattened
+       up one level so codegen sees `attr_accessor :x` / `def foo`
+       inside the parent ClassNode/ModuleNode body, and the
+       SingletonClassNode marker survives so dispatch can route
+       methods/accessors to the class-method path. */
+    pm_singleton_class_node_t *n = (pm_singleton_class_node_t *)node;
+    N(SingletonClassNode);
+    R("expression", n->expression);
+    flat_scoped(id, "body", n->body);
+    break;
+  }
+  case PM_DEF_NODE:
+    N(DefNode);
+    flat_def(id, (const pm_def_node_t *)node);
+    break;
+  case PM_CALL_NODE: {
+    pm_call_node_t *n = (pm_call_node_t *)node;
+    if (sp_flatten_call_as(id, n)) break;
+    /* A require / require_relative call that did not resolve to a LoadNode
+       (e.g. receiver other than Kernel/self, splat, or bad arity) may load an
+       unread file at run time. */
+    if (!g_flat_builtin && g_flat_sites.g && !g_require_unread &&
+        (sp_pm_name_is(g_parser, n->name, "require") || sp_pm_name_is(g_parser, n->name, "require_relative")))
+      g_require_unread = 1;
+    N(CallNode);
+    NAME("name", n->name);
+    /* a bare `warn`: the line and file it was written in, which `uplevel: 0`
+       prints ahead of the message -- stamped as __LINE__ and __FILE__ are,
+       since node positions exist only under the line map. `Kernel.warn` is
+       the same call. */
+    if ((!n->receiver || PM_NODE_TYPE(n->receiver) == PM_CONSTANT_READ_NODE) &&
+        sp_pm_name_is(g_parser, n->name, "warn")) {
+      int32_t wl = pm_newline_list_line(&g_parser->newline_list, node->location.start, g_parser->start_line);
+      I("warn_line", (long long)wl);
+      char *owned = NULL;
+      const char *ap = sp_flat_required_path(&owned);
+      emit_str(id, "warn_path", ap ? ap : g_source_file);
+      free(owned);
+    }
+    R("receiver", n->receiver);
+    R("arguments", n->arguments);
+    R("block", n->block);
+    emit_call_flags(id, node);
+    /* `__dir__` in a required file is that file's directory: carry the file
+       for the compile-time folds, which otherwise see only the entry script */
+    if (!n->receiver && !n->arguments && sp_pm_name_is(g_parser, n->name, "__dir__")) {
+      char *owned = NULL;
+      const char *ap = sp_flat_required_path(&owned);
+      if (ap) emit_str(id, "src_file", ap);
+      free(owned);
+    }
     break;
   }
   case PM_NO_KEYWORDS_PARAMETER_NODE: {
@@ -3153,125 +3290,6 @@ else if (PM_NODE_TYPE(n->parameters) != PM_NUMBERED_PARAMETERS_NODE && PM_NODE_T
     A("targets", &n->targets);  /* LocalVariableTargetNode per named group */
     break;
   }
-  case PM_MATCH_REQUIRED_NODE: {
-    /* Rightward assignment: `expr => var` (Ruby 3.0+). When the
-       pattern is a single LocalVariableTargetNode, this is just
-       `var = expr` and we lower it to a LocalVariableWriteNode so
-       the codegen reuses the regular assignment path. Full pattern
-       matching (array / hash patterns, pinned vars) is out of scope
-       and falls through to the unknown-node passthrough. */
-    const pm_match_required_node_t *n = (const pm_match_required_node_t *)node;
-    const pm_node_t *pat = sp_unwrap_pattern(n->pattern);
-    if (pat && PM_NODE_TYPE_P(pat, PM_LOCAL_VARIABLE_TARGET_NODE)) {
-      const pm_local_variable_target_node_t *t = (const pm_local_variable_target_node_t *)pat;
-      N(LocalVariableWriteNode);
-      emit_local(id, t->name, t->depth);
-      R("value", n->value);
-    }
-else {
-      N(MatchRequiredNode);
-      R("value", n->value);
-      int prev = g_in_pattern;
-      g_in_pattern = 1;
-      emit_ref(id, "pattern", pat);
-      g_in_pattern = prev;
-    }
-    break;
-  }
-  case PM_MATCH_PREDICATE_NODE: {
-    /* `expr in pattern`: a boolean one-line pattern test (Ruby 3.0+). */
-    const pm_match_predicate_node_t *n = (const pm_match_predicate_node_t *)node;
-    N(MatchPredicateNode);
-    R("value", n->value);
-    int prev = g_in_pattern;
-    g_in_pattern = 1;
-    emit_pattern_ref(id, "pattern", n->pattern);
-    g_in_pattern = prev;
-    break;
-  }
-  case PM_ALTERNATION_PATTERN_NODE: {
-    const pm_alternation_pattern_node_t *n = (const pm_alternation_pattern_node_t *)node;
-    N(AlternationPatternNode);
-    emit_pattern_ref(id, "left", n->left);
-    emit_pattern_ref(id, "right", n->right);
-    break;
-  }
-  case PM_ARRAY_PATTERN_NODE: {
-    /* `case x in [a, b, c]`. requireds is the list of fixed-position
-       sub-patterns. rest / posts cover `[a, *, c]`. constant covers
-       `Foo[a, b]` (Foo() destructuring). Minimal initial support:
-       emit requireds as a node-id array; rest / posts / constant
-       handled later when the codegen path catches up. Issue #669. */
-    const pm_array_pattern_node_t *n = (const pm_array_pattern_node_t *)node;
-    N(ArrayPatternNode);
-    R("constant", n->constant);
-    emit_pattern_array(id, "requireds", &n->requireds);
-    R("rest", n->rest);
-    emit_pattern_array(id, "posts", &n->posts);
-    break;
-  }
-  case PM_HASH_PATTERN_NODE: {
-    /* `case x in {a:, b: 2}`. elements is a list of AssocNodes
-       (key + sub-pattern); a `:b:` shorthand binds the key's symbol
-       as a same-named LV. Constant covers `Foo[a:]` destructuring
-       (not yet handled by codegen). Rest covers `**rest` (also not
-       yet handled). Issue #805. */
-    const pm_hash_pattern_node_t *n = (const pm_hash_pattern_node_t *)node;
-    N(HashPatternNode);
-    R("constant", n->constant);
-    A("elements", &n->elements);
-    R("rest", n->rest);
-    break;
-  }
-  case PM_FIND_PATTERN_NODE: {
-    /* `case x in [*a, b, *c]` -- find-anywhere pattern with leading
-       and trailing wildcards plus required middle elements.
-       Currently surfaces all three slots so the codegen can match
-       on length + extract requireds; the find-anywhere semantics
-       (variable-position match) are not yet implemented but the
-       shape no longer drops to UnsupportedNode. Issue #805. */
-    const pm_find_pattern_node_t *n = (const pm_find_pattern_node_t *)node;
-    N(FindPatternNode);
-    R("constant", n->constant);
-    R("left", (const pm_node_t *)n->left);
-    emit_pattern_array(id, "requireds", &n->requireds);
-    R("right", n->right);
-    break;
-  }
-  case PM_CAPTURE_PATTERN_NODE: {
-    /* `case x in pat => var` -- match `pat`, bind matched value to
-       `var` (LocalVariableTargetNode). Issue #884. */
-    const pm_capture_pattern_node_t *n = (const pm_capture_pattern_node_t *)node;
-    N(CapturePatternNode);
-    emit_pattern_ref(id, "value", (const pm_node_t *)n->value);
-    R("target", n->target);
-    break;
-  }
-  case PM_PINNED_EXPRESSION_NODE: {
-    /* `case x in ^(expr)`. The pinned expression is evaluated at
-       match time and compared by `==` against the scrutinee. */
-    const pm_pinned_expression_node_t *n = (const pm_pinned_expression_node_t *)node;
-    N(PinnedExpressionNode);
-    int prev = g_in_pattern;
-    g_in_pattern = 0;
-    R("expression", n->expression);
-    g_in_pattern = prev;
-    break;
-  }
-  case PM_PINNED_VARIABLE_NODE: {
-    /* `case x in ^var`. The wrapped variable can be any read-shape
-       node prism emits for `^var` -- LocalVariableReadNode,
-       InstanceVariableReadNode, ClassVariableReadNode,
-       GlobalVariableReadNode, ConstantReadNode,
-       NumberedReferenceReadNode, BackReferenceReadNode. Routed to
-       the same `@nd_expression` slot as PinnedExpressionNode so the
-       codegen treats them uniformly -- both are "match the scrutinee
-       by `==` against this expression". */
-    pm_pinned_variable_node_t *n = (pm_pinned_variable_node_t *)node;
-    N(PinnedVariableNode);
-    R("expression", n->variable);
-    break;
-  }
   case PM_NUMBERED_PARAMETERS_NODE: {
     pm_numbered_parameters_node_t *n = (pm_numbered_parameters_node_t *)node;
     N(NumberedParametersNode);
@@ -3436,6 +3454,7 @@ else {
     break;
   }
   default: {
+    if (flatten_var_node(t, node, id) || flatten_pattern_node(t, node, id)) break;
     /* Previously emitted UnknownNode_<n> which silently degraded to
        "0" in codegen. Now emit a hard-error sentinel carrying the
        Prism node kind name (in human-friendly Ruby vocabulary) + the

@@ -96,7 +96,7 @@ static inline void comp_touch_class(int idx) {
   else comp_touch_global();
 }
 extern int imemo_dep_on;   /* an inference that records what it reads is open */
-#define IMEMO_DEPS_MAX 8   /* the owners one kept answer lists; more leave it program-wide */
+#define IMEMO_DEPS_MAX 16   /* the owners one kept answer lists; more leave it program-wide */
 void imemo_dep_scope(int idx);
 void imemo_dep_class(int idx);
 void imemo_dep_global(void);
@@ -105,6 +105,12 @@ void imemo_dep_global(void);
 #define IMEMO_DEP_GLOBAL() do { if (imemo_dep_on) imemo_dep_global(); } while (0)
 void imemo_dep_struct(void);   /* the method tables' and classes' shape, as the candidate memos stamp it */
 #define IMEMO_DEP_STRUCT() do { if (imemo_dep_on) imemo_dep_struct(); } while (0)
+void imemo_dep_scopes(void);   /* the scopes' names and shapes, as the by-name scope memos stamp them */
+#define IMEMO_DEP_SCOPES() do { if (imemo_dep_on) imemo_dep_scopes(); } while (0)
+int imemo_group_key(const void *ent);
+void imemo_group_reset(void);
+void imemo_dep_group(int key);
+unsigned long comp_pc_group_ver(const void *ent);
 /* One of those fields, for code that picks the slot first and writes it
    after: written through ty_ref_set (below, after Compiler). */
 typedef SP_TY_FIELD TyKind *TyRef;
@@ -1512,6 +1518,8 @@ typedef struct {
                         builds a table of rows */
   int *oa_walked_node; TyKind *oa_walked_kind; int oa_walked_n; /* the tables that
                         oa_stamp_walked_tables stamped last round, and their kinds */
+  int *arr_want_ptr_ids, arr_want_ptr_n, arr_want_ptr_cap; /* nodes stamped with a ty_is_ptr_array arr_want */
+  struct { int *read_slot, *call_ret; char *claimed; unsigned char *flags; int cap; } oa_buf;
   TyKind *lw_joined; /* [node_cap] for a local write: the type its value had when
                         the slot was last joined with it (infer_write_types,
                         rejoin_local_writes). A write whose value reads
@@ -2439,7 +2447,8 @@ int comp_kind_first(Compiler *c, int kind);
 int comp_kind_next(const Compiler *c, int id);
 /* Does a bare-form gets or readline read ARGF's next line (compiler.c, bare_gets_scan)? kernel_self: the call's self
    is known to have Kernel (a send whose target is Kernel's function), which a BasicObject the program names cannot be. */
-int comp_bare_gets_is_argf(Compiler *c, int kernel_self);
+int comp_bare_gets_is_argf(Compiler *c, int id, int kernel_self);
+int comp_gets_reads_last(Compiler *c);
 /* A $_ read in the method (its blocks included) that holds node (analyze_desugar.c) */
 int comp_frame_reads_lastline(Compiler *c, int node);
 int    comp_method_index(Compiler *c, const char *name); /* -1 if none */
@@ -3479,7 +3488,14 @@ static inline TyKind comp_set_hash_want(Compiler *c, int id, TyKind v) {
   return v;
 }
 static inline TyKind comp_set_arr_want(Compiler *c, int id, TyKind v) {
-  if (c->arr_want[id] != v) { ((TyKind *)c->arr_want)[id] = v; comp_touch_node(c, id); }
+  if (c->arr_want[id] != v) {
+    ((TyKind *)c->arr_want)[id] = v;
+    if (ty_is_ptr_array(v)) {
+      SP_VEC_ENSURE(c->arr_want_ptr_ids, c->arr_want_ptr_cap, c->arr_want_ptr_n + 1, 32);
+      c->arr_want_ptr_ids[c->arr_want_ptr_n++] = id;
+    }
+    comp_touch_node(c, id);
+  }
   return v;
 }
 static inline TyKind comp_set_poly_builtin_ty(Compiler *c, int id, TyKind v) {

@@ -933,6 +933,9 @@ void comp_free(Compiler *c) {
   free(c->ctr_site_why_scope); free(c->ctr_site_why_node);
   free(c->oa_walked_node);
   free(c->oa_walked_kind);
+  free(c->arr_want_ptr_ids);
+  free(c->oa_buf.read_slot); free(c->oa_buf.call_ret);
+  free(c->oa_buf.claimed); free(c->oa_buf.flags);
   free(c->lvw.head); free(c->lvw.next);
   free(c->lvws.head); free(c->lvws.next);
   free(c->kind_ix.head); free(c->kind_ix.tail); free(c->kind_ix.next);
@@ -5190,7 +5193,7 @@ int comp_comparable_reaches(Compiler *c, int cid) {
    conditions that vary per call (ctor_reachable, an_builtin_only, native arity)
    stay with the consumer. A native class is always listed: its answer depends
    on the call's arity, which the consumer checks. */
-struct pc_entry { char *name; PolyCand *cands; unsigned char *overridden; int n; int fi; unsigned char sg; struct pc_entry *next; };
+struct pc_entry { char *name; PolyCand *cands; unsigned char *overridden; int n; int fi; unsigned char sg; int gkey; int *gpf; struct pc_entry *next; };
 #define PC_BUCKETS 4096
 static struct pc_entry *pc_tab[PC_BUCKETS];
 static struct pc_entry *cc_tab[PC_BUCKETS];   /* class methods: comp_cmethod_candidates */
@@ -5215,8 +5218,9 @@ void comp_poly_candidates_reset(void) {
     for (struct pc_entry *e = cc_tab[b]; e; ) { struct pc_entry *nx = e->next; e->next = pc_retired; pc_retired = e; e = nx; }
     cc_tab[b] = NULL;
   }
-  for (struct pc_entry *e = pc_retired; e; ) { struct pc_entry *nx = e->next; free(e->name); free(e->cands); free(e->overridden); free(e); e = nx; }
+  for (struct pc_entry *e = pc_retired; e; ) { struct pc_entry *nx = e->next; free(e->name); free(e->cands); free(e->overridden); free(e->gpf); free(e); e = nx; }
   pc_retired = NULL;
+  imemo_group_reset();
 }
 /* The index of where a name can be answered, for the candidate build and for a class's chain names: each name by the
    classes that own a scope, a reader or an alias of it, and each class by the scopes it owns (top-level scopes under
@@ -5368,12 +5372,34 @@ static struct pc_entry *pc_memo(Compiler *c, const char *name) {
   e->next = pc_tab[b]; pc_tab[b] = e;
   return e;
 }
+unsigned long comp_pc_group_ver(const void *ent) {
+  const struct pc_entry *e = ent;
+  unsigned long v = 0;
+  for (int i = 0; i < e->n; i++) {
+    const PolyCand *p = &e->cands[i];
+    unsigned long w = p->cls >= 0 && p->cls < comp_class_ver_cap ? comp_class_ver[p->cls] : comp_global_ver;
+    if (w > v) v = w;
+    if (p->mi >= 0) { w = p->mi < comp_scope_ver_cap ? comp_scope_ver[p->mi] : comp_global_ver; if (w > v) v = w; }
+    if (p->rdcls >= 0) { w = p->rdcls < comp_class_ver_cap ? comp_class_ver[p->rdcls] : comp_global_ver; if (w > v) v = w; }
+    int pf = e->gpf ? e->gpf[i] : -1;
+    if (pf >= 0) { w = pf < comp_scope_ver_cap ? comp_scope_ver[pf] : comp_global_ver; if (w > v) v = w; }
+  }
+  return v;
+}
+/* the proc-form clones the candidates run without a block, found once for the group's version */
+static void pc_group_note_pf(Compiler *c, struct pc_entry *e) {
+  int on = imemo_dep_on;
+  imemo_dep_on = 0;   /* (the lookup's own reads are no answer's: the clone is noted through the group) */
+  e->gpf = sp_xmalloc(sizeof(int) * (size_t)(e->n > 0 ? e->n : 1));
+  for (int i = 0; i < e->n; i++) e->gpf[i] = e->cands[i].mi >= 0 ? comp_scope_pf_clone(c, &c->scopes[e->cands[i].mi]) : -1;
+  imemo_dep_on = on;
+}
 const PolyCand *comp_poly_candidates(Compiler *c, const char *name, int *n) {
   if (!name) { *n = 0; return NULL; }
-  IMEMO_DEP_GLOBAL();   /* (the candidates are read over every class) */
   mtab_enter(c);
   struct pc_entry *e = pc_memo(c, name);
-  if (!e || mv_n) {
+  int kept = e && !mv_n;
+  if (!kept) {
     /* scope shape may still change: answer fresh, and keep nothing */
     e = sp_xcalloc(1, sizeof *e);
     pc_build(c, name, &e->cands, &e->n);
@@ -5381,6 +5407,12 @@ const PolyCand *comp_poly_candidates(Compiler *c, const char *name, int *n) {
   }
   else if (e->n < 0) pc_build(c, name, &e->cands, &e->n);
   mtab_leave(c);
+  /* (not each candidate's scope: most lists run past IMEMO_DEPS_MAX) */
+  if (imemo_dep_on) {
+    if (kept && !e->gkey) { pc_group_note_pf(c, e); e->gkey = imemo_group_key(e); }
+    if (kept && e->gkey > 0) imemo_dep_group(e->gkey);
+    else imemo_dep_global();   /* (the candidates are read over every class) */
+  }
   *n = e->n; return e->cands;
 }
 
@@ -6686,10 +6718,12 @@ int comp_kind_next(const Compiler *c, int id) {
    keeps its NameError rather than a silent wrong answer. Syntax only, over the
    whole node table (a required package's source too), so it is asked once per
    version of the table and again when the table grows: BGS_OWN for the
-   program's own gets or $_, BGS_BLANK for a BasicObject named. */
-enum { BGS_OWN = 1, BGS_BLANK = 2 };
+   program's own gets, BGS_LAST for its $_, BGS_BLANK for a BasicObject
+   named. A call that is Kernel's whatever self is (`Kernel.gets`, its
+   receiver dropped: kernel_recv) is asked for $_ alone. */
+enum { BGS_OWN = 1, BGS_BLANK = 2, BGS_LAST = 4 };
 static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
-  int blank = 0;
+  int found = 0;
   for (int i = 0; i < nt->count; i++) {
     NodeKind ty_k = nt_kind(nt, i);
     if (ty_k == NK_NONE) continue;
@@ -6706,10 +6740,10 @@ static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
       v = nt_str(nt, i, "content");
       if (!v) v = nt_str(nt, i, "unescaped");
     }
-    else if (ty_k == NK_InterpolatedSymbolNode) return BGS_OWN;
+    else if (ty_k == NK_InterpolatedSymbolNode) return BGS_OWN | BGS_LAST;   /* (may spell either) */
     else if (nt_is_const_ref_kind(ty_k)) {
       const char *cn = key_name(c, i);
-      if (cn && sp_streq(cn, "BasicObject")) blank = BGS_BLANK;
+      if (cn && sp_streq(cn, "BasicObject")) found |= BGS_BLANK;
     }
     else if (ty_k == NK_CallNode) {
       const char *cn = nt_str(nt, i, "name");
@@ -6717,7 +6751,7 @@ static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
       int splats_only = 1;
       for (int k = 0; k < ac; k++)
         if (nt_kind(nt, av[k]) != NK_SplatNode) splats_only = 0;
-      if (cn && sp_streq(cn, "print") && splats_only) return BGS_OWN;
+      if (cn && sp_streq(cn, "print") && splats_only) found |= BGS_LAST;
       /* `~re` is Regexp#~, a match against $_. `~5`, `~x` and `~self` are
          Integer#~ (builtins/integer.rb spells the last in bit_length, so any
          program that requires securerandom has one), and a bare gets beside
@@ -6726,14 +6760,15 @@ static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
       if (cn && sp_streq(cn, "~") && ac == 0) {
         int rcv = nt_ref(nt, i, "receiver");
         if (rcv < 0 || nt_kind(nt, rcv) == NK_RegularExpressionNode ||
-            nt_kind(nt, rcv) == NK_InterpolatedRegularExpressionNode) return BGS_OWN;
+            nt_kind(nt, rcv) == NK_InterpolatedRegularExpressionNode) found |= BGS_LAST;
       }
     }
-    if (v && (sp_streq(v, "gets") || sp_streq(v, "print"))) return BGS_OWN;
+    if (v && sp_streq(v, "gets")) found |= BGS_OWN;
+    if (v && sp_streq(v, "print")) found |= BGS_LAST;
   }
-  return blank;
+  return found;
 }
-int comp_bare_gets_is_argf(Compiler *c, int kernel_self) {
+static int bare_gets_facts(Compiler *c) {
   static const NodeTable *memo_nt = NULL;
   static unsigned memo_ver = 0;
   static int memo_count = -1, memo_ans = 0;
@@ -6741,7 +6776,16 @@ int comp_bare_gets_is_argf(Compiler *c, int kernel_self) {
     memo_nt = c->nt; memo_ver = c->nt->version; memo_count = c->nt->count;
     memo_ans = bare_gets_scan(c, c->nt);
   }
-  return !(memo_ans & BGS_OWN) && (kernel_self || !(memo_ans & BGS_BLANK));
+  return memo_ans;
+}
+/* Does the program read $_ as bare_gets_scan asks, so that no gets of
+   Kernel's is compiled in it? */
+int comp_gets_reads_last(Compiler *c) { return (bare_gets_facts(c) & BGS_LAST) != 0; }
+int comp_bare_gets_is_argf(Compiler *c, int id, int kernel_self) {
+  int facts = bare_gets_facts(c);
+  if (facts & BGS_LAST) return 0;
+  if (nt_ref(c->nt, id, "receiver") < 0 && nt_int(c->nt, id, "kernel_recv", 0)) return 1;
+  return !(facts & BGS_OWN) && (kernel_self || !(facts & BGS_BLANK));
 }
 
 static int comp_method_index_direct(Compiler *c, const char *name);

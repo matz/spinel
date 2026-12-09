@@ -18742,12 +18742,16 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
   if (q && nd && (vis || !ct_versioned_string_reader(c, rcls, sg, name)) &&
       (!ver_builtin_chain(c, rcls, sg, name, ar, blk) || (!sg && is_initialize_name(name)) ||
        (sg && is_new_name(name) && rcls >= 0 && !comp_class_is_module(c, &c->classes[rcls])) ||
+       (sg && rcls >= 0 && nt_int(c->nt, vs[nd - 1].v->node, "bce_class_self", 0) &&
+        !cplan_class_builtin_has(c, rcls, name)) ||
        (!sg && vs[nd - 1].v->may && !builtin_object_method_known(name) && !builtin_instance_name_known(name)) ||
        (!sg && is_method_missing_method(name) && class_is_blank_slate(c, rcls))))
     kind = ver_named_kind(q, rcls, sg, name, dto, nd, vs[nd - 1].hist, vis ? vs[0].v->vis : -1, ar, blk, mm, 0);
   /* (on a reopened builtin's instance side, a method the builtin itself
      has: with no version run, the builtin's own, #11819) */
   else if (q && nd && ar >= 0 && ct_versioned_string_reader(c, rcls, sg, name)) kind = VK_BUILTIN;
+  else if (q && nd && vis && sg && ar >= 0 && rcls >= 0 &&
+           nt_int(c->nt, vs[nd - 1].v->node, "bce_class_self", 0) && cplan_class_builtin_has(c, rcls, name)) kind = VK_BUILTIN;
   else if (q && nd && vis && !sg && ver_builtin_instance_answers(c, rcls, name, ar)) kind = VK_BUILTIN;
   /* An optional Symbol conversion is absent until its first override.
      Model the absence even if the call sites only name Kernel.String. */
@@ -18767,6 +18771,14 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
   if (anyform) *anyform = forms;
   if (q && ver_face_raise(face) && forms) return -2;
   if (kind != VK_KEEP) els = ver_absent_else(c, kind, rcls, sg, name, dto, nd, ar, priv_else ? priv_else : ver_face_raise(face), &blk, &spliced);
+  if (kind == VK_BUILTIN && els >= 0 && sg && nd && !is_new_name(name) &&
+      nt_int(c->nt, vs[nd - 1].v->node, "bce_class_self", 0) && nt_kind(c->nt, els) == NK_CallNode) {
+    NodeTable *nt = (NodeTable *)c->nt;
+    int recv = nt_new_node(nt, "ConstantReadNode");
+    nt_node_set_str(nt, recv, "name", c->classes[rcls].name);
+    nt_node_set_ref(nt, els, "receiver", recv);
+    nt_mark_builtin_call(nt, els);
+  }
   if (absent) *absent = els >= 0;
   *finds = ver_else_finds(c, priv_else ? VK_BASIC_MM : kind, rcls, sg, name, nd > 0 ? vs[0].v->vis : SP_VIS_PUBLIC, nd ? dto[nd - 1] : -1);
   int cellv = 0;   /* (a face arm that reads a visibility cell: an entry for one version too) */
@@ -23061,6 +23073,60 @@ static int scalar_copy_self_class(Compiler *c, const Scope *s) {
 /* The visibility vcid's method vnm has for an explicit-receiver call at
    node id: the declared one, except that a protected method is public to a
    caller whose self is an instance of the declaring class. */
+int g_prot_declared = -1;   /* a call node whose protected method method_vis_for_caller answers by its declared visibility (a runtime test of
+                               self follows); the calls in its receiver and arguments are answered as any other */
+/* A compound write on an accessor (`r.a ||= v`, `&&=`, `op=`, or the reader and writer calls an op-assign is
+   lowered to, cow_attr) is open by the test of self only where both halves are protected in one class: another
+   pairing (two owners, a public half) is as it was, the call refused by the declared visibility. 1 for any
+   other call. */
+static int cplan_protected_pair_open(Compiler *c, int id, int rcv) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  const char *attr = k == NK_CallOrWriteNode || k == NK_CallAndWriteNode || k == NK_CallOperatorWriteNode ?
+                     nt_str(nt, id, "name") : k == NK_CallNode ? nt_str(nt, id, "cow_attr") : NULL;
+  if (!attr) return 1;
+  if (rcv < 0 || rcv >= c->nclasses) return 0;
+  char wn[300]; snprintf(wn, sizeof wn, "%s=", attr);
+  int ro = -1, wo = -1;
+  return cplan_method_vis(c, id, rcv, attr, 0, &ro) == SP_VIS_PROTECTED &&
+         cplan_method_vis(c, id, rcv, wn, 0, &wo) == SP_VIS_PROTECTED && ro >= 0 && ro == wo;
+}
+/* Is node id in the body of a thread, a fiber or a signal handler (is_async_code_entry) that does not read self
+   (fiber_body_uses_self)? The body is lifted to a function of its own, which holds self only where it reads it. */
+static int cplan_in_lifted_body_without_self(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int n = 0, framed = id >= 0 ? elab_plan_enter(c, id) : 0, r = 0;
+  const int *par = elab_node_parents(c, &n);
+  for (int p = id >= 0 && id < n ? par[id] : -1, k = 0; p >= 0 && p < n && k < n; p = par[p], k++) {
+    NodeKind pk = nt_kind(nt, p);
+    if (nt_is_scope_owner_kind(pk)) break;
+    int call = pk == NK_BlockNode ? par[p] : -1;
+    if (call < 0 || call >= n || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != p) continue;
+    int rv = nt_ref(nt, call, "receiver");
+    const char *rn = rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode ? nt_str(nt, rv, "name") : NULL;
+    if (is_async_code_entry(rn, nt_str(nt, call, "name")) && !fiber_body_uses_self(c, nt_ref(nt, p, "body"))) { r = 1; break; }
+  }
+  if (framed) elab_plan_leave(c);
+  return r;
+}
+int cplan_protected_self_below(Compiler *c, int id, int owner, int rcv) {
+  if (owner < 0 || owner >= c->nclasses) return 0;
+  if (!cplan_protected_pair_open(c, id, rcv)) return 0;
+  int rv = nt_ref(c->nt, id, "receiver");
+  if (rv < 0 || nt_kind(c->nt, rv) == NK_SelfNode) return 0;
+  Scope *cs = comp_scope_of(c, id);
+  if (!cs || cs->is_cmethod || cs->class_id < 0) return 0;
+  /* (a String reopening's self is the String's handle, which has no class of the program's) */
+  if (repr_self_handle(c, (int)(cs - c->scopes))) return 0;
+  /* (... and neither does a body lifted without self, which has no self to test) */
+  if (cplan_in_lifted_body_without_self(c, id)) return 0;
+  int caller = cplan_protected_caller(c, id, cs->class_id);
+  /* (where the chain of owner, of the caller or of the receiver's class rcv has a method_missing, the refused call
+     is its answer: the call keeps the split's static answer) */
+  return caller == cs->class_id && caller != owner && is_descendant(c, owner, caller) &&
+         !cplan_has_method_missing(c, id, owner, 0) && !cplan_has_method_missing(c, id, caller, 0) &&
+         !(rcv >= 0 && rcv < c->nclasses && rcv != owner && cplan_has_method_missing(c, id, rcv, 0));
+}
 int method_vis_for_caller(Compiler *c, int id, int vcid, const char *vnm) {
   int owner = -1;
   int vis = cplan_method_vis(c, id, vcid, vnm, 0, &owner);
@@ -23084,6 +23150,9 @@ int method_vis_for_caller(Compiler *c, int id, int vcid, const char *vnm) {
     int singleton = caller == scope && cs && cs->is_cmethod;
     if (cplan_protected_owner_open(c, singleton ? cs->class_id : caller, singleton, owner))
       vis = SP_VIS_PUBLIC;
+    /* an owner below the caller's class: self may be an instance of it, which the run time tells
+       (emit_protected_self_guard, and emit_poly_vis_precheck's arm) */
+    else if (g_prot_declared != id && !singleton && cplan_protected_self_below(c, id, owner, vcid)) vis = SP_VIS_PUBLIC;
     /* a call in a module's own method (or a block in it): self there is an
        instance of a class that includes the module, so the module's
        protected method is callable on a receiver whose class includes it

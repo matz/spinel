@@ -11394,13 +11394,15 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
       }
       int kwrest = nt_ref(nt, pn, "keyword_rest");
       NodeKind kwty_k = nt_kind(nt, kwrest);
-      if (kwty_k == NK_KeywordRestParameterNode && meta_count < PMETA_MAX) {
+      if (kwty_k == NK_KeywordRestParameterNode && meta_count < PMETA_MAX &&
+          proc_param_sym(c, kwrest, "**") != -2) {
         pkind[meta_count] = "keyrest";
         pname[meta_count++] = proc_param_sym(c, kwrest, "**");
       }
       int bpar = nt_ref(nt, pn, "block");
       NodeKind bk = nt_kind(nt, bpar);
-      if (bk == NK_BlockParameterNode && meta_count < PMETA_MAX) {
+      if (bk == NK_BlockParameterNode && meta_count < PMETA_MAX &&
+          proc_param_sym(c, bpar, "&") != -2) {
         pkind[meta_count] = "block";
         pname[meta_count++] = proc_param_sym(c, bpar, "&");
       }
@@ -12081,6 +12083,12 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   int stamp = proc_source_location_asked(c) && !proc_literal_is_symbol(c->nt, create) && proc_literal_line(c->nt, create) > 0;
   if (stamp) buf_puts(b, "sp_proc_at(");
   if (ie_mark >= 0 || rself) buf_puts(b, "({ sp_Proc *_pie = ");
+  /* the maker's self, for #binding.receiver (proc_binding_selves): boxed
+     once the proc holds a root, so a value self's box is not swept by the
+     proc's own allocation */
+  int bself = nt_ref(nt, (is_lambda_node || is_block_node) ? create : nt_ref(nt, create, "block"), "binding_self");
+  int tbs = bself >= 0 ? ++g_tmp : 0;
+  if (bself >= 0) buf_printf(b, "({ sp_Proc *_t%d = ", tbs);
   if (ncap == 0 && !cap_self && !self_boxed && !rself_boxed && !ie_fb && !cap_cls && !ret_proc && !brk_blk) {
     buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, NULL, NULL, %d, %s, %d, %s)",
                pid, meta_arity, is_lambda ? "TRUE" : "FALSE", meta_count, meta_args);
@@ -12129,6 +12137,14 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     }
     buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, _capv_%s, _proc_cap_scan_%s, %d, %s, %d, %s)",
                pid, pid, pid, meta_arity, is_lambda ? "TRUE" : "FALSE", meta_count, meta_args);
+  }
+  if (bself >= 0) {
+    Buf st; memset(&st, 0, sizeof st);
+    emit_expr(c, bself, &st);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_proc_self(_t%d, ", tbs, tbs);
+    emit_boxed_text(c, an_self_node_type(c, bself), st.p ? st.p : "", b);
+    buf_puts(b, "); })");
+    free(st.p);
   }
   if (ie_mark >= 0 || rself) buf_printf(b, "; _pie->ie_cls = %d; _pie; })", ie_mark >= 0 ? ie_mark + 1 : -rself);
   if (stamp) {
@@ -22507,7 +22523,7 @@ static void scan_prologue_features(Compiler *c) {
          count is what the arm in codegen_call.c sees: an expanded `*[]`
          leaves an arguments node with none. */
       if (sp_streq(nm, "gets") && nt_ref(nt, i, "receiver") < 0 &&
-          comp_bare_gets_is_argf(c, 0)) {
+          comp_bare_gets_is_argf(c, i, 0)) {
         int gac = 0, gargs = nt_ref(nt, i, "arguments");
         if (gargs >= 0) nt_arr(nt, gargs, "arguments", &gac);
         if (gac == 0) g_uses_argv = 1;

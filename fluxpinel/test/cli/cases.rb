@@ -131,6 +131,8 @@ CLI_CASES = [
   { args: ["--enable-frozen_string_literal", "-r./frozen_lit", "-e", "p FROZEN_LIT.frozen?, 'b'.frozen?"] },
   { args: ["--disable=frozen_string_literal", "-e", "p 'a'.frozen?"] },
   { args: ["-e", "p 'a'.frozen?, 'a'.equal?('a'), \"a\#{1}\".frozen?"], out: /\Atrue\ntrue\nfalse\n\z/ },
+  # a literal with a `\#{}` is mutable, as in spinel; ruby freezes this one
+  { args: ["-e", "p ('a' \"\#{'b'}\").frozen?"], out: /\Afalse\n\z/ },
   { args: ["-r./frozen_lit", "-e", "p FROZEN_LIT.frozen?"], out: /\Atrue\n\z/ },
   # `# frozen_string_literal: false` changes nothing by default, as in
   # spinel; with --disable, the comment of the file decides

@@ -776,7 +776,7 @@ static __attribute__((noreturn)) void fx_gap(const char *what);
 static sp_sym fx_sym(pm_constant_id_t id);
 static sp_RbVal fx_new_string(const uint8_t *p, size_t len);
 static void fx_lit_mark(void);
-static int fx_lit_shared(sp_RbVal v);
+static int fx_str_interned(sp_RbVal v);
 
 /* object.c */
 static FxClass *fx_class_of(sp_RbVal v);

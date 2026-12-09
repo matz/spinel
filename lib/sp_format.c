@@ -130,8 +130,8 @@ sp_Complex sp_complex_add(sp_Complex a, sp_Complex b) { sp_Complex c; c.re = a.r
    times a zero is no NaN. af, bf: the part is a Float. */
 static double sp_complex_safe_mul(double a, int af, double b, int bf) {
   int az = a == 0, bz = b == 0;
-  if (!az && bz && af && !isnan(a)) a = signbit(a) ? -1.0 : 1.0;
-  if (!bz && az && bf && !isnan(b)) b = signbit(b) ? -1.0 : 1.0;
+  if (!az && bz && (af || isinf(a)) && !isnan(a)) a = signbit(a) ? -1.0 : 1.0;
+  if (!bz && az && (bf || isinf(b)) && !isnan(b)) b = signbit(b) ? -1.0 : 1.0;
   return a * b;
 }
 sp_Complex sp_complex_mul(sp_Complex a, sp_Complex b) {
@@ -453,16 +453,17 @@ sp_Complex sp_complex_pow_c(sp_Complex z, sp_Complex w) {
 sp_Complex sp_complex_pow(sp_Complex a, sp_int e) {
   if (e < 0 && a.re == 0.0 && a.im == 0.0)
     sp_raise_cls("ZeroDivisionError", "divided by 0");   /* (#2965) */
-  sp_Complex r; r.re = 1; r.im = 0; r.fl = 0;
+  sp_Complex r = { 1, 0, 0 };
   if (e == 0) return r;
   uint64_t k = e < 0 ? (uint64_t)0 - (uint64_t)e : (uint64_t)e;
   sp_Complex base = a;
+  int has_r = 0;
   while (k > 0) {
-    if (k & 1) r = sp_complex_mul(r, base);
+    if (k & 1) { r = has_r ? sp_complex_mul(r, base) : base; has_r = 1; }
     k >>= 1;
     if (k) base = sp_complex_mul(base, base);
   }
-  if (e < 0) { sp_Complex one; one.re = 1; one.im = 0; one.fl = 0; r = sp_complex_div(one, r); }
+  if (e < 0) { sp_Complex one = { 1, 0, 0 }; r = sp_complex_div(one, r); }
   return r;
 }
 /* Complex ** Rational: a whole-number exponent (den 1) stays exact via the

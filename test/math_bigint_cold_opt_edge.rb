@@ -71,9 +71,15 @@ rescue ZeroDivisionError
 end
 inf_c = 1.0 / 0.0 + 0i
 puts "c_pow_inf_0: #{inf_c ** 0}"
-z_inf1 = inf_c ** 1
-puts "c_pow_inf_1: #{z_inf1 == inf_c} re=#{z_inf1.real} im=#{z_inf1.imag.to_f}"
+puts "c_pow_inf_1: #{inf_c ** 1}"
+puts "c_pow_inf_2: #{inf_c ** 2}"
 puts "c_pow_inf_f1: #{Complex(1.0 / 0.0, 0.0) ** 1}"
+z1024 = Complex(2, 0) ** 1024
+z1025 = Complex(2, 0) ** 1025
+puts "c_pow_2_1024: re=#{z1024.real.to_f} im=#{z1024.imag.to_f}"
+puts "c_pow_2_1025: re=#{z1025.real.to_f} im=#{z1025.imag.to_f}"
+puts "c_pow_2f_1024: #{Complex(2.0, 0) ** 1024}"
+puts "c_pow_2f_1025: #{Complex(2.0, 0) ** 1025}"
 
 # ---- 3. Integer#to_s(base), bit_length, digits ----
 int_vals = [0, 1, -1, 255, -255, 123456789, -(1 << 62), (1 << 62) - 1, -9223372036854775807 - 1]

@@ -262,6 +262,41 @@ src_pairs.push([:p0, 10], [ev2..ev2, :p1])
 h_rp = Hash[box(src_pairs)]
 p [:hb_pairs_obj_range, h_rp.size, h_rp[:p0], h_rp[ev2..ev2], src_pairs.size]
 
+# Hash[pairs] where key 0's #hash clears src_pairs before pair 1
+src_pairs_clr = []
+ev3 = EvilRangeEnd.new(3, src_pairs_clr)
+src_pairs_clr.push([ev3..ev3, :first_only], [:skipped, 99])
+h_rp_clr = Hash[box(src_pairs_clr)]
+p [:hb_pairs_obj_range_clear, h_rp_clr.size, h_rp_clr[ev3..ev3], h_rp_clr[:skipped], src_pairs_clr.size]
+
+# Hash[pairs] where key 0's #hash mutates state observed by pair 1's #to_ary
+class LatePair
+  def initialize(state)
+    @state = state
+  end
+  def to_ary
+    [:late, @state[0]]
+  end
+end
+class MutStateKey
+  attr_reader :n
+  def initialize(n, state)
+    @n = n
+    @state = state
+  end
+  def hash
+    @state[0] = :mutated
+    @n.hash
+  end
+  def eql?(o)
+    o.is_a?(MutStateKey) && @n == o.n
+  end
+end
+hb_st = [:initial]
+hb_mk = MutStateKey.new(1, hb_st)
+h_ord = Hash[box([[hb_mk, 10], LatePair.new(hb_st)])]
+p [:hb_pairs_order, h_ord[hb_mk], h_ord[:late]]
+
 # ---- 5. Hash#compact ----
 puts "=== compact ==="
 p [:cmp_empty, box({}).compact]
@@ -274,6 +309,27 @@ h_cmp_def[:a] = 1
 h_cmp_def[:b] = nil
 h_cmp_def_r = box(h_cmp_def).compact
 p [:cmp_def, h_cmp_def_r, h_cmp_def_r.default]
+
+# compact on Symbol-keyed hash with Ruby Proc default_proc: detached from source & works for foreign key 123
+h_cmp_dp = { a: 1, b: nil }
+h_cmp_dp.default_proc = proc { |_hh, k| [:from_dp, k] }
+c_dp = box(h_cmp_dp).compact
+h_cmp_dp.default_proc = nil
+p [:cmp_sym_dproc, c_dp[:a], c_dp[:missing], c_dp[123], c_dp.default_proc.nil?]
+
+# compact on Hash.new { } default_proc: detached when source.default_proc = nil
+h_cmp_blk = Hash.new { |_hh, k| [:blk_dp, k] }
+h_cmp_blk[:a] = 1
+h_cmp_blk[:b] = nil
+c_blk = box(h_cmp_blk).compact
+h_cmp_blk.default_proc = nil
+p [:cmp_blk_dproc, c_blk[:a], c_blk[:missing], c_blk[123]]
+
+# sparse hash compact (after deleting most entries)
+h_sparse = {}
+200.times { |i| h_sparse[:"k#{i}"] = (i == 199 ? 42 : nil) }
+198.times { |i| h_sparse.delete(:"k#{i}") }
+p [:cmp_sparse, box(h_sparse).compact]
 
 class CountKey
   attr_reader :v
@@ -374,6 +430,33 @@ box(h_ak).merge!(box({ ak_m => :new })) do |k, o, n|
 end
 h_ak.rehash
 p [:merge_blk_mut_ak, h_ak.size, h_ak[[1, 99]]]
+
+# merge! where #eql? mutates the matched destination value from 10 to 20 before block runs
+class EqlMutVal
+  attr_reader :n
+  def initialize(n, h, target_k)
+    @n = n
+    @h = h
+    @tk = target_k
+  end
+  def hash
+    @n.hash
+  end
+  def eql?(o)
+    @h[@tk] = 20 if @h
+    o.is_a?(EqlMutVal) && @n == o.n
+  end
+end
+h_em = {}
+em1 = EqlMutVal.new(1, nil, nil)
+em2 = EqlMutVal.new(1, h_em, em1)
+h_em[em1] = 10
+seen_em_old = nil
+box(h_em).merge!(box({ em2 => 5 })) do |_k, o, n|
+  seen_em_old = o
+  o + n
+end
+p [:merge_eql_mut_val, seen_em_old, h_em[em1]]
 
 # ---- 9. Hash#rehash ----
 puts "=== rehash ==="

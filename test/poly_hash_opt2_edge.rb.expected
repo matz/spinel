@@ -55,12 +55,17 @@ true
 [:hb_hash_si, {"x" => 10, "y" => 20}]
 [:hb_flat_obj_range, 2, :first, 2, 0]
 [:hb_pairs_obj_range, 2, 10, :p1, 0]
+[:hb_pairs_obj_range_clear, 1, :first_only, nil, 0]
+[:hb_pairs_order, 10, :mutated]
 === compact ===
 [:cmp_empty, {}]
 [:cmp_sym, {a: 1, c: 3}]
 [:cmp_pp, {1 => "a", c: false}]
 [:cmp_si_nil, {"a" => 1, "c" => 3}]
 [:cmp_def, {a: 1}, 77]
+[:cmp_sym_dproc, 1, [:from_dp, :missing], [:from_dp, 123], false]
+[:cmp_blk_dproc, 1, [:blk_dp, :missing], [:blk_dp, 123]]
+[:cmp_sparse, {k199: 42}]
 [:cmp_count_hashes, 0, 2, 10, 30]
 === sum_arr ===
 [:sum_empty, []]
@@ -79,6 +84,7 @@ true
 [:merge_blk_hash_calls, 2, 30, 30]
 [:merge_blk_del_collider, 1, 22, false]
 [:merge_blk_mut_ak, 1, [:old, :new]]
+[:merge_eql_mut_val, 20, 25]
 === rehash ===
 [:before_rehash, nil]
 [:after_rehash, :val]

@@ -26872,7 +26872,11 @@ typedef struct { const Scope *sc; const char *nm; } NonstrIdxWrite;
 static NonstrIdxWrite *nonstr_idx_writes(Compiler *c, int *out_n) {
   const NodeTable *nt = c->nt;
   NonstrIdxWrite *v = NULL; int n = 0, cap = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+  static const char *const aset_nm[] = { "[]=", NULL };
+  int *cids = NULL, ncids = an_calls_named_any(c, aset_nm, nt->count, &cids);
+  for (int ci = 0; ci < ncids; ci++) {
+    int id = cids[ci];
+    if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "[]=")) continue;
     int recv = nt_ref(nt, id, "receiver");
@@ -26892,6 +26896,7 @@ static NonstrIdxWrite *nonstr_idx_writes(Compiler *c, int *out_n) {
     v[n].nm = rn;
     n++;
   }
+  free(cids);
   *out_n = n;
   return v;
 }
@@ -26909,60 +26914,124 @@ static void mark_empty_hash_local_writes(Compiler *c, int a) {
   const char *ln = nt_str(nt, a, "name");
   Scope *asc = comp_scope_of(c, a);
   if (!ln || !asc || !local_all_writes_empty_hash(c, asc, ln)) return;
-  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
-    const char *wn = nt_str(nt, w, "name");
-    if (!wn || !sp_streq(wn, ln) || comp_scope_of(c, w) != asc) continue;
+  int si = (int)(asc - c->scopes);
+  for (int w = comp_lvw_first_valued(c, si, ln); w >= 0; w = comp_lvw_next_valued(c, w, si, ln)) {
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
     int wv = nt_ref(nt, w, "value");
     if (wv >= 0 && wv < c->node_cap && nt_kind(nt, wv) == NK_HashNode)
       comp_set_empty_hash_arg(c, wv, 1);
   }
 }
+typedef struct { const Scope *sc; const char *nm; unsigned char ok; } EmptyHashLocalSlot;
+static unsigned ehl_hash(const Scope *sc, const char *nm) {
+  return (unsigned)(((uintptr_t)sc >> 4) * 2654435761u) ^ sp_strhash(nm);
+}
+static int ehl_find(const EmptyHashLocalSlot *ht, int cap, const Scope *sc, const char *nm) {
+  if (!ht || !sc || !nm) return -1;
+  unsigned mask = (unsigned)(cap - 1);
+  for (unsigned p = ehl_hash(sc, nm) & mask; ht[p].nm; p = (p + 1) & mask)
+    if (ht[p].sc == sc && sp_streq(ht[p].nm, nm)) return ht[p].ok;
+  return -1;
+}
+static void ehl_put(EmptyHashLocalSlot **htp, int *capp, int *np, const Scope *sc, const char *nm, unsigned char ok) {
+  if ((*np + 1) * 2 > *capp) {
+    int ocap = *capp, ncap = ocap ? ocap * 2 : 32;
+    EmptyHashLocalSlot *oht = *htp, *nht = sp_xcalloc((size_t)ncap, sizeof *nht);
+    unsigned mask = (unsigned)(ncap - 1);
+    for (int i = 0; i < ocap; i++) {
+      if (!oht[i].nm) continue;
+      unsigned p = ehl_hash(oht[i].sc, oht[i].nm) & mask;
+      while (nht[p].nm) p = (p + 1) & mask;
+      nht[p] = oht[i];
+    }
+    free(oht); *htp = nht; *capp = ncap;
+  }
+  EmptyHashLocalSlot *ht = *htp;
+  unsigned mask = (unsigned)(*capp - 1);
+  for (unsigned p = ehl_hash(sc, nm) & mask;; p = (p + 1) & mask) {
+    if (!ht[p].nm) { ht[p].sc = sc; ht[p].nm = nm; ht[p].ok = ok; (*np)++; return; }
+    if (ht[p].sc == sc && sp_streq(ht[p].nm, nm)) return;
+  }
+}
 static void mark_empty_literal_args(Compiler *c) {
   if (!c->empty_hash_arg) return;
   const NodeTable *nt = c->nt;
-  /* This pass does not create or rename scopes, so the scope-shape index is
-     stable across it: freeze so the per-class method lookups below (called for
-     every CallNode * every class) hit the O(1) hash index instead of the
-     unfrozen O(nscopes) linear reverse scan -- the dominant analyze cost on
-     large apps (lobsters: ~72% of compile time was this triple loop). The
-     state on entry is put back on exit: this also runs inside the fixpoint,
-     after a builtin call is rewritten (b29ec9a7), where the index is frozen
-     already, and leaving it unfrozen there made every lookup of the rest of
-     the analysis a linear scan over the scopes (#4662). */
-  int was_frozen = comp_scope_index_is_frozen();
-  comp_scope_index_set_frozen(1);
-  /* The per-call fallback below resolved an unmatched name by probing every
-     class (comp_method_in_class + comp_cmethod_in_class for k in 0..nclasses).
-     Builtin call names (each/map/puts/...) match no class, so most CallNodes
-     paid the full O(nclasses) scan: O(calls * classes) overall. Build a
-     name -> first-defining-scope map once instead -- inserting classes in
-     ascending order keeps the exact first-match semantics of the old loop. */
-  int nix_n = 0;
-  NonstrIdxWrite *nix = nonstr_idx_writes(c, &nix_n);
-  int mm_cap = 64;
-  while (mm_cap < c->nscopes * 2) mm_cap <<= 1;
-  struct {
-    const char *nm;
-    int mi;
-  } *mm = sp_xcalloc((size_t)mm_cap, sizeof *mm);
-  for (int si = 1; si < c->nscopes; si++) {
-    Scope *s = &c->scopes[si];
-    if (s->class_id < 0 || !s->name) continue;
-    unsigned h = sp_strhash(s->name);
-    for (int probe = (int)(h & (mm_cap - 1));; probe = (probe + 1) & (mm_cap - 1)) {
-      if (!mm[probe].nm) { mm[probe].nm = s->name; mm[probe].mi = si; break; }
-      if (sp_streq(mm[probe].nm, s->name)) {
-        /* keep the entry the old class-ascending, methods-before-cmethods
-           probe order would have found first */
-        Scope *o = &c->scopes[mm[probe].mi];
-        if (s->class_id < o->class_id ||
-            (s->class_id == o->class_id && !s->is_cmethod && o->is_cmethod))
-          mm[probe].mi = si;
-        break;
+  /* Fast exit when no unmarked empty hash literal exists anywhere in the AST. */
+  int unmarked_empty = 0;
+  NT_FOREACH_KIND(nt, NK_HashNode, h) {
+    if (h < c->node_cap && !c->empty_hash_arg[h]) {
+      int en = 0; nt_arr(nt, h, "elements", &en);
+      if (en == 0) { unmarked_empty = 1; break; }
+    }
+  }
+  if (!unmarked_empty) {
+    NT_FOREACH_KIND(nt, NK_KeywordHashNode, h) {
+      if (h < c->node_cap && !c->empty_hash_arg[h]) {
+        int en = 0; nt_arr(nt, h, "elements", &en);
+        if (en == 0) { unmarked_empty = 1; break; }
       }
     }
   }
+  if (!unmarked_empty) return;
+  /* This pass does not create or rename scopes, so the scope-shape index is
+     stable across it: freeze so the per-class method lookups below hit the
+     O(1) hash index instead of the unfrozen O(nscopes) linear reverse scan.
+     The state on entry is put back on exit (#4662). */
+  int was_frozen = comp_scope_index_is_frozen();
+  comp_scope_index_set_frozen(1);
+  /* Pre-collect locals written with an unmarked empty `{}` literal whose every
+     write is an empty `{}` (local_all_writes_empty_hash), so the call/yield
+     loops below skip the 99.9% of calls carrying no empty-hash argument
+     before touching call_target, the scope map, or nonstr_idx_writes. */
+  EmptyHashLocalSlot *eloc = NULL;
+  int eloc_cap = 0, eloc_n = 0, eloc_any = 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    int wv = nt_ref(nt, w, "value");
+    if (wv < 0 || wv >= c->node_cap || c->empty_hash_arg[wv] || nt_kind(nt, wv) != NK_HashNode) continue;
+    int en = 0; nt_arr(nt, wv, "elements", &en);
+    if (en != 0) continue;
+    Scope *asc = comp_scope_of(c, w);
+    const char *wn = nt_str(nt, w, "name");
+    if (!asc || !wn) continue;
+    if (ehl_find(eloc, eloc_cap, asc, wn) >= 0) continue;
+    unsigned char ok = (unsigned char)(local_all_writes_empty_hash(c, asc, wn) ? 1 : 0);
+    ehl_put(&eloc, &eloc_cap, &eloc_n, asc, wn, ok);
+    if (ok) eloc_any = 1;
+  }
+  /* Build mm (name -> first-defining-scope) and nix (non-string `[]=` index
+     writes) lazily only if a call actually carries a candidate argument.
+     Defer empty_hash_arg mutations until after the call scan so lazy nix
+     always sees the exact pre-pass c->empty_hash_arg state. */
+  struct {
+    const char *nm;
+    int mi;
+  } *mm = NULL;
+  int mm_cap = 0;
+  NonstrIdxWrite *nix = NULL;
+  int nix_n = 0, nix_built = 0;
+  typedef struct { int a; unsigned char is_h; } EmptyArgMark;
+  EmptyArgMark *marks = NULL;
+  int nmarks = 0, cmarks = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int anode = nt_ref(nt, id, "arguments");
+    if (anode < 0) continue;
+    int an = 0; const int *args = nt_arr(nt, anode, "arguments", &an);
+    if (an == 0) continue;
+    int has_cand = 0;
+    for (int j = 0; j < an; j++) {
+      int a = args[j];
+      if (a < 0 || a >= c->node_cap) continue;
+      NodeKind ak = nt_kind(nt, a);
+      if (nt_is_hash_kind(ak)) {
+        if (!c->empty_hash_arg[a]) {
+          int en = 0; nt_arr(nt, a, "elements", &en);
+          if (en == 0) { has_cand = 1; break; }
+        }
+      } else if (eloc_any && ak == NK_LocalVariableReadNode) {
+        if (ehl_find(eloc, eloc_cap, comp_scope_of(c, a), nt_str(nt, a, "name")) == 1) { has_cand = 1; break; }
+      }
+    }
+    if (!has_cand) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     /* Resolve to a user method. Two shapes need the widest hash for an empty
@@ -26974,6 +27043,28 @@ static void mark_empty_literal_args(Compiler *c) {
        A string-keyed direct-index wrapper stays with the precise mechanism. */
     int mi = call_target(c, id, -1, nm, CT_TOP, NULL);
     if (mi < 0) {
+      if (!mm) {
+        mm_cap = 64;
+        while (mm_cap < c->nscopes * 2) mm_cap <<= 1;
+        mm = sp_xcalloc((size_t)mm_cap, sizeof *mm);
+        for (int si = 1; si < c->nscopes; si++) {
+          Scope *s = &c->scopes[si];
+          if (s->class_id < 0 || !s->name) continue;
+          unsigned h = sp_strhash(s->name);
+          for (int probe = (int)(h & (mm_cap - 1));; probe = (probe + 1) & (mm_cap - 1)) {
+            if (!mm[probe].nm) { mm[probe].nm = s->name; mm[probe].mi = si; break; }
+            if (sp_streq(mm[probe].nm, s->name)) {
+              /* keep the entry the old class-ascending, methods-before-cmethods
+                 probe order would have found first */
+              Scope *o = &c->scopes[mm[probe].mi];
+              if (s->class_id < o->class_id ||
+                  (s->class_id == o->class_id && !s->is_cmethod && o->is_cmethod))
+                mm[probe].mi = si;
+              break;
+            }
+          }
+        }
+      }
       unsigned h = sp_strhash(nm);
       for (int probe = (int)(h & (mm_cap - 1));; probe = (probe + 1) & (mm_cap - 1)) {
         if (!mm[probe].nm) break;
@@ -26982,24 +27073,38 @@ static void mark_empty_literal_args(Compiler *c) {
     }
     if (mi < 0) continue;
     int yields = c->scopes[mi].yields;
-    int anode = nt_ref(nt, id, "arguments");
-    int an = 0; const int *args = anode >= 0 ? nt_arr(nt, anode, "arguments", &an) : NULL;
     for (int j = 0; j < an; j++) {
       int a = args[j];
       if (a < 0 || a >= c->node_cap) continue;
-      int want = yields || param_nonstr_index_written(c, mi, j, nix, nix_n);
-      if (!want) continue;
       NodeKind ak = nt_kind(nt, a);
+      int is_h = 0, is_l = 0;
       if (nt_is_hash_kind(ak)) {
-        int en = 0; nt_arr(nt, a, "elements", &en);
-        if (en == 0) comp_set_empty_hash_arg(c, a, 1);
+        if (!c->empty_hash_arg[a]) {
+          int en = 0; nt_arr(nt, a, "elements", &en);
+          if (en == 0) is_h = 1;
+        }
+      } else if (eloc_any && ak == NK_LocalVariableReadNode) {
+        if (ehl_find(eloc, eloc_cap, comp_scope_of(c, a), nt_str(nt, a, "name")) == 1) is_l = 1;
       }
-      /* `h = {}; m(h)`: the arg is a local whose value is the empty literal.
-         Mark that write's `{}` so the local (and thus the param) is the widest
-         hash -- the mutation then lands in place on the caller's hash. */
-      else if (ak == NK_LocalVariableReadNode) mark_empty_hash_local_writes(c, a);
+      if (!is_h && !is_l) continue;
+      if (!yields) {
+        if (!nix_built) { nix = nonstr_idx_writes(c, &nix_n); nix_built = 1; }
+        if (!param_nonstr_index_written(c, mi, j, nix, nix_n)) continue;
+      }
+      marks = an_grow(marks, nmarks, &cmarks, sizeof *marks);
+      marks[nmarks].a = a;
+      marks[nmarks].is_h = (unsigned char)is_h;
+      nmarks++;
     }
   }
+  for (int i = 0; i < nmarks; i++) {
+    if (marks[i].is_h) comp_set_empty_hash_arg(c, marks[i].a, 1);
+    /* `h = {}; m(h)`: the arg is a local whose value is the empty literal.
+       Mark that write's `{}` so the local (and thus the param) is the widest
+       hash -- the mutation then lands in place on the caller's hash. */
+    else mark_empty_hash_local_writes(c, marks[i].a);
+  }
+  free(marks);
   /* `h = {}; yield h` hands the hash to a block the method does not see:
      the block fills it (`{ |t| t[:a] = 1 }`) with keys this scope has no
      evidence of, and the String-keyed default then refused the store. Give
@@ -27011,13 +27116,18 @@ static void mark_empty_literal_args(Compiler *c) {
       if (a < 0 || a >= c->node_cap) continue;
       NodeKind ak = nt_kind(nt, a);
       if (ak == NK_HashNode) {
-        int en = 0; nt_arr(nt, a, "elements", &en);
-        if (en == 0) comp_set_empty_hash_arg(c, a, 1);
+        if (!c->empty_hash_arg[a]) {
+          int en = 0; nt_arr(nt, a, "elements", &en);
+          if (en == 0) comp_set_empty_hash_arg(c, a, 1);
+        }
         continue;
       }
-      if (ak == NK_LocalVariableReadNode) mark_empty_hash_local_writes(c, a);
+      if (eloc_any && ak == NK_LocalVariableReadNode &&
+          ehl_find(eloc, eloc_cap, comp_scope_of(c, a), nt_str(nt, a, "name")) == 1)
+        mark_empty_hash_local_writes(c, a);
     }
   }
+  free(eloc);
   free(mm);
   free(nix);
   comp_scope_index_set_frozen(was_frozen);

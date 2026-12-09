@@ -12456,6 +12456,11 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       }
       else if (splat_src < 0 && !rest_variadic && !builtin_recv && !sock_name &&
           dsend_defined_arity_excludes(c, use[k], nrest)) { dsend_note_arity_miss(&amiss, use[k]); continue; }
+      /* (a public_send reaches no Kernel function on self, which the arm
+         below would make the bare call: Kernel's are private. Its arm
+         raises the NoMethodError CRuby's does, emit_dynamic_send_arm) */
+      int kpriv = sp_streq(nm, "public_send") && recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && !sock_name &&
+                  (is_kernel_module_function(use[k]) || kernel_private_method(use[k])) && !dsend_self_may_define(c, id, use[k]);
       /* (an arm with no argument has no arguments
          node, as the literal call it stands for has none: the String
          routes ask for the absence of one, and an empty node made a reader
@@ -12470,10 +12475,11 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          call: the arm is made after the pass that leaves `self.format` bare,
          and on self it was typed by no rule, so codegen dropped it and the
          send raised NoMethodError for a function CRuby's send runs */
-      int kbare = recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && !sock_name &&
+      int kbare = !kpriv && recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && !sock_name &&
                   (is_kernel_module_function(use[k]) || kernel_private_method(use[k])) &&
                   !dsend_self_may_define(c, id, use[k]);
       nt_node_set_ref(nt, call, "receiver", kbare ? -1 : recv);
+      if (kpriv) nt_node_set_int(nt, call, "dsend_kernel_priv", 1);
       /* (the self a receiverless send was given is the arm's too: the bare call it stands for, whose self's
          method_missing takes a name its class misses, desugar_missing_method_calls) */
       if (!kbare && recv >= 0 && nt_self_receiver_made(nt, id)) nt_node_set_int(nt, call, "self_made", 1);

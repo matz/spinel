@@ -5394,7 +5394,18 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
   { int sid = comp_sym_intern(c, nm), dup = 0;
     for (int q = 0; q < *nseen && !dup; q++) dup = seen[q] == sid;
     if (dup) return; }
+  /* a public_send of Kernel's private function on self (desugar_dynamic_send's dsend_kernel_priv) */
+  if (nt_int(nt, arm, "dsend_kernel_priv", 0)) {
+    Buf sb; memset(&sb, 0, sizeof sb);
+    emit_boxed(c, nt_ref(nt, arm, "receiver"), &sb);
+    buf_printf(b, "case %d: { sp_raise_nomethod(sp_nomethod_msg(\"%s\", %s)); _r%d = sp_box_nil(); break; }\n",
+               comp_sym_intern(c, nm), nm, sb.p ? sb.p : "sp_box_nil()", t);
+    free(sb.p);
+    seen[(*nseen)++] = comp_sym_intern(c, nm);
+    return;
+  }
   if (ty_is_unknown_or_void(at)) {
+
     /* did not resolve on this receiver/arity; a method of the program the
        arm reached is kept, whatever its body's value: one that always
        raises (an Array operator given a nil operand) has no type */

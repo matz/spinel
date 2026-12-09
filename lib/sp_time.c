@@ -22,6 +22,7 @@
    the two cannot drift. The no-argument form is ndigits 0: scale is 10^9 and
    every mode lands the value on a whole second. */
 sp_Time sp_timev_round_to(sp_Time t, int64_t ndigits, int mode) {
+  t.lfix = 0;   /* (another Time: its zone is resolved again, sp_time.h) */
   /* CRuby names no number here, and a supported method's message is part of
      what it means to be a subset of it. */
   if (ndigits < 0) sp_raise_cls("ArgumentError", "negative ndigits given");
@@ -46,6 +47,7 @@ sp_Time sp_timev_now(void) {
 /* A sub-second argument of a whole unit or more belongs in the seconds
    field, the way CRuby normalises it (#3704). */
 sp_Time sp_timev_norm(sp_Time t) {
+  t.lfix = 0;   /* (another Time: its zone is resolved again, sp_time.h) */
   int64_t ns = (int64_t)t.tv_nsec;
   if (ns >= 1000000000LL || ns < 0) {
     int64_t carry = ns / 1000000000LL;
@@ -58,6 +60,7 @@ sp_Time sp_timev_norm(sp_Time t) {
 }
 /* Add a sub-second offset that may exceed a whole second (#3704). */
 sp_Time sp_timev_add_nsec(sp_Time t, int64_t ns) {
+  t.lfix = 0;   /* (another Time: its zone is resolved again, sp_time.h) */
   t.tv_sec += ns / 1000000000LL;
   t.tv_nsec = (int32_t)((int64_t)t.tv_nsec + ns % 1000000000LL);
   return sp_timev_norm(t);
@@ -185,6 +188,29 @@ static int32_t sp_time_local_offset(time_t s) {
   struct tm *l = sp_time_local_tm(s, &local);
   if (!l) return 0;
   return sp_time_tm_offset(l, s);
+}
+
+/* Is local Time t's zone fixed for its second (sp_time.h)? */
+static int sp_time_lfixed(sp_Time t) { return t.is_utc == 0 && t.lfix && t.lsec == t.tv_sec; }
+
+/* A local Time with its zone resolved now, under the process zone: the
+   offset, the name and summer time kept for the rest of its life. */
+static sp_Time sp_timev_fix(sp_Time t) {
+  if (t.is_utc != 0 || sp_time_lfixed(t)) return t;
+  time_t s = (time_t)t.tv_sec;
+  struct tm b;
+  if (!sp_time_local_tm(s, &b)) return t;
+  t.utc_off = sp_time_tm_offset(&b, s);
+  if (strftime(t.lzn, sizeof t.lzn, "%Z", &b) == 0) t.lzn[0] = 0;
+  t.ldst = (int8_t)(b.tm_isdst > 0);
+  t.lfix = 1;
+  t.lsec = t.tv_sec;
+  return t;
+}
+/* ... in place, where a field of the heap Time is read */
+const sp_Time *sp_time_fix(const sp_Time *t) {
+  if (t->is_utc == 0 && !sp_time_lfixed(*t)) *(sp_Time *)t = sp_timev_fix(*t);
+  return t;
 }
 
 sp_Time sp_timev_new(int64_t y, int64_t mo, int64_t d,
@@ -345,6 +371,7 @@ sp_Time sp_timev_new_off(int64_t y, int64_t mo, int64_t d,
 /* Time.utc/local(y, mo, d, h, mi, s, usec) -- the 7th positional argument is
    microseconds of second. */
 sp_Time sp_timev_with_usec(sp_Time t, int64_t usec) {
+  t.lfix = 0;   /* (another Time: its zone is resolved again, sp_time.h) */
   if (usec < 0 || usec >= 1000000)
     sp_raise_cls("ArgumentError", "subsecx out of range");
   t.tv_nsec = (int32_t)(usec * 1000);
@@ -352,6 +379,7 @@ sp_Time sp_timev_with_usec(sp_Time t, int64_t usec) {
 }
 /* a Float microsecond argument carries into the nanosecond field (#3092). */
 sp_Time sp_timev_with_usec_f(sp_Time t, double usec) {
+  t.lfix = 0;   /* (another Time: its zone is resolved again, sp_time.h) */
   if (usec < 0 || usec >= 1000000)
     sp_raise_cls("ArgumentError", "subsecx out of range");
   t.tv_nsec = (int32_t)(usec * 1000.0);
@@ -470,8 +498,9 @@ sp_Time sp_timev_utc(sp_Time t) {
 }
 
 sp_Time sp_timev_localtime(sp_Time t) {
+  if (t.is_utc != 0) t.lfix = 0;
   t.is_utc = 0;
-  return t;
+  return sp_timev_fix(t);
 }
 /* Time#getlocal(off)/#localtime(off): reinterpret the instant in a fixed zone
    `off` seconds east of UTC, without changing the underlying epoch (#3093). */
@@ -501,6 +530,14 @@ else if (t.is_utc) {
     if (off) *off = 0;
     if (zbuf) { zbuf[0]='U'; zbuf[1]='T'; zbuf[2]='C'; zbuf[3]=0; }
   }
+else if (sp_time_lfixed(t)) {
+    /* a local Time whose zone was fixed: the UTC civil value shifted by the kept offset */
+    time_t sh = s + (time_t)t.utc_off;
+    if (!gmtime_r(&sh, bd)) memset(bd, 0, sizeof(*bd));
+    bd->tm_isdst = t.ldst;
+    if (off) *off = t.utc_off;
+    if (zbuf) { memcpy(zbuf, t.lzn, sizeof t.lzn); zbuf[7] = 0; }
+  }
 else {
     int ok = sp_time_local_tm(s, bd) != NULL;
     if (!ok) memset(bd, 0, sizeof(*bd));
@@ -520,12 +557,13 @@ int64_t sp_timev_sec(sp_Time t){struct tm b;sp_timev_vtm(t,&b,NULL,NULL);return 
 int64_t sp_timev_wday(sp_Time t){struct tm b;sp_timev_vtm(t,&b,NULL,NULL);return (int64_t)b.tm_wday;}
 int64_t sp_timev_yday(sp_Time t){struct tm b;sp_timev_vtm(t,&b,NULL,NULL);return (int64_t)(b.tm_yday+1);}
 int64_t sp_timev_isdst(sp_Time t){if(t.is_utc)return 0;struct tm b;sp_timev_vtm(t,&b,NULL,NULL);return (int64_t)(b.tm_isdst>0?1:0);}
-int64_t sp_timev_utc_offset(sp_Time t){if(t.is_utc==2)return (int64_t)t.utc_off;if(t.is_utc)return 0;return (int64_t)sp_time_local_offset((time_t)t.tv_sec);}
+int64_t sp_timev_utc_offset(sp_Time t){if(t.is_utc==2||sp_time_lfixed(t))return (int64_t)t.utc_off;if(t.is_utc)return 0;return (int64_t)sp_time_local_offset((time_t)t.tv_sec);}
 
 /* Time + Numeric / Time - Numeric. secs may be fractional; the shift is
    exact in the double's binary value (see sp_time_shift_ns). The zone kind
    and offset are inherited from the receiver. */
 sp_Time sp_timev_add(sp_Time t, double secs) {
+  t.lfix = 0;   /* (another Time: its zone is resolved again, sp_time.h) */
   sp_Time r = t;
   if (!sp_time_shift_ns(secs, t.tv_sec, t.tv_nsec, &r.tv_sec, &r.tv_nsec))
     sp_raise_cls("RangeError", "time out of range");
@@ -602,7 +640,7 @@ const char *sp_timev_strftime(sp_Time t, const char *fmt) { return sp_timev_strf
    any other byte, where reading it as a C string ended the format there */
 const char *sp_time_strftime_s(const sp_Time *t, const char *fmt) {
   int bin = sp_str_is_binary(fmt);
-  const char *r = sp_timev_strftime_n(*t, fmt, sp_str_byte_len(fmt));
+  const char *r = sp_timev_strftime_n(*sp_time_fix(t), fmt, sp_str_byte_len(fmt));
   /* a BINARY format answers a BINARY String, as CRuby's */
   if (bin) sp_str_mark_binary((char *)r);
   return r;
@@ -683,6 +721,8 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
     /* CRuby names a UTC time "UTC", not the C locale's "GMT"; a fixed-offset
        time has no zone NAME at all, so %Z is empty there (Time#zone is nil). */
     else if (d == 'Z' && t.is_utc) { if (t.is_utc == 1) strcpy(val, "UTC"); else val[0] = 0; }
+    /* (a local Time's kept zone name: the broken-down form gmtime made has none) */
+    else if (d == 'Z' && sp_time_lfixed(t)) { memcpy(val, t.lzn, sizeof t.lzn); val[7] = 0; }
     /* Ruby's %Y is zero-padded to four digits; C's is not, so a year below
        1000 came out "1" where CRuby writes "0001". Ruby keeps the sign
        outside the padding, so -1 is "-0001". The directives that contain
@@ -992,6 +1032,7 @@ sp_Time sp_timev_add_f(sp_Time t, double secs) {
    short). A denominator whose remainder times 10**9 would overflow takes
    the Float. */
 sp_Time sp_timev_add_rat(sp_Time t, int64_t num, int64_t den, int neg) {
+  t.lfix = 0;   /* (another Time: its zone is resolved again, sp_time.h) */
   if (den <= 0 || den > INT64_MAX / 1000000000 || num == INT64_MIN)
     return sp_timev_add_f(t, (neg ? -1.0 : 1.0) * (double)num / (double)den);
   if (neg) num = -num;
@@ -1012,6 +1053,7 @@ int64_t sp_timev_hash(sp_Time t) {
   return (int64_t)(h & 0x3fffffffffffffffULL);
 }
 sp_Time sp_timev_add_i(sp_Time t, int64_t secs) {
+  t.lfix = 0;   /* (another Time: its zone is resolved again, sp_time.h) */
   if (secs > 0 ? t.tv_sec > INT64_MAX - secs : t.tv_sec < INT64_MIN - secs)
     sp_raise_cls("RangeError", "time out of range");
   sp_Time r = t;
@@ -1019,6 +1061,7 @@ sp_Time sp_timev_add_i(sp_Time t, int64_t secs) {
   return r;
 }
 sp_Time sp_timev_sub_i(sp_Time t, int64_t secs) {
+  t.lfix = 0;   /* (another Time: its zone is resolved again, sp_time.h) */
   if (secs > 0 ? t.tv_sec < INT64_MIN + secs : t.tv_sec > INT64_MAX + secs)
     sp_raise_cls("RangeError", "time out of range");
   sp_Time r = t;
@@ -1478,17 +1521,17 @@ sp_Time *sp_time_mload(const char *str) {
 }
 sp_Time *sp_time_utc(const sp_Time *t) { return sp_time_ref(sp_timev_utc(*t)); }
 sp_Time *sp_time_localtime(const sp_Time *t) { return sp_time_ref(sp_timev_localtime(*t)); }
-void sp_time_vtm(const sp_Time *t, struct tm *bd, int32_t *off, char *zbuf) { sp_timev_vtm(*t, bd, off, zbuf); }
-int64_t sp_time_year(const sp_Time *t) { return sp_timev_year(*t); }
-int64_t sp_time_mon(const sp_Time *t) { return sp_timev_mon(*t); }
-int64_t sp_time_mday(const sp_Time *t) { return sp_timev_mday(*t); }
-int64_t sp_time_hour(const sp_Time *t) { return sp_timev_hour(*t); }
-int64_t sp_time_min(const sp_Time *t) { return sp_timev_min(*t); }
-int64_t sp_time_sec(const sp_Time *t) { return sp_timev_sec(*t); }
-int64_t sp_time_wday(const sp_Time *t) { return sp_timev_wday(*t); }
-int64_t sp_time_yday(const sp_Time *t) { return sp_timev_yday(*t); }
-int64_t sp_time_isdst(const sp_Time *t) { return sp_timev_isdst(*t); }
-int64_t sp_time_utc_offset(const sp_Time *t) { return sp_timev_utc_offset(*t); }
+void sp_time_vtm(const sp_Time *t, struct tm *bd, int32_t *off, char *zbuf) { sp_timev_vtm(*sp_time_fix(t), bd, off, zbuf); }
+int64_t sp_time_year(const sp_Time *t) { return sp_timev_year(*sp_time_fix(t)); }
+int64_t sp_time_mon(const sp_Time *t) { return sp_timev_mon(*sp_time_fix(t)); }
+int64_t sp_time_mday(const sp_Time *t) { return sp_timev_mday(*sp_time_fix(t)); }
+int64_t sp_time_hour(const sp_Time *t) { return sp_timev_hour(*sp_time_fix(t)); }
+int64_t sp_time_min(const sp_Time *t) { return sp_timev_min(*sp_time_fix(t)); }
+int64_t sp_time_sec(const sp_Time *t) { return sp_timev_sec(*sp_time_fix(t)); }
+int64_t sp_time_wday(const sp_Time *t) { return sp_timev_wday(*sp_time_fix(t)); }
+int64_t sp_time_yday(const sp_Time *t) { return sp_timev_yday(*sp_time_fix(t)); }
+int64_t sp_time_isdst(const sp_Time *t) { return sp_timev_isdst(*sp_time_fix(t)); }
+int64_t sp_time_utc_offset(const sp_Time *t) { return sp_timev_utc_offset(*sp_time_fix(t)); }
 sp_Time *sp_time_round_to(const sp_Time *t, int64_t ndigits, int mode) { return sp_time_ref(sp_timev_round_to(*t, ndigits, mode)); }
 sp_Time *sp_time_add(const sp_Time *t, double secs) { return sp_time_ref(sp_timev_add(*t, secs)); }
 int sp_time_cmp(const sp_Time *a, const sp_Time *b) { return sp_timev_cmp(*a, *b); }
@@ -1498,13 +1541,13 @@ sp_Time *sp_time_add_rat(const sp_Time *t, int64_t num, int64_t den, int neg) { 
 sp_Time *sp_time_add_i(const sp_Time *t, int64_t secs) { return sp_time_ref(sp_timev_add_i(*t, secs)); }
 sp_Time *sp_time_sub_i(const sp_Time *t, int64_t secs) { return sp_time_ref(sp_timev_sub_i(*t, secs)); }
 double sp_time_sub_t(const sp_Time *a, const sp_Time *b) { return sp_timev_sub_t(*a, *b); }
-const char *sp_time_strftime(const sp_Time *t, const char *fmt) { return sp_timev_strftime(*t, fmt); }
-const char *sp_time_iso8601(const sp_Time *t) { return sp_timev_iso8601(*t); }
-const char *sp_time_httpdate(const sp_Time *t) { return sp_timev_httpdate(*t); }
-const char *sp_time_rfc2822(const sp_Time *t) { return sp_timev_rfc2822(*t); }
-const char *sp_time_iso8601_frac(const sp_Time *t, int64_t digits) { return sp_timev_iso8601_frac(*t, digits); }
+const char *sp_time_strftime(const sp_Time *t, const char *fmt) { return sp_timev_strftime(*sp_time_fix(t), fmt); }
+const char *sp_time_iso8601(const sp_Time *t) { return sp_timev_iso8601(*sp_time_fix(t)); }
+const char *sp_time_httpdate(const sp_Time *t) { return sp_timev_httpdate(*sp_time_fix(t)); }
+const char *sp_time_rfc2822(const sp_Time *t) { return sp_timev_rfc2822(*sp_time_fix(t)); }
+const char *sp_time_iso8601_frac(const sp_Time *t, int64_t digits) { return sp_timev_iso8601_frac(*sp_time_fix(t), digits); }
 sp_Time *sp_time_getlocal_off(const sp_Time *t, int64_t off) { return sp_time_ref(sp_timev_getlocal_off(*t, off)); }
-const char *sp_time_zone(const sp_Time *t) { return sp_timev_zone(*t); }
-const char *sp_time_inspect_v(const sp_Time *t) { return sp_timev_inspect_v(*t); }
-const char *sp_time_to_s_v(const sp_Time *t) { return sp_timev_to_s_v(*t); }
+const char *sp_time_zone(const sp_Time *t) { return sp_timev_zone(*sp_time_fix(t)); }
+const char *sp_time_inspect_v(const sp_Time *t) { return sp_timev_inspect_v(*sp_time_fix(t)); }
+const char *sp_time_to_s_v(const sp_Time *t) { return sp_timev_to_s_v(*sp_time_fix(t)); }
 

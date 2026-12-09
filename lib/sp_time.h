@@ -19,8 +19,16 @@
 /* is_utc is a 3-state zone kind: 0 = host-local zone, 1 = UTC, 2 = a fixed
    utc_off-seconds offset (Time.new's 7th argument). utc_off is meaningful
    only for kind 2; the positional (sp_Time){sec, ns, kind} initializers used
-   throughout leave it zero. */
-typedef struct { int64_t tv_sec; int32_t tv_nsec; int8_t is_utc; int32_t utc_off; } sp_Time;
+   throughout leave it zero.
+   A local Time (kind 0) keeps its zone as CRuby does once localtime is
+   called or a field is first read (sp_time_fix): lfix set, the offset in
+   utc_off, the zone's name in lzn and whether it was summer time in ldst,
+   for the second lsec. A Time made from it by arithmetic is another second
+   (or a copy of a Time never fixed), and resolves the process zone again. */
+typedef struct { int64_t tv_sec; int32_t tv_nsec; int8_t is_utc; int8_t lfix; int8_t ldst; int32_t utc_off;
+                 char lzn[8]; int64_t lsec; } sp_Time;
+/* a local heap Time's zone fixed in place where a field is read (sp_time.c) */
+const sp_Time *sp_time_fix(const sp_Time *t);
 /* Seconds as a Float the way CRuby's Time#to_f and Time#- make them: the
    whole nanosecond count converted, then divided by 1e9. That count is not
    always a double, so the answer can sit just below the decimal value

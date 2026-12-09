@@ -480,6 +480,9 @@ static FILE *sp_io_use(sp_File *f) {
    /dev/null sentinel (see sp_File.closed). */
 static int sp_io_retire(sp_File *f) {
   FILE *fp = SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED);
+  /* a handle whose stream a failed freopen took already carries the
+     sentinel (sp_File_reopen): there is nothing left to release */
+  if (fp == sp_io_closed_sentinel()) return 0;
   SP_ATOMIC_STORE(&f->fp, sp_io_closed_sentinel(), __ATOMIC_RELAXED);
   /* autoclose=false on an IO that wraps the fd itself: flush and abandon
      the FILE (see sp_File_fin); a for_fd wrapper holds a dup, so its
@@ -4616,7 +4619,16 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
     if (!nf) {
       SP_ATOMIC_STORE(&f->fp, sp_io_closed_sentinel(), __ATOMIC_RELAXED);
       SP_ATOMIC_STORE(&f->closed, 1, __ATOMIC_RELAXED);
-      SP_ATOMIC_STORE(&f->uses, SP_IO_CLOSING | SP_IO_RETIRED, __ATOMIC_RELEASE);
+      /* closing, with the uses other threads hold still counted (a spawn's
+         flush holds one, sp_io_hold): storing the retired state over them
+         lost them, and the release of one then took the count below it, so
+         every later #reopen raised. With none held the handle is retired
+         here; otherwise the last one out retires it (sp_io_unuse), finding
+         the sentinel that sp_io_retire leaves open */
+      unsigned int u = SP_ATOMIC_LOAD(&f->uses, __ATOMIC_RELAXED);
+      while (!SP_ATOMIC_CAS(&f->uses, &u, u | SP_IO_CLOSING, 1, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {}
+      if (!(u & SP_IO_CLOSING) && (u & ~(SP_IO_CLOSING | SP_IO_RETIRED | SP_IO_REOPENING)) == 0)
+        SP_ATOMIC_STORE(&f->uses, SP_IO_CLOSING | SP_IO_RETIRED, __ATOMIC_RELEASE);
       errno = e;
       sp_file_raise_errno("reopen", path ? path : "");
     }

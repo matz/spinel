@@ -1953,6 +1953,7 @@ typedef struct {
 } KwPlan;
 /* The positional layout of one call into one callee (arg_layout, codegen_fold.c):
    decided once, read by each binder that walks the parameters. */
+#define ARG_LAYOUT_INLINE 16
 typedef struct {
   int kwh, pos_argc;    /* the trailing keyword hash (-1) and the positionals ahead of it */
   int kwh_slot;         /* the parameter the hash binds as a positional (kwh_positional_slot) */
@@ -1966,6 +1967,8 @@ typedef struct {
   int n;
   ArgFrom *from;        /* per parameter */
   int *arg;             /* ARG_NODE: the argv index; ARG_ELEM: the element index */
+  ArgFrom from_inline[ARG_LAYOUT_INLINE];
+  int arg_inline[ARG_LAYOUT_INLINE];
 } ArgLayout;
 void arg_layout(Compiler *c, Scope *m, const int *argv, int pos_argc, int kwh, int inlined,
                 ArgLayout *L);

@@ -853,8 +853,17 @@ static inline void sp_PolyArray_init_embedded(sp_PolyArray *a) {
 }
 static inline sp_PolyArray *sp_PolyArray_new(void) {
   if (sp_slab_on > 0) {
-    sp_PolyArray *a = (sp_PolyArray *)sp_gc_alloc(sizeof(sp_PolyArray), NULL, sp_PolyArray_scan);
-    a->data = a->inl; a->cap = SP_POLYARR_INLINE; a->len = 0;
+    sp_PolyArray *a;
+    /* Skip zeroing the 128-byte inl[8] payload: every scanner/reader bounds
+       strictly by a->len. Keep sp_gc_alloc when alloc reporting is active so
+       PolyArray attributes to sp_PolyArray_scan ("Array"). */
+    if (SP_EXPECT(!sp_alloc_report_on, 1)) {
+      a = (sp_PolyArray *)sp_gc_alloc_born(sizeof(sp_PolyArray));
+      ((sp_gc_hdr *)((char *)a - sizeof(sp_gc_hdr)))->scan = sp_PolyArray_scan;
+    } else {
+      a = (sp_PolyArray *)sp_gc_alloc(sizeof(sp_PolyArray), NULL, sp_PolyArray_scan);
+    }
+    a->data = a->inl; a->len = 0; a->cap = SP_POLYARR_INLINE; a->frozen = 0; a->head = 0;
     return a;
   }
   sp_gc_hdr *ph = sp_polyarr_pool_head;

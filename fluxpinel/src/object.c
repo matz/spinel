@@ -1019,6 +1019,32 @@ static int fx_builtin_shadows(sp_RbVal recv, const FxMethod *m, const char *name
   return fx_rs_own(recv, name);
 }
 
+/* Whether the class k or a class above it extends the module m, directly
+   or through a module that includes m. */
+static FX_ANC_FN int fx_extended_above(const FxClass *k, const FxClass *m) {
+  for (; k; k = k->super)
+    for (int i = 0; i < k->nextends; i++) {
+      const FxClass *anc[128];
+      int n = fx_ancestors(k->extends[i], anc, 128);
+      for (int j = 0; j < n; j++)
+        if (anc[j] == m) return 1;
+    }
+  return 0;
+}
+
+/* Whether the module m comes again after the module i that the class k
+   extends, on the path of its class methods: an earlier extend of k or a
+   class above k has it. CRuby keeps a module once, where it went in first. */
+static FX_ANC_FN int fx_extended_later(const FxClass *k, int i, const FxClass *m) {
+  for (int e = 0; e < i; e++) {
+    const FxClass *anc[128];
+    int n = fx_ancestors(k->extends[e], anc, 128);
+    for (int j = 0; j < n; j++)
+      if (anc[j] == m) return 1;
+  }
+  return fx_extended_above(k->super, m);
+}
+
 /* The method that super calls from m, for a class method of the class c:
    along the singleton methods of c and of its superclasses, each with the
    modules that it extends. *found is 0 when m is not on that path. A
@@ -1035,6 +1061,7 @@ static FX_ANC_FN FxMethod *fx_find_ssuper(const FxClass *c, const FxMethod *m, i
       const FxClass *anc[128];
       int n = fx_ancestors(k->extends[i], anc, 128);
       for (int j = 0; j < n; j++) {
+        if (fx_extended_later(k, i, anc[j])) continue;
         s = fx_table_get(&anc[j]->methods, m->name);
         if (s && *found && s != m) return s;
         if (s == m) *found = 1;
@@ -1093,7 +1120,10 @@ static FxMethod *fx_find_smethod(const FxClass *c, sp_sym name) {
     FxMethod *m = fx_table_get(&k->smethods, name);
     if (m) return m->kind == FX_M_UNDEF ? NULL : m;
     for (int i = k->nextends - 1; i >= 0; i--)
-      if ((m = fx_find_method(k->extends[i], name))) return m;
+      /* a module that comes again later answers there */
+      if ((m = fx_find_method(k->extends[i], name)) &&
+          (m->owner == k->extends[i] || !fx_extended_later(k, i, m->owner)))
+        return m;
   }
   return NULL;
 }
@@ -3085,7 +3115,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
          (fx_entries_add) */
       if (name[0] == 'i') fx_include_module(k, m);
       else if (name[0] == 'p') fx_prepend_module(k, m);
-      else fx_push_class(&k->extends, &k->nextends, &k->extends_cap, m);
+      else if (!fx_extended_above(k, m)) fx_push_class(&k->extends, &k->nextends, &k->extends_cap, m);
       /* a module in a builtin class reopens it, as a def does */
       if (name[0] != 'e' && k->cls_id < 0 && k != L.object) fx_reopened_builtins++;
       if (name[0] != 'e') fx_fast_dirty = 1;

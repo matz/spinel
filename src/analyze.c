@@ -6555,15 +6555,15 @@ static void ie_pend_ccls(int *ccls_pend, int pend_n, int body, int tc, int *has_
   ccls_pend[body] = (cur == 0 || cur == enc) ? enc : 1;
   *has_out = 1;
 }
-/* Does a builtin value a boxed receiver can hold answer nm and read its
-   block? (TracePoint#event, say, is no such value's.) */
+/* Does a builtin value a boxed receiver can hold answer nm by reading its
+   block? An Enumerable method, or one of the iterators and block readers
+   the builtin names list; a name a builtin answers without a block it
+   reads (Array#size, TracePoint#event) is none. */
 static int ie_builtin_runs_block(const char *nm) {
-  static const char *const cls[] = { "Array", "Hash", "String", "Symbol", "Integer", "Float", "Range", "Struct", "Set",
-    "Enumerator", "Proc", "Method", "IO", "File", "Dir", "Regexp", "MatchData", "Time", "Exception", "Thread", "Mutex", NULL };
-  if (is_tap_alias(nm)) return 1;
   if (builtin_read_ignores_block(nm)) return 0;
-  for (int i = 0; cls[i]; i++) if (builtin_answers_ahead_of(cls[i], nm, "Object")) return 1;
-  return 0;
+  return is_tap_alias(nm) || is_block_value_dropped_iter(nm) || is_stop_walk(nm) || is_int_step(nm) ||
+         is_range_member_walk(nm) || is_str_string_yield(nm) || is_scan_name(nm) || is_zip_name(nm) ||
+         is_fallback_block_call(nm) || builtin_answers_ahead_of("Enumerable", nm, NULL);
 }
 /* Boxed-receiver call id of nm, its block literal lit run by instance_eval
    or instance_exec in some class's method of the name (ie_class_value_target):

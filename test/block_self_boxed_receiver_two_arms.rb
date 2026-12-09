@@ -66,3 +66,16 @@ class Nested
 end
 p Nested.new.run([1, 2])
 Own.new.each { |k| k }
+
+# a builtin that answers the name without reading the block (Array#size)
+# leaves the block to the one class that runs it
+class Sized
+  def initialize = @x = "sized"
+  def size(&b) = instance_eval(&b)
+end
+class Asker
+  def initialize = @x = "asker"
+  def ask(o) = o.size { [1].map { @x } }
+end
+p Asker.new.ask(Sized.new)
+p Asker.new.ask([1, 2])

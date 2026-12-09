@@ -1067,6 +1067,13 @@ void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b);
 const char *emit_cmethod_self_cls_arg(Compiler *c, int mi, int recv_cls, const char *recv_val, Buf *b);
 /* (cls: the class value the call is on, its receiving class: emit_cmethod_self_cls_arg) */
 int emit_class_cmethod_eqq(Compiler *c, int ci, const char *subj, TyKind pt, int node, int boxed, const char *cls, Buf *b);
+/* Does the boxed operator hook's arm for user method scope `mi` (an `==`,
+   emit_user_op_dispatch) call it with every value a subject of type `pt`
+   holds? 0 when the hook has no arm for it or its argument guard turns
+   some of them away (an object parameter's exact class id, a parameter
+   type with no boxed form, a nil where `may_nil` says the subject may be
+   nil). (codegen.c) */
+int user_op_arm_takes(Compiler *c, int mi, TyKind pt, int may_nil);
 const char *cmethod_cls_token(Compiler *c, Scope *encl);
 const char *cmethod_self_cls(Compiler *c, Scope *encl);
 Scope *open_default_method(void);

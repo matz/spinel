@@ -3,13 +3,11 @@
 [:baz, :baz]
 [:qux, :qux]
 [NameError, "undefined method 'nope' for class 'Foo'", :nope]
-[:to_s, :to_s]
 [NameError, "undefined method 'q' for class 'Foo'", :q]
 [NameError, "undefined method 'bar' for module 'M'", :bar]
 [NameError, "undefined method 'baz' for module 'M'", :baz]
 [NameError, "undefined method 'qux' for module 'M'", :qux]
 [NameError, "undefined method 'nope' for module 'M'", :nope]
-[:to_s, :to_s]
 [:q, :q]
 nil
 [NameError, "undefined method 'upcase' for module 'Sh'", :upcase]

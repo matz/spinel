@@ -1,9 +1,10 @@
 # `alias_method m, m` with a name the run time gives, the way a library
-# silences CRuby's "method redefined" warning, gives no method a definition
-# it did not have: it answers the name as a Symbol where the class has a
-# method of it (public, protected or private; a module also finds Object's,
-# as CRuby's alias does), and raises NameError where it has none. (Not where
-# the program defines a method_added, which an alias runs: that stays refused,
+# silences CRuby's "method redefined" warning, gives a method the class has
+# itself no definition it did not have: it answers the name as a Symbol
+# (public, protected or private), and raises NameError where the class finds
+# no method of it. (An inherited one raises NotImplementedError,
+# test/self_alias_computed_name_inherited_raises.rb. Where the program defines
+# a method_added, which an alias runs, the call stays refused,
 # test/reject/alias_runtime_name_hook.rb.)
 class Module
   def silence_redefinition_of_method(method)
@@ -29,7 +30,7 @@ module M
 end
 
 p Foo.new.bar
-names = [:bar, :baz, :qux, :nope, :to_s, :q]
+names = [:bar, :baz, :qux, :nope, :q]
 [Foo, M].each do |k|
   names.each do |x|
     p [k.self_alias(x), k.self_alias(x.to_s)]

@@ -31165,12 +31165,16 @@ int desugar_alias_method_string_names_at(Compiler *c, LowerCtx *lc, int id) {
 }
 
 /* `alias_method m, m`, the new name the old, both a read of one local: a library silences CRuby's "method redefined"
-   warning so (`silence_redefinition_of_method`), and it gives no method a definition it did not have. With a name
-   the run time gives, no pass could read it, and the call was refused. It becomes what it does: the name as a Symbol
-   where the class has a method of it (a module also finds Object's, as CRuby's alias does), else CRuby's NameError.
-     if method_defined?(m) || private_method_defined?(m) ||
-        (!(::Class === self) && (::Object.method_defined?(m) || ::Object.private_method_defined?(m)))
+   warning so (`silence_redefinition_of_method`), and of a method the class has itself it gives no method a definition
+   it did not have. With a name the run time gives, no pass could read it, and the call was refused. It becomes what
+   it does: the name as a Symbol where the class has the method itself. An inherited one (a module also finds
+   Object's, as CRuby's alias does) the alias would copy into the class, keeping its body when the ancestor's changes
+   later: that stays a refusal, deferred to the run. Else CRuby's NameError.
+     if method_defined?(m, false) || private_method_defined?(m, false)
        m.to_sym
+     elsif method_defined?(m) || private_method_defined?(m) ||
+           (!(::Class === self) && (::Object.method_defined?(m) || ::Object.private_method_defined?(m)))
+       raise ::NotImplementedError, "spinel: alias_method of an inherited method by a name the run gives"
      else
        raise ::NameError.new("undefined method '#{m}' for #{::Class === self ? "class" : "module"} '#{self}'", m.to_sym)
      end */
@@ -31247,10 +31251,21 @@ static int sa_is_class(NodeTable *nt, int like) {
   int self = fwd_new_node_like(nt, like, "SelfNode");
   return sa_call(nt, like, sa_const(nt, like, "Class"), "===", &self, 1);
 }
-static int sa_defined(NodeTable *nt, int like, int recv, const char *nm, int depth) {
-  int a = sa_read(nt, like, nm, depth), b = sa_read(nt, like, nm, depth);
-  return sa_or(nt, like, sa_call(nt, like, recv, "method_defined?", &a, 1),
-               sa_call(nt, like, recv >= 0 ? sa_const(nt, like, "Object") : -1, "private_method_defined?", &b, 1));
+/* (`recv.method_defined?(m) || recv.private_method_defined?(m)`, with `false` for the class's own methods alone) */
+static int sa_defined(NodeTable *nt, int like, int recv, const char *nm, int depth, int own) {
+  int a[2] = { sa_read(nt, like, nm, depth), own ? fwd_new_node_like(nt, like, "FalseNode") : -1 };
+  int b[2] = { sa_read(nt, like, nm, depth), own ? fwd_new_node_like(nt, like, "FalseNode") : -1 };
+  return sa_or(nt, like, sa_call(nt, like, recv, "method_defined?", a, own ? 2 : 1),
+               sa_call(nt, like, recv >= 0 ? sa_const(nt, like, "Object") : -1, "private_method_defined?", b, own ? 2 : 1));
+}
+static int sa_if(NodeTable *nt, int like, int pred, int then, int els) {
+  int i = fwd_new_node_like(nt, like, "IfNode");
+  nt_node_set_ref(nt, i, "predicate", pred);
+  nt_node_set_ref(nt, i, "statements", sa_stmts(nt, like, then));
+  int e = fwd_new_node_like(nt, like, "ElseNode");
+  nt_node_set_ref(nt, e, "statements", sa_stmts(nt, like, els));
+  nt_node_set_ref(nt, i, "subsequent", e);
+  return i;
 }
 int desugar_alias_method_self_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -31258,13 +31273,13 @@ int desugar_alias_method_self_at(Compiler *c, LowerCtx *lc, int id) {
   if (a0 < 0) return 0;
   char *nm = sp_xstrdup(nt_str(nt, a0, "name"));
   int depth = nt_int(nt, a0, "depth", 0);
-  /* the predicate */
-  int own = sa_defined(nt, id, -1, nm, depth);
+  /* the predicates: the class's own method, and one it finds */
+  int own = sa_defined(nt, id, -1, nm, depth, 1);
   int notcls = sa_call(nt, id, sa_is_class(nt, id), "!", NULL, 0);
-  int obj = sa_defined(nt, id, sa_const(nt, id, "Object"), nm, depth);
+  int obj = sa_defined(nt, id, sa_const(nt, id, "Object"), nm, depth, 0);
   int mod = fwd_new_node_like(nt, id, "AndNode");
   nt_node_set_ref(nt, mod, "left", notcls); nt_node_set_ref(nt, mod, "right", obj);
-  int pred = sa_or(nt, id, own, mod);
+  int found = sa_or(nt, id, sa_defined(nt, id, -1, nm, depth, 0), mod);
   /* the name, and the NameError */
   int ok = sa_call(nt, id, sa_read(nt, id, nm, depth), "to_sym", NULL, 0);
   int kind = fwd_new_node_like(nt, id, "IfNode");
@@ -31281,11 +31296,14 @@ int desugar_alias_method_self_at(Compiler *c, LowerCtx *lc, int id) {
   int nargs[2] = { msg, sa_call(nt, id, sa_read(nt, id, nm, depth), "to_sym", NULL, 0) };
   int exc = sa_call(nt, id, sa_const(nt, id, "NameError"), "new", nargs, 2);
   int rz = sa_call(nt, id, -1, "raise", &exc, 1);
+  int nargs2[2] = { sa_const(nt, id, "NotImplementedError"),
+                    nt_new_frozen_str_like(nt, id, "spinel: alias_method of an inherited method by a name the run gives") };
+  int ni = sa_call(nt, id, -1, "raise", nargs2, 2);
   int el = fwd_new_node_like(nt, id, "ElseNode");
-  nt_node_set_ref(nt, el, "statements", sa_stmts(nt, id, rz));
+  nt_node_set_ref(nt, el, "statements", sa_stmts(nt, id, sa_if(nt, id, found, ni, rz)));
   /* the call becomes the conditional, in place */
   nt_node_reset_keep_loc(nt, id, "IfNode");
-  nt_node_set_ref(nt, id, "predicate", pred);
+  nt_node_set_ref(nt, id, "predicate", own);
   nt_node_set_ref(nt, id, "statements", sa_stmts(nt, id, ok));
   nt_node_set_ref(nt, id, "subsequent", el);
   free(nm);

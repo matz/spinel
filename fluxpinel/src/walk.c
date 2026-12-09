@@ -2751,14 +2751,33 @@ static void fx_lit_mark(void) {
     if (fx_lits.v[i].bytes) sp_mark_rbval(fx_lits.v[i].str);
 }
 
-/* v is the String of a literal: many places of the program share it, so
-   it takes no singleton class (fx_singleton_of), as in CRuby. */
-static int fx_lit_shared(sp_RbVal v) {
-  if (!fx_lits.cap || !fx_is_string(v)) return 0;
+/* v is the String that String#-@ answers for its text, in the table of
+   the runtime: each literal of the text is this object, and so is `-s` of
+   a String of the same bytes. Many places of the program share it, so it
+   takes no singleton class (fx_singleton_of), as in CRuby. A literal that
+   runs after the `-s` gets the same String, so the test reads the table
+   of the runtime and not the table of the literals. */
+static int fx_str_interned(sp_RbVal v) {
+  if (!fx_is_string(v)) return 0;
   const char *s = sp_rbval_string_bytes(v);
-  size_t len = sp_str_byte_len(s);
-  const FxLit *e = fx_lit_slot(fx_lits.v, fx_lits.cap, fx_lit_hash((const uint8_t *)s, len), (const uint8_t *)s, len);
-  return e->bytes && e->str.v.p == v.v.p;
+  if (!sp_str_is_frozen_val(s)) return 0;
+  SP_HEAP_LOCK();
+  sp_fzl_intern();
+  const char *hit = sp_fstr_lookup(s);
+  SP_HEAP_UNLOCK();
+  return hit == s;
+}
+
+/* Each part of the literal is a plain String: adjacent literals ("a" "b"),
+   with no `#{}`. */
+static int fx_lit_parts_plain(const pm_node_list_t *parts) {
+  for (size_t i = 0; i < parts->size; i++) {
+    const pm_node_t *p = parts->nodes[i];
+    if (PM_NODE_TYPE_P(p, PM_STRING_NODE)) continue;
+    if (!PM_NODE_TYPE_P(p, PM_INTERPOLATED_STRING_NODE)) return 0;
+    if (!fx_lit_parts_plain(&((const pm_interpolated_string_node_t *)p)->parts)) return 0;
+  }
+  return 1;
 }
 
 /* prism marks each plain literal: frozen by default or with
@@ -3974,11 +3993,15 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     return fx_new_string(pm_string_source(s), pm_string_length(s));
   }
   case PM_INTERPOLATED_STRING_NODE: {
-    sp_RbVal v = fx_interpolate(f, &((const pm_interpolated_string_node_t *)n)->parts);
+    const pm_node_list_t *parts = &((const pm_interpolated_string_node_t *)n)->parts;
+    sp_RbVal v = fx_interpolate(f, parts);
     /* adjacent plain literals ("a" "b") are one literal: the frozen
-       String of the joined text */
+       String of the joined text. A literal with a `#{}` is mutable, as in
+       the code of spinel, also when each `#{}` holds a plain literal
+       ("#{'a'}"): prism marks that one MUTABLE too, and CRuby freezes
+       "a" "#{'b'}", so the parts decide here. */
     if (fx_lit_frozen_p(n, PM_INTERPOLATED_STRING_NODE_FLAGS_FROZEN, PM_INTERPOLATED_STRING_NODE_FLAGS_MUTABLE) &&
-        L.ctl == FX_CTL_NONE && fx_is_string(v)) {
+        fx_lit_parts_plain(parts) && L.ctl == FX_CTL_NONE && fx_is_string(v)) {
       SP_GC_ROOT_RBVAL(v);
       const char *s = sp_rbval_string_bytes(v);
       return fx_frozen_literal((const uint8_t *)s, sp_str_byte_len(s));

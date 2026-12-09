@@ -384,20 +384,22 @@ void *sp_gc_alloc_nogc(size_t sz, void (*fin)(void *), void (*scn)(void *)) {
   /* as the slow paths of sp_slab.c: raise ahead of malloc with stack to spare */
   if (SP_EXPECT(sp_stack_headroom_low_fn && sp_stack_headroom_low_fn(), 0)) sp_stack_too_deep_fn();
   size_t need = sizeof(sp_gc_hdr) + sz;
-  sp_gc_hdr *h = (sp_gc_hdr *)sp_slab_alloc(need);
-  h->finalize = fin; h->scan = scn; h->size = need; h->marked = 0; h->old = 0; h->dirty = 0;
-  if (fin) sp_slab_set_fin(h);
-  if (sp_alloc_report_on) sp_alloc_report_count((void *)scn, sz);
-  SP_HEAP_LOCK();
-  SP_GC_HEAP_PUSH(h); sp_gc_bytes_add(need);
-  SP_HEAP_UNLOCK();
+  /* sp_slab_alloc_obj uses the per-worker slab bump-pointer fast path,
+     zero-fills the slot, writes finalize/scan/size, and sets the fin bit
+     inline when fin != NULL. Both SP_GC_HEAP_PUSH and sp_gc_bytes_add are
+     per-worker / lock-free under SP_THREADS (matching sp_gc_alloc_full), so
+     no global sp_heap_lock is needed here. */
+  sp_gc_hdr *h = (sp_gc_hdr *)sp_slab_alloc_obj(need, fin, scn);
+  if (SP_EXPECT(sp_alloc_report_on, 0)) sp_alloc_report_count((void *)scn, sz);
+  SP_GC_HEAP_PUSH(h);
+  sp_gc_bytes_add(need);
 #ifndef SP_GC_NONE
   /* A collection this allocation may not run (a Bignum operation's
      operands are temporaries nothing roots) is asked of the next safe point
      the program has, a loop's back-edge or a method's entry: a loop whose
      only allocations come this way (`s = (s * 75 + 74) % m`) otherwise never
      collected, and its memory grew with its round count (#11106). */
-  if (SP_GC_CTR_GET(sp_gc_bytes) > SP_GC_CTR_GET(sp_gc_threshold) && !sp_gc_poll_due) {
+  if (SP_EXPECT(SP_GC_CTR_GET(sp_gc_bytes) > SP_GC_CTR_GET(sp_gc_threshold) && !sp_gc_poll_due, 0)) {
     sp_gc_poll_due = 1;
     SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
   }

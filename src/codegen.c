@@ -15791,14 +15791,14 @@ static void emit_obj_with_dispatch(Compiler *c, Buf *b) {
     int mi = -1, kind = obj_with_class_kind(c, i, &mi);
     if (kind == OWK_NONE) continue;
     if (kind == OWK_VENTRY) {
-      buf_printf(b, "    case %d: {\n      sp_%s *o = (sp_%s *)v.v.p; (void)o;", i, ci->c_name, ci->c_name);
+      buf_printf(b, "    case %d: {\n      if (sp_poly_length(ov) == 0) return v;\n      sp_%s *o = (sp_%s *)v.v.p; (void)o;", i, ci->c_name, ci->c_name);
       int tn = emit_data_with_entry_body(c, i, &c->scopes[mi], "o", "ov", b);
       buf_printf(b, "\n      return sp_box_obj(_t%d, %d);\n    }\n", tn, i);
       continue;
     }
     if (kind == OWK_KW_INIT) {
       Scope *m = &c->scopes[mi];
-      buf_printf(b, "    case %d: {\n", i);
+      buf_printf(b, "    case %d: {\n      if (sp_poly_length(ov) == 0) return v;\n", i);
       buf_printf(b, "      sp_%s *o = (sp_%s *)v.v.p; (void)o;\n", ci->c_name, ci->c_name);
       /* Required non-member keywords not in ov -> missing keyword; members not
          accepted by initialize, plus keys in ov not accepted by initialize (or
@@ -15940,7 +15940,7 @@ static void emit_obj_with_dispatch(Compiler *c, Buf *b) {
       }
       continue;
     }
-    buf_printf(b, "    case %d: {\n      sp_%s *o = (sp_%s *)v.v.p; (void)o;", i, ci->c_name, ci->c_name);
+    buf_printf(b, "    case %d: {\n      if (sp_poly_length(ov) == 0) return v;\n      sp_%s *o = (sp_%s *)v.v.p; (void)o;", i, ci->c_name, ci->c_name);
     int tn = emit_data_with_plain_poly(c, i, "o", "ov", 0, b);
     buf_printf(b, "\n      return sp_box_obj(_t%d, %d);\n    }\n", tn, i);
   }

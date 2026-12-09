@@ -17330,6 +17330,18 @@ static int struct_with_binds_initialize(Compiler *c, int id, int ci, int imi) {
   int kwh = an == 1 && nt_kind(nt, argv[0]) == NK_KeywordHashNode ? argv[0] : -1;
   int en = 0; const int *els = kwh >= 0 ? nt_arr(nt, kwh, "elements", &en) : NULL;
   for (int e = 0; e < en; e++) {
+    if (nt_kind(nt, els[e]) == NK_AssocNode) {
+      int key = nt_ref(nt, els[e], "key"), v = nt_ref(nt, els[e], "value");
+      if (key >= 0 && v >= 0 && nt_kind(nt, key) == NK_SymbolNode) {
+        const char *kname = nt_str(nt, key, "value");
+        if (kname && callee_param_is_declared_kwarg(c, m, kname)) {
+          LocalVar *p = scope_local(m, kname);
+          TyKind vt = struct_member_arg_type(c, v);
+          if (p && !p->rbs_seeded && vt != TY_UNKNOWN) changed |= slot_take(c, p, vt, v);
+        }
+      }
+      continue;
+    }
     if (nt_kind(nt, els[e]) != NK_AssocSplatNode) continue;
     int hv = nt_ref(nt, els[e], "value");
     TyKind ht = hv >= 0 ? infer_type(c, hv) : TY_UNKNOWN;

@@ -31,3 +31,12 @@ m-unk: unknown keywords: :b, :z
 #<struct SK2 a="hi", b=3>
 [-1, 6]
 [-2, 15]
+[]
+3
+30
+"D_self"
+"v2"
+[true, 2, 1]
+[true, 2, 1]
+[true, 2, 1]
+[true, 2, 1]

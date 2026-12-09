@@ -3711,8 +3711,37 @@ static int ver_is_data_with(Compiler *c, int id, int *data_ci) {
     if (c->classes[k].is_data && call_target(c, -1, k, "with", CT_METHODS, NULL) < 0) return 1;
   return 0;
 }
+/* Is call id a `[]` call that may construct a Struct/Data class (a constant
+   record class without its own `self.[]`, or a Class/boxed/untyped receiver in
+   a program with such a class)? Writes the concrete class index to *rec_ci
+   (-1 if dynamic). */
+static int ver_is_record_aref(Compiler *c, int id, int *rec_ci) {
+  const NodeTable *nt = c->nt;
+  if (rec_ci) *rec_ci = -1;
+  if (id < 0 || !c->has_record || nt_kind(nt, id) != NK_CallNode) return 0;
+  if (!is_aref_name(nt_str(nt, id, "name"))) return 0;
+  int rv = nt_ref(nt, id, "receiver");
+  if (rv < 0) return 0;
+  NodeKind rk = nt_kind(nt, rv);
+  if ((rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) && !const_class_value_only(c, rv)) {
+    int ci = const_node_class_index(c, rv);
+    if (ci < 0 || !cplan_aref_builds(c, id, ci)) return 0;
+    if (rec_ci) *rec_ci = ci;
+    return 1;
+  }
+  if (rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_StringNode ||
+      rk == NK_InterpolatedStringNode || rk == NK_IntegerNode || rk == NK_FloatNode ||
+      rk == NK_SymbolNode || rk == NK_NilNode || rk == NK_TrueNode || rk == NK_FalseNode)
+    return 0;
+  TyKind rt = comp_ntype(c, rv);
+  if (rt != TY_UNKNOWN && rt != TY_POLY && rt != TY_CLASS) return 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if (cplan_aref_builds(c, id, k)) return 1;
+  return 0;
+}
 /* The count of arguments a construction at call id passes the initialize
-   it runs: a `new`'s own (ver_call_n), a `super` in `self.new` reaching
+   it runs: a `new`'s own (ver_call_n), a record class's `[]` (ver_call_n),
+   a `super` in `self.new` reaching
    Class#new, a `Data#with` (always keywords: -1), and a raise of a class's,
    its message alone where it gives one (a backtrace is set apart, as
    emit_ctor_alloc_init_argv passes them); -1 for a count only the run time
@@ -3732,6 +3761,7 @@ static int ver_ctor_count(Compiler *c, int id) {
   }
   if (nk != NK_CallNode) return -2;
   if (is_new_name(nt_str(nt, id, "name"))) return ver_call_n(c, id, "initialize");
+  if (ver_is_record_aref(c, id, NULL)) return ver_call_n(c, id, "initialize");
   if (ver_is_data_with(c, id, NULL)) return -1;
   if (!cplan_kernel_raise(c, id)) return -2;
   int a = nt_ref(nt, id, "arguments"), ac = 0;
@@ -21964,7 +21994,7 @@ static void ver_main_undef_guards(Compiler *c) {
   free(at);
   free(par);
 }
-enum { VCB_NONE, VCB_CLASS, VCB_DYNAMIC, VCB_RAISE, VCB_SUPER_NEW, VCB_DATA_WITH };
+enum { VCB_NONE, VCB_CLASS, VCB_DYNAMIC, VCB_RAISE, VCB_SUPER_NEW, VCB_DATA_WITH, VCB_RECORD_AREF };
 /* Which classes construction id (ver_ctor_count), one with no block, may
    build, for the entries' build to ask: VCB_CLASS, the one *own a constant,
    typed Data#with, or a raise of one names (-1 for none of the program's);
@@ -21972,8 +22002,9 @@ enum { VCB_NONE, VCB_CLASS, VCB_DYNAMIC, VCB_RAISE, VCB_SUPER_NEW, VCB_DATA_WITH
    VCB_RAISE, a raise of a Class value, every exception class, as its arms
    build them (cplan_new_arm_initialize); VCB_SUPER_NEW, a `super` in
    `self.new`, its class and descendants; VCB_DATA_WITH, a boxed `Data#with`,
-   every Data class without a user `with`; VCB_NONE for a call that constructs
-   nothing */
+   every Data class without a user `with`; VCB_RECORD_AREF, a dynamic `[]`,
+   every record class cplan_aref_builds answers; VCB_NONE for a call that
+   constructs nothing */
 static int ver_ctor_classes(Compiler *c, int id, int *own) {
   const NodeTable *nt = c->nt;
   if (ver_ctor_count(c, id) == -2 || nt_ref(nt, id, "block") >= 0) return VCB_NONE;
@@ -21987,6 +22018,11 @@ static int ver_ctor_classes(Compiler *c, int id, int *own) {
   if (ver_is_data_with(c, id, &dci)) {
     if (dci >= 0) { *own = dci; return VCB_CLASS; }
     return VCB_DATA_WITH;
+  }
+  int rci = -1;
+  if (ver_is_record_aref(c, id, &rci)) {
+    if (rci >= 0) { *own = rci; return VCB_CLASS; }
+    return VCB_RECORD_AREF;
   }
   int rval = 0, rv = nt_ref(nt, id, "receiver");
   if ((*own = ct_raise_class(c, id, &rval)) >= 0) return VCB_CLASS;
@@ -22003,6 +22039,7 @@ static int ver_ctor_builds(Compiler *c, int id, int ck, int own, int k) {
   if (ck == VCB_RAISE) return class_is_exc_subclass(c, k);
   if (ck == VCB_SUPER_NEW) return k == own || is_descendant(c, k, own);
   if (ck == VCB_DATA_WITH) return c->classes[k].is_data && call_target(c, -1, k, "with", CT_METHODS, NULL) < 0;
+  if (ck == VCB_RECORD_AREF) return cplan_aref_builds(c, id, k);
   return ck == VCB_DYNAMIC && dynamic_new_may_reach(c, id, k);
 }
 /* May call id build class ci: yes for a call no construction form the

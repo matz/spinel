@@ -39093,8 +39093,11 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
      (`S.new(1)` of two members; a Data raises instead). */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int recv = nt_ref(nt, id, "receiver");
-    /* (a Class value's `[]` on a record builds as its `new`, cplan_as_new) */
-    if (!cplan_as_new(c, id, -1)) continue;
+    int boxed_aref = recv >= 0 && c->has_record && is_aref_name(nt_str(nt, id, "name")) &&
+                     infer_type(c, recv) == TY_POLY;
+    /* (a Class value's `[]` on a record builds as its `new`, cplan_as_new;
+       a boxed value's `[]` builds any Struct/Data class via cplan_aref_builds) */
+    if (!cplan_as_new(c, id, -1) && !boxed_aref) continue;
     NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
     /* the classes the receiver can be: a class value chosen at run time
        (`(c ? A : B).new`, `[A, B][i].new`) is each of them */
@@ -39117,6 +39120,7 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
     for (int q = 0; q < nloop; q++) {
     int k = every ? q : ks[q];
     if (k < 0 || !(c->classes[k].is_struct || c->classes[k].is_data) ||
+        (boxed_aref && !cplan_aref_builds(c, id, k)) ||
         cplan_hook_target(c, rk == NK_SelfNode ? -1 : id, k, "initialize", NULL) >= 0) continue;
     ClassInfo *ci = &c->classes[k];
     int an; const int *av = nt_call_args(nt, id, &an);

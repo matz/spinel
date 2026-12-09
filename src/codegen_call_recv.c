@@ -11921,11 +11921,13 @@ static void emit_data_with_entry(Compiler *c, int id, int recv, ClassInfo *sc, i
   Buf rb = expr_buf(c, recv);
   buf_printf(b, "({ sp_%s *_t%d = %s; SP_GC_ROOT(_t%d);", sc->c_name, t, rb.p ? rb.p : "", t); free(rb.p);
   int ov = emit_data_with_poly_hash(c, id, kwh, b);
+  int res = ++g_tmp;
+  buf_printf(b, " sp_%s *_t%d = _t%d; if (sp_PolyPolyHash_length(_t%d) > 0) {", sc->c_name, res, t, ov);
   char obj[32], ovs[64];
   snprintf(obj, sizeof obj, "_t%d", t);
   snprintf(ovs, sizeof ovs, "sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH)", ov);
   int tn = emit_data_with_entry_body(c, scid, &c->scopes[mi], obj, ovs, b);
-  buf_printf(b, " _t%d; })", tn);
+  buf_printf(b, " _t%d = _t%d; } _t%d; })", res, tn, res);
 }
 
 /* Data#with on a Data with an initialize of its own (mi): CRuby builds the
@@ -12010,6 +12012,13 @@ static void emit_data_with_init(Compiler *c, int id, int recv, ClassInfo *sc, in
     if (v < 0) unsupported_feature(c, id, "Data#with with an anonymous `**`");
     th[e] = data_with_el_temp(c, v, b);
   }
+  int all_splat = en > 0 && ds == en;
+  int res = all_splat ? ++g_tmp : -1;
+  if (all_splat) {
+    buf_printf(b, " sp_%s *_t%d = _t%d; if (", sc->c_name, res, t);
+    for (int e = 0; e < en; e++) buf_printf(b, "%ssp_poly_length(_t%d) > 0", e ? " || " : "", th[e]);
+    buf_puts(b, ") {");
+  }
   int tn;
   char *self = NULL;
   if (alloc) {
@@ -12062,15 +12071,22 @@ static void emit_data_with_init(Compiler *c, int id, int recv, ClassInfo *sc, in
       if (i < 0 && default_refs_earlier_param(c, m))
         unsupported_feature(c, id, "Data#with on a Data whose initialize has a keyword default that reads another parameter");
       if (i >= 0) emit_with_member_arg(c, sc, i, t, m, j, b);
-      else emit_arg_or_default(c, m, j, -1, b);
+      else {
+        const char *sv_cs = g_ctor_self, *sv_csd = g_ctor_self_deref;
+        if (alloc) { g_ctor_self = self; g_ctor_self_deref = "->"; }
+        emit_arg_or_default(c, m, j, -1, b);
+        g_ctor_self = sv_cs; g_ctor_self_deref = sv_csd;
+      }
     }
     while (opened--) buf_puts(b, "; })");
   }
   free(th);
   free(self);
-  if (alloc) buf_printf(b, "%s); sp_gc_freeze(_t%d); _t%d; })",
-                        m->blk_param && m->blk_param[0] && !m->yields ? ", NULL" : "", tn, tn);
-  else buf_printf(b, "); _t%d; })", tn);
+  if (alloc) buf_printf(b, "%s); sp_gc_freeze(_t%d);",
+                        m->blk_param && m->blk_param[0] && !m->yields ? ", NULL" : "", tn);
+  else buf_puts(b, ");");
+  if (all_splat) buf_printf(b, " _t%d = _t%d; } _t%d; })", res, tn, res);
+  else buf_printf(b, " _t%d; })", tn);
 }
 
 /* A boxed value `expr` read into Data member i: its oint / ofloat with
@@ -12643,7 +12659,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     int wimi = cplan_hook_target(c, -1, scid, "initialize", NULL);
     int simi = cplan_hook_target(c, id, scid, "initialize", NULL);
     if (simi >= 0 && c->scopes[simi].reachable) {
-      int alloc = ctor_site_allocates(c, id, scid, simi);
+      int alloc = ctor_site_allocates(c, id, scid, simi) || ctor_needs_self_defaults(c, simi, 0);
       if (c->scopes[simi].entry != ENTRY_NONE && !c->scopes[simi].yields &&
           c->scopes[simi].rest_idx >= 0 && c->scopes[simi].kwrest_idx >= 0)
         emit_data_with_entry(c, id, recv, sc, simi, wkwh, b);
@@ -12662,11 +12678,13 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
         Buf rb = expr_buf(c, recv);
         buf_printf(b, "({ sp_%s *_t%d = %s; SP_GC_ROOT(_t%d);", sc->c_name, tr, rb.p ? rb.p : "", tr); free(rb.p);
         int th = emit_data_with_poly_hash(c, id, wkwh, b);
+        int res = ++g_tmp;
+        buf_printf(b, " sp_%s *_t%d = _t%d; if (sp_PolyPolyHash_length(_t%d) > 0) {", sc->c_name, res, tr, th);
         char obj[32], ovs[64];
         snprintf(obj, sizeof obj, "_t%d", tr);
         snprintf(ovs, sizeof ovs, "sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH)", th);
         int tn = emit_data_with_plain_poly(c, scid, obj, ovs, 1, b);
-        buf_printf(b, " _t%d; })", tn);
+        buf_printf(b, " _t%d = _t%d; } _t%d; })", res, tn, res);
       } else {
         int tr = ++g_tmp;
         buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_boxed(c, recv, b);

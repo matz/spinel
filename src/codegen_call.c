@@ -27357,13 +27357,20 @@ static void refuse_setter_sym_block(Compiler *c, int id) {
   if (sv && name_is_plain_setter(sv))
     unsupported_feature(c, id, "a setter Symbol (`&:name=`) as the block of a builtin method is not supported");
 }
+/* The value a call that raises stands in for: the default of its slot, the oint's nil where the call is an
+   oint producer (an Integer that may be nil: emit_expr takes the call's own text as the oint, and a text whose
+   operands come ahead of its raise is not one text_diverges sees) */
+static const char *raise_slot_value(Compiler *c, int id, TyKind ret) {
+  if (oint_kind(ret) && repr_of(c, id).opt_producer) return oint_nil(ret);
+  return (is_scalar_ret(ret) && ret != TY_UNKNOWN) ? default_value_from_compiler(c, ret) : "sp_box_nil()";
+}
 /* The value a raise stands in for, closing `(sp_raise_cls(...)`: the call
    slot's default (a pointer's NULL cast to its type: a reader inlined over
    the placeholder, `current_part.id`, dereferences it, and a void * had no
    member to read; #10079) */
 static void emit_raise_placeholder(Compiler *c, int id, Buf *b) {
   TyKind ret = repr_of(c, id).as_ty;
-  const char *dflt = (is_scalar_ret(ret) && ret != TY_UNKNOWN) ? default_value_from_compiler(c, ret) : "sp_box_nil()";
+  const char *dflt = raise_slot_value(c, id, ret);
   if (dflt && sp_streq(dflt, "NULL") && ty_is_object(ret) && !comp_ty_value_obj(c, ret)) {
     buf_puts(b, ", (("); emit_ctype(c, ret, b); buf_puts(b, ")NULL))");
   }
@@ -28170,7 +28177,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       if (st || !anon_class_text(c, g_emitting_class_id, g_self, head, b))
         buf_printf(b, "(&(\"\\xff\" \"undefined method '%s' for %s\")[1]))", name, st ? st : "main");
       else buf_puts(b, ")");
-      buf_printf(b, ", %s)", (is_scalar_ret(uret) && uret != TY_UNKNOWN) ? default_value_from_compiler(c, uret) : "sp_box_nil()");
+      buf_printf(b, ", %s)", raise_slot_value(c, id, uret));
     }
     return 1;
   }
@@ -28232,7 +28239,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       buf_puts(b, "sp_raise_cls(\"NoMethodError\", ");
       if (!st && anon_class_text(c, sci, g_self, head, b)) buf_puts(b, ")");
       else buf_printf(b, "(&(\"\\xff\" \"undefined method '%s' for %s\")[1]))", name, st ? st : "main");
-      buf_printf(b, ", %s)", (is_scalar_ret(uret) && uret != TY_UNKNOWN) ? default_value_from_compiler(c, uret) : "sp_box_nil()");
+      buf_printf(b, ", %s)", raise_slot_value(c, id, uret));
       return 1;
     }
   }

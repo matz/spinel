@@ -1,0 +1,104 @@
+""
+"hi\x00\x00\x00"
+"hi   "
+"hi\x00\x00\x00"
+"hi\x00"
+"a\x00b\x00\x00\x00"
+200
+200
+"     "
+200
+"B"
+"B"
+101
+[65, 0, 0, 0, 66]
+"ABE"
+154
+"ABE"
+["cd", ""]
+["abc"]
+100
+"PRE:ab"
+""
+""
+"YQ=="
+"YWI="
+"YWJj"
+"YWJj\nZGVm\nZw==\n"
+"YWJj\nZGVm\nZw==\n"
+"YWJjZGVm\nZw==\n"
+"YWJjZGVmZw==\n"
+"aGk=\n"
+684
+696
+true
+true
+"hello"
+"hello"
+"hell"
+"hel"
+""
+[ArgumentError, "invalid base64"]
+[ArgumentError, "invalid base64"]
+[ArgumentError, "invalid base64"]
+[ArgumentError, "invalid base64"]
+[ArgumentError, "invalid base64"]
+""
+"\xAB\xC0"
+"\xBA\f"
+"\xAB\xC0"
+"\xBA\f"
+"\xA0\x00\x00"
+"\n\x00\x00"
+[""]
+["616"]
+["162"]
+["616", ""]
+["6162"]
+["1626"]
+[""]
+["01100"]
+["10000"]
+["011000010110"]
+["100001100100"]
+["0110000101100010"]
+["1000011001000110"]
+"ab"
+"ab"
+"a`"
+"a\x02"
+"`"
+"\x01"
+[true, true, true, true]
+""
+"!80``\n"
+"\"86(`\n"
+"#86)C\n"
+"M>'AX>'AX>'AX>'AX>'AX>'AX>'AX>'AX>'AX>'AX>'AX>'AX>'AX>'AX>'AX\n"
+"M>'AX>'AX>'AX>'AX>'AX>'AX>'AX>'AX>'AX>'AX>'AX>'AX>'AX>'AX>'AX\n!>```\n"
+true
+[300, true, true]
+[true, true, true]
+[true, true]
+[true, true, true]
+[true, true]
+[true, true]
+[true, true, true, true, true, true]
+"\x02\x03\x04\x05"
+[2, 3, 4, 5]
+[0, 9223372036854775807, 9223372036854775808, 18446744073709551615]
+[0, 9223372036854775807, 9223372036854775808, 18446744073709551615]
+32
+18446744073709551615
+[97, nil]
+[97, nil]
+97
+97
+[ArgumentError, "too few arguments"]
+[ArgumentError, "too few arguments"]
+[ArgumentError, "too few arguments"]
+[ArgumentError, "too few arguments"]
+[ArgumentError, "too few arguments"]
+[ArgumentError, "x outside of string"]
+[ArgumentError, "@ outside of string"]
+[ArgumentError, "X outside of string"]

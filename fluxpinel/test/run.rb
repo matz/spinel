@@ -11,7 +11,9 @@
 require "open3"
 
 args = ARGV.dup
-ruby = ["ruby"]
+# CRuby runs with frozen string literals, the default of Fluxpinel and of
+# spinel.
+ruby = ["ruby", "--enable-frozen-string-literal"]
 ruby += ["-r", File.expand_path(args.shift(2).last)] while args.first == "--require"
 fluxpinel, *dirs = args
 abort "usage: ruby test/run.rb [--require FILE.rb]... FLUXPINEL DIR..." if fluxpinel.nil? || dirs.empty?

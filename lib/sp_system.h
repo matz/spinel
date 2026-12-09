@@ -32,4 +32,11 @@ int sp_system_start(const char *line, const char *prog, char *const *argv, char 
                     int out_fd, int close_fd, int *exec_errno);
 char **sp_cmdline_words(const char *line, int *argc_out);
 
+/* stdout and stderr written out ahead of a child's output (lib/sp_process.c) */
+void sp_flush_std_streams(void);
+/* ...and the globals of a program that assigns $stdout or $stderr, which hold
+   the File to flush (a boxed one may hold another value) */
+extern void *sp_std_out_slot, *sp_std_err_slot;
+extern int sp_std_out_boxed, sp_std_err_boxed;
+
 #endif

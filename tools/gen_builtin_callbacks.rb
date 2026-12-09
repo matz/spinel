@@ -14,7 +14,7 @@
 # It is an oracle run, not a proof: CRuby 4.0 runs every builtin with probe
 # objects in each position the builtin can take a value, and logs which of the
 # probe's methods CRuby calls. The generated file is checked in, so a build
-# needs no Ruby (the way src/builtin_share_spec.inc is); --check needs a
+# needs no Ruby (the way tools/builtin_share_spec.inc is); --check needs a
 # CRuby 4.0 (any patch release) and takes about 25 seconds.
 #
 # The probe objects. A probe defines a plausible answer for every method name

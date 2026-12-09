@@ -2880,6 +2880,11 @@ static int alias_ivar_widened(Compiler *c, const IvarWriteIndex *ivw, const Alia
    The groups are made again every round, from the types of that round. */
 static TyKind ctr_join_kind(TyKind a, TyKind b) { return a == b ? a : TY_POLY; }
 static int ctr_uf_find(int *p, int x) { while (p[x] != x) { p[x] = p[p[x]]; x = p[x]; } return x; }
+/* Can a local of kind lt hold a container of kind st? Not a table and
+   one of its rows: an Array of rows is never one of its own rows. */
+static int ctr_kind_fits(TyKind lt, TyKind st) {
+  return !((ty_is_ptr_array(st) && ty_array_elem(st) == lt) || (ty_is_ptr_array(lt) && ty_array_elem(lt) == st));
+}
 static int join_container_alias_groups(Compiler *c) {
   if (c->nctr_site == 0) return 0;
   /* (the optimistic rounds hold guesses a later round takes back: a
@@ -2915,8 +2920,31 @@ static int join_container_alias_groups(Compiler *c) {
     }
   /* (and a site an --rbs-pinned ivar may hold, likewise copied there: ctr_site_excl) */
   if (c->ctr_site_excl) for (int i = 0; i < n; i++) if (c->ctr_site_excl[i]) excl[i] = 1;
-  /* a local's first site no seed copies, -1 for none */
-#define CTR_FIRST(lv) ({ int _f = -1; for (int _j = 0; _j < (lv)->nctr_sites && _f < 0; _j++) if (!excl[(lv)->ctr_sites[_j]]) _f = (lv)->ctr_sites[_j]; _f; })
+  /* (a site the walk gives a local that cannot hold it by kind: a table's
+     own allocation to a local typed as one of its rows, or a row's to one
+     typed as the table. An element read's set can be as wide as a block
+     parameter's: beside an op-assign through an iterator's row
+     (`t.each { |row| row[0] *= f }`), `row = t[i]` may hold t's own
+     allocation. Joined, the table and its rows met in the general Array,
+     which both sites then allocated, for good. A site's kind is its
+     node's, or the one the locals that hold it alone agree on: an
+     `Array.new(n) { }` table is narrowed in its locals, not at its node.
+     A local holding it as the general Array (a pin lifted for the round)
+     says nothing of it) */
+  TyKind *sk = sp_xcalloc((size_t)n, sizeof(TyKind));
+  for (int s = 0; s < ns; s++)
+    for (int i = 0; i < c->scopes[s].nlocals; i++) {
+      LocalVar *lv = &c->scopes[s].locals[i];
+      if (!CTR_JOINS_LV(lv) || lv->type == TY_POLY_ARRAY) continue;
+      int one = -1, cnt = 0;
+      for (int j = 0; j < lv->nctr_sites; j++) if (!excl[lv->ctr_sites[j]]) { one = lv->ctr_sites[j]; cnt++; }
+      if (cnt == 1) sk[one] = sk[one] == TY_UNKNOWN ? lv->type : ctr_join_kind(sk[one], lv->type);
+    }
+  /* a site of a local's that no seed copies and that its kind can hold;
+     a local's first such site, -1 for none */
+#define CTR_SITE_OK(lv, x) (!excl[x] && ctr_kind_fits((lv)->type, sk[x]) && \
+                            ctr_kind_fits((lv)->type, c->ctr_site_node[x] >= 0 && c->ctr_site_node[x] < c->node_cap ? comp_ntype(c, c->ctr_site_node[x]) : TY_UNKNOWN))
+#define CTR_FIRST(lv) ({ int _f = -1; for (int _j = 0; _j < (lv)->nctr_sites && _f < 0; _j++) if (CTR_SITE_OK(lv, (lv)->ctr_sites[_j])) _f = (lv)->ctr_sites[_j]; _f; })
   for (int s = 0; s < ns; s++)
     for (int i = 0; i < c->scopes[s].nlocals; i++) {
       LocalVar *lv = &c->scopes[s].locals[i];
@@ -2925,7 +2953,7 @@ static int join_container_alias_groups(Compiler *c) {
       if (f0 < 0) continue;
       int r0 = ctr_uf_find(par, f0);
       for (int j = 0; j < lv->nctr_sites; j++) {
-        if (excl[lv->ctr_sites[j]]) continue;
+        if (!CTR_SITE_OK(lv, lv->ctr_sites[j])) continue;
         int r = ctr_uf_find(par, lv->ctr_sites[j]); if (r != r0) par[r] = r0;
       }
     }
@@ -3025,7 +3053,8 @@ static int join_container_alias_groups(Compiler *c) {
 #undef CTR_JOINS_LV
 #undef CTR_OA_HELD
 #undef CTR_FIRST
-  free(par); free(fam); free(ea); free(ka); free(va); free(aa); free(excl); free(gws); free(gwn);
+#undef CTR_SITE_OK
+  free(par); free(fam); free(ea); free(ka); free(va); free(aa); free(excl); free(gws); free(gwn); free(sk);
   return changed;
 }
 
@@ -4210,8 +4239,7 @@ static int masgn_unify_elem(Compiler *c, Scope *ms, const int *tgts, int n, TyKi
       }
     }
     else if (nt_is_const_target_kind(lk)) {
-      const char *cnm_ms = nt_str(nt, tgts[i], "name");
-      LocalVar *cv_ms = cnm_ms ? comp_const(c, cnm_ms) : NULL;
+      LocalVar *cv_ms = comp_const_at(c, tgts[i]);
       if (!cv_ms) continue;
       if (lv_widen(cv_ms, elem)) changed = 1;
     }
@@ -6452,6 +6480,509 @@ static int dyn_arm_boxed_local(Compiler *c, int id) {
   return lv && lv->type == TY_POLY;
 }
 
+typedef struct {
+  int recv, knode, vnode;
+  int kt, vt, fill_alt;
+  int is_push, is_idx_write, is_splice, is_fill, concat_scalar, splice_arr, is_merge;
+  BoxedSt bx;
+  const int *elem_argv, *cat_argv;
+  int elem_from, elem_an, elem_splat_index, cat_an;
+} IwcuStore;
+
+/* Classify a call or index-write node into container-store evidence for
+   infer_write_container_usage. Returns 1 when *st is populated, 0 to skip. */
+static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWriteIndex *ivw_ix,
+                               int id, NodeKind ty_k, IwcuStore *st, int *changed) {
+  int recv = -1, kt = TY_UNKNOWN, vt = TY_UNKNOWN, is_push = 0, is_idx_write = 0, is_splice = 0;
+  int is_fill = 0;  /* a fill's span: one value, the element evidence a store's is */
+  int fill_alt = TY_UNKNOWN;  /* a second kind a block's values store, its own evidence */
+  BoxedSt bx = { BOXED_STORE_NONE, 0, -1, 0 };  /* a store whose value is decided at run time */
+  int concat_scalar = 0;  /* a concat of no array, which raises rather than stores */
+  int splice_arr = 0;     /* a splice's source is a typed array: its kind is the elements' */
+  int is_merge = 0;  /* merge!/update: kt and vt are the merged hashes' */
+  /* the value arguments of a push/unshift/insert, each its own evidence */
+  const int *elem_argv = NULL;
+  int elem_from = 0, elem_an = 0, elem_splat_index = 0;
+  /* a concat's arguments, whose elements it stores */
+  const int *cat_argv = NULL;
+  int cat_an = 0;
+  int knode = -1, vnode = -1;  /* the stored key and value, for a plain store */
+  if (ty_k == NK_CallNode) {
+    recv = push_chain_base(c, nt_ref(nt, id, "receiver"));
+    const char *name = nt_str(nt, id, "name");
+    int args = nt_ref(nt, id, "arguments");
+    int an = 0;
+    const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    if (c->has_arysub && widen_hashsub_copy_answer(c, id)) *changed = 1;
+    if (name && (((sp_streq(name, "push") || sp_streq(name, "append")) && an >= 1) ||
+                 (sp_streq(name, "<<") && an == 1))) {
+      /* `<<` is ambiguous (Array#push vs Integer#<< shift): a numeric-assigned
+         receiver is a shift, so don't promote its slot to an array. push/append
+         take any number of arguments; every one of them is element evidence. */
+      if (sp_streq(name, "<<") && recv_has_scalar_numeric_write(c, recv)) return 0;
+      /* nor, while the fixpoint runs, a local whose writes are all still
+         untyped: a String's `<<` too (the second stage still takes it) */
+      if (sp_streq(name, "<<") && g_infer_optimistic && recv_local_writes_unsettled(c, recv)) return 0;
+      /* `<<` is ambiguous a third way: a user class can own it. A slot whose
+         value comes from a container -- a fused loop variable over an array
+         of such objects -- has no array evidence of its own, and reading its
+         `<<` as a push typed it an int array, so the element assignment and
+         every later call went to the wrong type (#3502). Only decline where
+         the reading is a guess: a slot the program does write an array into
+         keeps the push promotion. So does a method's parameter: what a push
+         through it stores is taken at each call against that call's own
+         argument, so it reaches only an Array a caller passes, whose `<<`
+         is the Array's. Declined, an Integer array a helper pushed a String
+         into was refused, where without the user's `<<` it widened. */
+      /* Nor is it a guess on a call that may answer an Array, typed or
+         boxed (`x.to_s.scan(re) << 99`, where a StringIO's `<<` is another
+         class's) */
+      if (sp_streq(name, "<<") && recv >= 0 &&
+          (an_user_defines_method(c, "<<") || an_native_defines_method(c, "<<")) &&
+          unassigned_param_read(c, comp_scope_of(c, recv), recv) < 0 &&
+          !recv_has_array_write(c, recv) && comp_ty_ary_root(c, infer_type(c, recv)) < 0 &&
+          !shl_recv_answers_array(c, recv)) return 0;
+      is_push = 1; elem_argv = argv; elem_an = an; vt = push_elem_ty(c, argv[0]);
+      for (int ai = 1; ai < an; ai++) vt = ty_unify(vt, push_elem_ty(c, argv[ai]));
+      if (an == 1) vnode = argv[0];
+    }
+    else if (name && (is_prepend_alias(name)) && an >= 1) {
+      /* unshift(v, ...): every argument is element evidence, like push
+         (a foreign value used to store its raw bits into the typed slots) */
+      is_push = 1; elem_argv = argv; elem_an = an; vt = push_elem_ty(c, argv[0]);
+      for (int ai = 1; ai < an; ai++) vt = ty_unify(vt, push_elem_ty(c, argv[ai]));
+    }
+    else if (name && sp_streq(name, "insert") && an >= 2) {
+      /* insert(i, v, ...): the values from position 1 on are evidence */
+      is_push = 1; elem_argv = argv; elem_an = an; elem_from = 1; vt = push_elem_ty(c, argv[1]);
+      for (int ai = 2; ai < an; ai++) vt = ty_unify(vt, push_elem_ty(c, argv[ai]));
+    }
+    else if (name && sp_streq(name, "insert") && an == 1 &&
+             nt_kind(nt, argv[0]) == NK_SplatNode) {
+      /* insert(*a): the index rides in the splat, ahead of the values; only
+         a container parameter reads this, through the call sites */
+      elem_argv = argv; elem_an = an; elem_splat_index = 1;
+    }
+    else if (name && sp_streq(name, "concat") && an >= 1) {
+      /* concat(other, ...): each other array's elements splice in, so
+         every argument is evidence, as push's are; one that is no array
+         raises before anything is stored */
+      is_push = 1; cat_argv = argv; cat_an = an; vt = splice_incoming_elem(c, id, argv[0]);
+      for (int ai = 1; ai < an; ai++) vt = ty_unify(vt, splice_incoming_elem(c, id, argv[ai]));
+      for (int ai = 0; ai < an && !concat_scalar; ai++) {
+        TyKind cat = infer_type(c, argv[ai]);
+        concat_scalar = !ty_is_untyped(cat) && !ty_is_array(cat);
+      }
+    }
+    else if (name && sp_streq(name, "replace") && an == 1 && recv >= 0 &&
+             ty_is_array(infer_type(c, argv[0])) &&
+             (recv_has_array_write(c, recv) || comp_ty_ary_root(c, infer_type(c, recv)) >= 0)) {
+      /* replace(other) makes the other's elements the receiver's WHOLE
+         contents, which is the same evidence about what it holds -- and a
+         local's static type is an upper bound, so the union answers here as
+         it does for concat. Without it `[1, 2].replace(["x"])` left the
+         receiver an IntArray with no arm that could take a StrArray, and the
+         call answered NoMethodError (#4339).
+
+         Unlike concat, `replace` is also HASH's and String's, so BOTH sides
+         have to look like an array before this reads as array evidence: the
+         argument by its type, and the receiver by having an array written
+         into it somewhere. Without the first, `h1.replace(h2)` widened a
+         hash local into an array; without the second, `h.replace([1, 2])`
+         did -- and each stopped compiling. */
+      is_push = 1; vt = splice_incoming_elem(c, id, argv[0]);
+    }
+    else if (name && sp_streq(name, "default_proc=") && an == 1) {
+      /* installing a default proc needs the poly-valued variant (the proc
+         can return any value, and only those variants carry the dproc
+         slot): widen a typed-value hash local accordingly (#2371). */
+      if (recv < 0) return 0;
+      NodeKind dpk = nt_kind(nt, recv);
+      if (dpk != NK_LocalVariableReadNode) return 0;
+      const char *dpnm = nt_str(nt, recv, "name");
+      Scope *dpsc = dpnm ? comp_scope_of(c, recv) : NULL;
+      LocalVar *dplv = dpsc ? scope_local(dpsc, dpnm) : NULL;
+      if (dplv && !dplv->is_param && !dplv->is_block_param && ty_is_hash(dplv->type)) {
+        TyKind kt2 = ty_hash_key(dplv->type);
+        TyKind want2 = kt2 == TY_SYMBOL ? TY_SYM_POLY_HASH
+                     : kt2 == TY_STRING ? TY_STR_POLY_HASH : TY_POLY_POLY_HASH;
+        if (dplv->type != want2) { lv_set_type(dplv, want2); *changed = 1; }
+      }
+      return 0;
+    }
+    else if (name && sp_streq(name, "replace") && an == 1) {
+      /* replace(other) splices the WHOLE other container in: a hash local
+         must be able to hold other's variant (transform_keys! desugars to
+         replace and may change the key type). Differing variants widen the
+         local to the universally-boxed PolyPoly hash, and so does a boxed
+         other, which holds whichever variant the value really is. */
+      TyKind ot = infer_type(c, argv[0]);
+      /* another Hash subclass instance holds its class's Hash */
+      if (ty_is_object(ot) && comp_ary_is_hash(c, ty_object_class(ot))) {
+        ot = comp_ary_kind(c, ty_object_class(ot));
+        if (ot == TY_UNKNOWN) return 0;
+      }
+      /* an object answering #to_hash is the Hash it answers */
+      if (ty_is_object(ot) && !comp_ary_is_hash(c, ty_object_class(ot))) {
+        int hmi = cplan_implied_target(c, id, argv[0], ty_object_class(ot), "to_hash", CIT_TABLE, NULL);
+        if (hmi >= 0 && ty_is_hash((TyKind)c->scopes[hmi].ret)) ot = (TyKind)c->scopes[hmi].ret;
+        else if (hmi >= 0 && c->scopes[hmi].nrequired == 0 && c->scopes[hmi].rest_idx < 0) ot = TY_POLY;   /* a boxed answer */
+      }
+      if (recv < 0 || (!ty_is_hash(ot) && ot != TY_POLY)) return 0;
+      /* `(f; h).replace(o)` replaces h's contents (store_recv_target) */
+      recv = store_recv_target(c, recv);
+      /* a Hash subclass instance's Hash is its class's: another variant
+         widens the class's Hash, as it does a local's (`H.new(7)` is
+         `H.allocate.replace(Hash.new(7))`) */
+      { TyKind rrt = infer_type(c, recv), rk;
+        int hroot = comp_ty_ary_root(c, rrt);
+        if (hroot >= 0) {
+          if (c->classes[hroot].ary_hash && comp_arysub_call(c, id, rrt, &rk)) {
+            TyKind *slot = &c->classes[hroot].ary_kind;
+            if (ty_is_hash(*slot) && *slot != ot && *slot != TY_POLY_POLY_HASH) {
+              *slot = TY_POLY_POLY_HASH; *changed = 1; comp_touch_class(hroot);
+            }
+          }
+          return 0;
+        } }
+      NodeKind rpk = nt_kind(nt, recv);
+      if (rpk == NK_LocalVariableReadNode) {
+        const char *rpnm = nt_str(nt, recv, "name");
+        Scope *rpsc = rpnm ? comp_scope_of(c, recv) : NULL;
+        LocalVar *rplv = rpsc ? scope_local(rpsc, rpnm) : NULL;
+        if (!rplv || rplv->is_block_param) return 0;
+        if (!rplv->is_param) {
+          if (ty_is_hash(rplv->type) && rplv->type != ot && rplv->type != TY_POLY_POLY_HASH)
+            lv_set_type(rplv, TY_POLY_POLY_HASH);   /* a reset local: the sweep reports */
+          return 0;
+        }
+      }
+      else if (rpk != NK_InstanceVariableReadNode) return 0;
+      /* into a parameter, a boxed other that is a parameter too is checked
+         at the binding, as a merge!'s is */
+      if (ot == TY_POLY) *changed |= note_merge_param_srcs(c, recv, argv, an);
+      /* into a boxed parameter, what other brings is recorded for the
+         binding to widen each call's Hash with */
+      else if (rpk == NK_LocalVariableReadNode) *changed |= note_replace_boxed_param(c, id, recv, argv[0], ot);
+      /* A parameter's or an ivar's Hash is held elsewhere too: the
+         other's keys and values are the evidence a merge! of it is, and
+         the fold below widens the Hash where it is built (a boxed other
+         is of kinds nothing here knows) */
+      if (!ty_is_hash(infer_type(c, recv))) return 0;
+      is_idx_write = 1; is_merge = 1;
+      kt = ty_is_hash(ot) ? ty_hash_key(ot) : TY_POLY;
+      vt = ty_is_hash(ot) ? ty_hash_val(ot) : TY_POLY;
+    }
+    else if (name && sp_streq(name, "[]=") && an == 2) {
+      is_idx_write = 1; kt = infer_type(c, argv[0]);
+      /* nor an Integer key while the local's writes are all still
+         untyped: `a = s.bytes; a[3] = 1` stores into an Array, and the
+         int-keyed Hash it was read as reshaped `a.select(&:nil?)` for a
+         Hash's pairs (the second stage still takes it) */
+      if (kt == TY_INT && g_infer_optimistic && recv_local_writes_unsettled(c, recv)) return 0;
+      vt = tuple_elem_evidence(c, argv[1], infer_type(c, argv[1]));
+      /* (a value read out of a narrowed table is that table's element, as
+         for an op-assign below: `t[1][1] = t[0][1] * q` stores a Rational) */
+      if (vt == TY_POLY) {
+        TyKind pv = infer_type_oa_pinned(c, argv[1]);
+        /* (unless the value's sources say it may be of another kind: a
+           store into the table through an alias, value_kind) */
+        if (pv != TY_UNKNOWN && !ty_is_untyped(pv)) {
+          int pk = value_kind(c, argv[1]);
+          if (pk == VK_UNSETTLED || pk == vk_of_type(pv)) vt = pv;
+        }
+      }
+      knode = argv[0]; vnode = argv[1];
+      /* a range key is a splice: the RHS contributes element evidence */
+      if (kt == TY_RANGE) {
+        is_splice = 1; vt = splice_incoming_elem(c, id, argv[1]);
+        splice_arr = ty_is_array(infer_type(c, argv[1])) && vt != TY_POLY_ARRAY;
+      }
+      /* an empty [] / {} literal value carries no element type but is
+         definite container evidence: treat it as poly so an int-keyed
+         write can still settle the hash variant (`h = {}; h[k] = []`
+         stayed Str-keyed and stored the int key as a pointer, #2442) */
+      else if (vt == TY_UNKNOWN && node_is_empty_container(c, argv[1])) vt = TY_POLY;   /* (a bare `Array.new` too) */
+      /* a boxed value may be of any kind, and an Array it is stored into
+         holds it as CRuby does, as a push of it makes the Array the
+         general one; the typed setter raised for a foreign one */
+      else if (vt == TY_POLY && push_widens_arrays(nt, id, (TyKind)vt))
+        bx = (BoxedSt){ BOXED_STORE_LAZY, 0, argv[1], 0 };
+        bx_resolve_for(c, &bx, recv);
+    }
+    else if (name && sp_streq(name, "store") && an == 2) {
+      /* Hash#store is []= (#2433) */
+      is_idx_write = 1; kt = infer_type(c, argv[0]); vt = infer_type(c, argv[1]);
+      knode = argv[0]; vnode = argv[1];
+    }
+    else if (name && is_hash_default_setter(name) && an == 1 && recv >= 0 &&
+             ty_is_hash(infer_type(c, recv)) && nt_kind(nt, argv[0]) != NK_NilNode) {
+      /* the default is a value the Hash answers (`h[missing]`), so it is
+         value evidence as a store is, under the key the Hash has. A nil
+         literal is none: a missing key already answers nil, and a typed
+         Hash keeps a nil default in its values' slot
+         (emit_op_hash_set_default). A local that holds nil reaches the
+         setter boxed, so it still counts. */
+      is_idx_write = 1; kt = ty_hash_key(infer_type(c, recv)); vt = infer_type(c, argv[0]);
+      vnode = argv[0];
+    }
+    else if (name && (is_hash_merge_bang(name)) && an >= 1) {
+      /* merging hashes into an empty-{} local writes their keys/values:
+         key+value evidence exactly like []= (#2434) */
+      /* into a Hash subclass instance, a Hash only the run time knows
+         brings keys and values of any kind: the instance's Hash boxes both */
+      int bsub_recv = recv >= 0 && comp_ty_ary_root(c, infer_type(c, recv)) >= 0;
+      /* into a parameter, a boxed argument that is a parameter too is
+         checked at the binding (note_merge_param_srcs), and any other box
+         is left to the store, so the typed arguments beside it are still
+         evidence. Into any other receiver, or with an argument of any
+         other kind, the call brings none. */
+      int boxed = 0, other = 0;
+      for (int ai = 0; ai < an && !other; ai++) {
+        TyKind mai = infer_type(c, argv[ai]);
+        if (bsub_recv && mai == TY_POLY) mai = TY_POLY_POLY_HASH;
+        if (mai == TY_POLY) { boxed = 1; continue; }
+        if (!ty_is_hash(mai)) { other = 1; continue; }
+        kt = is_idx_write ? ty_unify(kt, ty_hash_key(mai)) : ty_hash_key(mai);
+        vt = is_idx_write ? ty_unify(vt, ty_hash_val(mai)) : ty_hash_val(mai);
+        is_idx_write = 1;
+      }
+      if (boxed || other) *changed |= note_merge_param_srcs(c, recv, argv, an);
+      if (boxed) *changed |= note_merge_param_block(c, id, recv);
+      if (other || (boxed && !merge_param_recv(c, recv))) is_idx_write = 0;
+      if (!is_idx_write) return 0;
+      /* a conflict block's value is stored under the colliding key */
+      TyKind bvt = hash_merge_block_value_ty(c, id);
+      if (bvt != TY_UNKNOWN) vt = ty_unify(vt, bvt);
+      is_merge = 1;
+    }
+    else if (name && sp_streq(name, "[]=") && an == 3) {
+      /* a[start, len] = rhs: a splice over the (start, len) span */
+      is_idx_write = 1; is_splice = 1; vt = splice_incoming_elem(c, id, argv[2]);
+      vnode = argv[2];
+      splice_arr = ty_is_array(infer_type(c, argv[2])) && vt != TY_POLY_ARRAY;
+      /* (a boxed value its sources say is no container goes in as one
+         element, as a store of it does; one that may be an Array is
+         spliced in by its elements at run time) */
+      if (vt == TY_POLY && infer_type(c, argv[2]) == TY_POLY && push_widens_arrays(nt, id, (TyKind)vt)) {
+        bx = (BoxedSt){ BOXED_STORE_LAZY, 0, argv[2], 0 };
+        bx_resolve_for(c, &bx, recv);
+        if (bx.how == BOXED_STORE_KIND ? vk_is_set(bx.fit) || vk_lvl(bx.fit) != 0
+                                        : !boxed_param_scalars_only(c, argv[2])) bx.how = BOXED_STORE_NONE;
+      }
+      /* a boxed source that may be a foreign scalar is a source of
+         several kinds (splice_boxed_foreign) */
+      if (vt == TY_POLY) {
+        TyKind st = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+        if (ty_is_array(st) && st != TY_POLY_ARRAY && splice_boxed_foreign(c, argv[2], ty_array_elem(st)))
+          vt = TY_POLY_ARRAY;
+      }
+    }
+    else if (name && sp_streq(name, "fill") && an >= 1 && an <= 3 &&
+             nt_ref(nt, id, "block") < 0) {
+      /* arr.fill(v[, start[, len]]) writes v into every element slot of the
+         span: the value is element evidence exactly like a splice, so a typed
+         array whose elements cannot hold the value widens to a poly array
+         (previously the raw bits were stored: [1,2,3].fill(:a) filled the int
+         array with the symbol id). The block form is the next arm. */
+      is_idx_write = 1; is_splice = 1; is_fill = 1; vt = infer_type(c, argv[0]);
+      kt = TY_INT;  /* a positional span, never hash evidence */
+      /* (a boxed value fills the slots as a store of it does) */
+      if (vt == TY_POLY && push_widens_arrays(nt, id, (TyKind)vt))
+        bx = (BoxedSt){ BOXED_STORE_LAZY, 0, argv[0], 0 };
+        bx_resolve_for(c, &bx, recv);
+    }
+    else if (name && ((sp_streq(name, "fill") && an <= 2) || (is_map_bang_alias(name) && an == 0) ||
+                      map_bang_with_index_local(c, id) >= 0) &&
+             nt_ref(nt, id, "block") >= 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode) {
+      /* the block form, fill([start[, len]]) { |i| v }: the block's value
+         is what goes into each slot of the span, the same evidence. map!
+         { |x| v } writes every slot the same way, so a typed parameter or
+         ivar whose elements cannot hold v widens as for fill, where
+         widen_arrays_from_map_bang widens only a plain local. */
+      int fblk = nt_ref(nt, id, "block");
+      int fbody = nt_ref(nt, fblk, "body");
+      /* (map!.with_index's slots are those of map!'s receiver) */
+      if (map_bang_with_index_local(c, id) >= 0) recv = map_bang_with_index_local(c, id);
+      int fbn = 0; const int *fbs = fbody >= 0 ? nt_arr(nt, fbody, "body", &fbn) : NULL;
+      TyKind ftail = fbn > 0 ? infer_type(c, fbs[fbn - 1]) : TY_NIL;
+      vt = ftail;
+      TyKind fnx = block_next_value_ty(c, fbody);
+      if (fnx != TY_UNKNOWN) vt = vt == TY_UNKNOWN ? fnx : ty_unify(vt, fnx);
+      /* The arms are read with or without a `next`: a tail of mixed
+         kinds (`x == 2 ? 2.5 : x`) joins to the boxed kind as two
+         `next` values do, and the store evidence leaves that alone.
+         A typed param, ivar or Struct member then kept its Integer
+         elements and the Float was lost. A lone nil arm with no `next`
+         keeps the joined tail, as before: the nil answered by itself
+         left `[0, 0].fill { |i| i == 1 ? nil : 5 }` typed. */
+      if (recv >= 0) {
+        TyKind frt = infer_type(c, recv);
+        unsigned fnum = 0;
+        /* a boxed local may hold Arrays of several kinds: the joined
+           value widens each one where it is built (below), where one
+           answered kind left the others typed */
+        int fboxed = frt == TY_POLY && nt_kind(nt, recv) == NK_LocalVariableReadNode;
+        if (frt != TY_POLY_ARRAY && !fboxed) {
+          TyKind fbv = block_store_value_ty(c, fbody, fbn > 0 ? fbs[fbn - 1] : -1, (TyKind)vt,
+                                            ty_is_array(frt) ? ty_array_elem(frt) : TY_UNKNOWN, &fnum);
+          if (fnx != TY_UNKNOWN || fbv != TY_NIL) vt = fbv;
+        }
+        /* a row read out of a table (`m[0].map! { |x| next 1.5 if x == 1;
+           2 }`) whose block stores an Integer and a Float: each one is its
+           own evidence, as for a row written twice, and the row widens
+           whatever kind it holds. Their boxed join widened nothing. */
+        if (vt == TY_POLY && !ty_is_array(frt) && nt_kind(nt, recv) == NK_CallNode && fnum == 3) {
+          vt = TY_FLOAT; fill_alt = TY_INT;
+        }
+      }
+      if (vt == TY_VOID) vt = TY_NIL;
+      is_idx_write = 1; is_splice = 1; is_fill = 1;
+      kt = TY_INT;
+    }
+    else if (name && (sp_streq(name, "fetch") ||
+                      (sp_streq(name, "[]") && an == 1)) && an >= 1) {
+      /* hash.fetch(key,..) / hash[key]: promote TY_UNKNOWN local to a typed hash.
+         Only fires when the slot is currently TY_UNKNOWN (empty hash).
+         A 2-arg [] is a string/array slice, never a hash read -- only the
+         1-arg form is key-lookup evidence (fetch keeps >=1: (key, default)). */
+      TyKind rslot = TY_UNKNOWN;
+      NodeKind rrk = nt_kind(nt, recv);
+      const char *rnm2 = NULL;
+      if (rrk == NK_LocalVariableReadNode) {
+        rnm2 = nt_str(nt, recv, "name");
+        LocalVar *lv2 = rnm2 ? scope_local(comp_scope_of(c, recv), rnm2) : NULL;
+        if (lv2) rslot = lv2->type;
+      }
+      else if (rrk == NK_InstanceVariableReadNode) {
+        /* an already-typed ivar hash must not be re-promoted: unifying e.g.
+           a str_str_hash with the promotion's str_poly target would widen the
+           slot to poly. Only an untyped (empty-{}) ivar promotes here. */
+        rslot = infer_type(c, recv);
+        /* Fixpoint-ordering hazard: a param-fed ivar (`@s = s`) reads
+           UNKNOWN before the param's call-site type arrives, and a read
+           like `@s[i]` would mis-promote it to a hash. Promote from reads
+           only when every assignment to the ivar is an empty `{}` literal
+           (the actual empty-hash case) -- a syntactic test that is stable
+           across fixpoint iterations. */
+        if (rslot == TY_UNKNOWN) {
+          const char *pin = nt_str(nt, recv, "name");
+          int blocked = 0;
+          for (int _r = ivw_index_first(ivw_ix, pin); _r >= 0 && !blocked; _r = ivw_ix->next[_r]) {
+            int wi = ivw_ix->node[_r];
+            const char *wnm = nt_str(nt, wi, "name");
+            if (!wnm || !pin || !sp_streq(wnm, pin)) continue;
+            int wv = nt_ref(nt, wi, "value");
+            NodeKind wvk = nt_kind(nt, wv);
+            int is_empty_hash = 0;
+            if (wvk == NK_HashNode) {
+              int hn = 0; nt_arr(nt, wv, "elements", &hn);
+              if (hn == 0) is_empty_hash = 1;
+            }
+            if (!is_empty_hash) blocked = 1;
+          }
+          if (blocked) return 0;
+        }
+      }
+      if (rslot != TY_UNKNOWN) return 0;  /* already typed, skip */
+      /* Only promote via [] read if the receiver local has at least one
+         write site in its scope. Pure block params have no write site and
+         get their type from infer_block_params; promoting them here to
+         TY_STR_POLY_HASH before is_block_param is set creates a TY_POLY
+         that ty_unify can never narrow back to the yield arg type. A
+         reassigned block parameter's rebinding (`a = P_<slot of a>`) is no such
+         site, and neither is a write of a call on the local itself
+         (`a = a.keys`): counting them, a block parameter nothing types was
+         promoted to the hash, typed by its own call from that hash the
+         next round, which the read does not promote, and unknown again the
+         round after -- the fixpoint ran to its cap. */
+      if (rrk == NK_LocalVariableReadNode && rnm2) {
+        Scope *recv_scope = comp_scope_of(c, recv);
+        int recv_sid = (int)(recv_scope - c->scopes);
+        int has_write = 0, unsettled = 0;
+        for (int w = comp_lvw_first_valued(c, recv_sid, rnm2); w >= 0 && !unsettled;
+             w = comp_lvw_next_valued(c, w, recv_sid, rnm2)) {
+          if (nt_int(nt, w, "bp_rebind", 0)) continue;
+          int _wv = nt_ref(nt, w, "value");
+          int _wr = _wv >= 0 && nt_kind(nt, _wv) == NK_CallNode ? nt_ref(nt, _wv, "receiver") : -1;
+          if (_wr >= 0 && nt_kind(nt, _wr) == NK_LocalVariableReadNode &&
+              nt_str(nt, _wr, "name") && sp_streq(nt_str(nt, _wr, "name"), rnm2)) continue;
+          has_write = 1;
+          if (_wv >= 0 && nt_kind(nt, _wv) == NK_CallNode && infer_type(c, _wv) == TY_UNKNOWN)
+            unsettled = 1;
+        }
+        if (!has_write) return 0;
+        /* A call that has not answered yet this round (`input = root`
+           before root's return settles on a Box) leaves the slot UNKNOWN
+           only because it is still settling, and where a class of the
+           program owns the read too, the slot may well be one of its
+           objects: the Hash guessed from `input["k"]` lasted long enough to
+           type the block over `input["k"].each` boxed, which never narrows
+           back (#8401). As for the ivar reads above, wait for the second
+           stage. */
+        if (g_infer_optimistic && unsettled && an_user_defines_method(c, name)) return 0;
+      }
+      kt = infer_type(c, argv[0]);
+      if (kt == TY_SYMBOL) { vt = TY_INT; /* dummy: sym hash val is always poly */ }
+      else if (kt == TY_STRING) {
+        /* Seed the value type from the hash's `[]=` writes so an int-valued
+           string-keyed hash filled by `@h[s] = int` stays str_int_hash
+           instead of widening to str_poly (which never narrows back). */
+        TyKind wv = aset_value_type(c, recv);
+        vt = (wv == TY_INT || wv == TY_STRING) ? wv : TY_POLY;
+      }
+      /* An int-key bare read (`x[i]`) is NOT strong hash evidence: arrays
+         index by int too, and an array-returning method assigned to `x` may
+         not have settled its element type yet, so promoting here would lock
+         the slot to a hash before the array write is recognized. A genuine
+         int-keyed hash is typed by its `[]=` writes or literal instead. */
+      else return 0;
+    }
+    else return 0;
+  }
+  else if (ty_k == NK_IndexOperatorWriteNode ||
+           ty_k == NK_IndexOrWriteNode ||
+           ty_k == NK_IndexAndWriteNode) {
+    /* h[k] op= v / h[k] ||= v / h[k] &&= v: same promotion as h[k] = v. */
+    is_idx_write = 1;
+    recv = nt_ref(nt, id, "receiver");
+    int an; const int *argv = nt_call_args(nt, id, &an);
+    if (an != 1) return 0;
+    kt = infer_type(c, argv[0]); vt = infer_type(c, nt_ref(nt, id, "value"));
+    knode = argv[0];
+    if (ty_k != NK_IndexOperatorWriteNode) vnode = nt_ref(nt, id, "value");
+    else {
+      /* (a value read out of a narrowed table is that table's element) */
+      if (vt == TY_POLY) {
+        TyKind pv = infer_type_oa_pinned(c, nt_ref(nt, id, "value"));
+        if (pv != TY_UNKNOWN && !ty_is_untyped(pv)) vt = pv;
+      }
+      vt = index_op_write_value_type(c, id, recv, (TyKind)vt);
+      /* (under promote an Integer is boxed, and an Integer or Float Array
+         holds what the operator answers for it; a Float makes a Float of
+         an Integer element) */
+      if (vt == TY_POLY) {
+        bx = (BoxedSt){ BOXED_STORE_LAZY, 0, nt_ref(nt, id, "value"), 1 };
+        bx_resolve_for(c, &bx, recv);
+      }
+    }
+  }
+  else {
+    return 0;
+  }
+  *st = (IwcuStore){
+    .recv = recv, .knode = knode, .vnode = vnode,
+    .kt = kt, .vt = vt, .fill_alt = fill_alt,
+    .is_push = is_push, .is_idx_write = is_idx_write, .is_splice = is_splice,
+    .is_fill = is_fill, .concat_scalar = concat_scalar, .splice_arr = splice_arr,
+    .is_merge = is_merge, .bx = bx,
+    .elem_argv = elem_argv, .cat_argv = cat_argv,
+    .elem_from = elem_from, .elem_an = elem_an,
+    .elem_splat_index = elem_splat_index, .cat_an = cat_an,
+  };
+  return 1;
+}
+
 static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb, int *fb, IvarWriteIndex ivw_ix) {
   int changed = 0, any = 0;
   if (++vk_round == 0) vk_round = 1;
@@ -6510,483 +7041,16 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     const char *ty = nt_type(nt, id);
     NodeKind ty_k = nt_kind(nt, id);
     if (!ty || (nt_int(nt, id, "dyn_arm", 0) && !dyn_arm_boxed_local(c, id))) continue;
-    int recv, kt = TY_UNKNOWN, vt = TY_UNKNOWN, is_push = 0, is_idx_write = 0, is_splice = 0;
-    int is_fill = 0;  /* a fill's span: one value, the element evidence a store's is */
-    int fill_alt = TY_UNKNOWN;  /* a second kind a block's values store, its own evidence */
-    BoxedSt bx = { BOXED_STORE_NONE, 0, -1, 0 };  /* a store whose value is decided at run time */
-    int concat_scalar = 0;  /* a concat of no array, which raises rather than stores */
-    int splice_arr = 0;     /* a splice's source is a typed array: its kind is the elements' */
-    int is_merge = 0;  /* merge!/update: kt and vt are the merged hashes' */
-    /* the value arguments of a push/unshift/insert, each its own evidence */
-    const int *elem_argv = NULL;
-    int elem_from = 0, elem_an = 0, elem_splat_index = 0;
-    /* a concat's arguments, whose elements it stores */
-    const int *cat_argv = NULL;
-    int cat_an = 0;
-    int knode = -1, vnode = -1;  /* the stored key and value, for a plain store */
-    if (ty_k == NK_CallNode) {
-      recv = push_chain_base(c, nt_ref(nt, id, "receiver"));
-      const char *name = nt_str(nt, id, "name");
-      int args = nt_ref(nt, id, "arguments");
-      int an = 0;
-      const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-      if (c->has_arysub && widen_hashsub_copy_answer(c, id)) changed = 1;
-      if (name && (((sp_streq(name, "push") || sp_streq(name, "append")) && an >= 1) ||
-                   (sp_streq(name, "<<") && an == 1))) {
-        /* `<<` is ambiguous (Array#push vs Integer#<< shift): a numeric-assigned
-           receiver is a shift, so don't promote its slot to an array. push/append
-           take any number of arguments; every one of them is element evidence. */
-        if (sp_streq(name, "<<") && recv_has_scalar_numeric_write(c, recv)) continue;
-        /* nor, while the fixpoint runs, a local whose writes are all still
-           untyped: a String's `<<` too (the second stage still takes it) */
-        if (sp_streq(name, "<<") && g_infer_optimistic && recv_local_writes_unsettled(c, recv)) continue;
-        /* `<<` is ambiguous a third way: a user class can own it. A slot whose
-           value comes from a container -- a fused loop variable over an array
-           of such objects -- has no array evidence of its own, and reading its
-           `<<` as a push typed it an int array, so the element assignment and
-           every later call went to the wrong type (#3502). Only decline where
-           the reading is a guess: a slot the program does write an array into
-           keeps the push promotion. So does a method's parameter: what a push
-           through it stores is taken at each call against that call's own
-           argument, so it reaches only an Array a caller passes, whose `<<`
-           is the Array's. Declined, an Integer array a helper pushed a String
-           into was refused, where without the user's `<<` it widened. */
-        /* Nor is it a guess on a call that may answer an Array, typed or
-           boxed (`x.to_s.scan(re) << 99`, where a StringIO's `<<` is another
-           class's) */
-        if (sp_streq(name, "<<") && recv >= 0 &&
-            (an_user_defines_method(c, "<<") || an_native_defines_method(c, "<<")) &&
-            unassigned_param_read(c, comp_scope_of(c, recv), recv) < 0 &&
-            !recv_has_array_write(c, recv) && comp_ty_ary_root(c, infer_type(c, recv)) < 0 &&
-            !shl_recv_answers_array(c, recv)) continue;
-        is_push = 1; elem_argv = argv; elem_an = an; vt = push_elem_ty(c, argv[0]);
-        for (int ai = 1; ai < an; ai++) vt = ty_unify(vt, push_elem_ty(c, argv[ai]));
-        if (an == 1) vnode = argv[0];
-      }
-      else if (name && (is_prepend_alias(name)) && an >= 1) {
-        /* unshift(v, ...): every argument is element evidence, like push
-           (a foreign value used to store its raw bits into the typed slots) */
-        is_push = 1; elem_argv = argv; elem_an = an; vt = push_elem_ty(c, argv[0]);
-        for (int ai = 1; ai < an; ai++) vt = ty_unify(vt, push_elem_ty(c, argv[ai]));
-      }
-      else if (name && sp_streq(name, "insert") && an >= 2) {
-        /* insert(i, v, ...): the values from position 1 on are evidence */
-        is_push = 1; elem_argv = argv; elem_an = an; elem_from = 1; vt = push_elem_ty(c, argv[1]);
-        for (int ai = 2; ai < an; ai++) vt = ty_unify(vt, push_elem_ty(c, argv[ai]));
-      }
-      else if (name && sp_streq(name, "insert") && an == 1 &&
-               nt_kind(nt, argv[0]) == NK_SplatNode) {
-        /* insert(*a): the index rides in the splat, ahead of the values; only
-           a container parameter reads this, through the call sites */
-        elem_argv = argv; elem_an = an; elem_splat_index = 1;
-      }
-      else if (name && sp_streq(name, "concat") && an >= 1) {
-        /* concat(other, ...): each other array's elements splice in, so
-           every argument is evidence, as push's are; one that is no array
-           raises before anything is stored */
-        is_push = 1; cat_argv = argv; cat_an = an; vt = splice_incoming_elem(c, id, argv[0]);
-        for (int ai = 1; ai < an; ai++) vt = ty_unify(vt, splice_incoming_elem(c, id, argv[ai]));
-        for (int ai = 0; ai < an && !concat_scalar; ai++) {
-          TyKind cat = infer_type(c, argv[ai]);
-          concat_scalar = !ty_is_untyped(cat) && !ty_is_array(cat);
-        }
-      }
-      else if (name && sp_streq(name, "replace") && an == 1 && recv >= 0 &&
-               ty_is_array(infer_type(c, argv[0])) &&
-               (recv_has_array_write(c, recv) || comp_ty_ary_root(c, infer_type(c, recv)) >= 0)) {
-        /* replace(other) makes the other's elements the receiver's WHOLE
-           contents, which is the same evidence about what it holds -- and a
-           local's static type is an upper bound, so the union answers here as
-           it does for concat. Without it `[1, 2].replace(["x"])` left the
-           receiver an IntArray with no arm that could take a StrArray, and the
-           call answered NoMethodError (#4339).
-
-           Unlike concat, `replace` is also HASH's and String's, so BOTH sides
-           have to look like an array before this reads as array evidence: the
-           argument by its type, and the receiver by having an array written
-           into it somewhere. Without the first, `h1.replace(h2)` widened a
-           hash local into an array; without the second, `h.replace([1, 2])`
-           did -- and each stopped compiling. */
-        is_push = 1; vt = splice_incoming_elem(c, id, argv[0]);
-      }
-      else if (name && sp_streq(name, "default_proc=") && an == 1) {
-        /* installing a default proc needs the poly-valued variant (the proc
-           can return any value, and only those variants carry the dproc
-           slot): widen a typed-value hash local accordingly (#2371). */
-        if (recv < 0) continue;
-        NodeKind dpk = nt_kind(nt, recv);
-        if (dpk != NK_LocalVariableReadNode) continue;
-        const char *dpnm = nt_str(nt, recv, "name");
-        Scope *dpsc = dpnm ? comp_scope_of(c, recv) : NULL;
-        LocalVar *dplv = dpsc ? scope_local(dpsc, dpnm) : NULL;
-        if (dplv && !dplv->is_param && !dplv->is_block_param && ty_is_hash(dplv->type)) {
-          TyKind kt2 = ty_hash_key(dplv->type);
-          TyKind want2 = kt2 == TY_SYMBOL ? TY_SYM_POLY_HASH
-                       : kt2 == TY_STRING ? TY_STR_POLY_HASH : TY_POLY_POLY_HASH;
-          if (dplv->type != want2) { lv_set_type(dplv, want2); changed = 1; }
-        }
-        continue;
-      }
-      else if (name && sp_streq(name, "replace") && an == 1) {
-        /* replace(other) splices the WHOLE other container in: a hash local
-           must be able to hold other's variant (transform_keys! desugars to
-           replace and may change the key type). Differing variants widen the
-           local to the universally-boxed PolyPoly hash, and so does a boxed
-           other, which holds whichever variant the value really is. */
-        TyKind ot = infer_type(c, argv[0]);
-        /* another Hash subclass instance holds its class's Hash */
-        if (ty_is_object(ot) && comp_ary_is_hash(c, ty_object_class(ot))) {
-          ot = comp_ary_kind(c, ty_object_class(ot));
-          if (ot == TY_UNKNOWN) continue;
-        }
-        /* an object answering #to_hash is the Hash it answers */
-        if (ty_is_object(ot) && !comp_ary_is_hash(c, ty_object_class(ot))) {
-          int hmi = cplan_implied_target(c, id, argv[0], ty_object_class(ot), "to_hash", CIT_TABLE, NULL);
-          if (hmi >= 0 && ty_is_hash((TyKind)c->scopes[hmi].ret)) ot = (TyKind)c->scopes[hmi].ret;
-          else if (hmi >= 0 && c->scopes[hmi].nrequired == 0 && c->scopes[hmi].rest_idx < 0) ot = TY_POLY;   /* a boxed answer */
-        }
-        if (recv < 0 || (!ty_is_hash(ot) && ot != TY_POLY)) continue;
-        /* `(f; h).replace(o)` replaces h's contents (store_recv_target) */
-        recv = store_recv_target(c, recv);
-        /* a Hash subclass instance's Hash is its class's: another variant
-           widens the class's Hash, as it does a local's (`H.new(7)` is
-           `H.allocate.replace(Hash.new(7))`) */
-        { TyKind rrt = infer_type(c, recv), rk;
-          int hroot = comp_ty_ary_root(c, rrt);
-          if (hroot >= 0) {
-            if (c->classes[hroot].ary_hash && comp_arysub_call(c, id, rrt, &rk)) {
-              TyKind *slot = &c->classes[hroot].ary_kind;
-              if (ty_is_hash(*slot) && *slot != ot && *slot != TY_POLY_POLY_HASH) {
-                *slot = TY_POLY_POLY_HASH; changed = 1; comp_touch_class(hroot);
-              }
-            }
-            continue;
-          } }
-        NodeKind rpk = nt_kind(nt, recv);
-        if (rpk == NK_LocalVariableReadNode) {
-          const char *rpnm = nt_str(nt, recv, "name");
-          Scope *rpsc = rpnm ? comp_scope_of(c, recv) : NULL;
-          LocalVar *rplv = rpsc ? scope_local(rpsc, rpnm) : NULL;
-          if (!rplv || rplv->is_block_param) continue;
-          if (!rplv->is_param) {
-            if (ty_is_hash(rplv->type) && rplv->type != ot && rplv->type != TY_POLY_POLY_HASH)
-              lv_set_type(rplv, TY_POLY_POLY_HASH);   /* a reset local: the sweep reports */
-            continue;
-          }
-        }
-        else if (rpk != NK_InstanceVariableReadNode) continue;
-        /* into a parameter, a boxed other that is a parameter too is checked
-           at the binding, as a merge!'s is */
-        if (ot == TY_POLY) changed |= note_merge_param_srcs(c, recv, argv, an);
-        /* into a boxed parameter, what other brings is recorded for the
-           binding to widen each call's Hash with */
-        else if (rpk == NK_LocalVariableReadNode) changed |= note_replace_boxed_param(c, id, recv, argv[0], ot);
-        /* A parameter's or an ivar's Hash is held elsewhere too: the
-           other's keys and values are the evidence a merge! of it is, and
-           the fold below widens the Hash where it is built (a boxed other
-           is of kinds nothing here knows) */
-        if (!ty_is_hash(infer_type(c, recv))) continue;
-        is_idx_write = 1; is_merge = 1;
-        kt = ty_is_hash(ot) ? ty_hash_key(ot) : TY_POLY;
-        vt = ty_is_hash(ot) ? ty_hash_val(ot) : TY_POLY;
-      }
-      else if (name && sp_streq(name, "[]=") && an == 2) {
-        is_idx_write = 1; kt = infer_type(c, argv[0]);
-        /* nor an Integer key while the local's writes are all still
-           untyped: `a = s.bytes; a[3] = 1` stores into an Array, and the
-           int-keyed Hash it was read as reshaped `a.select(&:nil?)` for a
-           Hash's pairs (the second stage still takes it) */
-        if (kt == TY_INT && g_infer_optimistic && recv_local_writes_unsettled(c, recv)) continue;
-        vt = tuple_elem_evidence(c, argv[1], infer_type(c, argv[1]));
-        /* (a value read out of a narrowed table is that table's element, as
-           for an op-assign below: `t[1][1] = t[0][1] * q` stores a Rational) */
-        if (vt == TY_POLY) {
-          TyKind pv = infer_type_oa_pinned(c, argv[1]);
-          /* (unless the value's sources say it may be of another kind: a
-             store into the table through an alias, value_kind) */
-          if (pv != TY_UNKNOWN && !ty_is_untyped(pv)) {
-            int pk = value_kind(c, argv[1]);
-            if (pk == VK_UNSETTLED || pk == vk_of_type(pv)) vt = pv;
-          }
-        }
-        knode = argv[0]; vnode = argv[1];
-        /* a range key is a splice: the RHS contributes element evidence */
-        if (kt == TY_RANGE) {
-          is_splice = 1; vt = splice_incoming_elem(c, id, argv[1]);
-          splice_arr = ty_is_array(infer_type(c, argv[1])) && vt != TY_POLY_ARRAY;
-        }
-        /* an empty [] / {} literal value carries no element type but is
-           definite container evidence: treat it as poly so an int-keyed
-           write can still settle the hash variant (`h = {}; h[k] = []`
-           stayed Str-keyed and stored the int key as a pointer, #2442) */
-        else if (vt == TY_UNKNOWN && node_is_empty_container(c, argv[1])) vt = TY_POLY;   /* (a bare `Array.new` too) */
-        /* a boxed value may be of any kind, and an Array it is stored into
-           holds it as CRuby does, as a push of it makes the Array the
-           general one; the typed setter raised for a foreign one */
-        else if (vt == TY_POLY && push_widens_arrays(nt, id, (TyKind)vt))
-          bx = (BoxedSt){ BOXED_STORE_LAZY, 0, argv[1], 0 };
-          bx_resolve_for(c, &bx, recv);
-      }
-      else if (name && sp_streq(name, "store") && an == 2) {
-        /* Hash#store is []= (#2433) */
-        is_idx_write = 1; kt = infer_type(c, argv[0]); vt = infer_type(c, argv[1]);
-        knode = argv[0]; vnode = argv[1];
-      }
-      else if (name && is_hash_default_setter(name) && an == 1 && recv >= 0 &&
-               ty_is_hash(infer_type(c, recv)) && nt_kind(nt, argv[0]) != NK_NilNode) {
-        /* the default is a value the Hash answers (`h[missing]`), so it is
-           value evidence as a store is, under the key the Hash has. A nil
-           literal is none: a missing key already answers nil, and a typed
-           Hash keeps a nil default in its values' slot
-           (emit_op_hash_set_default). A local that holds nil reaches the
-           setter boxed, so it still counts. */
-        is_idx_write = 1; kt = ty_hash_key(infer_type(c, recv)); vt = infer_type(c, argv[0]);
-        vnode = argv[0];
-      }
-      else if (name && (is_hash_merge_bang(name)) && an >= 1) {
-        /* merging hashes into an empty-{} local writes their keys/values:
-           key+value evidence exactly like []= (#2434) */
-        /* into a Hash subclass instance, a Hash only the run time knows
-           brings keys and values of any kind: the instance's Hash boxes both */
-        int bsub_recv = recv >= 0 && comp_ty_ary_root(c, infer_type(c, recv)) >= 0;
-        /* into a parameter, a boxed argument that is a parameter too is
-           checked at the binding (note_merge_param_srcs), and any other box
-           is left to the store, so the typed arguments beside it are still
-           evidence. Into any other receiver, or with an argument of any
-           other kind, the call brings none. */
-        int boxed = 0, other = 0;
-        for (int ai = 0; ai < an && !other; ai++) {
-          TyKind mai = infer_type(c, argv[ai]);
-          if (bsub_recv && mai == TY_POLY) mai = TY_POLY_POLY_HASH;
-          if (mai == TY_POLY) { boxed = 1; continue; }
-          if (!ty_is_hash(mai)) { other = 1; continue; }
-          kt = is_idx_write ? ty_unify(kt, ty_hash_key(mai)) : ty_hash_key(mai);
-          vt = is_idx_write ? ty_unify(vt, ty_hash_val(mai)) : ty_hash_val(mai);
-          is_idx_write = 1;
-        }
-        if (boxed || other) changed |= note_merge_param_srcs(c, recv, argv, an);
-        if (boxed) changed |= note_merge_param_block(c, id, recv);
-        if (other || (boxed && !merge_param_recv(c, recv))) is_idx_write = 0;
-        if (!is_idx_write) continue;
-        /* a conflict block's value is stored under the colliding key */
-        TyKind bvt = hash_merge_block_value_ty(c, id);
-        if (bvt != TY_UNKNOWN) vt = ty_unify(vt, bvt);
-        is_merge = 1;
-      }
-      else if (name && sp_streq(name, "[]=") && an == 3) {
-        /* a[start, len] = rhs: a splice over the (start, len) span */
-        is_idx_write = 1; is_splice = 1; vt = splice_incoming_elem(c, id, argv[2]);
-        vnode = argv[2];
-        splice_arr = ty_is_array(infer_type(c, argv[2])) && vt != TY_POLY_ARRAY;
-        /* (a boxed value its sources say is no container goes in as one
-           element, as a store of it does; one that may be an Array is
-           spliced in by its elements at run time) */
-        if (vt == TY_POLY && infer_type(c, argv[2]) == TY_POLY && push_widens_arrays(nt, id, (TyKind)vt)) {
-          bx = (BoxedSt){ BOXED_STORE_LAZY, 0, argv[2], 0 };
-          bx_resolve_for(c, &bx, recv);
-          if (bx.how == BOXED_STORE_KIND ? vk_is_set(bx.fit) || vk_lvl(bx.fit) != 0
-                                          : !boxed_param_scalars_only(c, argv[2])) bx.how = BOXED_STORE_NONE;
-        }
-        /* a boxed source that may be a foreign scalar is a source of
-           several kinds (splice_boxed_foreign) */
-        if (vt == TY_POLY) {
-          TyKind st = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
-          if (ty_is_array(st) && st != TY_POLY_ARRAY && splice_boxed_foreign(c, argv[2], ty_array_elem(st)))
-            vt = TY_POLY_ARRAY;
-        }
-      }
-      else if (name && sp_streq(name, "fill") && an >= 1 && an <= 3 &&
-               nt_ref(nt, id, "block") < 0) {
-        /* arr.fill(v[, start[, len]]) writes v into every element slot of the
-           span: the value is element evidence exactly like a splice, so a typed
-           array whose elements cannot hold the value widens to a poly array
-           (previously the raw bits were stored: [1,2,3].fill(:a) filled the int
-           array with the symbol id). The block form is the next arm. */
-        is_idx_write = 1; is_splice = 1; is_fill = 1; vt = infer_type(c, argv[0]);
-        kt = TY_INT;  /* a positional span, never hash evidence */
-        /* (a boxed value fills the slots as a store of it does) */
-        if (vt == TY_POLY && push_widens_arrays(nt, id, (TyKind)vt))
-          bx = (BoxedSt){ BOXED_STORE_LAZY, 0, argv[0], 0 };
-          bx_resolve_for(c, &bx, recv);
-      }
-      else if (name && ((sp_streq(name, "fill") && an <= 2) || (is_map_bang_alias(name) && an == 0) ||
-                        map_bang_with_index_local(c, id) >= 0) &&
-               nt_ref(nt, id, "block") >= 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode) {
-        /* the block form, fill([start[, len]]) { |i| v }: the block's value
-           is what goes into each slot of the span, the same evidence. map!
-           { |x| v } writes every slot the same way, so a typed parameter or
-           ivar whose elements cannot hold v widens as for fill, where
-           widen_arrays_from_map_bang widens only a plain local. */
-        int fblk = nt_ref(nt, id, "block");
-        int fbody = nt_ref(nt, fblk, "body");
-        /* (map!.with_index's slots are those of map!'s receiver) */
-        if (map_bang_with_index_local(c, id) >= 0) recv = map_bang_with_index_local(c, id);
-        int fbn = 0; const int *fbs = fbody >= 0 ? nt_arr(nt, fbody, "body", &fbn) : NULL;
-        TyKind ftail = fbn > 0 ? infer_type(c, fbs[fbn - 1]) : TY_NIL;
-        vt = ftail;
-        TyKind fnx = block_next_value_ty(c, fbody);
-        if (fnx != TY_UNKNOWN) vt = vt == TY_UNKNOWN ? fnx : ty_unify(vt, fnx);
-        /* The arms are read with or without a `next`: a tail of mixed
-           kinds (`x == 2 ? 2.5 : x`) joins to the boxed kind as two
-           `next` values do, and the store evidence leaves that alone.
-           A typed param, ivar or Struct member then kept its Integer
-           elements and the Float was lost. A lone nil arm with no `next`
-           keeps the joined tail, as before: the nil answered by itself
-           left `[0, 0].fill { |i| i == 1 ? nil : 5 }` typed. */
-        if (recv >= 0) {
-          TyKind frt = infer_type(c, recv);
-          unsigned fnum = 0;
-          /* a boxed local may hold Arrays of several kinds: the joined
-             value widens each one where it is built (below), where one
-             answered kind left the others typed */
-          int fboxed = frt == TY_POLY && nt_kind(nt, recv) == NK_LocalVariableReadNode;
-          if (frt != TY_POLY_ARRAY && !fboxed) {
-            TyKind fbv = block_store_value_ty(c, fbody, fbn > 0 ? fbs[fbn - 1] : -1, (TyKind)vt,
-                                              ty_is_array(frt) ? ty_array_elem(frt) : TY_UNKNOWN, &fnum);
-            if (fnx != TY_UNKNOWN || fbv != TY_NIL) vt = fbv;
-          }
-          /* a row read out of a table (`m[0].map! { |x| next 1.5 if x == 1;
-             2 }`) whose block stores an Integer and a Float: each one is its
-             own evidence, as for a row written twice, and the row widens
-             whatever kind it holds. Their boxed join widened nothing. */
-          if (vt == TY_POLY && !ty_is_array(frt) && nt_kind(nt, recv) == NK_CallNode && fnum == 3) {
-            vt = TY_FLOAT; fill_alt = TY_INT;
-          }
-        }
-        if (vt == TY_VOID) vt = TY_NIL;
-        is_idx_write = 1; is_splice = 1; is_fill = 1;
-        kt = TY_INT;
-      }
-      else if (name && (sp_streq(name, "fetch") ||
-                        (sp_streq(name, "[]") && an == 1)) && an >= 1) {
-        /* hash.fetch(key,..) / hash[key]: promote TY_UNKNOWN local to a typed hash.
-           Only fires when the slot is currently TY_UNKNOWN (empty hash).
-           A 2-arg [] is a string/array slice, never a hash read -- only the
-           1-arg form is key-lookup evidence (fetch keeps >=1: (key, default)). */
-        TyKind rslot = TY_UNKNOWN;
-        NodeKind rrk = nt_kind(nt, recv);
-        const char *rnm2 = NULL;
-        if (rrk == NK_LocalVariableReadNode) {
-          rnm2 = nt_str(nt, recv, "name");
-          LocalVar *lv2 = rnm2 ? scope_local(comp_scope_of(c, recv), rnm2) : NULL;
-          if (lv2) rslot = lv2->type;
-        }
-        else if (rrk == NK_InstanceVariableReadNode) {
-          /* an already-typed ivar hash must not be re-promoted: unifying e.g.
-             a str_str_hash with the promotion's str_poly target would widen the
-             slot to poly. Only an untyped (empty-{}) ivar promotes here. */
-          rslot = infer_type(c, recv);
-          /* Fixpoint-ordering hazard: a param-fed ivar (`@s = s`) reads
-             UNKNOWN before the param's call-site type arrives, and a read
-             like `@s[i]` would mis-promote it to a hash. Promote from reads
-             only when every assignment to the ivar is an empty `{}` literal
-             (the actual empty-hash case) -- a syntactic test that is stable
-             across fixpoint iterations. */
-          if (rslot == TY_UNKNOWN) {
-            const char *pin = nt_str(nt, recv, "name");
-            int blocked = 0;
-            for (int _r = ivw_index_first(&ivw_ix, pin); _r >= 0 && !blocked; _r = ivw_ix.next[_r]) {
-              int wi = ivw_ix.node[_r];
-              const char *wnm = nt_str(nt, wi, "name");
-              if (!wnm || !pin || !sp_streq(wnm, pin)) continue;
-              int wv = nt_ref(nt, wi, "value");
-              NodeKind wvk = nt_kind(nt, wv);
-              int is_empty_hash = 0;
-              if (wvk == NK_HashNode) {
-                int hn = 0; nt_arr(nt, wv, "elements", &hn);
-                if (hn == 0) is_empty_hash = 1;
-              }
-              if (!is_empty_hash) blocked = 1;
-            }
-            if (blocked) continue;
-          }
-        }
-        if (rslot != TY_UNKNOWN) continue;  /* already typed, skip */
-        /* Only promote via [] read if the receiver local has at least one
-           write site in its scope. Pure block params have no write site and
-           get their type from infer_block_params; promoting them here to
-           TY_STR_POLY_HASH before is_block_param is set creates a TY_POLY
-           that ty_unify can never narrow back to the yield arg type. A
-           reassigned block parameter's rebinding (`a = P_<slot of a>`) is no such
-           site, and neither is a write of a call on the local itself
-           (`a = a.keys`): counting them, a block parameter nothing types was
-           promoted to the hash, typed by its own call from that hash the
-           next round, which the read does not promote, and unknown again the
-           round after -- the fixpoint ran to its cap. */
-        if (rrk == NK_LocalVariableReadNode && rnm2) {
-          Scope *recv_scope = comp_scope_of(c, recv);
-          int recv_sid = (int)(recv_scope - c->scopes);
-          int has_write = 0, unsettled = 0;
-          for (int w = comp_lvw_first_valued(c, recv_sid, rnm2); w >= 0 && !unsettled;
-               w = comp_lvw_next_valued(c, w, recv_sid, rnm2)) {
-            if (nt_int(nt, w, "bp_rebind", 0)) continue;
-            int _wv = nt_ref(nt, w, "value");
-            int _wr = _wv >= 0 && nt_kind(nt, _wv) == NK_CallNode ? nt_ref(nt, _wv, "receiver") : -1;
-            if (_wr >= 0 && nt_kind(nt, _wr) == NK_LocalVariableReadNode &&
-                nt_str(nt, _wr, "name") && sp_streq(nt_str(nt, _wr, "name"), rnm2)) continue;
-            has_write = 1;
-            if (_wv >= 0 && nt_kind(nt, _wv) == NK_CallNode && infer_type(c, _wv) == TY_UNKNOWN)
-              unsettled = 1;
-          }
-          if (!has_write) continue;
-          /* A call that has not answered yet this round (`input = root`
-             before root's return settles on a Box) leaves the slot UNKNOWN
-             only because it is still settling, and where a class of the
-             program owns the read too, the slot may well be one of its
-             objects: the Hash guessed from `input["k"]` lasted long enough to
-             type the block over `input["k"].each` boxed, which never narrows
-             back (#8401). As for the ivar reads above, wait for the second
-             stage. */
-          if (g_infer_optimistic && unsettled && an_user_defines_method(c, name)) continue;
-        }
-        kt = infer_type(c, argv[0]);
-        if (kt == TY_SYMBOL) { vt = TY_INT; /* dummy: sym hash val is always poly */ }
-        else if (kt == TY_STRING) {
-          /* Seed the value type from the hash's `[]=` writes so an int-valued
-             string-keyed hash filled by `@h[s] = int` stays str_int_hash
-             instead of widening to str_poly (which never narrows back). */
-          TyKind wv = aset_value_type(c, recv);
-          vt = (wv == TY_INT || wv == TY_STRING) ? wv : TY_POLY;
-        }
-        /* An int-key bare read (`x[i]`) is NOT strong hash evidence: arrays
-           index by int too, and an array-returning method assigned to `x` may
-           not have settled its element type yet, so promoting here would lock
-           the slot to a hash before the array write is recognized. A genuine
-           int-keyed hash is typed by its `[]=` writes or literal instead. */
-        else continue;
-      }
-      else continue;
-    }
-    else if (ty_k == NK_IndexOperatorWriteNode ||
-             ty_k == NK_IndexOrWriteNode ||
-             ty_k == NK_IndexAndWriteNode) {
-      /* h[k] op= v / h[k] ||= v / h[k] &&= v: same promotion as h[k] = v. */
-      is_idx_write = 1;
-      recv = nt_ref(nt, id, "receiver");
-      int an; const int *argv = nt_call_args(nt, id, &an);
-      if (an != 1) continue;
-      kt = infer_type(c, argv[0]); vt = infer_type(c, nt_ref(nt, id, "value"));
-      knode = argv[0];
-      if (ty_k != NK_IndexOperatorWriteNode) vnode = nt_ref(nt, id, "value");
-      else {
-        /* (a value read out of a narrowed table is that table's element) */
-        if (vt == TY_POLY) {
-          TyKind pv = infer_type_oa_pinned(c, nt_ref(nt, id, "value"));
-          if (pv != TY_UNKNOWN && !ty_is_untyped(pv)) vt = pv;
-        }
-        vt = index_op_write_value_type(c, id, recv, (TyKind)vt);
-        /* (under promote an Integer is boxed, and an Integer or Float Array
-           holds what the operator answers for it; a Float makes a Float of
-           an Integer element) */
-        if (vt == TY_POLY) {
-          bx = (BoxedSt){ BOXED_STORE_LAZY, 0, nt_ref(nt, id, "value"), 1 };
-          bx_resolve_for(c, &bx, recv);
-        }
-      }
-    }
-    else {
-      continue;
-    }
+    IwcuStore st;
+    if (!iwcu_classify_write(c, nt, &ivw_ix, id, ty_k, &st, &changed)) continue;
+    int recv = st.recv, kt = st.kt, vt = st.vt;
+    int is_push = st.is_push, is_idx_write = st.is_idx_write, is_splice = st.is_splice;
+    int is_fill = st.is_fill, fill_alt = st.fill_alt;
+    BoxedSt bx = st.bx;
+    int concat_scalar = st.concat_scalar, splice_arr = st.splice_arr, is_merge = st.is_merge;
+    const int *elem_argv = st.elem_argv, *cat_argv = st.cat_argv;
+    int elem_from = st.elem_from, elem_an = st.elem_an, elem_splat_index = st.elem_splat_index;
+    int cat_an = st.cat_an, knode = st.knode, vnode = st.vnode;
     if (recv < 0) continue;
     /* the container the receiver names (store_recv_target) */
     int recv0 = recv;  /* as written, for widen_nested_literals */
@@ -7860,8 +7924,7 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
           NodeKind lk = nt_kind(nt, lefts[i]);
           if (nt_is_const_target_kind(lk)) {
             /* `R, W = IO.pipe`: an untyped constant gets no slot to assign */
-            const char *cnm_io = nt_str(nt, lefts[i], "name");
-            LocalVar *cv_io = cnm_io ? comp_const(c, cnm_io) : NULL;
+            LocalVar *cv_io = comp_const_at(c, lefts[i]);
             if (cv_io && cv_io->type != TY_IO) {
               lv_set_type(cv_io, ty_unify(cv_io->type, TY_IO));
               changed = 1;
@@ -7905,8 +7968,7 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
           else if (lk == NK_GlobalVariableTargetNode || lk == NK_ClassVariableTargetNode)
             changed |= masgn_unify_elem(c, ms_mr, &lefts[i], 1, elems[i]);
           else if (nt_is_const_target_kind(lk)) {
-            const char *cnm = nt_str(nt, lefts[i], "name");
-            LocalVar *cv = cnm ? comp_const(c, cnm) : NULL;
+            LocalVar *cv = comp_const_at(c, lefts[i]);
             if (!cv) continue;
             /* SET, not unify: an early fixpoint round can guess a nested
                element as poly-array before the block body settles; a later
@@ -8070,8 +8132,7 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
         changed |= masgn_local_take(c, lv, et, els[i]);
       }
       else if (nt_is_const_target_kind(lk)) {
-        const char *cnm = nt_str(nt, lefts[i], "name");
-        LocalVar *cv = cnm ? comp_const(c, cnm) : NULL;
+        LocalVar *cv = comp_const_at(c, lefts[i]);
         if (!cv) continue;
         TyKind et = infer_type(c, els[i]);
         if (et == TY_NIL || nt_kind(nt, els[i]) == NK_SplatNode) et = TY_POLY;
@@ -8146,8 +8207,7 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
         changed |= masgn_local_take(c, lv, et, ridx < en ? els[ridx] : value);
       }
       else if (nt_is_const_target_kind(rty3_k)) {
-        const char *cnm2 = nt_str(nt, rights[j], "name");
-        LocalVar *cv2 = cnm2 ? comp_const(c, cnm2) : NULL;
+        LocalVar *cv2 = comp_const_at(c, rights[j]);
         if (!cv2) continue;
         if (lv_widen(cv2, et)) changed = 1;
       }
@@ -9491,7 +9551,8 @@ int class_value_escapes(Compiler *c, int cid) {
       }
     }
     else if (k != NK_ConstantReadNode && k != NK_ConstantPathNode && k != NK_SelfNode) continue;
-    int passed = value_handed_on(nt, parent, u);
+    /* (a self read at run time is held boxed, whatever reads it: ie_rself_literal) */
+    int passed = (k == NK_SelfNode && nt_int(nt, u, "ie_rself", 0)) || value_handed_on(nt, parent, u);
     /* An Object reopening receives its receiver boxed, including a class
        constant consumed directly by the call. Likewise `C.instance_eval` /
        `self.instance_eval` hands the receiver class into its block as `self`. */
@@ -14744,11 +14805,6 @@ static int cext_pin_array_producer(Compiler *c, int v) {
   int result = ast_lvar_read(nt, name);
   int body = nt_new_node(nt, "StatementsNode");int statements[3] = {write, share, result};nt_node_set_arr(nt, body, "body", statements, 3);
   int parens = ast_paren(nt, body);
-  /* The storage conversion preserves the producer's elements. Sharing walks
-   * follow that provenance without spending their depth on synthetic nodes. */
-  nt_node_set_int(nt, parens, "cext_producer", v);
-  nt_node_set_int(nt, read, "cext_producer", v);
-  nt_node_set_int(nt, result, "cext_producer", v);
   comp_grow_node_arrays(c);
   for (int n = base; n < nt->count; n++) {
     c->nscope[n] = si;c->node_cbody[n] = c->node_cbody[v];
@@ -16534,6 +16590,284 @@ static int widen_reaching_literals_poly(Compiler *c, int bexpr) {
    call node, so the parameter settled on Integer and the coerce path then read
    a Money pointer out of the pair as a raw integer -- a pointer-sized number
    that changed between runs (#3491). */
+/* Collect a sound superset of classes k for which call_target(c, id, k, nm, 0, NULL)
+   may resolve to a scope (with an unseeded non-poly param 0 when only_nonpoly_p0 is set).
+   Used when ct_version_named(c, nm) is true or comp_name_responders_nodep is unavailable,
+   so callers never fall back to scanning all c->nclasses classes per POLY operator call. */
+static void bcop_collect_cand_classes(Compiler *c, const char *nm, int only_nonpoly_p0, int table_only,
+                                      int *buf, int buf_cap, int **out_k, int *out_n, int *out_all) {
+  *out_k = buf;
+  *out_n = 0;
+  *out_all = 0;
+  if (c->nclasses <= 0) return;
+  const NodeTable *nt = c->nt;
+  ANameHash targets;
+  memset(&targets, 0, sizeof targets);
+  anh_add(&targets, nm);
+  for (int more = 1; more; ) {
+    more = 0;
+    for (int k = 0; k < c->nclasses; k++) {
+      const ClassInfo *cl = &c->classes[k];
+      for (int a = 0; a < cl->naliases; a++) {
+        const char *an = cl->alias_new[a], *on = cl->alias_old[a];
+        if (an && on && anh_has(&targets, an) && !anh_has(&targets, on)) {
+          anh_add(&targets, on);
+          more = 1;
+        }
+      }
+    }
+  }
+  uint8_t *sc_hit = sp_xcalloc((size_t)c->nscopes + 1, 1);
+  for (int s = 0; s < c->nscopes; s++) {
+    Scope *sc = &c->scopes[s];
+    if (sc->is_cmethod) continue;
+    const char *un = comp_scope_user_name(sc);
+    if ((sc->name && anh_has(&targets, sc->name)) || (un && anh_has(&targets, un))) {
+      sc_hit[s] = 1;
+      continue;
+    }
+    /* alias_capture_earlier_def may rename sc->name without setting shadow_user;
+       check the defining AST node's original method name as well. */
+    if (sc->def_node >= 0 && sc->def_node < nt->count) {
+      NodeKind dk = nt_kind(nt, sc->def_node);
+      const char *dn = NULL;
+      if (dk == NK_DefNode) {
+        dn = nt_str(nt, sc->def_node, "name");
+      } else if (dk == NK_CallNode) {
+        int an = 0;
+        const int *av = nt_call_args(nt, sc->def_node, &an);
+        if (av && an >= 1) {
+          NodeKind ak = nt_kind(nt, av[0]);
+          if (ak == NK_SymbolNode) dn = nt_str(nt, av[0], "value");
+          else if (ak == NK_StringNode) dn = nt_str(nt, av[0], "content");
+        }
+      }
+      if (dn && anh_has(&targets, dn)) sc_hit[s] = 1;
+    }
+  }
+  for (int i = 0; i < c->nver_entries; i++) {
+    int es = c->ver_entries[i].scope;
+    if (es >= 0 && es < c->nscopes && !c->scopes[es].is_cmethod &&
+        c->ver_entries[i].name && anh_has(&targets, c->ver_entries[i].name))
+      sc_hit[es] = 1;
+  }
+  uint8_t *k_hit = sp_xcalloc((size_t)c->nclasses, 1);
+  int any_seed = 0;
+  if (!table_only) {
+    for (int i = 0; i < c->nver_pins && !*out_all; i++) {
+      int pn = c->ver_pins[i].node, ps = c->ver_pins[i].scope;
+      if (ps < 0 || ps >= c->nscopes || pn < 0 || pn >= nt->count) continue;
+      if (nt_kind(nt, pn) != NK_CallNode) continue;
+      const char *pnm = nt_str(nt, pn, "name");
+      if (!pnm || !sp_streq(pnm, nm)) continue;
+      Scope *sc = &c->scopes[ps];
+      if (sc->is_cmethod) continue;
+      if (only_nonpoly_p0) {
+        if (sc->nparams < 1 || !sc->pnames[0]) continue;
+        LocalVar *p = scope_local(sc, sc->pnames[0]);
+        if (!p || p->rbs_seeded || p->type == TY_POLY) continue;
+      }
+      sc_hit[ps] = 1;
+      /* ct_pin_below can also bind ancestors of sc->class_id; mark them too. */
+      int mc = sc->class_id;
+      if (mc < 0 || mc >= c->nclasses || (c->classes[mc].name && is_object_root(c->classes[mc].name))) {
+        *out_all = 1;
+        break;
+      }
+      for (int a = mc, d = 0; a >= 0 && a < c->nclasses && d < 64; a = c->classes[a].parent, d++) {
+        if (c->classes[a].name && is_object_root(c->classes[a].name)) { *out_all = 1; break; }
+        k_hit[a] = 1;
+        any_seed = 1;
+      }
+    }
+  }
+  for (int s = 0; s < c->nscopes && !*out_all; s++) {
+    if (!sc_hit[s]) continue;
+    Scope *sc = &c->scopes[s];
+    if (only_nonpoly_p0) {
+      if (sc->nparams < 1 || !sc->pnames[0]) continue;
+      LocalVar *p = scope_local(sc, sc->pnames[0]);
+      if (!p || p->rbs_seeded || p->type == TY_POLY) continue;
+    }
+    int mc = sc->class_id;
+    if (mc < 0 || mc >= c->nclasses || (c->classes[mc].name && is_object_root(c->classes[mc].name))) {
+      *out_all = 1;
+      break;
+    }
+    k_hit[mc] = 1;
+    any_seed = 1;
+  }
+  if (!*out_all && any_seed) {
+    for (int more = 1; more; ) {
+      more = 0;
+      for (int k = 0; k < c->nclasses; k++) {
+        if (k_hit[k]) continue;
+        const ClassInfo *ci = &c->classes[k];
+        int hit = (ci->parent >= 0 && ci->parent < c->nclasses && k_hit[ci->parent]);
+        for (int mi = 0; !hit && mi < ci->nincluded_mods; mi++)
+          if (ci->included_mods[mi] >= 0 && ci->included_mods[mi] < c->nclasses && k_hit[ci->included_mods[mi]])
+            hit = 1;
+        for (int mi = 0; !hit && mi < ci->nprepended_mods; mi++)
+          if (ci->prepended_mods[mi] >= 0 && ci->prepended_mods[mi] < c->nclasses && k_hit[ci->prepended_mods[mi]])
+            hit = 1;
+        if (hit) { k_hit[k] = 1; more = 1; }
+      }
+    }
+    /* If any root class (Object/Kernel/BasicObject) became marked via module include/prepend,
+       any class may inherit it. */
+    for (int k = 0; k < c->nclasses; k++)
+      if (k_hit[k] && c->classes[k].name && is_object_root(c->classes[k].name)) { *out_all = 1; break; }
+  }
+  if (!*out_all) {
+    int cnt = 0;
+    for (int k = 0; k < c->nclasses; k++) if (k_hit[k]) cnt++;
+    int *res = cnt > buf_cap ? sp_xmalloc(sizeof(int) * (size_t)cnt) : buf;
+    int pos = 0;
+    for (int k = 0; k < c->nclasses; k++) if (k_hit[k]) res[pos++] = k;
+    *out_k = res;
+    *out_n = cnt;
+  }
+  free(k_hit);
+  free(sc_hit);
+  anh_free(&targets);
+}
+
+/* An operator reached through a POLY receiver goes out to the runtime's
+   user-binop dispatch, which hands the argument over boxed -- it cannot know
+   what the argument is. So the operator's parameter has to be able to hold
+   anything: typed from the one call site the compiler could resolve, the
+   dispatch arm was guarded on that argument's class and a call with any
+   other argument fell through to NoMethodError on a method the class
+   defines (#3511). Only the operators of classes the receiver can hold,
+   as the dispatch's own arms are (cls_fact_excludes, #8530): `q + 1` on a
+   value that is only ever an Integer or a String boxed every program
+   class's `+` parameter, and each `v + w` on a Vector went boxed with it. */
+static int bcop_widen_arith_ops(Compiler *c, const char *const *arith_ops, int narith) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  for (int oi = 0; oi < narith; oi++) {
+    const char *nm = arith_ops[oi];
+    int versioned = ct_version_named(c, nm);
+    int nresp = -1;
+    const int *resp = versioned ? NULL : comp_name_responders_nodep(c, nm, 0, &nresp);
+    if (!versioned && nresp == 0) continue;
+    int act_buf[64], *act_k = act_buf, nact = 0, all_k = 0;
+    LocalVar *act_p_buf[64], **act_p = NULL;
+    int resp_direct = resp && nresp > 0;
+    if (resp_direct) {
+      for (int ri = 0; ri < nresp; ri++) {
+        int mi = resp[2 * ri + 1];
+        if (mi < 0) continue;
+        Scope *m = &c->scopes[mi];
+        if (m->mixin_guarded || m->entry || m->versioned) { resp_direct = 0; break; }
+      }
+    }
+    if (resp_direct) {
+      if (nresp > 64) {
+        act_k = sp_xmalloc(sizeof(int) * (size_t)nresp);
+        act_p = sp_xmalloc(sizeof(LocalVar *) * (size_t)nresp);
+      } else {
+        act_p = act_p_buf;
+      }
+      for (int ri = 0; ri < nresp; ri++) {
+        int k = resp[2 * ri];
+        int mi = resp[2 * ri + 1];
+        if (mi < 0) continue;
+        Scope *m = &c->scopes[mi];
+        if (m->nparams < 1 || !m->pnames[0]) continue;
+        LocalVar *p = scope_local(m, m->pnames[0]);
+        if (!p || p->rbs_seeded || p->type == TY_POLY) continue;
+        act_k[nact] = k;
+        act_p[nact] = p;
+        nact++;
+      }
+      if (nact == 0) {
+        if (act_k != act_buf) free(act_k);
+        if (act_p != act_p_buf) free(act_p);
+        continue;
+      }
+    } else {
+      bcop_collect_cand_classes(c, nm, 1, 0, act_buf, 64, &act_k, &nact, &all_k);
+      if (!all_k && nact == 0) {
+        if (act_k != act_buf) free(act_k);
+        continue;
+      }
+    }
+    for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
+      if (act_p && nact == 0) break;
+      if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
+      int recv = nt_ref(nt, id, "receiver");
+      if (recv < 0) continue;
+      int ca = nt_ref(nt, id, "arguments");
+      int argc = 0; if (ca >= 0) nt_arr(nt, ca, "arguments", &argc);
+      if (argc != 1) continue;
+      NodeKind rk = nt_kind(nt, recv);
+      if (rk == NK_StringNode || rk == NK_IntegerNode || rk == NK_FloatNode || rk == NK_SymbolNode ||
+          rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_TrueNode || rk == NK_FalseNode ||
+          rk == NK_NilNode || rk == NK_InterpolatedStringNode || rk == NK_RegularExpressionNode ||
+          rk == NK_LambdaNode) continue;
+      if (rk == NK_LocalVariableReadNode && nt_int(nt, recv, "depth", 0) == 0) {
+        Scope *sc = comp_scope_of(c, recv);
+        const char *ln = nt_str(nt, recv, "name");
+        LocalVar *lv = (sc && ln) ? scope_local(sc, ln) : NULL;
+        if (lv && lv->type != TY_POLY && lv->type != TY_UNKNOWN) continue;
+      }
+      if (!all_k) {
+        int any_k = 0;
+        for (int i = 0; i < nact; ) {
+          if (act_p && act_p[i]->type == TY_POLY) {
+            act_k[i] = act_k[--nact];
+            act_p[i] = act_p[nact];
+            continue;
+          }
+          if (!cls_fact_excludes(c, recv, act_k[i])) { any_k = 1; break; }
+          i++;
+        }
+        if (!any_k) continue;
+        if (infer_type(c, recv) != TY_POLY) continue;
+        for (int i = 0; i < nact; ) {
+          if (act_p && act_p[i]->type == TY_POLY) {
+            act_k[i] = act_k[--nact];
+            act_p[i] = act_p[nact];
+            continue;
+          }
+          int k = act_k[i];
+          if (cls_fact_excludes(c, recv, k)) { i++; continue; }
+          int mi = call_target(c, id, k, nm, 0, NULL);
+          if (mi < 0) { i++; continue; }
+          Scope *m = &c->scopes[mi];
+          if (m->nparams < 1 || !m->pnames[0]) { i++; continue; }
+          LocalVar *p = scope_local(m, m->pnames[0]);
+          if (!p || p->rbs_seeded || p->type == TY_POLY) { i++; continue; }
+          lv_set_type(p, TY_POLY); changed = 1;
+          if (act_p && act_p[i]->type == TY_POLY) {
+            act_k[i] = act_k[--nact];
+            act_p[i] = act_p[nact];
+            continue;
+          }
+          i++;
+        }
+      }
+      else {
+        if (infer_type(c, recv) != TY_POLY) continue;
+        for (int k = 0; k < c->nclasses; k++) {
+          if (cls_fact_excludes(c, recv, k)) continue;
+          int mi = call_target(c, id, k, nm, 0, NULL);
+          if (mi < 0) continue;
+          Scope *m = &c->scopes[mi];
+          if (m->nparams < 1 || !m->pnames[0]) continue;
+          LocalVar *p = scope_local(m, m->pnames[0]);
+          if (!p || p->rbs_seeded || p->type == TY_POLY) continue;
+          lv_set_type(p, TY_POLY); changed = 1;
+        }
+      }
+    }
+    if (act_k != act_buf) free(act_k);
+    if (act_p && act_p != act_p_buf) free(act_p);
+  }
+  return changed;
+}
+
 int bind_coerce_operator_params(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -16662,94 +16996,9 @@ int bind_coerce_operator_params(Compiler *c) {
       }
     }
   }
-  /* An operator reached through a POLY receiver goes out to the runtime's
-     user-binop dispatch, which hands the argument over boxed -- it cannot know
-     what the argument is. So the operator's parameter has to be able to hold
-     anything: typed from the one call site the compiler could resolve, the
-     dispatch arm was guarded on that argument's class and a call with any
-     other argument fell through to NoMethodError on a method the class
-     defines (#3511). Only the operators of classes the receiver can hold,
-     as the dispatch's own arms are (cls_fact_excludes, #8530): `q + 1` on a
-     value that is only ever an Integer or a String boxed every program
-     class's `+` parameter, and each `v + w` on a Vector went boxed with it. */
-  for (int oi = 0; oi < narith; oi++) {
-    const char *nm = arith_ops[oi];
-    int versioned = ct_version_named(c, nm);
-    int nresp = -1;
-    const int *resp = versioned ? NULL : comp_name_responders_nodep(c, nm, 0, &nresp);
-    if (!versioned && nresp == 0) continue;
-    int act_buf[64], *act_k = act_buf, nact = 0;
-    if (resp && nresp > 0) {
-      if (nresp > 64) act_k = sp_xmalloc(sizeof(int) * (size_t)nresp);
-      for (int ri = 0; ri < nresp; ri++) {
-        int k = resp[2 * ri];
-        int mi = resp[2 * ri + 1];
-        if (mi < 0) continue;
-        Scope *m = &c->scopes[mi];
-        if (m->nparams < 1 || !m->pnames[0]) continue;
-        LocalVar *p = scope_local(m, m->pnames[0]);
-        if (!p || p->rbs_seeded || p->type == TY_POLY) continue;
-        act_k[nact++] = k;
-      }
-      if (nact == 0) {
-        if (act_k != act_buf) free(act_k);
-        continue;
-      }
-    }
-    for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
-      if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
-      int recv = nt_ref(nt, id, "receiver");
-      if (recv < 0) continue;
-      int ca = nt_ref(nt, id, "arguments");
-      int argc = 0; if (ca >= 0) nt_arr(nt, ca, "arguments", &argc);
-      if (argc != 1) continue;
-      NodeKind rk = nt_kind(nt, recv);
-      if (rk == NK_StringNode || rk == NK_IntegerNode || rk == NK_FloatNode || rk == NK_SymbolNode ||
-          rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_TrueNode || rk == NK_FalseNode ||
-          rk == NK_NilNode || rk == NK_InterpolatedStringNode || rk == NK_RegularExpressionNode ||
-          rk == NK_LambdaNode) continue;
-      if (rk == NK_LocalVariableReadNode && nt_int(nt, recv, "depth", 0) == 0) {
-        Scope *sc = comp_scope_of(c, recv);
-        const char *ln = nt_str(nt, recv, "name");
-        LocalVar *lv = (sc && ln) ? scope_local(sc, ln) : NULL;
-        if (lv && lv->type != TY_POLY && lv->type != TY_UNKNOWN) continue;
-      }
-      if (resp && nresp > 0) {
-        int any_k = 0;
-        for (int i = 0; i < nact; i++)
-          if (!cls_fact_excludes(c, recv, act_k[i])) { any_k = 1; break; }
-        if (!any_k) continue;
-        if (infer_type(c, recv) != TY_POLY) continue;
-        for (int i = 0; i < nact; i++) {
-          int k = act_k[i];
-          if (cls_fact_excludes(c, recv, k)) continue;
-          int mi = call_target(c, id, k, nm, 0, NULL);
-          if (mi < 0) continue;
-          Scope *m = &c->scopes[mi];
-          if (m->nparams < 1 || !m->pnames[0]) continue;
-          LocalVar *p = scope_local(m, m->pnames[0]);
-          if (!p || p->rbs_seeded || p->type == TY_POLY) continue;
-          lv_set_type(p, TY_POLY); changed = 1;
-        }
-      }
-      else {
-        if (infer_type(c, recv) != TY_POLY) continue;
-        for (int k = 0; k < c->nclasses; k++) {
-          if (cls_fact_excludes(c, recv, k)) continue;
-          int mi = call_target(c, id, k, nm, 0, NULL);
-          if (mi < 0) continue;
-          Scope *m = &c->scopes[mi];
-          if (m->nparams < 1 || !m->pnames[0]) continue;
-          LocalVar *p = scope_local(m, m->pnames[0]);
-          if (!p || p->rbs_seeded || p->type == TY_POLY) continue;
-          lv_set_type(p, TY_POLY); changed = 1;
-        }
-      }
-    }
-    if (act_k != act_buf) free(act_k);
-  }
+  changed |= bcop_widen_arith_ops(c, arith_ops, narith);
   if (has_coerce_def && ncoerce > 0) {
-    int ccls_buf[64], *ccls = ccls_buf, nccls = 0;
+    int ccls_buf[64], *ccls = ccls_buf, nccls = 0, all_c = 0;
     int coerce_ver = ct_version_named(c, coerce_nm);
     int have_ccls = 0;
     if (!coerce_ver) {
@@ -16761,9 +17010,13 @@ int bind_coerce_operator_params(Compiler *c) {
         for (int ri = 0; ri < ncr; ri++) ccls[nccls++] = cr[2 * ri];
       }
     }
+    if (!have_ccls) {
+      bcop_collect_cand_classes(c, coerce_nm, 0, 1, ccls_buf, 64, &ccls, &nccls, &all_c);
+      have_ccls = !all_c;
+    }
     for (int oi = 0; oi < ncoerce; oi++) {
       const char *nm = coerce_ops[oi];
-      if (!coerce_ver && have_ccls && nccls == 0) break;
+      if (have_ccls && nccls == 0) break;
       for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
         if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
         int recv = nt_ref(nt, id, "receiver");
@@ -16785,7 +17038,7 @@ int bind_coerce_operator_params(Compiler *c) {
           LocalVar *lv = (sc && ln) ? scope_local(sc, ln) : NULL;
           if (lv && !ty_is_object(lv->type) && lv->type != TY_POLY && lv->type != TY_UNKNOWN) continue;
         }
-        if (!coerce_ver && have_ccls) {
+        if (have_ccls) {
           int any_c = 0;
           for (int i = 0; i < nccls; i++)
             if (!cls_fact_excludes(c, argv[0], ccls[i])) { any_c = 1; break; }
@@ -23575,6 +23828,7 @@ static int dfi_single_write(NodeTable *nt, int tgt, int rd) {
   nt_node_set_str(nt, call, "name", nmbuf);
   nt_node_set_ref(nt, call, "receiver", recv);
   nt_set_ignore_visibility(nt, call, nt_ignore_visibility(nt, tgt));
+  nt_set_safe_nav(nt, call, nt_safe_nav(nt, tgt));
   nt_node_set_ref(nt, call, "arguments", an);
   nt_node_set_ref(nt, call, "block", -1);
   return call;
@@ -23642,6 +23896,48 @@ int desugar_for_nonlocal_index_at(Compiler *c, LowerCtx *lc, int id) {
   nt_node_set_arr(nt, body, "body", bb, on + 1);
   free(bb);
   nt_node_set_ref(nt, F, "index", lt);
+  return 1;
+}
+
+/* `rescue => @e`, `rescue => $e`, `rescue => o.e`, `rescue => h[k]`: the
+   clause binds only a plain local, so any other reference binds a fresh
+   local and the clause's body opens by assigning it to the real target, as
+   CRuby assigns it before the body runs. An empty body still answers nil. */
+int desugar_rescue_nonlocal_ref_left(Compiler *c, LowerCtx *lc, int id) {
+  (void)lc;
+  const NodeTable *nt = c->nt;
+  int ref = nt_ref(nt, id, "reference");
+  return ref >= 0 && nt_kind(nt, ref) != NK_LocalVariableTargetNode;
+}
+int desugar_rescue_nonlocal_ref_at(Compiler *c, LowerCtx *lc, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!desugar_rescue_nonlocal_ref_left(c, lc, id)) return 0;
+  char nm[48]; snprintf(nm, sizeof nm, "__rescue_%s", comp_node_tag(c, id));
+  int lt = nt_new_node(nt, "LocalVariableTargetNode");
+  int rd = lt >= 0 ? nt_new_node(nt, "LocalVariableReadNode") : -1;
+  if (rd < 0) return 0;
+  nt_node_set_str(nt, lt, "name", nm);
+  nt_node_set_str(nt, rd, "name", nm);
+  int w = dfi_single_write(nt, nt_ref(nt, id, "reference"), rd);
+  if (w < 0) return 0;
+  int body = nt_ref(nt, id, "statements");
+  int on = 0; const int *ob = body >= 0 ? nt_arr(nt, body, "body", &on) : NULL;
+  int nil = on == 0 ? nt_new_node(nt, "NilNode") : -1;
+  if (on == 0 && nil < 0) return 0;
+  int *bb = malloc(sizeof(int) * (on + 2));
+  if (!bb) return 0;
+  int nb = 0;
+  bb[nb++] = w;
+  for (int i = 0; i < on; i++) bb[nb++] = ob[i];
+  if (nil >= 0) bb[nb++] = nil;
+  if (body < 0) {
+    body = nt_new_node(nt, "StatementsNode");
+    if (body < 0) { free(bb); return 0; }
+    nt_node_set_ref(nt, id, "statements", body);
+  }
+  nt_node_set_arr(nt, body, "body", bb, nb);
+  free(bb);
+  nt_node_set_ref(nt, id, "reference", lt);
   return 1;
 }
 
@@ -30094,36 +30390,46 @@ void refuse_bigint_values(Compiler *c) {
       begin __val = (x = __io; body) ensure __io.__sp_tty_restore(__sav) end
       __val)
    The block's value is the call's, as CRuby's. tty-reader reads keypresses
-   this way. A program defining its own raw/noecho keeps its call. */
+   this way. A program defining its own raw/noecho keeps its call.
+   cooked and cooked! are raw's and raw!'s shape in the cooked mode, and
+   getch is CRuby's `raw(...) { getc }`: the raw form with `&:getc` for its
+   block, its keywords raw's. */
 int desugar_io_console_modes(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!sp_feature_enabled("io/console")) return 0;
   int n0 = nt->count, changed = 0;
-  static const char *const calls_of[] = { "raw", "raw!", "noecho", NULL };
+  static const char *const calls_of[] = { "raw", "raw!", "noecho", "cooked", "cooked!", "getch", NULL };
   int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || (!sp_streq(nm, "raw") && !sp_streq(nm, "raw!") && !sp_streq(nm, "noecho"))) continue;
-    int bang = sp_streq(nm, "raw!");
+    if (!nm || (!sp_streq(nm, "raw") && !sp_streq(nm, "raw!") && !sp_streq(nm, "noecho") &&
+                !sp_streq(nm, "cooked") && !sp_streq(nm, "cooked!") && !sp_streq(nm, "getch"))) continue;
+    int bang = sp_streq(nm, "raw!") || sp_streq(nm, "cooked!");
+    int getch = sp_streq(nm, "getch");
     int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
     if (recv < 0) continue;
     /* the block: a literal one, `&:getbyte` (the io's method of the name
-       is the body), or none for raw!, whose mode stays */
+       is the body), or none for raw! and cooked!, whose mode stays; getch
+       takes none, and its body is getc */
     const char *symblk = NULL;
-    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) {
+    if (getch) {
+      if (blk >= 0) continue;
+      symblk = "getc";
+    }
+    else if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) {
       int bex = nt_ref(nt, blk, "expression");
       if (bex < 0 || nt_kind(nt, bex) != NK_SymbolNode || !(symblk = nt_str(nt, bex, "value"))) continue;
     }
     else if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) continue;
-    if (bang ? blk >= 0 : blk < 0) continue;
-    /* the keywords of raw and raw!: intr: a true/false literal, min: and
-       time: Integers; noecho takes none */
+    if (bang ? blk >= 0 : (blk < 0 && !getch)) continue;
+    /* the keywords of raw, raw! and getch: intr: a true/false literal, min:
+       and time: Integers; noecho, cooked and cooked! take none */
     int args = nt_ref(nt, id, "arguments");
     int intr_lit = -1, kmin = -1, ktime = -1;
     if (args >= 0) {
-      if (sp_streq(nm, "noecho")) continue;
+      if (sp_streq(nm, "noecho") || sp_streq(nm, "cooked") || sp_streq(nm, "cooked!")) continue;
       int an = 0; const int *av = nt_arr(nt, args, "arguments", &an);
       if (an != 1 || nt_kind(nt, av[0]) != NK_KeywordHashNode) continue;
       int en = 0; const int *el = nt_arr(nt, av[0], "elements", &en);
@@ -30150,7 +30456,7 @@ int desugar_io_console_modes(Compiler *c) {
     if (body >= 0 && nt_subtree_has_kind(nt, body, NK_DefNode)) continue;
     int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
     if (bn > 60) continue;
-    int kind = sp_streq(nm, "noecho") ? 2 : 1;
+    int kind = sp_streq(nm, "noecho") ? 2 : sp_streq(nm, "cooked") || sp_streq(nm, "cooked!") ? 3 : 1;
     /* the receiver's type decides: an IO takes io/console's form; a value
        known only at run time takes it when it is an IO, and a program class
        with a method of the name (tty-reader's own Mode#raw) keeps its call */
@@ -30160,8 +30466,12 @@ int desugar_io_console_modes(Compiler *c) {
     if (rt != TY_IO) {
       if (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) continue;   /* a top-level def answers on any receiver */
       for (int k = 0; k < c->nclasses && !owned; k++) owned = call_target(c, id, k, nm, CT_OWN, NULL) >= 0;
+      /* (a block form or getch on a value that may not be an IO keeps its call behind the IO test, as a
+         program class's: a native-bound class answers the name too, StringScanner#getch, which no
+         CT_OWN target shows) */
+      if (!bang) owned = 1;
     }
-    if (bang && owned) continue;   /* raw! on a value that may be a program class: its own call */
+    if (bang && owned) continue;   /* raw! or cooked! on a value that may be a program class: its own call */
     int kbase = nt->count;
     int keep = owned ? nt_clone_subtree(nt, id) : -1;
     if (owned && keep < 0) continue;

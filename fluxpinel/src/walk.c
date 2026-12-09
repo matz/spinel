@@ -2683,6 +2683,94 @@ static sp_RbVal fx_new_string(const uint8_t *p, size_t len) {
   return sp_box_str_new(d);
 }
 
+/* The frozen String of a literal. One text has one String, as in CRuby
+   with frozen literals and in the code that spinel emits: two literals of
+   the same bytes are equal?, and a literal answers the same object at each
+   run. The String is the one of the table of the runtime (String#-@). The
+   table here finds it with no new String at each run of a literal, and
+   keeps it for the life of the process, as the loader keeps the tree of
+   each source. */
+typedef struct {
+  uint64_t hash;
+  size_t len;
+  uint8_t *bytes;
+  sp_RbVal str;
+} FxLit;
+static struct {
+  FxLit *v;
+  size_t n, cap;   /* cap is 0 or a power of 2 */
+} fx_lits;
+
+static uint64_t fx_lit_hash(const uint8_t *p, size_t len) {
+  uint64_t h = 1469598103934665603ULL;   /* FNV-1a */
+  for (size_t i = 0; i < len; i++) h = (h ^ p[i]) * 1099511628211ULL;
+  return h;
+}
+
+static FxLit *fx_lit_slot(FxLit *v, size_t cap, uint64_t h, const uint8_t *p, size_t len) {
+  for (size_t i = (size_t)h & (cap - 1);; i = (i + 1) & (cap - 1)) {
+    FxLit *e = &v[i];
+    if (!e->bytes || (e->hash == h && e->len == len && memcmp(e->bytes, p, len) == 0)) return e;
+  }
+}
+
+static sp_RbVal fx_frozen_literal(const uint8_t *p, size_t len) {
+  uint64_t h = fx_lit_hash(p, len);
+  if (fx_lits.cap) {
+    const FxLit *e = fx_lit_slot(fx_lits.v, fx_lits.cap, h, p, len);
+    if (e->bytes) return e->str;
+  }
+  if ((fx_lits.n + 1) * 2 > fx_lits.cap) {
+    size_t cap = fx_lits.cap ? fx_lits.cap * 2 : 256;
+    FxLit *v = calloc(cap, sizeof *v);
+    for (size_t i = 0; i < fx_lits.cap; i++) {
+      const FxLit *o = &fx_lits.v[i];
+      if (o->bytes) *fx_lit_slot(v, cap, o->hash, o->bytes, o->len) = *o;
+    }
+    FxLit *old = fx_lits.v;
+    fx_lits.v = v;
+    fx_lits.cap = cap;
+    free(old);
+  }
+  /* the String that String#-@ answers for the text: `-s` of the same bytes
+     is the object of the literal, as in CRuby */
+  sp_RbVal str = sp_poly_neg_chk(fx_new_string(p, len));
+  FxLit *e = fx_lit_slot(fx_lits.v, fx_lits.cap, h, p, len);
+  e->hash = h;
+  e->len = len;
+  e->bytes = malloc(len + 1);   /* never NULL for len 0: it marks a used slot */
+  if (len) memcpy(e->bytes, p, len);
+  e->str = str;
+  fx_lits.n++;
+  return str;
+}
+
+/* The collector keeps the Strings of the table (fx_hook_mark). */
+static void fx_lit_mark(void) {
+  for (size_t i = 0; i < fx_lits.cap; i++)
+    if (fx_lits.v[i].bytes) sp_mark_rbval(fx_lits.v[i].str);
+}
+
+/* v is the String of a literal: many places of the program share it, so
+   it takes no singleton class (fx_singleton_of), as in CRuby. */
+static int fx_lit_shared(sp_RbVal v) {
+  if (!fx_lits.cap || !fx_is_string(v)) return 0;
+  const char *s = sp_rbval_string_bytes(v);
+  size_t len = sp_str_byte_len(s);
+  const FxLit *e = fx_lit_slot(fx_lits.v, fx_lits.cap, fx_lit_hash((const uint8_t *)s, len), (const uint8_t *)s, len);
+  return e->bytes && e->str.v.p == v.v.p;
+}
+
+/* prism marks each plain literal: frozen by default or with
+   `# frozen_string_literal: true` at the top of the file, mutable with
+   `false` there. spinel freezes a literal of a file that says `false` too,
+   so the default does the same. --disable=frozen-string-literal leaves the
+   comment of the file to decide, as ruby does. A literal with a `#{}`
+   part has no mark, and is a new mutable String at each run. */
+static inline int fx_lit_frozen_p(const pm_node_t *n, pm_node_flags_t frozen, pm_node_flags_t mutable) {
+  return PM_NODE_FLAG_P(n, frozen) || (fx_frozen_literals && PM_NODE_FLAG_P(n, mutable));
+}
+
 /* As CRuby does, a part that is not a String converts with to_s when it
    is evaluated, and the parts join after the last one: a String part
    shows a change that a later part makes to it. */
@@ -3881,16 +3969,22 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     return sp_box_float(((const pm_float_node_t *)n)->value);
   case PM_STRING_NODE: {
     const pm_string_t *s = &((const pm_string_node_t *)n)->unescaped;
-    sp_RbVal v = fx_new_string(pm_string_source(s), pm_string_length(s));
-    /* `# frozen_string_literal: true` at the top of the file: prism marks
-       each plain literal, and the String is frozen. It is a new String at
-       each run of the literal, where CRuby answers one object. */
-    if (PM_NODE_FLAG_P(n, PM_STRING_FLAGS_FROZEN) && v.tag == SP_TAG_OBJ && v.v.p)
-      sp_String_freeze((sp_String *)v.v.p);
+    if (fx_lit_frozen_p(n, PM_STRING_FLAGS_FROZEN, PM_STRING_FLAGS_MUTABLE))
+      return fx_frozen_literal(pm_string_source(s), pm_string_length(s));
+    return fx_new_string(pm_string_source(s), pm_string_length(s));
+  }
+  case PM_INTERPOLATED_STRING_NODE: {
+    sp_RbVal v = fx_interpolate(f, &((const pm_interpolated_string_node_t *)n)->parts);
+    /* adjacent plain literals ("a" "b") are one literal: the frozen
+       String of the joined text */
+    if (fx_lit_frozen_p(n, PM_INTERPOLATED_STRING_NODE_FLAGS_FROZEN, PM_INTERPOLATED_STRING_NODE_FLAGS_MUTABLE) &&
+        L.ctl == FX_CTL_NONE && fx_is_string(v)) {
+      SP_GC_ROOT_RBVAL(v);
+      const char *s = sp_rbval_string_bytes(v);
+      return fx_frozen_literal((const uint8_t *)s, sp_str_byte_len(s));
+    }
     return v;
   }
-  case PM_INTERPOLATED_STRING_NODE:
-    return fx_interpolate(f, &((const pm_interpolated_string_node_t *)n)->parts);
   /* a backtick literal is a call of the method ` of self with the command,
      frozen when it is a plain literal, as in CRuby: a method of the program
      by that name answers it, else Kernel's runs the command */
@@ -4259,6 +4353,8 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     return fx_re_literal(f, n);
   case PM_SOURCE_FILE_NODE: {
     const pm_string_t *s = &((const pm_source_file_node_t *)n)->filepath;
+    if (fx_lit_frozen_p(n, PM_STRING_FLAGS_FROZEN, PM_STRING_FLAGS_MUTABLE))
+      return fx_frozen_literal(pm_string_source(s), pm_string_length(s));
     return fx_new_string(pm_string_source(s), pm_string_length(s));
   }
   case PM_SOURCE_LINE_NODE:

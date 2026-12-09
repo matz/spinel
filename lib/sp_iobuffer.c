@@ -874,14 +874,140 @@ sp_bool sp_IOBuffer_private_p(sp_IOBuffer *b) { return (b->flags & SP_IOB_PRIVAT
 
 /* ---- bitwise ---- */
 
-typedef uint8_t (*iob_bop)(uint8_t, uint8_t);
-static uint8_t bop_and(uint8_t a, uint8_t c) { return a & c; }
-static uint8_t bop_or(uint8_t a, uint8_t c) { return a | c; }
-static uint8_t bop_xor(uint8_t a, uint8_t c) { return a ^ c; }
+enum { IOB_OP_AND, IOB_OP_OR, IOB_OP_XOR };
+
+/* Tile short masks (< 128 bytes) into a 256-byte stack buffer so the chunk
+   loop runs wide enough to auto-vectorize without per-byte division. */
+static const uint8_t *iob_tile_mask(const uint8_t *mask, size_t n, size_t *mp,
+                                    uint8_t tile[256]) {
+  size_t m = *mp;
+  if (m < 128 && n > m) {
+    size_t reps = 256 / m;
+    if (n < 256) {
+      size_t need = (n + m - 1) / m;
+      if (need < reps) reps = need;
+    }
+    for (size_t r = 0; r < reps; r++) memcpy(tile + r * m, mask, m);
+    *mp = reps * m;
+    return tile;
+  }
+  return mask;
+}
+
+/* Out-of-place bitwise op on freshly allocated dst (cannot alias src or mask). */
+static void iob_bitop_out(uint8_t *restrict dst, const uint8_t *src,
+                          const uint8_t *mask, size_t n, size_t m, int op) {
+  if (m == 1) {
+    uint8_t k = mask[0];
+    switch (op) {
+      case IOB_OP_AND: for (size_t i = 0; i < n; i++) dst[i] = src[i] & k; return;
+      case IOB_OP_OR:  for (size_t i = 0; i < n; i++) dst[i] = src[i] | k; return;
+      default:         for (size_t i = 0; i < n; i++) dst[i] = src[i] ^ k; return;
+    }
+  }
+  uint8_t tile[256];
+  mask = iob_tile_mask(mask, n, &m, tile);
+  switch (op) {
+    case IOB_OP_AND:
+      for (size_t off = 0; off < n; ) {
+        size_t rem = n - off, chunk = rem < m ? rem : m;
+        for (size_t j = 0; j < chunk; j++) dst[off + j] = src[off + j] & mask[j];
+        off += chunk;
+      }
+      break;
+    case IOB_OP_OR:
+      for (size_t off = 0; off < n; ) {
+        size_t rem = n - off, chunk = rem < m ? rem : m;
+        for (size_t j = 0; j < chunk; j++) dst[off + j] = src[off + j] | mask[j];
+        off += chunk;
+      }
+      break;
+    default:
+      for (size_t off = 0; off < n; ) {
+        size_t rem = n - off, chunk = rem < m ? rem : m;
+        for (size_t j = 0; j < chunk; j++) dst[off + j] = src[off + j] ^ mask[j];
+        off += chunk;
+      }
+      break;
+  }
+}
+
+/* In-place bitwise op when [dst, dst + n) and [mask, mask + m) are disjoint. */
+static void iob_bitop_ip_disjoint(uint8_t *restrict dst, const uint8_t *mask,
+                                  size_t n, size_t m, int op) {
+  if (m == 1) {
+    uint8_t k = mask[0];
+    switch (op) {
+      case IOB_OP_AND: for (size_t i = 0; i < n; i++) dst[i] &= k; return;
+      case IOB_OP_OR:  for (size_t i = 0; i < n; i++) dst[i] |= k; return;
+      default:         for (size_t i = 0; i < n; i++) dst[i] ^= k; return;
+    }
+  }
+  uint8_t tile[256];
+  mask = iob_tile_mask(mask, n, &m, tile);
+  switch (op) {
+    case IOB_OP_AND:
+      for (size_t off = 0; off < n; ) {
+        size_t rem = n - off, chunk = rem < m ? rem : m;
+        for (size_t j = 0; j < chunk; j++) dst[off + j] &= mask[j];
+        off += chunk;
+      }
+      break;
+    case IOB_OP_OR:
+      for (size_t off = 0; off < n; ) {
+        size_t rem = n - off, chunk = rem < m ? rem : m;
+        for (size_t j = 0; j < chunk; j++) dst[off + j] |= mask[j];
+        off += chunk;
+      }
+      break;
+    default:
+      for (size_t off = 0; off < n; ) {
+        size_t rem = n - off, chunk = rem < m ? rem : m;
+        for (size_t j = 0; j < chunk; j++) dst[off + j] ^= mask[j];
+        off += chunk;
+      }
+      break;
+  }
+}
+
+/* In-place bitwise op when dst and mask overlap (or may alias the same file
+   bytes through distinct MAP_SHARED virtual addresses): preserve exact
+   sequential byte-by-byte evaluation order without indirect calls or modulo.
+   Volatile accesses prevent the compiler from hoisting mask loads across dst
+   stores or inserting a virtual-address alias check to vectorize the loop. */
+static void iob_bitop_ip_overlap(volatile uint8_t *dst,
+                                 const volatile uint8_t *mask,
+                                 size_t n, size_t m, int op) {
+  size_t j = 0;
+  switch (op) {
+    case IOB_OP_AND:
+      for (size_t i = 0; i < n; i++) {
+        dst[i] = (uint8_t)(dst[i] & mask[j]);
+        if (++j == m) j = 0;
+      }
+      break;
+    case IOB_OP_OR:
+      for (size_t i = 0; i < n; i++) {
+        dst[i] = (uint8_t)(dst[i] | mask[j]);
+        if (++j == m) j = 0;
+      }
+      break;
+    default:
+      for (size_t i = 0; i < n; i++) {
+        dst[i] = (uint8_t)(dst[i] ^ mask[j]);
+        if (++j == m) j = 0;
+      }
+      break;
+  }
+}
+
+static void iob_not_out(uint8_t *restrict dst, const uint8_t *restrict src, size_t n) {
+  for (size_t i = 0; i < n; i++) dst[i] = (uint8_t)~src[i];
+}
 
 /* The mask (second operand) TILES: the result is self-sized, and the mask
    repeats over it. An empty mask has nothing to repeat: MaskError. */
-static sp_IOBuffer *iob_bitop(sp_IOBuffer *b, sp_RbVal otherv, iob_bop op) {
+static sp_IOBuffer *iob_bitop(sp_IOBuffer *b, sp_RbVal otherv, int op) {
   sp_IOBuffer *o = iob_other(b, otherv);
   SP_GC_ROOT(b);
   SP_GC_ROOT(o);
@@ -891,52 +1017,73 @@ static sp_IOBuffer *iob_bitop(sp_IOBuffer *b, sp_RbVal otherv, iob_bop op) {
   int64_t n = b->size;
   sp_IOBuffer *r = iob_alloc_obj(b->cls_id);
   if (n > 0) {
-    r->data = (uint8_t *)malloc((size_t)n);
-    if (!r->data) sp_oom_die();
     const uint8_t *pa = iob_ptr(b), *pb = iob_ptr(o);
-    for (int64_t i = 0; i < n; i++) r->data[i] = op(pa[i], pb[i % o->size]);
+    uint8_t *dst = (uint8_t *)malloc((size_t)n);
+    if (!dst) sp_oom_die();
+    iob_bitop_out(dst, pa, pb, (size_t)n, (size_t)o->size, op);
+    r->data = dst;
     r->size = n;
     sp_gc_payload_resize(r, 0, (size_t)n);
     r->flags = SP_IOB_INTERNAL;
   }
   return r;
 }
-sp_IOBuffer *sp_IOBuffer_and(sp_IOBuffer *b, sp_RbVal other) { return iob_bitop(b, other, bop_and); }
-sp_IOBuffer *sp_IOBuffer_or(sp_IOBuffer *b, sp_RbVal other) { return iob_bitop(b, other, bop_or); }
-sp_IOBuffer *sp_IOBuffer_xor(sp_IOBuffer *b, sp_RbVal other) { return iob_bitop(b, other, bop_xor); }
+sp_IOBuffer *sp_IOBuffer_and(sp_IOBuffer *b, sp_RbVal other) { return iob_bitop(b, other, IOB_OP_AND); }
+sp_IOBuffer *sp_IOBuffer_or(sp_IOBuffer *b, sp_RbVal other) { return iob_bitop(b, other, IOB_OP_OR); }
+sp_IOBuffer *sp_IOBuffer_xor(sp_IOBuffer *b, sp_RbVal other) { return iob_bitop(b, other, IOB_OP_XOR); }
 sp_IOBuffer *sp_IOBuffer_not(sp_IOBuffer *b) {
   SP_GC_ROOT(b);
   iob_readable(b);
   sp_IOBuffer *r = iob_alloc_obj(b->cls_id);
-  if (b->size > 0 && (b->source ? iob_ptr(b) : b->data)) {
-    r->data = (uint8_t *)malloc((size_t)b->size);
-    if (!r->data) sp_oom_die();
-    const uint8_t *p = iob_base(b);
-    for (int64_t i = 0; i < b->size; i++) r->data[i] = (uint8_t)~p[i];
-    r->size = b->size;
-    sp_gc_payload_resize(r, 0, (size_t)r->size);
+  int64_t n = b->size;
+  const uint8_t *p = n > 0 ? (b->source ? iob_ptr(b) : b->data) : NULL;
+  if (p) {
+    uint8_t *dst = (uint8_t *)malloc((size_t)n);
+    if (!dst) sp_oom_die();
+    iob_not_out(dst, p, (size_t)n);
+    r->data = dst;
+    r->size = n;
+    sp_gc_payload_resize(r, 0, (size_t)n);
     r->flags = SP_IOB_INTERNAL;
   }
   return r;
 }
 
-static sp_IOBuffer *iob_bitop_ip(sp_IOBuffer *b, sp_RbVal otherv, iob_bop op) {
+static sp_IOBuffer *iob_bitop_ip(sp_IOBuffer *b, sp_RbVal otherv, int op) {
   sp_IOBuffer *o = iob_other(b, otherv);
   iob_readable(o);
   if (o->size == 0) sp_raise_cls("IO::Buffer::MaskError", "Zero-length mask given!");
   iob_writable(b);
   uint8_t *pa = iob_ptr(b);
   const uint8_t *pb = iob_ptr(o);
-  for (int64_t i = 0; i < b->size; i++) pa[i] = op(pa[i], pb[i % o->size]);
+  int64_t n = b->size;
+  if (n <= 0) return b;
+  size_t un = (size_t)n, um = (size_t)o->size;
+  sp_IOBuffer *rb = b->source ? b->source : b;
+  sp_IOBuffer *ro = o->source ? o->source : o;
+  /* Two file mappings can alias the same underlying bytes at distinct virtual
+     addresses when the destination writes through a MAP_SHARED mapping
+     (including when the mask is an untouched MAP_PRIVATE view of the same
+     file). */
+  int shared_alias = rb->map_base != NULL && (rb->flags & SP_IOB_SHARED) && ro->map_base != NULL;
+  uintptr_t ua = (uintptr_t)pa, ub = (uintptr_t)pb;
+  if (!shared_alias && (ua < ub ? ub - ua >= un : ua - ub >= um))
+    iob_bitop_ip_disjoint(pa, pb, un, um, op);
+  else
+    iob_bitop_ip_overlap(pa, pb, un, um, op);
   return b;
 }
-sp_IOBuffer *sp_IOBuffer_and_ip(sp_IOBuffer *b, sp_RbVal other) { return iob_bitop_ip(b, other, bop_and); }
-sp_IOBuffer *sp_IOBuffer_or_ip(sp_IOBuffer *b, sp_RbVal other) { return iob_bitop_ip(b, other, bop_or); }
-sp_IOBuffer *sp_IOBuffer_xor_ip(sp_IOBuffer *b, sp_RbVal other) { return iob_bitop_ip(b, other, bop_xor); }
+sp_IOBuffer *sp_IOBuffer_and_ip(sp_IOBuffer *b, sp_RbVal other) { return iob_bitop_ip(b, other, IOB_OP_AND); }
+sp_IOBuffer *sp_IOBuffer_or_ip(sp_IOBuffer *b, sp_RbVal other) { return iob_bitop_ip(b, other, IOB_OP_OR); }
+sp_IOBuffer *sp_IOBuffer_xor_ip(sp_IOBuffer *b, sp_RbVal other) { return iob_bitop_ip(b, other, IOB_OP_XOR); }
 sp_IOBuffer *sp_IOBuffer_not_ip(sp_IOBuffer *b) {
   iob_writable(b);
-  uint8_t *p = b->size > 0 ? iob_ptr(b) : NULL;
-  for (int64_t i = 0; i < b->size; i++) p[i] = (uint8_t)~p[i];
+  int64_t n = b->size;
+  if (n > 0) {
+    uint8_t *p = iob_ptr(b);
+    size_t un = (size_t)n;
+    for (size_t i = 0; i < un; i++) p[i] = (uint8_t)~p[i];
+  }
   return b;
 }
 

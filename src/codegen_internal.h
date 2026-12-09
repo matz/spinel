@@ -1067,6 +1067,13 @@ void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b);
 const char *emit_cmethod_self_cls_arg(Compiler *c, int mi, int recv_cls, const char *recv_val, Buf *b);
 /* (cls: the class value the call is on, its receiving class: emit_cmethod_self_cls_arg) */
 int emit_class_cmethod_eqq(Compiler *c, int ci, const char *subj, TyKind pt, int node, int boxed, const char *cls, Buf *b);
+/* Does the boxed operator hook's arm for user method scope `mi` (an `==`,
+   emit_user_op_dispatch) call it with every value a subject of type `pt`
+   holds? 0 when the hook has no arm for it or its argument guard turns
+   some of them away (an object parameter's exact class id, a parameter
+   type with no boxed form, a nil where `may_nil` says the subject may be
+   nil). (codegen.c) */
+int user_op_arm_takes(Compiler *c, int mi, TyKind pt, int may_nil);
 const char *cmethod_cls_token(Compiler *c, Scope *encl);
 const char *cmethod_self_cls(Compiler *c, Scope *encl);
 Scope *open_default_method(void);
@@ -1634,6 +1641,7 @@ int emit_poly_concat_splat(Compiler *c, int t, int splat, Buf *b);   /* `*x` int
 void emit_recv_rooted(Compiler *c, int recv, int t, const char *rootm, Buf *b);
 int  push_recv_in_slot(Compiler *c, int recv, int argc, const int *argv, TyKind art);
 void emit_rat_coerce(Compiler *c, int node, Buf *b);
+void emit_rat_arith_operand(Compiler *c, int node, Buf *b);   /* codegen_call.c: a Rational arithmetic operand, nil the TypeError of coerce */
 void emit_super(Compiler *c, int id, Buf *b);
 int  emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr);
 void emit_callee_block_arg(Compiler *c, int id, const Scope *m, Buf *b);
@@ -1918,7 +1926,7 @@ void emit_inlined_local_decl(Compiler *c, LocalVar *lv, const char *rn, Buf *b, 
 /* A parameter a closure captures is a heap cell: the `lv_<uniq>` a call
    binds an argument to, for a later default to read, gets that cell too. */
 void emit_pd_cell_alias_into(Compiler *c, LocalVar *plv, const char *uniq, Buf *b, int indent);
-void emit_inlined_locals(Compiler *c, Scope *m, int tag, Buf *b, int din);
+void emit_inlined_locals(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk);
 int ensure_region_has_retval(void);
 void emit_retf_return(int eid, int has_retval, Buf *b);
 void emit_main_exit(Buf *b);
@@ -3978,6 +3986,9 @@ void emit_range_walk_head(Buf *b, int indent, const char *var, int decl, const c
                           const char *step, const char *last);
 int emit_range_walk_head_at(Buf *b, int indent, const char *var, int decl, const char *first,
                             const char *step, const char *last, const char *label);
+/* ...and of one that counts its passes, which a block loop takes in runs */
+void emit_int_count_walk_head(Buf *b, int indent, const char *count, const char *from, const char *first,
+                              const char *step, char *val, size_t vn);
 /* a global's / class-level ivar's / cvar's static is an sp_oint */
 int gvar_is_oint(Compiler *c, const LocalVar *g);
 int civ_is_oint(Compiler *c, int cid, int iv);
@@ -4056,6 +4067,10 @@ int call_misses_self_method(Compiler *c, int id);   /* codegen_call.c: a self-ca
    the sp_Exception it is, another object with the class its header carries
    (codegen_fold.c) */
 void emit_obj_self_box(Compiler *c, int cid, const char *selfptr, Buf *b);
+/* codegen_call.c: the raise of a call open when self is an instance of a protected method's owner, under the run-time
+   test of self, as a statement ahead of the open form a path ahead of emit_call writes; 1 when written */
+int emit_protected_self_closed_ahead(Compiler *c, int id, Buf *out, int indent);
+extern int g_prot_guard_id;   /* the call whose open form is being written (codegen_call.c) */
 void emit_call_self_boxed(Compiler *c, int id, Buf *b);   /* codegen_call_class.c: the self call id runs on, boxed */
 int ie_arm_self_is_object(Compiler *c);   /* codegen_call_class.c */
 /* node as a plain scalar through its oint form: `sp_oint_val(<oint>, op)`

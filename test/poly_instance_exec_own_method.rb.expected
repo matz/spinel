@@ -1,0 +1,6 @@
+[:own, 1]
+[2, Object]
+[3, Plain]
+[:own, 4]
+[5, :plain]
+[Plain, :own_eval]

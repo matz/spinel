@@ -1,0 +1,6 @@
+["x", 2, :UNIVERSAL]
+["f", false]
+nil
+["g", false]
+["h", nil]
+[:PRIVATE, true, true]

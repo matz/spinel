@@ -510,8 +510,8 @@ const char *sp_float_to_s(sp_float f);
    two apart by address. A payload freed by the program (a grow, a rehash)
    goes into the thread's batched free list like a sweep's would. */
 static inline void *sp_pl_alloc(size_t n) { return sp_slab_alloc_raw(n); }
-static inline void *sp_pl_zalloc(size_t n) { void *p = sp_slab_alloc_raw(n); memset(p, 0, n); return p; }
-static inline void sp_pl_free(void *p) { if (p) sp_slab_free(p); }
+static inline void *sp_pl_zalloc(size_t n) { return sp_slab_zalloc_raw(n); }
+static inline void sp_pl_free(void *p) { if (p) sp_slab_free_raw(p); }
 void *sp_pl_realloc(void *p, size_t newn);   /* lib/sp_slab.c: a slab block knows its size class, a malloc block is realloc'd */
 
 /* ---- object construction (shared so lib C files can build values) ----

@@ -739,6 +739,7 @@ int elab_body_extend_guarded(Compiler *c, int call);
 /* The scope filed for body alias `call` (NK_AliasMethodNode or alias_method), 0 for none. */
 int elab_body_alias_scope(Compiler *c, int call);
 int elab_body_call_owner(Compiler *c, int call);   /* does every run of the body's definer call define on one class and side */
+int elab_body_call_per_class(Compiler *c, int call);   /* ...or a define_singleton_method in a class method on the class each run is on, its environment kept per class */
 /* The define_method call whose block makes self an object where node
    stands, with no class body, eval block (or the spliced value of one),
    def or define_singleton_method's block between (lr_body_frame), or -1. Read from the tree alone (the
@@ -1645,7 +1646,7 @@ int range_lit_float_end(Compiler *c, int recv);   /* (1..5.5): the Float end nod
 int range_lit_endless(Compiler *c, int recv);     /* (1..): an endless literal with a begin */
 int range_lit_endless_each(Compiler *c, int recv); /* ... or an Integer begin up to Float::INFINITY, for Range#each */
 int range_lit_int_end(Compiler *c, int recv);      /* a literal with an Integer end: a walk of it stops inside the word */
-int range_lit_int_excl(Compiler *c, int recv);     /* ...exclusive, with an Integer begin: `(a...b)` */
+int range_lit_int_span(Compiler *c, int recv);     /* ...with an Integer begin: -1 if not, else whether exclusive */
 int reduce_tail_from_acc(Compiler *c, int tail, const char *accp, TyKind seed);
 
 /* True if `node` (a block body / statements subtree) contains a top-level
@@ -1795,6 +1796,10 @@ int an_program_makes_io(Compiler *c);   /* a boxed value may be an IO (a syntact
 int an_program_makes_complex(Compiler *c, const NodeTable *nt);   /* the program builds a Complex */
 int an_zero_arg_builtin_shadowed(Compiler *c, const char *name, int argc);
 int an_user_recv_defines_method(Compiler *c, const char *name);
+/* `<boxed>.binding.receiver` keeps the ordinary dispatch where a class of the
+   program has a `binding` of its own: the fused read answers a Proc's
+   alone (proc_binding_selves) */
+int an_proc_binding_poly_user(Compiler *c);
 /* obj.methods / public_methods / singleton_methods on an instance of `cid`
    fold to a static symbol list */
 int an_object_methods_listable(Compiler *c, int id, int cid, const char *name);

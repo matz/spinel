@@ -1,0 +1,8 @@
+"boom"
+:string
+:boolean
+[["blank", :title], ["blank", :done]]
+[:title, :done]
+:done
+[:title, :done]
+[:title, :done]

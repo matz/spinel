@@ -20,6 +20,7 @@ files: src/codegen_stmt.c src/codegen_str.c src/codegen_util.c src/codegen_view.
 src/analyze.c a_dispatch_arm_takes_block which classes answer the name
 src/analyze.c compute_reachable comp_method_in_chain a send's name, in every class
 src/analyze.c ie_class_value_target which classes answer the name
+src/analyze.c ie_two_selves which classes answer the name, and whether one runs the block as written
 src/analyze_desugar.c send_any_class_owns which classes answer a send-family name
 src/analyze.c ie_poly_self_classes which classes answer the name
 src/analyze.c mixin_call_guarded which classes answer the name
@@ -33,6 +34,7 @@ src/analyze_desugar.c dsend_name_is_helper which subclasses answer the name
 src/analyze_desugar.c user_block_method which classes answer the name
 src/analyze_infer.c an_user_ret_disagrees the return of every class's method of the name
 src/analyze_infer.c infer_poly_operand_call comp_name_responders which classes answer the name
+src/analyze_infer.c infer_poly_user_dispatch comp_name_responders which classes answer the name
 src/analyze_pass.c class_owns_getter which classes define the getter
 src/analyze_pass.c infer_block_params_call_arms comp_name_responders which classes answer the name
 src/analyze_scope.c cm_call_names which classes answer the name
@@ -99,7 +101,7 @@ src/compiler.c comp_toplevel_mod_defines a name's presence
 # a method the language calls by a name from a fixed table
 src/analyze.c compute_reachable comp_cmethod_in_chain an --ext-entry name
 src/analyze.c mark_ext_entry comp_cmethod_in_chain an --ext-entry name
-src/analyze.c nn_structure the names of raise, exit and the iterators
+src/analyze.c nn_global_flags_sync the names of raise, exit and the iterators
 src/analyze_cls.c cf_call comp_method_in_chain the conversion protocol's names
 src/analyze_cls.c cf_proto_ret_build the protocol methods' names
 src/analyze_cls.c cf_scal_build Enumerable's iterator names

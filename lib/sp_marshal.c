@@ -12,6 +12,8 @@
 #include "sp_string.h"    /* sp_String: a shared String handle in a box */
 #include "sp_range.h"     /* the three Range kinds, their boxes and constructors */
 #include "sp_exc.h"       /* sp_Exception: an exception's message and backtrace */
+#include <limits.h>
+#include <stdint.h>
 #include <string.h>
 #include <strings.h>   /* strcasecmp: an encoding name is matched ignoring case */
 #include "sp_setjmp.h"
@@ -57,9 +59,29 @@ void *sp_exc_cur_obj(void);
 void sp_fiber_reraise(const char *cls, const char *msg, void *obj);
 
 /* ---- dump ---- */
-static void sp_mar_raw(sp_mar_buf *b, const char *s, size_t n) {SP_GC_ROOT_STR(s); for (size_t i = 0; i < n; i++) sp_mar_b(b, (unsigned char)s[i]); }
+static void sp_mar_reserve(sp_mar_buf *b, size_t extra) {
+  if (extra > SIZE_MAX - b->len) sp_oom_die();
+  size_t need = b->len + extra;
+  if (need <= b->cap) return;
+  size_t cap = b->cap ? b->cap : 64;
+  while (cap < need) {
+    if (cap > SIZE_MAX / 2) { cap = need; break; }
+    cap *= 2;
+  }
+  char *np = (char *)realloc(b->p, cap);
+  if (!np) sp_oom_die();
+  b->p = np;
+  b->cap = cap;
+}
+static void sp_mar_raw(sp_mar_buf *b, const char *s, size_t n) {
+  SP_GC_ROOT_STR(s);
+  if (n == 0) return;
+  sp_mar_reserve(b, n);
+  memcpy(b->p + b->len, s, n);
+  b->len += n;
+}
 void sp_mar_b(sp_mar_buf *b, unsigned char c) {
-  if (b->len >= b->cap) { b->cap = b->cap ? b->cap * 2 : 64; b->p = (char *)realloc(b->p, b->cap); if (!b->p) sp_oom_die(); }
+  if (b->len >= b->cap) sp_mar_reserve(b, 1);
   b->p[b->len++] = (char)c;
 }
 /* CRuby's variable-length signed long encoding (Fixnums + every length/count). */
@@ -78,14 +100,84 @@ void sp_mar_long(sp_mar_buf *b, long n) {
   sp_mar_raw(b, (char *)buf, (size_t)i + 1);
 }
 static void sp_mar_bytes(sp_mar_buf *b, const char *s, size_t n) {SP_GC_ROOT_STR(s); sp_mar_long(b, (long)n); sp_mar_raw(b, s, n); }
-void sp_mar_sym(sp_mar_buf *b, const char *name) {SP_GC_ROOT_STR(name);
-  for (int i = 0; i < b->nws; i++)
-    if (!strcmp(b->wsyms[i], name)) { sp_mar_b(b, ';'); sp_mar_long(b, i); return; }
-  if (b->nws >= b->cws) { b->cws = b->cws ? b->cws * 2 : 8; b->wsyms = (char **)realloc(b->wsyms, sizeof(char *) * (size_t)b->cws); if (!b->wsyms) sp_oom_die(); }
-  char *dup = strdup(name);
-  if (!dup) sp_oom_die();
-  b->wsyms[b->nws++] = dup;
-  sp_mar_b(b, ':'); sp_mar_bytes(b, name, strlen(name));
+static uint32_t sp_mar_str_hash(const char *s, size_t n) {
+  uint32_t h = 2166136261u;
+  for (size_t i = 0; i < n; i++) h = (h ^ (unsigned char)s[i]) * 16777619u;
+  return h;
+}
+static void sp_mar_wsyms_grow(sp_mar_buf *b) {
+  size_t ncap = b->cws ? b->cws * 2 : 16;
+  if (ncap < b->cws || ncap > SIZE_MAX / sizeof(sp_mar_wsym)) sp_oom_die();
+  sp_mar_wsym *nt = (sp_mar_wsym *)calloc(ncap, sizeof(sp_mar_wsym));
+  if (!nt) sp_oom_die();
+  size_t mask = ncap - 1;
+  for (size_t i = 0; i < b->cws; i++) {
+    if (!b->wsyms[i].id_plus1) continue;
+    size_t j = b->wsyms[i].hash & mask;
+    while (nt[j].id_plus1) j = (j + 1) & mask;
+    nt[j] = b->wsyms[i];
+  }
+  free(b->wsyms);
+  b->wsyms = nt;
+  b->cws = ncap;
+}
+static size_t sp_mar_sym_pool_add(sp_mar_buf *b, const char *s, size_t len) {
+  size_t off = b->sym_pool_len;
+  if (len == 0) return off;
+  if (len > SIZE_MAX - b->sym_pool_len) sp_oom_die();
+  size_t need = b->sym_pool_len + len;
+  if (need > b->sym_pool_cap) {
+    size_t cap = b->sym_pool_cap ? b->sym_pool_cap : 256;
+    while (cap < need) {
+      if (cap > SIZE_MAX / 2) { cap = need; break; }
+      cap *= 2;
+    }
+    char *np = (char *)realloc(b->sym_pool, cap);
+    if (!np) sp_oom_die();
+    b->sym_pool = np;
+    b->sym_pool_cap = cap;
+  }
+  memcpy(b->sym_pool + off, s, len);
+  b->sym_pool_len = need;
+  return off;
+}
+static void sp_mar_sym_n(sp_mar_buf *b, const char *name, size_t len) {
+  SP_GC_ROOT_STR(name);
+  if (!name) { name = ""; len = 0; }
+  uint32_t h = sp_mar_str_hash(name, len);
+  size_t slot = 0;
+  if (b->cws) {
+    size_t mask = b->cws - 1;
+    slot = h & mask;
+    for (; b->wsyms[slot].id_plus1; slot = (slot + 1) & mask) {
+      sp_mar_wsym *e = &b->wsyms[slot];
+      if (e->hash == h && e->len == len &&
+          (len == 0 || memcmp(b->sym_pool + e->off, name, len) == 0)) {
+        sp_mar_b(b, ';');
+        sp_mar_long(b, e->id_plus1 - 1);
+        return;
+      }
+    }
+  }
+  if (b->nws >= (size_t)INT_MAX) sp_oom_die();
+  if (!b->cws || b->nws >= b->cws / 2) {
+    sp_mar_wsyms_grow(b);
+    size_t mask = b->cws - 1;
+    slot = h & mask;
+    while (b->wsyms[slot].id_plus1) slot = (slot + 1) & mask;
+  }
+  size_t off = sp_mar_sym_pool_add(b, name, len);
+  b->wsyms[slot].off = off;
+  b->wsyms[slot].len = len;
+  b->wsyms[slot].hash = h;
+  b->wsyms[slot].id_plus1 = (int)b->nws + 1;
+  b->nws++;
+  sp_mar_b(b, ':');
+  sp_mar_bytes(b, name, len);
+}
+void sp_mar_sym(sp_mar_buf *b, const char *name) {
+  SP_GC_ROOT_STR(name);
+  sp_mar_sym_n(b, name, name ? strlen(name) : 0);
 }
 /* CRuby's Marshal float text: the shortest %.g that round-trips, exponent
    normalized ("1e+02" -> "1e2"); 0.0 is "0", 100.0 is "1e2", 0.1 is "0.1". */
@@ -106,20 +198,54 @@ static const char *sp_mar_float_str(double f, char *buf, size_t bufsz) {SP_GC_RO
   }
   return buf;
 }
+static size_t sp_mar_ptr_hash(void *ptr) {
+  uint64_t h = (uint64_t)(uintptr_t)ptr;
+  h = (h ^ (h >> 3)) * 11400714819323198485ULL;
+  h ^= h >> 32;
+  return (size_t)h;
+}
+static void sp_mar_links_grow(sp_mar_buf *b) {
+  size_t ncap = b->cl ? b->cl * 2 : 32;
+  if (ncap < b->cl || ncap > SIZE_MAX / sizeof(sp_mar_link)) sp_oom_die();
+  sp_mar_link *nt = (sp_mar_link *)calloc(ncap, sizeof(sp_mar_link));
+  if (!nt) sp_oom_die();
+  size_t mask = ncap - 1;
+  for (size_t i = 0; i < b->cl; i++) {
+    if (!b->links[i].ptr) continue;
+    size_t j = sp_mar_ptr_hash(b->links[i].ptr) & mask;
+    while (nt[j].ptr) j = (j + 1) & mask;
+    nt[j] = b->links[i];
+  }
+  free(b->links);
+  b->links = nt;
+  b->cl = ncap;
+}
 /* If `ptr` (object identity; NULL for an identity-less linkable like Float) was
    already written, emit `@id` and return 1; else reserve the next id, return 0. */
 static int sp_mar_seen(sp_mar_buf *b, void *ptr) {
-  if (ptr) for (int i = 0; i < b->nl; i++) if (b->lptr[i] == ptr) { sp_mar_b(b, '@'); sp_mar_long(b, b->lid[i]); return 1; }
-  int id = b->link_next++;
-  if (ptr) {
-    if (b->nl >= b->cl) {
-      b->cl = b->cl ? b->cl * 2 : 16;
-      b->lptr = (void **)realloc(b->lptr, sizeof(void *) * (size_t)b->cl);
-      b->lid = (int *)realloc(b->lid, sizeof(int) * (size_t)b->cl);
-      if (!b->lptr || !b->lid) sp_oom_die();
+  if (!ptr) { b->link_next++; return 0; }
+  size_t h = sp_mar_ptr_hash(ptr);
+  size_t slot = 0;
+  if (b->cl) {
+    size_t mask = b->cl - 1;
+    slot = h & mask;
+    for (; b->links[slot].ptr; slot = (slot + 1) & mask) {
+      if (b->links[slot].ptr == ptr) {
+        sp_mar_b(b, '@'); sp_mar_long(b, b->links[slot].id);
+        return 1;
+      }
     }
-    b->lptr[b->nl] = ptr; b->lid[b->nl] = id; b->nl++;
   }
+  int id = b->link_next++;
+  if (!b->cl || b->nl >= b->cl / 2) {
+    sp_mar_links_grow(b);
+    size_t mask = b->cl - 1;
+    slot = h & mask;
+    while (b->links[slot].ptr) slot = (slot + 1) & mask;
+  }
+  b->links[slot].ptr = ptr;
+  b->links[slot].id = id;
+  b->nl++;
   return 0;
 }
 /* A Hash: `{` and its pairs, or, with a default value, `}`, the pairs and
@@ -289,7 +415,15 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
       sp_mar_bytes(b, fs, strlen(fs));
       break;
     }
-    case SP_TAG_SYM:  sp_mar_sym(b, sp_sym_name_fn ? sp_sym_name_fn((sp_sym)v.v.i) : ""); break;
+    case SP_TAG_SYM: {
+      if (sp_sym_name_fn) {
+        const char *sn = sp_sym_name_fn((sp_sym)v.v.i);
+        sp_mar_sym_n(b, sn, sp_str_byte_len(sn));
+      } else {
+        sp_mar_sym_n(b, "", 0);
+      }
+      break;
+    }
     case SP_TAG_OBJ:
       if (v.cls_id == SP_BUILTIN_COMPLEX) {
         if (sp_mar_seen(b, v.v.p)) break;
@@ -351,7 +485,7 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
       sp_mar_b(b, 'l');
       sp_mar_b(b, sp_bigint_sign(bg) < 0 ? '-' : '+');
       sp_mar_long(b, (long)nwords);
-      for (size_t i = 0; i < nwords * 2; i++) sp_mar_b(b, i < nbytes ? buf[i] : 0);  /* LE, padded */
+      sp_mar_raw(b, (const char *)buf, nwords * 2);  /* LE, padded */
       free(buf);
       break;
     }
@@ -362,9 +496,10 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
 /* Free a writer's heap buffers (output bytes, symbol table, object-link table)
    and the writer struct itself. */
 static void sp_mar_buf_done(sp_mar_buf *b) {
-  for (int i = 0; i < b->nws; i++) free(b->wsyms[i]);
   free(b->wsyms);
-  free(b->p); free(b->lptr); free(b->lid);
+  free(b->sym_pool);
+  free(b->p);
+  free(b->links);
   free(b);
 }
 const char *sp_marshal_dump(sp_RbVal v) {
@@ -406,7 +541,7 @@ const char *sp_marshal_dump(sp_RbVal v) {
 /* ---- load ---- */
 typedef struct sp_mar_rd_s {
   const char *s; size_t pos, len;
-  char **syms; int nsym, csym;        /* symbol-link table (`;`) */
+  sp_sym *syms; int nsym, csym;       /* symbol-link table (`;`) */
   sp_RbVal *objs; int nobj, cobj;     /* object-link table (`@`) */
   struct sp_mar_rd_s *prev;           /* enclosing load, for a reentrant one */
 } sp_mar_rd;
@@ -459,18 +594,27 @@ static long sp_mar_rlong(sp_mar_rd *r) {
 }
 static char *sp_mar_rstr(sp_mar_rd *r, long n) {
   if (n < 0) n = 0;
-  char *out = sp_str_alloc_raw((size_t)n + 1);
-  for (long i = 0; i < n; i++) out[i] = (char)sp_mar_rb(r);
-  out[n] = 0;
-  sp_str_set_len(out, (size_t)n);
+  size_t want = (size_t)n;
+  size_t avail = r->pos < r->len ? r->len - r->pos : 0;
+  size_t take = want < avail ? want : avail;
+  char *out = sp_str_alloc_raw(take + 1);
+  if (take > 0) {
+    memcpy(out, r->s + r->pos, take);
+    r->pos += take;
+  }
+  out[take] = 0;
+  sp_str_set_len(out, take);
   return out;
 }
 /* Reserve the next object-link id (nil placeholder so a self-ref resolves). */
 static int sp_mar_reg(sp_mar_rd *r) {
   if (r->nobj >= r->cobj) {
-    r->cobj = r->cobj ? r->cobj * 2 : 16;
-    r->objs = (sp_RbVal *)realloc(r->objs, sizeof(sp_RbVal) * (size_t)r->cobj);
-    if (!r->objs) sp_oom_die();
+    size_t nc = r->cobj ? (size_t)r->cobj * 2 : 16;
+    if (nc > (size_t)INT_MAX || nc > SIZE_MAX / sizeof(sp_RbVal)) sp_oom_die();
+    sp_RbVal *no = (sp_RbVal *)realloc(r->objs, sizeof(sp_RbVal) * nc);
+    if (!no) sp_oom_die();
+    r->objs = no;
+    r->cobj = (int)nc;
   }
   int id = r->nobj; r->objs[r->nobj++] = mk_nil(); return id;
 }
@@ -591,21 +735,32 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
     }
     case ':': {
       long n = sp_mar_rlong(r);
-      char *name = sp_mar_rstr(r, n); SP_GC_ROOT(name);
-      if (r->nsym >= r->csym) {
-        r->csym = r->csym ? r->csym * 2 : 8;
-        r->syms = (char **)realloc(r->syms, sizeof(char *) * (size_t)r->csym);
-        if (!r->syms) sp_oom_die();
+      size_t want = n > 0 ? (size_t)n : 0;
+      size_t avail = r->pos < r->len ? r->len - r->pos : 0;
+      size_t take = want <= avail ? want : avail;
+      sp_sym sym;
+      if (sp_sym_intern_n_fn) {
+        sym = sp_sym_intern_n_fn(take ? r->s + r->pos : "", take);
+        r->pos += take;
+      } else {
+        char *name = sp_mar_rstr(r, n); SP_GC_ROOT(name);
+        sym = mar_intern(name);
       }
-      char *dup = strdup(name);
-      if (!dup) sp_oom_die();
-      r->syms[r->nsym++] = dup;
-      return mk_sym(mar_intern(name));
+      if (r->nsym >= r->csym) {
+        size_t nc = r->csym ? (size_t)r->csym * 2 : 16;
+        if (nc > (size_t)INT_MAX || nc > SIZE_MAX / sizeof(sp_sym)) sp_oom_die();
+        sp_sym *ns = (sp_sym *)realloc(r->syms, sizeof(sp_sym) * nc);
+        if (!ns) sp_oom_die();
+        r->syms = ns;
+        r->csym = (int)nc;
+      }
+      r->syms[r->nsym++] = sym;
+      return mk_sym(sym);
     }
     case ';': {
       long idx = sp_mar_rlong(r);
-      const char *name = (idx >= 0 && idx < r->nsym) ? r->syms[idx] : "";
-      return mk_sym(mar_intern(name));
+      if (idx >= 0 && idx < r->nsym) return mk_sym(r->syms[idx]);
+      return mk_sym(mar_intern(""));
     }
     case '"': {
       /* a bare String record is ASCII-8BIT: CRuby writes every other
@@ -728,12 +883,23 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
       int id = sp_mar_reg(r);
       char sign = (char)sp_mar_rb(r);
       long nwords = sp_mar_rlong(r);
+      if (nwords > 0 && (size_t)nwords > SIZE_MAX / 2) sp_oom_die();
       size_t nbytes = (size_t)(nwords > 0 ? nwords : 0) * 2;
-      unsigned char *buf = (unsigned char *)malloc(nbytes ? nbytes : 1);
-      if (!buf) sp_oom_die();
-      for (size_t i = 0; i < nbytes; i++) buf[i] = sp_mar_rb(r);
-      sp_Bigint *bn = sp_bigint_from_le_bytes(sign == '-', buf, nbytes);
-      free(buf);
+      size_t avail = r->pos < r->len ? r->len - r->pos : 0;
+      sp_Bigint *bn;
+      if (nbytes <= avail) {
+        bn = sp_bigint_from_le_bytes(sign == '-', (const unsigned char *)(r->s + r->pos), nbytes);
+        r->pos += nbytes;
+      } else {
+        unsigned char *buf = (unsigned char *)calloc(nbytes, 1);
+        if (!buf) sp_oom_die();
+        if (avail > 0) {
+          memcpy(buf, r->s + r->pos, avail);
+          r->pos += avail;
+        }
+        bn = sp_bigint_from_le_bytes(sign == '-', buf, nbytes);
+        free(buf);
+      }
       /* CRuby loads a Bignum record whose value fits a Fixnum as that Fixnum
          (it also writes one past its 31-bit marshal Fixnum), so a value that
          fits an Integer here is an Integer, not a Bignum box */
@@ -776,7 +942,6 @@ static void sp_mar_rd_done(sp_mar_rd *r) {
   for (sp_mar_rd **pp = &sp_mar_active; *pp; pp = &(*pp)->prev)
     if (*pp == r) { *pp = r->prev; break; }
   SP_MAR_UNLOCK();
-  for (int i = 0; i < r->nsym; i++) free(r->syms[i]);
   free(r->syms); free(r->objs); free(r);
 }
 sp_RbVal sp_marshal_load(const char *s, sp_int len) {

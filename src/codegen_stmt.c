@@ -3215,7 +3215,7 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
     if (vt == TY_RATIONAL || vt == TY_INT) {
       const char *fn = op[0] == '+' ? "add" : op[0] == '-' ? "sub" : op[0] == '*' ? "mul" : "div";
       buf_printf(b, "%s = sp_rational_%s(%s, ", lval, fn, lv_op_assign_src(c, lval, t, cap, rtn, sizeof rtn));
-      emit_rat_coerce(c, v, b);
+      emit_rat_arith_operand(c, v, b);
       buf_puts(b, ");\n");
       return;
     }
@@ -7569,7 +7569,8 @@ static int emit_when_string_range(Compiler *c, int cond, int t, Buf *b) {
    the integer switch fast path generate what they did. The subject is
    rooted even when it was read from a local: a `when` operand can reassign
    that local, and the temporary is then the only reference left. */
-static int case_subject_needs_root(Compiler *c, TyKind pt, const int *whens, int nw) {
+static int when_obj_arm_dispatches(Compiler *c, int cond, TyKind pt, int subj_nil);
+static int case_subject_needs_root(Compiler *c, TyKind pt, const int *whens, int nw, int subj_nil) {
   const NodeTable *nt = c->nt;
   if (!needs_root(pt) || comp_ty_value_obj(c, pt)) return 0;
   for (int w = 0; w < nw; w++) {
@@ -7577,8 +7578,11 @@ static int case_subject_needs_root(Compiler *c, TyKind pt, const int *whens, int
     for (int k = 0; k < wc; k++) {
       if (subtree_allocates(c, conds[k])) return 1;
       /* a boxed or Method operand is called with the subject, and the call
-         can run any code (emit_when_boxed_test) */
-      if (repr_of(c, conds[k]).kind == RK_BOXED || comp_ntype(c, conds[k]) == TY_METHOD) return 1;
+         can run any code (emit_when_boxed_test); so is an object one that
+         takes the boxed test (when_obj_arm_dispatches), whose #=== may drop
+         its parameter before it collects */
+      if (repr_of(c, conds[k]).kind == RK_BOXED || comp_ntype(c, conds[k]) == TY_METHOD ||
+          when_obj_arm_dispatches(c, conds[k], pt, subj_nil)) return 1;
       /* `when *x` of anything but a typed Array boxes x and spreads it at
          run time (sp_case_splat_match), which allocates */
       if (nt_kind(nt, conds[k]) == NK_SplatNode) {
@@ -7847,8 +7851,27 @@ static int when_boxed_arm_gone(Compiler *c, int cond, int k) {
   return c->classes[k].instantiated &&
          !c->classes[k].is_native_class && !comp_class_is_module(c, &c->classes[k]) && when_eqq_gone(c, cond, k);
 }
+/* Can a boxed `when` arm call ws, a class's #===, with a subject of type pt:
+   one plain parameter, boxed or of the subject's own type, and an answer
+   that is a boolean, a boxed value or an object? */
+static int when_boxed_eqq_passable(Compiler *c, const Scope *ws, TyKind pt) {
+  LocalVar *wp = ws->nparams == 1 ? scope_local((Scope *)ws, ws->pnames[0]) : NULL;
+  int raw = wp && wp->type == pt && pt != TY_POLY;
+  int ret_ptr = needs_root(ws->ret) && !comp_ty_value_obj(c, ws->ret);
+  return wp && (wp->type == TY_POLY || raw) && ws->rest_idx < 0 && ws->kwrest_idx < 0 && !ws->blk_param &&
+         (ws->ret == TY_BOOL || ws->ret == TY_POLY || ret_ptr);
+}
+/* Can the pattern of `when cond` be an object of class k? A boxed one may be
+   any; one typed as a class (when_obj_arm_dispatches) is that class or one
+   below it, and the arms of the others are never taken. */
+static int when_arm_may_be(Compiler *c, int cond, int k) {
+  TyKind wt = comp_ntype(c, cond);
+  if (repr_of(c, cond).kind == RK_BOXED || !ty_is_object(wt)) return 1;
+  return k == ty_object_class(wt) || is_descendant(c, k, ty_object_class(wt));
+}
 static void emit_when_boxed_user_arms(Compiler *c, int cond, int t, TyKind pt, int tpw, Buf *b) {
   for (int k = 0; k < c->nclasses; k++) {
+    if (!when_arm_may_be(c, cond, k)) continue;
     if (when_boxed_arm_gone(c, cond, k)) {
       buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ? ", tpw, tpw, k);
       emit_nomethod_raise_boxed(b, "===", tpw, "(sp_bool)0");
@@ -7863,8 +7886,7 @@ static void emit_when_boxed_user_arms(Compiler *c, int cond, int t, TyKind pt, i
     LocalVar *wp = ws->nparams == 1 ? scope_local(ws, ws->pnames[0]) : NULL;
     int raw = wp && wp->type == pt && pt != TY_POLY;
     int ret_ptr = needs_root(ws->ret) && !comp_ty_value_obj(c, ws->ret);
-    if (!wp || (wp->type != TY_POLY && !raw) || ws->rest_idx >= 0 || ws->kwrest_idx >= 0 || ws->blk_param ||
-        (ws->ret != TY_BOOL && ws->ret != TY_POLY && !ret_ptr)) {
+    if (!when_boxed_eqq_passable(c, ws, pt)) {
       unsupported_feature(c, cond, "a `when` pattern held boxed whose class's #=== takes or answers "
                                    "a value this arm cannot pass");
       return;
@@ -7878,7 +7900,13 @@ static void emit_when_boxed_user_arms(Compiler *c, int cond, int t, TyKind pt, i
       else buf_printf(b, "(*(sp_Range *)_t%d.v.p, ", tpw);
     }
     else buf_printf(b, "((sp_%s *)_t%d.v.p, ", c->classes[wdef].c_name, tpw);
-    if (raw || pt == TY_POLY) buf_printf(b, "_t%d", t);
+    /* (a String subject goes to a parameter that is the shared handle through
+       SP_STR_HDL, as emit_when_user_eq passes it) */
+    if (raw && ty_is_string(pt) && repr_of_slot(c, wp).handle) buf_printf(b, "SP_STR_HDL(_t%d)", t);
+    /* (...and an Integer or Float one to a parameter that holds its nil
+       beside the value, `(Integer?) -> bool`, in that slot's form) */
+    else if (raw && slot_is_oint(wp)) buf_printf(b, "%s(_t%d)", oint_of(pt), t);
+    else if (raw || pt == TY_POLY) buf_printf(b, "_t%d", t);
     else { char sref[24]; snprintf(sref, sizeof sref, "_t%d", t); emit_boxed_text(c, pt, sref, b); }
     buf_puts(b, ")) : ");
   }
@@ -7948,9 +7976,57 @@ static int emit_when_class_cmethod_eq(Compiler *c, int cond, int t, TyKind pt, B
   return r;
 }
 
+/* The method `when <obj>` runs for an object of class k: its own #===, or
+   Kernel#=== reaching its #== (its scope index, the #== one offset so the two
+   never compare equal), or -1 for the builtin's identity alone. */
+static int when_obj_eqq_of(Compiler *c, int cond, int k) {
+  int wn = ic_operand_host(c, cond);
+  int mi = cplan_implied_target(c, wn, cond, k, "===", 0, NULL);
+  if (mi >= 0) return mi;
+  mi = cplan_implied_target(c, wn, cond, k, "==", 0, NULL);
+  return mi >= 0 ? c->nscopes + mi : -1;
+}
+/* `when <obj>` whose arm is typed as a class a built descendant of which
+   answers #=== another way -- its own #===, or its own #== that Kernel#===
+   reaches: the object may be that descendant, and the typed arm called the
+   static class's method for every object it held. Such an arm takes the
+   boxed test, which dispatches on the object's class. subj_nil: the case
+   subject may be nil. */
+static int when_obj_arm_dispatches(Compiler *c, int cond, TyKind pt, int subj_nil) {
+  TyKind wt = comp_ntype(c, cond);
+  if (!ty_is_object(wt) || comp_ty_value_obj(c, wt)) return 0;
+  int wcid = ty_object_class(wt), nd = 0;
+  const int *ds = comp_descendants(c, wcid, &nd);
+  if (nd == 0) return 0;
+  int own = when_obj_eqq_of(c, cond, wcid), differs = 0;
+  for (int i = 0; i < nd && !differs; i++)
+    if (c->classes[ds[i]].ctor_reachable && when_obj_eqq_of(c, cond, ds[i]) != own) differs = 1;
+  if (!differs) return 0;
+  /* ...and only where the boxed test can call every #=== of the family it
+     would: one it cannot (a parameter typed apart from the subject, an
+     answer neither boolean nor boxed nor an object, a rest) was refused
+     there, where the typed arm compiled */
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!when_arm_may_be(c, cond, k)) continue;
+    if (when_boxed_arm_class(c, cond, k)) {
+      MethodLookup wml = { .def_class = -1 };
+      int weq = cplan_implied_target(c, ic_operand_host(c, cond), cond, k, "===", 0, &wml);
+      if (weq >= 0 && wml.def_class >= 0 && !when_boxed_eqq_passable(c, &c->scopes[weq], pt)) return 0;
+      continue;
+    }
+    /* ...and every #== that Kernel#=== reaches there: the boxed case equality
+       calls it through the operator hook, whose argument guard answered false
+       for a subject it turns away */
+    int me = when_obj_eqq_of(c, cond, k) - c->nscopes;
+    if (me < 0 || !c->classes[k].instantiated) continue;
+    if (!user_op_arm_takes(c, me, pt, subj_nil)) return 0;
+  }
+  return 1;
+}
+
 static int when_boxed_has_user_arm(Compiler *c, int cond) {
   for (int k = 0; k < c->nclasses; k++)
-    if (when_boxed_arm_class(c, cond, k) || when_boxed_arm_gone(c, cond, k)) return 1;
+    if (when_arm_may_be(c, cond, k) && (when_boxed_arm_class(c, cond, k) || when_boxed_arm_gone(c, cond, k))) return 1;
   return 0;
 }
 
@@ -8387,7 +8463,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
       buf_printf(b, "; SP_GC_ROOT(_t%d); const char *_t%d = _t%d ? sp_String_cstr(_t%d) : NULL;\n", th, t, th, th);
     }
     else emit_case_scrutinee(c, pred, pt, t, ";\n", b);
-    if (case_subject_needs_root(c, pt, whens, nw)) {
+    if (case_subject_needs_root(c, pt, whens, nw, pred >= 0 && repr_of(c, pred).may_nil)) {
       emit_indent(b, indent);
       emit_gc_root_tmp(c, pt, t, b);
       buf_puts(b, "\n");
@@ -8556,7 +8632,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
              subject, via the proc-call ABI (mirrors the case-as-value arm) */
           /* a Proc read out of a container arrives boxed: dispatch on the tag
              so it is CALLED and not compared (#3683) */
-          else if (repr_of(c, conds[j]).kind == RK_BOXED) emit_when_boxed_test(c, conds[j], t, pt, b);
+          else if (repr_of(c, conds[j]).kind == RK_BOXED || when_obj_arm_dispatches(c, conds[j], pt, pred >= 0 && repr_of(c, pred).may_nil)) emit_when_boxed_test(c, conds[j], t, pt, b);
           else if (comp_ntype(c, conds[j]) == TY_METHOD) emit_when_method_test(c, conds[j], typed_t, typed_pt, b);
           else if (comp_ntype(c, conds[j]) == TY_PROC) emit_when_proc_test(c, conds[j], typed_t, typed_pt, b);
           /* `when *arr`: membership -- any element of the splatted array
@@ -8946,7 +9022,7 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
       buf_printf(b, "; SP_GC_ROOT(_t%d); const char *_t%d = _t%d ? sp_String_cstr(_t%d) : NULL; ", th, t, th, th);
     }
     else emit_case_scrutinee(c, pred, pt, t, "; ", b);
-    if (case_subject_needs_root(c, pt, whens, nw)) { emit_gc_root_tmp(c, pt, t, b); buf_puts(b, " "); }
+    if (case_subject_needs_root(c, pt, whens, nw, pred >= 0 && repr_of(c, pred).may_nil)) { emit_gc_root_tmp(c, pt, t, b); buf_puts(b, " "); }
   }
 
   /* Fast path: `case <int> when <integer literals>` captures the branch value
@@ -9059,7 +9135,7 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
                  emit_when_lambda_inline(c, conds[j], typed_t, typed_t == t ? th : -1, typed_pt, pred, b)) { /* literal lambda inlined */ }
         /* a Proc read out of a container arrives boxed: dispatch on the tag so
            it is CALLED and not compared (#3683) */
-        else if (repr_of(c, conds[j]).kind == RK_BOXED) emit_when_boxed_test(c, conds[j], t, pt, b);
+        else if (repr_of(c, conds[j]).kind == RK_BOXED || when_obj_arm_dispatches(c, conds[j], pt, pred >= 0 && repr_of(c, pred).may_nil)) emit_when_boxed_test(c, conds[j], t, pt, b);
         else if (comp_ntype(c, conds[j]) == TY_METHOD) emit_when_method_test(c, conds[j], typed_t, typed_pt, b);
         else if (comp_ntype(c, conds[j]) == TY_PROC) {
           /* `when <proc>`: Proc#=== calls the proc with the subject. The
@@ -11674,12 +11750,13 @@ void *hc_iter_begin(Compiler *c, int id, Buf **bp) {
   snprintf(h->r.mark, sizeof h->r.mark, "/*@HCR%d@*/", h->r.id);
   h->out = *bp;
   h->c = c; h->id = id; h->splice_blk = g_block_id;
-  /* an Integer receiver's walk (`n.times`) counts to it, and a Range's
-     `each` to its end, held in a temp: bounds no store in the block
-     grows; any other walks a length */
+  /* an Integer receiver's walk (`n.times`, `upto`) counts to it, and a
+     Range's `each` and `step` to its end or a count of passes, held in a
+     temp: bounds no store in the block grows; any other walks a length */
   int recv = nt_ref(c->nt, id, "receiver");
   TyKind rty = recv >= 0 ? repr_of(c, recv).as_ty : TY_UNKNOWN;
-  h->counts = rty == TY_INT || (rty == TY_RANGE && sp_streq(nt_str(c->nt, id, "name"), "each"));
+  const char *nm = nt_str(c->nt, id, "name");
+  h->counts = rty == TY_INT || (rty == TY_RANGE && (sp_streq(nm, "each") || sp_streq(nm, "step")));
   g_hc = &h->r; *bp = &h->buf;
   return h;
 }
@@ -11688,9 +11765,11 @@ void *hc_iter_begin(Compiler *c, int id, Buf **bp) {
 
    A block loop the region holds (`n.times { }`, an Integer or Float
    Array's `each { }`, ...) polls at each pass, as an unproved while did.
-   Its walk is a C `for (sp_int V = 0; V < B; V++)` over a count or a
-   length nothing in the region shrinks, or `for (sp_int V = A; V < B; V++)`
-   over an Integer Range's span (`(a...b).each { }`), so it takes the polls
+   Its walk is a C `for (sp_int V = 0; V < B; V++)` over a count (the
+   passes of `(a..b).each { }`, `a.upto(b) { }`, `downto` or a Range's
+   `step`, emit_int_count_walk_head) or a length nothing in the region
+   shrinks, or `for (sp_int V = A; V < B; V++)` over an Integer Range's
+   span (`(a...b).each { }`), so it takes the polls
    once per run of up to SP_SIG_CHUNK passes as a while does
    (emit_while_loop): ahead of the test, with a run that ends at the end
    value sp_chunk_run_end answers (V counts up by one and stops below B, so
@@ -17653,7 +17732,9 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         emit_indent(b, indent);
         char cgx[80]; typed_elem_getf(cgx, sizeof cgx, st, k, "_t%d, %dLL", tarr, i);
         buf_printf(b, "cst_%s = ", cnm_rt);
-        if (sp_streq(k, "Poly") && !ty_is_untyped(cv_rt->type)) {
+        /* (one representation: a handle constant takes the element itself) */
+        if (sp_streq(k, "Str") && ch.r.handle) buf_printf(b, "sp_StrArray_get_e(_t%d, %dLL)", tarr, i);
+        else if (sp_streq(k, "Poly") && !ty_is_untyped(cv_rt->type)) {
           emit_unbox_text_h(c, ch.r.as_ty, ch.r.handle, cgx, b);  /* typed constant from a poly tuple */
         }
         else
@@ -19204,6 +19285,10 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
               free(vb.p);
               return 1;
             }
+            free(vb.p);
+            /* a protected writer whose owner is below the caller's class: the raise under the test of self, ahead
+               of the store */
+            if (an >= 1) emit_protected_self_closed_ahead(c, id, b, indent);
             if (an >= 1) {
               int rc = ty_object_class(rt);
               char ivn[sizeof base + 1]; snprintf(ivn, sizeof ivn, "@%s", base);

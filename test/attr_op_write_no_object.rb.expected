@@ -1,0 +1,32 @@
+added
+undefined method 'row' for an instance of Integer
+undefined method 'row' for an instance of String
+undefined method 'row' for an instance of Integer
+undefined method 'row' for an instance of Integer
+undefined method 'row' for an instance of Integer
+undefined method 'row' for an instance of String
+undefined method 'row' for an instance of String
+undefined method 'row' for an instance of String
+undefined method 'row' for an instance of Array
+undefined method 'row' for an instance of Array
+undefined method 'row' for an instance of Hash
+undefined method 'row' for an instance of Hash
+undefined method 'row' for an instance of Symbol
+undefined method 'row' for an instance of Symbol
+undefined method 'row' for an instance of Float
+undefined method 'row' for an instance of Float
+undefined method 'row' for nil
+undefined method 'row' for nil
+undefined method 'row' for nil
+undefined method 'row' for nil
+recv
+undefined method 'row' for an instance of Integer
+recv
+undefined method 'row' for an instance of Integer
+4
+undefined method 'row' for an instance of Integer
+1
+6
+undefined method 'row' for an instance of Integer
+1
+8

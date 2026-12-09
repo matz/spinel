@@ -1,0 +1,9 @@
+[:title_attr, []]
+[:body_attr, [1, 2]]
+:nope
+[:other, :zz, [3]]
+[:child, :foo]
+[:base, :bar, [4, 5]]
+[:title_kw, [], {}, :blk]
+[:body_kw, [1], {k: 2}, :noblk]
+[:plain_kw, [3], {}, :noblk]

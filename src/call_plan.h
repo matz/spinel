@@ -679,6 +679,27 @@ CvCtor cplan_cv_ctor(Compiler *c, int id);
    judged by its writes, class_recv_may_be_dynamic), and a `[]` it answers
    CVC_AREF is one whose receiver may hold a Class value, which
    cplan_cv_ctor then asks the receiver's type to settle */
+/* Does class k define instance_eval / instance_exec (call id's name) itself,
+   in a class of the program's (not a reopened builtin)? A boxed receiver
+   that may be one of its instances calls that method, not the builtin's
+   splice. */
+int cplan_ie_own_class(Compiler *c, int id, int k);
+/* The classes that can be such a class for a method name, ascending: the
+   classes with a method or an alias of the name and the classes under
+   them, or every class where a module has one. Made once while the
+   classes and the scope index stand still; the callers ask
+   cplan_ie_own_class of these only. */
+const int *cplan_ie_own_cands(Compiler *c, const char *name, int *n);
+/* ...is there any such class (takes_block: bit 1 where one's method takes
+   the call's block, by a block parameter or a yield; bit 2 where one's
+   method forwards all its arguments or calls super and has no block
+   parameter to be handed the block through)? */
+int cplan_ie_own_any(Compiler *c, int id, int *takes_block);
+/* ...and is the call split by class (emit_ie_own_split)? Not where the
+   block cannot be handed to the class's method as a Proc reading its self
+   at run time (ie_own_split 2, build_ie_map): the builtin's splice then
+   runs for every value. */
+int cplan_ie_poly_own(Compiler *c, int id);
 CvCtor cplan_cv_ctor_shape(Compiler *c, int id);
 /* ...whether a call of form f builds an instance of class k when its
    receiver holds k: a subclass of Array or Hash that runs no constructor of
@@ -1680,6 +1701,11 @@ int cplan_protected_owner_open(Compiler *c, int caller, int singleton, int owner
    (cplan_block_self_untold) */
 enum { CPLAN_SELF_UNKNOWN = -2 };
 int cplan_protected_caller(Compiler *c, int id, int caller);
+extern int g_prot_declared;
+/* Is OWNER, a protected method's class, a proper descendant of call id's caller (a method of an instance, an explicit
+   receiver): the caller's self may be an instance of OWNER at run time. RCV is the receiver's class (-1: not
+   told), whose method_missing takes the refused call. */
+int cplan_protected_self_below(Compiler *c, int id, int owner, int rcv);
 /* The facts of the tree alone cplan_block_self_untold asks of its caller:
    takes, may the program define a method nm (or a method_missing);
    subclassed, may a class of the program's have the class whose class

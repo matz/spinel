@@ -1,0 +1,6 @@
+:unknown
+[1]
+{x: 4}
+:unknown
+[1, 2, {k: 3}]
+:bad_count

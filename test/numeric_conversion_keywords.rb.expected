@@ -1,0 +1,26 @@
+5
+ArgumentError: invalid value for Integer(): "zz"
+nil
+ArgumentError: invalid value for Integer(): "zz"
+5
+ArgumentError: expected true or false as exception: 5
+ArgumentError: unknown keyword: :arg
+ran 5
+ran 1
+ArgumentError: unknown keywords: :b, :a
+ArgumentError: unknown keyword: :arg
+nil
+nil
+7
+1.5
+nil
+ArgumentError: unknown keyword: :arg
+(1/3)
+nil
+ArgumentError: unknown keyword: :arg
+(1+2i)
+ArgumentError: unknown keyword: :arg
+nil
+["5", 3]
+ArgumentError: unknown keyword: :arg
+ArgumentError: unknown keyword: :arg

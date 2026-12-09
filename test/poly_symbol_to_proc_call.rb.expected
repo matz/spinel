@@ -1,0 +1,12 @@
+true
+true
+true
+nil
+true
+"ab"
+ArgumentError
+true
+"ab"
+["ab", "c"]
+-2
+true

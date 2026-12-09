@@ -399,14 +399,41 @@ void re_free(mrb_regexp_pattern *pat) {
 /* A search that stops at one of the engine's limits has no answer to give:
    what it found by then is neither a shorter nor a later match. mruby raises
    RegexpError there, and so does this; the engine used to answer no match. */
+__attribute__((noreturn)) void spinel_re_raise_err(int err) {
+  if (err == RE_NOMEM) re_nomem();
+  const char *m = err == RE_OVER_STEP_LIMIT ? "step limit over (MRB_REGEXP_STEP_LIMIT)"
+                                            : "stack limit over (MRB_REGEXP_STACK_LIMIT)";
+  re_raise_msg(m, strlen(m));
+}
+
 int spinel_re_exec(const mrb_regexp_pattern *pat, const char *str, mrb_int len, mrb_int start,
             int *captures, int captures_size, int binary) {
   int n = mrb_re_exec(&re_mrb, re_prog(pat), str, len, start, captures, captures_size, (mrb_bool)(binary != 0));
   if (n >= 0) return n;
+  spinel_re_raise_err(n);
+}
+
+/* Non-raising range probe with explicit start_limit and \G position `gpos`.
+   Returns >0 on match (setting *attempt), 0 on miss, or a negative engine
+   limit code (RE_OVER_STEP_LIMIT / RE_OVER_STACK_LIMIT); OOM aborts immediately. */
+int re_exec_attempt_range_raw(const mrb_regexp_pattern *pat, const char *str, mrb_int len,
+                              mrb_int start, mrb_int start_limit, mrb_int gpos,
+                              int *captures, int captures_size, int binary, int *attempt) {
+  uint16_t keep_slot = re_prog(pat)->keep_slot;
+  if (!keep_slot) {
+    int n = mrb_re_exec_range(&re_mrb, re_prog(pat), str, len, start, start_limit, gpos,
+                              captures, captures_size, (mrb_bool)(binary != 0));
+    if (n == RE_NOMEM) re_nomem();
+    *attempt = n > 0 && captures_size > 0 ? captures[0] : -1;
+    return n;
+  }
+  int full[RE_MAX_CAPTURES * 2 + 2];
+  int n = mrb_re_exec_range(&re_mrb, re_prog(pat), str, len, start, start_limit, gpos,
+                            full, keep_slot + 2, (mrb_bool)(binary != 0));
   if (n == RE_NOMEM) re_nomem();
-  const char *m = n == RE_OVER_STEP_LIMIT ? "step limit over (MRB_REGEXP_STEP_LIMIT)"
-                                           : "stack limit over (MRB_REGEXP_STACK_LIMIT)";
-  re_raise_msg(m, strlen(m));
+  *attempt = n > 0 ? full[keep_slot] : -1;
+  if (n > 0) memcpy(captures, full, sizeof(int) * (size_t)(n < captures_size ? n : captures_size));
+  return n;
 }
 
 /* spinel_re_exec, answering besides where the attempt that matched began: group

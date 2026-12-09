@@ -709,6 +709,16 @@ static size_t sp_time_i64_str(char *buf, int64_t v) {
   return k;
 }
 
+/* Format non-negative offset hours: 2-digit fast path for < 100h, variable-length
+   decimal digits for >= 100h (possible from local TZif zones). */
+static inline size_t sp_time_put_off_hour(char *p, int64_t oh) {
+  if (oh < 100) {
+    sp_time_put2(p, (int)oh);
+    return 2;
+  }
+  return sp_time_i64_str(p, oh);
+}
+
 /* A year as Ruby writes it: zero-padded to four digits with the sign in
    front ("0012", "-0012", "10000"); a positive `width` is the whole field,
    sign included, as in "%4Y" ("-012"). C's %Y is not portable here: glibc
@@ -990,34 +1000,34 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
          representation at all (#2635) */
       int64_t off = (int64_t)tm_off;
       int64_t a = off < 0 ? -off : off;
-      int oh = (int)(a / 3600), om = (int)((a / 60) % 60), os = (int)(a % 60);
+      int64_t oh = a / 3600;
+      int om = (int)((a / 60) % 60), os = (int)(a % 60);
       val[0] = off < 0 ? '-' : '+';
-      sp_time_put2(val + 1, oh);
+      size_t pos = 1 + sp_time_put_off_hour(val + 1, oh);
       if (colon == 0) {
-        sp_time_put2(val + 3, om);
-        vl = 5;
+        sp_time_put2(val + pos, om);
+        pos += 2;
       } else if (colon == 1) {
-        val[3] = ':';
-        sp_time_put2(val + 4, om);
-        vl = 6;
+        val[pos++] = ':';
+        sp_time_put2(val + pos, om);
+        pos += 2;
       } else if (colon == 2) {
-        val[3] = ':';
-        sp_time_put2(val + 4, om);
-        val[6] = ':';
-        sp_time_put2(val + 7, os);
-        vl = 9;
+        val[pos++] = ':';
+        sp_time_put2(val + pos, om);
+        pos += 2;
+        val[pos++] = ':';
+        sp_time_put2(val + pos, os);
+        pos += 2;
       } else {
         /* %:::z collapses to the minimal precision that loses nothing */
-        vl = 3;
         if (os) {
-          val[3] = ':'; sp_time_put2(val + 4, om);
-          val[6] = ':'; sp_time_put2(val + 7, os);
-          vl = 9;
+          val[pos++] = ':'; sp_time_put2(val + pos, om); pos += 2;
+          val[pos++] = ':'; sp_time_put2(val + pos, os); pos += 2;
         } else if (om) {
-          val[3] = ':'; sp_time_put2(val + 4, om);
-          vl = 6;
+          val[pos++] = ':'; sp_time_put2(val + pos, om); pos += 2;
         }
       }
+      vl = pos;
       break;
     }
     case 'Z':
@@ -1294,17 +1304,25 @@ const char *sp_timev_rfc2822(sp_Time t) {
   int32_t off;
   sp_timev_vtm(t, &b, &off, NULL);
   size_t n = sp_time_rfc_prefix(buf, sizeof(buf), &b);
-  if (n == 0 || n + 6 > sizeof(buf)) return sp_str_empty;
+  if (n == 0) return sp_str_empty;
   if (t.is_utc == 1) {
+    if (n + 6 > sizeof(buf)) return sp_str_empty;
     memcpy(buf + n, "-0000", 6);
+    n += 5;
   } else {
     int64_t a = off < 0 ? -(int64_t)off : (int64_t)off;
-    buf[n] = off < 0 ? '-' : '+';
-    sp_time_put2(buf + n + 1, (int)(a / 3600));
-    sp_time_put2(buf + n + 3, (int)((a / 60) % 60));
-    buf[n + 5] = 0;
+    int64_t oh = a / 3600;
+    int om = (int)((a / 60) % 60);
+    char obuf[16];
+    obuf[0] = off < 0 ? '-' : '+';
+    size_t olen = 1 + sp_time_put_off_hour(obuf + 1, oh);
+    sp_time_put2(obuf + olen, om);
+    olen += 2;
+    if (n + olen + 1 > sizeof(buf)) return sp_str_empty;
+    memcpy(buf + n, obuf, olen);
+    n += olen;
+    buf[n] = 0;
   }
-  n += 5;
   const char *r = sp_str_from_bytes(buf, n);
   sp_str_mark_ascii7(r);
   return r;

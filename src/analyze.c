@@ -2628,12 +2628,46 @@ static int a_reopen_yielder_takes_block(Compiler *c, int id, TyKind rt, const ch
    explicit receiver's typed class's; and, with roots, where none answers,
    a method of the root classes every receiver reaches (the plan's). -1 for
    none. *cls is the instance class asked, -1 for a class method or none. */
-static int a_block_call_target(Compiler *c, int id, int roots, int *cls, int *class_recv) {
+static int an_alias_first(Compiler *c, const char *nm);
+static int a_node_has_ver_pin(const Compiler *c, int id);
+
+/* Conservative, side-effect-free check for whether cplan_root_reopen_call can
+   find a user method for `name` on NilClass/Numeric/Object/Kernel/BasicObject
+   or top-level (avoiding call_target with a live node id). */
+static int a_root_reopen_may_define(Compiler *c, int id, const char *name) {
+  if (!name || cplan_builtin_call(c, id)) return 0;
+  if (a_node_has_ver_pin(c, id) || an_alias_first(c, name) >= 0 || ct_version_named(c, name)) return 1;
+  if (an_scopes_named_first(c, name) < 0) return 0;
+  static const int roots[5] = { CORE_NILCLASS, CORE_NUMERIC, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
+  int chain[32], nc = 0;
+  for (int i = 0; i < 5; i++) {
+    for (int rc = comp_core_class(c, roots[i]), d = 0; rc >= 0 && d < 32; d++, rc = c->classes[rc].parent) {
+      int dup = 0;
+      for (int j = 0; j < nc && !dup; j++) dup = chain[j] == rc;
+      if (!dup) {
+        if (nc == 32) return 1;
+        chain[nc++] = rc;
+      }
+    }
+  }
+  for (int si = an_scopes_named_first(c, name); si >= 0; si = an_scopes_named_next(c, name, si)) {
+    const Scope *sc = &c->scopes[si];
+    if (sc->is_cmethod) continue;
+    int cid = sc->class_id;
+    if (cid < 0) return 1;
+    for (int j = 0; j < nc; j++) if (chain[j] == cid) return 1;
+  }
+  return 0;
+}
+
+static int a_block_call_target(Compiler *c, int id, int roots, int *cls, int *class_recv,
+                               int *have_rt, TyKind *rt_out) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver"), mi = -1;
   *cls = -1;
   if (class_recv) *class_recv = 0;
+  if (have_rt) *have_rt = 0;
   if (recv < 0) {
     mi = comp_self_call_mi(c, id, name);
     Scope *self = comp_scope_of(c, id);
@@ -2656,6 +2690,7 @@ static int a_block_call_target(Compiler *c, int id, int roots, int *cls, int *cl
   }
   else {
     TyKind rt = infer_type(c, recv);
+    if (have_rt && rt_out) { *have_rt = 1; *rt_out = rt; }
     if (ty_is_object(rt)) mi = call_target(c, id, *cls = ty_object_class(rt), name, 0, NULL);
     /* an Array, a Hash or a Range whose class the program reopens with
        the method: the reopen's def is the target */
@@ -2663,7 +2698,7 @@ static int a_block_call_target(Compiler *c, int id, int roots, int *cls, int *cl
       mi = an_reopen_owner(c, id, ty_is_hash(rt) ? CORE_HASH : ty_range_reopened(rt) ? CORE_RANGE : CORE_ARRAY);
   }
   if (class_recv) *class_recv = ci >= 0;
-  if (mi < 0 && roots) {
+  if (mi < 0 && roots && a_root_reopen_may_define(c, id, name)) {
     CallPlan rp = cplan_user_fresh(c, id);
     if (cplan_root_reopen_call(c, id, &rp)) mi = rp.mi;
   }
@@ -2704,6 +2739,27 @@ int a_block_is_lifted(Compiler *c, int id) {
   int blk = nt_ref(nt, id, "block");
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
   return an_adjacent_predicate_mode(c, id) || a_call_lifts_block(c, id);
+}
+
+static inline int a_node_has_ver_pin(const Compiler *c, int id) {
+  return id >= 0 && id < c->ver_pin_bits_cap && (c->ver_pin_bits[id >> 3] & (1u << (id & 7)));
+}
+
+static int a_any_cmethod_takes_block(Compiler *c, int id, const char *name) {
+  int nr = -1;
+  const int *resp = !a_node_has_ver_pin(c, id) ? comp_name_responders_nodep(c, name, 1, &nr) : NULL;
+  if (nr >= 0) {
+    for (int i = 0; i < nr; i++) {
+      int ck = call_target(c, id, resp[2 * i], name, CT_CMETHOD, NULL);
+      if (ck >= 0 && a_scope_takes_block(&c->scopes[ck])) return 1;
+    }
+    return 0;
+  }
+  for (int k = 0; k < c->nclasses; k++) {
+    int ck = call_target(c, id, k, name, CT_CMETHOD, NULL);
+    if (ck >= 0 && a_scope_takes_block(&c->scopes[ck])) return 1;
+  }
+  return 0;
 }
 
 static int a_call_lifts_block(Compiler *c, int id) {
@@ -2755,7 +2811,9 @@ static int a_call_lifts_block(Compiler *c, int id) {
      does, so its block is lifted and captures enclosing locals; `Klass.new
      { }` with no `def self.new` hands it to initialize, which lifts it like
      any method keeping a real &block: a_block_call_target) */
-  int cls, class_recv, mi = a_block_call_target(c, id, 0, &cls, &class_recv);
+  int cls, class_recv, have_rt = 0;
+  TyKind cached_rt = TY_UNKNOWN;
+  int mi = a_block_call_target(c, id, 0, &cls, &class_recv, &have_rt, &cached_rt);
   if (recv < 0) {
     /* self may be an instance of a subclass whose override of the method
        takes the block (a Phlex component's view_template): the call then
@@ -2765,40 +2823,54 @@ static int a_call_lifts_block(Compiler *c, int id) {
        optimization. */
     Scope *sself = comp_scope_of(c, id);
     if (sself && sself->class_id >= 0 && !sself->is_cmethod) {
-      for (int k = 0; k < c->nclasses; k++) {
-        if (k == sself->class_id || !is_descendant(c, k, sself->class_id)) continue;
-        int mk = call_target(c, id, k, name, 0, NULL);
-        if (mk < 0 || mk == mi) continue;
-        if (c->scopes[mk].yields || (c->scopes[mk].blk_param && c->scopes[mk].blk_param[0])) return 1;
+      int nr = -1;
+      const int *resp = !a_node_has_ver_pin(c, id) ? comp_name_responders_nodep(c, name, 0, &nr) : NULL;
+      if (nr >= 0) {
+        for (int i = 0; i < nr; i++) {
+          int k = resp[2 * i];
+          if (k == sself->class_id || !is_descendant(c, k, sself->class_id)) continue;
+          int mk = call_target(c, id, k, name, 0, NULL);
+          if (mk >= 0 && mk != mi && a_scope_takes_block(&c->scopes[mk])) return 1;
+        }
+        int oc = comp_core_class(c, CORE_OBJECT);
+        if (oc >= 0 && oc != sself->class_id && is_descendant(c, oc, sself->class_id)) {
+          int mk = call_target(c, id, oc, name, 0, NULL);
+          if (mk >= 0 && mk != mi && a_scope_takes_block(&c->scopes[mk])) return 1;
+        }
+      }
+      else {
+        for (int k = 0; k < c->nclasses; k++) {
+          if (k == sself->class_id || !is_descendant(c, k, sself->class_id)) continue;
+          int mk = call_target(c, id, k, name, 0, NULL);
+          if (mk >= 0 && mk != mi && a_scope_takes_block(&c->scopes[mk])) return 1;
+        }
       }
     }
   }
-else {
+  else {
     /* A constant that names no class is an ordinary VALUE (`CONFIG.each { }`),
        so it is typed like any other receiver -- including poly, whose dispatch
        lifts the block. Reading it as a class name and stopping there left such
        a block unlifted and its captures without storage. */
     if (!class_recv) {
-      TyKind rt = infer_type(c, recv);
+      TyKind rt = have_rt ? cached_rt : (have_rt = 1, cached_rt = infer_type(c, recv));
       /* (an object's target is a_block_call_target's) A Class value known
          only at run time dispatches on it to the class methods, which take
          the block as a real proc the same way */
       if (rt == TY_CLASS && class_recv_is_dynamic(c, recv)) {
-        for (int k = 0; k < c->nclasses; k++) {
-          int ck = call_target(c, id, k, name, CT_CMETHOD, NULL);
-          if (ck >= 0 && (c->scopes[ck].yields || (c->scopes[ck].blk_param && c->scopes[ck].blk_param[0])))
-            return 1;
-        }
+        if (a_any_cmethod_takes_block(c, id, name)) return 1;
       }
       /* a String reopening's yielding method runs its
          block through the method's proc-form clone (emit_reopen_block_call,
          and a builtin's name with a literal block, reopen_override_block_ok):
          the block is a real proc, and its captures need cells. A spurious
          cell, where the method is spliced instead, is a missed optimization. */
-      else if ((ty_is_string(rt)) && comp_core_class(c, CORE_STRING) >= 0 &&
-               call_target(c, id, comp_core_class(c, CORE_STRING), name, 0, NULL) >= 0 &&
-               c->scopes[call_target(c, id, comp_core_class(c, CORE_STRING), name, 0, NULL)].yields)
-        return 1;
+      else if (ty_is_string(rt)) {
+        int sc = comp_core_class(c, CORE_STRING);
+        int sm = sc >= 0 ? call_target(c, id, sc, name, 0, NULL) : -1;
+        if (sm >= 0 && c->scopes[sm].yields) return 1;
+        if (a_reopen_yielder_takes_block(c, id, rt, name)) return 1;
+      }
       /* (a Range of Strings, Floats, Times or objects runs the reopening's yielding method with self boxed, through the
          same proc form as an Integer Range's: a `return` in the block leaves for the method around the call) */
       else if (!ty_is_untyped(rt) && !ty_is_object(rt) &&
@@ -2810,7 +2882,7 @@ else {
          form receives it, so captured writes need cells. */
       else if ((ty_is_array(rt) || ty_is_obj_array(rt)) && sp_streq(name, "concat")) {
         int cm = an_reopen_owner(c, id, CORE_ARRAY);
-        if (cm >= 0 && (c->scopes[cm].yields || (c->scopes[cm].blk_param && c->scopes[cm].blk_param[0]))) return 1;
+        if (cm >= 0 && a_scope_takes_block(&c->scopes[cm])) return 1;
       }
       /* A poly receiver dispatches on the runtime class, and the dispatch
          materializes the block as a real proc once, ahead of the switch, for
@@ -2828,38 +2900,41 @@ else {
           if (ws && ws->def_node >= 0 && nt_str(nt, ws->def_node, "bam_sym")) return 1; }
         /* not filtered by `instantiated`: that is decided after this runs, and
            a spurious cell is only a missed optimization */
-        for (int k = 0; k < c->nclasses; k++) {
-          /* a Class in the union reaches its class method the same way */
-          int ck = call_target(c, id, k, name, CT_CMETHOD, NULL);
-          if (ck >= 0 && (c->scopes[ck].yields || (c->scopes[ck].blk_param && c->scopes[ck].blk_param[0])))
-            return 1;
-          int ci2 = call_target(c, id, k, name, 0, NULL);
-          if (ci2 < 0) continue;
-          Scope *cm2 = &c->scopes[ci2];
-          if (cm2->yields || (cm2->blk_param && cm2->blk_param[0])) return 1;
-          /* The candidate ignores the block, but a builtin Array or Hash in
-             the same union does not: the dispatch's builtin arm materializes
-             the block as a proc and drives it over the elements. That proc
-             escapes like any other, and without cells the block's writes to
-             enclosing locals went to a copy -- `a.map { |x| n = n + 1 }` on a
-             real Array ran the block and left n at 0 (#3459). So do the
-             pre-arms of each_index, times, each_line and synchronize. */
-          { int bargs = nt_ref(nt, id, "arguments");
-            int bn2 = 0;
-            if (bargs >= 0) nt_arr(nt, bargs, "arguments", &bn2);
-            if (bn2 == 0 && poly_blk_prearm_name(name)) return 1; }
+        /* a Class in the union reaches its class method the same way */
+        if (a_any_cmethod_takes_block(c, id, name)) return 1;
+        int bargs = nt_ref(nt, id, "arguments"), bn2 = 0;
+        if (bargs >= 0) nt_arr(nt, bargs, "arguments", &bn2);
+        int prearm = bn2 == 0 && poly_blk_prearm_name(name);
+        int nim = -1;
+        const int *rim = !a_node_has_ver_pin(c, id) ? comp_name_responders_nodep(c, name, 0, &nim) : NULL;
+        if (nim >= 0) {
+          for (int i = 0; i < nim; i++) {
+            int ci2 = call_target(c, id, rim[2 * i], name, 0, NULL);
+            if (ci2 < 0) continue;
+            if (a_scope_takes_block(&c->scopes[ci2]) || prearm) return 1;
+          }
+          int oc = comp_core_class(c, CORE_OBJECT);
+          if (oc >= 0) {
+            int ci2 = call_target(c, id, oc, name, 0, NULL);
+            if (ci2 >= 0 && (a_scope_takes_block(&c->scopes[ci2]) || prearm)) return 1;
+          }
+        }
+        else {
+          for (int k = 0; k < c->nclasses; k++) {
+            int ci2 = call_target(c, id, k, name, 0, NULL);
+            if (ci2 < 0) continue;
+            if (a_scope_takes_block(&c->scopes[ci2]) || prearm) return 1;
+          }
         }
         /* A class that has the name only as a reader (`attr_reader :min`) opens the dispatch as well, and
            its builtin pre-arm stages the same proc (emit_poly_dispatch_block): the name's candidates count
            a reader, where the loop above sees only a method. Asked of every class, as the loop is, not of
            the classes this receiver holds: the pre-arm is staged whichever class opened the dispatch. */
-        { int rargs = nt_ref(nt, id, "arguments");
-          int rn = 0, npc = 0;
-          if (rargs >= 0) nt_arr(nt, rargs, "arguments", &rn);
-          if (rn == 0 && poly_blk_prearm_name(name)) {
-            comp_poly_candidates(c, name, &npc);
-            if (npc > 0) return 1;
-          } }
+        if (prearm) {
+          int npc = 0;
+          comp_poly_candidates(c, name, &npc);
+          if (npc > 0) return 1;
+        }
       }
     }
   }
@@ -2871,8 +2946,9 @@ else {
   {
     int oc = comp_core_class(c, CORE_OBJECT);
     Scope *ss = comp_scope_of(c, id);
-    int on_obj = recv < 0 || nt_kind(nt, recv) == NK_SelfNode ? ss && ss->class_id >= 0 && ss->class_id != oc
-                                                              : !class_recv && ty_is_object(infer_type(c, recv));
+    int on_obj = recv < 0 || nt_kind(nt, recv) == NK_SelfNode
+                     ? ss && ss->class_id >= 0 && ss->class_id != oc
+                     : !class_recv && ty_is_object(have_rt ? cached_rt : infer_type(c, recv));
     int om = oc >= 0 && on_obj ? call_target(c, id, oc, name, 0, NULL) : -1;
     if (om >= 0 && c->scopes[om].yields && c->scopes[om].class_id == oc && (mi < 0 || mi == om)) return 1;
   }
@@ -2934,6 +3010,16 @@ static int a_frame_cells_params(Compiler *c, int q, int is_proc) {
 static int a_dispatch_arm_takes_block(Compiler *c, int cls, const char *name) {
   if (dispatch_impl_count(c, -1, cls, name) < 2) return 0;
   int takes = 0;
+  int nr = -1;
+  const int *resp = comp_name_responders_nodep(c, name, 0, &nr);
+  if (nr >= 0) {
+    for (int i = 0; i < nr && !takes; i++) {
+      int k = resp[2 * i], mk = resp[2 * i + 1];
+      if (mk < 0 || c->scopes[mk].is_cmethod || !is_descendant(c, k, cls)) continue;
+      takes = scope_proc_form_of(c, mk) >= 0 || (c->scopes[mk].blk_param && c->scopes[mk].blk_param[0]);
+    }
+    return takes;
+  }
   mtab_enter(c);   /* (the candidate owner of the dispatch's arms: every class under cls is asked by design, no call's question) */
   for (int k = 0; k < c->nclasses && !takes; k++) {
     if (!is_descendant(c, k, cls)) continue;
@@ -3232,7 +3318,7 @@ static int a_block_forwarded_to_proc(Compiler *c, int id) {
       infer_type(c, nt_ref(nt, recv, "receiver")) == TY_ENUMERATOR && an_program_makes_bsearch_enum(c))
     return 1;
   if (an_block_in_collector_arm(c, id)) return 1;
-  int cls, mi = a_block_call_target(c, id, 1, &cls, NULL);
+  int cls, mi = a_block_call_target(c, id, 1, &cls, NULL, NULL, NULL);
   if (mi < 0) return 0;
   /* a yielding method a subclass overrides is not spliced: the cls_id switch
      calls its proc-form clone with the block as a real proc */
@@ -3255,9 +3341,17 @@ static int an_call_target_any(Compiler *c, int u, int (*pred)(Compiler *, int));
    back, and the targets of an untyped receiver are every method of the
    name) */
 static int a_block_target_keeps(Compiler *c, int id) {
-  int cls, recv = nt_ref(c->nt, id, "receiver");
-  if (a_def_keeps_block(c, a_block_call_target(c, id, 1, &cls, NULL))) return 1;
-  if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode && infer_type(c, recv) == TY_UNKNOWN) return 0;
+  if (!c->lrec) return 0;
+  const char *name = nt_str(c->nt, id, "name");
+  if (!name) return 0;
+  if (!is_new_name(name) && !a_node_has_ver_pin(c, id) && !nt_str(c->nt, id, "orig_name") &&
+      an_scopes_named_first(c, name) < 0 && an_alias_first(c, name) < 0)
+    return 0;
+  int cls, have_rt = 0, recv = nt_ref(c->nt, id, "receiver");
+  TyKind rt = TY_UNKNOWN;
+  if (a_def_keeps_block(c, a_block_call_target(c, id, 1, &cls, NULL, &have_rt, &rt))) return 1;
+  if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode &&
+      (have_rt ? rt : infer_type(c, recv)) == TY_UNKNOWN) return 0;
   return an_call_target_any(c, id, a_def_keeps_block);
 }
 
@@ -3265,6 +3359,8 @@ int a_proc_create_or_lifted(Compiler *c, int id) {
   return is_proc_create(c, id) || a_block_is_lifted(c, id) ||
          a_is_fiber_or_gen_create(c, id) || is_handler_proc_block(c, id);
 }
+
+static int cmp_int_asc(const void *a, const void *b);
 
 /* The blocks the load record places at their call's point whose typed
    call target keeps them: `blk_kept` on the call, so that the call plan
@@ -3280,18 +3376,46 @@ int a_proc_create_or_lifted(Compiler *c, int id) {
    marked one. */
 int an_mark_kept_blocks(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int ch = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    int blk = nt_ref(nt, id, "block"), runs;
-    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_int(nt, id, "blk_kept", 0) ||
-        ((runs = elab_block_runs(c, id)) == ELAB_BLK_ASSUMED ? !(a_proc_create_or_lifted(c, id) || a_block_forwarded_to_proc(c, id))
-                                                              : runs != ELAB_BLK_UNKNOWN || !a_block_target_keeps(c, id)))
-      continue;
-    nt_node_set_int(nt, id, "blk_kept", 1);
-    ch = 1;
+  const int *par = comp_parent_map(c);
+  int *cids = NULL, nc = 0, cap = 0, sorted = 1, shared = !par;
+  if (par) {
+    NT_FOREACH_KIND(nt, NK_BlockNode, blk) {
+      if (nt->par_nref && nt->par_nref[blk] > 1) { shared = 1; break; }
+      int id = par[blk];
+      if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") != blk ||
+          nt_int(nt, id, "blk_kept", 0)) continue;
+      SP_VEC_ENSURE(cids, cap, nc + 1, 256);
+      if (nc > 0 && id < cids[nc - 1]) sorted = 0;
+      cids[nc++] = id;
+    }
   }
-  if (ch) ver_memo_drop(c);   /* (the versions kept before are asked again) */
-  return ch;
+  if (shared) {
+    nc = 0; sorted = 1;
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      int blk = nt_ref(nt, id, "block");
+      if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_int(nt, id, "blk_kept", 0)) continue;
+      SP_VEC_ENSURE(cids, cap, nc + 1, 256);
+      cids[nc++] = id;
+    }
+  }
+  else if (!sorted && nc > 1)
+    qsort(cids, (size_t)nc, sizeof(int), cmp_int_asc);
+  /* Batch `blk_kept` writes until after the scan so mid-pass `nt->edits`
+     bumps do not wipe infer_memo / parent / load-record caches per hit. */
+  int nmark = 0;
+  for (int i = 0; i < nc; i++) {
+    int id = cids[i];
+    int runs = elab_block_runs(c, id);
+    if (runs == ELAB_BLK_ASSUMED ? !(a_proc_create_or_lifted(c, id) || a_block_forwarded_to_proc(c, id))
+                                 : runs != ELAB_BLK_UNKNOWN || !a_block_target_keeps(c, id))
+      continue;
+    cids[nmark++] = id;
+  }
+  for (int i = 0; i < nmark; i++)
+    nt_node_set_int(nt, cids[i], "blk_kept", 1);
+  free(cids);
+  if (nmark) ver_memo_drop(c);   /* (the versions kept before are asked again) */
+  return nmark > 0;
 }
 
 /* Does this method's RETURN VALUE come out of a `yield`? For a lowered

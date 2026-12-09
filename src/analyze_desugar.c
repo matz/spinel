@@ -9496,16 +9496,28 @@ static int engine_source_lib_defines(Compiler *c, const char *h, const char *x, 
    of the module defined above it)? Such a method reaches no class unless `in` runs. */
 static int engine_def_mixed_in_only(NodeTable *nt, int id, int in, const char *cls, const EngineAbsIx *ix) {
   if (id < 0 || id >= nt->count) return 0;
+  /* A receiver-bearing declaration (`Target.attr_reader :m`, `def Target.m`)
+     inside a module body defines on its receiver rather than the enclosing
+     module; only receiverless declarations (or explicit `self` calls directly
+     in the module body) are owned by the module. */
+  NodeKind ik = nt_kind(nt, id);
+  if (ik == NK_CallNode || ik == NK_DefNode) {
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv >= 0 && !(ik == NK_CallNode && nt_kind(nt, recv) == NK_SelfNode)) return 0;
+  }
   /* Stop at the innermost enclosing class/module/singleton frame that owns `id`:
      a def inside `module Mix; class ::Object; def m; end; end` is owned by
-     Object, not Mix. A block strictly below the frame (e.g. class_eval) may
-     bind another receiver, so leave it unexempted too. */
+     Object, not Mix. A block, method, or lambda strictly below the frame (e.g.
+     class_eval or a helper def) may bind another receiver, so leave it
+     unexempted too. */
   int md = engine_inner_body(nt, id);
   if (md < 0 || !class_def_is_module(nt, md)) return 0;
   int md_body = engine_frame_body(nt, md);
   const int *par = nt_parents(nt);
-  for (int p = par[id]; p >= 0 && p != md && p != md_body; p = par[p])
-    if (nt_kind(nt, p) == NK_BlockNode) return 0;
+  for (int p = par[id]; p >= 0 && p != md && p != md_body; p = par[p]) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_BlockNode || pk == NK_DefNode || pk == NK_LambdaNode) return 0;
+  }
   const char *leaf = class_def_name(nt, md);
   if (!leaf) return 0;
   /* A query on the defining module itself (or a constant that may alias it)

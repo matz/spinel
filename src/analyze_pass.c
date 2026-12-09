@@ -16589,6 +16589,284 @@ static int widen_reaching_literals_poly(Compiler *c, int bexpr) {
    call node, so the parameter settled on Integer and the coerce path then read
    a Money pointer out of the pair as a raw integer -- a pointer-sized number
    that changed between runs (#3491). */
+/* Collect a sound superset of classes k for which call_target(c, id, k, nm, 0, NULL)
+   may resolve to a scope (with an unseeded non-poly param 0 when only_nonpoly_p0 is set).
+   Used when ct_version_named(c, nm) is true or comp_name_responders_nodep is unavailable,
+   so callers never fall back to scanning all c->nclasses classes per POLY operator call. */
+static void bcop_collect_cand_classes(Compiler *c, const char *nm, int only_nonpoly_p0, int table_only,
+                                      int *buf, int buf_cap, int **out_k, int *out_n, int *out_all) {
+  *out_k = buf;
+  *out_n = 0;
+  *out_all = 0;
+  if (c->nclasses <= 0) return;
+  const NodeTable *nt = c->nt;
+  ANameHash targets;
+  memset(&targets, 0, sizeof targets);
+  anh_add(&targets, nm);
+  for (int more = 1; more; ) {
+    more = 0;
+    for (int k = 0; k < c->nclasses; k++) {
+      const ClassInfo *cl = &c->classes[k];
+      for (int a = 0; a < cl->naliases; a++) {
+        const char *an = cl->alias_new[a], *on = cl->alias_old[a];
+        if (an && on && anh_has(&targets, an) && !anh_has(&targets, on)) {
+          anh_add(&targets, on);
+          more = 1;
+        }
+      }
+    }
+  }
+  uint8_t *sc_hit = sp_xcalloc((size_t)c->nscopes + 1, 1);
+  for (int s = 0; s < c->nscopes; s++) {
+    Scope *sc = &c->scopes[s];
+    if (sc->is_cmethod) continue;
+    const char *un = comp_scope_user_name(sc);
+    if ((sc->name && anh_has(&targets, sc->name)) || (un && anh_has(&targets, un))) {
+      sc_hit[s] = 1;
+      continue;
+    }
+    /* alias_capture_earlier_def may rename sc->name without setting shadow_user;
+       check the defining AST node's original method name as well. */
+    if (sc->def_node >= 0 && sc->def_node < nt->count) {
+      NodeKind dk = nt_kind(nt, sc->def_node);
+      const char *dn = NULL;
+      if (dk == NK_DefNode) {
+        dn = nt_str(nt, sc->def_node, "name");
+      } else if (dk == NK_CallNode) {
+        int an = 0;
+        const int *av = nt_call_args(nt, sc->def_node, &an);
+        if (av && an >= 1) {
+          NodeKind ak = nt_kind(nt, av[0]);
+          if (ak == NK_SymbolNode) dn = nt_str(nt, av[0], "value");
+          else if (ak == NK_StringNode) dn = nt_str(nt, av[0], "content");
+        }
+      }
+      if (dn && anh_has(&targets, dn)) sc_hit[s] = 1;
+    }
+  }
+  for (int i = 0; i < c->nver_entries; i++) {
+    int es = c->ver_entries[i].scope;
+    if (es >= 0 && es < c->nscopes && !c->scopes[es].is_cmethod &&
+        c->ver_entries[i].name && anh_has(&targets, c->ver_entries[i].name))
+      sc_hit[es] = 1;
+  }
+  uint8_t *k_hit = sp_xcalloc((size_t)c->nclasses, 1);
+  int any_seed = 0;
+  if (!table_only) {
+    for (int i = 0; i < c->nver_pins && !*out_all; i++) {
+      int pn = c->ver_pins[i].node, ps = c->ver_pins[i].scope;
+      if (ps < 0 || ps >= c->nscopes || pn < 0 || pn >= nt->count) continue;
+      if (nt_kind(nt, pn) != NK_CallNode) continue;
+      const char *pnm = nt_str(nt, pn, "name");
+      if (!pnm || !sp_streq(pnm, nm)) continue;
+      Scope *sc = &c->scopes[ps];
+      if (sc->is_cmethod) continue;
+      if (only_nonpoly_p0) {
+        if (sc->nparams < 1 || !sc->pnames[0]) continue;
+        LocalVar *p = scope_local(sc, sc->pnames[0]);
+        if (!p || p->rbs_seeded || p->type == TY_POLY) continue;
+      }
+      sc_hit[ps] = 1;
+      /* ct_pin_below can also bind ancestors of sc->class_id; mark them too. */
+      int mc = sc->class_id;
+      if (mc < 0 || mc >= c->nclasses || (c->classes[mc].name && is_object_root(c->classes[mc].name))) {
+        *out_all = 1;
+        break;
+      }
+      for (int a = mc, d = 0; a >= 0 && a < c->nclasses && d < 64; a = c->classes[a].parent, d++) {
+        if (c->classes[a].name && is_object_root(c->classes[a].name)) { *out_all = 1; break; }
+        k_hit[a] = 1;
+        any_seed = 1;
+      }
+    }
+  }
+  for (int s = 0; s < c->nscopes && !*out_all; s++) {
+    if (!sc_hit[s]) continue;
+    Scope *sc = &c->scopes[s];
+    if (only_nonpoly_p0) {
+      if (sc->nparams < 1 || !sc->pnames[0]) continue;
+      LocalVar *p = scope_local(sc, sc->pnames[0]);
+      if (!p || p->rbs_seeded || p->type == TY_POLY) continue;
+    }
+    int mc = sc->class_id;
+    if (mc < 0 || mc >= c->nclasses || (c->classes[mc].name && is_object_root(c->classes[mc].name))) {
+      *out_all = 1;
+      break;
+    }
+    k_hit[mc] = 1;
+    any_seed = 1;
+  }
+  if (!*out_all && any_seed) {
+    for (int more = 1; more; ) {
+      more = 0;
+      for (int k = 0; k < c->nclasses; k++) {
+        if (k_hit[k]) continue;
+        const ClassInfo *ci = &c->classes[k];
+        int hit = (ci->parent >= 0 && ci->parent < c->nclasses && k_hit[ci->parent]);
+        for (int mi = 0; !hit && mi < ci->nincluded_mods; mi++)
+          if (ci->included_mods[mi] >= 0 && ci->included_mods[mi] < c->nclasses && k_hit[ci->included_mods[mi]])
+            hit = 1;
+        for (int mi = 0; !hit && mi < ci->nprepended_mods; mi++)
+          if (ci->prepended_mods[mi] >= 0 && ci->prepended_mods[mi] < c->nclasses && k_hit[ci->prepended_mods[mi]])
+            hit = 1;
+        if (hit) { k_hit[k] = 1; more = 1; }
+      }
+    }
+    /* If any root class (Object/Kernel/BasicObject) became marked via module include/prepend,
+       any class may inherit it. */
+    for (int k = 0; k < c->nclasses; k++)
+      if (k_hit[k] && c->classes[k].name && is_object_root(c->classes[k].name)) { *out_all = 1; break; }
+  }
+  if (!*out_all) {
+    int cnt = 0;
+    for (int k = 0; k < c->nclasses; k++) if (k_hit[k]) cnt++;
+    int *res = cnt > buf_cap ? sp_xmalloc(sizeof(int) * (size_t)cnt) : buf;
+    int pos = 0;
+    for (int k = 0; k < c->nclasses; k++) if (k_hit[k]) res[pos++] = k;
+    *out_k = res;
+    *out_n = cnt;
+  }
+  free(k_hit);
+  free(sc_hit);
+  anh_free(&targets);
+}
+
+/* An operator reached through a POLY receiver goes out to the runtime's
+   user-binop dispatch, which hands the argument over boxed -- it cannot know
+   what the argument is. So the operator's parameter has to be able to hold
+   anything: typed from the one call site the compiler could resolve, the
+   dispatch arm was guarded on that argument's class and a call with any
+   other argument fell through to NoMethodError on a method the class
+   defines (#3511). Only the operators of classes the receiver can hold,
+   as the dispatch's own arms are (cls_fact_excludes, #8530): `q + 1` on a
+   value that is only ever an Integer or a String boxed every program
+   class's `+` parameter, and each `v + w` on a Vector went boxed with it. */
+static int bcop_widen_arith_ops(Compiler *c, const char *const *arith_ops, int narith) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  for (int oi = 0; oi < narith; oi++) {
+    const char *nm = arith_ops[oi];
+    int versioned = ct_version_named(c, nm);
+    int nresp = -1;
+    const int *resp = versioned ? NULL : comp_name_responders_nodep(c, nm, 0, &nresp);
+    if (!versioned && nresp == 0) continue;
+    int act_buf[64], *act_k = act_buf, nact = 0, all_k = 0;
+    LocalVar *act_p_buf[64], **act_p = NULL;
+    int resp_direct = resp && nresp > 0;
+    if (resp_direct) {
+      for (int ri = 0; ri < nresp; ri++) {
+        int mi = resp[2 * ri + 1];
+        if (mi < 0) continue;
+        Scope *m = &c->scopes[mi];
+        if (m->mixin_guarded || m->entry || m->versioned) { resp_direct = 0; break; }
+      }
+    }
+    if (resp_direct) {
+      if (nresp > 64) {
+        act_k = sp_xmalloc(sizeof(int) * (size_t)nresp);
+        act_p = sp_xmalloc(sizeof(LocalVar *) * (size_t)nresp);
+      } else {
+        act_p = act_p_buf;
+      }
+      for (int ri = 0; ri < nresp; ri++) {
+        int k = resp[2 * ri];
+        int mi = resp[2 * ri + 1];
+        if (mi < 0) continue;
+        Scope *m = &c->scopes[mi];
+        if (m->nparams < 1 || !m->pnames[0]) continue;
+        LocalVar *p = scope_local(m, m->pnames[0]);
+        if (!p || p->rbs_seeded || p->type == TY_POLY) continue;
+        act_k[nact] = k;
+        act_p[nact] = p;
+        nact++;
+      }
+      if (nact == 0) {
+        if (act_k != act_buf) free(act_k);
+        if (act_p != act_p_buf) free(act_p);
+        continue;
+      }
+    } else {
+      bcop_collect_cand_classes(c, nm, 1, 0, act_buf, 64, &act_k, &nact, &all_k);
+      if (!all_k && nact == 0) {
+        if (act_k != act_buf) free(act_k);
+        continue;
+      }
+    }
+    for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
+      if (act_p && nact == 0) break;
+      if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
+      int recv = nt_ref(nt, id, "receiver");
+      if (recv < 0) continue;
+      int ca = nt_ref(nt, id, "arguments");
+      int argc = 0; if (ca >= 0) nt_arr(nt, ca, "arguments", &argc);
+      if (argc != 1) continue;
+      NodeKind rk = nt_kind(nt, recv);
+      if (rk == NK_StringNode || rk == NK_IntegerNode || rk == NK_FloatNode || rk == NK_SymbolNode ||
+          rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_TrueNode || rk == NK_FalseNode ||
+          rk == NK_NilNode || rk == NK_InterpolatedStringNode || rk == NK_RegularExpressionNode ||
+          rk == NK_LambdaNode) continue;
+      if (rk == NK_LocalVariableReadNode && nt_int(nt, recv, "depth", 0) == 0) {
+        Scope *sc = comp_scope_of(c, recv);
+        const char *ln = nt_str(nt, recv, "name");
+        LocalVar *lv = (sc && ln) ? scope_local(sc, ln) : NULL;
+        if (lv && lv->type != TY_POLY && lv->type != TY_UNKNOWN) continue;
+      }
+      if (!all_k) {
+        int any_k = 0;
+        for (int i = 0; i < nact; ) {
+          if (act_p && act_p[i]->type == TY_POLY) {
+            act_k[i] = act_k[--nact];
+            act_p[i] = act_p[nact];
+            continue;
+          }
+          if (!cls_fact_excludes(c, recv, act_k[i])) { any_k = 1; break; }
+          i++;
+        }
+        if (!any_k) continue;
+        if (infer_type(c, recv) != TY_POLY) continue;
+        for (int i = 0; i < nact; ) {
+          if (act_p && act_p[i]->type == TY_POLY) {
+            act_k[i] = act_k[--nact];
+            act_p[i] = act_p[nact];
+            continue;
+          }
+          int k = act_k[i];
+          if (cls_fact_excludes(c, recv, k)) { i++; continue; }
+          int mi = call_target(c, id, k, nm, 0, NULL);
+          if (mi < 0) { i++; continue; }
+          Scope *m = &c->scopes[mi];
+          if (m->nparams < 1 || !m->pnames[0]) { i++; continue; }
+          LocalVar *p = scope_local(m, m->pnames[0]);
+          if (!p || p->rbs_seeded || p->type == TY_POLY) { i++; continue; }
+          lv_set_type(p, TY_POLY); changed = 1;
+          if (act_p && act_p[i]->type == TY_POLY) {
+            act_k[i] = act_k[--nact];
+            act_p[i] = act_p[nact];
+            continue;
+          }
+          i++;
+        }
+      }
+      else {
+        if (infer_type(c, recv) != TY_POLY) continue;
+        for (int k = 0; k < c->nclasses; k++) {
+          if (cls_fact_excludes(c, recv, k)) continue;
+          int mi = call_target(c, id, k, nm, 0, NULL);
+          if (mi < 0) continue;
+          Scope *m = &c->scopes[mi];
+          if (m->nparams < 1 || !m->pnames[0]) continue;
+          LocalVar *p = scope_local(m, m->pnames[0]);
+          if (!p || p->rbs_seeded || p->type == TY_POLY) continue;
+          lv_set_type(p, TY_POLY); changed = 1;
+        }
+      }
+    }
+    if (act_k != act_buf) free(act_k);
+    if (act_p && act_p != act_p_buf) free(act_p);
+  }
+  return changed;
+}
+
 int bind_coerce_operator_params(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -16717,94 +16995,9 @@ int bind_coerce_operator_params(Compiler *c) {
       }
     }
   }
-  /* An operator reached through a POLY receiver goes out to the runtime's
-     user-binop dispatch, which hands the argument over boxed -- it cannot know
-     what the argument is. So the operator's parameter has to be able to hold
-     anything: typed from the one call site the compiler could resolve, the
-     dispatch arm was guarded on that argument's class and a call with any
-     other argument fell through to NoMethodError on a method the class
-     defines (#3511). Only the operators of classes the receiver can hold,
-     as the dispatch's own arms are (cls_fact_excludes, #8530): `q + 1` on a
-     value that is only ever an Integer or a String boxed every program
-     class's `+` parameter, and each `v + w` on a Vector went boxed with it. */
-  for (int oi = 0; oi < narith; oi++) {
-    const char *nm = arith_ops[oi];
-    int versioned = ct_version_named(c, nm);
-    int nresp = -1;
-    const int *resp = versioned ? NULL : comp_name_responders_nodep(c, nm, 0, &nresp);
-    if (!versioned && nresp == 0) continue;
-    int act_buf[64], *act_k = act_buf, nact = 0;
-    if (resp && nresp > 0) {
-      if (nresp > 64) act_k = sp_xmalloc(sizeof(int) * (size_t)nresp);
-      for (int ri = 0; ri < nresp; ri++) {
-        int k = resp[2 * ri];
-        int mi = resp[2 * ri + 1];
-        if (mi < 0) continue;
-        Scope *m = &c->scopes[mi];
-        if (m->nparams < 1 || !m->pnames[0]) continue;
-        LocalVar *p = scope_local(m, m->pnames[0]);
-        if (!p || p->rbs_seeded || p->type == TY_POLY) continue;
-        act_k[nact++] = k;
-      }
-      if (nact == 0) {
-        if (act_k != act_buf) free(act_k);
-        continue;
-      }
-    }
-    for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
-      if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
-      int recv = nt_ref(nt, id, "receiver");
-      if (recv < 0) continue;
-      int ca = nt_ref(nt, id, "arguments");
-      int argc = 0; if (ca >= 0) nt_arr(nt, ca, "arguments", &argc);
-      if (argc != 1) continue;
-      NodeKind rk = nt_kind(nt, recv);
-      if (rk == NK_StringNode || rk == NK_IntegerNode || rk == NK_FloatNode || rk == NK_SymbolNode ||
-          rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_TrueNode || rk == NK_FalseNode ||
-          rk == NK_NilNode || rk == NK_InterpolatedStringNode || rk == NK_RegularExpressionNode ||
-          rk == NK_LambdaNode) continue;
-      if (rk == NK_LocalVariableReadNode && nt_int(nt, recv, "depth", 0) == 0) {
-        Scope *sc = comp_scope_of(c, recv);
-        const char *ln = nt_str(nt, recv, "name");
-        LocalVar *lv = (sc && ln) ? scope_local(sc, ln) : NULL;
-        if (lv && lv->type != TY_POLY && lv->type != TY_UNKNOWN) continue;
-      }
-      if (resp && nresp > 0) {
-        int any_k = 0;
-        for (int i = 0; i < nact; i++)
-          if (!cls_fact_excludes(c, recv, act_k[i])) { any_k = 1; break; }
-        if (!any_k) continue;
-        if (infer_type(c, recv) != TY_POLY) continue;
-        for (int i = 0; i < nact; i++) {
-          int k = act_k[i];
-          if (cls_fact_excludes(c, recv, k)) continue;
-          int mi = call_target(c, id, k, nm, 0, NULL);
-          if (mi < 0) continue;
-          Scope *m = &c->scopes[mi];
-          if (m->nparams < 1 || !m->pnames[0]) continue;
-          LocalVar *p = scope_local(m, m->pnames[0]);
-          if (!p || p->rbs_seeded || p->type == TY_POLY) continue;
-          lv_set_type(p, TY_POLY); changed = 1;
-        }
-      }
-      else {
-        if (infer_type(c, recv) != TY_POLY) continue;
-        for (int k = 0; k < c->nclasses; k++) {
-          if (cls_fact_excludes(c, recv, k)) continue;
-          int mi = call_target(c, id, k, nm, 0, NULL);
-          if (mi < 0) continue;
-          Scope *m = &c->scopes[mi];
-          if (m->nparams < 1 || !m->pnames[0]) continue;
-          LocalVar *p = scope_local(m, m->pnames[0]);
-          if (!p || p->rbs_seeded || p->type == TY_POLY) continue;
-          lv_set_type(p, TY_POLY); changed = 1;
-        }
-      }
-    }
-    if (act_k != act_buf) free(act_k);
-  }
+  changed |= bcop_widen_arith_ops(c, arith_ops, narith);
   if (has_coerce_def && ncoerce > 0) {
-    int ccls_buf[64], *ccls = ccls_buf, nccls = 0;
+    int ccls_buf[64], *ccls = ccls_buf, nccls = 0, all_c = 0;
     int coerce_ver = ct_version_named(c, coerce_nm);
     int have_ccls = 0;
     if (!coerce_ver) {
@@ -16816,9 +17009,13 @@ int bind_coerce_operator_params(Compiler *c) {
         for (int ri = 0; ri < ncr; ri++) ccls[nccls++] = cr[2 * ri];
       }
     }
+    if (!have_ccls) {
+      bcop_collect_cand_classes(c, coerce_nm, 0, 1, ccls_buf, 64, &ccls, &nccls, &all_c);
+      have_ccls = !all_c;
+    }
     for (int oi = 0; oi < ncoerce; oi++) {
       const char *nm = coerce_ops[oi];
-      if (!coerce_ver && have_ccls && nccls == 0) break;
+      if (have_ccls && nccls == 0) break;
       for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
         if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
         int recv = nt_ref(nt, id, "receiver");
@@ -16840,7 +17037,7 @@ int bind_coerce_operator_params(Compiler *c) {
           LocalVar *lv = (sc && ln) ? scope_local(sc, ln) : NULL;
           if (lv && !ty_is_object(lv->type) && lv->type != TY_POLY && lv->type != TY_UNKNOWN) continue;
         }
-        if (!coerce_ver && have_ccls) {
+        if (have_ccls) {
           int any_c = 0;
           for (int i = 0; i < nccls; i++)
             if (!cls_fact_excludes(c, argv[0], ccls[i])) { any_c = 1; break; }

@@ -1,0 +1,24 @@
+2
+7
+8
+:none
+11
+[:mid, :other, :deep]
+4
+:other
+NoMethodError: undefined method 'with_arg' for an instance of Leaf
+NoMethodError: undefined method 'two' for an instance of Leaf
+106
+[:other]
+NoMethodError: undefined method 'two' for an instance of Leaf
+11
+12
+NoMethodError: undefined method 'with_arg' for an instance of Leaf
+8
+6
+[:mid, :other, :deep]
+["k"]
+["x", "y"]
+["a", "b"]
+7
+NoMethodError: private method 'select' called for an instance of KLeaf

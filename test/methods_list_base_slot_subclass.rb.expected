@@ -1,0 +1,40 @@
+[:a, :has_b, :own]
+[:b]
+false
+true
+[:start]
+[]
+[]
+false
+false
+false
+false
+true
+[:start]
+[:render]
+[]
+[]
+false
+false
+false
+false
+true
+[:render]
+[:process, :redirect]
+[]
+[]
+true
+true
+false
+false
+true
+[:process, :redirect]
+[:deep]
+[]
+[]
+true
+true
+false
+true
+true
+[:deep]

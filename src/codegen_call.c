@@ -22387,6 +22387,43 @@ int emit_object_methods_reflection(Compiler *c, int id, int recv, int cid, const
   int pid = c->classes[cid].is_singleton_of && !c->classes[cid].is_value_type
             ? c->classes[cid].parent : -1;
   if (pid >= 0 && !an_object_methods_listable(c, id, pid, name)) pid = -1;
+  /* a slot typed as a class may hold an object of a class below it, whose
+     list is its own: the object's class picks the list at run time */
+  if (pid < 0 && !c->classes[cid].is_value_type) {
+    int nd = 0, nk = 0;
+    const int *ds = comp_descendants(c, cid, &nd);
+    int *ks = nd > 0 ? sp_xcalloc((size_t)nd, sizeof *ks) : NULL;
+    for (int i = 0; i < nd; i++) {
+      int k = ds[i];
+      if (!c->classes[k].instantiated) continue;
+      /* (an object of a singleton class lists as the class it was made from
+         until its `def obj.m` runs: listed as that class, as a boxed one is) */
+      if (c->classes[k].is_singleton_of) k = c->classes[k].is_singleton_of - 1;
+      if (k == cid) continue;
+      /* (one that answers the name itself, or whose list is not made here,
+         leaves the class's list for every object, as before) */
+      if (!an_object_methods_listable(c, id, k, name)) { nk = 0; break; }
+      ks[nk++] = ds[i];
+    }
+    if (nk > 0) {
+      int t = ++g_tmp;
+      buf_printf(b, "({ void *_r%d = (void *)(", t);
+      emit_expr(c, recv, b);
+      buf_printf(b, "); sp_PolyArray *_a%d; switch (_r%d ? sp_obj_cls_id_of(_r%d) : -1) {", t, t, t);
+      for (int i = 0; i < nk; i++) {
+        int k = c->classes[ks[i]].is_singleton_of ? c->classes[ks[i]].is_singleton_of - 1 : ks[i];
+        buf_printf(b, " case %d: _a%d = ", ks[i], t);
+        emit_object_methods_list(c, id, k, name, pub, prot, sg, all, arg, b);
+        buf_puts(b, "; break;");
+      }
+      buf_printf(b, " default: _a%d = ", t);
+      emit_object_methods_list(c, id, cid, name, pub, prot, sg, all, arg, b);
+      buf_printf(b, "; break; } _a%d; })", t);
+      free(ks);
+      return 1;
+    }
+    free(ks);
+  }
   int t = ++g_tmp;
   if (pid >= 0) {
     buf_printf(b, "({ void *_r%d = (void *)(", t);

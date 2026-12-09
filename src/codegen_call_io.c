@@ -60,13 +60,12 @@ static void emit_io_readlines_args(Compiler *c, const char *r, const int *pos, i
    block's value, so a `next` value has no slot here either. The block
    parameter `pname` (bound by the caller in its plain slot) is published
    into its cell first when a proc captures it. */
-static void emit_io_loop_body(Compiler *c, int blk, const char *pname, const int *stmts, int n, Buf *b) {
+static void emit_io_loop_body(Compiler *c, int blk, const char *pname, int n, Buf *b) {
   if (pname) emit_param_cell_publish(c, blk, pname, b, 0);
-  /* (a long pass polls first, as a builtin iterator's step does) */
-  emit_step_polls(c, blk >= 0 ? nt_ref(c->nt, blk, "body") : -1, b, 0);
   CgLoopState sv_loop = cg_loop_enter();
   g_ie_next_var = NULL;
-  for (int k = 0; k < n; k++) emit_stmt(c, stmts[k], b, 0);
+  /* (a long pass polls first, as a builtin iterator's step does) */
+  emit_iter_step_lead(c, blk >= 0 ? nt_ref(c->nt, blk, "body") : -1, n, b, 0);
   cg_loop_leave(sv_loop);
 }
 
@@ -2363,7 +2362,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
           const char *bp2 = block_param_name(c, blk2, 0);
           const char *bpn2 = bp2 ? rename_local(bp2) : NULL;
           int bdy2 = nt_ref(nt, blk2, "body");
-          int bbn2 = 0; const int *bbb2 = bdy2 >= 0 ? nt_arr(nt, bdy2, "body", &bbn2) : NULL;
+          int bbn2 = 0; if (bdy2 >= 0) nt_arr(nt, bdy2, "body", &bbn2);
           int is_byte = ia->flag == 1, is_cp = ia->flag == 2;
           int rf2 = ++g_tmp, lt2 = ++g_tmp;
           buf_puts(b, "({ ");
@@ -2387,7 +2386,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
             else buf_printf(b, " %s lv_%s = _t%d;", (is_byte || is_cp) ? "sp_int" : "const char *", bpn2, lt2);
             if (!is_byte && !is_cp) buf_printf(b, " SP_GC_ROOT_STR(lv_%s);", bpn2);
           }
-          emit_io_loop_body(c, blk2, bp2, bbb2, bbn2, b);
+          emit_io_loop_body(c, blk2, bp2, bbn2, b);
           buf_printf(b, " } (sp_File *)_t%d; })", rf2);
           free(rb.p); return 1;
         }
@@ -2399,7 +2398,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
           const char *bp = block_param_name(c, blk, 0);
           const char *bpn = bp ? rename_local(bp) : NULL;
           int bdy = nt_ref(nt, blk, "body");
-          int bbn = 0; const int *bbb = bdy >= 0 ? nt_arr(nt, bdy, "body", &bbn) : NULL;
+          int bbn = 0; if (bdy >= 0) nt_arr(nt, bdy, "body", &bbn);
           int lt = ++g_tmp, rf = ++g_tmp;
           buf_puts(b, "({ ");
           buf_printf(b, "sp_File *_t%d = %s; SP_GC_ROOT(_t%d); ", rf, r, rf);
@@ -2431,7 +2430,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
           if (bpn && file_block_param_poly(c, id, bpn))
             buf_printf(b, " sp_RbVal lv_%s = sp_box_str_new(_t%d); SP_GC_ROOT_RBVAL(lv_%s);", bpn, lt, bpn);
           else if (bpn) emit_line_param_decl(c, id, bpn, lt, b);
-          emit_io_loop_body(c, blk, bp, bbb, bbn, b);
+          emit_io_loop_body(c, blk, bp, bbn, b);
           buf_printf(b, " } (sp_File *)_t%d; })", rf);
           return 1;
         }
@@ -2577,13 +2576,13 @@ int emit_call_handle_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
           const char *bp = block_param_name(c, blk, 0);
           const char *bpn = bp ? rename_local(bp) : NULL;
           int bdy = nt_ref(nt, blk, "body");
-          int bbn = 0; const int *bbb = bdy >= 0 ? nt_arr(nt, bdy, "body", &bbn) : NULL;
+          int bbn = 0; if (bdy >= 0) nt_arr(nt, bdy, "body", &bbn);
           int lt = ++g_tmp;
           buf_puts(b, "({ ");
           buf_printf(b, "const char *_t%d = NULL; SP_GC_ROOT_STR(_t%d);"
                         " while ((_t%d = sp_argf_gets()) != NULL) {", lt, lt, lt);
           if (bpn) emit_line_param_decl(c, id, bpn, lt, b);
-          emit_io_loop_body(c, blk, bp, bbb, bbn, b);
+          emit_io_loop_body(c, blk, bp, bbn, b);
           buf_puts(b, " } (&sp_argf_obj); })");
           return 1;
         }
@@ -2639,7 +2638,7 @@ int emit_call_handle_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
           const char *dbp = block_param_name(c, dblk2, 0);
           const char *dbpn = dbp ? rename_local(dbp) : NULL;
           int dbdy = nt_ref(nt, dblk2, "body");
-          int dbbn = 0; const int *dbbb = dbdy >= 0 ? nt_arr(nt, dbdy, "body", &dbbn) : NULL;
+          int dbbn = 0; if (dbdy >= 0) nt_arr(nt, dbdy, "body", &dbbn);
           int tdh = ++g_tmp, tdn = ++g_tmp;
           buf_puts(b, "({ ");
           buf_printf(b, "sp_Dir *_t%d = %s; SP_GC_ROOT(_t%d); const char *_t%d = NULL; SP_GC_ROOT_STR(_t%d); ",
@@ -2649,7 +2648,7 @@ int emit_call_handle_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
             buf_printf(b, " if (sp_str_eq(_t%d, (&(\"\\xff\" \".\")[1])) ||"
                           " sp_str_eq(_t%d, (&(\"\\xff\" \"..\")[1]))) continue;", tdn, tdn);
           if (dbpn) emit_line_param_decl(c, id, dbpn, tdn, b);
-          emit_io_loop_body(c, dblk2, dbp, dbbb, dbbn, b);
+          emit_io_loop_body(c, dblk2, dbp, dbbn, b);
           buf_printf(b, " } (sp_Dir *)_t%d; })", tdh);
           free(drb.p); return 1;
         }

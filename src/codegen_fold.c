@@ -4641,10 +4641,21 @@ int emit_iter_step_stmts(Compiler *c, int body, Buf *b, int indent, const char *
    reads as the answer, or all of them), after the polls a long pass takes
    (emit_step_polls): for the emitters that write a builtin iterator's step
    in their own C loop. */
-void emit_iter_step_lead(Compiler *c, int body, int n, Buf *b, int indent) {
-  emit_step_polls(c, body, b, indent);
+static void emit_lead_stmts(Compiler *c, int body, int n, Buf *b, int indent) {
   int bn = 0; const int *bb = body >= 0 ? nt_arr(c->nt, body, "body", &bn) : NULL;
   for (int j = 0; j < n && j < bn; j++) emit_stmt(c, bb[j], b, indent);
+}
+static void emit_step_stmts(Compiler *c, int body, int n, Buf *b, int indent) {
+  emit_step_polls(c, body, b, indent);
+  emit_lead_stmts(c, body, n, b, indent);
+}
+void emit_iter_step_lead(Compiler *c, int body, int n, Buf *b, int indent) {
+  emit_block_fresh_locals(c, block_of_body(c, body), b, indent);
+  emit_step_stmts(c, body, n, b, indent);
+}
+void emit_block_lead(Compiler *c, int body, int n, Buf *b, int indent) {
+  emit_block_fresh_locals(c, block_of_body(c, body), b, indent);
+  emit_lead_stmts(c, body, n, b, indent);
 }
 
 /* A step's whole body as statements, its answer dropped, inside the
@@ -4752,7 +4763,7 @@ static void emit_iter_step_open_body(Compiler *c, int block, int want_poly, int 
     return;
   }
   emit_block_locals_reset(c, block, g_pre, indent);
-  emit_iter_step_lead(c, body, bn - 1, g_pre, indent);
+  emit_step_stmts(c, body, bn - 1, g_pre, indent);
 }
 
 static TyKind emit_iter_step_tail_body(Compiler *c, const IterStep *st, Buf *vb);
@@ -5279,7 +5290,7 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
      instead of going through emit_stmts, so reset explicitly) */
   if (block >= 0) emit_block_locals_reset(c, block, g_pre, din);
   if (is_each) {
-    emit_iter_step_lead(c, body, bn, g_pre, din);
+    emit_step_stmts(c, body, bn, g_pre, din);
   }
   else if (collect_pair && block < 0) {   /* to_a / entries */
     emit_indent(g_pre, din); buf_printf(g_pre, "sp_PolyArray_push(_t%d, ", tres);
@@ -6659,11 +6670,20 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     if (spair >= 0) arm_node_infer(c, ARM_SITE_FOLD_PAIR, block, TY_POLY, spair);
     emit_indent(g_pre, g_indent + 1);
     buf_puts(g_pre, "{\n");
+    int celled2 = 0;
+    { Scope *csc3 = comp_scope_of(c, block); int ncl = 0;
+      const char *const *cls3 = nt_scope_locals(nt, block, &ncl);
+      for (int li = 0; csc3 && li < ncl; li++) { LocalVar *cl = scope_local(csc3, cls3[li]); if (cl && cl->is_cell) celled2 = 1; } }
+    const char *root2 = celled2 ? " SP_GC_ROOT_RBVAL(lv_%s);" : "";
     if (gather2) {
       char vals[160];
       snprintf(vals, sizeof vals, "sp_yielded_args(_t%d, sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_iter_elem))",
                tpair2, trecv2, ti2, tpair2);
-      if (p0p) { emit_indent(g_pre, g_indent + 2); buf_printf(g_pre, "sp_RbVal lv_%s;\n", p0p); }
+      if (p0p) {
+        emit_indent(g_pre, g_indent + 2);
+        if (celled2) buf_printf(g_pre, "sp_RbVal lv_%s = sp_box_nil(); SP_GC_ROOT_RBVAL(lv_%s);\n", p0p, p0p);
+        else buf_printf(g_pre, "sp_RbVal lv_%s;\n", p0p);
+      }
       emit_boxed_step_binds(c, block, vals, g_pre, g_indent + 2, 0);
     }
     else if (p0p && np2 >= 2 && !has_rest2 && !block_param_is_multi(c, block, 0)) {
@@ -6681,25 +6701,35 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
       int te3 = ++g_tmp;
       tpacked2 = ++g_tmp;
       emit_indent(g_pre, g_indent + 2);
-      buf_printf(g_pre, "sp_RbVal _t%d = sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_iter_elem);\n",
+      buf_printf(g_pre, "sp_RbVal _t%d = sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_iter_elem);",
                  te3, trecv2, ti2, tpair2);
+      if (celled2) buf_printf(g_pre, " SP_GC_ROOT_RBVAL(_t%d);", te3);
+      buf_puts(g_pre, "\n");
       emit_indent(g_pre, g_indent + 2);
       buf_printf(g_pre, "int _t%d = sp_yielded_packed(_t%d, _t%d);\n", tpacked2, tpair2, te3);
       emit_indent(g_pre, g_indent + 2);
-      buf_printf(g_pre, "sp_RbVal lv_%s = sp_yielded_first(_t%d, _t%d);\n", p0p, tpair2, te3);
+      buf_printf(g_pre, "sp_RbVal lv_%s = sp_yielded_first(_t%d, _t%d);", p0p, tpair2, te3);
+      buf_printf(g_pre, root2, p0p);
+      buf_puts(g_pre, "\n");
       emit_indent(g_pre, g_indent + 2);
-      buf_printf(g_pre, "sp_RbVal lv_%s = _t%d ? sp_poly_arr_get(_t%d, 1) : sp_box_nil();\n",
-                 rename_local(nt_str(nt, block, "sym_proc_arg")), tpacked2, te3);
+      { const char *sp2 = rename_local(nt_str(nt, block, "sym_proc_arg"));
+        buf_printf(g_pre, "sp_RbVal lv_%s = _t%d ? sp_poly_arr_get(_t%d, 1) : sp_box_nil();", sp2, tpacked2, te3);
+        buf_printf(g_pre, root2, sp2);
+        buf_puts(g_pre, "\n"); }
     }
     else if (p0p && tpair2) {
       emit_indent(g_pre, g_indent + 2);
-      buf_printf(g_pre, "sp_RbVal lv_%s = sp_yielded_first(_t%d, sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_iter_elem));\n",
+      buf_printf(g_pre, "sp_RbVal lv_%s = sp_yielded_first(_t%d, sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_iter_elem));",
                  p0p, tpair2, trecv2, ti2, tpair2);
+      buf_printf(g_pre, root2, p0p);
+      buf_puts(g_pre, "\n");
     }
     else if (p0p) {
       emit_indent(g_pre, g_indent + 2);
-      buf_printf(g_pre, "sp_RbVal lv_%s = sp_poly_iter_elem(_t%d, _t%d);\n",
+      buf_printf(g_pre, "sp_RbVal lv_%s = sp_poly_iter_elem(_t%d, _t%d);",
                  p0p, trecv2, ti2);
+      buf_printf(g_pre, root2, p0p);
+      buf_puts(g_pre, "\n");
     }
     else if (!has_rest2) {
       emit_indent(g_pre, g_indent + 2);

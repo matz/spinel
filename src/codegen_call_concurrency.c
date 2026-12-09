@@ -517,7 +517,7 @@ int emit_call_synchronize_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       emit_block_value_into(c, blk, dest, !scalar || rr.kind == RK_BOXED, 0);
       cg_pre_leave(sv_pre);
     }
-    for (int k = 0; !via_next && k < bbn - 1; k++) emit_stmt(c, bbb[k], b, 0);
+    if (!via_next) emit_block_lead(c, bdy, bbn - 1, b, 0);
     if (bbn > 0 && !via_next) {
       Repr ltyr = repr_of(c, bbb[bbn-1]);
       TyKind lty = ltyr.as_ty;

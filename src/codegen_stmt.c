@@ -8872,6 +8872,7 @@ static int emit_when_lambda_inline(Compiler *c, int cond, int t, int th, TyKind 
     LocalVar *plv = ls ? scope_local(ls, lpnm) : NULL;
     TyKind lt = plv ? plv->type : TY_UNKNOWN;
     char tt[24]; snprintf(tt, sizeof tt, "_t%d", t);
+    emit_param_cell_fresh(c, cond, lpnm, b, 0);
     pm_bind_lhs(c, cond, lpnm, b);
     (void)subj;
     /* A handle-backed lambda parameter reads the rooted scrutinee handle when
@@ -8899,6 +8900,7 @@ static int emit_when_lambda_inline(Compiler *c, int cond, int t, int th, TyKind 
     else buf_puts(b, tt);
     buf_puts(b, "; ");
   }
+  emit_block_fresh_locals(c, cond, b, 0);
   for (int k9 = 0; k9 < lbn - 1; k9++) emit_stmt(c, lbb[k9], b, 0);
   /* what the condition hoists (a Range receiver's temp) reads the parameter:
      it runs here, after the binding, not ahead of the case */
@@ -15250,6 +15252,7 @@ void emit_stmt(Compiler *c, int id, Buf *b, int indent) {
   emit_trace_node(c, id, 's');
 #endif
   if (g_repr_check) repr_check_ask(c, id);
+  if (nt_int(c->nt, id, "reset_blk", 0) > 0) { emit_spliced_block_fresh_locals(c, (int)nt_int(c->nt, id, "reset_blk", 0) - 1, b, indent); return; }
   /* Evaluate constant arguments of a guarded method-body `extend` before any
      of its activation cells are written (and even if the cell write itself is
      dropped), so an uninitialized constant raises NameError without activating

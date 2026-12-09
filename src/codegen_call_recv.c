@@ -34,15 +34,15 @@ static const char *raise_tail_c(Compiler *c, int id, TyKind t) { return oint_kin
    `lead_always` 0 (`delete`) leaves the leading statements out of a block
    that has a `next`: spliced here, that `next` would be a C `continue`, which
    is not a loop's. */
-static void emit_fallback_block_value(Compiler *c, const int *bb, int bn, const char *bind,
+static void emit_fallback_block_value(Compiler *c, int body, const char *bind,
                                       int boxed, const char *empty, int lead_always, Buf *b) {
+  int bn = 0; const int *bb = body >= 0 ? nt_arr(c->nt, body, "body", &bn) : NULL;
   buf_puts(b, "({ ");
   if (bind) buf_puts(b, bind);
   int lead = 1;
   if (!lead_always)
     for (int k = 0; k < bn; k++) if (subtree_has_own_next(c->nt, bb[k])) lead = 0;
-  if (lead)
-    for (int k = 0; k < bn - 1; k++) emit_stmt(c, bb[k], b, 0);
+  emit_block_lead(c, body, lead ? bn - 1 : 0, b, 0);
   /* a block that ends in `return` leaves the method there: the return is
      a statement, and the value after it is never read */
   if (lead && bn > 0 && nt_kind(c->nt, bb[bn - 1]) == NK_ReturnNode) {
@@ -3353,7 +3353,7 @@ else {
     int dblk = nt_ref(nt, id, "block");
     if (dblk >= 0 && nt_kind(nt, dblk) == NK_BlockNode) {
       int dbody = nt_ref(nt, dblk, "body");
-      int dbn = 0; const int *dbb = dbody >= 0 ? nt_arr(nt, dbody, "body", &dbn) : NULL;
+      int dbn = 0; if (dbody >= 0) nt_arr(nt, dbody, "body", &dbn);
       if (value_obj_compares(c, argv[0])) {
         unsupported_feature(c, id, "Array#delete of a user object defining == from a typed Array");
         { *out = 0; return 1; }
@@ -3365,7 +3365,7 @@ else {
         Buf nbind; memset(&nbind, 0, sizeof nbind);
         if (dp0 && block_param_is_boxed(c, dblk, id, dp0)) { buf_printf(&nbind, "lv_%s = ", rename_local(dp0)); emit_boxed(c, argv[0], &nbind); buf_puts(&nbind, "; "); }
         else { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "); "); }
-        emit_fallback_block_value(c, dbb, dbn, nbind.p, 1, "sp_box_nil()", 0, b);
+        emit_fallback_block_value(c, dbody, nbind.p, 1, "sp_box_nil()", 0, b);
         free(nbind.p);
         buf_puts(b, "; })");
         { *out = 1; return 1; }
@@ -3425,7 +3425,7 @@ else {
           emit_expr(c, argv[0], b);
           buf_printf(b, ")); _t%d ? SP_SEBOX(_t%d) : ", tdr, tdr);
         }
-        emit_fallback_block_value(c, dbb, dbn, dpbind.p, 1, "sp_box_nil()", 0, b);
+        emit_fallback_block_value(c, dbody, dpbind.p, 1, "sp_box_nil()", 0, b);
         free(dpbind.p);
         buf_puts(b, "; })");
         if (held[0]) buf_puts(b, "; })");
@@ -4021,7 +4021,6 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
       const char *fp0 = fvarg ? NULL : block_param_name(c, fblk, 0);
       const char *fp0r = fp0 ? rename_local(fp0) : NULL;
       int fbody = fvarg ? -1 : nt_ref(nt, fblk, "body");
-      int fbn = 0; const int *fbb = fbody >= 0 ? nt_arr(nt, fbody, "body", &fbn) : NULL;
       int tr = ++g_tmp, to = ++g_tmp, tpa = -1;
       buf_printf(b, "({ sp_%sArray *_t%d = ", an, tr); emit_expr(c, recv, b);
       /* the receiver is rooted across the fallback calls, as the result is */
@@ -4058,7 +4057,7 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
         buf_printf(b, "sp_PolyArray_push(_t%d, ", to);
         /* Build the fallback value after binding the missing index; its
            literal setup must stay inside this out-of-range branch. */
-        emit_fallback_block_value(c, fbb, fbn, bind.p, 1, "sp_box_nil()", 1, b);
+        emit_fallback_block_value(c, fbody, bind.p, 1, "sp_box_nil()", 1, b);
         buf_puts(b, "); }\nelse { ");
         }
         free(bind.p);
@@ -4521,7 +4520,7 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
     if (dblk >= 0 && nt_kind(nt, dblk) == NK_BlockNode) {
       /* delete(v) { not-found value }: yield the block's value on a miss */
       int dbody = nt_ref(nt, dblk, "body");
-      int dbn = 0; const int *dbb = dbody >= 0 ? nt_arr(nt, dbody, "body", &dbn) : NULL;
+      int dbn = 0; if (dbody >= 0) nt_arr(nt, dbody, "body", &dbn);
       if (dbn >= 1) {
         Buf rb; int ch = hold_recv_open(c, recv, 0, "sp_PolyArray *", "SP_GC_ROOT", b, &rb);
         int tdr = ++g_tmp, tdn = ++g_tmp;
@@ -4533,7 +4532,7 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
         const char *pp0 = block_param_name(c, dblk, 0);
         if (pp0 && block_param_is_boxed(c, dblk, id, pp0)) buf_printf(&pbind, "lv_%s = _t%d; ", rename_local(pp0), tdn);
         buf_printf(b, " _t%d.tag != SP_TAG_NIL ? _t%d : ", tdr, tdr);
-        emit_fallback_block_value(c, dbb, dbn, pbind.p, 1, "sp_box_nil()", 0, b);
+        emit_fallback_block_value(c, dbody, pbind.p, 1, "sp_box_nil()", 0, b);
         free(pbind.p);
         buf_puts(b, "; })");
         if (ch) buf_puts(b, "; })");
@@ -6675,7 +6674,7 @@ static void emit_blk_value_as(Compiler *c, int blk, TyKind vt, Buf *b) {
      this pair: hoisted to the enclosing statement it ran once, before the
      merge loop, on the parameters' initial nil. */
   Buf *saved_pre = g_pre; g_pre = b;
-  for (int k = 0; k < bn - 1; k++) emit_stmt(c, bb[k], b, 0);
+  emit_block_lead(c, bbody, bn - 1, b, 0);
   /* a block that ends in `return` leaves the method there (the inlined
      body's own return): a statement, after which no value is read */
   if (bval >= 0 && nt_kind(nt, bval) == NK_ReturnNode) {
@@ -6732,7 +6731,7 @@ static void emit_blk_value_as_o(Compiler *c, int blk, TyKind vt, Buf *b) {
   int bval = bn > 0 ? bb[bn - 1] : -1;
   buf_puts(b, "({ ");
   Buf *saved_pre = g_pre; g_pre = b;
-  for (int k = 0; k < bn - 1; k++) emit_stmt(c, bb[k], b, 0);
+  emit_block_lead(c, bbody, bn - 1, b, 0);
   if (bval >= 0 && nt_kind(nt, bval) == NK_ReturnNode) {   /* as emit_blk_value_as */
     emit_stmt(c, bval, b, 0);
     g_pre = saved_pre;
@@ -6857,6 +6856,7 @@ static int emit_merge_block_boxed(Compiler *c, int id, int recv, int arg, int mb
       free(nv.p);
     }
     else { Buf *saved_pre = g_pre; g_pre = b;
+      emit_block_fresh_locals(c, mblk, b, 0);
       for (int j = 0; j < mbn - 1; j++) { emit_stmt(c, mbb[j], b, 0); buf_puts(b, " "); }
       /* the tail's own prelude (an interpolation temp) has to land BEFORE
          the set call, so render the value into its own buffer while g_pre
@@ -7763,7 +7763,7 @@ else {
             }
             free(fv.p);
           }
-          emit_fallback_block_value(c, bb, bn, fbind.p,
+          emit_fallback_block_value(c, bbody, fbind.p,
                                     (vt == TY_POLY || mismatch) && bvt != TY_POLY,
                                     (vt == TY_POLY || mismatch) ? "sp_box_nil()" : default_value_from_compiler(c, vt), 1, b);
           free(fbind.p);
@@ -8195,7 +8195,7 @@ else {
              (#3100 follow-up). */
           Buf lpre = {0}, lval = {0};
           Buf *saved_pre = g_pre; g_pre = &lpre;
-          for (int k = 0; k < bn - 1; k++) emit_stmt(c, bb[k], &lval, 0);
+          emit_block_lead(c, bbody, bn - 1, &lval, 0);
           if (bval >= 0) {
             if (repr_of(c, bval).kind != RK_BOXED) emit_boxed(c, bval, &lval);
             else emit_expr(c, bval, &lval);
@@ -8453,7 +8453,6 @@ else {
         int hd_blk = nt_ref(nt, id, "block");
         const char *dp0 = block_param_name(c, hd_blk, 0);
         int hdb = nt_ref(nt, hd_blk, "body");
-        int hdn = 0; const int *hdv = hdb >= 0 ? nt_arr(nt, hdb, "body", &hdn) : NULL;
         int tvv = ++g_tmp;
         buf_printf(b, "; sp_RbVal _t%d; if (sp_%sHash_has_key(_t%d, _t%d)) { _t%d = ",
                    tvv, hn, th, tk, tvv);
@@ -8470,7 +8469,7 @@ else {
           buf_puts(&dbind, "; ");
         }
         buf_printf(b, " _t%d = ", tvv);
-        emit_fallback_block_value(c, hdv, hdn, dbind.p, 1, "sp_box_nil()", 0, b);
+        emit_fallback_block_value(c, hdb, dbind.p, 1, "sp_box_nil()", 0, b);
         free(dbind.p);
         buf_puts(b, "; }");
         buf_printf(b, " _t%d; })", tvv);

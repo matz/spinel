@@ -1610,7 +1610,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
     const char *sv_cser = g_brk_ser_var; g_brk_ser_var = NULL;
     int body = nt_ref(nt, blk, "body");
     int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-    for (int k = 0; k < bn - 1; k++) emit_stmt(c, bb[k], g_pre, g_indent + 1);
+    emit_block_lead(c, body, bn - 1, g_pre, g_indent + 1);
     if (bn > 0) {
       int last = bb[bn - 1];
       const char *lnm = nt_kind(nt, last) == NK_CallNode ? nt_str(nt, last, "name") : NULL;
@@ -2232,16 +2232,16 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
                   buf_printf(b, "const char *lv_%s = _t%d; (void)lv_%s; ",
                              rename_local(dp0), t1, rename_local(dp0));
               }
-              for (int k = 0; k < dbn - 1; k++) emit_stmt(c, dbb[k], b, 0);
-              if (dval >= 0 && dhandle) {
-                buf_printf(b, "_t%d = ", result);
-                emit_strbuf_handle_of(c, dval, b);
-                buf_puts(b, "; ");
-              }
-              else if (dval >= 0) {
-                buf_printf(b, "_t%d = ", result);
-                emit_coerce(c, dval, dpoly ? TY_POLY : TY_STRING, CO_HOLD, "an ENV.delete block result", b);
-                buf_puts(b, "; ");
+              emit_block_lead(c, dbody, dbn - 1, b, 0);
+              if (dval >= 0) {
+                Buf dpre = {0}, dv = {0};
+                CgPre sv_dp = cg_pre_enter(&dpre, 0);
+                if (dhandle) emit_strbuf_handle_of(c, dval, &dv);
+                else emit_coerce(c, dval, dpoly ? TY_POLY : TY_STRING, CO_HOLD, "an ENV.delete block result", &dv);
+                cg_pre_leave(sv_dp);
+                buf_drain_to(&dpre, b);
+                buf_printf(b, "_t%d = %s; ", result, dv.p ? dv.p : "NULL");
+                free(dv.p);
               }
               buf_puts(b, "} ");
             }

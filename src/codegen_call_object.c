@@ -896,7 +896,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         g_block_owner_param_name = g_yield_block_fallback_param_name;
       }
       int *nsnap = ie_body_retype(c, nbody, -2 - id);
-      for (int j = 0; j < nbn - 1; j++) emit_stmt(c, nbb[j], g_pre, g_indent);
+      emit_block_lead(c, nbody, nbn - 1, g_pre, g_indent);
       if (nbn == 0) {
         ie_body_restore(c, nsnap);
         g_cg.yield = sv_nyield;
@@ -1303,7 +1303,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
           g_block_param_name = g_block_owner_param_name;
           g_block_owner_param_name = g_yield_block_fallback_param_name;
         }
-        for (int j = 0; j < upto; j++) emit_stmt(c, ie_bb[j], g_pre, g_indent);
+        emit_block_lead(c, blk_body, upto, g_pre, g_indent);
         if (!last_as_stmt) {
           Buf vb; memset(&vb, 0, sizeof vb);
           /* The last expression feeds the (possibly poly-widened) result slot;

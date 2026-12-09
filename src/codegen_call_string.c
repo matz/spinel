@@ -218,6 +218,7 @@ static void emit_match_block_tail(Compiler *c, int id, int tm, int tr2, Buf *b) 
   buf_printf(b, "); sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d); if (_t%d) { ",
              tr2, tr2, tm);
   emit_match_param_bind(c, mblk, tm, b);
+  emit_block_fresh_locals(c, mblk, b, 0);
   emit_match_block_body(c, mbb, mbn, tr2, b);
   buf_printf(b, "} _t%d; })", tr2);
 }

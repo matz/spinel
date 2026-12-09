@@ -17496,37 +17496,69 @@ static int subtree_reads_local_nm(const NodeTable *nt, int id, const char *nm) {
   return 0;
 }
 
-/* Whether an `Array.new(n) { ... }` block needs its locals made fresh at the
+/* Whether a block needs its locals made fresh at the
    top of every run: a captured (cell-backed) parameter or local always does,
    since a block kept past its run holds the cell it was built with; an
    uncaptured local only when a run can read it before writing it (`x ||= v`,
    a conditional first write). A block whose every local is first written by
    a plain top-level assignment is left as it was -- a reset there is a dead
    store. */
-static int array_new_block_needs_fresh_locals(Compiler *c, int blk) {
+static int subtree_targets_local_nm(const NodeTable *nt, int id, const char *nm) {
+  if (id < 0) return 0;
+  if (nt_kind(nt, id) == NK_LocalVariableTargetNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), nm)) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
+    if (subtree_targets_local_nm(nt, ch, nm)) return 1;
+  return 0;
+}
+int stmts_read_local_first(const NodeTable *nt, int stmts, const char *nm) {
+  int bn = 0; const int *bb = stmts >= 0 ? nt_arr(nt, stmts, "body", &bn) : NULL;
+  for (int j = 0; j < bn; j++) {
+    if (nt_kind(nt, bb[j]) == NK_LocalVariableWriteNode && nt_str(nt, bb[j], "name") &&
+        sp_streq(nt_str(nt, bb[j], "name"), nm) &&
+        !subtree_reads_local_nm(nt, nt_ref(nt, bb[j], "value"), nm))
+      return 0;
+    if (nt_kind(nt, bb[j]) == NK_MultiWriteNode && subtree_targets_local_nm(nt, bb[j], nm) &&
+        !subtree_reads_local_nm(nt, bb[j], nm))
+      return 0;
+    if (nt_kind(nt, bb[j]) == NK_BeginNode && nt_ref(nt, bb[j], "rescue_clause") < 0 &&
+        nt_ref(nt, bb[j], "else_clause") < 0 && !subtree_reads_local_nm(nt, nt_ref(nt, bb[j], "ensure_clause"), nm)) {
+      int r = stmts_read_local_first(nt, nt_ref(nt, bb[j], "statements"), nm);
+      if (r >= 0) return r;
+      continue;
+    }
+    if (subtree_reads_local_nm(nt, bb[j], nm)) return 1;
+  }
+  return -1;
+}
+static int block_needs_fresh_locals(Compiler *c, int blk) {
   const NodeTable *nt = c->nt;
   int nloc = 0;
   const char *const *locs = nt_scope_locals(nt, blk, &nloc);
   if (nloc == 0) return 0;
   Scope *sc = comp_scope_of(c, blk);
   int body = nt_ref(nt, blk, "body");
-  int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   int params = nt_ref(nt, blk, "parameters");
   for (int li = 0; li < nloc; li++) {
     const char *nm = locs[li];
     LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
     if (lv && lv->is_cell) return 1;
-    if (lv && lv->type != TY_UNKNOWN && !subtree_has_param_named_pub(c, params, nm)) {
-      for (int j = 0; j < bn; j++) {
-        if (nt_kind(nt, bb[j]) == NK_LocalVariableWriteNode && nt_str(nt, bb[j], "name") &&
-            sp_streq(nt_str(nt, bb[j], "name"), nm) &&
-            !subtree_reads_local_nm(nt, nt_ref(nt, bb[j], "value"), nm))
-          break;
-        if (subtree_reads_local_nm(nt, bb[j], nm)) return 1;
-      }
-    }
+    if (lv && lv->type != TY_UNKNOWN && !subtree_has_param_named_pub(c, params, nm) &&
+        stmts_read_local_first(nt, body, nm) == 1)
+      return 1;
   }
   return 0;
+}
+void emit_block_fresh_locals(Compiler *c, int blk, Buf *b, int indent) {
+  if (blk >= 0 && block_needs_fresh_locals(c, blk)) emit_block_locals_reset(c, blk, b, indent);
+}
+void emit_spliced_block_fresh_locals(Compiler *c, int blk, Buf *b, int indent) {
+  int nloc = 0;
+  const char *const *locs = nt_scope_locals(c->nt, blk, &nloc);
+  int params = nt_ref(c->nt, blk, "parameters");
+  for (int li = 0; li < nloc; li++)
+    if (subtree_has_param_named_pub(c, params, locs[li])) emit_param_cell_fresh(c, blk, locs[li], b, indent);
+  emit_block_fresh_locals(c, blk, b, indent);
 }
 
 /* The reopening of builtin exception class ci (`class KeyError; def
@@ -19186,15 +19218,6 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       else buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) {\n", ti, ti, tn, ti);
       g_indent++;
       if (irn) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int lv_%s = _t%d;\n", irn, ti); }
-      /* Fresh block-locals per run, as every other inlined iterator gets
-         them (#3230, #4462): this emitter walks the body itself instead of
-         going through emit_stmts, so without the reset a captured index or
-         local stayed in the one cell the frame allocated -- never written
-         with the index, so every block a `&b` callee kept answered 0, and a
-         captured local answered its last value -- and an uncaptured local
-         kept the previous element's value into `x ||= ...`. */
-      if (array_new_block_needs_fresh_locals(c, blk))
-        emit_block_locals_reset(c, blk, g_pre, g_indent);
       /* a `next v` in the block is that element's value: the body runs in
          a do/while(0) that `next` leaves after storing v in the slot the
          push reads, as the yielding iterators route it */

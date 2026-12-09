@@ -21354,6 +21354,28 @@ static int exec_param_reads_arg(Compiler *c, int body, const char *pn, int arg) 
    (self_calls_on_class), as does every such call in a program with a
    method of its own of either name. */
 static int once_block_jump(const NodeTable *nt, int node, NodeKind k, int depth);
+static int subtree_names(const NodeTable *nt, int id, const char *nm) {
+  if (id < 0) return 0;
+  if (nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), nm)) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
+    if (subtree_names(nt, ch, nm)) return 1;
+  return 0;
+}
+static int splice_reset_marker(NodeTable *nt, int blk, int body) {
+  if (blk < 0 || body < 0) return -1;
+  int bp = nt_ref(nt, blk, "parameters"), ln = 0;
+  if (bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode) nt_arr(nt, bp, "locals", &ln);
+  int nl = 0, rf = 0;
+  const char *const *ls = nt_scope_locals(nt, blk, &nl);
+  if (nl == 0) return -1;
+  for (int i = 0; i < nl && !rf; i++) rf = !subtree_names(nt, bp, ls[i]) && stmts_read_local_first(nt, body, ls[i]) == 1;
+  if (!ln && !rf && !nt_subtree_has_kind(nt, body, NK_BlockNode) && !nt_subtree_has_kind(nt, body, NK_LambdaNode)) return -1;
+  int rs = nt_new_node(nt, "NilNode");
+  if (rs < 0) return -1;
+  nt_node_set_int(nt, rs, "reset_blk", blk + 1);
+  return rs;
+}
 int desugar_class_eval_value(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -21460,7 +21482,8 @@ int desugar_class_eval_value(Compiler *c) {
     subtree_self_to_recv(c, body, recv, cname, rci, 0);
     int base = nt->count;
     /* `param = arg` writes prepended to the body, then the body statements */
-    int items[8 + 64]; int ni = 0;
+    int items[8 + 64 + 1]; int ni = 0;
+    { int rs = splice_reset_marker(nt, blk, body); if (rs >= 0) items[ni++] = rs; }
     for (int k = 0; k < np; k++) {
       if (exec_param_reads_arg(c, body, pnames[k], pvals[k])) {
         subtree_rename_local(nt, body, pnames[k], nt_str(nt, pvals[k], "name"), pvals[k], 0);
@@ -22144,6 +22167,7 @@ int desugar_instance_eval_builtin(Compiler *c) {
 
     int base = nt->count;
     int items[16 + 66]; int ni = 0;
+    { int rs = splice_reset_marker(nt, blk, body); if (rs >= 0) items[ni++] = rs; }
     /* bind the receiver first (evaluated once), then the params */
     int wrecv = nt_new_node(nt, "LocalVariableWriteNode");
     if (wrecv < 0) continue;
@@ -23372,14 +23396,16 @@ int desugar_dir_surface(Compiler *c) {
       { int a0 = rdir; nt_node_set_arr(nt, cd1a, "arguments", &a0, 1); }
       nt_node_set_ref(nt, cd1, "arguments", cd1a);
       nt_node_set_ref(nt, cd1, "block", -1);
+      int cd_control = nt_subtree_has_kind(nt, body, NK_ReturnNode) || once_block_jump(nt, body, NK_BreakNode, 0) >= 0;
       { int items[64]; int ni = 0;
+        if (!cd_control) { int rs = splice_reset_marker(nt, blk, body); if (rs >= 0) items[ni++] = rs; }
         if (plv) items[ni++] = wparam;
         for (int k = 0; k < bn; k++) items[ni++] = bb[k];
         nt_node_set_arr(nt, pstmts, "body", items, ni); }
       nt_node_set_ref(nt, paren, "body", pstmts);
       nt_node_set_str(nt, wval, "name", valn);
       int value = paren;
-      if (nt_subtree_has_kind(nt, body, NK_ReturnNode) || once_block_jump(nt, body, NK_BreakNode, 0) >= 0)
+      if (cd_control)
         value = dir_chdir_control_call(nt, blk, pstmts);
       if (value < 0) continue;
       nt_node_set_ref(nt, wval, "value", value);
@@ -30925,6 +30951,7 @@ int desugar_io_console_modes(Compiler *c) {
     }
     /* __val = (x = __io; body) */
     int items[64]; int ni = 0;
+    { int rs = splice_reset_marker(nt, blk, body); if (rs >= 0) items[ni++] = rs; }
     if (bp0) {
       int rio2 = ast_lvar_read(nt, ion);
       int wp = nt_new_node(nt, "LocalVariableWriteNode");

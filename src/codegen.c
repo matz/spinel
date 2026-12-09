@@ -1639,6 +1639,19 @@ static void emit_int_expr_ex(Compiler *c, int node, int strict, Buf *b) {
     buf_puts(b, ")");
     return;
   }
+  /* A builtin value of another class (a Mutex) in a builtin class's arm of a
+     call split on a boxed class value: the arm runs only when the value is
+     that class, and there CRuby raises the TypeError the boxed conversion
+     names, where the arm runs, rather than the program being refused */
+  if (strict && conv_arg_of_cvb_arm(c, node) && repr_of(c, node).kind != RK_BOXED) {
+    TyKind ft = store_value_kind(c, node);
+    if (ft != TY_INT && ft != TY_UNKNOWN && ft != TY_VOID && !ty_is_object(ft)) {
+      buf_puts(b, "sp_poly_arg_int_chk(");
+      emit_boxed(c, node, b);
+      buf_puts(b, ")");
+      return;
+    }
+  }
   Buf tmp; memset(&tmp, 0, sizeof tmp);
   emit_expr(c, node, &tmp);
   /* a boxed value (an Integer under --int-overflow=promote): an Integer

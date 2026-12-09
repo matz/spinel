@@ -46,6 +46,9 @@ OptionParser.new do |o|
 end.parse!
 %i[spinel fluxpinel out].each { |k| abort "reject: --#{k} is required" unless opts[k] }
 abort "reject: give --agree FILE or --regress FILE" unless opts[:agree].nil? ^ opts[:regress].nil?
+# with no job, no program runs: the check passes on nothing, and the list
+# is empty
+abort "reject: --jobs needs a number above 0" unless opts[:jobs].positive?
 
 SPINEL_DIR = opts[:spinel]
 DIR = "test/reject"
@@ -65,6 +68,10 @@ if opts[:regress]
   names = listed - gone
 end
 names -= UNSTABLE
+# A listed program that spinel moved away is a warning, as spinel moves
+# its tests. No program at all is a wrong --spinel or an empty list: the
+# check must not pass on nothing.
+abort "reject: no program to run in #{File.join(SPINEL_DIR, DIR)}" if names.empty?
 
 # the environment of each run: one time zone on each machine
 ENV_OF_RUN = { "TZ" => "UTC" }.freeze

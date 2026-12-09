@@ -395,6 +395,16 @@ def section_compile(checks, root, _prefix, _sources)
   checks << ["failure: -o with the path of the Ruby file",
              st.exitstatus == 1 && err.start_with?("xpin: bin/../bin/plain.rb is the Ruby file itself: ") &&
              File.read(File.join(dir, "bin/plain.rb")) == source, out + err]
+  # link/.. is bin for the system, and the directory of the project for
+  # File.expand_path
+  FileUtils.mkdir_p(File.join(dir, "bin/sub"))
+  File.symlink("bin/sub", File.join(dir, "link"))
+  out, err, st = run(XPIN, "compile", "bin/plain.rb", "-o", "link/../plain.rb", dir: dir)
+  checks << ["failure: -o with a .. after a link to a directory",
+             st.exitstatus == 1 && err.start_with?("xpin: link/../plain.rb is the Ruby file itself: ") &&
+             File.read(File.join(dir, "bin/plain.rb")) == source, out + err]
+  File.delete(File.join(dir, "link"))
+  Dir.rmdir(File.join(dir, "bin/sub"))
   plain, err, st = compile_to(root, dir, "plain")
   checks << ["compile: spinel compiles the program, and the command adds no line",
              st.success? && err == "bin/plain.rb -> plain\n", err]

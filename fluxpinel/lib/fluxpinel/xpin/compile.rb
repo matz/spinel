@@ -53,10 +53,10 @@ module Fluxpinel
 
       def run(args)
         file, out = arguments(args)
-        raise Failure, "#{file} is not a file" unless File.file?(File.expand_path(file, @root))
+        raise Failure, "#{file} is not a file" unless File.file?(at(file))
         out ||= File.basename(file, ".rb")
         # spinel and the link write the binary over a file of that name
-        if File.identical?(File.expand_path(out, @root), File.expand_path(file, @root))
+        if File.identical?(at(out), at(file))
           raise Failure, "#{out} is the Ruby file itself: give the binary another name with -o"
         end
         Dir.mktmpdir("xpin-compile") do |work|
@@ -71,6 +71,15 @@ module Fluxpinel
       end
 
       private
+
+      # The path of a name that the user gave, from the directory of the
+      # user. A `..` stays in the path: the system resolves it after the
+      # links, as it does for spinel. File.expand_path drops a `..` with
+      # the name before it, and a link before a `..` then gives another
+      # file.
+      def at(name)
+        name.start_with?("/") ? name : File.join(@root, name)
+      end
 
       def arguments(args)
         rest = args.dup
@@ -114,13 +123,13 @@ module Fluxpinel
 
       def with_interpreter(file, out)
         File.write(@log, "")
-        main = File.realpath(File.expand_path(file, @root))
+        main = File.realpath(at(file))
         files = sources(file, main)
         base = base_of(files)
         pairs = files.flat_map { |f| ["#{APP}/#{f.delete_prefix(base)}", f] }
         tool("embed_gen.rb", "packages=#{@kit.packages}", "builtins=#{@kit.builtins}", "lib=#{@kit.lib}",
              "--file", *pairs, to: "embed.inc")
-        binary = File.expand_path(out, @root)
+        binary = at(out)
         link("#{EMBED_ROOT}/#{APP}/#{main.delete_prefix(base)}", file, binary + ".tmp")
         File.rename(binary + ".tmp", binary)
       end

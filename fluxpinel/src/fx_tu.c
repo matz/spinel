@@ -355,6 +355,11 @@ static void fx_mark_globals(void) {
   sp_re_mark_globals();
   sp_mark_dyn_syms();
 #endif
+  /* The objects of a Marshal.load in progress are in a table of the
+     reader, which only this call shows to the collector. The code that
+     spinel emits calls it for a program that names Marshal. A kernel that
+     names it marks the table too, and a second mark changes nothing. */
+  sp_marshal_mark_active();
   if (fx_mark_hook) fx_mark_hook();
 }
 

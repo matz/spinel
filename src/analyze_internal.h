@@ -928,6 +928,20 @@ int errno_const_listed(const char *n);   /* analyze_util.c: Errno::N is a CRuby 
 const char *const_node_errno_name(Compiler *c, int v);   /* analyze_util.c: Errno::N path to static name */
 void desugar_class_reopen(Compiler *c);
 int is_class_const(const NodeTable *nt, int id);   /* a `Class` constant read */
+typedef struct {
+  int negated;        /* 1 if effective polarity is inverted (UnlessNode XOR odd `!`) */
+  int pred_call;      /* CallNode for *_method_defined? */
+  int recv;           /* receiver node (-1 bare, SelfNode, or const ref) */
+  const char *pred;   /* predicate method name */
+  const char *method; /* literal target method name */
+  int mask;           /* visibility bitmask: 1=pub, 2=prot, 4=priv, 3=pub|prot */
+  int inherit;        /* 1 (default/true) or 0 (false/nil) */
+  int then_body;      /* StatementsNode for main branch (-1 if empty) */
+  int else_clause;    /* ElseNode or elsif IfNode (-1 if none) */
+} MdGuardInfo;
+int parse_md_guard(const NodeTable *nt, int st, MdGuardInfo *out);
+int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred);
+int md_pred_defined_in_ast(const NodeTable *nt, const char *pred);
 int desugar_def_unless_method_defined(Compiler *c);
 int desugar_builtins(Compiler *c);
 int desugar_enum_walk_calls(Compiler *c);

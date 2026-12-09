@@ -2481,7 +2481,9 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
       }
     }
   }
-  else if (ty_k == NK_UnlessNode && w.slot && w.direct >= 0 && !dead && nt_int(c->nt, id, "defer_md_guard", 0)) {
+  else if (nt_is_cond_kind(ty_k) && w.slot &&
+           (w.direct >= 0 || (prog_is_top_scope(c, &c->scopes[scope_idx]) && class_id < 0)) &&
+           !dead && nt_int(c->nt, id, "defer_md_guard", 0)) {
     int first = elab_fold_md_guard(c, id, w.pos.list, w.slot - 1, w.direct);
     if (first >= 0) { walk_scope_in(c, first, w); return; }
   }

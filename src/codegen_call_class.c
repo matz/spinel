@@ -1663,7 +1663,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     int inherit = 1;
     if (argc >= 2) {
       NodeKind ik = nt_kind(nt, argv[1]);
-      if (ik == NK_FalseNode) inherit = 0;
+      if (ik == NK_FalseNode || ik == NK_NilNode) inherit = 0;
     }
     /* a builtin class the program does not open: CRuby's own table */
     int bv = qm && ci < 0 ? cplan_builtin_method_vis(c, id, -1, nt_str(nt, recv, "name"), qm, inherit, 1) : -1;
@@ -1769,7 +1769,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     int inherit_lit = 1;
     if (argc == 2) {
       NodeKind ik = nt_kind(nt, argv[1]);
-      if (ik == NK_FalseNode) inherit_lit = 0;
+      if (ik == NK_FalseNode || ik == NK_NilNode) inherit_lit = 0;
       else if (!(ik == NK_TrueNode)) inherit_lit = -1;
     }
     /* a receiver that is nil (an instance variable nothing assigns) has no such method: CRuby's NoMethodError, with the

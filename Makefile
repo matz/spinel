@@ -3228,8 +3228,17 @@ BLOCK_CONDITIONS_LIMIT ?= 2.2
 # compares; the relowering counts each listed send it visits). 3.76x at 2x
 # the sites where each split of a String arm rebuilt the load record's map
 # at the next site's undef ask, outside the plan frame; 2.37x with the
-# asks in the frame (#12542). The limit sits between them.
-MISSING_METHOD_SITES_LIMIT ?= 2.6
+# asks in the frame (#12542). 2.46x where each lookup along String's chain
+# asked every entry and each constant search walked every mixin; 2.25x
+# with the lookups reading the per-name index of the histories. The limit
+# sits just above.
+MISSING_METHOD_SITES_LIMIT ?= 2.35
+# N call sites asking String's chain, N/2 reopenings long, for a name only
+# String's method_missing answers, the modules holding other names
+# (test/scale/long_chain_asks.sh), compiled to C at N=400 and N=800:
+# desugar_missing_method_calls's counted work. 2.16x where the lookups
+# asked every chain entry and mixin, 2.05x with the per-name index.
+LONG_CHAIN_ASKS_LIMIT ?= 2.1
 # N classes with a method_missing that falls back to super, which makes the
 # run-time method_defined? table (test/scale/refl_method_table.sh), compiled
 # to C at N=200 and N=400: the table's own counted work
@@ -3525,6 +3534,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen missing_method_sites 400 mm4.rb; gen missing_method_sites 800 mm8.rb; \
 	mma=$$(sws desugar_missing_method_calls -c -o "$$tmp/mm4.c" "$$tmp/mm4.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	mmb=$$(sws desugar_missing_method_calls -c -o "$$tmp/mm8.c" "$$tmp/mm8.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen long_chain_asks 400 lk4.rb; gen long_chain_asks 800 lk8.rb; \
+	lka=$$(sws desugar_missing_method_calls -c -o "$$tmp/lk4.c" "$$tmp/lk4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	lkb=$$(sws desugar_missing_method_calls -c -o "$$tmp/lk8.c" "$$tmp/lk8.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen refl_method_table 200 rt2.rb; gen refl_method_table 400 rt4.rb; \
 	rta=$$(sws cg_refl_method_defined -c -o "$$tmp/rt2.c" "$$tmp/rt2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	rtb=$$(sws cg_refl_method_defined -c -o "$$tmp/rt4.c" "$$tmp/rt4.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -3713,6 +3725,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$mma" -v b="$$mmb" -v lim="$(MISSING_METHOD_SITES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: missing-method split work at 2x the call sites is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (desugar_missing_method_calls's counted work grew faster than its call sites, as where an undef ask rebuilt the map per site outside the plan frame: see cplan_undef_at and cplan_undef_before)"; exit 1; }; \
+	awk -v a="$$lka" -v b="$$lkb" -v lim="$(LONG_CHAIN_ASKS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
+	  printf "scale-test: lookups along a long chain at 2x the sites is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (a lookup along a chain asked every entry or mixin for a name it does not hold: see lr_chain_holders and lr_mixins_plain)"; exit 1; }; \
 	awk -v a="$$rta" -v b="$$rtb" -v lim="$(REFL_METHOD_TABLE_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: method_defined? table work at 2x the classes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (emit_refl_method_defined asked every class for every name of the table: see md_chain_class)"; exit 1; }; \

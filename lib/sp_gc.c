@@ -123,6 +123,11 @@ size_t sp_gc_mk_bytes = 0, sp_gc_mk_young_bytes = 0;   /* bytes the mark reached
 SP_TLS int sp_gc_in_sweeper = 0; /* a sweeper thread: finalizers skip the per-worker byte accounting */
 /* ---- Collector-private globals ---- */
 static int sp_gc_verify = 0;      /* 1: SPINEL_GC_VERIFY; 2: only its membership test on the mark path (SPINEL_GC_STRESS=2) */
+static int sp_gc_mark_special = 0; /* non-zero when verify, a probe, or root_phase is active */
+static inline void sp_gc_mark_special_sync(void) {
+  sp_gc_mark_special = (sp_gc_verify != 0) | (sp_gc_verify_probe_on != 0) |
+                       (sp_gc_young_probe_on != 0) | (sp_gc_root_phase != 0);
+}
 static sp_gc_hdr *sp_gc_old_heap = NULL;
 /* The mark stack grows on demand: overflowing it used to drop the walk into
    recursive scanning, and a live set of a few hundred thousand containers
@@ -137,6 +142,7 @@ static sp_gc_hdr *sp_gc_old_heap = NULL;
 /* Per thread: the collector's, and under the parallel mark each helper's
    own; a scan pushes onto the stack of the thread running it. */
 static SP_TLS void **sp_gc_mark_stack = NULL;
+static SP_TLS int sp_gc_mark_bot = 0;
 static SP_TLS int sp_gc_mark_top = 0;
 static SP_TLS int sp_gc_mark_cap = 0;
 /* What this thread's marking counted, folded into the totals when its
@@ -319,6 +325,7 @@ SP_CONSTRUCTOR static void sp_gc_debug_env(void){
      collection is per allocation; SPINEL_GC_VERIFY=1 beside it adds them.
      The thresholds are sp_alloc.c's to set. */
   { const char *st=getenv("SPINEL_GC_STRESS"); if(st&&atoi(st)>=2){ if(!sp_gc_verify)sp_gc_verify=2; sp_slab_quar_on=1; } }
+  sp_gc_mark_special_sync();
   { const char *ph=getenv("SPINEL_GC_PHASES"); sp_gc_ph_on=(ph&&*ph&&*ph!='0'); }
   { const char *fi=getenv("SPINEL_GC_FULL_INTERVAL");
     if(fi&&*fi){ int n=atoi(fi); if(n>0&&n<=4096){ sp_gc_full_interval=n; sp_gc_full_interval_fixed=1; } } }
@@ -367,58 +374,85 @@ static sp_gc_mk_chunk *sp_gc_mk_work = NULL, *sp_gc_mk_free = NULL;
 static int sp_gc_mk_nwork = 0;    /* chunks on the work list (read without the lock to avoid taking it for nothing) */
 static int sp_gc_mk_busy = 0;     /* markers holding work */
 static void sp_gc_mark_spill_n(int out) {
-  int i = 0;
+  int i = 0, added = 0;
+  int bot = sp_gc_mark_bot;
+  sp_gc_mk_chunk *head = NULL, *tail = NULL;
   pthread_mutex_lock(&sp_gc_mk_lock);
   while (i < out) {
     sp_gc_mk_chunk *c = sp_gc_mk_free;
     if (c) sp_gc_mk_free = c->next;
     else { pthread_mutex_unlock(&sp_gc_mk_lock); c = (sp_gc_mk_chunk *)malloc(sizeof *c); if (!c) sp_oom_die(); pthread_mutex_lock(&sp_gc_mk_lock); }
     int n = out - i; if (n > SP_GC_MK_CHUNK) n = SP_GC_MK_CHUNK;
-    memcpy(c->obj, sp_gc_mark_stack + i, (size_t)n * sizeof(void *)); c->n = n; i += n;
-    c->next = sp_gc_mk_work; sp_gc_mk_work = c; SP_ATOMIC_FETCH_ADD(&sp_gc_mk_nwork, 1, __ATOMIC_RELAXED); sp_gc_ph_mk_spills++;
+    memcpy(c->obj, sp_gc_mark_stack + bot + i, (size_t)n * sizeof(void *)); c->n = n; i += n;
+    c->next = head; head = c;
+    if (!tail) tail = c;
+    added++;
+  }
+  if (added) {
+    tail->next = sp_gc_mk_work; sp_gc_mk_work = head;
+    sp_gc_ph_mk_spills += (unsigned long long)added;
+    SP_ATOMIC_FETCH_ADD(&sp_gc_mk_nwork, added, __ATOMIC_RELEASE);
   }
   pthread_mutex_unlock(&sp_gc_mk_lock);
-  memmove(sp_gc_mark_stack, sp_gc_mark_stack + out, (size_t)(sp_gc_mark_top - out) * sizeof(void *));
-  sp_gc_mark_top -= out;
+  sp_gc_mark_bot = bot + out;
+  if (sp_gc_mark_bot == sp_gc_mark_top) sp_gc_mark_bot = sp_gc_mark_top = 0;
 }
 /* The OLDER half of the stack goes out: what is left on top is what the
-   scan that pushed it is about to need, and stays hot on this thread. */
-static void sp_gc_mark_spill(void) { sp_gc_mark_spill_n(sp_gc_mark_top / 2); }
+   scan that pushed it is about to need, and stays hot on this thread.
+   Called on stack overflow, so compact any remaining tail to index 0. */
+static void sp_gc_mark_spill(void) {
+  int avail = sp_gc_mark_top - sp_gc_mark_bot;
+  if (avail > 1) sp_gc_mark_spill_n(avail / 2);
+  if (sp_gc_mark_bot > 0) {
+    int rem = sp_gc_mark_top - sp_gc_mark_bot;
+    if (rem > 0) memmove(sp_gc_mark_stack, sp_gc_mark_stack + sp_gc_mark_bot, (size_t)rem * sizeof(void *));
+    sp_gc_mark_bot = 0; sp_gc_mark_top = rem;
+  }
+}
 /* Before the helpers are woken: everything the root walk pushed goes out
    as chunks, so there is work for them the moment they arrive. A stack that
    only spilled when full (64K entries) never did on a live set of 30K
    objects, and eight helpers spun while the collector marked alone. */
-void sp_gc_mark_par_begin(void) { if (sp_gc_mark_top > 0) sp_gc_mark_spill_n(sp_gc_mark_top); }
+void sp_gc_mark_par_begin(void) { int n = sp_gc_mark_top - sp_gc_mark_bot; if (n > 0) sp_gc_mark_spill_n(n); }
 static int sp_gc_mk_markers = 1;   /* seats the scheduler hands out, plus the collector */
 void sp_gc_mark_par_markers(int n) { sp_gc_mk_markers = n; }
 static int sp_gc_mark_take(void) {
   if (SP_ATOMIC_LOAD(&sp_gc_mk_nwork, __ATOMIC_RELAXED) == 0) return 0;
   pthread_mutex_lock(&sp_gc_mk_lock);
   sp_gc_mk_chunk *c = sp_gc_mk_work;
-  if (c) { sp_gc_mk_work = c->next; SP_ATOMIC_FETCH_SUB(&sp_gc_mk_nwork, 1, __ATOMIC_RELAXED); sp_gc_ph_mk_takes++; }
-  pthread_mutex_unlock(&sp_gc_mk_lock);
-  if (!c) return 0;
-  memcpy(sp_gc_mark_stack + sp_gc_mark_top, c->obj, (size_t)c->n * sizeof(void *));
-  sp_gc_mark_top += c->n;
-  pthread_mutex_lock(&sp_gc_mk_lock);
+  if (!c) { pthread_mutex_unlock(&sp_gc_mk_lock); return 0; }
+  sp_gc_mk_work = c->next;
+  SP_ATOMIC_FETCH_SUB(&sp_gc_mk_nwork, 1, __ATOMIC_RELAXED);
+  sp_gc_ph_mk_takes++;
+  int n = c->n;
+  memcpy(sp_gc_mark_stack + sp_gc_mark_top, c->obj, (size_t)n * sizeof(void *));
   c->next = sp_gc_mk_free; sp_gc_mk_free = c;
   pthread_mutex_unlock(&sp_gc_mk_lock);
+  sp_gc_mark_top += n;
   return 1;
 }
 /* One marker's drain, run by the collector and by every helper. Returns when
    the whole mark is done: no chunk to take and nobody holding work. */
 void sp_gc_mark_par_run(void) {
-  if (!sp_gc_mark_stack) { sp_gc_mark_stack = (void **)malloc(sizeof(void *) * SP_GC_MARK_STACK_MAX); if (!sp_gc_mark_stack) sp_oom_die(); sp_gc_mark_cap = SP_GC_MARK_STACK_MAX; sp_gc_mark_top = 0; }
+  if (!sp_gc_mark_stack) { sp_gc_mark_stack = (void **)malloc(sizeof(void *) * SP_GC_MARK_STACK_MAX); if (!sp_gc_mark_stack) sp_oom_die(); sp_gc_mark_cap = SP_GC_MARK_STACK_MAX; sp_gc_mark_bot = sp_gc_mark_top = 0; }
   SP_ATOMIC_FETCH_ADD(&sp_gc_mk_busy, 1, __ATOMIC_ACQ_REL);
   for (;;) {
-    while (sp_gc_mark_top > 0) {
+    while (sp_gc_mark_top > sp_gc_mark_bot) {
       /* share while there is little on the list and a lot here: a marker
          that hoards a deep stack leaves the others spinning */
-      if (sp_gc_mark_top > 2 * SP_GC_MK_CHUNK && SP_ATOMIC_LOAD(&sp_gc_mk_nwork, __ATOMIC_RELAXED) < sp_gc_mk_markers) sp_gc_mark_spill();
+      int avail = sp_gc_mark_top - sp_gc_mark_bot;
+      if (avail > 2 * SP_GC_MK_CHUNK && SP_ATOMIC_LOAD(&sp_gc_mk_nwork, __ATOMIC_RELAXED) < sp_gc_mk_markers) {
+        int out = avail / 2;
+        int cap = sp_gc_mk_markers * SP_GC_MK_CHUNK;
+        if (out > cap) out = cap;
+        if (out > 0) sp_gc_mark_spill_n(out);
+      }
       void *obj = sp_gc_mark_stack[--sp_gc_mark_top];
+      if (sp_gc_mark_top == sp_gc_mark_bot) sp_gc_mark_bot = sp_gc_mark_top = 0;
       sp_gc_hdr *h = (sp_gc_hdr *)((char *)obj - sizeof(sp_gc_hdr));
       if (h->scan) h->scan(obj);
     }
+    sp_gc_mark_bot = sp_gc_mark_top = 0;
     if (sp_gc_mark_take()) continue;
     SP_ATOMIC_FETCH_SUB(&sp_gc_mk_busy, 1, __ATOMIC_ACQ_REL);
     double i0 = (sp_gc_ph_on && sp_gc_mk_is_collector) ? sp_gc_stat_now() : 0;
@@ -506,16 +540,18 @@ void sp_gc_mark(void *obj) {
   unsigned char marker = ((const unsigned char *)obj)[-1];
   if (SP_UNLIKELY(marker >= 0xf1) && sp_gc_mark_string_view(obj, marker)) return;
   sp_gc_hdr *h = (sp_gc_hdr *)obj - 1;
-  if (sp_gc_verify && !sp_gc_obj_registered(h)) sp_gc_verify_fail(obj, h);
-  if (sp_gc_verify_probe_on) {
-    if (!h->old && h->marked == sp_gc_verify_probe) sp_gc_verify_probe_hit = 1;
-    return;
+  if (SP_UNLIKELY(sp_gc_mark_special)) {
+    if (sp_gc_verify && !sp_gc_obj_registered(h)) sp_gc_verify_fail(obj, h);
+    if (sp_gc_verify_probe_on) {
+      if (!h->old && h->marked == sp_gc_verify_probe) sp_gc_verify_probe_hit = 1;
+      return;
+    }
+    if (sp_gc_young_probe_on) {
+      if (!h->old) sp_gc_young_probe_hit = 1;
+      return;
+    }
+    if (sp_gc_root_phase && !h->old) h->aged = 1;
   }
-  if (sp_gc_young_probe_on) {
-    if (!h->old) sp_gc_young_probe_hit = 1;
-    return;
-  }
-  if (sp_gc_root_phase && !h->old) h->aged = 1;
   int was_young=0;
 #ifdef SP_THREADS
   if(sp_gc_par_mark){
@@ -548,7 +584,7 @@ void sp_gc_mark(void *obj) {
     int wy;
     sp_slab_mark(h,keep_young,&wy);
     sp_gc_mkl_promo+=h->size;
-    {
+    if (!sp_gc_conc_promote) {
 #ifdef SP_THREADS
       if(sp_gc_par_mark)SP_ATOMIC_FETCH_OR(sp_gc_hdr_flags(h),SP_GC_FL_OLD,__ATOMIC_RELAXED);
       else
@@ -562,7 +598,8 @@ void sp_gc_mark(void *obj) {
     if(sp_gc_par_mark){sp_gc_mark_spill();}
     else
 #endif
-    if(sp_gc_mark_cap<(1<<28)){int nc=sp_gc_mark_cap*2;void**ns=(void**)realloc(sp_gc_mark_stack,sizeof(void*)*(size_t)nc);if(ns){sp_gc_mark_stack=ns;sp_gc_mark_cap=nc;}}}
+    { if(sp_gc_mark_bot>0){int rem=sp_gc_mark_top-sp_gc_mark_bot;if(rem>0)memmove(sp_gc_mark_stack,sp_gc_mark_stack+sp_gc_mark_bot,(size_t)rem*sizeof(void*));sp_gc_mark_bot=0;sp_gc_mark_top=rem;}
+      if(sp_gc_mark_top>=sp_gc_mark_cap&&sp_gc_mark_cap<(1<<28)){int nc=sp_gc_mark_cap*2;void**ns=(void**)realloc(sp_gc_mark_stack,sizeof(void*)*(size_t)nc);if(ns){sp_gc_mark_stack=ns;sp_gc_mark_cap=nc;}} }}
 if(sp_gc_mark_stack&&sp_gc_mark_top<sp_gc_mark_cap){sp_gc_mark_stack[sp_gc_mark_top++]=obj;}
 else{h->scan(obj);}}}
 #endif
@@ -583,13 +620,15 @@ static void sp_gc_mkl_fold(void){
 }
 
 void sp_gc_mark_drain(void){
-  while(sp_gc_mark_top>0){void*obj=sp_gc_mark_stack[--sp_gc_mark_top];
+  while(sp_gc_mark_top>sp_gc_mark_bot){void*obj=sp_gc_mark_stack[--sp_gc_mark_top];
+    if(sp_gc_mark_top==sp_gc_mark_bot)sp_gc_mark_bot=sp_gc_mark_top=0;
     sp_gc_hdr*h=(sp_gc_hdr*)((char*)obj-sizeof(sp_gc_hdr));
     /* Name the object being scanned, not the root group it came from: a bad
        reference found here is a field of THIS object, and the group label on
        its own says nothing about which. */
     if(sp_gc_verify){sp_gc_dbg_phase="scan";sp_gc_dbg_ctx=obj;}
     if(h->scan)h->scan(obj);}
+  sp_gc_mark_bot=sp_gc_mark_top=0;
 }
 /* sp_gc_stat_now is defined with the rest of the phase clock, below: the split
    here is the same measurement, taken one level down. */
@@ -599,7 +638,7 @@ static double sp_gc_stat_now(void);
    boundary, four of them per collection. */
 #define SP_GC_MK_PH(bucket)   do { if (sp_gc_ph_on) { double _t = sp_gc_stat_now(); (bucket) += _t - mk_t; mk_t = _t; } } while (0)
 
-void sp_gc_mark_all(void){if(!sp_gc_mark_stack){sp_gc_mark_stack=(void**)malloc(sizeof(void*)*SP_GC_MARK_STACK_MAX);if(sp_gc_mark_stack)sp_gc_mark_cap=SP_GC_MARK_STACK_MAX;}sp_gc_mark_top=0;if(sp_gc_verify)sp_gc_verify_snapshot();int vd=sp_gc_verify;
+void sp_gc_mark_all(void){if(!sp_gc_mark_stack){sp_gc_mark_stack=(void**)malloc(sizeof(void*)*SP_GC_MARK_STACK_MAX);if(sp_gc_mark_stack)sp_gc_mark_cap=SP_GC_MARK_STACK_MAX;}sp_gc_mark_bot=sp_gc_mark_top=0;if(sp_gc_verify)sp_gc_verify_snapshot();int vd=sp_gc_verify;
   double mk_t = sp_gc_ph_on ? sp_gc_stat_now() : 0.0;
   /* An object a C root names directly is one some runtime function holds in
      a local across this collection, and such a function may have recorded
@@ -610,12 +649,12 @@ void sp_gc_mark_all(void){if(!sp_gc_mark_stack){sp_gc_mark_stack=(void**)malloc(
      reopens it, so what a root names directly is promoted on this survival
      (aged is set before the mark); the rest of the graph ages. The same for
      a suspended fiber's roots, which are runtime locals too. */
-  sp_gc_root_phase=1;
+  sp_gc_root_phase=1; sp_gc_mark_special_sync();
   for(int i=0;i<sp_gc_nroots;i++){void**e=sp_gc_root_at(i);if(vd){sp_gc_dbg_phase="root";sp_gc_dbg_ctx=(void*)e;}if((uintptr_t)e&(uintptr_t)3){sp_gc_mark_root_entry(e);}
 else{void*obj=*e;if(obj)sp_gc_mark(obj);}}
   SP_GC_MK_PH(sp_gc_ph_mk_roots);
   if(vd)sp_gc_dbg_phase="fibers";if(sp_gc_mark_suspended_fibers_hook)sp_gc_mark_suspended_fibers_hook();
-  sp_gc_root_phase=0;
+  sp_gc_root_phase=0; sp_gc_mark_special_sync();
   SP_GC_MK_PH(sp_gc_ph_mk_fibers);
   if(vd)sp_gc_dbg_phase="globals";if(sp_gc_mark_globals_hook)sp_gc_mark_globals_hook();
   void (*mark_static_streams)(void) = SP_ATOMIC_LOAD(&sp_gc_mark_static_streams_hook, __ATOMIC_ACQUIRE);
@@ -960,9 +999,9 @@ static void sp_gc_vg_holder_cb(void *hp, void *arg) {
   (void)arg;
   sp_gc_hdr *h = (sp_gc_hdr *)hp;
   if (h->dirty || h->pinned || !h->scan) return;
-  sp_gc_verify_probe_hit=0; sp_gc_verify_probe=sp_gc_mark_gen; sp_gc_verify_probe_on=1;
+  sp_gc_verify_probe_hit=0; sp_gc_verify_probe=sp_gc_mark_gen; sp_gc_verify_probe_on=1; sp_gc_mark_special_sync();
   h->scan((char*)h+sizeof(sp_gc_hdr));
-  sp_gc_verify_probe_on=0;
+  sp_gc_verify_probe_on=0; sp_gc_mark_special_sync();
   if(sp_gc_verify_probe_hit) fprintf(stderr,"spinel:   slab holder scan=%p size=%zu\n",(void*)h->scan,h->size);
 }
 static SP_NOINLINE void sp_gc_verify_gen_run(void) {
@@ -1045,9 +1084,9 @@ static SP_NOINLINE void sp_gc_verify_gen_run(void) {
       for(size_t i=0;i<n;i++) if(leaked_flag[i]) cand[i]->marked = sp_gc_mark_gen;
       for(sp_gc_hdr*h=sp_gc_old_heap;h;h=h->next){
         if(h->dirty||!h->scan) continue;
-        sp_gc_verify_probe_hit=0; sp_gc_verify_probe=sp_gc_mark_gen; sp_gc_verify_probe_on=1;
+        sp_gc_verify_probe_hit=0; sp_gc_verify_probe=sp_gc_mark_gen; sp_gc_verify_probe_on=1; sp_gc_mark_special_sync();
         h->scan((char*)h+sizeof(sp_gc_hdr));
-        sp_gc_verify_probe_on=0;
+        sp_gc_verify_probe_on=0; sp_gc_mark_special_sync();
         if(sp_gc_verify_probe_hit) fprintf(stderr,"spinel:   holder scan=%p\n",(void*)h->scan);
       }
       sp_slab_each_object(0,1,sp_gc_vg_holder_cb,NULL);
@@ -1857,7 +1896,7 @@ void sp_gc_collect(void){
        young object, and is cleared when it does not. The holders are old and a
        minor frees no old object, so the array names nothing freed. */
     sp_gc_rem_overflow=0;
-    sp_gc_young_probe_on=1;
+    sp_gc_young_probe_on=1; sp_gc_mark_special_sync();
     { size_t np=sp_gc_npromoted; sp_gc_hdr *h=sp_gc_old_heap;
       for(size_t k=0;k<np&&h;k++,h=h->next){
         if(h->dirty||!h->scan) continue;
@@ -1877,7 +1916,7 @@ void sp_gc_collect(void){
       if(sp_gc_young_probe_hit) sp_gc_remembered[keep++]=obj;
       else rh->dirty=0;
     }
-    sp_gc_young_probe_on=0;
+    sp_gc_young_probe_on=0; sp_gc_mark_special_sync();
     sp_gc_nremembered=keep;
   }
   else{

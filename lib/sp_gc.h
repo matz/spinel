@@ -503,8 +503,10 @@ static inline int sp_slab_owns(const void *p) { return (uintptr_t)p - sp_slab_ba
  * the end of a full cycle, returns fully free chunks to the OS. */
 void *sp_slab_alloc(size_t need);        /* an object: zeroed, in the current epoch's young generation */
 void *sp_slab_alloc_obj(size_t need, void (*fin)(void *), void (*scn)(void *));   /* the same, with the header written */
-void *sp_slab_alloc_raw(size_t need);    /* a payload: no sweep frees it, only sp_slab_free */
+void *sp_slab_alloc_raw(size_t need);    /* a payload: no sweep frees it, only sp_slab_free_raw */
+void *sp_slab_zalloc_raw(size_t need);   /* the same, zeroed */
 void  sp_slab_free(void *p);
+void  sp_slab_free_raw(void *p);
 void  sp_slab_set_fin(void *hdr);        /* the object gained a finalizer or recycler after allocation */
 void  sp_slab_park(void *hdr);           /* a dead header about to be pooled: out of every generation's reach */
 void  sp_slab_relive(void *hdr);         /* a pooled header handed out again */

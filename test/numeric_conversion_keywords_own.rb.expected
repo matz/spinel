@@ -9,8 +9,8 @@ nil
 nil
 divided by 0
 nil
-can't convert Bad into Hash (Bad#to_hash gives nil)
-can't convert Bad into Hash (Bad#to_hash gives nil)
+TypeError
+TypeError
 123
 expected true or false as exception: 5
 unknown keyword: :a

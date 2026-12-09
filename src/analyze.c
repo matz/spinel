@@ -40061,9 +40061,9 @@ static int kwb_conv(NodeTable *nt, Scope *sc, const char *hn) {
   char tn[40];
   snprintf(tn, sizeof tn, "%st", hn);
   int cn = sd_bcall(nt, "to_s", sd_bcall(nt, "class", kwb_lv(nt, sc, hn, -1), NULL, 0), NULL, 0);
-  int cn2 = nt_clone_subtree(nt, cn), into = nt_new_frozen_str_like(nt, -1, " into Hash ("), gives = nt_new_frozen_str_like(nt, -1, "#to_hash gives ");
-  int got = sd_if(nt, sd_bcall(nt, "nil?", kwb_lv(nt, sc, tn, -1), NULL, 0), nt_new_frozen_str_like(nt, -1, "nil"),
-                  sd_bcall(nt, "to_s", sd_bcall(nt, "class", kwb_lv(nt, sc, tn, -1), NULL, 0), NULL, 0));
+  /* (CRuby 4.0's wording, as the `{**x}` of a Hash literal words it here) */
+  int cn2 = nt_clone_subtree(nt, cn), into = nt_new_frozen_str_like(nt, -1, " to Hash ("), gives = nt_new_frozen_str_like(nt, -1, "#to_hash gives ");
+  int got = sd_bcall(nt, "to_s", sd_bcall(nt, "class", kwb_lv(nt, sc, tn, -1), NULL, 0), NULL, 0);
   int end = nt_new_frozen_str_like(nt, -1, ")"), msg = nt_new_frozen_str_like(nt, -1, "can't convert ");
   int parts[6] = { cn, into, cn2, gives, got, end };
   for (int i = 0; i < 6; i++) msg = sd_bcall(nt, "+", msg, &parts[i], 1);
@@ -40127,14 +40127,20 @@ static int kwb_explicit(NodeTable *nt, const char *kname, const char *dflt, int 
    `exception: true` is the call without it. Two operands of Rational or
    Complex have no nil-answering arm: theirs is the strict form, a failed
    conversion rescued (conv_soft_pair). */
-static int conv_soft_pair(NodeTable *nt, int strict) {
+static int conv_soft_pair(NodeTable *nt, int strict, int complex, const int *args) {
+  /* (Complex's TypeError is a component that is no number, `Complex(true, 1)`,
+     which raises with exception: false too; a nil operand is its nil) */
   int ex[2] = { kwb_const(nt, "ArgumentError"), kwb_const(nt, "TypeError") }, nil = nt_new_node(nt, "NilNode");
   int rs = nt_new_node(nt, "RescueNode"), bg = nt_new_node(nt, "BeginNode");
-  nt_node_set_arr(nt, rs, "exceptions", ex, 2);
+  nt_node_set_arr(nt, rs, "exceptions", ex, complex ? 1 : 2);
   nt_node_set_ref(nt, rs, "statements", ast_stmts(nt, &nil, 1));
   nt_node_set_ref(nt, bg, "statements", ast_stmts(nt, &strict, 1));
   nt_node_set_ref(nt, bg, "rescue_clause", rs);
-  return bg;
+  if (!complex) return bg;
+  int either = nt_new_node(nt, "OrNode");
+  nt_node_set_ref(nt, either, "left", sd_bcall(nt, "nil?", nt_clone_subtree(nt, args[0]), NULL, 0));
+  nt_node_set_ref(nt, either, "right", sd_bcall(nt, "nil?", nt_clone_subtree(nt, args[1]), NULL, 0));
+  return sd_if(nt, either, nt_new_node(nt, "NilNode"), bg);
 }
 int desugar_conv_keywords(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -40185,7 +40191,7 @@ int desugar_conv_keywords(Compiler *c) {
     int pair = pos == 2 && !kwb_is(name, "Integer") && !kwb_is(name, "Float");
     int strict = sd_call(nt, name, -1, args, pos), soft = sd_call(nt, name, -1, kw, pair ? pos : pos + 1);
     if (nt_int(nt, id, "kernel_recv", 0)) { nt_node_set_int(nt, strict, "kernel_recv", 1); nt_node_set_int(nt, soft, "kernel_recv", 1); }
-    if (pair) soft = conv_soft_pair(nt, soft);
+    if (pair) soft = conv_soft_pair(nt, soft, kwb_is(name, "Complex"), args);
     int tn = nt_new_node(nt, "TrueNode"), fn = nt_new_node(nt, "FalseNode");
     pre[npre++] = sd_if(nt, sd_bcall(nt, "equal?", nt_clone_subtree(nt, e), &tn, 1), strict,
                         sd_if(nt, sd_bcall(nt, "equal?", e, &fn, 1), soft, bad));

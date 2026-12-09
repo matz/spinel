@@ -25,15 +25,16 @@ class Bad
   def to_hash = nil
 end
 p Integer("zz", **Good.new)
+# (the class: CRuby's wording of the message differs between versions)
 begin
   Integer("5", **Bad.new)
 rescue TypeError => e
-  puts e.message
+  p e.class
 end
 begin
   "a\n".lines(**Bad.new)
 rescue TypeError => e
-  puts e.message
+  p e.class
 end
 
 # Kernel's error, not the program's raise

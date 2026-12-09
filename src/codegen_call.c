@@ -6836,12 +6836,13 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
     /* Complex(str, exception: false): nil rather than a raise when the string
        does not parse (#3893) */
     if (soft_convert && argc == 1 && repr_of(c, argv[0]).as_ty == TY_STRING) {
+      /* (the text first: a conversion it runs is not this call's to soften) */
       int tc9 = ++g_tmp;
-      buf_printf(b, "({ sp_convert_soft = 1; sp_convert_failed = 0;"
-                    " sp_Complex _t%d = sp_str_to_c_strict(", tc9);
+      buf_printf(b, "({ const char *_a%d = ", tc9);
       emit_expr(c, argv[0], b);
-      buf_printf(b, "); sp_convert_soft = 0;"
-                    " sp_convert_failed ? sp_box_nil() : sp_box_complex(_t%d); })", tc9);
+      buf_printf(b, "; SP_GC_ROOT_STR(_a%d); sp_convert_soft = 1; sp_convert_failed = 0;"
+                    " sp_Complex _t%d = sp_str_to_c_strict(_a%d); sp_convert_soft = 0;"
+                    " sp_convert_failed ? sp_box_nil() : sp_box_complex(_t%d); })", tc9, tc9, tc9, tc9);
       return 1;
     }
     /* Complex("2+3i"): the WHOLE string must parse, unlike String#to_c */
@@ -6981,12 +6982,13 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
     if (soft_convert_r && emit_nullable_numeric_convert(c, id, argv, exception_node, "Rational", b)) return 1;
     /* Rational(str, exception: false): nil rather than a raise (#3893) */
     if (soft_convert_r && argc == 1 && repr_of(c, argv[0]).as_ty == TY_STRING) {
+      /* (the text first: a conversion it runs is not this call's to soften) */
       int tr9 = ++g_tmp;
-      buf_printf(b, "({ sp_convert_soft = 1; sp_convert_failed = 0;"
-                    " sp_Rational _t%d = sp_str_to_r_strict(", tr9);
+      buf_printf(b, "({ const char *_a%d = ", tr9);
       emit_expr(c, argv[0], b);
-      buf_printf(b, "); sp_convert_soft = 0;"
-                    " sp_convert_failed ? sp_box_nil() : sp_box_rational(_t%d); })", tr9);
+      buf_printf(b, "; SP_GC_ROOT_STR(_a%d); sp_convert_soft = 1; sp_convert_failed = 0;"
+                    " sp_Rational _t%d = sp_str_to_r_strict(_a%d); sp_convert_soft = 0;"
+                    " sp_convert_failed ? sp_box_nil() : sp_box_rational(_t%d); })", tr9, tr9, tr9, tr9);
       return 1;
     }
     /* A boxed argument, which may hold a Bignum or a big Rational, answers

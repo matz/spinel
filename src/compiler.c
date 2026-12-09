@@ -1849,6 +1849,7 @@ void comp_class_rename(Compiler *c, int i, const char *name) {
   ci->core_slot = nested_leaf ? -1 : (short)builtin_core_class_slot(name);
   comp_class_path_moved_at(i);
   comp_touch_class(i);
+  c->node_class_sets++;
   comp_node_class_invalidate(c);
 }
 

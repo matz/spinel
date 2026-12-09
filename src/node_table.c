@@ -532,7 +532,10 @@ static inline int nt_is_lvw_kind(NodeKind k) {
 static inline int nt_is_const_write_or_hdr_kind(NodeKind k) {
   return k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode ||
          k == NK_ConstantAndWriteNode || k == NK_ConstantOperatorWriteNode ||
-         k == NK_ConstantPathWriteNode || k == NK_ClassNode || k == NK_ModuleNode;
+         k == NK_ConstantTargetNode || k == NK_ConstantPathWriteNode ||
+         k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
+         k == NK_ConstantPathOperatorWriteNode || k == NK_ConstantPathTargetNode ||
+         k == NK_ClassNode || k == NK_ModuleNode;
 }
 
 static inline int nt_is_const_ref_or_hdr_kind(NodeKind k) {
@@ -1333,6 +1336,7 @@ void nt_node_reset(NodeTable *nt, int id, const char *type) {
   NodeKind was = nt_kind(nt, id);
   nt->version++; nt->edits++;
   nt->par_ver++;
+  if (nt_is_const_ref_or_hdr_kind(was)) nt->const_ver++;
   nt_low_touch(nt, id);
   nt_sof_touch(nt, id);
   nt_retire(nt, nd->content); nd->content = NULL;
@@ -2469,6 +2473,7 @@ void nt_set_ref_at(NodeTable *nt, int id, int i, int child) {
   nt_sof_touch_ref(nt, id, child);
   SpNode *nd = (SpNode *)node_at(nt, id);
   if (!nd || i < 0 || i >= node_ref_count(nd)) return;
+  if (nt_is_const_ref_or_hdr_kind((NodeKind)nd->kind)) nt->const_ver++;
   int loc = node_ref_locate(nd, i);
   int *slot = loc >= 0 ? &nd->href[loc] : &nd->r[-loc - 1].ref;
   int was = *slot;

@@ -1724,7 +1724,11 @@ static int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int r
     if (k < 0 || !class_is_prim_reopen(c, k)) continue;
     MethodLookup ml = { .def_class = -1 };
     int mi = cplan_method_target(c, id, k, name, 0, &ml);
-    if (mi < 0 || ml.def_class != k || c->scopes[mi].nparams != 1 || c->scopes[mi].rest_idx >= 0) continue;
+    int defc = ml.def_class >= 0 ? ml.def_class : (mi >= 0 ? c->scopes[mi].class_id : -1);
+    if (mi < 0 || defc != k) continue;
+    if (!c->scopes[mi].reachable || scope_is_shadowed(c, mi) || c->scopes[mi].is_transplanted_source) continue;
+    mi = scope_unspliced_fn(c, mi);
+    if (mi < 0 || c->scopes[mi].yields || c->scopes[mi].nparams != 1 || c->scopes[mi].rest_idx >= 0) continue;
     mis[i] = mi;
   }
   if (mis[0] < 0 && mis[1] < 0) return 0;
@@ -1746,6 +1750,7 @@ static int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int r
     if (ty_is_untyped(pt)) buf_puts(&cb, tbn);
     else if (oint_kind(pt) && slot_is_oint(pv)) buf_printf(&cb, "%s(%s)", oint_unbox(pt), tbn);
     else emit_unbox_text_h(c, pt, ph, tbn, &cb);
+    buf_puts(&cb, bridge_blk_arg(c, mis[i]));
     buf_puts(&cb, ")");
     buf_printf(b, "_t%d = ", tr);
     if (method_is_void(ks)) buf_printf(b, "(%s, sp_box_nil())", cb.p ? cb.p : "");

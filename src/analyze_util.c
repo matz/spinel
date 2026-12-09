@@ -2443,16 +2443,14 @@ int class_has_coerce_shape(Compiler *c, int site, int op, int k) {
    hook: one parameter, no rest, an array return (the [other, self] pair).
    The coerce protocol needs it for `5 + obj` where obj only reads poly. */
 int class_coerce_emittable(Compiler *c, int k) {
-  int defcls = -1;
-  MethodLookup ml_mi = { .def_class = defcls };
-  int mi = call_target(c, -1, k, "coerce", CT_METHODS | CT_SHARED, &ml_mi);
-  defcls = ml_mi.def_class;
+  int mi = cplan_hook_entry(c, k, "coerce", 1);
+  if (mi < 0) mi = call_target(c, -1, k, "coerce", CT_METHODS | CT_SHARED, NULL);
   if (mi < 0) return 0;
   Scope *m = &c->scopes[mi];
   if (!m->reachable || m->yields || scope_is_shadowed(c, mi) || m->is_transplanted_source)
     return 0;
   if (m->nparams != 1 || m->rest_idx >= 0) return 0;
-  if (!ty_is_array(m->ret) && !ty_is_obj_array(m->ret)) return 0;
+  if (!ty_is_array(m->ret) && !ty_is_obj_array(m->ret) && m->ret != TY_POLY) return 0;
   return 1;
 }
 /* Typed String comparison accepts a zero-parameter #to_str returning a

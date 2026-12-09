@@ -1006,12 +1006,16 @@ int cplan_to_ary_method(Compiler *c, int id, int op, int cid);
    answer: self may be a class under ci. ml may be NULL; its def_class is
    the class that holds the method, as comp_method_in_chain gives it. */
 int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLookup *ml);
-/* The version entry the calls of name at ar arguments on class ci asked
-   where they may meet any version (the chain's, of no face), for a hook
-   the runtime runs at any time (sp_gen_obj_hash): its arms tell there
-   which version has run, as a call's do; -1 where no call asked one, and
-   the hook keeps the table's method */
+/* The version entry of name at ar arguments on class ci (the chain's, of no
+   face), for a hook the runtime runs at any time (sp_gen_obj_hash,
+   sp_gen_obj_eql, sp_obj_cmp_dispatch, sp_obj_eq_dispatch,
+   sp_user_binop_dispatch, sp_user_eql_dispatch, sp_user_coerce_dispatch,
+   sp_user_aset_dispatch): its arms tell there which version has run, as a
+   call's do; -1 where none was made, and the hook keeps the table's method. */
 int cplan_hook_entry(const Compiler *c, int ci, const char *name, int ar);
+/* Arity of a runtime operator/protocol hook for `name` (0 for hash, 1 for
+   binary operators/eql?/coerce, 2 for []=), or -1 when `name` is not one. */
+int cplan_hook_op_arity(const char *name);
 /* How construction id of class ci runs initm, the initialize the plan
    binds it (cplan_hook_target, or cplan_new_arm_initialize for an arm of
    a `new` on a Class value): CTOR_NEW, by the class's constructor
@@ -2576,6 +2580,12 @@ int cplan_presence_cells(Compiler *c, int id, int cls, unsigned side, const char
 int cplan_cells_fixed(const CplanCells *cs);
 /* Do the cells hold Integer slots the run-time test reads (repr_slot_kind), each visibility cell kept? */
 int cplan_cells_testable(Compiler *c, const CplanCells *cs);
+/* Version-cell liveness guard for a runtime operator/protocol hook arm on class
+   ci for `name` at `ar` arguments when absence cannot be delegated to an
+   entry's else arm (coerce, or a late override over a builtin where
+   ver_entry_make kept VK_KEEP). Returns 1 and fills `out` when the hook must
+   guard its arm with emit_cells_answer(c, out, b). */
+int cplan_hook_live_cells(Compiler *c, int ci, const char *name, int ar, CplanCells *out);
 /* The answers of presence reader id by the classes its receiver may be,
    where the version cells answer for one of them: a respond_to? of a
    literal Symbol with a literal include_all on an instance (receiver

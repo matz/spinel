@@ -28870,6 +28870,25 @@ static void cr_collect_versions(Compiler *c, const NodeTable *nt, int id, char *
    builtin table does not cover may call any callback name. The scope's nodes
    are collected whether the scope is reachable or not, as its called names
    are; only a reachable scope marks them. */
+/* Runtime operator/protocol hooks run the chain version entry the plan made
+   (cplan_hook_entry): mark those entries reachable whenever their operator or
+   protocol is reached, so the hook's reference to them is always emitted. */
+static void cr_mark_hook_entries(Compiler *c, const char *name, char ***out, int *n, int *cap) {
+  int ar = cplan_hook_op_arity(name);
+  if (ar < 0) return;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (g_cr_typed && !c->classes[k].instantiated && !(c->classes[k].name && is_builtin_reopen(c->classes[k].name))) continue;
+    int e = cplan_hook_entry(c, k, name, ar);
+    if (e < 0) continue;
+    char mark[24];
+    snprintf(mark, sizeof mark, "\x01%d", e);
+    cr_add_name(out, n, cap, mark);
+  }
+  /* Comparable's boxed `==` / `!=` derives from `<=>` in sp_user_binop_dispatch. */
+  if (sp_streq(name, "==") || sp_streq(name, "!="))
+    cr_mark_hook_entries(c, "<=>", out, n, cap);
+}
+
 static void cr_mark_implied(Compiler *c, char ***out, int *n, int *cap, const char *name, int class_side, const char *cause) {
   if (!ic_defined(c, name)) return;
   /* by bare name, whatever the side: a def on one object (`def obj.to_a`) is a
@@ -28899,15 +28918,7 @@ static void cr_mark_implied(Compiler *c, char ***out, int *n, int *cap, const ch
       snprintf(mark, sizeof mark, "\x01%d", mi);
       cr_add_name(out, n, cap, mark);
     }
-  /* (the runtime's key-hash hook runs the entry the plan made of a class's hash, cplan_hook_entry: it is a caller
-     of that entry, which a hashed key of the class's reaches) */
-  for (int k = 0; is_hash_name(name) && k < c->nclasses; k++) {
-    int e = cplan_hook_entry(c, k, name, 0);
-    char mark[24];
-    if (e < 0) continue;
-    snprintf(mark, sizeof mark, "\x01%d", e);
-    cr_add_name(out, n, cap, mark);
-  }
+  cr_mark_hook_entries(c, name, out, n, cap);
 }
 
 static void cr_collect_implied(Compiler *c, const NodeTable *nt, int id, char ***out, int *n, int *cap) {
@@ -29335,6 +29346,8 @@ static int cr_collect_node(Compiler *c, const NodeTable *nt, int id,
     else if (ev >= 0 && nt_int(nt, ev, "mm_ev", 0)) names[1] = METHOD_MISSING_NAME;
   }
   for (int j = 0; j < 3; j++) cr_add_name(out, n, cap, names[j]);
+  if (nm && names[0] && (unsigned char)names[0][0] != 1) cr_mark_hook_entries(c, nm, out, n, cap);
+  for (int j = 1; j < 3; j++) if (names[j] && (unsigned char)names[j][0] > 4) cr_mark_hook_entries(c, names[j], out, n, cap);
   if (!builtin_recv) cr_collect_versions(c, nt, id, out, n, cap);
   /* the method a super reaches is what the plan says (cplan_resolve_super), for the instance and the class side, a module and a prepend alike */
   if (g_cr_typed && (nt_is_super_kind(ty_k))) cr_add_targets(c, id, 1, out, n, cap);

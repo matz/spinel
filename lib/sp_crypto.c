@@ -578,55 +578,118 @@ const char *sp_crypto_sha1_bin(const char *msg) {SP_GC_ROOT_STR(msg);
  * protocol checks a blob by the base64 MD5 of its bytes (#4631). Do not use
  * for new security designs. Compact reference implementation, public domain. */
 
-static const uint32_t sp_crypto_md5_k[64] = {
-    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
-    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
-    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
-    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
-    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
-    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
-    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
-    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391
-};
-static const uint8_t sp_crypto_md5_r[64] = {
-    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
-    5,  9, 14, 20, 5,  9, 14, 20, 5,  9, 14, 20, 5,  9, 14, 20,
-    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
-    6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21
-};
-
-static void sp_crypto_md5_block(uint32_t H[4], const uint8_t b[64]) {
-    uint32_t w[16], a, bb, c, d, f, t;
-    int i, g;
-    for (i = 0; i < 16; i++) {
-        w[i] = (uint32_t)b[i*4] | ((uint32_t)b[i*4+1] << 8) |
-               ((uint32_t)b[i*4+2] << 16) | ((uint32_t)b[i*4+3] << 24);
-    }
-    a = H[0]; bb = H[1]; c = H[2]; d = H[3];
-    for (i = 0; i < 64; i++) {
-        if (i < 16)      { f = (bb & c) | (~bb & d); g = i; }
-        else if (i < 32) { f = (d & bb) | (~d & c);  g = (5*i + 1) & 15; }
-        else if (i < 48) { f = bb ^ c ^ d;           g = (3*i + 5) & 15; }
-        else             { f = c ^ (bb | ~d);        g = (7*i) & 15; }
-        t = d; d = c; c = bb;
-        uint32_t x = a + f + sp_crypto_md5_k[i] + w[g];
-        bb = bb + ((x << sp_crypto_md5_r[i]) | (x >> (32 - sp_crypto_md5_r[i])));
-        a = t;
-    }
-    H[0] += a; H[1] += bb; H[2] += c; H[3] += d;
+static SP_INLINE uint32_t sp_crypto_rotl32(uint32_t x, int n) {
+    return (x << n) | (x >> (32 - n));
 }
+
+#define SPC_MD5_STEP(f, a, b, c, d, x, k, s) do { \
+    (a) += (f) + (x) + (k);                       \
+    (a) = (b) + sp_crypto_rotl32((a), (s));       \
+} while (0)
+
+/* Unrolled 64-round MD5 compression over n 64-byte blocks with H[0..3] kept
+ * register-resident across blocks, compile-time round constants/shifts/word
+ * indices, and in-place rotated (a, b, c, d). */
+static SP_NOINLINE void sp_crypto_md5_blocks(uint32_t *H, const uint8_t *p, size_t n) {
+    uint32_t h0 = H[0], h1 = H[1], h2 = H[2], h3 = H[3];
+    for (; n > 0; n--, p += 64) {
+        uint32_t w[16];
+        for (int i = 0; i < 16; i++) {
+            const uint8_t *q = p + i * 4;
+            w[i] = (uint32_t)q[0] | ((uint32_t)q[1] << 8) |
+                   ((uint32_t)q[2] << 16) | ((uint32_t)q[3] << 24);
+        }
+        uint32_t a = h0, b = h1, c = h2, d = h3;
+
+        /* Round 1: F(b, c, d) = d ^ (b & (c ^ d)) */
+        SPC_MD5_STEP(d ^ (b & (c ^ d)), a, b, c, d, w[0],  0xd76aa478u,  7);
+        SPC_MD5_STEP(c ^ (a & (b ^ c)), d, a, b, c, w[1],  0xe8c7b756u, 12);
+        SPC_MD5_STEP(b ^ (d & (a ^ b)), c, d, a, b, w[2],  0x242070dbu, 17);
+        SPC_MD5_STEP(a ^ (c & (d ^ a)), b, c, d, a, w[3],  0xc1bdceeeu, 22);
+        SPC_MD5_STEP(d ^ (b & (c ^ d)), a, b, c, d, w[4],  0xf57c0fafu,  7);
+        SPC_MD5_STEP(c ^ (a & (b ^ c)), d, a, b, c, w[5],  0x4787c62au, 12);
+        SPC_MD5_STEP(b ^ (d & (a ^ b)), c, d, a, b, w[6],  0xa8304613u, 17);
+        SPC_MD5_STEP(a ^ (c & (d ^ a)), b, c, d, a, w[7],  0xfd469501u, 22);
+        SPC_MD5_STEP(d ^ (b & (c ^ d)), a, b, c, d, w[8],  0x698098d8u,  7);
+        SPC_MD5_STEP(c ^ (a & (b ^ c)), d, a, b, c, w[9],  0x8b44f7afu, 12);
+        SPC_MD5_STEP(b ^ (d & (a ^ b)), c, d, a, b, w[10], 0xffff5bb1u, 17);
+        SPC_MD5_STEP(a ^ (c & (d ^ a)), b, c, d, a, w[11], 0x895cd7beu, 22);
+        SPC_MD5_STEP(d ^ (b & (c ^ d)), a, b, c, d, w[12], 0x6b901122u,  7);
+        SPC_MD5_STEP(c ^ (a & (b ^ c)), d, a, b, c, w[13], 0xfd987193u, 12);
+        SPC_MD5_STEP(b ^ (d & (a ^ b)), c, d, a, b, w[14], 0xa679438eu, 17);
+        SPC_MD5_STEP(a ^ (c & (d ^ a)), b, c, d, a, w[15], 0x49b40821u, 22);
+
+        /* Round 2: G(b, c, d) = c ^ (d & (b ^ c)) */
+        SPC_MD5_STEP(c ^ (d & (b ^ c)), a, b, c, d, w[1],  0xf61e2562u,  5);
+        SPC_MD5_STEP(b ^ (c & (a ^ b)), d, a, b, c, w[6],  0xc040b340u,  9);
+        SPC_MD5_STEP(a ^ (b & (d ^ a)), c, d, a, b, w[11], 0x265e5a51u, 14);
+        SPC_MD5_STEP(d ^ (a & (c ^ d)), b, c, d, a, w[0],  0xe9b6c7aau, 20);
+        SPC_MD5_STEP(c ^ (d & (b ^ c)), a, b, c, d, w[5],  0xd62f105du,  5);
+        SPC_MD5_STEP(b ^ (c & (a ^ b)), d, a, b, c, w[10], 0x02441453u,  9);
+        SPC_MD5_STEP(a ^ (b & (d ^ a)), c, d, a, b, w[15], 0xd8a1e681u, 14);
+        SPC_MD5_STEP(d ^ (a & (c ^ d)), b, c, d, a, w[4],  0xe7d3fbc8u, 20);
+        SPC_MD5_STEP(c ^ (d & (b ^ c)), a, b, c, d, w[9],  0x21e1cde6u,  5);
+        SPC_MD5_STEP(b ^ (c & (a ^ b)), d, a, b, c, w[14], 0xc33707d6u,  9);
+        SPC_MD5_STEP(a ^ (b & (d ^ a)), c, d, a, b, w[3],  0xf4d50d87u, 14);
+        SPC_MD5_STEP(d ^ (a & (c ^ d)), b, c, d, a, w[8],  0x455a14edu, 20);
+        SPC_MD5_STEP(c ^ (d & (b ^ c)), a, b, c, d, w[13], 0xa9e3e905u,  5);
+        SPC_MD5_STEP(b ^ (c & (a ^ b)), d, a, b, c, w[2],  0xfcefa3f8u,  9);
+        SPC_MD5_STEP(a ^ (b & (d ^ a)), c, d, a, b, w[7],  0x676f02d9u, 14);
+        SPC_MD5_STEP(d ^ (a & (c ^ d)), b, c, d, a, w[12], 0x8d2a4c8au, 20);
+
+        /* Round 3: H(b, c, d) = b ^ c ^ d */
+        SPC_MD5_STEP(b ^ c ^ d,         a, b, c, d, w[5],  0xfffa3942u,  4);
+        SPC_MD5_STEP(a ^ b ^ c,         d, a, b, c, w[8],  0x8771f681u, 11);
+        SPC_MD5_STEP(d ^ a ^ b,         c, d, a, b, w[11], 0x6d9d6122u, 16);
+        SPC_MD5_STEP(c ^ d ^ a,         b, c, d, a, w[14], 0xfde5380cu, 23);
+        SPC_MD5_STEP(b ^ c ^ d,         a, b, c, d, w[1],  0xa4beea44u,  4);
+        SPC_MD5_STEP(a ^ b ^ c,         d, a, b, c, w[4],  0x4bdecfa9u, 11);
+        SPC_MD5_STEP(d ^ a ^ b,         c, d, a, b, w[7],  0xf6bb4b60u, 16);
+        SPC_MD5_STEP(c ^ d ^ a,         b, c, d, a, w[10], 0xbebfbc70u, 23);
+        SPC_MD5_STEP(b ^ c ^ d,         a, b, c, d, w[13], 0x289b7ec6u,  4);
+        SPC_MD5_STEP(a ^ b ^ c,         d, a, b, c, w[0],  0xeaa127fau, 11);
+        SPC_MD5_STEP(d ^ a ^ b,         c, d, a, b, w[3],  0xd4ef3085u, 16);
+        SPC_MD5_STEP(c ^ d ^ a,         b, c, d, a, w[6],  0x04881d05u, 23);
+        SPC_MD5_STEP(b ^ c ^ d,         a, b, c, d, w[9],  0xd9d4d039u,  4);
+        SPC_MD5_STEP(a ^ b ^ c,         d, a, b, c, w[12], 0xe6db99e5u, 11);
+        SPC_MD5_STEP(d ^ a ^ b,         c, d, a, b, w[15], 0x1fa27cf8u, 16);
+        SPC_MD5_STEP(c ^ d ^ a,         b, c, d, a, w[2],  0xc4ac5665u, 23);
+
+        /* Round 4: I(b, c, d) = c ^ (b | ~d) */
+        SPC_MD5_STEP(c ^ (b | ~d),      a, b, c, d, w[0],  0xf4292244u,  6);
+        SPC_MD5_STEP(b ^ (a | ~c),      d, a, b, c, w[7],  0x432aff97u, 10);
+        SPC_MD5_STEP(a ^ (d | ~b),      c, d, a, b, w[14], 0xab9423a7u, 15);
+        SPC_MD5_STEP(d ^ (c | ~a),      b, c, d, a, w[5],  0xfc93a039u, 21);
+        SPC_MD5_STEP(c ^ (b | ~d),      a, b, c, d, w[12], 0x655b59c3u,  6);
+        SPC_MD5_STEP(b ^ (a | ~c),      d, a, b, c, w[3],  0x8f0ccc92u, 10);
+        SPC_MD5_STEP(a ^ (d | ~b),      c, d, a, b, w[10], 0xffeff47du, 15);
+        SPC_MD5_STEP(d ^ (c | ~a),      b, c, d, a, w[1],  0x85845dd1u, 21);
+        SPC_MD5_STEP(c ^ (b | ~d),      a, b, c, d, w[8],  0x6fa87e4fu,  6);
+        SPC_MD5_STEP(b ^ (a | ~c),      d, a, b, c, w[15], 0xfe2ce6e0u, 10);
+        SPC_MD5_STEP(a ^ (d | ~b),      c, d, a, b, w[6],  0xa3014314u, 15);
+        SPC_MD5_STEP(d ^ (c | ~a),      b, c, d, a, w[13], 0x4e0811a1u, 21);
+        SPC_MD5_STEP(c ^ (b | ~d),      a, b, c, d, w[4],  0xf7537e82u,  6);
+        SPC_MD5_STEP(b ^ (a | ~c),      d, a, b, c, w[11], 0xbd3af235u, 10);
+        SPC_MD5_STEP(a ^ (d | ~b),      c, d, a, b, w[2],  0x2ad7d2bbu, 15);
+        SPC_MD5_STEP(d ^ (c | ~a),      b, c, d, a, w[9],  0xeb86d391u, 21);
+
+        h0 += a; h1 += b; h2 += c; h3 += d;
+    }
+    H[0] = h0; H[1] = h1; H[2] = h2; H[3] = h3;
+}
+#undef SPC_MD5_STEP
 
 static void sp_crypto_md5(const uint8_t *msg, size_t len, uint8_t out[16]) {
     uint32_t H[4] = { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476 };
     uint8_t buf[64];
     size_t i, full = len & ~((size_t)63);
-    for (i = 0; i < full; i += 64) sp_crypto_md5_block(H, msg + i);
+    if (full) sp_crypto_md5_blocks(H, msg, full / 64);
     size_t rem = len - full;
     for (i = 0; i < rem; i++) buf[i] = msg[full + i];
     buf[rem] = 0x80;
     if (rem >= 56) {
         for (i = rem + 1; i < 64; i++) buf[i] = 0;
-        sp_crypto_md5_block(H, buf);
+        sp_crypto_md5_blocks(H, buf, 1);
         for (i = 0; i < 56; i++) buf[i] = 0;
     }
     else {
@@ -634,7 +697,7 @@ static void sp_crypto_md5(const uint8_t *msg, size_t len, uint8_t out[16]) {
     }
     uint64_t bits = (uint64_t)len * 8;   /* little-endian length, unlike SHA */
     for (i = 0; i < 8; i++) buf[56 + i] = (uint8_t)(bits >> (8*i));
-    sp_crypto_md5_block(H, buf);
+    sp_crypto_md5_blocks(H, buf, 1);
     for (i = 0; i < 4; i++) {
         out[i*4]   = (uint8_t)(H[i]);
         out[i*4+1] = (uint8_t)(H[i] >> 8);
@@ -675,10 +738,6 @@ const char *sp_crypto_md5_bin(const char *msg) {SP_GC_ROOT_STR(msg);
  * count (8 bytes) and the partial block (64 bytes), copied in and out of a
  * binary String, so a digest object keeps no more than that between calls.
  */
-
-static void sp_crypto_md5_blocks(uint32_t *H, const uint8_t *p, size_t n) {
-    for (; n > 0; n--, p += 64) sp_crypto_md5_block(H, p);
-}
 
 typedef struct {
     int words;            /* chaining words: 8, 5 or 4 */
@@ -1521,14 +1580,25 @@ else if (rem == 2) {
 
 static SP_TLS char sp_crypto_b64u_dec_buf[SPC_B64U_BUFSIZE];
 
-static int sp_crypto_b64u_val(char c) {
-    if (c >= 'A' && c <= 'Z') return c - 'A';
-    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-    if (c >= '0' && c <= '9') return c - '0' + 52;
-    if (c == '-') return 62;
-    if (c == '_') return 63;
-    return -1;
-}
+/* RFC 4648 §5 Base64URL decode table: 0..63 for valid alphabet chars, -1 otherwise. */
+static const int8_t sp_crypto_b64u_lut[256] = {
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,62,-1,-1,
+    52,53,54,55,56,57,58,59,60,61,-1,-1,-1,-1,-1,-1,
+    -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,
+    15,16,17,18,19,20,21,22,23,24,25,-1,-1,-1,-1,63,
+    -1,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,
+    41,42,43,44,45,46,47,48,49,50,51,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1
+};
 
 const char *sp_crypto_b64url_decode(const char *src) {SP_GC_ROOT_STR(src);
     size_t n = strlen(src);
@@ -1539,35 +1609,35 @@ const char *sp_crypto_b64url_decode(const char *src) {SP_GC_ROOT_STR(src);
         return sp_crypto_b64u_dec_buf;
     }
     while (i + 4 <= n) {
-        int a = sp_crypto_b64u_val(src[i]);
-        int b = sp_crypto_b64u_val(src[i+1]);
-        int c = sp_crypto_b64u_val(src[i+2]);
-        int d = sp_crypto_b64u_val(src[i+3]);
-        if (a < 0 || b < 0 || c < 0 || d < 0) {
+        int a = sp_crypto_b64u_lut[(unsigned char)src[i]];
+        int b = sp_crypto_b64u_lut[(unsigned char)src[i+1]];
+        int c = sp_crypto_b64u_lut[(unsigned char)src[i+2]];
+        int d = sp_crypto_b64u_lut[(unsigned char)src[i+3]];
+        if ((a | b | c | d) < 0) {
             sp_crypto_b64u_dec_buf[0] = '\0'; sp_ffi_bin_len = 0;
             return sp_crypto_b64u_dec_buf;
         }
         uint32_t v = (uint32_t)a << 18 | (uint32_t)b << 12
                    | (uint32_t)c <<  6 | (uint32_t)d;
-        sp_crypto_b64u_dec_buf[j++] = (v >> 16) & 0xff;
-        sp_crypto_b64u_dec_buf[j++] = (v >>  8) & 0xff;
-        sp_crypto_b64u_dec_buf[j++] =  v        & 0xff;
+        sp_crypto_b64u_dec_buf[j++] = (char)((v >> 16) & 0xff);
+        sp_crypto_b64u_dec_buf[j++] = (char)((v >>  8) & 0xff);
+        sp_crypto_b64u_dec_buf[j++] = (char)( v        & 0xff);
         i += 4;
     }
     size_t rem = n - i;
     if (rem == 2) {
-        int a = sp_crypto_b64u_val(src[i]);
-        int b = sp_crypto_b64u_val(src[i+1]);
-        if (a < 0 || b < 0) { sp_crypto_b64u_dec_buf[0] = '\0'; sp_ffi_bin_len = 0; return sp_crypto_b64u_dec_buf; }
-        sp_crypto_b64u_dec_buf[j++] = (a << 2) | (b >> 4);
+        int a = sp_crypto_b64u_lut[(unsigned char)src[i]];
+        int b = sp_crypto_b64u_lut[(unsigned char)src[i+1]];
+        if ((a | b) < 0) { sp_crypto_b64u_dec_buf[0] = '\0'; sp_ffi_bin_len = 0; return sp_crypto_b64u_dec_buf; }
+        sp_crypto_b64u_dec_buf[j++] = (char)((a << 2) | (b >> 4));
     }
-else if (rem == 3) {
-        int a = sp_crypto_b64u_val(src[i]);
-        int b = sp_crypto_b64u_val(src[i+1]);
-        int c = sp_crypto_b64u_val(src[i+2]);
-        if (a < 0 || b < 0 || c < 0) { sp_crypto_b64u_dec_buf[0] = '\0'; sp_ffi_bin_len = 0; return sp_crypto_b64u_dec_buf; }
-        sp_crypto_b64u_dec_buf[j++] = (a << 2) | (b >> 4);
-        sp_crypto_b64u_dec_buf[j++] = ((b & 0xf) << 4) | (c >> 2);
+    else if (rem == 3) {
+        int a = sp_crypto_b64u_lut[(unsigned char)src[i]];
+        int b = sp_crypto_b64u_lut[(unsigned char)src[i+1]];
+        int c = sp_crypto_b64u_lut[(unsigned char)src[i+2]];
+        if ((a | b | c) < 0) { sp_crypto_b64u_dec_buf[0] = '\0'; sp_ffi_bin_len = 0; return sp_crypto_b64u_dec_buf; }
+        sp_crypto_b64u_dec_buf[j++] = (char)((a << 2) | (b >> 4));
+        sp_crypto_b64u_dec_buf[j++] = (char)(((b & 0xf) << 4) | (c >> 2));
     }
     sp_crypto_b64u_dec_buf[j] = '\0';
     sp_ffi_bin_len = (int)j;   /* the decoded bytes may hold a NUL: bind it `:binstr` */

@@ -7951,8 +7951,8 @@ static void emit_when_boxed_user_arms(Compiler *c, int cond, int t, TyKind pt, i
     }
     else buf_printf(b, "((sp_%s *)_t%d.v.p, ", c->classes[wdef].c_name, tpw);
     /* (a String subject goes to a parameter that is the shared handle through
-       SP_STR_HDL, as emit_when_user_eq passes it) */
-    if (raw && ty_is_string(pt) && repr_of_slot(c, wp).handle) buf_printf(b, "SP_STR_HDL(_t%d)", t);
+       sp_strface_h_bytes, as emit_when_user_eq passes it) */
+    if (raw && ty_is_string(pt) && repr_of_slot(c, wp).handle) buf_printf(b, "sp_strface_h_bytes(_t%d)", t);
     /* (...and an Integer or Float one to a parameter that holds its nil
        beside the value, `(Integer?) -> bool`, in that slot's form) */
     else if (raw && slot_is_oint(wp)) buf_printf(b, "%s(_t%d)", oint_of(pt), t);

@@ -40219,6 +40219,24 @@ int desugar_builtin_reopen_self_calls(Compiler *c) {
     free(stmt_cls);
     free(mix);
   }
+  /* a builtin class's class_eval of defs in a method body, which stays where it runs (desugar_builtin_class_eval):
+     its defs are the class's methods, as a reopening's are */
+  {
+    int *calls = NULL, ncalls = an_calls_named_if(c, is_class_eval_family, n0, &calls);
+    for (int q = 0; q < ncalls; q++) {
+      int st = calls[q], recv = nt_ref(nt, st, "receiver"), blk = nt_ref(nt, st, "block");
+      if (!nt_int(nt, st, "bce_in_def", 0) || recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode || blk < 0) continue;
+      const char *cn = nt_str(nt, recv, "name");
+      if (!cn || !rbself_builtin(cn)) continue;
+      char *defs[512]; int nd = rbself_body_defs_list(nt, clss, nclss, cn, defs, 0, 512);
+      int body = nt_ref(nt, blk, "body"), bn = 0;
+      const int *bs = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+      for (int k = 0; k < bn && nd < 512; k++)
+        if (nt_kind(nt, bs[k]) == NK_DefNode && nt_str(nt, bs[k], "name")) defs[nd++] = (char *)nt_str(nt, bs[k], "name");
+      for (int k = 0; k < bn; k++) rbself_defs(nt, bs[k], defs, nd, &changed, rbself_kind(cn));
+    }
+    free(calls);
+  }
   free(mods);
   free(clss);
   if (changed) comp_grow_node_arrays(c);
@@ -50360,6 +50378,45 @@ static int bce_dm_defs(NodeTable *nt, int body) {
   }
   return changed;
 }
+/* In class_eval block body `body`, drop each `undef_method :m` (one literal name) whose next statement is `def m`:
+   CRuby's def replaces the undef's entry, and nothing runs between the two. 1 where one is dropped. */
+static int bce_drop_undef_before_def(NodeTable *nt, int body) {
+  int bn = 0;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  if (bn < 2) return 0;
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)bn), nn = 0, dropped = 0;
+  for (int i = 0; i < bn; i++) {
+    int st = bb[i], an = 0;
+    const int *av = nt_kind(nt, st) == NK_CallNode ? nt_call_args(nt, st, &an) : NULL;
+    if (av && i + 1 < bn && nt_ref(nt, st, "receiver") < 0 && nt_ref(nt, st, "block") < 0 &&
+        sp_streq(nt_str(nt, st, "name"), "undef_method") && an == 1 && nt_kind(nt, av[0]) == NK_SymbolNode &&
+        nt_kind(nt, bb[i + 1]) == NK_DefNode && nt_ref(nt, bb[i + 1], "receiver") < 0 &&
+        nt_str(nt, av[0], "value") && nt_str(nt, bb[i + 1], "name") &&
+        sp_streq(nt_str(nt, av[0], "value"), nt_str(nt, bb[i + 1], "name"))) {
+      dropped = 1;
+      continue;
+    }
+    nb[nn++] = st;
+  }
+  if (dropped) nt_node_set_arr(nt, body, "body", nb, nn);
+  free(nb);
+  return dropped;
+}
+/* Is call st in a method body, with no class, module or singleton class body, lambda or definer block between? */
+static int bce_in_method_body(Compiler *c, int st) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int p = par && st < nt->count ? par[st] : -1; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode || k == NK_LambdaNode) return 0;
+    if (k == NK_BlockNode && par[p] >= 0 && nt_kind(nt, par[p]) == NK_CallNode) {
+      const char *bn = nt_str(nt, par[p], "name");
+      if (bn && (is_define_method_name(bn) || is_define_singleton_method_name(bn))) return 0;
+    }
+    if (k == NK_DefNode) return 1;
+  }
+  return 0;
+}
 int desugar_builtin_class_eval(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -50390,11 +50447,31 @@ int desugar_builtin_class_eval(Compiler *c) {
         int recv = nt_ref(nt, st, "receiver");
         if (!bce_target(nt, recv, &is_mod)) continue;
         int body = nt_ref(nt, blk, "body"), bn2 = 0;
+        int in_def = bce_in_method_body(c, st);
+        if (in_def) changed |= bce_drop_undef_before_def(nt, body);
         const int *bb2 = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn2) : NULL;
         if (!bn2 || nt_kind(nt, bb2[bn2 - 1]) != NK_DefNode || !nt_str(nt, bb2[bn2 - 1], "name")) continue;
         int ok = 1;
         for (int i = 0; i < bn2 && ok; i++) ok = bce_definition(nt, bb2[i]);
         if (!ok) continue;
+        /* ...but one of defs alone in a method body stays where it runs, as on a class of the program's
+           (class_eval_reopen_class), which places each def at the call: the reopening taken to the start is an empty
+           one, for the builtin's class */
+        int defs_only = in_def;
+        for (int i = 0; i < bn2 && defs_only; i++) {
+          int rv = nt_ref(nt, bb2[i], "receiver");
+          defs_only = nt_kind(nt, bb2[i]) == NK_DefNode && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode);
+        }
+        if (defs_only) {
+          for (int i = 0; i < bn2; i++)
+            if (nt_ref(nt, bb2[i], "receiver") >= 0)
+              nt_node_set_int(nt, bb2[i], "bce_class_self", 1);
+          int empty = nt_new_node(nt, "StatementsNode");
+          int rn0 = empty >= 0 ? bce_reopening(nt, st, recv, is_mod, empty) : -1;
+          if (rn0 >= 0) { hoist[nh++] = rn0; changed = 1; }
+          nt_node_set_int(nt, st, "bce_in_def", 1);   /* (desugar_builtin_reopen_self_calls: its defs' bare calls) */
+          continue;
+        }
         int rn = bce_reopening(nt, st, recv, is_mod, body);
         if (rn < 0) continue;
         char dn[256];

@@ -19596,13 +19596,23 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
       if (bcase && sp_streq(c->classes[k].name, "Time"))
         buf_puts(b, ")) { *comparable = (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_TIME && a.v.p && b.v.p); return *comparable ? sp_timev_cmp(*(sp_Time *)a.v.p, *(sp_Time *)b.v.p) : 0; }\n");
       else {
-        CplanCells eq_tmp;
-        int eq = (!bcase && class_default_cmp(c, k) == BDC_EQUAL &&
-                  !comp_comparable_answers_first(c, -1, k, "==") &&
-                  ((hook_op_scope(c, k, "==", 1, NULL) >= 0 && !cplan_hook_live_cells(c, k, "==", 1, &eq_tmp)) ||
-                   c->classes[k].is_struct || c->classes[k].is_data || class_is_exc_subclass(c, k))) ||
-                 (bcase && sp_streq(c->classes[k].name, "Range"));
-        buf_printf(b, ")) { *comparable = %s(a, b); return 0; }\n", eq ? "sp_poly_rb_equal" : "sp_poly_equal");
+        CplanCells eq_live;
+        int has_eq_live = 0;
+        int eq_always = (!bcase && class_default_cmp(c, k) == BDC_EQUAL &&
+                         !comp_comparable_answers_first(c, -1, k, "==") &&
+                         (c->classes[k].is_struct || c->classes[k].is_data || class_is_exc_subclass(c, k) ||
+                          (hook_op_scope(c, k, "==", 1, NULL) >= 0 &&
+                           !(has_eq_live = cplan_hook_live_cells(c, k, "==", 1, &eq_live))))) ||
+                        (bcase && sp_streq(c->classes[k].name, "Range"));
+        if (eq_always)
+          buf_puts(b, ")) { *comparable = sp_poly_rb_equal(a, b); return 0; }\n");
+        else if (has_eq_live) {
+          buf_puts(b, ")) { *comparable = (");
+          emit_cells_answer(c, &eq_live, b);
+          buf_puts(b, ") ? sp_poly_rb_equal(a, b) : sp_poly_equal(a, b); return 0; }\n");
+        }
+        else
+          buf_puts(b, ")) { *comparable = sp_poly_equal(a, b); return 0; }\n");
       }
     }
     if (!bound) {   /* the operand does not bind: CRuby's ArgumentError in place of the call */

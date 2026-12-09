@@ -7459,7 +7459,7 @@ int cplan_hook_live_cells(Compiler *c, int ci, const char *name, int ar, CplanCe
   if (nv < 1) return 0;
   const LrDef *ds[VER_MAX_ARMS];
   int ns = elab_instance_span(c, ci, name, ds, VER_MAX_ARMS);
-  int has_null = ns < 0;
+  int has_null = ns < 0 || ns > VER_MAX_ARMS;
   for (int j = 0; !has_null && j < ns; j++) if (!ds[j]) has_null = 1;
   int has_undef = 0;
   for (int j = 0; is_coerce && !has_undef && j < nv; j++)
@@ -22034,7 +22034,7 @@ static void ver_need_hooks(Compiler *c, VerNeeds *o) {
       for (int j = 0; is_coerce && !has_undef && j < nv; j++)
         if (vs[j].v->kind == LR_UNDEF || vs[j].v->kind == LR_REMOVE) has_undef = 1;
       if (ns == 1 && ds[0] != NULL && !has_undef) continue;
-      int has_null = ns < 0;
+      int has_null = ns < 0 || ns > VER_MAX_ARMS;
       for (int j = 0; !has_null && j < ns; j++) if (!ds[j]) has_null = 1;
       unsigned fl = CT_METHODS | CT_SHARED;
       MethodLookup ml = { .def_class = -1 };

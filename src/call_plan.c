@@ -5277,7 +5277,7 @@ void new_inits_free(Compiler *c) {
    receiver may hold at run time; NEW_ANY_EXC, of any exception class. */
 struct NewSite { int id, ci, own; };
 enum { NEW_ANY = -1, NEW_ANY_EXC = -2 };
-static int cplan_new_class(Compiler *c, int id, int *own);
+int cplan_new_class(Compiler *c, int id, int *own);
 static int ct_raise_class(Compiler *c, int id, int *val);
 /* The census of the program's construction sites, beside compute_instantiated's
    walk: each `new` the builtin Class#new may answer (the class
@@ -13219,7 +13219,7 @@ CallPlan cplan_user_fresh(Compiler *c, int id) {
    `self.new` in a class method, `self.class.new` in an instance method).
    *own is set for the last kind, which a subclass receiving the method
    builds its own of. */
-static int cplan_new_class(Compiler *c, int id, int *own) {
+int cplan_new_class(Compiler *c, int id, int *own) {
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, id, "receiver");
   NodeKind k = r >= 0 ? nt_kind(nt, r) : NK_NONE;

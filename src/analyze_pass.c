@@ -26579,7 +26579,8 @@ int infer_block_params(Compiler *c) {
       if (!p) break;
       TyKind want = (k == 0) ? TY_POLY_POLY_HASH : TY_POLY;
       LocalVar *lv = scope_local_intern(bs, p); lv->is_block_param = 1;
-      if (lv->type != want) { lv_set_type(lv, want); changed = 1; }
+      TyKind next = lv->type == TY_UNKNOWN ? want : ty_unify(lv->type, want);
+      if (lv->type != next) { lv_set_type(lv, next); changed = 1; }
     }
   }
 

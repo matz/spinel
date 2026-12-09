@@ -1,0 +1,66 @@
+eq_ascii: true true false false
+eq_nul: true false false false false
+eq_bin: true true true false true
+eq_utf8_bin: false false
+eq_1char: true true true
+eq_hash: 1  2 3 4
+rindex_1b: 16 31 nil 0 0
+rindex_mb: 16 28 nil nil 3
+rindex_prefilter: 26 23 0
+rindex_nul: 6 6 8 ["ab\u0000cd\u0000", "ab\u0000", "ef"]
+rindex_utf8: 5 11 0 ["あいうab", "あいう", "cd"]
+rpart_miss: ["", "", "abc"] ["abc", "", ""]
+inv_len: 7 4 3 4
+inv_case_err: ArgumentError ArgumentError ArgumentError ArgumentError ArgumentError
+inv_case_ascii: [65, 66, 67, 255, 68, 69, 70] [65, 192, 175, 66]
+inv_rev: [102, 101, 100, 255, 99, 98, 97] [122, 128, 255, 195, 169]
+inv_slice: [195, 169] [255] [128] [255, 128] [255, 128, 122]
+inv_strip: ArgumentError [97, 255] Encoding::CompatibilityError
+tr_ascii: HELLO WORLD 123 axx axb 12
+tr_nul: "a-b-c" "x\u0000x" "def"
+tr_bin: [0, 88, 89] [255, 98, 99]
+tr_utf8: cafe aéc 135
+tr_s: bbbb HELO_WORLD "" "a-b"
+tr_err: ArgumentError ArgumentError ArgumentError
+tr_enc_err: Encoding::CompatibilityError
+count: 10 7 4 2
+delete: eo o い "ab"
+squeeze: abc aaabc あいいう
+strip_n: cc ccba abcc
+cset_err: ArgumentError ArgumentError ArgumentError
+case_ascii: HELLO WORLD 123! | hello world 123! | hELLO wORLD 123! | Hello world
+case_nul: [65, 0, 66, 0, 67] [97, 0, 98, 0, 99] [65, 0, 98]
+case_bin: [65, 255, 66] [97, 255, 98] [65, 255, 98]
+case_uni: SS Ss SS ss
+case_lig: FFI Ffi 6 [105, 204, 135] dŽ ǅ
+case_turkic: [196, 176, 73] [105, 196, 177] [196, 176, 196, 177] [196, 176, 196, 177]
+casecmp_p: true false
+casecmp_p_uni: true true true false true
+casecmp_p_bin: true true false
+slice_fresh: defgh klmnopqrst pqr "" nil
+slice_utf8: うえおか かきくけこ えおかきくけこ くけ
+mixed_idx: 58 58 59
+gsub_0: hello world true
+gsub_same: FOO bar FOO baz foo
+gsub_same_match_gc: 330
+gsub_esc: foo bar foo | \x bar \x | [88, 0, 98, 0, 88, 0]
+gsub_empty: -a-b- ASCII-8BIT
+scrub_ok: true true
+scrub_bad: a?b?c ArgumentError
+scrub_bang: aXb [255]
+scrub_blk: a<1>b
+cp_ascii: [65, 0, 122] []
+cp_bin: [0, 255]
+cp_utf8: [97, 233, 12354] ArgumentError
+cp_utf8_mb: [233, 12354, 128512, 122, 233, 1114111]
+cp_utf8_big: 500 [128512]
+cp_utf8_err: ArgumentError ArgumentError ArgumentError ArgumentError
+chars: [[97], [0], [98]] [[97], [195, 169], [255]] [[195], [169]]
+rev: fedcba "" [99, 0, 98, 0, 97] あéa [255, 128, 1]
+big_tr_del: "" "b" [1] ASCII-8BIT
+big_tr_s: "b" "bbbbb" "" "b"
+big_tr_s_bin: [254, 1, 254] ASCII-8BIT
+big_delete: "" "b" "b" [1]
+big_squeeze: "a" "aba" "abbba" "abbba" [255, 1, 255]
+big_u_del: "" "い" "い"
+big_u_sq: "あ" "あいあ" 801 402

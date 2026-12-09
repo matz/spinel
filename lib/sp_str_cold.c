@@ -175,15 +175,48 @@ static const char*sp_str_case_bin(const char*s,int mode){size_t l=sp_str_byte_le
 /* The Unicode case mappings read characters: a UTF-8 String with bytes that
    are none is CRuby's ArgumentError (its :ascii option reads bytes) */
 static void sp_str_case_valid(const char*s){if(!sp_str_valid_encoding(s))sp_raise_cls("ArgumentError","input string invalid");}
-static const char*sp_str_case_map(const char*s,uint32_t(*fn)(uint32_t),int up){SP_GC_ROOT_STR(s);if(sp_str_is_binary(s))return sp_str_case_bin(s,up?0:1);sp_str_case_valid(s);
-  size_t l=sp_str_byte_len(s);char*r=sp_str_alloc_raw(l*3+1);size_t oi=0;
-  for(size_t i=0;i<l;){uint32_t cp;int n=sp_utf8_decode(s+i,&cp);i+=(size_t)n;
-    uint32_t m=fn(cp);
+static const char *sp_str_case_map(const char *s, uint32_t (*fn)(uint32_t), int up) {
+  SP_GC_ROOT_STR(s);
+  if (sp_str_is_binary(s)) return sp_str_case_bin(s, up ? 0 : 1);
+  size_t l = sp_str_byte_len(s);
+  if ((fn == sp_uc_toupper || fn == sp_uc_tolower) && sp_bytes_all_ascii(s, l)) {
+    char *r = sp_str_alloc(l);
+    if (up) {
+      for (size_t i = 0; i < l; i++) {
+        unsigned char c = (unsigned char)s[i];
+        r[i] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : (char)c;
+      }
+    } else {
+      for (size_t i = 0; i < l; i++) {
+        unsigned char c = (unsigned char)s[i];
+        r[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : (char)c;
+      }
+    }
+    sp_str_mark_ascii7(r);
+    return r;
+  }
+  sp_str_case_valid(s);
+  char *r = sp_str_alloc_raw(l * 3 + 1);
+  size_t oi = 0;
+  for (size_t i = 0; i < l;) {
+    uint32_t cp;
+    int n = sp_utf8_decode(s + i, &cp);
+    i += (size_t)n;
+    uint32_t m = fn(cp);
     /* a mapping to more than one codepoint ("ß".upcase is "SS") */
-    if(m==cp){uint32_t to[3];int k=sp_uc_special_of(up?SP_UC_UPPER:SP_UC_LOWER,cp,to);
-      if(k){for(int j=0;j<k;j++)oi+=(size_t)sp_utf8_encode(to[j],r+oi);continue;}}
-    oi+=(size_t)sp_utf8_encode(m,r+oi);}
-  r[oi]=0;sp_str_set_len(r,oi);return r;
+    if (m == cp) {
+      uint32_t to[3];
+      int k = sp_uc_special_of(up ? SP_UC_UPPER : SP_UC_LOWER, cp, to);
+      if (k) {
+        for (int j = 0; j < k; j++) oi += (size_t)sp_utf8_encode(to[j], r + oi);
+        continue;
+      }
+    }
+    oi += (size_t)sp_utf8_encode(m, r + oi);
+  }
+  r[oi] = 0;
+  sp_str_set_len(r, oi);
+  return r;
 }
 /* casecmp? compares the Unicode case FOLDING of both sides, not bytes under
    ASCII tolower: "\u00c9".casecmp?("\u00e9") is true. Folding here is the
@@ -191,46 +224,132 @@ static const char*sp_str_case_map(const char*s,uint32_t(*fn)(uint32_t),int up){S
    whose folding is not their lowercase: sharp s (and capital sharp s) fold to
    "ss", long s to "s", micro sign to Greek mu, and dotted capital I to "i"
    and a combining dot. */
-static size_t sp_uc_fold_into(uint32_t cp,char*o){return sp_uc_fold_utf8(cp,o);}
-static char*sp_str_fold_buf(const char*s,size_t*out){
-  size_t l=sp_str_byte_len(s);char*r=(char*)malloc(l*3+1);if(!r){perror("malloc");exit(1);}size_t oi=0;
-  for(size_t i=0;i<l;){uint32_t cp;int n=sp_utf8_decode(s+i,&cp);i+=(size_t)n;
+static size_t sp_uc_fold_into(uint32_t cp, char *o) { return sp_uc_fold_utf8(cp, o); }
+static char *sp_str_fold_range(const char *s, size_t l, size_t *out) {
+  char *r = (char *)malloc(l * 3 + 1);
+  if (!r) { perror("malloc"); exit(1); }
+  size_t oi = 0;
+  for (size_t i = 0; i < l;) {
+    uint32_t cp;
+    int n = sp_utf8_decode(s + i, &cp);
+    i += (size_t)n;
     /* a byte that starts no valid UTF-8 character (a BINARY Symbol's
        name, "\xC3".b.to_sym) is no character to fold: kept as it is */
-    if(n==1&&cp>=0x80){r[oi++]=(char)cp;continue;}
-    oi+=sp_uc_fold_into(cp,r+oi);}
-  *out=oi;return r;
+    if (n == 1 && cp >= 0x80) { r[oi++] = (char)cp; continue; }
+    oi += sp_uc_fold_into(cp, r + oi);
+  }
+  *out = oi;
+  return r;
 }
-sp_bool sp_str_casecmp_p(const char*a,const char*b){if(!a)sp_nil_recv("casecmp?");if(!b)return FALSE;
-  size_t la=sp_str_byte_len(a),lb=sp_str_byte_len(b);int ascii=1;
-  for(size_t i=0;i<la&&ascii;i++)if((unsigned char)a[i]>=0x80)ascii=0;
-  for(size_t i=0;i<lb&&ascii;i++)if((unsigned char)b[i]>=0x80)ascii=0;
+sp_bool sp_str_casecmp_p(const char *a, const char *b) {
+  if (!a) sp_nil_recv("casecmp?");
+  if (!b) return FALSE;
+  size_t la = sp_str_byte_len(a), lb = sp_str_byte_len(b);
   /* a BINARY String folds A-Z only: its high bytes are no characters */
-  if(ascii||sp_str_is_binary(a)||sp_str_is_binary(b))return sp_str_casecmp(a,b)==0;
-  size_t fa,fb;char*x=sp_str_fold_buf(a,&fa);char*y=sp_str_fold_buf(b,&fb);
-  sp_bool eq=fa==fb&&memcmp(x,y,fa)==0;free(x);free(y);return eq;
+  if (sp_str_is_binary(a) || sp_str_is_binary(b))
+    return la == lb && sp_str_casecmp(a, b) == 0;
+  size_t n = la < lb ? la : lb, i = 0;
+  for (; i + 8 <= n; i += 8) {
+    uint64_t wa, wb;
+    memcpy(&wa, a + i, sizeof(wa));
+    memcpy(&wb, b + i, sizeof(wb));
+    if ((wa | wb) & 0x8080808080808080ULL) break;
+    if (wa != wb && sp_ascii_fold8(wa) != sp_ascii_fold8(wb)) return FALSE;
+  }
+  for (; i < n; i++) {
+    unsigned char ca = (unsigned char)a[i], cb = (unsigned char)b[i];
+    if ((ca | cb) >= 0x80) {
+      size_t fa, fb;
+      char *x = sp_str_fold_range(a + i, la - i, &fa);
+      char *y = sp_str_fold_range(b + i, lb - i, &fb);
+      sp_bool eq = fa == fb && memcmp(x, y, fa) == 0;
+      free(x); free(y);
+      return eq;
+    }
+    if (ca != cb) {
+      if (ca >= 'A' && ca <= 'Z') ca += 32;
+      if (cb >= 'A' && cb <= 'Z') cb += 32;
+      if (ca != cb) return FALSE;
+    }
+  }
+  return la == lb;
 }
 const char*sp_str_upcase(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("upcase");return sp_str_case_map(s,sp_uc_toupper,1);}
 const char*sp_str_downcase(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("downcase");return sp_str_case_map(s,sp_uc_tolower,0);}
-static const char*sp_str_swapcase_f(const char*s,uint32_t(*fu)(uint32_t),uint32_t(*fl)(uint32_t)){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("swapcase");if(sp_str_is_binary(s))return sp_str_case_bin(s,2);sp_str_case_valid(s);size_t l=sp_str_byte_len(s);char*r=sp_str_alloc_raw(l*3+1);size_t oi=0;for(size_t i=0;i<l;){uint32_t cp;int n=sp_utf8_decode(s+i,&cp);i+=(size_t)n;
-    uint32_t up=fu(cp),lo=fl(cp);uint32_t to[3];int k;
+static const char *sp_str_swapcase_f(const char *s, uint32_t (*fu)(uint32_t), uint32_t (*fl)(uint32_t)) {
+  SP_GC_ROOT_STR(s);
+  if (!s) sp_nil_recv("swapcase");
+  if (sp_str_is_binary(s)) return sp_str_case_bin(s, 2);
+  size_t l = sp_str_byte_len(s);
+  if (fu == sp_uc_toupper && fl == sp_uc_tolower && sp_bytes_all_ascii(s, l)) {
+    char *r = sp_str_alloc(l);
+    for (size_t i = 0; i < l; i++) {
+      unsigned char c = (unsigned char)s[i];
+      if (c >= 'a' && c <= 'z') r[i] = (char)(c - 32);
+      else if (c >= 'A' && c <= 'Z') r[i] = (char)(c + 32);
+      else r[i] = (char)c;
+    }
+    sp_str_mark_ascii7(r);
+    return r;
+  }
+  sp_str_case_valid(s);
+  char *r = sp_str_alloc_raw(l * 3 + 1);
+  size_t oi = 0;
+  for (size_t i = 0; i < l;) {
+    uint32_t cp;
+    int n = sp_utf8_decode(s + i, &cp);
+    i += (size_t)n;
+    uint32_t up = fu(cp), lo = fl(cp);
+    uint32_t to[3];
+    int k;
     /* where CRuby's swapcase is neither ("ǅ" swaps to "dž") */
-    if(fu==sp_uc_toupper&&(k=sp_uc_special_of(SP_UC_SWAP,cp,to))){for(int j=0;j<k;j++)oi+=(size_t)sp_utf8_encode(to[j],r+oi);}
-    else if(up!=cp){/* cp is lowercase -> uppercase */
-oi+=(size_t)sp_utf8_encode(up,r+oi);}
-else if(lo!=cp){/* cp is uppercase -> lowercase */oi+=(size_t)sp_utf8_encode(lo,r+oi);}
-/* a mapping to more than one codepoint: "ß" upcases to "SS", "İ" downcases to "i̇" */
-else if((k=sp_uc_special_of(SP_UC_UPPER,cp,to))||(k=sp_uc_special_of(SP_UC_LOWER,cp,to))){for(int j=0;j<k;j++)oi+=(size_t)sp_utf8_encode(to[j],r+oi);}
-else oi+=(size_t)sp_utf8_encode(cp,r+oi);}r[oi]=0;sp_str_set_len(r,oi);return r;}
+    if (fu == sp_uc_toupper && (k = sp_uc_special_of(SP_UC_SWAP, cp, to))) {
+      for (int j = 0; j < k; j++) oi += (size_t)sp_utf8_encode(to[j], r + oi);
+    } else if (up != cp) {
+      oi += (size_t)sp_utf8_encode(up, r + oi);
+    } else if (lo != cp) {
+      oi += (size_t)sp_utf8_encode(lo, r + oi);
+    } else if ((k = sp_uc_special_of(SP_UC_UPPER, cp, to)) || (k = sp_uc_special_of(SP_UC_LOWER, cp, to))) {
+      for (int j = 0; j < k; j++) oi += (size_t)sp_utf8_encode(to[j], r + oi);
+    } else {
+      oi += (size_t)sp_utf8_encode(cp, r + oi);
+    }
+  }
+  r[oi] = 0;
+  sp_str_set_len(r, oi);
+  return r;
+}
 const char*sp_str_swapcase(const char*s){return sp_str_swapcase_f(s,sp_uc_toupper,sp_uc_tolower);}
 /* downcase(:fold): the full Unicode case folding ("ß" folds to "ss"); a
    BINARY String folds A-Z only (#11345) */
-const char*sp_str_downcase_fold(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("downcase");if(sp_str_is_binary(s))return sp_str_case_bin(s,1);sp_str_case_valid(s);
-  size_t l=sp_str_byte_len(s);char*r=sp_str_alloc_raw(l*3+1);size_t oi=0;
-  for(size_t i=0;i<l;){uint32_t cp;int n=sp_utf8_decode(s+i,&cp);i+=(size_t)n;
-    if(n==1&&cp>=0x80){r[oi++]=(char)cp;continue;}
-    oi+=sp_uc_fold_utf8(cp,r+oi);}
-  r[oi]=0;sp_str_set_len(r,oi);return r;}
+const char *sp_str_downcase_fold(const char *s) {
+  SP_GC_ROOT_STR(s);
+  if (!s) sp_nil_recv("downcase");
+  if (sp_str_is_binary(s)) return sp_str_case_bin(s, 1);
+  size_t l = sp_str_byte_len(s);
+  if (sp_bytes_all_ascii(s, l)) {
+    char *r = sp_str_alloc(l);
+    for (size_t i = 0; i < l; i++) {
+      unsigned char c = (unsigned char)s[i];
+      r[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : (char)c;
+    }
+    sp_str_mark_ascii7(r);
+    return r;
+  }
+  sp_str_case_valid(s);
+  char *r = sp_str_alloc_raw(l * 3 + 1);
+  size_t oi = 0;
+  for (size_t i = 0; i < l;) {
+    uint32_t cp;
+    int n = sp_utf8_decode(s + i, &cp);
+    i += (size_t)n;
+    if (n == 1 && cp >= 0x80) { r[oi++] = (char)cp; continue; }
+    oi += sp_uc_fold_utf8(cp, r + oi);
+  }
+  r[oi] = 0;
+  sp_str_set_len(r, oi);
+  return r;
+}
 /* :fold is for downcasing only (CRuby's ArgumentError) */
 SP_NORETURN static void sp_str_fold_not_down(void){sp_raise_cls("ArgumentError","option :fold only allowed for downcasing");}
 const char*sp_str_upcase_fold(const char*s){(void)s;sp_str_fold_not_down();}
@@ -386,16 +505,53 @@ const char*sp_str_sub(const char*s,const char*pat,const char*rep){SP_GC_ROOT_STR
 /* (CRuby's capitalize answers the receiver itself for an empty String, in
    every encoding and option: the bytes come back as they are, so the box of
    the answer is the receiver's String) */
-static const char*sp_str_capitalize_f(const char*s,uint32_t(*fu)(uint32_t),uint32_t(*fl)(uint32_t)){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("capitalize");if(sp_str_byte_len(s)==0)return s;if(sp_str_is_binary(s))return sp_str_case_bin(s,3);sp_str_case_valid(s);size_t l=sp_str_byte_len(s);char*r=sp_str_alloc_raw(l*3+1);size_t oi=0;int first=1;for(size_t i=0;i<l;){uint32_t cp;int n=sp_utf8_decode(s+i,&cp);i+=(size_t)n;if(first){
-  /* the first character's titlecase ("ǆ" is "ǅ", "ß" is "Ss"); a Turkic
-     mapping of i/I first */
-  uint32_t u=fu(cp);
-  if(u!=sp_uc_toupper(cp))oi+=(size_t)sp_utf8_encode(u,r+oi);
-  else oi+=sp_uc_title_utf8(cp,r+oi);
-  first=0;}
-else{uint32_t lo=fl(cp);uint32_t to[3];int k;
-  if(lo==cp&&(k=sp_uc_special_of(SP_UC_LOWER,cp,to))){for(int j=0;j<k;j++)oi+=(size_t)sp_utf8_encode(to[j],r+oi);}
-  else oi+=(size_t)sp_utf8_encode(lo,r+oi);}}r[oi]=0;sp_str_set_len(r,oi);return r;}
+static const char *sp_str_capitalize_f(const char *s, uint32_t (*fu)(uint32_t), uint32_t (*fl)(uint32_t)) {
+  SP_GC_ROOT_STR(s);
+  if (!s) sp_nil_recv("capitalize");
+  size_t l = sp_str_byte_len(s);
+  if (l == 0) return s;
+  if (sp_str_is_binary(s)) return sp_str_case_bin(s, 3);
+  if (fu == sp_uc_toupper && fl == sp_uc_tolower && sp_bytes_all_ascii(s, l)) {
+    char *r = sp_str_alloc(l);
+    unsigned char c0 = (unsigned char)s[0];
+    r[0] = (c0 >= 'a' && c0 <= 'z') ? (char)(c0 - 32) : (char)c0;
+    for (size_t i = 1; i < l; i++) {
+      unsigned char c = (unsigned char)s[i];
+      r[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : (char)c;
+    }
+    sp_str_mark_ascii7(r);
+    return r;
+  }
+  sp_str_case_valid(s);
+  char *r = sp_str_alloc_raw(l * 3 + 1);
+  size_t oi = 0;
+  int first = 1;
+  for (size_t i = 0; i < l;) {
+    uint32_t cp;
+    int n = sp_utf8_decode(s + i, &cp);
+    i += (size_t)n;
+    if (first) {
+      /* the first character's titlecase ("ǆ" is "ǅ", "ß" is "Ss"); a Turkic
+         mapping of i/I first */
+      uint32_t u = fu(cp);
+      if (u != sp_uc_toupper(cp)) oi += (size_t)sp_utf8_encode(u, r + oi);
+      else oi += sp_uc_title_utf8(cp, r + oi);
+      first = 0;
+    } else {
+      uint32_t lo = fl(cp);
+      uint32_t to[3];
+      int k;
+      if (lo == cp && (k = sp_uc_special_of(SP_UC_LOWER, cp, to))) {
+        for (int j = 0; j < k; j++) oi += (size_t)sp_utf8_encode(to[j], r + oi);
+      } else {
+        oi += (size_t)sp_utf8_encode(lo, r + oi);
+      }
+    }
+  }
+  r[oi] = 0;
+  sp_str_set_len(r, oi);
+  return r;
+}
 const char*sp_str_capitalize(const char*s){return sp_str_capitalize_f(s,sp_uc_toupper,sp_uc_tolower);}
 static uint32_t sp_uc_toupper_tr(uint32_t c){return c==0x69?0x130:c==0x131?0x49:sp_uc_toupper(c);}
 static uint32_t sp_uc_tolower_tr(uint32_t c){return c==0x49||c==0x131?0x131:c==0x130?0x69:sp_uc_tolower(c);}
@@ -675,54 +831,98 @@ static char *sp_str_rep_expand(const char *rep, const char *match, size_t mlen, 
   *olen = ol;
   return out;
 }
-const char*sp_str_gsub(const char*s,const char*pat,const char*rep){SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(pat);SP_GC_ROOT_STR(rep);
-  if(!s)sp_nil_recv("gsub");
-  if(!pat||!rep)return sp_str_one_answer(s);
+const char *sp_str_gsub(const char *s, const char *pat, const char *rep) {
+  SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(pat); SP_GC_ROOT_STR(rep);
+  if (!s) sp_nil_recv("gsub");
+  if (!pat || !rep) return sp_str_one_answer(s);
   /* byte lengths and a byte-exact search throughout: strlen/strstr stop at an
      embedded NUL, so a subject or pattern holding one was cut short (the
      opportunistic NUL policy). */
-  size_t pl0=sp_str_byte_len(pat);
-  size_t el=0;char*rep_exp=sp_str_rep_expand(rep,pat,pl0,&el);
-  /* the expansion is malloc'd: it goes in a variable of its own, since `rep`
-     is rooted as a String and the collector would read (and mark) the byte
-     before a malloc'd block (#827) */
-  const char*rp=rep_exp?rep_exp:rep;
-  size_t pl=pl0,rl=rep_exp?el:sp_str_byte_len(rp),sl=sp_str_byte_len(s);
-  if(pl==0){
-    sp_re_sub_matched=1;
+  size_t pl = sp_str_byte_len(pat), sl = sp_str_byte_len(s);
+  if (pl == 0) {
+    size_t el = 0;
+    char *rep_exp = sp_str_rep_expand(rep, pat, 0, &el);
+    const char *rp = rep_exp ? rep_exp : rep;
+    size_t rl = rep_exp ? el : sp_str_byte_len(rp);
+    sp_re_sub_matched = 1;
     /* Empty pattern: insert rep between every codepoint + at start/end.
        Result size: (chars+1) * rl + sl. */
     if (sl >= SIZE_MAX - 1 || (rl > 0 && sl + 1 > (SIZE_MAX - sl - 1) / rl)) sp_oom_die();
-    size_t cap=sl+(rl*(sl+1))+1;
-    char*out=(char*)malloc(cap);
+    size_t cap = sl + (rl * (sl + 1)) + 1;
+    char *out = (char *)malloc(cap);
     if (!out) sp_oom_die();
-    size_t ol=0;
-    memcpy(out+ol,rp,rl); ol+=rl;
-    for(size_t i=0;i<sl;){
-      int n=sp_utf8_advance(s+i); if(n<1)n=1; if((size_t)n>sl-i)n=(int)(sl-i);
-      memcpy(out+ol,s+i,(size_t)n); ol+=(size_t)n;
-      memcpy(out+ol,rp,rl); ol+=rl;
-      i+=(size_t)n;
+    size_t ol = 0;
+    memcpy(out + ol, rp, rl); ol += rl;
+    for (size_t i = 0; i < sl;) {
+      int n = sp_utf8_advance(s + i); if (n < 1) n = 1; if ((size_t)n > sl - i) n = (int)(sl - i);
+      memcpy(out + ol, s + i, (size_t)n); ol += (size_t)n;
+      memcpy(out + ol, rp, rl); ol += rl;
+      i += (size_t)n;
     }
-    out[ol]=0;
-    if(sp_re_track_last)sp_re_set_lit_match(s,(sp_int)sl,(sp_int)sl);   /* `$~`: the last, empty, match at the end */
-    char*r=sp_str_alloc(ol); memcpy(r,out,ol); sp_str_set_len(r,ol); free(out); if(rep_exp)free(rep_exp); return sp_str_bin_cat_like(s,rep,r);
+    out[ol] = 0;
+    if (sp_re_track_last) sp_re_set_lit_match(s, (sp_int)sl, (sp_int)sl);   /* `$~`: the last, empty, match at the end */
+    char *r = sp_str_alloc(ol); memcpy(r, out, ol); sp_str_set_len(r, ol); free(out); if (rep_exp) free(rep_exp);
+    return sp_str_bin_cat_like(s, rep, r);
   }
-  char*out=NULL; size_t ol=0, cap=0;
+  /* Find first match before any scratch malloc or replacement expansion:
+     zero matches return a fresh copy directly. */
+  const char *se = s + sl;
+  const char *f = sp_bytestr(s, sl, pat, pl);
+  if (!f) {
+    if (sp_re_track_last) sp_re_clear_last_match();
+    return sp_str_dup(s);
+  }
+  sp_re_sub_matched = 1;
+  size_t el = 0;
+  char *rep_exp = sp_str_rep_expand(rep, pat, pl, &el);
+  /* the expansion is malloc'd: it goes in a variable of its own, since `rep`
+     is rooted as a String and the collector would read (and mark) the byte
+     before a malloc'd block (#827) */
+  const char *rp = rep_exp ? rep_exp : rep;
+  size_t rl = rep_exp ? el : sp_str_byte_len(rp);
+  if (rl == pl) {
+    char *r = sp_str_alloc(sl);
+    SP_GC_ROOT_STR(r);
+    const char *p = s, *last = f;
+    for (;;) {
+      size_t pre = (size_t)(f - p);
+      if (pre) memcpy(r + (size_t)(p - s), p, pre);
+      memcpy(r + (size_t)(f - s), rp, rl);
+      last = f;
+      p = f + pl;
+      if (p >= se) break;
+      f = sp_bytestr(p, (size_t)(se - p), pat, pl);
+      if (!f) {
+        memcpy(r + (size_t)(p - s), p, (size_t)(se - p));
+        break;
+      }
+    }
+    if (sp_re_track_last) sp_re_set_lit_match(s, (sp_int)(last - s), (sp_int)(last - s + pl));
+    if (rep_exp) free(rep_exp);
+    return sp_str_bin_cat_like(s, rep, r);
+  }
+  char *out = NULL; size_t ol = 0, cap = 0;
   sc_buf_reserve(&out, &cap, 0, sl);
-  const char*p=s;const char*se=s+sl;const char*last=NULL;
-  while(p<se){
-    const char*f=sp_bytestr(p,(size_t)(se-p),pat,pl);
-    if(!f){sc_buf_append(&out,&ol,&cap,p,(size_t)(se-p));break;}
-    sp_re_sub_matched=1;
-    last=f;
-    sc_buf_append(&out,&ol,&cap,p,(size_t)(f-p));
-    sc_buf_append(&out,&ol,&cap,rp,rl);
-    p=f+pl;
+  const char *p = s, *last = f;
+  for (;;) {
+    sc_buf_append(&out, &ol, &cap, p, (size_t)(f - p));
+    sc_buf_append(&out, &ol, &cap, rp, rl);
+    last = f;
+    p = f + pl;
+    if (p >= se) break;
+    f = sp_bytestr(p, (size_t)(se - p), pat, pl);
+    if (!f) {
+      sc_buf_append(&out, &ol, &cap, p, (size_t)(se - p));
+      break;
+    }
   }
-  /* `$~` is the last match, or nil when there was none */
-  if(sp_re_track_last){if(last)sp_re_set_lit_match(s,(sp_int)(last-s),(sp_int)(last-s+pl));else sp_re_clear_last_match();}
-  out[ol]=0;char*r=sp_str_alloc(ol);memcpy(r,out,ol);sp_str_set_len(r,ol);free(out);if(rep_exp)free(rep_exp);
-  /* (with a replacement made, the encoding the receiver and the replacement share; with none, the receiver's) */
-  return last?sp_str_bin_cat_like(s,rep,r):sp_str_bin_like(s,r);
+  /* `$~` is the last match */
+  if (sp_re_track_last) sp_re_set_lit_match(s, (sp_int)(last - s), (sp_int)(last - s + pl));
+  out[ol] = 0;
+  char *r = sp_str_alloc(ol);
+  memcpy(r, out, ol);
+  sp_str_set_len(r, ol);
+  free(out);
+  if (rep_exp) free(rep_exp);
+  return sp_str_bin_cat_like(s, rep, r);
 }

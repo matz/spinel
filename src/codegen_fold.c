@@ -12198,21 +12198,45 @@ void arg_layout(Compiler *c, Scope *m, const int *argv, int pos_argc, int kwh, i
                 ArgLayout *L) {
   const NodeTable *nt = c->nt;
   memset(L, 0, offsetof(ArgLayout, kw));
-  kw_plan_clear(&L->kw, 0);   /* as zeroed: kw_plan sets it for a callee */
-  L->kwh = kwh; L->pos_argc = pos_argc; L->splat = -1;
+  kw_plan_clear(&L->kw, kwh);   /* as zeroed: kw_plan sets it for a callee */
+  L->kwh = kwh; L->pos_argc = pos_argc; L->splat = -1; L->rest_kwh = -1;
   L->n = m ? m->nparams : 0;
-  L->from = L->n ? sp_xcalloc((size_t)L->n, sizeof *L->from) : NULL;
-  L->arg = L->n ? sp_xcalloc((size_t)L->n, sizeof *L->arg) : NULL;
+  if (L->n == 0) {
+    L->from = NULL;
+    L->arg = NULL;
+  } else if (L->n <= ARG_LAYOUT_INLINE) {
+    L->from = L->from_inline;
+    L->arg = L->arg_inline;
+  } else {
+    L->from = sp_xcalloc((size_t)L->n, sizeof *L->from);
+    L->arg = sp_xcalloc((size_t)L->n, sizeof *L->arg);
+  }
   if (!m) return;
+  scope_param_shape(c, m);
+  int has_splat = 0;
+  for (int k = 0; argv && k < pos_argc; k++)
+    if (nt_kind(nt, argv[k]) == NK_SplatNode) { has_splat = 1; break; }
+  /* Fast path for plain positional calls: no keyword hash, no *rest / **kwrest,
+     no declared keywords, no splat, and no optional before required. */
+  if (kwh < 0 && !has_splat && m->rest_idx < 0 && m->kwrest_idx < 0 &&
+      m->ps_nkw == 0 && !opt_before_required(c, m)) {
+    L->kwh_slot = -1;
+    L->bind_argc = pos_argc;
+    L->rest_argc = pos_argc;
+    for (int i = 0; i < L->n; i++) {
+      if (i < pos_argc) { L->from[i] = ARG_NODE; L->arg[i] = i; }
+      else { L->from[i] = ARG_DEFAULT; L->arg[i] = -1; }
+    }
+    return;
+  }
   L->kwh_slot = kwh_positional_slot(c, m, kwh, pos_argc);
   L->bind_argc = pos_argc + (L->kwh_slot >= 0 ? 1 : 0);
   L->rest_argc = rest_bind_argc(c, m, kwh, pos_argc);
   L->rest_kwh = rest_kwh_tail(c, m, kwh, pos_argc);
-  kw_plan(c, m, kwh, &L->kw);
+  if (kwh >= 0 || m->ps_nkw > 0) kw_plan(c, m, kwh, &L->kw);
   /* a splat leaves the count to the run time, which judges it before the
      keywords, their values run */
-  for (int k = 0; kwh >= 0 && argv && k < pos_argc; k++)
-    if (nt_kind(nt, argv[k]) == NK_SplatNode) L->kw.args_first = 1;
+  if (kwh >= 0 && has_splat) L->kw.args_first = 1;
   /* ... which matters only where another argument than a lone `**` operand
      has an effect to run out of place, and not for a hash merged in source
      order (kwh_merged), whose positionals already run first
@@ -12234,7 +12258,7 @@ void arg_layout(Compiler *c, Scope *m, const int *argv, int pos_argc, int kwh, i
     }
     if (neff == 0 || (neff == 1 && spread_eff == 1)) L->kw.args_first = 0;
   }
-  L->gather = arg_layout_gathers(c, m, argv, pos_argc, kwh, inlined);
+  L->gather = (has_splat || kwh >= 0) ? arg_layout_gathers(c, m, argv, pos_argc, kwh, inlined) : 0;
   if (L->gather) {
     if (kwh_gathers(c, m, kwh, argv, pos_argc)) L->gather_kwh = 1;
     else if (kwh_rides_gather(c, m, kwh, argv, pos_argc)) L->gather_kwh = 2;
@@ -12247,7 +12271,7 @@ void arg_layout(Compiler *c, Scope *m, const int *argv, int pos_argc, int kwh, i
   /* the splat a static layout spreads in place: the first, when it reaches a
      positional parameter. An inlined call has no in-place spread: a splat it
      cannot gather binds as written. */
-  if (!L->gather && !inlined)
+  if (has_splat && !L->gather && !inlined)
     for (int k = 0; argv && k < pos_argc; k++) {
       if (nt_kind(nt, argv[k]) != NK_SplatNode) continue;
       int reaches = m->rest_idx >= 0 ? k < m->rest_idx : k < m->nparams;
@@ -12256,11 +12280,13 @@ void arg_layout(Compiler *c, Scope *m, const int *argv, int pos_argc, int kwh, i
     }
   int ntrail = L->splat >= 0 ? pos_argc - L->splat - 1 : 0;
   int trail_from = m->nparams - ntrail;
-  const ClassInfo *dm = layout_data_members(c, m, argv, pos_argc, kwh);
+  const ClassInfo *dm = m->ps_nkw > 0 ? layout_data_members(c, m, argv, pos_argc, kwh) : NULL;
+  int has_declkw = m->ps_nkw > 0;
+  int has_anykw = m->ps_nkw > 0 || m->ps_fwd;
   for (int i = 0; i < m->nparams; i++) {
     const char *pn = m->pnames[i];
-    int declkw = pn && callee_param_is_declared_kwarg(c, m, pn);
-    int kwp = pn && callee_has_kwarg(c, m, pn);
+    int declkw = has_declkw && pn && callee_param_is_declared_kwarg(c, m, pn);
+    int kwp = has_anykw && pn && callee_has_kwarg(c, m, pn);
     int is_post = m->rest_idx >= 0 && i > m->rest_idx && i <= m->rest_idx + m->npost_rest;
     L->arg[i] = -1;
     /* (a keyword of a Data's initialize: the positional its member names) */
@@ -12316,7 +12342,8 @@ void arg_layout_untyped(Compiler *c, Scope *m, const int *argv, int pos_argc, in
 }
 
 void arg_layout_free(ArgLayout *L) {
-  free(L->from); free(L->arg);
+  if (L->from != L->from_inline) free(L->from);
+  if (L->arg != L->arg_inline) free(L->arg);
   L->from = NULL; L->arg = NULL;
 }
 
@@ -12324,9 +12351,13 @@ void arg_layout_free(ArgLayout *L) {
    the layout (arg_layout), or -1 when none reaches it: what inference reads
    to type a parameter from a bare `super`'s forwarded positionals. */
 int arg_layout_plain_arg(Compiler *c, Scope *m, int pos_argc, int i) {
+  if (!m || i < 0 || i >= m->nparams) return -1;
+  scope_param_shape(c, m);
+  if (m->rest_idx < 0 && m->kwrest_idx < 0 && m->ps_nkw == 0 && !opt_before_required(c, m))
+    return i < pos_argc ? i : -1;
   ArgLayout L;
   arg_layout(c, m, NULL, pos_argc, -1, 0, &L);
-  int a = i >= 0 && i < L.n && L.from[i] == ARG_NODE ? L.arg[i] : -1;
+  int a = i < L.n && L.from[i] == ARG_NODE ? L.arg[i] : -1;
   arg_layout_free(&L);
   return a;
 }

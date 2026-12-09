@@ -81,4 +81,6 @@ tls_custom=ok:ping
 tls_default_before=refused
 tls_env_store=ok:ping
 tls_default_after=refused
+tls_cert_dir_initial=ok:ping
+tls_cert_dir_replaced=refused
 mt_all_ok=true

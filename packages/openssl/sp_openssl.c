@@ -41,6 +41,8 @@
 #include <string.h>
 #include <fcntl.h>
 #if !defined(_WIN32)
+# include <dirent.h>
+# include <errno.h>
 # include <sys/stat.h>
 # if defined(SP_THREADS)
 #  include <pthread.h>
@@ -767,16 +769,53 @@ static pthread_mutex_t sp_default_ca_mu = PTHREAD_MUTEX_INITIALIZER;
 static X509_STORE *sp_default_ca_store = NULL;
 static sp_ca_fp    sp_default_ca_fp;
 
+/* Returns 1 if `path` contains any non-dotfile entry (or cannot be read for
+   reasons other than ENOENT/ENOTDIR), and 0 only if `path` is absent or holds
+   no cert entries (OpenSSL's hash-dir and file-store lookups ignore dotfiles
+   such as Homebrew's `.keepme` placeholder and only load `<8hex>.<n>` /
+   non-dot files). */
+static int sp_dir_has_cert_entries(const char *path) {
+  if (!path || !*path) return 0;
+  DIR *d = opendir(path);
+  if (!d) return (errno == ENOENT || errno == ENOTDIR) ? 0 : 1;
+  int found = 0;
+  struct dirent *de;
+  while ((de = readdir(d)) != NULL) {
+    if (de->d_name[0] != '.') {
+      found = 1;
+      break;
+    }
+  }
+  closedir(d);
+  return found;
+}
+
+static void sp_ssl_default_store_drop(void) {
+  X509_STORE *old;
+  SP_CA_LOCK();
+  old = sp_default_ca_store;
+  sp_default_ca_store = NULL;
+  memset(&sp_default_ca_fp, 0, sizeof sp_default_ca_fp);
+  SP_CA_UNLOCK();
+  if (old) X509_STORE_free(old);
+}
+
 /* Returns a caller-owned reference (X509_STORE_up_ref'd) to the cached
    compiled-in default OS trust store, or NULL to fall back to uncached
    SSL_CTX_set_default_verify_paths. Callers MUST X509_STORE_free the
    returned pointer after SSL_CTX_set1_cert_store.
 
-   Bypasses the cache whenever SSL_CERT_FILE or SSL_CERT_DIR is set in the
-   environment, builds the cached store strictly from the compiled-in default
-   paths via X509_STORE_load_locations (never reading env vars, so concurrent
-   ENV changes cannot poison it), and validates stat() fingerprints on every
-   lookup so OS CA-store updates take effect without process restart. */
+   Safety properties:
+   1. Bypasses the cache whenever SSL_CERT_FILE or SSL_CERT_DIR is set in the
+      environment, and loads strictly from the compiled-in `def_file` bundle
+      via X509_STORE_load_locations(fresh, def_file, NULL) (never reading env
+      vars and never attaching `def_dir`).
+   2. Refuses to cache whenever `def_dir` contains any non-dotfile entries,
+      so in-place modifications to individual cert files or symlink targets
+      inside `def_dir` are always seen via uncached default-path loading.
+   3. Fingerprints both `def_file` and `def_dir` via stat() on every lookup,
+      invalidating immediately if `def_file` changes on disk OR if any file
+      is added to `def_dir`. */
 static X509_STORE *sp_ssl_default_store(void) {
   if (getenv(X509_get_default_cert_file_env()) != NULL ||
       getenv(X509_get_default_cert_dir_env()) != NULL)
@@ -787,7 +826,10 @@ static X509_STORE *sp_ssl_default_store(void) {
   sp_ca_fp cur;
   cur.file = sp_stat_fp(def_file, 0);
   cur.dir  = sp_stat_fp(def_dir, 1);
-  if (!cur.file.exists && !cur.dir.exists) return NULL;
+  if (!cur.file.exists) {
+    sp_ssl_default_store_drop();
+    return NULL;
+  }
 
   SP_CA_LOCK();
   if (sp_default_ca_store && sp_ca_fp_eq(&sp_default_ca_fp, &cur)) {
@@ -799,11 +841,14 @@ static X509_STORE *sp_ssl_default_store(void) {
   }
   SP_CA_UNLOCK();
 
+  if (cur.dir.exists && sp_dir_has_cert_entries(def_dir)) {
+    sp_ssl_default_store_drop();
+    return NULL;
+  }
+
   X509_STORE *fresh = X509_STORE_new();
   if (!fresh) return NULL;
-  if (!X509_STORE_load_locations(fresh,
-                                 cur.file.exists ? def_file : NULL,
-                                 cur.dir.exists  ? def_dir  : NULL)) {
+  if (!X509_STORE_load_locations(fresh, def_file, NULL)) {
     X509_STORE_free(fresh);
     ERR_clear_error();
     return NULL;
@@ -813,8 +858,9 @@ static X509_STORE *sp_ssl_default_store(void) {
   after.file = sp_stat_fp(def_file, 0);
   after.dir  = sp_stat_fp(def_dir, 1);
   if (!sp_ca_fp_eq(&cur, &after)) {
-    /* OS trust store changed while loading; use fresh without caching. */
-    return fresh;
+    /* OS trust store changed while loading; fall back to uncached load. */
+    X509_STORE_free(fresh);
+    return NULL;
   }
 
   X509_STORE *old = NULL;

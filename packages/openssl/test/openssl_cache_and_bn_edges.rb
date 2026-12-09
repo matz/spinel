@@ -400,6 +400,44 @@ begin
   # Removing SSL_CERT_FILE returns to default store (refuses test CA again)
   ENV.delete("SSL_CERT_FILE")
   puts "tls_default_after=#{tls_exchange(server_ctx, nil)}"
+
+  # In-place modification of a hashed CA file inside SSL_CERT_DIR (without
+  # changing directory mtime/ctime) must be seen immediately by fresh verifications.
+  Dir.mktmpdir do |dir|
+    hash_path = File.join(dir, "3f920d4c.0")
+    File.write(hash_path, CA_PEM)
+    ENV["SSL_CERT_DIR"] = dir
+
+    if defined?(OpenSSL::Native)
+      got_dir_default = tls_exchange(server_ctx, nil)
+      raise "expected default store to trust SSL_CERT_DIR CA, got #{got_dir_default.inspect}" unless got_dir_default == "ok:ping\n"
+    end
+    dir_store1 = OpenSSL::X509::Store.new
+    dir_store1.set_default_paths
+    puts "tls_cert_dir_initial=#{tls_exchange(server_ctx, dir_store1)}"
+
+    # Replace the hashed CA file in-place with an unrelated CA cert.
+    other_key = OpenSSL::PKey::EC.generate("prime256v1")
+    other_ca = OpenSSL::X509::Certificate.new
+    other_ca.version = 2
+    other_ca.serial = 99
+    other_ca.subject = OpenSSL::X509::Name.new([["CN", "Han River Test CA"]])
+    other_ca.issuer = other_ca.subject
+    other_ca.public_key = other_key
+    other_ca.not_before = Time.utc(2026, 1, 1)
+    other_ca.not_after = Time.utc(2030, 1, 1)
+    other_ca.sign(other_key, "SHA256")
+    File.open(hash_path, "wb") { |f| f.write(other_ca.to_pem) }
+
+    if defined?(OpenSSL::Native)
+      got_dir_after = tls_exchange(server_ctx, nil)
+      raise "expected default store to reject replaced SSL_CERT_DIR CA, got #{got_dir_after.inspect}" unless got_dir_after == "refused"
+    end
+    dir_store2 = OpenSSL::X509::Store.new
+    dir_store2.set_default_paths
+    puts "tls_cert_dir_replaced=#{tls_exchange(server_ctx, dir_store2)}"
+  end
+  ENV.delete("SSL_CERT_DIR")
 ensure
   old_cert_file ? (ENV["SSL_CERT_FILE"] = old_cert_file) : ENV.delete("SSL_CERT_FILE")
   old_cert_dir ? (ENV["SSL_CERT_DIR"] = old_cert_dir) : ENV.delete("SSL_CERT_DIR")

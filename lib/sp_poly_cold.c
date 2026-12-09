@@ -10170,27 +10170,7 @@ sp_int sp_int_clamp_range_ck(sp_int v, sp_Range r) {
 }
 
 const char *sp_File_gets(sp_File *f) {
-  SP_GC_ROOT(f);   /* `File.new(path).gets` holds the File nowhere else */
-  if (sp_rs_set) return sp_File_gets_sep(f, sp_rs, 0, 0);   /* an assigned `$/` */
-  SP_IO_OPEN(f);
-  sp_io_check_readable(f);
-  if (!sp_io_wait_readable(f)) return NULL;
-  /* getline answers the line whole, however long, with its byte count, so a
-     NUL inside it neither ends the line nor drops what follows, as ARGF's
-     gets reads it. It grows its buffer on the heap, so a green thread's
-     fiber stack holds none of the line. */
-  char *buf = NULL;
-  size_t cap = 0;
-  ssize_t got = sp_io_getline(f, &buf, &cap);
-  if (got < 0) { free(buf); return NULL; }
-  size_t n = (size_t)got;
-  char *r = sp_str_alloc(n);
-  memcpy(r, buf, n);
-  free(buf);
-  /* a binary handle's line (a socket's, a File opened "rb") is BINARY */
-  if (sp_File_reads_binary(f)) sp_str_mark_binary(r);
-  f->lineno++;
-  return r;
+  return sp_File_gets_sep(f, sp_rs_set ? sp_rs : SPL("\n"), 0, 0);
 }
 
 const char *sp_File_pread(sp_File *f, sp_int len, sp_int off) {

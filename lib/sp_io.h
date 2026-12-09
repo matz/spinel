@@ -206,6 +206,8 @@ void sp_io_rbuf_ungetc(sp_File *f, int c);
 size_t sp_io_rbuf_read(sp_File *f, void *buf, size_t n);
 ssize_t sp_io_rbuf_getline(sp_File *f, char **buf, size_t *cap);
 char *sp_io_rbuf_getdelim_str(sp_File *f, int delim, int chomp);
+char *sp_io_rbuf_getsep_str(sp_File *f, const char *sep, size_t sl, int bin, int chomp, int *ended_out);
+size_t sp_io_rbuf_take_until(sp_File *f, char *buf, size_t len, size_t max_take, const char *sep, size_t sl, int bin, int *ended_out);
 char *sp_io_rbuf_fgets(sp_File *f, char *buf, int size);
 size_t sp_io_rbuf_read_into(sp_File *f, char *buf, size_t n);
 size_t sp_io_rbuf_take(sp_File *f, void *buf, size_t n);

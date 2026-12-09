@@ -1,0 +1,36 @@
+lf_gets="first\n",701,"last",nil,lineno=3
+lf_readlines=3,"first\n",701,"last"
+pipe_readlines=["p1\n", "p2\n", "p3"]
+file_crlf=[[7, "alpha\r\n", "lpha\r\n"], [13, "bare\nlf\rand\r\n", "\rand\r\n"], [2, "\r\n", nil], [702, "xxxxxxxxxxxxxxxx", "xxxx\r\n"], [12, "tail_no_crlf", "o_crlf"]],lineno=5
+file_crlf_chomp=["alpha", "bare\nlf\rand", "", "len:700", "tail_no_crlf"],lineno=5
+pipe_crlf_chomp=["chunk1", "bare\nline", "", "len:700", "pipe_eof"],lineno=5
+file_end=["fooENbarEND", "bazEND", "tail"]
+pipe_end_chomp=["fooENbar", "baz", "tail"]
+pipe_aa="AA","A",nil
+file_para=["para1a\npara1b\n\n", "para2\n\n", "para3\n"],lineno=3
+file_para_chomp=["para1a\npara1b", "para2", "para3\n"],lineno=3
+pipe_para_chomp=["para1a\npara1b", "para2", "para3\n"],lineno=3
+pipe_para_blank=nil,lineno=0
+file_gets_nil="first\n",rest_len=705,eof=nil,lineno=2
+pipe_gets_nil="whole pipe content",nil,lineno=1
+file_utf8_lim="abcé"(5),"あ"(3),"\n","z"
+pipe_utf8_lim="abcé"(5),"あ"(3),"\n","z"
+file_sep_lim=["ab\n", "12345", "67\n", "cd\n"]
+pipe_sep_lim_chomp=["ab", "12345", "67", "cd"]
+file_nul_crlf=5,[97, 0, 98, 13, 10],3,[99, 0, 100],enc=ASCII-8BIT
+pipe_nul_sep=10,[104, 105, 0, 116, 104, 101, 114, 101, 0, 0],"tail",enc=ASCII-8BIT
+file_nul_sep_chomp=8,[104, 105, 0, 116, 104, 101, 114, 101],"tail"
+file_read_empty="",enc=UTF-8,bin_enc=ASCII-8BIT
+file_read_small="hello world"
+file_read_big=true,size=20484
+file_read_mid=705,tail="last"
+pipe_read_empty=""
+pipe_read_big=15000,ok=true
+file_read_eisdir=true
+sel_rw=1,true,1,true,0
+sel_dup=2,true,true
+sel_cross_group=rd:0,wr:1,wr_ok:true
+sel_both=rd:1,wr:1
+sel_zero_nil=nil
+sel_short_nil=nil
+sel_many=1,true

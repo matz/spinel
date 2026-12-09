@@ -22389,8 +22389,17 @@ int an_call_may_reach_instance(Compiler *c, int call, int k) {
    call; on a Rails program the lowered sends are such calls, and the scan
    was most of the pass (two fifths of a sampled window). Listed once per
    pass, after the slots are collected; a name's slots chain from first
-   through next, newest first. */
+   through next, newest first. A method's local that is no parameter is not
+   on the chain: no call reaches it, and each such call asked the class facts
+   of its receiver for every one of them (a tenth of a large application
+   program's fixpoint). Its method's name is listed all the same
+   (oa_build_call_names). */
 typedef struct { ANameHash names; int *first, *next; int cap; } OaByName;
+static int oa_lv_is_param(Scope *m, const LocalVar *lv) {
+  for (int k = 0; k < m->nparams; k++)
+    if (m->pnames[k] && scope_local(m, m->pnames[k]) == lv) return 1;
+  return 0;
+}
 static OaByName oa_byname_build(Compiler *c, const OAS *sl, int n) {
   OaByName b; memset(&b, 0, sizeof b);
   b.next = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
@@ -22413,6 +22422,7 @@ static OaByName oa_byname_build(Compiler *c, const OAS *sl, int n) {
       }
       b.first[e] = -1;
     }
+    if (sl[pi].ici < 0 && sl[pi].lv && !oa_lv_is_param(&c->scopes[sl[pi].sidx], sl[pi].lv)) continue;
     b.next[pi] = b.first[e]; b.first[e] = pi;
   }
   return b;
@@ -24516,17 +24526,16 @@ static int narrow_object_arrays(Compiler *c) {
      boxed one back; neither a param slot nor a return slot reachable that
      way (oa_recv_may_reach) must narrow. */
   #define OA_DYN_KILL(recv, nm) do { \
+    int pr = (recv), any = -1;   /* any: the facts do not bound the receiver, so it reaches every slot */ \
     for (int pi = oa_byname_first(&oa_bn, (nm)); pi >= 0; pi = oa_bn.next[pi]) { \
-      if (!sl[pi].alive || !oa_recv_may_reach(c, (recv), &sl[pi])) continue; \
+      if (!sl[pi].alive) continue; \
+      if (any < 0) any = pr < 0 || cls_fact_unbounded(c, pr); \
+      if (!any && !oa_recv_may_reach(c, pr, &sl[pi])) continue; \
       /* a dynamic receiver may be this class: its reader would hand the \
          unboxed array to a caller expecting the boxed one -- when the \
          class has a reader, or a method, by the name at all */ \
       if (sl[pi].ici >= 0) { if (OA_MAY_ANSWER(pi)) sl[pi].alive = 0; continue; } \
-      if (!sl[pi].lv) { sl[pi].alive = 0; continue; } \
-      Scope *PS = &c->scopes[sl[pi].sidx]; \
-      for (int pk = 0; pk < PS->nparams; pk++) \
-        if (PS->pnames[pk] && scope_local(PS, PS->pnames[pk]) == sl[pi].lv) \
-          sl[pi].alive = 0; \
+      sl[pi].alive = 0;   /* (a method's value, or a parameter: oa_byname_build) */ \
     } \
   } while (0)
   /* the locals some write node assigns, so a block parameter one of them

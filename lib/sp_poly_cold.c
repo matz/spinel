@@ -2823,7 +2823,7 @@ sp_bool sp_io_responds_core(sp_File *f, const char *m, int typed, int has_consol
   if (sp_io_in_lists(m, iom, iom_t, iom_b, typed)) return 1;
   /* Not in iom: CRuby answers false for both until io/console is required. */
   if (has_console) {
-    static const char *const consolem[] = { "noecho", "raw", "raw!", "winsize", "winsize=",
+    static const char *const consolem[] = { "noecho", "raw", "raw!", "cooked", "cooked!", "getch", "winsize", "winsize=",
       NULL };
     if (sp_str_in_list(m, consolem)) return 1;
   }

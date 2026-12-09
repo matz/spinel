@@ -1599,7 +1599,8 @@ sp_int sp_File_tty_mode(sp_File *f, sp_int kind) { return sp_File_tty_mode_opts(
 /* The mode on the settings read from the terminal: raw (kind 1) is
    cfmakeraw's, keeping the interrupt keys with intr, and min and time set
    the read's VMIN and VTIME -- time in seconds, VTIME in tenths, as CRuby
-   multiplies it; noecho (2) drops the echo flags alone. */
+   multiplies it; noecho (2) drops the echo flags alone; cooked (3) turns
+   the line discipline back on, as CRuby's set_cookedmode. */
 static void sp_tty_apply(struct termios *t, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime) {
   if (kind == 1) {
     cfmakeraw(t);
@@ -1607,6 +1608,10 @@ static void sp_tty_apply(struct termios *t, sp_int kind, sp_int intr, sp_int vmi
     if (intr == 1) { t->c_iflag |= BRKINT; t->c_lflag |= ISIG; t->c_oflag |= OPOST; }
     if (vmin >= 0) t->c_cc[VMIN] = (cc_t)vmin;
     if (vtime >= 0) t->c_cc[VTIME] = (cc_t)(vtime * 10);
+  } else if (kind == 3) {
+    t->c_iflag |= (tcflag_t)(BRKINT | ISTRIP | ICRNL | IXON);
+    t->c_oflag |= (tcflag_t)OPOST;
+    t->c_lflag |= (tcflag_t)(ECHO | ECHOE | ECHOK | ECHONL | ICANON | ISIG | IEXTEN);
   } else {
     t->c_lflag &= ~(tcflag_t)(ECHO | ECHOE | ECHOK | ECHONL);
   }

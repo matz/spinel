@@ -30390,36 +30390,46 @@ void refuse_bigint_values(Compiler *c) {
       begin __val = (x = __io; body) ensure __io.__sp_tty_restore(__sav) end
       __val)
    The block's value is the call's, as CRuby's. tty-reader reads keypresses
-   this way. A program defining its own raw/noecho keeps its call. */
+   this way. A program defining its own raw/noecho keeps its call.
+   cooked and cooked! are raw's and raw!'s shape in the cooked mode, and
+   getch is CRuby's `raw(...) { getc }`: the raw form with `&:getc` for its
+   block, its keywords raw's. */
 int desugar_io_console_modes(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!sp_feature_enabled("io/console")) return 0;
   int n0 = nt->count, changed = 0;
-  static const char *const calls_of[] = { "raw", "raw!", "noecho", NULL };
+  static const char *const calls_of[] = { "raw", "raw!", "noecho", "cooked", "cooked!", "getch", NULL };
   int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || (!sp_streq(nm, "raw") && !sp_streq(nm, "raw!") && !sp_streq(nm, "noecho"))) continue;
-    int bang = sp_streq(nm, "raw!");
+    if (!nm || (!sp_streq(nm, "raw") && !sp_streq(nm, "raw!") && !sp_streq(nm, "noecho") &&
+                !sp_streq(nm, "cooked") && !sp_streq(nm, "cooked!") && !sp_streq(nm, "getch"))) continue;
+    int bang = sp_streq(nm, "raw!") || sp_streq(nm, "cooked!");
+    int getch = sp_streq(nm, "getch");
     int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
     if (recv < 0) continue;
     /* the block: a literal one, `&:getbyte` (the io's method of the name
-       is the body), or none for raw!, whose mode stays */
+       is the body), or none for raw! and cooked!, whose mode stays; getch
+       takes none, and its body is getc */
     const char *symblk = NULL;
-    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) {
+    if (getch) {
+      if (blk >= 0) continue;
+      symblk = "getc";
+    }
+    else if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) {
       int bex = nt_ref(nt, blk, "expression");
       if (bex < 0 || nt_kind(nt, bex) != NK_SymbolNode || !(symblk = nt_str(nt, bex, "value"))) continue;
     }
     else if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) continue;
-    if (bang ? blk >= 0 : blk < 0) continue;
-    /* the keywords of raw and raw!: intr: a true/false literal, min: and
-       time: Integers; noecho takes none */
+    if (bang ? blk >= 0 : (blk < 0 && !getch)) continue;
+    /* the keywords of raw, raw! and getch: intr: a true/false literal, min:
+       and time: Integers; noecho, cooked and cooked! take none */
     int args = nt_ref(nt, id, "arguments");
     int intr_lit = -1, kmin = -1, ktime = -1;
     if (args >= 0) {
-      if (sp_streq(nm, "noecho")) continue;
+      if (sp_streq(nm, "noecho") || sp_streq(nm, "cooked") || sp_streq(nm, "cooked!")) continue;
       int an = 0; const int *av = nt_arr(nt, args, "arguments", &an);
       if (an != 1 || nt_kind(nt, av[0]) != NK_KeywordHashNode) continue;
       int en = 0; const int *el = nt_arr(nt, av[0], "elements", &en);
@@ -30446,7 +30456,7 @@ int desugar_io_console_modes(Compiler *c) {
     if (body >= 0 && nt_subtree_has_kind(nt, body, NK_DefNode)) continue;
     int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
     if (bn > 60) continue;
-    int kind = sp_streq(nm, "noecho") ? 2 : 1;
+    int kind = sp_streq(nm, "noecho") ? 2 : sp_streq(nm, "cooked") || sp_streq(nm, "cooked!") ? 3 : 1;
     /* the receiver's type decides: an IO takes io/console's form; a value
        known only at run time takes it when it is an IO, and a program class
        with a method of the name (tty-reader's own Mode#raw) keeps its call */
@@ -30457,7 +30467,7 @@ int desugar_io_console_modes(Compiler *c) {
       if (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) continue;   /* a top-level def answers on any receiver */
       for (int k = 0; k < c->nclasses && !owned; k++) owned = call_target(c, id, k, nm, CT_OWN, NULL) >= 0;
     }
-    if (bang && owned) continue;   /* raw! on a value that may be a program class: its own call */
+    if (bang && owned) continue;   /* raw! or cooked! on a value that may be a program class: its own call */
     int kbase = nt->count;
     int keep = owned ? nt_clone_subtree(nt, id) : -1;
     if (owned && keep < 0) continue;

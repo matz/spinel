@@ -10115,6 +10115,13 @@ static int kwh_values_held(const NodeTable *nt, int kwh) {
     if (!arg_ran_first(nt_ref(nt, el[e], "value"), 0)) return 0;
   return 1;
 }
+/* A splatted key list (values_at, dig, ...) whose operand runs code: the
+   default arm reads the list the dispatch already holds, which the ordinary
+   re-entry would build a second time (`h.values_at(*ks.map { })`). */
+static int poly_default_splat_held(Compiler *c, int id, const char *name, int arg) {
+  return nt_kind(c->nt, arg) == NK_SplatNode && poly_splat_keyed(name) && !is_line_read(name) &&
+         subtree_has_side_effect(c, arg);
+}
 static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int argc, const int *argv,
                             const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, TyKind bt, int slot_o,
                             int omit_block, int gathered, int tv, int root_mi, Buf *nb, char **arm_pre, int *box_o) {
@@ -10127,11 +10134,11 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
   int spread = gathered || poly_default_obj_spreads(c, id, name);
   int last_splat = spread ? poly_last_splat(nt, argc, argv) : -1;
   for (int a = 0; a < argc; a++) {
-    if (nt_kind(nt, argv[a]) == NK_SplatNode && spread) {
+    if (nt_kind(nt, argv[a]) == NK_SplatNode && (spread || poly_default_splat_held(c, id, name, argv[a]))) {
       int ex = nt_ref(nt, argv[a], "expression");
       if (ex >= 0) {
         view_bind_temp(ex, atmp[a]);
-        view_push(c, ex, TY_POLY_ARRAY);
+        view_push(c, ex, spread ? TY_POLY_ARRAY : atmp_ty[a]);
       }
       continue;
     }
@@ -10297,7 +10304,7 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
     /* (a splat into Object's own method reads the list its temp holds:
        bi_default_probe; another argument with a side effect beside it
        would be read again, and declines) */
-    if (is_splat && (obj_spread || gathered)) continue;
+    if (is_splat && (obj_spread || gathered || poly_default_splat_held(c, id, name, argv[a]))) continue;
     if (obj_spread && ns_obj > 0 && subtree_has_side_effect(c, argv[a])) return 0;
     /* (one ahead of the last splat is read from its temp, bi_default_probe:
        a temp of another type than the argument is no value it can read) */
@@ -12425,7 +12432,13 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
           emit_expr(c, argv[a], &sval);
           g_pre = sv_pre;
           buf_drain_to(&spre, b);
-          buf_printf(b, "sp_PolyArray *_t%d = %s; SP_GC_ROOT(_t%d); ", atmp[a], sval.p ? sval.p : "NULL", atmp[a]);
+          /* a later argument that runs code can change the list the splat
+             handed over (`*keys, (keys[0] = 2)`): the arms read the elements
+             the splat had when it ran */
+          int later_runs = 0;
+          for (int z = a + 1; z < argc && !later_runs; z++) later_runs = subtree_has_side_effect(c, argv[z]);
+          buf_printf(b, "sp_PolyArray *_t%d = %s%s%s; SP_GC_ROOT(_t%d); ", atmp[a], later_runs ? "sp_PolyArray_dup(" : "",
+                     sval.p ? sval.p : "NULL", later_runs ? ")" : "", atmp[a]);
           free(sval.p);
           ran |= subtree_has_side_effect(c, argv[a]);
           continue;

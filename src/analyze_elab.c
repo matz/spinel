@@ -2523,16 +2523,16 @@ static int lr_pos_cmp(const void *a, const void *b) {
 }
 /* The indexes of ch's entries that may answer name, in the chain's order, in out (cap of them): an entry with a
    history of the name, Object's where main has one (its table twin, lr_search_own), and an unreopened builtin
-   module that does not lack the name. -1 where the map cannot say (an entry twice) or out is too small: the
-   caller asks every entry. */
-static int lr_chain_holders(Compiler *c, const LrChain *chc, const char *name, int *out, int cap) {
+   module that does not lack the name (with all_builtins, every builtin module: a walker's mixin step reads more
+   than the name). -1 where the map cannot say (an entry twice) or out is too small: the caller asks every entry. */
+static int lr_chain_holders(Compiler *c, const LrChain *chc, const char *name, int *out, int cap, int all_builtins) {
   LrChain *ch = (LrChain *)chc;
   LoadRecord *r = c->lrec;
   if (!name || !lr_chain_pos_ready(ch)) return -1;
   int n = 0;
   for (int k = 0; k < ch->nbpos; k++) {
     int j = ch->bpos[k];
-    if (lr_builtin_mixin_lacks(lr_builtin_mixin_name(ch->entries[j].cls), name)) continue;
+    if (!all_builtins && lr_builtin_mixin_lacks(lr_builtin_mixin_name(ch->entries[j].cls), name)) continue;
     if (n >= cap) return -1;
     out[n++] = j;
   }
@@ -2559,7 +2559,7 @@ static int lr_chain_holders(Compiler *c, const LrChain *chc, const char *name, i
    differ (tools/plan_check.sh counts the name-index lines) */
 static void lr_chain_holders_check(Compiler *c, const LrChain *ch, int cls, int sg, const char *name) {
   enum { CAP = 256 };
-  int got[CAP], ng = lr_chain_holders(c, ch, name, got, CAP);
+  int got[CAP], ng = lr_chain_holders(c, ch, name, got, CAP, 0);
   if (ng < 0) return;
   LoadRecord *r = c->lrec;
   int oc = lr_core(r, CORE_OBJECT), k = 0, bad = 0;
@@ -11837,6 +11837,35 @@ static int lr_mixin_class(Compiler *c, LrMixin *m) {
    prepends a module the class includes). main's top-level include is an include into Object: its ancestors
    are the program's reopening of Object's; main's extend is its singleton's, whose chain holds the extends. */
 enum { LR_DUP_ASKING = 0x80 };   /* LrMixin.dup while its search runs */
+/* Does the search of name in module mod, the mixins it holds and theirs (lr_search_m), answer no and leave *unsure
+   as it was, at any point: the record holds the module, no history of the name is the module's, and each of its
+   prepends and includes is a program module that is already among the ancestors or answers so in turn, its
+   duplicate answer settled (LrMixin.dup: an unknown one raises *unsure, and one not asked yet is not asked here)?
+   Such a module is passed over by a search or a walk that reads only the name (lr_search_one_m, lr_walk_one_m with
+   LrWalker.name): asked, it answers no. A builtin module among them, a cycle, or a chain deeper than a few
+   modules answers 0: the module is searched. */
+static int lr_mod_quiet(Compiler *c, int mod, const char *name, int depth) {
+  LoadRecord *r = c->lrec;
+  if (!name || mod < 0 || mod >= c->nclasses || depth > 8 || !comp_class_is_module(c, &c->classes[mod])) return 0;
+  LrClass *k = lr_class(r, mod);
+  if (!k || lr_hist(r, mod, 0, name, 0)) return 0;
+  for (int i = 0; i < k->nmix; i++) {
+    LrMixin *m = &k->mix[i];
+    if (m->kind != LR_PREPEND && m->kind != LR_INCLUDE) continue;
+    if (!m->dup || (m->dup & LR_DUP_ASKING) || m->dup - 1 == ELAB_UNKNOWN) return 0;
+    if (m->dup - 1 == ELAB_YES) continue;
+    if (!lr_mod_quiet(c, m->mod, name, depth + 1)) return 0;
+  }
+  return 1;
+}
+/* ...asked of mixin m, the search of name passing it as lr_search_mix_m would: its duplicate answer settled and not
+   unknown, its module a program module that answers no (lr_mod_quiet), and not on the memo's stack or in it (memo
+   NULL: none) */
+static int lr_mixin_quiet(Compiler *c, LrMixin *m, const char *name, LrModMemo *memo) {
+  if (!name || !m->dup || (m->dup & LR_DUP_ASKING) || m->dup - 1 == ELAB_UNKNOWN || m->mod < 0) return 0;
+  if (memo && lr_memo_find(memo, m->mod) >= 0) return 0;
+  return lr_mod_quiet(c, m->mod, name, 0);
+}
 static int lr_mixin_dup(Compiler *c, int cls, int sg, LrClass *k, int i) {
   LrMixin *m = &k->mix[i];
   if (lr_mixin_class(c, m) < 0) return ELAB_NO;
@@ -11970,7 +11999,7 @@ static int lr_search_one_m(Compiler *c, int cls, int sg, const char *name, int m
       const LrDef *out0 = out ? *out : NULL;
       /* (with a name, only the entries that may answer it, lr_chain_holders: every other one answers no and
          leaves *unsure as it is) */
-      int hold[64], nh = name ? lr_chain_holders(c, ch, name, hold, 64) : -1;
+      int hold[64], nh = name ? lr_chain_holders(c, ch, name, hold, 64, 0) : -1;
       for (int q = 0; nh >= 0 ? q < nh : q < lim; q++) {
         int j = nh >= 0 ? hold[q] : q;
         if (j >= lim) break;
@@ -12007,7 +12036,9 @@ static int lr_search_one_m(Compiler *c, int cls, int sg, const char *name, int m
     }
     for (int i = k ? k->nmix - 1 : -1; i >= 0; i--) {
       int want = sg ? (pass == 0 ? LR_SG_PREPEND : LR_EXTEND) : pass == 0 ? LR_PREPEND : LR_INCLUDE;
-      int o = k->mix[i].kind == want ? lr_search_mix_m(c, cls, sg, k, i, name, mod, p, late, vis, out, depth, unsure, how, memo) : ELAB_NO;
+      /* (a mixin whose module answers no without a word on *unsure is passed over, lr_mixin_quiet) */
+      int o = k->mix[i].kind == want && !lr_mixin_quiet(c, &k->mix[i], name, memo)
+            ? lr_search_mix_m(c, cls, sg, k, i, name, mod, p, late, vis, out, depth, unsure, how, memo) : ELAB_NO;
       if (o != ELAB_NO) return o;
     }
   }
@@ -12393,6 +12424,8 @@ typedef struct LrWalker {
   int (*skip)(void *ud, int cls, const LrMixin *m);   /* a mixin to leave out of the walk (NULL: none) */
   int (*phase)(void *ud);   /* optional walk phase (0 or 1) keyed beside mod in seen (NULL: single phase) */
   int object_step;   /* with no core: a superclass step into main's table is Object's step (lr_walk_object), not main's own alone */
+  const char *name;  /* own does nothing for an owner with no history of name: the walk passes over such owners
+                        (lr_chain_holders, lr_mixin_quiet); NULL: every owner is asked */
 } LrWalker;
 static int lr_walk_m(Compiler *c, const LrWalker *w, void *ud, int cls, int sg, int depth, LrModMemo *seen);
 /* mixin i of cls (class record k): nothing where its module is already among the ancestors (CRuby's no-op re-include,
@@ -12424,7 +12457,8 @@ static int lr_walk_mixins_m(Compiler *c, const LrWalker *w, void *ud, int cls, i
   LrClass *k = lr_class(c->lrec, cls);
   for (int i = k ? k->nmix - 1 : -1; i >= 0; i--) {
     int want = sg ? (pass == 0 ? LR_SG_PREPEND : LR_EXTEND) : pass == 0 ? LR_PREPEND : LR_INCLUDE, rc;
-    if (k->mix[i].kind == want && (rc = lr_walk_mixin_m(c, w, ud, cls, sg, k, i, depth, seen))) return rc;
+    if (k->mix[i].kind == want && !(w->name && !w->skip && lr_mixin_quiet(c, &k->mix[i], w->name, NULL)) &&
+        (rc = lr_walk_mixin_m(c, w, ud, cls, sg, k, i, depth, seen))) return rc;
   }
   return 0;
 }
@@ -12436,7 +12470,10 @@ static int lr_walk_one_m(Compiler *c, const LrWalker *w, void *ud, int cls, int 
     const LrChain *ch = lr_chain_get(c, cls, sg);
     if (ch && !(w->builtin && ch->has_core_mod)) {
       int seen0 = seen ? seen->n : 0;
-      for (int j = 0; j < ch->n; j++) {
+      /* (with a name, the owners that hold it and every builtin module, whose step reads more: lr_chain_holders) */
+      int hold[64], nh = w->name ? lr_chain_holders(c, ch, w->name, hold, 64, 1) : -1;
+      for (int q = 0; nh >= 0 ? q < nh : q < ch->n; q++) {
+        int j = nh >= 0 ? hold[q] : q;
         LrChainEnt e = ch->entries[j];
         NT_WORK();
         if (e.cls < LR_MAIN) { if ((rc = w->mixin(ud, e.owner >= LR_MAIN ? e.owner : cls, e.ref))) return rc; continue; }
@@ -12584,7 +12621,7 @@ static int lr_chain_versions(Compiler *c, int cls, int sg, const char *name, Ela
   LrVers_ v = { c, name, out, 0, cap, 0 };
   /* (a blank slate's chain reaches no Object: main's own alone, as it was) */
   LrWalker w = { .own = lr_vv_own, .mixin = lr_vv_mixin, .tail_end = lr_sg_tail_end(name),
-                 .object_step = sg || cls < 0 || !class_is_blank_slate(c, cls) };
+                 .object_step = sg || cls < 0 || !class_is_blank_slate(c, cls), .name = name };
   /* (main's top level and Object's reopening are one table, with the
      includes of both behind it: Object's step, asked of either) */
   if (!sg && lr_object_table(c, cls)) return lr_walk_object(c, &w, &v, 1, 0) < 0 || v.n < 0 ? -1 : v.n;

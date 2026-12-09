@@ -252,7 +252,8 @@ static int ani_order(const void *a, const void *b) {
   int r = strcmp(x->name, y->name);
   return r ? r : (x->ord > y->ord) - (x->ord < y->ord);
 }
-void ani_sort(ANameIndex *x) { qsort(x->e, (size_t)x->n, sizeof *x->e, ani_order); }
+/* (an empty index has no array: glibc's qsort takes none, and UBSan reports it) */
+void ani_sort(ANameIndex *x) { if (x->n > 1) qsort(x->e, (size_t)x->n, sizeof *x->e, ani_order); }
 int ani_first(const ANameIndex *x, const char *name) {
   int lo = 0, hi = x->n;
   while (lo < hi) {

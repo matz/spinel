@@ -253,7 +253,7 @@ static unsigned cf_set_hash(const ClsSet *s) {
 static int cf_set_eq(const ClsSet *a, const ClsSet *b) {
   if (a->all != b->all || a->n != b->n || a->bv != b->bv || a->os != b->os || a->pr != b->pr || a->bc != b->bc || a->ec != b->ec || a->nw != b->nw) return 0;
   if (memcmp(a->bk, b->bk, sizeof a->bk)) return 0;
-  return !memcmp(a->wi, b->wi, sizeof *a->wi * (size_t)a->nw) && !memcmp(a->w, b->w, sizeof *a->w * (size_t)a->nw);
+  return !a->nw || (!memcmp(a->wi, b->wi, sizeof *a->wi * (size_t)a->nw) && !memcmp(a->w, b->w, sizeof *a->w * (size_t)a->nw));
 }
 /* s's words, copied into one block of their own (w first, wi after it) */
 static void cf_words_own(ClsSet *s) {

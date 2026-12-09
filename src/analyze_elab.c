@@ -19634,7 +19634,7 @@ ElabEntry *elab_entries(Compiler *c, unsigned mask, int *n) {
                              lr_entry_arg(c->nt, d->node, h->name, d->kind == LR_WRITER) };
     }
   }
-  qsort(v, (size_t)k, sizeof *v, lr_entry_cmp);
+  if (k > 1) qsort(v, (size_t)k, sizeof *v, lr_entry_cmp);
   ElabEntry *out = sp_xmalloc(sizeof *out * (size_t)(k ? k : 1));
   for (int i = 0; i < k; i++) out[i] = v[i].e;
   free(v);

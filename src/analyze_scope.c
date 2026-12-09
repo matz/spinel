@@ -2713,7 +2713,7 @@ void register_method_visibility(Compiler *c) {
       long long (*at)[2] = n ? sp_xmalloc(sizeof *at * (size_t)n) : NULL;
       for (int i = 0; i < n; i++)
         if (v[i].vis >= 0) { at[k][0] = elab_sort_key(c, v[i].first); at[k][1] = i; k++; }
-      qsort(at, (size_t)k, sizeof *at, vis_order_cmp);
+      if (k > 1) qsort(at, (size_t)k, sizeof *at, vis_order_cmp);
       for (int i = 0; i < k; i++) {
         const ElabSurface *e = &v[at[i][1]];
         if (sg) comp_cmethod_vis_set(&c->classes[ci], e->name, e->vis);

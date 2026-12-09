@@ -9733,6 +9733,22 @@ static int recv_class_set_at(Compiler *c, int recv, char *set, int depth) {
    (class_value_escapes). */
 static struct { char *set; int call, ok, n, count; } rcs_cache = { NULL, -1, 0, -1, -1 };
 
+/* Does the program define an instance method `class` or `superclass` of its
+   own (`def class = B`)? Then `x.class` answers what that method does, not x's
+   class (counted once per scope count) */
+static int program_defines_class_reader(Compiler *c) {
+  static int at = -1, ans = 0;
+  if (at == c->nscopes) return ans;
+  ans = 0;
+  for (int i = 0; i < c->nscopes && !ans; i++) {
+    const Scope *sc = &c->scopes[i];
+    ans = !sc->is_cmethod && sc->class_id >= 0 && sc->name &&
+          (sp_streq(sc->name, "class") || sp_streq(sc->name, "superclass"));
+  }
+  at = c->nscopes;
+  return ans;
+}
+
 int dynamic_new_may_reach(Compiler *c, int call_id, int cid) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, call_id, "receiver");
@@ -9744,7 +9760,8 @@ int dynamic_new_may_reach(Compiler *c, int call_id, int cid) {
   }
   else if (nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "name") &&
            (sp_streq(nt_str(nt, recv, "name"), "class") ||
-            sp_streq(nt_str(nt, recv, "name"), "superclass"))) {
+            sp_streq(nt_str(nt, recv, "name"), "superclass")) &&
+           !program_defines_class_reader(c)) {
     int of = nt_ref(nt, recv, "receiver");
     if (sp_streq(nt_str(nt, recv, "name"), "class") &&
         (of < 0 || nt_kind(nt, of) == NK_SelfNode) && s && !s->is_cmethod && s->class_id >= 0)

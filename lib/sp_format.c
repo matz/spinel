@@ -454,8 +454,14 @@ sp_Complex sp_complex_pow(sp_Complex a, sp_int e) {
   if (e < 0 && a.re == 0.0 && a.im == 0.0)
     sp_raise_cls("ZeroDivisionError", "divided by 0");   /* (#2965) */
   sp_Complex r; r.re = 1; r.im = 0; r.fl = 0;
-  sp_int k = e < 0 ? -e : e;
-  for (sp_int i = 0; i < k; i++) r = sp_complex_mul(r, a);
+  if (e == 0) return r;
+  uint64_t k = e < 0 ? (uint64_t)0 - (uint64_t)e : (uint64_t)e;
+  sp_Complex base = a;
+  while (k > 0) {
+    if (k & 1) r = sp_complex_mul(r, base);
+    k >>= 1;
+    if (k) base = sp_complex_mul(base, base);
+  }
   if (e < 0) { sp_Complex one; one.re = 1; one.im = 0; one.fl = 0; r = sp_complex_div(one, r); }
   return r;
 }

@@ -623,7 +623,7 @@ sp_Bigint *sp_bigint_isqrt(sp_Bigint *a) {
 }
 
 /* Integer#digits(base) for a bignum receiver: least-significant first, into
-   a malloc'd mrb_int buffer (caller frees *out). Any base >= 2 -- radices
+   a malloc'd intptr_t buffer (caller frees *out). Any base >= 2 -- radices
    beyond 36 can't ride the to_s(base) text path. Returns the digit count,
    or -1 for a negative receiver (the caller raises Math::DomainError). */
 intptr_t sp_bigint_digits_buf(sp_Bigint *a, intptr_t base, intptr_t **out) {
@@ -633,14 +633,127 @@ intptr_t sp_bigint_digits_buf(sp_Bigint *a, intptr_t base, intptr_t **out) {
   if (base < 0) sp_raise_cls("ArgumentError", "negative radix");
   if (base < 2) sp_raise_cls("ArgumentError", sp_sprintf("invalid radix %lld", (long long)base));
   sp_bigint_init_ctx();
-  size_t cap = 16, n = 0;
+  size_t nlimbs = (a->mpz.sn == 0 || !a->mpz.p) ? 0 : a->mpz.sz;
+  while (nlimbs > 0 && a->mpz.p[nlimbs - 1] == 0) nlimbs--;
+  if (nlimbs == 0) {
+    intptr_t *buf = (intptr_t *)malloc(sizeof(intptr_t));
+    if (!buf) sp_oom_die();
+    buf[0] = 0;
+    *out = buf;
+    return 1;
+  }
+  const mp_limb *src = a->mpz.p;
+  mp_limb top = src[nlimbs - 1];
+  unsigned topbits = 0;
+  for (mp_limb t = top; t; t >>= 1) topbits++;
+  if (nlimbs - 1 > (SIZE_MAX - topbits) / DIG_SIZE) sp_oom_die();
+  size_t nbits = (nlimbs - 1) * (size_t)DIG_SIZE + (size_t)topbits;
+
+  uint64_t ubase = (uint64_t)base;
+  /* Fast path 1: power-of-2 base (2^k). Extract k-bit slices straight from
+     limbs in O(limbs + digits) with zero divisions and zero mpz_t scratch. */
+  if ((ubase & (ubase - 1)) == 0) {
+    unsigned k = 0;
+    for (uint64_t t = ubase; t > 1; t >>= 1) k++;
+    size_t ndigits = (nbits - 1) / k + 1;
+    if (ndigits > (size_t)INTPTR_MAX || ndigits > SIZE_MAX / sizeof(intptr_t)) sp_oom_die();
+    intptr_t *buf = (intptr_t *)malloc(sizeof(intptr_t) * ndigits);
+    if (!buf) sp_oom_die();
+    if (k <= 32) {
+      uint64_t mask = (UINT64_C(1) << k) - 1;
+      uint64_t acc = 0;
+      unsigned acc_bits = 0;
+      size_t n = 0;
+      for (size_t i = 0; i < nlimbs; i++) {
+        acc |= (uint64_t)src[i] << acc_bits;
+        acc_bits += (i + 1 < nlimbs) ? (unsigned)DIG_SIZE : topbits;
+        while (acc_bits >= k) {
+          buf[n++] = (intptr_t)(acc & mask);
+          acc >>= k;
+          acc_bits -= k;
+        }
+      }
+      if (acc_bits > 0) buf[n++] = (intptr_t)acc;
+      *out = buf;
+      return (intptr_t)n;
+    } else {
+      uint64_t mask = (k >= 64) ? ~UINT64_C(0) : ((UINT64_C(1) << k) - 1);
+      for (size_t d = 0; d < ndigits; d++) {
+        size_t bit_pos = d * k;
+        size_t li = bit_pos / DIG_SIZE;
+        unsigned bo = (unsigned)(bit_pos % DIG_SIZE);
+        uint64_t val = (uint64_t)src[li] >> bo;
+        unsigned got = (unsigned)DIG_SIZE - bo;
+        li++;
+        while (got < k && li < nlimbs) {
+          val |= (uint64_t)src[li] << got;
+          got += (unsigned)DIG_SIZE;
+          li++;
+        }
+        buf[d] = (intptr_t)(val & mask);
+      }
+      *out = buf;
+      return (intptr_t)ndigits;
+    }
+  }
+
+  /* Tight upper bound on digit count: floor(log2(base)) bits per digit. */
+  unsigned b_bits = 0;
+  for (uint64_t t = ubase; t > 1; t >>= 1) b_bits++;
+  size_t cap = (nbits - 1) / b_bits + 1;
+  if (cap > (size_t)INTPTR_MAX || cap > SIZE_MAX / sizeof(intptr_t)) sp_oom_die();
   intptr_t *buf = (intptr_t *)malloc(sizeof(intptr_t) * cap);
   if (!buf) sp_oom_die();
-  if (zero_p(&a->mpz) || uzero_p(&a->mpz)) {
-    buf[n++] = 0;
+
+  /* Fast path 2: base <= UINT32_MAX (including base 10). Divide limbs in-place
+     by the largest power chunk_base = base^chunk_digits <= UINT32_MAX, then
+     unpack chunk_digits base-digits per 32-bit remainder. */
+  if (ubase <= UINT32_MAX) {
+    uint32_t b32 = (uint32_t)ubase;
+    uint32_t chunk_base = b32;
+    unsigned chunk_digits = 1;
+    while (chunk_base <= UINT32_MAX / b32) {
+      chunk_base *= b32;
+      chunk_digits++;
+    }
+    mp_limb stack_limbs[64];
+    mp_limb *limbs = stack_limbs;
+    if (nlimbs > 64) {
+      if (nlimbs > SIZE_MAX / sizeof(mp_limb)) { free(buf); sp_oom_die(); }
+      limbs = (mp_limb *)malloc(nlimbs * sizeof(mp_limb));
+      if (!limbs) { free(buf); sp_oom_die(); }
+    }
+    memcpy(limbs, src, nlimbs * sizeof(mp_limb));
+    size_t rem_limbs = nlimbs;
+    size_t n = 0;
+    while (rem_limbs > 0) {
+      uint64_t rem = 0;
+      for (size_t i = rem_limbs; i-- > 0; ) {
+        rem = (rem << DIG_SIZE) | limbs[i];
+        limbs[i] = (mp_limb)(rem / chunk_base);
+        rem %= chunk_base;
+      }
+      while (rem_limbs > 0 && limbs[rem_limbs - 1] == 0) rem_limbs--;
+      uint32_t r32 = (uint32_t)rem;
+      if (rem_limbs > 0) {
+        for (unsigned j = 0; j < chunk_digits; j++) {
+          buf[n++] = (intptr_t)(r32 % b32);
+          r32 /= b32;
+        }
+      } else {
+        while (r32 > 0) {
+          buf[n++] = (intptr_t)(r32 % b32);
+          r32 /= b32;
+        }
+      }
+    }
+    if (limbs != stack_limbs) free(limbs);
     *out = buf;
     return (intptr_t)n;
   }
+
+  /* General fallback for base > UINT32_MAX (non-power-of-2). */
+  size_t n = 0;
   mpz_t q, bb, next_q, r;
   mpz_init_set(sp_mpz_ctx, &q, &a->mpz);
   usign(&q);

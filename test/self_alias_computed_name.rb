@@ -2,7 +2,9 @@
 # silences CRuby's "method redefined" warning, gives no method a definition
 # it did not have: it answers the name as a Symbol where the class has a
 # method of it (public, protected or private; a module also finds Object's,
-# as CRuby's alias does), and raises NameError where it has none.
+# as CRuby's alias does), and raises NameError where it has none. (Not where
+# the program defines a method_added, which an alias runs: that stays refused,
+# test/reject/alias_runtime_name_hook.rb.)
 class Module
   def silence_redefinition_of_method(method)
     if method_defined?(method) || private_method_defined?(method)

@@ -31184,6 +31184,12 @@ static int alias_self_local_arg(const NodeTable *nt, int id) {
   if (ac != 2 || nt_kind(nt, av[0]) != NK_LocalVariableReadNode || nt_kind(nt, av[1]) != NK_LocalVariableReadNode) return -1;
   const char *a = nt_str(nt, av[0], "name"), *b = nt_str(nt, av[1], "name");
   if (!a || !b || !sp_streq(a, b) || nt_int(nt, av[0], "depth", 0) != nt_int(nt, av[1], "depth", 0)) return -1;
+  /* (an alias runs the class's method_added hook, CRuby's for this one too: not where the program may define one,
+     by a def or by a name, `define_method(:method_added)`) */
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), "method_added")) return -1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, s)
+    if (nt_str(nt, s, "value") && sp_streq(nt_str(nt, s, "value"), "method_added")) return -1;
   return av[0];
 }
 int desugar_alias_method_self_left(Compiler *c, LowerCtx *lc, int id) {

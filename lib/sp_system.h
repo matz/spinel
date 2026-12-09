@@ -32,4 +32,7 @@ int sp_system_start(const char *line, const char *prog, char *const *argv, char 
                     int out_fd, int close_fd, int *exec_errno);
 char **sp_cmdline_words(const char *line, int *argc_out);
 
+/* stdout and stderr written out ahead of a child's output (lib/sp_process.c) */
+void sp_flush_std_streams(void);
+
 #endif

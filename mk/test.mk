@@ -3376,6 +3376,24 @@ TEST_LDFLAGS = $(LDFLAGS)$(if $(TEST_LD), -fuse-ld=$(TEST_LD))
 # tools/gate.rb check-range gives; a package test without one runs CRuby here.
 # A test that does not build stays an ERR, and that message leads its build
 # errors.
+# One process answers a program's result-cache question, its key and whether
+# that key has a stored pass (tools/result_key.c). In shell the same question
+# is some twenty processes a program, most of what a cached test costs.
+# Native Windows keeps the shell.
+RESULT_KEY := $(if $(filter Windows_NT,$(OS))$(findstring -w64-mingw32-,$(CC)),,build/result-key)
+RESULT_LOOKUP = $(if $(RESULT_KEY),$(RESULT_KEY) lookup,tools/result_cache.sh lookup)
+$(RESULT_KEY): tools/result_key.c
+	@mkdir -p $(@D)
+	@d=$@.tmp.$$$$; trap 'rm -rf $$d' 0; mkdir $$d && \
+	$(CC) $(CFLAGS) $< -o $$d/$(@F) && mv $$d/$(@F) $@
+# result-key-test: result_key.c's key against result_cache.sh's, which defines
+# it, on every 20th program (RESULT_KEY_TEST_PROGS names others).
+RESULT_KEY_TEST_ALL = $(sort $(wildcard test/*.rb test/share/*.rb packages/*/test/*.rb))
+RESULT_KEY_TEST_PROGS ?= $(foreach i,$(shell seq 1 20 $(words $(RESULT_KEY_TEST_ALL))),$(word $(i),$(RESULT_KEY_TEST_ALL)))
+.PHONY: result-key-test
+result-key-test: $(RESULT_KEY)
+	@if [ -z "$(RESULT_KEY)" ]; then echo "result-key-test: skipped (the shell answers on this host)"; else \
+	  sh tools/result_key_test.sh $(RESULT_KEY) $(NPROC) $(RESULT_KEY_TEST_PROGS); fi
 define RUN_ONE_TEST
 @mkdir -p $(TEST_RESULT_DIR)
 @# Raise the descriptor soft limit toward the hard one, best effort. A test
@@ -3451,12 +3469,12 @@ perl tools/test_c_metadata.pl < "$$cfile" > "$$tmpdir/cmeta" && \
     esac; \
   done; \
   if [ $$cacheable = 1 ] && [ -f "$<.expected" ]; then \
-    ckey=$$(RC_CC="$(CC)" tools/result_cache.sh key "$<" "$$cfile" \
+    $(RESULT_LOOKUP) "$$tmpdir/ckey" "$$tmpdir/chit" "$<" "$$cfile" \
       "$(RESULT_CACHE_FP)|$(RESULT_CACHE_HARNESS)|$(CC)|$(TEST_SINGLE_INVOKE)|$(CFLAGS) $$bigopt $(SP_OV_DEFINE) $$mtdef -Werror $(TEST_WARN_SUPPRESS) $(SEC_FLAGS) $$pchuse -Ilib|$$natobjs $$rtlib $(TEST_LDFLAGS) $(PLATFORM_LIBS) -lm $$mtld $$xlibs $(GC_FLAGS)|$(TIMEOUT10)" \
-      "$<.expected" "$<.err.expected" "$<.args" "$<.stdin"); \
-    if [ -n "$$ckey" ]; then \
-      if tools/result_cache.sh get "$$ckey" 2>/dev/null | grep -qx PASS; then hit=1; \
-      elif tools/result_cache.sh claim "$$ckey"; then own=1; \
+      "$<.expected" "$<.err.expected" "$<.args" "$<.stdin" 2>/dev/null && hit=1; \
+    if [ -f "$$tmpdir/ckey" ]; then read -r ckey < "$$tmpdir/ckey"; fi; \
+    if [ -n "$$ckey" ] && [ $$hit = 0 ]; then \
+      if tools/result_cache.sh claim "$$ckey"; then own=1; \
       elif tools/result_cache.sh await "$$ckey" 2>/dev/null | grep -qx PASS; then hit=1; fi; \
     fi; \
   fi; \
@@ -3521,12 +3539,12 @@ endef
 # Per-package test rules (one pattern rule per bundled package: GNU Make
 # patterns allow a single %, so the package name is fixed per rule).
 define PKG_TEST_RULE
-$(TEST_RESULT_DIR)/pkg.$(1).%.ok: packages/$(1)/test/%.rb $$(SP_RT_LIB) $$(SP_RT_MT_LIB) $$(BUNDLED_NATIVE_OBJS) $$(BUNDLED_NATIVE_MT_OBJS) $$(BUNDLED_CEXT_STAMPS) $$(TEST_PCHS) | $$(SPINEL) $$(SPINEL_TIMEOUT)
+$(TEST_RESULT_DIR)/pkg.$(1).%.ok: packages/$(1)/test/%.rb $$(SP_RT_LIB) $$(SP_RT_MT_LIB) $$(BUNDLED_NATIVE_OBJS) $$(BUNDLED_NATIVE_MT_OBJS) $$(BUNDLED_CEXT_STAMPS) $$(TEST_PCHS) | $$(SPINEL) $$(SPINEL_TIMEOUT) $$(RESULT_KEY)
 	$$(RUN_ONE_TEST)
 endef
 $(foreach d,$(wildcard packages/*/test),$(eval $(call PKG_TEST_RULE,$(patsubst packages/%/test,%,$(d)))))
 
-$(TEST_RESULT_DIR)/%.ok: test/%.rb $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB) $(BUNDLED_NATIVE_OBJS) $(BUNDLED_NATIVE_MT_OBJS) $(TEST_PCHS) | $(SPINEL) $(SPINEL_TIMEOUT)
+$(TEST_RESULT_DIR)/%.ok: test/%.rb $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB) $(BUNDLED_NATIVE_OBJS) $(BUNDLED_NATIVE_MT_OBJS) $(TEST_PCHS) | $(SPINEL) $(SPINEL_TIMEOUT) $(RESULT_KEY)
 	$(RUN_ONE_TEST)
 
 clean-test-results:

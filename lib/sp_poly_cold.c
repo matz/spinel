@@ -1440,6 +1440,59 @@ const char *sp_PolyPolyHash_repl(sp_PolyPolyHash *h, const char *key)
   return sp_poly_to_s(sp_PolyPolyHash_get(h, sp_box_str_new(key)));
 }
 
+/* Direct byte-slice replacement lookup for Regexp#gsub/#sub(re, hash): avoids
+   allocating a temporary String key per match when no default_proc or
+   compare_by_identity is active (a String lookup uses String#eql?(stored_key),
+   which only matches String keys by bytes and encoding and never calls user
+   code on stored keys). */
+const char *sp_PolyPolyHash_repl_bytes(sp_PolyPolyHash *h, const char *m, size_t mlen, int m_bin)
+{
+  if (!h) return &("\xff" "")[1];
+  SP_GC_ROOT(h);
+  if (SP_UNLIKELY(h->dproc || h->ident)) {
+    char *ks = (char *)sp_str_from_bytes(m, mlen);
+    if (m_bin) sp_str_mark_binary(ks);
+    SP_GC_ROOT_STR(ks);
+    return sp_PolyPolyHash_repl(h, ks);
+  }
+  sp_RbVal val = h->default_v;
+  if (h->len > 0 && h->occ) {
+    uint64_t hk = 14695981039346656037ULL;
+    int hi = 0;
+    for (size_t i = 0; i < mlen; i++) {
+      unsigned char c = (unsigned char)m[i];
+      hi |= (c >= 0x80);
+      hk ^= c;
+      hk *= 1099511628211ULL;
+    }
+    if (hi && m_bin) hk ^= 0x9e3779b97f4a7c15ULL;
+    if (!hk) hk = 1;
+    sp_int hs = sp_hash_slot((sp_int)hk);
+    sp_int idx = (sp_int)(hs & h->mask);
+    while (h->occ[idx]) {
+      if (h->hs[idx] == hs) {
+        sp_RbVal sk = h->keys[idx];
+        if (sp_rbval_is_string(sk)) {
+          const char *sb = sp_rbval_string_bytes(sk);
+          if (sb && sp_str_byte_len(sb) == mlen && (mlen == 0 || memcmp(sb, m, mlen) == 0)) {
+            if (!hi || (sp_str_is_binary(sb) ? 1 : 0) == m_bin) {
+              val = h->vals[idx];
+              break;
+            }
+          }
+        }
+      }
+      idx = (idx + 1) & h->mask;
+    }
+  }
+  if (val.tag == SP_TAG_NIL) return &("\xff" "")[1];
+  if (sp_rbval_is_string(val)) {
+    const char *s = sp_rbval_string_bytes(val);
+    return s ? s : &("\xff" "")[1];
+  }
+  return sp_poly_to_s(val);
+}
+
 sp_SymPolyHash *sp_SymPolyHash_merge(sp_SymPolyHash *a, sp_SymPolyHash *b)
 {
   if (SP_UNLIKELY(!a)) sp_nil_recv("merge");

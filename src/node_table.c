@@ -1111,8 +1111,13 @@ int nt_clone_subtree(NodeTable *nt, int root) {
   if (nt->pass_flags) {
     nt_pass_flags_ensure(nt, base + sn);
     memset(&nt->pass_flags[base], 0, sizeof(unsigned) * (size_t)sn);
-    for (int i = 0; i < sn; i++)
-      if (list[i] < nt->pass_flags_cap) nt->pass_flags[base + i] = nt->pass_flags[list[i]];
+    for (int i = 0; i < sn; i++) {
+      if (list[i] < nt->pass_flags_cap) {
+        unsigned pf = nt->pass_flags[list[i]];
+        nt->pass_flags[base + i] = pf;
+        if (pf & NT_PF_BUILTIN_ONLY) nt->builtin_marks++;
+      }
+    }
   }
   if (nt->const_id) {
     nt_const_id_ensure(nt, base + sn);

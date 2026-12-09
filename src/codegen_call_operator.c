@@ -1920,11 +1920,6 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       else emit_expr(c, recv, b);
     }
     else {
-      /* `-(-7)` puts the two signs side by side, and C reads `--7LL` as a
-         pre-decrement of a literal and rejects it. A space separates them;
-         the common `-x` keeps its tight spelling (#4008). */
-      Buf ub; memset(&ub, 0, sizeof ub); emit_expr(c, recv, &ub);
-      const char *ut = ub.p ? ub.p : "";
       /* +@ is the receiver itself: a value that can be nil passes through
          as its oint where the call's consumer takes one (unwrapped, nil's
          TypeError, otherwise) */
@@ -1940,9 +1935,18 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       else if (name[0] == '-' && rt == TY_FLOAT && cmp_operand_may_be_nil(c, recv)) {
         buf_printf(b, "(%c", name[0]); emit_scalar_operand_op(c, recv, name, b); buf_puts(b, ")");
       }
-      else if (name[0] == '-' && rt == TY_INT) buf_printf(b, "sp_int_neg(%s)", ut);
-      else buf_printf(b, "(%c%s%s)", name[0], ut[0] == name[0] ? " " : "", ut);
-      free(ub.p); }
+      /* the arms above emit the receiver themselves: an emit hoists a
+         call's arguments, so emitting it once more ran them twice.
+         `-(-7)` puts the two signs side by side, and C reads `--7LL` as a
+         pre-decrement of a literal and rejects it. A space separates them;
+         the common `-x` keeps its tight spelling (#4008). */
+      else {
+        Buf ub; memset(&ub, 0, sizeof ub); emit_expr(c, recv, &ub);
+        const char *ut = ub.p ? ub.p : "";
+        if (name[0] == '-' && rt == TY_INT) buf_printf(b, "sp_int_neg(%s)", ut);
+        else buf_printf(b, "(%c%s%s)", name[0], ut[0] == name[0] ? " " : "", ut);
+        free(ub.p);
+      } }
     return 1;
   }
   /* h.default_proc = <a Proc value>: install a trampoline that drives the

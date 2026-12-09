@@ -5598,6 +5598,8 @@ int an_user_recv_defines_method(Compiler *c, const char *name) {
   if (!an_user_defines_method(c, name)) return 0;
   return comp_name_responder(c, -1, name, 0) < 0 || comp_name_answered(c, name, 0);
 }
+/* See analyze.h. */
+int an_proc_binding_poly_user(Compiler *c) { return an_user_recv_defines_method(c, "binding"); }
 /* A call of merge!, update or fetch_values with no argument is a Hash or Array
    method only when the program defines no method of that name: with one (on
    Hash, Array, Object, a module they include or prepend, ...) or an alias to

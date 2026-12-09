@@ -1795,6 +1795,10 @@ int an_program_makes_io(Compiler *c);   /* a boxed value may be an IO (a syntact
 int an_program_makes_complex(Compiler *c, const NodeTable *nt);   /* the program builds a Complex */
 int an_zero_arg_builtin_shadowed(Compiler *c, const char *name, int argc);
 int an_user_recv_defines_method(Compiler *c, const char *name);
+/* `<boxed>.binding.receiver` keeps the ordinary dispatch where a class of the
+   program has a `binding` of its own: the fused read answers a Proc's
+   alone (proc_binding_selves) */
+int an_proc_binding_poly_user(Compiler *c);
 /* obj.methods / public_methods / singleton_methods on an instance of `cid`
    fold to a static symbol list */
 int an_object_methods_listable(Compiler *c, int id, int cid, const char *name);

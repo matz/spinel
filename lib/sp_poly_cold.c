@@ -14247,7 +14247,8 @@ sp_RbVal sp_proc_binding_receiver(sp_Proc *p) {
     const sp_BoundMethod *m = (const sp_BoundMethod *)p->cap;
     if (m->held || (m->self_kind == SP_BM_SELF_OBJ && m->self) ||
         m->self_kind == SP_BM_SELF_STR || m->self_kind == SP_BM_SELF_BOOL || m->self_kind == SP_BM_SELF_SYM ||
-        m->self_kind == SP_BM_SELF_MAIN || m->self_kind == SP_BM_SELF_INT || m->self_kind == SP_BM_SELF_CLASS)
+        m->self_kind == SP_BM_SELF_MAIN || m->self_kind == SP_BM_SELF_INT || m->self_kind == SP_BM_SELF_CLASS ||
+        (m->self_kind == SP_BM_SELF_RBVAL && m->self))
       return sp_bm_receiver(m);
     sp_raise_cls("NotImplementedError", "spinel: Proc#binding.receiver of a proc made from a Method that keeps no receiver (a class method's, a top level def's, nil's) is not supported");
   }

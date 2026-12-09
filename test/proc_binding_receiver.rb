@@ -72,3 +72,43 @@ end
 pt = Point.new(7)
 p pt.mk.binding.receiver.x
 p sym_binding(&{ a: 1 })
+
+# a proc made in a value-type class's initialize, whose self is the struct
+class Vec2
+  def initialize(x, y)
+    @x = x
+    @y = y
+    made = proc { 1 }
+    puts made.binding.receiver.class
+  end
+  def sum = @x + @y
+end
+p Vec2.new(3, 4).sum
+
+# `&.binding` on nil is nil; a `.receiver` after it that is no `&.` raises
+def nil_or_proc(i) = [nil, proc { 1 }][i]
+nx = nil_or_proc(0)
+p nx&.binding&.receiver
+begin
+  nx&.binding.receiver
+rescue NoMethodError => e
+  puts e.message
+end
+p nil_or_proc(1)&.binding&.receiver.to_s
+mixed = { a: nil, b: proc { 2 } }
+p mixed[:a]&.binding&.receiver
+p mixed[:b]&.binding&.receiver.to_s
+begin
+  mixed[:a]&.binding.receiver
+rescue NoMethodError => e
+  puts e.message
+end
+
+# a Method bound to a boxed Float keeps the whole Float as its receiver
+class Object
+  def tagme = "t"
+end
+def float_or_str(i) = [1.5, "s", 3][i]
+um = Object.instance_method(:tagme)
+p um.bind(float_or_str(0)).to_proc.binding.receiver
+p um.bind(float_or_str(2)).to_proc.binding.receiver

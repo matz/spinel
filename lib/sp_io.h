@@ -67,10 +67,11 @@ typedef struct {
                                   does sp_sock_write set O_NONBLOCK on it, as an
                                   inherited descriptor shares its flags with
                                   other processes and descriptors (2>&1) */
-  unsigned char wstream;       /* SOCK_STREAM, asked once: 0 not yet, 1 yes,
-                                  2 no. Only a byte stream may have a write
-                                  split at the send buffer's free space; on a
-                                  datagram socket each send IS one message */
+  unsigned char wstream;       /* SO_TYPE, asked once: 0 not yet, 1 SOCK_STREAM,
+                                  2 SOCK_DGRAM, 3 other (SOCK_SEQPACKET, ...).
+                                  Only a byte stream may have a write split at
+                                  the send buffer's free space; only STREAM and
+                                  DGRAM match send(MSG_DONTWAIT) on Linux */
   unsigned char park;          /* readiness-park kind, computed on the first
                                   read: 0 not yet asked, 1 never (a regular
                                   file is always ready), 2 park before a read

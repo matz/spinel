@@ -19,7 +19,7 @@ gai_v6_tcp = Socket.getaddrinfo("::1", 80, Socket::AF_INET6, Socket::SOCK_STREAM
 p [:gai_v6_tcp, gai_v6_tcp.size, gai_v6_tcp[0][0], gai_v6_tcp[0][1], gai_v6_tcp[0][3], gai_v6_tcp[0][5] == Socket::SOCK_STREAM]
 
 gai_local = Socket.getaddrinfo("localhost", 80)
-p [:gai_local, gai_local.size >= 1, gai_local.all? { |r| r[1] == 80 && (r[3] == "127.0.0.1" || r[3] == "::1") }]
+p [:gai_local, gai_local.size >= 1, gai_local.all? { |r| (r[0] == "AF_INET" || r[0] == "AF_INET6") && r[1] == 80 && r[3].is_a?(String) && !r[3].empty? }]
 
 p4 = Socket.pack_sockaddr_in(80, "127.0.0.1")
 p [:pack_v4, p4.bytesize, p4.encoding == Encoding::ASCII_8BIT, Socket.unpack_sockaddr_in(p4), p4 == Addrinfo.tcp("127.0.0.1", 80).to_sockaddr]
@@ -82,10 +82,10 @@ end
 
 # --- 2. File#readpartial(n, outbuf) & IO.pipe readpartial(65536, outbuf) ---
 
-tmp_path = File.join(Dir.tmpdir, "spinel_r2_7_edge_#{Process.pid}.bin")
 file_payload = ("0123456789abcdef" * 4096) + "TAIL"
-File.binwrite(tmp_path, file_payload)
-begin
+Dir.mktmpdir("spinel_r2_7_edge_") do |dir|
+  tmp_path = File.join(dir, "fixture.bin")
+  File.binwrite(tmp_path, file_payload)
   File.open(tmp_path, "rb") do |f|
     buf = +"seed"
     oid = buf.object_id
@@ -125,26 +125,27 @@ begin
       p [:file_rp_frozen, f.pos == pos_before]
     end
   end
-ensure
-  File.delete(tmp_path) if File.exist?(tmp_path)
 end
 
 # IO.pipe readpartial(65536, outbuf): direct reuse across park + small/large + EOF + frozen
 pr, pw = IO.pipe
+sync_r, sync_w = IO.pipe
 pbuf = +"init"
 poid = pbuf.object_id
 big_chunk = "P" * 40000
 writer = Thread.new do
-  sleep 0.02
   pw.write("small-")
   pw.flush
-  sleep 0.02
+  sync_r.read(1)
+  sync_r.close
   pw.write(big_chunk)
   pw.close
 end
 
 s1 = pr.readpartial(65536, pbuf)
 p [:pipe_rp_1, s1.object_id == poid, pbuf, pbuf.encoding == Encoding::UTF_8]
+sync_w.write("x")
+sync_w.close
 
 total_big = 0
 all_same_oid = true

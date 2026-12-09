@@ -1722,6 +1722,23 @@ and the C compiler. `make agree` and `make regress` skip this part:
   a test no longer gives the CRuby answer.
 - The run takes about 10 seconds, so it can follow each change of spinel.
 
+The programs that spinel refuses have a list of their own. A program
+that spinel refuses is a program that the interpreter runs in place of
+spinel, so the list tells which refusals the interpreter covers.
+
+- **The programs.** They are the files of `test/reject` of spinel. spinel
+  refuses each one at compile time, and `tools/refusals.sh` of spinel
+  keeps that so.
+- **The answer.** It is the stdout and the exit status of a program. Most
+  of these programs have no `.expected` file, so `tools/reject.rb` runs
+  CRuby for the answer, with `--enable-frozen-string-literal`.
+- **The list.** `make agree` writes `tools/reject_agree.txt`: the names of
+  the programs that Fluxpinel answers as CRuby does. `make regress` runs
+  only these programs and fails when one no longer gives the CRuby
+  answer.
+- **The programs that are not stable.** `tools/reject_unstable.tsv` names
+  them with the reason. The tool does not run them.
+
 ### 4.2 The libraries of IRB
 
 IRB, Reline, rdoc, did_you_mean and the Ruby library of prism are pure

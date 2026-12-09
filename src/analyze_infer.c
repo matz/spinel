@@ -1784,6 +1784,7 @@ static int ivar_array_elems_int_returning_impl(Compiler *c, int cid, const char 
    for the enclosing class. The index types don't matter (they may themselves be
    poly mid-fixpoint); the result type follows from the table's element kinds. */
 static int ivar_array_elems_int_returning(Compiler *c, int cid, const char *ivname) {
+  IMEMO_DEP_GLOBAL();   /* (as ivar_array_elems_all_int_array) */
   uint64_t k = narrow_key(0, cid, ivname);
   int hit; int v = narrow_memo_get(k, &hit);
   if (hit) return v;
@@ -2313,6 +2314,10 @@ static int ivar_array_elems_all_int_array_impl(Compiler *c, int cid, const char 
    element is an int array yields an int array (not a boxed poly). Returns the
    ivar name via *out_iv for codegen, or NULL. */
 static int ivar_array_elems_all_int_array(Compiler *c, int cid, const char *ivname) {
+  /* (answered from the stores over the program, kept per round in the
+     narrow memo: an inferred type that asked is kept only while nothing
+     changes, as hv_value_class's, else it outlives a row widened since) */
+  IMEMO_DEP_GLOBAL();
   uint64_t k = narrow_key(1, cid, ivname);
   int hit; int v = narrow_memo_get(k, &hit);
   if (hit) return v;
@@ -2387,6 +2392,7 @@ static int const_array_elems_all_int_array_impl(Compiler *c, const char *cname) 
 }
 
 int const_array_elems_all_int_array(Compiler *c, const char *cname) {
+  IMEMO_DEP_GLOBAL();   /* (as ivar_array_elems_all_int_array) */
   uint64_t k = narrow_key(2, 0, cname);
   int hit; int v = narrow_memo_get(k, &hit);
   if (hit) return v;

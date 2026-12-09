@@ -1648,6 +1648,28 @@ static int cf_block_autosplats(CF *f, int blk) {
   if (rp >= 0 && nt_kind(nt, rp) == NK_ImplicitRestNode) return 1;
   return rn + on + pon + (rp >= 0) >= 2;
 }
+/* Does block blk take one plain parameter, which an iterator's one value
+   is bound to as it is: `|x|`, `|x = 1|`, `{ _1 }`? Not a rest (`|*x|`
+   wraps the value in a new Array), a keyword, a `&b` or a destructuring. */
+static int cf_block_one_plain_param(CF *f, int blk) {
+  const NodeTable *nt = f->nt;
+  int bp = nt_ref(nt, blk, "parameters");
+  if (bp < 0) return 0;
+  if (nt_kind(nt, bp) == NK_NumberedParametersNode)
+    return block_param_name(f->c, blk, 0) != NULL && block_param_name(f->c, blk, 1) == NULL;
+  if (nt_kind(nt, bp) != NK_BlockParametersNode) return 0;
+  int pn = nt_ref(nt, bp, "parameters");
+  if (pn < 0 || nt_kind(nt, pn) != NK_ParametersNode) return 0;
+  int rn = 0, on = 0, pon = 0, kn = 0;
+  const int *rq = nt_arr(nt, pn, "requireds", &rn);
+  const int *op = nt_arr(nt, pn, "optionals", &on);
+  nt_arr(nt, pn, "posts", &pon); nt_arr(nt, pn, "keywords", &kn);
+  if (rn + on != 1 || pon || kn || nt_ref(nt, pn, "rest") >= 0 || nt_ref(nt, pn, "keyword_rest") >= 0 ||
+      nt_ref(nt, pn, "block") >= 0)
+    return 0;
+  NodeKind k = nt_kind(nt, rn ? rq[0] : op[0]);
+  return k == NK_RequiredParameterNode || k == NK_OptionalParameterNode;
+}
 /* every name a block, a lambda or a def declares as a parameter, into out */
 static int cf_all_param_names(CF *f, int params_owner, const char **out, int max) {
   const NodeTable *nt = f->nt;
@@ -2680,6 +2702,48 @@ static void cf_resume_args(CF *f, const int *argv, int argc) {
     else cf_flow(f, argv[i], f->fiber_ch);
   }
 }
+/* Does the one parameter of call v's block take only the elements of its
+   receiver recv_el, not the receiver itself? So in a directed walk when
+   the receiver can only be an Array (no class of the program's, no Class
+   object, no other builtin class, listed or not) and nm is an Array or
+   Enumerable iterator that yields each element alone, as long as the
+   program does not define nm or `each` (which Enumerable's iterators call)
+   in a runtime class or module it reopens. Then `rules.each { |rule|
+   rule.check(x) }` does not take the rules Array into `rule`, where a
+   builtin call on `rule` that no row covers would store x into the rules
+   Array, and so into `rule` again.
+   The receiver is still handed on while the Arrays it holds have no
+   elements yet: a parameter that takes nothing reads as a block that never
+   runs, which the container alias groups do not take as such (a local the
+   block writes would join one, and its assignment copy). The walk
+   revisits the call each round and the sets only grow, so a receiver that
+   later may be something else, or that is never filled, binds it then. */
+static int cf_array_elem_param(CF *f, int v, int recv_el, const char *nm) {
+  static const char *const names[] = { "each", "map", "collect", "select", "filter", "reject", "find", "detect",
+    "find_all", "any?", "all?", "none?", "one?", "flat_map", "collect_concat", "filter_map", "sort_by",
+    "min_by", "max_by", "group_by", "partition", "find_index", "index", "take_while", "drop_while",
+    "each_entry", "count", "uniq", NULL };
+  if (!f->directed || !nm || recv_el < 0 || recv_el >= f->nel || f->ptop[recv_el]) return 0;
+  int known = 0;
+  for (int i = 0; names[i] && !known; i++) known = sp_streq(nm, names[i]);
+  if (!known) return 0;
+  int rs = cf_set_of(f, recv_el);
+  if (rs == CF_ALL || rs == CF_EMPTY) return 0;
+  const ClsSet *s = &f->pool[rs];
+  if (s->all || s->n || s->os || s->pr || s->bc) return 0;
+  int array = 0;
+  for (int k = 0; k <= CLS_BK_OTHER; k++) {
+    if (!cls_bk_has(s, k)) continue;
+    if (k != CORE_ARRAY) return 0;
+    array = 1;
+  }
+  if (!array || cf_open_answers(f, v, nm) || cf_open_answers(f, v, "each")) return 0;
+  for (int i = 0; i < f->npts[recv_el]; i++) {
+    int o = f->pts[recv_el][i];
+    if (o >= 0 && o < f->nobj && !f->obj_str[o] && f->obj_cont[o] >= 0 && cf_set_of(f, f->obj_cont[o]) != CF_EMPTY) return 1;
+  }
+  return 0;
+}
 static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc, int blk, const char *nm) {
   const NodeTable *nt = f->nt;
   /* a builtin that answers a Proc: a conversion, a currying, a Hash's
@@ -2912,6 +2976,9 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
       cf_flow(f, recv_el, asp);
       cf_each_yields(f, recv_el, asp);
     }
+    /* (the one parameter of an element iterator on what can only be an
+       Array takes an element, not the Array: cf_array_elem_param) */
+    int elem_only = n == 1 && asp < 0 && !blk_memo && cf_block_one_plain_param(f, blk) && cf_array_elem_param(f, v, recv_el, nm);
     for (int i = 0; i < n; i++) {
       int pe = cf_lv(f, body >= 0 ? body : blk, names[i]);
       if (asp >= 0 && pe >= 0) cf_load(f, asp, pe);
@@ -2920,7 +2987,7 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
          the call's value, which a row may keep apart from the receiver
          (count answers an Integer, then its block's value) */
       cf_load(f, recv_el, pe);
-      cf_flow(f, recv_el, pe);
+      if (!elem_only) cf_flow(f, recv_el, pe);
       if (blk_memo) cf_flow(f, blk, pe);
       cf_each_yields(f, recv_el, pe);
       /* (with no receiver, what a class's or Kernel's builtin hands its

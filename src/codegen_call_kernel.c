@@ -2040,9 +2040,8 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
   if (emit_kernel_fn(c, id, recv, name, 1, b)) return 1;
   /* eval(string) / Kernel.eval(string): a hard AOT boundary (see helper). */
   if (diagnose_eval_call(c, id)) return 1;
-  const EnvArm *narm = recv >= 0 ? env_arm_find(name) : NULL;
   /* Fiber[:k] / Fiber.current[:k] -> sp_Fiber_storage_get */
-  if (narm && narm->op == ENV_OP_AREF && argc == 1 && fiber_storage_recv(c, nt, recv)) {
+  if (recv >= 0 && argc == 1 && is_aref_name(name) && fiber_storage_recv(c, nt, recv)) {
     buf_puts(b, "sp_Fiber_storage_get(sp_fiber_current, ");
     emit_fiber_storage_key(c, argv[0], b);
     buf_puts(b, ")");
@@ -2248,8 +2247,9 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       }
     }
   }
-  if (narm && env_value_recv(c, recv, repr_of(c, recv).as_ty)) {
-    switch (narm->op) {
+  if (recv >= 0 && env_value_recv(c, recv, repr_of(c, recv).as_ty)) {
+    const EnvArm *narm = env_arm_find(name);
+    if (narm) switch (narm->op) {
     case ENV_OP_AREF:
       /* ENV[key] -> getenv */
       if (argc == 1) {

@@ -1605,7 +1605,9 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         const CallPlan p = cplan_user_fresh(c, id);
         if (p.mi >= 0) an_user_call_record(c, id, p.mi, p.via, p.owner_ci);
       }
-      *out = TY_POLY; return 1;
+      /* (typed by what the dispatch's arms answer: boxed, an Integer every
+         subclass's method answered turned the caller's locals poly) */
+      *out = an_subclass_dispatch_ret(c, id, name); return 1;
     }
     /* a class's own respond_to? -- or is_a?, instance_of?, == and the rest
        below -- is the call's answer, which the emitter dispatches to: typed

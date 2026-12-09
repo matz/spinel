@@ -366,6 +366,7 @@ int is_push_operator(const char *n); /* << push */
 int is_eq_or_eql(const char *n); /* == eql? */
 int is_element_access(const char *n); /* [] []= */
 int is_index_assign(const char *n); /* []= */
+int is_writer_name(const char *n); /* name= []=, not == != <= >= === */
 const char *typed_array_adapter_op(const char *n); /* [] get, []= set, push: a typed array's Method adapter */
 int is_fill_name(const char *n);        /* fill */
 

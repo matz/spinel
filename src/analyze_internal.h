@@ -217,6 +217,13 @@ int an_user_ret_disagrees(Compiler *c, const char *name, TyKind want);
    nil (a counted directive past the end of the String)? */
 int an_unpack_lit_may_pad(const NodeTable *nt, int arg);
 TyKind an_class_concrete(Compiler *c, int id, const char *name, TyKind t);
+/* analyze_infer.c: what call `id` of `name` answers on an object of a class
+   that has no method of the name while classes below it do (#4023's
+   dispatch): the join of the plain returns of the arms the dispatch runs;
+   TY_POLY for a name a builtin or Object answers, or an arm that is no plain
+   method or may answer nil; TY_UNKNOWN while an arm is untyped and
+   inference is optimistic */
+TyKind an_subclass_dispatch_ret(Compiler *c, int id, const char *name);
 int an_ty_holds_nil(TyKind t);
 int gvar_seeded_before_read(Compiler *c, const char *gname);
 int an_empty_container_kind(Compiler *c, int b);

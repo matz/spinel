@@ -40231,26 +40231,46 @@ int desugar_builtin_reopen_const_reads(Compiler *c) {
   int tn = 0, *tfile = NULL, *tb = prog_top_seq(c, &tn, &tfile);
   ANameHash top = { 0 };
   for (int i = 0; i < tn; i++) brc_top_writes(c, nt, tb[i], &top);
+  /* per builtin name, found at its first header: the constants any body of it may write (u) and its ancestors'
+     (a rewrite adds reads alone, so neither changes), and the ones the bodies of its headers done so far wrote
+     (acc: a header's body changes only while it is done, so each header reads the earlier bodies' writes as they
+     were left) */
+  struct BrcBy { const char *cn; BrcNames acc, u; BrcAnc anc[8]; int nanc; } *by = NULL;
+  int nby = 0, cby = 0;
   for (int i = 0; i < tn; i++) {
     const char *cn = brc_builtin_header(c, nt, tb[i]);
     if (!cn) continue;
-    BrcNames w = { NULL, 0, 0 }, u = { NULL, 0, 0 };
+    int bi = 0;
+    while (bi < nby && !sp_streq(by[bi].cn, cn)) bi++;
+    if (bi == nby) {
+      SP_VEC_ENSURE(by, cby, nby + 1, 8);
+      memset(&by[nby], 0, sizeof by[nby]);
+      by[nby].cn = cn;
+      brc_builtin_writes(c, nt, tb, tn, cn, -1, NULL, &by[nby].u);
+      brc_ancestors(c, nt, tb, tn, cn, by[nby].anc, &by[nby].nanc);
+      nby++;
+    }
+    struct BrcBy *x = &by[bi];
+    BrcNames w = { NULL, 0, 0 };
     /* the constants earlier bodies of the builtin wrote, and those any
        body of it may write (u) */
-    brc_builtin_writes(c, nt, tb, tn, cn, i, &w, &u);
-    BrcAnc anc[8]; int nanc = 0;
-    brc_ancestors(c, nt, tb, tn, cn, anc, &nanc);
+    for (int k = 0; k < x->acc.n; k++) sp_namelist_push(&w, x->acc.v[k], 16);
     int b = class_def_body(nt, tb[i]), bn = 0;
     const int *bs = b >= 0 ? nt_arr(nt, b, "body", &bn) : NULL;
     for (int q = 0; q < bn; q++) {
       int st = bs[q];
-      brc_body_defs(nt, st, cn, &w, &u, &top, anc, nanc, &changed);
+      brc_body_defs(nt, st, cn, &w, &x->u, &top, x->anc, x->nanc, &changed);
       brc_add(&w, brc_stmt_writes(nt, st, cn));
       bs = nt_arr(nt, b, "body", &bn);   /* (nodes added: the list may move) */
     }
-    free(w.v); free(u.v);
-    for (int a = 0; a < nanc; a++) free(anc[a].u.v);
+    for (int q = 0; q < bn; q++) brc_add(&x->acc, brc_stmt_writes(nt, bs[q], cn));
+    free(w.v);
   }
+  for (int bi = 0; bi < nby; bi++) {
+    free(by[bi].acc.v); free(by[bi].u.v);
+    for (int a = 0; a < by[bi].nanc; a++) free(by[bi].anc[a].u.v);
+  }
+  free(by);
   anh_free(&top); free(tb); free(tfile);
   if (changed) comp_grow_node_arrays(c);
   return changed;

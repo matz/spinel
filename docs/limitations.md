@@ -206,7 +206,9 @@ half and has no `n`, `d` or other BN readers; any other kind of key raises
 DSA or DH object.
 EC keys expose `group.curve_name`, SPKI `public_to_der`, PKCS#8
 `private_to_der` / `private_to_pem`, and `dsa_sign_asn1` / `dsa_verify_asn1`
-over an already-computed digest with DER signatures. `EC::Group` supplies
+over an already-computed digest with DER signatures. `sign` / `verify` take the
+digest and the data, as CRuby's do, over the same DER signatures; the digest is
+SHA1, SHA256, SHA384 or SHA512. `EC::Group` supplies
 curve metadata only. `PKey.new_raw_private_key("ED25519", seed)` supports
 `sign(nil, data)` with a 32-byte seed on OpenSSL 1.1.1 or later; Ed25519
 verification, raw public-key extraction and import through `PKey.read`

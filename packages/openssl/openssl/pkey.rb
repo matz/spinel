@@ -272,6 +272,24 @@ module OpenSSL
         result == 1
       end
 
+      # CRuby's PKey#sign: ECDSA over the named digest of the data, answered
+      # as the DER signature CRuby answers (sign_raw is JOSE's r || s), and
+      # ArgumentError for a public-only key, as in CRuby. A nil digest is
+      # OpenSSL's default for an EC key, SHA256.
+      def sign(digest, data)
+        raise ArgumentError, "private key is needed" if public_only?
+        dsa_sign_asn1(hash_of(digest.nil? ? "SHA256" : digest, data))
+      end
+
+      # CRuby's PKey#verify over a DER signature: true or false, and
+      # PKeyError for bytes that are not a DER signature at all, as CRuby's
+      # EVP_DigestVerify raises. An empty signature is false there.
+      def verify(digest, signature, data)
+        hash = hash_of(digest.nil? ? "SHA256" : digest, data)
+        signature = OpenSSL.send(:comparison_string, signature)
+        !signature.empty? && dsa_verify_asn1(hash, signature)
+      end
+
       private
 
       def export_key(format)
@@ -286,9 +304,14 @@ module OpenSSL
         raise ECError, "#{what} needs a private key; this one is public only" if public_only?
       end
 
+      # The digest is named, as a String or Symbol, or given as an
+      # OpenSSL::Digest, whose to_s is its hex digest rather than its name.
       def hash_of(digest, data)
-        case digest.to_s.upcase
+        name = digest.is_a?(OpenSSL::Digest) ? digest.name : digest.to_s
+        case name.upcase
         when "SHA256" then Digest::SHA256.digest(data)
+        when "SHA384" then Digest::SHA384.digest(data)
+        when "SHA512" then Digest::SHA512.digest(data)
         when "SHA1"   then Digest::SHA1.digest(data)
         else raise Digest::DigestError, "unsupported digest algorithm: #{digest}"
         end

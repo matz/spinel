@@ -12087,7 +12087,8 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   /* the literal's #source_location, where the program asks one of a Proc
      only the run time knows (sp_proc_source_location) */
   /* (not a Symbol's to_proc, `&:name` or `:name.to_proc`: CRuby's has no location) */
-  int stamp = proc_source_location_asked(c) && !proc_literal_is_symbol(c->nt, create);
+  /* (nor a block the compiler wrote, a Hash's `&h`: it has no line) */
+  int stamp = proc_source_location_asked(c) && !proc_literal_is_symbol(c->nt, create) && proc_literal_line(c->nt, create) > 0;
   if (stamp) buf_puts(b, "sp_proc_at(");
   if (ie_mark >= 0 || rself) buf_puts(b, "({ sp_Proc *_pie = ");
   /* the maker's self, for #binding.receiver (proc_binding_selves): boxed

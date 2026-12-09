@@ -18,6 +18,9 @@
    plaintext socket surface stays exactly as it was; this unit only adds the
    record layer on top of a descriptor. Closing a connection here does not
    close the fd -- Ruby's IO owns that. */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+# define _GNU_SOURCE /* dirfd, struct stat st_mtim/st_ctim under strict -std=c11 */
+#endif
 #include "spinel/runtime.h"
 #include <openssl/ssl.h>
 #include <openssl/err.h>
@@ -717,29 +720,35 @@ typedef struct {
   sp_path_fp dir;
 } sp_ca_fp;
 
+static sp_path_fp sp_path_fp_from_stat(const struct stat *st, int want_dir) {
+  sp_path_fp fp;
+  memset(&fp, 0, sizeof fp);
+  if (want_dir ? !S_ISDIR(st->st_mode) : !S_ISREG(st->st_mode)) return fp;
+  fp.exists = 1;
+  fp.dev = st->st_dev;
+  fp.ino = st->st_ino;
+  fp.size = st->st_size;
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__)
+  fp.mtime_sec  = (int64_t)st->st_mtimespec.tv_sec;
+  fp.mtime_nsec = (int64_t)st->st_mtimespec.tv_nsec;
+  fp.ctime_sec  = (int64_t)st->st_ctimespec.tv_sec;
+  fp.ctime_nsec = (int64_t)st->st_ctimespec.tv_nsec;
+#else
+  fp.mtime_sec  = (int64_t)st->st_mtim.tv_sec;
+  fp.mtime_nsec = (int64_t)st->st_mtim.tv_nsec;
+  fp.ctime_sec  = (int64_t)st->st_ctim.tv_sec;
+  fp.ctime_nsec = (int64_t)st->st_ctim.tv_nsec;
+#endif
+  return fp;
+}
+
 static sp_path_fp sp_stat_fp(const char *path, int want_dir) {
   sp_path_fp fp;
   memset(&fp, 0, sizeof fp);
   if (!path || !*path) return fp;
   struct stat st;
   if (stat(path, &st) != 0) return fp;
-  if (want_dir ? !S_ISDIR(st.st_mode) : !S_ISREG(st.st_mode)) return fp;
-  fp.exists = 1;
-  fp.dev = st.st_dev;
-  fp.ino = st.st_ino;
-  fp.size = st.st_size;
-#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__)
-  fp.mtime_sec  = (int64_t)st.st_mtimespec.tv_sec;
-  fp.mtime_nsec = (int64_t)st.st_mtimespec.tv_nsec;
-  fp.ctime_sec  = (int64_t)st.st_ctimespec.tv_sec;
-  fp.ctime_nsec = (int64_t)st.st_ctimespec.tv_nsec;
-#else
-  fp.mtime_sec  = (int64_t)st.st_mtim.tv_sec;
-  fp.mtime_nsec = (int64_t)st.st_mtim.tv_nsec;
-  fp.ctime_sec  = (int64_t)st.st_ctim.tv_sec;
-  fp.ctime_nsec = (int64_t)st.st_ctim.tv_nsec;
-#endif
-  return fp;
+  return sp_path_fp_from_stat(&st, want_dir);
 }
 
 static int sp_path_fp_eq(const sp_path_fp *a, const sp_path_fp *b) {
@@ -769,18 +778,37 @@ static pthread_mutex_t sp_default_ca_mu = PTHREAD_MUTEX_INITIALIZER;
 static X509_STORE *sp_default_ca_store = NULL;
 static sp_ca_fp    sp_default_ca_fp;
 
-/* Returns 1 if `path` contains any non-dotfile entry (or cannot be read for
-   reasons other than ENOENT/ENOTDIR), and 0 only if `path` is absent or holds
-   no cert entries (OpenSSL's hash-dir and file-store lookups ignore dotfiles
-   such as Homebrew's `.keepme` placeholder and only load `<8hex>.<n>` /
-   non-dot files). */
-static int sp_dir_has_cert_entries(const char *path) {
-  if (!path || !*path) return 0;
+/* Returns 1 if `path` contains any non-dotfile entry, cannot be opened or
+   read cleanly, or its opened directory descriptor does not match
+   `expected_fp`; returns 0 only if the exact directory identified by
+   `expected_fp` is scanned to clean EOF with no non-dotfile entries
+   (OpenSSL's hash-dir and file-store lookups ignore dotfiles such as
+   Homebrew's `.keepme` placeholder and only load `<8hex>.<n>` / non-dot
+   files). */
+static int sp_dir_has_cert_entries(const char *path, const sp_path_fp *expected_fp) {
+  if (!path || !*path || !expected_fp || !expected_fp->exists) return 1;
   DIR *d = opendir(path);
-  if (!d) return (errno == ENOENT || errno == ENOTDIR) ? 0 : 1;
+  if (!d) return 1;
+  int fd = dirfd(d);
+  struct stat st;
+  if (fd < 0 || fstat(fd, &st) != 0) {
+    closedir(d);
+    return 1;
+  }
+  sp_path_fp opened_fp = sp_path_fp_from_stat(&st, 1);
+  if (!opened_fp.exists || !sp_path_fp_eq(&opened_fp, expected_fp)) {
+    closedir(d);
+    return 1;
+  }
   int found = 0;
   struct dirent *de;
-  while ((de = readdir(d)) != NULL) {
+  for (;;) {
+    errno = 0;
+    de = readdir(d);
+    if (!de) {
+      if (errno != 0) found = 1;
+      break;
+    }
     if (de->d_name[0] != '.') {
       found = 1;
       break;
@@ -841,7 +869,7 @@ static X509_STORE *sp_ssl_default_store(void) {
   }
   SP_CA_UNLOCK();
 
-  if (cur.dir.exists && sp_dir_has_cert_entries(def_dir)) {
+  if (cur.dir.exists && sp_dir_has_cert_entries(def_dir, &cur.dir)) {
     sp_ssl_default_store_drop();
     return NULL;
   }

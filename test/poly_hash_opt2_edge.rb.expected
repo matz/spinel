@@ -23,6 +23,7 @@ true
 [:mut_add_b, true]
 [:mut_val_eq, true]
 [:mut_bulk_del_subset, true, 51]
+[:mut_interior_shift_subset, false]
 === pattern_match_and_data ===
 [:pm_hit, [0, 250, 499]]
 [:pm_miss, :missed]

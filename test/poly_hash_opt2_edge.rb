@@ -164,6 +164,45 @@ hb_bulk[:trigger] = 0
 end
 p [:mut_bulk_del_subset, ha_bulk <= hb_bulk, ha_bulk.size]
 
+# >16-key PolyPolyHash where cb1 deletes a key (building sp_raw_key_idx),
+# then cb2 deletes an interior key (shifting keys 6..19 and bumping mod_gen)
+# while shifted key 10 differs in b -> must return false!
+class ReorderCb1
+  def initialize(ha)
+    @ha = ha
+  end
+  def ==(other)
+    @ha.delete(:drop1)
+    other == 1
+  end
+end
+
+class ReorderCb2
+  def initialize(ha)
+    @ha = ha
+  end
+  def ==(other)
+    @ha.delete(5)
+    other == 2
+  end
+end
+
+ha_reord = {}
+hb_reord = {}
+ha_reord[:cb1] = ReorderCb1.new(ha_reord)
+hb_reord[:cb1] = 1
+ha_reord[:drop1] = -1
+hb_reord[:drop1] = 0
+ha_reord[:cb2] = ReorderCb2.new(ha_reord)
+hb_reord[:cb2] = 2
+20.times do |i|
+  ha_reord[i] = i
+  hb_reord[i] = (i == 10 ? 999 : i)
+end
+ha_reord[:last_key] = 99
+hb_reord[:last_key] = 99
+p [:mut_interior_shift_subset, ha_reord <= hb_reord]
+
 # ---- 2. Pattern matching & Data#with ----
 puts "=== pattern_match_and_data ==="
 pm_h = {}

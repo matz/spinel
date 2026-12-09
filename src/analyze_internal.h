@@ -1276,6 +1276,12 @@ int exc_ctor_class(Compiler *c, int id, int ci);
 /* The class self is at call id, in a class method or a class body; else -1 */
 int exc_ctor_self_class(Compiler *c, int id);
 int desugar_env_enum(Compiler *c);
+/* Scan ENV constant reads once: sets *has_lit if any literal ENV read exists,
+   *has_val if any expression other than a direct ENV receiver can hold TY_ENV,
+   and (when lit_calls != NULL) collects direct parent CallNodes of literal ENV
+   reads (setting *lit_shared = 1 if any ENV read has multiple parents). */
+void an_env_flow_info(Compiler *c, int n0, int *has_lit, int *has_val,
+                      int *lit_shared, int **lit_calls, int *nlit_calls);
 int desugar_obj_range_via_a(Compiler *c);
 int desugar_dir_surface(Compiler *c);
 int desugar_file_open_ensure(Compiler *c);

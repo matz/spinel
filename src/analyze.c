@@ -16140,13 +16140,19 @@ static int rewrite_poly_to_h_block(Compiler *c, int id, NodeTable *nt, const cha
    still unknown while the desugars ran. */
 static int desugar_poly_to_h_block_late(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const nm[] = { "to_h", NULL };
   int changed = 0, n0 = nt->count;
-  DemrPass ctx = { .any_undef_or_remove = 1 };
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    if (id >= n0) break;
-    if (rewrite_poly_to_h_block(c, id, nt, nt_str(nt, id, "name"), NULL, &ctx)) changed = 1;
+  int *calls = NULL, ncalls = an_calls_named_any(c, nm, n0, &calls);
+  if (ncalls > 0) {
+    DemrPass ctx = { .any_undef_or_remove = 1 };
+    for (int i = 0; i < ncalls; i++) {
+      int id = calls[i];
+      if (nt_kind(nt, id) == NK_CallNode && rewrite_poly_to_h_block(c, id, nt, nt_str(nt, id, "name"), NULL, &ctx))
+        changed = 1;
+    }
+    demr_pass_free(&ctx);
   }
-  demr_pass_free(&ctx);
+  free(calls);
   return changed;
 }
 
@@ -54937,8 +54943,83 @@ int an_written_call(const Compiler *c, int id) {
    `(__envr = e; __envr.fetch("X"))`. It runs once, in its place, and the
    call is one on a variable that holds ENV (env_value_recv). Asked once the
    receiver's type has settled to TY_ENV. */
+static int an_int_cmp(const void *a, const void *b) {
+  int x = *(const int *)a, y = *(const int *)b;
+  return (x > y) - (x < y);
+}
+/* Blockless ENV calls that never return ENV, yield ENV to a block, or capture
+   ENV into a Method/Enumerator. Any other use of ENV conservatively sets
+   *has_val = 1 in an_env_flow_info. */
+static int env_non_escaping_call(const char *nm) {
+  if (!nm) return 0;
+  static const char *const safe[] = {
+    "[]", "[]=", "store", "fetch", "delete", "key?", "has_key?", "include?",
+    "member?", "value?", "has_value?", "empty?", "size", "length", "keys",
+    "values", "to_a", "to_h", "to_hash", "assoc", "rassoc", "key", "slice",
+    "values_at", "shift", "to_s", "inspect", "nil?", "==", "!=", "eql?",
+    "equal?", NULL
+  };
+  for (int i = 0; safe[i]; i++) if (sp_streq(nm, safe[i])) return 1;
+  return 0;
+}
+void an_env_flow_info(Compiler *c, int n0, int *has_lit, int *has_val,
+                      int *lit_shared, int **lit_calls, int *nlit_calls) {
+  const NodeTable *nt = c->nt;
+  const int *par = NULL;
+  const int *nref = NULL;
+  int hl = 0, hv = 0, sh = 0, nc = 0, cap = 0;
+  int *lc = NULL;
+  int user_env = comp_const(c, "ENV") != NULL;
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) {
+    if (id >= n0) continue;
+    const char *nm = nt_str(nt, id, "name");
+    const char *kn = key_name(c, id);
+    int is_lit = kn && is_env_const(kn);
+    int is_val = !user_env && nm && is_env_const(nm);
+    if (!is_lit && !is_val) continue;
+    if (!par) { par = comp_parent_map(c); nref = nt->par_nref; }
+    int p = (par && id < nt->count) ? par[id] : -1;
+    int multi = nref && id < nt->count && nref[id] > 1;
+    int direct_recv = !multi && p >= 0 && p < n0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id;
+    if (is_lit) {
+      hl = 1;
+      if (multi) sh = 1;
+      else if (direct_recv && lit_calls) {
+        if (nc == cap) lc = sp_xrealloc(lc, sizeof(int) * (size_t)(cap = cap ? cap * 2 : 8));
+        lc[nc++] = p;
+      }
+    }
+    if (is_val && !hv) {
+      if (!direct_recv || nt_ref(nt, p, "block") >= 0 || !env_non_escaping_call(nt_str(nt, p, "name")))
+        hv = 1;
+    }
+  }
+  if (!user_env && !hv) {
+    NT_FOREACH_KIND(nt, NK_ConstantPathNode, id) {
+      if (id >= n0) continue;
+      if (nt_ref(nt, id, "parent") < 0 && is_env_const(nt_str(nt, id, "name"))) {
+        hv = 1;
+        break;
+      }
+    }
+  }
+  if (nc > 1) {
+    qsort(lc, (size_t)nc, sizeof(int), an_int_cmp);
+    int w = 1;
+    for (int i = 1; i < nc; i++) if (lc[i] != lc[w - 1]) lc[w++] = lc[i];
+    nc = w;
+  }
+  if (has_lit) *has_lit = hl;
+  if (has_val) *has_val = hv;
+  if (lit_shared) *lit_shared = sh;
+  if (lit_calls) { *lit_calls = lc; *nlit_calls = nc; }
+  else free(lc);
+}
 static int desugar_env_call_recv_hold(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  int has_val = 0;
+  an_env_flow_info(c, nt->count, NULL, &has_val, NULL, NULL, NULL);
+  if (!has_val) return 0;
   const int *par = comp_parent_map(c);
   int n = 0, cap = 0, *ids = NULL;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
@@ -54985,14 +55066,15 @@ static void an_phase_enum_late(Compiler *c) {
   AnRoundCap rc = { 128, 0, 0, NULL, 0 };
   for (int iter = 0;; iter++) {
     int ch = 0;
-    infer_memo_boundary(); ch |= infer_param_types(c);
-    infer_memo_boundary(); ch |= infer_default_param_types(c);
-    infer_memo_boundary(); ch |= infer_write_types(c);
-    infer_memo_boundary(); ch |= infer_block_params(c);
-    infer_memo_boundary(); ch |= infer_ivar_types(c);
-    infer_memo_boundary(); ch |= infer_return_types(c);
-    infer_memo_boundary(); ch |= infer_global_const_types(c);
+    if (infer_param_types(c)) { ch = 1; infer_memo_boundary(); }
+    if (infer_default_param_types(c)) { ch = 1; infer_memo_boundary(); }
+    if (infer_write_types(c)) ch = 1;
     infer_memo_boundary();
+    if (infer_block_params(c)) ch = 1;
+    infer_memo_boundary();
+    if (infer_ivar_types(c)) { ch = 1; infer_memo_boundary(); }
+    if (infer_return_types(c)) { ch = 1; infer_memo_boundary(); }
+    if (infer_global_const_types(c)) { ch = 1; infer_memo_boundary(); }
     if (ch) {
       an_round_cap_step(c, &rc, iter);
       if (iter + 1 < rc.cap) continue;
@@ -55003,6 +55085,7 @@ static void an_phase_enum_late(Compiler *c) {
     more |= AN_STEP("desugar_env_enum", desugar_env_enum(c));
     if (!more) break;
     AN_STEP_V("mark_empty_literal_args", mark_empty_literal_args(c));
+    infer_memo_boundary();
   }
   free(rc.seen);
   infer_memo_boundary();

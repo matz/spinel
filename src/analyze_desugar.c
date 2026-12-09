@@ -6409,7 +6409,25 @@ int desugar_env_enum(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
-  int *calls, ncalls = an_calls_named_if(c, env_enum_call_name, n0, &calls);
+  int has_lit = 0, has_val = 0, lit_shared = 0, nlit = 0;
+  int *lit_calls = NULL;
+  an_env_flow_info(c, n0, &has_lit, &has_val, &lit_shared, &lit_calls, &nlit);
+  if (!has_lit && !has_val) { free(lit_calls); return 0; }
+  int *calls = NULL, ncalls = 0;
+  if ((!g_enum_late || !has_val) && !lit_shared) {
+    /* Only direct ENV.<method> calls can match: filter those parent calls
+       directly instead of scanning every each/map/fetch/keys call in the AST. */
+    int w = 0;
+    for (int i = 0; i < nlit; i++) {
+      const char *nm = nt_str(nt, lit_calls[i], "name");
+      if (nm && env_enum_call_name(nm)) lit_calls[w++] = lit_calls[i];
+    }
+    calls = lit_calls;
+    ncalls = w;
+  } else {
+    free(lit_calls);
+    ncalls = an_calls_named_if(c, env_enum_call_name, n0, &calls);
+  }
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;

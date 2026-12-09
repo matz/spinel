@@ -20704,9 +20704,13 @@ static int user_dispatch_arg(Compiler *c, Scope *m, int pi, const char *v,
   else if (pt == TY_FLOAT) { snprintf(guard, gsz, "%s.tag == SP_TAG_FLT", v); snprintf(arg, asz, "%s.v.f", v); }
   else if (pt == TY_STRING && !pr.handle) { snprintf(guard, gsz, "sp_rbval_is_string(%s)", v); snprintf(arg, asz, "sp_rbval_string_bytes(%s)", v); }
   /* a parameter that is the shared handle: a boxed handle is passed as
-     itself, a plain String box as a fresh handle */
+     itself, a plain String box as a fresh handle; a nullable slot takes nil
+     as NULL, matching the oint arm above */
   else if (pt == TY_STRING && pr.handle) {
-    snprintf(guard, gsz, "sp_rbval_is_string(%s)", v);
+    if (pr.may_nil)
+      snprintf(guard, gsz, "(sp_rbval_is_string(%s) || %s.tag == SP_TAG_NIL)", v, v);
+    else
+      snprintf(guard, gsz, "sp_rbval_is_string(%s)", v);
     snprintf(arg, asz, "sp_poly_as_strbuf(%s)", v);
   }
   else if (pt == TY_SYMBOL) { snprintf(guard, gsz, "%s.tag == SP_TAG_SYM", v); snprintf(arg, asz, "(sp_sym)%s.v.i", v); }

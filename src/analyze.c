@@ -39015,6 +39015,76 @@ static int kwb_explicit(NodeTable *nt, const char *kname, const char *dflt, int 
   nt_node_set_arr(nt, kh, "elements", &as, 1);
   return kh;
 }
+/* Kernel's numeric conversions with a keyword other than a literal
+   `exception: false`, which their arms read: the operands run in order, and
+   the keyword's value picks the arm,
+
+     (a = x; e = v
+      e.equal?(true) ? Integer(a) : e.equal?(false) ? Integer(a, exception: false) :
+        raise(ArgumentError, "expected true or false as exception: " + e.inspect))
+
+   an unknown keyword raising where v is read (kwb_explicit). A literal
+   `exception: true` is the call without it. */
+int desugar_conv_keywords(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const names[] = { "Integer", "Float", "Rational", "Complex", NULL };
+  int *calls, ncalls = an_calls_named_any(c, names, nt->count, &calls), changed = 0;
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0) continue;
+    char name[16];
+    snprintf(name, sizeof name, "%s", nt_str(nt, id, "name"));
+    /* (a program's own conversion binds its own keywords) */
+    if (an_scopes_named_first(c, name) >= 1) continue;
+    int an = nt_ref(nt, id, "arguments"), n = 0, en = 0, args[4], kw[4];
+    const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
+    if (n < 2 || n > 3 || nt_kind(nt, av[n - 1]) != NK_KeywordHashNode || nt_argv_has_splat(nt, av, n)) continue;
+    for (int i = 0; i < n; i++) args[i] = av[i];
+    const int *el = nt_arr(nt, args[n - 1], "elements", &en);
+    int k0 = en == 1 && nt_kind(nt, el[0]) == NK_AssocNode ? nt_ref(nt, el[0], "key") : -1, v = -1;
+    if (k0 >= 0 && nt_kind(nt, k0) == NK_SymbolNode && kwb_is(nt_str(nt, k0, "value"), "exception")) {
+      v = nt_ref(nt, el[0], "value");
+      if (nt_kind(nt, v) == NK_FalseNode) continue;
+    }
+    if (en == 0 || nt_kind(nt, v) == NK_TrueNode) {
+      nt_node_set_arr(nt, an, "arguments", args, n - 1);
+      changed = 1;
+      continue;
+    }
+    int base = nt->count, pre[8], npre = 0, pos = n - 1;
+    Scope *sc = comp_scope_of(c, id);
+    if (v < 0) {
+      int h = -1;
+      if (en == 1 && nt_kind(nt, el[0]) == NK_AssocSplatNode) h = nt_ref(nt, el[0], "value");
+      if (h < 0) { h = nt_new_node(nt, "HashNode"); nt_node_set_arr(nt, h, "elements", nt_arr(nt, args[n - 1], "elements", &en), en); }
+      int kh = kwb_explicit(nt, "exception", "TrueNode", h, sc);
+      v = nt_ref(nt, nt_arr(nt, kh, "elements", &en)[0], "value");
+    }
+    for (int i = 0; i < pos; i++) args[i] = sd_hold(c, nt, sc, id, "cva", i, args[i], pre, &npre);
+    int e = sd_hold(c, nt, sc, id, "cve", -1, v, pre, &npre);
+    for (int i = 0; i < pos; i++) kw[i] = nt_clone_subtree(nt, args[i]);
+    int as = nt_new_node(nt, "AssocNode"), kh = nt_new_node(nt, "KeywordHashNode");
+    nt_node_set_ref(nt, as, "key", ast_sym(nt, "exception"));
+    nt_node_set_ref(nt, as, "value", nt_new_node(nt, "FalseNode"));
+    nt_node_set_arr(nt, kh, "elements", &as, 1);
+    kw[pos] = kh;
+    int insp = sd_bcall(nt, "inspect", nt_clone_subtree(nt, e), NULL, 0);
+    int ra[2] = { kwb_const(nt, "ArgumentError"),
+                  sd_bcall(nt, "+", nt_new_frozen_str_like(nt, -1, "expected true or false as exception: "), &insp, 1) };
+    int strict = sd_call(nt, name, -1, args, pos), soft = sd_call(nt, name, -1, kw, pos + 1);
+    if (nt_int(nt, id, "kernel_recv", 0)) { nt_node_set_int(nt, strict, "kernel_recv", 1); nt_node_set_int(nt, soft, "kernel_recv", 1); }
+    int tn = nt_new_node(nt, "TrueNode"), fn = nt_new_node(nt, "FalseNode");
+    pre[npre++] = sd_if(nt, sd_bcall(nt, "equal?", nt_clone_subtree(nt, e), &tn, 1), strict,
+                        sd_if(nt, sd_bcall(nt, "equal?", e, &fn, 1), soft, sd_call(nt, "raise", -1, ra, 2)));
+    nt_node_set_type(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", ast_stmts(nt, pre, npre));
+    nt_node_set_ref(nt, id, "arguments", -1);
+    comp_stamp_scope_from(c, base, id);
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
 /* The argument of a pinned builtin reached from a versioned fallback.
    Its keyword rest follows the same binding as a written **hash. */
 int an_builtin_keyword_hash(NodeTable *nt, const char *name, int hash) {
@@ -48436,6 +48506,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_call_op_write", desugar_call_op_write(c));            /* r.x += 1 with a def writer -> r.x = r.x + 1 */
     ch |= AN_PASS("desugar_program_name_op_write", desugar_program_name_op_write(c)); /* $0 += s -> $0 = $0 + s */
     ch |= AN_PASS("desugar_argv_global", desugar_argv_global(c));                   /* $* -> ARGV */
+    ch |= AN_PASS("desugar_conv_keywords", desugar_conv_keywords(c));               /* Integer(x, exception: v) -> its strict or nil-answering form */
     ch |= AN_PASS("desugar_match_last_line", desugar_match_last_line(c));           /* if /re/ -> /re/ =~ $_ */
     ch |= AN_PASS("desugar_gets_sets_lastline", desugar_gets_sets_lastline(c));     /* io.gets where $_ is read -> ($_ = io.gets) */
     ch |= AN_PASS("desugar_call_or_write_reopen", desugar_call_or_write_reopen(c));     /* r.x ||= v on a reopened builtin with a def writer, or on a poly r -> the two calls */

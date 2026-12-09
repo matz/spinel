@@ -27848,14 +27848,15 @@ int an_scopes_named_top_def(Compiler *c, const char *nm) {
     }
     int k = anh_find(&names, nm);
     if (k < 0) return -1;
-    /* more scopes than a memo keeps leave it program-wide, as noting each would */
+    /* more scopes than a memo keeps note the memo's stamps, below */
     if (seen[k] <= IMEMO_DEPS_MAX && imemo_dep_on) {
       for (int t = an_scopes_named_first(c, nm); t >= 0; t = an_scopes_named_next(c, nm, t))
         if (an_top_def_scope(&c->scopes[t])) return t;
       return -1;
     }
     if (top[k] < 0 || an_top_def_scope(&c->scopes[top[k]])) {
-      if (seen[k] > IMEMO_DEPS_MAX) IMEMO_DEP_GLOBAL();
+      /* (not the program: the answer moves only with the memo's stamps, or with the def found) */
+      if (seen[k] > IMEMO_DEPS_MAX) { IMEMO_DEP_SCOPES(); if (top[k] >= 0) IMEMO_DEP_SCOPE(top[k]); }
       return top[k];
     }
     stamp_n = -1;   /* (an entry made of the def since: the walk below answers) */

@@ -2814,21 +2814,22 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
      field so the two agree -- `sp_poly_add(self->iv_x, ...)` fed sp_int to an
      sp_RbVal parameter and did not compile. */
   if (tr.kind == RK_BOXED && g_emitting_class_id >= 0 &&
-      nt_kind(c->nt, node) == NK_InstanceVariableReadNode) {
+      nt_kind(c->nt, node) == NK_InstanceVariableReadNode &&
+      !ie_nil_ivar_read(c, node)) {
     Scope *sc0 = comp_scope_of(c, node);
     if (!sc0 || sc0->class_id != g_emitting_class_id) {
       const char *nm0 = nt_str(c->nt, node, "name");
       int iv0 = nm0 ? comp_ivar_index(&c->classes[g_emitting_class_id], nm0) : -1;
       TyKind ft0 = iv0 >= 0 ? c->classes[g_emitting_class_id].ivar_types[iv0] : TY_UNKNOWN;
       if (!ty_is_untyped(ft0)) {
+        int ft0_h = iv0 >= 0 && repr_of_ivar(c, g_emitting_class_id, iv0).handle;
         Buf ib; memset(&ib, 0, sizeof ib);
-        if (iv0 >= 0 && repr_of_ivar(c, g_emitting_class_id, iv0).handle &&
-            !ie_nil_ivar_read(c, node) && strbuf_slot_text(c, node, &ib)) {
+        if (ft0_h && strbuf_slot_text(c, node, &ib)) {
           emit_boxed_text_h(c, ft0, 1, ib.p, b);
         }
         else {
           emit_expr(c, node, &ib);
-          emit_boxed_text(c, ft0, ib.p ? ib.p : "0", b);
+          emit_boxed_text_h(c, ft0, ft0_h, ib.p ? ib.p : "0", b);
         }
         RC_TEXT(RW_TRANSPLANT);
         free(ib.p);

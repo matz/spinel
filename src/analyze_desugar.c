@@ -8757,6 +8757,16 @@ static const char *engine_written(NodeTable *nt, int id) {
    the one it is)? Such a node's constant lookups and writes start from that
    namespace, not Object. */
 static int engine_lexically_nested(NodeTable *nt, int id) {
+  /* (by the parent map where every node on id's way up is one node's alone: a body around id is the body that
+     way enters a header by, as mo_def_is_toplevel reads it) */
+  const int *par = nt_parents(nt);
+  int tree = par != NULL && id >= 0;
+  for (int q = id; tree && q >= 0; q = par[q]) if (q >= nt->par_cap || nt->par_nref[q] > 1) tree = 0;
+  if (tree) {
+    for (int prev = id, n = par[id]; n >= 0; prev = n, n = par[n])
+      if ((class_def_opens_cref(nt, n) || nt_kind(nt, n) == NK_SingletonClassNode) && prev == class_def_body(nt, n)) return 1;
+    return 0;
+  }
   for (int n = 0; n < nt->count; n++) {
     if (n == id || (!class_def_opens_cref(nt, n) && nt_kind(nt, n) != NK_SingletonClassNode)) continue;
     if (nt_subtree_contains(nt, class_def_body(nt, n), id)) return 1;

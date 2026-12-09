@@ -1192,7 +1192,6 @@ static inline int nt_const_id(const NodeTable *nt, int id) {
    record stays on the node, so a clone of the subtree carries it. */
 static inline void nt_mark_builtin_call(NodeTable *nt, int id) {
   nt_pass_flag_set(nt, id, NT_PF_BUILTIN_ONLY);
-  nt->builtin_marks++;
 }
 /* Is some call marked (nt_mark_builtin_call)? 0 says none is. */
 static inline int nt_any_builtin_call(const NodeTable *nt) {

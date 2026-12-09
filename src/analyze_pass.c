@@ -14804,11 +14804,6 @@ static int cext_pin_array_producer(Compiler *c, int v) {
   int result = ast_lvar_read(nt, name);
   int body = nt_new_node(nt, "StatementsNode");int statements[3] = {write, share, result};nt_node_set_arr(nt, body, "body", statements, 3);
   int parens = ast_paren(nt, body);
-  /* The storage conversion preserves the producer's elements. Sharing walks
-   * follow that provenance without spending their depth on synthetic nodes. */
-  nt_node_set_int(nt, parens, "cext_producer", v);
-  nt_node_set_int(nt, read, "cext_producer", v);
-  nt_node_set_int(nt, result, "cext_producer", v);
   comp_grow_node_arrays(c);
   for (int n = base; n < nt->count; n++) {
     c->nscope[n] = si;c->node_cbody[n] = c->node_cbody[v];

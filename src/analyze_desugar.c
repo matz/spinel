@@ -3884,7 +3884,6 @@ int desugar_constant_path_self_alias(Compiler *c) {
     /* the statement goes, the write it was stays on record: the scope still
        holds the constant (program_writes_const_in, const_writes_of) */
     nt_node_reset(nt, id, "NilNode");
-    nt_node_set_int(nt, id, "dropped_target", tgt);   /* a number, not a ref: the walkers stay out of it */
     nt_note_dropped_target(nt, tgt);
     changed = 1;
   }
@@ -12532,7 +12531,6 @@ static int desugar_dynamic_send_inner(Compiler *c) {
            own name: a parameter it reaches asks of that name whether it is
            computed, not of this to_sym, and only where the arm reaches the
            parameter's method, one of these classes' (param_handed_computed_name) */
-        nt_node_set_int(nt, ts, "dsend_mm_name", 1);
         { char cl[16 * 12]; int o = 0;
           for (int q = 0; q < nmmk && o < (int)sizeof cl - 12; q++) o += snprintf(cl + o, sizeof cl - (size_t)o, "%s%d", q ? "," : "", mmk[q]);
           if (cmmk >= 0) snprintf(cl, sizeof cl, "%d", cmmk);
@@ -23764,10 +23762,7 @@ int desugar_conditional_defs(Compiler *c) {
     /* (its else arm raises NoMethodError; a variable-like call's twin raises
        NameError: ver_vcall_twins) */
     if (!(g[0].cm && is_module_hook_name(base))) nt_node_set_int(nt, def, "cond_raise_els", 1);
-    /* each arm names the dispatcher it is an arm of: where an arm runs, the
-       dispatcher's history has the method (ver_cells_write) */
-    for (int k = 0; k < ng; k++) nt_node_set_int(nt, g[k].def, "cond_disp", def);
-    /* ...and the arms in order: the dispatcher the first, each arm the next
+    /* the arms in order: the dispatcher links the first, each arm the next
        (the readers of the record walk them, no scan of every def) */
     nt_node_set_int(nt, def, "cond_first_arm", g[0].def);
     for (int k = 0; k + 1 < ng; k++) nt_node_set_int(nt, g[k].def, "cond_next_arm", g[k + 1].def);
@@ -28572,7 +28567,6 @@ static int bx_bignum_arm_call(Compiler *c, int id, int bx, int copy, TyKind rt) 
   nt_node_set_str(nt, call, "name", gn);
   nt_node_set_ref(nt, call, "arguments", nargs);
   nt_node_set_int(nt, call, "node_line", nt_int(nt, id, "node_line", 0));
-  nt_node_set_int(nt, call, "bx_big_arm", 1);
   nt_node_set_int(nt, id, "bx_big_call", call);
   comp_stamp_new_scope(c, base, c->nscope[id]);
   return 1;
@@ -32577,7 +32571,6 @@ static int rod_reader_def(NodeTable *nt, int like, const char *meth) {
   nt_node_set_ref(nt, d, "parameters", -1);
   nt_node_set_ref(nt, d, "body", bd);
   nt_node_set_ref(nt, d, "receiver", -1);
-  nt_node_set_int(nt, d, "reader_over_inherited_def", 1);
   return d;
 }
 int desugar_readers_over_inherited_defs(Compiler *c) {

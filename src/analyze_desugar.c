@@ -48247,11 +48247,11 @@ static int bsc_walk(NodeTable *nt, int n, const char *cn, int keep_bare) {
   int nr = nt_num_refs(nt, n); int refs[64]; if (nr > 64) nr = 64;
   for (int j = 0; j < nr; j++) refs[j] = nt_ref_at(nt, n, j);
   for (int j = 0; j < nr; j++) changed |= bsc_walk(nt, refs[j], cn, keep_bare);
-  for (int j = 0; j < nt->nodes[n].na; j++) {
-    int an = nt->nodes[n].a[j].n;
+  for (int j = 0, _na = nt_num_arrs(nt, n); j < _na; j++) {
+    int an = 0; const int *src = nt_arr_at(nt, n, j, &an);
     if (an <= 0) continue;  /* an empty array's ids may be NULL: memcpy from NULL is UB */
     int *ids = sp_xmalloc(sizeof(int) * (size_t)(an + 1));
-    memcpy(ids, nt->nodes[n].a[j].ids, sizeof(int) * (size_t)an);
+    memcpy(ids, src, sizeof(int) * (size_t)an);
     for (int q = 0; q < an; q++) changed |= bsc_walk(nt, ids[q], cn, keep_bare);
     free(ids);
   }
@@ -48354,11 +48354,11 @@ static int bib_walk(Compiler *c, int n, const char *cn) {
   int nr = nt_num_refs(nt, n); int refs[64]; if (nr > 64) nr = 64;
   for (int j = 0; j < nr; j++) refs[j] = nt_ref_at(nt, n, j);
   for (int j = 0; j < nr; j++) if (refs[j] != skip_blk) changed |= bib_walk(c, refs[j], cn);
-  for (int j = 0; j < nt->nodes[n].na; j++) {
-    int an = nt->nodes[n].a[j].n;
+  for (int j = 0, _na = nt_num_arrs(nt, n); j < _na; j++) {
+    int an = 0; const int *src = nt_arr_at(nt, n, j, &an);
     if (an <= 0) continue;
     int *ids = sp_xmalloc(sizeof(int) * (size_t)(an + 1));
-    memcpy(ids, nt->nodes[n].a[j].ids, sizeof(int) * (size_t)an);
+    memcpy(ids, src, sizeof(int) * (size_t)an);
     for (int q = 0; q < an; q++) changed |= bib_walk(c, ids[q], cn);
     free(ids);
   }
@@ -48457,10 +48457,11 @@ static int tsc_walk(NodeTable *nt, int n, const TscNames *t) {
   int nr = nt_num_refs(nt, n); int refs[64]; if (nr > 64) nr = 64;
   for (int j = 0; j < nr; j++) refs[j] = nt_ref_at(nt, n, j);
   for (int j = 0; j < nr; j++) changed |= tsc_walk(nt, refs[j], t);
-  for (int j = 0; j < nt->nodes[n].na; j++) {
-    int an = nt->nodes[n].a[j].n;
+  for (int j = 0, _na = nt_num_arrs(nt, n); j < _na; j++) {
+    int an = 0; const int *src = nt_arr_at(nt, n, j, &an);
+    if (an <= 0) continue;
     int *ids = sp_xmalloc(sizeof(int) * (size_t)(an + 1));
-    memcpy(ids, nt->nodes[n].a[j].ids, sizeof(int) * (size_t)an);
+    memcpy(ids, src, sizeof(int) * (size_t)an);
     for (int q = 0; q < an; q++) changed |= tsc_walk(nt, ids[q], t);
     free(ids);
   }

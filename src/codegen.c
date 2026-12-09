@@ -4153,8 +4153,18 @@ static int cd_swap_cmp(const void *a, const void *b) {
    does not order that against the rest of the full expression, so the C
    statement around it must not use `_cell_x` anywhere else: a store through
    a `_cell_x` read before the cell is made would land on the stack slot. */
+/* Does a cell's C name carry a byte past ASCII (a local named `café`)? The
+   token scan below reads a name as its run of ASCII letters, digits and
+   underscores, where the per-cell pass matches the whole name. */
+static int cdefer_names_non_ascii(void) {
+  for (int k = 0; k < g_cdefer_n; k++)
+    for (const unsigned char *p = (const unsigned char *)g_cdefer_v[k].name; *p; p++) if (*p >= 0x80) return 1;
+  return 0;
+}
+
 static void cdefer_finish(Buf *b, size_t from) {
   if (!b->p || from > b->len) return;
+  if (cdefer_names_non_ascii()) { cdefer_finish_seq(b, from); return; }
   /* (the proc-return frame's landing, `setjmp(_h.jb)`, only returns
      `_h.val`: nothing past it reads a cell) */
   int sj = 0;
@@ -4167,7 +4177,7 @@ static void cdefer_finish(Buf *b, size_t from) {
   int nt = 0;
   g_cd_text = b->p;
   CdOcc *tv = cd_tokens(b->p, from, b->len, "_cell_", &nt);
-  qsort(tv, (size_t)nt, sizeof *tv, cd_occ_cmp);
+  if (nt > 1) qsort(tv, (size_t)nt, sizeof *tv, cd_occ_cmp);
   size_t *eat = sp_xmalloc(sizeof(size_t) * (size_t)(g_cdefer_n ? g_cdefer_n : 1));
   int *ecnt = sp_xmalloc(sizeof(int) * (size_t)(g_cdefer_n ? g_cdefer_n : 1));
   for (int k = 0; k < g_cdefer_n; k++) {
@@ -4235,22 +4245,24 @@ static void cdefer_finish(Buf *b, size_t from) {
     SP_VEC_ENSURE(sw, capsw, nsw + 1, 16);
     sw[nsw++] = (Swap){ eat[k], strlen(g_cdefer_v[k].eager), g_cdefer_v[k].lazy };
   }
-  if (nsw) qsort(sw, (size_t)nsw, sizeof *sw, cd_swap_cmp);
+  if (nsw > 1) qsort(sw, (size_t)nsw, sizeof *sw, cd_swap_cmp);
   /* (two declarations over one stretch of the C: not expected either) */
   for (int i = 1; i < nsw && !seq; i++) seq = sw[i].at < sw[i-1].at + sw[i-1].len;
   free(eat); free(ecnt);
   if (seq) { free(sw); free(skip); cdefer_finish_seq(b, from); return; }
   if (nsw) {
+    /* (the method's own C: what the buffer holds ahead of it stays put) */
     Buf nb; memset(&nb, 0, sizeof nb);
-    size_t pos = 0;
+    size_t pos = from;
     for (int i = 0; i < nsw; i++) {
       buf_putn(&nb, b->p + pos, sw[i].at - pos);
       buf_puts(&nb, sw[i].lazy);
       pos = sw[i].at + sw[i].len;
     }
     buf_putn(&nb, b->p + pos, b->len - pos);
-    free(b->p);
-    b->p = nb.p; b->len = nb.len; b->cap = nb.cap;
+    b->len = from; b->p[from] = '\0';
+    buf_putn(b, nb.p, nb.len);
+    free(nb.p);
   }
   free(sw);
 
@@ -4305,13 +4317,13 @@ static void cdefer_finish(Buf *b, size_t from) {
   for (int j = 0; j < no; j++) { sv[j].o = ov[j]; sv[j].g = j; }
   g_cd_text = P;
   /* (CdOcc first in CdOccG: sorting by name then position needs only it) */
-  qsort(sv, (size_t)no, sizeof *sv, cd_occ_cmp);
+  if (no > 1) qsort(sv, (size_t)no, sizeof *sv, cd_occ_cmp);
 
   /* where the scan's `*_cellh_<nm> = NULL;` declarations stand, the first of each name */
   int nh = 0;
   CdOcc *hv = cd_tokens(P, from, L, "_cellh_", &nh);
   /* (no identifier ahead: `*` is, for the ones that count) */
-  qsort(hv, (size_t)nh, sizeof *hv, cd_occ_cmp);
+  if (nh > 1) qsort(hv, (size_t)nh, sizeof *hv, cd_occ_cmp);
   const char *pe = strstr(P + from, CDEFER_PARAMS_END);
 
   CdIns *ins = NULL; int nins = 0, capins = 0;
@@ -4453,12 +4465,12 @@ static void cdefer_finish(Buf *b, size_t from) {
   free(rmq); free(gmin); free(ov); free(sv); free(hv);
 
   if (nins || pe) {
-    qsort(ins, (size_t)nins, sizeof *ins, cd_ins_cmp);
+    if (nins > 1) qsort(ins, (size_t)nins, sizeof *ins, cd_ins_cmp);
     size_t extra = 0;
     for (int i = 0; i < nins; i++) extra += strlen(ins[i].text);
     Buf nb; memset(&nb, 0, sizeof nb);
-    buf_reserve(&nb, L + extra);
-    size_t pos = 0, pel = strlen(CDEFER_PARAMS_END), peo = pe ? (size_t)(pe - P) : (size_t)-1;
+    buf_reserve(&nb, L - from + extra);
+    size_t pos = from, pel = strlen(CDEFER_PARAMS_END), peo = pe ? (size_t)(pe - P) : (size_t)-1;
     for (int i = 0; i <= nins; i++) {
       size_t to = i < nins ? ins[i].off : L;
       /* (the marker comes out: whatever went ahead of it stays) */
@@ -4470,8 +4482,9 @@ static void cdefer_finish(Buf *b, size_t from) {
       if (to > pos) buf_putn(&nb, P + pos, to - pos), pos = to;
       if (i < nins) { buf_puts(&nb, ins[i].text); free(ins[i].text); }
     }
-    free(b->p);
-    b->p = nb.p; b->len = nb.len; b->cap = nb.cap;
+    b->len = from; b->p[from] = '\0';
+    buf_putn(b, nb.p, nb.len);
+    free(nb.p);
   }
   free(ins); free(skip);
 }

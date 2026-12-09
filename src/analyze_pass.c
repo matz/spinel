@@ -8333,6 +8333,23 @@ static void pin_shadow_take(Compiler *c, PinShadow *ps, LocalVar *lv, TyKind t, 
    table as the poly array it re-derives and re-boxed its rows' locals. The
    rest of the round reads each slot as its writes derived it, as before, and
    lv_keep_decisions puts the pins back at its end. */
+static int iwt_local_take(Compiler *c, PinShadow *pins, LocalVar *lv, TyKind newt, int val_node) {
+  if (!lv || lv->is_block_param) return 0;
+  /* Params are typed from call sites (monotonic widen); a body assignment
+     of a different type widens them too (e.g. `x = "s"` in an int param's
+     body -> poly). Only widen -- never let an unknown RHS reset them. */
+  if (lv->is_param) {
+    if (newt != TY_UNKNOWN && !lv->rbs_seeded) {
+      lv->body_write = ty_unify(lv->body_write, newt);
+      return slot_take(c, lv, newt, val_node);
+    }
+    return 0;
+  }
+  TyKind old = lv->type;
+  pin_shadow_take(c, pins, lv, newt, val_node);
+  return lv->rbs_seeded && lv->type != old;
+}
+
 static void pin_shadow_lift(PinShadow *ps) {
   for (int k = 0; k < ps->n; k++) lv_set_type(ps->lv[k], ps->derived[k]);
   free(ps->lv); free(ps->derived);
@@ -8778,12 +8795,7 @@ int infer_write_types(Compiler *c) {
       for (int ti = 0; ti < tn; ti++) {
         const char *tnm = nt_str(nt, tv[ti], "name");
         if (!tnm) continue;
-        LocalVar *tlv = scope_local(comp_scope_of(c, tv[ti]), tnm);
-        if (tlv && !tlv->is_param && !tlv->is_block_param) {
-          /* see the note at the multi-write arm below: no `changed` for a
-             plain local this pass reset. */
-          lv_set_type(tlv, ty_unify(tlv->type, TY_STRING));
-        }
+        changed |= iwt_local_take(c, &pins, scope_local(comp_scope_of(c, tv[ti]), tnm), TY_STRING, -1);
       }
       continue;
     }
@@ -8791,19 +8803,7 @@ int infer_write_types(Compiler *c) {
     TyKind newt = local_write_ty(c, id, 1);
     if (id < c->node_cap) c->lw_joined[id] = newt;
     if (!nm) continue;
-    LocalVar *lv = scope_local(comp_scope_of(c, id), nm);
-    if (!lv || lv->is_block_param) continue;
-    /* Params are typed from call sites (monotonic widen); a body assignment
-       of a different type widens them too (e.g. `x = "s"` in an int param's
-       body -> poly). Only widen -- never let an unknown RHS reset them. */
-    if (lv->is_param) {
-      if (newt != TY_UNKNOWN && !lv->rbs_seeded) {
-        lv->body_write = ty_unify(lv->body_write, newt);
-        changed |= slot_take(c, lv, newt, nt_ref(nt, id, "value"));
-      }
-      continue;
-    }
-    pin_shadow_take(c, &pins, lv, newt, nt_ref(nt, id, "value"));
+    changed |= iwt_local_take(c, &pins, scope_local(comp_scope_of(c, id), nm), newt, nt_ref(nt, id, "value"));
   }
 
   /* Second targeted pass for `x = recv.instance_eval/exec { ... }` (and

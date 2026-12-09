@@ -6914,6 +6914,17 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
       int one_to = nlv && (ty_is_string(nlv->type));
       /* (a local that also holds another kind is boxed: the capture, or nil) */
       int boxed = nlv && nlv->type == TY_POLY;
+      if (nlv && !one_to && !boxed && nlv->type != TY_UNKNOWN) {
+        Buf tb; memset(&tb, 0, sizeof tb);
+        emit_ctype(c, nlv->type, &tb);
+        char msg[256];
+        snprintf(msg, sizeof msg,
+                 "a named capture write given a String, which no conversion keeps in its %s slot",
+                 tb.p ? tb.p : "C");
+        free(tb.p);
+        unsupported_feature(c, tv[ti], msg);
+        continue;
+      }
       /* (through the local's own lvalue: a cell where a lambda or a block
          captures it) */
       emit_scope_local_ref(c, nsc, tnm, b);

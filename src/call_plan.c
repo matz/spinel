@@ -4829,6 +4829,11 @@ int cplan_display_arms(Compiler *c, int site, int cls, int inspect, CplanDisplay
        prints its own name) */
     if (i >= 0 && (mi != cmi || base_struct)) varies = 1;
     int kind = undef ? CDA_UNDEF : mi >= 0 ? CDA_METHOD : c->classes[k].is_struct ? CDA_STRUCT : -1;
+    /* (a method with no function of its own to call bare, one that yields
+       (its proc form takes the block), or one that still takes parameters
+       (no __noarg wrapper: CRuby's ArgumentError): the default arm's boxed
+       display, which handles both, as it does for a boxed object) */
+    if (kind == CDA_METHOD && (c->scopes[mi].yields || c->scopes[mi].nparams > 0)) kind = -1;
     if (kind < 0) continue;
     /* (a reopened Array's or Hash's display takes self boxed for an
        instance of a subclass of it: such a class keeps its own arm) */

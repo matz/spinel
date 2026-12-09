@@ -20,3 +20,8 @@ tool
 <drill>
 drill
 NoMethodError to_s
+torch
+<torch>
+pen
+ArgumentError wrong number of arguments (given 0, expected 1)
+[102, 114, 111, 33]

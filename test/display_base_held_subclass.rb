@@ -99,3 +99,67 @@ end
 rescue NoMethodError => e
   puts "NoMethodError #{e.name}"
 end
+
+# a subclass's to_s that yields runs as itself, with no block
+class Lamp
+  def to_s = "lamp"
+end
+class Torch < Lamp
+  def to_s
+    return yield if block_given?
+    "torch"
+  end
+end
+class LampBox
+  # @rbs @l: Lamp
+
+  attr_reader :l
+
+  def initialize(l) = @l = l
+end
+puts LampBox.new(Torch.new).l
+puts "<#{LampBox.new(Torch.new).l}>"
+
+# a subclass's to_s that takes an argument raises CRuby's ArgumentError
+class Pen
+  def to_s = "pen"
+end
+class Quill < Pen
+  def to_s(x) = "quill #{x}"
+end
+class PenBox
+  # @rbs @p: Pen
+
+  attr_reader :p
+
+  def initialize(p) = @p = p
+end
+puts PenBox.new(Pen.new).p
+begin
+  puts "<#{PenBox.new(Quill.new).p}>"
+rescue ArgumentError => e
+  puts "ArgumentError #{e.message}"
+end
+
+# an interpolated part keeps the String its to_s answered while the later
+# parts run
+class Bird
+  def initialize(t) = @t = t
+end
+class Crow < Bird
+  def to_s = @t
+end
+class BirdBox
+  # @rbs @b: Bird
+
+  attr_reader :b
+
+  def initialize(b) = @b = b
+end
+def chop_it(s)
+  s.chop!
+  "!"
+end
+word = +"frog"
+crow = BirdBox.new(Crow.new(word)).b
+p "#{crow}#{chop_it(word)}".bytes

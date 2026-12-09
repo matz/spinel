@@ -541,6 +541,18 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
         /* an object of a class others inherit from carries its own class
            id (repr_dyn_cls): boxed with the id of the class it is held as,
            a subclass's object printed the base's name */
+        /* (one whose classes display through methods of their own takes the
+           plan's switch, which holds a part's String until the later parts
+           have run, as the held class's own to_s does above) */
+        else if (obj_display_varies(c, expr, cid2, 0)) {
+          Buf receiver = {0};
+          if (vexpr[0]) buf_puts(&receiver, vexpr);
+          else if (iv_pre) buf_puts(&receiver, iv_pre);
+          else emit_expr(c, expr, &receiver);
+          DisplayUse use = k < last_operand ? DISPLAY_INTERP_PART : DISPLAY_TO_S;
+          held_string = emit_obj_display(c, expr, cid2, use, receiver.p, &conv);
+          free(receiver.p);
+        }
         else if (repr_dyn_cls(c, t)) {
           buf_puts(&conv, "sp_poly_to_s(sp_box_nullable_obj_dyn((void *)(");
           EMIT_IV(); buf_puts(&conv, "), 0))");

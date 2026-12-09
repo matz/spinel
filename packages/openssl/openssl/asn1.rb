@@ -206,5 +206,12 @@ module OpenSSL
         Native.asn1_integer(number)
       end
     end
+
+    # CRuby's constructor methods, each named after its class:
+    # OpenSSL::ASN1::Sequence([...]) is OpenSSL::ASN1::Sequence.new([...]).
+    def self.Sequence(value, *tagging) = Sequence.new(value, *tagging)
+    def self.ObjectId(value, *tagging) = ObjectId.new(value, *tagging)
+    def self.BitString(value, *tagging) = BitString.new(value, *tagging)
+    def self.Integer(value, *tagging) = Integer.new(value, *tagging)
   end
 end

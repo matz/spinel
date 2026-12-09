@@ -16961,7 +16961,45 @@ sp_int sp_IntArray_sum_checked(sp_IntArray *a, sp_int seed) {
     sp_raise_cls("RangeError", "integer overflow in +");
   return sum;
 }
-const char *sp_PolyArray_sum_str(sp_PolyArray *a, const char *init) { const char *s = init ? init : ""; if (SP_UNLIKELY(!a)) sp_nil_recv("sum"); for (sp_int i = 0; i < a->len; i++) { if (sp_rbval_is_string(a->data[i]) && sp_rbval_string_bytes(a->data[i])) s = sp_str_concat(s, sp_rbval_string_bytes(a->data[i])); } return s; }
+const char *sp_PolyArray_sum_str(sp_PolyArray *a, const char *init) {
+  SP_GC_ROOT(a); SP_GC_ROOT_STR(init);
+  if (SP_UNLIKELY(!a)) sp_nil_recv("sum");
+  const char *s0 = init ? init : sp_str_empty;
+  size_t total = sp_str_byte_len(s0);
+  sp_int n = a->len;
+  for (sp_int i = 0; i < n; i++) {
+    sp_RbVal e = a->data[i];
+    if (sp_rbval_is_string(e)) {
+      const char *es = sp_rbval_string_bytes(e);
+      if (es) {
+        size_t el = sp_str_byte_len(es);
+        if (el > SIZE_MAX - total) sp_oom_die();
+        total += el;
+      }
+    }
+  }
+  char *r = sp_str_alloc(total);
+  s0 = init ? init : sp_str_empty;
+  size_t off = sp_str_byte_len(s0);
+  if (off > 0) memcpy(r, s0, off);
+  int st = sp_str_is_binary(s0);
+  for (sp_int i = 0; i < n; i++) {
+    sp_RbVal e = a->data[i];
+    if (sp_rbval_is_string(e)) {
+      const char *es = sp_rbval_string_bytes(e);
+      if (es) {
+        size_t el = sp_str_byte_len(es);
+        if (el > 0) {
+          memcpy(r + off, es, el);
+          st = sp_str_enc_step_i(st, r, off, es, el, sp_str_is_binary(es));
+          off += el;
+        }
+      }
+    }
+  }
+  if (st == 1) sp_str_mark_binary(r);
+  return r;
+}
 sp_PolyArray *sp_PolyArray_sum_concat(sp_PolyArray *a, sp_RbVal init) {
   SP_GC_ROOT(a);
   sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);

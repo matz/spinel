@@ -22417,12 +22417,30 @@ static int narrow_int_table_ivars(Compiler *c, int in_round) {
    holding the element type `elem` the plain writes narrow it to? `b ||= v`
    and `b &&= v` store v, an op-assign stores what its operator answers, and
    a multiple-assignment target an element this pass does not see. */
-static int narrowed_local_other_writes_fit(Compiler *c, int s, const char *nm, TyKind elem) {
+static int lvw_matches_local(Compiler *c, int id, int s, const LocalVar *lv, int by_name) {
+  const char *wn = nt_str(c->nt, id, "name");
+  if (!wn || !sp_streq(wn, lv->name)) return 0;
+  if (!by_name) return c->nscope[id] == s;
+  Scope *wsc = comp_scope_of(c, id);
+  return wsc && scope_local(wsc, wn) == lv;
+}
+
+static int lvw_any_for_local(Compiler *c, int s, const LocalVar *lv) {
+  const Scope *sc = &c->scopes[s];
+  int by_name = lv->is_cell || sc->env_host > 0 || sc->has_env_child;
+  if (!by_name) return comp_lvw_any_sc(c, s, lv->name);
+  for (int id = comp_lvw_first(c, lv->name); id >= 0; id = comp_lvw_next(c, id))
+    if (lvw_matches_local(c, id, s, lv, 1)) return 1;
+  return 0;
+}
+
+static int narrowed_local_other_writes_fit(Compiler *c, int s, const LocalVar *lv, int by_name, TyKind elem) {
   const NodeTable *nt = c->nt;
-  for (int id = comp_lvw_first_sc(c, s, nm); id >= 0; id = comp_lvw_next_sc(c, id)) {
+  for (int id = by_name ? comp_lvw_first(c, lv->name) : comp_lvw_first_sc(c, s, lv->name);
+       id >= 0;
+       id = by_name ? comp_lvw_next(c, id) : comp_lvw_next_sc(c, id)) {
     NodeKind k = nt_kind(nt, id);
-    const char *wn = nt_str(nt, id, "name");
-    if (k == NK_LocalVariableWriteNode || c->nscope[id] != s || !wn || !sp_streq(wn, nm)) continue;
+    if (k == NK_LocalVariableWriteNode || !lvw_matches_local(c, id, s, lv, by_name)) continue;
     if (k == NK_LocalVariableTargetNode) return 0;
     TyKind vt = infer_type(c, nt_ref(nt, id, "value"));
     if (k == NK_LocalVariableOperatorWriteNode) {
@@ -22529,7 +22547,7 @@ static int narrow_walk_block_params(Compiler *c) {
       if (!lv->is_block_param || lv->rbs_seeded) continue;
       int gi = off[s] + li;
       int fits = !bad[gi] && (ty_is_object(elem[gi]) || walk_row_kind(elem[gi])) &&
-                 !comp_lvw_any_sc(c, s, lv->name);   /* not written in the body */
+                 !lvw_any_for_local(c, s, lv);   /* not written in the body */
       /* a pin whose walk no longer qualifies (the array widened, another
          block binds the name) goes, and the parameter is the walk's boxed
          element again */
@@ -22577,12 +22595,13 @@ static int narrow_locals_from_arrays(Compiler *c) {
          machine-generated programs, where one 52k-line input spent 58% of
          its analyze in this loop. The chain carries hash collisions, so the
          kind/scope/name filters stay. */
-      for (int id = comp_lvw_first_sc(c, s, lv->name); id >= 0 && ok; id = comp_lvw_next_sc(c, id)) {
+      int by_name = lv->is_cell || sc->env_host > 0 || sc->has_env_child;
+      for (int id = by_name ? comp_lvw_first(c, lv->name) : comp_lvw_first_sc(c, s, lv->name);
+           id >= 0 && ok;
+           id = by_name ? comp_lvw_next(c, id) : comp_lvw_next_sc(c, id)) {
         const char *ty = nt_type(nt, id);
         NodeKind k = nt_kind(nt, id);
-        if (!ty || c->nscope[id] != s) continue;
-        const char *nm = nt_str(nt, id, "name");
-        if (!nm || !sp_streq(nm, lv->name)) continue;
+        if (!ty || !lvw_matches_local(c, id, s, lv, by_name)) continue;
         /* the local's other writes are checked against the element type
            once it is known; passed over, the pin below held `b ||= 7` in a
            Float slot as 7.0, and a String `||=` into an object one did not
@@ -22615,7 +22634,7 @@ static int narrow_locals_from_arrays(Compiler *c) {
         saw = 1;
       }
       if (ok && saw && other && elem != TY_UNKNOWN)
-        ok = narrowed_local_other_writes_fit(c, s, lv->name, elem);
+        ok = narrowed_local_other_writes_fit(c, s, lv, by_name, elem);
       if (ok && saw && elem != TY_UNKNOWN) {
         /* Pin it: the next write pass resets the slot and re-derives the plain
            poly the container read hands back, and this pass would narrow it

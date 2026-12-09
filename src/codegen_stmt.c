@@ -256,8 +256,11 @@ void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
     /* (nil prints its own empty line) */
     buf_puts(b, "sp_puts_line("); emit_nomethod_raise_unless_nil(c, arg, "to_s", "(const char *)\"\"", "(const char *)\"\"", b); buf_puts(b, ");\n");
   }
-  else if (ty_is_object(t) && obj_str_cname(c, arg, ty_object_class(t), 0)) {
-    /* an object with #to_s (user-defined or a generated struct/data one) */
+  else if (ty_is_object(t) && (obj_str_cname(c, arg, ty_object_class(t), 0) ||
+                               obj_display_varies(c, arg, ty_object_class(t), 0))) {
+    /* an object with #to_s (user-defined or a generated struct/data one),
+       or of a family a class below whose to_s differs (the display
+       switches on the object's own class) */
     buf_puts(b, "{ const char *_ps = "); emit_obj_to_s(c, arg, t, b);
     buf_puts(b, "; sp_puts_str_line(_ps); }\n");
   }
@@ -773,7 +776,9 @@ static void emit_p_one(Compiler *c, int arg, Buf *b, int indent) {
        walk renders CRuby's default #<Name:0xADDR @a=..., ...> */
     int cid = ty_object_class(t);
     const char *icn = obj_str_cname(c, arg, cid, 1);
-    if (icn) {
+    /* (or a family a class below whose #inspect differs: the display
+       switches on the object's own class) */
+    if (icn || obj_display_varies(c, arg, cid, 1)) {
       Buf receiver = expr_buf(c, arg);
       buf_puts(b, "{ const char *_pi = ");
       emit_obj_display(c, arg, cid, DISPLAY_INSPECT, receiver.p, b);

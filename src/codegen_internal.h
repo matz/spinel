@@ -1551,6 +1551,10 @@ typedef enum { DISPLAY_TO_S, DISPLAY_INSPECT, DISPLAY_INTERP_PART } DisplayUse;
 /* A held interpolation part returns one when the emitted value is a
    String handle. Generated record text and immediate displays yield bytes. */
 int emit_obj_display(Compiler *c, int site, int cid, DisplayUse use, const char *recv, Buf *b);
+/* Does the display, to_s or inspect, at operand node site of an object held
+   as class cid switch on the object's own class (the call plan's display
+   arms, cplan_display_arms, where the object carries its class id)? */
+int obj_display_varies(Compiler *c, int site, int cid, int want_inspect);
 const char *exc_builtin_parent(Compiler *c, int ci);
 void emit_stmt(Compiler *c, int id, Buf *b, int indent);
 #ifdef SP_EMIT_TRACE

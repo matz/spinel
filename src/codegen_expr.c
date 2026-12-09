@@ -538,6 +538,13 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
           buf_printf(&conv, "sp_poly_to_s(sp_box_vobj_%s(", c->classes[cid2].c_name);
           EMIT_IV(); buf_puts(&conv, "))");
         }
+        /* an object of a class others inherit from carries its own class
+           id (repr_dyn_cls): boxed with the id of the class it is held as,
+           a subclass's object printed the base's name */
+        else if (repr_dyn_cls(c, t)) {
+          buf_puts(&conv, "sp_poly_to_s(sp_box_nullable_obj_dyn((void *)(");
+          EMIT_IV(); buf_puts(&conv, "), 0))");
+        }
         else {
           buf_printf(&conv, "sp_poly_to_s(sp_box_obj(");
           EMIT_IV(); buf_printf(&conv, ", %d))", cid2);

@@ -4789,6 +4789,62 @@ int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *nam
   else if (g_method_table_check) mtab_table(c, site, cls, side, name, m->why);
   return tm;
 }
+/* See call_plan.h. */
+int cplan_display_target(Compiler *c, int site, int cls, int inspect, int *defcls, int *undef) {
+  int host = ic_operand_host(c, site);
+  MethodLookup ml = { .def_class = cls };
+  int mi = cplan_implied_target(c, host, site, cls, inspect ? "inspect" : "to_s", 0, &ml), d = ml.def_class;
+  if (undef) *undef = ml.kind == ML_NONE && ml.why == MLW_RECORD;
+  if (mi >= 0 && c->scopes[mi].nparams > 0) {
+    MethodLookup ml_w = { .def_class = cls };
+    int w = cplan_implied_target(c, host, site, cls, inspect ? "__noarg inspect" : "__noarg to_s", 0, &ml_w);
+    if (w >= 0) { mi = w; d = ml_w.def_class; }
+  }
+  if (defcls) *defcls = d;
+  return mi;
+}
+/* See call_plan.h. */
+int cplan_display_arms(Compiler *c, int site, int cls, int inspect, CplanDisplayArm **out) {
+  *out = NULL;
+  if (cls < 0 || cls >= c->nclasses) return -1;
+  int nd = 0;
+  const int *ds = comp_descendants(c, cls, &nd);
+  if (nd <= 0) return -1;
+  /* (a class the facts leave out reaches the switch's default arm, which
+     displays by the class id, should one come after all) */
+  const ClsSet *fs = site >= 0 ? cls_fact_node(c, site) : NULL;
+  int cmi = cplan_display_target(c, site, cls, inspect, NULL, NULL);
+  int base_struct = cmi < 0 && c->classes[cls].is_struct;
+  CplanDisplayArm *a = sp_xmalloc(sizeof *a * (size_t)(nd + 1));
+  int n = 0, varies = 0;
+  /* (cls first: comp_descendants lists the classes below it) */
+  for (int i = -1; i < nd; i++) {
+    int k = i < 0 ? cls : ds[i];
+    /* (a class no reached code names has no object, as dispatch_ret_over
+       counts) */
+    if ((i >= 0 && k == cls) || c->classes[k].unreferenced || (fs && !fs->all && !cls_set_has(fs, k))) continue;
+    int def = -1, undef = 0;
+    int mi = cplan_display_target(c, site, k, inspect, &def, &undef);
+    /* (a generated Struct display names its class: one below another's
+       prints its own name) */
+    if (i >= 0 && (mi != cmi || base_struct)) varies = 1;
+    int kind = undef ? CDA_UNDEF : mi >= 0 ? CDA_METHOD : c->classes[k].is_struct ? CDA_STRUCT : -1;
+    if (kind < 0) continue;
+    /* (a reopened Array's or Hash's display takes self boxed for an
+       instance of a subclass of it: such a class keeps its own arm) */
+    int g = n;
+    for (int j = 0; j < n && g == n; j++)
+      if (a[j].group == j && a[j].kind == kind &&
+          (kind == CDA_UNDEF || (kind == CDA_METHOD && a[j].mi == mi &&
+                                 c->classes[k].ary_root <= 0 && c->classes[a[j].cls].ary_root <= 0)))
+        g = j;
+    a[n].cls = k; a[n].mi = mi; a[n].def_class = def; a[n].kind = kind; a[n].group = g;
+    n++;
+  }
+  if (!varies) { free(a); return -1; }
+  *out = a;
+  return n;
+}
 /* The answers of cplan_hook_target, kept by (site, class, name) for the
    record, the method table and the version entries as they stand
    (elab_stamp, nscopes, nclasses, nver_entries), and dropped with the

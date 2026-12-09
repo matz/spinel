@@ -34,27 +34,16 @@ static int pev_file_join(Mv *v, int n, Mv *out) {
 /* the path forms of a context that has a directory (PevCtx.dir): 1 and the
    value, 0 when not known, -1 when the call is none of them */
 static int pev_path_call(PevCtx *c, pm_call_node_t *n, Mv *out) {
-  pm_node_list_t *args = n->arguments ? &n->arguments->arguments : NULL;
-  size_t argc = args ? args->size : 0;
-  int file = n->receiver && PM_NODE_TYPE(n->receiver) == PM_CONSTANT_READ_NODE &&
-             sp_pm_name_is(c->parser, ((pm_constant_read_node_t *)n->receiver)->name, "File");
-  if (!n->receiver && !argc && sp_pm_name_is(c->parser, n->name, "__dir__")) {
-    *out = mv_str(c->dir, strlen(c->dir), MV_STR);
-    return 1;
-  }
-  if (n->receiver && !argc && sp_pm_name_is(c->parser, n->name, "freeze"))
-    return pev_eval(c, n->receiver, out);
-  if (file && argc == 1 && sp_pm_name_is(c->parser, n->name, "dirname") &&
-      PM_NODE_TYPE(args->nodes[0]) == PM_SOURCE_FILE_NODE) {
-    *out = mv_str(c->dir, strlen(c->dir), MV_STR);
-    return 1;
-  }
-  if (!file || !argc || argc > 16) return -1;
-  Mv v[16];
-  int expand = sp_pm_name_is(c->parser, n->name, "expand_path");
+  SpPmPathCall kind = sp_pm_path_call(c->parser, n);
+  if (kind == SP_PM_PATH_NONE) return -1;
+  if (kind == SP_PM_PATH_DIR) { *out = mv_str(c->dir, strlen(c->dir), MV_STR); return 1; }
+  if (kind == SP_PM_PATH_FREEZE) return pev_eval(c, n->receiver, out);
+  pm_node_list_t *args = &n->arguments->arguments;
+  size_t argc = args->size;
+  if (argc > 16) return -1;
   /* `File.expand_path("../x", __FILE__)`: __FILE__ is read as a directory,
      so its first `..` is the file's own directory and x is beside it */
-  if (expand && argc == 2 && PM_NODE_TYPE(args->nodes[1]) == PM_SOURCE_FILE_NODE) {
+  if (kind == SP_PM_PATH_EXPAND_FILE) {
     Mv lit;
     if (!pev_eval(c, args->nodes[0], &lit) || lit.k != MV_STR) return 0;
     if (lit.s[0] == '/') { *out = lit; return 1; }
@@ -62,13 +51,12 @@ static int pev_path_call(PevCtx *c, pm_call_node_t *n, Mv *out) {
     Mv pair[2] = { mv_str(c->dir, strlen(c->dir), MV_STR), mv_str(lit.s + 3, strlen(lit.s + 3), MV_STR) };
     return pev_file_join(pair, 2, out);
   }
-  if (!expand && !sp_pm_name_is(c->parser, n->name, "join")) return -1;
-  if (expand && argc > 2) return -1;
+  Mv v[16];
   for (size_t i = 0; i < argc; i++) {
-    if (PM_NODE_TYPE(args->nodes[i]) == PM_SPLAT_NODE || !pev_eval(c, args->nodes[i], &v[i])) return 0;
-    if (v[i].k != MV_STR) return 0;
+    if (PM_NODE_TYPE(args->nodes[i]) == PM_SPLAT_NODE || !pev_eval(c, args->nodes[i], &v[i]) || v[i].k != MV_STR)
+      return 0;
   }
-  if (!expand) return pev_file_join(v, (int)argc, out);
+  if (kind == SP_PM_PATH_JOIN) return pev_file_join(v, (int)argc, out);
   /* `File.expand_path(path)` of an absolute path (`File.dirname(__FILE__)`):
      the path; a relative one is read against the current directory, which
      only the run time knows */

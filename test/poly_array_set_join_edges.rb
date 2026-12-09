@@ -74,6 +74,24 @@ class AsymB
   def inspect = "AsymB"
 end
 
+class AsymSelf
+  def hash = 0
+  def eql?(other) = other.is_a?(AsymB) || other.is_a?(AsymSelf)
+  def inspect = "AsymSelf"
+end
+
+class SepMutToS
+  def initialize(sep, repl, ret)
+    @sep = sep
+    @repl = repl
+    @ret = ret
+  end
+  def to_s
+    @sep.replace(@repl)
+    @ret
+  end
+end
+
 # --- 1. Multi-argument insert across mixed and homogeneous arrays ---
 puts "== insert =="
 
@@ -219,6 +237,11 @@ asym_a = make_mixed(AsymA.new, AsymA.new)
 asym_b = make_mixed(AsymB.new, *(0...40).to_a)
 p(asym_a & asym_b)
 
+# Asymmetric small & huge where left deduplication would have dropped a matching element
+asym_left = make_mixed(AsymB.new, AsymSelf.new)
+asym_right = make_mixed(AsymSelf.new, *(1..40).to_a)
+p(asym_left & asym_right)
+
 # Asymmetric difference: huge - 4, huge - 5, huge - 16, huge - 20, small - huge, huge - [], [] - huge
 p (huge_ints - make_mixed(0, 1, 2, 3)).length
 p (huge_ints - make_mixed(0, 1, 2, 3, 4)).length
@@ -292,6 +315,17 @@ begin
 rescue TypeError => e
   p e.class
 end
+
+# Separator mutated in place by element #to_s during join (short, growing, binary, clear)
+msep1 = +","
+p make_mixed(SepMutToS.new(msep1, "x", "A"), "B", "C").join(msep1)
+msep2 = +","
+p make_mixed(SepMutToS.new(msep2, "X" * 40, "A"), "B").join(msep2)
+msep3 = +","
+mres3 = make_mixed(SepMutToS.new(msep3, "\xff".b, "A"), "B").join(msep3)
+p [mres3.bytes, mres3.encoding.name]
+msep4 = +","
+p make_mixed(SepMutToS.new(msep4, "", "A"), "B", "C").join(msep4)
 
 # Recursive array join (direct and via #to_ary and via self-clearing #to_s)
 cyc = make_mixed(1, 2)

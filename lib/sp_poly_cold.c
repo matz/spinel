@@ -3825,12 +3825,25 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
   }
   int st = -1;   /* the joined encoding, part by part (sp_join_enc_step) */
   int acc_non_ascii = 0;
+  /* If sep is a mutable String handle's payload (0xfd), an element's #to_s /
+     #to_str / #to_ary may mutate or grow it in place; track the owning handle
+     and refresh length/encoding on each separator append. */
+  sp_String *sep_hdl = (sep && ((const unsigned char *)sep)[-1] == 0xfd)
+                       ? (sp_String *)(void *)((sp_str_hdr *)sp_fd_base(sep))->next : NULL;
+  SP_GC_ROOT(sep_hdl);
   const char *part = NULL;
   SP_GC_ROOT_STR(part);
   for (sp_int i = 0; i < a->len; i++) {
-    if (i > 0 && sl > 0) {
-      sp_join_enc_step(&st, &acc_non_ascii, sep, sl, sep_enc_bin, sep_a7);
-      sp_fd_append_len(s, sep, (int64_t)sl);   /* byte-exact: a separator may hold a NUL */
+    if (i > 0 && sep) {
+      const char *cur_sep = sep_hdl ? sep_hdl->data : sep;
+      size_t cur_sl = sep_hdl ? (size_t)sep_hdl->len : sl;
+      if (cur_sl > 0) {
+        int cur_bin = sep_hdl ? sp_str_is_binary(cur_sep) : sep_bin;
+        int cur_a7 = sep_hdl ? (sp_str_is_ascii7(cur_sep) || sp_bytes_all_ascii(cur_sep, cur_sl)) : sep_a7;
+        int cur_enc_bin = cur_a7 ? 0 : cur_bin;
+        sp_join_enc_step(&st, &acc_non_ascii, cur_sep, cur_sl, cur_enc_bin, cur_a7);
+        sp_fd_append_len(s, cur_sep, (int64_t)cur_sl);   /* byte-exact: a separator may hold a NUL */
+      }
     }
     sp_RbVal e = a->data[i];
     if (e.tag == SP_TAG_NIL) continue;
@@ -3871,14 +3884,15 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
           if (sp_poly_recur_seen(SP_POLY_RECUR_JOIN, obj, NULL))
             sp_poly_recur_raise(SP_POLY_RECUR_JOIN, "recursive array join");
           int omark = sp_poly_recur_push(SP_POLY_RECUR_JOIN, obj, NULL);
-          part = sp_poly_join(e, sep);
+          part = sp_poly_join(e, sep_hdl ? sep_hdl->data : sep);
           sp_poly_recur_pop(omark);
         }
       }
     }
     /* a nested array joins recursively with the same separator (CRuby) */
-    if (!part) part = (e.tag == SP_TAG_OBJ && sp_poly_is_array_kind(e.cls_id)) ? sp_poly_join(e, sep)
-                                                                              : sp_poly_to_s(e);
+    if (!part) part = (e.tag == SP_TAG_OBJ && sp_poly_is_array_kind(e.cls_id))
+                        ? sp_poly_join(e, sep_hdl ? sep_hdl->data : sep)
+                        : sp_poly_to_s(e);
     if (part) {
       size_t plen = sp_str_byte_len(part);
       if (plen > 0) {
@@ -8544,61 +8558,64 @@ sp_PolyArray *sp_PolyArray_intersect_eql(sp_PolyArray *a, sp_PolyArray *b) {
     }
     return r;
   }
-  /* When |a| is much smaller than |b| (|a| * 4 < |b| and |b| > 32), hash the
-     smaller side `a` instead of all of `b`, mark matched slots while scanning
-     `b`, and emit hit elements in `a`'s exact first-occurrence order. */
+  /* When |a| is much smaller than |b| (|a| * 4 < |b| and |b| > 32) and every
+     element of `a` is a built-in primitive (symmetric/transitive equality, no
+     user #eql?), hash the smaller side `a` instead of all of `b`, mark matched
+     slots while scanning `b`, and emit hit elements in `a`'s exact
+     first-occurrence order. Non-primitive `a` falls through to right-hashing
+     so asymmetric user `#eql?` matches CRuby exactly. */
   if (b->len > 32 && a->len < b->len / 4) {
-    sp_EqlSet in = { NULL }; SP_GC_ROOT(in.vals); SP_GC_ROOT(in.tbl);
-    sp_eqlset_of(&in, sp_box_poly_array(a));
-    sp_int m = in.vals->len;
-    if (m == 0) return sp_PolyArray_new();
-    sp_int hits = 0;
-    sp_int mask = in.slots - 1;
-    for (sp_int i = 0; i < b->len; i++) {
-      sp_RbVal v = b->data[i]; SP_GC_ROOT_RBVAL(v);
-      sp_int h = sp_rbval_hash_key(v);
-      sp_bool prim = sp_rbval_is_prim_eql(v);
-      sp_int *d = sp_eqlset_data(&in);
-      for (sp_int slot = sp_hash_slot(h) & mask;; slot = (slot + 1) & mask) {
-        sp_int k = d[2 * slot];
-        if (!k) break;
-        if (d[2 * slot + 1] != h) continue;
-        if (k > 0) {
-          if (sp_poly_eql_strict(in.vals->data[k - 1], v)) {
-            d[2 * slot] = -k;
-            hits++;
+    sp_bool a_prim = TRUE;
+    for (sp_int i = 0; i < a->len; i++) {
+      if (!sp_rbval_is_prim_eql(a->data[i])) { a_prim = FALSE; break; }
+    }
+    if (a_prim) {
+      sp_EqlSet in = { NULL }; SP_GC_ROOT(in.vals); SP_GC_ROOT(in.tbl);
+      sp_eqlset_of(&in, sp_box_poly_array(a));
+      sp_int m = in.vals->len;
+      if (m == 0) return sp_PolyArray_new();
+      sp_int hits = 0;
+      sp_int mask = in.slots - 1;
+      for (sp_int i = 0; i < b->len; i++) {
+        sp_RbVal v = b->data[i]; SP_GC_ROOT_RBVAL(v);
+        sp_int h = sp_rbval_hash_key(v);
+        sp_int *d = sp_eqlset_data(&in);
+        for (sp_int slot = sp_hash_slot(h) & mask;; slot = (slot + 1) & mask) {
+          sp_int k = d[2 * slot];
+          if (!k) break;
+          if (d[2 * slot + 1] != h) continue;
+          if (sp_poly_eql_strict(in.vals->data[(k < 0 ? -k : k) - 1], v)) {
+            if (k > 0) { d[2 * slot] = -k; hits++; }
             break;
           }
-        } else if (prim) {
-          if (sp_poly_eql_strict(in.vals->data[(-k) - 1], v)) break;
         }
       }
-    }
-    if (hits == 0) return sp_PolyArray_new();
-    if (hits == m) return in.vals;
-    sp_PolyArray *r = sp_PolyArray_new_cap(hits);
-    uint64_t hit_stack[8];
-    size_t nwords = (size_t)((m + 63) >> 6);
-    uint64_t *hit_bits = nwords <= 8 ? hit_stack : (uint64_t *)malloc(nwords * sizeof(uint64_t));
-    if (!hit_bits) sp_oom_die();
-    memset(hit_bits, 0, nwords * sizeof(uint64_t));
-    sp_int *d = sp_eqlset_data(&in);
-    for (sp_int j = 0; j < in.slots; j++) {
-      sp_int k = d[2 * j];
-      if (k < 0) {
-        sp_int idx = (-k) - 1;
-        hit_bits[(size_t)idx >> 6] |= (uint64_t)1 << (idx & 63);
+      if (hits == 0) return sp_PolyArray_new();
+      if (hits == m) return in.vals;
+      sp_PolyArray *r = sp_PolyArray_new_cap(hits);
+      uint64_t hit_stack[8];
+      size_t nwords = (size_t)((m + 63) >> 6);
+      uint64_t *hit_bits = nwords <= 8 ? hit_stack : (uint64_t *)malloc(nwords * sizeof(uint64_t));
+      if (!hit_bits) sp_oom_die();
+      memset(hit_bits, 0, nwords * sizeof(uint64_t));
+      sp_int *d = sp_eqlset_data(&in);
+      for (sp_int j = 0; j < in.slots; j++) {
+        sp_int k = d[2 * j];
+        if (k < 0) {
+          sp_int idx = (-k) - 1;
+          hit_bits[(size_t)idx >> 6] |= (uint64_t)1 << (idx & 63);
+        }
       }
+      sp_int w = 0;
+      for (sp_int k = 0; k < m; k++) {
+        if ((hit_bits[(size_t)k >> 6] >> (k & 63)) & 1u)
+          r->data[w++] = in.vals->data[k];
+      }
+      r->len = w;
+      sp_gc_wb((void *)r);
+      if (hit_bits != hit_stack) free(hit_bits);
+      return r;
     }
-    sp_int w = 0;
-    for (sp_int k = 0; k < m; k++) {
-      if ((hit_bits[(size_t)k >> 6] >> (k & 63)) & 1u)
-        r->data[w++] = in.vals->data[k];
-    }
-    r->len = w;
-    sp_gc_wb((void *)r);
-    if (hit_bits != hit_stack) free(hit_bits);
-    return r;
   }
   /* b's set; a value of a that matches an entry takes it, as CRuby's
      delete from its Hash, so a later equal one finds it taken */

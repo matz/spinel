@@ -52,6 +52,7 @@ FrozenError
 [0, 0.0, 1]
 [Item(s1,50), Item(s3,10)]
 [AsymA]
+[AsymSelf]
 196
 195
 184
@@ -90,6 +91,10 @@ false
 "1-2-3-x-y-1.5-2.5--z"
 "SL:1:2:from_to_s:CS"
 TypeError
+"AxBxC"
+"AXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXB"
+[[65, 255, 66], "ASCII-8BIT"]
+"ABC"
 [ArgumentError, "recursive array join"]
 [ArgumentError, "recursive array join"]
 [ArgumentError, "recursive array join"]

@@ -332,6 +332,10 @@ struct LoadRecord {
   unsigned char defs_computed;          /* ...and whether the program makes or copies a method by a computed name */
   struct LrVers *vers; int nvers, cvers, *vers_head, vers_nb;   /* vers_nb: the heads, as many as lr_vers_index made */
   struct LrValias { int hist, j, next; } *valias; int nvalias, cvalias;   /* the aliases of each name the histories hold (LrVers.alias) */
+  /* the histories of each name, every class's and side's, as lr_hist makes them (lr_nix_add): a history is never
+     dropped but with the record (lr_record_drop, which empties this too), so the list is never out of date, and a
+     lookup along a chain reads only the entries that hold the name (lr_chain_holders) */
+  struct LrNix { const char *name; int *h; int n, cap, next; } *nix; int nnix, cnix, *nix_head, nix_nb;
   /* elab_version_met's readers of each name, filed by the classes their
      self may be (lr_readers), made at its first ask after a walk and kept
      with the map while it is held */
@@ -1720,6 +1724,48 @@ static void lr_hist_heads(LoadRecord *r, int n, int relink) {
   }
 }
 
+/* ---- the histories by name (LoadRecord.nix) ---- */
+static struct LrNix *lr_nix_find(const LoadRecord *r, const char *name) {
+  if (!name || !r->nix_head) return NULL;
+  for (int k = r->nix_head[lr_hash_raw(0, 0, name) & (unsigned)(r->nix_nb - 1)]; k >= 0; k = r->nix[k].next)
+    if (sp_streq(r->nix[k].name, name)) return &r->nix[k];
+  return NULL;
+}
+/* (the heads LR_BUCKETS at first, 4 times as many once the names are half of them) */
+static void lr_nix_heads(LoadRecord *r, int nb) {
+  free(r->nix_head);
+  r->nix_head = sp_xmalloc(sizeof(int) * (size_t)nb);
+  r->nix_nb = nb;
+  for (int b = 0; b < nb; b++) r->nix_head[b] = -1;
+  for (int k = 0; k < r->nnix; k++) {
+    unsigned b = lr_hash_raw(0, 0, r->nix[k].name) & (unsigned)(nb - 1);
+    r->nix[k].next = r->nix_head[b];
+    r->nix_head[b] = k;
+  }
+}
+/* history i, just made, on its name's list */
+static void lr_nix_add(LoadRecord *r, int i) {
+  const char *name = r->hist[i].name;
+  if (!r->nix_head) lr_nix_heads(r, LR_BUCKETS);
+  struct LrNix *x = lr_nix_find(r, name);
+  if (!x) {
+    r->nix = lr_grow(r->nix, &r->cnix, r->nnix, sizeof *r->nix);
+    unsigned b = lr_hash_raw(0, 0, name) & (unsigned)(r->nix_nb - 1);
+    x = &r->nix[r->nnix];
+    *x = (struct LrNix){ name, NULL, 0, 0, r->nix_head[b] };
+    r->nix_head[b] = r->nnix++;
+    if (2 * r->nnix > r->nix_nb) { lr_nix_heads(r, r->nix_nb * 4); x = lr_nix_find(r, name); }
+  }
+  x->h = lr_grow(x->h, &x->cap, x->n, sizeof *x->h);
+  x->h[x->n++] = i;
+}
+/* ...all dropped with the histories (lr_record_drop) */
+static void lr_nix_drop(LoadRecord *r) {
+  for (int k = 0; k < r->nnix; k++) { free(r->nix[k].h); }
+  r->nnix = 0;
+  for (int b = 0; r->nix_head && b < r->nix_nb; b++) r->nix_head[b] = -1;
+}
+
 static LrHist *lr_hist(LoadRecord *r, int a, int b, const char *name, int make) {
   if (!name || !r->hhead) return NULL;
   unsigned rh = lr_hash_raw(a, b, name);
@@ -1735,7 +1781,8 @@ static LrHist *lr_hist(LoadRecord *r, int a, int b, const char *name, int make) 
   r->hhead[h] = r->nhist++;
   r->hgen++;
   if (r->nhist >= r->nhbuckets) lr_hist_heads(r, r->nhbuckets * 4, 1);
-  return x;
+  lr_nix_add(r, r->nhist - 1);
+  return &r->hist[r->nhist - 1];
 }
 
 /* The entries changed (one made, one dropped): the by-name index, the late and
@@ -1984,6 +2031,10 @@ typedef struct LrChain {
   unsigned char all_r0;   /* 1: every mixin in entries[] is in region 0, non-repeated, sure before later seqs */
   unsigned char has_dep;  /* 1: another cached chain read this chain */
   unsigned char building; /* 1: on the build stack (cycle detection) */
+  unsigned char pos_ok;   /* 1: pos_ht and bpos are of entries[] as built (lr_chain_pos_ready) */
+  unsigned char pos_bad;  /* 1: entries[] holds one (cls, sg) twice: no position map, the full scan */
+  int *pos_ht, pos_cap;   /* (cls, sg) -> its index in entries[], open addressing, -1 empty */
+  int *bpos, nbpos, cbpos;   /* the indexes of the unreopened builtin modules in entries[] */
 } LrChain;
 
 static LrClass *lr_class(LoadRecord *r, int cls);
@@ -2111,7 +2162,7 @@ static int lr_chain_build_idx_d(Compiler *c, int cls, int sg, int settle_dups, i
   if (r->chains[idx].gen == r->chain_gen)
     return r->chains[idx].flat ? idx : -1;
   LrChain *ch = &r->chains[idx];
-  ch->n = 0; ch->orig = 0; ch->max_node = -1; ch->gen = r->chain_gen;
+  ch->n = 0; ch->orig = 0; ch->max_node = -1; ch->gen = r->chain_gen; ch->pos_ok = 0;
   ch->flat = 0; ch->has_mix = 0; ch->has_core_mod = 0; ch->all_r0 = 1; ch->has_dep = 0; ch->building = 1;
   LrClass *k = lr_class(r, cls);
   if (!k) { r->chains[idx].building = 0; return -1; }
@@ -2419,6 +2470,109 @@ static const LrChain *lr_chain_at(Compiler *c, int cls, int sg, LoadPoint p, int
     if (ms && ms->region == 0 && p.seq > (int)(ms - c->lrec->st)) return ch;
   }
   return NULL;
+}
+
+/* ---- the entries of a chain that may answer a name ----
+   lr_search_one_m asks each entry of a flat chain for the name (lr_search_own), and an entry that holds no history
+   of it answers ELAB_NO and leaves *unsure as it was, whatever the point: one with no history of the name (nor, for
+   Object's, main's: its table twin), and an unreopened builtin module that lacks the name. lr_chain_holders lists
+   the others, the histories of the name (LoadRecord.nix) placed on the chain by a map of its entries, so that the
+   lookup costs what the program defines of the name rather than the chain's length. */
+static unsigned lr_chain_pos_hash(int cls, int sg) {
+  return ((unsigned)(cls + 2) * 2654435761u) ^ (unsigned)sg;
+}
+/* Is ch's position map of its entries as built? Made at the first ask after a build */
+static int lr_chain_pos_ready(LrChain *ch) {
+  if (ch->pos_ok) return !ch->pos_bad;
+  int cap = 8;
+  while (cap < 2 * ch->n) cap *= 2;
+  if (cap > ch->pos_cap) { free(ch->pos_ht); ch->pos_ht = sp_xmalloc(sizeof(int) * (size_t)cap); ch->pos_cap = cap; }
+  for (int i = 0; i < ch->pos_cap; i++) ch->pos_ht[i] = -1;
+  ch->nbpos = 0; ch->pos_bad = 0;
+  unsigned mask = (unsigned)(ch->pos_cap - 1);
+  for (int j = 0; j < ch->n && !ch->pos_bad; j++) {
+    const LrChainEnt *e = &ch->entries[j];
+    if (e->cls < LR_MAIN) {
+      ch->bpos = lr_grow(ch->bpos, &ch->cbpos, ch->nbpos, sizeof *ch->bpos);
+      ch->bpos[ch->nbpos++] = j;
+      continue;
+    }
+    unsigned h = lr_chain_pos_hash(e->cls, e->sg) & mask;
+    for (; ch->pos_ht[h] >= 0; h = (h + 1) & mask) {
+      const LrChainEnt *o = &ch->entries[ch->pos_ht[h]];
+      if (o->cls == e->cls && o->sg == e->sg) { ch->pos_bad = 1; break; }
+    }
+    if (!ch->pos_bad) ch->pos_ht[h] = j;
+  }
+  ch->pos_ok = 1;
+  return !ch->pos_bad;
+}
+/* the index of (cls, sg) in ch's entries, -1 for none (lr_chain_pos_ready first) */
+static int lr_chain_pos(const LrChain *ch, int cls, int sg) {
+  if (cls < LR_MAIN || (sg != 0 && sg != 1)) return -1;
+  unsigned mask = (unsigned)(ch->pos_cap - 1);
+  for (unsigned h = lr_chain_pos_hash(cls, sg) & mask; ch->pos_ht[h] >= 0; h = (h + 1) & mask) {
+    const LrChainEnt *o = &ch->entries[ch->pos_ht[h]];
+    if (o->cls == cls && o->sg == (unsigned char)sg) return ch->pos_ht[h];
+  }
+  return -1;
+}
+static int lr_pos_cmp(const void *a, const void *b) {
+  int x = *(const int *)a, y = *(const int *)b;
+  return (x > y) - (x < y);
+}
+/* The indexes of ch's entries that may answer name, in the chain's order, in out (cap of them): an entry with a
+   history of the name, Object's where main has one (its table twin, lr_search_own), and an unreopened builtin
+   module that does not lack the name. -1 where the map cannot say (an entry twice) or out is too small: the
+   caller asks every entry. */
+static int lr_chain_holders(Compiler *c, const LrChain *chc, const char *name, int *out, int cap) {
+  LrChain *ch = (LrChain *)chc;
+  LoadRecord *r = c->lrec;
+  if (!name || !lr_chain_pos_ready(ch)) return -1;
+  int n = 0;
+  for (int k = 0; k < ch->nbpos; k++) {
+    int j = ch->bpos[k];
+    if (lr_builtin_mixin_lacks(lr_builtin_mixin_name(ch->entries[j].cls), name)) continue;
+    if (n >= cap) return -1;
+    out[n++] = j;
+  }
+  const struct LrNix *x = lr_nix_find(r, name);
+  int oc = lr_core(r, CORE_OBJECT);
+  for (int k = 0; x && k < x->n; k++) {
+    const LrHist *h = &r->hist[x->h[k]];
+    int j = lr_chain_pos(ch, h->a, h->b);
+    if (j >= 0) {
+      if (n >= cap) return -1;
+      out[n++] = j;
+    }
+    if (h->a == LR_MAIN && !h->b && oc >= 0 && (j = lr_chain_pos(ch, oc, 0)) >= 0) {
+      if (n >= cap) return -1;
+      out[n++] = j;
+    }
+  }
+  if (n > 1) qsort(out, (size_t)n, sizeof *out, lr_pos_cmp);
+  int m = 0;
+  for (int i = 0; i < n; i++) if (!m || out[m - 1] != out[i]) out[m++] = out[i];
+  return m;
+}
+/* --plan-check: lr_chain_holders' list of ch's entries for name against a scan of every entry, reported where they
+   differ (tools/plan_check.sh counts the name-index lines) */
+static void lr_chain_holders_check(Compiler *c, const LrChain *ch, int cls, int sg, const char *name) {
+  enum { CAP = 256 };
+  int got[CAP], ng = lr_chain_holders(c, ch, name, got, CAP);
+  if (ng < 0) return;
+  LoadRecord *r = c->lrec;
+  int oc = lr_core(r, CORE_OBJECT), k = 0, bad = 0;
+  for (int j = 0; j < ch->n && !bad; j++) {
+    const LrChainEnt *e = &ch->entries[j];
+    int may = e->cls < LR_MAIN ? !lr_builtin_mixin_lacks(lr_builtin_mixin_name(e->cls), name)
+                               : lr_hist(r, e->cls, e->sg, name, 0) != NULL ||
+                                     (e->cls == oc && oc >= 0 && !e->sg && lr_hist(r, LR_MAIN, 0, name, 0) != NULL);
+    if (may) bad = k >= ng || got[k++] != j;
+  }
+  if (!bad && k != ng) bad = 1;
+  if (bad) fprintf(stderr, "plan-check: name-index: %s on class %d side %d: the index lists %d of %d entries otherwise\n",
+                   name, cls, sg, ng, ch->n);
 }
 
 /* The class a builder write makes at the write (`X = Class.new do`, `X =
@@ -7896,6 +8050,7 @@ static void lr_record_drop(LoadRecord *r) {
   r->nev = 0;
   if (r->cls) memset(r->cls, 0, sizeof *r->cls * (size_t)r->ncls);
   for (int b = 0; r->hhead && b < r->nhbuckets; b++) r->hhead[b] = -1;
+  lr_nix_drop(r);
   r->nhist = 0; r->frontier = 0; r->nset = 0;
   r->slot_builds = -1;
   r->nentries = 0; r->indexed = r->opened = r->lated = -1;   /* the by-name index and the open and late bits are of the dropped histories */
@@ -11809,6 +11964,7 @@ static int lr_search_one_m(Compiler *c, int cls, int sg, const char *name, int m
   NT_WORK();
   if (!(how & LR_AFTER_MAIN)) {
     const LrChain *ch = lr_chain_at(c, cls, sg, p, late);
+    if (ch && name && g_plan_check) lr_chain_holders_check(c, ch, cls, sg, name);
     if (ch) {
       int u0 = *unsure, lim = (how & LR_SHADOW) ? ch->orig + 1 : ch->n, fallback = 0;
       const LrDef *out0 = out ? *out : NULL;
@@ -21444,7 +21600,9 @@ void elab_free(Compiler *c) {
   anh_free(&r->ccollide);
   free(r->slot); free(r->slot_head); free(r->slotp);
   free(r->fin); free(r->fin_head);
-  for (int i = 0; i < r->nchains; i++) free(r->chains[i].entries);
+  for (int i = 0; i < r->nchains; i++) { free(r->chains[i].entries); free(r->chains[i].pos_ht); free(r->chains[i].bpos); }
+  for (int i = 0; i < r->nnix; i++) free(r->nix[i].h);
+  free(r->nix); free(r->nix_head);
   free(r->chains); free(r->chain_mark);
   free(r->brings); free(r->mixwalk); free(r->hist); free(r->mixed); free(r->mby); free(r->mby_at); free(r->rclass); free(r->cref); free(r->sgm); free(r->sgchain); free(r->unset.key); free(r->unset.un); free(r->anc.at); free(r->anc.list); free(r->anc.seen); free(r->anc.up); free(r->clsmod); free(r->hhead); free(r->cls); free(r->vers); free(r->vers_head); free(r->valias); free(r->rdr); free(r->rdr_head); free(r->bform); free(r->pword); free(r->set);
   if (r->bnames) { lr_body_names_free(r->bnames); free(r->bnames); }

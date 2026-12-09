@@ -9883,32 +9883,32 @@ static const char *pre_nt_const_name(NodeTable *nt, int id, int allow_bare) {
   return NULL;
 }
 
-static int pre_nt_eval(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bare, SpPreVal *out, int *used_const, int depth) {
+static int pre_nt_eval(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bare, Mv *out, int *used_const, int depth) {
   if (id < 0 || depth > 64) return 0;
   NodeKind k = nt_kind(nt, id);
   if (nt_pass_flag(nt, id, NT_PF_ENGINE_CHECK) > 0 && (k == NK_TrueNode || k == NK_FalseNode)) {
     *used_const = 1;
-    *out = (SpPreVal){ .kind = SP_PRE_BOOL, .b = k == NK_TrueNode };
+    *out = (Mv){ .k = k == NK_TrueNode ? MV_TRUE : MV_FALSE };
     return 1;
   }
   switch (k) {
-    case NK_TrueNode: *out = (SpPreVal){ .kind = SP_PRE_BOOL, .b = 1 }; return 1;
-    case NK_FalseNode: *out = (SpPreVal){ .kind = SP_PRE_BOOL, .b = 0 }; return 1;
-    case NK_NilNode: *out = (SpPreVal){ .kind = SP_PRE_NIL }; return 1;
+    case NK_TrueNode: *out = (Mv){ .k = MV_TRUE }; return 1;
+    case NK_FalseNode: *out = (Mv){ .k = MV_FALSE }; return 1;
+    case NK_NilNode: *out = mv_nil(); return 1;
     case NK_IntegerNode:
       if (nt_str(nt, id, "bigval")) return 0;
-      *out = (SpPreVal){ .kind = SP_PRE_INT, .i = nt_int(nt, id, "value", 0) };
+      *out = (Mv){ .k = MV_INT, .i = nt_int(nt, id, "value", 0) };
       return 1;
     case NK_StringNode: {
       const char *s = nt_str(nt, id, "content");
       if (!s) return 0;
-      *out = (SpPreVal){ .kind = SP_PRE_STR, .s = s, .slen = strlen(s) };
+      *out = (Mv){ .k = MV_STR, .s = (char *)s, .slen = strlen(s) };
       return 1;
     }
     case NK_ParenthesesNode: {
       int body = nt_ref(nt, id, "body"), bn = 0;
       const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
-      if (bn == 0) { *out = (SpPreVal){ .kind = SP_PRE_NIL }; return 1; }
+      if (bn == 0) { *out = mv_nil(); return 1; }
       return bn == 1 ? pre_nt_eval(nt, bb[0], ctx, allow_bare, out, used_const, depth + 1) : 0;
     }
     case NK_StatementsNode: {
@@ -9931,21 +9931,21 @@ static int pre_nt_eval(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bar
       if (ctx->cli_defined_only && sp_pre_define_index(nm, nlen) < 0) return 0;
       if (sp_pre_defined_const_fixed(nm, nlen, ctx->has_remove_const) == 1) {
         *used_const = 1;
-        *out = (SpPreVal){ .kind = SP_PRE_STR, .s = "constant", .slen = 8 };
+        *out = (Mv){ .k = MV_STR, .s = (char *)"constant", .slen = 8 };
         return 1;
       }
       return 0;
     }
     case NK_AndNode: case NK_OrNode: {
-      int lc = 0; SpPreVal lv;
+      int lc = 0; Mv lv;
       if (!pre_nt_eval(nt, nt_ref(nt, id, "left"), ctx, allow_bare, &lv, &lc, depth + 1)) return 0;
-      int lt = sp_pre_val_truthy(&lv);
+      int lt = mv_truthy(lv);
       if ((k == NK_AndNode && !lt) || (k == NK_OrNode && lt)) {
         *used_const |= lc;
         *out = lv;
         return 1;
       }
-      int rc = 0; SpPreVal rv;
+      int rc = 0; Mv rv;
       if (!pre_nt_eval(nt, nt_ref(nt, id, "right"), ctx, allow_bare, &rv, &rc, depth + 1)) return 0;
       *used_const |= (lc | rc);
       *out = rv;
@@ -9967,7 +9967,7 @@ static int pre_nt_eval(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bar
         const char *v = key ? sp_pre_rbconfig_value(key, strlen(key)) : NULL;
         if (!v) return 0;
         *used_const = 1;
-        *out = (SpPreVal){ .kind = SP_PRE_STR, .s = v, .slen = strlen(v) };
+        *out = (Mv){ .k = MV_STR, .s = (char *)v, .slen = strlen(v) };
         return 1;
       }
       /* `RUBY_PLATFORM =~ /mswin|mingw/`, `!~`, `match?`, the regexp on either side */
@@ -9976,7 +9976,7 @@ static int pre_nt_eval(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bar
                : nt_kind(nt, recv) == NK_RegularExpressionNode ? recv : -1;
         if (re < 0) return 0;
         if (!sp_streq(op, "match?") && (!ctx->match_hot || ctx->match_hot[id])) return 0;
-        int rc = 0; SpPreVal sv;
+        int rc = 0; Mv sv;
         if (!pre_nt_eval(nt, re == av[0] ? recv : av[0], ctx, allow_bare, &sv, &rc, depth + 1)) return 0;
         const char *src = nt_str(nt, re, "unescaped");
         if (!src || !sp_pre_eval_regexp_match(&sv, src, strlen(src), (nt_int(nt, re, "flags", 0) & NT_RE_IGNORE_CASE) != 0, op, out))
@@ -9995,22 +9995,22 @@ static int pre_nt_eval(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bar
             (!ctx->cli_defined_only || sp_pre_define_index(cn, clen) >= 0) &&
             sp_pre_defined_const_fixed(cn, clen, ctx->has_remove_const) == 1) {
           *used_const = 1;
-          *out = (SpPreVal){ .kind = SP_PRE_BOOL, .b = 1 };
+          *out = (Mv){ .k = MV_TRUE };
           return 1;
         }
         return 0;
       }
-      int rc = 0; SpPreVal rv;
+      int rc = 0; Mv rv;
       if (!pre_nt_eval(nt, recv, ctx, allow_bare, &rv, &rc, depth + 1)) return 0;
-      if (snav && rv.kind == SP_PRE_NIL) return 0;
+      if (snav && rv.k == MV_NIL) return 0;
       if (ac == 0) {
-        if (!sp_pre_eval_unary(&rv, op, out)) return 0;
+        if (!sp_pre_is_folded_op(op) || !mv_call(op, rv, 0, mv_undef(), out)) return 0;
         *used_const |= rc;
         return 1;
       }
       if (sp_streq(op, "start_with?") || sp_streq(op, "end_with?")) {
         if (ac > 16) return 0;
-        SpPreVal avals[16];
+        Mv avals[16];
         int auc = rc;
         for (int i = 0; i < ac; i++)
           if (!pre_nt_eval(nt, av[i], ctx, allow_bare, &avals[i], &auc, depth + 1)) return 0;
@@ -10019,10 +10019,11 @@ static int pre_nt_eval(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bar
         return 1;
       }
       if (ac == 1) {
-        int rrc = 0; SpPreVal av0;
+        if (!sp_pre_is_folded_op(op)) return 0;
+        int rrc = 0; Mv av0;
         if (!pre_nt_eval(nt, av[0], ctx, allow_bare, &av0, &rrc, depth + 1)) return 0;
-        if (ctx->core_mixed && !(rv.kind == SP_PRE_STR && av0.kind == SP_PRE_STR)) return 0;
-        if (!sp_pre_eval_binary(&rv, op, &av0, out)) return 0;
+        if (ctx->core_mixed && !(rv.k == MV_STR && av0.k == MV_STR)) return 0;
+        if (!mv_call(op, rv, 1, av0, out)) return 0;
         *used_const |= (rc | rrc);
         return 1;
       }
@@ -10058,9 +10059,9 @@ static int pre_nt_fold_cli_defined_guards(NodeTable *nt, int n0, const unsigned 
     if ((!nt_is_cond_kind(k)) || in_pat[id]) continue;
     int pred = nt_ref(nt, id, "predicate");
     if (pred < 0 || nt_pass_flag(nt, pred, NT_PF_ENGINE_CHECK) > 0) continue;
-    int used = 0; SpPreVal v;
+    int used = 0; Mv v;
     if (!pre_nt_eval(nt, pred, &dctx, !in_bo[id], &v, &used, 0) || !used) continue;
-    int truth = sp_pre_val_truthy(&v);
+    int truth = mv_truthy(v);
     pre_nt_record_dead_locals(nt, id, pred);
     int nr = nt_num_refs(nt, pred);
     for (int i = 0; i < nr; i++) engine_blank(nt, nt_ref_at(nt, pred, i));
@@ -10595,9 +10596,9 @@ int desugar_engine_branches(Compiler *c) {
     if ((!nt_is_cond_kind(k)) || in_pat[id]) continue;
     int pred = nt_ref(nt, id, "predicate");
     if (pred < 0 || nt_pass_flag(nt, pred, NT_PF_ENGINE_CHECK) > 0) continue;
-    int used = 0; SpPreVal v;
+    int used = 0; Mv v;
     if (!pre_nt_eval(nt, pred, &pctx, !in_bo[id], &v, &used, 0) || !used) continue;
-    int truth = sp_pre_val_truthy(&v);
+    int truth = mv_truthy(v);
     pre_nt_record_dead_locals(nt, id, pred);
     int nr = nt_num_refs(nt, pred);
     for (int i = 0; i < nr; i++) engine_blank(nt, nt_ref_at(nt, pred, i));

@@ -13,7 +13,7 @@
 typedef struct {
   char *name;
   size_t name_len;
-  SpPreVal val;
+  Mv val;
   char *owned_str;
 } SpPreDefine;
 
@@ -95,9 +95,9 @@ static int pre_ch_eq(unsigned char a, unsigned char b, int icase) {
    answers the index of the leftmost match or nil, the others true or false,
    as CRuby does. 0 when the regexp is more than plain alternatives, or the
    string is not fixed or not ASCII, which leaves the test to run time. */
-int sp_pre_eval_regexp_match(const SpPreVal *str, const char *src, size_t len,
-                             int ignore_case, const char *op, SpPreVal *out) {
-  if (!str || !op || !out || str->kind != SP_PRE_STR || !pre_regexp_plain_alts(src, len)) return 0;
+int sp_pre_eval_regexp_match(const Mv *str, const char *src, size_t len,
+                             int ignore_case, const char *op, Mv *out) {
+  if (!str || !op || !out || str->k != MV_STR || !pre_regexp_plain_alts(src, len)) return 0;
   for (size_t i = 0; i < str->slen; i++) if ((unsigned char)str->s[i] >= 0x80) return 0;
   long long at = -1;
   for (size_t i = 0; i < str->slen && at < 0; i++) {
@@ -112,11 +112,11 @@ int sp_pre_eval_regexp_match(const SpPreVal *str, const char *src, size_t len,
     }
   }
   if (strcmp(op, "=~") == 0) {
-    if (at >= 0) *out = (SpPreVal){ .kind = SP_PRE_INT, .i = at };
-    else *out = (SpPreVal){ .kind = SP_PRE_NIL };
+    if (at >= 0) *out = (Mv){ .k = MV_INT, .i = at };
+    else *out = mv_nil();
   }
-  else if (strcmp(op, "!~") == 0) *out = (SpPreVal){ .kind = SP_PRE_BOOL, .b = at < 0 };
-  else if (strcmp(op, "match?") == 0 || strcmp(op, "===") == 0) *out = (SpPreVal){ .kind = SP_PRE_BOOL, .b = at >= 0 };
+  else if (strcmp(op, "!~") == 0) *out = (Mv){ .k = at < 0 ? MV_TRUE : MV_FALSE };
+  else if (strcmp(op, "match?") == 0 || strcmp(op, "===") == 0) *out = (Mv){ .k = at >= 0 ? MV_TRUE : MV_FALSE };
   else return 0;
   return 1;
 }
@@ -183,34 +183,31 @@ int sp_pre_define_cli(const char *spec, char *err, size_t err_cap) {
       snprintf(err, err_cap, "-D cannot redefine builtin constant '%.*s'", (int)nlen, spec);
     return 0;
   }
-  SpPreVal val;
+  Mv val;
   memset(&val, 0, sizeof val);
   char *owned = NULL;
   if (!eq) {
-    val.kind = SP_PRE_BOOL;
-    val.b = 1;
+    val.k = MV_TRUE;
   }
   else {
     const char *v = eq + 1;
     long long iv = 0;
     if (strcmp(v, "true") == 0) {
-      val.kind = SP_PRE_BOOL;
-      val.b = 1;
+      val.k = MV_TRUE;
     }
     else if (strcmp(v, "false") == 0) {
-      val.kind = SP_PRE_BOOL;
-      val.b = 0;
+      val.k = MV_FALSE;
     }
     else if (strcmp(v, "nil") == 0) {
-      val.kind = SP_PRE_NIL;
+      val.k = MV_NIL;
     }
     else if (pre_parse_int(v, &iv)) {
-      val.kind = SP_PRE_INT;
+      val.k = MV_INT;
       val.i = iv;
     }
     else {
       owned = sp_xstrdup(v);
-      val.kind = SP_PRE_STR;
+      val.k = MV_STR;
       val.s = owned;
       val.slen = strlen(owned);
     }
@@ -236,24 +233,24 @@ const char *sp_pre_define_name(int idx) {
   return idx >= 0 && idx < g_ndefines ? g_defines[idx].name : NULL;
 }
 
-const SpPreVal *sp_pre_define_val(int idx) {
+const Mv *sp_pre_define_val(int idx) {
   return idx >= 0 && idx < g_ndefines ? &g_defines[idx].val : NULL;
 }
 
 int sp_pre_lookup_const(const char *name, size_t len,
                         int allow_engine, int allow_platform, int allow_version,
-                        const unsigned char *def_shadowed, SpPreVal *out) {
+                        const unsigned char *def_shadowed, Mv *out) {
   if (!name || !len || !out) return 0;
   if (allow_engine && pre_name_eq(name, len, "RUBY_ENGINE")) {
-    *out = (SpPreVal){ .kind = SP_PRE_STR, .s = "spinel", .slen = 6 };
+    *out = (Mv){ .k = MV_STR, .s = (char *)"spinel", .slen = 6 };
     return 1;
   }
   if (allow_platform && sp_pre_target_platform_known() && pre_name_eq(name, len, "RUBY_PLATFORM")) {
-    *out = (SpPreVal){ .kind = SP_PRE_STR, .s = g_target_platform, .slen = strlen(g_target_platform) };
+    *out = (Mv){ .k = MV_STR, .s = g_target_platform, .slen = strlen(g_target_platform) };
     return 1;
   }
   if (allow_version && pre_name_eq(name, len, "RUBY_VERSION")) {
-    *out = (SpPreVal){ .kind = SP_PRE_STR, .s = SP_RUBY_VERSION, .slen = strlen(SP_RUBY_VERSION) };
+    *out = (Mv){ .k = MV_STR, .s = (char *)SP_RUBY_VERSION, .slen = strlen(SP_RUBY_VERSION) };
     return 1;
   }
   int di = sp_pre_define_index(name, len);
@@ -315,97 +312,17 @@ int sp_pre_is_core_op_owner(const char *name, size_t len) {
   return 0;
 }
 
-int sp_pre_val_truthy(const SpPreVal *v) {
-  if (!v) return 0;
-  if (v->kind == SP_PRE_NIL) return 0;
-  if (v->kind == SP_PRE_BOOL) return v->b != 0;
-  return 1;
-}
-
-int sp_pre_eval_unary(const SpPreVal *v, const char *op, SpPreVal *out) {
-  if (!v || !op || !out || v->kind == SP_PRE_UNDEF) return 0;
-  if (strcmp(op, "!") == 0) {
-    *out = (SpPreVal){ .kind = SP_PRE_BOOL, .b = !sp_pre_val_truthy(v) };
-    return 1;
-  }
-  if (strcmp(op, "nil?") == 0) {
-    *out = (SpPreVal){ .kind = SP_PRE_BOOL, .b = v->kind == SP_PRE_NIL };
-    return 1;
-  }
-  if (strcmp(op, "empty?") == 0 && v->kind == SP_PRE_STR) {
-    *out = (SpPreVal){ .kind = SP_PRE_BOOL, .b = v->slen == 0 };
-    return 1;
-  }
-  return 0;
-}
-
-static int pre_str_cmp(const SpPreVal *l, const SpPreVal *r) {
-  size_t m = l->slen < r->slen ? l->slen : r->slen;
-  int c = m ? memcmp(l->s, r->s, m) : 0;
-  if (c != 0) return c < 0 ? -1 : 1;
-  return l->slen < r->slen ? -1 : l->slen > r->slen ? 1 : 0;
-}
-
-static int pre_str_contains(const SpPreVal *hay, const SpPreVal *ndl) {
-  if (ndl->slen == 0) return 1;
-  if (ndl->slen > hay->slen) return 0;
-  for (size_t i = 0; i <= hay->slen - ndl->slen; i++)
-    if (memcmp(hay->s + i, ndl->s, ndl->slen) == 0) return 1;
-  return 0;
-}
-
-int sp_pre_eval_binary(const SpPreVal *l, const char *op, const SpPreVal *r, SpPreVal *out) {
-  if (!l || !r || !op || !out || l->kind == SP_PRE_UNDEF || r->kind == SP_PRE_UNDEF) return 0;
-  int is_eq = strcmp(op, "==") == 0;
-  int is_ne = !is_eq && strcmp(op, "!=") == 0;
-  if (is_eq || is_ne) {
-    int same = 0;
-    if (l->kind == r->kind) {
-      switch (l->kind) {
-        case SP_PRE_BOOL: same = l->b == r->b; break;
-        case SP_PRE_NIL:  same = 1; break;
-        case SP_PRE_INT:  same = l->i == r->i; break;
-        case SP_PRE_STR:  same = l->slen == r->slen && (l->slen == 0 || memcmp(l->s, r->s, l->slen) == 0); break;
-        default: return 0;
-      }
-    }
-    *out = (SpPreVal){ .kind = SP_PRE_BOOL, .b = is_eq ? same : !same };
-    return 1;
-  }
-  if (strcmp(op, "include?") == 0) {
-    if (l->kind != SP_PRE_STR || r->kind != SP_PRE_STR) return 0;
-    *out = (SpPreVal){ .kind = SP_PRE_BOOL, .b = pre_str_contains(l, r) };
-    return 1;
-  }
-  int cmp;
-  if (l->kind == SP_PRE_INT && r->kind == SP_PRE_INT) {
-    cmp = l->i < r->i ? -1 : l->i > r->i ? 1 : 0;
-  }
-  else if (l->kind == SP_PRE_STR && r->kind == SP_PRE_STR) {
-    cmp = pre_str_cmp(l, r);
-  }
-  else return 0;
-  int b;
-  if (strcmp(op, "<") == 0) b = cmp < 0;
-  else if (strcmp(op, "<=") == 0) b = cmp <= 0;
-  else if (strcmp(op, ">") == 0) b = cmp > 0;
-  else if (strcmp(op, ">=") == 0) b = cmp >= 0;
-  else return 0;
-  *out = (SpPreVal){ .kind = SP_PRE_BOOL, .b = b };
-  return 1;
-}
-
-int sp_pre_eval_str_affix(const SpPreVal *recv, int is_start,
-                          const SpPreVal *args, int nargs, SpPreVal *out) {
-  if (!recv || recv->kind != SP_PRE_STR || !out || nargs < 0) return 0;
+int sp_pre_eval_str_affix(const Mv *recv, int is_start,
+                          const Mv *args, int nargs, Mv *out) {
+  if (!recv || recv->k != MV_STR || !out || nargs < 0) return 0;
   int matched = 0;
   for (int i = 0; i < nargs; i++) {
-    if (args[i].kind != SP_PRE_STR) return 0;
+    if (args[i].k != MV_STR) return 0;
     if (args[i].slen <= recv->slen) {
       const char *at = is_start ? recv->s : recv->s + (recv->slen - args[i].slen);
       if (args[i].slen == 0 || memcmp(at, args[i].s, args[i].slen) == 0) matched = 1;
     }
   }
-  *out = (SpPreVal){ .kind = SP_PRE_BOOL, .b = matched };
+  *out = (Mv){ .k = matched ? MV_TRUE : MV_FALSE };
   return 1;
 }

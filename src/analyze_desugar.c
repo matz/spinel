@@ -48731,23 +48731,44 @@ int desugar_builtin_reopen_self_cmethods(Compiler *c) {
   int changed = 0, n0 = nt->count;
   char *top = sp_xcalloc((size_t)(n0 > 0 ? n0 : 1), 1);
   for (int r = 0; r < nt_nroots(nt); r++) bsc_mark_toplevel(nt, nt_root(nt, r), top);   /* each file's tree */
-  for (int n = 0; n < n0; n++) {
-    if (nt_kind(nt, n) != NK_ClassNode || !top[n]) continue;
+  /* the top-level class headers, in the table's order, and per builtin name its reopenings' class methods, found
+     once (a rewrite changes no def of a reopening's body, so every header of the name reads the same names) and
+     whether a class of the program is its subclass */
+  int *hdr = NULL, nhdr = 0, chdr = 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, n) {
+    if (n >= n0 || !top[n]) continue;
+    SP_VEC_ENSURE(hdr, chdr, nhdr + 1, 32);
+    hdr[nhdr++] = n;
+  }
+  if (nhdr > 1) qsort(hdr, (size_t)nhdr, sizeof *hdr, rbself_id_cmp);
+  struct { const char *cn; int skip; BscmNames t; } *by = NULL;
+  int nby = 0, cby = 0;
+  for (int h = 0; h < nhdr; h++) {
+    int n = hdr[h];
     int cp = nt_ref(nt, n, "constant_path");
     const char *cn = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? key_name(c, cp) : NULL;
-    if (!cn || !builtin_class_id(cn) || bscm_subclassed(nt, cn)) continue;
-    BscmNames t; memset(&t, 0, sizeof t);
-    t.cls = cn;
-    /* every reopening's class methods, before any is rewritten */
-    for (int m = 0; m < n0; m++) {
-      if (nt_kind(nt, m) != NK_ClassNode || !top[m]) continue;
-      int mp = nt_ref(nt, m, "constant_path");
-      if (mp >= 0 && nt_kind(nt, mp) == NK_ConstantReadNode && nt_str(nt, mp, "name") &&
-          sp_streq(nt_str(nt, mp, "name"), cn))
-        bscm_collect(nt, nt_ref(nt, m, "body"), 0, &t);
+    if (!cn || !builtin_class_id(cn)) continue;
+    int b = 0;
+    while (b < nby && !sp_streq(by[b].cn, cn)) b++;
+    if (b == nby) {
+      SP_VEC_ENSURE(by, cby, nby + 1, 8);
+      memset(&by[nby], 0, sizeof by[nby]);
+      by[nby].cn = cn;
+      by[nby].skip = bscm_subclassed(nt, cn);
+      by[nby].t.cls = cn;
+      /* every reopening's class methods, before any is rewritten */
+      for (int g = 0; !by[nby].skip && g < nhdr; g++) {
+        int m = hdr[g], mp = nt_ref(nt, m, "constant_path");
+        if (mp >= 0 && nt_kind(nt, mp) == NK_ConstantReadNode && nt_str(nt, mp, "name") &&
+            sp_streq(nt_str(nt, mp, "name"), cn))
+          bscm_collect(nt, nt_ref(nt, m, "body"), 0, &by[nby].t);
+      }
+      nby++;
     }
-    changed |= bscm_rewrite(nt, nt_ref(nt, n, "body"), 0, &t);
+    if (by[b].skip) continue;
+    changed |= bscm_rewrite(nt, nt_ref(nt, n, "body"), 0, &by[b].t);
   }
+  free(by); free(hdr);
   free(top);
   if (changed) comp_grow_node_arrays(c);
   return changed;

@@ -8788,7 +8788,18 @@ static int mo_def_is_toplevel(NodeTable *nt, int def) {
   if (k == NK_ConstantPathNode) ans = engine_parent_is_object(nt, cp);
   else if (k == NK_ConstantReadNode) {
     ans = 1;
-    for (int n = 0; ans && n < nt->count; n++) {
+    /* (the bodies around def are its ancestors' in the parent map, where every node on the way up is one node's
+       alone: a body around def is the body its path up enters a header by) */
+    const int *par = nt_parents(nt);
+    int tree = par != NULL;
+    for (int q = def; tree && q >= 0; q = par[q]) if (q >= nt->par_cap || nt->par_nref[q] > 1) tree = 0;
+    for (int prev = def, n = tree ? par[def] : -1; ans && n >= 0; prev = n, n = par[n]) {
+      if (!class_def_opens_cref(nt, n) && nt_kind(nt, n) != NK_SingletonClassNode) continue;
+      if (prev != class_def_body(nt, n)) continue;
+      const char *hn = nt_kind(nt, n) == NK_ClassNode ? class_def_name(nt, n) : NULL;
+      if (!hn || !sp_streq(hn, "Object") || !mo_def_is_toplevel(nt, n)) ans = 0;
+    }
+    for (int n = 0; !tree && ans && n < nt->count; n++) {
       if (n == def || (!class_def_opens_cref(nt, n) && nt_kind(nt, n) != NK_SingletonClassNode)) continue;
       if (!nt_subtree_contains(nt, class_def_body(nt, n), def)) continue;
       const char *hn = nt_kind(nt, n) == NK_ClassNode ? class_def_name(nt, n) : NULL;

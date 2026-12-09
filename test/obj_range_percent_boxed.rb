@@ -16,6 +16,12 @@ t { ([d1..d10, 5][0] % 0).map(&:day) }
 t { ([d1..d10, 5][0] % -2).map(&:day) }
 x = [d1..d10, 5][0]
 t { (x % 3).each { |d| print d.day, " " }; nil }
+# (the Range's own Enumerator: each answers the Range, its size is unknown,
+# and it shows the Range and the call)
+t { (x % 3).each { }.equal?(x) }
+t { (x % 3).size }
+t { (x % 3).inspect.end_with?("..#{d10.inspect}:%(3)>") }
+t { x.step(3).inspect.end_with?("..#{d10.inspect}:step(3)>") }
 
 class V
   attr_reader :v

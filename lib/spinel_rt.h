@@ -4653,15 +4653,9 @@ static sp_int sp_poly_case_int_key(sp_RbVal v, const sp_int *lbl, int n, sp_int 
 }
 static sp_int sp_poly_length(sp_RbVal v);
 sp_bool sp_OpenStruct_eq(sp_OpenStruct *a, sp_OpenStruct *b);   /* defined with OpenStruct below */
-static sp_RbVal sp_poly_hash_get_pair_val(sp_RbVal h, sp_RbVal key, sp_bool *found) {
-  sp_int n = sp_poly_length(h);
-  for (sp_int i = 0; i < n; i++) {
-    sp_RbVal k, v;
-    sp_poly_hash_pair(h, i, &k, &v);
-    if (sp_poly_eq(k, key)) { *found = TRUE; return v; }
-  }
-  *found = FALSE;
-  return sp_box_nil();
+sp_RbVal sp_poly_hash_probe(sp_RbVal h, sp_RbVal k, sp_bool *found);
+static SP_INLINE sp_RbVal sp_poly_hash_get_pair_val(sp_RbVal h, sp_RbVal key, sp_bool *found) {
+  return sp_poly_hash_probe(h, key, found);
 }
 SP_NORETURN SP_COLD static void sp_raise_poly_nomethod(const char *m, sp_RbVal v);  /* fwd */
 /* A collection method reached through a boxed receiver that is nil, a number
@@ -4897,6 +4891,7 @@ sp_bool sp_poly_hash_subset(sp_RbVal a, sp_RbVal b, int strict);
    and another kind of argument is CRuby's TypeError */
 sp_RbVal sp_kw_splat_conv(sp_RbVal v, int user_ok);
 static SP_UNUSED sp_bool sp_poly_hash_rel(sp_RbVal a, sp_RbVal b, int rel) {
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
   if (sp_poly_is_user_obj(b) && b.v.p) b = sp_kw_splat_conv(b, 0);
   if (!(b.tag == SP_TAG_OBJ && b.v.p && sp_poly_is_hash_kind(b.cls_id)))
     sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", b.tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(b)));
@@ -11332,7 +11327,7 @@ sp_RbVal sp_poly_max(sp_RbVal v);
 /* Hash#first / #last answer a [key, value] pair; sp_poly_arr_get indexes the
    array kinds only, so a boxed hash answered nil (#3450). sp_enum_items_from
    renders the pairs the same way `each` does. */
-static sp_PolyArray *sp_poly_hash_pairs_or_null(sp_RbVal v) {
+static SP_UNUSED sp_PolyArray *sp_poly_hash_pairs_or_null(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id)) return sp_enum_items_from(v);
   return NULL;
 }
@@ -11911,8 +11906,28 @@ const char*sp_PolyPolyHash_inspect(sp_PolyPolyHash*h);
    poly_poly_hash so any (key, value) pair shape is uniformly
    representable. str_str_hash_invert lives above (line ~1132)
    and stays as a same-type round-trip. */
-static sp_PolyPolyHash*sp_StrIntHash_invert_poly(sp_StrIntHash*h){SP_GC_ROOT(h);sp_PolyPolyHash*r=sp_PolyPolyHash_new();SP_GC_ROOT(r);if (SP_UNLIKELY(!h)) sp_nil_recv("invert");for(sp_int i=0;i<h->len;i++)sp_PolyPolyHash_set(r,sp_box_oint(sp_StrIntHash_vget(h,h->order[i])),sp_box_str_new(h->order[i]));return r;}
-static sp_PolyPolyHash*sp_IntStrHash_invert(sp_IntStrHash*h){SP_GC_ROOT(h);sp_PolyPolyHash*r=sp_PolyPolyHash_new();if (SP_UNLIKELY(!h)) sp_nil_recv("invert");for(sp_int i=0;i<h->len;i++)sp_PolyPolyHash_set(r,SP_SEBOX(sp_IntStrHash_get_e(h,h->order[i])),sp_box_int(h->order[i]));return r;}
+static sp_PolyPolyHash *sp_StrIntHash_invert_poly(sp_StrIntHash *h) {
+  if (SP_UNLIKELY(!h)) sp_nil_recv("invert");
+  SP_GC_ROOT(h);
+  sp_PolyPolyHash *r = h->len > 0 ? sp_PolyPolyHash_new_cap(h->len) : sp_PolyPolyHash_new();
+  SP_GC_ROOT(r);
+  for (sp_int i = 0; i < h->len; i++) {
+    const char *k = h->order[i];
+    sp_PolyPolyHash_set(r, sp_box_oint(sp_StrIntHash_vget(h, k)), sp_box_str_new(k));
+  }
+  return r;
+}
+static sp_PolyPolyHash *sp_IntStrHash_invert(sp_IntStrHash *h) {
+  if (SP_UNLIKELY(!h)) sp_nil_recv("invert");
+  SP_GC_ROOT(h);
+  sp_PolyPolyHash *r = h->len > 0 ? sp_PolyPolyHash_new_cap(h->len) : sp_PolyPolyHash_new();
+  SP_GC_ROOT(r);
+  for (sp_int i = 0; i < h->len; i++) {
+    sp_int k = h->order[i];
+    sp_PolyPolyHash_set(r, SP_SEBOX(sp_IntStrHash_get_e(h, k)), sp_box_int(k));
+  }
+  return r;
+}
 static sp_bool sp_PolyPolyHash_eq(sp_PolyPolyHash *a, sp_PolyPolyHash *b) {
   if (a == b) return TRUE;
   if (!a || !b || a->len != b->len) return FALSE;

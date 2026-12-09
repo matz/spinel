@@ -33424,13 +33424,42 @@ static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
 
 /* `<proc>.binding.receiver` (proc_binding_selves): the self the proc's
    literal stamped. A curry is no block of the program's, which CRuby
-   answers with ArgumentError; a boxed value answers by its class. */
+   answers with ArgumentError; a boxed value answers by its class, unless
+   a class of the program has a `binding` of its own, which the ordinary
+   dispatch reaches (an_proc_binding_poly_user). A `&.binding` on nil is
+   nil, and the `.receiver` after it nil too where it is `&.receiver`, as
+   CRuby's are; a plain `.receiver` of that nil raises NoMethodError. */
+static void emit_proc_binding_nil_arm(int rsafe, Buf *b) {
+  buf_puts(b, rsafe ? "sp_box_nil()" : "sp_raise_nomethod(sp_nomethod_msg(\"receiver\", sp_box_nil()))");
+}
 static int emit_proc_binding_receiver(Compiler *c, int id, Buf *b) {
   int bnd = nt_ref(c->nt, id, "receiver");
   int pr = bnd >= 0 ? nt_ref(c->nt, bnd, "receiver") : -1;
   TyKind pt = pr >= 0 ? comp_ntype(c, pr) : TY_UNKNOWN;
+  int bsafe = bnd >= 0 && nt_int(c->nt, bnd, "safe_nav", 0), rsafe = nt_int(c->nt, id, "safe_nav", 0);
+  if (pt == TY_POLY && an_proc_binding_poly_user(c)) return 0;
+  if (pt == TY_PROC && bsafe) {
+    int t = ++g_tmp;
+    buf_printf(b, "({ sp_Proc *_t%d = ", t); emit_expr(c, pr, b);
+    buf_printf(b, "; _t%d ? sp_proc_binding_receiver(_t%d) : ", t, t); emit_proc_binding_nil_arm(rsafe, b); buf_puts(b, "; })");
+    return 1;
+  }
   if (pt == TY_PROC) { buf_puts(b, "sp_proc_binding_receiver("); emit_expr(c, pr, b); buf_puts(b, ")"); return 1; }
+  if (pt == TY_POLY && bsafe) {
+    int t = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_boxed(c, pr, b);
+    buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? ", t); emit_proc_binding_nil_arm(rsafe, b);
+    buf_printf(b, " : sp_poly_binding_receiver(_t%d); })", t);
+    return 1;
+  }
   if (pt == TY_POLY) { buf_puts(b, "sp_poly_binding_receiver("); emit_boxed(c, pr, b); buf_puts(b, ")"); return 1; }
+  if (pt == TY_CURRY && bsafe) {
+    int t = ++g_tmp;
+    buf_printf(b, "({ void *_t%d = (void *)(", t); emit_expr(c, pr, b);
+    buf_printf(b, "); _t%d ? (sp_raise_cls(\"ArgumentError\", \"Can't create Binding from C level Proc\"), sp_box_nil()) : ", t);
+    emit_proc_binding_nil_arm(rsafe, b); buf_puts(b, "; })");
+    return 1;
+  }
   if (pt == TY_CURRY) {
     buf_puts(b, "({ (void)("); emit_expr_for_effect(c, pr, b);
     buf_puts(b, "); sp_raise_cls(\"ArgumentError\", \"Can't create Binding from C level Proc\"); sp_box_nil(); })");

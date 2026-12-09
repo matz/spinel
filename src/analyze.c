@@ -49174,8 +49174,10 @@ static int an_latch_range_self_boxed(Compiler *c) {
 static void an_phase_infer_fixpoint(Compiler *c) {
   g_fixpoint_rounds = 0;
   g_fixpoint_capped = 0;
-  AN_STEP_V("mark_ie_rebindable_literals", mark_ie_rebindable_literals(c));
+  /* (ahead of the rebinding marks: a literal's stamped self is a self read
+     of the block it is nested in, which an instance_exec may run) */
   AN_STEP_V("proc_binding_selves", proc_binding_selves(c));
+  AN_STEP_V("mark_ie_rebindable_literals", mark_ie_rebindable_literals(c));
   /* Two rounds. The proc-form clones are made between them: knowing which
      methods a poly dispatch will name needs settled receiver types, and the
      clones' own bodies then need inferring like any other. The second round is

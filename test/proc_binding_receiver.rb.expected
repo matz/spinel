@@ -22,3 +22,13 @@ true
 [ArgumentError, "Can't create Binding from C level Proc"]
 7
 "ArgumentError: Can't create Binding from C level Proc"
+Vec2
+7
+nil
+undefined method 'receiver' for nil
+"main"
+nil
+"main"
+undefined method 'receiver' for nil
+1.5
+3

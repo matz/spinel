@@ -61,8 +61,9 @@ sp_Proc *sp_proc_dup(sp_Proc *p, int keep_frozen);
 static inline sp_Proc *sp_proc_at(sp_Proc *p, const char *file, sp_int line) { if (p) { p->src_file = file; p->src_line = line; } return p; }
 /* Stamp the self a proc's block was made in, which #binding.receiver
    answers: only in a program that reads it (proc_binding_selves). A dup or
-   clone copies it. */
-static inline sp_Proc *sp_proc_self(sp_Proc *p, sp_RbVal self) { p->self_rb = self; p->self_set = 1; return p; }
+   clone copies it. (the barrier: boxing the self can collect, and promote
+   the proc, ahead of the store) */
+static inline sp_Proc *sp_proc_self(sp_Proc *p, sp_RbVal self) { p->self_rb = self; p->self_set = 1; sp_gc_wb((void *)p); return p; }
 sp_Proc *sp_proc_new(void *fn, void *cap, void (*cap_scan)(void *));
 sp_int sp_proc_arity(sp_Proc *p);
 sp_bool sp_proc_lambda_p(sp_Proc *p);

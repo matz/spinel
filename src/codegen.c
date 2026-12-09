@@ -12148,9 +12148,15 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   }
   if (bself >= 0) {
     Buf st; memset(&st, 0, sizeof st);
+    /* (a value-type self held as a pointer, an initialize body's, is the
+       struct the box takes by value: dereferenced, as the capture is) */
+    TyKind sty = an_self_node_type(c, bself);
+    int vderef = comp_ty_value_obj(c, sty) && g_self_deref && sp_streq(g_self_deref, "->");
+    if (vderef) buf_puts(&st, "(*");
     emit_expr(c, bself, &st);
+    if (vderef) buf_puts(&st, ")");
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_proc_self(_t%d, ", tbs, tbs);
-    emit_boxed_text(c, an_self_node_type(c, bself), st.p ? st.p : "", b);
+    emit_boxed_text(c, sty, st.p ? st.p : "", b);
     buf_puts(b, "); })");
     free(st.p);
   }

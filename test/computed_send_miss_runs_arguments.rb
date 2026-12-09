@@ -52,15 +52,23 @@ end
 p top_go(3, [:nope, :succ][0])
 p top_go(o, [:nope, :known][1])
 
-# a method_missing that answers some names and hands the rest to super
-class M
-  def method_missing(n, *a) = n == :hi ? [:mm, a] : super
-  def respond_to_missing?(n, priv = false) = n == :hi || super
+# a double splat's operand runs too; an argument that raises stops the ones after it
+class Q
+  def opts = note({ q: 1 })
 
-  def go(n)
-    public_send(n, note("m"))
+  def go_dsplat(n)
+    public_send(n, **opts)
   rescue NoMethodError => e
     puts e.message
   end
+
+  def go_div(n, d)
+    send(n, 1 / d, note("later"))
+  rescue NoMethodError, ZeroDivisionError => e
+    puts "#{e.class}: #{e.message}"
+  end
 end
-[:hi, :nope].each { |n| p M.new.go(n) }
+q = Q.new
+p q.go_dsplat([:nope, :opts][0])
+p q.go_div([:nope, :opts][0], 0)
+p q.go_div([:nope, :opts][0], 1)

@@ -32,8 +32,11 @@ undefined method 'nope' for an instance of Integer
 nil
 arg 9
 [9, 0, nil]
-arg m
-[:mm, ["m"]]
-arg m
-undefined method 'nope' for an instance of M
+arg {q: 1}
+undefined method 'nope' for an instance of Q
+nil
+ZeroDivisionError: divided by 0
+nil
+arg later
+NoMethodError: undefined method 'nope' for an instance of Q
 nil

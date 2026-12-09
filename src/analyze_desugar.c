@@ -16364,6 +16364,37 @@ static void fwd_branch_on_callable(Compiler *c, int id, int cx) {
 }
 static void fwd_branch_on_block_given(Compiler *c, int id) { fwd_branch_on_callable(c, id, -1); }
 
+/* A forward that keeps its `&b` form, of a callable that may be nil:
+     v.name(args, &b)
+   becomes
+     (t = b) ? v.name(args, &t) : v.name(args)
+   The callable is read once, into the temp the test assigns, and the kept
+   `&t` is marked (fwd_nil_tested) so that no later round tests it again.
+   1 when made. */
+static int fwd_nil_test_kept_forward(Compiler *c, int id, int blk) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int base = nt->count;
+  /* (the arms of a send or of a splat's argument count share one `&` node:
+     this call takes a copy of its own) */
+  int own = nt_clone_subtree(nt, blk);
+  if (own < 0) return 0;
+  char tn[48];
+  snprintf(tn, sizeof tn, "__fwdc_%s", comp_node_tag(c, id));
+  int test = nt_new_node(nt, "LocalVariableWriteNode");
+  int rd = nt_new_node(nt, "LocalVariableReadNode");
+  if (test < 0 || rd < 0) return 0;
+  nt_node_set_str(nt, test, "name", tn);
+  nt_node_set_ref(nt, test, "value", nt_ref(nt, own, "expression"));
+  scope_local_intern(comp_scope_of(c, id), tn);
+  nt_node_set_str(nt, rd, "name", tn);
+  nt_node_set_ref(nt, own, "expression", rd);
+  nt_node_set_int(nt, own, "fwd_nil_tested", 1);
+  nt_node_set_ref(nt, id, "block", own);
+  comp_stamp_scope_from(c, base, id);
+  fwd_branch_on_callable(c, id, test);
+  return 1;
+}
+
 /* See analyze_internal.h. A class method of the name answers instead.
    Exception's builds through allocate and initialize, so a `new` of the
    class's own never runs for it, and there is no `new` to spell it with. */
@@ -17894,7 +17925,8 @@ int desugar_value_callable_forwards(Compiler *c) {
     if (ct == TY_PROC && exk == NK_LocalVariableReadNode) {
       LocalVar *xlv = scope_local(comp_scope_of(c, ex), nt_str(nt, ex, "name"));
       /* (but a bound Method wrapper's `&__bam_b`, in the arm its test proves it given: bam_blk_fwd) */
-      blk_nilable = xlv && xlv->is_block_param && !nt_int(nt, blk, "fwd_non_nil", 0);
+      blk_nilable = xlv && xlv->is_block_param && !nt_int(nt, blk, "fwd_non_nil", 0) &&
+                    !nt_int(nt, blk, "fwd_nil_tested", 0);
     }
     /* an arm of a filter split on a boxed receiver calls the callable once
        per element: a local or an instance variable is read once, into a
@@ -17911,7 +17943,7 @@ int desugar_value_callable_forwards(Compiler *c) {
        &b)` with a nil b builds with no block, where a block calling b
        raised NoMethodError (fwd_local_may_nil, asked below) */
     local_nilable = (ct == TY_PROC || ct == TY_METHOD || ct == TY_POLY) && !blk_nilable &&
-                    exk == NK_LocalVariableReadNode;
+                    exk == NK_LocalVariableReadNode && !nt_int(nt, blk, "fwd_nil_tested", 0);
     /* A poly local can hold a callable produced by an operation whose static
        type stays poly -- e.g. `procs.reduce(:>>)`, a composed Proc. Forward it
        as a value callable too (its `.call` dispatches at runtime) (#3167). */
@@ -18214,7 +18246,28 @@ int desugar_value_callable_forwards(Compiler *c) {
     else {
       arity = ty_block_yield(rt, name, pty, 4);
       if (arity < 1 && ty_is_array(rt)) arity = fwd_array_row_yield(c, id, rt, name, anon, pty);
-      if (arity < 1) continue;  /* not a context-free iterator (or recv unresolved) */
+      if (arity < 1) {
+        /* not a context-free iterator (or recv unresolved): the call keeps
+           its `&b` form. A boxed receiver's is run by the enumerable driver
+           (sp_poly_enum_proc), which calls the callable for each element:
+           with a nil one, `v.map(&b)` answered an Array of nils where CRuby
+           answers the Enumerator of `v.map`. The nil test goes round the
+           kept call, for a local that may be nil (blk_nilable) and for a
+           boxed one, which may hold nil whatever stored it (a method's
+           answer). The call's value is boxed already, so the blockless arm
+           changes no type. */
+        /* (not a temp of the `&x` conversion, `__tproc_` or `__tpconv_`: the
+           conversion's passes read the `&` operand as that temp) */
+        const char *exn = nt_kind(nt, ex) == NK_LocalVariableReadNode ? nt_str(nt, ex, "name") : NULL;
+        int tproc = exn && (strncmp(exn, "__tproc_", 8) == 0 || strncmp(exn, "__tpconv_", 9) == 0);
+        if (!anon && !tproc && rt == TY_POLY && poly_enum_op_for(name) && !nt_int(nt, blk, "fwd_nil_tested", 0) &&
+            (blk_nilable || (ct == TY_POLY && nt_kind(nt, ex) == NK_LocalVariableReadNode &&
+                             !fwd_subtree_may_rebind(c, recv, ex) &&
+                             !fwd_subtree_may_rebind(c, nt_ref(nt, id, "arguments"), ex))) &&
+            fwd_nil_test_kept_forward(c, id, blk))
+          changed = 1;
+        continue;
+      }
       if (fwd_own_block_to_inplace_iter(c, id, anon, ex, rt, name)) continue;
     }
 

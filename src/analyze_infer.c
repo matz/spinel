@@ -3721,6 +3721,13 @@ TyKind infer_call(Compiler *c, int id) {
     if (wn && wb >= 0 && nt_kind(c->nt, wb) == NK_BlockNode && poly_enum_op_for(wn) && wac == 0 && !nt_safe_nav(c->nt, id) &&
         (nt_is_lvar_or_ivar_read_kind(wrk)) && comp_ntype(c, wr) == TY_POLY)
       return TY_POLY;
+    /* the same walk with a callable for its block, as the arm of a nil test
+       (fwd_nil_test_kept_forward): the conditional's other arm is the
+       blockless call, an Enumerator, and an untyped arm left that the type
+       of both, where this one's value is boxed */
+    if (wn && wb >= 0 && nt_kind(c->nt, wb) == NK_BlockArgumentNode && nt_int(c->nt, wb, "fwd_nil_tested", 0) &&
+        poly_enum_op_for(wn) && wr >= 0 && comp_ntype(c, wr) == TY_POLY)
+      return TY_POLY;
   }
   return t;
 }

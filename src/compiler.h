@@ -2296,7 +2296,7 @@ typedef struct {
   } an;
   int repr_sealed;              /* set by repr_seal() once analysis is final */
   struct Repr *node_repr;       /* lazily materialized plain Repr per node (repr_seal) */
-  unsigned long *node_repr_ver; /* comp_ty_edits when node_repr[i] was computed (0 = empty) */
+  unsigned long *node_repr_ver; /* repr_cache_ver(c) when node_repr[i] was computed (0 = empty) */
   int node_repr_cap;
 } Compiler;
 /* A scope's shape moved: its name, its class, is_cmethod, its entry kind or the flags that say what copy it is and what it

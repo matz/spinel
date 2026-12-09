@@ -20610,7 +20610,7 @@ static int bw_method_value_safe(BwReads *r, int mi) {
   for (int id = 0; ok && id < nt->count && id < c->node_cap; id++) {
     NodeKind k = nt_kind(nt, id);
     if (k != NK_CallOrWriteNode && k != NK_CallAndWriteNode && k != NK_CallOperatorWriteNode) continue;
-    const char *rn = nt_str(nt, id, "read_name") ? nt_str(nt, id, "read_name") : nt_str(nt, id, "name");
+    const char *rn = nt_str(nt, id, "name");
     if (!rn || sp_streq(rn, mn)) ok = 0;
   }
   r->ret[mi] = ok ? 1 : 2;
@@ -20676,7 +20676,7 @@ static int bw_method_elem_safe(BwReads *r, int mi, int depth) {
   bw_index_locals(r);
   for (int q = 0; ok && q < r->ncwrites; q++) {
     int id = r->cwrites[q];
-    const char *rn = nt_str(nt, id, "read_name") ? nt_str(nt, id, "read_name") : nt_str(nt, id, "name");
+    const char *rn = nt_str(nt, id, "name");
     if (!rn || sp_streq(rn, mn)) ok = 0;
   }
   r->mmemo[mi] = (char)(ok + 1);
@@ -21162,7 +21162,7 @@ static void bw_graph_deny(BwGraph *g, const int *probe, int np, char *probe_ok) 
         /* `x.k ||= v`, `x.k += v`, `x.k, y = ...`: no call node, so no plan,
            names the reader `k` and the writer `k=` it runs; every method of
            the writer's name takes its value unseen */
-        const char *rn = nt_str(nt, id, "read_name") ? nt_str(nt, id, "read_name") : nt_str(nt, id, "name");
+        const char *rn = nt_str(nt, id, "name");
         if (rn) {
           char buf[256];
           snprintf(buf, sizeof buf, "@%s", rn);
@@ -22596,7 +22596,7 @@ static void oa_walk_disc(Compiler *c, unsigned char *flags, int nc) {
     for (int ki = 0; ki < 3; ki++)
       NT_FOREACH_KIND(nt, cwk[ki], id) {
         if (id >= nc) break;
-        const char *mn = nt_str(nt, id, "read_name") ? nt_str(nt, id, "read_name") : nt_str(nt, id, "name");
+        const char *mn = nt_str(nt, id, "name");
         if (mn && !anh_has(&read, mn)) anh_add(&read, mn);
       } }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
@@ -32686,7 +32686,7 @@ static int nn_shape_send(Compiler *c, int id) {
   if (k == NK_CallOperatorWriteNode || k == NK_CallOrWriteNode || k == NK_CallAndWriteNode) {
     /* an attribute's reader and writer the program does not define as
        methods (attr_accessor's) run nothing */
-    const char *rn = nt_str(nt, id, "read_name") ? nt_str(nt, id, "read_name") : nt_str(nt, id, "name");
+    const char *rn = nt_str(nt, id, "name");
     const char *wn = nt_str(nt, id, "write_name");
     int plain = c->ic && rn && wn && recv >= 0 && ty_is_object(rt) && !nt_safe_nav(nt, id) &&
                 !ic_defined(c, rn) && !ic_defined(c, wn) && !ic_defined(c, "method_missing") &&
@@ -51409,7 +51409,7 @@ static void an_presence_writes(Compiler *c, int id) {
     }
   }
   else if (nt_kind(nt, id) == NK_CallOperatorWriteNode) {
-    const char *op = nt_str(nt, id, "binary_operator"), *rn = nt_str(nt, id, "read_name");
+    const char *op = nt_str(nt, id, "binary_operator"), *rn = nt_str(nt, id, "name");
     if (op && rn && is_bit_op(op)) an_presence_note_ivar(c, rn, strlen(rn), PRES_UNMARKED);
   }
 }

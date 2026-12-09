@@ -1315,9 +1315,14 @@ static int repr_cache_eligible(const Compiler *c, int node) {
          !ivs_in_flight() && comp_ty_edits != 0;
 }
 
+static inline unsigned long repr_cache_ver(const Compiler *c) {
+  unsigned long v = comp_ty_edits * 1000003ul ^ c->nt->edits;
+  return v ? v : 1ul;
+}
+
 static Repr repr_of_plain_cached(const Compiler *c, int node) {
   if (!repr_cache_eligible(c, node)) return repr_of_ctx(c, node, repr_ctx_plain());
-  unsigned long ver = comp_ty_edits;
+  unsigned long ver = repr_cache_ver(c);
   if (c->node_repr_ver[node] == ver) {
     if (g_repr_check) {
       Repr fresh = repr_of_ctx(c, node, repr_ctx_plain());
@@ -1328,7 +1333,7 @@ static Repr repr_of_plain_cached(const Compiler *c, int node) {
     return c->node_repr[node];
   }
   Repr r = repr_of_ctx(c, node, repr_ctx_plain());
-  if (comp_ty_edits == ver) {
+  if (repr_cache_ver(c) == ver) {
     ((Compiler *)c)->node_repr[node] = r;
     ((Compiler *)c)->node_repr_ver[node] = ver;
   }

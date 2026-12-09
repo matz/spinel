@@ -150,6 +150,27 @@ p si
 si[3, 1_000_000_000] = [7, 8]
 p si
 
+# Plain Integer Array (no nil bitmap) self-splice growing and shrinking with remaining tail
+pi = [1, 2, 3, 4, 5]
+pi[1, 1] = pi
+p pi
+pi_s = [10, 20, 30, 40, 50, 60]
+pi_s.shift
+pi_s[1, 2] = pi_s
+p pi_s
+pi_shrink = [1, 2, 3, 4, 5, 6]
+pi_shrink[1, 4] = [99]
+p pi_shrink
+pi_self_tail = [1, 2, 3]
+pi_self_tail[1, 0] = pi_self_tail
+p pi_self_tail
+pi_self_shr = [10, 20, 30, 40, 50]
+pi_self_shr[1, 3] = pi_self_shr[0, 1]
+p pi_self_shr
+pi_self_mid = [1, 2, 3, 4]
+pi_self_mid[1, 2] = pi_self_mid
+p pi_self_mid
+
 # Shifted Float Array with nil elements
 sf = [1.0, 2.0, 3.0, nil, 5.0]
 sf.shift
@@ -159,6 +180,20 @@ sf[1, 2] = sf
 p sf
 sf[2, 1_000_000_000] = [0.5]
 p sf
+
+# Plain Float Array (no nil bitmap) self-splice growing and shrinking with remaining tail
+pf = [1.5, 2.5, 3.5, 4.5]
+pf[1, 1] = pf
+p pf
+pf_tail = [1.0, 2.0, 3.0]
+pf_tail[1, 0] = pf_tail
+p pf_tail
+pf_shr = [1.0, 2.0, 3.0, 4.0, 5.0]
+pf_shr[1, 3] = [9.0]
+p pf_shr
+pf_mid = [1.0, 2.0, 3.0, 4.0]
+pf_mid[1, 2] = pf_mid
+p pf_mid
 
 # Shifted String Array growing past small size, self-aliasing, equal-length with fresh strings
 ss = [+"a", +"b", +"c"]
@@ -219,3 +254,29 @@ end
 emp = +""
 p emp.each_char.size, emp.each_char.each_slice(3).size, emp.each_char.each_cons(3).size, emp.each_byte.with_index.size
 p emp.each_char.to_a, emp.each_char.each_slice(3).to_a, emp.each_char.each_cons(3).to_a
+
+# 9. intersect? index-0 early-hit cases (plain/nil Int, plain/nil/NaN/-0.0 Float, String)
+ie0_a = Array.new(200) { |i| i == 0 ? 777 : i + 1000 }
+ie0_b = Array.new(200) { |i| i == 0 ? 777 : i + 2000 }
+p [:int_e0_hit, ie0_a.intersect?(ie0_b)]
+ie0_na = Array.new(200) { |i| i == 0 ? nil : i + 1000 }
+ie0_nb = Array.new(200) { |i| i == 0 ? nil : i + 2000 }
+ie0_zb = Array.new(200) { |i| i == 0 ? 0 : i + 2000 }
+p [:int_e0_nil, ie0_na.intersect?(ie0_nb), ie0_na.intersect?(ie0_zb), ie0_zb.intersect?(ie0_na)]
+
+fe0_a = Array.new(200) { |i| i == 0 ? 1.5 : (i + 1000).to_f }
+fe0_b = Array.new(200) { |i| i == 0 ? 1.5 : (i + 2000).to_f }
+fe0_mz = Array.new(200) { |i| i == 0 ? -0.0 : (i + 1000).to_f }
+fe0_pz = Array.new(200) { |i| i == 0 ? 0.0 : (i + 2000).to_f }
+p [:flt_e0_hit, fe0_a.intersect?(fe0_b), fe0_mz.intersect?(fe0_pz)]
+fe0_na = Array.new(200) { |i| i == 0 ? nil : (i + 1000).to_f }
+fe0_nb = Array.new(200) { |i| i == 0 ? nil : (i + 2000).to_f }
+p [:flt_e0_nil, fe0_na.intersect?(fe0_nb), fe0_na.intersect?(fe0_pz), fe0_pz.intersect?(fe0_na)]
+
+fe0_nan_a = Array.new(200) { |i| i == 0 ? Float::NAN : (i + 1000).to_f }
+fe0_nan_b = Array.new(200) { |i| i == 0 ? Float::NAN : (i + 2000).to_f }
+p [:flt_e0_nan, fe0_nan_a.intersect?(fe0_b), fe0_nan_a.intersect?(fe0_nb), fe0_nan_a.intersect?(fe0_nan_b)]
+
+se0_a = Array.new(200) { |i| i == 0 ? "hit" : "a#{i}" }
+se0_b = Array.new(200) { |i| i == 0 ? +"hit" : "b#{i}" }
+p [:str_e0_hit, se0_a.intersect?(se0_b)]

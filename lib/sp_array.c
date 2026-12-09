@@ -740,6 +740,12 @@ sp_IntArray*sp_IntArray_intersect(sp_IntArray*a,sp_IntArray*b){SP_GC_ROOT(a);SP_
   for(sp_int i=0;i<a->len;i++){sp_int v=a->data[a->start+i];if(sp_IntArray_include(b,v)&&!sp_IntArray_include(r,v))sp_IntArray_push(r,v);}
   return r;}
 sp_bool sp_IntArray_intersect_p(sp_IntArray*a,sp_IntArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (!b||a->len==0||b->len==0)return 0;
+  if (SP_UNLIKELY(SP_MAY_NIL(a) || SP_MAY_NIL(b))) {
+    sp_oint a0 = sp_IntArray_oget(a, 0), b0 = sp_IntArray_oget(b, 0);
+    if (a0.nil == b0.nil && (a0.nil || a0.v == b0.v)) return 1;
+  } else if (a->data[a->start] == b->data[b->start]) {
+    return 1;
+  }
   sp_IntArray *small = a->len <= b->len ? a : b;
   sp_IntArray *large = a->len <= b->len ? b : a;
   if (sp_setop_hashes(small->len, large->len)) {
@@ -1060,6 +1066,12 @@ sp_FloatArray*sp_FloatArray_intersect(sp_FloatArray*a,sp_FloatArray*b){SP_GC_ROO
   }
   for(sp_int i=0;i<a->len;i++){sp_ofloat v=sp_FloatArray_oget(a,i);if(fa_include_o(b,v)&&!fa_include_o(r,v))sp_FloatArray_push_o(r,v);}return r;}
 sp_bool sp_FloatArray_intersect_p(sp_FloatArray*a,sp_FloatArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (!b||a->len==0||b->len==0)return 0;
+  if (SP_UNLIKELY(SP_MAY_NIL(a) || SP_MAY_NIL(b))) {
+    sp_ofloat a0 = sp_FloatArray_oget(a, 0), b0 = sp_FloatArray_oget(b, 0);
+    if (a0.nil == b0.nil && (a0.nil || a0.v == b0.v)) return 1;
+  } else if (a->data[0] == b->data[0]) {
+    return 1;
+  }
   sp_FloatArray *small = a->len <= b->len ? a : b;
   sp_FloatArray *large = a->len <= b->len ? b : a;
   if (sp_setop_hashes(small->len, large->len)) {
@@ -1390,6 +1402,7 @@ sp_StrArray*sp_StrArray_intersect(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_
   }
   for(sp_int i=0;i<a->len;i++){sp_strelem v=a->data[i];if(sp_StrArray_include_e(b,v)&&!sp_StrArray_include_e(r,v))sp_StrArray_push_e(r,v);}return r;}
 sp_bool sp_StrArray_intersect_p(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (!b||a->len==0||b->len==0)return 0;
+  if (a->data[0] == b->data[0] || sp_str_eq(SP_SEB(a->data[0]), SP_SEB(b->data[0]))) return 1;
   sp_StrArray *small = a->len <= b->len ? a : b;
   sp_StrArray *large = a->len <= b->len ? b : a;
   if (sp_setop_hashes(small->len, large->len)) {

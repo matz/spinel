@@ -1874,6 +1874,34 @@ static int cf_ret_arity(CF *f, int mi);
    splat rest, a nested MultiTargetNode), bound from val (cf_masgn_targets);
    depth bounds the nesting. With pv (cf_masgn_positions: only lefts, one per
    value of an Array of known arity), left i takes pv[i] itself. */
+/* is v, through parentheses, an assignment through a writer (`K.x = v`,
+   `r[i] = v`), whose value is its argument? */
+static int cf_attr_write_value(CF *f, int v) {
+  const NodeTable *nt = f->nt;
+  for (int d = 0; v >= 0 && d < 16 && nt_kind(nt, v) == NK_ParenthesesNode; d++) v = cf_tail(f, nt_ref(nt, v, "body"));
+  return v >= 0 && nt_kind(nt, v) == NK_CallNode && nt_attr_write(nt, v);
+}
+/* every ivar target under the multiple-assignment node mw, at any depth,
+   takes anything */
+static void cf_masgn_ivars_all(CF *f, int mw) {
+  const NodeTable *nt = f->nt;
+  static const char *const parts[] = { "lefts", "rights" };
+  int ts[66], tn = 0;
+  for (int a = 0; a < 2; a++) {
+    int n = 0; const int *xs = nt_arr(nt, mw, parts[a], &n);
+    for (int i = 0; i < n && tn < 64; i++) ts[tn++] = xs[i];
+  }
+  int r = nt_ref(nt, mw, "rest");
+  if (r >= 0 && nt_kind(nt, r) == NK_SplatNode) ts[tn++] = nt_ref(nt, r, "expression");
+  for (int i = 0; i < tn; i++) {
+    int t = ts[i];
+    if (t < 0) continue;
+    if (nt_kind(nt, t) == NK_InstanceVariableTargetNode) {
+      int els[64]; int n = cf_ivar_els(f, t, nt_str(nt, t, "name"), els, 64);
+      for (int j = 0; j < n; j++) cf_all(f, els[j]);
+    } else if (nt_kind(nt, t) == NK_MultiTargetNode) cf_masgn_ivars_all(f, t);
+  }
+}
 static void cf_masgn_targets(CF *f, int mw, int val, int depth, const int *pv) {
   const NodeTable *nt = f->nt;
   static const char *const parts[] = { "lefts", "rights" };
@@ -1906,10 +1934,12 @@ static void cf_masgn_targets(CF *f, int mw, int val, int depth, const int *pv) {
         /* the ivar's slots take what a local in its place would; not while
            to_ary has versions (a redefinition, a removal, ...), whose
            earlier bodies the by-name list does not hold, nor while a
-           method_missing may answer to_ary */
+           method_missing may answer to_ary, nor from an assignment
+           `K.x = v`, whose call takes the writer's returns, not v. A local
+           target misses these (the same before) */
         int els[64]; int n = cf_ivar_els(f, t, nt_str(nt, t, "name"), els, 64);
         CFByName *b = cf_byname(f, "to_ary");
-        if (val < 0 || cf_in_exec_block(f, t) || b->versioned || f->has_mm) { for (int j = 0; j < n; j++) cf_all(f, els[j]); continue; }
+        if (val < 0 || cf_in_exec_block(f, t) || b->versioned || f->has_mm || cf_attr_write_value(f, val)) { for (int j = 0; j < n; j++) cf_all(f, els[j]); continue; }
         int e = cf_entry(f, -(t + 2), "#iv");
         cf_flow(f, val, e);
         cf_load(f, val, e);
@@ -1923,6 +1953,9 @@ static void cf_masgn_targets(CF *f, int mw, int val, int depth, const int *pv) {
         if (val >= 0) { e = cf_entry(f, -(t + 2), "#mt"); cf_flow(f, val, e); cf_load(f, val, e); }
         cf_masgn_targets(f, t, e, depth + 1, NULL);
       }
+      /* (past the bound, the ivars under it take anything, as cf_node
+         leaves them to this walk: cf_masgn_target) */
+      else if (k == NK_MultiTargetNode) cf_masgn_ivars_all(f, t);
     }
   }
   int r = nt_ref(nt, mw, "rest");
@@ -1944,7 +1977,9 @@ static void cf_masgn_targets(CF *f, int mw, int val, int depth, const int *pv) {
 static const int *cf_masgn_positions(CF *f, int mw, int val) {
   const NodeTable *nt = f->nt;
   Compiler *c = f->c;
-  if (val < 0 || nt_kind(nt, val) != NK_CallNode) return NULL;
+  /* (an assignment's value is its argument, whatever the writer returns;
+     a block's break hands the call another value) */
+  if (val < 0 || nt_kind(nt, val) != NK_CallNode || nt_attr_write(nt, val) || nt_ref(nt, val, "block") >= 0) return NULL;
   int ln = 0, rn = 0;
   nt_arr(nt, mw, "lefts", &ln);
   nt_arr(nt, mw, "rights", &rn);

@@ -972,6 +972,59 @@ ssize_t sp_io_rbuf_getline(sp_File *f, char **buf, size_t *cap) {
   return (ssize_t)len;
 }
 
+/* As sp_io_rbuf_getline for any single-byte delimiter, returning a GC-allocated
+   String directly (with optional chomp). A short record already in rbuf is
+   copied via a stack buffer so no malloc/free occurs; a longer record grows in
+   GC memory so parks and Thread#raise/#kill cannot leak C heap memory. */
+char *sp_io_rbuf_getdelim_str(sp_File *f, int delim, int chomp) {
+  SP_GC_ROOT(f);
+  char *acc = NULL;
+  SP_GC_ROOT_STR(acc);
+  size_t len = 0, acap = 0;
+  for (;;) {
+    sp_io_rlock(f);
+    size_t avail = f->rlen - f->rpos;
+    char *nl = avail ? (char *)memchr(f->rbuf + f->rpos, delim, avail) : NULL;
+    size_t take = nl ? (size_t)(nl - (f->rbuf + f->rpos)) + 1 : avail;
+    if (!len && nl && take <= 512) {
+      char sb[512];
+      memcpy(sb, f->rbuf + f->rpos, take);
+      f->rpos += take;
+      sp_io_runlock(f);
+      size_t n = take;
+      if (chomp && n && (unsigned char)sb[n - 1] == (unsigned char)delim) {
+        n--;
+        if (delim == '\n' && n && sb[n - 1] == '\r') n--;
+      }
+      char *r = sp_str_alloc(n);
+      if (n) memcpy(r, sb, n);
+      return r;
+    }
+    if (take && len + take + 1 > acap) {
+      sp_io_runlock(f);
+      size_t nc = acap * 2 > len + take + 1 ? acap * 2 : len + take + 1;
+      if (nc < 256) nc = 256;
+      char *na = sp_str_alloc(nc);
+      if (len) memcpy(na, acc, len);
+      acc = na;
+      acap = nc;
+      continue;
+    }
+    if (take) { memcpy(acc + len, f->rbuf + f->rpos, take); f->rpos += take; len += take; }
+    sp_io_runlock(f);
+    if (nl || !sp_io_rbuf_fill(f)) break;
+  }
+  if (!len) return NULL;
+  size_t n = len;
+  if (chomp && n && (unsigned char)acc[n - 1] == (unsigned char)delim) {
+    n--;
+    if (delim == '\n' && n && acc[n - 1] == '\r') n--;
+  }
+  char *r = sp_str_alloc(n);
+  if (n) memcpy(r, acc, n);
+  return r;
+}
+
 /* As fgets: up to size - 1 bytes, through a "\n", NUL-terminated; NULL at
    the end of the stream with nothing read. */
 char *sp_io_rbuf_fgets(sp_File *f, char *buf, int size) {

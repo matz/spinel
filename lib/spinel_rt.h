@@ -7268,8 +7268,59 @@ double sp_lgamma_pos(double x);
 sp_PolyArray *sp_math_lgamma(double x);
 /* O(1): the array steps past its first element (sp_PolyArray in sp_alloc.h) */
 static sp_RbVal sp_PolyArray_shift(sp_PolyArray *a) { if (SP_UNLIKELY(!a)) sp_nil_recv("shift"); if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY); return sp_box_nil(); }if (a->len <= 0) return sp_box_nil(); sp_RbVal v = a->data[0]; if (SP_LIKELY(a->head < INT32_MAX)) { a->data++; a->cap--; a->head++; a->len--; } else memmove(a->data, a->data+1, (size_t)(--a->len)*sizeof(sp_RbVal)); return v; }
-static sp_RbVal sp_PolyArray_delete_at(sp_PolyArray *a, sp_int i) { if (SP_UNLIKELY(!a)) sp_nil_recv("delete_at"); if (i < 0) i += a->len; if (i < 0 || i >= a->len) return sp_box_nil(); if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY); return sp_box_nil(); } sp_RbVal v = a->data[i]; for (sp_int j = i; j < a->len - 1; j++) a->data[j] = a->data[j+1]; a->len--; return v; }
-static void sp_PolyArray_insert(sp_PolyArray *a, sp_int i, sp_RbVal v) {sp_gc_wb((void*)a);  if (SP_UNLIKELY(!a)) sp_nil_recv("insert"); if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY); return; } sp_int orig = i; if (i < 0) i += a->len + 1; if (i < 0) sp_raise_cls("IndexError", sp_sprintf("index %lld too small for array; minimum: %lld", (long long)orig, (long long)(-(a->len + 1)))); while (i > a->len) sp_PolyArray_push(a, sp_box_nil()); /* CRuby pads with nils past the end */ sp_PolyArray_push(a, sp_box_nil()); for (sp_int j = a->len - 1; j > i; j--) a->data[j] = a->data[j-1]; a->data[i] = v; }
+static inline void sp_PolyArray_ensure_cap(sp_PolyArray *a, sp_int need) {
+  if (need <= a->cap) return;
+  if (a->head > 0) {
+    SP_ARR_REBASE(a);
+    if (need <= a->cap) return;
+  }
+  sp_int nc = (a->cap <= (INTPTR_MAX - 1) / 2) ? (a->cap * 2 + 1) : need;
+  if (nc < need) nc = need;
+  sp_PolyArray_grow_to(a, nc);
+}
+static sp_RbVal sp_PolyArray_delete_at(sp_PolyArray *a, sp_int i) {
+  if (SP_UNLIKELY(!a)) sp_nil_recv("delete_at");
+  if (i < 0) i += a->len;
+  if (i < 0 || i >= a->len) return sp_box_nil();
+  if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY); return sp_box_nil(); }
+  sp_RbVal v = a->data[i];
+  if (i == 0 && a->len > 1 && SP_LIKELY(a->head < INT32_MAX)) {
+    a->data++; a->cap--; a->head++; a->len--;
+    return v;
+  }
+  sp_int tail = a->len - i - 1;
+  if (tail > 0) memmove(a->data + i, a->data + i + 1, (size_t)tail * sizeof(sp_RbVal));
+  a->len--;
+  return v;
+}
+static void sp_PolyArray_insert(sp_PolyArray *a, sp_int i, sp_RbVal v) {
+  if (SP_UNLIKELY(!a)) sp_nil_recv("insert");
+  if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY); return; }
+  sp_int orig = i;
+  if (i < 0) i += a->len + 1;
+  if (i < 0) sp_raise_cls("IndexError", sp_sprintf("index %lld too small for array; minimum: %lld", (long long)orig, (long long)(-(a->len + 1))));
+  sp_gc_wb((void *)a);
+  if (i == 0 && a->head > 0) {
+    a->data--; a->cap++; a->head--; a->len++;
+    a->data[0] = v;
+    return;
+  }
+  if (i >= a->len) {
+    if (i > SP_ARY_MAX_SIZE - 1) sp_ary_size_too_big();
+    sp_int newlen = i + 1;
+    sp_PolyArray_ensure_cap(a, newlen);
+    sp_RbVal nilv = sp_box_nil();
+    for (sp_int k = a->len; k < i; k++) a->data[k] = nilv;
+    a->data[i] = v;
+    a->len = newlen;
+    return;
+  }
+  if (a->len >= SP_ARY_MAX_SIZE) sp_ary_size_too_big();
+  sp_PolyArray_ensure_cap(a, a->len + 1);
+  memmove(a->data + i + 1, a->data + i, (size_t)(a->len - i) * sizeof(sp_RbVal));
+  a->data[i] = v;
+  a->len++;
+}
 /* Array#delete(v): removes every element sp_poly_eq to v, returns the
    last one (nil if none). Was missing for TY_POLY_ARRAY -- only TY_INT_ARRAY/
    TY_STR_ARRAY had it -- which blocked the array-backed Set package's
@@ -11304,15 +11355,10 @@ static sp_RbVal sp_poly_arr_shuffle(sp_RbVal v) {
   sp_PolyArray_shuffle_bang(r);
   return sp_box_poly_array(r);
 }
+sp_RbVal sp_poly_sample_n_core(sp_RbVal v, sp_int n, sp_Random *g);
 static sp_RbVal sp_poly_arr_sample_n(sp_RbVal v, sp_int n) {
   sp_poly_ary_chk(v, "sample", 0);
-  if (n < 0) sp_raise_cls("ArgumentError", "negative sample number");
-  SP_GC_ROOT_RBVAL(v);
-  sp_PolyArray *r = sp_PolyArray_dup(sp_poly_to_a_arr(v));
-  SP_GC_ROOT(r);
-  sp_PolyArray_shuffle_bang(r);
-  if (n > r->len) n = r->len;
-  return sp_box_poly_array(sp_PolyArray_slice(r, 0, n));
+  return sp_poly_sample_n_core(v, n, NULL);
 }
 /* The member array of a Struct read out of a container, through the generated
    per-class dispatch (sp_obj_struct_values_fn), nil for any other value. Not the

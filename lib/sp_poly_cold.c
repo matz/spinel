@@ -3632,7 +3632,6 @@ sp_PolyArray *sp_poly_product(sp_RbVal *arrs, sp_int n) {
     sp_PolyArray_push(conv, sp_box_poly_array(pa));
     arrs[i] = sp_box_poly_array(pa);
   }
-  sp_PolyArray *res = sp_PolyArray_new(); SP_GC_ROOT(res);
   sp_int total = 1;
   for (sp_int i = 0; i < n; i++) {
     sp_int len = sp_poly_arr_len(arrs[i]);
@@ -3642,7 +3641,10 @@ sp_PolyArray *sp_poly_product(sp_RbVal *arrs, sp_int n) {
     if (total > INTPTR_MAX / len) sp_raise_cls("RangeError", "too big to product");
     total *= len;
   }
-  if (total <= 0) return res;
+  if (total <= 0) return sp_PolyArray_new();
+  if (total > SP_ARY_MAX_SIZE || (uintmax_t)total > SIZE_MAX / sizeof(sp_RbVal)) sp_ary_size_too_big();
+  sp_PolyArray *res = sp_PolyArray_new_cap(total); SP_GC_ROOT(res);
+  while (SP_UNLIKELY(res->cap < total)) sp_PolyArray_grow_to(res, total);
   /* small stack buffer for the odometer, heap only for an implausibly large
      arity -- avoids a calloc that a raise/longjmp from the loop would leak. */
   sp_int idx_stack[16];
@@ -3656,10 +3658,13 @@ sp_PolyArray *sp_poly_product(sp_RbVal *arrs, sp_int n) {
   }
   sp_PolyArray *tuple = NULL; SP_GC_ROOT(tuple);
   for (sp_int t = 0; t < total; t++) {
-    tuple = sp_PolyArray_new();
+    tuple = n > SP_POLYARR_INLINE ? sp_PolyArray_new_cap(n) : sp_PolyArray_new();
     for (sp_int i = 0; i < n; i++)
-      sp_PolyArray_push(tuple, sp_poly_arr_get(arrs[i], idx[i]));
-    sp_PolyArray_push(res, sp_box_poly_array(tuple));
+      tuple->data[i] = sp_poly_arr_get(arrs[i], idx[i]);
+    tuple->len = n;
+    sp_gc_wb((void *)res);
+    res->data[t] = sp_box_poly_array(tuple);
+    res->len = t + 1;
     for (sp_int i = n - 1; i >= 0; i--) {
       if (++idx[i] < sp_poly_arr_len(arrs[i])) break;
       idx[i] = 0;
@@ -6369,17 +6374,8 @@ sp_RbVal sp_poly_delete_at(sp_RbVal v, sp_int i) {
         sp_strelem r = sp_StrArray_delete_at_e((sp_StrArray *)v.v.p, i);
         return r ? SP_SEBOX(r) : sp_box_nil();
       }
-      case SP_BUILTIN_POLY_ARRAY: {
-        sp_PolyArray *a = (sp_PolyArray *)v.v.p;
-        sp_int i2 = i < 0 ? i + a->len : i;
-        if (i2 < 0 || i2 >= a->len) return sp_box_nil();
-        if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY); return sp_box_nil(); }
-        sp_RbVal r = a->data[i2];
-        memmove(a->data + i2, a->data + i2 + 1,
-                (size_t)(a->len - i2 - 1) * sizeof(sp_RbVal));
-        a->len--;
-        return r;
-      }
+      case SP_BUILTIN_POLY_ARRAY:
+        return sp_PolyArray_delete_at((sp_PolyArray *)v.v.p, i);
       case SP_BUILTIN_PTR_ARRAY: {
         sp_PtrArray *a = (sp_PtrArray *)v.v.p;
         sp_int i2 = i < 0 ? i + a->len : i;
@@ -8518,6 +8514,8 @@ sp_RbVal sp_poly_hash_foreign_miss(sp_RbVal recv, sp_RbVal key) {
   }
 }
 
+static sp_StrArray *sp_poly_str_arr_new_cap(sp_int n);
+
 sp_RbVal sp_poly_insert_n(sp_RbVal v, sp_int i, sp_PolyArray *xs) {
   sp_int n = xs->len;
   if (sp_rbval_is_string(v) || sp_poly_is_strbuf(v)) {
@@ -8544,31 +8542,96 @@ sp_RbVal sp_poly_insert_n(sp_RbVal v, sp_int i, sp_PolyArray *xs) {
      the first goes in */
   if (v.v.p == (void *)xs) xs = sp_PolyArray_dup(xs);
   SP_GC_ROOT(xs);
-  for (sp_int k = 0; k < n; k++) v = sp_poly_insert(v, i + k, xs->data[k]);
-  return v;
+  switch (v.cls_id) {
+    case SP_BUILTIN_POLY_ARRAY: {
+      sp_PolyArray *a = (sp_PolyArray *)v.v.p;
+      sp_int alen = a->len;
+      sp_gc_wb((void *)a);
+      if (i == 0 && (sp_int)a->head >= n) {
+        a->data -= n; a->cap += n; a->head -= (int32_t)n; a->len += n;
+        memcpy(a->data, xs->data, (size_t)n * sizeof(sp_RbVal));
+        return v;
+      }
+      if (i >= alen) {
+        if (i > SP_ARY_MAX_SIZE - n) sp_ary_size_too_big();
+        sp_int newlen = i + n;
+        sp_PolyArray_ensure_cap(a, newlen);
+        sp_RbVal nilv = sp_box_nil();
+        for (sp_int k = alen; k < i; k++) a->data[k] = nilv;
+        memcpy(a->data + i, xs->data, (size_t)n * sizeof(sp_RbVal));
+        a->len = newlen;
+      } else {
+        if (n > SP_ARY_MAX_SIZE - alen) sp_ary_size_too_big();
+        sp_int newlen = alen + n;
+        sp_PolyArray_ensure_cap(a, newlen);
+        memmove(a->data + i + n, a->data + i, (size_t)(alen - i) * sizeof(sp_RbVal));
+        memcpy(a->data + i, xs->data, (size_t)n * sizeof(sp_RbVal));
+        a->len = newlen;
+      }
+      return v;
+    }
+    case SP_BUILTIN_INT_ARRAY: {
+      sp_IntArray *tmp = sp_IntArray_new_cap(n); SP_GC_ROOT(tmp);
+      for (sp_int k = 0; k < n; k++) sp_IntArray_push_o(tmp, sp_poly_elem_i(xs->data[k]));
+      sp_IntArray_splice_o((sp_IntArray *)v.v.p, i, 0, tmp);
+      return v;
+    }
+    case SP_BUILTIN_FLT_ARRAY: {
+      sp_FloatArray *tmp = sp_FloatArray_new_cap(n); SP_GC_ROOT(tmp);
+      for (sp_int k = 0; k < n; k++) sp_FloatArray_push_o(tmp, sp_poly_elem_f(xs->data[k]));
+      sp_FloatArray_splice_o((sp_FloatArray *)v.v.p, i, 0, tmp);
+      return v;
+    }
+    case SP_BUILTIN_STR_ARRAY: {
+      sp_StrArray *tmp = sp_poly_str_arr_new_cap(n); SP_GC_ROOT(tmp);
+      for (sp_int k = 0; k < n; k++) sp_StrArray_push_e(tmp, sp_poly_elem_e(xs->data[k]));
+      sp_StrArray_splice((sp_StrArray *)v.v.p, i, 0, tmp->data, tmp->len);
+      return v;
+    }
+    case SP_BUILTIN_PTR_ARRAY: {
+      sp_PolyArray *p = sp_PtrArray_to_poly((sp_PtrArray *)v.v.p); SP_GC_ROOT(p);
+      (void)sp_poly_insert_n(sp_box_poly_array(p), i, xs);
+      sp_poly_arr_writeback(v, p);
+      return v;
+    }
+    default:
+      for (sp_int k = 0; k < n; k++) v = sp_poly_insert(v, i + k, xs->data[k]);
+      return v;
+  }
 }
 
 sp_PolyArray *sp_poly_zip_n(sp_RbVal a, sp_PolyArray *ops) {
   SP_GC_ROOT_RBVAL(a);
   SP_GC_ROOT(ops);
-  sp_PolyArray *r = sp_PolyArray_new();
-  SP_GC_ROOT(r);
   /* Convert each operand once: sp_zip_arg raises CRuby's TypeError for one
      that answers no :each, and every row reads the conversion again. */
-  sp_PolyArray *cols = sp_PolyArray_new();
+  sp_PolyArray *cols = ops->len > 0 ? sp_PolyArray_new_cap(ops->len) : sp_PolyArray_new();
   SP_GC_ROOT(cols);
   for (sp_int j = 0; j < ops->len; j++)
     sp_PolyArray_push(cols, sp_box_poly_array(sp_zip_arg(ops->data[j])));
   sp_int n = sp_poly_arr_len(a);
+  sp_PolyArray *r = n > 0 ? sp_PolyArray_new_cap(n) : sp_PolyArray_new();
+  SP_GC_ROOT(r);
+  n = sp_poly_arr_len(a);
+  while (SP_UNLIKELY(r->cap < n)) sp_PolyArray_grow_to(r, n);
+  sp_PolyArray *row = NULL;
+  SP_GC_ROOT(row);
   for (sp_int i = 0; i < n; i++) {
-    sp_PolyArray *row = sp_PolyArray_new();
-    SP_GC_ROOT(row);
-    sp_PolyArray_push(row, sp_poly_each_elem(a, i));
-    for (sp_int j = 0; j < cols->len; j++) {
+    sp_int ncols = cols->len;
+    row = (ncols + 1 > SP_POLYARR_INLINE) ? sp_PolyArray_new_cap(ncols + 1) : sp_PolyArray_new();
+    sp_RbVal first = sp_poly_each_elem(a, i);
+    sp_gc_wb((void *)row);
+    ncols = cols->len;
+    while (SP_UNLIKELY(row->cap < ncols + 1)) sp_PolyArray_grow_to(row, ncols + 1);
+    row->data[0] = first;
+    for (sp_int j = 0; j < ncols; j++) {
       sp_PolyArray *cj = (sp_PolyArray *)cols->data[j].v.p;
-      sp_PolyArray_push(row, (cj && i < cj->len) ? cj->data[i] : sp_box_nil());
+      row->data[j + 1] = (cj && i < cj->len) ? cj->data[i] : sp_box_nil();
     }
-    sp_PolyArray_push(r, sp_box_poly_array(row));
+    row->len = ncols + 1;
+    sp_gc_wb((void *)r);
+    r->data[i] = sp_box_poly_array(row);
+    r->len = i + 1;
   }
   return r;
 }
@@ -11325,20 +11388,175 @@ sp_RbVal sp_poly_values_at_n(sp_RbVal recv, sp_int n, const sp_RbVal *keys) {
   return sp_box_poly_array(out);
 }
 
-sp_RbVal sp_poly_sample_n_r(sp_RbVal a, sp_int n, sp_Random *g) {
-  if (n < 0) sp_raise_cls("ArgumentError", "negative sample number");
-  sp_RbVal cp = sp_poly_dup(a, 0); SP_GC_ROOT_RBVAL(cp);
-  sp_int len = sp_poly_length(cp);
-  if (n > len) n = len;
-  for (sp_int i = 0; i < n; i++) {
-    sp_int j = i + sp_Random_rand_int(g, len - i);
-    sp_RbVal x = sp_poly_arr_get(cp, i); SP_GC_ROOT_RBVAL(x);
-    sp_RbVal y = sp_poly_arr_get(cp, j); SP_GC_ROOT_RBVAL(y);
-    sp_poly_arr_set(cp, i, y);
-    sp_poly_arr_set(cp, j, x);
+static void sp_poly_copy_arr_elems(sp_RbVal v, sp_RbVal *dst, sp_int len) {
+  if (len <= 0) return;
+  if (v.tag == SP_TAG_OBJ && v.v.p) {
+    switch (v.cls_id) {
+      case SP_BUILTIN_POLY_ARRAY: {
+        sp_PolyArray *ar = (sp_PolyArray *)v.v.p;
+        sp_int n = len < ar->len ? len : ar->len;
+        if (n > 0) memcpy(dst, ar->data, (size_t)n * sizeof(sp_RbVal));
+        for (sp_int i = n; i < len; i++) dst[i] = sp_box_nil();
+        return;
+      }
+      case SP_BUILTIN_INT_ARRAY: {
+        sp_IntArray *ar = (sp_IntArray *)v.v.p;
+        sp_int n = len < ar->len ? len : ar->len;
+        if (SP_UNLIKELY(ar->nilbits)) {
+          for (sp_int i = 0; i < n; i++) dst[i] = sp_IntArray_box_elem(ar, i);
+        } else {
+          const sp_int *d = ar->data + ar->start;
+          for (sp_int i = 0; i < n; i++) dst[i] = sp_box_int(d[i]);
+        }
+        for (sp_int i = n; i < len; i++) dst[i] = sp_box_nil();
+        return;
+      }
+      case SP_BUILTIN_SYM_ARRAY: {
+        sp_IntArray *ar = (sp_IntArray *)v.v.p;
+        sp_int n = len < ar->len ? len : ar->len;
+        const sp_int *d = ar->data + ar->start;
+        for (sp_int i = 0; i < n; i++) dst[i] = sp_box_sym((sp_sym)d[i]);
+        for (sp_int i = n; i < len; i++) dst[i] = sp_box_nil();
+        return;
+      }
+      case SP_BUILTIN_FLT_ARRAY: {
+        sp_FloatArray *ar = (sp_FloatArray *)v.v.p;
+        sp_int n = len < ar->len ? len : ar->len;
+        if (SP_UNLIKELY(ar->nilbits)) {
+          for (sp_int i = 0; i < n; i++) dst[i] = sp_FloatArray_box_elem(ar, i);
+        } else {
+          const sp_float *d = ar->data;
+          for (sp_int i = 0; i < n; i++) dst[i] = sp_box_float(d[i]);
+        }
+        for (sp_int i = n; i < len; i++) dst[i] = sp_box_nil();
+        return;
+      }
+      case SP_BUILTIN_STR_ARRAY: {
+        sp_StrArray *ar = (sp_StrArray *)v.v.p;
+        sp_int n = len < ar->len ? len : ar->len;
+        for (sp_int i = 0; i < n; i++) dst[i] = SP_SEBOX(ar->data[i]);
+        for (sp_int i = n; i < len; i++) dst[i] = sp_box_nil();
+        return;
+      }
+      case SP_BUILTIN_PTR_ARRAY: {
+        sp_PtrArray *ar = (sp_PtrArray *)v.v.p;
+        sp_int n = len < ar->len ? len : ar->len;
+        for (sp_int i = 0; i < n; i++) dst[i] = sp_PtrArray_get_box(ar, i);
+        for (sp_int i = n; i < len; i++) dst[i] = sp_box_nil();
+        return;
+      }
+      default: break;
+    }
   }
-  sp_PolyArray *r = sp_poly_to_a_arr(cp); SP_GC_ROOT(r);
-  return sp_box_poly_array(sp_PolyArray_slice(r, 0, n));
+  for (sp_int i = 0; i < len; i++) dst[i] = sp_poly_arr_get(v, i);
+}
+
+typedef struct { sp_int key; sp_int val; } sp_sample_slot;
+static inline size_t sp_sample_hash(sp_int x) {
+  uint64_t u = (uint64_t)x;
+  u ^= u >> 33;
+  u *= 0xff51afd7ed558ccdULL;
+  u ^= u >> 33;
+  return (size_t)u;
+}
+static inline sp_int sp_sample_rand_below(sp_Random *g, sp_int bound) {
+  return g ? sp_Random_rand_int(g, bound) : sp_krand_below(bound);
+}
+
+sp_RbVal sp_poly_sample_n_core(sp_RbVal v, sp_int k, sp_Random *g) {
+  if (k < 0) sp_raise_cls("ArgumentError", "negative sample number");
+  SP_GC_ROOT_RBVAL(v);
+  SP_GC_ROOT(g);
+  if (!(v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)))
+    v = sp_box_poly_array(sp_poly_to_a_arr(v));
+  sp_int len = sp_poly_arr_len(v);
+  if (k > len) k = len;
+  if (k == 0 || len == 0) return sp_box_poly_array(sp_PolyArray_new());
+  if (k == 1) {
+    sp_PolyArray *r = sp_PolyArray_new();
+    len = sp_poly_arr_len(v);
+    if (len <= 0) return sp_box_poly_array(r);
+    r->data[0] = sp_poly_arr_get(v, sp_sample_rand_below(g, len));
+    r->len = 1;
+    return sp_box_poly_array(r);
+  }
+  if (k == 2) {
+    sp_PolyArray *r = sp_PolyArray_new();
+    len = sp_poly_arr_len(v);
+    if (len <= 0) return sp_box_poly_array(r);
+    sp_int j0 = sp_sample_rand_below(g, len);
+    r->data[0] = sp_poly_arr_get(v, j0);
+    if (len == 1) { r->len = 1; return sp_box_poly_array(r); }
+    sp_int j1 = 1 + sp_sample_rand_below(g, len - 1);
+    if (j1 == j0) j1 = 0;
+    r->data[1] = sp_poly_arr_get(v, j1);
+    r->len = 2;
+    return sp_box_poly_array(r);
+  }
+  if (k <= len / 3) {
+    /* O(k) sparse Fisher-Yates (virtual swap map): exact uniform distribution,
+       exact k RNG draws, zero full-array copy, bit-exact with partial FY. */
+    sp_PolyArray *r = sp_PolyArray_new_cap(k); SP_GC_ROOT(r);
+    len = sp_poly_arr_len(v);
+    if (k > len) k = len;
+    if (k <= 0) return sp_box_poly_array(r);
+    while (SP_UNLIKELY(r->cap < k)) sp_PolyArray_grow_to(r, k);
+    if ((size_t)k > SIZE_MAX / (2 * sizeof(sp_sample_slot))) sp_oom_die();
+    size_t cap = 16, need = (size_t)k * 2;
+    while (cap < need) {
+      if (cap > SIZE_MAX / (2 * sizeof(sp_sample_slot))) sp_oom_die();
+      cap <<= 1;
+    }
+    sp_sample_slot stack_tbl[64];
+    sp_sample_slot *tbl = cap <= 64 ? stack_tbl
+                          : (sp_sample_slot *)sp_pl_alloc(cap * sizeof(sp_sample_slot));
+    if (!tbl) sp_oom_die();
+    for (size_t s = 0; s < cap; s++) tbl[s].key = -1;
+    size_t mask = cap - 1;
+    for (sp_int i = 0; i < k; i++) {
+      sp_int j = i + sp_sample_rand_below(g, len - i);
+      sp_int val_j = j;
+      size_t sj = sp_sample_hash(j) & mask;
+      while (tbl[sj].key != -1) {
+        if (tbl[sj].key == j) { val_j = tbl[sj].val; break; }
+        sj = (sj + 1) & mask;
+      }
+      r->data[i] = sp_poly_arr_get(v, val_j);
+      if (j != i) {
+        sp_int val_i = i;
+        size_t si = sp_sample_hash(i) & mask;
+        while (tbl[si].key != -1) {
+          if (tbl[si].key == i) { val_i = tbl[si].val; break; }
+          si = (si + 1) & mask;
+        }
+        tbl[sj].key = j;
+        tbl[sj].val = val_i;
+      }
+    }
+    r->len = k;
+    if (tbl != stack_tbl) sp_pl_free(tbl);
+    return sp_box_poly_array(r);
+  }
+  /* Larger k: single pre-sized copy + partial k-step Fisher-Yates + in-place shrink. */
+  sp_PolyArray *r = sp_PolyArray_new_cap(len); SP_GC_ROOT(r);
+  len = sp_poly_arr_len(v);
+  if (k > len) k = len;
+  if (k <= 0 || len <= 0) return sp_box_poly_array(r);
+  while (SP_UNLIKELY(r->cap < len)) sp_PolyArray_grow_to(r, len);
+  sp_poly_copy_arr_elems(v, r->data, len);
+  r->len = len;
+  for (sp_int i = 0; i < k; i++) {
+    sp_int j = i + sp_sample_rand_below(g, len - i);
+    sp_RbVal t = r->data[i];
+    r->data[i] = r->data[j];
+    r->data[j] = t;
+  }
+  r->len = k;
+  return sp_box_poly_array(r);
+}
+
+sp_RbVal sp_poly_sample_n_r(sp_RbVal a, sp_int n, sp_Random *g) {
+  return sp_poly_sample_n_core(a, n, g);
 }
 
 sp_RbVal sp_poly_str_aset_key(sp_RbVal v, sp_RbVal key, sp_RbVal val) {
@@ -13650,9 +13868,14 @@ sp_PolyArray *sp_poly_to_poly_array(sp_RbVal v) {
      the source, the pool handed the block on, and the copy read a different
      object. The early return above stays free of the root. */
   SP_GC_ROOT_RBVAL(v);
-  sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
   sp_int n = sp_poly_arr_len(v);
-  for (sp_int i = 0; i < n; i++) sp_PolyArray_push(r, sp_poly_arr_get(v, i));
+  sp_PolyArray *r = n > 0 ? sp_PolyArray_new_cap(n) : sp_PolyArray_new();
+  n = sp_poly_arr_len(v);
+  while (SP_UNLIKELY(r->cap < n)) sp_PolyArray_grow_to(r, n);
+  if (n > 0) {
+    sp_poly_copy_arr_elems(v, r->data, n);
+    r->len = n;
+  }
   return r;
 }
 
@@ -13760,16 +13983,21 @@ sp_PolyArray *sp_PolyArray_replace_from(sp_PolyArray *dst, sp_RbVal src) {
   if (SP_UNLIKELY(!dst)) sp_nil_recv("replace");
   SP_GC_ROOT(dst);
   SP_GC_ROOT_RBVAL(src);
-  if (src.tag == SP_TAG_OBJ && src.v.p == (void *)dst) return dst;
   if (dst->frozen) { sp_raise_frozen_array_at(dst, SP_BUILTIN_POLY_ARRAY); return dst; }
-  { sp_int n = sp_poly_arr_len(src);
-    dst->len = 0;
-    for (sp_int i = 0; i < n; i++) sp_PolyArray_push(dst, sp_poly_arr_get(src, i)); }
+  if (src.tag == SP_TAG_OBJ && src.v.p == (void *)dst) return dst;
+  sp_gc_wb((void *)dst);
+  sp_int n = sp_poly_arr_len(src);
+  dst->len = 0;
+  if (dst->head > 0) SP_ARR_REBASE(dst);
+  if (n > 0) {
+    if (n > dst->cap) sp_PolyArray_grow_to(dst, n);
+    sp_poly_copy_arr_elems(src, dst->data, n);
+    dst->len = n;
+  }
   return dst;
 }
 
 void sp_PolyArray_uniq_eql_bang(sp_PolyArray *a) {
-  sp_gc_wb((void *)a);
   if (SP_UNLIKELY(!a)) sp_nil_recv("uniq!");
   if (a->frozen) sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY);
   if (a->len <= 1) return;
@@ -13777,8 +14005,15 @@ void sp_PolyArray_uniq_eql_bang(sp_PolyArray *a) {
   sp_PolyArray *u = sp_PolyArray_uniq(a); SP_GC_ROOT(u);
   if (u->len == a->len) return;
   if (a->frozen) sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY);
+  sp_gc_wb((void *)a);
   a->len = 0;
-  for (sp_int i = 0; i < u->len; i++) sp_PolyArray_push(a, u->data[i]);
+  if (a->head > 0) SP_ARR_REBASE(a);
+  sp_int n = u->len;
+  if (n > 0) {
+    if (n > a->cap) sp_PolyArray_grow_to(a, n);
+    memcpy(a->data, u->data, (size_t)n * sizeof(sp_RbVal));
+    a->len = n;
+  }
 }
 
 sp_PolyArray *sp_PolyArray_flatten(sp_PolyArray *a) {
@@ -15171,7 +15406,21 @@ sp_PolyArray *sp_kernel_array(sp_RbVal x) {
   return r;
 }
 SP_NOINLINE SP_COLD void sp_PolyArray_set_cold(sp_PolyArray *a, sp_int i, sp_RbVal v) { if (!a) return; sp_gc_wb((void*)a); if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY); return; } sp_int orig=i; if (i < 0) i += a->len; if (i < 0) sp_raise_cls("IndexError", sp_sprintf("index %lld too small for array; minimum: %lld",(long long)orig,(long long)-a->len)); if (i > a->len) { /* a gap fills with nil, as in every typed array (#3615) */ sp_RbVal _nil = sp_box_nil(); while (a->len < i) sp_PolyArray_push(a, _nil); } if (i == a->len) { sp_PolyArray_push(a, v); return; } a->data[i] = v; }
-sp_PolyArray *sp_PolyArray_slice(sp_PolyArray *a, sp_int start, sp_int len) { SP_GC_ROOT(a); if (start < 0) start += a->len; if (start < 0) start = 0; sp_PolyArray *b = sp_PolyArray_new(); if (start >= a->len || len <= 0) return b; if (len > a->len - start) len = a->len - start; for (sp_int i = 0; i < len; i++) sp_PolyArray_push(b, a->data[start + i]); return b; }
+sp_PolyArray *sp_PolyArray_slice(sp_PolyArray *a, sp_int start, sp_int len) {
+  SP_GC_ROOT(a);
+  if (start < 0) start += a->len;
+  if (start < 0) start = 0;
+  if (start >= a->len || len <= 0) return sp_PolyArray_new();
+  if (len > a->len - start) len = a->len - start;
+  sp_PolyArray *b = sp_PolyArray_new_cap(len);
+  if (SP_UNLIKELY(start >= a->len)) return b;
+  if (SP_UNLIKELY(len > a->len - start)) len = a->len - start;
+  if (len > 0) {
+    memcpy(b->data, a->data + start, (size_t)len * sizeof(sp_RbVal));
+    b->len = len;
+  }
+  return b;
+}
 sp_PolyArray *sp_PolyArray_slice_range(sp_PolyArray *a, sp_int start, sp_int end_, sp_int excl) { if (end_ < 0) end_ += a->len; if (start < 0) start += a->len; if (start < 0 || start > a->len) return NULL; /* a start outside [-len, len] is nil (#4524) */ sp_int n = end_ - start + (excl ? 0 : 1); if (n < 0) n = 0; return sp_PolyArray_slice(a, start, n); }
 sp_RbVal sp_bm_call_boxed(void *m, sp_int n) {
   sp_int slots[16];
@@ -15214,35 +15463,112 @@ sp_PolyArray *sp_PolyArray_permutation(sp_PolyArray *a, sp_int k) {
   sp_poly_permutation_recur(a, k, used, acc, out);
   return out;
 }
-sp_PolyArray *sp_PolyArray_dup(sp_PolyArray *a) { if (!a) return NULL; SP_GC_ROOT(a); sp_PolyArray *b = sp_PolyArray_new(); for (sp_int i = 0; i < a->len; i++) sp_PolyArray_push(b, a->data[i]); return b; }
-sp_PolyArray *sp_PolyArray_entries(sp_PolyArray *a) { if (SP_UNLIKELY(!a)) sp_nil_recv("entries"); return sp_PolyArray_dup(a); }
-sp_PolyArray *sp_PolyArray_replace(sp_PolyArray *dst, sp_PolyArray *src) { if (SP_UNLIKELY(!dst)) sp_nil_recv("replace"); if (!src) return dst; if (dst == src) return dst; if (dst->frozen) { sp_raise_frozen_array_at(dst, SP_BUILTIN_POLY_ARRAY); return dst; } dst->len = 0; for (sp_int i = 0; i < src->len; i++) sp_PolyArray_push(dst, src->data[i]); return dst; }
-sp_PolyArray *sp_PolyArray_concat_into(sp_PolyArray *a, sp_RbVal other) {
+sp_PolyArray *sp_PolyArray_dup(sp_PolyArray *a) {
+  if (!a) return NULL;
   SP_GC_ROOT(a);
+  sp_PolyArray *b = a->len > 0 ? sp_PolyArray_new_cap(a->len) : sp_PolyArray_new();
+  while (SP_UNLIKELY(b->cap < a->len)) sp_PolyArray_grow_to(b, a->len);
+  if (a->len > 0) {
+    memcpy(b->data, a->data, (size_t)a->len * sizeof(sp_RbVal));
+    b->len = a->len;
+  }
+  return b;
+}
+sp_PolyArray *sp_PolyArray_entries(sp_PolyArray *a) { if (SP_UNLIKELY(!a)) sp_nil_recv("entries"); return sp_PolyArray_dup(a); }
+sp_PolyArray *sp_PolyArray_replace(sp_PolyArray *dst, sp_PolyArray *src) {
+  if (SP_UNLIKELY(!dst)) sp_nil_recv("replace");
+  if (dst->frozen) { sp_raise_frozen_array_at(dst, SP_BUILTIN_POLY_ARRAY); return dst; }
+  if (!src || dst == src) return dst;
+  sp_gc_wb((void *)dst);
+  dst->len = 0;
+  if (dst->head > 0) SP_ARR_REBASE(dst);
+  sp_int n = src->len;
+  if (n > 0) {
+    if (n > dst->cap) sp_PolyArray_grow_to(dst, n);
+    memcpy(dst->data, src->data, (size_t)n * sizeof(sp_RbVal));
+    dst->len = n;
+  }
+  return dst;
+}
+sp_PolyArray *sp_PolyArray_concat_into(sp_PolyArray *a, sp_RbVal other) {
+  if (!a) return a;
+  if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY); return a; }
   sp_int n = sp_poly_arr_len(other);
-  for (sp_int i = 0; i < n; i++) sp_PolyArray_push(a, sp_poly_arr_get(other, i));
+  if (n <= 0) return a;
+  if (n > SP_ARY_MAX_SIZE - a->len) sp_ary_size_too_big();
+  sp_gc_wb((void *)a);
+  sp_int alen = a->len;
+  sp_PolyArray_ensure_cap(a, alen + n);
+  if (other.tag == SP_TAG_OBJ && other.cls_id == SP_BUILTIN_POLY_ARRAY && other.v.p == (void *)a) {
+    memcpy(a->data + alen, a->data, (size_t)n * sizeof(sp_RbVal));
+  } else {
+    sp_poly_copy_arr_elems(other, a->data + alen, n);
+  }
+  a->len = alen + n;
   return a;
 }
-sp_PolyArray *sp_PolyArray_concat(sp_PolyArray *a, sp_PolyArray *b) { SP_GC_ROOT(a); SP_GC_ROOT(b); sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r); if (SP_UNLIKELY(!a)) sp_nil_recv("+"); for (sp_int i = 0; i < a->len; i++) sp_PolyArray_push(r, a->data[i]); if (b) for (sp_int i = 0; i < b->len; i++) sp_PolyArray_push(r, b->data[i]); return r; }
+sp_PolyArray *sp_PolyArray_concat(sp_PolyArray *a, sp_PolyArray *b) {
+  if (SP_UNLIKELY(!a)) sp_nil_recv("+");
+  SP_GC_ROOT(a); SP_GC_ROOT(b);
+  sp_int an = a->len, bn = b ? b->len : 0;
+  if (bn > SP_ARY_MAX_SIZE - an) sp_ary_size_too_big();
+  sp_int total = an + bn;
+  sp_PolyArray *r = total > 0 ? sp_PolyArray_new_cap(total) : sp_PolyArray_new();
+  an = a->len; bn = b ? b->len : 0;
+  if (bn > SP_ARY_MAX_SIZE - an) sp_ary_size_too_big();
+  total = an + bn;
+  while (SP_UNLIKELY(r->cap < total)) sp_PolyArray_grow_to(r, total);
+  if (an > 0) memcpy(r->data, a->data, (size_t)an * sizeof(sp_RbVal));
+  if (bn > 0) memcpy(r->data + an, b->data, (size_t)bn * sizeof(sp_RbVal));
+  r->len = total;
+  return r;
+}
 sp_PolyArray *sp_poly_array_repeat(sp_RbVal a, sp_int n) {
   if (n < 0) sp_raise_cls("ArgumentError", "negative argument");
   SP_GC_ROOT_RBVAL(a);
   sp_PolyArray *src = sp_poly_to_poly_array(a); SP_GC_ROOT(src);
-  sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
   sp_int len = src ? src->len : 0;
   n = sp_ary_times_chk(n, len);
-  for (sp_int k = 0; k < n; k++)
-    for (sp_int i = 0; i < len; i++) sp_PolyArray_push(r, src->data[i]);
+  if (n == 0 || len == 0) return sp_PolyArray_new();
+  sp_int total = n * len;
+  sp_PolyArray *r = sp_PolyArray_new_cap(total);
+  len = src->len;
+  if (len == 0) return r;
+  n = sp_ary_times_chk(n, len);
+  total = n * len;
+  while (SP_UNLIKELY(r->cap < total)) sp_PolyArray_grow_to(r, total);
+  memcpy(r->data, src->data, (size_t)len * sizeof(sp_RbVal));
+  sp_int filled = len;
+  while (filled < total) {
+    sp_int chunk = filled <= total - filled ? filled : total - filled;
+    memcpy(r->data + filled, r->data, (size_t)chunk * sizeof(sp_RbVal));
+    filled += chunk;
+  }
+  r->len = total;
   return r;
 }
 sp_PtrArray *sp_PolyArray_to_obj_ptr(sp_PolyArray *a) {
+  if (!a || a->len <= 0) return sp_PtrArray_new();
   SP_GC_ROOT(a);
-  sp_PtrArray *r = sp_PtrArray_new(); SP_GC_ROOT(r);
-  for (sp_int i = 0; a && i < a->len; i++)
+  sp_PtrArray *r = sp_PtrArray_new_cap(a->len); SP_GC_ROOT(r);
+  for (sp_int i = 0; i < a->len; i++)
     sp_PtrArray_push(r, a->data[i].tag == SP_TAG_OBJ ? a->data[i].v.p : NULL);
   return r;
 }
-sp_PolyArray *sp_PolyArray_append_all(sp_PolyArray *a, sp_PolyArray *b) { if (SP_UNLIKELY(!a)) sp_nil_recv("concat"); if (!b) return a; SP_GC_ROOT(a); SP_GC_ROOT(b); sp_int bn = b->len; if (a == b) { /* self-concat: a push may realloc a->data, dangling b->data (same buffer) -- snapshot b first. */ sp_PolyArray *bc = sp_PolyArray_new(); SP_GC_ROOT(bc); for (sp_int i = 0; i < bn; i++) sp_PolyArray_push(bc, b->data[i]); b = bc; } for (sp_int i = 0; i < bn; i++) sp_PolyArray_push(a, b->data[i]); return a; }
+sp_PolyArray *sp_PolyArray_append_all(sp_PolyArray *a, sp_PolyArray *b) {
+  if (SP_UNLIKELY(!a)) sp_nil_recv("concat");
+  if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY); return a; }
+  if (!b || b->len <= 0) return a;
+  sp_int alen = a->len, bn = b->len;
+  if (bn > SP_ARY_MAX_SIZE - alen) sp_ary_size_too_big();
+  sp_gc_wb((void *)a);
+  sp_PolyArray_ensure_cap(a, alen + bn);
+  /* Self-concat (a == b): ensure_cap already rebased/grew a to >= 2 * alen,
+     and [0..alen-1] is disjoint from [alen..2*alen-1], so no temp copy needed. */
+  memcpy(a->data + alen, b->data, (size_t)bn * sizeof(sp_RbVal));
+  a->len = alen + bn;
+  return a;
+}
 sp_int sp_PolyArray_rindex(sp_PolyArray *a, sp_RbVal v) { if (SP_UNLIKELY(!a)) sp_nil_recv("rindex"); for (sp_int i = a->len - 1; i >= 0; i--) if (sp_poly_rb_equal(a->data[i], v)) return i; return -1; }
 sp_oint sp_poly_arr_index_val(sp_RbVal a, sp_RbVal v, int rev) {
   sp_int n = sp_poly_arr_len(a);
@@ -15430,8 +15756,33 @@ sp_PolyArray *sp_PolyArray_sum_concat(sp_PolyArray *a, sp_RbVal init) {
   for (sp_int i = 0; i < a->len; i++) sp_PolyArray_flatten_into_n(r, a->data[i], 1);
   return r;
 }
-sp_PolyArray *sp_PolyArray_from_int_array(sp_IntArray *a) { SP_GC_ROOT(a); sp_PolyArray *p = sp_PolyArray_new(); if (!a) return p; for (sp_int i = 0; i < a->len; i++) sp_PolyArray_push(p, sp_IntArray_box_elem(a, i)); p->frozen = a->frozen; return p; }
-sp_PolyArray *sp_PolyArray_from_str_array(sp_StrArray *a) { SP_GC_ROOT(a); sp_PolyArray *p = sp_PolyArray_new(); if (!a) return p; for (sp_int i = 0; i < a->len; i++) sp_PolyArray_push(p, SP_SEBOX(a->data[i])); p->frozen = a->frozen; return p; }
+sp_PolyArray *sp_PolyArray_from_int_array(sp_IntArray *a) {
+  if (!a) return sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  sp_PolyArray *p = a->len > 0 ? sp_PolyArray_new_cap(a->len) : sp_PolyArray_new();
+  sp_int n = a->len;
+  while (SP_UNLIKELY(p->cap < n)) sp_PolyArray_grow_to(p, n);
+  if (SP_UNLIKELY(a->nilbits)) {
+    for (sp_int i = 0; i < n; i++) p->data[i] = sp_IntArray_box_elem(a, i);
+  } else {
+    const sp_int *d = a->data + a->start;
+    for (sp_int i = 0; i < n; i++) p->data[i] = sp_box_int(d[i]);
+  }
+  p->len = n;
+  p->frozen = a->frozen;
+  return p;
+}
+sp_PolyArray *sp_PolyArray_from_str_array(sp_StrArray *a) {
+  if (!a) return sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  sp_PolyArray *p = a->len > 0 ? sp_PolyArray_new_cap(a->len) : sp_PolyArray_new();
+  sp_int n = a->len;
+  while (SP_UNLIKELY(p->cap < n)) sp_PolyArray_grow_to(p, n);
+  for (sp_int i = 0; i < n; i++) p->data[i] = SP_SEBOX(a->data[i]);
+  p->len = n;
+  p->frozen = a->frozen;
+  return p;
+}
 SP_NORETURN void sp_scan_bad_pattern(sp_RbVal pat) {
   const char *n = pat.tag == SP_TAG_NIL ? "nil" : pat.tag == SP_TAG_BOOL ? (pat.v.b ? "true" : "false")
                 : sp_poly_class_name(pat);
@@ -15459,10 +15810,46 @@ sp_PolyArray *sp_scan_boxed_poly(const char *s, sp_RbVal pat) {
   }
   sp_scan_bad_pattern(pat);
 }
-sp_PolyArray *sp_PolyArray_from_float_array(sp_FloatArray *a) { SP_GC_ROOT(a); sp_PolyArray *p = sp_PolyArray_new(); if (!a) return p; for (sp_int i = 0; i < a->len; i++) sp_PolyArray_push(p, sp_FloatArray_box_elem(a, i)); p->frozen = a->frozen; return p; }
-sp_StrArray *sp_StrArray_from_poly_array(sp_PolyArray *a) { sp_StrArray *r = sp_StrArray_new(); if (!a) return r; SP_GC_ROOT(a); SP_GC_ROOT(r); for (sp_int i = 0; i < a->len; i++) sp_StrArray_push_e(r, sp_String_new_shared(sp_poly_to_s(a->data[i]))); return r; }
-sp_IntArray *sp_IntArray_from_poly_array(sp_PolyArray *a) { sp_IntArray *r = sp_IntArray_new(); if (!a) return r; SP_GC_ROOT(a); SP_GC_ROOT(r); for (sp_int i = 0; i < a->len; i++) sp_IntArray_push_o(r, sp_unbox_oint(a->data[i])); return r; }
-sp_FloatArray *sp_FloatArray_from_poly_array(sp_PolyArray *a) { sp_FloatArray *r = sp_FloatArray_new(); if (!a) return r; SP_GC_ROOT(a); SP_GC_ROOT(r); for (sp_int i = 0; i < a->len; i++) sp_FloatArray_push_o(r, sp_unbox_ofloat(a->data[i])); return r; }
+sp_PolyArray *sp_PolyArray_from_float_array(sp_FloatArray *a) {
+  if (!a) return sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  sp_PolyArray *p = a->len > 0 ? sp_PolyArray_new_cap(a->len) : sp_PolyArray_new();
+  sp_int n = a->len;
+  while (SP_UNLIKELY(p->cap < n)) sp_PolyArray_grow_to(p, n);
+  if (SP_UNLIKELY(a->nilbits)) {
+    for (sp_int i = 0; i < n; i++) p->data[i] = sp_FloatArray_box_elem(a, i);
+  } else {
+    const sp_float *d = a->data;
+    for (sp_int i = 0; i < n; i++) p->data[i] = sp_box_float(d[i]);
+  }
+  p->len = n;
+  p->frozen = a->frozen;
+  return p;
+}
+sp_StrArray *sp_StrArray_from_poly_array(sp_PolyArray *a) {
+  if (!a) return sp_StrArray_new();
+  SP_GC_ROOT(a);
+  sp_StrArray *r = a->len > 0 ? sp_poly_str_arr_new_cap(a->len) : sp_StrArray_new();
+  SP_GC_ROOT(r);
+  for (sp_int i = 0; i < a->len; i++) sp_StrArray_push_e(r, sp_String_new_shared(sp_poly_to_s(a->data[i])));
+  return r;
+}
+sp_IntArray *sp_IntArray_from_poly_array(sp_PolyArray *a) {
+  if (!a) return sp_IntArray_new();
+  SP_GC_ROOT(a);
+  sp_IntArray *r = a->len > 0 ? sp_IntArray_new_cap(a->len) : sp_IntArray_new();
+  SP_GC_ROOT(r);
+  for (sp_int i = 0; i < a->len; i++) sp_IntArray_push_o(r, sp_unbox_oint(a->data[i]));
+  return r;
+}
+sp_FloatArray *sp_FloatArray_from_poly_array(sp_PolyArray *a) {
+  if (!a) return sp_FloatArray_new();
+  SP_GC_ROOT(a);
+  sp_FloatArray *r = a->len > 0 ? sp_FloatArray_new_cap(a->len) : sp_FloatArray_new();
+  SP_GC_ROOT(r);
+  for (sp_int i = 0; i < a->len; i++) sp_FloatArray_push_o(r, sp_unbox_ofloat(a->data[i]));
+  return r;
+}
 void sp_PolyArray_reverse_bang(sp_PolyArray *a) {sp_gc_wb((void*)a);  if (SP_UNLIKELY(!a)) sp_nil_recv("reverse!");if (a->frozen) {sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY);return;} for (sp_int i = 0, j = a->len - 1; i < j; i++, j--) { sp_RbVal t = a->data[i]; a->data[i] = a->data[j]; a->data[j] = t; } }
 void sp_PolyArray_shuffle_bang(sp_PolyArray *a) {sp_gc_wb((void*)a);  if (SP_UNLIKELY(!a)) sp_nil_recv("shuffle!");if (a->frozen) {sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY);return;} for (sp_int i = a->len - 1; i > 0; i--) { sp_int j = sp_krand_below(i + 1); sp_RbVal t = a->data[i]; a->data[i] = a->data[j]; a->data[j] = t; } }
 sp_RbVal sp_poly_reverse(sp_RbVal v) {
@@ -15505,9 +15892,14 @@ sp_int sp_nmin_cmp(sp_RbVal a, sp_RbVal b, int rev) {
   return rev ? -r : r;
 }
 sp_PolyArray *sp_ptr_array_box(sp_PtrArray *a, int cls_id) {
-  sp_PolyArray *p = sp_PolyArray_new(); SP_GC_ROOT(p);
-  if (a) for (sp_int i = 0; i < a->len; i++)
-    sp_PolyArray_push(p, sp_box_nullable_obj(a->data[i], cls_id));
+  if (!a || a->len <= 0) return sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  sp_PolyArray *p = sp_PolyArray_new_cap(a->len);
+  sp_int n = a->len;
+  while (SP_UNLIKELY(p->cap < n)) sp_PolyArray_grow_to(p, n);
+  for (sp_int i = 0; i < n; i++)
+    p->data[i] = sp_box_nullable_obj(a->data[i], cls_id);
+  p->len = n;
   return p;
 }
 void sp_PtrArray_sort_obj_bang(sp_PtrArray *a, int cls_id) {sp_gc_wb((void*)a); 
@@ -15545,18 +15937,31 @@ sp_PolyArray *sp_PolyArray_sort_by_first(sp_PolyArray *a) {
   SP_GC_ROOT(a);
   sp_PolyArray *b = sp_PolyArray_dup(a); SP_GC_ROOT(b);
   if (b && b->len > 1) { sp_sort_ctx x = { 0, sp_box_nil(), sp_box_nil() }; _sp_poly_msort(b, _sp_poly_first_cmp, &x); }
-  sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
-  for (sp_int i = 0; b && i < b->len; i++) sp_PolyArray_push(r, sp_poly_arr_get(b->data[i], 1));
+  if (!b || b->len <= 0) return sp_PolyArray_new();
+  sp_PolyArray *r = sp_PolyArray_new_cap(b->len); SP_GC_ROOT(r);
+  sp_int n = b->len;
+  while (SP_UNLIKELY(r->cap < n)) sp_PolyArray_grow_to(r, n);
+  for (sp_int i = 0; i < n; i++) r->data[i] = sp_poly_arr_get(b->data[i], 1);
+  r->len = n;
   return r;
 }
 sp_PolyArray *sp_PolyArray_by_keys_ck(sp_PolyArray *elems, sp_PolyArray *keys) {
   SP_GC_ROOT(elems); SP_GC_ROOT(keys);
   sp_int n = elems->len;
-  sp_IntArray *idx = sp_IntArray_new(); SP_GC_ROOT(idx);
-  for (sp_int i = 0; i < n; i++) sp_IntArray_push(idx, i);
+  if (n <= 0) return sp_PolyArray_new();
+  sp_IntArray *idx = sp_IntArray_new_cap(n); SP_GC_ROOT(idx);
+  for (sp_int i = 0; i < n; i++) idx->data[i] = i;
+  idx->len = n;
   sp_sort_idx_by_poly_ck(idx->data + idx->start, keys->data, n);
-  sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
-  for (sp_int i = 0; i < n; i++) sp_PolyArray_push(r, elems->data[sp_IntArray_get(idx, i)]);
+  sp_PolyArray *r = sp_PolyArray_new_cap(n); SP_GC_ROOT(r);
+  while (SP_UNLIKELY(r->cap < n)) sp_PolyArray_grow_to(r, n);
+  const sp_int *id = idx->data + idx->start;
+  sp_int elen = elems->len;
+  for (sp_int i = 0; i < n; i++) {
+    sp_int j = id[i];
+    r->data[i] = (j >= 0 && j < elen) ? elems->data[j] : sp_box_nil();
+  }
+  r->len = n;
   return r;
 }
 sp_RbVal sp_PolyArray_uniq_bangq(sp_PolyArray *a) {

@@ -8484,7 +8484,8 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
      the optcarrot CPU opcode dispatch (~256 whens); the poly if-chain made
      sp_poly_eq ~50% of runtime. */
   if (pred >= 0 && (pt == TY_POLY || pt == TY_INT) && nw > 0 && (g_case_scrut_oint != t || pt == TY_INT)) {
-    int all_int = 1;
+    int all_int = 1, nlab = 0, caplab = 0;
+    long long *lab_v = NULL;
     for (int w = 0; w < nw && all_int; w++) {
       int wc = 0; const int *conds = nt_arr(nt, whens[w], "conditions", &wc);
       if (wc == 0) { all_int = 0; break; }
@@ -8494,8 +8495,17 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
            parser keeps as a bignum -- carries a placeholder `value` and is
            no switch label */
         if (ck != NK_IntegerNode || nt_str(nt, conds[j], "bigval")) { all_int = 0; break; }
+        /* a label met twice (`when 1 ... when 1`) is two C case labels of
+           one value, which C rejects: the if-else form below takes the
+           first, as Ruby does (as emit_case_expr bails) */
+        long long v = (long long)nt_int(nt, conds[j], "value", 0);
+        for (int d = 0; d < nlab && all_int; d++) if (lab_v[d] == v) all_int = 0;
+        if (!all_int) break;
+        SP_VEC_ENSURE(lab_v, caplab, nlab + 1, 16);
+        lab_v[nlab++] = v;
       }
     }
+    free(lab_v);
     /* A C switch can't host a Ruby `break` that targets the enclosing loop
        (C break exits the switch, not the loop). If any arm breaks the loop,
        fall through to the if-else form below where break works correctly. */
@@ -23614,6 +23624,11 @@ static int emit_stmt_or_defer_as(Compiler *c, int st, Buf *b, int indent, int ta
       defer_done(c, &dm);
       return 1;
     }
+    /* (refused again: the try above's record stands for it) */
+    for (int i = n1; i < g_ndiags; i++) { free((char *)g_diags[i].file); free((char *)g_diags[i].msg); }
+    g_ndiags = n1;
+    g_stmt_deferrals = sd1;
+    g_deferred_diags = dd1;
     /* the statement may be the value of a statement expression (the last
        one of a block spliced as a find's condition), so the raise keeps a
        value of its type: void there does not compile */

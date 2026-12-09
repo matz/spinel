@@ -15751,6 +15751,35 @@ static void emit_obj_is_data(Compiler *c, Buf *b) {
   buf_puts(b, "    default: return 0;\n  }\n}\n");
 }
 
+/* Dispatch kind for instantiated Data class i in sp_obj_with: skips classes
+   with a user `def with` (handled by ordinary poly dispatch). */
+enum { OWK_NONE = 0, OWK_PLAIN, OWK_VENTRY, OWK_KW_INIT };
+static int obj_with_class_kind(Compiler *c, int i, int *out_mi) {
+  if (out_mi) *out_mi = -1;
+  if (!c->classes[i].is_data || !c->classes[i].instantiated ||
+      call_target(c, -1, i, "with", CT_METHODS, NULL) >= 0) return OWK_NONE;
+  int ventry = cplan_init_poly_entry(c, i);
+  if (ventry >= 0 && c->scopes[ventry].reachable && !c->scopes[ventry].yields &&
+      c->scopes[ventry].rest_idx >= 0 && c->scopes[ventry].kwrest_idx >= 0) {
+    if (out_mi) *out_mi = ventry;
+    return OWK_VENTRY;
+  }
+  int scust = cplan_hook_target(c, -1, i, "initialize", NULL);
+  if (scust < 0 || !c->scopes[scust].reachable) return OWK_PLAIN;
+  Scope *m = &c->scopes[scust];
+  if (m->yields || m->rest_idx >= 0 || m->kwrest_idx >= 0) return OWK_NONE;
+  for (int j = 0; j < m->nparams; j++) {
+    if (!m->pnames[j] || !callee_param_is_declared_kwarg(c, m, m->pnames[j])) return OWK_NONE;
+    LocalVar *p = scope_local(m, m->pnames[j]);
+    if (p && p->is_cell) return OWK_NONE;
+  }
+  if (out_mi) *out_mi = scust;
+  return OWK_KW_INIT;
+}
+static int obj_with_class_ok(Compiler *c, int i) {
+  return obj_with_class_kind(c, i, NULL) != OWK_NONE;
+}
+
 static void emit_obj_with_dispatch(Compiler *c, Buf *b) {
   if (!g_gen_obj_with) return;
   buf_puts(b, "static sp_RbVal sp_obj_with(sp_RbVal v, sp_RbVal ov) {\n");
@@ -15759,59 +15788,161 @@ static void emit_obj_with_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "  switch (v.cls_id) {\n");
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
-    if (!ci->is_data || !ci->instantiated) continue;
-    /* A custom `initialize` gives sp_X_new the init's own param signature (not
-       one-per-member), and #with must not re-run it -- skip; poly #with on such
-       a Data falls through to NoMethodError (rare). */
-    int scust = cplan_hook_target(c, -1, i, "initialize", NULL);
-    if (scust >= 0 && c->scopes[scust].reachable) continue;
-    int idx = i;
-    buf_printf(b, "    case %d: {\n", idx);
-    buf_printf(b, "      sp_%s *o = (sp_%s *)v.v.p; (void)o;\n", ci->c_name, ci->c_name);
-    /* a key no member takes is CRuby's ArgumentError, naming each as its
-       #inspect writes it, a key of another kind its TypeError, as on a typed
-       receiver: a `**hash` can carry either */
-    buf_puts(b, "      if (sp_poly_length(ov) > 0) (void)sp_kw_splat_check(ov, (const char *const[]){");
-    for (int j = 0; j < ci->nmembers; j++) buf_printf(b, "%s\"%s\"", j ? ", " : "", ci->ivars[j] + 1);
-    if (ci->nmembers == 0) buf_puts(b, "\"\"");
-    buf_printf(b, "}, %d, (const unsigned char[]){", ci->nmembers);
-    for (int j = 0; j < ci->nmembers; j++) buf_puts(b, j ? ", 1" : "1");
-    if (ci->nmembers == 0) buf_puts(b, "0");
-    buf_puts(b, "}, 1);\n");
-    /* A member with a nil bit takes its value and its nil, from `ov` or
-       from the receiver, through an oint temp: the constructor clears every
-       nil byte, so they are set after it */
-    for (int j = 0; j < ci->nmembers; j++) {
-      if (!ivar_has_nilbit(c, i, j)) continue;
-      TyKind mt = ci->ivar_types[j];
-      const char *iv = ci->ivars[j] + 1;
-      char nb[128]; ivar_nilbit_test(c, i, j, "o->", nb, sizeof nb);
-      buf_printf(b, "      %s _n%d = ({ sp_bool _f; sp_RbVal _pv = sp_poly_with_member(ov, \"%s\", &_f); "
-                    "_f ? %s(_pv) : (%s){ o->iv_%s, %s }; });\n",
-                 oint_ctype(mt), j, iv, oint_unbox(mt), oint_ctype(mt), iv_c(iv), nb);
+    int mi = -1, kind = obj_with_class_kind(c, i, &mi);
+    if (kind == OWK_NONE) continue;
+    if (kind == OWK_VENTRY) {
+      buf_printf(b, "    case %d: {\n      sp_%s *o = (sp_%s *)v.v.p; (void)o;", i, ci->c_name, ci->c_name);
+      int tn = emit_data_with_entry_body(c, i, &c->scopes[mi], "o", "ov", b);
+      buf_printf(b, "\n      return sp_box_obj(_t%d, %d);\n    }\n", tn, i);
+      continue;
     }
-    buf_printf(b, "      sp_%s *_r = sp_%s_new(", ci->c_name, ci->c_name);
-    for (int j = 0; j < ci->nmembers; j++) {
-      TyKind mt = ci->ivar_types[j];
-      const char *iv = ci->ivars[j] + 1;   /* sym key */
-      const char *ivf = iv_c(iv);           /* C field id */
-      if (j) buf_puts(b, ", ");
-      if (ivar_has_nilbit(c, i, j)) { buf_printf(b, "_n%d.v", j); continue; }
-      /* a per-member statement-expr with its OWN found flag: sp_X_new's args
-         evaluate in unspecified order, so a shared flag would race. */
-      buf_printf(b, "({ sp_bool _f; sp_RbVal _pv = sp_poly_with_member(ov, \"%s\", &_f); _f ? ", iv);
-      Buf ub; memset(&ub, 0, sizeof ub); emit_unbox_text_h(c, mt, repr_ivar_is_handle(mt), "_pv", &ub);
-      buf_puts(b, ub.p ? ub.p : "_pv"); free(ub.p);
-      buf_printf(b, " : o->iv_%s; })", ivf);
+    if (kind == OWK_KW_INIT) {
+      Scope *m = &c->scopes[mi];
+      buf_printf(b, "    case %d: {\n", i);
+      buf_printf(b, "      sp_%s *o = (sp_%s *)v.v.p; (void)o;\n", ci->c_name, ci->c_name);
+      /* Required non-member keywords not in ov -> missing keyword; members not
+         accepted by initialize, plus keys in ov not accepted by initialize (or
+         non-Symbol keys) -> unknown keyword. */
+      int nmiss_req = 0;
+      for (int j = 0; j < m->nparams; j++) {
+        const char *pn = m->pnames[j];
+        char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", pn);
+        if ((m->pdefault && m->pdefault[j] >= 0) || comp_member_index(ci, ivn) >= 0) continue;
+        nmiss_req++;
+      }
+      if (nmiss_req) {
+        buf_puts(b, "      { char _mb[512] = \"\"; size_t _ml = 0; int _mc = 0;\n");
+        for (int j = 0; j < m->nparams; j++) {
+          const char *pn = m->pnames[j];
+          char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", pn);
+          if ((m->pdefault && m->pdefault[j] >= 0) || comp_member_index(ci, ivn) >= 0) continue;
+          char ki[300]; kw_key_inspect(pn, 1, ki, sizeof ki);
+          buf_printf(b, "        { sp_bool _f = 0; (void)sp_poly_hash_probe(ov, sp_box_sym(sp_sym_intern(\"%s\")), &_f); "
+                        "if (!_f) { int _w = snprintf(_mb + _ml, sizeof _mb - _ml, \"%%s%%s\", _mc ? \", \" : \"\", ", pn);
+          emit_str_literal(b, ki);
+          buf_puts(b, "); if (_w > 0) _ml = _ml + (size_t)_w < sizeof _mb ? _ml + (size_t)_w : sizeof _mb - 1; _mc++; } }\n");
+        }
+        buf_puts(b, "        if (_mc) sp_raise_kw_error(\"missing\", _mc, _mb); }\n");
+      }
+      char unk_mem[512] = ""; int nunk_mem = 0;
+      for (int j = 0; j < ci->nmembers; j++) {
+        if (callee_param_is_declared_kwarg(c, m, ci->ivars[j] + 1)) continue;
+        char iv[300]; kw_key_inspect(ci->ivars[j] + 1, 1, iv, sizeof iv);
+        kw_names_add(unk_mem, sizeof unk_mem, &nunk_mem, iv);
+      }
+      buf_puts(b, "      { char _ub[512] = \"\"; size_t _ul = 0; int _uc = 0;\n");
+      if (nunk_mem) {
+        buf_puts(b, "        { int _w = snprintf(_ub, sizeof _ub, \"%s\", ");
+        emit_str_literal(b, unk_mem);
+        buf_printf(b, "); if (_w > 0) _ul = (size_t)_w < sizeof _ub ? (size_t)_w : sizeof _ub - 1; _uc = %d; }\n", nunk_mem);
+      }
+      buf_puts(b, "        for (sp_int _j = 0, _n = sp_poly_length(ov); _j < _n; _j++) {\n"
+                  "          sp_RbVal _k, _v; sp_poly_hash_pair(ov, _j, &_k, &_v);\n"
+                  "          int _ok = _k.tag == SP_TAG_SYM && (0");
+      for (int j = 0; j < m->nparams; j++)
+        buf_printf(b, " || (sp_sym)_k.v.i == sp_sym_intern(\"%s\")", m->pnames[j]);
+      for (int j = 0; j < ci->nmembers; j++)
+        if (!callee_param_is_declared_kwarg(c, m, ci->ivars[j] + 1))
+          buf_printf(b, " || (sp_sym)_k.v.i == sp_sym_intern(\"%s\")", ci->ivars[j] + 1);
+      buf_puts(b, ");\n"
+                  "          if (!_ok) { const char *_ks = sp_poly_inspect(_k); "
+                  "int _w = snprintf(_ub + _ul, sizeof _ub - _ul, \"%s%s\", _uc ? \", \" : \"\", _ks); "
+                  "if (_w > 0) _ul = _ul + (size_t)_w < sizeof _ub ? _ul + (size_t)_w : sizeof _ub - 1; _uc++; }\n"
+                  "        }\n"
+                  "        if (_uc) sp_raise_kw_error(\"unknown\", _uc, _ub); }\n");
+      int use_alloc = ctor_needs_self_defaults(c, mi, 0);
+      int tn = -1;
+      char *self_txt = NULL;
+      const char *sv_cs = g_ctor_self, *sv_csd = g_ctor_self_deref;
+      if (use_alloc) {
+        buf_puts(b, "      ");
+        tn = ctor_alloc_decl(c, i, NULL, b);
+        buf_puts(b, "\n");
+        self_txt = ctor_self_text(c, i, mi, tn);
+        g_ctor_self = self_txt;
+        g_ctor_self_deref = "->";
+      }
+      int uid = ++g_tmp, ren_base = g_nren;
+      for (int j = 0; j < m->nparams; j++) {
+        const char *pn = m->pnames[j];
+        LocalVar *p = scope_local(m, pn);
+        Repr pr = p ? repr_of_slot(c, p) : (Repr){ .as_ty = TY_POLY };
+        TyKind pt = pr.as_ty == TY_UNKNOWN ? TY_POLY : pr.as_ty;
+        int pt_h = pr.handle;
+        char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", pn);
+        int mi_idx = comp_member_index(ci, ivn);
+        buf_puts(b, "      ");
+        if (slot_is_oint(p)) buf_puts(b, oint_ctype(pt));
+        else emit_ctype_h(c, pt, pt_h, b);
+        buf_printf(b, " lv__ow%d_%d = ({ sp_bool _f = 0; sp_RbVal _pv = sp_poly_hash_probe(ov, sp_box_sym(sp_sym_intern(\"%s\")), &_f); _f ? ",
+                   uid, j, pn);
+        if (pt == TY_POLY) buf_puts(b, "_pv");
+        else if (slot_is_oint(p)) buf_printf(b, "%s(_pv)", oint_unbox(pt));
+        else emit_unbox_text_h(c, pt, pt_h, "_pv", b);
+        buf_puts(b, " : ");
+        if (mi_idx >= 0) {
+          char fld[300]; snprintf(fld, sizeof fld, "o->iv_%s", iv_c(ci->ivars[mi_idx] + 1));
+          TyKind mt = ci->ivar_types[mi_idx];
+          int mt_h = repr_ivar_is_handle(mt);
+          if (pt == TY_POLY) {
+            if (mt == TY_POLY) buf_puts(b, fld);
+            else emit_member_boxed_text(c, ci, mi_idx, "o->", fld, b);
+          } else if (mt == TY_POLY) {
+            if (slot_is_oint(p)) buf_printf(b, "%s(%s)", oint_unbox(pt), fld);
+            else emit_unbox_text_h(c, pt, pt_h, fld, b);
+          } else if (slot_is_oint(p) && mt == TY_NIL) {
+            buf_puts(b, oint_nil(pt));
+          } else if (slot_is_oint(p) && ivar_has_nilbit(c, i, mi_idx)) {
+            char nb[128]; ivar_nilbit_test(c, i, mi_idx, "o->", nb, sizeof nb);
+            buf_printf(b, "(%s ? %s : %s(%s))", nb, oint_nil(pt), oint_of(pt), fld);
+          } else if (slot_is_oint(p)) {
+            buf_printf(b, "%s(%s)", oint_of(pt), fld);
+          } else if (mt == pt && mt_h == pt_h) {
+            buf_puts(b, fld);
+          } else {
+            Buf bx = {0};
+            emit_member_boxed_text(c, ci, mi_idx, "o->", fld, &bx);
+            emit_unbox_text_h(c, pt, pt_h, bx.p ? bx.p : "sp_box_nil()", b);
+            free(bx.p);
+          }
+        } else {
+          /* emit_obj_with_dispatch runs with g_pre == NULL; capture any hoisted
+             prelude inside the `: ` branch so it never dereferences NULL and
+             runs only when the keyword is omitted. */
+          Buf dpre = {0}, dval = {0};
+          CgPre svp = cg_pre_enter(&dpre, 0);
+          emit_arg_or_default(c, m, j, -1, &dval);
+          cg_pre_leave(svp);
+          if (dpre.p && dpre.p[0]) buf_printf(b, "({ %s %s; })", dpre.p, dval.p ? dval.p : "0");
+          else buf_puts(b, dval.p ? dval.p : "0");
+          free(dpre.p); free(dval.p);
+        }
+        buf_puts(b, "; });\n");
+        if (!slot_is_oint(p) && ty_gc_holds_refs(c, pt)) {
+          char ln[48]; snprintf(ln, sizeof ln, "lv__ow%d_%d", uid, j);
+          buf_puts(b, "      "); emit_gc_root_var_refs_h(c, pt, pt_h, ln, b); buf_puts(b, "\n");
+        }
+        if (g_nren < MAX_RENAME) ren_push(pn, "_ow%d_%d", uid, j);
+      }
+      g_nren = ren_base;
+      g_ctor_self = sv_cs; g_ctor_self_deref = sv_csd;
+      if (use_alloc) {
+        buf_printf(b, "      %s(%s", mc_method(c, m), self_txt);
+        for (int j = 0; j < m->nparams; j++) buf_printf(b, ", lv__ow%d_%d", uid, j);
+        if (m->blk_param && m->blk_param[0] && !m->yields) buf_puts(b, ", NULL");
+        buf_printf(b, ");\n      sp_gc_freeze(_t%d);\n      return sp_box_obj(_t%d, %d);\n    }\n", tn, tn, i);
+        free(self_txt);
+      } else {
+        buf_printf(b, "      sp_%s *_r = sp_%s_new(", ci->c_name, ci->c_name);
+        for (int j = 0; j < m->nparams; j++) buf_printf(b, "%slv__ow%d_%d", j ? ", " : "", uid, j);
+        if (m->blk_param && m->blk_param[0] && !m->yields) buf_printf(b, "%sNULL", m->nparams ? ", " : "");
+        buf_printf(b, ");\n      return sp_box_obj(_r, %d);\n    }\n", i);
+      }
+      continue;
     }
-    buf_puts(b, ");\n");
-    for (int j = 0; j < ci->nmembers; j++) {
-      if (!ivar_has_nilbit(c, i, j)) continue;
-      char nf[32], dst[128]; snprintf(nf, sizeof nf, "_n%d.nil", j);
-      ivar_nilbit_assign(c, i, j, "_r->", nf, dst, sizeof dst);
-      buf_printf(b, "      %s;\n", dst);
-    }
-    buf_printf(b, "      return sp_box_obj(_r, %d);\n    }\n", idx);
+    buf_printf(b, "    case %d: {\n      sp_%s *o = (sp_%s *)v.v.p; (void)o;", i, ci->c_name, ci->c_name);
+    int tn = emit_data_with_plain_poly(c, i, "o", "ov", 0, b);
+    buf_printf(b, "\n      return sp_box_obj(_t%d, %d);\n    }\n", tn, i);
   }
   buf_puts(b, "    default: sp_raise_cls(\"NoMethodError\", sp_sprintf(\"undefined method 'with' for %s\", sp_poly_class_name(v))); return sp_box_nil();\n  }\n}\n");
 }
@@ -18047,13 +18178,18 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
       buf_puts(b, ";"); }
     buf_printf(b, " sp_bool _t%d = 1;", tk);
     /* every member the keywords leave out is named in one message, as
-       Data#initialize names them */
-    if (cls->is_data && cls->nmembers > 0) {
+       Data#initialize names them; String and Symbol keys are both accepted. */
+    if (cls->is_data) {
       Buf ml; memset(&ml, 0, sizeof ml);
-      for (int a = 0; a < cls->nmembers; a++) buf_printf(&ml, "\"%s\", ", cls->ivars[a] + 1);
-      /* (a key naming no member is unknown, as Data#initialize finds it) */
-      buf_printf(b, " sp_kwargs_verify(_t%d, (const char *const[]){%s0}, (const char *const[]){%s0},"
-                    " (const char *const[]){0}, 1);", th, ml.p, ml.p);
+      for (int a = 0; a < cls->nmembers; a++) buf_printf(&ml, "%s\"%s\"", a ? ", " : "", cls->ivars[a] + 1);
+      if (cls->nmembers == 0) buf_puts(&ml, "\"\"");
+      if (kwh >= 0) {
+        buf_printf(b, " (void)sp_kw_splat_check(_t%d.tag != SP_TAG_NIL ? _t%d : sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH), "
+                      "(const char *const[]){%s}, %d, NULL, 1);", th, th, ml.p, cls->nmembers);
+      } else if (cls->nmembers > 0) {
+        buf_printf(b, " (void)sp_kw_splat_check(sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH), "
+                      "(const char *const[]){%s}, %d, NULL, 1);", ml.p, cls->nmembers);
+      }
       free(ml.p);
     }
     /* a keyword Struct's key that names no member is CRuby's ArgumentError */
@@ -18094,11 +18230,16 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
     Buf ev; memset(&ev, 0, sizeof ev);
     buf_printf(&ev, "(_t%d ? ", tk);
     if (kwh >= 0) {
-      buf_printf(&ev, "({ sp_bool _f; sp_RbVal _v = _t%d.tag != SP_TAG_NIL ? sp_poly_hash_probe(_t%d, sp_box_sym(sp_sym_intern(\"%s\")), &_f) : (_f = 0, sp_box_nil()); _f ? _v : ",
-                 th, th, mname);
-      if (cls->is_data) buf_printf(&ev, "(sp_raise_cls(\"ArgumentError\", \"missing keyword: :%s\"), sp_box_nil())", mname);
-      else buf_puts(&ev, "sp_box_nil()");
-      buf_puts(&ev, "; })");
+      if (cls->is_data) {
+        /* sp_kw_splat_check above already verified every member is present;
+           sp_kw_member_val uses CRuby's last-key-wins order across Symbol and
+           String keys. */
+        buf_printf(&ev, "(_t%d.tag != SP_TAG_NIL ? sp_kw_member_val(_t%d, \"%s\") : (sp_raise_cls(\"ArgumentError\", \"missing keyword: :%s\"), sp_box_nil()))",
+                   th, th, mname, mname);
+      } else {
+        buf_printf(&ev, "({ sp_bool _f; sp_RbVal _v = _t%d.tag != SP_TAG_NIL ? sp_poly_hash_probe(_t%d, sp_box_sym(sp_sym_intern(\"%s\")), &_f) : (_f = 0, sp_box_nil()); _f ? _v : sp_box_nil(); })",
+                   th, th, mname);
+      }
     }
     else if (cls->is_data) buf_printf(&ev, "(sp_raise_cls(\"ArgumentError\", \"missing keyword: :%s\"), sp_box_nil())", mname);
     else buf_puts(&ev, "sp_box_nil()");
@@ -22815,13 +22956,10 @@ static void scan_prologue_features(Compiler *c) {
                 sp_streq(nnm, "members") || sp_streq(nnm, "keyword_init?")))
       g_gen_cls_answers = 1;
   }
-  /* A plain (no custom initialize) instantiated Data gets the poly Data#with
-     dispatch; a custom-init Data is skipped there, so don't count it (#2890). */
+  /* Instantiated Data classes with default, keyword-only custom, or versioned
+     initialize get an arm in sp_obj_with (#2890). */
   for (int i = 0; i < c->nclasses; i++) {
-    if (!c->classes[i].is_data || !c->classes[i].instantiated) continue;
-    int sc = cplan_hook_target(c, -1, i, "initialize", NULL);
-    if (sc >= 0 && c->scopes[sc].reachable) continue;
-    g_gen_obj_with = 1; break;
+    if (obj_with_class_ok(c, i)) { g_gen_obj_with = 1; break; }
   }
   /* Runtime-render reach: does any slot in the program carry a type whose
      rendering can call into the symbol runtime (sp_sym_to_s / sp_sym_intern)

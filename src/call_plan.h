@@ -1026,6 +1026,9 @@ int cplan_hook_entry(const Compiler *c, int ci, const char *name, int ar);
    construction no entry was made for binds. */
 typedef enum { CTOR_NEW, CTOR_ALLOC, CTOR_BASIC, CTOR_REFUSE } CtorRun;
 CtorRun cplan_ctor_run(Compiler *c, int id, int ci, int initm);
+/* The ar = -1 (`*r, **k`) version entry for class ci's initialize, if one was
+   built (used by boxed Data#with dispatch); -1 if none. */
+int cplan_init_poly_entry(Compiler *c, int ci);
 /* The initialize the arm for class ci of a `new` on a Class value (call
    id) runs: the site's (cplan_hook_target), else the table's where ci
    is opened at no statement the call may run at (its window): no run

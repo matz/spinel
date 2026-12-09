@@ -355,6 +355,10 @@ static inline const char *str_slot_face_open(int is_handle) { return is_handle ?
    classes it marks: a caller that has already tested the receiver's cls_id
    (emit_boxed_class_aref) keeps the switch to the classes that test admits. */
 #define g_poly_new_only (g_cg.fn.poly_new_only)
+#define g_poly_new_only_id (g_cg.fn.poly_new_only_id)
+/* Return g_poly_new_only only when it applies to this exact call node id,
+   so nested calls inside arguments or operand-order hoists never inherit it. */
+#define poly_new_only_for(id) ((g_poly_new_only && g_poly_new_only_id == (id)) ? g_poly_new_only : NULL)
 /* A set of local names (borrowed pointers into the node table). */
 #include "sp_strlist.h"
 typedef SpNameList NameSet;
@@ -485,6 +489,7 @@ typedef struct {
   const char   *orw_store_guard;
   int           raise_cz;
   const unsigned char *poly_new_only;
+  int           poly_new_only_id;
   int           setter_stmt_id;
   int           cls_tag_skip;
   int           hc_cob_off;
@@ -2724,6 +2729,11 @@ int kwh_merged(Compiler *c, Scope *m, int kwh);
    (kwrest_any_key) need (TY_POLY_POLY_HASH). */
 int emit_ds_hash_merge(Compiler *c, int kwh, int any_key, TyKind *out_type);
 void emit_super_data_with(Compiler *c, int id, Scope *s, Buf *b);
+/* Shared Data#with emitters (codegen_call_recv.c): version-entry copy-update
+   and plain-Data poly-hash copy-update; return the allocated result temp id. */
+int emit_data_with_entry_body(Compiler *c, int scid, Scope *vm, const char *obj, const char *ov, Buf *b);
+int emit_data_with_plain_poly(Compiler *c, int scid, const char *obj, const char *ov, int raw_alloc, Buf *b);
+int class_value_new_kw_handles_struct(Compiler *c, int id, int ci);
 /* True when emit_ds_hash_materialize runs keyword code with an effect ahead
    of the call's positionals: a kwh_merged call's merged hash, or a first
    `**` operand with a side effect that it evaluates. */
@@ -3733,6 +3743,7 @@ void emit_gc_root_tmp_h(Compiler *c, TyKind t, int handle, int tmp, Buf *b);
    longer number? (codegen_call.c) */
 int text_uses_tmp(const char *txt, int n);
 int ty_gc_holds_refs(Compiler *c, TyKind t);
+void emit_gc_root_var_refs_h(Compiler *c, TyKind t, int handle, const char *name, Buf *b);
 void emit_gc_root_tmp_refs(Compiler *c, TyKind t, int tmp, Buf *b);
 /* root a block-value temp where its block body has an `ensure` (codegen_fold.c) */
 int emit_bv_root_h(Compiler *c, int body, TyKind t, int handle, int tmp, Buf *b);

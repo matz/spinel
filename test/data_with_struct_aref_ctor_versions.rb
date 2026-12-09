@@ -1,0 +1,178 @@
+# Data#with, boxed Struct#[], and super in self.new with versioned/late/custom initialize.
+
+# 1. Typed and boxed Data#with before and after a late `def initialize`,
+#    including String keys before the custom initialize is defined.
+P = Data.define(:a, :b)
+d = P.new(1, 2)
+bx = [d, "s"][0]
+p d.with("a" => 5)
+p bx.with(a: 6)
+class P
+  def initialize(a:, b:)
+    super(a: a * 10, b: b)
+  end
+end
+p d.with(a: 7)
+p bx.with(a: 8)
+begin
+  bx.with("a" => 9)
+rescue ArgumentError => e
+  puts "p-str: #{e.message}"
+end
+
+# 2. Typed and boxed Data#with with a redefined `initialize` (multiple versions).
+Q = Data.define(:x, :y) do
+  def initialize(x:, y:)
+    super(x: x + 1, y: y)
+  end
+end
+q0 = Q.new(x: 1, y: 2)
+def bump_q(obj)
+  obj.with(x: 10)
+end
+p bump_q(q0)
+p bump_q([q0, "s"][0])
+class Q
+  def initialize(x:, y:)
+    super(x: x + 100, y: y)
+  end
+end
+p bump_q(q0)
+p bump_q([q0, "s"][0])
+
+# 3. Boxed Data#with with custom keyword-only initialize: nullable Int param,
+#    required non-member keyword, unknown member + unknown keyword, String key.
+R = Data.define(:a, :b) do
+  def initialize(a:, b:, tag: "ok")
+    super(a: a.nil? ? 0 : a + 1, b: b)
+  end
+end
+r0 = R.new(a: 1, b: 2)
+rx = [r0, "z"][0]
+p rx.with(a: nil)
+p rx.with(a: 10)
+begin
+  rx.with("a" => 5)
+rescue ArgumentError => e
+  puts "r-str: #{e.message}"
+end
+
+M = Data.define(:a, :b) do
+  def initialize(a:, req:)
+    super(a: a, b: req)
+  end
+end
+m0 = M.new(a: 1, req: 2)
+mx = [m0, "z"][0]
+begin
+  mx.with(a: 3)
+rescue ArgumentError => e
+  puts "m-miss: #{e.message}"
+end
+begin
+  mx.with(a: 3, req: 4, z: 9)
+rescue ArgumentError => e
+  puts "m-unk: #{e.message}"
+end
+
+# 4. Boxed Struct#[] with keyword_init, splat, and versioned `def S.[]` beside `def self.new`.
+SK = Struct.new(:a, :b, keyword_init: true)
+SP = Struct.new(:x, :y) do
+  def self.new(*args)
+    [:custom_new, args]
+  end
+end
+def install_sp_aref
+  def SP.[](*args)
+    [:override_aref, args]
+  end
+end
+ks = [SK, SP]
+p ks[0][a: 1, b: 2]
+sargs = [3, 4]
+p ks[1][*sargs]
+install_sp_aref
+p ks[1][*sargs]
+p ks[1][5, 6]
+p SP.new(7, 8)
+
+# 5. Bare `super` in `def self.new(a)` with fixed positional param and versioned
+#    optional-parameter `initialize`, including subclass inheritance.
+class Base
+  attr_reader :v
+  def initialize(a, b = 10)
+    @v = a + b
+  end
+  def self.new(a)
+    super
+  end
+end
+class Sub < Base; end
+make_pair = -> { [Base.new(1).v, Sub.new(2).v] }
+p make_pair.()
+class Base
+  def initialize(a, b = 100)
+    @v = a + b
+  end
+end
+p make_pair.()
+
+# 6. Boxed Data#with non-member defaults: hoisted literal, self-reading default,
+#    and lazy side-effect default skipped when overridden.
+$dw_log = []
+WD = Data.define(:a, :b) do
+  def initialize(a:, b:, extra: [a, b], tag: self.class.name, lazy: ($dw_log << :ran; 0))
+    super(a: extra.size + lazy, b: tag)
+  end
+end
+wd0 = WD.new(a: 1, b: "init")
+wdx = [wd0, "z"][0]
+p wdx.with(a: 3)
+p $dw_log
+p wdx.with(a: 3, lazy: 7)
+p $dw_log
+
+# 7. Builtin Data#initialize super(**kw) mixed String + Symbol last-key-wins.
+MK = Data.define(:a, :b) do
+  def initialize(**kw)
+    super(**kw)
+  end
+end
+p MK.new("a" => 2, :a => 1, :b => 3)
+p MK.new(:a => 1, "a" => 2, :b => 3)
+
+# 8. Boxed Struct#[] with private :new, nested other_cls.new in keyword arg,
+#    and keyword widening a previously Integer-typed member.
+$box_calls = 0
+class BoxVal
+  attr_reader :v
+  def initialize(v)
+    $box_calls += 1
+    @v = v
+  end
+end
+SK2 = Struct.new(:a, :b, keyword_init: true)
+class << SK2
+  private :new
+end
+p SK2[a: 1, b: 2]
+ks2 = [SK2, BoxVal]
+other_cls = [BoxVal, SK2][0]
+p ks2[0][a: other_cls.new(42).v, b: 2]
+p $box_calls
+p ks2[0][a: "hi", b: 3]
+
+# 9. Bare `super` in `def self.new(a = nil)` with nullable Int (sp_oint) and
+#    versioned `initialize`.
+class OptInt
+  attr_reader :v
+  def initialize(a = nil) = @v = a.nil? ? -1 : a + 1
+  def self.new(a = nil) = super
+end
+mk_opt = -> { [OptInt.new.v, OptInt.new(5).v] }
+p mk_opt.()
+class OptInt
+  def initialize(a = nil) = @v = a.nil? ? -2 : a + 10
+end
+p mk_opt.()
+

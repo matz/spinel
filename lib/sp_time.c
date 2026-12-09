@@ -193,6 +193,24 @@ static int32_t sp_time_local_offset(time_t s) {
 /* Is local Time t's zone fixed for its second (sp_time.h)? */
 static int sp_time_lfixed(sp_Time t) { return t.is_utc == 0 && t.lfix && t.lsec == t.tv_sec; }
 
+/* A zone name kept by a fixed local Time: one copy per name for the life
+   of the process (a handful of names in any run), outside the GC, so a
+   Time holds it whatever its length. A race that adds a name twice leaves
+   two equal copies, which is harmless. */
+typedef struct SpZoneName { struct SpZoneName *next; char name[]; } SpZoneName;
+static SpZoneName *sp_zone_names;
+static const char *sp_zone_name_intern(const char *z) {
+  for (SpZoneName *n = __atomic_load_n(&sp_zone_names, __ATOMIC_ACQUIRE); n; n = n->next)
+    if (strcmp(n->name, z) == 0) return n->name;
+  size_t len = strlen(z);
+  SpZoneName *n = (SpZoneName *)malloc(sizeof(SpZoneName) + len + 1);
+  if (!n) return "";
+  memcpy(n->name, z, len + 1);
+  n->next = __atomic_load_n(&sp_zone_names, __ATOMIC_ACQUIRE);
+  while (!__atomic_compare_exchange_n(&sp_zone_names, &n->next, n, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {}
+  return n->name;
+}
+
 /* A local Time with its zone resolved now, under the process zone: the
    offset, the name and summer time kept for the rest of its life. */
 static sp_Time sp_timev_fix(sp_Time t) {
@@ -201,7 +219,17 @@ static sp_Time sp_timev_fix(sp_Time t) {
   struct tm b;
   if (!sp_time_local_tm(s, &b)) return t;
   t.utc_off = sp_time_tm_offset(&b, s);
-  if (strftime(t.lzn, sizeof t.lzn, "%Z", &b) == 0) t.lzn[0] = 0;
+  /* (strftime answers 0 for a name its buffer cannot hold: a larger one, to any length) */
+  char zs[SP_TIME_ZBUF], *zn = zs;
+  size_t cap = sizeof zs;
+  while (strftime(zn, cap, "%Z", &b) == 0 && cap < ((size_t)1 << 20)) {
+    if (zn != zs) free(zn);
+    cap *= 4;
+    if (!(zn = (char *)malloc(cap))) { zn = zs; zs[0] = 0; break; }
+  }
+  if (cap >= ((size_t)1 << 20)) zn[0] = 0;   /* (a zone that names nothing at all) */
+  t.lzn = sp_zone_name_intern(zn);
+  if (zn != zs) free(zn);
   t.ldst = (int8_t)(b.tm_isdst > 0);
   t.lfix = 1;
   t.lsec = t.tv_sec;
@@ -536,14 +564,14 @@ else if (sp_time_lfixed(t)) {
     if (!gmtime_r(&sh, bd)) memset(bd, 0, sizeof(*bd));
     bd->tm_isdst = t.ldst;
     if (off) *off = t.utc_off;
-    if (zbuf) { memcpy(zbuf, t.lzn, sizeof t.lzn); zbuf[7] = 0; }
+    if (zbuf) snprintf(zbuf, SP_TIME_ZBUF, "%s", t.lzn ? t.lzn : "");
   }
 else {
     int ok = sp_time_local_tm(s, bd) != NULL;
     if (!ok) memset(bd, 0, sizeof(*bd));
     if (off) *off = ok ? sp_time_tm_offset(bd, s) : 0;
     if (zbuf) {
-      if (strftime(zbuf, 8, "%Z", bd) == 0) zbuf[0] = 0;
+      if (strftime(zbuf, SP_TIME_ZBUF, "%Z", bd) == 0) zbuf[0] = 0;
     }
   }
 }
@@ -722,7 +750,13 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
        time has no zone NAME at all, so %Z is empty there (Time#zone is nil). */
     else if (d == 'Z' && t.is_utc) { if (t.is_utc == 1) strcpy(val, "UTC"); else val[0] = 0; }
     /* (a local Time's kept zone name: the broken-down form gmtime made has none) */
-    else if (d == 'Z' && sp_time_lfixed(t)) { memcpy(val, t.lzn, sizeof t.lzn); val[7] = 0; }
+    else if (d == 'Z' && sp_time_lfixed(t)) {
+      const char *z = t.lzn ? t.lzn : "";
+      size_t zl = strlen(z);
+      if (zl < sizeof val) memcpy(val, z, zl + 1);
+      /* (a name past the field buffer goes to the output whole) */
+      else { for (size_t k = 0; k < zl && oi < sizeof(out) - 2; k++) out[oi++] = z[k]; continue; }
+    }
     /* Ruby's %Y is zero-padded to four digits; C's is not, so a year below
        1000 came out "1" where CRuby writes "0001". Ruby keeps the sign
        outside the padding, so -1 is "-0001". The directives that contain
@@ -955,7 +989,8 @@ const char *sp_timev_zone(sp_Time t) {
      than the empty string the broken-down form leaves behind (#3701) */
   if (t.is_utc == 2) return NULL;
   if (t.is_utc) return sp_str_from_bytes("UTC", 3);
-  char buf[8];
+  if (sp_time_lfixed(t)) return sp_str_dup_external(t.lzn ? t.lzn : "");
+  char buf[SP_TIME_ZBUF];
   struct tm b;
   sp_timev_vtm(t, &b, NULL, buf);
   return sp_str_dup_external(buf);

@@ -20,3 +20,10 @@ p f.inspect
 p b == a, b.to_i
 p e.localtime.zone
 puts g.strftime("%H:%M %z %Z")
+
+# a zone name of any length is kept whole
+ENV["TZ"] = "<ALONGZONENAMEFORTESTING>-3"
+l = Time.at(1796742000); l.hour
+ENV["TZ"] = "UTC"
+puts l.strftime("%H:%M %z %Z")
+p l.zone, l.utc_offset

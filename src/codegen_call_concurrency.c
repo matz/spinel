@@ -537,6 +537,14 @@ int emit_call_synchronize_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         CgPre sv_pre = cg_pre_enter(&tpre, 0);
         if (rr.kind == RK_BOXED && ltyr.kind != RK_BOXED) emit_boxed(c, bbb[bbn-1], &tval);
         else if (sync_ro) emit_oint_expr(c, bbb[bbn-1], res, &tval);
+        else if (ltyr.kind == RK_BOXED && rr.kind != RK_BOXED) {
+          /* (the reverse: a boxed tail whose call answers a scalar is
+             unboxed, checked, into the result's type) */
+          Buf bv = {0};
+          emit_expr(c, bbb[bbn-1], &bv);
+          emit_unbox_text(c, res, bv.p ? bv.p : "sp_box_nil()", &tval);
+          free(bv.p);
+        }
         else emit_expr(c, bbb[bbn-1], &tval);
         cg_pre_leave(sv_pre);
         buf_drain_to(&tpre, b);

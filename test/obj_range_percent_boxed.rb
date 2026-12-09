@@ -22,6 +22,9 @@ t { (x % 3).each { }.equal?(x) }
 t { (x % 3).size }
 t { (x % 3).inspect.end_with?("..#{d10.inspect}:%(3)>") }
 t { x.step(3).inspect.end_with?("..#{d10.inspect}:step(3)>") }
+# (a receiver that may hold an Integer Range as well)
+y = ARGV.size > 5 ? (1..10) : (d1..d10)
+t { (y % 3).inspect.end_with?(":%(3)>") }
 
 class V
   attr_reader :v
@@ -31,3 +34,4 @@ class V
   def succ = V.new(v + 1)
 end
 t { ([V.new(1)..V.new(8), 5][0] % 3).map(&:v) }
+t { ((V.new(1)..V.new(8)) % 3).inspect.end_with?(":%(3)>") }

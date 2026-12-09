@@ -17886,8 +17886,6 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         else if (sp_streq(k, "Poly") && !ty_is_untyped(cv_rt->type)) {
           emit_unbox_text(c, ch.r.as_ty, cgx, b);  /* typed constant from a poly tuple */
         }
-        else if (sp_streq(k, "Str") && ch.r.handle)
-          buf_printf(b, "sp_StrArray_get_e(_t%d, %dLL)", tarr, i);
         else
           buf_puts(b, cgx);
         buf_puts(b, ";\n");

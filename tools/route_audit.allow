@@ -20,6 +20,7 @@ files: src/codegen_stmt.c src/codegen_str.c src/codegen_util.c src/codegen_view.
 src/analyze.c a_dispatch_arm_takes_block which classes answer the name
 src/analyze.c compute_reachable comp_method_in_chain a send's name, in every class
 src/analyze.c ie_class_value_target which classes answer the name
+src/analyze.c ie_two_selves which classes answer the name, and whether one runs the block as written
 src/analyze_desugar.c send_any_class_owns which classes answer a send-family name
 src/analyze.c ie_poly_self_classes which classes answer the name
 src/analyze.c mixin_call_guarded which classes answer the name

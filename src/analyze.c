@@ -37298,6 +37298,13 @@ static int mark_nullable_params_of_call(Compiler *c, int id, int mi) {
     if (!p) continue;
     /* an object parameter handed nil, or handed one that was (#5088) */
     if (ty_is_object(p->type) && !p->obj_nilable && obj_nil_arg(c, a)) { p->obj_nilable = 1; changed = 1; }
+    /* ...or a box, which may hold nil, for a parameter an RBS signature
+       types as the class: the boundary check lets nil through, and a call
+       on the parameter raises CRuby's NoMethodError for it, where it read
+       the nil as the object */
+    if (ty_is_object(p->type) && !p->obj_nilable && p->rbs_seeded && infer_type(c, a) == TY_POLY) {
+      p->obj_nilable = 1; changed = 1;
+    }
     /* A boxed Array argument converts into the typed parameter
        (sp_poly_as_int_array and its kin), a nil element carried as the
        slot's nil, and nothing marks a box's elements. Only a late widening

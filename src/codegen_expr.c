@@ -2185,10 +2185,20 @@ void emit_expr(Compiler *c, int id, Buf *b) {
       return;
     }
     int skip = wrap_arg && side.p && text_diverges(side.p);
-    if (wrap_arg && !skip) buf_printf(b, "%s(", oint_arg(ot));
+    /* (its closing value may be the oint's nil, where the raise stands in
+       for an oint producer (raise_slot_value): the text is voided, and the
+       plain scalar the consumer wants follows it) */
+    if (skip) {
+      buf_printf(b, "({ (void)(%s); %s; })", side.p, default_value_from_compiler(c, oint_kind(ot) ? ot : TY_INT));
+      free(side.p);
+      g_oint_read = 0;
+      g_expr_depth--;
+      return;
+    }
+    if (wrap_arg) buf_printf(b, "%s(", oint_arg(ot));
     else if (wrap_of) buf_printf(b, "%s(", oint_of(oint_kind(ot) ? ot : TY_INT));
     buf_puts(b, side.p ? side.p : "");
-    if (!skip) buf_puts(b, ")");
+    buf_puts(b, ")");
     free(side.p);
   }
   g_oint_read = 0;

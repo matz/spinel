@@ -362,8 +362,9 @@ static const char *fx_parse_in(const char *path, const char *real, char *buf, si
   s->end = (const uint8_t *)buf + len;
   pm_options_filepath_set(&s->options, path);
   pm_options_line_set(&s->options, line);
-  /* --enable=frozen-string-literal: prism marks each plain literal frozen,
-     as the magic comment does, in every file and eval */
+  /* The default, and --enable=frozen-string-literal: prism marks each
+     plain literal frozen, as the magic comment does, in every file and
+     eval */
   if (fx_frozen_literals) pm_options_frozen_string_literal_set(&s->options, true);
   fx_options_scopes(&s->options, scopes, nscopes);
   pm_parser_init(&s->parser, (const uint8_t *)buf, len, &s->options);

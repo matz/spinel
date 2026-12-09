@@ -523,6 +523,8 @@ static FxClass *fx_singleton_of(sp_RbVal v, int create) {
     for (sp_int i = 0; i + 1 < fx_singletons->len; i += 2)
       if (fx_singletons->data[i].v.p == v.v.p) return fx_class_value(fx_singletons->data[i + 1]);
   if (!create) return NULL;
+  /* the String of a literal is the object of each literal of its text */
+  if (fx_lit_shared(v)) sp_raise_cls("TypeError", "can't define singleton");
   SP_GC_ROOT_RBVAL(v);
   FxClass *base = fx_class_of(v);
   FxClass *k = fx_class_new(NULL, 0, base, base);
@@ -2014,6 +2016,7 @@ static void fx_hook_mark(void) {
   if (L.bt) sp_gc_mark(L.bt);
   sp_mark_rbval(fx_argf.file);
   sp_mark_rbval(fx_argf.name);
+  fx_lit_mark();
   fx_ffi_mark();
 }
 

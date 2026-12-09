@@ -117,7 +117,9 @@ CLI_CASES = [
   { args: ["-e"], err: true },
   # --enable and --disable, as ruby takes them: =list, -name, or the next
   # word. gems: Gem is not defined, and a require of rubygems defines it.
-  # frozen_string_literal: each plain literal of each file is frozen. The
+  # frozen_string_literal: each plain literal of each file is frozen. It is
+  # on by default, where it is off in ruby: the cases with :out are the
+  # default, and --disable gives the literals of ruby. The
   # other features of ruby (error_highlight, did_you_mean, syntax_suggest,
   # rubyopt, yjit, zjit) are accepted and change nothing: Fluxpinel has
   # none of them. A feature ruby does not know gets its two warnings.
@@ -126,8 +128,15 @@ CLI_CASES = [
   { args: ["--disable", "all", "-e", "p defined?(Gem)"] },
   { args: ["--enable=gems", "--disable=yjit,zjit,error_highlight,syntax_suggest,rubyopt", "-e", "p defined?(Gem)"] },
   { args: ["--enable=frozen-string-literal", "-e", "p 'a'.frozen?, \"a\#{1}\".frozen?, String.new('a').frozen?"] },
-  { args: ["--enable-frozen_string_literal", "-rfrozen_lit", "-e", "p FROZEN_LIT.frozen?, 'b'.frozen?"] },
+  { args: ["--enable-frozen_string_literal", "-r./frozen_lit", "-e", "p FROZEN_LIT.frozen?, 'b'.frozen?"] },
   { args: ["--disable=frozen_string_literal", "-e", "p 'a'.frozen?"] },
+  { args: ["-e", "p 'a'.frozen?, 'a'.equal?('a'), \"a\#{1}\".frozen?"], out: /\Atrue\ntrue\nfalse\n\z/ },
+  { args: ["-r./frozen_lit", "-e", "p FROZEN_LIT.frozen?"], out: /\Atrue\n\z/ },
+  # `# frozen_string_literal: false` changes nothing by default, as in
+  # spinel; with --disable, the comment of the file decides
+  { args: ["mutable_lit.rb"], out: /\Atrue\n\z/ },
+  { args: ["--disable=frozen-string-literal", "mutable_lit.rb"] },
+  { args: ["--disable-frozen-string-literal", "-r./frozen_lit", "-e", "p FROZEN_LIT.frozen?, 'b'.frozen?"] },
   { args: ["--disable=", "-e", "p 1"], err: true },
   { args: ["--enable", "-e", "p 1"], err: true },
   { args: ["--disable=foo", "-e", "p 1"], err: true },

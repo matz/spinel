@@ -2061,14 +2061,14 @@ These facts apply to spinel commit `ffac8340d`.
   (`sp_re_caps`) that `sp_re_last_matchdata` reads. Fluxpinel sets the
   registers again from the MatchData, so `$~` after `str.match(re)` reads
   this match.
-- Fluxpinel makes a mutable String for each String literal, as CRuby does
-  with no `# frozen_string_literal: true`. spinel freezes each literal, and
-  the `.expected` of a test is the answer of CRuby with frozen literals.
-  Thus `"ab12".slice!(/\d+/)` changes a String in Fluxpinel, where the
-  `.expected` has FrozenError (`string_slice_bang_regexp_arm`), and two
-  literals of the same text are two objects
-  (`compare_by_identity_string_key`). With the comment at the top of a
-  file, Fluxpinel freezes the literals of that file.
+- spinel freezes each plain String literal, and the `.expected` of a test
+  is the answer of CRuby with frozen literals. Fluxpinel freezes each
+  literal too. One text has one String: the String of a literal is the one
+  that `String#-@` answers for its text (`fx_frozen_literal`). A file with
+  `# frozen_string_literal: false` has frozen literals too, as spinel
+  ignores the comment. With `--disable=frozen-string-literal`, the comment
+  of each file decides, as in `ruby`. The String of a literal takes no
+  singleton class (`class << "s"` raises TypeError), as in CRuby.
 - `rescue` lets a program reach two old defects of Fluxpinel. A generated
   wrapper whose row has no argument kinds takes any argument: `"s".include?(:x)`
   passes a Symbol to `sp_str_include`, which crashes

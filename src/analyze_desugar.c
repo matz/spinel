@@ -21822,13 +21822,32 @@ static int fwd_enumerated(const NodeTable *nt, const char *nm) {
   return 0;
 }
 /* The names a `...` forwarder no call names takes as `(*)` (`(*, &)` for
-   each): JSON's generator, display, comparison, hashing, splat, `**` and
-   Enumerable call them with what the builtin of the name takes
+   each): JSON's generator, display, comparison, hashing, splat, a
+   multiple assignment's or flatten's to_ary, `**` and Enumerable call them with what the builtin of the name takes
    (test/forward_args_builtin_uncalled*.rb) */
 static int fwd_uncalled_rest(const char *nm) {
   static const char *const NAMES[] = { "to_json", "to_s", "inspect", "==", "<=>", "hash", "eql?", "to_a",
-    "to_hash", "each", NULL };
+    "to_ary", "to_hash", "each", NULL };
   return str_in(nm, NAMES);
+}
+/* Does a bare `super` in instance method `def` reach only a builtin's
+   method of its name, as the record reads its class's chain (or, in a
+   module, every position the module is mixed into)? */
+static int fwd_super_only_builtin(FwdCtx *fx, int def, const char *name) {
+  const NodeTable *nt = fx->nt;
+  if (nt_ref(nt, def, "receiver") >= 0) return 0;
+  int cls = fwd_enclosing_class(nt, def);
+  if (cls >= 0) {
+    int *reach = NULL, nreach = 0, reader = 0, opaque = 0;
+    int bits = elab_class_super_owner(fx->c, elab_header_class(fx->c, cls, NULL, NULL), 0, name,
+                                      &reach, &nreach, &reader, &opaque);
+    free(reach);
+    return bits == (1 << MX_BUILTIN) && !reader && !opaque;
+  }
+  int holder = fwd_lex_parent(nt, def);
+  if (holder < 0 || nt_kind(nt, holder) != NK_ModuleNode) return 0;
+  const FwdSuper *m = fwd_super_owners(fx, holder, name);
+  return m->bits == (1 << MX_BUILTIN) && !m->reader && !m->opaque;
 }
 /* One pass over the `...` forwarders, in source order. With `wait`, one
    whose target is still a `...` forwarder is left for a later pass. */
@@ -21854,6 +21873,13 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
     }
     int ncalls = 0; int shape = 0; int ok = 1;
     int nfwd_args = 0;
+    /* a method_missing whose bare super is skipped below only because it
+       reaches the builtin alone, beside another class's method_missing */
+    int mm_super_builtin = 0;
+    if (sp_streq(dname, "method_missing") && fwd_other_def_named(nt, dname, def))
+      for (int si = 0; si < nsub && !mm_super_builtin; si++)
+        if (sub[si] != def && sub[si] < n0 && nt_kind(nt, sub[si]) == NK_ForwardingSuperNode)
+          mm_super_builtin = fwd_super_only_builtin(fx, def, dname);
     int nreq = 0; const int *reqs = nt_arr(nt, pn, "requireds", &nreq);
     int nopt = 0; const int *opts = nt_arr(nt, pn, "optionals", &nopt);
     int nlead = nreq + nopt;
@@ -21871,8 +21897,12 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
          nowhere, so it leaves the shape to the calls beside it. Counted, it
          left the method to the __fwd_N model, which handed the leading
          parameter to `public_send(symbol, ...)` in place of the rest (a
-         template collector's method_missing(symbol, ...)). */
-      if (is_zsuper && sp_streq(dname, "method_missing") && !fwd_other_def_named(nt, dname, def)) continue;
+         template collector's method_missing(symbol, ...)). Another class's
+         method_missing does not change that while this super reaches only
+         the builtin (fwd_super_only_builtin): counted, it left the method
+         to the builtin's rule, and the forward went unrewritten. */
+      if (is_zsuper && sp_streq(dname, "method_missing") &&
+          (!fwd_other_def_named(nt, dname, def) || mm_super_builtin)) continue;
       if (is_zsuper || nt_kind(nt, id) == NK_ForwardingArgumentsNode) nfwd_args++;
       int is_super = is_zsuper || nt_kind(nt, id) == NK_SuperNode;
       if (!is_super && nt_kind(nt, id) != NK_CallNode) continue;
@@ -21885,6 +21915,12 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
       int is_new = cn && sp_streq(cn, "new");
       if (is_new) cn = "initialize";
       int sh = fwd_target_shape(fx, def, id, is_super);
+      /* (a method_missing has no call by name to read the channels from, so
+         one rewritten only by that skip keeps the refusal where its target
+         takes whatever it is handed: a missing call's block or keywords
+         would be lost on the way) */
+      if (mm_super_builtin && cn && (sp_streq(cn, "__send__") || sp_streq(cn, "send") || sp_streq(cn, "public_send") ||
+                                     sp_streq(cn, "call") || sp_streq(cn, "instance_exec"))) { ok = 0; break; }
       if (sh == FWD_BUILTIN) {
         int arity = fwd_fixed_call_arity(nt, dname);
         /* (an Enumerator over the forwarder, `enum_for(:map)`, does not hand
@@ -21895,6 +21931,9 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
                          sp_streq(cn, "public_send") || sp_streq(cn, "call") ||
                          /* hands whatever it is given to its block */
                          sp_streq(cn, "instance_exec"));
+        /* (a method_missing has no call by name to read the channels from:
+           a missing call passing a block or keywords would lose them, so
+           one rewritten only by its super's skip above keeps the refusal) */
         if (arity < 0 && via) {
           /* A callee that takes anything and sorts it out itself -- a proc's
              `.call`, a `__send__` (the deprecation proxy's method_missing),
@@ -21974,6 +22013,10 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
     /* ...and so does one that takes only a block (`def y = yield 1`):
        its shape says the block and nothing else */
     if (ok && !(shape & (3 | FWD_BUILTIN))) shape |= 3;
+    /* Bare builtin super receives the missing call's arguments. Calls named
+       method_missing cannot determine the builtin target's argument slots. */
+    int mm_fixed_builtin = mm_super_builtin && shape == FWD_BUILTIN;
+    if (mm_super_builtin && ncalls) shape = 1 | 2 | 4;
     /* A `...` the body hands nowhere (`def call(...) = nil`, console's
        Output::Null) takes anything, as CRuby's does: def m(a, *, **, &).
        Left to the __fwd_N model, it took one slot per argument a caller
@@ -22094,6 +22137,8 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
         nt_node_set_ref(nt, ba, "expression", -1);
         nt_node_set_ref(nt, call, "block", ba);
       }
+      if (mm_fixed_builtin)
+        nt_node_set_int(nt, call, "fwd_mm_builtin", 1);
       /* ...and the call's arguments in the call's */
       comp_stamp_nodes_from(c, cbase, call);
     }
@@ -26271,6 +26316,23 @@ int desugar_boxed_lazy_ignored_block(Compiler *c) {
   free(calls);
   return changed;
 }
+/* Forward an empty keyword hash as a call with the keyword operand omitted. */
+static void spl_forward_optional_keywords(Compiler *c, int id, TyKind rt, const char *kwn) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (rt == TY_POLY && call_ignored_block_drops(c, id)) nt_node_set_ref(nt, id, "block", -1);
+  int base = nt->count, bare = nt_clone_subtree(nt, id);
+  int bare_args = nt_ref(nt, bare, "arguments"), count = 0;
+  const int *values = nt_arr(nt, bare_args, "arguments", &count);
+  nt_node_set_arr(nt, bare_args, "arguments", values, count - 1);
+  int full = nt_new_node(nt, "NilNode");
+  int empty = spl_call(nt, hwi_lread(nt, kwn), "empty?", NULL, 0, -1);
+  nt_mark_builtin_call(nt, empty);
+  int branch = mm_if_call(nt, id, empty, bare, full, NULL);
+  nt_node_set_int(nt, id, "spl_kw_kept", 1);
+  elab_swap_nodes(c, id, full);
+  elab_swap_nodes(c, id, branch);
+  comp_stamp_nodes_from(c, base, id);
+}
 int desugar_builtin_splat_forward(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -26290,9 +26352,10 @@ int desugar_builtin_splat_forward(Compiler *c) {
     int tkw = an == 2 && sp_streq(nm, "new") && spl_time_keywords(nt, av[1]) ? av[1] : -1;
     /* (the method's own `**kw` after the splat, a delegator's `t.m(*args,
        **kw, &block)`: on a boxed receiver, below) */
-    const char *kwn = an == 2 && tkw < 0 && !nt_int(nt, id, "spl_kw_kept", 0) ? spl_kwsplat_local(nt, av[1]) : NULL;
-    if ((an != 1 && tkw < 0 && !kwn) || nt_kind(nt, av[0]) != NK_SplatNode) continue;
-    int sv = nt_ref(nt, av[0], "expression");
+    int prefix = an > 2 && nt_int(nt, id, "fwd_mm_builtin", 0) ? an - 2 : 0;
+    const char *kwn = an == prefix + 2 && tkw < 0 && !nt_int(nt, id, "spl_kw_kept", 0) ? spl_kwsplat_local(nt, av[an - 1]) : NULL;
+    if ((an != 1 && tkw < 0 && !kwn) || nt_kind(nt, av[prefix]) != NK_SplatNode) continue;
+    int sv = nt_ref(nt, av[prefix], "expression");
     if (sv < 0 || nt_kind(nt, sv) != NK_LocalVariableReadNode) continue;
     const char *rest = nt_str(nt, sv, "name");
     Scope *ms = comp_scope_of(c, id);
@@ -26338,26 +26401,35 @@ int desugar_builtin_splat_forward(Compiler *c) {
     int boxed = !cls && !tnew && blk >= 0 && rt == TY_POLY && !g_infer_optimistic && !nt_int(nt, id, "spl_boxed_kept", 0);
     if (boxed && nheld < 0) nheld = dsend_poly_builtin_classes(c, held, 16);
     boxed = boxed && spl_boxed_counts(c, id, recv, nm, held, nheld, &lo, &hi, bcls, &nbcls);
-    if ((!cls && !tnew && !boxed) || (kwn && !boxed)) continue;
+    int mm_kw = kwn && nt_int(nt, id, "fwd_mm_builtin", 0);
+    if (!mm_kw && ((!cls && !tnew && !boxed) || (kwn && !boxed))) continue;
+    int bounded = cls || tnew || boxed;
     if (tnew) { lo = 0; hi = 7; hi_exp = "0..7"; }
-    else if (!boxed && !builtin_class_arity_spec(cls, nm, &lo, &hi, &lo_exp, &hi_exp) && !(hi < 0 && lo_exp) &&
+    else if (cls && !boxed && !builtin_class_arity_spec(cls, nm, &lo, &hi, &lo_exp, &hi_exp) && !(hi < 0 && lo_exp) &&
              /* (a count the probe could not prove without a block, where the
                 blockless call answers an Enumerator that checks it only once
                 run (rfind, permutation): the block's counts, which it did
                 prove, for both) */
              !(builtin_class_arity_unproved(cls, nm) && builtin_class_arity_spec_blk(cls, nm, &lo, &hi, &lo_exp, &hi_exp)))
-      continue;
+      bounded = 0;
     /* a method that counts its arguments in its body (bytesplice's
        "2..5", match's "1..2") lists no maximum but names it */
     int lm = 0, hm = 0;
     if (!tnew && hi < 0 && !hi_exp && lo_exp && sscanf(lo_exp, "%d..%d", &lm, &hm) == 2 && lm == lo && hm >= lo) {
       hi = hm; hi_exp = lo_exp;
     }
-    if (!tnew && !boxed && (hi > SPL_MAX_ARITY || !hi_exp)) continue;
+    if (!tnew && !boxed && (hi > SPL_MAX_ARITY || !hi_exp)) bounded = 0;
+    int pack_kw = mm_kw && cls && bounded && builtin_kw_positional(cls, nm, 0) == 1;
+    if (mm_kw && !pack_kw && !g_infer_optimistic) {
+      spl_forward_optional_keywords(c, id, rt, kwn);
+      changed = 1;
+      continue;
+    }
+    if (!bounded || (kwn && !boxed && !pack_kw)) continue;
     int base = nt->count;
     /* the receiver held once, where reading it again could answer another */
     int hold = -1;
-    if (!spl_pure_recv(nt, recv)) {
+    if (prefix || !spl_pure_recv(nt, recv)) {
       char tn[64];
       snprintf(tn, sizeof tn, "_spsf%s", comp_node_tag(c, id));
       int encl = c->nscope[id];
@@ -26365,6 +26437,18 @@ int desugar_builtin_splat_forward(Compiler *c) {
       scope_local_intern(&c->scopes[encl], tn);
       hold = hwi_lwrite(nt, tn, recv, -1);
       recv = hwi_lread(nt, tn);
+    }
+    int pack = -1;
+    char packed[64];
+    if (pack_kw) {
+      snprintf(packed, sizeof packed, "_spkw%s", comp_node_tag(c, id));
+      scope_local_intern(comp_scope_of(c, id), packed);
+      /* The prefix runs before the splat. An empty keyword hash contributes no element. */
+      int list = nt_new_node(nt, "ArrayNode"), count = 0;
+      const int *values = nt_call_args(nt, id, &count);
+      nt_node_set_arr(nt, list, "elements", values, count);
+      pack = hwi_lwrite(nt, packed, list, -1);
+      rest = packed;
     }
     /* A block may move the counts (Array#fill takes 1..3 without one and
        0..2 with one): the block's call takes its own, and the method's own
@@ -26425,7 +26509,7 @@ int desugar_builtin_splat_forward(Compiler *c) {
     /* (the method's own `**kw` passes nothing where it is empty, as CRuby
        builds the call: the arms are that call's, and one with keywords is
        the call as it was) */
-    if (kwn) {
+    if (kwn && !pack_kw) {
       int an2 = 0; const int *av2 = nt_call_args(nt, id, &an2);
       int rest_op = av2[0], kw_op = av2[1];
       int ka[2] = { nt_clone_subtree(nt, rest_op), nt_clone_subtree(nt, kw_op) };
@@ -26436,8 +26520,11 @@ int desugar_builtin_splat_forward(Compiler *c) {
     }
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
     int body = nt_new_node(nt, "StatementsNode");
-    int stmts[2] = { hold, tail };
-    nt_node_set_arr(nt, body, "body", hold >= 0 ? stmts : &tail, hold >= 0 ? 2 : 1);
+    int stmts[3], nstmts = 0;
+    if (hold >= 0) stmts[nstmts++] = hold;
+    if (pack >= 0) stmts[nstmts++] = pack;
+    stmts[nstmts++] = tail;
+    nt_node_set_arr(nt, body, "body", stmts, nstmts);
     /* (an arm of a runtime-name send is found by its dyn_name: the sequence that replaces it carries the name,
        or the send's switch lost the case, `fwd(:first, 2)` through `__send__(m, *a, &b)`) */
     char *dn = nt_str(nt, id, "dyn_name") ? sp_xstrdup(nt_str(nt, id, "dyn_name")) : NULL;

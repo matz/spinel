@@ -1,0 +1,51 @@
+"b"
+"b"
+"bc"
+"a"
+:bad_length
+[1, 2, {key: 3}]
+7
+8
+12
+["ab\n", "cd\n"]
+["ab", "cd"]
+"b"
+"b"
+["abc\n", "def"]
+["abc", "def"]
+[1, 2, {key: 3}]
+receiver
+7
+caller
+position
+keywords
+receiver
+block
+12
+missing position
+missing keywords
+[3, {k: 4}]
+wrong number of arguments (given 3, expected 1..2)
+no implicit conversion of Hash into Integer
+prefix
+prefix
+"a"
+"wx"
+prefix
+wrong number of arguments (given 3, expected 1..2)
+[4]
+[4]
+[3, 5, 4]
+[]
+[1, {k: 2}]
+[{}]
+no implicit conversion of Hash into Integer
+selection receiver
+selection prefix
+selection receiver
+selection prefix
+selection receiver
+selection prefix
+[5, 4]
+[5, 4]
+[7, 6]

@@ -1,0 +1,8 @@
+fb4: [0, 2, 3, 4]
+self masks: ok
+overlapping slices: ok
+mmap shared 16x1 xor!: [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+mmap shared slices: ok
+mmap shared 3x2 and!: [0, 0, 15]
+mmap shared 3x2 or!: [15, 15, 15]
+mmap private 16x1 xor!: [0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14, 17]

@@ -96,6 +96,47 @@ rescue OpenSSL::Digest::DigestError => e
 end
 puts "hmac_after_err=#{OpenSSL::HMAC.hexdigest("SHA512", "secret-key", msg)}"
 
+# Exercise native digest and HMAC paths directly when available (repeated
+# standard names including SHA1/SHA256, algorithm switches, uncached alias
+# "SHA-256", empty-key reset, and invalid-digest recovery) against CRuby values.
+if defined?(OpenSSL::Native)
+  %w[SHA256 sha256 SHA1 sha1 SHA384 sha384 SHA512 sha512 MD5 md5 SHA-256].each do |alg|
+    want = OpenSSL::Digest.digest(alg == "SHA-256" ? "SHA256" : alg, msg)
+    d1 = OpenSSL::Native.digest_bytes(alg, msg)
+    d2 = OpenSSL::Native.digest_bytes(alg, msg)
+    raise "native digest mismatch for #{alg}" unless d1 == want && d2 == want
+  end
+  raise "native switch 1" unless OpenSSL::Native.digest_bytes("SHA1", msg) == OpenSSL::Digest.digest("SHA1", msg)
+  raise "native switch 2" unless OpenSSL::Native.digest_bytes("SHA-256", msg) == OpenSSL::Digest.digest("SHA256", msg)
+  raise "native switch 3" unless OpenSSL::Native.digest_bytes("SHA256", msg) == OpenSSL::Digest.digest("SHA256", msg)
+  begin
+    OpenSSL::Native.digest_bytes("NO_SUCH_DIGEST_XYZ", msg)
+    raise "expected DigestError"
+  rescue OpenSSL::Digest::DigestError
+  end
+  raise "native digest after err" unless OpenSSL::Native.digest_bytes("SHA256", msg) == OpenSSL::Digest.digest("SHA256", msg)
+
+  %w[SHA256 sha256 SHA1 sha1 SHA384 sha384 SHA512 sha512 SHA-256].each do |alg|
+    canon = alg == "SHA-256" ? "SHA256" : alg
+    want1 = OpenSSL::HMAC.digest(canon, "secret-key", msg)
+    want_empty = OpenSSL::HMAC.digest(canon, "", msg)
+    want2 = OpenSSL::HMAC.digest(canon, "other-key", msg)
+    h1 = OpenSSL::Native.hmac_bytes(alg, "secret-key", msg)
+    h_empty = OpenSSL::Native.hmac_bytes(alg, "", msg)
+    h2 = OpenSSL::Native.hmac_bytes(alg, "other-key", msg)
+    h1_again = OpenSSL::Native.hmac_bytes(alg, "secret-key", msg)
+    unless h1 == want1 && h_empty == want_empty && h2 == want2 && h1_again == want1
+      raise "native hmac mismatch for #{alg}"
+    end
+  end
+  begin
+    OpenSSL::Native.hmac_bytes("NO_SUCH_DIGEST_XYZ", "secret-key", msg)
+    raise "expected DigestError"
+  rescue OpenSSL::Digest::DigestError
+  end
+  raise "native hmac after err" unless OpenSSL::Native.hmac_bytes("SHA256", "secret-key", msg) == OpenSSL::HMAC.digest("SHA256", "secret-key", msg)
+end
+
 # X509::Certificate#sign across standard digests (SHA256/384/512/1/224),
 # hyphenated alias (SHA-256), and invalid digest followed immediately by valid SHA256.
 ec_sign_key = OpenSSL::PKey::EC.generate("prime256v1")
@@ -341,11 +382,16 @@ begin
   ENV.delete("SSL_CERT_DIR")
   puts "tls_default_before=#{tls_exchange(server_ctx, nil)}"
 
-  # Dynamic ENV["SSL_CERT_FILE"] with a fresh Store#set_default_paths trusts CA_PEM
+  # Dynamic ENV["SSL_CERT_FILE"] trusts CA_PEM both via a fresh Store and via
+  # the default-store path (bypassing the cached compiled-in default store).
   Dir.mktmpdir do |dir|
     ca_path = File.join(dir, "ca.pem")
     File.write(ca_path, CA_PEM)
     ENV["SSL_CERT_FILE"] = ca_path
+    if defined?(OpenSSL::Native)
+      got_default = tls_exchange(server_ctx, nil)
+      raise "expected default store to respect SSL_CERT_FILE, got #{got_default.inspect}" unless got_default == "ok:ping\n"
+    end
     env_store = OpenSSL::X509::Store.new
     env_store.set_default_paths
     puts "tls_env_store=#{tls_exchange(server_ctx, env_store)}"
@@ -361,8 +407,13 @@ end
 
 # 6. Multi-threaded concurrent stress test across Digest, HMAC, GCM, CTR, BN, EC
 expected_sha256 = OpenSSL::Digest.hexdigest("SHA256", "mt-msg")
+expected_sha256_bin = OpenSSL::Digest.digest("SHA256", "mt-msg")
+expected_sha1_bin = OpenSSL::Digest.digest("SHA1", "mt-msg")
 expected_hmac512 = OpenSSL::HMAC.hexdigest("SHA512", "mt-key", "mt-msg")
 expected_hmac384_empty = OpenSSL::HMAC.hexdigest("SHA384", "", "mt-msg")
+expected_hmac256_bin = OpenSSL::HMAC.digest("SHA256", "mt-key", "mt-msg")
+expected_hmac1_bin = OpenSSL::HMAC.digest("SHA1", "mt-key", "mt-msg")
+expected_hmac256_empty_bin = OpenSSL::HMAC.digest("SHA256", "", "mt-msg")
 mt_ec = OpenSSL::PKey::EC.generate("prime256v1")
 mt_dig = OpenSSL::Digest::SHA256.digest("mt-ec")
 
@@ -373,6 +424,15 @@ workers = 4.times.map do |tid|
       ok = false unless OpenSSL::Digest.hexdigest("SHA256", "mt-msg") == expected_sha256
       ok = false unless OpenSSL::HMAC.hexdigest("SHA512", "mt-key", "mt-msg") == expected_hmac512
       ok = false unless OpenSSL::HMAC.hexdigest("SHA384", "", "mt-msg") == expected_hmac384_empty
+      if defined?(OpenSSL::Native)
+        ok = false unless OpenSSL::Native.digest_bytes("SHA256", "mt-msg") == expected_sha256_bin
+        ok = false unless OpenSSL::Native.digest_bytes("SHA1", "mt-msg") == expected_sha1_bin
+        ok = false unless OpenSSL::Native.digest_bytes("SHA-256", "mt-msg") == expected_sha256_bin
+        ok = false unless OpenSSL::Native.hmac_bytes("SHA256", "mt-key", "mt-msg") == expected_hmac256_bin
+        ok = false unless OpenSSL::Native.hmac_bytes("SHA1", "mt-key", "mt-msg") == expected_hmac1_bin
+        ok = false unless OpenSSL::Native.hmac_bytes("SHA-256", "mt-key", "mt-msg") == expected_hmac256_bin
+        ok = false unless OpenSSL::Native.hmac_bytes("SHA256", "", "mt-msg") == expected_hmac256_empty_bin
+      end
       # Trigger invalid digest error mid-loop to verify TLS reset under concurrency
       begin
         OpenSSL::HMAC.hexdigest("BAD_ALG_MT", "k", "m")

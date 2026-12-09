@@ -40,6 +40,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <fcntl.h>
+#if !defined(_WIN32)
+# include <sys/stat.h>
+# if defined(SP_THREADS)
+#  include <pthread.h>
+# endif
+#endif
 
 #if !defined(LIBRESSL_VERSION_NUMBER) && OPENSSL_VERSION_NUMBER >= 0x30000000L
 # define SP_MD_FETCH(name) EVP_MD_fetch(NULL, name, NULL)
@@ -692,32 +698,144 @@ static int sp_ssl_verify_chain(X509_STORE_CTX *sctx, void *arg) {
   return X509_verify_cert(sctx);
 }
 
-/* Process-wide lazily cached default OS trust store, reused via
-   SSL_CTX_set1_cert_store only when neither SSL_CERT_FILE nor SSL_CERT_DIR is
-   set in the environment. When either override env var is set (including at
-   runtime via ENV[...]=), we bypass this cache so overrides take effect. */
-static X509_STORE *sp_default_ca_store = NULL;
+#if !defined(_WIN32)
+typedef struct {
+  int     exists;
+  dev_t   dev;
+  ino_t   ino;
+  off_t   size;
+  int64_t mtime_sec;
+  int64_t mtime_nsec;
+  int64_t ctime_sec;
+  int64_t ctime_nsec;
+} sp_path_fp;
 
+typedef struct {
+  sp_path_fp file;
+  sp_path_fp dir;
+} sp_ca_fp;
+
+static sp_path_fp sp_stat_fp(const char *path, int want_dir) {
+  sp_path_fp fp;
+  memset(&fp, 0, sizeof fp);
+  if (!path || !*path) return fp;
+  struct stat st;
+  if (stat(path, &st) != 0) return fp;
+  if (want_dir ? !S_ISDIR(st.st_mode) : !S_ISREG(st.st_mode)) return fp;
+  fp.exists = 1;
+  fp.dev = st.st_dev;
+  fp.ino = st.st_ino;
+  fp.size = st.st_size;
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__)
+  fp.mtime_sec  = (int64_t)st.st_mtimespec.tv_sec;
+  fp.mtime_nsec = (int64_t)st.st_mtimespec.tv_nsec;
+  fp.ctime_sec  = (int64_t)st.st_ctimespec.tv_sec;
+  fp.ctime_nsec = (int64_t)st.st_ctimespec.tv_nsec;
+#else
+  fp.mtime_sec  = (int64_t)st.st_mtim.tv_sec;
+  fp.mtime_nsec = (int64_t)st.st_mtim.tv_nsec;
+  fp.ctime_sec  = (int64_t)st.st_ctim.tv_sec;
+  fp.ctime_nsec = (int64_t)st.st_ctim.tv_nsec;
+#endif
+  return fp;
+}
+
+static int sp_path_fp_eq(const sp_path_fp *a, const sp_path_fp *b) {
+  return a->exists == b->exists &&
+         a->dev == b->dev &&
+         a->ino == b->ino &&
+         a->size == b->size &&
+         a->mtime_sec == b->mtime_sec &&
+         a->mtime_nsec == b->mtime_nsec &&
+         a->ctime_sec == b->ctime_sec &&
+         a->ctime_nsec == b->ctime_nsec;
+}
+
+static int sp_ca_fp_eq(const sp_ca_fp *a, const sp_ca_fp *b) {
+  return sp_path_fp_eq(&a->file, &b->file) && sp_path_fp_eq(&a->dir, &b->dir);
+}
+
+#if defined(SP_THREADS)
+static pthread_mutex_t sp_default_ca_mu = PTHREAD_MUTEX_INITIALIZER;
+# define SP_CA_LOCK()   pthread_mutex_lock(&sp_default_ca_mu)
+# define SP_CA_UNLOCK() pthread_mutex_unlock(&sp_default_ca_mu)
+#else
+# define SP_CA_LOCK()   ((void)0)
+# define SP_CA_UNLOCK() ((void)0)
+#endif
+
+static X509_STORE *sp_default_ca_store = NULL;
+static sp_ca_fp    sp_default_ca_fp;
+
+/* Returns a caller-owned reference (X509_STORE_up_ref'd) to the cached
+   compiled-in default OS trust store, or NULL to fall back to uncached
+   SSL_CTX_set_default_verify_paths. Callers MUST X509_STORE_free the
+   returned pointer after SSL_CTX_set1_cert_store.
+
+   Bypasses the cache whenever SSL_CERT_FILE or SSL_CERT_DIR is set in the
+   environment, builds the cached store strictly from the compiled-in default
+   paths via X509_STORE_load_locations (never reading env vars, so concurrent
+   ENV changes cannot poison it), and validates stat() fingerprints on every
+   lookup so OS CA-store updates take effect without process restart. */
 static X509_STORE *sp_ssl_default_store(void) {
   if (getenv(X509_get_default_cert_file_env()) != NULL ||
       getenv(X509_get_default_cert_dir_env()) != NULL)
     return NULL;
-  X509_STORE *s = SP_ATOMIC_LOAD(&sp_default_ca_store, __ATOMIC_ACQUIRE);
-  if (s) return s;
-  s = X509_STORE_new();
-  if (!s) return NULL;
-  if (!X509_STORE_set_default_paths(s)) {
-    X509_STORE_free(s);
+
+  const char *def_file = X509_get_default_cert_file();
+  const char *def_dir  = X509_get_default_cert_dir();
+  sp_ca_fp cur;
+  cur.file = sp_stat_fp(def_file, 0);
+  cur.dir  = sp_stat_fp(def_dir, 1);
+  if (!cur.file.exists && !cur.dir.exists) return NULL;
+
+  SP_CA_LOCK();
+  if (sp_default_ca_store && sp_ca_fp_eq(&sp_default_ca_fp, &cur)) {
+    X509_STORE *hit = sp_default_ca_store;
+    if (X509_STORE_up_ref(hit) == 1) {
+      SP_CA_UNLOCK();
+      return hit;
+    }
+  }
+  SP_CA_UNLOCK();
+
+  X509_STORE *fresh = X509_STORE_new();
+  if (!fresh) return NULL;
+  if (!X509_STORE_load_locations(fresh,
+                                 cur.file.exists ? def_file : NULL,
+                                 cur.dir.exists  ? def_dir  : NULL)) {
+    X509_STORE_free(fresh);
+    ERR_clear_error();
     return NULL;
   }
-  X509_STORE *expected = NULL;
-  if (!SP_ATOMIC_CAS(&sp_default_ca_store, &expected, s, 0,
-                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-    X509_STORE_free(s);
-    return expected;
+
+  sp_ca_fp after;
+  after.file = sp_stat_fp(def_file, 0);
+  after.dir  = sp_stat_fp(def_dir, 1);
+  if (!sp_ca_fp_eq(&cur, &after)) {
+    /* OS trust store changed while loading; use fresh without caching. */
+    return fresh;
   }
-  return s;
+
+  X509_STORE *old = NULL;
+  X509_STORE *ret = fresh;
+  SP_CA_LOCK();
+  if (sp_default_ca_store && sp_ca_fp_eq(&sp_default_ca_fp, &cur) &&
+      X509_STORE_up_ref(sp_default_ca_store) == 1) {
+    ret = sp_default_ca_store;
+    old = fresh;
+  } else if (X509_STORE_up_ref(fresh) == 1) {
+    old = sp_default_ca_store;
+    sp_default_ca_store = fresh;
+    sp_default_ca_fp = cur;
+  }
+  SP_CA_UNLOCK();
+  if (old) X509_STORE_free(old);
+  return ret;
 }
+#else
+static X509_STORE *sp_ssl_default_store(void) { return NULL; }
+#endif
 
 static int sp_ssl_setup(sp_int fd, const char *sni, const char *verify_host, sp_int verify, sp_int verify_hostname,
                         sp_RbVal cert_store, const char *chain, const char *curve, const char *priv,
@@ -745,6 +863,7 @@ static int sp_ssl_setup(sp_int fd, const char *sni, const char *verify_host, sp_
       X509_STORE *def = sp_ssl_default_store();
       if (def) {
         SSL_CTX_set1_cert_store(ctx, def);
+        X509_STORE_free(def);
       } else if (!SSL_CTX_set_default_verify_paths(ctx)) {
         sp_ssl_note("no system trust store");
         SSL_CTX_free(ctx);

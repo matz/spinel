@@ -497,6 +497,12 @@ static int sp_io_unuse(sp_File *f) {
   return r;
 }
 
+/* A use of the handle's stream for a caller outside this file (a spawn's flush,
+   sp_process.c): the stream, or NULL for a handle whose close has begun.
+   sp_io_release drops it, and releases the FILE if a close came meanwhile. */
+FILE *sp_io_hold(sp_File *f) { return f ? sp_io_try_use(f) : NULL; }
+void sp_io_release(sp_File *f) { sp_io_unuse(f); }
+
 int sp_io_readiness_fd(sp_File *f, int *buffered) {
   FILE *fp = sp_io_use(f);
   int fd = fileno(fp);

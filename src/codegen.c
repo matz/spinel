@@ -4193,11 +4193,13 @@ static int g_cm_selfcls_n = -1;
    the groups they call. */
 typedef struct { int *ix, *low, *stk, nstk, next; int8_t *acc; } CmSelfClsWalk;
 static int cm_self_cls_node(const Scope *s) { return s && s->is_cmethod && s->class_id >= 0 && s->body >= 0; }
+static int env_per_class(Compiler *c, const Scope *dm);
 static void cm_self_cls_visit(Compiler *c, CmSelfClsWalk *w, int si) {
   const Scope *s = &c->scopes[si];
   w->ix[si] = w->low[si] = ++w->next;
   w->stk[w->nstk++] = si;
-  int ans = class_reopen_own_cmethod(c, si) || cplan_kern_site_by_class(c, si), has_desc = 0;
+  /* (a method whose environment is kept per class loads the one of the class it is called on, env_per_class) */
+  int ans = class_reopen_own_cmethod(c, si) || cplan_kern_site_by_class(c, si) || env_per_class(c, s), has_desc = 0;
   /* a descendant some reached code names (comp_new_receiver), off the
      class's descendant list rather than every class (#10546); a site
      class's classes made at run time are its receivers too */
@@ -10578,6 +10580,24 @@ static NameSet env_caps(const Scope *dm, Scope *host) {
 /* The environment is the definer's, not a scope's: the scope of a module's method an include copies (and every other
    copy) reads the one its definer stores, whichever of the copies is emitted. Keyed by the definer call. */
 static void env_tag(const Scope *dm, char *out, size_t cap) { snprintf(out, cap, "env%d", dm->def_node); }
+/* Is the environment of method scope dm kept per class: its definer is a define_singleton_method in a class method a
+   subclass may run (elab_body_call_per_class), which defines on the class each run is on. The global is then a table
+   by class, which the definer's run stores into at its own class and the method loads from at the class it is
+   called on (both take their class, cm_self_cls_visit) */
+static int env_per_class(Compiler *c, const Scope *dm) {
+  return dm && dm->env_host && dm->is_cmethod && elab_body_call_per_class(c, dm->def_node);
+}
+/* The environment global's slot for class value cls (a C expression): the global itself, or the class's entry of the
+   table, NULL for a class outside it (one made at run time, which the definer does not run on) */
+static void env_slot(Compiler *c, const Scope *dm, const char *cls, int lvalue, Buf *b) {
+  if (!env_per_class(c, dm)) { buf_printf(b, "gv___spinel_env_%d", dm->def_node); return; }
+  Buf k; memset(&k, 0, sizeof k);
+  char pv[256]; snprintf(pv, sizeof pv, "(%s)", cls);
+  emit_class_value_key(c, -1, pv, &k);
+  if (lvalue) buf_printf(b, "gv___spinel_env_%d[%s]", dm->def_node, k.p);
+  else buf_printf(b, "sp_env_at(gv___spinel_env_%d, %s)", dm->def_node, k.p);
+  free(k.p);
+}
 /* Is the capture struct in force (g_cap_struct) the environment of method scope dm, which has no receiving class in it
    (a proc's struct has)? */
 static int env_struct_is(const Scope *dm, const char *capst) {
@@ -10608,11 +10628,29 @@ static void emit_env_decl(Compiler *c, const Scope *dm) {
   buf_puts(&g_procs, "}\n");
   free(caps.v);
 }
-/* The environment's global, and its line of sp_mark_user_globals */
+/* The environment's global, and its line of sp_mark_user_globals. A table by class has sp_env_at, which reads the
+   entry of the class a method is called on or, where that class's own run stored none, of the nearest superclass
+   whose did: the method a subclass inherits is that class's, with its environment, as CRuby's lookup finds it */
 static void emit_env_globals(Compiler *c, Buf *decl, Buf *mark) {
+  int tab = 0;
+  for (int si = 1; si < c->nscopes && !tab; si++)
+    tab = c->scopes[si].env_host && env_emitted_scope(c, c->scopes[si].def_node, si) && env_per_class(c, &c->scopes[si]);
+  if (tab) {
+    buf_printf(decl, "static const int sp_env_par[%d] = {", c->nclasses);
+    for (int k = 0; k < c->nclasses; k++) buf_printf(decl, "%s%d", k ? "," : "", c->classes[k].parent);
+    buf_printf(decl, "};\nstatic void *sp_env_at(void *const *t, long long k) {\n"
+                     "  for (int d = 0; k >= 0 && k < %d && d <= %d; k = sp_env_par[k], d++) if (t[k]) return t[k];\n"
+                     "  return NULL;\n}\n", c->nclasses, c->nclasses);
+  }
   for (int si = 1; si < c->nscopes; si++) {
     const Scope *dm = &c->scopes[si];
     if (!dm->env_host || !env_emitted_scope(c, dm->def_node, si)) continue;
+    if (env_per_class(c, dm)) {
+      buf_printf(decl, "static void *gv___spinel_env_%d[%d];\n", dm->def_node, c->nclasses);
+      buf_printf(mark, "  for (int _i = 0; _i < %d; _i++) if (gv___spinel_env_%d[_i]) sp_gc_mark(gv___spinel_env_%d[_i]);\n",
+                 c->nclasses, dm->def_node, dm->def_node);
+      continue;
+    }
     buf_printf(decl, "static void *gv___spinel_env_%d;\n", dm->def_node);
     buf_printf(mark, "  if (gv___spinel_env_%d) sp_gc_mark(gv___spinel_env_%d);\n", dm->def_node, dm->def_node);
   }
@@ -10624,7 +10662,9 @@ static void emit_env_load(Compiler *c, Scope *dm, Buf *b, NameSet *caps, char *c
   env_tag(dm, pid, sizeof pid);
   *caps = env_caps(dm, &c->scopes[dm->env_host - 1]);
   snprintf(capst, cap, "_proc_cap_%s", pid);
-  buf_printf(b, "    %s *_cap = (%s *)gv___spinel_env_%d;\n    SP_GC_ROOT(_cap);\n", capst, capst, dm->def_node);
+  buf_printf(b, "    %s *_cap = (%s *)", capst, capst);
+  env_slot(c, dm, cmethod_self_cls(c, dm), 0, b);
+  buf_puts(b, ";\n    SP_GC_ROOT(_cap);\n");
   /* A call that reaches the method before its definer ran (a poly dispatch that has no version to read) finds no
      environment: CRuby has no such method yet */
   buf_puts(b, "    if (SP_UNLIKELY(!_cap)) { ");
@@ -10706,7 +10746,9 @@ void emit_env_store(Compiler *c, int id, Buf *b, int indent) {
   buf_printf(b, "SP_GC_ROOT(_capv_%s);\n", pid);
   emit_cap_fill(b, indent + 1, pid, &caps);
   emit_indent(b, indent + 1);
-  buf_printf(b, "gv___spinel_env_%d = _capv_%s;\n", dm->def_node, pid);
+  Scope *hs = comp_scope_of(c, id);
+  env_slot(c, dm, hs && hs->is_cmethod ? cmethod_self_cls(c, hs) : "", 1, b);
+  buf_printf(b, " = _capv_%s;\n", pid);
   emit_indent(b, indent);
   buf_puts(b, "}\n");
   free(caps.v);

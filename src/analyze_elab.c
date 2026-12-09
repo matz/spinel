@@ -5615,12 +5615,18 @@ static int lr_body_call_barred(Compiler *c, const int *par, int n, int node, LrB
 /* ...does every run of a body's definer call at node define on one class and side (the owner an environment of
    the definer's blocks belongs to)? Not where the tree spells no class self is (lr_call_side: an instance method's
    self is an object), on a chain the record does not hold, or in a class method or a define_singleton_method's block
-   a call may run on a subclass (lr_body_self_unsure, lr_body_dsm_unsure: the call defines on the class it runs on) */
+   a call may run on a subclass (lr_body_self_unsure, lr_body_dsm_unsure: the call defines on the class it runs on).
+   2 for a define_singleton_method in a class method that a subclass may run, where every class it may run on is one
+   of the program's (no anonymous subclass, no superclass the tree does not fix): it defines on the class the run is
+   on, and the environment of its block is kept per class (emit_env_store) */
 static int lr_body_owner_fixed(Compiler *c, const int *par, int n, int node, LrBodyNames *x) {
   int cls, sg;
   lr_call_side(c, par, n, node, -1, &cls, &sg);
-  return cls >= 0 && !lr_chain_open(c, cls) && !lr_body_self_unsure(c, x, lr_body_cmethod(c->nt, par, n, node), cls) &&
-         !lr_body_dsm_unsure(c, x, node);
+  if (cls < 0 || lr_chain_open(c, cls) || lr_body_dsm_unsure(c, x, node)) return 0;
+  int d = lr_body_cmethod(c->nt, par, n, node);
+  if (!lr_body_self_unsure(c, x, d, cls)) return 1;
+  return d >= 0 && !x->anon && !x->subany && nt_kind(c->nt, node) == NK_CallNode &&
+         is_define_singleton_method_name(nt_str(c->nt, node, "name")) ? 2 : 0;
 }
 /* ...does a body's non-public def at node d bar its name (lr_body_forms)? In a body that may reach code the record
    cannot follow (lr_body_followed), in a class method a call may run on a subclass, which the word the def's value is
@@ -9747,7 +9753,15 @@ int elab_body_call_owner(Compiler *c, int call) {
   const int *par = r->recorded && call >= 0 && call < r->n && lr_body_call(c, call) >= 0 ? lr_par(c, 0) : NULL;
   if (!par) return 0;
   lr_body_forms(c, par, r->n);
-  return call < r->nbown && r->bown[call];
+  return call < r->nbown && r->bown[call] == 1;
+}
+/* See analyze.h */
+int elab_body_call_per_class(Compiler *c, int call) {
+  LoadRecord *r = elab_fresh(c);
+  const int *par = r->recorded && call >= 0 && call < r->n && lr_body_call(c, call) >= 0 ? lr_par(c, 0) : NULL;
+  if (!par) return 0;
+  lr_body_forms(c, par, r->n);
+  return call < r->nbown && r->bown[call] == 2;
 }
 /* See analyze.h */
 int elab_body_call_version(Compiler *c, int call, int *cls, int *sg) {

@@ -15681,6 +15681,44 @@ static int cplan_env_cells_ok(Compiler *c, const Scope *dm) {
   }
   return 1;
 }
+/* May the program remove or undefine method nm: an `undef`, a remove_method or undef_method (a send of one too) that
+   names it, or one of a name only the run tells? */
+static int cplan_name_removed(Compiler *c, const char *nm) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) {
+    int n = 0;
+    const int *av = nt_arr(nt, u, "names", &n);
+    for (int i = 0; i < n; i++) {
+      const char *an = vis_arg_name(nt, av[i]);
+      if (!an || sp_streq(an, nm)) return 1;
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, u) {
+    const char *cn = nt_str(nt, u, "name");
+    int n = 0, i = 0;
+    const int *av = nt_call_args(nt, u, &n);
+    if (cn && is_send_family(cn) && n > 0) cn = vis_arg_name(nt, av[0]), i = 1;
+    if (!cn || (!is_remove_method_name(cn) && !is_undef_method_name(cn))) continue;
+    for (; i < n; i++) {
+      const char *an = vis_arg_name(nt, av[i]);
+      if (!an || sp_streq(an, nm)) return 1;
+    }
+  }
+  return 0;
+}
+/* Can the environment of definer call id's block be kept per class (elab_body_call_per_class): the class each run
+   is on stores its own, and the method it defines loads the one of the class it is called on. Not where a parameter's
+   default reads it, which a call site spells with no receiving class at hand (env_bind_begin), or where the program
+   removes the method (cplan_name_removed): a class whose own is gone would still find its environment */
+static int cplan_env_per_class_ok(Compiler *c, int id) {
+  if (!elab_body_call_per_class(c, id)) return 0;
+  int di = elab_def_scope_of(c, id);
+  if (di <= 0) return 0;
+  const Scope *dm = &c->scopes[di];
+  if (!dm->name || cplan_name_removed(c, dm->name)) return 0;
+  for (int i = 0; dm->pdefault && i < dm->nparams; i++) if (dm->pdefault[i] >= 0) return 0;
+  return 1;
+}
 /* A definer call on self in a method's body that the plan cannot answer as a version (CRF_DEFINER), its words in buf,
    or NULL: a define_method or define_singleton_method in a def's body, or one that is a version
    (elab_body_call_version: in a define_method's or define_singleton_method's block too), whose block yields to that
@@ -15737,7 +15775,7 @@ static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t
     /* (a definer in a define_method's block, a def around that block or not: the locals it closes over are that block's own, which have no cells yet, or reach the def's through that block's environment) */
     (!def || (hs->def_node >= 0 && nt_kind(nt, hs->def_node) != NK_DefNode)) && an_block_captures(nt, blk, 0) ? "reads or writes a local from outside it, where the definer is inside another definer's block" :
     /* (the environment is the definer's one, so every run must define on the class and side the method is registered on) */
-    an_block_captures(nt, blk, 0) && !elab_body_call_owner(c, id) ? "reads or writes that method's locals where a run may define it on another class or object than the one it is registered on" :
+    an_block_captures(nt, blk, 0) && !elab_body_call_owner(c, id) && !cplan_env_per_class_ok(c, id) ? "reads or writes that method's locals where a run may define it on another class or object than the one it is registered on" :
     /* (an alias or captured Method/UnboundMethod keeps the environment of one run of the definer) */
     an_block_captures(nt, blk, 0) && an_aliases_name(c, mn, NULL) ? "reads or writes that method's locals where the program aliases the name it defines (the alias would keep the environment of one run)" :
     an_block_captures(nt, blk, 0) && elab_method_captured(c, mn) ? "reads or writes that method's locals where a Method or UnboundMethod of it is made (a captured Method would keep the environment of one run)" :

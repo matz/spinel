@@ -411,13 +411,23 @@ sp_Bigint *sp_bigint_remainder(sp_Bigint *a, sp_Bigint *b) {
   }
 #endif
   MPZ_CTX_INIT(&sp_dummy_mrb, ctx, pool);
-  mpz_t r_t;
-  if (b->mpz.sz <= MRB_BIGINT_POOL_SIZE / 4)
-    mpz_init_temp(ctx, &r_t, b->mpz.sz);
-  else
-    mpz_init(ctx, &r_t);
-  mpz_mod(ctx, &r_t, &a->mpz, &b->mpz);
-  return sp_bigint_seal_ctx(ctx, &r_t);
+  /* Use udiv directly instead of mpz_mod so we bypass mruby_bigint.inc's
+     Barrett branch, which miscomputes remainders for certain 4..16-limb
+     divisors when the dividend is near 2^(2*bits(b)). */
+  mpz_t q, r;
+  size_t q_hint = a->mpz.sz >= b->mpz.sz ? a->mpz.sz - b->mpz.sz + 2 : 1;
+  size_t r_hint = b->mpz.sz + 1;
+  if (q_hint + r_hint <= MRB_BIGINT_POOL_SIZE / 4) {
+    mpz_init_temp(ctx, &q, q_hint);
+    mpz_init_temp(ctx, &r, r_hint);
+  } else {
+    mpz_init(ctx, &q);
+    mpz_init(ctx, &r);
+  }
+  udiv(ctx, &q, &r, &a->mpz, &b->mpz);
+  r.sn = uzero_p(&r) ? 0 : a->mpz.sn;
+  mpz_clear(ctx, &q);
+  return sp_bigint_seal_ctx(ctx, &r);
 }
 
 /* Integer#pow(exp, mod): modular exponentiation (mpz_powm_i handles a large

@@ -66,6 +66,22 @@ show("exact_neg_rem", (-(p128 - 1) * 3).remainder(3))
 show("exact_128_div", (-(3 * (p64 + 1))) / (p64 + 1))
 show("exact_128_mod", (-(3 * (p64 + 1))) % (p64 + 1))
 
+# Multi-limb remainders with divisors of 4..16 limbs and dividends near 2^(2*bits(b))
+rem_pairs = [
+  [(2**255) + 31, (2**96) + (2**64)],
+  [(2**194) + 17, (2**96) + (2**64)],
+  [(2**195) + 17, (2**96) + (2**64)],
+  [(2**256) + 99, (2**128) + (2**96)],
+  [(2**320) + 12345, (2**160) + (2**128)],
+]
+rem_pairs.each_with_index do |pair, idx|
+  a, b = pair[0], pair[1]
+  [[a, b], [-a, b], [a, -b], [-a, -b]].each_with_index do |sp, sidx|
+    x, y = sp[0], sp[1]
+    show("rem_edge_#{idx}_#{sidx}", x.remainder(y))
+  end
+end
+
 # Modular exponentiation: odd/even/negative modulus, exp 0/1/big, negative base
 show("powmod_128_odd", (p127 + 12345).pow(65537, p127 - 1))
 show("powmod_128_even", (p127 + 12345).pow(65537, p127 + 2))

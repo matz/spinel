@@ -657,6 +657,53 @@ const char *sp_StringIO_readline(sp_StringIO *s) {SP_GC_ROOT(s);
 }
 
 sp_RbVal sp_StringIO_readlines(sp_StringIO *s) {SP_GC_ROOT(s);
+#ifdef SP_THREADS
+  /* Snapshot the remaining bytes and advance pos/lineno atomically under the
+     stream lock so a concurrent write/string= cannot invalidate s->buf mid-scan,
+     then build the GC String array after unlocking (never hold lock across GC). */
+  char stk[4096];
+  char *snap = NULL;
+  int64_t rem = 0;
+  int binary = 0;
+  if (!sio_trylock(s)) sio_lock_wait(s);
+  if (s->closed & SIO_NO_READ) {
+    sio_unlock(s);
+    sp_raise_cls("IOError", "not opened for reading");
+  }
+  sio_sync(s);
+  int64_t pos = s->pos, len = s->len;
+  if (pos < len) {
+    rem = len - pos;
+    binary = sio_is_binary(s);
+    snap = (size_t)rem <= sizeof(stk) ? stk : (char *)malloc((size_t)rem);
+    if (!snap) { sio_unlock(s); sp_oom_die(); }
+    memcpy(snap, s->buf + pos, (size_t)rem);
+    int64_t lines = 0;
+    const char *p = snap, *end = snap + rem;
+    while (p < end) {
+      const char *nl = (const char *)memchr(p, '\n', (size_t)(end - p));
+      p = nl ? nl + 1 : end;
+      lines++;
+    }
+    s->pos = len;
+    s->lineno += lines;
+  }
+  sio_unlock(s);
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  if (rem > 0) {
+    const char *p = snap, *end = snap + rem;
+    while (p < end) {
+      const char *nl = (const char *)memchr(p, '\n', (size_t)(end - p));
+      int64_t ll = nl ? (nl - p) + 1 : (end - p);
+      char *r = sio_take(p, ll, binary);
+      sp_PolyArray_push(a, sp_box_str_new(r));
+      p += ll;
+    }
+    if (snap != stk) free(snap);
+  }
+  return sp_box_poly_array(a);
+#else
   sio_check_read(s);
   sio_sync(s);
   sp_PolyArray *a = sp_PolyArray_new();
@@ -677,6 +724,7 @@ sp_RbVal sp_StringIO_readlines(sp_StringIO *s) {SP_GC_ROOT(s);
     sp_PolyArray_push(a, sp_box_str_new(r));
   }
   return sp_box_poly_array(a);
+#endif
 }
 
 /* Boxed-value writer behind the variadic print/puts arms. print writes the
@@ -842,10 +890,13 @@ const char *sp_StringIO_set_string(sp_StringIO *s, const char *str) {SP_GC_ROOT(
 }
 sp_String *sp_StringIO_set_string_h(sp_StringIO *s, sp_String *str) {SP_GC_ROOT(s);SP_GC_ROOT(str);
   if (!str) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
+  int ro_bit = sp_String_is_frozen(str) ? 2 : 0;
+  if (!sio_trylock(s)) sio_lock_wait(s);
   sio_reopen(s);
   s->str = str;
-  s->ro = (s->ro & 1) | (sp_String_is_frozen(str) ? 2 : 0);
+  s->ro = (s->ro & 1) | ro_bit;
   sio_sync(s);
+  sio_unlock(s);
   return str;
 }
 /* #string as the shared handle itself. One opened on no handle takes one

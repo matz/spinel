@@ -6718,10 +6718,12 @@ int comp_kind_next(const Compiler *c, int id) {
    keeps its NameError rather than a silent wrong answer. Syntax only, over the
    whole node table (a required package's source too), so it is asked once per
    version of the table and again when the table grows: BGS_OWN for the
-   program's own gets or $_, BGS_BLANK for a BasicObject named. */
-enum { BGS_OWN = 1, BGS_BLANK = 2 };
+   program's own gets, BGS_LAST for its $_, BGS_BLANK for a BasicObject
+   named. A call that is Kernel's whatever self is (`Kernel.gets`, its
+   receiver dropped: kernel_recv) is asked for $_ alone. */
+enum { BGS_OWN = 1, BGS_BLANK = 2, BGS_LAST = 4 };
 static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
-  int blank = 0;
+  int found = 0;
   for (int i = 0; i < nt->count; i++) {
     NodeKind ty_k = nt_kind(nt, i);
     if (ty_k == NK_NONE) continue;
@@ -6738,10 +6740,10 @@ static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
       v = nt_str(nt, i, "content");
       if (!v) v = nt_str(nt, i, "unescaped");
     }
-    else if (ty_k == NK_InterpolatedSymbolNode) return BGS_OWN;
+    else if (ty_k == NK_InterpolatedSymbolNode) return BGS_OWN | BGS_LAST;   /* (may spell either) */
     else if (nt_is_const_ref_kind(ty_k)) {
       const char *cn = key_name(c, i);
-      if (cn && sp_streq(cn, "BasicObject")) blank = BGS_BLANK;
+      if (cn && sp_streq(cn, "BasicObject")) found |= BGS_BLANK;
     }
     else if (ty_k == NK_CallNode) {
       const char *cn = nt_str(nt, i, "name");
@@ -6749,7 +6751,7 @@ static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
       int splats_only = 1;
       for (int k = 0; k < ac; k++)
         if (nt_kind(nt, av[k]) != NK_SplatNode) splats_only = 0;
-      if (cn && sp_streq(cn, "print") && splats_only) return BGS_OWN;
+      if (cn && sp_streq(cn, "print") && splats_only) found |= BGS_LAST;
       /* `~re` is Regexp#~, a match against $_. `~5`, `~x` and `~self` are
          Integer#~ (builtins/integer.rb spells the last in bit_length, so any
          program that requires securerandom has one), and a bare gets beside
@@ -6758,14 +6760,15 @@ static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
       if (cn && sp_streq(cn, "~") && ac == 0) {
         int rcv = nt_ref(nt, i, "receiver");
         if (rcv < 0 || nt_kind(nt, rcv) == NK_RegularExpressionNode ||
-            nt_kind(nt, rcv) == NK_InterpolatedRegularExpressionNode) return BGS_OWN;
+            nt_kind(nt, rcv) == NK_InterpolatedRegularExpressionNode) found |= BGS_LAST;
       }
     }
-    if (v && (sp_streq(v, "gets") || sp_streq(v, "print"))) return BGS_OWN;
+    if (v && sp_streq(v, "gets")) found |= BGS_OWN;
+    if (v && sp_streq(v, "print")) found |= BGS_LAST;
   }
-  return blank;
+  return found;
 }
-int comp_bare_gets_is_argf(Compiler *c, int kernel_self) {
+static int bare_gets_facts(Compiler *c) {
   static const NodeTable *memo_nt = NULL;
   static unsigned memo_ver = 0;
   static int memo_count = -1, memo_ans = 0;
@@ -6773,7 +6776,16 @@ int comp_bare_gets_is_argf(Compiler *c, int kernel_self) {
     memo_nt = c->nt; memo_ver = c->nt->version; memo_count = c->nt->count;
     memo_ans = bare_gets_scan(c, c->nt);
   }
-  return !(memo_ans & BGS_OWN) && (kernel_self || !(memo_ans & BGS_BLANK));
+  return memo_ans;
+}
+/* Does the program read $_ as bare_gets_scan asks, so that no gets of
+   Kernel's is compiled in it? */
+int comp_gets_reads_last(Compiler *c) { return (bare_gets_facts(c) & BGS_LAST) != 0; }
+int comp_bare_gets_is_argf(Compiler *c, int id, int kernel_self) {
+  int facts = bare_gets_facts(c);
+  if (facts & BGS_LAST) return 0;
+  if (nt_ref(c->nt, id, "receiver") < 0 && nt_int(c->nt, id, "kernel_recv", 0)) return 1;
+  return !(facts & BGS_OWN) && (kernel_self || !(facts & BGS_BLANK));
 }
 
 static int comp_method_index_direct(Compiler *c, const char *name);

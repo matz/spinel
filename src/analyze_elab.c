@@ -11968,7 +11968,12 @@ static int lr_search_one_m(Compiler *c, int cls, int sg, const char *name, int m
     if (ch) {
       int u0 = *unsure, lim = (how & LR_SHADOW) ? ch->orig + 1 : ch->n, fallback = 0;
       const LrDef *out0 = out ? *out : NULL;
-      for (int j = 0; j < lim; j++) {
+      /* (with a name, only the entries that may answer it, lr_chain_holders: every other one answers no and
+         leaves *unsure as it is) */
+      int hold[64], nh = name ? lr_chain_holders(c, ch, name, hold, 64) : -1;
+      for (int q = 0; nh >= 0 ? q < nh : q < lim; q++) {
+        int j = nh >= 0 ? hold[q] : q;
+        if (j >= lim) break;
         LrChainEnt e = ch->entries[j];
         NT_WORK();
         if (e.cls < LR_MAIN) {

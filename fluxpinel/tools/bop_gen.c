@@ -41,8 +41,6 @@ int is_builtin_class_name(const char *n) { (void)n; abort(); }
 int is_builtin_module_name(const char *n) { (void)n; abort(); }
 int is_builtin_exception_name(const char *n) { (void)n; abort(); }
 int builtin_class_parent_id(int id) { (void)id; abort(); }
-int builtin_method_known(const char *cls, const char *m) { (void)cls; (void)m; abort(); }
-int builtin_cmethod_known(const char *cls, const char *m) { (void)cls; (void)m; abort(); }
 /* fresh_array_builtin_name asks str_in (src/analyze_util.c), a lookup of a
    name in a NULL-ended list; the generator does not call it either */
 int str_in(const char *s, const char *const *set) { (void)s; (void)set; abort(); }
@@ -55,14 +53,6 @@ int sp_features_required_count(void) { abort(); }
 /* bop_find asks sp_feature_enabled (src/spinel_parse.c) whether the program
    has a library's row; the generator walks bop_rows and never calls bop_find */
 int sp_feature_enabled(const char *name) { (void)name; abort(); }
-/* builtin_kw_positional and builtin_name_kwless ask these arity lookups
-   (src/codegen_call.c); the generator does not call them either */
-int builtin_method_arity(const char *cls, const char *m, int *out) { (void)cls; (void)m; (void)out; abort(); }
-int builtin_method_fixed_any(const char *m) { (void)m; abort(); }
-int builtin_class_arity_spec(const char *cls, const char *m, int *min, int *max,
-                             const char **lo_exp, const char **hi_exp) {
-  (void)cls; (void)m; (void)min; (void)max; (void)lo_exp; (void)hi_exp; abort();
-}
 
 typedef struct {
   TyKind recv;     /* the concrete receiver kind */

@@ -574,7 +574,14 @@ static int const_node_class_index_tree(Compiler *c, int id);
 static int hdr_cp_cmp(const void *a, const void *b) { int x = *(const int *)a, y = *(const int *)b; return (x > y) - (x < y); }
 /* Is id a class or module header's constant_path? */
 static int const_node_names_header(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
+  NodeTable *nt = (NodeTable *)c->nt;
+  /* (the node map of parents, which the table keeps up to date by edit: a node one node alone holds is a
+     header's name where that node is a header naming it) */
+  const int *pm = nt_parents(nt);
+  if (pm && id >= 0 && id < nt->count && id < nt->par_cap && nt->par_nref[id] <= 1) {
+    int hp = pm[id];
+    return hp >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, hp)) && nt_ref(nt, hp, "constant_path") == id;
+  }
   /* (the parent map would answer, but it walks the whole table after each edit; the headers are few) */
   if (!c->hdr_cp || c->hdr_cp_count != nt->count || c->hdr_cp_ver != nt->version || c->hdr_cp_edits != nt->edits) {
     int ncl = 0, nmo = 0;

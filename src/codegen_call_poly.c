@@ -17,7 +17,7 @@ static void emit_boxed_array_read(Compiler *c, int id, int receiver, const char 
      Float Range's iteration are asked before the count is converted, as
      CRuby does (sp_poly_arr_last_n_big) */
   int big_count = count_node >= 0 && !array_only && sp_streq(fn, "sp_poly_arr_last_n") &&
-                  repr_of(c, count_node).kind != RK_BOXED && repr_of(c, count_node).as_ty == TY_BIGINT;
+                  repr_of(c, count_node).kind != RK_BOXED && repr_as_ty(c, count_node) == TY_BIGINT;
   if (big_count) fn = "sp_poly_arr_last_n_big";
   /* Check and root the receiver before converting a nullable or boxed count.
      The conversion may raise or call the program's to_int. */
@@ -80,7 +80,7 @@ static void emit_boxed_array_read(Compiler *c, int id, int receiver, const char 
     view_unbind(count_binding);
   }
   buf_puts(&call, hold ? "); })" : ")");
-  emit_unbox_text(c, repr_of(c, id).as_ty, call.p, b);
+  emit_unbox_text(c, repr_as_ty(c, id), call.p, b);
   free(call.p);
 }
 
@@ -351,9 +351,9 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
      not typed a Symbol is asked at run time (sp_poly_inject_op: a String's
      Symbol, or CRuby's TypeError), the receiver read first */
   if (recv >= 0 && rt == TY_POLY && argc == 1 && nt_ref(nt, id, "block") < 0 &&
-      (is_reduce_alias(name)) && repr_of(c, argv[0]).as_ty != TY_UNKNOWN) {
+      (is_reduce_alias(name)) && repr_as_ty(c, argv[0]) != TY_UNKNOWN) {
     if (!cplan_boxed_own_arm(c, name, argc)) {
-      if (repr_of(c, argv[0]).as_ty == TY_SYMBOL) {
+      if (repr_as_ty(c, argv[0]) == TY_SYMBOL) {
         buf_puts(b, "sp_poly_inject_sym("); emit_expr(c, recv, b); buf_puts(b, ", ");
         emit_expr(c, argv[0], b); buf_puts(b, ")");
         return 1;
@@ -373,13 +373,13 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
      the dispatch. */
   if (recv >= 0 && rt == TY_POLY && argc == 2 && nt_ref(nt, id, "block") < 0 &&
       (is_reduce_alias(name)) && nt_kind(nt, argv[1]) != NK_SymbolNode &&
-      repr_of(c, argv[1]).as_ty != TY_UNKNOWN && repr_of(c, id).as_ty == TY_POLY) {
+      repr_as_ty(c, argv[1]) != TY_UNKNOWN && repr_as_ty(c, id) == TY_POLY) {
     if (!cplan_boxed_own_arm(c, name, argc)) {
       int tr = ++g_tmp, ti = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_expr(c, recv, b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tr, ti); emit_boxed(c, argv[0], b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_inject_init_sym(_t%d, _t%d, ", ti, tr, ti);
-      if (repr_of(c, argv[1]).as_ty == TY_SYMBOL) emit_expr(c, argv[1], b);
+      if (repr_as_ty(c, argv[1]) == TY_SYMBOL) emit_expr(c, argv[1], b);
       else { buf_puts(b, "sp_poly_inject_op("); emit_boxed(c, argv[1], b); buf_puts(b, ")"); }
       buf_puts(b, "); })");
       return 1;
@@ -460,7 +460,7 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     buf_printf(&fv, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tk, tz);
     if (argc == 2) emit_boxed(c, argv[1], &fv); else buf_puts(&fv, "sp_box_nil()");
     buf_printf(&fv, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_thread_tls(_t%d, \"%s\", _t%d, %d, _t%d); })", tz, tv, name, tk, argc == 2, tz);
-    emit_unbox_text(c, repr_of(c, id).as_ty, fv.p, b);
+    emit_unbox_text(c, repr_as_ty(c, id), fv.p, b);
     free(fv.p);
     return 1;
   }

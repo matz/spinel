@@ -972,7 +972,7 @@ static int repr_env_string_handle(Compiler *c, int v) {
   if (!is_fetch_name(name) && !is_delete_name(name)) return 0;
   if (nt_ref(nt, v, "block") >= 0) {
     int tail = env_delete_block_value(c, v);
-    return tail >= 0 && ty_is_string(repr_of(c, tail).as_ty);
+    return tail >= 0 && ty_is_string(repr_as_ty(c, tail));
   }
   int argc = 0; const int *argv = call_args(nt, v, &argc);
   return argc == 2 && repr_is_strbuf(repr_of(c, argv[1]));
@@ -1271,6 +1271,21 @@ static int repr_may_nil(TyKind t, int fact) {
   return nil_fact_tracked(t) ? fact : ty_null_is_nil(t);
 }
 
+TyKind repr_as_ty(const Compiler *c, int node) {
+  if (!comp_node_in(c, node)) return TY_UNKNOWN;
+  TyKind t = comp_ntype(c, node);
+  /* A begin with no inferred result still carries a boxed Ruby value.
+     An enclosing statement sequence exposes the same representation. */
+  if (t == TY_UNKNOWN) {
+    int value = node;
+    NodeKind kind = nt_kind(c->nt, node);
+    if (kind == NK_ParenthesesNode || kind == NK_StatementsNode)
+      vp_one(c->nt, node, VPS_NONE | VP_PARENS_ONLY, &value);
+    if (nt_kind(c->nt, value) == NK_BeginNode) t = TY_POLY;
+  }
+  return t;
+}
+
 static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx) {
   Repr r;
   memset(&r, 0, sizeof r);
@@ -1279,16 +1294,7 @@ static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx) {
   r.untyped = 1;
   if (!comp_node_in(c, node)) return r;
   r.ty = comp_ntype_settled(c, node);
-  r.as_ty = comp_ntype(c, node);
-  /* A begin with no inferred result still carries a boxed Ruby value.
-     An enclosing statement sequence exposes the same representation. */
-  if (r.as_ty == TY_UNKNOWN) {
-    int value = node;
-    NodeKind kind = nt_kind(c->nt, node);
-    if (kind == NK_ParenthesesNode || kind == NK_StatementsNode)
-      vp_one(c->nt, node, VPS_NONE | VP_PARENS_ONLY, &value);
-    if (nt_kind(c->nt, value) == NK_BeginNode) r.as_ty = TY_POLY;
-  }
+  r.as_ty = repr_as_ty(c, node);
   repr_layout(&r, r.as_ty);
   r.narrowed = comp_nilnarrow_of(c, node);
   r.handle = 0;
@@ -1841,7 +1847,7 @@ int repr_static_share(const Compiler *c, int node) {
   /* `k::BUF` off a Class value has no one holder: it is the handle when
      every slot its class can name is */
   if (nt_kind(c->nt, node) == NK_ConstantPathNode &&
-      const_path_on_class_value(c, node, repr_of(c, nt_ref(c->nt, node, "parent")).as_ty))
+      const_path_on_class_value(c, node, repr_as_ty(c, nt_ref(c->nt, node, "parent"))))
     return const_class_value_share(c, node);
   return holder_of_node(c, node, &h) && h.r.handle;
 }

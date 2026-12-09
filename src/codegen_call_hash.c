@@ -89,7 +89,7 @@ int emit_op_hash_pattern_all(Compiler *c, const BopCtx *x, Buf *b) {
   buf_printf(b, "; sp_RbVal _t%d = ", tpat); emit_boxed(c, argv[0], b);
   buf_printf(b, "; sp_int _t%d = 0;", tc);
   buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++)", ti, ti, tp, ti);
-  if (repr_of(c, argv[0]).as_ty == TY_CLASS)
+  if (repr_as_ty(c, argv[0]) == TY_CLASS)
     buf_printf(b, " if (sp_poly_is_a(_t%d->data[_t%d], (sp_Class){(sp_int)_t%d.v.i, NULL})) _t%d++;", tp, ti, tpat, tc);
   else
     buf_printf(b, " if (sp_poly_rb_equal(_t%d->data[_t%d], _t%d)) _t%d++;", tp, ti, tpat, tc);
@@ -412,7 +412,7 @@ int emit_op_hash_default(Compiler *c, const BopCtx *x, Buf *b) {
        (self, key); default() (or a hash with no proc) returns default_v
        (#2464). Only the poly-value variants carry a dproc. */
     /* A key the typed table cannot hold goes to its foreign-key miss path. */
-    TyKind dkt = argc == 1 ? repr_of(c, argv[0]).as_ty : TY_UNKNOWN;
+    TyKind dkt = argc == 1 ? repr_as_ty(c, argv[0]) : TY_UNKNOWN;
     int dkey_ok = rt == TY_POLY_POLY_HASH ||
                   (rt == TY_SYM_POLY_HASH && dkt == TY_SYMBOL) ||
                   (rt == TY_STR_POLY_HASH && (ty_is_string(dkt)));
@@ -666,7 +666,7 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
   TyKind cvk = TY_UNKNOWN;
   int dyn = 0;
   Buf cv; memset(&cv, 0, sizeof cv);
-  { TyKind a0 = repr_of(c, argv[0]).as_ty; int cdef = -1;
+  { TyKind a0 = repr_as_ty(c, argv[0]); int cdef = -1;
     if (ty_is_object(a0) && !comp_ary_is_hash(c, ty_object_class(a0)) &&
         (cvk = obj_container_conv(c, argv[0], a0, "to_hash", &cdef)) != TY_UNKNOWN)
       emit_obj_container_conv(c, argv[0], cdef, "to_hash", &cv);
@@ -698,7 +698,7 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
     return 1;
   }
   /* any Hash, or a boxed value, which sp_poly_hash_replace checks is one */
-  TyKind ot = repr_of(c, argv[0]).as_ty;
+  TyKind ot = repr_as_ty(c, argv[0]);
   if (rt == TY_POLY_POLY_HASH && (cvk != TY_UNKNOWN || dyn || ty_is_hash(ot) || ot == TY_POLY)) {
     int th = ++g_tmp;
     buf_printf(b, "({ sp_PolyPolyHash *_t%d = ", th); emit_expr(c, recv, b);
@@ -715,7 +715,7 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
      writes its entries, default and default proc back into the receiver,
      the call's answer (not where the call is typed another variant) */
   if (ty_is_hash(rt) && cvk == TY_UNKNOWN && !dyn && ot == TY_POLY && repr_of(c, argv[0]).kind == RK_BOXED &&
-      repr_of(c, x->id).as_ty == rt) {
+      repr_as_ty(c, x->id) == rt) {
     int th = ++g_tmp;
     buf_printf(b, "({ %s _t%d = ", c_type_name(rt), th); emit_expr(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); (void)sp_poly_hash_replace(sp_box_obj(_t%d, %s), ", th, th, hash_box_cls(rt));
@@ -738,7 +738,7 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
      as a setter's argument is, and the same value is the result. A
      nil-typed value (a nil literal, or a call that returns nil as void)
      is evaluated for its effects and stored as nil. */
-  TyKind at = repr_of(c, argv[0]).as_ty;
+  TyKind at = repr_as_ty(c, argv[0]);
   int str_default = ty_is_string(at);
   int is_nil = ty_is_nil_or_void(at);
   int held = !is_nil && (ty_is_object(at) || c_type_name(at));
@@ -828,7 +828,7 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
     else buf_printf(b, "; sp_gc_wb((void *)_t%d); }", t);
   }
   buf_puts(b, " ");
-  if (str_default && repr_of(c, x->id).as_ty == TY_STRING) buf_printf(b, "sp_strbuf_read(%s)", av);
+  if (str_default && repr_as_ty(c, x->id) == TY_STRING) buf_printf(b, "sp_strbuf_read(%s)", av);
   /* (the setter's value: the argument as the call's own slot holds it) */
   else if (ohold && !node_is_oint(c, x->id)) buf_printf(b, "%s(%s)", at == TY_FLOAT ? "sp_ofloat_arg" : "sp_oint_arg", av);
   else if (held || is_nil) buf_puts(b, av); else emit_expr(c, argv[0], b);
@@ -1232,7 +1232,7 @@ int emit_op_hash_assoc(Compiler *c, const BopCtx *x, Buf *b) {
   /* store argument */
   /* (one-String mode: ENV.assoc's pair holds the argument itself, which
      the caller can change, so its handle is held and boxed) */
-  int one_k = env && !is_rassoc && repr_of(c, argv[0]).as_ty == TY_STRING;
+  int one_k = env && !is_rassoc && repr_as_ty(c, argv[0]) == TY_STRING;
   int tk = one_k ? ++g_tmp : 0;
   if (one_k) {
     buf_printf(b, " sp_String *_t%d = SP_STR_HDL(", tk); emit_expr(c, argv[0], b);

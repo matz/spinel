@@ -32,7 +32,7 @@ static void emit_bm_legacy_casts_boxed(Compiler *c, int tr, int eargc, const int
       if (arm == 0) buf_printf(b, "(void *)(uintptr_t)_t%d->self", tr);
       for (int k = 0; k < eargc; k++) {
         if (arm == 0 || k) buf_puts(b, ", ");
-        TyKind pk = repr_of(c, argv[k]).as_ty;
+        TyKind pk = repr_as_ty(c, argv[k]);
         char tn[24]; snprintf(tn, sizeof tn, "_t%d", atmp[k]);
         if (pk == TY_NIL) { buf_puts(b, "0"); continue; }
         int hdl = (ty_is_string(pk));   /* (as abi_sig_token says) */
@@ -335,7 +335,7 @@ static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, cons
     const char *rcn = NULL;
     int site = nt_int(c->nt, m->def_node, "bam_site", 0) - 1;
     int sr = site >= 0 ? nt_ref(c->nt, site, "receiver") : -1;
-    TyKind srt = sr >= 0 ? repr_of(c, sr).as_ty : TY_UNKNOWN;
+    TyKind srt = sr >= 0 ? repr_as_ty(c, sr) : TY_UNKNOWN;
     char first[64] = "";
     if (ty_is_object(srt) && ty_object_class(srt) >= 0) rcn = method_desc_class_name(c, ty_object_class(srt));
     else {
@@ -1072,7 +1072,7 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2)
   const int *argv = call_args(nt, x->id, &argc);
   int mn2 = method_recv_node(c, recv);
   if (t2 < 0) return 0;
-  TyKind ot = repr_of(c, argv[0]).as_ty;
+  TyKind ot = repr_as_ty(c, argv[0]);
   if (bind_owner_mismatch(c, t2, argv[0], ot)) {
     /* obj of another class: CRuby's TypeError, at bind time, whether or
        not the Method is ever called. It was bound and called as one. */
@@ -1323,7 +1323,7 @@ int emit_op_method_bind(Compiler *c, const BopCtx *x, Buf *b) {
   int tr = ++g_tmp, vr;
   buf_printf(b, "({ sp_BoundMethod *_t%d = ", tr); emit_expr(c, x->recv, b);
   buf_printf(b, "; SP_GC_ROOT(_t%d); ", tr);
-  int rr = hold_operand(c, argv[0], repr_of(c, argv[0]).as_ty, 0, ++g_tmp, 1, " ", b);
+  int rr = hold_operand(c, argv[0], repr_as_ty(c, argv[0]), 0, ++g_tmp, 1, " ", b);
   emit_held_method_nil_test(tr, nt_str(c->nt, x->id, "name"), b);
   vr = view_bind_temp(argv[0], rr);
   for (int i = 0; i < n; i++) {
@@ -1762,7 +1762,7 @@ int emit_op_method_owner(Compiler *c, const BopCtx *x, Buf *b) {
     return 1;
   }
   if (mrecv >= 0) {
-    TyKind mrt = repr_of(c, mrecv).as_ty;
+    TyKind mrt = repr_as_ty(c, mrecv);
     const char *mcls = mrt == TY_STRING ? "String" : mrt == TY_INT ? "Integer"
                      : mrt == TY_FLOAT ? "Float" : mrt == TY_SYMBOL ? "Symbol"
                      : ty_is_array(mrt) ? "Array" : ty_is_hash(mrt) ? "Hash"
@@ -1915,7 +1915,7 @@ int emit_op_method_arity(Compiler *c, const BopCtx *x, Buf *b) {
     const char *msym = method_sym_arg(c, mn);
     if (is_bam) msym = bam_builtin_sym(c, target, NULL);
     int mrecv = nt_ref(nt, mn, "receiver");
-    TyKind mrt = mrecv >= 0 ? repr_of(c, mrecv).as_ty : TY_UNKNOWN;
+    TyKind mrt = mrecv >= 0 ? repr_as_ty(c, mrecv) : TY_UNKNOWN;
     const char *mcls = mrt == TY_STRING ? "String" : mrt == TY_INT ? "Integer"
                      : mrt == TY_FLOAT ? "Float" : mrt == TY_SYMBOL ? "Symbol"
                      : ty_is_array(mrt) ? "Array" : ty_is_hash(mrt) ? "Hash"
@@ -2236,9 +2236,9 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       int arecv = mn >= 0 ? nt_ref(nt, mn, "receiver") : -1;
       const char *asym = mn >= 0 ? method_sym_arg(c, mn) : NULL;
       TyKind at = (arecv >= 0 && asym)
-                    ? method_obj_adapter_ret(repr_of(c, arecv).as_ty, asym) : TY_UNKNOWN;
+                    ? method_obj_adapter_ret(repr_as_ty(c, arecv), asym) : TY_UNKNOWN;
       if (at != TY_UNKNOWN) {
-        adapter_ty = repr_of(c, arecv).as_ty;
+        adapter_ty = repr_as_ty(c, arecv);
         if (!g_promote_mode) tret = at;
         adapter_argc = sp_streq(asym, "[]=") ? 2 : 1;
         adapter_push = sp_streq(asym, "push");
@@ -2472,13 +2472,13 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         buf_printf(b, "sp_int _t%d = ", atmp[k]);
         emit_adapter_arg_static(c, argv[k], _ak, b);
       }
-      else if (proc_slot_is_ptr(repr_of(c, argv[k]).as_ty)) {
+      else if (proc_slot_is_ptr(repr_as_ty(c, argv[k]))) {
         /* Hold the value in its own C type first, then launder. The raw
            sp_int carries no class, and the generic trampoline this site
            falls back to reads the BOXED argument channel -- so the boxed
            form has to come from the same single evaluation, not from a
            second one (an argument with a side effect must run once). */
-        TyKind pk = repr_of(c, argv[k]).as_ty;
+        TyKind pk = repr_as_ty(c, argv[k]);
         bxtmp[k] = ++g_tmp;
         emit_ctype(c, pk, b); buf_printf(b, " _t%d = ", bxtmp[k]); emit_expr(c, argv[k], b); buf_puts(b, "; ");
         emit_named_root(c, pk, "_t", bxtmp[k], b); buf_puts(b, " ");
@@ -2577,7 +2577,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         if (bm_boxed_ok) {
           for (int k = 0; k < eargc; k++) {
             buf_printf(b, "_sp_proc_poly_args[%d] = ", k);
-            emit_boxed_text(c, bxo[k] ? TY_POLY : repr_of(c, argv[k]).as_ty, bxref[k], b);
+            emit_boxed_text(c, bxo[k] ? TY_POLY : repr_as_ty(c, argv[k]), bxref[k], b);
             buf_puts(b, ", ");
           }
           buf_printf(b, "sp_bm_call_boxed_kw(_t%d, %d, 1)", tr, eargc);
@@ -2594,7 +2594,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
            nothing to test at run time here: go straight to the boxed lane. */
         for (int k = 0; k < eargc; k++) {
           buf_printf(b, "_sp_proc_poly_args[%d] = ", k);
-          emit_boxed_text(c, bxo[k] ? TY_POLY : repr_of(c, argv[k]).as_ty, bxref[k], b);
+          emit_boxed_text(c, bxo[k] ? TY_POLY : repr_as_ty(c, argv[k]), bxref[k], b);
           buf_puts(b, ", ");
         }
         buf_printf(b, "sp_bm_call_boxed_kw(_t%d, %d, 1); })", tr, eargc);
@@ -2698,7 +2698,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   /* <proc>.call(args) / .() / [] / yield -> sp_proc_call with the sp_int[] ABI.
      (A `&block`-param `.call` is handled earlier by the inline path, whose
      receiver name matches g_block_param_name; this is the escaped-value case.) */
-  if (recv >= 0 && repr_of(c, recv).as_ty == TY_PROC &&
+  if (recv >= 0 && repr_as_ty(c, recv) == TY_PROC &&
       (is_call_or_yield(name) ||
        (cop == CALLABLE_OP_EQQ && argc == 1))) {
     Repr rtyr = repr_of(c, id);
@@ -2837,9 +2837,9 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   /* proc << proc / proc >> proc -> composed Proc. f<<g = f(g(x)) (outer f,
      inner g); f>>g = g(f(x)) (outer g, inner f). */
   if (recv >= 0 && argc == 1 && (is_shift_op(name)) &&
-      (repr_of(c, recv).as_ty == TY_PROC || repr_of(c, recv).as_ty == TY_CURRY ||
+      (repr_as_ty(c, recv) == TY_PROC || repr_as_ty(c, recv) == TY_CURRY ||
        repr_of(c, recv).kind == RK_BOXED) &&
-      (repr_of(c, argv[0]).as_ty == TY_PROC || repr_of(c, argv[0]).as_ty == TY_CURRY ||
+      (repr_as_ty(c, argv[0]) == TY_PROC || repr_as_ty(c, argv[0]) == TY_CURRY ||
        repr_of(c, argv[0]).kind == RK_BOXED) &&
       /* `<<` on a boxed receiver is far more often Array/String append, so a
          poly receiver composes only through `>>`, which nothing else spells */
@@ -2856,7 +2856,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       if (repr_of(c, (nd_)).kind == RK_BOXED) { \
         buf_puts(b, "sp_poly_to_proc("); emit_boxed(c, (nd_), b); buf_puts(b, ")"); \
       } \
-      else if (repr_of(c, (nd_)).as_ty == TY_CURRY) { \
+      else if (repr_as_ty(c, (nd_)) == TY_CURRY) { \
         /* a curry accumulates arguments; composition threads Procs (#3864) */ \
         buf_puts(b, "sp_curry_to_proc("); emit_expr(c, (nd_), b); buf_puts(b, ")"); \
       } \
@@ -2875,10 +2875,10 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
      receiver first, before the raise. A reopened builtin with its own
      #call disarms the rule, mirroring the inference side. */
   if (recv >= 0 &&
-      (repr_of(c, recv).as_ty == TY_PROC || repr_of(c, recv).as_ty == TY_CURRY ||
-       repr_of(c, recv).as_ty == TY_METHOD) &&
+      (repr_as_ty(c, recv) == TY_PROC || repr_as_ty(c, recv) == TY_CURRY ||
+       repr_as_ty(c, recv) == TY_METHOD) &&
       argc == 1 && (is_shift_op(name)) &&
-      ty_never_callable(repr_of(c, argv[0]).as_ty) &&
+      ty_never_callable(repr_as_ty(c, argv[0])) &&
       !user_defines_or_reads(c, "call")) {
     buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
     buf_puts(b, "); (void)("); emit_boxed(c, argv[0], b);
@@ -2889,7 +2889,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   /* Proc's receiver-and-argument arms (arity, lambda?, inspect/to_s, the
      identity and state predicates, freeze/dup/clone/itself, to_proc,
      parameters, source_location): builtin-op rows (builtin_ops.c) */
-  if (recv >= 0 && repr_of(c, recv).as_ty == TY_PROC &&
+  if (recv >= 0 && repr_as_ty(c, recv) == TY_PROC &&
       emit_builtin_op(c, id, recv, TY_PROC, name, b)) return 1;
   return 0;
 }
@@ -3153,7 +3153,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
   /* A Method has no bind or bind_call (UnboundMethod's): CRuby's
      NoMethodError, after the receiver and the arguments have run, for nil
      where the Method is none (a super_method past the chain's end) */
-  if (recv >= 0 && repr_of(c, recv).as_ty == TY_METHOD) {
+  if (recv >= 0 && repr_as_ty(c, recv) == TY_METHOD) {
     if (is_method_bind_name(name) && method_expr_kind(c, recv) == MK_BOUND) {
       if (g_plan_check) ucall_refused(id);
       int tr = ++g_tmp;
@@ -3161,19 +3161,19 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       buf_printf(b, "; SP_GC_ROOT(_t%d); ", tr);
       for (int k = 0; k < argc; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, "); "); }
       buf_printf(b, "sp_raise_cls(\"NoMethodError\", _t%d ? \"undefined method '%s' for an instance of Method\" : "
-                 "\"undefined method '%s' for nil\"); %s; })", tr, name, name, default_value_from_compiler(c, repr_of(c, id).as_ty));
+                 "\"undefined method '%s' for nil\"); %s; })", tr, name, name, default_value_from_compiler(c, repr_as_ty(c, id)));
       return 1;
     }
     if (emit_builtin_op(c, id, recv, TY_METHOD, name, b)) return 1;
   }
   /* An UNBOUND method is not callable: CRuby's NoMethodError (#2724). */
-  if (recv >= 0 && repr_of(c, recv).as_ty == TY_METHOD &&
+  if (recv >= 0 && repr_as_ty(c, recv) == TY_METHOD &&
       is_call_alias(name) &&
       method_expr_kind(c, recv) == MK_UNBOUND) {
     if (g_plan_check) ucall_refused(id);
     buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
     buf_printf(b, "); sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"undefined method '%s' for an instance of UnboundMethod\")[1])); %s; })",
-               name, default_value_from_compiler(c, repr_of(c, id).as_ty));
+               name, default_value_from_compiler(c, repr_as_ty(c, id)));
     return 1;
   }
   /* UnboundMethod#bind_call(obj, args...) = bind(obj).call(args...): with a
@@ -3244,7 +3244,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
        while the slot holds that class: a slot no write has reached is nil,
        whose lookup is CRuby's NameError */
     int ivk = mi >= 0 && recv >= 0 && nt_kind(nt, recv) == NK_InstanceVariableReadNode &&
-              repr_of(c, recv).as_ty == TY_CLASS && repr_of(c, recv).kind != RK_BOXED ? class_ivar_static_ci(c, recv) : -1;
+              repr_as_ty(c, recv) == TY_CLASS && repr_of(c, recv).kind != RK_BOXED ? class_ivar_static_ci(c, recv) : -1;
     if (ivk >= 0) {
       int tk = ++g_tmp;
       buf_printf(b, "({ sp_Class _t%d = ", tk);
@@ -3272,7 +3272,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
        instance; false for a top-level method, a class method, or a
        receiverless Kernel wrapper. Persisted on the Method (#4395) because the
        raw `self != NULL` test cannot recover it later. */
-    int recv_bound = recv >= 0 ? (repr_of(c, recv).as_ty != TY_CLASS) : (self_bound ? 1 : 0);
+    int recv_bound = recv >= 0 ? (repr_as_ty(c, recv) != TY_CLASS) : (self_bound ? 1 : 0);
     int mi_legacy = 0;
     char mi_sig[8 * 64 + 1]; mi_sig[0] = 0;
     int mi_fixed = 0, mi_rest = 0, mi_ret = 0, mi_poly = 0, mi_pfixed = 0, mi_pret = 0;
@@ -3300,7 +3300,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
        self -- the class value is not a heap pointer, so pass NULL. */
     const char *self_kind = "SP_BM_SELF_NONE";
     int self_is_str = 0, self_rooted = 0;
-    int self_receiver = (recv >= 0 && repr_of(c, recv).as_ty != TY_CLASS);
+    int self_receiver = (recv >= 0 && repr_as_ty(c, recv) != TY_CLASS);
     int self_tmp = 0;
     int tbr = 0;
     /* a builtin receiver bound by its pointer (a String handle, an Array, a
@@ -3405,7 +3405,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       }
     }
     if (self_rooted && !captured_name && !boxed_wrapper && nt_int(nt, id, "public_capture", 0)) {
-      TyKind receiver_type = repr_of(c, recv).as_ty;
+      TyKind receiver_type = repr_as_ty(c, recv);
       const char *bsym = bam_builtin_sym(c, mi, NULL);
       if (bsym && (ty_is_string(receiver_type)))
         emit_guarded_public_capture(c, id, bsym, comp_core_class(c, CORE_STRING), -1, b);
@@ -3433,7 +3433,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
        `x.method(:length)` are one method. A class whose subclass instance the
        slot may hold, or whose reopening may answer the name, is left out.) */
     if (!ident && mi < 0 && !bop && self_receiver && !boxed_wrapper && !program_has_arysub(c)) {
-      TyKind st = repr_of(c, recv).as_ty;
+      TyKind st = repr_as_ty(c, recv);
       const char *scls = st == TY_STRING ? "String" : st == TY_SYMBOL ? "Symbol"
                        : ty_is_array(st) ? "Array" : ty_is_hash(st) ? "Hash" : NULL;
       const char *sown = scls && !elab_reopen_answers(c, scls, sym) ? builtin_method_owner(scls, sym) : NULL;
@@ -3454,10 +3454,10 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     if (pp) buf_puts(b, "sp_bm_set_proc_params(");
     buf_puts(b, mi >= 0 || bop ? "sp_bm_set_thunk(sp_bm_set_abi(sp_bound_method_new_d(" : "sp_bm_set_thunk(sp_bm_set_abi(sp_bound_method_new(");
     if (self_rooted) buf_printf(b, "_t%d", self_tmp);
-    else if (recv >= 0 && repr_of(c, recv).as_ty == TY_CLASS) buf_puts(b, "NULL");
+    else if (recv >= 0 && repr_as_ty(c, recv) == TY_CLASS) buf_puts(b, "NULL");
     /* (a Range is a value, not a pointer the self slot takes: one bound here
        has no wrapper, so the bind raises; its receiver runs for its effects) */
-    else if (recv >= 0 && repr_of(c, recv).as_ty == TY_RANGE && repr_of(c, recv).kind != RK_BOXED) {
+    else if (recv >= 0 && repr_as_ty(c, recv) == TY_RANGE && repr_of(c, recv).kind != RK_BOXED) {
       buf_puts(b, "((void)("); emit_expr(c, recv, b); buf_puts(b, "), (void *)NULL)");
     }
     else if (recv >= 0) { buf_puts(b, "(void *)("); emit_expr(c, recv, b); buf_puts(b, ")"); }
@@ -3607,7 +3607,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
            not at call time. A poly/unknown receiver keeps the lenient path.
            The message names the receiver's class, as CRuby's does
            ("for class 'NilClass'"), the program's own by its Ruby name. */
-        TyKind nrt = recv >= 0 ? repr_of(c, recv).as_ty : TY_UNKNOWN;
+        TyKind nrt = recv >= 0 ? repr_as_ty(c, recv) : TY_UNKNOWN;
         const char *ncls = nrt == TY_STRING ? "String" : nrt == TY_INT ? "Integer"
                          : nrt == TY_FLOAT ? "Float" : nrt == TY_SYMBOL ? "Symbol"
                          : ty_is_array(nrt) ? "Array" : ty_is_hash(nrt) ? "Hash"
@@ -3744,7 +3744,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
   if (emit_refl_im_params_call(c, id, b)) return 1;
   /* Method/UnboundMethod#parameters: a builtin-op row of stage 1, which sits
      after the reflection arm above (it claims the same call) */
-  if (recv >= 0 && repr_of(c, recv).as_ty == TY_METHOD &&
+  if (recv >= 0 && repr_as_ty(c, recv) == TY_METHOD &&
       emit_builtin_op_stage(c, id, recv, TY_METHOD, name, 1, b)) return 1;
   /* `method(:m).receiver.equal?(self)` / `== self` for a bare top-level
      method: the receiver IS the main object, so the identity test folds to
@@ -3756,7 +3756,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       nt_kind(nt, recv) == NK_CallNode &&
       nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "receiver")) {
     int mrecv2 = nt_ref(nt, recv, "receiver");
-    if (mrecv2 >= 0 && repr_of(c, mrecv2).as_ty == TY_METHOD) {
+    if (mrecv2 >= 0 && repr_as_ty(c, mrecv2) == TY_METHOD) {
       int mn3 = method_recv_node(c, mrecv2);
       int tg3 = mn3 >= 0 ? method_obj_target_mi(c, mn3) : -1;
       int bare3 = mn3 >= 0 && nt_ref(nt, mn3, "receiver") < 0;
@@ -3829,7 +3829,7 @@ static void emit_main_capture_absent_raise(Compiler *c, int id, Buf *b) {
 /* See codegen_call_arms.h. (a pointer's NULL is cast to the C type: a
    Method's fields are read off the value, `.name`) */
 void emit_unread_value(Compiler *c, int id, Buf *b) {
-  TyKind at = repr_of(c, id).as_ty;
+  TyKind at = repr_as_ty(c, id);
   if (repr_of(c, id).kind == RK_PTR && c_type_name(at)) buf_printf(b, "(%s)NULL", c_type_name(at));
   else buf_puts(b, default_value_from_compiler(c, at));
 }
@@ -3846,7 +3846,7 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     buf_puts(b, "({ ");
     /* (an object of a site class's family is held: its class names it) */
     char ho[24] = "";
-    if (recv >= 0 && ty_is_object(repr_of(c, recv).as_ty) && cplan_rt_family(c, plan.owner_ci)) {
+    if (recv >= 0 && ty_is_object(repr_as_ty(c, recv)) && cplan_rt_family(c, plan.owner_ci)) {
       snprintf(ho, sizeof ho, "_t%d", ++g_tmp);
       buf_printf(b, "void *%s = (void *)(", ho); emit_expr(c, recv, b); buf_puts(b, "); ");
     }
@@ -3893,7 +3893,7 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   buf_puts(b, "({ ");
   /* Evaluate and root the receiver before testing the cells. */
   if (recv >= 0) {
-    int rr = hold_operand(c, recv, repr_of(c, recv).as_ty, 0, ++g_tmp, 1, " ", b);
+    int rr = hold_operand(c, recv, repr_as_ty(c, recv), 0, ++g_tmp, 1, " ", b);
     view_bind_temp(recv, rr);
     held = rr;
     if (repr_of(c, recv).kind == RK_BOXED) boxed_receiver = rr;
@@ -4138,7 +4138,7 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     if (!has_user_arity) {
       /* the site may be typed boxed (a C extension's stub answers a box):
          the count goes out boxed then */
-      int boxed = repr_of(c, id).as_ty == TY_POLY;
+      int boxed = repr_as_ty(c, id) == TY_POLY;
       int t = ++g_tmp;
       if (boxed) buf_puts(b, "sp_box_int(");
       buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_expr(c, recv, b);
@@ -4341,7 +4341,7 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
          the Proc's speculative one (see PA_SLOT) */
       const char *pc_conv = "sp_poly_to_i";
       #define EMIT_POLY_CALL_SLOT(k) do { \
-        TyKind _at = aptys ? aptys[k] : repr_of(c, argv[k]).as_ty; \
+        TyKind _at = aptys ? aptys[k] : repr_as_ty(c, argv[k]); \
         if (aptmp) { \
           if (_at == TY_POLY) buf_printf(b, "%s(_t%d)", pc_conv, aptmp[k]); \
           else if (proc_slot_is_ptr(_at) || _at == TY_PROC) buf_printf(b, "(sp_int)(uintptr_t)_t%d", aptmp[k]); \
@@ -4366,7 +4366,7 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
                  emit_boxed_text(c, _at, _tn, b); } \
         } \
         else if (mabi_poly) emit_boxed(c, argv[k], b); \
-        else if (aptmp && repr_of(c, argv[k]).as_ty == TY_STRING) \
+        else if (aptmp && repr_as_ty(c, argv[k]) == TY_STRING) \
           buf_printf(b, "(sp_int)(uintptr_t)SP_STR_HDL(_t%d)", aptmp[k]); \
         else EMIT_POLY_CALL_SLOT(k); \
       } while (0)
@@ -4493,7 +4493,7 @@ int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   /* proc {} / lambda {} / Proc.new {} literal -> a first-class Proc value.
      Guard with is_proc_literal so that any method call that returns TY_PROC
      and happens to have a block (e.g. wrap { }) is not mistaken for a literal. */
-  if (repr_of(c, id).as_ty == TY_PROC && nt_ref(nt, id, "block") >= 0) {
+  if (repr_as_ty(c, id) == TY_PROC && nt_ref(nt, id, "block") >= 0) {
     int _pr_recv = nt_ref(nt, id, "receiver");
     const char *_pr_nm = nt_str(nt, id, "name");
     int is_literal = 0;
@@ -4531,7 +4531,7 @@ int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           buf_puts(b, "((sp_Proc *)(sp_raise_cls(\"ArgumentError\", \"tried to create Proc object without a block\"), NULL))");
           return 1;
         }
-        if (_fwd >= 0 && repr_of(c, _fwd).as_ty == TY_PROC) { emit_expr(c, _fwd, b); return 1; }
+        if (_fwd >= 0 && repr_as_ty(c, _fwd) == TY_PROC) { emit_expr(c, _fwd, b); return 1; }
         /* a boxed one (the block argument's conversion, __blk_conv, of a
            value that may be no Proc): the Proc it holds, as it is, and nil's
            ArgumentError */

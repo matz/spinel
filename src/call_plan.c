@@ -14463,7 +14463,7 @@ int cplan_boxed_cmethod(Compiler *c, int id, const char *name) {
   comp_cmethod_candidates(c, name, &ncc);
   if (!ncc) return 0;
   int recv = nt_ref(c->nt, id, "receiver");
-  if (recv < 0 || (comp_ntype(c, recv) != TY_POLY && repr_of(c, recv).as_ty != TY_POLY)) return 0;
+  if (recv < 0 || (comp_ntype(c, recv) != TY_POLY && repr_as_ty(c, recv) != TY_POLY)) return 0;
   int n = 0;
   if (poly_recv_classes(c, id, &n)) return 0;
   int targets[CPT_MAX];
@@ -17293,7 +17293,7 @@ static void cpoly_prearms_n(Compiler *c, int id, const char *name, int argc, con
     kwty = sp_xmalloc(sizeof(TyKind) * (size_t)(kwn > 0 ? kwn : 1));
     for (int e = 0; e < kwn; e++) {
       int val = nt_ref(nt, kwels[e], "value");
-      TyKind at = val >= 0 ? repr_of(c, val).as_ty : TY_NIL;
+      TyKind at = val >= 0 ? repr_as_ty(c, val) : TY_NIL;
       kwty[e] = ty_is_nil_void_or_unknown(at) ? TY_POLY : at;
     }
   }
@@ -19180,7 +19180,7 @@ int cplan_block_arg_value(Compiler *c, int id, const char **cn) {
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return CB_BINDS;
   int fe = nt_ref(nt, blk, "expression");
   if (fe < 0) return CB_BINDS;
-  if (!cplan_block_conv_builtin(c) && (repr_of(c, fe).kind == RK_BOXED || cplan_block_conv_user_reaches(c, blk, fe, repr_of(c, fe).as_ty)))
+  if (!cplan_block_conv_builtin(c) && (repr_of(c, fe).kind == RK_BOXED || cplan_block_conv_user_reaches(c, blk, fe, repr_as_ty(c, fe))))
     return CB_BINDS;
   *cn = cplan_block_no_proc_class(c, blk, fe);
   if (!*cn) {

@@ -127,6 +127,10 @@ int repr_boxed_to_s_operand(Compiler *c, int v);
 int repr_boxed_reader_handle(Compiler *c, int v);
 /* The representation of node `node`'s value. */
 Repr repr_of(const Compiler *c, int node);
+/* repr_of(c, node).as_ty alone: the type the value is stored as, without
+   the rest of the Repr (the nil-scalar form, whose query on a poly receiver
+   walks every class it may hold) */
+TyKind repr_as_ty(const Compiler *c, int node);
 /* Pure static representation of `node`, ignoring dynamic codegen overlay
    globals (instance_eval, class body, safe-nav/IO/poly-dispatch skips). */
 Repr repr_of_static(const Compiler *c, int node);

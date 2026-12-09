@@ -241,7 +241,7 @@ static int kernel_fn_reaches(Compiler *c, int id, int recv, const char *name) {
   /* (a nil/poly/untyped receiver, e.g. an unassigned @object in specs, still reaches Kernel in CRuby where no class
      defines the name: the plan's answer) */
   return (rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode || rk == NK_SelfNode) &&
-         is_kernel_conversion_name(name) && cplan_kernel_conv_reaches(c, id, repr_of(c, recv).as_ty, name);
+         is_kernel_conversion_name(name) && cplan_kernel_conv_reaches(c, id, repr_as_ty(c, recv), name);
 }
 
 /* Kernel#Integer, #Float, #Array and #Hash (BOPE_KERNEL_CONV) */
@@ -477,7 +477,7 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
        element type preserved); a statically scalar argument wraps into a typed
        one-element array (matching the precise inference); everything else
        routes through the runtime coercion, which yields a poly array. */
-    TyKind at = repr_of(c, av[0]).as_ty;
+    TyKind at = repr_as_ty(c, av[0]);
     /* one that may be nil (a NULL pointer) answers a new [] of its kind */
     if (ty_is_array(at) && emit_kconv_nil_empty(c, av[0], b)) {}
     else if (ty_is_array(at)) emit_expr(c, av[0], b);
@@ -493,7 +493,7 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
       emit_boxed(c, av[0], b);
       buf_puts(b, ")");
     }
-    else if (at == TY_STRING && repr_of(c, id).as_ty == TY_POLY_ARRAY) {
+    else if (at == TY_STRING && repr_as_ty(c, id) == TY_POLY_ARRAY) {
       /* The inferred boxed element keeps its shared String handle. */
       int t = ++g_tmp;
       buf_printf(b, "({ sp_String *_t%d = ", t); emit_strbuf_handle_of(c, av[0], b);
@@ -634,7 +634,7 @@ int emit_op_kernel_format(Compiler *c, const BopCtx *x, Buf *b) {
      (desugar_class_value_builtin_cmethod); it was refused, and the refusal
      took the whole statement with it */
   if (ac == 0) {
-    TyKind ft = repr_of(c, id).as_ty;
+    TyKind ft = repr_as_ty(c, id);
     if (ft == TY_UNKNOWN || ft == TY_VOID) ft = TY_STRING;
     buf_printf(b, "(sp_raise_cls(\"ArgumentError\", \"too few arguments\"), %s)", default_value_from_compiler(c, ft));
     return 1;
@@ -703,7 +703,7 @@ int emit_op_kernel_rand(Compiler *c, const BopCtx *x, Buf *b) {
       }
       /* either bound a Float draws a Float; an Integer begin keeps the end
          as written (sp_range_end_num) */
-      int is_float = (lo >= 0 && repr_of(c, lo).as_ty == TY_FLOAT) || (hi >= 0 && repr_of(c, hi).as_ty == TY_FLOAT);
+      int is_float = (lo >= 0 && repr_as_ty(c, lo) == TY_FLOAT) || (hi >= 0 && repr_as_ty(c, hi) == TY_FLOAT);
       int is_const_int = islit && !is_float && lo >= 0 && hi >= 0 &&
           nt_kind(nt, lo) == NK_IntegerNode &&
           nt_kind(nt, hi) == NK_IntegerNode;
@@ -746,7 +746,7 @@ int emit_op_kernel_rand(Compiler *c, const BopCtx *x, Buf *b) {
        a non-finite bound (Infinity/NaN) raises FloatDomainError rather than
        casting garbage to an integer (#3049); evaluate into a double first so
        the finiteness check precedes the narrowing cast. */
-    if (repr_of(c, av[0]).as_ty == TY_FLOAT) {
+    if (repr_as_ty(c, av[0]) == TY_FLOAT) {
       int tf = ++g_tmp, tn = ++g_tmp;
       buf_printf(b, "({ double _t%d = ", tf); emit_float_expr(c, av[0], b);
       buf_printf(b, "; if (!isfinite(_t%d)) sp_raise_cls(\"FloatDomainError\","
@@ -947,7 +947,7 @@ int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
     /* abort raises a rescuable SystemExit(1) after writing the message to
        stderr (#3077) */
     if (argc >= 1) {
-      TyKind at2 = repr_of(c, argv[0]).as_ty;
+      TyKind at2 = repr_as_ty(c, argv[0]);
       buf_puts(b, "({ sp_abort_raise(");
       if (at2 == TY_STRING) emit_expr(c, argv[0], b);
       else emit_str_expr(c, argv[0], b);
@@ -1390,7 +1390,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
     if (recv >= 0 || !cplan_bare_kernel(c, id)) return 0;
     int blk = nt_ref(nt, id, "block");
     if (blk >= 0) {
-      TyKind bt = repr_of(c, id).as_ty;
+      TyKind bt = repr_as_ty(c, id);
       /* a value-less `break` (or none at all) makes the loop's value nil:
          ride the poly slot so the nil default is the result */
       if (bt == TY_UNKNOWN || bt == TY_NIL) bt = TY_POLY;
@@ -1687,7 +1687,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
     else buf_puts(&tb, "(&(\"\\xff\")[1])");
     /* (a throw read as a value, `"#{throw :x}"`, is its type's zero, or
        nil, after the jump that never returns) */
-    TyKind vt = repr_of(c, id).as_ty;
+    TyKind vt = repr_as_ty(c, id);
     buf_puts(b, "({ ");
     if (tag_kind < 0) buf_printf(b, "sp_throw_boxed(%s, ", tb.p ? tb.p : "sp_box_nil()");
     else buf_printf(b, "sp_throw(%s, %d, ", tb.p ? tb.p : "", tag_kind);
@@ -1958,7 +1958,7 @@ int env_delete_block_value(Compiler *c, int v) {
   const char *nm = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
   int recv = is_delete_name(nm) ? nt_ref(nt, v, "receiver") : -1;
   int blk = recv >= 0 ? nt_ref(nt, v, "block") : -1, argc = 0;
-  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !env_value_recv(c, recv, repr_of(c, recv).as_ty))
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !env_value_recv(c, recv, repr_as_ty(c, recv)))
     return -1;
   call_args(nt, v, &argc);
   if (argc != 1) return -1;
@@ -2060,10 +2060,10 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
   {
     int erecv = nt_ref(nt, id, "receiver");
     /* (a receiver typed ENV that runs code: the arms below answer from the environment and would drop it) */
-    if (erecv >= 0 && repr_of(c, erecv).as_ty == TY_ENV && !env_value_recv(c, erecv, TY_ENV))
+    if (erecv >= 0 && repr_as_ty(c, erecv) == TY_ENV && !env_value_recv(c, erecv, TY_ENV))
       unsupported_feature(c, id, "a call on ENV through an expression that runs code (a method answering ENV) is not supported yet; "
                                  "hold ENV in a variable or call it on ENV itself");
-    if (env_value_recv(c, erecv, repr_of(c, erecv).as_ty)) {
+    if (env_value_recv(c, erecv, repr_as_ty(c, erecv))) {
       const char *enm = nt_str(nt, id, "name");
       const EnvArm *earm = env_arm_find(enm);
       int eac = 0; const int *eav = call_args(nt, id, &eac);

@@ -2,10 +2,9 @@
 # frozen_string_literal: true
 #
 # Generates lib/spinel_rt_responds_generated.h: the respond_to? reflection
-# arrays for the five classes whose bop_rows[] coverage is complete enough
-# to generate from (Proc/Range/Symbol/Exception's self-checks below cover
-# the other four classes sp_poly_responds_builtin_ex branches on that aren't
-# generated, for the structural reasons each check's own comment gives).
+# arrays for boxed core classes and modules, combining src/builtin_ops.c's
+# bop_rows[] with CRuby's generated src/core_class_methods.inc and
+# src/core_singleton_methods.inc.
 #
 #   ruby tools/gen_respond_to_tables.rb > lib/spinel_rt_responds_generated.h
 #
@@ -17,11 +16,14 @@ require_relative "builtin_row_gen"
 
 module GenRespondToTables
   ROOT = File.expand_path("..", __dir__)
-  # bop_rows families this generator replaces the hand-written array for.
-  # Proc is deliberately absent: its hand-written procm[] already covers
-  # every bop_rows row that isn't already in the universal uni[] list (see
-  # the spec), so there is nothing to generate -- only to keep checking.
+  # bop_rows families this generator builds per-class arrays for.
   FAMILIES = %w[Array Hash String Integer Float].freeze
+
+  # Families in FAMILIES whose operators/methods missing from bop_rows
+  # (e.g. Integer's << / >> / ** / pow and Float's ** / to_i) are also
+  # seeded from src/core_class_methods.inc so sp_poly_cold.c needs no
+  # hand-maintained numm[] or intm[] arrays.
+  CORE_SEED_FAMILIES = %w[Integer Float].freeze
 
   # [family, name] pairs BuiltinRowGen.method_list reports that are not
   # actually true: BuiltinRowGen::FAMILIES attributes every TY_POLY row to
@@ -35,45 +37,71 @@ module GenRespondToTables
   # class," where the misattribution matters.
   FALSE_POSITIVE = { "String" => %w[pack] }.freeze
 
+  # Universal base surfaces generated directly from src/core_class_methods.inc
+  # (not subtracting Object/Kernel methods, because Object IS that surface).
+  BASE_FAMILIES = {
+    "BasicObject" => %w[BasicObject],
+    "Object"      => %w[Kernel BasicObject],
+  }.freeze
+
   # Core classes/modules whose boxed respond_to? arrays are generated directly
   # from CRuby's generated src/core_class_methods.inc (own public methods of
-  # each listed class/module, plus any extras, minus uni[] and CORE_EXCLUDES).
+  # each listed class/module, plus any extras, minus shared tables and
+  # CORE_EXCLUDES / CCU undefs).
   CORE_FAMILIES = {
-    "Enumerable"    => [%w[Enumerable], %w[each size]],
-    "Symbol"        => [%w[Symbol Comparable], []],
-    "Proc"          => [%w[Proc], []],
-    "Time"          => [%w[Time Comparable], []],
-    "Method"        => [%w[Method], []],
-    "UnboundMethod" => [%w[UnboundMethod], []],
-    "Regexp"        => [%w[Regexp], []],
-    "MatchData"     => [%w[MatchData], []],
-    "Complex"       => [%w[Complex Numeric], []],
-    "Rational"      => [%w[Rational Numeric Comparable], []],
-    "NilClass"      => [%w[NilClass], []],
-    "TrueClass"     => [%w[TrueClass], []],
+    "Enumerable"       => [%w[Enumerable], %w[each size]],
+    "Numeric"          => [%w[Numeric Comparable], []],
+    "Range"            => [%w[Range], []],
+    "Symbol"           => [%w[Symbol Comparable], []],
+    "Proc"             => [%w[Proc], []],
+    "Time"             => [%w[Time Comparable], []],
+    "Method"           => [%w[Method], []],
+    "UnboundMethod"    => [%w[UnboundMethod], []],
+    "Regexp"           => [%w[Regexp], []],
+    "MatchData"        => [%w[MatchData], []],
+    "Complex"          => [%w[Complex Numeric], []],
+    "Rational"         => [%w[Rational Numeric Comparable], []],
+    "NilClass"         => [%w[NilClass], []],
+    "TrueClass"        => [%w[TrueClass], []],
+    "Enumerator"       => [%w[Enumerator], []],
+    "Enumerator_Chain" => [%w[Enumerator], []],
+    "Exception"        => [%w[Exception], []],
   }.freeze
 
   # Methods present in CRuby's core_class_methods.inc that Spinel deliberately
-  # refuses at compile time or does not yet dispatch on boxed receivers:
+  # refuses at compile time, does not yet dispatch on boxed receivers, or that
+  # a subclass undefines in CRuby:
   # - Proc#ruby2_keywords: refused at compile time (see src/call_plan.c)
   # - Numeric#singleton_method_added: raises TypeError on Numeric subclasses;
   #   excluded on boxed Complex/Rational to match existing respond_to? surface
   # - Rational#step: left out until boxed dispatch supports it
+  # - Enumerator#+, #feed, #with_object: boxed Enumerator does not run them yet
+  #   (with_object runs only with a block)
+  # - Enumerator::Chain / Enumerator::Product: CRuby also undefines next,
+  #   next_values, peek, peek_values, and feed
   CORE_EXCLUDES = {
-    "Proc"     => %w[ruby2_keywords],
-    "Complex"  => %w[singleton_method_added],
-    "Rational" => %w[singleton_method_added step],
+    "Proc"             => %w[ruby2_keywords],
+    "Complex"          => %w[singleton_method_added],
+    "Rational"         => %w[singleton_method_added step],
+    "Enumerator"       => %w[+ feed with_object],
+    "Enumerator_Chain" => %w[+ feed with_object next next_values peek peek_values],
   }.freeze
 
-  # Which of the shared arrays sp_poly_responds_builtin_ex already ORs
-  # in alongside each class's generated array -- uni[] unconditionally for
-  # every class (checked once, before any class dispatch), Enumerable
-  # additionally for Array and Hash, numm[] additionally for Integer and
-  # Float. A name already covered by one of these must not be duplicated
-  # into the generated array.
+  # Which of the shared generated arrays sp_poly_responds_builtin_ex already
+  # ORs in alongside each class's generated array -- Object (uni) unconditionally
+  # for every class (checked once, before any class dispatch), Enumerable
+  # additionally for Array, Hash, Range, Enumerator, and Enumerator::Chain/Product,
+  # and Numeric additionally for Integer and Float. A name already covered by one
+  # of these must not be duplicated into the per-class generated array.
   SHARED_ARRAYS = {
-    "Array" => %w[uni enumm], "Hash" => %w[uni enumm], "String" => %w[uni],
-    "Integer" => %w[uni numm], "Float" => %w[uni numm],
+    "Array"            => %w[uni enumm],
+    "Hash"             => %w[uni enumm],
+    "String"           => %w[uni],
+    "Integer"          => %w[uni numeric],
+    "Float"            => %w[uni numeric],
+    "Range"            => %w[uni enumm],
+    "Enumerator"       => %w[uni enumm],
+    "Enumerator_Chain" => %w[uni enumm],
   }.freeze
 
   # bop_rows families that dispatch to Range's cn=="Range" arm at runtime
@@ -116,33 +144,42 @@ module GenRespondToTables
   end
 
   # rt_header_text: lib/sp_poly_cold.c's current text, read once by the
-  # caller. uni[]/numm[]/rngm[]/excm[] are read from it; CORE_FAMILIES are
-  # generated from src/core_class_methods.inc (respecting CCU undefs).
+  # caller to inspect Exception's subclass-gated if-chain. BASE_FAMILIES and
+  # CORE_FAMILIES are generated from src/core_class_methods.inc (respecting
+  # CCU undefs); FAMILIES are generated from src/builtin_ops.c's bop_rows[]
+  # (plus core_class_methods.inc for CORE_SEED_FAMILIES).
   def generate(rt_header_text, ccm_text = File.read(File.join(ROOT, "src/core_class_methods.inc")),
                csm_text = File.read(File.join(ROOT, "src/core_singleton_methods.inc")))
-    uni = array_literal_names(rt_header_text, "uni")
-    numm = array_literal_names(rt_header_text, "numm")
-    rngm = array_literal_names(rt_header_text, "rngm")
-    excm = array_literal_names(rt_header_text, "excm")
-
     core_own = core_public_methods(ccm_text)
     core_und = core_undef_methods(ccm_text)
-    core_by_family = CORE_FAMILIES.to_h do |family, (classes, extras)|
+
+    base_by_family = BASE_FAMILIES.to_h do |family, classes|
+      [family, classes.flat_map { |c| core_own.fetch(c, []) }.sort.uniq]
+    end
+    uni = base_by_family.fetch("Object")
+
+    shared_arrays = { "uni" => uni }
+    core_by_family = {}
+    CORE_FAMILIES.each do |family, (classes, extras)|
       excl = CORE_EXCLUDES.fetch(family, []) + core_und.fetch(classes.first, [])
-      [family, (classes.flat_map { |c| core_own.fetch(c, []) } + extras - uni - excl).sort.uniq]
+      shared = SHARED_ARRAYS.fetch(family, %w[uni]).flat_map { |a| shared_arrays.fetch(a) }
+      names = (classes.flat_map { |c| core_own.fetch(c, []) } + extras - shared - excl).sort.uniq
+      core_by_family[family] = names
+      shared_arrays["enumm"] = names if family == "Enumerable"
+      shared_arrays["numeric"] = names if family == "Numeric"
     end
 
     enumm = core_by_family.fetch("Enumerable")
-    procm = core_by_family.fetch("Proc")
-    symm = core_by_family.fetch("Symbol")
-    shared_arrays = { "uni" => uni, "numm" => numm, "enumm" => enumm }
-
-    check_proc_coverage(uni, procm)
-    check_range_coverage(uni, enumm, rngm)
-    check_symbol_coverage(uni, symm)
-    check_exception_coverage(uni, excm, exception_gated_names(rt_header_text))
+    check_proc_coverage(uni, core_by_family.fetch("Proc"))
+    check_range_coverage(uni, enumm, core_by_family.fetch("Range"))
+    check_symbol_coverage(uni, core_by_family.fetch("Symbol"))
+    check_exception_coverage(uni, core_by_family.fetch("Exception"), exception_gated_names(rt_header_text))
 
     names_by_family = FAMILIES.to_h { |f| [f, []] }
+    CORE_SEED_FAMILIES.each do |family|
+      shared = SHARED_ARRAYS.fetch(family).flat_map { |a| shared_arrays.fetch(a) }
+      names_by_family[family].concat(core_own.fetch(family, []) - shared)
+    end
     BuiltinRowGen.method_list.each do |family, name|
       next unless names_by_family.key?(family)
       next if BuiltinRowGen::INTERNAL_NAME.match?(name)
@@ -151,7 +188,7 @@ module GenRespondToTables
       names_by_family[family] << name
     end
     names_by_family.each_value { |names| names.sort!.uniq! }
-    render(names_by_family.merge(core_by_family)) + render_class_side(csm_text)
+    render(base_by_family.merge(names_by_family).merge(core_by_family)) + render_class_side(csm_text)
   end
 
   # Each core class's or module's public methods as a value, beyond Class's
@@ -189,11 +226,9 @@ module GenRespondToTables
     out << "  NULL\n};\n"
   end
 
-  # Every TY_PROC row bop_rows registers, minus the ones the universal
-  # uni[] array already covers, must already be a literal in procm[]'s
-  # text -- otherwise bop_rows grew a Proc method procm[] doesn't know
-  # about, and a human needs to add it by hand (see the spec's Scope
-  # section: Proc is verified-complete, not generated).
+  # Every TY_PROC row bop_rows registers, minus the ones Object (uni) already
+  # covers, must be covered by the generated Proc table -- otherwise bop_rows
+  # grew a Proc method that core_class_methods.inc / CORE_FAMILIES missed.
   def check_proc_coverage(uni, procm)
     proc_rows = BuiltinRowGen.method_list
                              .select { |family, _| family == "Proc" }
@@ -204,18 +239,13 @@ module GenRespondToTables
     return if missing.empty?
 
     raise GenError,
-          "bop_rows now has Proc method(s) procm[]/uni[] in lib/sp_poly_cold.c " \
-          "don't cover: #{missing.join(", ")}. Add them to procm[] by hand " \
-          "(Proc is verified-complete, not generated -- see the spec)."
+          "bop_rows now has Proc method(s) sp_gen_responds_proc[]/sp_gen_responds_object[] " \
+          "don't cover: #{missing.join(", ")}."
   end
 
-  # Every bop_rows row under any RANGE_FAMILIES family, minus what uni[]/
-  # enumm[] already cover, must already be a literal in rngm[]'s text --
-  # otherwise bop_rows grew a Range method rngm[] doesn't know about. Range
-  # itself is not generated (most of its real surface is desugared through
-  # Enumerable rather than a bop_rows row, so a generator reading only
-  # bop_rows would regenerate the same under-complete table #8153 fixed);
-  # this only re-checks the part of its surface bop_rows *does* know about.
+  # Every bop_rows row under any RANGE_FAMILIES family, minus what Object/
+  # Enumerable already cover, must be covered by the generated Range table --
+  # otherwise bop_rows grew a Range method that core_class_methods.inc missed.
   def check_range_coverage(uni, enumm, rngm)
     range_rows = BuiltinRowGen.method_list
                               .select { |family, _| RANGE_FAMILIES.include?(family) }
@@ -226,15 +256,12 @@ module GenRespondToTables
     return if missing.empty?
 
     raise GenError,
-          "bop_rows now has Range method(s) rngm[]/enumm[]/uni[] in lib/sp_poly_cold.c " \
-          "don't cover: #{missing.join(", ")}. Add them to rngm[] by hand " \
-          "(Range is not generated -- see the spec)."
+          "bop_rows now has Range method(s) sp_gen_responds_range[]/sp_gen_responds_enumerable[]/" \
+          "sp_gen_responds_object[] don't cover: #{missing.join(", ")}."
   end
 
-  # Every bop_rows row under the Symbol family, minus what uni[] already
-  # covers, must already be a literal in symm[]'s text. Symbol is not
-  # generated for the same reason as Range (desugared Enumerable surface);
-  # this only re-checks bop_rows's own slice of it.
+  # Every bop_rows row under the Symbol family, minus what Object already
+  # covers, must be covered by the generated Symbol table.
   def check_symbol_coverage(uni, symm)
     symbol_rows = BuiltinRowGen.method_list
                                .select { |family, _| family == "Symbol" }
@@ -245,17 +272,15 @@ module GenRespondToTables
     return if missing.empty?
 
     raise GenError,
-          "bop_rows now has Symbol method(s) symm[]/uni[] in lib/sp_poly_cold.c " \
-          "don't cover: #{missing.join(", ")}. Add them to symm[] by hand " \
-          "(Symbol is not generated -- see the spec)."
+          "bop_rows now has Symbol method(s) sp_gen_responds_symbol[]/sp_gen_responds_object[] " \
+          "don't cover: #{missing.join(", ")}."
   end
 
-  # Every bop_rows row under the Exception family, minus what uni[]/excm[]
-  # already cover, must either be in excm[] or be one of the subclass-
-  # gating if-chain's literal names (exception_gated_names). bop_rows has
-  # no owning-subclass field for these (key, receiver, errno, ...), so
-  # sp_poly_responds_builtin_ex gates each by hand with sp_exc_is_a -- not an
-  # array literal, hence the separate scan instead of array_literal_names.
+  # Every bop_rows row under the Exception family, minus what Object/Exception
+  # already cover, must be one of the subclass-gating if-chain's literal names
+  # (exception_gated_names). bop_rows has no owning-subclass field for these
+  # (key, receiver, errno, ...), so sp_poly_responds_builtin_ex gates each by
+  # hand with sp_exc_is_a.
   def check_exception_coverage(uni, excm, gated)
     exc_rows = BuiltinRowGen.method_list
                             .select { |family, _| family == "Exception" }
@@ -266,11 +291,10 @@ module GenRespondToTables
     return if missing.empty?
 
     raise GenError,
-          "bop_rows now has Exception method(s) excm[]/the subclass-gating " \
-          "if-chain/uni[] in lib/sp_poly_cold.c don't cover: #{missing.join(", ")}. " \
-          "Add them to excm[] (if every exception has it) or the if-chain " \
-          "(if only one subclass does) by hand -- Exception is not generated; " \
-          "see the spec."
+          "bop_rows now has Exception method(s) sp_gen_responds_exception[]/the subclass-gating " \
+          "if-chain/sp_gen_responds_object[] don't cover: #{missing.join(", ")}. " \
+          "Add them to src/core_class_methods.inc (if every exception has it) or the if-chain " \
+          "(if only one subclass does)."
   end
 
   # The strcmp(m, "...") literals inside sp_poly_responds_builtin_ex's
@@ -285,24 +309,12 @@ module GenRespondToTables
     text[start...stop].scan(/strcmp\(m, "([^"]+)"\)/).flatten.uniq
   end
 
-  # The string literals inside `static const char *const <array_name>[] =
-  # { ... };` in lib/sp_poly_cold.c's text, by direct string scanning (the
-  # same "read the hand-kept array as text" approach builtin_row_gen.rb
-  # itself already uses on builtin_ops.c).
-  def array_literal_names(text, array_name)
-    start = text.index(/static const char \*const #{array_name}\[\] = \{/) or
-      raise GenError, "no #{array_name}[] array found in lib/sp_poly_cold.c"
-    stop = text.index("};", start) or
-      raise GenError, "#{array_name}[] array in lib/sp_poly_cold.c has no closing };"
-    text[start...stop].scan(/"((?:[^"\\]|\\.)*)"/).flatten.map { |s| s.gsub(/\\(.)/, '\1') }
-  end
-
   def render(names_by_family)
     out = +"/* Generated by tools/gen_respond_to_tables.rb from src/builtin_ops.c's\n" \
           " * bop_rows[] and src/core_class_methods.inc. Do not edit by hand --\n" \
           " * regenerate via Makefile.\n" \
           " */\n"
-    (FAMILIES + CORE_FAMILIES.keys).each do |family|
+    (BASE_FAMILIES.keys + FAMILIES + CORE_FAMILIES.keys).each do |family|
       const = "sp_gen_responds_#{family.downcase}"
       out << "static const char *const #{const}[] = {\n"
       names_by_family.fetch(family).each { |n| out << "  #{n.inspect},\n" }

@@ -3157,93 +3157,15 @@ sp_bool sp_io_responds_core(sp_File *f, const char *m, int typed, int has_consol
 }
 #include "spinel_rt_responds_generated.h"
 sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) {
-  static const char *const uni[] = {
-    "to_s", "inspect", "class", "nil?", "dup", "clone", "freeze", "frozen?",
-    "hash", "==", "!=", "equal?", "eql?", "object_id", "respond_to?", "is_a?",
-    "kind_of?", "instance_of?", "itself", "tap", "then", "send", "__send__",
-    "public_send", "method", "methods", "display", "yield_self", "===", "to_enum",
-    "enum_for", "instance_variables", "instance_variable_get", "instance_variable_set",
-    "instance_variable_defined?", "singleton_class", "extend", "!", "!~", "<=>",
-    "__id__", "define_singleton_method", "instance_eval", "instance_exec",
-    "private_methods", "protected_methods", "public_method", "public_methods",
-    "remove_instance_variable", "singleton_method", "singleton_methods", NULL };
-  /* empty? and length are Array's and Hash's, not Enumerable's: a Range or
-     an Enumerator does not answer them in CRuby, and activesupport's
-     Object#blank? asks exactly that -- deliberately absent from this array,
-     even though both Array and Hash get them from their own generated
-     sp_gen_responds_*[] instead. */
-  /* Enumerable's public instance methods in CRuby (the same list as
-     enumerable_method_names in src/codegen_call.c), plus each and size,
-     which Array, Hash, Range and Enumerator all define. A boxed Array,
-     Hash, Range or Enumerator runs every one of them. */
-  static const char *const numm[] = {
-    "+", "-", "*", "/", "%", "**", "<=>", "<", ">", "<=", ">=", "abs",
-    "to_i", "to_int", "to_f", "to_r", "to_c", "zero?", "positive?",
-    "negative?", "coerce", "divmod", "fdiv", "round", "ceil", "floor",
-    "truncate", "between?", "clamp", "step",
-    /* the rest of bop_rows's Numeric surface shared by Integer and Float
-       (same gap as arrm) */
-    "abs2", "angle", "arg", "conj", "conjugate", "denominator", "div",
-    "i", "imag", "imaginary", "magnitude", "modulo", "nonzero?",
-    "numerator", "phase", "polar", "rationalize", "real", "real?",
-    "rect", "rectangular", "remainder", "+@", "quo", NULL };
-  /* bop_rows has no TY_INT row at all for these seven -- confirmed by
-     direct grep across src/builtin_ops.c and src/builtin_zero_ops.inc,
-     and by CRuby agreeing all seven are real Integer methods (2026-10-12).
-     Same shape as numm[]'s arithmetic-operator gap, a different operator
-     subset. */
-  static const char *const intm[] = {
-    "&", "<<", ">>", "^", "pow", "|", "~", NULL };
-  static const char *const rngm[] = {
-    "begin", "end", "first", "last", "min", "max", "step", "cover?",
-    "exclude_end?", "to_a", "each", "size", "sum", "include?", "===",
-    /* the rest of its Enumerable surface, desugared rather than a
-       bop_rows row, so verified by direct execution (same gap as arrm) */
-    "collect_concat", "drop_while", "each_entry", "filter_map",
-    "find_all", "find_index", "max_by", "min_by", "reverse_each",
-    "take_while", "to_h",
-    /* found 2026-10-12 by tools/gen_respond_to_tables.rb's Range
-       self-check: bop_rows registers these under TY_FLOAT_RANGE/
-       TY_STR_RANGE (so every Range answers true for them too, same as
-       the Enumerable names above), but they were missing here --
-       confirmed real against CRuby for Integer/Float/String ranges
-       alike. "reverse"/"join"/"index" are a false positive this same
-       check found (bop_rows registers raise-stubs for them so an
-       Array-shaped call gets a sensible error instead of falling
-       through; CRuby's own Range does not define them) and are
-       deliberately excluded here. */
-    "minmax", "overlap?", "bsearch", "member?", "%", "entries", "tally",
-    "grep", "grep_v", "uniq", "lazy", "chunk", "chunk_while", "cycle",
-    /* to_set is real (Enumerable's, same family as tally/uniq above) --
-       missing here made respond_to?(:to_set) answer false for every
-       Range, boxed or not (K-026). */
-    "to_set",
-    NULL };
-  /* Verified against src/builtin_ops.c's bop_rows on 2026-10-12: every
-     TY_PROC row bop_rows registers, beyond what uni[] above already
-     covers, is already a literal in this array -- there is nothing bop_rows
-     knows about Proc that this array doesn't. tools/gen_respond_to_tables.rb
-     re-checks this fact on every build and fails loudly if it ever stops
-     holding, instead of regenerating this array (there is nothing to
-     generate). */
-  /* "name" (NameError), "key"/"receiver" (KeyError/NameError) and
-     "result" (UncaughtThrowError) are real but gated to one subclass each
-     -- a generic RuntimeError does not respond_to?(:key) in CRuby, and
-     bop_rows has no owning-subclass field to gate them by (same class of
-     gap as sp_poly_responds_builtin's own Exception exclusion above:
-     found by tools/respond_to_audit.rb, which this answers for). */
-  static const char *const excm[] = {
-    "message", "to_s", "full_message", "backtrace", "cause", "exception", NULL };
   const char *cn;
   if (!m) return 0;
-  if (sp_str_in_list(m, uni)) {
+  if (sp_str_in_list(m, sp_gen_responds_object)) {
     /* a blank slate's object (class X < BasicObject) or bare BasicObject.new
        answers BasicObject's own names and its class's, not Object's (#12789) */
     if (v.tag == SP_TAG_OBJ &&
         ((v.cls_id == SP_BUILTIN_BASIC_OBJECT && (!sp_blank_slate_fn || sp_blank_slate_fn(v.cls_id, m))) ||
          (sp_blank_slate_fn && v.cls_id >= 0 && sp_blank_slate_fn(v.cls_id, m))))
-      return sp_str_in_list(m, (const char *const[]){ "==", "!=", "!", "equal?", "instance_eval",
-                                                       "instance_exec", "__send__", "__id__", NULL });
+      return sp_str_in_list(m, sp_gen_responds_basicobject);
     return 1;
   }
   /* a core class or module as a value: its own public methods of CRuby's
@@ -3276,11 +3198,11 @@ sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) 
     return sp_str_in_list(m, sp_gen_responds_enumerable) || sp_str_in_list(m, sp_gen_responds_hash);
   if (strcmp(cn, "String") == 0) return sp_str_in_list(m, sp_gen_responds_string);
   if (strcmp(cn, "Integer") == 0)
-    return sp_str_in_list(m, numm) || sp_str_in_list(m, intm) || sp_str_in_list(m, sp_gen_responds_integer);
+    return sp_str_in_list(m, sp_gen_responds_numeric) || sp_str_in_list(m, sp_gen_responds_integer);
   if (strcmp(cn, "Float") == 0)
-    return sp_str_in_list(m, numm) || sp_str_in_list(m, sp_gen_responds_float);
+    return sp_str_in_list(m, sp_gen_responds_numeric) || sp_str_in_list(m, sp_gen_responds_float);
   if (strcmp(cn, "Range") == 0)
-    return sp_str_in_list(m, sp_gen_responds_enumerable) || sp_str_in_list(m, rngm);
+    return sp_str_in_list(m, sp_gen_responds_enumerable) || sp_str_in_list(m, sp_gen_responds_range);
   if (strcmp(cn, "Symbol") == 0) return sp_str_in_list(m, sp_gen_responds_symbol);
   if (strcmp(cn, "Proc") == 0) return sp_str_in_list(m, sp_gen_responds_proc);
   if (strcmp(cn, "Method") == 0) return sp_str_in_list(m, sp_gen_responds_method);
@@ -3300,23 +3222,13 @@ sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) 
   if (strcmp(cn, "NilClass") == 0) return sp_str_in_list(m, sp_gen_responds_nilclass);
   if (strcmp(cn, "TrueClass") == 0 || strcmp(cn, "FalseClass") == 0)
     return sp_str_in_list(m, sp_gen_responds_trueclass);
-  /* an Enumerator answers the Enumerable face (#3625) */
-  if (strcmp(cn, "Enumerator") == 0) {
-    /* and its own methods. Not feed, + and with_object: a boxed
-       Enumerator does not run them yet (with_object runs only with a
-       block). */
-    static const char *const enumrm[] = {
-      "next", "next_values", "peek", "peek_values", "rewind", "with_index",
-      NULL };
-    return sp_str_in_list(m, sp_gen_responds_enumerable) || sp_str_in_list(m, enumrm);
-  }
+  /* an Enumerator answers the Enumerable face (#3625) plus its own boxed surface */
+  if (strcmp(cn, "Enumerator") == 0)
+    return sp_str_in_list(m, sp_gen_responds_enumerable) || sp_str_in_list(m, sp_gen_responds_enumerator);
   /* a chain or a product is an Enumerator whose #class names its subclass.
-     CRuby undefines next, peek, next_values, peek_values and feed there,
-     so only rewind and with_index of the Enumerator's own names stay. */
-  if (strcmp(cn, "Enumerator::Chain") == 0 || strcmp(cn, "Enumerator::Product") == 0) {
-    static const char *const enumcm[] = { "rewind", "with_index", NULL };
-    return sp_str_in_list(m, sp_gen_responds_enumerable) || sp_str_in_list(m, enumcm);
-  }
+     CRuby undefines next, peek, next_values, peek_values and feed there. */
+  if (strcmp(cn, "Enumerator::Chain") == 0 || strcmp(cn, "Enumerator::Product") == 0)
+    return sp_str_in_list(m, sp_gen_responds_enumerable) || sp_str_in_list(m, sp_gen_responds_enumerator_chain);
   /* an IO handle in a boxed slot -- a File, a socket, $stderr, a stat --
      by its kind */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO && v.v.p)
@@ -3359,7 +3271,7 @@ sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) 
           already handles this case two arms below) answered true for the
           same value. Mirrors the is_a? arm's own user-subclass check. */
        (v.cls_id >= 0 && sp_user_exc_parent_fn && sp_user_exc_parent_fn(sp_poly_class_name(v))))) {
-    if (sp_str_in_list(m, excm)) return 1;
+    if (sp_str_in_list(m, sp_gen_responds_exception)) return 1;
     /* bop_rows registers these accessors for ANY exception (no
        owning-subclass field), but CRuby gates each to the subclass that
        actually defines it: a plain RuntimeError does not respond_to?

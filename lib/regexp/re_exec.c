@@ -104,10 +104,16 @@ find_prefix(const uint8_t *prefix, mrb_int plen, const char *sp, const char *str
  * Returns the found position, or NULL if no match is possible.
  */
 static const char*
-skip_to_prefix(const mrb_regexp_pattern *pat, const char *sp, const char *str_end)
+skip_to_prefix(const mrb_regexp_pattern *pat, const char *sp,
+               const char *start_cap, const char *str_end)
 {
-  if (pat->prefix_len == 0) return sp;
-  return find_prefix(pat->prefix, pat->prefix_len, sp, str_end);
+  mrb_int plen = pat->prefix_len;
+  if (plen == 0) return sp;
+  if (sp == start_cap) {
+    return (str_end - sp >= plen && memcmp(sp, pat->prefix, (size_t)plen) == 0) ? sp : NULL;
+  }
+  const char *search_end = (str_end - start_cap > plen) ? start_cap + plen : str_end;
+  return find_prefix(pat->prefix, plen, sp, search_end);
 }
 
 /* Check if a byte is in the first-byte bitmap */
@@ -128,14 +134,16 @@ skip_to_prefix(const mrb_regexp_pattern *pat, const char *sp, const char *str_en
  * position there; see class_first_bytes().
  */
 static const char*
-skip_to_first_byte(const mrb_regexp_pattern *pat, const char *sp, const char *str_end)
+skip_to_first_byte(const mrb_regexp_pattern *pat, const char *sp,
+                   const char *start_cap, const char *str_end)
 {
+  const char *fb_end = (start_cap < str_end) ? start_cap + 1 : str_end;
   int n = pat->first_byte_count;
   if (n == 0) {
-    while (sp < str_end && !FIRST_BYTE_OK(pat, (uint8_t)*sp)) sp++;
-    return sp < str_end ? sp : NULL;
+    while (sp < fb_end && !FIRST_BYTE_OK(pat, (uint8_t)*sp)) sp++;
+    return sp < fb_end ? sp : NULL;
   }
-  if (sp >= str_end) return NULL;
+  if (sp >= fb_end) return NULL;
   /* The caller asks again after every failed attempt, and on a dense subject
      the answer is usually the position it is already at: answer that with the
      member tests alone, keeping the call per byte no dearer than the bitmap
@@ -144,13 +152,15 @@ skip_to_first_byte(const mrb_regexp_pattern *pat, const char *sp, const char *st
   for (int i = 0; i < n; i++) {
     if (b == pat->first_byte[i]) return sp;
   }
+  if (sp + 1 >= fb_end) return NULL;
   const char *found = NULL;
-  size_t span = (size_t)(str_end - sp);
+  size_t span = (size_t)(fb_end - (sp + 1));
   for (int i = 0; i < n; i++) {
-    const char *p = (const char*)memchr(sp, pat->first_byte[i], span);
+    const char *p = (const char*)memchr(sp + 1, pat->first_byte[i], span);
     if (p) {
       found = p;
-      span = (size_t)(p - sp);
+      span = (size_t)(p - (sp + 1));
+      if (span == 0) break;
     }
   }
   return found;
@@ -166,10 +176,12 @@ skip_to_first_byte(const mrb_regexp_pattern *pat, const char *sp, const char *st
  * remains.
  */
 static const char*
-skip_to_line_start(const char *str, const char *sp, const char *str_end)
+skip_to_line_start(const char *str, const char *sp,
+                   const char *start_cap, const char *str_end)
 {
   if (sp == str || (sp != str_end && sp[-1] == '\n')) return sp;
-  const char *nl = (const char*)memchr(sp, '\n', (size_t)(str_end - sp));
+  if (sp >= start_cap) return NULL;
+  const char *nl = (const char*)memchr(sp, '\n', (size_t)(start_cap - sp));
   if (!nl || nl + 1 == str_end) return NULL;
   return nl + 1;
 }
@@ -190,7 +202,7 @@ skip_to_line_start(const char *str, const char *sp, const char *str_end)
  */
 static const char*
 skip_to_end_window(const mrb_regexp_pattern *pat, const char *sp,
-                   const char *str_end, const char **eol)
+                   const char *start_cap, const char *str_end, const char **eol)
 {
   const char *end = str_end;
   size_t reach = pat->end_reach;
@@ -199,8 +211,17 @@ skip_to_end_window(const mrb_regexp_pattern *pat, const char *sp,
   }
   else if (pat->end_anchor == RE_END_EOL) {
     if (!*eol || *eol < sp) {
-      const char *nl = (const char*)memchr(sp, '\n', (size_t)(str_end - sp));
-      *eol = nl ? nl : str_end;
+      size_t avail = (size_t)(str_end - sp);
+      size_t max_dist = (size_t)(start_cap - sp);
+      if (reach < avail && max_dist < avail - reach - 1) {
+        const char *nl = (const char*)memchr(sp, '\n', max_dist + reach + 1);
+        if (!nl) return start_cap + 1;
+        *eol = nl;
+      }
+      else {
+        const char *nl = (const char*)memchr(sp, '\n', avail);
+        *eol = nl ? nl : str_end;
+      }
     }
     end = *eol;
   }
@@ -906,24 +927,25 @@ pike_vm(mrb_state *mrb, const mrb_regexp_pattern *pat,
       /* Skip ahead when no active threads */
       if (curr.count == 0) {
         if (pat->end_anchor != RE_END_NONE) {
-          sp = skip_to_end_window(pat, sp, str_end, &eol);
+          sp = skip_to_end_window(pat, sp, start_cap, str_end, &eol);
+          if (sp > start_cap) break;
         }
         /* ^: every branch asserts a line start first, so only those are
            candidates. \A was folded into start_cap on entry; such a pattern
            reaches here at the start alone, where the line-start answer is
            the position unchanged. */
         if (pat->anchor != RE_ANCHOR_NONE) {
-          const char *skip = skip_to_line_start(str, sp, str_end);
+          const char *skip = skip_to_line_start(str, sp, start_cap, str_end);
           if (!skip) break;
           sp = skip;
         }
         if (pat->prefix_len > 0) {
-          const char *skip = skip_to_prefix(pat, sp, str_end);
+          const char *skip = skip_to_prefix(pat, sp, start_cap, str_end);
           if (!skip) break;
           sp = skip;
         }
         else if (pat->has_first_bytes) {
-          const char *skip = skip_to_first_byte(pat, sp, str_end);
+          const char *skip = skip_to_first_byte(pat, sp, start_cap, str_end);
           if (!skip) break;
           sp = skip;
         }
@@ -2157,20 +2179,21 @@ backtrack_exec(mrb_state *mrb, const mrb_regexp_pattern *pat,
     /* Skip ahead using the end assertion, the anchor, the literal prefix or
        the first-byte bitmap; the same composition as pike_vm's. */
     if (pat->end_anchor != RE_END_NONE) {
-      sp = skip_to_end_window(pat, sp, str_end, &eol);
+      sp = skip_to_end_window(pat, sp, start_cap, str_end, &eol);
+      if (sp > start_cap) break;
     }
     if (pat->anchor != RE_ANCHOR_NONE) {
-      const char *skip = skip_to_line_start(str, sp, str_end);
+      const char *skip = skip_to_line_start(str, sp, start_cap, str_end);
       if (!skip) break;
       sp = skip;
     }
     if (pat->prefix_len > 0) {
-      const char *skip = skip_to_prefix(pat, sp, str_end);
+      const char *skip = skip_to_prefix(pat, sp, start_cap, str_end);
       if (!skip) break;
       sp = skip;
     }
     else if (pat->has_first_bytes) {
-      const char *skip = skip_to_first_byte(pat, sp, str_end);
+      const char *skip = skip_to_first_byte(pat, sp, start_cap, str_end);
       if (!skip) break;
       sp = skip;
     }
@@ -2242,8 +2265,19 @@ literal_exec(const mrb_regexp_pattern *pat,
   const char *str_end = str + len;
   mrb_int plen = pat->prefix_len;
 
-  while (sp + plen <= str_end && sp <= start_cap) {
-    const char *found = find_prefix(pat->prefix, plen, sp, str_end);
+  if (sp == start_cap) {
+    if (str_end - sp < plen || memcmp(sp, pat->prefix, (size_t)plen) != 0) return 0;
+    if (!binary && mrb_re_char_interior_p(str, sp, str_end)) return 0;
+    if (captures && captures_size >= 2) {
+      captures[0] = (int)(sp - str);
+      captures[1] = (int)(sp - str) + plen;
+    }
+    return 2;
+  }
+
+  const char *search_end = (str_end - start_cap > plen) ? start_cap + plen : str_end;
+  while (search_end - sp >= plen && sp <= start_cap) {
+    const char *found = find_prefix(pat->prefix, plen, sp, search_end);
     if (!found || found > start_cap) return 0;
     if (!binary && mrb_re_char_interior_p(str, found, str_end)) {
       sp = found + 1;  /* not a char boundary, same rule as the other engines */
@@ -2274,13 +2308,17 @@ exec_range(mrb_state *mrb, const mrb_regexp_pattern *pat,
            const char *str, mrb_int len, mrb_int start, mrb_int start_limit, mrb_int gpos,
            int *captures, int captures_size, mrb_bool binary)
 {
+  if (start_limit > len) start_limit = len;
+  if (start < 0 || start > start_limit) return 0;
   if (pat->is_literal) {
     return literal_exec(pat, str, len, start, start_limit, captures, captures_size, binary);
   }
   /* Bytes every match holds at or after where it begins: a subject holding
      them nowhere from `start` on holds no match, which one scan answers
-     before any attempt is made. */
-  if (pat->required_len > 0 && start >= 0 && start <= len &&
+     before any attempt is made. Skip for single-position anchored probes
+     (`start == start_limit`), where scanning to `len` would turn repeated
+     anchored mismatches into O(N^2). */
+  if (pat->required_len > 0 && start < start_limit &&
       !find_prefix(pat->required, pat->required_len, str + start, str + len)) {
     return 0;
   }

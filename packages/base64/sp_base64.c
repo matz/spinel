@@ -14,49 +14,78 @@
 static const char B64_STD[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 static const char B64_URL[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-/* encode `n` bytes of `src` with `alpha`; a positive `wrap` inserts a newline
-   every `wrap` output chars and after the tail (CRuby encode64 wraps at 60). */
-/* `alpha` is one of the two static tables below, never a GC string: rooting
+/* Encode `n` bytes of `src` with `alpha`. When `wrap60` is non-zero, inserts a
+   newline every 60 output chars (15 groups = 45 input bytes) and after any
+   non-empty tail (RFC 2045 / CRuby encode64); otherwise emits unbroken output
+   (RFC 4648 / CRuby strict_encode64 and urlsafe_encode64). */
+/* `alpha` is one of the two static tables above, never a GC string: rooting
    it makes the collector read the marker byte in front of a plain global
    (ASAN: global-buffer-overflow) and treat whatever it finds there as a
    string header. Only `src` is a real string. */
-static const char *b64_enc(const char *src, size_t n, const char *alpha, int wrap) {SP_GC_ROOT_STR(src);
+static const char *b64_enc(const char *src, size_t n, const char *alpha, int wrap60) {SP_GC_ROOT_STR(src);
   size_t groups = (n + 2) / 3;
   size_t outlen = groups * 4;
-  size_t nl = wrap > 0 ? (outlen + (size_t)wrap - 1) / (size_t)wrap : 0;
+  size_t nl = wrap60 ? (outlen + 59) / 60 : 0;
   char *r = sp_str_alloc_raw(outlen + nl + 1);
-  size_t o = 0, col = 0, i = 0;
-  const unsigned char *u = (const unsigned char *)src;
-  /* whole groups of three bytes, four chars each: when the line width is a
-     multiple of four (CRuby's 60, or none) a newline falls between groups */
-  if (wrap % 4 == 0) {
-    for (; i + 3 <= n; i += 3) {
-      unsigned v = (unsigned)u[i] << 16 | (unsigned)u[i + 1] << 8 | u[i + 2];
-      r[o] = alpha[v >> 18];
-      r[o + 1] = alpha[(v >> 12) & 63];
-      r[o + 2] = alpha[(v >> 6) & 63];
-      r[o + 3] = alpha[v & 63];
-      o += 4;
-      if (wrap > 0 && (col += 4) == (size_t)wrap) { r[o++] = '\n'; col = 0; }
+  char *p = r;
+  const unsigned char *s = (const unsigned char *)src;
+  const unsigned char *end = s + n;
+  if (!wrap60) {
+    while ((size_t)(end - s) >= 3) {
+      unsigned v = ((unsigned)s[0] << 16) | ((unsigned)s[1] << 8) | (unsigned)s[2];
+      p[0] = alpha[v >> 18];
+      p[1] = alpha[(v >> 12) & 63];
+      p[2] = alpha[(v >> 6) & 63];
+      p[3] = alpha[v & 63];
+      s += 3;
+      p += 4;
+    }
+    if (s < end) {
+      unsigned v = (unsigned)s[0] << 16;
+      if (s + 1 < end) v |= (unsigned)s[1] << 8;
+      p[0] = alpha[v >> 18];
+      p[1] = alpha[(v >> 12) & 63];
+      p[2] = (s + 1 < end) ? alpha[(v >> 6) & 63] : '=';
+      p[3] = '=';
+      p += 4;
+    }
+  } else {
+    while ((size_t)(end - s) >= 45) {
+      for (int g = 0; g < 15; g++) {
+        unsigned v = ((unsigned)s[0] << 16) | ((unsigned)s[1] << 8) | (unsigned)s[2];
+        p[0] = alpha[v >> 18];
+        p[1] = alpha[(v >> 12) & 63];
+        p[2] = alpha[(v >> 6) & 63];
+        p[3] = alpha[v & 63];
+        s += 3;
+        p += 4;
+      }
+      *p++ = '\n';
+    }
+    if (s < end) {
+      while ((size_t)(end - s) >= 3) {
+        unsigned v = ((unsigned)s[0] << 16) | ((unsigned)s[1] << 8) | (unsigned)s[2];
+        p[0] = alpha[v >> 18];
+        p[1] = alpha[(v >> 12) & 63];
+        p[2] = alpha[(v >> 6) & 63];
+        p[3] = alpha[v & 63];
+        s += 3;
+        p += 4;
+      }
+      if (s < end) {
+        unsigned v = (unsigned)s[0] << 16;
+        if (s + 1 < end) v |= (unsigned)s[1] << 8;
+        p[0] = alpha[v >> 18];
+        p[1] = alpha[(v >> 12) & 63];
+        p[2] = (s + 1 < end) ? alpha[(v >> 6) & 63] : '=';
+        p[3] = '=';
+        p += 4;
+      }
+      *p++ = '\n';
     }
   }
-  for (; i < n; i += 3) {
-    unsigned v = (unsigned char)src[i] << 16;
-    if (i + 1 < n) v |= (unsigned char)src[i + 1] << 8;
-    if (i + 2 < n) v |= (unsigned char)src[i + 2];
-    char q[4];
-    q[0] = alpha[(v >> 18) & 63];
-    q[1] = alpha[(v >> 12) & 63];
-    q[2] = i + 1 < n ? alpha[(v >> 6) & 63] : '=';
-    q[3] = i + 2 < n ? alpha[v & 63] : '=';
-    for (int k = 0; k < 4; k++) {
-      r[o++] = q[k];
-      if (wrap > 0 && ++col == (size_t)wrap) { r[o++] = '\n'; col = 0; }
-    }
-  }
-  if (wrap > 0 && col > 0) r[o++] = '\n';
-  r[o] = '\0';
-  sp_str_set_len(r, o);
+  *p = '\0';
+  sp_str_set_len(r, (size_t)(p - r));
   return r;
 }
 
@@ -103,18 +132,48 @@ static const unsigned char B64_DEC_URL[256] = {
   XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX
 };
 
-/* decode, skipping whitespace, `=` and any byte outside the alphabet, as
-   CRuby's decode64 does. */
+/* decode, skipping whitespace and any byte outside the alphabet, and stopping
+   on `=` padding once at least 2 symbols of a group have been seen (matching
+   CRuby's unpack1("m") / Base64.decode64). */
 static const char *b64_dec(const char *src, size_t n, const unsigned char *tbl) {SP_GC_ROOT_STR(src);
   char *r = sp_str_alloc_raw(n / 4 * 3 + 4);
-  size_t o = 0;
+  const unsigned char *u = (const unsigned char *)src;
+  size_t o = 0, i = 0;
   unsigned acc = 0;
   int nb = 0;
-  for (size_t i = 0; i < n; i++) {
-    unsigned v = tbl[(unsigned char)src[i]];
+  while (i < n) {
+    if (nb == 0) {
+      while (n - i >= 4) {
+        unsigned a = tbl[u[i]], b = tbl[u[i + 1]], c = tbl[u[i + 2]], d = tbl[u[i + 3]];
+        if (!((a | b | c | d) & 0x80)) {
+          unsigned v = (a << 18) | (b << 12) | (c << 6) | d;
+          r[o]     = (char)(v >> 16);
+          r[o + 1] = (char)(v >> 8);
+          r[o + 2] = (char)v;
+          o += 3;
+          i += 4;
+          continue;
+        }
+        if (a == XX) { i++; continue; }
+        break;
+      }
+      if (i >= n) break;
+    }
+    unsigned char ch = u[i++];
+    if (ch == '=') {
+      if (nb >= 2) break;
+      continue;
+    }
+    unsigned v = tbl[ch];
     if (v == XX) continue;   /* CRuby decode64 ignores out-of-alphabet bytes */
     acc = (acc << 6) | v;
-    if (++nb == 4) { r[o++] = (char)(acc >> 16); r[o++] = (char)(acc >> 8); r[o++] = (char)acc; acc = 0; nb = 0; }
+    if (++nb == 4) {
+      r[o++] = (char)(acc >> 16);
+      r[o++] = (char)(acc >> 8);
+      r[o++] = (char)acc;
+      acc = 0;
+      nb = 0;
+    }
   }
   if (nb == 3) { acc <<= 6; r[o++] = (char)(acc >> 16); r[o++] = (char)(acc >> 8); }
   else if (nb == 2) { acc <<= 12; r[o++] = (char)(acc >> 16); }
@@ -180,7 +239,7 @@ static const char *b64_dec_strict(const char *src, size_t n, size_t pad, const u
   return r;
 }
 
-const char *sp_base64_encode64(const char *s)        { return b64_enc(s, sp_str_byte_len(s), B64_STD, 60); }
+const char *sp_base64_encode64(const char *s)        { return b64_enc(s, sp_str_byte_len(s), B64_STD, 1); }
 const char *sp_base64_strict_encode64(const char *s) { return b64_enc(s, sp_str_byte_len(s), B64_STD, 0); }
 const char *sp_base64_urlsafe_encode64(const char *s){ return b64_enc(s, sp_str_byte_len(s), B64_URL, 0); }
 const char *sp_base64_decode64(const char *s)        { return b64_dec(s, sp_str_byte_len(s), B64_DEC_STD); }

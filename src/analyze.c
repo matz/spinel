@@ -42223,6 +42223,189 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
   return changed;
 }
 
+/* `v.to_proc` where v is a boxed value that can be a Symbol (a Hash's or an
+   ivar's value, as a validator holds `options[:allow_nil]`): a Symbol
+   that a poly value holds is known only at run time, and the dispatch's
+   to_proc answered a Proc or a Method alone and raised NoMethodError for it.
+   The call becomes
+     v.then { |__sp2p_N| __sp2p_N.is_a?(Symbol) ? lambda { |r, *a| r.public_send(__sp2p_N, *a) } : __sp2p_N.to_proc }
+   (the arm desugar_poly_symbol_block_arg gives a Symbol made at run time).
+   The Symbol is the block's parameter, bound anew in each conversion, so a
+   proc keeps the Symbol it was made from when a loop or an enclosing block
+   converts again. `then` and `is_a?` are the builtins: a program's own
+   is_a? is not called on a value that is not a Symbol. */
+/* Can a Symbol be a Hash's value in this program (`{ k: :name }`, `f(k: :name)`,
+   `h[k] = :name`) or made at run time (`to_sym`)? A boxed value's to_proc
+   makes a Symbol's proc only then: the proc dispatches to every method. */
+/* Can value expression v answer a Symbol: a literal, or one in a branch,
+   a paren or an `||` around it (`k: cond ? :name : false`)? A call's
+   arguments and a block's or lambda's body are not v's value, and stop
+   the walk. */
+static int an_value_may_be_symbol(const NodeTable *nt, int v) {
+  if (v < 0) return 0;
+  NodeKind k = nt_kind(nt, v);
+  if (k == NK_SymbolNode) return 1;
+  if (k == NK_CallNode || k == NK_LambdaNode || k == NK_BlockNode || nt_is_scope_owner_kind(k)) return 0;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, v); nt_child_next(nt, &ci, &ch); )
+    if (an_value_may_be_symbol(nt, ch)) return 1;
+  return 0;
+}
+static int an_program_symbol_in_value(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  static const NodeTable *memo_nt = NULL;
+  static int memo_n = -1, memo = 0;
+  if (memo_nt == nt && memo_n == nt->count) return memo;
+  memo = 0;
+  NT_FOREACH_KIND(nt, NK_AssocNode, id) {
+    int v = nt_ref(nt, id, "value");
+    if (an_value_may_be_symbol(nt, v)) { memo = 1; break; }
+  }
+  if (!memo) {
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      const char *nm = nt_str(nt, id, "name");
+      if (nm && (sp_streq(nm, "to_sym") || sp_streq(nm, "intern"))) { memo = 1; break; }
+      /* (`h[k] = :name`: the store's last argument is the value) */
+      int an = nm && sp_streq(nm, "[]=") ? nt_ref(nt, id, "arguments") : -1, na = 0;
+      const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &na) : NULL;
+      if (na > 0 && an_value_may_be_symbol(nt, av[na - 1])) { memo = 1; break; }
+    }
+  }
+  memo_nt = nt; memo_n = nt->count;
+  return memo;
+}
+/* Mark id and the nodes under it (below n) in in[] */
+static void an_mark_subtree(const NodeTable *nt, int id, unsigned char *in, int n) {
+  if (id < 0 || id >= n || in[id]) return;
+  in[id] = 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); ) an_mark_subtree(nt, ch, in, n);
+}
+static int desugar_poly_symbol_to_proc(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count;
+  if (!an_program_symbol_in_value(c)) return 0;
+  static const char *const names[] = { "to_proc", NULL };
+  int *calls, ncalls = an_calls_named_any(c, names, n0, &calls);
+  /* the nodes of the defined? operands, once for the pass */
+  unsigned char *asked_in = NULL;
+  if (ncalls > 0) {
+    asked_in = sp_xcalloc((size_t)n0, 1);
+    NT_FOREACH_KIND(nt, NK_DefinedNode, d) {
+      if (d >= n0) continue;
+      an_mark_subtree(nt, nt_ref(nt, d, "value"), asked_in, n0);
+    }
+  }
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "sp2p_done", 0) || nt_int(nt, id, "stp_detached", 0) ||
+        nt_int(nt, id, "dyn_arm", 0)) continue;   /* (an arm of a send by a run-time name is that send's: dyn_send_arms) */
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver");
+    if (!nm || !sp_streq(nm, "to_proc") || recv < 0 || nt_ref(nt, id, "arguments") >= 0 ||
+        nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) continue;
+    if (infer_type(c, recv) != TY_POLY || nt_kind(nt, recv) == NK_LocalVariableReadNode) continue;
+    /* (not a call in a defined? operand, a chain's receiver included:
+       desugar_defined_method_call reads it as written) */
+    if (id < n0 && asked_in[id]) continue;
+    Scope *sc = comp_scope_of(c, id);
+    if (!sc) continue;
+    int first = nt->count;
+    char vn[48];
+    snprintf(vn, sizeof vn, "__sp2p_%s", comp_node_tag(c, id));
+    int lam = ast_call(nt, psb_local(nt, "LocalVariableReadNode", vn), "to_proc", -1);
+    long long ln = nt_int(nt, id, "node_line", 0);
+    if (ln) nt_node_set_int(nt, lam, "node_line", ln);
+    comp_stamp_scope_from(c, first, id);
+    sym_proc_lambda(c, lam, "public_send", psb_local(nt, "LocalVariableReadNode", vn));
+    char pa[64], pr2[64], pk[64], pb[64];
+    snprintf(pa, sizeof pa, "__svp_a_%s", comp_node_tag(c, lam));
+    snprintf(pr2, sizeof pr2, "__svp_r_%s", comp_node_tag(c, lam));
+    snprintf(pk, sizeof pk, "__svp_k_%s", comp_node_tag(c, lam));
+    snprintf(pb, sizeof pb, "__svp_b_%s", comp_node_tag(c, lam));
+    /* |r, *a, **kw, &b| r.public_send(t, *a, **kw, &b): the keywords and
+       the block the proc is called with are handed on, as Symbol#to_proc's
+       are (a trailing Hash stays in *a) */
+    {
+      int blk = nt_ref(nt, lam, "block");
+      int prm = nt_ref(nt, nt_ref(nt, blk, "parameters"), "parameters");
+      int kp = nt_new_node(nt, "KeywordRestParameterNode");
+      nt_node_set_str(nt, kp, "name", pk);
+      nt_node_set_int(nt, kp, "desugared_param", DPN_NONE);   /* (Proc#parameters lists [[:req], [:rest]]) */
+      int bp = nt_new_node(nt, "BlockParameterNode");
+      nt_node_set_str(nt, bp, "name", pb);
+      nt_node_set_int(nt, bp, "desugared_param", DPN_NONE);
+      nt_node_set_ref(nt, prm, "keyword_rest", kp);
+      nt_node_set_ref(nt, prm, "block", bp);
+      int n = 0;
+      const int *bs = nt_arr(nt, nt_ref(nt, blk, "body"), "body", &n);
+      int call = n == 1 ? bs[0] : -1, args = call >= 0 ? nt_ref(nt, call, "arguments") : -1;
+      int na = 0;
+      const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &na) : NULL;
+      if (args >= 0 && na < 8) {
+        int nav[9];
+        for (int j = 0; j < na; j++) nav[j] = av[j];
+        int as = nt_new_node(nt, "AssocSplatNode");
+        nt_node_set_ref(nt, as, "value", ast_lvar_read(nt, pk));
+        int kh = nt_new_node(nt, "KeywordHashNode");
+        nt_node_set_arr(nt, kh, "elements", &as, 1);
+        nav[na] = kh;
+        nt_node_set_arr(nt, args, "arguments", nav, na + 1);
+        int ba = nt_new_node(nt, "BlockArgumentNode");
+        nt_node_set_ref(nt, ba, "expression", ast_lvar_read(nt, pb));
+        nt_node_set_ref(nt, call, "block", ba);
+      }
+      comp_stamp_scope_from(c, first, id);
+      comp_grow_node_arrays(c);
+    }
+    LocalVar *la = scope_local_intern(sc, pa); if (la) { la->is_block_param = 1; lv_set_type(la, TY_POLY); }
+    LocalVar *lr = scope_local_intern(sc, pr2); if (lr) lr->is_block_param = 1;
+    LocalVar *lk = scope_local_intern(sc, pk); if (lk) lk->is_block_param = 1;
+    LocalVar *lb = scope_local_intern(sc, pb); if (lb) lb->is_block_param = 1;
+    proc_param_syms_intern(c, lam);
+    int tp = ast_call(nt, psb_local(nt, "LocalVariableReadNode", vn), "to_proc", -1);
+    nt_node_set_int(nt, tp, "sp2p_done", 1);
+    if (ln) nt_node_set_int(nt, tp, "node_line", ln);
+    int es = nt_new_node(nt, "ElseNode");
+    nt_node_set_ref(nt, es, "statements", te_stmts1(nt, tp));
+    /* (::Symbol, the core class: a namespace's own Symbol is no other) */
+    int sym = nt_new_node(nt, "ConstantPathNode");
+    nt_node_set_str(nt, sym, "name", "Symbol");
+    nt_node_set_ref(nt, sym, "parent", -1);
+    int isa = te_call(nt, psb_local(nt, "LocalVariableReadNode", vn), "is_a?", te_args1(nt, sym), -1);
+    sd_builtin(nt, isa);
+    int di = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, di, "predicate", isa);
+    nt_node_set_ref(nt, di, "statements", te_stmts1(nt, lam));
+    nt_node_set_ref(nt, di, "subsequent", es);
+    /* { |__sp2p_N| ... }: the parameter is the block's own local */
+    int req = nt_new_node(nt, "RequiredParameterNode");
+    nt_node_set_str(nt, req, "name", vn);
+    nt_node_set_int(nt, req, "desugared_param", DPN_NAMELESS);
+    int params = nt_new_node(nt, "ParametersNode");
+    nt_node_set_arr(nt, params, "requireds", &req, 1);
+    int bparams = nt_new_node(nt, "BlockParametersNode");
+    nt_node_set_ref(nt, bparams, "parameters", params);
+    int blk = nt_new_node(nt, "BlockNode");
+    nt_node_set_ref(nt, blk, "parameters", bparams);
+    nt_node_set_ref(nt, blk, "body", ast_stmts(nt, &di, 1));
+    const char *bl[1] = { vn };
+    nt_scope_locals_set(nt, blk, bl, 1);
+    nt_node_set_str(nt, id, "name", "then");
+    nt_node_set_ref(nt, id, "block", blk);
+    nt_node_set_int(nt, id, "sp2p_done", 1);
+    sd_builtin(nt, id);
+    comp_stamp_scope_from(c, first, id);
+    comp_grow_node_arrays(c);
+    LocalVar *lv = scope_local_intern(sc, vn);
+    if (lv) { lv->is_block_param = 1; lv_set_type(lv, TY_POLY); }
+    changed = 1;
+  }
+  free(calls);
+  free(asked_in);
+  return changed;
+}
+
 /* Propagate ivar types up the inheritance chain: a base-class method runs on
    subclass instances, so an ivar it reads must carry the union of every
    subclass's assignments. Without this, an abstract base whose @x is only set
@@ -48166,6 +48349,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_unused_block_arg", desugar_unused_block_arg(c));         /* a.size(&b) -> a.size */
     ch |= AN_PASS("desugar_symbol_var_block_arg", desugar_symbol_var_block_arg(c));     /* m(&sym_var) -> m { |x| x.public_send(sym_var) }; sym.to_proc -> a lambda */
     ch |= AN_PASS("desugar_poly_symbol_block_arg", desugar_poly_symbol_block_arg(c));    /* m(&poly) -> each literal Symbol its own proc */
+    ch |= AN_PASS("desugar_poly_symbol_to_proc", desugar_poly_symbol_to_proc(c));    /* poly.to_proc -> a Symbol's lambda or its own to_proc */
     ch |= AN_PASS("desugar_kernel_method_block_arg", desugar_kernel_method_block_arg(c));  /* m(&method(:Integer)) -> m { |x| Integer(x) } */
     ch |= AN_PASS("desugar_empty_block_body", desugar_empty_block_body(c));         /* m { } -> m { nil } */
     ch |= AN_PASS("desugar_hash_block_arg", desugar_hash_block_arg(c));           /* m(&hash) -> m { |x| hash[x] } */

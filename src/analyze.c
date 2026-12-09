@@ -4973,6 +4973,9 @@ static int ie_poly_mark(Compiler *c, int id, TyKind rt) {
   const char *nm = nt_str(nt, id, "name");
   int blk = nt_ref(nt, id, "block");
   if (rt != TY_POLY || !nm || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !is_instance_eval_family(nm)) return -1;
+  /* (a split call's block is a Proc of the class's own method too, whose
+     self no one class is: ie_own_split_blocks) */
+  if (nt_int(nt, id, "ie_own_split", 0) == 1) return -2 - id;
   int k[2];
   const char *need = NULL;
   int n = ie_poly_self_classes(c, id, nm, nt_ref(nt, blk, "body"), k, 2, &need);
@@ -6168,6 +6171,11 @@ static int ie_rself_name_selfish(Compiler *c, const char *nm) {
   for (int i = 0; kn[i]; i++) if (sp_streq(nm, kn[i])) return 1;
   for (int s = 0; s < c->nscopes; s++)
     if (c->scopes[s].name && c->scopes[s].class_id >= 0 && !c->scopes[s].is_cmethod && sp_streq(c->scopes[s].name, nm)) return 1;
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    for (int a = 0; a < ci->naliases; a++)
+      if (!(ci->alias_sg && ci->alias_sg[a]) && ci->alias_new[a] && sp_streq(ci->alias_new[a], nm)) return 1;
+  }
   return comp_name_reader_any(c, nm);
 }
 
@@ -6704,6 +6712,121 @@ static int ie_two_selves(Compiler *c, int id, const char *nm, int lit) {
   if (!nt_int(nt, body, "ie_rself_lit", 0)) ie_rself_literal(c, lit);
   return 1;
 }
+/* Does a block nested under n use self? ie_rself_use stops at a
+   receiverless call that takes self (`title { self }`) and so does not
+   read that call's block. */
+static int ie_rself_nested_use(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0) return 0;
+  if (nt_is_block_kind(nt_kind(nt, n))) return ie_rself_use(c, n, 1) != 0;
+  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) if (ie_rself_nested_use(c, nt_ref_at(nt, n, i))) return 1;
+  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
+    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
+    for (int j = 0; j < m; j++) if (ie_rself_nested_use(c, ids[j])) return 1;
+  }
+  return 0;
+}
+/* A split call's block written in an instance method of class mk: where
+   the block runs on its maker's self, that self is the method's, and the
+   runtime self defaults to it. A receiverless call mk answers is then
+   self's on either self, so it takes `self` as its receiver here, ahead of
+   ie_rself_give_self, whose maker form calls a top-level def of the name.
+   A literal that was made a runtime-self one before the split was decided
+   (mark_ie_rebindable_literals, for a program with an untraced
+   `o.instance_exec(&@b)`) has that maker form already, `__rself_bound ?
+   self.m : m`: its maker call takes a copy of the other's self. */
+static void ie_own_maker_calls(Compiler *c, int n, int mk) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (n < 0 || nt_is_block_kind(nt_kind(nt, n))) return;
+  int pred = nt_kind(nt, n) == NK_IfNode ? nt_ref(nt, n, "predicate") : -1;
+  if (pred >= 0 && nt_kind(nt, pred) == NK_CallNode && nt_str(nt, pred, "name") &&
+      sp_streq(nt_str(nt, pred, "name"), "__rself_bound")) {
+    int st = nt_ref(nt, n, "statements"), els = nt_ref(nt, n, "subsequent");
+    int es = els >= 0 ? nt_ref(nt, els, "statements") : -1, ns = 0, ne = 0;
+    const int *sb = st >= 0 ? nt_arr(nt, st, "body", &ns) : NULL;
+    int on_self = sb && ns == 1 ? sb[0] : -1;
+    const int *eb = es >= 0 ? nt_arr(nt, es, "body", &ne) : NULL;
+    int on_maker = eb && ne == 1 ? eb[0] : -1;
+    int sr = on_self >= 0 && nt_kind(nt, on_self) == NK_CallNode ? nt_ref(nt, on_self, "receiver") : -1;
+    const char *mn = on_maker >= 0 && nt_kind(nt, on_maker) == NK_CallNode && nt_ref(nt, on_maker, "receiver") < 0 ?
+                     nt_str(nt, on_maker, "name") : NULL;
+    if (mn && sr >= 0 && nt_kind(nt, sr) == NK_SelfNode && call_target(c, on_maker, mk, mn, 0, NULL) >= 0) {
+      int base = nt->count, sn = nt_clone_subtree(nt, sr);
+      if (sn >= 0) {
+        comp_stamp_scope_from(c, base, on_maker);
+        if (c->node_cbody) for (int i = base; i < nt->count && i < c->node_cap; i++) c->node_cbody[i] = on_maker < c->node_cap ? c->node_cbody[on_maker] : -1;
+        nt_set_self_receiver(nt, on_maker, sn);
+        nt_set_vcall(nt, on_maker, 0);
+      }
+    }
+  }
+  const char *nm = nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 ? nt_str(nt, n, "name") : NULL;
+  if (nm && !nt_int(nt, n, "rself_maker", 0) && !ie_kernel_global(nm) && call_target(c, n, mk, nm, 0, NULL) >= 0) {
+    int sn = nt_new_node(nt, "SelfNode");
+    if (sn >= 0) {
+      comp_grow_node_arrays(c);
+      c->nscope[sn] = c->nscope[n];
+      if (c->node_cbody && n < c->node_cap && sn < c->node_cap) c->node_cbody[sn] = c->node_cbody[n];
+      nt_set_self_receiver(nt, n, sn);
+      nt_set_vcall(nt, n, 0);
+    }
+  }
+  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) ie_own_maker_calls(c, nt_ref_at(nt, n, i), mk);
+  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
+    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
+    for (int j = 0; j < m; j++) { ie_own_maker_calls(c, ids[j], mk); ids = nt_arr_at(nt, n, i, &m); }
+  }
+}
+/* A boxed receiver's `o.instance_exec(v) { }` or `o.instance_eval { }`
+   where a class of the program defines the method itself and takes the
+   block (cplan_ie_own_any): the call is split by class (emit_ie_own_split),
+   and that class's method is handed the block as a Proc. The method may
+   yield to it, which runs it on its maker's self, or hand it to the
+   builtin, which runs it on the receiver, so the literal reads its self at
+   run time (ie_rself_literal). A block whose self no binding reaches (a
+   nested block reading self) is not split (ie_own_split 2). Decided once
+   per call. */
+static void ie_own_split_blocks(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int *ids = NULL, n = 0, cap = 0, own = 0;
+  /* (no class of the program's has a method or an alias of the names:
+     nothing to ask) */
+  static const char *const runners[2] = { "instance_eval", "instance_exec" };
+  for (int w = 0; w < 2 && !own; w++) (void)cplan_ie_own_cands(c, runners[w], &own);
+  if (!own) return;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
+    const char *nm = nt_str(nt, id, "name");
+    if (blk < 0 || recv < 0 || !nm || nt_kind(nt, blk) != NK_BlockNode || !is_instance_eval_family(nm) ||
+        nt_int(nt, id, "ie_own_split", 0)) continue;
+    SP_VEC_ENSURE(ids, cap, n + 1, 8);
+    ids[n++] = id;
+  }
+  for (int i = 0; i < n; i++) {
+    int id = ids[i], blk = nt_ref(nt, id, "block"), takes = 0;
+    if (infer_type(c, nt_ref(nt, id, "receiver")) != TY_POLY || !cplan_ie_own_any(c, id, &takes) || !takes) continue;
+    /* (a class's method that may pass the block on yet has no parameter for
+       it: not split, the splice runs for every value) */
+    if (takes & 2) { nt_node_set_int(nt, id, "ie_own_split", 2); continue; }
+    int u = ie_rself_use(c, nt_ref(nt, blk, "body"), 0) | ie_rself_use(c, nt_ref(nt, blk, "parameters"), 0);
+    if (ie_rself_nested_use(c, nt_ref(nt, blk, "body")) || ie_rself_nested_use(c, nt_ref(nt, blk, "parameters"))) u |= 2;
+    nt_node_set_int(nt, id, "ie_own_split", u & 2 ? 2 : 1);
+    if (u & 2) continue;
+    nt_node_set_int(nt, blk, "ie_own_proc", 1);
+    c->an.ie_own_procs = 1;
+    if (u) {
+      /* (the body and the parameters' defaults, whether or not the literal
+         was made a runtime-self one earlier) */
+      int ms = id < c->node_cap ? c->nscope[id] : -1;
+      if (ms >= 0 && c->scopes[ms].class_id >= 0 && !c->scopes[ms].is_cmethod) {
+        ie_own_maker_calls(c, nt_ref(nt, blk, "body"), c->scopes[ms].class_id);
+        ie_own_maker_calls(c, nt_ref(nt, blk, "parameters"), c->scopes[ms].class_id);
+      }
+      if (!nt_int(nt, nt_ref(nt, blk, "body"), "ie_rself_lit", 0)) ie_rself_literal(c, blk);
+    }
+  }
+  free(ids);
+}
 /* (Re)build the instance_eval/exec node→class map from current receiver types. */
 void build_ie_map(Compiler *c) {
   const NodeTable *nt = c->nt;
@@ -6726,6 +6849,9 @@ void build_ie_map(Compiler *c) {
     if (had) c->ie_map.rb_ver++;
     return;
   }
+  ie_own_split_blocks(c);
+  /* (ie_own_maker_calls adds SelfNodes even when ie_rself_literal already ran) */
+  ie_map_fit(c);
   /* (the parameters of each block, by its body) */
   for (int i = 0; i < c->ie_map.cap; i++) c->ie_map.prm[i] = -1;
   NT_FOREACH_KIND(nt, NK_BlockNode, bl) { int bd = nt_ref(nt, bl, "body"); if (bd >= 0 && bd < c->ie_map.cap) c->ie_map.prm[bd] = nt_ref(nt, bl, "parameters"); }

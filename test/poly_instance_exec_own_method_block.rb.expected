@@ -1,0 +1,42 @@
+[1, Object]
+[:wrapped, [1, Object]]
+[1, Passer]
+[1, Object]
+[:mod, [1, Object]]
+[1, Plain]
+[1, Plain]
+[1, Integer]
+[1, String]
+[1, NilClass]
+[:own, Object]
+Passer
+Plain
+String
+8
+[:wrapped, 8]
+8
+8
+[30, 1]
+[30, 1]
+[30, 1]
+[1, :host, Host]
+11
+3
+"21"
+1
+[3, Class]
+[1, :passer, Passer]
+1
+10
+"28"
+8
+[3, Passer]
+[1, :plain, Plain]
+1
+11
+"29"
+9
+[3, Plain]
+[[1, Host], [1, Plain], [1, NilClass]]
+:passer
+:plain

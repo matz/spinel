@@ -661,9 +661,62 @@ static int ie_value_box_fresh(Compiler *c, int recv, TyKind t) {
   return operand_may_allocate(c, recv) && !expr_is_held_ref(c, recv);
 }
 
+/* The node whose split (emit_ie_own_split) is being written, and which
+   side: 1 the class-id dispatch, 2 the builtin's splice */
+static int g_ie_split_node = -1, g_ie_split_side = 0;
+/* `o.instance_exec(v) { }` on a boxed receiver that may be an instance of
+   a class defining instance_exec itself (cplan_ie_poly_own): that class's
+   method through the class-id dispatch, and the builtin's splice for any
+   other value, the receiver read once and the value boxed. Without the
+   split the splice answered for every value, and the class's own method
+   was never called. */
+static int emit_ie_own_split(Compiler *c, int id, int recv, Buf *b) {
+  int tv = hoist_boxed_rooted(c, recv), tr = ++g_tmp;
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", tr, tr);
+  Buf cond = {0};
+  int n = 0;
+  int nk = 0;
+  const int *ks = cplan_ie_own_cands(c, nt_str(c->nt, id, "name"), &nk);
+  for (int q = 0; q < nk; q++) {
+    int k = ks[q];
+    if (!c->classes[k].instantiated || !cplan_ie_own_class(c, id, k)) continue;
+    buf_printf(&cond, "%s_t%d.cls_id == %d", n++ ? " || " : "", tv, k);
+  }
+  int sv_node = g_ie_split_node, sv_side = g_ie_split_side;
+  int vs = view_bind_temp(recv, tv);
+  for (int side = n ? 1 : 2; side <= 2; side++) {
+    Buf ab = {0}, vb = {0};
+    CgPre sv_pre = cg_pre_enter(&ab, g_indent + 1);
+    g_ie_split_node = id; g_ie_split_side = side;
+    emit_call(c, id, &vb);
+    cg_pre_leave(sv_pre);
+    emit_indent(g_pre, g_indent);
+    if (side == 1) buf_printf(g_pre, "if (_t%d.tag == SP_TAG_OBJ && (%s)) {\n", tv, cond.p);
+    else if (n) buf_puts(g_pre, "else {\n");
+    else buf_puts(g_pre, "{\n");
+    buf_puts(g_pre, ab.p ? ab.p : "");
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "_t%d = %s;\n", tr, vb.p ? vb.p : "sp_box_nil()");
+    emit_indent(g_pre, g_indent);
+    buf_puts(g_pre, "}\n");
+    free(ab.p); free(vb.p);
+  }
+  view_unbind(vs);
+  g_ie_split_node = sv_node; g_ie_split_side = sv_side;
+  free(cond.p);
+  buf_printf(b, "_t%d", tr);
+  return 1;
+}
+
 /* instance_eval / instance_exec with a block, run with the receiver as self (direct, or through a trampoline) */
 int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc) {
   int ie_direct = recv >= 0 && (is_instance_eval_family(name));
+  /* (the class-id dispatch side of a split: the call is the program's method) */
+  if (ie_direct && g_ie_split_node == id && g_ie_split_side == 1) return 0;
+  if (ie_direct && g_ie_split_node != id && nt_ref(nt, id, "block") >= 0 &&
+      repr_of(c, recv).kind == RK_BOXED && cplan_ie_poly_own(c, id))
+    return emit_ie_own_split(c, id, recv, b);
   /* a nested block's ivars are its own receiver's */
   if (ie_direct && g_ie_nil_ivars && g_ie_nil_ivars != id + 1) {
     int sv_nil = g_ie_nil_ivars; g_ie_nil_ivars = 0;
@@ -749,7 +802,13 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       if (nexec) {
         /* into a side buffer: a value's own prelude drains into g_pre first */
         Buf bb; memset(&bb, 0, sizeof bb);
+        /* (a default that reads self reads the receiver, as the body does) */
+        char dselfb[32]; snprintf(dselfb, sizeof dselfb, "_t%d", tself);
+        CgSelfBind sv_dsb = cg_self_bind(dselfb, is_cls_ie ? NULL : ".", g_emitting_class_id);
+        int *dsnap = ie_body_retype(c, nbody, -2 - id);
         emit_block_binds(c, nblk, niav, niac, &bb, g_indent, 0, nblk_fwd ? &nbi : NULL);
+        ie_body_restore(c, dsnap);
+        cg_self_unbind(sv_dsb);
         buf_drain_to(&bb, g_pre);
       }
       else {

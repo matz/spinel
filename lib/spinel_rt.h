@@ -15060,6 +15060,8 @@ static SP_TLS sp_RbVal _sp_ie_rself;
 static SP_TLS sp_bool _sp_ie_rself_on;
 static inline sp_Proc *sp_ie_bind(sp_Proc *p, sp_RbVal self) {
   if (p->ie_cls == -1) { _sp_ie_rself = self; _sp_ie_rself_on = 1; }
+  /* (a literal that reads no self runs alike on any) */
+  else if (p->ie_cls == -3) return p;
   /* a literal marked to run on one class reads its self as that class's
      object: one of the class or below it binds, as at a site that names
      the class (emit_ie_proc) */

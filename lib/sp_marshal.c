@@ -793,7 +793,8 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
       if (s[0] == 'i' && !strcmp(s, "inf")) f = (sp_float)INFINITY;
       else if (s[0] == '-' && s[1] == 'i' && !strcmp(s, "-inf")) f = -(sp_float)INFINITY;
       else if (s[0] == 'n' && !strcmp(s, "nan")) f = (sp_float)NAN;
-      else { double d = 0.0; sp_read_float(s, NULL, &d); f = (sp_float)d; }
+      else if (s == sbuf) { double d = 0.0; sp_read_float(s, NULL, &d); f = (sp_float)d; }
+      else f = (sp_float)strtod(s, NULL);
       if (s != sbuf) free(s);
       sp_RbVal v = mk_float(f); r->objs[id] = v; return v;
     }

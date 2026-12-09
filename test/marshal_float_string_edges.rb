@@ -43,8 +43,12 @@ def load_raw_float(raw)
           "\x00".b
         elsif n < 123
           (n + 5).chr.b
-        else
+        elsif n < 256
           [1, n].pack("CC")
+        elsif n < 65536
+          [2, n & 0xff, (n >> 8) & 0xff].pack("CCC")
+        else
+          [3, n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff].pack("CCCC")
         end
   Marshal.load("\x04\x08f".b + hdr + raw.b)
 end
@@ -54,7 +58,8 @@ end
   "0" * 70 + "1.5",
   " " * 70 + "-2.25",
   "3.5" + "\0" * 70,
-  "1e9999", "-1e9999", "1e-9999", "-1e-9999"
+  "1e9999", "-1e9999", "1e-9999", "-1e-9999",
+  "0." + "0" * 15000 + "1e15005"
 ].each_with_index do |raw, i|
   v = load_raw_float(raw)
   if v.nan?

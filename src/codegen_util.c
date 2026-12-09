@@ -482,6 +482,14 @@ void nd_callee(Compiler *c, int id, int mi, int owner_ci, int add) {
 }
 /* Every refusal of this run, for --emit-types and the count at the end. */
 CgDiagList g_diag;
+int g_unsup_mute_lo, g_unsup_mute_hi;
+static int unsup_muted(const char *file, int line, const char *msg) {
+  for (int i = g_unsup_mute_lo; i < g_unsup_mute_hi && i < g_diag.n; i++) {
+    const SpDiag *d = &g_diag.items[i];
+    if (d->line == line && !strcmp(d->msg, msg) && (!d->file == !file) && (!file || !strcmp(d->file, file))) return 1;
+  }
+  return 0;
+}
 static void diag_record(const char *file, int line, const char *msg) {
   SP_VEC_ENSURE(g_diag.items, g_diag.cap, g_diag.n + 1, 16);
   g_diag.items[g_diag.n].file = file ? sp_xstrdup(file) : NULL;
@@ -494,9 +502,11 @@ static void diag_record(const char *file, int line, const char *msg) {
 static __attribute__((noreturn)) void unsup_leave(const char *file, int line, const char *msg) {
   diag_record(file, line, msg);
   if (g_unsup_quiet && collect_mode() && g_unsup_armed) longjmp(g_unsup_recover, 1);
-  refuse_observe(msg);
-  if (line > 0) fprintf(stderr, "spinel: %s:%d: %s\n", file, line, msg);
-  else fprintf(stderr, "spinel: %s\n", msg);
+  if (!unsup_muted(file, line, msg)) {
+    refuse_observe(msg);
+    if (line > 0) fprintf(stderr, "spinel: %s:%d: %s\n", file, line, msg);
+    else fprintf(stderr, "spinel: %s\n", msg);
+  }
   if (collect_mode() && g_unsup_armed) longjmp(g_unsup_recover, 1);
   exit(1);
 }

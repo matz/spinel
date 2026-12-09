@@ -1,0 +1,5 @@
+s= 1
+proxy tx
+s= 2
+:set
+:proxy

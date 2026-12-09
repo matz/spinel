@@ -2110,6 +2110,10 @@ void inline_splice_depth_reset(int d);
 typedef struct { const char *file; int line; const char *msg; } SpDiag;
 typedef struct { SpDiag *items; int n, cap; } CgDiagList;
 extern CgDiagList g_diag;
+/* the refusals already reported, g_diags[lo, hi): one of them is not
+   printed again while a deferral tries its statement in a finer form
+   (defer_retry_finer) */
+extern int g_unsup_mute_lo, g_unsup_mute_hi;
 #define g_diags  (g_diag.items)
 #define g_ndiags (g_diag.n)
 typedef struct {

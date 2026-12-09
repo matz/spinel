@@ -92,13 +92,8 @@ module BoxedMethodsCheck
   def run
     ops = File.read(File.join(ROOT, "src/builtin_ops.c"))
     rt = File.read(File.join(ROOT, "lib/sp_poly_cold.c"))
-    gen_path = File.join(ROOT, "lib/spinel_rt_responds_generated.h")
-    gen = if File.exist?(gen_path)
-            File.read(gen_path)
-          else
-            require_relative "gen_respond_to_tables"
-            GenRespondToTables.generate(rt)
-          end
+    require_relative "gen_respond_to_tables"
+    gen = GenRespondToTables.generate(rt)
     raise "no IO rows found in src/builtin_ops.c" if row_names(ops).fetch("IO", []).empty?
     raise "no iom[] list found in lib/sp_poly_cold.c" if c_list(rt, "iom").empty?
     found = problems(ops, "#{rt}\n#{gen}")

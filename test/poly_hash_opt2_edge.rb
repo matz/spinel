@@ -78,11 +78,13 @@ p [:nan_val, { a: n1 } <= { a: n2 }, h_nan_v <= h_nan_v, h_nan_v < h_nan_v]
 
 # Custom #hash/#eql?/#== mutating a or b mid-comparison
 class MutDelA
+  attr_accessor :armed
   def initialize(ha)
     @ha = ha
+    @armed = false
   end
   def hash
-    @ha.delete(:drop_me)
+    @ha.delete(:drop_me) if @armed
     42
   end
   def eql?(o)
@@ -97,14 +99,19 @@ ha_mut[mk1] = 1
 ha_mut[:drop_me] = 999
 hb_mut[mk1] = 1
 hb_mut[:other] = 2
-p [:mut_del_a, ha_mut <= hb_mut]
+pre_has_drop = ha_mut.key?(:drop_me)
+mk1.armed = true
+res_del_a = (ha_mut <= hb_mut)
+p [:mut_del_a, pre_has_drop, res_del_a, ha_mut.key?(:drop_me)]
 
 class MutAddB
+  attr_accessor :armed
   def initialize(hb)
     @hb = hb
+    @armed = false
   end
   def hash
-    @hb[:added] = 777
+    @hb[:added] = 777 if @armed
     42
   end
   def eql?(o)
@@ -119,7 +126,10 @@ ha_mut2[mk2] = 1
 ha_mut2[:added] = 777
 hb_mut2[mk2] = 1
 hb_mut2[:other] = 2
-p [:mut_add_b, ha_mut2 <= hb_mut2]
+pre_has_added = hb_mut2.key?(:added)
+mk2.armed = true
+res_add_b = (ha_mut2 <= hb_mut2)
+p [:mut_add_b, pre_has_added, res_add_b, hb_mut2.key?(:added)]
 
 class MutValEq
   def initialize(ha)

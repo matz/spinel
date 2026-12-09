@@ -484,43 +484,60 @@ SP_CONSTRUCTOR static void sp_alloc_install_hooks(void) {
    with no locale dependency (pure integer arithmetic; see sp_dtoa.c); the
    fixed vs scientific layout is Ruby's Float#to_s rule (which differs from
    %g's), preserved from the previous strtod-probe implementation. */
-/* (a fixed text as a String, its length set: one left unset read as empty
-   where the String was appended to, `0.0.to_s << "a"`) */
-static const char *sp_float_text(const char *t, size_t n) {
-  char *r = sp_str_alloc_raw(n + 1);
-  memcpy(r, t, n + 1);
-  sp_str_set_len(r, n);
-  return r;
-}
-const char *sp_float_to_s(sp_float f) {
-  if(f!=f)return sp_float_text("NaN",3);
-  if(f==HUGE_VAL||f==-HUGE_VAL)return f<0?sp_float_text("-Infinity",9):sp_float_text("Infinity",8);
-  if(f==0.0)return signbit(f)?sp_float_text("-0.0",4):sp_float_text("0.0",3);
+size_t sp_float_format(sp_float f, char out[64]) {
+  if (f != f) { memcpy(out, "NaN", 4); return 3; }
+  if (f == HUGE_VAL || f == -HUGE_VAL) {
+    if (f < 0) { memcpy(out, "-Infinity", 10); return 9; }
+    memcpy(out, "Infinity", 9); return 8;
+  }
+  if (f == 0.0) {
+    if (signbit(f)) { memcpy(out, "-0.0", 5); return 4; }
+    memcpy(out, "0.0", 4); return 3;
+  }
   int neg = signbit(f);
   char digits[32]; int dlen;
   int exp = sp_float_shortest(neg ? -f : f, digits, &dlen);
   int decpt = exp + 1;   /* number of digits before the decimal point in fixed form */
-  char *out=sp_str_alloc_raw(64);int o=0;
-  if(neg)out[o++]='-';
+  int o = 0;
+  if (neg) out[o++] = '-';
   /* fixed notation when the point sits within the digits (a fractional part,
      dlen>decpt) OR the integer part is <= 15 digits; a longer integer-valued
      value (dlen<=decpt, decpt>15) prints scientific like CRuby (#2593). */
-  if(decpt>0&&(decpt<=15||dlen>decpt)){
-    if(decpt<dlen){memcpy(out+o,digits,decpt);o+=decpt;out[o++]='.';memcpy(out+o,digits+decpt,dlen-decpt);o+=(dlen-decpt);}
-    else{memcpy(out+o,digits,dlen);o+=dlen;for(int i=dlen;i<decpt;i++)out[o++]='0';out[o++]='.';out[o++]='0';}
+  if (decpt > 0 && (decpt <= 15 || dlen > decpt)) {
+    if (decpt < dlen) {
+      memcpy(out + o, digits, (size_t)decpt); o += decpt;
+      out[o++] = '.';
+      memcpy(out + o, digits + decpt, (size_t)(dlen - decpt)); o += dlen - decpt;
+    } else {
+      memcpy(out + o, digits, (size_t)dlen); o += dlen;
+      for (int i = dlen; i < decpt; i++) out[o++] = '0';
+      out[o++] = '.'; out[o++] = '0';
+    }
+  } else if (decpt <= 0 && decpt > -4) {
+    out[o++] = '0'; out[o++] = '.';
+    for (int i = decpt; i < 0; i++) out[o++] = '0';
+    memcpy(out + o, digits, (size_t)dlen); o += dlen;
+  } else {
+    out[o++] = digits[0]; out[o++] = '.';
+    if (dlen == 1) out[o++] = '0';
+    else { memcpy(out + o, digits + 1, (size_t)(dlen - 1)); o += dlen - 1; }
+    out[o++] = 'e'; int e = decpt - 1;
+    if (e >= 0) out[o++] = '+'; else { out[o++] = '-'; e = -e; }
+    if (e < 10) { out[o++] = '0'; out[o++] = (char)('0' + e); }
+    else if (e < 100) { out[o++] = (char)('0' + e / 10); out[o++] = (char)('0' + e % 10); }
+    else if (e < 1000) { out[o++] = (char)('0' + e / 100); out[o++] = (char)('0' + (e / 10) % 10); out[o++] = (char)('0' + e % 10); }
+    else o += snprintf(out + o, 16, "%d", e);
   }
-  else if(decpt<=0&&decpt>-4){
-    out[o++]='0';out[o++]='.';for(int i=decpt;i<0;i++)out[o++]='0';memcpy(out+o,digits,dlen);o+=dlen;
-  }
-  else{
-    out[o++]=digits[0];out[o++]='.';
-    if(dlen==1)out[o++]='0';else{memcpy(out+o,digits+1,dlen-1);o+=(dlen-1);}
-    out[o++]='e';int e=decpt-1;
-    if(e>=0)out[o++]='+';else{out[o++]='-';e=-e;}
-    if(e<10){out[o++]='0';out[o++]=(char)('0'+e);}
-    else o+=snprintf(out+o,16,"%d",e);
-  }
-  out[o]=0;sp_str_set_len(out,(size_t)o);return out;
+  out[o] = 0;
+  return (size_t)o;
+}
+const char *sp_float_to_s(sp_float f) {
+  char buf[64];
+  size_t n = sp_float_format(f, buf);
+  char *r = sp_str_alloc(n);
+  memcpy(r, buf, n);
+  (((sp_str_hdr *)(r - 1)) - 1)->size |= SP_STR_SIZE_ASCII7;
+  return r;
 }
 
 #ifndef SP_NO_ALLOC_REPORT

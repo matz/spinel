@@ -39002,15 +39002,19 @@ int desugar_missing_cmethod_calls(Compiler *c) {
        unless an undef on the class side takes the name away (class_side_undef) */
     { const char *own = NULL;
       int vis = core_method_vis(comp_class_is_module(c, &c->classes[k]) ? "Module" : "Class", nm, 1, &own);
-      if (vis == 1 || (vis > 0 && nt_str(nt, id, "send_blind") && class_side_undef(c, id, k, nm) != 1)) continue; }
+      int bclosed = vis == 1 && r >= 0 && cplan_cmethod_statically_closed(c, id, k, nm, -1, NULL);
+      if ((vis == 1 && !bclosed) || (vis > 1 && nt_str(nt, id, "send_blind") && class_side_undef(c, id, k, nm) != 1)) continue; }
     /* (the call's own ask of the plan, as the call would make it: the class side's chain at the call's point,
        not the tables' last definition; an answer for a body the fixpoint has not reached yet is no proof the
        name is missing, and the rewrite is not undone, so the call waits for a later round) */
     MethodLookup ml; memset(&ml, 0, sizeof ml);
     /* (an undef in force where the call runs takes the name away, whatever copy the tables keep for the calls
-       before it: cplan_cmethod_undef_at) */
-    if (!cplan_cmethod_undef_at(c, id, k, nm) &&
-        (call_target(c, id, k, nm, CT_CMETHOD, &ml) >= 0 || ml.unsure || cmethod_chain_has_accessor(c, k, nm) ||
+       before it: cplan_cmethod_undef_at; a statically closed explicit-receiver class method also dispatches to
+       class-side method_missing in CRuby) */
+    int mi = call_target(c, id, k, nm, CT_CMETHOD, &ml);
+    int closed = r >= 0 && mi >= 0 && cplan_cmethod_statically_closed(c, id, k, nm, mi, &ml);
+    if (!cplan_cmethod_undef_at(c, id, k, nm) && !closed &&
+        (mi >= 0 || ml.unsure || cmethod_chain_has_accessor(c, k, nm) ||
          cmethod_chain_has_record_cmethod(c, k, nm))) continue;
     hit = sp_xrealloc(hit, sizeof *hit * (size_t)(nhit + 1));
     hit[nhit++] = id;

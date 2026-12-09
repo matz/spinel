@@ -16,6 +16,7 @@
 #include "implied_calls.h"
 #include "method_table_check.h"
 #include "pre_const.h"
+#include "ct_eval.h"
 #include <stdio.h>
 #include <ctype.h>
 #include <limits.h>
@@ -31182,6 +31183,26 @@ static int sa_guarded_name(const char *n) {
   return n && (sp_streq(n, "method_added") || sp_streq(n, "alias_method") ||
                sp_streq(n, "method_defined?") || sp_streq(n, "private_method_defined?"));
 }
+/* (the name a define_method / define_singleton_method gives, as written or as the compiler runs it ahead of time,
+   `define_singleton_method("method_" + "added")`, in buf; NULL where neither knows it) */
+static const char *sa_define_name(const NodeTable *nt, int call, char *buf, size_t nb) {
+  const char *cn = nt_str(nt, call, "name");
+  if (!cn || !(sp_streq(cn, "define_method") || sp_streq(cn, "define_singleton_method"))) return NULL;
+  int ac = 0; const int *av = nt_call_args(nt, call, &ac);
+  if (ac < 1) return NULL;
+  const char *lit = an_literal_name(nt, av[0]);
+  if (lit) return lit;
+  CtEnv e; memset(&e, 0, sizeof e);
+  CtVal v;
+  const char *r = NULL;
+  if (ct_eval(nt, &e, av[0], &v) && v.k == CT_VALUE && (v.mv.k == MV_SYM || v.mv.k == MV_STR) && v.mv.s &&
+      strlen(v.mv.s) == v.mv.slen && v.mv.slen < nb) {
+    memcpy(buf, v.mv.s, v.mv.slen + 1);
+    r = buf;
+  }
+  ct_env_free(&e);
+  return r;
+}
 static int alias_self_local_arg(const NodeTable *nt, int id) {
   if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) return -1;
   int r = nt_ref(nt, id, "receiver");
@@ -31193,10 +31214,18 @@ static int alias_self_local_arg(const NodeTable *nt, int id) {
   const char *a = nt_str(nt, av[0], "name"), *b = nt_str(nt, av[1], "name");
   if (!a || !b || !sp_streq(a, b) || nt_int(nt, av[0], "depth", 0) != nt_int(nt, av[1], "depth", 0)) return -1;
   /* (not where the program may define a method the lowering would stand in for or call: the class's method_added
-     hook, which an alias runs (CRuby's for this one too), its own alias_method, or the predicates the check asks.
-     By a def, or by a name, `define_method(:method_added)` / `define_method("method_added")`) */
-  NT_FOREACH_KIND(nt, NK_DefNode, d)
-    if (sa_guarded_name(nt_str(nt, d, "name"))) return -1;
+     hook, which an alias runs (CRuby's for this one too), its own alias_method, the predicates the check asks, or
+     the raise it ends in. By a def, or by a name, `define_method(:method_added)` / `define_method("method_added")`,
+     one the compiler runs ahead of time included. A raise only so: a Symbol :raise names it often elsewhere) */
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (sa_guarded_name(dn) || (dn && sp_streq(dn, "raise"))) return -1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    char buf[64];
+    const char *dn = sa_define_name(nt, k, buf, sizeof buf);
+    if (sa_guarded_name(dn) || (dn && sp_streq(dn, "raise"))) return -1;
+  }
   NT_FOREACH_KIND(nt, NK_SymbolNode, s)
     if (sa_guarded_name(nt_str(nt, s, "value"))) return -1;
   NT_FOREACH_KIND(nt, NK_StringNode, t)

@@ -11,10 +11,14 @@ class C < P
   def g = 1
   def self.keep(m) = alias_method(m, m)
 end
+class Q < P
+  private :f
+  def self.keep(m) = alias_method(m, m)
+end
 module M
   def self.keep(m) = alias_method(m, m)
 end
-[[C, :g], [C, :f], [M, :to_s], [C, :nope]].each do |k, x|
+[[C, :g], [C, :f], [Q, :f], [M, :to_s], [C, :nope]].each do |k, x|
   x = [x, :x][ARGV.size]
   p k.keep(x)
 rescue NotImplementedError, NameError => e

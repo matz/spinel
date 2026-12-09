@@ -22,7 +22,13 @@ Changes:
 - No `uplevel:` on the private-method `warn`, since Spinel keeps no caller
   locations.
 - No `Delegator.public_api`, which 0.6.1 only records for `DelegateClass`.
-- `hash` is the target's, as 0.6.1 forwards it (its Kernel copy has none).
+- `hash`, `to_s`, `inspect`, `!~`, `===` and `<=>` are the target's. 0.6.1
+  forwards them through `method_missing`, since its Kernel copy has none of them.
+  `=~` is not forwarded: `d =~ /x/` raises NoMethodError, also for a String
+  target, while `respond_to?(:=~)` and `method(:=~)` answer as for any
+  undefined name. `to_s` and `inspect` are Kernel's, for the delegator, when
+  no target is assigned or the target's method is private or protected.
+  `respond_to?(:to_s)` is true for such a target, where 0.6.1 says false.
 - `methods` and `public_methods` add the delegator's own public methods
   (written out as a list) where 0.6.1 adds `super`, Kernel's. `protected_methods`
   is the target's. `private_methods` is defined on `Delegator`, as a list of

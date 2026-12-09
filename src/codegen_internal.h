@@ -3489,6 +3489,7 @@ Buf expr_buf(Compiler *c, int node);
 int emit_arg_type_guards(Compiler *c, int id, Buf *b);
 int emit_builtin_arity_guard(Compiler *c, int id, Buf *b);
 int emit_hash_new_arg_guard(Compiler *c, int id, Buf *b);
+int emit_hash_new_arg_guard_boxed(Compiler *c, int id, Buf *b);
 int emit_hash_new_capacity_wrap(Compiler *c, int id, Buf *b, int boxed);
 void emit_hash_new_capacity_check(Compiler *c, int cap, Buf *b);
 #define g_hash_cap_inner (g_cg.fn.hash_cap_inner)

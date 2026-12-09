@@ -3706,9 +3706,32 @@ static int fpi_reads(const NodeTable *nt, int node, const char *name) {
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) n += fpi_reads(nt, _ch, name); }
   return n;
 }
-static int fwd_subtree_yields(const NodeTable *nt, int id);
+static int fpi_has_yield(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_scope_owner_kind(k)) return 0;
+  if (k == NK_YieldNode) return 1;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); )
+      if (fpi_has_yield(nt, _ch)) return 1; }
+  return 0;
+}
+static int fpi_has_block_given(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_scope_owner_kind(k)) return 0;
+  if (k == NK_CallNode) {
+    int r = nt_ref(nt, node, "receiver");
+    const char *nm = nt_str(nt, node, "name");
+    if ((r < 0 || nt_kind(nt, r) == NK_SelfNode) && nm &&
+        (sp_streq(nm, "block_given?") || sp_streq(nm, "iterator?")))
+      return 1;
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); )
+      if (fpi_has_block_given(nt, _ch)) return 1; }
+  return 0;
+}
 /* rewrite the module's initialize; 1 when it took */
-static int fpi_rewrite_init(NodeTable *nt, int def) {
+static int fpi_rewrite_init(NodeTable *nt, int def, int *need_blk) {
   int body = nt_ref(nt, def, "body");
   int sup = -1, nsup = 0, fwd = 0;
   fpi_supers(nt, body, &sup, &nsup, &fwd);
@@ -3722,9 +3745,13 @@ static int fpi_rewrite_init(NodeTable *nt, int def) {
     if (!bp || e < 0 || nt_kind(nt, e) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, e, "name"), bp)) return 0;
   }
   if (bp && fpi_reads(nt, body, bp) != (blk >= 0 ? 1 : 0)) return 0;
-  /* __spinel_init is called with no block: a yield or a block_given? in
-     it would not see the fiber's */
-  if (fwd_subtree_yields(nt, body)) return 0;
+  /* a yield (in body or parameter defaults) would run the fiber's block
+     synchronously outside the fiber, and block_given? / iterator? in a
+     parameter default is evaluated at the call site where __spinel_init's
+     dummy block is not in scope; block_given? / iterator? in the body sees
+     the dummy empty block fpi_rewrite_new attaches to __spinel_init */
+  if (fpi_has_yield(nt, body) || fpi_has_yield(nt, pn) || fpi_has_block_given(nt, pn)) return 0;
+  int has_bg = fpi_has_block_given(nt, body);
   int an; const int *av = nt_call_args(nt, sup, &an);
   if (an > 1 || (an == 1 && nt_kind(nt, av[0]) != NK_KeywordHashNode)) return 0;
   long long line = nt_int(nt, sup, "node_line", 0);
@@ -3751,10 +3778,11 @@ static int fpi_rewrite_init(NodeTable *nt, int def) {
   nt_node_set_int(nt, sup, "node_line", line);
   nt_node_set_int(nt, sup, "node_file", file);
   nt_node_set_str(nt, def, "name", "__spinel_init");
+  if (has_bg) *need_blk = 1;
   return 1;
 }
-/* `Fiber.new(args) { }` -> (t = Fiber.new { }; t.__spinel_init(args); t) */
-static void fpi_rewrite_new(Compiler *c, NodeTable *nt, int id) {
+/* `Fiber.new(args) { }` -> (t = Fiber.new { }; t.__spinel_init(args) [{}]; t) */
+static void fpi_rewrite_new(Compiler *c, NodeTable *nt, int id, int need_blk) {
   long long line = nt_int(nt, id, "node_line", 0);
   int file = nt_int(nt, id, "node_file", 0);
   int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), args = nt_ref(nt, id, "arguments");
@@ -3773,7 +3801,17 @@ static void fpi_rewrite_new(Compiler *c, NodeTable *nt, int id) {
   nt_node_set_str(nt, r2, "name", tmp); nt_node_set_int(nt, r2, "depth", 0);
   nt_node_set_str(nt, ic, "name", "__spinel_init");
   nt_node_set_ref(nt, ic, "receiver", r1);
-  nt_node_set_ref(nt, ic, "block", -1);
+  int iblk = -1;
+  if (need_blk) {
+    iblk = nt_new_node(nt, "BlockNode");
+    if (iblk >= 0) {
+      nt_node_set_ref(nt, iblk, "parameters", -1);
+      nt_node_set_ref(nt, iblk, "body", -1);
+      nt_node_set_int(nt, iblk, "node_line", line);
+      nt_node_set_int(nt, iblk, "node_file", file);
+    }
+  }
+  nt_node_set_ref(nt, ic, "block", iblk);
   nt_node_set_ref(nt, ic, "arguments", args);
   int seq[3] = { wr, ic, r2 };
   for (int i = 0; i < 3; i++) { nt_node_set_int(nt, seq[i], "node_line", line); nt_node_set_int(nt, seq[i], "node_file", file); }
@@ -3820,7 +3858,7 @@ int desugar_fiber_prepended_init(Compiler *c) {
       for (int j = 0; leaf && j < nm; j++) if (sp_streq(mods[j], leaf)) mcount[j]++;
     }
   }
-  int took = 0;
+  int took = 0, need_blk = 0;
   for (int id = 0; id < n0; id++) {
     if (!class_def_is_module(nt, id)) continue;
     const char *leaf = hiv_const_leaf(nt, nt_ref(nt, id, "constant_path"));
@@ -3831,7 +3869,7 @@ int desugar_fiber_prepended_init(Compiler *c) {
     for (int i = 0; bb && i < bn; i++)
       if (nt_kind(nt, bb[i]) == NK_DefNode && nt_ref(nt, bb[i], "receiver") < 0 &&
           sp_streq(nt_str(nt, bb[i], "name"), "initialize"))
-        took |= fpi_rewrite_init(nt, bb[i]);
+        took |= fpi_rewrite_init(nt, bb[i], &need_blk);
   }
   if (!took) return 0;
   for (int id = 0; id < n0; id++) {
@@ -3841,7 +3879,7 @@ int desugar_fiber_prepended_init(Compiler *c) {
     NodeKind rk = nt_kind(nt, recv);
     if (!(rk == NK_ConstantReadNode || (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)) ||
         !sp_streq(nt_str(nt, recv, "name"), "Fiber")) continue;
-    fpi_rewrite_new(c, nt, id);
+    fpi_rewrite_new(c, nt, id, need_blk);
   }
   comp_grow_node_arrays(c);
   return 1;

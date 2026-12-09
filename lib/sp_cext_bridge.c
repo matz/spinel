@@ -264,16 +264,7 @@ void *rb_check_typeddata(VALUE value,const rb_data_type_t *type) {
 }
 void *sp_cext_data_ptr(VALUE value) { return data_object(value)->cext_data; }
 const rb_data_type_t *sp_cext_data_type(VALUE value) { return data_object(value)->cext_type; }
-static void *sp_cext_allocate_locked(sp_cext_extension *ext,int slot,int cls) {
-    /* rb_undef_alloc_func: no slot, as CRuby's allocator-undefined class */
-    if(slot<0)rb_raise(rb_eTypeError,"allocator undefined for %s",sp_obj_cls_name_fn?sp_obj_cls_name_fn(cls):"class");
-    sp_cext_init(ext);sp_cext_arena_mark mark=sp_cext_arena_enter();
-    sp_RbVal k={SP_TAG_CLASS,cls,{.i=cls}};
-    VALUE obj=((VALUE (*)(VALUE))ext->functions[slot])(sp_cext_value(k));
-    sp_RbVal r=sp_cext_rbval(obj);
-    if(r.tag!=SP_TAG_OBJ || !r.v.p || r.cls_id!=cls)rb_raise(rb_eTypeError,"allocator returned the wrong class");
-    void *ptr=r.v.p;sp_cext_arena_restore(mark);return ptr;
-}
+/* sp_cext_allocate is defined below with sp_cext_init and sp_cext_invoke. */
 sp_RbVal sp_cext_duplicate(sp_RbVal value,int keep_frozen) {
     if(value.tag!=SP_TAG_OBJ || !value.v.p || value.cls_id<0 || !sp_cext_data_class_fn || !sp_cext_data_class_fn(value.cls_id))return value;
     value.cls_id=(int)((sp_cext_data *)value.v.p)->cls_id;
@@ -519,8 +510,7 @@ int rb_scan_args(int argc,const VALUE *argv,const char *fmt,...) {
     if(rest) {
         VALUE *v=va_arg(ap,VALUE *);
         int n=argc-i-trail;
-        VALUE list=rb_ary_new();
-        for(int k=0;k<n;k++)rb_ary_push(list,argv[i+k]);
+        VALUE list=rb_ary_new_from_values(n,n?argv+i:NULL);
         i+=n;if(v)*v=list;
     }
     for(int k=0;k<trail;k++) { VALUE *v=va_arg(ap,VALUE *);if(v)*v=argv[i];i++; }
@@ -557,17 +547,54 @@ void rb_check_type(VALUE value,int type) {
 }
 VALUE rb_ll2inum(long long number) { return sp_cext_value(sp_box_int(number)); }
 VALUE rb_float_new(double number) { return sp_cext_value(sp_box_float(number)); }
-VALUE rb_str_new(const char *s,long len) {
+static sp_String *cext_str_alloc(const char *s,long len,long cap_hint,int binary) {
     if(len<0)rb_raise(rb_eArgError,"negative string size");
-    if(len>INT64_MAX/2-64)rb_raise(rb_eArgError,"string size too large");
-    sp_String *str=sp_String_new_len(s?s:"",s?len:0);SP_GC_ROOT(str);
-    if(!s) {
-        if(!sp_fd_grow(str,len))rb_raise(rb_eNoMemError,"string allocation failed");
-        memset(str->data,0,(size_t)len);str->len=len;str->data[len]=0;
+    uint64_t max_u64=(uint64_t)(SIZE_MAX-sizeof(sp_String)-SP_FD_OVH-16)/2;
+    if(max_u64>(uint64_t)(INT64_MAX/2-64))max_u64=(uint64_t)(INT64_MAX/2-64);
+    size_t max_len=(size_t)max_u64;
+    if((size_t)len>max_len)rb_raise(rb_eArgError,"string size too large");
+    if(cap_hint<len)cap_hint=len;
+    if((size_t)cap_hint>max_len)rb_raise(rb_eArgError,"string size too big");
+    int64_t cap=(int64_t)cap_hint*2+16;
+    size_t inline_sz=sizeof(sp_String)+SP_FD_OVH+(size_t)cap;
+    if(inline_sz<=SP_FD_INLINE_MAX) {
+        char tmp[SP_FD_INLINE_MAX];
+        if(len && s)memcpy(tmp,s,(size_t)len);
+        sp_String *str=(sp_String *)sp_gc_alloc(inline_sz,NULL,NULL);
+        char *data=sp_fd_setup((char *)(str+1));
+        if(len) {
+            if(s)memcpy(data,tmp,(size_t)len);
+            else memset(data,0,(size_t)len);
+        }
+        data[len]=0;
+        str->len=len;str->cap=cap;str->data=data;str->binary=(unsigned)(binary!=0);
+        sp_fd_own(str);
+        sp_fd_publish(str);
+        return str;
     }
-    str->binary=1;sp_fd_publish(str);
-    return sp_cext_value(sp_box_obj(str,SP_BUILTIN_STRBUF));
+    char *raw=(char *)malloc(SP_FD_OVH+(size_t)cap);
+    if(!raw)rb_raise(rb_eNoMemError,"string allocation failed");
+    char *data=sp_fd_setup(raw);
+    if(len) {
+        if(s)memcpy(data,s,(size_t)len);
+        else memset(data,0,(size_t)len);
+    }
+    data[len]=0;
+    sp_String *str=(sp_String *)sp_gc_alloc(sizeof(sp_String),sp_String_fin,NULL);
+    str->len=len;str->cap=cap;str->data=data;str->binary=(unsigned)(binary!=0);
+    sp_fd_own(str);
+    {
+        sp_gc_hdr *h=(sp_gc_hdr *)((char *)str-sizeof(sp_gc_hdr));
+        h->size+=(size_t)str->cap+SP_FD_OVH;
+        sp_gc_bytes_add((size_t)str->cap+SP_FD_OVH);
+    }
+    sp_fd_publish(str);
+    return str;
 }
+static VALUE cext_str_new(const char *s,long len,int binary) {
+    return sp_cext_value(sp_box_obj(cext_str_alloc(s,len,len,binary),SP_BUILTIN_STRBUF));
+}
+VALUE rb_str_new(const char *s,long len) { return cext_str_new(s,len,1); }
 VALUE rb_str_new_cstr(const char *s) { return rb_str_new(s,(long)strlen(s)); }
 void ruby_xfree(void *pointer) { free(pointer); }
 void *sp_cext_allocv(VALUE *handle,size_t size,size_t count) {
@@ -639,9 +666,7 @@ static VALUE string_in_encoding(VALUE value,rb_encoding *to) {
             sp_raise_cls("Encoding::UndefinedConversionError",sp_sprintf("\"%s\" from %s to %s",what,from->name,to->name));
         }
     }
-    VALUE copy=rb_str_new(bytes,len);
-    sp_String_force_encoding(string(copy),to==&ascii8bit);
-    return copy;
+    return cext_str_new(bytes,len,to==&ascii8bit);
 }
 VALUE rb_str_encode(VALUE value,VALUE to,int flags,VALUE options) { (void)flags;(void)options;return string_in_encoding(value,encoding_of(to)); }
 VALUE rb_str_export_to_enc(VALUE value,rb_encoding *to) { return string_in_encoding(value,to); }
@@ -654,9 +679,7 @@ VALUE rb_str_freeze(VALUE v) {
     sp_String_freeze(string(v));return v;
 }
 VALUE rb_utf8_str_new(const char *bytes,long length) {
-    VALUE value=rb_str_new(bytes,length);
-    sp_String_force_encoding(string(value),0);
-    return value;
+    return cext_str_new(bytes,length,0);
 }
 VALUE rb_enc_associate(VALUE value,rb_encoding *encoding) {
     if(encoding!=&ascii8bit && encoding!=&utf8 && encoding!=&usascii)rb_raise(rb_eArgError,"unsupported C extension encoding");
@@ -674,8 +697,10 @@ VALUE rb_enc_str_new(const char *bytes,long length,rb_encoding *encoding) {
     if(encoding==&usascii && bytes)
         for(long i=0;i<length;i++)
             if((unsigned char)bytes[i]>=0x80)rb_raise(rb_eArgError,"a US-ASCII String of non-ASCII bytes is not supported");
-    VALUE value=rb_str_new(bytes,length);
-    return encoding ? rb_enc_associate(value,encoding) : value;
+    if(length<0)rb_raise(rb_eArgError,"negative string size");
+    if(encoding && encoding!=&ascii8bit && encoding!=&utf8 && encoding!=&usascii)
+        rb_raise(rb_eArgError,"unsupported C extension encoding");
+    return cext_str_new(bytes,length,!encoding || encoding==&ascii8bit);
 }
 const char *rb_enc_name(rb_encoding *encoding) { return encoding->name; }
 int rb_enc_mbmaxlen(rb_encoding *encoding) { return encoding==&utf8 || encoding==&utf16le || encoding==&utf16be ? 4 : 1; }
@@ -707,14 +732,16 @@ VALUE rb_str_new_frozen(VALUE value) {
     if(rb_type(value)!=T_STRING)rb_raise(rb_eTypeError,"expected a String");
     sp_RbVal r=sp_cext_rbval(value);
     if(!(r.tag==SP_TAG_OBJ && r.cls_id==SP_BUILTIN_STRBUF) || sp_String_is_frozen(r.v.p))return value;
-    VALUE copy=rb_str_new(RSTRING_PTR(value),RSTRING_LEN(value));
-    rb_enc_associate_index(copy,rb_enc_get_index(value));
-    return rb_str_freeze(copy);
+    sp_String *src=r.v.p;
+    sp_String *copy=cext_str_alloc(src->data,(long)src->len,(long)src->len,src->binary!=0);
+    sp_String_freeze(copy);
+    return sp_cext_value(sp_box_obj(copy,SP_BUILTIN_STRBUF));
 }
 VALUE rb_enc_interned_str_cstr(const char *bytes,rb_encoding *encoding) {
-    VALUE value=rb_utf8_str_new_cstr(bytes);
-    if(encoding==&ascii8bit)sp_String_force_encoding(string(value),1);
-    return rb_str_freeze(value);
+    long len=(long)strlen(bytes);
+    sp_String *str=cext_str_alloc(bytes,len,len,encoding==&ascii8bit);
+    sp_String_freeze(str);
+    return sp_cext_value(sp_box_obj(str,SP_BUILTIN_STRBUF));
 }
 extern sp_bool sp_str_valid_encoding(const char *);
 int sp_cext_enc_coderange(VALUE value) {
@@ -774,11 +801,7 @@ void rb_str_set_len(VALUE v,long len) {
 }
 VALUE rb_str_buf_new(long capacity) {
     if(capacity<0)rb_raise(rb_eArgError,"negative string size (or size too big)");
-    VALUE v=rb_str_new("",0);
-    sp_String *s=string(v);
-    /* a growth lays out a fresh payload header, which loses the ASCII-8BIT mark until it is published */
-    string_room(s,capacity);sp_fd_publish(s);
-    return v;
+    return sp_cext_value(sp_box_obj(cext_str_alloc(NULL,0,capacity,1),SP_BUILTIN_STRBUF));
 }
 static sp_PolyArray *array(VALUE value) {
     sp_RbVal r=sp_cext_rbval(value);
@@ -797,22 +820,28 @@ VALUE rb_hash_aset(VALUE hash,VALUE key,VALUE value) {
 }
 VALUE rb_ary_new_capa(long capacity) {
     if(capacity<0)rb_raise(rb_eArgError,"negative array size");
-    /* Capacity is a reservation hint; the array remains empty. */
-    return rb_ary_new();
+    /* Capacity is a reservation hint; clamp huge hints safely while honoring normal pre-sizing. */
+    if(capacity>(1L<<20))capacity=(1L<<20);
+    return sp_cext_value(sp_box_poly_array(capacity>0?sp_PolyArray_new_cap((sp_int)capacity):sp_PolyArray_new()));
 }
 VALUE rb_ary_push(VALUE v,VALUE item) { sp_PolyArray_push(array(v),sp_cext_rbval(item));return v; }
 VALUE rb_ary_new_from_values(long n,const VALUE *values) {
     if(n<0)rb_raise(rb_eArgError,"negative array size");
-    VALUE v=rb_ary_new();
-    for(long i=0;i<n;i++)rb_ary_push(v,values[i]);
-    return v;
+    if((uintmax_t)n>SIZE_MAX/sizeof(sp_RbVal))rb_raise(rb_eArgError,"array size too big");
+    sp_PolyArray *a=n?sp_PolyArray_new_cap((sp_int)n):sp_PolyArray_new();
+    for(long i=0;i<n;i++)a->data[i]=sp_cext_rbval(values[i]);
+    a->len=(sp_int)n;
+    return sp_cext_value(sp_box_poly_array(a));
 }
 VALUE rb_ary_new_from_args(long n,...) {
     if(n<0)rb_raise(rb_eArgError,"negative array size");
-    VALUE v=rb_ary_new();
+    if((uintmax_t)n>SIZE_MAX/sizeof(sp_RbVal))rb_raise(rb_eArgError,"array size too big");
+    sp_PolyArray *a=n?sp_PolyArray_new_cap((sp_int)n):sp_PolyArray_new();
     va_list ap;va_start(ap,n);
-    for(long i=0;i<n;i++)rb_ary_push(v,va_arg(ap,VALUE));
-    va_end(ap);return v;
+    for(long i=0;i<n;i++)a->data[i]=sp_cext_rbval(va_arg(ap,VALUE));
+    va_end(ap);
+    a->len=(sp_int)n;
+    return sp_cext_value(sp_box_poly_array(a));
 }
 VALUE rb_ary_pop(VALUE v) {
     sp_PolyArray *a=array(v);
@@ -835,8 +864,11 @@ VALUE rb_ary_subseq(VALUE v,long begin,long length) {
     sp_PolyArray *a=array(v);
     if(begin>a->len || begin<0 || length<0)return Qnil;
     if(length>a->len-begin)length=a->len-begin;
-    sp_PolyArray *slice=sp_PolyArray_new();SP_GC_ROOT(slice);
-    for(long i=0;i<length;i++)sp_PolyArray_push(slice,a->data[begin+i]);
+    SP_GC_ROOT(a);
+    sp_PolyArray *slice=length?sp_PolyArray_new_cap((sp_int)length):sp_PolyArray_new();
+    a=array(v);
+    if(length)memcpy(slice->data,a->data+begin,(size_t)length*sizeof(sp_RbVal));
+    slice->len=(sp_int)length;
     return sp_cext_value(sp_box_poly_array(slice));
 }
 VALUE rb_hash_aref(VALUE hash,VALUE key) { return sp_cext_value(sp_cext_hash_get(sp_cext_rbval(hash),sp_cext_rbval(key))); }
@@ -870,67 +902,37 @@ VALUE rb_yield_values(int argc,...) {
     for(int i=0;i<argc;i++)values[i]=va_arg(args,VALUE);va_end(args);
     return rb_yield_values2(argc,values);
 }
-static sp_RbVal sp_cext_invoke_locked(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,sp_PolyArray *args,sp_Proc *block) {
-    /* no exception is in flight where Ruby calls a C method: rb_errinfo()
-       answers nil, as CRuby's does once a rescue is done, rather than the
-       exception a C raise left (sqlite3's step() re-raised the last one) */
-    sp_cext_set_errinfo(Qnil);
-    sp_cext_init(ext);
-    SP_GC_ROOT_RBVAL(self);SP_GC_ROOT(args);SP_GC_ROOT(block);
-    sp_cext_arena_mark mark=sp_cext_arena_enter();
-    int argc=args?(int)args->len:0;
-    VALUE *argv=argc?sp_gc_alloc((size_t)argc*sizeof(VALUE),NULL,NULL):NULL;
-    SP_GC_ROOT(argv);
-    if(argc&&!argv)rb_raise(rb_eNoMemError,"C argument allocation failed");
-    for(int i=0;i<argc;i++)argv[i]=sp_cext_value(args->data[i]);
-    VALUE recv=sp_cext_value(self), result=Qnil;
-    VALUE (*fn)(ANYARGS)=ext->functions[slot];
-    sp_Proc *saved=current_block;sp_cext_current_block=block;
-    const int roots=sp_gc_nroots;
-    jmp_buf frame;
-    if(setjmp(frame)!=0) {
-        CextExit left=cext_exit_take();
-        sp_exc_disarm();sp_cext_arena_restore(mark);sp_gc_nroots=roots;
-        sp_cext_current_block=saved;cext_exit_resume(left);
-    }
-    sp_exc_arm(frame);
-    if(arity>=0 && argc!=arity) { rb_raise(rb_eArgError,"wrong number of arguments (given %d, expected %d)",argc,arity); }
-    if(arity==-1)result=((VALUE (*)(int,VALUE *,VALUE))fn)(argc,argv,recv);
-    else if(arity==-2)result=((VALUE (*)(VALUE,VALUE))fn)(recv,sp_cext_value(sp_box_poly_array(args)));
-    else switch(arity) {
-    case 0: result=((VALUE (*)(VALUE))fn)(recv);break;
-    case 1: result=((VALUE (*)(VALUE, VALUE))fn)(recv, argv[0]);break;
-    case 2: result=((VALUE (*)(VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1]);break;
-    case 3: result=((VALUE (*)(VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2]);break;
-    case 4: result=((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3]);break;
-    case 5: result=((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3], argv[4]);break;
-    case 6: result=((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5]);break;
-    case 7: result=((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6]);break;
-    case 8: result=((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7]);break;
-    case 9: result=((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], argv[8]);break;
-    case 10: result=((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], argv[8], argv[9]);break;
-    case 11: result=((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], argv[8], argv[9], argv[10]);break;
-    case 12: result=((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], argv[8], argv[9], argv[10], argv[11]);break;
-    case 13: result=((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], argv[8], argv[9], argv[10], argv[11], argv[12]);break;
-    case 14: result=((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], argv[8], argv[9], argv[10], argv[11], argv[12], argv[13]);break;
-    case 15: result=((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], argv[8], argv[9], argv[10], argv[11], argv[12], argv[13], argv[14]);break;
-    default: rb_raise(rb_eArgError,"unsupported C method arity");
-    }
-    sp_exc_disarm();sp_cext_current_block=saved;
-    sp_RbVal value=sp_cext_rbval(result);
-    sp_cext_arena_restore(mark);return value;
-}
+/* sp_cext_invoke is defined below with sp_cext_init and sp_cext_allocate. */
 #endif
 
 #ifdef SP_CEXT
 sp_RbVal (*sp_cext_dispatch_fn)(int, const char *, sp_RbVal, int, const sp_RbVal *, sp_Proc *);
+typedef struct { sp_gc_frame_hdr h; sp_RbVal v[8]; } CextDispatchFrame;
+enum { _sp_cext_dispatch_frame_ok = 1 / (offsetof(CextDispatchFrame, v) == sizeof(sp_gc_frame_hdr)) };
 static VALUE dispatch(int kind, const char *key, VALUE receiver, int argc, const VALUE *args, sp_Proc *block) {
     if (!key) rb_raise(rb_eArgError, "unknown C extension dispatch name");
     if (!sp_cext_dispatch_fn) rb_raise(rb_eRuntimeError, "C extension dispatch hook is missing");
     if (argc < 0) rb_raise(rb_eArgError, "negative C extension call arity");
     if (argc && !args) rb_raise(rb_eArgError, "missing C extension arguments");
-    sp_PolyArray *boxed = sp_PolyArray_new(); SP_GC_ROOT(boxed); SP_GC_ROOT(block);
-    for (int i = 0; i < argc; i++) sp_PolyArray_push(boxed, sp_cext_rbval(args[i]));
+    if (argc == 0) {
+        SP_GC_ROOT(block);
+        return sp_cext_value(call_ruby_unlocked(kind, key, sp_cext_rbval(receiver), 0, NULL, block, NULL));
+    }
+    if (argc <= 8) {
+        SP_GC_SAVE();
+        SP_GC_ROOT(block);
+        CextDispatchFrame sargs;
+        sargs.h.nv = argc;
+        sargs.h.np = 0;
+        for (int i = 0; i < argc; i++) sargs.v[i] = sp_cext_rbval(args[i]);
+        SP_GC_ROOT_FRAME(sargs);
+        return sp_cext_value(call_ruby_unlocked(kind, key, sp_cext_rbval(receiver), argc, sargs.v, block, NULL));
+    }
+    SP_GC_ROOT(block);
+    sp_PolyArray *boxed = sp_PolyArray_new_cap((sp_int)argc);
+    SP_GC_ROOT(boxed);
+    for (int i = 0; i < argc; i++) boxed->data[i] = sp_cext_rbval(args[i]);
+    boxed->len = (sp_int)argc;
     return sp_cext_value(call_ruby_unlocked(kind, key, sp_cext_rbval(receiver), argc, boxed->data, block, NULL));
 }
 VALUE rb_funcallv(VALUE receiver, ID id, int argc, const VALUE *args) {
@@ -951,8 +953,17 @@ VALUE rb_apply(VALUE receiver, ID id, VALUE list) {
 }
 VALUE rb_funcall(VALUE receiver, ID id, int argc, ...) {
     if (argc < 0) rb_raise(rb_eArgError, "negative C extension call arity");
-    VALUE *args = argc ? sp_gc_alloc((size_t)argc * sizeof(VALUE), NULL, NULL) : NULL;
-    SP_GC_ROOT(args); va_list ap; va_start(ap, argc);
+    VALUE sargs[16];
+    VALUE *args = argc ? sargs : NULL;
+    VALUE *heap_args = NULL;
+    SP_GC_SAVE();
+    if (SP_UNLIKELY(argc > 16)) {
+        heap_args = sp_gc_alloc((size_t)argc * sizeof(VALUE), NULL, NULL);
+        if (!heap_args) rb_raise(rb_eNoMemError, "C argument allocation failed");
+        _sp_gc_root_push((void **)&heap_args);
+        args = heap_args;
+    }
+    va_list ap; va_start(ap, argc);
     for (int i = 0; i < argc; i++) args[i] = va_arg(ap, VALUE);
     va_end(ap); return rb_funcallv(receiver, id, argc, args);
 }
@@ -994,10 +1005,9 @@ VALUE rb_const_get_at(VALUE receiver, ID id) { return rb_const_get(receiver, id)
 VALUE rb_eval_string(const char *code) { return dispatch(4, code, Qnil, 0, NULL, NULL); }
 ID rb_intern2(const char *s, long len) {
     if (len < 0) rb_raise(rb_eArgError, "negative symbol length");
-    char *name = malloc((size_t)len + 1);
-    if (!name) rb_raise(rb_eNoMemError, "symbol allocation failed");
-    memcpy(name, s, (size_t)len); name[len] = 0;
-    ID id = rb_intern(name); free(name); return id;
+    if (len > 0 && !s) rb_raise(rb_eArgError, "missing symbol name");
+    if (!sp_sym_intern_n_fn) sp_raise_cls("RuntimeError", "C extension symbol hook is missing");
+    return (ID)sp_sym_intern_n_fn(len ? s : "", (size_t)len);
 }
 #endif
 
@@ -1013,46 +1023,38 @@ static void callback_scan(void *p) {
     sp_mark_rbval(cap->data);
     sp_gc_mark(cap->outer);
 }
-static sp_int callback_trampoline_locked(void *p, sp_int argc, sp_int *raw) {
+static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
     (void)raw;
+    const int entry_roots = sp_gc_nroots;
     CextCallback *cap = p;
     SP_GC_ROOT(cap);
-    if (argc < 0 || argc > SP_PROC_ARG_SLOTS) rb_raise(rb_eArgError, "too many callback arguments");
+    sp_cext_lock();
     sp_cext_arena_mark mark = sp_cext_arena_enter();
     sp_Proc *saved = current_block;
-    sp_cext_current_block = cap->outer;
-    const int roots = sp_gc_nroots;
     jmp_buf frame;
     if (setjmp(frame) != 0) {
         CextExit left = cext_exit_take();
-        sp_exc_disarm(); sp_cext_arena_restore(mark); sp_gc_nroots = roots;
+        sp_exc_disarm();
         sp_cext_current_block = saved;
+        sp_cext_arena_restore(mark);
+        sp_gc_nroots = entry_roots;
+        sp_cext_unlock();
         cext_exit_resume(left);
     }
     sp_exc_arm(frame);
+    if (argc < 0 || argc > SP_PROC_ARG_SLOTS) rb_raise(rb_eArgError, "too many callback arguments");
+    sp_cext_current_block = cap->outer;
     VALUE argv[SP_PROC_ARG_SLOTS];
     for (int i = 0; i < argc; i++) argv[i] = sp_cext_value(sp_cext_widen_array(_sp_proc_poly_args[i]));
     VALUE yielded = argc ? argv[0] : Qnil;
     VALUE result = cap->callback(yielded, sp_cext_value(cap->data), (int)argc, argv, Qnil);
     sp_RbVal boxed = sp_cext_rbval(result);
-    sp_exc_disarm(); sp_cext_arena_restore(mark); sp_cext_current_block = saved;
+    sp_exc_disarm();
+    sp_cext_current_block = saved;
+    sp_cext_arena_restore(mark);
+    sp_cext_unlock();
     _sp_proc_poly_ret = boxed;
     return boxed.v.i;
-}
-static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
-    SP_GC_ROOT(p);
-    sp_cext_lock();
-    const int roots = sp_gc_nroots;
-    jmp_buf frame;
-    if (setjmp(frame) != 0) {
-        CextExit left = cext_exit_take();
-        sp_exc_disarm(); sp_gc_nroots = roots; sp_cext_unlock();
-        cext_exit_resume(left);
-    }
-    sp_exc_arm(frame);
-    sp_int result = callback_trampoline_locked(p, argc, raw);
-    sp_exc_disarm(); sp_cext_unlock();
-    return result;
 }
 sp_RbVal (*sp_cext_catch_fn)(sp_RbVal, sp_RbVal (*)(void *), void *);
 void (*sp_cext_throw_fn)(sp_RbVal, sp_RbVal);
@@ -1133,7 +1135,15 @@ void rb_iter_break(void) { rb_iter_break_value(Qnil); }
 #endif
 
 #ifdef SP_CEXT
-VALUE rb_str_intern(VALUE v) { return ID2SYM(rb_intern2(RSTRING_PTR(v), RSTRING_LEN(v))); }
+VALUE rb_str_intern(VALUE v) {
+    sp_RbVal r = sp_cext_rbval(v);
+    if (sp_rbval_is_string(r)) {
+        const char *bytes = sp_rbval_string_bytes(r);
+        return ID2SYM(rb_intern2(bytes, (long)sp_str_byte_len(bytes)));
+    }
+    sp_String *s = string(v);
+    return ID2SYM(rb_intern2(s->data, (long)s->len));
+}
 /* SYM2ID in the retained objects, compiled for the recorder's scan */
 ID sp_cext_scanned_sym2id(VALUE v) { return SYM2ID(v); }
 #endif
@@ -1141,6 +1151,7 @@ ID sp_cext_scanned_sym2id(VALUE v) { return SYM2ID(v); }
 #ifdef SP_CEXT
 void sp_cext_init(sp_cext_extension *extension) {
     sp_cext_lock();
+    if (SP_LIKELY(extension->initialized)) { sp_cext_unlock(); return; }
     const int roots = sp_gc_nroots;
     jmp_buf frame;
     if (setjmp(frame) != 0) {
@@ -1159,33 +1170,99 @@ void sp_cext_init(sp_cext_extension *extension) {
 void *sp_cext_allocate(sp_cext_extension *ext,int slot,int cls) {
     sp_cext_lock();
     const int roots = sp_gc_nroots;
+    sp_cext_arena_mark mark = sp_cext_arena_enter();
     jmp_buf frame;
     if (setjmp(frame) != 0) {
         CextExit left = cext_exit_take();
-        sp_exc_disarm(); sp_gc_nroots = roots; sp_cext_unlock();
+        sp_exc_disarm(); sp_cext_arena_restore(mark); sp_gc_nroots = roots; sp_cext_unlock();
         cext_exit_resume(left);
     }
     sp_exc_arm(frame);
-    void * result = sp_cext_allocate_locked(ext,slot,cls);
-    sp_exc_disarm(); sp_cext_unlock();
+    /* rb_undef_alloc_func: no slot, as CRuby's allocator-undefined class */
+    if (slot < 0) rb_raise(rb_eTypeError, "allocator undefined for %s", sp_obj_cls_name_fn ? sp_obj_cls_name_fn(cls) : "class");
+    if (SP_UNLIKELY(!ext->initialized)) sp_cext_init_locked(ext);
+    sp_RbVal k = {SP_TAG_CLASS, cls, {.i = cls}};
+    VALUE obj = ((VALUE (*)(VALUE))ext->functions[slot])(sp_cext_value(k));
+    sp_RbVal r = sp_cext_rbval(obj);
+    if (r.tag != SP_TAG_OBJ || !r.v.p || r.cls_id != cls) rb_raise(rb_eTypeError, "allocator returned the wrong class");
+    void *result = r.v.p;
+    sp_exc_disarm(); sp_cext_arena_restore(mark); sp_cext_unlock();
     return result;
 }
 #endif
 
 #ifdef SP_CEXT
 sp_RbVal sp_cext_invoke(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,sp_PolyArray *args,sp_Proc *block) {
+    const int entry_roots = sp_gc_nroots;
     SP_GC_ROOT_RBVAL(self); SP_GC_ROOT(args); SP_GC_ROOT(block);
     sp_cext_lock();
-    const int roots = sp_gc_nroots;
+    /* no exception is in flight where Ruby calls a C method: rb_errinfo()
+       answers nil, as CRuby's does once a rescue is done, rather than the
+       exception a C raise left (sqlite3's step() re-raised the last one) */
+    if (SP_UNLIKELY(sp_cext_errinfo != Qnil)) sp_cext_set_errinfo(Qnil);
+    const int body_roots = sp_gc_nroots;
+    sp_cext_arena_mark mark = sp_cext_arena_enter();
+    sp_Proc *saved = current_block;
     jmp_buf frame;
     if (setjmp(frame) != 0) {
         CextExit left = cext_exit_take();
-        sp_exc_disarm(); sp_gc_nroots = roots; sp_cext_unlock();
+        sp_exc_disarm();
+        sp_cext_current_block = saved;
+        sp_cext_arena_restore(mark);
+        sp_gc_nroots = entry_roots;
+        sp_cext_unlock();
         cext_exit_resume(left);
     }
     sp_exc_arm(frame);
-    sp_RbVal result = sp_cext_invoke_locked(ext,slot,arity,self,args,block);
-    sp_exc_disarm(); sp_cext_unlock();
-    return result;
+    if (SP_UNLIKELY(!ext->initialized)) sp_cext_init_locked(ext);
+    sp_cext_current_block = block;
+    int argc = args ? (int)args->len : 0;
+    if (arity >= 0 && argc != arity) {
+        rb_raise(rb_eArgError, "wrong number of arguments (given %d, expected %d)", argc, arity);
+    }
+    VALUE sargv[16];
+    VALUE *argv = NULL;
+    VALUE *heap_argv = NULL;
+    if (argc > 0 && arity != -2) {
+        if (SP_UNLIKELY(argc > 16)) {
+            heap_argv = sp_gc_alloc((size_t)argc * sizeof(VALUE), NULL, NULL);
+            if (!heap_argv) rb_raise(rb_eNoMemError, "C argument allocation failed");
+            _sp_gc_root_push((void **)&heap_argv);
+            argv = heap_argv;
+        } else {
+            argv = sargv;
+        }
+        for (int i = 0; i < argc; i++) argv[i] = sp_cext_value(args->data[i]);
+    }
+    VALUE recv = sp_cext_value(self), result = Qnil;
+    VALUE (*fn)(ANYARGS) = ext->functions[slot];
+    if (arity == -1) result = ((VALUE (*)(int,VALUE *,VALUE))fn)(argc, argv, recv);
+    else if (arity == -2) result = ((VALUE (*)(VALUE,VALUE))fn)(recv, sp_cext_value(sp_box_poly_array(args)));
+    else switch (arity) {
+    case 0: result = ((VALUE (*)(VALUE))fn)(recv); break;
+    case 1: result = ((VALUE (*)(VALUE, VALUE))fn)(recv, argv[0]); break;
+    case 2: result = ((VALUE (*)(VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1]); break;
+    case 3: result = ((VALUE (*)(VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2]); break;
+    case 4: result = ((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3]); break;
+    case 5: result = ((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3], argv[4]); break;
+    case 6: result = ((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5]); break;
+    case 7: result = ((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6]); break;
+    case 8: result = ((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7]); break;
+    case 9: result = ((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], argv[8]); break;
+    case 10: result = ((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], argv[8], argv[9]); break;
+    case 11: result = ((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], argv[8], argv[9], argv[10]); break;
+    case 12: result = ((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], argv[8], argv[9], argv[10], argv[11]); break;
+    case 13: result = ((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], argv[8], argv[9], argv[10], argv[11], argv[12]); break;
+    case 14: result = ((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], argv[8], argv[9], argv[10], argv[11], argv[12], argv[13]); break;
+    case 15: result = ((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], argv[8], argv[9], argv[10], argv[11], argv[12], argv[13], argv[14]); break;
+    default: rb_raise(rb_eArgError, "unsupported C method arity");
+    }
+    sp_exc_disarm();
+    sp_cext_current_block = saved;
+    sp_RbVal value = sp_cext_rbval(result);
+    sp_cext_arena_restore(mark);
+    sp_gc_nroots = body_roots;
+    sp_cext_unlock();
+    return value;
 }
 #endif

@@ -34,6 +34,7 @@ typedef struct mrb_regexp_pattern mrb_regexp_pattern;
 mrb_regexp_pattern* re_compile(const char *pattern, int64_t len, uint32_t flags);
 void re_free(mrb_regexp_pattern *pat);
 int spinel_re_exec(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start, int *captures, int captures_size, int binary);
+int spinel_re_exec_range(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start, int64_t start_limit, int64_t gpos, int *captures, int captures_size, int binary);
 /* spinel_re_exec that also answers where the matching attempt began, which a \K
    leaves short of group 0's start (lib/regexp/re_spinel.c) */
 int re_exec_attempt(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start, int *captures, int captures_size, int binary, int *attempt);
@@ -122,9 +123,17 @@ sp_StrArray *sp_re_scan(mrb_regexp_pattern *pat, const char *str);
    and one that changed bytes in place is searched on. */
 /* (found: a scan that matches nothing leaves `$~` nil, one that matched
    leaves its last match) */
-typedef struct { struct sp_String_s *h; const char *data; int64_t len, pos; int started, found; } sp_re_scan_it;
+typedef struct {
+  struct sp_String_s *h;
+  const char *data;
+  int64_t len, pos;
+  int started, found;
+  uint64_t hv, kept_gen;
+  int kept_bin;
+} sp_re_scan_it;
 static inline void sp_re_scan_begin(sp_re_scan_it *it, struct sp_String_s *h) {
   it->h = h; it->data = NULL; it->len = 0; it->pos = 0; it->started = 0; it->found = 0;
+  it->hv = 0; it->kept_gen = 0; it->kept_bin = 0;
 }
 const char *sp_re_scan_next(mrb_regexp_pattern *pat, sp_re_scan_it *it);
 sp_PolyArray *sp_re_scan_next_row(mrb_regexp_pattern *pat, sp_re_scan_it *it);
@@ -183,6 +192,7 @@ typedef struct {
   int last_ncap;
   const mrb_regexp_pattern *last_pat;
   int last_lit;
+  uint64_t last_gen;
   int pp_span[2];
   int nroots;   /* sp_gc_nroots before sp_re_frame_push rooted the saved strings */
 } sp_re_frame;

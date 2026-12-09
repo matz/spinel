@@ -1,3 +1,4 @@
+# spinel: int64
 require "zlib"
 require "stringio"
 require "tmpdir"

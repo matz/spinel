@@ -420,10 +420,12 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
     return a; \
   } \
   /* Copy all entries of non-empty src into an empty, pre-sized dst.
-     dst->vnil is already allocated iff src has nil values. */ \
+     dst->vnil must be NULL on entry; allocated lazily only when a live nil
+     entry is copied (avoiding O(src->cap) bitmap scans for sparse sources). */ \
   static void T##_copy_rehash(T *dst, T *src) { \
     memcpy(dst->order, src->order, (size_t)src->len * sizeof(SP_HK_##KK##_TYPE)); \
     dst->len = src->len; \
+    uint64_t *svn = src->vnil; \
     if (src->len * 16 < src->cap) { \
       for (sp_int i = 0; i < src->len; i++) { \
         SP_HK_##KK##_TYPE k = src->order[i]; \
@@ -435,7 +437,10 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
         SP_HK_##KK##_MARK_OCC(dst, idx); \
         dst->keys[idx] = k; \
         dst->vals[idx] = src->vals[si]; \
-        if (dst->vnil && sp_nilbit_get(src->vnil, si)) sp_nilbit_set(dst->vnil, idx); \
+        if (SP_UNLIKELY(svn != NULL) && sp_nilbit_get(svn, si)) { \
+          if (!dst->vnil) dst->vnil = sp_nilbits_new(dst, dst->cap); \
+          sp_nilbit_set(dst->vnil, idx); \
+        } \
       } \
     } else { \
       for (sp_int i = 0; i < src->cap; i++) { \
@@ -445,32 +450,34 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
         SP_HK_##KK##_MARK_OCC(dst, idx); \
         dst->keys[idx] = src->keys[i]; \
         dst->vals[idx] = src->vals[i]; \
-        if (dst->vnil && sp_nilbit_get(src->vnil, i)) sp_nilbit_set(dst->vnil, idx); \
+        if (SP_UNLIKELY(svn != NULL) && sp_nilbit_get(svn, i)) { \
+          if (!dst->vnil) dst->vnil = sp_nilbits_new(dst, dst->cap); \
+          sp_nilbit_set(dst->vnil, idx); \
+        } \
       } \
     } \
   } \
   /* Fold src into dst whose capacity already covers dst->len + src->len. */ \
   static void T##_merge_into_presized(T *dst, T *src) { \
     SP_HK_##KK##_WB(dst); \
-    int src_vn = SP_UNLIKELY(src->vnil != NULL) && T##_has_nil_value(src); \
-    if (src_vn && !dst->vnil) dst->vnil = sp_nilbits_new(dst, dst->cap); \
-    uint64_t *dvn = dst->vnil; \
-    uint64_t *svn = src_vn ? src->vnil : NULL; \
+    uint64_t *svn = src->vnil; \
     for (sp_int i = 0; i < src->len; i++) { \
       SP_HK_##KK##_TYPE k = src->order[i]; \
       uint64_t hv = SP_HK_##KK##_HASH_VAL(k); \
       sp_int si = T##_slot_ord_h(src, k, hv); \
       if (si < 0) continue; \
       sp_int v = src->vals[si]; \
-      int isnil = svn != NULL && sp_nilbit_get(svn, si); \
+      int isnil = SP_UNLIKELY(svn != NULL) && sp_nilbit_get(svn, si); \
       sp_int di = (sp_int)(hv & (uint64_t)dst->mask); \
       int found = 0; \
       while (SP_HK_##KK##_OCC(dst, di)) { \
         if (SP_HK_##KK##_EQ(dst->keys[di], k)) { \
           dst->vals[di] = v; \
-          if (dvn) { \
-            if (isnil) sp_nilbit_set(dvn, di); \
-            else sp_nilbit_clr(dvn, di); \
+          if (SP_UNLIKELY(isnil)) { \
+            if (!dst->vnil) dst->vnil = sp_nilbits_new(dst, dst->cap); \
+            sp_nilbit_set(dst->vnil, di); \
+          } else if (SP_UNLIKELY(dst->vnil != NULL)) { \
+            sp_nilbit_clr(dst->vnil, di); \
           } \
           found = 1; \
           break; \
@@ -481,9 +488,61 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
         SP_HK_##KK##_MARK_OCC(dst, di); \
         dst->keys[di] = k; \
         dst->vals[di] = v; \
-        if (dvn) { \
-          if (isnil) sp_nilbit_set(dvn, di); \
-          else sp_nilbit_clr(dvn, di); \
+        if (SP_UNLIKELY(isnil)) { \
+          if (!dst->vnil) dst->vnil = sp_nilbits_new(dst, dst->cap); \
+          sp_nilbit_set(dst->vnil, di); \
+        } else if (SP_UNLIKELY(dst->vnil != NULL)) { \
+          sp_nilbit_clr(dst->vnil, di); \
+        } \
+        dst->order[dst->len++] = k; \
+      } \
+    } \
+  } \
+  /* Fold src into dst when dst->len + src->len may exceed dst->cap / 2.
+     Overwrites existing keys in place without growing; only grows when a new
+     key would cross the half-load threshold. */ \
+  static void T##_merge_into_growing(T *dst, T *src) { \
+    SP_GC_ROOT(dst); \
+    SP_GC_ROOT(src); \
+    SP_HK_##KK##_WB(dst); \
+    uint64_t *svn = src->vnil; \
+    for (sp_int i = 0; i < src->len; i++) { \
+      SP_HK_##KK##_TYPE k = src->order[i]; \
+      uint64_t hv = SP_HK_##KK##_HASH_VAL(k); \
+      sp_int si = T##_slot_ord_h(src, k, hv); \
+      if (si < 0) continue; \
+      sp_int v = src->vals[si]; \
+      int isnil = SP_UNLIKELY(svn != NULL) && sp_nilbit_get(svn, si); \
+      sp_int di = (sp_int)(hv & (uint64_t)dst->mask); \
+      int found = 0; \
+      while (SP_HK_##KK##_OCC(dst, di)) { \
+        if (SP_HK_##KK##_EQ(dst->keys[di], k)) { \
+          dst->vals[di] = v; \
+          if (SP_UNLIKELY(isnil)) { \
+            if (!dst->vnil) dst->vnil = sp_nilbits_new(dst, dst->cap); \
+            sp_nilbit_set(dst->vnil, di); \
+          } else if (SP_UNLIKELY(dst->vnil != NULL)) { \
+            sp_nilbit_clr(dst->vnil, di); \
+          } \
+          found = 1; \
+          break; \
+        } \
+        di = (di + 1) & dst->mask; \
+      } \
+      if (!found) { \
+        if (SP_UNLIKELY(dst->len >= (dst->cap >> 1))) { \
+          T##_grow(dst); \
+          di = (sp_int)(hv & (uint64_t)dst->mask); \
+          while (SP_HK_##KK##_OCC(dst, di)) di = (di + 1) & dst->mask; \
+        } \
+        SP_HK_##KK##_MARK_OCC(dst, di); \
+        dst->keys[di] = k; \
+        dst->vals[di] = v; \
+        if (SP_UNLIKELY(isnil)) { \
+          if (!dst->vnil) dst->vnil = sp_nilbits_new(dst, dst->cap); \
+          sp_nilbit_set(dst->vnil, di); \
+        } else if (SP_UNLIKELY(dst->vnil != NULL)) { \
+          sp_nilbit_clr(dst->vnil, di); \
         } \
         dst->order[dst->len++] = k; \
       } \
@@ -525,7 +584,6 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
     T##_init_cap(r, sp_hash_cap_checked(h->len, T##_slot_bytes)); \
     r->default_v = h->default_v; \
     r->default_nil = h->default_nil; \
-    if (SP_UNLIKELY(h->vnil != NULL) && T##_has_nil_value(h)) r->vnil = sp_nilbits_new(r, r->cap); \
     T##_copy_rehash(r, h); \
     return r; \
   } \
@@ -543,8 +601,8 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
       return h; \
     } \
     SP_HK_##KK##_WB(h); \
-    int has_nil = SP_UNLIKELY(o->vnil != NULL) && T##_has_nil_value(o); \
     if (o->cap <= SP_HASH_INIT_CAP || o->len * 4 >= o->cap) { \
+      int has_nil = SP_UNLIKELY(o->vnil != NULL) && T##_has_nil_value(o); \
       sp_int cap = o->cap; \
       if (h->cap != cap) { \
         sp_int oc = h->cap; \
@@ -576,9 +634,9 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
       return h; \
     } \
     sp_int ncap = sp_hash_cap_checked(o->len, T##_slot_bytes); \
+    if (h->vnil) { sp_nilbits_free(h, h->vnil, h->cap); h->vnil = NULL; } \
     if (h->cap != ncap) { \
       sp_int oc = h->cap; \
-      if (h->vnil) { sp_nilbits_free(h, h->vnil, oc); h->vnil = NULL; } \
       sp_pl_free(h->keys); \
       sp_pl_free(h->vals); \
       sp_pl_free(h->order); \
@@ -592,12 +650,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
       sp_gc_payload_resize(h, (size_t)oc * T##_slot_bytes, (size_t)ncap * T##_slot_bytes); \
     } else { \
       SP_HK_##KK##_CLR_ALL(h); \
-      if (h->vnil) { \
-        if (has_nil) memset(h->vnil, 0, sp_nilbits_words(ncap) * sizeof(uint64_t)); \
-        else { sp_nilbits_free(h, h->vnil, ncap); h->vnil = NULL; } \
-      } \
     } \
-    if (has_nil && !h->vnil) h->vnil = sp_nilbits_new(h, ncap); \
     T##_copy_rehash(h, o); \
     return h; \
   } \
@@ -612,20 +665,24 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
       r->default_nil = a->default_nil; \
       return r; \
     } \
-    if (b->len > INTPTR_MAX - a->len) sp_oom_die(); \
-    sp_int cap = sp_hash_cap_checked(a->len + b->len, T##_slot_bytes); \
+    sp_int min_cap = sp_hash_cap_checked(b->len, T##_slot_bytes); \
     T *r; \
-    if (cap <= a->cap && (a->cap <= SP_HASH_INIT_CAP || a->len * 4 >= a->cap)) { \
+    if (min_cap <= a->cap && (a->cap <= SP_HASH_INIT_CAP || a->len * 4 >= a->cap)) { \
       r = T##_dup(a); \
     } else { \
+      sp_int a_cap = sp_hash_cap_checked(a->len, T##_slot_bytes); \
+      sp_int init_cap = min_cap > a_cap ? min_cap : a_cap; \
       r = (T *)sp_gc_alloc(sizeof(T), T##_fin, SCAN); \
-      T##_init_cap(r, cap); \
+      T##_init_cap(r, init_cap); \
       r->default_v = a->default_v; \
       r->default_nil = a->default_nil; \
-      if (SP_UNLIKELY(a->vnil != NULL) && T##_has_nil_value(a)) r->vnil = sp_nilbits_new(r, cap); \
       T##_copy_rehash(r, a); \
     } \
-    T##_merge_into_presized(r, b); \
+    if (r->len <= (r->cap >> 1) && b->len <= (r->cap >> 1) - r->len) { \
+      T##_merge_into_presized(r, b); \
+    } else { \
+      T##_merge_into_growing(r, b); \
+    } \
     return r; \
   } \
   void T##_update(T *a, T *b) { \
@@ -637,10 +694,13 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
       (void)T##_replace(a, b); \
       return; \
     } \
-    if (b->len > INTPTR_MAX - a->len) sp_oom_die(); \
-    sp_int need_cap = sp_hash_cap_checked(a->len + b->len, T##_slot_bytes); \
-    if (need_cap > a->cap) T##_grow_to(a, need_cap); \
-    T##_merge_into_presized(a, b); \
+    sp_int min_cap = sp_hash_cap_checked(b->len, T##_slot_bytes); \
+    if (min_cap > a->cap) T##_grow_to(a, min_cap); \
+    if (a->len <= (a->cap >> 1) && b->len <= (a->cap >> 1) - a->len) { \
+      T##_merge_into_presized(a, b); \
+    } else { \
+      T##_merge_into_growing(a, b); \
+    } \
   } \
   void T##_clear(T *h) { \
     if (SP_UNLIKELY(!h)) sp_nil_recv("clear"); \
@@ -894,6 +954,39 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
       } \
     } \
   } \
+  static void T##_merge_into_growing(T *dst, T *src) { \
+    SP_GC_ROOT(dst); \
+    SP_GC_ROOT(src); \
+    sp_gc_wb((void *)dst); \
+    for (sp_int i = 0; i < src->len; i++) { \
+      SP_HK_##KK##_TYPE k = src->order[i]; \
+      uint64_t hv = SP_HK_##KK##_HASH_VAL(k); \
+      sp_int si = T##_slot_ord_h(src, k, hv); \
+      if (si < 0) continue; \
+      sp_strelem v = src->vals[si]; \
+      sp_int di = (sp_int)(hv & (uint64_t)dst->mask); \
+      int found = 0; \
+      while (SP_HK_##KK##_OCC(dst, di)) { \
+        if (SP_HK_##KK##_EQ(dst->keys[di], k)) { \
+          dst->vals[di] = v; \
+          found = 1; \
+          break; \
+        } \
+        di = (di + 1) & dst->mask; \
+      } \
+      if (!found) { \
+        if (SP_UNLIKELY(dst->len >= (dst->cap >> 1))) { \
+          T##_grow(dst); \
+          di = (sp_int)(hv & (uint64_t)dst->mask); \
+          while (SP_HK_##KK##_OCC(dst, di)) di = (di + 1) & dst->mask; \
+        } \
+        SP_HK_##KK##_MARK_OCC(dst, di); \
+        dst->keys[di] = k; \
+        dst->vals[di] = v; \
+        dst->order[dst->len++] = k; \
+      } \
+    } \
+  } \
   T *T##_dup(T *h) { \
     if (!h) return NULL; \
     SP_GC_ROOT(h); \
@@ -1005,18 +1098,23 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
       r->default_v = a->default_v; \
       return r; \
     } \
-    if (b->len > INTPTR_MAX - a->len) sp_oom_die(); \
-    sp_int cap = sp_hash_cap_checked(a->len + b->len, T##_slot_bytes); \
+    sp_int min_cap = sp_hash_cap_checked(b->len, T##_slot_bytes); \
     T *r; \
-    if (cap <= a->cap && (a->cap <= SP_HASH_INIT_CAP || a->len * 4 >= a->cap)) { \
+    if (min_cap <= a->cap && (a->cap <= SP_HASH_INIT_CAP || a->len * 4 >= a->cap)) { \
       r = T##_dup(a); \
     } else { \
+      sp_int a_cap = sp_hash_cap_checked(a->len, T##_slot_bytes); \
+      sp_int init_cap = min_cap > a_cap ? min_cap : a_cap; \
       r = (T *)sp_gc_alloc(sizeof(T), T##_fin, SCAN); \
-      T##_init_cap(r, cap); \
+      T##_init_cap(r, init_cap); \
       r->default_v = a->default_v; \
       T##_copy_rehash(r, a); \
     } \
-    T##_merge_into_presized(r, b); \
+    if (r->len <= (r->cap >> 1) && b->len <= (r->cap >> 1) - r->len) { \
+      T##_merge_into_presized(r, b); \
+    } else { \
+      T##_merge_into_growing(r, b); \
+    } \
     return r; \
   } \
   void T##_update(T *a, T *b) { \
@@ -1036,10 +1134,13 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
       (void)T##_replace(a, b); \
       return; \
     } \
-    if (b->len > INTPTR_MAX - a->len) sp_oom_die(); \
-    sp_int need_cap = sp_hash_cap_checked(a->len + b->len, T##_slot_bytes); \
-    if (need_cap > a->cap) T##_grow_to(a, need_cap); \
-    T##_merge_into_presized(a, b); \
+    sp_int min_cap = sp_hash_cap_checked(b->len, T##_slot_bytes); \
+    if (min_cap > a->cap) T##_grow_to(a, min_cap); \
+    if (a->len <= (a->cap >> 1) && b->len <= (a->cap >> 1) - a->len) { \
+      T##_merge_into_presized(a, b); \
+    } else { \
+      T##_merge_into_growing(a, b); \
+    } \
   } \
   void T##_clear(T *h) { \
     if (SP_UNLIKELY(!h)) sp_nil_recv("clear"); \

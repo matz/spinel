@@ -302,3 +302,84 @@ is_def_e.clear
 is_m_e = is_def_e.merge(is_b)
 p [:is_merge_empty_lhs, is_m_e, is_m_e.default, is_m_e[999]]
 p [:is_merge, is_a.merge(is_b), is_a.merge(is_b).keys, is_empty.keys, is_empty.values, is_empty.to_a]
+
+# ---- 5. Overwrite-only & partial-overlap large merges, and sparse cleared-nil hashes ----
+# Overwrite-only merge/update where combined length exceeds half capacity
+ov_ii_a = {0 => 0}
+ov_ii_b = {0 => 0}
+ov_ss_a = {"k0" => "a0"}
+ov_ss_b = {"k0" => "b0"}
+i = 0
+while i < 400
+  ov_ii_a[i] = i
+  ov_ii_b[i] = i * 10
+  k = "k#{i}"
+  ov_ss_a[k] = "a#{i}"
+  ov_ss_b[k] = "b#{i}"
+  i += 1
+end
+ov_ii_m = ov_ii_a.merge(ov_ii_b)
+p [:ov_ii_merge, ov_ii_m.length, ov_ii_m[0], ov_ii_m[200], ov_ii_m[399], ov_ii_m == ov_ii_b]
+ov_ss_m = ov_ss_a.merge(ov_ss_b)
+p [:ov_ss_merge, ov_ss_m.length, ov_ss_m["k0"], ov_ss_m["k200"], ov_ss_m["k399"], ov_ss_m == ov_ss_b]
+
+# Partially overlapping merge crossing load threshold mid-walk
+ov_ii_part = {0 => 0}
+ov_ss_part = {"k0" => "p0"}
+i = 200
+while i < 600
+  ov_ii_part[i] = i * 100
+  ov_ss_part["k#{i}"] = "p#{i}"
+  i += 1
+end
+ov_ii_pm = ov_ii_a.merge(ov_ii_part)
+p [:ov_ii_part, ov_ii_pm.length, ov_ii_pm[0], ov_ii_pm[199], ov_ii_pm[200], ov_ii_pm[599]]
+ov_ss_pm = ov_ss_a.merge(ov_ss_part)
+p [:ov_ss_part, ov_ss_pm.length, ov_ss_pm["k0"], ov_ss_pm["k199"], ov_ss_pm["k200"], ov_ss_pm["k599"]]
+
+# Sparse hash whose nil values were all overwritten (retained nil storage, 0 live nils)
+sp_cln_ii = {0 => nil}
+i = 0
+while i < 500
+  sp_cln_ii[i] = (i % 3 == 0) ? nil : i
+  i += 1
+end
+i = 0
+while i < 495
+  sp_cln_ii.delete(i)
+  i += 1
+end
+# Overwrite all remaining nil values with non-nil integers
+i = 495
+while i < 500
+  sp_cln_ii[i] = i * 2
+  i += 1
+end
+sp_cln_rep = {1 => nil, 2 => 2}
+sp_cln_rep.replace(sp_cln_ii)
+p [:sp_cln_ii_rep, sp_cln_rep, sp_cln_rep.values, sp_cln_rep == sp_cln_ii, sp_cln_ii.dup == sp_cln_rep]
+sp_cln_m = {1 => 10, 496 => nil}.merge(sp_cln_ii)
+p [:sp_cln_ii_merge, sp_cln_m, sp_cln_m.values]
+
+# Same for String -> Integer sparse hash with cleared nils and one kept nil
+sp_cln_si = {"k0" => nil}
+i = 0
+while i < 500
+  sp_cln_si["k#{i}"] = (i % 2 == 0) ? nil : i
+  i += 1
+end
+i = 0
+while i < 496
+  sp_cln_si.delete("k#{i}")
+  i += 1
+end
+sp_cln_si["k496"] = 496
+sp_cln_si["k498"] = 498
+sp_cln_si_rep = {"z" => nil}
+sp_cln_si_rep.replace(sp_cln_si)
+p [:sp_cln_si_rep, sp_cln_si_rep, sp_cln_si_rep.values, sp_cln_si_rep == sp_cln_si]
+sp_cln_si["k499"] = nil
+sp_cln_si_rep2 = {"z" => 1}
+sp_cln_si_rep2.replace(sp_cln_si)
+sp_cln_si_m2 = {"k499" => 999, "keep" => 1}.merge(sp_cln_si)
+p [:sp_cln_si_live_nil, sp_cln_si_rep2, sp_cln_si_rep2.values, sp_cln_si_m2, sp_cln_si_m2.values]

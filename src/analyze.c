@@ -52644,7 +52644,7 @@ static void an_phase_reconcile_check(Compiler *c) {
   RecDepList wp_deps = { 0 };
   int *wq = NULL, wqn = 0, wqcap = 0;
   int *wnext = NULL, wnextn = 0, wnextcap = 0;
-  int first_round = 1;
+  int first_round = 1, arith_dirty = 0;
   for (;;) {
     wide_poly.n = 0;
     int n_all_w = 0;
@@ -52700,42 +52700,75 @@ static void an_phase_reconcile_check(Compiler *c) {
         rec_locals_add(&wide_poly, lsc, nm, lv);
       }
     }
-    if (!wide_poly.n) break;
-    if (wide_poly.n > 1) qsort(wide_poly.v, (size_t)wide_poly.n, sizeof(RecLocal), rec_local_cmp);
-    static const NodeKind lv_kinds[] = {
-      NK_LocalVariableReadNode, NK_LocalVariableWriteNode,
-      NK_LocalVariableTargetNode, NK_LocalVariableOrWriteNode
-    };
-    rec_node_ix_build(c, &wp_ix, lv_kinds, sizeof lv_kinds / sizeof lv_kinds[0]);
-    if (!wp_deps.head) {
-      rec_dep_init(&wp_deps, c->nt->count);
-      NT_FOREACH_KIND(c->nt, NK_LocalVariableWriteNode, wid) {
-        int v = nt_ref(c->nt, wid, "value");
-        if (v < 0) continue;
-        rec_dep_add(&wp_deps, v, wid);
-        if (nt_kind(c->nt, v) == NK_CallNode) {
-          int vr = nt_ref(c->nt, v, "receiver");
-          if (vr >= 0) rec_dep_add(&wp_deps, vr, wid);
+    wnextn = 0;
+    if (wide_poly.n) {
+      if (wide_poly.n > 1) qsort(wide_poly.v, (size_t)wide_poly.n, sizeof(RecLocal), rec_local_cmp);
+      static const NodeKind lv_kinds[] = {
+        NK_LocalVariableReadNode, NK_LocalVariableWriteNode,
+        NK_LocalVariableTargetNode, NK_LocalVariableOrWriteNode
+      };
+      rec_node_ix_build(c, &wp_ix, lv_kinds, sizeof lv_kinds / sizeof lv_kinds[0]);
+      if (!wp_deps.head) {
+        rec_dep_init(&wp_deps, c->nt->count);
+        NT_FOREACH_KIND(c->nt, NK_LocalVariableWriteNode, wid) {
+          int v = nt_ref(c->nt, wid, "value");
+          if (v < 0) continue;
+          rec_dep_add(&wp_deps, v, wid);
+          if (nt_kind(c->nt, v) == NK_CallNode) {
+            int vr = nt_ref(c->nt, v, "receiver");
+            if (vr >= 0) rec_dep_add(&wp_deps, vr, wid);
+          }
+        }
+      }
+      for (int wi = 0; wi < wide_poly.n; wi++) {
+        const Scope *wsc = wide_poly.v[wi].sc;
+        const char *wnm = wide_poly.v[wi].name;
+        if (wi > 0 && wide_poly.v[wi - 1].sc == wsc && sp_streq(wide_poly.v[wi - 1].name, wnm)) continue;
+        for (int k = rec_node_ix_first(&wp_ix, wsc, wnm);
+             k < wp_ix.n && wp_ix.v[k].sc == wsc && sp_streq(wp_ix.v[k].name, wnm); k++) {
+          int nid2 = wp_ix.v[k].nid;
+          if (ty_is_hash(comp_ntype(c, nid2)) || comp_ntype(c, nid2) == TY_RATIONAL ||
+              comp_ntype(c, nid2) == TY_COMPLEX) {
+            comp_set_ntype(c, nid2, TY_POLY);
+            for (int e = wp_deps.head[nid2]; e >= 0; e = wp_deps.next[e]) {
+              SP_VEC_ENSURE(wnext, wnextcap, wnextn + 1, 32);
+              wnext[wnextn++] = wp_deps.to[e];
+            }
+          }
+          widened_a_read = 1;
+          arith_dirty = 1;
         }
       }
     }
-    wnextn = 0;
-    for (int wi = 0; wi < wide_poly.n; wi++) {
-      const Scope *wsc = wide_poly.v[wi].sc;
-      const char *wnm = wide_poly.v[wi].name;
-      if (wi > 0 && wide_poly.v[wi - 1].sc == wsc && sp_streq(wide_poly.v[wi - 1].name, wnm)) continue;
-      for (int k = rec_node_ix_first(&wp_ix, wsc, wnm);
-           k < wp_ix.n && wp_ix.v[k].sc == wsc && sp_streq(wp_ix.v[k].name, wnm); k++) {
-        int nid2 = wp_ix.v[k].nid;
-        if (ty_is_hash(comp_ntype(c, nid2)) || comp_ntype(c, nid2) == TY_RATIONAL ||
-            comp_ntype(c, nid2) == TY_COMPLEX) {
-          comp_set_ntype(c, nid2, TY_POLY);
-          for (int e = wp_deps.head[nid2]; e >= 0; e = wp_deps.next[e]) {
-            SP_VEC_ENSURE(wnext, wnextcap, wnextn + 1, 32);
-            wnext[wnextn++] = wp_deps.to[e];
+    /* The reads are repointed above, but what CONSUMED them still carries the
+       type it was inferred with. An arithmetic operator on a poly receiver
+       lowers to sp_poly_<op>, whose value is boxed, so a node still typed
+       Rational or Complex from before the widening met the emission at its
+       consumer and the C did not compile. Bring those in line with the rule
+       inference already states for a poly receiver, and requeue any local
+       write consuming a newly stamped call (`x = r1 + 1; y = x`). */
+    if (!wnextn && arith_dirty) {
+      arith_dirty = 0;
+      for (int iter = 0; iter < 16; iter++) {
+        int ch2 = 0;
+        NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+          const char *nm = nt_str(c->nt, id, "name");
+          if (!nm || !is_arith_op(nm)) continue;
+          int r2 = nt_ref(c->nt, id, "receiver");
+          int a2 = nt_ref(c->nt, id, "arguments");
+          int an2 = 0; if (a2 >= 0) nt_arr(c->nt, a2, "arguments", &an2);
+          if (r2 < 0 || an2 != 1) continue;
+          if (comp_ntype(c, r2) != TY_POLY || comp_ntype(c, id) == TY_POLY) continue;
+          if (comp_ntype(c, id) == TY_UNKNOWN || comp_ntype(c, id) == TY_VOID) continue;
+          comp_set_ntype(c, id, TY_POLY); ch2 = 1;
+          if (wp_deps.head) {
+            for (int e = wp_deps.head[id]; e >= 0; e = wp_deps.next[e]) {
+              SP_VEC_ENSURE(wnext, wnextcap, wnextn + 1, 32);
+              wnext[wnextn++] = wp_deps.to[e];
+            }
           }
         }
-        widened_a_read = 1;
+        if (!ch2) break;
       }
     }
     if (!wnextn) break;
@@ -52748,31 +52781,6 @@ static void an_phase_reconcile_check(Compiler *c) {
   free(wnext);
   free(wp_ix.v);
   free(wide_poly.v);
-
-  /* The reads are repointed above, but what CONSUMED them still carries the
-     type it was inferred with. An arithmetic operator on a poly receiver
-     lowers to sp_poly_<op>, whose value is boxed, so a node still typed
-     Rational or Complex from before the widening met the emission at its
-     consumer and the C did not compile. Bring those in line with the rule
-     inference already states for a poly receiver. Iterated: a chain widens one
-     link at a time. */
-  if (widened_a_read) {
-    for (int iter = 0; iter < 16; iter++) {
-      int ch2 = 0;
-      NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
-        const char *nm = nt_str(c->nt, id, "name");
-        if (!nm || !is_arith_op(nm)) continue;
-        int r2 = nt_ref(c->nt, id, "receiver");
-        int a2 = nt_ref(c->nt, id, "arguments");
-        int an2 = 0; if (a2 >= 0) nt_arr(c->nt, a2, "arguments", &an2);
-        if (r2 < 0 || an2 != 1) continue;
-        if (comp_ntype(c, r2) != TY_POLY || comp_ntype(c, id) == TY_POLY) continue;
-        if (comp_ntype(c, id) == TY_UNKNOWN || comp_ntype(c, id) == TY_VOID) continue;
-        comp_set_ntype(c, id, TY_POLY); ch2 = 1;
-      }
-      if (!ch2) break;
-    }
-  }
 
   /* A self-returning Array mutator answers its receiver, so a local capturing
      one has the receiver's type -- including a widening the receiver took
@@ -52860,11 +52868,18 @@ static void an_phase_reconcile_check(Compiler *c) {
         SP_VEC_ENSURE(squeue, sqcap, sqn + 1, 32);
         squeue[sqn++] = s;
       } else if (tk == NK_CallNode) {
-        /* Only a call THIS pass widens schedules this scope; a tail call that
-           was already poly says nothing about a return narrowed above. */
-        if (!ts_deps.head) rec_dep_init(&ts_deps, c->nt->count);
+        /* Record the tail call id now; build ts_deps lazily below only if
+           at least one ivar-reader scope actually seeds propagation. */
         sc_tail[s] = tail;
-        rec_dep_add(&ts_deps, tail, s);
+      }
+    }
+    if (sqn > 0) {
+      for (int s = 0; s < c->nscopes; s++) {
+        int tail = sc_tail[s];
+        if (tail >= 0 && nt_kind(c->nt, tail) == NK_CallNode) {
+          if (!ts_deps.head) rec_dep_init(&ts_deps, c->nt->count);
+          rec_dep_add(&ts_deps, tail, s);
+        }
       }
     }
     ANameHash all_widened_names = { 0 };

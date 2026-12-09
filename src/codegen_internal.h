@@ -3954,6 +3954,7 @@ void emit_slot_ctype(Compiler *c, const LocalVar *lv, Buf *b);
    its whole class family */
 int ivar_has_nilbit(Compiler *c, int cid, int iv);
 int ivs_in_flight(void);
+unsigned ivs_flush_gen(void);
 int ivar_nilbit_index(Compiler *c, int cid, int iv);
 int class_nilbyte_count(Compiler *c, int cid);
 /* the C text of the nil: the `((o)->iv__nilb[k])` test, and the set

@@ -3328,6 +3328,7 @@ static int ivs_tracked(Compiler *c, int cid, const char *ivn, int *memo, int *bm
 static int g_ivs_depth = 0, g_ivs_cycled = 0;
 static unsigned g_ivs_flush_gen = 0;
 int ivs_in_flight(void) { return g_ivs_depth > 0; }
+unsigned ivs_flush_gen(void) { return g_ivs_flush_gen; }
 static int ivs_kind(Compiler *c, int cid, const char *ivn) {
   if (cid < 0 || cid >= c->nclasses || !ivn) return 2;
   ClassInfo *ci = &c->classes[cid];

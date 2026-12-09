@@ -3847,6 +3847,10 @@ static void emit_cv_positional_new_arm(Compiler *c, int id, int ci, int argc, co
   /* a module has no `new`, and a class no object of may exist has no
      constructor to name (class_has_ctor, as in the arms below) */
   if (!class_has_ctor(&c->classes[ci])) return;
+  /* (a class the call cannot construct: the reach walk kept no initialize of
+     it for this site, so a version entry the arm would call has no function
+     of its own and is spelled as the class's first entry, of another count) */
+  if (!dynamic_new_may_reach(c, id, ci)) return;
   int np = initm >= 0 ? c->scopes[initm].nparams : 0;
   int nreq = initm >= 0 ? c->scopes[initm].nrequired : 0;
   /* A Struct or Data class has a GENERATED constructor taking its members
@@ -4200,6 +4204,8 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
           continue;
         } }
       if (!c->classes[ci].instantiated) continue;
+      /* (a class the call cannot construct, as emit_cv_positional_new_arm skips it) */
+      if (!dynamic_new_may_reach(c, id, ci)) continue;
       if (comp_class_is_module(c, &c->classes[ci])) continue;   /* a module has no `new` (#3965) */
       int np = initm >= 0 ? c->scopes[initm].nparams : 0;
       int nreq = initm >= 0 ? c->scopes[initm].nrequired : 0;

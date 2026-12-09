@@ -770,7 +770,12 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
     }
     if (!strcmp(name, "==")) { *out = sp_poly_eq_value(r, a, 0); return 1; }
     if (!strcmp(name, "!=")) { *out = sp_poly_eq_value(r, a, 1); return 1; }
-    if (!strcmp(name, "eql?")) { *out = sp_box_bool(sp_poly_eql(r, a)); return 1; }
+    /* String#eql? is true only for another String. sp_poly_eql would call
+       the == of an operand that has a to_str. */
+    if (!strcmp(name, "eql?")) {
+      *out = sp_box_bool((!fx_is_string(r) || fx_is_string(a)) && sp_poly_eql(r, a));
+      return 1;
+    }
     /* nil =~ x is nil */
     if (r.tag == SP_TAG_NIL && !strcmp(name, "=~")) { *out = sp_box_nil(); return 1; }
     if (!strcmp(name, "<") || !strcmp(name, "<=") || !strcmp(name, ">") || !strcmp(name, ">=")) {

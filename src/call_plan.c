@@ -6975,9 +6975,17 @@ static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
 /* ...each such reader's of the program (written: in a scope the C writes, ver_scope_written) */
 static int ver_scope_written(const Scope *s);
 static int presence_reader_name(const char *n) { return is_method_presence_name_query(n) || is_instance_method_list(n) || is_chain_method_list(n); }
-static int presence_asker_name(const char *n) { return presence_reader_name(n) || visibility_of_name(n) > BVIS_MODULE_FUNCTION || is_send_family(n); }
 static void presence_readers(Compiler *c, int written, CtClassFn fn, void *arg) {
-  int *ids = NULL, n = an_calls_named_if(c, presence_asker_name, c->nt->count, &ids);
+  static const char *const names[] = {
+    "respond_to?",
+    "method_defined?", "public_method_defined?", "protected_method_defined?", "private_method_defined?",
+    "instance_methods", "public_instance_methods", "private_instance_methods", "protected_instance_methods",
+    "methods", "public_methods",
+    "public", "private", "protected",
+    "send", "__send__", "public_send",
+    NULL
+  };
+  int *ids = NULL, n = an_calls_named_any(c, names, c->nt->count, &ids);
   for (int i = 0; i < n; i++)
     if (!written || ver_scope_written(comp_scope_of(c, ids[i]))) presence_asks(c, ids[i], fn, arg);
   free(ids);
@@ -18577,7 +18585,7 @@ static int ver_no_method_raise(Compiler *c, int cls, int sg, const char *name, i
    else arm the same, VK_KEEP its last version (ver_entry_make) */
 enum { VK_SUPER, VK_IVAR, VK_MM, VK_TEXT, VK_BUILTIN, VK_NOMETHOD, VK_KEEP, VK_CELL, VK_NOOP, VK_BASIC_MM, VK_INIT };
 struct VerNamedAsks;
-static int ver_named_kind(const struct VerNamedAsks *q, int cls, int sg, const char *name, const int *to, int nv, int hist, int vis, int ar, int blk, int mm, int shared);
+static int ver_named_kind(Compiler *c, const struct VerNamedAsks *q, int cls, int sg, const char *name, const int *to, int nv, int hist, int vis, int ar, int blk, int mm);
 static int ver_absent_else(Compiler *c, int els, int rcls, int sg, const char *name, const int *to, int na, int ar, int vcall, int *blk, int *spliced);
 static int ver_else_finds(Compiler *c, int els, int cls, int sg, const char *name, int vis, int last);
 /* Does cls's chain (its class side when sg) hold a builtin class other
@@ -18683,7 +18691,7 @@ static void ver_else_core_ctor(Compiler *c, int cls, int sg, const char *name, i
   if (nt_kind(c->nt, els) != NK_CallNode || nt_ref(c->nt, els, "receiver") >= 0 || !sp_streq(nt_str(c->nt, els, "name"), name)) return;
   an_rewrite_array_subclass_new(c, els);
 }
-static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, int into, int sg, const char *name, int mi, int ar, int mm,
+static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, const char *name, int mi, int ar, int mm,
                           int face, int *absent, int *finds, int *anyform) {
   ElabVersion vs[VER_MAX_ARMS];
   DispArm arm[VER_MAX_ARMS];
@@ -18746,23 +18754,23 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
      or a reader's, is not told, and the last is kept; on a builtin's chain too for initialize, whose builtin
      answer ver_named_kind gives: ver_init_else_kind, and for a class's `new`, whose else arm is the class's own
      constructor, a core class's under it too) */
-  if (q && nd && (vis || !ct_versioned_string_reader(c, rcls, sg, name)) &&
+  if (late && nd && (vis || !ct_versioned_string_reader(c, rcls, sg, name)) &&
       (!ver_builtin_chain(c, rcls, sg, name, ar, blk) || (!sg && is_initialize_name(name)) ||
        (sg && is_new_name(name) && rcls >= 0 && !comp_class_is_module(c, &c->classes[rcls])) ||
        (sg && rcls >= 0 && nt_int(c->nt, vs[nd - 1].v->node, "bce_class_self", 0) &&
         !cplan_class_builtin_has(c, rcls, name)) ||
        (!sg && vs[nd - 1].v->may && !builtin_object_method_known(name) && !builtin_instance_name_known(name)) ||
        (!sg && is_method_missing_method(name) && class_is_blank_slate(c, rcls))))
-    kind = ver_named_kind(q, rcls, sg, name, dto, nd, vs[nd - 1].hist, vis ? vs[0].v->vis : -1, ar, blk, mm, 0);
+    kind = ver_named_kind(c, NULL, rcls, sg, name, dto, nd, vs[nd - 1].hist, vis ? vs[0].v->vis : -1, ar, blk, mm);
   /* (on a reopened builtin's instance side, a method the builtin itself
      has: with no version run, the builtin's own, #11819) */
-  else if (q && nd && ar >= 0 && ct_versioned_string_reader(c, rcls, sg, name)) kind = VK_BUILTIN;
-  else if (q && nd && vis && sg && ar >= 0 && rcls >= 0 &&
+  else if (late && nd && ar >= 0 && ct_versioned_string_reader(c, rcls, sg, name)) kind = VK_BUILTIN;
+  else if (late && nd && vis && sg && ar >= 0 && rcls >= 0 &&
            nt_int(c->nt, vs[nd - 1].v->node, "bce_class_self", 0) && cplan_class_builtin_has(c, rcls, name)) kind = VK_BUILTIN;
-  else if (q && nd && vis && !sg && ver_builtin_instance_answers(c, rcls, name, ar)) kind = VK_BUILTIN;
+  else if (late && nd && vis && !sg && ver_builtin_instance_answers(c, rcls, name, ar)) kind = VK_BUILTIN;
   /* An optional Symbol conversion is absent until its first override.
      Model the absence even if the call sites only name Kernel.String. */
-  else if (q && nd && vis && !(mm & 1) && ver_symbol_conversion_callback(c, rcls, sg, name, ar))
+  else if (late && nd && vis && !(mm & 1) && ver_symbol_conversion_callback(c, rcls, sg, name, ar))
     kind = VK_NOMETHOD;
   int priv_else = 0;
   if ((kind == VK_NOOP || kind == VK_INIT) && ver_closed_to(SP_VIS_PRIVATE, face)) kind = VK_NOMETHOD;   /* (the core's hook is private, so is BasicObject's initialize) */
@@ -18776,7 +18784,7 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
      super's, the entry of no face, -2, ver_late_make) */
   int forms = kind == VK_SUPER || kind == VK_IVAR || kind == VK_TEXT || kind == VK_BUILTIN || kind == VK_NOOP || kind == VK_BASIC_MM || kind == VK_KEEP;
   if (anyform) *anyform = forms;
-  if (q && ver_face_raise(face) && forms) return -2;
+  if (late && ver_face_raise(face) && forms) return -2;
   if (kind != VK_KEEP) els = ver_absent_else(c, kind, rcls, sg, name, dto, nd, ar, priv_else ? priv_else : ver_face_raise(face), &blk, &spliced);
   if (kind == VK_BUILTIN && els >= 0 && sg && nd && !is_new_name(name) &&
       nt_int(c->nt, vs[nd - 1].v->node, "bce_class_self", 0) && nt_kind(c->nt, els) == NK_CallNode) {
@@ -18790,7 +18798,7 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
   *finds = ver_else_finds(c, priv_else ? VK_BASIC_MM : kind, rcls, sg, name, nd > 0 ? vs[0].v->vis : SP_VIS_PUBLIC, nd ? dto[nd - 1] : -1);
   int cellv = 0;   /* (a face arm that reads a visibility cell: an entry for one version too) */
   for (int k = 0; k < na; k++) cellv |= face && avis[k].cell_face;
-  if (els < 0 && (q || (nv < 2 && !cellv) || !nd || (same && !face))) return -1;   /* (asked for its else arm only: ver_late_make stores no scope for an entry without one) */
+  if (els < 0 && (late || (nv < 2 && !cellv) || !nd || (same && !face))) return -1;   /* (asked for its else arm only: ver_late_make stores no scope for an entry without one) */
   for (int k = 0; k < na; k++)
     if (to[k] < 0) {
       if (nd > 0 && cplan_mm_method(c, -1, into, sg) >= 0 && mm == 1)
@@ -19760,7 +19768,7 @@ static int guard_entry_make(Compiler *c, int mi, int ar, int face, int *behind) 
       elab_method_body_word(c, comp_scope_user_name(bh), bh->is_cmethod)) {
     const Scope *gm = &c->scopes[mi];
     int fnd = VER_FINDS_NONE;
-    int ce = ver_entry_make(c, NULL, bh->class_id, bh->class_id, gm->is_cmethod, comp_scope_user_name(gm), to[n - 1], ar, 1, af[n - 1], NULL, &fnd, NULL);
+    int ce = ver_entry_make(c, 0, bh->class_id, bh->class_id, gm->is_cmethod, comp_scope_user_name(gm), to[n - 1], ar, 1, af[n - 1], NULL, &fnd, NULL);
     if (ce >= 0) behind_e = ce, else_vis = 0;
   }
   to[n - 1] = behind_e;
@@ -19819,12 +19827,12 @@ typedef struct {
   ElabVersion vs[VER_MAX_ARMS];
   int to[VER_MAX_ARMS];
 } VerNamed;
-/* (sup: the method scopes a super of the program reaches; vc: the names
-   bare calls name, sorted; rn: the names a call, a super, a Symbol or
-   String a call is handed (not define_method's, nor a presence question's, which
-   answers from the final methods), an alias or a `&:sym` names, sorted;
-   demand: asked for the deferred histories a call names now) */
-typedef struct VerNamedAsks { Compiler *c; VerNamed *v; int n; const unsigned char *sup; int nsup; const char **vc; int nvc; const char **rn; int nrn, demand;
+/* (sup: the method scopes a super of the program reaches; vc: hashed set of
+   the names bare calls name; rn: hashed set of the names a call, a super, a
+   Symbol or String a call is handed (not define_method's, nor a presence
+   question's, which answers from the final methods), an alias or a `&:sym`
+   names; demand: asked for the deferred histories a call names now) */
+typedef struct VerNamedAsks { Compiler *c; VerNamed *v; int n; const unsigned char *sup; int nsup; ANameHash vc, rn; int demand;
   int *mh, *mn, *mk, *seen, *cps, stamp; unsigned long long *bydef; int far, acc; } VerNamedAsks;   /* (acc: the history ver_named_kind asks of is held by an accessor, ver_cond_accessor) */   /* (ver_mixers_build: the mixins by module, a mark per class side, the scopes by def) */
 static int ver_named_else(Compiler *c, const VerNamed *w);
 static int ver_cond_accessor(Compiler *c, const ElabVersion *v);
@@ -19941,8 +19949,6 @@ static void ver_named_make(Compiler *c, const VerNamed *w) {
 static int ver_basic_mm_eligible(Compiler *c, int cls, int sg);
 static int ver_chain_has_open_mm(Compiler *c, int cls, int sg);
 static int ver_descendant_has_mm(Compiler *c, int cls, int sg);
-static void ver_named_facts(Compiler *c, VerNamedAsks *q, int demand);
-static void ver_named_facts_free(VerNamedAsks *q);
 static int ver_named_else(Compiler *c, const VerNamed *w) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *name = w->name;
@@ -19968,11 +19974,8 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
       int mix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, cls, sg, METHOD_MISSING_NAME, mar, VF_NONE);
       int me = mix >= 0 && c->ver_entries[mix].absent == 2 ? c->ver_entries[mix].scope : -1;
       if (me < 0 && (mix < 0 || !c->ver_entries[mix].absent)) {
-        VerNamedAsks mq;
-        ver_named_facts(c, &mq, 1);
         int abs = 0, mf = VER_FINDS_NONE, mforms = 0;
-        me = ver_entry_make(c, &mq, cls, cls, sg, METHOD_MISSING_NAME, mm_mi, mar, 0, VF_NONE, &abs, &mf, &mforms);
-        ver_named_facts_free(&mq);
+        me = ver_entry_make(c, 1, cls, cls, sg, METHOD_MISSING_NAME, mm_mi, mar, 0, VF_NONE, &abs, &mf, &mforms);
         if (mix < 0)
           ver_entry_add(c, me >= 0 ? c->scopes[me].name : METHOD_MISSING_NAME,
                         (struct VerEntry){ NULL, VER_ENTRY_CHAIN, cls, sg, mar, abs ? me : -1, abs ? 2 : 1, .finds = mf, .face = VF_NONE, .anyform = mforms });
@@ -20267,10 +20270,8 @@ static int other_answers(Compiler *c, int cls, int sg, const char *name, int cer
    which does not see the call's form; initialize's what Class#new finds
    past the versions (ver_init_else_kind) */
 static int ver_name_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
-static void ver_name_add(const char ***v, int *n, const char *name) {
-  if (!name) return;
-  if (!(*n & (*n - 1))) *v = sp_xrealloc(*v, sizeof **v * (size_t)(*n ? 2 * *n : 1));
-  (*v)[(*n)++] = name;
+static void ver_anh_add(ANameHash *h, const char *name) {
+  if (name && !anh_has(h, name)) anh_add(h, name);
 }
 static int ver_cmethod_core_mm_override(Compiler *c) {
   static const int owners[] = { CORE_CLASS, CORE_MODULE, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
@@ -20330,8 +20331,7 @@ static int ver_behind_target(Compiler *c, int cls, int sg, const char *name, int
   }
   return cplan_super_target(c, -1, s, NULL);
 }
-static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *name, const int *to, int nv, int hist, int vis, int ar, int blk, int mm, int shared) {
-  Compiler *c = q->c;
+static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, const char *name, const int *to, int nv, int hist, int vis, int ar, int blk, int mm) {
   ElabVersion cv[VER_MAX_ARMS];
   int par = comp_super_parent(c, cls, sg), st, last = -1, nc = elab_chain_versions(c, cls, sg, name, cv, VER_MAX_ARMS);
   for (int j = 0; j < nc; j++) if (cv[j].hist == hist) last = j;
@@ -20343,7 +20343,7 @@ static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *na
      history is its superclass's, would reach that history's version.) */
   if (sg && cls >= 0 && ar == 1 && !blk && is_definition_hook_name(name)) return last < nc - 1 ? VK_KEEP : VK_NOOP;
   if (!sg && cls >= 0 && is_initialize_name(name)) return ver_init_else_kind(c, cls, to, nv, last < nc - 1);
-  for (int i = 0; shared && i < nv; i++) if (to[i] < q->nsup && q->sup[to[i]]) return VK_KEEP;
+  for (int i = 0; q && i < nv; i++) if (to[i] < q->nsup && q->sup[to[i]]) return VK_KEEP;
   if (cls >= 0 && (st = ver_behind_target(c, cls, sg, name, to[nv - 1])) >= 0) {
     /* (a module's copy has the visibility the module's own table gives it) */
     int sc = c->scopes[st].class_id, om = c->scopes[st].origin_module_ci - 1;
@@ -20374,7 +20374,7 @@ static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *na
   /* (...and Object's own, public, past the farthest history: with no version run, the builtin's on self) */
   if (!sg && cls >= 0 && ar >= 0 && last >= nc - 1 && ver_object_builtin_answers(c, cls, name, ar, blk)) return VK_BUILTIN;
   /* (an accessor's history, ver_cond_accessor: the class's own reader is one of its versions) */
-  if (!bare && other_answers(c, cls, sg, name, 1, !q->acc)) return VK_KEEP;
+  if (!bare && other_answers(c, cls, sg, name, 1, !(q && q->acc))) return VK_KEEP;
   if (par >= 0 && !sg && !ar && !blk) {
     mtab_enter(c);   /* (entry construction: an attribute reader the parent's chain holds, and the visibility its table gives it) */
     int rd = comp_reader_in_chain(c, par, name, NULL), pv = rd ? comp_method_vis_in_chain(c, par, name) : 0;
@@ -20393,7 +20393,7 @@ static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *na
   }
   /* (an accessor's under a run-time condition: a bare call takes the entry's twin, whose else arm raises NameError,
      ver_vcall_twins) */
-  return shared && !q->acc && q->nvc && bsearch(&name, q->vc, (size_t)q->nvc, sizeof *q->vc, ver_name_cmp) ? VK_KEEP : VK_NOMETHOD;
+  return q && !q->acc && anh_has(&q->vc, name) ? VK_KEEP : VK_NOMETHOD;
 }
 /* Does the method the else arm els calls (super's target, method_missing)
    take a block, which the entry then passes on (1), and is it spliced, a
@@ -20563,7 +20563,7 @@ static void ver_named_add(VerNamedAsks *q, int cls, int sg, const char *name, co
   if (str_behind && ar != (string_reader ? string_boxed_reader_arity(name) : is_spaceship_name(name))) ar = -1;
   q->acc = (held & 2) != 0;
   if (!refuse && !bycount)
-    els = str_behind ? VK_BUILTIN : ver_named_kind(q, cls, sg, name, to, nv, vs[0].hist, vs[0].v->vis, ar, blk, 1, 1);
+    els = str_behind ? VK_BUILTIN : ver_named_kind(c, q, cls, sg, name, to, nv, vs[0].hist, vs[0].v->vis, ar, blk, 1);
   q->acc = 0;
   if (els == VK_KEEP && !held) return;
   if (els == VK_KEEP) refuse = "cond_def_override";
@@ -20610,7 +20610,7 @@ static void ver_mixers_build(VerNamedAsks *q) {
    ver_entries_demand.) */
 static int ver_name_read(const VerNamedAsks *q, const char *name, int sg) {
   return method_name_implicitly_invoked(name) || is_method_missing_method(name) || ic_core_callback(name, sg) ||
-         (q->nrn && bsearch(&name, q->rn, (size_t)q->nrn, sizeof *q->rn, ver_name_cmp));
+         anh_has(&q->rn, name);
 }
 /* the first deferred history of name, the others of the name after it, or NULL */
 static struct VerDefer *ver_defer_first(Compiler *c, const char *name) {
@@ -21467,42 +21467,38 @@ static int ver_open_else_reaches(Compiler *c, int s) {
 static void ver_named_facts(Compiler *c, VerNamedAsks *q, int demand) {
   const NodeTable *nt = c->nt;
   unsigned char *sup = sp_xcalloc((size_t)c->nscopes + 1, 1);
-  for (int id = 0, n0 = nt->count; id < n0; id++) {   /* (the methods a super reaches, asked once a super) */
-    NodeKind k = nt_kind(nt, id);
-    Scope *s = (nt_is_super_kind(k)) ? comp_scope_of(c, id) : NULL;
-    int t = s && s->class_id >= 0 && s->name ? cplan_super_target(c, id, s, NULL) : -1;
-    if (t >= 0 && t < c->nscopes) sup[t] = 1;
-  }
-  const char **vc = NULL;
-  int nvc = 0;
-  const char **rn = NULL;
-  int nrn = 0;
+  static const NodeKind super_kinds[2] = { NK_SuperNode, NK_ForwardingSuperNode };
+  for (int ki = 0; ki < 2; ki++)
+    NT_FOREACH_KIND(nt, super_kinds[ki], id) {   /* (the methods a super reaches, asked once a super) */
+      Scope *s = comp_scope_of(c, id);
+      int t = s && s->class_id >= 0 && s->name ? cplan_super_target(c, id, s, NULL) : -1;
+      if (t >= 0 && t < c->nscopes) sup[t] = 1;
+    }
+  ANameHash vc = { 0 }, rn = { 0 };
   for (int id = 0, n0 = nt->count; id < n0; id++) {   /* (the names bare calls name, and those VerNamedAsks.rn holds) */
     NodeKind k = nt_kind(nt, id);
     const char *cn[2];
     int nn = call_node_names(c, id, cn), ac = 0, sym = k == NK_AliasMethodNode ? nt_ref(nt, id, "old_name") : k == NK_BlockArgumentNode ? nt_ref(nt, id, "expression") : -1;
-    for (int i = 0; i < nn; i++) ver_name_add(&rn, &nrn, cn[i]);
+    for (int i = 0; i < nn; i++) ver_anh_add(&rn, cn[i]);
     IcCall ib[16];
     int ni = 0;
     IcCall *ic = call_node_implied_names(c, id, ib, 16, &ni);
-    for (int i = 0; i < ni; i++) ver_name_add(&rn, &nrn, ic[i].name);
+    for (int i = 0; i < ni; i++) ver_anh_add(&rn, ic[i].name);
     if (ic != ib) free(ic);
-    if (sym >= 0 && nt_kind(nt, sym) == NK_SymbolNode) ver_name_add(&rn, &nrn, nt_str(nt, sym, "value"));
+    if (sym >= 0 && nt_kind(nt, sym) == NK_SymbolNode) ver_anh_add(&rn, nt_str(nt, sym, "value"));
     if (k != NK_CallNode || !nn || !cn[0]) continue;
-    if (nt_vcall(nt, id)) ver_name_add(&vc, &nvc, cn[0]);
+    if (nt_vcall(nt, id)) ver_anh_add(&vc, cn[0]);
     const int *av = call_args(nt, id, &ac);
     int pq = is_method_presence_query(cn[0]) == 1 && !is_method_object_maker(cn[0]);
     for (int i = 0; i < ac && !is_define_method_name(cn[0]) && !pq; i++)
-      ver_name_add(&rn, &nrn, nt_kind(nt, av[i]) == NK_SymbolNode ? nt_str(nt, av[i], "value") :
-                              nt_kind(nt, av[i]) == NK_StringNode ? nt_str(nt, av[i], "content") : NULL);
+      ver_anh_add(&rn, nt_kind(nt, av[i]) == NK_SymbolNode ? nt_str(nt, av[i], "value") :
+                       nt_kind(nt, av[i]) == NK_StringNode ? nt_str(nt, av[i], "content") : NULL);
   }
-  if (nvc) qsort(vc, (size_t)nvc, sizeof *vc, ver_name_cmp);
-  if (nrn) qsort(rn, (size_t)nrn, sizeof *rn, ver_name_cmp);
-  *q = (VerNamedAsks){ c, NULL, 0, sup, c->nscopes, vc, nvc, rn, nrn, demand, NULL, NULL, NULL, NULL, NULL, 0, NULL, 0 };
+  *q = (VerNamedAsks){ c, NULL, 0, sup, c->nscopes, vc, rn, demand, NULL, NULL, NULL, NULL, NULL, 0, NULL, 0, 0 };
 }
 static void ver_named_facts_free(VerNamedAsks *q) {
   free(q->v); free(q->mh); free(q->mn); free(q->mk); free(q->seen); free(q->cps); free(q->bydef);
-  free((void *)q->sup); free(q->vc); free(q->rn);
+  free((void *)q->sup); anh_free(&q->vc); anh_free(&q->rn);
 }
 /* Asks every open history (elab_open_histories) and makes the entries of
    those a reader names: at the build, each a call names (the others are
@@ -21929,7 +21925,7 @@ void ver_entries_build(Compiler *c) {
     int to[VER_MAX_ARMS + 1], n = o.v[i].guard != VER_ENTRY_CHAIN ? guard_chain(c, o.v[i].mi, to, NULL, NULL) : 0;
     int finds = n && guard_else_bare(c, to[n - 1], o.v[i].cls, o.v[i].sg, o.v[i].name, &hooks) ? VER_FINDS_NONE : ver_else_finds(c, VK_KEEP, o.v[i].cls, o.v[i].sg, o.v[i].name, SP_VIS_PUBLIC, -1);
     int behind = -1, e = o.v[i].guard != VER_ENTRY_CHAIN ? guard_entry_make(c, o.v[i].mi, o.v[i].ar, o.v[i].face, &behind)
-                         : ver_entry_make(c, NULL, o.v[i].from ? o.v[i].from - 1 : o.v[i].cls, o.v[i].cls, o.v[i].sg, o.v[i].name, o.v[i].mi, o.v[i].ar, 1, o.v[i].face, NULL, &finds, NULL);
+                         : ver_entry_make(c, 0, o.v[i].from ? o.v[i].from - 1 : o.v[i].cls, o.v[i].cls, o.v[i].sg, o.v[i].name, o.v[i].mi, o.v[i].ar, 1, o.v[i].face, NULL, &finds, NULL);
     int super = o.v[i].guard == VER_ENTRY_GUARD && o.v[i].from;
     ver_entry_add(c, e >= 0 && !super ? c->scopes[e].name : o.v[i].name, (struct VerEntry){ NULL, o.v[i].guard, o.v[i].cls, o.v[i].sg, o.v[i].ar, e, .finds = finds, .from = o.v[i].from, .behind = behind + 1, .face = o.v[i].face });
   }
@@ -22197,7 +22193,6 @@ static void ver_obj_presence_keep(Compiler *c, int id, const char *name, int cls
    cells of the guard of each class it may ask its name of, as its emitter asks every class, so each class's guard of
    a name the reader may ask, its literal or, where the run names it or it lists, any, keeps them: each guarded name
    once, of the classes whose chain holds a copy of it, the copy's class and those below it) */
-static int guard_cells_reader_name(const char *n) { return presence_reader_name(n) || is_method_object_maker(n); }
 typedef struct { const char *name; int cls; } GuardCopy;
 static int guard_copy_cmp(const void *a, const void *b) {
   const GuardCopy *x = a, *y = b;
@@ -22205,7 +22200,15 @@ static int guard_copy_cmp(const void *a, const void *b) {
   return d ? d : x->cls - y->cls;
 }
 static void guard_presence_cells_keep(Compiler *c) {
-  int *ids = NULL, n = an_calls_named_if(c, guard_cells_reader_name, c->nt->count, &ids), nq = 0, ng = 0, any = 0, stamp = 0;
+  static const char *const names[] = {
+    "respond_to?",
+    "method_defined?", "public_method_defined?", "protected_method_defined?", "private_method_defined?",
+    "instance_methods", "public_instance_methods", "private_instance_methods", "protected_instance_methods",
+    "methods", "public_methods",
+    "method", "public_method", "singleton_method", "instance_method", "public_instance_method",
+    NULL
+  };
+  int *ids = NULL, n = an_calls_named_any(c, names, c->nt->count, &ids), nq = 0, ng = 0, any = 0, stamp = 0;
   const char **qs = sp_xmalloc(sizeof *qs * (size_t)(n + 1));
   GuardCopy *g = sp_xmalloc(sizeof *g * (size_t)(c->nscopes + 1));
   int *seen = sp_xcalloc((size_t)c->nclasses + 1, sizeof(int));
@@ -22751,10 +22754,35 @@ static int ver_cells_put(Compiler *c) {
      write goes beside is the class body's) */
   int *rms = NULL, nrm = ver_collect_body_removes(c, &rms);
   int *extra = NULL, nextra = 0, cextra = 0;
-  int any = c->nver_entries || c->nver_guards || c->nver_vis_reads || nrm > 0, *par = any ? du_parent_map(nt) : NULL;
-  VerCellsAt cells = { any ? sp_xcalloc((size_t)nt->count + 1, sizeof(int)) : NULL, NULL, 0 };
+  int any = c->nver_entries || c->nver_guards || c->nver_vis_reads || nrm > 0;
   if (any) ver_presence_mark(c);
-  if (any && !par) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int need_put = 0, has_twin = 0;
+  for (int i = 0; i < c->nver_entries; i++) {
+    const struct VerEntry *e = &c->ver_entries[i];
+    if (e->scope < 0 || e->cells) continue;
+    if (nt_int(nt, c->scopes[e->scope].def_node, "twin_arms", 0)) { has_twin = 1; continue; }
+    need_put = 1;
+    break;
+  }
+  for (int i = 0; !need_put && i < c->nver_guards; i++)
+    if (!c->ver_guards[i].cells) need_put = 1;
+  for (int i = 0; !need_put && i < c->nver_vis_reads; i++)
+    if (c->ver_vis_reads[i].call < 0 && !c->ver_vis_reads[i].written) need_put = 1;
+  for (int i = 0; !need_put && i < nrm; i++)
+    if (!nt_int(nt, rms[i], "ver_rm_cells", 0)) need_put = 1;
+  if (!need_put) {
+    if (has_twin)
+      for (int i = 0; i < c->nver_entries; i++) {
+        struct VerEntry *e = &c->ver_entries[i];
+        if (e->scope >= 0 && !e->cells && nt_int(nt, c->scopes[e->scope].def_node, "twin_arms", 0)) e->cells = 1;
+      }
+    free(rms);
+    c->ver_vis_read_new = 0;
+    return 0;
+  }
+  int *par = du_parent_map(nt);
+  VerCellsAt cells = { sp_xcalloc((size_t)nt->count + 1, sizeof(int)), NULL, 0 };
+  if (!par) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int pass = 0; pass < 2; pass++) {   /* (the entries written before first: a cell is written once) */
   for (int i = 0; i < c->nver_entries; i++) {
     struct VerEntry *e = &c->ver_entries[i];
@@ -22939,16 +22967,14 @@ static int ver_late_cmp(const void *a, const void *b) {   /* (a key's spanning c
    version anyway (VK_KEEP), the table's answer kept (absent 1). Changed
    when it made one. */
 static int ver_late_make(Compiler *c) {
-  VerNamedAsks q;
   int made = 0;
-  ver_named_facts(c, &q, 1);
   qsort(c->ver_late, (size_t)c->nver_late, sizeof *c->ver_late, ver_late_cmp);
   for (int i = 0; i < c->nver_late; i++) {
     const struct VerLate *l = &c->ver_late[i];
     int ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, l->cls, l->sg, l->name, l->ar, l->face), absent = 0, e, mm = 0, finds = VER_FINDS_NONE;
     if ((i && !ver_late_cmp(l - 1, l)) || (ix >= 0 && c->ver_entries[ix].absent)) continue;
     if (l->span) {   /* (the build's entry for a call that spans versions, of its face, unless the key's others made one) */
-      if (ix < 0 && !(i && !ver_late_key_cmp(l - 1, l)) && (e = ver_entry_make(c, NULL, l->cls, l->cls, l->sg, l->name, l->mi, l->ar, 1, l->face, NULL, &finds, NULL)) >= 0) {
+      if (ix < 0 && !(i && !ver_late_key_cmp(l - 1, l)) && (e = ver_entry_make(c, 0, l->cls, l->cls, l->sg, l->name, l->mi, l->ar, 1, l->face, NULL, &finds, NULL)) >= 0) {
         ver_entry_add(c, c->scopes[e].name, (struct VerEntry){ NULL, VER_ENTRY_CHAIN, l->cls, l->sg, l->ar, e, .finds = finds, .face = l->face });
         made = 1;
       }
@@ -22956,11 +22982,11 @@ static int ver_late_make(Compiler *c) {
     }
     for (int j = i; j < c->nver_late && !ver_late_cmp(l, &c->ver_late[j]); j++) mm |= c->ver_late[j].mm;   /* (over every call of the key) */
     int face = l->face, forms = 0;
-    e = ver_entry_make(c, &q, l->cls, l->cls, l->sg, l->name, l->mi, l->ar, mm, face, &absent, &finds, &forms);
+    e = ver_entry_make(c, 1, l->cls, l->cls, l->sg, l->name, l->mi, l->ar, mm, face, &absent, &finds, &forms);
     if (e == -2) {   /* (a variable-like call's key whose else arm raises nothing of its own: the entry of no face, made once) */
       face = VF_NONE;
       if ((ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, l->cls, l->sg, l->name, l->ar, face)) >= 0 && c->ver_entries[ix].absent) continue;
-      e = ver_entry_make(c, &q, l->cls, l->cls, l->sg, l->name, l->mi, l->ar, mm, face, &absent, &finds, &forms);
+      e = ver_entry_make(c, 1, l->cls, l->cls, l->sg, l->name, l->mi, l->ar, mm, face, &absent, &finds, &forms);
     }
     if (ix < 0) ver_entry_add(c, e >= 0 ? c->scopes[e].name : l->name, (struct VerEntry){ NULL, VER_ENTRY_CHAIN, l->cls, l->sg, l->ar, absent ? e : -1, absent ? 2 : 1, .finds = finds, .face = face, .anyform = forms });
     else {
@@ -22974,7 +23000,6 @@ static int ver_late_make(Compiler *c) {
     }
     made |= absent;
   }
-  ver_named_facts_free(&q);
   for (int i = 0; i < c->nver_late; i++) free(c->ver_late[i].name);
   c->nver_late = 0;
   return made;

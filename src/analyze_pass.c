@@ -9551,7 +9551,8 @@ int class_value_escapes(Compiler *c, int cid) {
       }
     }
     else if (k != NK_ConstantReadNode && k != NK_ConstantPathNode && k != NK_SelfNode) continue;
-    int passed = value_handed_on(nt, parent, u);
+    /* (a self read at run time is held boxed, whatever reads it: ie_rself_literal) */
+    int passed = (k == NK_SelfNode && nt_int(nt, u, "ie_rself", 0)) || value_handed_on(nt, parent, u);
     /* An Object reopening receives its receiver boxed, including a class
        constant consumed directly by the call. Likewise `C.instance_eval` /
        `self.instance_eval` hands the receiver class into its block as `self`. */

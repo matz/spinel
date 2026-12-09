@@ -6658,6 +6658,52 @@ static void ie_pend_ccls(int *ccls_pend, int pend_n, int body, int tc, int *has_
   ccls_pend[body] = (cur == 0 || cur == enc) ? enc : 1;
   *has_out = 1;
 }
+/* Does a builtin value a boxed receiver can hold answer nm and read its
+   block? (TracePoint#event, say, is no such value's.) */
+static int ie_builtin_runs_block(const char *nm) {
+  static const char *const cls[] = { "Array", "Hash", "String", "Symbol", "Integer", "Float", "Range", "Struct", "Set",
+    "Enumerator", "Proc", "Method", "IO", "File", "Dir", "Regexp", "MatchData", "Time", "Exception", "Thread", "Mutex", NULL };
+  if (is_tap_alias(nm)) return 1;
+  if (builtin_read_ignores_block(nm)) return 0;
+  for (int i = 0; cls[i]; i++) if (builtin_answers_ahead_of(cls[i], nm, "Object")) return 1;
+  return 0;
+}
+/* Boxed-receiver call id of nm, its block literal lit run by instance_eval
+   or instance_exec in some class's method of the name (ie_class_value_target):
+   can it also run as written? A builtin class answers the name and yields,
+   or a class of the program's does and hands its block to no instance_eval.
+   The literal has two selves then, and no class is marked on it: it reads
+   its self at run time (ie_rself_literal), which the instance_eval binds.
+   Asked of a literal that uses self; one that does not runs the same on
+   either. Once answered yes it stands, the literal being rewritten. */
+static int ie_two_selves(Compiler *c, int id, const char *nm, int lit) {
+  const NodeTable *nt = c->nt;
+  int body = nt_ref(nt, lit, "body");
+  if (body < 0) return 0;
+  if (nt_int(nt, body, "ie_two_selves", 0)) return 1;
+  if (is_instance_eval_family(nm) || sp_streq(nm, "new")) return 0;
+  int two = ie_builtin_runs_block(nm);
+  for (int side = 0; side < 2 && !two; side++) {
+    int n = 0; const int *rs = comp_name_responders(c, nm, side, &n);
+    int *ks = n > 0 ? sp_xmalloc(sizeof(int) * (size_t)n) : NULL;
+    for (int i = 0; i < n; i++) ks[i] = rs[2 * i];
+    for (int i = 0, rb = 0; i < n && !two; i++) two = ie_forward_target(c, id, ks[i], side, nm, 0, &rb) == -1;
+    free(ks);
+    /* (no list while the index is unfrozen: class by class) */
+    for (int k = 0, rb = 0; n < 0 && k < c->nclasses && !two; k++)
+      two = call_target(c, id, k, nm, side ? CT_CMETHOD : 0, NULL) >= 0 && ie_forward_target(c, id, k, side, nm, 0, &rb) == -1;
+  }
+  /* (a literal found to use no self is not walked again until the node
+     table grows: each round asks every such call) */
+  if (!two || nt_int(nt, body, "ie_no_self_at", 0) == nt->count) return 0;
+  if (!ie_rself_use(c, body, 0) && !ie_rself_use(c, nt_ref(nt, lit, "parameters"), 0)) {
+    nt_node_set_int((NodeTable *)nt, body, "ie_no_self_at", nt->count);
+    return 0;
+  }
+  nt_node_set_int((NodeTable *)nt, body, "ie_two_selves", 1);
+  if (!nt_int(nt, body, "ie_rself_lit", 0)) ie_rself_literal(c, lit);
+  return 1;
+}
 /* (Re)build the instance_eval/exec node→class map from current receiver types. */
 void build_ie_map(Compiler *c) {
   const NodeTable *nt = c->nt;
@@ -6765,6 +6811,7 @@ void build_ie_map(Compiler *c) {
       if (cls == -1 && nt_kind(nt, recv) == NK_SelfNode && !ty_is_object(rt) && !is_instance_eval_family(nm) && ie_class_of(c, id) >= 0)
         cls = ie_fwd_resolve(c, id, ie_forward_target(c, id, ie_class_of(c, id), 0, nm, 1, &rb), blk, &rb, &cls_ie);
       if (cls == -1 && !ty_is_object(rt)) cls = ie_class_value_target(c, id, recv, rt, blk, &rb, &cls_ie);
+      if (cls != -1 && rt == TY_POLY && nt_kind(nt, blk) == NK_BlockNode && ie_two_selves(c, id, nm, blk)) continue;
       /* (a boxed receiver no class of the program's can be -- Object.new --
          counts too: ie_poly_mark found none, or found the self rebound with
          no class it must be, -2 - id; either way its ivars can read nil.

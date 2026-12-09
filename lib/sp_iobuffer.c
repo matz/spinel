@@ -970,27 +970,31 @@ static void iob_bitop_ip_disjoint(uint8_t *restrict dst, const uint8_t *mask,
   }
 }
 
-/* In-place bitwise op when dst and mask overlap: preserve exact sequential
-   byte-by-byte evaluation order without indirect calls or modulo. */
-static void iob_bitop_ip_overlap(uint8_t *dst, const uint8_t *mask,
+/* In-place bitwise op when dst and mask overlap (or may alias the same file
+   bytes through distinct MAP_SHARED virtual addresses): preserve exact
+   sequential byte-by-byte evaluation order without indirect calls or modulo.
+   Volatile accesses prevent the compiler from hoisting mask loads across dst
+   stores or inserting a virtual-address alias check to vectorize the loop. */
+static void iob_bitop_ip_overlap(volatile uint8_t *dst,
+                                 const volatile uint8_t *mask,
                                  size_t n, size_t m, int op) {
   size_t j = 0;
   switch (op) {
     case IOB_OP_AND:
       for (size_t i = 0; i < n; i++) {
-        dst[i] &= mask[j];
+        dst[i] = (uint8_t)(dst[i] & mask[j]);
         if (++j == m) j = 0;
       }
       break;
     case IOB_OP_OR:
       for (size_t i = 0; i < n; i++) {
-        dst[i] |= mask[j];
+        dst[i] = (uint8_t)(dst[i] | mask[j]);
         if (++j == m) j = 0;
       }
       break;
     default:
       for (size_t i = 0; i < n; i++) {
-        dst[i] ^= mask[j];
+        dst[i] = (uint8_t)(dst[i] ^ mask[j]);
         if (++j == m) j = 0;
       }
       break;
@@ -1055,8 +1059,15 @@ static sp_IOBuffer *iob_bitop_ip(sp_IOBuffer *b, sp_RbVal otherv, int op) {
   int64_t n = b->size;
   if (n <= 0) return b;
   size_t un = (size_t)n, um = (size_t)o->size;
+  sp_IOBuffer *rb = b->source ? b->source : b;
+  sp_IOBuffer *ro = o->source ? o->source : o;
+  /* Two file mappings can alias the same underlying bytes at distinct virtual
+     addresses when the destination writes through a MAP_SHARED mapping
+     (including when the mask is an untouched MAP_PRIVATE view of the same
+     file). */
+  int shared_alias = rb->map_base != NULL && (rb->flags & SP_IOB_SHARED) && ro->map_base != NULL;
   uintptr_t ua = (uintptr_t)pa, ub = (uintptr_t)pb;
-  if (ua < ub ? ub - ua >= un : ua - ub >= um)
+  if (!shared_alias && (ua < ub ? ub - ua >= un : ua - ub >= um))
     iob_bitop_ip_disjoint(pa, pb, un, um, op);
   else
     iob_bitop_ip_overlap(pa, pb, un, um, op);

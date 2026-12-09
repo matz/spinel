@@ -2518,6 +2518,13 @@ static inline void sp_poly_comb_reserve(sp_PolyArray *out, sp_int est) {
   }
 }
 
+static inline sp_int sp_poly_comb_total_k(sp_int base, sp_int k) {
+  if ((uintmax_t)k > SIZE_MAX / sizeof(sp_RbVal) || base > INTPTR_MAX - k) sp_oom_die();
+  sp_int total_k = base + k;
+  if ((uintmax_t)total_k > SIZE_MAX / sizeof(sp_RbVal)) sp_oom_die();
+  return total_k;
+}
+
 void sp_poly_combination_recur(sp_PolyArray *src, sp_int start, sp_int k, sp_PolyArray *acc, sp_PolyArray *out) {
   SP_GC_ROOT(src); SP_GC_ROOT(acc); SP_GC_ROOT(out);
   if (!src || !out || k < 0) return;
@@ -2529,8 +2536,8 @@ void sp_poly_combination_recur(sp_PolyArray *src, sp_int start, sp_int k, sp_Pol
   sp_int n = src->len;
   if (start < 0 || start > n || k > n - start) return;
   if (out->frozen) { sp_raise_frozen_array_at(out, SP_BUILTIN_POLY_ARRAY); return; }
+  sp_int total_k = sp_poly_comb_total_k(base, k);
   sp_poly_comb_reserve(out, sp_comb_binom_cap(n - start, k));
-  sp_int total_k = base + k;
   sp_RbVal buf_sb[64];
   sp_RbVal *buf = total_k <= 64 ? buf_sb : (sp_RbVal *)malloc(sizeof(sp_RbVal) * (size_t)total_k);
   if (!buf) sp_oom_die();
@@ -2550,8 +2557,8 @@ void sp_poly_repeated_combination_recur(sp_PolyArray *src, sp_int start, sp_int 
   sp_int n = src->len;
   if (start < 0 || start >= n) return;
   if (out->frozen) { sp_raise_frozen_array_at(out, SP_BUILTIN_POLY_ARRAY); return; }
+  sp_int total_k = sp_poly_comb_total_k(base, k);
   sp_poly_comb_reserve(out, sp_comb_rcomb_cap(n - start, k));
-  sp_int total_k = base + k;
   sp_RbVal buf_sb[64];
   sp_RbVal *buf = total_k <= 64 ? buf_sb : (sp_RbVal *)malloc(sizeof(sp_RbVal) * (size_t)total_k);
   if (!buf) sp_oom_die();
@@ -2571,6 +2578,7 @@ void sp_poly_permutation_recur(sp_PolyArray *src, sp_int k, sp_IntArray *used, s
   sp_int n = src->len;
   if (k > n) return;
   if (out->frozen) { sp_raise_frozen_array_at(out, SP_BUILTIN_POLY_ARRAY); return; }
+  sp_int total_k = sp_poly_comb_total_k(base, k);
   uint8_t used_sb[256];
   uint8_t *ubuf = n <= 256 ? used_sb : (uint8_t *)malloc((size_t)n);
   if (!ubuf) sp_oom_die();
@@ -2585,7 +2593,6 @@ void sp_poly_permutation_recur(sp_PolyArray *src, sp_int k, sp_IntArray *used, s
     return;
   }
   sp_poly_comb_reserve(out, sp_comb_perm_cap(avail, k));
-  sp_int total_k = base + k;
   sp_RbVal buf_sb[64];
   sp_RbVal *buf = total_k <= 64 ? buf_sb : (sp_RbVal *)malloc(sizeof(sp_RbVal) * (size_t)total_k);
   if (!buf) {
@@ -2609,8 +2616,8 @@ void sp_poly_repeated_permutation_recur(sp_PolyArray *src, sp_int k, sp_PolyArra
   sp_int n = src->len;
   if (n <= 0) return;
   if (out->frozen) { sp_raise_frozen_array_at(out, SP_BUILTIN_POLY_ARRAY); return; }
+  sp_int total_k = sp_poly_comb_total_k(base, k);
   sp_poly_comb_reserve(out, sp_comb_rperm_cap(n, k));
-  sp_int total_k = base + k;
   sp_RbVal buf_sb[64];
   sp_RbVal *buf = total_k <= 64 ? buf_sb : (sp_RbVal *)malloc(sizeof(sp_RbVal) * (size_t)total_k);
   if (!buf) sp_oom_die();
@@ -6089,6 +6096,7 @@ sp_PtrArray *sp_IntArray_repeated_combination(sp_IntArray *a, sp_int k) {
     return out;
   }
   if (n == 0) return sp_PtrArray_new();
+  if ((uintmax_t)k > SIZE_MAX / sizeof(sp_oint)) sp_oom_die();
   sp_int est = sp_comb_rcomb_cap(n, k);
   sp_PtrArray *out = sp_PtrArray_new_cap(est); SP_GC_ROOT(out);
   if (!a->nilbits) {
@@ -6117,6 +6125,7 @@ sp_PtrArray *sp_IntArray_repeated_permutation(sp_IntArray *a, sp_int k) {
     return out;
   }
   if (n == 0) return sp_PtrArray_new();
+  if ((uintmax_t)k > SIZE_MAX / sizeof(sp_oint)) sp_oom_die();
   sp_int est = sp_comb_rperm_cap(n, k);
   sp_PtrArray *out = sp_PtrArray_new_cap(est); SP_GC_ROOT(out);
   if (!a->nilbits) {

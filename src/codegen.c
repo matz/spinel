@@ -21029,6 +21029,15 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  sp_obj_to_ary_fn = sp_obj_to_ary;\n");
   if (obj_dig_any(c))
     buf_puts(b, "  sp_obj_dig_fn = sp_obj_dig;\n");
+  /* the global of a $stdout or $stderr the program assigns, which a spawn
+     flushes (sp_flush_std_streams) */
+  for (int k = 0; k < 2; k++) {
+    const char *rn = comp_resolve_gvar(c, k ? "stderr" : "stdout");
+    LocalVar *sv = rn ? comp_gvar(c, rn) : NULL;
+    if (!sv || (sv->type != TY_IO && sv->type != TY_POLY)) continue;
+    buf_printf(b, "  sp_std_%s_slot = (void *)&gv_%s; sp_std_%s_boxed = %d;\n", k ? "err" : "out", rn, k ? "err" : "out",
+               sv->type == TY_POLY);
+  }
   if (obj_deconstruct_any(c)) {
     buf_puts(b, "  sp_obj_deconstruct_fn = sp_obj_deconstruct;\n");
     buf_puts(b, "  sp_obj_is_data_fn = sp_obj_is_data;\n");

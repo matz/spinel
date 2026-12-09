@@ -3416,6 +3416,10 @@ TyKind an_subclass_dispatch_ret(Compiler *c, int id, const char *name) {
        so the answer is boxed there: an Integer typed here would go stale,
        a block parameter fed by it kept Integer) */
     if (kr == TY_INT && g_promote_mode) return TY_POLY;
+    /* (an Integer arm beside a Bignum one joins to the Bignum, and the
+       dispatch's arms store their answers as they are: the Integer's would
+       go into the Bignum slot unconverted) */
+    if (r != TY_UNKNOWN && r != kr && (r == TY_BIGINT || kr == TY_BIGINT)) return TY_POLY;
     r = r == TY_UNKNOWN ? kr : ty_unify(r, kr);
   }
   return r == TY_UNKNOWN ? TY_POLY : r;

@@ -78,3 +78,20 @@ p Holder.new(Circle.new(1)).put("str")
 p Holder.new(Square.new(1)).put(3.5)
 p hs.map(&:safe_area)
 p [Holder.new(Circle.new(1)), Holder.new(Square.new(2))].map { |h| yield_maybe(h) { |v| v } }
+
+# an Integer answer beside a Bignum one: each answer as it is
+class Gauge; end
+class Small < Gauge
+  def level(k) = k
+end
+class Huge < Gauge
+  def level(k) = 1208925819614629174706176 + k
+end
+class GaugeBox
+  # @rbs @g: Gauge
+
+  attr_reader :g
+
+  def initialize(g) = @g = g
+end
+p GaugeBox.new(Small.new).g.level(1), GaugeBox.new(Huge.new).g.level(1)

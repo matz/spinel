@@ -104,11 +104,19 @@ static int fmt_binary_emit(const char *spec, size_t sl, char conv, int neg, int 
     else break;
   }
   int width = 0;
-  for (; i < sl && spec[i] >= '0' && spec[i] <= '9'; i++) width = (width * 10) + (spec[i] - '0');
+  for (; i < sl && spec[i] >= '0' && spec[i] <= '9'; i++) {
+    int d = spec[i] - '0';
+    if (width > (INT_MAX - d) / 10) return 0;
+    width = (width * 10) + d;
+  }
   int prec = -1;
   if (i < sl && spec[i] == '.') {
     i++; prec = 0;
-    for (; i < sl && spec[i] >= '0' && spec[i] <= '9'; i++) prec = (prec * 10) + (spec[i] - '0');
+    for (; i < sl && spec[i] >= '0' && spec[i] <= '9'; i++) {
+      int d = spec[i] - '0';
+      if (prec > (INT_MAX - d) / 10) return 0;
+      prec = (prec * 10) + d;
+    }
   }
   int twos = neg && !f_plus && !f_space;
   /* precision: minimum digit count. The ".." body counts as 2 toward it and pads
@@ -128,7 +136,7 @@ static int fmt_binary_emit(const char *spec, size_t sl, char conv, int neg, int 
   char prefix0 = 0, prefix1 = 0;
   if (f_hash && base == 8) {
     if (!twos) {
-      if (dn0 + t2 == 0) oct_zero = 1;
+      if (dn0 == 0 && t2 == 0) oct_zero = 1;
       else if ((t2 ? padc : digits0[0]) != '0') prefix0 = '0';
     }
   }
@@ -137,41 +145,58 @@ static int fmt_binary_emit(const char *spec, size_t sl, char conv, int neg, int 
     prefix1 = (base == 2) ? (upper ? 'B' : 'b') : (upper ? 'X' : 'x');
   }
   int head = (sign ? 1 : 0) + (prefix0 ? (prefix1 ? 2 : 1) : 0) + (twos ? 2 : 0);
-  int bn = head + t2 + dn0 + oct_zero;
-  char *body = (char *)malloc((size_t)bn + 1);
+  size_t bn_u = (size_t)head + (size_t)t2 + (size_t)dn0 + (size_t)oct_zero;
+  if (bn_u > (size_t)INT_MAX) return 0;
+  int bn = (int)bn_u;
+  char body_sb[128];
+  char *body = (bn_u < sizeof(body_sb)) ? body_sb : (char *)malloc(bn_u + 1);
   if (!body) return 0;
   int b = 0;
   if (sign) body[b++] = sign;
   if (prefix0) { body[b++] = prefix0; if (prefix1) body[b++] = prefix1; }
   if (twos) { body[b++] = '.'; body[b++] = '.'; }
-  for (int k = 0; k < t2; k++) body[b++] = padc;
-  for (int k = 0; k < dn0; k++) body[b++] = digits0[k];
+  if (t2 > 0) { memset(body + b, padc, (size_t)t2); b += t2; }
+  if (dn0 > 0) { memcpy(body + b, digits0, (size_t)dn0); b += dn0; }
   if (oct_zero) body[b++] = '0';
 
   int o = 0;
   int pad = width - bn;
+  int cap = (osz > (size_t)INT_MAX) ? INT_MAX : (int)osz;
   if (pad > 0 && !f_minus && f_zero) {
     /* zero-pad: emit sign/prefix/".." first, then fill, then the rest. A two's-
        complement body fills with the sign digit; signed magnitude with 0. */
     char fillc = twos ? topd : '0';
-    for (int k = 0; k < head && o < (int)osz; k++) out[o++] = body[k];
-    for (int k = 0; k < pad && o < (int)osz; k++) out[o++] = fillc;
-    for (int k = head; k < bn && o < (int)osz; k++) out[o++] = body[k];
+    int n1 = head < cap - o ? head : cap - o;
+    if (n1 > 0) { memcpy(out + o, body, (size_t)n1); o += n1; }
+    int n2 = pad < cap - o ? pad : cap - o;
+    if (n2 > 0) { memset(out + o, fillc, (size_t)n2); o += n2; }
+    int rem = bn - head;
+    int n3 = rem < cap - o ? rem : cap - o;
+    if (n3 > 0) { memcpy(out + o, body + head, (size_t)n3); o += n3; }
   }
   else {
-    if (pad > 0 && !f_minus) for (int k = 0; k < pad && o < (int)osz; k++) out[o++] = ' ';
-    for (int k = 0; k < bn && o < (int)osz; k++) out[o++] = body[k];
-    if (pad > 0 && f_minus) for (int k = 0; k < pad && o < (int)osz; k++) out[o++] = ' ';
+    if (pad > 0 && !f_minus) {
+      int np = pad < cap - o ? pad : cap - o;
+      if (np > 0) { memset(out + o, ' ', (size_t)np); o += np; }
+    }
+    int nb = bn < cap - o ? bn : cap - o;
+    if (nb > 0) { memcpy(out + o, body, (size_t)nb); o += nb; }
+    if (pad > 0 && f_minus) {
+      int np = pad < cap - o ? pad : cap - o;
+      if (np > 0) { memset(out + o, ' ', (size_t)np); o += np; }
+    }
   }
-  free(body);
+  if (body != body_sb) free(body);
   return o;
 }
 
 int sp_fmt_binary(const char *spec, size_t sl, char conv, long long val,
                   char *out, size_t osz) {
-  int base = (conv == 'o') ? 8 : (conv == 'x' || conv == 'X') ? 16 : 2;
+  unsigned shift = (conv == 'o') ? 3u : (conv == 'x' || conv == 'X') ? 4u : 1u;
+  unsigned mask = (1u << shift) - 1u;
   int upper = (conv == 'X' || conv == 'B');
-  char topd = (char)(base == 8 ? '7' : base == 2 ? '1' : (upper ? 'F' : 'f'));
+  const char *dtab = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+  char topd = dtab[mask];
   int f_plus = 0, f_space = 0;
   for (size_t i = 1; i < sl; i++) {
     if (spec[i] == '+') f_plus = 1;
@@ -187,12 +212,11 @@ int sp_fmt_binary(const char *spec, size_t sl, char conv, long long val,
     /* the digits that differ from the infinite run of sign digits, plus one
        leading sign digit: -255 in base 16 is "..f01" */
     char t[72]; int tn = 0;
-    long long w = val;
-    while (w != -1 && tn < (int)sizeof t) {
-      long long d = w % base;
-      if (d < 0) d += base;
-      t[tn++] = (char)(d < 10 ? '0' + d : (upper ? 'A' : 'a') + (d - 10));
-      w = (w - d) / base;
+    unsigned long long u = (unsigned long long)val;
+    unsigned long long hi_ones = ~0ULL << ((sizeof(unsigned long long) * 8) - shift);
+    while (u != ~0ULL && tn < (int)sizeof t) {
+      t[tn++] = dtab[u & mask];
+      u = (u >> shift) | hi_ones;
     }
     digits[dn++] = topd;
     while (tn) digits[dn++] = t[--tn];
@@ -201,9 +225,10 @@ int sp_fmt_binary(const char *spec, size_t sl, char conv, long long val,
     /* signed magnitude: |val| in the base. 0 has no significant digits. */
     unsigned long long mag = neg ? (unsigned long long)(-(val + 1)) + 1 : (unsigned long long)val;
     char t[72]; int tn = 0;
-    while (mag) { int d = (int)(mag % (unsigned)base);
-                  t[tn++] = (char)(d < 10 ? '0' + d : (upper ? 'A' : 'a') + (d - 10));
-                  mag /= (unsigned)base; }
+    while (mag) {
+      t[tn++] = dtab[mag & mask];
+      mag >>= shift;
+    }
     while (tn) digits[dn++] = t[--tn];
   }
   /* 0 has no significant digits: a single '0' only where the precision is
@@ -2021,10 +2046,21 @@ sp_int sp_str_sum_bits(const char *s, sp_int bits) {
   return (bits <= 0 || bits >= (sp_int)(sizeof(sp_int) * 8)) ? acc : (acc & ((((sp_int)1) << bits) - 1));
 }
 
-const char *sp_str_splice_at(const char *s, sp_int from, sp_int n, const char *val, int range_form) {SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(val);
-  if (!s) s = "";
-  if (!val) val = "";
-  sp_int len = (sp_int)sp_str_length(s);
+const char *sp_str_splice_at(const char *s, sp_int from, sp_int n, const char *val, int range_form) {
+  SP_GC_ROOT_STR(s);
+  SP_GC_ROOT_STR(val);
+  if (!s) s = sp_str_empty;
+  if (!val) val = sp_str_empty;
+  size_t bl;
+  int fixed = sp_str_fixed_width(s, &bl);
+  sp_int len;
+  if (fixed) {
+    len = (sp_int)bl;
+  } else {
+    bl = sp_str_byte_len(s);
+    len = sp_str_length(s);
+    if (bl == (size_t)len) fixed = 1;
+  }
   if (n < 0) { sp_raise_cls("IndexError", sp_sprintf("negative length %lld", (long long)n)); return s; }
   sp_int from0 = from;
   if (from < 0) from += len;
@@ -2033,22 +2069,51 @@ const char *sp_str_splice_at(const char *s, sp_int from, sp_int n, const char *v
     else sp_raise_cls("IndexError", sp_sprintf("index %lld out of string", (long long)from0));
     return s;
   }
-  if (from + n > len) n = len - from;
-  /* Root each piece as soon as it exists. As one nested expression, whichever
-     argument C evaluates first sits in an unrooted temporary while the other
-     one allocates -- sp_str_sub_range and sp_str_concat both do -- since
-     sp_str_concat roots its parameters only once entered, and by then both are
-     already computed. A collection in that window frees the piece still in
-     flight, and the splice reads it back: the result takes its length from
-     recycled memory, or faults where the allocator had already returned the
-     span to the OS. */
-  const char *head = sp_str_sub_range(s, 0, from);
-  SP_GC_ROOT_STR(head);
-  const char *tail = sp_str_sub_range(s, from + n, len - from - n);
-  SP_GC_ROOT_STR(tail);
-  const char *pre = sp_str_concat(head, val);
-  SP_GC_ROOT_STR(pre);
-  return sp_str_concat(pre, tail);
+  if (n > len - from) n = len - from;
+  size_t b0, b1;
+  if (fixed || sp_str_is_binary(s)) {
+    b0 = (size_t)from;
+    b1 = b0 + (size_t)n;
+  } else if (from == len) {
+    b0 = bl;
+    b1 = bl;
+  } else {
+    size_t bp = 0;
+    sp_int rem = from;
+    while (rem > 0 && bp < bl) { bp += sp_utf8_unit_len(s + bp, bl - bp); rem--; }
+    b0 = bp;
+    if (from + n == len) {
+      b1 = bl;
+    } else {
+      rem = n;
+      while (rem > 0 && bp < bl) { bp += sp_utf8_unit_len(s + bp, bl - bp); rem--; }
+      b1 = bp;
+    }
+  }
+  size_t vlen = sp_str_byte_len(val);
+  size_t tlen = bl - b1;
+  int sb = sp_str_is_binary(s);
+  int vb = sp_str_is_binary(val);
+  int res_bin = sb;
+  if (sb != vb) {
+    /* Fold encoding across kept slices head = s[0..b0), tail = s[b1..bl), and
+       val = val[0..vlen) without inspecting the removed middle s[b0..b1),
+       reporting the receiver encoding sb first on incompatibility. */
+    res_bin = sp_str_enc_step(sb, s, b0, val, vlen, vb);
+    if (res_bin != sb)
+      res_bin = sp_str_enc_step(sb, s + b1, tlen, val, vlen, vb);
+  }
+  if (vlen > SIZE_MAX - b0 || tlen > SIZE_MAX - (b0 + vlen)) {
+    sp_raise_cls("ArgumentError", "string sizes too big");
+    return s;
+  }
+  size_t total = b0 + vlen + tlen;
+  char *r = sp_str_alloc(total);
+  if (b0) memcpy(r, s, b0);
+  if (vlen) memcpy(r + b0, val, vlen);
+  if (tlen) memcpy(r + b0 + vlen, s + b1, tlen);
+  if (res_bin) sp_str_mark_binary(r);
+  return r;
 }
 
 sp_int sp_poly_cmp_int_arrays(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {
@@ -3282,6 +3347,13 @@ static int sp_File_tail_incomplete(const unsigned char *s, size_t len) {
   return need > back + 1;
 }
 
+/* Worker-local reusable scratch buffer for synchronous stdio getdelim reads
+   in sp_File_gets_sep. Ownership is taken into stack locals before calling
+   getdelim and returned afterward if cap <= 65536, so re-entrancy, signals,
+   and giant lines never alias or pin memory. */
+static SP_TLS char *sp_gets_tls_buf = NULL;
+static SP_TLS size_t sp_gets_tls_cap = 0;
+
 const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool chomp) {SP_GC_ROOT(f);SP_GC_ROOT_STR(sep);
   SP_IO_OPEN(f);
   sp_io_check_readable(f);
@@ -3292,33 +3364,56 @@ const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool 
   int para = sep && sep[0] == '\0' && sp_str_byte_len(sep) == 0;
   if (para) sep = "\n\n";
   size_t sl = para ? 2 : sp_str_byte_len(sep);
-  /* fast path: the default "\n" separator with no limit reads via getline
-     (the byte-wise loop below costs a call per character). getline answers
-     the line whole, however long, with its byte count, so a NUL inside it
-     neither ends the line nor drops what follows, and its buffer is on the
-     heap, off the 64KB fiber stack. */
-  if (sl == 1 && sep[0] == '\n' && limit <= 0) {
-    char *buf = NULL;
-    size_t bcap = 0;
-    ssize_t got = sp_io_getline(f, &buf, &bcap);
-    if (got < 0) { free(buf); return NULL; }
-    size_t n = (size_t)got;
-    /* chomp takes the "\r\n" of a line as well as its "\n" */
-    if (chomp && n && buf[n - 1] == '\n') { n--; if (n && buf[n - 1] == '\r') n--; }
-    char *r = sp_str_alloc(n);
-    memcpy(r, buf, n); r[n] = 0;
-    free(buf);
-    sp_str_set_len(r, n);
-    if (sp_File_reads_binary(f)) sp_str_mark_binary(r);   /* a socket's line is BINARY */
+  int bin = sp_File_reads_binary(f);
+  /* fast path: any single-byte separator that cannot collide with a UTF-8
+     continuation byte, with no limit, reads via getdelim (or directly from
+     own_buf) instead of fgetc per byte. getdelim answers the line whole,
+     however long, with its byte count, so a NUL inside it neither ends the
+     line nor drops what follows. */
+  if (sl == 1 && limit <= 0 && (bin || ((unsigned char)sep[0] & 0xC0) != 0x80)) {
+    int delim = (unsigned char)sep[0];
+    char *r;
+    if (f->own_buf) {
+      r = sp_io_rbuf_getdelim_str(f, delim, chomp);
+      if (!r) return NULL;
+    } else {
+      char *buf = sp_gets_tls_buf;
+      size_t bcap = sp_gets_tls_cap;
+      sp_gets_tls_buf = NULL;
+      sp_gets_tls_cap = 0;
+      ssize_t got = sp_io_getdelim(f, &buf, &bcap, delim);
+      if (got < 0) {
+        if (buf) {
+          if (bcap <= 65536 && !sp_gets_tls_buf) { sp_gets_tls_buf = buf; sp_gets_tls_cap = bcap; }
+          else free(buf);
+        }
+        return NULL;
+      }
+      size_t n = (size_t)got;
+      /* chomp strips the delimiter, and for "\n" strips a preceding "\r" too */
+      if (chomp && n && (unsigned char)buf[n - 1] == (unsigned char)delim) {
+        n--;
+        if (delim == '\n' && n && buf[n - 1] == '\r') n--;
+      }
+      r = sp_str_alloc(n);
+      if (n) memcpy(r, buf, n);
+      if (bcap <= 65536 && !sp_gets_tls_buf) { sp_gets_tls_buf = buf; sp_gets_tls_cap = bcap; }
+      else free(buf);
+    }
+    if (bin) sp_str_mark_binary(r);   /* a socket's line is BINARY */
     f->lineno++;
     return r;
   }
-  size_t cap = 256, len = 0;
-  /* the collector's memory: a read below can raise or park (a handle with
-     its own buffer, sp_io_rbuf_fill), and a raise would not come back to
-     free a malloc'd one */
-  char *buf = sp_str_alloc(cap);
-  SP_GC_ROOT_STR(buf);
+  /* Fiber-local stack buffer for short lines, spilling to GC-managed memory
+     only when a line exceeds sizeof(sb) - 2: a read below can raise or park
+     (sp_io_rbuf_fill), and a raise would not come back to free a malloc'd
+     buffer, while a fiber-local stack buffer is safe across parks and avoids
+     upfront GC allocations on short records and EOF. */
+  char sb[256];
+  char *gbuf = NULL;
+  SP_GC_ROOT_STR(gbuf);
+  char *buf = sb;
+  size_t cap = sizeof(sb), len = 0;
   int ch;
   /* a paragraph does not start with blank lines */
   if (para) {
@@ -3328,12 +3423,19 @@ const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool 
   int ended = 0, extra = 16;
   sp_int lim = limit;
   while ((ch = sp_io_getc(f)) != EOF) {
-    if (len + 2 > cap) { char *nb = sp_str_alloc(cap * 2); memcpy(nb, buf, len); buf = nb; cap *= 2; }
+    if (len + 2 > cap) {
+      size_t nc = cap * 2;
+      char *nb = sp_str_alloc(nc);
+      memcpy(nb, buf, len);
+      gbuf = nb;
+      buf = nb;
+      cap = nc;
+    }
     buf[len++] = (char)ch;
     /* the separator ends the line where it is matched whole, and not where
        it would start inside a character (on a continuation byte) */
     if (sl && (unsigned char)ch == (unsigned char)sep[sl - 1] && len >= sl &&
-        (sp_File_reads_binary(f) || !(((unsigned char)buf[len - sl] & 0xC0) == 0x80 && len > sl)) &&
+        (bin || !(((unsigned char)buf[len - sl] & 0xC0) == 0x80 && len > sl)) &&
         memcmp(buf + len - sl, sep, sl) == 0) { ended = 1; break; }
     /* the limit cuts the line wherever it falls (CRuby 4.0.9; 4.0.7's
        getline let a byte that could end a longer separator pass it
@@ -3341,7 +3443,7 @@ const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool 
     if (lim > 0 && (sp_int)len == lim) {
       /* as CRuby's getline: a limit that falls inside a character reads on to
          its end (by up to 16 bytes) */
-      if (extra > 0 && !sp_File_reads_binary(f) && sp_File_tail_incomplete((const unsigned char *)buf, len)) { lim = (sp_int)len + 1; extra--; continue; }
+      if (extra > 0 && !bin && sp_File_tail_incomplete((const unsigned char *)buf, len)) { lim = (sp_int)len + 1; extra--; continue; }
       break;
     }
   }
@@ -3356,9 +3458,8 @@ const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool 
     if (sl == 1 && sep[0] == '\n' && len && buf[len - 1] == '\r') len--;
   }
   char *r = sp_str_alloc(len);
-  memcpy(r, buf, len); r[len] = 0;
-  sp_str_set_len(r, len);
-  if (sp_File_reads_binary(f)) sp_str_mark_binary(r);
+  if (len) memcpy(r, buf, len);
+  if (bin) sp_str_mark_binary(r);
   f->lineno++;
   return r;
 }

@@ -10967,7 +10967,7 @@ static void emit_proc_ie_self(Compiler *c, int ie_mark, int ie_cls, int rself, i
      self use is all in nested blocks: its function declares no _sp_rself,
      so a nested block inlined into it reads the self it captured */
   if (rself != 1) { g_ie_rself_on = 0; return; }
-  if (g_rself_default_boxed) { buf_printf(pb, "    sp_bool _sp_rself_bound = sp_ie_rself_bound(); (void)_sp_rself_bound;\n    sp_RbVal _sp_rself = sp_ie_rself(((_proc_cap_%s *)_cap)->__rself_dflt); (void)_sp_rself;\n", g_rself_default_boxed_pid); return; }
+  if (g_rself_default_boxed) { buf_printf(pb, "    sp_bool _sp_rself_bound = sp_ie_rself_bound(); (void)_sp_rself_bound;\n    sp_RbVal _sp_rself = sp_ie_rself(((_proc_cap_%s *)_cap)->__rself_dflt); (void)_sp_rself;\n", g_rself_default_boxed_pid); g_ie_rself_on = 1; return; }
   Buf rb; memset(&rb, 0, sizeof rb);
   g_ie_rself_on = 0;
   emit_boxed(c, (int)nt_int(c->nt, body, "ie_rself_at", 0) - 1, &rb);
@@ -11387,6 +11387,10 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      it takes the receiver it is handed, as a block of another class does. */
   int ie_body = ie_class_of(c, body);
   int ie_mark = ie_body == ie_class_of(c, create) && ie_own_class_of(c, body) != ie_body ? -1 : ie_body;
+  /* (the block of a call split by class, handed to a class's own
+     instance_exec: it reads its self at run time, ie_own_split_blocks) */
+  int own_proc = is_block_node && nt_int(nt, create, "ie_own_proc", 0);
+  if (own_proc) ie_mark = -1;
   if (ie_mark < -1) unsupported(c, create, "proc run by instance_eval on more than one class");
   int ie_cls = ie_mark >= 0 && proc_uses_self(c, create, body, ie_mark) ? ie_mark : -1;
   int rself = ie_mark < 0 && body >= 0 ? (int)nt_int(nt, body, "ie_rself_lit", 0) : 0, sv_rself_on = g_ie_rself_on;
@@ -11415,13 +11419,16 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      another runtime-self body runs on), so it is taken there into the
      capture rather than spelled in the proc's own function. */
   Buf rself_src; memset(&rself_src, 0, sizeof rself_src);
-  if (rself == 1 && !cap_self && !ie_rb && !ie_fb && !cap_cls && !(bs && bs->is_cmethod)) {
+  if (rself == 1 && (own_proc || (!cap_self && !ie_rb && !ie_fb && !cap_cls && !(bs && bs->is_cmethod)))) {
     int sv_on = g_ie_rself_on; g_ie_rself_on = 0;
     if (sv_rself_on) buf_puts(&rself_src, "_sp_rself");
+    /* (a split call's block: the self of the call, which the body's own
+       self node, marked for the receiver, does not read) */
+    else if (own_proc) emit_call_self_boxed(c, create, &rself_src);
     else emit_boxed(c, (int)nt_int(nt, body, "ie_rself_at", 0) - 1, &rself_src);
     g_ie_rself_on = sv_on;
   }
-  int rself_boxed = rself_src.p && g_self && (sv_rself_on || text_names_ident(rself_src.p, g_self));
+  int rself_boxed = rself_src.p && (own_proc || (g_self && (sv_rself_on || text_names_ident(rself_src.p, g_self))));
   const char *self_cls = cap_self ? c->classes[scls].c_name : NULL;
   /* a reopened Integer's, Float's, Symbol's or true/false/nil's self is a
      scalar (emit_method_signature): captured by value, with nothing to mark */
@@ -11600,7 +11607,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   if (ie_cls < 0 && !ie_rb && bs && bs->class_id >= 0 && bs->is_cmethod)
     g_self = proc_cmethod_self(c, bs, cm_self_p, sizeof cm_self_p);
   /* (a runtime-self body with no self of its own runs on the runtime's) */
-  if (rself_boxed && ie_cls < 0 && !(bs && bs->class_id >= 0 && bs->is_cmethod)) g_self = "_sp_rself";
+  if (rself_boxed && ie_cls < 0 && (own_proc || !(bs && bs->class_id >= 0 && bs->is_cmethod))) g_self = "_sp_rself";
   if (ie_cls >= 0) g_ie_class_id = ie_cls;
   int bs_moved = ie_cls >= 0 && sv_bcls >= 0;
   if (bs_moved) { comp_scope_move_begin(c, (int)(bs - c->scopes)); { bs->class_id = ie_cls; comp_touch_scope_shape(c, bs->idx); } { bs->is_cmethod = 0; comp_touch_scope_shape(c, bs->idx); } }
@@ -12187,7 +12194,9 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   /* (nor a block the compiler wrote, a Hash's `&h`: it has no line) */
   int stamp = proc_source_location_asked(c) && !proc_literal_is_symbol(c->nt, create) && proc_literal_line(c->nt, create) > 0;
   if (stamp) buf_puts(b, "sp_proc_at(");
-  if (ie_mark >= 0 || rself) buf_puts(b, "({ sp_Proc *_pie = ");
+  /* (a split call's block that reads no self: bound to any receiver, -3) */
+  int own_free = own_proc && !rself;
+  if (ie_mark >= 0 || rself || own_free) buf_puts(b, "({ sp_Proc *_pie = ");
   /* the maker's self, for #binding.receiver (proc_binding_selves): boxed
      once the proc holds a root, so a value self's box is not swept by the
      proc's own allocation */
@@ -12257,7 +12266,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     buf_puts(b, "); })");
     free(st.p);
   }
-  if (ie_mark >= 0 || rself) buf_printf(b, "; _pie->ie_cls = %d; _pie; })", ie_mark >= 0 ? ie_mark + 1 : -rself);
+  if (ie_mark >= 0 || rself || own_free) buf_printf(b, "; _pie->ie_cls = %d; _pie; })", ie_mark >= 0 ? ie_mark + 1 : own_free ? -3 : -rself);
   if (stamp) {
     buf_puts(b, ", ");
     emit_node_file_as_source(c, create, b);   /* the string __FILE__ is in that file */

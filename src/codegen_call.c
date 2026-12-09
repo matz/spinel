@@ -1073,13 +1073,18 @@ int emit_ie_proc(Compiler *c, int id, int recv, int self_cls, int blk, int tramp
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "if (!_t%d) sp_raise_cls(\"%s\", \"%s\");\n", tp, exec ? "LocalJumpError" : "ArgumentError",
              exec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
+  /* (a Proc reading its self at run time, a split call's block handed to
+     this method, ie_own_split_blocks: the receiver is bound as that self) */
+  int rs = c->an.ie_own_procs;
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "if (_t%d->ie_cls != -1 && !sp_class_le_ids(%d, (int)_t%d->ie_cls - 1)) sp_raise_cls(\"NotImplementedError\", "
-             "\"instance_eval of a proc spinel could not trace to %s\");\n", tp, rc, tp, class_ruby_name(c, rc));
+  buf_printf(g_pre, "if (_t%d->ie_cls != -1 && ", tp);
+  if (rs) buf_printf(g_pre, "_t%d->ie_cls != -3 && ", tp);
+  buf_printf(g_pre, "!sp_class_le_ids(%d, (int)_t%d->ie_cls - 1)) sp_raise_cls(\"NotImplementedError\", "
+             "\"instance_eval of a proc spinel could not trace to %s\");\n", rc, tp, class_ruby_name(c, rc));
   char self[24];
   snprintf(self, sizeof self, "_t%d", ts);
   /* (a literal that reads its self at run time takes the receiver boxed:
-     ie_two_selves) */
+     ie_two_selves, ie_own_split_blocks) */
   Buf ref; memset(&ref, 0, sizeof ref);
   buf_printf(&ref, "(_t%d->ie_cls == -1 ? sp_ie_bind(_t%d, ", tp, tp);
   emit_boxed_text(c, rt, self, &ref);

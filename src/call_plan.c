@@ -9408,6 +9408,99 @@ int cplan_class_row(Compiler *c, int id, int recv, const char *name) {
   return !((fl & BOPF_PRIVATE) && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && !nt_ignore_visibility(nt, id) && !nt_str(nt, id, "send_blind"));
 }
 
+/* See call_plan.h. */
+int cplan_ie_own_class(Compiler *c, int id, int k) {
+  const char *name = nt_str(c->nt, id, "name");
+  if (!name || !is_instance_eval_family(name) || k < 0 || k >= c->nclasses ||
+      is_builtin_reopen(c->classes[k].name) || comp_class_is_module(c, &c->classes[k])) return 0;
+  /* (a class the receiver's value cannot be an instance of has no arm) */
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv >= 0 && cls_fact_excludes(c, recv, k)) return 0;
+  MethodLookup ml = { .def_class = -1 };
+  return call_target(c, id, k, name, 0, &ml) >= 0 && ml.def_class >= 0 &&
+         !is_builtin_reopen(c->classes[ml.def_class].name);
+}
+/* The classes that can have an instance_eval or instance_exec of their own
+   (cplan_ie_own_cands): per name, made from the scopes of the name and the
+   classes' alias records, and kept while the classes, their shape (alias
+   records, parent links: comp_class_shape_gen), the scope count and the
+   shape of the scopes of the two names (scope_ie_gen) stand still. A scope
+   renamed away from a name leaves its class in the list, which
+   cplan_ie_own_class then turns down; the emitter's move of a block's
+   method (emit_proc_literal_here) is no scope of the names.
+   While the scope index is not frozen each question makes it again, as
+   an_scopes_named_first scans then: a pass renames a scope there. */
+static struct {
+  const Compiler *c;
+  int ncls, nsc, built;
+  unsigned gen, edit, shape;
+  int *ks[2], n[2];
+} g_ie_own;
+/* See call_plan.h. */
+const int *cplan_ie_own_cands(Compiler *c, const char *name, int *n) {
+  *n = 0;
+  if (!name || !is_instance_eval_family(name)) return NULL;
+  if (!g_ie_own.built || g_ie_own.c != c || g_ie_own.ncls != c->nclasses || g_ie_own.nsc != c->nscopes ||
+      g_ie_own.gen != comp_scope_index_gen() || g_ie_own.edit != c->scope_ie_gen ||
+      g_ie_own.shape != comp_class_shape_gen() || !comp_scope_index_is_frozen()) {
+    static const char *const names[2] = { "instance_eval", "instance_exec" };
+    char *mark = sp_xmalloc((size_t)c->nclasses + 1);
+    for (int w = 0; w < 2; w++) {
+      int all = 0, m = 0;
+      memset(mark, 0, (size_t)c->nclasses + 1);
+      for (int pass = 0; pass < 2 && !all; pass++) {
+        /* (pass 0: the method scopes of the name; pass 1: the aliases of it,
+           where the name resolves to another: comp_resolve_alias answers
+           the name itself for a class with no alias) */
+        int s = pass ? 0 : an_scopes_named_first(c, names[w]);
+        for (; !all && (pass ? s < c->nclasses : s >= 0); s = pass ? s + 1 : an_scopes_named_next(c, names[w], s)) {
+          int k = pass ? s : c->scopes[s].is_cmethod ? -1 : c->scopes[s].class_id;
+          if (k < 0 || k >= c->nclasses || (pass && sp_streq(comp_resolve_alias(c, k, names[w]), names[w]))) continue;
+          /* (a module's is its includers', which the parent links do not show: every class is asked) */
+          if (comp_class_is_module(c, &c->classes[k])) { all = 1; break; }
+          int nd = 0; const int *ds = comp_descendants(c, k, &nd);
+          mark[k] = 1;
+          for (int i = 0; i < nd; i++) mark[ds[i]] = 1;
+        }
+      }
+      free(g_ie_own.ks[w]);
+      g_ie_own.ks[w] = sp_xmalloc(sizeof(int) * ((size_t)c->nclasses + 1));
+      for (int k = 0; k < c->nclasses; k++) if (all || mark[k]) g_ie_own.ks[w][m++] = k;
+      g_ie_own.n[w] = m;
+    }
+    free(mark);
+    g_ie_own.c = c; g_ie_own.ncls = c->nclasses; g_ie_own.nsc = c->nscopes; g_ie_own.gen = comp_scope_index_gen();
+    g_ie_own.edit = c->scope_ie_gen; g_ie_own.shape = comp_class_shape_gen();
+    g_ie_own.built = 1;
+  }
+  int w = sp_streq(name, "instance_exec");
+  *n = g_ie_own.n[w];
+  return g_ie_own.ks[w];
+}
+/* See call_plan.h. */
+int cplan_ie_own_any(Compiler *c, int id, int *takes_block) {
+  int any = 0, nk = 0;
+  const int *ks = cplan_ie_own_cands(c, nt_str(c->nt, id, "name"), &nk);
+  if (takes_block) *takes_block = 0;
+  for (int q = 0; q < nk; q++) {
+    int k = ks[q];
+    if (!cplan_ie_own_class(c, id, k)) continue;
+    any = 1;
+    int mi = call_target(c, id, k, nt_str(c->nt, id, "name"), 0, NULL);
+    if (takes_block && mi >= 0 && (c->scopes[mi].blk_param || c->scopes[mi].yields)) *takes_block |= 1;
+    /* (a method that forwards all its arguments, or calls super, and has no
+       block parameter to be handed the block through: 2) */
+    else if (takes_block && mi >= 0 && c->scopes[mi].def_node >= 0 &&
+             (scope_local(&c->scopes[mi], "__fwd_0") || nt_subtree_has_kind(c->nt, c->scopes[mi].def_node, NK_SuperNode) ||
+              nt_subtree_has_kind(c->nt, c->scopes[mi].def_node, NK_ForwardingSuperNode))) *takes_block |= 2;
+  }
+  return any;
+}
+/* See call_plan.h. */
+int cplan_ie_poly_own(Compiler *c, int id) {
+  int takes = 0;
+  return nt_int(c->nt, id, "ie_own_split", 0) != 2 && cplan_ie_own_any(c, id, &takes) && !(takes & 2);
+}
 CvCtor cplan_cv_ctor_shape(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode) return CVC_NONE;

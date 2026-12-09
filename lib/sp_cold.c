@@ -1445,41 +1445,92 @@ sp_PolyArray *sp_math_lgamma(double x) {
    the initial capacity, so the common case is still one allocation and one
    fread. A failed read stops there and leaves its errno in *err (0 when the
    stream reached EOF), so the caller raises it under its own name. */
+#define SP_COLD_STR_MAX_LEN ((size_t)SP_STR_SIZE_MASK - sizeof(sp_str_hdr) - 2)
+
 const char *sp_slurp_stream_err(FILE *fp, int *err) {
   if (err) *err = 0;
   if (!fp) return &("\xff" "")[1];
-  /* a directory reads as EISDIR, as read(2) answers it. Asked first: the
-     end a seek reports for one is no size (ext4 answers its hash order's
-     end, near LONG_MAX), and the hint below would ask malloc for that */
-  { struct stat st;
-    if (err && fstat(fileno(fp), &st) == 0 && S_ISDIR(st.st_mode)) { *err = EISDIR; return &("\xff" "")[1]; } }
-  size_t cap = 8192;
-  long pos = ftell(fp);
-  if (pos >= 0 && fseek(fp, 0, SEEK_END) == 0) {
-    long end = ftell(fp);
-    if (fseek(fp, pos, SEEK_SET) != 0) { /* unseekable after all: start over */ }
-    if (end > pos) cap = (size_t)(end - pos) + 1;
+  /* One fstat covers both EISDIR (directory: ext4 seek end is near LONG_MAX)
+     and the size hint for regular files without 4 lseeks. */
+  struct stat st;
+  int have_st = (fstat(fileno(fp), &st) == 0);
+  if (have_st && S_ISDIR(st.st_mode)) {
+    if (err) *err = EISDIR;
+    return &("\xff" "")[1];
   }
-  char *buf = (char *)malloc(cap);
-  if (!buf) return &("\xff" "")[1];
-  size_t len = 0;
-  for (;;) {
-    if (len + 1 >= cap) {
-      size_t ncap = cap * 2;
-      char *nb = (char *)realloc(buf, ncap);
-      if (!nb) { free(buf); return &("\xff" "")[1]; }
-      buf = nb; cap = ncap;
+  char *buf = NULL;
+  SP_GC_ROOT_STR(buf);
+  size_t len = 0, cap = 0;
+  if (have_st && S_ISREG(st.st_mode)) {
+    off_t pos = ftello(fp);
+    if (pos >= 0 && st.st_size > pos) {
+      uint64_t rem = (uint64_t)(st.st_size - pos);
+      if (rem < SP_COLD_STR_MAX_LEN) {
+        size_t want = (size_t)rem + 1;
+        buf = sp_str_alloc(want);
+        size_t got = SP_SIG_BLOCKING(fread(buf, 1, want, fp));
+        if (got < want) {
+          int ferr = ferror(fp);
+          if (ferr && err) { int e = errno; if (e) { *err = e; return &("\xff" "")[1]; } }
+          if (got == 0) return sp_str_alloc(0);
+          if (got < want / 2) {
+            char *r = sp_str_alloc(got);
+            memcpy(r, buf, got);
+            return r;
+          }
+          buf[got] = 0;
+          sp_str_set_len(buf, got);
+          return buf;
+        }
+        len = got;
+        cap = want;
+      }
     }
-    size_t got = SP_SIG_BLOCKING(fread(buf + len, 1, cap - len - 1, fp));
-    len += got;
-    if (got == 0) { if (err && ferror(fp)) *err = errno; break; }
   }
-  char *r = sp_str_alloc(len);
-  if (len) memcpy(r, buf, len);
-  r[len] = 0;
-  sp_str_set_len(r, len);
-  free(buf);
-  return r;
+  if (!buf) {
+    char sb[4096];
+    size_t got = SP_SIG_BLOCKING(fread(sb, 1, sizeof(sb), fp));
+    if (got < sizeof(sb)) {
+      int ferr = ferror(fp);
+      if (ferr && err) { int e = errno; if (e) { *err = e; return &("\xff" "")[1]; } }
+      char *r = sp_str_alloc(got);
+      if (got) memcpy(r, sb, got);
+      return r;
+    }
+    cap = 8192;
+    buf = sp_str_alloc(cap);
+    memcpy(buf, sb, got);
+    len = got;
+  }
+  for (;;) {
+    if (len == cap) {
+      if (cap >= SP_COLD_STR_MAX_LEN) {
+        if (err) *err = ENOMEM;
+        sp_raise_cls("NoMemoryError", "failed to allocate memory");
+      }
+      size_t ncap = cap <= SP_COLD_STR_MAX_LEN / 2 ? cap * 2 : SP_COLD_STR_MAX_LEN;
+      char *nb = sp_str_alloc(ncap);
+      memcpy(nb, buf, len);
+      buf = nb;
+      cap = ncap;
+    }
+    size_t want_more = cap - len;
+    size_t got = SP_SIG_BLOCKING(fread(buf + len, 1, want_more, fp));
+    len += got;
+    if (got < want_more) {
+      if (err && ferror(fp)) *err = errno;
+      if (got == 0 || feof(fp) || ferror(fp)) break;
+    }
+  }
+  if (err && *err) return &("\xff" "")[1];
+  if (len < cap / 2) {
+    char *r = sp_str_alloc(len);
+    if (len) memcpy(r, buf, len);
+    return r;
+  }
+  buf[len] = 0;
+  sp_str_set_len(buf, len);
+  return buf;
 }
 const char *sp_slurp_stream(FILE *fp) { return sp_slurp_stream_err(fp, NULL); }
 
@@ -1495,6 +1546,42 @@ const char *sp_slurp_stream(FILE *fp) { return sp_slurp_stream_err(fp, NULL); }
    exactly what stdio then holds cannot block. Round again. (#4307) */
 const char *sp_slurp_stream_parked(sp_File *f) {SP_GC_ROOT(f);
   if (!f || !f->fp) return &("\xff" "")[1];
+  if (f->own_buf) {
+    char sb[4096];
+    char *gbuf = NULL;
+    SP_GC_ROOT_STR(gbuf);
+    char *buf = sb;
+    size_t cap = sizeof(sb), len = 0;
+    for (;;) {
+      size_t avail = sp_io_pending(f);
+      if (avail == 0) {
+        if (!sp_io_rbuf_fill(f)) break;
+        avail = sp_io_pending(f);
+        if (avail == 0) continue;
+      }
+      if (avail > cap - len) {
+        if (avail > SP_COLD_STR_MAX_LEN - len) sp_raise_cls("NoMemoryError", "failed to allocate memory");
+        size_t need = len + avail;
+        size_t nc = cap <= SP_COLD_STR_MAX_LEN / 2 ? cap * 2 : SP_COLD_STR_MAX_LEN;
+        while (nc < need) nc = nc <= SP_COLD_STR_MAX_LEN / 2 ? nc * 2 : SP_COLD_STR_MAX_LEN;
+        char *nb = sp_str_alloc(nc);
+        if (len) memcpy(nb, buf, len);
+        gbuf = nb;
+        buf = nb;
+        cap = nc;
+      }
+      size_t got = sp_io_rbuf_take(f, buf + len, cap - len);
+      len += got;
+    }
+    if (buf == gbuf && len >= cap / 2) {
+      gbuf[len] = 0;
+      sp_str_set_len(gbuf, len);
+      return gbuf;
+    }
+    char *r = sp_str_alloc(len);
+    if (len) memcpy(r, buf, len);
+    return r;
+  }
   size_t cap = 8192, len = 0;
   /* the collector's memory, not malloc's: a park below can raise (a close,
      IO#timeout, a reset on a socket), or a Thread#raise or #kill can land
@@ -1504,20 +1591,25 @@ const char *sp_slurp_stream_parked(sp_File *f) {SP_GC_ROOT(f);
   for (;;) {
     if (!sp_io_wait_readable(f)) break;
     /* fgetc directly so a read error raises with io_fread's message; sp_io_getc would use io_fillbuf's */
-    if (!f->own_buf) sp_io_clear_stale(f->fp);
-    int ch = f->own_buf ? sp_io_rbuf_getc(f) : SP_SIG_BLOCKING(fgetc(f->fp));
-    if (ch == EOF) { if (!f->own_buf) sp_io_check_ferror(f, 0); break; }
+    sp_io_clear_stale(f->fp);
+    int ch = SP_SIG_BLOCKING(fgetc(f->fp));
+    if (ch == EOF) { sp_io_check_ferror(f, 0); break; }
     if (len + 2 >= cap) {
-      char *nb = sp_str_alloc(cap * 2);
+      if (cap >= SP_COLD_STR_MAX_LEN) sp_raise_cls("NoMemoryError", "failed to allocate memory");
+      size_t nc = cap <= SP_COLD_STR_MAX_LEN / 2 ? cap * 2 : SP_COLD_STR_MAX_LEN;
+      char *nb = sp_str_alloc(nc);
       memcpy(nb, buf, len);
-      buf = nb; cap *= 2;
+      buf = nb; cap = nc;
     }
     buf[len++] = (char)ch;
     /* whatever the same read(2) already delivered: no kernel wait for these */
     for (size_t avail; (avail = sp_io_pending(f)) > 0; ) {
-      if (len + avail + 1 >= cap) {
-        size_t nc = cap * 2;
-        while (len + avail + 1 >= nc) nc *= 2;
+      if (avail + 1 >= cap - len) {
+        if (avail > SP_COLD_STR_MAX_LEN - len) sp_raise_cls("NoMemoryError", "failed to allocate memory");
+        size_t need = len + avail + 1;
+        if (need > SP_COLD_STR_MAX_LEN) need = SP_COLD_STR_MAX_LEN;
+        size_t nc = cap <= SP_COLD_STR_MAX_LEN / 2 ? cap * 2 : SP_COLD_STR_MAX_LEN;
+        while (nc < need) nc = nc <= SP_COLD_STR_MAX_LEN / 2 ? nc * 2 : SP_COLD_STR_MAX_LEN;
         char *nb = sp_str_alloc(nc);
         memcpy(nb, buf, len);
         buf = nb; cap = nc;
@@ -1527,6 +1619,11 @@ const char *sp_slurp_stream_parked(sp_File *f) {SP_GC_ROOT(f);
       if (got == 0) break;
     }
   }
+  if (len >= cap / 2) {
+    buf[len] = 0;
+    sp_str_set_len(buf, len);
+    return buf;
+  }
   char *r = sp_str_alloc(len);
   if (len) memcpy(r, buf, len);
   r[len] = 0;
@@ -1535,17 +1632,24 @@ const char *sp_slurp_stream_parked(sp_File *f) {SP_GC_ROOT(f);
 }
 
 const char *sp_file_read(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
-  if (sp_file_directory(path)) {
-    sp_raise_cls("Errno::EISDIR", sp_sprintf("Is a directory @ io_fread - %s", path));
-  }
   FILE *f = fopen(path, "r");
   if (!f) {
-    sp_raise_cls(errno == ENOENT ? "Errno::ENOENT" : errno == EACCES ? "Errno::EACCES" : "RuntimeError",
-                 sp_sprintf("%s @ rb_sysopen - %s", strerror(errno), path));
+    int e = errno;
+    if (e == EISDIR) {
+      sp_raise_cls("Errno::EISDIR", sp_sprintf("Is a directory @ io_fread - %s", path));
+    }
+    sp_raise_cls(e == ENOENT ? "Errno::ENOENT" : e == EACCES ? "Errno::EACCES" : "RuntimeError",
+                 sp_sprintf("%s @ rb_sysopen - %s", strerror(e), path));
     return &("\xff" "")[1];
   }
-  const char *r = sp_slurp_stream(f);
+  int e = 0;
+  const char *r = sp_slurp_stream_err(f, &e);
   fclose(f);
+  if (e) {
+    if (e == EISDIR) sp_raise_cls("Errno::EISDIR", sp_sprintf("Is a directory @ io_fread - %s", path));
+    errno = e;
+    sp_file_raise_errno("io_fread", path);
+  }
   /* a file's text has the default external encoding */
   if (sp_enc_default_ext_bin) sp_str_mark_binary((char *)r);
   return r;
@@ -3368,6 +3472,15 @@ static inline void sp_gets_tls_trim(void) {
   }
 }
 
+static inline void sp_gets_tls_return(char *buf, size_t bcap) {
+  if (bcap <= 65536 && !sp_gets_tls_buf) {
+    sp_gets_tls_buf = buf;
+    sp_gets_tls_cap = bcap;
+  } else {
+    free(buf);
+  }
+}
+
 const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool chomp) {SP_GC_ROOT(f);SP_GC_ROOT_STR(sep);
   SP_IO_OPEN(f);
   sp_io_check_readable(f);
@@ -3376,10 +3489,10 @@ const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool 
   /* an empty separator is paragraph mode, a nil one (NULL) reads to the end;
      a separator that starts with a NUL byte is not empty (strlen cannot tell) */
   int para = sep && sep[0] == '\0' && sp_str_byte_len(sep) == 0;
-  if (para) sep = "\n\n";
+  if (para) sep = SPL("\n\n");
   size_t sl = para ? 2 : sp_str_byte_len(sep);
   int bin = sp_File_reads_binary(f);
-  /* fast path: any single-byte separator that cannot collide with a UTF-8
+  /* fast path 1: any single-byte separator that cannot collide with a UTF-8
      continuation byte, with no limit, reads via getdelim (or directly from
      own_buf) instead of fgetc per byte. getdelim answers the line whole,
      however long, with its byte count, so a NUL inside it neither ends the
@@ -3409,10 +3522,128 @@ const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool 
       }
       r = sp_str_alloc(n);
       if (n) memcpy(r, buf, n);
-      if (bcap <= 65536 && !sp_gets_tls_buf) { sp_gets_tls_buf = buf; sp_gets_tls_cap = bcap; }
-      else free(buf);
+      sp_gets_tls_return(buf, bcap);
     }
     if (bin) sp_str_mark_binary(r);   /* a socket's line is BINARY */
+    f->lineno++;
+    return r;
+  }
+  /* fast path 2: gets(nil) with no limit reads remaining stream in bulk. */
+  if (!sep && limit <= 0) {
+    int e = 0;
+    const char *r;
+    if (f->own_buf || f->park == 2) {
+      r = sp_slurp_stream_parked(f);
+    } else {
+      sp_io_clear_stale(f->fp);
+      r = sp_slurp_stream_err(f->fp, &e);
+      if (e) sp_io_raise_read_error(f, e, 1);
+    }
+    if (!r || sp_str_byte_len(r) == 0) return NULL;
+    if (bin) sp_str_mark_binary((char *)r);
+    f->lineno++;
+    return r;
+  }
+  /* fast path 3: multi-byte separator (e.g. "\r\n", paragraph mode "" -> "\n\n",
+     custom delimiters) with no limit scans via memchr on own_buf or loops
+     sp_io_getdelim on the separator's last byte for stdio. */
+  if (sl > 1 && limit <= 0) {
+    if (para) {
+      int ch;
+      while ((ch = sp_io_getc(f)) == '\n') { }
+      if (ch == EOF) return NULL;
+      sp_io_ungetc(f, ch);
+    }
+    char *r = NULL;
+    SP_GC_ROOT_STR(r);
+    int ended = 0;
+    if (f->own_buf) {
+      r = sp_io_rbuf_getsep_str(f, sep, sl, bin, chomp, &ended);
+    } else {
+      unsigned char last = (unsigned char)sep[sl - 1];
+      sp_gets_tls_trim();
+      ssize_t got = sp_io_getdelim(f, &sp_gets_tls_buf, &sp_gets_tls_cap, last);
+      if (got < 0) {
+        sp_gets_tls_trim();
+        return NULL;
+      }
+      char *buf = sp_gets_tls_buf;
+      size_t bcap = sp_gets_tls_cap;
+      sp_gets_tls_buf = NULL;
+      sp_gets_tls_cap = 0;
+      size_t n = (size_t)got;
+      if (n > SP_COLD_STR_MAX_LEN) {
+        sp_gets_tls_return(buf, bcap);
+        sp_raise_cls("NoMemoryError", "failed to allocate memory");
+      }
+      int matched = n >= sl && (unsigned char)buf[n - 1] == last &&
+                    (bin || !(((unsigned char)buf[n - sl] & 0xC0) == 0x80 && n > sl)) &&
+                    memcmp(buf + n - sl, sep, sl) == 0;
+      if (matched || n == 0 || (unsigned char)buf[n - 1] != last) {
+        ended = matched;
+        if (chomp && ended) n -= sl;
+        r = sp_str_alloc(n);
+        if (n) memcpy(r, buf, n);
+        sp_gets_tls_return(buf, bcap);
+      } else {
+        size_t acap = n < 256 ? 512 : (n <= SP_COLD_STR_MAX_LEN / 2 ? n * 2 : SP_COLD_STR_MAX_LEN);
+        char *acc = sp_str_alloc(acap);
+        SP_GC_ROOT_STR(acc);
+        memcpy(acc, buf, n);
+        sp_gets_tls_return(buf, bcap);
+        size_t len = n;
+        for (;;) {
+          sp_gets_tls_trim();
+          ssize_t g2 = sp_io_getdelim(f, &sp_gets_tls_buf, &sp_gets_tls_cap, last);
+          if (g2 < 0) { sp_gets_tls_trim(); break; }
+          char *b2 = sp_gets_tls_buf;
+          size_t bc2 = sp_gets_tls_cap;
+          sp_gets_tls_buf = NULL;
+          sp_gets_tls_cap = 0;
+          size_t m = (size_t)g2;
+          if (m == 0) { sp_gets_tls_return(b2, bc2); break; }
+          if (m > acap - len) {
+            if (m > SP_COLD_STR_MAX_LEN - len) {
+              sp_gets_tls_return(b2, bc2);
+              sp_raise_cls("NoMemoryError", "failed to allocate memory");
+            }
+            size_t need = len + m;
+            size_t nc = acap <= SP_COLD_STR_MAX_LEN / 2 ? acap * 2 : SP_COLD_STR_MAX_LEN;
+            while (nc < need) nc = nc <= SP_COLD_STR_MAX_LEN / 2 ? nc * 2 : SP_COLD_STR_MAX_LEN;
+            char *na = sp_str_alloc(nc);
+            memcpy(na, acc, len);
+            acc = na;
+            acap = nc;
+          }
+          memcpy(acc + len, b2, m);
+          len += m;
+          sp_gets_tls_return(b2, bc2);
+          if ((unsigned char)acc[len - 1] != last) break;
+          if (len >= sl &&
+              (bin || !(((unsigned char)acc[len - sl] & 0xC0) == 0x80 && len > sl)) &&
+              memcmp(acc + len - sl, sep, sl) == 0) {
+            ended = 1;
+            break;
+          }
+        }
+        if (chomp && ended) len -= sl;
+        if (len >= acap / 2) {
+          acc[len] = 0;
+          sp_str_set_len(acc, len);
+          r = acc;
+        } else {
+          r = sp_str_alloc(len);
+          if (len) memcpy(r, acc, len);
+        }
+      }
+    }
+    if (para && ended) {
+      int ch;
+      while ((ch = sp_io_getc(f)) == '\n') { }
+      if (ch != EOF) sp_io_ungetc(f, ch);
+    }
+    if (!r) return NULL;
+    if (bin) sp_str_mark_binary(r);
     f->lineno++;
     return r;
   }
@@ -3430,33 +3661,71 @@ const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool 
   /* a paragraph does not start with blank lines */
   if (para) {
     while ((ch = sp_io_getc(f)) == '\n') { }
-    if (ch != EOF) sp_io_ungetc(f, ch);
+    if (ch == EOF) return NULL;
+    sp_io_ungetc(f, ch);
   }
   int ended = 0, extra = 16;
   sp_int lim = limit;
-  while ((ch = sp_io_getc(f)) != EOF) {
-    if (len + 2 > cap) {
-      size_t nc = cap * 2;
-      char *nb = sp_str_alloc(nc);
-      memcpy(nb, buf, len);
-      gbuf = nb;
-      buf = nb;
-      cap = nc;
+  if (f->own_buf) {
+    for (;;) {
+      size_t rem = lim > 0 ? (size_t)(lim - (sp_int)len) : (cap - len);
+      if (len + 2 > cap || (rem > cap - len && cap < 4096)) {
+        size_t want_room = rem < 4096 ? rem : 4096;
+        if (want_room + 2 > SP_COLD_STR_MAX_LEN - len)
+          sp_raise_cls("NoMemoryError", "failed to allocate memory");
+        size_t need = len + want_room + 2;
+        size_t nc = cap <= SP_COLD_STR_MAX_LEN / 2 ? cap * 2 : SP_COLD_STR_MAX_LEN;
+        while (nc < need) nc = nc <= SP_COLD_STR_MAX_LEN / 2 ? nc * 2 : SP_COLD_STR_MAX_LEN;
+        char *nb = sp_str_alloc(nc);
+        if (len) memcpy(nb, buf, len);
+        gbuf = nb;
+        buf = nb;
+        cap = nc;
+      }
+      size_t room = cap - len;
+      size_t max_take = (lim > 0 && (size_t)(lim - (sp_int)len) < room) ? (size_t)(lim - (sp_int)len) : room;
+      size_t got = sp_io_rbuf_take_until(f, buf, len, max_take, sep, sl, bin, &ended);
+      if (got == 0) {
+        if (!sp_io_rbuf_fill(f)) break;
+        continue;
+      }
+      len += got;
+      if (ended) break;
+      if (lim > 0 && (sp_int)len == lim) {
+        if (extra > 0 && !bin && sp_File_tail_incomplete((const unsigned char *)buf, len)) {
+          lim = (sp_int)len + 1;
+          extra--;
+          continue;
+        }
+        break;
+      }
     }
-    buf[len++] = (char)ch;
-    /* the separator ends the line where it is matched whole, and not where
-       it would start inside a character (on a continuation byte) */
-    if (sl && (unsigned char)ch == (unsigned char)sep[sl - 1] && len >= sl &&
-        (bin || !(((unsigned char)buf[len - sl] & 0xC0) == 0x80 && len > sl)) &&
-        memcmp(buf + len - sl, sep, sl) == 0) { ended = 1; break; }
-    /* the limit cuts the line wherever it falls (CRuby 4.0.9; 4.0.7's
-       getline let a byte that could end a longer separator pass it
-       unchecked, and read on to the end) */
-    if (lim > 0 && (sp_int)len == lim) {
-      /* as CRuby's getline: a limit that falls inside a character reads on to
-         its end (by up to 16 bytes) */
-      if (extra > 0 && !bin && sp_File_tail_incomplete((const unsigned char *)buf, len)) { lim = (sp_int)len + 1; extra--; continue; }
-      break;
+  } else {
+    while ((ch = sp_io_getc(f)) != EOF) {
+      if (len + 2 > cap) {
+        if (cap >= SP_COLD_STR_MAX_LEN) sp_raise_cls("NoMemoryError", "failed to allocate memory");
+        size_t nc = cap <= SP_COLD_STR_MAX_LEN / 2 ? cap * 2 : SP_COLD_STR_MAX_LEN;
+        char *nb = sp_str_alloc(nc);
+        memcpy(nb, buf, len);
+        gbuf = nb;
+        buf = nb;
+        cap = nc;
+      }
+      buf[len++] = (char)ch;
+      /* the separator ends the line where it is matched whole, and not where
+         it would start inside a character (on a continuation byte) */
+      if (sl && (unsigned char)ch == (unsigned char)sep[sl - 1] && len >= sl &&
+          (bin || !(((unsigned char)buf[len - sl] & 0xC0) == 0x80 && len > sl)) &&
+          memcmp(buf + len - sl, sep, sl) == 0) { ended = 1; break; }
+      /* the limit cuts the line wherever it falls (CRuby 4.0.9; 4.0.7's
+         getline let a byte that could end a longer separator pass it
+         unchecked, and read on to the end) */
+      if (lim > 0 && (sp_int)len == lim) {
+        /* as CRuby's getline: a limit that falls inside a character reads on to
+           its end (by up to 16 bytes) */
+        if (extra > 0 && !bin && sp_File_tail_incomplete((const unsigned char *)buf, len)) { lim = (sp_int)len + 1; extra--; continue; }
+        break;
+      }
     }
   }
   /* and the blank lines after one are not part of the next */
@@ -8257,18 +8526,42 @@ static sp_RbVal sp_io_select_pass(sp_PolyArray *rd, sp_PolyArray *wr, sp_PolyArr
       return sp_box_poly_array(one1);
     }
 #endif
-    struct pollfd *pfs = (struct pollfd *)calloc((size_t)(nfd > 0 ? nfd : 1), sizeof(struct pollfd));
-    if (!pfs) sp_raise_cls("NoMemoryError", "failed to allocate poll set");
+    struct pollfd spfs[64];
+    void *pfs_gc = NULL;
+    SP_GC_ROOT(pfs_gc);
+    struct pollfd *pfs = spfs;
+    if (nfd > 64) {
+      pfs_gc = sp_gc_alloc((size_t)nfd * sizeof(struct pollfd), NULL, NULL);
+      if (!pfs_gc) sp_raise_cls("NoMemoryError", "failed to allocate poll set");
+      pfs = (struct pollfd *)pfs_gc;
+    }
+    int has_dup[2] = { 0, 0 };
+    int max_grp_fd[2] = { -1, -1 };
     sp_int k = 0;
     for (int g = 0; g < 2; g++) {
       sp_int n = src[g] ? src[g]->len : 0;
+      uint64_t seen[64];
+      int track_dup = (n > 1);
+      if (track_dup) memset(seen, 0, sizeof(seen));
       for (sp_int i = 0; i < n; i++) {
         sp_File *f = sp_select_io_of(src[g]->data[i]);
-        if (!f || !f->fp || f->closed) { free(pfs); sp_io_raise_closed(); }
-        pfs[k].fd = fileno(f->fp);
+        if (!f || !f->fp || f->closed) sp_io_raise_closed();
+        int fd = fileno(f->fp);
+        pfs[k].fd = fd;
         pfs[k].events = (short)(g == 0 ? POLLIN : POLLOUT);
         pfs[k].revents = 0;
         k++;
+        if (track_dup) {
+          if (fd >= 0 && fd < 4096) {
+            uint64_t bit = (uint64_t)1u << (fd & 63);
+            if (seen[fd >> 6] & bit) has_dup[g] = 1;
+            else seen[fd >> 6] |= bit;
+            if (fd > max_grp_fd[g]) max_grp_fd[g] = fd;
+          } else {
+            has_dup[g] = 1;
+            if (fd > max_grp_fd[g]) max_grp_fd[g] = fd;
+          }
+        }
       }
     }
     int pn;
@@ -8279,19 +8572,23 @@ static sp_RbVal sp_io_select_pass(sp_PolyArray *rd, sp_PolyArray *wr, sp_PolyArr
        meanwhile. A poll here sat in the kernel on the worker, which capped a
        server's connections at SPINEL_WORKERS and, since a worker in a syscall
        never reaches a safepoint, held up every collection for as long as the
-       wait lasted -- forever, on two quiet sockets (#4528). The readiness
-       itself is read back by a zero-timeout poll: what is ready right now. */
+       wait lasted -- forever, on two quiet sockets (#4528). First try a
+       zero-timeout poll so already-ready sets avoid parking altogether. */
     if (nfd > 1 && ms != 0) {
       extern int sp_sched_wait_io_set(struct pollfd *set, int n, double timeout_s);
-      double until = timeout < 0.0 ? 0.0 : sp_io_now() + timeout;
-      for (;;) {
-        double left = timeout < 0.0 ? -1.0 : until - sp_io_now();
-        if (timeout >= 0.0 && left < 0.0) left = 0.0;
-        if (!sp_sched_wait_io_set(pfs, (int)nfd, left)) { pn = 0; break; }
-        do { pn = SP_SIG_BLOCKING(poll(pfs, (nfds_t)nfd, 0)); } while (pn < 0 && errno == EINTR);
-        if (pn != 0) break;   /* ready (or an error to report): read back below */
-        if (timeout >= 0.0 && sp_io_now() >= until) break;   /* woken at the deadline */
+      do { pn = SP_SIG_BLOCKING(poll(pfs, (nfds_t)nfd, 0)); } while (pn < 0 && errno == EINTR);
+      if (pn == 0) {
+        double until = timeout < 0.0 ? 0.0 : sp_io_now() + timeout;
+        for (;;) {
+          double left = timeout < 0.0 ? -1.0 : until - sp_io_now();
+          if (timeout >= 0.0 && left < 0.0) left = 0.0;
+          if (!sp_sched_wait_io_set(pfs, (int)nfd, left)) { pn = 0; break; }
+          do { pn = SP_SIG_BLOCKING(poll(pfs, (nfds_t)nfd, 0)); } while (pn < 0 && errno == EINTR);
+          if (pn != 0) break;   /* ready (or an error to report): read back below */
+          if (timeout >= 0.0 && sp_io_now() >= until) break;   /* woken at the deadline */
+        }
       }
+      if (pn < 0) sp_raise_cls("IOError", "select failed");
     }
     else
 #endif
@@ -8299,43 +8596,61 @@ static sp_RbVal sp_io_select_pass(sp_PolyArray *rd, sp_PolyArray *wr, sp_PolyArr
       pn = sp_io_poll_timed(pfs, (nfds_t)nfd, timeout, until_out);
       if (pn < 0) {
         int eintr = errno == EINTR;
-        free(pfs);
         if (!eintr) sp_raise_cls("IOError", "select failed");
         *intr = 1;
         return sp_box_nil();
       }
     }
-    if (pn == 0 && !pending) { free(pfs); return sp_box_nil(); }
-    /* Read back by DESCRIPTOR, not by entry. One IO can appear twice in a call
-       -- a wrapper answering #to_io beside the IO itself -- and then two
-       entries carry the same fd. Linux sets revents on both; macOS sets it on
-       one, so an entry-wise readback dropped the other and answered a shorter
-       array there than here (CRuby answers both).
-       The ready descriptors are collected once, and only an entry that came
-       back with nothing consults them -- so a call where nothing is ready
-       (the common one, and the one a server makes in a loop) does no scanning
-       at all, and neither does one where everything is. */
-    int *hot = (int *)malloc(sizeof(int) * (size_t)(nfd > 0 ? nfd : 1));
-    sp_int nhot = 0;
-    if (hot) for (sp_int i = 0; i < nfd; i++) if (pfs[i].revents) hot[nhot++] = pfs[i].fd;
+    if (pn == 0 && !pending) return sp_box_nil();
+    /* Read back per group (POLLIN vs POLLOUT): one IO can appear twice in a
+       group (e.g. a #to_io wrapper beside the IO itself), and macOS sets
+       revents on only one entry. Track duplicates per group so a POLLOUT on fd
+       in wr never marks fd ready in rd, while keeping the common unique-fd
+       case strictly O(N) with zero allocation. */
     sp_PolyArray *out2 = sp_PolyArray_new();
     SP_GC_ROOT(out2);
     sp_int base = 0;
     for (int g = 0; g < 3; g++) {
       sp_PolyArray *part = sp_PolyArray_new();
+      sp_PolyArray_push(out2, sp_box_poly_array(part));
       sp_int n = (g < 2 && src[g]) ? src[g]->len : 0;
-      for (sp_int i = 0; i < n; i++) {
-        int ready = pfs[base + i].revents != 0 || (g == 0 && pending && sp_select_pending(src[g]->data[i]));
-        if (!ready && hot)
-          for (sp_int h = 0; h < nhot && !ready; h++)
-            if (hot[h] == pfs[base + i].fd) ready = 1;
-        if (ready) sp_PolyArray_push(part, src[g]->data[i]);
+      if (g < 2 && has_dup[g] && n > 1) {
+        if (max_grp_fd[g] < 4096) {
+          uint64_t ready_bits[64];
+          memset(ready_bits, 0, sizeof(ready_bits));
+          for (sp_int i = 0; i < n; i++) {
+            if (pfs[base + i].revents) {
+              int fd = pfs[base + i].fd;
+              if (fd >= 0 && fd < 4096) ready_bits[fd >> 6] |= (uint64_t)1u << (fd & 63);
+            }
+          }
+          for (sp_int i = 0; i < n; i++) {
+            int fd = pfs[base + i].fd;
+            int ready = pfs[base + i].revents != 0 ||
+                        (fd >= 0 && fd < 4096 && (ready_bits[fd >> 6] & ((uint64_t)1u << (fd & 63)))) ||
+                        (g == 0 && pending && sp_select_pending(src[g]->data[i]));
+            if (ready) sp_PolyArray_push(part, src[g]->data[i]);
+          }
+        } else {
+          for (sp_int i = 0; i < n; i++) {
+            int ready = pfs[base + i].revents != 0 || (g == 0 && pending && sp_select_pending(src[g]->data[i]));
+            if (!ready) {
+              int fd = pfs[base + i].fd;
+              for (sp_int j = 0; j < n; j++) {
+                if (pfs[base + j].revents && pfs[base + j].fd == fd) { ready = 1; break; }
+              }
+            }
+            if (ready) sp_PolyArray_push(part, src[g]->data[i]);
+          }
+        }
+      } else {
+        for (sp_int i = 0; i < n; i++) {
+          int ready = pfs[base + i].revents != 0 || (g == 0 && pending && sp_select_pending(src[g]->data[i]));
+          if (ready) sp_PolyArray_push(part, src[g]->data[i]);
+        }
       }
       base += n;
-      sp_PolyArray_push(out2, sp_box_poly_array(part));
     }
-    free(hot);
-    free(pfs);
     return sp_box_poly_array(out2);
   }
   fd_set sets[3];

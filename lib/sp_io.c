@@ -1025,6 +1025,147 @@ char *sp_io_rbuf_getdelim_str(sp_File *f, int delim, int chomp) {
   return r;
 }
 
+/* Does buf[0..len) followed by base[0..end_off) end with a valid match of
+   sep[0..sl), respecting the UTF-8 continuation-byte guard when !bin? */
+static inline int sp_io_sep_match_at(const char *buf, size_t len, const char *base, size_t end_off,
+                                     const char *sep, size_t sl, int bin) {
+  size_t total = len + end_off;
+  if (total < sl) return 0;
+  if (end_off >= sl) {
+    unsigned char first = (unsigned char)base[end_off - sl];
+    if (!bin && (first & 0xC0) == 0x80 && total > sl) return 0;
+    return memcmp(base + end_off - sl, sep, sl) == 0;
+  }
+  size_t from_buf = sl - end_off;
+  unsigned char first = (unsigned char)buf[len - from_buf];
+  if (!bin && (first & 0xC0) == 0x80 && total > sl) return 0;
+  return memcmp(buf + len - from_buf, sep, from_buf) == 0 &&
+         memcmp(base, sep + from_buf, end_off) == 0;
+}
+
+/* Multi-byte separator reader for own_buf streams, returning a GC-allocated
+   String directly (with optional chomp). Scans each rbuf chunk with memchr on
+   the separator's last byte under one rlock per chunk; uses a 512B stack
+   buffer spilling to a GC-rooted buffer so parks and Thread#raise/#kill never
+   leak C heap memory. */
+char *sp_io_rbuf_getsep_str(sp_File *f, const char *sep, size_t sl, int bin, int chomp, int *ended_out) {
+  SP_GC_ROOT(f);
+  SP_GC_ROOT_STR(sep);
+  const size_t max_len = (size_t)SP_STR_SIZE_MASK - sizeof(sp_str_hdr) - 2;
+  char sb[512];
+  char *acc = NULL;
+  SP_GC_ROOT_STR(acc);
+  char *buf = sb;
+  size_t len = 0, acap = sizeof(sb);
+  unsigned char last = (unsigned char)sep[sl - 1];
+  int ended = 0;
+  for (;;) {
+    sp_io_rlock(f);
+    size_t avail = f->rlen - f->rpos;
+    if (avail == 0) {
+      sp_io_runlock(f);
+      if (!sp_io_rbuf_fill(f)) break;
+      continue;
+    }
+    const char *base = f->rbuf + f->rpos;
+    size_t take = avail;
+    int found = 0;
+    for (size_t scan = 0; scan < avail; ) {
+      const char *hit = (const char *)memchr(base + scan, last, avail - scan);
+      if (!hit) break;
+      size_t end_off = (size_t)(hit - base) + 1;
+      if (sp_io_sep_match_at(buf, len, base, end_off, sep, sl, bin)) {
+        take = end_off;
+        found = 1;
+        break;
+      }
+      scan = end_off;
+    }
+    if (take > acap - len) {
+      sp_io_runlock(f);
+      if (take > max_len - len) sp_raise_cls("NoMemoryError", "failed to allocate memory");
+      size_t need = len + take;
+      size_t nc = acap <= max_len / 2 ? acap * 2 : max_len;
+      while (nc < need) nc = nc <= max_len / 2 ? nc * 2 : max_len;
+      char *na = sp_str_alloc(nc);
+      if (len) memcpy(na, buf, len);
+      acc = na;
+      buf = na;
+      acap = nc;
+      continue;
+    }
+    memcpy(buf + len, base, take);
+    f->rpos += take;
+    len += take;
+    sp_io_runlock(f);
+    if (found) { ended = 1; break; }
+    if (!sp_io_rbuf_fill(f)) break;
+  }
+  if (ended_out) *ended_out = ended;
+  if (!len) return NULL;
+  size_t n = len;
+  if (chomp && ended && n >= sl) n -= sl;
+  if (buf == acc && n >= acap / 2) {
+    acc[n] = 0;
+    sp_str_set_len(acc, n);
+    return acc;
+  }
+  char *r = sp_str_alloc(n);
+  if (n) memcpy(r, buf, n);
+  return r;
+}
+
+/* Consume up to max_take bytes from an own_buf stream into buf + len under one
+   rlock, stopping as soon as sep[0..sl) completes (when sl > 0). Returns 0 if
+   rbuf is currently empty so the caller can refill via sp_io_rbuf_fill. */
+size_t sp_io_rbuf_take_until(sp_File *f, char *buf, size_t len, size_t max_take,
+                             const char *sep, size_t sl, int bin, int *ended_out) {
+  if (ended_out) *ended_out = 0;
+  sp_io_rlock(f);
+  size_t avail = f->rlen - f->rpos;
+  if (avail == 0) {
+    sp_io_runlock(f);
+    return 0;
+  }
+  size_t bound = avail < max_take ? avail : max_take;
+  const char *base = f->rbuf + f->rpos;
+  size_t take = bound;
+  int found = 0;
+  if (sl == 1) {
+    unsigned char delim = (unsigned char)sep[0];
+    int check_cont = !bin && (delim & 0xC0) == 0x80;
+    for (size_t scan = 0; scan < bound; ) {
+      const char *hit = (const char *)memchr(base + scan, delim, bound - scan);
+      if (!hit) break;
+      size_t end_off = (size_t)(hit - base) + 1;
+      if (!check_cont || len + end_off == 1) {
+        take = end_off;
+        found = 1;
+        break;
+      }
+      scan = end_off;
+    }
+  } else if (sl > 1) {
+    unsigned char last = (unsigned char)sep[sl - 1];
+    for (size_t scan = 0; scan < bound; ) {
+      const char *hit = (const char *)memchr(base + scan, last, bound - scan);
+      if (!hit) break;
+      size_t end_off = (size_t)(hit - base) + 1;
+      if (sp_io_sep_match_at(buf, len, base, end_off, sep, sl, bin)) {
+        take = end_off;
+        found = 1;
+        break;
+      }
+      scan = end_off;
+    }
+  }
+  memcpy(buf + len, base, take);
+  f->rpos += take;
+  sp_io_runlock(f);
+  if (ended_out) *ended_out = found;
+  return take;
+}
+
 /* As fgets: up to size - 1 bytes, through a "\n", NUL-terminated; NULL at
    the end of the stream with nothing read. */
 char *sp_io_rbuf_fgets(sp_File *f, char *buf, int size) {

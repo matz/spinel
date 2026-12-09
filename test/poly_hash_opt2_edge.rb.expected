@@ -22,6 +22,7 @@ true
 [:mut_del_a, true]
 [:mut_add_b, true]
 [:mut_val_eq, true]
+[:mut_bulk_del_subset, true, 51]
 === pattern_match_and_data ===
 [:pm_hit, [0, 250, 499]]
 [:pm_miss, :missed]
@@ -85,6 +86,9 @@ true
 [:merge_blk_del_collider, 1, 22, false]
 [:merge_blk_mut_ak, 1, [:old, :new]]
 [:merge_eql_mut_val, 20, 25]
+[:merge_collide_del_a_hit_b, [20, 5], 1, 25, false]
+[:merge_eql_grow_true, [30, 5], 21, 35]
+[:merge_eql_clear_false, nil, 1, 5]
 === rehash ===
 [:before_rehash, nil]
 [:after_rehash, :val]

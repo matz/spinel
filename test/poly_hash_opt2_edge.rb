@@ -137,6 +137,33 @@ ha_mut3[:a] = MutValEq.new(ha_mut3)
 ha_mut3[:removed_by_eq] = 555
 p [:mut_val_eq, ha_mut3 <= hb_mut3]
 
+# Larger PolyPolyHash subset where first value's #== deletes half of the left hash
+# (exercises lazy sp_raw_key_idx on live and deleted snapshot keys)
+class BulkDelValEq
+  def initialize(ha, n)
+    @ha = ha
+    @n = n
+  end
+  def ==(other)
+    i = 1
+    while i < @n
+      @ha.delete(i)
+      i += 2
+    end
+    other == 0
+  end
+end
+
+ha_bulk = {}
+hb_bulk = {}
+ha_bulk[:trigger] = BulkDelValEq.new(ha_bulk, 100)
+hb_bulk[:trigger] = 0
+100.times do |i|
+  ha_bulk[i] = (i % 2 == 0 ? i : -999)
+  hb_bulk[i] = i
+end
+p [:mut_bulk_del_subset, ha_bulk <= hb_bulk, ha_bulk.size]
+
 # ---- 2. Pattern matching & Data#with ----
 puts "=== pattern_match_and_data ==="
 pm_h = {}
@@ -457,6 +484,98 @@ box(h_em).merge!(box({ em2 => 5 })) do |_k, o, n|
   o + n
 end
 p [:merge_eql_mut_val, seen_em_old, h_em[em1]]
+
+# merge! where colliding K.eql?(A) deletes A (shifting B into A's slot) and returns false,
+# then K.eql?(B) returns true -> block must see B's value 20 and incoming 5 -> 25
+class CollideDelK
+  attr_reader :id
+  def initialize(id, h = nil, del_k = nil)
+    @id = id
+    @h = h
+    @del_k = del_k
+  end
+  def hash
+    42
+  end
+  def eql?(o)
+    if @h && o.is_a?(CollideDelK) && o.id == :a
+      @h.delete(@del_k)
+      return false
+    end
+    o.is_a?(CollideDelK) && o.id == @id
+  end
+end
+h_cd = {}
+cd_a = CollideDelK.new(:a)
+cd_b = CollideDelK.new(:b)
+h_cd[cd_a] = 10
+h_cd[cd_b] = 20
+cd_in = CollideDelK.new(:b, h_cd, cd_a)
+seen_cd = nil
+box(h_cd).merge!(box({ cd_in => 5 })) do |_k, o, n|
+  seen_cd = [o, n]
+  o + n
+end
+p [:merge_collide_del_a_hit_b, seen_cd, h_cd.size, h_cd[cd_b], h_cd.key?(cd_a)]
+
+# merge! where #eql? grows rh (moving the matched slot) and updates rh[o] = 30 before returning true
+class EqlGrowK
+  attr_reader :id
+  def initialize(id, h = nil)
+    @id = id
+    @h = h
+  end
+  def hash
+    77
+  end
+  def eql?(o)
+    if @h
+      20.times { |i| @h[:"g#{i}"] = i }
+      @h[o] = 30
+      return true
+    end
+    o.is_a?(EqlGrowK) && o.id == @id
+  end
+end
+h_eg = {}
+eg1 = EqlGrowK.new(1)
+eg2 = EqlGrowK.new(1, h_eg)
+h_eg[eg1] = 10
+seen_eg = nil
+box(h_eg).merge!(box({ eg2 => 5 })) do |_k, o, n|
+  seen_eg = [o, n]
+  o + n
+end
+p [:merge_eql_grow_true, seen_eg, h_eg.size, h_eg[eg1]]
+
+# merge! where #eql? clears rh and returns false -> clean miss, inserts incoming value
+class EqlClearFalseK
+  attr_reader :id
+  def initialize(id, h = nil)
+    @id = id
+    @h = h
+  end
+  def hash
+    78
+  end
+  def eql?(o)
+    if @h
+      @h.clear
+      return false
+    end
+    o.is_a?(EqlClearFalseK) && o.id == @id
+  end
+end
+h_ecf = {}
+ecf1 = EqlClearFalseK.new(1)
+ecf2 = EqlClearFalseK.new(1, h_ecf)
+h_ecf[ecf1] = 10
+seen_ecf = nil
+box(h_ecf).merge!(box({ ecf2 => 5 })) do |_k, o, n|
+  seen_ecf = [o, n]
+  o + n
+end
+p [:merge_eql_clear_false, seen_ecf, h_ecf.size, h_ecf[ecf2]]
 
 # ---- 9. Hash#rehash ----
 puts "=== rehash ==="

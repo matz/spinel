@@ -10427,7 +10427,7 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   /* a reflective read of a String ivar beside a user arm
      answers the slot's box, a shared String's handle's, boxed as it is
      (its bytes boxed anew are another String) */
-  if (ret == TY_POLY && bt == TY_STRING && bop_share_named(BOP_ANY_RECV, name) == BSH_IVAR_GET)
+  if (ret == TY_POLY && bt == TY_STRING && is_ivar_access(name) && !is_ivar_set_name(name))
     bt = TY_POLY;
   /* a reflection the program defines on Object is every object's, the
      arm's receivers included: the arm is that method, and answers what it
@@ -12623,7 +12623,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
       int kwn = 0; const int *kwels = NULL;
       int *kwtmp = NULL, *kwhtmp = NULL; TyKind *kwty = NULL;
       int kwall = -1, kwmark = g_n_argov;
-      if (kw_ds && bop_share_named(BOP_ANY_ARRAY, name) == BSH_PACK)
+      if (kw_ds && bop_is_array_pack_buffer(name))
         emit_args_in_source_order(c, &kwh, 1, b);
       int kwall_any = kw_ds && (kw_strkey || poly_kw_any_key(c, kwh));
       if (kw_ds) {

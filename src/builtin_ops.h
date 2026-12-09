@@ -539,6 +539,11 @@ static inline int bop_returns_handle(const BuiltinOp *op) {
 int bop_row_count(void);
 const BuiltinOp *bop_row(int i);
 const BuiltinOp *bop_find(TyKind rt, const char *name, int argc, int has_block);
+/* Whether `name` is Array#pack (whose 2-arg form writes into its buffer keyword). */
+static inline int bop_is_array_pack_buffer(const char *name) {
+  const BuiltinOp *op = bop_find(BOP_ANY_ARRAY, name, 2, 0);
+  return op && op->emit == BOPE_ARRAY_PACK_BUFFER;
+}
 /* Kernel's hand-lowered functions (format, rand, puts, raise, loop, ...) have rows of their own, one per name
    and arity form, apart from bop_rows until the dispatch default renders them. The first row that fits `name`
    with argc arguments (and a block when has_block) and is rendered at `stage` (-1: at any), else the row of

@@ -958,7 +958,7 @@ static int repr_env_string_handle(Compiler *c, int v) {
   int recv = nt_ref(nt, v, "receiver");
   if (!env_value_recv(c, recv, comp_ntype(c, recv))) return 0;
   const char *name = nt_str(nt, v, "name");
-  if (bop_share_named(BOP_ENV, name) != BSH_FETCH) return 0;
+  if (!is_fetch_name(name) && !is_delete_name(name)) return 0;
   if (nt_ref(nt, v, "block") >= 0) {
     int tail = env_delete_block_value(c, v);
     return tail >= 0 && ty_is_string(repr_of(c, tail).as_ty);

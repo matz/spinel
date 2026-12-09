@@ -9800,7 +9800,7 @@ int node_is_scope_tail(Compiler *c, int mi, int id) {
 /* A Kernel method that runs its block: loop, catch and throw, instance_eval and instance_exec, a trampoline's block (infer_call_inner's rules, in their order) */
 static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, TyKind rt, TyKind *out) {
   if (env_value_recv(c, recv, rt) &&
-      bop_share_named(BOP_ENV, name) == BSH_FETCH) {
+      (is_fetch_name(name) || is_delete_name(name))) {
     int blk = nt_ref(nt, id, "block");
     if (blk >= 0) {
       /* The missing-key block has the same tail/next union as a conflict block. */

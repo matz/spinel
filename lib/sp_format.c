@@ -6,6 +6,7 @@
 #include "sp_dtoa.h"    /* sp_format_float (locale-independent %g) */
 #include <stdio.h>
 #include <string.h>
+#include <limits.h>   /* INT_MAX: the exponent CRuby reads */
 #include "sp_time.h"   /* sp_timev_inspect_v / sp_timev_to_s_v */
 #include "sp_range.h"  /* sp_range_inspect */
 
@@ -517,69 +518,78 @@ sp_Rational sp_str_to_r_strict(const char *s) { return sp_str_to_r_strict_ex(s, 
 /* ...and with `ovf`, a literal whose value overflows sets *ovf and answers
    0/1 rather than being valued here: --int-overflow=promote values it as
    a big Rational (sp_str_to_r_strict_v) */
-sp_Rational sp_str_to_r_strict_ex(const char *s, int *ovf_out) {SP_GC_ROOT_STR(s);
-  const char *p = s;
-  if (!p) {
-    if (sp_convert_soft) { sp_convert_failed = 1; return sp_rational_new(0, 1); }
-    sp_raise_cls("TypeError", "can't convert nil into Rational");
-  }
-  while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\f' || *p == '\v') p++;
-  sp_int sign = 1;
-  if (*p == '+') p++;
-  else if (*p == '-') { sign = -1; p++; }
-  sp_int num = 0, den = 1;
-  int any = 0, ovf = 0;
+/* One number of Kernel#Rational's text, at *pp: digits (`_` between them), a
+   fraction and an exponent, as num/den. 0 for no digit; 2 for a zero with an
+   exponent past an int, CRuby's "exponent is too large" (a number that is no
+   zero overflows, *ovf, and is valued as before). A zero is not scaled: its
+   exponent only has to be read. */
+static int sp_rstrict_number(const char **pp, sp_int *num, sp_int *den, int *ovf) {
+  const char *p = *pp;
+  int any = 0;
+  *num = 0; *den = 1;
   while ((*p >= '0' && *p <= '9') || *p == '_') {
-    if (*p != '_') { ovf |= !ovf && sp_rstrict_mul_add(&num, 10, *p - '0'); any = 1; }
+    if (*p != '_') { *ovf |= !*ovf && sp_rstrict_mul_add(num, 10, *p - '0'); any = 1; }
     p++;
   }
   if (*p == '.') {
     p++;
     while ((*p >= '0' && *p <= '9') || *p == '_') {
       if (*p != '_') {
-        ovf |= !ovf && (sp_rstrict_mul_add(&num, 10, *p - '0') || sp_rstrict_mul_add(&den, 10, 0));
+        *ovf |= !*ovf && (sp_rstrict_mul_add(num, 10, *p - '0') || sp_rstrict_mul_add(den, 10, 0));
         any = 1;
       }
       p++;
     }
   }
-  if (!any) {
-    if (sp_convert_soft) { sp_convert_failed = 1; return sp_rational_new(0, 1); }
-    sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): \"%s\"", s));
-  }
+  if (!any) return 0;
   if (*p == 'e' || *p == 'E') {
     const char *q = p + 1;
-    sp_int esign = 1;
+    int esign = 1, anye = 0, big = 0;
+    sp_int ev = 0;
     if (*q == '+') q++; else if (*q == '-') { esign = -1; q++; }
-    sp_int ev = 0; int anye = 0;
-    while (*q >= '0' && *q <= '9') { ovf |= !ovf && sp_rstrict_mul_add(&ev, 10, *q - '0'); q++; anye = 1; }
+    while (*q >= '0' && *q <= '9') { if (!big && sp_rstrict_mul_add(&ev, 10, *q - '0')) big = 1; q++; anye = 1; }
     if (anye) {
-      for (sp_int k = 0; k < ev && !ovf; k++) ovf = sp_rstrict_mul_add(esign > 0 ? &num : &den, 10, 0);
+      if (big || ev > (esign > 0 ? (sp_int)INT_MAX : (sp_int)INT_MAX + 1)) {
+        if (*num == 0) return 2;
+        *ovf = 1;
+      }
+      for (sp_int k = 0; *num != 0 && k < ev && !*ovf; k++) *ovf = sp_rstrict_mul_add(esign > 0 ? num : den, 10, 0);
       p = q;
     }
   }
+  *pp = p;
+  return 1;
+}
+static sp_Rational sp_rstrict_fail(const char *cls, const char *msg) {
+  if (sp_convert_soft) { sp_convert_failed = 1; return sp_rational_new(0, 1); }
+  sp_raise_cls(cls, msg);
+  return sp_rational_new(0, 1);
+}
+sp_Rational sp_str_to_r_strict_ex(const char *s, int *ovf_out) {SP_GC_ROOT_STR(s);
+  const char *p = s;
+  if (!p) return sp_rstrict_fail("TypeError", "can't convert nil into Rational");
+  const char *bad = sp_sprintf("invalid value for convert(): \"%s\"", s);
+  while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\f' || *p == '\v') p++;
+  sp_int sign = 1;
+  if (*p == '+') p++;
+  else if (*p == '-') { sign = -1; p++; }
+  sp_int num = 0, den = 1;
+  int ovf = 0;
+  int got = sp_rstrict_number(&p, &num, &den, &ovf);
+  if (got == 0) return sp_rstrict_fail("ArgumentError", bad);
+  if (got == 2) return sp_rstrict_fail("ArgumentError", "exponent is too large");
   if (*p == '/') {
     p++;
-    sp_int d2 = 0; int anyd = 0, z = 1;
-    while ((*p >= '0' && *p <= '9') || *p == '_') {
-      if (*p != '_') { ovf |= !ovf && sp_rstrict_mul_add(&d2, 10, *p - '0'); z &= *p == '0'; anyd = 1; }
-      p++;
-    }
-    if (!anyd) {
-      if (sp_convert_soft) { sp_convert_failed = 1; return sp_rational_new(0, 1); }
-      sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): \"%s\"", s));
-    }
-    if (z) {
-      if (sp_convert_soft) { sp_convert_failed = 1; return sp_rational_new(0, 1); }
-      sp_raise_cls("ZeroDivisionError", "divided by 0");
-    }
-    if (!ovf && sp_rstrict_mul_add(&den, d2, 0)) ovf = 1;
+    /* the denominator is a number of the same form: "1/2.5" is 2/5 */
+    sp_int dn = 0, dd = 1;
+    got = sp_rstrict_number(&p, &dn, &dd, &ovf);
+    if (got == 0) return sp_rstrict_fail("ArgumentError", bad);
+    if (got == 2) return sp_rstrict_fail("ArgumentError", "exponent is too large");
+    if (dn == 0 && !ovf) return sp_rstrict_fail("ZeroDivisionError", "divided by 0");
+    if (!ovf && (sp_rstrict_mul_add(&num, dd, 0) || sp_rstrict_mul_add(&den, dn, 0))) ovf = 1;
   }
   while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\f' || *p == '\v') p++;
-  if (*p) {
-    if (sp_convert_soft) { sp_convert_failed = 1; return sp_rational_new(0, 1); }
-    sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): \"%s\"", s));
-  }
+  if (*p) return sp_rstrict_fail("ArgumentError", bad);
   if (ovf && ovf_out) { *ovf_out = 1; return sp_rational_new(0, 1); }
   if (ovf) return sp_str_to_r_strict_wide(s);
   return sp_rational_new(sign * num, den);

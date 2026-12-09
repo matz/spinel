@@ -8117,11 +8117,17 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
     int oc = allocate_on_own_class(c, id);
     if (oc >= 0 && !class_is_exc_subclass(c, oc)) { *out = ty_object(oc); return 1; }
   }
+  /* (a bare allocate in a reopened builtin's class method: the class value's,
+     boxed, as below) */
+  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && cplan_class_value_allocate(c, id)) { *out = TY_POLY; return 1; }
   /* Class#allocate -> a bare instance of that class (no initialize run). */
   if (recv >= 0 && sp_streq(name, "allocate") && argc == 0) {
     NodeKind rk = nt_kind(nt, recv);
     if (nt_is_const_ref_kind(rk)) {
       int ci = const_node_class_index(c, recv);
+      /* (a reopened builtin's constant is the builtin: Hash.allocate in a
+         program that reopens Hash is the builtin's empty Hash) */
+      if (ci >= 0 && is_builtin_reopen(c->classes[ci].name)) ci = -1;
       /* a class method `allocate` of the program's own (on the class or
          module, its singleton class, or a module it extends) is the call's
          target: the user dispatch types it */

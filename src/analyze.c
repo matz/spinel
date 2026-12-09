@@ -2227,6 +2227,14 @@ void compute_instantiated(Compiler *c, int early) {
     {
       int oc = allocate_on_own_class(c, id);
       if (oc < 0 && sp_streq(name, "new")) oc = self_class_base_ci(c, recv);
+      /* (...and in a reopened builtin, whose `self.class.allocate`, or bare
+         allocate in a class method, is the class value's: each subclass of
+         the program's the method can run for) */
+      if (oc < 0 && is_allocate_name(name) && (cplan_class_value_allocate(c, id) || self_class_base_ci(c, recv) >= 0)) {
+        Scope *as = comp_scope_of(c, id);
+        if (as && as->class_id >= 0 && as->class_id < c->nclasses && is_builtin_reopen(c->classes[as->class_id].name))
+          oc = as->class_id;
+      }
       if (oc >= 0) {
         Scope *encl = comp_scope_of(c, id);
         if (!encl || encl->reachable)

@@ -5217,6 +5217,8 @@ TyKind yield_value_type(Compiler *c, int mi) {
   }
   c->an.yvt_mi_init = saved_init; c->an.yvt_mi_init_mi = saved_init_mi;
   prog_sort(c, site, nsite, y->ids);
+  /* does the first site that answers decide (a method spliced per site), or do all of them join (yvt_unify_all)? */
+  int first = (c->scopes[mi].yields || c->scopes[mi].is_lowered_yield) && !c->an.yvt_unify_all;
   for (int ii; (ii = si < nsite ? site[si++] : -1) >= 0; ) {
     int cid = y->ids[ii];
     /* A `callee(...)` forward carries its block implicitly inside the `...`
@@ -5236,7 +5238,7 @@ TyKind yield_value_type(Compiler *c, int mi) {
          enclosing method's own block forwarded on. */
       if (!call_forwards_own_block(c, cid)) {
         TyKind pt = yvt_proc_arg_value(c, blk);
-        if (c->scopes[mi].yields || c->scopes[mi].is_lowered_yield) { result = pt; break; }
+        if (first) { result = pt; break; }
         result = ty_unify(result, pt);
         continue;
       }
@@ -5248,7 +5250,7 @@ TyKind yield_value_type(Compiler *c, int mi) {
       if (ft == TY_UNKNOWN && emi >= 0 &&
           (c->scopes[emi].is_proc_form || (c->scopes[emi].def_node >= 0 && nt_str(nt, c->scopes[emi].def_node, "bam_sym"))))
         pf_fwd = 1;
-      if (c->scopes[mi].yields || c->scopes[mi].is_lowered_yield) {
+      if (first) {
         if (ft != TY_UNKNOWN) { result = ft; break; }
         continue;
       }
@@ -5267,7 +5269,7 @@ TyKind yield_value_type(Compiler *c, int mi) {
        non-inlined method (an escaping &block called via the proc ABI) has one
        body, so its block value type must unify ALL call sites (string + int
        block -> poly). */
-    if ((c->scopes[mi].yields || c->scopes[mi].is_lowered_yield) && !c->an.yvt_unify_all) { result = bt; break; }
+    if (first) { result = bt; break; }
     result = ty_unify(result, bt);
   }
   /* A proc form forwarding its block (`def self.f(a, &) = g(a, &)` called
@@ -5419,7 +5421,12 @@ int yield_block_calls(Compiler *c, int mi, int *out, int max) {
    scan above finds none and its value would come out void. Kept separate from
    yield_value_type so that a method with real call sites keeps its per-site
    specialization instead of being pinned to a sibling's block type. */
-TyKind yield_value_type_via_super(Compiler *c, int mi) {
+static TyKind yvt_join(TyKind a, TyKind b) {
+  return ty_is_unknown_or_void(a) ? b : ty_is_unknown_or_void(b) || a == b ? a : TY_POLY;
+}
+/* With `all`, the supers' methods answer every block they are entered with
+   (method_block_value), not the first. */
+static TyKind yvt_via_super(Compiler *c, int mi, int all) {
   for (int i = 0; i < c->an.yvt_depth; i++)
     if (c->an.yvt_mi[i] == mi) return TY_UNKNOWN;
   if (c->an.yvt_depth >= MAX_YVT_DEPTH) return TY_UNKNOWN;
@@ -5453,15 +5460,23 @@ TyKind yield_value_type_via_super(Compiler *c, int mi) {
     else if (sb >= 0 && nt_kind(nt, sb) == NK_BlockArgumentNode && !call_forwards_own_block(c, y->sup_ids[ii]))
       ft = yvt_proc_arg_value(c, sb);
     else {
-      ft = yield_value_type(c, cmi);
-      if (ft == TY_UNKNOWN) ft = yield_value_type_via_super(c, cmi);
+      ft = all ? yvt_forwarded_value(c, cmi) : yield_value_type(c, cmi);
+      if (all) ft = yvt_join(ft, yvt_via_super(c, cmi, 1));
+      else if (ft == TY_UNKNOWN) ft = yvt_via_super(c, cmi, 0);
     }
     if (ft == TY_VOID) ft = TY_NIL;
     if (ft == TY_UNKNOWN) continue;
-    result = (result == TY_UNKNOWN) ? ft : ty_unify(result, ft);
+    result = all ? yvt_join(result, ft) : (result == TY_UNKNOWN) ? ft : ty_unify(result, ft);
   }
   c->an.yvt_depth--;
   return result;
+}
+TyKind yield_value_type_via_super(Compiler *c, int mi) { return yvt_via_super(c, mi, 0); }
+/* The value of the block method mi hands on, over every call and super that
+   enters it: poly where two of them differ, since the one node that hands it
+   on serves them all. */
+TyKind method_block_value(Compiler *c, int mi) {
+  return yvt_join(yvt_forwarded_value(c, mi), yvt_via_super(c, mi, 1));
 }
 /* Whether a yield-inlined method's block value type DIVERGES across its call
    sites (one caller's block returns int, another's an object): the shared
@@ -5875,6 +5890,7 @@ static int bp_method(Compiler *c, int mi, int *cut) {
   if (!own && memo && infer_memo_edits(c) == ed) { m->bp_edits = ed + 1; m->bp_bits = bits; }
   return bits;
 }
+int method_may_lack_block(Compiler *c, int mi) { return bp_method(c, mi, NULL) != BP_WITH; }
 /* Is pred true exactly when the block of method s is present (want 1:
    `blk`, `block_given?`) or exactly when it is absent (want 0: `!blk`,
    `blk.nil?`, `!block_given?`), xn the block parameter's name? */

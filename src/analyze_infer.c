@@ -12521,11 +12521,23 @@ static TyKind super_target_ret(Compiler *c, Scope *s, int mi, int id) {
   /* A parent that also leaves through `return` answers those values or its
      yield's, so the two join. */
   int has_ret = c->scopes[mi].yields && !ty_is_unknown_or_void(sret) && scope_has_return(c, mi);
-  if (((ty_is_unknown_or_void(sret)) || has_ret) && c->scopes[mi].yields) {
+  /* A parent whose tail is its yield is spliced here with this method's
+     block, as a call splices it (method_call_ret), and its `ret` is the
+     block some other call gave it: `A.new.run { |x| x.to_s }` made the
+     super of `C.new.run { |x| x + 1 }` a String, and the Integer was read
+     as an empty one. */
+  int last = scope_body_last(c, mi), tl = block_given_tail_then_last(c, last);
+  if (tl >= 0) last = tl;
+  int own_block = last >= 0 && !c->scopes[mi].is_lowered_yield &&
+                  (nt_kind(c->nt, last) == NK_YieldNode || is_blk_param_call(c, last, mi) || method_hands_block_tail(c, mi));
+  if ((ty_is_unknown_or_void(sret) || has_ret || own_block) && c->scopes[mi].yields) {
     int smi = (int)(s - c->scopes);
-    TyKind yt = yield_value_type(c, smi);
+    TyKind yt = own_block ? method_block_value(c, smi) : yield_value_type(c, smi);
     /* a middle link in a super chain has no call sites of its own */
     if (ty_is_unknown_or_void(yt)) yt = yield_value_type_via_super(c, smi);
+    /* (`block_given? ? yield : other`: a call without a block answers other) */
+    if (!ty_is_unknown_or_void(yt) && tl >= 0 && c->scopes[mi].ret_noblock != TY_UNKNOWN && method_may_lack_block(c, smi))
+      yt = ty_unify(yt, (TyKind)c->scopes[mi].ret_noblock);
     if (!ty_is_unknown_or_void(yt)) return has_ret ? ty_unify(sret, yt) : yt;
   }
   return sret;

@@ -15830,21 +15830,27 @@ static int ctor_scopes_write(Compiler *c, NilWrites *out) {
    the way an explicit one does. Without it a Symbol, bool or Class slot read
    before its first write answered its C zero -- `@v.nil?` false, `p @v`
    false. Only classes something constructs are asked, so an abstract base
-   whose subclasses' constructors assign the slot keeps it unboxed. */
+   whose subclasses' constructors assign the slot keeps it unboxed. An
+   object `allocate` makes runs no constructor: one it may make with the
+   slot unset (allocated_without) reads nil there too. */
 static void implicit_nil_writes_note(Compiler *c, NilWrites *w) {
   NilWrites seeded = {0};
   int built = 0;
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
-    if (!ci->ctor_reachable || ci->is_struct) continue;
+    if (ci->is_struct) continue;
     for (int iv = 0; iv < ci->nivars; iv++) {
       if (nil_write_type(ci->ivar_types[iv]) == ci->ivar_types[iv]) continue;
+      if (!ci->ctor_reachable) {
+        if (allocated_without(c, k, ci->ivars[iv])) nil_write_note(w, k, ci->ivars[iv]);
+        continue;
+      }
       if (!built) { ctor_scopes_write(c, &seeded); built = 1; }
       int found = 0;
       for (int a = k; a >= 0 && a < c->nclasses && !found; a = c->classes[a].parent)
         for (int j = 0; j < seeded.n && !found; j++)
           found = seeded.cls[j] == a && sp_streq(seeded.nm[j], ci->ivars[iv]);
-      if (!found) nil_write_note(w, k, ci->ivars[iv]);
+      if (!found || allocated_without(c, k, ci->ivars[iv])) nil_write_note(w, k, ci->ivars[iv]);
     }
   }
   free(seeded.cls); free(seeded.nm);

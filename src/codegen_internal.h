@@ -1634,6 +1634,7 @@ int emit_poly_concat_splat(Compiler *c, int t, int splat, Buf *b);   /* `*x` int
 void emit_recv_rooted(Compiler *c, int recv, int t, const char *rootm, Buf *b);
 int  push_recv_in_slot(Compiler *c, int recv, int argc, const int *argv, TyKind art);
 void emit_rat_coerce(Compiler *c, int node, Buf *b);
+void emit_rat_arith_operand(Compiler *c, int node, Buf *b);   /* codegen_call.c: a Rational arithmetic operand, nil the TypeError of coerce */
 void emit_super(Compiler *c, int id, Buf *b);
 int  emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr);
 void emit_callee_block_arg(Compiler *c, int id, const Scope *m, Buf *b);

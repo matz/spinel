@@ -8562,12 +8562,22 @@ static int class_is_allocated(Compiler *c, int cid) {
     memo_nt = nt; memo_n = c->nclasses; any = 0;
     free(named);
     named = sp_xcalloc((size_t)(memo_n > 0 ? memo_n : 1), 1);
+    int overridden = 0;
     NT_FOREACH_KIND(nt, NK_CallNode, u) {
       const char *nm = nt_str(nt, u, "name");
       if (!nm || !sp_streq(nm, "allocate")) continue;
       int r = nt_ref(nt, u, "receiver");
       int rc = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? const_node_class_index(c, r) : -1;
-      if (rc >= 0) named[rc] = 1; else any = 1;
+      if (rc < 0) any = 1;
+      else if (cplan_own_allocate(c, u, rc)) overridden = 1;
+      else named[rc] = 1;
+    }
+    /* An override can reenter Class#allocate through its parent's allocator. */
+    static const NodeKind supers[] = { NK_SuperNode, NK_ForwardingSuperNode };
+    for (int i = 0; overridden && !any && i < 2; i++) NT_FOREACH_KIND(nt, supers[i], u) {
+      if (!allocate_super_reaches_class(c, u)) continue;
+      Scope *sc = comp_scope_of(c, u);
+      if (sc && sc->class_id >= 0 && sc->class_id < memo_n) named[sc->class_id] = 1;
     }
   }
   if (any) return 1;

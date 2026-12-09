@@ -1,0 +1,6 @@
+[TypeError, "nil can't be coerced into Rational"]
+[TypeError, "nil can't be coerced into Rational"]
+[TypeError, "nil can't be coerced into Rational"]
+(7/2)
+(3/2)
+(13/4)

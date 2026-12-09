@@ -1929,14 +1929,17 @@ sp_PolyPolyHash *sp_PolyPolyHash_merge(sp_PolyPolyHash *a, sp_PolyPolyHash *b)
   if (SP_UNLIKELY(!a)) sp_nil_recv("merge");
   SP_GC_ROOT(a); SP_GC_ROOT(b);
   if (!b || b->len == 0) return sp_PolyPolyHash_dup(a);
-  sp_int est = a->len;
-  if (b->len <= (INTPTR_MAX >> 10) - est) est += b->len;
-  else est = (INTPTR_MAX >> 10);
-  sp_int need_cap = sp_hash_cap_for(est);
+  sp_int min_len = a->len >= b->len ? a->len : b->len;
+  sp_int min_cap = sp_hash_cap_for(min_len);
+  sp_bool a_dense = (a->len > 0 && (a->cap <= SP_HASH_INIT_CAP || a->len * 4 >= a->cap));
   sp_PolyPolyHash *r;
-  if (a->len > 0 && need_cap <= a->cap && (a->cap <= SP_HASH_INIT_CAP || est * 4 >= a->cap)) {
+  if (a_dense && min_cap <= a->cap) {
     r = sp_PolyPolyHash_dup(a);
   } else {
+    sp_int est = a->len;
+    if (b->len <= (INTPTR_MAX >> 10) - est) est += b->len;
+    else est = (INTPTR_MAX >> 10);
+    sp_int need_cap = sp_hash_cap_for(est);
     r = (sp_PolyPolyHash *)sp_gc_alloc(sizeof(sp_PolyPolyHash), sp_PolyPolyHash_fin, sp_PolyPolyHash_scan);
     SP_GC_ROOT(r);
     sp_PolyPolyHash_init_cap(r, need_cap);
@@ -1967,7 +1970,6 @@ sp_PolyPolyHash *sp_PolyPolyHash_merge(sp_PolyPolyHash *a, sp_PolyPolyHash *b)
         sp_PolyPolyHash_set(r, k, v);
         continue;
       }
-      if (SP_UNLIKELY(r->len * 2 >= r->cap)) sp_PolyPolyHash_grow(r);
       sp_int hs = same_ident ? b->hs[oi] : sp_hash_slot(sp_pph_hash_key(r, k));
       sp_int idx = (sp_int)(hs & r->mask);
       sp_bool hit = FALSE;
@@ -2000,6 +2002,11 @@ sp_PolyPolyHash *sp_PolyPolyHash_merge(sp_PolyPolyHash *a, sp_PolyPolyHash *b)
         sp_gc_wb(r);
         r->vals[idx] = v;
       } else {
+        if (SP_UNLIKELY(r->len * 2 >= r->cap)) {
+          sp_PolyPolyHash_grow(r);
+          idx = (sp_int)(hs & r->mask);
+          while (r->occ[idx]) idx = (idx + 1) & r->mask;
+        }
         sp_gc_wb(r);
         r->keys[idx] = k;
         r->vals[idx] = v;
@@ -4768,12 +4775,47 @@ static sp_RbVal sp_pph_remove_slot(sp_PolyPolyHash *h, sp_int idx, sp_int order_
 static sp_RbVal sp_PolyPolyHash_delete_value(sp_PolyPolyHash *h, sp_RbVal k) {
   if (SP_UNLIKELY(!h)) return sp_box_nil();
   SP_GC_ROOT(h); SP_GC_ROOT_RBVAL(k);
+  sp_bool ident_before = h->ident;
   sp_int hs = sp_hash_slot(sp_pph_hash_key(h, k));
-  sp_int idx = (sp_int)(hs & h->mask);
-  while (h->occ[idx]) {
-    if (h->hs[idx] == hs && sp_pph_eql_key(h, h->keys[idx], k))
-      return sp_pph_remove_slot(h, idx, -1);
-    idx = (idx + 1) & h->mask;
+  sp_RbVal found_k = sp_box_nil();
+  SP_GC_ROOT_RBVAL(found_k);
+  for (int attempt = 0; attempt < 64; attempt++) {
+    if (SP_UNLIKELY(h->ident != ident_before)) {
+      ident_before = h->ident;
+      hs = sp_hash_slot(sp_pph_hash_key(h, k));
+    }
+    uint32_t gen = h->mod_gen;
+    sp_int idx = (sp_int)(hs & h->mask);
+    int restart = 0;
+    while (h->occ[idx]) {
+      if (h->hs[idx] == hs) {
+        found_k = h->keys[idx];
+        sp_bool eq = sp_pph_eql_key(h, found_k, k);
+        if (SP_LIKELY(h->mod_gen == gen && h->ident == ident_before)) {
+          if (eq) return sp_pph_remove_slot(h, idx, -1);
+        } else {
+          if (eq) {
+            if (h->ident == ident_before && idx < h->cap && h->occ[idx] &&
+                h->hs[idx] == hs && sp_rbval_raw_eq(h->keys[idx], found_k)) {
+              return sp_pph_remove_slot(h, idx, -1);
+            }
+            for (sp_int m = 0; m < h->len; m++) {
+              sp_int oi = h->order[m];
+              if (sp_rbval_raw_eq(h->keys[oi], found_k))
+                return sp_pph_remove_slot(h, oi, m);
+            }
+            if (h->len == 0) return sp_box_nil();
+            restart = 1;
+            break;
+          }
+          if (h->len == 0) return sp_box_nil();
+          restart = 1;
+          break;
+        }
+      }
+      idx = (idx + 1) & h->mask;
+    }
+    if (!restart) return sp_box_nil();
   }
   return sp_box_nil();
 }
@@ -13931,16 +13973,7 @@ static sp_RbVal sp_pph_remove_slot(sp_PolyPolyHash *h, sp_int idx, sp_int order_
 
 void sp_PolyPolyHash_delete(sp_PolyPolyHash*h,sp_RbVal k){
   if (SP_UNLIKELY(!h)) sp_nil_recv("delete");
-  SP_GC_ROOT(h);SP_GC_ROOT_RBVAL(k);
-  sp_int hs=sp_hash_slot(sp_pph_hash_key(h,k));
-  sp_int idx=(sp_int)(hs&h->mask);
-  while(h->occ[idx]){
-    if(h->hs[idx]==hs&&sp_pph_eql_key(h,h->keys[idx],k)){
-      (void)sp_pph_remove_slot(h,idx,-1);
-      return;
-    }
-    idx=(idx+1)&h->mask;
-  }
+  (void)sp_PolyPolyHash_delete_value(h, k);
 }
 
 sp_RbVal sp_poly_pop(sp_RbVal v) {

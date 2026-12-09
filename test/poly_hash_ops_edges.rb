@@ -217,7 +217,7 @@ while (pair = bch.shift)
   shifted_ids << pair[0].id
   shifted_vals << pair[1]
 end
-p [:shift_collide, CollideKey.hash_calls, shifted_ids == expected_ids, shifted_vals[0], shifted_vals[-1], ch.size]
+p [:shift_collide, CollideKey.hash_calls, shifted_ids == expected_ids, shifted_vals == expected_ids.map { |id| id * 10 }, shifted_vals[0], shifted_vals[-1], ch.size]
 
 # Hash#shift across boxed hash variants
 p [:shift_si, hide({ "a" => 1, "b" => 2 }).shift]
@@ -404,4 +404,124 @@ gck1_live = GcRehashKey.new(1, 77, true)
 gch2 = { gck1_live => +"kept1", GcRehashKey.new(2, 77, true) => +"kept2" }
 gch2.rehash
 p [:rehash_gc_start, gch2.size, gch2[gck1_live]]
+
+# 9. Regression: colliding key whose #eql? mutates receiver during Hash#delete
+class MutatingDeleteKey
+  attr_reader :id
+  def initialize(id, target = nil, mode = nil, arg = nil)
+    @id = id
+    @target = target
+    @mode = mode
+    @arg = arg
+    @fired = false
+  end
+
+  def hash
+    42
+  end
+
+  def eql?(other)
+    match = other.is_a?(MutatingDeleteKey) && @id == other.id
+    if @target && !@fired
+      if @mode == :clear_on_match && match
+        @fired = true
+        @target.clear
+      elsif @mode == :del_other_on_match && match
+        @fired = true
+        @target.delete(@arg)
+      elsif @mode == :del_other_on_miss && !match
+        @fired = true
+        @target.delete(@arg)
+      elsif @mode == :grow_on_match && match
+        @fired = true
+        j = 0
+        while j < 40
+          @target[j] = j
+          j += 1
+        end
+      elsif @mode == :clear_reinsert_on_match && match
+        @fired = true
+        @target.clear
+        @target[@arg] = :reinserted
+      end
+    end
+    match
+  end
+end
+
+# 9a. #eql? clears receiver and returns true (receiver stays empty and consistent)
+dh_clr = {}
+i = 0
+while i < 20
+  dh_clr[MutatingDeleteKey.new(i)] = i * 10
+  i += 1
+end
+dk_clr = MutatingDeleteKey.new(0, dh_clr, :clear_on_match)
+clr_res = hide(dh_clr).delete(dk_clr)
+dh_clr[:after] = 99
+p [:del_eql_clear_true, clr_res, dh_clr.size, dh_clr[:after]]
+
+# 9b. #eql? deletes an earlier colliding key on match (shifting matched slot)
+dh_sh = {}
+ks_sh = []
+i = 0
+while i < 20
+  k = MutatingDeleteKey.new(i)
+  ks_sh << k
+  dh_sh[k] = i * 10
+  i += 1
+end
+dk_sh = MutatingDeleteKey.new(1, dh_sh, :del_other_on_match, ks_sh[0])
+sh_res = hide(dh_sh).delete(dk_sh)
+p [:del_eql_shift_true, sh_res, dh_sh.size, dh_sh.key?(ks_sh[0]), dh_sh.key?(ks_sh[1]), dh_sh[ks_sh[2]]]
+
+# 9c. #eql? deletes an earlier colliding key on miss, then matches shifted key
+dh_sh2 = {}
+ks_sh2 = []
+i = 0
+while i < 20
+  k = MutatingDeleteKey.new(i)
+  ks_sh2 << k
+  dh_sh2[k] = i * 10
+  i += 1
+end
+dk_sh2 = MutatingDeleteKey.new(1, dh_sh2, :del_other_on_miss, ks_sh2[0])
+sh2_res = hide(dh_sh2).delete(dk_sh2)
+p [:del_eql_shift_miss, sh2_res, dh_sh2.size, dh_sh2.key?(ks_sh2[0]), dh_sh2.key?(ks_sh2[1]), dh_sh2[ks_sh2[2]]]
+
+# 9d. #eql? grows receiver on match
+dh_gr = {}
+k_gr = MutatingDeleteKey.new(1)
+dh_gr[k_gr] = :grown_val
+dk_gr = MutatingDeleteKey.new(1, dh_gr, :grow_on_match)
+gr_res = hide(dh_gr).delete(dk_gr)
+p [:del_eql_grow_true, gr_res, dh_gr.size, dh_gr.key?(k_gr), dh_gr[39]]
+
+# 9e. #eql? clears and re-inserts the same key on match
+dh_ri = {}
+ks_ri = []
+i = 0
+while i < 20
+  k = MutatingDeleteKey.new(i)
+  ks_ri << k
+  dh_ri[k] = i * 10
+  i += 1
+end
+dk_ri = MutatingDeleteKey.new(0, dh_ri, :clear_reinsert_on_match, ks_ri[0])
+ri_res = hide(dh_ri).delete(dk_ri)
+p [:del_eql_clear_reinsert, ri_res, dh_ri.size, dh_ri.empty?]
+
+# 10. Dense receiver merge: overwrite-only at capacity boundary vs adding new keys
+dense_a = {}
+i = 0
+while i < 32
+  dense_a[(i % 2 == 0) ? i : "dk#{i}"] = i
+  i += 1
+end
+ow_b = { 0 => 100, "dk1" => 101 }
+ow_m = dense_a.merge(ow_b)
+add_b = { 0 => 200, "new_k1" => 301, 999 => 302 }
+add_m = dense_a.merge(add_b)
+p [:merge_dense_boundary, ow_m.size, ow_m[0], ow_m["dk1"], ow_m["dk31"], add_m.size, add_m[0], add_m["new_k1"], add_m[999]]
+
 

@@ -17929,6 +17929,28 @@ int elab_header_entity(Compiler *c, int node, const ElabPos *pos) {
   if (h->owner < LR_MAIN && par >= 0) h->owner = lr_class_by_written_path_at(c, NULL, par, -1);
   nt_work_step("elab_header_owner", ow);
   if (h->owner < LR_MAIN) h->owner = LR_UNKNOWN_CLASS;
+  /* A namespace that is a constant the program writes a value to that the
+     record does not follow to a class (`Holder = [Widget].first; module
+     Holder::Leaf`): the header opens Leaf in whatever class the value is,
+     which nothing here can name. Opened anywhere else it answers for
+     another constant (a read through the real owner raised NameError, or
+     a class of another namespace sharing the leaf was reopened), so it is
+     refused where it stands */
+  if (h->owner == LR_UNKNOWN_CLASS && par >= 0 && nt_kind(nt, par) == NK_ConstantReadNode && !lr_root_read(nt, par)) {
+    const char *pnm = lr_written_name(nt, par);
+    const LrDef *pd = NULL;
+    int at = lr_anchor(c, par);
+    if (pnm && lr_const_at(c, at, pnm, elab_point_of(c, at), &pd, LR_KEY_CONST) == ELAB_YES &&
+        pd && pd->node >= 0 && nt_kind(nt, pd->node) == NK_ConstantWriteNode) {
+      char msg[512];
+      snprintf(msg, sizeof msg,
+               "`%s %s::%s`: the compiler does not resolve the value %s holds (written at line %d) to a class "
+               "or module; write the namespace's own name",
+               nt_kind(nt, node) == NK_ModuleNode ? "module" : "class", pnm, h->leaf ? h->leaf : "",
+               pnm, (int)nt_int(nt, pd->node, "node_line", 0));
+      unsupported_feature(c, node, msg);
+    }
+  }
   if ((int)(h - r->hdr) < r->hdr_ol_done) r->hdr_ol_done = -1;
   const LrDef *d = NULL;
   h->verdict = lr_entity_own_at(c, h->owner, h->leaf, elab_point_of(c, node), &d);

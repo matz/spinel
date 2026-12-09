@@ -169,9 +169,27 @@ class Delegator < BasicObject
     obj.eql?(__getobj__)
   end
 
-  # spinel: the target's hash, as 0.6.1 forwards it through method_missing
-  # (its Kernel copy has no hash; ::Kernel's is the identity's)
+  # spinel: the target's hash, to_s, inspect, !~, === and <=>, as 0.6.1
+  # forwards them through method_missing (its Kernel copy has no such method;
+  # ::Kernel's answer for the delegator itself). =~ stays undefined: a def
+  # would make respond_to?(:=~) true for a target without one (Object has none
+  # since 3.2), where 0.6.1 answers through the target. to_s and inspect call
+  # __getobj__ once and are Kernel's when it yields (a target is not assigned
+  # yet) or the target's method is private, as 0.6.1's method_missing does.
   def hash = __getobj__.hash
+  def to_s
+    r = true
+    target = __getobj__ { r = false }
+    r && target_respond_to?(target, :to_s, false) ? target.to_s : super
+  end
+  def inspect
+    r = true
+    target = __getobj__ { r = false }
+    r && target_respond_to?(target, :inspect, false) ? target.inspect : super
+  end
+  def !~(other) = __getobj__ !~ other
+  def ===(other) = __getobj__ === other
+  def <=>(other) = __getobj__ <=> other
 
   #
   # Delegates ! to the +__getobj__+

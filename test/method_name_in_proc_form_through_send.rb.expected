@@ -1,0 +1,10 @@
+:around_save_1
+block 1
+"around_save_2"
+:around_base
+in super
+:base
+:around_cls
+class block
+:around_save_1
+direct

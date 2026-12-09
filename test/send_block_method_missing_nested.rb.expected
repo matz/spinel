@@ -1,0 +1,4 @@
+["wrap_outer", "wrap_middle", "wrap_inner", "running", "unwrap_inner", "unwrap_middle", "unwrap_outer"]
+"undefined method 'nothing_here' for an instance of Slate"
+true
+false

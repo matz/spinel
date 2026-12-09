@@ -7566,7 +7566,16 @@ int proc_form_live(Compiler *c, int s) {
   Scope *pf = &c->scopes[s];
   if (!pf->is_proc_form || pf->reachable) return 1;
   int si = proc_form_source(c, s);
-  return si < 0 || c->scopes[si].reachable;
+  if (si < 0 || c->scopes[si].reachable) return 1;
+  /* A version entry made for the arguments of some calls has no clone of its
+     own and runs the one of the entry of its name (pf_by_name): a call it
+     answers names that clone though nothing reaches the entry it was made
+     from. */
+  const Scope *src = &c->scopes[si];
+  if (src->entry && src->name)
+    for (int e = an_scopes_named_first(c, src->name); e >= 0; e = an_scopes_named_next(c, src->name, e))
+      if (c->scopes[e].entry && c->scopes[e].reachable && c->scopes[e].pf_by_name && comp_scope_pf_clone(c, &c->scopes[e]) == s) return 1;
+  return 0;
 }
 /* The method proc form `s` was cloned from, or -1. */
 int proc_form_source(Compiler *c, int s) {
@@ -8562,12 +8571,22 @@ static int class_is_allocated(Compiler *c, int cid) {
     memo_nt = nt; memo_n = c->nclasses; any = 0;
     free(named);
     named = sp_xcalloc((size_t)(memo_n > 0 ? memo_n : 1), 1);
+    int overridden = 0;
     NT_FOREACH_KIND(nt, NK_CallNode, u) {
       const char *nm = nt_str(nt, u, "name");
       if (!nm || !sp_streq(nm, "allocate")) continue;
       int r = nt_ref(nt, u, "receiver");
       int rc = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? const_node_class_index(c, r) : -1;
-      if (rc >= 0) named[rc] = 1; else any = 1;
+      if (rc < 0) any = 1;
+      else if (cplan_own_allocate(c, u, rc)) overridden = 1;
+      else named[rc] = 1;
+    }
+    /* An override can reenter Class#allocate through its parent's allocator. */
+    static const NodeKind supers[] = { NK_SuperNode, NK_ForwardingSuperNode };
+    for (int i = 0; overridden && !any && i < 2; i++) NT_FOREACH_KIND(nt, supers[i], u) {
+      if (!allocate_super_reaches_class(c, u)) continue;
+      Scope *sc = comp_scope_of(c, u);
+      if (sc && sc->class_id >= 0 && sc->class_id < memo_n) named[sc->class_id] = 1;
     }
   }
   if (any) return 1;
@@ -8714,6 +8733,26 @@ int emit_range_walk_head_at(Buf *b, int indent, const char *var, int decl, const
                 " : (uintptr_t)(%s) - (uintptr_t)(%s) >= (uintptr_t)0 - (uintptr_t)(%s)), %s = _g%d ? %s + %s : %s) {\n",
              g, g, step, last, var, step, var, last, step, var, g, var, step, var);
   return g;
+}
+/* The head of an Integer walk that counts its passes, `for (sp_int W = A;
+   W < N; W++)` with N = `count` (sp_range_walk_count) and A = `from`
+   (sp_range_walk_from: 0 but where a 32-bit count cannot hold the passes)
+   taken once: the form a block loop's region takes in runs of passes with
+   one poll each (cp_chunk_loops), where the guarded head above polls at
+   every pass. The walk's value at a pass is `first` + (W - A) * `step`,
+   taken in unsigned so the C has no overflow to test, and written to val:
+   `step` is "1", "-1" or a C text, `first` a C text read at each pass (a
+   literal or a temp) */
+void emit_int_count_walk_head(Buf *b, int indent, const char *count, const char *from, const char *first,
+                              const char *step, char *val, size_t vn) {
+  int tn = ++g_tmp, ta = ++g_tmp, tw = ++g_tmp;
+  emit_indent(b, indent); buf_printf(b, "sp_int _t%d = %s, _t%d = %s;\n", tn, count, ta, from);
+  emit_indent(b, indent); buf_printf(b, "for (sp_int _t%d = _t%d; _t%d < _t%d; _t%d++) {\n", tw, ta, tw, tn, tw);
+  if (!val) return;
+  if (sp_streq(step, "1") || sp_streq(step, "-1"))
+    snprintf(val, vn, "(sp_int)((uintptr_t)(%s) %c ((uintptr_t)_t%d - (uintptr_t)_t%d))", first, step[0] == '-' ? '-' : '+', tw, ta);
+  else
+    snprintf(val, vn, "(sp_int)((uintptr_t)(%s) + ((uintptr_t)_t%d - (uintptr_t)_t%d) * (uintptr_t)(%s))", first, tw, ta, step);
 }
 
 /* An Integer literal as a C constant. INT64_MIN has no literal of its own:

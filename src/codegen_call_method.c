@@ -876,7 +876,7 @@ int emit_op_proc_source_location(Compiler *c, const BopCtx *x, Buf *b) {
       lit = val;
     }
   }
-  if (lit >= 0 && proc_literal_is_symbol(nt, lit)) {
+  if (lit >= 0 && (proc_literal_is_symbol(nt, lit) || proc_literal_line(nt, lit) <= 0)) {
     buf_printf(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
     buf_printf(b, "); (sp_PolyArray *)NULL; })");
     return 1;

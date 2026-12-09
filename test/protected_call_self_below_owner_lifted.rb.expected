@@ -1,0 +1,6 @@
+Base in_fiber: NoMethodError
+Lazy in_thread: 42
+Base safe nil: [nil, 0]
+Base safe Lazy: NoMethodError
+Lazy safe nil: [nil, 0]
+Lazy safe Lazy: [1, 1]

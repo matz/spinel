@@ -1,0 +1,19 @@
+"int 1"
+"unsupported Float"
+"unsupported String"
+"unsupported Symbol"
+"unsupported NilClass"
+"dot d"
+"dot :e"
+"dot nil"
+"dot 7"
+wrong number of arguments (given 1, expected 2)
+wrong number of arguments (given 2, expected 1)
+true
+true
+3
+3
+11
+21
+31
+ArgumentError

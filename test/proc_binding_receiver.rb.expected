@@ -1,0 +1,24 @@
+true
+"main"
+"main"
+true
+"w"
+true
+"w"
+Widget
+Widget
+Scope
+true
+true
+"w"
+"main"
+"w"
+"main"
+"w"
+"w"
+"ArgumentError: Can't create Binding from C level Proc"
+"w"
+"w"
+[ArgumentError, "Can't create Binding from C level Proc"]
+7
+"ArgumentError: Can't create Binding from C level Proc"

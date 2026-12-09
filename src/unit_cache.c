@@ -26,6 +26,7 @@
    compile the single unit, after a one-line notice that says why. */
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdarg.h>
 #include <string.h>
 #include <errno.h>
 #include <time.h>
@@ -54,6 +55,106 @@ const char *sp_driver_temp_dir(void) {
   return (t && *t) ? t : "/tmp";
 }
 
+/* Format a path into a fixed buffer. 0 on success; -1 (with out cleared) on
+   truncation or formatting error so callers never operate on a clipped path. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 3, 4)))
+#endif
+static int inc_fmt_path(char *out, size_t sz, const char *fmt, ...) {
+  if (!sz) return -1;
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(out, sz, fmt, ap);
+  va_end(ap);
+  if (n < 0 || (size_t)n >= sz) {
+    out[0] = 0;
+    return -1;
+  }
+  return 0;
+}
+
+/* Return a newly allocated shell-quoted copy of s. On POSIX, single-quotes s
+   and escapes embedded single quotes as '\'' so no metacharacter is expanded.
+   On Windows, double-quotes s and escapes quotes and trailing backslashes for
+   cmd.exe / CommandLineToArgvW. */
+static char *inc_sh_quote(const char *s) {
+#ifndef _WIN32
+  size_t extra = 2;
+  for (const char *p = s; *p; p++) extra += (*p == '\'') ? 3 : 0;
+  char *out = sp_xmalloc(strlen(s) + extra + 1);
+  char *w = out;
+  *w++ = '\'';
+  for (const char *p = s; *p; p++) {
+    if (*p == '\'') { memcpy(w, "'\\''", 4); w += 4; }
+    else *w++ = *p;
+  }
+  *w++ = '\'';
+  *w = 0;
+  return out;
+#else
+  size_t len = strlen(s);
+  char *out = sp_xmalloc(len * 2 + 3);
+  char *w = out;
+  *w++ = '"';
+  for (const char *p = s; *p; ) {
+    size_t bs = 0;
+    while (*p == '\\') { p++; bs++; }
+    if (!*p) {
+      for (size_t i = 0; i < bs * 2; i++) *w++ = '\\';
+      break;
+    }
+    if (*p == '"') {
+      for (size_t i = 0; i < bs * 2 + 1; i++) *w++ = '\\';
+      *w++ = '"';
+    } else {
+      for (size_t i = 0; i < bs; i++) *w++ = '\\';
+      *w++ = *p;
+    }
+    p++;
+  }
+  *w++ = '"';
+  *w = 0;
+  return out;
+#endif
+}
+
+/* Write one path argument into a compiler @response file, double-quoted with
+   backslash and quote escapes (accepted by clang, gcc and ld response-file
+   parsers on POSIX and Windows). 0, or -1 on write error. */
+static int inc_write_rsp_arg(FILE *f, const char *arg) {
+  if (fputc('"', f) == EOF) return -1;
+  for (const char *p = arg; *p; p++) {
+    if (*p == '\\' || *p == '"') {
+      if (fputc('\\', f) == EOF) return -1;
+    }
+    if (fputc((unsigned char)*p, f) == EOF) return -1;
+  }
+  if (fputs("\"\n", f) == EOF) return -1;
+  return 0;
+}
+
+/* Compare two files byte for byte. 1 if both exist and are identical, 0 otherwise. */
+static int inc_files_equal(const char *a, const char *b) {
+  struct stat sa, sb;
+  if (stat(a, &sa) != 0 || stat(b, &sb) != 0 || sa.st_size != sb.st_size) return 0;
+  FILE *fa = fopen(a, "rb");
+  if (!fa) return 0;
+  FILE *fb = fopen(b, "rb");
+  if (!fb) { fclose(fa); return 0; }
+  char ba[8192], bb[8192];
+  int eq = 1;
+  for (;;) {
+    size_t ra = fread(ba, 1, sizeof ba, fa);
+    size_t rb = fread(bb, 1, sizeof bb, fb);
+    if (ra != rb || (ra > 0 && memcmp(ba, bb, ra) != 0)) { eq = 0; break; }
+    if (ra == 0) break;
+  }
+  if (ferror(fa) || ferror(fb)) eq = 0;
+  fclose(fa);
+  fclose(fb);
+  return eq;
+}
+
 /* Delete a flat scratch directory (pre.i, headers, unit/part files and
    objects) without invoking a shell, so cleanup works identically on POSIX
    and Windows. */
@@ -64,8 +165,7 @@ void sp_driver_rm_flat_dir(const char *dir) {
     while ((e = readdir(d)) != NULL) {
       if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
       char p[4400];
-      int n = snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
-      if (n > 0 && (size_t)n < sizeof p) remove(p);
+      if (inc_fmt_path(p, sizeof p, "%s/%s", dir, e->d_name) == 0) remove(p);
     }
     closedir(d);
   }
@@ -128,8 +228,7 @@ static void inc_remove_stale(const char *dir, const char *prior, const CSplitRes
         }
         if (!keep && !strcmp(name + l - 2, ".c")) {
           char p[4200];
-          snprintf(p, sizeof p, "%s/%s", dir, name);
-          remove(p);
+          if (inc_fmt_path(p, sizeof p, "%s/%s", dir, name) == 0) remove(p);
         }
       }
     }
@@ -142,12 +241,19 @@ static void inc_remove_stale(const char *dir, const char *prior, const CSplitRes
 static int inc_presplit(const char *flags, const char *c_path, const char *dir, const IncrementalOpts *o,
                         CSplitResult *res, const char **why) {
   char pre[4200];
-  snprintf(pre, sizeof pre, "%s/pre.i", dir);
-  size_t cl = strlen(flags) + strlen(c_path) + strlen(pre) + 64;
+  if (inc_fmt_path(pre, sizeof pre, "%s/pre.i", dir) != 0) {
+    *why = "path too long";
+    return -1;
+  }
+  char *q_c = inc_sh_quote(c_path);
+  char *q_pre = inc_sh_quote(pre);
+  size_t cl = strlen(flags) + strlen(q_c) + strlen(q_pre) + 32;
   char *c1 = sp_xmalloc(cl);
   /* -E keeps the line markers: the split finds the runtime region by them
      and replays them, so a unit still says which lines are the .rb's. */
-  snprintf(c1, cl, "%s -E " SP_SHQ "%s" SP_SHQ " -o " SP_SHQ "%s" SP_SHQ, flags, c_path, pre);
+  snprintf(c1, cl, "%s -E %s -o %s", flags, q_c, q_pre);
+  free(q_c);
+  free(q_pre);
   double tm_pre = sp_timing_now();
   int rc = system(c1);
   free(c1);
@@ -176,8 +282,11 @@ static int inc_presplit(const char *flags, const char *c_path, const char *dir, 
 static int inc_write_dir(const char *flags, const char *c_path, const IncrementalOpts *o) {
   const char *dir = o->out_dir;
   char manifest[4200], prog[4200];
-  snprintf(manifest, sizeof manifest, "%s/units.txt", dir);
-  snprintf(prog, sizeof prog, "%s/program.c", dir);
+  if (inc_fmt_path(manifest, sizeof manifest, "%s/units.txt", dir) != 0 ||
+      inc_fmt_path(prog, sizeof prog, "%s/program.c", dir) != 0) {
+    fprintf(stderr, "spinel: incremental: output path too long\n");
+    return -1;
+  }
   char *prior = inc_prior_manifest(manifest);
   if (inc_copy(c_path, prog) < 0) {
     fprintf(stderr, "spinel: incremental: cannot write %s\n", prog);
@@ -205,6 +314,7 @@ typedef struct {
   CSplitResult res;
   char work[4096];          /* the scratch directory the units are written to */
   char cache[4096];         /* the cache root, or "" when the cache is off */
+  char ccid[65];            /* the compiler identity for o->cc_cmd */
   const char *off_why;      /* why it is off, for --cache-stats */
   char (*key)[65];          /* per unit: its cache key */
   char *hit;                /* per unit: 1 when its object came from the cache */
@@ -216,14 +326,14 @@ typedef struct {
    0, or -1 when nothing names one (the build then caches nothing). */
 static int inc_cache_dir(char *out, size_t sz) {
   const char *e = getenv("SPINEL_CACHE_DIR");
-  if (e && *e) { snprintf(out, sz, "%s", e); return 0; }
+  if (e && *e) return inc_fmt_path(out, sz, "%s", e);
   e = getenv("XDG_CACHE_HOME");
-  if (e && *e) { snprintf(out, sz, "%s/spinel", e); return 0; }
+  if (e && *e) return inc_fmt_path(out, sz, "%s/spinel", e);
   e = getenv("HOME");
-  if (e && *e) { snprintf(out, sz, "%s/.cache/spinel", e); return 0; }
+  if (e && *e) return inc_fmt_path(out, sz, "%s/.cache/spinel", e);
 #ifdef _WIN32
   e = getenv("LOCALAPPDATA");
-  if (e && *e) { snprintf(out, sz, "%s/spinel", e); return 0; }
+  if (e && *e) return inc_fmt_path(out, sz, "%s/spinel", e);
 #endif
   return -1;
 }
@@ -241,15 +351,14 @@ static void inc_hash_probe(Sha256 *s, const char *cmd) {
   sha256_update(s, "\n--\n", 4);
 }
 
-/* The C compiler's identity, once per process. --version and -dumpmachine
+/* The C compiler's identity for cc_cmd. --version and -dumpmachine
    alone do not tell apart two builds of one gcc version configured
    differently (a default PIE, another install), and an object from one
    could be linked by the other; -v's `Configured with:` / `InstalledDir:`
    lines do. The host's system and machine are in it so that a cache shared
    across hosts does not hand one ISA's objects to another. */
-static const char *inc_ccid(const char *cc_cmd) {
-  static char id[65];
-  if (id[0]) return id;
+static void inc_ccid(const char *cc_cmd, char out[65]) {
+  if (!cc_cmd) cc_cmd = "";
   Sha256 s;
   sha256_init(&s);
   const char *fmt[3] = { "%s --version 2>/dev/null", "%s -dumpmachine 2>/dev/null", "%s -v 2>&1" };
@@ -274,8 +383,7 @@ static const char *inc_ccid(const char *cc_cmd) {
 #endif
   unsigned char d[32];
   sha256_final(&s, d);
-  for (int k = 0; k < 32; k++) snprintf(id + 2 * k, 3, "%02x", d[k]);
-  return id;
+  for (int k = 0; k < 32; k++) snprintf(out + 2 * k, 3, "%02x", d[k]);
 }
 
 /* A unit's key: every input of its cc -c. The unit hash covers its own
@@ -294,7 +402,7 @@ static const char *inc_ccid(const char *cc_cmd) {
    the key: two checkouts building the same app.rb must not share one
    object whose debug info points at the other's sources. */
 static void inc_key(const IncBuild *b, const CSplitUnit *u, char out[65]) {
-  const char *ccid = inc_ccid(b->o->cc_cmd);
+  const char *ccid = b->ccid;
   char cwd[4096] = "";
   if (b->o->want_g && !getcwd(cwd, sizeof cwd)) cwd[0] = 0;
   size_t l = strlen(ccid) + strlen(b->flags) + strlen(cwd) + 4 * 65 + 64;
@@ -309,15 +417,17 @@ static void inc_key(const IncBuild *b, const CSplitUnit *u, char out[65]) {
 
 /* <cache>/objects/<key[0..2]>/<key[0..32]>.o: 256 directories, so that no
    one directory grows past what a filesystem lists quickly */
-static void inc_obj_path(const IncBuild *b, const char *key, char *out, size_t sz) {
-  snprintf(out, sz, "%s/objects/%.2s/%.32s.o", b->cache, key, key);
+static int inc_obj_path(const IncBuild *b, const char *key, char *out, size_t sz) {
+  return inc_fmt_path(out, sz, "%s/objects/%.2s/%.32s.o", b->cache, key, key);
 }
 
 /* The work object of unit k: its .c with .o for .c. */
-static void inc_unit_obj(const CSplitUnit *u, char *out, size_t sz) {
-  snprintf(out, sz, "%s", u->path);
+static int inc_unit_obj(const CSplitUnit *u, char *out, size_t sz) {
+  if (inc_fmt_path(out, sz, "%s", u->path) != 0) return -1;
   size_t l = strlen(out);
-  if (l >= 2) out[l - 1] = 'o';
+  if (l < 2) { out[0] = 0; return -1; }
+  out[l - 1] = 'o';
+  return 0;
 }
 
 /* Put a cached object in place as the unit's work object: linked, or
@@ -329,7 +439,7 @@ static void inc_unit_obj(const CSplitUnit *u, char *out, size_t sz) {
    mtime is refreshed, so the prune keeps what builds use. */
 static int inc_lookup(const IncBuild *b, const char *key, const char *obj) {
   char cp[4300];
-  inc_obj_path(b, key, cp, sizeof cp);
+  if (inc_obj_path(b, key, cp, sizeof cp) != 0) return 0;
   struct stat st;
   if (stat(cp, &st) != 0) return 0;
   if (st.st_size == 0) { unlink(cp); return 0; }
@@ -388,7 +498,7 @@ int sp_driver_pool_run(char **cmds, int n, int jobs) {
    a ~/.cache that may not exist yet. */
 static int inc_mkdirs(const char *path) {
   char p[4300];
-  snprintf(p, sizeof p, "%s", path);
+  if (inc_fmt_path(p, sizeof p, "%s", path) != 0) { errno = ENAMETOOLONG; return -1; }
   for (char *s = p + 1; *s; s++) {
     if (*s != '/') continue;
     *s = 0;
@@ -409,10 +519,11 @@ static int inc_mkdirs(const char *path) {
    when it is complete. 0, or an errno. */
 static int inc_store(const IncBuild *b, const char *key, const char *obj) {
   char cp[4300], dir[4300], tmp[4400];
-  inc_obj_path(b, key, cp, sizeof cp);
-  snprintf(dir, sizeof dir, "%s/objects/%.2s", b->cache, key);
+  if (inc_obj_path(b, key, cp, sizeof cp) != 0 ||
+      inc_fmt_path(dir, sizeof dir, "%s/objects/%.2s", b->cache, key) != 0 ||
+      inc_fmt_path(tmp, sizeof tmp, "%s.tmp.%ld", cp, (long)getpid()) != 0)
+    return ENAMETOOLONG;
   if (inc_mkdirs(dir) != 0) return errno ? errno : EACCES;
-  snprintf(tmp, sizeof tmp, "%s.tmp.%ld", cp, (long)getpid());
   unlink(tmp);
   if (link(obj, tmp) != 0) {
     struct stat st;
@@ -433,36 +544,66 @@ static int inc_store(const IncBuild *b, const char *key, const char *obj) {
 
 /* The link: the compile flags again, less the code generator's -mllvm
    pairs (c_link_flags, the shape the --jobs split links with), every
-   unit's object in units.txt order, then what followed the source in the
-   single-unit command (the runtime archive, --link inputs,
-   -lm, the section GC flag, -o). The order depends on the text alone, so a
-   build that hit links the same inputs as one that compiled them all. */
+   unit's object in units.txt order via a temporary @response file (avoiding
+   ARG_MAX limits and shell quoting hazards on large builds), then what
+   followed the source in the single-unit command (the runtime archive,
+   --link inputs, -lm, the section GC flag, -o). The order depends on the
+   text alone, so a build that hit links the same inputs as one that
+   compiled them all. */
 static int inc_link(const IncBuild *b, const char *cmd, size_t src_end) {
-  size_t ll = strlen(cmd) + (size_t)b->res.n * 4200 + 16;
-  char *lk = sp_xmalloc(ll);
-  char *lf = c_link_flags(b->flags);
-  size_t w = (size_t)snprintf(lk, ll, "%s", lf);
-  free(lf);
-  for (int k = 0; k < b->res.n; k++) {
-    char obj[4096];
-    inc_unit_obj(&b->res.units[k], obj, sizeof obj);
-    w += (size_t)snprintf(lk + w, ll - w, SP_SHQ "%s" SP_SHQ " ", obj);
+  char rsp[4200];
+  if (inc_fmt_path(rsp, sizeof rsp, "%s/link.rsp", b->work) != 0) return -1;
+  FILE *f = fopen(rsp, "wb");
+  if (!f) return -1;
+  int bad = 0;
+  for (int k = 0; k < b->res.n && !bad; k++) {
+    char obj[4200];
+    if (inc_unit_obj(&b->res.units[k], obj, sizeof obj) != 0 ||
+        inc_write_rsp_arg(f, obj) != 0)
+      bad = 1;
   }
-  snprintf(lk + w, ll - w, "%s", cmd + src_end);
+  if (ferror(f)) bad = 1;
+  if (fclose(f) != 0) bad = 1;
+  if (bad) { unlink(rsp); return -1; }
+
+  size_t rspl = strlen(rsp);
+  char *at_rsp = sp_xmalloc(rspl + 2);
+  at_rsp[0] = '@';
+  memcpy(at_rsp + 1, rsp, rspl + 1);
+  char *q_rsp = inc_sh_quote(at_rsp);
+  free(at_rsp);
+
+  char *lf = c_link_flags(b->flags);
+  const char *tail = cmd + src_end;
+  size_t ll = strlen(lf) + strlen(q_rsp) + strlen(tail) + 4;
+  char *lk = sp_xmalloc(ll);
+  snprintf(lk, ll, "%s %s %s", lf, q_rsp, tail);
+  free(lf);
+  free(q_rsp);
+
   int rc = system(lk);
   free(lk);
+  unlink(rsp);
   return rc;
 }
 
-/* After a failed link every object this build took from the cache goes:
-   one of them may be the corrupt or foreign object that failed it, and
-   left in place it would fail every later build the same way. */
-static void inc_evict(IncBuild *b) {
+/* After a failed link succeeded on an uncached retry, compare each
+   previously-hit cached object against its freshly compiled work object:
+   identical entries stay in the cache (and skip re-storing), while differing
+   or unreadable entries are evicted so the store pass replaces them. */
+static void inc_evict(IncBuild *b, const char *prev_hit) {
   for (int k = 0; k < b->res.n; k++) {
-    if (!b->hit[k]) continue;
-    char cp[4300];
-    inc_obj_path(b, b->key[k], cp, sizeof cp);
-    if (unlink(cp) == 0) b->evicted++;
+    if (!prev_hit[k]) { b->hit[k] = 0; continue; }
+    char cp[4300], obj[4200];
+    if (inc_obj_path(b, b->key[k], cp, sizeof cp) == 0 &&
+        inc_unit_obj(&b->res.units[k], obj, sizeof obj) == 0 &&
+        inc_files_equal(cp, obj)) {
+      b->hit[k] = 1;
+      b->nhit++;
+      continue;
+    }
+    b->hit[k] = 0;
+    if (cp[0] && unlink(cp) == 0) b->evicted++;
   }
 }
 
@@ -478,7 +619,7 @@ static void inc_prune_dir(const char *dir, time_t now, int days) {
     int is_tmp = strstr(e->d_name, ".tmp.") != NULL;
     if (!is_obj && !is_tmp) continue;
     char p[4400];
-    snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+    if (inc_fmt_path(p, sizeof p, "%s/%s", dir, e->d_name) != 0) continue;
     struct stat st;
     if (stat(p, &st) != 0) continue;
     double age = difftime(now, st.st_mtime);
@@ -494,8 +635,9 @@ static void inc_prune_dir(const char *dir, time_t now, int days) {
    as pruned today: otherwise every build would walk it again. */
 static void inc_prune(const IncBuild *b) {
   char objs[4200], stamp[4300];
-  snprintf(objs, sizeof objs, "%s/objects", b->cache);
-  snprintf(stamp, sizeof stamp, "%s/.pruned", objs);
+  if (inc_fmt_path(objs, sizeof objs, "%s/objects", b->cache) != 0 ||
+      inc_fmt_path(stamp, sizeof stamp, "%s/.pruned", objs) != 0)
+    return;
   time_t now = time(NULL);
   struct stat st;
   if (stat(objs, &st) != 0) return;
@@ -510,7 +652,7 @@ static void inc_prune(const IncBuild *b) {
   while ((de = readdir(d)) != NULL) {
     if (strlen(de->d_name) != 2 || de->d_name[0] == '.') continue;
     char sub[4300];
-    snprintf(sub, sizeof sub, "%s/%s", objs, de->d_name);
+    if (inc_fmt_path(sub, sizeof sub, "%s/%s", objs, de->d_name) != 0) continue;
     inc_prune_dir(sub, now, days);
   }
   closedir(d);
@@ -543,12 +685,14 @@ static void inc_stats(const IncBuild *b) {
 /* Keys and lookups, before anything compiles. */
 static void inc_lookup_all(IncBuild *b) {
   double tm = sp_timing_now();
+  if (b->res.n > 0 && b->cache[0]) inc_ccid(b->o->cc_cmd, b->ccid);
   for (int k = 0; k < b->res.n && b->cache[0]; k++) {
-    char obj[4096];
+    char obj[4200];
     inc_key(b, &b->res.units[k], b->key[k]);
-    inc_unit_obj(&b->res.units[k], obj, sizeof obj);
-    b->hit[k] = (char)inc_lookup(b, b->key[k], obj);
-    b->nhit += b->hit[k];
+    if (inc_unit_obj(&b->res.units[k], obj, sizeof obj) == 0) {
+      b->hit[k] = (char)inc_lookup(b, b->key[k], obj);
+      b->nhit += b->hit[k];
+    }
   }
   sp_timing_end(tm, "cache_lookup", "");
 }
@@ -584,22 +728,49 @@ static const char *inc_compile(IncBuild *b, int jobs) {
   for (int i = 0; i < m; i++) {
     int k = miss[i].idx;
     const CSplitUnit *u = &b->res.units[k];
-    char obj[4096], map[4200] = "";
-    inc_unit_obj(u, obj, sizeof obj);
-    if (b->o->want_g) snprintf(map, sizeof map, " " SP_SHQ "-fdebug-prefix-map=%s=spinel-units" SP_SHQ, b->work);
-    size_t l = strlen(b->flags) + strlen(map) + 3 * strlen(u->path) + 256;
-    cmds[i] = sp_xmalloc(l);
-    snprintf(cmds[i], l, "%s -Werror=implicit-function-declaration -Werror=implicit-int -frandom-seed=%s%s -c " SP_SHQ "%s" SP_SHQ " -o " SP_SHQ "%s" SP_SHQ,
-             b->flags, u->hash, map, u->path, obj);
+    char obj[4200];
+    if (inc_unit_obj(u, obj, sizeof obj) != 0) {
+      for (int j = 0; j < i; j++) free(cmds[j]);
+      free(cmds);
+      free(which);
+      free(miss);
+      return u->label;
+    }
+    char *q_src = inc_sh_quote(u->path);
+    char *q_obj = inc_sh_quote(obj);
+    char *q_map = NULL;
+    if (b->o->want_g) {
+      size_t ml = strlen(b->work) + sizeof("-fdebug-prefix-map==spinel-units");
+      char *map_arg = sp_xmalloc(ml);
+      snprintf(map_arg, ml, "-fdebug-prefix-map=%s=spinel-units", b->work);
+      q_map = inc_sh_quote(map_arg);
+      free(map_arg);
+    }
 #ifdef __OpenBSD__
     /* OpenBSD's clang writes the path of the source cc reads into a
        function's return guard cookie name, and that path holds the work
        directory's random name: the unit is read from stdin, so the cookie
        name is the same in every build */
-    if (!b->o->want_g)
-      snprintf(cmds[i], l, "%s -Werror=implicit-function-declaration -Werror=implicit-int -frandom-seed=%s -iquote " SP_SHQ "%s" SP_SHQ " -x c -c - -o " SP_SHQ "%s" SP_SHQ " < " SP_SHQ "%s" SP_SHQ,
-               b->flags, u->hash, b->work, obj, u->path);
+    if (!b->o->want_g) {
+      char *q_work = inc_sh_quote(b->work);
+      size_t l = strlen(b->flags) + strlen(u->hash) + strlen(q_work) + strlen(q_obj) + strlen(q_src) + 160;
+      cmds[i] = sp_xmalloc(l);
+      snprintf(cmds[i], l,
+               "%s -Werror=implicit-function-declaration -Werror=implicit-int -frandom-seed=%s -iquote %s -x c -c - -o %s < %s",
+               b->flags, u->hash, q_work, q_obj, q_src);
+      free(q_work);
+    } else
 #endif
+    {
+      size_t l = strlen(b->flags) + strlen(u->hash) + (q_map ? strlen(q_map) + 1 : 0) + strlen(q_src) + strlen(q_obj) + 160;
+      cmds[i] = sp_xmalloc(l);
+      snprintf(cmds[i], l,
+               "%s -Werror=implicit-function-declaration -Werror=implicit-int -frandom-seed=%s%s%s -c %s -o %s",
+               b->flags, u->hash, q_map ? " " : "", q_map ? q_map : "", q_src, q_obj);
+    }
+    free(q_map);
+    free(q_src);
+    free(q_obj);
     which[i] = k;
   }
   free(miss);
@@ -627,16 +798,51 @@ static int inc_compile_link(IncBuild *b, const char *cmd, size_t src_end, int jo
   int rc = inc_link(b, cmd, src_end);
   sp_timing_end(tm, "cc_link", "");
   if (rc != 0) {
-    if (b->nhit && b->cache[0]) inc_evict(b);
-    snprintf(why, wsz, "the link failed");
-    return -1;
+    if (b->nhit && b->cache[0]) {
+      /* Linking with cached objects failed. Recompile only the previously-hit
+         units into fresh work objects and retry the link before touching the
+         cache: ordinary link errors (missing -lfoo, undefined external symbol)
+         fail the retry too and leave the cache intact, whereas corrupt or stale
+         cached objects succeed on retry and are evicted and replaced below. */
+      char *prev_hit = sp_xmalloc((size_t)b->res.n);
+      memcpy(prev_hit, b->hit, (size_t)b->res.n);
+      int prev_nhit = b->nhit, can_retry = 1;
+      b->nhit = 0;
+      for (int k = 0; k < b->res.n; k++) {
+        if (prev_hit[k]) {
+          char obj[4200];
+          if (inc_unit_obj(&b->res.units[k], obj, sizeof obj) != 0) { can_retry = 0; break; }
+          unlink(obj);
+          b->hit[k] = 0;
+        } else {
+          b->hit[k] = 1;
+          b->nhit++;
+        }
+      }
+      if (can_retry && !inc_compile(b, jobs) && inc_link(b, cmd, src_end) == 0) {
+        b->nhit = 0;
+        inc_evict(b, prev_hit);
+        rc = 0;
+      } else {
+        memcpy(b->hit, prev_hit, (size_t)b->res.n);
+        b->nhit = prev_nhit;
+      }
+      free(prev_hit);
+    }
+    if (rc != 0) {
+      snprintf(why, wsz, "the link failed");
+      return -1;
+    }
   }
   /* stored only once the build linked: nothing of a failed build reaches
      the cache */
   for (int k = 0; k < b->res.n && b->cache[0]; k++) {
     if (b->hit[k]) continue;
-    char obj[4096];
-    inc_unit_obj(&b->res.units[k], obj, sizeof obj);
+    char obj[4200];
+    if (inc_unit_obj(&b->res.units[k], obj, sizeof obj) != 0) {
+      if (!b->store_errno) b->store_errno = ENAMETOOLONG;
+      continue;
+    }
     int e = inc_store(b, b->key[k], obj);
     if (e && !b->store_errno) b->store_errno = e;
   }
@@ -650,13 +856,16 @@ static int inc_build(IncBuild *b, const char *cmd, size_t src_end, const char *c
   const IncrementalOpts *o = b->o;
   const char *tmpd = sp_driver_temp_dir();
   char why[CS_LABEL_MAX + 64] = "";
-  snprintf(b->work, sizeof b->work, "%s/spinel_inc_XXXXXX", tmpd);
-#if defined(_WIN32)
-  for (char *s = b->work; *s; s++) if (*s == '\\') *s = '/';
-#endif
-  if (!mkdtemp(b->work)) {
-    snprintf(why, sizeof why, "cannot create a work directory (%s)", strerror(errno));
+  if (inc_fmt_path(b->work, sizeof b->work, "%s/spinel_inc_XXXXXX", tmpd) != 0) {
+    snprintf(why, sizeof why, "temp directory path too long");
   } else {
+#if defined(_WIN32)
+    for (char *s = b->work; *s; s++) if (*s == '\\') *s = '/';
+#endif
+  }
+  if (!why[0] && !mkdtemp(b->work)) {
+    snprintf(why, sizeof why, "cannot create a work directory (%s)", strerror(errno));
+  } else if (!why[0]) {
     const char *w = NULL;
     int rc = inc_presplit(b->flags, c_path, b->work, o, &b->res, &w);
     if (rc != 0) snprintf(why, sizeof why, "%s", w);

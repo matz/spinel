@@ -1,0 +1,12 @@
+[{}, 5]
+[{k: 5}, 0]
+[{}, 0]
+[[1], {k: 2}]
+[[1, {k: 2}], {}]
+[:yielded, 1]
+:noblk
+3
+ArgumentError
+11
+LocalJumpError
+[[:req], [:rest]]

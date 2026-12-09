@@ -191,7 +191,7 @@ int mv_eq(Mv a, Mv b) {
   if (a.k != b.k) return 0;
   switch (a.k) {
   case MV_INT: return a.i == b.i;
-  case MV_STR: case MV_SYM: return strcmp(a.s, b.s) == 0;
+  case MV_STR: case MV_SYM: return a.slen == b.slen && (a.slen == 0 || memcmp(a.s, b.s, a.slen) == 0);
   case MV_ARR:
     if (a.n != b.n) return 0;
     for (int i = 0; i < a.n; i++) if (!mv_eq(a.a[i], b.a[i])) return 0;
@@ -330,7 +330,16 @@ static int mv_join(Mv r, const char *sep, Mv *out) {
   return 1;
 }
 
+static int mv_str_contains(const char *hay, size_t hlen, const char *ndl, size_t nlen) {
+  if (nlen == 0) return 1;
+  if (nlen > hlen) return 0;
+  for (size_t i = 0; i <= hlen - nlen; i++)
+    if (memcmp(hay + i, ndl, nlen) == 0) return 1;
+  return 0;
+}
+
 int mv_call(const char *name, Mv r, int argc, Mv a0, Mv *out) {
+  if (r.k == MV_UNDEF || (argc == 1 && a0.k == MV_UNDEF)) return 0;
   int op = -1;
   for (size_t i = 0; i < sizeof mv_ops / sizeof mv_ops[0] && op < 0; i++)
     if (mv_ops[i].argc == argc && strcmp(mv_ops[i].name, name) == 0) op = (int)mv_ops[i].op;
@@ -393,8 +402,16 @@ int mv_call(const char *name, Mv r, int argc, Mv a0, Mv *out) {
     if (r.k != MV_ARR || (argc == 1 && a0.k != MV_STR && a0.k != MV_NIL)) return 0;
     return mv_join(r, argc == 1 && a0.k == MV_STR ? a0.s : NULL, out);
   case MVOP_CMP: {
-    if (r.k != MV_INT || a0.k != MV_INT) return 0;
-    int t = name[0] == '<' ? (name[1] ? r.i <= a0.i : r.i < a0.i) : (name[1] ? r.i >= a0.i : r.i > a0.i);
+    int cmp;
+    if (r.k == MV_INT && a0.k == MV_INT)
+      cmp = r.i < a0.i ? -1 : r.i > a0.i ? 1 : 0;
+    else if (r.k == MV_STR && a0.k == MV_STR) {
+      size_t m = r.slen < a0.slen ? r.slen : a0.slen;
+      int c = m ? memcmp(r.s, a0.s, m) : 0;
+      cmp = c != 0 ? (c < 0 ? -1 : 1) : (r.slen < a0.slen ? -1 : r.slen > a0.slen ? 1 : 0);
+    }
+    else return 0;
+    int t = name[0] == '<' ? (name[1] ? cmp <= 0 : cmp < 0) : (name[1] ? cmp >= 0 : cmp > 0);
     *out = mv_nil(); out->k = t ? MV_TRUE : MV_FALSE;
     return 1;
   }
@@ -436,7 +453,6 @@ int mv_call(const char *name, Mv r, int argc, Mv a0, Mv *out) {
     return !__builtin_sub_overflow(r.i, a0.i, &out->i);
   case MVOP_AREF: {
     if (r.k == MV_HASH) {   /* (the value of a key the Hash holds; nil for one it does not: no default) */
-      if (a0.k == MV_UNDEF) return 0;
       if (!mv_hash_get(r, a0, out)) *out = mv_nil();
       return 1;
     }
@@ -449,19 +465,18 @@ int mv_call(const char *name, Mv r, int argc, Mv a0, Mv *out) {
      String#include? of a String */
   case MVOP_INCLUDE: {
     int hit = 0;
-    if (a0.k == MV_UNDEF) return 0;
     if (r.k == MV_HASH) { Mv v; if (name[0] != 'i' && name[0] != 'm' && name[0] != 'k' && name[0] != 'h') return 0; hit = mv_hash_get(r, a0, &v); }
     else if (r.k == MV_ARR) { if (name[0] == 'k' || name[0] == 'h') return 0; for (int i = 0; i < r.n && !hit; i++) hit = mv_eq(r.a[i], a0); }
-    else if (r.k == MV_STR && a0.k == MV_STR && name[0] == 'i') hit = strstr(r.s, a0.s) != NULL;
+    else if (r.k == MV_STR && a0.k == MV_STR && name[0] == 'i') hit = mv_str_contains(r.s, r.slen, a0.s, a0.slen);
     else return 0;
     *out = mv_nil(); out->k = hit ? MV_TRUE : MV_FALSE;
     return 1;
   }
   case MVOP_FETCH:   /* Hash#fetch of a key it holds (a missing one raises KeyError: not followed) */
-    return r.k == MV_HASH && a0.k != MV_UNDEF && mv_hash_get(r, a0, out);
+    return r.k == MV_HASH && mv_hash_get(r, a0, out);
   case MVOP_EMPTY:
     if (r.k != MV_ARR && r.k != MV_HASH && r.k != MV_STR) return 0;
-    *out = mv_nil(); out->k = (r.k == MV_STR ? r.s[0] == 0 : r.n == 0) ? MV_TRUE : MV_FALSE;
+    *out = mv_nil(); out->k = (r.k == MV_STR ? r.slen == 0 : r.n == 0) ? MV_TRUE : MV_FALSE;
     return 1;
   case MVOP_KEYS: case MVOP_VALUES: {
     if (r.k != MV_HASH) return 0;

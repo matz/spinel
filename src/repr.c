@@ -1315,10 +1315,25 @@ static int repr_cache_eligible(const Compiler *c, int node) {
          !ivs_in_flight() && comp_ty_edits != 0;
 }
 
+static inline unsigned repr_cache_epoch(Compiler *c) {
+  if (c->node_repr_epoch == 0 ||
+      c->node_repr_ty_edits != comp_ty_edits ||
+      c->node_repr_nt_edits != c->nt->edits) {
+    c->node_repr_ty_edits = comp_ty_edits;
+    c->node_repr_nt_edits = c->nt->edits;
+    if (++c->node_repr_epoch == 0) {
+      memset(c->node_repr_ver, 0, sizeof(*c->node_repr_ver) * (size_t)c->node_repr_cap);
+      c->node_repr_epoch = 1;
+    }
+  }
+  return c->node_repr_epoch;
+}
+
 static Repr repr_of_plain_cached(const Compiler *c, int node) {
   if (!repr_cache_eligible(c, node)) return repr_of_ctx(c, node, repr_ctx_plain());
-  unsigned long ver = comp_ty_edits;
-  if (c->node_repr_ver[node] == ver) {
+  Compiler *mc = (Compiler *)c;
+  unsigned epoch = repr_cache_epoch(mc);
+  if (c->node_repr_ver[node] == epoch) {
     if (g_repr_check) {
       Repr fresh = repr_of_ctx(c, node, repr_ctx_plain());
       if (memcmp(&c->node_repr[node], &fresh, sizeof fresh) != 0)
@@ -1328,9 +1343,9 @@ static Repr repr_of_plain_cached(const Compiler *c, int node) {
     return c->node_repr[node];
   }
   Repr r = repr_of_ctx(c, node, repr_ctx_plain());
-  if (comp_ty_edits == ver) {
-    ((Compiler *)c)->node_repr[node] = r;
-    ((Compiler *)c)->node_repr_ver[node] = ver;
+  if (repr_cache_epoch(mc) == epoch) {
+    mc->node_repr[node] = r;
+    mc->node_repr_ver[node] = epoch;
   }
   return r;
 }
@@ -1750,6 +1765,9 @@ void repr_seal(Compiler *c) {
   free(c->node_repr_ver);
   c->node_repr = NULL;
   c->node_repr_ver = NULL;
+  c->node_repr_epoch = 0;
+  c->node_repr_ty_edits = 0;
+  c->node_repr_nt_edits = 0;
   c->node_repr_cap = 0;
   if (n > 0) {
     c->node_repr = sp_xcalloc((size_t)n, sizeof *c->node_repr);

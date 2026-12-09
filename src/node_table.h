@@ -881,16 +881,41 @@ static inline const char *nt_type(const NodeTable *nt, int id) {
   unsigned char k = nt->nodes[id].kind;
   return k ? sp_kind_names[k - 1] : NULL;
 }          /* NULL if unset */
+#define NT_CF_IGNORE_VIS      (1u << 0)
+#define NT_CF_SAFE_NAV        (1u << 1)
+#define NT_CF_ATTR_WRITE      (1u << 2)
+#define NT_CF_VCALL           (1u << 3)
+#define NT_CF_DYN_ARM         (1u << 4)
+#define NT_CF_SELF_CALL       (1u << 5)
+#define NT_CF_FZL             (1u << 6)
+#define NT_CF_SELF_MADE       (1u << 7)
+#define NT_CF_MADE_TO_A       (1u << 8)
+#define NT_CF_KERNEL_RECV     (1u << 9)
+#define NT_CF_ROOT_ANCHORED   (1u << 10)
+#define NT_CF_STANDS_WRITTEN  (1u << 11)
+#define NT_CF_ALIAS_FORWARDER (1u << 12)
+#define NT_CF_IMPLICIT_IT     (1u << 13)
+#define NT_CF_COUNT           14
+#define NT_CF_VIS_ENFORCE     (1u << 14)
+#define NT_CF_SEND_BLIND      (1u << 15)
+extern const char *const NT_CFLAG_KEYS[NT_CF_COUNT];
+NT_INLINE unsigned short nt_str_cflag(const char *key) {
+  if (nt_key_eq(key, "vis_enforce")) return NT_CF_VIS_ENFORCE;
+  if (nt_key_eq(key, "send_blind")) return NT_CF_SEND_BLIND;
+  return 0;
+}
 NT_INLINE int nt_is_name_key(const char *key) {
   return nt_key_eq(key, "name");
+}
+static inline const char *nt_str_cold(const SpNode *nd, const char *key, unsigned d) {
+  for (int j = 0; j < nd->ns; j++)
+    if (nd->s[j].disc == d && sp_streq(nd->s[j].key, key)) return nd->s[j].val;
+  return NULL;
 }
 static inline const char *nt_str_d(const NodeTable *nt, int id, const char *key, unsigned d) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return NULL;
-  const SpNode *nd = &nt->nodes[id];
-  for (int j = 0; j < nd->ns; j++)
-    if (nd->s[j].disc == d && sp_streq(nd->s[j].key, key)) return nd->s[j].val;
-  return NULL;
+  return nt_str_cold(&nt->nodes[id], key, d);
 }
 NT_INLINE const char *nt_str(const NodeTable *nt, int id, const char *key) {
   if (nt_is_name_key(key)) {
@@ -899,23 +924,36 @@ NT_INLINE const char *nt_str(const NodeTable *nt, int id, const char *key) {
     SpSymId sid = nt->nodes[id].name_sym;
     return sid ? nt->sym_cstr[sid] : NULL;
   }
+  unsigned short cf = nt_str_cflag(key);
+  if (cf) {
+    NT_WORK();
+    if (id < 0 || id >= nt->count || !(nt->nodes[id].cflags & cf)) return NULL;
+    return nt_str_cold(&nt->nodes[id], key, sp_field_disc(key));
+  }
   return nt_str_d(nt, id, key, sp_field_disc(key));
 }
 /* Overwrite an existing string field's value (no-op if the key is absent).
    Returns 1 if the field was found and updated. */
 int         nt_set_str(NodeTable *nt, int id, const char *key, const char *val);
-static inline size_t nt_str_len_d(const NodeTable *nt, int id, const char *key, unsigned d) {
-  if (id < 0 || id >= nt->count) return 0;
-  const SpNode *nd = &nt->nodes[id];
+static inline size_t nt_str_len_cold(const SpNode *nd, const char *key, unsigned d) {
   for (int j = 0; j < nd->ns; j++)
     if (nd->s[j].disc == d && sp_streq(nd->s[j].key, key)) return nd->s[j].val_len;
   return 0;
+}
+static inline size_t nt_str_len_d(const NodeTable *nt, int id, const char *key, unsigned d) {
+  if (id < 0 || id >= nt->count) return 0;
+  return nt_str_len_cold(&nt->nodes[id], key, d);
 }
 NT_INLINE size_t nt_str_len(const NodeTable *nt, int id, const char *key) {
   if (nt_is_name_key(key)) {
     if (id < 0 || id >= nt->count) return 0;
     SpSymId sid = nt->nodes[id].name_sym;
     return sid ? nt->sym_len[sid] : 0;
+  }
+  unsigned short cf = nt_str_cflag(key);
+  if (cf) {
+    if (id < 0 || id >= nt->count || !(nt->nodes[id].cflags & cf)) return 0;
+    return nt_str_len_cold(&nt->nodes[id], key, sp_field_disc(key));
   }
   return nt_str_len_d(nt, id, key, sp_field_disc(key));
 }
@@ -935,24 +973,6 @@ NT_INLINE int nt_pos_slot(const char *key) {
   if (nt_key_eq(key, "node_bi")) return 3;
   return -1;
 }
-#define NT_CF_IGNORE_VIS      (1u << 0)
-#define NT_CF_SAFE_NAV        (1u << 1)
-#define NT_CF_ATTR_WRITE      (1u << 2)
-#define NT_CF_VCALL           (1u << 3)
-#define NT_CF_DYN_ARM         (1u << 4)
-#define NT_CF_SELF_CALL       (1u << 5)
-#define NT_CF_FZL             (1u << 6)
-#define NT_CF_SELF_MADE       (1u << 7)
-#define NT_CF_MADE_TO_A       (1u << 8)
-#define NT_CF_KERNEL_RECV     (1u << 9)
-#define NT_CF_ROOT_ANCHORED   (1u << 10)
-#define NT_CF_STANDS_WRITTEN  (1u << 11)
-#define NT_CF_ALIAS_FORWARDER (1u << 12)
-#define NT_CF_IMPLICIT_IT     (1u << 13)
-#define NT_CF_COUNT           14
-#define NT_CF_VIS_ENFORCE     (1u << 14)
-#define NT_CF_SEND_BLIND      (1u << 15)
-extern const char *const NT_CFLAG_KEYS[NT_CF_COUNT];
 NT_INLINE int nt_cflag_slot(const char *key) {
   if (nt_key_eq(key, "ignore_visibility")) return 0;
   if (nt_key_eq(key, "safe_nav")) return 1;
@@ -1172,7 +1192,6 @@ static inline int nt_const_id(const NodeTable *nt, int id) {
    record stays on the node, so a clone of the subtree carries it. */
 static inline void nt_mark_builtin_call(NodeTable *nt, int id) {
   nt_pass_flag_set(nt, id, NT_PF_BUILTIN_ONLY);
-  nt->builtin_marks++;
 }
 /* Is some call marked (nt_mark_builtin_call)? 0 says none is. */
 static inline int nt_any_builtin_call(const NodeTable *nt) {

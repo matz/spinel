@@ -3317,12 +3317,17 @@ static const BuiltinOp bop_rows[] = {
 #undef BZ_ARG_SELF
 #undef BZ_ARG_NONE
 
-/* Row indices sorted by (receiver kind, name), plus an O(1) hash table from
-   (receiver kind, name) to the first matching position in bop_index[]. */
+/* Row indices sorted by (receiver kind, name), an O(1) hash table from
+   (receiver kind, name) to the first matching position in bop_index[], and an
+   O(1) name-only index chaining each name's rows in bop_rows[] table order. */
 static int bop_index[BOP_NROWS];
 static int *bop_ht;
 static unsigned bop_ht_mask;
+static int *bop_name_head;
+static unsigned bop_name_mask;
+static int bop_name_next[BOP_NROWS];
 static int bop_indexed;
+static int bop_key_first(TyKind rt, const char *name);
 
 static int bop_cmp_key(TyKind rt, const char *name, const BuiltinOp *r) {
 #ifdef SP_WORK_COUNT
@@ -3391,7 +3396,31 @@ static void bop_build_index(void) {
       bop_ht[h] = i;
     }
   }
+  size_t ncap = 16;
+  while (ncap < (size_t)BOP_NROWS * 2) ncap <<= 1;
+  bop_name_head = sp_xmalloc(ncap * sizeof(int));
+  if (bop_name_head) {
+    memset(bop_name_head, -1, ncap * sizeof(int));
+    bop_name_mask = (unsigned)(ncap - 1);
+    for (int i = BOP_NROWS - 1; i >= 0; i--) {
+      const char *nm = bop_rows[i].name;
+      unsigned h = sp_strhash(nm) & bop_name_mask;
+      while (bop_name_head[h] >= 0 && strcmp(bop_rows[bop_name_head[h]].name, nm) != 0)
+        h = (h + 1) & bop_name_mask;
+      bop_name_next[i] = bop_name_head[h];
+      bop_name_head[h] = i;
+    }
+  }
   bop_indexed = 1;
+}
+
+static int bop_name_first(const char *name) {
+  if (!bop_indexed) bop_build_index();
+  if (!bop_name_head) return -1;
+  unsigned h = sp_strhash(name) & bop_name_mask;
+  for (int i; (i = bop_name_head[h]) >= 0; h = (h + 1) & bop_name_mask)
+    if (sp_streq(bop_rows[i].name, name)) return i;
+  return -1;
 }
 
 static int bop_row_fits(const BuiltinOp *r, int argc, int has_block) {
@@ -3556,16 +3585,20 @@ unsigned bop_flags(TyKind rt, const char *name) {
   return r ? r->flags : 0;
 }
 
-/* The rows are sorted by kind, so a name's rows lie apart: the scan is over
-   the table, with the first letter tested before the name. A library's row
-   says what CRuby's method takes only where its fact holds
-   (builtin_library_fact_holds). The next row of `name` after row *i (-1 to
-   start) whose library the program has, NULL past the last. */
+/* The rows of a name in bop_rows[] table order, through the name-keyed index
+   built in bop_build_index(). A library's row says what CRuby's method takes
+   only where its fact holds (builtin_library_fact_holds). The next row of
+   `name` after row *i (-1 to start) whose library the program has, NULL past
+   the last. */
 static const BuiltinOp *bop_name_row_next(const char *name, int *i) {
-  while (name && ++*i < BOP_NROWS) {
-    const BuiltinOp *r = &bop_rows[*i];
-    if (r->name[0] == name[0] && sp_streq(r->name, name) && builtin_library_fact_holds(r->feature)) return r;
+  if (!name) return NULL;
+  int k = *i < 0 ? bop_name_first(name) : (*i < BOP_NROWS ? bop_name_next[*i] : -1);
+  while (k >= 0) {
+    const BuiltinOp *r = &bop_rows[k];
+    if (builtin_library_fact_holds(r->feature)) { *i = k; return r; }
+    k = bop_name_next[k];
   }
+  *i = BOP_NROWS;
   return NULL;
 }
 
@@ -3573,9 +3606,12 @@ static const BuiltinOp *bop_name_row_next(const char *name, int *i) {
    answer for some argument kinds only, or a `gsub` with a block, which has
    no row of its own, reads the String as any other of its forms does. */
 int bop_walks_recv(TyKind rt, const char *name) {
-  int i = -1;
-  for (const BuiltinOp *r; (r = bop_name_row_next(name, &i)); )
-    if (r->recv == rt && (r->flags & BOPF_WALKS_RECV)) return 1;
+  if (!name) return 0;
+  for (int i = bop_key_first(rt, name); i < BOP_NROWS; i++) {
+    const BuiltinOp *r = &bop_rows[bop_index[i]];
+    if (bop_cmp_key(rt, name, r) != 0) break;
+    if ((r->flags & BOPF_WALKS_RECV) && builtin_library_fact_holds(r->feature)) return 1;
+  }
   return 0;
 }
 static int bop_name_rows(const char *name, int want_kw) {
@@ -3594,9 +3630,10 @@ int bop_kernel_answers(const char *name, int argc, int has_block) {
     const BuiltinOp *r = bop_find(BOP_KERNEL, name, argc, has_block);
     return r && !(r->flags & BOPF_INTERNAL);
   }
-  for (int i = 0; i < BOP_NROWS; i++) {
-    const BuiltinOp *r = &bop_rows[i];
-    if (r->recv == BOP_KERNEL && r->name[0] == name[0] && !(r->flags & BOPF_INTERNAL) && sp_streq(r->name, name)) return 1;
+  for (int i = bop_key_first(BOP_KERNEL, name); i < BOP_NROWS; i++) {
+    const BuiltinOp *r = &bop_rows[bop_index[i]];
+    if (bop_cmp_key(BOP_KERNEL, name, r) != 0) break;
+    if (!(r->flags & BOPF_INTERNAL)) return 1;
   }
   return 0;
 }
@@ -4722,9 +4759,27 @@ IterRuns iter_row_runs(TyKind rt, const char *name, int argc) {
   return elems == 1 ? IR_ELEMS : IR_MANY;
 }
 
+#define ITER_NAME_CAP 512
+_Static_assert(ITER_NROWS * 2 <= ITER_NAME_CAP, "iter_name_ht load factor <= 50%");
+static const char *iter_name_ht[ITER_NAME_CAP];
+static int iter_name_built;
+
 int iter_row_named(const char *name) {
-  for (int i = 0; name && i < ITER_NROWS; i++)
-    if (sp_streq(iter_rows[i].name, name)) return 1;
+  if (!name) return 0;
+  if (!iter_name_built) {
+    for (int i = 0; i < ITER_NROWS; i++) {
+      unsigned h = sp_strhash(iter_rows[i].name) & (ITER_NAME_CAP - 1);
+      while (iter_name_ht[h] && strcmp(iter_name_ht[h], iter_rows[i].name) != 0)
+        h = (h + 1) & (ITER_NAME_CAP - 1);
+      iter_name_ht[h] = iter_rows[i].name;
+    }
+    iter_name_built = 1;
+  }
+  unsigned h = sp_strhash(name) & (ITER_NAME_CAP - 1);
+  while (iter_name_ht[h]) {
+    if (sp_streq(iter_name_ht[h], name)) return 1;
+    h = (h + 1) & (ITER_NAME_CAP - 1);
+  }
   return 0;
 }
 

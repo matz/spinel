@@ -81,8 +81,8 @@ int mv_pat_regexp(const char *p, const char *e, MvPat *pt);
 int mv_sub(Mv r, const MvPat *pt, const char *rep, int all, Mv *out);
 /* r.name with no argument (argc 0) or with a0 (argc 1): nil?, !, to_s,
    to_sym, inspect, downcase / upcase / capitalize, compact, reverse,
-   size / length, first / last, join, the Integer comparisons and
-   arithmetic, == / !=, String and Array +, Array#[] */
+   size / length, first / last, join, the Integer and String comparisons,
+   Integer arithmetic, == / !=, String and Array +, Array#[] */
 int mv_call(const char *name, Mv r, int argc, Mv a0, Mv *out);
 
 #endif

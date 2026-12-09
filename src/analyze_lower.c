@@ -130,6 +130,8 @@ static const Lowering lowerings[LW__COUNT] = {
     desugar_body_class_exec_args_at, desugar_body_class_exec_args_left, "`class_exec(a) { |p| .. }` in a class body" },
   [LW_BUILTIN_REOPEN_SELF_CALLS] = { "desugar_builtin_reopen_self_calls", LF_STMT | LF_FRAMES, { NK_NONE },
     desugar_builtin_reopen_self_calls_at, NULL, "a bare call in a def a builtin class's reopening holds" },
+  [LW_RESCUE_NONLOCAL_REF] = { "desugar_rescue_nonlocal_ref", 0, { NK_RescueNode },
+    desugar_rescue_nonlocal_ref_at, desugar_rescue_nonlocal_ref_left, "`rescue => @e`: a rescue reference that is not a local" },
   [LW_BUILTIN_IVARS] = { "desugar_builtin_ivars", LF_STMT | LF_FRAMES, { NK_NONE },
     desugar_builtin_ivars_at, NULL, "an instance variable in a def a builtin class's reopening holds" },
   [LW_SELF_SUPERCLASS] = { "desugar_self_superclass", LF_STMT | LF_FRAMES, { NK_NONE },

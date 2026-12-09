@@ -73,78 +73,13 @@ static ir_cline ir_classify(const char *s, size_t n) {
 #ifdef SPINEL_INLINE_RBS
 #include "rbs_map.h"
 
-/* ---- diagnostics ------------------------------------------------------ */
-
-static int g_inline_errors = 0;
+/* ---- state & diagnostics ---------------------------------------------- */
 
 /* A file's diagnostics are held and printed in source order once the file is
  * done, since the pass that finds them does not visit lines in order. */
 typedef struct { int line, col; char *text; } ir_held;
-static ir_held *g_held = NULL;
-static int g_nheld = 0, g_cheld = 0;
-static int g_hold = 0;
 
-/* The file one run of the pass reads: each file of the program by itself,
- * with its own parse. */
-typedef struct {
-    const char *path;
-    int fid;               /* its id in the node table's file list */
-    int is_builtin;        /* 1 while reading a builtins/ file */
-    const uint8_t *src;
-    pm_parser_t *pm;
-} ir_file;
-
-static void ir_diag(const ir_file *f, int line, int col, int is_error,
-                    const char *fmt, ...) RBS_ATTRIBUTE_FORMAT(5, 6);
-
-/* "file:line" of a line of `f`, for naming a second position in a message */
-static const char *ir_where(const ir_file *f, int line) {
-    static char bufs[4][4200];
-    static int k = 0;
-    k = (k + 1) % 4;
-    snprintf(bufs[k], sizeof bufs[k], "%s:%d", f->path, line);
-    return bufs[k];
-}
-
-static void ir_diag(const ir_file *f, int line, int col, int is_error,
-                    const char *fmt, ...) {
-    char head[4200], body[2048];
-    if (col > 0) snprintf(head, sizeof head, "spinel: %s:%d:%d: %s", f->path, line, col, is_error ? "" : "warning: ");
-    else snprintf(head, sizeof head, "spinel: %s:%d: %s", f->path, line, is_error ? "" : "warning: ");
-    if (is_error) g_inline_errors++;
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(body, sizeof body, fmt, ap);
-    va_end(ap);
-    if (!g_hold) { fprintf(stderr, "%s%s\n", head, body); return; }
-    SP_VEC_ENSURE(g_held, g_cheld, g_nheld + 1, 16);
-    size_t n = strlen(head) + strlen(body) + 1;
-    g_held[g_nheld].text = (char *) sp_xmalloc(n);
-    snprintf(g_held[g_nheld].text, n, "%s%s", head, body);
-    g_held[g_nheld].line = line;
-    g_held[g_nheld].col = col;
-    g_nheld++;
-}
-
-static void ir_flush_held(void) {
-    /* insertion sort: stable, and a file has few */
-    for (int i = 1; i < g_nheld; i++) {
-        ir_held h = g_held[i];
-        int j = i - 1;
-        while (j >= 0 && (g_held[j].line > h.line || (g_held[j].line == h.line && g_held[j].col > h.col))) {
-            g_held[j + 1] = g_held[j];
-            j--;
-        }
-        g_held[j + 1] = h;
-    }
-    for (int i = 0; i < g_nheld; i++) { fprintf(stderr, "%s\n", g_held[i].text); free(g_held[i].text); }
-    free(g_held);
-    g_held = NULL;
-    g_nheld = g_cheld = 0;
-}
-
-/* ---- facts, one per annotated node ----------------------------------------- */
-
+/* Facts, one per annotated node. */
 typedef struct {
     const pm_node_t *node;
     char *ret;        /* a def: the return tag, NULL if unsaid */
@@ -159,9 +94,96 @@ typedef struct {
     int emitted;      /* written as attributes of its node's flattened id */
 } ir_nfact;
 
-static ir_nfact *g_nf = NULL;
-static int g_nnf = 0, g_cnf = 0;
-static int g_nf_sorted = 0;   /* g_nf in node order, for the lookups flatten makes */
+/* Buffered `# @rbs type name = T` alias declaration awaiting fixpoint resolution. */
+typedef struct {
+    rbs_parser_t *parser;
+    rbs_ast_declarations_type_alias_t *decl;
+    char *text;
+    char *scope;
+    char *outer_scope;
+} ir_alias_def;
+
+/* Mutable pass state, owned and cleared by ir_state_reset() / sp_inline_rbs_free(). */
+typedef struct {
+    int inline_errors;
+    ir_held *held;
+    int nheld, cheld;
+    int hold;
+    ir_nfact *nf;
+    int nnf, cnf;
+    int nf_sorted;    /* nf in node order, for the lookups flatten makes */
+    /* Each tag a declaration maps to, beside the type as the comment wrote it:
+     * the analyzer can still find a tag pins nothing (a class outside the
+     * program), and says so in the program's words rather than in tags. Filled
+     * by ir_map, cleared where a declaration's annotations start, and copied onto
+     * the fact that declaration becomes. */
+    sbuf_t names;
+    ir_alias_def *aliases;
+    int naliases, caliases;
+    bool declared_all;
+} SpInlineRbsState;
+
+static SpInlineRbsState ir_state;
+
+/* The file one run of the pass reads: each file of the program by itself,
+ * with its own parse. */
+typedef struct {
+    const char *path;
+    int fid;               /* its id in the node table's file list */
+    int is_builtin;        /* 1 while reading a builtins/ file */
+    const uint8_t *src;
+    pm_parser_t *pm;
+} ir_file;
+
+static void ir_diag(const ir_file *f, int line, int col, int is_error,
+                    const char *fmt, ...) RBS_ATTRIBUTE_FORMAT(5, 6);
+
+static void ir_diag(const ir_file *f, int line, int col, int is_error,
+                    const char *fmt, ...) {
+    const char *kind = is_error ? "" : "warning: ";
+    int hlen = col > 0
+        ? snprintf(NULL, 0, "spinel: %s:%d:%d: %s", f->path, line, col, kind)
+        : snprintf(NULL, 0, "spinel: %s:%d: %s", f->path, line, kind);
+    if (hlen < 0) hlen = 0;
+    if (is_error) ir_state.inline_errors++;
+    va_list ap, ap2;
+    va_start(ap, fmt);
+    va_copy(ap2, ap);
+    int blen = vsnprintf(NULL, 0, fmt, ap2);
+    va_end(ap2);
+    if (blen < 0) blen = 0;
+    size_t n = (size_t) hlen + (size_t) blen + 1;
+    char *msg = (char *) sp_xmalloc(n);
+    if (col > 0) snprintf(msg, (size_t) hlen + 1, "spinel: %s:%d:%d: %s", f->path, line, col, kind);
+    else snprintf(msg, (size_t) hlen + 1, "spinel: %s:%d: %s", f->path, line, kind);
+    vsnprintf(msg + hlen, (size_t) blen + 1, fmt, ap);
+    va_end(ap);
+    if (!ir_state.hold) { fprintf(stderr, "%s\n", msg); free(msg); return; }
+    SP_VEC_ENSURE(ir_state.held, ir_state.cheld, ir_state.nheld + 1, 16);
+    ir_state.held[ir_state.nheld].text = msg;
+    ir_state.held[ir_state.nheld].line = line;
+    ir_state.held[ir_state.nheld].col = col;
+    ir_state.nheld++;
+}
+
+static void ir_flush_held(void) {
+    /* insertion sort: stable, and a file has few */
+    for (int i = 1; i < ir_state.nheld; i++) {
+        ir_held h = ir_state.held[i];
+        int j = i - 1;
+        while (j >= 0 && (ir_state.held[j].line > h.line || (ir_state.held[j].line == h.line && ir_state.held[j].col > h.col))) {
+            ir_state.held[j + 1] = ir_state.held[j];
+            j--;
+        }
+        ir_state.held[j + 1] = h;
+    }
+    for (int i = 0; i < ir_state.nheld; i++) { fprintf(stderr, "%s\n", ir_state.held[i].text); free(ir_state.held[i].text); }
+    free(ir_state.held);
+    ir_state.held = NULL;
+    ir_state.nheld = ir_state.cheld = 0;
+}
+
+/* ---- facts, one per annotated node ----------------------------------------- */
 
 static char *ir_strndup(const char *s, size_t n) {
     char *d = (char *) sp_xmalloc(n + 1);
@@ -171,10 +193,10 @@ static char *ir_strndup(const char *s, size_t n) {
 }
 
 static ir_nfact *ir_nfact_for(const ir_file *f, const pm_node_t *node) {
-    for (int i = 0; i < g_nnf; i++) if (g_nf[i].node == node) return &g_nf[i];
-    SP_VEC_ENSURE(g_nf, g_cnf, g_nnf + 1, 32);
-    g_nf_sorted = 0;
-    ir_nfact *fa = &g_nf[g_nnf++];
+    for (int i = 0; i < ir_state.nnf; i++) if (ir_state.nf[i].node == node) return &ir_state.nf[i];
+    SP_VEC_ENSURE(ir_state.nf, ir_state.cnf, ir_state.nnf + 1, 32);
+    ir_state.nf_sorted = 0;
+    ir_nfact *fa = &ir_state.nf[ir_state.nnf++];
     memset(fa, 0, sizeof *fa);
     fa->node = node;
     fa->file = f->path;
@@ -638,13 +660,6 @@ static rbs_node_t *ir_parse_type(const ir_file *f, const ir_ann *a, rbs_parser_t
     return type;
 }
 
-/* Each tag a declaration maps to, beside the type as the comment wrote it:
- * the analyzer can still find a tag pins nothing (a class outside the
- * program), and says so in the program's words rather than in tags. Filled
- * by ir_map, cleared where a declaration's annotations start, and copied onto
- * the fact that declaration becomes. */
-static sbuf_t g_ir_names;
-
 static void ir_names_add(sbuf_t *names, const char *tag, const char *src, size_t n) {
     for (const char *e = names->buf; e && *e; ) {
         const char *nl = strchr(e, '\n'), *eq = strchr(e, '=');
@@ -781,7 +796,7 @@ static bool ir_map(rbs_parser_t *p, rbs_node_t *type, const ir_target *t, sbuf_t
     if (unresolved) ok = false;
     if (!ok && !unresolved && ir_says_nothing(p, type)) { sbuf_set(out, "-", 1); return true; }
     if (ok && out->buf && type->location.end_byte > type->location.start_byte)
-        ir_names_add(&g_ir_names, out->buf, p->lexer->string.start + type->location.start_byte,
+        ir_names_add(&ir_state.names, out->buf, p->lexer->string.start + type->location.start_byte,
                      (size_t) (type->location.end_byte - type->location.start_byte));
     return ok;
 }
@@ -1001,7 +1016,7 @@ static void ir_emit_method_fact(const ir_file *f, const ir_target *t, const ir_a
     fa->line = a->first_line;
     fa->fid = f->fid;
     fa->col = a->first_col + 1;
-    ir_names_merge(&fa->names, &g_ir_names);
+    ir_names_merge(&fa->names, &ir_state.names);
 }
 
 /* An attr_* call: one tag for every name it declares. */
@@ -1012,7 +1027,7 @@ static void ir_emit_ivar_fact(const ir_file *f, const ir_target *t, const char *
     fa->line = a->first_line;
     fa->fid = f->fid;
     fa->col = a->first_col + 1;
-    ir_names_merge(&fa->names, &g_ir_names);
+    ir_names_merge(&fa->names, &ir_state.names);
 }
 
 /* The annotations a def carries: one signature (`#:` or `# @rbs (...) ->`),
@@ -1022,15 +1037,15 @@ static void ir_emit_ivar_fact(const ir_file *f, const ir_target *t, const char *
 static void ir_second_signature(const ir_file *f, const char *name, const ir_ann *later, const ir_ann *earlier) {
     if (later->first_line < earlier->first_line) { const ir_ann *t = later; later = earlier; earlier = t; }
     ir_diag(f, later->first_line, later->first_col + 1, 1,
-            "inline RBS: `%s` has a second signature here; the first is at %s\n"
+            "inline RBS: `%s` has a second signature here; the first is at %s:%d\n"
             "  write one signature: a `#:` method type, or `# @rbs` parameter and return lines",
-            name, ir_where(f, earlier->first_line));
+            name, f->path, earlier->first_line);
 }
 
 static void ir_apply_def(const ir_file *f, ir_target *t) {
     const pm_def_node_t *d = (const pm_def_node_t *) t->node;
     char *name = sp_pool_str(f->pm, d->name);
-    sbuf_free(&g_ir_names);
+    sbuf_free(&ir_state.names);
     ir_param *ps = NULL;
     int np = ir_def_params(f, d, &ps);
     int na = t->nanns;
@@ -1050,7 +1065,7 @@ static void ir_apply_def(const ir_file *f, ir_target *t) {
     }
 
     /* what kind of signature they make */
-    int first_colon = -1, first_rbs_sig = -1, first_doc = -1, ncolon = 0, nrbs_sig = 0;
+    int first_colon = -1, first_rbs_sig = -1, first_doc = -1, ncolon = 0;
     for (int i = 0; i < na && !bad; i++) {
         if (!parsed[i]) continue;
         switch (parsed[i]->type) {
@@ -1061,7 +1076,6 @@ static void ir_apply_def(const ir_file *f, ir_target *t) {
             case RBS_AST_RUBY_ANNOTATIONS_METHOD_TYPES_ANNOTATION:
                 if (first_rbs_sig < 0) first_rbs_sig = i;
                 else { ir_second_signature(f, name, t->anns[i], t->anns[first_rbs_sig]); bad = 1; }
-                nrbs_sig++;
                 break;
             case RBS_AST_RUBY_ANNOTATIONS_PARAM_TYPE_ANNOTATION:
             case RBS_AST_RUBY_ANNOTATIONS_RETURN_TYPE_ANNOTATION:
@@ -1153,15 +1167,16 @@ static void ir_apply_def(const ir_file *f, ir_target *t) {
                     for (int k = 0; k < np; k++)
                         if (strchr("rokp", ps[k].kind) && strcmp(ps[k].name, pname) == 0) idx = k;
                     if (idx < 0) {
-                        char what[300];
-                        snprintf(what, sizeof what, "the annotation of parameter `%s`", pname);
-                        ir_warn(f, a, what, "the method has no required, optional, trailing or keyword parameter of that name, so none of its annotations are applied");
+                        ir_diag(f, a->first_line, a->first_col + 1, 0,
+                                "inline RBS: the annotation of parameter `%s` is not applied: "
+                                "the method has no required, optional, trailing or keyword parameter of that name, "
+                                "so none of its annotations are applied", pname);
                         skip = 1;
                     }
                     else if (param_by[idx]) {
                         ir_diag(f, a->first_line, a->first_col + 1, 1,
-                                "inline RBS: parameter `%s` is annotated twice; the first is at %s",
-                                pname, ir_where(f, param_by[idx]->first_line));
+                                "inline RBS: parameter `%s` is annotated twice; the first is at %s:%d",
+                                pname, f->path, param_by[idx]->first_line);
                         bad = 1;
                     }
                     else if (ir_is_proc(pa->param_type)) param_by[idx] = a;
@@ -1180,8 +1195,8 @@ static void ir_apply_def(const ir_file *f, ir_target *t) {
                         : ((rbs_ast_ruby_annotations_node_type_assertion_t *) node)->type;
                     if (ret_by) {
                         ir_diag(f, a->first_line, a->first_col + 1, 1,
-                                "inline RBS: the return type of `%s` is annotated twice; the first is at %s",
-                                name, ir_where(f, ret_by->first_line));
+                                "inline RBS: the return type of `%s` is annotated twice; the first is at %s:%d",
+                                name, f->path, ret_by->first_line);
                         bad = 1;
                     }
                     else if (ir_is_proc(rt)) { ret_by = a; ret = sp_xstrdup("-"); }
@@ -1237,8 +1252,8 @@ static void ir_apply_attr(const ir_file *f, ir_target *t) {
         }
         if (a != NULL) {
             ir_diag(f, next->first_line, next->first_col + 1, 1,
-                    "inline RBS: this attribute has a second type annotation; the first is at %s",
-                    ir_where(f, a->first_line));
+                    "inline RBS: this attribute has a second type annotation; the first is at %s:%d",
+                    f->path, a->first_line);
             return;
         }
         a = next;
@@ -1248,7 +1263,7 @@ static void ir_apply_attr(const ir_file *f, ir_target *t) {
         ir_warn(f, a, "this attribute type", "the attribute is declared inside a method body");
         return;
     }
-    sbuf_free(&g_ir_names);
+    sbuf_free(&ir_state.names);
     rbs_parser_t *p = NULL;
     rbs_node_t *type = ir_parse_type(f, a, &p);
     if (type == NULL) { rbs_parser_free(p); return; }
@@ -1292,7 +1307,7 @@ static void ir_apply_ivar_decl(const ir_file *f, const ir_ann *a, const ir_conta
     memset(&t, 0, sizeof t);
     t.owner = (char *) owner;
     t.lookup = (char *) lookup;
-    sbuf_free(&g_ir_names);
+    sbuf_free(&ir_state.names);
     sbuf_t tag; sbuf_init(&tag);
     if (!ir_map(p, iv->type, &t, &tag)) ir_warn(f, a, "this instance variable type", "it is outside the types Spinel can pin");
     else {
@@ -1303,11 +1318,14 @@ static void ir_apply_ivar_decl(const ir_file *f, const ir_ann *a, const ir_conta
            never flattened (ir_nfact_for sets only its file; a line of 0
            says no annotation gave it a place yet) */
         if (fa->line == 0) { fa->file = f->path; fa->line = a->first_line; fa->fid = f->fid; fa->col = a->first_col + 1; }
-        char ent[512];
-        snprintf(ent, sizeof ent, "%s%s=%s@%d@%d@%d", fa->ivars.len ? "," : "", nm, tag.buf,
-                 a->first_line, f->fid, a->first_col + 1);
-        sbuf_append_cstr(&fa->ivars, ent);
-        ir_names_merge(&fa->names, &g_ir_names);
+        char loc[64];
+        snprintf(loc, sizeof loc, "@%d@%d@%d", a->first_line, f->fid, a->first_col + 1);
+        if (fa->ivars.len) sbuf_append_cstr(&fa->ivars, ",");
+        sbuf_append_cstr(&fa->ivars, nm);
+        sbuf_append_cstr(&fa->ivars, "=");
+        sbuf_append_cstr(&fa->ivars, tag.buf);
+        sbuf_append_cstr(&fa->ivars, loc);
+        ir_names_merge(&fa->names, &ir_state.names);
         free(nm);
     }
     sbuf_free(&tag);
@@ -1315,18 +1333,6 @@ static void ir_apply_ivar_decl(const ir_file *f, const ir_ann *a, const ir_conta
 }
 
 /* ---- inline `# @rbs type name = T` alias declarations ------------------- */
-
-typedef struct {
-    rbs_parser_t *parser;
-    rbs_ast_declarations_type_alias_t *decl;
-    char *text;
-    char *scope;
-    char *outer_scope;
-} ir_alias_def;
-
-static ir_alias_def *g_ir_aliases = NULL;
-static int g_nir_aliases = 0, g_cir_aliases = 0;
-static bool g_ir_declared_all = false;
 
 /* Byte offset of `type` in `a->text` when `a` is an inline `# @rbs type ...`
    alias declaration, or -1 otherwise. `# @rbs type: T` and `# @rbs type : T`
@@ -1361,8 +1367,8 @@ static rbs_ast_declarations_type_alias_t *ir_parse_type_alias_buf(
 
 static void ir_alias_def_push(rbs_parser_t *p, rbs_ast_declarations_type_alias_t *decl,
                               char *text, const char *scope, const char *outer_scope) {
-    SP_VEC_ENSURE(g_ir_aliases, g_cir_aliases, g_nir_aliases + 1, 16);
-    ir_alias_def *d = &g_ir_aliases[g_nir_aliases++];
+    SP_VEC_ENSURE(ir_state.aliases, ir_state.caliases, ir_state.naliases + 1, 16);
+    ir_alias_def *d = &ir_state.aliases[ir_state.naliases++];
     d->parser = p;
     d->decl = decl;
     d->text = text;
@@ -1370,27 +1376,31 @@ static void ir_alias_def_push(rbs_parser_t *p, rbs_ast_declarations_type_alias_t
     d->outer_scope = sp_xstrdup(outer_scope ? outer_scope : "");
 }
 
+static void ir_aliases_free(void) {
+    for (int i = 0; i < ir_state.naliases; i++) {
+        rbs_parser_free(ir_state.aliases[i].parser);
+        free(ir_state.aliases[i].text);
+        free(ir_state.aliases[i].scope);
+        free(ir_state.aliases[i].outer_scope);
+    }
+    free(ir_state.aliases);
+    ir_state.aliases = NULL;
+    ir_state.naliases = ir_state.caliases = 0;
+}
+
 /* Resolve all declared inline aliases to a fixpoint in rbs_map, mirroring
    spinel_rbs_extract's fixpoint loop, then release their parser ASTs. */
 static void ir_resolve_aliases(void) {
-    if (g_nir_aliases == 0) return;
+    if (ir_state.naliases == 0) return;
     for (;;) {
         size_t before = alias_count();
-        for (int i = 0; i < g_nir_aliases; i++) {
-            ir_alias_def *d = &g_ir_aliases[i];
+        for (int i = 0; i < ir_state.naliases; i++) {
+            ir_alias_def *d = &ir_state.aliases[i];
             alias_register_decl(d->parser, d->decl, d->scope, d->outer_scope, false);
         }
         if (alias_count() == before) break;
     }
-    for (int i = 0; i < g_nir_aliases; i++) {
-        rbs_parser_free(g_ir_aliases[i].parser);
-        free(g_ir_aliases[i].text);
-        free(g_ir_aliases[i].scope);
-        free(g_ir_aliases[i].outer_scope);
-    }
-    free(g_ir_aliases);
-    g_ir_aliases = NULL;
-    g_nir_aliases = g_cir_aliases = 0;
+    ir_aliases_free();
 }
 
 static void ir_apply_type_alias(const ir_file *f, const ir_ann *a, const ir_container *c) {
@@ -1737,7 +1747,7 @@ int sp_inline_rbs_any(pm_parser_t *parser) {
 }
 void sp_inline_rbs_declare(pm_parser_t *parser, pm_node_t *root, int is_builtin) {
     if (!sp_inline_rbs_enabled) return;
-    g_ir_declared_all = true;
+    ir_state.declared_all = true;
     ir_file f;
     ir_walk w;
     ir_walk_open(&f, &w, parser, root, "", 0, is_builtin);
@@ -1750,19 +1760,19 @@ void sp_inline_rbs_declare(pm_parser_t *parser, pm_node_t *root, int is_builtin)
  * reporting as it goes. Answers the number of errors; any stops the compile. */
 int sp_inline_rbs_run(pm_parser_t *parser, pm_node_t *root,
                       const char *path, int fid, int is_builtin) {
-    g_inline_errors = 0;
+    ir_state.inline_errors = 0;
     if (!sp_inline_rbs_enabled || is_builtin || !ir_any_annotation(parser)) return 0;
     ir_file f;
     ir_walk w;
     ir_walk_open(&f, &w, parser, root, path, fid, is_builtin);
-    if (!g_ir_declared_all) ir_collect_type_aliases(&f, &w);
+    if (!ir_state.declared_all) ir_collect_type_aliases(&f, &w);
     ir_resolve_aliases();
-    g_hold = 1;
+    ir_state.hold = 1;
     ir_associate(&f, &w);
-    g_hold = 0;
+    ir_state.hold = 0;
     ir_flush_held();
     ir_walk_close(&f, &w);
-    return g_inline_errors;
+    return ir_state.inline_errors;
 }
 
 static int ir_nfact_cmp(const void *a, const void *b) {
@@ -1772,12 +1782,12 @@ static int ir_nfact_cmp(const void *a, const void *b) {
 
 /* From flatten: the facts of `node`, under the id it is about to get. */
 void sp_inline_rbs_emit(NodeTable *nt, const pm_node_t *node, int id) {
-    if (g_nnf == 0) return;
-    if (!g_nf_sorted) { qsort(g_nf, (size_t) g_nnf, sizeof(ir_nfact), ir_nfact_cmp); g_nf_sorted = 1; }
+    if (ir_state.nnf == 0) return;
+    if (!ir_state.nf_sorted) { qsort(ir_state.nf, (size_t) ir_state.nnf, sizeof(ir_nfact), ir_nfact_cmp); ir_state.nf_sorted = 1; }
     if (PM_NODE_TYPE_P(node, PM_PROGRAM_NODE)) { nt_put_int(nt, id, "rbs_any", 1); return; }
     ir_nfact key;
     key.node = node;
-    ir_nfact *fa = (ir_nfact *) bsearch(&key, g_nf, (size_t) g_nnf, sizeof(ir_nfact), ir_nfact_cmp);
+    ir_nfact *fa = (ir_nfact *) bsearch(&key, ir_state.nf, (size_t) ir_state.nnf, sizeof(ir_nfact), ir_nfact_cmp);
     if (fa == NULL) return;
     fa->emitted = 1;
     if (fa->ret) nt_put_str(nt, id, "rbs_ret", fa->ret, strlen(fa->ret));
@@ -1799,32 +1809,35 @@ void sp_inline_rbs_emit(NodeTable *nt, const pm_node_t *node, int id) {
 /* After flatten: a fact whose node flatten never reached would reach no
  * Scope or class either, so it is reported here rather than lost. */
 void sp_inline_rbs_done(void) {
-    for (int i = 0; i < g_nnf; i++) {
-        ir_nfact *fa = &g_nf[i];
+    for (int i = 0; i < ir_state.nnf; i++) {
+        ir_nfact *fa = &ir_state.nf[i];
         if (fa->emitted || !(fa->ret || fa->params || fa->ivar || fa->ivars.len)) continue;
         fprintf(stderr, "spinel: %s:%d: warning: inline RBS: this annotation is not applied: the declaration "
                         "it belongs to is not part of the program Spinel compiles\n", fa->file, fa->line);
     }
 }
 
-void sp_inline_rbs_free(void) {
-    for (int i = 0; i < g_nnf; i++) {
-        free(g_nf[i].ret);
-        free(g_nf[i].params);
-        free(g_nf[i].ivar);
-        sbuf_free(&g_nf[i].ivars);
-        sbuf_free(&g_nf[i].names);
+static void ir_state_reset(void) {
+    /* Resolve any cross-file aliases buffered by sp_inline_rbs_declare() before
+     * releasing their parser ASTs, so a file without annotations finishing first
+     * does not drop aliases declared by later files in the same load graph. */
+    ir_resolve_aliases();
+    for (int i = 0; i < ir_state.nnf; i++) {
+        free(ir_state.nf[i].ret);
+        free(ir_state.nf[i].params);
+        free(ir_state.nf[i].ivar);
+        sbuf_free(&ir_state.nf[i].ivars);
+        sbuf_free(&ir_state.nf[i].names);
     }
-    sbuf_free(&g_ir_names);
-    free(g_nf);
-    g_nf = NULL;
-    g_nnf = g_cnf = 0;
-    g_nf_sorted = 0;
-    for (int i = 0; i < g_nheld; i++) free(g_held[i].text);
-    free(g_held);
-    g_held = NULL;
-    g_nheld = g_cheld = 0;
-    g_hold = 0;
+    sbuf_free(&ir_state.names);
+    free(ir_state.nf);
+    for (int i = 0; i < ir_state.nheld; i++) free(ir_state.held[i].text);
+    free(ir_state.held);
+    memset(&ir_state, 0, sizeof ir_state);
+}
+
+void sp_inline_rbs_free(void) {
+    ir_state_reset();
 }
 #else
 /* Built without the rbs C parser (no `make deps`): an annotation cannot be

@@ -10,7 +10,7 @@ require "optparse"
 
 module BuiltinShareProbe
   ROOT = File.expand_path("..", __dir__)
-  SPEC = File.join(ROOT, "src/builtin_share_spec.inc")
+  SPEC = File.join(ROOT, "tools/builtin_share_spec.inc")
   DATA = File.join(ROOT, "tools/builtin_share_spec.json")
   PURE = File.join(ROOT, "src/builtin_share_pure.inc")
   FAMILIES = {

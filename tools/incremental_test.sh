@@ -376,17 +376,32 @@ rm -rf "$T/cache11"
 
 # --- 12 the planted gap -------------------------------------------------------
 # one declaration left out of the table: implicit declarations are errors in
-# a unit compile, so this is a failed unit, never a cached object
-ib_env SPINEL_UNIT_DROP_DECL="$DESC" -- gap "$P"
+# a unit compile, so this is a failed unit, never a cached object. Only a
+# unit that calls $DESC without defining it needs the declaration, and a
+# small program (-k 2) puts every call beside the definition at the default
+# unit size; so the units are cut smaller until two of them name it
+F12=""
+nd=$(grep -l "$DESC(" "$U"/unit_*.c 2>/dev/null | wc -l | tr -d ' ')
+for ub in 16K 4K; do
+  [ "$nd" -ge 2 ] && break
+  F12=--unit-bytes=$ub
+  rm -rf "$T/u12"
+  "$SP" "$P" -c --incremental $F12 -o "$T/u12" > "$T/u12.err" 2>&1
+  nd=$(grep -l "$DESC(" "$T/u12"/unit_*.c 2>/dev/null | wc -l | tr -d ' ')
+done
+rm -rf "$T/u12"
+# shellcheck disable=SC2086
+ib_env SPINEL_UNIT_DROP_DECL="$DESC" -- gap "$P" $F12
 # gcc says "implicit declaration of function", clang "call to undeclared
 # function"; both name the warning they turned into an error
 imp=$(grep -c 'implicit-function-declaration' "$T/gap.err")
 stf=$(grep -c '^spinel: incremental: unit .* did not compile; STRICT, failing' "$T/gap.err")
 o=0; [ $rc = 1 ] && [ "$imp" -ge 1 ] && [ "$stf" = 1 ] && o=1
-report "12 planted gap, STRICT" $o "$DESC: rc=$rc implicit-declaration=$imp strict-notice=$stf"
+report "12 planted gap, STRICT" $o "$DESC${F12:+ ($F12)}: units-naming-it=$nd rc=$rc implicit-declaration=$imp strict-notice=$stf"
 # without STRICT the build falls back to the single unit, whose one long
 # compile runs beside cases 13 and 14 and is reported after them
-( unset SPINEL_INCREMENTAL_STRICT; ib_env SPINEL_UNIT_DROP_DECL="$DESC" -- gapfb "$P"; exit $rc ) &
+# shellcheck disable=SC2086
+( unset SPINEL_INCREMENTAL_STRICT; ib_env SPINEL_UNIT_DROP_DECL="$DESC" -- gapfb "$P" $F12; exit $rc ) &
 p12=$!
 
 # --- 13 reproducible objects ---------------------------------------------------

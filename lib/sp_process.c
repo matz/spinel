@@ -81,6 +81,23 @@
 #include "sp_process_status.h"   /* sp_ProcessStatus, sp_box_process_status */
 #include "sp_system.h"   /* sp_last_status: $? */
 
+/* fflush(NULL) takes every stream's lock. A thread parked for a collection, or
+   a fiber switched out while its worker held one, may hold such a lock, and the
+   collection would wait for this thread while it waits for the lock. So the
+   flush is done out of the world, as a blocking native call is: the flush
+   touches no Ruby object. */
+#ifdef SP_THREADS
+extern void sp_native_enter(void);   /* lib/sp_sched.c; see the note at the top on this TU's includes */
+extern void sp_native_leave(void);
+static void sp_flush_all_streams(void) {
+  sp_native_enter();
+  fflush(NULL);
+  sp_native_leave();
+}
+#else
+static void sp_flush_all_streams(void) { fflush(NULL); }
+#endif
+
 #if !defined(_WIN32)
 extern char **environ;
 #endif
@@ -786,7 +803,7 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
       posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP);
       posix_spawnattr_setpgroup(&at, o.pgroup == 1 ? 0 : (pid_t)o.pgroup);
     }
-    fflush(NULL);
+    sp_flush_all_streams();
     pid_t pid = 0;
     int rc = posix_spawnp(&pid, c.target, &fa, &at, c.argv, c.envp ? c.envp : environ);
     posix_spawn_file_actions_destroy(&fa);
@@ -822,7 +839,7 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
 
   /* what the parent has buffered for its streams is written before the
      child can write to the same descriptors, as CRuby flushes them */
-  fflush(NULL);
+  sp_flush_all_streams();
   give_blocking(in_fd, out_fd, err_fd);
   /* (test/process_spawn_raise_in_exec_wait.rb: the child reads a byte from
      this fd before it execs, so a test can act while the parent waits) */

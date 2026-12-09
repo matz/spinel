@@ -1360,7 +1360,6 @@ const char *cplan_feature_why(Compiler *c, int id, int *stop, char *buf, size_t 
    run-time undef or remove says the same) */
 const char *cplan_undef_method_why(void);
 const char *cplan_remove_method_why(void);
-int cplan_record_sclass_early(Compiler *c, int id);
 
 /* The plan of the same call read in a context the node does not carry
    itself: its self, or its receiver, is an instance of self_ci. That is an

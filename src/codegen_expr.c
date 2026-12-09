@@ -884,26 +884,34 @@ static int fold_int_node(Compiler *c, int id, long long *out, int depth) {
     if (recv < 0 || an != 1 || !nm) return 0;
     long long a, bb2;
     if (!fold_int_node(c, recv, &a, depth + 1) || !fold_int_node(c, av[0], &bb2, depth + 1)) return 0;
-    if (sp_streq(nm, "+")) { *out = a + bb2; return 1; }
-    if (sp_streq(nm, "-")) { *out = a - bb2; return 1; }
-    if (sp_streq(nm, "*")) { *out = a * bb2; return 1; }
+    enum { FI_ADD = 1, FI_SUB, FI_MUL, FI_SHL, FI_SHR, FI_AND, FI_OR, FI_XOR };
+    static const struct { const char *op; uint8_t kind; } ops[] = {
+      {"+", FI_ADD}, {"-", FI_SUB}, {"*", FI_MUL}, {"<<", FI_SHL},
+      {">>", FI_SHR}, {"&", FI_AND}, {"|", FI_OR}, {"^", FI_XOR},
+    };
+    uint8_t ok = 0;
+    for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++)
+      if (sp_streq(ops[i].op, nm)) { ok = ops[i].kind; break; }
+    switch (ok) {
+    case FI_ADD: *out = a + bb2; return 1;
+    case FI_SUB: *out = a - bb2; return 1;
+    case FI_MUL: *out = a * bb2; return 1;
     /* Ruby shifts by a negative count shift the other way; a C shift by a
        negative (or >= width) count is UB. Fold the direction-flipped and
        saturated cases explicitly; bail on a large `<<` (Ruby promotes to
        Bignum -- not representable as a folded int). */
-    if (sp_streq(nm, "<<")) {
+    case FI_SHL:
       if (bb2 < 0) { long long s = -bb2; *out = s >= 64 ? (a < 0 ? -1 : 0) : (a >> s); return 1; }
       if (bb2 >= 64) return 0;
       *out = a << bb2; return 1;
-    }
-    if (sp_streq(nm, ">>")) {
+    case FI_SHR:
       if (bb2 < 0) { long long s = -bb2; if (s >= 64) return 0; *out = a << s; return 1; }
       *out = bb2 >= 64 ? (a < 0 ? -1 : 0) : (a >> bb2); return 1;
+    case FI_AND: *out = a & bb2; return 1;
+    case FI_OR:  *out = a | bb2; return 1;
+    case FI_XOR: *out = a ^ bb2; return 1;
+    default: return 0;
     }
-    if (sp_streq(nm, "&")) { *out = a & bb2; return 1; }
-    if (sp_streq(nm, "|")) { *out = a | bb2; return 1; }
-    if (sp_streq(nm, "^")) { *out = a ^ bb2; return 1; }
-    return 0;
   }
   return 0;
 }
@@ -2970,6 +2978,62 @@ void emit_cvar_undeclared_raise(Compiler *c, int id, const HolderRef *h, Buf *b)
   buf_printf(b, "%s)", raise_tail_value(repr_of(c, id).as_ty));
 }
 
+/* Table-driven emission for builtin scoped constants and predefined globals. */
+enum {
+  SC_RAW = 0,     /* buf_puts(b, val) */
+  SC_STR,         /* emit_str_literal(b, val) */
+  SC_FROZEN_STR,  /* emit_str_literal_src(b, val, strlen(val), 1) */
+  SC_ORS,         /* g_uses_ors ? "sp_ors" : "((const char *)NULL)" */
+  SC_RS,          /* g_writes_rs ? "sp_rs_default()" : emit_str_literal(b, "\n") */
+};
+
+typedef struct {
+  const char *key;
+  const char *val;
+  uint8_t kind;
+} BuiltinScopedConstRow;
+
+static int emit_scoped_const_table(const BuiltinScopedConstRow *tbl, size_t n, const char *s, Buf *b) {
+  if (!s) return 0;
+  for (size_t i = 0; i < n; i++) {
+    if (!sp_streq(s, tbl[i].key)) continue;
+    switch (tbl[i].kind) {
+    case SC_RAW:        buf_puts(b, tbl[i].val); break;
+    case SC_STR:        emit_str_literal(b, tbl[i].val); break;
+    case SC_FROZEN_STR: emit_str_literal_src(b, tbl[i].val, strlen(tbl[i].val), 1); break;
+    case SC_ORS:        buf_puts(b, g_uses_ors ? "sp_ors" : "((const char *)NULL)"); break;
+    case SC_RS:
+      if (g_writes_rs) buf_puts(b, "sp_rs_default()");
+      else emit_str_literal(b, "\n");
+      break;
+    }
+    return 1;
+  }
+  return 0;
+}
+
+#define EMIT_SCOPED_CONST(tbl, s, b) emit_scoped_const_table((tbl), sizeof(tbl) / sizeof((tbl)[0]), (s), (b))
+
+static int emit_backref_gvar(const char *s, Buf *b) {
+  static const BuiltinScopedConstRow rows[] = {
+    {"$~", "sp_re_last_matchdata()", SC_RAW},
+    {"$&", "sp_re_match_str",        SC_RAW},
+    {"$`", "sp_re_pre_match()",      SC_RAW},
+    {"$'", "sp_re_post_match()",     SC_RAW},
+    /* last group that participated: scan captures[] backwards */
+    {"$+", "({ int _bri = 9; while (_bri > 0 && !sp_re_captures[_bri-1]) _bri--; _bri > 0 ? sp_re_captures[_bri-1] : NULL; })", SC_RAW},
+  };
+  return EMIT_SCOPED_CONST(rows, s, b);
+}
+
+static int emit_math_const(const char *s, Buf *b) {
+  static const BuiltinScopedConstRow rows[] = {
+    {"PI", "M_PI", SC_RAW},
+    {"E",  "M_E",  SC_RAW},
+  };
+  return EMIT_SCOPED_CONST(rows, s, b);
+}
+
 static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
   if (ty_k == NK_InstanceVariableReadNode) {
     const char *nm = nt_str(nt, id, "name");  /* "@x" */
@@ -3357,7 +3421,6 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     const char *nm = nt_str(nt, id, "name");
     /* predefined punctuation globals: $/ is the record separator "\n"; $! / $; /
        $, read nil (spinel doesn't honor the split/print-sep defaults) */
-    if (nm && sp_streq(nm, "$stdin")) { buf_puts(b, "sp_io_stdin()"); return 1; }
     /* A program that REASSIGNS $stdout / $stderr gets a real global for it
        (gv_stdout / gv_stderr, NULL until the assignment runs). Reading the
        stream has to consult that global, or `$stderr = $stdout` writes to the
@@ -3379,28 +3442,23 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       else buf_puts(b, base);
       return 1;
     }
-    if (nm && sp_streq(nm, "$-i")) { buf_puts(b, "sp_argf_inplace"); return 1; }
-    if (nm && sp_streq(nm, "$\\")) { buf_puts(b, g_uses_ors ? "sp_ors" : "((const char *)NULL)"); return 1; }
-    if (nm && sp_streq(nm, "$/")) {
-      if (g_writes_rs) buf_puts(b, "sp_rs_default()"); else emit_str_literal(b, "\n");
-      return 1;
-    }
-    if (nm && sp_streq(nm, "$?")) { buf_puts(b, "sp_last_process_status()"); return 1; }
-    if (nm && sp_streq(nm, "$$")) { buf_puts(b, "((sp_int)getpid())"); return 1; }
+    static const BuiltinScopedConstRow gvar_rows[] = {
+      {"$stdin", "sp_io_stdin()",            SC_RAW},
+      {"$-i",    "sp_argf_inplace",          SC_RAW},
+      {"$\\",    NULL,                       SC_ORS},
+      {"$/",     NULL,                       SC_RS},
+      {"$?",     "sp_last_process_status()", SC_RAW},
+      {"$$",     "((sp_int)getpid())",       SC_RAW},
+      {"$;",     "0",                        SC_RAW},
+      {"$,",     "0",                        SC_RAW},
+    };
+    if (EMIT_SCOPED_CONST(gvar_rows, nm, b)) return 1;
     if (nm && (is_program_name_global(nm))) { buf_puts(b, "sp_program_name"); return 1; }
     if (is_loaded_features_global(nm)) { buf_puts(b, "sp_get_loaded_features()"); return 1; }
     if (is_load_path_global(nm)) { buf_puts(b, "sp_get_load_path()"); return 1; }
     if (is_errinfo_gvar_name(nm)) { buf_puts(b, "((sp_Exception *)sp_errinfo())"); return 1; }
-    if (nm && (sp_streq(nm, "$;") || sp_streq(nm, "$,"))) { buf_puts(b, "0"); return 1; }
     /* regex match globals that Prism may emit as GlobalVariableReadNode */
-    if (nm && sp_streq(nm, "$~")) { buf_puts(b, "sp_re_last_matchdata()"); return 1; }
-    if (nm && sp_streq(nm, "$&"))  { buf_puts(b, "sp_re_match_str");  return 1; }
-    if (nm && sp_streq(nm, "$`"))                          { buf_puts(b, "sp_re_pre_match()");  return 1; }
-    if (nm && sp_streq(nm, "$'"))                          { buf_puts(b, "sp_re_post_match()"); return 1; }
-    if (nm && sp_streq(nm, "$+")) {
-      buf_puts(b, "({ int _bri = 9; while (_bri > 0 && !sp_re_captures[_bri-1]) _bri--; _bri > 0 ? sp_re_captures[_bri-1] : NULL; })");
-      return 1;
-    }
+    if (emit_backref_gvar(nm, b)) return 1;
     HolderRef gh;
     if (holder_of_node(c, id, &gh)) {
       LocalVar *gv = gh.lv;
@@ -3427,16 +3485,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
   }
   if (ty_k == NK_BackReferenceReadNode) {
     const char *nm = nt_str(nt, id, "name");
-    if (!nm) { buf_puts(b, "NULL"); return 1; }
-    if (sp_streq(nm, "$~")) buf_puts(b, "sp_re_last_matchdata()");
-    else if (sp_streq(nm, "$&")) buf_puts(b, "sp_re_match_str");
-    else if (sp_streq(nm, "$`"))                 buf_puts(b, "sp_re_pre_match()");
-    else if (sp_streq(nm, "$'"))                 buf_puts(b, "sp_re_post_match()");
-    else if (sp_streq(nm, "$+")) {
-      /* last group that participated: scan captures[] backwards */
-      buf_puts(b, "({ int _bri = 9; while (_bri > 0 && !sp_re_captures[_bri-1]) _bri--; _bri > 0 ? sp_re_captures[_bri-1] : NULL; })");
-    }
-    else buf_puts(b, "NULL");
+    if (!emit_backref_gvar(nm, b)) buf_puts(b, "NULL");
     return 1;
   }
   return 0;
@@ -3496,62 +3545,71 @@ static void emit_const_undefined_raise(Buf *b, const char *checks, const char *n
    PAR_ID the parent node (builtin_scoped_const_type gives its type); 0 for
    a name the compiler does not read there. */
 int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const char *nm, Buf *b) {
+  if (!nm) return 0;
   if (par_id >= 0) {
     const char *bn = const_node_builtin_name(c, par_id);
     if (bn) par_nm = bn;
     else if (const_node_class_index(c, par_id) >= 0) par_nm = NULL;
   }
-  if (par_nm && sp_streq(par_nm, "Float") && nm) {
-    if (sp_streq(nm, "MAX"))      { buf_puts(b, "DBL_MAX"); return 1; }
-    if (sp_streq(nm, "MIN"))      { buf_puts(b, "DBL_MIN"); return 1; }
-    if (sp_streq(nm, "EPSILON"))  { buf_puts(b, "DBL_EPSILON"); return 1; }
-    if (sp_streq(nm, "INFINITY")) { buf_puts(b, "(1.0/0.0)"); return 1; }
-    if (sp_streq(nm, "NAN"))      { buf_puts(b, "((sp_float)NAN)"); return 1; }   /* the quiet NaN, sign bit clear (0.0/0.0 sets it on x86) */
-    /* DIG/MANT_DIG/RADIX and the exponent limits are Integer constants */
-    if (sp_streq(nm, "DIG"))       { buf_printf(b, "((sp_int)DBL_DIG)"); return 1; }
-    if (sp_streq(nm, "MANT_DIG"))  { buf_printf(b, "((sp_int)DBL_MANT_DIG)"); return 1; }
-    if (sp_streq(nm, "RADIX"))     { buf_printf(b, "((sp_int)FLT_RADIX)"); return 1; }
-    if (sp_streq(nm, "MAX_EXP"))    { buf_printf(b, "((sp_int)DBL_MAX_EXP)"); return 1; }
-    if (sp_streq(nm, "MIN_EXP"))    { buf_printf(b, "((sp_int)DBL_MIN_EXP)"); return 1; }
-    if (sp_streq(nm, "MAX_10_EXP")) { buf_printf(b, "((sp_int)DBL_MAX_10_EXP)"); return 1; }
-    if (sp_streq(nm, "MIN_10_EXP")) { buf_printf(b, "((sp_int)DBL_MIN_10_EXP)"); return 1; }
+  if (par_nm && sp_streq(par_nm, "Float")) {
+    static const BuiltinScopedConstRow rows[] = {
+      {"MAX",        "DBL_MAX",                 SC_RAW},
+      {"MIN",        "DBL_MIN",                 SC_RAW},
+      {"EPSILON",    "DBL_EPSILON",             SC_RAW},
+      {"INFINITY",   "(1.0/0.0)",               SC_RAW},
+      {"NAN",        "((sp_float)NAN)",         SC_RAW}, /* the quiet NaN, sign bit clear (0.0/0.0 sets it on x86) */
+      /* DIG/MANT_DIG/RADIX and the exponent limits are Integer constants */
+      {"DIG",        "((sp_int)DBL_DIG)",       SC_RAW},
+      {"MANT_DIG",   "((sp_int)DBL_MANT_DIG)",  SC_RAW},
+      {"RADIX",      "((sp_int)FLT_RADIX)",     SC_RAW},
+      {"MAX_EXP",    "((sp_int)DBL_MAX_EXP)",   SC_RAW},
+      {"MIN_EXP",    "((sp_int)DBL_MIN_EXP)",   SC_RAW},
+      {"MAX_10_EXP", "((sp_int)DBL_MAX_10_EXP)", SC_RAW},
+      {"MIN_10_EXP", "((sp_int)DBL_MIN_10_EXP)", SC_RAW},
+    };
+    if (EMIT_SCOPED_CONST(rows, nm, b)) return 1;
   }
-  if (nm && comp_const_path_on_math(c, par_id)) {
-    if (sp_streq(nm, "PI")) { buf_puts(b, "M_PI"); return 1; }
-    if (sp_streq(nm, "E"))  { buf_puts(b, "M_E"); return 1; }
+  if (comp_const_path_on_math(c, par_id)) {
+    if (emit_math_const(nm, b)) return 1;
   }
   /* Complex::I is Complex(0, 1), both components Integer-classed */
-  if (par_nm && sp_streq(par_nm, "Complex") && nm && sp_streq(nm, "I")) {
-    buf_puts(b, "((sp_Complex){0.0, 1.0, 0})");
-    return 1;
+  if (par_nm && sp_streq(par_nm, "Complex")) {
+    static const BuiltinScopedConstRow rows[] = {
+      {"I", "((sp_Complex){0.0, 1.0, 0})", SC_RAW},
+    };
+    if (EMIT_SCOPED_CONST(rows, nm, b)) return 1;
   }
   /* Regexp option constants: CRuby's public bits (IGNORECASE=1, EXTENDED=2,
      MULTILINE=4) the same integers Regexp.new's option arg accepts, and the
      encoding bits Regexp#options reports (FIXEDENCODING=16, NOENCODING=32). */
-  if (par_nm && sp_streq(par_nm, "Regexp") && nm) {
-    if (sp_streq(nm, "IGNORECASE")) { buf_puts(b, "((sp_int)1)"); return 1; }
-    if (sp_streq(nm, "EXTENDED"))   { buf_puts(b, "((sp_int)2)"); return 1; }
-    if (sp_streq(nm, "MULTILINE"))  { buf_puts(b, "((sp_int)4)"); return 1; }
-    if (sp_streq(nm, "FIXEDENCODING")) { buf_puts(b, "((sp_int)16)"); return 1; }
-    if (sp_streq(nm, "NOENCODING"))    { buf_puts(b, "((sp_int)32)"); return 1; }
+  if (par_nm && sp_streq(par_nm, "Regexp")) {
+    static const BuiltinScopedConstRow rows[] = {
+      {"IGNORECASE",    "((sp_int)1)",  SC_RAW},
+      {"EXTENDED",      "((sp_int)2)",  SC_RAW},
+      {"MULTILINE",     "((sp_int)4)",  SC_RAW},
+      {"FIXEDENCODING", "((sp_int)16)", SC_RAW},
+      {"NOENCODING",    "((sp_int)32)", SC_RAW},
+    };
+    if (EMIT_SCOPED_CONST(rows, nm, b)) return 1;
   }
   /* well-known Encoding constants -> the matching boxed encoding value.
      Spinel has one internal representation (UTF-8 / ASCII-8BIT), so the
      many aliases map onto those two; enough for the pervasive
      `str.encoding == Encoding::UTF_8` comparison. */
-  if (par_nm && sp_streq(par_nm, "Encoding") && nm) {
-    if (sp_streq(nm, "UTF_8") || sp_streq(nm, "UTF8")) {
-      buf_puts(b, "sp_box_encoding(sp_encoding_utf8())"); return 1;
-    }
-    if (sp_streq(nm, "US_ASCII") || sp_streq(nm, "ASCII") || sp_streq(nm, "ANSI_X3_4_1968")) {
-      buf_puts(b, "sp_box_encoding(sp_encoding_us_ascii())"); return 1;
-    }
-    if (sp_streq(nm, "BINARY") || sp_streq(nm, "ASCII_8BIT")) {
-      buf_puts(b, "sp_box_encoding(sp_encoding_binary())"); return 1;
-    }
-    /* The Unicode version the runtime's tables follow (lib/regexp/unicase.h
-       is generated from Unicode 17.0.0), a String as in CRuby */
-    if (sp_streq(nm, "UNICODE_VERSION")) { emit_str_literal(b, "17.0.0"); return 1; }
+  if (par_nm && sp_streq(par_nm, "Encoding")) {
+    static const BuiltinScopedConstRow rows[] = {
+      {"UTF_8",           "sp_box_encoding(sp_encoding_utf8())",     SC_RAW},
+      {"UTF8",            "sp_box_encoding(sp_encoding_utf8())",     SC_RAW},
+      {"US_ASCII",        "sp_box_encoding(sp_encoding_us_ascii())", SC_RAW},
+      {"ASCII",           "sp_box_encoding(sp_encoding_us_ascii())", SC_RAW},
+      {"ANSI_X3_4_1968",  "sp_box_encoding(sp_encoding_us_ascii())", SC_RAW},
+      {"BINARY",          "sp_box_encoding(sp_encoding_binary())",   SC_RAW},
+      {"ASCII_8BIT",      "sp_box_encoding(sp_encoding_binary())",   SC_RAW},
+      /* The Unicode version the runtime's tables follow (lib/regexp/unicase.h
+         is generated from Unicode 17.0.0), a String as in CRuby */
+      {"UNICODE_VERSION", "17.0.0",                                  SC_STR},
+    };
+    if (EMIT_SCOPED_CONST(rows, nm, b)) return 1;
     /* Every other Encoding constant is a named Encoding value the runtime
        does not transcode to or from (String#encode leaves the bytes alone
        for it), under the name CRuby gives the encoding the constant names.
@@ -3564,84 +3622,92 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
       return 1;
     }
   }
-  int io_par = par_nm && nm && is_io_class_name(par_nm) && builtin_io_par(c, par_id);
+  int io_par = par_nm && is_io_class_name(par_nm) && builtin_io_par(c, par_id);
   if (io_par && sp_streq(par_nm, "File")) {
     /* Frozen Strings, as CRuby's are: framed as a frozen literal is
        (emit_str_literal_src), whose header frozen? reads. A bare literal
        answered false. */
-    if (sp_streq(nm, "SEPARATOR"))      { emit_str_literal_src(b, "/", 1, 1); return 1; }
-    if (sp_streq(nm, "PATH_SEPARATOR")) { emit_str_literal_src(b, ":", 1, 1); return 1; }
-    if (sp_streq(nm, "ALT_SEPARATOR"))  { buf_puts(b, "((const char *)0)"); return 1; }  /* nil off Windows (#2781) */
+    static const BuiltinScopedConstRow rows[] = {
+      {"SEPARATOR",      "/",                 SC_FROZEN_STR},
+      {"PATH_SEPARATOR", ":",                 SC_FROZEN_STR},
+      {"ALT_SEPARATOR",  "((const char *)0)", SC_RAW}, /* nil off Windows (#2781) */
+    };
+    if (EMIT_SCOPED_CONST(rows, nm, b)) return 1;
   }
-  /* File::Constants' names, which IO includes and File inherits */
+  /* File::Constants' names (which IO includes and File inherits) and IO's
+     own seek/wait/NULL constants. */
   if (io_par) {
-    /* the open(2) flag constants, via the C macros (#2788) */
-    if (sp_streq(nm, "RDONLY"))   { buf_puts(b, "((sp_int)O_RDONLY)"); return 1; }
-    if (sp_streq(nm, "WRONLY"))   { buf_puts(b, "((sp_int)O_WRONLY)"); return 1; }
-    if (sp_streq(nm, "RDWR"))     { buf_puts(b, "((sp_int)O_RDWR)"); return 1; }
-    if (sp_streq(nm, "CREAT"))    { buf_puts(b, "((sp_int)O_CREAT)"); return 1; }
-    if (sp_streq(nm, "EXCL"))     { buf_puts(b, "((sp_int)O_EXCL)"); return 1; }
-    if (sp_streq(nm, "TRUNC"))    { buf_puts(b, "((sp_int)O_TRUNC)"); return 1; }
-    if (sp_streq(nm, "APPEND"))   { buf_puts(b, "((sp_int)O_APPEND)"); return 1; }
-    if (sp_streq(nm, "NONBLOCK")) { buf_puts(b, "((sp_int)O_NONBLOCK)"); return 1; }
-    if (sp_streq(nm, "NOFOLLOW")) { buf_puts(b, "((sp_int)O_NOFOLLOW)"); return 1; }
-    if (sp_streq(nm, "NOCTTY"))   { buf_puts(b, "((sp_int)O_NOCTTY)"); return 1; }
-    if (sp_streq(nm, "SYNC"))     { buf_puts(b, "((sp_int)O_SYNC)"); return 1; }
-    if (sp_streq(nm, "DSYNC"))    { buf_puts(b, "((sp_int)O_DSYNC)"); return 1; }
-    if (sp_streq(nm, "BINARY"))   { buf_puts(b, "((sp_int)0)"); return 1; }
-    if (sp_streq(nm, "SHARE_DELETE")) { buf_puts(b, "((sp_int)0)"); return 1; }   /* 0 off Windows, as in CRuby */
-    /* the flock(2) operation constants (#2808) */
-    if (sp_streq(nm, "LOCK_SH")) { buf_puts(b, "((sp_int)LOCK_SH)"); return 1; }
-    if (sp_streq(nm, "LOCK_EX")) { buf_puts(b, "((sp_int)LOCK_EX)"); return 1; }
-    if (sp_streq(nm, "LOCK_UN")) { buf_puts(b, "((sp_int)LOCK_UN)"); return 1; }
-    if (sp_streq(nm, "LOCK_NB")) { buf_puts(b, "((sp_int)LOCK_NB)"); return 1; }
-    /* File.fnmatch's flags: CRuby's own values (SP_FNM_*, which
-       sp_file_fnmatch reads), not the system <fnmatch.h> macros.
-       SYSCASE and SHORTNAME are 0 off Windows, as in CRuby. */
-    if (sp_streq(nm, "FNM_NOESCAPE"))  { buf_puts(b, "((sp_int)SP_FNM_NOESCAPE)"); return 1; }
-    if (sp_streq(nm, "FNM_PATHNAME"))  { buf_puts(b, "((sp_int)SP_FNM_PATHNAME)"); return 1; }
-    if (sp_streq(nm, "FNM_DOTMATCH"))  { buf_puts(b, "((sp_int)SP_FNM_DOTMATCH)"); return 1; }
-    if (sp_streq(nm, "FNM_CASEFOLD"))  { buf_puts(b, "((sp_int)SP_FNM_CASEFOLD)"); return 1; }
-    if (sp_streq(nm, "FNM_EXTGLOB"))   { buf_puts(b, "((sp_int)SP_FNM_EXTGLOB)"); return 1; }
-    if (sp_streq(nm, "FNM_SYSCASE"))   { buf_puts(b, "((sp_int)0)"); return 1; }
-    if (sp_streq(nm, "FNM_SHORTNAME")) { buf_puts(b, "((sp_int)0)"); return 1; }
+    static const BuiltinScopedConstRow rows[] = {
+      /* the open(2) flag constants, via the C macros (#2788) */
+      {"RDONLY",        "((sp_int)O_RDONLY)",         SC_RAW},
+      {"WRONLY",        "((sp_int)O_WRONLY)",         SC_RAW},
+      {"RDWR",          "((sp_int)O_RDWR)",           SC_RAW},
+      {"CREAT",         "((sp_int)O_CREAT)",          SC_RAW},
+      {"EXCL",          "((sp_int)O_EXCL)",           SC_RAW},
+      {"TRUNC",         "((sp_int)O_TRUNC)",          SC_RAW},
+      {"APPEND",        "((sp_int)O_APPEND)",         SC_RAW},
+      {"NONBLOCK",      "((sp_int)O_NONBLOCK)",       SC_RAW},
+      {"NOFOLLOW",      "((sp_int)O_NOFOLLOW)",       SC_RAW},
+      {"NOCTTY",        "((sp_int)O_NOCTTY)",         SC_RAW},
+      {"SYNC",          "((sp_int)O_SYNC)",           SC_RAW},
+      {"DSYNC",         "((sp_int)O_DSYNC)",          SC_RAW},
+      {"BINARY",        "((sp_int)0)",                SC_RAW},
+      {"SHARE_DELETE",  "((sp_int)0)",                SC_RAW}, /* 0 off Windows, as in CRuby */
+      /* the flock(2) operation constants (#2808) */
+      {"LOCK_SH",       "((sp_int)LOCK_SH)",          SC_RAW},
+      {"LOCK_EX",       "((sp_int)LOCK_EX)",          SC_RAW},
+      {"LOCK_UN",       "((sp_int)LOCK_UN)",          SC_RAW},
+      {"LOCK_NB",       "((sp_int)LOCK_NB)",          SC_RAW},
+      /* File.fnmatch's flags: CRuby's own values (SP_FNM_*, which
+         sp_file_fnmatch reads), not the system <fnmatch.h> macros.
+         SYSCASE and SHORTNAME are 0 off Windows, as in CRuby. */
+      {"FNM_NOESCAPE",  "((sp_int)SP_FNM_NOESCAPE)",  SC_RAW},
+      {"FNM_PATHNAME",  "((sp_int)SP_FNM_PATHNAME)",  SC_RAW},
+      {"FNM_DOTMATCH",  "((sp_int)SP_FNM_DOTMATCH)",  SC_RAW},
+      {"FNM_CASEFOLD",  "((sp_int)SP_FNM_CASEFOLD)",  SC_RAW},
+      {"FNM_EXTGLOB",   "((sp_int)SP_FNM_EXTGLOB)",   SC_RAW},
+      {"FNM_SYSCASE",   "((sp_int)0)",                SC_RAW},
+      {"FNM_SHORTNAME", "((sp_int)0)",                SC_RAW},
+      /* IO#seek whence constants (File inherits them from IO); the Ruby
+         values 0/1/2 are what sp_File_seek expects. */
+      {"SEEK_SET",      "((sp_int)0)",                SC_RAW},
+      {"SEEK_CUR",      "((sp_int)1)",                SC_RAW},
+      {"SEEK_END",      "((sp_int)2)",                SC_RAW},
+      /* IO#wait's event masks, CRuby's RUBY_IO_* values */
+      {"READABLE",      "((sp_int)1)",                SC_RAW},
+      {"PRIORITY",      "((sp_int)2)",                SC_RAW},
+      {"WRITABLE",      "((sp_int)4)",                SC_RAW},
+      /* the null device, the name Process.spawn/File.open take to discard a
+         stream: IO's, and File's through it, a frozen String as CRuby's is.
+         Windows is not a target, so it is /dev/null (#4284). */
+      {"NULL",          "/dev/null",                  SC_FROZEN_STR},
+    };
+    if (EMIT_SCOPED_CONST(rows, nm, b)) return 1;
   }
-  if (io_par) {
-    /* IO#seek whence constants (File inherits them from IO); the Ruby
-       values 0/1/2 are what sp_File_seek expects. */
-    if (sp_streq(nm, "SEEK_SET")) { buf_puts(b, "((sp_int)0)"); return 1; }
-    if (sp_streq(nm, "SEEK_CUR")) { buf_puts(b, "((sp_int)1)"); return 1; }
-    if (sp_streq(nm, "SEEK_END")) { buf_puts(b, "((sp_int)2)"); return 1; }
-    /* IO#wait's event masks, CRuby's RUBY_IO_* values */
-    if (sp_streq(nm, "READABLE")) { buf_puts(b, "((sp_int)1)"); return 1; }
-    if (sp_streq(nm, "PRIORITY")) { buf_puts(b, "((sp_int)2)"); return 1; }
-    if (sp_streq(nm, "WRITABLE")) { buf_puts(b, "((sp_int)4)"); return 1; }
-    /* the null device, the name Process.spawn/File.open take to discard a
-       stream: IO's, and File's through it, a frozen String as CRuby's is.
-       Windows is not a target, so it is /dev/null (#4284). */
-    if (sp_streq(nm, "NULL"))     { emit_str_literal_src(b, "/dev/null", 9, 1); return 1; }
-  }
-  if (par_nm && sp_streq(par_nm, "Process") && nm) {
-    if (sp_streq(nm, "CLOCK_MONOTONIC")) { buf_puts(b, "((sp_int)CLOCK_MONOTONIC)"); return 1; }
-    if (sp_streq(nm, "CLOCK_REALTIME"))  { buf_puts(b, "((sp_int)CLOCK_REALTIME)"); return 1; }
-    /* the CPU-time clocks are POSIX and present on Linux and macOS; emit the
-       C macro so the value is the platform's own clock id, as CRuby's is. */
-    if (sp_streq(nm, "CLOCK_PROCESS_CPUTIME_ID")) { buf_puts(b, "((sp_int)CLOCK_PROCESS_CPUTIME_ID)"); return 1; }
-    if (sp_streq(nm, "CLOCK_THREAD_CPUTIME_ID"))  { buf_puts(b, "((sp_int)CLOCK_THREAD_CPUTIME_ID)"); return 1; }
-    /* the clocks a platform may lack, by name from the run time */
+  if (par_nm && sp_streq(par_nm, "Process")) {
+    static const BuiltinScopedConstRow rows[] = {
+      {"CLOCK_MONOTONIC",          "((sp_int)CLOCK_MONOTONIC)",          SC_RAW},
+      {"CLOCK_REALTIME",           "((sp_int)CLOCK_REALTIME)",           SC_RAW},
+      /* the CPU-time clocks are POSIX and present on Linux and macOS; emit the
+         C macro so the value is the platform's own clock id, as CRuby's is. */
+      {"CLOCK_PROCESS_CPUTIME_ID", "((sp_int)CLOCK_PROCESS_CPUTIME_ID)", SC_RAW},
+      {"CLOCK_THREAD_CPUTIME_ID",  "((sp_int)CLOCK_THREAD_CPUTIME_ID)",  SC_RAW},
+      /* getpriority/setpriority `which` selectors (#3046) */
+      {"PRIO_PROCESS",             "((sp_int)PRIO_PROCESS)",             SC_RAW},
+      {"PRIO_PGRP",                "((sp_int)PRIO_PGRP)",                SC_RAW},
+      {"PRIO_USER",                "((sp_int)PRIO_USER)",                SC_RAW},
+      /* the flags of a wait (Process.wait2(pid, Process::WNOHANG)); sys/wait.h
+         comes with spinel_rt.h */
+      {"WNOHANG",                  "((sp_int)WNOHANG)",                  SC_RAW},
+      {"WUNTRACED",                "((sp_int)WUNTRACED)",                SC_RAW},
+      {"RLIM_INFINITY",            "sp_process_rlim_const(0)",           SC_RAW},
+      {"RLIM_SAVED_MAX",           "sp_process_rlim_const(1)",           SC_RAW},
+      {"RLIM_SAVED_CUR",           "sp_process_rlim_const(2)",           SC_RAW},
+    };
+    if (EMIT_SCOPED_CONST(rows, nm, b)) return 1;
+    /* the clocks and rlimits a platform may lack, by name from the run time */
     if (process_clock_const(nm)) { buf_printf(b, "sp_process_clock_id(\"%s\")", nm + 6); return 1; }
-    /* getpriority/setpriority `which` selectors (#3046) */
-    if (sp_streq(nm, "PRIO_PROCESS")) { buf_puts(b, "((sp_int)PRIO_PROCESS)"); return 1; }
-    if (sp_streq(nm, "PRIO_PGRP"))    { buf_puts(b, "((sp_int)PRIO_PGRP)"); return 1; }
-    if (sp_streq(nm, "PRIO_USER"))    { buf_puts(b, "((sp_int)PRIO_USER)"); return 1; }
-    /* the flags of a wait (Process.wait2(pid, Process::WNOHANG)); sys/wait.h
-       comes with spinel_rt.h */
-    if (sp_streq(nm, "WNOHANG"))   { buf_puts(b, "((sp_int)WNOHANG)"); return 1; }
-    if (sp_streq(nm, "WUNTRACED")) { buf_puts(b, "((sp_int)WUNTRACED)"); return 1; }
     if (process_rlimit_const(nm)) { buf_printf(b, "sp_process_rlimit_id(\"%s\")", nm + 7); return 1; }
-    if (sp_streq(nm, "RLIM_INFINITY"))  { buf_puts(b, "sp_process_rlim_const(0)"); return 1; }
-    if (sp_streq(nm, "RLIM_SAVED_MAX")) { buf_puts(b, "sp_process_rlim_const(1)"); return 1; }
-    if (sp_streq(nm, "RLIM_SAVED_CUR")) { buf_puts(b, "sp_process_rlim_const(2)"); return 1; }
   }
   return 0;
 }
@@ -3665,6 +3731,51 @@ static int const_path_program_member(Compiler *c, int id, int par, const char *p
 static int const_path_program_const(Compiler *c, int par, const char *nm) {
   int pk = const_node_class_index(c, par);
   return pk >= 0 && program_writes_const_in(c, c->classes[pk].name, nm);
+}
+
+static int emit_builtin_bare_const(Compiler *c, const char *s, Buf *b) {
+  if (!s) return 0;
+  enum { BC_RAW = 0, BC_ENGINE_STR, BC_RUBY_DESC, BC_ARGV };
+  static const struct { const char *key; const char *var; const char *val; uint8_t kind; } rows[] = {
+    {"RUBY_DESCRIPTION",    "sp_str_ruby_description",    NULL,                                                      BC_RUBY_DESC},
+    {"RUBY_VERSION",        "sp_str_ruby_version",        "\"" SP_RUBY_VERSION "\"",                                 BC_ENGINE_STR},
+    {"RUBY_ENGINE",         "sp_str_ruby_engine",         "\"spinel\"",                                              BC_ENGINE_STR},
+    {"RUBY_ENGINE_VERSION", "sp_str_ruby_engine_version", "\"" SP_RUBY_VERSION "\"",                                 BC_ENGINE_STR},
+    {"RUBY_PLATFORM",       "sp_str_ruby_platform",       "SP_RUBY_ARCH \"-\" SP_RUBY_OS",                           BC_ENGINE_STR},
+    {"RUBY_RELEASE_DATE",   "sp_str_ruby_release_date",   "\"2026-11-19\"",                                          BC_ENGINE_STR},
+    {"RUBY_REVISION",       "sp_str_ruby_revision",       "\"a704b7cd95a42cc0cf5f307137bf3aac0285b915\"",            BC_ENGINE_STR},
+    {"RUBY_PATCHLEVEL",     NULL,                         "((sp_int)0)",                                             BC_RAW},
+    {"RUBY_COPYRIGHT",      "sp_str_ruby_copyright",      "\"ruby - Copyright (C) 1993-2026 Yukihiro Matsumoto\"",   BC_ENGINE_STR},
+    {"ARGV",                NULL,                         NULL,                                                      BC_ARGV},
+    {"ARGF",                NULL,                         "(&sp_argf_obj)",                                          BC_RAW},
+    {"STDOUT",              NULL,                         "sp_io_stdout()",                                          BC_RAW},
+    {"STDERR",              NULL,                         "sp_io_stderr()",                                          BC_RAW},
+    {"STDIN",               NULL,                         "sp_io_stdin()",                                           BC_RAW},
+  };
+  for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+    if (!sp_streq(s, rows[i].key)) continue;
+    switch (rows[i].kind) {
+    case BC_RAW:        buf_puts(b, rows[i].val); break;
+    case BC_ENGINE_STR: emit_engine_const_str(c, rows[i].var, rows[i].val, b); break;
+    case BC_RUBY_DESC: {
+      /* The `ruby -v` shape -- engine, version, release and revision,
+         platform -- so a harness that records RUBY_DESCRIPTION can tell two spinel builds
+         apart. The platform comes from the runtime header at C compile
+         time, the same way RUBY_PLATFORM does, so a cross-build names its
+         target rather than the host. */
+      char lit[256];
+      snprintf(lit, sizeof lit, "\"%s [\" SP_RUBY_ARCH \"-\" SP_RUBY_OS \"]\"",
+               g_ruby_description ? g_ruby_description : "spinel " SP_RUBY_VERSION);
+      emit_engine_const_str(c, rows[i].var, lit, b);
+      break;
+    }
+    case BC_ARGV:
+      buf_puts(b, c->argv_type == TY_POLY_ARRAY ? "sp_get_ARGV_poly()" : "sp_get_ARGV()");
+      break;
+    }
+    return 1;
+  }
+  return 0;
 }
 
 /* A constant read: ConstantReadNode and ConstantPathNode (A::B) (emit_expr_node's arms, in their order).
@@ -3701,36 +3812,9 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
       return 1;
     }
     /* `include Math` exposes the module's bare constants (#2600) */
-    if (c->has_include_math && nm && !raw_cv) {
-      if (sp_streq(nm, "PI")) { buf_puts(b, "M_PI"); return 1; }
-      if (sp_streq(nm, "E"))  { buf_puts(b, "M_E"); return 1; }
-    }
-    if (nm && sp_streq(nm, "RUBY_DESCRIPTION")) {
-      /* The `ruby -v` shape -- engine, version, release and revision,
-         platform -- so a harness that records RUBY_DESCRIPTION can tell two spinel builds
-         apart. The platform comes from the runtime header at C compile
-         time, the same way RUBY_PLATFORM does, so a cross-build names its
-         target rather than the host. */
-      char lit[256];
-      snprintf(lit, sizeof lit, "\"%s [\" SP_RUBY_ARCH \"-\" SP_RUBY_OS \"]\"",
-               g_ruby_description ? g_ruby_description : "spinel " SP_RUBY_VERSION);
-      emit_engine_const_str(c, "sp_str_ruby_description", lit, b);
-      return 1;
-    }
-    if (nm && sp_streq(nm, "RUBY_VERSION"))     { emit_engine_const_str(c, "sp_str_ruby_version", "\"" SP_RUBY_VERSION "\"", b); return 1; }
-    if (nm && sp_streq(nm, "RUBY_ENGINE"))      { emit_engine_const_str(c, "sp_str_ruby_engine", "\"spinel\"", b); return 1; }
-    if (nm && sp_streq(nm, "RUBY_ENGINE_VERSION")) { emit_engine_const_str(c, "sp_str_ruby_engine_version", "\"" SP_RUBY_VERSION "\"", b); return 1; }
-    if (nm && sp_streq(nm, "RUBY_PLATFORM"))    { emit_engine_const_str(c, "sp_str_ruby_platform", "SP_RUBY_ARCH \"-\" SP_RUBY_OS", b); return 1; }
-    if (nm && sp_streq(nm, "RUBY_RELEASE_DATE")) { emit_engine_const_str(c, "sp_str_ruby_release_date", "\"2026-11-19\"", b); return 1; }
-    if (nm && sp_streq(nm, "RUBY_REVISION"))    { emit_engine_const_str(c, "sp_str_ruby_revision", "\"a704b7cd95a42cc0cf5f307137bf3aac0285b915\"", b); return 1; }
-    if (nm && sp_streq(nm, "RUBY_PATCHLEVEL"))  { buf_puts(b, "((sp_int)0)"); return 1; }
-    if (nm && sp_streq(nm, "RUBY_COPYRIGHT"))   { emit_engine_const_str(c, "sp_str_ruby_copyright", "\"ruby - Copyright (C) 1993-2026 Yukihiro Matsumoto\"", b); return 1; }
-    if (nm && sp_streq(nm, "ARGV")) { buf_puts(b, c->argv_type == TY_POLY_ARRAY ? "sp_get_ARGV_poly()" : "sp_get_ARGV()"); return 1; }
-    if (nm && sp_streq(nm, "ARGF")) { buf_puts(b, "(&sp_argf_obj)"); return 1; }
+    if (c->has_include_math && !raw_cv && emit_math_const(nm, b)) return 1;
+    if (emit_builtin_bare_const(c, nm, b)) return 1;
     if (nm && is_env_const(nm) && repr_of(c, id).as_ty == TY_ENV) { buf_puts(b, "(&sp_env_obj)"); return 1; }
-    if (nm && sp_streq(nm, "STDOUT")) { buf_puts(b, "sp_io_stdout()"); return 1; }
-    if (nm && sp_streq(nm, "STDERR")) { buf_puts(b, "sp_io_stderr()"); return 1; }
-    if (nm && sp_streq(nm, "STDIN"))  { buf_puts(b, "sp_io_stdin()"); return 1; }
     if (nm) {
       int _cidx = const_node_class_index(c, id);
       emit_const_read_open(c, id, NULL, b);

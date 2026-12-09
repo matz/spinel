@@ -745,6 +745,7 @@ int elab_body_extend_guarded(Compiler *c, int call);
 int elab_body_alias_scope(Compiler *c, int call);
 int elab_body_call_owner(Compiler *c, int call);   /* does every run of the body's definer call define on one class and side */
 int elab_body_call_per_class(Compiler *c, int call);   /* ...or a define_method/define_singleton_method in a class method on the class each run is on, its environment kept per class */
+int cplan_dsm_memo(Compiler *c, int id);   /* a define_singleton_method replacing the module method it stands in, run per class (call_plan.c) */
 /* The define_method call whose block makes self an object where node
    stands, with no class body, eval block (or the spliced value of one),
    def or define_singleton_method's block between (lr_body_frame), or -1. Read from the tree alone (the

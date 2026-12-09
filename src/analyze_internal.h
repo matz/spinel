@@ -416,6 +416,10 @@ int an_user_method_reaches(Compiler *c, const char *name, int class_self);
 /* a define_method or attr_* on self in scope s whose self is an object no method of the program's answers it on:
    CRuby's NoMethodError, defining nothing */
 int an_object_definer_missing(Compiler *c, int call, const Scope *s);
+int dsm_memo_form(const Compiler *c, int call, int d, int body);   /* a define_singleton_method replacing the module method it stands in */
+const char *dsm_memo_name(const char *nm);
+int dsm_memo_call(const Compiler *c, int si);
+int dsm_memo_companion(Compiler *c, int si);
 int an_block_captures(const NodeTable *nt, int node, int level);
 void an_block_env(const NodeTable *nt, int block, ANameSet *names, int *yields);
 const char *an_literal_name(const NodeTable *nt, int node);   /* a Symbol or String node's text, or NULL */

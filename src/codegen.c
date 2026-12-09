@@ -4634,12 +4634,21 @@ static int g_cm_selfcls_n = -1;
 typedef struct { int *ix, *low, *stk, nstk, next; int8_t *acc; } CmSelfClsWalk;
 static int cm_self_cls_node(const Scope *s) { return s && s->is_cmethod && s->class_id >= 0 && s->body >= 0; }
 static int env_per_class(Compiler *c, const Scope *dm);
+static void env_slot(Compiler *c, const Scope *dm, const char *cls, int lvalue, Buf *b);
+static int env_emitted_scope(Compiler *c, int node, int si);
+/* The method a define_singleton_method in module method copy si makes, which si runs from its start once its class
+   has stored that method's environment (cplan_dsm_memo), or -1 */
+static int dsm_memo_host(Compiler *c, int si) {
+  int m = dsm_memo_companion(c, si);
+  return m >= 0 && cplan_dsm_memo(c, c->scopes[m].def_node) && env_per_class(c, &c->scopes[m]) ? m : -1;
+}
 static void cm_self_cls_visit(Compiler *c, CmSelfClsWalk *w, int si) {
   const Scope *s = &c->scopes[si];
   w->ix[si] = w->low[si] = ++w->next;
   w->stk[w->nstk++] = si;
   /* (a method whose environment is kept per class loads the one of the class it is called on, env_per_class) */
-  int ans = class_reopen_own_cmethod(c, si) || cplan_kern_site_by_class(c, si) || env_per_class(c, s), has_desc = 0;
+  int ans = class_reopen_own_cmethod(c, si) || cplan_kern_site_by_class(c, si) || env_per_class(c, s) || dsm_memo_host(c, si) >= 0,
+      has_desc = 0;
   /* a descendant some reached code names (comp_new_receiver), off the
      class's descendant list rather than every class (#10546); a site
      class's classes made at run time are its receivers too */
@@ -8773,6 +8782,27 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
       free(cb.p);
     }
   }
+  /* A module method's copy that a define_singleton_method in it replaces (cplan_dsm_memo): once its class, or the
+     nearest superclass, has run that call, the class answers the block's method, which loads that class's
+     environment */
+  { int mm = s->is_cmethod ? dsm_memo_host(c, (int)(s - c->scopes)) : -1;
+    if (mm >= 0 && s->ret == TY_POLY && !method_is_void(s)) {
+      Scope *ms = &c->scopes[mm];
+      const char *tok = cmethod_self_cls(c, s);
+      Buf sl = {0}, cb = {0};
+      env_slot(c, ms, tok, 0, &sl);
+      buf_printf(&cb, "%s(%s)", mc_method(c, ms), tok);
+      /* (the copy's return is boxed, dsm_memo_ret: a void one answers nil) */
+      if (method_is_void(ms)) buf_printf(b, "  if (%s) { %s; return sp_box_nil(); }\n", sl.p, cb.p);
+      else {
+        buf_printf(b, "  if (%s) return ", sl.p);
+        if (ms->ret == TY_POLY) buf_puts(b, cb.p);
+        else emit_boxed_ret_call(c, ms, cb.p, b);
+        buf_puts(b, ";\n");
+      }
+      free(sl.p); free(cb.p);
+    }
+  }
   size_t gc_save_off = b->len;
   buf_puts(b, "    SP_GC_SAVE();\n");
   size_t gc_save_len = b->len - gc_save_off;
@@ -11035,7 +11065,7 @@ static void env_tag(const Scope *dm, char *out, size_t cap) { snprintf(out, cap,
    global is then a table by class, which the definer's run stores into at its own class and the method loads from at
    the class it is called on (class methods take their class via cm_self_cls_visit; instance methods read self->cls_id) */
 static int env_per_class(Compiler *c, const Scope *dm) {
-  return dm && dm->env_host && cplan_env_per_class_ok(c, dm->def_node);
+  return dm && dm->env_host && (cplan_env_per_class_ok(c, dm->def_node) || (dm->is_cmethod && cplan_dsm_memo(c, dm->def_node)));
 }
 /* The environment global's slot for class value cls (a C expression): the global itself, or the class's entry of the
    table, NULL for a class outside it (one made at run time, which the definer does not run on) */
@@ -11195,15 +11225,26 @@ void emit_env_store(Compiler *c, int id, Buf *b, int indent) {
   if (!dm || !dm->env_host || !env_emitted_scope(c, id, -1)) return;
   NameSet caps = env_caps(dm, &c->scopes[dm->env_host - 1]);
   env_tag(dm, pid, sizeof pid);
+  Scope *hs = comp_scope_of(c, id);
   emit_indent(b, indent);
   buf_puts(b, "{\n");
+  /* (one that replaces the module method it stands in, cplan_dsm_memo: on a frozen class or module it raises before
+     the method is defined, as CRuby's does) */
+  if (hs && hs->is_cmethod && hs->class_id >= 0 && cplan_dsm_memo(c, id)) {
+    const char *tok = cmethod_self_cls(c, hs);
+    Buf bx = {0};
+    emit_boxed_text(c, TY_CLASS, tok, &bx);
+    emit_indent(b, indent + 1);
+    buf_printf(b, "if (sp_class_frozen_id((%s).cls_id)) sp_raise_frozen_obj(%s, (&(\"\\xff\" \"can't modify frozen %s\")[1]));\n", tok, bx.p,
+               comp_class_is_module(c, &c->classes[hs->class_id]) ? "Module" : "Class");
+    free(bx.p);
+  }
   emit_indent(b, indent + 1);
   buf_printf(b, "_proc_cap_%s *_capv_%s = (_proc_cap_%s *)sp_gc_alloc(sizeof(_proc_cap_%s), NULL, _proc_cap_scan_%s);\n", pid, pid, pid, pid, pid);
   emit_indent(b, indent + 1);
   buf_printf(b, "SP_GC_ROOT(_capv_%s);\n", pid);
   emit_cap_fill(b, indent + 1, pid, &caps);
   emit_indent(b, indent + 1);
-  Scope *hs = comp_scope_of(c, id);
   env_slot(c, dm, hs && hs->is_cmethod ? cmethod_self_cls(c, hs) : "", 1, b);
   buf_printf(b, " = _capv_%s;\n", pid);
   emit_indent(b, indent);

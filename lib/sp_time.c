@@ -174,13 +174,17 @@ static struct tm *sp_time_local_tm(time_t s, struct tm *bd) {
   return localtime_r(&s, bd);
 }
 
+static int32_t sp_time_tm_offset(const struct tm *l, time_t s) {
+  return (int32_t)(sp_time_civil_epoch((int64_t)l->tm_year + 1900, l->tm_mon + 1, l->tm_mday,
+                                       l->tm_hour, l->tm_min, l->tm_sec) - (int64_t)s);
+}
+
 /* Not mktime(gmtime(s)) - s: macOS mktime answers -1 for any year before 1900. */
 static int32_t sp_time_local_offset(time_t s) {
   struct tm local;
   struct tm *l = sp_time_local_tm(s, &local);
   if (!l) return 0;
-  return (int32_t)(sp_time_civil_epoch(l->tm_year + 1900, l->tm_mon + 1, l->tm_mday,
-                                       l->tm_hour, l->tm_min, l->tm_sec) - (int64_t)s);
+  return sp_time_tm_offset(l, s);
 }
 
 sp_Time sp_timev_new(int64_t y, int64_t mo, int64_t d,
@@ -498,8 +502,9 @@ else if (t.is_utc) {
     if (zbuf) { zbuf[0]='U'; zbuf[1]='T'; zbuf[2]='C'; zbuf[3]=0; }
   }
 else {
-    if (!sp_time_local_tm(s, bd)) memset(bd, 0, sizeof(*bd));
-    if (off) *off = sp_time_local_offset(s);
+    int ok = sp_time_local_tm(s, bd) != NULL;
+    if (!ok) memset(bd, 0, sizeof(*bd));
+    if (off) *off = ok ? sp_time_tm_offset(bd, s) : 0;
     if (zbuf) {
       if (strftime(zbuf, 8, "%Z", bd) == 0) zbuf[0] = 0;
     }
@@ -514,8 +519,8 @@ int64_t sp_timev_min(sp_Time t){struct tm b;sp_timev_vtm(t,&b,NULL,NULL);return 
 int64_t sp_timev_sec(sp_Time t){struct tm b;sp_timev_vtm(t,&b,NULL,NULL);return (int64_t)b.tm_sec;}
 int64_t sp_timev_wday(sp_Time t){struct tm b;sp_timev_vtm(t,&b,NULL,NULL);return (int64_t)b.tm_wday;}
 int64_t sp_timev_yday(sp_Time t){struct tm b;sp_timev_vtm(t,&b,NULL,NULL);return (int64_t)(b.tm_yday+1);}
-int64_t sp_timev_isdst(sp_Time t){struct tm b;sp_timev_vtm(t,&b,NULL,NULL);return (int64_t)(b.tm_isdst>0?1:0);}
-int64_t sp_timev_utc_offset(sp_Time t){int32_t o;struct tm b;sp_timev_vtm(t,&b,&o,NULL);return (int64_t)o;}
+int64_t sp_timev_isdst(sp_Time t){if(t.is_utc)return 0;struct tm b;sp_timev_vtm(t,&b,NULL,NULL);return (int64_t)(b.tm_isdst>0?1:0);}
+int64_t sp_timev_utc_offset(sp_Time t){if(t.is_utc==2)return (int64_t)t.utc_off;if(t.is_utc)return 0;return (int64_t)sp_time_local_offset((time_t)t.tv_sec);}
 
 /* Time + Numeric / Time - Numeric. secs may be fractional; the shift is
    exact in the double's binary value (see sp_time_shift_ns). The zone kind
@@ -533,11 +538,11 @@ sp_Time sp_timev_add(sp_Time t, double secs) {
    for long literal text or wide fields). A pathological field width
    (`"%1000000000F"`, which CRuby rejects with ERANGE) does not fit and
    yields "" -- a graceful empty string rather than a crash. */
-/* The UTC offset (seconds) of a Time, mirroring sp_timev_iso8601's manual calc. */
-static long sp_time_offset_sec(sp_Time t) {
-  if (t.is_utc == 2) return t.utc_off;   /* fixed offset (Time.at in:) */
-  if (t.is_utc) return 0;
-  return (long)sp_time_local_offset((time_t)t.tv_sec);
+/* Two decimal digits for civil fields (0..99). */
+static inline void sp_time_put2(char *p, int v) {
+  unsigned uv = (unsigned)v;
+  p[0] = (char)('0' + uv / 10);
+  p[1] = (char)('0' + uv % 10);
 }
 
 /* A year as Ruby writes it: zero-padded to four digits with the sign in
@@ -553,17 +558,37 @@ static int sp_time_year_field(char *buf, size_t cap, long yr, int width) {
 }
 
 static int sp_time_year_str(char *buf, size_t cap, long yr) {
+  if (yr >= 0 && yr <= 9999 && cap >= 5) {
+    unsigned y = (unsigned)yr;
+    buf[0] = (char)('0' + y / 1000);
+    buf[1] = (char)('0' + (y / 100) % 10);
+    buf[2] = (char)('0' + (y / 10) % 10);
+    buf[3] = (char)('0' + y % 10);
+    buf[4] = 0;
+    return 4;
+  }
   return sp_time_year_field(buf, cap, yr, -1);
 }
 
-/* buf <- the year, then C strftime of `rest` (fields that carry no year).
-   Returns the length, or 0 if it did not fit, as strftime does. */
-static size_t sp_time_year_then(char *buf, size_t cap, const struct tm *b, const char *rest) {
-  int yn = sp_time_year_str(buf, cap, (long)b->tm_year + 1900);
-  if (yn < 0 || (size_t)yn >= cap) return 0;
-  if (!*rest) return (size_t)yn;
-  size_t r = strftime(buf + yn, cap - (size_t)yn, rest, b);
-  return r ? (size_t)yn + r : 0;
+/* Write "<year>-MM-DD<sep>HH:MM:SS" directly from broken-down fields
+   (sep is ' ' for to_s/inspect, 'T' for ISO 8601), avoiding strftime
+   and snprintf on the common path. */
+static size_t sp_time_civil_fmt(char *buf, size_t cap, const struct tm *b, char sep) {
+  int year = sp_time_year_str(buf, cap, (long)b->tm_year + 1900);
+  if (year < 0 || (size_t)year + 16 > cap) return 0;
+  char *p = buf + year;
+  p[0] = '-';
+  sp_time_put2(p + 1, b->tm_mon + 1);
+  p[3] = '-';
+  sp_time_put2(p + 4, b->tm_mday);
+  p[6] = sep;
+  sp_time_put2(p + 7, b->tm_hour);
+  p[9] = ':';
+  sp_time_put2(p + 10, b->tm_min);
+  p[12] = ':';
+  sp_time_put2(p + 13, b->tm_sec);
+  p[15] = 0;
+  return (size_t)year + 15;
 }
 
 /* Ruby-compatible strftime: C strftime handles the standard directives, but
@@ -591,7 +616,8 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
      rendered UTC under a %z that correctly said otherwise. sp_timev_vtm
      resolves all three kinds. */
   struct tm tmv;
-  sp_timev_vtm(t, &tmv, NULL, NULL);
+  int32_t tm_off;
+  sp_timev_vtm(t, &tmv, &tm_off, NULL);
   /* one buffer per thread: threads run in parallel, and a shared one
      handed a thread another thread's result (#11352) */
   static SP_TLS char out[8192];
@@ -637,24 +663,21 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
          tm_gmtoff -- that field is filled from the tm's construction path and
          varies by platform, and a fixed-offset time (is_utc == 2) has no tm
          representation at all (#2635) */
+      long off = (long)tm_off;
+      char sign = off < 0 ? '-' : '+';
+      long a = off < 0 ? -off : off;
+      int oh = (int)(a / 3600), om = (int)((a / 60) % 60), os = (int)(a % 60);
       if (!colon) {
-        long off0 = sp_time_offset_sec(t);
-        char sign0 = off0 < 0 ? '-' : '+'; long a0 = off0 < 0 ? -off0 : off0;
-        snprintf(val, sizeof val, "%c%02d%02d", sign0, (int)(a0 / 3600), (int)((a0 / 60) % 60));
+        snprintf(val, sizeof val, "%c%02d%02d", sign, oh, om);
       }
-      else {
-        long off = sp_time_offset_sec(t);
-        char sign = off < 0 ? '-' : '+'; long a = off < 0 ? -off : off;
-        int oh = (int)(a / 3600), om = (int)((a / 60) % 60), os = (int)(a % 60);
+      else if (colon >= 3) {
         /* %:::z collapses to the minimal precision that loses nothing */
-        if (colon >= 3) {
-          if (os) snprintf(val, sizeof val, "%c%02d:%02d:%02d", sign, oh, om, os);
-          else if (om) snprintf(val, sizeof val, "%c%02d:%02d", sign, oh, om);
-          else snprintf(val, sizeof val, "%c%02d", sign, oh);
-        }
-        else if (colon == 2) snprintf(val, sizeof val, "%c%02d:%02d:%02d", sign, oh, om, os);
-        else snprintf(val, sizeof val, "%c%02d:%02d", sign, oh, om);
+        if (os) snprintf(val, sizeof val, "%c%02d:%02d:%02d", sign, oh, om, os);
+        else if (om) snprintf(val, sizeof val, "%c%02d:%02d", sign, oh, om);
+        else snprintf(val, sizeof val, "%c%02d", sign, oh);
       }
+      else if (colon == 2) snprintf(val, sizeof val, "%c%02d:%02d:%02d", sign, oh, om, os);
+      else snprintf(val, sizeof val, "%c%02d:%02d", sign, oh, om);
     }
     else if (d == 'P') { char b2[16]; strftime(b2, sizeof b2, "%p", &tmv); for (char *q = b2; *q; q++) *q = (char)tolower((unsigned char)*q); strcpy(val, b2); }
     /* CRuby names a UTC time "UTC", not the C locale's "GMT"; a fixed-offset
@@ -682,7 +705,16 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
       }
       else sp_time_year_str(val, sizeof val, yr);
     }
-    else if (d == 'F') sp_time_year_then(val, sizeof val, &tmv, "-%m-%d");
+    else if (d == 'F') {
+      int yn = sp_time_year_str(val, sizeof val, (long)tmv.tm_year + 1900);
+      if (yn > 0 && (size_t)yn + 7 <= sizeof val) {
+        val[yn] = '-';
+        sp_time_put2(val + yn + 1, tmv.tm_mon + 1);
+        val[yn + 3] = '-';
+        sp_time_put2(val + yn + 4, tmv.tm_mday);
+        val[yn + 6] = 0;
+      }
+    }
     else if (d == 'C' || d == 'y' || d == 'x' || d == 'D') {
       long yr = (long)tmv.tm_year + 1900;
       long cen = yr >= 0 ? yr / 100 : -((-yr + 99) / 100);
@@ -833,16 +865,6 @@ const char *sp_timev_rfc2822(sp_Time t) {
   return sp_timev_strftime(t, t.is_utc == 1 ? "%a, %d %b %Y %H:%M:%S -0000" : "%a, %d %b %Y %H:%M:%S %z");
 }
 
-/* ISO 8601 uses numeric civil fields regardless of the host locale. */
-static size_t sp_time_iso_civil(char *buf, size_t cap, const struct tm *b) {
-  int year = sp_time_year_str(buf, cap, (long)b->tm_year + 1900);
-  if (year < 0 || (size_t)year >= cap) return 0;
-  size_t left = cap - (size_t)year;
-  int n = snprintf(buf + year, left, "-%02d-%02dT%02d:%02d:%02d",
-                   b->tm_mon + 1, b->tm_mday, b->tm_hour, b->tm_min, b->tm_sec);
-  return n >= 0 && (size_t)n < left ? (size_t)year + (size_t)n : 0;
-}
-
 /* RFC 3339 / iso8601. sp_timev_vtm resolves the civil fields and the offset
    for all three zone kinds; the suffix is formatted here because MSVCRT's
    %z renders the timezone name rather than ±HHMM. */
@@ -852,10 +874,10 @@ const char *sp_timev_iso8601(sp_Time t) {
   struct tm b;
   int32_t off;
   sp_timev_vtm(t, &b, &off, NULL);
-  size_t n = sp_time_iso_civil(buf, cap, &b);
+  size_t n = sp_time_civil_fmt(buf, cap, &b, 'T');
   if (n == 0) return sp_str_empty;
-  sp_time_iso_zone(buf, n, cap, t, off);
-  return sp_str_dup_external(buf);
+  n += sp_time_iso_zone(buf, n, cap, t, off);
+  return sp_str_from_bytes(buf, n);
 }
 
 /* iso8601 / xmlschema with a fraction-digits argument: like sp_timev_iso8601
@@ -868,22 +890,31 @@ const char *sp_timev_iso8601_frac(sp_Time t, int64_t digits) {
   struct tm b;
   int32_t off;
   sp_timev_vtm(t, &b, &off, NULL);
-  size_t n = sp_time_iso_civil(buf, cap, &b);
+  size_t n = sp_time_civil_fmt(buf, cap, &b, 'T');
   if (n == 0) return sp_str_empty;
-  char fb[16]; snprintf(fb, sizeof fb, "%09ld", (long)t.tv_nsec);
   if (n + 1 + (size_t)digits < cap) {
     buf[n++] = '.';
-    for (int64_t i = 0; i < digits; i++) buf[n++] = i < 9 ? fb[i] : '0';
+    uint32_t ns = (uint32_t)t.tv_nsec;
+    char fb[9];
+    for (int i = 8; i >= 0; i--) { fb[i] = (char)('0' + ns % 10); ns /= 10; }
+    int64_t copy = digits < 9 ? digits : 9;
+    memcpy(buf + n, fb, (size_t)copy);
+    n += (size_t)copy;
+    if (digits > 9) {
+      memset(buf + n, '0', (size_t)(digits - 9));
+      n += (size_t)(digits - 9);
+    }
     buf[n] = 0;
   }
-  sp_time_iso_zone(buf, n, cap, t, off);
-  return sp_str_dup_external(buf);
+  n += sp_time_iso_zone(buf, n, cap, t, off);
+  return sp_str_from_bytes(buf, n);
 }
 
 const char *sp_timev_zone(sp_Time t) {
   /* a fixed-offset Time has no zone NAME, and CRuby answers nil for it rather
      than the empty string the broken-down form leaves behind (#3701) */
   if (t.is_utc == 2) return NULL;
+  if (t.is_utc) return sp_str_from_bytes("UTC", 3);
   char buf[8];
   struct tm b;
   sp_timev_vtm(t, &b, NULL, buf);
@@ -900,38 +931,44 @@ static const char *sp_time_fmt(sp_Time t, int frac) {
   struct tm b;
   int32_t off;
   sp_timev_vtm(t, &b, &off, NULL);
-  /* the year by hand (sp_time_year_then): Time.utc(1,1,1).to_s is
-     "0001-01-01 ..." in CRuby, and C's %Y wrote "1-01-01 ..." */
-  size_t n = sp_time_year_then(buf, cap, &b, "-%m-%d %H:%M:%S");
+  /* Format civil fields directly: Time.utc(1,1,1).to_s is "0001-01-01 ..."
+     in CRuby, whereas C's %Y omits leading zeros. */
+  size_t n = sp_time_civil_fmt(buf, cap, &b, ' ');
   if (n == 0) {
-    snprintf(buf, cap, "Time(%lld)", (long long)t.tv_sec);
-    return sp_str_dup_external(buf);
+    int fn = snprintf(buf, cap, "Time(%lld)", (long long)t.tv_sec);
+    if (fn < 0) return sp_str_empty;
+    size_t len = (size_t)fn < cap ? (size_t)fn : cap - 1;
+    return sp_str_from_bytes(buf, len);
   }
   if (frac && t.tv_nsec != 0 && n + 11 < cap) {
     /* fractional seconds, trailing zeros trimmed (".123456", ".5") */
-    n += (size_t)snprintf(buf + n, cap - n, ".%09d", (int)t.tv_nsec);
-    while (buf[n - 1] == '0') buf[--n] = 0;
+    uint32_t ns = (uint32_t)t.tv_nsec;
+    buf[n++] = '.';
+    for (int i = 8; i >= 0; i--) { buf[n + (size_t)i] = (char)('0' + ns % 10); ns /= 10; }
+    n += 9;
+    while (buf[n - 1] == '0') n--;
+    buf[n] = 0;
   }
   if (n + 10 < cap) {
     if (t.is_utc == 1) {
       buf[n++]=' '; buf[n++]='U'; buf[n++]='T'; buf[n++]='C'; buf[n]=0;
     }
-else {
+    else {
       char sign = off >= 0 ? '+' : '-';
       long a = off < 0 ? -(long)off : (long)off;
       int oh = (int)(a / 3600);
       int om = (int)((a / 60) % 60);
       int os = (int)(a % 60);
       buf[n++]=' '; buf[n++]=sign;
-      buf[n++]=(char)('0'+oh/10); buf[n++]=(char)('0'+oh%10);
-      buf[n++]=(char)('0'+om/10); buf[n++]=(char)('0'+om%10);
+      sp_time_put2(buf + n, oh); n += 2;
+      sp_time_put2(buf + n, om); n += 2;
       if (os) { /* CRuby renders a sub-minute offset as +HHMMSS */
-        buf[n++]=(char)('0'+os/10); buf[n++]=(char)('0'+os%10);
+        sp_time_put2(buf + n, os); n += 2;
       }
       buf[n]=0;
     }
   }
-  return sp_str_dup_external(buf);
+  return sp_str_from_bytes(buf, n);
 }
 
 /* Time#inspect renders fractional seconds; Time#to_s does not. */
@@ -1408,11 +1445,13 @@ sp_Time *sp_time_with_usec_f(const sp_Time *t, double usec) { return sp_time_ref
    the 16 bits do not hold is refused rather than cut. */
 const char *sp_time_mdump(const sp_Time *t) {
   sp_Time u = sp_timev_utc(*t);
-  int64_t year = sp_timev_year(u);
+  struct tm tm;
+  sp_timev_vtm(u, &tm, NULL, NULL);
+  int64_t year = (int64_t)tm.tm_year + 1900;
   if (year < 1900 || year >= 1900 + 0xffff) sp_raise_cls("ArgumentError", "year too big to marshal");
   uint32_t p = 1UL << 31 | (uint32_t)(t->is_utc == 1) << 30 | (uint32_t)(year - 1900) << 14 |
-               (uint32_t)(sp_timev_mon(u) - 1) << 10 | (uint32_t)sp_timev_mday(u) << 5 | (uint32_t)sp_timev_hour(u);
-  uint32_t s = (uint32_t)sp_timev_min(u) << 26 | (uint32_t)sp_timev_sec(u) << 20 | (uint32_t)(u.tv_nsec / 1000);
+               (uint32_t)tm.tm_mon << 10 | (uint32_t)tm.tm_mday << 5 | (uint32_t)tm.tm_hour;
+  uint32_t s = (uint32_t)tm.tm_min << 26 | (uint32_t)tm.tm_sec << 20 | (uint32_t)(u.tv_nsec / 1000);
   char *b = sp_str_alloc(8);
   for (int i = 0; i < 4; i++) { b[i] = (char)(p >> (8 * i) & 0xff); b[4 + i] = (char)(s >> (8 * i) & 0xff); }
   b[8] = 0;

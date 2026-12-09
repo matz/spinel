@@ -38,3 +38,19 @@ names = [:bar, :baz, :qux, :nope, :to_s, :q]
   end
 end
 p Foo.silence_redefinition_of_method(names[3])
+
+# The core constants the check reads are the top level's, not a lexical one.
+module Sh
+  Object = String
+  NameError = KeyError
+  def self.keep(m) = alias_method(m, m)
+end
+class Kl
+  Class = Module
+  def self.keep(m) = alias_method(m, m)
+end
+[[Sh, :upcase], [Kl, :nope]].each do |k, x|
+  p k.keep(x)
+rescue ::NameError => e
+  p [e.class, e.message, e.name]
+end

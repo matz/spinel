@@ -12,3 +12,5 @@
 [:to_s, :to_s]
 [:q, :q]
 nil
+[NameError, "undefined method 'upcase' for module 'Sh'", :upcase]
+[NameError, "undefined method 'nope' for class 'Kl'", :nope]

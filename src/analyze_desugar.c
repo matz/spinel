@@ -31169,11 +31169,15 @@ int desugar_alias_method_string_names_at(Compiler *c, LowerCtx *lc, int id) {
    the run time gives, no pass could read it, and the call was refused. It becomes what it does: the name as a Symbol
    where the class has a method of it (a module also finds Object's, as CRuby's alias does), else CRuby's NameError.
      if method_defined?(m) || private_method_defined?(m) ||
-        (!is_a?(Class) && (Object.method_defined?(m) || Object.private_method_defined?(m)))
+        (!(::Class === self) && (::Object.method_defined?(m) || ::Object.private_method_defined?(m)))
        m.to_sym
      else
-       raise NameError.new("undefined method '#{m}' for #{is_a?(Class) ? "class" : "module"} '#{self}'", m.to_sym)
+       raise ::NameError.new("undefined method '#{m}' for #{::Class === self ? "class" : "module"} '#{self}'", m.to_sym)
      end */
+static int sa_guarded_name(const char *n) {
+  return n && (sp_streq(n, "method_added") || sp_streq(n, "alias_method") ||
+               sp_streq(n, "method_defined?") || sp_streq(n, "private_method_defined?"));
+}
 static int alias_self_local_arg(const NodeTable *nt, int id) {
   if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) return -1;
   int r = nt_ref(nt, id, "receiver");
@@ -31184,12 +31188,15 @@ static int alias_self_local_arg(const NodeTable *nt, int id) {
   if (ac != 2 || nt_kind(nt, av[0]) != NK_LocalVariableReadNode || nt_kind(nt, av[1]) != NK_LocalVariableReadNode) return -1;
   const char *a = nt_str(nt, av[0], "name"), *b = nt_str(nt, av[1], "name");
   if (!a || !b || !sp_streq(a, b) || nt_int(nt, av[0], "depth", 0) != nt_int(nt, av[1], "depth", 0)) return -1;
-  /* (an alias runs the class's method_added hook, CRuby's for this one too: not where the program may define one,
-     by a def or by a name, `define_method(:method_added)`) */
+  /* (not where the program may define a method the lowering would stand in for or call: the class's method_added
+     hook, which an alias runs (CRuby's for this one too), its own alias_method, or the predicates the check asks.
+     By a def, or by a name, `define_method(:method_added)` / `define_method("method_added")`) */
   NT_FOREACH_KIND(nt, NK_DefNode, d)
-    if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), "method_added")) return -1;
+    if (sa_guarded_name(nt_str(nt, d, "name"))) return -1;
   NT_FOREACH_KIND(nt, NK_SymbolNode, s)
-    if (nt_str(nt, s, "value") && sp_streq(nt_str(nt, s, "value"), "method_added")) return -1;
+    if (sa_guarded_name(nt_str(nt, s, "value"))) return -1;
+  NT_FOREACH_KIND(nt, NK_StringNode, t)
+    if (sa_guarded_name(nt_str(nt, t, "content"))) return -1;
   return av[0];
 }
 int desugar_alias_method_self_left(Compiler *c, LowerCtx *lc, int id) {
@@ -31207,8 +31214,10 @@ static int sa_call(NodeTable *nt, int like, int recv, const char *name, const in
   }
   return cn;
 }
+/* (`::Name`: a lexical constant of the name does not stand in for the core one) */
 static int sa_const(NodeTable *nt, int like, const char *name) {
-  int k = fwd_new_node_like(nt, like, "ConstantReadNode");
+  int k = fwd_new_node_like(nt, like, "ConstantPathNode");
+  nt_node_set_ref(nt, k, "parent", -1);
   nt_node_set_str(nt, k, "name", name);
   return k;
 }
@@ -31233,9 +31242,10 @@ static int sa_embed(NodeTable *nt, int like, int e) {
   nt_node_set_ref(nt, es, "statements", sa_stmts(nt, like, e));
   return es;
 }
+/* (`::Class === self`: not the class's own is_a?) */
 static int sa_is_class(NodeTable *nt, int like) {
-  int k = sa_const(nt, like, "Class");
-  return sa_call(nt, like, -1, "is_a?", &k, 1);
+  int self = fwd_new_node_like(nt, like, "SelfNode");
+  return sa_call(nt, like, sa_const(nt, like, "Class"), "===", &self, 1);
 }
 static int sa_defined(NodeTable *nt, int like, int recv, const char *nm, int depth) {
   int a = sa_read(nt, like, nm, depth), b = sa_read(nt, like, nm, depth);

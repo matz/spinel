@@ -1,0 +1,56 @@
+[[97, 34, 98, 92, 99, 47, 100, 8, 101, 12, 102, 10, 103, 13, 104, 9, 105], true]
+[:nul, 3, [97, 0, 98], true]
+[:u7f, [127], true]
+[:u80, 2, 1, [194, 128], false]
+[:u7ff, 2, 1, [223, 191], false]
+[:u800, 3, 1, [224, 160, 128], false]
+[:uffff, 3, 1, [239, 191, 191], false]
+[:surr, 14, 5, [128512, 124, 65536, 124, 1114111], false]
+[:mixed, 9, 8, false]
+lone_hi_eof: JSON::ParserError
+lone_hi_char: JSON::ParserError
+lone_hi_bmp: JSON::ParserError
+lone_hi_badhex: JSON::ParserError
+short_u: JSON::ParserError
+bad_hex: JSON::ParserError
+bad_esc_q: JSON::ParserError
+bad_esc_a: JSON::ParserError
+ctrl_deny_0: JSON::ParserError
+[:ctrl_ok, 0, 37, 0, true]
+ctrl_deny_1: JSON::ParserError
+[:ctrl_ok, 1, 37, 1, true]
+ctrl_deny_2: JSON::ParserError
+[:ctrl_ok, 2, 37, 9, true]
+ctrl_deny_3: JSON::ParserError
+[:ctrl_ok, 3, 37, 10, true]
+ctrl_deny_4: JSON::ParserError
+[:ctrl_ok, 4, 37, 31, true]
+[:scan_boundaries, true]
+[:long_plain, true, 1280, true]
+[:long_esc_start, true, 1281, true]
+[:long_esc_mid, true, 1281, true]
+[:long_esc_end, true, 1281, true]
+[:long_esc_uni, true, 1286, 1282, false]
+[:sym_arr, 5, {id: 0, name: "n0", nested: {ok: true, vals: [1, 0]}}, [1, 4]]
+[:sym_many_keys, 75, 0, 74, true]
+[:sym_dup_allow, [:a, :b], 3, 2]
+sym_dup_deny: JSON::ParserError
+[:sym_special, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, {}]
+sym_additions: ArgumentError
+[:sym_obj_class, [:x, 1], :y, [[:z, 2]]]
+[:sym_ctrl, 42]
+[:gen_ascii_only, true, true, true, true]
+[:gen_script_safe, true, true, true, true, true]
+[:gen_both, true, true, true, true, true]
+[:pretty_depth, 32, 65, true, true, true]
+[:pretty_depth, 33, 67, true, true, true]
+[:pretty_depth, 42, 85, true, true, true]
+[:pretty_depth, 65, 131, true, true, true]
+[:pretty_deep_hash, true, true]
+[:pretty_custom, "{\n\t\"a\":  [\n\t\t1,\n\t\t2\n\t],\n\t\"b\":  {}\n}"]
+[:mut_compact, "{\"cleared\":1}"]
+[:mut_pretty, "{\n  \"cleared\": 1\n}"]
+[:cls_mut_compact, "{\"cls_cleared\":1}"]
+[:cls_mut_pretty, "{\n  \"cls_cleared\": 1\n}"]
+cls_key_raise: RuntimeError
+[:nums, [0, 0, 1, -1, 999999999999999999, -999999999999999999, 9223372036854775807, -9223372036854775808, 9223372036854775808, 0.0, -0.0, 1.25, 1.0e+20, 1.0e-20, 1234567890123456.5], "-0.0"]

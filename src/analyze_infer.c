@@ -10635,6 +10635,15 @@ int an_reopen_owner(Compiler *c, int id, int cn) {
 }
 
 static TyKind infer_call_prelude(Compiler *c, int id) {
+  /* `<proc>.binding.receiver` (proc_binding_selves): the self the proc's
+     block was made in, any object; the `binding` between stands for its
+     proc, which only the chain reads */
+  if (nt_int(c->nt, id, "proc_binding", 0) || nt_int(c->nt, id, "proc_binding_recv", 0)) {
+    int b = nt_int(c->nt, id, "proc_binding", 0) ? id : nt_ref(c->nt, id, "receiver");
+    int pr = b >= 0 ? nt_ref(c->nt, b, "receiver") : -1;
+    TyKind pt = pr >= 0 ? infer_type(c, pr) : TY_UNKNOWN;
+    if (pt == TY_PROC || pt == TY_POLY || pt == TY_CURRY) return b == id ? pt : TY_POLY;
+  }
   if (an_push_widens_fresh(c, id)) return TY_POLY_ARRAY;
   if (c->n_cext_extensions) {
     if (nt_int(c->nt, id, "cext_const_read", 0)) {

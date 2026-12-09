@@ -14224,6 +14224,36 @@ sp_PolyArray *sp_proc_source_location(sp_Proc *p) {
   return a;
 }
 
+/* Proc#binding.receiver: the self the proc's block was made in, which its
+   literal stamped (sp_proc_self). A Method's proc (its capture the Method,
+   scanned by sp_method_proc_scan) answers the Method's receiver, as CRuby's
+   does, where the Method keeps one; one that keeps none (a class method's,
+   whose class value it does not keep; a self-less object one, nil's or a
+   top level def's main, which nothing here tells apart) raises rather than
+   answer nil. Any other proc no block of the program made (Symbol#to_proc,
+   Hash#to_proc) has no Ruby-level binding, and CRuby raises ArgumentError. */
+sp_RbVal sp_proc_binding_receiver(sp_Proc *p) {
+  if (!p) sp_raise_nomethod(sp_nomethod_msg("binding", sp_box_nil()));
+  if (p->self_set) return p->self_rb;
+  if (p->cap_scan == sp_method_proc_scan && p->cap) {
+    const sp_BoundMethod *m = (const sp_BoundMethod *)p->cap;
+    if (m->held || (m->self_kind == SP_BM_SELF_OBJ && m->self) ||
+        m->self_kind == SP_BM_SELF_STR || m->self_kind == SP_BM_SELF_BOOL || m->self_kind == SP_BM_SELF_SYM ||
+        m->self_kind == SP_BM_SELF_MAIN || m->self_kind == SP_BM_SELF_INT || m->self_kind == SP_BM_SELF_CLASS)
+      return sp_bm_receiver(m);
+    sp_raise_cls("NotImplementedError", "spinel: Proc#binding.receiver of a proc made from a Method that keeps no receiver (a class method's, a top level def's, nil's) is not supported");
+  }
+  sp_raise_cls("ArgumentError", "Can't create Binding from C level Proc");
+  return sp_box_nil();
+}
+/* ...of a boxed receiver, which answers by its class: a curry has no
+   binding of its own, and anything else no #binding at all */
+sp_RbVal sp_poly_binding_receiver(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_PROC) return sp_proc_binding_receiver((sp_Proc *)v.v.p);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_CURRY) sp_raise_cls("ArgumentError", "Can't create Binding from C level Proc");
+  return sp_raise_nomethod(sp_nomethod_msg("binding", v));
+}
+
 sp_PolyArray *sp_bm_parameters(sp_BoundMethod *m) {
   SP_GC_ROOT(m);   /* `1.5.method(:round).parameters` hands over a Method nothing else holds */
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);

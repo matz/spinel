@@ -12082,6 +12082,12 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   int stamp = proc_source_location_asked(c) && !proc_literal_is_symbol(c->nt, create);
   if (stamp) buf_puts(b, "sp_proc_at(");
   if (ie_mark >= 0 || rself) buf_puts(b, "({ sp_Proc *_pie = ");
+  /* the maker's self, for #binding.receiver (proc_binding_selves): boxed
+     once the proc holds a root, so a value self's box is not swept by the
+     proc's own allocation */
+  int bself = nt_ref(nt, (is_lambda_node || is_block_node) ? create : nt_ref(nt, create, "block"), "binding_self");
+  int tbs = bself >= 0 ? ++g_tmp : 0;
+  if (bself >= 0) buf_printf(b, "({ sp_Proc *_t%d = ", tbs);
   if (ncap == 0 && !cap_self && !self_boxed && !rself_boxed && !ie_fb && !cap_cls && !ret_proc && !brk_blk) {
     buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, NULL, NULL, %d, %s, %d, %s)",
                pid, meta_arity, is_lambda ? "TRUE" : "FALSE", meta_count, meta_args);
@@ -12130,6 +12136,14 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     }
     buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, _capv_%s, _proc_cap_scan_%s, %d, %s, %d, %s)",
                pid, pid, pid, meta_arity, is_lambda ? "TRUE" : "FALSE", meta_count, meta_args);
+  }
+  if (bself >= 0) {
+    Buf st; memset(&st, 0, sizeof st);
+    emit_expr(c, bself, &st);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_proc_self(_t%d, ", tbs, tbs);
+    emit_boxed_text(c, an_self_node_type(c, bself), st.p ? st.p : "", b);
+    buf_puts(b, "); })");
+    free(st.p);
   }
   if (ie_mark >= 0 || rself) buf_printf(b, "; _pie->ie_cls = %d; _pie; })", ie_mark >= 0 ? ie_mark + 1 : -rself);
   if (stamp) {

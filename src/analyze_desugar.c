@@ -39924,6 +39924,33 @@ static int rbself_body_defs_list(NodeTable *nt, const int *list, int nlist, cons
   return nd;
 }
 
+/* rbself_body_defs_list over a list sorted by name (RbselfByName, each name's entries in the list's order): the
+   defs of the bodies named cn, found by a search of the name rather than a walk of the list */
+typedef struct { const char *name; int i; } RbselfByName;
+static int rbself_by_name_cmp(const void *a, const void *b) {
+  const RbselfByName *x = a, *y = b;
+  int r = !x->name ? (y->name ? -1 : 0) : !y->name ? 1 : strcmp(x->name, y->name);
+  return r ? r : (x->i > y->i) - (x->i < y->i);
+}
+static int rbself_defs_by_name(NodeTable *nt, const int *list, const RbselfByName *byn, int n, const char *cn,
+                               char **defs, int cap) {
+  int lo = 0, hi = n;
+  while (lo < hi) {   /* (the first entry not below cn) */
+    int mid = (lo + hi) / 2;
+    if (!byn[mid].name || strcmp(byn[mid].name, cn) < 0) lo = mid + 1;
+    else hi = mid;
+  }
+  int nd = 0;
+  for (int k = lo; k < n && byn[k].name && sp_streq(byn[k].name, cn); k++) {
+    int b2 = class_def_body(nt, list[byn[k].i]);
+    int bn2 = 0; const int *bs2 = b2 >= 0 ? nt_arr(nt, b2, "body", &bn2) : NULL;
+    for (int q = 0; q < bn2 && nd < cap; q++)
+      if (nt_kind(nt, bs2[q]) == NK_DefNode && nt_str(nt, bs2[q], "name"))
+        defs[nd++] = (char *)nt_str(nt, bs2[q], "name");
+  }
+  return nd;
+}
+
 /* The builtin class module `mod` is mixed into, from pre-collected
    include/prepend/extend calls `mix[0..nmix)` and direct body-statement owner
    map `stmt_cls[0..n0)`. NULL if mixed into multiple classes, a non-builtin,
@@ -40469,18 +40496,35 @@ int desugar_builtin_reopen_self_calls(Compiler *c) {
       /* a module mixed into one builtin class alone: its methods' bare calls are
          the builtin value's, as a reopening's are (`module M; def shout = upcase
          + "!"; end; String.include(M)`) */
+      /* (the modules by name, each name's in the list's order, and each host's defs once: a rewrite of a
+         module's calls changes no def of a body, so every module of a name and every module of a host reads
+         the same names) */
+      RbselfByName *byn = sp_xmalloc(sizeof *byn * (size_t)nmods);
+      for (int mi = 0; mi < nmods; mi++) { byn[mi].name = class_def_name(nt, mods[mi]); byn[mi].i = mi; }
+      qsort(byn, (size_t)nmods, sizeof *byn, rbself_by_name_cmp);
+      struct { const char *host; char *defs[512]; int nd; } *hc = NULL;
+      int nhc = 0, chc = 0;
       for (int mi = 0; mi < nmods; mi++) {
         int m = mods[mi];
         const char *mn = class_def_bare_key(c, m);
         const char *host = mn ? rbself_module_host_indexed(c, nt, mix, nmix, stmt_cls, n0, mn) : NULL;
         if (!host) continue;
-        char *defs[512], *hdefs[512];
-        int nd = rbself_body_defs_list(nt, mods, nmods, mn, defs, 0, 512);
-        g_rbself_host_nd = rbself_body_defs_list(nt, clss, nclss, host, hdefs, 0, 512);
-        g_rbself_host_defs = hdefs;
+        char *defs[512];
+        int nd = rbself_defs_by_name(nt, mods, byn, nmods, mn, defs, 512);
+        int h = 0;
+        while (h < nhc && !sp_streq(hc[h].host, host)) h++;
+        if (h == nhc) {
+          SP_VEC_ENSURE(hc, chc, nhc + 1, 4);
+          hc[nhc].host = host;
+          hc[nhc].nd = rbself_body_defs_list(nt, clss, nclss, host, hc[nhc].defs, 0, 512);
+          nhc++;
+        }
+        g_rbself_host_nd = hc[h].nd;
+        g_rbself_host_defs = hc[h].defs;
         rbself_defs(nt, class_def_body(nt, m), defs, nd, &changed, rbself_kind(host));
         g_rbself_host_defs = NULL; g_rbself_host_nd = 0;
       }
+      free(hc); free(byn);
     }
     free(stmt_cls);
     free(mix);

@@ -37657,6 +37657,23 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
   }
   return 1;
 }
+/* A super in the program's own BasicObject#method_missing (a reopening's def): BasicObject has no method above it,
+   so CRuby's super finds none and calls method_missing again with the same name, which runs the receiver's chain
+   from its start: for a name no hook answers, again and again until SystemStackError. Nothing here lowers that
+   recursion, and the raise the other hooks' supers take would answer where CRuby does not: refused, once per
+   def, at its first super. */
+static void mms_refuse_basic_object_super(Compiler *c, const Scope *s) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int bo = comp_core_class(c, CORE_BASIC_OBJECT);
+  if (bo < 0 || s->is_cmethod || s->class_id != bo || s->origin_module_ci || s->entry != ENTRY_NONE) return;
+  int sup[64], dep[64], ns = 0;
+  mms_collect(nt, s->body, 0, sup, dep, 64, &ns);
+  if (ns == 0 || nt_int(nt, s->def_node, "bo_mm_super_refused", 0)) return;
+  nt_node_set_int(nt, s->def_node, "bo_mm_super_refused", 1);
+  unsupported_feature_collect(c, sup[0], "a super in the program's own BasicObject#method_missing is not supported: no method "
+                                         "stands above it, so CRuby calls method_missing again for the name and, where no "
+                                         "hook answers it, recurses until SystemStackError");
+}
 int desugar_method_missing_super(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -37664,7 +37681,9 @@ int desugar_method_missing_super(Compiler *c) {
     Scope *s = &c->scopes[si];
     int def = s->def_node;
     if (def < 0 || def >= n0 || s->body < 0 || nt_int(nt, s->body, "mm_super_raise", 0) || (!s->is_cmethod && nt_ref(nt, def, "receiver") >= 0)) continue;
-    if (is_method_missing_method(nt_str(nt, def, "name"))) changed |= mms_rewrite(c, s, 0);
+    if (!is_method_missing_method(nt_str(nt, def, "name"))) continue;
+    mms_refuse_basic_object_super(c, s);
+    changed |= mms_rewrite(c, s, 0);
   }
   return changed;
 }

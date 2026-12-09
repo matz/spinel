@@ -1074,24 +1074,29 @@ int emit_ie_proc(Compiler *c, int id, int recv, int self_cls, int blk, int tramp
   buf_printf(g_pre, "if (!_t%d) sp_raise_cls(\"%s\", \"%s\");\n", tp, exec ? "LocalJumpError" : "ArgumentError",
              exec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "if (!sp_class_le_ids(%d, (int)_t%d->ie_cls - 1)) sp_raise_cls(\"NotImplementedError\", "
-             "\"instance_eval of a proc spinel could not trace to %s\");\n", rc, tp, class_ruby_name(c, rc));
-  char ref[64], self[24];
-  snprintf(ref, sizeof ref, "(_sp_ie_self = _t%d, _t%d)", ts, tp);
+  buf_printf(g_pre, "if (_t%d->ie_cls != -1 && !sp_class_le_ids(%d, (int)_t%d->ie_cls - 1)) sp_raise_cls(\"NotImplementedError\", "
+             "\"instance_eval of a proc spinel could not trace to %s\");\n", tp, rc, tp, class_ruby_name(c, rc));
+  char self[24];
   snprintf(self, sizeof self, "_t%d", ts);
-  const char *sv = g_yield_proc_ref; g_yield_proc_ref = ref;
+  /* (a literal that reads its self at run time takes the receiver boxed:
+     ie_two_selves) */
+  Buf ref; memset(&ref, 0, sizeof ref);
+  buf_printf(&ref, "(_t%d->ie_cls == -1 ? sp_ie_bind(_t%d, ", tp, tp);
+  emit_boxed_text(c, rt, self, &ref);
+  buf_printf(&ref, ") : (_sp_ie_self = _t%d, _t%d))", ts, tp);
+  const char *sv = g_yield_proc_ref; g_yield_proc_ref = ref.p;
   /* a call that answers its oint (node_is_oint) unboxes the proc's value
      with its nil */
   int io = tr.kind != RK_BOXED && oint_kind(t) && node_is_oint(c, id);
   if (exec && !io) emit_yield_proc_call(c, id, t, b, g_indent, 1);
   else if (exec) emit_yield_proc_call(c, id, TY_POLY, &eb, g_indent, 1);
-  else { buf_printf(&eb, "sp_penum_call1(%s, ", ref); emit_boxed_text(c, rt, self, &eb); buf_puts(&eb, ")"); }
+  else { buf_printf(&eb, "sp_penum_call1(%s, ", ref.p); emit_boxed_text(c, rt, self, &eb); buf_puts(&eb, ")"); }
   if (io) buf_printf(b, "%s(%s)", oint_unbox(t), eb.p ? eb.p : "sp_box_nil()");
   else if (!exec) {
     if (tr.kind == RK_BOXED || t == TY_UNKNOWN) buf_puts(b, eb.p); else emit_unbox_text(c, t, eb.p, b);
   }
   g_yield_proc_ref = sv;
-  free(pb.p); free(sb.p); free(eb.p);
+  free(pb.p); free(sb.p); free(eb.p); free(ref.p);
   return 1;
 }
 

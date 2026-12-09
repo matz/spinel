@@ -2167,13 +2167,17 @@ end
 p Bar.new(nil).has?               # nil
 ```
 
-The flag cannot follow an ivar that is a `for` loop's or a `rescue => @x`
-target, that a writer reached by name (`send(:x=, v)`) or a bitwise
-op-write through a writer (`o.x |= v`) assigns, or that a class whose ivars
+The flag cannot follow an ivar that a writer reached by name
+(`send(:x=, v)`) or a bitwise op-write through a writer (`o.x |= v`) assigns, or that a class whose ivars
 the compiler writes itself holds; nor any ivar once the program calls
 `instance_variable_set` with a computed name. Such an ivar, and one whose reads reach it only
 through a boxed value the analysis cannot bound, is reported as assigned
 from the start, as before.
+
+A multiple assignment, and a `for` loop with several indexes, marks its
+ivar targets assigned after the last target is written. When a later
+target's writer raises (`@x, o.v = 1, 2` with a raising `v=`), `@x`
+holds its value but `defined?(@x)` still answers nil.
 
 CRuby lists an object's ivars in the order they were first assigned, which
 differs between the objects of a class that assigns some of them on some

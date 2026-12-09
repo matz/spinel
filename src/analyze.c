@@ -46417,6 +46417,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_builtin_qualified_const_reads", desugar_builtin_qualified_const_reads(c));  /* include JSON; rescue ParserError -> JSON::ParserError */
   AN_STEP_V("desugar_builtin_reopen_self_calls", desugar_builtin_reopen_self_calls(c));  /* module-host half: module M mixed into one builtin class */
   lower_run(c, &lc, LW_BUILTIN_REOPEN_SELF_CALLS);  /* class Hash; def m = each {..} -> self.each (and spliced defs) */
+  lower_run(c, &lc, LW_RESCUE_NONLOCAL_REF);        /* rescue => @e -> rescue => __rescue; @e = __rescue (ahead of the builtin ivars, which read the write) */
   AN_STEP_V("desugar_builtin_ivars", desugar_builtin_ivars(c));              /* reflective check, attr_*, and module-host ivars */
   lower_run(c, &lc, LW_BUILTIN_IVARS);  /* class Array; def m = @x -> self.__bivar_get(:@x) (and spliced defs) */
   AN_STEP_V("desugar_builtin_ivars_subclasses", desugar_builtin_ivars_subclasses(c)); /* subclasses sharing builtin ivar table */

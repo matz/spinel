@@ -9968,12 +9968,13 @@ static BodyMix *body_mixins(Compiler *c, int ci, int body, int only_stmt, unsign
       if (ob[b].body == body) open = ob[b].node;
   }
   int foreign = 0;
-  if (open < 0 && nmx && body >= 0 && (open = elab_foreign_mixin_open(c, ci, body)) >= 0) foreign = 1;
+  if (open < 0 && nmx && body >= 0 && (open = elab_foreign_mixin_open(c, ci, body, only_stmt)) >= 0) foreign = 1;
   BodyMix *v = NULL;
   int string_prepend = kinds == (1u << LR_PREPEND) && ci >= 0 && ci == comp_core_class(c, CORE_STRING);
-  for (int i = 0; i < nmx; i++) {
+  for (int i = only_stmt >= 0 ? elab_class_mixin_stmt_first(c, ci, only_stmt) : 0;
+       i >= 0 && i < nmx;
+       i = only_stmt >= 0 ? elab_class_mixin_stmt_next(c, ci, i) : i + 1) {
     if (!(kinds >> mx[i].kind & 1) || open < 0 || mx[i].open != open) continue;
-    if (only_stmt >= 0 && mx[i].node != only_stmt) continue;
     if (foreign && !nt_int(c->nt, mx[i].node, "mixin_by_record", 0)) continue;
     int mod = elab_mixin_module(c, &mx[i]), pre[64], np = 0;
     int list = body;
@@ -10080,7 +10081,7 @@ static int top_code_runs_between(Compiler *c, int lo, int hi) {
    guarded, as a reopening's are; -1 otherwise */
 static int body_stmt_calls(const NodeTable *nt, int node);
 static int foreign_late_stmt(Compiler *c, int ci, int body, int only_stmt, const LrOpen *ob, int nb, unsigned kinds) {
-  if (elab_foreign_mixin_open(c, ci, body) < 0) return -1;
+  if (elab_foreign_mixin_open(c, ci, body, only_stmt) < 0) return -1;
   for (int k = 0; k < nb; k++) if (ob[k].body == body) return -1;
   /* the first of them in the list (the record's list of each statement,
      elab_stmt_list: not a scan of the list, which a top level of N such
@@ -10090,9 +10091,10 @@ static int foreign_late_stmt(Compiler *c, int ci, int body, int only_stmt, const
   int nmx = 0, s = -1, s_last = -1, s_after = -1;
   const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
   LoadPoint p0 = nb >= 1 ? elab_point_of(c, ob[0].node) : (LoadPoint){ -1, -1 };
-  for (int j = 0; j < nmx; j++) {
+  for (int j = only_stmt >= 0 ? elab_class_mixin_stmt_first(c, ci, only_stmt) : 0;
+       j >= 0 && j < nmx;
+       j = only_stmt >= 0 ? elab_class_mixin_stmt_next(c, ci, j) : j + 1) {
     if (kinds && !((1u << mx[j].kind) & kinds)) continue;
-    if (only_stmt >= 0 && mx[j].node != only_stmt) continue;
     if (!nt_int(c->nt, mx[j].node, "mixin_by_record", 0) || elab_stmt_list(c, mx[j].node, NULL) != body) continue;
     int nd = mx[j].node;
     if (s < 0 || elab_sort_key(c, nd) < elab_sort_key(c, s)) s = nd;

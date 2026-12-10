@@ -1717,6 +1717,7 @@ typedef struct LrHist { int a, b; unsigned hash; char *name; LrDef *v; int n, ca
 typedef struct LrClass { LrOpen *open; int nopen, copen; LrMixin *mix; int nmix, cmix, sup, sup_ref; unsigned char has_sup, unheld, vconst, auto_computed;
                          int ob_n, ob_cnt; unsigned ob_ver; unsigned long ob_edits;   /* (elab_class_bodies: the table state its bodies were read at, ob_n of them) */
                          unsigned plain_at; unsigned char plain;   /* lr_mixins_plain's yes, at LoadRecord.mix_edits + 1 == plain_at */
+                         int *mix_head, *mix_next, mix_buckets, mix_idx_n;   /* (lazy statement-node index into mix[] in ascending order) */
 } LrClass;   /* vconst: a header in a value wrote its constant (lr_nested_header) */   /* unheld: the module is mixed onto a receiver the record holds no class of (an object, `o.extend M`) */
 /* LR_NEW: a header's entity names a new class; LR_BUILTIN: it reopens a
    builtin, the class registration names (LrHeader.want) */
@@ -8511,7 +8512,10 @@ static void lr_record_drop(LoadRecord *r) {
     for (int j = 0; j < r->hist[i].n; j++) free((char *)r->hist[i].v[j].target);
     free(r->hist[i].name); free(r->hist[i].v);
   }
-  for (int i = 0; i < r->ncls; i++) { free(r->cls[i].open); free(r->cls[i].mix); }
+  for (int i = 0; i < r->ncls; i++) {
+    free(r->cls[i].open); free(r->cls[i].mix);
+    free(r->cls[i].mix_head); free(r->cls[i].mix_next);
+  }
   for (int i = 0; i < r->nev; i++) free(r->ev[i].name);
   r->nev = 0;
   if (r->cls) memset(r->cls, 0, sizeof *r->cls * (size_t)r->ncls);
@@ -22013,7 +22017,7 @@ ElabBody *elab_all_bodies(Compiler *c, int *n) {
   ElabBody *v = sp_xmalloc(sizeof *v * (size_t)vcap);
   int (*rest)[4] = sp_xmalloc(sizeof *rest * (size_t)rcap);   /* (seq, class, body, only_stmt) */
   for (int ci = 0; ci < c->nclasses; ci++) {
-    int no = 0, d = -1, from0 = nr;
+    int no = 0, d = -1;
     const LrOpen *o = elab_class_bodies(c, ci, &no);
     int dn = c->classes[ci].def_node, own = 0;
     for (int i = 0; i < no; i++) if (o[i].node == dn) { d = i; own = 1; }
@@ -22045,11 +22049,10 @@ ElabBody *elab_all_bodies(Compiler *c, int *n) {
        exact CRuby order */
     for (int i = 0; i < nmx; i++) {
       if (!nt_int(c->nt, mx[i].node, "mixin_by_record", 0) || (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND)) continue;
-      int fb = lr_frame_body(c->nt, mx[i].open), in_own = 0, seen = 0;
+      if (elab_class_mixin_stmt_first(c, ci, mx[i].node) != i) continue;
+      int fb = lr_frame_body(c->nt, mx[i].open), in_own = 0;
       for (int b = 0; b < no && !in_own; b++) in_own = o[b].body == fb;
       if (fb < 0 || in_own) continue;
-      for (int q = from0; q < nr && !seen; q++) seen = rest[q][1] == ci && rest[q][3] == mx[i].node;
-      if (seen) continue;
       if (nr >= rcap) { rcap = rcap * 2 + 4; rest = sp_xrealloc(rest, sizeof *rest * (size_t)rcap); }
       rest[nr][0] = r->at[mx[i].node]; rest[nr][1] = ci; rest[nr][2] = fb; rest[nr][3] = mx[i].node; nr++;
     }
@@ -22062,12 +22065,54 @@ ElabBody *elab_all_bodies(Compiler *c, int *n) {
   return v;
 }
 
+static void lr_mix_stmt_index(LrClass *k) {
+  if (k->mix_idx_n == k->nmix && k->mix_head) return;
+  int b = 16;
+  while (b < k->nmix * 2 && b < (1 << 24)) b <<= 1;
+  if (b != k->mix_buckets) {
+    free(k->mix_head);
+    k->mix_head = sp_xmalloc(sizeof(int) * (size_t)b);
+    k->mix_buckets = b;
+  }
+  for (int i = 0; i < b; i++) k->mix_head[i] = -1;
+  free(k->mix_next);
+  k->mix_next = k->nmix ? sp_xmalloc(sizeof(int) * (size_t)k->nmix) : NULL;
+  for (int i = k->nmix - 1; i >= 0; i--) {
+    unsigned h = ((unsigned)k->mix[i].node * 2654435761u) & (unsigned)(b - 1);
+    k->mix_next[i] = k->mix_head[h];
+    k->mix_head[h] = i;
+  }
+  k->mix_idx_n = k->nmix;
+}
+
+int elab_class_mixin_stmt_first(Compiler *c, int cls, int stmt) {
+  LrClass *k = c->lrec && c->lrec->recorded ? lr_class(c->lrec, cls) : NULL;
+  if (!k || k->nmix == 0 || stmt < 0) return -1;
+  lr_mix_stmt_index(k);
+  unsigned h = ((unsigned)stmt * 2654435761u) & (unsigned)(k->mix_buckets - 1);
+  for (int i = k->mix_head[h]; i >= 0; i = k->mix_next[i])
+    if (k->mix[i].node == stmt) return i;
+  return -1;
+}
+
+int elab_class_mixin_stmt_next(Compiler *c, int cls, int idx) {
+  LrClass *k = c->lrec && c->lrec->recorded ? lr_class(c->lrec, cls) : NULL;
+  if (!k || idx < 0 || idx >= k->nmix) return -1;
+  lr_mix_stmt_index(k);
+  int stmt = k->mix[idx].node;
+  for (int i = k->mix_next[idx]; i >= 0; i = k->mix_next[i])
+    if (k->mix[i].node == stmt) return i;
+  return -1;
+}
+
 /* The frame of class cls's record-taken mixins (mixin_by_record) whose
    statements are in list body, or -1 */
-int elab_foreign_mixin_open(Compiler *c, int cls, int body) {
+int elab_foreign_mixin_open(Compiler *c, int cls, int body, int only_stmt) {
   int nmx = 0;
   const LrMixin *mx = elab_class_mixins(c, cls, &nmx);
-  for (int i = 0; i < nmx; i++)
+  for (int i = only_stmt >= 0 ? elab_class_mixin_stmt_first(c, cls, only_stmt) : 0;
+       i >= 0 && i < nmx;
+       i = only_stmt >= 0 ? elab_class_mixin_stmt_next(c, cls, i) : i + 1)
     if (nt_int(c->nt, mx[i].node, "mixin_by_record", 0) && lr_frame_body(c->nt, mx[i].open) == body) return mx[i].open;
   return -1;
 }

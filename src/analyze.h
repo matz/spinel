@@ -1139,11 +1139,13 @@ const LrOpen *elab_class_bodies(Compiler *c, int cls, int *n);
 typedef struct { int cls, body, only_stmt; } ElabBody;
 ElabBody *elab_all_bodies(Compiler *c, int *n);
 int *elab_foreign_mixin_bodies(Compiler *c, int cls, int *n);   /* the singleton frames' lists of cls's record-taken mixins */
-int elab_foreign_mixin_open(Compiler *c, int cls, int body);   /* the frame of cls's mixins taken from another body's list body, -1 */
+int elab_foreign_mixin_open(Compiler *c, int cls, int body, int only_stmt);   /* the frame of cls's mixins taken from another body's list body, -1 */
 /* the mixins run on cls (-1: main's, at a file's top level), one per
    module, in the order they run: `include A, B` as `include B` then
    `include A`, A nearest; *n their number */
 const LrMixin *elab_class_mixins(Compiler *c, int cls, int *n);
+int elab_class_mixin_stmt_first(Compiler *c, int cls, int stmt);   /* first index in elab_class_mixins(c, cls) with node == stmt, or -1 */
+int elab_class_mixin_stmt_next(Compiler *c, int cls, int idx);     /* next index after idx with the same statement node, or -1 */
 int elab_method_cond_accessor(Compiler *c, const char *name);   /* does a history of name hold one (elab_hist_cond_accessor)? */
 int elab_hist_cond_accessor(Compiler *c, int hist);   /* does history hist hold an accessor's version under a run-time condition of a class body (lr_applied 2)? Its accessor versions are methods of their own (elab_replaced_attrs), whose entry answers by the cells */
 int elab_conditional_mixin_list(Compiler *c, const LrMixin *m);   /* the list a conditional include or prepend runs in, inside its body; -1 */

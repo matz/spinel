@@ -31260,23 +31260,33 @@ static const char *sa_const_last(const NodeTable *nt, int c) {
    superclass: another header does) and their superclasses' headers in turn?
    1 too where it cannot tell: a superclass a header computes, or a name no
    header and no builtin class carries. A builtin other than those (Hash,
-   StandardError) ends the chain. */
-static int sa_class_reaches_modules(const NodeTable *nt, const char *n, int depth) {
+   StandardError) ends the chain. Each name is asked once per walk (seen:
+   the names asked and what each answered; one being asked, a cycle, adds
+   nothing): a class written in two headers, `class Ci < Cj` twice at each
+   level, would be asked twice per level, which doubles at every level. */
+typedef struct { const char *name; signed char r; } SaSeen;
+#define SA_SEEN_MAX 256
+static int sa_class_reaches_modules(const NodeTable *nt, const char *n, SaSeen *seen, int *nseen) {
   static const char *const roots[] = { "Module", "Class", "Object", "BasicObject", NULL };
   for (int i = 0; roots[i]; i++) if (sp_streq(n, roots[i])) return 1;
-  if (depth > 32) return 1;
-  int found = 0;
+  for (int i = 0; i < *nseen; i++) if (sp_streq(seen[i].name, n)) return seen[i].r > 0;
+  if (*nseen >= SA_SEEN_MAX) return 1;
+  int me = (*nseen)++;
+  seen[me].name = n; seen[me].r = -1;
+  int found = 0, r = 0;
   NT_FOREACH_KIND(nt, NK_ClassNode, h) {
+    if (r) continue;
     const char *hn = sa_const_last(nt, nt_ref(nt, h, "constant_path"));
     if (!hn || !sp_streq(hn, n)) continue;
     found = 1;
     int sc = nt_ref(nt, h, "superclass");
     if (sc < 0) continue;
     const char *sn = sa_const_last(nt, sc);
-    if (!sn) return 1;
-    if (!sp_streq(sn, n) && sa_class_reaches_modules(nt, sn, depth + 1)) return 1;
+    if (!sn || sa_class_reaches_modules(nt, sn, seen, nseen)) r = 1;
   }
-  return found ? 0 : !is_builtin_class_name(n);
+  if (!r && !found) r = !is_builtin_class_name(n);
+  seen[me].r = (signed char)r;
+  return r;
 }
 static int sa_def_reaches_modules(const NodeTable *nt, const int *par, int d) {
   if (nt_ref(nt, d, "receiver") >= 0) return 1;
@@ -31286,7 +31296,8 @@ static int sa_def_reaches_modules(const NodeTable *nt, const int *par, int d) {
       return 1;
     if (k == NK_ClassNode) {
       const char *cn = sa_const_last(nt, nt_ref(nt, p, "constant_path"));
-      return !cn || sa_class_reaches_modules(nt, cn, 0);
+      SaSeen seen[SA_SEEN_MAX]; int nseen = 0;
+      return !cn || sa_class_reaches_modules(nt, cn, seen, &nseen);
     }
   }
   return 1;

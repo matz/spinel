@@ -24849,23 +24849,36 @@ static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block
       reopened_owns(c, id, "Comparable", name) || reopened_owns(c, id, "Enumerable", name) ||
       reopened_owns(c, id, "FalseClass", name) || reopened_owns(c, id, "Numeric", name))
     return 0;
+  char obj_exp[32] = "";
+  int obj_row = builtin_arity_spec_row("Object", name, 0, with_block, argc, obj_exp, sizeof obj_exp);
+  int obj_a = 0, obj_has_a = !obj_row && builtin_method_arity("Object", name, &obj_a);
+  int obj_kwpos = kwh ? builtin_kw_positional("Object", name, 0) : 0;
   int n = 0;
   for (int q = 0; q < POLY_ARITY_BUILTINS; q++) {
-    if (reopened_owns(c, id, CLS[q], name)) return 0;
+    int is_obj = (q == POLY_ARITY_BUILTINS - 1);
+    if (!is_obj && reopened_owns(c, id, CLS[q], name)) return 0;
     char exp[32]; exp[0] = 0;
-    int row = (q < POLY_ARITY_BUILTINS - 1 && builtin_arity_spec_row(CLS[q], name, 0, with_block, argc, exp, sizeof exp)) ||
-              builtin_arity_spec_row("Object", name, 0, with_block, argc, exp, sizeof exp);
+    int row = !is_obj && builtin_arity_spec_row(CLS[q], name, 0, with_block, argc, exp, sizeof exp);
+    if (!row && obj_row) {
+      row = 1;
+      memcpy(exp, obj_exp, sizeof exp);
+    }
     if (!row) {
       /* the spec leaves out a method with nothing to enforce (any count) or
          a count it could not prove; the arity dump still knows the method */
       int a;
-      if (!builtin_method_arity(CLS[q], name, &a) && !builtin_method_arity("Object", name, &a))
+      if (!is_obj && builtin_method_arity(CLS[q], name, &a)) {
+        /* use CLS[q]'s arity */
+      } else if (obj_has_a) {
+        a = obj_a;
+      } else {
         continue;                 /* no such method: NoMethodError there */
+      }
       if (a < 0 || a == argc) { if (partial) continue; return 0; }
       snprintf(exp, sizeof exp, "%d", a);
     }
     if (!exp[0]) { if (partial) continue; return 0; }   /* this class takes the count */
-    if (kwh && builtin_kw_positional(CLS[q], name, 0) != 1 && builtin_kw_positional("Object", name, 0) != 1) return 0;
+    if (kwh && obj_kwpos != 1 && (is_obj || builtin_kw_positional(CLS[q], name, 0) != 1)) return 0;
     tests[n] = TST[q];
     snprintf(exps[n], 32, "%s", exp);
     n++;

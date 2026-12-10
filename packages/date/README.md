@@ -34,9 +34,7 @@ type and share what the code holds (to be offered upstream):
   program takes of `+` in Date (activesupport's `plus_without_duration`) is
   then the method a DateTime runs as well;
 - `sp_complete_frags` takes a boolean instead of checking `klass <= DateTime`,
-  and `DateTime` defines `.new` directly (without overriding `#initialize`,
-  matching CRuby) and avoids class-body method calls so `Date`-only programs
-  keep `DateTime` and `Date#strftime` dead;
+  so `Date.parse` / `Date._parse` no longer reference `DateTime`;
 - internal lookup tables (`zonetab.rb`, `constants.rb`) and private parse
   regexes are lazily initialized or scoped to the methods that use them
   (leaving CRuby's public `Date` constants unchanged), reducing startup work,

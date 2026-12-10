@@ -2,12 +2,70 @@
 
 class DateTime < Date
 
-  # Note: DateTime's class body intentionally uses Ruby keywords (def, alias,
-  # undef) rather than class-body method calls (attr_reader, alias_method,
-  # undef_method, private, private_constant) and defines DateTime.new directly
-  # rather than overriding #initialize (matching CRuby, where
-  # DateTime.instance_method(:initialize).owner == Date). This keeps DateTime
-  # completely dead when a program uses only Date.
+  # Sentinel marking an hour/minute/second argument that was not passed, so a
+  # trailing fraction can be rejected only when a smaller unit was actually given.
+  UNSET = Object.new
+  private_constant :UNSET
+
+  # ---------------------------------------------------------------------------
+  # Initializer
+  # ---------------------------------------------------------------------------
+
+  # call-seq:
+  #   DateTime.new(year=-4712, month=1, day=1, hour=0, minute=0, second=0, offset=0, start=Date::ITALY) -> datetime
+  def initialize(year = -4712, month = 1, day = 1, hour = UNSET, minute = UNSET, second = UNSET, offset = 0, start = ITALY)
+    hour_given   = !UNSET.equal?(hour)
+    minute_given = !UNSET.equal?(minute)
+    second_given = !UNSET.equal?(second)
+    hour   = 0 if UNSET.equal?(hour)
+    minute = 0 if UNSET.equal?(minute)
+    second = 0 if UNSET.equal?(second)
+
+    # Validate argument types in the C extension's order (offset, then second
+    # down to year) so the same field is reported first when several are bad.
+    of_sec = self.class.__send__(:_parse_of, offset)
+    raise TypeError, "invalid second (not numeric)" unless second.is_a?(Numeric)
+    raise TypeError, "invalid minute (not numeric)" unless minute.is_a?(Numeric)
+    raise TypeError, "invalid hour (not numeric)" unless hour.is_a?(Numeric)
+    raise TypeError, "invalid day (not numeric)" unless day.is_a?(Numeric)
+    raise TypeError, "invalid month (not numeric)" unless month.is_a?(Numeric)
+    month = Integer(month)
+    raise TypeError, "invalid year (not numeric)" unless year.is_a?(Numeric)
+    year  = Integer(year)
+
+    # A fractional day/hour/minute is only allowed as the last argument given;
+    # if a smaller unit was also supplied, the C extension rejects the fraction.
+    # These checks run before the date-validity check, as in the C extension.
+    day_r    = day.to_r
+    day_frac = day_r - day_r.floor
+    hour_r0  = hour.to_r
+    hour_f0  = hour_r0 - hour_r0.floor
+    minute_r0 = minute.to_r
+    minute_f0 = minute_r0 - minute_r0.floor
+    raise Date::Error, "invalid fraction" if day_frac  != 0 && (hour_given || minute_given || second_given)
+    raise Date::Error, "invalid fraction" if hour_f0   != 0 && (minute_given || second_given)
+    raise Date::Error, "invalid fraction" if minute_f0 != 0 && second_given
+
+    day = day_r.floor
+    jd = self.class.__send__(:internal_valid_civil?, year, month, day, start)
+    raise Date::Error, "invalid date" unless jd
+
+    # Propagate fractions to smaller units
+    hour_r    = hour_r0 + day_frac * 24
+    hour_i    = hour_r.floor
+    hour_frac = hour_r - hour_i
+
+    minute_r    = minute_r0 + hour_frac * 60
+    minute_i    = minute_r.floor
+    minute_frac = minute_r - minute_i
+
+    second_r  = second.to_r + minute_frac * 60
+    sec_i     = second_r.floor
+    sec_f     = second_r - sec_i
+    jd, hour, minute, sec_i = self.class.__send__(:_normalize_hms, jd, hour_i, minute_i, sec_i)
+
+    _init_datetime(jd, hour, minute, sec_i, sec_f, of_sec, start)
+  end
 
   # ---------------------------------------------------------------------------
   # Instance attributes
@@ -19,9 +77,7 @@ class DateTime < Date
   # Returns the hour in range (0..23):
   #
   #   DateTime.new(2001, 2, 3, 4, 5, 6).hour # => 4
-  def hour
-    @hour
-  end
+  attr_reader :hour
 
   # call-seq:
   #   min -> integer
@@ -29,9 +85,7 @@ class DateTime < Date
   # Returns the minute in range (0..59):
   #
   #   DateTime.new(2001, 2, 3, 4, 5, 6).min # => 5
-  def min
-    @min
-  end
+  attr_reader :min
   alias minute min
 
   # call-seq:
@@ -40,9 +94,7 @@ class DateTime < Date
   # Returns the second in range (0..59):
   #
   #   DateTime.new(2001, 2, 3, 4, 5, 6).sec # => 6
-  def sec
-    @sec
-  end
+  attr_reader :sec
   alias second sec
 
   # call-seq:
@@ -52,9 +104,7 @@ class DateTime < Date
   # (Rational(0, 1)...Rational(1, 1)):
   #
   #   DateTime.new(2001, 2, 3, 4, 5, 6.5).sec_fraction # => (1/2)
-  def sec_fraction
-    @sec_fraction
-  end
+  attr_reader :sec_fraction
   alias second_fraction sec_fraction
 
   # call-seq:
@@ -111,11 +161,11 @@ class DateTime < Date
   # DateTime#+ and DateTime#- are Date's (one method for both classes, as
   # CRuby has it): the construction they come down to is here, from the day
   # number and the time of day.
-  def _plus_days(n)
+  private def _plus_days(n)
     self.class.__send__(:_new_dt_from_jd_time, @jd + n, @hour, @min, @sec, @sec_fraction, @of, @start)
   end
 
-  def _plus_fraction(r)
+  private def _plus_fraction(r)
     extra_sec = r * 86400
     total_r   = Rational(@jd) * 86400 + @hour * 3600 + @min * 60 + @sec + @sec_fraction + extra_sec
     _from_total_sec_r(total_r)
@@ -192,17 +242,19 @@ class DateTime < Date
   #				#=> "H13.02.03T04:05:06.123456789+07:00"
   def jisx0301(n = 0)
     n = _num_to_int(n)
-    era, base_year = if @jd >= 2458605       # Reiwa:  2019-05-01
-                       ['R', 2018]
-                     elsif @jd >= 2447535    # Heisei: 1989-01-08
-                       ['H', 1988]
-                     elsif @jd >= 2424875    # Showa:  1926-12-25
-                       ['S', 1925]
-                     elsif @jd >= 2419614    # Taisho: 1912-07-30
-                       ['T', 1911]
-                     elsif @jd >= 2405160    # Meiji:  1873-01-01
-                       ['M', 1867]
-                     end
+    era = nil
+    base_year = 0
+    if @jd >= 2458605       # Reiwa (2019-05-01)
+      era = 'R'; base_year = 2018
+    elsif @jd >= 2447535    # Heisei (1989-01-08)
+      era = 'H'; base_year = 1988
+    elsif @jd >= 2424875    # Showa (1926-12-25)
+      era = 'S'; base_year = 1925
+    elsif @jd >= 2419614    # Taisho (1912-07-30)
+      era = 'T'; base_year = 1911
+    elsif @jd >= 2405160    # Meiji (1873-01-01)
+      era = 'M'; base_year = 1867
+    end
     if era
       era_year = year - base_year
       if n <= 0
@@ -237,7 +289,7 @@ class DateTime < Date
       strftime("%Y-%m-%dT%H:%M:%S#{frac}%:z")
     end
   end
-  alias xmlschema iso8601
+  alias_method :xmlschema, :iso8601
 
   # call-seq:
   #    dt.rfc3339([n=0])  ->  string
@@ -247,7 +299,7 @@ class DateTime < Date
   #
   #    DateTime.parse('2001-02-03T04:05:06.123456789+07:00').rfc3339(9)
   #				#=> "2001-02-03T04:05:06.123456789+07:00"
-  alias rfc3339   iso8601
+  alias_method :rfc3339,   :iso8601
 
   #  call-seq:
   #    deconstruct_keys(array_of_names_or_nil) -> hash
@@ -452,43 +504,14 @@ class DateTime < Date
   # ---------------------------------------------------------------------------
 
   class << self
-    # call-seq:
-    #   DateTime.new(year=-4712, month=1, day=1, hour=0, minute=0, second=0, offset=0, start=Date::ITALY) -> datetime
-    def new(year = -4712, month = 1, day = 1, *rest)
-      n = rest.length
-      if n > 5
-        raise ArgumentError, "wrong number of arguments (given #{3 + n}, expected 0..8)"
-      end
-      hour_given   = n >= 1; hour   = hour_given   ? rest[0] : 0
-      minute_given = n >= 2; minute = minute_given ? rest[1] : 0
-      second_given = n >= 3; second = second_given ? rest[2] : 0
-      offset       = n >= 4 ? rest[3] : 0
-      start        = n >= 5 ? rest[4] : Date::ITALY
-
-      # Validate argument types in the C extension's order (offset, then second
-      # down to year) so the same field is reported first when several are bad.
-      of_sec = _parse_of(offset)
-      _check_hms_types(hour, minute, second)
-      raise TypeError, "invalid day (not numeric)" unless day.is_a?(Numeric)
-      raise TypeError, "invalid month (not numeric)" unless month.is_a?(Numeric)
-      month = Integer(month)
-      raise TypeError, "invalid year (not numeric)" unless year.is_a?(Numeric)
-      year  = Integer(year)
-
-      # A fractional day/hour/minute is only allowed as the last argument given;
-      # if a smaller unit was also supplied, the C extension rejects the fraction.
-      # These checks run before the date-validity check, as in the C extension.
-      day_r = day.to_r
-      day_i = day_r.floor
-      _check_time_fractions(day_r - day_i, hour, minute, second,
-                            hour_given, minute_given, second_given)
-      jd_v = internal_valid_civil?(year, month, day_i, start)
-      raise Date::Error, "invalid date" unless jd_v
-      _build_dt_folded(jd_v, day_r - day_i, hour, minute, second, of_sec, start)
+    def new(*args)
+      instance = allocate
+      instance.__send__(:initialize, *args)
+      instance
     end
-    alias civil new
+    alias_method :civil, :new
 
-    undef today
+    undef_method :today
 
     # call-seq:
     #    DateTime._strptime(string[, format='%FT%T%z'])  ->  hash
@@ -542,16 +565,10 @@ class DateTime < Date
     #    DateTime.jd(2451945)	#=> #<DateTime: 2001-02-04T00:00:00+00:00 ...>
     #    DateTime.jd(Rational('0.5'))
     #				#=> #<DateTime: -4712-01-01T12:00:00+00:00 ...>
-    def jd(jd = 0, *rest)
-      n = rest.length
-      if n > 5
-        raise ArgumentError, "wrong number of arguments (given #{1 + n}, expected 0..6)"
-      end
-      hour_given   = n >= 1; hour   = hour_given   ? rest[0] : 0
-      minute_given = n >= 2; minute = minute_given ? rest[1] : 0
-      second_given = n >= 3; second = second_given ? rest[2] : 0
-      offset       = n >= 4 ? rest[3] : 0
-      start        = n >= 5 ? rest[4] : Date::ITALY
+    def jd(jd = 0, hour = UNSET, minute = UNSET, second = UNSET, offset = 0, start = Date::ITALY)
+      hour_given   = !UNSET.equal?(hour);   hour   = 0 if UNSET.equal?(hour)
+      minute_given = !UNSET.equal?(minute); minute = 0 if UNSET.equal?(minute)
+      second_given = !UNSET.equal?(second); second = 0 if UNSET.equal?(second)
 
       # Validate in the C extension's order (offset, second, minute, hour, jd).
       of_sec = _parse_of(offset)
@@ -575,16 +592,10 @@ class DateTime < Date
     #				#=> #<DateTime: 2001-02-03T04:05:06+07:00 ...>
     #    DateTime.ordinal(2001,-332,-20,-55,-54,'+7')
     #				#=> #<DateTime: 2001-02-03T04:05:06+07:00 ...>
-    def ordinal(year = -4712, yday = 1, *rest)
-      n = rest.length
-      if n > 5
-        raise ArgumentError, "wrong number of arguments (given #{2 + n}, expected 0..7)"
-      end
-      hour_given   = n >= 1; hour   = hour_given   ? rest[0] : 0
-      minute_given = n >= 2; minute = minute_given ? rest[1] : 0
-      second_given = n >= 3; second = second_given ? rest[2] : 0
-      offset       = n >= 4 ? rest[3] : 0
-      start        = n >= 5 ? rest[4] : Date::ITALY
+    def ordinal(year = -4712, yday = 1, hour = UNSET, minute = UNSET, second = UNSET, offset = 0, start = Date::ITALY)
+      hour_given   = !UNSET.equal?(hour);   hour   = 0 if UNSET.equal?(hour)
+      minute_given = !UNSET.equal?(minute); minute = 0 if UNSET.equal?(minute)
+      second_given = !UNSET.equal?(second); second = 0 if UNSET.equal?(second)
 
       # Validate in the C extension's order (offset, second, minute, hour, yday, year).
       of_sec = _parse_of(offset)
@@ -610,16 +621,10 @@ class DateTime < Date
     #    DateTime.commercial(2002)	#=> #<DateTime: 2001-12-31T00:00:00+00:00 ...>
     #    DateTime.commercial(2001,5,6,4,5,6,'+7')
     #				#=> #<DateTime: 2001-02-03T04:05:06+07:00 ...>
-    def commercial(cwyear = -4712, cweek = 1, cwday = 1, *rest)
-      n = rest.length
-      if n > 5
-        raise ArgumentError, "wrong number of arguments (given #{3 + n}, expected 0..8)"
-      end
-      hour_given   = n >= 1; hour   = hour_given   ? rest[0] : 0
-      minute_given = n >= 2; minute = minute_given ? rest[1] : 0
-      second_given = n >= 3; second = second_given ? rest[2] : 0
-      offset       = n >= 4 ? rest[3] : 0
-      start        = n >= 5 ? rest[4] : Date::ITALY
+    def commercial(cwyear = -4712, cweek = 1, cwday = 1, hour = UNSET, minute = UNSET, second = UNSET, offset = 0, start = Date::ITALY)
+      hour_given   = !UNSET.equal?(hour);   hour   = 0 if UNSET.equal?(hour)
+      minute_given = !UNSET.equal?(minute); minute = 0 if UNSET.equal?(minute)
+      second_given = !UNSET.equal?(second); second = 0 if UNSET.equal?(second)
 
       # Validate in the C extension's order (offset, second, minute, hour,
       # cwday, cweek, cwyear).
@@ -852,7 +857,7 @@ class DateTime < Date
       _dt_new_by_frags(hash, start)
     end
 
-    # Internal class helpers
+    private
 
     # Create a DateTime object from parsed fragment hash.
     # Uses the same fragment rewrite/complete/validate logic as Date._new_by_frags
@@ -926,8 +931,10 @@ class DateTime < Date
   end
 
   # ---------------------------------------------------------------------------
-  # Internal instance helpers (strftime overrides)
+  # Private helpers (strftime overrides)
   # ---------------------------------------------------------------------------
+
+  private
 
   # Coerce n to an Integer the way the C extension's NUM2INT does: accept an
   # Integer or anything with #to_int (e.g. Float, Rational), and otherwise

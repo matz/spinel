@@ -1,12 +1,10 @@
-# logq -- an access log analyzer. Spinel compiles this file as the kernel
-# of the host build. The queries come from Ruby files that Fluxpinel runs.
+# logq -- an access log analyzer. This file is the native part of the
+# project: Spinel compiles it. It is plain Ruby, and CRuby runs it too.
 #
-# The kernel keeps the log in columns, one Array for each field, and does
-# each loop over the rows: the parse, the filters, the sort and the
+# The native part keeps the log in columns, one Array for each field, and
+# does each loop over the rows: the parse, the filters, the sort and the
 # counts. A query holds a selection: an Array of row numbers. It calls the
-# entries below, and each entry loops over the selection in AOT code.
-
-require_relative "../../kernel/fluxpinel"
+# methods below, and each method loops over the selection in native code.
 
 module Logq
   class Table
@@ -40,8 +38,9 @@ module Logq
     TABLE.size
   end
 
-  # The entries take a selection that a query passes back: a comment of
-  # inline RBS types each parameter that no AOT code calls with a value.
+  # The methods take a selection that a query passes back: a comment of
+  # inline RBS types each parameter that no native code calls with a
+  # value.
 
   # every row
   #: () -> Array[Integer]
@@ -67,9 +66,9 @@ module Logq
   def self.slower(sel, sec) = sel.select { |i| TABLE.durations[i] >= sec }
 
   # the rows of sel for which the block of the query answers true: the
-  # query runs once for each row
-  #: (Array[Integer], untyped) -> Array[Integer]
-  def self.where_block(sel, blk) = sel.select { |i| Fluxpinel.call(blk, "call", [TABLE.row(i)]) }
+  # block runs in the interpreter, once for each row
+  #: (Array[Integer]) { (Hash[String, untyped]) -> untyped } -> Array[Integer]
+  def self.where_block(sel) = sel.select { |i| yield(TABLE.row(i)) }
 
   # the n rows of sel with the largest value of a numeric field; the row
   # number breaks a tie, so that each Ruby gives the same rows
@@ -90,26 +89,5 @@ module Logq
     else raise ArgumentError, "no field #{field}"
     end
     counts.sort_by { |k, c| [-c, k] }.first(10).to_h
-  end
-
-  def self.print_result(v)
-    case v
-    when Array then v.each { |e| puts "  #{e}" }
-    when Hash then v.each { |k, c| puts "  #{k}: #{c}" }
-    else puts "  #{v}"
-    end
-  end
-
-  # logq LOG QUERY: load the log, then the DSL and the query, and print
-  # each report
-  def self.main(args)
-    n = load(args[0])
-    puts "#{n} rows"
-    dsl = Fluxpinel.load(File.join(__dir__, "dsl.rb"))
-    Fluxpinel.load(args[1])
-    Fluxpinel.call(dsl, "run", []).each do |title, result|
-      puts "== #{title}"
-      print_result(result)
-    end
   end
 end

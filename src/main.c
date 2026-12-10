@@ -1850,6 +1850,21 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
 #else
   s_add(cmd, "-Wl,--gc-sections ");
 #endif
+  /* Release builds strip the symbol table; --debug, -g and --profile keep it
+     unstripped for debuggers, backtraces and sampling profilers. Skip wasm
+     and bare-metal newlib targets whose linkers/toolsets manage their own
+     stripping. On macOS, ld64 deprecates -s; -no_exported_symbols -S -x
+     strips exports, debug info and local symbols inside ld before ad-hoc
+     arm64 code signing (and covers split/--incremental builds where functions
+     are non-static). On ELF/PE linkers, -s strips .symtab while keeping
+     .dynsym intact. */
+  if (!o->debug && !o->want_g && !o->profile && !o->target_wasi && !cc_newlib) {
+#if defined(__APPLE__)
+    s_add(cmd, "-Wl,-no_exported_symbols -Wl,-S -Wl,-x ");
+#else
+    s_add(cmd, "-Wl,-s ");
+#endif
+  }
   s_add(cmd, "-o ");
   s_add_arg(cmd, bin_path);
 }

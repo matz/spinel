@@ -31,3 +31,6 @@ true
 [[[2000, 1, 2], {in: "+09:00"}], [[2000, 1, 2], {in: "+09:00"}], [[2000, 1, 2], {}]]
 [[true, true, true, true], 42]
 [[true, true, true, true], 99]
+["NoMethodError"]
+[nil, :tail]
+2025

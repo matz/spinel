@@ -15338,6 +15338,24 @@ static int bni_stmt_inits_time(const NodeTable *nt, int node) {
   return 0;
 }
 
+/* Does any optional or keyword parameter default in `pn` read `self` or
+   return before `super` runs in a prepended `Time#initialize`? */
+static int bni_params_touch_self(const NodeTable *nt, int pn) {
+  if (pn < 0) return 0;
+  int on = 0, kn = 0;
+  const int *ov = nt_arr(nt, pn, "optionals", &on);
+  for (int i = 0; ov && i < on; i++) {
+    int v = nt_ref(nt, ov[i], "value");
+    if (bni_touches_self(nt, v) || bni_has_return(nt, v)) return 1;
+  }
+  const int *kv = nt_arr(nt, pn, "keywords", &kn);
+  for (int i = 0; kv && i < kn; i++) {
+    int v = nt_ref(nt, kv[i], "value");
+    if (bni_touches_self(nt, v) || bni_has_return(nt, v)) return 1;
+  }
+  return 0;
+}
+
 /* `Time.allocate` is uninitialized in CRuby (raising TypeError on use), so
    lowering `Time.new` via `Time.at(0)` + `initialize` is sound only when
    every `initialize` on Time is a prepended copy that unconditionally calls
@@ -15350,10 +15368,36 @@ static int bni_time_inits_call_super(Compiler *c, int ci) {
     const char *un = comp_scope_user_name(sc);
     if (!un || !is_initialize_name(un)) continue;
     if (!sc->is_prepend_copy || sc->def_node < 0) return 0;
+    if (bni_params_touch_self(c->nt, nt_ref(c->nt, sc->def_node, "parameters"))) return 0;
     if (!bni_stmt_inits_time(c->nt, nt_ref(c->nt, sc->def_node, "body"))) return 0;
     found = 1;
   }
   return found;
+}
+
+/* Is local variable `vn` unconditionally written before `id` in the same scope
+   (dominating `id` via an earlier sibling statement in an enclosing
+   StatementsNode, without crossing a rescue/ensure boundary)? */
+static int bni_local_definitely_bound(const NodeTable *nt, const int *par, int id, const char *vn) {
+  if (!vn || !par) return 0;
+  int cur = id;
+  for (int d = 0; cur >= 0 && par[cur] >= 0 && d < 256; d++) {
+    int p = par[cur];
+    NodeKind pk = nt_kind(nt, p);
+    if (nt_is_scope_owner_kind(pk) || pk == NK_BlockNode || pk == NK_LambdaNode) break;
+    if (pk == NK_StatementsNode) {
+      int bn = 0;
+      const int *bb = nt_arr(nt, p, "body", &bn);
+      for (int i = 0; bb && i < bn && bb[i] != cur; i++) {
+        if (nt_kind(nt, bb[i]) == NK_LocalVariableWriteNode) {
+          const char *wn = nt_str(nt, bb[i], "name");
+          if (wn && sp_streq(wn, vn)) return 1;
+        }
+      }
+    }
+    cur = p;
+  }
+  return 0;
 }
 
 /* Does builtin class `ci` have a `super_behind` stand-in for `initialize`
@@ -15395,11 +15439,18 @@ static int bni_lower_alloc_init(Compiler *c, int id) {
   if (sp_streq(cn, "Time") && !bni_time_inits_call_super(c, ci)) return 0;
   int *par = du_parent_map(nt);
   if (!par || par[id] < 0) { free(par); return 0; }
+  int recv = nt_ref(nt, id, "receiver");
+  NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
+  if (rk != NK_ConstantReadNode && rk != NK_ConstantPathNode && rk != NK_SelfNode) {
+    if (rk != NK_LocalVariableReadNode || !bni_local_definitely_bound(nt, par, id, nt_str(nt, recv, "name"))) {
+      free(par);
+      return 0;
+    }
+  }
   int par_id = par[id];
   free(par);
   Scope *sc = comp_scope_of(c, id);
   if (!sc) return 0;
-  int recv = nt_ref(nt, id, "receiver");
   int eval_recv = recv >= 0 && subtree_has_side_effect(c, recv);
   int base = nt->count;
   char vn[128];

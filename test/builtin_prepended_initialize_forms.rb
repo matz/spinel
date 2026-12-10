@@ -112,3 +112,21 @@ p [f1.bg, f1.resume]
 pr = proc { 99 }
 f2 = Fiber.new(&pr)
 p [f2.bg, f2.resume]
+
+def cond_array_new(flag)
+  k = Array if flag
+  begin
+    k.new(1)
+  rescue => e
+    [e.class.name]
+  end
+end
+p cond_array_new(false)
+p cond_array_new(true)
+
+class Time
+  def default_year_hash
+    Hash.new { self.year }
+  end
+end
+p Time.utc(2025, 1, 2).default_year_hash[:missing]

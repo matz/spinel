@@ -6649,19 +6649,6 @@ void emit_exc_msg_arg(Compiler *c, int arg, Buf *b) {
   else if (repr_as_ty(c, arg) == TY_STRING) emit_expr(c, arg, b);
   else { buf_puts(b, "sp_poly_to_s("); emit_boxed(c, arg, b); buf_puts(b, ")"); }
 }
-/* A builtin exception class cn built with message argument arg (-1: none),
-   holding the handle of a shared String message (exc_msg_hold). */
-void emit_exc_new_msg(Compiler *c, const char *cn, int arg, Buf *b) {
-  Buf mh; memset(&mh, 0, sizeof mh);
-  int mk, hm = arg >= 0 && repr_as_ty(c, arg) == TY_STRING && exc_msg_hold(c, arg, b, &mh, &mk);
-  if (hm) buf_puts(b, "((sp_Exception *)sp_exc_attach_msg(");
-  buf_printf(b, "sp_exc_new(\"%s\", ", cn);
-  emit_exc_msg_arg(c, arg, b);
-  buf_puts(b, ")");
-  if (hm) buf_printf(b, ", %s))", mh.p);
-  if (hm) exc_msg_release(b, mk);
-  free(mh.p);
-}
 
 /* Thread#raise / Fiber#raise: deliver an exception to the thread (it fires when
    the thread next runs) or inject it at the fiber's suspension point. The
@@ -14216,8 +14203,8 @@ static void ctor_init_call(Compiler *c, int cid, int initm, int t, const char *a
    it itself (emit_ctor_alloc_init), as the plan answers (cplan_ctor_run:
    CTOR_ALLOC, or CTOR_BASIC for none), where for CTOR_NEW it calls the
    class's constructor sp_<ci>_new? */
-int ctor_site_allocates(Compiler *c, int id, int ci, int initm) {
-  switch (cplan_ctor_run(c, id, ci, initm)) {
+int ctor_run_allocates(Compiler *c, int id, CtorRun run) {
+  switch (run) {
   case CTOR_NEW:
     return 0;
   case CTOR_ALLOC:
@@ -14230,6 +14217,10 @@ int ctor_site_allocates(Compiler *c, int id, int ci, int initm) {
                                "same parameters with no defaults");
   }
   return 1;
+}
+
+int ctor_site_allocates(Compiler *c, int id, int ci, int initm) {
+  return ctor_run_allocates(c, id, cplan_ctor_run(c, id, ci, initm));
 }
 
 /* A construction of class ci at site id, its arguments argsn, that
@@ -18361,7 +18352,7 @@ static int emit_builtin_exc_new_reopened(Compiler *c, int id, Buf *b, const Node
    (emit_ctor_rt_arg), then initialize initm's arguments, then an explicit
    `&blk` on a non-yielding initialize as a trailing sp_Proc* (the
    constructor accepts and forwards it). */
-static void emit_ctor_new_args(Compiler *c, int id, int ci, int initm, const char *rtid, Buf *b) {
+void emit_ctor_new_args(Compiler *c, int id, int ci, int initm, const char *rtid, Buf *b) {
   const char *lead = emit_ctor_rt_arg(c, ci, rtid, b);
   if (initm < 0) return;
   emit_args_filled(c, initm, nt_ref(c->nt, id, "arguments"), lead, b);
@@ -18396,24 +18387,24 @@ static int dproc_self_is_ident(const char *e) {
    of a class-variable construction (#2653). */
 static int emit_static_local_new_call(Compiler *c, int id, int ci, int recv, int argc, const int *argv, Buf *b) {
   const NodeTable *nt = c->nt;
+  CtorPlan cp = cplan_ctor(c, id, ci, 0);
+  if (cp.kind == CK_NONE) return 0;
   char rcb[256]; const char *rcls = ctor_recv_rtid(c, ci, recv, rcb, sizeof rcb);
-  if (emit_native_ctor(c, id, ci, argc, argv, b)) return 1;
-  if (ci < 0 || c->classes[ci].is_struct) return 0;
-  int is_val = comp_ty_value_obj(c, ty_object(ci));
-  int initm = cplan_hook_target(c, id, ci, "initialize", NULL);
-  if (!comp_class_is_module(c, &c->classes[ci]) && !class_is_exc_subclass(c, ci))
+  if (cp.is_native && emit_native_ctor(c, id, ci, argc, argv, b)) return 1;
+  if (cp.is_struct) return 0;
+  if (!cp.is_module && !cp.is_exc)
     emit_new_arity_check(c, id, ci, argc, argv, g_pre);
-  if (ctor_site_allocates(c, id, ci, initm) || ctor_needs_self_defaults_argv(c, initm, argv, argc)) {
-    buf_printf(b, is_val ? "sp_box_vobj_%s(" : "sp_box_obj(", c->classes[ci].c_name);
-    emit_ctor_alloc_init(c, ci, initm, nt_ref(nt, id, "arguments"), id, rcls, b);
-    if (is_val) buf_puts(b, ")");
+  if (ctor_run_allocates(c, id, cp.run) || ctor_needs_self_defaults_argv(c, cp.initm, argv, argc)) {
+    buf_printf(b, cp.is_value ? "sp_box_vobj_%s(" : "sp_box_obj(", c->classes[ci].c_name);
+    emit_ctor_alloc_init(c, ci, cp.initm, nt_ref(nt, id, "arguments"), id, rcls, b);
+    if (cp.is_value) buf_puts(b, ")");
     else { buf_puts(b, ", "); arysub_box_id(c, ty_object(ci), b); buf_puts(b, ")"); }
     return 1;
   }
-  if (is_val) buf_printf(b, "sp_box_vobj_%s(sp_%s_new(", c->classes[ci].c_name, c->classes[ci].c_name);
+  if (cp.is_value) buf_printf(b, "sp_box_vobj_%s(sp_%s_new(", c->classes[ci].c_name, c->classes[ci].c_name);
   else buf_printf(b, "sp_box_obj(sp_%s_new(", c->classes[ci].c_name);
-  emit_ctor_new_args(c, id, ci, initm, rcls, b);
-  if (is_val) buf_puts(b, "))");
+  emit_ctor_new_args(c, id, ci, cp.initm, rcls, b);
+  if (cp.is_value) buf_puts(b, "))");
   else { buf_puts(b, "), "); arysub_box_id(c, ty_object(ci), b); buf_puts(b, ")"); }
   return 1;
 }
@@ -18436,66 +18427,53 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     char rcb[256]; const char *rcls = ctor_recv_rtid(c, ci, recv, rcb, sizeof rcb);
     /* a reopened builtin (`class String; def ...`) with no user-defined
        self.new keeps its builtin constructor: fall past the user-ctor logic
-       to the builtin cn handler below (#3109) */
-    /* (the error a dispatcher's no-method arm builds, builtin_new, names
-       the class as ::NoMethodError / ::NameError where a nested definition
-       shadows the name: that path is the builtin's too) */
+       to the builtin cn handler below (#3109). The error a dispatcher's
+       no-method arm builds (builtin_new) names ::NoMethodError / ::NameError
+       where a nested definition shadows the name: that path is the builtin's too. */
     const char *bcn_new = const_recv_builtin_name(c, recv);
-    int reopen_builtin_new = ci >= 0 && (rk == NK_ConstantReadNode || nt_int(nt, id, "builtin_new", 0) || bcn_new) &&
-                             class_is_builtin_or_standin(c, ci) && cplan_user_new(c, id, ci) < 0;
-    /* native (C-backed) class: the declared constructor (see emit_native_ctor) */
-    if (!reopen_builtin_new && emit_native_ctor(c, id, ci, argc, argv, b)) { *out = 1; return 1; }
-    if (ci >= 0 && c->classes[ci].is_struct) refuse_from_plan(c, id, CRF_RECORD_NEW, "refuse-record-new");
-    if (ci >= 0 && c->classes[ci].is_struct && cplan_user_new(c, id, ci) < 0) { *out = emit_struct_new_call(c, id, ci, argc, argv, b); return 1; }
-    if (ci >= 0 && !reopen_builtin_new) {
-      /* user exception subclass: use the generated constructor, unless a
-         `self.new` of the program's takes the call (below) */
-      if (class_is_exc_subclass(c, ci) && cplan_user_new(c, id, ci) < 0) {
-        int initm = cplan_hook_target(c, id, ci, "initialize", NULL);
+    int allow_reopen = rk == NK_ConstantReadNode || nt_int(nt, id, "builtin_new", 0) || bcn_new != NULL;
+    CtorPlan cp = cplan_ctor(c, id, ci, allow_reopen);
+    if (cp.kind != CK_NONE && cp.kind != CK_REOPEN_BUILTIN) {
+      /* native (C-backed) class: the declared constructor (see emit_native_ctor) */
+      if (cp.is_native && emit_native_ctor(c, id, ci, argc, argv, b)) { *out = 1; return 1; }
+      if (cp.is_struct) refuse_from_plan(c, id, CRF_RECORD_NEW, "refuse-record-new");
+      switch (cp.kind) {
+      case CK_RECORD:
+        *out = emit_struct_new_call(c, id, ci, argc, argv, b);
+        return 1;
+      case CK_EXC:
         /* a yielding initialize takes this site's block the way any class's does */
-        if (initm >= 0 && c->scopes[initm].yields && nt_ref(nt, id, "block") >= 0 &&
+        if (cp.initm >= 0 && c->scopes[cp.initm].yields && nt_ref(nt, id, "block") >= 0 &&
             (emit_ctor_yield_inline(c, id, ci, NULL, b) || emit_ctor_new_with_proc(c, id, ci, NULL, b))) { *out = 1; return 1; }
-        if (initm >= 0 && (ctor_site_allocates(c, id, ci, initm) || ctor_needs_self_defaults_argv(c, initm, argv, argc))) {
-          /* a default reading the instance runs on the allocated object, and
-             a version the constructor does not run on it too */
-          emit_ctor_alloc_init(c, ci, initm, nt_ref(nt, id, "arguments"), id, NULL, b);
-        }
-        else if (initm >= 0) {
-          /* user initialize: sp_ClassName_new(args) calls initialize which calls super(msg) */
+        if (cp.initm >= 0 && (ctor_run_allocates(c, id, cp.run) || ctor_needs_self_defaults_argv(c, cp.initm, argv, argc)))
+          emit_ctor_alloc_init(c, ci, cp.initm, nt_ref(nt, id, "arguments"), id, NULL, b);
+        else if (cp.initm >= 0) {
           buf_printf(b, "sp_%s_new(", c->classes[ci].c_name);
-          emit_args_filled(c, initm, nt_ref(nt, id, "arguments"), "", b);
-          emit_ctor_block_slot(c, id, initm, c->scopes[initm].nparams > 0 ? ", " : "", b);
+          emit_args_filled(c, cp.initm, nt_ref(nt, id, "arguments"), "", b);
+          emit_ctor_block_slot(c, id, cp.initm, c->scopes[cp.initm].nparams > 0 ? ", " : "", b);
           buf_puts(b, ")");
         }
         else emit_exc_new_no_init(c, id, ci, argc, argv, b);
-        { *out = 1; return 1; }
-      }
-      /* yielding initialize: inline its body at the call site (the block
-         feeds the yields; the emitted constructor only allocates) */
-      if (emit_ctor_yield_inline(c, id, ci, rcls, b) || emit_ctor_new_with_proc(c, id, ci, rcls, b)) { *out = 1; return 1; }
-      /* user-defined def self.new takes precedence over the constructor:
-         the one the call reaches (cplan_user_new; a Struct's may be its
-         version entry) */
-      int ucnew = cplan_user_new(c, id, ci);
-      if (ucnew >= 0) {
-        /* the receiving class rides in when the body reads it (#4217):
-           an inherited `self.new` building with `super`, or naming it */
-        buf_puts(b, mc_method(c, &c->scopes[ucnew]));
+        *out = 1;
+        return 1;
+      case CK_USER_NEW:
+        /* user-defined def self.new takes precedence over the constructor:
+           the receiving class rides in when the body reads it (#4217) */
+        buf_puts(b, mc_method(c, &c->scopes[cp.user_new]));
         buf_puts(b, "(");
-        const char *ld = emit_cmethod_self_cls_arg(c, ucnew, ci, rcls, b);
-        emit_args_filled(c, ucnew, nt_ref(nt, id, "arguments"), ld, b);
-        emit_ctor_block_slot(c, id, ucnew, ctor_blk_lead(b), b);
+        { const char *ld = emit_cmethod_self_cls_arg(c, cp.user_new, ci, rcls, b);
+          emit_args_filled(c, cp.user_new, nt_ref(nt, id, "arguments"), ld, b);
+          emit_ctor_block_slot(c, id, cp.user_new, ctor_blk_lead(b), b); }
         buf_puts(b, ")");
-        { *out = 1; return 1; }
-      }
-      /* a subclass of a native class with no initialize of the program's
-         (#9269): allocated, then set up by the in-place twin of the native
-         constructor the arguments select */
-      int initm = cplan_hook_target(c, id, ci, "initialize", NULL);
-      if (c->classes[ci].nsub_root > 0 && initm < 0) {
+        *out = 1;
+        return 1;
+      case CK_NATIVE_SUB: {
+        /* a subclass of a native class with no initialize of the program's
+           (#9269): allocated, then set up by the in-place twin of the native
+           constructor the arguments select */
         int t = ++g_tmp;
         char tn[32]; snprintf(tn, sizeof tn, "_t%d", t);
-        Buf ib; memset(&ib, 0, sizeof ib);
+        Buf ib = {0};
         const char *sv = g_native_into;
         g_native_into = tn;
         int ok = emit_native_ctor(c, id, c->classes[ci].nsub_root - 1, argc, argv, &ib);
@@ -18504,43 +18482,44 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           const char *cn = c->classes[ci].c_name;
           buf_printf(b, "({ sp_%s *%s = sp_%s_new(); SP_GC_ROOT(%s); %s; %s; })", cn, tn, cn, tn, ib.p, tn);
           free(ib.p);
-          { *out = 1; return 1; }
+          *out = 1;
+          return 1;
         }
         free(ib.p);
       }
-      /* A module has no `new`: `M.new(v)` is CRuby's NoMethodError, once
-         the arguments have run. The constructor the path below names,
-         sp_<Module>_new, raises the same error itself, but a module nothing
-         constructs has none emitted -- a computed-name send names `new` as
-         one arm among a Class's methods ahead of any construction -- and
-         the arity check ahead of it raised ArgumentError for a method the
-         module does not have. */
-      if (comp_class_is_module(c, &c->classes[ci])) {
-        /* the arguments run first, in source order and whatever their form
-           (a splat, a keyword, an Array literal whose build hoists), as the
-           arity error's do: run inside this expression, one that hoisted
-           ran ahead of an earlier one, and a keyword or a splat ran none */
+      /* fall through to ordinary construction if no native overload matched */
+      case CK_OBJECT:
+        /* yielding initialize: inline its body at the call site (the block
+           feeds the yields; the emitted constructor only allocates) */
+        if (emit_ctor_yield_inline(c, id, ci, rcls, b) || emit_ctor_new_with_proc(c, id, ci, rcls, b)) { *out = 1; return 1; }
+        /* Extra/missing positional args to a fixed-arity initialize raise
+           ArgumentError at the .new site, as in MRI; the check emits the raise
+           into the prelude and the (dead) construction below keeps the type. */
+        emit_new_arity_check(c, id, ci, argc, argv, g_pre);
+        /* a default reading the instance runs on the allocated object, and a
+           version the constructor does not run on it too */
+        if (ctor_run_allocates(c, id, cp.run) || ctor_needs_self_defaults_argv(c, cp.initm, argv, argc)) {
+          emit_ctor_alloc_init(c, ci, cp.initm, nt_ref(nt, id, "arguments"), id, rcls, b);
+          *out = 1;
+          return 1;
+        }
+        buf_printf(b, "sp_%s_new(", c->classes[ci].c_name);
+        emit_ctor_new_args(c, id, ci, cp.initm, rcls, b);
+        buf_puts(b, ")");
+        *out = 1;
+        return 1;
+      case CK_MODULE:
+        /* A module has no `new`: `M.new(v)` is CRuby's NoMethodError, once
+           the arguments have run in source order. */
         emit_args_run(c, argv, argc);
         buf_puts(b, "(");
         buf_printf(b, "sp_raise_cls(\"NoMethodError\", \"undefined method 'new' for module %s\")",
                    class_ruby_name(c, ci) ? class_ruby_name(c, ci) : c->classes[ci].name);
         emit_raise_placeholder(c, id, b);
-        { *out = 1; return 1; }
+        *out = 1;
+        return 1;
+      default: break;
       }
-      /* Extra/missing positional args to a fixed-arity initialize raise
-         ArgumentError at the .new site, as in MRI; the check emits the raise
-         into the prelude and the (dead) construction below keeps the type. */
-      emit_new_arity_check(c, id, ci, argc, argv, g_pre);
-      /* a default reading the instance runs on the allocated object, and a
-         version the constructor does not run on it too */
-      if (ctor_site_allocates(c, id, ci, initm) || ctor_needs_self_defaults_argv(c, initm, argv, argc)) {
-        emit_ctor_alloc_init(c, ci, initm, nt_ref(nt, id, "arguments"), id, rcls, b);
-        { *out = 1; return 1; }
-      }
-      buf_printf(b, "sp_%s_new(", c->classes[ci].c_name);
-      emit_ctor_new_args(c, id, ci, initm, rcls, b);
-      buf_puts(b, ")");
-      { *out = 1; return 1; }
     }
     /* a builtin exception by its whole path (Errno::ENOENT) or builtin alias */
     const char *cn = superclass_builtin_exc_name(c, nt, recv);

@@ -109,3 +109,26 @@ AlSub.make_alias
 p [:al, AlBase.new.copy, AlSub.new.copy]
 AlSub.make_kw_alias
 p [:kw_al, AlBase.new.kw_copy, AlSub.new.kw_copy]
+
+# 5. Intervening ancestor alias target (Base -> Mid -> Leaf)
+class AlBase3
+  def orig; :base3; end
+  def self.install
+    alias_method :copied, :orig
+  end
+end
+class AlMid3 < AlBase3
+  def orig; :mid3; end
+end
+class AlLeaf3 < AlMid3; end
+AlBase3.install
+AlLeaf3.install
+p [:al3, AlBase3.new.copied, AlLeaf3.new.copied]
+
+# 6. Explicit self.define_method inside class << self registers on class side
+class ScSelfDm
+  class << self
+    self.define_method(:foo) { 42 }
+  end
+end
+p [:sc_self_dm, ScSelfDm.foo, ScSelfDm.new.respond_to?(:foo)]

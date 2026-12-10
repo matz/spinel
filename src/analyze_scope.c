@@ -1444,11 +1444,17 @@ static void sclass_walk_stmt(Compiler *c, int s, const WalkCtx *w, int target_cl
   int scope_idx = w->scope;
   if (s < 0 || s >= nt->count) return;
   NodeKind k = nt_kind(nt, s);
-  if (k == NK_CallNode && dm_registerable_name(nt, s)) {
-    if (reopen_recv >= 0 && nt_ref(nt, s, "receiver") < 0)
-      singleton_reopen_mark(c, s, reopen_recv, reopen_class);
-    walk_scope_from(c, s, w, w->pos, scope_idx, target_class, 1);
-    return;
+  if (k == NK_CallNode) {
+    int dm_rv = nt_ref(nt, s, "receiver");
+    const char *dm_sn = nt_str(nt, s, "name");
+    int self_dm = dm_rv >= 0 && nt_kind(nt, dm_rv) == NK_SelfNode && dm_sn &&
+                  sp_streq(dm_sn, "define_method") && nt_ref(nt, s, "block") >= 0;
+    if (dm_registerable_name(nt, s) || self_dm) {
+      if (reopen_recv >= 0 && (dm_rv < 0 || self_dm))
+        singleton_reopen_mark(c, s, reopen_recv, reopen_class);
+      walk_scope_from(c, s, w, w->pos, scope_idx, target_class, 1);
+      return;
+    }
   }
   /* `private def m` / `protected def m` / `public def m`: the def is the
      visibility call's argument, and still a class method */
@@ -2377,7 +2383,8 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
     }
     int dm_is_dm  = dm_cn && sp_streq(dm_cn, "define_method") &&
                     (dm_recv < 0 || (nt_kind(c->nt, dm_recv) == NK_SelfNode &&
-                                     class_id >= 0 && (scope_idx == 0 || c->scopes[scope_idx].is_cmethod)));
+                                     class_id >= 0 && (scope_idx == 0 || c->scopes[scope_idx].is_cmethod) &&
+                                     !an_user_method_reaches(c, "define_method", 1)));
     int dm_is_dsm = dm_cn && sp_streq(dm_cn, "define_singleton_method");
     /* define_singleton_method registers a class method on the resolved target:
        a class constant receiver, `self` in a class body, or no receiver (the
@@ -2443,6 +2450,16 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
         else if (dm_ak == NK_StringNode)
           dm_mname = nt_str(c->nt, dm_argv[0], "content");
         int dm_blk = nt_ref(c->nt, id, "block");
+        /* Explicit `self.define_method` bypasses desugar_define_method_keywords,
+           so do not silently drop keyword parameters: leave unregistered to refuse. */
+        if (dm_is_dm && dm_recv >= 0 && dm_blk >= 0) {
+          int dm_pn0 = nt_ref(c->nt, dm_blk, "parameters");
+          int dm_ps0 = dm_pn0 >= 0 && nt_kind(c->nt, dm_pn0) == NK_BlockParametersNode
+                     ? nt_ref(c->nt, dm_pn0, "parameters") : -1;
+          int dm_kn0 = 0;
+          if (dm_ps0 >= 0) (void)nt_arr(c->nt, dm_ps0, "keywords", &dm_kn0);
+          if (dm_kn0 > 0) dm_blk = -1;
+        }
         if (dm_mname && dm_blk >= 0) {
           nt_rekey_scope((NodeTable *)c->nt, dm_blk, dm_blk, dm_blk);   /* the block is a method's body: its variables are the method's own, plain */
           Scope *dm_s = comp_scope_new(c, dm_mname, id);

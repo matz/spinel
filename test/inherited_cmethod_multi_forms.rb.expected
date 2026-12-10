@@ -12,3 +12,5 @@
 [:vis4, "VisSub", :base_cm, "NoMethodError"]
 [:al, :base_orig, :sub_orig]
 [:kw_al, :base_orig, :base_orig]
+[:al3, :base3, :mid3]
+[:sc_self_dm, 42, false]

@@ -5334,7 +5334,7 @@ typedef struct LrBodyNames {
   const int *par;
   char **keys;
   unsigned char *kdone;
-  int n, *hid, mm, lists, dyn, anon, copen, subany, osg;
+  int n, *hid, mm, lists, dyn, anon, copen, subany, subopen, osg;
 } LrBodyNames;
 /* ...the last segment of the constant cp spells (NULL for no constant) */
 static const char *lr_leaf(const NodeTable *nt, int cp) {
@@ -5400,6 +5400,17 @@ static const char *lr_body_key(Compiler *c, LrBodyNames *x, int h, int depth) {
   if (pre) at += (size_t)sprintf(k, "%s", pre);
   for (int j = ns - 1; j >= 0; j--) at += (size_t)sprintf(k + at, "%s%s", at ? "::" : "", lr_leaf(nt, seg[j]));
   return x->keys[i] = k;
+}
+/* ...does any constant segment of path cp appear in cw (or copen)? */
+static int lr_body_const_written(const NodeTable *nt, const LrBodyNames *x, int cp) {
+  if (x->copen) return 1;
+  for (int v = cp; v >= 0; v = nt_kind(nt, v) == NK_ConstantPathNode ? nt_ref(nt, v, "parent") : -1) {
+    NodeKind vk = nt_kind(nt, v);
+    if (!nt_is_const_ref_kind(vk)) return 1;
+    const char *lf = lr_leaf(nt, v);
+    if (!lf || anh_has(&x->cw, lf)) return 1;
+  }
+  return 0;
 }
 /* ...the path of the class every constant named leaf the program binds is
    (lr_body_key: each a header's, all one path; "" for only the core
@@ -5554,8 +5565,12 @@ static void lr_body_names_read(Compiler *c, const int *par, int n, LrBodyNames *
   /* (the classes a class of the program's may have as its superclass, once per build) */
   for (int i = 0; i < x->hkey.n; i++) {
     int h = x->hkey.e[i].v, sp = nt_kind(nt, h) == NK_ClassNode ? nt_ref(nt, h, "superclass") : -1;
-    const char *sk = sp >= 0 && lr_leaf(nt, sp) ? lr_body_ref_key(c, x, lr_leaf(nt, sp), 0) : NULL;
-    if (sp >= 0 && lr_leaf(nt, sp) && !sk) x->subany = 1;
+    const char *sl = sp >= 0 ? lr_leaf(nt, sp) : NULL;
+    const char *sk = sl ? lr_body_ref_key(c, x, sl, 0) : NULL;
+    if (sl && !sk) {
+      x->subany = 1;
+      if (lr_body_const_written(nt, x, sp)) x->subopen = 1;
+    }
     else if (sk && *sk) anh_add(&x->subs, sk);
   }
   /* (the calls of those names in a block whose self nothing tells: a call's own name, a public_send's the name it
@@ -5728,7 +5743,7 @@ static int lr_body_dsm_unsure(Compiler *c, LrBodyNames *x, int node) {
    as a class-method word's on one would */
 static int lr_body_self_targets(Compiler *c, const int *par, int n, int id, int cls, int *out, int cap, const unsigned char *kids);
 static int lr_body_self_cm_ok(const NodeTable *nt, const LrBodyNames *x, int cm, int rv) {
-  return cm >= 0 && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) && !x->anon && !x->subany;
+  return cm >= 0 && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) && !x->anon && !x->subopen;
 }
 /* While walking the program, find any unopened NK_ClassNode whose superclass
    (directly or transitively through other class headers) descends from cls,
@@ -5862,7 +5877,7 @@ static int lr_body_owner_fixed(Compiler *c, const int *par, int n, int node, LrB
   if (cls < 0 || lr_chain_open(c, cls) || lr_body_dsm_unsure(c, x, node)) return 0;
   int d = lr_body_cmethod(c->nt, par, n, node);
   if (!lr_body_self_unsure(c, x, d, cls)) return 1;
-  return d >= 0 && !x->anon && !x->subany && nt_kind(c->nt, node) == NK_CallNode &&
+  return d >= 0 && !x->anon && !x->subopen && nt_kind(c->nt, node) == NK_CallNode &&
          (is_define_singleton_method_name(nt_str(c->nt, node, "name")) ||
           is_define_method_name(nt_str(c->nt, node, "name"))) ? 2 : 0;
 }
@@ -12910,6 +12925,21 @@ static int lr_baf_sub_first_def(Compiler *c, LoadPoint bp, int sub_cls, int node
   }
   return 0;
 }
+static int lr_baf_anc_before_sub(Compiler *c, LoadPoint bp, int cls, int sub_cls, int node) {
+  if (sub_cls < 0) return 0;
+  if (cls == sub_cls) return lr_baf_sub_first_def(c, bp, sub_cls, node);
+  LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  if (sub_cls + 1 >= r->ncls || bp.region < 0 || node < 0) return 0;
+  if (lr_named(c, "inherited") || lr_named(c, "const_added") || lr_named(c, METHOD_MISSING_NAME) || lr_event_hooks(c)) return 0;
+  const LrClass *kc = &r->cls[sub_cls + 1];
+  if (!kc->nopen || kc->vconst) return 0;
+  int cnode = kc->open[0].node;
+  if (cnode < 0 || nt_kind(nt, cnode) != NK_ClassNode) return 0;
+  LoadPoint cp = elab_point_of(c, cnode);
+  if (cp.region != bp.region || elab_point_may(c, cnode) || elab_point_partial(c, cnode)) return 0;
+  return lr_baf_before(c, cp, node);
+}
 static int lr_baf_bvis(int vis) {
   return vis == SP_VIS_PRIVATE ? BVIS_PRIVATE : vis == SP_VIS_PROTECTED ? BVIS_PROTECTED : BVIS_PUBLIC;
 }
@@ -12946,7 +12976,7 @@ static int lr_baf_own(void *ud, int cls, int sg) {
       (def->kind != LR_DEF && def->kind != LR_DEFINE_METHOD && def->kind != LR_ALIAS) ||
       ((def->kind == LR_DEF || def->kind == LR_DEFINE_METHOD) && def->scope <= 0) ||
       !(lr_baf_before(b->c, b->bp, def->node) ||
-        (b->sub_cls >= 0 && cls == b->sub_cls && lr_baf_sub_first_def(b->c, b->bp, b->sub_cls, def->node)))) {
+        lr_baf_anc_before_sub(b->c, b->bp, cls, b->sub_cls, def->node))) {
     b->ambig = 1;
     return LR_W_STOP;
   }
@@ -13460,11 +13490,12 @@ int elab_version_word(Compiler *c, const ElabVersion *ev, int i, int *node, int 
   LoadRecord *r = c->lrec;
   const LrHist *h = r && r->recorded && ev->hist >= 0 && ev->hist < r->nhist ? &r->hist[ev->hist] : NULL;
   const LrHist *t = lr_table_twin(c, h);
-  const LrDef *w = !h || i < 0 ? NULL : i < h->n ? &h->v[i] : t && i - h->n < t->n ? &t->v[i - h->n] : NULL;
+  const LrHist *wh = !h || i < 0 ? NULL : i < h->n ? h : t && i - h->n < t->n ? t : NULL;
+  const LrDef *w = !wh ? NULL : wh == h ? &h->v[i] : &t->v[i - h->n];
   if (!w) return -1;
   if (w->kind != LR_VIS) return 0;
   *node = w->node, *vis = w->vis;
-  if (only) *only = w->multi ? h->a : -1;
+  if (only) *only = w->multi ? wh->a : -1;
   /* (the element of the word that names it, the first of the elements it is: a word runs the names in order) */
   *elem = -1;
   for (int k = 0, n = elab_word_elems(c->nt, w->node); *elem < 0 && k < n; k++) {

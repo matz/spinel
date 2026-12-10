@@ -6959,6 +6959,7 @@ static int capture_inst_recv_class(Compiler *c, int id, int *may_nil_out) {
     if (ty_is_object(comp_ntype(c, r))) return ty_object_class(comp_ntype(c, r));
     int ie = ie_block_self_class_of(c, id);
     if (ie >= 0) return ie;
+    if (ie < -1) return -1;
     const Scope *sc = comp_scope_of(c, id);
     return sc && sc->class_id >= 0 && !sc->is_cmethod ? sc->class_id : -1;
   }
@@ -15763,10 +15764,13 @@ static const char *cplan_call_version_unread(Compiler *c, int id, int host, int 
         if (cm_builtin_answers(c, tc, nm) || other_answers(c, tc, 1, nm, 0, 0))
           return "a builtin class method of the name answers on the class's chain";
       } else {
-        int has_attr = rm ? (wr ? comp_is_writer(&c->classes[tc], base) : comp_is_reader(&c->classes[tc], nm))
-                          : (wr ? comp_writer_in_chain(c, tc, base, NULL) : comp_reader_in_chain(c, tc, nm, NULL));
-        if (has_attr && call_target(c, -1, tc, nm, rm ? CT_OWN : 0, NULL) < 0)
-          return "it names an attr_* accessor without a method scope";
+        if (call_target(c, -1, tc, nm, rm ? CT_OWN : 0, NULL) < 0) {
+          mtab_enter(c);
+          int has_attr = rm ? (wr ? comp_is_writer(&c->classes[tc], base) : comp_is_reader(&c->classes[tc], nm))
+                            : (wr ? comp_writer_in_chain(c, tc, base, NULL) : comp_reader_in_chain(c, tc, nm, NULL));
+          mtab_leave(c);
+          if (has_attr) return "it names an attr_* accessor without a method scope";
+        }
         if ((other_answers(c, tc, 0, nm, 0, 0) || capture_builtin_answers(c, tc, nm) ||
              ver_builtin_chain(c, tc, 0, nm, 0, 0) ||
              (c->classes[tc].is_builtin_const && builtin_instance_method_known(c->classes[tc].name, nm))) &&

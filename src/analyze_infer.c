@@ -2655,6 +2655,30 @@ static int range_lit_int_end_node(Compiler *c, int recv) {
   return hi >= 0 && nt_kind(nt, hi) != NK_NilNode && infer_type(c, hi) == TY_INT ? rnode : -1;
 }
 int range_lit_int_end(Compiler *c, int recv) { return range_lit_int_end_node(c, recv) >= 0; }
+/* A literal Range, written as the receiver or held by a local whose only
+   assignment it is, with an end not typed yet or typed an object (each end
+   a call a later round types, `W.civil(1)..W.civil(5)`): the Integer Range
+   it is taken for meanwhile may come out a Range of objects, so a lowering
+   that takes its members for Integers waits. 2 for an endless one (`(w..)`,
+   `(w..nil)`), 1 for one with an end. */
+int range_lit_ends_pending(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  int rnode = nt_paren_single(nt, recv);
+  if (rnode >= 0 && nt_kind(nt, rnode) != NK_RangeNode) {
+    int sl = local_sole_range_scoped(c, rnode);
+    if (sl >= 0) rnode = sl;
+  }
+  if (rnode < 0 || nt_kind(nt, rnode) != NK_RangeNode) return 0;
+  int hi = nt_ref(nt, rnode, "right");
+  int endless = nt_ref(nt, rnode, "left") >= 0 && (hi < 0 || nt_kind(nt, hi) == NK_NilNode);
+  for (int e = 0; e < 2; e++) {
+    int ep = nt_ref(nt, rnode, e ? "right" : "left");
+    if (ep < 0 || nt_kind(nt, ep) == NK_NilNode) continue;
+    TyKind t = infer_type(c, ep);
+    if (t == TY_UNKNOWN || ty_is_object(t)) return endless ? 2 : 1;
+  }
+  return 0;
+}
 /* ...one with an Integer begin too, `(a..b)` or `(a...b)`: it walks by one
    from a up to b, or short of it; -1 for any other, else whether it is
    exclusive */

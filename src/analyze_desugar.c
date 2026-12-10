@@ -27466,6 +27466,14 @@ static int enum_recv_class_owns(Compiler *c, int id, TyKind rt, const char *nm) 
   return enum_class_owns(cls, nm, nt_ref(nt, id, "block") >= 0);
 }
 
+/* builtins/enumerable.rb's copies that check an argument with __no_false,
+   which a Range of the program's objects does not answer (cycle's copy
+   does too, but a Range of objects never reaches it: its emitter walks one) */
+static int enum_copy_checks_arg(const char *name, int blk) {
+  if (sp_streq(name, "tally")) return 1;
+  return blk && (sp_streq(name, "min_by") || sp_streq(name, "max_by"));
+}
+
 /* Sends a call of an Enumerable method that builtins/enumerable.rb defines
    to that definition's copy for the call (enum_copy), which walks the
    receiver's each: an Array, a Hash, a Range, an Enumerator, a program
@@ -27624,6 +27632,16 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
        revisited, and that arm raised NoMethodError. It waits for the types
        to settle (an_phase_enum_late). */
     if (g_infer_optimistic && !ty_is_object(rt) && rt != TY_POLY && enum_call_names_own_method(c, id))
+      continue;
+    /* An Integer Range whose literal's ends are not typed yet (calls a
+       later round types) may come out a Range of objects. The copies that
+       check their argument with __no_false (min_by and max_by with a block,
+       tally) refuse that Range ("undefined method '__no_false' for an
+       instance of Range"): these wait for the ends. The other copies walk
+       any Range's each, and take it now; so does an endless literal, which
+       has no member Array the call could walk after the wait. */
+    if (g_infer_optimistic && rt == TY_RANGE && enum_copy_checks_arg(name, nt_ref(nt, id, "block") >= 0) &&
+        range_lit_ends_pending(c, recv) == 1)
       continue;
     /* an rfind a typed Array walks backwards in place (desugar_enum_named_call
        sets the flag): the copy's each walks forwards, and would answer the

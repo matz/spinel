@@ -27236,6 +27236,11 @@ int infer_block_params(Compiler *c) {
     if (recv < 0) continue;
     TyKind rt = infer_type(c, recv);
     { TyKind ak; if (comp_arysub_call(c, id, rt, &ak)) rt = ak; }   /* an Array subclass walks its Array (#7449) */
+    /* an Integer Range binds Integers, but one whose literal's ends are not
+       typed yet may come out a Range of objects: its block's parameters
+       wait for them, where bound an Integer they stayed one (step, and the
+       Enumerable calls desugar_builtin_enum_calls leaves for that Range) */
+    if (rt == TY_RANGE && g_infer_optimistic && range_lit_ends_pending(c, recv)) continue;
     /* A Range Enumerable served by materializing to an int array (each_slice/
        each_cons block forms, ...): type the block params as the array version,
        matching infer_call's redispatch and the codegen mirrors. */

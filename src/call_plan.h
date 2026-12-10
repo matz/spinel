@@ -2545,7 +2545,9 @@ typedef struct {
   const LocalVar *write_gvar;
   int write_val;
 } CplanBodyRemove;
-int cplan_body_remove_step(Compiler *c, int id, int k, CplanBodyRemove *out);
+int cplan_body_remove_targets(Compiler *c, int id, int *tgts, int cap);
+int cplan_body_remove_step(Compiler *c, int id, int cls, int k, CplanBodyRemove *out);
+int cplan_env_per_class_ok(Compiler *c, int id);
 /* Physical presence for a conditional prepend, for a later prepend
    whose module's version takes a visibility only the run tells (a word in
    a body: its visibility cell), or for a later include or prepend with no
@@ -2574,6 +2576,7 @@ int cplan_implied_entry_cells(Compiler *c, int mi, int undefined, CplanCells *ou
    number once any of its definitions has run. NULL for other scopes. */
 const char *cplan_conditional_entry_selector(Compiler *c, int mi);
 int cplan_cmethod_presence(Compiler *c, int id, int cls, const char *name, int mask, int own, CplanCells *out);
+int cplan_capture_presence(Compiler *c, int id, int cls, int sg, const char *name, int mask, CplanCells *out);
 /* The same cells for an instance of cls where presence site id runs, which
    a call of the name there finds through the entry (PR_CELLS; side as
    cplan_presence's, CT_OWN for cls's own versions): 0 for any other answer,

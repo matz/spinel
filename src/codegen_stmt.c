@@ -21504,9 +21504,24 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
      resolved at analyze time into real method scopes; emit nothing here. */
   if (ty_k == NK_CallNode) {
     const char *cnm = nt_str(nt, id, "name");
-    if (cnm && is_define_method_name(cnm) && nt_ref(nt, id, "receiver") < 0) {
-      emit_env_store(c, id, b, indent);
-      return;
+    if (cnm && is_define_method_name(cnm)) {
+      int dm_recv = nt_ref(nt, id, "receiver");
+      int is_dm = dm_recv < 0 || (nt_kind(nt, dm_recv) == NK_SelfNode && elab_def_scope_of(c, id) > 0);
+      if (is_dm) {
+        const Scope *dsc = g_class_body_id < 0 ? comp_scope_of(c, id) : NULL;
+        int dcls = g_class_body_id >= 0 ? g_class_body_id : (dsc ? dsc->class_id : -1);
+        int is_inst = g_class_body_id < 0 && dsc && !dsc->is_cmethod;
+        if (dcls >= 0 && call_target(c, id, dcls, "define_method", is_inst ? CT_METHODS : CT_CMETHOD, NULL) >= 0) is_dm = 0;
+        if (is_dm && dcls >= 0 && dsc && dsc->is_cmethod) {
+          int nd = 0; const int *ds = comp_descendants(c, dcls, &nd);
+          for (int i = 0; i < nd && is_dm; i++)
+            if (call_target(c, id, ds[i], "define_method", CT_CMETHOD, NULL) >= 0) is_dm = 0;
+        }
+      }
+      if (is_dm) {
+        emit_env_store(c, id, b, indent);
+        return;
+      }
     }
     /* define_singleton_method on a supported target (no receiver, `self`, or a
        class-constant / namespaced-class receiver) is resolved into a class-method

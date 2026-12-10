@@ -4235,7 +4235,7 @@ static void cm_self_cls_visit(Compiler *c, CmSelfClsWalk *w, int si) {
           (is_new_name(nt_str(c->nt, nid, "name")) || allocate_on_own_class(c, nid) >= 0)) { ans = 1; break; }
       NodeKind ty_k = nt_kind(c->nt, nid);
       /* a method-table edit by a run-time name edits the class it is called on (dedit_edit_call) */
-      if (ty_k == NK_CallNode && dedit_edit_call(c, nid)) { ans = 1; break; }
+      if (ty_k == NK_CallNode && (dedit_edit_call(c, nid) || vis_decl_call(c, nid) == VIS_DECL_SELF)) { ans = 1; break; }
       if (ty_k == NK_CallNode && nt_ref(c->nt, nid, "receiver") < 0) {
         const char *nm = nt_str(c->nt, nid, "name");
         if (nm && sp_streq(nm, "name")) ans = 1;
@@ -10604,12 +10604,12 @@ static NameSet env_caps(const Scope *dm, Scope *host) {
 /* The environment is the definer's, not a scope's: the scope of a module's method an include copies (and every other
    copy) reads the one its definer stores, whichever of the copies is emitted. Keyed by the definer call. */
 static void env_tag(const Scope *dm, char *out, size_t cap) { snprintf(out, cap, "env%d", dm->def_node); }
-/* Is the environment of method scope dm kept per class: its definer is a define_singleton_method in a class method a
-   subclass may run (elab_body_call_per_class), which defines on the class each run is on. The global is then a table
-   by class, which the definer's run stores into at its own class and the method loads from at the class it is
-   called on (both take their class, cm_self_cls_visit) */
+/* Is the environment of method scope dm kept per class: its definer is a define_method or define_singleton_method
+   in a class method a subclass may run (cplan_env_per_class_ok), which defines on the class each run is on. The
+   global is then a table by class, which the definer's run stores into at its own class and the method loads from at
+   the class it is called on (class methods take their class via cm_self_cls_visit; instance methods read self->cls_id) */
 static int env_per_class(Compiler *c, const Scope *dm) {
-  return dm && dm->env_host && dm->is_cmethod && elab_body_call_per_class(c, dm->def_node);
+  return dm && dm->env_host && cplan_env_per_class_ok(c, dm->def_node);
 }
 /* The environment global's slot for class value cls (a C expression): the global itself, or the class's entry of the
    table, NULL for a class outside it (one made at run time, which the definer does not run on) */
@@ -10687,7 +10687,7 @@ static void emit_env_load(Compiler *c, Scope *dm, Buf *b, NameSet *caps, char *c
   *caps = env_caps(dm, &c->scopes[dm->env_host - 1]);
   snprintf(capst, cap, "_proc_cap_%s", pid);
   buf_printf(b, "    %s *_cap = (%s *)", capst, capst);
-  env_slot(c, dm, cmethod_self_cls(c, dm), 0, b);
+  env_slot(c, dm, dm->is_cmethod ? cmethod_self_cls(c, dm) : "((sp_Class){ self->cls_id, NULL })", 0, b);
   buf_puts(b, ";\n    SP_GC_ROOT(_cap);\n");
   /* A call that reaches the method before its definer ran (a poly dispatch that has no version to read) finds no
      environment: CRuby has no such method yet */
@@ -10700,8 +10700,15 @@ static void emit_env_load(Compiler *c, Scope *dm, Buf *b, NameSet *caps, char *c
    method's own `self`, or none (NULL) where a call site spells a default, which names the class alone. */
 static void emit_env_missing(Compiler *c, const Scope *dm, Buf *b, const char *self, int vcall) {
   Buf r; memset(&r, 0, sizeof r);
-  if (dm->is_cmethod) buf_printf(&r, "sp_box_class((sp_Class){%d, NULL})", dm->class_id);
-  else if (dm->class_id >= 0 && !c->classes[dm->class_id].is_value_type) buf_printf(&r, "sp_box_obj((void *)%s, %d)", self, dm->class_id);
+  int per = env_per_class(c, dm) && self && !sp_streq(self, "NULL");
+  if (dm->is_cmethod) {
+    if (per && (dm->yields || cmethod_takes_self_cls(c, (Scope *)dm))) buf_printf(&r, "sp_box_class(%s)", cmethod_self_cls(c, (Scope *)dm));
+    else buf_printf(&r, "sp_box_class((sp_Class){%d, NULL})", dm->class_id);
+  }
+  else if (dm->class_id >= 0 && !c->classes[dm->class_id].is_value_type) {
+    if (per) buf_printf(&r, "sp_box_obj((void *)%s, (int)(%s)->cls_id)", self, self);
+    else buf_printf(&r, "sp_box_obj((void *)%s, %d)", self, dm->class_id);
+  }
   else buf_puts(&r, "sp_box_nil()");
   if (vcall) {   /* (a variable-like call: CRuby's NameError, as the version entries raise it) */
     buf_puts(b, "sp_raise_cls(\"NameError\", sp_stage_recv_msg(sp_sprintf(\"undefined local variable or method '%s' for %s\", ");

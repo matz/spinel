@@ -52,7 +52,9 @@ edit that never runs boxed it.
 ## `types`
 
 One record per node the analyzer gave a concrete type (nodes typed
-unknown or void are left out), in node order.
+unknown or void are left out), in node order. A method body the analyzer
+analyzed more than once has a record per analysis at one place, each
+with its `owner` (below).
 
 - `file`, `line`, `col`: the node's start, as Prism reports it (the line
   is 1-based, the column 0-based).
@@ -93,6 +95,17 @@ unknown or void are left out), in node order.
 - `return_nullable`: the same question for a `DefNode`'s method value,
   from its inferred return (or an `Integer?` seed from `--rbs`); absent
   where the return kind has no nil form.
+- `owner` (and `"singleton":true` for a class method), on a record that
+  shares its file, span and `kind` with another one: the class or module
+  whose analysis of the method body the record is. The analyzer analyzes
+  a module's method for the module and once more for each class that
+  includes it, and a class method that calls `new` once more for each
+  subclass it is called on; the types can differ between them
+  (`def bump(by)` in `module Step`, included by `Ticks` with `bump(1)`
+  and by `Meter` with `bump(0.5)`: `by` is `Integer` with owner `Ticks`
+  and `Float` with owner `Meter`). A consumer that wants one answer for
+  the place joins them. A record alone at its place has no `owner`; a
+  `DefNode` always has one (above).
 
 ## `diagnostics`
 

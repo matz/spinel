@@ -21262,9 +21262,10 @@ static void ver_named_one(void *arg, int cls, int sg, const char *name) {
   if (held && !na) { ver_named_refuse_at(q, cls, sg, name); return; }
   if (held && is_initialize_name(name)) {
     if (bad || sg || cls < 0 || mod) { ver_named_refuse_at(q, cls, sg, name); return; }
-    int last = -1, nc = elab_chain_versions(c, cls, 0, name, cv, VER_MAX_ARMS);
+    int sup = 0, last = -1, nc = elab_chain_versions(c, cls, 0, name, cv, VER_MAX_ARMS);
+    for (int i = 0; i < na; i++) if (to[i] < q->nsup && q->sup[to[i]]) sup = 1;
     for (int j = 0; j < nc; j++) if (cv[j].hist == vs[na - 1].hist) last = j;
-    if (ver_init_else_kind(c, cls, to, na, last < nc - 1) == VK_KEEP) ver_named_refuse_at(q, cls, sg, name);
+    if (sup || ver_init_else_kind(c, cls, to, na, last < nc - 1) == VK_KEEP) ver_named_refuse_at(q, cls, sg, name);
     return;
   }
   if (!mod) { ver_named_add(q, cls, sg, name, vs, to, nv, refuse, cls, held); return; }

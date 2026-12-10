@@ -41,3 +41,11 @@ z = [(class K5; def a3 = 5; alias_method :a4, :a3; end; 0)]
 z = [(class K5; def a4 = 6; end; 0)]
 k = K5.new
 p [k.a1, k.a2, k.a3, k.a4]
+
+# a held body in a conditional value edge still keeps its header conditionality for defined?
+f_no = ARGV.size == 999
+z = f_no && (class HeldCondNo; def initialize_copy(o); end; end; 0)
+p defined?(HeldCondNo)
+f_yes = ARGV.size == 0
+z = f_yes && (class HeldCondYes; def initialize_copy(o); end; end; 0)
+p defined?(HeldCondYes)

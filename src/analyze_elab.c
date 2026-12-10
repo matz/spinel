@@ -8059,10 +8059,10 @@ static void lr_nested_body(LrNested *n, int node, int e, int qmay) {
   const int *par = comp_parent_map(x->c);
   int b = (int)(lr_nbody(x->r, node, 1) - x->r->nb);   /* (an index: the forms may make another body's entry) */
   x->r->nb[b].placed = x->r->nb[b].nf = 0; x->r->nb[b].h = -1; x->r->nb[b].cond = 0;
-  if (!kc || !par || x->r->nb[b].held || !lr_nested_up_to(nt, par, nt->count, node, x->r->st[e].node, &cond)) return;
+  if (!par || !lr_nested_up_to(nt, par, nt->count, node, x->r->st[e].node, &cond)) return;
   int cnd = qmay || cond;
   x->r->nb[b].cond = (unsigned char)(cnd != 0);
-  if (body < 0) return;
+  if (!kc || x->r->nb[b].held || body < 0) return;
   int one;
   const int *st = lr_body_stmts(nt, body, &cnt, &one);
   while (upto < cnt && !lr_body_leaves(nt, st[upto])) upto++;

@@ -4959,7 +4959,7 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
     } else {
       Buf sb = {0};
       sg_slot_boxed(c, k, rn, &sb);
-      emit_unbox_text(c, ret, sb.p ? sb.p : "sp_box_nil()", b);
+      emit_unbox_bytes_text(c, ret, sb.p ? sb.p : "sp_box_nil()", b);
       free(sb.p);
     }
     buf_puts(b, "; ");

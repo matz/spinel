@@ -217,11 +217,11 @@ module Fluxpinel
         graph = File.join(work, "load.graph")
         sh([@kit.spinel, file, "--dump-load-graph"].shelljoin + " #{flags.text} > #{graph.shellescape}")
         main = File.realpath(File.expand_path(file, @root))
-        program = Program.new(@kit, main, File.read(graph), inside(sources, flags))
+        dirs = flags.dirs.select { |d| File.directory?(d) }.map { |d| File.realpath(d) }
+        program = Program.new(@kit, main, File.read(graph), inside(sources, flags), dirs)
         tool("embed_gen.rb", *program.table, to: File.join(to, "embed.inc"))
         native = inside(sources, flags).map { |f| program.path(f) }
-        dirs = flags.dirs.select { |d| File.directory?(d) }.filter_map { |d| program.path(File.realpath(d)) }
-        File.write(File.join(work, "sources.c"), sources_text(native, dirs))
+        File.write(File.join(work, "sources.c"), sources_text(native, dirs.filter_map { |d| program.path(d) }))
         link(kernel, nil, [flags.links.shelljoin, kernel ? links_of(kernel) : ""].reject(&:empty?).join(" "),
              out: staged(name), dir: work, defines: program.defines(file))
       end

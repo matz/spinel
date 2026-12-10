@@ -28,8 +28,10 @@ module Fluxpinel
 
       # main: the real path of the main file. graph: the text of the load
       # graph of the main file. more: other files for the table, as real
-      # paths.
-      def initialize(kit, main, graph, more = [])
+      # paths. dirs: the directories of $LOAD_PATH, as real paths. One
+      # that holds a file of the program has a path in the binary too
+      # (path), so the directory of the files is not below it.
+      def initialize(kit, main, graph, more = [], dirs = [])
         @kit = kit
         @main = main
         libraries = [kit.packages, kit.builtins, kit.lib, kit.kernel]
@@ -37,7 +39,8 @@ module Fluxpinel
         found = graph.lines(chomp: true).filter_map { |l| l[/\Afile \d+ (.+)\z/, 1] }
                      .select { |f| File.file?(f) }.map { |f| File.realpath(f) }
         @files = ([main] + found.reject { |f| libraries.any? { |d| f.start_with?(d) } } + more).uniq.sort
-        @base = base_of(@files)
+        above = dirs.select { |d| @files.any? { |f| f.start_with?(d + "/") } }
+        @base = base_of(@files + above.map { |d| File.join(d, ".") })
       end
 
       # The path in the binary of a file, or of a directory, of the
@@ -72,7 +75,8 @@ module Fluxpinel
 
       private
 
-      # the directory that holds each file, with its last /
+      # the directory that holds each file, with its last /. A directory
+      # is in the list as the path of its "." entry.
       def base_of(files)
         dir = File.dirname(files.first)
         dir = File.dirname(dir) until dir == "/" || files.all? { |f| f.start_with?(dir + "/") }

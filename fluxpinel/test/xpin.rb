@@ -387,6 +387,13 @@ def section_executables(checks, root, _prefix, _sources)
   out, err, st = run(File.join(away, "wordcount"), "--irb", dir: away)
   checks << ["executables: an executable has no option, each argument is in ARGV",
              st.success? && out == "1 words\n[\"--irb\"]\n[\"bin/wordcount.rb\", true, 1]\n" && err.empty?, out + err]
+  # each file of the program is below bin, and the program requires one
+  # from the directory of the project, which is above them
+  dir = project(root, "below")
+  out, err, st = run(XPIN, "build", "--executables", dir: dir)
+  out, err, st = run(File.join(dir, "build/xpin/bin/app"), dir: root) if st.success?
+  checks << ["executables: a require from the directory of the project, above each file of the program",
+             st.success? && out == "meter=6\ntrue\n" && err.empty?, out + err]
 end
 
 # xpin init and xpin add, which the spin of the kit does, and IRB for a

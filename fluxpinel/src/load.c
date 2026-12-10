@@ -619,7 +619,10 @@ static char *fx_dirname(const char *path) {
 }
 
 /* path with its "." and ".." segments taken out by their text, as
-   File.expand_path does, so that "a/b/.." is "a". */
+   File.expand_path does, so that "a/b/.." is "a". path can be a string
+   with no root (a new sp_sprintf string, a literal, a string of libc), so
+   the allocation of the answer does not collect: a collection there
+   takes an unrooted path away before the copy. */
 static const char *fx_path_clean(const char *path) {
   /* the segments that stay, as (start, length) pairs */
   size_t n = strlen(path), nseg = 0;
@@ -640,7 +643,7 @@ static const char *fx_path_clean(const char *path) {
     seg[nseg] = s;
     len[nseg++] = l;
   }
-  char *out = sp_str_alloc(n + 1);
+  char *out = sp_str_alloc_nogc(n + 1);
   size_t o = 0;
   if (abs) out[o++] = '/';
   for (size_t i = 0; i < nseg; i++) {

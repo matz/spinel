@@ -20,3 +20,6 @@ end
 p [1, "s"].first.class.name
 p Class.new.name
 p 3.class.to_s + "!"
+# Module#name answers a frozen String, boxed or not
+p ArgumentError.new("x").class.name.frozen?
+p ArgumentError.new("x").class.to_s.frozen?

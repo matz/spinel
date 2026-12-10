@@ -5697,10 +5697,12 @@ static int cls_reader_handle_open(Compiler *c, int id, const char *name, Buf *b)
 
 /* A class method of the program named like the reader (a `def self.name`)
    types the call poly, as #8102's sub did: the reader's String, or the nil
-   name answers, is boxed for that slot. Closed by one ")". */
+   name answers, is boxed for that slot. Closed by as many ")" as it answers. */
 static int cls_reader_box_open(Compiler *c, int id, const char *name, int hdl, Buf *b) {
   if (hdl || comp_ntype(c, id) != TY_POLY) return 0;
-  buf_puts(b, is_class_name_name(name) ? "sp_box_nullable_str_new(" : "sp_box_str_new(");
+  /* (Module#name's String is frozen, as the handle form's sp_str_frozen_name makes it; to_s and inspect are not) */
+  if (is_class_name_name(name)) { buf_puts(b, "sp_box_nullable_str_new(sp_str_frozen_name("); return 2; }
+  buf_puts(b, "sp_box_str_new(");
   return 1;
 }
 
@@ -6024,7 +6026,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       buf_printf(b, "; %s(_cl%d); })",
                  comp_class_reader_fn(c, name, 0), _clt);
       if (hdl) buf_puts(b, "))");
-      if (boxed) buf_puts(b, ")");
+      for (int q = 0; q < boxed; q++) buf_puts(b, ")");
       return 1;
     }
     if (sp_streq(name, "nil?")) {
@@ -7404,7 +7406,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       buf_printf(b, "; %s(_cl%d); })",
                  comp_class_reader_fn(c, name, bi), _clt);
       if (hdl) buf_puts(b, "))");
-      if (boxed) buf_puts(b, ")");
+      for (int q = 0; q < boxed; q++) buf_puts(b, ")");
     }
     else if (class_recv.as_ty == TY_STRING && class_recv.kind == RK_PTR) emit_expr(c, recv, b);
     else return 0;

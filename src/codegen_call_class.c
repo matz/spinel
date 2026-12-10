@@ -4307,6 +4307,9 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       nt_type(nt, recv) &&
       (nt_is_const_ref_kind(nt_kind(nt, recv)))) {
     int acid = const_node_class_index(c, recv);
+    /* (a reopened builtin's constant is the builtin, as the inference
+       reads it) */
+    if (acid >= 0 && is_builtin_reopen(c->classes[acid].name)) acid = -1;
     /* (a class method `allocate` of the program's own is the user dispatch's) */
     if (cplan_own_allocate(c, id, acid)) return 0;
     /* allocate is Class's: a module raises NoMethodError (#10751) */
@@ -4355,7 +4358,13 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
      the dispatch a boxed class value gets, sp_cls_allocate, which the program
      has generated when cplan_class_value_allocate asks (g_gen_cls_answers). */
   if (cplan_class_value_allocate(c, id)) {
-    buf_puts(b, "sp_cls_allocate(sp_box_class("); emit_expr(c, recv, b); buf_puts(b, "))");
+    buf_puts(b, "sp_cls_allocate(sp_box_class(");
+    /* (self in a reopened builtin's class method: its receiving class, or
+       its own class when no subclass inherits the method) */
+    char scbuf[48];
+    if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) buf_puts(b, scope_self_cls_text(c, comp_scope_of(c, id), scbuf, sizeof scbuf));
+    else emit_expr(c, recv, b);
+    buf_puts(b, "))");
     return 1;
   }
 

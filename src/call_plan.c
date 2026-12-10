@@ -8248,11 +8248,22 @@ int cplan_class_value_allocate(Compiler *c, int id) {
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || !name || !is_allocate_name(name) || nt_ref(nt, id, "arguments") >= 0 ||
-      nt_ref(nt, id, "block") >= 0 || comp_ntype(c, recv) != TY_CLASS)
+  if (!name || !is_allocate_name(name) || nt_ref(nt, id, "arguments") >= 0 ||
+      nt_ref(nt, id, "block") >= 0)
     return 0;
-  NodeKind rk = nt_kind(nt, recv);
-  if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode || rk == NK_SelfNode) return 0;
+  /* a bare `allocate` (or self's) in a class method of a reopened builtin:
+     self is the receiving class, the builtin or a subclass of the
+     program's, and the reopening has no struct to allocate */
+  if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+    const Scope *s = comp_scope_of(c, id);
+    if (!s || !s->is_cmethod || s->class_id < 0 || s->class_id >= c->nclasses ||
+        !is_builtin_reopen(c->classes[s->class_id].name)) return 0;
+  }
+  else {
+    if (comp_ntype(c, recv) != TY_CLASS) return 0;
+    NodeKind rk = nt_kind(nt, recv);
+    if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) return 0;
+  }
   for (int k = 0; k < c->nclasses; k++)
     if (call_target(c, -1, k, "allocate", CT_CMETHOD, NULL) >= 0) return 0;
   return 1;

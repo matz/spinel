@@ -7909,6 +7909,11 @@ int allocate_on_own_class(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver");
   /* (a class method `allocate` of the program's own answers the call) */
   if (cplan_own_allocate(c, id, cid)) return -1;
+  /* (self in a reopened builtin's instance method is the builtin's boxed
+     value, or a subclass's, with no struct of the reopening's: its
+     `self.class` is a class value, and so is self in its class method:
+     cplan_class_value_allocate) */
+  if (is_builtin_reopen(c->classes[cid].name)) return -1;
   if (s->is_cmethod) return (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) ? cid : -1;
   return self_class_base_ci(c, recv);
 }

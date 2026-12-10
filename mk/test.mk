@@ -1173,7 +1173,7 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	  echo "cli-opts-test: FAIL (a program without String#crypt links libcrypt)"; ok=0; fi; \
 	if [ "$$(uname)" = Linux ] && ! $(SPINEL) "$$tmp/crypt.rb" --print-build 2>&1 | grep -q -- "-lcrypt"; then \
 	  echo "cli-opts-test: FAIL (String#crypt does not link libcrypt)"; ok=0; fi; \
-	strip_flag="-Wl,-s"; if [ "$$(uname)" = Darwin ]; then strip_flag="-Wl,-no_exported_symbols -Wl,-S -Wl,-x"; fi; \
+	strip_flag="-Wl,-s"; if [ "$$(uname)" = Darwin ]; then strip_flag="-Wl,-S -Wl,-x"; fi; \
 	: > "$$tmp/ccwrap.args"; \
 	$(SPINEL) --cc="$$tmp/ccwrap" "$$tmp/hello.rb" -o "$$tmp/rel" >"$$tmp/rel.out" 2>&1 && \
 	  grep -qF -- "$$strip_flag" "$$tmp/ccwrap.args" && [ "$$("$$tmp/rel")" = "hello" ] || \

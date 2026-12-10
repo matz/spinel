@@ -376,19 +376,61 @@ static int starts_with_word(const char *t, size_t st, size_t en, const char *w) 
   }
 }
 
-/* Emit [st, en) without the storage words `static` (and, with no_inline, the
-   inline words), outside literals. */
+/* Visibility for symbols promoted from `static` across split TUs: hidden
+   keeps them internal to the final link (Mach-O N_PEXT, ELF STV_HIDDEN) so
+   `-Wl,-x` / `strip -x` and ELF dynamic symbol tables match a single-TU build.
+   Skipped on Windows/Cygwin (PE/COFF warns on visibility), TinyCC, and
+   SP_PORTABLE. Written at the top of sp_split.h / sp_rt.h because cc -E has
+   already expanded sp_compat.h before csplit runs. */
+static void put_hidden_macro(FILE *f) {
+  fputs(
+    "#ifndef SP_CSPLIT_HIDDEN\n"
+    "#if !defined(SP_PORTABLE) && !defined(_WIN32) && !defined(__CYGWIN__) && !defined(__TINYC__)\n"
+    "#if defined(__has_attribute)\n"
+    "#if __has_attribute(visibility)\n"
+    "#define SP_CSPLIT_HIDDEN __attribute__((visibility(\"hidden\")))\n"
+    "#endif\n"
+    "#elif defined(__GNUC__) && __GNUC__ >= 4\n"
+    "#define SP_CSPLIT_HIDDEN __attribute__((visibility(\"hidden\")))\n"
+    "#endif\n"
+    "#endif\n"
+    "#ifndef SP_CSPLIT_HIDDEN\n"
+    "#define SP_CSPLIT_HIDDEN\n"
+    "#endif\n"
+    "#endif\n", f);
+}
+
+/* Emit [st, en) with file-scope `static` replaced by SP_CSPLIT_HIDDEN (and,
+   with no_inline, the inline words dropped), outside literals and directive
+   lines. Only top-level `static` before any `=` is replaced, so C99
+   `[static N]` array parameters and any `static` inside nested groups stay
+   intact. */
 static void put_stripped(FILE *f, const char *t, size_t st, size_t en, int no_inline) {
+  int d = 0, in_init = 0;
   for (size_t i = st; i < en; ) {
     char ch = t[i];
     if (ch == '"' || ch == '\'') { size_t j = skip_lit(t, en, i); fwrite(t + i, 1, j - i, f); i = j; continue; }
+    if (ch == '#' && (i == st || t[i - 1] == '\n')) {
+      size_t j = i;
+      while (j < en && t[j] != '\n') j++;
+      fwrite(t + i, 1, j - i, f);
+      i = j;
+      continue;
+    }
+    if (ch == '(' || ch == '[' || ch == '{') { d++; fputc(ch, f); i++; continue; }
+    if (ch == ')' || ch == ']' || ch == '}') { if (d > 0) d--; fputc(ch, f); i++; continue; }
+    if (ch == '=' && d == 0) { in_init = 1; fputc(ch, f); i++; continue; }
     if (is_idch(ch)) {
       size_t s = i;
       while (i < en && is_idch(t[i])) i++;
       size_t wl = i - s;
-      int drop = (wl == 6 && memcmp(t + s, "static", 6) == 0);
+      if (d == 0 && !in_init && wl == 6 && memcmp(t + s, "static", 6) == 0) {
+        fputs("SP_CSPLIT_HIDDEN", f);
+        continue;
+      }
+      int drop = 0;
       if (no_inline)
-        drop = drop || (wl == 6 && memcmp(t + s, "inline", 6) == 0) ||
+        drop = (wl == 6 && memcmp(t + s, "inline", 6) == 0) ||
                (wl == 10 && memcmp(t + s, "__inline__", 10) == 0) ||
                (wl == 8 && memcmp(t + s, "__inline", 8) == 0);
       if (no_inline && wl == 13 && memcmp(t + s, "always_inline", 13) == 0) {
@@ -872,6 +914,7 @@ int c_split(const char *pre_path, const char *out_dir, int nparts,
   }
   Out oh;
   out_init(&oh, h, out_dir, "h");
+  put_hidden_macro(h);
   Out *op = sp_xcalloc((size_t)nparts, sizeof(Out));
   char (*ptag)[16] = sp_xcalloc((size_t)nparts, sizeof *ptag);
   for (int p = 0; p < nparts; p++) {
@@ -2098,6 +2141,7 @@ static int cs_write_headers(Split *S, CSplitResult *res) {
   Out orr, opp;
   out_init(&orr, hr, S->dir, "rt");
   out_init(&opp, hp, S->dir, "prog");
+  put_hidden_macro(hr);
   fputs("#include \"sp_rt.h\"\n", hp);
   int *pins = NULL, npin = 0, pcap = 0;
   for (int k = 0; k < S->nit; k++) {

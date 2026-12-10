@@ -1507,7 +1507,13 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	SPINEL_SPLIT_STRICT=1 SPINEL_KEEP_SPLIT=1 $(SPINEL) --jobs=2 test/dispatch_override_param_list.rb -o "$$tmp/splitm" >/dev/null 2>"$$tmp/splitm.err"; d=$$(sed -n 's/^spinel: split kept at //p' "$$tmp/splitm.err"); \
 	{ [ -n "$$d" ] && cat "$$d"/sp_sys_h*.h | grep -q '^# [0-9][0-9]* ".*" 3' && grep -q '^# [0-9][0-9]* "test/dispatch_override_param_list.rb"$$' "$$d"/sp_part*.c; } || { echo "infer-test: FAIL (#8579 a split build's parts lost the line markers: system headers and the .rb are unmarked)"; ok=0; }; \
 	! grep -q 'Wnullability-completeness' "$$tmp/splitm.err" || { echo "infer-test: FAIL (#8579 a split build's system headers share a file with the program, and Apple clang warns -Wnullability-completeness on its pointers)"; ok=0; }; \
+	{ [ -n "$$d" ] && grep -q 'SP_CSPLIT_HIDDEN' "$$d/sp_split.h"; } || { echo "infer-test: FAIL (split header does not mark promoted static symbols hidden)"; ok=0; }; \
 	case "$$d" in /tmp/spinel_split_*) rm -rf "$$d";; esac; \
+	SPINEL_INCREMENTAL_STRICT=1 SPINEL_CACHE_DIR="$$tmp/inc_vis" $(SPINEL) --incremental test/dispatch_override_param_list.rb -o "$$tmp/splitinc" >/dev/null 2>&1 && "$$tmp/splitinc" | cmp -s - test/dispatch_override_param_list.rb.expected || { echo "infer-test: FAIL (--incremental build of split visibility test)"; ok=0; }; \
+	case "$$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ;; *) if command -v nm >/dev/null 2>&1; then \
+	  ! nm -g "$$tmp/split" | grep -Eq ' (_?sp_[A-F][1-7]_|_?_fzl_)' || { echo "infer-test: FAIL (--jobs split exported promoted static symbols)"; ok=0; }; \
+	  ! nm -g "$$tmp/splitinc" | grep -Eq ' (_?sp_[A-F][1-7]_|_?_fzl_)' || { echo "infer-test: FAIL (--incremental split exported promoted static symbols)"; ok=0; }; \
+	fi;; esac; \
 	$(SPINEL) --int-overflow=wrap test/infer/wrap_signed_overflow.rb -o "$$tmp/wso" >/dev/null 2>&1 && [ "$$("$$tmp/wso" 2>&1 | tr '\n' ' ')" = "true true true false " ] || { echo "infer-test: FAIL (--int-overflow=wrap arithmetic is signed C, whose overflow the C compiler may assume away)"; ok=0; }; \
 	$(SPINEL) test/infer/file_foreach_block_streams.rb -c --no-line-map -o "$$tmp/ffbs.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (file_foreach_block_streams: -c)"; ok=0; }; \
 	grep -q 'sp_file_readlines(' "$$tmp/ffbs.c" && { echo "infer-test: FAIL (File.foreach with a block reads the whole file through readlines)"; ok=0; }; \

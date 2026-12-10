@@ -36,3 +36,48 @@ m.winsize = [a, [nil, 1][0]]
 p s.winsize
 m.winsize = [[7.9, "x"][0], b]
 p s.winsize
+# the assignment yields its operand; the method itself answers the IO
+sizes = [[nil, "x"][0], 80]
+r = (m.winsize = sizes)
+p r, r.equal?(sizes)
+r = (x.winsize = sizes)
+p r.equal?(sizes)
+r = (m.winsize = [a, b])
+p r
+p m.send(:winsize=, [a, b]).equal?(m)
+# a receiver with no winsize= raises NoMethodError before a size is converted
+class Loud
+  def to_int
+    puts "to_int ran"
+    5
+  end
+end
+y = [m, 1][1]
+begin
+  y.winsize = [Loud.new, 40]
+rescue NoMethodError
+  puts "NoMethodError"
+end
+begin
+  y.winsize = [["bad", 30][0], 40]
+rescue NoMethodError
+  puts "NoMethodError"
+end
+try { m.winsize = Array.new(3) { [1.5, "x"][0] } }
+# the IO is read before a size's to_int runs
+class Owner
+  def initialize(io, other)
+    @io, @other = io, other
+  end
+
+  def to_int
+    @io = @other
+    3
+  end
+
+  def resize = @io.winsize = [self, 4]
+end
+m2, s2 = PTY.open
+m2.winsize = [9, 9]
+Owner.new(m, m2).resize
+p s.winsize, s2.winsize

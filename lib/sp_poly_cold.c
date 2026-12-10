@@ -3643,8 +3643,15 @@ sp_IntArray *sp_poly_winsize_arg(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL) return a;
   if (v.tag != SP_TAG_OBJ || !SP_IS_BUILTIN_ARRAY(v.cls_id)) { sp_IntArray_push(a, 0); return a; }
   sp_int n = sp_poly_arr_len_ex(v);
+  /* a wrong count is sp_File_set_winsize's ArgumentError, before any size
+     is converted */
+  if (n != 2 && n != 4) {
+    char msg[96];
+    snprintf(msg, sizeof msg, "wrong number of arguments (given %lld, expected 2 or 4)", (long long)n);
+    sp_raise_cls("ArgumentError", msg);
+  }
   for (sp_int i = 0; i < n; i++) {
-    sp_RbVal e = n == 2 || n == 4 ? sp_poly_arr_get(v, i) : sp_box_nil();
+    sp_RbVal e = sp_poly_arr_get(v, i);
     sp_IntArray_push(a, e.tag == SP_TAG_NIL ? 0 : sp_poly_arg_int_chk(e));
   }
   return a;

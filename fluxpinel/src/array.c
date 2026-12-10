@@ -425,13 +425,18 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     *out = sp_poly_insert_n(r, sp_poly_arg_int_chk(argv[0]), fx_ary_args(argc - 1, argv + 1));
     return 1;
   }
-  /* concat(*arrays): each operand is read before any append, as a.concat(a) */
+  /* concat(*arrays): each operand is read before any append, as a.concat(a).
+     An empty operand does not write to the receiver: a to_ary that freezes
+     the receiver and gives no member raises nothing, as in CRuby */
   if (argc >= 1 && FX_IS("concat")) {
     w = sp_poly_array_recv(r, name, 1);
     sp_PolyArray *ops = sp_PolyArray_new();
     SP_GC_ROOT(ops);
     for (int i = 0; i < argc; i++) sp_PolyArray_push(ops, sp_box_poly_array(sp_PolyArray_dup(sp_poly_set_operand(argv[i]))));
-    for (sp_int i = 0; i < ops->len; i++) sp_PolyArray_append_all(w, (sp_PolyArray *)ops->data[i].v.p);
+    for (sp_int i = 0; i < ops->len; i++) {
+      sp_PolyArray *op = (sp_PolyArray *)ops->data[i].v.p;
+      if (op->len > 0) sp_PolyArray_append_all(w, op);
+    }
     sp_poly_arr_writeback(r, w);
     *out = r;
     return 1;

@@ -1717,6 +1717,7 @@ typedef struct LrHist { int a, b; unsigned hash; char *name; LrDef *v; int n, ca
 typedef struct LrClass { LrOpen *open; int nopen, copen; LrMixin *mix; int nmix, cmix, sup, sup_ref; unsigned char has_sup, unheld, vconst, auto_computed;
                          int ob_n, ob_cnt; unsigned ob_ver; unsigned long ob_edits;   /* (elab_class_bodies: the table state its bodies were read at, ob_n of them) */
                          unsigned plain_at; unsigned char plain;   /* lr_mixins_plain's yes, at LoadRecord.mix_edits + 1 == plain_at */
+                         int *mix_head, *mix_next, mix_buckets, mix_idx_n;   /* (lazy statement-node index into mix[] in ascending order) */
 } LrClass;   /* vconst: a header in a value wrote its constant (lr_nested_header) */   /* unheld: the module is mixed onto a receiver the record holds no class of (an object, `o.extend M`) */
 /* LR_NEW: a header's entity names a new class; LR_BUILTIN: it reopens a
    builtin, the class registration names (LrHeader.want) */
@@ -4110,7 +4111,6 @@ static void lr_reopens_take(Compiler *c) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
   const int *par = comp_parent_map(c);
-  int root0_stmts = nt_nroots(nt) > 0 ? nt_ref(nt, nt_root(nt, 0), "statements") : -1;
   for (int pass = 0; pass < 3; pass++)
     NT_FOREACH_KIND(nt, pass == 2 ? NK_CallNode : pass ? NK_ModuleNode : NK_ClassNode, n) {
       const char *nm = pass < 2 ? class_def_key(c, n) : handle_attr_decl(nt, n);
@@ -4120,7 +4120,7 @@ static void lr_reopens_take(Compiler *c) {
                       par[p] >= 0 && nt_kind(nt, par[p]) == NK_ProgramNode;
         if (in_prog) {
           nm = builtin_explicit_mixin_name(nt, n, NULL);
-          if (!nm && p == root0_stmts && toplevel_include_object_eligible(c, n)) nm = "Object";
+          if (!nm && !nt_int(nt, par[p], "load_deferred", 0) && toplevel_include_object_eligible(c, n)) nm = "Object";
         } else if (p >= 0 && nt_kind(nt, p) == NK_StatementsNode &&
                    par[p] >= 0 && nt_kind(nt, par[p]) == NK_DefNode) {
           nm = method_body_builtin_sclass_mixin(nt, n);
@@ -7751,7 +7751,7 @@ static int lr_foreign_mixin(ElabRec *x, int node, const LrMixin *m, int cls, int
       return 0;
   }
   else if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
-    /* Entry-file bare top-level `include M` -> Object.include(M) */
+    /* Unconditionally loaded bare top-level `include M` -> Object.include(M) */
     if (recv < 0 && nt_int(nt, node, "toplevel_include_object", 0) &&
         cls == comp_core_class(x->c, CORE_OBJECT) && m->kind == LR_INCLUDE) {
       /* allowed */
@@ -7886,7 +7886,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
   /* An unreachable mixin cannot hide a method's recorded history. */
   int mix = nm && is_mixin_call(nm);
   if (mix && nt_int(nt, node, "refusal_dead", 0)) return;
-  /* Entry-file bare top-level `include M`: Object.include(M) */
+  /* Unconditionally loaded bare top-level `include M`: Object.include(M) */
   if (mix && cls == LR_MAIN && !sg && recv < 0 && nt_int(nt, node, "toplevel_include_object", 0)) {
     int oc = comp_core_class(x->c, CORE_OBJECT);
     if (oc >= 0) cls = oc;
@@ -8568,7 +8568,10 @@ static void lr_record_drop(LoadRecord *r) {
     for (int j = 0; j < r->hist[i].n; j++) free((char *)r->hist[i].v[j].target);
     free(r->hist[i].name); free(r->hist[i].v);
   }
-  for (int i = 0; i < r->ncls; i++) { free(r->cls[i].open); free(r->cls[i].mix); }
+  for (int i = 0; i < r->ncls; i++) {
+    free(r->cls[i].open); free(r->cls[i].mix);
+    free(r->cls[i].mix_head); free(r->cls[i].mix_next);
+  }
   for (int i = 0; i < r->nev; i++) free(r->ev[i].name);
   r->nev = 0;
   if (r->cls) memset(r->cls, 0, sizeof *r->cls * (size_t)r->ncls);
@@ -12596,6 +12599,12 @@ static int lr_arm_ran(Compiler *c, int arm, LoadPoint p) {
    target, so a stop there would bind that copy where an ancestor's method,
    the search's answer past it, binds now. */
 enum { LR_SHADOW = 1, LR_MIXIN_STOPS = 2, LR_AFTER_MAIN = 4 };
+/* Unsure grades (only rise): LR_U_GEN for an unreadable core module, unknown
+   duplicate or depth/cycle bound; LR_U_OWN for a program class/module's own
+   conditional entry of `name`; LR_U_MIXIN (EMC_UNSURE) for a mixin that may
+   not have run holding or conditionally holding `name`, or unordered main
+   includes. */
+enum { LR_U_NONE = 0, LR_U_GEN = 1, LR_U_OWN = 2, LR_U_MIXIN = 3 };
 static int lr_search_mix_m(Compiler *c, int cls, int sg, LrClass *k, int i, const char *name, int mod, LoadPoint p, int late, int vis, const LrDef **out, int depth, int *unsure, unsigned how, LrModMemo *memo);
 static int lr_search_m(Compiler *c, int cls, int sg, const char *name, int mod, LoadPoint p, int late, int vis, const LrDef **out, int depth, LrModMemo *memo);
 static int lr_search_own(Compiler *c, int cls, int sg, const char *name, LoadPoint p, int late, int vis, const LrDef **out, int *unsure, unsigned how) {
@@ -12617,11 +12626,11 @@ static int lr_search_own(Compiler *c, int cls, int sg, const char *name, LoadPoi
      versions unknown: what lies behind it answers no call) */
   for (int i = 0; o == ELAB_NO && h && i < h->n; i++)
     if (h->v[i].arm1 && elab_cmp(elab_point_of(c, h->v[i].arm1), p) != PROG_AFTER) {
-      if (!v && lr_arm_ran(c, h->v[i].arm1, p)) return ELAB_UNKNOWN;
+      if (!v && lr_arm_ran(c, h->v[i].arm1, p)) { if (*unsure < LR_U_OWN) *unsure = LR_U_OWN; return ELAB_UNKNOWN; }
       o = ELAB_UNKNOWN;
     }
   if (o == ELAB_YES || o == LR_STOP) return o;
-  if (o == ELAB_UNKNOWN && !*unsure) *unsure = 1;   /* (the grade only rises: 2 stays) */
+  if (o == ELAB_UNKNOWN && *unsure < LR_U_OWN) *unsure = LR_U_OWN;
   return ELAB_NO;
 }
 static int lr_search_one_m(Compiler *c, int cls, int sg, const char *name, int mod, LoadPoint p, int late, int vis, const LrDef **out, int depth, int *unsure, unsigned how, LrModMemo *memo) {
@@ -12820,7 +12829,7 @@ static int lr_search_mix_m(Compiler *c, int cls, int sg, LrClass *k, int i, cons
      LR_MIXIN_STOPS it keeps an undef's stop, which lr_search's end drops) */
   /* an unreopened builtin module (Comparable, Enumerable, Kernel, Math) cannot
      be or include a program module, nor has a method its core one lacks */
-  int o;
+  int o, mod_su = 0;
   const LrDef *md = NULL;
   if (mc < 0) {
     o = !name && mod >= 0 && lr_builtin_mod_id(mc) ? ELAB_NO
@@ -12837,6 +12846,7 @@ static int lr_search_mix_m(Compiler *c, int cls, int sg, LrClass *k, int i, cons
       else {
         o = sl->ans;
         md = sl->def;
+        mod_su = sl->unsure;
         if ((how & LR_MIXIN_STOPS) && sl->unsure > *unsure) *unsure = sl->unsure;
       }
     }
@@ -12856,14 +12866,20 @@ static int lr_search_mix_m(Compiler *c, int cls, int sg, LrClass *k, int i, cons
         memo->slots[si].ans = (signed char)o;
         memo->slots[si].unsure = (signed char)su;
         memo->slots[si].def = md;
+        mod_su = su;
         if (su > *unsure) *unsure = su;
       }
     }
     if (out && md) *out = md;
   }
   if ((o == ELAB_YES || o == LR_STOP) && b == ELAB_YES) return o;
-  /* (2: a mixin that may not have run holds the name: not a core module's, whose entries it cannot read) */
-  if (o != ELAB_NO) *unsure = *unsure == 2 || o == ELAB_YES || o == LR_STOP ? 2 : 1;
+  /* (LR_U_MIXIN: a mixin that may not have run holds or conditionally holds the
+     name — not an unreadable core module, unknown dup, or depth/cycle bound) */
+  int may_hold = mc >= 0 && b != ELAB_YES && mod_su >= LR_U_OWN;
+  if (o != ELAB_NO || may_hold) {
+    int g = o == ELAB_YES || o == LR_STOP || may_hold ? LR_U_MIXIN : LR_U_GEN;
+    if (g > *unsure) *unsure = g;
+  }
   return ELAB_NO;
 }
 static int lr_search_mix(Compiler *c, int cls, int sg, LrClass *k, int i, const char *name, int mod, LoadPoint p, int late, int vis, const LrDef **out, int depth, int *unsure, unsigned how) {
@@ -14050,8 +14066,8 @@ int elab_has_singleton_method(Compiler *c, int cls, const char *name, LoadPoint 
 /* main's singleton class's part of the lookup at p: EMC_MAIN (its prepends and own methods, *out the definition),
    EMC_CORE (the core's methods main has, main_self_method), EMC_EXTEND (an extended module's, *out), EMC_STOP (an undef
    there: no method, and none behind it), EMC_NONE (nothing: the lookup goes on into Object's chain), or -1 where the
-   record cannot say (*unsure the grade of what could not be placed: 2 for a mixin that may not have run and holds the
-   name, lr_search_one). */
+   record cannot say (*unsure the grade of what could not be placed: LR_U_MIXIN for a mixin that may not have run and
+   holds the name, lr_search_one). */
 static int lr_main_singleton_step(Compiler *c, const char *name, LoadPoint p, const LrDef **out, int *unsure) {
   int late = p.region < 0;
   *out = NULL;
@@ -14099,7 +14115,7 @@ static int lr_main_chain_one(Compiler *c, int cls, int sg, const char *name, Loa
 }
 /* Object's includes with main's top-level ones (an include in a block the load runs at once is main's own), latest
    first in the record's order of the two statements (elab_order, as lr_walk_object): the first that has run and holds
-   name answers. Two statements the record cannot order, one holding name, leave it unsure (2). */
+   name answers. Two statements the record cannot order, one holding name, leave it unsure (LR_U_MIXIN). */
 static int lr_main_includes(Compiler *c, const char *name, LoadPoint p, int oc, const LrDef **out, int *unsure) {
   LoadRecord *r = c->lrec;
   int late = p.region < 0, res = ELAB_NO;
@@ -14112,7 +14128,7 @@ static int lr_main_includes(Compiler *c, const char *name, LoadPoint p, int oc, 
     if (ord == PROG_UNKNOWN) {
       int a = lr_search_mix_m(c, oc, 0, ko, i, name, -1, p, late, 0, out, 0, unsure, LR_MIXIN_STOPS, &memo);
       int b = lr_search_mix_m(c, LR_MAIN, 0, km, j, name, -1, p, late, 0, out, 0, unsure, LR_MIXIN_STOPS, &memo);
-      if (a != ELAB_NO || b != ELAB_NO) *unsure = 2;   /* (neither holding name: their order changes no answer) */
+      if (a != ELAB_NO || b != ELAB_NO) *unsure = LR_U_MIXIN;   /* (neither holding name: their order changes no answer) */
       i = lr_next_include(ko, i - 1), j = lr_next_include(km, j - 1);
       continue;
     }
@@ -14136,7 +14152,7 @@ int elab_main_chain_at(Compiler *c, const char *name, LoadPoint p, int from_obje
   if (!from_object) {
     /* main's singleton class: its prepends and own methods, the core's own of main's, then its extends */
     int st = lr_main_singleton_step(c, name, p, &d, &unsure);
-    if (st < 0) { if (unsure == 2) *step = EMC_UNSURE; return ELAB_UNKNOWN; }
+    if (st < 0) { if (unsure == LR_U_MIXIN) *step = EMC_UNSURE; return ELAB_UNKNOWN; }
     if (st == EMC_STOP) { *step = EMC_STOP; return ELAB_NO; }
     if (st != EMC_NONE) { *step = st; *out = st == EMC_CORE ? NULL : d; return ELAB_YES; }
   }
@@ -14145,7 +14161,7 @@ int elab_main_chain_at(Compiler *c, const char *name, LoadPoint p, int from_obje
   int oc = lr_core(r, CORE_OBJECT), kc = lr_core(r, CORE_KERNEL);
   if (oc >= 0) {
     o = lr_main_chain_one(c, oc, 0, name, p, LR_SHADOW, &d, &unsure);
-    if (unsure || o == ELAB_UNKNOWN) { if (unsure == 2) *step = EMC_UNSURE; return ELAB_UNKNOWN; }
+    if (unsure || o == ELAB_UNKNOWN) { if (unsure == LR_U_MIXIN) *step = EMC_UNSURE; return ELAB_UNKNOWN; }
     if (o == LR_STOP) { *step = EMC_STOP; return ELAB_NO; }
     if (o == ELAB_YES) {
       int sc = d && d->scope > 0 && d->scope < c->nscopes ? c->scopes[d->scope].class_id : -1;
@@ -14155,16 +14171,16 @@ int elab_main_chain_at(Compiler *c, const char *name, LoadPoint p, int from_obje
     }
   }
   o = lr_main_chain_one(c, LR_MAIN, 0, name, p, LR_SHADOW, &d, &unsure);
-  if (unsure || o == ELAB_UNKNOWN) { if (unsure == 2) *step = EMC_UNSURE; return ELAB_UNKNOWN; }
+  if (unsure || o == ELAB_UNKNOWN) { if (unsure == LR_U_MIXIN) *step = EMC_UNSURE; return ELAB_UNKNOWN; }
   if (o == LR_STOP) { *step = EMC_STOP; return ELAB_NO; }
   if (o == ELAB_YES) { *step = EMC_OWN; *out = d; return ELAB_YES; }
   o = lr_main_includes(c, name, p, oc, &d, &unsure);
-  if (unsure || o == ELAB_UNKNOWN) { if (unsure == 2) *step = EMC_UNSURE; return ELAB_UNKNOWN; }
+  if (unsure || o == ELAB_UNKNOWN) { if (unsure == LR_U_MIXIN) *step = EMC_UNSURE; return ELAB_UNKNOWN; }
   if (o == LR_STOP) { *step = EMC_STOP; return ELAB_NO; }
   if (o == ELAB_YES) { *step = EMC_INCLUDE; *out = d; return ELAB_YES; }
   if (kc >= 0) {
     o = lr_main_chain_one(c, kc, 0, name, p, 0, &d, &unsure);
-    if (unsure || o == ELAB_UNKNOWN) { if (unsure == 2) *step = EMC_UNSURE; return ELAB_UNKNOWN; }
+    if (unsure || o == ELAB_UNKNOWN) { if (unsure == LR_U_MIXIN) *step = EMC_UNSURE; return ELAB_UNKNOWN; }
     if (o == LR_STOP) { *step = EMC_STOP; return ELAB_NO; }
     if (o == ELAB_YES) { *step = EMC_KERNEL; *out = d; return ELAB_YES; }
   }
@@ -22131,7 +22147,46 @@ const LrOpen *elab_class_bodies(Compiler *c, int cls, int *n) {
 
 static int lr_body_cmp(const void *a, const void *b) {
   const int *x = a, *y = b;
-  return x[0] < y[0] ? -1 : x[0] > y[0];
+  if (x[0] != y[0]) return x[0] < y[0] ? -1 : 1;
+  if (x[1] != y[1]) return x[1] < y[1] ? -1 : 1;
+  if (x[2] != y[2]) return x[2] < y[2] ? -1 : 1;
+  return (x[3] > y[3]) - (x[3] < y[3]);
+}
+
+static int lr_pair_cmp(const void *a, const void *b) {
+  const int *x = a, *y = b;
+  if (x[0] != y[0]) return x[0] < y[0] ? -1 : 1;
+  return (x[1] > y[1]) - (x[1] < y[1]);
+}
+
+static int lr_upper_bound(const int *v, int n, int key) {
+  int lo = 0, hi = n;
+  while (lo < hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (v[mid] <= key) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+static int lr_has_int(const int *v, int n, int key) {
+  int lo = 0, hi = n;
+  while (lo < hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (v[mid] < key) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < n && v[lo] == key;
+}
+
+static int lr_pair_lower(const int (*v)[2], int n, int key) {
+  int lo = 0, hi = n;
+  while (lo < hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (v[mid][0] < key) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 ElabBody *elab_all_bodies(Compiler *c, int *n) {
@@ -22141,48 +22196,200 @@ ElabBody *elab_all_bodies(Compiler *c, int *n) {
   if (vcap < 1) vcap = 1;
   rcap = vcap;
   ElabBody *v = sp_xmalloc(sizeof *v * (size_t)vcap);
-  int (*rest)[3] = sp_xmalloc(sizeof *rest * (size_t)rcap);   /* (seq, class, body) */
+  int (*rest)[4] = sp_xmalloc(sizeof *rest * (size_t)rcap);   /* (seq, class, body, only_stmt) */
+  int ocap = 0, mcap = 0;
+  int *own_bodies = NULL, *oseqs = NULL, *max_own = NULL, *fseqs = NULL;
+  int (*own_nodes)[2] = NULL, (*fmxs)[2] = NULL;
+  unsigned char *split = NULL;
   for (int ci = 0; ci < c->nclasses; ci++) {
-    int no = 0, d = -1, from0 = nr;
+    int no = 0, d = -1;
     const LrOpen *o = elab_class_bodies(c, ci, &no);
     int dn = c->classes[ci].def_node, own = 0;
     for (int i = 0; i < no; i++) if (o[i].node == dn) { d = i; own = 1; }
     if (k + no + 1 > vcap) { vcap = (k + no + 1) * 2; v = sp_xrealloc(v, sizeof *v * (size_t)vcap); }
     if (nr + no > rcap) { rcap = (nr + no) * 2; rest = sp_xrealloc(rest, sizeof *rest * (size_t)rcap); }
-    /* every class has its definition's body, an empty one too, also where
-       the record holds no opening of it (a class a pass makes) */
-    if (!own) v[k++] = (ElabBody){ ci, class_def_body(c->nt, dn) };
-    for (int i = 0; i < no; i++) {
-      if (i <= d) v[k++] = (ElabBody){ ci, o[i].body };
-      else { rest[nr][0] = r->at[o[i].node]; rest[nr][1] = ci; rest[nr][2] = o[i].body; nr++; }
-    }
-    /* the frames whose `K.include M` the record takes as K's (a statement
-       marked mixin_by_record), each once, where the statement runs */
-    int nmx = 0;   /* (ci's own later bodies and frames are rest[from0..]) */
+    int nmx = 0;
     const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
-    for (int i = 0; i < nmx; i++) {
-      if (!nt_int(c->nt, mx[i].node, "mixin_by_record", 0) || (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND)) continue;
-      int fb = lr_frame_body(c->nt, mx[i].open), seen = 0;
-      for (int q = from0; q < nr && !seen; q++) seen = rest[q][1] == ci && rest[q][2] == fb;
-      if (fb < 0 || seen) continue;
+    if (nmx == 0) {
+      if (!own) v[k++] = (ElabBody){ ci, class_def_body(c->nt, dn), -1 };
+      for (int i = 0; i < no; i++) {
+        if (i <= d) {
+          v[k++] = (ElabBody){ ci, o[i].body, -1 };
+        } else {
+          if (nr >= rcap) { rcap = rcap * 2 + 4; rest = sp_xrealloc(rest, sizeof *rest * (size_t)rcap); }
+          rest[nr][0] = r->at[o[i].node]; rest[nr][1] = ci; rest[nr][2] = o[i].body; rest[nr][3] = -1; nr++;
+        }
+      }
+      continue;
+    }
+    if (no > ocap) {
+      ocap = no * 2 + 4;
+      own_bodies = sp_xrealloc(own_bodies, sizeof *own_bodies * (size_t)ocap);
+      own_nodes = sp_xrealloc(own_nodes, sizeof *own_nodes * (size_t)ocap);
+      oseqs = sp_xrealloc(oseqs, sizeof *oseqs * (size_t)ocap);
+      max_own = sp_xrealloc(max_own, sizeof *max_own * (size_t)ocap);
+      split = sp_xrealloc(split, sizeof *split * (size_t)ocap);
+    }
+    if (nmx > mcap) {
+      mcap = nmx * 2 + 4;
+      fseqs = sp_xrealloc(fseqs, sizeof *fseqs * (size_t)mcap);
+      fmxs = sp_xrealloc(fmxs, sizeof *fmxs * (size_t)mcap);
+    }
+    int noseq = 0;
+    for (int i = 0; i < no; i++) {
+      own_bodies[i] = o[i].body;
+      own_nodes[i][0] = o[i].node; own_nodes[i][1] = i;
+      int s = r->at[o[i].node];
+      if (s >= 0) oseqs[noseq++] = s;
+      max_own[i] = -1;
+      split[i] = 0;
+    }
+    if (no > 1) {
+      qsort(own_bodies, (size_t)no, sizeof *own_bodies, lr_int_cmp);
+      qsort(own_nodes, (size_t)no, sizeof *own_nodes, lr_pair_cmp);
+    }
+    if (noseq > 1) qsort(oseqs, (size_t)noseq, sizeof *oseqs, lr_int_cmp);
+    /* Precompute own-body max mixin sequences and foreign mixin sequences once
+       per class so checking interleaving for each opening is O(log(no + nmx)). */
+    int nfseq = 0, nfmx = 0, min_fseq = -1;
+    for (int j = 0; j < nmx; j++) {
+      if (mx[j].kind != LR_INCLUDE && mx[j].kind != LR_PREPEND) continue;
+      int os = r->at[mx[j].node];
+      if (no > 0) {
+        for (int p = lr_pair_lower(own_nodes, no, mx[j].open); p < no && own_nodes[p][0] == mx[j].open; p++) {
+          int oi = own_nodes[p][1];
+          if (os > max_own[oi]) max_own[oi] = os;
+        }
+      }
+      if (!nt_int(c->nt, mx[j].node, "mixin_by_record", 0)) continue;
+      int fb = lr_frame_body(c->nt, mx[j].open);
+      if (fb < 0 || (no > 0 && lr_has_int(own_bodies, no, fb))) continue;
+      if (os >= 0) {
+        fseqs[nfseq++] = os;
+        if (min_fseq < 0 || os < min_fseq) min_fseq = os;
+      }
+      if (elab_class_mixin_stmt_first(c, ci, mx[j].node) == j) {
+        fmxs[nfmx][0] = j; fmxs[nfmx][1] = fb; nfmx++;
+      }
+    }
+    if (nfseq > 1) qsort(fseqs, (size_t)nfseq, sizeof *fseqs, lr_int_cmp);
+    /* Determine which own bodies split before placing any unsplit body into v[]
+       vs rest[]. If an earlier own body splits (e.g. around a nested
+       `require_relative` that reopens the class with `< Object` and becomes `d`),
+       track `min_rest_seq` so later unsplit bodies stay in `rest[]` and `qsort`
+       preserves exact load order. */
+    int min_rest_seq = min_fseq, any_split = 0;
+    for (int i = 0; i < no; i++) {
+      int s_hdr = r->at[o[i].node];
+      if (s_hdr >= 0 && max_own[i] > s_hdr) {
+        int pos = lr_upper_bound(oseqs, noseq, s_hdr);
+        if (pos < noseq && oseqs[pos] < max_own[i]) split[i] = 1;
+        if (!split[i] && nfseq > 0) {
+          pos = lr_upper_bound(fseqs, nfseq, s_hdr);
+          if (pos < nfseq && fseqs[pos] < max_own[i]) split[i] = 1;
+        }
+      }
+      if (split[i]) {
+        any_split = 1;
+        if (min_rest_seq < 0 || s_hdr < min_rest_seq) min_rest_seq = s_hdr;
+      }
+    }
+    /* every class has its definition's body, an empty one too, also where
+       the record holds no opening of it (a class a pass makes). If a foreign
+       mixin or split own body runs ahead of an own body, place that body in
+       `rest` so `qsort` orders everything by exact load sequence. */
+    if (!own) v[k++] = (ElabBody){ ci, class_def_body(c->nt, dn), -1 };
+    for (int i = 0; i < no; i++) {
+      if (split[i]) continue;
+      int s_hdr = r->at[o[i].node];
+      if (i <= d && (min_rest_seq < 0 || s_hdr <= min_rest_seq)) {
+        v[k++] = (ElabBody){ ci, o[i].body, -1 };
+      } else {
+        if (nr >= rcap) { rcap = rcap * 2 + 4; rest = sp_xrealloc(rest, sizeof *rest * (size_t)rcap); }
+        rest[nr][0] = s_hdr; rest[nr][1] = ci; rest[nr][2] = o[i].body; rest[nr][3] = -1; nr++;
+      }
+    }
+    if (any_split) {
+      for (int j = 0; j < nmx; j++) {
+        if (mx[j].kind != LR_INCLUDE && mx[j].kind != LR_PREPEND) continue;
+        if (elab_class_mixin_stmt_first(c, ci, mx[j].node) != j) continue;
+        int os = r->at[mx[j].node];
+        for (int p = lr_pair_lower(own_nodes, no, mx[j].open); p < no && own_nodes[p][0] == mx[j].open; p++) {
+          int oi = own_nodes[p][1];
+          if (!split[oi]) continue;
+          int s_hdr = r->at[o[oi].node];
+          if (nr >= rcap) { rcap = rcap * 2 + 4; rest = sp_xrealloc(rest, sizeof *rest * (size_t)rcap); }
+          rest[nr][0] = os >= 0 ? os : s_hdr; rest[nr][1] = ci; rest[nr][2] = o[oi].body; rest[nr][3] = mx[j].node; nr++;
+        }
+      }
+    }
+    /* the frames whose `K.include M` or top-level `include M` the record takes
+       as K's (a statement marked mixin_by_record), each statement once at its
+       own load-order sequence point so interleaved mixins across files keep
+       exact CRuby order */
+    for (int i = 0; i < nfmx; i++) {
+      int j = fmxs[i][0], fb = fmxs[i][1];
       if (nr >= rcap) { rcap = rcap * 2 + 4; rest = sp_xrealloc(rest, sizeof *rest * (size_t)rcap); }
-      rest[nr][0] = r->at[mx[i].node]; rest[nr][1] = ci; rest[nr][2] = fb; nr++;
+      rest[nr][0] = r->at[mx[j].node]; rest[nr][1] = ci; rest[nr][2] = fb; rest[nr][3] = mx[j].node; nr++;
     }
   }
+  free(own_bodies); free(own_nodes); free(oseqs); free(max_own); free(split); free(fseqs); free(fmxs);
   qsort(rest, (size_t)nr, sizeof *rest, lr_body_cmp);
   if (k + nr > vcap) v = sp_xrealloc(v, sizeof *v * (size_t)(k + nr));
-  for (int i = 0; i < nr; i++) v[k++] = (ElabBody){ rest[i][1], rest[i][2] };
+  for (int i = 0; i < nr; i++) v[k++] = (ElabBody){ rest[i][1], rest[i][2], rest[i][3] };
   free(rest);
   *n = k;
   return v;
 }
 
+static void lr_mix_stmt_index(LrClass *k) {
+  if (k->mix_idx_n == k->nmix && k->mix_head) return;
+  int b = 16;
+  while (b < k->nmix * 2 && b < (1 << 24)) b <<= 1;
+  if (b != k->mix_buckets) {
+    free(k->mix_head);
+    k->mix_head = sp_xmalloc(sizeof(int) * (size_t)b);
+    k->mix_buckets = b;
+  }
+  for (int i = 0; i < b; i++) k->mix_head[i] = -1;
+  free(k->mix_next);
+  k->mix_next = k->nmix ? sp_xmalloc(sizeof(int) * (size_t)k->nmix) : NULL;
+  for (int i = k->nmix - 1; i >= 0; i--) {
+    unsigned h = ((unsigned)k->mix[i].node * 2654435761u) & (unsigned)(b - 1);
+    k->mix_next[i] = k->mix_head[h];
+    k->mix_head[h] = i;
+  }
+  k->mix_idx_n = k->nmix;
+}
+
+int elab_class_mixin_stmt_first(Compiler *c, int cls, int stmt) {
+  LrClass *k = c->lrec && c->lrec->recorded ? lr_class(c->lrec, cls) : NULL;
+  if (!k || k->nmix == 0 || stmt < 0) return -1;
+  lr_mix_stmt_index(k);
+  unsigned h = ((unsigned)stmt * 2654435761u) & (unsigned)(k->mix_buckets - 1);
+  for (int i = k->mix_head[h]; i >= 0; i = k->mix_next[i])
+    if (k->mix[i].node == stmt) return i;
+  return -1;
+}
+
+int elab_class_mixin_stmt_next(Compiler *c, int cls, int idx) {
+  LrClass *k = c->lrec && c->lrec->recorded ? lr_class(c->lrec, cls) : NULL;
+  if (!k || idx < 0 || idx >= k->nmix) return -1;
+  lr_mix_stmt_index(k);
+  int stmt = k->mix[idx].node;
+  for (int i = k->mix_next[idx]; i >= 0; i = k->mix_next[i])
+    if (k->mix[i].node == stmt) return i;
+  return -1;
+}
+
 /* The frame of class cls's record-taken mixins (mixin_by_record) whose
    statements are in list body, or -1 */
-int elab_foreign_mixin_open(Compiler *c, int cls, int body) {
+int elab_foreign_mixin_open(Compiler *c, int cls, int body, int only_stmt) {
   int nmx = 0;
   const LrMixin *mx = elab_class_mixins(c, cls, &nmx);
-  for (int i = 0; i < nmx; i++)
+  for (int i = only_stmt >= 0 ? elab_class_mixin_stmt_first(c, cls, only_stmt) : 0;
+       i >= 0 && i < nmx;
+       i = only_stmt >= 0 ? elab_class_mixin_stmt_next(c, cls, i) : i + 1)
     if (nt_int(c->nt, mx[i].node, "mixin_by_record", 0) && lr_frame_body(c->nt, mx[i].open) == body) return mx[i].open;
   return -1;
 }

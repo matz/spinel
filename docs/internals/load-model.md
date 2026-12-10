@@ -1231,7 +1231,7 @@ its later definitions (the raise rescued), one that calls back into code of
 another region before them, or an autoload of a constant already defined,
 which never loads its file. `--dump-load-graph` prints the
 files and what each require resolves to. What the load model does not
-compile it refuses by name (`prog_refuse_loads`, `prog_refuse_order`).
+compile it refuses by name (`prog_refuse_loads`).
 
 How the load stage's lowerings (`lower_run`, `src/analyze_lower.c`) and
 splices place the nodes they make in the record is described when that

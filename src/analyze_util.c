@@ -8400,9 +8400,10 @@ static int tio_body_has_ivar(const NodeTable *nt, int node) {
   return 0;
 }
 
-/* Is bare top-level `include M1, ...` in the entry file eligible to be treated
-   as `Object.include(M1, ...)`: program modules only, no un-rewritten ivars,
-   no `included`/`append_features` hook, and no `autoload` call in the program? */
+/* Is bare top-level `include M1, ...` in an unconditionally loaded file
+   eligible to be treated as `Object.include(M1, ...)`: program modules only,
+   no un-rewritten ivars, no `included`/`append_features` hook, and no
+   `autoload` call in the program? */
 int toplevel_include_object_eligible(Compiler *c, int st) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 ||

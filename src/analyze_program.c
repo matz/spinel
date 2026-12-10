@@ -20,8 +20,7 @@
        prog_top_seq): a load at the top level runs its file's top level there,
        once;
      - what the program refuses for now: a require that resolves to no file
-       at compile time, an autoload (prog_refuse_loads), and the statements the readers of the top level
-       in order would have to place across a load (prog_refuse_order). */
+       at compile time, or an autoload combination (prog_refuse_loads). */
 
 #include "analyze_internal.h"
 #include "builtin_names.h"
@@ -2293,21 +2292,4 @@ void prog_settle_files(Compiler *c) {
   for (int f = 1; f < n; f++) prog_stamp_deferred(c, f, state);
   free(state);
   free(seen); free(live); free(ok); free(nsite); free(site); free(at);
-}
-
-/* The statements a reader of the top level in order would have to place
-   across a load (part 3b), refused by name, asked once the builtins/ files'
-   modules are taken apart (desugar_builtins, desugar_builtin_scalar_defs):
-   `include` in a required file's top level. */
-void prog_refuse_order(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  for (int i = 0; i < nt_nroots(nt); i++) {
-    int st = prog_root_stmts(c, i), n = 0;
-    const int *v = st >= 0 ? nt_arr(nt, st, "body", &n) : NULL;
-    for (int k = 0; k < n; k++) {
-      int prep; const int *av;
-      if (i > 0 && mixin_stmt_args(nt, v[k], &prep, &av) >= 0 && !prep)
-        unsupported_feature(c, v[k], "load model: a top-level include in a required file, for now");
-    }
-  }
 }

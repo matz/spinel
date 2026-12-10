@@ -27797,9 +27797,14 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
     }
     if (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_FLOAT_RANGE ||
         rt == TY_STR_RANGE || (rt == TY_ENUMERATOR && !lazy_driven)) ok = 1;
-    /* a Range of objects: the walks that stop at the block's answer walk its
-       each by succ (desugar_obj_range_via_a leaves them off the member Array) */
-    else if (rt == TY_OBJ_RANGE && obj_range_stop_walk(nt, id)) ok = 1;
+    /* a Range of objects: the walks that stop at the block's answer (and
+       block-form `cycle`, which walks `each` directly so an endless range
+       stops on `break`) walk its `each` by succ (desugar_obj_range_via_a
+       leaves them off the member Array), and internal helper calls inside
+       a builtin copy (`__no_false`, `__nmin_cmp_fail`) ride their copy too */
+    else if (rt == TY_OBJ_RANGE &&
+             (obj_range_stop_walk(nt, id) || sp_streq(name, "cycle") ||
+              nt_int(nt, id, "enum_in_copy", -1) >= 0)) ok = 1;
     /* an empty `[]` / `{}` receiver has no type until its use decides one,
        and this is that use */
     else if (rt == TY_UNKNOWN && (nt_kind(nt, recv) == NK_ArrayNode || nt_kind(nt, recv) == NK_HashNode)) ok = 1;

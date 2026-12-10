@@ -21130,6 +21130,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     return 1;
   }
   if (ty_k == NK_GlobalVariableWriteNode || ty_k == NK_ConstantWriteNode) {
+    if (ty_k == NK_ConstantWriteNode && cg_const_node_pruned(id)) return 1;
     const char *nm = key_name(c, id);
     int isg = ty_k == NK_GlobalVariableWriteNode;
     const char *pfx = isg ? "gv" : "cst";
@@ -21267,6 +21268,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     return 1;
   }
   if (ty_k == NK_ConstantPathWriteNode) {
+    if (cg_const_node_pruned(id)) return 1;
     /* `Mod::X = v`: resolve the constant on the path target and assign. The
        constant must already be typed (registered by analysis), like the
        operator/or/and path-write forms. */

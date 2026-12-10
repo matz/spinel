@@ -9270,3 +9270,570 @@ void emit_chown_id(Compiler *c, int node, Buf *b) {
   emit_boxed(c, node, b);
   buf_printf(b, "; sp_poly_nil_p(_t%d) ? (sp_int)-1 : sp_poly_to_int_arg(_t%d); })", tv, tv);
 }
+
+/* ---- Pruning unread pure constant initializations (#10592) ----
+   A top-level or class/module-body constant assignment whose value is
+   provably pure (cannot raise, run user code, or trigger an autoload),
+   written once, in a dropped statement position, and never read or
+   introspected by any emitted code needs neither its runtime assignment,
+   nor its static slot / GC mark, nor the prologue features (regex, symbols,
+   poly/class renderers) its initializer alone would pull in. */
+static void cg_prune_consts_reset(void) {
+  free(g_cgp.pruned_consts); g_cgp.pruned_consts = NULL; g_cgp.pruned_consts_n = 0;
+  free(g_cgp.pruned_const_nodes); g_cgp.pruned_const_nodes = NULL; g_cgp.pruned_const_nodes_n = 0;
+  g_cgp.pruned_const_any = 0;
+}
+
+int cg_const_pruned(const Compiler *c, int ci) {
+  (void)c;
+  return g_cgp.pruned_consts && ci >= 0 && ci < g_cgp.pruned_consts_n && g_cgp.pruned_consts[ci] != 0;
+}
+
+int cg_const_node_pruned(int id) {
+  return g_cgp.pruned_const_nodes && id >= 0 && id < g_cgp.pruned_const_nodes_n && g_cgp.pruned_const_nodes[id] != 0;
+}
+
+int cg_node_only_pruned_const_val(const Compiler *c, int id) {
+  if (!g_cgp.pruned_const_any || id < 0) return 0;
+  const NodeTable *nt = c->nt;
+  for (int depth = 0; depth < 32 && id >= 0; depth++) {
+    if (cg_const_node_pruned(id)) return 1;
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_StatementsNode) {
+      int n = 0; const int *v = nt_arr(nt, id, "body", &n);
+      if (n <= 0) return 0;
+      id = v[n - 1];
+      continue;
+    }
+    if (k == NK_ClassNode || k == NK_ModuleNode) {
+      id = nt_ref(nt, id, "body");
+      continue;
+    }
+    return 0;
+  }
+  return 0;
+}
+
+int cg_has_pruned_consts(void) {
+  return g_cgp.pruned_const_any != 0;
+}
+
+static int cp_scope_unemitted(Compiler *c, int id) {
+  int si = id >= 0 && id < c->node_cap ? c->nscope[id] : 0;
+  const Scope *sc = si > 0 && si < c->nscopes ? &c->scopes[si] : NULL;
+  return sc && sc->def_node >= 0 && sc->name && !iter_scope_emitted(c, si);
+}
+
+static int cp_is_const_reflect_name(const char *nm) {
+  return nm && (is_const_query_name(nm) || is_constants_list_name(nm) ||
+                is_const_set_name(nm) || is_remove_const_name(nm) ||
+                is_autoload_query_name(nm) || is_code_eval_name(nm) || is_local_reflection(nm));
+}
+
+/* Any emitted reflection, dynamic eval/send, ObjectSpace, const_added hook,
+   or C extension can observe constants or allocated literals dynamically. */
+static int cp_program_has_const_reflection(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (c->n_cext_extensions > 0) return 1;
+  if (an_user_method_kinds(c, "const_added")) return 1;
+  NT_FOREACH_KIND(nt, NK_DefNode, id) {
+    const char *dn = nt_str(nt, id, "name");
+    if (dn && is_const_added_name(dn)) return 1;
+  }
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_NONE || cp_scope_unemitted(c, id)) continue;
+    if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) {
+      if (is_object_space_name(key_name(c, id)) || is_object_space_name(nt_str(nt, id, "name"))) return 1;
+    }
+    else if (k == NK_SuperNode || k == NK_ForwardingSuperNode) {
+      int si = id < c->node_cap ? c->nscope[id] : 0;
+      const char *sn = si > 0 && si < c->nscopes ? c->scopes[si].name : NULL;
+      if (cp_is_const_reflect_name(sn)) return 1;
+    }
+    else if (k == NK_CallNode) {
+      const char *nm = nt_str(nt, id, "name");
+      if (!nm) continue;
+      if (is_const_query_name(nm) || is_constants_list_name(nm) ||
+          is_const_set_name(nm) || is_remove_const_name(nm) ||
+          is_autoload_query_name(nm) || is_local_reflection(nm))
+        return 1;
+      if (is_class_eval_text_name(nm) || is_instance_eval_family(nm)) {
+        int ac = 0;
+        call_args(nt, id, &ac);
+        if (nt_ref(nt, id, "block") < 0 || ac > 0) return 1;
+      }
+      else if (is_code_eval_name(nm)) return 1;
+      if (is_send_family(nm)) {
+        const char *sn = call_sent_name(nt, id, NULL);
+        if (!sn || cp_is_const_reflect_name(sn)) return 1;
+      }
+      if (is_method_object_maker(nm)) {
+        int ac = 0;
+        const int *av = call_args(nt, id, &ac);
+        if (ac >= 1 && av && av[0] >= 0) {
+          NodeKind ak = nt_kind(nt, av[0]);
+          const char *an = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") :
+                           ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+          if (!an || cp_is_const_reflect_name(an)) return 1;
+        }
+      }
+    }
+  }
+  return 0;
+}
+
+/* Strictly an unconditional statement in a file top level or a class/module
+   body chain reaching a file's ProgramNode: never inside a branch, loop,
+   method, block, singleton class, or value-returning expression. */
+static int cp_write_in_dropped_top_or_body(const NodeTable *nt, const int *par, int w) {
+  int cur = w;
+  for (int depth = 0; depth < 64; depth++) {
+    int st = cur >= 0 && cur < nt->count ? par[cur] : -1;
+    if (st < 0 || nt_kind(nt, st) != NK_StatementsNode) return 0;
+    int gp = par[st];
+    if (gp < 0) return 0;
+    NodeKind gk = nt_kind(nt, gp);
+    if (gk == NK_ProgramNode) return 1;
+    if ((gk == NK_ClassNode || gk == NK_ModuleNode) && nt_ref(nt, gp, "body") == st) {
+      cur = gp;
+      continue;
+    }
+    return 0;
+  }
+  return 0;
+}
+
+static int cp_const_index(const Compiler *c, const LocalVar *lv) {
+  if (!lv || !c->consts || lv < c->consts || lv >= c->consts + c->nconsts) return -1;
+  return (int)(lv - c->consts);
+}
+
+static int cp_write_const_index(Compiler *c, int id) {
+  HolderRef h;
+  if (holder_of_node_slot(c, id, &h) && h.kind == HK_CONST) {
+    int ci = cp_const_index(c, h.lv);
+    if (ci >= 0) return ci;
+  }
+  NodeKind k = nt_kind(c->nt, id);
+  int kn = (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode ||
+            k == NK_ConstantPathAndWriteNode || k == NK_ConstantPathOperatorWriteNode)
+           ? nt_ref(c->nt, id, "target") : id;
+  const char *ck = kn >= 0 ? const_key_at(c, kn) : NULL;
+  return ck ? cp_const_index(c, comp_const(c, ck)) : -1;
+}
+
+static int cp_builtin_method_unmodified(Compiler *c, int site, const char *cls, const char *nm) {
+  return cls && nm && cplan_builtin_reopen_def(c, site, cls, nm, NULL) == -1;
+}
+
+static const char *cp_builtin_class_of_ty(TyKind t) {
+  switch (t) {
+    case TY_INT: return "Integer";
+    case TY_FLOAT: return "Float";
+    case TY_STRING: return "String";
+    case TY_SYMBOL: return "Symbol";
+    case TY_BOOL: return NULL;
+    case TY_NIL: return "NilClass";
+    case TY_RANGE: case TY_FLOAT_RANGE: case TY_STR_RANGE: case TY_OBJ_RANGE: return "Range";
+    case TY_REGEX: return "Regexp";
+    case TY_RATIONAL: return "Rational";
+    case TY_COMPLEX: return "Complex";
+    default:
+      if (ty_is_array(t) || ty_is_obj_array(t)) return "Array";
+      if (ty_is_hash(t)) return "Hash";
+      return NULL;
+  }
+}
+
+static const char *cp_builtin_class_of_node(Compiler *c, int id) {
+  if (id < 0) return NULL;
+  switch (nt_kind(c->nt, id)) {
+    case NK_IntegerNode: return "Integer";
+    case NK_FloatNode: return "Float";
+    case NK_StringNode: return "String";
+    case NK_SymbolNode: return "Symbol";
+    case NK_TrueNode: return "TrueClass";
+    case NK_FalseNode: return "FalseClass";
+    case NK_NilNode: return "NilClass";
+    case NK_RationalNode: return "Rational";
+    case NK_ImaginaryNode: return "Complex";
+    case NK_RegularExpressionNode: return "Regexp";
+    case NK_ArrayNode: return "Array";
+    case NK_HashNode: return "Hash";
+    case NK_RangeNode: return "Range";
+    default:
+      return cp_builtin_class_of_ty(repr_as_ty(c, id));
+  }
+}
+
+/* Is p a static, already-defined class/module path with no autoload and no
+   pending presence flag (so reading p cannot raise or load anything)? */
+static int cp_static_class_path_pure(Compiler *c, int p, int depth) {
+  const NodeTable *nt = c->nt;
+  if (depth > 32) return 0;
+  if (p < 0) return 1;
+  NodeKind k = nt_kind(nt, p);
+  if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) return 0;
+  if (elab_autoload_read(c, p)) return 0;
+  if (k == NK_ConstantPathNode && !cp_static_class_path_pure(c, nt_ref(nt, p, "parent"), depth + 1))
+    return 0;
+  int ci = const_node_class_index(c, p);
+  if (ci >= 0) {
+    if (an_class_needs_presence(c, ci) || an_class_presence_is_read(c, ci)) return 0;
+    if (c->classes[ci].is_builtin_const) return 1;
+    int def = c->classes[ci].def_node;
+    return def >= 0 && elab_cmp(elab_point_of(c, def), elab_point_from(c, p)) == PROG_BEFORE;
+  }
+  if (k == NK_ConstantReadNode) {
+    const char *nm = nt_str(nt, p, "name");
+    return nm && (is_builtin_class_name(nm) || is_builtin_module_name(nm));
+  }
+  return 0;
+}
+
+static int cp_is_wellknown_float_or_math_const(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_ConstantPathNode || elab_autoload_read(c, id)) return 0;
+  if (comp_const_at(c, id)) return 0;
+  int par = nt_ref(nt, id, "parent");
+  if (par < 0 || nt_kind(nt, par) != NK_ConstantReadNode || elab_autoload_read(c, par)) return 0;
+  int pci = const_node_class_index(c, par);
+  if (pci >= 0 && !(c->classes[pci].enclosing_class < 0 &&
+                    (c->classes[pci].is_builtin_const || is_builtin_reopen(c->classes[pci].name))))
+    return 0;
+  return is_pure_numeric_const(nt_str(nt, par, "name"), nt_str(nt, id, "name"));
+}
+
+static int cp_expr_is_pure(Compiler *c, int id, int depth);
+
+static int cp_hash_key_pure(Compiler *c, int id, int site, int depth) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || depth > 64) return 0;
+  const char *cls = NULL;
+  switch (nt_kind(nt, id)) {
+    case NK_StringNode: cls = "String"; break;
+    case NK_SymbolNode: cls = "Symbol"; break;
+    case NK_IntegerNode: cls = "Integer"; break;
+    case NK_FloatNode: cls = "Float"; break;
+    case NK_TrueNode: cls = "TrueClass"; break;
+    case NK_FalseNode: cls = "FalseClass"; break;
+    case NK_NilNode: cls = "NilClass"; break;
+    case NK_RegularExpressionNode:
+      if (!cp_expr_is_pure(c, id, depth + 1)) return 0;
+      cls = "Regexp";
+      break;
+    case NK_ConstantReadNode:
+    case NK_ConstantPathNode: {
+      if (!cp_expr_is_pure(c, id, depth + 1)) return 0;
+      TyKind t = repr_as_ty(c, id);
+      if (t == TY_BOOL)
+        return cp_builtin_method_unmodified(c, site, "TrueClass", "hash") &&
+               cp_builtin_method_unmodified(c, site, "TrueClass", "eql?") &&
+               cp_builtin_method_unmodified(c, site, "FalseClass", "hash") &&
+               cp_builtin_method_unmodified(c, site, "FalseClass", "eql?");
+      cls = (t == TY_STRING || t == TY_SYMBOL || t == TY_INT || t == TY_FLOAT || t == TY_NIL || t == TY_REGEX)
+            ? cp_builtin_class_of_ty(t) : NULL;
+      break;
+    }
+    default:
+      return 0;
+  }
+  return cls && cp_builtin_method_unmodified(c, site, cls, "hash") &&
+         cp_builtin_method_unmodified(c, site, cls, "eql?");
+}
+
+/* Strictly sound purity predicate for constant initializers: returns 1 only
+   when evaluating `id` cannot raise, cannot run user code, cannot mutate
+   external state, and cannot trigger an autoload. */
+static int cp_expr_is_pure(Compiler *c, int id, int depth) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || depth > 64) return 0;
+  switch (nt_kind(nt, id)) {
+    case NK_IntegerNode:
+    case NK_FloatNode:
+    case NK_TrueNode:
+    case NK_FalseNode:
+    case NK_NilNode:
+    case NK_StringNode:
+    case NK_SymbolNode:
+    case NK_RationalNode:
+    case NK_ImaginaryNode:
+      return 1;
+    case NK_RegularExpressionNode: {
+      const char *src = nt_str(nt, id, "unescaped");
+      if (!src) return 0;
+      int flg = re_engine_flags(nt_regexp_opts(nt, id));
+      return sp_re_literal_error(src, (int)strlen(src), flg) == NULL;
+    }
+    case NK_ParenthesesNode: {
+      int body = nt_ref(nt, id, "body");
+      if (body < 0) return 1;
+      if (nt_kind(nt, body) != NK_StatementsNode) return cp_expr_is_pure(c, body, depth + 1);
+      int n = 0; const int *st = nt_arr(nt, body, "body", &n);
+      for (int i = 0; i < n; i++) if (!cp_expr_is_pure(c, st[i], depth + 1)) return 0;
+      return 1;
+    }
+    case NK_ArrayNode: {
+      int n = 0; const int *els = nt_arr(nt, id, "elements", &n);
+      for (int i = 0; i < n; i++) {
+        if (els[i] < 0 || nt_kind(nt, els[i]) == NK_SplatNode) return 0;
+        if (!cp_expr_is_pure(c, els[i], depth + 1)) return 0;
+      }
+      return 1;
+    }
+    case NK_HashNode: {
+      int n = 0; const int *els = nt_arr(nt, id, "elements", &n);
+      for (int i = 0; i < n; i++) {
+        if (els[i] < 0 || nt_kind(nt, els[i]) != NK_AssocNode) return 0;
+        if (!cp_hash_key_pure(c, nt_ref(nt, els[i], "key"), els[i], depth + 1)) return 0;
+        if (!cp_expr_is_pure(c, nt_ref(nt, els[i], "value"), depth + 1)) return 0;
+      }
+      return 1;
+    }
+    case NK_RangeNode: {
+      int l = nt_ref(nt, id, "left"), r = nt_ref(nt, id, "right");
+      if (l >= 0 && !cp_expr_is_pure(c, l, depth + 1)) return 0;
+      if (r >= 0 && !cp_expr_is_pure(c, r, depth + 1)) return 0;
+      if (l >= 0 && r >= 0) {
+        NodeKind lk = nt_kind(nt, l), rk = nt_kind(nt, r);
+        if (lk != rk) return 0;
+        const char *cls = lk == NK_IntegerNode ? "Integer" :
+                          lk == NK_FloatNode   ? "Float" :
+                          lk == NK_StringNode  ? "String" : NULL;
+        if (!cls || !cp_builtin_method_unmodified(c, id, cls, "<=>")) return 0;
+      }
+      return 1;
+    }
+    case NK_ConstantReadNode:
+    case NK_ConstantPathNode: {
+      if (elab_autoload_read(c, id)) return 0;
+      if (cp_is_wellknown_float_or_math_const(c, id)) return 1;
+      if (nt_kind(nt, id) == NK_ConstantPathNode) {
+        int par = nt_ref(nt, id, "parent");
+        if (par >= 0 && !cp_static_class_path_pure(c, par, 0)) return 0;
+        if (par >= 0 && const_path_on_class_value(c, id, repr_as_ty(c, par))) return 0;
+      }
+      HolderRef h;
+      if (holder_of_node_slot(c, id, &h) && h.kind == HK_CONST && h.lv) {
+        LocalVar *lv = h.lv;
+        return !const_has_flag(lv) && lv->type != TY_UNKNOWN && lv->type != TY_VOID &&
+               !lv->init_guarded && an_const_read_finds(c, id, lv->name);
+      }
+      return cp_static_class_path_pure(c, id, 0);
+    }
+    case NK_CallNode: {
+      if (nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) return 0;
+      int recv = nt_ref(nt, id, "receiver");
+      const char *nm = nt_str(nt, id, "name");
+      if (recv < 0 || !nm) return 0;
+      int argc = 0; const int *argv = call_args(nt, id, &argc);
+      if (argc == 0 && is_freeze_name(nm)) {
+        if (!cp_expr_is_pure(c, recv, depth + 1)) return 0;
+        const char *rcls = cp_builtin_class_of_node(c, recv);
+        if (!rcls) {
+          if (repr_as_ty(c, recv) == TY_BOOL)
+            return cplan_builtin_call(c, id) ||
+                   (cp_builtin_method_unmodified(c, id, "TrueClass", "freeze") &&
+                    cp_builtin_method_unmodified(c, id, "FalseClass", "freeze"));
+          return 0;
+        }
+        return cplan_builtin_call(c, id) || cp_builtin_method_unmodified(c, id, rcls, "freeze");
+      }
+      if (argc == 0 && is_unary_sign(nm)) {
+        if (!cp_expr_is_pure(c, recv, depth + 1)) return 0;
+        TyKind rt = repr_as_ty(c, recv);
+        if (rt == TY_FLOAT)
+          return cplan_builtin_call(c, id) || cp_builtin_method_unmodified(c, id, "Float", nm);
+        if (rt == TY_INT && !g_no_bigint)
+          return cplan_builtin_call(c, id) || cp_builtin_method_unmodified(c, id, "Integer", nm);
+        if (!is_unary_minus(nm) && nt_kind(nt, recv) == NK_StringNode)
+          return cplan_builtin_call(c, id) || cp_builtin_method_unmodified(c, id, "String", "+@");
+        return 0;
+      }
+      if (argc == 1 && argv && is_add_sub_mul(nm)) {
+        int a0 = argv[0];
+        if (a0 < 0) return 0;
+        if (nt_kind(nt, recv) == NK_IntegerNode && nt_kind(nt, a0) == NK_IntegerNode &&
+            !nt_str(nt, recv, "bigval") && !nt_str(nt, a0, "bigval")) {
+          long long lv = (long long)nt_int(nt, recv, "value", 0);
+          long long rv = (long long)nt_int(nt, a0, "value", 0);
+          if (lv >= -1000000000LL && lv <= 1000000000LL && rv >= -1000000000LL && rv <= 1000000000LL)
+            return cplan_builtin_call(c, id) || cp_builtin_method_unmodified(c, id, "Integer", nm);
+        }
+        if (nt_kind(nt, recv) == NK_FloatNode && nt_kind(nt, a0) == NK_FloatNode)
+          return cplan_builtin_call(c, id) || cp_builtin_method_unmodified(c, id, "Float", nm);
+      }
+      return 0;
+    }
+    default:
+      return 0;
+  }
+}
+
+static void cp_mark_subtree(const NodeTable *nt, int root, unsigned char *m, int depth) {
+  if (root < 0 || root >= nt->count || depth > 200 || m[root]) return;
+  m[root] = 1;
+  for (int i = 0, nr = nt_num_refs(nt, root); i < nr; i++)
+    cp_mark_subtree(nt, nt_ref_at(nt, root, i), m, depth + 1);
+  for (int i = 0, na = nt_num_arrs(nt, root); i < na; i++) {
+    int an = 0; const int *ids = nt_arr_at(nt, root, i, &an);
+    for (int j = 0; j < an; j++) cp_mark_subtree(nt, ids[j], m, depth + 1);
+  }
+}
+
+static void cp_mark_leaf_live(const Compiler *c, const char *leaf, unsigned char *pruned, int *changed) {
+  if (!leaf) return;
+  for (int j = 0; j < c->nconsts; j++) {
+    if (!pruned[j]) continue;
+    const char *lf = const_key_leaf(c->consts[j].name);
+    if (lf && sp_streq(lf, leaf)) { pruned[j] = 0; *changed = 1; }
+  }
+}
+
+static void cp_run_live_fixpoint(Compiler *c, const int *par, const int *write_node,
+                                 unsigned char *pruned, unsigned char *skip) {
+  const NodeTable *nt = c->nt;
+  int nc = c->nconsts, nn = nt->count;
+  for (;;) {
+    memset(skip, 0, (size_t)nn);
+    for (int i = 0; i < nc; i++)
+      if (pruned[i] && write_node[i] >= 0) cp_mark_subtree(nt, write_node[i], skip, 0);
+    int changed = 0;
+    for (int id = 0; id < nn; id++) {
+      NodeKind k = nt_kind(nt, id);
+      if ((k != NK_ConstantReadNode && k != NK_ConstantPathNode) || skip[id] || cp_scope_unemitted(c, id))
+        continue;
+      int p = par[id];
+      if (p >= 0) {
+        NodeKind pk = nt_kind(nt, p);
+        if ((pk == NK_ConstantPathWriteNode || pk == NK_ConstantPathOrWriteNode ||
+             pk == NK_ConstantPathAndWriteNode || pk == NK_ConstantPathOperatorWriteNode) &&
+            nt_ref(nt, p, "target") == id)
+          continue;
+        if (nt_is_class_or_mod_kind(pk) && nt_ref(nt, p, "constant_path") == id)
+          continue;
+      }
+      int hit = 0;
+      HolderRef h;
+      if (holder_of_node_slot(c, id, &h) && h.kind == HK_CONST) {
+        int ci = cp_const_index(c, h.lv);
+        if (ci >= 0) { hit = 1; if (pruned[ci]) { pruned[ci] = 0; changed = 1; } }
+      }
+      int ci2 = cp_const_index(c, comp_const_at(c, id));
+      if (ci2 >= 0) { hit = 1; if (pruned[ci2]) { pruned[ci2] = 0; changed = 1; } }
+      const char *ck = const_key_at(c, id);
+      int ci3 = ck ? cp_const_index(c, comp_const(c, ck)) : -1;
+      if (ci3 >= 0) { hit = 1; if (pruned[ci3]) { pruned[ci3] = 0; changed = 1; } }
+      if (k == NK_ConstantPathNode) {
+        int par_id = nt_ref(nt, id, "parent");
+        int dyn = par_id >= 0 && (!nt_is_const_ref_kind(nt_kind(nt, par_id)) ||
+                                  const_path_on_class_value(c, id, repr_as_ty(c, par_id)));
+        if (dyn || (!hit && const_node_class_index(c, id) < 0))
+          cp_mark_leaf_live(c, nt_str(nt, id, "name"), pruned, &changed);
+      }
+      else if (!hit && const_node_class_index(c, id) < 0) {
+        const char *nm = nt_str(nt, id, "name");
+        if (nm && !is_builtin_class_name(nm) && !is_builtin_module_name(nm) && !comp_is_wellknown_const(nm))
+          cp_mark_leaf_live(c, nm, pruned, &changed);
+      }
+    }
+    if (!changed) break;
+  }
+}
+
+void cg_prune_unread_pure_consts(Compiler *c) {
+  cg_prune_consts_reset();
+  if (!c || c->nconsts <= 0 || !c->nt || c->nt->count <= 0) return;
+  if (cp_program_has_const_reflection(c)) return;
+  const NodeTable *nt = c->nt;
+  int nc = c->nconsts, nn = nt->count;
+  const int *par = comp_parent_map(c);
+  int *write_count = sp_xcalloc((size_t)nc, sizeof(int));
+  int *write_node = sp_xmalloc(sizeof(int) * (size_t)nc);
+  unsigned char *non_plain = sp_xcalloc((size_t)nc, 1);
+  for (int i = 0; i < nc; i++) write_node[i] = -1;
+  for (int id = 0; id < nn; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode) {
+      int ci = cp_write_const_index(c, id);
+      if (ci >= 0) { write_count[ci]++; write_node[ci] = id; }
+      else {
+        int kn = k == NK_ConstantPathWriteNode ? nt_ref(nt, id, "target") : id;
+        const char *leaf = kn >= 0 ? nt_str(nt, kn, "name") : NULL;
+        for (int j = 0; leaf && j < nc; j++) {
+          const char *lf = const_key_leaf(c->consts[j].name);
+          if (lf && sp_streq(lf, leaf)) non_plain[j] = 1;
+        }
+      }
+    }
+    else if (k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
+             k == NK_ConstantOperatorWriteNode || k == NK_ConstantPathOrWriteNode ||
+             k == NK_ConstantPathAndWriteNode || k == NK_ConstantPathOperatorWriteNode ||
+             k == NK_ConstantTargetNode || k == NK_ConstantPathTargetNode) {
+      int ci = cp_write_const_index(c, id);
+      if (ci >= 0) { write_count[ci]++; non_plain[ci] = 1; }
+      else {
+        int kn = (k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
+                  k == NK_ConstantPathOperatorWriteNode) ? nt_ref(nt, id, "target") : id;
+        const char *leaf = kn >= 0 ? nt_str(nt, kn, "name") : NULL;
+        for (int j = 0; leaf && j < nc; j++) {
+          const char *lf = const_key_leaf(c->consts[j].name);
+          if (lf && sp_streq(lf, leaf)) non_plain[j] = 1;
+        }
+      }
+    }
+  }
+  unsigned char *pruned = sp_xcalloc((size_t)nc, 1);
+  int any_cand = 0;
+  for (int i = 0; i < nc; i++) {
+    LocalVar *lv = &c->consts[i];
+    int w = write_node[i];
+    if (write_count[i] != 1 || non_plain[i] || w < 0) continue;
+    if (cp_scope_unemitted(c, w)) continue;
+    if (lv->type == TY_UNKNOWN || lv->type == TY_CLASS || lv->type == TY_VOID || lv->init_guarded) continue;
+    if (elab_builder_class(c, w) >= 0 || comp_class_of_def(c, w) >= 0 || comp_class_c_name_exists(c, lv->name)) continue;
+    if (comp_is_wellknown_const(lv->name) || is_builtin_class_name(lv->name) || is_builtin_module_name(lv->name)) continue;
+    if (!cp_write_in_dropped_top_or_body(nt, par, w)) continue;
+    if (nt_kind(nt, w) == NK_ConstantPathWriteNode) {
+      int tgt = nt_ref(nt, w, "target");
+      int crecv = tgt >= 0 ? nt_ref(nt, tgt, "parent") : -1;
+      if (crecv >= 0 && !cp_static_class_path_pure(c, crecv, 0)) continue;
+    }
+    if (!cp_expr_is_pure(c, nt_ref(nt, w, "value"), 0)) continue;
+    pruned[i] = 1;
+    any_cand = 1;
+  }
+  if (any_cand) {
+    unsigned char *skip = sp_xcalloc((size_t)nn, 1);
+    cp_run_live_fixpoint(c, par, write_node, pruned, skip);
+    if (g_decide_on) {
+      int dropped_dec = 0;
+      for (int i = 0; i < nc; i++)
+        if (pruned[i] && !decide_node(nt, write_node[i], "const-prune", c->consts[i].name)) {
+          pruned[i] = 0;
+          dropped_dec = 1;
+        }
+      if (dropped_dec) cp_run_live_fixpoint(c, par, write_node, pruned, skip);
+    }
+    memset(skip, 0, (size_t)nn);
+    for (int i = 0; i < nc; i++)
+      if (pruned[i] && write_node[i] >= 0) {
+        cp_mark_subtree(nt, write_node[i], skip, 0);
+        g_cgp.pruned_const_any = 1;
+      }
+    if (g_cgp.pruned_const_any) {
+      g_cgp.pruned_consts = pruned;
+      g_cgp.pruned_consts_n = nc;
+      g_cgp.pruned_const_nodes = skip;
+      g_cgp.pruned_const_nodes_n = nn;
+      pruned = NULL;
+      skip = NULL;
+    }
+    free(skip);
+  }
+  free(pruned);
+  free(write_count);
+  free(write_node);
+  free(non_plain);
+}

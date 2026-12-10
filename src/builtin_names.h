@@ -989,4 +989,6 @@ const char *allocator_undefined_class_at(int i);
 const char *builtin_enumerator_flag_field(const char *cls);
 int is_forwardable_mod_name(const char *n);
 int is_forwardable_reserved_name(const char *n);
+int is_object_space_name(const char *n);
+int is_pure_numeric_const(const char *mod, const char *name);
 #endif

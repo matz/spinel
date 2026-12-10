@@ -5314,3 +5314,17 @@ int core_bit_of_vis(int vis) {
 int core_method_undefined(const char *cls, const char *m) {
   return cls && m && core_own_vis(cls, strlen(cls), m, NULL) == CORE_VIS_UNDEF;
 }
+
+int is_object_space_name(const char *n) {
+  return n && sp_streq(n, "ObjectSpace");
+}
+
+int is_pure_numeric_const(const char *mod, const char *name) {
+  if (!mod || !name) return 0;
+  if (sp_streq(mod, "Float"))
+    return sp_streq(name, "INFINITY") || sp_streq(name, "NAN") || sp_streq(name, "MAX") ||
+           sp_streq(name, "MIN") || sp_streq(name, "EPSILON");
+  if (sp_streq(mod, "Math"))
+    return sp_streq(name, "PI") || sp_streq(name, "E");
+  return 0;
+}

@@ -1307,9 +1307,13 @@ typedef struct {
   int gen_obj_hash, gen_obj_to_json, gen_obj_to_h, gen_obj_struct_values;
   int gen_cls_answers, gen_obj_with, gen_obj_hashkey, gen_obj_valeq;
   int re_init_needed, exc_reinit_hook;
+  unsigned char *pruned_consts, *pruned_const_nodes;
+  int pruned_consts_n, pruned_const_nodes_n, pruned_const_any;
 } CgProgFlags;
 extern CgProgFlags g_cgp;
 static inline void cg_prog_flags_reset(void) {
+  free(g_cgp.pruned_consts);
+  free(g_cgp.pruned_const_nodes);
   memset(&g_cgp, 0, sizeof g_cgp);
   g_cgp.tu_poly_values = 1;
 }
@@ -3899,6 +3903,12 @@ void emit_method_signature(Compiler *c, Scope *s, Buf *b);
 void emit_method_entry_args(Compiler *c, Scope *s, Buf *args);
 void emit_method_self_ctype(Compiler *c, const Scope *s, Buf *b);   /* instance method s's self type, as its signature spells it before `self` */
 int iter_scope_emitted(Compiler *c, int s);   /* scope s is written out: reached, or a proc-form clone emission writes (codegen.c) */
+/* Prune unread pure constant initializations before feature scans and emission (#10592, codegen_util.c). */
+void cg_prune_unread_pure_consts(Compiler *c);
+int cg_const_pruned(const Compiler *c, int ci);
+int cg_const_node_pruned(int id);
+int cg_node_only_pruned_const_val(const Compiler *c, int id);
+int cg_has_pruned_consts(void);
 int conv_reads_shared_storage(Compiler *c, int node);
 int emit_array_into_poly_slot(Compiler *c, TyKind slot, int v, Buf *b);
 void proc_collect_used(Compiler *c, int id, NameSet *out);

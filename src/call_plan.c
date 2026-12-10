@@ -12088,6 +12088,11 @@ int cplan_builtin_method_vis(Compiler *c, int node, int ci, const char *cls, con
                              builtin_core_class_slot(bo) == CORE_BASIC_OBJECT) &&
       (ki ? !comp_class_is_module(c, (ClassInfo *)ki) && !class_is_blank_slate(c, ci) && ci != comp_core_class(c, CORE_BASIC_OBJECT)
           : cls && !is_builtin_module_name(cls) && builtin_core_class_slot(cls) != CORE_BASIC_OBJECT)) {
+    /* (a reopened Kernel's def, hoisted to main, at the visibility its own versions give it: Kernel's method) */
+    if (cplan_kernel_def(c, m) && oc >= 0 && call_target(c, -1, oc, m, CT_OWN, NULL) >= 0) {
+      int kv = node >= 0 ? elab_kernel_def_vis_at(c, node, m) : -1;
+      return core_bit_of_vis(kv >= 0 ? kv : cplan_program_method_vis(c, node, oc, m, 0));
+    }
     mv = node >= 0 ? elab_main_method_vis_at(c, node, m) : -1;
     if (mv < 0) { int tv = cplan_top_def_vis(c, node, m); mv = tv >= 0 ? core_bit_of_vis(tv) : -1; }
     if (mv > 0) return mv;

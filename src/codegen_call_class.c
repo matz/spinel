@@ -1742,6 +1742,11 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       cplan_presence_list_free(&pl);
       if (pa) return 1;
       int found = pk != PR_ABSENT && pr.table;
+      /* (a reopened Kernel's def, hoisted into Object's table, is no method of Object's own) */
+      if (found && !inherit && ci == comp_core_class(c, CORE_OBJECT) && cplan_kernel_def(c, qm)) {
+        buf_puts(b, "0");
+        return 1;
+      }
       /* a name the program's defs leave open is answered by CRuby's own
          methods of the builtin classes and modules above the class, Object
          and Kernel among them (#2673); one the table does not hold is
@@ -8260,8 +8265,11 @@ static int refl_md_kernel_module_rows(Compiler *c, int kci, char **names, int nn
   return n;
 }
 /* main's defs (a top-level def, Object's own method) the family's callers name by a literal, with the visibility
-   main's record gives each where its callers run (in td's show), where they all agree on one */
-static void refl_md_top_defs(Compiler *c, ReflNames *td) {
+   main's record gives each where its callers run (in td's show), where they all agree on one; with kernel, a
+   reopened Kernel's defs instead (desugar_kernel_reopen hoists them to main), Kernel's methods, at the visibility
+   their own versions give them there (elab_kernel_def_vis_at) */
+static void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td) {
+  int oc = comp_core_class(c, CORE_OBJECT);
   const NodeTable *nt = c->nt;
   memset(td, 0, sizeof *td);
   ReflNames off = {0};   /* (names whose callers disagree, or that the record cannot tell) */
@@ -8271,9 +8279,14 @@ static void refl_md_top_defs(Compiler *c, ReflNames *td) {
     int an; const int *av = nt_call_args(nt, id, &an);
     if (an < 1 || !av || nt_kind(nt, av[0]) != NK_SymbolNode) continue;
     const char *qm = nt_str(nt, av[0], "value");
-    /* (a reopened Kernel's def, which desugar_kernel_reopen hoists to main, is Kernel's: its rows answer it) */
-    if (!qm || refl_names_has(&off, qm) || cplan_kernel_def(c, qm) || call_target(c, -1, -1, qm, CT_TOP, NULL) < 0) continue;
-    int v = elab_main_method_vis_at(c, id, qm);
+    if (!qm || refl_names_has(&off, qm) || !cplan_kernel_def(c, qm) != !kernel || call_target(c, -1, -1, qm, CT_TOP, NULL) < 0) continue;
+    int v = -1;
+    if (!kernel) v = elab_main_method_vis_at(c, id, qm);
+    else {
+      int kv = elab_kernel_def_vis_at(c, id, qm);
+      if (kv < 0 && oc >= 0 && call_target(c, -1, oc, qm, CT_OWN, NULL) >= 0) kv = cplan_program_method_vis(c, id, oc, qm, 0);
+      v = kv >= 0 ? core_bit_of_vis(kv) : -1;
+    }
     int i = 0;
     while (i < td->n && !sp_streq(td->v[i], qm)) i++;
     if (v <= 0 || (i < td->n && td->show[i] != v)) {
@@ -8292,7 +8305,8 @@ static int refl_md_top_def_rows(const ReflNames *td, int yes, Buf *rows) {
   for (int i = 0; i < td->n; i++) {
     if (!td->show[i]) continue;
     n++;
-    buf_puts(rows, yes ? "  if (inherit && !strcmp(name, \"" : "      if (!strcmp(name, \"");
+    /* (the tail: a builtin module's value reaches it too, which has no Object above it) */
+    buf_puts(rows, yes ? "  if (inherit && !(sp_class_is_module_fn && sp_class_is_module_fn(k)) && !strcmp(name, \"" : "      if (!strcmp(name, \"");
     emit_c_escaped(rows, td->v[i]);
     if (yes) buf_printf(rows, "\")) return (%d & mask) != 0;\n", td->show[i]);
     else buf_puts(rows, "\")) return 0;\n");
@@ -8316,8 +8330,9 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
   buf_puts(b, dedit ? "static int sp_refl_method_defined_tab(" : "static int sp_refl_method_defined(");
   buf_puts(b, "sp_Class k, const char *name, int mask, int inherit) {\n  if (sp_class_sclass_p(k)) sp_raise_cls(\"NotImplementedError\", \"spinel: the methods of a singleton class held in a variable are not modeled\");\n");
   int kci = comp_core_class(c, CORE_KERNEL);
-  ReflNames td;
-  refl_md_top_defs(c, &td);
+  ReflNames td, kd;
+  refl_md_top_defs(c, 0, &td);
+  refl_md_top_defs(c, 1, &kd);
   MdChain mc;
   md_chain_index(&mc, names, nn);
   buf_puts(b, "  switch ("); emit_class_value_key(c, -1, "k", b); buf_puts(b, ") {\n");
@@ -8357,7 +8372,8 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
       }
       if (!pr.table) continue;
       cplan_table_presence(c, k, CT_OWN, qm, &ow);
-      int own = ow.table;
+      /* (a reopened Kernel's def, hoisted into Object's table, is no method of Object's own) */
+      int own = ow.table && !(k == comp_core_class(c, CORE_OBJECT) && cplan_kernel_def(c, qm));
       int vis = core_bit_of_vis(pr.vis);
       if (vis < 0) vis = core_bit_of_vis(SP_VIS_PUBLIC);
       CplanCells chain_cs, own_cs;
@@ -8394,8 +8410,11 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
     }
     /* (main's defs answer in the tail, as Object's own methods every class below it inherits: none of a module's,
        nor of a class with no Object above it) */
-    if (k == comp_core_class(c, CORE_BASIC_OBJECT) || comp_class_is_module(c, &c->classes[k]) || class_is_blank_slate(c, k))
+    if (k == comp_core_class(c, CORE_BASIC_OBJECT) || comp_class_is_module(c, &c->classes[k]) || class_is_blank_slate(c, k)) {
       nrows += refl_md_top_def_rows(&td, 0, &rows);
+      /* (...and a reopened Kernel's, but in Kernel's own case, whose rows answer them) */
+      if (k != kci) nrows += refl_md_top_def_rows(&kd, 0, &rows);
+    }
     nrows += refl_md_kernel_rows(c, k, only ? &asked : NULL, &rows);
     if (k == kci) nrows += refl_md_kernel_module_rows(c, kci, names, nn, only ? &asked : NULL, &rows);
     if (nrows) {
@@ -8514,7 +8533,9 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
   }
   buf_puts(b, "  }\n");
   refl_md_top_def_rows(&td, 1, b);
+  refl_md_top_def_rows(&kd, 1, b);
   refl_free(&td);
+  refl_free(&kd);
   buf_puts(b, "  if (inherit && (!strcmp(name, \"initialize\") || !strcmp(name, \"initialize_copy\") ||\n"
               "      !strcmp(name, \"initialize_clone\") || !strcmp(name, \"initialize_dup\"))) return (mask & 4) != 0;\n");
   buf_puts(b, "  if (inherit && (mask & 1)) {\n");

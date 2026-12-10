@@ -1513,8 +1513,8 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	case "$$(uname -s)" in \
 	  MINGW*|MSYS*|CYGWIN*) ;; \
 	  Darwin) if command -v nm >/dev/null 2>&1; then \
-	    ! nm -g "$$tmp/split" | grep -Eq ' (_?sp_[A-F][1-7]_|_?_fzl_)' || { echo "infer-test: FAIL (--jobs split exported promoted static symbols)"; ok=0; }; \
-	    ! nm -g "$$tmp/splitinc" | grep -Eq ' (_?sp_[A-F][1-7]_|_?_fzl_)' || { echo "infer-test: FAIL (--incremental split exported promoted static symbols)"; ok=0; }; \
+	    { nm -g "$$tmp/split" >"$$tmp/split.sym" && ! grep -Eq ' (_?sp_[A-F][1-7]_|_?_fzl_)' "$$tmp/split.sym"; } || { echo "infer-test: FAIL (--jobs split exported promoted static symbols)"; ok=0; }; \
+	    { nm -g "$$tmp/splitinc" >"$$tmp/splitinc.sym" && ! grep -Eq ' (_?sp_[A-F][1-7]_|_?_fzl_)' "$$tmp/splitinc.sym"; } || { echo "infer-test: FAIL (--incremental split exported promoted static symbols)"; ok=0; }; \
 	  fi ;; \
 	  *) if command -v readelf >/dev/null 2>&1; then \
 	    readelf -sW "$$tmp/split" >"$$tmp/split.sym" && awk '$$5 == "GLOBAL" && $$6 == "DEFAULT" && $$7 != "UND" && $$8 ~ /^(sp_[A-F][1-7]_|_fzl_)/ { bad=1 } END { exit bad+0 }' "$$tmp/split.sym" || { echo "infer-test: FAIL (--jobs split exported promoted static symbols)"; ok=0; }; \

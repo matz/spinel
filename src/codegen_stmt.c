@@ -8454,6 +8454,13 @@ void emit_poly_unboxed(Compiler *c, int node, TyKind t, const char *conv, Buf *b
    start in the next method, so a flag left set would claim that method's
    `_tN` has an `_oN` beside it. */
 static void emit_case_in(Compiler *c, int id, Buf *b, int indent);
+/* emit_case_in writes its arms as tail statements (each answering the
+   method, a refused one deferred on its own): emit_stmt_or_defer_as's second
+   try at a tail `case` that refused as one expression */
+static int g_case_tail = 0;
+static void case_arm_stmts(Compiler *c, int stmts, Buf *b, int indent, int tail) {
+  if (tail) emit_stmts_tail(c, stmts, b, indent); else emit_stmts(c, stmts, b, indent);
+}
 static void emit_case(Compiler *c, int id, Buf *b, int indent) {
   int sso = g_case_scrut_oint;
   emit_case_in(c, id, b, indent);
@@ -8461,6 +8468,8 @@ static void emit_case(Compiler *c, int id, Buf *b, int indent) {
 }
 static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
+  int tail = g_case_tail;
+  g_case_tail = 0;   /* (not a case nested in an arm) */
   int pred = nt_ref(nt, id, "predicate");
   int nw = 0;
   const int *whens = nt_arr(nt, id, "conditions", &nw);
@@ -8496,7 +8505,8 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
      the optcarrot CPU opcode dispatch (~256 whens); the poly if-chain made
      sp_poly_eq ~50% of runtime. */
   if (pred >= 0 && (pt == TY_POLY || pt == TY_INT) && nw > 0 && (g_case_scrut_oint != t || pt == TY_INT)) {
-    int all_int = 1;
+    int all_int = 1, nlab = 0, caplab = 0;
+    long long *lab_v = NULL;
     for (int w = 0; w < nw && all_int; w++) {
       int wc = 0; const int *conds = nt_arr(nt, whens[w], "conditions", &wc);
       if (wc == 0) { all_int = 0; break; }
@@ -8506,8 +8516,17 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
            parser keeps as a bignum -- carries a placeholder `value` and is
            no switch label */
         if (ck != NK_IntegerNode || nt_str(nt, conds[j], "bigval")) { all_int = 0; break; }
+        /* a label met twice (`when 1 ... when 1`) is two C case labels of
+           one value, which C rejects: the if-else form below takes the
+           first, as Ruby does (as emit_case_expr bails) */
+        long long v = (long long)nt_int(nt, conds[j], "value", 0);
+        for (int d = 0; d < nlab && all_int; d++) if (lab_v[d] == v) all_int = 0;
+        if (!all_int) break;
+        SP_VEC_ENSURE(lab_v, caplab, nlab + 1, 16);
+        lab_v[nlab++] = v;
       }
     }
+    free(lab_v);
     /* A C switch can't host a Ruby `break` that targets the enclosing loop
        (C break exits the switch, not the loop). If any arm breaks the loop,
        fall through to the if-else form below where break works correctly. */
@@ -8548,13 +8567,13 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
           buf_puts(b, ":\n");
         }
         emit_indent(b, indent); buf_puts(b, "{\n");
-        emit_stmts(c, nt_ref(nt, whens[w], "statements"), b, indent + 1);
+        case_arm_stmts(c, nt_ref(nt, whens[w], "statements"), b, indent + 1, tail);
         emit_indent(b, indent + 1); buf_puts(b, "break;\n");
         emit_indent(b, indent); buf_puts(b, "}\n");
       }
       if (else_clause >= 0) {
         emit_indent(b, indent); buf_puts(b, "default: {\n");
-        emit_stmts(c, nt_ref(nt, else_clause, "statements"), b, indent + 1);
+        case_arm_stmts(c, nt_ref(nt, else_clause, "statements"), b, indent + 1, tail);
         emit_indent(b, indent); buf_puts(b, "}\n");
       }
       emit_indent(b, indent); buf_puts(b, "}\n");
@@ -8810,7 +8829,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
     }
     when_pre_close(&wp, b);
     buf_puts(b, ") {\n");
-    emit_stmts(c, nt_ref(nt, wn, "statements"), b, indent + 1);
+    case_arm_stmts(c, nt_ref(nt, wn, "statements"), b, indent + 1, tail);
     emit_indent(b, indent);
     buf_puts(b, "}\n");
   }
@@ -8818,7 +8837,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
   if (else_clause >= 0) {
     emit_indent(b, indent);
     buf_puts(b, "else {\n");
-    emit_stmts(c, nt_ref(nt, else_clause, "statements"), b, indent + 1);
+    case_arm_stmts(c, nt_ref(nt, else_clause, "statements"), b, indent + 1, tail);
     emit_indent(b, indent);
     buf_puts(b, "}\n");
   }
@@ -23626,6 +23645,52 @@ void defer_done(Compiler *c, DeferMark *m) {
   if (m->state) emit_state_release(c, m->state, 0);
   memcpy(g_unsup_recover, m->outer, sizeof m->outer);
 }
+/* A statement refused as a whole, tried again finer so the refusal raises
+   only where it stands: parentheses (`(dn = g; case dn.to_s when "a=" then
+   send(:a=, v) else send(dn, v) end)`) as their statements, and a tail
+   `case` with a value as a statement `case` whose arms answer the method.
+   Each statement in it is deferred on its own, so an arm taken before the
+   refused one still runs, as under CRuby. Answers whether it was emitted;
+   not, with the text and state as they were, when it refused again or has
+   no finer form (a tail `case` with an empty arm or no else: its nil has
+   no statement to answer it). */
+/* the statement `case` in tail mode, under a statement's own prelude (its
+   subject's temps go to g_pre, as emit_stmt gives every statement one) */
+static void emit_case_tail_stmt(Compiler *c, int id, Buf *b, int indent) {
+  g_case_tail = 1;
+  emit_case(c, id, b, indent);
+}
+static int defer_retry_finer(Compiler *c, int st, Buf *b, int indent, int tail) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, st);
+  int body = -1;
+  if (k == NK_ParenthesesNode) {
+    body = nt_ref(nt, st, "body");
+    if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
+  }
+  else if (k == NK_CaseNode && tail) {
+    int els = nt_ref(nt, st, "else_clause"), nw = 0;
+    const int *whens = nt_arr(nt, st, "conditions", &nw);
+    if (els < 0 || nt_ref(nt, els, "statements") < 0) return 0;
+    for (int w = 0; w < nw; w++) if (nt_ref(nt, whens[w], "statements") < 0) return 0;
+  }
+  else return 0;
+  DeferMark dm; defer_mark(c, &dm, b);
+  volatile int ok = 0;
+  if (setjmp(g_unsup_recover) == 0) {
+    if (k == NK_CaseNode) emit_with_prelude(c, st, b, indent, emit_case_tail_stmt);
+    else if (tail) emit_stmts_tail(c, body, b, indent);
+    else emit_stmts(c, body, b, indent);
+    ok = 1;
+  }
+  else {
+    char dmsg[2600];
+    defer_rollback(c, &dm, dmsg, sizeof dmsg);
+  }
+  g_case_tail = 0;
+  defer_done(c, &dm);
+  return ok;
+}
 static int emit_stmt_or_defer_as(Compiler *c, int st, Buf *b, int indent, int tail) {
   if (!defer_refusals_at(c, st) || !g_unsup_armed) {
     if (tail) emit_stmt_tail(c, st, b, indent); else emit_stmt(c, st, b, indent);
@@ -23633,6 +23698,7 @@ static int emit_stmt_or_defer_as(Compiler *c, int st, Buf *b, int indent, int ta
   }
   DeferMark dm; defer_mark(c, &dm, b);
   volatile int ok = 0;
+  int sd0 = g_stmt_deferrals, dd0 = g_deferred_diags;
   if (setjmp(g_unsup_recover) == 0) {
     if (tail) emit_stmt_tail(c, st, b, indent); else emit_stmt(c, st, b, indent);
     ok = 1;
@@ -23640,6 +23706,28 @@ static int emit_stmt_or_defer_as(Compiler *c, int st, Buf *b, int indent, int ta
   else {
     char dmsg[2600];
     defer_rollback(c, &dm, dmsg, sizeof dmsg);
+    /* A finer form raises where the refusal stands, inside, and the
+       statements after it still run. What it refuses was reported by the
+       try above, whose record makes way for its own. */
+    int n1 = g_ndiags, sd1 = g_stmt_deferrals, dd1 = g_deferred_diags;
+    int mlo = g_unsup_mute_lo, mhi = g_unsup_mute_hi;
+    g_unsup_mute_lo = dm.ndiag0; g_unsup_mute_hi = n1;
+    int fine = defer_retry_finer(c, st, b, indent, tail);
+    g_unsup_mute_lo = mlo; g_unsup_mute_hi = mhi;
+    if (fine) {
+      for (int i = dm.ndiag0; i < n1; i++) { free((char *)g_diags[i].file); free((char *)g_diags[i].msg); }
+      memmove(g_diags + dm.ndiag0, g_diags + n1, sizeof *g_diags * (size_t)(g_ndiags - n1));
+      g_ndiags -= n1 - dm.ndiag0;
+      g_stmt_deferrals = sd0 + (g_stmt_deferrals - sd1);
+      g_deferred_diags = dd0 + (g_deferred_diags - dd1);
+      defer_done(c, &dm);
+      return 1;
+    }
+    /* (refused again: the try above's record stands for it) */
+    for (int i = n1; i < g_ndiags; i++) { free((char *)g_diags[i].file); free((char *)g_diags[i].msg); }
+    g_ndiags = n1;
+    g_stmt_deferrals = sd1;
+    g_deferred_diags = dd1;
     /* the statement may be the value of a statement expression (the last
        one of a block spliced as a find's condition), so the raise keeps a
        value of its type: void there does not compile */

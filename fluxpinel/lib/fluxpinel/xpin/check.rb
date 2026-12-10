@@ -9,7 +9,7 @@
 # second.
 #
 # With FILE, spinel compiles each FILE alone in place of the file of
-# `aot`: the check of a file before it goes into the native part.
+# `native_root`: the check of a file before it goes into the native part.
 #
 # The output is on stdout. The status is 1 when spinel refuses a place.
 # The files of the check are in build/xpin/check, away from those of a
@@ -42,8 +42,9 @@ module Fluxpinel
         missing = files.find { |f| !File.file?(File.expand_path(f, @root)) }
         raise Failure, "#{missing} is not a file" if missing
         @settings = Settings.read(File.join(@root, "spin.toml"))
-        if @settings.aot && !File.file?(File.expand_path(@settings.aot, @root))
-          raise Failure, "#{@settings.path}: aot names #{@settings.aot}, which is not a file"
+        native = @settings.native_root
+        if native && !File.file?(File.expand_path(native, @root))
+          raise Failure, "#{@settings.path}: native_root names #{native}, which is not a file"
         end
         FileUtils.mkdir_p(@out)
         @flags = flags
@@ -64,26 +65,26 @@ module Fluxpinel
       end
 
       def project
-        aot = @settings.aot
+        native = @settings.native_root
         with_c = !@flags.links.empty?
-        if aot.nil?
+        if native.nil?
           if @settings.dependencies?
             puts "step 1: the project has packages, and no native part of its own"
             puts "a package has C code: #{@prog} build makes the interpreter with that code" if with_c
           else
             puts "step 0: the project has no setting, and the interpreter runs the program"
           end
-          puts "next: aot = \"FILE\" in [fluxpinel] of spin.toml makes FILE the native part (step 2)"
+          puts "next: native_root = \"FILE\" in [fluxpinel] of spin.toml makes FILE the native part (step 2)"
           puts "      #{@prog} check FILE tells whether spinel compiles FILE"
           return 0
         end
         main = @settings.main
         if main
-          puts "step 4: a native program, which starts at #{main} (aot = #{aot.inspect})"
+          puts "step 4: a native program, which starts at #{main} (native_root = #{native.inspect})"
         else
-          puts "step 2: a native part (aot = #{aot.inspect})"
+          puts "step 2: a native part (native_root = #{native.inspect})"
         end
-        report = spinel(aot, main)
+        report = spinel(native, main)
         show(report, "the native part")
         fills
         if !report.ok

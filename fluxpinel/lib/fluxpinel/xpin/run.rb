@@ -17,7 +17,7 @@
 #   run starts no build.
 # - A package has C code: the interpreter alone does not have that code,
 #   so the build runs first, for each value of `on_stale`.
-# - The project has no `aot` and no such package: the interpreter runs the
+# - The project has no `native_root` and no such package: the interpreter runs the
 #   program, and there is nothing to build.
 #
 # One line on stderr tells what an old binary caused. `notice = "off"`
@@ -56,7 +56,7 @@ module Fluxpinel
         flags = build.packages_of_last || (running ? nil : build.packages(false, quiet: true)) if @settings.dependencies?
         flags ||= Flags.new("", false)
         with_c = !flags.links.empty?
-        interpret(script, rest, flags) unless @settings.aot || with_c
+        interpret(script, rest, flags) unless @settings.native_root || with_c
 
         mode = with_c ? "build" : @settings.on_stale
         mode = ask(reason) if mode == "ask"
@@ -150,15 +150,15 @@ module Fluxpinel
       end
 
       # The interpreter with the directories of the packages. A program
-      # with `main` loads the file of `aot` and calls the method, as the
+      # with `main` loads the file of `native_root` and calls the method, as the
       # binary does.
       def interpret(script, rest, flags)
         cmd = [RbConfig.ruby, *flags.dirs.flat_map { |d| ["-I", d] }]
         if script
           cmd.push(script, *rest)
         else
-          aot = File.expand_path(@settings.aot, @root)
-          cmd.push("-e", "require #{aot.inspect}; #{@settings.main}(ARGV)", "--", *rest)
+          native = File.expand_path(@settings.native_root, @root)
+          cmd.push("-e", "require #{native.inspect}; #{@settings.main}(ARGV)", "--", *rest)
         end
         start(cmd)
       end

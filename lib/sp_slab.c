@@ -243,6 +243,7 @@ typedef uint64_t sp_bm_aword __attribute__((aligned(8)));
 typedef uint64_t sp_bm_aword;
 #endif
 static inline uint64_t bm_or(uint64_t *p, uint64_t v) { return SP_ATOMIC_FETCH_OR((sp_bm_aword *)p, v, __ATOMIC_ACQ_REL); }
+static inline uint64_t bm_or_rlx(uint64_t *p, uint64_t v) { return SP_ATOMIC_FETCH_OR((sp_bm_aword *)p, v, __ATOMIC_RELAXED); }
 static inline uint64_t bm_and(uint64_t *p, uint64_t v) { return SP_ATOMIC_FETCH_AND((sp_bm_aword *)p, v, __ATOMIC_ACQ_REL); }
 static inline uint64_t bm_load(const uint64_t *p) { return SP_ATOMIC_LOAD((const sp_bm_aword *)p, __ATOMIC_ACQUIRE); }
 static inline void bm_store(uint64_t *p, uint64_t v) { SP_ATOMIC_STORE((sp_bm_aword *)p, v, __ATOMIC_RELEASE); }
@@ -1282,10 +1283,10 @@ void sp_slab_mark_claimed(const void *p, int promote, int par) {
   sp_slab_loc l; sp_slab_locate(p, &l);
 #ifdef SP_THREADS
   if (par) {
-    SP_ATOMIC_FETCH_OR((sp_bm_aword *)&l.bm->mark[l.w], l.bit, __ATOMIC_RELAXED);
+    bm_or_rlx(&l.bm->mark[l.w], l.bit);
     if (!sf_load_rlx(&l.ch->has_mark)) sf_store_rlx(&l.ch->has_mark, 1);
     if (promote) {
-      SP_ATOMIC_FETCH_OR((sp_bm_aword *)&l.bm->old[l.w], l.bit, __ATOMIC_RELAXED);
+      bm_or_rlx(&l.bm->old[l.w], l.bit);
       if (!sf_load_rlx(&l.ch->has_old)) sf_store_rlx(&l.ch->has_old, 1);
     }
     return;

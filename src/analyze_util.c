@@ -9866,17 +9866,57 @@ static int md_mutator_may_hit(const NodeTable *nt, const char *cn, const int *av
   return 0;
 }
 
-/* Is name node n one built at run time whose text ends in a literal `=` (`"#{name}="`)? No definer, include or
-   visibility word is spelled with one, so a send of it calls a writer and defines nothing. */
-static int md_name_ends_with_eq(const NodeTable *nt, int n) {
-  NodeKind k = nt_kind(nt, n);
-  if (k != NK_InterpolatedStringNode && k != NK_InterpolatedSymbolNode) return 0;
+/* Can an interpolated String or Symbol `node` produce `cand` at runtime?
+   Checks that `cand` contains every literal StringNode part in order, with
+   a leading literal anchored at index 0 and a trailing literal at the end
+   (e.g. `"#{name}="` cannot match any mutator or send-family name). */
+static int md_interp_can_be(const NodeTable *nt, int node, const char *cand) {
   int pn = 0;
-  const int *pv = nt_arr(nt, n, "parts", &pn);
-  if (pn < 1 || !pv || nt_kind(nt, pv[pn - 1]) != NK_StringNode) return 0;
-  const char *tail = nt_str(nt, pv[pn - 1], "content");
-  size_t len = tail ? strlen(tail) : 0;
-  return len > 0 && tail[len - 1] == '=';
+  const int *parts = nt_arr(nt, node, "parts", &pn);
+  size_t cl = strlen(cand), pos = 0;
+  if (pn == 0) return cl == 0;
+  if (!parts) return 1;
+  for (int i = 0; i < pn; i++) {
+    if (nt_kind(nt, parts[i]) != NK_StringNode) continue;
+    const char *s = nt_str(nt, parts[i], "content");
+    if (!s) return 1;
+    size_t sl = strlen(s);
+    if (pn == 1) return sp_streq(s, cand);
+    if (i == 0) {
+      if (sl > cl || strncmp(cand, s, sl) != 0) return 0;
+      pos = sl;
+    } else if (i == pn - 1) {
+      if (sl > cl - pos || strcmp(cand + cl - sl, s) != 0) return 0;
+      pos = cl;
+    } else {
+      const char *f = strstr(cand + pos, s);
+      if (!f) return 0;
+      pos = (size_t)(f - cand) + sl;
+    }
+  }
+  return 1;
+}
+
+static int md_interp_send_may_hit(const NodeTable *nt, int arg0, const int *rest, int nrest,
+                                  int has_blk_arg, const char *m, const char *base, const char *pred) {
+  static const char *const cands[] = {
+    "send", "__send__", "public_send",
+    "include", "extend", "prepend",
+    "class_eval", "module_eval", "instance_eval",
+    "class_exec", "module_exec", "instance_exec",
+    "define_method", "define_singleton_method", "alias_method",
+    "remove_method", "undef_method",
+    "public", "private", "protected", "module_function",
+    "attr", "attr_reader", "attr_writer", "attr_accessor",
+    NULL
+  };
+  for (int i = 0; cands[i]; i++) {
+    if (!md_interp_can_be(nt, arg0, cands[i])) continue;
+    if (is_send_family(cands[i])) return 1;
+    if (has_blk_arg && is_eval_exec_family(cands[i])) return 1;
+    if (md_mutator_may_hit(nt, cands[i], rest, nrest, m, base, pred)) return 1;
+  }
+  return 0;
 }
 
 int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred, LoadPoint before_p) {
@@ -9916,12 +9956,20 @@ int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred, Lo
       return 1;
     if (is_send_family(cn)) {
       if (ac < 1) return 1;
-      const char *sn = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value")
-                     : nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-      if (!sn && md_name_ends_with_eq(nt, av[0])) continue;
-      if (!sn || is_send_family(sn)) return 1;
-      if (md_mutator_may_hit(nt, sn, av + 1, ac - 1, m, base, pred)) return 1;
-      continue;
+      NodeKind ak = nt_kind(nt, av[0]);
+      const char *sn = ak == NK_SymbolNode ? nt_str(nt, av[0], "value")
+                     : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+      if (sn) {
+        if (is_send_family(sn) || md_mutator_may_hit(nt, sn, av + 1, ac - 1, m, base, pred)) return 1;
+        continue;
+      }
+      if (ak == NK_InterpolatedStringNode || ak == NK_InterpolatedSymbolNode) {
+        int blk = nt_ref(nt, call, "block");
+        int has_blk_arg = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode;
+        if (md_interp_send_may_hit(nt, av[0], av + 1, ac - 1, has_blk_arg, m, base, pred)) return 1;
+        continue;
+      }
+      return 1;
     }
     if (md_mutator_may_hit(nt, cn, av, ac, m, base, pred)) return 1;
   }

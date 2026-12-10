@@ -24675,10 +24675,41 @@ int elab_point_repeats(Compiler *c, int node) {
   if (p.region < 0 || p.seq < 0 || p.seq >= r->nst) return 0;
   return lr_stmt_repeats(r, c->nt, p);
 }
+/* The LoadNode in the requiring file that entered file `f` during the walk
+   (site_load[f] for a site-placed require, else its root's `load_by`). */
+static int elab_walk_file_entry(Compiler *c, LoadRecord *r, int f) {
+  if (f <= 0) return -1;
+  if (f < r->nsite_load && r->site_load[f] >= 0) return r->site_load[f];
+  int root = f < nt_nroots(c->nt) ? nt_root(c->nt, f) : -1;
+  return root >= 0 ? (int)nt_int(c->nt, root, "load_by", -1) : -1;
+}
+/* Climb one step from `a` toward the root of `region`, crossing from an
+   entered file's ProgramNode to the LoadNode in the requiring file that
+   entered it in the same region. */
+static int elab_walk_up(Compiler *c, LoadRecord *r, const int *par, int a, int region) {
+  if (a < 0) return -1;
+  int p = par[a];
+  if (p >= 0) return p;
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, a) != NK_ProgramNode) return -1;
+  int nroots = nt_nroots(nt);
+  for (int f = 1; f < nroots; f++) {
+    if (nt_root(nt, f) != a) continue;
+    if (!r->walk->entered[f]) return -1;
+    int entry = elab_walk_file_entry(c, r, f);
+    int er = entry;
+    while (er >= 0 && (er >= r->n || r->at[er] < 0)) er = par[er];
+    if (er < 0 || r->st[r->at[er]].region != region) return -1;
+    return entry;
+  }
+  return -1;
+}
 /* During the registration walk (r->walk != NULL), is `node` definitely an
-   unvisited statement strictly after `before_p` in an already-entered file,
-   rather than a subexpression of an already-visited statement or a node in an
-   unentered/unplaced file (such as a file required from a method body)? */
+   unvisited statement strictly after `before_p` (either later in an already-
+   entered file's statement list, or inside an unentered non-deferred file
+   placed in region 0), rather than a subexpression of an already-visited
+   statement or a node in an unentered deferred file (such as a file required
+   from a method body)? */
 int elab_walk_strictly_after(Compiler *c, int node, LoadPoint before_p) {
   LoadRecord *r = c && c->lrec ? c->lrec : NULL;
   if (!r || !r->walk || node < 0) return 0;
@@ -24691,17 +24722,21 @@ int elab_walk_strictly_after(Compiler *c, int node, LoadPoint before_p) {
       if (e >= r->frontier) return 1;
       /* `cur` was already visited before the frontier. `node` is strictly
          after `before_p` only if they share an enclosing StatementsNode under
-         `cur` where `node`'s statement has a strictly larger index than
-         `before_p.node`'s statement (not e.g. in an enclosing `if` predicate). */
+         `cur` (climbing across file-entry LoadNodes from `before_p.node`)
+         where `node`'s statement has a strictly larger index than
+         `before_p.node`'s statement (not e.g. in an enclosing `if` predicate
+         or a BEGIN block). */
       int b = before_p.node;
       if (b < 0) return 0;
       int shared = 0;
-      for (int a = par[b]; a >= 0; a = par[a])
+      for (int a = elab_walk_up(c, r, par, b, before_p.region), d = 0; a >= 0 && d < 512;
+           a = elab_walk_up(c, r, par, a, before_p.region), d++)
         if (a == cur) { shared = 1; break; }
       if (!shared) return 0;
       for (int a = node, ap = -1; a >= 0; ap = a, a = par[a]) {
-        if (nt_kind(nt, a) == NK_StatementsNode && ap >= 0) {
-          for (int ba = b, bap = -1; ba >= 0; bap = ba, ba = par[ba]) {
+        if (nt_kind(nt, a) == NK_StatementsNode && ap >= 0 && nt_kind(nt, ap) != NK_PreExecutionNode) {
+          for (int ba = b, bap = -1, d = 0; ba >= 0 && d < 512;
+               bap = ba, ba = elab_walk_up(c, r, par, ba, before_p.region), d++) {
             if (ba == a && bap >= 0) {
               int bn = 0;
               const int *bb = nt_arr(nt, a, "body", &bn);
@@ -24723,7 +24758,7 @@ int elab_walk_strictly_after(Compiler *c, int node, LoadPoint before_p) {
       int nroots = nt_nroots(nt);
       for (int f = 0; f < nroots; f++)
         if (nt_root(nt, f) == cur)
-          return r->walk->entered[f] != 0;
+          return before_p.region == 0 && !r->walk->entered[f] && !prog_load_deferred(c, f);
       return 0;
     }
   }

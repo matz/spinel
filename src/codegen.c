@@ -21534,6 +21534,19 @@ static int scope_code_left_out(Compiler *c, int si) {
 enum { WS_ALL, WS_EARLY, WS_LATE };
 static int g_ws_pass = WS_ALL;
 
+/* 1 when node `id` belongs to a method the program did not write
+   (Scope.unwritten): a node of its body or parameters, or its def. Such a
+   method sits at the position of the def it stands for, so a record of it
+   would say a second, different thing about the program's own text. */
+static int node_in_unwritten_method(Compiler *c, int id) {
+  int si = c->nscope && id < c->node_cap ? c->nscope[id] : -1;
+  if (si >= 0 && si < c->nscopes && c->scopes[si].unwritten) return 1;
+  if (nt_kind(c->nt, id) != NK_DefNode) return 0;
+  for (int k = 1; k < c->nscopes; k++)
+    if (c->scopes[k].def_node == id) return c->scopes[k].unwritten;
+  return 0;
+}
+
 /* 1 when scope `s`'s signature widened to the boxed poly slow path. */
 static int scope_sig_degraded(Compiler *c, Scope *s) {
   if (ret_slot_widened(s)) return 1;
@@ -21561,7 +21574,7 @@ static void each_widened_slot(Compiler *c, void (*fn)(Compiler *, const WidenedS
   const NodeTable *nt = c->nt;
   for (int si = 1; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];
-    if (!s->name || !*s->name || s->def_node < 0) continue;
+    if (!s->name || !*s->name || s->def_node < 0 || s->unwritten) continue;
     if (!scope_sig_degraded(c, s) || scope_code_left_out(c, si)) continue;
     if (g_ws_pass != WS_ALL && (g_ws_pass == WS_LATE) != scope_splices_decide(c, si)) continue;
     int dln = (int)nt_int(nt, s->def_node, "node_line", 0);
@@ -22031,6 +22044,7 @@ static char *build_types_json(Compiler *c) {
       else if (ty_is_unknown_or_void(t)) continue; }
     int ln = (int)nt_int(nt, id, "node_line", 0);
     if (ln <= 0) continue;
+    if (node_in_unwritten_method(c, id)) continue;
     int col = (int)nt_int(nt, id, "node_col", 0);
     int fid = (int)nt_int(nt, id, "node_file", 0);
     if (tn > 0) buf_puts(&b, ",\n");
@@ -22127,6 +22141,7 @@ static char *build_types_json(Compiler *c) {
     if (is_call && d == ND_NONE) continue;   /* never emitted: dead, or folded away */
     int ln = (int)nt_int(nt, id, "node_line", 0);
     if (ln <= 0) continue;
+    if (node_in_unwritten_method(c, id)) continue;
     int col = (int)nt_int(nt, id, "node_col", 0);
     int fid = (int)nt_int(nt, id, "node_file", 0);
     if (cn > 0) buf_puts(&b, ",\n");

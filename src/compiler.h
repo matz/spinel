@@ -628,6 +628,13 @@ typedef struct {
                                    (inc_super_behind), which a Method made
                                    of it does not hold: it holds what the
                                    super reaches */
+  unsigned char unwritten;      /* a method the compiler wrote and the
+                                   program did not: the hidden method behind
+                                   a later include's copy (super_behind, and
+                                   a String reader's stand-in), placed at the
+                                   def it stands for. --emit-types and
+                                   --warn-widen leave it out, as it has no
+                                   text of its own to report at */
   unsigned char super_lowered;  /* a super of the method became the
                                    builtin's own call on self
                                    (lower_builtin_supers): it calls super

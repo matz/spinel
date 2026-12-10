@@ -21609,7 +21609,8 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
          `if (0)` and never executes the raise). */
       refuse_yield_lost_block(c, id);
       emit_indent(b, indent);
-      buf_puts(b, "sp_exc_stage_key(sp_box_sym(sp_sym_intern(\"noreason\")));\n");
+      emit_yield_no_block_key(c, id, b);
+      buf_puts(b, ";\n");
       emit_indent(b, indent);
       buf_puts(b, "sp_raise_cls(\"LocalJumpError\", \"no block given (yield)\");\n");
       return;

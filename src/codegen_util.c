@@ -1658,6 +1658,40 @@ void refuse_yield_lost_block(Compiler *c, int id) {
   if (!s || (int)(s - c->scopes) != g_proc_lost_yield_scope) return;
   unsupported_feature(c, id, "`yield` in a block that becomes a Proc, inside a method spliced into a caller that passes it a block");
 }
+/* `sp_exc_stage_key(...)`, the reason a yield `id` with no block stages for
+   its LocalJumpError, with the yield's arguments run first, in order, for
+   their effect: CRuby evaluates them before it finds no block, so
+   `yield(1 / x)` raises ZeroDivisionError and `yield(p(1))` prints. They go
+   inside the staging call, so that the raise's text still leads with it.
+   When one of them hoists setup lines, each argument goes into the prelude
+   instead, after its own setup lines and before the next argument's: left
+   inline, an argument with none ran after a later one's setup. */
+void emit_yield_no_block_key(Compiler *c, int id, Buf *b) {
+  int ac; const int *av = nt_call_args(c->nt, id, &ac);
+  Buf *sv = g_pre, *pre = calloc((size_t)ac + 1, sizeof(Buf)), *txt = calloc((size_t)ac + 1, sizeof(Buf));
+  int hoists = 0;
+  for (int i = 0; i < ac; i++) {
+    g_pre = &pre[i];
+    emit_expr_for_effect(c, av[i], &txt[i]);
+    if (pre[i].p && pre[i].p[0]) hoists = 1;
+  }
+  g_pre = sv;
+  /* (no prelude to take them: a statement expression of their own) */
+  int own = hoists && !sv;
+  Buf *to = hoists && sv ? sv : b;
+  buf_puts(b, "sp_exc_stage_key(");
+  if (ac > 0 && !(hoists && sv)) buf_puts(b, own ? "(({ " : "(");
+  for (int i = 0; i < ac; i++) {
+    if (pre[i].p) buf_puts(to, pre[i].p);
+    buf_printf(to, hoists ? "(void)(%s);\n" : "(void)(%s), ", txt[i].p ? txt[i].p : "0");
+    free(pre[i].p); free(txt[i].p);
+  }
+  free(pre); free(txt);
+  if (own) buf_puts(b, "0; }), ");
+  buf_puts(b, "sp_box_sym(sp_sym_intern(\"noreason\"))");
+  if (ac > 0 && !(hoists && sv)) buf_puts(b, ")");
+  buf_puts(b, ")");
+}
 /* A block of a method spliced with its caller's block leaves that block
    behind; a proc nested in this one inherits what its parent left. */
 int proc_lost_yield_enter(Compiler *c, int outer_block, Scope *bs) {

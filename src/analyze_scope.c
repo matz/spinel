@@ -1592,8 +1592,7 @@ static void refuse_native_class_reopen(Compiler *c, int id, int hdr, int cp, int
 /* A singleton definition can reopen a builtin without a class body.
    A refused native reopening returns -2 and waits for its method's reachability. */
 static int singleton_const_class(Compiler *c, int recv, int class_id) {
-  NodeKind k = nt_kind(c->nt, recv);
-  if (!nt_is_const_ref_kind(k)) return -1;
+  if (!nt_is_static_const_ref(c->nt, recv)) return -1;
   const char *name = key_name(c, recv);
   if (reopened_native_class(c, recv, class_id, name) || is_untabled_native_class_name(name)) return -2;
   int ci = const_node_class_index(c, recv);

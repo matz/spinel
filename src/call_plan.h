@@ -1360,7 +1360,6 @@ const char *cplan_feature_why(Compiler *c, int id, int *stop, char *buf, size_t 
    run-time undef or remove says the same) */
 const char *cplan_undef_method_why(void);
 const char *cplan_remove_method_why(void);
-int cplan_record_sclass_early(Compiler *c, int id);
 
 /* The plan of the same call read in a context the node does not carry
    itself: its self, or its receiver, is an instance of self_ci. That is an
@@ -2659,6 +2658,7 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out);
    with no arms, where none answers true but by Class's own surface, which
    the caller's builtin answers. Freed with cplan_presence_list_free. */
 int cplan_class_value_presence(Compiler *c, int id, const char *qm, CplanPresList *out);
+int cplan_class_value_presence_mask(Compiler *c, int id, const char *qm, int mask, CplanPresList *out);
 /* Does class object ci answer `qm` to respond_to?, asked at call id: its
    own class methods and singleton attrs only once one is defined where id
    runs (cplan_cmethod_later), from the table, and every builtin one

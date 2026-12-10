@@ -1143,7 +1143,7 @@ int repr_self_boxed(const Compiler *c, int scope) {
 }
 
 int repr_self_shared(const Compiler *c, int node) {
-  if (node < 0 || nt_kind(c->nt, node) != NK_SelfNode) return 0;
+  if (node < 0 || nt_kind(c->nt, node) != NK_SelfNode || nt_pass_flag(c->nt, node, NT_PF_SCLASS_VALUE)) return 0;
   Scope *s = comp_scope_of((Compiler *)c, node);
   return s && repr_self_handle(c, (int)(s - c->scopes));
 }

@@ -7827,6 +7827,8 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
           TyKind rty = name[0] == 'm' ? TY_POLY_ARRAY : TY_POLY;
           if (uret != rty) uret = TY_POLY;
         }
+        if (!splat && sp_streq(name, "respond_to?") && argc >= 1 && argc <= 2 && uret != TY_BOOL)
+          uret = TY_POLY;
         *out = uret == TY_UNKNOWN ? TY_POLY : uret;
         return 1;
       }
@@ -8036,7 +8038,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
   }
   /* self.singleton_writer= / self.singleton_reader: inside a class method
      or directly in a class/module body (node_cbody). */
-  if ((recv >= 0 && nt_kind(nt, recv) == NK_SelfNode) ||
+  if ((recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && !nt_pass_flag(nt, recv, NT_PF_SCLASS_VALUE)) ||
       (recv < 0 && argc == 0)) {
     Scope *_self = comp_scope_of(c, id);
     int _sg_cid = (_self && _self->is_cmethod && _self->class_id >= 0) ? _self->class_id : -1;
@@ -11296,7 +11298,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* a receiverless respond_to? in a class method, beside a respond_to? the program gives Object (or Kernel, or a
      module they include): a class is an Object, so the call is that method's, typed by what it returns (not the
      Boolean of the builtin's row), unless a class side of the chain answers first */
-  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && sp_streq(name, "respond_to?") && !cplan_builtin_call(c, id)) {
+  if ((recv < 0 || (nt_kind(nt, recv) == NK_SelfNode && !nt_pass_flag(nt, recv, NT_PF_SCLASS_VALUE))) &&
+      sp_streq(name, "respond_to?") && !cplan_builtin_call(c, id)) {
     Scope *rs = comp_scope_of(c, id);
     static const int roots[] = { CORE_OBJECT, CORE_KERNEL, -1 };
     /* (not where self is rebound, an instance_eval's receiver, nor where Class's or Module's own respond_to? answers a
@@ -11593,7 +11596,9 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   if (recv >= 0 && rt == TY_POLY && argc >= 1 && name && sp_streq(name, "respond_to?")) {
     int own = 0;
     for (int k = 0; k < c->nclasses && !own; k++)
-      if (c->classes[k].instantiated && call_target(c, id, k, name, 0, NULL) >= 0) own = 1;
+      if ((c->classes[k].instantiated && call_target(c, id, k, name, 0, NULL) >= 0) ||
+          call_target(c, id, k, name, CT_CMETHOD, NULL) >= 0)
+        own = 1;
     if (!own) return TY_BOOL;
   }
   /* The call on that widened yield is a boxed carrier too, whatever the
@@ -14327,6 +14332,7 @@ TyKind infer_uncached(Compiler *c, int id) {
   { TyKind r; if (infer_constant_path(c, id, nt, nk, &r)) return r; }
   if (nk == NK_SelfNode) { if (!g_self_raw && nt_int(nt, id, "ie_rself", 0)) return TY_POLY;
     if (nt_int(nt, id, "main_self", 0)) return TY_POLY;   /* main, a boxed Object (#4926): a split on self names it */
+    if (sclass_self_target(c, id) >= 0) return TY_CLASS;
     if (ie_class_eval_target(c, id) >= -1) return TY_CLASS;
     Scope *s = comp_scope_of(c, id);
     int self_cls = s->class_id;

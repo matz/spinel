@@ -1262,6 +1262,14 @@ NT_INLINE int nt_ref(const NodeTable *nt, int id, const char *key) {
   }
   return nt_ref_d(nt, id, key, sp_field_disc(key));
 }
+/* Is `id` a constant reference whose parent chain contains only constant
+   references (no computed parent expression such as `(expr)::D`)? */
+static inline int nt_is_static_const_ref(const NodeTable *nt, int id) {
+  if (id < 0 || !nt_is_const_ref_kind(nt_kind(nt, id))) return 0;
+  for (int x = id; x >= 0; x = nt_kind(nt, x) == NK_ConstantPathNode ? nt_ref(nt, x, "parent") : -1)
+    if (!nt_is_const_ref_kind(nt_kind(nt, x))) return 0;
+  return 1;
+}
 extern const char *const NT_HARR_KEYS[4];
 NT_INLINE unsigned nt_hot_arr_tag(const char *key) {
   if (nt_key_eq(key, "body"))      return NT_HARR_BODY;

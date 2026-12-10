@@ -4273,7 +4273,11 @@ static int lr_body_around(const NodeTable *nt, const int *par, int n, int node) 
    held one (lr_body_holds asks with it). LR_UNKNOWN_CLASS for any other */
 static int lr_body_const(Compiler *c, int k, int e, int fin) {
   const NodeTable *nt = c->nt;
-  if (k < 0 || e < 0 || nt_kind(nt, k) != NK_ConstantReadNode || (fin && !lr_const_final(c, lr_written_name(nt, k)))) return LR_UNKNOWN_CLASS;
+  if (k < 0 || e < 0 || !nt_is_const_ref_kind(nt_kind(nt, k))) return LR_UNKNOWN_CLASS;
+  for (int x = k; x >= 0; x = nt_kind(nt, x) == NK_ConstantPathNode ? nt_ref(nt, x, "parent") : -1) {
+    if (!nt_is_const_ref_kind(nt_kind(nt, x))) return LR_UNKNOWN_CLASS;
+    if (fin && !lr_const_final(c, lr_written_name(nt, x))) return LR_UNKNOWN_CLASS;
+  }
   lr_place_ref(c->lrec, nt, k, e, LR_LATE | LR_BODY);
   int cls = lr_class_ref_at(c, k, NULL);
   return cls >= LR_MAIN ? cls : LR_UNKNOWN_CLASS;
@@ -4329,7 +4333,15 @@ static int lr_body_frame(Compiler *c, const int *par, int n, int node, int e, in
         if (at) *at = p;
         return LR_UNKNOWN_CLASS;
       }
-      if (!is_class_eval_family(nm) && !is_instance_eval_family(nm)) return LR_UNKNOWN_CLASS;   /* (a class builder's block: lr_body_defs) */
+      if (!is_class_eval_family(nm) && !is_instance_eval_family(nm)) {
+        int wr = par[p] >= 0 && par[p] < n ? par[par[p]] : -1;
+        if (wr >= 0 && wr < n && (class_def_builder(nt, wr) == par[p] || class_def_record(nt, wr) == par[p])) {
+          int cls = elab_header_class(c, wr, NULL, NULL);
+          if (cls == LR_UNKNOWN_CLASS) lr_bform_miss(c->lrec, wr);
+          return cls;
+        }
+        return LR_UNKNOWN_CLASS;
+      }
       int cls = rv < 0 || nt_kind(nt, rv) == NK_SelfNode ? lr_body_self(c, par, n, par[p], e) : lr_body_const(c, rv, e, 1);
       if (!self && is_instance_eval_family(nm)) *fs = LR_FS_IEVAL;
       return cls;
@@ -5006,9 +5018,14 @@ static int lr_in_method_body(Compiler *c, int node) {
       NodeKind k = nt_kind(nt, p);
       if (k == NK_DefNode) return 1;
       if (nt_is_class_or_mod_kind(k)) return 0;
-      if (k == NK_BlockNode && par[p] >= 0 && nt_ref(nt, par[p], "block") == p &&
-          (is_define_method_name(nt_str(nt, par[p], "name")) || is_define_singleton_method_name(nt_str(nt, par[p], "name"))))
-        return 1;
+      if (k == NK_BlockNode && par[p] >= 0 && nt_ref(nt, par[p], "block") == p) {
+        int call = par[p], wr = call < n ? par[call] : -1;
+        if ((wr >= 0 && wr < n && (class_def_builder(nt, wr) == call || class_def_record(nt, wr) == call)) ||
+            (elab_opens_frame(nt, call) && !is_eval_exec_family(nt_str(nt, call, "name"))))
+          return 0;
+        if (is_define_method_name(nt_str(nt, call, "name")) || is_define_singleton_method_name(nt_str(nt, call, "name")))
+          return 1;
+      }
     }
     int o = par[a] < 0 ? nt_clone_source(nt, a) : -1;
     node = o < a ? o : -1;
@@ -17050,10 +17067,10 @@ static void lr_readers_from(Compiler *c, LoadRecord *r, int from) {
       else if (rk == NK_SelfNode && !anymaker) lr_reader_self(c, r, &hd, id, keys[i]);
       else lr_reader_add(r, keys[i], id, RD_ANY, -2, 1, 0);
     }
-    /* (a `new` calls the initialize of the class it builds, on the instance, as the call plan binds it:
+    /* (a `new` or record `[]` calls the initialize of the class it builds, on the instance, as the call plan binds it:
        cplan_hook_target) */
     for (int i = 0; i < nk; i++) {
-      if (keys[i] && is_new_name(keys[i])) {
+      if ((keys[i] && is_new_name(keys[i])) || nt_int(nt, id, "index_ctor", 0)) {
         lr_reader_add(r, INITIALIZE_NAME, id, RD_ANY, -2, 0, 0);
         break;
       }

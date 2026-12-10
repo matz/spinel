@@ -21613,8 +21613,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
       int dsm_recv = nt_ref(nt, id, "receiver");
       if (dsm_recv < 0) { emit_env_store(c, id, b, indent); return; }
       NodeKind dsm_rk = nt_kind(nt, dsm_recv);
-      if ((dsm_rk == NK_SelfNode || dsm_rk == NK_ConstantReadNode ||
-                      dsm_rk == NK_ConstantPathNode)) {
+      if (dsm_rk == NK_SelfNode || nt_is_static_const_ref(nt, dsm_recv)) {
         /* A CLASS constant resolves to a class-method scope and emits nothing.
            An INSTANCE constant (`B = Box.new`) matches the same node type but
            is a singleton binding, and the statement is where its override
@@ -21978,7 +21977,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     int sexpr = nt_ref(nt, id, "expression");
     NodeKind exk = nt_kind(nt, sexpr);
     int class_self = exk == NK_SelfNode;
-    if (!class_self && exk == NK_ConstantReadNode) {
+    if (!class_self && nt_is_static_const_ref(nt, sexpr)) {
       const char *cn = key_name(c, sexpr);
       class_self = cn && const_node_class_index(c, sexpr) >= 0;
     }

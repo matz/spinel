@@ -14544,17 +14544,34 @@ static void emit_struct_spread_new(Compiler *c, ClassInfo *cls, const char *arr,
   }
   else
     buf_printf(b, " if (_t%d > %d) sp_raise_cls(\"ArgumentError\", (&(\"\\xff\" \"struct size differs\")[1]));", tln, cls->nmembers);
-  buf_puts(b, " ");
-  emit_struct_members_ctor_name(c, (int)(cls - c->classes), b);
+  int ci = (int)(cls - c->classes), has_nil = 0;
+  for (int a = 0; a < cls->nmembers; a++)
+    if (oint_kind(cls->ivar_types[a]) && ivar_has_nilbit(c, ci, a)) { has_nil = 1; break; }
+  int ts = has_nil ? ++g_tmp : -1;
+  if (has_nil) buf_printf(b, " sp_%s *_t%d = ", cls->c_name, ts);
+  else buf_puts(b, " ");
+  emit_struct_members_ctor_name(c, ci, b);
   buf_puts(b, "(");
   for (int a = 0; a < cls->nmembers; a++) {
     if (a) buf_puts(b, ", ");
     char elem[96];
     snprintf(elem, sizeof elem, "(%d < _t%d ? sp_PolyArray_get(_t%d, %d) : sp_box_nil())", a, tln, tsa, a);
-    if (cls->ivar_types[a] == TY_POLY) buf_puts(b, elem);
-    else { TyKind ivt = cls->ivar_types[a]; emit_unbox_text_h(c, ivt, repr_ivar_is_handle(ivt), elem, b); }
+    TyKind ivt = cls->ivar_types[a];
+    if (ivt == TY_POLY) buf_puts(b, elem);
+    else if (oint_kind(ivt) && ivar_has_nilbit(c, ci, a)) buf_printf(b, "%s(%s).v", oint_unbox(ivt), elem);
+    else emit_unbox_text_h(c, ivt, repr_ivar_is_handle(ivt), elem, b);
   }
-  buf_puts(b, "); })");
+  if (has_nil) {
+    char pfx[40]; snprintf(pfx, sizeof pfx, "_t%d->", ts);
+    buf_puts(b, "); ");
+    for (int a = 0; a < cls->nmembers; a++) {
+      if (!oint_kind(cls->ivar_types[a]) || !ivar_has_nilbit(c, ci, a)) continue;
+      char bs[200]; ivar_nilbit_set(c, ci, a, pfx, bs, sizeof bs);
+      buf_printf(b, "if (%d >= _t%d || sp_PolyArray_get(_t%d, %d).tag == SP_TAG_NIL) %s; ", a, tln, tsa, a, bs);
+    }
+    buf_printf(b, "_t%d; })", ts);
+  }
+  else buf_puts(b, "); })");
 }
 static void emit_struct_splat_new(Compiler *c, ClassInfo *cls, int psplat, int kw_init, Buf *b) {
   Buf ab; memset(&ab, 0, sizeof ab);
@@ -23308,14 +23325,16 @@ static int rt_probe_unfounded(Compiler *c, int id, TyKind rt, const char *qm) {
    lowered) is the fold's. */
 int respond_to_user_defined(Compiler *c, int id, int recv) {
   if (cplan_builtin_call(c, id)) return 0;
-  int any = 0;
-  for (int k = 0; k < c->nclasses && !any; k++)
-    if (call_target(c, -1, k, RESPOND_TO_NAME, CT_OWN, NULL) >= 0) any = 1;
+  int any = 0, any_cm = 0;
+  for (int k = 0; k < c->nclasses && (!any || !any_cm); k++) {
+    if (!any && call_target(c, -1, k, RESPOND_TO_NAME, CT_OWN, NULL) >= 0) any = 1;
+    if (!any_cm && call_target(c, -1, k, RESPOND_TO_NAME, CT_CMETHOD, NULL) >= 0) any_cm = 1;
+  }
   /* a respond_to? the program gives Object, a module Object includes or Kernel answers for every instance of a
      class that is an Object (an implicit self here, or a typed receiver) */
   int obj = comp_core_class(c, CORE_OBJECT);
   int obj_own = obj >= 0 && call_target(c, id, obj, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0;
-  if (!any && !obj_own) return 0;
+  if (!any && !any_cm && !obj_own) return 0;
   /* the dispatch's default arm re-enters for a boxed value that is not an
      overriding class's, which answers by the fold */
   if (g_poly_builtin_arm && recv >= 0 && repr_of(c, recv).kind == RK_BOXED) return 0;
@@ -23323,16 +23342,25 @@ int respond_to_user_defined(Compiler *c, int id, int recv) {
   if (recv < 0) {
     Scope *s = comp_scope_of(c, id);
     if (!s) return 0;
-    if (s->is_cmethod) return obj_own;   /* (a class object is an Object too) */
+    if (s->is_cmethod)
+      return obj_own || (s->class_id >= 0 && call_target(c, id, s->class_id, RESPOND_TO_NAME, CT_CMETHOD, NULL) >= 0);
     k = s->class_id;
   }
   else {
+    int rci = nt_is_static_const_ref(c->nt, recv) ? const_node_class_index(c, recv) : -1;
+    if (rci >= 0)
+      return obj_own || call_target(c, id, rci, RESPOND_TO_NAME, CT_CMETHOD, NULL) >= 0;
+    if (nt_kind(c->nt, recv) == NK_SelfNode && !nt_pass_flag(c->nt, recv, NT_PF_SCLASS_VALUE)) {
+      Scope *s = comp_scope_of(c, id);
+      if (s && s->is_cmethod)
+        return obj_own || (s->class_id >= 0 && call_target(c, id, s->class_id, RESPOND_TO_NAME, CT_CMETHOD, NULL) >= 0);
+    }
     Repr tr = repr_of(c, recv);
     TyKind t = tr.as_ty;
     if (ty_is_object(t)) k = ty_object_class(t);
-    else if (t == TY_CLASS && obj_own) return 1;   /* (a class is an Object) */
+    else if (t == TY_CLASS) return obj_own || any_cm;   /* (a class is an Object and may carry a class-side override) */
     else if (tr.kind == RK_BOXED) {
-      if (obj_own) return 1;   /* (every value reaches Object's) */
+      if (obj_own || cplan_boxed_cmethod(c, id, RESPOND_TO_NAME)) return 1;   /* (every value reaches Object's; a boxed value may hold a class with an override) */
       for (int j = 0; j < c->nclasses; j++)
         if (c->classes[j].instantiated && call_target(c, id, j, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0) return 1;
       return 0;
@@ -38394,12 +38422,14 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
   if (!resolved) {
     NodeKind rk = nt_kind(nt, recv);
     /* a constant that holds a user object answers as the object does */
-    int cobj = rk == NK_ConstantReadNode && ty_is_object(rt) &&
-               nt_str(nt, recv, "name") && const_node_class_index(c, recv) < 0 &&
-               builtin_class_id(nt_str(nt, recv, "name")) == 0;
-    if (rk == NK_ConstantReadNode && !cobj) {
-      const char *rcn = nt_str(nt, recv, "name");
-      int ci = const_node_class_index(c, recv);
+    int is_cref = nt_is_static_const_ref(nt, recv);
+    const char *rcn = is_cref && (rk == NK_ConstantReadNode || nt_ref(nt, recv, "parent") < 0) ? nt_str(nt, recv, "name") : NULL;
+    int ci = is_cref ? const_node_class_index(c, recv) : -1;
+    int cobj = is_cref && ty_is_object(rt) && nt_str(nt, recv, "name") && ci < 0 &&
+               (!rcn || builtin_class_id(rcn) == 0);
+    int ccls = rk == NK_ConstantReadNode ? !cobj
+             : is_cref && (ci >= 0 || (rcn && (builtin_class_id(rcn) != 0 || is_builtin_class_name(rcn) || is_builtin_module_const_name(rcn))));
+    if (ccls) {
       /* `Struct` and `Data` are core class objects with no user entry, and
          the synthesized probe cannot type a bare `Struct.new` (it is the
          class-building call, not a value), so both answered false for the
@@ -38431,14 +38461,15 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
       else if (!resolved && rcn && sp_streq(rcn, "Data") && ci < 0 &&
                sp_streq(qm, "define")) { resolved = 1; yes = 1; }
       else if (ci >= 0) {
+        const char *bcn = c->classes[ci].is_builtin_const ? c->classes[ci].name : NULL;
         resolved = 1;
         yes = cplan_class_responds(c, ci, qm, id);
         /* (a reopened builtin class that undefines the name: Integer.new) */
         if (yes && builtin_class_lacks_cmethod(c, ci, qm)) yes = 0;
         /* A reopening retains the builtin methods its own table does not list. */
-        if (!yes && (is_builtin_class_name(rcn) || is_builtin_module_const_name(rcn)) &&
+        if (!yes && bcn && (is_builtin_class_name(bcn) || is_builtin_module_const_name(bcn)) &&
             !(comp_class_is_module(c, &c->classes[ci]) && class_only_method(qm)) && rt_probe_answer(c, id, &yes) &&
-            yes && cplan_class_value_root_vis(c, id, ci, rcn, qm) > SP_VIS_PUBLIC) {
+            yes && cplan_class_value_root_vis(c, id, ci, bcn, qm) > SP_VIS_PUBLIC) {
           /* (Object's private or protected method the probe typed answers only to include_all) */
           if (!foldable) return -1;
           yes = include_all;
@@ -38452,7 +38483,7 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
         /* a core class's or module's own public method as a value, which
            the program neither defines nor undefines on it: Kernel.puts,
            where Object's puts is private */
-        if (!yes && core_class_value_answers(rcn, qm) && (is_builtin_class_name(rcn) || is_builtin_module_const_name(rcn))) {
+        if (!yes && bcn && core_class_value_answers(bcn, qm) && (is_builtin_class_name(bcn) || is_builtin_module_const_name(bcn))) {
           CplanPresence pr;
           cplan_table_presence(c, ci, CT_CMETHOD, qm, &pr);
           if (!pr.table && !cplan_undefined(c, ci, CT_CMETHOD, qm)) yes = 1;
@@ -38646,6 +38677,7 @@ int static_respond_to_cond(Compiler *c, int pred) {
   }
   if (!qm) return -1;
   int recv = nt_ref(nt, pred, "receiver");
+  if (respond_to_user_defined(c, pred, recv)) return -1;
   TyKind rt = recv >= 0 ? repr_of(c, recv).as_ty : TY_UNKNOWN;
   int ans = respond_to_static_answer(c, pred, recv, rt, qm, ac, av);
   /* a heap object slot may hold nil, which answers only its own surface:

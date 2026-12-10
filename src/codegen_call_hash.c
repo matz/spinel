@@ -672,7 +672,7 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
       emit_obj_container_conv(c, argv[0], cdef, "to_hash", &cv);
     /* a #to_hash whose answer is boxed converts at run time, as a boxed source does */
     else if (ty_is_object(a0) && !comp_ary_is_hash(c, ty_object_class(a0))) {
-      int hmi = cplan_implied_target(c, ic_operand_host(c, argv[0]), argv[0], ty_object_class(a0), "to_hash", CIT_TABLE, NULL);
+      int hmi = cplan_implied_target(c, ic_operand_host(c, argv[0]), argv[0], ty_object_class(a0), "to_hash", 0, NULL);
       dyn = hmi >= 0 && c->scopes[hmi].nrequired == 0 && c->scopes[hmi].rest_idx < 0; } }
   int same = cvk != TY_UNKNOWN ? cvk == rt : repr_hash_is(repr_of(c, argv[0]), ty_hash_key(rt), ty_hash_val(rt));
   int empty = !same && cvk == TY_UNKNOWN && emit_empty_literal_as(c, argv[0], rt, &eb);

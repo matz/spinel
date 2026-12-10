@@ -1176,7 +1176,7 @@ static TyKind pm_object_deconstruct_array(Compiler *c, int pat, TyKind scrut) {
   if (!ty_is_object(scrut)) return TY_UNKNOWN;
   int cid = ty_object_class(scrut);
   if (cid < 0 || cid >= c->nclasses) return TY_UNKNOWN;
-  int mi = cplan_implied_target(c, pat, NTI_MATCHED, cid, "deconstruct", CIT_TABLE, NULL);
+  int mi = cplan_implied_target(c, pat, NTI_MATCHED, cid, "deconstruct", 0, NULL);
   if (mi < 0) return TY_UNKNOWN;
   TyKind rt = c->scopes[mi].ret;
   return ty_is_array(rt) ? rt : TY_POLY_ARRAY;
@@ -6627,7 +6627,7 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
       }
       /* an object answering #to_hash is the Hash it answers */
       if (ty_is_object(ot) && !comp_ary_is_hash(c, ty_object_class(ot))) {
-        int hmi = cplan_implied_target(c, id, argv[0], ty_object_class(ot), "to_hash", CIT_TABLE, NULL);
+        int hmi = cplan_implied_target(c, id, argv[0], ty_object_class(ot), "to_hash", 0, NULL);
         if (hmi >= 0 && ty_is_hash((TyKind)c->scopes[hmi].ret)) ot = (TyKind)c->scopes[hmi].ret;
         else if (hmi >= 0 && c->scopes[hmi].nrequired == 0 && c->scopes[hmi].rest_idx < 0) ot = TY_POLY;   /* a boxed answer */
       }
@@ -17310,7 +17310,7 @@ int bind_coerce_operator_params(Compiler *c) {
         TyKind rt = infer_type(c, recv);
         if (rt != TY_INT && rt != TY_FLOAT && rt != TY_RATIONAL && rt != TY_BIGINT) continue;
         int acls = ty_object_class(a0);
-        int coerce_mi = cplan_implied_target(c, id, recv, acls, "coerce", CIT_TABLE, NULL);
+        int coerce_mi = cplan_implied_target(c, id, recv, acls, "coerce", 0, NULL);
         if (coerce_mi < 0) continue;
         {
           Scope *cm = &c->scopes[coerce_mi];
@@ -22397,7 +22397,7 @@ static int widen_key_cmp_operands(Compiler *c, KeyCmps *K, int call, TyKind kt, 
   for (int j = 0; j < K->n; j++) {
     int mi = K->v[j];
     if (ty_is_object(kt) &&
-        cplan_implied_target(c, call, node, ty_object_class(kt), "<=>", CIT_TABLE, NULL) != mi) continue;
+        cplan_implied_target(c, call, node, ty_object_class(kt), "<=>", 0, NULL) != mi) continue;
     LocalVar *p = scope_local(&c->scopes[mi], c->scopes[mi].pnames[K->op[j]]);
     if (!p || p->rbs_seeded) continue;
     if (!ty_is_object(kt)) {
@@ -27215,7 +27215,7 @@ int infer_block_params(Compiler *c) {
            method's argument, as a call would */
         if (ty_is_object(wt)) {
           TyKind st = infer_type(c, pred);
-          int mi = cplan_implied_target(c, whens[k], wconds[j], ty_object_class(wt), "===", CIT_TABLE, NULL);
+          int mi = cplan_implied_target(c, whens[k], wconds[j], ty_object_class(wt), "===", 0, NULL);
           Scope *ms = mi >= 0 ? &c->scopes[mi] : NULL;
           /* the one shape the case emitter calls (emit_when_user_eq) */
           LocalVar *plv = ms && ms->nparams == 1 && ms->rest_idx < 0 && ms->kwrest_idx < 0 && !ms->blk_param

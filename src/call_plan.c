@@ -1536,6 +1536,10 @@ static int cplan_owner_arity(const char *uname, const char *bowner, int *lo, int
     *lo = *hi = 0; *lo_exp = NULL; *hi_exp = "0";
     return 1;
   }
+  if (bowner && sp_streq(bowner, "Comparable") && uname) {
+    if (sp_streq(uname, "clamp")) { *lo = 1; *hi = 2; *lo_exp = "1..2"; *hi_exp = "1..2"; return 1; }
+    if (sp_streq(uname, "between?")) { *lo = 2; *hi = 2; *lo_exp = "2"; *hi_exp = "2"; return 1; }
+  }
   const char *cls = builtin_owner_kind(bowner) == BOWN_KERNEL || slot == CORE_BASIC_OBJECT || slot == CORE_OBJECT ? "Object" : bowner;
   return bowner && uname && builtin_class_arity_spec(cls, uname, lo, hi, lo_exp, hi_exp);
 }
@@ -1546,9 +1550,31 @@ static int cplan_owner_arity(const char *uname, const char *bowner, int *lo, int
    the module Class__reopen, whose copies run on every class). An instance method's super of initialize that no
    builtin answers reaches BasicObject's where the class's chain holds no builtin class (cplan_init_reaches_basic). */
 static int cplan_init_reaches_basic(Compiler *c, int cid);
+static int cplan_super_reaches_comparable(Compiler *c, int id, const Scope *s, const char *uname) {
+  int cid = s->class_id;
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  const ClassInfo *ci = &c->classes[cid];
+  if (comp_class_is_module(c, ci) || is_builtin_reopen(ci->name) || comp_ary_root(c, cid) >= 0) return 0;
+  /* Comparable included by cid itself precedes cid's superclass in ancestors. */
+  if (comp_comparable_reaches(c, cid)) return 1;
+  int par = cplan_super_start(c, comp_super_site(c, s));
+  for (int cur = par; cur >= 0 && cur < c->nclasses; cur = c->classes[cur].parent) {
+    int u = id >= 0 ? cplan_undef_at(c, id, cur, uname) : -1;
+    if (u > 0 || (u < 0 && name_list_has(c->classes[cur].undefs, c->classes[cur].nundefs, uname)))
+      return 0;
+    if (comp_comparable_reaches(c, cur)) return 1;
+    if (c->classes[cur].parent == cur) break;
+  }
+  int oc = comp_core_class(c, CORE_OBJECT);
+  return oc >= 0 && !class_is_blank_slate(c, cid) && comp_comparable_reaches(c, oc);
+}
 static const char *cplan_count_owner(Compiler *c, const Scope *s, const char *uname, const char *bowner) {
   if (!bowner && !s->is_cmethod && uname && is_initialize_name(uname) && cplan_init_reaches_basic(c, s->class_id))
     return "BasicObject";
+  if (!bowner && !s->is_cmethod && s->class_id >= 0 && uname &&
+      (sp_streq(uname, "clamp") || sp_streq(uname, "between?")) &&
+      cplan_super_reaches_comparable(c, -1, s, uname))
+    return "Comparable";
   if (bowner || !s->is_cmethod || s->class_id < 0) return bowner;
   int copy = s->origin_module_ci || s->is_extend_copy || s->is_prepend_copy || s->is_include_copy || s->is_cmethod_copy;
   int on_classes = copy && s->class_id == comp_core_class(c, CORE_CLASS_REOPEN);
@@ -1941,6 +1967,18 @@ static BsuperArm cplan_super_instance_arm(Compiler *c, int id, const Scope *s, c
   default: break;
   }
   if (is_with_name(uname) && ci->is_struct && ci->is_data) return BSUP_DATA_WITH;
+  const char *comp_own = ((sp_streq(uname, "clamp") || sp_streq(uname, "between?")) &&
+                          cplan_super_reaches_comparable(c, id, s, uname)) ? "Comparable" : NULL;
+  if (comp_own) {
+    if (cplan_super_count_fails(c, id, s, uname, comp_own, &exp) >= 0) return BSUP_ARITY;
+    if (sp_streq(uname, "clamp")) {
+      if ((!fwd || !cplan_def_forwards(c, s) || cplan_super_static_argc(c, id, s, NULL) >= 0) &&
+          cplan_super_arm_takes(c, id, s, uname, comp_own, unread))
+        return BSUP_COMP_CLAMP;
+    } else if (cplan_super_arm_takes(c, id, s, uname, comp_own, unread)) {
+      return BSUP_COMP_BETWEEN;
+    }
+  }
   if (ci->is_struct && builtin_owner_kind(bowner) == BOWN_STRUCT && cplan_struct_conv_super(c, id, s, uname, ci->is_data))
     return BSUP_STRUCT_CONV;
   int bt_arg;
@@ -2972,7 +3010,7 @@ CallPlan cplan_exception_render(Compiler *c, int id, int xcm) {
      override answering something other than a String cannot ride the
      const char * helper, so call it directly (#3868) */
   if (own < 0 && is_message_name(name)) {
-    int mi8 = cplan_implied_target(c, id, nt_ref(c->nt, id, "receiver"), xcm, "message", CIT_TABLE, NULL);
+    int mi8 = cplan_implied_target(c, id, nt_ref(c->nt, id, "receiver"), xcm, "message", 0, NULL);
     /* (Exception#message's to_s, a callback the call makes on its receiver: asked at the call) */
     if (mi8 < 0) mi8 = cplan_implied_target(c, id, nt_ref(c->nt, id, "receiver"), xcm, "to_s", 0, NULL);
     if (mi8 >= 0 && (TyKind)c->scopes[mi8].ret != TY_STRING &&
@@ -5859,7 +5897,7 @@ int cplan_target_writer_switch(Compiler *c, int tgt, int cid, const char *nm) {
   if (cplan_overridden(c, cid, nm, 0)) return 1;
   char base[256];
   /* (the writer the target makes on its receiver: the implied call of its row) */
-  if (!setter_base_name(nm, base, sizeof base) || cplan_implied_target(c, tgt, nt_ref(c->nt, tgt, "receiver"), cid, nm, CIT_TABLE, NULL) < 0) return 0;
+  if (!setter_base_name(nm, base, sizeof base) || cplan_implied_target(c, tgt, nt_ref(c->nt, tgt, "receiver"), cid, nm, 0, NULL) < 0) return 0;
   int nd = 0;
   const int *ds = comp_descendants(c, cid, &nd);
   for (int i = 0; i < nd; i++)
@@ -13833,8 +13871,8 @@ static int ct_exception_text(Compiler *c, int id, int *out) {
     int nd = 0;
     comp_descendants(c, cid, &nd);
     if (nd == 1) {
-      int mi = is_to_s_name(name) ? -1 : cplan_implied_target(c, id, recv, cid, "message", CIT_TABLE, NULL);
-      if (mi < 0) mi = cplan_implied_target(c, id, recv, cid, "to_s", CIT_TABLE, NULL);
+      int mi = is_to_s_name(name) ? -1 : cplan_implied_target(c, id, recv, cid, "message", 0, NULL);
+      if (mi < 0) mi = cplan_implied_target(c, id, recv, cid, "to_s", 0, NULL);
       if (mi >= 0) out[0] = mi;
       return mi >= 0;
     }
@@ -13847,8 +13885,8 @@ static int ct_exception_text(Compiler *c, int id, int *out) {
       int k = cs[i].cls;
       if (!class_is_exc_subclass(c, k) && !class_is_exc_reopen(c, k)) continue;
       if (cid >= 0 && k != cid && !is_descendant(c, k, cid)) continue;
-      int mi = is_to_s_name(name) ? -1 : cplan_implied_target(c, id, recv, k, "message", CIT_TABLE, NULL);
-      if (mi < 0) mi = cplan_implied_target(c, id, recv, k, "to_s", CIT_TABLE, NULL);
+      int mi = is_to_s_name(name) ? -1 : cplan_implied_target(c, id, recv, k, "message", 0, NULL);
+      if (mi < 0) mi = cplan_implied_target(c, id, recv, k, "to_s", 0, NULL);
       if (mi < 0) continue;
       int j = 0;
       while (j < n && out[j] != mi) j++;
@@ -19065,7 +19103,7 @@ static const char *cplan_block_no_proc_class(Compiler *c, int blk, int fe) {
   TyKind ft = fr.as_ty;
   if (fr.kind == RK_BOXED || ft == TY_PROC || ft == TY_METHOD || ft == TY_SYMBOL || ft == TY_NIL ||
       ft == TY_POLY || ft == TY_UNKNOWN || ft == TY_VOID || ft == TY_CURRY || ty_is_hash(ft) ||
-      (ty_is_object(ft) && cplan_implied_target(c, blk, fe, ty_object_class(ft), "to_proc", CIT_TABLE, NULL) >= 0)) return NULL;
+      (ty_is_object(ft) && cplan_implied_target(c, blk, fe, ty_object_class(ft), "to_proc", 0, NULL) >= 0)) return NULL;
   return ft == TY_BOOL ? "" : conv_cls_name_of(c, ft);
 }
 int cplan_block_arg(Compiler *c, int id, const char **cn) {
@@ -19088,7 +19126,7 @@ static int cplan_block_conv_user_reaches(Compiler *c, int blk, int fe, TyKind ft
   /* (a top-level `def to_proc` is a private method of Object, which the
      `&` conversion calls on a builtin value too) */
   if (call_target(c, -1, -1, "to_proc", CT_TOP, NULL) >= 0) return 1;
-  if (k >= 0 && cplan_implied_target(c, blk, fe, k, "to_proc", CIT_TABLE, NULL) >= 0) return 1;
+  if (k >= 0 && cplan_implied_target(c, blk, fe, k, "to_proc", 0, NULL) >= 0) return 1;
   const char *anc = core_class_ancestors(cls);
   if (!anc) return 1;
   for (const char *p = anc; p; ) {
@@ -19097,7 +19135,7 @@ static int cplan_block_conv_user_reaches(Compiler *c, int blk, int fe, TyKind ft
     if (len >= sizeof nm) return 1;
     memcpy(nm, p, len); nm[len] = 0;
     int ak = comp_builtin_class_named(c, nm);
-    if (ak >= 0 && cplan_implied_target(c, blk, fe, ak, "to_proc", CIT_TABLE, NULL) >= 0) return 1;
+    if (ak >= 0 && cplan_implied_target(c, blk, fe, ak, "to_proc", 0, NULL) >= 0) return 1;
     p = nx;
   }
   return 0;

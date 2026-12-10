@@ -337,11 +337,16 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       return 1;
     }
     /* Comparable: user type with <=> method, the module included
-       (class_is_comparable) */
-    if (ty_is_object(rt)) {
+       (class_is_comparable); skip when the class defines or undefs between?, or
+       a strict subclass answers it (subclass dispatch runs instead). */
+    if (ty_is_object(rt) && !call_answers(c, id, ty_object_class(rt), name, 0, NULL)) {
       int cid_b = ty_object_class(rt);
+      int und_b = cplan_undef_at(c, id, cid_b, name);
+      int between_undef = und_b > 0 || (und_b < 0 && cplan_undef_stops(c, id, cid_b, name));
+      int between_sub = !cplan_builtin_call(c, id) && comp_subclass_answers(c, cid_b, name);
       MethodLookup ml_b = { .def_class = -1 };
-      int mi_b = class_is_comparable(c, cid_b) ? cplan_implied_target(c, id, recv, cid_b, "<=>", 0, &ml_b) : -1;
+      int mi_b = (!between_undef && !between_sub && class_is_comparable(c, cid_b))
+                 ? cplan_implied_target(c, id, recv, cid_b, "<=>", 0, &ml_b) : -1;
       int defcls_b = ml_b.def_class;
       if (mi_b >= 0 && user_cmp_invalid_ret(c, id, recv, cid_b) != TY_UNKNOWN)
         unsupported_feature(c, id, "Comparable operator on an object whose #<=> returns a non-Integer (protocol requires Integer or nil)");

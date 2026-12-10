@@ -15929,7 +15929,7 @@ int desugar_to_hash_splat(Compiler *c) {
 /* Class cid answers `name` by a def, an attr_reader, or an alias
    (`alias to_a children`, `alias_method :to_ary, :keys`). */
 static int class_answers_own(Compiler *c, int id, int arg, int cid, const char *name) {
-  if (cplan_implied_target(c, id, arg, cid, name, CIT_TABLE, NULL) >= 0) return 1;
+  if (cplan_implied_target(c, id, arg, cid, name, 0, NULL) >= 0) return 1;
   int builtin = 0;
   const char *tn = comp_resolve_alias_ex(c, cid, name, NULL, &builtin);
   if (builtin || !tn || !sp_streq(tn, name)) return 1;

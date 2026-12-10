@@ -2144,7 +2144,7 @@ void emit_path_expr(Compiler *c, int node, Buf *b) {
       return;
     }
     MethodLookup pml = { .def_class = -1 };
-    mi = cplan_implied_target(c, ic_operand_host(c, node), node, cid, "to_path", CIT_TABLE, &pml);
+    mi = cplan_implied_target(c, ic_operand_host(c, node), node, cid, "to_path", 0, &pml);
     def = pml.def_class;
     if (mi >= 0) {
       /* a #to_path the analysis could not pin to String -- one backed by an
@@ -2168,7 +2168,9 @@ void emit_path_expr(Compiler *c, int node, Buf *b) {
                cn ? cn : "Object", cn ? cn : "Object");
       unsupported_feature(c, node, msg);
     }
-    if (cplan_implied_target(c, ic_operand_host(c, node), node, cid, "to_str", CIT_TABLE, NULL) < 0) {
+    MethodLookup sml = { .def_class = -1 };
+    if (cplan_implied_target(c, ic_operand_host(c, node), node, cid, "to_str", 0, &sml) < 0 &&
+        sml.why != MLW_RECORD) {
       const char *cn = class_ruby_name(c, cid);
       /* not refused in an arm the boxed dispatch made for a builtin class the
          receiver may be (cvb_split: `proxy.new(store)` as `File.new(store)`
@@ -4854,7 +4856,9 @@ int iter_scope_emitted(Compiler *c, int s) {
    already does; a `def each; ...yield...; end` has a proc-form clone (#3399). */
 static int iter_each_proc_form(Compiler *c, int site, int k) {
   /* (the walk asks every class of the program: one no definition answers `each` asks nothing of the record) */
-  int mi = comp_name_responder(c, k, "each", 0) >= 0 ? cplan_implied_target(c, site, -1, k, "each", CIT_TABLE, NULL) : -1;
+  MethodLookup kml = { .def_class = -1 };
+  int mi = comp_name_responder(c, k, "each", 0) >= 0 ? cplan_implied_target(c, site, -1, k, "each", 0, &kml) : -1;
+  if (mi < 0 && kml.why == MLW_RECORD) return -1;
   /* an #each reopened on Object reaches every instance, but a user class's
      chain does not name Object: the poly dispatch serves it as its default
      arm, and the normalization walked the object as an empty container
@@ -4863,7 +4867,7 @@ static int iter_each_proc_form(Compiler *c, int site, int k) {
     int oc = comp_core_class(c, CORE_OBJECT);
     MethodLookup oml = { .def_class = -1 };
     if (oc >= 0 && oc != k) {
-      mi = cplan_implied_target(c, site, -1, oc, "each", CIT_TABLE, &oml);
+      mi = cplan_implied_target(c, site, -1, oc, "each", 0, &oml);
       if (oml.def_class != oc) mi = -1;
     }
   }
@@ -4961,7 +4965,7 @@ void emit_poly_iter_obj_normalize(Compiler *c, int site, int tv, Buf *b) {
   for (int k = 0; k < c->nclasses; k++) {
     /* a never-instantiated class can't be the runtime class (#1608) */
     if (!c->classes[k].instantiated) continue;
-    int mi = cplan_implied_target(c, site, -1, k, "to_a", CIT_TABLE, NULL);
+    int mi = cplan_implied_target(c, site, -1, k, "to_a", 0, NULL);
     /* a to_a forwarding its block has a proc-form clone; that is the emitted
        function for a call from poly dispatch (#3399) */
     { int pfi = mi >= 0 ? scope_proc_form_of(c, mi) : -1; if (pfi >= 0) mi = pfi; }
@@ -15677,7 +15681,7 @@ static int obj_to_a_method(Compiler *c, int host, int op, int cid, int *defc) {
   MethodLookup ml_mi = { .def_class = defc ? *defc : -1 };
   /* (the implied to_a a splat makes, asked at its node; a dispatcher of the whole program asks with no site) */
   int mi = -1;
-  if (host >= 0) mi = cplan_implied_target(c, host, op, cid, "to_a", CIT_TABLE, &ml_mi);
+  if (host >= 0) mi = cplan_implied_target(c, host, op, cid, "to_a", 0, &ml_mi);
   else {
     mtab_enter(c);   /* (the dispatcher's arm for every class: it serves a value at run time, no call's question) */
     mi = call_target(c, -1, cid, "to_a", CT_METHODS | CT_SHARED, &ml_mi);
@@ -16719,7 +16723,7 @@ static void emit_kconv_bridge(Compiler *c, Buf *b) {
       }
       /* one with no #to_f at all is rb_to_float's TypeError, which is also
          Numeric#coerce's beside a Float (a division by it) */
-      else if (cplan_implied_target(c, -1, -1, i, "to_f", CIT_TABLE, NULL) < 0) {
+      else if (cplan_implied_target(c, -1, -1, i, "to_f", 0, NULL) < 0) {
         if (rows++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
         const char *rn = class_ruby_name(c, i);
         buf_printf(b, "      case 4: sp_raise_cls(\"TypeError\", \"can't convert %s into Float\"); return 0;\n",
@@ -18912,7 +18916,7 @@ static void emit_super_member_arg(Compiler *c, ClassInfo *cls, int a, int v, Buf
    that also takes nil boxes as its oint. */
 void emit_boxed_fwd_param(Compiler *c, Scope *s, int pi, Buf *b) {
   LocalVar *lv = scope_local(s, s->pnames[pi]);
-  Buf pn; memset(&pn, 0, sizeof pn); buf_printf(&pn, "lv_%s", rename_local(s->pnames[pi]));
+  Buf pn; memset(&pn, 0, sizeof pn); emit_scope_local_ref(c, s, s->pnames[pi], &pn);
   emit_zsuper_boxed(c, lv, lv && lv->type != TY_UNKNOWN ? lv->type : TY_POLY, pn.p, b);
   free(pn.p);
 }
@@ -20039,6 +20043,117 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     }
     /* `super` in a Data's own with no ancestor defines is Data#with */
     if (barm == BSUP_DATA_WITH) { emit_super_data_with(c, id, s, b); return; }
+    /* `super` in a Comparable#clamp / #between? override */
+    if (barm == BSUP_COMP_CLAMP || barm == BSUP_COMP_BETWEEN) {
+      NodeKind sk = nt_kind(c->nt, id);
+      int fwd = sk == NK_ForwardingSuperNode;
+      int sargs = fwd ? -1 : nt_ref(c->nt, id, "arguments");
+      int sargc = 0; const int *sargv = sargs >= 0 ? nt_arr(c->nt, sargs, "arguments", &sargc) : NULL;
+      int ngone = 0, nlive = 0;
+      for (int k = 0; k < c->nclasses; k++) {
+        int in_fam = 0;
+        for (int p2 = k; p2 >= 0; p2 = c->classes[p2].parent)
+          if (p2 == s->class_id) { in_fam = 1; break; }
+        if (!in_fam) continue;
+        int cu = cplan_undef_at(c, id, k, "<=>");
+        int gone = cu > 0 || (cu < 0 && cplan_undef_stops(c, id, k, "<=>")) ||
+                   (cplan_class_kernel(c, k) == KERN_LACKS && call_target(c, id, k, "<=>", 0, NULL) < 0);
+        if (gone) ngone++;
+        else nlive++;
+      }
+      int all_gone = ngone > 0 && nlive == 0;
+      int some_gone = ngone > 0 && nlive > 0;
+      Buf rb = {0};
+      buf_puts(&rb, "({ ");
+      int ga = emit_super_gathered_args(c, id, s, 2, &rb);
+      int ts = ++g_tmp;
+      buf_printf(&rb, "sp_RbVal _t%d = ", ts);
+      emit_boxed_text(c, ty_object(s->class_id), g_self, &rb);
+      buf_printf(&rb, "; SP_GC_ROOT_RBVAL(_t%d); ", ts);
+      int tcg = 0;
+      if (some_gone) {
+        tcg = ++g_tmp;
+        buf_printf(&rb, "sp_bool _t%d = (", tcg);
+        int em = 0;
+        for (int k = 0; k < c->nclasses; k++) {
+          int in_fam = 0;
+          for (int p2 = k; p2 >= 0; p2 = c->classes[p2].parent)
+            if (p2 == s->class_id) { in_fam = 1; break; }
+          if (!in_fam) continue;
+          int cu = cplan_undef_at(c, id, k, "<=>");
+          int gone = cu > 0 || (cu < 0 && cplan_undef_stops(c, id, k, "<=>")) ||
+                     (cplan_class_kernel(c, k) == KERN_LACKS && call_target(c, id, k, "<=>", 0, NULL) < 0);
+          if (gone)
+            buf_printf(&rb, "%s_t%d.cls_id == %d", em++ ? " || " : "", ts, k);
+        }
+        buf_puts(&rb, "); ");
+      }
+      if (barm == BSUP_COMP_CLAMP) {
+        if (ga >= 0) {
+          if (all_gone)
+            buf_printf(&rb, "_t%d->len == 1 ? sp_obj_clamp_val_gone(_t%d, _t%d->data[0], \"<=>\") : sp_obj_clamp_gone(_t%d, _t%d->data[0], _t%d->data[1], \"<=>\"); })",
+                       ga, ts, ga, ts, ga, ga);
+          else if (some_gone)
+            buf_printf(&rb, "_t%d ? (_t%d->len == 1 ? sp_obj_clamp_val_gone(_t%d, _t%d->data[0], \"<=>\") : sp_obj_clamp_gone(_t%d, _t%d->data[0], _t%d->data[1], \"<=>\"))"
+                            " : (_t%d->len == 1 ? sp_poly_clamp_val(_t%d, _t%d->data[0]) : sp_poly_clamp(_t%d, _t%d->data[0], _t%d->data[1])); })",
+                       tcg, ga, ts, ga, ts, ga, ga, ga, ts, ga, ts, ga, ga);
+          else
+            buf_printf(&rb, "_t%d->len == 1 ? sp_poly_clamp_val(_t%d, _t%d->data[0]) : sp_poly_clamp(_t%d, _t%d->data[0], _t%d->data[1]); })",
+                       ga, ts, ga, ts, ga, ga);
+        }
+        else {
+          int n = fwd ? (ga == -2 ? s->nparams - 1 : s->nparams) : sargc;
+          int t0 = ++g_tmp;
+          buf_printf(&rb, "sp_RbVal _t%d = ", t0);
+          if (fwd) emit_boxed_fwd_param(c, s, 0, &rb);
+          else emit_boxed(c, sargv[0], &rb);
+          buf_printf(&rb, "; SP_GC_ROOT_RBVAL(_t%d); ", t0);
+          if (n == 1) {
+            if (ga == -1) emit_super_blockarg_effect(c, id, &rb);
+            if (all_gone) buf_printf(&rb, "sp_obj_clamp_val_gone(_t%d, _t%d, \"<=>\"); })", ts, t0);
+            else if (some_gone) buf_printf(&rb, "_t%d ? sp_obj_clamp_val_gone(_t%d, _t%d, \"<=>\") : sp_poly_clamp_val(_t%d, _t%d); })", tcg, ts, t0, ts, t0);
+            else buf_printf(&rb, "sp_poly_clamp_val(_t%d, _t%d); })", ts, t0);
+          }
+          else {
+            int t1 = ++g_tmp;
+            buf_printf(&rb, "sp_RbVal _t%d = ", t1);
+            if (fwd) emit_boxed_fwd_param(c, s, 1, &rb);
+            else emit_boxed(c, sargv[1], &rb);
+            buf_printf(&rb, "; SP_GC_ROOT_RBVAL(_t%d); ", t1);
+            if (ga == -1) emit_super_blockarg_effect(c, id, &rb);
+            if (all_gone) buf_printf(&rb, "sp_obj_clamp_gone(_t%d, _t%d, _t%d, \"<=>\"); })", ts, t0, t1);
+            else if (some_gone) buf_printf(&rb, "_t%d ? sp_obj_clamp_gone(_t%d, _t%d, _t%d, \"<=>\") : sp_poly_clamp(_t%d, _t%d, _t%d); })", tcg, ts, t0, t1, ts, t0, t1);
+            else buf_printf(&rb, "sp_poly_clamp(_t%d, _t%d, _t%d); })", ts, t0, t1);
+          }
+        }
+        if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, rb.p);
+        else emit_unbox_text(c, repr_of(c, id).as_ty, rb.p, b);
+      }
+      else {
+        int t0 = ++g_tmp, t1 = ++g_tmp;
+        buf_printf(&rb, "sp_RbVal _t%d = ", t0);
+        if (ga >= 0) buf_printf(&rb, "_t%d->data[0]", ga);
+        else if (fwd) emit_boxed_fwd_param(c, s, 0, &rb);
+        else emit_boxed(c, sargv[0], &rb);
+        buf_printf(&rb, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", t0, t1);
+        if (ga >= 0) buf_printf(&rb, "_t%d->data[1]", ga);
+        else if (fwd) emit_boxed_fwd_param(c, s, 1, &rb);
+        else emit_boxed(c, sargv[1], &rb);
+        buf_printf(&rb, "; SP_GC_ROOT_RBVAL(_t%d); ", t1);
+        if (ga == -1) emit_super_blockarg_effect(c, id, &rb);
+        if (all_gone)
+          buf_printf(&rb, "(sp_raise_nomethod(sp_nomethod_msg(\"<=>\", _t%d)), (sp_bool)0); })", ts);
+        else if (some_gone)
+          buf_printf(&rb, "_t%d ? (sp_raise_nomethod(sp_nomethod_msg(\"<=>\", _t%d)), (sp_bool)0) : (sp_bool)(sp_poly_cmp_ck(_t%d, _t%d) >= 0 && sp_poly_cmp_ck(_t%d, _t%d) <= 0); })",
+                     tcg, ts, ts, t0, ts, t1);
+        else
+          buf_printf(&rb, "(sp_bool)(sp_poly_cmp_ck(_t%d, _t%d) >= 0 && sp_poly_cmp_ck(_t%d, _t%d) <= 0); })", ts, t0, ts, t1);
+        if (repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, TY_BOOL, rb.p, b);
+        else buf_puts(b, rb.p);
+      }
+      free(rb.p);
+      return;
+    }
     /* `super` in a ` override no ancestor defines is Kernel#` */
     if (barm == BSUP_BACKTICK) { emit_super_backtick(c, id, s, b); return; }
     /* `super` in an ==, equal?, eql?, !, nil?, frozen?, itself or
@@ -20950,7 +21065,7 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
 int class_to_io_dispatched(Compiler *c, int host, int op, int k) {
   if (k < 0 || k >= c->nclasses || !c->classes[k].instantiated) return 0;
   MethodLookup ml = { .def_class = -1 };
-  int mi = host >= 0 ? cplan_implied_target(c, host, op, k, "to_io", CIT_TABLE, &ml)
+  int mi = host >= 0 ? cplan_implied_target(c, host, op, k, "to_io", 0, &ml)
                      : call_target(c, -1, k, "to_io", CT_METHODS | CT_SHARED, &ml);
   if (mi < 0 || ml.def_class < 0) return 0;
   Scope *m = &c->scopes[mi];

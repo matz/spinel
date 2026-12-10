@@ -981,15 +981,19 @@ static int sp_glob_brace_match(const char *pattern, void *ctx) {
   return sp_glob_comp_match(pattern, ((sp_glob_brace_name *)ctx)->name) || sp_glob_bad;
 }
 
-static inline int sp_glob_join_fspath(char *dst, size_t cap,
-                                      const char *dir, size_t dir_len,
-                                      const char *sep, size_t sep_len,
-                                      const char *name, size_t name_len) {
-  if (dir_len + sep_len + name_len >= cap) return 0;
+static inline char *sp_glob_join_fspath(char *stack_buf, size_t stack_cap,
+                                        const char *dir, size_t dir_len,
+                                        const char *sep, size_t sep_len,
+                                        const char *name, size_t name_len) {
+  if (dir_len > SIZE_MAX - sep_len - 1 || name_len > SIZE_MAX - dir_len - sep_len - 1)
+    sp_oom_die();
+  size_t need = dir_len + sep_len + name_len + 1;
+  char *dst = need <= stack_cap ? stack_buf : (char *)malloc(need);
+  if (!dst) sp_oom_die();
   memcpy(dst, dir, dir_len);
   memcpy(dst + dir_len, sep, sep_len);
   memcpy(dst + dir_len + sep_len, name, name_len + 1);
-  return 1;
+  return dst;
 }
 
 /* `fsdir` is the path the visit is at ("" is the process's own directory),
@@ -1101,7 +1105,7 @@ static void sp_glob_helper(const sp_glob_pat *g, const char *fsdir, const char *
       /* a path longer than the walk spells is no answer, not a truncated one */
       size_t name_len = strlen(name);
       if (prefix_len + name_len >= sizeof outp) continue;
-      int have_fspath = 0;
+      char *fsp = NULL;
       int realdir = 0;
       if (recursive && dotfile < lim) {
 #if defined(DT_DIR) && defined(DT_UNKNOWN)
@@ -1109,16 +1113,14 @@ static void sp_glob_helper(const sp_glob_pat *g, const char *fsdir, const char *
         if (dt == DT_DIR) realdir = 1;
         else if (dt != DT_UNKNOWN) realdir = 0;
         else {
-          if (!sp_glob_join_fspath(fspath, sizeof fspath, fsdir, fsdir_len, fssep, fssep_len, name, name_len)) continue;
-          have_fspath = 1;
+          fsp = sp_glob_join_fspath(fspath, sizeof fspath, fsdir, fsdir_len, fssep, fssep_len, name, name_len);
           struct stat lst;
-          realdir = lstat(fspath, &lst) == 0 && S_ISDIR(lst.st_mode);
+          realdir = lstat(fsp, &lst) == 0 && S_ISDIR(lst.st_mode);
         }
 #else
-        if (!sp_glob_join_fspath(fspath, sizeof fspath, fsdir, fsdir_len, fssep, fssep_len, name, name_len)) continue;
-        have_fspath = 1;
+        fsp = sp_glob_join_fspath(fspath, sizeof fspath, fsdir, fsdir_len, fssep, fssep_len, name, name_len);
         struct stat lst;
-        realdir = lstat(fspath, &lst) == 0 && S_ISDIR(lst.st_mode);
+        realdir = lstat(fsp, &lst) == 0 && S_ISDIR(lst.st_mode);
 #endif
       }
       sp_glob_mask next = 0;
@@ -1138,13 +1140,14 @@ static void sp_glob_helper(const sp_glob_pat *g, const char *fsdir, const char *
         }
         else if (sp_glob_comp_match(g->comps[q], name)) next |= 1ULL << (q + 1);
       }
-      if (sp_glob_bad) break;
-      if (next) {
-        if (!have_fspath && !sp_glob_join_fspath(fspath, sizeof fspath, fsdir, fsdir_len, fssep, fssep_len, name, name_len)) continue;
+      if (!sp_glob_bad && next) {
+        if (!fsp) fsp = sp_glob_join_fspath(fspath, sizeof fspath, fsdir, fsdir_len, fssep, fssep_len, name, name_len);
         memcpy(outp, prefix, prefix_len);
         memcpy(outp + prefix_len, name, name_len + 1);
-        sp_glob_helper(g, fspath, outp, next, 1, 1);
+        sp_glob_helper(g, fsp, outp, next, 1, 1);
       }
+      if (fsp && fsp != fspath) free(fsp);
+      if (sp_glob_bad) break;
     }
     free(ents);
     free(arena);

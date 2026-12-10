@@ -32094,6 +32094,160 @@ static char *pf_init_versions(Compiler *c, int n0) {
   return mark;
 }
 
+/* ---- type clones: a method copied per settled argument type ---------------
+   A small method whose parameter is poly after the first round, because its
+   calls pass it values of different classes, and whose body asks that
+   parameter's class (`case p when K`, `p.is_a?(K)`), answers the union of
+   every arm at every call: `SecureRandom.random_number(10**6)` was a boxed
+   value because another call passed a Float. Each group of calls that pass
+   the parameter one settled concrete type binds a copy of the method of its
+   own (ts_site, read by call_target). In the copy the parameter has that
+   type, so the folds that decide a class test on a settled local
+   (fold_case_when_classes, fold_static_is_a) drop the arms it never takes,
+   and the copy's value is the kept arms' type. The calls stay as written;
+   only the method they bind changes. A call whose argument is poly or
+   unknown keeps the method itself. */
+enum { TS_MAX_CLONES = 4, TS_MAX_BODY = 600 };
+/* Does the subtree ask the local pn's class: `case pn` with a `when` naming
+   a constant, or `pn.is_a?(K)` / `kind_of?` / `instance_of?` / `K === pn`? */
+static int ts_tests_class(const NodeTable *nt, int root, const char *pn, int *count) {
+  if (root < 0) return 0;
+  if (++*count > TS_MAX_BODY) return 0;
+  NodeKind k = nt_kind(nt, root);
+  if (k == NK_CaseNode) {
+    int subj = nt_ref(nt, root, "predicate");
+    if (subj >= 0 && nt_kind(nt, subj) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, subj, "name"), pn)) {
+      int nw = 0; const int *wv = nt_arr(nt, root, "conditions", &nw);
+      for (int w = 0; wv && w < nw; w++) {
+        int nc = 0; const int *cv = nt_arr(nt, wv[w], "conditions", &nc);
+        for (int j = 0; cv && j < nc; j++) if (nt_kind(nt, cv[j]) == NK_ConstantReadNode) return 1;
+      }
+    }
+  }
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, root, "name");
+    int recv = nt_ref(nt, root, "receiver");
+    int an; const int *av = nt_call_args(nt, root, &an);
+    if (nm && an == 1 && av && recv >= 0) {
+      int lv = is_case_eq(nm) ? av[0] : is_kind_query(nm) ? recv : -1;
+      int kc = is_case_eq(nm) ? recv : av[0];
+      if (lv >= 0 && nt_kind(nt, lv) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, lv, "name"), pn) &&
+          nt_kind(nt, kc) == NK_ConstantReadNode)
+        return 1;
+    }
+  }
+  int found = 0;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); !found && nt_child_next(nt, &_ci, &_ch); ) found = ts_tests_class(nt, _ch, pn, count); }
+  return found && *count <= TS_MAX_BODY;
+}
+/* The settled type the call `id` passes the method s's parameter pi, for a
+   copy of s keyed by it, or TY_UNKNOWN. A parameter the call leaves to its
+   `= nil` default is keyed TY_NIL. */
+static TyKind ts_site_type(Compiler *c, int id, const Scope *s, int pi) {
+  const NodeTable *nt = c->nt;
+  int an; const int *av = nt_call_args(nt, id, &an);
+  if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK) || nt_ref(nt, id, "block") >= 0) return TY_UNKNOWN;
+  if (an > s->nparams || an < s->nrequired) return TY_UNKNOWN;
+  if (pi >= an) {
+    int dv = s->pdefault ? s->pdefault[pi] : -1;
+    return dv >= 0 && nt_kind(nt, dv) == NK_NilNode ? TY_NIL : TY_UNKNOWN;
+  }
+  TyKind t = comp_ntype(c, av[pi]);
+  switch (t) {
+  case TY_INT: case TY_FLOAT: case TY_STRING: case TY_SYMBOL: case TY_NIL: case TY_BOOL:
+  case TY_RANGE: case TY_FLOAT_RANGE: case TY_STR_RANGE:
+    return t;
+  default:
+    return TY_UNKNOWN;
+  }
+}
+int make_type_clones(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int made = 0, n0 = c->nscopes, nn = nt->count;
+  if (c->ts_site_cap < nn) {
+    c->ts_site = sp_xrealloc(c->ts_site, sizeof(int) * (size_t)nn);
+    for (int i = c->ts_site_cap; i < nn; i++) c->ts_site[i] = 0;
+    c->ts_site_cap = nn;
+  }
+  for (int s = 1; s < n0; s++) {
+    Scope *src = &c->scopes[s];
+    if (src->body < 0 || !src->name || src->yields || src->is_proc_form || src->ts_source || src->pf_clone ||
+        src->versioned || src->replaced || src->entry || src->mixin_guarded || src->is_transplanted_source ||
+        src->rest_idx >= 0 || src->kwrest_idx >= 0 || (src->blk_param && src->blk_param[0]) ||
+        src->nparams < 1 || src->cs_synth)
+      continue;
+    /* the parameter the body asks the class of, poly after the first round */
+    int pi = -1;
+    for (int p = 0; p < src->nparams && pi < 0; p++) {
+      LocalVar *lv = src->pnames[p] ? scope_local(src, src->pnames[p]) : NULL;
+      int count = 0;
+      if (lv && lv->type == TY_POLY && !lv->rbs_seeded && ts_tests_class(nt, src->body, src->pnames[p], &count)) pi = p;
+    }
+    if (pi < 0) continue;
+    /* group the calls the plan binds to s by the type they pass */
+    TyKind keys[TS_MAX_CLONES]; int nkeys = 0;
+    int *site_key = NULL; int nsites = 0, capsites = 0;
+    int *sites = NULL;
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      if (id >= nn) break;
+      Scope *cs = comp_scope_of(c, id);
+      if (cs && (cs->ts_source || cs == src)) continue;   /* (not from a copy, nor recursion) */
+      CallPlan p = cplan_user(c, id);
+      if (p.dispatch != CP_DIRECT || p.mi != s) continue;
+      TyKind t = ts_site_type(c, id, src, pi);
+      if (t == TY_UNKNOWN) continue;
+      int k = 0;
+      while (k < nkeys && keys[k] != t) k++;
+      if (k == nkeys) { if (nkeys == TS_MAX_CLONES) continue; keys[nkeys++] = t; }
+      if (nsites == capsites) {
+        capsites = capsites ? capsites * 2 : 16;
+        sites = sp_xrealloc(sites, sizeof(int) * (size_t)capsites);
+        site_key = sp_xrealloc(site_key, sizeof(int) * (size_t)capsites);
+      }
+      sites[nsites] = id; site_key[nsites++] = k;
+    }
+    for (int k = 0; k < nkeys; k++) {
+      char tname[192];
+      snprintf(tname, sizeof tname, "%s#ts%d", src->name, k);
+      int nb = nt_clone_subtree(nt, src->body);
+      if (nb < 0) continue;
+      comp_scope_new(c, tname, src->def_node);
+      int di = c->nscopes - 1;
+      comp_scope_copy_shadow(c, di, s, "#ts");
+      comp_grow_node_arrays(c);
+      src = &c->scopes[s];
+      Scope *dst = &c->scopes[di];
+      { dst->class_id = src->class_id; comp_touch_scope_shape(c, dst->idx); }
+      { dst->is_cmethod = src->is_cmethod; comp_touch_scope_shape(c, dst->idx); }
+      { dst->origin_module_ci = src->origin_module_ci; comp_touch_scope(dst->idx); }
+      { dst->body = nb; comp_touch_scope(dst->idx); }
+      { dst->reachable = 1; comp_touch_scope(dst->idx); }
+      scope_copy_method_shape(dst, src);
+      dst->ts_source = s + 1;
+      walk_scope(c, nb, di, dst->class_id);
+      scope_own_defaults(c, di);
+      for (int q = 0; q < nsites; q++)
+        if (site_key[q] == k) c->ts_site[sites[q]] = di + 1;
+      made = 1;
+    }
+    free(sites);
+    free(site_key);
+  }
+  if (made) {
+    register_locals(c);
+    for (int s = n0; s < c->nscopes; s++) {
+      Scope *d = &c->scopes[s];
+      if (!d->ts_source) continue;
+      for (int p = 0; p < d->nparams; p++) {
+        LocalVar *lv = d->pnames[p] ? scope_local_intern(d, d->pnames[p]) : NULL;
+        if (lv) lv->is_param = 1;
+      }
+    }
+    comp_touch_global();
+  }
+  return made;
+}
+
 int make_yield_proc_forms(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   NodeTable *nt = (NodeTable *)c->nt;
@@ -50588,7 +50742,13 @@ static void an_phase_infer_fixpoint(Compiler *c) {
      clones' own bodies then need inferring like any other. The second round is
      a no-op when nothing was cloned. (#3399) */
   for (int pf_round = 0; pf_round < 2; pf_round++) {
-  if (pf_round == 1 && !AN_STEP("make_yield_proc_forms", make_yield_proc_forms(c))) break;
+  if (pf_round == 1) {
+    /* (the type clones too: which calls pass one settled type needs the
+       first round's types, and the copies are inferred in the second) */
+    int pf = AN_STEP("make_yield_proc_forms", make_yield_proc_forms(c));
+    int ts = AN_STEP("make_type_clones", make_type_clones(c));
+    if (!pf && !ts) break;
+  }
   g_infer_optimistic = 1; comp_touch_global();   /* (a mode inference reads) */
   c->an.infer_getter_write_pending = 0;
   AnRoundCap rc = { 128, 0, 0, NULL, 0 };
@@ -51428,6 +51588,17 @@ static int nil_default_maybe_taken(Compiler *c, Scope *sc, int i) {
   const NodeTable *nt = c->nt;
   if (!sc->name || sc->def_node < 0 || nt_kind(nt, sc->def_node) != NK_DefNode ||
       sc->rest_idx >= 0 || i < 0 || i >= sc->nparams) return 1;
+  /* a type clone is called only at its sites (make_type_clones), each
+     with plain positional arguments */
+  if (sc->ts_source) {
+    int si = (int)(sc - c->scopes);
+    for (int id = 0; id < c->ts_site_cap; id++) {
+      if (c->ts_site[id] != si + 1) continue;
+      int an; (void)nt_call_args(nt, id, &an);
+      if (an <= i) return 1;
+    }
+    return 0;
+  }
   int pn = nt_ref(nt, sc->def_node, "parameters");
   if (pn < 0) return 1;
   int nr = 0, no = 0, np = 0;

@@ -9179,6 +9179,11 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
   if ((flags & CT_ATTR) && ml->kind == ML_ATTR) ct_attr_point(c, id, cls, flags, name, ml);
   /* (the method answered is one the asker reads: a version, pin or entry the record chose past the table's, which
      the table lookup did not note; infer_type's memo notes it) */
+  /* (a call make_type_clones gave the copy of its method for the argument
+     type it passes: that copy, whose arms the type decides) */
+  if (r >= 0 && id >= 0 && id < c->ts_site_cap && c->ts_site[id] > 0 &&
+      c->scopes[c->ts_site[id] - 1].ts_source == r + 1)
+    r = c->ts_site[id] - 1;
   if (r >= 0) IMEMO_DEP_SCOPE(r);
   if (open) mtab_leave(c);
   if (g_method_table_check && ml->kind == ML_TABLE) mtab_table(c, id, cls, flags, name, ml->why);

@@ -2020,6 +2020,17 @@ static void nf_calls(NF *f, int **yields, int *nyields) {
     Scope *m = &c->scopes[mi];
     for (int k = 0; m->pdefault && k < m->nparams; k++) {
       if (m->pdefault[k] < 0 || !m->pnames[k]) continue;
+      /* (a type clone is called only at its sites: a default none of them
+         leaves out is never taken) */
+      if (m->ts_source) {
+        int taken = 0;
+        for (int id = 0; id < c->ts_site_cap && !taken; id++) {
+          if (c->ts_site[id] != mi + 1) continue;
+          int an; (void)nt_call_args(nt, id, &an);
+          taken = an <= k;
+        }
+        if (!taken) continue;
+      }
       LocalVar *p = scope_local(m, m->pnames[k]);
       if (p && nf_open(p->obj_may_nil) && nf_tracked(f->c, p->type)) nf_set(f, &p->obj_may_nil, nf_expr(f, m->pdefault[k]));
     }

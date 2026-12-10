@@ -14712,13 +14712,61 @@ static int *cext_walk_values(Compiler *c) {
 }
 static int cext_pin_array_producer(Compiler *c, int v);
 static int cext_widen_containers(Compiler *c, int v, CextWalk *seen);
+/* The local writes whose value is a local read (`b = a`), filed under the
+   scope each sits in, in node order: cext_widen_stores asks for one scope's
+   on every local read the walk reaches, and scanning every write of the
+   program for each ask made the walk quadratic in the program's size. Built
+   again when the node table or the scopes change. */
+static struct { unsigned version; int count, nscopes, cap_off, cap_ws, *off, *ws; } lvr_idx = { .count = -1 };
+static void lvr_index_build(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (lvr_idx.version == nt->version && lvr_idx.count == nt->count && lvr_idx.nscopes == c->nscopes) return;
+  int ns = c->nscopes, n = 0, cap = 0, *ps = NULL, *pw = NULL;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    if (w < 0 || w >= nt->count) continue;
+    if (nt_kind(nt, nt_ref(nt, w, "value")) != NK_LocalVariableReadNode) continue;
+    Scope *sc = comp_scope_of(c, w);
+    if (!sc) continue;
+    if (n == cap) {
+      cap = cap ? cap * 2 : 1024;
+      ps = sp_xrealloc(ps, sizeof(int) * (size_t)cap);
+      pw = sp_xrealloc(pw, sizeof(int) * (size_t)cap);
+    }
+    ps[n] = (int)(sc - c->scopes); pw[n] = w; n++;
+  }
+  if (lvr_idx.cap_off < ns + 1) {
+    lvr_idx.cap_off = ns + 1;
+    lvr_idx.off = sp_xrealloc(lvr_idx.off, sizeof(int) * (size_t)lvr_idx.cap_off);
+  }
+  if (lvr_idx.cap_ws < n || !lvr_idx.ws) {
+    lvr_idx.cap_ws = n ? n : 1;
+    lvr_idx.ws = sp_xrealloc(lvr_idx.ws, sizeof(int) * (size_t)lvr_idx.cap_ws);
+  }
+  memset(lvr_idx.off, 0, sizeof(int) * (size_t)(ns + 1));
+  for (int i = 0; i < n; i++) lvr_idx.off[ps[i] + 1]++;
+  for (int s = 0; s < ns; s++) lvr_idx.off[s + 1] += lvr_idx.off[s];
+  int *cur = sp_xmalloc(sizeof(int) * (size_t)(ns ? ns : 1));
+  memcpy(cur, lvr_idx.off, sizeof(int) * (size_t)ns);
+  for (int i = 0; i < n; i++) lvr_idx.ws[cur[ps[i]]++] = pw[i];
+  free(cur); free(ps); free(pw);
+  lvr_idx.version = nt->version; lvr_idx.count = nt->count; lvr_idx.nscopes = ns;
+}
 static int cext_widen_stores(Compiler *c, const char *name, Scope *scope, CextWalk *seen) {
   int count = 0, changed = 0;
   int *values = cext_container_stores(c, name, scope, &count);
   for (int j = 0; j < count; j++) changed |= cext_widen_containers(c, values[j], seen);
   free(values);
-  NT_FOREACH_KIND(c->nt, NK_LocalVariableWriteNode, w) {
-    if (w < 0 || w >= c->nt->count) continue;
+  if (!scope) return changed;
+  lvr_index_build(c);
+  int si = (int)(scope - c->scopes);
+  if (si < 0 || si >= lvr_idx.nscopes) return changed;
+  /* (the list is copied: a walk below may grow the table and rebuild the index) */
+  int cnt = lvr_idx.off[si + 1] - lvr_idx.off[si];
+  if (cnt == 0) return changed;
+  int *list = sp_xmalloc(sizeof(int) * (size_t)cnt);
+  memcpy(list, lvr_idx.ws + lvr_idx.off[si], sizeof(int) * (size_t)cnt);
+  for (int i = 0; i < cnt; i++) {
+    int w = list[i];
     cext_walk_grow(c, seen);
     if (seen->nodes[w] || comp_scope_of(c, w) != scope) continue;
     int rhs = nt_ref(c->nt, w, "value");
@@ -14727,6 +14775,7 @@ static int cext_widen_stores(Compiler *c, const char *name, Scope *scope, CextWa
     seen->nodes[w] = 1;
     changed |= cext_widen_stores(c, nt_str(c->nt, w, "name"), scope, seen);
   }
+  free(list);
   return changed;
 }
 /* Does call `call` enter scope si (cplan_entries: a builtin `new` enters

@@ -13,3 +13,13 @@ ArgumentError: wrong number of arguments (given 0, expected 2 or 4)
 ArgumentError: wrong number of arguments (given 1, expected 2 or 4)
 [30, 0]
 [7, 40]
+[nil, 80]
+true
+true
+[30, 40]
+true
+NoMethodError
+NoMethodError
+ArgumentError: wrong number of arguments (given 3, expected 2 or 4)
+[3, 4]
+[9, 9]

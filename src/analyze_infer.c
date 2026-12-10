@@ -5820,7 +5820,7 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
          this, `fetch` fell through to the non-hash `fetch(k, default)` rule or
          to nil, and its value-position result was dropped). */
       if (sp_streq(name, "fetch") && (argc == 1 || argc == 2)) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-      if (sp_streq(name, "timeout=") && argc == 1) {
+      if ((sp_streq(name, "timeout=") || sp_streq(name, "winsize=")) && argc == 1) {
         *out = call_is_setter_assign(nt, id) ? infer_type(c, argv[0]) : TY_POLY;
         return 1;
       }
@@ -6628,6 +6628,11 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
   }
   if (recv >= 0 && rt == TY_IO) {
     if (sp_streq(name, "timeout=") && argc == 1) {
+      *out = call_is_setter_assign(nt, id) ? infer_type(c, argv[0]) : TY_IO;
+      return 1;
+    }
+    /* io/console's winsize= answers the IO; the assignment yields its operand */
+    if (sp_streq(name, "winsize=") && argc == 1 && an_bop_find(c, id, rt, name, argc, 0)) {
       *out = call_is_setter_assign(nt, id) ? infer_type(c, argv[0]) : TY_IO;
       return 1;
     }

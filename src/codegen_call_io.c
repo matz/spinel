@@ -986,7 +986,7 @@ int io_library_count_refused(Compiler *c, int id, const BuiltinOp *op, const cha
   int given = io_given_count(c, id, name);
   return given >= 0 && !builtin_arity_admits(bop_spec_class(op->recv), name, given);
 }
-static void emit_winsize_operand(Compiler *c, int arg, Buf *b);
+static void emit_winsize_answer(Compiler *c, int id, int ta, int ta_boxed, int tf, int tv, Buf *b);
 /* A library's IO method (io/console's winsize, winsize=) on a boxed handle:
    a row of the library emits the call, or CRuby refuses its count, which
    the stream check of emit_call_poly_io_arms raises as ArgumentError. An
@@ -1369,12 +1369,14 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     /* winsize=: the receiver, then the size, then the handle */
     const BuiltinOp *lop = cplan_builtin_op_row(c, id, TY_IO, name, 0, NULL);
     if (lop && lop->emit == BOPE_IO_SET_WINSIZE) {
-      int trv = ++g_tmp, tsz = ++g_tmp;
+      int trv = ++g_tmp, tsz = ++g_tmp, tf = ++g_tmp;
       buf_puts(b, "({ "); trv = hold_operand(c, recv, TY_POLY, 1, trv, 1, " ", b);
-      buf_printf(b, "sp_IntArray *_t%d = ", tsz);
-      emit_winsize_operand(c, argv[0], b);
-      buf_printf(b, "; SP_GC_ROOT(_t%d); ", tsz);
-      buf_printf(b, "sp_File_set_winsize(sp_poly_as_io(_t%d, \"winsize=\"), _t%d); })", trv, tsz);
+      tsz = hold_operand(c, argv[0], TY_POLY, 1, tsz, 1, " ", b);
+      /* the receiver is checked before a size is converted (a user to_int) */
+      buf_printf(b, "sp_File *_t%d = sp_poly_as_io(_t%d, \"winsize=\"); ", tf, trv);
+      buf_printf(b, "sp_File_set_winsize(_t%d, sp_poly_winsize_arg(_t%d)); ", tf, tsz);
+      emit_winsize_answer(c, id, tsz, 1, tf, trv, b);
+      buf_puts(b, "; })");
       c->args_in_call = recv;
       return 1;
     }
@@ -2791,22 +2793,45 @@ int emit_op_io_sysopen(Compiler *c, const BopCtx *x, Buf *b) {
   buf_puts(b, ")"); return 1;
 }
 
-/* winsize='s operand as the Integer Array its runtime takes: one of
-   boxed elements, or a boxed value, is converted when it runs */
-static void emit_winsize_operand(Compiler *c, int arg, Buf *b) {
-  if (repr_of(c, arg).as_ty == TY_INT_ARRAY) { emit_expr(c, arg, b); return; }
-  buf_puts(b, "sp_poly_winsize_arg("); emit_boxed(c, arg, b); buf_puts(b, ")");
+/* winsize='s answer: an assignment's is its operand, held in _t<ta> (boxed,
+   or the Integer Array it was), and a call's (`send(:winsize=, s)`) the IO,
+   _t<tf> (or boxed, _t<tv>: -1 when there is none) */
+static void emit_winsize_answer(Compiler *c, int id, int ta, int ta_boxed, int tf, int tv, Buf *b) {
+  Repr result = repr_of(c, id);
+  char t[32];
+  if (call_is_setter_assign(c->nt, id)) {
+    snprintf(t, sizeof t, "_t%d", ta);
+    if (!ta_boxed) { if (result.kind == RK_BOXED) emit_boxed_text(c, TY_INT_ARRAY, t, b); else buf_puts(b, t); }
+    else if (result.kind == RK_BOXED) buf_puts(b, t);
+    else if (node_is_oint(c, id)) emit_unbox_nilable_text(c, result.as_ty, t, b);
+    else emit_unbox_text(c, result.as_ty, t, b);
+    return;
+  }
+  if (result.kind == RK_BOXED && tv >= 0) { buf_printf(b, "_t%d", tv); return; }
+  snprintf(t, sizeof t, "_t%d", tf);
+  if (result.kind == RK_BOXED) emit_boxed_text(c, TY_IO, t, b); else buf_puts(b, t);
 }
 /* IO#winsize= [rows, cols(, xpixel, ypixel)] (io/console): an Integer
-   Array, or any other value (emit_winsize_operand). A handle read
-   back out of a container is set by the boxed dispatch, which takes the
-   receiver, then the size, then the handle (emit_call_poly_io_arms). */
+   Array, or any other value, converted when it runs (sp_poly_winsize_arg).
+   The receiver is read first, as Ruby does, so a size's to_int that changes
+   it resizes the IO it was. A handle read back out of a container is set by
+   the boxed dispatch, which takes the receiver, then the size, then the
+   handle (emit_call_poly_io_arms). */
 int emit_op_io_set_winsize(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
-  Buf ab = {0};
-  emit_winsize_operand(c, argv[0], &ab);
-  buf_printf(b, "sp_File_set_winsize(%s, %s)", x->rtext ? x->rtext : "NULL", ab.p ? ab.p : "NULL");
-  free(ab.p);
+  int tf = ++g_tmp, ta = ++g_tmp;
+  int typed = repr_of(c, argv[0]).as_ty == TY_INT_ARRAY;
+  buf_printf(b, "({ sp_File *_t%d = %s; SP_GC_ROOT(_t%d); ", tf, x->rtext ? x->rtext : "NULL", tf);
+  if (typed) {
+    buf_printf(b, "sp_IntArray *_t%d = ", ta);
+    emit_expr(c, argv[0], b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_File_set_winsize(_t%d, _t%d); ", ta, tf, ta);
+  } else {
+    ta = hold_operand(c, argv[0], TY_POLY, 1, ta, 1, " ", b);
+    buf_printf(b, "sp_File_set_winsize(_t%d, sp_poly_winsize_arg(_t%d)); ", tf, ta);
+  }
+  emit_winsize_answer(c, x->id, ta, !typed, tf, -1, b);
+  buf_puts(b, "; })");
   return 1;
 }

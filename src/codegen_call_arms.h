@@ -403,6 +403,8 @@ void refl_class_private_methods(Compiler *c, int ci, ReflNames *r);
 void refl_builtin_singleton_methods(const char *cls, int all, ReflNames *r);
 void refl_class_instance_methods(Compiler *c, int ci, int pub, int prot, ReflNames *r);
 void refl_module_instance_methods(Compiler *c, int m, int prot, ReflNames *r);
+void refl_class_instance_methods_vis(Compiler *c, int ci, int pub, int prot, int priv, ReflNames *r);
+void refl_module_instance_methods_vis(Compiler *c, int m, int pub, int prot, int priv, ReflNames *r);
 void refl_module_own_methods(Compiler *c, int m, int pub, int prot, int priv, ReflNames *r);
 void refl_emit_sym_array(Compiler *c, int cid, ReflNames *r, Buf *b);
 /* How many names of r that array may list: one shown, or one whose

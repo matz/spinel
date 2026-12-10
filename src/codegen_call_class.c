@@ -4560,9 +4560,21 @@ static int emit_class_name_reader_arity(Compiler *c, int id, const char *nm, int
   buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\"); (const char *)NULL; })", am);
   return 1;
 }
+/* The names class or module k's inherited list of visibilities vm (method_list_vis_mask) holds: what
+   an instance of the class answers, or what the module and its includes define */
+static void refl_inherited_list(Compiler *c, int k, int vm, ReflNames *r) {
+  int pub = (vm >> SP_VIS_PUBLIC) & 1, prot = (vm >> SP_VIS_PROTECTED) & 1, priv = (vm >> SP_VIS_PRIVATE) & 1;
+  int mod = comp_class_is_module(c, &c->classes[k]);
+  /* (instance_methods and public_instance_methods as they were listed before the other two forms) */
+  if (pub && !priv) {
+    if (mod) refl_module_instance_methods(c, k, prot, r);
+    else refl_class_instance_methods(c, k, 1, prot, r);
+  } else if (mod) refl_module_instance_methods_vis(c, k, pub, prot, priv, r);
+  else refl_class_instance_methods_vis(c, k, pub, prot, priv, r);
+}
 static int emit_class_instance_methods_list(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, int *ks) {
-  int prot = sp_streq(name, "instance_methods");
-  if (!prot && !sp_streq(name, "public_instance_methods")) return 0;
+  int vm = is_instance_method_list(name) ? method_list_vis_mask(name) : 0;
+  if (!vm) return 0;
   if (argc > 1 || (argc == 1 && nt_kind(nt, argv[0]) != NK_TrueNode)) return 0;
   /* a constant's class, a class body's self's, or a class-tag arm's receiver's (the call plan's, cplan_class_receiver) */
   int ci = recv >= 0 ? cplan_class_receiver(c, recv, ELAB_GAIN_METHODS | ELAB_GAIN_INHERITED) : -1, dyn = 0, nks = 0;
@@ -4585,7 +4597,8 @@ static int emit_class_instance_methods_list(Compiler *c, int id, Buf *b, const N
     int any = 0;
     for (int k = 0; k < c->nclasses; k++) {
       if (!cv[k]) continue;
-      if (comp_class_is_module(c, &c->classes[k]) || !an_object_methods_listable(c, id, k, name)) return 0;
+      if (comp_class_is_module(c, &c->classes[k]) ? !cplan_module_listable(c, k, name)
+                                                  : !an_object_methods_listable(c, id, k, name)) return 0;
       any = 1;
     }
     if (!any) return 0;
@@ -4597,7 +4610,7 @@ static int emit_class_instance_methods_list(Compiler *c, int id, Buf *b, const N
       if (!cv[k]) continue;
       ReflNames r = {0};
       refl_at(&r, id, k, 0);
-      refl_class_instance_methods(c, k, 1, prot, &r);
+      refl_inherited_list(c, k, vm, &r);
       buf_printf(b, " case %d: _t%d = ", k, rt);
       refl_emit_sym_array(c, k, &r, b);
       buf_puts(b, "; break;");
@@ -4613,7 +4626,7 @@ static int emit_class_instance_methods_list(Compiler *c, int id, Buf *b, const N
     if (!cplan_module_listable(c, ci, name)) return 0;
     ReflNames r = {0};
     refl_at(&r, id, ci, 0);
-    refl_module_instance_methods(c, ci, prot, &r);
+    refl_inherited_list(c, ci, vm, &r);
     buf_puts(b, "sp_box_poly_array(");
     refl_emit_sym_array(c, ci, &r, b);
     buf_puts(b, ")");
@@ -4631,7 +4644,7 @@ static int emit_class_instance_methods_list(Compiler *c, int id, Buf *b, const N
     int k = ks[i];
     ReflNames r = {0};
     refl_at(&r, id, k, 0);
-    refl_class_instance_methods(c, k, 1, prot, &r);
+    refl_inherited_list(c, k, vm, &r);
     if (dyn) buf_printf(b, " case %d:", k);
     buf_printf(b, " _t%d = ", rt);
     refl_emit_sym_array(c, k, &r, b);

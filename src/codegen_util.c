@@ -4272,7 +4272,7 @@ int unsup_message(Compiler *c, int id, const char *what, int self_ci, char *msg,
         static const char *const module_surface[] = {
           "new", "allocate", "superclass", "name", "to_s", "inspect", "ancestors",
           "instance_methods", "public_instance_methods", "private_instance_methods",
-          "instance_method", "method_defined?", "public_method_defined?",
+          "protected_instance_methods", "instance_method", "method_defined?", "public_method_defined?",
           "private_method_defined?", "protected_method_defined?", "const_get",
           "const_set", "const_defined?", "constants", "class_variable_get",
           "class_variable_set", "class_variables", "class_eval", "module_eval",

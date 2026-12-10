@@ -22729,26 +22729,46 @@ void refl_own_instance_methods(Compiler *c, int ci, int pub, int prot, int priv,
   cplan_list_candidates(c, ci, with_modules ? 0 : CT_OWN, refl_cand_note, &n);
   mtab_build_leave(c);
 }
-typedef struct { ReflNames *r; int pub; } ReflCoreCtx;
+typedef struct { ReflNames *r; int pub, priv; } ReflCoreCtx;
 static void refl_note_core_public(void *ud, const char *m, int vis) {
   ReflCoreCtx *x = ud;
   if (vis == 1) refl_note_row(x->r, m, x->pub);
+  else if (vis == 4 && x->priv) refl_note_row(x->r, m, 1);
 }
 
 /* The names an instance of `cid` answers Object#methods (pub+prot) or
    #public_methods (pub) with: its class chain's own methods, then the core
    Struct/Data, Enumerable and Comparable surfaces it carries, then Object's.
    `singleton_only` stops at the singleton links (Object#singleton_methods). */
-static void refl_object_methods(Compiler *c, int cid, int pub, int prot, int singleton_only,
-                                ReflNames *r) {
+static void refl_object_methods_vis(Compiler *c, int cid, int pub, int prot, int priv, int singleton_only,
+                                    ReflNames *r) {
   mtab_build_enter(c);
   for (int k = cid, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++) {
     if (singleton_only && !c->classes[k].is_singleton_of) break;
-    refl_own_instance_methods(c, k, pub, prot, 0, 1, r);
+    refl_own_instance_methods(c, k, pub, prot, priv, 1, r);
   }
   if (singleton_only) { mtab_build_leave(c); return; }
+  /* (the private and protected forms: then the program's Object, Kernel and BasicObject reopenings, the top-level
+     defs among them, which the chain does not reach) */
+  if (priv || !pub) {
+    /* (main's defs, Object's methods: private until a word makes them public, as the root lookup has them where
+       the list runs) */
+    for (int s = 1; s < c->nscopes; s++) {
+      const Scope *sc = &c->scopes[s];
+      if (sc->class_id >= 0 || sc->is_cmethod || sc->entry != ENTRY_NONE || sc->def_node < 0 || sc->is_proc_form ||
+          !sc->name || name_is_synth_method(c, sc->name))
+        continue;
+      int v = r->at ? cplan_top_def_vis(c, r->at - 1, sc->name) : -1;
+      refl_note(r, sc->name, refl_vis_wanted(v < 0 ? SP_VIS_PRIVATE : v, pub, prot, priv));
+    }
+    static const int roots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, -1 };
+    for (int u = 0; roots[u] >= 0; u++) {
+      int k = comp_core_class(c, roots[u]);
+      if (k >= 0) refl_own_instance_methods(c, k, pub, prot, priv, 1, r);
+    }
+  }
   int sk = class_struct_kind(c, cid);
-  ReflCoreCtx x = { r, pub };
+  ReflCoreCtx x = { r, pub, priv };
   if (sk == 1) core_own_methods_each("Struct", 6, refl_note_core_public, &x);
   else if (sk == 2) core_own_methods_each("Data", 4, refl_note_core_public, &x);
   if (sk == 1 || class_mixes_in(c, cid, elab_module_named(c, "Enumerable"), 0))
@@ -22756,7 +22776,15 @@ static void refl_object_methods(Compiler *c, int cid, int pub, int prot, int sin
   if (class_is_comparable(c, cid))
     core_own_methods_each("Comparable", 10, refl_note_core_public, &x);
   for (int i = 0; respond_universal[i]; i++) refl_note_row(r, respond_universal[i], pub);
+  if (priv) {
+    const char *const *pv = object_private_method_names();
+    for (int i = 0; pv[i]; i++) refl_note_row(r, pv[i], 1);
+  }
   mtab_build_leave(c);
+}
+static void refl_object_methods(Compiler *c, int cid, int pub, int prot, int singleton_only,
+                                ReflNames *r) {
+  refl_object_methods_vis(c, cid, pub, prot, 0, singleton_only, r);
 }
 
 /* Klass.instance_methods / public_instance_methods with inherited methods
@@ -22764,6 +22792,12 @@ static void refl_object_methods(Compiler *c, int cid, int pub, int prot, int sin
    #methods / #public_methods with, the same static chain. */
 void refl_class_instance_methods(Compiler *c, int ci, int pub, int prot, ReflNames *r) {
   refl_object_methods(c, ci, pub, prot, 0, r);
+}
+/* ...of the visibilities asked, private_instance_methods's too: the chain's
+   private methods, then the core surfaces' and Object's (Kernel's puts, ...) */
+void refl_class_instance_methods_vis(Compiler *c, int ci, int pub, int prot, int priv, ReflNames *r) {
+  refl_object_methods_vis(c, ci, pub, prot, priv, 0, r);
+  r->vis_mask = refl_vis_mask(pub, prot, priv);
 }
 
 /* A name of a module's list, noted shown where its visibility is one the form asks (the plan has left out the
@@ -22778,6 +22812,14 @@ static void refl_module_note(void *ud, const char *nm, int vis) {
    question, cplan_module_methods). */
 void refl_module_instance_methods(Compiler *c, int m, int prot, ReflNames *r) {
   ReflCand n = { c, r, 1, prot, 0 };
+  mtab_build_enter(c);
+  cplan_module_methods(c, m, 0, refl_module_note, &n);
+  mtab_build_leave(c);
+}
+/* ...of the visibilities asked (Mod.private_instance_methods, protected_instance_methods) */
+void refl_module_instance_methods_vis(Compiler *c, int m, int pub, int prot, int priv, ReflNames *r) {
+  ReflCand n = { c, r, pub, prot, priv };
+  r->vis_mask = refl_vis_mask(pub, prot, priv);
   mtab_build_enter(c);
   cplan_module_methods(c, m, 0, refl_module_note, &n);
   mtab_build_leave(c);

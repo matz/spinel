@@ -4150,6 +4150,21 @@ void mark_ie_subtree(Compiler *c, int node, int cls) {
    names a module only the run time knows. The mixin is resolved at compile
    time by its constant, so such an argument was skipped and the module's
    methods were silently missing; refuse it instead. */
+/* `Recv.__send__(:__spinel_cg_Name)` / `__spinel_cgp_`: the static const_get
+   marker a mixin hook spliced into its includer carries, with Recv a concrete
+   constant. The mixin walk resolves it as `Recv::Name` (lr_scg_const_arg), so
+   it is a constant reference, not a module named by a running expression. */
+static int scg_const_arg_shape(const NodeTable *nt, int node) {
+  if (node < 0 || nt_kind(nt, node) != NK_CallNode) return 0;
+  const char *cn = nt_str(nt, node, "name");
+  if (!cn || !sp_streq(cn, "__send__")) return 0;
+  int rcv = nt_ref(nt, node, "receiver");
+  if (rcv < 0 || !nt_is_const_ref_kind(nt_kind(nt, rcv))) return 0;
+  int sc; const int *sv = nt_call_args(nt, node, &sc);
+  if (sc != 1 || nt_kind(nt, sv[0]) != NK_SymbolNode) return 0;
+  const char *sym = nt_str(nt, sv[0], "value");
+  return sym && (!strncmp(sym, "__spinel_cg_", 12) || !strncmp(sym, "__spinel_cgp_", 13));
+}
 static void reject_dynamic_mixin_args(Compiler *c) {
   const NodeTable *nt = c->nt;
   for (int id = 0; id < nt->count; id++) {
@@ -4168,6 +4183,7 @@ static void reject_dynamic_mixin_args(Compiler *c) {
       for (int a = 0; a < ac; a++) {
         NodeKind ak = nt_kind(nt, av[a]);
         if (ak == NK_ConstantReadNode || ak == NK_ConstantPathNode || ak == NK_SelfNode) continue;
+        if (scg_const_arg_shape(nt, av[a])) continue;
         int ln = (int)nt_int(nt, st, "node_line", 0);
         int fid = (int)nt_int(nt, st, "node_file", 0);
         const char *file = nt_file_path(nt, fid);

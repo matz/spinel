@@ -11,8 +11,16 @@ spec = Gem.loaded_specs["spinel-nonexistent-gem"]
 p(spec ? spec.full_gem_path : nil)
 
 p Gem::Specification.all.is_a?(Array)
+p Gem::Specification.all_names.is_a?(Array)
 p Gem::Specification.dirs.is_a?(Array)
 p Gem::Specification.each.is_a?(Enumerator)
+p Gem::Specification.latest_specs.is_a?(Array)
+p Gem::Specification.latest_specs(true).is_a?(Array)
+p Gem::Specification.latest_specs(false).is_a?(Array)
+p Gem::Specification.latest_specs(true).map { |s| s.require_paths.map { |rp| File.join(s.full_gem_path, rp) } }.flatten.is_a?(Array)
+p Gem::Specification.latest_spec_for("spinel-nonexistent-gem")
+p Gem::Specification.stubs.is_a?(Array)
+p Gem::Specification.stubs_for("spinel-nonexistent-gem")
 
 found = []
 ret = Gem::Specification.each do |s|

@@ -82,7 +82,7 @@ def section_aot(checks, root, prefix, sources)
   checks << ["aot: the interpreter gives the output of CRuby", st.success? && out == want, out + err]
   # xpin check makes no binary
   out, err, st = run(XPIN, "check", dir: dir)
-  head = "step 2: a native part (aot = \"lib/aot.rb\")\nthe native part has 2 files:\n  lib/aot.rb\n  lib/tally.rb\n" \
+  head = "step 2: a native part (native_root = \"lib/aot.rb\")\nthe native part has 2 files:\n  lib/aot.rb\n  lib/tally.rb\n" \
          "spinel compiles each line of the native part\n"
   checks << ["check: the step, the files and no refusal",
              st.success? && err.empty? && out.start_with?(head) && out.match?(/^\d+ parameters or returns with no type /) &&
@@ -107,7 +107,9 @@ def section_aot(checks, root, prefix, sources)
   out, err, st = run(XPIN, "check", "lib/nope.rb", dir: dir)
   checks << ["failure: a check of no file", st.exitstatus == 1 && err == "xpin: lib/nope.rb is not a file\n", out + err]
   out, err, st = run(XPIN, "build", dir: dir)
-  checks << ["aot: xpin build", st.success? && out.empty? && err.include?("built build/xpin/fluxpinel in "), out + err]
+  checks << ["aot: xpin build, and no executable with no --executables",
+             st.success? && out.empty? && err.include?("built build/xpin/fluxpinel in ") &&
+             !File.exist?(File.join(dir, "build/xpin/bin")), out + err]
   build_err = err
   built = File.join(dir, "build/xpin/fluxpinel")
   out, err, st = run(XPIN, "run", "app", "--", "x", "y", dir: dir)
@@ -165,7 +167,7 @@ def section_main(checks, root, _prefix, _sources)
   want = "native main: 3\n1 + 2 => 3\nApp.twice(21) => 42\n2**64 => 18446744073709551616\n"
   out, err, st = run(XPIN, "check", "--types", dir: dir)
   checks << ["check: a native program, and an Integer with a type",
-             st.success? && out.start_with?("step 4: a native program, which starts at App.main (aot = \"lib/aot.rb\")\n" \
+             st.success? && out.start_with?("step 4: a native program, which starts at App.main (native_root = \"lib/aot.rb\")\n" \
                                             "the native part has 1 file:\n  lib/aot.rb\n") &&
              out.include?("of Integer, which is a boxed value in a binary of xpin build:\n  lib/aot.rb:16:18: parameter `n` of `twice`\n") &&
              !out.include?("with no type"), out + err]
@@ -218,6 +220,13 @@ def section_packages(checks, root, prefix, sources)
           "(a package has C code, which the interpreter alone does not have)\n"
   checks << ["depaot: xpin run builds first, and the native part and the program use the package",
              st.success? && out == "meter=15\napp=11\ntrue\ntrue\n" && err.start_with?(first), out + err]
+  # the executable has the package inside: the require of it finds the
+  # file in a directory of the binary
+  out, err, st = run(XPIN, "build", "--executables", "--allow-native-build", dir: dir)
+  built = File.join(dir, "build/xpin/bin/app")
+  out, err, st = run(built, dir: root) if st.success?
+  checks << ["depaot: the executable has the package inside",
+             st.success? && out == "meter=15\napp=11\ntrue\ntrue\n" && err.empty?, out + err]
 end
 
 # a build in the background: xpin run does not wait for it
@@ -236,7 +245,7 @@ def section_background(checks, root, _prefix, _sources)
   out, err, st = run(XPIN, "run", "--", "x", "y", dir: dir)
   checks << ["background: xpin run starts no second build",
              st.success? && out == want && err.end_with?("and a build runs now (xpin status shows it)\n"), out + err]
-  # IRB in the interpreter, after the file of aot: the class is Ruby there
+  # IRB in the interpreter, after the file of native_root: the class is Ruby there
   out, err, st = run(XPIN, "console", *IRB_OPTIONS, dir: dir, input: "Tally.instance_method(:total).source_location.nil?\n")
   checks << ["console: IRB runs in the interpreter while a build runs",
              st.success? && out.include?("=> false\n") &&
@@ -289,13 +298,16 @@ def section_failures(checks, root, _prefix, _sources)
   toml ="[package]\nname = \"t\"\n\n[fluxpinel]\n"
   [
     ["no spin.toml", { "spin.toml" => nil }, /\Axpin: no spin\.toml in /],
-    ["no aot", { "spin.toml" => toml }, /spin\.toml: \[fluxpinel\] has no aot/],
-    ["a setting that is not one", { "spin.toml" => toml + "aot = \"lib/aot.rb\"\nkernel = \"x\"\n" },
-     /spin\.toml:6: \[fluxpinel\] has no setting kernel \(the settings: aot, main, on_stale, notice\)/],
-    ["a value that is not a string", { "spin.toml" => toml + "aot = [\"lib/aot.rb\"]\n" },
-     /spin\.toml:5: the value of aot is not a string/],
-    ["an aot that is not a file", { "spin.toml" => toml + "aot = \"lib/nope.rb\"\n" }, /aot names lib\/nope\.rb, which is not a file/],
-    ["a main that is not a method", { "spin.toml" => toml + "aot = \"lib/aot.rb\"\nmain = \"main\"\n" },
+    ["no native_root", { "spin.toml" => toml }, /spin\.toml: \[fluxpinel\] has no native_root/],
+    ["the name aot, which is not a setting", { "spin.toml" => toml + "aot = \"lib/aot.rb\"\n" },
+     /spin\.toml:5: \[fluxpinel\] has no setting aot \(the settings: native_root, main, on_stale, notice\)/],
+    ["a setting that is not one", { "spin.toml" => toml + "native_root = \"lib/aot.rb\"\nkernel = \"x\"\n" },
+     /spin\.toml:6: \[fluxpinel\] has no setting kernel \(the settings: native_root, main, on_stale, notice\)/],
+    ["a value that is not a string", { "spin.toml" => toml + "native_root = [\"lib/aot.rb\"]\n" },
+     /spin\.toml:5: the value of native_root is not a string/],
+    ["a native_root that is not a file", { "spin.toml" => toml + "native_root = \"lib/nope.rb\"\n" },
+     /native_root names lib\/nope\.rb, which is not a file/],
+    ["a main that is not a method", { "spin.toml" => toml + "native_root = \"lib/aot.rb\"\nmain = \"main\"\n" },
      /main is not a method of a class or a module/],
     ["a file that spinel refuses", { "lib/tally.rb" => "class Tally\n  def broken(\nend\n" },
      /\Axpin: spin reads the packages\nxpin: spinel compiles lib\/aot\.rb\nxpin: the build failed\. The end of build\/xpin\/build\.log:\n.*tally\.rb/m]
@@ -306,7 +318,82 @@ def section_failures(checks, root, _prefix, _sources)
     checks << ["failure: #{what}", ok, out + err]
   end
   out, err, st = run(XPIN, "build", "x", dir: root)
-  checks << ["failure: an argument", st.exitstatus == 1 && err == "xpin: build takes --allow-native-build and no other argument\n", out + err]
+  checks << ["failure: an argument",
+             st.exitstatus == 1 && err == "xpin: build takes --allow-native-build and --executables, and no other argument\n", out + err]
+end
+
+# xpin build --executables: each bin/NAME.rb has an executable, with the
+# files of the program inside and the native part. An executable runs
+# after the project is gone, and it reads a script of the machine at each
+# run.
+def section_executables(checks, root, _prefix, _sources)
+  # (a copy of its own: the section of main has the copy with no edit)
+  out, err, st = run(XPIN, "build", "--executables", dir: project(root, "main", "note" => "a copy\n"))
+  checks << ["failure: --executables in a project with main",
+             st.exitstatus == 1 && err.end_with?("spin.toml: main makes the binary the program, so the project has no --executables\n"),
+             out + err]
+  out, err, st = run(XPIN, "build", "--executables", dir: project(root, "aot", "bin/app.rb" => nil))
+  checks << ["failure: --executables in a project with no program",
+             st.exitstatus == 1 && err == "xpin: --executables needs a program: the project has no bin/NAME.rb\n", out + err]
+  dir = project(root, "executables")
+  args = ["b a b c", "plug/query.rb"]
+  FileUtils.mkdir_p(File.join(dir, "plug"))
+  File.write(File.join(dir, "plug/query.rb"), "p [:script, COUNT.total, COUNT.top]\n")
+  want, = Open3.capture2("ruby", "bin/wordcount.rb", *args, chdir: dir)
+  want_total, = Open3.capture2("ruby", "-I", ".", "bin/total.rb", "x", "y", chdir: dir)
+  # an executable of an earlier build, whose program is not there now
+  FileUtils.mkdir_p(File.join(dir, "build/xpin/bin"))
+  File.write(File.join(dir, "build/xpin/bin/old"), "")
+  out, err, st = run(XPIN, "build", "--executables", dir: dir)
+  checks << ["executables: the build tells each executable, and removes one with no program",
+             st.success? && !File.exist?(File.join(dir, "build/xpin/bin/old")) &&
+             err.include?("xpin: the C compiler makes build/xpin/bin/total, with bin/total.rb inside\n") &&
+             err.include?("xpin: the C compiler makes build/xpin/bin/wordcount, with bin/wordcount.rb inside\n") &&
+             err.match?(%r{^xpin: built build/xpin/fluxpinel, build/xpin/bin/total, build/xpin/bin/wordcount in [\d.]+ s$}),
+             out + err]
+  out, err, st = run(File.join(dir, "build/xpin/fluxpinel"), "bin/wordcount.rb", *args, dir: dir)
+  checks << ["executables: the binary of the project runs a program as a file", st.success? && out == want && err.empty?, out + err]
+  # a build that fails at an executable leaves each output of the build
+  # before it
+  outputs = %w[fluxpinel built bin/total bin/wordcount].map { |f| File.join(dir, "build/xpin", f) }
+  before = outputs.map { |f| File.file?(f) && [File.stat(f).ino, File.stat(f).mtime] }
+  File.write(File.join(dir, "bin/aa.rb"), "def broken(\nend\n")
+  out, err, st = run(XPIN, "build", "--executables", dir: dir)
+  checks << ["failure: a build that fails at an executable leaves the outputs of the build before it",
+             st.exitstatus == 1 && err.include?("xpin: the C compiler makes build/xpin/bin/aa, with bin/aa.rb inside\n") &&
+             before.all? && outputs.map { |f| File.file?(f) && [File.stat(f).ino, File.stat(f).mtime] } == before &&
+             !File.exist?(File.join(dir, "build/xpin/bin/aa")), out + err]
+  File.delete(File.join(dir, "bin/aa.rb"))
+  away = File.join(root, "executables-away")
+  FileUtils.mkdir_p(File.join(away, "plug"))
+  %w[wordcount total].each do |name|
+    built = File.join(dir, "build/xpin/bin", name)
+    FileUtils.mv(built, File.join(away, name)) if File.file?(built)
+  end
+  FileUtils.cp(File.join(dir, "plug/query.rb"), File.join(away, "plug/query.rb"))
+  FileUtils.rm_rf(dir)
+  # the keyword parameter and the private method of the native class run
+  # from the source in the executable
+  out, err, st = run(File.join(away, "wordcount"), *args, dir: away)
+  checks << ["executables: an executable gives the output of CRuby after the project is gone",
+             st.success? && out == want && err.empty?, out + err]
+  out, err, st = run(File.join(away, "total"), "x", "y", dir: away)
+  checks << ["executables: the second program has an executable of its own",
+             st.success? && out == want_total && err.empty?, out + err]
+  File.write(File.join(away, "plug/query.rb"), "p [:script, COUNT.top(n: 3)]\n")
+  out, err, st = run(File.join(away, "wordcount"), *args, dir: away)
+  checks << ["executables: a change of the script takes effect with no build",
+             st.success? && out.lines.last == "[:script, [\"b\", \"a\", \"c\"]]\n" && err.empty?, out + err]
+  out, err, st = run(File.join(away, "wordcount"), "--irb", dir: away)
+  checks << ["executables: an executable has no option, each argument is in ARGV",
+             st.success? && out == "1 words\n[\"--irb\"]\n[\"bin/wordcount.rb\", true, 1]\n" && err.empty?, out + err]
+  # each file of the program is below bin, and the program requires one
+  # from the directory of the project, which is above them
+  dir = project(root, "below")
+  out, err, st = run(XPIN, "build", "--executables", dir: dir)
+  out, err, st = run(File.join(dir, "build/xpin/bin/app"), dir: root) if st.success?
+  checks << ["executables: a require from the directory of the project, above each file of the program",
+             st.success? && out == "meter=6\ntrue\n" && err.empty?, out + err]
 end
 
 # xpin init and xpin add, which the spin of the kit does, and IRB for a
@@ -322,7 +409,7 @@ def section_commands(checks, root, _prefix, _sources)
   out, err, st = run(XPIN, "init", dir: dir)
   toml = File.file?(File.join(dir, "spin.toml")) ? File.read(File.join(dir, "spin.toml")) : ""
   checks << ["init: xpin init writes spin.toml with the settings as comments",
-             st.success? && out == "wrote spin.toml\n" && toml.include?("\n# [fluxpinel]\n# aot = \"lib/aot.rb\""), out + err + toml]
+             st.success? && out == "wrote spin.toml\n" && toml.include?("\n# [fluxpinel]\n# native_root = \"lib/native.rb\""), out + err + toml]
   out, err, st = run(XPIN, "init", dir: dir)
   checks << ["failure: xpin init with a spin.toml", st.exitstatus == 1 && err == "xpin: #{dir}/spin.toml is there already\n", out + err]
   out, err, st = run(XPIN, "check", dir: dir)
@@ -502,7 +589,7 @@ end
 # XPIN_TEST_SERIAL in the environment runs them one after another, to read
 # the load of one section alone.
 SECTIONS = %i[section_aot section_main section_packages section_background section_failed section_failures
-              section_commands section_compile section_compile_reads section_compile_places].freeze
+              section_executables section_commands section_compile section_compile_reads section_compile_places].freeze
 checks = []
 Dir.mktmpdir do |root|
   root = File.realpath(root)

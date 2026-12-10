@@ -286,10 +286,18 @@ sp_Bigint *sp_bigint_pow(sp_Bigint *base, int64_t exp) {
   if (exp > 1 && !zero_p(&base->mpz) &&
       !(base->mpz.sz == 1 && base->mpz.p[0] == 1)) {
     size_t bits = mpz_bits(&base->mpz);
-    /* Upper-bound result bit length (|base| < 2^bits => |base|^exp < 2^(exp*bits)),
-       leaving one limb of slack for ceiling-to-limb rounding in mpz_mul_2exp so
-       mpz_pow never raises RangeError mid-calculation and leaks r_t's limbs. */
-    if (bits > 1 && (uint64_t)exp > (MRB_BIGINT_BIT_LIMIT - DIG_SIZE) / bits) {
+    size_t tz = mpz_trailing_zeros(&base->mpz);
+    /* Power-of-two bases (|base| == 2^tz, bits == tz + 1) take mpz_pow's
+       direct single-bit placement path, so the result has tz*exp + 1 bits.
+       For other bases, upper-bound result bit length (|base| < 2^bits =>
+       |base|^exp < 2^(exp*bits)), leaving one limb of slack for ceiling-to-limb
+       rounding in mpz_mul_2exp so mpz_pow never raises RangeError
+       mid-calculation and leaks r_t's limbs. */
+    uint64_t limit = (tz > 0 && tz + 1 == bits)
+                         ? (MRB_BIGINT_BIT_LIMIT - 1) / tz
+                         : (bits > 1 ? (MRB_BIGINT_BIT_LIMIT - DIG_SIZE) / bits
+                                     : UINT64_MAX);
+    if ((uint64_t)exp > limit) {
       sp_raise_cls("RangeError", "exponent too large");
     }
   }

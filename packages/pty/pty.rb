@@ -20,7 +20,8 @@
 # reader and writer boxed values that lose IO methods only a typed IO has
 # (close_on_exec?), so the block form is a method of its own, __spawn_block,
 # which the compiler calls for a `PTY.spawn(...) { }` (lower_pty_spawn_block).
-# A block passed as `&blk` raises NotImplementedError. What is absent is absent the way a subset is:
+# A block passed as `&blk`, or a call through a value that is not a
+# constant naming PTY, raises NotImplementedError. What is absent is absent the way a subset is:
 # PTY.check and PTY.getpty are not here, so a program that calls them does
 # not compile. The terminal's size is IO#winsize= on the master
 # (`require "io/console"`).
@@ -68,7 +69,7 @@ module PTY
   def self.spawn(*args, chdir: nil)
     env = nil
     env = args.shift if args[0].is_a?(Hash)
-    raise NotImplementedError, "PTY.spawn with a block passed as & is not supported; write the block at the call" if block_given?
+    raise NotImplementedError, "PTY.spawn takes a block only written at a call whose receiver names PTY (PTY.spawn(...) { })" if block_given?
     # Each native call closes the descriptors it is handed if it raises, and
     # the writer exists before the child does: a failed spawn leaves nothing
     # open and no child behind.

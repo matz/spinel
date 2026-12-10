@@ -13918,81 +13918,87 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
     }
   }
 
-  /* Comparable#clamp(lo, hi) on a user object: dispatch the user `<=>` through
-     sp_obj_clamp. The result is self or the APPLIED BOUND, so it keeps the
-     receiver's class only when both bounds are statically that class (the
-     inference arm matches); otherwise it stays boxed. */
-  if (recv >= 0 && ty_is_object(rt) && sp_streq(name, "clamp") && argc == 2 &&
-      class_is_comparable(c, ty_object_class(rt)) &&
-      !call_answers(c, id, ty_object_class(rt), name, 0, NULL)) {
-    TyKind clo = repr_of(c, argv[0]).as_ty, chi = repr_of(c, argv[1]).as_ty;
-    int same_cls = (clo == rt || clo == TY_NIL) && (chi == rt || chi == TY_NIL);
-    /* a by-value receiver class unboxes by dereferencing the heap copy the
-       boxing made (v.p is always a pointer); a ref class casts the pointer */
-    if (same_cls && comp_ty_value_obj(c, rt))
-      buf_printf(b, "(*(sp_%s *)", c->classes[ty_object_class(rt)].c_name);
-    else if (same_cls) { buf_puts(b, "(("); emit_ctype(c, rt, b); buf_puts(b, ")"); }
-    emit_obj_clamp3(c, recv, argv[0], argv[1], b);
-    if (same_cls) buf_puts(b, ".v.p)");
-    return 1;
-  }
-  /* Comparable#clamp(lo_obj..hi_obj) with same-class endpoints in a literal
-     range: unfold to the two-argument object clamp (an sp_Range cannot carry
-     the endpoints' class, so the range helper would compare raw pointers). */
-  if (recv >= 0 && ty_is_object(rt) && sp_streq(name, "clamp") && argc == 1 &&
-      class_is_comparable(c, ty_object_class(rt)) &&
-      !call_answers(c, id, ty_object_class(rt), name, 0, NULL)) {
-    int rn2 = nt_paren_single(c->nt, argv[0]);
-    if (rn2 >= 0 && nt_kind(nt, rn2) == NK_RangeNode) {
-      int rlo = nt_ref(nt, rn2, "left"), rhi = nt_ref(nt, rn2, "right");
-      /* a side is present unless it is absent (-1) or an explicit nil */
-      int has_lo = rlo >= 0 && nt_kind(nt, rlo) != NK_NilNode;
-      int has_hi = rhi >= 0 && nt_kind(nt, rhi) != NK_NilNode;
-      int lo_obj = has_lo && repr_of(c, rlo).as_ty == rt;
-      int hi_obj = has_hi && repr_of(c, rhi).as_ty == rt;
-      /* At least one endpoint is the receiver's class and no present endpoint is
-         a different type -- covers two-sided (`lo..hi`), beginless (`..hi`), and
-         endless (`lo..`) object ranges. An sp_Range cannot carry the endpoints'
-         class (its bounds are sp_int), so unfold to sp_obj_clamp with a nil
-         bound for the missing side; sp_obj_clamp skips a nil side. */
-      if ((lo_obj || hi_obj) && (!has_lo || lo_obj) && (!has_hi || hi_obj)) {
-        /* an exclusive range with a real end (`lo...hi`, `...hi`) cannot clamp
-           -- CRuby raises ArgumentError regardless of whether the end would be
-           applied (#2587). An endless `lo...` has no end, so it is fine.
-           Evaluate the operands in order, then raise. */
-        if (has_hi && nt_range_excl(nt, rn2)) {
-          const char *ccn = c->classes[ty_object_class(rt)].c_name;
-          buf_puts(b, "({ (void)("); emit_boxed(c, recv, b);
-          if (has_lo) { buf_puts(b, "); (void)("); emit_boxed(c, rlo, b); }
-          buf_puts(b, "); (void)("); emit_boxed(c, rhi, b);
-          buf_puts(b, "); sp_raise_cls(\"ArgumentError\", \"cannot clamp with an exclusive range\"); ");
-          /* dead default in the receiver's own C type (value vs pointer) */
-          if (comp_ty_value_obj(c, rt)) buf_printf(b, "(sp_%s){0}; })", ccn);
-          else buf_printf(b, "(sp_%s *)NULL; })", ccn);
+  /* Comparable#clamp shortcuts on a user object: only when the receiver class
+     includes Comparable, does not answer or undef `clamp` itself, and no
+     strict subclass answers `clamp` (so subclass overrides dispatch via
+     emit_unresolved_call -> emit_call_reboxed, and undef_method :clamp raises
+     NoMethodError at the undef guard below). */
+  if (recv >= 0 && ty_is_object(rt) && sp_streq(name, "clamp") &&
+      (argc == 2 || argc == 1) && class_is_comparable(c, ty_object_class(rt))) {
+    int cid_c = ty_object_class(rt);
+    int und_c = cplan_undef_at(c, id, cid_c, name);
+    int clamp_undef = und_c > 0 || (und_c < 0 && cplan_undef_stops(c, id, cid_c, name));
+    int clamp_sub = !cplan_builtin_call(c, id) && comp_subclass_answers(c, cid_c, name);
+    if (!call_answers(c, id, cid_c, name, 0, NULL) && !clamp_undef && !clamp_sub) {
+      if (emit_delegate_undef_arm(c, id, recv, argc, argv, b)) return 1;
+      /* Comparable#clamp(lo, hi) on a user object: dispatch the user `<=>` through
+         sp_obj_clamp. The result is self or the APPLIED BOUND, so it keeps the
+         receiver's class only when both bounds are statically that class (the
+         inference arm matches); otherwise it stays boxed. */
+      if (argc == 2) {
+        TyKind clo = repr_of(c, argv[0]).as_ty, chi = repr_of(c, argv[1]).as_ty;
+        int same_cls = (clo == rt || clo == TY_NIL) && (chi == rt || chi == TY_NIL);
+        /* a by-value receiver class unboxes by dereferencing the heap copy the
+           boxing made (v.p is always a pointer); a ref class casts the pointer */
+        if (same_cls && comp_ty_value_obj(c, rt))
+          buf_printf(b, "(*(sp_%s *)", c->classes[cid_c].c_name);
+        else if (same_cls) { buf_puts(b, "(("); emit_ctype(c, rt, b); buf_puts(b, ")"); }
+        emit_obj_clamp3(c, recv, argv[0], argv[1], b);
+        if (same_cls) buf_puts(b, ".v.p)");
+        return 1;
+      }
+      /* Comparable#clamp(lo_obj..hi_obj) with same-class endpoints in a literal
+         range: unfold to the two-argument object clamp (an sp_Range cannot carry
+         the endpoints' class, so the range helper would compare raw pointers). */
+      int rn2 = nt_paren_single(c->nt, argv[0]);
+      if (rn2 >= 0 && nt_kind(nt, rn2) == NK_RangeNode) {
+        int rlo = nt_ref(nt, rn2, "left"), rhi = nt_ref(nt, rn2, "right");
+        /* a side is present unless it is absent (-1) or an explicit nil */
+        int has_lo = rlo >= 0 && nt_kind(nt, rlo) != NK_NilNode;
+        int has_hi = rhi >= 0 && nt_kind(nt, rhi) != NK_NilNode;
+        int lo_obj = has_lo && repr_of(c, rlo).as_ty == rt;
+        int hi_obj = has_hi && repr_of(c, rhi).as_ty == rt;
+        /* At least one endpoint is the receiver's class and no present endpoint is
+           a different type -- covers two-sided (`lo..hi`), beginless (`..hi`), and
+           endless (`lo..`) object ranges. An sp_Range cannot carry the endpoints'
+           class (its bounds are sp_int), so unfold to sp_obj_clamp with a nil
+           bound for the missing side; sp_obj_clamp skips a nil side. */
+        if ((lo_obj || hi_obj) && (!has_lo || lo_obj) && (!has_hi || hi_obj)) {
+          /* an exclusive range with a real end (`lo...hi`, `...hi`) cannot clamp
+             -- CRuby raises ArgumentError regardless of whether the end would be
+             applied (#2587). An endless `lo...` has no end, so it is fine.
+             Evaluate the operands in order, then raise. */
+          if (has_hi && nt_range_excl(nt, rn2)) {
+            const char *ccn = c->classes[cid_c].c_name;
+            buf_puts(b, "({ (void)("); emit_boxed(c, recv, b);
+            if (has_lo) { buf_puts(b, "); (void)("); emit_boxed(c, rlo, b); }
+            buf_puts(b, "); (void)("); emit_boxed(c, rhi, b);
+            buf_puts(b, "); sp_raise_cls(\"ArgumentError\", \"cannot clamp with an exclusive range\"); ");
+            /* dead default in the receiver's own C type (value vs pointer) */
+            if (comp_ty_value_obj(c, rt)) buf_printf(b, "(sp_%s){0}; })", ccn);
+            else buf_printf(b, "(sp_%s *)NULL; })", ccn);
+            return 1;
+          }
+          if (comp_ty_value_obj(c, rt))
+            buf_printf(b, "(*(sp_%s *)", c->classes[cid_c].c_name);
+          else { buf_puts(b, "(("); emit_ctype(c, rt, b); buf_puts(b, ")"); }
+          emit_obj_clamp3(c, recv, lo_obj ? rlo : -1, hi_obj ? rhi : -1, b);
+          buf_puts(b, ".v.p)");
           return 1;
         }
-        if (comp_ty_value_obj(c, rt))
-          buf_printf(b, "(*(sp_%s *)", c->classes[ty_object_class(rt)].c_name);
-        else { buf_puts(b, "(("); emit_ctype(c, rt, b); buf_puts(b, ")"); }
-        emit_obj_clamp3(c, recv, lo_obj ? rlo : -1, hi_obj ? rhi : -1, b);
-        buf_puts(b, ".v.p)");
+      }
+      /* Comparable#clamp(range) on a user object: int endpoints become bounds fed
+         to the user `<=>`; beginless/endless clamp one-sided; an exclusive range
+         with a real end raises (CRuby). A clamped result IS the Integer endpoint
+         itself, so the value stays boxed (inference: TY_POLY). */
+      if (repr_range_value(c, argv[0])) {
+        buf_puts(b, "sp_obj_clamp_range(");
+        emit_boxed(c, recv, b); buf_puts(b, ", ");
+        emit_expr(c, argv[0], b);
+        buf_puts(b, ")");
         return 1;
       }
     }
-  }
-  /* Comparable#clamp(range) on a user object: int endpoints become bounds fed
-     to the user `<=>`; beginless/endless clamp one-sided; an exclusive range
-     with a real end raises (CRuby). A clamped result IS the Integer endpoint
-     itself, so the value stays boxed (inference: TY_POLY). */
-  if (recv >= 0 && ty_is_object(rt) && sp_streq(name, "clamp") && argc == 1 &&
-      repr_range_value(c, argv[0]) &&
-      class_is_comparable(c, ty_object_class(rt)) &&
-      !call_answers(c, id, ty_object_class(rt), name, 0, NULL)) {
-    buf_puts(b, "sp_obj_clamp_range(");
-    emit_boxed(c, recv, b); buf_puts(b, ", ");
-    emit_expr(c, argv[0], b);
-    buf_puts(b, ")");
-    return 1;
   }
 
   /* Default Object#to_s / #inspect on a plain user object with no override:

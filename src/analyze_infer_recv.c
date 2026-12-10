@@ -1670,34 +1670,45 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
        class only when each bound is statically that class or nil (a nil
        bound clamps one-sided and is never returned); a mixed-class or
        Integer-endpoint (range form) bound can be returned as-is, so the
-       result is boxed. */
+       result is boxed. Skip when the class undef'd the method itself (the
+       undef guard raises NoMethodError) or answers it itself; subclass
+       overrides were already handled by cplan_subclass_dispatch above. */
     if (sp_streq(name, "clamp") && argc == 2 && class_is_comparable(c, cid) &&
         !call_answers(c, id, cid, name, 0, NULL)) {
-      TyKind lo = infer_type(c, argv[0]), hi = infer_type(c, argv[1]);
-      { *out = ((lo == rt || lo == TY_NIL) && (hi == rt || hi == TY_NIL)) ? rt : TY_POLY; return 1; }
+      int und = cplan_undef_at(c, id, cid, name);
+      if (!(und > 0 || (und < 0 && cplan_undef_stops(c, id, cid, name)))) {
+        TyKind lo = infer_type(c, argv[0]), hi = infer_type(c, argv[1]);
+        { *out = ((lo == rt || lo == TY_NIL) && (hi == rt || hi == TY_NIL)) ? rt : TY_POLY; return 1; }
+      }
     }
     if (sp_streq(name, "clamp") && argc == 1 && infer_type(c, argv[0]) == TY_RANGE &&
         class_is_comparable(c, cid) && !call_answers(c, id, cid, name, 0, NULL)) {
-      /* a literal range with same-class endpoints unfolds to the object
-         clamp, whose result is one of the three same-class values */
-      int rn2 = nt_paren_single(nt, argv[0]);
-      if (rn2 >= 0 && nt_kind(nt, rn2) == NK_RangeNode) {
-        int rlo2 = nt_ref(nt, rn2, "left"), rhi2 = nt_ref(nt, rn2, "right");
-        /* two-sided, beginless (`..hi`), and endless (`lo..`) object ranges all
-           unfold to sp_obj_clamp, whose result is one of the same-class values;
-           the missing side becomes a nil bound. Mirror the codegen guard. */
-        int has_lo2 = rlo2 >= 0 && nt_kind(nt, rlo2) != NK_NilNode;
-        int has_hi2 = rhi2 >= 0 && nt_kind(nt, rhi2) != NK_NilNode;
-        int lo_obj2 = has_lo2 && infer_type(c, rlo2) == rt;
-        int hi_obj2 = has_hi2 && infer_type(c, rhi2) == rt;
-        if ((lo_obj2 || hi_obj2) && (!has_lo2 || lo_obj2) && (!has_hi2 || hi_obj2)) { *out = rt; return 1; }
+      int und = cplan_undef_at(c, id, cid, name);
+      if (!(und > 0 || (und < 0 && cplan_undef_stops(c, id, cid, name)))) {
+        /* a literal range with same-class endpoints unfolds to the object
+           clamp, whose result is one of the three same-class values */
+        int rn2 = nt_paren_single(nt, argv[0]);
+        if (rn2 >= 0 && nt_kind(nt, rn2) == NK_RangeNode) {
+          int rlo2 = nt_ref(nt, rn2, "left"), rhi2 = nt_ref(nt, rn2, "right");
+          /* two-sided, beginless (`..hi`), and endless (`lo..`) object ranges all
+             unfold to sp_obj_clamp, whose result is one of the same-class values;
+             the missing side becomes a nil bound. Mirror the codegen guard. */
+          int has_lo2 = rlo2 >= 0 && nt_kind(nt, rlo2) != NK_NilNode;
+          int has_hi2 = rhi2 >= 0 && nt_kind(nt, rhi2) != NK_NilNode;
+          int lo_obj2 = has_lo2 && infer_type(c, rlo2) == rt;
+          int hi_obj2 = has_hi2 && infer_type(c, rhi2) == rt;
+          if ((lo_obj2 || hi_obj2) && (!has_lo2 || lo_obj2) && (!has_hi2 || hi_obj2)) { *out = rt; return 1; }
+        }
+        { *out = TY_POLY; return 1; }
       }
-      { *out = TY_POLY; return 1; }
     }
     /* Comparable#between?(lo, hi) on an object with `<=>` is a boolean
        (class_is_comparable: without the module there is none). */
     if (sp_streq(name, "between?") && argc == 2 && class_is_comparable(c, cid) &&
-        !call_answers(c, id, cid, name, 0, NULL)) { *out = TY_BOOL; return 1; }
+        !call_answers(c, id, cid, name, 0, NULL)) {
+      int und = cplan_undef_at(c, id, cid, name);
+      if (!(und > 0 || (und < 0 && cplan_undef_stops(c, id, cid, name)))) { *out = TY_BOOL; return 1; }
+    }
     /* default Object#<=> (no user method): 0 or nil, so poly (#2686). */
     if (sp_streq(name, "<=>") && argc == 1 &&
         call_target(c, id, cid, "<=>", 0, NULL) < 0) { *out = TY_POLY; return 1; }

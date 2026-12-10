@@ -675,6 +675,22 @@ $(SPINEL_SAN): $(SPINEL_SAN_OBJ) $(SP_PARSE_SAN_OBJ) build/csrc/re_lit_check.o $
 san-check: $(SPINEL_SAN)
 	@tools/san_check.sh
 
+# The call plan's frame grows its parent map as it places the nodes appended
+# since it was made, and a question asked inside the frame may hold the map
+# it read across another that places one (elab_in_record_kept_block around
+# the run points, a climb around a block's run: lr_plan_par_fit). A map freed
+# when it moved was read as another allocation's: on glibc a climb took a
+# node for its own parent and the fixpoint never ended. SPINEL_ELAB_MOVE=1
+# moves the map at every placement, so a holder reads one it moved from
+# whatever the program's size, and the sanitizers stop the compile if that
+# one was freed. The programs are ones whose questions inside the frame
+# place nodes (a required library's appended ones). Not a gate leg, as
+# san-check is not: the build takes minutes.
+ELAB_MOVE_SAN_PROGRAMS = test/elab_plan_parents_move.rb test/user_to_json_nested.rb test/require_value_line_numbers.rb
+.PHONY: elab-move-san-test
+elab-move-san-test: $(SPINEL_SAN)
+	@SPINEL_ELAB_MOVE=1 tools/san_check.sh $(ELAB_MOVE_SAN_PROGRAMS) && echo "elab-move-san-test: OK"
+
 # Wrapper around the system `timeout` that always returns GNU coreutils'
 # exit code (124 on timeout), regardless of which `timeout` is on PATH.
 # The bench target keys on 124 to mark a run as SKIP; busybox uses 143

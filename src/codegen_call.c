@@ -29128,6 +29128,19 @@ if (recv >= 0 && nm && (grt == TY_RATIONAL || grt == TY_COMPLEX)) {
                      ret_scalar ? default_value_from_compiler(c, ret) : dflt);
           return 1;
         } }
+      /* respond_to?'s own ask of respond_to_missing? (desugar_respond_to_missing, past visibility) on a receiver
+         with no method of the program's of the name reaches Object's: false, as nil's does (nil_answer_text) */
+      if (nm && is_respond_to_missing_method(nm) && nt_ignore_visibility(nt, id)) {
+        int rac = 0; const int *rav = call_args(nt, id, &rac);
+        if (rac == 2 && !nt_argv_has(nt, rav, rac, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) {
+          buf_puts(b, "({ ");
+          if (recv >= 0 && subtree_has_side_effect(c, recv)) { buf_puts(b, "(void)("); emit_expr(c, recv, b); buf_puts(b, "); "); }
+          for (int k = 0; k < rac; k++)
+            if (subtree_has_side_effect(c, rav[k])) { buf_puts(b, "(void)("); emit_expr(c, rav[k], b); buf_puts(b, "); "); }
+          buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_bool(0); })" : "0; })");
+          return 1;
+        }
+      }
       if (g_gate_raise) {
         /* Scalar slot: the comma-expr yields a typed default the surrounding C
            accepts directly. Poly slot: emit the recognizable sp_raise_nomethod

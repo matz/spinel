@@ -34,3 +34,9 @@ true
 ["NoMethodError"]
 [nil, :tail]
 2025
+[true, true, false]
+[false, false]
+[false, true, false, false, false]
+[true, false, true, true, true]
+[false, true]
+[true, false, false]

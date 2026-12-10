@@ -6464,29 +6464,34 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         return 1;
       }
     }
-    /* klass.is_a?/kind_of?(Module|Class|Object|BasicObject) */
+    /* klass.is_a?/kind_of?(Module|Class|NilClass|Object|BasicObject|Kernel|Mod) */
     if (argc == 1 && is_kind_query(name)) {
       int exact = sp_streq(name, "instance_of?");
-      const char *cn2 = nt_kind(nt, argv[0]) == NK_ConstantReadNode
+      NodeKind ak2 = nt_kind(nt, argv[0]);
+      int aci2 = nt_is_const_ref_kind(ak2) ? const_node_class_index(c, argv[0]) : -1;
+      const char *bcn2 = nt_is_const_ref_kind(ak2) ? const_node_builtin_name(c, argv[0]) : NULL;
+      const char *cn2 = ak2 == NK_ConstantReadNode ? nt_str(nt, argv[0], "name")
+                      : (ak2 == NK_ConstantPathNode && nt_ref(nt, argv[0], "parent") < 0)
                         ? nt_str(nt, argv[0], "name") : NULL;
-      if (cn2) {
+      if (bcn2 || aci2 >= 0 || cn2) {
+        if (!bcn2 && aci2 < 0) bcn2 = cn2;
         buf_printf(b, "({ sp_Class _cl%d = ", _clt); emit_expr(c, recv, b); buf_puts(b, "; ");
         /* Module: all non-nil class/module values are instances of Module */
-        if (sp_streq(cn2, "Module")) {
+        if (bcn2 && sp_streq(bcn2, "Module")) {
           if (exact) buf_printf(b, "!sp_class_nil_p(_cl%d) && sp_class_is_module_val(_cl%d); })", _clt, _clt);
           else buf_printf(b, "!sp_class_nil_p(_cl%d); })", _clt);
         }
         /* Class: every non-nil class value, builtin or user, but no module */
-        else if (sp_streq(cn2, "Class")) {
+        else if (bcn2 && sp_streq(bcn2, "Class")) {
           buf_printf(b, "!sp_class_nil_p(_cl%d) && !sp_class_is_module_val(_cl%d); })", _clt, _clt);
         }
         /* NilClass: a TY_CLASS slot holding the nil sentinel */
-        else if (sp_streq(cn2, "NilClass")) {
+        else if (bcn2 && sp_streq(bcn2, "NilClass")) {
           buf_printf(b, "sp_class_nil_p(_cl%d); })", _clt);
         }
         /* Object, BasicObject and Kernel: every class or module value is an
            Object, which includes Kernel; none is an instance of them */
-        else if (is_object_base_name(cn2) || sp_streq(cn2, "Kernel")) {
+        else if (bcn2 && (is_object_base_name(bcn2) || sp_streq(bcn2, "Kernel"))) {
           buf_printf(b, exact ? "(void)_cl%d, 0; })" : "(void)_cl%d, 1; })", _clt);
         }
         else {
@@ -6494,7 +6499,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
              so are the modules that module includes and the ones the
              superclasses extend: `Klass.is_a?(M)` is true for exactly those
              classes. Any other target answers false. */
-          int mcid = const_node_class_index(c, argv[0]);
+          int mcid = aci2;
           int any = 0;
           buf_puts(b, "(");
           if (mcid >= 0 && comp_class_is_module(c, &c->classes[mcid]) && !exact)

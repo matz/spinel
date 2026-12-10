@@ -3833,6 +3833,52 @@ static int fpi_blk_arg_nonnil(const NodeTable *nt, const int *par, int call_id, 
   if (!dom || owner < 0) return 0;
   return !fpi_has_nonproc_lwrite(nt, owner, vn);
 }
+static int fpi_has_return(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_scope_owner_kind(k) || k == NK_LambdaNode) return 0;
+  if (k == NK_ReturnNode) return 1;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); )
+      if (fpi_has_return(nt, _ch)) return 1; }
+  return 0;
+}
+/* Does `node` unconditionally execute `sup` with no early `return` ahead of it
+   (or inside its arguments)? Without this, `fpi_rewrite_new` creates an
+   initialized Fiber before `initialize` runs and leaves it resumable if
+   `initialize` returns early before reaching `super`. */
+static int fpi_stmt_reaches_super(const NodeTable *nt, int node, int sup) {
+  if (node < 0) return 0;
+  if (node == sup) {
+    int a = nt_ref(nt, node, "arguments"), b = nt_ref(nt, node, "block");
+    return !fpi_has_return(nt, a) && !fpi_has_return(nt, b);
+  }
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_ParenthesesNode) return fpi_stmt_reaches_super(nt, nt_ref(nt, node, "body"), sup);
+  if (k == NK_BeginNode)
+    return nt_ref(nt, node, "rescue_clause") < 0 &&
+           fpi_stmt_reaches_super(nt, nt_ref(nt, node, "statements"), sup);
+  if (k == NK_LocalVariableWriteNode || k == NK_InstanceVariableWriteNode)
+    return fpi_stmt_reaches_super(nt, nt_ref(nt, node, "value"), sup);
+  if (k == NK_ReturnNode) {
+    int a = nt_ref(nt, node, "arguments");
+    int an = 0;
+    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    for (int i = 0; av && i < an; i++) {
+      if (fpi_stmt_reaches_super(nt, av[i], sup)) return 1;
+      if (fpi_has_return(nt, av[i])) return 0;
+    }
+    return 0;
+  }
+  if (k == NK_StatementsNode) {
+    int n = 0;
+    const int *v = nt_arr(nt, node, "body", &n);
+    for (int i = 0; i < n; i++) {
+      if (fpi_stmt_reaches_super(nt, v[i], sup)) return 1;
+      if (fpi_has_return(nt, v[i])) return 0;
+    }
+  }
+  return 0;
+}
 /* rewrite the module's initialize; 1 when it took */
 static int fpi_rewrite_init(NodeTable *nt, int def, int allow_bg, int *need_blk) {
   int body = nt_ref(nt, def, "body");
@@ -3840,6 +3886,7 @@ static int fpi_rewrite_init(NodeTable *nt, int def, int allow_bg, int *need_blk)
   fpi_supers(nt, body, &sup, &nsup, &fwd);
   if (nsup != 1 || fwd) return 0;
   int pn = nt_ref(nt, def, "parameters");
+  if (fpi_has_return(nt, pn) || !fpi_stmt_reaches_super(nt, body, sup)) return 0;
   int bpn = pn >= 0 ? nt_ref(nt, pn, "block") : -1;
   const char *bp = bpn >= 0 ? nt_str(nt, bpn, "name") : NULL;
   int blk = nt_ref(nt, sup, "block");

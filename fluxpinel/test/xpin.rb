@@ -427,7 +427,8 @@ end
 
 # xpin compile: the binary with the interpreter reads the libraries and
 # the files of the program from the binary, and a file that only an `eval`
-# uses is in it.
+# uses is in it. A path that the program gets when it runs is a file of
+# the machine.
 def section_compile_reads(checks, root, _prefix, _sources)
   # a copy of its own, with where.rb as its one program
   dir = project(root, "compile", "bin/calc.rb" => nil, "bin/plain.rb" => nil, "lib/formula.rb" => nil)
@@ -447,6 +448,19 @@ def section_compile_reads(checks, root, _prefix, _sources)
              st.success? && out == "\"/@fluxpinel/app/bin\"\n[]\n[]\n\"hello, 1\"\n" && err.empty?, out + err]
   out, err, st = Open3.capture3(ENV_OF_RUN.merge("RUBYLIB" => "/nope"), where, chdir: File.dirname(where))
   checks << ["compile: the binary does not read RUBYLIB", st.success? && out.lines[1] == "[]\n", out + err]
+  # a script of the machine, with a file next to it: no build between the
+  # two runs
+  plug = File.join(File.dirname(where), "plug")
+  FileUtils.mkdir_p(plug)
+  File.write(File.join(plug, "part.rb"), "PART = 2\n")
+  File.write(File.join(plug, "query.rb"), "require_relative \"part\"\np [:query, 1, PART]\n")
+  out, err, st = run(where, "plug/query.rb", dir: File.dirname(where))
+  checks << ["compile: the binary reads a file of the machine that the program loads when it runs",
+             st.success? && out.lines.last == "[:query, 1, 2]\n" && err.empty?, out + err]
+  File.write(File.join(plug, "query.rb"), "p [:query, 2]\n")
+  out, err, st = run(where, File.join(plug, "query.rb"), dir: File.dirname(where))
+  checks << ["compile: a change of that file takes effect with no build",
+             st.success? && out.lines.last == "[:query, 2]\n" && err.empty?, out + err]
 end
 
 # xpin compile: which lines of spinel are refused places. A warning is not

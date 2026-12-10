@@ -3728,12 +3728,26 @@ static void ctor_deferred_arm(int ci, const char *msg, Buf *b) {
   buf_puts(b, "\"); break;");
 }
 /* `case ci:` raising for the block the class's yielding initialize cannot take (ctor_block_arm_refused) */
-void ctor_block_refused_arm(Compiler *c, int id, int ci, Buf *b) {
-  (void)id;
+void ctor_block_refused_arm(Compiler *c, int id, int ci, int eval_args, Buf *b) {
   char msg[400];
   const char *cn = class_ruby_name(c, ci);
   snprintf(msg, sizeof msg, "new with a block on a class value only the run names: %s's initialize yields, and takes a block only as a literal spliced in", cn ? cn : c->classes[ci].name);
-  ctor_deferred_arm(ci, msg, b);
+  if (!eval_args) { ctor_deferred_arm(ci, msg, b); return; }
+  /* (the keyword form evaluates the arguments inside the arm it takes: this arm runs them first too, as CRuby
+     evaluates a call's arguments before the call, `klass.new(*make_args(), &blk)`) */
+  int argc = 0; const int *argv = call_args(c->nt, id, &argc);
+  Buf pre = {0}, eff = {0};
+  Buf *sv_pre = g_pre; g_pre = &pre;
+  for (int a = 0; a < argc; a++) {
+    int v = argv[a];
+    if (nt_kind(c->nt, v) == NK_BlockArgumentNode) continue;
+    if (nt_kind(c->nt, v) == NK_SplatNode && nt_ref(c->nt, v, "expression") >= 0) v = nt_ref(c->nt, v, "expression");
+    buf_puts(&eff, "(void)("); emit_expr_for_effect(c, v, &eff); buf_puts(&eff, "); ");
+  }
+  g_pre = sv_pre;
+  buf_printf(b, "case %d: { %s%s", ci, pre.p ? pre.p : "", eff.p ? eff.p : "");
+  buf_puts(b, "sp_raise_cls(\"NotImplementedError\", \""); emit_c_escaped(b, msg); buf_puts(b, "\"); } break;");
+  free(pre.p); free(eff.p);
 }
 
 
@@ -3969,7 +3983,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
     for (int ci = 0; ci < c->nclasses; ci++) {
       if (is_builtin_reopen(c->classes[ci].name) || c->classes[ci].is_native_class) continue;
       if (emit_new_vis_arm(c, id, ci, 0, b)) continue;
-      if (ctor_block_arm_refused(c, id, ci)) { ctor_block_refused_arm(c, id, ci, b); continue; }
+      if (ctor_block_arm_refused(c, id, ci)) { ctor_block_refused_arm(c, id, ci, 0, b); continue; }
       if (emit_user_new_arm(c, id, ci, argc, atmp, 1, rt2, kv, b)) continue;
       if (emit_cv_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
       if (emit_exc_sub_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
@@ -4199,7 +4213,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       const unsigned char *only = poly_new_only_for(id);
       if (only && !only[ci]) continue;
       if (emit_new_vis_arm(c, id, ci, 0, b)) continue;
-      if (ctor_block_arm_refused(c, id, ci)) { ctor_block_refused_arm(c, id, ci, b); continue; }
+      if (ctor_block_arm_refused(c, id, ci)) { ctor_block_refused_arm(c, id, ci, 0, b); continue; }
       /* a class built by its own `self.new` may never be instantiated at all */
       if (emit_user_new_arm(c, id, ci, argc, atmp, 1, rt2, kv, b)) continue;
       if (emit_cv_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;

@@ -5831,8 +5831,11 @@ static int cls_reader_handle_open(Compiler *c, int id, const char *name, Buf *b)
 /* A class method of the program named like the reader (a `def self.name`)
    types the call poly, as #8102's sub did: the reader's String, or the nil
    name answers, is boxed for that slot. Closed by as many ")" as it answers. */
+int cls_reader_is_boxed(Compiler *c, int id) {
+  return repr_of(c, id).as_ty == TY_POLY;
+}
 static int cls_reader_box_open(Compiler *c, int id, const char *name, int hdl, Buf *b) {
-  if (hdl || repr_of(c, id).as_ty != TY_POLY) return 0;
+  if (hdl || !cls_reader_is_boxed(c, id)) return 0;
   /* (Module#name's String is frozen, as the handle form's sp_str_frozen_name makes it; to_s and inspect are not) */
   if (is_class_name_name(name)) { buf_puts(b, "sp_box_nullable_str_new(sp_str_frozen_name("); return 2; }
   buf_puts(b, "sp_box_str_new(");
@@ -6151,7 +6154,8 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         if (acid >= 0) {
           buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
           buf_printf(b, "), %s)",
-                     (native_handle_wanted(c, id) || repr_of(c, id).handle) ? "(sp_String *)NULL" : "(const char *)NULL");
+                     (native_handle_wanted(c, id) || repr_of(c, id).handle) ? "(sp_String *)NULL"
+                     : cls_reader_is_boxed(c, id) ? "sp_box_nil()" : "(const char *)NULL");
           return 1;
         }
       }

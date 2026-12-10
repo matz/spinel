@@ -24482,30 +24482,186 @@ static void cplan_resolve_cmethod_vis_refusal(Compiler *c, int id, int vrecv, co
   out->vis = cplan_method_vis(c, id, cid, vnm, CPV_CMETHOD, NULL);
 }
 
-int cplan_vis_refusal_begin(Compiler *c, int id, CplanVisRefusal *out) {
+/* Does a reopened builtin class or module (`class Proc; def top`, `module
+   Comparable; def top`) other than own (the closed method's) answer vnm? */
+int cplan_object_reopen_builtin_owns(Compiler *c, int id, int own, const char *vnm) {
+  for (int k = 0; k < c->nclasses; k++) {
+    if (k == own || !c->classes[k].name) continue;
+    if (!class_is_builtin_reopen(c, k) && builtin_class_id(c->classes[k].name) == 0) continue;
+    if (call_target(c, id, k, vnm, CT_OWN, NULL) >= 0 || call_attr_target(c, id, k, vnm, CT_ATTR, NULL)) return 1;
+  }
+  return 0;
+}
+
+/* Does every class and module value answer `vnm` with a public method of
+   Module's (or Class's when is_class) before Object's? */
+int cplan_class_value_builtin_answers(Compiler *c, const char *vnm, int is_class) {
+  if (core_method_vis(is_class ? "Class" : "Module", vnm, 1, NULL) != 1) return 0;
+  if (core_method_vis("Module", vnm, 1, NULL) != 1 && !sp_streq(vnm, "superclass") && !sp_streq(vnm, "subclasses") &&
+      !sp_streq(vnm, "allocate") && !sp_streq(vnm, "new")) return 0;
+  if (!builtin_instance_method_known("Class", vnm) && !builtin_instance_method_known("Module", vnm)) return 0;
+  int cm[] = { comp_core_class(c, CORE_CLASS_REOPEN), comp_builtin_class_named(c, "Module") };
+  for (int i = 0; i < 2; i++) {
+    int k = cm[i];
+    if (k < 0) continue;
+    const ClassInfo *ki = &c->classes[k];
+    for (int j = 0; j < ki->nvis; j++) if (sp_streq(ki->vis_names[j], vnm)) return 0;
+    for (int j = 0; j < ki->nundefs; j++) if (sp_streq(ki->undefs[j], vnm)) return 0;
+    if (comp_method_in_class(c, k, vnm) >= 0 || comp_cmethod_in_class(c, k, vnm) >= 0) return 0;
+  }
+  return 1;
+}
+
+/* Is m a reopened Class or Module, or does one include or prepend module m? */
+static int class_or_module_reopen_mixes(Compiler *c, int m, int only_module) {
+  int cm[] = { comp_builtin_class_named(c, "Module"), comp_core_class(c, CORE_CLASS_REOPEN) };
+  for (int i = 0; i < (only_module ? 1 : 2); i++) {
+    int k = cm[i];
+    if (k < 0 || k >= c->nclasses) continue;
+    if (k == m) return 1;
+    const ClassInfo *ki = &c->classes[k];
+    for (int j = 0; j < ki->nincluded_mods; j++) if (comp_mixes_in(c, ki->included_mods[j], m, 0)) return 1;
+    for (int j = 0; j < ki->nprepended_mods; j++) if (comp_mixes_in(c, ki->prepended_mods[j], m, 0)) return 1;
+  }
+  return 0;
+}
+
+/* Can a class or module value answer vnm below Object? */
+int cplan_object_reopen_class_value_owns(Compiler *c, int id, int oci, const char *vnm, int any_class, int cls) {
+  char slot[256];
+  if (cls >= 0 && cplan_sg_accessor(c, id, cls, vnm, slot, sizeof slot) != CP_SG_NONE) return 1;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (k == oci) continue;
+    if (any_class && (call_target(c, id, k, vnm, CT_CMETHOD, NULL) >= 0 ||
+                      cplan_sg_accessor(c, id, k, vnm, slot, sizeof slot) != CP_SG_NONE)) return 1;
+    const char *kn = c->classes[k].name;
+    int class_reopen = kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module"));
+    if ((comp_class_is_module(c, &c->classes[k]) || class_reopen) &&
+        call_target(c, id, k, vnm, CT_OWN, NULL) >= 0) {
+      if (!any_class && !class_reopen && cls >= 0 && !comp_class_singleton_has_module(c, cls, k)) continue;
+      if (!any_class && !class_reopen && cls <= -2 && !class_or_module_reopen_mixes(c, k, cls == -3) &&
+          !(cls == -2 && oci >= 0 && comp_class_singleton_has_module(c, oci, k))) continue;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int module_ffi_or_native_owns(Compiler *c, int ci, const char *name) {
+  const char *mod = c->classes[ci].name;
+  if (!mod || !name) return 0;
+  for (int i = 0; i < c->n_ffi_funcs; i++)
+    if (sp_streq(c->ffi_funcs[i].mod, mod) && sp_streq(c->ffi_funcs[i].name, name)) return 1;
+  return c->n_native_funcs > 0 && comp_native_find(c, mod, name) >= 0;
+}
+
+/* Decision half of root/Object-reopening visibility refusal: sets out->kind =
+   CVR_ROOT and fills its payload if refused, returning 1; returns 0 otherwise. */
+static int cplan_resolve_root_vis_refusal(Compiler *c, int id, int vrecv, TyKind vrt, int vcid,
+                                          const char *vnm, int stamped, int guard, int sn_pending,
+                                          CplanVisRefusal *out) {
+  int oci = comp_core_class(c, CORE_OBJECT), vis = SP_VIS_PUBLIC;
+  int mi = guard ? cplan_guard_closed(c, id, &vis) : cplan_root_closed(c, id, &vis);
+  if (mi < 0) return 0;
+  if ((stamped && nt_safe_nav(c->nt, id)) || sn_pending) return 0;
+  int own = c->scopes[mi].class_id >= 0 ? c->scopes[mi].class_id : oci;
+  if (vcid != oci && !(vcid >= 0 && !class_is_builtin_reopen(c, vcid)) &&
+      cplan_object_reopen_builtin_owns(c, id, own, vnm))
+    return 0;
+  const char *cname = NULL;
+  int boxed = 0, named = 0, any_class = 0;
+  Repr rr = repr_of(c, vrecv);
+  Scope *ms = comp_scope_of(c, id);
+  int at_main = nt_kind(c->nt, vrecv) == NK_SelfNode && self_is_main(c, id) && ms && ms->def_node < 0;
+  if (at_main) { cname = "main"; named = 1; }
+  else if (vrt == TY_CLASS) {
+    int ci = class_recv_static_ci(c, vrecv);
+    if (ci < 0) ci = self_class_static_ci(c, vrecv);
+    if (ci < 0 && nt_kind(c->nt, vrecv) == NK_SelfNode && ms && ms->is_cmethod) {
+      ci = ms->class_id;
+      for (int k = 0; ci >= 0 && k < c->nclasses; k++)
+        if (k != ci && is_descendant(c, k, ci) && call_target(c, id, k, vnm, CT_CMETHOD, NULL) >= 0) return 0;
+    }
+    NodeKind vk = nt_kind(c->nt, vrecv);
+    const char *bn = ci < 0 ? const_recv_builtin_name(c, vrecv) : NULL;
+    if (!bn && ci < 0 && (vk == NK_ConstantReadNode || (vk == NK_ConstantPathNode && nt_ref(c->nt, vrecv, "parent") < 0)))
+      bn = nt_str(c->nt, vrecv, "name");
+    int bid = bn ? builtin_class_id(bn) : 0;
+    if (bid && comp_builtin_class_named(c, bn) < 0) {
+      int mod = is_builtin_module_name(bn);
+      if (cplan_class_value_answers(c, id, vrecv, vnm) || cplan_class_value_builtin_answers(c, vnm, !mod) ||
+          cplan_object_reopen_class_value_owns(c, id, oci, vnm, 0, mod ? -3 : -2))
+        return 0;
+      snprintf(out->cvname, sizeof out->cvname, "%s %s", mod ? "module" : "class", bn);
+      cname = out->cvname; named = 1;
+    }
+    else if (ci < 0 || ci >= c->nclasses) return 0;
+    else if (call_target(c, id, ci, vnm, CT_CMETHOD, NULL) >= 0 ||
+             cplan_object_reopen_class_value_owns(c, id, oci, vnm, 0, ci) ||
+             module_ffi_or_native_owns(c, ci, vnm) ||
+             (c->classes[ci].is_builtin_const && cplan_class_value_answers(c, id, vrecv, vnm)))
+      return 0;
+    else {
+      if (cplan_class_value_builtin_answers(c, vnm, !comp_class_is_module(c, &c->classes[ci]))) return 0;
+      snprintf(out->cvname, sizeof out->cvname, "%s %s", comp_class_is_module(c, &c->classes[ci]) ? "module" : "class",
+               class_ruby_name(c, ci) ? class_ruby_name(c, ci) : c->classes[ci].name);
+      cname = out->cvname; named = 1;
+    }
+  }
+  else if (vcid >= 0) {
+    if (vcid == oci && !stamped) return 0;
+    cname = class_ruby_name(c, vcid) ? class_ruby_name(c, vcid) : c->classes[vcid].name;
+    boxed = rr.may_nil || is_immediate_class_name(cname);
+  }
+  else if (vrt == TY_POLY) {
+    for (int k = 0; k < c->nclasses; k++)
+      if (k != oci && (comp_class_is_module(c, &c->classes[k]) ? call_target(c, id, k, vnm, CT_OWN, NULL) >= 0
+                                                               : cplan_class_answers_ahead_of_object(c, id, k, vnm)))
+        return 0;
+    if (cplan_object_reopen_class_value_owns(c, id, oci, vnm, 1, -1)) return 0;
+    if (cplan_class_value_builtin_answers(c, vnm, 1) && poly_class_reflect_arm(c, id, vnm, NULL)) return 0;
+    if (emit_owner_class_test(c, vrecv, vnm, 0, 1, NULL)) return 0;
+    boxed = any_class = 1;
+  }
+  else {
+    cname = builtin_class_of_type(rr.as_ty);
+    boxed = rr.may_nil || (cname ? is_immediate_class_name(cname) : rr.kind == RK_SCALAR);
+    if (!cname && !boxed) return 0;
+  }
+  if (boxed && rr.as_ty == TY_NIL) { cname = "nil"; named = 1; boxed = 0; }
+  out->kind = CVR_ROOT;
+  out->vis = vis;
+  out->mi = mi;
+  out->boxed = boxed;
+  out->named = named;
+  out->any_class = any_class;
+  out->cname = cname;
+  return 1;
+}
+
+void cplan_call_vis(Compiler *c, int id, int flags, CplanVisRefusal *out) {
   memset(out, 0, sizeof *out);
   out->vcid = -1;
   out->vrecv = -1;
-  out->vrt = TY_UNKNOWN;
+  out->mi = -1;
   const NodeTable *nt = c->nt;
   int vrecv = nt_ref(nt, id, "receiver");
   int stamped = nt_str(nt, id, "vis_enforce") != NULL && !nt_int(nt, id, "kernel_mod_call", 0);
   int plain = !stamped && vrecv >= 0 && !nt_str(nt, id, "send_blind") &&
               !nt_int(nt, id, "dyn_arm", 0) && !nt_ignore_visibility(nt, id);
-  if (!stamped && !plain) return 0;
+  if (!stamped && !plain) return;
   /* (a public_send onto self that the bare-call owner gives no self the raise:
      the visibility is the owner's, which emit_bare_vis_raise renders where
      every self takes it) */
-  if (stamped && cplan_bare_may_raise(c, id) == 0) return 0;
+  if (stamped && cplan_bare_may_raise(c, id) == 0) return;
   const char *vnm = nt_int(nt, id, "index_ctor", 0) ? "[]" : nt_str(nt, id, "name");
-  out->stamped = stamped;
   out->plain = plain;
   out->vrecv = vrecv;
   out->vnm = vnm;
-  int vcid = -1;
+  int vcid = -1, try_root = 0;
+  TyKind vrt = TY_UNKNOWN;
   if (vrecv >= 0) {
-    TyKind vrt = comp_ntype(c, vrecv);
-    out->vrt = vrt;
+    vrt = comp_ntype(c, vrecv);
     if (ty_is_object(vrt)) vcid = ty_object_class(vrt);
     else vcid = cplan_builtin_reopen_vis_class(c, id, vrt, vnm);
     if (plain && nt_kind(nt, vrecv) == NK_SelfNode) {
@@ -24513,28 +24669,26 @@ int cplan_vis_refusal_begin(Compiler *c, int id, CplanVisRefusal *out) {
          (literal `self.` is let through there, nt_ignore_visibility) */
       if (vcid < 0 && class_body_self_ci(c, vrecv) >= 0) {
         cplan_resolve_cmethod_vis_refusal(c, id, vrecv, vnm, out);
-        return 0;
+        return;
       }
       if (!self_is_main(c, id)) {
         vcid = cplan_visibility_class(c, id, vcid);
-        if (vcid < 0) return 0;
+        if (vcid < 0) return;
       }
     }
     /* public_send refuses Object's private method on any receiver, self too */
-    out->try_object_reopen = ((plain && nt_kind(nt, vrecv) != NK_SelfNode && !nt_int(nt, id, "self_call", 0)) || stamped);
+    try_root = ((plain && nt_kind(nt, vrecv) != NK_SelfNode && !nt_int(nt, id, "self_call", 0)) || stamped);
   }
   else {
     Scope *vs = comp_scope_of(c, id);
     if (vs && vs->class_id >= 0 && !vs->is_cmethod) vcid = vs->class_id;
   }
   out->vcid = vcid;
-  return 1;
-}
-
-void cplan_vis_refusal_finish(Compiler *c, int id, CplanVisRefusal *out) {
-  const NodeTable *nt = c->nt;
-  int vrecv = out->vrecv, stamped = out->stamped, plain = out->plain, vcid = out->vcid;
-  const char *vnm = out->vnm;
+  int guard = (flags & CVIS_GUARD) != 0;
+  if (try_root && !(flags & CVIS_SKIP_ROOT) &&
+      cplan_resolve_root_vis_refusal(c, id, vrecv, vrt, vcid, vnm, stamped, guard,
+                                     (flags & CVIS_SN_PENDING) != 0, out))
+    return;
   if (plain && nt_kind(nt, vrecv) == NK_SelfNode && cplan_has_method_missing(c, id, vcid, 0)) return;
   int top_tm = (stamped || (plain && self_is_main(c, id) && nt_kind(nt, vrecv) == NK_SelfNode)) && vnm
                  ? call_target(c, id, -1, vnm, CT_TOP, NULL) : -1;
@@ -24570,6 +24724,10 @@ void cplan_vis_refusal_finish(Compiler *c, int id, CplanVisRefusal *out) {
   if (top_priv && !c->scopes[top_tm].is_cmethod && vis == SP_VIS_PRIVATE) {
     int lcell = -1;
     if (cplan_top_def_live_cell(c, id, vnm, &lcell)) ver_vis_read_add(c, id, vnm, lcell, 1);
+  }
+  if (!guard && at_main) {
+    CallPlan vp = cplan_user(c, id);
+    if (vp.vis_cell && cplan_vis_cell_var(c, &vp)) return;
   }
   out->kind = CVR_INSTANCE;
   out->vis = vis;

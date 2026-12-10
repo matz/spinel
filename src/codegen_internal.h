@@ -337,7 +337,6 @@ void emit_str_form_handle(Compiler *c, int v, Buf *b);
    a variable's slot (a local's Array at a literal or local index) */
 void strh_elem_handle_text(Compiler *c, int v, Buf *b);
 int strh_elem_slot(Compiler *c, int v);
-int one_str_elem_call(Compiler *c, int v, TyKind rt);
 /* ...and boxed: the element's own box (a handle box under the mode, which keeps
    the String's identity where a box of its bytes made a second object) */
 #define ONE_SA_BOX ("SP_SEBOX(_sa->data[_si])")
@@ -1913,7 +1912,6 @@ void emit_hash_new_with_default(Compiler *c, TyKind ht, int d, Buf *b);
 /* push the key of entry _t<ti> of hash _t<th> (key kind kt), boxed, onto
    the PolyArray _t<dest> */
 void emit_push_hash_key(TyKind kt, int dest, int th, int ti, Buf *b);
-TyKind comp_recv_type(Compiler *c, int recv);
 int is_empty_array_lit(const NodeTable *nt, int id);
 int proc_slot_is_ptr(TyKind t);
 int proc_slot_via_poly(Compiler *c, TyKind t);

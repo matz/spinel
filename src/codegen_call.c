@@ -34172,7 +34172,7 @@ static void emit_proc_binding_nil_arm(int rsafe, Buf *b) {
 static int emit_proc_binding_receiver(Compiler *c, int id, Buf *b) {
   int bnd = nt_ref(c->nt, id, "receiver");
   int pr = bnd >= 0 ? nt_ref(c->nt, bnd, "receiver") : -1;
-  TyKind pt = pr >= 0 ? comp_ntype(c, pr) : TY_UNKNOWN;
+  TyKind pt = pr >= 0 ? repr_of(c, pr).as_ty : TY_UNKNOWN;
   int bsafe = bnd >= 0 && nt_int(c->nt, bnd, "safe_nav", 0), rsafe = nt_int(c->nt, id, "safe_nav", 0);
   if (pt == TY_POLY && an_proc_binding_poly_user(c)) return 0;
   if (pt == TY_PROC && bsafe) {

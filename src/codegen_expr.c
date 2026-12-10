@@ -2811,7 +2811,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     }
     else {
       /* a subclass instance stored into an ancestor-typed ivar slot (#3418) */
-      emit_obj_upcast_prefix(c, ivt2, comp_ntype(c, v), b);
+      emit_obj_upcast_prefix(c, ivt2, repr_of(c, v).as_ty, b);
       emit_coerce_h(c, v, ivt2, ivt2_h, CO_HOLD, "an instance variable write", b);
     }
     emit_ivar_write_result(c, id, v, ivt2, ref2e, b);

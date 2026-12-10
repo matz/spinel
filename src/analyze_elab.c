@@ -6576,6 +6576,14 @@ static int lr_def_ahead(Compiler *c, int def, LoadPoint p) {
   return 0;
 }
 
+/* Did node n, a def or an alias the record took before the walk, stand in
+   a branch a decided guard dropped (elab_drop_branch)? It never runs, so
+   it makes no method. Other passes blank a node whose copy they place
+   elsewhere: one of those is not taken for dropped. */
+static int lr_dropped(const NodeTable *nt, int n) {
+  return nt_kind(nt, n) == NK_NilNode && nt_int(nt, n, "guard_dropped", 0);
+}
+
 static int lr_callee_defines(Compiler *c, const char *name, int direct, int depth) {
   LoadRecord *r = c->lrec;
   int o = 0;
@@ -6622,8 +6630,10 @@ static int lr_callee_defines(Compiler *c, const char *name, int direct, int dept
     if (k == 0 && (na || nl) && lr_name_runs_stored_block(name)) return LR_OPAQUE_DEFINES;
     if (na && nm[strlen(nm) - 1] == '=') o = lr_most(o, LR_OPAQUE_WRITES);
     for (int i = 0; i < nl; i++) {
+      if (lr_dropped(c->nt, al[i].node)) continue;
       const char *old = lr_alias_old(c->nt, al[i].node);
-      int seen = -1, mine = old && (core_method_name_any(old) || is_load_effect_call(old)) && !lr_alias_copies_program(c, al[i].node, nm, old);
+      if (!old) return LR_OPAQUE_DEFINES;
+      int seen = -1, mine = (core_method_name_any(old) || is_load_effect_call(old)) && !lr_alias_copies_program(c, al[i].node, nm, old);
       for (int q = 0; q < nns && seen < 0; q++) if (sp_streq(ns[q], old)) seen = q;
       if (seen >= 0) {   /* (asked already, as copying no builtin: it may) */
         if (mine && seen > 0 && seen <= k) return LR_OPAQUE_DEFINES;
@@ -6635,6 +6645,13 @@ static int lr_callee_defines(Compiler *c, const char *name, int direct, int dept
       ns[nns++] = old;
     }
     for (int i = 0; i < nd; i++) {
+      /* (a call of a name whose def was dropped runs the method the guard
+         found, a builtin's maybe, which may run a block the program stored:
+         `def [](k) = 2 unless method_defined?(:[])`) */
+      if (lr_dropped(c->nt, d[i].node)) {
+        if (k == 0 && lr_name_runs_stored_block(name)) return LR_OPAQUE_DEFINES;
+        continue;
+      }
       LoadPoint p = elab_point_of(c, d[i].node);
       /* (a def the record holds as a body's version is followed: its body
          says, lr_body_held; asked unkept first, as a no of a class the walk
@@ -25021,6 +25038,18 @@ static int lr_md_query(Compiler *c, int cls, const char *m, int mask, int inheri
     cur = oc >= 0 && !obj_seen ? oc : LR_MAIN;
   }
 }
+/* A guard the walk decided, what it keeps taken out, leaves the program:
+   each def and alias in what is left (an alias_method is a call) is marked
+   as one that never runs (lr_dropped), and the subtree blanked */
+static void elab_drop_branch(NodeTable *nt, int id) {
+  int n = 0, *ids = nt_subtree_ids(nt, &id, 1, &n);
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, ids[i]);
+    if (k == NK_DefNode || k == NK_AliasMethodNode || k == NK_CallNode) nt_node_set_int(nt, ids[i], "guard_dropped", 1);
+  }
+  free(ids);
+  nt_subtree_blank(nt, id);
+}
 int elab_fold_md_guard(Compiler *c, int id, int list, int j, int cls) {
   NodeTable *nt = (NodeTable *)c->nt;
   LoadRecord *r = c->lrec;
@@ -25073,7 +25102,7 @@ int elab_fold_md_guard(Compiler *c, int id, int list, int j, int cls) {
     free(out);
     nt_node_set_ref(nt, id, "subsequent", -1);
     elab_walk_replace(c, id, elsif);
-    nt_subtree_blank(nt, id);
+    elab_drop_branch(nt, id);
     return elsif;
   }
   int take = take_then ? md.then_body
@@ -25093,7 +25122,7 @@ int elab_fold_md_guard(Compiler *c, int id, int list, int j, int cls) {
     nt_node_set_arr(nt, list, "body", out, bn);
     free(out);
     elab_walk_replace(c, id, niln);
-    nt_subtree_blank(nt, id);
+    elab_drop_branch(nt, id);
     return niln;
   }
   int first = ss[0];
@@ -25107,7 +25136,7 @@ int elab_fold_md_guard(Compiler *c, int id, int list, int j, int cls) {
   else nt_node_set_ref(nt, md.else_clause, "statements", -1);
   nt_node_set_arr(nt, take, "body", NULL, 0);
   elab_walk_replace(c, id, first);
-  nt_subtree_blank(nt, id);
+  elab_drop_branch(nt, id);
   return first;
 }
 static void lr_sup_out(LrSup *s, int **reach, int *nreach, int *reader, int *opaque) {

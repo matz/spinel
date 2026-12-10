@@ -1585,7 +1585,7 @@ static sp_int fx_trap_fn(void *cap, sp_int argc, sp_int *args) {
   return 0;
 }
 
-#ifndef FX_KERNEL
+#if !defined(FX_KERNEL) && defined(SP_THREADS)
 /* SIGINT and SIGTERM with no trap, in a program with a thread. The default
    handler of the runtime (main.c) raises in the OS thread that gets the
    signal, or records it for the next poll. With a second thread the main

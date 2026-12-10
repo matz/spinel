@@ -5927,6 +5927,7 @@ typedef struct {
   int levels;   /* (the hand-ons the walk is in: container_hand_on) */
   int builders; /* collect the Array constructors whose elements a store reaches */
   int calls;    /* take a row `Array.new(n, v)` builds too (container_block_rows) */
+  int or_writes; /* follow `h[k] ||= v` to v (widen_boxed_store_hash_sources) */
 } ContainerLiterals;
 static void container_literals(Compiler *c, int n, ContainerLiterals *out, int depth);
 static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, int depth);
@@ -10590,7 +10591,7 @@ static ClMemo *cl_memo_find(const NodeTable *nt, unsigned gen, int n, int depth,
 }
 static void container_literals(Compiler *c, int n, ContainerLiterals *out, int depth) {
   const NodeTable *nt = c->nt;
-  unsigned gen = !cl_walking && !imemo_dep_on && out->count == 0 && out->levels == 0 && out->seen.n == 0
+  unsigned gen = !cl_walking && !imemo_dep_on && out->count == 0 && out->levels == 0 && out->seen.n == 0 && !out->or_writes
                  ? wbas_shared_gen() : 0;
   if (!gen) {
     cl_walking++;
@@ -10641,6 +10642,12 @@ static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, 
       ClWrites x = { out, depth };
       slot_writes_each(c, fam, key, cls, container_write_literals, &x);
     }
+    return;
+  }
+  /* `h[k] ||= {...}` answers the literal, or the element an earlier one
+     left there */
+  if (k == NK_IndexOrWriteNode && out->or_writes) {
+    container_literals(c, nt_ref(nt, n, "value"), out, depth + 1);
     return;
   }
   const char *nm = nt_str(nt, n, "name");
@@ -12978,6 +12985,85 @@ static int widen_call_recv_hash(Compiler *c, int recv, TyKind kt, TyKind vt) {
   if (fold_evidence(&fit, 0, 0, kt, vt) && fit == rt) return 0;
   return widen_arg_hash(c, recv);
 }
+/* The Hashes a boxed value `v` handed a parameter can be, for a store of
+   key `hk` and value `hv` through it: each typed Hash among them that
+   cannot hold the store widens as a typed argument does (widen_arg_hash),
+   a literal with keys of its own as an empty one does. A local is followed
+   through its writes, a conditional or an `||=` through its values, a call
+   of a method of the program through the values the method answers
+   (`a = join(r, "x")` answering `h[k] ||= {name: k}`), and a boxed
+   parameter records the store for its own callers. Returns 1 on a change. */
+static int widen_boxed_store_hash_sources(Compiler *c, int v, TyKind hk, TyKind hv, int depth) {
+  const NodeTable *nt = c->nt;
+  v = value_node_or_self(nt, v);
+  if (v < 0 || depth > 6 || g_infer_optimistic) return 0;
+  TyKind vt = infer_type(c, v);
+  NodeKind k = nt_kind(nt, v);
+  if (ty_is_hash(vt) || k == NK_HashNode) {
+    if (vt == TY_POLY_POLY_HASH) return 0;
+    TyKind folded = vt;
+    if (ty_is_hash(vt) && fold_evidence(&folded, 0, 0, hk, hv) && folded == vt) return 0;
+    return widen_arg_hash(c, v);
+  }
+  if (vt != TY_POLY) return 0;
+  /* (an `x[k] ||= v` answers the element it finds, which some such store
+     put there, or v) */
+  if (k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode || k == NK_IndexOrWriteNode)
+    return widen_boxed_store_hash_sources(c, nt_ref(nt, v, "value"), hk, hv, depth + 1);
+  if (k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_OrNode || k == NK_AndNode ||
+      k == NK_BeginNode || k == NK_ParenthesesNode) {
+    int lv[16];
+    int n = value_leaves_ex(c, v, lv, 0, 16, VL_NIL), ch = 0;
+    for (int i = 0; i < n; i++)
+      if (lv[i] != v) ch |= widen_boxed_store_hash_sources(c, lv[i], hk, hv, depth + 1);
+    return ch;
+  }
+  /* an element read of a boxed Hash (`resolve(h[:parent])`): the values
+     the Hash literals it can be hold under that key (`{parent: loc}`) */
+  int rr = k == NK_CallNode ? nt_ref(nt, v, "receiver") : -1, ran = 0;
+  const int *rav = rr >= 0 ? nt_call_args(nt, v, &ran) : NULL;
+  if (rr >= 0 && ran == 1 && nt_ref(nt, v, "block") < 0 && sp_streq(nt_str(nt, v, "name"), "[]") &&
+      infer_type(c, rr) == TY_POLY) {
+    const char *rk = nt_kind(nt, rav[0]) == NK_SymbolNode ? nt_str(nt, rav[0], "value") : NULL;
+    ContainerLiterals lits = { .builders = 1, .or_writes = 1 };
+    container_literals(c, rr, &lits, 0);
+    int ch = 0;
+    for (int q = 0; q < lits.count; q++) {
+      if (nt_kind(nt, lits.items[q]) != NK_HashNode) continue;
+      int en = 0; const int *ev = nt_arr(nt, lits.items[q], "elements", &en);
+      for (int e = 0; e < en; e++) {
+        if (nt_kind(nt, ev[e]) != NK_AssocNode) continue;
+        int key = nt_ref(nt, ev[e], "key");
+        const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+        if (rk && kn && !sp_streq(rk, kn)) continue;
+        ch |= widen_boxed_store_hash_sources(c, nt_ref(nt, ev[e], "value"), hk, hv, depth + 1);
+      }
+    }
+    free_container_literals(&lits);
+    return ch;
+  }
+  if (k == NK_CallNode) {
+    int mi = nt_ref(nt, v, "block") < 0 ? backprop_call_target(c, v) : -1;
+    if (mi < 0 || method_has_other_body(c, mi)) return 0;
+    int lv[16];
+    int n = method_value_leaves(c, mi, lv, 16), ch = 0;
+    for (int i = 0; i < n; i++) ch |= widen_boxed_store_hash_sources(c, lv[i], hk, hv, depth + 1);
+    return ch;
+  }
+  if (k != NK_LocalVariableReadNode) return 0;
+  const char *nm = nt_str(nt, v, "name");
+  Scope *sc = nm ? comp_scope_of(c, v) : NULL;
+  LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
+  if (!lv || lv->rbs_seeded || lv->is_block_param) return 0;
+  if (lv->is_param) return widen_hash_arg_for_store(c, v, hk, hv);
+  int ch = 0, si = (int)(sc - c->scopes);
+  for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
+    NodeKind wk = nt_kind(nt, w);
+    if (wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableOrWriteNode) continue;
+    ch |= widen_boxed_store_hash_sources(c, nt_ref(nt, w, "value"), hk, hv, depth + 1);
+  }
+  return ch;
+}
 int widen_hash_arg_for_store(Compiler *c, int arg, TyKind hk, TyKind hv) {
   const NodeTable *nt = c->nt;
   arg = nt_paren_single(c->nt, arg);
@@ -13009,6 +13095,7 @@ int widen_hash_arg_for_store(Compiler *c, int arg, TyKind hk, TyKind hv) {
   int en = -1;
   if (nt_kind(nt, arg) == NK_HashNode) nt_arr(nt, arg, "elements", &en);
   if (at == TY_UNKNOWN && en == 0) return want_poly_hash(c, arg);
+  if (at == TY_POLY) return widen_boxed_store_hash_sources(c, arg, hk, hv, 0);
   if (!ty_is_hash(at) || at == TY_POLY_POLY_HASH) return 0;
   TyKind folded = at;
   if (fold_evidence(&folded, 0, 0, hk, hv) && folded == at) return 0;

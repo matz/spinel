@@ -250,6 +250,9 @@ struct LoadRecord {
      its guess */
   int nodes_depth;   /* lr_node_defines frames on the C stack (LR_NODES_DEPTH) */
   unsigned char anon_busy, anon_guess;   /* (anon_guess: what the cycle is asked as) */
+  /* ...lr_stored_code_defines' answer + 1 by its `direct`, and its cycle's
+     state, as anon_at, anon_busy and anon_guess are lr_anon_defines' */
+  unsigned char sc_at[3], sc_busy, sc_guess;
   /* ...and the defs lr_body_defines is asking (dask, ndask), each with its
      key, the guess an ask of it while it is asked answers (g), the lowest
      def on the stack its answer rests on such a guess of (low), and the
@@ -1844,7 +1847,7 @@ static void lr_version(LoadRecord *r, int a, int b, const char *name, LrDef d) {
   if (d.target) d.target = sp_xstrdup(d.target);
   x->v = lr_grow(x->v, &x->cap, x->n, sizeof *x->v);
   x->v[x->n++] = d;
-  if ((r->anon_busy || r->ndask) && lr_key_memo(a)) {   /* (lr_anon_defines' and lr_body_defines' journal) */
+  if ((r->anon_busy || r->sc_busy || r->ndask) && lr_key_memo(a)) {   /* (lr_anon_defines', lr_stored_code_defines' and lr_body_defines' journal) */
     r->anon_jr = lr_grow(r->anon_jr, &r->canon_jr, r->nanon_jr, sizeof *r->anon_jr);
     r->anon_jr[r->nanon_jr].a = a; r->anon_jr[r->nanon_jr].b = b; r->anon_jr[r->nanon_jr].name = name;
     r->nanon_jr++;
@@ -6289,6 +6292,7 @@ static void lr_journal_drop(LoadRecord *r, int jr0) {
   }
   r->nanon_jr = jr0;
   memset(r->anon_at, 0, sizeof r->anon_at);
+  memset(r->sc_at, 0, sizeof r->sc_at);
   r->callbacks = 0;
 }
 static int lr_anon_defines(Compiler *c, int direct, int depth) {
@@ -6310,9 +6314,115 @@ static int lr_anon_defines(Compiler *c, int direct, int depth) {
     lr_journal_drop(r, jr0);
     if (o == LR_OPAQUE_DEFINES) break;   /* (the most there is, whatever the guess) */
   }
-  /* (an answer a def's guess may hold up stays journaled for that def) */
-  if (!r->ndask) r->nanon_jr = jr0;
-  if (!r->watch && !r->ndask) r->anon_at[d] = (unsigned char)(o + 1);
+  /* (an answer a def's guess, or stored code's, may hold up stays
+     journaled for it) */
+  if (!r->ndask && !r->sc_busy) r->nanon_jr = jr0;
+  if (!r->watch && !r->ndask && !r->sc_busy) r->anon_at[d] = (unsigned char)(o + 1);
+  return o;
+}
+
+/* What may code the program holds as a value, a Proc or a Method that a
+   `call` runs, do (lr_call_defines of `call`, `()` and Proc#yield; a yield
+   that is not its def's caller's, lr_node_defines)? The most any of these
+   may:
+   - every block and lambda the source writes (any may become a Proc: a
+     block parameter, proc, Proc.new, a builtin that keeps it), but the
+     body of a class or Struct Class.new, Module.new, Struct.new or
+     Data.define make, which runs once, as it is passed;
+   - a Method or UnboundMethod made of a name (`method(:x)`,
+     `instance_method(:x)`, ...): a call of that name; of a name the source
+     does not spell, anything;
+   - a Proc made of a Symbol (`:x.to_proc`): a call of that name; a
+     `to_proc` of anything else, or a block argument the record cannot
+     read (a Symbol the program computes may name any method), anything;
+   - the value of a send of a computed name with an argument, which may be
+     `method(x)`, where it is used (a statement whose value is dropped
+     makes nothing that runs later): anything.
+   A call or a yield in one of them runs one of them again: that cycle is
+   asked as lr_anon_defines' is, a guess first, the memo answers stored
+   meanwhile journaled and taken back where the guess did not hold. */
+static int lr_block_passed_on(Compiler *c, int n);
+static int lr_call_defines(Compiler *c, const char *nm, int direct, int depth, int plain);
+/* Does a builtin method `name` hand back code to run later (a Proc, a
+   Method, an Enumerator), whose call runs what no method of the name does?
+   A Method made of such a name is asked as anything */
+static int lr_name_makes_code(const char *name) {
+  static const char *const makers[] = {
+    "to_proc", "method", "public_method", "instance_method", "public_instance_method", "singleton_method",
+    "curry", "proc", "lambda", "to_enum", "enum_for", "define_method", "define_singleton_method" };
+  for (size_t i = 0; i < sizeof makers / sizeof *makers; i++) if (sp_streq(name, makers[i])) return 1;
+  return is_send_family(name);
+}
+static int lr_stored_code_one(Compiler *c, const int *par, int n, int direct, int depth) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_LambdaNode) return lr_node_defines(c, n, direct, depth + 1);
+  if (k == NK_BlockNode) {
+    int cl = par[n];
+    /* (an eval or exec form's only where the program has no method of the
+       name, which may keep the block and run it later) */
+    if (cl >= 0 && nt_kind(nt, cl) == NK_CallNode && elab_opens_frame(nt, cl)) {
+      const char *cm = nt_str(nt, cl, "name");
+      if (!(cm && is_eval_exec_family(cm)) || !lr_named(c, cm)) return 0;
+    }
+    return lr_node_defines(c, n, direct, depth + 1);
+  }
+  if (k == NK_BlockArgumentNode) {
+    int e = nt_ref(nt, n, "expression");
+    if (e >= 0 && nt_kind(nt, e) == NK_SymbolNode) return lr_call_defines(c, nt_str(nt, e, "value"), direct, depth, 0);
+    if (e < 0) return 0;
+    /* (the def's own block passed on as it came is its caller's: a block
+       of the set or a value of it) */
+    return lr_block_passed_on(c, n) ? 0 : LR_OPAQUE_DEFINES;
+  }
+  if (k != NK_CallNode) return 0;
+  int used = 0, an = 0;
+  const char *nm = nt_str(nt, n, "name"), *sent = call_sent_name(nt, n, &used);
+  const int *av = call_args(nt, n, &an);
+  if (!sent) {
+    if (!nm || !is_send_family(nm)) return 0;
+    int p = par[n], sn = 0;
+    const int *sv = p >= 0 && nt_kind(nt, p) == NK_StatementsNode ? nt_arr(nt, p, "body", &sn) : NULL;
+    return sv && sn > 0 && sv[sn - 1] != n ? 0 : LR_OPAQUE_DEFINES;
+  }
+  if (sp_streq(sent, "to_proc")) {
+    int rv = nt_ref(nt, n, "receiver");
+    return rv >= 0 && nt_kind(nt, rv) == NK_SymbolNode ? lr_call_defines(c, nt_str(nt, rv, "value"), direct, depth, 0) : LR_OPAQUE_DEFINES;
+  }
+  static const char *const makers[] = { "method", "public_method", "instance_method", "public_instance_method", "singleton_method" };
+  for (size_t i = 0; i < sizeof makers / sizeof *makers; i++)
+    if (sp_streq(sent, makers[i])) {
+      const char *mn = an > used ? vis_arg_name(nt, av[used]) : NULL;
+      return mn && !lr_name_makes_code(mn) ? lr_call_defines(c, mn, direct, depth, 0) : LR_OPAQUE_DEFINES;
+    }
+  return 0;
+}
+static int lr_stored_code_defines(Compiler *c, int direct, int depth) {
+  LoadRecord *r = c->lrec;
+  int d = direct == LR_DEFINES_TREE ? 2 : direct != 0;
+  if (r->sc_busy) return r->sc_guess;   /* (the cycle: see above) */
+  if (r->sc_at[d] && !r->watch) return r->sc_at[d] - 1;
+  if (depth > LR_DEFINES_DEPTH) return LR_OPAQUE_DEFINES;
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  static const NodeKind kinds[] = { NK_BlockNode, NK_LambdaNode, NK_BlockArgumentNode, NK_CallNode };
+  int jr0 = r->nanon_jr, o = 0;
+  for (int guess = 0;; guess = o) {
+    r->sc_busy = 1;
+    r->sc_guess = (unsigned char)guess;
+    o = 0;
+    for (size_t q = 0; q < sizeof kinds / sizeof *kinds && o != LR_OPAQUE_DEFINES; q++) {
+      int cn = 0;
+      const int *cv = nt_nodes_of_kind(nt, kinds[q], &cn);
+      for (int i = 0; i < cn && o != LR_OPAQUE_DEFINES; i++) o = lr_most(o, lr_stored_code_one(c, par, cv[i], direct, depth));
+    }
+    r->sc_busy = 0;
+    if (o == guess) break;
+    lr_journal_drop(r, jr0);
+    if (o == LR_OPAQUE_DEFINES) break;   /* (the most there is, whatever the guess) */
+  }
+  if (!r->ndask && !r->anon_busy) r->nanon_jr = jr0;
+  if (!r->watch && !r->ndask && !r->anon_busy) r->sc_at[d] = (unsigned char)(o + 1);
   return o;
 }
 
@@ -6735,6 +6845,13 @@ static int lr_ivar_holds_literals(const NodeTable *nt, const char *iv) {
    Marshal.load, 2 a file load's name that reaches only the program's
    methods of it) */
 static int lr_call_defines(Compiler *c, const char *nm, int direct, int depth, int plain) {
+  /* (a call of a Proc or a Method runs code the program holds as a value,
+     lr_stored_code_defines, or a program method of the name) */
+  if (!plain && nm && (sp_streq(nm, "call") || sp_streq(nm, "()") || sp_streq(nm, "yield"))) {
+    int w = lr_stored_code_defines(c, direct, depth);
+    if (w != LR_OPAQUE_DEFINES && lr_named(c, nm)) w = lr_most(w, lr_callee_defines(c, nm, direct, depth));
+    return w;
+  }
   if (!nm || (!plain && is_load_effect_call(nm))) return LR_OPAQUE_DEFINES;
   if (plain == 2) return lr_named(c, nm) ? lr_callee_defines(c, nm, direct, depth) : 0;
   if (plain) {
@@ -6925,6 +7042,15 @@ static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
   /* (a yield runs the block its def was called with: the caller's, which
      the caller's ask reads where it is written) */
   else if (k == NK_YieldNode && lr_block_def(c, n, &blocks) >= 0) ;
+  /* (any other runs a block of the program's or one made of a value
+     (lr_stored_code_defines), or one a builtin hands the program's method,
+     which calls back what the runtime calls (lr_callbacks_define)) */
+  else if (k == NK_YieldNode) {
+    o = lr_most(o, lr_stored_code_defines(c, direct, depth));
+    if (o == LR_OPAQUE_DEFINES) return o;
+    o = lr_most(o, lr_callbacks_define(c, depth));
+    if (o == LR_OPAQUE_DEFINES) return o;
+  }
   else for (int i = 0; i < (int)(sizeof kinds / sizeof *kinds); i++) if (k == kinds[i]) return LR_OPAQUE_DEFINES;
   for (int i = 0; i < nc; i++) if (k == ck[i]) return LR_OPAQUE_DEFINES;
   /* (a block passed on, but the def's own as it came, lr_block_passed_on) */
@@ -7036,7 +7162,7 @@ static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const
   /* (once no def is asked, no answer stored rests on a guess: a memo
      answer read under a cycle's guess may hold up a def that met no def
      still asked, so the journal is kept for the root until then) */
-  if (!r->ndask && !r->anon_busy) r->nanon_jr = jr0;
+  if (!r->ndask && !r->anon_busy && !r->sc_busy) r->nanon_jr = jr0;
   return o;
 }
 
@@ -7057,7 +7183,7 @@ static int lr_callbacks_define(Compiler *c, int depth) {
   /* (kept while a def is asked too: a def's root that finds its guess did
      not hold takes it back with the answers that may rest on the guess,
      lr_journal_drop) */
-  if (!r->watch && !r->anon_busy && (!o || r->recorded)) r->callbacks = (unsigned char)(o + 1);
+  if (!r->watch && !r->anon_busy && !r->sc_busy && (!o || r->recorded)) r->callbacks = (unsigned char)(o + 1);
   return o;
 }
 

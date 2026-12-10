@@ -13761,6 +13761,8 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
        (comp_super_class_new_boxed) */
     return comp_super_class_new_boxed(c, id) ? TY_POLY : ty_object(s->class_id);
   case BSUP_ALLOCATE: case BSUP_FREEZE: case BSUP_DATA_WITH: return ty_object(s->class_id);
+  case BSUP_COMP_BETWEEN: return TY_BOOL;
+  case BSUP_COMP_CLAMP: return TY_POLY;
   case BSUP_SUBCLASSES: case BSUP_ANCESTORS: return TY_POLY_ARRAY;
   case BSUP_STRUCT_CONV: return sp_streq(uname, "to_h") ? TY_SYM_POLY_HASH : TY_POLY_ARRAY;
   case BSUP_SUPERCLASS: return TY_CLASS;

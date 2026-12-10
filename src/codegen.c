@@ -19915,6 +19915,67 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     }
     /* `super` in a Data's own with no ancestor defines is Data#with */
     if (barm == BSUP_DATA_WITH) { emit_super_data_with(c, id, s, b); return; }
+    /* `super` in a Comparable#clamp / #between? override */
+    if (barm == BSUP_COMP_CLAMP || barm == BSUP_COMP_BETWEEN) {
+      NodeKind sk = nt_kind(c->nt, id);
+      int fwd = sk == NK_ForwardingSuperNode;
+      int sargs = fwd ? -1 : nt_ref(c->nt, id, "arguments");
+      int sargc = 0; const int *sargv = sargs >= 0 ? nt_arr(c->nt, sargs, "arguments", &sargc) : NULL;
+      Buf rb = {0};
+      buf_puts(&rb, "({ ");
+      int ga = emit_super_gathered_args(c, id, s, 2, &rb);
+      int ts = ++g_tmp;
+      buf_printf(&rb, "sp_RbVal _t%d = ", ts);
+      emit_boxed_text(c, ty_object(s->class_id), g_self, &rb);
+      buf_printf(&rb, "; SP_GC_ROOT_RBVAL(_t%d); ", ts);
+      if (barm == BSUP_COMP_CLAMP) {
+        if (ga >= 0) {
+          buf_printf(&rb, "_t%d->len == 1 ? sp_poly_clamp_val(_t%d, _t%d->data[0]) : sp_poly_clamp(_t%d, _t%d->data[0], _t%d->data[1]); })",
+                     ga, ts, ga, ts, ga, ga);
+        }
+        else {
+          int n = fwd ? (ga == -2 ? s->nparams - 1 : s->nparams) : sargc;
+          int t0 = ++g_tmp;
+          buf_printf(&rb, "sp_RbVal _t%d = ", t0);
+          if (fwd) emit_boxed_fwd_param(c, s, 0, &rb);
+          else emit_boxed(c, sargv[0], &rb);
+          buf_printf(&rb, "; SP_GC_ROOT_RBVAL(_t%d); ", t0);
+          if (n == 1) {
+            if (ga == -1) emit_super_blockarg_effect(c, id, &rb);
+            buf_printf(&rb, "sp_poly_clamp_val(_t%d, _t%d); })", ts, t0);
+          }
+          else {
+            int t1 = ++g_tmp;
+            buf_printf(&rb, "sp_RbVal _t%d = ", t1);
+            if (fwd) emit_boxed_fwd_param(c, s, 1, &rb);
+            else emit_boxed(c, sargv[1], &rb);
+            buf_printf(&rb, "; SP_GC_ROOT_RBVAL(_t%d); ", t1);
+            if (ga == -1) emit_super_blockarg_effect(c, id, &rb);
+            buf_printf(&rb, "sp_poly_clamp(_t%d, _t%d, _t%d); })", ts, t0, t1);
+          }
+        }
+        if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, rb.p);
+        else emit_unbox_text(c, repr_of(c, id).as_ty, rb.p, b);
+      }
+      else {
+        int t0 = ++g_tmp, t1 = ++g_tmp;
+        buf_printf(&rb, "sp_RbVal _t%d = ", t0);
+        if (ga >= 0) buf_printf(&rb, "_t%d->data[0]", ga);
+        else if (fwd) emit_boxed_fwd_param(c, s, 0, &rb);
+        else emit_boxed(c, sargv[0], &rb);
+        buf_printf(&rb, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", t0, t1);
+        if (ga >= 0) buf_printf(&rb, "_t%d->data[1]", ga);
+        else if (fwd) emit_boxed_fwd_param(c, s, 1, &rb);
+        else emit_boxed(c, sargv[1], &rb);
+        buf_printf(&rb, "; SP_GC_ROOT_RBVAL(_t%d); ", t1);
+        if (ga == -1) emit_super_blockarg_effect(c, id, &rb);
+        buf_printf(&rb, "(sp_bool)(sp_poly_cmp_ck(_t%d, _t%d) >= 0 && sp_poly_cmp_ck(_t%d, _t%d) <= 0); })", ts, t0, ts, t1);
+        if (repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, TY_BOOL, rb.p, b);
+        else buf_puts(b, rb.p);
+      }
+      free(rb.p);
+      return;
+    }
     /* `super` in a ` override no ancestor defines is Kernel#` */
     if (barm == BSUP_BACKTICK) { emit_super_backtick(c, id, s, b); return; }
     /* `super` in an ==, equal?, eql?, !, nil?, frozen?, itself or

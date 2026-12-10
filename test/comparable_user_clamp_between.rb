@@ -124,3 +124,49 @@ p bcs.run_between(bcs, bcs)
 scs = SubCmpOverride.new
 p scs.run_clamp(bcs, bcs)
 p scs.run_between(bcs, bcs)
+
+# `super` in clamp / between? overrides reaches Comparable's own implementation
+# (2-arg, range, splat, arity checks), while a class without Comparable raises.
+class SuperComp
+  include Comparable
+  attr_reader :v
+  def initialize(v) = @v = v
+  def <=>(other)
+    return @v <=> other.v if other.is_a?(SuperComp)
+    return @v <=> other if other.is_a?(Integer)
+    nil
+  end
+  def clamp(*a) = super
+  def between?(a, b) = super
+end
+
+class SuperCompRange
+  include Comparable
+  attr_reader :v
+  def initialize(v) = @v = v
+  def <=>(other) = other.is_a?(SuperCompRange) ? @v <=> other.v : nil
+  def clamp(r) = super
+end
+
+class SuperCompArity
+  include Comparable
+  def <=>(other) = 0
+  def clamp = super
+  def between?(a) = super
+end
+
+class SuperNoComp
+  def clamp(a, b) = super
+  def between?(a, b) = super
+end
+
+p SuperComp.new(5).clamp(SuperComp.new(1), SuperComp.new(3)).v
+p SuperComp.new(5).clamp(1..3)
+p SuperComp.new(2).between?(SuperComp.new(1), SuperComp.new(3))
+p SuperComp.new(5).between?(SuperComp.new(1), SuperComp.new(3))
+p SuperCompRange.new(5).clamp(SuperCompRange.new(1)..SuperCompRange.new(3)).v
+p((SuperComp.new(5).clamp rescue $!.class))
+p((SuperCompArity.new.clamp rescue $!.class))
+p((SuperCompArity.new.between?(1) rescue $!.class))
+p((SuperNoComp.new.clamp(1, 2) rescue $!.class))
+p((SuperNoComp.new.between?(1, 2) rescue $!.class))

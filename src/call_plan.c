@@ -1536,6 +1536,10 @@ static int cplan_owner_arity(const char *uname, const char *bowner, int *lo, int
     *lo = *hi = 0; *lo_exp = NULL; *hi_exp = "0";
     return 1;
   }
+  if (bowner && sp_streq(bowner, "Comparable") && uname) {
+    if (sp_streq(uname, "clamp")) { *lo = 1; *hi = 2; *lo_exp = "1..2"; *hi_exp = "1..2"; return 1; }
+    if (sp_streq(uname, "between?")) { *lo = 2; *hi = 2; *lo_exp = "2"; *hi_exp = "2"; return 1; }
+  }
   const char *cls = builtin_owner_kind(bowner) == BOWN_KERNEL || slot == CORE_BASIC_OBJECT || slot == CORE_OBJECT ? "Object" : bowner;
   return bowner && uname && builtin_class_arity_spec(cls, uname, lo, hi, lo_exp, hi_exp);
 }
@@ -1549,6 +1553,12 @@ static int cplan_init_reaches_basic(Compiler *c, int cid);
 static const char *cplan_count_owner(Compiler *c, const Scope *s, const char *uname, const char *bowner) {
   if (!bowner && !s->is_cmethod && uname && is_initialize_name(uname) && cplan_init_reaches_basic(c, s->class_id))
     return "BasicObject";
+  if (!bowner && !s->is_cmethod && s->class_id >= 0 && uname &&
+      (sp_streq(uname, "clamp") || sp_streq(uname, "between?")) &&
+      !comp_class_is_module(c, &c->classes[s->class_id]) &&
+      !is_builtin_reopen(c->classes[s->class_id].name) &&
+      comp_ary_root(c, s->class_id) < 0 && class_is_comparable(c, s->class_id))
+    return "Comparable";
   if (bowner || !s->is_cmethod || s->class_id < 0) return bowner;
   int copy = s->origin_module_ci || s->is_extend_copy || s->is_prepend_copy || s->is_include_copy || s->is_cmethod_copy;
   int on_classes = copy && s->class_id == comp_core_class(c, CORE_CLASS_REOPEN);
@@ -1937,6 +1947,18 @@ static BsuperArm cplan_super_instance_arm(Compiler *c, int id, const Scope *s, c
   default: break;
   }
   if (is_with_name(uname) && ci->is_struct && ci->is_data) return BSUP_DATA_WITH;
+  const char *comp_own = (!comp_class_is_module(c, ci) && !is_builtin_reopen(ci->name) &&
+                          comp_ary_root(c, cid) < 0 && class_is_comparable(c, cid)) ? "Comparable" : NULL;
+  if (comp_own && (sp_streq(uname, "clamp") || sp_streq(uname, "between?"))) {
+    if (cplan_super_count_fails(c, id, s, uname, comp_own, &exp) >= 0) return BSUP_ARITY;
+    if (sp_streq(uname, "clamp")) {
+      if ((!fwd || !cplan_def_forwards(c, s) || cplan_super_static_argc(c, id, s, NULL) >= 0) &&
+          cplan_super_arm_takes(c, id, s, uname, comp_own, unread))
+        return BSUP_COMP_CLAMP;
+    } else if (cplan_super_arm_takes(c, id, s, uname, comp_own, unread)) {
+      return BSUP_COMP_BETWEEN;
+    }
+  }
   if (ci->is_struct && builtin_owner_kind(bowner) == BOWN_STRUCT && cplan_struct_conv_super(c, id, s, uname, ci->is_data))
     return BSUP_STRUCT_CONV;
   int bt_arg;

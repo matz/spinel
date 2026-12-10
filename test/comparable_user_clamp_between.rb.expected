@@ -22,3 +22,13 @@ true
 true
 :sub_clamp
 :sub_between
+3
+3
+true
+false
+3
+ArgumentError
+ArgumentError
+ArgumentError
+NoMethodError
+NoMethodError

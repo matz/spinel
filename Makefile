@@ -1472,6 +1472,10 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	awk '/ sp_Interp_walk\(sp_Interp \*self, .*\) \{/,/^}/' "$$tmp/rfp.c" > "$$tmp/rfp_w.c"; \
 	grep -Eq '_t[0-9]+ = lv_env;' "$$tmp/rfp_v.c" && ! grep -A1 -E '_t[0-9]+ = lv_env;' "$$tmp/rfp_v.c" | grep -q 'SP_GC_ROOT' || { echo "infer-test: FAIL (a parameter the method never reassigns is copied into a rooted argument temp)"; ok=0; }; \
 	grep -A1 -E '_t[0-9]+ = lv_env;' "$$tmp/rfp_w.c" | grep -q 'SP_GC_ROOT(_t' || { echo "infer-test: FAIL (a reassigned parameter's argument temp lost its root)"; ok=0; }; \
+	$(SPINEL) test/proc_param_reassigned_root.rb -c --no-line-map -o "$$tmp/ppr.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (proc_param_reassigned_root: -c)"; ok=0; }; \
+	grep -A1 -E 'sp_Box \* lv_B[0-9]+_[0-9]+_box = \(argc > 0\)' "$$tmp/ppr.c" | grep -qE 'SP_GC_ENTRY_PTR\(lv_B[0-9]+_[0-9]+_box\)' || { echo "infer-test: FAIL (a lambda parameter its body reassigns is not rooted)"; ok=0; }; \
+	grep -qE 'sp_Box \* lv_B[0-9]+_[0-9]+_kept = \(argc > 0\)' "$$tmp/ppr.c" && \
+	! grep -A1 -E 'sp_Box \* lv_B[0-9]+_[0-9]+_kept = \(argc > 0\)' "$$tmp/ppr.c" | grep -qE 'SP_GC_ENTRY_PTR\(lv_B[0-9]+_[0-9]+_kept\)' || { echo "infer-test: FAIL (a lambda parameter its body never reassigns is rooted)"; ok=0; }; \
 	$(SPINEL) test/infer/hash_one_class_each_value.rb -c --no-line-map -o "$$tmp/hoc.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (hash_one_class_each_value: -c)"; ok=0; }; \
 	grep -q 'sp_Item \* lv_B[0-9]*_[A-Za-z0-9_]*_it' "$$tmp/hoc.c" && grep -q 'sp_Item_describe((sp_Item \*)lv_B[0-9]*_[A-Za-z0-9_]*_it)' "$$tmp/hoc.c" || { echo "infer-test: FAIL (#4846 a one-class hash's each_value is not typed)"; ok=0; }; \
 	$(SPINEL) test/hash_one_class_value_unbox.rb -c --no-line-map -o "$$tmp/hcu.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (hash_one_class_value_unbox: -c)"; ok=0; }; \

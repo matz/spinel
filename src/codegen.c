@@ -10932,6 +10932,18 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b);
    proc's capture fill takes the cell pointer (#2648). Mirrors the
    method-prologue shapes. Made as each parameter is bound, so a later
    default that reads an earlier one finds its cell. */
+/* A parameter the body assigns is rooted: the caller holds the value it
+   passed, but nothing holds one the body stores, and the parameter's own
+   slot is what keeps it (a read of it is a rooted local's,
+   read_of_rooted_local). Each reference a by-value String Range or value
+   object carries is rooted as a local's is. `rooted`: the binding rooted
+   the slot already. A captured one lives in its cell. */
+static void emit_proc_param_reassigned_root(Compiler *c, int create, LocalVar *lv, const char *p, int rooted, Buf *pb) {
+  if (rooted || !lv || lv->is_cell || !ty_gc_holds_refs(c, lv->type) || !subtree_writes_var(c, create, p, VW_LOCAL)) return;
+  char nm[160];
+  snprintf(nm, sizeof nm, "lv_%s", p);
+  buf_puts(pb, "    "); emit_gc_root_var_refs_h(c, lv->type, 0, nm, pb); buf_puts(pb, "\n");
+}
 static void emit_proc_param_cell(Compiler *c, Scope *bs, const char *p, Buf *pb) {
   LocalVar *lv = p ? scope_local(bs, p) : NULL;
   if (!lv || !lv->is_cell) return;
@@ -11315,7 +11327,7 @@ static void emit_proc_poly_post(Compiler *c, Scope *bs, int create, LocalVar *lv
    they run in the else branch, and the slot is rooted: an allocated default
    has no other reference. A `nilable` Integer slot takes a nil, passed or
    defaulted, as its own nil (emit_unbox_nilable_text). */
-static void emit_proc_param_slot(Compiler *c, Scope *bs, LocalVar *lv, Buf *pb, const char *name, const char *cond,
+static void emit_proc_param_slot(Compiler *c, Scope *bs, int create, LocalVar *lv, Buf *pb, const char *name, const char *cond,
                                  const char *arg, int dv, const char *fallback, TyKind lt,
                                  int nilable) {
   Buf dpre = {0}, dval = {0};
@@ -11348,8 +11360,10 @@ static void emit_proc_param_slot(Compiler *c, Scope *bs, LocalVar *lv, Buf *pb, 
     else if (lt_h) buf_printf(&ub, "sp_poly_nil_p(%s) ? NULL : sp_poly_as_strbuf(%s)", src, src);
     else emit_unbox_text(c, lt, src, &ub);
     buf_printf(pb, "    %s lv_%s = %s;", oint ? oint_ctype(lt) : c_type_name_h(lt, lt_h), name, ub.p);
-    if (proc_slot_is_ptr(lt) && ty_gc_rootable(c, lt)) buf_printf(pb, " SP_GC_ROOT(lv_%s);", name);
+    int ptr_root = proc_slot_is_ptr(lt) && ty_gc_rootable(c, lt);
+    if (ptr_root) buf_printf(pb, " SP_GC_ROOT(lv_%s);", name);
     buf_printf(pb, " (void)lv_%s;\n", name);
+    emit_proc_param_reassigned_root(c, create, lv, name, ptr_root, pb);
     free(ub.p);
   }
   free(dpre.p); free(dval.p);
@@ -12118,6 +12132,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
       g_needs_proc_poly_argslot = 1;
       buf_printf(pb, "    sp_Proc *lv_%s = _sp_proc_blk; _sp_proc_blk = NULL; (void)lv_%s;%c",
                  bpn, bpn, 10);
+      emit_proc_param_reassigned_root(c, create, scope_local(bs, bpn), bpn, 0, pb);
     }
   }
   /* Captured instance self, read back from _cap (#1436). (void) guards the
@@ -12283,6 +12298,8 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
       buf_printf(pb, ")(uintptr_t)args[%d] : NULL;\n", k);
     }
     else emit_proc_scalar_param_bind(pb, pt, k, slot_is_oint(lv));
+    emit_proc_param_reassigned_root(c, create, lv, p, pt_h || (pt == TY_POLY && lv && repr_of_slot(c, lv).kind == RK_BOXED &&
+                                                         repr_local_shares(c, bs, lv)), pb);
   }
   /* each celled param gets its cell (emit_proc_param_cell) */
   for (int k = 0; k < arity; k++) emit_proc_param_cell(c, bs, proc_param_name(c, create, k), pb);
@@ -12363,7 +12380,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
       if (arity + j < SP_PROC_ARG_SLOTS) snprintf(arg, sizeof arg, "_sp_proc_poly_args[%d + %d]", arity, j);
       else proc_arg_ref(arity + j, arg, sizeof arg);
       { LocalVar *olv = scope_local(bs, on);
-        emit_proc_param_slot(c, bs, olv, pb, on, cond, arg, proc_opt_value(c, create, j), "sp_box_nil()",
+        emit_proc_param_slot(c, bs, create, olv, pb, on, cond, arg, proc_opt_value(c, create, j), "sp_box_nil()",
                              olv ? olv->type : TY_POLY, olv && olv->nullable_int); }
       emit_proc_param_cell(c, bs, on, pb);
     }
@@ -12399,8 +12416,10 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
       buf_puts(pb, "    ");
       emit_local_slot_ctype(c, plv, lt, proc_local_needs_volatile(c, create, plv), pb);
       buf_printf(pb, " lv_%s = %s;", pp, ub.p ? ub.p : "0");
-      if (proc_slot_is_ptr(lt) && ty_gc_rootable(c, lt)) buf_printf(pb, " SP_GC_ROOT(lv_%s);", pp);
+      int ptr_root = proc_slot_is_ptr(lt) && ty_gc_rootable(c, lt);
+      if (ptr_root) buf_printf(pb, " SP_GC_ROOT(lv_%s);", pp);
       buf_printf(pb, " (void)lv_%s;\n", pp);
+      emit_proc_param_reassigned_root(c, create, plv, pp, ptr_root, pb);
       free(ub.p);
       emit_proc_param_cell(c, bs, pp, pb);
     }
@@ -12484,7 +12503,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
          method-keyword arm); an optional one falls back to its default. */
       snprintf(missing, sizeof missing, "(sp_raise_cls(\"ArgumentError\", \"missing keyword: :%s\"), sp_box_nil())", key);
       LocalVar *klv = scope_local(bs, kn);
-      emit_proc_param_slot(c, bs, klv, pb, kn, cond, arg, dv, missing, klv ? klv->type : TY_POLY, 0);
+      emit_proc_param_slot(c, bs, create, klv, pb, kn, cond, arg, dv, missing, klv ? klv->type : TY_POLY, 0);
       emit_proc_param_cell(c, bs, kn, pb);
     }
   }

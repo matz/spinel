@@ -1436,6 +1436,7 @@ int desugar_gets_sets_lastline(Compiler *c);
 int desugar_lastline_frame_local(Compiler *c);
 int desugar_argv_global(Compiler *c);
 int desugar_match_last_line(Compiler *c);
+int desugar_print_last_line(Compiler *c);
 int desugar_conv_keywords(Compiler *c);
 int desugar_reopened_op_write(Compiler *c);
 int desugar_array_at(Compiler *c);

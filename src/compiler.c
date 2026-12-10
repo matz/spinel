@@ -6723,8 +6723,10 @@ int comp_kind_next(const Compiler *c, int id) {
    symbol or string spelling the name (define_method, a dynamic send,
    attr_reader; not the literal a retargeted send's name was), or a symbol
    built at run time, which may reach the call through include, extend
-   or a reopened Object or Kernel. Nor when it reads `$_` through a `print` with no arguments (a
-   symbol or string spelling `print` counts too), or through a unary `~`. Nor
+   or a reopened Object or Kernel. Nor when it may read `$_` through a
+   `print` of splats alone or a `print` it names as a symbol or a string (a
+   `print` with no arguments is given `$_`, and a `~` on a Regexp reads it
+   as `$_` does). Nor
    when it names BasicObject, whose instances have no Kernel#gets, unless the
    call's self is known to have Kernel (kernel_self: a send whose target is
    Kernel's function, cplan_send_kernel_fn): a bare call may run with one as
@@ -6765,17 +6767,11 @@ static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
       int splats_only = 1;
       for (int k = 0; k < ac; k++)
         if (nt_kind(nt, av[k]) != NK_SplatNode) splats_only = 0;
-      if (cn && sp_streq(cn, "print") && splats_only) found |= BGS_LAST;
-      /* `~re` is Regexp#~, a match against $_. `~5`, `~x` and `~self` are
-         Integer#~ (builtins/integer.rb spells the last in bit_length, so any
-         program that requires securerandom has one), and a bare gets beside
-         them is still ARGF's. Syntax only: a regexp literal, interpolated or
-         not, is the match; a Regexp held in a variable is not seen. */
-      if (cn && sp_streq(cn, "~") && ac == 0) {
-        int rcv = nt_ref(nt, i, "receiver");
-        if (rcv < 0 || nt_kind(nt, rcv) == NK_RegularExpressionNode ||
-            nt_kind(nt, rcv) == NK_InterpolatedRegularExpressionNode) found |= BGS_LAST;
-      }
+      /* a print of splats alone may print $_ (`print(*[])`); one with no
+         arguments is given $_ (desugar_print_last_line), and a ~ on a
+         Regexp reads it as `$_` does (desugar_gets_sets_lastline) */
+      if (cn && sp_streq(cn, "print") && splats_only && ac > 0) found |= BGS_LAST;
+      if (cn && sp_streq(cn, "~") && ac == 0 && nt_ref(nt, i, "receiver") < 0) found |= BGS_LAST;
     }
     if (v && sp_streq(v, "gets")) found |= BGS_OWN;
     if (v && sp_streq(v, "print")) found |= BGS_LAST;

@@ -5689,6 +5689,15 @@ static int cls_reader_handle_open(Compiler *c, int id, const char *name, Buf *b)
   return 1;
 }
 
+/* A class method of the program named like the reader (a `def self.name`)
+   types the call poly, as #8102's sub did: the reader's String, or the nil
+   name answers, is boxed for that slot. Closed by one ")". */
+static int cls_reader_box_open(Compiler *c, int id, const char *name, int hdl, Buf *b) {
+  if (hdl || comp_ntype(c, id) != TY_POLY) return 0;
+  buf_puts(b, is_class_name_name(name) ? "sp_box_nullable_str_new(" : "sp_box_str_new(");
+  return 1;
+}
+
 /* Does no class or module value answer call id's name, so that the call on
    a class value is CRuby's NoMethodError wherever it runs: no class of the
    program has the class method or a singleton accessor of it, no builtin
@@ -6004,10 +6013,12 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         }
       }
       int hdl = cls_reader_handle_open(c, id, name, b);
+      int boxed = cls_reader_box_open(c, id, name, hdl, b);
       buf_printf(b, "({ sp_Class _cl%d = ", _clt); emit_expr(c, recv, b);
       buf_printf(b, "; %s(_cl%d); })",
                  comp_class_reader_fn(c, name, 0), _clt);
       if (hdl) buf_puts(b, "))");
+      if (boxed) buf_puts(b, ")");
       return 1;
     }
     if (sp_streq(name, "nil?")) {
@@ -7380,12 +7391,14 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
          sp_poly_class_val): stringify uniformly. */
       int _clt = ++g_tmp;
       int hdl = cls_reader_handle_open(c, id, name, b);
+      int boxed = cls_reader_box_open(c, id, name, hdl, b);
       buf_printf(b, "({ sp_Class _cl%d = ", _clt); emit_expr(c, recv, b);
       /* inspect carries a keyword-init Struct class's suffix; to_s stays the
          bare name (#3947), and name is nil for an anonymous class (#4031) */
       buf_printf(b, "; %s(_cl%d); })",
                  comp_class_reader_fn(c, name, bi), _clt);
       if (hdl) buf_puts(b, "))");
+      if (boxed) buf_puts(b, ")");
     }
     else if (class_recv.as_ty == TY_STRING && class_recv.kind == RK_PTR) emit_expr(c, recv, b);
     else return 0;

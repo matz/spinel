@@ -130,3 +130,24 @@ class Time
   end
 end
 p Time.utc(2025, 1, 2).default_year_hash[:missing]
+
+module ShadowKind
+  module NilClass; end
+  module Module; end
+  class C
+    extend NilClass
+    extend Module
+  end
+  class D; end
+  def self.test
+    p [C.is_a?(NilClass), C.kind_of?(NilClass), C.instance_of?(NilClass)]
+    p [D.is_a?(NilClass), C.is_a?(::NilClass)]
+    k = C if false
+    p [k.is_a?(NilClass), k.is_a?(::NilClass), k.is_a?(Module), k.is_a?(::Module), k.is_a?(Class)]
+    k2 = C if true
+    p [k2.is_a?(NilClass), k2.is_a?(::NilClass), k2.is_a?(Module), k2.is_a?(::Module), k2.is_a?(Class)]
+    p [D.is_a?(Module), D.is_a?(::Module)]
+  end
+end
+ShadowKind.test
+p [ShadowKind::C.is_a?(ShadowKind::NilClass), ShadowKind::C.is_a?(NilClass), ShadowKind::D.is_a?(ShadowKind::NilClass)]

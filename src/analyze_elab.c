@@ -6526,13 +6526,17 @@ static int lr_private_file_load(Compiler *c, int n) {
      is a statement of a class body;
    - where an earlier statement of that body is the class's own def of the
      name, so it is defined whenever the method holding the call is;
+   - in a class of the program's: a reopened builtin's instances (Kernel
+     and Marshal among Module's, with their module function load) hold a
+     builtin of the name ahead of it;
    - in a program where nothing may take the class's method away or make
      another of the name from code the record does not read: no undef, no
      alias of the name, no define_method, alias_method, remove_method,
      undef_method or attr form naming it or a name the source does not
      spell, no include, prepend, extend or import_methods of anything but a
-     constant naming a module of the program's, no eval of a String and no
-     send of a computed name with an argument */
+     constant naming a module of the program's, no Method of one of these
+     forms or a send, or of a name the source does not spell, no eval of a
+     String and no send of a computed name with an argument or a splat */
 static int lr_own_file_load(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   int used = 0;
@@ -6551,6 +6555,12 @@ static int lr_own_file_load(Compiler *c, int n) {
   if (def < 0 || nt_kind(nt, def) != NK_DefNode || nt_ref(nt, def, "receiver") >= 0) return 0;
   int st = par[def], cl = st >= 0 ? par[st] : -1;
   if (st < 0 || nt_kind(nt, st) != NK_StatementsNode || cl < 0 || nt_kind(nt, cl) != NK_ClassNode || nt_ref(nt, cl, "body") != st) return 0;
+  /* (a class of the program's: a reopened builtin's instances, Kernel and
+     Marshal among Module's, hold a builtin load ahead of it) */
+  int cp = nt_ref(nt, cl, "constant_path");
+  if (cp < 0 || !nt_is_const_ref_kind(nt_kind(nt, cp))) return 0;
+  int cref = const_node_class_ref(c, cp);
+  if (!CLASS_REF_IS_PROG(cref) || c->classes[cref].core_slot >= 0) return 0;
   int bn = 0, own = 0;
   const int *bv = nt_arr(nt, st, "body", &bn);
   for (int i = 0; i < bn && bv[i] != def && !own; i++)
@@ -6579,9 +6589,19 @@ static int lr_own_file_load(Compiler *c, int n) {
     if (!m) {
       const char *cm = nt_str(nt, cv[i], "name");
       if (cm && is_send_family(cm) && an - u >= 1) return 0;
+      for (int j = 0; cm && is_send_family(cm) && j < an; j++)   /* (`send(*xs)`: the name and the rest in one) */
+        if (nt_kind(nt, xv[j]) == NK_SplatNode || nt_kind(nt, xv[j]) == NK_ForwardingArgumentsNode) return 0;
       continue;
     }
     if (is_code_eval_name(m) && an > 0) return 0;
+    /* (a Method of one of the forms below, or of a name the record cannot
+       read, is called unseen: `Coder.method(:remove_method).call(:load)`) */
+    if (sp_streq(m, "method") || sp_streq(m, "public_method") || sp_streq(m, "instance_method") ||
+        sp_streq(m, "public_instance_method") || sp_streq(m, "singleton_method"))
+      for (int j = u; j < an; j++) {
+        const char *a = vis_arg_name(nt, xv[j]);
+        if (!a || is_method_naming_call(a) || is_mixin_call(a) || sp_streq(a, "import_methods") || is_send_family(a)) return 0;
+      }
     if (is_method_naming_call(m))
       for (int j = u; j < an; j++) {
         NodeKind ak = nt_kind(nt, xv[j]);

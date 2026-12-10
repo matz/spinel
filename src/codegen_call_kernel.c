@@ -527,12 +527,12 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
     else if (ty_is_object(at) && emit_kconv_obj_nil(c, av[0], ty_object_class(at), "to_ary", "to_a", 1, b)) {}
     /* Kernel#Array asks the object for #to_ary, then #to_a (#3721) */
     else if (ty_is_object(at) &&
-             (cplan_implied_target(c, id, av[0], ty_object_class(at), "to_ary", CIT_TABLE, NULL) >= 0 ||
-              cplan_implied_target(c, id, av[0], ty_object_class(at), "to_a", CIT_TABLE, NULL) >= 0)) {
+             (cplan_implied_target(c, id, av[0], ty_object_class(at), "to_ary", 0, NULL) >= 0 ||
+              cplan_implied_target(c, id, av[0], ty_object_class(at), "to_a", 0, NULL) >= 0)) {
       int acid = ty_object_class(at);
-      const char *anm = cplan_implied_target(c, id, av[0], acid, "to_ary", CIT_TABLE, NULL) >= 0 ? "to_ary" : "to_a";
+      const char *anm = cplan_implied_target(c, id, av[0], acid, "to_ary", 0, NULL) >= 0 ? "to_ary" : "to_a";
       MethodLookup aml = { .def_class = -1 };
-      int ami = cplan_implied_target(c, id, av[0], acid, anm, CIT_TABLE, &aml), adef = aml.def_class;
+      int ami = cplan_implied_target(c, id, av[0], acid, anm, 0, &aml), adef = aml.def_class;
       /* a method typed to answer no Array (a String, a poly value, nil among
          its answers) is asked by the runtime, which raises CRuby's TypeError
          for an answer that is no Array and tries to_a for nil; and a method
@@ -588,10 +588,10 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
     else if (ty_is_object(at) && emit_kconv_obj_nil(c, av[0], ty_object_class(at), "to_hash", NULL, 0, b)) {}
     /* an object answers through its own #to_hash (#3721) */
     else if (ty_is_object(at) &&
-             cplan_implied_target(c, id, av[0], ty_object_class(at), "to_hash", CIT_TABLE, NULL) >= 0) {
+             cplan_implied_target(c, id, av[0], ty_object_class(at), "to_hash", 0, NULL) >= 0) {
       int hci = ty_object_class(at);
       MethodLookup hml = { .def_class = -1 };
-      int hmi = cplan_implied_target(c, id, av[0], hci, "to_hash", CIT_TABLE, &hml), hdef = hml.def_class;
+      int hmi = cplan_implied_target(c, id, av[0], hci, "to_hash", 0, &hml), hdef = hml.def_class;
       if (sp_streq(c->scopes[hmi].name, "to_hash")) buf_printf(b, "sp_%s_to_hash(", c->classes[hdef].c_name);
       else { buf_puts(b, mc_method(c, &c->scopes[hmi])); buf_puts(b, "("); }
       buf_printf(b, "(sp_%s *)(", c->classes[hdef].c_name);

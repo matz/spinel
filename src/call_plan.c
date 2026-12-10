@@ -2968,7 +2968,7 @@ CallPlan cplan_exception_render(Compiler *c, int id, int xcm) {
      override answering something other than a String cannot ride the
      const char * helper, so call it directly (#3868) */
   if (own < 0 && is_message_name(name)) {
-    int mi8 = cplan_implied_target(c, id, nt_ref(c->nt, id, "receiver"), xcm, "message", CIT_TABLE, NULL);
+    int mi8 = cplan_implied_target(c, id, nt_ref(c->nt, id, "receiver"), xcm, "message", 0, NULL);
     /* (Exception#message's to_s, a callback the call makes on its receiver: asked at the call) */
     if (mi8 < 0) mi8 = cplan_implied_target(c, id, nt_ref(c->nt, id, "receiver"), xcm, "to_s", 0, NULL);
     if (mi8 >= 0 && (TyKind)c->scopes[mi8].ret != TY_STRING &&
@@ -5762,7 +5762,7 @@ int cplan_target_writer_switch(Compiler *c, int tgt, int cid, const char *nm) {
   if (cplan_overridden(c, cid, nm, 0)) return 1;
   char base[256];
   /* (the writer the target makes on its receiver: the implied call of its row) */
-  if (!setter_base_name(nm, base, sizeof base) || cplan_implied_target(c, tgt, nt_ref(c->nt, tgt, "receiver"), cid, nm, CIT_TABLE, NULL) < 0) return 0;
+  if (!setter_base_name(nm, base, sizeof base) || cplan_implied_target(c, tgt, nt_ref(c->nt, tgt, "receiver"), cid, nm, 0, NULL) < 0) return 0;
   int nd = 0;
   const int *ds = comp_descendants(c, cid, &nd);
   for (int i = 0; i < nd; i++)
@@ -13683,8 +13683,8 @@ static int ct_exception_text(Compiler *c, int id, int *out) {
     int nd = 0;
     comp_descendants(c, cid, &nd);
     if (nd == 1) {
-      int mi = is_to_s_name(name) ? -1 : cplan_implied_target(c, id, recv, cid, "message", CIT_TABLE, NULL);
-      if (mi < 0) mi = cplan_implied_target(c, id, recv, cid, "to_s", CIT_TABLE, NULL);
+      int mi = is_to_s_name(name) ? -1 : cplan_implied_target(c, id, recv, cid, "message", 0, NULL);
+      if (mi < 0) mi = cplan_implied_target(c, id, recv, cid, "to_s", 0, NULL);
       if (mi >= 0) out[0] = mi;
       return mi >= 0;
     }
@@ -13697,8 +13697,8 @@ static int ct_exception_text(Compiler *c, int id, int *out) {
       int k = cs[i].cls;
       if (!class_is_exc_subclass(c, k) && !class_is_exc_reopen(c, k)) continue;
       if (cid >= 0 && k != cid && !is_descendant(c, k, cid)) continue;
-      int mi = is_to_s_name(name) ? -1 : cplan_implied_target(c, id, recv, k, "message", CIT_TABLE, NULL);
-      if (mi < 0) mi = cplan_implied_target(c, id, recv, k, "to_s", CIT_TABLE, NULL);
+      int mi = is_to_s_name(name) ? -1 : cplan_implied_target(c, id, recv, k, "message", 0, NULL);
+      if (mi < 0) mi = cplan_implied_target(c, id, recv, k, "to_s", 0, NULL);
       if (mi < 0) continue;
       int j = 0;
       while (j < n && out[j] != mi) j++;
@@ -18740,7 +18740,7 @@ static const char *cplan_block_no_proc_class(Compiler *c, int blk, int fe) {
   TyKind ft = fr.as_ty;
   if (fr.kind == RK_BOXED || ft == TY_PROC || ft == TY_METHOD || ft == TY_SYMBOL || ft == TY_NIL ||
       ft == TY_POLY || ft == TY_UNKNOWN || ft == TY_VOID || ft == TY_CURRY || ty_is_hash(ft) ||
-      (ty_is_object(ft) && cplan_implied_target(c, blk, fe, ty_object_class(ft), "to_proc", CIT_TABLE, NULL) >= 0)) return NULL;
+      (ty_is_object(ft) && cplan_implied_target(c, blk, fe, ty_object_class(ft), "to_proc", 0, NULL) >= 0)) return NULL;
   return ft == TY_BOOL ? "" : conv_cls_name_of(c, ft);
 }
 int cplan_block_arg(Compiler *c, int id, const char **cn) {
@@ -18763,7 +18763,7 @@ static int cplan_block_conv_user_reaches(Compiler *c, int blk, int fe, TyKind ft
   /* (a top-level `def to_proc` is a private method of Object, which the
      `&` conversion calls on a builtin value too) */
   if (call_target(c, -1, -1, "to_proc", CT_TOP, NULL) >= 0) return 1;
-  if (k >= 0 && cplan_implied_target(c, blk, fe, k, "to_proc", CIT_TABLE, NULL) >= 0) return 1;
+  if (k >= 0 && cplan_implied_target(c, blk, fe, k, "to_proc", 0, NULL) >= 0) return 1;
   const char *anc = core_class_ancestors(cls);
   if (!anc) return 1;
   for (const char *p = anc; p; ) {
@@ -18772,7 +18772,7 @@ static int cplan_block_conv_user_reaches(Compiler *c, int blk, int fe, TyKind ft
     if (len >= sizeof nm) return 1;
     memcpy(nm, p, len); nm[len] = 0;
     int ak = comp_builtin_class_named(c, nm);
-    if (ak >= 0 && cplan_implied_target(c, blk, fe, ak, "to_proc", CIT_TABLE, NULL) >= 0) return 1;
+    if (ak >= 0 && cplan_implied_target(c, blk, fe, ak, "to_proc", 0, NULL) >= 0) return 1;
     p = nx;
   }
   return 0;

@@ -246,7 +246,7 @@ static int poly_cmp_reopen_test(Compiler *c, int id, int recv, const char *v, ch
     int k = comp_core_class(c, owners[i].cls);
     if (k < 0) continue;
     int mi = owners[i].cls == CORE_STRING ? cplan_core_method(c, id, CORE_STRING, "<=>")
-                                          : cplan_implied_target(c, id, recv, k, "<=>", CIT_TABLE, NULL);
+                                          : cplan_implied_target(c, id, recv, k, "<=>", 0, NULL);
     if (mi < 0) continue;
     char one[200];
     snprintf(one, sizeof one, owners[i].tags, v, v, v);

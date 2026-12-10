@@ -2468,6 +2468,7 @@ int comp_bare_gets_is_argf(Compiler *c, int id, int kernel_self);
 int comp_gets_reads_last(Compiler *c);
 /* A $_ read in the method (its blocks included) that holds node (analyze_desugar.c) */
 int comp_frame_reads_lastline(Compiler *c, int node);
+int comp_reads_lastline(Compiler *c);
 int    comp_method_index(Compiler *c, const char *name); /* -1 if none */
 int    comp_main_method(Compiler *c, const char *name);  /* main's singleton method (`def self.k` at the top level); -1 if none */
 /* A receiverless call's target: the enclosing self's ancestry first, a

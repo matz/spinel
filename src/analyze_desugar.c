@@ -31242,6 +31242,64 @@ static const char *sa_define_name(const NodeTable *nt, int call, char *buf, size
   ct_env_free(&e);
   return r;
 }
+/* The constant a class or module header names, its last part (`A::B` -> "B") */
+static const char *sa_const_last(const NodeTable *nt, int c) {
+  NodeKind k = c >= 0 ? nt_kind(nt, c) : NK_NONE;
+  return (k == NK_ConstantReadNode || k == NK_ConstantPathNode) ? nt_str(nt, c, "name") : NULL;
+}
+/* Can def d be a method of a class or module itself, which the lowering's
+   self is? A singleton def is, and so is one in `class << x`, a module (a
+   class may extend it), a block or a method body (whose self the run
+   gives), the top level (Object's), and a class that is Module, Class,
+   Object or BasicObject or derives from Module or Class. An instance
+   method of any other class is its instances', which no class or module
+   is: OrderedOptions' `def method_defined? = self[:method_defined?]`. */
+static int sa_def_reaches_modules(const NodeTable *nt, const int *par, int d) {
+  if (nt_ref(nt, d, "receiver") >= 0) return 1;
+  for (int p = par[d]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode || k == NK_SingletonClassNode || k == NK_ModuleNode)
+      return 1;
+    if (k == NK_ClassNode) {
+      const char *cn = sa_const_last(nt, nt_ref(nt, p, "constant_path"));
+      const char *sn = sa_const_last(nt, nt_ref(nt, p, "superclass"));
+      static const char *const roots[] = { "Module", "Class", "Object", "BasicObject", NULL };
+      for (int i = 0; roots[i]; i++) if (cn && sp_streq(cn, roots[i])) return 1;
+      return sn && (sp_streq(sn, "Module") || sp_streq(sn, "Class"));
+    }
+  }
+  return 1;
+}
+/* Does the Symbol or String literal lit name a method being defined: an
+   argument of define_method, define_singleton_method, alias_method or an
+   attr declaration, also through send (`send(:define_method, :x)`), or a
+   name `alias` gives? One a Hash key reads (`self[:method_defined?]`), or
+   a call by send names (`send(:alias_method, a, b)`), defines nothing. */
+static int sa_literal_defines(const NodeTable *nt, const int *par, int lit) {
+  static const char *const definers[] = { "define_method", "define_singleton_method", "alias_method",
+    "attr", "attr_reader", "attr_writer", "attr_accessor", NULL };
+  int p = par[lit];
+  if (p < 0) return 0;
+  if (nt_kind(nt, p) == NK_AliasMethodNode) return 1;
+  if (nt_kind(nt, p) != NK_ArgumentsNode || par[p] < 0 || nt_kind(nt, par[p]) != NK_CallNode) return 0;
+  int call = par[p];
+  const char *cn = nt_str(nt, call, "name");
+  if (!cn) return 0;
+  int ac = 0; const int *av = nt_call_args(nt, call, &ac);
+  int first = 0;
+  if (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")) {
+    if (ac < 1 || av[0] == lit) return 0;
+    cn = an_literal_name(nt, av[0]);
+    if (!cn) return 1;   /* (a send of a name the run gives: it may be one of them) */
+    first = 1;
+  }
+  for (int i = 0; definers[i]; i++)
+    if (sp_streq(cn, definers[i])) {
+      for (int j = first; j < ac; j++) if (av[j] == lit) return 1;
+      return 0;
+    }
+  return 0;
+}
 static int alias_self_local_arg(const NodeTable *nt, int id) {
   if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) return -1;
   int r = nt_ref(nt, id, "receiver");
@@ -31254,11 +31312,14 @@ static int alias_self_local_arg(const NodeTable *nt, int id) {
   if (!a || !b || !sp_streq(a, b) || nt_int(nt, av[0], "depth", 0) != nt_int(nt, av[1], "depth", 0)) return -1;
   /* (not where the program may define a method the lowering would stand in for or call: the class's method_added
      hook, which an alias runs (CRuby's for this one too), its own alias_method, the predicates the check asks, or
-     the raise it ends in. By a def, or by a name, `define_method(:method_added)` / `define_method("method_added")`,
-     one the compiler runs ahead of time included. A raise only so: a Symbol :raise names it often elsewhere) */
+     the raise it ends in. By a def that can be a class's or module's own (sa_def_reaches_modules), or by a name
+     given to a definer, `define_method(:method_added)` / `define_method("method_added")`, one the compiler runs ahead
+     of time included (sa_literal_defines). A raise only by a def or a define call: a Symbol :raise names it often
+     elsewhere) */
+  const int *par = nt_parents((NodeTable *)nt);
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
-    if (sa_guarded_name(dn) || (dn && sp_streq(dn, "raise"))) return -1;
+    if ((sa_guarded_name(dn) || (dn && sp_streq(dn, "raise"))) && sa_def_reaches_modules(nt, par, d)) return -1;
   }
   NT_FOREACH_KIND(nt, NK_CallNode, k) {
     char buf[64];
@@ -31266,9 +31327,9 @@ static int alias_self_local_arg(const NodeTable *nt, int id) {
     if (sa_guarded_name(dn) || (dn && sp_streq(dn, "raise"))) return -1;
   }
   NT_FOREACH_KIND(nt, NK_SymbolNode, s)
-    if (sa_guarded_name(nt_str(nt, s, "value"))) return -1;
+    if (sa_guarded_name(nt_str(nt, s, "value")) && sa_literal_defines(nt, par, s)) return -1;
   NT_FOREACH_KIND(nt, NK_StringNode, t)
-    if (sa_guarded_name(nt_str(nt, t, "content"))) return -1;
+    if (sa_guarded_name(nt_str(nt, t, "content")) && sa_literal_defines(nt, par, t)) return -1;
   return av[0];
 }
 int desugar_alias_method_self_left(Compiler *c, LowerCtx *lc, int id) {

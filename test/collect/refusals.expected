@@ -158,6 +158,10 @@ spinel: 1 refusal, nothing written
 == test/reject/alias_runtime_name_hook_folded.rb [promote] rc=1
 spinel: test/reject/alias_runtime_name_hook_folded.rb:5: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty49
 spinel: 1 refusal, nothing written
+== test/reject/alias_runtime_name_hook_module.rb [default] rc=1
+spinel: test/reject/alias_runtime_name_hook_module.rb:10: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty7
+== test/reject/alias_runtime_name_hook_module.rb [promote] rc=1
+spinel: test/reject/alias_runtime_name_hook_module.rb:10: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty7
 == test/reject/alias_runtime_name_hook_string.rb [default] rc=1
 spinel: test/reject/alias_runtime_name_hook_string.rb:5: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty7
 == test/reject/alias_runtime_name_hook_string.rb [promote] rc=1

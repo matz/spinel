@@ -1931,6 +1931,21 @@ void sp_re_default_error_handler(const char *msg) {SP_GC_ROOT_STR(msg);
   sp_raise_cls("RegexpError", msg);
 }
 
+mrb_regexp_pattern *sp_re_lit_compile(mrb_regexp_pattern **slot,
+                                      const char *src, int len, int flg) {
+  mrb_regexp_pattern *p = re_compile(src, (int64_t)len, (uint32_t)flg);
+#ifdef SP_THREADS
+  mrb_regexp_pattern *exp = NULL;
+  if (!SP_ATOMIC_CAS(slot, &exp, p, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) {
+    re_free(p);
+    return exp;
+  }
+#else
+  *slot = p;
+#endif
+  return p;
+}
+
 /* The hash of a pattern's source. The source is the engine's own malloc'd
    copy (re_compile), with no tag byte in front: hashed over its bytes, as a
    String of it would be, not through sp_str_hash, which reads the byte

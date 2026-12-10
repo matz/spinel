@@ -2043,6 +2043,7 @@ int re_lit_index(Compiler *c, int nid) {
     g_re_src = sp_xrealloc(g_re_src, sizeof(char *) * (size_t)g_re_cap);
     g_re_flg = sp_xrealloc(g_re_flg, sizeof(int) * (size_t)g_re_cap);
     g_re.name = sp_xrealloc(g_re.name, sizeof(char *) * (size_t)g_re_cap);
+    g_re.call = sp_xrealloc(g_re.call, sizeof(char *) * (size_t)g_re_cap);
   }
   g_re_src[g_re_count] = (char *)src;
   g_re_flg[g_re_count] = flg;
@@ -2055,21 +2056,23 @@ int re_lit_index(Compiler *c, int nid) {
     unsigned hv = 2166136261u;
     for (const char *q = src; *q; q++) hv = (hv ^ (unsigned char)*q) * 16777619u;
     hv = (hv ^ (unsigned)flg) * 16777619u;
-    char nm[48];
+    char nm[48], call[52];
     int n = snprintf(nm, sizeof nm, "sp_re_pat_%08x", hv), k = 0;
     for (int i = 0; i < g_re_count; i++)
       if (!strncmp(g_re.name[i], nm, (size_t)n) && (g_re.name[i][n] == '\0' || g_re.name[i][n] == '_')) k++;
     if (k) snprintf(nm + n, sizeof nm - (size_t)n, "_%d", k);
     g_re.name[g_re_count] = sp_xstrdup(nm);
+    snprintf(call, sizeof call, "%s()", nm);
+    g_re.call[g_re_count] = sp_xstrdup(call);
   }
   return g_re_count++;
 }
-/* The C name of regex table entry i (re_lit_index): a pointer into the
-   table, which lives until the next program is emitted */
+/* The C call expression for regex table entry i (re_lit_index): a pointer into
+   the table, which lives until the next program is emitted */
 const char *re_pat_name(int i) {
   static char bad[32];
-  if (i < 0 || i >= g_re_count) { snprintf(bad, sizeof bad, "sp_re_pat_%d", i); return bad; }
-  return g_re.name[i];
+  if (i < 0 || i >= g_re_count) { snprintf(bad, sizeof bad, "sp_re_pat_%d()", i); return bad; }
+  return g_re.call[i];
 }
 const char *re_lit_src(Compiler *c, int nid) {
   nid = re_lit_node(c, nid);

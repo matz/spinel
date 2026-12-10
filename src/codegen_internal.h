@@ -1253,9 +1253,10 @@ void unit_pragma_reset(Buf *dst);
    with how the main file was spelled on the command line. */
 void unit_file_key(const NodeTable *nt, int node, char *out, size_t sz);
 
-/* Static regex-literal table: each distinct (source, flags) pair compiles once
-   to a global initialized in sp_tu_init(), named by re_pat_name. */
-typedef struct { char **src; int *flg; char **name; int count, cap; } CgRegexTable;
+/* Static regex-literal table: each distinct (source, flags) pair compiles
+   lazily on first use via a per-literal getter (`g_re.name[i]`), called at
+   use sites as `re_pat_name(i)`. */
+typedef struct { char **src; int *flg; char **name; char **call; int count, cap; } CgRegexTable;
 extern CgRegexTable g_re;
 #define g_re_src   (g_re.src)
 #define g_re_flg   (g_re.flg)

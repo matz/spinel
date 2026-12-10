@@ -551,14 +551,13 @@ sp_Bigint *sp_bigint_round_prec(sp_Bigint *b, int64_t ndigits, int mode) {
   if (!b || zero_p(&b->mpz) || uzero_p(&b->mpz)) return sp_bigint_alloc_inline(0);
   /* 10**n > 2*|b| once n exceeds |b|'s decimal digits (bits*log10(2) + 1),
      so the quotient is 0: the INT64_MIN rules decide the answer. */
-  if ((uint64_t)(-ndigits) > MRB_BIGINT_BIT_LIMIT / 4 ||
-      (uint64_t)(-ndigits) > (uint64_t)mpz_bits(&b->mpz) * 30103ULL / 100000ULL + 2) {
+  if ((uint64_t)(-ndigits) > (uint64_t)mpz_bits(&b->mpz) * 30103ULL / 100000ULL + 2) {
     int sn = sp_bigint_sign(b);
     if (mode == 0 || (mode == 1 && sn >= 0) || (mode == 2 && sn <= 0))
       return sp_bigint_new_int(0);
-    if ((uint64_t)(-ndigits) > MRB_BIGINT_BIT_LIMIT / 4)
-      sp_raise_cls("RangeError", "exponent too large");
   }
+  if ((uint64_t)(-ndigits) > MRB_BIGINT_BIT_LIMIT / 4)
+    sp_raise_cls("RangeError", "exponent too large");
   MPZ_CTX_INIT(&sp_dummy_mrb, ctx, pool);
   mpz_t ten, base, q, rem, res;
   mpz_init_set_int(ctx, &ten, 10);

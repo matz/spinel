@@ -421,11 +421,83 @@ static const char*sp_str_case_bin(const char*s,int mode){size_t l=sp_str_byte_le
 /* The Unicode case mappings read characters: a UTF-8 String with bytes that
    are none is CRuby's ArgumentError (its :ascii option reads bytes) */
 static void sp_str_case_valid(const char*s){if(!sp_str_valid_encoding(s))sp_raise_cls("ArgumentError","input string invalid");}
+static uint32_t sp_uc_toupper_tr(uint32_t c);
+static uint32_t sp_uc_tolower_tr(uint32_t c);
+/* Turkic case mapping of a pure-ASCII string, byte by byte: the only
+   mappings that leave ASCII are 0x69 -> U+0130 and 0x49 -> U+0131 (two
+   bytes each), counted first (SWAR, like sp_bytes_all_ascii) so the
+   result is allocated once at its final size. Mode: 0 up, 1 down,
+   2 swap, 3 capitalize. Returns NULL when a byte is non-ASCII, leaving
+   the Unicode path (and its invalid-input check) to the caller. The
+   cached ASCII7 answer skips the ASCII test. */
+/* 0x80 in each byte lane of z that holds 0x00, exact per byte: the
+   (z - 0x0101..) & ~z form borrows from a 0x00 lane into a following 0x01
+   lane, so its popcount overcounts (an 'i' before an 'h' read as two
+   expansions). Adding 0x7f to the low 7 bits cannot carry out of a lane. */
+static inline uint64_t sp_swar_zero_bytes(uint64_t z) {
+  return ~(((z & 0x7F7F7F7F7F7F7F7FULL) + 0x7F7F7F7F7F7F7F7FULL) | z) & 0x8080808080808080ULL;
+}
+static const char *sp_str_case_ascii_tr(const char *s, size_t l, int mode) {
+  if (!sp_str_is_ascii7(s) && !sp_bytes_all_ascii(s, l)) return NULL;
+  size_t e = 0, i = 0;
+  if (mode == 3) { e = l && s[0] == 0x69; i = 1; }
+  uint64_t bi = (mode == 1 || mode == 3) ? 0x4949494949494949ULL : 0x6969696969696969ULL;
+  for (; i + 8 <= l; i += 8) {
+    uint64_t w;
+    memcpy(&w, s + i, sizeof(w));
+    if (mode == 2) {
+      uint64_t zi = w ^ 0x6969696969696969ULL, zI = w ^ 0x4949494949494949ULL;
+      uint64_t mi = sp_swar_zero_bytes(zi);
+      uint64_t mI = sp_swar_zero_bytes(zI);
+      e += (size_t)SP_POPCOUNT64(mi | mI);
+    } else {
+      uint64_t z = w ^ bi;
+      e += (size_t)SP_POPCOUNT64(sp_swar_zero_bytes(z));
+    }
+  }
+  for (; i < l; i++)
+    e += mode == 2 ? (s[i] == 0x69 || s[i] == 0x49) : (s[i] == (mode == 0 ? 0x69 : 0x49));
+  char *r = sp_str_alloc(l + e);
+  size_t oi = 0;
+  if (mode == 0) {
+    for (i = 0; i < l; i++) {
+      unsigned char c = (unsigned char)s[i];
+      if (c == 0x69) { r[oi++] = (char)0xC4; r[oi++] = (char)0xB0; }
+      else r[oi++] = (c >= 0x61 && c <= 0x7A) ? (char)(c - 32) : (char)c;
+    }
+  } else if (mode == 1) {
+    for (i = 0; i < l; i++) {
+      unsigned char c = (unsigned char)s[i];
+      if (c == 0x49) { r[oi++] = (char)0xC4; r[oi++] = (char)0xB1; }
+      else r[oi++] = (c >= 0x41 && c <= 0x5A) ? (char)(c + 32) : (char)c;
+    }
+  } else if (mode == 2) {
+    for (i = 0; i < l; i++) {
+      unsigned char c = (unsigned char)s[i];
+      if (c == 0x69) { r[oi++] = (char)0xC4; r[oi++] = (char)0xB0; }
+      else if (c == 0x49) { r[oi++] = (char)0xC4; r[oi++] = (char)0xB1; }
+      else if (c >= 0x61 && c <= 0x7A) r[oi++] = (char)(c - 32);
+      else if (c >= 0x41 && c <= 0x5A) r[oi++] = (char)(c + 32);
+      else r[oi++] = (char)c;
+    }
+  } else if (l) {
+    unsigned char c0 = (unsigned char)s[0];
+    if (c0 == 0x69) { r[oi++] = (char)0xC4; r[oi++] = (char)0xB0; }
+    else r[oi++] = (c0 >= 0x61 && c0 <= 0x7A) ? (char)(c0 - 32) : (char)c0;
+    for (i = 1; i < l; i++) {
+      unsigned char c = (unsigned char)s[i];
+      if (c == 0x49) { r[oi++] = (char)0xC4; r[oi++] = (char)0xB1; }
+      else r[oi++] = (c >= 0x41 && c <= 0x5A) ? (char)(c + 32) : (char)c;
+    }
+  }
+  if (!e) sp_str_mark_ascii7(r);
+  return r;
+}
 static const char *sp_str_case_map(const char *s, uint32_t (*fn)(uint32_t), int up) {
   SP_GC_ROOT_STR(s);
   if (sp_str_is_binary(s)) return sp_str_case_bin(s, up ? 0 : 1);
   size_t l = sp_str_byte_len(s);
-  if ((fn == sp_uc_toupper || fn == sp_uc_tolower) && sp_bytes_all_ascii(s, l)) {
+  if ((fn == sp_uc_toupper || fn == sp_uc_tolower) && (sp_str_is_ascii7(s) || sp_bytes_all_ascii(s, l))) {
     char *r = sp_str_alloc(l);
     if (up) {
       for (size_t i = 0; i < l; i++) {
@@ -440,6 +512,10 @@ static const char *sp_str_case_map(const char *s, uint32_t (*fn)(uint32_t), int 
     }
     sp_str_mark_ascii7(r);
     return r;
+  }
+  if (fn == sp_uc_toupper_tr || fn == sp_uc_tolower_tr) {
+    const char *r = sp_str_case_ascii_tr(s, l, up ? 0 : 1);
+    if (r) return r;
   }
   sp_str_case_valid(s);
   char *r = sp_str_alloc_raw(l * 3 + 1);
@@ -527,7 +603,7 @@ static const char *sp_str_swapcase_f(const char *s, uint32_t (*fu)(uint32_t), ui
   if (!s) sp_nil_recv("swapcase");
   if (sp_str_is_binary(s)) return sp_str_case_bin(s, 2);
   size_t l = sp_str_byte_len(s);
-  if (fu == sp_uc_toupper && fl == sp_uc_tolower && sp_bytes_all_ascii(s, l)) {
+  if (fu == sp_uc_toupper && fl == sp_uc_tolower && (sp_str_is_ascii7(s) || sp_bytes_all_ascii(s, l))) {
     char *r = sp_str_alloc(l);
     for (size_t i = 0; i < l; i++) {
       unsigned char c = (unsigned char)s[i];
@@ -537,6 +613,10 @@ static const char *sp_str_swapcase_f(const char *s, uint32_t (*fu)(uint32_t), ui
     }
     sp_str_mark_ascii7(r);
     return r;
+  }
+  if (fu == sp_uc_toupper_tr && fl == sp_uc_tolower_tr) {
+    const char *r = sp_str_case_ascii_tr(s, l, 2);
+    if (r) return r;
   }
   sp_str_case_valid(s);
   char *r = sp_str_alloc_raw(l * 3 + 1);
@@ -573,7 +653,7 @@ const char *sp_str_downcase_fold(const char *s) {
   if (!s) sp_nil_recv("downcase");
   if (sp_str_is_binary(s)) return sp_str_case_bin(s, 1);
   size_t l = sp_str_byte_len(s);
-  if (sp_bytes_all_ascii(s, l)) {
+  if (sp_str_is_ascii7(s) || sp_bytes_all_ascii(s, l)) {
     char *r = sp_str_alloc(l);
     for (size_t i = 0; i < l; i++) {
       unsigned char c = (unsigned char)s[i];
@@ -807,7 +887,7 @@ static const char *sp_str_capitalize_f(const char *s, uint32_t (*fu)(uint32_t), 
   size_t l = sp_str_byte_len(s);
   if (l == 0) return s;
   if (sp_str_is_binary(s)) return sp_str_case_bin(s, 3);
-  if (fu == sp_uc_toupper && fl == sp_uc_tolower && sp_bytes_all_ascii(s, l)) {
+  if (fu == sp_uc_toupper && fl == sp_uc_tolower && (sp_str_is_ascii7(s) || sp_bytes_all_ascii(s, l))) {
     char *r = sp_str_alloc(l);
     unsigned char c0 = (unsigned char)s[0];
     r[0] = (c0 >= 'a' && c0 <= 'z') ? (char)(c0 - 32) : (char)c0;
@@ -817,6 +897,10 @@ static const char *sp_str_capitalize_f(const char *s, uint32_t (*fu)(uint32_t), 
     }
     sp_str_mark_ascii7(r);
     return r;
+  }
+  if (fu == sp_uc_toupper_tr && fl == sp_uc_tolower_tr) {
+    const char *r = sp_str_case_ascii_tr(s, l, 3);
+    if (r) return r;
   }
   sp_str_case_valid(s);
   char *r = sp_str_alloc_raw(l * 3 + 1);

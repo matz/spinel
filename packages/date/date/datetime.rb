@@ -452,21 +452,18 @@ class DateTime < Date
   # ---------------------------------------------------------------------------
 
   class << self
-    def sp_dt_unset
-      @sp_dt_unset ||= Object.new
-    end
-
     # call-seq:
     #   DateTime.new(year=-4712, month=1, day=1, hour=0, minute=0, second=0, offset=0, start=Date::ITALY) -> datetime
-    def new(year = -4712, month = 1, day = 1,
-            hour = sp_dt_unset,
-            minute = sp_dt_unset,
-            second = sp_dt_unset,
-            offset = 0, start = Date::ITALY)
-      u = sp_dt_unset
-      hour_given   = !u.equal?(hour);   hour   = 0 unless hour_given
-      minute_given = !u.equal?(minute); minute = 0 unless minute_given
-      second_given = !u.equal?(second); second = 0 unless second_given
+    def new(year = -4712, month = 1, day = 1, *rest)
+      n = rest.length
+      if n > 5
+        raise ArgumentError, "wrong number of arguments (given #{3 + n}, expected 0..8)"
+      end
+      hour_given   = n >= 1; hour   = hour_given   ? rest[0] : 0
+      minute_given = n >= 2; minute = minute_given ? rest[1] : 0
+      second_given = n >= 3; second = second_given ? rest[2] : 0
+      offset       = n >= 4 ? rest[3] : 0
+      start        = n >= 5 ? rest[4] : Date::ITALY
 
       # Validate argument types in the C extension's order (offset, then second
       # down to year) so the same field is reported first when several are bad.
@@ -545,15 +542,16 @@ class DateTime < Date
     #    DateTime.jd(2451945)	#=> #<DateTime: 2001-02-04T00:00:00+00:00 ...>
     #    DateTime.jd(Rational('0.5'))
     #				#=> #<DateTime: -4712-01-01T12:00:00+00:00 ...>
-    def jd(jd = 0,
-           hour = sp_dt_unset,
-           minute = sp_dt_unset,
-           second = sp_dt_unset,
-           offset = 0, start = Date::ITALY)
-      u = sp_dt_unset
-      hour_given   = !u.equal?(hour);   hour   = 0 unless hour_given
-      minute_given = !u.equal?(minute); minute = 0 unless minute_given
-      second_given = !u.equal?(second); second = 0 unless second_given
+    def jd(jd = 0, *rest)
+      n = rest.length
+      if n > 5
+        raise ArgumentError, "wrong number of arguments (given #{1 + n}, expected 0..6)"
+      end
+      hour_given   = n >= 1; hour   = hour_given   ? rest[0] : 0
+      minute_given = n >= 2; minute = minute_given ? rest[1] : 0
+      second_given = n >= 3; second = second_given ? rest[2] : 0
+      offset       = n >= 4 ? rest[3] : 0
+      start        = n >= 5 ? rest[4] : Date::ITALY
 
       # Validate in the C extension's order (offset, second, minute, hour, jd).
       of_sec = _parse_of(offset)
@@ -577,15 +575,16 @@ class DateTime < Date
     #				#=> #<DateTime: 2001-02-03T04:05:06+07:00 ...>
     #    DateTime.ordinal(2001,-332,-20,-55,-54,'+7')
     #				#=> #<DateTime: 2001-02-03T04:05:06+07:00 ...>
-    def ordinal(year = -4712, yday = 1,
-                hour = sp_dt_unset,
-                minute = sp_dt_unset,
-                second = sp_dt_unset,
-                offset = 0, start = Date::ITALY)
-      u = sp_dt_unset
-      hour_given   = !u.equal?(hour);   hour   = 0 unless hour_given
-      minute_given = !u.equal?(minute); minute = 0 unless minute_given
-      second_given = !u.equal?(second); second = 0 unless second_given
+    def ordinal(year = -4712, yday = 1, *rest)
+      n = rest.length
+      if n > 5
+        raise ArgumentError, "wrong number of arguments (given #{2 + n}, expected 0..7)"
+      end
+      hour_given   = n >= 1; hour   = hour_given   ? rest[0] : 0
+      minute_given = n >= 2; minute = minute_given ? rest[1] : 0
+      second_given = n >= 3; second = second_given ? rest[2] : 0
+      offset       = n >= 4 ? rest[3] : 0
+      start        = n >= 5 ? rest[4] : Date::ITALY
 
       # Validate in the C extension's order (offset, second, minute, hour, yday, year).
       of_sec = _parse_of(offset)
@@ -611,15 +610,16 @@ class DateTime < Date
     #    DateTime.commercial(2002)	#=> #<DateTime: 2001-12-31T00:00:00+00:00 ...>
     #    DateTime.commercial(2001,5,6,4,5,6,'+7')
     #				#=> #<DateTime: 2001-02-03T04:05:06+07:00 ...>
-    def commercial(cwyear = -4712, cweek = 1, cwday = 1,
-                   hour = sp_dt_unset,
-                   minute = sp_dt_unset,
-                   second = sp_dt_unset,
-                   offset = 0, start = Date::ITALY)
-      u = sp_dt_unset
-      hour_given   = !u.equal?(hour);   hour   = 0 unless hour_given
-      minute_given = !u.equal?(minute); minute = 0 unless minute_given
-      second_given = !u.equal?(second); second = 0 unless second_given
+    def commercial(cwyear = -4712, cweek = 1, cwday = 1, *rest)
+      n = rest.length
+      if n > 5
+        raise ArgumentError, "wrong number of arguments (given #{3 + n}, expected 0..8)"
+      end
+      hour_given   = n >= 1; hour   = hour_given   ? rest[0] : 0
+      minute_given = n >= 2; minute = minute_given ? rest[1] : 0
+      second_given = n >= 3; second = second_given ? rest[2] : 0
+      offset       = n >= 4 ? rest[3] : 0
+      start        = n >= 5 ? rest[4] : Date::ITALY
 
       # Validate in the C extension's order (offset, second, minute, hour,
       # cwday, cweek, cwyear).

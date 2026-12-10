@@ -44097,7 +44097,7 @@ int desugar_object_method_builtin_overrides(Compiler *c) {
    sees the symbol:
      def m(p = :__sp_absent)
        no_default = nil
-       p = (no_default = true) if p == :__sp_absent
+       p = (no_default = true) if :__sp_absent == p
        ...
    The parameter's type widens by the symbol; a default whose locals the
    body never reads keeps the call-site model. */
@@ -44134,45 +44134,72 @@ static int pdl_body_reads(const NodeTable *nt, int id, const char **names, int n
   }
   return 0;
 }
+/* The guard of a moved default, `p = v if :__sp_absent == p`: the symbol is
+   the receiver, so Symbol#== (identity) tells an omitted argument, and an
+   argument's own == is never called. */
+static int pdl_absent_guard(BsB *b, const char *pname, int v, long long line) {
+  int sym2 = bs_new(b, "SymbolNode");
+  if (sym2 < 0) return -1;
+  nt_node_set_str(b->nt, sym2, "value", "__sp_absent");
+  int rd = bs_read(b, pname);
+  int pred = bs_call(b, sym2, "==", &rd, 1);
+  int bind = bs_write(b, pname, v);
+  int guard = bs_if(b, pred, &bind, 1, NULL, 0);
+  if (!b->ok || rd < 0 || pred < 0 || bind < 0 || guard < 0) return -1;
+  nt_node_set_int(b->nt, pred, "node_line", line);
+  nt_node_set_int(b->nt, bind, "node_line", line);
+  nt_node_set_int(b->nt, guard, "node_line", line);
+  return guard;
+}
+/* a default whose value is a literal: no side effect, so where it runs does
+   not matter, and it stays at the call site */
+static int ll_literal_default(const NodeTable *nt, int v) {
+  switch (nt_kind(nt, v)) {
+  case NK_IntegerNode: case NK_FloatNode: case NK_RationalNode: case NK_ImaginaryNode:
+  case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_SymbolNode:
+    return 1;
+  default:
+    return 0;
+  }
+}
 /* desugar_lastline_frame_local's form of the above for a method whose
    defaults name $_ (now its local, loc): every optional parameter's default
-   runs in the method, in the parameters' order, so a default that writes $_
-   keeps its place beside the others, and loc is nil once before them:
+   but a literal runs in the method, in the parameters' order, so a default
+   that writes $_ keeps its place beside the others, and loc is nil once
+   before them:
      def m(x = ($_ = a), y = b)
        -> def m(x = :__sp_absent, y = :__sp_absent)
             loc = nil
-            x = ($_ = a) if x == :__sp_absent
-            y = b if y == :__sp_absent */
+            x = ($_ = a) if :__sp_absent == x
+            y = b if :__sp_absent == y
+   The parameters take their symbol only once the new body is built: a
+   failure leaves the method as it was. */
 static int ll_move_defaults(NodeTable *nt, int def, const char *loc) {
   int ps[256]; int np = rd_params(nt, def, ps, 256);
-  int pro[128]; int npro = 0;
+  int pro[257]; int npro = 0;
+  int moved[256], syms[256]; int nmoved = 0;
   BsB b = { nt, 1, def };
   int init = bs_write(&b, loc, bs_new(&b, "NilNode"));
   if (init < 0) return 0;
   pro[npro++] = init;
-  for (int i = 0; i < np && npro < 120; i++) {
+  for (int i = 0; i < np; i++) {
     if (nt_kind(nt, ps[i]) != NK_OptionalParameterNode &&
         nt_kind(nt, ps[i]) != NK_OptionalKeywordParameterNode) continue;
     int v = nt_ref(nt, ps[i], "value");
     const char *pname = nt_str(nt, ps[i], "name");
-    if (v < 0 || !pname) continue;
+    if (v < 0 || !pname || ll_literal_default(nt, v)) continue;
     long long line = nt_int(nt, ps[i], "node_line", 0);
     int sym = bs_new(&b, "SymbolNode");
-    if (sym >= 0) nt_node_set_str(nt, sym, "value", "__sp_absent");
-    int sym2 = bs_new(&b, "SymbolNode");
-    if (sym2 >= 0) nt_node_set_str(nt, sym2, "value", "__sp_absent");
-    int pred = bs_call(&b, bs_read(&b, pname), "==", &sym2, 1);
-    int bind = bs_write(&b, pname, v);
-    int guard = bs_if(&b, pred, &bind, 1, NULL, 0);
-    if (!b.ok || sym < 0 || pred < 0 || bind < 0 || guard < 0) return 0;
-    nt_node_set_int(nt, pred, "node_line", line);
-    nt_node_set_int(nt, bind, "node_line", line);
-    nt_node_set_int(nt, guard, "node_line", line);
+    if (sym < 0) return 0;
+    nt_node_set_str(nt, sym, "value", "__sp_absent");
+    int guard = pdl_absent_guard(&b, pname, v, line);
+    if (guard < 0) return 0;
     pro[npro++] = guard;
-    nt_node_set_ref(nt, ps[i], "value", sym);
+    moved[nmoved] = ps[i]; syms[nmoved++] = sym;
   }
   int nbody = bs_prepend(&b, def, pro, npro);
   if (nbody < 0 || !b.ok) return 0;
+  for (int k = 0; k < nmoved; k++) nt_node_set_ref(nt, moved[k], "value", syms[k]);
   nt_node_set_ref(nt, def, "body", nbody);
   return 1;
 }
@@ -44207,15 +44234,8 @@ int desugar_param_default_assigns_local_at(Compiler *c, LowerCtx *lc, int id) {
     }
     int sym = bs_new(&b, "SymbolNode");
     if (sym >= 0) nt_node_set_str(nt, sym, "value", "__sp_absent");
-    int sym2 = bs_new(&b, "SymbolNode");
-    if (sym2 >= 0) nt_node_set_str(nt, sym2, "value", "__sp_absent");
-    int pred = bs_call(&b, bs_read(&b, pname), "==", &sym2, 1);
-    int bind = bs_write(&b, pname, v);
-    int guard = bs_if(&b, pred, &bind, 1, NULL, 0);
-    if (!b.ok || sym < 0 || pred < 0 || bind < 0 || guard < 0) continue;
-    nt_node_set_int(nt, pred, "node_line", line);
-    nt_node_set_int(nt, bind, "node_line", line);
-    nt_node_set_int(nt, guard, "node_line", line);
+    int guard = pdl_absent_guard(&b, pname, v, line);
+    if (sym < 0 || guard < 0) continue;
     pro[npro++] = guard;
     nt_node_set_ref(nt, ps[i], "value", sym);
   }

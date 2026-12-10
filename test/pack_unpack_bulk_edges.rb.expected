@@ -1,0 +1,172 @@
+287454020
+287454020
+1432778632
+1432778632
+1432778632
+1432778632
+nil
+ArgumentError
+ArgumentError
+nil
+nil
+1
+""
+nil
+nil
+""
+1.5
+-2.25
+3.5
+1.25
+1.25
+1.25
+233
+"hello=world"
+300
+"abcd"
+"badc"
+"10100101"
+"10100101"
+"hello"
+[true, true, true]
+#<Encoding:UTF-8>
+true
+true
+[253, 191, 191, 191, 191, 191]
+[2000, true, true]
+[true, true]
+[]
+true
+true
+[233, 65]
+[65, 66]
+RangeError
+RangeError
+[ArgumentError, ArgumentError]
+[ArgumentError, ArgumentError]
+[ArgumentError, ArgumentError]
+[ArgumentError, ArgumentError]
+[ArgumentError, ArgumentError]
+[ArgumentError, ArgumentError]
+""
+"plain text=\n"
+"a=3Db=0D\n"
+"trail =\n\n\t=\n\n"
+"hello world=\n"
+"hello world=\n"
+"hel=\nlo =\nwor=\nld=\n"
+"hello world=\n"
+"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=\n"
+"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=\n"
+"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=\nx=\n"
+"a=b=bcd"
+"a=ZZ"
+"a=A"
+"a="
+"no equals at all"
+"a=\rb"
+[true]
+[true]
+[true]
+true
+[]
+true
+true
+true
+ArgumentError
+[]
+[1]
+[]
+""
+""
+""
+""
+""
+true
+true
+true
+true
+["", "1", "12a", "12abf0"]
+["", "2", "21b", "21ba0f"]
+["", "0", "00010", "00010010101"]
+["", "0", "01001", "01001000110"]
+[0, true]
+[1, true]
+[2, true]
+[3, true]
+[44, true]
+[45, true]
+[46, true]
+[90, true]
+[91, true]
+[200, true]
+[4]
+[4, 16]
+[4, 16, 64]
+["d", 512, true]
+["D", 512, true]
+["E", 512, true]
+["G", 512, true]
+["e", 256, true]
+["g", 256, true]
+["f", 256, true]
+["F", 256, true]
+true
+true
+true
+TypeError
+TypeError
+["q", 64]
+["Q", 64]
+["q<", 64]
+["q>", 64]
+["V", 64]
+["N", 64]
+["v", 64]
+["n", 64]
+["s", 64]
+["S", 64]
+["s<", 64]
+["s>", 64]
+["l", 64]
+["L", 64]
+["l<", 64]
+["l>", 64]
+["C", 64]
+["c", 64]
+true
+true
+true
+true
+true
+true
+TypeError
+TypeError
+TypeError
+TypeError
+["C", 8, 1, 8]
+["c", 8, 1, 8]
+["v", 8, 1, 8]
+["n", 8, 1, 8]
+["V", 8, 1, 8]
+["N", 8, 1, 8]
+["s", 8, 1, 8]
+["S", 8, 1, 8]
+["l", 8, 1, 8]
+["L", 8, 1, 8]
+["q", 8, 1, 8]
+["Q", 8, 1, 8]
+["d", 8, 1.0, 8.0]
+["D", 8, 1.0, 8.0]
+["E", 8, 1.0, 8.0]
+["G", 8, 1.0, 8.0]
+["f", 8, 1.0, 8.0]
+["F", 8, 1.0, 8.0]
+["e", 8, 1.0, 8.0]
+["g", 8, 1.0, 8.0]
+["U", 8, 1, 8]
+["w", 8, 1, 8]
+ArgumentError
+ArgumentError
+TypeError
+TypeError

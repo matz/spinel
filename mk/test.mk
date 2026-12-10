@@ -1661,8 +1661,12 @@ gc-none-test: $(SPINEL) $(SP_RT_NOGC_LIB) $(SPINEL_TIMEOUT)
 	  done; \
 	  $(SPINEL) --gc=none "$$tmp/g.rb" -o "$$tmp/g" >"$$tmp/cc.out" 2>&1 || { echo "gc-none-test: FAIL (const+bignum compile)"; tail -5 "$$tmp/cc.out"; ok=0; }; \
 	  if [ $$ok -eq 1 ]; then \
-	    "$$tmp/g" > "$$tmp/g.out" 2>&1; \
-	    [ "$$(tr '\n' ' ' < "$$tmp/g.out")" = "hello 1000000000000000000000000000000 " ] || { echo "gc-none-test: FAIL (const+bignum output)"; cat "$$tmp/g.out"; ok=0; }; \
+	    printf 'hello\n1000000000000000000000000000000\n' > "$$tmp/g.expected"; \
+	    if ! $(TIMEOUT60) "$$tmp/g" > "$$tmp/g.out" 2>&1; then \
+	      echo "gc-none-test: FAIL (const+bignum run)"; cat "$$tmp/g.out"; ok=0; \
+	    elif ! cmp -s "$$tmp/g.out" "$$tmp/g.expected"; then \
+	      echo "gc-none-test: FAIL (const+bignum output)"; diff -u "$$tmp/g.expected" "$$tmp/g.out"; ok=0; \
+	    fi; \
 	  fi; \
 	fi; \
 	rm -rf "$$tmp"; if [ $$ok -eq 1 ]; then echo "gc-none-test: pass"; else exit 1; fi

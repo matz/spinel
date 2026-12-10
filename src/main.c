@@ -1501,15 +1501,29 @@ static int cc_has_debug_or_san_flag(const char *cc_cmd) {
   while (*p) {
     while (*p == ' ' || *p == '\t') p++;
     if (!*p) break;
-    const char *s = p;
-    while (*p && *p != ' ' && *p != '\t') p++;
-    size_t len = (size_t)(p - s);
-    if (len >= 2 && s[0] == '-' && s[1] == 'g' &&
-        (len == 2 || (len == 3 && s[2] >= '1' && s[2] <= '3') ||
-         (len >= 7 && memcmp(s + 2, "dwarf", 5) == 0) ||
-         (len >= 5 && memcmp(s + 2, "gdb", 3) == 0)))
+    char tok[64];
+    size_t len = 0;
+    int trunc = 0;
+    char q = 0;
+    while (*p && (q || (*p != ' ' && *p != '\t'))) {
+      char ch = *p++;
+      if (q) {
+        if (ch == q) { q = 0; continue; }
+        if (q == '"' && ch == '\\' && *p) ch = *p++;
+      } else {
+        if (ch == '\'' || ch == '"') { q = ch; continue; }
+        if (ch == '\\' && *p) ch = *p++;
+      }
+      if (len < sizeof(tok) - 1) tok[len++] = ch;
+      else trunc = 1;
+    }
+    tok[len] = '\0';
+    if (!trunc && len >= 2 && tok[0] == '-' && tok[1] == 'g' &&
+        (len == 2 || (len == 3 && tok[2] >= '1' && tok[2] <= '3') ||
+         (len >= 7 && memcmp(tok + 2, "dwarf", 5) == 0) ||
+         (len >= 5 && memcmp(tok + 2, "gdb", 3) == 0)))
       return 1;
-    if (len > 11 && memcmp(s, "-fsanitize=", 11) == 0) return 1;
+    if (len > 11 && memcmp(tok, "-fsanitize=", 11) == 0) return 1;
   }
   return 0;
 }
@@ -1887,7 +1901,8 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
      code signing while keeping exported symbols intact. On ELF/PE linkers, -s
      strips .symtab while preserving .dynsym. */
   if (!o->debug && !o->want_g && !o->profile && !o->target_wasi && !cc_newlib &&
-      !cc_has_debug_or_san_flag(o->cc_cmd)) {
+      !cc_has_debug_or_san_flag(o->cc_cmd) &&
+      !cc_has_debug_or_san_flag(ffi_cflags ? ffi_cflags->p : NULL)) {
     if (target_apple) s_add(cmd, "-Wl,-S -Wl,-x ");
     else s_add(cmd, "-Wl,-s ");
   }

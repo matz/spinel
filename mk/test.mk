@@ -1188,6 +1188,23 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	    fi; \
 	  done; \
 	done; \
+	: > "$$tmp/ccwrap.args"; \
+	$(SPINEL) --cc="$$tmp/ccwrap '-g'" "$$tmp/hello.rb" -o "$$tmp/unstrip_q" >"$$tmp/rel.out" 2>&1 || \
+	  { echo "cli-opts-test: FAIL (quoted --cc '-g' build failed)"; sed -n 1,3p "$$tmp/rel.out"; ok=0; }; \
+	for sf in $$strip_flag; do \
+	  if tr ' ' '\n' < "$$tmp/ccwrap.args" | grep -qxF -- "$$sf"; then \
+	    echo "cli-opts-test: FAIL (quoted --cc '-g' should stay unstripped: found $$sf)"; cat "$$tmp/ccwrap.args"; ok=0; break; \
+	  fi; \
+	done; \
+	printf 'module F; ffi_cflags "-g"; end\nputs "hello"\n' > "$$tmp/ffig.rb"; \
+	: > "$$tmp/ccwrap.args"; \
+	$(SPINEL) --cc="$$tmp/ccwrap" "$$tmp/ffig.rb" -o "$$tmp/unstrip_ffi" >"$$tmp/rel.out" 2>&1 || \
+	  { echo "cli-opts-test: FAIL (ffi_cflags -g build failed)"; sed -n 1,3p "$$tmp/rel.out"; ok=0; }; \
+	for sf in $$strip_flag; do \
+	  if tr ' ' '\n' < "$$tmp/ccwrap.args" | grep -qxF -- "$$sf"; then \
+	    echo "cli-opts-test: FAIL (ffi_cflags -g should stay unstripped: found $$sf)"; cat "$$tmp/ccwrap.args"; ok=0; break; \
+	  fi; \
+	done; \
 	if $(SPINEL) "$$tmp/hello.rb" --print-build 2>&1 | grep -qE -- '-Wl,-(s|x|S|no_exported_symbols)'; then \
 	  echo "cli-opts-test: FAIL (--print-build leaked host strip flags)"; ok=0; fi; \
 	rm -rf "$$tmp"; \

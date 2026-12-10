@@ -452,16 +452,21 @@ class DateTime < Date
   # ---------------------------------------------------------------------------
 
   class << self
+    def sp_dt_unset
+      @sp_dt_unset ||= Object.new
+    end
+
     # call-seq:
     #   DateTime.new(year=-4712, month=1, day=1, hour=0, minute=0, second=0, offset=0, start=Date::ITALY) -> datetime
     def new(year = -4712, month = 1, day = 1,
-            hour = (hour_unset = true; 0),
-            minute = (minute_unset = true; 0),
-            second = (second_unset = true; 0),
+            hour = sp_dt_unset,
+            minute = sp_dt_unset,
+            second = sp_dt_unset,
             offset = 0, start = Date::ITALY)
-      hour_given   = !hour_unset
-      minute_given = !minute_unset
-      second_given = !second_unset
+      u = sp_dt_unset
+      hour_given   = !u.equal?(hour);   hour   = 0 unless hour_given
+      minute_given = !u.equal?(minute); minute = 0 unless minute_given
+      second_given = !u.equal?(second); second = 0 unless second_given
 
       # Validate argument types in the C extension's order (offset, then second
       # down to year) so the same field is reported first when several are bad.
@@ -541,13 +546,14 @@ class DateTime < Date
     #    DateTime.jd(Rational('0.5'))
     #				#=> #<DateTime: -4712-01-01T12:00:00+00:00 ...>
     def jd(jd = 0,
-           hour = (hour_unset = true; 0),
-           minute = (minute_unset = true; 0),
-           second = (second_unset = true; 0),
+           hour = sp_dt_unset,
+           minute = sp_dt_unset,
+           second = sp_dt_unset,
            offset = 0, start = Date::ITALY)
-      hour_given   = !hour_unset
-      minute_given = !minute_unset
-      second_given = !second_unset
+      u = sp_dt_unset
+      hour_given   = !u.equal?(hour);   hour   = 0 unless hour_given
+      minute_given = !u.equal?(minute); minute = 0 unless minute_given
+      second_given = !u.equal?(second); second = 0 unless second_given
 
       # Validate in the C extension's order (offset, second, minute, hour, jd).
       of_sec = _parse_of(offset)
@@ -572,13 +578,14 @@ class DateTime < Date
     #    DateTime.ordinal(2001,-332,-20,-55,-54,'+7')
     #				#=> #<DateTime: 2001-02-03T04:05:06+07:00 ...>
     def ordinal(year = -4712, yday = 1,
-                hour = (hour_unset = true; 0),
-                minute = (minute_unset = true; 0),
-                second = (second_unset = true; 0),
+                hour = sp_dt_unset,
+                minute = sp_dt_unset,
+                second = sp_dt_unset,
                 offset = 0, start = Date::ITALY)
-      hour_given   = !hour_unset
-      minute_given = !minute_unset
-      second_given = !second_unset
+      u = sp_dt_unset
+      hour_given   = !u.equal?(hour);   hour   = 0 unless hour_given
+      minute_given = !u.equal?(minute); minute = 0 unless minute_given
+      second_given = !u.equal?(second); second = 0 unless second_given
 
       # Validate in the C extension's order (offset, second, minute, hour, yday, year).
       of_sec = _parse_of(offset)
@@ -605,13 +612,14 @@ class DateTime < Date
     #    DateTime.commercial(2001,5,6,4,5,6,'+7')
     #				#=> #<DateTime: 2001-02-03T04:05:06+07:00 ...>
     def commercial(cwyear = -4712, cweek = 1, cwday = 1,
-                   hour = (hour_unset = true; 0),
-                   minute = (minute_unset = true; 0),
-                   second = (second_unset = true; 0),
+                   hour = sp_dt_unset,
+                   minute = sp_dt_unset,
+                   second = sp_dt_unset,
                    offset = 0, start = Date::ITALY)
-      hour_given   = !hour_unset
-      minute_given = !minute_unset
-      second_given = !second_unset
+      u = sp_dt_unset
+      hour_given   = !u.equal?(hour);   hour   = 0 unless hour_given
+      minute_given = !u.equal?(minute); minute = 0 unless minute_given
+      second_given = !u.equal?(second); second = 0 unless second_given
 
       # Validate in the C extension's order (offset, second, minute, hour,
       # cwday, cweek, cwyear).

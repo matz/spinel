@@ -1036,6 +1036,18 @@ as on CRuby. In a few cases CRuby's behavior depends on a feature Spinel does
 not implement, and silently returning a wrong value would be worse than a
 visible error. Those deliberate divergences are listed here.
 
+#### Method lists name CRuby's methods, not in CRuby's order
+
+`instance_methods`, `public_instance_methods`, `private_instance_methods`,
+`methods` and `public_methods` return the same set of names as CRuby, but
+not in its order. The builtin classes' and modules' names come in
+alphabetical order, and a program's own names in the order of their
+definitions. CRuby lists each class's names in the order of its method
+table, a hash, which depends on how symbols were interned and is not
+specified by the language (`def a; end; def b; end` may list `[:b, :a]`).
+A program that depends on the order of such a list should sort it
+(`C.instance_methods(false).sort`).
+
 #### Some required-file definitions exist from the start of the program
 
 Spinel compiles every statically reachable file the program requires and runs

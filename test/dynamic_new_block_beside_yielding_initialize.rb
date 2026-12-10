@@ -22,6 +22,9 @@ module Validators
       validator = klass.new(options.dup, &block)
       p validator.class
       validator.validate("rec")
+      splat = [options.dup]
+      again = klass.new(*splat, &block)   # (the splat form takes the keyword emitter's arms)
+      again.validate("splat")
     end
   end
   def self.validates(key, opts = {}, &block)

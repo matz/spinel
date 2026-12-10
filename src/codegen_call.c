@@ -15799,6 +15799,8 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
     if (is_builtin_reopen(c->classes[ci].name) || c->classes[ci].is_native_class) continue;
     if (only && !only[ci]) continue;
     if (emit_new_vis_arm(c, id, ci, 1, b)) continue;
+    /* (a class whose yielding initialize cannot take the block: its arm raises, as the positional form's does) */
+    if (ctor_block_arm_refused(c, id, ci)) { ctor_block_refused_arm(c, id, ci, b); continue; }
     if (emit_user_new_arm(c, id, ci, argc, NULL, 0, rt2, kv, b)) continue;
     if (!class_has_ctor(&c->classes[ci])) continue;
     /* the initialize the plan answers at the site: none before the class

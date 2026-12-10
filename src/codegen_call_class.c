@@ -3728,7 +3728,7 @@ static void ctor_deferred_arm(int ci, const char *msg, Buf *b) {
   buf_puts(b, "\"); break;");
 }
 /* `case ci:` raising for the block the class's yielding initialize cannot take (ctor_block_arm_refused) */
-static void ctor_block_refused_arm(Compiler *c, int id, int ci, Buf *b) {
+void ctor_block_refused_arm(Compiler *c, int id, int ci, Buf *b) {
   (void)id;
   char msg[400];
   const char *cn = class_ruby_name(c, ci);

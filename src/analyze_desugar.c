@@ -20761,6 +20761,21 @@ static int fwd_module_super_shape(FwdCtx *fx, int holder, const char *name) {
     }
     return shape >= 0 ? shape : def_shape_union_by_name(fx, name);
   }
+  /* An initialize whose positions reach the program's defs and one the record cannot read, none a builtin's for
+     sure: the defs' shape. Left to the name rule below, the __fwd_N model bound one slot per positional argument
+     a `new` passed and none for its keywords: `def initialize(...); super; end` in a module mixed into a model
+     handed `new(name: "x")` nothing on, and the parent's initialize raised a wrong count. Were the unread
+     position a builtin's initialize, which takes no argument, the forward of none is what it takes, and of
+     any CRuby raises there as well. */
+  if (!bi && pr && !(m->bits & (1 << MX_NONE)) && is_initialize_name(name)) {
+    int shape = m->reader ? 0 : -1;
+    for (int k = 0; k < m->nreach && !m->opaque; k++) {
+      int sh = def_shape(fx->nt, m->reach[k]);
+      if (sh < 0) { shape = -1; break; }
+      shape = shape < 0 ? sh : (shape | sh);
+    }
+    return shape >= 0 && !m->opaque ? shape : def_shape_union_by_name(fx, name);
+  }
   /* Neither shape is right for a position that reaches a builtin and another that reaches a def of the program's:
      the union breaks the builtin position (a super into a builtin with a splat has no arm), the __fwd_N model
      breaks the program one (keywords become positionals). The name rule below keeps what the lowering answered

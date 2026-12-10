@@ -6740,6 +6740,25 @@ static int emit_range_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, Nod
   return 1;
 }
 
+/* Whether emitting `tail` under the active native-handle request yields an
+   sp_String * handle (walking through nested parenthesized tails the same
+   way logic_value_handle_node does). */
+static int paren_tail_wants_handle(Compiler *c, int tail) {
+  int u = tail;
+  while (u >= 0) {
+    NodeKind uk = nt_kind(c->nt, u);
+    if (uk == NK_ParenthesesNode) { u = nt_ref(c->nt, u, "body"); continue; }
+    if (uk == NK_StatementsNode) {
+      int bn = 0; const int *bb = nt_arr(c->nt, u, "body", &bn);
+      if (bn <= 0) return 0;
+      u = bb[bn - 1];
+      continue;
+    }
+    break;
+  }
+  return u >= 0 && native_handle_wanted(c, u);
+}
+
 /* The tail of a multi-statement `(a; b)`, and the type its C value has. An
    empty `[]` / `{}` tail of a sequence the analysis typed poly is built
    boxed: its own type reads UNKNOWN, and the raw IntArray / StrPolyHash it
@@ -7624,16 +7643,19 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
         buf_puts(g_pre, cap.p);
         if (is_scalar_ret(pvt) && !ty_is_nil_void_or_unknown(pvt)) {
           int tpv = ++g_tmp;
+          int pvh = (pvt == TY_STRING) && paren_tail_wants_handle(c, bd[n - 1]);
           emit_indent(g_pre, g_indent);
           /* the tail answered its oint (emit_paren_tail): the temp holds it */
-          if (oint_kind(pvt) && repr_opt_producer(c, id)) buf_puts(g_pre, oint_ctype(pvt)); else emit_ctype(c, pvt, g_pre);
+          if (oint_kind(pvt) && repr_opt_producer(c, id)) buf_puts(g_pre, oint_ctype(pvt));
+          else emit_ctype_h(c, pvt, pvh, g_pre);
           buf_printf(g_pre, " _t%d = %s;\n", tpv, vb.p ? vb.p : "0");
           /* (a heap value in the temp is held by nothing else while the
              operands beside the parentheses run, and one that allocates
              collected it: `[(f; Q.new), Q.new]`) */
           if (!(oint_kind(pvt) && repr_opt_producer(c, id)) && (pvt == TY_POLY || ty_gc_holds_refs(c, pvt))) {
+            char tnm[32]; snprintf(tnm, sizeof tnm, "_t%d", tpv);
             emit_indent(g_pre, g_indent);
-            emit_gc_root_tmp_refs(c, pvt, tpv, g_pre);
+            emit_gc_root_var_refs_h(c, pvt, pvh, tnm, g_pre);
             buf_puts(g_pre, "\n");
           }
           buf_printf(b, "_t%d", tpv);

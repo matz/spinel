@@ -7348,14 +7348,20 @@ int emit_with_index_expr(Compiler *c, int id, Buf *b) {
        step's oint slot and pushed with its nil, as a plain map's is
        (emit_collect_expr): read as a plain value, the nil raised */
     int vo = is_map && !res_poly && !is_mapbang && st.slot && oint_slot_is(st.slot);
-    int map_str_h = is_map && !res_poly && rk && typed_elem_is_handle(array_kind_ty(rk));
+    int want_str_h = is_map && !res_poly && rk && typed_elem_is_handle(array_kind_ty(rk));
+    TyKind str_tail_ty = want_str_h ? iter_step_tail_ty(c, &st) : TY_UNKNOWN;
+    int bad_str_tail = want_str_h &&
+                       !ty_is_string(str_tail_ty) && !ty_is_nil_void_or_unknown(str_tail_ty) &&
+                       !(str_tail_ty == TY_POLY && !is_mapbang) &&
+                       !(!st.slot && ty_is_object(str_tail_ty) && comp_ary_is_str(c, ty_object_class(str_tail_ty)));
+    int map_str_h = want_str_h && !bad_str_tail;
     if (vo) { body_ty = st.slot_ty; buf_printf(&vb, "_t%d", st.slot); }
     /* ... and so is a tail that can answer nil (`x > 1 ? nil : x`), read
        in its oint form */
     else if (is_map && !res_poly && !is_mapbang && !st.slot && *nil_store_sfx(c, rk, bb[bn - 1]) &&
              emit_iter_step_tail_o(c, &st, resr.elem, &vb))
       { vo = 1; body_ty = resr.elem; }
-    else if (map_str_h) { body_ty = iter_step_tail_ty(c, &st); emit_iter_step_tail_handle(c, &st, &vb); }
+    else if (map_str_h) { body_ty = str_tail_ty; emit_iter_step_tail_handle(c, &st, &vb); }
     else if (is_map) body_ty = emit_iter_step_tail(c, &st, &vb);
     else emit_iter_step_cond(c, &st, 0, &vb);
     g_indent = saveInd;
@@ -7383,6 +7389,17 @@ int emit_with_index_expr(Compiler *c, int id, Buf *b) {
       if (res_poly && body_ty != TY_POLY) {
         Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_text(c, body_ty, vb.p ? vb.p : "", &bx);
         buf_puts(g_pre, bx.p ? bx.p : ""); free(bx.p);
+      }
+      else if (bad_str_tail) {
+        /* map! writes back into the receiver's own typed String array; a block
+           value of a non-String or untyped class cannot be stored in it */
+        unsupported_feature(c, id,
+          body_ty == TY_POLY
+            ? "map!.with_index with a block whose value is untyped, on a typed Array"
+            : is_mapbang
+              ? "map!.with_index with a non-String block value on a String Array"
+              : "map.with_index with a non-String block value into a String Array");
+        buf_puts(g_pre, "(sp_String *)NULL");
       }
       else if (!res_poly && body_ty == TY_POLY && is_mapbang && !sp_streq(rk, "Int") && !sp_streq(rk, "Float")) {
         /* map! writes back into the receiver's own typed array, and a

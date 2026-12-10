@@ -10,3 +10,13 @@ true
 [nil, 0]
 ["ok", 1]
 "abc"
+0
+0
+nil
+0
+-1
+before
+"x"
+outer
+inner
+"y"

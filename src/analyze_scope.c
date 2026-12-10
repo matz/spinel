@@ -871,21 +871,28 @@ static void dm_subst_var(NodeTable *nt, int node, const char *nm, int lit) {
     if (an <= 0) continue;
     int *ids = sp_xmalloc(sizeof(int) * (size_t)an);
     memcpy(ids, ids0, sizeof(int) * (size_t)an);
+    int changed = 0;
     for (int m = 0; m < an; m++) {
       int ch = ids[m];
       if (ch < 0) continue;
       if (dm_is_defined_var(nt, ch, nm)) {
-        nt_replace_child(nt, node, ch, dm_make_local_var_str(nt));
+        ids[m] = dm_make_local_var_str(nt);
+        changed = 1;
         continue;
       }
       if (nt_kind(nt, ch) == NK_LocalVariableReadNode) {
         const char *rn = nt_str(nt, ch, "name");
         if (rn && sp_streq(rn, nm)) {
-          nt_replace_child(nt, node, ch, nt_clone_subtree(nt, lit));
+          ids[m] = nt_clone_subtree(nt, lit);
+          changed = 1;
           continue;
         }
       }
       dm_subst_var(nt, ch, nm, lit);
+    }
+    if (changed) {
+      const char *key = nt_arr_key_at(nt, node, j);
+      if (key) nt_node_set_arr(nt, node, key, ids, an);
     }
     free(ids);
   }

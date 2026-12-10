@@ -65,3 +65,19 @@ p StrTupleConfig.set_val(+"ok")
 require "stringio"
 s_read = StringIO.new("abc").read(nil)
 p s_read
+
+# 6. String#<=> holds the receiver handle across an argument that grows it in place.
+s_cmp = +"a"
+p(s_cmp <=> (s_cmp << "x" * 64))
+t_cmp = s_cmp
+p(t_cmp <=> (s_cmp << "y" * 64))
+p(s_cmp <=> nil)
+nil_s = nil
+p(nil_s <=> nil)
+p("a" <=> s_cmp)
+
+# 7. Parenthesized String logical tail with a non-held prelude declares a handle temp.
+x_paren = (puts("before"); ["x"][0] || "fallback")
+p x_paren
+x_nested = (puts("outer"); (puts("inner"); ["y"][0] || "fallback"))
+p x_nested

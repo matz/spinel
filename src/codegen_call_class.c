@@ -4836,26 +4836,30 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
     if (!comp_is_sg_civ(cls, base)) {
       buf_printf(b, "sg_%s_%s = ", cls->name, base);
       if (at == TY_POLY) buf_puts(b, src);
-      else emit_boxed_text_h(c, at, ah, src, b);
+      else if (ah) emit_boxed_text(c, at, src, b);
+      else emit_boxed_bytes_text(c, at, src, b);
       buf_puts(b, "; ");
     } else {
       char ivn[260];
       int ivi = sg_civ_ivar_index(cls, base, ivn, sizeof ivn);
       TyKind ivt = ivi >= 0 ? cls->ivar_types[ivi] : TY_POLY;
-      int ivt_h = ivi >= 0 && repr_ivar_is_handle(ivt);
+      int ivt_h = ivi >= 0 && (ivt == TY_STRING);
       int so = ivi >= 0 && oint_kind(ivt) && civ_is_oint(c, k, ivi);
       buf_printf(b, "civ_%s_%s = ", cls->name, iv_c(base));
       if (so) {
         if (at == TY_POLY) buf_printf(b, "%s(%s)", oint_unbox(ivt), src);
         else if (at == ivt) buf_printf(b, "%s(%s)", oint_of(ivt), src);
         else {
-          Buf bx = {0}; emit_boxed_text_h(c, at, ah, src, &bx);
+          Buf bx = {0};
+          if (ah) emit_boxed_text(c, at, src, &bx);
+          else emit_boxed_bytes_text(c, at, src, &bx);
           buf_printf(b, "%s(%s)", oint_unbox(ivt), bx.p ? bx.p : "sp_box_nil()");
           free(bx.p);
         }
       } else if (ivt == TY_POLY) {
         if (at == TY_POLY) buf_puts(b, src);
-        else emit_boxed_text_h(c, at, ah, src, b);
+        else if (ah) emit_boxed_text(c, at, src, b);
+        else emit_boxed_bytes_text(c, at, src, b);
       } else if (ty_is_string(ivt) && ty_is_string(at)) {
         if (ivt_h && !ah) buf_printf(b, "sp_strface_h_bytes(%s)", src);
         else if (!ivt_h && ah) buf_printf(b, "sp_strbuf_read(%s)", src);
@@ -4865,7 +4869,8 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
       } else {
         Buf bx = {0};
         if (at == TY_POLY) buf_puts(&bx, src);
-        else emit_boxed_text_h(c, at, ah, src, &bx);
+        else if (ah) emit_boxed_text(c, at, src, &bx);
+        else emit_boxed_bytes_text(c, at, src, &bx);
         const char *bxs = bx.p ? bx.p : "sp_box_nil()";
         if (nil_value(ivt)) {
           buf_printf(b, "(%s.tag == SP_TAG_NIL ? %s : ", bxs, nil_value(ivt));
@@ -4893,7 +4898,7 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
     } else {
       Buf sb = {0};
       sg_slot_boxed(c, k, rn, &sb);
-      emit_unbox_text(c, ret, sb.p ? sb.p : "sp_box_nil()", b);
+      emit_unbox_bytes_text(c, ret, sb.p ? sb.p : "sp_box_nil()", b);
       free(sb.p);
     }
     buf_puts(b, "; ");

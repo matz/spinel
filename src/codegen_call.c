@@ -36920,7 +36920,7 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
       }
       int tv = ++g_tmp;
       buf_puts(b, "({ ");
-      emit_ctype_h(c, ivt, ivt_h, b);
+      emit_ctype(c, ivt, b);
       buf_printf(b, " _t%d = ", tv);
       if (argc < 1) buf_puts(b, ivt == TY_POLY ? "sp_box_nil()" : ivt_h ? "NULL" : "0");
       else if (ivt == TY_POLY) emit_boxed(c, argv[0], b);

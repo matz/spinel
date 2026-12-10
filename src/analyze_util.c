@@ -6822,6 +6822,12 @@ static int dm_names_scope(Compiler *c, int si, const char *m) {
 }
 int name_is_synth_method(Compiler *c, const char *m) {
   if (!m) return 0;
+  /* the compiler's spaced names below (`__noarg to_s`, `__bind x`, `__smiv
+     x=`, ...): no `def` can spell one, a define_method can, and the method
+     that call makes is the program's (dm_names_scope) */
+  if (strchr(m, ' '))
+    for (int si = an_scopes_named_first(c, m); si >= 0; si = an_scopes_named_next(c, m, si))
+      if (dm_names_scope(c, si, m)) return 0;
   if (comp_name_is_private_helper(c, m)) return 1;
   if (sp_streq(m, "__enum_to_a")) return 1;
   /* a class's copy of its initialize as a method, for its own calls of it
@@ -6835,6 +6841,9 @@ int name_is_synth_method(Compiler *c, const char *m) {
   /* `__bind x`: the method a bind_call of an attr accessor's
      instance_method calls (desugar_bind_attr_helpers), spaced as __noarg is */
   if (strncmp(m, "__bind ", 7) == 0) return 1;
+  /* `__smiv x=`: a Struct's writer of the ivar beside member x, a
+     multiple assignment's target in its methods (desugar_struct_member_ivars) */
+  if (strncmp(m, "__smiv ", 7) == 0) return 1;
   /* `__mm a` / `__rtm a`: a method_missing Method's target and its
      respond_to_missing? test (desugar_missing_method_obj), spaced too */
   if (strncmp(m, "__mm ", 5) == 0 || strncmp(m, "__rtm ", 6) == 0) return 1;

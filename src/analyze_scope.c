@@ -3824,6 +3824,33 @@ static void refuse_struct_string_name(Compiler *c, int val) {
   exit(1);
 }
 
+/* The member names of record call `val` as register_struct_members reads
+   them (a Symbol, a String after the first argument, a name the compiler
+   computes, a splat of a list it reads), without "@": into out (at most
+   cap), their count. A name it cannot read is left out; the registration
+   refuses it. */
+int struct_member_names(Compiler *c, int val, const char **out, int cap) {
+  const NodeTable *nt = c->nt;
+  int an; const int *argv = nt_call_args(nt, val, &an);
+  int data = class_def_record_is_data(nt, val), n = 0;
+  for (int a = 0; a < an && n < cap; a++) {
+    NodeKind k = nt_kind(nt, argv[a]);
+    if (k == NK_KeywordHashNode) continue;
+    if (k == NK_SplatNode) {
+      int se = nt_ref(nt, argv[a], "expression");
+      const char *syms[128];
+      int en = se >= 0 ? resolve_symbol_list(c, se, syms, 128, 0) : -1;
+      for (int e = 0; e < en && n < cap; e++) if (syms[e]) out[n++] = syms[e];
+      continue;
+    }
+    if (a == 0 && !data && k == NK_NilNode) continue;
+    int str = 0;
+    const char *m = resolve_member_symbol(c, argv[a], &str);
+    if (m && !(str && a == 0 && !data)) out[n++] = m;
+  }
+  return n;
+}
+
 void register_struct_members(Compiler *c, ClassInfo *cls, int val) {
   const NodeTable *nt = c->nt;
   cls->is_struct = 1;
@@ -15646,6 +15673,21 @@ int pivs_callables(Compiler *c, int call, int *out, int cap) {
   memcpy(out, f->memo[m].hash, sizeof(int) * (size_t)f->memo[m].nhash);
   return f->memo[m].nhash;
 }
+/* Give class k's Struct family the object's table for the ivars beside its
+   members: the class the Struct.new call made, and every class under it.
+   An inherited method's write reaches a subclass instance, and a write on
+   a subclass instance is read by the methods it inherits, which are
+   compiled for the class above. Answers whether any class took it. */
+static int struct_ivar_table_under(Compiler *c, int k) {
+  int changed = 0;
+  while (k >= 0 && c->classes[k].parent >= 0 && c->classes[c->classes[k].parent].is_struct) k = c->classes[k].parent;
+  for (int d = 0; d < c->nclasses; d++) {
+    if (c->classes[d].computed_ivar_set) continue;
+    for (int x = d; x >= 0; x = c->classes[x].parent)
+      if (x == k) { c->classes[d].computed_ivar_set = 1; changed = 1; break; }
+  }
+  return changed;
+}
 /* Can the boxed receiver of instance_variable_set call `call` be an
    instance of class k (one poly_ivar_set_class takes)? Every class can
    when the analysis cannot bound them. */
@@ -16048,8 +16090,13 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
                 if (pk->nivars != old_pn) changed = 1;
               }
               else piv = comp_ivar_index(pk, sym);
-              /* a Struct member is no ivar (#2849): the write cannot go there */
-              if (piv < 0 || (pk->is_struct && piv < pk->nmembers)) continue;
+              /* a Struct member is no ivar (#2849): an ivar of its name goes
+                 in the object's table, as a computed write's does */
+              if (piv >= 0 && pk->is_struct && piv < pk->nmembers) {
+                if (poly_ivar_set_reaches(c, id, k) && struct_ivar_table_under(c, k)) changed = 1;
+                continue;
+              }
+              if (piv < 0) continue;
               if (pvt == TY_NIL) nil_write_note(writes, k, sym);
               else if (!class_ivar_pinned(pk, sym)) {
                 TyKind pm = ivar_merge_with_write(pk->ivar_types[piv], pvt);
@@ -16060,6 +16107,15 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
         }
         /* a Data instance is frozen: the write raises, and lays nothing out */
         if (tcid >= 0 && tcid < c->nclasses && c->classes[tcid].is_data) tcid = -1;
+        /* an ivar of a Struct member's name: the object's table, as above */
+        if (tcid >= 0 && tcid < c->nclasses && tside == IVS_INST && c->classes[tcid].is_struct) {
+          ClassInfo *sk = &c->classes[tcid];
+          int miv = comp_inst_ivar_index(sk, sym);
+          if (miv >= 0 && miv < sk->nmembers) {
+            if (struct_ivar_table_under(c, tcid)) changed = 1;
+            tcid = -1;
+          }
+        }
         if (tcid >= 0 && tcid < c->nclasses) {
           ClassInfo *ci = &c->classes[tcid];
           int old_ni = ci->nivars;

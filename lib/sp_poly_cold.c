@@ -3633,6 +3633,23 @@ sp_int sp_poly_to_i_cold(sp_RbVal v) {
   return 0;
 }
 
+/* IO#winsize='s operand, known only at run time: each size converted as an
+   Integer argument, nil as 0. Anything that is no Array is one argument too
+   few (nil, none), which the setter's count raises. */
+sp_IntArray *sp_poly_winsize_arg(sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);
+  sp_IntArray *a = sp_IntArray_new();
+  SP_GC_ROOT(a);
+  if (v.tag == SP_TAG_NIL) return a;
+  if (v.tag != SP_TAG_OBJ || !SP_IS_BUILTIN_ARRAY(v.cls_id)) { sp_IntArray_push(a, 0); return a; }
+  sp_int n = sp_poly_arr_len_ex(v);
+  for (sp_int i = 0; i < n; i++) {
+    sp_RbVal e = n == 2 || n == 4 ? sp_poly_arr_get(v, i) : sp_box_nil();
+    sp_IntArray_push(a, e.tag == SP_TAG_NIL ? 0 : sp_poly_arg_int_chk(e));
+  }
+  return a;
+}
+
 sp_int sp_poly_arg_int_obj(sp_RbVal v) {
   if (v.v.p && sp_obj_to_int_fn) {
     int ok = 0;

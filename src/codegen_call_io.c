@@ -987,6 +987,7 @@ int io_library_count_refused(Compiler *c, int id, const BuiltinOp *op, const cha
   int given = io_given_count(c, id, name);
   return given >= 0 && !builtin_arity_admits(bop_spec_class(op->recv), name, given);
 }
+static void emit_winsize_operand(Compiler *c, int arg, Buf *b);
 /* A library's IO method (io/console's winsize, winsize=) on a boxed handle:
    a row of the library emits the call, or CRuby refuses its count, which
    the stream check of emit_call_poly_io_arms raises as ArgumentError. An
@@ -1372,7 +1373,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       int trv = ++g_tmp, tsz = ++g_tmp;
       buf_puts(b, "({ "); trv = hold_operand(c, recv, TY_POLY, 1, trv, 1, " ", b);
       buf_printf(b, "sp_IntArray *_t%d = ", tsz);
-      emit_expr(c, argv[0], b);
+      emit_winsize_operand(c, argv[0], b);
       buf_printf(b, "; SP_GC_ROOT(_t%d); ", tsz);
       buf_printf(b, "sp_File_set_winsize(sp_poly_as_io(_t%d, \"winsize=\"), _t%d); })", trv, tsz);
       c->args_in_call = recv;
@@ -2791,15 +2792,21 @@ int emit_op_io_sysopen(Compiler *c, const BopCtx *x, Buf *b) {
   buf_puts(b, ")"); return 1;
 }
 
+/* winsize='s operand as the Integer Array its runtime takes: one of
+   boxed elements, or a boxed value, is converted when it runs */
+static void emit_winsize_operand(Compiler *c, int arg, Buf *b) {
+  if (repr_of(c, arg).as_ty == TY_INT_ARRAY) { emit_expr(c, arg, b); return; }
+  buf_puts(b, "sp_poly_winsize_arg("); emit_boxed(c, arg, b); buf_puts(b, ")");
+}
 /* IO#winsize= [rows, cols(, xpixel, ypixel)] (io/console): an Integer
-   Array, the shape every caller writes (the row's guard). A handle read
+   Array, or any other value (emit_winsize_operand). A handle read
    back out of a container is set by the boxed dispatch, which takes the
    receiver, then the size, then the handle (emit_call_poly_io_arms). */
 int emit_op_io_set_winsize(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
   Buf ab = {0};
-  emit_expr(c, argv[0], &ab);
+  emit_winsize_operand(c, argv[0], &ab);
   buf_printf(b, "sp_File_set_winsize(%s, %s)", x->rtext ? x->rtext : "NULL", ab.p ? ab.p : "NULL");
   free(ab.p);
   return 1;

@@ -1638,6 +1638,12 @@ gc-stress-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 # stack's slow push, the write barrier's slow path and the mark (#10699).
 gc-none-test: $(SPINEL) $(SP_RT_NOGC_LIB) $(SPINEL_TIMEOUT)
 	@tmp=$$(mktemp -d /tmp/spinel-gcnone.XXXXXX); ok=1; \
+	$(SPINEL) --gc=none test/gc_none_alloc.rb -c --no-line-map -o "$$tmp/t.c" >"$$tmp/cc.out" 2>&1 || { echo "gc-none-test: FAIL (emit-c)"; tail -5 "$$tmp/cc.out"; ok=0; }; \
+	if [ $$ok -eq 1 ]; then \
+	  for s in sp_mark_user_globals sp_gc_mark_globals_hook sp_mark_dyn_syms; do \
+	    grep -qw "$$s" "$$tmp/t.c" && { echo "gc-none-test: FAIL ($$s is still in the C)"; ok=0; }; \
+	  done; \
+	fi; \
 	$(SPINEL) --gc=none test/gc_none_alloc.rb -o "$$tmp/t" >"$$tmp/cc.out" 2>&1 || { echo "gc-none-test: FAIL (compile)"; tail -5 "$$tmp/cc.out"; ok=0; }; \
 	if [ $$ok -eq 1 ]; then \
 	  $(TIMEOUT60) "$$tmp/t" > "$$tmp/out" 2>&1; cmp -s "$$tmp/out" test/gc_none_alloc.rb.expected || { echo "gc-none-test: FAIL (output)"; diff test/gc_none_alloc.rb.expected "$$tmp/out" | head -5; ok=0; }; \
@@ -1645,6 +1651,18 @@ gc-none-test: $(SPINEL) $(SP_RT_NOGC_LIB) $(SPINEL_TIMEOUT)
 	    for s in sp_gc_collect sp_gc_mark sp_gc_root_push_slow sp_gc_wb_slow sp_gc_pin_remembered_slow; do \
 	      nm "$$tmp/t" | grep -q " $$s$$" && { echo "gc-none-test: FAIL ($$s is still linked)"; ok=0; }; \
 	    done; \
+	  fi; \
+	fi; \
+	printf 'X = "hello"\nputs X\nputs 1000000000000000000000000000000\n' > "$$tmp/g.rb"; \
+	$(SPINEL) --gc=none "$$tmp/g.rb" -c --no-line-map -o "$$tmp/g.c" >"$$tmp/cc.out" 2>&1 || { echo "gc-none-test: FAIL (const+bignum emit-c)"; tail -5 "$$tmp/cc.out"; ok=0; }; \
+	if [ $$ok -eq 1 ]; then \
+	  for s in sp_mark_user_globals sp_gc_mark_globals_hook; do \
+	    grep -qw "$$s" "$$tmp/g.c" && { echo "gc-none-test: FAIL (const+bignum: $$s is still in the C)"; ok=0; }; \
+	  done; \
+	  $(SPINEL) --gc=none "$$tmp/g.rb" -o "$$tmp/g" >"$$tmp/cc.out" 2>&1 || { echo "gc-none-test: FAIL (const+bignum compile)"; tail -5 "$$tmp/cc.out"; ok=0; }; \
+	  if [ $$ok -eq 1 ]; then \
+	    "$$tmp/g" > "$$tmp/g.out" 2>&1; \
+	    [ "$$(tr '\n' ' ' < "$$tmp/g.out")" = "hello 1000000000000000000000000000000 " ] || { echo "gc-none-test: FAIL (const+bignum output)"; cat "$$tmp/g.out"; ok=0; }; \
 	  fi; \
 	fi; \
 	rm -rf "$$tmp"; if [ $$ok -eq 1 ]; then echo "gc-none-test: pass"; else exit 1; fi

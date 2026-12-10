@@ -21701,9 +21701,9 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  sp_fiber_stack_hint((size_t)1 << 20);\n");
   /* Replace the runtime's hook with the superset that also marks this
      program's heap-typed globals/constants/class-ivars (it chains to
-     sp_re_mark_globals itself). Skipped when there are none -- the marker would
-     equal the constructor-installed default, so it isn't emitted either. */
-  if (g_has_user_global_marks)
+     sp_re_mark_globals itself). Skipped when there are none or under
+     --gc=none (no collection marks them, #10699). */
+  if (g_has_user_global_marks && !g_gc_none)
     buf_puts(b, "  sp_gc_mark_globals_hook = sp_mark_user_globals;\n");
   /* The out-of-int64 literal table is filled here, at startup, once the
      marker above can see it: filled lazily on first use it was a read-test-
@@ -23313,24 +23313,11 @@ static void scan_prologue_features(Compiler *c) {
   for (int i = 0; i < nt->count; i++) {
     NodeKind ty_k = nt_kind(nt, i);
     if (ty_k == NK_NONE) continue;
-    if (ty_k == NK_BackReferenceReadNode || ty_k == NK_NumberedReferenceReadNode)
-      g_reads_match_regs = 1;
-    /* An exception is in flight (sp_inflight_cause) only while the body of
-       an ensure clause runs. The landings that give it back (a catch, a
-       wrapped break, a proc's home) are emitted only in a program that
-       holds one with a body: elsewhere there is nothing to give back. */
-    if (ty_k == NK_EnsureNode && nt_ref(nt, i, "statements") >= 0) g_uses_ensure = 1;
-    /* trap / Signal.trap: the handler only records a delivery, and the proc
-       runs at the safe points below (sp_sig_run_pending, lib/sp_cold.c) */
-    if (ty_k == NK_CallNode && nt_str(nt, i, "name") && sp_streq(nt_str(nt, i, "name"), "trap"))
-      g_uses_traps = 1;
-    if (ty_k == NK_RegularExpressionNode || ty_k == NK_InterpolatedRegularExpressionNode)
-      g_uses_regex = 1;
-    else if ((ty_k == NK_SymbolNode || ty_k == NK_InterpolatedSymbolNode) && !(dsl_args && dsl_args[i]))
-      g_uses_symbols = 1;
-    else if (nt_is_const_ref_kind(ty_k)) {
+    /* Compile-time refusals (missing bundled library, `refine`) still run on
+       every node regardless of reachability; the prologue feature flags below
+       only count code codegen actually writes out (#8401). */
+    if (nt_is_const_ref_kind(ty_k)) {
       const char *nm = key_name(c, i);
-      if (!nm) continue;
       /* A class a bundled library defines, named without requiring it. CRuby
          raises NameError at run time; here the unknown constant flows into
          the inference as an untyped value and the generated C can end up
@@ -23339,8 +23326,7 @@ static void scan_prologue_features(Compiler *c) {
          parent (`ActiveSupport::JSON::Encoding`) names that module's own
          constant, and telling it to `require "json"` refused every
          activesupport file that reaches its JSON encoder. */
-      if (ty_k == NK_ConstantPathNode && nt_ref(nt, i, "parent") >= 0) { /* nested */ }
-      else {
+      if (nm && !(ty_k == NK_ConstantPathNode && nt_ref(nt, i, "parent") >= 0)) {
         static const struct { const char *cls, *feat; } PKG[] = {
           {"StringIO","stringio"}, {"CSV","csv"}, {"JSON","json"}, {"Set","set"},
           {"StringScanner","strscan"}, {"Base64","base64"}, {"Digest","digest"},
@@ -23375,6 +23361,38 @@ static void scan_prologue_features(Compiler *c) {
           break;
         }
       }
+    }
+    else if (ty_k == NK_CallNode) {
+      const char *nm = nt_str(nt, i, "name");
+      /* `refine` is dropped rather than emitted (the block's defs are registered
+         on the enclosing module), so emit_call never sees it and the failure
+         surfaces inside the block instead -- report the refinement itself here,
+         before any of that runs. `using` is caught at its call site. #2652 */
+      if (nm && sp_streq(nm, "refine") && nt_ref(nt, i, "receiver") < 0 &&
+          nt_ref(nt, i, "block") >= 0 && !diag_user_defines(c, i, "refine") && !cplan_runs_on_main(c, i))
+        unsupported_feature(c, i,
+          "Refinements are not supported by AOT compilation: scope-keyed dispatch is "
+          "incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)");
+    }
+    if (node_scope_unemitted(c, i)) continue;
+    if (ty_k == NK_BackReferenceReadNode || ty_k == NK_NumberedReferenceReadNode)
+      g_reads_match_regs = 1;
+    /* An exception is in flight (sp_inflight_cause) only while the body of
+       an ensure clause runs. The landings that give it back (a catch, a
+       wrapped break, a proc's home) are emitted only in a program that
+       holds one with a body: elsewhere there is nothing to give back. */
+    if (ty_k == NK_EnsureNode && nt_ref(nt, i, "statements") >= 0) g_uses_ensure = 1;
+    /* trap / Signal.trap: the handler only records a delivery, and the proc
+       runs at the safe points below (sp_sig_run_pending, lib/sp_cold.c) */
+    if (ty_k == NK_CallNode && nt_str(nt, i, "name") && sp_streq(nt_str(nt, i, "name"), "trap"))
+      g_uses_traps = 1;
+    if (ty_k == NK_RegularExpressionNode || ty_k == NK_InterpolatedRegularExpressionNode)
+      g_uses_regex = 1;
+    else if ((ty_k == NK_SymbolNode || ty_k == NK_InterpolatedSymbolNode) && !(dsl_args && dsl_args[i]))
+      g_uses_symbols = 1;
+    else if (nt_is_const_ref_kind(ty_k)) {
+      const char *nm = key_name(c, i);
+      if (!nm) continue;
       if (sp_streq(nm, "Regexp")) g_uses_regex = 1;
       /* a program that only reads and writes Thread.current's storage runs
          on the one main thread the single-threaded runtime has as well: it
@@ -23409,15 +23427,6 @@ static void scan_prologue_features(Compiler *c) {
          the program has no SymbolNode, so sp_sym_name_fn stays uninstalled and
          sp_poly_cmp falls back to comparing symbols by id -- `constants.sort`
          would come out in intern order rather than by name (#2674). */
-      /* `refine` is dropped rather than emitted (the block's defs are registered
-         on the enclosing module), so emit_call never sees it and the failure
-         surfaces inside the block instead -- report the refinement itself here,
-         before any of that runs. `using` is caught at its call site. #2652 */
-      if (sp_streq(nm, "refine") && nt_ref(nt, i, "receiver") < 0 &&
-          nt_ref(nt, i, "block") >= 0 && !diag_user_defines(c, i, "refine") && !cplan_runs_on_main(c, i))
-        unsupported_feature(c, i,
-          "Refinements are not supported by AOT compilation: scope-keyed dispatch is "
-          "incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)");
       if (sp_streq(nm, "last_match")) g_reads_match_regs = 1;
       if (is_symbol_conversion(nm) ||
           sp_streq(nm, "constants") || sp_streq(nm, "members") ||
@@ -26997,8 +27006,9 @@ static void emit_sym_rt(Compiler *c, Buf *b) {
     /* These byte views (sp_str_dup_external) live in a static array. Mark them
        explicitly to keep their String objects alive. Emitted here,
        right after the array, so the declaration is always in scope. */
-    buf_puts(b, "static void sp_mark_dyn_syms(void){for(int _i=0;_i<sp_ndyn;_i++)sp_mark_string(sp_dyn_syms[_i]);}\n");
-    g_has_dyn_syms = 1;
+    if (!g_gc_none)
+      buf_puts(b, "static void sp_mark_dyn_syms(void){for(int _i=0;_i<sp_ndyn;_i++)sp_mark_string(sp_dyn_syms[_i]);}\n");
+    g_has_dyn_syms = !g_gc_none;
     /* Every arm must hand back a MARKED string. sp_sym_names[] entries
        carry the 0xff rodata marker, but a bare "" literal does not, and
        callers root the result (`const char *t = sp_sym_to_s(x);
@@ -28400,7 +28410,7 @@ char *codegen_program(const NodeTable *nt) {
   /* the static symbol table goes here once all bodies have finished interning
      symbols (codegen can intern late symbols during emission) */
   size_t sym_at = b.len;
-  if (g_emit_sym_rt) g_has_dyn_syms = 1;
+  if (g_emit_sym_rt && !g_gc_none) g_has_dyn_syms = 1;
   emit_class_name_rt(c, &b);
   /* Threaded-runtime marker: the driver greps for this and links the
      -DSP_THREADS runtime variant (libspinel_rt_mt.a) plus -lpthread instead of
@@ -28719,7 +28729,9 @@ char *codegen_program(const NodeTable *nt) {
       buf_printf(&mk, "  for (int _i = 0; _i < %d; _i++) if (sp_bigl[_i]) sp_gc_mark((void *)sp_bigl[_i]);\n",
                  g_bigl_n);
     emit_env_globals(c, &b, &mk);
-    g_has_user_global_marks = (mk.p && mk.len > 0);
+    /* --gc=none: no collector marks globals, so emit neither the marker nor
+       the sp_tu_init hook override (#10699). */
+    g_has_user_global_marks = !g_gc_none && (mk.p && mk.len > 0);
     if (g_has_user_global_marks) {
       buf_puts(&b, "static void sp_mark_user_globals(void) {\n");
       buf_puts(&b, "  sp_re_mark_globals();\n");
@@ -28769,8 +28781,10 @@ char *codegen_program(const NodeTable *nt) {
   for (int k = 0; k < c->nclasses && !g_gen_obj_valeq; k++) g_gen_obj_valeq = class_gen_valeq(c, k);
 
   /* sp_tu_init is worth emitting only if it would set at least one hook. */
-  g_re_init_needed = g_uses_symbols || g_uses_marshal || g_uses_regex || g_needs_class_machinery ||
-                     g_has_user_global_marks || g_has_user_cmp || g_gen_obj_hash || g_gen_obj_to_h || g_gen_obj_with || g_gen_obj_hashkey ||
+  g_re_init_needed = g_uses_symbols || g_emit_sym_rt || g_uses_marshal || g_uses_regex || g_needs_class_machinery ||
+                     g_has_user_global_marks || g_bigl_n ||
+                     std_stream_assigned(c, "$stdout") || std_stream_assigned(c, "$stderr") ||
+                     g_has_user_cmp || g_gen_obj_hash || g_gen_obj_to_h || g_gen_obj_with || g_gen_obj_hashkey ||
                      g_gen_obj_valeq ||
                      /* a method or a block can recurse until the stack runs out,
                         and sp_tu_init installs the guard that reports it: a def

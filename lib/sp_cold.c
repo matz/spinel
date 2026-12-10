@@ -981,6 +981,17 @@ static int sp_glob_brace_match(const char *pattern, void *ctx) {
   return sp_glob_comp_match(pattern, ((sp_glob_brace_name *)ctx)->name) || sp_glob_bad;
 }
 
+static inline int sp_glob_join_fspath(char *dst, size_t cap,
+                                      const char *dir, size_t dir_len,
+                                      const char *sep, size_t sep_len,
+                                      const char *name, size_t name_len) {
+  if (dir_len + sep_len + name_len >= cap) return 0;
+  memcpy(dst, dir, dir_len);
+  memcpy(dst + dir_len, sep, sep_len);
+  memcpy(dst + dir_len + sep_len, name, name_len + 1);
+  return 1;
+}
+
 /* `fsdir` is the path the visit is at ("" is the process's own directory),
    `outpath` how an answer there is spelled; `known`: 1 when the readdir
    that named the path saw it exist */
@@ -1073,6 +1084,9 @@ static void sp_glob_helper(const sp_glob_pat *g, const char *fsdir, const char *
     }
     int lim = sp_glob_dotmatch ? 2 : 1;
     size_t prefix_len = strlen(prefix);
+    size_t fsdir_len = strlen(fsdir);
+    const char *fssep = SP_GLOB_SEP(fsdir);
+    size_t fssep_len = strlen(fssep);
     for (size_t k = 0; k < n && !sp_glob_bad; k++) {
       const char *name = arena + ents[k].off;
       int dotfile = 0;
@@ -1095,13 +1109,13 @@ static void sp_glob_helper(const sp_glob_pat *g, const char *fsdir, const char *
         if (dt == DT_DIR) realdir = 1;
         else if (dt != DT_UNKNOWN) realdir = 0;
         else {
-          snprintf(fspath, sizeof fspath, "%s%s%s", fsdir, SP_GLOB_SEP(fsdir), name);
+          if (!sp_glob_join_fspath(fspath, sizeof fspath, fsdir, fsdir_len, fssep, fssep_len, name, name_len)) continue;
           have_fspath = 1;
           struct stat lst;
           realdir = lstat(fspath, &lst) == 0 && S_ISDIR(lst.st_mode);
         }
 #else
-        snprintf(fspath, sizeof fspath, "%s%s%s", fsdir, SP_GLOB_SEP(fsdir), name);
+        if (!sp_glob_join_fspath(fspath, sizeof fspath, fsdir, fsdir_len, fssep, fssep_len, name, name_len)) continue;
         have_fspath = 1;
         struct stat lst;
         realdir = lstat(fspath, &lst) == 0 && S_ISDIR(lst.st_mode);
@@ -1126,7 +1140,7 @@ static void sp_glob_helper(const sp_glob_pat *g, const char *fsdir, const char *
       }
       if (sp_glob_bad) break;
       if (next) {
-        if (!have_fspath) snprintf(fspath, sizeof fspath, "%s%s%s", fsdir, SP_GLOB_SEP(fsdir), name);
+        if (!have_fspath && !sp_glob_join_fspath(fspath, sizeof fspath, fsdir, fsdir_len, fssep, fssep_len, name, name_len)) continue;
         memcpy(outp, prefix, prefix_len);
         memcpy(outp + prefix_len, name, name_len + 1);
         sp_glob_helper(g, fspath, outp, next, 1, 1);

@@ -1499,20 +1499,26 @@ static int cc_has_debug_or_san_flag(const char *cc_cmd) {
   if (!cc_cmd) return 0;
   const char *p = cc_cmd;
   while (*p) {
-    while (*p == ' ' || *p == '\t') p++;
+    while (*p == ' ' || *p == '\t' || *p == '\n') p++;
     if (!*p) break;
     char tok[64];
     size_t len = 0;
     int trunc = 0;
     char q = 0;
-    while (*p && (q || (*p != ' ' && *p != '\t'))) {
+    while (*p && (q || (*p != ' ' && *p != '\t' && *p != '\n'))) {
       char ch = *p++;
       if (q) {
         if (ch == q) { q = 0; continue; }
-        if (q == '"' && ch == '\\' && *p) ch = *p++;
+        if (q == '"' && ch == '\\') {
+          if (*p == '\n') { p++; continue; }
+          if (*p == '"' || *p == '\\' || *p == '$' || *p == '`') ch = *p++;
+        }
       } else {
         if (ch == '\'' || ch == '"') { q = ch; continue; }
-        if (ch == '\\' && *p) ch = *p++;
+        if (ch == '\\') {
+          if (*p == '\n') { p++; continue; }
+          if (*p) ch = *p++;
+        }
       }
       if (len < sizeof(tok) - 1) tok[len++] = ch;
       else trunc = 1;
@@ -1521,7 +1527,10 @@ static int cc_has_debug_or_san_flag(const char *cc_cmd) {
     if (!trunc && len >= 2 && tok[0] == '-' && tok[1] == 'g' &&
         (len == 2 || (len == 3 && tok[2] >= '1' && tok[2] <= '3') ||
          (len >= 7 && memcmp(tok + 2, "dwarf", 5) == 0) ||
-         (len >= 5 && memcmp(tok + 2, "gdb", 3) == 0)))
+         (len >= 5 && memcmp(tok + 2, "gdb", 3) == 0) ||
+         strcmp(tok, "-gline-tables-only") == 0 ||
+         strcmp(tok, "-glldb") == 0 ||
+         strcmp(tok, "-gsplit-dwarf") == 0))
       return 1;
     if (len > 11 && memcmp(tok, "-fsanitize=", 11) == 0) return 1;
   }

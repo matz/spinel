@@ -13,5 +13,4 @@ end
 b = Box.new
 p reflect(b, "_variables")
 p joined(b, "_variable_get", :@v)
-p b.public_send("instance_variable_get\n".chomp, :@v)
 p reflect(b, "_variable_defined?", :@w)

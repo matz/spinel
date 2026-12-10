@@ -32171,8 +32171,20 @@ static int ts_value_may_nil(Compiler *c, int v, int depth) {
   }
   case NK_AndNode: case NK_OrNode:
     return ts_value_may_nil(c, nt_ref(nt, v, "left"), depth + 1) || ts_value_may_nil(c, nt_ref(nt, v, "right"), depth + 1);
-  default:
+  case NK_CallNode: {
+    /* An operator on operands that hold no nil answers none (10**6, n + 1);
+       any other call's answer may become nil after the rounds (a method
+       whose ivar a later write widens), so it is taken as one */
+    static const char *const ops[] = { "+", "-", "*", "/", "%", "**", "<<", ">>", "&", "|", "^", "-@", "+@", "~", NULL };
+    const char *nm = nt_str(nt, v, "name");
+    if (!nm || !str_in(nm, ops) || nt_ref(nt, v, "block") >= 0) return 1;
+    if (ts_value_may_nil(c, nt_ref(nt, v, "receiver"), depth + 1)) return 1;
+    int an; const int *av = nt_call_args(nt, v, &an);
+    for (int j = 0; j < an; j++) if (ts_value_may_nil(c, av[j], depth + 1)) return 1;
     return nullable_int_value(c, v);
+  }
+  default:
+    return 1;
   }
 }
 /* Can the argument a, an Integer or Float by its settled type, hold nil at
@@ -32185,7 +32197,11 @@ static int ts_arg_may_nil(Compiler *c, int a) {
   Scope *s = comp_scope_of(c, a);
   LocalVar *lv = s && nm ? scope_local(s, nm) : NULL;
   if (!lv || lv->nullable_int || lv->box_nullable || lv->nil_passed || lv->or_written || lv->maybe_unset) return 1;
-  if (lv->is_param) return 0;   /* (a parameter's nil is arg_reads_nil_default_param's or the flags') */
+  /* A parameter holds whatever its calls pass, and a nil one of them hands
+     on may be known only after the rounds (an ivar a later write widens):
+     only a type clone's parameter, whose calls were all keyed by a settled
+     type with no nil, is known to hold none. */
+  if (lv->is_param) return !s->ts_source;
   int writes = 0;
   NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
     if (comp_scope_of(c, w) != s || !sp_streq(nt_str(nt, w, "name"), nm)) continue;
@@ -32359,6 +32375,15 @@ int make_type_clones(Compiler *c) {
     for (int r = 0; dyn[r] && !left; r++)
       if (an_calls_named_first(c, dyn[r]) >= 0) left = 1;
     if (!left && nkeys > 0 && !ts_alias_names(c, src)) src->ts_all_cloned = 1;
+    /* A method some call still reaches keeps the parameter it was split on
+       boxed: its body was inferred for every class the calls pass, and is
+       their general fallback. Narrowed to what the calls left on it pass
+       (a Class value), the folds reshaped a body already typed for the
+       rest, and the C it wrote disagreed with its own return. */
+    else if (nkeys > 0) {
+      LocalVar *plv = scope_local(src, src->pnames[pi]);
+      if (plv) plv->poly_dispatch_widened = 1;
+    }
     for (int k = 0; k < nkeys; k++) {
       /* (a copy an earlier round made for this type takes the new calls) */
       int have = -1;

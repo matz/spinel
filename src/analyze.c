@@ -921,6 +921,44 @@ static void cr_live_collect(CrLive *lv, int s, int id, int cls, int persist);
 static int cr_live_recv_instance(CrLive *lv, int id, const char *call) {
   return lv->typed && call && call[0] && cr_recv_holds_no_answering_class(lv->c, id, call);
 }
+/* Does `cls`'s chain, a Class/Module reopening, or (for BasicObject's
+   singleton_method_* hooks) Object/Kernel/BasicObject/top-level define
+   hook `hook`? */
+static int cr_live_hook_defined(Compiler *c, int cls, const char *hook) {
+  if (call_target(c, -1, cls, hook, CT_CMETHOD, NULL) >= 0 || class_reopen_cmethod(c, -1, -1, hook) >= 0) return 1;
+  if (!is_basic_object_hook_name(hook)) return 0;
+  if (call_target(c, -1, -1, hook, CT_TOP, NULL) >= 0) return 1;
+  if (c->toplevel_class >= 0 && call_target(c, -1, c->toplevel_class, hook, 0, NULL) >= 0) return 1;
+  static const int roots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
+  for (int i = 0; i < 3; i++) {
+    int rc = comp_core_class(c, roots[i]);
+    if (rc >= 0 && call_target(c, -1, rc, hook, 0, NULL) >= 0) return 1;
+  }
+  return 0;
+}
+/* Is call `id` (with resolved name `call`, on self inside class `cls`'s body)
+   a pure builtin class-body declaration -- visibility, class-method or
+   constant visibility, attr*, alias_method, undef_method or remove_method --
+   that runs no program code and whose receiver does not escape through its
+   return value? Skipping CR_SELF_CALL/CR_BODY_CALL keeps `cls`'s class side
+   held so an ancestor's `new` does not open unreferenced subclasses. */
+static int cr_live_pure_class_decl(Compiler *c, int id, int cls, const char *call) {
+  const char *own = nt_str(c->nt, id, "name");
+  if (!call || !own || own != call) return 0;
+  if (!(visibility_of_name(call) || class_method_vis_of_name(call) || is_const_visibility_name(call) ||
+        is_attr_name(call) || is_alias_method_name(call) || is_undef_method_name(call) ||
+        is_remove_method_name(call)))
+    return 0;
+  if ((is_class_self_answer(call) || is_const_visibility_name(call)) &&
+      an_def_value_used(c->nt, comp_parent_map(c), id))
+    return 0;
+  if (call_target(c, -1, cls, call, CT_CMETHOD, NULL) >= 0 || class_reopen_cmethod(c, -1, -1, call) >= 0) return 0;
+  const char *hook[2];
+  for (int sg = 0; sg < 2; sg++)
+    for (int i = definition_form_hooks(call, sg, hook) - 1; i >= 0; i--)
+      if (cr_live_hook_defined(c, cls, hook[i])) return 0;
+  return 1;
+}
 /* The event of a call whose name is `call` (the code at `id`, a CallNode, in
    scope s with self the class `cls` or -1): on a class constant, on self, or
    on a value the program may hold a class in. Answers the receiver node a
@@ -947,6 +985,8 @@ static int cr_live_call_event(CrLive *lv, int s, int id, const char *call, int c
       cr_live_collect(lv, s, p, cls, persist);
     skip = r;
   }
+  else if ((r < 0 || rk == NK_SelfNode) && cls >= 0 && cr_live_pure_class_decl(c, id, cls, call))
+    ;
   else if (rk == NK_SelfNode && cls >= 0 && !nt_pass_flag(nt, r, NT_PF_SCLASS_VALUE)) {
     /* (a `new` the plan answers with the builtin constructor, as on the constant) */
     if (call && is_new_name(call) && !c->classes[cls].is_struct && comp_cmethod_in_chain(c, cls, "new", NULL) >= 0 &&

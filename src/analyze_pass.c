@@ -9604,6 +9604,20 @@ int class_value_escapes(Compiler *c, int cid) {
           continue;
         }
       }
+      else if (un && (sp_streq(un, "new") || sp_streq(un, "define"))) {
+        int site_def = elab_builder_site(c, u);
+        int site_ci = site_def >= 0 ? comp_class_of_def(c, site_def) : -1;
+        if (site_ci >= 0) { esc[site_ci] = 1; continue; }
+        int found_anon = 0;
+        for (int d = 0; d < c->nclasses; d++) {
+          int w = c->classes[d].def_node;
+          if (w >= 0 && (w == u || nt_ref(nt, w, "value") == u)) {
+            esc[d] = 1;
+            found_anon = 1;
+          }
+        }
+        if (found_anon) continue;
+      }
       all = 1; break;
     }
     if (k != NK_SelfNode) {
@@ -12023,8 +12037,10 @@ static int ivar_src_walk(Compiler *c, int v, int icls, const char *ivn, int appl
   if (member || is_hash) {
     if (!member) ivar_writes_fresh(c, icls, ivn, 1, &ch, st, depth);
     AliasSide sd = { &ci->ivar_types[ivi], 0, 1, icls, ivi };
-    if (*sd.slot != want) { ty_ref_set(c, sd.slot, want); ch = 1; }
+    if (*sd.slot != want && *sd.slot != TY_POLY) { ty_ref_set(c, sd.slot, want); ch = 1; }
+    int prev_aw = ci->ivar_alias_wide[ivi];
     ch |= alias_ivar_widened(c, NULL, &sd, want, 1);
+    if (!prev_aw && ci->ivar_alias_wide[ivi]) ch = 1;
   }
   else ivar_writes_fresh(c, icls, ivn, 1, &ch, st, depth);
   if (m && !ch) { m->member = (unsigned char)member; m->apply_at = comp_ty_edits + 1; }
@@ -13634,6 +13650,30 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   }
   if (k == NK_GlobalVariableReadNode || k == NK_ClassVariableReadNode || nt_is_const_ref_kind(k))
     return widen_boxed_named_sources(c, v, elem, depth);
+  {
+    const char *ivn = NULL;
+    IvarSlots isl;
+    int nicl = ivar_value_slots(c, v, &ivn, &isl);
+    if (nicl > 0) {
+      int ch = 0;
+      for (int q = 0; q < nicl; q++) {
+        int icls = isl.cls[q];
+        ClassInfo *ci = &c->classes[icls];
+        int ivi = comp_ivar_index(ci, ivn);
+        if (ivi < 0 || class_ivar_pinned(ci, ivn) || ci->ivar_types[ivi] != TY_POLY) continue;
+        if (struct_member_set_by_new(c, icls, ivi) && !ci->ivar_alias_wide[ivi]) {
+          ci->ivar_alias_wide[ivi] = 1;
+          ch = 1;
+        }
+        BoxedNamedWalk x = { elem, depth, 0 };
+        slot_writes_each(c, NS_IVAR, ivn, icls, boxed_named_write, &x);
+        ch |= x.ch;
+      }
+      ivar_slots_free(&isl);
+      if (ch) wbas_touch();
+      return ch;
+    }
+  }
   if (k != NK_CallNode) return 0;
   /* a run-time name's const_get: the Arrays its arms answer
      (desugar_dynamic_const_get_arms) */
@@ -17516,10 +17556,14 @@ static int struct_new_types_members_at(Compiler *c, int id, int ci, int given_on
        its argument's Hashes. Unified, the two kinds made the member a boxed
        value and the argument a copy. An argument whose containers cannot
        widen keeps the boxed member. */
-    if (vnode >= 0 && ((cls->ivar_types[a] == TY_POLY_ARRAY && ty_is_array(at)) ||
+    if (vnode >= 0 && (((cls->ivar_types[a] == TY_POLY_ARRAY || (cls->ivar_types[a] == TY_POLY && cls->ivar_alias_wide[a])) && ty_is_array(at)) ||
                        (cls->ivar_types[a] == TY_POLY_POLY_HASH && ty_is_hash(at)))) {
-      int w = struct_member_widens_arg(c, vnode, cls->ivar_types[a], at);
-      if (w >= 0) { m = cls->ivar_types[a]; changed |= w; }
+      TyKind wwant = ty_is_array(at) ? TY_POLY_ARRAY : TY_POLY_POLY_HASH;
+      int w = struct_member_widens_arg(c, vnode, wwant, at);
+      if (w >= 0) {
+        if (cls->ivar_types[a] != TY_POLY) m = cls->ivar_types[a];
+        changed |= w;
+      }
     }
     /* Any other literal key may bind the member too: its name written
        again, whose last value CRuby binds, or a key that is not a Symbol,
@@ -18941,7 +18985,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
           int first_splat = 0;
           while (first_splat < nargs && nt_kind(nt, av[first_splat]) != NK_SplatNode) first_splat++;
           for (int k = 0; k < c->nclasses; k++) {
-            if (boxed_rec_aref && !cplan_aref_builds(c, id, k)) continue;
+            if (boxed_rec_aref && (!cplan_aref_builds(c, id, k) || !dynamic_new_may_reach(c, id, k))) continue;
             int imi = cplan_new_arm_initialize(c, id, k);
             if (imi >= 0) {
               changed |= bind_call_params(c, id, imi);
@@ -18976,10 +19020,15 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         if (rt1 == TY_CLASS || rt1 == TY_POLY) changed |= bind_dynamic_new_initializers(c, id);
       }
       if (boxed_rec_aref && !splat_new) {
+        int npos = 0, kwh = 0;
+        dynamic_new_arg_counts(c, id, &npos, &kwh);
         for (int k = 0; k < c->nclasses; k++) {
-          if (!cplan_aref_builds(c, id, k)) continue;
+          if (!cplan_aref_builds(c, id, k) || !dynamic_new_may_reach(c, id, k)) continue;
           int imi = cplan_new_arm_initialize(c, id, k);
-          if (imi >= 0) changed |= bind_call_params(c, id, imi);
+          if (imi >= 0) {
+            if (dynamic_new_kw_class(c, id, k, imi) >= 0 || dynamic_new_fits_initialize(c, imi, npos, kwh))
+              changed |= bind_call_params(c, id, imi);
+          }
           else changed |= struct_new_types_members_at(c, id, k, 1);
         }
       }
@@ -28884,7 +28933,7 @@ static void cr_collect_versions(Compiler *c, const NodeTable *nt, int id, char *
                 infer_type(c, nt_ref(nt, id, "receiver")) == TY_POLY;
     for (int k = 0; (ni == CPT_UNKNOWN || rv || baref) && k < c->nclasses; k++) {
       int mi = rv ? (class_is_exc_subclass(c, k) ? cplan_new_arm_initialize(c, id, k) : -1)
-                  : (baref && cplan_aref_builds(c, id, k)) || (cplan_as_new(c, id, k) && dynamic_new_may_reach(c, id, k))
+                  : ((baref && cplan_aref_builds(c, id, k)) || cplan_as_new(c, id, k)) && dynamic_new_may_reach(c, id, k)
                     ? cplan_new_arm_initialize(c, id, k) : -1;
       char mark[24];
       if (mi < 0 || !is_initialize_name(c->scopes[mi].name)) continue;

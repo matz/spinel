@@ -22039,7 +22039,7 @@ static int ver_ctor_builds(Compiler *c, int id, int ck, int own, int k) {
   if (ck == VCB_RAISE) return class_is_exc_subclass(c, k);
   if (ck == VCB_SUPER_NEW) return k == own || is_descendant(c, k, own);
   if (ck == VCB_DATA_WITH) return c->classes[k].is_data && call_target(c, -1, k, "with", CT_METHODS, NULL) < 0;
-  if (ck == VCB_RECORD_AREF) return cplan_aref_builds(c, id, k);
+  if (ck == VCB_RECORD_AREF) return cplan_aref_builds(c, id, k) && dynamic_new_may_reach(c, id, k);
   return ck == VCB_DYNAMIC && dynamic_new_may_reach(c, id, k);
 }
 /* May call id build class ci: yes for a call no construction form the

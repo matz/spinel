@@ -253,4 +253,15 @@ p [rn3.equal?(dn1), rn3.a, $empty_with_cnt]
 rn4 = with_noop(xn1, h_nil)
 p [rn4.equal?(dn1), rn4.a, $empty_with_cnt]
 
+# 14. Data#with omitted keyword default whose prelude references `self` (`tag: [self, 0]`).
+$d_tag_seen = nil
+D_tag = Data.define(:a) do
+  def initialize(a:, tag: [self, 0])
+    $d_tag_seen = [tag[0].equal?(self), tag[1]]
+    super(a: a)
+  end
+end
+dt1 = D_tag.new(a: 1)
+dt2 = dt1.with(a: 2)
+p [dt2.a, $d_tag_seen]
 

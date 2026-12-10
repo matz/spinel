@@ -39120,7 +39120,7 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
     for (int q = 0; q < nloop; q++) {
     int k = every ? q : ks[q];
     if (k < 0 || !(c->classes[k].is_struct || c->classes[k].is_data) ||
-        (boxed_aref && !cplan_aref_builds(c, id, k)) ||
+        (boxed_aref && (!cplan_aref_builds(c, id, k) || !dynamic_new_may_reach(c, id, k))) ||
         cplan_hook_target(c, rk == NK_SelfNode ? -1 : id, k, "initialize", NULL) >= 0) continue;
     ClassInfo *ci = &c->classes[k];
     int an; const int *av = nt_call_args(nt, id, &an);

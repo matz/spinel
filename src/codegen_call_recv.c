@@ -12071,11 +12071,29 @@ static void emit_data_with_init(Compiler *c, int id, int recv, ClassInfo *sc, in
       if (i < 0 && default_refs_earlier_param(c, m))
         unsupported_feature(c, id, "Data#with on a Data whose initialize has a keyword default that reads another parameter");
       if (i >= 0) emit_with_member_arg(c, sc, i, t, m, j, b);
-      else {
+      else if (alloc) {
+        /* Capture any prelude emitted for the default (e.g. `tag: [self, 0]`)
+           inside the allocation block so references to `self` stay in scope. */
         const char *sv_cs = g_ctor_self, *sv_csd = g_ctor_self_deref;
-        if (alloc) { g_ctor_self = self; g_ctor_self_deref = "->"; }
-        emit_arg_or_default(c, m, j, -1, b);
+        Buf dpre = {0}, dval = {0};
+        Buf *sv_pre = g_pre;
+        g_ctor_self = self; g_ctor_self_deref = "->";
+        g_pre = &dpre;
+        emit_arg_or_default(c, m, j, -1, &dval);
+        g_pre = sv_pre;
         g_ctor_self = sv_cs; g_ctor_self_deref = sv_csd;
+        if (dpre.len) {
+          buf_puts(b, "({ ");
+          buf_puts(b, dpre.p);
+          if (dval.p) buf_puts(b, dval.p);
+          buf_puts(b, "; })");
+        } else if (dval.p) {
+          buf_puts(b, dval.p);
+        }
+        free(dpre.p); free(dval.p);
+      }
+      else {
+        emit_arg_or_default(c, m, j, -1, b);
       }
     }
     while (opened--) buf_puts(b, "; })");
@@ -17450,7 +17468,7 @@ int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
       nt_node_set_int((NodeTable *)nt, id, "index_ctor", 1);
     }
     for (int ci = 0; ci < c->nclasses; ci++) {
-      if (!cplan_aref_builds(c, id, ci)) continue;
+      if (!cplan_aref_builds(c, id, ci) || !dynamic_new_may_reach(c, id, ci)) continue;
       if (has_nonpos ? !class_value_new_kw_handles_struct(c, id, ci) : aref_arg_mistyped(c, ci, argv, argc)) continue;
       if (!ncls) tsv = ++g_tmp;
       buf_printf(&ids, "%s_t%d.cls_id == %d", ncls++ ? " || " : "", tsv, ci);

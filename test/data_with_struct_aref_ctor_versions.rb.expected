@@ -40,3 +40,4 @@ m-unk: unknown keywords: :b, :z
 [true, 2, 1]
 [true, 2, 1]
 [true, 2, 1]
+[2, [true, 0]]

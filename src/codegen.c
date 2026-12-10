@@ -407,16 +407,12 @@ static int poll_pure_shape(Compiler *c, int si) {
   if (s->def_node < 0 || !s->name || s->body < 0 || s->yields || s->is_proc_form || s->blk_param) return 0;
   if (s->rest_idx >= 0 || s->kwrest_idx >= 0 || s->nrequired != s->nparams) return 0;
   if (s->ret != TY_INT && s->ret != TY_FLOAT && s->ret != TY_BOOL) return 0;
-  if (method_is_void(s) || sp_streq(s->name, "initialize")) return 0;   /* the wrapper returns the value */
-  if (scope_has_begin(c, si) || cmethod_takes_self_cls(c, s)) return 0;
-  if (s->class_id >= 0 && !s->is_cmethod) {
+  ScopeAbi abi = repr_scope_abi(c, si);
+  if (abi.ret_void || sp_streq(s->name, "initialize")) return 0;   /* the wrapper returns the value */
+  if (scope_has_begin(c, si) || abi.takes_self_cls) return 0;
+  if (abi.takes_self) {
     const ClassInfo *ci = &c->classes[s->class_id];
-    if (ci->is_value_type || ci->is_struct || ci->is_native_class) return 0;
-    const char *cn = ci->c_name;
-    if (is_string_class_name(cn) || sp_streq(cn, "Integer") || sp_streq(cn, "Float") || sp_streq(cn, "Symbol") ||
-        sp_streq(cn, "Array") || sp_streq(cn, "Hash") || sp_streq(cn, "Object") || sp_streq(cn, "Numeric") ||
-        sp_streq(cn, "Range") || sp_streq(cn, "Time") || sp_streq(cn, "Thread") || sp_streq(cn, "Fiber") ||
-        sp_streq(cn, "Class") || is_immediate_class_name(cn)) return 0;
+    if (ci->is_value_type || ci->is_struct || ci->is_native_class || abi.self_kind != SA_SELF_PTR) return 0;
   }
   for (int i = 0; i < s->nparams; i++) {
     LocalVar *p = scope_local(s, s->pnames[i]);
@@ -4612,10 +4608,6 @@ void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends) {
 
 /* ---- methods ---- */
 
-int method_is_void(Scope *s) {
-  return !is_scalar_ret(repr_method_ret_ty(s));
-}
-
 /* Does this class method's body read the class it was called ON? A class
    method inherited by a subclass runs with `self` = that subclass -- CRuby's
    `def self.bench_name; self.name; end` answers the subclass's name -- so the
@@ -4696,12 +4688,6 @@ static void cm_self_cls_visit(Compiler *c, CmSelfClsWalk *w, int si) {
   do { k--; ans |= w->acc[w->stk[k]]; } while (w->stk[k] != si);
   for (int j = k; j < top; j++) g_cm_selfcls[w->stk[j]] = (int8_t)ans;
   w->nstk = k;
-}
-/* Does instance method s of a by-value class take self by value: every one but an initialize, which keeps a
-   pointer to populate the fields during construction (its version entry, which forwards to the versions, too) */
-int scope_takes_self_by_value(const Compiler *c, const Scope *s) {
-  return s->class_id >= 0 && !s->is_cmethod && c->classes[s->class_id].is_value_type && s->name &&
-         !is_initialize_name(s->name);
 }
 int cmethod_takes_self_cls(Compiler *c, const Scope *s) {
   if (g_cm_selfcls_n != c->nscopes) {
@@ -6471,11 +6457,6 @@ void emit_boxed_ret_call(Compiler *c, const Scope *s, const char *call, Buf *b) 
   if (method_ret_is_oint(s)) buf_printf(b, "%s(%s)", oint_box(s->ret), call);
   else emit_boxed_text(c, repr_method_ret_ty(s), call, b);
 }
-/* A method's Integer or Float return that can be nil (the analysis's
-   ret_nullable_int, an RBS `Integer?`) is an sp_oint / sp_ofloat. */
-int method_ret_is_oint(const Scope *s) {
-  return s && (s->ret_nullable_int || s->ret_rbs_nilable) && oint_kind(repr_method_ret_ty(s));
-}
 void emit_method_ret_ctype(Compiler *c, const Scope *s, Buf *b) {
   if (method_ret_is_oint(s)) buf_puts(b, oint_ctype(s->ret));
   else emit_ctype_h(c, repr_method_ret_ty(s), repr_method_ret_is_handle(s), b);
@@ -6492,31 +6473,32 @@ const char *method_ret_zero(Compiler *c, const Scope *s) {
    it ahead of the name `self` (the space or the star included): the class's
    struct pointer, the value of a value type, or the builtin's own
    representation where the class reopens one. */
-void emit_method_self_ctype(Compiler *c, const Scope *s, Buf *b) {
-  const char *cn = c->classes[s->class_id].c_name;
-  if (repr_self_handle(c, (int)(s - c->scopes))) { buf_puts(b, "sp_String *"); }
-  else if (is_string_class_name(cn)) { buf_puts(b, "const char *"); }
-  else if (sp_streq(cn, "Integer")) { buf_puts(b, "sp_int "); }
-  else if (sp_streq(cn, "Float"))   { buf_puts(b, "double "); }
-  else if (sp_streq(cn, "Symbol"))  { buf_puts(b, "sp_int "); }
-  else if (is_immediate_class_name(cn)) { buf_puts(b, "int "); }
-  else if (repr_self_boxed(c, (int)(s - c->scopes))) { buf_puts(b, "sp_RbVal "); }
-  else if (sp_streq(cn, "Range"))   { buf_puts(b, "sp_Range "); }
-  else if (sp_streq(cn, "Time"))    { buf_puts(b, "sp_Time *"); }
-  else if (sp_streq(cn, "Thread"))  { buf_puts(b, "sp_thread *"); }
-  else if (sp_streq(cn, "Fiber"))   { buf_puts(b, "sp_Fiber *"); }
-  /* the runtime's generator: a reopening's self is its handle (the class's
-     C name is u_Random, clear of the runtime's own sp_Random) */
-  else if (sp_streq(c->classes[s->class_id].name, "Random")) { emit_ctype(c, TY_RANDOM, b); }
-  else if (is_exc_name(c->classes[s->class_id].name)) { buf_puts(b, "sp_Exception *"); }
-  else if (io_family_class(c, s->class_id)) { buf_puts(b, "sp_File *"); }
-  else if (sp_streq(cn, "Class"))   { buf_puts(b, "sp_Class "); }
-  else {
-    /* value-type reader methods take self by value; initialize keeps a
-       pointer so it can populate the fields during construction
-       (scope_takes_self_by_value) */
-    buf_printf(b, "sp_%s %s", cn, scope_takes_self_by_value(c, s) ? "" : "*");
+static void emit_self_ctype_for_kind(Compiler *c, ScopeSelfKind sk, int cls_id, Buf *b) {
+  const char *cn = c->classes[cls_id].c_name;
+  switch (sk) {
+    case SA_SELF_STRBUF:    buf_puts(b, "sp_String *"); break;
+    case SA_SELF_STR_BYTES: buf_puts(b, "const char *"); break;
+    case SA_SELF_INT:       buf_puts(b, "sp_int "); break;
+    case SA_SELF_FLOAT:     buf_puts(b, "double "); break;
+    case SA_SELF_SYM:       buf_puts(b, "sp_int "); break;
+    case SA_SELF_NIL:
+    case SA_SELF_BOOL:      buf_puts(b, "int "); break;
+    case SA_SELF_BOXED:     buf_puts(b, "sp_RbVal "); break;
+    case SA_SELF_RANGE:     buf_puts(b, "sp_Range "); break;
+    case SA_SELF_TIME:      buf_puts(b, "sp_Time *"); break;
+    case SA_SELF_THREAD:    buf_puts(b, "sp_thread *"); break;
+    case SA_SELF_FIBER:     buf_puts(b, "sp_Fiber *"); break;
+    case SA_SELF_RANDOM:    emit_ctype(c, TY_RANDOM, b); break;
+    case SA_SELF_EXC:       buf_puts(b, "sp_Exception *"); break;
+    case SA_SELF_IO:        buf_puts(b, "sp_File *"); break;
+    case SA_SELF_CLASS:     buf_puts(b, "sp_Class "); break;
+    case SA_SELF_VOBJ:      buf_printf(b, "sp_%s ", cn); break;
+    default:                buf_printf(b, "sp_%s *", cn); break;
   }
+}
+
+void emit_method_self_ctype(Compiler *c, const Scope *s, Buf *b) {
+  emit_self_ctype_for_kind(c, repr_self_kind_for(c, s->class_id, (int)(s - c->scopes)), s->class_id, b);
 }
 
 typedef enum { METHOD_ENTRY, ROOT_CONTEXT_BODY, ROOT_CONTEXT_ENTRY } MethodSignature;
@@ -6545,21 +6527,22 @@ static void method_signature(Compiler *c, Scope *s, Buf *b, MethodSignature form
                     : method_noinline_sjlj(c, s) ? "SP_NOINLINE "
                     : method_inline_force(c, s) ? "inline SP_ALWAYS_INLINE "
                     : (!method_inline_trimmed(c, s) && method_inline_hint(c, s) ? "inline " : "");
-  if (method_is_void(s)) { buf_puts(b, stor); buf_puts(b, ihint); buf_puts(b, unused); buf_puts(b, "void "); }
+  ScopeAbi abi = repr_scope_abi(c, (int)(s - c->scopes));
+  if (abi.ret_void) { buf_puts(b, stor); buf_puts(b, ihint); buf_puts(b, unused); buf_puts(b, "void "); }
   else { buf_puts(b, stor); buf_puts(b, ihint); buf_puts(b, unused); emit_method_ret_ctype(c, s, b); buf_puts(b, " "); }
   const char *cn = mc_method(c, s);
   if (form == ROOT_CONTEXT_BODY) buf_printf(b, "sp_0roots_%s(sp_gc_root_ctx _sp_roots", cn + 3);
   else buf_printf(b, "%s(", cn);
   int wrote = form == ROOT_CONTEXT_BODY;
-  if (cmethod_takes_self_cls(c, s)) {
+  if (abi.takes_self_cls) {
     if (wrote++) buf_puts(b, ", ");
     buf_puts(b, "sp_Class _sp_cls");
     if (args) buf_puts(args, ", _sp_cls");
   }
-  if (s->class_id >= 0 && !s->is_cmethod) {
+  if (abi.takes_self) {
     if (wrote++) buf_puts(b, ", ");
     if (args) buf_puts(args, ", self");
-    emit_method_self_ctype(c, s, b);
+    emit_self_ctype_for_kind(c, abi.self_kind, s->class_id, b);
     buf_puts(b, "self");
   }
   /* a parameter the body reassigns inside a begin (and reads after the
@@ -6590,7 +6573,7 @@ static void method_signature(Compiler *c, Scope *s, Buf *b, MethodSignature form
      const: a method's block parameter is read-only (check_blk_param_writes
      refuses an assignment), so a write that got past that check stops the C
      build instead of running. */
-  if (s->blk_param && s->blk_param[0] && !s->yields) {
+  if (abi.has_blk_param) {
     if (wrote++) buf_puts(b, ", ");
     buf_printf(b, "sp_Proc *const lv_%s", s->blk_param);
     if (args) buf_printf(args, ", lv_%s", s->blk_param);
@@ -8535,10 +8518,10 @@ static void gc_wb_insert_seg(Compiler *c, Buf *b, size_t fn_off) {
    allocation; and a String reopening's `const char *self`, which an
    interpolation hands a new String (`"a#{i}".two`). A typed class's
    receiver comes from a call or a variable. */
-static const char *method_self_root(Compiler *c, Scope *s) {
+static const char *method_self_root(Compiler *c, const Scope *s, ScopeSelfKind sk) {
   if (s->class_id < 0 || s->is_cmethod || s->def_node < 0) return NULL;
-  const char *cn = c->classes[s->class_id].c_name;
-  const char *m = is_boxed_self_class_name(cn) ? "SP_GC_ROOT_RBVAL" : is_string_class_name(cn) ? "SP_GC_ROOT_STR" : NULL;
+  const char *m = sk == SA_SELF_BOXED ? "SP_GC_ROOT_RBVAL"
+                : sk == SA_SELF_STR_BYTES ? "SP_GC_ROOT_STR" : NULL;
   int body = m ? nt_ref(c->nt, s->def_node, "body") : -1;
   return body >= 0 && subtree_may_allocate(c, body) ? m : NULL;
 }
@@ -8803,11 +8786,14 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
       free(sl.p); free(cb.p);
     }
   }
+  int si = (int)(s - c->scopes);
+  ScopeAbi abi = repr_scope_abi(c, si);
   size_t gc_save_off = b->len;
   buf_puts(b, "    SP_GC_SAVE();\n");
   size_t gc_save_len = b->len - gc_save_off;
-  if (repr_self_handle(c, (int)(s - c->scopes))) buf_puts(b, "    SP_GC_ROOT(self);\n");
-  else if (method_self_root(c, s)) buf_printf(b, "    %s(self);\n", method_self_root(c, s));
+  const char *sr;
+  if (abi.self_kind == SA_SELF_STRBUF) buf_puts(b, "    SP_GC_ROOT(self);\n");
+  else if ((sr = method_self_root(c, s, abi.self_kind)) != NULL) buf_printf(b, "    %s(self);\n", sr);
   /* a define_method block's locals of its definer are cells it reads through the environment loaded here */
   NameSet env_names = {0};
   char env_st[32];
@@ -8847,30 +8833,29 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
   g_brk_ser_var = NULL;
   g_brk_skip_id = -1;
   /* value-type reader methods receive self by value, so ivar access uses `.` */
-  g_self_deref = scope_takes_self_by_value(c, s) ? "." : "->";
+  g_self_deref = abi.self_deref ? abi.self_deref : "->";
   /* inside a class method, bare `self` is the Class object -- there is no
      `self` C parameter to name (#2443) */
   char cm_self9[32];
   if (s->class_id >= 0 && s->is_cmethod) {
-    if (cmethod_takes_self_cls(c, s))
+    if (abi.takes_self_cls)
       snprintf(cm_self9, sizeof cm_self9, "_sp_cls");
     else
       snprintf(cm_self9, sizeof cm_self9, "((sp_Class){%d})", s->class_id);
     g_self = cm_self9;
   }
-  g_ret_type = method_is_void(s) ? TY_VOID : repr_method_ret_ty(s);
-  g_ret_handle = method_is_void(s) ? 0 : repr_method_ret_is_handle(s);
-  g_ret_oint = method_ret_is_oint(s);
+  g_ret_type = abi.ret_void ? TY_VOID : abi.ret_ty;
+  g_ret_handle = abi.ret_handle;
+  g_ret_oint = abi.ret_oint;
   g_exc_frame_depth = 0; g_method_pr_exc_depth = 0; g_rescue_save_depth = 0;
   /* real-function funnel mirror: no proc-return frame yet (set below when
      one exists); block bodies spliced by yield-inlines restore from these. */
   g_fn_pr_label = NULL; g_fn_pr_var = NULL; g_fn_ret_type = g_ret_type; g_fn_ret_handle = g_ret_handle; g_fn_ret_oint = g_ret_oint;
-  int is_void = method_is_void(s);
+  int is_void = abi.ret_void;
   /* A method that creates a non-lambda proc with a `return` owns a proc-return
      frame: a setjmp target the proc longjmps to. All returns funnel through a
      single exit (_pr_done) that pops the frame, so the setjmp buffer is never
      left live past the method. */
-  int si = (int)(s - c->scopes);
   /* A lowered yielding method (its block taken as a real sp_Proc) is a
      function of its own like any other: a proc it creates that `return`s
      needs the frame all the same -- the proc of a block given to a poly
@@ -10111,13 +10096,13 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
       if (dv >= 0) uses_self = fiber_body_uses_self(c, dv) || alias_chain_uses_self(c, dv, 0, fiber_chain_uses_self, 0);
     }
   }
-  if (encl && encl->class_id >= 0 && !encl->is_cmethod && uses_self) {
+  ScopeAbi e_abi = encl ? repr_scope_abi(c, (int)(encl - c->scopes)) : (ScopeAbi){0};
+  if (e_abi.takes_self && uses_self) {
     cap_self = 1;
     cap_self_class = c->classes[encl->class_id].c_name;
-    { const char *rcn = c->classes[encl->class_id].name;
-      self_boxed = rcn && is_builtin_reopen(rcn) && is_boxed_self_class_name(rcn); }
+    self_boxed = e_abi.self_kind == SA_SELF_BOXED;
     self_is_value = c->classes[encl->class_id].is_value_type;
-    self_is_ptr = !scope_takes_self_by_value(c, encl);
+    self_is_ptr = e_abi.self_kind != SA_SELF_VOBJ;
   }
   /* a reopened builtin whose self is its raw value, no pointer (a Range's
      sp_Range, an Integer's sp_int: emit_method_self_ctype): captured by
@@ -10125,7 +10110,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
   char self_raw[48] = "";
   if (cap_self && !self_boxed && !self_is_value) {
     Buf st; memset(&st, 0, sizeof st);
-    emit_method_self_ctype(c, encl, &st);
+    emit_self_ctype_for_kind(c, e_abi.self_kind, encl->class_id, &st);
     if (st.p && st.len > 0 && st.len < sizeof self_raw && st.p[st.len - 1] != '*') snprintf(self_raw, sizeof self_raw, "%s", st.p);
     free(st.p);
   }
@@ -10133,7 +10118,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
   /* A class method that takes its receiving class as _sp_cls hands it to the
      body in the capture struct too: the body is a function of its own, where
      _sp_cls is not in scope (a `to_enum` in such a method). */
-  int cap_cls = encl && encl->is_cmethod && cmethod_takes_self_cls(c, encl);
+  int cap_cls = e_abi.takes_self_cls;
 
   /* Emit capture struct + GC scan function when there are captured vars or self */
   if (ncap > 0 || cap_self || cap_cls) {
@@ -11945,13 +11930,17 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   /* a reopened Integer's, Float's, Symbol's or true/false/nil's self is a
      scalar (emit_method_signature): captured by value, with nothing to mark */
   const char *self_sc = NULL;
-  if (cap_self && !self_is_value && !self_boxed && self_cls &&
-      !repr_self_handle(c, bs ? (int)(bs - c->scopes) : -1)) {
-    if (sp_streq(self_cls, "Integer") || sp_streq(self_cls, "Symbol")) self_sc = "sp_int";
-    else if (sp_streq(self_cls, "Float")) self_sc = "double";
-    else if (is_immediate_class_name(self_cls)) self_sc = "int";
-    /* (a Range's, whose methods take the struct by value) */
-    else if (sp_streq(self_cls, "Range")) self_sc = "sp_Range";
+  if (cap_self && !self_is_value && !self_boxed && self_cls) {
+    int smi = g_ie_class_id >= 0 ? -1 : (bs ? (int)(bs - c->scopes) : -1);
+    switch (repr_self_kind_for(c, scls, smi)) {
+      case SA_SELF_INT:
+      case SA_SELF_SYM:   self_sc = "sp_int"; break;
+      case SA_SELF_FLOAT: self_sc = "double"; break;
+      case SA_SELF_NIL:
+      case SA_SELF_BOOL:  self_sc = "int"; break;
+      case SA_SELF_RANGE: self_sc = "sp_Range"; break;
+      default: break;
+    }
   }
 
   /* parameter metadata for Proc#parameters: every parameter kind in signature
@@ -15322,16 +15311,15 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
       }
       if (pass == 0) sym_arm = 1;
       char self[64];
-      if (bi && sp_streq(bn, "Symbol")) snprintf(self, sizeof self, "(sp_sym)v.v.i");
-      else if (bi && sp_streq(bn, "Time")) snprintf(self, sizeof self, "(sp_Time *)v.v.p");
-      else if (bi && !repr_self_boxed(c, mi)) snprintf(self, sizeof self, "*(sp_Range *)v.v.p");
-      /* (a method of Object's, Array's or Hash's -- a subclass of the
-         builtin, or any program class, took it from a module included
-         there -- takes self boxed, repr_self_boxed: the value as it is;
-         `(sp_Array *)` named a struct the C has none of) */
-      else if (repr_self_boxed(c, mi)) snprintf(self, sizeof self, "v");
-      else snprintf(self, sizeof self, "%s(sp_%s *)v.v.p",
-                    comp_ty_value_obj(c, ty_object(defc)) ? "*" : "", c->classes[defc].c_name);
+      int dc = defc >= 0 ? defc : i;
+      switch (repr_self_kind_for(c, dc, mi)) {
+        case SA_SELF_SYM:   snprintf(self, sizeof self, "(sp_sym)v.v.i"); break;
+        case SA_SELF_TIME:  snprintf(self, sizeof self, "(sp_Time *)v.v.p"); break;
+        case SA_SELF_RANGE: snprintf(self, sizeof self, "*(sp_Range *)v.v.p"); break;
+        case SA_SELF_BOXED: snprintf(self, sizeof self, "v"); break;
+        case SA_SELF_VOBJ:  snprintf(self, sizeof self, "*(sp_%s *)v.v.p", c->classes[dc].c_name); break;
+        default:            snprintf(self, sizeof self, "(sp_%s *)v.v.p", c->classes[dc].c_name); break;
+      }
       if (pass == 0) buf_puts(b, "  if (v.tag == SP_TAG_SYM) ");
       else if (bi) buf_printf(b, "    case %s: ", sp_streq(bn, "Time") ? "SP_BUILTIN_TIME" : "SP_BUILTIN_RANGE");
       else buf_printf(b, "    case %d: ", i);
@@ -18822,21 +18810,20 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
    super into Object's (boxed-self) method hands on. */
 void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b) {
   if (s->is_cmethod) { emit_boxed_text(c, TY_CLASS, g_self, b); return; }
-  if (repr_self_handle(c, (int)(s - c->scopes))) { emit_boxed_text(c, TY_STRING, g_self, b); return; }
   int cls = s->class_id;
-  const char *cn = cls >= 0 ? c->classes[cls].c_name : NULL;
-  const char *rn = cls >= 0 ? c->classes[cls].name : NULL;
-  if (!cn) { emit_boxed_text(c, ty_object(cls), g_self, b); return; }
-  if (sp_streq(cn, "String"))       emit_boxed_text(c, TY_STRING, g_self, b);
-  else if (sp_streq(cn, "Integer")) emit_boxed_text(c, TY_INT, g_self, b);
-  else if (sp_streq(cn, "Float"))   emit_boxed_text(c, TY_FLOAT, g_self, b);
-  else if (sp_streq(cn, "Symbol"))  emit_boxed_text(c, TY_SYMBOL, g_self, b);
-  else if (sp_streq(rn, "NilClass")) buf_puts(b, "sp_box_nil()");
-  else if (sp_streq(rn, "TrueClass") || sp_streq(rn, "FalseClass")) emit_boxed_text(c, TY_BOOL, g_self, b);
-  else if (repr_self_boxed(c, (int)(s - c->scopes))) buf_puts(b, g_self);
-  else if (sp_streq(cn, "Range")) emit_boxed_text(c, TY_RANGE, g_self, b);
-  else if (sp_streq(cn, "Time"))  emit_boxed_text(c, TY_TIME, g_self, b);
-  else emit_boxed_text(c, ty_object(cls), g_self, b);
+  switch (repr_self_kind_for(c, cls, (int)(s - c->scopes))) {
+    case SA_SELF_STRBUF:
+    case SA_SELF_STR_BYTES: emit_boxed_text(c, TY_STRING, g_self, b); break;
+    case SA_SELF_INT:       emit_boxed_text(c, TY_INT, g_self, b); break;
+    case SA_SELF_FLOAT:     emit_boxed_text(c, TY_FLOAT, g_self, b); break;
+    case SA_SELF_SYM:       emit_boxed_text(c, TY_SYMBOL, g_self, b); break;
+    case SA_SELF_NIL:       buf_puts(b, "sp_box_nil()"); break;
+    case SA_SELF_BOOL:      emit_boxed_text(c, TY_BOOL, g_self, b); break;
+    case SA_SELF_BOXED:     buf_puts(b, g_self); break;
+    case SA_SELF_RANGE:     emit_boxed_text(c, TY_RANGE, g_self, b); break;
+    case SA_SELF_TIME:      emit_boxed_text(c, TY_TIME, g_self, b); break;
+    default:                emit_boxed_text(c, ty_object(cls), g_self, b); break;
+  }
 }
 
 

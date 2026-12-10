@@ -221,7 +221,7 @@ sp_Bigint *sp_bigint_remainder(sp_Bigint *a, sp_Bigint *b) {
   return r;
 }
 
-/* Integer#pow(exp, mod): modular exponentiation (mpz_powm_i handles a large
+/* Integer#pow(exp, mod): modular exponentiation (mpz_powm handles a large
    exponent without materializing base**exp). */
 /* The four entry points below take and return the runtime's sp_int, which
    is intptr_t (lib/sp_types.h) and not mrb_int: the two are one width on a
@@ -257,7 +257,12 @@ static sp_Bigint *sp_bigint_powmod_core(sp_Bigint *base, intptr_t exp_i, sp_Bigi
       sp_raise_cls("RangeError", "modulus too large");
     }
     if (exp_b) mpz_powm(sp_mpz_ctx, &r_t, &b, &exp_b->mpz, &c);
-    else mpz_powm_i(sp_mpz_ctx, &r_t, &b, exp_i, &c);
+    else {
+      mpz_t e_t;
+      mp_limb ebuf[MPZ_INT_LIMBS];
+      mpz_from_int(&e_t, ebuf, (mrb_int)exp_i);
+      mpz_powm(sp_mpz_ctx, &r_t, &b, &e_t, &c);
+    }
   }
   if (neg_mod && !zero_p(&r_t) && !uzero_p(&r_t))
     mpz_sub(sp_mpz_ctx, &r_t, &r_t, &c);
@@ -278,6 +283,16 @@ sp_Bigint *sp_bigint_pow(sp_Bigint *base, int64_t exp) {
   /* No Rational: a negative integer exponent raises RangeError rather than
      truncating to 0 (mirrors sp_int_pow). See docs/limitations.md. */
   if (exp < 0) sp_raise_cls("RangeError", "negative exponent");
+  if (exp > 1 && !zero_p(&base->mpz) &&
+      !(base->mpz.sz == 1 && base->mpz.p[0] == 1)) {
+    size_t bits = mpz_bits(&base->mpz);
+    /* Upper-bound result bit length (|base| < 2^bits => |base|^exp < 2^(exp*bits)),
+       leaving one limb of slack for ceiling-to-limb rounding in mpz_mul_2exp so
+       mpz_pow never raises RangeError mid-calculation and leaks r_t's limbs. */
+    if (bits > 1 && (uint64_t)exp > (MRB_BIGINT_BIT_LIMIT - DIG_SIZE) / bits) {
+      sp_raise_cls("RangeError", "exponent too large");
+    }
+  }
   mpz_t r_t;
   mpz_init(sp_mpz_ctx, &r_t);
   mpz_pow(sp_mpz_ctx, &r_t, &base->mpz, exp);
@@ -285,7 +300,7 @@ sp_Bigint *sp_bigint_pow(sp_Bigint *base, int64_t exp) {
 }
 
 int sp_bigint_cmp(sp_Bigint *a, sp_Bigint *b) {
-  return mpz_cmp(sp_mpz_ctx, &a->mpz, &b->mpz);
+  return mpz_cmp(&a->mpz, &b->mpz);
 }
 
 /* Integer#round/#floor/#ceil with a negative precision on a Bignum: round to
@@ -642,9 +657,11 @@ intptr_t sp_bigint_digits_buf(sp_Bigint *a, intptr_t base, intptr_t **out) {
     return (intptr_t)n;
   }
   mpz_t q, bb, next_q, r;
+  mp_limb bbuf[MPZ_INT_LIMBS];
   mpz_init_set(sp_mpz_ctx, &q, &a->mpz);
-  usign(&q);
-  mpz_init_set_int(sp_mpz_ctx, &bb, (mrb_int)base);
+  trim(&q);
+  q.sn = q.sz != 0;
+  mpz_from_int(&bb, bbuf, (mrb_int)base);
   mpz_init(sp_mpz_ctx, &next_q);
   mpz_init(sp_mpz_ctx, &r);
   while (!zero_p(&q)) {
@@ -661,18 +678,17 @@ intptr_t sp_bigint_digits_buf(sp_Bigint *a, intptr_t base, intptr_t **out) {
       dv |= ((uint64_t)r.p[i]) << (i * DIG_SIZE);
     buf[n++] = (intptr_t)dv;
     mpz_move(sp_mpz_ctx, &q, &next_q);
-    usign(&q);
+    trim(&q);
+    q.sn = q.sz != 0;
   }
   mpz_clear(sp_mpz_ctx, &r);
   mpz_clear(sp_mpz_ctx, &next_q);
-  mpz_clear(sp_mpz_ctx, &bb);
   mpz_clear(sp_mpz_ctx, &q);
   *out = buf;
   return (intptr_t)n;
 oom:
   mpz_clear(sp_mpz_ctx, &r);
   mpz_clear(sp_mpz_ctx, &next_q);
-  mpz_clear(sp_mpz_ctx, &bb);
   mpz_clear(sp_mpz_ctx, &q);
   free(buf);
   sp_oom_die();

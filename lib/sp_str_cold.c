@@ -22,6 +22,15 @@ extern int sp_re_track_last;
 void sp_re_clear_last_match(void);
 void sp_re_set_lit_match(const char *str, sp_int beg, sp_int end);
 
+/* Does String#inspect spell codepoint cp as \uXXXX? CRuby escapes what
+   rb_enc_isprint refuses: a C1 control (Cc), a line or paragraph separator
+   (Zl, Zp), a surrogate (Cs) and an unassigned codepoint (Cn). A format
+   character (Cf) and a space (Zs) print as they are. */
+#ifndef SP_STR_INSPECT_UNICODE
+#define SP_STR_INSPECT_UNICODE 1
+#endif
+
+#if SP_STR_INSPECT_UNICODE
 /* general categories, for what inspect escapes; `spin ext build` vendors
    the runtime flat, lib/regexp/ beside lib/ */
 #if defined(__has_include)
@@ -34,33 +43,125 @@ void sp_re_set_lit_match(const char *str, sp_int beg, sp_int end);
 #  include "regexp/re_prop.h"
 #endif
 
-/* Does String#inspect spell codepoint cp as \uXXXX? CRuby escapes what
-   rb_enc_isprint refuses: a C1 control (Cc), a line or paragraph separator
-   (Zl, Zp), a surrogate (Cs) and an unassigned codepoint (Cn). A format
-   character (Cf) and a space (Zs) print as they are. */
-#ifndef SP_STR_INSPECT_UNICODE
-#define SP_STR_INSPECT_UNICODE 1
+typedef struct { uint32_t cp; uint32_t off; } sp_gc_chk;
+#define SP_GC_NCHK 64
+static sp_gc_chk sp_gc_chks[SP_GC_NCHK];
+static uint32_t sp_gc_nchk;
+static int sp_gc_state;
+#ifdef SP_THREADS
+static int sp_gc_lock;
 #endif
+
+static void sp_gc_init_chks(void) {
+  const uint8_t *base = re_prop_gc_runs;
+  const uint8_t *p = base;
+  const uint8_t *end = base + sizeof(re_prop_gc_runs);
+  size_t step = sizeof(re_prop_gc_runs) / SP_GC_NCHK;
+  if (step < 1) step = 1;
+  size_t next_off = 0;
+  uint32_t cur = 0, n = 0;
+  while (p < end) {
+    size_t off = (size_t)(p - base);
+    if (off >= next_off && n < SP_GC_NCHK) {
+      sp_gc_chks[n].cp = cur;
+      sp_gc_chks[n].off = (uint32_t)off;
+      n++;
+      next_off = off + step;
+    }
+    uint8_t h = *p++;
+    uint32_t len = h >> RE_PROP_GC_BITS;
+    if (len == 0) {
+      unsigned shift = 0;
+      uint8_t b;
+      do {
+        b = *p++;
+        len |= (uint32_t)(b & 0x7fu) << shift;
+        shift += 7;
+      } while (b & 0x80u);
+    }
+    cur += len;
+  }
+  sp_gc_nchk = n;
+}
+#endif
+
 static int sp_cp_inspect_escapes(uint32_t cp) {
 #if !SP_STR_INSPECT_UNICODE
-  /* -DSP_STR_INSPECT_UNICODE=0 (small-flash targets): no 16 KB category
-     table. The classes that do not change between Unicode versions stay
+  /* -DSP_STR_INSPECT_UNICODE=0 (small-flash targets): no category table.
+     The classes that do not change between Unicode versions stay
      escaped -- C1 controls, the line and paragraph separators, surrogates,
      noncharacters, past U+10FFFF -- and an unassigned codepoint prints as
      itself, where CRuby escapes it. */
   return (cp >= 0x80 && cp <= 0x9f) || cp == 0x2028 || cp == 0x2029 ||
          (cp >= 0xd800 && cp <= 0xdfff) || (cp >= 0xfdd0 && cp <= 0xfdef) ||
          (cp & 0xfffe) == 0xfffe || cp > 0x10ffff;
+#else
+  if (cp > 0x10ffff) return 1;
+  static SP_TLS struct { uint32_t lo, hi; int esc; } last[2];
+  if (cp >= last[0].lo && cp < last[0].hi) return last[0].esc;
+  if (cp >= last[1].lo && cp < last[1].hi) {
+    uint32_t lo = last[1].lo, hi = last[1].hi;
+    int esc = last[1].esc;
+    last[1] = last[0];
+    last[0].lo = lo;
+    last[0].hi = hi;
+    last[0].esc = esc;
+    return esc;
+  }
+#ifdef SP_THREADS
+  if (SP_ATOMIC_LOAD(&sp_gc_state, __ATOMIC_ACQUIRE) != 1) {
+    while (SP_ATOMIC_EXCHANGE(&sp_gc_lock, 1, __ATOMIC_ACQUIRE)) {}
+    if (!sp_gc_state) {
+      sp_gc_init_chks();
+      SP_ATOMIC_STORE(&sp_gc_state, 1, __ATOMIC_RELEASE);
+    }
+    SP_ATOMIC_STORE(&sp_gc_lock, 0, __ATOMIC_RELEASE);
+  }
+#else
+  if (!sp_gc_state) {
+    sp_gc_init_chks();
+    sp_gc_state = 1;
+  }
 #endif
-  size_t lo = 0, hi = RE_PROP_GC_RUN_COUNT;
-  while (hi - lo > 1) {
-    size_t mid = (lo + hi) / 2;
-    if ((re_prop_gc_runs[mid] >> RE_PROP_GC_BITS) <= cp) lo = mid;
+  uint32_t lo = 0, hi = sp_gc_nchk;
+  while (lo + 1 < hi) {
+    uint32_t mid = lo + (hi - lo) / 2;
+    if (sp_gc_chks[mid].cp <= cp) lo = mid;
     else hi = mid;
   }
-  const char *gc = re_prop_gc_names[re_prop_gc_runs[lo] & ((1u << RE_PROP_GC_BITS) - 1)];
-  return (gc[0] == 'C' && (gc[1] == 'c' || gc[1] == 's' || gc[1] == 'n')) ||
-         (gc[0] == 'Z' && (gc[1] == 'l' || gc[1] == 'p'));
+  uint32_t cur = sp_gc_chks[lo].cp;
+  const uint8_t *p = re_prop_gc_runs + sp_gc_chks[lo].off;
+  const uint8_t *end = re_prop_gc_runs + sizeof(re_prop_gc_runs);
+  while (p < end) {
+    uint8_t h = *p++;
+    uint32_t cat = h & ((1u << RE_PROP_GC_BITS) - 1);
+    uint32_t len = h >> RE_PROP_GC_BITS;
+    if (len == 0) {
+      unsigned shift = 0;
+      uint8_t b;
+      do {
+        b = *p++;
+        len |= (uint32_t)(b & 0x7fu) << shift;
+        shift += 7;
+      } while (b & 0x80u);
+    }
+    if (cp < cur + len) {
+      int esc = 0;
+      if (cat < RE_PROP_GC_COUNT) {
+        const char *gc = re_prop_gc_names + cat * 2;
+        esc = (gc[0] == 'C' && (gc[1] == 'c' || gc[1] == 's' || gc[1] == 'n')) ||
+              (gc[0] == 'Z' && (gc[1] == 'l' || gc[1] == 'p'));
+      }
+      last[1] = last[0];
+      last[0].lo = cur;
+      last[0].hi = cur + len;
+      last[0].esc = esc;
+      return esc;
+    }
+    cur += len;
+  }
+  return 1;
+#endif
 }
 
 static const char SP_HEX_UP[] = "0123456789ABCDEF";

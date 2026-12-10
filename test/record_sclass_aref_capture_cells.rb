@@ -77,3 +77,9 @@ end
 p C1.respond_to?(:k)
 C1.setup
 p C1.respond_to?(:k), C1.k
+
+class String; end
+module BuiltinAliasHolder
+  Str = String
+end
+p [String.respond_to?(:try_convert), BuiltinAliasHolder::Str.respond_to?(:try_convert)]

@@ -5018,9 +5018,14 @@ static int lr_in_method_body(Compiler *c, int node) {
       NodeKind k = nt_kind(nt, p);
       if (k == NK_DefNode) return 1;
       if (nt_is_class_or_mod_kind(k)) return 0;
-      if (k == NK_BlockNode && par[p] >= 0 && nt_ref(nt, par[p], "block") == p &&
-          (is_define_method_name(nt_str(nt, par[p], "name")) || is_define_singleton_method_name(nt_str(nt, par[p], "name"))))
-        return 1;
+      if (k == NK_BlockNode && par[p] >= 0 && nt_ref(nt, par[p], "block") == p) {
+        int call = par[p], wr = call < n ? par[call] : -1;
+        if ((wr >= 0 && wr < n && (class_def_builder(nt, wr) == call || class_def_record(nt, wr) == call)) ||
+            (elab_opens_frame(nt, call) && !is_eval_exec_family(nt_str(nt, call, "name"))))
+          return 0;
+        if (is_define_method_name(nt_str(nt, call, "name")) || is_define_singleton_method_name(nt_str(nt, call, "name")))
+          return 1;
+      }
     }
     int o = par[a] < 0 ? nt_clone_source(nt, a) : -1;
     node = o < a ? o : -1;

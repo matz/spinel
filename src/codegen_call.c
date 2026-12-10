@@ -38404,7 +38404,7 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
   if (!resolved) {
     NodeKind rk = nt_kind(nt, recv);
     /* a constant that holds a user object answers as the object does */
-    int is_cref = nt_is_const_ref_kind(rk);
+    int is_cref = nt_is_static_const_ref(nt, recv);
     const char *rcn = is_cref && (rk == NK_ConstantReadNode || nt_ref(nt, recv, "parent") < 0) ? nt_str(nt, recv, "name") : NULL;
     int ci = is_cref ? const_node_class_index(c, recv) : -1;
     int cobj = is_cref && ty_is_object(rt) && nt_str(nt, recv, "name") && ci < 0 &&
@@ -38443,14 +38443,15 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
       else if (!resolved && rcn && sp_streq(rcn, "Data") && ci < 0 &&
                sp_streq(qm, "define")) { resolved = 1; yes = 1; }
       else if (ci >= 0) {
+        const char *bcn = c->classes[ci].is_builtin_const ? c->classes[ci].name : NULL;
         resolved = 1;
         yes = cplan_class_responds(c, ci, qm, id);
         /* (a reopened builtin class that undefines the name: Integer.new) */
         if (yes && builtin_class_lacks_cmethod(c, ci, qm)) yes = 0;
         /* A reopening retains the builtin methods its own table does not list. */
-        if (!yes && (is_builtin_class_name(rcn) || is_builtin_module_const_name(rcn)) &&
+        if (!yes && bcn && (is_builtin_class_name(bcn) || is_builtin_module_const_name(bcn)) &&
             !(comp_class_is_module(c, &c->classes[ci]) && class_only_method(qm)) && rt_probe_answer(c, id, &yes) &&
-            yes && cplan_class_value_root_vis(c, id, ci, rcn, qm) > SP_VIS_PUBLIC) {
+            yes && cplan_class_value_root_vis(c, id, ci, bcn, qm) > SP_VIS_PUBLIC) {
           /* (Object's private or protected method the probe typed answers only to include_all) */
           if (!foldable) return -1;
           yes = include_all;
@@ -38464,7 +38465,7 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
         /* a core class's or module's own public method as a value, which
            the program neither defines nor undefines on it: Kernel.puts,
            where Object's puts is private */
-        if (!yes && core_class_value_answers(rcn, qm) && (is_builtin_class_name(rcn) || is_builtin_module_const_name(rcn))) {
+        if (!yes && bcn && core_class_value_answers(bcn, qm) && (is_builtin_class_name(bcn) || is_builtin_module_const_name(bcn))) {
           CplanPresence pr;
           cplan_table_presence(c, ci, CT_CMETHOD, qm, &pr);
           if (!pr.table && !cplan_undefined(c, ci, CT_CMETHOD, qm)) yes = 1;

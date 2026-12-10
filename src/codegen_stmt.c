@@ -21978,7 +21978,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     int sexpr = nt_ref(nt, id, "expression");
     NodeKind exk = nt_kind(nt, sexpr);
     int class_self = exk == NK_SelfNode;
-    if (!class_self && nt_is_const_ref_kind(exk)) {
+    if (!class_self && nt_is_static_const_ref(nt, sexpr)) {
       const char *cn = key_name(c, sexpr);
       class_self = cn && const_node_class_index(c, sexpr) >= 0;
     }

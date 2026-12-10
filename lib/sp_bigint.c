@@ -250,7 +250,7 @@ static sp_Bigint *sp_bigint_powmod_core(sp_Bigint *base, intptr_t exp_i, sp_Bigi
   mpz_t r_t;
   mpz_init_set_int(sp_mpz_ctx, &r_t, (!mod_one && !exp_pos) ? 1 : 0);
   if (!mod_one && exp_pos && !zero_p(&b) && !uzero_p(&b)) {
-    if (c.sz > (MRB_BIGINT_BIT_LIMIT / 2) / DIG_SIZE) {
+    if (c.sz >= (MRB_BIGINT_BIT_LIMIT / 2) / DIG_SIZE) {
       mpz_clear(sp_mpz_ctx, &r_t);
       mpz_clear(sp_mpz_ctx, &b);
       mpz_clear(sp_mpz_ctx, &c);
@@ -290,12 +290,12 @@ sp_Bigint *sp_bigint_pow(sp_Bigint *base, int64_t exp) {
     /* Power-of-two bases (|base| == 2^tz, bits == tz + 1) take mpz_pow's
        direct single-bit placement path, so the result has tz*exp + 1 bits.
        For other bases, upper-bound result bit length (|base| < 2^bits =>
-       |base|^exp < 2^(exp*bits)), leaving one limb of slack for ceiling-to-limb
-       rounding in mpz_mul_2exp so mpz_pow never raises RangeError
-       mid-calculation and leaks r_t's limbs. */
+       |base|^exp < 2^(exp*bits)), matching mpz_mul_2exp's exact bit-length
+       limit so mpz_pow never raises RangeError mid-calculation and leaks
+       r_t's limbs. */
     uint64_t limit = (tz > 0 && tz + 1 == bits)
                          ? (MRB_BIGINT_BIT_LIMIT - 1) / tz
-                         : (bits > 1 ? (MRB_BIGINT_BIT_LIMIT - DIG_SIZE) / bits
+                         : (bits > 1 ? MRB_BIGINT_BIT_LIMIT / bits
                                      : UINT64_MAX);
     if ((uint64_t)exp > limit) {
       sp_raise_cls("RangeError", "exponent too large");
@@ -452,8 +452,12 @@ sp_Bigint *sp_bigint_shl(sp_Bigint *a, int64_t n) {
   if (!a || zero_p(&a->mpz) || uzero_p(&a->mpz)) return sp_bigint_new_int(0);
   if (n == INT64_MIN) return sp_bigint_new_int(a->mpz.sn < 0 ? -1 : 0);
   if (n < 0) return sp_bigint_shr(a, -n);
-  if ((uint64_t)n > (uint64_t)MRB_BIGINT_BIT_LIMIT ||
-      a->mpz.sz > (MRB_BIGINT_BIT_LIMIT - (size_t)n) / DIG_SIZE)
+  if (
+#if MRB_INT_MAX > SIZE_MAX
+      (uint64_t)n > (uint64_t)SIZE_MAX ||
+#endif
+      (uint64_t)n > (uint64_t)MRB_BIGINT_BIT_LIMIT ||
+      mpz_bits(&a->mpz) > (uint64_t)MRB_BIGINT_BIT_LIMIT - (uint64_t)n)
     sp_raise_cls("RangeError", "shift width too large");
   sp_bigint_init_ctx();
   /* x << n == x * 2^n, but moving limbs rather than building 2^n and running

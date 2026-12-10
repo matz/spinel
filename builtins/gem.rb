@@ -6,7 +6,14 @@
 # of its own.
 module Gem
   VERSION = "4.0.20"
-  class LoadError < ::LoadError; end
+  class LoadError < ::LoadError
+    attr_reader :name
+
+    def initialize(msg = nil, name: nil)
+      super(msg)
+      @name = name
+    end
+  end
   class MissingSpecError < LoadError; end
 
   def self.win_platform? = false
@@ -74,6 +81,7 @@ module Gem
       @version = version.nil? ? nil : (version.is_a?(Version) ? version : Version.new(version))
       @gem_dir = ""
       @require_paths = ["lib"]
+      yield self if block_given?
     end
 
     def self.all = []
@@ -82,9 +90,9 @@ module Gem
       return [].each unless block_given?
       []
     end
-    def self.find_all_by_name(name = nil, *requirements) = []
+    def self.find_all_by_name(name, *requirements) = []
     def self.find_by_name(name, *requirements)
-      raise MissingSpecError, "Could not find '#{name}'"
+      raise MissingSpecError.new("Could not find '#{name}'", name: name)
     end
     def self.find_by_path(path) = nil
   end

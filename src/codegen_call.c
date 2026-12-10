@@ -14871,6 +14871,7 @@ static int ctor_init_uses_block(Compiler *c, int initm) {
    proc. Each class's initialize here is the one its arm
    runs (cplan_new_arm_initialize): none at a site before the class defines
    one. */
+static int ctor_block_spliceable(Compiler *c, int id);
 int ctor_block_splices(Compiler *c, int id);
 /* May the class value `new` call id is on be a builtin class (cls_fact's
    bc), whose arm takes the block as a proc? */
@@ -14888,7 +14889,7 @@ int hoist_ctor_block(Compiler *c, int id, Buf *b) {
     int im = cplan_new_arm_initialize(c, id, k);
     takes = ctor_init_takes_block(c, im) && ctor_init_uses_block(c, im);
   }
-  if (!takes && ctor_block_splices(c, id) && !ctor_recv_may_be_builtin(c, id)) return sv;
+  if (!takes && ctor_block_spliceable(c, id) && ctor_block_splices(c, id) && !ctor_recv_may_be_builtin(c, id)) return sv;
   Buf pb; memset(&pb, 0, sizeof pb);
   emit_ctor_block_value(c, id, &pb);
   int t = ++g_tmp;
@@ -14903,11 +14904,25 @@ static int ctor_block_spliceable(Compiler *c, int id) {
   return blk >= 0 && nt_kind(c->nt, resolve_forwarded_block(c, blk)) == NK_BlockNode;
 }
 
+static int ctor_block_inline_entry(Compiler *c, int id, int im) {
+  if (im < 0 || c->scopes[im].entry == ENTRY_NONE) return 0;
+  int blk = nt_ref(c->nt, id, "block");
+  if (blk < 0) return 1;
+  if (nt_kind(c->nt, blk) != NK_BlockArgumentNode) return 0;
+  int bexpr = nt_ref(c->nt, blk, "expression");
+  return bexpr >= 0 && nt_kind(c->nt, bexpr) == NK_NilNode;
+}
+
+static int ctor_block_by_proc(Compiler *c, int id, int ci);
+
 int ctor_block_splices(Compiler *c, int id) {
-  if (!ctor_block_spliceable(c, id)) return 0;
+  int spliceable = ctor_block_spliceable(c, id);
   for (int k = 0; k < c->nclasses; k++) {
     int im = cplan_new_arm_initialize(c, id, k);
-    if (im >= 0 && c->scopes[im].yields && !c->classes[k].is_struct) return 1;
+    if (im < 0 || !c->scopes[im].yields || c->classes[k].is_struct) continue;
+    if (spliceable || ctor_block_inline_entry(c, id, im) ||
+        (c->scopes[im].entry != ENTRY_NONE && ctor_block_by_proc(c, id, k)))
+      return 1;
   }
   return 0;
 }
@@ -14980,8 +14995,10 @@ int emit_ctor_splice_arm(Compiler *c, int id, int ci, int rt2, const char *rtid,
   if (initm < 0 || initm != cplan_hook_target(c, id, ci, "initialize", NULL) || !c->scopes[initm].yields || c->classes[ci].is_struct ||
       comp_class_is_module(c, &c->classes[ci])) return 0;
   /* a proc known only at run time (`k.new(x, &pr)`, the `&` a `...`
-     forward passes) goes to the initialize's proc form, as at a static site */
-  int by_proc = !ctor_block_spliceable(c, id);
+     forward passes) goes to the initialize's proc form, as at a static site;
+     a yielding version entry has no emitted C function at all, so a blockless
+     or `&nil` call splices it inline via emit_ctor_yield_inline. */
+  int by_proc = !ctor_block_spliceable(c, id) && !ctor_block_inline_entry(c, id, initm);
   if (by_proc && !ctor_block_by_proc(c, id, ci)) return 0;
   Buf apre = {0}, yb = {0};
   Buf *sv_pre = g_pre; g_pre = &apre;

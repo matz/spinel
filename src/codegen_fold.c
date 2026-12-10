@@ -10360,6 +10360,7 @@ int hold_operand(Compiler *c, int node, TyKind ty, int boxed, int t, int root, c
      loop it runs in g_pre ran twice (`s[1] = a.map { s << x; "B" }.first`) */
   if (!boxed && ty == TY_STRING && repr_of(c, node).strbuf_src == RS_HANDLE && head_held_temp(c, node) < 0) {
     hold_string_handle_decl(c, node, t, root, b);
+    one_face_mark(t, node);
     buf_puts(b, sep);
     return t;
   }
@@ -10383,6 +10384,7 @@ int hold_operand(Compiler *c, int node, TyKind ty, int boxed, int t, int root, c
   if (!boxed && ty == TY_STRING && repr_of(c, node).strbuf_src == RS_HANDLE) {
     if (pre.p) { buf_puts(b, pre.p); free(pre.p); }
     hold_string_handle_decl(c, node, t, root, b);
+    one_face_mark(t, node);
     buf_puts(b, sep);
     free(vb.p);
     return t;

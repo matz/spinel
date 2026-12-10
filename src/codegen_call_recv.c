@@ -9305,7 +9305,7 @@ static int str_arms_case_search(Compiler *c, Buf *b, const NodeTable *nt, const 
    literal's ends and a keyword's value for their own, as the arms read
    those. With b, each is held into b and bound to its temp. Answers 1 when
    one runs code, 3 when one of those may allocate. */
-static int str_hold_operands(Compiler *c, int argc, const int *argv, Buf *b) {
+static int str_hold_operands(Compiler *c, int id, int argc, const int *argv, Buf *b) {
   const NodeTable *nt = c->nt;
   int got = 0;
   for (int i = 0; i < argc; i++) {
@@ -9321,8 +9321,11 @@ static int str_hold_operands(Compiler *c, int argc, const int *argv, Buf *b) {
     else part[np++] = argv[i];
     for (int j = 0; j < np; j++) {
       int v = part[j];
+      const OpSlot *os = op_slot_of(c, id, v);
+      int range_rebound = k == NK_RangeNode && j == 0 && np > 1 && part[1] >= 0 && read_rebound_by(c, v, part[1]);
       /* (one the call's operand hold ran into a temp already reads it) */
-      if (v < 0 || !subtree_has_side_effect(c, v) || arg_ran_first(v, 0)) continue;
+      if (v < 0 || arg_ran_first(v, 0) ||
+          (!subtree_has_side_effect(c, v) && !(os && os->at == OPA_HOLD) && !range_rebound)) continue;
       got |= operand_may_allocate(c, v) ? 3 : 1;
       if (!b) continue;
       /* an Integer that can be nil (a Range's open end) is held with its
@@ -9330,9 +9333,13 @@ static int str_hold_operands(Compiler *c, int argc, const int *argv, Buf *b) {
       Repr r = repr_of(c, v);
       if (r.kind == RK_OPT) {
         int t = ++g_tmp;
-        buf_printf(b, "%s _t%d = ", oint_ctype(r.as_ty), t);
-        emit_oint_expr(c, v, r.as_ty, b);
-        buf_puts(b, "; ");
+        Buf pre = {0}, ov = {0}, *sv = g_pre;
+        g_pre = &pre;
+        emit_oint_expr(c, v, r.as_ty, &ov);
+        g_pre = sv;
+        buf_drain_to(&pre, b);
+        buf_printf(b, "%s _t%d = %s; ", oint_ctype(r.as_ty), t, (ov.p && ov.p[0]) ? ov.p : oint_nil(r.as_ty));
+        free(ov.p);
         view_bind_temp_o(v, t);
         continue;
       }
@@ -9354,7 +9361,7 @@ static int str_arms_nil_held(Compiler *c, int id, Buf *b, const NodeTable *nt, c
                              int argc, const int *argv, TyKind a0, const char *r) {
   if (!(is_slice_alias(name) || sp_streq(name, "unpack1")) || recv < 0 || recv_never_nil(c, recv)) return 0;
   int slice = is_slice_alias(name);
-  if (!str_hold_operands(c, argc, argv, NULL)) {
+  if (!str_hold_operands(c, id, argc, argv, NULL)) {
     Buf rn; memset(&rn, 0, sizeof rn);
     buf_printf(&rn, "sp_nil_recv_named(%s, \"%s\")", r, name);
     int ok = slice ? str_arms_slice_encode(c, id, b, name, recv, argc, argv, rn.p)
@@ -9365,7 +9372,7 @@ static int str_arms_nil_held(Compiler *c, int id, Buf *b, const NodeTable *nt, c
   int tr = ++g_tmp, mark = g_n_argov;
   size_t pre_mark = g_pre ? g_pre->len : 0;
   Buf ab; memset(&ab, 0, sizeof ab);
-  int got = str_hold_operands(c, argc, argv, &ab);
+  int got = str_hold_operands(c, id, argc, argv, &ab);
   Buf eb; memset(&eb, 0, sizeof eb);
   buf_printf(&eb, "({ const char *_t%d = %s; ", tr, r);
   if (got & 2) buf_printf(&eb, "SP_GC_ROOT_STR(_t%d); ", tr);

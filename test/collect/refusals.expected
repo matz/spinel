@@ -708,6 +708,12 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_an_own_load_of_a_reopened_module.rb [promote] rc=1
 spinel: test/reject/class_macro_after_an_own_load_of_a_reopened_module.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_own_load_removed_through_a_def.rb [default] rc=1
+spinel: test/reject/class_macro_after_an_own_load_removed_through_a_def.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_own_load_removed_through_a_def.rb [promote] rc=1
+spinel: test/reject/class_macro_after_an_own_load_removed_through_a_def.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_an_own_load_with_a_builtin_mixed_in.rb [default] rc=1
 spinel: test/reject/class_macro_after_an_own_load_with_a_builtin_mixed_in.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written

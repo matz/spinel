@@ -6605,8 +6605,9 @@ static int lr_own_file_load(Compiler *c, int n) {
     if (is_method_naming_call(m))
       for (int j = u; j < an; j++) {
         NodeKind ak = nt_kind(nt, xv[j]);
-        if (ak == NK_DefNode || ak == NK_BlockArgumentNode) continue;
-        const char *a = vis_arg_name(nt, xv[j]);
+        if (ak == NK_BlockArgumentNode) continue;
+        /* (`remove_method(def load(f) = f)`: the def's name) */
+        const char *a = ak == NK_DefNode ? nt_str(nt, xv[j], "name") : vis_arg_name(nt, xv[j]);
         if (!a || sp_streq(a, nm)) return 0;
       }
     if (is_mixin_call(m) || sp_streq(m, "import_methods"))

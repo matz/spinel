@@ -46,7 +46,6 @@ void emit_class_value_cvars(Compiler *c, const char *cv, Buf *b);
 int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 int emit_root_reopen_call(Compiler *c, int id, Buf *b, const NodeTable *nt, int recv, int ci, int mi);
 int emit_vis_refusal_guard(Compiler *c, int id, Buf *b);   /* the refusal of a call a visibility cell guards, where the cell says private (cplan_guard_closed) */
-int emit_vis_refusal_guard_vis(Compiler *c, int id, int vis, Buf *b);
 /* The test of a call that is open when self is an instance of a protected method's owner, and the writer of its
    two forms (codegen_call.c) */
 int protected_self_cond(Compiler *c, int id, int owner, int rcv, Buf *b);
@@ -206,6 +205,14 @@ void emit_presence_object(Compiler *c, const CplanPresList *l, int recv, Buf *b)
    `_sp_cls.cls_id == <class> ? (void)(gv_<cell> = 1) : (void)0`), written to
    b. 0, writing nothing, for a call that writes none. */
 int emit_vis_cell_write(Compiler *c, int id, Buf *b);
+/* Emit the C visibility-cell equality condition for global `g` == `vis`
+   (handling both boxed RK_BOXED and scalar global cells). */
+void emit_vis_cell_eq(Compiler *c, const LocalVar *g, int vis, Buf *b);
+/* For a UC_TOP call guarded by CallPlan.vis_cell, emit both its private and
+   protected refusal arms into `ref_priv` and `ref_prot` and return the cell
+   global; returns NULL (freeing any partially emitted buffers) when no guard
+   pair applies. */
+const LocalVar *emit_vis_cell_guard_pair(Compiler *c, int id, const CallPlan *pl, Buf *ref_priv, Buf *ref_prot);
 /* Emit runtime execution-order markers (sp_anc_mark) for dynamic ancestor replay
    when mixin statement `node` (or Class.new site `cls`) belongs to a guarded chain. */
 void emit_anc_dyn_mark(int node, Buf *b, int indent);

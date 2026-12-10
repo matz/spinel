@@ -2948,37 +2948,43 @@ int cplan_runs_before_def_node(Compiler *c, int id, int dn);
 /* Visibility decision helpers owned by call_plan (formerly in codegen_call.c). */
 int method_vis_for_caller(Compiler *c, int id, int vcid, const char *vnm);
 int cplan_builtin_reopen_vis_class(Compiler *c, int id, TyKind rt, const char *name);
+int cplan_object_reopen_builtin_owns(Compiler *c, int id, int own, const char *vnm);
+int cplan_class_value_builtin_answers(Compiler *c, const char *vnm, int is_class);
+int cplan_object_reopen_class_value_owns(Compiler *c, int id, int oci, const char *vnm, int any_class, int cls);
 
 typedef enum {
   CVR_NONE = 0,
   CVR_INSTANCE, /* refuse instance or top-level main call: vis, vcid, at_main */
   CVR_CMETHOD,  /* refuse class-method call: vis, vcid */
+  CVR_ROOT      /* refuse root/Object-reopening call: vis, mi, vcid, boxed, named, any_class, cname */
 } CplanVisRefusalKind;
 
 typedef struct {
   CplanVisRefusalKind kind;
   int         vis;
   int         vcid;
+  int         mi;        /* CVR_ROOT: closed root method scope id */
   int         at_main;
-  int         stamped;
   int         plain;
   int         vrecv;
-  int         try_object_reopen;
-  TyKind      vrt;
+  int         boxed;     /* CVR_ROOT: receiver class named at runtime */
+  int         named;     /* CVR_ROOT: cname already includes "class"/"module"/"main"/"nil" */
+  int         any_class; /* CVR_ROOT: poly receiver that may be BasicObject */
   const char *vnm;
+  const char *cname;     /* CVR_ROOT: static name or points into cvname */
+  char        cvname[256];
 } CplanVisRefusal;
 
-/* Phase 1 of call visibility refusal decision: checks call eligibility,
-   resolves receiver visibility class, handles self class-body calls, and
-   sets out->try_object_reopen when Object-reopening refusal applies.
-   Returns 1 if the caller should proceed (checking Object-reopening if
-   requested, then calling cplan_vis_refusal_finish), or 0 if out->kind
-   is already final (CVR_NONE or CVR_CMETHOD). */
-int  cplan_vis_refusal_begin(Compiler *c, int id, CplanVisRefusal *out);
-/* Phase 2 of call visibility refusal decision (after Object-reopening did
-   not refuse): fills out->kind (CVR_NONE, CVR_CMETHOD, or CVR_INSTANCE),
-   out->vis, out->vcid, and out->at_main. */
-void cplan_vis_refusal_finish(Compiler *c, int id, CplanVisRefusal *out);
+enum {
+  CVIS_GUARD      = 1 << 0, /* guard path (vis_cell or protected-self check) */
+  CVIS_SN_PENDING = 1 << 1, /* safe-navigation nil guard still pending */
+  CVIS_SKIP_ROOT  = 1 << 2  /* skip CVR_ROOT check (protected_self_closed) */
+};
+
+/* Settle call visibility refusal for call `id` into `out` in-place (do not
+   copy `out` by value when `out->kind == CVR_ROOT`, as `out->cname` may point
+   into `out->cvname`). */
+void cplan_call_vis(Compiler *c, int id, int flags, CplanVisRefusal *out);
 
 /* Is call id in a def's body: the nearest definition around it a def,
    not a class, module or `class << x` body (a block between them counts

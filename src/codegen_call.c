@@ -26997,218 +26997,19 @@ static void emit_vis_msg_boxed(int vis, const char *vnm, int tv, const char *arg
 }
 static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_override);
 static void emit_raise_placeholder(Compiler *c, int id, Buf *b);
-/* Does a reopened builtin class or module (`class Proc; def top`, `module
-   Comparable; def top`) other than own (the closed method's) answer vnm?
-   Its values reach it by paths (a Bignum, a Proc, an included module)
-   these checks do not follow, so the call is left as the dispatch reads
-   it. */
-static int object_reopen_builtin_owns(Compiler *c, int id, int own, const char *vnm) {
-  for (int k = 0; k < c->nclasses; k++) {
-    if (k == own || !c->classes[k].name) continue;
-    if (!class_is_builtin_reopen(c, k) && builtin_class_id(c->classes[k].name) == 0) continue;
-    if (call_target(c, id, k, vnm, CT_OWN, NULL) >= 0 || call_attr_target(c, id, k, vnm, CT_ATTR, NULL)) return 1;
-  }
-  return 0;
-}
-/* Does every class and module value answer `vnm` with a public method of
-   Module's (name, ancestors) before Object's? Only a name CRuby's Module
-   has public (a Class-only one such as new or subclasses is not a
-   module's), that the call paths know, and that the program leaves alone
-   on a reopened Class or Module (private :name, undef_method, its own
-   def). With is_class, the value is known to be a class (not a module),
-   so a public method of Class's (superclass, new, allocate) answers too. */
-static int class_value_builtin_answers(Compiler *c, const char *vnm, int is_class) {
-  if (core_method_vis(is_class ? "Class" : "Module", vnm, 1, NULL) != 1) return 0;
-  /* (of Class's own, only those the class-value paths answer: a typed
-     receiver's superclass, subclasses, allocate and new) */
-  if (core_method_vis("Module", vnm, 1, NULL) != 1 && !sp_streq(vnm, "superclass") && !sp_streq(vnm, "subclasses") &&
-      !sp_streq(vnm, "allocate") && !sp_streq(vnm, "new")) return 0;
-  if (!builtin_instance_method_known("Class", vnm) && !builtin_instance_method_known("Module", vnm)) return 0;
-  /* a `class Class` reopening is registered as the module Class__reopen */
-  int cm[] = { comp_core_class(c, CORE_CLASS_REOPEN), comp_builtin_class_named(c, "Module") };
-  for (int i = 0; i < 2; i++) {
-    int k = cm[i];
-    if (k < 0) continue;
-    const ClassInfo *ki = &c->classes[k];
-    for (int j = 0; j < ki->nvis; j++) if (sp_streq(ki->vis_names[j], vnm)) return 0;
-    for (int j = 0; j < ki->nundefs; j++) if (sp_streq(ki->undefs[j], vnm)) return 0;
-    if (comp_method_in_class(c, k, vnm) >= 0 || comp_cmethod_in_class(c, k, vnm) >= 0) return 0;
-  }
-  return 1;
-}
-/* Is m a reopened Class or Module, or does one include or prepend module
-   m (also through another module)? A module value (only_module) is not a Class:
-   only Module's mixins count for it. */
-static int class_or_module_reopen_mixes(Compiler *c, int m, int only_module) {
-  int cm[] = { comp_builtin_class_named(c, "Module"), comp_core_class(c, CORE_CLASS_REOPEN) };
-  for (int i = 0; i < (only_module ? 1 : 2); i++) {
-    int k = cm[i];
-    if (k < 0 || k >= c->nclasses) continue;
-    if (k == m) return 1;   /* (the reopening's own method) */
-    const ClassInfo *ki = &c->classes[k];
-    for (int j = 0; j < ki->nincluded_mods; j++) if (comp_mixes_in(c, ki->included_mods[j], m, 0)) return 1;
-    for (int j = 0; j < ki->nprepended_mods; j++) if (comp_mixes_in(c, ki->prepended_mods[j], m, 0)) return 1;
-  }
-  return 0;
-}
-/* Can a class or module value answer vnm below Object: a class method of
-   that name (any_class: of any class), a `class << self` accessor (the
-   plan's, cplan_sg_accessor: of any class, or of one known class cls), a
-   module's instance method (an `extend` gives it; for one known class cls,
-   a module cls extends), or a reopened Class or Module's? (cls: -1 for
-   none; -2 for a builtin class, -3 for a builtin module, the program does
-   not reopen) */
-static int object_reopen_class_value_owns(Compiler *c, int id, int oci, const char *vnm, int any_class, int cls) {
-  char slot[256];
-  if (cls >= 0 && cplan_sg_accessor(c, id, cls, vnm, slot, sizeof slot) != CP_SG_NONE) return 1;
-  for (int k = 0; k < c->nclasses; k++) {
-    if (k == oci) continue;
-    if (any_class && (call_target(c, id, k, vnm, CT_CMETHOD, NULL) >= 0 ||
-                      cplan_sg_accessor(c, id, k, vnm, slot, sizeof slot) != CP_SG_NONE)) return 1;
-    const char *kn = c->classes[k].name;
-    int class_reopen = kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module"));
-    if ((comp_class_is_module(c, &c->classes[k]) || class_reopen) &&
-        call_target(c, id, k, vnm, CT_OWN, NULL) >= 0) {
-      /* for one known class, a module counts when that class extends it */
-      if (!any_class && !class_reopen && cls >= 0 && !comp_class_singleton_has_module(c, cls, k)) continue;
-      /* for a builtin class or module the program does not reopen (cls -2
-         or -3), which nothing can extend: a module counts when a reopened
-         Class or Module mixes it in (only Module for a module), or, for a
-         class, when Object extends it */
-      if (!any_class && !class_reopen && cls <= -2 && !class_or_module_reopen_mixes(c, k, cls == -3) &&
-          !(cls == -2 && oci >= 0 && comp_class_singleton_has_module(c, oci, k))) continue;
-      return 1;
-    }
-  }
-  return 0;
-}
-/* A module's ffi_func or native function of `name` is its singleton method
-   (`M.name`): an explicit-receiver call reaches it, not Object's private
-   top-level def of the same name. */
-static int module_ffi_or_native_owns(Compiler *c, int ci, const char *name) {
-  const char *mod = c->classes[ci].name;
-  if (!mod || !name) return 0;
-  for (int i = 0; i < c->n_ffi_funcs; i++)
-    if (sp_streq(c->ffi_funcs[i].mod, mod) && sp_streq(c->ffi_funcs[i].name, name)) return 1;
-  return c->n_native_funcs > 0 && comp_native_find(c, mod, name) >= 0;
-}
-
-/* A private (or protected) method of the program's at the roots, a
-   top-level def's or an Object, Kernel, Numeric or BasicObject reopening's
-   (cplan_root_closed), called with an explicit receiver whose own class
-   does not define the name: the call is refused as CRuby refuses it, with
-   the receiver's class in the message (`5.foo` after `class Object; def
-   foo; private :foo; end`, or after a top-level `def foo`). A boxed
-   receiver, nil, true and false, and one that may be nil, name themselves
-   at run time. */
-static int emit_object_reopen_vis_refusal(Compiler *c, int id, int vrecv, TyKind vrt, int vcid,
-                                          const char *vnm, int stamped, int guard, Buf *b) {
-  int oci = comp_core_class(c, CORE_OBJECT), vis = SP_VIS_PUBLIC, mi = guard ? cplan_guard_closed(c, id, &vis) : cplan_root_closed(c, id, &vis);
-  if (mi < 0) return 0;
-  /* `x&.public_send(:top)` may hold nil, which it never calls on; `x&.top`
-     raises past its nil guard */
-  if ((stamped && nt_safe_nav(c->nt, id)) || sn_guard_pending(c, id)) return 0;
-  /* (the closed method's own class is no other reopening: a top-level
-     def's is Object) */
-  int own = c->scopes[mi].class_id >= 0 ? c->scopes[mi].class_id : oci;
-  if (vcid != oci && !(vcid >= 0 && !class_is_builtin_reopen(c, vcid)) && object_reopen_builtin_owns(c, id, own, vnm)) return 0;
-  const char *cname = NULL;
-  char cvname[256];
-  /* boxed: the raise names the receiver at run time; any_class: the value
-     may be of any class, BasicObject's too */
-  int boxed = 0, named = 0, any_class = 0;
-  Repr rr = repr_of(c, vrecv);
-  /* main is named as main, in the top-level statements only (a top-level
-     def runs on any self through send) */
-  Scope *ms = comp_scope_of(c, id);
-  int at_main = nt_kind(c->nt, vrecv) == NK_SelfNode && self_is_main(c, id) && ms && ms->def_node < 0;
-  if (at_main) { cname = "main"; named = 1; }
-  else if (vrt == TY_CLASS) {
-    /* a class value, named as `class K` / `module M`: only one known here
-       whose class methods do not answer the name */
-    int ci = class_recv_static_ci(c, vrecv);
-    if (ci < 0) ci = self_class_static_ci(c, vrecv);
-    /* self in a class method is its class (a subclass's too, which then
-       has to lack the class method as well) */
-    if (ci < 0 && nt_kind(c->nt, vrecv) == NK_SelfNode && ms && ms->is_cmethod) {
-      ci = ms->class_id;
-      for (int k = 0; ci >= 0 && k < c->nclasses; k++)
-        if (k != ci && is_descendant(c, k, ci) && call_target(c, id, k, vnm, CT_CMETHOD, NULL) >= 0) return 0;
-    }
-    /* a builtin class or module the program does not reopen, named by a
-       constant (`Integer.top`): refused unless CRuby's class or module
-       answers the name as a value (File.join), the builtin tables or its
-       class chain have it, or a class value of the program answers it */
-    NodeKind vk = nt_kind(c->nt, vrecv);
-    const char *bn = ci < 0 ? const_recv_builtin_name(c, vrecv) : NULL;
-    if (!bn && ci < 0 && (vk == NK_ConstantReadNode || (vk == NK_ConstantPathNode && nt_ref(c->nt, vrecv, "parent") < 0)))
-      bn = nt_str(c->nt, vrecv, "name");
-    int bid = bn ? builtin_class_id(bn) : 0;
-    if (bid && comp_builtin_class_named(c, bn) < 0) {
-      int mod = is_builtin_module_name(bn);
-      if (cplan_class_value_answers(c, id, vrecv, vnm) || class_value_builtin_answers(c, vnm, !mod) ||
-          object_reopen_class_value_owns(c, id, oci, vnm, 0, mod ? -3 : -2)) return 0;
-      snprintf(cvname, sizeof cvname, "%s %s", mod ? "module" : "class", bn);
-      cname = cvname; named = 1;
-    }
-    else if (ci < 0 || ci >= c->nclasses) return 0;
-    /* (a reopened builtin class or module answers its builtin singleton
-       methods ahead of Object's: `class Time; def foo; end` leaves Time.now
-       Time's, beside a top-level `def now`) */
-    else if (call_target(c, id, ci, vnm, CT_CMETHOD, NULL) >= 0 || object_reopen_class_value_owns(c, id, oci, vnm, 0, ci) ||
-             module_ffi_or_native_owns(c, ci, vnm) || (c->classes[ci].is_builtin_const && cplan_class_value_answers(c, id, vrecv, vnm)))
-      return 0;
-    else {
-    /* a class value answers Class's and Module's public methods (K.name)
-       before Object's */
-    if (class_value_builtin_answers(c, vnm, !comp_class_is_module(c, &c->classes[ci]))) return 0;
-    snprintf(cvname, sizeof cvname, "%s %s", comp_class_is_module(c, &c->classes[ci]) ? "module" : "class",
-             class_ruby_name(c, ci) ? class_ruby_name(c, ci) : c->classes[ci].name);
-    cname = cvname; named = 1;
-    }
-  }
-  else if (vcid >= 0) {
-    /* (the plan asked the value's class and its subclasses; a reopened
-       NilClass's, TrueClass's or FalseClass's value, and one that may be
-       nil, is named at run time) */
-    if (vcid == oci && !stamped) return 0;
-    cname = class_ruby_name(c, vcid) ? class_ruby_name(c, vcid) : c->classes[vcid].name;
-    boxed = rr.may_nil || is_immediate_class_name(cname);
-  }
-  else if (vrt == TY_POLY) {
-    /* only when no class of the program answers the name itself; else the
-       dispatch's precheck asks the value's class (emit_poly_vis_precheck) */
-    for (int k = 0; k < c->nclasses; k++)
-      if (k != oci && (comp_class_is_module(c, &c->classes[k]) ? call_target(c, id, k, vnm, CT_OWN, NULL) >= 0
-                                                               : cplan_class_answers_ahead_of_object(c, id, k, vnm))) return 0;
-    if (object_reopen_class_value_owns(c, id, oci, vnm, 1, -1)) return 0;
-    /* a class value answers Class's or Module's public method: the
-       dispatch's precheck lets only those values through */
-    if (class_value_builtin_answers(c, vnm, 1) && poly_class_reflect_arm(c, id, vnm, NULL)) return 0;
-    /* a value whose own builtin class answers the name ahead of Object:
-       the dispatch's precheck asks it at run time */
-    if (emit_owner_class_test(c, vrecv, vnm, 0, 1, NULL)) return 0;
-    boxed = any_class = 1;
-  }
-  else {
-    /* (the plan's lookup passed the builtin class's own methods and its
-       reopening's) the value's builtin class, by its name; nil, true and
-       false, and a value that may be nil, are named at run time */
-    cname = builtin_class_of_type(rr.as_ty);
-    boxed = rr.may_nil || (cname ? is_immediate_class_name(cname) : rr.kind == RK_SCALAR);
-    if (!cname && !boxed) return 0;
-  }
-  /* (nil itself is named as nil) */
-  if (boxed && rr.as_ty == TY_NIL) { cname = "nil"; named = 1; boxed = 0; }
+/* Emit the root/Object-reopening visibility refusal decided by cplan_call_vis
+   (CVR_ROOT). */
+static void emit_root_vis_refusal(Compiler *c, int id, const CplanVisRefusal *vr, int guard, Buf *b) {
+  int vis = vr->vis, vrecv = vr->vrecv, vcid = vr->vcid, mi = vr->mi;
+  int boxed = vr->boxed, named = vr->named, any_class = vr->any_class;
+  const char *vnm = vr->vnm, *cname = vr->cname;
   const char *kind = vis == SP_VIS_PRIVATE ? "private" : "protected";
   const NodeTable *nt = c->nt;
   /* The receiver, then the arguments in source order and the `&expr`
      (emit_raise_operands), run ahead of the raise (each one's prelude in
      front of it) as statements of its message argument, which stages the
      receiver and the positional arguments on the exception (#receiver,
-     #args), as the missing method's raise does (emit_missing_raise): the
-     text leads with the raise, which is how a slot knows it diverges, and
-     stands for the call's value. */
+     #args), as the missing method's raise does (emit_missing_raise). */
   int vac = 0; const int *vav = call_args(nt, id, &vac);
   int staged = !nt_argv_has(nt, vav, vac, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING);
   int tv = ++g_tmp, t0 = g_tmp + 1;
@@ -27269,7 +27070,14 @@ static int emit_object_reopen_vis_refusal(Compiler *c, int id, int vrecv, TyKind
   free(args.p);
   buf_puts(b, "; }))");
   emit_raise_placeholder(c, id, b);
-  return 1;
+}
+
+/* See codegen_call_arms.h. */
+void emit_vis_cell_eq(Compiler *c, const LocalVar *g, int vis, Buf *b) {
+  if (repr_slot_kind(c, g) == RK_BOXED)
+    buf_printf(b, "sp_poly_eq(gv_%s, sp_box_int(%dLL))", g->name, vis);
+  else
+    buf_printf(b, "gv_%s == %dLL", g->name, vis);
 }
 /* Is receiver r self: `self`, or the `__self` parameter that stands for it
    in a scalar reopening copy? */
@@ -27300,23 +27108,28 @@ int emit_vis_refusal(Compiler *c, int id, Buf *b) {
 int emit_vis_refusal_guard(Compiler *c, int id, Buf *b) {
   return emit_vis_refusal_x(c, id, b, 1, -1);
 }
-int emit_vis_refusal_guard_vis(Compiler *c, int id, int vis, Buf *b) {
+static int emit_vis_refusal_guard_vis(Compiler *c, int id, int vis, Buf *b) {
   return emit_vis_refusal_x(c, id, b, 1, vis);
+}
+/* See codegen_call_arms.h. */
+const LocalVar *emit_vis_cell_guard_pair(Compiler *c, int id, const CallPlan *pl, Buf *ref_priv, Buf *ref_prot) {
+  if (!pl || pl->via != UC_TOP || !pl->vis_cell) return NULL;
+  const LocalVar *g = cplan_vis_cell_var(c, pl);
+  if (!g) return NULL;
+  if (emit_vis_refusal_guard_vis(c, id, SP_VIS_PRIVATE, ref_priv) &&
+      emit_vis_refusal_guard_vis(c, id, SP_VIS_PROTECTED, ref_prot))
+    return g;
+  free(ref_priv->p); ref_priv->p = NULL; ref_priv->len = ref_priv->cap = 0;
+  free(ref_prot->p); ref_prot->p = NULL; ref_prot->len = ref_prot->cap = 0;
+  return NULL;
 }
 static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_override) {
   const NodeTable *nt = c->nt;
   CplanVisRefusal vr;
-  if (cplan_vis_refusal_begin(c, id, &vr)) {
-    if (vr.try_object_reopen &&
-        emit_object_reopen_vis_refusal(c, id, vr.vrecv, vr.vrt, vr.vcid, vr.vnm, vr.stamped, guard, b))
-      return 1;
-    cplan_vis_refusal_finish(c, id, &vr);
-    if (!guard && vr.kind == CVR_INSTANCE && vr.at_main) {
-      CallPlan vp = cplan_user(c, id);
-      if (vp.vis_cell && cplan_vis_cell_var(c, &vp)) return 0;
-    }
-  }
+  int vflags = (guard ? CVIS_GUARD : 0) | (sn_guard_pending(c, id) ? CVIS_SN_PENDING : 0);
+  cplan_call_vis(c, id, vflags, &vr);
   if (vr.kind == CVR_NONE) return 0;
+  if (vr.kind == CVR_ROOT) { emit_root_vis_refusal(c, id, &vr, guard, b); return 1; }
   if (vis_override >= 0) vr.vis = vis_override;
   if (vr.kind == CVR_CMETHOD) return emit_cmethod_vis_refusal(c, id, vr.vcid, vr.vis, vr.vnm, b);
   int vrecv = vr.vrecv, vcid = vr.vcid, at_main = vr.at_main, vis = vr.vis;
@@ -27458,7 +27271,7 @@ int dedit_vis_name_closed(Compiler *c, const char *nm) { return vis_name_may_ref
    top`, where class D's own public top answers for D's instances only).
    The value's class is the dispatch key the call's switch reads, so an
    Array subclass and a reopened String are known as the arms know them.
-   The typed form is emit_object_reopen_vis_refusal. A reopened builtin
+   The typed form is cplan_call_vis / emit_root_vis_refusal. A reopened builtin
    module that answers the name (Comparable) leaves the call to the
    dispatch. */
 static void emit_object_reopen_vis_precheck(Compiler *c, int id, int tv, const char *vnm, Buf *b) {
@@ -27469,7 +27282,7 @@ static void emit_object_reopen_vis_precheck(Compiler *c, int id, int tv, const c
   /* when a reopened builtin answers the name, only the program's own
      classes that do not are refused, by name (a positive list); else every
      class but those that answer it (a negative list) */
-  int positive = object_reopen_builtin_owns(c, id, c->scopes[mi].class_id >= 0 ? c->scopes[mi].class_id : oci, vnm);
+  int positive = cplan_object_reopen_builtin_owns(c, id, c->scopes[mi].class_id >= 0 ? c->scopes[mi].class_id : oci, vnm);
   for (int k = 0; k < c->nclasses; k++) {
     if (k == oci || comp_class_is_module(c, &c->classes[k])) continue;
     int owns = cplan_class_answers_ahead_of_object(c, id, k, vnm);
@@ -27497,8 +27310,8 @@ static void emit_object_reopen_vis_precheck(Compiler *c, int id, int tv, const c
   int obj_cmeth = call_target(c, id, oci, vnm, CT_CMETHOD, NULL) >= 0;
   /* and Class's and Module's own public methods (name, ancestors) answer
      every class value before Object's */
-  int cls_builtin = class_value_builtin_answers(c, vnm, 0);
-  if (obj_cmeth || cls_builtin || object_reopen_class_value_owns(c, id, oci, vnm, 1, -1)) {
+  int cls_builtin = cplan_class_value_builtin_answers(c, vnm, 0);
+  if (obj_cmeth || cls_builtin || cplan_object_reopen_class_value_owns(c, id, oci, vnm, 1, -1)) {
     Buf cv; memset(&cv, 0, sizeof cv);
     /* (a module Object extends answers every class value, as does a
        reopened Class or Module, which the per-class rule counts) */
@@ -27506,12 +27319,12 @@ static void emit_object_reopen_vis_precheck(Compiler *c, int id, int tv, const c
     for (int m = 0; m < c->nclasses && !every; m++)
       every = m != oci && comp_class_is_module(c, &c->classes[m]) && call_target(c, id, m, vnm, CT_OWN, NULL) >= 0 &&
               comp_class_singleton_has_module(c, oci, m);
-    /* the rule the typed receiver's refusal asks (emit_object_reopen_vis_refusal) */
+    /* the rule the typed receiver's refusal asks (cplan_call_vis) */
     char tvn[24], key[64]; snprintf(tvn, sizeof tvn, "_t%d", tv);
     class_value_key(c, -1, tvn, key, sizeof key);
     for (int k = 0; k < c->nclasses && !every; k++)
       if (k != oci && (call_target(c, id, k, vnm, CT_CMETHOD, NULL) >= 0 ||
-                       object_reopen_class_value_owns(c, id, oci, vnm, 0, k)))
+                       cplan_object_reopen_class_value_owns(c, id, oci, vnm, 0, k)))
         buf_printf(&cv, " || %s == %d", key, k);
     if (every) buf_printf(b, " && _t%d.tag != SP_TAG_CLASS", tv);
     /* a builtin class value (Integer, a name-boxed one) passes only when
@@ -27526,8 +27339,8 @@ static void emit_object_reopen_vis_precheck(Compiler *c, int id, int tv, const c
      that is a class, not a module. (Not when a program's module or class
      method has the name too: the dispatch then has no arm for Class's own
      method.) */
-  if (!obj_cmeth && !cls_builtin && class_value_builtin_answers(c, vnm, 1) &&
-      poly_class_reflect_arm(c, id, vnm, NULL) && !object_reopen_class_value_owns(c, id, oci, vnm, 1, -1))
+  if (!obj_cmeth && !cls_builtin && cplan_class_value_builtin_answers(c, vnm, 1) &&
+      poly_class_reflect_arm(c, id, vnm, NULL) && !cplan_object_reopen_class_value_owns(c, id, oci, vnm, 1, -1))
     buf_printf(b, " && !(_t%d.tag == SP_TAG_CLASS && !sp_class_is_module_val(sp_unbox_class(_t%d)))", tv, tv);
   /* `x&.public_send(:top)` never calls on nil */
   if (nt_safe_nav(c->nt, id)) buf_printf(b, " && _t%d.tag != SP_TAG_NIL", tv);
@@ -27603,10 +27416,9 @@ static int protected_self_closed(Compiler *c, int id, Buf *cond, Buf *closed, Bu
   if (sn_guard_pending(c, id)) return 0;
   CplanVisRefusal vr;
   int sv_pd1 = g_prot_declared; g_prot_declared = id;
-  int ok = cplan_vis_refusal_begin(c, id, &vr);
-  if (ok) cplan_vis_refusal_finish(c, id, &vr);
+  cplan_call_vis(c, id, CVIS_GUARD | CVIS_SKIP_ROOT, &vr);
   g_prot_declared = sv_pd1;
-  if (!ok || vr.kind != CVR_INSTANCE || vr.vis != SP_VIS_PROTECTED || !vr.plain || vr.at_main) return 0;
+  if (vr.kind != CVR_INSTANCE || vr.vis != SP_VIS_PROTECTED || !vr.plain || vr.at_main) return 0;
   int owner = -1;
   if (cplan_method_vis(c, id, vr.vcid, vr.vnm, 0, &owner) != SP_VIS_PROTECTED) return 0;
   if (!protected_self_cond(c, id, owner, vr.vcid, cond)) return 0;
@@ -29452,7 +29264,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
              takes the builtin's answer, which that arm's re-entry gives a
              Class value too */
           else if (eb2.p && eb2.p[0] &&
-                   ((cplan_cls_value_arm(c, id) && class_value_builtin_answers(c, nm, 0)) ||
+                   ((cplan_cls_value_arm(c, id) && cplan_class_value_builtin_answers(c, nm, 0)) ||
                     (argc == 0 && nt_ref(nt, id, "block") < 0 && g_gen_cls_answers &&
                      is_record_block_self_cmethod(nm))))
             snprintf(cls_raise, sizeof cls_raise, "%s", "");

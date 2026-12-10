@@ -32145,6 +32145,62 @@ static int ts_tests_class(const NodeTable *nt, int root, const char *pn, int *co
    `= nil` default is keyed TY_NIL. */
 int nullable_int_value(Compiler *c, int v);
 static int arg_reads_nil_default_param(Compiler *c, int a);
+/* Can the value v be nil: a nil leaf of it (an if's or a ternary's arm,
+   the last statement of a body, either side of && or ||), or a value the
+   analysis already says may hold one? Conservative: a leaf it does not
+   know says yes only through nullable_int_value. */
+static int ts_value_may_nil(Compiler *c, int v, int depth) {
+  const NodeTable *nt = c->nt;
+  if (v < 0) return 1;   /* (an if with no else answers nil) */
+  if (depth > 8) return 1;
+  switch (nt_kind(nt, v)) {
+  case NK_NilNode: return 1;
+  case NK_IntegerNode: case NK_FloatNode: return 0;
+  case NK_IfNode: case NK_UnlessNode: {
+    int st = nt_ref(nt, v, "statements"), el = nt_ref(nt, v, nt_kind(nt, v) == NK_IfNode ? "subsequent" : "else_clause");
+    if (el < 0 && nt_kind(nt, v) == NK_IfNode) el = nt_ref(nt, v, "else_clause");
+    return ts_value_may_nil(c, st, depth + 1) || ts_value_may_nil(c, el, depth + 1);
+  }
+  case NK_ElseNode: return ts_value_may_nil(c, nt_ref(nt, v, "statements"), depth + 1);
+  case NK_StatementsNode: case NK_ParenthesesNode: case NK_BeginNode: {
+    int body = nt_kind(nt, v) == NK_StatementsNode ? v : nt_ref(nt, v, nt_kind(nt, v) == NK_BeginNode ? "statements" : "body");
+    if (body < 0) return 1;
+    if (nt_kind(nt, body) != NK_StatementsNode) return ts_value_may_nil(c, body, depth + 1);
+    int n = 0; const int *b = nt_arr(nt, body, "body", &n);
+    return n == 0 || ts_value_may_nil(c, b[n - 1], depth + 1);
+  }
+  case NK_AndNode: case NK_OrNode:
+    return ts_value_may_nil(c, nt_ref(nt, v, "left"), depth + 1) || ts_value_may_nil(c, nt_ref(nt, v, "right"), depth + 1);
+  default:
+    return nullable_int_value(c, v);
+  }
+}
+/* Can the argument a, an Integer or Float by its settled type, hold nil at
+   run time? A local is asked of each of its writes, and of its flags. */
+static int ts_arg_may_nil(Compiler *c, int a) {
+  const NodeTable *nt = c->nt;
+  if (nullable_int_value(c, a) || arg_reads_nil_default_param(c, a)) return 1;
+  if (nt_kind(nt, a) != NK_LocalVariableReadNode) return ts_value_may_nil(c, a, 0);
+  const char *nm = nt_str(nt, a, "name");
+  Scope *s = comp_scope_of(c, a);
+  LocalVar *lv = s && nm ? scope_local(s, nm) : NULL;
+  if (!lv || lv->nullable_int || lv->box_nullable || lv->nil_passed || lv->or_written || lv->maybe_unset) return 1;
+  if (lv->is_param) return 0;   /* (a parameter's nil is arg_reads_nil_default_param's or the flags') */
+  int writes = 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    if (comp_scope_of(c, w) != s || !sp_streq(nt_str(nt, w, "name"), nm)) continue;
+    writes++;
+    if (ts_value_may_nil(c, nt_ref(nt, w, "value"), 0)) return 1;
+  }
+  /* (any other kind of write -- a multiple assignment, an op-write, a block
+     parameter of that name -- is not looked through) */
+  static const NodeKind other[] = { NK_LocalVariableTargetNode, NK_LocalVariableOperatorWriteNode,
+                                    NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode };
+  for (int k = 0; k < 4; k++)
+    NT_FOREACH_KIND(nt, other[k], w)
+      if (comp_scope_of(c, w) == s && sp_streq(nt_str(nt, w, "name"), nm)) return 1;
+  return writes == 0;
+}
 static TyKind ts_site_type(Compiler *c, int id, const Scope *s, int pi) {
   const NodeTable *nt = c->nt;
   int an; const int *av = nt_call_args(nt, id, &an);
@@ -32162,7 +32218,7 @@ static TyKind ts_site_type(Compiler *c, int id, const Scope *s, int pi) {
      is decided only after the rounds (the nil facts), so a String is no
      key; a Symbol and a Range that may be nil are boxed, never typed. */
   case TY_INT: case TY_FLOAT:
-    return nullable_int_value(c, av[pi]) || arg_reads_nil_default_param(c, av[pi]) ? TY_UNKNOWN : t;
+    return ts_arg_may_nil(c, av[pi]) ? TY_UNKNOWN : t;
   case TY_SYMBOL: case TY_NIL: case TY_BOOL:
   case TY_RANGE: case TY_FLOAT_RANGE: case TY_STR_RANGE:
     return t;

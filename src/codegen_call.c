@@ -15042,9 +15042,11 @@ int ctor_block_splices(Compiler *c, int id) {
   return 0;
 }
 
-/* Can a Class-value `new` dispatch take this call's block? Each arm hands
-   it to its class's `&blk` (emit_ctor_block_slot); a yielding initialize
-   has no such slot, and takes a literal spliced into its arm. */
+/* Does class ci's arm of a Class-value `new` dispatch refuse this call's block? Each arm hands it to its class's
+   `&blk` (emit_ctor_block_slot); a yielding initialize has no such slot, and takes a literal spliced into its arm or,
+   as a proc, its proc form. One with neither cannot take the block the call passes: its arm raises (the other
+   classes' arms stand: a class the receiver could be, whose initialize yields, once declined the whole dispatch,
+   and a program beside an instance method `new` read nil for the object). */
 /* Does class ci's yielding initialize take this call's block as a proc?
    A `&pr` (not a literal the arm splices) and a proc-form clone. */
 static int ctor_block_by_proc(Compiler *c, int id, int ci) {
@@ -15052,16 +15054,17 @@ static int ctor_block_by_proc(Compiler *c, int id, int ci) {
   return blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && ctor_init_proc_form(c, ci) >= 0;
 }
 
-int ctor_block_dispatchable(Compiler *c, int id) {
-  if (nt_ref(c->nt, id, "block") < 0 || ctor_block_spliceable(c, id)) return 1;
-  for (int k = 0; k < c->nclasses; k++) {
-    /* (only a class the call can construct: a module's initialize, or one
-       of a class this receiver is never, has no arm of this dispatch) */
-    if (comp_class_is_module(c, &c->classes[k]) || !dynamic_new_may_reach(c, id, k)) continue;
-    int im = cplan_new_arm_initialize(c, id, k);
-    if (im >= 0 && c->scopes[im].yields && !ctor_block_by_proc(c, id, k)) return 0;
-  }
-  return 1;
+int ctor_block_arm_refused(Compiler *c, int id, int ci) {
+  int blk = nt_ref(c->nt, id, "block");
+  if (blk < 0 || ctor_block_spliceable(c, id)) return 0;
+  /* (`&nil` passes no block, as ctor_block_inline_entry reads it) */
+  if (nt_kind(c->nt, blk) == NK_BlockArgumentNode && nt_ref(c->nt, blk, "expression") >= 0 &&
+      nt_kind(c->nt, nt_ref(c->nt, blk, "expression")) == NK_NilNode) return 0;
+  if (comp_class_is_module(c, &c->classes[ci])) return 0;
+  /* (a class whose own `self.new` the call reaches takes the block there: its arm is the user dispatch's) */
+  if (cplan_user_new(c, id, ci) >= 0) return 0;
+  int im = cplan_new_arm_initialize(c, id, ci);
+  return im >= 0 && c->scopes[im].yields && !ctor_block_by_proc(c, id, ci);
 }
 
 /* The trailing block slot of a class's constructor: an initialize that keeps
@@ -15880,6 +15883,8 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
     if (is_builtin_reopen(c->classes[ci].name) || c->classes[ci].is_native_class) continue;
     if (only && !only[ci]) continue;
     if (emit_new_vis_arm(c, id, ci, 1, b)) continue;
+    /* (a class whose yielding initialize cannot take the block: its arm raises, as the positional form's does) */
+    if (ctor_block_arm_refused(c, id, ci)) { ctor_block_refused_arm(c, id, ci, b); continue; }
     if (emit_user_new_arm(c, id, ci, argc, NULL, 0, rt2, kv, b)) continue;
     if (!class_has_ctor(&c->classes[ci])) continue;
     /* the initialize the plan answers at the site: none before the class

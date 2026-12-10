@@ -2487,7 +2487,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     /* a block goes to each class's `&blk`; a yielding initialize has none,
        and takes a literal spliced into its arm -- this one, or the one a
        yielding method forwarding its own block inlines with (codegen's
-       ctor_block_dispatchable) */
+       ctor_block_arm_refused) */
     int blk = nt_ref(nt, id, "block");
     int blk_ok = blk < 0 || nt_kind(nt, blk) == NK_BlockNode;
     if (!blk_ok && nt_kind(nt, blk) == NK_BlockArgumentNode) {

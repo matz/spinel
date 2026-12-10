@@ -1098,6 +1098,10 @@ static void cr_live_reach_as(CrLive *lv, int t, int bound) {
   }
   sc->reachable = 1; comp_touch_scope(sc->idx);
   lv->queue[(*lv->qtail)++] = t;
+  /* (the method a define_singleton_method in it makes that replaces it, which it runs from its start once its class
+     has run that call, cplan_dsm_memo: no call names it) */
+  int m = sc->is_cmethod ? dsm_memo_companion(c, t) : -1;
+  if (m >= 0 && cplan_dsm_memo(c, c->scopes[m].def_node)) cr_live_reach_as(lv, m, 1);
 }
 static void cr_live_reach(CrLive *lv, int t) { cr_live_reach_as(lv, t, 0); }
 

@@ -16384,6 +16384,89 @@ int cplan_env_per_class_ok(Compiler *c, int id) {
   }
   return 1;
 }
+/* Is definer call id one that replaces the module method it stands in (dsm_memo_form), in a copy an extend made on a
+   class's singleton, where each class keeps the environment of its own run (env_per_class) and the method's copy runs
+   the block's method from its start once the class, or the nearest superclass, has stored one (emit_method)? Only
+   where every copy of the def is on a class's singleton (or the module's own, which no object runs: an include would
+   copy it onto an instance), the block closes over the def's locals (the environment tells a class that has run
+   it), no other class method of the name stands on any class side, the program lists no singleton methods
+   (which would hold the name after the run), it defines no define_singleton_method or singleton_method_added
+   of its own (which the run would call), and no class with a copy has classes made from it at run time (cplan_rt_family,
+   cplan_class_copy_unsure: those of one site, or a copy, would share one environment) */
+/* ...does the program list a receiver's own methods (`methods(false)`), which leaves out an extend's copy and would
+   hold the name once the run defines it */
+static int cplan_own_methods_listed(Compiler *c) {
+  for (int id = an_calls_named_first(c, "methods"); id >= 0; id = an_calls_named_next(id)) {
+    int ac = 0;
+    nt_call_args(c->nt, id, &ac);
+    if (ac > 0) return 1;
+  }
+  return 0;
+}
+/* ...may a `dup` or `clone` in the program copy a class: one on a receiver the analysis types a Class value (a
+   constant naming one too). A copy keeps the class's per-class environment, where CRuby's has its own */
+static int cplan_class_copy_unsure(Compiler *c) {
+  static const char *const nms[] = { "dup", "clone" };
+  for (int k = 0; k < 2; k++)
+    for (int id = an_calls_named_first(c, nms[k]); id >= 0; id = an_calls_named_next(id)) {
+      int rv = nt_ref(c->nt, id, "receiver");
+      TyKind t = rv >= 0 ? infer_type(c, rv) : TY_UNKNOWN;
+      /* (a box holding a class copies to the same class in general, which this form does not make worse) */
+      if (rv >= 0 && t == TY_CLASS) return 1;
+    }
+  return 0;
+}
+int cplan_dsm_memo(Compiler *c, int id) {
+  static Compiler *mc; static int mn_scopes = -1, mcap = 0; static signed char *memo = NULL;
+  if (mc != c || mn_scopes != c->nscopes) { mc = c; mn_scopes = c->nscopes; if (memo) memset(memo, 0, (size_t)mcap); }
+  if (id < 0) return 0;
+  if (id >= mcap) {
+    int n = id + 1 > 2 * mcap ? id + 1 : 2 * mcap;
+    memo = sp_xrealloc(memo, (size_t)n);
+    memset(memo + mcap, 0, (size_t)(n - mcap));
+    mcap = n;
+  }
+  /* (a reader may come with send lowering after the answer is kept, and a receiver's type with the fixpoint: asked
+     each time) */
+  if (an_calls_named_first(c, "singleton_methods") >= 0 || an_calls_named_first(c, "singleton_method") >= 0 ||
+      cplan_class_copy_unsure(c) || cplan_own_methods_listed(c))
+    return 0;
+  if (memo[id]) return memo[id] > 0;
+  const NodeTable *nt = c->nt;
+  const Scope *hs = nt_kind(nt, id) == NK_CallNode ? comp_scope_of(c, id) : NULL;
+  int si = hs ? (int)(hs - c->scopes) : -1, ok = si > 0 && dsm_memo_call(c, si) == id;
+  int d = ok ? hs->def_node : -1, blk = ok ? nt_ref(nt, id, "block") : -1;
+  const char *nm = ok ? nt_str(nt, d, "name") : NULL;
+  static const NodeKind sk[] = { NK_SuperNode, NK_ForwardingSuperNode };
+  /* (a super in the block, which CRuby starts past the class's singleton, at the module's method) */
+  ok = ok && nm && an_block_captures(nt, blk, 0) && !nt_subtree_has_any_kind(nt, blk, sk, 2);
+  /* (a name the program may remove or undefine, which the stored environment would outlive, or one a class side
+     makes private or protected, whose copy keeps that visibility while the block's method is public: any class's
+     own declaration) */
+  ok = ok && nm && !cplan_name_removed(c, nm);
+  for (int k = 0; ok && k < c->nclasses; k++)
+    for (int i = 0; ok && i < c->classes[k].ncm_vis; i++)
+      if (sp_streq(c->classes[k].cm_vis_names[i], nm) && c->classes[k].cm_vis_kinds[i] != SP_VIS_PUBLIC) ok = 0;
+  for (int t = 1; ok && t < c->nscopes; t++) {
+    const Scope *ts = &c->scopes[t];
+    /* (the program's own definer or install hook, which the stored environment does not call) */
+    if (ts->name && (is_define_singleton_method_name(ts->name) || sp_streq(ts->name, "singleton_method_added"))) ok = 0;
+    if (ts->def_node == d && !ts->is_cmethod && (ts->class_id < 0 || !comp_class_is_module(c, &c->classes[ts->class_id])))
+      ok = 0;
+    /* (a signature pins the copy's return, which has to hold the block's value boxed, dsm_memo_ret) */
+    if (ts->def_node == d && (ts->ret_rbs_seeded || ts->ret_rbs_type != TY_UNKNOWN)) ok = 0;
+    /* (a private or protected method, whose copy keeps that visibility while the block's method is public: the
+       module's own declaration, the one its def is in) */
+    if (ts->def_node == d && (ts->is_module_function ||
+        (!ts->is_cmethod && ts->class_id >= 0 && comp_method_vis(&c->classes[ts->class_id], nm) != SP_VIS_PUBLIC)))
+      ok = 0;
+    /* (a class made at run time keeps its site's environment, so the classes of one site would share one) */
+    if (ts->def_node == d && ts->is_cmethod && ts->class_id >= 0 && cplan_rt_family(c, ts->class_id)) ok = 0;
+    if (ts->is_cmethod && ts->def_node != d && ts->name && sp_streq(ts->name, nm)) ok = 0;
+  }
+  memo[id] = ok ? 1 : -1;
+  return ok;
+}
 /* A definer call on self in a method's body that the plan cannot answer as a version (CRF_DEFINER), its words in buf,
    or NULL: a define_method or define_singleton_method in a def's body, or one that is a version
    (elab_body_call_version: in a define_method's or define_singleton_method's block too), whose block yields to that
@@ -16436,11 +16519,20 @@ static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t
              "docs/limitations.md)");
     return buf;
   }
+  /* (one that replaces the module method it stands in, registered under a name of its own: the per-class form
+     only, cplan_dsm_memo) */
+  if (dsm && run && hs->def_node >= 0 && dsm_memo_form(c, id, hs->def_node, hs->body) && !cplan_dsm_memo(c, id)) {
+    snprintf(buf, cap, "Module#define_singleton_method that replaces the module method it stands in is supported only "
+             "where its block reads that method's locals and every copy of the method is a public one an extend makes on "
+             "a class's or module's singleton, which the program does not list, copy, remove or redefine (see "
+             "docs/limitations.md)");
+    return buf;
+  }
   const char *envgap = !lit ? NULL : an_block_env_gap(nt, blk) ? an_block_env_gap(nt, blk) :
     /* (a definer in a define_method's block, a def around that block or not: the locals it closes over are that block's own, which have no cells yet, or reach the def's through that block's environment) */
     (!def || (hs->def_node >= 0 && nt_kind(nt, hs->def_node) != NK_DefNode)) && an_block_captures(nt, blk, 0) ? "reads or writes a local from outside it, where the definer is inside another definer's block" :
     /* (the environment is the definer's one, so every run must define on the class and side the method is registered on) */
-    an_block_captures(nt, blk, 0) && !elab_body_call_owner(c, id) && !cplan_env_per_class_ok(c, id) ? "reads or writes that method's locals where a run may define it on another class or object than the one it is registered on" :
+    an_block_captures(nt, blk, 0) && !elab_body_call_owner(c, id) && !cplan_env_per_class_ok(c, id) && !cplan_dsm_memo(c, id) ? "reads or writes that method's locals where a run may define it on another class or object than the one it is registered on" :
     /* (an alias or captured Method/UnboundMethod keeps the environment of one run of the definer) */
     an_block_captures(nt, blk, 0) && an_aliases_name(c, mn, NULL) ? "reads or writes that method's locals where the program aliases the name it defines (the alias would keep the environment of one run)" :
     an_block_captures(nt, blk, 0) && elab_method_captured(c, mn) ? "reads or writes that method's locals where a Method or UnboundMethod of it is made (a captured Method would keep the environment of one run)" :

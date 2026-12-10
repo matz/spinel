@@ -2054,6 +2054,69 @@ static int record_write_class(Compiler *c, int id, int hdr) {
   return cls->idx;
 }
 
+/* Is call a define_singleton_method that replaces the method it stands in,
+   in a module's instance method that an extend copies onto a class's
+   singleton (`def m; x = ..; define_singleton_method(:m) { x }; x; end`):
+   on self, with a literal name, a block of no parameters, a statement of
+   body (the body of a method scope of def node d: a copy's is a copy of the
+   def's), a def of the same name with no receiver and no parameters (no
+   block it yields to or asks block_given? of). The block's method is registered under
+   a name of its own (dsm_memo_name), which the method's copy on each class
+   runs from its start once the class, or the nearest superclass, has run
+   the call (cplan_dsm_memo, emit_method) */
+/* (a `block_given?` in the method: its copy answers the block's method from its start, which no block reaches) */
+static NtWalkAction dsm_block_given_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth; (void)ud;
+  const char *n = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  return n && sp_streq(n, "block_given?") ? NT_WALK_STOP : NT_WALK_CONTINUE;
+}
+int dsm_memo_form(const Compiler *c, int call, int d, int body) {
+  const NodeTable *nt = c->nt;
+  if (call < 0 || d < 0 || nt_kind(nt, call) != NK_CallNode || nt_kind(nt, d) != NK_DefNode) return 0;
+  const char *nm = nt_str(nt, call, "name"), *dn = nt_str(nt, d, "name");
+  int rv = nt_ref(nt, call, "receiver"), blk = nt_ref(nt, call, "block"), ac = 0;
+  if (!nm || !dn || !is_define_singleton_method_name(nm) || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode)) return 0;
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, blk, "parameters") >= 0) return 0;
+  const int *av = nt_call_args(nt, call, &ac);
+  if (ac != 1 || nt_kind(nt, av[0]) != NK_SymbolNode || !nt_str(nt, av[0], "value") ||
+      !sp_streq(nt_str(nt, av[0], "value"), dn))
+    return 0;
+  if (nt_ref(nt, d, "receiver") >= 0 || nt_ref(nt, d, "parameters") >= 0) return 0;
+  int bn = 0;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  int in = 0;
+  for (int i = 0; i < bn && !in; i++) in = bb[i] == call;
+  return in && !nt_subtree_has_kind(nt, body, NK_YieldNode) && !nt_walk_preorder(nt, body, dsm_block_given_cb, NULL);
+}
+/* ...the hidden name of the method its block makes (a copy the caller keeps) */
+const char *dsm_memo_name(const char *nm) {
+  size_t n = strlen(nm ? nm : "") + 8;
+  char *b = sp_xmalloc(n);
+  snprintf(b, n, "__memo %s", nm ? nm : "");
+  return b;
+}
+/* ...the definer call in the body of method scope si, -1 for none */
+int dsm_memo_call(const Compiler *c, int si) {
+  const NodeTable *nt = c->nt;
+  if (si <= 0 || si >= c->nscopes) return -1;
+  int d = c->scopes[si].def_node, body = c->scopes[si].body, bn = 0;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++) if (dsm_memo_form(c, bb[i], d, body)) return bb[i];
+  return -1;
+}
+/* ...the method scope that call made on class side scope si's class (si a copy of that def on a class's singleton),
+   -1 for none */
+int dsm_memo_companion(Compiler *c, int si) {
+  if (si <= 0 || si >= c->nscopes || !c->scopes[si].is_cmethod || c->scopes[si].class_id < 0) return -1;
+  int call = dsm_memo_call(c, si);
+  if (call < 0) return -1;
+  for (int t = 1; t < c->nscopes; t++)
+    if (c->scopes[t].is_cmethod && c->scopes[t].class_id == c->scopes[si].class_id && c->scopes[t].def_node == call &&
+        c->scopes[t].name && strncmp(c->scopes[t].name, "__memo ", 7) == 0)
+      return t;
+  return -1;
+}
+
 /* A define_method or define_singleton_method block in a def's body closes over that def's locals: a lookup of one of
    them in the block's scope answers the def's own LocalVar (Scope.env_host, scope_local), whatever node asks, and the
    capture marking makes those heap cells (mark_env_captures). The block's own parameters and locals are not the
@@ -2460,6 +2523,9 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
           if (dm_ps0 >= 0) (void)nt_arr(c->nt, dm_ps0, "keywords", &dm_kn0);
           if (dm_kn0 > 0) dm_blk = -1;
         }
+        /* (one that replaces the method it stands in, of a module's: under a name of its own, dsm_memo_form) */
+        if (dm_mname && dm_is_dsm && scope_idx > 0 && dsm_memo_form(c, id, c->scopes[scope_idx].def_node, c->scopes[scope_idx].body))
+          dm_mname = dsm_memo_name(dm_mname);
         if (dm_mname && dm_blk >= 0) {
           nt_rekey_scope((NodeTable *)c->nt, dm_blk, dm_blk, dm_blk);   /* the block is a method's body: its variables are the method's own, plain */
           Scope *dm_s = comp_scope_new(c, dm_mname, id);

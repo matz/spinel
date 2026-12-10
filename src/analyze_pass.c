@@ -28186,6 +28186,15 @@ static TyKind sg_override_ret(Compiler *c, const Scope *sc, TyKind r) {
   return TY_POLY;
 }
 
+/* The return of a module method's copy on a class's singleton that a define_singleton_method in it replaces
+   (cplan_dsm_memo): once the class has run it, the copy answers what the block's method does (emit_method), so its
+   return is boxed, holding that one's in any representation (a nilable scalar, a Bignum, a Proc of another result,
+   nil) as well as its own */
+static TyKind dsm_memo_ret(Compiler *c, int s, TyKind r) {
+  int m = dsm_memo_companion(c, s);
+  if (m < 0 || !cplan_dsm_memo(c, c->scopes[m].def_node)) return r;
+  return TY_POLY;
+}
 static int irt_scope(Compiler *c, int s, IrtCtx *x) {
   const NodeTable *nt = c->nt;
   TyKind *ret_acc = x->ret_acc; char *has_ret = x->has_ret; char *ret_empty = x->ret_empty;
@@ -28390,6 +28399,7 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
     r = TY_POLY;
   ret_decided:
   r = sg_override_ret(c, sc, r);
+  r = dsm_memo_ret(c, s, r);
   /* A value a caller's parameter stores elements of another kind into is
      the general Array (widen_array_sources); its values re-derive their
      typed kinds, which unify to the poly scalar when they differ. One that

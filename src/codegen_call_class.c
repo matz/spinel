@@ -6825,15 +6825,35 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
                             : NULL;
             buf_printf(b, " default: _t%d = ", tr9);
             if (qm9) {
-              CplanPresList cvl9;
-              int cv9 = -1, cls_arm9 = class_value_arms(c, id, qm9, &cvl9, &cv9);
+              NodeKind iak9 = argc >= 2 ? nt_kind(nt, argv[1]) : NK_FalseNode;
+              int dyn_ia9 = argc >= 2 && iak9 != NK_TrueNode && iak9 != NK_FalseNode && iak9 != NK_NilNode;
               int tv9 = ++g_tmp;
               if (slot9 == TY_POLY) buf_puts(b, "sp_box_bool(");
-              buf_printf(b, "({ sp_RbVal _t%d = sp_box_class(_t%d); sp_poly_responds_builtin(_t%d, \"", tv9, tk9, tv9);
-              emit_c_escaped(b, qm9);
-              buf_puts(b, "\")");
-              if (cls_arm9) { class_value_responds(c, &cvl9, tv9, b); cplan_presence_list_free(&cvl9); }
-              buf_puts(b, "; })");
+              if (dyn_ia9) {
+                CplanPresList cvl_pub9, cvl_all9;
+                int cls_pub9 = cplan_class_value_presence_mask(c, id, qm9, 1, &cvl_pub9);
+                int cls_all9 = cplan_class_value_presence_mask(c, id, qm9, 7, &cvl_all9);
+                buf_printf(b, "({ sp_RbVal _t%d = sp_box_class(_t%d); sp_bool _ia%d = ", tv9, tk9, tv9);
+                emit_cond(c, argv[1], b);
+                buf_printf(b, "; _ia%d ? (sp_poly_responds_builtin(_t%d, \"", tv9, tv9);
+                emit_c_escaped(b, qm9);
+                buf_puts(b, "\")");
+                if (cls_all9) { class_value_responds(c, &cvl_all9, tv9, b); cplan_presence_list_free(&cvl_all9); }
+                buf_printf(b, ") : (sp_poly_responds_builtin(_t%d, \"", tv9);
+                emit_c_escaped(b, qm9);
+                buf_puts(b, "\")");
+                if (cls_pub9) { class_value_responds(c, &cvl_pub9, tv9, b); cplan_presence_list_free(&cvl_pub9); }
+                buf_puts(b, "); })");
+              }
+              else {
+                CplanPresList cvl9;
+                int cv9 = -1, cls_arm9 = class_value_arms(c, id, qm9, &cvl9, &cv9);
+                buf_printf(b, "({ sp_RbVal _t%d = sp_box_class(_t%d); sp_poly_responds_builtin(_t%d, \"", tv9, tk9, tv9);
+                emit_c_escaped(b, qm9);
+                buf_puts(b, "\")");
+                if (cls_arm9) { class_value_responds(c, &cvl9, tv9, b); cplan_presence_list_free(&cvl9); }
+                buf_puts(b, "; })");
+              }
               if (slot9 == TY_POLY) buf_puts(b, ")");
             }
             else {

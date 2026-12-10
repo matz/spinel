@@ -7982,7 +7982,7 @@ static int class_value_vis_counts(Compiler *c, int id, int k, const char *qm, co
   return vis < 0 || (core_bit_of_vis(vis) & mask);
 }
 /* See call_plan.h. */
-int cplan_class_value_presence(Compiler *c, int id, const char *qm, CplanPresList *out) {
+int cplan_class_value_presence_mask(Compiler *c, int id, const char *qm, int mask, CplanPresList *out) {
   /* (a core class or module's value answers Class's and Module's surface by
      the run time's table, sp_poly_responds_builtin: other is the
      reopening's answer) */
@@ -7990,7 +7990,6 @@ int cplan_class_value_presence(Compiler *c, int id, const char *qm, CplanPresLis
   *out = (CplanPresList){ PRL_CLASS_VALUE, -1, 0, NULL, any };
   CplanCells cs;
   CplanPresence pr;
-  int mask = respond_to_vis_mask(c->nt, id);
   for (int k = 0; k < c->nclasses; k++) {
     PresenceKind pk;
     int nb = out->n;
@@ -8022,6 +8021,9 @@ int cplan_class_value_presence(Compiler *c, int id, const char *qm, CplanPresLis
   }
   if (!any) cplan_presence_list_free(out);
   return any;
+}
+int cplan_class_value_presence(Compiler *c, int id, const char *qm, CplanPresList *out) {
+  return cplan_class_value_presence_mask(c, id, qm, respond_to_vis_mask(c->nt, id), out);
 }
 /* See call_plan.h. */
 int cplan_entry_finds(const Compiler *c, int e) {

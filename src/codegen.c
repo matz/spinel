@@ -19928,7 +19928,9 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
           if (p2 == s->class_id) { in_fam = 1; break; }
         if (!in_fam) continue;
         int cu = cplan_undef_at(c, id, k, "<=>");
-        if (cu > 0 || (cu < 0 && cplan_undef_stops(c, id, k, "<=>"))) ngone++;
+        int gone = cu > 0 || (cu < 0 && cplan_undef_stops(c, id, k, "<=>")) ||
+                   (cplan_class_kernel(c, k) == KERN_LACKS && call_target(c, id, k, "<=>", 0, NULL) < 0);
+        if (gone) ngone++;
         else nlive++;
       }
       int all_gone = ngone > 0 && nlive == 0;
@@ -19951,7 +19953,9 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
             if (p2 == s->class_id) { in_fam = 1; break; }
           if (!in_fam) continue;
           int cu = cplan_undef_at(c, id, k, "<=>");
-          if (cu > 0 || (cu < 0 && cplan_undef_stops(c, id, k, "<=>")))
+          int gone = cu > 0 || (cu < 0 && cplan_undef_stops(c, id, k, "<=>")) ||
+                     (cplan_class_kernel(c, k) == KERN_LACKS && call_target(c, id, k, "<=>", 0, NULL) < 0);
+          if (gone)
             buf_printf(&rb, "%s_t%d.cls_id == %d", em++ ? " || " : "", ts, k);
         }
         buf_puts(&rb, "); ");

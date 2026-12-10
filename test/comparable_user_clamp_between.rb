@@ -231,3 +231,36 @@ uc_r = SuperUndefCmpRange.new
 p uc_r.clamp(nil..nil).equal?(uc_r)
 p((uc_r.clamp(3..1) rescue $!.class))
 p((uc_r.clamp(1..3) rescue $!.class))
+
+# Comparable included in C precedes B's undef in C's ancestors
+class CompIncA
+  alias clamp itself
+end
+class CompIncB < CompIncA
+  undef clamp
+end
+class CompIncC < CompIncB
+  include Comparable
+  def clamp(a, b) = super
+end
+cic = CompIncC.new
+p cic.clamp(nil, nil).equal?(cic)
+
+# BasicObject subclass with Comparable and no <=> must raise NoMethodError
+# (while one including Kernel inherits Kernel#<=>).
+class BlankComp < BasicObject
+  include ::Comparable
+  def between?(a, b) = super
+  def clamp(a, b) = super
+end
+class BlankCompKern < BasicObject
+  include ::Kernel
+  include ::Comparable
+  def between?(a, b) = super
+end
+bc_blank = BlankComp.new
+p((bc_blank.between?(bc_blank, bc_blank) rescue $!.class))
+p bc_blank.clamp(nil, nil).equal?(bc_blank)
+p((bc_blank.clamp(1, 3) rescue $!.class))
+bc_kern = BlankCompKern.new
+p bc_kern.between?(bc_kern, bc_kern)

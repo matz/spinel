@@ -1550,14 +1550,30 @@ static int cplan_owner_arity(const char *uname, const char *bowner, int *lo, int
    the module Class__reopen, whose copies run on every class). An instance method's super of initialize that no
    builtin answers reaches BasicObject's where the class's chain holds no builtin class (cplan_init_reaches_basic). */
 static int cplan_init_reaches_basic(Compiler *c, int cid);
+static int cplan_super_reaches_comparable(Compiler *c, int id, const Scope *s, const char *uname) {
+  int cid = s->class_id;
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  const ClassInfo *ci = &c->classes[cid];
+  if (comp_class_is_module(c, ci) || is_builtin_reopen(ci->name) || comp_ary_root(c, cid) >= 0) return 0;
+  /* Comparable included by cid itself precedes cid's superclass in ancestors. */
+  if (comp_comparable_reaches(c, cid)) return 1;
+  int par = cplan_super_start(c, comp_super_site(c, s));
+  for (int cur = par; cur >= 0 && cur < c->nclasses; cur = c->classes[cur].parent) {
+    int u = id >= 0 ? cplan_undef_at(c, id, cur, uname) : -1;
+    if (u > 0 || (u < 0 && name_list_has(c->classes[cur].undefs, c->classes[cur].nundefs, uname)))
+      return 0;
+    if (comp_comparable_reaches(c, cur)) return 1;
+    if (c->classes[cur].parent == cur) break;
+  }
+  int oc = comp_core_class(c, CORE_OBJECT);
+  return oc >= 0 && !class_is_blank_slate(c, cid) && comp_comparable_reaches(c, oc);
+}
 static const char *cplan_count_owner(Compiler *c, const Scope *s, const char *uname, const char *bowner) {
   if (!bowner && !s->is_cmethod && uname && is_initialize_name(uname) && cplan_init_reaches_basic(c, s->class_id))
     return "BasicObject";
   if (!bowner && !s->is_cmethod && s->class_id >= 0 && uname &&
       (sp_streq(uname, "clamp") || sp_streq(uname, "between?")) &&
-      !comp_class_is_module(c, &c->classes[s->class_id]) &&
-      !is_builtin_reopen(c->classes[s->class_id].name) &&
-      comp_ary_root(c, s->class_id) < 0 && class_is_comparable(c, s->class_id))
+      cplan_super_reaches_comparable(c, -1, s, uname))
     return "Comparable";
   if (bowner || !s->is_cmethod || s->class_id < 0) return bowner;
   int copy = s->origin_module_ci || s->is_extend_copy || s->is_prepend_copy || s->is_include_copy || s->is_cmethod_copy;
@@ -1947,12 +1963,9 @@ static BsuperArm cplan_super_instance_arm(Compiler *c, int id, const Scope *s, c
   default: break;
   }
   if (is_with_name(uname) && ci->is_struct && ci->is_data) return BSUP_DATA_WITH;
-  int comp_par = cplan_super_start(c, comp_super_site(c, s));
-  int comp_und = comp_par >= 0 ? cplan_undef_at(c, id, comp_par, uname) : 0;
-  int comp_undef = comp_par >= 0 && (comp_und > 0 || (comp_und < 0 && cplan_undef_stops(c, id, comp_par, uname)));
-  const char *comp_own = (!comp_undef && !comp_class_is_module(c, ci) && !is_builtin_reopen(ci->name) &&
-                          comp_ary_root(c, cid) < 0 && class_is_comparable(c, cid)) ? "Comparable" : NULL;
-  if (comp_own && (sp_streq(uname, "clamp") || sp_streq(uname, "between?"))) {
+  const char *comp_own = ((sp_streq(uname, "clamp") || sp_streq(uname, "between?")) &&
+                          cplan_super_reaches_comparable(c, id, s, uname)) ? "Comparable" : NULL;
+  if (comp_own) {
     if (cplan_super_count_fails(c, id, s, uname, comp_own, &exp) >= 0) return BSUP_ARITY;
     if (sp_streq(uname, "clamp")) {
       if ((!fwd || !cplan_def_forwards(c, s) || cplan_super_static_argc(c, id, s, NULL) >= 0) &&

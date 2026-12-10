@@ -3183,6 +3183,21 @@ static int ct_entry_of(const Compiler *c, int guard, int rcls, int sg, const cha
   int i = ver_entry_ix(c, guard, 0, rcls, sg, name, ar, VF_NONE);
   return i >= 0 ? c->ver_entries[i].scope : -1;
 }
+static const struct { const char *name; int ar; } hook_op_table[] = {
+  { "hash", 0 },
+  { "+", 1 }, { "-", 1 }, { "*", 1 }, { "/", 1 }, { "%", 1 }, { "**", 1 },
+  { "<<", 1 }, { ">>", 1 }, { "&", 1 }, { "|", 1 }, { "^", 1 },
+  { "<", 1 }, { ">", 1 }, { "<=", 1 }, { ">=", 1 }, { "<=>", 1 },
+  { "==", 1 }, { "!=", 1 }, { "[]", 1 }, { "===", 1 },
+  { "eql?", 1 }, { "coerce", 1 },
+  { "[]=", 2 },
+};
+int cplan_hook_op_arity(const char *name) {
+  if (!name) return -1;
+  for (size_t i = 0; i < sizeof hook_op_table / sizeof *hook_op_table; i++)
+    if (sp_streq(hook_op_table[i].name, name)) return hook_op_table[i].ar;
+  return -1;
+}
 /* See call_plan.h. */
 int cplan_hook_entry(const Compiler *c, int ci, const char *name, int ar) {
   return ci >= 0 && name ? ct_entry_of(c, VER_ENTRY_CHAIN, ci, 0, name, ar) : -1;
@@ -7425,6 +7440,47 @@ int root_reopen_defines(Compiler *c, int id, const char *qm) {
   return 0;
 }
 
+/* Versions on cls's chain for a runtime hook, falling back to cls's own
+   history when an unreopened builtin mixin (such as Comparable) answers `name`
+   behind cls's own defs and stops elab_chain_versions. */
+static int hook_versions(Compiler *c, int cls, const char *name, ElabVersion *vs, int cap) {
+  int nv = elab_chain_versions(c, cls, 0, name, vs, cap);
+  if (nv < 0) nv = elab_history_versions(c, cls, 0, name, vs, cap);
+  return nv;
+}
+/* See call_plan.h. */
+int cplan_hook_live_cells(Compiler *c, int ci, const char *name, int ar, CplanCells *out) {
+  if (!c || ci < 0 || ci >= c->nclasses || !name || !out) return 0;
+  int is_coerce = sp_streq(name, "coerce");
+  int ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, name, ar, VF_NONE);
+  if (!is_coerce && ix >= 0 && c->ver_entries[ix].scope >= 0 && c->ver_entries[ix].absent == 2) return 0;
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = hook_versions(c, ci, name, vs, VER_MAX_ARMS);
+  if (nv < 1) return 0;
+  const LrDef *ds[VER_MAX_ARMS];
+  int ns = elab_instance_span(c, ci, name, ds, VER_MAX_ARMS);
+  int has_null = ns < 0 || ns > VER_MAX_ARMS;
+  for (int j = 0; !has_null && j < ns; j++) if (!ds[j]) has_null = 1;
+  int has_undef = 0;
+  for (int j = 0; is_coerce && !has_undef && j < nv; j++)
+    if (vs[j].v->kind == LR_UNDEF || vs[j].v->kind == LR_REMOVE) has_undef = 1;
+  if (!has_null && !(is_coerce && has_undef)) return 0;
+  int ent = ix >= 0 ? c->ver_entries[ix].scope : -1;
+  out->n = 0;
+  out->mask = 7;
+  for (int i = 0; i < nv; i++) {
+    if (vs[i].v->kind == LR_REMOVE) continue;
+    int gone = vs[i].v->kind == LR_UNDEF;
+    ver_cell_name(vs[i].cell, out->cell[out->n]);
+    out->vis[out->n][0] = 0;
+    /* For non-coerce with a chain entry, an active undef belongs to the entry
+       (which raises NoMethodError); for coerce, undef falls through to TypeError. */
+    out->ans[out->n] = (unsigned char)((!gone || (!is_coerce && ent >= 0)) ? 1 : 0);
+    out->val[out->n++] = vs[i].n;
+  }
+  out->els = 0;
+  return !cplan_cells_fixed(out) && cplan_cells_testable(c, out);
+}
 /* Do the cells hold values the run-time test compares (an Integer global: an sp_int, or an sp_RbVal under
    --int-overflow=promote, compared as the entry's arms compare it)? */
 int cplan_cells_testable(Compiler *c, const CplanCells *cs) {
@@ -13155,8 +13211,9 @@ CallPlan cplan_user_in(Compiler *c, int id, int self_ci, int flags) {
   cplan_set(&ctx, -1, -1, UC_NONE, CP_NONE);
   if (id < 0 || id >= c->node_cap || self_ci >= c->nclasses || nt_kind(c->nt, id) != NK_CallNode)
     return ctx;
-  if ((flags & CPX_TARGET) && cplan_builtin_call(c, id)) return ctx;
   const char *name = flags & CPX_TARGET ? view_call_name(c, id) : nt_str(c->nt, id, "name");
+  const char *own = nt_str(c->nt, id, "name");
+  if ((flags & CPX_TARGET) && cplan_builtin_call(c, id) && own && name && sp_streq(own, name)) return ctx;
   int mi = name ? call_target(c, id, self_ci, name, 0, NULL) : -1;
   if (mi >= 0) {
     int form = flags & CPX_TARGET ? CP_DIRECT : cplan_dispatch_form(c, id, self_ci, name, 1);
@@ -21799,13 +21856,22 @@ static void ver_need_history_guard(Compiler *c, int cls, const char *name) {
   while (k < c->nver_guards && !(c->ver_guards[k].cls == cls && sp_streq(c->ver_guards[k].name, name))) k++;
   if (k < c->nver_guards) return;
   if (!(k & (k - 1))) c->ver_guards = sp_xrealloc(c->ver_guards, sizeof *c->ver_guards * (size_t)(k ? 2 * k : 1));
-  c->ver_guards[c->nver_guards++] = (struct VerGuard){ name_dup(name), cls, 0, 0 };
+  c->ver_guards[c->nver_guards++] = (struct VerGuard){ name_dup(name), cls, 0, 0, 0 };
 }
 /* ...and one whose versions' visibility cells a module's own presence reader reads too (VerGuard.vis) */
 static void ver_need_history_vis(Compiler *c, int cls, const char *name) {
   ver_need_history_guard(c, cls, name);
   for (int k = 0; k < c->nver_guards; k++)
     if (c->ver_guards[k].cls == cls && sp_streq(c->ver_guards[k].name, name)) c->ver_guards[k].vis = 1;
+}
+/* ...and one whose chain version cells a runtime operator/protocol hook tests (VerGuard.chain) */
+static void ver_need_chain_guard(Compiler *c, int cls, const char *name) {
+  ver_need_history_guard(c, cls, name);
+  for (int k = 0; k < c->nver_guards; k++)
+    if (c->ver_guards[k].cls == cls && sp_streq(c->ver_guards[k].name, name) && !c->ver_guards[k].chain) {
+      c->ver_guards[k].chain = 1;
+      c->ver_guards[k].cells = 0;
+    }
 }
 /* See call_plan.h. An undef in this class's own history stops lookup
    only when no prepend answers ahead of it. A non-undef in the same
@@ -21941,6 +22007,63 @@ static int ver_ctor_may_build(Compiler *c, int id, int ci) {
   return ck == VCB_NONE || ver_ctor_builds(c, id, ck, own, ci);
 }
 static int ver_cells_reader(Compiler *c, int id, int written, const char **qm, int *mask);
+/* Runtime hooks (sp_user_binop_dispatch, sp_obj_cmp_dispatch, sp_gen_obj_hash,
+   sp_gen_obj_eql, sp_obj_eq_dispatch, sp_user_coerce_dispatch,
+   sp_user_aset_dispatch) have one arm per class for all call sites in the
+   program, even when each individual call site is at top level and spans one
+   version. Demand a chain version entry whenever an instance of class k may
+   meet more than one version (or an absent interval) of a hook operator. */
+static void ver_need_hooks(Compiler *c, VerNeeds *o) {
+  ElabVersion vs[VER_MAX_ARMS];
+  const LrDef *ds[VER_MAX_ARMS];
+  mtab_enter(c);
+  for (size_t hi = 0; hi < sizeof hook_op_table / sizeof *hook_op_table; hi++) {
+    const char *op = hook_op_table[hi].name;
+    int ar = hook_op_table[hi].ar;
+    if (elab_method_versions(c, op) < 1) continue;
+    for (int k = 0; k < c->nclasses; k++) {
+      if (comp_class_is_module(c, &c->classes[k])) continue;
+      const char *kn = c->classes[k].name;
+      int breopen = kn && is_builtin_reopen(kn);
+      if (breopen && !is_range_or_time_class(kn) && !(is_string_class_name(kn) && sp_streq(op, "<<"))) continue;
+      int nv = hook_versions(c, k, op, vs, VER_MAX_ARMS);
+      if (nv < 1) continue;
+      int ns = elab_instance_span(c, k, op, ds, VER_MAX_ARMS);
+      int is_coerce = sp_streq(op, "coerce");
+      int has_undef = 0;
+      for (int j = 0; is_coerce && !has_undef && j < nv; j++)
+        if (vs[j].v->kind == LR_UNDEF || vs[j].v->kind == LR_REMOVE) has_undef = 1;
+      if (ns == 1 && ds[0] != NULL && !has_undef) continue;
+      int has_null = ns < 0 || ns > VER_MAX_ARMS;
+      for (int j = 0; !has_null && j < ns; j++) if (!ds[j]) has_null = 1;
+      unsigned fl = CT_METHODS | CT_SHARED;
+      MethodLookup ml = { .def_class = -1 };
+      int mi = ct_lookup(c, -1, k, op, &fl, &ml);
+      int defcls = ml.def_class;
+      if (mi < 0) {
+        for (int i = nv - 1; i >= 0 && mi < 0; i--) {
+          if (vs[i].v->kind == LR_UNDEF || vs[i].v->kind == LR_REMOVE) continue;
+          mi = ct_def_version(c, k, op, 0, vs[i].v, &defcls);
+        }
+      }
+      if (breopen && defcls != k) continue;
+      if (mi < 0 || c->scopes[mi].mixin_guarded) continue;
+      if (has_null || (is_coerce && has_undef))
+        ver_need_chain_guard(c, k, op);
+      if (!ct_versioned(c, mi, op)) continue;
+      if (nv >= 2) {
+        VerNeed w = { VER_ENTRY_CHAIN, k, 0, mi, ar, op, 0, VF_NONE };
+        if (!ver_need_has(c, o, w)) ver_need_add(o, w);
+      }
+      /* For coerce, a missing method must fall through to TypeError (not
+         NoMethodError), so only build absent-else entries for other hooks. */
+      if (has_null && !is_coerce)
+        ver_absent_note(c, k, 0, op, mi, ar, 1, 0, VF_NONE);
+    }
+  }
+  mtab_leave(c);
+}
+
 void ver_entries_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   const char *names[2];
@@ -22022,6 +22145,7 @@ void ver_entries_build(Compiler *c) {
     }
   }
   presence_readers(c, 0, ver_need, &o);   /* (an instance's presence reader, of the classes it may ask of) */
+  ver_need_hooks(c, &o);
   /* the supers whose next method is a layer of a mixin's versions: the
      entry over them for each's arguments (super_layer_entry) */
   for (int k = 0; k < 2; k++)
@@ -22549,6 +22673,22 @@ void ver_cells_settle(Compiler *c) {
   if (any) refl_md_table_cells(c, ver_cell_keep);
   /* (the run-time method table's guarded rows, emit_dsend_table) */
   if (any) dsend_table_cells(c, ver_cell_keep);
+  /* (chain guard cells read by runtime operator/protocol hooks, cplan_hook_live_cells) */
+  for (int i = 0; any && i < c->nver_guards; i++) {
+    const struct VerGuard *g = &c->ver_guards[i];
+    if (!g->chain || g->cls < 0 || g->cls >= c->nclasses) continue;
+    if (!c->classes[g->cls].instantiated && !(c->classes[g->cls].name && is_builtin_reopen(c->classes[g->cls].name))) continue;
+    int ar = cplan_hook_op_arity(g->name);
+    int ix = ar >= 0 ? ver_entry_ix(c, VER_ENTRY_CHAIN, 0, g->cls, 0, g->name, ar, VF_NONE) : -1;
+    if (!sp_streq(g->name, "coerce") && ix >= 0 && c->ver_entries[ix].scope >= 0 && c->ver_entries[ix].absent == 2) continue;
+    ElabVersion vs[VER_MAX_ARMS];
+    int nv = hook_versions(c, g->cls, g->name, vs, VER_MAX_ARMS);
+    for (int j = 0; j < nv; j++) {
+      char cname[32];
+      ver_cell_name(vs[j].cell, cname);
+      ver_cell_keep(c, cname);
+    }
+  }
   /* (cells read and written by versioned body remove_method / undef_method / undef) */
   if (any) {
     int *rms = NULL, nrm = ver_collect_body_removes(c, &rms);
@@ -22961,10 +23101,11 @@ static int ver_cells_put(Compiler *c) {
     struct VerGuard *g = &c->ver_guards[i];
     if (g->cells == pass) continue;
     g->cells = 1;
-    /* (a module's own presence reader's, VerGuard.vis: the versions on its chain, and their words') */
+    /* (a module's own presence reader's, VerGuard.vis, or a runtime hook's, VerGuard.chain: the versions on its chain) */
     int nv = g->cls < 0 ? elab_chain_versions(c, -1, 1, g->name, vs, VER_MAX_ARMS)
            : g->vis ? elab_chain_versions(c, g->cls, 0, g->name, vs, VER_MAX_ARMS)
-                    : elab_history_versions(c, g->cls, 0, g->name, vs, VER_MAX_ARMS);
+           : g->chain ? hook_versions(c, g->cls, g->name, vs, VER_MAX_ARMS)
+                      : elab_history_versions(c, g->cls, 0, g->name, vs, VER_MAX_ARMS);
     if (g->vis) ver_word_writes(c, par, &cells, &w, &nw, &nh, vs, nv, pass);
     for (int j = 0; j < nv; j++)
       ver_write_version(c, nt, par, &cells, &vs[j], g->vis, pass, &w, &nw, &nh);

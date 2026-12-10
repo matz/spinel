@@ -7881,6 +7881,10 @@ static void emit_when_boxed_user_arms(Compiler *c, int cond, int t, TyKind pt, i
     if (!when_boxed_arm_class(c, cond, k)) continue;
     MethodLookup wml = { .def_class = -1 };
     int weq = cplan_implied_target(c, ic_operand_host(c, cond), cond, k, "===", 0, &wml), wdef = wml.def_class;
+    if (wml.kind == ML_TABLE) {
+      int ent = cplan_hook_entry(c, k, "===", 1);
+      if (ent >= 0 && c->scopes[ent].reachable) { weq = ent; wdef = k; }
+    }
     if (weq < 0 || wdef < 0) continue;
     Scope *ws = &c->scopes[weq];
     LocalVar *wp = ws->nparams == 1 ? scope_local(ws, ws->pnames[0]) : NULL;
@@ -7891,7 +7895,15 @@ static void emit_when_boxed_user_arms(Compiler *c, int cond, int t, TyKind pt, i
                                    "a value this arm cannot pass");
       return;
     }
-    buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ? ", tpw, tpw, k);
+    CplanCells eqq_live;
+    int eqq_guarded = cplan_hook_live_cells(c, k, "===", 1, &eqq_live);
+    buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d", tpw, tpw, k);
+    if (eqq_guarded) {
+      buf_puts(b, " && (");
+      emit_cells_answer(c, &eqq_live, b);
+      buf_puts(b, ")");
+    }
+    buf_puts(b, ") ? ");
     buf_puts(b, ws->ret == TY_POLY ? "sp_poly_truthy(" : ret_ptr ? "(NULL != " : "(");
     buf_puts(b, mc_method(c, ws));
     /* (Range's methods take an Integer Range by value unless they take self boxed, repr_self_boxed) */
@@ -8011,6 +8023,10 @@ static int when_obj_arm_dispatches(Compiler *c, int cond, TyKind pt, int subj_ni
     if (when_boxed_arm_class(c, cond, k)) {
       MethodLookup wml = { .def_class = -1 };
       int weq = cplan_implied_target(c, ic_operand_host(c, cond), cond, k, "===", 0, &wml);
+      if (wml.kind == ML_TABLE) {
+        int ent = cplan_hook_entry(c, k, "===", 1);
+        if (ent >= 0 && c->scopes[ent].reachable) { weq = ent; wml.def_class = k; }
+      }
       if (weq >= 0 && wml.def_class >= 0 && !when_boxed_eqq_passable(c, &c->scopes[weq], pt)) return 0;
       continue;
     }

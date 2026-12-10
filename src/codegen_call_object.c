@@ -2824,7 +2824,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
       TyKind ert = repr_of(c, erecv).as_ty;
       if (eac == 1 && ty_is_object(ert) &&
           call_target(c, id, ty_object_class(ert), enm, CT_METHODS, NULL) < 0 &&
-          !comp_subclass_answers(c, ty_object_class(ert), "===")) {
+          (cplan_builtin_call(c, id) || !comp_subclass_answers(c, ty_object_class(ert), "==="))) {
         if (emit_case_eq_identity(c, id, erecv, b)) return 1;
         if (emit_delegated_equality(c, id, 0, b)) return 1;
         int target = view_push_target(c, id, "==");

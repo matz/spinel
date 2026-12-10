@@ -183,6 +183,8 @@ struct LoadRecord {
   int kd_roots, *kd_root_ids;   /* the table's roots when kd was left */
   int *plan_par, plan_depth;
   unsigned char plan_made;
+  unsigned char plan_par_move;   /* SPINEL_ELAB_MOVE: the frame's parents move at every node it places (lr_plan_par_fit) */
+  int **par_gone, npar_gone, cpar_gone;   /* the frame's parents it has moved from, kept until the outermost frame ends (lr_plan_par_fit) */
   /* lr_call_point's last answer, under the state it was asked in */
   struct LrCallPt { int made, id, cls, plan, ok; unsigned long edits; unsigned shape; unsigned long hgen; ElabStamp st; LoadPoint p; } callpt;
   int hold_depth;            /* elab_hold nesting depth (0: not held) */
@@ -387,6 +389,8 @@ static LoadRecord *lr_get(Compiler *c) {
     c->lrec->lrc.cnt = -1;
     const char *e = getenv("SPINEL_ELAB_CHECK");
     c->lrec->check = e && *e && *e != '0';
+    const char *mv = getenv("SPINEL_ELAB_MOVE");
+    c->lrec->plan_par_move = mv && *mv && *mv != '0';
   }
   return c->lrec;
 }
@@ -1419,6 +1423,25 @@ static void *lr_dup(const void *v, size_t sz) {
   if (sz) memcpy(d, v, sz);
   return d;
 }
+/* The frame's parents (plan_par) grown to the frame's capacity, n0 of them
+   kept. A question asked inside the frame may hold the parents it read
+   (elab_node_parents) while it asks another that places a node here: a
+   climb (lr_in_body) reads a block's run (lr_ext_of: lr_class_ref_at), and
+   elab_in_record_kept_block makes the run points (lr_run_points). Freed
+   when they moved, the parents such a climb read on were another
+   allocation's: on glibc a climb from a call of an iterator with a block
+   read node 0 as its own parent and never ended (macOS kept the old
+   contents). So the parents the frame moves from stay as they were until
+   the outermost frame ends (elab_plan_leave), and a holder reads the
+   parents of each node it had. SPINEL_ELAB_MOVE moves them at every
+   placement, which `make elab-move-san-test` runs under the sanitizers. */
+static void lr_plan_par_fit(LoadRecord *r, int n0) {
+  int *p = sp_xmalloc(sizeof(int) * (size_t)r->ncap);
+  memcpy(p, r->plan_par, sizeof(int) * (size_t)n0);
+  SP_VEC_ENSURE(r->par_gone, r->cpar_gone, r->npar_gone + 1, 8);
+  r->par_gone[r->npar_gone++] = r->plan_par;
+  r->plan_par = p;
+}
 /* Inside the frame: node id, appended since the copy, placed where it was
    first linked, or where the node it copies is; past a chain of 64 such
    links the map as it is answers */
@@ -1430,7 +1453,7 @@ static int lr_plan_place(Compiler *c, int id, int depth) {
   if (o < 0 || !lr_plan_place(c, o, depth + 1)) return 0;
   int cap = r->ncap, n0 = r->n;
   lr_fit(r, id + 1);
-  if (r->ncap != cap) r->plan_par = sp_xrealloc(r->plan_par, sizeof(int) * (size_t)r->ncap);
+  if (r->ncap != cap || r->plan_par_move) lr_plan_par_fit(r, n0);
   for (int i = n0; i < r->n; i++) r->plan_par[i] = -1;
   if (how == 'c') {   /* a clone stands where the node it copies stands */
     r->at[id] = r->at[o]; r->bits[id] = r->bits[o]; r->plan_par[id] = r->plan_par[o];
@@ -1467,7 +1490,11 @@ int elab_plan_enter(Compiler *c, int id) {
 }
 void elab_plan_leave(Compiler *c) {
   LoadRecord *r = c->lrec;
-  if (!--r->plan_depth) lr_plan_swap(r);
+  if (--r->plan_depth) return;
+  lr_plan_swap(r);
+  /* (no question of the frame is open: none holds the parents it moved from) */
+  for (int i = 0; i < r->npar_gone; i++) free(r->par_gone[i]);
+  r->npar_gone = 0;
 }
 
 /* The statement entry of node's point in record r as it stands: NULL for
@@ -15607,8 +15634,9 @@ int elab_runs_later(Compiler *c, int id) {
    window. */
 int elab_in_record_kept_block(Compiler *c, int id) {
   int n;
-  const int *par = elab_node_parents(c, &n);
+  /* (the parents after the run points: making them may place nodes, which the climb then reads) */
   lr_run_points(c);
+  const int *par = elab_node_parents(c, &n);
   return lr_in_body(c, par, n, id, LRW_KEPT, 0);
 }
 int elab_in_unplaced_block(Compiler *c, int id) {
@@ -20921,7 +20949,7 @@ ElabEntry *elab_entries(Compiler *c, unsigned mask, int *n) {
                              lr_entry_arg(c->nt, d->node, h->name, d->kind == LR_WRITER) };
     }
   }
-  qsort(v, (size_t)k, sizeof *v, lr_entry_cmp);
+  if (k > 1) qsort(v, (size_t)k, sizeof *v, lr_entry_cmp);
   ElabEntry *out = sp_xmalloc(sizeof *out * (size_t)(k ? k : 1));
   for (int i = 0; i < k; i++) out[i] = v[i].e;
   free(v);
@@ -21772,7 +21800,7 @@ void elab_free(Compiler *c) {
   anh_free(&r->cn_name); anh_free(&r->cn_leaf); free(r->cn_cls);
   for (int i = 0; i < r->cfirst.n; i++) free(r->cfirst_cs[i].st);
   anh_free(&r->cfirst); free(r->cfirst_cs);
-  free(r->plan.st); free(r->plan.at); free(r->plan.bits); free(r->plan_par); free(r->up); free(r->kd); free(r->kd_root_ids);
+  free(r->plan.st); free(r->plan.at); free(r->plan.bits); free(r->plan_par); for (int i = 0; i < r->npar_gone; i++) free(r->par_gone[i]); free(r->par_gone); free(r->up); free(r->kd); free(r->kd_root_ids);
   free(r->plan.rend); free(r->plan.rinst); free(r->plan.ext); free(r->plan.extix); free(r->plan.rentry); free(r->plan.rmade);
   for (int i = 0; i < r->nnames; i++) free(r->names[i]);
   for (int i = 0; i < r->nreopens; i++) free(r->reopens[i]);

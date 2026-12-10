@@ -2309,8 +2309,8 @@ static ACName *attr_call_index(Compiler *c, const char *name) {
       for (int a = c->classes[m].parent; a >= 0; a = c->classes[a].parent) ac_push(&e->below, &e->nbelow, &e->cbelow, a, ord, k);
     }
   }
-  qsort(e->at, (size_t)e->nat, sizeof *e->at, ac_cmp);
-  qsort(e->below, (size_t)e->nbelow, sizeof *e->below, ac_cmp);
+  if (e->nat > 1) qsort(e->at, (size_t)e->nat, sizeof *e->at, ac_cmp);
+  if (e->nbelow > 1) qsort(e->below, (size_t)e->nbelow, sizeof *e->below, ac_cmp);
   anh_add(&x->names, e->name);
   x->n++;
   return e;

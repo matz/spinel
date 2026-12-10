@@ -4642,7 +4642,11 @@ static void cm_self_cls_visit(Compiler *c, CmSelfClsWalk *w, int si) {
   w->ix[si] = w->low[si] = ++w->next;
   w->stk[w->nstk++] = si;
   /* (a method whose environment is kept per class loads the one of the class it is called on, env_per_class) */
-  int ans = class_reopen_own_cmethod(c, si) || cplan_kern_site_by_class(c, si) || env_per_class(c, s) || dsm_memo_host(c, si) >= 0,
+  /* (a version entry of a Class or Module reopening's method runs on whichever class the call is on, as the
+     method its arms call does: class_reopen_own_cmethod answers the table's method, not the entry) */
+  int reopen_entry = s->entry && s->class_id >= 0 &&
+                     (s->class_id == comp_core_class(c, CORE_CLASS_REOPEN) || s->class_id == module_reopen_class(c));
+  int ans = reopen_entry || class_reopen_own_cmethod(c, si) || cplan_kern_site_by_class(c, si) || env_per_class(c, s) || dsm_memo_host(c, si) >= 0,
       has_desc = 0;
   /* a descendant some reached code names (comp_new_receiver), off the
      class's descendant list rather than every class (#10546); a site

@@ -2413,7 +2413,11 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
                                        TyKind ret, int tv, int tr, Buf *b) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || !name || nt_ref(nt, id, "block") >= 0) return 0;
+  int blk = nt_ref(nt, id, "block");
+  int cls_ignores_blk = blk >= 0 && name && !object_method_reads_block(name) &&
+                        !is_class_eval_family(name) && !is_define_method_name(name) &&
+                        !sp_streq(name, "new");
+  if (recv < 0 || !name || (blk >= 0 && !cls_ignores_blk)) return 0;
   if (g_pd_skip == id || g_n_argov + argc + 1 > MAX_ARG_OVERRIDE) return 0;
   if (argc > 0 && (!atmp || !atmp_ty)) return 0;
   /* only a name the class side answers (Class's and Module's instance
@@ -2444,7 +2448,9 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
   ClsValueProbe pr = { ret, TY_UNKNOWN };
   Buf *nb = sp_xcalloc(1, sizeof *nb);
   char *arm_pre = NULL;
+  if (blk >= 0) nt_node_set_ref((NodeTable *)nt, id, "block", -1);
   int ok = poly_arm_probe(c, id, cls_value_probe_fn, &pr, nb, &arm_pre) && pr.got != TY_UNKNOWN && !gap;
+  if (blk >= 0) nt_node_set_ref((NodeTable *)nt, id, "block", blk);
   TyKind got = pr.got;
   view_pop(c, fv);
   view_pop(c, vw);
@@ -2472,7 +2478,11 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
     return 0;
   }
   buf_puts(b, " default:");
-  if (arm_pre) buf_printf(b, " { %s", arm_pre);
+  int bex = comp_super_blockarg_effect(nt, id);
+  int wrap_d = arm_pre != NULL || bex >= 0;
+  if (wrap_d) buf_puts(b, " {");
+  if (bex >= 0) { buf_puts(b, " (void)("); emit_expr_for_effect(c, bex, b); buf_puts(b, ");"); }
+  if (arm_pre) buf_printf(b, " %s", arm_pre);
   if (tr < 0 || got == TY_VOID) {
     buf_printf(b, " %s;", nb->p);
     if (tr >= 0) buf_printf(b, " _t%d = sp_box_nil();", tr);
@@ -2485,7 +2495,7 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
   }
   else if (slot_o) buf_printf(b, " _t%d = %s(%s);", tr, oint_of(got), nb->p);
   else buf_printf(b, " _t%d = %s;", tr, nb->p);
-  buf_puts(b, arm_pre ? " } break;" : " break;");
+  buf_puts(b, wrap_d ? " } break;" : " break;");
   free(nb->p); free(nb); free(arm_pre);
   return 1;
 }
@@ -28636,8 +28646,14 @@ static void emit_cls_tag_else_boxed(Compiler *c, int id, int tv, Buf *out) {
     if (sn) { g_sn_skip = id; buf_printf(&ab, "(_t%d.tag == SP_TAG_NIL ? sp_box_nil() : ", tv); }
     int vg = view_push(c, id, bt);
     Buf fb; memset(&fb, 0, sizeof fb);
-    emit_expr(c, id, &fb);
-    emit_boxed_text(c, bt, fb.p ? fb.p : "0", &ab);
+    if (oint_kind(bt) && nullable_int_value_for(c, id, id)) {
+      emit_oint_expr(c, id, bt, &fb);
+      buf_printf(&ab, "%s(%s)", oint_box(bt), fb.p ? fb.p : oint_nil(bt));
+    }
+    else {
+      emit_expr(c, id, &fb);
+      emit_boxed_text(c, bt, fb.p ? fb.p : "0", &ab);
+    }
     free(fb.p);
     view_pop(c, vg);
     if (sn) { g_sn_skip = sv_sn; buf_puts(&ab, ")"); }
@@ -36895,6 +36911,8 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
   if (cplan_sg_accessor(c, id, ci, name, base, sizeof base) != CP_SG_SLOT) return 0;
   if (name_is_plain_setter(name)) {
     /* setter */
+    const char *fk = comp_class_is_module(c, cls) ? "Module" : "Class";
+    const char *fn = class_ruby_name(c, ci) ? class_ruby_name(c, ci) : cls->name;
     if (comp_is_sg_civ(cls, base)) {
       char ivn[sizeof base + 1]; snprintf(ivn, sizeof ivn, "@%s", base);
       int ivi = comp_ivar_index(cls, ivn);
@@ -36905,17 +36923,22 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
          setter is the value's), its value otherwise */
       /* and the slot's assigned flag, where the program asks defined? */
       Buf setf; memset(&setf, 0, sizeof setf);
-      if (civ_defined_probed(c, ivn)) buf_printf(&setf, ", civ_%s_%s__set = 1", cn, iv_c(base));
+      if (civ_defined_probed(c, ivn)) buf_printf(&setf, " civ_%s_%s__set = 1;", cn, iv_c(base));
       const char *sf = setf.p ? setf.p : "";
       if (ivi >= 0 && oint_kind(ivt) && civ_is_oint(c, ci, ivi)) {
-        buf_printf(b, "((civ_%s_%s = ", cn, iv_c(base));
+        int tv = ++g_tmp;
+        buf_printf(b, "({ %s _t%d = ", oint_ctype(ivt), tv);
         if (argc < 1) buf_puts(b, oint_nil(ivt)); else emit_oint_expr(c, argv[0], ivt, b);
-        if (argc >= 1 && !nullable_int_value(c, argv[0])) buf_printf(b, ")%s, civ_%s_%s.v)", sf, cn, iv_c(base));
-        else buf_printf(b, ")%s, civ_%s_%s)", sf, cn, iv_c(base));
+        buf_printf(b, "; if (sp_class_frozen_id(%d)) sp_raise_cls(\"FrozenError\", \"can't modify frozen %s: %s\"); civ_%s_%s = _t%d;%s _t%d%s; })",
+                   ci, fk, fn ? fn : "?", cn, iv_c(base), tv, sf, tv,
+                   (argc >= 1 && !nullable_int_value(c, argv[0])) ? ".v" : "");
         free(setf.p);
         return 1;
       }
-      buf_printf(b, "(civ_%s_%s = ", cn, iv_c(base));
+      int tv = ++g_tmp;
+      buf_puts(b, "({ ");
+      emit_ctype_h(c, ivt, ivt_h, b);
+      buf_printf(b, " _t%d = ", tv);
       if (argc < 1) buf_puts(b, ivt == TY_POLY ? "sp_box_nil()" : ivt_h ? "NULL" : "0");
       else if (ivt == TY_POLY) emit_boxed(c, argv[0], b);
       else if (!ivt_h && repr_as_ty(c, argv[0]) == ivt) emit_expr(c, argv[0], b);
@@ -36925,15 +36948,17 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
         emit_unbox_text_h(c, ivt, ivt_h, ab2.p ? ab2.p : "sp_box_nil()", b);
         free(ab2.p);
       }
-      if (sf[0]) buf_printf(b, "%s, civ_%s_%s", sf, cn, iv_c(base));
+      buf_printf(b, "; if (sp_class_frozen_id(%d)) sp_raise_cls(\"FrozenError\", \"can't modify frozen %s: %s\"); civ_%s_%s = _t%d;%s _t%d; })",
+                 ci, fk, fn ? fn : "?", cn, iv_c(base), tv, sf, tv);
       free(setf.p);
-      buf_puts(b, ")");
       return 1;
     }
-    buf_printf(b, "(sg_%s_%s = ", cn, base);
+    int tv = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tv);
     if (argc >= 1) emit_boxed(c, argv[0], b);
     else buf_puts(b, "sp_box_nil()");
-    buf_puts(b, ")");
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (sp_class_frozen_id(%d)) sp_raise_cls(\"FrozenError\", \"can't modify frozen %s: %s\"); sg_%s_%s = _t%d; _t%d; })",
+               tv, ci, fk, fn ? fn : "?", cn, base, tv, tv);
     return 1;
   }
   /* getter -- through the alias table, so `class << self; alias_method

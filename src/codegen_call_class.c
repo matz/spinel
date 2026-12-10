@@ -4604,6 +4604,7 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
   if (ktext) buf_puts(b, ktext);
   else emit_expr(c, recv, b);
   buf_printf(b, "; sp_RbVal _t%d = sp_box_nil(); ", tr);
+  emit_super_blockarg_effect(c, id, b);
   int first = 1;
   for (int k = 0; k < c->nclasses; k++) {
     if (is_builtin_reopen(c->classes[k].name)) continue;
@@ -4615,6 +4616,14 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
     char tkn[24], key[64]; snprintf(tkn, sizeof tkn, "_t%d", tk);
     buf_printf(b, "%sif (%s == %d) { ", first ? "" : "else ", class_value_key(c, -1, tkn, key, sizeof key), k);
     first = 0;
+    if (!cplan_cmethod_visible(c, id, k, name)) {
+      int vis = cplan_method_vis(c, id, k, name, CPV_CMETHOD, NULL);
+      const char *cn = class_ruby_name(c, k) ? class_ruby_name(c, k) : cls->name;
+      const char *ck = comp_class_is_module(c, cls) ? "module" : "class";
+      buf_printf(b, "sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s' called for %s %s\")[1])); } ",
+                 vis == SP_VIS_PRIVATE ? "private" : "protected", name, ck, cn ? cn : "?");
+      continue;
+    }
     if (setter) {
       buf_puts(b, "(void)");
       emit_sg_accessor(c, id, k, cls->name, name, argc, argv, b);
@@ -4710,7 +4719,20 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
     if (!rn) rn = name;
   }
   buf_printf(b, " case %d: ", k);
+  emit_super_blockarg_effect(c, id, b);
+  if (!cplan_cmethod_visible(c, id, k, name)) {
+    int vis = cplan_method_vis(c, id, k, name, CPV_CMETHOD, NULL);
+    const char *cn = class_ruby_name(c, k) ? class_ruby_name(c, k) : cls->name;
+    const char *ck = comp_class_is_module(c, cls) ? "module" : "class";
+    buf_printf(b, "sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s' called for %s %s\")[1])); break;",
+               vis == SP_VIS_PRIVATE ? "private" : "protected", name, ck, cn ? cn : "?");
+    return;
+  }
   if (setter && atmp) {
+    const char *fk = comp_class_is_module(c, cls) ? "Module" : "Class";
+    const char *fn = class_ruby_name(c, k) ? class_ruby_name(c, k) : cls->name;
+    buf_printf(b, "if (sp_class_frozen_id(%d)) sp_raise_cls(\"FrozenError\", \"can't modify frozen %s: %s\"); ",
+               k, fk, fn ? fn : "?");
     char src[32];
     snprintf(src, sizeof src, "_t%d", atmp[0]);
     TyKind at = atmp_ty ? atmp_ty[0] : TY_POLY;

@@ -148,3 +148,86 @@ begin
 rescue NoMethodError => e
   puts "nomethod: #{e.class}"
 end
+
+# 1. Block-pass expression runs once before singleton accessor dispatch.
+bp_ticks = 0
+bp_make = -> { bp_ticks += 1; proc {} }
+def get_label_bp(x, &b); x.label(&b); end
+p [get_label_bp(Child, &bp_make.call), get_label_bp(inst, &bp_make.call), bp_ticks]
+bp_side = 0
+x_bp = ARGV.size == 999 ? inst : Child
+p [x_bp.label(&(bp_side += 1; nil)), bp_side]
+
+# 2. Private singleton accessor raises NoMethodError on ordinary call, works via send.
+class SecretLabel
+  class << self
+    attr_reader :label
+    private :label
+  end
+  @label = "hidden"
+end
+begin
+  get_label(SecretLabel)
+rescue NoMethodError => e
+  p [:secret_err, e.class]
+end
+def send_label(x); x.send(:label); end
+p [:secret_send, send_label(SecretLabel), send_label(Child)]
+
+# 3. Frozen class raises FrozenError on direct and poly singleton accessor writes.
+class FrozenLabel
+  class << self
+    attr_accessor :label
+  end
+  @label = "orig"
+end
+FrozenLabel.freeze
+begin
+  FrozenLabel.label = "direct"
+rescue FrozenError => e
+  p [:frozen_direct, e.class, FrozenLabel.label]
+end
+begin
+  set_label(FrozenLabel, "poly")
+rescue FrozenError => e
+  p [:frozen_poly, e.class, FrozenLabel.label]
+end
+
+# 4. Float write through poly Class receiver widens Integer class-ivar slot.
+class PolyFloatCiv
+  class << self
+    attr_accessor :num_val
+  end
+  @num_val = 1
+end
+class InstNumVal
+  attr_accessor :num_val
+  def initialize(v) = @num_val = v
+end
+def set_num_val(x, v); x.num_val = v; end
+in_nv = InstNumVal.new(10)
+[PolyFloatCiv, in_nv].each { |x| set_num_val(x, 1.5) }
+p [:float_civ, PolyFloatCiv.num_val, in_nv.num_val]
+
+# 5. Block call on builtin Class value ignores block for Module#name.
+class NameCol
+  class << self
+    attr_reader :name
+  end
+  @name = "custom_name"
+end
+class InstName
+  def name = "inst_name"
+end
+p([NameCol, String, InstName.new].map { |x| x.name { 1 } })
+
+# 6. Nil Process::Status#stopsig stays nil beside a singleton attr_reader :stopsig.
+class StopCol
+  class << self
+    attr_reader :stopsig
+  end
+  @stopsig = :stopped
+end
+def get_stopsig(x); x.stopsig; end
+system("true")
+p [get_stopsig(StopCol), get_stopsig($?)]

@@ -16882,6 +16882,20 @@ int infer_ivar_types(Compiler *c) {
         continue;
       }
       TyKind rt = infer_type(c, recv);
+      if (rt == TY_POLY || rt == TY_CLASS) {
+        for (int ci2 = 0; ci2 < c->nclasses; ci2++) {
+          char wbase[256];
+          if (!comp_sg_writer_reached(c, ci2, nm, wbase, sizeof wbase)) continue;
+          ClassInfo *wci = &c->classes[ci2];
+          if (!comp_is_sg_civ(wci, wbase)) continue;
+          char wivn[sizeof wbase + 1]; snprintf(wivn, sizeof wivn, "@%s", wbase);
+          int wiv = comp_ivar_index(wci, wivn);
+          if (wiv < 0 || class_ivar_pin_holds(wci, wivn, vt)) continue;
+          if (vt == TY_NIL) { nil_write_note(&nilw, ci2, wci->ivars[wiv]); continue; }
+          TyKind merged = ty_unify(wci->ivar_types[wiv], empty_container_write(c, argv[0], vt, wci->ivar_types[wiv]));
+          if (merged != wci->ivar_types[wiv]) { ivar_set_type(wci, wiv, merged); changed = 1; }
+        }
+      }
       if (vt == TY_NIL) {
         /* a nil write doesn't pin the ivar type, but it can box it: the
            receiver's class, or every class this writer could reach */

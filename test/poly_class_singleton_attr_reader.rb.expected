@@ -25,3 +25,12 @@ nil
 ["cmd-src", nil, "abc"]
 ["monday", nil, 6]
 nomethod: NoMethodError
+["c1", "i1", 2]
+["c1", 1]
+[:secret_err, NoMethodError]
+[:secret_send, "hidden", "c1"]
+[:frozen_direct, FrozenError, "orig"]
+[:frozen_poly, FrozenError, "orig"]
+[:float_civ, 1.5, 1.5]
+["custom_name", "String", "inst_name"]
+[:stopped, nil]

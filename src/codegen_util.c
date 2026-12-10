@@ -9330,10 +9330,29 @@ static int cp_is_const_reflect_name(const char *nm) {
                 is_autoload_query_name(nm) || is_code_eval_name(nm) || is_local_reflection(nm));
 }
 
-/* Any emitted reflection, dynamic eval/send, ObjectSpace, const_added hook,
-   or C extension can observe constants or allocated literals dynamically. */
+/* Does constant read/path `id` name `GC` in a position that may observe heap
+   allocation counts (e.g. GC.stat, GC.stat_heap, GC.send, or escaping GC as a
+   value)? Pure control calls like GC.start / GC.disable do not read counts. */
+static int cp_gc_may_observe_allocs(Compiler *c, const int *par, int id) {
+  const NodeTable *nt = c->nt;
+  const char *kn = key_name(c, id), *nn = nt_str(nt, id, "name");
+  if (!((kn && sp_streq(kn, "GC")) || (nn && sp_streq(nn, "GC")))) return 0;
+  int p = par && id >= 0 && id < nt->count ? par[id] : -1;
+  if (p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id) {
+    const char *cn = nt_str(nt, p, "name");
+    if (cn && (sp_streq(cn, "start") || sp_streq(cn, "enable") || sp_streq(cn, "disable") ||
+               sp_streq(cn, "compact") || sp_streq(cn, "stress") || sp_streq(cn, "stress=") ||
+               sp_streq(cn, "auto_compact") || sp_streq(cn, "auto_compact=")))
+      return 0;
+  }
+  return 1;
+}
+
+/* Any emitted reflection, dynamic eval/send, ObjectSpace, GC.stat, const_added
+   hook, or C extension can observe constants or allocated literals dynamically. */
 static int cp_program_has_const_reflection(Compiler *c) {
   const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
   if (c->n_cext_extensions > 0) return 1;
   if (an_user_method_kinds(c, "const_added")) return 1;
   NT_FOREACH_KIND(nt, NK_DefNode, id) {
@@ -9344,7 +9363,9 @@ static int cp_program_has_const_reflection(Compiler *c) {
     NodeKind k = nt_kind(nt, id);
     if (k == NK_NONE || cp_scope_unemitted(c, id)) continue;
     if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) {
-      if (is_object_space_name(key_name(c, id)) || is_object_space_name(nt_str(nt, id, "name"))) return 1;
+      if (is_object_space_name(key_name(c, id)) || is_object_space_name(nt_str(nt, id, "name")) ||
+          cp_gc_may_observe_allocs(c, par, id))
+        return 1;
     }
     else if (k == NK_SuperNode || k == NK_ForwardingSuperNode) {
       int si = id < c->node_cap ? c->nscope[id] : 0;

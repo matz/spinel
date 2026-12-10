@@ -8350,7 +8350,14 @@ static int iwt_local_take(Compiler *c, PinShadow *pins, LocalVar *lv, TyKind new
   }
   TyKind old = lv->type;
   pin_shadow_take(c, pins, lv, newt, val_node);
-  return lv->rbs_seeded && lv->type != old;
+  if (!lv->rbs_seeded) return 0;
+  /* A pinned poly array (poly_array_pin, a C extension's array producer
+     among them) joins a typed array's write as the plain poly scalar, and
+     lv_keep_decisions puts the pin back as the pass ends: the slot is where
+     it was, and reporting the join as a change ran the fixpoint to its cap. */
+  TyKind kept = lv->poly_array_pin && (ty_is_untyped(lv->type) || ty_is_array(lv->type))
+              ? TY_POLY_ARRAY : lv->type;
+  return kept != old;
 }
 
 static void pin_shadow_lift(PinShadow *ps) {

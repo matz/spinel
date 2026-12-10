@@ -40907,8 +40907,10 @@ static int kwb_explicit(NodeTable *nt, const char *kname, const char *dflt, int 
    Complex have no nil-answering arm: theirs is the strict form, a failed
    conversion rescued (conv_soft_pair). */
 static int conv_soft_pair(NodeTable *nt, int strict, int complex, const int *args) {
-  /* (Complex's TypeError is a component that is no number, `Complex(true, 1)`,
-     which raises with exception: false too; a nil operand is its nil) */
+  /* (Complex reads its operands as CRuby 4.0 does: a nil operand, or an
+     imaginary part that is neither a Numeric nor a String, is its nil, and a
+     real part that is no number raises TypeError with exception: false too,
+     `Complex(true, 1)`; so the rescue takes ArgumentError alone) */
   int ex[2] = { kwb_const(nt, "ArgumentError"), kwb_const(nt, "TypeError") }, nil = nt_new_node(nt, "NilNode");
   int rs = nt_new_node(nt, "RescueNode"), bg = nt_new_node(nt, "BeginNode");
   nt_node_set_arr(nt, rs, "exceptions", ex, complex ? 1 : 2);
@@ -40919,7 +40921,14 @@ static int conv_soft_pair(NodeTable *nt, int strict, int complex, const int *arg
   int either = nt_new_node(nt, "OrNode");
   nt_node_set_ref(nt, either, "left", sd_bcall(nt, "nil?", nt_clone_subtree(nt, args[0]), NULL, 0));
   nt_node_set_ref(nt, either, "right", sd_bcall(nt, "nil?", nt_clone_subtree(nt, args[1]), NULL, 0));
-  return sd_if(nt, either, nt_new_node(nt, "NilNode"), bg);
+  int num = kwb_const(nt, "Numeric"), str = kwb_const(nt, "String");
+  int known = nt_new_node(nt, "OrNode");
+  nt_node_set_ref(nt, known, "left", sd_bcall(nt, "is_a?", nt_clone_subtree(nt, args[1]), &num, 1));
+  nt_node_set_ref(nt, known, "right", sd_bcall(nt, "is_a?", nt_clone_subtree(nt, args[1]), &str, 1));
+  int any = nt_new_node(nt, "OrNode");
+  nt_node_set_ref(nt, any, "left", either);
+  nt_node_set_ref(nt, any, "right", sd_bcall(nt, "!", known, NULL, 0));
+  return sd_if(nt, any, nt_new_node(nt, "NilNode"), bg);
 }
 int desugar_conv_keywords(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;

@@ -4079,11 +4079,17 @@ static TyKind an_user_operator_ret(Compiler *c, int id, int mi, int ci) {
 }
 
 /* A block's break widens the answer without changing the call's target.
-   Other fixed-result shortcuts retain their planned targets the same way. */
+   Other fixed-result shortcuts retain their planned targets the same way,
+   including a builtin String-handle row emitted directly ahead of the
+   break wrapper. */
 static TyKind an_planned_call_ret(Compiler *c, int id, TyKind ret) {
   if (g_plan_check && !an_builtin_only && !an_pure_reads && id != an_pinned_node) {
     const CallPlan p = cplan_user_fresh(c, id);
     if (p.mi >= 0) an_user_call_record(c, id, p.mi, p.via, p.owner_ci);
+    if (an_bop_records(c, id) && !c->bop_inf[id]) {
+      const BuiltinOp *op = cplan_builtin_handle_row_fresh(c, id);
+      if (op && op->result != TY_UNKNOWN) c->bop_inf[id] = op;
+    }
   }
   return ret;
 }

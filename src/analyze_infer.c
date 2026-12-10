@@ -5433,6 +5433,12 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
   if (sp_streq(name, "synchronize")) {
     int blk_id = nt_ref(nt, id, "block");
     if (blk_id >= 0) {
+      if (nt_kind(nt, blk_id) != NK_BlockNode ||
+          nt_subtree_has_kind(nt, blk_id, NK_NextNode) ||
+          nt_subtree_has_kind(nt, blk_id, NK_BreakNode)) {
+        *out = TY_POLY;
+        return 1;
+      }
       int bdy = nt_ref(nt, blk_id, "body");
       int bbn = 0; const int *bbb = bdy >= 0 ? nt_arr(nt, bdy, "body", &bbn) : NULL;
       if (bbn > 0) { *out = infer_type(c, bbb[bbn - 1]); return 1; }

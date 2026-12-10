@@ -3702,15 +3702,82 @@ static int ver_count_arity(Compiler *c, int id, const char *name, int ar) {
   int n = ar >= 0 && id >= 0 && ver_call_runs(c->nt, id, name) ? ver_call_n(c, id, name) : -1;
   return n >= 0 && n != ar ? -1 : ar;
 }
+/* Is call id a Data#with copy-update that invokes initialize (non-empty args,
+   receiver a Data instance or untyped in a program with a Data class)?
+   Writes the concrete Data class index to *data_ci (-1 if untyped). */
+static int ver_is_data_with(Compiler *c, int id, int *data_ci) {
+  const NodeTable *nt = c->nt;
+  if (data_ci) *data_ci = -1;
+  if (id < 0 || !c->has_record || nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || !is_with_name(nm)) return 0;
+  int rv = nt_ref(nt, id, "receiver"), ac = 0;
+  call_args(nt, id, &ac);
+  if (rv < 0 || ac == 0) return 0;
+  TyKind rt = comp_ntype(c, rv);
+  if (ty_is_object(rt)) {
+    int ci = ty_object_class(rt);
+    if (ci < 0 || !c->classes[ci].is_data || call_target(c, -1, ci, "with", CT_METHODS, NULL) >= 0) return 0;
+    if (data_ci) *data_ci = ci;
+    return 1;
+  }
+  if (!ty_is_untyped(rt)) return 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if (c->classes[k].is_data && call_target(c, -1, k, "with", CT_METHODS, NULL) < 0) return 1;
+  return 0;
+}
+/* Is call id a `[]` call that may construct a Struct/Data class (a constant
+   record class without its own `self.[]`, or a Class/boxed/untyped receiver in
+   a program with such a class)? Writes the concrete class index to *rec_ci
+   (-1 if dynamic). */
+static int ver_is_record_aref(Compiler *c, int id, int *rec_ci) {
+  const NodeTable *nt = c->nt;
+  if (rec_ci) *rec_ci = -1;
+  if (id < 0 || !c->has_record || nt_kind(nt, id) != NK_CallNode) return 0;
+  if (!is_aref_name(nt_str(nt, id, "name"))) return 0;
+  int rv = nt_ref(nt, id, "receiver");
+  if (rv < 0) return 0;
+  NodeKind rk = nt_kind(nt, rv);
+  if ((rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) && !const_class_value_only(c, rv)) {
+    int ci = const_node_class_index(c, rv);
+    if (ci < 0 || !cplan_aref_builds(c, id, ci)) return 0;
+    if (rec_ci) *rec_ci = ci;
+    return 1;
+  }
+  if (rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_StringNode ||
+      rk == NK_InterpolatedStringNode || rk == NK_IntegerNode || rk == NK_FloatNode ||
+      rk == NK_SymbolNode || rk == NK_NilNode || rk == NK_TrueNode || rk == NK_FalseNode)
+    return 0;
+  TyKind rt = comp_ntype(c, rv);
+  if (rt != TY_UNKNOWN && rt != TY_POLY && rt != TY_CLASS) return 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if (cplan_aref_builds(c, id, k)) return 1;
+  return 0;
+}
 /* The count of arguments a construction at call id passes the initialize
-   it runs: a `new`'s own (ver_call_n), and a raise of a class's, its
-   message alone where it gives one (a backtrace is set apart, as
+   it runs: a `new`'s own (ver_call_n), a record class's `[]` (ver_call_n),
+   a `super` in `self.new` reaching
+   Class#new, a `Data#with` (always keywords: -1), and a raise of a class's,
+   its message alone where it gives one (a backtrace is set apart, as
    emit_ctor_alloc_init_argv passes them); -1 for a count only the run time
    knows (a splat, keywords), -2 for a call that constructs nothing */
 static int ver_ctor_count(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return -2;
+  if (id < 0) return -2;
+  NodeKind nk = nt_kind(nt, id);
+  if (comp_super_is_class_new(c, id)) {
+    if (nk == NK_SuperNode) return ver_call_n(c, id, "initialize");
+    const Scope *s = comp_scope_of(c, id);
+    if (!s) return -2;
+    if (s->rest_idx >= 0 || s->kwrest_idx >= 0 || s->nrequired != s->nparams) return -1;
+    for (int i = 0; i < s->nparams; i++)
+      if (s->pnames[i] && callee_param_is_declared_kwarg(c, (Scope *)s, s->pnames[i])) return -1;
+    return s->nparams;
+  }
+  if (nk != NK_CallNode) return -2;
   if (is_new_name(nt_str(nt, id, "name"))) return ver_call_n(c, id, "initialize");
+  if (ver_is_record_aref(c, id, NULL)) return ver_call_n(c, id, "initialize");
+  if (ver_is_data_with(c, id, NULL)) return -1;
   if (!cplan_kernel_raise(c, id)) return -2;
   int a = nt_ref(nt, id, "arguments"), ac = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
@@ -4906,7 +4973,8 @@ static int ver_ctor_note_wanted(Compiler *c, int id, int ci, const char *name, i
    (emit_ctor_yield_inline), run it; a raise has no block to give and takes
    the window's answer instead */
 static int ver_entry_spliced_only(Compiler *c, int id, int es) {
-  return id >= 0 && c->scopes[es].yields && nt_kind(c->nt, id) == NK_CallNode && !is_new_name(nt_str(c->nt, id, "name"));
+  if (id < 0 || !c->scopes[es].yields) return 0;
+  return nt_kind(c->nt, id) != NK_CallNode || !is_new_name(nt_str(c->nt, id, "name"));
 }
 /* (the window's part: may construction id of class ci run where no initialize of the program's is made yet) */
 static int new_init_meets_none(Compiler *c, int id, int ci) {
@@ -5165,9 +5233,14 @@ CtorRun cplan_ctor_run(Compiler *c, int id, int ci, int initm) {
   if (initm == cplan_hook_target(c, -1, ci, "initialize", NULL)) return ctor_init_unfit(c, id, ci, initm) ? CTOR_REFUSE : CTOR_NEW;
   return initm < 0 ? CTOR_BASIC : CTOR_ALLOC;
 }
-/* See call_plan.h. A class not opened yet at the last statement of the
-   site's window (elab_class_live_at) is opened at none of them. */
-int cplan_new_arm_initialize(Compiler *c, int id, int ci) {
+/* See call_plan.h. */
+int cplan_init_poly_entry(Compiler *c, int ci) {
+  if (ci < 0 || ci >= c->nclasses || !c->nver_entries) return -1;
+  int ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, "initialize", -1, VF_NONE);
+  return ix >= 0 ? c->ver_entries[ix].scope : -1;
+}
+/* Is class ci already opened (live) at the last statement of call id's window? */
+static int class_live_at_call(Compiler *c, int id, int ci) {
   ElabWindow w;
   int framed = elab_plan_enter(c, id), live = 1;
   if (elab_call_window(c, id, &w) == ELAB_YES && !w.never) {
@@ -5175,7 +5248,12 @@ int cplan_new_arm_initialize(Compiler *c, int id, int ci) {
     live = w.from.region != w.to.region || elab_class_live_at(c, ci, 1, (LoadPoint){ w.to.region, w.to.seq - 1, -1 });
   }
   if (framed) elab_plan_leave(c);
-  return cplan_hook_target(c, live ? id : -1, ci, "initialize", NULL);
+  return live;
+}
+/* See call_plan.h. A class not opened yet at the last statement of the
+   site's window (elab_class_live_at) is opened at none of them. */
+int cplan_new_arm_initialize(Compiler *c, int id, int ci) {
+  return cplan_hook_target(c, class_live_at_call(c, id, ci) ? id : -1, ci, "initialize", NULL);
 }
 /* See call_plan.h. */
 int cplan_new_arm_class(Compiler *c, int recv, int ci) {
@@ -7713,6 +7791,7 @@ static int user_new_at(Compiler *c, int id, int ci, int *unplaced) {
      class's own `[]`: a program's `new` is not what it calls) */
   const char *nm = nt_int(c->nt, id, "index_ctor", 0) ? "[]" : "new";
   /* (index_ctor marks a record's only: any other class's name is `new`) */
+  if (ct_pin_of(c, id) == CT_PIN_BUILTIN) return -1;
   if (ct_pin_of(c, id) != -1) return call_target(c, id, ci, nm, CT_CMETHOD, NULL);
   /* (a call the record proves runs before the class's `def self.new` is made takes the builtin constructor itself,
      not the entry of a late `new`, whose arms would bind its arguments to the def's parameters) */
@@ -20263,10 +20342,14 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
     int own = !sg && w->cls >= 0 && w->ar >= 0 && !bop_kernel_answers(name, -1, 0) && ver_builtin_instance_answers(c, w->cls, name, w->ar);
     int ar = bare ? (str_reader ? string_boxed_reader_arity(name) : 0) : w->ar;
     /* (a plain class's `new`, without a receiver: the constructor of the class the entry is in, whose instance its
-       value is, as a class method's bare `new` builds) */
+       value is, as a class method's bare `new` builds; a Struct/Data `[]` aliases its builtin constructor via
+       index_ctor so it bypasses any user `def self.new`) */
     int ctor = sg && is_new_name(name) && !elab_record_cmethod(c, w->cls, name);
-    int call = (sg && !ctor) || own || str_reader ? disp_self_call(nt, name, ar, w->blk)
-                                                 : disp_forward_call(nt, name, w->ar, w->blk);
+    int rec_aref = sg && is_aref_name(name) && w->cls >= 0 && c->classes[w->cls].is_struct;
+    int call = rec_aref ? disp_forward_call(nt, "new", w->ar, w->blk)
+               : (sg && !ctor) || own || str_reader ? disp_self_call(nt, name, ar, w->blk)
+                                                    : disp_forward_call(nt, name, w->ar, w->blk);
+    if (rec_aref) nt_node_set_int(nt, call, "index_ctor", w->cls + 1);
     if (str_reader) nt_mark_builtin_call(nt, call);
     ver_pin(c, call, CT_PIN_BUILTIN, 0);
     return bare ? disp_when_fixed_arity(c, call, ar, str_reader && ar > 0) : call;
@@ -21977,16 +22060,36 @@ static void ver_main_undef_guards(Compiler *c) {
   free(at);
   free(par);
 }
-enum { VCB_NONE, VCB_CLASS, VCB_DYNAMIC, VCB_RAISE };
+enum { VCB_NONE, VCB_CLASS, VCB_DYNAMIC, VCB_RAISE, VCB_SUPER_NEW, VCB_DATA_WITH, VCB_RECORD_AREF };
 /* Which classes construction id (ver_ctor_count), one with no block, may
-   build, for the entries' build to ask: VCB_CLASS, the one *own a constant
-   or a raise of one names (-1 for none of the program's); VCB_DYNAMIC, a
-   `new` on a value, those dynamic_new_may_reach answers; VCB_RAISE, a
-   raise of a Class value, every exception class, as its arms build them
-   (cplan_new_arm_initialize); VCB_NONE for a call that constructs nothing */
+   build, for the entries' build to ask: VCB_CLASS, the one *own a constant,
+   typed Data#with, or a raise of one names (-1 for none of the program's);
+   VCB_DYNAMIC, a `new` on a value, those dynamic_new_may_reach answers;
+   VCB_RAISE, a raise of a Class value, every exception class, as its arms
+   build them (cplan_new_arm_initialize); VCB_SUPER_NEW, a `super` in
+   `self.new`, its class and descendants; VCB_DATA_WITH, a boxed `Data#with`,
+   every Data class without a user `with`; VCB_RECORD_AREF, a dynamic `[]`,
+   every record class cplan_aref_builds answers; VCB_NONE for a call that
+   constructs nothing */
 static int ver_ctor_classes(Compiler *c, int id, int *own) {
   const NodeTable *nt = c->nt;
   if (ver_ctor_count(c, id) == -2 || nt_ref(nt, id, "block") >= 0) return VCB_NONE;
+  if (comp_super_is_class_new(c, id)) {
+    const Scope *s = comp_scope_of(c, id);
+    if (!s || s->class_id < 0) return VCB_NONE;
+    *own = s->class_id;
+    return VCB_SUPER_NEW;
+  }
+  int dci = -1;
+  if (ver_is_data_with(c, id, &dci)) {
+    if (dci >= 0) { *own = dci; return VCB_CLASS; }
+    return VCB_DATA_WITH;
+  }
+  int rci = -1;
+  if (ver_is_record_aref(c, id, &rci)) {
+    if (rci >= 0) { *own = rci; return VCB_CLASS; }
+    return VCB_RECORD_AREF;
+  }
   int rval = 0, rv = nt_ref(nt, id, "receiver");
   if ((*own = ct_raise_class(c, id, &rval)) >= 0) return VCB_CLASS;
   if (rval) return VCB_RAISE;
@@ -21998,7 +22101,12 @@ static int ver_ctor_classes(Compiler *c, int id, int *own) {
 }
 /* ...and does it build class k there (ck, own: ver_ctor_classes)? */
 static int ver_ctor_builds(Compiler *c, int id, int ck, int own, int k) {
-  return ck == VCB_CLASS ? k == own : ck == VCB_RAISE ? class_is_exc_subclass(c, k) : ck == VCB_DYNAMIC && dynamic_new_may_reach(c, id, k);
+  if (ck == VCB_CLASS) return k == own;
+  if (ck == VCB_RAISE) return class_is_exc_subclass(c, k);
+  if (ck == VCB_SUPER_NEW) return k == own || is_descendant(c, k, own);
+  if (ck == VCB_DATA_WITH) return c->classes[k].is_data && call_target(c, -1, k, "with", CT_METHODS, NULL) < 0;
+  if (ck == VCB_RECORD_AREF) return cplan_aref_builds(c, id, k) && dynamic_new_may_reach(c, id, k);
+  return ck == VCB_DYNAMIC && dynamic_new_may_reach(c, id, k);
 }
 /* May call id build class ci: yes for a call no construction form the
    entries' build knows (VCB_NONE), which the table answers */
@@ -22120,12 +22228,15 @@ void ver_entries_build(Compiler *c) {
        builds, which no name of the call names: where that initialize has
        versions, the entry over them (cplan_hook_target), of each class the
        call may build (ver_ctor_classes) */
-    int own = -1, ck = ct_version_named(c, "initialize") ? ver_ctor_classes(c, id, &own) : VCB_NONE;
+    int own = -1;
+    int has_init_ver = ct_version_named(c, "initialize");
+    int data_with = c->has_record && ver_is_data_with(c, id, NULL);
+    int ck = has_init_ver ? ver_ctor_classes(c, id, &own) : data_with ? VCB_DATA_WITH : VCB_NONE;
     if (ck != VCB_NONE) {
       int k0 = ck == VCB_CLASS ? own : 0, k1 = ck == VCB_CLASS ? own + 1 : c->nclasses;
       for (int k = k0 < 0 ? 0 : k0; k < k1 && k < c->nclasses; k++)
         if (ver_ctor_builds(c, id, ck, own, k)) {
-          ver_need(c, id, "initialize", k, CT_NOFACE, &o);
+          if (has_init_ver) ver_need(c, id, "initialize", k, CT_NOFACE, &o);
           if (!(nni & (nni - 1))) ni = sp_xrealloc(ni, sizeof *ni * 2 * (size_t)(nni ? 2 * nni : 1));
           ni[2 * nni] = id, ni[2 * nni + 1] = k, nni++;
         }
@@ -22193,9 +22304,23 @@ void ver_entries_build(Compiler *c) {
   if (nni) im = sp_xmalloc(sizeof *im * (size_t)c->nclasses);
   for (int k = 0; k < c->nclasses && im; k++) im[k] = -2;
   for (int i = 0; i < nni; i++) {
-    int k = ni[2 * i + 1];
+    int id = ni[2 * i], k = ni[2 * i + 1];
     if (im[k] == -2) im[k] = new_init_method(c, k);
-    new_init_none_note(c, ni[2 * i], k, im[k]);
+    new_init_none_note(c, id, k, im[k]);
+    /* sp_obj_with is shared across all boxed Data#with sites, so any live Data
+       class whose custom initialize is absent at a `with` site or has multiple
+       versions needs an ar = -1 version entry. Skip classes not yet opened at
+       `id` (an earlier `with` cannot receive an instance of a later Data). */
+    if (im[k] >= 0 && ver_is_data_with(c, id, NULL) && class_live_at_call(c, id, k) &&
+        ver_entry_ix(c, VER_ENTRY_CHAIN, 0, k, 0, "initialize", -1, VF_NONE) < 0) {
+      if (new_init_meets_none(c, id, k))
+        ver_absent_note(c, k, 0, "initialize", im[k], -1, 0, 0, VF_NONE);
+      else {
+        ElabVersion vs[VER_MAX_ARMS];
+        if (elab_chain_versions(c, k, 0, "initialize", vs, VER_MAX_ARMS) >= 2)
+          ver_absent_note(c, k, 0, "initialize", im[k], -1, 0, 1, VF_NONE);
+      }
+    }
   }
   free(im); free(ni);
   /* The table answers the general entry. Copies keep their own super
@@ -23526,7 +23651,7 @@ int cplan_vis_refusal_begin(Compiler *c, int id, CplanVisRefusal *out) {
      the visibility is the owner's, which emit_bare_vis_raise renders where
      every self takes it) */
   if (stamped && cplan_bare_may_raise(c, id) == 0) return 0;
-  const char *vnm = nt_str(nt, id, "name");
+  const char *vnm = nt_int(nt, id, "index_ctor", 0) ? "[]" : nt_str(nt, id, "name");
   out->stamped = stamped;
   out->plain = plain;
   out->vrecv = vrecv;

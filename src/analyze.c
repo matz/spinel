@@ -38617,11 +38617,33 @@ static int nn_nil_only_leaf(const VpLeaf *leaf, void *ud) {
    one gets its nil bit. The copy is of class `cid`, or for cid < 0 of any
    Data a boxed receiver's `with` (sp_obj_with) can copy; NULL names every
    member. 1 when one changed. */
+/* Mark nullable Integer/Float keyword parameters of a Data's custom
+   initialize `wimi` reached from `Data#with` call `id` (with keyword hash
+   `kwh`): both nil arguments given in `kwh` and nullable/nil members copied
+   from the receiver. */
+static int mark_with_init_nullable(Compiler *c, int id, ClassInfo *sci, int kwh, int wimi) {
+  const NodeTable *nt = c->nt;
+  int changed = mark_nullable_params_of_call(c, id, wimi);
+  Scope *wm = &c->scopes[wimi];
+  for (int k = 0; k < wm->nparams; k++) {
+    const char *pk = wm->pnames[k];
+    LocalVar *p = pk ? scope_local(wm, pk) : NULL;
+    if (!p || (!ty_is_int_or_float(p->type)) || p->nullable_int ||
+        !callee_param_is_declared_kwarg(c, wm, pk) || kwh_lookup(nt, kwh, pk) >= 0 ||
+        param_strict(c, wimi, k, NULL, NULL)) continue;
+    char ivb[300]; snprintf(ivb, sizeof ivb, "@%s", pk);
+    int m = comp_ivar_index(sci, ivb);
+    if (m < 0 || m >= sci->nmembers || (!sci->ivar_nullable_int[m] && sci->ivar_types[m] != TY_NIL)) continue;
+    p->nullable_int = 1; changed = 1;
+  }
+  return changed;
+}
+
 static int mark_with_member_nullable(Compiler *c, int cid, const char *mn) {
   int changed = 0;
   for (int k = cid < 0 ? 0 : cid; k < (cid < 0 ? c->nclasses : cid + 1); k++) {
     ClassInfo *sci = &c->classes[k];
-    if (cid < 0 && (!sci->is_data || cplan_hook_target(c, -1, k, "initialize", NULL) >= 0)) continue;
+    if (cid < 0 && (!sci->is_data || (cplan_hook_target(c, -1, k, "initialize", NULL) >= 0 && cplan_init_poly_entry(c, k) < 0))) continue;
     for (int m = 0; m < sci->nmembers; m++) {
       if (mn && !sp_streq(sci->ivars[m] + 1, mn)) continue;
       if (sci->ivar_nullable_int[m] || (!ty_is_int_or_float(sci->ivar_types[m]))) continue;
@@ -39018,6 +39040,12 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
     if (wrt == TY_POLY) {
       int pn = 0; const int *pe = nt_arr(nt, wav[0], "elements", &pn);
       changed |= mark_with_kw_nullable(c, -1, pe, pn);
+      for (int k = 0; k < c->nclasses; k++) {
+        ClassInfo *sci = &c->classes[k];
+        if (!sci->is_data || sci->nmembers <= 0 || call_target(c, -1, k, "with", CT_METHODS, NULL) >= 0) continue;
+        int wimi = cplan_hook_target(c, -1, k, "initialize", NULL);
+        if (wimi >= 0) changed |= mark_with_init_nullable(c, id, sci, wav[0], wimi);
+      }
       continue;
     }
     if (!ty_is_object(wrt)) continue;
@@ -39026,22 +39054,10 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
     /* with an initialize of its own the values are its keywords'
        (struct_with_binds_initialize): a given nil is the nil of the
        keyword it names, and so is a nil the copy takes from the receiver */
-    int wimi = cplan_hook_target(c, -1, sci->idx, "initialize", NULL);
+    int wimi = cplan_hook_target(c, id, sci->idx, "initialize", NULL);
     if (wimi >= 0 && call_target(c, -1, sci->idx, "with", CT_METHODS, NULL) < 0) {
-      changed |= mark_nullable_params_of_call(c, id, wimi);
-      Scope *wm = &c->scopes[wimi];
-      for (int k = 0; k < wm->nparams; k++) {
-        const char *pk = wm->pnames[k];
-        LocalVar *p = pk ? scope_local(wm, pk) : NULL;
-        if (!p || (!ty_is_int_or_float(p->type)) || p->nullable_int ||
-            !callee_param_is_declared_kwarg(c, wm, pk) || kwh_lookup(nt, wav[0], pk) >= 0 ||
-            param_strict(c, wimi, k, NULL, NULL)) continue;
-        char ivb[300]; snprintf(ivb, sizeof ivb, "@%s", pk);
-        int m = comp_ivar_index(sci, ivb);
-        if (m < 0 || m >= sci->nmembers || (!sci->ivar_nullable_int[m] && sci->ivar_types[m] != TY_NIL)) continue;
-        p->nullable_int = 1; changed = 1;
-      }
-      continue;
+      changed |= mark_with_init_nullable(c, id, sci, wav[0], wimi);
+      if (c->scopes[wimi].entry == ENTRY_NONE) continue;
     }
     /* a Hash literal under `**` gives its members as literal keywords do */
     int kn = 0; const int *ke = nt_arr(nt, wav[0], "elements", &kn);
@@ -39086,8 +39102,11 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
      (`S.new(1)` of two members; a Data raises instead). */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int recv = nt_ref(nt, id, "receiver");
-    /* (a Class value's `[]` on a record builds as its `new`, cplan_as_new) */
-    if (!cplan_as_new(c, id, -1)) continue;
+    int boxed_aref = recv >= 0 && c->has_record && is_aref_name(nt_str(nt, id, "name")) &&
+                     infer_type(c, recv) == TY_POLY;
+    /* (a Class value's `[]` on a record builds as its `new`, cplan_as_new;
+       a boxed value's `[]` builds any Struct/Data class via cplan_aref_builds) */
+    if (!cplan_as_new(c, id, -1) && !boxed_aref) continue;
     NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
     /* the classes the receiver can be: a class value chosen at run time
        (`(c ? A : B).new`, `[A, B][i].new`) is each of them */
@@ -39110,6 +39129,7 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
     for (int q = 0; q < nloop; q++) {
     int k = every ? q : ks[q];
     if (k < 0 || !(c->classes[k].is_struct || c->classes[k].is_data) ||
+        (boxed_aref && (!cplan_aref_builds(c, id, k) || !dynamic_new_may_reach(c, id, k))) ||
         cplan_hook_target(c, rk == NK_SelfNode ? -1 : id, k, "initialize", NULL) >= 0) continue;
     ClassInfo *ci = &c->classes[k];
     int an; const int *av = nt_call_args(nt, id, &an);

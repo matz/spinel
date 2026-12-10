@@ -15636,8 +15636,9 @@ static void emit_ctor_arg_push(Compiler *c, int arg, int tsa, Buf *b) {
 }
 
 int emit_new_vis_arm(Compiler *c, int id, int ci, int eval_args, Buf *b) {
-  if (comp_class_is_module(c, &c->classes[ci]) || cplan_cmethod_visible(c, id, ci, "new")) return 0;
-  int vis = cplan_method_vis(c, id, ci, "new", CPV_CMETHOD, NULL);
+  const char *nm = nt_int(c->nt, id, "index_ctor", 0) ? "[]" : "new";
+  if (comp_class_is_module(c, &c->classes[ci]) || cplan_cmethod_visible(c, id, ci, nm)) return 0;
+  int vis = cplan_method_vis(c, id, ci, nm, CPV_CMETHOD, NULL);
   const char *cn = class_ruby_name(c, ci) ? class_ruby_name(c, ci) : c->classes[ci].name;
   buf_printf(b, "case %d: { ", ci);
   if (eval_args) {
@@ -15645,13 +15646,55 @@ int emit_new_vis_arm(Compiler *c, int id, int ci, int eval_args, Buf *b) {
     const int *vav = call_args(c->nt, id, &vac);
     for (int k = 0; k < vac; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, vav[k], b); buf_puts(b, "); "); }
   }
-  buf_printf(b, "sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method 'new' called for class %s\")[1])); } break; ",
-             vis == SP_VIS_PRIVATE ? "private" : "protected", cn ? cn : "?");
+  buf_printf(b, "sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s' called for class %s\")[1])); } break; ",
+             vis == SP_VIS_PRIVATE ? "private" : "protected", nm, cn ? cn : "?");
   return 1;
+}
+
+static int struct_kw_splat_ok(Compiler *c, int id, int ci, int initm, int argc, const int *argv,
+                              int sole_splat, int kw_splat) {
+  const NodeTable *nt = c->nt;
+  ClassInfo *k = &c->classes[ci];
+  int sole_kwh = argc == 1 && nt_kind(nt, argv[0]) == NK_KeywordHashNode;
+  return initm < 0 && (sole_splat >= 0 ? splat_operand_ok(c, sole_splat)
+           : (sole_kwh || (kw_splat >= 0 && splat_operand_ok(c, kw_splat))) && k->nreaders > 0 && dynamic_new_may_reach(c, id, ci) &&
+             (k->is_data || k->kw_init >= 0 ||
+              struct_member_slot_type(k, k->readers[0]) == TY_POLY));
+}
+
+int class_value_new_kw_handles_struct(Compiler *c, int id, int ci) {
+  const NodeTable *nt = c->nt;
+  ClassInfo *k = &c->classes[ci];
+  if (!k->is_struct || is_builtin_reopen(k->name) || k->is_native_class || !class_has_ctor(k)) return 0;
+  int argc = 0; const int *argv = call_args(nt, id, &argc);
+  int sole_splat = argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode ? nt_ref(nt, argv[0], "expression") : -1;
+  if (argc == 1 && sole_splat < 0 && nt_kind(nt, argv[0]) == NK_SplatNode) sole_splat = argv[0];
+  int kw_splat = -1;
+  if (argc == 2 && nt_kind(nt, argv[0]) == NK_SplatNode && nt_kind(nt, argv[1]) == NK_KeywordHashNode &&
+      nt_kwh_splats_only(nt, argv[1])) {
+    kw_splat = nt_ref(nt, argv[0], "expression");
+    if (kw_splat < 0) kw_splat = argv[0];
+  }
+  int initm = cplan_new_arm_initialize(c, id, ci);
+  if (initm < 0 || c->scopes[initm].yields)
+    return struct_kw_splat_ok(c, id, ci, initm, argc, argv, sole_splat, kw_splat);
+  int lkw0 = nt_argv_kwh(nt, argv, argc);
+  int kw_funds = lkw0 >= 0 && kwh_only_spreads(nt, lkw0) && !init_takes_keywords(c, initm) &&
+                 !nt_argv_has_splat(nt, argv, argc) &&
+                 !kwh_gathers(c, &c->scopes[initm], lkw0, argv, argc - 1);
+  if (kw_funds) {
+    int req = 0, post = 0;
+    int pn0 = c->scopes[initm].def_node >= 0 ? nt_ref(nt, c->scopes[initm].def_node, "parameters") : -1;
+    if (pn0 >= 0) { nt_arr(nt, pn0, "requireds", &req); nt_arr(nt, pn0, "posts", &post); }
+    kw_funds = argc - 1 < req + post;
+  }
+  if (kw_funds || !init_accepts_kw_call(c, initm, argv, argc)) return k->instantiated;
+  return nt_argv_has_splat(nt, argv, argc) || dynamic_new_may_reach(c, id, ci);
 }
 
 void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
   const NodeTable *nt = c->nt;
+  const unsigned char *only = poly_new_only_for(id);
   int argc; const int *argv = call_args(nt, id, &argc);
   int kt = ++g_tmp, rt2 = ++g_tmp;
   /* (the value the switch is on, which an arm's object is built for) */
@@ -15679,6 +15722,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
   int spl = sole_splat >= 0 ? sole_splat : kw_splat;
   for (int ci = 0; ci < c->nclasses; ci++) {
     if (is_builtin_reopen(c->classes[ci].name) || c->classes[ci].is_native_class) continue;
+    if (only && !only[ci]) continue;
     if (emit_new_vis_arm(c, id, ci, 1, b)) continue;
     if (emit_user_new_arm(c, id, ci, argc, NULL, 0, rt2, kv, b)) continue;
     if (!class_has_ctor(&c->classes[ci])) continue;
@@ -15718,13 +15762,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
        them), have no arm. One with its own initialize is laid out below; a
        yielding one is spliced at static sites only, and gets no arm. */
     if (c->classes[ci].is_struct && (initm < 0 || c->scopes[initm].yields)) {
-      ClassInfo *k = &c->classes[ci];
-      int sole_kwh = argc == 1 && nt_kind(nt, argv[0]) == NK_KeywordHashNode;
-      int ok = initm < 0 && (sole_splat >= 0 ? splat_operand_ok(c, sole_splat)
-               : (sole_kwh || (kw_splat >= 0 && splat_operand_ok(c, kw_splat))) && k->nreaders > 0 && dynamic_new_may_reach(c, id, ci) &&
-                 (k->is_data || k->kw_init >= 0 ||
-                  struct_member_slot_type(k, k->readers[0]) == TY_POLY));
-      if (!ok) continue;
+      if (!struct_kw_splat_ok(c, id, ci, initm, argc, argv, sole_splat, kw_splat)) continue;
       Buf apre = {0}, val = {0};
       Buf *sv_pre = g_pre; g_pre = &apre;
       emit_struct_new_call(c, id, ci, argc, argv, &val);
@@ -15946,8 +15984,15 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
     }
     free(apre.p); free(aval.p);
   }
+  /* When `only` is set (emit_boxed_class_aref), the caller already guarded the
+     switch to the admitted Struct/Data classes and every one has a `case` arm;
+     emitting a builtin fallback in the unreachable `default:` would hoist
+     keyword/splat args into `g_pre` and evaluate them twice. */
+  if (only) {
+    buf_printf(b, "default: sp_raise_nomethod(sp_nomethod_msg(\"[]\", _t%d)); } _t%d; })", kt, rt2);
+  }
   /* `k.new(*args)`: a builtin class takes the spread array's elements */
-  if (spl >= 0 && splat_operand_ok(c, spl)) {
+  else if (spl >= 0 && splat_operand_ok(c, spl)) {
     int tsa = ++g_tmp;
     Buf spre = {0}, sv = {0};
     Buf *sv_pre = g_pre; g_pre = &spre;
@@ -16030,19 +16075,102 @@ static TyKind struct_member_slot_type(ClassInfo *k, const char *name) {
 /* One construction of class `ci` for `super` in a `self.new` (Class#new):
    the call's arguments laid out for ci's initialize, or with a bare `super`
    the method's own parameters, in order. */
+/* Emit the body of a bare `super` in `self.new` calling an `ar = -1`
+   (`*r, **k [, &blk]`) initialize version entry `is` on a freshly allocated
+   instance of `ci`. */
+static void emit_super_new_entry_alloc(Compiler *c, int ci, Scope *s, Scope *is,
+                                       int fwd_only, const char *rtid, Buf *b) {
+  const char *restn = s->rest_idx >= 0 ? s->pnames[s->rest_idx] : NULL;
+  const char *kwn = s->kwrest_idx >= 0 ? s->pnames[s->kwrest_idx] : NULL;
+  buf_puts(b, "({ ");
+  int t = ctor_alloc_decl(c, ci, rtid, b);
+  int ra = ++g_tmp;
+  if (fwd_only && restn) {
+    buf_printf(b, "sp_PolyArray *_t%d = lv_%s; ", ra, rename_local(restn));
+  } else {
+    buf_printf(b, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", ra, ra);
+    for (int i = 0; i < s->nparams; i++) {
+      if (i == s->rest_idx || i == s->kwrest_idx) continue;
+      if (s->pnames[i] && callee_param_is_declared_kwarg(c, s, s->pnames[i])) continue;
+      LocalVar *sv = s->pnames[i] ? scope_local(s, s->pnames[i]) : NULL;
+      Repr sr = sv ? repr_of_slot(c, sv) : (Repr){ .as_ty = TY_POLY };
+      TyKind st = sr.as_ty == TY_UNKNOWN ? TY_POLY : sr.as_ty;
+      Buf ln; memset(&ln, 0, sizeof ln); buf_printf(&ln, "lv_%s", rename_local(s->pnames[i]));
+      buf_printf(b, "sp_PolyArray_push(_t%d, ", ra);
+      if (st == TY_POLY) buf_puts(b, ln.p);
+      else if (slot_is_oint(sv)) buf_printf(b, "%s(%s)", oint_box(st), ln.p);
+      else emit_boxed_text_h(c, st, sr.handle, ln.p, b);
+      buf_puts(b, "); ");
+      free(ln.p);
+    }
+  }
+  int kh = ++g_tmp;
+  int dst_any = kwrest_any_key(c, is);
+  int src_any = kwn && kwrest_any_key(c, s);
+  if (fwd_only && kwn && dst_any == src_any) {
+    buf_printf(b, "%s *_t%d = lv_%s; ", dst_any ? "sp_PolyPolyHash" : "sp_SymPolyHash", kh, rename_local(kwn));
+  } else {
+    const char *hk = dst_any ? "sp_PolyPolyHash" : "sp_SymPolyHash";
+    buf_printf(b, "%s *_t%d = %s_new(); SP_GC_ROOT(_t%d); ", hk, kh, hk, kh);
+    if (fwd_only && kwn) {
+      int tsrc = ++g_tmp;
+      buf_printf(b, "sp_RbVal _t%d = sp_box_obj(lv_%s, %s); ", tsrc, rename_local(kwn),
+                 src_any ? "SP_BUILTIN_POLY_POLY_HASH" : "SP_BUILTIN_SYM_POLY_HASH");
+      buf_printf(b, "for (sp_int _ki = 0, _kn = sp_poly_length(_t%d); _ki < _kn; _ki++) { "
+                    "sp_RbVal _kk, _kv; sp_poly_hash_pair(_t%d, _ki, &_kk, &_kv); ", tsrc, tsrc);
+      if (dst_any) buf_printf(b, "sp_PolyPolyHash_set(_t%d, _kk, _kv); } ", kh);
+      else buf_printf(b, "if (_kk.tag == SP_TAG_SYM) sp_SymPolyHash_set(_t%d, (sp_sym)_kk.v.i, _kv); "
+                         "else sp_raise_cls(\"ArgumentError\", sp_sprintf(\"unknown keyword: %%s\", sp_poly_inspect(_kk))); } ", kh);
+    }
+  }
+  Buf args; memset(&args, 0, sizeof args);
+  buf_printf(&args, ", _t%d, _t%d", ra, kh);
+  if (is->blk_param && is->blk_param[0] && !is->yields) {
+    if (s->blk_param && s->blk_param[0]) buf_printf(&args, ", lv_%s", rename_local(s->blk_param));
+    else buf_puts(&args, ", NULL");
+  }
+  ctor_init_call(c, ci, (int)(is - c->scopes), t, args.p ? args.p : "", b);
+  free(args.p);
+  buf_printf(b, "_t%d; })", t);
+}
+
 /* A bare `super` in a `self.new` that only forwards (`*a, **k, &blk`):
    build class `ci` from the rest array and the keyword-rest hash the wrapper
-   holds, which is what the explicit `super(*a, **k, &blk)` spelling does. */
+   holds, which is what the explicit `super(*a, **k, &blk)` spelling does.
+   When `alloc` is set, allocates the object and invokes `initm` directly. */
 static void emit_super_new_forward(Compiler *c, int id, int ci, Scope *s,
-                                   int initm, const char *rtid, Buf *b) {
+                                   int initm, int alloc, const char *rtid, Buf *b) {
   ClassInfo *k = &c->classes[ci];
   if (initm < 0) {
+    if (alloc) {
+      buf_puts(b, "({ ");
+      const char *restn = s->rest_idx >= 0 ? s->pnames[s->rest_idx] : NULL;
+      const char *kwn = s->kwrest_idx >= 0 ? s->pnames[s->kwrest_idx] : NULL;
+      if (restn || kwn) {
+        buf_puts(b, "sp_int _sn_n = ");
+        if (restn) buf_printf(b, "sp_PolyArray_length(lv_%s)", rename_local(restn));
+        else buf_puts(b, "0");
+        if (kwn) buf_printf(b, " + (sp_poly_length(sp_box_obj(lv_%s, %s)) > 0 ? 1 : 0)",
+                            rename_local(kwn), kwrest_any_key(c, s) ? "SP_BUILTIN_POLY_POLY_HASH" : "SP_BUILTIN_SYM_POLY_HASH");
+        buf_puts(b, "; if (_sn_n != 0) sp_arity_check(_sn_n, 0, 0, NULL); ");
+      }
+      int t = ctor_alloc_decl(c, ci, rtid, b);
+      ctor_init_call(c, ci, -1, t, "", b);
+      buf_printf(b, "_t%d; })", t);
+      return;
+    }
     buf_printf(b, "sp_%s_new(", k->c_name);
     emit_ctor_rt_arg(c, ci, rtid, b);
     buf_puts(b, ")");
     return;
   }
   Scope *is = &c->scopes[initm];
+  if (alloc && is->yields)
+    unsupported_feature(c, id, "bare super in `self.new` reaching a yielding non-constructor initialize");
+  if (alloc && is->rest_idx >= 0 && is->kwrest_idx >= 0) {
+    emit_super_new_entry_alloc(c, ci, s, is, 1, rtid, b);
+    return;
+  }
   const char *restn = s->rest_idx >= 0 ? s->pnames[s->rest_idx] : NULL;
   const char *kwn = s->kwrest_idx >= 0 ? s->pnames[s->kwrest_idx] : NULL;
   /* The wrapper's own rest and keyword-rest, spelled before any of the
@@ -16070,6 +16198,7 @@ static void emit_super_new_forward(Compiler *c, int id, int ci, Scope *s,
       buf_printf(&vb, "%s, %s), sp_box_sym(sp_sym_intern(\"%s\")), &_kwh); _kwh ? ", kw_c.p,
                  kwrest_any_key(c, s) ? "SP_BUILTIN_POLY_POLY_HASH" : "SP_BUILTIN_SYM_POLY_HASH", pn);
       if (dt == TY_POLY) buf_puts(&vb, "_kwr");
+      else if (slot_is_oint(dv)) buf_printf(&vb, "%s(_kwr)", oint_unbox(dt));
       else emit_unbox_text_h(c, dt, dt_h, "_kwr", &vb);
       buf_puts(&vb, " : ");
       emit_arg_or_default(c, is, i, -1, &vb);
@@ -16088,17 +16217,19 @@ static void emit_super_new_forward(Compiler *c, int id, int ci, Scope *s,
       emit_arg_or_default(c, is, i, -1, &db);
       Buf eb; memset(&eb, 0, sizeof eb);
       if (dt == TY_POLY) buf_puts(&eb, elem.p);
+      else if (slot_is_oint(dv)) buf_printf(&eb, "%s(%s)", oint_unbox(dt), elem.p);
       else emit_unbox_text_h(c, dt, dt_h, elem.p, &eb);
       buf_printf(&vb, "(sp_PolyArray_length(lv_%s) > %d ? %s : %s)",
                  rest_c.p, pos, eb.p ? eb.p : "sp_box_nil()", db.p ? db.p : "0");
       free(db.p); free(eb.p); free(elem.p);
     }
-    emit_ctype_h(c, dt, dt_h, b);
+    if (slot_is_oint(dv)) buf_puts(b, oint_ctype(dt));
+    else emit_ctype_h(c, dt, dt_h, b);
     buf_printf(b, " lv__sn%d_%d = %s; ", uid, i, vb.p ? vb.p : "0");
     /* a value bound here (a default's new String) is held while the next
        parameter's default and the constructor allocate */
     { char ln[48]; snprintf(ln, sizeof ln, "lv__sn%d_%d", uid, i);
-      if (ty_gc_rootable(c, dt)) { emit_gc_root_var_h(c, dt, dt_h, ln, b); buf_puts(b, " "); } }
+      if (!slot_is_oint(dv) && ty_gc_holds_refs(c, dt)) { emit_gc_root_var_refs_h(c, dt, dt_h, ln, b); buf_puts(b, " "); } }
     free(vb.p);
     if (pn && g_nren < MAX_RENAME) {
       ren_push(pn, "_sn%d_%d", uid, i);
@@ -16106,6 +16237,19 @@ static void emit_super_new_forward(Compiler *c, int id, int ci, Scope *s,
   }
   g_nren = ren_base;
   free(rest_c.p); free(kw_c.p);
+  if (alloc) {
+    int t = ctor_alloc_decl(c, ci, rtid, b);
+    Buf args; memset(&args, 0, sizeof args);
+    for (int i = 0; i < is->nparams; i++) buf_printf(&args, ", lv__sn%d_%d", uid, i);
+    if (is->blk_param && is->blk_param[0] && !is->yields) {
+      if (s->blk_param && s->blk_param[0]) buf_printf(&args, ", lv_%s", rename_local(s->blk_param));
+      else buf_puts(&args, ", NULL");
+    }
+    ctor_init_call(c, ci, initm, t, args.p ? args.p : "", b);
+    free(args.p);
+    buf_printf(b, "_t%d; })", t);
+    return;
+  }
   buf_printf(b, "sp_%s_new(", k->c_name);
   const char *lead = emit_ctor_rt_arg(c, ci, rtid, b);
   for (int i = 0; i < is->nparams; i++) buf_printf(b, "%slv__sn%d_%d", i ? ", " : lead, uid, i);
@@ -16158,6 +16302,31 @@ static int emit_super_exc_no_init(Compiler *c, int id, int ci, Buf *b) {
   return 1;
 }
 
+/* Emit positional argument `i` for bare `super` in `self.new` (`s` -> `is`). */
+static void emit_super_new_pos_arg(Compiler *c, Scope *s, Scope *is, int i, Buf *b) {
+  if (i >= s->nparams) { emit_arg_or_default(c, is, i, -1, b); return; }
+  LocalVar *sv = scope_local(s, s->pnames[i]);
+  LocalVar *dv = scope_local(is, is->pnames[i]);
+  Repr sr = sv ? repr_of_slot(c, sv) : (Repr){ .as_ty = TY_POLY };
+  Repr dr = dv ? repr_of_slot(c, dv) : (Repr){ .as_ty = TY_POLY };
+  TyKind st = sr.as_ty == TY_UNKNOWN ? TY_POLY : sr.as_ty;
+  TyKind dt = dr.as_ty == TY_UNKNOWN ? TY_POLY : dr.as_ty;
+  int so = slot_is_oint(sv), d_o = slot_is_oint(dv);
+  Buf ln; memset(&ln, 0, sizeof ln); buf_printf(&ln, "lv_%s", rename_local(s->pnames[i]));
+  if (so && d_o) buf_puts(b, ln.p);
+  else if (so && dt == TY_POLY) buf_printf(b, "%s(%s)", oint_box(st), ln.p);
+  else if (so) buf_printf(b, "%s(%s)", oint_arg(st), ln.p);
+  else if (d_o && st == TY_POLY) buf_printf(b, "%s(%s)", oint_unbox(dt), ln.p);
+  else if (d_o && st == TY_NIL) buf_puts(b, oint_nil(dt));
+  else if (d_o) buf_printf(b, "%s(%s)", oint_of(dt), ln.p);
+  else if (dt == TY_POLY && st != TY_POLY) emit_boxed_text_h(c, st, sr.handle, ln.p, b);
+  else if (st == TY_POLY && dt != TY_POLY) emit_unbox_text_h(c, dt, dr.handle, ln.p, b);
+  else if (dt == TY_STRING && dr.handle && st == TY_STRING && !sr.handle) buf_printf(b, "SP_STR_HDL(%s)", ln.p);
+  else if (dt == TY_STRING && !dr.handle && st == TY_STRING && sr.handle) buf_printf(b, "sp_strbuf_read(%s)", ln.p);
+  else buf_puts(b, ln.p);
+  free(ln.p);
+}
+
 /* (cls: the receiving class, which the object is built for: emit_ctor_rt_arg) */
 static void emit_super_new_ctor(Compiler *c, int id, int ci, const char *rtid, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -16172,35 +16341,90 @@ static void emit_super_new_ctor(Compiler *c, int id, int ci, const char *rtid, B
   int argc = 0; if (argsn >= 0) nt_arr(nt, argsn, "arguments", &argc);
   if (nt_kind(nt, id) == NK_ForwardingSuperNode) {
     Scope *s = comp_scope_of(c, id);
-    /* (both spellings below call the constructor, which runs the plan's
-       answer with no site: one this construction's plan answers another
-       initialize for, or none, it has no arguments node to bind it with) */
-    if (ctor_site_allocates(c, id, ci, cplan_hook_target(c, id, ci, "initialize", NULL)))
-      unsupported_feature(c, id, "bare super in `self.new` where the construction runs another initialize than the "
-                                 "class's constructor: spell the arguments, `super(*a, **k, &b)`");
+    int site_initm = cplan_hook_target(c, id, ci, "initialize", NULL);
+    int alloc = ctor_site_allocates(c, id, ci, site_initm);
+    int use_initm = alloc ? site_initm : initm;
     /* A pure forwarder -- `def self.new(*a, **k, &blk) ... super end` -- means
        exactly what `super(*a, **k, &blk)` means, and that spelling already
-       compiles. Fill the constructor from the rest array and the keyword-rest
-       hash the wrapper is holding. Anything else mixed in (named parameters
-       beside the splats) keeps the refusal: there is no one mapping then. */
+       compiles. Fill the constructor (or allocated initialize) from the rest
+       array and the keyword-rest hash the wrapper is holding. Anything else
+       mixed in (named parameters beside the splats) keeps the refusal: there
+       is no one mapping then. */
     int ob = s->blk_param && s->blk_param[0] && !sp_streq(s->blk_param, "__sblk__");
     int fwd_only = (s->rest_idx >= 0 || s->kwrest_idx >= 0 || ob);
     if (fwd_only) {
       for (int i = 0; i < s->nparams; i++)
         if (i != s->rest_idx && i != s->kwrest_idx) { fwd_only = 0; break; }
     }
-    if (fwd_only) { emit_super_new_forward(c, id, ci, s, initm, rtid, b); return; }
+    if (fwd_only) { emit_super_new_forward(c, id, ci, s, use_initm, alloc, rtid, b); return; }
     if (s->rest_idx >= 0 || s->kwrest_idx >= 0 || ob)
       unsupported(c, id, "bare super in `self.new` with a rest, keyword-rest or block parameter");
     for (int i = 0; i < s->nparams; i++)
       if (s->pnames[i] && callee_param_is_declared_kwarg(c, s, s->pnames[i]))
         unsupported(c, id, "bare super in `self.new` with keyword parameters");
-    Scope *is = initm >= 0 ? &c->scopes[initm] : NULL;
+    Scope *is = use_initm >= 0 ? &c->scopes[use_initm] : NULL;
+    if (alloc && is && is->yields)
+      unsupported_feature(c, id, "bare super in `self.new` reaching a yielding non-constructor initialize");
+    if (alloc && is && is->rest_idx >= 0 && is->kwrest_idx >= 0) {
+      emit_super_new_entry_alloc(c, ci, s, is, 0, rtid, b);
+      return;
+    }
     int inp = is ? is->nparams : 0;
-    if (s->nparams > inp || (is && (is->rest_idx >= 0 || is->kwrest_idx >= 0))) {
+    int ireq = is ? is->nrequired : 0;
+    if (alloc && is && (is->rest_idx >= 0 || is->kwrest_idx >= 0))
+      unsupported_feature(c, id, "bare super in `self.new` reaching a non-constructor initialize with `*rest` or `**kwrest`");
+    if (s->nparams > inp || s->nparams < ireq || (is && (is->rest_idx >= 0 || is->kwrest_idx >= 0))) {
       char am[128];
-      arity_message(am, sizeof am, s->nparams, inp, inp, NULL);
+      arity_message(am, sizeof am, s->nparams, ireq, inp, NULL);
       buf_printf(b, "(sp_raise_cls(\"ArgumentError\", \"%s\"), %s)", am, default_value_from_compiler(c, ty_object(ci)));
+      return;
+    }
+    if (alloc) {
+      buf_puts(b, "({ ");
+      int t = ctor_alloc_decl(c, ci, rtid, b);
+      char *selftxt = use_initm >= 0 ? ctor_self_text(c, ci, use_initm, t) : NULL;
+      const char *sv_cs = g_ctor_self, *sv_csd = g_ctor_self_deref;
+      if (selftxt) { g_ctor_self = selftxt; g_ctor_self_deref = comp_ty_value_obj(c, ty_object(ci)) ? "." : "->"; }
+      int uid = ++g_tmp, ren_base = g_nren;
+      Buf args = {0};
+      for (int i = 0; i < inp; i++) {
+        /* Push renames for `self.new`'s forwarded params only once all of them
+           have been read, so overlapping names like `self.new(a, b)` ->
+           `initialize(b, a)` never shadow `self.new`'s own parameters. */
+        if (i == s->nparams) {
+          for (int j = 0; j < s->nparams; j++)
+            if (is->pnames && is->pnames[j] && g_nren < MAX_RENAME) ren_push(is->pnames[j], "_snp%d_%d", uid, j);
+        }
+        const char *pn = is->pnames ? is->pnames[i] : NULL;
+        LocalVar *dv = pn ? scope_local(is, pn) : NULL;
+        Repr dr = dv ? repr_of_slot(c, dv) : (Repr){ .as_ty = TY_POLY };
+        TyKind dt = dr.as_ty == TY_UNKNOWN ? TY_POLY : dr.as_ty;
+        Buf apre = {0}, aval = {0};
+        CgPre svp = cg_pre_enter(&apre, 0);
+        emit_super_new_pos_arg(c, s, is, i, &aval);
+        cg_pre_leave(svp);
+        if (apre.p && apre.p[0]) buf_puts(b, apre.p);
+        if (slot_is_oint(dv)) buf_puts(b, oint_ctype(dt));
+        else emit_ctype_h(c, dt, dr.handle, b);
+        buf_printf(b, " lv__snp%d_%d = %s; ", uid, i, aval.p ? aval.p : "0");
+        if (!slot_is_oint(dv) && ty_gc_holds_refs(c, dt)) {
+          char ln[48]; snprintf(ln, sizeof ln, "lv__snp%d_%d", uid, i);
+          emit_gc_root_var_refs_h(c, dt, dr.handle, ln, b); buf_puts(b, " ");
+        }
+        buf_printf(&args, ", lv__snp%d_%d", uid, i);
+        if (i >= s->nparams && pn && g_nren < MAX_RENAME) ren_push(pn, "_snp%d_%d", uid, i);
+        free(apre.p); free(aval.p);
+      }
+      g_nren = ren_base;
+      g_ctor_self = sv_cs; g_ctor_self_deref = sv_csd;
+      free(selftxt);
+      if (is && is->blk_param && is->blk_param[0] && !is->yields) {
+        if (s->blk_param && s->blk_param[0]) buf_printf(&args, ", lv_%s", rename_local(s->blk_param));
+        else buf_puts(&args, ", NULL");
+      }
+      ctor_init_call(c, ci, use_initm, t, args.p ? args.p : "", b);
+      free(args.p);
+      buf_printf(b, "_t%d; })", t);
       return;
     }
     int by_pf = is && is->yields && ctor_init_proc_form(c, ci) >= 0;
@@ -16208,21 +16432,7 @@ static void emit_super_new_ctor(Compiler *c, int id, int ci, const char *rtid, B
     const char *lead = emit_ctor_rt_arg(c, ci, rtid, b);
     for (int i = 0; i < inp; i++) {
       buf_puts(b, i ? ", " : lead);
-      if (i >= s->nparams) { emit_arg_or_default(c, is, i, -1, b); continue; }
-      LocalVar *sv = scope_local(s, s->pnames[i]);
-      LocalVar *dv = scope_local(is, is->pnames[i]);
-      Repr sr = sv ? repr_of_slot(c, sv) : (Repr){ .as_ty = TY_POLY };
-      Repr dr = dv ? repr_of_slot(c, dv) : (Repr){ .as_ty = TY_POLY };
-      TyKind st = sr.as_ty, dt = dr.as_ty;
-      if (st == TY_UNKNOWN) st = TY_POLY;
-      if (dt == TY_UNKNOWN) dt = TY_POLY;
-      Buf ln; memset(&ln, 0, sizeof ln); buf_printf(&ln, "lv_%s", rename_local(s->pnames[i]));
-      if (dt == TY_POLY && st != TY_POLY) emit_boxed_text_h(c, st, sr.handle, ln.p, b);
-      else if (st == TY_POLY && dt != TY_POLY) emit_unbox_text_h(c, dt, dr.handle, ln.p, b);
-      else if (dt == TY_STRING && dr.handle && st == TY_STRING && !sr.handle) buf_printf(b, "SP_STR_HDL(%s)", ln.p);
-      else if (dt == TY_STRING && !dr.handle && st == TY_STRING && sr.handle) buf_printf(b, "sp_strbuf_read(%s)", ln.p);
-      else buf_puts(b, ln.p);
-      free(ln.p);
+      emit_super_new_pos_arg(c, s, is, i, b);
     }
     if (by_pf) {
       buf_puts(b, inp > 0 ? ", " : lead);

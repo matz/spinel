@@ -11814,14 +11814,128 @@ static void emit_with_member_arg(Compiler *c, ClassInfo *sc, int i, int t, Scope
   else emit_coerce_text_h(c, -1, mt, mt_h, pt, pt_h, CO_HOLD, fld, "Data#with", b);
 }
 
-/* Data#with on a Data with an initialize of its own (mi, the one its
-   constructor runs): CRuby builds the copy as `self.class.new(**to_h.merge(kw))`,
-   so initialize takes every member by name, a given value in place of the
-   receiver's, and a keyword no member names takes its default. The
-   constructor takes initialize's parameters in initialize's order; handed
-   the members in theirs, a keyword declared in another order took another
-   member's value. kwh is the call's keyword hash. */
-static void emit_data_with_init(Compiler *c, int id, int recv, ClassInfo *sc, int mi, int kwh, Buf *b) {
+/* Shared Data#with version-entry copy-update: seed a keyword hash from `obj`'s
+   members, overlay `ov` (an sp_RbVal Hash) in order, allocate a fresh Data
+   instance of `scid`, run `vm`, freeze it, and return the result temp id. */
+int emit_data_with_entry_body(Compiler *c, int scid, Scope *vm, const char *obj, const char *ov, Buf *b) {
+  ClassInfo *sc = &c->classes[scid];
+  int any = kwrest_any_key(c, vm);
+  int hm = ++g_tmp;
+  const char *hk = any ? "sp_PolyPolyHash" : "sp_SymPolyHash";
+  buf_printf(b, " %s *_t%d = %s_new(); SP_GC_ROOT(_t%d);", hk, hm, hk, hm);
+  char pfx[64];
+  snprintf(pfx, sizeof pfx, "%s->", obj);
+  for (int i = 0; i < sc->nmembers; i++) {
+    const char *mn = sc->ivars[i] + 1;
+    char fld[300];
+    snprintf(fld, sizeof fld, "%s->iv_%s", obj, iv_c(mn));
+    Buf bx; memset(&bx, 0, sizeof bx);
+    emit_member_boxed_text(c, sc, i, pfx, fld, &bx);
+    if (any) buf_printf(b, " sp_PolyPolyHash_set(_t%d, sp_box_sym(sp_sym_intern(\"%s\")), %s);", hm, mn, bx.p ? bx.p : "sp_box_nil()");
+    else buf_printf(b, " sp_SymPolyHash_set(_t%d, sp_sym_intern(\"%s\"), %s);", hm, mn, bx.p ? bx.p : "sp_box_nil()");
+    free(bx.p);
+  }
+  buf_printf(b, " for (sp_int _j = 0, _n = sp_poly_length(%s); _j < _n; _j++) {"
+                " sp_RbVal _k, _v; sp_poly_hash_pair(%s, _j, &_k, &_v);", ov, ov);
+  if (any) buf_printf(b, " sp_PolyPolyHash_set(_t%d, _k, _v); }", hm);
+  else buf_printf(b, " if (_k.tag == SP_TAG_SYM) sp_SymPolyHash_set(_t%d, (sp_sym)_k.v.i, _v);"
+                     " else sp_raise_cls(\"ArgumentError\", sp_sprintf(\"unknown keyword: %%s\", sp_poly_inspect(_k))); }", hm);
+  int ra = ++g_tmp;
+  buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", ra, ra);
+  int tn = ctor_alloc_decl(c, scid, NULL, b);
+  char *self = ctor_self_text(c, scid, (int)(vm - c->scopes), tn);
+  buf_printf(b, "%s(%s, _t%d, _t%d%s); sp_gc_freeze(_t%d);",
+             mc_method(c, vm), self, ra, hm,
+             vm->blk_param && vm->blk_param[0] && !vm->yields ? ", NULL" : "", tn);
+  free(self);
+  return tn;
+}
+
+/* Shared plain Data#with copy-update from a runtime Hash `ov` (sp_RbVal):
+   validates Symbol/String member keys with sp_kw_splat_check, copies `obj`'s
+   members overlaid by `ov` via direct allocation (`raw_alloc`) or
+   `sp_<sc>_new`, restores nil bits, and returns the result temp id. */
+int emit_data_with_plain_poly(Compiler *c, int scid, const char *obj, const char *ov, int raw_alloc, Buf *b) {
+  ClassInfo *sc = &c->classes[scid];
+  char pfx[64];
+  snprintf(pfx, sizeof pfx, "%s->", obj);
+  buf_printf(b, " if (sp_poly_length(%s) > 0) (void)sp_kw_splat_check(%s, (const char *const[]){", ov, ov);
+  for (int j = 0; j < sc->nmembers; j++) buf_printf(b, "%s\"%s\"", j ? ", " : "", sc->ivars[j] + 1);
+  if (sc->nmembers == 0) buf_puts(b, "\"\"");
+  buf_printf(b, "}, %d, (const unsigned char[]){", sc->nmembers);
+  for (int j = 0; j < sc->nmembers; j++) buf_puts(b, j ? ", 1" : "1");
+  if (sc->nmembers == 0) buf_puts(b, "0");
+  buf_puts(b, "}, 1);");
+  int *nb_t = sc->nmembers > 0 ? sp_xcalloc((size_t)sc->nmembers, sizeof *nb_t) : NULL;
+  for (int j = 0; j < sc->nmembers; j++) {
+    if (!ivar_has_nilbit(c, scid, j)) continue;
+    TyKind mt = sc->ivar_types[j];
+    const char *iv = sc->ivars[j] + 1;
+    char nb[128]; ivar_nilbit_test(c, scid, j, pfx, nb, sizeof nb);
+    nb_t[j] = ++g_tmp;
+    buf_printf(b, " %s _t%d = ({ sp_bool _f; sp_RbVal _pv = sp_poly_with_member(%s, \"%s\", &_f); "
+                  "_f ? %s(_pv) : (%s){ %s->iv_%s, %s }; });",
+               oint_ctype(mt), nb_t[j], ov, iv, oint_unbox(mt), oint_ctype(mt), obj, iv_c(iv), nb);
+  }
+  int tn;
+  if (raw_alloc) {
+    buf_puts(b, " ");
+    tn = ctor_alloc_decl(c, scid, NULL, b);
+  } else {
+    tn = ++g_tmp;
+    buf_printf(b, " sp_%s *_t%d = sp_%s_new(", sc->c_name, tn, sc->c_name);
+  }
+  for (int j = 0; j < sc->nmembers; j++) {
+    TyKind mt = sc->ivar_types[j];
+    const char *iv = sc->ivars[j] + 1;
+    const char *ivf = iv_c(iv);
+    if (raw_alloc) buf_printf(b, " _t%d->iv_%s = ", tn, ivf);
+    else if (j) buf_puts(b, ", ");
+    if (nb_t && nb_t[j]) {
+      buf_printf(b, "_t%d.v%s", nb_t[j], raw_alloc ? ";" : "");
+      continue;
+    }
+    buf_printf(b, "({ sp_bool _f; sp_RbVal _pv = sp_poly_with_member(%s, \"%s\", &_f); _f ? ", ov, iv);
+    Buf ub; memset(&ub, 0, sizeof ub); emit_unbox_text_h(c, mt, repr_ivar_is_handle(mt), "_pv", &ub);
+    buf_puts(b, ub.p ? ub.p : "_pv"); free(ub.p);
+    buf_printf(b, " : %s->iv_%s; })%s", obj, ivf, raw_alloc ? ";" : "");
+  }
+  if (!raw_alloc) buf_puts(b, ");");
+  char dst_pfx[32]; snprintf(dst_pfx, sizeof dst_pfx, "_t%d->", tn);
+  for (int j = 0; j < sc->nmembers; j++) {
+    if (!nb_t || !nb_t[j]) continue;
+    char nf[32], dst[128]; snprintf(nf, sizeof nf, "_t%d.nil", nb_t[j]);
+    ivar_nilbit_assign(c, scid, j, dst_pfx, nf, dst, sizeof dst);
+    buf_printf(b, " %s;", dst);
+  }
+  free(nb_t);
+  if (raw_alloc) buf_printf(b, " sp_gc_freeze(_t%d);", tn);
+  return tn;
+}
+
+/* Data#with on a Data whose site initialize is an ar = -1 (`*r, **k`)
+   version entry `mi`. */
+static void emit_data_with_entry(Compiler *c, int id, int recv, ClassInfo *sc, int mi, int kwh, Buf *b) {
+  int scid = (int)(sc - c->classes);
+  int t = ++g_tmp;
+  Buf rb = expr_buf(c, recv);
+  buf_printf(b, "({ sp_%s *_t%d = %s; SP_GC_ROOT(_t%d);", sc->c_name, t, rb.p ? rb.p : "", t); free(rb.p);
+  int ov = emit_data_with_poly_hash(c, id, kwh, b);
+  int res = ++g_tmp;
+  buf_printf(b, " sp_%s *_t%d = _t%d; if (sp_PolyPolyHash_length(_t%d) > 0) {", sc->c_name, res, t, ov);
+  char obj[32], ovs[64];
+  snprintf(obj, sizeof obj, "_t%d", t);
+  snprintf(ovs, sizeof ovs, "sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH)", ov);
+  int tn = emit_data_with_entry_body(c, scid, &c->scopes[mi], obj, ovs, b);
+  buf_printf(b, " _t%d = _t%d; } _t%d; })", res, tn, res);
+}
+
+/* Data#with on a Data with an initialize of its own (mi): CRuby builds the
+   copy as `self.class.new(**to_h.merge(kw))`, so initialize takes every
+   member by name, a given value in place of the receiver's, and a keyword no
+   member names takes its default. When `alloc` is set, allocates directly
+   and invokes `mi` instead of `sp_<sc>_new`. */
+static void emit_data_with_init(Compiler *c, int id, int recv, ClassInfo *sc, int mi, int kwh, int alloc, Buf *b) {
   const NodeTable *nt = c->nt;
   Scope *m = &c->scopes[mi];
   int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
@@ -11898,54 +12012,134 @@ static void emit_data_with_init(Compiler *c, int id, int recv, ClassInfo *sc, in
     if (v < 0) unsupported_feature(c, id, "Data#with with an anonymous `**`");
     th[e] = data_with_el_temp(c, v, b);
   }
-  int tn = ++g_tmp;
-  buf_printf(b, " sp_%s *_t%d = sp_%s_new(", sc->c_name, tn, sc->c_name);
+  int all_splat = en > 0 && ds == en;
+  int res = all_splat ? ++g_tmp : -1;
+  if (all_splat) {
+    buf_printf(b, " sp_%s *_t%d = _t%d; if (", sc->c_name, res, t);
+    for (int e = 0; e < en; e++) buf_printf(b, "%ssp_poly_length(_t%d) > 0", e ? " || " : "", th[e]);
+    buf_puts(b, ") {");
+  }
+  int tn;
+  char *self = NULL;
+  if (alloc) {
+    int scid = (int)(sc - c->classes);
+    buf_puts(b, " ");
+    tn = ctor_alloc_decl(c, scid, NULL, b);
+    self = ctor_self_text(c, scid, mi, tn);
+  } else {
+    tn = ++g_tmp;
+  }
+  int *atmp = m->nparams > 0 ? sp_xcalloc((size_t)m->nparams, sizeof(int)) : NULL;
+  int *agiven = m->nparams > 0 ? sp_xmalloc(sizeof(int) * (size_t)m->nparams) : NULL;
   for (int j = 0; j < m->nparams; j++) {
     const char *pn = m->pnames[j];
-    if (j) buf_puts(b, ", ");
-    LocalVar *p = scope_local(m, pn);
-    Repr pr = p ? repr_of_slot(c, p) : (Repr){ .as_ty = TY_POLY };
-    TyKind pt = pr.as_ty;
-    int pt_h = pr.handle;
-    /* the last element naming the keyword wins, as in a Hash: a `**hash`
-       that carries it at run time, else the next one back */
-    int opened = 0, given = -1;
+    int given = -1;
     for (int e = en - 1; e >= 0 && given < 0; e--) {
-      if (nt_kind(nt, els[e]) != NK_AssocSplatNode) {
-        int key = nt_ref(nt, els[e], "key");
-        if (key >= 0 && nt_kind(nt, key) == NK_SymbolNode && sp_streq(nt_str(nt, key, "value"), pn))
-          given = e;
-        continue;
-      }
-      int f = ++g_tmp;
-      buf_printf(b, "({ sp_bool _f%d = 0; sp_RbVal _v%d = sp_poly_hash_get_pair_val(_t%d, "
-                    "sp_box_sym(sp_sym_intern(\"%s\")), &_f%d); _f%d ? ", f, f, th[e], pn, f, f);
-      char vn[32]; snprintf(vn, sizeof vn, "_v%d", f);
-      if (pt == TY_POLY) buf_puts(b, vn);
-      else if (slot_is_oint(p)) buf_printf(b, "%s(%s)", oint_unbox(pt), vn);
-      else emit_unbox_text_h(c, pt, pt_h, vn, b);
-      buf_puts(b, " : ");
-      opened++;
+      if (nt_kind(nt, els[e]) == NK_AssocSplatNode) continue;
+      int key = nt_ref(nt, els[e], "key");
+      if (key >= 0 && nt_kind(nt, key) == NK_SymbolNode && sp_streq(nt_str(nt, key, "value"), pn))
+        given = e;
     }
-    if (given >= 0 && all) {
-      char vn[32]; snprintf(vn, sizeof vn, "_t%d", th[given]);
-      if (pt == TY_POLY) buf_puts(b, vn);
-      else if (slot_is_oint(p)) buf_printf(b, "%s(%s)", oint_unbox(pt), vn);
-      else emit_unbox_text_h(c, pt, pt_h, vn, b);
-    }
-    else if (given >= 0) emit_arg_or_default(c, m, j, nt_ref(nt, els[given], "value"), b);
-    else {
-      char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", pn);
-      int i = comp_member_index(sc, ivn);
-      if (i < 0 && default_refs_earlier_param(c, m))
-        unsupported_feature(c, id, "Data#with on a Data whose initialize has a keyword default that reads another parameter");
-      if (i >= 0) emit_with_member_arg(c, sc, i, t, m, j, b);
-      else emit_arg_or_default(c, m, j, -1, b);
-    }
-    while (opened--) buf_puts(b, "; })");
+    agiven[j] = given;
   }
+  /* Evaluate explicit non-hoisted call arguments first, then all remaining
+     parameters (copied members, `**h` lookups, and omitted defaults) in
+     declaration order into rooted temporaries inside the allocation scope.
+     This guarantees Ruby evaluation order across GCC/Clang and keeps GC roots
+     alive across multiple defaults until `initialize` starts. */
+  for (int pass = 0; pass < 2; pass++) {
+    for (int j = 0; j < m->nparams; j++) {
+      int is_direct_given = !all && agiven[j] >= 0;
+      if (pass == 0 ? !is_direct_given : is_direct_given) continue;
+      const char *pn = m->pnames[j];
+      LocalVar *p = scope_local(m, pn);
+      Repr pr = p ? repr_of_slot(c, p) : (Repr){ .as_ty = TY_POLY };
+      TyKind pt = pr.as_ty;
+      int pt_h = pr.handle, pt_o = p && slot_is_oint(p);
+      int aj = atmp[j] = ++g_tmp;
+      buf_puts(b, " ");
+      emit_res_ctype_h(c, pt, pt_h, pt_o, b);
+      buf_printf(b, " _t%d = %s; ", aj, res_zero(c, pt, pt_o));
+      emit_gc_root_tmp_h(c, pt, pt_h, aj, b);
+      /* the last element naming the keyword wins, as in a Hash: a `**hash`
+         that carries it at run time, else the next one back */
+      int opened = 0, given = -1;
+      for (int e = en - 1; e >= 0 && given < 0; e--) {
+        if (nt_kind(nt, els[e]) != NK_AssocSplatNode) {
+          int key = nt_ref(nt, els[e], "key");
+          if (key >= 0 && nt_kind(nt, key) == NK_SymbolNode && sp_streq(nt_str(nt, key, "value"), pn))
+            given = e;
+          continue;
+        }
+        int f = ++g_tmp;
+        buf_printf(b, " { sp_bool _f%d = 0; sp_RbVal _v%d = sp_poly_hash_get_pair_val(_t%d, "
+                      "sp_box_sym(sp_sym_intern(\"%s\")), &_f%d); if (_f%d) { _t%d = ", f, f, th[e], pn, f, f, aj);
+        char vn[32]; snprintf(vn, sizeof vn, "_v%d", f);
+        if (pt == TY_POLY) buf_puts(b, vn);
+        else if (pt_o) buf_printf(b, "%s(%s)", oint_unbox(pt), vn);
+        else emit_unbox_text_h(c, pt, pt_h, vn, b);
+        buf_puts(b, "; } else {");
+        opened++;
+      }
+      if (given >= 0 && all) {
+        char vn[32]; snprintf(vn, sizeof vn, "_t%d", th[given]);
+        buf_printf(b, " _t%d = ", aj);
+        if (pt == TY_POLY) buf_puts(b, vn);
+        else if (pt_o) buf_printf(b, "%s(%s)", oint_unbox(pt), vn);
+        else emit_unbox_text_h(c, pt, pt_h, vn, b);
+        buf_puts(b, ";");
+      }
+      else if (given >= 0) {
+        Buf dpre = {0}, dval = {0};
+        Buf *sv_pre = g_pre;
+        g_pre = &dpre;
+        emit_arg_or_default(c, m, j, nt_ref(nt, els[given], "value"), &dval);
+        g_pre = sv_pre;
+        if (dpre.len) { buf_puts(b, " "); buf_puts(b, dpre.p); }
+        buf_printf(b, " _t%d = %s;", aj, dval.p ? dval.p : res_zero(c, pt, pt_o));
+        free(dpre.p); free(dval.p);
+      }
+      else {
+        char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", pn);
+        int i = comp_member_index(sc, ivn);
+        if (i < 0 && default_refs_earlier_param(c, m))
+          unsupported_feature(c, id, "Data#with on a Data whose initialize has a keyword default that reads another parameter");
+        if (i >= 0) {
+          buf_printf(b, " _t%d = ", aj);
+          emit_with_member_arg(c, sc, i, t, m, j, b);
+          buf_puts(b, ";");
+        } else {
+          const char *sv_cs = g_ctor_self, *sv_csd = g_ctor_self_deref;
+          Buf dpre = {0}, dval = {0};
+          Buf *sv_pre = g_pre;
+          if (alloc) { g_ctor_self = self; g_ctor_self_deref = "->"; }
+          g_pre = &dpre;
+          emit_arg_or_default(c, m, j, -1, &dval);
+          g_pre = sv_pre;
+          g_ctor_self = sv_cs; g_ctor_self_deref = sv_csd;
+          if (dpre.len) { buf_puts(b, " "); buf_puts(b, dpre.p); }
+          buf_printf(b, " _t%d = %s;", aj, dval.p ? dval.p : res_zero(c, pt, pt_o));
+          free(dpre.p); free(dval.p);
+        }
+      }
+      while (opened--) buf_puts(b, " } }");
+    }
+  }
+  if (alloc) buf_printf(b, " %s(%s", mc_method(c, m), self);
+  else buf_printf(b, " sp_%s *_t%d = sp_%s_new(", sc->c_name, tn, sc->c_name);
+  for (int j = 0; j < m->nparams; j++) {
+    if (j || alloc) buf_puts(b, ", ");
+    buf_printf(b, "_t%d", atmp[j]);
+  }
+  free(atmp);
+  free(agiven);
   free(th);
-  buf_printf(b, "); _t%d; })", tn);
+  free(self);
+  if (alloc) buf_printf(b, "%s); sp_gc_freeze(_t%d);",
+                        m->blk_param && m->blk_param[0] && !m->yields ? ", NULL" : "", tn);
+  else buf_puts(b, ");");
+  if (all_splat) buf_printf(b, " _t%d = _t%d; } _t%d; })", res, tn, res);
+  else buf_printf(b, " _t%d; })", tn);
 }
 
 /* A boxed value `expr` read into Data member i: its oint / ofloat with
@@ -11999,7 +12193,7 @@ static void data_with_pick(Compiler *c, ClassInfo *sc, int i, int t, const int *
    A member then takes the last element that names it, as in a Hash
    literal. A member with a nil bit takes its value and its nil through an
    oint temp, since the constructor clears every nil byte. */
-static void emit_data_with_in_order(Compiler *c, int id, ClassInfo *sc, int t, int kwh, Buf *b) {
+static void emit_data_with_in_order(Compiler *c, int id, ClassInfo *sc, int t, int kwh, int raw_alloc, Buf *b) {
   const NodeTable *nt = c->nt;
   int scid = (int)(sc - c->classes);
   int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
@@ -12018,14 +12212,25 @@ static void emit_data_with_in_order(Compiler *c, int id, ClassInfo *sc, int t, i
     data_with_pick(c, sc, i, t, els, en, et, 1, b);
     buf_puts(b, ";");
   }
-  int tn = ++g_tmp;
-  buf_printf(b, " sp_%s *_t%d = sp_%s_new(", sc->c_name, tn, sc->c_name);
-  for (int i = 0; i < sc->nmembers; i++) {
-    if (i) buf_puts(b, ", ");
-    if (onil[i]) buf_printf(b, "_t%d.v", onil[i]);
-    else data_with_pick(c, sc, i, t, els, en, et, 0, b);
+  int tn;
+  if (raw_alloc) {
+    buf_puts(b, " ");
+    tn = ctor_alloc_decl(c, scid, NULL, b);
+    for (int i = 0; i < sc->nmembers; i++) {
+      buf_printf(b, " _t%d->iv_%s = ", tn, iv_c(sc->ivars[i] + 1));
+      if (onil[i]) buf_printf(b, "_t%d.v;", onil[i]);
+      else { data_with_pick(c, sc, i, t, els, en, et, 0, b); buf_puts(b, ";"); }
+    }
+  } else {
+    tn = ++g_tmp;
+    buf_printf(b, " sp_%s *_t%d = sp_%s_new(", sc->c_name, tn, sc->c_name);
+    for (int i = 0; i < sc->nmembers; i++) {
+      if (i) buf_puts(b, ", ");
+      if (onil[i]) buf_printf(b, "_t%d.v", onil[i]);
+      else data_with_pick(c, sc, i, t, els, en, et, 0, b);
+    }
+    buf_puts(b, ");");
   }
-  buf_puts(b, ");");
   for (int i = 0; i < sc->nmembers; i++) {
     if (!onil[i]) continue;
     char tobj[32], nf[32], dst[128];
@@ -12034,6 +12239,7 @@ static void emit_data_with_in_order(Compiler *c, int id, ClassInfo *sc, int t, i
     ivar_nilbit_assign(c, scid, i, tobj, nf, dst, sizeof dst);
     buf_printf(b, " %s;", dst);
   }
+  if (raw_alloc) buf_printf(b, " sp_gc_freeze(_t%d);", tn);
   buf_printf(b, " _t%d; })", tn);
   free(et); free(onil);
 }
@@ -12502,29 +12708,44 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       unsupported(c, id, "Data#with with a positional argument (keywords only)");
       { *out = 0; return 1; }
     }
-    int wimi = cplan_hook_target(c, -1, (int)(sc - c->classes), "initialize", NULL);
-    if (wimi >= 0 && c->scopes[wimi].reachable) {
-      /* (the copy is built by the constructor alone: a version it does not
-         run, where the call's plan binds one, is not built here) */
-      if (ctor_site_allocates(c, id, (int)(sc - c->classes), cplan_hook_target(c, id, (int)(sc - c->classes), "initialize", NULL)))
-        unsupported_feature(c, id, "Data#with on a Data whose initialize is defined more than once, where the copy would "
-                                   "run another definition than the constructor runs");
-      emit_data_with_init(c, id, recv, sc, wimi, wkwh, b);
+    int scid = (int)(sc - c->classes);
+    int wimi = cplan_hook_target(c, -1, scid, "initialize", NULL);
+    int simi = cplan_hook_target(c, id, scid, "initialize", NULL);
+    if (simi >= 0 && c->scopes[simi].reachable) {
+      int alloc = ctor_site_allocates(c, id, scid, simi) || ctor_needs_self_defaults(c, simi, 0);
+      if (c->scopes[simi].entry != ENTRY_NONE && !c->scopes[simi].yields &&
+          c->scopes[simi].rest_idx >= 0 && c->scopes[simi].kwrest_idx >= 0)
+        emit_data_with_entry(c, id, recv, sc, simi, wkwh, b);
+      else
+        emit_data_with_init(c, id, recv, sc, simi, wkwh, alloc, b);
       { *out = 1; return 1; }
     }
-    /* a String key, a key the run computes or a `**` operand: the keys are
-       taken as a boxed receiver's are (sp_poly_with_m: a String names its
-       member, every argument runs before a key no member has raises CRuby's
-       ArgumentError spelling it as its #inspect does, a key of another kind
-       its TypeError), and the copy, of the receiver's class, is unboxed to
-       it */
+    int raw_alloc = wimi >= 0 && c->scopes[wimi].reachable;
+    /* a String key, a key the run computes or a `**` operand: when no late
+       initialize overrides sp_<sc>_new, go through sp_poly_with_m; when a late
+       initialize exists (raw_alloc), run the plain-Data poly copy directly so
+       the late initialize is not called prematurely. */
     if (wkwh >= 0 && data_with_kw_needs_poly(nt, wkwh)) {
-      int tr = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_boxed(c, recv, b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", tr);
-      int th = emit_data_with_poly_hash(c, id, wkwh, b);
-      buf_printf(b, " (sp_%s *)sp_poly_with_m(_t%d, sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH)).v.p; })",
-                 sc->c_name, tr, th);
+      if (raw_alloc) {
+        int tr = ++g_tmp;
+        Buf rb = expr_buf(c, recv);
+        buf_printf(b, "({ sp_%s *_t%d = %s; SP_GC_ROOT(_t%d);", sc->c_name, tr, rb.p ? rb.p : "", tr); free(rb.p);
+        int th = emit_data_with_poly_hash(c, id, wkwh, b);
+        int res = ++g_tmp;
+        buf_printf(b, " sp_%s *_t%d = _t%d; if (sp_PolyPolyHash_length(_t%d) > 0) {", sc->c_name, res, tr, th);
+        char obj[32], ovs[64];
+        snprintf(obj, sizeof obj, "_t%d", tr);
+        snprintf(ovs, sizeof ovs, "sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH)", th);
+        int tn = emit_data_with_plain_poly(c, scid, obj, ovs, 1, b);
+        buf_printf(b, " _t%d = _t%d; } _t%d; })", res, tn, res);
+      } else {
+        int tr = ++g_tmp;
+        buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_boxed(c, recv, b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", tr);
+        int th = emit_data_with_poly_hash(c, id, wkwh, b);
+        buf_printf(b, " (sp_%s *)sp_poly_with_m(_t%d, sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH)).v.p; })",
+                   sc->c_name, tr, th);
+      }
       { *out = 1; return 1; }
     }
     if (wkwh >= 0) {
@@ -12558,14 +12779,16 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       }
     }
     int t = ++g_tmp;
-    int scid = (int)(sc - c->classes);
     Buf rb = expr_buf(c, recv);
     buf_printf(b, "({ sp_%s *_t%d = %s; SP_GC_ROOT(_t%d);", sc->c_name, t, rb.p ? rb.p : "", t); free(rb.p);
     /* a `**hash` carries member overrides only known at run time, so each
        member looks itself up in each (#2972) */
     if (wkwh >= 0) {
       int en = 0; const int *els = nt_arr(nt, wkwh, "elements", &en);
-      if (data_with_kw_in_order(nt, els, en)) { emit_data_with_in_order(c, id, sc, t, wkwh, b); { *out = 1; return 1; } }
+      if (data_with_kw_in_order(nt, els, en)) {
+        emit_data_with_in_order(c, id, sc, t, wkwh, raw_alloc, b);
+        { *out = 1; return 1; }
+      }
     }
     /* A member that can hold nil keeps it in the copy (#8508): a given
        value's nil, read once into a temp ahead of the constructor, or the
@@ -12581,12 +12804,19 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       buf_printf(b, " sp_o%s _t%d = ", mt == TY_INT ? "int" : "float", onil[i]);
       emit_oint_expr(c, val, mt, b); buf_puts(b, ";");
     }
-    int tn = ++g_tmp;
-    buf_printf(b, " sp_%s *_t%d = sp_%s_new(", sc->c_name, tn, sc->c_name);
+    int tn;
+    if (raw_alloc) {
+      buf_puts(b, " ");
+      tn = ctor_alloc_decl(c, scid, NULL, b);
+    } else {
+      tn = ++g_tmp;
+      buf_printf(b, " sp_%s *_t%d = sp_%s_new(", sc->c_name, tn, sc->c_name);
+    }
     for (int i = 0; i < sc->nmembers; i++) {
-      if (i) buf_puts(b, ", ");
+      if (raw_alloc) buf_printf(b, " _t%d->iv_%s = ", tn, iv_c(sc->ivars[i] + 1));
+      else if (i) buf_puts(b, ", ");
       int val = wkwh >= 0 ? kwh_lookup(nt, wkwh, sc->ivars[i] + 1) : -1;
-      if (onil[i]) { buf_printf(b, "_t%d.v", onil[i]); continue; }
+      if (onil[i]) { buf_printf(b, "_t%d.v%s", onil[i], raw_alloc ? ";" : ""); continue; }
       if (val >= 0) {
         TyKind mt = sc->ivar_types[i];
         int mt_h = repr_ivar_is_handle(mt);
@@ -12595,11 +12825,6 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
           emit_boxed(c, val, b);  /* box a concrete value into a poly member */
         }
         else if (mt != TY_POLY && val_boxed) {
-          /* A poly (sp_RbVal) value into a concrete member: coerce it, mirroring
-             the poly-arg path in emit_arg_or_default. The regular `.new` call
-             goes through that path; this hand-rolled constructor call did not,
-             so it assigned an sp_RbVal straight into a const char* / sp_int /
-             sp_<T>* slot (a C type error). */
           const char *mtn = c_type_name(mt);
           if (mt_h) {
             Buf ub = expr_buf(c, val);
@@ -12616,8 +12841,6 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
           }
           else emit_expr(c, val, b);
         }
-        /* a member that holds the shared handle takes the value's handle,
-           as the constructor's own call binds it */
         else if (mt_h) emit_strbuf_handle_of(c, val, b);
         else {
           emit_expr(c, val, b);
@@ -12626,8 +12849,9 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       else {
         buf_printf(b, "_t%d->iv_%s", t, iv_c(sc->ivars[i] + 1));
       }
+      if (raw_alloc) buf_puts(b, ";");
     }
-    buf_puts(b, ");");
+    if (!raw_alloc) buf_puts(b, ");");
     for (int i = 0; i < sc->nmembers; i++) {
       if (!ivar_has_nilbit(c, scid, i)) continue;
       char tobj[32], dst[128], src[128];
@@ -12644,6 +12868,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       else continue;
       buf_printf(b, " %s;", dst);
     }
+    if (raw_alloc) buf_printf(b, " sp_gc_freeze(_t%d);", tn);
     buf_printf(b, " _t%d; })", tn);
     free(onil);
     { *out = 1; return 1; }
@@ -17259,32 +17484,46 @@ int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
   if (recv >= 0 && rt == TY_POLY && name && sp_streq(name, "[]") && g_aref_cls_skip != id &&
       nt_ref(nt, id, "block") < 0 && (ir.kind == RK_BOXED || ir.untyped) &&
       g_n_argov + argc + 1 <= MAX_ARG_OVERRIDE) {
-    for (int i = 0; i < argc; i++) {
-      NodeKind ak = nt_kind(nt, argv[i]);
-      if (nt_is_nonpos_arg_kind(ak)) return 0;
-      if (aref_arg_in_place(nt, argv[i])) continue;
-      TyKind at = repr_of(c, argv[i]).as_ty;
-      if (ty_is_unknown_or_void(at) || !c_type_name(at)) return 0;
+    if (nt_argv_has(nt, argv, argc, NT_ARG_BLOCK)) return 0;
+    int has_nonpos = nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS);
+    if (!has_nonpos) {
+      for (int i = 0; i < argc; i++) {
+        if (aref_arg_in_place(nt, argv[i])) continue;
+        TyKind at = repr_of(c, argv[i]).as_ty;
+        if (ty_is_unknown_or_void(at) || !c_type_name(at)) return 0;
+      }
     }
     int ncls = 0, tsv = 0;
     Buf ids; memset(&ids, 0, sizeof ids);
     unsigned char *only = sp_xcalloc((size_t)c->nclasses, 1);
+    char *sv_nm = NULL;
+    long long sv_ix = nt_int(nt, id, "index_ctor", 0);
+    if (has_nonpos) {
+      sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", "new");
+      nt_node_set_int((NodeTable *)nt, id, "index_ctor", 1);
+    }
     for (int ci = 0; ci < c->nclasses; ci++) {
-      if (!cplan_aref_builds(c, id, ci)) continue;
-      if (aref_arg_mistyped(c, ci, argv, argc)) continue;
+      if (!cplan_aref_builds(c, id, ci) || !dynamic_new_may_reach(c, id, ci)) continue;
+      if (has_nonpos ? !class_value_new_kw_handles_struct(c, id, ci) : aref_arg_mistyped(c, ci, argv, argc)) continue;
       if (!ncls) tsv = ++g_tmp;
       buf_printf(&ids, "%s_t%d.cls_id == %d", ncls++ ? " || " : "", tsv, ci);
       only[ci] = 1;
     }
-    if (!ncls) { free(ids.p); free(only); return 0; }
-    /* the receiver, then each argument that is not a literal, once, into
-       rooted temps both re-entries below read; an argument whose own parts
-       are hoisted ahead of the statement (an Array or a Hash literal) has
-       those parts evaluated there, as the `[]` did before */
+    if (!ncls) {
+      if (has_nonpos) {
+        nt_node_set_int((NodeTable *)nt, id, "index_ctor", sv_ix);
+        nt_node_restore_str((NodeTable *)nt, id, "name", sv_nm);
+      }
+      free(ids.p); free(only); return 0;
+    }
+    /* the receiver, then (when all arguments are positional) each non-literal
+       argument once into rooted temps both re-entries read; when keywords or
+       splats are present, only the receiver is hoisted so arguments evaluate
+       once in exact source order inside the taken branch */
     buf_printf(b, "({ sp_RbVal _t%d = ", tsv); emit_boxed(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tsv);
     int nov0 = g_n_argov;
-    for (int i = 0; i < argc; i++) {
+    for (int i = 0; !has_nonpos && i < argc; i++) {
       if (aref_arg_in_place(nt, argv[i])) continue;
       Repr ar = repr_of(c, argv[i]);
       TyKind at = ar.as_ty;
@@ -17310,14 +17549,18 @@ int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
     g_pre = &npre;
     /* the `new` arm is taken only for the classes tested above: its
        switch has their arms, not one per class of the program */
-    char *sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", "new");
-    /* (each arm is the class's own `[]`, as the constant's `S[x]` is: it does not call a program's `new`) */
-    long long sv_ix = nt_int(nt, id, "index_ctor", 0);
-    nt_node_set_int((NodeTable *)nt, id, "index_ctor", 1);
+    if (!has_nonpos) {
+      sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", "new");
+      /* (each arm is the class's own `[]`, as the constant's `S[x]` is: it does not call a program's `new`) */
+      nt_node_set_int((NodeTable *)nt, id, "index_ctor", 1);
+    }
     const unsigned char *sv_only = g_poly_new_only;
+    int sv_only_id = g_poly_new_only_id;
     g_poly_new_only = only;
+    g_poly_new_only_id = id;
     Buf nb; memset(&nb, 0, sizeof nb); emit_call(c, id, &nb);
     g_poly_new_only = sv_only;
+    g_poly_new_only_id = sv_only_id;
     nt_node_set_int((NodeTable *)nt, id, "index_ctor", sv_ix);
     nt_node_restore_str((NodeTable *)nt, id, "name", sv_nm);
     int sv_skip = g_aref_cls_skip;

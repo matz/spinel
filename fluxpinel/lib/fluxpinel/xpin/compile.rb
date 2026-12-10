@@ -129,9 +129,23 @@ module Fluxpinel
         pairs = files.flat_map { |f| ["#{APP}/#{f.delete_prefix(base)}", f] }
         tool("embed_gen.rb", "packages=#{@kit.packages}", "builtins=#{@kit.builtins}", "lib=#{@kit.lib}",
              "--file", *pairs, to: "embed.inc")
+        fresh(out) { |path| link("#{EMBED_ROOT}/#{APP}/#{main.delete_prefix(base)}", file, path) }
+      end
+
+      # Gives a path for the link, and then gives the binary its name in
+      # one step. The path is in a new directory next to the binary, so
+      # the link writes over no file of the user: a name such as OUT.tmp
+      # can be the Ruby file.
+      def fresh(out)
         binary = at(out)
-        link("#{EMBED_ROOT}/#{APP}/#{main.delete_prefix(base)}", file, binary + ".tmp")
-        File.rename(binary + ".tmp", binary)
+        Dir.mktmpdir("xpin-compile", File.dirname(binary)) do |dir|
+          path = File.join(dir, "binary")
+          yield path
+          File.rename(path, binary)
+        end
+      rescue SystemCallError => e
+        # the reason alone: the text after it names the new directory
+        raise Failure, "cannot write the binary #{out}: #{e.message.sub(/ @ .*\z/m, '')}"
       end
 
       # The files of the program, as real paths: the main file and each

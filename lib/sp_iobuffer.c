@@ -143,9 +143,40 @@ static const IobType iob_types[SP_IOB_TY__COUNT] = {
 
 int sp_IOBuffer_type_of(const char *name) {
   if (!name) return -1;
-  for (int i = 0; i < SP_IOB_TY__COUNT; i++)
-    if (strcmp(iob_types[i].name, name) == 0) return i;
-  return -1;
+  switch (name[0]) {
+    case 'U':
+      if (name[1] == '8' && name[2] == '\0') return SP_IOB_TY_U8;
+      if (name[1] == '1' && name[2] == '6' && name[3] == '\0') return SP_IOB_TY_U16;
+      if (name[1] == '3' && name[2] == '2' && name[3] == '\0') return SP_IOB_TY_U32;
+      if (name[1] == '6' && name[2] == '4' && name[3] == '\0') return SP_IOB_TY_U64;
+      return -1;
+    case 'S':
+      if (name[1] == '8' && name[2] == '\0') return SP_IOB_TY_S8;
+      if (name[1] == '1' && name[2] == '6' && name[3] == '\0') return SP_IOB_TY_S16;
+      if (name[1] == '3' && name[2] == '2' && name[3] == '\0') return SP_IOB_TY_S32;
+      if (name[1] == '6' && name[2] == '4' && name[3] == '\0') return SP_IOB_TY_S64;
+      return -1;
+    case 'u':
+      if (name[1] == '1' && name[2] == '6' && name[3] == '\0') return SP_IOB_TY_u16;
+      if (name[1] == '3' && name[2] == '2' && name[3] == '\0') return SP_IOB_TY_u32;
+      if (name[1] == '6' && name[2] == '4' && name[3] == '\0') return SP_IOB_TY_u64;
+      return -1;
+    case 's':
+      if (name[1] == '1' && name[2] == '6' && name[3] == '\0') return SP_IOB_TY_s16;
+      if (name[1] == '3' && name[2] == '2' && name[3] == '\0') return SP_IOB_TY_s32;
+      if (name[1] == '6' && name[2] == '4' && name[3] == '\0') return SP_IOB_TY_s64;
+      return -1;
+    case 'f':
+      if (name[1] == '3' && name[2] == '2' && name[3] == '\0') return SP_IOB_TY_f32;
+      if (name[1] == '6' && name[2] == '4' && name[3] == '\0') return SP_IOB_TY_f64;
+      return -1;
+    case 'F':
+      if (name[1] == '3' && name[2] == '2' && name[3] == '\0') return SP_IOB_TY_F32;
+      if (name[1] == '6' && name[2] == '4' && name[3] == '\0') return SP_IOB_TY_F64;
+      return -1;
+    default:
+      return -1;
+  }
 }
 
 static int iob_decode_type(sp_RbVal type) {
@@ -362,8 +393,13 @@ static sp_IOBuffer *iob_alloc_obj(sp_int cls_id) {
 }
 
 sp_int sp_IOBuffer_page_size(void) {
+  static sp_int cached_page_size = 0;
+  sp_int v = SP_ATOMIC_LOAD(&cached_page_size, __ATOMIC_RELAXED);
+  if (SP_LIKELY(v > 0)) return v;
   long ps = sysconf(_SC_PAGESIZE);
-  return ps > 0 ? (sp_int)ps : 4096;
+  v = ps > 0 ? (sp_int)ps : 4096;
+  SP_ATOMIC_STORE(&cached_page_size, v, __ATOMIC_RELAXED);
+  return v;
 }
 
 static void iob_allocate(sp_IOBuffer *b, int64_t size, uint32_t flags, int flags_given) {

@@ -574,6 +574,7 @@ int dm_each_inner(const NodeTable *nt, int call);   /* the define_method call of
 void register_struct_members(Compiler *c, ClassInfo *cls, int val);
 /* The member names a splat's list resolves to (`Struct.new(*KEYS)`), or -1 */
 int resolve_symbol_list(Compiler *c, int node, const char **out, int cap, int depth);
+int struct_member_names(Compiler *c, int val, const char **out, int cap);   /* a record call's member names, as registered */
 void register_structs(Compiler *c);
 void register_singleton_defs(Compiler *c);
 void register_attr_versions(Compiler *c);
@@ -928,6 +929,23 @@ int errno_const_listed(const char *n);   /* analyze_util.c: Errno::N is a CRuby 
 const char *const_node_errno_name(Compiler *c, int v);   /* analyze_util.c: Errno::N path to static name */
 void desugar_class_reopen(Compiler *c);
 int is_class_const(const NodeTable *nt, int id);   /* a `Class` constant read */
+typedef struct {
+  int negated;        /* 1 if effective polarity is inverted (UnlessNode XOR odd `!`) */
+  int has_bang;       /* 1 if a `!` call was stripped from the predicate */
+  int pred_call;      /* CallNode for *_method_defined? */
+  int recv;           /* receiver node (-1 bare, SelfNode, or const ref) */
+  const char *pred;   /* predicate method name */
+  const char *method; /* literal target method name */
+  int mask;           /* visibility bitmask: 1=pub, 2=prot, 4=priv, 3=pub|prot */
+  int inherit;        /* 1 (default/true) or 0 (false/nil) */
+  int then_body;      /* StatementsNode for main branch (-1 if empty) */
+  int else_clause;    /* ElseNode or elsif IfNode (-1 if none) */
+} MdGuardInfo;
+int parse_md_guard(const NodeTable *nt, int st, MdGuardInfo *out);
+int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred, LoadPoint before_p);
+int elab_in_walk(const Compiler *c);
+int elab_explicit_vis_for_builtin(Compiler *c, int cls, const char *name);
+int md_pred_defined_in_ast(const NodeTable *nt, const char *pred);
 int desugar_def_unless_method_defined(Compiler *c);
 int desugar_builtins(Compiler *c);
 int desugar_enum_walk_calls(Compiler *c);
@@ -1277,6 +1295,12 @@ int exc_ctor_class(Compiler *c, int id, int ci);
 /* The class self is at call id, in a class method or a class body; else -1 */
 int exc_ctor_self_class(Compiler *c, int id);
 int desugar_env_enum(Compiler *c);
+/* Scan ENV constant reads once: sets *has_lit if any literal ENV read exists,
+   *has_val if any expression other than a direct ENV receiver can hold TY_ENV,
+   and (when lit_calls != NULL) collects direct parent CallNodes of literal ENV
+   reads (setting *lit_shared = 1 if any ENV read has multiple parents). */
+void an_env_flow_info(Compiler *c, int n0, int *has_lit, int *has_val,
+                      int *lit_shared, int **lit_calls, int *nlit_calls);
 int desugar_obj_range_via_a(Compiler *c);
 int desugar_dir_surface(Compiler *c);
 int desugar_file_open_ensure(Compiler *c);
@@ -1444,6 +1468,7 @@ int desugar_class_eval_ivars(Compiler *c);
 int cev_body_has_own_ivar(Compiler *c, int body);
 int desugar_builtin_ivars(Compiler *c);
 int desugar_builtin_ivars_subclasses(Compiler *c);
+int desugar_struct_member_ivars(Compiler *c);    /* S = Struct.new(:x) { def m = @x } -> instance_variable_get(:@x) */
 int desugar_send_aliases(Compiler *c);
 int desugar_ext_forwarders(Compiler *c);
 const char *const *elab_prov_qualified_leaves(int *n);

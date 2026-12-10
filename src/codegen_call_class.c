@@ -1663,7 +1663,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     int inherit = 1;
     if (argc >= 2) {
       NodeKind ik = nt_kind(nt, argv[1]);
-      if (ik == NK_FalseNode) inherit = 0;
+      if (ik == NK_FalseNode || ik == NK_NilNode) inherit = 0;
     }
     /* a builtin class the program does not open: CRuby's own table */
     int bv = qm && ci < 0 ? cplan_builtin_method_vis(c, id, -1, nt_str(nt, recv, "name"), qm, inherit, 1) : -1;
@@ -1769,7 +1769,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     int inherit_lit = 1;
     if (argc == 2) {
       NodeKind ik = nt_kind(nt, argv[1]);
-      if (ik == NK_FalseNode) inherit_lit = 0;
+      if (ik == NK_FalseNode || ik == NK_NilNode) inherit_lit = 0;
       else if (!(ik == NK_TrueNode)) inherit_lit = -1;
     }
     /* a receiver that is nil (an instance variable nothing assigns) has no such method: CRuby's NoMethodError, with the
@@ -3742,7 +3742,7 @@ static void emit_ctor_dyn_arm_body(Compiler *c, int id, int ci, int initm, int n
        this initialize: a boxed one may be of another class than a typed
        keyword holds, and the unbox would misread it. The class has no
        arm, as for an argument of another type, ctor_arm_incompat) */
-    LocalVar *kp = a >= 0 && g_poly_new_only && argv ? scope_local(is, pn) : NULL;
+    LocalVar *kp = a >= 0 && poly_new_only_for(id) && argv ? scope_local(is, pn) : NULL;
     TyKind kt = kp ? repr_of_slot(c, kp).as_ty : TY_POLY, at = kp ? repr_of(c, argv[a]).as_ty : TY_POLY;
     if (kt != TY_POLY && kt != TY_UNKNOWN && (at == TY_POLY || at == TY_UNKNOWN)) { arg_layout_free(&L); return; }
   }
@@ -4125,7 +4125,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
      through every class's `new`, would be dead code the size of the
      program's classes at each such call (#10325). */
   static int g_poly_new_instance_pass = 0;
-  if (!g_poly_new_instance_pass && !g_poly_new_only && recv >= 0 && sp_streq(name, "new") &&
+  if (!g_poly_new_instance_pass && !poly_new_only_for(id) && recv >= 0 && sp_streq(name, "new") &&
       repr_of(c, recv).kind == RK_BOXED && repr_of(c, id).kind == RK_BOXED &&
       !subtree_has_side_effect(c, recv)) {
     int inst_new = 0;
@@ -4178,7 +4178,8 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       /* a class of the program's the receiver may hold (not one its fact
          says it never is: `k < Base ? k : nil`) */
       if (!cplan_new_arm_class(c, recv, ci)) continue;
-      if (g_poly_new_only && !g_poly_new_only[ci]) continue;
+      const unsigned char *only = poly_new_only_for(id);
+      if (only && !only[ci]) continue;
       if (emit_new_vis_arm(c, id, ci, 0, b)) continue;
       /* a class built by its own `self.new` may never be instantiated at all */
       if (emit_user_new_arm(c, id, ci, argc, atmp, 1, rt2, kv, b)) continue;
@@ -5688,6 +5689,15 @@ static int cls_reader_handle_open(Compiler *c, int id, const char *name, Buf *b)
   return 1;
 }
 
+/* A class method of the program named like the reader (a `def self.name`)
+   types the call poly, as #8102's sub did: the reader's String, or the nil
+   name answers, is boxed for that slot. Closed by one ")". */
+static int cls_reader_box_open(Compiler *c, int id, const char *name, int hdl, Buf *b) {
+  if (hdl || comp_ntype(c, id) != TY_POLY) return 0;
+  buf_puts(b, is_class_name_name(name) ? "sp_box_nullable_str_new(" : "sp_box_str_new(");
+  return 1;
+}
+
 /* Does no class or module value answer call id's name, so that the call on
    a class value is CRuby's NoMethodError wherever it runs: no class of the
    program has the class method or a singleton accessor of it, no builtin
@@ -6003,10 +6013,12 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         }
       }
       int hdl = cls_reader_handle_open(c, id, name, b);
+      int boxed = cls_reader_box_open(c, id, name, hdl, b);
       buf_printf(b, "({ sp_Class _cl%d = ", _clt); emit_expr(c, recv, b);
       buf_printf(b, "; %s(_cl%d); })",
                  comp_class_reader_fn(c, name, 0), _clt);
       if (hdl) buf_puts(b, "))");
+      if (boxed) buf_puts(b, ")");
       return 1;
     }
     if (sp_streq(name, "nil?")) {
@@ -6464,25 +6476,34 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         return 1;
       }
     }
-    /* klass.is_a?/kind_of?(Module|Class|Object|BasicObject) */
+    /* klass.is_a?/kind_of?(Module|Class|NilClass|Object|BasicObject|Kernel|Mod) */
     if (argc == 1 && is_kind_query(name)) {
       int exact = sp_streq(name, "instance_of?");
-      const char *cn2 = nt_kind(nt, argv[0]) == NK_ConstantReadNode
+      NodeKind ak2 = nt_kind(nt, argv[0]);
+      int aci2 = nt_is_const_ref_kind(ak2) ? const_node_class_index(c, argv[0]) : -1;
+      const char *bcn2 = nt_is_const_ref_kind(ak2) ? const_node_builtin_name(c, argv[0]) : NULL;
+      const char *cn2 = ak2 == NK_ConstantReadNode ? nt_str(nt, argv[0], "name")
+                      : (ak2 == NK_ConstantPathNode && nt_ref(nt, argv[0], "parent") < 0)
                         ? nt_str(nt, argv[0], "name") : NULL;
-      if (cn2) {
+      if (bcn2 || aci2 >= 0 || cn2) {
+        if (!bcn2 && aci2 < 0) bcn2 = cn2;
         buf_printf(b, "({ sp_Class _cl%d = ", _clt); emit_expr(c, recv, b); buf_puts(b, "; ");
-        /* Module: all class/module values are instances of Module */
-        if (sp_streq(cn2, "Module")) {
-          if (exact) buf_printf(b, "sp_class_is_module_val(_cl%d); })", _clt);
-          else buf_printf(b, "1; })");
+        /* Module: all non-nil class/module values are instances of Module */
+        if (bcn2 && sp_streq(bcn2, "Module")) {
+          if (exact) buf_printf(b, "!sp_class_nil_p(_cl%d) && sp_class_is_module_val(_cl%d); })", _clt, _clt);
+          else buf_printf(b, "!sp_class_nil_p(_cl%d); })", _clt);
         }
-        /* Class: every class value, builtin or user, but no module */
-        else if (sp_streq(cn2, "Class")) {
-          buf_printf(b, "!sp_class_is_module_val(_cl%d); })", _clt);
+        /* Class: every non-nil class value, builtin or user, but no module */
+        else if (bcn2 && sp_streq(bcn2, "Class")) {
+          buf_printf(b, "!sp_class_nil_p(_cl%d) && !sp_class_is_module_val(_cl%d); })", _clt, _clt);
+        }
+        /* NilClass: a TY_CLASS slot holding the nil sentinel */
+        else if (bcn2 && sp_streq(bcn2, "NilClass")) {
+          buf_printf(b, "sp_class_nil_p(_cl%d); })", _clt);
         }
         /* Object, BasicObject and Kernel: every class or module value is an
            Object, which includes Kernel; none is an instance of them */
-        else if (is_object_base_name(cn2) || sp_streq(cn2, "Kernel")) {
+        else if (bcn2 && (is_object_base_name(bcn2) || sp_streq(bcn2, "Kernel"))) {
           buf_printf(b, exact ? "(void)_cl%d, 0; })" : "(void)_cl%d, 1; })", _clt);
         }
         else {
@@ -6490,7 +6511,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
              so are the modules that module includes and the ones the
              superclasses extend: `Klass.is_a?(M)` is true for exactly those
              classes. Any other target answers false. */
-          int mcid = const_node_class_index(c, argv[0]);
+          int mcid = aci2;
           int any = 0;
           buf_puts(b, "(");
           if (mcid >= 0 && comp_class_is_module(c, &c->classes[mcid]) && !exact)
@@ -7370,12 +7391,14 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
          sp_poly_class_val): stringify uniformly. */
       int _clt = ++g_tmp;
       int hdl = cls_reader_handle_open(c, id, name, b);
+      int boxed = cls_reader_box_open(c, id, name, hdl, b);
       buf_printf(b, "({ sp_Class _cl%d = ", _clt); emit_expr(c, recv, b);
       /* inspect carries a keyword-init Struct class's suffix; to_s stays the
          bare name (#3947), and name is nil for an anonymous class (#4031) */
       buf_printf(b, "; %s(_cl%d); })",
                  comp_class_reader_fn(c, name, bi), _clt);
       if (hdl) buf_puts(b, "))");
+      if (boxed) buf_puts(b, ")");
     }
     else if (class_recv.as_ty == TY_STRING && class_recv.kind == RK_PTR) emit_expr(c, recv, b);
     else return 0;

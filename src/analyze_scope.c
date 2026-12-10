@@ -1444,11 +1444,17 @@ static void sclass_walk_stmt(Compiler *c, int s, const WalkCtx *w, int target_cl
   int scope_idx = w->scope;
   if (s < 0 || s >= nt->count) return;
   NodeKind k = nt_kind(nt, s);
-  if (k == NK_CallNode && dm_registerable_name(nt, s)) {
-    if (reopen_recv >= 0 && nt_ref(nt, s, "receiver") < 0)
-      singleton_reopen_mark(c, s, reopen_recv, reopen_class);
-    walk_scope_from(c, s, w, w->pos, scope_idx, target_class, 1);
-    return;
+  if (k == NK_CallNode) {
+    int dm_rv = nt_ref(nt, s, "receiver");
+    const char *dm_sn = nt_str(nt, s, "name");
+    int self_dm = dm_rv >= 0 && nt_kind(nt, dm_rv) == NK_SelfNode && dm_sn &&
+                  sp_streq(dm_sn, "define_method") && nt_ref(nt, s, "block") >= 0;
+    if (dm_registerable_name(nt, s) || self_dm) {
+      if (reopen_recv >= 0 && (dm_rv < 0 || self_dm))
+        singleton_reopen_mark(c, s, reopen_recv, reopen_class);
+      walk_scope_from(c, s, w, w->pos, scope_idx, target_class, 1);
+      return;
+    }
   }
   /* `private def m` / `protected def m` / `public def m`: the def is the
      visibility call's argument, and still a class method */
@@ -2375,7 +2381,10 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
         dm_cn = nt_str(nt, id, "name");
       }
     }
-    int dm_is_dm  = dm_cn && sp_streq(dm_cn, "define_method") && dm_recv < 0;
+    int dm_is_dm  = dm_cn && sp_streq(dm_cn, "define_method") &&
+                    (dm_recv < 0 || (nt_kind(c->nt, dm_recv) == NK_SelfNode &&
+                                     class_id >= 0 && (scope_idx == 0 || c->scopes[scope_idx].is_cmethod) &&
+                                     !an_user_method_reaches(c, "define_method", 1)));
     int dm_is_dsm = dm_cn && sp_streq(dm_cn, "define_singleton_method");
     /* define_singleton_method registers a class method on the resolved target:
        a class constant receiver, `self` in a class body, or no receiver (the
@@ -2441,6 +2450,16 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
         else if (dm_ak == NK_StringNode)
           dm_mname = nt_str(c->nt, dm_argv[0], "content");
         int dm_blk = nt_ref(c->nt, id, "block");
+        /* Explicit `self.define_method` bypasses desugar_define_method_keywords,
+           so do not silently drop keyword parameters: leave unregistered to refuse. */
+        if (dm_is_dm && dm_recv >= 0 && dm_blk >= 0) {
+          int dm_pn0 = nt_ref(c->nt, dm_blk, "parameters");
+          int dm_ps0 = dm_pn0 >= 0 && nt_kind(c->nt, dm_pn0) == NK_BlockParametersNode
+                     ? nt_ref(c->nt, dm_pn0, "parameters") : -1;
+          int dm_kn0 = 0;
+          if (dm_ps0 >= 0) (void)nt_arr(c->nt, dm_ps0, "keywords", &dm_kn0);
+          if (dm_kn0 > 0) dm_blk = -1;
+        }
         if (dm_mname && dm_blk >= 0) {
           nt_rekey_scope((NodeTable *)c->nt, dm_blk, dm_blk, dm_blk);   /* the block is a method's body: its variables are the method's own, plain */
           Scope *dm_s = comp_scope_new(c, dm_mname, id);
@@ -2481,7 +2500,9 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
       }
     }
   }
-  else if (ty_k == NK_UnlessNode && w.slot && w.direct >= 0 && !dead && nt_int(c->nt, id, "defer_md_guard", 0)) {
+  else if (nt_is_cond_kind(ty_k) && w.slot &&
+           (w.direct >= 0 || (prog_is_top_scope(c, &c->scopes[scope_idx]) && class_id < 0)) &&
+           !dead && nt_int(c->nt, id, "defer_md_guard", 0)) {
     int first = elab_fold_md_guard(c, id, w.pos.list, w.slot - 1, w.direct);
     if (first >= 0) { walk_scope_in(c, first, w); return; }
   }
@@ -2788,7 +2809,7 @@ void register_method_visibility(Compiler *c) {
       long long (*at)[2] = n ? sp_xmalloc(sizeof *at * (size_t)n) : NULL;
       for (int i = 0; i < n; i++)
         if (v[i].vis >= 0) { at[k][0] = elab_sort_key(c, v[i].first); at[k][1] = i; k++; }
-      qsort(at, (size_t)k, sizeof *at, vis_order_cmp);
+      if (k > 1) qsort(at, (size_t)k, sizeof *at, vis_order_cmp);
       for (int i = 0; i < k; i++) {
         const ElabSurface *e = &v[at[i][1]];
         if (sg) comp_cmethod_vis_set(&c->classes[ci], e->name, e->vis);
@@ -3803,6 +3824,33 @@ static void refuse_struct_string_name(Compiler *c, int val) {
   fprintf(stderr, "spinel: %s:%d: Struct.new with a string name (the Struct::Name "
                   "form) is not supported; use `Name = Struct.new(...)`\n", file, ln);
   exit(1);
+}
+
+/* The member names of record call `val` as register_struct_members reads
+   them (a Symbol, a String after the first argument, a name the compiler
+   computes, a splat of a list it reads), without "@": into out (at most
+   cap), their count. A name it cannot read is left out; the registration
+   refuses it. */
+int struct_member_names(Compiler *c, int val, const char **out, int cap) {
+  const NodeTable *nt = c->nt;
+  int an; const int *argv = nt_call_args(nt, val, &an);
+  int data = class_def_record_is_data(nt, val), n = 0;
+  for (int a = 0; a < an && n < cap; a++) {
+    NodeKind k = nt_kind(nt, argv[a]);
+    if (k == NK_KeywordHashNode) continue;
+    if (k == NK_SplatNode) {
+      int se = nt_ref(nt, argv[a], "expression");
+      const char *syms[128];
+      int en = se >= 0 ? resolve_symbol_list(c, se, syms, 128, 0) : -1;
+      for (int e = 0; e < en && n < cap; e++) if (syms[e]) out[n++] = syms[e];
+      continue;
+    }
+    if (a == 0 && !data && k == NK_NilNode) continue;
+    int str = 0;
+    const char *m = resolve_member_symbol(c, argv[a], &str);
+    if (m && !(str && a == 0 && !data)) out[n++] = m;
+  }
+  return n;
 }
 
 void register_struct_members(Compiler *c, ClassInfo *cls, int val) {
@@ -15627,6 +15675,21 @@ int pivs_callables(Compiler *c, int call, int *out, int cap) {
   memcpy(out, f->memo[m].hash, sizeof(int) * (size_t)f->memo[m].nhash);
   return f->memo[m].nhash;
 }
+/* Give class k's Struct family the object's table for the ivars beside its
+   members: the class the Struct.new call made, and every class under it.
+   An inherited method's write reaches a subclass instance, and a write on
+   a subclass instance is read by the methods it inherits, which are
+   compiled for the class above. Answers whether any class took it. */
+static int struct_ivar_table_under(Compiler *c, int k) {
+  int changed = 0;
+  while (k >= 0 && c->classes[k].parent >= 0 && c->classes[c->classes[k].parent].is_struct) k = c->classes[k].parent;
+  for (int d = 0; d < c->nclasses; d++) {
+    if (c->classes[d].computed_ivar_set) continue;
+    for (int x = d; x >= 0; x = c->classes[x].parent)
+      if (x == k) { c->classes[d].computed_ivar_set = 1; changed = 1; break; }
+  }
+  return changed;
+}
 /* Can the boxed receiver of instance_variable_set call `call` be an
    instance of class k (one poly_ivar_set_class takes)? Every class can
    when the analysis cannot bound them. */
@@ -16029,8 +16092,13 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
                 if (pk->nivars != old_pn) changed = 1;
               }
               else piv = comp_ivar_index(pk, sym);
-              /* a Struct member is no ivar (#2849): the write cannot go there */
-              if (piv < 0 || (pk->is_struct && piv < pk->nmembers)) continue;
+              /* a Struct member is no ivar (#2849): an ivar of its name goes
+                 in the object's table, as a computed write's does */
+              if (piv >= 0 && pk->is_struct && piv < pk->nmembers) {
+                if (poly_ivar_set_reaches(c, id, k) && struct_ivar_table_under(c, k)) changed = 1;
+                continue;
+              }
+              if (piv < 0) continue;
               if (pvt == TY_NIL) nil_write_note(writes, k, sym);
               else if (!class_ivar_pinned(pk, sym)) {
                 TyKind pm = ivar_merge_with_write(pk->ivar_types[piv], pvt);
@@ -16041,6 +16109,15 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
         }
         /* a Data instance is frozen: the write raises, and lays nothing out */
         if (tcid >= 0 && tcid < c->nclasses && c->classes[tcid].is_data) tcid = -1;
+        /* an ivar of a Struct member's name: the object's table, as above */
+        if (tcid >= 0 && tcid < c->nclasses && tside == IVS_INST && c->classes[tcid].is_struct) {
+          ClassInfo *sk = &c->classes[tcid];
+          int miv = comp_inst_ivar_index(sk, sym);
+          if (miv >= 0 && miv < sk->nmembers) {
+            if (struct_ivar_table_under(c, tcid)) changed = 1;
+            tcid = -1;
+          }
+        }
         if (tcid >= 0 && tcid < c->nclasses) {
           ClassInfo *ci = &c->classes[tcid];
           int old_ni = ci->nivars;

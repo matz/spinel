@@ -372,12 +372,6 @@ spinel: test/reject/builder_conditional_beside_header.rb:7: a Bar = Class.new or
 spinel: test/reject/builder_header_apart_under_rescue.rb:6: a Foo = Class.new or Module.new that may run without a `class Foo` or `module Foo` in the same body, or the header without it, is not supported: spinel cannot tell whether the header reopens the built class; write the two together or rename one of them
 == test/reject/builder_header_apart_under_rescue.rb [promote] rc=1
 spinel: test/reject/builder_header_apart_under_rescue.rb:6: a Foo = Class.new or Module.new that may run without a `class Foo` or `module Foo` in the same body, or the header without it, is not supported: spinel cannot tell whether the header reopens the built class; write the two together or rename one of them
-== test/reject/builtin_guarded_prepend_kwsplat_check_both_sides.rb [default] rc=1
-spinel: test/reject/builtin_guarded_prepend_kwsplat_check_both_sides.rb:10: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
-spinel: 1 refusal, nothing written
-== test/reject/builtin_guarded_prepend_kwsplat_check_both_sides.rb [promote] rc=1
-spinel: test/reject/builtin_guarded_prepend_kwsplat_check_both_sides.rb:10: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
-spinel: 1 refusal, nothing written
 == test/reject/builtin_include_in_method.rb [default] rc=1
 spinel: test/reject/builtin_include_in_method.rb:7: String.include(...) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time, so a class cannot be restructured through an explicit receiver. Move the `include` inside `class String ... end` (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -395,30 +389,6 @@ spinel: test/reject/builtin_new_refused_as_rescue_value.rb:7: a builtin class's 
 spinel: 1 refusal, nothing written
 == test/reject/builtin_new_refused_as_rescue_value.rb [promote] rc=1
 spinel: test/reject/builtin_new_refused_as_rescue_value.rb:7: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
-spinel: 1 refusal, nothing written
-== test/reject/builtin_prepended_forward_check_then_raise.rb [default] rc=1
-spinel: test/reject/builtin_prepended_forward_check_then_raise.rb:11: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
-spinel: 1 refusal, nothing written
-== test/reject/builtin_prepended_forward_check_then_raise.rb [promote] rc=1
-spinel: test/reject/builtin_prepended_forward_check_then_raise.rb:11: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
-spinel: 1 refusal, nothing written
-== test/reject/builtin_prepended_forward_drops_keywords.rb [default] rc=1
-spinel: test/reject/builtin_prepended_forward_drops_keywords.rb:10: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
-spinel: 1 refusal, nothing written
-== test/reject/builtin_prepended_forward_drops_keywords.rb [promote] rc=1
-spinel: test/reject/builtin_prepended_forward_drops_keywords.rb:10: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
-spinel: 1 refusal, nothing written
-== test/reject/builtin_prepended_forward_kwsplat_positional.rb [default] rc=1
-spinel: test/reject/builtin_prepended_forward_kwsplat_positional.rb:11: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
-spinel: 1 refusal, nothing written
-== test/reject/builtin_prepended_forward_kwsplat_positional.rb [promote] rc=1
-spinel: test/reject/builtin_prepended_forward_kwsplat_positional.rb:11: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
-spinel: 1 refusal, nothing written
-== test/reject/builtin_prepended_initialize_new.rb [default] rc=1
-spinel: test/reject/builtin_prepended_initialize_new.rb:13: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
-spinel: 1 refusal, nothing written
-== test/reject/builtin_prepended_initialize_new.rb [promote] rc=1
-spinel: test/reject/builtin_prepended_initialize_new.rb:13: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
 spinel: 1 refusal, nothing written
 == test/reject/builtin_singleton_alias_call_unordered_block.rb [default] rc=1
 spinel: test/reject/builtin_singleton_alias_call_unordered_block.rb:3: Time.stamp: a call that may run before the singleton alias of a builtin's class method is made (written in a block, on the alias's line, or beside an alias that is not plain class-body code) is not supported; see docs/limitations.md
@@ -629,6 +599,24 @@ spinel: test/reject/class_macro_after_a_file_load_in_a_method.rb:8: Module#defin
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_file_load_in_a_method.rb [promote] rc=1
 spinel: test/reject/class_macro_after_a_file_load_in_a_method.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_kept_block_of_a_program_instance_exec.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_kept_block_of_a_program_instance_exec.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_kept_block_of_a_program_instance_exec.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_kept_block_of_a_program_instance_exec.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_kept_computed_send_with_no_argument.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_kept_computed_send_with_no_argument.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_kept_computed_send_with_no_argument.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_kept_computed_send_with_no_argument.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_method_of_to_proc_called.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_method_of_to_proc_called.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_method_of_to_proc_called.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_method_of_to_proc_called.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_alias_name_a_builtin_runs_a_stored_block.rb [default] rc=1
 spinel: test/reject/class_macro_after_alias_name_a_builtin_runs_a_stored_block.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
@@ -1844,11 +1832,11 @@ spinel: test/reject/ffi_ptr_ruby_object.rb:11: unsupported ffi pointer argument 
 spinel: 1 refusal, nothing written
 == test/reject/ffi_source_undeclared_call.rb [default] rc=0
 == test/reject/ffi_source_undeclared_call.rb [promote] rc=0
-== test/reject/fiber_prepended_initialize_block_given.rb [default] rc=1
-spinel: test/reject/fiber_prepended_initialize_block_given.rb:14: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
+== test/reject/fiber_prepended_initialize_early_return.rb [default] rc=1
+spinel: test/reject/fiber_prepended_initialize_early_return.rb:14: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
 spinel: 1 refusal, nothing written
-== test/reject/fiber_prepended_initialize_block_given.rb [promote] rc=1
-spinel: test/reject/fiber_prepended_initialize_block_given.rb:14: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
+== test/reject/fiber_prepended_initialize_early_return.rb [promote] rc=1
+spinel: test/reject/fiber_prepended_initialize_early_return.rb:14: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
 spinel: 1 refusal, nothing written
 == test/reject/file_read_other_options.rb [default] rc=1
 spinel: test/reject/file_read_other_options.rb:8: File.read with options other than an encoding (UTF-8 or BINARY) is not supported
@@ -1959,18 +1947,6 @@ spinel: test/reject/initialize_entry_raise_yielding.rb:17: a construction of a c
 spinel: 1 refusal, nothing written
 == test/reject/initialize_entry_raise_yielding.rb [promote] rc=1
 spinel: test/reject/initialize_entry_raise_yielding.rb:17: a construction of a class whose initialize takes optional parameters and is redefined (a later `def initialize`), where the construction may run before or after the redefinition: the constructor would run the last definition; give the definitions the same parameters with no defaults
-spinel: 1 refusal, nothing written
-== test/reject/initialize_versions_bare_super_new.rb [default] rc=1
-spinel: test/reject/initialize_versions_bare_super_new.rb:10: a construction of a class whose initialize takes optional parameters and is redefined (a later `def initialize`), where the construction may run before or after the redefinition: the constructor would run the last definition; give the definitions the same parameters with no defaults
-spinel: 1 refusal, nothing written
-== test/reject/initialize_versions_bare_super_new.rb [promote] rc=1
-spinel: test/reject/initialize_versions_bare_super_new.rb:10: a construction of a class whose initialize takes optional parameters and is redefined (a later `def initialize`), where the construction may run before or after the redefinition: the constructor would run the last definition; give the definitions the same parameters with no defaults
-spinel: 1 refusal, nothing written
-== test/reject/initialize_versions_super_new.rb [default] rc=1
-spinel: test/reject/initialize_versions_super_new.rb:9: a construction of a class whose initialize takes optional parameters and is redefined (a later `def initialize`), where the construction may run before or after the redefinition: the constructor would run the last definition; give the definitions the same parameters with no defaults
-spinel: 1 refusal, nothing written
-== test/reject/initialize_versions_super_new.rb [promote] rc=1
-spinel: test/reject/initialize_versions_super_new.rb:9: a construction of a class whose initialize takes optional parameters and is redefined (a later `def initialize`), where the construction may run before or after the redefinition: the constructor would run the last definition; give the definitions the same parameters with no defaults
 spinel: 1 refusal, nothing written
 == test/reject/instance_eval_def_shadowed_path.rb [default] rc=1
 spinel: test/reject/instance_eval_def_shadowed_path.rb:10: a method defined in an instance_eval block on a receiver other than a class or module the program names is not supported: name the receiver (`def Klass.m`) instead
@@ -2329,12 +2305,6 @@ spinel: test/reject/object_method_ivar_native_slot.rb:4: unsupported instance va
 spinel: 1 refusal, nothing written
 == test/reject/object_method_ivar_native_slot.rb [promote] rc=1
 spinel: test/reject/object_method_ivar_native_slot.rb:4: unsupported instance variable write to a receiver without a writable slot: node N (CallNode `instance_variable_set`) recv=SelfNode/ty49 argc=2 arg0ty7
-spinel: 1 refusal, nothing written
-== test/reject/object_method_ivar_struct_slot.rb [default] rc=1
-spinel: test/reject/object_method_ivar_struct_slot.rb:3: unsupported instance_variable_set to an ivar absent from the fixed object layout: node N (CallNode `instance_variable_set`) recv=SelfNode/ty49 argc=2 arg0ty7
-spinel: 1 refusal, nothing written
-== test/reject/object_method_ivar_struct_slot.rb [promote] rc=1
-spinel: test/reject/object_method_ivar_struct_slot.rb:3: unsupported instance_variable_set to an ivar absent from the fixed object layout: node N (CallNode `instance_variable_set`) recv=SelfNode/ty49 argc=2 arg0ty7
 spinel: 1 refusal, nothing written
 == test/reject/object_receiver_include_alias.rb [default] rc=1
 spinel: test/reject/object_receiver_include_alias.rb:8: Object.include(...) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time, so a class cannot be restructured through an explicit receiver. Move the `include` inside `class Object ... end` (see docs/limitations.md)

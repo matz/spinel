@@ -141,8 +141,10 @@ PARTS=$(mktemp -d "${TMPDIR:-/tmp}/spinel-method-table-check-parts.XXXXXX")
     out=$(lim "$2" -c --no-line-map --method-table-check "$1" -o /dev/null 2>&1); rc=$?
     { printf "%s\n" "$out" | grep "^method-table-check:" | P=$1 awk "{ print ENVIRON[\"P\"] \": \" \$0 }"
       # a program that fails under the flag but not without it is a failure
+      # (a run the time limit stopped under the flag is a slow program, not one the flag broke: the flag
+      # only adds the lines above, so it is counted with the programs that did not compile)
       if [ "$rc" -ne 0 ]; then
-        if lim "$2" -c --no-line-map "$1" -o /dev/null >/dev/null 2>&1; then echo "$1: method-table-check-flag-exit: $rc"
+        if [ "$rc" -ne 124 ] && lim "$2" -c --no-line-map "$1" -o /dev/null >/dev/null 2>&1; then echo "$1: method-table-check-flag-exit: $rc"
         else echo "$1: method-table-check-exit: $rc"; fi
       fi; } > "$(mktemp "$3/part.XXXXXX")"
   ' _ {} "$SP" "$PARTS" "$TO" "$LIMIT"

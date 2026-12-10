@@ -1006,12 +1006,16 @@ int cplan_to_ary_method(Compiler *c, int id, int op, int cid);
    answer: self may be a class under ci. ml may be NULL; its def_class is
    the class that holds the method, as comp_method_in_chain gives it. */
 int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLookup *ml);
-/* The version entry the calls of name at ar arguments on class ci asked
-   where they may meet any version (the chain's, of no face), for a hook
-   the runtime runs at any time (sp_gen_obj_hash): its arms tell there
-   which version has run, as a call's do; -1 where no call asked one, and
-   the hook keeps the table's method */
+/* The version entry of name at ar arguments on class ci (the chain's, of no
+   face), for a hook the runtime runs at any time (sp_gen_obj_hash,
+   sp_gen_obj_eql, sp_obj_cmp_dispatch, sp_obj_eq_dispatch,
+   sp_user_binop_dispatch, sp_user_eql_dispatch, sp_user_coerce_dispatch,
+   sp_user_aset_dispatch): its arms tell there which version has run, as a
+   call's do; -1 where none was made, and the hook keeps the table's method. */
 int cplan_hook_entry(const Compiler *c, int ci, const char *name, int ar);
+/* Arity of a runtime operator/protocol hook for `name` (0 for hash, 1 for
+   binary operators/eql?/coerce, 2 for []=), or -1 when `name` is not one. */
+int cplan_hook_op_arity(const char *name);
 /* How construction id of class ci runs initm, the initialize the plan
    binds it (cplan_hook_target, or cplan_new_arm_initialize for an arm of
    a `new` on a Class value): CTOR_NEW, by the class's constructor
@@ -1026,6 +1030,9 @@ int cplan_hook_entry(const Compiler *c, int ci, const char *name, int ar);
    construction no entry was made for binds. */
 typedef enum { CTOR_NEW, CTOR_ALLOC, CTOR_BASIC, CTOR_REFUSE } CtorRun;
 CtorRun cplan_ctor_run(Compiler *c, int id, int ci, int initm);
+/* The ar = -1 (`*r, **k`) version entry for class ci's initialize, if one was
+   built (used by boxed Data#with dispatch); -1 if none. */
+int cplan_init_poly_entry(Compiler *c, int ci);
 /* The initialize the arm for class ci of a `new` on a Class value (call
    id) runs: the site's (cplan_hook_target), else the table's where ci
    is opened at no statement the call may run at (its window): no run
@@ -1211,6 +1218,7 @@ int cplan_has_targets(Compiler *c, int call);
    does not name, and CRuby's binding raises `unknown keyword` before its body runs: the call evaluates what BNF_EMPTY's
    does, then raises (rmi: that forward's scope). */
 enum { BNF_NONE, BNF_OWN, BNF_EMPTY, BNF_REFUSE, BNF_FILL, BNF_RAISE };
+int cplan_new_class(Compiler *c, int id, int *own);
 int cplan_builtin_new_form(Compiler *c, int id);
 /* ...and for BNF_FILL, BNF_EMPTY and BNF_RAISE those defaults, in the order CRuby runs them: parameter
    pi[k] of method scope mi[k], each the next positional argument. kwat: where a
@@ -2538,7 +2546,9 @@ typedef struct {
   const LocalVar *write_gvar;
   int write_val;
 } CplanBodyRemove;
-int cplan_body_remove_step(Compiler *c, int id, int k, CplanBodyRemove *out);
+int cplan_body_remove_targets(Compiler *c, int id, int *tgts, int cap);
+int cplan_body_remove_step(Compiler *c, int id, int cls, int k, CplanBodyRemove *out);
+int cplan_env_per_class_ok(Compiler *c, int id);
 /* Physical presence for a conditional prepend, for a later prepend
    whose module's version takes a visibility only the run tells (a word in
    a body: its visibility cell), or for a later include or prepend with no
@@ -2567,6 +2577,7 @@ int cplan_implied_entry_cells(Compiler *c, int mi, int undefined, CplanCells *ou
    number once any of its definitions has run. NULL for other scopes. */
 const char *cplan_conditional_entry_selector(Compiler *c, int mi);
 int cplan_cmethod_presence(Compiler *c, int id, int cls, const char *name, int mask, int own, CplanCells *out);
+int cplan_capture_presence(Compiler *c, int id, int cls, int sg, const char *name, int mask, CplanCells *out);
 /* The same cells for an instance of cls where presence site id runs, which
    a call of the name there finds through the entry (PR_CELLS; side as
    cplan_presence's, CT_OWN for cls's own versions): 0 for any other answer,
@@ -2576,6 +2587,12 @@ int cplan_presence_cells(Compiler *c, int id, int cls, unsigned side, const char
 int cplan_cells_fixed(const CplanCells *cs);
 /* Do the cells hold Integer slots the run-time test reads (repr_slot_kind), each visibility cell kept? */
 int cplan_cells_testable(Compiler *c, const CplanCells *cs);
+/* Version-cell liveness guard for a runtime operator/protocol hook arm on class
+   ci for `name` at `ar` arguments when absence cannot be delegated to an
+   entry's else arm (coerce, or a late override over a builtin where
+   ver_entry_make kept VK_KEEP). Returns 1 and fills `out` when the hook must
+   guard its arm with emit_cells_answer(c, out, b). */
+int cplan_hook_live_cells(Compiler *c, int ci, const char *name, int ar, CplanCells *out);
 /* The answers of presence reader id by the classes its receiver may be,
    where the version cells answer for one of them: a respond_to? of a
    literal Symbol with a literal include_all on an instance (receiver

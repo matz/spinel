@@ -4684,7 +4684,7 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
   /* poly method dispatch: unify the return type over every class that
      defines `name` and the receiver can hold (the runtime cls_id picks
      the impl; the dispatch's arms are the same classes). */
-  TyKind r = TY_UNKNOWN; int found = 0, nat_found = 0;
+  TyKind r = TY_UNKNOWN; int found = 0, nat_found = 0, refused = 0;
   int npc = 0;
   const PolyCand *pcs = comp_poly_candidates_at(c, id, name, &npc);
   /* The rules ahead of this one leave the call to this union when a
@@ -4767,6 +4767,13 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
        calls (cplan_cand_target): for a name with versions, a version or
        rcls's entry, whose else arm's answer joins the union */
     int mi = cplan_cand_target(c, id, name, &pcs[pi], 0);
+    /* A method that cannot take this call's arguments is no answer to it,
+       as a native one above is not: its arm only raises ArgumentError
+       (cplan_target_binds). Joined in, its return stood alone for the
+       call while the arms that bind it were not known yet: `@v = x.m`
+       took what another class's `m(a, b)` answers, and a parameter handed
+       `@v` was bound to that class for good. */
+    if (mi >= 0 && !cplan_target_binds(c, id, mi)) { refused = 1; continue; }
     /* A candidate whose own return has not been derived yet contributes
        nothing: "not known yet" is not an answer, and taking it as one is
        permanent. `def zero?; @value.zero?; end` on a union receiver
@@ -4831,6 +4838,9 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
       r = found ? ty_unify(r, rt2) : rt2; found = 1;
     }
   }
+  /* (where every method of the name refused the arguments, the call is
+     still the dispatch's boxed slot, which its raising arms leave nil) */
+  if (!found && refused) { r = TY_POLY; found = 1; }
   /* The dispatch also answers a receiver that is a Class through the class
      methods of the name (the SP_TAG_CLASS arms), into the same result
      slot: their returns join the union. Typed from the instance methods
@@ -6830,7 +6840,7 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
       }
       if (nt_ref(nt, cur, "block") < 0) { ok = 0; break; }
       if (!is_map_alias(nm) && !sp_streq(nm, "select") &&
-          !sp_streq(nm, "filter") && !sp_streq(nm, "reject") && !sp_streq(nm, "take_while") &&
+          !sp_streq(nm, "filter") && !sp_streq(nm, "find_all") && !sp_streq(nm, "reject") && !sp_streq(nm, "take_while") &&
           !sp_streq(nm, "drop_while") &&
           !sp_streq(nm, "filter_map") && !sp_streq(nm, "flat_map") &&
           !sp_streq(nm, "collect_concat")) { ok = 0; break; }
@@ -10647,6 +10657,10 @@ int an_reopen_owner(Compiler *c, int id, int cn) {
   if (mi >= 0 && c->scopes[mi].is_include_copy && builtin_method_known(core_class_name(cn), name) &&
       (cn == CORE_SYMBOL || cn == CORE_RANGE)) return -1;
   return mi;
+}
+int an_reopen_owner_named(Compiler *c, int id, int cn, const char *name) {
+  if (cplan_builtin_call(c, id)) return -1;
+  return reopen_owner_of(c, id, cn, name);
 }
 
 static TyKind infer_call_prelude(Compiler *c, int id) {

@@ -632,6 +632,7 @@ int elab_body_word(Compiler *c, int id, int *cls);
    an instance method; on side 1 every one does (an extended module's words
    reach the class side) */
 int elab_method_body_word(Compiler *c, const char *name, int sg);
+int elab_class_body_word(Compiler *c, int cls, int sg, const char *name, int desc);
 /* ...or a visibility word that may change `name` the record does not
    place (LrDef.unplaced) or holds no entry of (a word or a section in a
    method body or a block that is no version of it), whose change no query
@@ -730,6 +731,10 @@ int elab_body_def(Compiler *c, int node);
    class and side it defines on in *cls and *sg; -1 where the record holds it
    as no version */
 int elab_body_call_version(Compiler *c, int call, int *cls, int *sg);
+/* All target classes (in tgts[0..cap)) where method-body definer/remove/undef
+   `call` holds a recorded body version; sets *sg and returns target count. */
+int elab_body_call_targets(Compiler *c, int call, int *tgts, int cap, int *sg);
+int elab_body_word_targets(Compiler *c, int word, int *tgts, int cap, int *sg);
 /* Did a method-body include/prepend call get compiled with link-cell guards
    (lr_body_mixins + register_includes/register_prepends)? */
 int elab_body_mixin_guarded(Compiler *c, int call);
@@ -739,7 +744,7 @@ int elab_body_extend_guarded(Compiler *c, int call);
 /* The scope filed for body alias `call` (NK_AliasMethodNode or alias_method), 0 for none. */
 int elab_body_alias_scope(Compiler *c, int call);
 int elab_body_call_owner(Compiler *c, int call);   /* does every run of the body's definer call define on one class and side */
-int elab_body_call_per_class(Compiler *c, int call);   /* ...or a define_singleton_method in a class method on the class each run is on, its environment kept per class */
+int elab_body_call_per_class(Compiler *c, int call);   /* ...or a define_method/define_singleton_method in a class method on the class each run is on, its environment kept per class */
 /* The define_method call whose block makes self an object where node
    stands, with no class body, eval block (or the spliced value of one),
    def or define_singleton_method's block between (lr_body_frame), or -1. Read from the tree alone (the
@@ -1050,7 +1055,7 @@ int elab_physical_version_vis(Compiler *c, const ElabVersion *ev);
    visibility in *node, *vis, and in *elem the element of the word that names it; 2 for a word whose entry applies only
    where the names of the word ahead of it the run's cells decide are present, LR_MAY_GATE), 0 for another entry, -1 past
    the last. */
-int elab_version_word(Compiler *c, const ElabVersion *ev, int i, int *node, int *vis, int *elem);
+int elab_version_word(Compiler *c, const ElabVersion *ev, int i, int *node, int *vis, int *elem, int *only);
 /* ...and whether Object's own history of `name` (its reopenings' defs, not
    main's top-level ones) holds a live version at p: ELAB_YES, ELAB_NO, or
    ELAB_UNKNOWN where the record cannot say */
@@ -1642,6 +1647,7 @@ TyKind block_store_value_ty(Compiler *c, int body, int tail, TyKind joined, TyKi
 int range_enum_redispatch(Compiler *c, int id);
 int hash_enum_redispatch(Compiler *c, int id);
 int an_reopen_owner(Compiler *c, int id, int cn);   /* a builtin class reopen's method of the call's name, or -1 */
+int an_reopen_owner_named(Compiler *c, int id, int cn, const char *name);
 int range_lit_float_end(Compiler *c, int recv);   /* (1..5.5): the Float end node, else -1 */
 int range_lit_endless(Compiler *c, int recv);     /* (1..): an endless literal with a begin */
 int range_lit_endless_each(Compiler *c, int recv); /* ... or an Integer begin up to Float::INFINITY, for Range#each */

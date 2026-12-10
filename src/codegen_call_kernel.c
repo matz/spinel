@@ -1710,7 +1710,15 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       free(wb.p);
     }
     if (vk == VIS_DECL_NIL) buf_puts(b, "0");
-    else if (vk == VIS_DECL_SELF) buf_printf(b, "((sp_Class){%d})", vis_decl_class(c, id));
+    else if (vk == VIS_DECL_SELF) {
+      Scope *sc = g_class_body_id < 0 ? comp_scope_of(c, id) : NULL;
+      int rv = nt_ref(nt, id, "receiver");
+      if (sc && sc->is_cmethod && sc->class_id >= 0 && (sc->yields || cmethod_takes_self_cls(c, sc)) &&
+          (rv < 0 || nt_kind(nt, rv) == NK_SelfNode))
+        buf_puts(b, cmethod_self_cls(c, sc));
+      else
+        buf_printf(b, "((sp_Class){%d})", vis_decl_class(c, id));
+    }
     else if (vk == VIS_DECL_STR) emit_expr(c, argv[0], b);
     else if (vk == VIS_DECL_SYM) {
       const char *vn = nt_kind(nt, argv[0]) == NK_DefNode ? nt_str(nt, argv[0], "name")

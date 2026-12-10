@@ -1,4 +1,4 @@
-# The class-body macro form declines: a definition query a fold answered before the walk.
+# The class-body macro form takes a negated method_defined? guard deferred past the macro.
 class Base
   def self.mk(n) = define_method(n) { 1 }
 end

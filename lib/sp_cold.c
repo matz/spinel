@@ -1085,7 +1085,8 @@ static void sp_glob_helper(const sp_glob_pat *g, const char *fsdir, const char *
         }
       }
       /* a path longer than the walk spells is no answer, not a truncated one */
-      if (prefix_len + strlen(name) >= sizeof outp) continue;
+      size_t name_len = strlen(name);
+      if (prefix_len + name_len >= sizeof outp) continue;
       int have_fspath = 0;
       int realdir = 0;
       if (recursive && dotfile < lim) {
@@ -1126,8 +1127,9 @@ static void sp_glob_helper(const sp_glob_pat *g, const char *fsdir, const char *
       if (sp_glob_bad) break;
       if (next) {
         if (!have_fspath) snprintf(fspath, sizeof fspath, "%s%s%s", fsdir, SP_GLOB_SEP(fsdir), name);
-        if ((size_t)snprintf(outp, sizeof outp, "%s%s", prefix, name) < sizeof outp)
-          sp_glob_helper(g, fspath, outp, next, 1, 1);
+        memcpy(outp, prefix, prefix_len);
+        memcpy(outp + prefix_len, name, name_len + 1);
+        sp_glob_helper(g, fspath, outp, next, 1, 1);
       }
     }
     free(ents);

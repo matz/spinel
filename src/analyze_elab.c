@@ -15935,6 +15935,18 @@ int elab_class_mixins_before(Compiler *c, int cls, int id) {
           const char *cn[2];
           int nn = call_node_names(c, k, cn), hit = 0;
           for (int q = 0; q < nn && !hit; q++) hit = cn[q] && sp_streq(cn[q], nm);
+          /* (a send of a name the run gives may be a call of this one: counted where its receiver can be the
+             class -- a constant, self in a class method's body, any explicit receiver -- and not where it is
+             an instance's self, which reaches no class method) */
+          if (!hit) {
+            const char *sn = nt_str(c->nt, k, "name");
+            int used;
+            if (sn && is_send_family(sn) && !call_sent_name(c->nt, k, &used)) {
+              int rv = nt_ref(c->nt, k, "receiver");
+              if (rv >= 0 && nt_kind(c->nt, rv) != NK_SelfNode) hit = 1;
+              else { Scope *ks = comp_scope_of(c, k); hit = ks && ks->is_cmethod; }
+            }
+          }
           if (!hit) continue;
           ElabWindow wc;
           if (elab_call_window(c, k, &wc) != ELAB_YES) { bound = from.seq; break; }

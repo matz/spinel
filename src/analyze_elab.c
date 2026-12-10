@@ -6510,12 +6510,101 @@ static int lr_private_file_load(Compiler *c, int n) {
   }
   return r->file_load_public == 1;
 }
+/* Is call n a `load(f)`, `require(f)` or `require_relative(f)`, without a
+   receiver or on self, in a method of a class whose body defines that name
+   itself? Then the method its self finds is the program's, never Kernel's
+   (`def load_file(path) = self.load(File.read(path))` in json's Coder):
+   self is an instance of the class or a subclass, whose ancestors hold the
+   class's own method ahead of Kernel, and what stands ahead of it is the
+   program's (a subclass's, a module's), or a builtin mixed in, which the
+   guards below exclude. lr_call_defines asks the program's methods of the
+   name in place of the load effect, a `super` in one of them included
+   (lr_super_name). Only:
+   - a call of its own name (a send is a call the record reads as a send);
+   - directly in the body of an instance def (no block or lambda between,
+     which may run under another self: instance_exec, a stored block) that
+     is a statement of a class body;
+   - where an earlier statement of that body is the class's own def of the
+     name, so it is defined whenever the method holding the call is;
+   - in a program where nothing may take the class's method away or make
+     another of the name from code the record does not read: no undef, no
+     alias of the name, no define_method, alias_method, remove_method,
+     undef_method or attr form naming it or a name the source does not
+     spell, no include, prepend, extend or import_methods of anything but a
+     constant naming a module of the program's, no eval of a String and no
+     send of a computed name with an argument */
+static int lr_own_file_load(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  int used = 0;
+  const char *sent = call_sent_name(nt, n, &used), *nm = nt_str(nt, n, "name");
+  if (!sent || sent != nm || !(is_load_name(nm) || is_require_name(nm))) return 0;
+  int rv = nt_ref(nt, n, "receiver");
+  if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) return 0;
+  const int *par = comp_parent_map(c);
+  int def = par[n];
+  for (; def >= 0; def = par[def]) {
+    NodeKind k = nt_kind(nt, def);
+    if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode || k == NK_ClassNode || k == NK_ModuleNode ||
+        k == NK_SingletonClassNode || k == NK_ProgramNode)
+      break;
+  }
+  if (def < 0 || nt_kind(nt, def) != NK_DefNode || nt_ref(nt, def, "receiver") >= 0) return 0;
+  int st = par[def], cl = st >= 0 ? par[st] : -1;
+  if (st < 0 || nt_kind(nt, st) != NK_StatementsNode || cl < 0 || nt_kind(nt, cl) != NK_ClassNode || nt_ref(nt, cl, "body") != st) return 0;
+  int bn = 0, own = 0;
+  const int *bv = nt_arr(nt, st, "body", &bn);
+  for (int i = 0; i < bn && bv[i] != def && !own; i++)
+    own = nt_kind(nt, bv[i]) == NK_DefNode && nt_ref(nt, bv[i], "receiver") < 0 && sp_streq(nt_str(nt, bv[i], "name"), nm);
+  if (!own) return 0;
+  int un = 0;
+  const int *uv = nt_nodes_of_kind(nt, NK_UndefNode, &un);
+  for (int i = 0; i < un; i++) {
+    int nn = 0;
+    const int *ns = nt_arr(nt, uv[i], "names", &nn);
+    for (int j = 0; j < nn; j++) { const char *u = vis_arg_name(nt, ns[j]); if (!u || sp_streq(u, nm)) return 0; }
+  }
+  int alc = 0;
+  const int *alv = nt_nodes_of_kind(nt, NK_AliasMethodNode, &alc);
+  for (int i = 0; i < alc; i++) {
+    int nn = nt_ref(nt, alv[i], "new_name");
+    const char *u = nn >= 0 ? vis_arg_name(nt, nn) : NULL;
+    if (!u || sp_streq(u, nm)) return 0;
+  }
+  int cn = 0;
+  const int *cv = nt_nodes_of_kind(nt, NK_CallNode, &cn);
+  for (int i = 0; i < cn; i++) {
+    int u = 0, an = 0;
+    const char *m = call_sent_name(nt, cv[i], &u);
+    const int *xv = call_args(nt, cv[i], &an);
+    if (!m) {
+      const char *cm = nt_str(nt, cv[i], "name");
+      if (cm && is_send_family(cm) && an - u >= 1) return 0;
+      continue;
+    }
+    if (is_code_eval_name(m) && an > 0) return 0;
+    if (is_method_naming_call(m))
+      for (int j = u; j < an; j++) {
+        NodeKind ak = nt_kind(nt, xv[j]);
+        if (ak == NK_DefNode || ak == NK_BlockArgumentNode) continue;
+        const char *a = vis_arg_name(nt, xv[j]);
+        if (!a || sp_streq(a, nm)) return 0;
+      }
+    if (is_mixin_call(m) || sp_streq(m, "import_methods"))
+      for (int j = u; j < an; j++) {
+        if (!nt_is_const_ref_kind(nt_kind(nt, xv[j]))) return 0;
+        int ref = const_node_class_ref(c, xv[j]);
+        if (!CLASS_REF_IS_PROG(ref) || c->classes[ref].core_slot >= 0) return 0;
+      }
+  }
+  return 1;
+}
 /* ...how lr_call_defines takes call n: 1 Marshal.load (lr_marshal_load),
-   2 a load or require that reaches no Kernel method (lr_private_file_load),
-   or a mixin given a literal (lr_mixin_of_literal), 0 as its name says */
+   2 a load or require that reaches no Kernel method (lr_private_file_load,
+   lr_own_file_load), or a mixin given a literal (lr_mixin_of_literal), 0 as
+   its name says */
 static int lr_mixin_of_literal(const NodeTable *nt, int n);
 static int lr_call_plain(Compiler *c, int n) {
-  return lr_marshal_load(c, n) ? 1 : lr_private_file_load(c, n) || lr_mixin_of_literal(c->nt, n) ? 2 : 0;
+  return lr_marshal_load(c, n) ? 1 : lr_private_file_load(c, n) || lr_own_file_load(c, n) || lr_mixin_of_literal(c->nt, n) ? 2 : 0;
 }
 /* Is call n include, prepend or extend given literals alone
    (`@plurals.prepend([rule, replacement])`)? Module#include, #prepend and

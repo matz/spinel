@@ -23222,12 +23222,16 @@ static int program_needs_class_machinery(Compiler *c) {
       if (nm && (sp_streq(nm, "instance_eval") || sp_streq(nm, "instance_exec")))
         need = 1;
       int rc = nt_ref(nt, i, "receiver");
-      /* a Proc's call answers its value boxed, and one typed an object of a
-         class is unboxed into that class's slot through the bank's checked
-         unbox (sp_poly_unbox_cls), though no node is typed boxed */
-      if (rc >= 0 && rc < c->node_cap && comp_ntype_settled(c, rc) == TY_PROC &&
-          ty_is_object(comp_ntype_settled(c, i)))
-        need = 1;
+      /* a Proc, Method, Fiber, Thread, Queue, or Enumerator call answers its
+         value boxed, and one typed an object of a class is unboxed into that
+         class's slot through the bank's checked unbox (sp_poly_unbox_cls),
+         though no node is typed boxed */
+      if (rc >= 0 && rc < c->node_cap && ty_is_object(comp_ntype_settled(c, i))) {
+        TyKind rt = comp_ntype_settled(c, rc);
+        if (rt == TY_PROC || rt == TY_METHOD || rt == TY_FIBER || rt == TY_THREAD ||
+            rt == TY_QUEUE || rt == TY_ENUMERATOR)
+          need = 1;
+      }
       /* a class asked about a module or a class (`K.include?(M)`, `K < M`)
          walks the chain with the bank's sp_class_le, in a program where no
          class mixes a module in too */

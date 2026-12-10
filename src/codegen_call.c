@@ -2422,7 +2422,9 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
   int blk = nt_ref(nt, id, "block");
   int cls_ignores_blk = blk >= 0 && name && !object_method_reads_block(name) &&
                         !is_class_eval_family(name) && !is_define_method_name(name) &&
-                        !is_new_name(name);
+                        !is_new_name(name) &&
+                        builtin_method_answers("Object", name, 1, 0) &&
+                        !cls_side_program_answers(c, id, name);
   if (recv < 0 || !name || (blk >= 0 && !cls_ignores_blk)) return 0;
   if (g_pd_skip == id || g_n_argov + argc + 1 > MAX_ARG_OVERRIDE) return 0;
   if (argc > 0 && (!atmp || !atmp_ty)) return 0;

@@ -11200,7 +11200,6 @@ static int dsend_receiver_names(Compiler *c, int cls, int subclasses, char ***ou
    the pass on an application with a few thousand classes. The list is the
    walk's answer when no class is excluded; a site that excludes some
    walks as before. */
-static void dsn_class_side_into(Compiler *c, int k, ANameHash *into, char ***keys, int *nkeys, int *kcap);
 static int dsn_all_names(Compiler *c, char ***all, int *n, const ANameHash **seen, const ANameHash **any) {
   if (!c->dsn.on) return 0;
   dsn_memo_sync(c);
@@ -11218,11 +11217,6 @@ static int dsn_all_names(Compiler *c, char ***all, int *n, const ANameHash **see
       }
       free(kn);
     }
-    /* ...and the class side of each class, into the set the literals are picked by alone (*any): a Class value
-       held in such a box answers its class methods, which the instance side's names did not list. Not into the
-       arms (*all): the emitter writes a Class value's arms for each name a send keeps */
-    for (int k = 0; k < c->nclasses; k++)
-      if (!comp_class_is_module(c, &c->classes[k])) dsn_class_side_into(c, k, &c->dsn.all_any, &c->dsn.all_any_keys, &c->dsn.nall_any, &kcap);
     c->dsn.all_built = 1;
   }
   *all = c->dsn.all; *n = c->dsn.nall; *seen = &c->dsn.all_seen; *any = &c->dsn.all_any;
@@ -11239,24 +11233,6 @@ static void dsend_note_candidate(void *ud, const char *nm, int vis) {
   (void)vis;
   if (is_initialize_family(nm)) return;
   dsend_add_name(k->names, k->n, k->cap, k->seen, nm);
-}
-/* The class side of class k (cplan_list_candidates, what the respond_to? table lists), into the set of names a
-   receiver of no known kind answers: a Class value held in such a box answers its class methods. A send on it
-   past the literal cap keeps the literals the receiver answers first (desugar_dynamic_send_inner); the instance
-   side's names alone dropped a class method's (`record.class.try(:type_for_attribute, n)`), and the send raised
-   NoMethodError where the respond_to? beside it had said yes. The names added are the set's own; with keys, each
-   is listed there for the set's owner to free. */
-static void dsn_class_side_into(Compiler *c, int k, ANameHash *into, char ***keys, int *nkeys, int *kcap) {
-  char **kn = NULL; int nk = 0, cap = 0; ANameHash seen; memset(&seen, 0, sizeof seen);
-  DsendSink sink = { &kn, &nk, &cap, &seen };
-  cplan_list_candidates(c, k, CT_CMETHOD, dsend_note_candidate, &sink);
-  anh_free(&seen);
-  for (int j = 0; j < nk; j++) {
-    if (anh_has(into, kn[j])) { free(kn[j]); continue; }
-    anh_add(into, kn[j]);
-    if (keys) { SP_VEC_ENSURE(*keys, *kcap, *nkeys + 1, 256); (*keys)[(*nkeys)++] = kn[j]; }
-  }
-  free(kn);
 }
 static int dsend_class_names_uncached(Compiler *c, int cls, char ***out) {
   char **names = NULL; int n = 0, cap = 0;
@@ -11781,14 +11757,16 @@ char **dsend_candidates(Compiler *c, int *out_n) {
   return dsend_candidates_ex(c, out_n, NULL);
 }
 
-static void dsend_param_literals(Compiler *c, int name, ANameHash *out) {
+static void dsend_param_literals(Compiler *c, int name, int rest_first, ANameHash *out) {
   const NodeTable *nt = c->nt;
   const char *vn = nt_kind(nt, name) == NK_LocalVariableReadNode ? nt_str(nt, name, "name") : NULL;
   Scope *sc = comp_scope_of(c, name);
   int pi = -1;
-  for (int k = 0; vn && sc->name && k < sc->nparams; k++)
-    if (k != sc->rest_idx && sc->pnames[k] && sp_streq(sc->pnames[k], vn)) pi = k;
-  int post = sc->rest_idx >= 0 && pi > sc->rest_idx ? pi - sc->rest_idx : 0;
+  /* (the rest parameter too, read as the splat a `public_send(*args)` takes its name from: the first argument
+     the rest gathers, at the rest's position, is the name -- Active Support's `try(:m, ...)`) */
+  for (int k = 0; vn && sc && sc->name && k < sc->nparams; k++)
+    if (sc->pnames[k] && sp_streq(sc->pnames[k], vn) && (k != sc->rest_idx || rest_first)) pi = k;
+  int post = sc && sc->rest_idx >= 0 && pi > sc->rest_idx ? pi - sc->rest_idx : 0;
   if (pi < 0 || post > sc->npost_rest) return;
   /* (a hidden copy, `__prep N m` of an include or a prepend, is called by the name the program wrote) */
   const char *mn = sc->shadow && sc->shadow_user ? sc->shadow_user : sc->name;
@@ -12377,7 +12355,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       int npick = 0;
       TyKind rt = infer_type(c, recv);
       ANameHash answers; memset(&answers, 0, sizeof answers);
-      dsend_param_literals(c, dsend_name_local(c, argv[0]), &answers);
+      dsend_param_literals(c, splat_src >= 0 ? splat_src : dsend_name_local(c, argv[0]), splat_src >= 0, &answers);
       /* (a receiver of no known kind answers every class's names: the memo's set, dsn_all_names) */
       const ANameHash *all_seen = NULL, *all_any = NULL; char **all = NULL; int nall = 0;
       if (ty_is_object(rt)) {
@@ -12411,7 +12389,6 @@ static int desugar_dynamic_send_inner(Compiler *c) {
           char **rn = NULL; int nrn = dsend_receiver_names(c, d, 0, &rn);
           for (int k = 0; k < nrn; k++) { if (!anh_has(&answers, rn[k])) anh_add(&answers, rn[k]); else free(rn[k]); }
           free(rn);
-          dsn_class_side_into(c, d, &answers, NULL, NULL, NULL);   /* (a Class value in the box: its class side) */
         }
       for (int k = 0; k < nlit; k++)
         if (anh_has(&answers, lits[k]) || (all_any && anh_has(all_any, lits[k]))) picked[npick++] = lits[k];

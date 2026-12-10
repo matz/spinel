@@ -203,6 +203,18 @@ class GuardKernelPubExplicit
   end
 end
 GuardKernelPubExplicit.add if ARGV.size > 100
+class GuardKernelPubSub < GuardKernelPubExplicit
+end
+
+class GuardKernelLatePub
+  def self.add
+    def trig; end
+  end
+  if method_defined?(:trig)
+    def puts(x); x; end
+  end
+end
+GuardKernelLatePub.add if ARGV.size > 100
 
 p DynBareYes.new.m
 p DynBareNo.new.m
@@ -229,6 +241,47 @@ DynMultiVer.a
 p km.method_defined?(:mv_m)
 DynMultiVer.b
 p km.method_defined?(:mv_m)
+_unused_pub = -> { GuardKernelPriv.class_eval { public :puts } }
 p [GuardKernelPriv.private_method_defined?(:puts), GuardKernelPriv.public_method_defined?(:puts), GuardKernelPriv.method_defined?(:puts)]
 p [GuardKernelPriv.private_method_defined?(:String), GuardKernelPriv.public_method_defined?(:String), GuardKernelPriv.method_defined?(:String)]
 p [GuardKernelPubExplicit.private_method_defined?(:puts), GuardKernelPubExplicit.public_method_defined?(:puts), GuardKernelPubExplicit.method_defined?(:puts)]
+p [GuardKernelPubExplicit.method_defined?(:puts, false), GuardKernelPubExplicit.method_defined?(:puts, nil), GuardKernelPubExplicit.public_method_defined?(:puts, false)]
+p [GuardKernelPubSub.method_defined?(:puts, false), GuardKernelPubSub.public_method_defined?(:puts)]
+p [GuardKernelLatePub.public_method_defined?(:puts), GuardKernelLatePub.private_method_defined?(:puts), GuardKernelLatePub.method_defined?(:puts, false)]
+class GuardKernelLatePub
+  public :puts
+end
+p [GuardKernelLatePub.public_method_defined?(:puts), GuardKernelLatePub.private_method_defined?(:puts), GuardKernelLatePub.method_defined?(:puts, false)]
+
+# Guard in rescue/retry body must not fold permanently to else arm
+$retry_log = []
+begin
+  class String
+    if method_defined?(:spin_retry_probe, false)
+      $retry_log << :yes
+    else
+      def spin_retry_probe; 1; end
+      $retry_log << :def
+      raise "again"
+    end
+  end
+rescue
+  retry
+end
+p $retry_log
+
+# Guard in loop with later mutator must not fold permanently
+$loop_log = []
+li = 0
+while li < 2
+  class String
+    unless method_defined?(:spin_loop_probe, false)
+      $loop_log << :missing
+    end
+  end
+  class String
+    def spin_loop_probe; 1; end
+  end
+  li += 1
+end
+p $loop_log

@@ -23775,24 +23775,135 @@ static int lr_md_core_step(Compiler *c, int cur, const char *bname, const char *
   }
   return lr_md_step(c, cur, m, mask, p, depth, extra, vis_over);
 }
-/* Is the load record's registration walk currently running? */
-int elab_in_walk(const Compiler *c) {
-  return c && c->lrec && c->lrec->walk != NULL;
+/* Does the statement at `node` sit in a body that can repeat (loop, iterator
+   block, or begin with rescue/retry), matching elab_fold_md_guard? */
+int elab_point_repeats(Compiler *c, int node) {
+  LoadRecord *r = c && c->lrec ? c->lrec : NULL;
+  if (!r) return 0;
+  LoadPoint p = elab_point_of(c, node);
+  if (p.region < 0 || p.seq < 0 || p.seq >= r->nst) return 0;
+  return lr_stmt_repeats(r, c->nt, p);
+}
+/* During the registration walk (r->walk != NULL), is `node` definitely an
+   unvisited statement strictly after `before_p` in an already-entered file,
+   rather than a subexpression of an already-visited statement or a node in an
+   unentered/unplaced file (such as a file required from a method body)? */
+int elab_walk_strictly_after(Compiler *c, int node, LoadPoint before_p) {
+  LoadRecord *r = c && c->lrec ? c->lrec : NULL;
+  if (!r || !r->walk || node < 0) return 0;
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (!par) return 0;
+  for (int cur = node; cur >= 0; cur = par[cur]) {
+    if (cur < r->n && r->at[cur] >= 0) {
+      int e = r->at[cur];
+      if (e >= r->frontier) return 1;
+      /* `cur` was already visited before the frontier. `node` is strictly
+         after `before_p` only if they share an enclosing StatementsNode under
+         `cur` where `node`'s statement has a strictly larger index than
+         `before_p.node`'s statement (not e.g. in an enclosing `if` predicate). */
+      int b = before_p.node;
+      if (b < 0) return 0;
+      int shared = 0;
+      for (int a = par[b]; a >= 0; a = par[a])
+        if (a == cur) { shared = 1; break; }
+      if (!shared) return 0;
+      for (int a = node, ap = -1; a >= 0; ap = a, a = par[a]) {
+        if (nt_kind(nt, a) == NK_StatementsNode && ap >= 0) {
+          for (int ba = b, bap = -1; ba >= 0; bap = ba, ba = par[ba]) {
+            if (ba == a && bap >= 0) {
+              int bn = 0;
+              const int *bb = nt_arr(nt, a, "body", &bn);
+              int ni = -1, bi = -1;
+              for (int i = 0; bb && i < bn; i++) {
+                if (bb[i] == ap) ni = i;
+                if (bb[i] == bap) bi = i;
+              }
+              return ni > bi && bi >= 0;
+            }
+            if (ba == cur) break;
+          }
+        }
+        if (a == cur) break;
+      }
+      return 0;
+    }
+    if (nt_kind(nt, cur) == NK_ProgramNode) {
+      int nroots = nt_nroots(nt);
+      for (int f = 0; f < nroots; f++)
+        if (nt_root(nt, f) == cur)
+          return r->walk->entered[f] != 0;
+      return 0;
+    }
+  }
+  return 0;
+}
+/* During the registration walk (r->walk != NULL), does `node` live in a file
+   that has not been entered yet and whose load is deferred/unplaced (e.g. a
+   file required from a method body)? */
+int elab_node_in_unentered_deferred_file(Compiler *c, int node) {
+  LoadRecord *r = c && c->lrec ? c->lrec : NULL;
+  if (!r || !r->walk || node < 0) return 0;
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (!par) return 0;
+  for (int cur = node; cur >= 0; cur = par[cur]) {
+    if (nt_kind(nt, cur) == NK_ProgramNode) {
+      int nroots = nt_nroots(nt);
+      for (int f = 0; f < nroots; f++)
+        if (nt_root(nt, f) == cur)
+          return !r->walk->entered[f] && prog_load_deferred(c, f);
+      return 0;
+    }
+  }
+  return 0;
 }
 /* Unconditional explicit visibility word (`public :puts`, `private :foo`, etc.)
-   recorded on `cls` or its program superclasses for instance method `name`,
-   ignoring `def` entries themselves. Returns SP_VIS_* or -1 for none. */
-int elab_explicit_vis_for_builtin(Compiler *c, int cls, const char *name) {
+   recorded on `cls` (or its program superclasses when `!own`) for instance
+   method `name` in effect at load point `p` (or program-wide when `p.region < 0`),
+   ignoring guarded `def` entries themselves. Returns SP_VIS_* or -1 for none/uncertain. */
+int elab_explicit_vis_for_builtin_at(Compiler *c, int cls, const char *name, int own, LoadPoint p) {
   LoadRecord *r = c && c->lrec && c->lrec->recorded ? c->lrec : NULL;
   if (!r || cls < 0 || !name) return -1;
   for (int k = cls, d = 0; k >= 0 && d < 64; k = c->classes[k].parent, d++) {
     const LrHist *h = lr_hist(r, k, 0, name, 0);
     for (int i = h ? h->n - 1 : -1; i >= 0; i--) {
       const LrDef *v = &h->v[i];
+      if (v->absent) continue;
+      if (v->kind == LR_REMOVE || v->kind == LR_UNDEF) {
+        if (v->unplaced || v->body) return -1;
+        LoadPoint vp = elab_point_of(c, v->node);
+        if (vp.region < 0) return -1;
+        if (p.region >= 0 && elab_cmp(vp, p) == PROG_AFTER) continue;
+        if (p.region >= 0 && (elab_cmp(vp, p) != PROG_BEFORE || lr_may_not_have_run(c, v, p))) return -1;
+        if (p.region < 0 && v->may) return -1;
+        if (v->kind == LR_UNDEF) return -1;
+        break; /* remove_method clears earlier LR_VIS on this class; continue to parent */
+      }
+      if (v->kind == LR_DEF) {
+        if (!v->unplaced && !v->body && !v->may &&
+            !nt_int(c->nt, v->node, "cond_lone_disp", 0) &&
+            !nt_int(c->nt, v->node, "ver_in_md_guard", 0)) {
+          LoadPoint vp = elab_point_of(c, v->node);
+          if (vp.region >= 0 && (p.region < 0 || (elab_cmp(vp, p) == PROG_BEFORE && !lr_may_not_have_run(c, v, p))))
+            return -1; /* unconditional program def supersedes ancestor LR_VIS */
+        }
+        continue;
+      }
       if (v->kind != LR_VIS) continue;
-      if (lr_word_gated(c, v)) return -1;
+      if (v->unplaced || v->body || lr_word_gated(c, v)) return -1;
+      LoadPoint vp = elab_point_of(c, v->node);
+      if (vp.region < 0) return -1;
+      if (p.region >= 0) {
+        int ord = elab_cmp(vp, p);
+        if (ord == PROG_AFTER) continue;
+        if (ord != PROG_BEFORE || lr_may_not_have_run(c, v, p)) return -1;
+      } else {
+        if (v->may) return -1;
+      }
       return v->vis;
     }
+    if (own) break;
   }
   return -1;
 }

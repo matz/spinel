@@ -943,8 +943,10 @@ typedef struct {
 } MdGuardInfo;
 int parse_md_guard(const NodeTable *nt, int st, MdGuardInfo *out);
 int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred, LoadPoint before_p);
-int elab_in_walk(const Compiler *c);
-int elab_explicit_vis_for_builtin(Compiler *c, int cls, const char *name);
+int elab_point_repeats(Compiler *c, int node);
+int elab_walk_strictly_after(Compiler *c, int node, LoadPoint before_p);
+int elab_node_in_unentered_deferred_file(Compiler *c, int node);
+int elab_explicit_vis_for_builtin_at(Compiler *c, int cls, const char *name, int own, LoadPoint p);
 int md_pred_defined_in_ast(const NodeTable *nt, const char *pred);
 int desugar_def_unless_method_defined(Compiler *c);
 int desugar_builtins(Compiler *c);

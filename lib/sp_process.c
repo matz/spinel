@@ -90,38 +90,50 @@
    collection would wait for this thread while it waits for the lock. So the
    flush is done out of the world, as a blocking native call is: the flush
    touches no Ruby object. */
-/* A program that assigns $stdout or $stderr gives the address of its global
-   here at start, with whether the global is boxed (it may hold a StringIO):
-   the File it holds is what CRuby flushes. */
-void *sp_std_out_slot = NULL, *sp_std_err_slot = NULL;
-int sp_std_out_boxed = 0, sp_std_err_boxed = 0;
-static void sp_flush_std_slot(void *slot, int boxed) {
-  if (!slot) return;
-  sp_File *f = NULL;
-  if (boxed) {
-    sp_RbVal v = *(sp_RbVal *)slot;
-    if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO) f = (sp_File *)v.v.p;
-  }
-  else f = *(sp_File **)slot;
-  if (f && f->fp) fflush(f->fp);
-}
-static void sp_flush_std_now(void) {
-  sp_flush_std_slot(sp_std_out_slot, sp_std_out_boxed);
-  sp_flush_std_slot(sp_std_err_slot, sp_std_err_boxed);
-  fflush(stdout);
-  fflush(stderr);
-}
 #ifdef SP_THREADS
 extern void sp_native_enter(void);   /* lib/sp_sched.c; see the note at the top on this TU's includes */
 extern void sp_native_leave(void);
-void sp_flush_std_streams(void) {
-  sp_native_enter();
-  sp_flush_std_now();
-  sp_native_leave();
-}
-#else
-void sp_flush_std_streams(void) { sp_flush_std_now(); }
 #endif
+/* A program that assigns $stdout or $stderr gives the address of its global
+   here at start, with whether the global is boxed (it may hold a StringIO):
+   the File it holds is what CRuby flushes. The File is read, and a use of its
+   stream taken, in the world, before the flush leaves it: out of the world
+   this worker's roots are only what it published on the way out, and another
+   thread may reassign the global and close the File meanwhile. So the File
+   is rooted here before the way out publishes the roots, and the use keeps a
+   close from releasing the FILE under the flush; it is dropped back in the
+   world. */
+void *sp_std_out_slot = NULL, *sp_std_err_slot = NULL;
+int sp_std_out_boxed = 0, sp_std_err_boxed = 0;
+static sp_File *sp_std_slot_file(void *slot, int boxed) {
+  if (!slot) return NULL;
+  if (boxed) {
+    sp_RbVal v = *(sp_RbVal *)slot;
+    return (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO) ? (sp_File *)v.v.p : NULL;
+  }
+  return *(sp_File **)slot;
+}
+static void sp_flush_std_now(FILE *out, FILE *err) {
+  if (out) fflush(out);
+  if (err) fflush(err);
+  fflush(stdout);
+  fflush(stderr);
+}
+void sp_flush_std_streams(void) {
+  sp_File *fo = sp_std_slot_file(sp_std_out_slot, sp_std_out_boxed);
+  sp_File *fe = sp_std_slot_file(sp_std_err_slot, sp_std_err_boxed);
+  SP_GC_ROOT(fo); SP_GC_ROOT(fe);
+  FILE *out = sp_io_hold(fo), *err = sp_io_hold(fe);
+#ifdef SP_THREADS
+  sp_native_enter();
+  sp_flush_std_now(out, err);
+  sp_native_leave();
+#else
+  sp_flush_std_now(out, err);
+#endif
+  if (out) sp_io_release(fo);
+  if (err) sp_io_release(fe);
+}
 
 #if !defined(_WIN32)
 extern char **environ;

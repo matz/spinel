@@ -305,6 +305,11 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
    classes in the class-tag ternary over the boxed value in _t<tv>. */
 int cls_sg_accessor_first(Compiler *c, int call, int k, const char *name, int argc);
 void emit_boxed_cls_sg_first_arms(Compiler *c, int id, const char *name, int argc, const int *argv, int tv, Buf *b);
+/* One switch case arm for class k's `class << self` accessor inside
+   emit_poly_cls_value_prearm, reading/writing from hoisted argument temps. */
+void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int argc,
+                               const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h,
+                               int tr, TyKind ret, int slot_o, Buf *b);
 int cls_value_sg_accessor_named(Compiler *c, const char *name, int argc);
 int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *ktext, const char *name, int argc,
                                   const int *argv, Buf *b);

@@ -4554,17 +4554,21 @@ static int emit_class_instance_methods_all(Compiler *c, int id, Buf *b, const No
   free(ks);
   return done;
 }
+static int sg_civ_ivar_index(ClassInfo *cls, const char *base, char *ivn, size_t cap) {
+  snprintf(ivn, cap, "@%s", base);
+  return comp_ivar_index(cls, ivn);
+}
+
 /* The value class k's `class << self` accessor slot for `base` holds, boxed:
    the civ_ static a class-level @ivar backs it with, or its own sg_ slot. */
 static void sg_slot_boxed(Compiler *c, int k, const char *base, Buf *b) {
   ClassInfo *cls = &c->classes[k];
   if (!comp_is_sg_civ(cls, base)) { buf_printf(b, "sg_%s_%s", cls->name, base); return; }
   char ivn[256], ref[600];
-  snprintf(ivn, sizeof ivn, "@%s", base);
   snprintf(ref, sizeof ref, "civ_%s_%s", cls->name, iv_c(base));
-  int ivi = comp_ivar_index(cls, ivn);
+  int ivi = sg_civ_ivar_index(cls, base, ivn, sizeof ivn);
   TyKind t = ivi >= 0 ? cls->ivar_types[ivi] : TY_POLY;
-  if (ivi >= 0 && civ_is_oint(c, k, ivi)) buf_printf(b, "sp_box_oint(%s)", ref);
+  if (ivi >= 0 && civ_is_oint(c, k, ivi)) buf_printf(b, "%s(%s)", oint_box(t), ref);
   else if (ty_is_untyped(t)) buf_puts(b, ref);
   else emit_boxed_text(c, t, ref, b);
 }
@@ -4651,6 +4655,7 @@ int cls_sg_accessor_first(Compiler *c, int call, int k, const char *name, int ar
   if (v == CP_SG_SLOT || v == CP_SG_METHOD) return v == CP_SG_SLOT;
   for (int p = k, guard = 0; p >= 0 && guard < 256; p = c->classes[p].parent, guard++) {
     int pmi = call_target(c, call, p, name, CT_OWN | CT_CMETHOD, NULL);
+    if (pmi >= 0 && cplan_cmethod_is_inherited_copy(c, pmi, p)) pmi = -1;
     int own = comp_sg_accessor_own(c, p, name) || comp_sg_accessor_own(c, p, rn);
     if (pmi >= 0 && own) {
       int dn = comp_sg_accessor_decl_node(c, p, name), dr = comp_sg_accessor_decl_node(c, p, rn);
@@ -4686,6 +4691,96 @@ void emit_boxed_cls_sg_first_arms(Compiler *c, int id, const char *name, int arg
     sg_slot_boxed(c, k, setter ? base : (rn ? rn : name), b);
     buf_puts(b, "; }) : ");
   }
+}
+
+/* See codegen_call_arms.h. */
+void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int argc,
+                               const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h,
+                               int tr, TyKind ret, int slot_o, Buf *b) {
+  (void)id; (void)argc;
+  char base[256];
+  int setter = setter_base_name(name, base, sizeof base);
+  ClassInfo *cls = &c->classes[k];
+  const char *rn = NULL;
+  if (setter) {
+    comp_sg_writer_reached(c, k, name, base, sizeof base);
+    rn = base;
+  } else {
+    rn = comp_resolve_cm_alias_at(c, k, name, NULL);
+    if (!rn) rn = name;
+  }
+  buf_printf(b, " case %d: ", k);
+  if (setter && atmp) {
+    char src[32];
+    snprintf(src, sizeof src, "_t%d", atmp[0]);
+    TyKind at = atmp_ty ? atmp_ty[0] : TY_POLY;
+    int ah = atmp_h ? atmp_h[0] : 0;
+    if (!comp_is_sg_civ(cls, base)) {
+      buf_printf(b, "sg_%s_%s = ", cls->name, base);
+      if (at == TY_POLY) buf_puts(b, src);
+      else emit_boxed_text(c, at, src, b);
+      buf_puts(b, "; ");
+    } else {
+      char ivn[260];
+      int ivi = sg_civ_ivar_index(cls, base, ivn, sizeof ivn);
+      TyKind ivt = ivi >= 0 ? cls->ivar_types[ivi] : TY_POLY;
+      int ivt_h = ivi >= 0 && repr_ivar_is_handle(ivt);
+      int so = ivi >= 0 && oint_kind(ivt) && civ_is_oint(c, k, ivi);
+      buf_printf(b, "civ_%s_%s = ", cls->name, iv_c(base));
+      if (so) {
+        if (at == TY_POLY) buf_printf(b, "%s(%s)", oint_unbox(ivt), src);
+        else if (at == ivt) buf_printf(b, "%s(%s)", oint_of(ivt), src);
+        else {
+          Buf bx = {0}; emit_boxed_text(c, at, src, &bx);
+          buf_printf(b, "%s(%s)", oint_unbox(ivt), bx.p ? bx.p : "sp_box_nil()");
+          free(bx.p);
+        }
+      } else if (ivt == TY_POLY) {
+        if (at == TY_POLY) buf_puts(b, src);
+        else emit_boxed_text(c, at, src, b);
+      } else if (ty_is_string(ivt) && ty_is_string(at)) {
+        if (ivt_h && !ah) buf_printf(b, "SP_STR_HDL(%s)", src);
+        else if (!ivt_h && ah) buf_printf(b, "SP_STR_B(%s)", src);
+        else buf_puts(b, src);
+      } else if (at == ivt && !ivt_h && !ah) {
+        buf_puts(b, src);
+      } else {
+        Buf bx = {0};
+        if (at == TY_POLY) buf_puts(&bx, src);
+        else emit_boxed_text(c, at, src, &bx);
+        const char *bxs = bx.p ? bx.p : "sp_box_nil()";
+        if (nil_value(ivt)) {
+          buf_printf(b, "(%s.tag == SP_TAG_NIL ? %s : ", bxs, nil_value(ivt));
+          if (ivt == TY_STRING && ivt_h) buf_printf(b, "sp_poly_as_strbuf(%s)", bxs);
+          else emit_unbox_text(c, ivt, bxs, b);
+          buf_puts(b, ")");
+        } else {
+          if (ivt == TY_STRING && ivt_h) buf_printf(b, "sp_poly_as_strbuf(%s)", bxs);
+          else emit_unbox_text(c, ivt, bxs, b);
+        }
+        free(bx.p);
+      }
+      buf_puts(b, "; ");
+      if (civ_defined_probed(c, ivn))
+        buf_printf(b, "civ_%s_%s__set = 1; ", cls->name, iv_c(base));
+    }
+  }
+  if (tr >= 0) {
+    buf_printf(b, "_t%d = ", tr);
+    if (ret == TY_POLY) sg_slot_boxed(c, k, rn, b);
+    else if (slot_o) {
+      buf_printf(b, "%s(", oint_unbox(ret));
+      sg_slot_boxed(c, k, rn, b);
+      buf_puts(b, ")");
+    } else {
+      Buf sb = {0};
+      sg_slot_boxed(c, k, rn, &sb);
+      emit_unbox_text(c, ret, sb.p ? sb.p : "sp_box_nil()", b);
+      free(sb.p);
+    }
+    buf_puts(b, "; ");
+  }
+  buf_puts(b, "break;");
 }
 
 

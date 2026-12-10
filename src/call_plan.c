@@ -14094,7 +14094,7 @@ TyKind cplan_poly_operator_ret(Compiler *c, int id) {
    specialize_inherited_cls_new) rather than a method p's own body defines?
    The copy keeps the original's def node, which an ancestor of p holds: the
    original itself shares the node with the copies its subclasses get. */
-static int cmethod_is_inherited_copy(Compiler *c, int mi, int p) {
+int cplan_cmethod_is_inherited_copy(Compiler *c, int mi, int p) {
   for (int o = 1; o < c->nscopes; o++) {
     int oc = c->scopes[o].class_id;
     if (o != mi && c->scopes[o].is_cmethod && c->scopes[o].def_node == c->scopes[mi].def_node &&
@@ -14130,7 +14130,7 @@ int cplan_cls_own_sg_answers(Compiler *c, int call, int k, const char *name, int
   for (int p = k, guard = 0; p >= 0 && guard < 256; p = c->classes[p].parent, guard++) {
     ClassInfo *pc = &c->classes[p];
     int pmi = call_target(c, call, p, name, CT_OWN | CT_CMETHOD, NULL);
-    if (pmi >= 0 && !cmethod_is_inherited_copy(c, pmi, p)) return 0;
+    if (pmi >= 0 && !cplan_cmethod_is_inherited_copy(c, pmi, p)) return 0;
     if ((setter ? comp_is_sg_writer(pc, base) : comp_is_sg_reader(pc, rn)) &&
         comp_sg_accessor_own(c, p, setter ? wn : rn)) return 1;
     if (p == pc->parent) break;
@@ -14501,16 +14501,37 @@ int cplan_emitted_targets(Compiler *c, int id, int *out, int cap) {
    A call with a literal block is not one: its builtin iteration arm types
    the result, and joining a class method's return made it poly, which that
    arm does not build, so an Array's `map { }` raised NoMethodError. */
+int cplan_boxed_sg_reaches(Compiler *c, int id, const char *name, int argc) {
+  if (!name || !cls_value_sg_accessor_named(c, name, argc)) return 0;
+  int an = 0;
+  const int *argv = call_args(c->nt, id, &an);
+  if (an != argc) return 0;
+  for (int a = 0; a < an; a++) {
+    NodeKind ak = nt_kind(c->nt, argv[a]);
+    if (ak == NK_SplatNode || ak == NK_KeywordHashNode) return 0;
+  }
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!comp_cv_arm_class(c, k) || !poly_cls_value_reaches(c, id, k)) continue;
+    if (cls_sg_accessor_first(c, id, k, name, argc)) return 1;
+  }
+  return 0;
+}
+
 int cplan_boxed_cmethod(Compiler *c, int id, const char *name) {
   int blk = nt_ref(c->nt, id, "block");
   if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode) return 0;
+  int argc = 0;
+  call_args(c->nt, id, &argc);
   int ncc = 0;
   comp_cmethod_candidates(c, name, &ncc);
-  if (!ncc) return 0;
+  int has_sg = cls_value_sg_accessor_named(c, name, argc);
+  if (!ncc && !has_sg) return 0;
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv < 0 || (comp_ntype(c, recv) != TY_POLY && repr_as_ty(c, recv) != TY_POLY)) return 0;
   int n = 0;
   if (poly_recv_classes(c, id, &n)) return 0;
+  if (has_sg && cplan_boxed_sg_reaches(c, id, name, argc)) return 1;
+  if (!ncc) return 0;
   int targets[CPT_MAX];
   n = cplan_targets(c, id, targets, CPT_MAX);
   if (n == CPT_UNKNOWN) return 1;
@@ -14559,6 +14580,7 @@ int cplan_cls_value_arm(Compiler *c, int id) {
     if (nt_str(nt, id, "vis_enforce") && !cplan_cmethod_visible(c, id, k, name)) continue;
     return 1;
   }
+  if (cplan_boxed_sg_reaches(c, id, name, argc)) return 1;
   return 0;
 }
 
@@ -17637,7 +17659,7 @@ static int cpoly_cls_value_arms(Compiler *c, int id, const char *name, int argc,
     }
   }
   free(ccls); free(cmi); free(cexp);
-  return n;
+  return n + poly_cls_sg_cands(c, id, name, argc, A, NULL);
 }
 
 /* The pre-arms emit_poly_prearms0_blk writes: a builtin container or a

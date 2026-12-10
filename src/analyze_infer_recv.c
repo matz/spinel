@@ -2089,7 +2089,11 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
          where a class of the program gives the name an instance arm) */
       if (poly_recv_cls_method_owns(c, id, name) ||
           (cplan_boxed_own_arm(c, name, argc) && cplan_boxed_cmethod(c, id, name))) {
-        if (cls_fact_may_hold_builtin(c, recv, CORE_REGEXP)) { *out = TY_POLY; return 1; }
+        if (cls_fact_may_hold_builtin(c, recv, CORE_REGEXP)) {
+          if (c->poly_builtin_ty && id < c->node_cap && c->poly_builtin_ty[id] == TY_UNKNOWN)
+            an_record_poly_builtin_ty(c, id, rr->ret);
+          *out = TY_POLY; return 1;
+        }
       } else {
         *out = rr->ret; return 1;
       }

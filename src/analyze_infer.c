@@ -3458,12 +3458,26 @@ TyKind an_subclass_dispatch_ret(Compiler *c, int id, const char *name) {
 /* Class-value arms share the result slot with the instance and builtin
    arms, even when no instance method owns the name. Only this call's
    targets can widen it; unrelated class methods must not change the slot. */
+void an_record_poly_builtin_ty(Compiler *c, int id, TyKind t) {
+  if (!an_pure_reads && c->poly_builtin_ty && id < c->node_cap)
+    comp_set_poly_builtin_ty(c, id, t);
+}
+
+static TyKind an_class_concrete_ret(Compiler *c, int id, TyKind orig, TyKind widened) {
+  if (widened != orig) an_record_poly_builtin_ty(c, id, orig);
+  return widened;
+}
+
 TyKind an_class_concrete(Compiler *c, int id, const char *name, TyKind t) {
   if (an_builtin_only || t == TY_POLY || t == TY_UNKNOWN || t == TY_VOID ||
       !cplan_boxed_cmethod(c, id, name)) return t;
+  { int ac = 0;
+    call_args(c->nt, id, &ac);
+    if (!call_is_setter_assign(c->nt, id) && cplan_boxed_sg_reaches(c, id, name, ac))
+      return an_class_concrete_ret(c, id, t, TY_POLY); }
   int targets[CPT_MAX];
   int n = cplan_targets(c, id, targets, CPT_MAX);
-  if (n == CPT_UNKNOWN) return TY_POLY;
+  if (n == CPT_UNKNOWN) return an_class_concrete_ret(c, id, t, TY_POLY);
   TyKind j = t;
   for (int i = 0; i < n; i++) {
     Scope *s = &c->scopes[targets[i]];
@@ -3486,7 +3500,7 @@ TyKind an_class_concrete(Compiler *c, int id, const char *name, TyKind t) {
        moves in as its handles,
        sp_StrArray_to_poly_handles) */
     if (ty_is_array(r) && ty_is_array(j)) { j = TY_POLY_ARRAY; continue; }
-    return TY_POLY;
+    return an_class_concrete_ret(c, id, t, TY_POLY);
   }
   /* the plan lists the call's target, but the dispatch arms every class
      method of the name the receiver may hold (poly_cls_value_cands): one the
@@ -3503,9 +3517,9 @@ TyKind an_class_concrete(Compiler *c, int id, const char *name, TyKind t) {
     if (r == j || ty_is_unknown_or_void(r)) continue;
     if (r == TY_NIL && an_ty_holds_nil(j)) continue;
     if (ty_is_array(r) && ty_is_array(j)) { j = TY_POLY_ARRAY; continue; }
-    return TY_POLY;
+    return an_class_concrete_ret(c, id, t, TY_POLY);
   }
-  return j;
+  return an_class_concrete_ret(c, id, t, j);
 }
 
 static TyKind infer_call_inner(Compiler *c, int id);
@@ -4933,6 +4947,11 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
       if (cmi >= 0 && cmi < c->nscopes && c->scopes[cmi].ret != TY_UNKNOWN)
         r = ty_unify(r, (TyKind)c->scopes[cmi].ret);
     }
+    /* A `class << self` accessor of a reachable class also answers through
+       the SP_TAG_CLASS pre-arm into the same result slot, boxed. */
+    if (r != TY_POLY && !call_is_setter_assign(nt, id) &&
+        cplan_boxed_sg_reaches(c, id, name, argc))
+      r = TY_POLY;
   }
   /* A call alias (`call`, `()`, `yield`, `[]`) has a pre-arm for a Proc
      or a Method ahead of the user arms (PB_CALLABLE), into the same

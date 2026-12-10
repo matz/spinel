@@ -91,6 +91,16 @@ total = 0
 end
 p total
 
+# a reassigned parameter with a long name keeps its whole name in the root
+stretch = ->(a_parameter_whose_name_runs_long_a_parameter_whose_name_runs_long_a_parameter_whose_name_runs_long_a_parameter_whose_name_runs_long_a_parameter_whose_name_runs_long_a_parameter_whose_name_runs_long, i) do
+  fill(i)
+  a_parameter_whose_name_runs_long_a_parameter_whose_name_runs_long_a_parameter_whose_name_runs_long_a_parameter_whose_name_runs_long_a_parameter_whose_name_runs_long_a_parameter_whose_name_runs_long = $boxes.pop
+  a_parameter_whose_name_runs_long_a_parameter_whose_name_runs_long_a_parameter_whose_name_runs_long_a_parameter_whose_name_runs_long_a_parameter_whose_name_runs_long_a_parameter_whose_name_runs_long.area(i)
+end
+total = 0
+6.times { |i| total += stretch.call(Box.new(1), i) }
+p total
+
 # never reassigned
 plain = ->(kept, i) { kept.area(i) }
 total = 0

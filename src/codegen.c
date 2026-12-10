@@ -10940,9 +10940,9 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b);
    the slot already. A captured one lives in its cell. */
 static void emit_proc_param_reassigned_root(Compiler *c, int create, LocalVar *lv, const char *p, int rooted, Buf *pb) {
   if (rooted || !lv || lv->is_cell || !ty_gc_holds_refs(c, lv->type) || !subtree_writes_var(c, create, p, VW_LOCAL)) return;
-  char nm[160];
-  snprintf(nm, sizeof nm, "lv_%s", p);
-  buf_puts(pb, "    "); emit_gc_root_var_refs_h(c, lv->type, 0, nm, pb); buf_puts(pb, "\n");
+  Buf nm; memset(&nm, 0, sizeof nm); buf_printf(&nm, "lv_%s", p);
+  buf_puts(pb, "    "); emit_gc_root_var_refs_h(c, lv->type, 0, nm.p, pb); buf_puts(pb, "\n");
+  free(nm.p);
 }
 static void emit_proc_param_cell(Compiler *c, Scope *bs, const char *p, Buf *pb) {
   LocalVar *lv = p ? scope_local(bs, p) : NULL;

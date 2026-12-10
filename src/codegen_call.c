@@ -37398,7 +37398,10 @@ static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv,
     buf_printf(b, "if (!(_t%d.tag == SP_TAG_OBJ && (0", to);
     for (int k = 0; k < c->nclasses; k++)
       if (class_isa_user(c, k, cid)) buf_printf(b, " || _t%d.cls_id == %d", to, k);
-    if (!rt) buf_printf(b, "))) sp_raise_cls(\"TypeError\", \"bind argument must be an instance of %s\"); ", cn);
+    /* (a module's method binds any object in CRuby; the method here is compiled for its includers' instances) */
+    if (!rt && comp_class_is_module(c, &c->classes[cid]))
+      buf_puts(b, "))) sp_raise_cls(\"NotImplementedError\", \"spinel: binding a module's method to an object whose class does not include the module is not modeled\"); ");
+    else if (!rt) buf_printf(b, "))) sp_raise_cls(\"TypeError\", \"bind argument must be an instance of %s\"); ", cn);
     else
       buf_printf(b, ") && (!sp_rtclass_id_p(%s.cls_id) || sp_obj_rtclass_fn(_t%d) == %s.cls_id))) sp_raise_cls(\"TypeError\", "
                     "sp_sprintf(\"bind argument must be an instance of %%s\", sp_class_display(%s))); ", kv, to, kv, kv);
@@ -37506,6 +37509,72 @@ void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *s
   }
   buf_printf(b, "_t%d; })", tr);
   unhoist_dispatch_args(c, hn, hsv, hty);
+}
+
+/* The instance methods an UnboundMethod of the program may hold: each target of an `instance_method` capture (by
+   the functions its versions take, cplan_method_held), an instance method of a class of the program. Into out
+   (cap slots); the count. */
+static int bind_call_held_targets(Compiler *c, int *out, int cap) {
+  const NodeTable *nt = c->nt;
+  int n = 0, to[2 * (VER_MAX_ARMS + 1)];
+  NT_FOREACH_KIND(nt, NK_CallNode, cid) {
+    const char *nm = nt_str(nt, cid, "name");
+    if (!nm || (!sp_streq(nm, "instance_method") && !sp_streq(nm, "public_instance_method"))) continue;
+    int mi = method_obj_target_mi(c, cid);
+    if (mi < 0) continue;
+    int h = cplan_method_held(c, mi, cid, to);
+    for (int i = 0; i < h; i++) {
+      int t = to[i];
+      /* (a method that takes a block, by its proc form, has no arm: emit_bind_call_arm passes none) */
+      if (t < 0 || c->scopes[t].class_id < 0 || c->scopes[t].is_cmethod || c->scopes[t].entry || c->scopes[t].is_proc_form) continue;
+      int dup = 0;
+      for (int j = 0; j < n && !dup; j++) dup = out[j] == t;
+      if (!dup && n < cap) out[n++] = t;
+    }
+  }
+  return n;
+}
+/* `um.bind_call(obj, args...)` on a boxed receiver (an UnboundMethod read out of an Array, `[A.instance_method(:z),
+   1][i]`): a value that is no UnboundMethod has no bind_call (CRuby's NoMethodError); else the method it holds,
+   told by its function among those the program's captures make (bind_call_held_targets), runs with obj as self
+   as emit_bind_call_arm binds it, obj checked against its owner. A Method whose function is none of them (a
+   builtin's) raises NotImplementedError. 0, emitting nothing, for a receiver that is not boxed. */
+int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc, Buf *b) {
+  if (recv < 0 || argc < 1 || repr_of(c, recv).kind != RK_BOXED || nt_kind(c->nt, argv[0]) == NK_SplatNode ||
+      an_user_defines_method(c, "bind_call")) return 0;
+  int ts[64], nt_ = bind_call_held_targets(c, ts, 64);
+  if (!nt_) return 0;
+  TyKind slot = repr_of(c, id).as_ty;
+  int slot_h = repr_native_call_handle(c, id) && slot == TY_STRING;
+  if (ty_is_unknown_or_void(slot)) { slot = TY_POLY; slot_h = 0; }
+  int tu = ++g_tmp, to = ++g_tmp, tr = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", tu);
+  emit_boxed(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tu);
+  int *hsv, *hty;
+  Buf hp; memset(&hp, 0, sizeof hp);
+  Buf *sv_pre = g_pre; g_pre = &hp;
+  int hn = hoist_dispatch_args(c, nt_ref(c->nt, id, "arguments"), &hsv, &hty);
+  g_pre = sv_pre;
+  buf_drain_to(&hp, b);
+  Buf ob; memset(&ob, 0, sizeof ob);
+  emit_boxed(c, argv[0], &ob);
+  buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", to, ob.p ? ob.p : "sp_box_nil()", to);
+  free(ob.p);
+  /* (CRuby's message names the receiver alone) */
+  buf_printf(b, "if (!(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD && _t%d.v.p && ((sp_BoundMethod *)_t%d.v.p)->unbound)) "
+                "sp_raise_nomethod(sp_nomethod_msg(\"bind_call\", _t%d)); ", tu, tu, tu, tu, tu);
+  emit_ctype_h(c, slot, slot_h, b);
+  buf_printf(b, " _t%d = %s; ", tr, slot == TY_POLY ? "sp_box_nil()" : slot_h ? "NULL" : default_value_from_compiler(c, slot));
+  for (int i = 0; i < nt_; i++) {
+    buf_printf(b, "if (((sp_BoundMethod *)_t%d.v.p)->fn == (sp_int)(uintptr_t)&%s) { ", tu, mc_method(c, &c->scopes[ts[i]]));
+    emit_bind_call_arm(c, id, ts[i], argv, argc, to, tr, slot, slot_h, NULL, b);
+    buf_puts(b, " }\nelse ");
+  }
+  buf_puts(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: bind_call of an UnboundMethod held in a variable, of a builtin method or of one that takes a block, is not modeled\"); ");
+  buf_printf(b, "_t%d; })", tr);
+  unhoist_dispatch_args(c, hn, hsv, hty);
+  return 1;
 }
 
 /* `um.bind_call(obj, args...)` whose UnboundMethod has instance method

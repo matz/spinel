@@ -3204,6 +3204,9 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       if (plan.dispatch == CP_SWITCH) return 0;
     }
   }
+  /* ...and on a boxed UnboundMethod, a test of the function it holds */
+  if (mop == MOBJ_OP_BIND_CALL && !class_value_instance_method_sym(c, recv) && emit_bind_call_held(c, id, recv, argv, argc, b))
+    return 1;
   /* ...and on a Class value known only at run time, a switch on its class */
   if (recv >= 0 && argc >= 1 && mop == MOBJ_OP_BIND_CALL && nt_kind(nt, argv[0]) != NK_SplatNode) {
     const char *cvsym = class_value_instance_method_sym(c, recv);

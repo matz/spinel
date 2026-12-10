@@ -19054,6 +19054,21 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         continue;
       }
     }
+    /* ...and on a boxed UnboundMethod (emit_bind_call_held): every instance method an `instance_method` capture
+       takes may be the one bound, so each takes the arguments after obj */
+    if (recv >= 0 && name && sp_streq(name, "bind_call") && infer_type(c, recv) == TY_POLY &&
+        an_program_builds_methods(c) && !an_user_defines_method(c, name)) {
+      int bargs = nt_ref(nt, id, "arguments");
+      int ban = 0; const int *bav = bargs >= 0 ? nt_arr(nt, bargs, "arguments", &ban) : NULL;
+      NT_FOREACH_KIND(nt, NK_CallNode, mn) {
+        const char *mnm = ban > 0 ? nt_str(nt, mn, "name") : NULL;
+        if (!mnm || (!sp_streq(mnm, "instance_method") && !sp_streq(mnm, "public_instance_method"))) continue;
+        int tmi = method_obj_target_mi(c, mn);
+        if (tmi >= 0 && c->scopes[tmi].class_id >= 0 && !c->scopes[tmi].is_cmethod)
+          changed |= bind_args_params(c, id, tmi, bav + 1, ban - 1);
+      }
+      continue;
+    }
     /* The same on a Class value known only at run time: every class's own
        target may be the one bound, so each takes the arguments. */
     if (recv >= 0 && name && sp_streq(name, "bind_call")) {

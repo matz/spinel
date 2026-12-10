@@ -17480,10 +17480,10 @@ int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
   const int *argv = call_args(nt, id, &argc);
   TyKind rt = recv >= 0 ? comp_recv_type(c, recv) : TY_VOID;
   if (nt_safe_nav(nt, id)) return 0;
-  Repr ir = repr_of(c, id);
   if (recv >= 0 && rt == TY_POLY && name && sp_streq(name, "[]") && g_aref_cls_skip != id &&
-      nt_ref(nt, id, "block") < 0 && (ir.kind == RK_BOXED || ir.untyped) &&
-      g_n_argov + argc + 1 <= MAX_ARG_OVERRIDE) {
+      nt_ref(nt, id, "block") < 0 && g_n_argov + argc + 1 <= MAX_ARG_OVERRIDE) {
+    Repr ir = repr_of(c, id);
+    if (ir.kind != RK_BOXED && !ir.untyped) return 0;
     if (nt_argv_has(nt, argv, argc, NT_ARG_BLOCK)) return 0;
     int has_nonpos = nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS);
     if (!has_nonpos) {

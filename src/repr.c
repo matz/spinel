@@ -91,6 +91,8 @@ int repr_cg_ctx_is_plain(int node) {
 }
 
 static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx);
+static int repr_cache_eligible(const Compiler *c, int node);
+static Repr repr_of_plain_cached(const Compiler *c, int node);
 static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx);
 static int node_has_oint_form_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
   return node >= 0 && (nt_kind(c->nt, node) == NK_NilNode || repr_of_ctx(c, node, ctx).kind == RK_OPT);
@@ -102,6 +104,11 @@ static int node_has_oint_form_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
    (an_pure_read_begin), so the derived type is not recorded over the
    view's. */
 int node_is_oint(Compiler *c, int node) {
+  if (node < 0) return 0;
+  if (nt_kind(c->nt, node) == NK_NilNode) return 1;
+  if (!oint_kind(comp_ntype(c, node))) return 0;
+  if (repr_cg_ctx_is_plain(node) && repr_cache_eligible(c, node))
+    return (int)repr_of_plain_cached(c, node).opt_producer;
   an_pure_read_begin();
   int r = node_is_oint_ctx(c, node, repr_ctx_codegen());
   an_pure_read_end();

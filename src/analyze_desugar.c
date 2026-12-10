@@ -14351,6 +14351,90 @@ int desugar_gets_sets_lastline(Compiler *c) {
   return changed;
 }
 
+/* $_ is a method frame's own, as CRuby keeps it in the frame: a method's
+   gets sets its $_ and not its caller's, and a method starts with none.
+   $_ is one global here, so a method that reads or writes it saves its
+   caller's, starts at nil, and puts the caller's back as it leaves, by an
+   exception too:
+     def m; __ll = $_; $_ = nil; begin <body> ensure $_ = __ll end; end
+   The def is marked (lastline_frame), so it is wrapped once. */
+static int ll_names_lastline(const NodeTable *nt, int g) {
+  const char *gn = nt_str(nt, g, "name");
+  return gn && (sp_streq(gn, "$_") || sp_streq(gn, "$LAST_READ_LINE"));
+}
+static Scope *ll_method_frame(Compiler *c, int node) {
+  Scope *s = comp_scope_of(c, node);
+  if (!s || s->def_node < 0 || nt_kind(c->nt, s->def_node) != NK_DefNode) return NULL;
+  return s;
+}
+int desugar_lastline_frame_local(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count, nd = 0, cap = 0, *defs = NULL;
+  static const NodeKind kinds[] = { NK_GlobalVariableReadNode, NK_GlobalVariableWriteNode };
+  for (int ki = 0; ki < 2; ki++) {
+    int ng = 0; const int *gs = nt_nodes_of_kind(nt, kinds[ki], &ng);
+    for (int i = 0; i < ng; i++) {
+      int g = gs[i];
+      if (g >= n0 || !ll_names_lastline(nt, g)) continue;
+      Scope *fr = ll_method_frame(c, g);
+      if (!fr || !fr->reachable || nt_int(nt, fr->def_node, "lastline_frame", 0)) continue;
+      int seen = 0;
+      for (int k = 0; k < nd && !seen; k++) seen = defs[k] == fr->def_node;
+      if (seen) continue;
+      if (nd == cap) { cap = cap ? cap * 2 : 8; defs = sp_xrealloc(defs, sizeof(int) * (size_t)cap); }
+      defs[nd++] = fr->def_node;
+    }
+  }
+  for (int k = 0; k < nd; k++) {
+    int d = defs[k], body = nt_ref(nt, d, "body");
+    if (body < 0) continue;
+    Scope *fr = ll_method_frame(c, body);
+    if (!fr || fr->def_node != d) continue;
+    char sav[64]; snprintf(sav, sizeof sav, "__ll_%s", comp_node_tag(c, d));
+    scope_local_intern(fr, sav);
+    int base = nt->count;
+    /* __ll = $_ */
+    int gr = fwd_new_node_like(nt, d, "GlobalVariableReadNode"), ws = fwd_new_node_like(nt, d, "LocalVariableWriteNode");
+    nt_node_set_str(nt, gr, "name", "$_");
+    nt_node_set_str(nt, ws, "name", sav);
+    nt_node_set_ref(nt, ws, "value", gr);
+    /* $_ = nil */
+    int nl = fwd_new_node_like(nt, d, "NilNode"), wn = fwd_new_node_like(nt, d, "GlobalVariableWriteNode");
+    nt_node_set_str(nt, wn, "name", "$_");
+    nt_node_set_ref(nt, wn, "value", nl);
+    /* ensure $_ = __ll */
+    int lr = fwd_new_node_like(nt, d, "LocalVariableReadNode"), wr = fwd_new_node_like(nt, d, "GlobalVariableWriteNode");
+    nt_node_set_str(nt, lr, "name", sav);
+    nt_node_set_str(nt, wr, "name", "$_");
+    nt_node_set_ref(nt, wr, "value", lr);
+    int est = fwd_new_node_like(nt, d, "StatementsNode"), ens = fwd_new_node_like(nt, d, "EnsureNode");
+    nt_node_set_arr(nt, est, "body", &wr, 1);
+    nt_node_set_ref(nt, ens, "statements", est);
+    /* begin <body> ensure ... end: the body as it was, a StatementsNode or
+       the BeginNode of a def with its own rescue or ensure */
+    int inner = body;
+    if (nt_kind(nt, body) != NK_StatementsNode) {
+      inner = fwd_new_node_like(nt, d, "StatementsNode");
+      nt_node_set_arr(nt, inner, "body", &body, 1);
+    }
+    int beg = fwd_new_node_like(nt, d, "BeginNode");
+    nt_node_set_ref(nt, beg, "statements", inner);
+    nt_node_set_ref(nt, beg, "rescue_clause", -1);
+    nt_node_set_ref(nt, beg, "else_clause", -1);
+    nt_node_set_ref(nt, beg, "ensure_clause", ens);
+    int outer = fwd_new_node_like(nt, d, "StatementsNode");
+    int all[3] = { ws, wn, beg };
+    nt_node_set_arr(nt, outer, "body", all, 3);
+    nt_node_set_ref(nt, d, "body", outer);
+    nt_node_set_int(nt, d, "lastline_frame", 1);
+    comp_stamp_new_scope(c, base, fr->idx);
+    { fr->body = outer; comp_touch_scope(fr->idx); }
+    changed = 1;
+  }
+  free(defs);
+  return changed;
+}
+
 /* Is node id the operand of a defined?, which never runs it (`defined?(a.b ||= 1)` is "assignment")?
    desugar_defined_method_call has looked through any parentheses around it. */
 static int defined_operand(const NodeTable *nt, int id) {

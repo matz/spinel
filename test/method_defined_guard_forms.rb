@@ -263,6 +263,78 @@ class RmChild < RmBase
   end
 end
 
+# Object includes merged with top-level main includes (with included hook) in execution order
+module ObjIncPub1
+  def pr7_obj_merge1; :pub; end
+end
+module ObjIncPriv1
+  private
+  def pr7_obj_merge1; :priv; end
+  def self.included(base); end
+end
+class Object
+  include ObjIncPub1
+end
+include ObjIncPriv1
+class ObjIncSub; end
+
+OBJ_MERGE1 = []
+if Object.public_method_defined?(:pr7_obj_merge1)
+  OBJ_MERGE1 << :bad
+else
+  OBJ_MERGE1 << :ok
+end
+if String.public_method_defined?(:pr7_obj_merge1)
+  OBJ_MERGE1 << :bad
+else
+  OBJ_MERGE1 << :ok
+end
+if ObjIncSub.public_method_defined?(:pr7_obj_merge1)
+  OBJ_MERGE1 << :bad
+else
+  OBJ_MERGE1 << :ok
+end
+if BasicObject.public_method_defined?(:pr7_obj_merge1)
+  OBJ_MERGE1 << :bad
+else
+  OBJ_MERGE1 << :ok
+end
+if Kernel.public_method_defined?(:pr7_obj_merge1)
+  OBJ_MERGE1 << :bad
+else
+  OBJ_MERGE1 << :ok
+end
+
+module ObjIncPub2
+  def pr7_obj_merge2; :pub; end
+end
+module ObjIncPriv2
+  private
+  def pr7_obj_merge2; :priv; end
+  def self.included(base); end
+end
+include ObjIncPriv2
+class Object
+  include ObjIncPub2
+end
+
+OBJ_MERGE2 = []
+if Object.public_method_defined?(:pr7_obj_merge2)
+  OBJ_MERGE2 << :ok
+else
+  OBJ_MERGE2 << :bad
+end
+if String.public_method_defined?(:pr7_obj_merge2)
+  OBJ_MERGE2 << :ok
+else
+  OBJ_MERGE2 << :bad
+end
+if ObjIncSub.public_method_defined?(:pr7_obj_merge2)
+  OBJ_MERGE2 << :ok
+else
+  OBJ_MERGE2 << :bad
+end
+
 s = VisSub.new
 p s.chk_pub_after_priv
 p s.chk_prot_inh
@@ -297,3 +369,4 @@ p CLASS_EVAL_PICK
 p Array::ARR_SIZE_PUB
 p String::STR_RM_OWN
 p [RmChild::RM_INH, RmChild::RM_OWN]
+p [OBJ_MERGE1, OBJ_MERGE2]

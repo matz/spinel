@@ -23634,33 +23634,91 @@ static int lr_md_step(Compiler *c, int cur, const char *m, int mask, LoadPoint p
   }
   return -2;
 }
-/* Check only LR_MAIN's top-level `include` mixins (used after Object's own
-   table already consulted main's own entries via lr_table_twin, so a removal on
-   Object is never bypassed by restarting at LR_MAIN's own table). */
-static int lr_md_main_includes(Compiler *c, const char *m, int mask, LoadPoint p, int depth, int *vis_over) {
+/* Check Object's and LR_MAIN's `include` mixins merged in reverse execution
+   order (matching lr_main_includes), so a later top-level `include B` (e.g.
+   with an `included` hook keeping it on LR_MAIN) takes precedence over an
+   earlier `class Object; include A; end` and vice versa. */
+static int lr_md_object_includes(Compiler *c, int oc, const char *m, int mask, LoadPoint p, int depth, int *vis_over) {
   if (lr_opaque_may_define_before(c, LR_MAIN, m, p) || lr_md_mixins_opaque_before(c, LR_MAIN, m, p)) return -1;
+  if (oc >= 0 && (lr_opaque_may_define_before(c, oc, m, p) || lr_md_mixins_opaque_before(c, oc, m, p))) return -1;
+  LrClass *ko = oc >= 0 ? lr_class(c->lrec, oc) : NULL;
   LrClass *km = lr_class(c->lrec, LR_MAIN);
-  for (int i = km ? km->nmix - 1 : -1; i >= 0; i--) {
-    if (km->mix[i].kind != LR_INCLUDE) continue;
+  for (int i = lr_next_include(ko, ko ? ko->nmix - 1 : -1), j = lr_next_include(km, km ? km->nmix - 1 : -1); i >= 0 || j >= 0;) {
+    int ord = i < 0 ? PROG_BEFORE : j < 0 ? PROG_AFTER : elab_order(c, ko->mix[i].node, km->mix[j].node);
+    if (ord != PROG_BEFORE && ord != PROG_AFTER) {
+      const LrDef *da = NULL, *db = NULL, *va = NULL, *vb = NULL;
+      int ua = 0, ub = 0, vua = 0, vub = 0;
+      int a = lr_search_mix(c, oc, 0, ko, i, m, -1, p, 0, 0, &da, depth, &ua, LR_MIXIN_STOPS);
+      int b = lr_search_mix(c, LR_MAIN, 0, km, j, m, -1, p, 0, 0, &db, depth, &ub, LR_MIXIN_STOPS);
+      int oa = lr_search_mix(c, oc, 0, ko, i, m, -1, p, 0, 1, &va, depth, &vua, LR_MIXIN_STOPS);
+      int ob = lr_search_mix(c, LR_MAIN, 0, km, j, m, -1, p, 0, 1, &vb, depth, &vub, LR_MIXIN_STOPS);
+      if (a != ELAB_NO || b != ELAB_NO || ua || ub || oa != ELAB_NO || ob != ELAB_NO || vua || vub) return -1;
+      i = lr_next_include(ko, i - 1);
+      j = lr_next_include(km, j - 1);
+      continue;
+    }
+    int mc = ord == PROG_BEFORE ? LR_MAIN : oc;
+    LrClass *mk = ord == PROG_BEFORE ? km : ko;
+    int mi = ord == PROG_BEFORE ? j : i;
     const LrDef *d = NULL;
     int unsure = 0;
-    int o = lr_search_mix(c, LR_MAIN, 0, km, i, m, -1, p, 0, 0, &d, depth, &unsure, LR_MIXIN_STOPS);
+    int o = lr_search_mix(c, mc, 0, mk, mi, m, -1, p, 0, 0, &d, depth, &unsure, LR_MIXIN_STOPS);
     if (o == ELAB_UNKNOWN || unsure) return -1;
     if (o == LR_STOP) return (!d || lr_may_not_have_run(c, d, p)) ? -1 : 0;
+    if (o == ELAB_NO && d && d->kind == LR_REMOVE && lr_may_not_have_run(c, d, p)) return -1;
     if (o == ELAB_YES) {
       if (!lr_md_def_sure(c, d, p)) return -1;
       if (*vis_over >= 0) return lr_md_vis_match(*vis_over, mask);
       const LrDef *vd = NULL;
       int vunsure = 0;
-      int vo = lr_search_mix(c, LR_MAIN, 0, km, i, m, -1, p, 0, 1, &vd, depth, &vunsure, LR_MIXIN_STOPS);
+      int vo = lr_search_mix(c, mc, 0, mk, mi, m, -1, p, 0, 1, &vd, depth, &vunsure, LR_MIXIN_STOPS);
       if (vo != ELAB_YES || vunsure || !vd) return -1;
       if (lr_word_gated(c, vd) || lr_may_not_have_run(c, vd, p)) {
         if (vd != d || !lr_md_def_sure(c, vd, p)) return -1;
       }
       return lr_md_vis_match(vd->vis, mask);
     }
+    if (*vis_over < 0) {
+      const LrDef *vd = NULL;
+      int vunsure = 0;
+      int vo = lr_search_mix(c, mc, 0, mk, mi, m, -1, p, 0, 1, &vd, depth, &vunsure, LR_MIXIN_STOPS);
+      if (vo == ELAB_UNKNOWN || vunsure) return -1;
+      if (vo == ELAB_YES && vd && vd->kind == LR_VIS) {
+        if (lr_word_gated(c, vd) || lr_may_not_have_run(c, vd, p)) return -1;
+        *vis_over = vd->vis;
+      }
+    }
+    if (ord == PROG_BEFORE) j = lr_next_include(km, j - 1);
+    else i = lr_next_include(ko, i - 1);
   }
   return -2;
+}
+/* Combined Object + LR_MAIN step: checks Object's prepends and combined own
+   table (oc merged with LR_MAIN via lr_table_twin), then core Object's own
+   table (unless removed), then Object's and LR_MAIN's includes merged in
+   reverse execution order. */
+static int lr_md_object_step(Compiler *c, int oc, const char *m, int mask, LoadPoint p, int depth, int *vis_over) {
+  if (lr_opaque_may_define_before(c, LR_MAIN, m, p)) return -1;
+  int owner = oc >= 0 ? oc : LR_MAIN;
+  int st = lr_md_step(c, owner, m, mask, p, depth, LR_SHADOW, vis_over);
+  if (st != -2) return st;
+  int removed = 0;
+  {
+    const LrDef *od = NULL;
+    int ounsure = 0;
+    int oo = lr_search_own(c, owner, 0, m, p, 0, 0, &od, &ounsure, 0);
+    if (oo == ELAB_UNKNOWN || ounsure) return -1;
+    if (oo == ELAB_NO && od && od->kind == LR_REMOVE) {
+      if (lr_may_not_have_run(c, od, p)) return -1;
+      removed = 1;
+    }
+  }
+  if (!removed) {
+    if (core_method_undefined("Object", m)) return *vis_over >= 0 ? -1 : 0;
+    int bv = core_method_vis("Object", m, 0, NULL);
+    if (bv > 0) return *vis_over >= 0 ? lr_md_vis_match(*vis_over, mask) : lr_md_core_match(bv, mask);
+  }
+  return lr_md_object_includes(c, oc, m, mask, p, depth, vis_over);
 }
 /* Check whether cls's singleton lookup for predicate `pn` (*_method_defined?)
    is completely untouched before p — returning 0 if any program def, alias,
@@ -23967,16 +24025,13 @@ static int lr_md_core_ancestors(Compiler *c, const char *bname, const char *m, i
     int slot = builtin_core_class_slot(cur);
     int aci = slot >= 0 ? comp_core_class(c, slot) : -1;
     if (aci < 0 && slot == CORE_CLASS) aci = comp_core_class(c, CORE_CLASS_REOPEN);
+    if (slot == CORE_OBJECT) {
+      int st = lr_md_object_step(c, aci, m, mask, p, 0, vis_over);
+      if (st != -2) return st;
+      continue;
+    }
     if (aci >= 0) {
       int st = lr_md_core_step(c, aci, cur, m, mask, p, 0, 0, vis_over);
-      if (st != -2) return st;
-      if (slot == CORE_OBJECT) {
-        st = lr_md_main_includes(c, m, mask, p, 0, vis_over);
-        if (st != -2) return st;
-      }
-      continue;
-    } else if (slot == CORE_OBJECT) {
-      int st = lr_md_core_step(c, LR_MAIN, cur, m, mask, p, 0, 0, vis_over);
       if (st != -2) return st;
       continue;
     }
@@ -24078,52 +24133,8 @@ static int lr_md_query(Compiler *c, int cls, const char *m, int mask, int inheri
     if (depth > lr_chain_bound(c) || cur < LR_MAIN) return -1;
     if (cur == oc) obj_seen = 1;
     if (cur == LR_MAIN || cur == oc) {
-      int st;
-      if (cur == LR_MAIN) {
-        /* Check main's own table and Object's prepends/own before core Object,
-           then main's and Object's includes. */
-        st = lr_md_step(c, LR_MAIN, m, mask, p, depth, LR_SHADOW, &vis_over);
-        if (st != -2) return st;
-        int removed = 0;
-        {
-          const LrDef *od = NULL; int ounsure = 0;
-          int oo = lr_search_own(c, LR_MAIN, 0, m, p, 0, 0, &od, &ounsure, 0);
-          if (oo == ELAB_UNKNOWN || ounsure) return -1;
-          if (oo == ELAB_NO && od && od->kind == LR_REMOVE) {
-            if (lr_may_not_have_run(c, od, p)) return -1;
-            removed = 1;
-          }
-        }
-        if (oc >= 0 && !obj_seen) {
-          st = lr_md_step(c, oc, m, mask, p, depth, LR_AFTER_MAIN | LR_SHADOW, &vis_over);
-          if (st != -2) return st;
-          if (!removed) {
-            const LrDef *od = NULL; int ounsure = 0;
-            int oo = lr_search_own(c, oc, 0, m, p, 0, 0, &od, &ounsure, LR_AFTER_MAIN);
-            if (oo == ELAB_UNKNOWN || ounsure) return -1;
-            if (oo == ELAB_NO && od && od->kind == LR_REMOVE) {
-              if (lr_may_not_have_run(c, od, p)) return -1;
-              removed = 1;
-            }
-          }
-        }
-        if (!removed) {
-          if (core_method_undefined("Object", m)) return vis_over >= 0 ? -1 : 0;
-          int bv = core_method_vis("Object", m, 0, NULL);
-          if (bv > 0) return vis_over >= 0 ? lr_md_vis_match(vis_over, mask) : lr_md_core_match(bv, mask);
-        }
-        st = lr_md_step(c, LR_MAIN, m, mask, p, depth, 0, &vis_over);
-        if (st != -2) return st;
-        if (oc >= 0 && !obj_seen) {
-          st = lr_md_step(c, oc, m, mask, p, depth, LR_AFTER_MAIN, &vis_over);
-          if (st != -2) return st;
-        }
-      } else {
-        st = lr_md_core_step(c, oc, "Object", m, mask, p, depth, 0, &vis_over);
-        if (st != -2) return st;
-        st = lr_md_main_includes(c, m, mask, p, depth, &vis_over);
-        if (st != -2) return st;
-      }
+      int st = lr_md_object_step(c, oc, m, mask, p, depth, &vis_over);
+      if (st != -2) return st;
       return lr_md_core_ancestors(c, "Object", m, mask, p, 1, &vis_over);
     }
     if (cur == bc) {

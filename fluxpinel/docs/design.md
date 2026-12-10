@@ -1292,11 +1292,17 @@ names its files with `require_relative`.
   each file that the program requires. The list comes from the requires
   and not from the calls, so it has a file that only an `eval` uses. The
   files of the libraries of spinel are not in the list.
-- **A file outside the binary.** A `load` or a `require` of a path that
-  is not in the binary reads the file of the machine. A path from an
-  argument is such a path. The binary reads that file at each run, so a
-  change of the file takes effect with no build. A program thus takes a
-  script that its user writes.
+- **A file outside the binary.** The two binaries differ at a `load` or
+  a `require` of a path that is not in the binary. A path from an
+  argument is such a path.
+  - The binary with the interpreter reads the file of the machine. It
+    reads that file at each run, so a change of the file takes effect
+    with no build. A program thus takes a script that its user writes.
+  - spinel refuses a `load` of a path that the program gets when it
+    runs. A program with such a `load` thus has the interpreter.
+  - The binary of spinel alone loads no file of the machine. spinel
+    compiles a `require` of a path that the program gets when it runs,
+    and the binary raises LoadError at that `require`.
 - **The table of the binary.** `tools/embed_gen.rb` of the kit writes the
   table of `EMBED=1` (section 3.3.6). The table has the Ruby files of the
   three library directories (`packages`, `builtins` and `lib` of

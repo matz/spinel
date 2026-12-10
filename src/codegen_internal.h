@@ -112,6 +112,14 @@ static inline CgPre cg_pre_enter(Buf *pre, int indent) {
   return s;
 }
 static inline void cg_pre_leave(CgPre s) { g_pre = s.pre; g_indent = s.indent; }
+/* Redirect g_pre into a fresh empty side buffer `fresh_pre` (never an
+   in-progress output buffer, since emit_into_pre_line splices at the last
+   newline in g_pre), without altering g_indent. Drain `fresh_pre` into the
+   destination buffer after cg_pre_restore. */
+static inline Buf *cg_pre_capture(Buf *fresh_pre) { Buf *sv = g_pre; g_pre = fresh_pre; return sv; }
+static inline void cg_pre_restore(Buf *sv) { g_pre = sv; }
+typedef enum { CE_EXPR, CE_BOXED, CE_INT } CgEmitMode;
+void emit_captured_init(Compiler *c, CgEmitMode mode, int node, const char *ctype, int tmp, Buf *b);
 static inline void buf_drain_to(Buf *src, Buf *dst) {
   if (src->p) { buf_puts(dst, src->p); free(src->p); src->p = NULL; src->len = src->cap = 0; }
 }

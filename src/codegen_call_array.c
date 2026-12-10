@@ -2559,9 +2559,9 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
            statement form roots them. */
         int tr = -1, tk = -1;
         TyKind held_key = TY_UNKNOWN;
-        if (hash_store_must_hold(c, rt, recv, argv[0], argv[1])) {
+        if (hash_store_must_hold(c, rt, recv, argv[0], argv[1]) || op_order_of(c, id)) {
           tr = ++g_tmp; tk = ++g_tmp;
-          buf_printf(b, "%s _t%d = ", c_type_name(rt), tr); emit_expr(c, recv, b); buf_puts(b, "; ");
+          emit_captured_init(c, CE_EXPR, recv, c_type_name(rt), tr, b);
           emit_index_recv_root(c, rt, id, recv, argv, 2, tr, 0, b);
           held_key = hold_hash_store_key(c, argv[0], rt, tk, b);
         }
@@ -2580,8 +2580,7 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         if (vheld) decl_type = TY_STRING;
         /* When the slot is poly but the rhs has no type yet (e.g. `{}`),
            emit a boxed value so the sp_RbVal temp initialises correctly. */
-        Buf value = {0}, *saved_pre = g_pre;
-        if (held_key == TY_STRING || (held_key == TY_POLY && ty_hash_key(rt) == TY_STRING)) g_pre = b;
+        Buf vpre = {0}, value = {0}, *saved_pre = cg_pre_capture(&vpre);
         if (vpolyo) emit_oint_expr(c, argv[1], vpt, &value);
         else if (voset) emit_oint_expr(c, argv[1], TY_INT, &value);
         else if (vboxo) { buf_puts(&value, "sp_poly_hval_oi("); emit_expr(c, argv[1], &value); buf_puts(&value, ")"); }
@@ -2593,13 +2592,14 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         else if (vheld) emit_typed_elem_value(c, argv[1], rt, &value);
         else if (decl_type == TY_POLY) emit_boxed(c, argv[1], &value);
         else emit_expr_face(c, argv[1], decl_type, &value);
-        g_pre = saved_pre;
+        cg_pre_restore(saved_pre);
+        buf_drain_to(&vpre, b);
         if (vpolyo) buf_puts(b, oint_ctype(vpt));
         else if (voset || vboxo) buf_puts(b, "sp_oint"); else emit_ctype_h(c, decl_type, vheld, b);
         buf_printf(b, " _t%d = ", tv);
         buf_drain_to(&value, b);
         buf_puts(b, "; ");
-        if (tk < 0 && !voset && !vboxo && !vpolyo) {
+        if (!voset && !vboxo && !vpolyo) {
           emit_gc_root_tmp_h(c, decl_type, vheld, tv, b); buf_puts(b, " ");
         }
         buf_puts(b, "if (sp_gc_is_frozen("); emit_node_or_tmp(c, recv, tr, b);

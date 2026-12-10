@@ -6471,14 +6471,18 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
                         ? nt_str(nt, argv[0], "name") : NULL;
       if (cn2) {
         buf_printf(b, "({ sp_Class _cl%d = ", _clt); emit_expr(c, recv, b); buf_puts(b, "; ");
-        /* Module: all class/module values are instances of Module */
+        /* Module: all non-nil class/module values are instances of Module */
         if (sp_streq(cn2, "Module")) {
-          if (exact) buf_printf(b, "sp_class_is_module_val(_cl%d); })", _clt);
-          else buf_printf(b, "1; })");
+          if (exact) buf_printf(b, "!sp_class_nil_p(_cl%d) && sp_class_is_module_val(_cl%d); })", _clt, _clt);
+          else buf_printf(b, "!sp_class_nil_p(_cl%d); })", _clt);
         }
-        /* Class: every class value, builtin or user, but no module */
+        /* Class: every non-nil class value, builtin or user, but no module */
         else if (sp_streq(cn2, "Class")) {
-          buf_printf(b, "!sp_class_is_module_val(_cl%d); })", _clt);
+          buf_printf(b, "!sp_class_nil_p(_cl%d) && !sp_class_is_module_val(_cl%d); })", _clt, _clt);
+        }
+        /* NilClass: a TY_CLASS slot holding the nil sentinel */
+        else if (sp_streq(cn2, "NilClass")) {
+          buf_printf(b, "sp_class_nil_p(_cl%d); })", _clt);
         }
         /* Object, BasicObject and Kernel: every class or module value is an
            Object, which includes Kernel; none is an instance of them */

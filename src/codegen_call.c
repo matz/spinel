@@ -18095,14 +18095,15 @@ static int emit_static_local_new_call(Compiler *c, int id, int ci, int recv, int
 static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, int *out) {
   if (!(recv >= 0 && (is_hash_constructor(name)))) return 0;
   NodeKind rk = nt_kind(nt, recv);
+  int bcv_kept = nt_int(nt, id, "bcv_kept", 0);
   /* a local statically holding one class constant dispatches like the
      constant itself (k = Klass; k.new(...)) */
-  if (rk == NK_LocalVariableReadNode && class_var_static_ci(c, recv) >= 0 &&
+  if (!bcv_kept && rk == NK_LocalVariableReadNode && class_var_static_ci(c, recv) >= 0 &&
       emit_static_local_new_call(c, id, class_var_static_ci(c, recv), recv, argc, argv, b)) {
     *out = 1; return 1;
   }
   if (nt_is_const_ref_kind(rk) ||
-      (rk == NK_LocalVariableReadNode && class_var_static_ci(c, recv) >= 0) ||
+      (!bcv_kept && rk == NK_LocalVariableReadNode && class_var_static_ci(c, recv) >= 0) ||
       (rk == NK_CallNode && class_def_is_record_call(nt, recv))) {
     int ci = rk == NK_LocalVariableReadNode ? class_var_static_ci(c, recv)
            : rk == NK_CallNode ? anon_struct_ci_for_value(c, recv)
@@ -18748,7 +18749,12 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          the code that wrote it, even a method of the same class, not the
          temporary) */
       Scope *dps = comp_scope_of(c, hblk);
-      int dp_self = (g_emitting_class_id >= 0 && !class_is_builtin_reopen(c, g_emitting_class_id) && g_self && g_self_deref && sp_streq(g_self_deref, "->") &&
+      int dp_reopen_ok = g_emitting_class_id >= 0 &&
+                         (!class_is_builtin_reopen(c, g_emitting_class_id) ||
+                          (c->classes[g_emitting_class_id].name &&
+                           (sp_streq(c->classes[g_emitting_class_id].name, "Time") ||
+                            sp_streq(c->classes[g_emitting_class_id].name, "Fiber"))));
+      int dp_self = (dp_reopen_ok && g_self && g_self_deref && sp_streq(g_self_deref, "->") &&
                      dproc_self_is_ident(g_self) && dps && !dps->is_cmethod &&
                      (dps->class_id == g_emitting_class_id || is_descendant(c, g_emitting_class_id, dps->class_id)) &&
                      (sp_streq(g_self, "self") || (dps->name && is_initialize_name(dps->name))));

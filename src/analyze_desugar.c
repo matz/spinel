@@ -270,6 +270,22 @@ static const char *bcv_meet(const char *a, int aci, const char *b, int bci, cons
   return (a == b || sp_streq(a, b)) ? a : dyn;
 }
 
+/* Is local write `w` enclosed in a conditional, loop, short-circuit, or
+   rescue/ensure branch within its scope (so the local may still hold nil if
+   that branch does not execute)? */
+static int bcv_write_is_conditional(const NodeTable *nt, const int *par, int w) {
+  for (int p = par[w]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_scope_owner_kind(k) || k == NK_BlockNode || k == NK_LambdaNode) return 0;
+    if (k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_CaseMatchNode ||
+        k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode ||
+        k == NK_RescueNode || k == NK_EnsureNode || k == NK_ElseNode ||
+        k == NK_AndNode || k == NK_OrNode)
+      return 1;
+  }
+  return 0;
+}
+
 int desugar_builtin_class_var_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -302,10 +318,12 @@ int desugar_builtin_class_var_recv(Compiler *c) {
   int *wloc = sp_xmalloc(nn * sizeof(int)), *cnext = sp_xmalloc(nn * sizeof(int));
   int *queue = sp_xmalloc(nn * sizeof(int));
   unsigned char *inq = sp_xcalloc(nn, 1);
-  /* (a local a nil literal is written to besides its class: bcv_nil_guard) */
+  /* (a local a nil literal is written to, or only conditionally written, besides its class: bcv_nil_guard) */
   unsigned char *hasnil = sp_xcalloc(nn, 1);
+  unsigned char *uncond = sp_xcalloc(nn, 1);
+  const int *par = nt_parents(nt);
   int ok = t.head && t.next && t.name && t.scope && t.fact && t.fact_ci && t.copies && t.rooted && wloc && cnext && queue && inq &&
-           hasnil;
+           hasnil && uncond;
   if (ok) {
     for (int i = 0; i < nbuckets; i++) t.head[i] = -1;
     for (int w = 0; w < n0; w++) {
@@ -328,7 +346,10 @@ int desugar_builtin_class_var_recv(Compiler *c) {
       int mci = -1;
       t.fact[wloc[w]] = bcv_meet(t.fact[wloc[w]], t.fact_ci[wloc[w]], wc, wci, dyn, &mci);
       t.fact_ci[wloc[w]] = mci;
+      if (wc != dyn && !bcv_write_is_conditional(nt, par, w)) uncond[wloc[w]] = 1;
     }
+    for (int l = 0; l < t.n; l++)
+      if (t.fact[l] && t.fact[l] != dyn && !uncond[l]) hasnil[l] = 1;
     int qhead = 0, qcount = 0;
     for (int l = 0; l < t.n; l++)
       if (t.fact[l]) { queue[qcount++] = l; inq[l] = 1; }
@@ -377,7 +398,7 @@ int desugar_builtin_class_var_recv(Compiler *c) {
   }
   for (int i = 0; i < t.nrooted; i++) free(t.rooted[i]);
   free(t.head); free(t.next); free(t.name); free(t.scope); free(t.fact); free(t.fact_ci); free(t.copies); free(t.rooted);
-  free(wloc); free(cnext); free(queue); free(inq); free(hasnil);
+  free(wloc); free(cnext); free(queue); free(inq); free(hasnil); free(uncond);
   return changed;
 }
 
@@ -3730,8 +3751,92 @@ static int fpi_has_block_given(const NodeTable *nt, int node) {
       if (fpi_has_block_given(nt, _ch)) return 1; }
   return 0;
 }
+/* Does `ex` directly evaluate to a non-nil Proc/lambda? */
+static int fpi_is_proc_lit(const NodeTable *nt, int ex) {
+  for (int d = 0; ex >= 0 && d < 8; d++) {
+    NodeKind k = nt_kind(nt, ex);
+    if (k == NK_ParenthesesNode) { ex = nt_ref(nt, ex, "body"); continue; }
+    if (k == NK_StatementsNode) {
+      int bn = 0;
+      const int *bb = nt_arr(nt, ex, "body", &bn);
+      if (bn == 1) { ex = bb[0]; continue; }
+    }
+    break;
+  }
+  if (ex < 0) return 0;
+  NodeKind k = nt_kind(nt, ex);
+  if (k == NK_LambdaNode) return 1;
+  if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, ex, "name");
+    int r = nt_ref(nt, ex, "receiver"), bk = nt_ref(nt, ex, "block");
+    if (bk >= 0 && nt_kind(nt, bk) == NK_BlockNode) {
+      if (r < 0 && cn && (sp_streq(cn, "proc") || sp_streq(cn, "lambda"))) return 1;
+      if (r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode &&
+          sp_streq(nt_str(nt, r, "name"), "Proc") && cn && sp_streq(cn, "new"))
+        return 1;
+    }
+  }
+  return 0;
+}
+/* Does `node` (within one scope, without crossing into nested defs/classes)
+   contain any write to local `vn` whose RHS is not a proc/lambda literal? */
+static int fpi_has_nonproc_lwrite(const NodeTable *nt, int node, const char *vn) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode ||
+      k == NK_LocalVariableAndWriteNode || k == NK_LocalVariableOperatorWriteNode ||
+      k == NK_LocalVariableTargetNode) {
+    const char *wn = nt_str(nt, node, "name");
+    if (wn && sp_streq(wn, vn)) {
+      if (k != NK_LocalVariableWriteNode) return 1;
+      if (!fpi_is_proc_lit(nt, nt_ref(nt, node, "value"))) return 1;
+    }
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) {
+      if (nt_is_scope_owner_kind(nt_kind(nt, _ch))) continue;
+      if (fpi_has_nonproc_lwrite(nt, _ch, vn)) return 1;
+    } }
+  return 0;
+}
+/* Is a `&expr` block argument provably non-nil (so attaching a dummy block
+   for `block_given?` matches CRuby)? */
+static int fpi_blk_arg_nonnil(const NodeTable *nt, const int *par, int call_id, int ex) {
+  if (fpi_is_proc_lit(nt, ex)) return 1;
+  for (int d = 0; ex >= 0 && d < 8; d++) {
+    NodeKind k = nt_kind(nt, ex);
+    if (k == NK_ParenthesesNode) { ex = nt_ref(nt, ex, "body"); continue; }
+    if (k == NK_StatementsNode) {
+      int bn = 0; const int *bb = nt_arr(nt, ex, "body", &bn);
+      if (bn == 1) { ex = bb[0]; continue; }
+    }
+    break;
+  }
+  if (ex < 0 || nt_kind(nt, ex) != NK_LocalVariableReadNode || !par) return 0;
+  const char *vn = nt_str(nt, ex, "name");
+  if (!vn) return 0;
+  int owner = -1, dom = 0, cur = call_id;
+  for (int d = 0; cur >= 0 && par[cur] >= 0 && d < 256; d++) {
+    int p = par[cur];
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_StatementsNode) {
+      int bn = 0; const int *bb = nt_arr(nt, p, "body", &bn);
+      for (int i = 0; bb && i < bn && bb[i] != cur; i++) {
+        if (nt_kind(nt, bb[i]) == NK_LocalVariableWriteNode &&
+            sp_streq(nt_str(nt, bb[i], "name"), vn) &&
+            fpi_is_proc_lit(nt, nt_ref(nt, bb[i], "value")))
+          dom = 1;
+      }
+    }
+    if (nt_is_scope_owner_kind(pk) || pk == NK_BlockNode || pk == NK_LambdaNode || pk == NK_ProgramNode) {
+      owner = p; break;
+    }
+    cur = p;
+  }
+  if (!dom || owner < 0) return 0;
+  return !fpi_has_nonproc_lwrite(nt, owner, vn);
+}
 /* rewrite the module's initialize; 1 when it took */
-static int fpi_rewrite_init(NodeTable *nt, int def, int *need_blk) {
+static int fpi_rewrite_init(NodeTable *nt, int def, int allow_bg, int *need_blk) {
   int body = nt_ref(nt, def, "body");
   int sup = -1, nsup = 0, fwd = 0;
   fpi_supers(nt, body, &sup, &nsup, &fwd);
@@ -3752,6 +3857,9 @@ static int fpi_rewrite_init(NodeTable *nt, int def, int *need_blk) {
      the dummy empty block fpi_rewrite_new attaches to __spinel_init */
   if (fpi_has_yield(nt, body) || fpi_has_yield(nt, pn) || fpi_has_block_given(nt, pn)) return 0;
   int has_bg = fpi_has_block_given(nt, body);
+  /* Do not attach a dummy empty block when any Fiber.new call passes `&nil`
+     or no block, where CRuby sees block_given? == false. */
+  if (has_bg && !allow_bg) return 0;
   int an; const int *av = nt_call_args(nt, sup, &an);
   if (an > 1 || (an == 1 && nt_kind(nt, av[0]) != NK_KeywordHashNode)) return 0;
   long long line = nt_int(nt, sup, "node_line", 0);
@@ -3858,6 +3966,22 @@ int desugar_fiber_prepended_init(Compiler *c) {
       for (int j = 0; leaf && j < nm; j++) if (sp_streq(mods[j], leaf)) mcount[j]++;
     }
   }
+  int allow_bg = 1;
+  const int *par = nt_parents(nt);
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), "new")) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0) continue;
+    NodeKind rk = nt_kind(nt, recv);
+    if (!(rk == NK_ConstantReadNode || (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)) ||
+        !sp_streq(nt_str(nt, recv, "name"), "Fiber")) continue;
+    int blk = nt_ref(nt, id, "block");
+    if (blk < 0 || (nt_kind(nt, blk) == NK_BlockArgumentNode &&
+                    !fpi_blk_arg_nonnil(nt, par, id, nt_ref(nt, blk, "expression")))) {
+      allow_bg = 0;
+      break;
+    }
+  }
   int took = 0, need_blk = 0;
   for (int id = 0; id < n0; id++) {
     if (!class_def_is_module(nt, id)) continue;
@@ -3869,7 +3993,7 @@ int desugar_fiber_prepended_init(Compiler *c) {
     for (int i = 0; bb && i < bn; i++)
       if (nt_kind(nt, bb[i]) == NK_DefNode && nt_ref(nt, bb[i], "receiver") < 0 &&
           sp_streq(nt_str(nt, bb[i], "name"), "initialize"))
-        took |= fpi_rewrite_init(nt, bb[i], &need_blk);
+        took |= fpi_rewrite_init(nt, bb[i], allow_bg, &need_blk);
   }
   if (!took) return 0;
   for (int id = 0; id < n0; id++) {

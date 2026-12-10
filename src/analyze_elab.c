@@ -18705,13 +18705,46 @@ static int lr_hook_plain_extend(Compiler *c, int s, const char *param, int cls, 
    one ahead of every included hook), are answered; the ones after such a
    statement stay conditions, as do the guards of a hook a statement fires
    among other modules' (`include A, B`: B's hook runs first). */
-static void lr_hook_guard_fold_stmt(Compiler *c, int s, const char *param, int cls, LoadPoint p) {
+static void lr_hook_guard_fold_stmt(Compiler *c, int s, const char *param, int cls, int mod, LoadPoint p) {
   NodeTable *nt = (NodeTable *)c->nt;
   NodeKind k = nt_kind(nt, s);
   if (!nt_is_cond_kind(k)) return;
   int e = nt_ref(nt, s, "predicate");
   if (e < 0 || nt_kind(nt, e) != NK_CallNode || nt_ref(nt, e, "block") >= 0) return;
   const char *nm = nt_str(nt, e, "name");
+  /* `const_defined?(:LITERAL)` on self (the hook's own module, mod): the module
+     either declares the nested constant or not, decided here from the record.
+     Present, the predicate becomes the literal, which the walk reads as no
+     condition (nt_pred_const), so the mixin under the guard surely runs and is
+     spliced; absent as a nested class it is left a condition (the name may be a
+     non-class constant the record does not hold at this point), which drops the
+     mixin as CRuby's false does. Only a literal name, receiver self or implicit,
+     the default inherit. The guard ActiveSupport::Concern installs its class
+     methods behind: `base.extend ClassMethods if const_defined?(:ClassMethods)`
+     (the self-relative `self::ClassMethods` / `const_get` argument forms the
+     real hook uses are a separate constant-resolution limit, left as is). */
+  if (nm && sp_streq(nm, "const_defined?")) {
+    int cr = nt_ref(nt, e, "receiver");
+    if (cr >= 0 && nt_kind(nt, cr) != NK_SelfNode) return;
+    int cac; const int *cav = nt_call_args(nt, e, &cac);
+    if (!cav || cac < 1 || cac > 2 || (cac == 2 && nt_kind(nt, cav[1]) != NK_TrueNode)) return;
+    const char *cn = nt_kind(nt, cav[0]) == NK_SymbolNode ? nt_str(nt, cav[0], "value") :
+                     nt_kind(nt, cav[0]) == NK_StringNode ? nt_str(nt, cav[0], "content") : NULL;
+    if (!cn || mod < 0 || mod >= c->nclasses) return;
+    /* the module directly declares the name as a nested class/module: a class
+       enclosed by mod whose Ruby name's last segment is the constant. A
+       non-class constant, or one only an ancestor holds, is not read here and
+       leaves the condition, so its mixin is dropped as CRuby's false does. */
+    for (int k = 0; k < c->nclasses; k++) {
+      if (c->classes[k].enclosing_class != mod) continue;
+      const char *rn = class_ruby_name(c, k);
+      if (!rn) continue;
+      const char *leaf = strrchr(rn, ':');
+      leaf = leaf ? leaf + 1 : rn;
+      if (sp_streq(leaf, cn)) { nt_node_reset(nt, e, "TrueNode"); break; }
+    }
+    return;
+  }
   int pub = nm && sp_streq(nm, "public_method_defined?");
   if (!nm || (!pub && !sp_streq(nm, "method_defined?"))) return;
   int r = nt_ref(nt, e, "receiver");
@@ -18736,13 +18769,13 @@ static void lr_hook_guard_fold_stmt(Compiler *c, int s, const char *param, int c
   nt_node_reset(nt, e, ans ? "TrueNode" : "FalseNode");
 }
 
-static void lr_hook_guard_fold(Compiler *c, int body, const char *param, int cls, LoadPoint p) {
+static void lr_hook_guard_fold(Compiler *c, int body, const char *param, int cls, int mod, LoadPoint p) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n = 0, one = body;
   const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
   if (!st) { st = &one; n = body >= 0; }
   for (int i = 0; i < n; i++) {
-    lr_hook_guard_fold_stmt(c, st[i], param, cls, p);
+    lr_hook_guard_fold_stmt(c, st[i], param, cls, mod, p);
     /* (a statement that calls anything may have changed the class's table:
        the guards after it ask of a class the record does not show; an
        extend of modules whose extended hook is not live has not) */
@@ -19252,7 +19285,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   /* (the guards of a hook that follows a feature hook's body ask of a class
      that body has changed since p: left as conditions) */
   if (!feat && !r->feat.spliced && target_cls >= 0 && mv && mn == 1 && nt_kind(nt, mv[0]) != NK_SplatNode)
-    lr_hook_guard_fold(c, clone, param, target_cls, p);
+    lr_hook_guard_fold(c, clone, param, target_cls, v->mod, p);
   if (feat) {
     if (nt_kind(nt, clone) != NK_StatementsNode) {   /* (a lone expression: a list of it) */
       int l = lr_made(nt, clone, "StatementsNode");

@@ -16088,7 +16088,8 @@ static int param_supplied_anywhere(Compiler *c, Scope *sc, int pi) {
     int si = (int)(sc - c->scopes);
     const char *src_name = c->scopes[sc->ts_source - 1].name;
     for (int id = 0; id < c->ts_site_cap; id++)
-      if (c->ts_site[id] == si + 1 && psa_call_supplies(c, sc, pi, is_init, is_kw, 0, id, src_name)) return 1;
+      if (c->ts_site[id] == si + 1 &&
+          psa_call_supplies(c, &c->scopes[sc->ts_source - 1], pi, is_init, is_kw, 0, id, src_name)) return 1;   /* (the copy's shape, under the source's name) */
     return 0;
   }
   /* Not every call of the program: only one of these names can supply it,
@@ -16253,6 +16254,8 @@ int nil_param_read(Compiler *c, int node) {
 void seed_unsupplied_nil_defaults(Compiler *c) {
   for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
+    /* (a method every call of which went to a type clone: its default reaches no call) */
+    if (sc->ts_all_cloned) continue;
     /* A type clone's calls are all known (its sites): a `= nil` parameter
        none of them passes is nil, nothing else */
     if (sc->ts_source) {
@@ -18812,6 +18815,9 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
     int id = ids ? ids[k] : k;
     NodeKind ty_k = nt_kind(nt, id);
     if (ty_k == NK_NONE) continue;
+    /* (a call in a method whose every call binds a type clone of it: that
+       body no longer runs, so it types no parameter) */
+    { Scope *cs = comp_scope_of(c, id); if (cs && cs->ts_all_cloned) continue; }
     /* Rebind only widened inputs after backstops have boxed unbound params. */
     if (before && ty_k == NK_CallNode && !binding_inputs_changed(c, id, before)) continue;
     if (nt_is_super_kind(ty_k)) {

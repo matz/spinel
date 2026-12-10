@@ -32107,7 +32107,7 @@ static char *pf_init_versions(Compiler *c, int n0) {
    and the copy's value is the kept arms' type. The calls stay as written;
    only the method they bind changes. A call whose argument is poly or
    unknown keeps the method itself. */
-enum { TS_MAX_CLONES = 4, TS_MAX_BODY = 600 };
+enum { TS_MAX_CLONES = 6, TS_MAX_BODY = 600 };
 /* Does the subtree ask the local pn's class: `case pn` with a `when` naming
    a constant, or `pn.is_a?(K)` / `kind_of?` / `instance_of?` / `K === pn`? */
 static int ts_tests_class(const NodeTable *nt, int root, const char *pn, int *count) {
@@ -32161,6 +32161,17 @@ static TyKind ts_site_type(Compiler *c, int id, const Scope *s, int pi) {
     return TY_UNKNOWN;
   }
 }
+/* Does an `alias` give the method s another name a call may use? */
+static int ts_alias_names(Compiler *c, const Scope *s) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) {
+    int old_name = nt_ref(nt, id, "old_name");
+    const char *on = old_name >= 0 ? nt_str(nt, old_name, "unescaped") : NULL;
+    if (!on && old_name >= 0) on = nt_str(nt, old_name, "value");
+    if (!on || sp_streq(on, s->name)) return 1;
+  }
+  return 0;
+}
 int make_type_clones(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int made = 0, n0 = c->nscopes, nn = nt->count;
@@ -32176,6 +32187,15 @@ int make_type_clones(Compiler *c) {
         src->rest_idx >= 0 || src->kwrest_idx >= 0 || (src->blk_param && src->blk_param[0]) ||
         src->nparams < 1 || src->cs_synth)
       continue;
+    /* A method the runtime or a protocol calls by name (a sort's <=>, a hash
+       key's hash and eql?, ==, coerce, to_str, an operator, ...) is reached
+       where no call site of the program stands: it keeps its one body. */
+    if (!(isalpha((unsigned char)src->name[0]) || src->name[0] == '_') ||
+        is_object_hook_name(src->name) || method_name_implicitly_invoked(src->name))
+      continue;
+    static const char *const lifecycle[] = { "initialize", "method_missing", "respond_to_missing?", "inherited",
+                                             "included", "extended", "prepended", "method_added", NULL };
+    if (str_in(src->name, lifecycle)) continue;
     /* the parameter the body asks the class of, poly after the first round */
     int pi = -1;
     for (int p = 0; p < src->nparams && pi < 0; p++) {
@@ -32206,6 +32226,25 @@ int make_type_clones(Compiler *c) {
       }
       sites[nsites] = id; site_key[nsites++] = k;
     }
+    /* every call of s goes to a copy when none is left on s itself and no
+       dynamic call may name it (a send, a Method object, an alias) */
+    int left = 0;
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      if (id >= nn || left) break;
+      Scope *cs = comp_scope_of(c, id);
+      if (cs == src || (cs && !cs->reachable)) continue;   /* (a call in a method nothing names runs nowhere) */
+      CallPlan p = cplan_user(c, id);
+      if (p.mi != s) continue;
+      int q = 0;
+      while (q < nsites && sites[q] != id) q++;
+      if (q == nsites || site_key[q] >= nkeys) left = 1;
+    }
+    static const char *const dyn[] = { "send", "__send__", "public_send", "method", "public_method",
+                                       "instance_method", "public_instance_method", "singleton_method",
+                                       "define_method", "alias_method", NULL };
+    for (int r = 0; dyn[r] && !left; r++)
+      if (an_calls_named_first(c, dyn[r]) >= 0) left = 1;
+    if (!left && nkeys > 0 && !ts_alias_names(c, src)) src->ts_all_cloned = 1;
     for (int k = 0; k < nkeys; k++) {
       char tname[192];
       snprintf(tname, sizeof tname, "%s#ts%d", src->name, k);
@@ -51749,8 +51788,10 @@ static void an_phase_post_fixpoint(Compiler *c) {
       if (!p || p->rbs_seeded) continue;
       if (p->type == TY_UNKNOWN)
         slot_rule(c, p, TY_POLY, sc->pdefault[i], "a `= nil` default and no call site typing it: the parameter holds nil or a value, untyped");
-      else if (p->type == TY_SYMBOL || p->type == TY_BOOL || p->type == TY_RANGE ||
-               p->type == TY_FLOAT_RANGE || p->type == TY_STR_RANGE)
+      else if ((p->type == TY_SYMBOL || p->type == TY_BOOL || p->type == TY_RANGE ||
+                p->type == TY_FLOAT_RANGE || p->type == TY_STR_RANGE) &&
+               /* (a type clone none of whose calls leaves it out never holds the nil) */
+               !(sc->ts_source && !nil_default_maybe_taken(c, sc, i)))
         slot_rule(c, p, TY_POLY, sc->pdefault[i], "a `= nil` default on a Symbol, Bool or Range parameter, which has no nil of its own: boxed, untyped");
       /* a Time, Complex, Rational or Tms slot has no nil the readers
          check (its ty_traits row keeps null_is_nil 0): boxed, as a

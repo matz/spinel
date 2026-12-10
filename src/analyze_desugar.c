@@ -26013,12 +26013,17 @@ static int local_class_test(const Compiler *c, const NodeTable *nt, int pred, in
    settled type is decided for those two alone, as no Array: the other forms
    and classes are left to the run-time test for it, because an object's
    class may be an Array's subclass. */
-/* Can the local lv, of settled scalar type t, hold nil? An Integer or a
-   Float slot holds one only as an sp_oint / sp_ofloat (the flags
-   slot_is_oint reads); a Symbol, a Bool and a Range have no nil of their
-   own (a `= nil` default on one boxes it). A String can be NULL. */
-static int settled_scalar_never_nil(const LocalVar *lv, TyKind t) {
-  if (!lv) return 0;
+/* Is lv, of settled scalar type t, a value of exactly that class that
+   cannot be nil? Decided only in a type clone (make_type_clones), whose
+   every call passes its parameter one settled type, so its locals' types
+   follow from that and are not still moving as another method's may be
+   (a builtin's Integer under --int-overflow=promote, a slot the re-narrow
+   widens). An Integer or a
+   Float slot holds a nil only as an sp_oint / sp_ofloat (the flags
+   slot_is_oint reads); a Symbol and a Range have no nil of their own (a
+   `= nil` default on one boxes it). A String can be NULL. */
+static int settled_scalar_never_nil(const Scope *s, const LocalVar *lv, TyKind t) {
+  if (!s || !lv || !s->ts_source) return 0;
   switch (t) {
   case TY_INT: case TY_FLOAT:
     return !(lv->nullable_int || lv->box_nullable || lv->nil_passed || lv->or_written || lv->maybe_unset);
@@ -26029,10 +26034,10 @@ static int settled_scalar_never_nil(const LocalVar *lv, TyKind t) {
   }
 }
 
-static int settled_local_is_a(Compiler *c, const LocalVar *lv, TyKind t, const char *kn, int mod, int exact, int case_eq) {
+static int settled_local_is_a(Compiler *c, const Scope *s, const LocalVar *lv, TyKind t, const char *kn, int mod, int exact, int case_eq) {
   /* a scalar that cannot be nil is an instance of exactly its own class's
      chain (the modules the program mixes into it included) */
-  if (settled_scalar_never_nil(lv, t)) return ty_matches_class(c, t, kn, mod, exact);
+  if (settled_scalar_never_nil(s, lv, t)) return ty_matches_class(c, t, kn, mod, exact);
   /* a Class or Module value is no instance of a builtin value class (an
      Integer, a Float, a String, a Symbol, an Array, a Hash, nil's class):
      the arm of `other.is_a?(Integer)` a Class argument cannot take is
@@ -26085,7 +26090,7 @@ static int fold_case_when_classes(Compiler *c, int id, int *blocks) {
     if (!cv || nc <= 0) dead = 0;
     for (int j = 0; dead && j < nc; j++) {
       /* (`when nil` on a local that cannot hold nil: NilClass === v never holds) */
-      if (nt_kind(nt, cv[j]) == NK_NilNode && settled_scalar_never_nil(lv, t)) continue;
+      if (nt_kind(nt, cv[j]) == NK_NilNode && settled_scalar_never_nil(s, lv, t)) continue;
       if (nil_param) {
         /* (nil is NilClass, Object, Kernel and BasicObject alone) */
         const char *nk = nt_kind(nt, cv[j]) == NK_ConstantReadNode ? key_name(c, cv[j]) : NULL;
@@ -26101,7 +26106,7 @@ static int fold_case_when_classes(Compiler *c, int id, int *blocks) {
          autoload -- keeps its arm, as the read is CRuby's there) */
       if (!kn || !an_const_effect_runs_nothing(an_const_read_effect(c, cv[j])) || (kci < 0 && !is_builtin_class_name(kn) && !is_builtin_module_name(kn)) ||
           (kci >= 0 && call_target(c, wn, kci, "===", CT_CMETHOD, NULL) >= 0) ||
-          settled_local_is_a(c, lv, t, kn, kci, 0, 1) != 0) dead = 0;
+          settled_local_is_a(c, s, lv, t, kn, kci, 0, 1) != 0) dead = 0;
     }
     if (dead) ndrop++;
     else keep[nk++] = wn;
@@ -26233,7 +26238,7 @@ int fold_static_is_a(Compiler *c) {
     if (t == TY_UNKNOWN || t == TY_POLY || t == TY_POLY_ARRAY || t == TY_NIL || t == TY_VOID) continue;
     if (blocks < 0) blocks = merge_block_recorded(c);
     if (blocks) continue;
-    int ans = settled_local_is_a(c, lv, t, kn, kci, exact, case_eq);
+    int ans = settled_local_is_a(c, s, lv, t, kn, kci, exact, case_eq);
     if (ans < 0) continue;
     if (ary_test && ans == 0 && lv->type != TY_UNKNOWN) {
       if (nno == capno) no_ary = sp_xrealloc(no_ary, sizeof *no_ary * (size_t)(capno = capno ? capno * 2 : 16));

@@ -570,6 +570,11 @@ typedef struct {
      the calls passing one settled argument type bind instead (Compiler
      ts_site); 0 for none */
   int ts_source;
+  /* a method every call of which binds one of its type clones, and no
+     send or method reference may name (make_type_clones): its body no
+     longer runs, so its calls bind no parameter and its `= nil` default
+     seeds nothing */
+  int ts_all_cloned;
   /* the copy of a method an alias is (register_alias_methods: an
      ancestor's, or an initialize, the class's own too): a method of its
      class, not an inherited copy, and the name of the method it is the

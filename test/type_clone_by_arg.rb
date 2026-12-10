@@ -77,3 +77,31 @@ def picky(v)
   end
 end
 p picky(42), picky(41), picky("s")
+
+# random_number's shape: an Integer bound, a Float bound, none, and an
+# Integer or a Float Range, each its own copy (a Range's ends are locals
+# of the copy, decided there too)
+module SR
+  def self.number(n = nil)
+    case n
+    when Integer then SR.below(n)
+    when Float then n > 0.0 ? 0.375 * n : 0.375
+    when Range
+      first = n.begin
+      last = n.end
+      if first.is_a?(Integer)
+        span = last - first
+        span += 1 unless n.exclude_end?
+        span <= 0 ? 0.375 : first + SR.below(span)
+      else
+        lo = first.to_f
+        hi = last.to_f
+        lo + 0.375 * (hi - lo)
+      end
+    when nil then 0.375
+    else raise ArgumentError, "invalid argument - #{n}"
+    end
+  end
+  def self.below(n) = (n * 7919 + 13) % n
+end
+p SR.number(10), SR.number, SR.number(2.5), SR.number(5..7), SR.number(0.5..0.75), SR.number(3...3)

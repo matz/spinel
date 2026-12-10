@@ -268,9 +268,17 @@ static inline char *sp_str_alloc_raw(size_t total_with_null) {
   return s;
 }
 
+static inline uint32_t sp_str_hdr_size_load(const sp_str_hdr *h) {
+#ifdef SP_THREADS
+  return SP_ATOMIC_LOAD(&h->size, __ATOMIC_RELAXED);
+#else
+  return h->size;
+#endif
+}
+
 static inline int sp_str_is_binary(const char *s) {
   if (!s || !sp_str_has_hdr(s)) return 0;
-  return (((const sp_str_hdr *)(s - 1)) - 1)->size & SP_STR_SIZE_BINARY ? 1 : 0;
+  return sp_str_hdr_size_load(((const sp_str_hdr *)(s - 1)) - 1) & SP_STR_SIZE_BINARY ? 1 : 0;
 }
 static inline void sp_str_mark_binary(char *s) {
   if (!s || !sp_str_has_hdr(s)) return;
@@ -282,7 +290,7 @@ static inline void sp_str_mark_binary(char *s) {
 static inline uint32_t sp_str_fixed_width_flags(const char *s, size_t *out) {
   if (s && sp_str_has_hdr(s)) {
     const sp_str_hdr *h = ((const sp_str_hdr *)(s - 1)) - 1;
-    uint32_t flags = h->size & (SP_STR_SIZE_BINARY | SP_STR_SIZE_ASCII7);
+    uint32_t flags = sp_str_hdr_size_load(h) & (SP_STR_SIZE_BINARY | SP_STR_SIZE_ASCII7);
     if (flags && h->len != SP_STR_LEN_UNSET) {
       *out = h->len;
       return flags;
@@ -307,18 +315,22 @@ static inline const char *sp_str_as_text(const char *s) {
 }
 static inline int sp_str_is_ascii7(const char *s) {
   if (!s || !sp_str_has_hdr(s)) return 0;
-  return (((const sp_str_hdr *)(s - 1)) - 1)->size & SP_STR_SIZE_ASCII7 ? 1 : 0;
+  return sp_str_hdr_size_load(((const sp_str_hdr *)(s - 1)) - 1) & SP_STR_SIZE_ASCII7 ? 1 : 0;
 }
 static inline void sp_str_mark_ascii7(const char *s) {
   if (!s || !sp_str_has_hdr(s)) return;
   sp_str_hdr *h = ((sp_str_hdr *)(s - 1)) - 1;
-  if (h->size & SP_STR_SIZE_ASCII7) return;
+  if (sp_str_hdr_size_load(h) & SP_STR_SIZE_ASCII7) return;
   /* a frozen literal's header is read-only (fzl_emit_defs): a 7-bit one has
      the bit from the start. Non-ASCII literals are left unmarked. The test, the
      marker and the link sp_String_of_literal reads, also passes over a
      frozen slab String whose stale link is odd: that one is walked again. */
   if (((const unsigned char *)s)[-1] == 0xf1 && ((uintptr_t)h->next & 1)) return;
+#ifdef SP_THREADS
+  SP_ATOMIC_FETCH_OR(&h->size, SP_STR_SIZE_ASCII7, __ATOMIC_RELAXED);
+#else
   h->size |= SP_STR_SIZE_ASCII7;
+#endif
 }
 
 static inline size_t sp_str_byte_len(const char *s) {

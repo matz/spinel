@@ -70,7 +70,7 @@ static inline void sp_fd_publish(sp_String *s){
   sp_str_lcache_drop(s->data);
 }
 static inline int sp_fd_is_ascii7(const sp_String *s){
-  return (((const sp_str_hdr *)sp_fd_base(s->data))->size & SP_STR_SIZE_ASCII7) != 0;
+  return (sp_str_hdr_size_load((const sp_str_hdr *)sp_fd_base(s->data)) & SP_STR_SIZE_ASCII7) != 0;
 }
 static inline void sp_fd_mark_ascii7(sp_String *s){
   ((sp_str_hdr *)sp_fd_base(s->data))->size |= SP_STR_SIZE_ASCII7;

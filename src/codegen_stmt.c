@@ -19532,7 +19532,21 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
             char src[32]; snprintf(src, sizeof src, "_t%d", tval);
             char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);
             emit_boxed_writer_arms_h(c, base, nm, objp, src, at_eff, at_eff_h, argv[0], tv, tval, 0, 0, -1, b);
-            buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", nm, tv);
+            /* A builtin's setter of the name (Hash#default=) on any other
+               receiver: the call as it is written without the user's
+               writers, on the receiver and value already taken. The value
+               is bound only as the type it was taken as. */
+            Repr avr = repr_of(c, argv[0]);
+            if (an == 1 && !nil_rhs && !unk_rhs && at_eff == avr.as_ty && at_eff_h == (avr.strbuf_src == RS_HANDLE) &&
+                ty_poly_face_owners(nm, 1, 0, 1, 1)) {
+              buf_puts(b, " default: {\n");
+              int vb = view_bind(recv, "_t%d", tv);
+              view_bind(argv[0], "_t%d", tval);
+              emit_effect_stmt(c, id, b, indent + 1);   /* (its temps inside the arm) */
+              view_unbind(vb);
+              emit_indent(b, indent); buf_puts(b, "break; }");
+            }
+            else buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", nm, tv);
             buf_puts(b, " } }\n");
             return 1;
           }

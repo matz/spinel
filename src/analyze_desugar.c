@@ -22328,12 +22328,10 @@ static int cdef_may_bind(const NodeTable *nt, int id, const char *nm, int own, i
   { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (cdef_may_bind(nt, _ch, nm, own, cm)) return 1; }
   return 0;
 }
-static void cdef_add(CondDef x, CondDef **v, int *n) {
-  CondDef *g = realloc(*v, sizeof(CondDef) * (size_t)(*n + 1));
-  if (!g) return;
-  *v = g;
+static void cdef_add(CondDef x, CondDef **v, int *n, int *cap) {
+  SP_VEC_ENSURE(*v, *cap, *n + 1, 16);
   x.path = sp_xstrdup(x.path);
-  g[(*n)++] = x;
+  (*v)[(*n)++] = x;
 }
 /* Does class node id reopen a builtin class or module (`class Array`, no
    superclass)? */
@@ -22345,23 +22343,24 @@ static int cdef_builtin_class(const Compiler *c, int id) {
 }
 /* The paths of the classes a top-level body opened under no condition so
    far in cdef_walk's order (a reopening under one after it finds the class
-   there either way); reset by desugar_conditional_defs */
-static char **cdef_opens;
-static int cdef_nopens, cdef_copens;
-static ANameHash cdef_opens_set;   /* (the paths as a hashed set: a list scanned per class header grew as the headers squared) */
-static int cdef_opened_before(const char *path) { return anh_has(&cdef_opens_set, path); }
-static void cdef_note_open(const char *path) {
-  if (cdef_opened_before(path)) return;
-  SP_VEC_ENSURE(cdef_opens, cdef_copens, cdef_nopens + 1, 64);
-  cdef_opens[cdef_nopens] = sp_xstrdup(path);
-  anh_add(&cdef_opens_set, cdef_opens[cdef_nopens++]);
+   there either way). */
+typedef struct {
+  char **v;
+  int n, cap;
+  ANameHash set;   /* (the paths as a hashed set: a list scanned per class header grew as the headers squared) */
+} CdefOpens;
+static int cdef_opened_before(const CdefOpens *o, const char *path) { return anh_has(&o->set, path); }
+static void cdef_note_open(CdefOpens *o, const char *path) {
+  if (cdef_opened_before(o, path)) return;
+  SP_VEC_ENSURE(o->v, o->cap, o->n + 1, 64);
+  o->v[o->n] = sp_xstrdup(path);
+  anh_add(&o->set, o->v[o->n++]);
 }
-static void cdef_opens_free(void) {
-  anh_free(&cdef_opens_set);
-  memset(&cdef_opens_set, 0, sizeof cdef_opens_set);
-  for (int i = 0; i < cdef_nopens; i++) free(cdef_opens[i]);
-  free(cdef_opens);
-  cdef_opens = NULL; cdef_nopens = cdef_copens = 0;
+static void cdef_opens_free(CdefOpens *o) {
+  anh_free(&o->set);
+  for (int i = 0; i < o->n; i++) free(o->v[i]);
+  free(o->v);
+  memset(o, 0, sizeof *o);
 }
 /* The steps of cdef_walk, queued in the order the walk takes them: walk a
    node with its CondDef, add one (cdef_add), or free the path buffer a
@@ -22374,7 +22373,7 @@ static void cdef_q(CdefQ *q, int op, int id, CondDef x) {
   if (q->n == q->cap) { q->cap = q->cap ? q->cap * 2 : 16; q->s = sp_xrealloc(q->s, sizeof *q->s * (size_t)q->cap); }
   q->s[q->n++] = (CdefStep){ op, id, x };
 }
-static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefQ *q) {
+static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefOpens *opens, int mark_reopen, CdefQ *q) {
   NodeKind k = nt_kind(nt, id);
   char *own = NULL;
   switch (k) {
@@ -22426,9 +22425,9 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefQ
     /* (not Object, Kernel or BasicObject: a def there is a top-level
        name's version, which the record holds under its condition already) */
     const char *ck = class_def_key(c, id);
-    int keep = x.cls == -1 && x.here && (cdef_builtin_class(c, id) || (cdef_opened_before(p) && !(ck && is_object_base_name(ck))));
-    if (keep) nt_node_set_int(nt, id, "cond_reopen", 1);
-    if (x.cls == -1 && !x.cond) cdef_note_open(p);
+    int keep = x.cls == -1 && x.here && (cdef_builtin_class(c, id) || (cdef_opened_before(opens, p) && !(ck && is_object_base_name(ck))));
+    if (keep && mark_reopen) nt_node_set_int(nt, id, "cond_reopen", 1);
+    if (x.cls == -1 && !x.cond) cdef_note_open(opens, p);
     x.path = p; x.cls = id; x.cm = 0; x.top = -1; x.here = keep;
     cdef_q(q, CDEF_WALK, nt_ref(nt, id, "body"), x);
     break;
@@ -22472,15 +22471,15 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefQ
 }
 /* The walk uses its own stack: an elsif ladder nests one level per arm,
    and a C frame per level overflowed the stack. */
-static void cdef_walk(const Compiler *c, NodeTable *nt, int root, CondDef x0, CondDef **v, int *n) {
+static void cdef_walk(const Compiler *c, NodeTable *nt, int root, CondDef x0, CdefOpens *opens, int mark_reopen, CondDef **v, int *n, int *cap) {
   CdefQ q = { 0 };
   CdefStep *st = NULL; int sn = 0, sc = 0;
   for (CdefStep it = { CDEF_WALK, root, x0 };;) {
-    if (it.op == CDEF_ADD) cdef_add(it.x, v, n);
+    if (it.op == CDEF_ADD) cdef_add(it.x, v, n, cap);
     else if (it.op == CDEF_FREE) free((char *)it.x.path);
     else {
       int base = q.n;
-      cdef_step(c, nt, it.id, it.x, &q);
+      cdef_step(c, nt, it.id, it.x, opens, mark_reopen, &q);
       for (int i = q.n - 1; i >= base; i--) {
         if (sn == sc) { sc = sc ? sc * 2 : 64; st = sp_xrealloc(st, sizeof *st * (size_t)sc); }
         st[sn++] = q.s[i];
@@ -22491,6 +22490,20 @@ static void cdef_walk(const Compiler *c, NodeTable *nt, int root, CondDef x0, Co
     it = st[--sn];
   }
   free(q.s); free(st);
+}
+static void cdef_collect(const Compiler *c, NodeTable *nt, int mark_reopen, CondDef **v, int *n) {
+  CdefOpens opens = { 0 };
+  int cap = 0;
+  *v = NULL;
+  *n = 0;
+  for (int r = 0; r < nt_nroots(nt); r++)   /* each file's top level */
+    cdef_walk(c, nt, prog_root_stmts(c, r), (CondDef){ -1, -1, -1, -1, 0, 0, -1, "", "", 0, -1, -1, -1 },
+              &opens, mark_reopen, v, n, &cap);
+  cdef_opens_free(&opens);
+}
+static void cdef_free_vec(CondDef *v, int n) {
+  for (int i = 0; i < n; i++) free((char *)v[i].path);
+  free(v);
 }
 static int cdef_arity(const NodeTable *nt, int def) {
   int pn = nt_ref(nt, def, "parameters"), rn = 0, on = 0, sn = 0, kn = 0;
@@ -23194,15 +23207,13 @@ int desugar_concat_builtin_version(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   CondDef *v = NULL;
   int n = 0, like = -1;
-  for (int r = 0; r < nt_nroots(nt); r++)
-    cdef_walk(c, nt, prog_root_stmts(c, r), (CondDef){ -1, -1, -1, -1, 0, 0, -1, "", "", 0, -1, -1, -1 }, &v, &n);
+  cdef_collect(c, nt, 0, &v, &n);
   for (int i = 0; i < n; i++) {
     if (v[i].def >= 0 && !v[i].cm && sp_streq(v[i].path, "/Array") &&
         nt_ref(nt, v[i].cls, "superclass") < 0 && sp_streq(nt_str(nt, v[i].def, "name"), "concat"))
       like = v[i].def;
-    free((char *)v[i].path);
   }
-  free(v);
+  cdef_free_vec(v, n);
   if (like < 0) return 0;
   int call = disp_forward_call(nt, "concat", -1, 0);
   nt_node_set_ref(nt, call, "receiver", nt_new_node(nt, "SelfNode"));
@@ -23302,6 +23313,7 @@ static int ccm_n, ccm_cap;
    refuse_cond_core_mixins, which needs the class records. */
 static void cdef_refuse_no_use(Compiler *c, NodeTable *nt, const CondDef *v, int n) {
   char msg[512];
+  ccm_n = 0;
   for (int i = 0; i < n; i++) {
     if (!v[i].here || v[i].cls < 0) continue;
     const char *dn = v[i].def >= 0 ? nt_str(nt, v[i].def, "name") : NULL;
@@ -23363,8 +23375,8 @@ void refuse_cond_core_mixins(Compiler *c) {
 }
 /* The implicit-conversion hooks (to_a, to_ary, to_str, to_hash, to_proc)
    the program defines in a reopened builtin class or module, as pairs of
-   the class's name and the hook's, noted by desugar_conditional_defs for
-   refuse_conv_hook_sites */
+   the class's name and the hook's, noted by analyze_cond_reopens_and_hooks
+   for refuse_conv_hook_sites */
 static const char *const conv_hooks[] = { "to_a", "to_ary", "to_str", "to_hash", "to_proc", NULL };
 static char (*chk_pairs)[2][32];
 static int chk_n, chk_cap;
@@ -23666,17 +23678,27 @@ void refuse_conv_hook_sites(Compiler *c) {
   }
   refuse_to_str_takers(c);
 }
+/* Non-dispatcher metadata gathered over conditional class reopenings and
+   conversion hooks before conditional-def lowering: stamps `cond_reopen` for
+   the load record (elab_child), refuses conditional builtin `to_ary` defs,
+   collects conditional core mixins for refuse_cond_core_mixins, and records
+   redefined conversion hooks for refuse_conv_hook_sites. */
+void analyze_cond_reopens_and_hooks(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  CondDef *v = NULL;
+  int n = 0;
+  cdef_collect(c, nt, 1, &v, &n);
+  cdef_refuse_no_use(c, nt, v, n);
+  cdef_note_conv_hooks(c, nt, v, n);
+  cdef_free_vec(v, n);
+}
 int desugar_conditional_defs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   CondDef *v = NULL;
   int n = 0, serial = 0, groups = 0;
   char **lone = NULL;   /* the names a single def under a run-time condition defines */
   int nlone = 0;
-  for (int r = 0; r < nt_nroots(nt); r++)   /* each file's top level */
-    cdef_walk(c, nt, prog_root_stmts(c, r), (CondDef){ -1, -1, -1, -1, 0, 0, -1, "", "", 0, -1, -1, -1 }, &v, &n);
-  cdef_opens_free();
-  cdef_refuse_no_use(c, nt, v, n);
-  cdef_note_conv_hooks(c, nt, v, n);
+  cdef_collect(c, nt, 0, &v, &n);
   CondDef *g = sp_xmalloc(sizeof(CondDef) * (size_t)(n > 0 ? n : 1));
   int *gi = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
   for (int i = 0; i < n; i++) {
@@ -23830,8 +23852,7 @@ int desugar_conditional_defs(Compiler *c) {
     serial += ng;
     free(base);
   }
-  for (int i = 0; i < n; i++) free((char *)v[i].path);
-  free(v);
+  cdef_free_vec(v, n);
   free(g);
   free(gi);
   if (nlone) cdef_refuse_reflection(nt, (const char *const *)lone, nlone);

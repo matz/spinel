@@ -19,9 +19,9 @@ p K.find
 module M2; Y = :m2; end
 class Base2; Y = :base2; end
 class K2 < Base2
-  def self.find = K2.const_get(:Y)
+  def self.find_sent = K2.const_get(:Y)
 end
 def wrap2(m) = K2.send(m)
-p wrap2(:find)
+p wrap2(:find_sent)
 class K2; include M2; end
-p K2.find
+p K2.find_sent

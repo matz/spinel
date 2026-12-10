@@ -469,10 +469,12 @@ sp_File *sp_io_fdopen_sock(int fd, const char *kind) {
 /* A use parked in an accept (sp_sock_accept) is counted here too, beside its
    use: it reads the descriptor's number alone, never the stream, so a
    #reopen need not wait for it, as CRuby's does not: the accept then fails
-   on what the number holds. */
-#define SP_IO_PARKED_ONE 0x10000u
-#define SP_IO_PARKED_MASK 0x1fff0000u
-#define SP_IO_USE_MASK 0xffffu
+   on what the number holds. The count stops short of its field's top, so
+   it never carries into the flags: an accept past it parks as a plain use,
+   which a #reopen waits for. */
+#define SP_IO_PARKED_ONE 0x80000u
+#define SP_IO_PARKED_MASK 0x1ff80000u
+#define SP_IO_USE_MASK 0x7ffffu
 /* The uses word, once no #reopen is changing the mode of the open handle's
    stream (sp_File_reopen holds it for the freopen, which may free the
    stream): a use or a close waits that out, and takes whichever stream it
@@ -3824,10 +3826,14 @@ sp_File *sp_sock_accept(sp_File *f) {SP_GC_ROOT(f);
   /* the one use that spans a park: another acceptor can take the pending
      connection first, and the accept then waits for the next one, a wait
      the close cancels */
-  int afd = fileno(sp_io_use(f));
-  SP_ATOMIC_ADD_FETCH(&f->uses, SP_IO_PARKED_ONE, __ATOMIC_ACQ_REL);
+  int afd = fileno(sp_io_use(f)), parked = 0;
+  for (unsigned int u = SP_ATOMIC_LOAD(&f->uses, __ATOMIC_RELAXED);
+       (u & SP_IO_PARKED_MASK) != SP_IO_PARKED_MASK;)
+    if (SP_ATOMIC_CAS(&f->uses, &u, u + SP_IO_PARKED_ONE, 1, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) { parked = 1; break; }
   int fd = sp_net_accept_unless(afd, &f->closed);
-  { int e = errno; SP_ATOMIC_SUB_FETCH(&f->uses, SP_IO_PARKED_ONE, __ATOMIC_ACQ_REL); sp_io_unuse(f); errno = e; }
+  { int e = errno;
+    if (parked) SP_ATOMIC_SUB_FETCH(&f->uses, SP_IO_PARKED_ONE, __ATOMIC_ACQ_REL);
+    sp_io_unuse(f); errno = e; }
   if (fd < 0 && SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) sp_raise_cls("IOError", "stream closed in another thread");
   if (fd < 0) sp_sock_raise_errno("accept(2)");
   return sp_io_fdopen_sock(fd, sp_sock_accepted_kind(f));

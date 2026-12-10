@@ -1,0 +1,17 @@
+nil
+"outer"
+"mine"
+"caller's"
+"default"
+"caller's"
+nil
+"caller's"
+"boom"
+"caller's"
+["kw", "kw"]
+[1, nil]
+"caller's"
+[[1, "one\n"], [2, "one\n"]]
+"caller's"
+[nil, "nested"]
+"s\n"

@@ -14516,6 +14516,7 @@ static int tilde_reads_lastline(Compiler *c, int id) {
   nt_call_args(nt, id, &argc);
   return argc == 0 && infer_type(c, recv) == TY_REGEX;
 }
+int ll_is_frame_local(const NodeTable *nt, int node);
 int comp_frame_reads_lastline(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   Scope *frame = comp_scope_of(c, node);
@@ -14525,6 +14526,9 @@ int comp_frame_reads_lastline(Compiler *c, int node) {
   }
   for (int id = an_calls_named_first(c, "~"); id >= 0; id = an_calls_named_next(id))
     if (comp_scope_of(c, id) == frame && tilde_reads_lastline(c, id)) return 1;
+  /* (a method's own $_, desugar_lastline_frame_local) */
+  NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r)
+    if (ll_is_frame_local(nt, r) && comp_scope_of(c, r) == frame) return 1;
   return 0;
 }
 /* Does the program read $_ anywhere: by name, or by a ~ on a Regexp? */
@@ -14536,6 +14540,8 @@ int comp_reads_lastline(Compiler *c) {
   }
   for (int id = an_calls_named_first(c, "~"); id >= 0; id = an_calls_named_next(id))
     if (tilde_reads_lastline(c, id)) return 1;
+  NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r)
+    if (ll_is_frame_local(nt, r)) return 1;
   return 0;
 }
 static int lastline_setter_recv(Compiler *c, int id, int recv, const char *name) {
@@ -14666,26 +14672,49 @@ int desugar_gets_sets_lastline(Compiler *c) {
 }
 
 /* $_ is a method frame's own, as CRuby keeps it in the frame: a method's
-   gets sets its $_ and not its caller's, and a method starts with none.
-   $_ is one global here, so a method that reads or writes it (by name, or
-   by a ~ on a Regexp) saves its caller's, starts at nil, and puts the
-   caller's back as it leaves, by an exception too:
-     def m; __ll = $_; $_ = nil; begin <body> ensure $_ = __ll end; end
-   The def is marked (lastline_frame), so it is wrapped once. */
+   gets sets its $_ and not its caller's, a method starts with none, and its
+   blocks share its $_ (a caller's block run by yield sees the caller's). Each
+   method that names $_ (or $LAST_READ_LINE), or reads it through a ~ on a
+   Regexp, has it as a local of its own, __ll_<def>, which its blocks reach
+   as they reach its other locals:
+     def m; $_ = gets; [1].each { p $_ }; ~re; end
+       -> def m; __ll = gets; [1].each { p __ll }; re =~ __ll; end
+   A parameter default that names $_ writes the method's too: it is moved
+   into the method (desugar_param_default_assigns_local_at). The top level
+   keeps the global. Each rewritten node is a new one, so a node is
+   rewritten once; the gets rewrite's ($_ = gets) is met on the next round,
+   and the frame still reads $_ for it and for the refusal through the
+   local's reads (comp_frame_reads_lastline). */
 static int ll_names_lastline(const NodeTable *nt, int g) {
   const char *gn = nt_str(nt, g, "name");
   return gn && (sp_streq(gn, "$_") || sp_streq(gn, "$LAST_READ_LINE"));
 }
-static Scope *ll_method_frame(Compiler *c, int node) {
-  Scope *s = comp_scope_of(c, node);
-  if (!s || s->def_node < 0 || nt_kind(c->nt, s->def_node) != NK_DefNode) return NULL;
-  return s;
+int ll_is_frame_local(const NodeTable *nt, int node) {
+  const char *n = nt_str(nt, node, "name");
+  return n && strncmp(n, "__ll_", 5) == 0;
+}
+/* The method whose $_ node is: the def it is in, *depth the blocks between,
+   or -1 at the top level or in a class body. *in_params: the node is in the
+   def's parameters (a default) */
+static int ll_enclosing_def(const NodeTable *nt, const int *parent, int node, int *depth, int *in_params) {
+  *depth = 0; *in_params = 0;
+  for (int p = parent[node]; p >= 0; p = parent[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode) return p;
+    if (k == NK_ParametersNode) *in_params = 1;
+    if (k == NK_BlockNode || k == NK_LambdaNode) { (*depth)++; *in_params = 0; }
+    else if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_ProgramNode) return -1;
+  }
+  return -1;
+}
+static int rd_params(const NodeTable *nt, int def, int *out, int cap);
+static int ll_cmp_desc(const void *a, const void *b) {
+  int x = *(const int *)a, y = *(const int *)b;
+  return (x < y) - (x > y);
 }
 int desugar_lastline_frame_local(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0, n0 = nt->count, nd = 0, cap = 0, *defs = NULL;
-  /* the nodes that read or write $_: by name, or a ~ on a Regexp */
-  int nr = 0, rcap = 0, *reads = NULL;
+  int changed = 0, n0 = nt->count, nr = 0, rcap = 0, *reads = NULL;
   static const NodeKind kinds[] = { NK_GlobalVariableReadNode, NK_GlobalVariableWriteNode };
   for (int ki = 0; ki < 2; ki++) {
     int ng = 0; const int *gs = nt_nodes_of_kind(nt, kinds[ki], &ng);
@@ -14700,63 +14729,81 @@ int desugar_lastline_frame_local(Compiler *c) {
       if (nr == rcap) { rcap = rcap ? rcap * 2 : 8; reads = sp_xrealloc(reads, sizeof(int) * (size_t)rcap); }
       reads[nr++] = id;
     }
-  for (int i = 0; i < nr; i++) {
-    Scope *fr = ll_method_frame(c, reads[i]);
-    if (!fr || !fr->reachable || nt_int(nt, fr->def_node, "lastline_frame", 0)) continue;
-    int seen = 0;
-    for (int k = 0; k < nd && !seen; k++) seen = defs[k] == fr->def_node;
-    if (seen) continue;
-    if (nd == cap) { cap = cap ? cap * 2 : 8; defs = sp_xrealloc(defs, sizeof(int) * (size_t)cap); }
-    defs[nd++] = fr->def_node;
+  /* a child before its parent (the parser numbers a node before its
+     children): `$_ = $_`'s read is in the write the new one copies */
+  qsort(reads, (size_t)nr, sizeof(int), ll_cmp_desc);
+  int *parent = nr ? an_parent_map(nt) : NULL;
+  /* the methods whose parameter defaults name $_ (below) */
+  int ns = 0, *pdefs = nr ? sp_xrealloc(NULL, sizeof(int) * (size_t)nr) : NULL;
+  for (int i = 0; parent && i < nr; i++) {
+    int depth, inp, d = parent[reads[i]] >= 0 ? ll_enclosing_def(nt, parent, reads[i], &depth, &inp) : -1;
+    if (d >= 0 && inp) pdefs[ns++] = d;
   }
-  free(reads);
-  for (int k = 0; k < nd; k++) {
-    int d = defs[k], body = nt_ref(nt, d, "body");
-    if (body < 0) continue;
-    Scope *fr = ll_method_frame(c, body);
-    if (!fr || fr->def_node != d) continue;
-    char sav[64]; snprintf(sav, sizeof sav, "__ll_%s", comp_node_tag(c, d));
-    scope_local_intern(fr, sav);
-    int base = nt->count;
-    /* __ll = $_ */
-    int gr = fwd_new_node_like(nt, d, "GlobalVariableReadNode"), ws = fwd_new_node_like(nt, d, "LocalVariableWriteNode");
-    nt_node_set_str(nt, gr, "name", "$_");
-    nt_node_set_str(nt, ws, "name", sav);
-    nt_node_set_ref(nt, ws, "value", gr);
-    /* $_ = nil */
-    int nl = fwd_new_node_like(nt, d, "NilNode"), wn = fwd_new_node_like(nt, d, "GlobalVariableWriteNode");
-    nt_node_set_str(nt, wn, "name", "$_");
-    nt_node_set_ref(nt, wn, "value", nl);
-    /* ensure $_ = __ll */
-    int lr = fwd_new_node_like(nt, d, "LocalVariableReadNode"), wr = fwd_new_node_like(nt, d, "GlobalVariableWriteNode");
-    nt_node_set_str(nt, lr, "name", sav);
-    nt_node_set_str(nt, wr, "name", "$_");
-    nt_node_set_ref(nt, wr, "value", lr);
-    int est = fwd_new_node_like(nt, d, "StatementsNode"), ens = fwd_new_node_like(nt, d, "EnsureNode");
-    nt_node_set_arr(nt, est, "body", &wr, 1);
-    nt_node_set_ref(nt, ens, "statements", est);
-    /* begin <body> ensure ... end: the body as it was, a StatementsNode or
-       the BeginNode of a def with its own rescue or ensure */
-    int inner = body;
-    if (nt_kind(nt, body) != NK_StatementsNode) {
-      inner = fwd_new_node_like(nt, d, "StatementsNode");
-      nt_node_set_arr(nt, inner, "body", &body, 1);
+  for (int i = 0; parent && i < nr; i++) {
+    int g = reads[i], depth = 0, inp = 0;
+    if (parent[g] < 0) continue;
+    int d = ll_enclosing_def(nt, parent, g, &depth, &inp);
+    if (d < 0) continue;
+    Scope *fr = NULL;
+    for (int si = 0; si < c->nscopes && !fr; si++)
+      if (c->scopes[si].def_node == d) fr = &c->scopes[si];
+    if (!fr || !fr->reachable) continue;
+    char loc[64]; snprintf(loc, sizeof loc, "__ll_%s", comp_node_tag(c, d));
+    scope_local_intern(fr, loc);
+    int mark = nt->count, with;
+    if (nt_kind(nt, g) == NK_CallNode) {
+      /* ~re -> re =~ __ll */
+      int lr = fwd_new_node_like(nt, g, "LocalVariableReadNode");
+      nt_node_set_str(nt, lr, "name", loc);
+      nt_node_set_int(nt, lr, "depth", depth);
+      int ar[1] = { lr }, args = fwd_new_node_like(nt, g, "ArgumentsNode");
+      nt_node_set_arr(nt, args, "arguments", ar, 1);
+      with = fwd_new_node_like(nt, g, "CallNode");
+      nt_node_set_str(nt, with, "name", "=~");
+      nt_node_set_ref(nt, with, "receiver", nt_ref(nt, g, "receiver"));
+      nt_node_set_ref(nt, with, "arguments", args);
+      nt_node_set_ref(nt, with, "block", -1);
+    } else if (nt_kind(nt, g) == NK_GlobalVariableReadNode) {
+      with = fwd_new_node_like(nt, g, "LocalVariableReadNode");
+      nt_node_set_str(nt, with, "name", loc);
+      nt_node_set_int(nt, with, "depth", depth);
+    } else {
+      with = fwd_new_node_like(nt, g, "LocalVariableWriteNode");
+      nt_node_set_str(nt, with, "name", loc);
+      nt_node_set_int(nt, with, "depth", depth);
+      nt_node_set_ref(nt, with, "value", nt_ref(nt, g, "value"));
     }
-    int beg = fwd_new_node_like(nt, d, "BeginNode");
-    nt_node_set_ref(nt, beg, "statements", inner);
-    nt_node_set_ref(nt, beg, "rescue_clause", -1);
-    nt_node_set_ref(nt, beg, "else_clause", -1);
-    nt_node_set_ref(nt, beg, "ensure_clause", ens);
-    int outer = fwd_new_node_like(nt, d, "StatementsNode");
-    int all[3] = { ws, wn, beg };
-    nt_node_set_arr(nt, outer, "body", all, 3);
-    nt_node_set_ref(nt, d, "body", outer);
-    nt_node_set_int(nt, d, "lastline_frame", 1);
-    comp_stamp_new_scope(c, base, fr->idx);
-    { fr->body = outer; comp_touch_scope(fr->idx); }
+    nt_replace_child(nt, parent[g], g, with);
+    comp_stamp_scope_from(c, mark, g);
     changed = 1;
   }
-  free(defs);
+  /* A default runs at the call site, so one that now writes the method's
+     local is moved into the method (desugar_param_default_assigns_local_at,
+     the lowering's own form, which ran before the local existed) */
+  for (int k = 0; k < ns; k++) {
+    int d = pdefs[k], dup = 0;
+    for (int j = 0; j < k && !dup; j++) dup = pdefs[j] == d;
+    Scope *fr = NULL;
+    for (int si = 0; si < c->nscopes && !fr; si++)
+      if (c->scopes[si].def_node == d) fr = &c->scopes[si];
+    if (dup || !fr) continue;
+    int base = nt->count;
+    if (!desugar_param_default_assigns_local_at(c, NULL, d)) continue;
+    /* (the scope's record of each default follows the parameter's new one) */
+    int ps[256], np = rd_params(nt, d, ps, 256);
+    for (int j = 0; j < np; j++) {
+      const char *pn = nt_str(nt, ps[j], "name");
+      for (int q = 0; pn && q < fr->nparams; q++)
+        if (fr->pnames[q] && sp_streq(fr->pnames[q], pn) && fr->pdefault[q] >= 0) fr->pdefault[q] = nt_ref(nt, ps[j], "value");
+    }
+    comp_stamp_new_scope(c, base, fr->idx);
+    fr->body = nt_ref(nt, d, "body");
+    comp_touch_scope(fr->idx);
+    changed = 1;
+  }
+  free(pdefs);
+  free(parent);
+  free(reads);
   return changed;
 }
 

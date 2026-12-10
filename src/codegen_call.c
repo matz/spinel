@@ -30783,18 +30783,11 @@ static int emit_operands_before_unbound(Compiler *c, int id, const int *operand,
   return 1;
 }
 
-/* A fresh String is held in the form its emitter produces. The store
-   applies the handle demand when it consumes the value. */
-static int operand_fresh_str(Compiler *c, int node) {
-  (void)c; (void)node;
-  return 0;
-}
 /* One operand of emit_operands_in_order rendered into `out`, with the
    statements its emission hoists caught in `pre` rather than the enclosing
    statement's prelude: there they ran ahead of every operand, the ones to
    its left included (`new(a: r.int, b: f(NAMES.fetch(r.int)))` read the
-   second int first), so they are placed before this operand's binding. A
-   fresh String (operand_fresh_str) is rendered as the String. */
+   second int first), so they are placed before this operand's binding. */
 /* The key of call `id`, a boxed receiver's [] / []=, that goes to the
    runtime with its nil (poly_int_key_boxed): a binding holds its oint. */
 static int poly_index_key_oint(Compiler *c, int id, int node) {
@@ -30806,17 +30799,12 @@ static int poly_index_key_oint(Compiler *c, int id, int node) {
   int ac; const int *av = nt_call_args(nt, id, &ac);
   return av && ac >= 1 && av[0] == node && poly_int_key_boxed(c, node);
 }
-static void render_operand(Compiler *c, int node, int fresh, int handle, int oint, Buf *out, Buf *pre) {
+static void render_operand(Compiler *c, int node, int handle, int oint, Buf *out, Buf *pre) {
   memset(out, 0, sizeof *out);
   memset(pre, 0, sizeof *pre);
   Buf *sv = g_pre;
   g_pre = pre;
   if (handle) emit_strbuf_handle_of(c, node, out);
-  else if (fresh) {
-    int v = view_push(c, node, TY_STRING);
-    emit_str_expr(c, node, out);
-    view_pop(c, v);
-  }
   /* an Integer / Float producer whose nil rides beside the value keeps it
      in the temp (view_bind_o): `a[i] = xs.max` stores the nil */
   else if (oint) emit_oint_expr(c, node, repr_of(c, node).as_ty, out);
@@ -30919,18 +30907,6 @@ static int string_group_at(Compiler *c, int id, const int *operand, int nop, uns
 static int operand_binds_as_value(NodeKind k) {
   return k != NK_ArrayNode && k != NK_HashNode && k != NK_KeywordHashNode && k != NK_SplatNode &&
          k != NK_AssocSplatNode && k != NK_BlockArgumentNode && k != NK_RangeNode && k != NK_LambdaNode;
-}
-
-/* is operand `v` bound as the handle it hands on, not as
-   its bytes: the default setter's String (harg), or a conversion over a
-   String the rule shares (`h[k] = value.to_s` with value a parameter
-   holding one), whose String arm reads the bytes while its route answers
-   the receiver's handle? Bound as the bytes, the store
-   wrapped a copy, and a mutation through the element missed the variable
-   (#8549's test under the flag). */
-static int operand_binds_handle(Compiler *c, int v, int harg) {
-  (void)c;
-  return v == harg;
 }
 
 /* is operand v the message of the `raise` or `fail` call id
@@ -31123,22 +31099,11 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
   /* The buffer arm holds its operands, including the handle a keyword
      may replace, before it checks or converts any of them. */
   if (emit_io_read_nonblock_outbuf(c, id, b)) return 1;
-  int harg = -1;
   const NodeTable *nt = c->nt;
   if (id == g_operand_order_node) return 0;
   if (ooo_declined_before(c, id)) return 0;
   /* a `&.` call orders its operands inside its guard (emit_call_safe_nav_arms),
      after the nil test that skips them */
-  if (sn_guard_pending(c, id)) return 0;
-  /* a String mutator's receiver that is a call answering
-     its receiver over a handle (`id(s).upcase!.sub!(x, y())`) is held as
-     that handle, run once: the mutator takes it from the temp
-     (ran_first_handle), where it took the receiver's bytes and ran the
-     receiver again for its handle */
-  /* a `&.` call on such a receiver orders its operands
-     inside its guard (emit_call_safe_nav_arms holds the receiver's handle
-     and re-enters the call): run here, the arguments ran ahead of the nil
-     test that skips them */
   if (sn_guard_pending(c, id)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   int argc; const int *argv = nt_call_args(nt, id, &argc);
@@ -31186,9 +31151,10 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     else if (range_lit_ends_ordered(c, argv[i], i == argc - 1)) nmax++;
   }
   if (nmax < 1) nmax = 1;   /* (no receiver and no argument: the arrays below are never empty) */
-  int node[nmax], ty_h[nmax], fresh[nmax], oo[nmax], copy[nmax], sh[nmax], nb = 0;
+  int node[nmax], ty_h[nmax], oo[nmax], copy[nmax], sh[nmax], nb = 0;
   TyKind ty[nmax];
   int operand[nmax], nop = 0;
+  int unpacked_enum_recv = 0, unpacked_range = 0;
   if (recv_outer >= 0) {
     operand[nop++] = recv_outer; operand[nop++] = recv_key;
     if (recv_elem) operand[nop++] = recv;
@@ -31204,6 +31170,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
       if ((rnm && sp_streq(rnm, "__enum_to_a")) || nt_str(nt, recv, "enum_recv"))
         r_obj = nt_ref(nt, recv, "receiver");
     }
+    if (r_obj >= 0) unpacked_enum_recv = 1;
     operand[nop++] = r_obj >= 0 ? r_obj : recv;
   }
   for (int i = 0; i < argc; i++) {
@@ -31224,6 +31191,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
       int lo = nt_ref(nt, argv[i], "left"), hi = nt_ref(nt, argv[i], "right");
       operand[nop++] = lo;
       operand[nop++] = hi;
+      unpacked_range = 1;
       continue;
     }
     if (!plain) {
@@ -31286,9 +31254,13 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
        receiver, which runs first there too: `"%#{w}d" % [(w += 1)]`) */
     if (held[i] && i >= nrecv && !an_const_read_keeps_class(c, operand[i])) nheld_value++;
   }
-  int effects = 0;
-  for (int i = 0; i < nop; i++)
-    if (!view_head_held(c, operand[i]) && subtree_may_reassign_state(c, operand[i])) effects++;
+  const OpOrder *ord = op_order_of(c, id);
+  int ord_exact = op_order_visited(c, id) && recv_outer < 0 && !unpacked_enum_recv && !unpacked_range;
+  int effects = 0, earlier_drop = 0;
+  if (!ord_exact) {
+    for (int i = 0; i < nop; i++)
+      if (!view_head_held(c, operand[i]) && order_may_drop_state(c, operand[i])) effects++;
+  }
   int observable = 0, converts = 0, ncand = 0, unb = -1, unb_lit = 0;
   int held_for_group = 0;   /* an operand bound only because the String group asks it */
   int cand[nmax], obs[nmax];
@@ -31299,6 +31271,9 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
   int sro = string_group_at(c, id, operand, nop, at);
   for (int i = 0; i < nop; i++) {
     cand[i] = obs[i] = 0;
+    int head_held = view_head_held(c, operand[i]);
+    int prev_drop = earlier_drop;
+    if (!head_held && order_may_drop_state(c, operand[i])) earlier_drop = 1;
     /* an operand that may convert -- a user object, a boxed value -- is
        converted by the arm, in a hold that runs before the call: the
        other operands must be bound first or the conversion runs ahead of
@@ -31321,29 +31296,44 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
        it runs nothing here, and bound again it was copied into a second
        rooted slot; nor does one that ran first beside the code the
        String group binds (string_group_at): it is its temp */
-    if (view_head_held(c, operand[i]) || (sro && arg_ran_first(operand[i], 0))) continue;
+    if (head_held || (sro && arg_ran_first(operand[i], 0))) continue;
     NodeKind k = nt_kind(nt, operand[i]);
-    int state_read = (k == NK_InstanceVariableReadNode || k == NK_ClassVariableReadNode ||
-                      k == NK_GlobalVariableReadNode);
-    int local_read = 0;
-    for (int j = i + 1; k == NK_LocalVariableReadNode && j < nop && !local_read; j++)
-      local_read = operand_local_rebound_by(c, operand[i], operand[j]);
-    /* ...and so is one an operand BEFORE it can rebind: `s.byteslice(bump.call,
-       pos)` for `bump = -> { pos += 2; 1 }` left the call the only operand
-       ordered, so there was nothing to order and C read pos beside it -- the
-       old value under gcc, which evaluates right to left. Bound after the
-       call, the read takes what the call left. */
-    for (int j = 0; k == NK_LocalVariableReadNode && j < i && !local_read; j++)
-      local_read = operand_local_rebound_by(c, operand[i], operand[j]);
+    const OpSlot *os = ord_exact ? op_slot_of(c, id, operand[i]) : NULL;
+    int raw_state_read = (k == NK_InstanceVariableReadNode || k == NK_ClassVariableReadNode ||
+                          k == NK_GlobalVariableReadNode);
+    int state_read = 0, local_read = 0;
+    if (ord_exact) {
+      if (ord) {
+        if (raw_state_read) state_read = (os && os->at == OPA_HOLD) || prev_drop;
+        if (k == NK_LocalVariableReadNode) {
+          if (os && os->at == OPA_HOLD) local_read = 1;
+          /* ...and so is one an operand BEFORE it can rebind: `s.byteslice(bump.call,
+             pos)` for `bump = -> { pos += 2; 1 }` left the call the only operand
+             ordered, so there was nothing to order and C read pos beside it -- the
+             old value under gcc, which evaluates right to left. Bound after the
+             call, the read takes what the call left. */
+          for (int j = 0; !local_read && j < i; j++)
+            if (order_runs_code(c, operand[j]))
+              local_read = operand_local_rebound_by(c, operand[i], operand[j]);
+        }
+      }
+    }
+    else {
+      state_read = raw_state_read && effects >= 1;
+      for (int j = i + 1; k == NK_LocalVariableReadNode && j < nop && !local_read; j++)
+        local_read = operand_local_rebound_by(c, operand[i], operand[j]);
+      for (int j = 0; k == NK_LocalVariableReadNode && j < i && !local_read; j++)
+        local_read = operand_local_rebound_by(c, operand[i], operand[j]);
+    }
     /* ...but not a String slot's: it is held as its handle below, in its
        place (cand[]), where a bound value read (`@buf.setbyte(idx, 90)`)
        would lose the slot the arms reach through the node. When string_group_at
        skipped non-receiver args on a boxed receiver, still honour OPA_HOLD from
        order_plan so a later AHEAD arg cannot rebind the slot first. */
     int str_slot_hold = 0;
-    if ((state_read || local_read) && strbuf_slot_has(c, operand[i])) {
+    if ((raw_state_read || local_read) && strbuf_slot_has(c, operand[i])) {
       state_read = local_read = 0;
-      const OpSlot *ss = op_slot_of(c, id, operand[i]);
+      const OpSlot *ss = os ? os : op_slot_of(c, id, operand[i]);
       if (ss && ss->at == OPA_HOLD) str_slot_hold = 1;
     }
     /* a `*` or `**` operand is expanded where it stands, into a copy of
@@ -31357,8 +31347,8 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
       for (int j = i + 1; j < nop && !later_effect; j++) later_effect = subtree_has_side_effect(c, operand[j]);
       if (later_effect) { if (unb < 0) unb = i; unb_lit = 1; obs[i] = 2; continue; }
     }
-    if (!held[i] && !local_read && at[i] != OPA_AHEAD &&
-        (state_read ? effects < 1 : !subtree_has_side_effect(c, operand[i]))) {
+    if (!held[i] && !state_read && !local_read && at[i] != OPA_AHEAD &&
+        !subtree_has_side_effect(c, operand[i])) {
       cand[i] = at[i] == OPA_HOLD || str_slot_hold;
       ncand += cand[i];
       continue;
@@ -31398,26 +31388,23 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
       continue;
     }
     if (!bindable && unb < 0) unb = i;
-    int fr = operand[i] != harg && operand[i] != recv && operand_fresh_str(c, operand[i]);
     /* An ordered operand keeps a native String result as its handle.
        A mutator can also take the handle from a boxed receiver's call or
        from an ivar it reads through boxed self. */
-    int bsh = operand[i] != harg &&
-              (operand_binds_boxed_to_s(c, id, operand[i]) ||
-               operand_binds_exc_msg(c, id, operand[i]) ||
-               /* (...and an Object method's `@x` through its boxed self that
-                  the mutator changes: its box's handle, strbuf_poly_ivar_get) */
-               (operand[i] == recv && !arg_ran_first(operand[i], 0) &&
-                strbuf_poly_ivar_get(c, operand[i]) && strbuf_poly_ivar_mutated(c, operand[i])) ||
-               (repr_of(c, operand[i]).as_ty == TY_STRING &&
-                !arg_ran_first(operand[i], 0) && repr_native_call_handle(c, operand[i])));
+    int bsh = operand_binds_boxed_to_s(c, id, operand[i]) ||
+              operand_binds_exc_msg(c, id, operand[i]) ||
+              /* (...and an Object method's `@x` through its boxed self that
+                 the mutator changes: its box's handle, strbuf_poly_ivar_get) */
+              (operand[i] == recv && !arg_ran_first(operand[i], 0) &&
+               strbuf_poly_ivar_get(c, operand[i]) && strbuf_poly_ivar_mutated(c, operand[i])) ||
+              (repr_of(c, operand[i]).as_ty == TY_STRING &&
+               !arg_ran_first(operand[i], 0) && repr_native_call_handle(c, operand[i]));
     /* (a splat's temp holds the Array it gathers, emit_splat_operand_array's
        sp_PolyArray *, whatever the node's own type says of its elements) */
     /* (a read that raises runs for that alone, operand_raises: it holds
        no value) */
     int rz = operand_raises(c, operand[i]);
-    int is_h = operand[i] == harg || bsh;
-    TyKind t = rz ? TY_POLY : (is_h || fr) ? TY_STRING :
+    TyKind t = rz ? TY_POLY : bsh ? TY_STRING :
                k == NK_SplatNode ? TY_POLY_ARRAY : repr_of(c, operand[i]).as_ty;
     if (ty_is_nil_void_or_unknown(t)) {
       if (unb < 0) return 0;
@@ -31425,9 +31412,9 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
       obs[i] = 2;
       continue;
     }
-    node[nb] = operand[i]; ty[nb] = t; ty_h[nb] = !rz && is_h; fresh[nb] = fr; copy[nb] = 0; sh[nb] = bsh;
+    node[nb] = operand[i]; ty[nb] = t; ty_h[nb] = !rz && bsh; copy[nb] = 0; sh[nb] = bsh;
     /* an Integer / Float producer whose nil rides beside the value */
-    oo[nb] = !fr && operand[i] != harg && oint_kind(t) &&
+    oo[nb] = oint_kind(t) &&
              (repr_of(c, operand[i]).kind == RK_OPT || poly_index_key_oint(c, id, operand[i]));
     nb++;
   }
@@ -31444,17 +31431,17 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
      other way (the handle, the slot) leaves the binding unread, and its
      line is left out; the other operands keep theirs. */
   if (ncand) {
-    int n2[nmax], th2[nmax], f2[nmax], o2[nmax], s2[nmax], k = 0, m = 0;
+    int n2[nmax], th2[nmax], o2[nmax], s2[nmax], k = 0, m = 0;
     TyKind t2[nmax];
     for (int i = 0; i < nop; i++) {
-      if (obs[i] == 1) { n2[m] = node[k]; t2[m] = ty[k]; th2[m] = ty_h[k]; f2[m] = fresh[k]; o2[m] = oo[k]; s2[m] = sh[k]; copy[m] = 0; k++; m++; }
+      if (obs[i] == 1) { n2[m] = node[k]; t2[m] = ty[k]; th2[m] = ty_h[k]; o2[m] = oo[k]; s2[m] = sh[k]; copy[m] = 0; k++; m++; }
       else if (cand[i]) {
-        n2[m] = operand[i]; t2[m] = TY_STRING; th2[m] = 0; f2[m] = 0; o2[m] = 0; s2[m] = 0; copy[m] = 1;
+        n2[m] = operand[i]; t2[m] = TY_STRING; th2[m] = 0; o2[m] = 0; s2[m] = 0; copy[m] = 1;
         m++;
         observable++;
       }
     }
-    for (int i = 0; i < m; i++) { node[i] = n2[i]; ty[i] = t2[i]; ty_h[i] = th2[i]; fresh[i] = f2[i]; oo[i] = o2[i]; sh[i] = s2[i]; }
+    for (int i = 0; i < m; i++) { node[i] = n2[i]; ty[i] = t2[i]; ty_h[i] = th2[i]; oo[i] = o2[i]; sh[i] = s2[i]; }
     nb = m;
   }
   else if (sro && observable < 2) { observable = 2; held_for_group = 1; }
@@ -31504,7 +31491,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
      an interpolation, a builtin String method's own answer) is bound as it
      is: no other operand can reach it) */
   for (int i = 0; i < nb; i++)
-    hdl[i] = !copy[i] && !fresh[i] && !oo[i] && node[i] != harg && ty[i] == TY_STRING && !ty_h[i] &&
+    hdl[i] = !copy[i] && !oo[i] && ty[i] == TY_STRING && !ty_h[i] &&
              !str_fresh_value(c, node[i]);
   int rendered = 0, ok = 1;
   /* A lone observable operand is kept only when the call converts, which the
@@ -31527,8 +31514,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     if (copy[i] || i == elem_at) { memset(&opb[i], 0, sizeof opb[i]); memset(&opp[i], 0, sizeof opp[i]); }
   for (; !operands_last && rendered < nb && ok; rendered++) {
     if (copy[rendered] || rendered == elem_at) continue;
-    render_operand(c, node[rendered], fresh[rendered],
-                   operand_binds_handle(c, node[rendered], harg) || hdl[rendered] || sh[rendered],
+    render_operand(c, node[rendered], hdl[rendered] || sh[rendered],
                    oo[rendered], &opb[rendered], &opp[rendered]);
     if (text_is_raise_token(opb[rendered].p) && !operand_raises(c, node[rendered])) ok = 0;
   }
@@ -31546,8 +31532,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
         continue;
       }
       if (i == elem_at) {
-        render_operand(c, node[i], fresh[i], operand_binds_handle(c, node[i], harg) || hdl[i] || sh[i],
-                       oo[i], &opb[i], &opp[i]);
+        render_operand(c, node[i], hdl[i] || sh[i], oo[i], &opb[i], &opp[i]);
         if (text_is_raise_token(opb[i].p) && !operand_raises(c, node[i])) ok = 0;
       }
       tmp[i] = ++g_tmp;
@@ -31558,7 +31543,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
         ran_first_bind_read(node[i], tmp[i]);
         continue;
       }
-      if (hdl[i] || operand_binds_handle(c, node[i], harg)) {
+      if (hdl[i]) {
         ran_first_bind(node[i], tmp[i], tmp[i]);
         /* (one representation: the temp holds the handle; a value read of it is bytes) */
         if (ty[i] == TY_STRING && !ty_h[i])
@@ -31622,8 +31607,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     if (observable < 2 && !nheld && g_conv_emitted == conv_mark) ok = 0;
     for (; operands_last && rendered < nb && ok; rendered++) {
       if (copy[rendered] || rendered == elem_at) continue;
-      render_operand(c, node[rendered], fresh[rendered],
-                     operand_binds_handle(c, node[rendered], harg) || hdl[rendered] || sh[rendered],
+      render_operand(c, node[rendered], hdl[rendered] || sh[rendered],
                      oo[rendered], &opb[rendered], &opp[rendered]);
       if (text_is_raise_token(opb[rendered].p) && !operand_raises(c, node[rendered])) ok = 0;
     }
@@ -31680,7 +31664,6 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     else if (ty[i] == TY_POLY) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tmp[i]);
     /* a String Range is two Strings by value, each rooted as a local's are */
     else if (ty[i] == TY_STR_RANGE) { emit_gc_root_tmp_refs(c, ty[i], tmp[i], b); buf_puts(b, " "); }
-    else if (comp_ty_value_obj(c, ty[i])) { emit_gc_root_tmp_refs(c, ty[i], tmp[i], b); buf_puts(b, " "); }
     /* (a frozen literal, `(f; "lit")` held for its statements' order,
        answers the one static object, which no collection frees: no root) */
     else if (needs_root(ty[i]) && !repr_frozen_literal(c, node[i])) buf_printf(b, "SP_GC_ROOT(_t%d); ", tmp[i]);
@@ -32467,7 +32450,7 @@ static void emit_nil_target_rest(Compiler *c, int v, const int *node, int n, Buf
   Buf ob, op;
   /* (a String the store wraps in a handle of its own runs as the String it
      is: nothing here keeps its handle) */
-  render_operand(c, v, operand_fresh_str(c, v), 0, 0, &ob, &op);
+  render_operand(c, v, 0, 0, &ob, &op);
   buf_drain_to(&op, b);
   buf_printf(b, "(void)(%s); ", ob.p ? ob.p : "0");
   free(ob.p);
@@ -32595,7 +32578,7 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
        a TypeError for nil, where CRuby has found the receiver has no such
        method first */
     int ko = oint_kind(ty[i]) && (poly_index_key_oint(c, id, node[i]) || ((test || boxed) && node[i] != r && node_is_oint(c, node[i])));
-    render_operand(c, node[i], 0, 0, ko, &ob, &op);
+    render_operand(c, node[i], 0, ko, &ob, &op);
     if (op.p) buf_puts(b, op.p);
     buf_puts(b, lead);
     if (ty[i] == TY_NIL) {
@@ -33413,7 +33396,9 @@ static int emit_recv_snapshot(Compiler *c, int id, Buf *b) {
       "<=", ">=", "<=>", "===", "=~", "[]", "divmod", NULL };
     int op = 0;
     for (int i = 0; nm && ops[i] && !op; i++) op = sp_streq(nm, ops[i]);
-    if (!op || !read_rebound_by(c, recv, args)) return 0;
+    if (!op) return 0;
+    if (op_order_visited(c, id) ? !(slot && slot->at == OPA_HOLD && !arg_ran_first(recv, 0)) : !read_rebound_by(c, recv, args))
+      return 0;
   }
   if (ty_is_nil_void_or_unknown(t) ||
       tr.kind == RK_STRUCT || (!direct_hold && tr.kind == RK_VOBJ)) return 0;
@@ -33774,20 +33759,35 @@ static int emit_call_env_box_read(Compiler *c, int id, Buf *b) {
 static int fetch_hold_operand(Compiler *c, int node) {
   TyKind t = repr_of(c, node).as_ty;
   if (ty_is_nil_void_or_unknown(t)) return 0;
+  if (t == TY_STRING) {
+    Buf hb = {0};
+    int mark = hold_string_handle(c, node, &hb);
+    if (mark >= 0) {
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "%s\n", hb.p ? hb.p : "");
+    }
+    free(hb.p);
+    return mark >= 0;
+  }
   int tr = ++g_tmp;
-  Buf vb; memset(&vb, 0, sizeof vb);
+  Buf pre = {0}, vb = {0}, *sv = g_pre;
+  g_pre = &pre;
   if (oint_kind(t) && node_is_oint(c, node)) {
     emit_oint_expr(c, node, t, &vb);
+    g_pre = sv;
+    buf_drain_to(&pre, g_pre);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(t), tr, vb.p ? vb.p : "0");
+    buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(t), tr, (vb.p && vb.p[0]) ? vb.p : oint_nil(t));
     view_bind_temp_o(node, tr);
   }
   else {
     emit_expr(c, node, &vb);
+    g_pre = sv;
+    buf_drain_to(&pre, g_pre);
     emit_indent(g_pre, g_indent);
     emit_ctype(c, t, g_pre);
-    buf_printf(g_pre, " _t%d = %s; ", tr, vb.p ? vb.p : "0");
-    emit_gc_root_tmp(c, t, tr, g_pre);
+    buf_printf(g_pre, " _t%d = %s; ", tr, (vb.p && vb.p[0]) ? vb.p : default_value_from_compiler(c, t));
+    emit_gc_root_tmp_refs(c, t, tr, g_pre);
     buf_puts(g_pre, "\n");
     view_bind_temp(node, tr);
   }
@@ -33821,10 +33821,12 @@ static int emit_call_fetch_default_first(Compiler *c, int id, Buf *b) {
   size_t mark = g_pre->len;
   int t0 = g_tmp, sv = g_n_argov, ok = 1;
   const int ops[3] = { recv, argv[0], argv[1] };
+  const OpSlot *rslot = store ? op_slot_of(c, id, ops[0]) : NULL;
   for (int i = 0; i < (store ? 2 : 3) && ok; i++) {
     NodeKind k = nt_kind(nt, ops[i]);
     if (i < 2 && (k == NK_SelfNode || k == NK_SymbolNode || k == NK_StringNode || k == NK_IntegerNode || k == NK_NilNode ||
-                  arg_ran_first(ops[i], 0) || (store && i == 0 && !subtree_has_side_effect(c, ops[i])))) continue;
+                  arg_ran_first(ops[i], 0) ||
+                  (store && i == 0 && !subtree_has_side_effect(c, ops[i]) && !(rslot && rslot->at == OPA_HOLD)))) continue;
     ok = fetch_hold_operand(c, ops[i]);
   }
   if (!ok) {

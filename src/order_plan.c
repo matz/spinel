@@ -222,7 +222,7 @@ static int oplist_of(const Compiler *c, int owner, OpList *l) {
       return 0;
   }
 }
-void oplist_free(OpList *l) {
+static void oplist_free(OpList *l) {
   free(l->node);
   memset(l, 0, sizeof *l);
 }
@@ -350,25 +350,17 @@ typedef struct OrderFacts {
 
 int g_dump_order = 0;
 
-static void *order_grow(void *p, int *cap, int need, size_t sz) {
-  if (need <= *cap) return p;
-  int nc = *cap ? *cap : 16;
-  while (nc < need) nc *= 2;
-  p = sp_xrealloc(p, sz * (size_t)nc);
-  *cap = nc;
-  return p;
-}
 static void order_writes_free(OrderWrites *w) {
   free(w->bypos); free(w->byname); free(w->wild);
   memset(w, 0, sizeof *w);
 }
 static void order_writes_add(OrderWrites *w, int pos, int k) {
-  w->bypos = order_grow(w->bypos, &w->cap, w->n + 1, sizeof *w->bypos);
+  SP_VEC_ENSURE(w->bypos, w->cap, w->n + 1, 16);
   w->bypos[w->n].pos = pos;
   w->bypos[w->n++].k = k;
 }
 static void order_writes_wild(OrderWrites *w, int pos) {
-  w->wild = order_grow(w->wild, &w->capwild, w->nwild + 1, sizeof *w->wild);
+  SP_VEC_ENSURE(w->wild, w->capwild, w->nwild + 1, 16);
   w->wild[w->nwild++] = pos;
 }
 static int order_cmp_int(int a, int b) { return (a > b) - (a < b); }
@@ -495,7 +487,7 @@ static void order_tree_child(OrderFacts *f, int p, int ch, int *stack, int *sp) 
     if (f->pre[ch] == -1) { f->pre[ch] = -3; stack[(*sp)++] = ch; }
     return;
   }
-  f->reuse = order_grow(f->reuse, &f->capreuse, f->nreuse + 2, sizeof *f->reuse);
+  SP_VEC_ENSURE(f->reuse, f->capreuse, f->nreuse + 2, 16);
   f->reuse[f->nreuse++] = p;
   f->reuse[f->nreuse++] = ch;
 }
@@ -541,7 +533,7 @@ static int order_name(OrderFacts *f, const char *nm) {
   anh_add(&f->names, nm);
   k = f->names.n - 1;
   int cap = f->capnext;
-  f->next = order_grow(f->next, &f->capnext, k + 1, sizeof *f->next);
+  SP_VEC_ENSURE(f->next, f->capnext, k + 1, 16);
   if (f->capnext != cap) {
     f->listed = sp_xrealloc(f->listed, (size_t)f->capnext);
   }
@@ -553,12 +545,12 @@ static int order_name(OrderFacts *f, const char *nm) {
 static void order_list_name(OrderFacts *f, int **v, int *nv, int *cap, int k) {
   if (f->listed[k]) return;
   f->listed[k] = 1;
-  *v = order_grow(*v, cap, *nv + 1, sizeof **v);
+  SP_VEC_ENSURE(*v, *cap, *nv + 1, 16);
   (*v)[(*nv)++] = k;
 }
 static void order_next_set(OrderFacts *f, int k, int j) {
   if (f->next[k] == ORDER_NONE) {
-    f->touched = order_grow(f->touched, &f->captouched, f->ntouched + 1, sizeof *f->touched);
+    SP_VEC_ENSURE(f->touched, f->captouched, f->ntouched + 1, 16);
     f->touched[f->ntouched++] = k;
   }
   f->next[k] = j;
@@ -633,7 +625,7 @@ static int order_ivar_note(void *ctx, const char *iv) {
    (subtree_ivar_writes). */
 static const OrderWrites *order_def_writes(Compiler *c, OrderFacts *f, int def, int cls) {
   if (f->iwof[def]) return &f->iws[f->iwof[def] - 1];
-  f->iws = order_grow(f->iws, &f->capiws, f->niws + 1, sizeof *f->iws);
+  SP_VEC_ENSURE(f->iws, f->capiws, f->niws + 1, 16);
   OrderWrites *w = &f->iws[f->niws];
   memset(w, 0, sizeof *w);
   f->iwof[def] = ++f->niws;
@@ -840,8 +832,8 @@ static void facts_decide(Compiler *c, OrderFacts *f, int owner, const OpList *l)
     if (facts_rebinder(c, f, l->node[i], cls, &nx) >= 0) tail = 0;
   if (tail) facts_none(f, owner, 2);
   else {
-    f->row = order_grow(f->row, &f->caprow, f->nrow + 1, sizeof *f->row);
-    f->slot = order_grow(f->slot, &f->capslot, f->nslot + n, sizeof *f->slot);
+    SP_VEC_ENSURE(f->row, f->caprow, f->nrow + 1, 16);
+    SP_VEC_ENSURE(f->slot, f->capslot, f->nslot + n, 16);
     OpOrder *r = &f->row[f->nrow];
     r->owner = owner; r->kind = l->kind; r->guard = l->guard; r->steps = 0;
     r->first = f->nslot; r->n = n;
@@ -988,10 +980,7 @@ static int order_line_cmp(const void *pa, const void *pb) {
 }
 static void order_line_add(const Compiler *c, OrderLine **v, int *n, int *cap, int owner, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (*n == *cap) {
-    *cap = *cap ? *cap * 2 : 64;
-    *v = sp_xrealloc(*v, sizeof **v * (size_t)*cap);
-  }
+  SP_VEC_ENSURE(*v, *cap, *n + 1, 64);
   (*v)[(*n)++] = (OrderLine){ nt_int(nt, owner, "node_file", 0), nt_int(nt, owner, "node_line", 0),
                               nt_int(nt, owner, "node_col", 0), owner, b->p };
   memset(b, 0, sizeof *b);

@@ -4,6 +4,7 @@
    (codegen_call_arms.h). */
 
 #include "codegen_internal.h"
+#include "order_plan.h"
 #include "repr.h"
 #include "codegen_poly.h"
 #include "builtin_ops.h"
@@ -2024,10 +2025,18 @@ static int str_mut_inert(Compiler *c, int n, int later_effects) {
    is. A pure read is left where it is used unless a later operand can
    change what it reads, or, with `changed`, code runs between its turn and
    its use anyway (a conversion of an operand ahead of it). */
-static void str_mut_hold_as(Compiler *c, const int *argv, int argc, int i, int as_index, int changed,
+static void str_mut_hold_as(Compiler *c, int id, const int *argv, int argc, int i, int as_index, int changed,
                             StrMutOp *o, Buf *b) {
   int n = argv[i], later = changed;
-  for (int j = i + 1; j < argc && !later; j++) later |= subtree_has_side_effect(c, argv[j]);
+  if (!later) {
+    if (op_order_visited(c, id)) {
+      const OpSlot *os = op_slot_of(c, id, n);
+      later = os && os->at == OPA_HOLD;
+    }
+    else {
+      for (int j = i + 1; j < argc && !later; j++) later |= subtree_has_side_effect(c, argv[j]);
+    }
+  }
   Repr r = repr_of(c, n);
   TyKind ty = r.as_ty;
   int boxed = r.kind == RK_BOXED || ty == TY_POLY || ty == TY_NIL || ty == TY_VOID || ty == TY_UNKNOWN ||
@@ -2039,8 +2048,8 @@ static void str_mut_hold_as(Compiler *c, const int *argv, int argc, int i, int a
   o->t = hold_operand(c, n, boxed ? TY_POLY : ty, boxed, ++g_tmp, 1, "", b);
   if (!boxed) view_bind_temp(n, o->t);
 }
-static void str_mut_hold(Compiler *c, const int *argv, int argc, int i, int as_index, StrMutOp *o, Buf *b) {
-  str_mut_hold_as(c, argv, argc, i, as_index, 0, o, b);
+static void str_mut_hold(Compiler *c, int id, const int *argv, int argc, int i, int as_index, StrMutOp *o, Buf *b) {
+  str_mut_hold_as(c, id, argv, argc, i, as_index, 0, o, b);
 }
 
 /* The sp_int index operand o reads as: an Integer as it is; any other
@@ -2146,9 +2155,9 @@ int emit_op_string_aset(Compiler *c, const BopCtx *x, Buf *b) {
   int chk, t = str_mut_open(c, x, &chk, b), mark = g_n_argov;
   StrMutOp k[2], v;
   for (int i = 0; i < argc - 1; i++)
-    str_mut_hold(c, argv, argc, i, i == 1 || form == SA_INDEX || form == SA_SPAN || form == SA_BOX || form == SA_BOX_N,
-                 &k[i], b);
-  str_mut_hold(c, argv, argc, argc - 1, 0, &v, b);
+    str_mut_hold_as(c, x->id, argv, argc, i, i == 1 || form == SA_INDEX || form == SA_SPAN || form == SA_BOX || form == SA_BOX_N,
+                    i == 0 && form == SA_RE_N && re < 0, &k[i], b);
+  str_mut_hold(c, x->id, argv, argc, argc - 1, 0, &v, b);
   str_mut_nil_check(x, t, chk, b);
   Buf sp = {0}, cs = {0};
   str_mut_bytes(&cs, t);
@@ -2231,8 +2240,8 @@ int emit_op_string_insert(Compiler *c, const BopCtx *x, Buf *b) {
   const int *argv = call_args(c->nt, x->id, &argc);
   int chk, t = str_mut_open(c, x, &chk, b), mark = g_n_argov;
   StrMutOp a, v;
-  str_mut_hold(c, argv, argc, 0, 1, &a, b);
-  str_mut_hold(c, argv, argc, 1, 0, &v, b);
+  str_mut_hold(c, x->id, argv, argc, 0, 1, &a, b);
+  str_mut_hold(c, x->id, argv, argc, 1, 0, &v, b);
   str_mut_nil_check(x, t, chk, b);
   /* the index converts first (a Float truncated toward zero, anything but
      an Integer CRuby's TypeError), then the value */
@@ -2275,7 +2284,7 @@ int emit_op_string_bytesplice(Compiler *c, const BopCtx *x, Buf *b) {
      it reads, where Ruby has read it already.) */
   for (int i = 0; i < argc; i++) {
     StrMutOp o;
-    str_mut_hold_as(c, argv, argc, i, 0, i > 0, &o, b);
+    str_mut_hold_as(c, x->id, argv, argc, i, 0, i > 0, &o, b);
     if (o.t >= 0 && o.boxed) view_bind_temp(o.node, o.t);
   }
   str_mut_nil_check(x, t, chk, b);
@@ -2398,8 +2407,8 @@ int emit_op_string_slice(Compiler *c, const BopCtx *x, Buf *b) {
   int sform = argc == 1 && k0 == TY_STRING, rform = argc == 1 && k0 == TY_RANGE;
   int chk, t = str_mut_open(c, x, &chk, b), mark = g_n_argov;
   StrMutOp a0, a1;
-  str_mut_hold(c, argv, argc, 0, !(rx || sform || rform), &a0, b);
-  if (argc == 2) str_mut_hold(c, argv, argc, 1, 1, &a1, b);
+  str_mut_hold_as(c, x->id, argv, argc, 0, !(rx || sform || rform), rx && argc == 2 && re < 0, &a0, b);
+  if (argc == 2) str_mut_hold(c, x->id, argv, argc, 1, 1, &a1, b);
   str_mut_nil_check(x, t, chk, b);
   buf_printf(b, " if (sp_String_is_frozen(_t%d)) sp_raise_frozen_str(_t%d->data);", t, t);
   Buf cs; memset(&cs, 0, sizeof cs);

@@ -6209,18 +6209,30 @@ static int lr_anon_defines(Compiler *c, int direct, int depth) {
    meanwhile journaled and taken back where the guess did not hold. */
 static int lr_block_passed_on(Compiler *c, int n);
 static int lr_call_defines(Compiler *c, const char *nm, int direct, int depth, int plain);
+/* Does a builtin method `name` hand back code to run later (a Proc, a
+   Method, an Enumerator), whose call runs what no method of the name does?
+   A Method made of such a name is asked as anything */
+static int lr_name_makes_code(const char *name) {
+  static const char *const makers[] = {
+    "to_proc", "method", "public_method", "instance_method", "public_instance_method", "singleton_method",
+    "curry", "proc", "lambda", "to_enum", "enum_for", "define_method", "define_singleton_method" };
+  for (size_t i = 0; i < sizeof makers / sizeof *makers; i++) if (sp_streq(name, makers[i])) return 1;
+  return is_send_family(name);
+}
 static int lr_stored_code_one(Compiler *c, const int *par, int n, int direct, int depth) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, n);
   if (k == NK_LambdaNode) return lr_node_defines(c, n, direct, depth + 1);
   if (k == NK_BlockNode) {
     int cl = par[n];
-    if (cl >= 0 && nt_kind(nt, cl) == NK_CallNode && elab_opens_frame(nt, cl)) return 0;
+    /* (not where the program has a method of the name, which may keep it) */
+    if (cl >= 0 && nt_kind(nt, cl) == NK_CallNode && elab_opens_frame(nt, cl) && !lr_named(c, nt_str(nt, cl, "name"))) return 0;
     return lr_node_defines(c, n, direct, depth + 1);
   }
   if (k == NK_BlockArgumentNode) {
     int e = nt_ref(nt, n, "expression");
-    if (e < 0 || nt_kind(nt, e) == NK_SymbolNode) return 0;
+    if (e >= 0 && nt_kind(nt, e) == NK_SymbolNode) return lr_call_defines(c, nt_str(nt, e, "value"), direct, depth, 0);
+    if (e < 0) return 0;
     /* (the def's own block passed on as it came is its caller's: a block
        of the set or a value of it) */
     return lr_block_passed_on(c, n) ? 0 : LR_OPAQUE_DEFINES;
@@ -6230,7 +6242,7 @@ static int lr_stored_code_one(Compiler *c, const int *par, int n, int direct, in
   const char *nm = nt_str(nt, n, "name"), *sent = call_sent_name(nt, n, &used);
   const int *av = call_args(nt, n, &an);
   if (!sent) {
-    if (!nm || !is_send_family(nm) || an - used <= 0) return 0;
+    if (!nm || !is_send_family(nm)) return 0;
     int p = par[n], sn = 0;
     const int *sv = p >= 0 && nt_kind(nt, p) == NK_StatementsNode ? nt_arr(nt, p, "body", &sn) : NULL;
     return sv && sn > 0 && sv[sn - 1] != n ? 0 : LR_OPAQUE_DEFINES;
@@ -6243,7 +6255,7 @@ static int lr_stored_code_one(Compiler *c, const int *par, int n, int direct, in
   for (size_t i = 0; i < sizeof makers / sizeof *makers; i++)
     if (sp_streq(sent, makers[i])) {
       const char *mn = an > used ? vis_arg_name(nt, av[used]) : NULL;
-      return mn ? lr_call_defines(c, mn, direct, depth, 0) : LR_OPAQUE_DEFINES;
+      return mn && !lr_name_makes_code(mn) ? lr_call_defines(c, mn, direct, depth, 0) : LR_OPAQUE_DEFINES;
     }
   return 0;
 }

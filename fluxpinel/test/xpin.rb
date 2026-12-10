@@ -451,25 +451,36 @@ end
 
 # xpin compile: which lines of spinel are refused places. A warning is not
 # one, and a syntax error that spinel finds after the parse is the failure
-# of the command. The name of a file can have a colon and a `=`.
+# of the command. The name of a file can have a colon and a `=`, and it
+# can be the name of the binary with .tmp: the link writes over no file.
 def section_compile_places(checks, root, _prefix, _sources)
-  odd = "bin/a:b=c.rb"
+  odd = "bin/a:b=c.tmp"
+  text = "# frozen_string_literal: false\nputs eval(ARGV[0])\n"
   again = "n = 0\nbegin\n  n += 1\n  raise \"again\" if n < 2\nrescue\n  begin\n    nil\n  ensure\n    retry\n  end\nend\np n\n"
   # spinel warns of the first line, and refuses the second line
-  dir = project(root, "compile", odd => "# frozen_string_literal: false\nputs eval(ARGV[0])\n", "bin/again.rb" => again)
+  dir = project(root, "compile", odd => text, "bin/again.rb" => again)
   out, err, st = run(XPIN, "compile", "bin/again.rb", dir: dir)
   checks << ["failure: a syntax error that spinel tells with its place",
              st.exitstatus == 1 && err == "spinel: bin/again.rb:9: Invalid retry (SyntaxError)\n" \
                                           "xpin: spinel failed on bin/again.rb\n" && !File.exist?(File.join(dir, "again")),
              out + err]
-  _, err, st = run(XPIN, "compile", odd, "-o", "odd", dir: dir)
-  head = "xpin: #{odd}:2: unsupported eval of a runtime string is not supported by AOT compilation " \
-         "(define the code statically)\n" \
-         "xpin: spinel does not compile that place, so the interpreter goes in the binary\n" \
-         "xpin: built odd with the interpreter in "
+  refused = "xpin: #{odd}:2: unsupported eval of a runtime string is not supported by AOT compilation " \
+            "(define the code statically)\n" \
+            "xpin: spinel does not compile that place, so the interpreter goes in the binary\n"
+  _, err, st = run(XPIN, "compile", odd, "-o", "nope/odd", dir: dir)
+  checks << ["failure: a binary in a directory that is not there",
+             st.exitstatus == 1 && err == refused + "xpin: cannot write the binary nope/odd: No such file or directory\n", err]
+  binary = odd.delete_suffix(".tmp")
+  before = Dir.children(File.join(dir, "bin")).sort
+  _, err, st = run(XPIN, "compile", odd, "-o", binary, dir: dir)
   checks << ["compile: a warning of spinel is not a refused place, in a file with : and = in its name",
-             st.success? && err.start_with?(head) && err.lines.size == 3, err]
-  out, err, st = run(File.join(dir, "odd"), "1 + 2", dir: dir)
+             st.success? && err.start_with?(refused + "xpin: built #{binary} with the interpreter in ") &&
+             err.lines.size == 3, err]
+  checks << ["compile: the Ruby file with the name of the binary and .tmp stays, and the binary is the one new file",
+             File.read(File.join(dir, odd)) == text &&
+             Dir.children(File.join(dir, "bin")).sort == (before + [File.basename(binary)]).sort,
+             Dir.children(File.join(dir, "bin")).sort.inspect]
+  out, err, st = run(File.join(dir, binary), "1 + 2", dir: dir)
   checks << ["compile: the binary of that file runs", st.success? && out == "3\n" && err.empty?, out + err]
 end
 

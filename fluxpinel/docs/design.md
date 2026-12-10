@@ -1285,7 +1285,9 @@ names its files with `require_relative`.
     error and a failure of the C compiler are such failures.
 - **The name of the binary.** With no `-o`, it is the name of the file
   with no `.rb`. The command fails before it runs spinel when the binary
-  is the Ruby file itself: the binary replaces a file of its name.
+  is the Ruby file itself: the binary replaces a file of its name. The
+  link writes in a new directory next to the binary, and the binary then
+  gets its name in one step. The link thus writes over no other file.
 - **The files of the program.** `spinel FILE --dump-load-graph` names
   each file that the program requires. The list comes from the requires
   and not from the calls, so it has a file that only an `eval` uses. The

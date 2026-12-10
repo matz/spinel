@@ -23318,14 +23318,16 @@ static int rt_probe_unfounded(Compiler *c, int id, TyKind rt, const char *qm) {
    lowered) is the fold's. */
 int respond_to_user_defined(Compiler *c, int id, int recv) {
   if (cplan_builtin_call(c, id)) return 0;
-  int any = 0;
-  for (int k = 0; k < c->nclasses && !any; k++)
-    if (call_target(c, -1, k, RESPOND_TO_NAME, CT_OWN, NULL) >= 0) any = 1;
+  int any = 0, any_cm = 0;
+  for (int k = 0; k < c->nclasses && (!any || !any_cm); k++) {
+    if (!any && call_target(c, -1, k, RESPOND_TO_NAME, CT_OWN, NULL) >= 0) any = 1;
+    if (!any_cm && call_target(c, -1, k, RESPOND_TO_NAME, CT_CMETHOD, NULL) >= 0) any_cm = 1;
+  }
   /* a respond_to? the program gives Object, a module Object includes or Kernel answers for every instance of a
      class that is an Object (an implicit self here, or a typed receiver) */
   int obj = comp_core_class(c, CORE_OBJECT);
   int obj_own = obj >= 0 && call_target(c, id, obj, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0;
-  if (!any && !obj_own) return 0;
+  if (!any && !any_cm && !obj_own) return 0;
   /* the dispatch's default arm re-enters for a boxed value that is not an
      overriding class's, which answers by the fold */
   if (g_poly_builtin_arm && recv >= 0 && repr_of(c, recv).kind == RK_BOXED) return 0;
@@ -23333,16 +23335,25 @@ int respond_to_user_defined(Compiler *c, int id, int recv) {
   if (recv < 0) {
     Scope *s = comp_scope_of(c, id);
     if (!s) return 0;
-    if (s->is_cmethod) return obj_own;   /* (a class object is an Object too) */
+    if (s->is_cmethod)
+      return obj_own || (s->class_id >= 0 && call_target(c, id, s->class_id, RESPOND_TO_NAME, CT_CMETHOD, NULL) >= 0);
     k = s->class_id;
   }
   else {
+    int rci = nt_is_static_const_ref(c->nt, recv) ? const_node_class_index(c, recv) : -1;
+    if (rci >= 0)
+      return obj_own || call_target(c, id, rci, RESPOND_TO_NAME, CT_CMETHOD, NULL) >= 0;
+    if (nt_kind(c->nt, recv) == NK_SelfNode) {
+      Scope *s = comp_scope_of(c, id);
+      if (s && s->is_cmethod)
+        return obj_own || (s->class_id >= 0 && call_target(c, id, s->class_id, RESPOND_TO_NAME, CT_CMETHOD, NULL) >= 0);
+    }
     Repr tr = repr_of(c, recv);
     TyKind t = tr.as_ty;
     if (ty_is_object(t)) k = ty_object_class(t);
-    else if (t == TY_CLASS && obj_own) return 1;   /* (a class is an Object) */
+    else if (t == TY_CLASS) return obj_own || any_cm;   /* (a class is an Object and may carry a class-side override) */
     else if (tr.kind == RK_BOXED) {
-      if (obj_own) return 1;   /* (every value reaches Object's) */
+      if (obj_own || any_cm) return 1;   /* (every value reaches Object's; a boxed value may hold a class) */
       for (int j = 0; j < c->nclasses; j++)
         if (c->classes[j].instantiated && call_target(c, id, j, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0) return 1;
       return 0;
@@ -38659,6 +38670,7 @@ int static_respond_to_cond(Compiler *c, int pred) {
   }
   if (!qm) return -1;
   int recv = nt_ref(nt, pred, "receiver");
+  if (respond_to_user_defined(c, pred, recv)) return -1;
   TyKind rt = recv >= 0 ? repr_of(c, recv).as_ty : TY_UNKNOWN;
   int ans = respond_to_static_answer(c, pred, recv, rt, qm, ac, av);
   /* a heap object slot may hold nil, which answers only its own surface:

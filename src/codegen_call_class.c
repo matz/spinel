@@ -6811,6 +6811,18 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           }
           else if (!rdef9 && argc <= 4 && cls_value_row_default(c, id, recv, name, argc, argv, argt9, tk9, tr9, slot9, b)) {}
           else if (!rdef9 && cls_value_object_default(c, id, recv, name, argc, argv, splat9, argsN9, tk9, tr9, slot9, slot9_h, onil9, b)) {}
+          else if (!rdef9 && !splat9 && sp_streq(name, "respond_to?") && argc >= 1 && argc <= 2 &&
+                   (slot9 == TY_BOOL || slot9 == TY_POLY)) {
+            int sv_vr = view_bind_temp(recv, tk9);
+            int rbox = repr_of(c, id).kind == RK_BOXED;
+            buf_printf(b, " default: _t%d = ", tr9);
+            if (slot9 == TY_POLY && !rbox) buf_puts(b, "sp_box_bool(");
+            else if (slot9 == TY_BOOL && rbox) buf_puts(b, "sp_poly_truthy(");
+            emit_respond_to_runtime_name(c, id, b, recv, argc, argv, NULL);
+            if ((slot9 == TY_POLY && !rbox) || (slot9 == TY_BOOL && rbox)) buf_puts(b, ")");
+            buf_puts(b, "; break;");
+            view_unbind(sv_vr);
+          }
           else if (!rdef9) buf_printf(b, " default: %s; break;", rraise9);
           if (slot9_h && !native_handle_wanted(c, id) && repr_of(c, id).as_ty == TY_STRING && !repr_native_call_handle(c, id))
             buf_printf(b, " } sp_strbuf_read(_t%d); })", tr9);

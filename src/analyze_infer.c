@@ -11593,7 +11593,9 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   if (recv >= 0 && rt == TY_POLY && argc >= 1 && name && sp_streq(name, "respond_to?")) {
     int own = 0;
     for (int k = 0; k < c->nclasses && !own; k++)
-      if (c->classes[k].instantiated && call_target(c, id, k, name, 0, NULL) >= 0) own = 1;
+      if ((c->classes[k].instantiated && call_target(c, id, k, name, 0, NULL) >= 0) ||
+          call_target(c, id, k, name, CT_CMETHOD, NULL) >= 0)
+        own = 1;
     if (!own) return TY_BOOL;
   }
   /* The call on that widened yield is a boxed carrier too, whatever the

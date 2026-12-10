@@ -15422,9 +15422,8 @@ int emit_empty_literal_as(Compiler *c, int v, TyKind slot, Buf *b) {
   return 0;
 }
 
-/* Does a slot of class type take `val` through emit_obj_upcast_prefix: an
-   object of a class below the slot's, neither of them a value type? */
-static int slot_takes_subclass(Compiler *c, TyKind slot, TyKind val) {
+/* See codegen_internal.h. */
+int slot_takes_subclass(Compiler *c, TyKind slot, TyKind val) {
   if (!ty_is_object(slot) || !ty_is_object(val)) return 0;
   int sc = ty_object_class(slot), vc = ty_object_class(val);
   if (sc < 0 || vc < 0 || sc == vc) return 0;
@@ -17443,7 +17442,8 @@ static void masgn_ivar_store(Compiler *c, int tgt, int el, const HolderRef *h, i
     free(ck.p);
   }
   else if (masgn_widens_array(ivt, valt) && el >= 0) masgn_conv(c, el, ivt, valt, ivex, b);
-  else buf_printf(b, "_t%d", tmp);
+  /* (an object of a class below the slot's, cast up as a single write's is) */
+  else { emit_obj_upcast_prefix(c, ivt, valt, b); buf_printf(b, "_t%d", tmp); }
   buf_puts(b, ";\n");
 }
 /* A MultiWriteNode whose value is not an Array literal (a, b = x) (emit_multi_write_stmt's arms, in their order) */

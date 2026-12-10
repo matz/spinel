@@ -2690,6 +2690,10 @@ void emit_pd_cell_copyback(Compiler *c, Scope *m, int uid, char names[][64]);
 /* `(sp_Parent *)` when an object value flows into an ancestor-typed slot; the
    layouts match by construction, but C needs the cast spelled (#3418). */
 void emit_obj_upcast_prefix(Compiler *c, TyKind slot, TyKind val, Buf *b);
+/* Does a slot of class type take `val` through emit_obj_upcast_prefix: an
+   object of a class below the slot's, neither of them a value type?
+   (codegen_stmt.c) */
+int slot_takes_subclass(Compiler *c, TyKind slot, TyKind val);
 /* Value node for keyword `name` inside a KeywordHashNode, the last when the
    key is written twice, or -1. */
 int kwh_lookup(const NodeTable *nt, int kwh, const char *kname);

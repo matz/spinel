@@ -45,6 +45,24 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
       SP_FMT_ENSURE(1);
       buf[out++] = '%'; p += 2; continue;
     }
+    /* Fast path for bare sequential %s: skip spec parsing, fmt_use copy, and
+       sp_str_length completely. */
+    if (p + 1 < pend && p[1] == 's' && !used_numbered && !used_named && idx < a->len) {
+      p += 2;
+      used_sequential = TRUE;
+      sp_RbVal v = a->data[idx++];
+      const char *sv = sp_rbval_string_bytes(v);
+      if (!sv) {
+        sv = sp_poly_to_s(v);
+        if (!sv) sv = "";
+      }
+      if (sp_str_is_binary(sv)) anybin = 1;
+      size_t svl = sp_str_byte_len(sv);
+      SP_FMT_ENSURE(svl);
+      if (svl) memcpy(buf + out, sv, svl);
+      out += svl;
+      continue;
+    }
     char spec[64]; size_t sl = 0; spec[sl++] = *p++;
     sp_bool this_numbered = FALSE;
     /* positional argument reference: %N$conv selects the Nth (1-based) arg */
@@ -152,14 +170,6 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
     char conv = brace_named ? 's' : *p++; spec[sl++] = conv;
     /* Ruby's %u is %d: it prints a negative as -N rather than wrapping */
     if (conv == 'u') { conv = 'd'; spec[sl - 1] = 'd'; }
-    char fmt_use[80];
-    if (conv == 'd' || conv == 'i') {
-      memcpy(fmt_use, spec, sl - 1);
-      fmt_use[sl - 1] = 'l'; fmt_use[sl] = 'l'; fmt_use[sl + 1] = conv; fmt_use[sl + 2] = 0;
-    }
-else {
-      memcpy(fmt_use, spec, sl); fmt_use[sl] = 0;
-    }
     char tmp[256]; int wn = 0;
     char *wide = NULL;   /* a field longer than tmp, formatted again into the heap */
     sp_RbVal v;
@@ -256,6 +266,55 @@ else {
       /* the non-decimal bases go through our own formatter: C's printf drops
          the '+' and ' ' flags on them and has no two's-complement form */
       if (conv == 'd' || conv == 'i') {
+        int left = 0, plus = 0, space = 0, zero = 0, width = 0, prec = -1;
+        size_t fi = 1;
+        for (; fi + 1 < sl; fi++) {
+          char fc = spec[fi];
+          if (fc == '-') left = 1;
+          else if (fc == '+') plus = 1;
+          else if (fc == ' ') space = 1;
+          else if (fc == '0') zero = 1;
+          else if (fc == '#') {}
+          else break;
+        }
+        int ok = 1;
+        while (fi + 1 < sl && spec[fi] >= '0' && spec[fi] <= '9') {
+          if (width > 100000) { ok = 0; break; }
+          width = width * 10 + (spec[fi++] - '0');
+        }
+        if (ok && fi + 1 < sl && spec[fi] == '.') {
+          fi++; prec = 0;
+          while (fi + 1 < sl && spec[fi] >= '0' && spec[fi] <= '9') {
+            if (prec > 100000) { ok = 0; break; }
+            prec = prec * 10 + (spec[fi++] - '0');
+          }
+        }
+        if (ok && fi + 1 == sl) {
+          int neg = lv < 0;
+          uint64_t uv = neg ? (uint64_t)(-(lv + 1)) + 1ULL : (uint64_t)lv;
+          int nd = (uv == 0 && prec == 0) ? 0 : sp_u64_ndigits(uv);
+          int zprec = prec > nd ? prec - nd : 0;
+          char sign = neg ? '-' : plus ? '+' : space ? ' ' : 0;
+          int slen = sign ? 1 : 0;
+          int body = slen + zprec + nd;
+          int pad = width > body ? width - body : 0;
+          int total = body + pad;
+          int zpad = (!left && zero && prec < 0) ? pad : 0;
+          int spad = pad - zpad;
+          SP_FMT_ENSURE((size_t)total);
+          char *dst = buf + out;
+          if (!left && spad) { memset(dst, ' ', (size_t)spad); dst += spad; }
+          if (sign) *dst++ = sign;
+          int zeros = zpad + zprec;
+          if (zeros) { memset(dst, '0', (size_t)zeros); dst += zeros; }
+          if (nd) { dst += nd; sp_u64_write_back(dst, uv); }
+          if (left && spad) { memset(dst, ' ', (size_t)spad); dst += spad; }
+          out += (size_t)total;
+          continue;
+        }
+        char fmt_use[80];
+        memcpy(fmt_use, spec, sl - 1);
+        fmt_use[sl - 1] = 'l'; fmt_use[sl] = 'l'; fmt_use[sl + 1] = conv; fmt_use[sl + 2] = 0;
         wn = snprintf(tmp, sizeof(tmp), fmt_use, lv);
         if (wn >= (int)sizeof(tmp) && (wide = (char *)malloc((size_t)wn + 1)) != NULL)
           snprintf(wide, (size_t)wn + 1, fmt_use, lv);
@@ -284,6 +343,8 @@ else {
 #ifndef SP_FMT_NO_FLOAT
 else if (conv == 'f' || conv == 'e' || conv == 'E' || conv == 'g' || conv == 'G' ||
          conv == 'a' || conv == 'A') {
+      char fmt_use[80];
+      memcpy(fmt_use, spec, sl); fmt_use[sl] = 0;
       double dv = 0;
       if (v.tag == SP_TAG_FLT) dv = v.v.f;
       else if (v.tag == SP_TAG_INT) dv = (double)v.v.i;
@@ -339,7 +400,7 @@ else if (conv == 's' || conv == 'p') {
          booleans, user objects), not just the scalar three. Hash/Array to_s
          is its inspect, which sp_poly_to_s already returns. %p is the same
          conversion over the inspect text (C's %p is a pointer). */
-      const char *sv = (conv == 's') ? sp_poly_to_s(v) : sp_poly_inspect(v);
+      const char *sv = (conv == 's') ? (text ? text : sp_poly_to_s(v)) : sp_poly_inspect(v);
       if (!sv) sv = "";
       if (conv == 's' && sp_str_is_binary(sv)) anybin = 1;
       /* The field is composed by hand: snprintf's %s counts BYTES, so a width
@@ -351,6 +412,12 @@ else if (conv == 's' || conv == 'p') {
          is its own (an embedded NUL is a byte of the string, #4632). The '0',
          '+', ' ' and '#' flags mean nothing to a String. */
       size_t svl = sp_str_byte_len(sv);
+      if (sl == 2) {
+        SP_FMT_ENSURE(svl);
+        if (svl) memcpy(buf + out, sv, svl);
+        out += svl;
+        continue;
+      }
       int left = 0, width = 0, prec = -1, in_prec = 0;
       for (size_t fi = 1; fi + 1 < sl; fi++) {
         char fc = spec[fi];
@@ -365,13 +432,26 @@ else if (conv == 's' || conv == 'p') {
           *np = *np * 10 + (fc - '0');
         }
       }
-      sp_int nch = sp_str_length(sv);
-      if (prec >= 0 && prec < nch) { svl = sp_utf8_byte_offset(sv, prec); nch = prec; }
+      if (width == 0 && prec < 0) {
+        SP_FMT_ENSURE(svl);
+        if (svl) memcpy(buf + out, sv, svl);
+        out += svl;
+        continue;
+      }
+      sp_int nch;
+      if (sp_str_is_ascii7(sv) || sp_str_is_binary(sv)) {
+        nch = (sp_int)svl;
+        if (prec >= 0 && prec < nch) { svl = (size_t)prec; nch = prec; }
+      }
+      else {
+        nch = sp_str_length(sv);
+        if (prec >= 0 && prec < nch) { svl = sp_utf8_byte_offset(sv, prec); nch = prec; }
+      }
       size_t pad = (sp_int)width > nch ? (size_t)((sp_int)width - nch) : 0;
       SP_FMT_ENSURE(svl + pad);
-      if (!left) { memset(buf + out, ' ', pad); out += pad; }
-      memcpy(buf + out, sv, svl); out += svl;
-      if (left) { memset(buf + out, ' ', pad); out += pad; }
+      if (!left && pad) { memset(buf + out, ' ', pad); out += pad; }
+      if (svl) { memcpy(buf + out, sv, svl); out += svl; }
+      if (left && pad) { memset(buf + out, ' ', pad); out += pad; }
       continue;
     }
 else if (conv == 'c') {

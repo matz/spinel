@@ -13027,16 +13027,7 @@ const char *class_ruby_name(Compiler *c, int ci) {
    call or interpolation that makes it, ic_operand_host); -1 for a dispatcher
    or a survey of the program's classes, which no call stands behind. */
 int display_method_scope(Compiler *c, int site, int cid, int want_inspect, int *defcls) {
-  int host = ic_operand_host(c, site);
-  MethodLookup ml_mi = { .def_class = cid };
-  int mi = cplan_implied_target(c, host, site, cid, want_inspect ? "inspect" : "to_s", 0, &ml_mi), d = ml_mi.def_class;
-  if (mi >= 0 && c->scopes[mi].nparams > 0) {
-    MethodLookup ml_w = { .def_class = cid };
-    int w = cplan_implied_target(c, host, site, cid, want_inspect ? "__noarg inspect" : "__noarg to_s", 0, &ml_w);
-    if (w >= 0) { mi = w; d = ml_w.def_class; }
-  }
-  if (defcls) *defcls = d;
-  return mi;
+  return cplan_display_target(c, site, cid, want_inspect, defcls, NULL);
 }
 
 /* Does the record prove class cid's to_s (inspect when want_inspect) undefined
@@ -13045,9 +13036,9 @@ int display_method_scope(Compiler *c, int site, int cid, int want_inspect, int *
    (emit_nomethod_raise) where it would have printed the default text. */
 int obj_str_undef(Compiler *c, int site, int cid, int want_inspect) {
   if (cid < 0 || cid >= c->nclasses) return 0;
-  MethodLookup ml = { .def_class = -1 };
-  cplan_implied_target(c, ic_operand_host(c, site), site, cid, want_inspect ? "inspect" : "to_s", 0, &ml);
-  return ml.kind == ML_NONE && ml.why == MLW_RECORD;
+  int undef = 0;
+  cplan_display_target(c, site, cid, want_inspect, NULL, &undef);
+  return undef;
 }
 /* The raise CRuby's call of a method undefined where the record places the
    call makes, as an expression: object node obj is evaluated, then the argc
@@ -13170,9 +13161,66 @@ const char *obj_str_fn(Compiler *c, int site, int cid, int want_inspect) {
                       want_inspect ? "inspect" : "to_s");
 }
 
+/* Does the display at site of an object held as class cid switch on the
+   object's class (the plan's display arms), which takes a class id to
+   switch on (repr_dyn_cls)? */
+int obj_display_varies(Compiler *c, int site, int cid, int want_inspect) {
+  if (cid < 0 || cid >= c->nclasses || comp_ty_value_obj(c, ty_object(cid)) || !repr_dyn_cls(c, ty_object(cid))) return 0;
+  CplanDisplayArm *arms = NULL;
+  int n = cplan_display_arms(c, site, cid, want_inspect, &arms);
+  free(arms);
+  return n >= 0;
+}
+
+static int emit_obj_display_direct(Compiler *c, int site, int cid, DisplayUse use, const char *recv, int armed, Buf *b);
 /* A display consumer reads the result of the method selected at this site.
    The receiver stays rooted across that call and its non-String fallback. */
 int emit_obj_display(Compiler *c, int site, int cid, DisplayUse use, const char *recv, Buf *b) {
+  int inspect = use == DISPLAY_INSPECT;
+  /* An object held as a class others inherit from may be of one that
+     displays through another method: the plan's arms switch on the
+     object's own class id, each group of classes running one display (the
+     one resolved from cid printed a subclass's object as cid's). A class
+     with no arm takes the boxed display, which dispatches on the id too. */
+  CplanDisplayArm *arms = NULL;
+  int na = comp_ty_value_obj(c, ty_object(cid)) || !repr_dyn_cls(c, ty_object(cid)) ? -1
+           : cplan_display_arms(c, site, cid, inspect, &arms);
+  if (na < 0) return emit_obj_display_direct(c, site, cid, use, recv, 0, b);
+  int retain = use == DISPLAY_INTERP_PART, t = ++g_tmp, r = ++g_tmp;
+  buf_puts(b, "({ "); emit_ctype(c, ty_object(cid), b);
+  buf_printf(b, " _t%d = (%s); SP_GC_ROOT(_t%d); %s _t%d; ", t, recv, t, retain ? "sp_String *" : "const char *", r);
+  buf_printf(b, "if (!_t%d) _t%d = %s; else switch (_t%d->cls_id) { ", t, r,
+             retain ? "NULL" : inspect ? "SPL(\"nil\")" : "sp_str_empty", t);
+  for (int i = 0; i < na; i++) {
+    if (arms[i].group != i) continue;
+    for (int j = i; j < na; j++)
+      if (arms[j].group == i) buf_printf(b, "case %d: ", arms[j].cls);
+    int k = arms[i].cls;
+    char self[160];
+    snprintf(self, sizeof self, "((sp_%s *)_t%d)", c->classes[k].c_name, t);
+    buf_printf(b, "_t%d = ", r);
+    /* (one the record proves undefined for the class raises, as CRuby's
+       call does: `undef_method :to_s` in a subclass) */
+    if (arms[i].kind == CDA_UNDEF)
+      buf_printf(b, "(sp_raise_nomethod(sp_nomethod_msg(\"%s\", sp_box_nullable_obj_dyn((void *)_t%d, 0))), (%s)NULL)",
+                 inspect ? "inspect" : "to_s", t, retain ? "sp_String *" : "const char *");
+    else emit_obj_display_direct(c, site, k, use, self, 1, b);
+    buf_puts(b, "; break; ");
+  }
+  free(arms);
+  buf_printf(b, "default: _t%d = ", r);
+  if (retain) buf_puts(b, "sp_String_new_fresh(");
+  buf_printf(b, "%s(sp_box_nullable_obj_dyn((void *)_t%d, 0))", inspect ? "sp_poly_inspect" : "sp_poly_to_s", t);
+  if (retain) buf_puts(b, ")");
+  buf_printf(b, "; break; } _t%d; })", r);
+  return retain;
+}
+
+/* The display of class cid's own method (or generated one) on recv. In a
+   switch arm (armed) recv is the switch's rooted, non-nil object, cast to
+   the first class of the arm's group: an object of any of them, boxed by
+   its own class id where the display falls back to the default text. */
+static int emit_obj_display_direct(Compiler *c, int site, int cid, DisplayUse use, const char *recv, int armed, Buf *b) {
   int inspect = use == DISPLAY_INSPECT;
   int owner = cid, mi = display_method_scope(c, site, cid, inspect, &owner);
   /* Every String-returning user method and generated Struct/Data renderer
@@ -13181,12 +13229,16 @@ int emit_obj_display(Compiler *c, int site, int cid, DisplayUse use, const char 
   int retain = use == DISPLAY_INTERP_PART;
   TyKind self_ty = ty_object(cid);
   int value_self = comp_ty_value_obj(c, self_ty), temp = ++g_tmp;
-  char self[32];
-  snprintf(self, sizeof self, "_t%d", temp);
-  buf_puts(b, "({ "); emit_ctype(c, self_ty, b);
-  buf_printf(b, " %s = (%s); ", self, recv);
-  if (!value_self) buf_printf(b, "SP_GC_ROOT(%s); %s ? ", self, self);
-  else if (ty_gc_holds_refs(c, self_ty)) emit_gc_root_tmp_refs(c, self_ty, temp, b);
+  char self[192];
+  if (armed) snprintf(self, sizeof self, "%s", recv);
+  else snprintf(self, sizeof self, "_t%d", temp);
+  buf_puts(b, "({ ");
+  if (!armed) {
+    emit_ctype(c, self_ty, b);
+    buf_printf(b, " %s = (%s); ", self, recv);
+    if (!value_self) buf_printf(b, "SP_GC_ROOT(%s); %s ? ", self, self);
+    else if (ty_gc_holds_refs(c, self_ty)) emit_gc_root_tmp_refs(c, self_ty, temp, b);
+  }
 
   Buf call = {0};
   buf_printf(&call, "%s(", obj_str_fn(c, site, cid, inspect));
@@ -13220,13 +13272,14 @@ int emit_obj_display(Compiler *c, int site, int cid, DisplayUse use, const char 
       }
       if (retain) buf_puts(b, "sp_String_new_fresh(");
       buf_puts(b, "sp_obj_to_s_fallback(");
-      emit_boxed_text(c, self_ty, self, b);
+      if (armed) buf_printf(b, "sp_box_nullable_obj_dyn((void *)%s, 0)", self);
+      else emit_boxed_text(c, self_ty, self, b);
       buf_puts(b, retain ? "))" : ")");
     }
     buf_puts(b, "; })");
   }
   free(call.p);
-  if (!value_self) buf_puts(b, retain ? " : NULL" : inspect ? " : SPL(\"nil\")" : " : sp_str_empty");
+  if (!value_self && !armed) buf_puts(b, retain ? " : NULL" : inspect ? " : SPL(\"nil\")" : " : sp_str_empty");
   buf_puts(b, "; })");
   return retain;
 }
@@ -17130,7 +17183,22 @@ static void emit_display_overrides(Compiler *c, Buf *b) {
       }
       if (c->scopes[mi].yields) {
         int pf = scope_unspliced_fn(c, mi);
-        if (pf < 0 || c->scopes[mi].nparams != 0) continue;
+        if (pf < 0 || c->scopes[mi].nparams != 0) {
+          /* (one that needs an argument raises CRuby's ArgumentError, as
+             the call with none does: emit_zero_arg_boxed_call's raise arm,
+             which never calls it) */
+          Buf pre = {0}, args = {0};
+          int builds = 0;
+          char raise[640];
+          int ok = emit_arm_args_text(c, mi, self, NULL, 0, &pre, &args, &builds, raise, sizeof raise);
+          free(pre.p); free(args.p);
+          if (!ok) {
+            buf_printf(b, "    case %d: *out = %s", k, ppu_open(c));
+            emit_zero_arg_boxed_call(c, mi, self, b);
+            buf_printf(b, "%s; return 1;\n", ppu_close(c));
+          }
+          continue;
+        }
         Buf call = {0};
         buf_printf(&call, "%s(%s, NULL)", mc_method(c, &c->scopes[pf]), self);
         buf_printf(b, "    case %d: *out = %s", k, ppu_open(c));

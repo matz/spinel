@@ -952,6 +952,34 @@ int cplan_targets(Compiler *c, int id, int *out, int cap);
 /* A flag of cplan_implied_target's side alone (call_target does not read it): see there */
 enum { CIT_TABLE = 16384 };
 int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *name, unsigned side, MethodLookup *ml);
+/* The scope the display of operand node site (the part, argument or
+   receiver a call or interpolation displays, ic_operand_host; -1 for a
+   dispatcher or a survey of the program's classes) runs for an instance of
+   class cls: its to_s, or its inspect with inspect set. One that takes
+   parameters, all of them optional, is called through its `__noarg `
+   sibling, which passes the defaults (desugar_noarg_display_wrappers).
+   *defcls (may be NULL) the class that defines it; -1 for none. *undef
+   (may be NULL) set where the record proves the method undefined there
+   (MLW_RECORD): CRuby's call of it raises NoMethodError. */
+int cplan_display_target(Compiler *c, int site, int cls, int inspect, int *defcls, int *undef);
+/* One arm of the display switch on an object held as a class others
+   inherit from (cplan_display_arms): the classes with one group number
+   share an arm, the display of method mi (CDA_METHOD), the generated
+   Struct or Data one, which names its class (CDA_STRUCT, its own group), or
+   the NoMethodError of a method the record proves undefined (CDA_UNDEF). */
+enum { CDA_METHOD, CDA_STRUCT, CDA_UNDEF };
+typedef struct { int cls, mi, def_class, kind, group; } CplanDisplayArm;
+/* The arms of the display (inspect when set) of an object held as class
+   cls at operand node site, when the classes the operand may hold (the
+   class facts: cls and the classes below it that reached code makes) do
+   not all display through cls's method: one per class that runs a method
+   of its own, a generated one or an undefined one, cls first, grouped by
+   what they run. A class that prints the default, or whose display a
+   reopened Object answers, has none: the switch's default arm displays the
+   boxed object by its class id. Answers -1 where no switch is needed (the
+   direct display of cls is every object's), else the arm count, with *out
+   an array the caller frees. */
+int cplan_display_arms(Compiler *c, int site, int cls, int inspect, CplanDisplayArm **out);
 /* The def of `name` that holds for an instance of cls at every state node
    id may run in (a def that ran there for sure, the version the window
    proves; an alias or a reader too with `aliased`; sg for the singleton):

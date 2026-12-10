@@ -11,3 +11,6 @@ constant
 side-fx
 bad-range-raised
 early-ref-raised
+true
+true
+10

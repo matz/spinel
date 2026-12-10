@@ -65,3 +65,17 @@ begin
 rescue NameError
   puts "early-ref-raised"
 end
+
+MUT_H = { a: 1 }
+UNUSED_FREEZE_H = MUT_H.freeze
+p MUT_H.frozen?
+
+MUT_S = +"abc"
+UNUSED_FREEZE_S = MUT_S.freeze
+p MUT_S.frozen?
+
+CHAIN0 = 10
+CHAIN1 = CHAIN0
+CHAIN2 = CHAIN1
+CHAIN3 = CHAIN2
+puts CHAIN3

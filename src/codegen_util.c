@@ -9543,6 +9543,53 @@ static int cp_hash_key_pure(Compiler *c, int id, int site, int depth) {
          cp_builtin_method_unmodified(c, site, cls, "eql?");
 }
 
+/* True when freezing `id` (already known pure) cannot mutate any object
+   reachable outside `id`: either `id` evaluates to an always-frozen immediate/
+   immutable value, or `id` constructs a fresh unshared object (literal array,
+   hash, string, range, regexp, unary + on string literal, or nested freeze
+   of a fresh receiver). */
+static int cp_expr_is_fresh_for_freeze(Compiler *c, int id, int depth) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || depth > 64) return 0;
+  switch (nt_kind(nt, id)) {
+    case NK_IntegerNode:
+    case NK_FloatNode:
+    case NK_TrueNode:
+    case NK_FalseNode:
+    case NK_NilNode:
+    case NK_SymbolNode:
+    case NK_RationalNode:
+    case NK_ImaginaryNode:
+    case NK_StringNode:
+    case NK_RegularExpressionNode:
+    case NK_ArrayNode:
+    case NK_HashNode:
+    case NK_RangeNode:
+      return 1;
+    case NK_ParenthesesNode: {
+      int body = nt_ref(nt, id, "body");
+      if (body < 0) return 1;
+      if (nt_kind(nt, body) != NK_StatementsNode)
+        return cp_expr_is_fresh_for_freeze(c, body, depth + 1);
+      int n = 0; const int *st = nt_arr(nt, body, "body", &n);
+      return n <= 0 ? 1 : cp_expr_is_fresh_for_freeze(c, st[n - 1], depth + 1);
+    }
+    case NK_CallNode: {
+      const char *nm = nt_str(nt, id, "name");
+      int recv = nt_ref(nt, id, "receiver");
+      if (!nm || recv < 0) return 0;
+      if (is_freeze_name(nm)) return cp_expr_is_fresh_for_freeze(c, recv, depth + 1);
+      if (is_unary_sign(nm) || is_add_sub_mul(nm)) return 1;
+      return 0;
+    }
+    default: {
+      TyKind t = repr_as_ty(c, id);
+      return t == TY_INT || t == TY_FLOAT || t == TY_SYMBOL || t == TY_BOOL ||
+             t == TY_NIL || t == TY_RATIONAL || t == TY_COMPLEX;
+    }
+  }
+}
+
 /* Strictly sound purity predicate for constant initializers: returns 1 only
    when evaluating `id` cannot raise, cannot run user code, cannot mutate
    external state, and cannot trigger an autoload. */
@@ -9630,6 +9677,7 @@ static int cp_expr_is_pure(Compiler *c, int id, int depth) {
       int argc = 0; const int *argv = call_args(nt, id, &argc);
       if (argc == 0 && is_freeze_name(nm)) {
         if (!cp_expr_is_pure(c, recv, depth + 1)) return 0;
+        if (!cp_expr_is_fresh_for_freeze(c, recv, depth + 1)) return 0;
         const char *rcls = cp_builtin_class_of_node(c, recv);
         if (!rcls) {
           if (repr_as_ty(c, recv) == TY_BOOL)
@@ -9645,8 +9693,15 @@ static int cp_expr_is_pure(Compiler *c, int id, int depth) {
         TyKind rt = repr_as_ty(c, recv);
         if (rt == TY_FLOAT)
           return cplan_builtin_call(c, id) || cp_builtin_method_unmodified(c, id, "Float", nm);
-        if (rt == TY_INT && !g_no_bigint)
-          return cplan_builtin_call(c, id) || cp_builtin_method_unmodified(c, id, "Integer", nm);
+        if (rt == TY_INT) {
+          int ok = !is_unary_minus(nm) || g_wrap_mode || (g_promote_mode && !g_no_bigint);
+          if (!ok && nt_kind(nt, recv) == NK_IntegerNode && !nt_str(nt, recv, "bigval")) {
+            int64_t v = nt_int(nt, recv, "value", 0);
+            int64_t lo = sp_target_int_bits == 32 ? (int64_t)INT32_MIN : INT64_MIN;
+            ok = v > lo;
+          }
+          if (ok) return cplan_builtin_call(c, id) || cp_builtin_method_unmodified(c, id, "Integer", nm);
+        }
         if (!is_unary_minus(nm) && nt_kind(nt, recv) == NK_StringNode)
           return cplan_builtin_call(c, id) || cp_builtin_method_unmodified(c, id, "String", "+@");
         return 0;
@@ -9656,10 +9711,15 @@ static int cp_expr_is_pure(Compiler *c, int id, int depth) {
         if (a0 < 0) return 0;
         if (nt_kind(nt, recv) == NK_IntegerNode && nt_kind(nt, a0) == NK_IntegerNode &&
             !nt_str(nt, recv, "bigval") && !nt_str(nt, a0, "bigval")) {
-          long long lv = (long long)nt_int(nt, recv, "value", 0);
-          long long rv = (long long)nt_int(nt, a0, "value", 0);
-          if (lv >= -1000000000LL && lv <= 1000000000LL && rv >= -1000000000LL && rv <= 1000000000LL)
-            return cplan_builtin_call(c, id) || cp_builtin_method_unmodified(c, id, "Integer", nm);
+          int64_t lv = nt_int(nt, recv, "value", 0);
+          int64_t rv = nt_int(nt, a0, "value", 0);
+          if (lv >= -1000000000LL && lv <= 1000000000LL && rv >= -1000000000LL && rv <= 1000000000LL) {
+            int64_t res = nm[0] == '+' ? lv + rv : nm[0] == '-' ? lv - rv : lv * rv;
+            int64_t lo = sp_target_int_bits == 32 ? (int64_t)INT32_MIN : INT64_MIN;
+            int64_t hi = sp_target_int_bits == 32 ? (int64_t)INT32_MAX : INT64_MAX;
+            if (res >= lo && res <= hi)
+              return cplan_builtin_call(c, id) || cp_builtin_method_unmodified(c, id, "Integer", nm);
+          }
         }
         if (nt_kind(nt, recv) == NK_FloatNode && nt_kind(nt, a0) == NK_FloatNode)
           return cplan_builtin_call(c, id) || cp_builtin_method_unmodified(c, id, "Float", nm);
@@ -9682,63 +9742,146 @@ static void cp_mark_subtree(const NodeTable *nt, int root, unsigned char *m, int
   }
 }
 
-static void cp_mark_leaf_live(const Compiler *c, const char *leaf, unsigned char *pruned, int *changed) {
-  if (!leaf) return;
-  for (int j = 0; j < c->nconsts; j++) {
-    if (!pruned[j]) continue;
-    const char *lf = const_key_leaf(c->consts[j].name);
-    if (lf && sp_streq(lf, leaf)) { pruned[j] = 0; *changed = 1; }
+typedef struct {
+  const char **keys;
+  int *head;
+  int *next;
+  unsigned char *consumed; /* bit 1: marked non-plain, bit 2: marked live */
+  size_t mask;
+} CpLeafIndex;
+
+static uint32_t cp_leaf_hash(const char *s) {
+  uint32_t h = 2166136261u;
+  for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+    h ^= *p;
+    h *= 16777619u;
+  }
+  return h;
+}
+
+static void cp_leaf_index_init(CpLeafIndex *lix, const Compiler *c) {
+  int nc = c->nconsts;
+  size_t cap = 16;
+  while (cap < (size_t)nc * 2) cap <<= 1;
+  lix->keys = sp_xcalloc(cap, sizeof(const char *));
+  lix->head = sp_xmalloc(sizeof(int) * cap);
+  lix->next = sp_xmalloc(sizeof(int) * (size_t)nc);
+  lix->consumed = sp_xcalloc(cap, 1);
+  lix->mask = cap - 1;
+  for (size_t i = 0; i < cap; i++) lix->head[i] = -1;
+  for (int i = 0; i < nc; i++) {
+    lix->next[i] = -1;
+    const char *lf = const_key_leaf(c->consts[i].name);
+    if (!lf) continue;
+    size_t s = (size_t)cp_leaf_hash(lf) & lix->mask;
+    while (lix->keys[s] && !sp_streq(lix->keys[s], lf)) s = (s + 1) & lix->mask;
+    if (!lix->keys[s]) lix->keys[s] = lf;
+    lix->next[i] = lix->head[s];
+    lix->head[s] = i;
   }
 }
 
-static void cp_run_live_fixpoint(Compiler *c, const int *par, const int *write_node,
-                                 unsigned char *pruned, unsigned char *skip) {
+static void cp_leaf_index_free(CpLeafIndex *lix) {
+  free(lix->keys);
+  free(lix->head);
+  free(lix->next);
+  free(lix->consumed);
+}
+
+static int cp_leaf_index_find(const CpLeafIndex *lix, const char *leaf) {
+  if (!leaf) return -1;
+  size_t s = (size_t)cp_leaf_hash(leaf) & lix->mask;
+  while (lix->keys[s]) {
+    if (sp_streq(lix->keys[s], leaf)) return (int)s;
+    s = (s + 1) & lix->mask;
+  }
+  return -1;
+}
+
+static void cp_mark_leaf_non_plain(CpLeafIndex *lix, const char *leaf, unsigned char *non_plain) {
+  int s = cp_leaf_index_find(lix, leaf);
+  if (s < 0 || (lix->consumed[s] & 1)) return;
+  lix->consumed[s] |= 1;
+  for (int j = lix->head[s]; j >= 0; j = lix->next[j]) non_plain[j] = 1;
+}
+
+static void cp_mark_const_live(int ci, unsigned char *pruned, int *wl, int *wl_tail) {
+  if (ci >= 0 && pruned[ci]) {
+    pruned[ci] = 0;
+    wl[(*wl_tail)++] = ci;
+  }
+}
+
+static void cp_mark_leaf_live(CpLeafIndex *lix, const char *leaf, unsigned char *pruned, int *wl, int *wl_tail) {
+  int s = cp_leaf_index_find(lix, leaf);
+  if (s < 0 || (lix->consumed[s] & 2)) return;
+  lix->consumed[s] |= 2;
+  for (int j = lix->head[s]; j >= 0; j = lix->next[j])
+    cp_mark_const_live(j, pruned, wl, wl_tail);
+}
+
+static void cp_process_read_node(Compiler *c, const int *par, int id, CpLeafIndex *lix,
+                                 unsigned char *pruned, int *wl, int *wl_tail) {
   const NodeTable *nt = c->nt;
-  int nc = c->nconsts, nn = nt->count;
-  for (;;) {
-    memset(skip, 0, (size_t)nn);
-    for (int i = 0; i < nc; i++)
-      if (pruned[i] && write_node[i] >= 0) cp_mark_subtree(nt, write_node[i], skip, 0);
-    int changed = 0;
-    for (int id = 0; id < nn; id++) {
-      NodeKind k = nt_kind(nt, id);
-      if ((k != NK_ConstantReadNode && k != NK_ConstantPathNode) || skip[id] || cp_scope_unemitted(c, id))
-        continue;
-      int p = par[id];
-      if (p >= 0) {
-        NodeKind pk = nt_kind(nt, p);
-        if ((pk == NK_ConstantPathWriteNode || pk == NK_ConstantPathOrWriteNode ||
-             pk == NK_ConstantPathAndWriteNode || pk == NK_ConstantPathOperatorWriteNode) &&
-            nt_ref(nt, p, "target") == id)
-          continue;
-        if (nt_is_class_or_mod_kind(pk) && nt_ref(nt, p, "constant_path") == id)
-          continue;
-      }
-      int hit = 0;
-      HolderRef h;
-      if (holder_of_node_slot(c, id, &h) && h.kind == HK_CONST) {
-        int ci = cp_const_index(c, h.lv);
-        if (ci >= 0) { hit = 1; if (pruned[ci]) { pruned[ci] = 0; changed = 1; } }
-      }
-      int ci2 = cp_const_index(c, comp_const_at(c, id));
-      if (ci2 >= 0) { hit = 1; if (pruned[ci2]) { pruned[ci2] = 0; changed = 1; } }
-      const char *ck = const_key_at(c, id);
-      int ci3 = ck ? cp_const_index(c, comp_const(c, ck)) : -1;
-      if (ci3 >= 0) { hit = 1; if (pruned[ci3]) { pruned[ci3] = 0; changed = 1; } }
-      if (k == NK_ConstantPathNode) {
-        int par_id = nt_ref(nt, id, "parent");
-        int dyn = par_id >= 0 && (!nt_is_const_ref_kind(nt_kind(nt, par_id)) ||
-                                  const_path_on_class_value(c, id, repr_as_ty(c, par_id)));
-        if (dyn || (!hit && const_node_class_index(c, id) < 0))
-          cp_mark_leaf_live(c, nt_str(nt, id, "name"), pruned, &changed);
-      }
-      else if (!hit && const_node_class_index(c, id) < 0) {
-        const char *nm = nt_str(nt, id, "name");
-        if (nm && !is_builtin_class_name(nm) && !is_builtin_module_name(nm) && !comp_is_wellknown_const(nm))
-          cp_mark_leaf_live(c, nm, pruned, &changed);
-      }
-    }
-    if (!changed) break;
+  NodeKind k = nt_kind(nt, id);
+  if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) return;
+  int p = par[id];
+  if (p >= 0) {
+    NodeKind pk = nt_kind(nt, p);
+    if ((pk == NK_ConstantPathWriteNode || pk == NK_ConstantPathOrWriteNode ||
+         pk == NK_ConstantPathAndWriteNode || pk == NK_ConstantPathOperatorWriteNode) &&
+        nt_ref(nt, p, "target") == id)
+      return;
+    if (nt_is_class_or_mod_kind(pk) && nt_ref(nt, p, "constant_path") == id)
+      return;
+  }
+  int hit = 0;
+  HolderRef h;
+  if (holder_of_node_slot(c, id, &h) && h.kind == HK_CONST) {
+    int ci = cp_const_index(c, h.lv);
+    if (ci >= 0) { hit = 1; cp_mark_const_live(ci, pruned, wl, wl_tail); }
+  }
+  int ci2 = cp_const_index(c, comp_const_at(c, id));
+  if (ci2 >= 0) { hit = 1; cp_mark_const_live(ci2, pruned, wl, wl_tail); }
+  const char *ck = const_key_at(c, id);
+  int ci3 = ck ? cp_const_index(c, comp_const(c, ck)) : -1;
+  if (ci3 >= 0) { hit = 1; cp_mark_const_live(ci3, pruned, wl, wl_tail); }
+  if (k == NK_ConstantPathNode) {
+    int par_id = nt_ref(nt, id, "parent");
+    int dyn = par_id >= 0 && (!nt_is_const_ref_kind(nt_kind(nt, par_id)) ||
+                              const_path_on_class_value(c, id, repr_as_ty(c, par_id)));
+    if (dyn || (!hit && const_node_class_index(c, id) < 0))
+      cp_mark_leaf_live(lix, nt_str(nt, id, "name"), pruned, wl, wl_tail);
+  }
+  else if (!hit && const_node_class_index(c, id) < 0) {
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && !is_builtin_class_name(nm) && !is_builtin_module_name(nm) && !comp_is_wellknown_const(nm))
+      cp_mark_leaf_live(lix, nm, pruned, wl, wl_tail);
+  }
+}
+
+static void cp_scan_live_subtree(Compiler *c, const int *par, int root, CpLeafIndex *lix,
+                                 unsigned char *pruned, int *wl, int *wl_tail, int depth) {
+  const NodeTable *nt = c->nt;
+  if (root < 0 || root >= nt->count || depth > 200) return;
+  if (!cp_scope_unemitted(c, root))
+    cp_process_read_node(c, par, root, lix, pruned, wl, wl_tail);
+  for (int i = 0, nr = nt_num_refs(nt, root); i < nr; i++)
+    cp_scan_live_subtree(c, par, nt_ref_at(nt, root, i), lix, pruned, wl, wl_tail, depth + 1);
+  for (int i = 0, na = nt_num_arrs(nt, root); i < na; i++) {
+    int an = 0; const int *ids = nt_arr_at(nt, root, i, &an);
+    for (int j = 0; j < an; j++)
+      cp_scan_live_subtree(c, par, ids[j], lix, pruned, wl, wl_tail, depth + 1);
+  }
+}
+
+static void cp_drain_live_worklist(Compiler *c, const int *par, const int *write_node,
+                                   CpLeafIndex *lix, unsigned char *pruned,
+                                   int *wl, int *wl_head, int *wl_tail) {
+  while (*wl_head < *wl_tail) {
+    int ci = wl[(*wl_head)++];
+    if (write_node[ci] >= 0)
+      cp_scan_live_subtree(c, par, write_node[ci], lix, pruned, wl, wl_tail, 0);
   }
 }
 
@@ -9749,6 +9892,8 @@ void cg_prune_unread_pure_consts(Compiler *c) {
   const NodeTable *nt = c->nt;
   int nc = c->nconsts, nn = nt->count;
   const int *par = comp_parent_map(c);
+  CpLeafIndex lix;
+  cp_leaf_index_init(&lix, c);
   int *write_count = sp_xcalloc((size_t)nc, sizeof(int));
   int *write_node = sp_xmalloc(sizeof(int) * (size_t)nc);
   unsigned char *non_plain = sp_xcalloc((size_t)nc, 1);
@@ -9760,11 +9905,7 @@ void cg_prune_unread_pure_consts(Compiler *c) {
       if (ci >= 0) { write_count[ci]++; write_node[ci] = id; }
       else {
         int kn = k == NK_ConstantPathWriteNode ? nt_ref(nt, id, "target") : id;
-        const char *leaf = kn >= 0 ? nt_str(nt, kn, "name") : NULL;
-        for (int j = 0; leaf && j < nc; j++) {
-          const char *lf = const_key_leaf(c->consts[j].name);
-          if (lf && sp_streq(lf, leaf)) non_plain[j] = 1;
-        }
+        cp_mark_leaf_non_plain(&lix, kn >= 0 ? nt_str(nt, kn, "name") : NULL, non_plain);
       }
     }
     else if (k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
@@ -9776,11 +9917,7 @@ void cg_prune_unread_pure_consts(Compiler *c) {
       else {
         int kn = (k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
                   k == NK_ConstantPathOperatorWriteNode) ? nt_ref(nt, id, "target") : id;
-        const char *leaf = kn >= 0 ? nt_str(nt, kn, "name") : NULL;
-        for (int j = 0; leaf && j < nc; j++) {
-          const char *lf = const_key_leaf(c->consts[j].name);
-          if (lf && sp_streq(lf, leaf)) non_plain[j] = 1;
-        }
+        cp_mark_leaf_non_plain(&lix, kn >= 0 ? nt_str(nt, kn, "name") : NULL, non_plain);
       }
     }
   }
@@ -9806,16 +9943,22 @@ void cg_prune_unread_pure_consts(Compiler *c) {
   }
   if (any_cand) {
     unsigned char *skip = sp_xcalloc((size_t)nn, 1);
-    cp_run_live_fixpoint(c, par, write_node, pruned, skip);
-    if (g_decide_on) {
-      int dropped_dec = 0;
-      for (int i = 0; i < nc; i++)
-        if (pruned[i] && !decide_node(nt, write_node[i], "const-prune", c->consts[i].name)) {
-          pruned[i] = 0;
-          dropped_dec = 1;
-        }
-      if (dropped_dec) cp_run_live_fixpoint(c, par, write_node, pruned, skip);
+    int *wl = sp_xmalloc(sizeof(int) * (size_t)nc);
+    int wl_head = 0, wl_tail = 0;
+    for (int i = 0; i < nc; i++)
+      if (pruned[i] && write_node[i] >= 0) cp_mark_subtree(nt, write_node[i], skip, 0);
+    for (int id = 0; id < nn; id++) {
+      if (skip[id] || cp_scope_unemitted(c, id)) continue;
+      cp_process_read_node(c, par, id, &lix, pruned, wl, &wl_tail);
     }
+    cp_drain_live_worklist(c, par, write_node, &lix, pruned, wl, &wl_head, &wl_tail);
+    if (g_decide_on) {
+      for (int i = 0; i < nc; i++)
+        if (pruned[i] && !decide_node(nt, write_node[i], "const-prune", c->consts[i].name))
+          cp_mark_const_live(i, pruned, wl, &wl_tail);
+      cp_drain_live_worklist(c, par, write_node, &lix, pruned, wl, &wl_head, &wl_tail);
+    }
+    free(wl);
     memset(skip, 0, (size_t)nn);
     for (int i = 0; i < nc; i++)
       if (pruned[i] && write_node[i] >= 0) {
@@ -9832,6 +9975,7 @@ void cg_prune_unread_pure_consts(Compiler *c) {
     }
     free(skip);
   }
+  cp_leaf_index_free(&lix);
   free(pruned);
   free(write_count);
   free(write_node);

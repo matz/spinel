@@ -6833,9 +6833,9 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
                 CplanPresList cvl_pub9, cvl_all9;
                 int cls_pub9 = cplan_class_value_presence_mask(c, id, qm9, 1, &cvl_pub9);
                 int cls_all9 = cplan_class_value_presence_mask(c, id, qm9, 7, &cvl_all9);
-                buf_printf(b, "({ sp_RbVal _t%d = sp_box_class(_t%d); sp_bool _ia%d = ", tv9, tk9, tv9);
-                emit_cond(c, argv[1], b);
-                buf_printf(b, "; _ia%d ? (sp_poly_responds_builtin(_t%d, \"", tv9, tv9);
+                buf_printf(b, "({ sp_RbVal _t%d = sp_box_class(_t%d); sp_bool _ia%d = sp_poly_truthy(", tv9, tk9, tv9);
+                emit_boxed(c, argv[1], b);
+                buf_printf(b, "); _ia%d ? (sp_poly_responds_builtin(_t%d, \"", tv9, tv9);
                 emit_c_escaped(b, qm9);
                 buf_puts(b, "\")");
                 if (cls_all9) { class_value_responds(c, &cvl_all9, tv9, b); cplan_presence_list_free(&cvl_all9); }

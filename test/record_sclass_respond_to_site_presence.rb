@@ -48,3 +48,13 @@ end
   dyn_res << kb.respond_to?(:later_secret, include_all)
 end
 p dyn_res
+
+# Private Class/Module builtins (e.g. Class#inherited) with runtime include_all,
+# plus single evaluation and Ruby truthiness (0 is truthy) of logical flag exprs.
+module MSite; end
+km = (ARGV.size == 999 ? ABool : MSite)
+p [false, true].map { |f| [kb.respond_to?(:inherited, f), km.respond_to?(:inherited, f), km.respond_to?(:included, f)] }
+
+ticks = 0
+tick_zero = -> { ticks += 1; 0 }
+p [kb.respond_to?(:secret, tick_zero.call || false), ticks]

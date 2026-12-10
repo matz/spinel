@@ -51,6 +51,7 @@ typedef struct mrb_state {
    Other classes still hard-exit — they're internal invariants
    (allocation overflow) where graceful handling buys little. */
 extern void sp_bigint_raise_zerodiv(const char *msg);
+extern __attribute__((noreturn)) void sp_raise_cls(const char *cls, const char *msg);
 #define E_RANGE_ERROR 1
 #define E_RUNTIME_ERROR 2
 #define E_ARGUMENT_ERROR 3
@@ -58,6 +59,7 @@ extern void sp_bigint_raise_zerodiv(const char *msg);
 #define E_ZERODIV_ERROR 5
 #define mrb_raise(mrb, cls, msg) do { \
   if ((cls) == E_ZERODIV_ERROR) { sp_bigint_raise_zerodiv(msg); } \
+  else if ((cls) == E_RANGE_ERROR) { sp_raise_cls("RangeError", msg); } \
   else { fprintf(stderr, "%s\n", msg); exit(1); } \
 } while(0)
 #define mrb_int_zerodiv(mrb) sp_bigint_raise_zerodiv("divided by 0")

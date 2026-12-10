@@ -422,13 +422,13 @@ static inline int re_single_pos_fast(const mrb_regexp_pattern *p, const char *st
                                      int *handled) {
   *handled = 0;
   if (start < 0 || start > len) return 0;
-  if (p->prefix_len > 0) {
+  if (p->prefix_len > 0 && p->is_literal != 2) {
     if (len - start < (mrb_int)p->prefix_len ||
-        memcmp(str + start, p->prefix, p->prefix_len) != 0) {
+        memcmp(str + start, RE_PAT_PREFIX(p), p->prefix_len) != 0) {
       *handled = 1;
       return 0;
     }
-    if (p->is_literal && (start == 0 || binary)) {
+    if (p->is_literal == 1 && (start == 0 || binary)) {
       if (captures && captures_size >= 2) {
         captures[0] = (int)start;
         captures[1] = (int)(start + p->prefix_len);
@@ -439,7 +439,16 @@ static inline int re_single_pos_fast(const mrb_regexp_pattern *p, const char *st
   } else if (p->has_first_bytes) {
     if (start >= len) { *handled = 1; return 0; }
     uint8_t b = (uint8_t)str[start];
-    if (!(p->first_bytes[b >> 3] & (1u << (b & 7)))) {
+    int ok;
+    if (p->first_byte_count > 0) {
+      ok = 0;
+      for (uint8_t i = 0; i < p->first_byte_count; i++) {
+        if (b == p->first_byte[i]) { ok = 1; break; }
+      }
+    } else {
+      ok = (p->first_bytes[b >> 3] & (1u << (b & 7))) != 0;
+    }
+    if (!ok) {
       *handled = 1;
       return 0;
     }

@@ -322,6 +322,16 @@ sp_Bigint *sp_bigint_mul(sp_Bigint *a, sp_Bigint *b) {
     return r;
   }
 #endif
+  /* Guard against result bit-length overflow before mpz_mul allocates scratch
+     limbs (e.g. mpz_mul_sparse / mpz_mul_all_ones), since Spinel's MRB_ENSURE
+     stub does not intercept sp_raise_cls longjmps. */
+  {
+    size_t ba = mpz_bits(&a->mpz), bb = mpz_bits(&b->mpz);
+    if (ba > 0 && bb > 0 &&
+        (ba > MRB_BIGINT_BIT_LIMIT || bb > MRB_BIGINT_BIT_LIMIT ||
+         ba - 1 > MRB_BIGINT_BIT_LIMIT - bb))
+      sp_raise_cls("RangeError", "shift width too large");
+  }
   if (a->mpz.sz >= KARATSUBA_THRESHOLD && b->mpz.sz >= KARATSUBA_THRESHOLD) {
     MPZ_CTX_INIT(&sp_dummy_mrb, ctx, pool);
     mpz_t r_t;
@@ -539,8 +549,16 @@ sp_Bigint *sp_bigint_round_prec(sp_Bigint *b, int64_t ndigits, int mode) {
     sp_raise_cls("RangeError", "integer too big");
   }
   if (!b || zero_p(&b->mpz) || uzero_p(&b->mpz)) return sp_bigint_alloc_inline(0);
-  if ((uint64_t)(-ndigits) > MRB_BIGINT_BIT_LIMIT / 4)
-    sp_raise_cls("RangeError", "exponent too large");
+  /* 10**n > 2*|b| once n exceeds |b|'s decimal digits (bits*log10(2) + 1),
+     so the quotient is 0: the INT64_MIN rules decide the answer. */
+  if ((uint64_t)(-ndigits) > MRB_BIGINT_BIT_LIMIT / 4 ||
+      (uint64_t)(-ndigits) > (uint64_t)mpz_bits(&b->mpz) * 30103ULL / 100000ULL + 2) {
+    int sn = sp_bigint_sign(b);
+    if (mode == 0 || (mode == 1 && sn >= 0) || (mode == 2 && sn <= 0))
+      return sp_bigint_new_int(0);
+    if ((uint64_t)(-ndigits) > MRB_BIGINT_BIT_LIMIT / 4)
+      sp_raise_cls("RangeError", "exponent too large");
+  }
   MPZ_CTX_INIT(&sp_dummy_mrb, ctx, pool);
   mpz_t ten, base, q, rem, res;
   mpz_init_set_int(ctx, &ten, 10);

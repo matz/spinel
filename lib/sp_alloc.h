@@ -511,6 +511,9 @@ static inline const char *sp_int_to_s(sp_int n) {
    large, so it lives out-of-line in sp_alloc.c rather than inlining into every
    TU that formats a float. */
 const char *sp_float_to_s(sp_float f);
+/* Format f into caller-provided out[64] (NUL-terminated) with Ruby's exact
+   Float#to_s rules; returns byte length (never allocates). */
+size_t sp_float_format(sp_float f, char out[64]);
 
 /* ---- container payloads: a hash's tables, an array's data ----
    The blocks a container keeps beside its object (bucket arrays, an

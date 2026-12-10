@@ -1662,6 +1662,7 @@ typedef enum { CP_STR_NONE, CP_STR_BUILTIN, CP_STR_UNDEF } PolyStringArm;
 PolyStringArm cplan_poly_string_arm(Compiler *c, int id, const char *name);
 int cplan_super_needs_method_missing(Compiler *c, int id);
 int cplan_cmethod_visible(Compiler *c, int id, int ci, const char *name);
+int cplan_cmethod_statically_closed(Compiler *c, int id, int k, const char *nm, int mi, const MethodLookup *ml);
 /* The visibility of the method call id binds on class ci's chain (its class
    method's with CPV_CMETHOD), at the call's point: the plan's one answer of
    it, which every visibility refusal reads. Per version, as the record has

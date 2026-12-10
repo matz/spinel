@@ -5865,7 +5865,7 @@ static int lr_body_word_barred(Compiler *c, const int *par, int n, int node, LrB
   int rv = nt_ref(nt, node, "receiver");
   int mf = lr_word_is_mf(nt, node);
   int self_cm = !mf && lr_body_self_cm_ok(nt, x, cm, rv);
-  if (x->mm || !lr_body_followed(c, par, n, node) ||
+  if (!lr_body_followed(c, par, n, node) ||
       (!self_cm && lr_body_self_unsure(c, x, cm, cls)))
     return 1;
   int untold = lr_body_word(nt, node) == BVIS_PROTECTED && lr_body_def(nt, par, n, node) >= 0;
@@ -10797,14 +10797,13 @@ static int lr_refl_wide(const LoadRecord *r) {
 }
 /* Does a respond_to? the cells may answer (refl_cell) answer `name` from
    the table after all: where the side is not a class's own class side
-   (cside 0), in a program that defines respond_to_missing?
-   (respond_to_missing_defined), or where one of the name's versions
-   removes it (cplan_cmethod_presence declines a remove; an undef's cell
-   says the method is gone while it is live)? */
+   (cside 0), or where one of the name's versions removes it
+   (cplan_cmethod_presence declines a remove; an undef's cell says the
+   method is gone while it is live)? */
 static int lr_refl_cell_table(Compiler *c, const char *name, int cside) {
   LoadRecord *r = c->lrec;
   if (!lr_refl_has(r->refl_cell, r->nrefl_cell, name) && !(cside && (r->refl_cell_list & 1))) return 0;
-  if (!cside || respond_to_missing_defined(c)) return 1;
+  if (!cside) return 1;
   const LrVers *x = lr_vers(r, name);
   for (int h = x ? x->first : -1; h >= 0; h = r->hist[h].nlink)
     for (int j = 0; j < r->hist[h].n; j++)
@@ -10924,13 +10923,6 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) 
      call takes the face entry, ct_face_for, whichever readers answer from the table) */
   if (cside && lr_body_word_of(h)) return 1;
   int extent = lr_version_extent(c, h, fv) || lr_body_word_of(h) || lr_version_may_lack(c, h, fv);
-  /* (a program that defines respond_to_missing? answers its presence readers, and on the class side its lists too,
-     from the tables, which no cell tells: a body's version a reader there names is not late, so the guard and the
-     call it guards answer alike; a reader of the cells there, with respond_to_missing? as its else, makes this go) */
-  if (extent && respond_to_missing_defined(c) &&
-      (r->refl_any || r->refl_sg_any || lr_refl_has(r->refl, r->nrefl, x->name) || lr_refl_has(r->refl_cell, r->nrefl_cell, x->name) ||
-       lr_refl_has(r->refl_capt, r->nrefl_capt, x->name) ||
-       (cside && (lr_refl_cell_table(c, x->name, 1) || lr_refl_has(r->refl_fixed[1], r->nrefl_fixed[1], x->name))))) return 0;
   /* (defs beside an open history: their calls take the open history's entry, whose super reaches the layer over
      the defs' cells, or the chain's, and a reader of the name reads those entries' cells, presence_cells, or takes
      their arms, cplan_method_arms, as the call does: no reader exempts them) */
@@ -17321,12 +17313,66 @@ static int lr_class_reopen_side(Compiler *c, int cls, int sg, const char *name, 
   return sg && cls >= 0 && (cls == comp_core_class(c, CORE_CLASS_REOPEN) || cls == module_reopen_class(c))
              ? elab_method_at(c, cls, name, 0, p, NULL) : ELAB_NO;
 }
+/* Does owner's chain on side sg (including Object/Kernel/BasicObject/main,
+   Class/Module meta-classes on the class side, and any reachable subclass or
+   module includer when call id may run polymorphically) define or leave open
+   method_missing or respond_to_missing?? */
+static int lr_chain_has_mm(Compiler *c, int id, int owner, int sg) {
+  static const char *const hooks[2] = { METHOD_MISSING_NAME, RESPOND_TO_MISSING_NAME };
+  LoadRecord *r = c->lrec;
+  ElabVersion v[1];
+  int rv = id >= 0 && nt_kind(c->nt, id) == NK_CallNode ? nt_ref(c->nt, id, "receiver") : -1;
+  int poly = owner >= 0 && (rv < 0 || nt_kind(c->nt, rv) == NK_SelfNode || !nt_is_const_ref_kind(nt_kind(c->nt, rv)));
+  int owner_mod = owner >= 0 && comp_class_is_module(c, &c->classes[owner]);
+  int owner_bi = owner >= 0 && c->classes[owner].is_builtin_const;
+  int ob = lr_core(r, CORE_OBJECT), kr = lr_core(r, CORE_KERNEL), bo = lr_core(r, CORE_BASIC_OBJECT);
+  int cr = lr_core(r, CORE_CLASS_REOPEN), mr = module_reopen_class(c);
+  for (int hi = 0; hi < 2; hi++) {
+    const char *hm = hooks[hi];
+    if (!elab_method_versions(c, hm)) continue;
+    if (lr_chain_versions(c, owner, sg, hm, v, 1) != 0) return 1;
+    if (ob >= 0 && lr_chain_versions(c, ob, 0, hm, v, 1) != 0) return 1;
+    if (kr >= 0 && lr_chain_versions(c, kr, 0, hm, v, 1) != 0) return 1;
+    if (bo >= 0 && lr_chain_versions(c, bo, 0, hm, v, 1) != 0) return 1;
+    if (sg && cr >= 0 && lr_chain_versions(c, cr, 0, hm, v, 1) != 0) return 1;
+    if (sg && mr >= 0 && lr_chain_versions(c, mr, 0, hm, v, 1) != 0) return 1;
+    if (sg && owner >= 0 && !owner_mod && ob >= 0 && lr_chain_versions(c, ob, 1, hm, v, 1) != 0) return 1;
+    if (sg && owner >= 0 && !owner_mod && bo >= 0 && lr_chain_versions(c, bo, 1, hm, v, 1) != 0) return 1;
+    int has_mod_hook = 0;
+    const LrVers *xv = lr_vers(r, hm);
+    for (int h = xv ? xv->first : -1; h >= 0; h = r->hist[h].nlink) {
+      int hc = r->hist[h].a, hsg = r->hist[h].b;
+      if (hc == LR_MAIN) {
+        if (!hsg || owner == LR_MAIN) return 1;
+        continue;
+      }
+      if (hc < 0) continue;
+      if (!hsg && (hc == ob || hc == kr || hc == bo)) return 1;
+      if (sg && !hsg && (hc == cr || hc == mr)) return 1;
+      if (sg && hsg && owner >= 0 && !owner_mod && (hc == ob || hc == bo)) return 1;
+      if (poly) {
+        if (hsg == sg && (owner_mod || owner_bi || is_descendant(c, hc, owner))) return 1;
+        if (!hsg && comp_class_is_module(c, &c->classes[hc])) {
+          if (owner_mod || owner_bi) return 1;
+          has_mod_hook = 1;
+        }
+      }
+    }
+    if (has_mod_hook) {
+      int nd = 0;
+      const int *ds = comp_descendants(c, owner, &nd);
+      for (int i = 0; i < nd; i++)
+        if (lr_chain_versions(c, ds[i], sg, hm, v, 1) != 0) return 1;
+    }
+  }
+  return 0;
+}
 /* Is a none at call id's point p its answer: no method_missing may answer
    it (mm), no code the record cannot follow or supply it cannot order may
    define it, and the call runs at p, not any time after it (an END body,
    a lazy chain's block: elab_runs_later), when a later def may be live */
 static int lr_none_holds(Compiler *c, int id, int owner, int sg, const char *name, LoadPoint p, int mm, int own) {
-  if (mm && (elab_method_versions(c, "method_missing") || elab_method_versions(c, "respond_to_missing?"))) return 0;
+  if (mm && lr_chain_has_mm(c, id, owner, sg)) return 0;
   return !elab_runs_unseen(c) && !lr_unordered_supply(c, owner, sg, name, p, own) && !elab_runs_later(c, id);
 }
 

@@ -9152,8 +9152,13 @@ int respond_to_missing_reaches(Compiler *c, int cls) {
 }
 /* See analyze_internal.h. */
 int respond_to_missing_answers(Compiler *c, int id, int cls) {
-  return respond_to_missing_defined(c) && !(id >= 0 && nt_kind(c->nt, id) == NK_CallNode && nt_int(c->nt, id, "rtm_or", 0)) &&
-         respond_to_missing_reaches(c, cls);
+  if (!respond_to_missing_defined(c)) return 0;
+  if (id >= 0 && nt_kind(c->nt, id) == NK_CallNode) {
+    if (nt_int(c->nt, id, "rtm_or", 0)) return 0;
+    const char *nm = nt_str(c->nt, id, "name");
+    if (nm && (is_method_defined_query(nm) || is_instance_method_list(nm) || is_chain_method_list(nm))) return 0;
+  }
+  return respond_to_missing_reaches(c, cls);
 }
 /* Do def's parameters hold `...` (a ForwardingParameterNode as keyword_rest)? */
 int def_takes_forwarding(const NodeTable *nt, int def) {

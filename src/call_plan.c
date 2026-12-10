@@ -18115,22 +18115,36 @@ static int cplan_object_builtin_body_ok(Compiler *c, int id, int cls, int sg, co
   if ((rm || um) && !has_def) return 0;
   return 1;
 }
-static const char *cplan_call_version_unread(Compiler *c, int id, int host, int cls, int sg, const char *nm) {
+/* Is a copy of scope s's method (nt_clone_source, along a chain of up to 64 copies) reached: a module's method
+   cloned into each class that extends it, which runs there and not as the module's own? */
+static int cplan_scope_copy_reached(Compiler *c, const Scope *s) {
+  const NodeTable *nt = c->nt;
+  if (!s || s->def_node < 0) return 0;
+  for (int i = 1; i < c->nscopes; i++) {
+    const Scope *o = &c->scopes[i];
+    if (o == s || !o->reachable || o->def_node < 0) continue;
+    if (o->def_node == s->def_node) return 1;   /* (a copy registered on the original's def) */
+    for (int d = o->def_node, depth = 0; depth < 64 && (d = nt_clone_source(nt, d)) >= 0; depth++)
+      if (d == s->def_node) return 1;
+  }
+  return 0;
+}
+static const char *cplan_call_version_unread_in(Compiler *c, int id, int host, int cls, int sg, const char *nm, const int *ts, int nts) {
   const NodeTable *nt = c->nt;
   NodeKind nk = nt_kind(nt, id);
   int kw_undef = nk == NK_UndefNode, kw_al = nk == NK_AliasMethodNode;
   const char *cn = kw_undef ? "undef_method" : kw_al ? "alias_method" : nt_str(nt, id, "name");
   int rm = !kw_undef && !kw_al && is_remove_method_name(cn), um = kw_undef || (!kw_al && is_undef_method_name(cn));
-  int nd = 0;
-  const int *ds = !elab_body_call_owner(c, id) && cls >= 0 ? comp_descendants(c, cls, &nd) : NULL;
-  for (int ti = -1; ti < nd; ti++) {
-    int tc = ti < 0 ? cls : ds[ti];
+  for (int ti = 0; ti < nts; ti++) {
+    int tc = ts[ti];
+    const char *why = NULL;
     if ((rm || um || !is_method_missing_method(nm)) && cplan_mm_unread(c, id, tc, sg, nm))
-      return "the class's chain has a method_missing";
-    if (cplan_capture_unread(c, tc, sg, nm)) return "a Method or UnboundMethod of it is made";
-    if (elab_definer_hook_live(c, tc, sg, cn))
-      return rm || um ? "a method_removed or method_undefined hook of the program may observe it"
-                      : "a method_added or singleton_method_added hook of the program may observe it";
+      why = "the class's chain has a method_missing";
+    else if (cplan_capture_unread(c, tc, sg, nm)) why = "a Method or UnboundMethod of it is made";
+    else if (elab_definer_hook_live(c, tc, sg, cn))
+      why = rm || um ? "a method_removed or method_undefined hook of the program may observe it"
+                     : "a method_added or singleton_method_added hook of the program may observe it";
+    if (why) return why;
   }
   if (method_name_implicitly_invoked(nm)) return "Ruby calls it by itself (to_s, <=>, coerce and their kin)";
   int obj_builtin_ok = cplan_object_builtin_body_ok(c, id, cls, sg, nm, rm, um);
@@ -18143,13 +18157,13 @@ static const char *cplan_call_version_unread(Compiler *c, int id, int host, int 
   if (rm || um) {
     char base[256];
     int wr = setter_base_name(nm, base, sizeof base);
-    for (int ti = -1; ti < nd; ti++) {
-      int tc = ti < 0 ? cls : ds[ti];
+    for (int ti = 0; ti < nts; ti++) {
+      int tc = ts[ti];
       ElabVersion vs[VER_MAX_ARMS];
       int nv = rm ? elab_history_versions(c, tc, sg, nm, vs, VER_MAX_ARMS)
                   : elab_chain_versions(c, tc, sg, nm, vs, VER_MAX_ARMS);
       if (nv < 0) return "the method's version history exceeds the version cell limit";
-      int tc_obj_ok = ti < 0 ? obj_builtin_ok : cplan_object_builtin_body_ok(c, id, tc, sg, nm, rm, um);
+      int tc_obj_ok = tc == cls ? obj_builtin_ok : cplan_object_builtin_body_ok(c, id, tc, sg, nm, rm, um);
       if (sg) {
         if ((wr ? comp_sg_writer_reached(c, tc, nm, base, sizeof base) : comp_is_sg_reader(&c->classes[tc], nm)) &&
             !elab_attr_replaced(c, tc, 1, nm))
@@ -18181,12 +18195,32 @@ static const char *cplan_call_version_unread(Compiler *c, int id, int host, int 
     const Scope *m = &c->scopes[s];
     const char *un = !m->entry ? comp_scope_user_name(m) : NULL;
     if (!un || m->class_id < 0 || !m->is_cmethod != !sg || !sp_streq(un, nm) || !scope_calls_super(c, s)) continue;
-    if (m->is_prepend_copy && m->class_id == cls) super_why = "a prepended module's method of the name calls super";
-    for (int a = c->classes[m->class_id].parent; a >= 0 && !super_why; a = c->classes[a].parent)
-      if (a == cls) super_why = "a subclass's method of the name calls super";
+    /* (against each class the call acts on, ts: in a method of a module classes extend, a subclass of any
+       extending class) */
+    for (int ti = 0; ti < nts && !super_why; ti++) {
+      if (m->is_prepend_copy && m->class_id == ts[ti]) super_why = "a prepended module's method of the name calls super";
+      for (int a = c->classes[m->class_id].parent; a >= 0 && !super_why; a = c->classes[a].parent)
+        if (a == ts[ti]) super_why = "a subclass's method of the name calls super";
+    }
   }
   free(named);
   return super_why;
+}
+static const char *cplan_call_version_unread(Compiler *c, int id, int host, int cls, int sg, const char *nm) {
+  /* (self's class and its descendants, and, in a method of a module classes extend, each other class the call acts
+     on, elab_body_call_targets: once each) */
+  int nd = 0, nts = 0, xsg = 0;
+  int *ts = sp_xmalloc(sizeof(int) * (size_t)(2 * c->nclasses + 4)), *xs = ts + c->nclasses + 2;
+  int nx = !elab_body_call_owner(c, id) ? elab_body_call_targets(c, id, xs, c->nclasses + 1, &xsg) : 0;
+  const int *ds = !elab_body_call_owner(c, id) && cls >= 0 ? comp_descendants(c, cls, &nd) : NULL;
+  for (int ti = -1; ti < nd + nx; ti++) {
+    int tc = ti < 0 ? cls : ti < nd ? ds[ti] : xs[ti - nd], seen = 0;
+    for (int j = 0; j < nts && !seen; j++) seen = ts[j] == tc;
+    if (!seen) ts[nts++] = tc;
+  }
+  const char *why = cplan_call_version_unread_in(c, id, host, cls, sg, nm, ts, nts);
+  free(ts);
+  return why;
 }
 
 /* Could the program's own define_method (an_user_method_kinds) answer the receiverless define_method in
@@ -18462,6 +18496,8 @@ static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t
     return NULL;
   int lit = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode, def = elab_body_def(c, id) >= 0, run = hs->reachable;
   int host = elab_body_call_version(c, id, &cls, &sg);
+  /* (a method of a module classes extend runs as its copies, one per class: the call runs where one of them does) */
+  if (!run && host >= 0) run = cplan_scope_copy_reached(c, hs);
   if (kw_undef && host < 0 && run && (def || (hs->def_node >= 0 && nt_kind(nt, hs->def_node) == NK_CallNode))) {
     snprintf(buf, cap, "`undef` in a method body is not supported here: the load record does not order it against "
              "the calls (see docs/limitations.md)");

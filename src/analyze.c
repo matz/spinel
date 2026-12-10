@@ -1063,6 +1063,15 @@ static void cr_live_collect(CrLive *lv, int s, int id, int cls, int persist) {
    `allocate` of its own, or in an `exception` of its own (Exception's
    builds as `new` does, desugar_exception_super_new), or self as a value.
    Not entering a nested def or class. */
+/* Builtin class/module declarations whose return value is `self`: they only
+   escape `self` as a value when their return value is actually read
+   (an_def_value_used), so bare statements like `include M` or
+   `private_constant :X` keep an unreferenced class/module held. */
+static int cr_live_self_returning_decl(const char *nm) {
+  return nm && (is_class_self_answer(nm) || is_const_visibility_name(nm) ||
+                sp_streq(nm, "set_temporary_name"));
+}
+
 static int cr_live_builtin_escapes(const char *nm) {
   return nm && (is_self_copy(nm) || is_tap_alias(nm) || is_singleton_class_name(nm) ||
                 is_class_relatives_query(nm) || is_object_receiver_handoff(nm) ||
@@ -1077,14 +1086,16 @@ static int cr_live_builds(Compiler *c, int id, const char *mname) {
   if (nk == NK_SelfNode) return 1;
   if ((nt_is_super_kind(nk)) && mname &&
       (sp_streq(mname, "new") || sp_streq(mname, "allocate") || sp_streq(mname, "exception") ||
-       cr_live_builtin_escapes(mname))) return 1;
+       cr_live_builtin_escapes(mname) || cr_live_self_returning_decl(mname))) return 1;
   int skip = -1;
   if (nk == NK_SingletonClassNode) skip = nt_ref(nt, id, "expression");
   if (nk == NK_CallNode) {
     int r = nt_ref(nt, id, "receiver");
     const char *nm = nt_str(nt, id, "name");
     if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
-      if (nm && (sp_streq(nm, "new") || sp_streq(nm, "allocate") || cr_live_builtin_escapes(nm))) return 1;
+      if (nm && (sp_streq(nm, "new") || sp_streq(nm, "allocate") || cr_live_builtin_escapes(nm) ||
+                 (cr_live_self_returning_decl(nm) && an_def_value_used(nt, comp_parent_map(c), id))))
+        return 1;
       skip = r;
     }
   }
@@ -1108,7 +1119,10 @@ static int cr_live_body_escapes(Compiler *c, int id) {
   if (nk == NK_CallNode) {
     int r = nt_ref(nt, id, "receiver");
     const char *nm = nt_str(nt, id, "name");
-    if ((r < 0 || nt_kind(nt, r) == NK_SelfNode) && cr_live_builtin_escapes(nm)) return 1;
+    if ((r < 0 || nt_kind(nt, r) == NK_SelfNode) &&
+        (cr_live_builtin_escapes(nm) ||
+         (cr_live_self_returning_decl(nm) && an_def_value_used(nt, comp_parent_map(c), id))))
+      return 1;
     if (r >= 0 && nt_kind(nt, r) == NK_SelfNode) skip = r;
   }
   int nr = nt_num_refs(nt, id);
@@ -1329,7 +1343,10 @@ static void cr_live_self_call_one(CrLive *lv, int d, const char *call, int im, i
   cr_live_call(lv, d, call);
   if (im) cr_live_instance(lv, d);
   else if (call_target(c, -1, d, call, CT_CMETHOD, NULL) < 0) {
-    if (host_m || cr_live_builtin_escapes(call)) cr_live_value(lv, d);
+    if (host_m || cr_live_builtin_escapes(call) || class_method_vis_of_name(call) ||
+        is_const_visibility_name(call) || is_remove_method_name(call) || is_undef_method_name(call) ||
+        sp_streq(call, "set_temporary_name"))
+      cr_live_value(lv, d);
     if (call_target(c, -1, d, "method_missing", CT_CMETHOD, NULL) >= 0) cr_live_call(lv, d, "method_missing");
   }
 }

@@ -1729,6 +1729,7 @@ int callee_param_is_declared_kwarg(Compiler *c, Scope *m, const char *name);
 int gather_lead_placed(Compiler *c, Scope *m, const int *argv, int argc, int i);
 int kwh_only_spreads(const NodeTable *nt, int kwh);
 int subtree_reads_local(const NodeTable *nt, int id, const char *name);
+int stmts_read_local_first(const NodeTable *nt, int stmts, const char *nm);
 int scope_refuses_keywords(Compiler *c, const Scope *m);
 const char *proc_param_name(Compiler *c, int create, int idx);
 int proc_opt_count(Compiler *c, int create);

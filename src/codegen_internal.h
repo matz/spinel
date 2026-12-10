@@ -3731,6 +3731,9 @@ int loop_pass_grows(Compiler *c, int body);   /* codegen_stmt.c */
 int loop_keeps_sig_poll(Compiler *c, int body);   /* codegen_stmt.c */
 void emit_step_polls(Compiler *c, int body, Buf *b, int indent);   /* codegen_iter.c */
 void emit_iter_step_lead(Compiler *c, int body, int n, Buf *b, int indent);   /* codegen_fold.c */
+void emit_block_fresh_locals(Compiler *c, int blk, Buf *b, int indent);
+void emit_block_lead(Compiler *c, int body, int n, Buf *b, int indent);
+void emit_spliced_block_fresh_locals(Compiler *c, int blk, Buf *b, int indent);
 void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *resultvar);
 void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar);
 void emit_with_prelude(Compiler *c, int id, Buf *b, int indent, void (*inner)(Compiler *, int, Buf *, int));

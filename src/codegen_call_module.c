@@ -821,7 +821,7 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         sv_pre = cg_pre_enter(b, 0);
         buf_puts(b, "do { ");
       }
-      for (int k = 0; k < bn - 1; k++) emit_stmt(c, bb[k], b, 0);
+      emit_block_lead(c, bbody, bn - 1, b, 0);
       if (bn > 0) {
         Repr ltyr = repr_of(c, bb[bn-1]);
         TyKind lty = ltyr.as_ty;
@@ -919,12 +919,16 @@ static int emit_dir_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       buf_printf(b, "sp_Dir *_t%d = sp_Dir_new(", td); emit_path_expr(c, argv[0], b); buf_puts(b, "); ");
       buf_printf(b, "SP_GC_ROOT(_t%d); ", td);
       if (dpn) buf_printf(b, "sp_Dir *lv_%s = _t%d; ", dpn, td);
-      for (int k = 0; k < dbn - 1; k++) emit_stmt(c, dbb[k], b, 0);
+      emit_block_lead(c, dbody, dbn - 1, b, 0);
       if (dbn > 0 && dscalar) {
-        emit_ctype(c, dres, b); buf_printf(b, " _t%d = ", tdv);
-        if (dresr.kind == RK_BOXED && repr_of(c, dbb[dbn - 1]).kind != RK_BOXED) emit_boxed(c, dbb[dbn - 1], b);
-        else emit_expr(c, dbb[dbn - 1], b);
-        buf_puts(b, "; ");
+        Buf dpre = {0}, dval = {0};
+        CgPre sv_dp = cg_pre_enter(&dpre, 0);
+        if (dresr.kind == RK_BOXED && repr_of(c, dbb[dbn - 1]).kind != RK_BOXED) emit_boxed(c, dbb[dbn - 1], &dval);
+        else emit_expr(c, dbb[dbn - 1], &dval);
+        cg_pre_leave(sv_dp);
+        buf_drain_to(&dpre, b);
+        emit_ctype(c, dres, b); buf_printf(b, " _t%d = %s; ", tdv, dval.p ? dval.p : "0");
+        free(dval.p);
       }
       else if (dbn > 0) emit_stmt(c, dbb[dbn - 1], b, 0);
       buf_printf(b, "sp_Dir_close(_t%d); ", td);

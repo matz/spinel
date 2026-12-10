@@ -3562,7 +3562,7 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
          arm's loop. The statements went to the caller's buffer and the
          preludes to g_pre, so both ran once, ahead of the switch, with the
          block parameter not yet bound. */
-      for (int j2 = 0; j2 + 1 < dbn; j2++) emit_stmt(c, dbb[j2], &sw, indent + 2);
+      emit_block_lead(c, dbody, dbn - 1, &sw, indent + 2);
       { CgPre svp = cg_pre_enter(&sw, indent + 2);
         Buf vb2; memset(&vb2, 0, sizeof vb2); emit_boxed(c, dbb[dbn - 1], &vb2);
         cg_pre_leave(svp);

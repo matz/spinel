@@ -150,7 +150,7 @@ module Psych
     end
 
     def parse_date(string)
-      if defined?(Date)
+      if defined?(Date) && defined?(Date::GREGORIAN)
         Date.strptime(string, "%F", Date::GREGORIAN)
       else
         raise NotImplementedError, 'YAML dates (Date) require `require "date"` in Spinel\'s psych'

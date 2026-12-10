@@ -73,6 +73,36 @@ module HostEscapeMod
   end
 end
 
+module AncMod
+  def self.secret; :anc_secret; end
+  def self.me; ancestors.first; end
+end
+
+class AncParent
+  def self.me; ancestors.first; end
+end
+
+class AncChild < AncParent
+  def self.secret; :child_anc_secret; end
+end
+
+module SuperAncMod
+  def self.ancestors; super; end
+  def self.secret; :mod_super_anc; end
+end
+
+class SupBase
+  def self.secret; :base_secret; end
+end
+
+class SupSub < SupBase
+  def self.my_parent; superclass; end
+end
+
+class SupSuperSub < SupBase
+  def self.superclass; super; end
+end
+
 def call_secret_dyn(x)
   x.secret
 end
@@ -84,6 +114,11 @@ p Host.new.run
 p ExtTarget.helper
 p MfHelper.twice(9)
 p call_secret_dyn([HostEscapeMod.escape, "x"][ARGV.size])
+p call_secret_dyn([AncMod.me, "x"][ARGV.size])
+p call_secret_dyn([AncChild.me, "x"][ARGV.size])
+p call_secret_dyn([SuperAncMod.ancestors.first, "x"][ARGV.size])
+p call_secret_dyn([SupSub.my_parent, "x"][ARGV.size])
+p call_secret_dyn([SupSuperSub.superclass, "x"][ARGV.size])
 p JSON['{"x":1}']
 j = JSON
 p j['{"y":2}']

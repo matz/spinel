@@ -5125,6 +5125,14 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
   /* literal value patterns: scrutinee == literal */
   if (pk == NK_IntegerNode || pk == NK_FloatNode ||
       nt_is_str_or_sym_kind(pk)) {
+    /* a scalar subject of another kind is never equal (Integer and Float
+       do compare), as in emit_pm_value_const */
+    TyKind vt = comp_ntype(c, pat);
+    if ((pm_eq_scalar(pt) || pt == TY_NIL || pt == TY_BOOL) && pt != vt &&
+        !(ty_is_int_or_float(pt) && ty_is_int_or_float(vt))) {
+      buf_puts(b, "0");
+      return 1;
+    }
     emit_pm_eq_nonnil(c, t, pt, pat, b);
     return 1;
   }

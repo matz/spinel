@@ -29866,17 +29866,24 @@ int an_class_can_be_reached(Compiler *c, int ci) {
   if (ci < 0 || ci >= c->nclasses) return 1;
   if (c->classes[ci].instantiated) return 1;
   /* main is an Object with no `new` to show for it: a reopening of Object,
-     and a module it includes, are reached from the start */
+     and a module it includes or extends, are reached from the start */
   int obj = comp_core_class(c, CORE_OBJECT);
   if (ci == obj) return 1;
+  if (comp_class_is_module(c, &c->classes[ci])) {
+    for (int i = 0; i < c->ntoplevel_includes; i++)
+      if (comp_mixes_in(c, c->toplevel_includes[i], ci, 1)) return 1;
+  }
   for (int j = 0; j < c->nclasses; j++) {
     if (!c->classes[j].instantiated && j != obj) continue;
     for (int k = j; k >= 0; k = c->classes[k].parent)
       if (k == ci) return 1;
-    /* a module reaches instances through every class that includes it */
-    for (int k = j; k >= 0; k = c->classes[k].parent)
+    /* a module reaches instances through every class that includes or prepends it */
+    for (int k = j; k >= 0; k = c->classes[k].parent) {
       for (int m = 0; m < c->classes[k].nincluded_mods; m++)
-        if (c->classes[k].included_mods[m] == ci) return 1;
+        if (comp_mixes_in(c, c->classes[k].included_mods[m], ci, 1)) return 1;
+      for (int m = 0; m < c->classes[k].nprepended_mods; m++)
+        if (comp_mixes_in(c, c->classes[k].prepended_mods[m], ci, 1)) return 1;
+    }
   }
   return 0;
 }

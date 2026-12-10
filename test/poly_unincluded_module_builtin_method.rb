@@ -52,6 +52,16 @@ class LivePrep
   prepend LivePrepended
 end
 
+# Modules included at the top level (toplevel_includes) must also stay live in
+# poly inference and codegen.
+module TopIncluded
+  def squeeze
+    77
+  end
+end
+
+include TopIncluded
+
 def render_dumps(list)
   out = []
   list.each do |id|
@@ -68,6 +78,10 @@ def call_chop(x)
   x.chop
 end
 
+def call_squeeze(x)
+  x.squeeze
+end
+
 parsed = JSON.parse(JSON.pretty_generate({ "ids" => ["foo", "bar\n"] }))
 puts render_dumps(parsed["ids"]).join(",")
 puts render_dumps(["hi", 1]).join(",")
@@ -75,3 +89,5 @@ puts call_chomp("abc\n").inspect
 puts call_chomp(LiveIncluded.new).inspect
 puts call_chop("abc!").inspect
 puts call_chop(LivePrep.new).inspect
+puts call_squeeze("aabb").inspect
+puts call_squeeze(self).inspect

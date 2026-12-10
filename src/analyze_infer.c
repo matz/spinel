@@ -3140,19 +3140,23 @@ static int an_poly_class_live_base(Compiler *c, int k) {
 }
 static int an_poly_mod_live(Compiler *c, int k) {
   static const Compiler *pml_c;
-  static int pml_n = -1;
+  static int pml_n = -1, pml_ntli = -1;
   static unsigned pml_igen, pml_sgen, pml_mgen, pml_six;
   static unsigned char *pml_live;
   if (k < 0 || k >= c->nclasses) return 0;
   unsigned igen = comp_instantiated_gen, sgen = comp_class_shape_gen();
   unsigned mgen = c->mixin_gen, six = comp_scope_index_gen();
-  if (pml_c != c || pml_n != c->nclasses || pml_igen != igen || pml_sgen != sgen ||
-      pml_mgen != mgen || pml_six != six) {
+  if (pml_c != c || pml_n != c->nclasses || pml_ntli != c->ntoplevel_includes ||
+      pml_igen != igen || pml_sgen != sgen || pml_mgen != mgen || pml_six != six) {
     int nc = c->nclasses ? c->nclasses : 1;
     free(pml_live);
     pml_live = sp_xcalloc((size_t)nc, 1);
     int *work = sp_xmalloc(sizeof(int) * (size_t)nc);
     int top = 0;
+    for (int i = 0; i < c->ntoplevel_includes; i++) {
+      int m = c->toplevel_includes[i];
+      if (m >= 0 && m < c->nclasses && !pml_live[m]) { pml_live[m] = 1; work[top++] = m; }
+    }
     for (int j = 0; j < c->nclasses; j++) {
       if (!an_poly_class_live_base(c, j)) continue;
       for (int p = j, h = 0; p >= 0 && p < c->nclasses && h <= c->nclasses; p = c->classes[p].parent, h++) {
@@ -3180,8 +3184,8 @@ static int an_poly_mod_live(Compiler *c, int k) {
       }
     }
     free(work);
-    pml_c = c; pml_n = c->nclasses; pml_igen = igen; pml_sgen = sgen;
-    pml_mgen = mgen; pml_six = six;
+    pml_c = c; pml_n = c->nclasses; pml_ntli = c->ntoplevel_includes;
+    pml_igen = igen; pml_sgen = sgen; pml_mgen = mgen; pml_six = six;
   }
   return pml_live[k];
 }

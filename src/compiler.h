@@ -2076,7 +2076,7 @@ typedef struct {
   /* the visibility cells a visibility word inside an expression writes as
      its own call runs (`c && public(:m, :n)`), one per cell, with the
      value (call_plan.c, ver_cells_put; cplan_vis_cell_after) */
-  struct VerVisAfter { int node, cell, v, elem; } *ver_vis_after;
+  struct VerVisAfter { int node, cell, v, elem, cls; } *ver_vis_after;
   int nver_vis_after;
   /* the visibility and liveness cells a call guard reads (CallPlan.vis_cell,
      cplan_top_def_live_cell_var), one per call and cell: the history's name,
@@ -2160,8 +2160,9 @@ typedef struct {
   /* Call guards read main's singleton chain (cls -1) or a class's own
      instance history. Their version cells are written once, as an entry's;
      vis: a module's own presence reader reads its versions' visibility cells
-     too (pres_module_cells), written as a face entry's are */
-  struct VerGuard { char *name; int cls, cells, vis; } *ver_guards;
+     too (pres_module_cells), written as a face entry's are; chain: a runtime
+     hook guard reads the class's chain version cells (cplan_hook_live_cells) */
+  struct VerGuard { char *name; int cls, cells, vis, chain; } *ver_guards;
   int nver_guards;
   /* the entries are made (ver_entries_build): the versions the calls get
      are kept, and a call that reaches a later prepend's copy binds its

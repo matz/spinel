@@ -3801,17 +3801,26 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   int wrapper = is_method_object_maker(name) ? plan.mi : -1;
   int string_guard = cplan_bam_string_guard(c, id, wrapper);
   int mi = string_guard >= 0 ? string_guard : wrapper;
-  /* (a class method's visibility the cells tell at the run, CP_CLOSED_RUN: their test first) */
+  /* (a method's visibility the cells tell at the run, CP_CLOSED_RUN: their test first) */
   int run = is_method_object_maker(name) && plan.closed == CP_CLOSED_RUN;
   if ((mi < 0 || plan.dispatch != CP_SWITCH) && !run) return emit_method_obj_target(c, id, b, nt, name, recv, argc, argv, mi, NULL);
   if (mi < 0 || plan.dispatch != CP_SWITCH) {
     size_t at = b->len;
+    int mark = view_mark();
     buf_puts(b, "({ ");
-    emit_capture_closed_cells(c, id, method_sym_arg(c, id), plan.closed_cls, method_desc_class_name(c, plan.closed_cls), b);
+    if (recv >= 0) {
+      int rr = hold_operand(c, recv, repr_of(c, recv).as_ty, 0, ++g_tmp, 1, " ", b);
+      view_bind_temp(recv, rr);
+    }
+    emit_capture_closed_cells(c, id, method_sym_arg(c, id), plan.closed_cls,
+                              plan.mi >= 0 ? c->scopes[plan.mi].is_cmethod : 1,
+                              method_desc_class_name(c, plan.closed_cls), b);
     if (!emit_method_obj_target(c, id, b, nt, name, recv, argc, argv, mi, NULL)) {
+      view_unwind(mark);
       buf_erase(b, at, b->len - at);
       return 0;
     }
+    view_unwind(mark);
     buf_puts(b, "; })");
     return 1;
   }
@@ -3846,7 +3855,9 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   emit_guarded_public_capture(c, id, captured_name ? captured_name : method_sym_arg(c, id),
                               captured_name ? c->scopes[mi].class_id : plan.owner_ci,
                               captured_name ? -1 : boxed_receiver, b);
-  if (run) emit_capture_closed_cells(c, id, method_sym_arg(c, id), plan.closed_cls, method_desc_class_name(c, plan.closed_cls), b);
+  if (run) emit_capture_closed_cells(c, id, method_sym_arg(c, id), plan.closed_cls,
+                                     plan.mi >= 0 ? c->scopes[plan.mi].is_cmethod : 1,
+                                     method_desc_class_name(c, plan.closed_cls), b);
   for (int i = 0; i < n; i++) {
     if (i) buf_puts(b, "else ");
     /* (an arm of an arm: under both tests, cplan_method_arms) */

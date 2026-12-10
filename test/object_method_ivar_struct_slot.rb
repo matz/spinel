@@ -1,4 +1,4 @@
-# A Struct's member and an ivar of the same name need separate storage.
+# An Object method's ivar named as a Struct's member is kept beside the member.
 class Object
   def store(v) = (@x = v)
 end

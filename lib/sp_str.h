@@ -315,6 +315,9 @@ sp_oint sp_str_rindex_opt(const char *s, const char *sub);
    Ruby; nil == nil is true, so falling back to pointer equality on the
    NULL path covers both. */
 static SP_NOINLINE int sp_str_eq_slow(const char *a, const char *b) {
+  /* (the callers test NULL first; said again here so a constant-propagated
+     copy of a NULL operand at -O2 is not read through by -Wnonnull) */
+  if (!a || !b) return a == b;
   int has_a = sp_str_has_hdr(a), has_b = sp_str_has_hdr(b);
   if (has_a && has_b) {
     const sp_str_hdr *ha = ((const sp_str_hdr *)(a - 1)) - 1;

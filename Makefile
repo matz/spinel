@@ -681,6 +681,22 @@ $(SPINEL_SAN): $(SPINEL_SAN_OBJ) $(SP_PARSE_SAN_OBJ) build/csrc/re_lit_check.o $
 san-check: $(SPINEL_SAN)
 	@tools/san_check.sh
 
+# The call plan's frame grows its parent map as it places the nodes appended
+# since it was made, and a question asked inside the frame may hold the map
+# it read across another that places one (elab_in_record_kept_block around
+# the run points, a climb around a block's run: lr_plan_par_fit). A map freed
+# when it moved was read as another allocation's: on glibc a climb took a
+# node for its own parent and the fixpoint never ended. SPINEL_ELAB_MOVE=1
+# moves the map at every placement, so a holder reads one it moved from
+# whatever the program's size, and the sanitizers stop the compile if that
+# one was freed. The programs are ones whose questions inside the frame
+# place nodes (a required library's appended ones). Not a gate leg, as
+# san-check is not: the build takes minutes.
+ELAB_MOVE_SAN_PROGRAMS = test/elab_plan_parents_move.rb test/user_to_json_nested.rb test/require_value_line_numbers.rb
+.PHONY: elab-move-san-test
+elab-move-san-test: $(SPINEL_SAN)
+	@SPINEL_ELAB_MOVE=1 tools/san_check.sh $(ELAB_MOVE_SAN_PROGRAMS) && echo "elab-move-san-test: OK"
+
 # Wrapper around the system `timeout` that always returns GNU coreutils'
 # exit code (124 on timeout), regardless of which `timeout` is on PATH.
 # The bench target keys on 124 to mark a run as SKIP; busybox uses 143
@@ -1928,6 +1944,8 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB)
 	mkdir -p "$$tmp/erbsig" && cp "$$tmp/erb.rbs" "$$tmp/erbsig/" && $(SPINEL) test/infer/emit_rbs_reads_back.rb --rbs "$$tmp/erbsig" -c -o "$$tmp/erb.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (--rbs refused emit_rbs_reads_back's own --emit-rbs)"; ok=0; }; \
 	$(SPINEL) test/infer/emit_rbs_non_ascii_names.rb --emit-rbs -o "$$tmp/ena.rbs" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-rbs on emit_rbs_non_ascii_names)"; ok=0; }; \
 	grep -q '^  def `caf' "$$tmp/ena.rbs" && grep -q '^  def self.`th' "$$tmp/ena.rbs" && ! grep -q '@' "$$tmp/ena.rbs" || { echo "infer-test: FAIL (--emit-rbs wrote a method name past ASCII bare, or an ivar RBS cannot spell)"; ok=0; }; \
+	$(SPINEL) test/infer/poly_call_refused_arm_answers_nothing.rb --emit-rbs -o "$$tmp/pra.rbs" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-rbs on poly_call_refused_arm_answers_nothing)"; ok=0; }; \
+	grep -q '^  @value: Integer$$' "$$tmp/pra.rbs" || { echo "infer-test: FAIL (a poly call took the return of a method that cannot take its arguments: @value is not Integer)"; ok=0; }; \
 	for t in emit_rbs_non_ascii_names emit_rbs_blockless_forward; do \
 	  rm -rf "$$tmp/rtsig" && mkdir -p "$$tmp/rtsig" && $(SPINEL) test/infer/$$t.rb --emit-rbs -o "$$tmp/rtsig/$$t.rbs" >/dev/null 2>&1 && \
 	  $(SPINEL) test/infer/$$t.rb --rbs "$$tmp/rtsig" -o "$$tmp/rt" >/dev/null 2>&1 && "$$tmp/rt" > "$$tmp/rt.out" 2>&1 && cmp -s "$$tmp/rt.out" test/infer/$$t.rb.expected || { echo "infer-test: FAIL (--rbs with $$t's own --emit-rbs did not run as the program)"; ok=0; }; \

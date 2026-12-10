@@ -172,10 +172,10 @@ int builtin_class_lacks_cmethod(Compiler *c, int k, const char *qm);
 int respond_to_guard_reaches(Compiler *c, TyKind rt, const char *name);
 struct CplanCells;
 void emit_guarded_presence(Compiler *c, const struct CplanCells *cells, Buf *b);
-/* The test ahead of public_method capture id (CallPlan.closed CP_CLOSED_RUN) of ci's class method mn: CRuby's NameError,
-   naming the class cn's singleton class, where the cells there say no version is public, of the visibility they say,
-   or none live (a statement) */
-void emit_capture_closed_cells(Compiler *c, int id, const char *mn, int ci, const char *cn, Buf *b);
+/* The test ahead of public_method capture id (CallPlan.closed CP_CLOSED_RUN) of ci's method mn (on side sg): CRuby's
+   NameError, naming class cn (or its singleton class when sg), where the cells there say no version is public, of the
+   visibility they say, or none live (a statement) */
+void emit_capture_closed_cells(Compiler *c, int id, const char *mn, int ci, int sg, const char *cn, Buf *b);
 int is_enum_cursor_name(const char *n);
 /* nil's static answer to respond_to?(qm, ...); *prog: by a method of the program's */
 int nil_responds_static(Compiler *c, int id, const char *qm, int argc, const int *argv, int *prog);
@@ -385,6 +385,8 @@ int struct_nil_fills(const ClassInfo *k);
 int collect_class_constants(Compiler *c, int ci, int inherit, const char **out, const char **shown,
                             int max, int n, int depth);
 void emit_class_id_is(Compiler *c, int cname, const char *expr, Buf *b);
+/* The test a reopened Class's or Module's method's arm takes (cls the class value; raise, a switch's NoMethodError):
+   0 for none (the caller's case label), 1 for the switch's default or a ternary's test, 2 for a case label it wrote */
 int emit_reopen_arm_test(Compiler *c, int kmi, const char *name, const char *cls, const char *raise, Buf *b);
 /* The ArgumentError text of Module#name / to_s / inspect given these
    arguments; 0 when there are none or only the run time knows the count */

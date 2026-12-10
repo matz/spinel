@@ -27,6 +27,11 @@ size_t sp_bigint_to_le_bytes(sp_Bigint *b, unsigned char *out, size_t cap);
 sp_Bigint *sp_bigint_from_le_bytes(int negative, const unsigned char *bytes, size_t n);
 int sp_bigint_mag_u64(sp_Bigint *b, uint64_t *out);
 
+/* Pre-sized Hash constructor lives in lib/sp_poly_cold.c (always archived
+   alongside sp_marshal.o in RT_MEMBERS). */
+typedef struct sp_PolyPolyHash sp_PolyPolyHash;
+sp_PolyPolyHash *sp_PolyPolyHash_new_cap(sp_int n);
+
 /* Inline sp_RbVal constructors (state-free; avoid pulling spinel_rt.h). Heap
    value types (array/hash/complex/rational) go through the vtable instead. */
 static sp_RbVal mk_nil(void)        { sp_RbVal r; r.tag = SP_TAG_NIL;  r.cls_id = 0; r.v.i = 0; return r; }
@@ -74,7 +79,6 @@ static void sp_mar_reserve(sp_mar_buf *b, size_t extra) {
   b->cap = cap;
 }
 static void sp_mar_raw(sp_mar_buf *b, const char *s, size_t n) {
-  SP_GC_ROOT_STR(s);
   if (n == 0) return;
   sp_mar_reserve(b, n);
   memcpy(b->p + b->len, s, n);
@@ -99,7 +103,7 @@ void sp_mar_long(sp_mar_buf *b, long n) {
   }
   sp_mar_raw(b, (char *)buf, (size_t)i + 1);
 }
-static void sp_mar_bytes(sp_mar_buf *b, const char *s, size_t n) {SP_GC_ROOT_STR(s); sp_mar_long(b, (long)n); sp_mar_raw(b, s, n); }
+static void sp_mar_bytes(sp_mar_buf *b, const char *s, size_t n) { sp_mar_long(b, (long)n); sp_mar_raw(b, s, n); }
 static uint32_t sp_mar_str_hash(const char *s, size_t n) {
   uint32_t h = 2166136261u;
   for (size_t i = 0; i < n; i++) h = (h ^ (unsigned char)s[i]) * 16777619u;
@@ -141,8 +145,7 @@ static size_t sp_mar_sym_pool_add(sp_mar_buf *b, const char *s, size_t len) {
   b->sym_pool_len = need;
   return off;
 }
-static void sp_mar_sym_n(sp_mar_buf *b, const char *name, size_t len) {
-  SP_GC_ROOT_STR(name);
+static int sp_mar_sym_n(sp_mar_buf *b, const char *name, size_t len) {
   if (!name) { name = ""; len = 0; }
   uint32_t h = sp_mar_str_hash(name, len);
   size_t slot = 0;
@@ -155,7 +158,7 @@ static void sp_mar_sym_n(sp_mar_buf *b, const char *name, size_t len) {
           (len == 0 || memcmp(b->sym_pool + e->off, name, len) == 0)) {
         sp_mar_b(b, ';');
         sp_mar_long(b, e->id_plus1 - 1);
-        return;
+        return e->id_plus1;
       }
     }
   }
@@ -167,36 +170,83 @@ static void sp_mar_sym_n(sp_mar_buf *b, const char *name, size_t len) {
     while (b->wsyms[slot].id_plus1) slot = (slot + 1) & mask;
   }
   size_t off = sp_mar_sym_pool_add(b, name, len);
+  int id_plus1 = (int)b->nws + 1;
   b->wsyms[slot].off = off;
   b->wsyms[slot].len = len;
   b->wsyms[slot].hash = h;
-  b->wsyms[slot].id_plus1 = (int)b->nws + 1;
+  b->wsyms[slot].id_plus1 = id_plus1;
   b->nws++;
   sp_mar_b(b, ':');
   sp_mar_bytes(b, name, len);
+  return id_plus1;
 }
 void sp_mar_sym(sp_mar_buf *b, const char *name) {
-  SP_GC_ROOT_STR(name);
-  sp_mar_sym_n(b, name, name ? strlen(name) : 0);
+  (void)sp_mar_sym_n(b, name, name ? strlen(name) : 0);
 }
-/* CRuby's Marshal float text: the shortest %.g that round-trips, exponent
-   normalized ("1e+02" -> "1e2"); 0.0 is "0", 100.0 is "1e2", 0.1 is "0.1". */
-static const char *sp_mar_float_str(double f, char *buf, size_t bufsz) {SP_GC_ROOT_STR(buf);
-  for (int prec = 1; prec <= 17; prec++) {
-    sp_format_float(f, buf, bufsz, 'g', prec, '\0');   /* locale-independent */
-    double rt = 0.0; sp_read_float(buf, NULL, &rt);
-    if (rt == f) break;
+static inline void sp_mar_sym_e(sp_mar_buf *b) {
+  if (b->e_sym_id_plus1) {
+    sp_mar_b(b, ';');
+    sp_mar_long(b, b->e_sym_id_plus1 - 1);
+  } else {
+    b->e_sym_id_plus1 = sp_mar_sym_n(b, "E", 1);
   }
-  char *e = strchr(buf, 'e');
-  if (e) {                       /* drop '+' and leading exponent zeros */
-    char *d = e + 1; int neg = 0;
-    if (*d == '+') d++;
-    else if (*d == '-') { neg = 1; d++; }
-    while (*d == '0' && d[1]) d++;
-    char tail[32]; snprintf(tail, sizeof tail, "%s%s", neg ? "-" : "", d);
-    snprintf(e + 1, bufsz - (size_t)(e + 1 - buf), "%s", tail);
+}
+/* CRuby's Marshal 4.8 float text: shortest round-trip decimal matching CRuby's
+   w_float output ("0", "-0", "inf", "-inf", "nan"; fixed when -4 <= exp < nd,
+   else scientific with no '+' and no leading exponent zeros). Writes NUL-
+   terminated text into buf (>= 64 bytes) and returns its byte length. */
+static size_t sp_mar_float_str(double f, char *buf) {
+  if (isnan(f)) { memcpy(buf, "nan", 4); return 3; }
+  if (isinf(f)) {
+    if (f < 0) { memcpy(buf, "-inf", 5); return 4; }
+    memcpy(buf, "inf", 4); return 3;
   }
-  return buf;
+  if (f == 0.0) {
+    if (signbit(f)) { memcpy(buf, "-0", 3); return 2; }
+    memcpy(buf, "0", 2); return 1;
+  }
+  char *p = buf;
+  if (signbit(f)) { *p++ = '-'; f = -f; }
+  char digs[32]; int nd = 0;
+  int exp = sp_float_shortest(f, digs, &nd);
+  if (exp < -4 || exp >= nd) {
+    *p++ = digs[0];
+    if (nd > 1) {
+      *p++ = '.';
+      memcpy(p, digs + 1, (size_t)(nd - 1));
+      p += nd - 1;
+    }
+    *p++ = 'e';
+    int e = exp;
+    if (e < 0) { *p++ = '-'; e = -e; }
+    if (e >= 100) {
+      *p++ = (char)('0' + e / 100);
+      e %= 100;
+      *p++ = (char)('0' + e / 10);
+      *p++ = (char)('0' + e % 10);
+    } else if (e >= 10) {
+      *p++ = (char)('0' + e / 10);
+      *p++ = (char)('0' + e % 10);
+    } else {
+      *p++ = (char)('0' + e);
+    }
+  } else if (exp < 0) {
+    *p++ = '0'; *p++ = '.';
+    for (int i = 0; i < -exp - 1; i++) *p++ = '0';
+    memcpy(p, digs, (size_t)nd);
+    p += nd;
+  } else {
+    int ip = exp + 1;
+    memcpy(p, digs, (size_t)ip);
+    p += ip;
+    if (ip < nd) {
+      *p++ = '.';
+      memcpy(p, digs + ip, (size_t)(nd - ip));
+      p += nd - ip;
+    }
+  }
+  *p = '\0';
+  return (size_t)(p - buf);
 }
 static size_t sp_mar_ptr_hash(void *ptr) {
   uint64_t h = (uint64_t)(uintptr_t)ptr;
@@ -337,7 +387,7 @@ static void sp_mar_w_string(sp_mar_buf *b, const char *bytes, size_t len, int bi
   if (sp_mar_seen(b, identity)) return;
   if (!binary) sp_mar_b(b, 'I');
   sp_mar_b(b, '"'); sp_mar_bytes(b, bytes, len);
-  if (!binary) { sp_mar_long(b, 1); sp_mar_sym(b, "E"); sp_mar_b(b, 'T'); }
+  if (!binary) { sp_mar_long(b, 1); sp_mar_sym_e(b); sp_mar_b(b, 'T'); }
 }
 /* An exception, as CRuby writes one: `o`, its class, then `mesg` (the
    message, nil when none was given) and `bt` (the backtrace set on it, else
@@ -380,7 +430,7 @@ void sp_mar_w_bsub(sp_mar_buf *b, const char *nm, sp_RbVal v, long niv) {
     sp_mar_b(b, 'C'); sp_mar_sym(b, nm);
     sp_mar_b(b, '"'); sp_mar_bytes(b, h ? h->data : "", h ? (size_t)h->len : 0);
     if (tot) sp_mar_long(b, tot);
-    if (!bin) { sp_mar_sym(b, "E"); sp_mar_b(b, 'T'); }
+    if (!bin) { sp_mar_sym_e(b); sp_mar_b(b, 'T'); }
     return;
   }
   if (niv) sp_mar_b(b, 'I');
@@ -408,11 +458,9 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
     case SP_TAG_FLT: {
       if (sp_mar_seen(b, NULL)) break;
       sp_mar_b(b, 'f');
-      sp_float f = v.v.f; const char *fs; char fbuf[64];
-      if (isnan(f)) fs = "nan";
-      else if (isinf(f)) fs = f < 0 ? "-inf" : "inf";
-      else fs = sp_mar_float_str((double)f, fbuf, sizeof fbuf);
-      sp_mar_bytes(b, fs, strlen(fs));
+      char fbuf[64];
+      size_t flen = sp_mar_float_str((double)v.v.f, fbuf);
+      sp_mar_bytes(b, fbuf, flen);
       break;
     }
     case SP_TAG_SYM: {
@@ -425,7 +473,11 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
       break;
     }
     case SP_TAG_OBJ:
-      if (v.cls_id == SP_BUILTIN_COMPLEX) {
+      if (v.cls_id == SP_BUILTIN_STRBUF) {
+        sp_String *h = (sp_String *)v.v.p;
+        sp_mar_w_string(b, h ? h->data : "", h ? (size_t)h->len : 0, h && h->binary, h);
+      }
+      else if (v.cls_id == SP_BUILTIN_COMPLEX) {
         if (sp_mar_seen(b, v.v.p)) break;
         const sp_Complex *c = (const sp_Complex *)v.v.p;
         sp_mar_b(b, 'U'); sp_mar_sym(b, "Complex");
@@ -458,10 +510,6 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
           if (sp_mar_seen(b, v.v.p)) break;
           sp_mar_w_hash(b, v);
         }
-        else if (v.cls_id == SP_BUILTIN_STRBUF) {
-          sp_String *h = (sp_String *)v.v.p;
-          sp_mar_w_string(b, h ? h->data : "", h ? (size_t)h->len : 0, h && h->binary, h);
-        }
         else if (v.cls_id == SP_BUILTIN_EXCEPTION) {
           if (sp_mar_seen(b, v.v.p)) break;
           sp_mar_w_exc_head(b, sp_exc_class_name((sp_Exception *)v.v.p), v.v.p, 0);
@@ -477,16 +525,21 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
     case SP_TAG_BIGINT: {
       if (sp_mar_seen(b, v.v.p)) break;
       sp_Bigint *bg = (sp_Bigint *)v.v.p;
-      size_t cap = sp_bigint_byte_len(bg) + 1;
-      unsigned char *buf = (unsigned char *)calloc(cap + 1, 1);
+      size_t blen = sp_bigint_byte_len(bg);
+      if (blen > SIZE_MAX - 2) sp_oom_die();
+      size_t cap = blen + 1;
+      unsigned char sbuf[64];
+      unsigned char *buf = cap + 1 <= sizeof sbuf ? sbuf : (unsigned char *)malloc(cap + 1);
       if (!buf) sp_oom_die();
       size_t nbytes = sp_bigint_to_le_bytes(bg, buf, cap);
       size_t nwords = (nbytes + 1) / 2; if (nwords == 0) nwords = 1;
+      size_t outbytes = nwords * 2;
+      if (outbytes > nbytes) memset(buf + nbytes, 0, outbytes - nbytes);
       sp_mar_b(b, 'l');
       sp_mar_b(b, sp_bigint_sign(bg) < 0 ? '-' : '+');
       sp_mar_long(b, (long)nwords);
-      sp_mar_raw(b, (const char *)buf, nwords * 2);  /* LE, padded */
-      free(buf);
+      sp_mar_raw(b, (const char *)buf, outbytes);  /* LE, padded */
+      if (buf != sbuf) free(buf);
       break;
     }
     default:
@@ -503,7 +556,7 @@ static void sp_mar_buf_done(sp_mar_buf *b) {
   free(b);
 }
 const char *sp_marshal_dump(sp_RbVal v) {
-  SP_GC_ROOT_RBVAL(v);   /* a Float component allocates via sp_float_to_s -> may GC */
+  SP_GC_ROOT_RBVAL(v);   /* obj_dump / hash_default / final string allocation may GC */
   /* A raise inside the dump (unsupported object, default-proc Hash, singleton,
      anonymous class) longjmps past normal cleanup. Heap-allocate the writer
      after sp_exc_arm through a volatile pointer so its fields have allocated
@@ -725,12 +778,24 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
     case 'f': {
       int id = sp_mar_reg(r);
       long n = sp_mar_rlong(r);
-      char *s = sp_mar_rstr(r, n); SP_GC_ROOT(s);
+      size_t want = n > 0 ? (size_t)n : 0;
+      size_t avail = r->pos < r->len ? r->len - r->pos : 0;
+      size_t take = want < avail ? want : avail;
+      char sbuf[64];
+      char *s = take < sizeof sbuf ? sbuf : (char *)malloc(take + 1);
+      if (!s) sp_oom_die();
+      if (take > 0) {
+        memcpy(s, r->s + r->pos, take);
+        r->pos += take;
+      }
+      s[take] = '\0';
       sp_float f;
-      if (!strcmp(s, "inf")) f = (sp_float)INFINITY;
-      else if (!strcmp(s, "-inf")) f = -(sp_float)INFINITY;
-      else if (!strcmp(s, "nan")) f = (sp_float)NAN;
-      else f = strtod(s, NULL);
+      if (s[0] == 'i' && !strcmp(s, "inf")) f = (sp_float)INFINITY;
+      else if (s[0] == '-' && s[1] == 'i' && !strcmp(s, "-inf")) f = -(sp_float)INFINITY;
+      else if (s[0] == 'n' && !strcmp(s, "nan")) f = (sp_float)NAN;
+      else if (s == sbuf) { double d = 0.0; sp_read_float(s, NULL, &d); f = (sp_float)d; }
+      else f = (sp_float)strtod(s, NULL);
+      if (s != sbuf) free(s);
       sp_RbVal v = mk_float(f); r->objs[id] = v; return v;
     }
     case ':': {
@@ -916,15 +981,26 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
     case '[': {
       int id = sp_mar_reg(r);
       long n = sp_mar_rlong(r);
-      sp_RbVal box = sp_marshal_v.arr_new(); SP_GC_ROOT_RBVAL(box);
+      size_t avail = r->pos < r->len ? r->len - r->pos : 0;
+      size_t cap = n > 0 ? ((size_t)n < avail ? (size_t)n : avail) : 0;
+      if (cap > (1u << 20)) cap = (1u << 20);
+      sp_PolyArray *arr = cap > 0 ? sp_PolyArray_new_cap((sp_int)cap) : sp_PolyArray_new();
+      sp_RbVal box = sp_box_poly_array(arr); SP_GC_ROOT_RBVAL(box);
       r->objs[id] = box;
-      for (long i = 0; i < n; i++) sp_marshal_v.arr_push(box, sp_mar_r(r));
+      for (long i = 0; i < n; i++) sp_PolyArray_push(arr, sp_mar_r(r));
       return box;
     }
     case '{': case '}': {   /* `}`: the pairs, then the default value */
       int id = sp_mar_reg(r);
       long n = sp_mar_rlong(r);
-      sp_RbVal box = sp_marshal_v.hash_new(); SP_GC_ROOT_RBVAL(box);
+      size_t avail = r->pos < r->len ? r->len - r->pos : 0;
+      size_t max_pairs = avail / 2;
+      size_t cap = n > 0 ? ((size_t)n < max_pairs ? (size_t)n : max_pairs) : 0;
+      if (cap > (1u << 18)) cap = (1u << 18);
+      sp_RbVal box = cap > 0
+        ? sp_box_obj(sp_PolyPolyHash_new_cap((sp_int)cap), SP_BUILTIN_POLY_POLY_HASH)
+        : sp_marshal_v.hash_new();
+      SP_GC_ROOT_RBVAL(box);
       r->objs[id] = box;
       for (long i = 0; i < n; i++) { sp_RbVal k = sp_mar_r(r); sp_RbVal val = sp_mar_r(r); sp_marshal_v.hash_set(box, k, val); }
       if (t == '}') {

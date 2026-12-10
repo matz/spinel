@@ -1,7 +1,6 @@
 # A program initialize on a builtin class that nothing constructs through
 # `new` is never run by CRuby either: the literals below build their values
-# without it. Such a program compiles and answers as CRuby does, beside the
-# refusal of one that does call `new` (test/reject/builtin_prepended_initialize_new.rb).
+# without it. Such a program compiles and answers as CRuby does.
 module Loud
   def initialize(*a)
     $x = a

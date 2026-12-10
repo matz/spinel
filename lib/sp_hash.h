@@ -216,6 +216,7 @@ typedef struct sp_PolyPolyHash sp_PolyPolyHash;
 const char *sp_re_gsub_poly_hash(mrb_regexp_pattern *pat, const char *str, sp_PolyPolyHash *h);
 const char *sp_re_sub_poly_hash(mrb_regexp_pattern *pat, const char *str, sp_PolyPolyHash *h);
 const char *sp_PolyPolyHash_repl(sp_PolyPolyHash *h, const char *key);
+const char *sp_PolyPolyHash_repl_bytes(sp_PolyPolyHash *h, const char *m, size_t mlen, int m_bin);
 
 /* ---- sp_IntStrHash_clear: missed in the original CRUD batch
    (present for the other 3 hash types, overlooked for this one). ---- */

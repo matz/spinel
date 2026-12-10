@@ -3689,11 +3689,17 @@ int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b) {
       return 1;
     }
     if (an == 1 && nt_kind(nt, av[0]) == NK_KeywordHashNode) {
-      /* `capacity:` sizes nothing here, but its value is still evaluated */
+      /* `capacity:` sizes nothing here, but its value is still evaluated;
+         any other keyword or `**` falls through to emit_hash_new_arg_guard. */
       int en = 0; const int *el = nt_arr(nt, av[0], "elements", &en);
+      for (int i = 0; i < en; i++) {
+        int ek = nt_kind(nt, el[i]) == NK_AssocNode ? nt_ref(nt, el[i], "key") : -1;
+        const char *kn = ek >= 0 && nt_kind(nt, ek) == NK_SymbolNode ? nt_str(nt, ek, "value") : NULL;
+        if (!kn || !sp_streq(kn, "capacity")) return 0;
+      }
       buf_puts(b, "(");
       for (int i = 0; i < en; i++) {
-        int ev = nt_kind(nt, el[i]) == NK_AssocNode ? nt_ref(nt, el[i], "value") : el[i];
+        int ev = nt_ref(nt, el[i], "value");
         buf_puts(b, "(void)("); emit_expr_for_effect(c, ev, b); buf_puts(b, "), ");
       }
       buf_printf(b, "sp_%sHash_new())", hcn);
@@ -8096,19 +8102,23 @@ int ty_gc_holds_refs(Compiler *c, TyKind t) {
 void emit_srange_marks(Compiler *c, const char *ref, Buf *b) {
   buf_printf(b, "  sp_gc_mark(%s.first);\n  sp_gc_mark(%s.last);\n", ref, ref);
 }
-void emit_gc_root_tmp_refs(Compiler *c, TyKind t, int tmp, Buf *b) {
+void emit_gc_root_var_refs_h(Compiler *c, TyKind t, int handle, const char *name, Buf *b) {
   if (t == TY_STR_RANGE) {
-    buf_printf(b, "SP_GC_ROOT_SRANGE(_t%d);", tmp);
+    buf_printf(b, "SP_GC_ROOT_SRANGE(%s);", name);
     return;
   }
-  if (!comp_ty_value_obj(c, t)) { emit_gc_root_tmp(c, t, tmp, b); return; }
+  if (!comp_ty_value_obj(c, t)) { emit_gc_root_var_h(c, t, handle, name, b); return; }
   ClassInfo *vc = &c->classes[ty_object_class(t)];
   const char *sep = "";
   for (int i = 0; i < vc->nivars; i++)
     if (comp_ivar_on(vc, i, IVS_INST) && (ty_is_string(vc->ivar_types[i]))) {
-      buf_printf(b, "%sSP_GC_ROOT(_t%d.iv_%s);", sep, tmp, iv_c(vc->ivars[i] + 1));
+      buf_printf(b, "%sSP_GC_ROOT(%s.iv_%s);", sep, name, iv_c(vc->ivars[i] + 1));
       sep = " ";
     }
+}
+void emit_gc_root_tmp_refs(Compiler *c, TyKind t, int tmp, Buf *b) {
+  char name[32]; snprintf(name, sizeof name, "_t%d", tmp);
+  emit_gc_root_var_refs_h(c, t, 0, name, b);
 }
 
 /* An arm that hoists its receiver into `_tN` and then evaluates arguments

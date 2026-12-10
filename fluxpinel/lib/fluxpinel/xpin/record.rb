@@ -4,7 +4,8 @@
 # each fact:
 #
 #   stamp      the stamp of the build kit
-#   aot, main  the settings
+#   native_root, main
+#              the settings
 #   flags      the line of `spin flags`
 #   started    the time when the build started (seconds of the epoch)
 #   seconds    the time that the build took
@@ -19,7 +20,7 @@ module Fluxpinel
       FILE = "build/xpin/built"
       BINARY = "build/xpin/fluxpinel"
 
-      attr_reader :stamp, :aot, :main, :flags, :started, :seconds, :sources
+      attr_reader :stamp, :native_root, :main, :flags, :started, :seconds, :sources
 
       # the record of the project, or nil for a project with no build
       def self.read(root)
@@ -28,9 +29,9 @@ module Fluxpinel
         new(File.readlines(path, chomp: true))
       end
 
-      def self.text(stamp:, aot:, main:, flags:, started:, seconds:, sources:)
-        ["stamp=#{stamp}", "aot=#{aot}", "main=#{main}", "flags=#{flags}", "started=#{started}",
-         "seconds=#{seconds}", *sources.map { |f| "source=#{f}" }].join("\n") + "\n"
+      def self.text(stamp:, native_root:, main:, flags:, started:, seconds:, sources:)
+        ["stamp=#{stamp}", "native_root=#{native_root}", "main=#{main}", "flags=#{flags}",
+         "started=#{started}", "seconds=#{seconds}", *sources.map { |f| "source=#{f}" }].join("\n") + "\n"
       end
 
       def initialize(lines)
@@ -42,7 +43,7 @@ module Fluxpinel
           name == "source" ? @sources << value : values[name] = value
         end
         @stamp = values["stamp"].to_s
-        @aot = values["aot"].to_s
+        @native_root = values["native_root"].to_s
         @main = values["main"].to_s
         @flags = values["flags"].to_s
         @started = values["started"].to_f
@@ -55,7 +56,9 @@ module Fluxpinel
       # the build.
       def stale(kit, settings, root)
         return "this Fluxpinel is not the one of the last build" if @stamp != kit.stamp
-        return "the settings of [fluxpinel] are not those of the last build" if @aot != settings.aot.to_s || @main != settings.main.to_s
+        if @native_root != settings.native_root.to_s || @main != settings.main.to_s
+          return "the settings of [fluxpinel] are not those of the last build"
+        end
         @sources.each do |file|
           name = file.delete_prefix(root + "/")
           return "#{name} is not there now" unless File.file?(file)

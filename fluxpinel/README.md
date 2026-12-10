@@ -52,22 +52,23 @@ interpreter.
 ```toml
 # spin.toml
 [fluxpinel]
-aot = "lib/aot.rb"
+native_root = "lib/native.rb"
 ```
 
 ```ruby
-# lib/aot.rb
+# lib/native.rb
 require_relative "parser"
 ```
 
-`aot` names one Ruby file. Spinel compiles that file and each file that it
-requires. The interpreter runs the remainder of the program, and calls the
-compiled classes by their names.
+`native_root` names one Ruby file. The native part starts at that file.
+Spinel compiles that file and each file that it requires. The interpreter
+runs the remainder of the program, and calls the compiled classes by their
+names.
 
 ### Step 3: more native code, and types
 
 ```ruby
-# lib/aot.rb
+# lib/native.rb
 require_relative "parser"
 require_relative "models/user"
 require_relative "models/room"
@@ -86,7 +87,7 @@ interpreter does, and the box is the cost of that.
 ```toml
 # spin.toml
 [fluxpinel]
-aot = "lib/aot.rb"
+native_root = "lib/native.rb"
 main = "App.main"
 ```
 
@@ -138,6 +139,27 @@ interpreter alone does not have that C.
 
 `xpin run` runs `bin/NAME.rb`, as `spin run` does. The name can be absent
 when `bin` has one program. Arguments of the program follow `--`.
+
+## An executable for each program
+
+```
+$ xpin build --executables
+$ build/xpin/bin/tally access.log queries/errors.rb
+```
+
+`xpin build --executables` makes an executable for each `bin/NAME.rb` of
+the project too: `build/xpin/bin/NAME`. The executable has `bin/NAME.rb`
+and each file that it requires. It needs no file of the project and no
+Fluxpinel on the machine.
+
+- The interpreter of the executable runs `bin/NAME.rb`. The file of
+  `native_root` is native code.
+- Each argument goes to `ARGV`. The executable takes no option.
+- A file that the program loads from a path of `ARGV` stays a file of the
+  machine. Change that file and run the executable again. No build is
+  necessary.
+- A change of a file that is in the executable needs a build.
+- Each executable adds the time of one link to the build.
 
 ## Install
 

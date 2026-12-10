@@ -19,10 +19,10 @@ module Fluxpinel
         # The settings of Fluxpinel (xpin). With no setting, the interpreter
         # runs the program. Take the `#` off a line to use it.
         # [fluxpinel]
-        # aot = "lib/aot.rb"       # the file that spinel compiles to native code
-        # main = "App.main"        # a native program starts at this method
-        # on_stale = "interpret"   # or "build", "ask": what xpin run does with an old native part
-        # notice = "on"            # or "off": xpin run tells what it does
+        # native_root = "lib/native.rb"  # the file where the native part starts: spinel compiles it
+        # main = "App.main"              # a native program starts at this method
+        # on_stale = "interpret"         # or "build", "ask": what xpin run does with an old native part
+        # notice = "on"                  # or "off": xpin run tells what it does
       TOML
 
       def initialize(prog, kit, root)

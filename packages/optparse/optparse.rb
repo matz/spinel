@@ -929,7 +929,8 @@ class OptionParser
       when :short, "short" then short
       when :long, "long" then long
       when :atype, "atype" then atype
-      else raise NoMethodError, "undefined method `#{id}' for #{self}"
+      when Symbol, String then raise NoMethodError, "undefined method `#{id}' for #{self}"
+      else raise TypeError, "#{id.inspect} is not a symbol nor a string"
       end
       if list
         val = list.fetch(key) {return nil}
@@ -947,7 +948,8 @@ class OptionParser
       case id
       when :short, "short" then short
       when :long, "long" then long
-      else raise NoMethodError, "undefined method `#{id}' for #{self}"
+      when Symbol, String then raise NoMethodError, "undefined method `#{id}' for #{self}"
+      else raise TypeError, "#{id.inspect} is not a symbol nor a string"
       end.complete(opt, icase, *pat, &block)
     end
 
@@ -956,7 +958,8 @@ class OptionParser
       when :short, "short" then short
       when :long, "long" then long
       when :atype, "atype" then atype
-      else raise NoMethodError, "undefined method `#{id}' for #{self}"
+      when Symbol, String then raise NoMethodError, "undefined method `#{id}' for #{self}"
+      else raise TypeError, "#{id.inspect} is not a symbol nor a string"
       end.keys)
     end
 

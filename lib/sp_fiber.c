@@ -747,10 +747,29 @@ static void sp_main_stack_entry(void) {
   sp_ctx_swap(&sp_main_stack_ctx, &sp_main_stack_caller);
 }
 
+/* A toolchain with no OS (bare metal, an RTOS SDK: the test sp_io.h makes
+   for SP_NO_NONBLOCK_STDOUT) has no mmap to map a stack with, so the body
+   always ran where it was called from, while the mapping and context-switch
+   code stayed linked. SP_MAIN_STACK_IN_PLACE (defined by itself there, or
+   -DSP_MAIN_STACK_IN_PLACE for another target with no OS) leaves it out. */
+#if !defined(SP_MAIN_STACK_IN_PLACE) && !defined(__unix__) && !defined(__APPLE__) && \
+    !defined(_WIN32) && !defined(__wasi__) && !defined(__EMSCRIPTEN__)
+#define SP_MAIN_STACK_IN_PLACE 1
+#endif
+
 /* Run `body` on a stack of this compiler's choosing. If one cannot be had --
    any size, down to the floor -- run it where we are: a program must not fail
    to start because it could not reserve a big stack. */
 void sp_main_stack_run(void (*body)(void)) {
+#ifdef SP_MAIN_STACK_IN_PLACE
+  /* no OS: no SIGPIPE to answer, no parent that closed fd 0, and a stdout
+     that is never O_NONBLOCK (SP_NO_NONBLOCK_STDOUT). Of the start-up below
+     only the terminal's write-through is left, and the body runs on the
+     stack the board's start-up code set. */
+  if (isatty(1)) setvbuf(stdout, NULL, _IONBF, 0);
+  body();
+  return;
+#endif
   /* (not over a SIGPIPE the process started with ignored, which stays
      ignored, as CRuby's does) */
 #ifdef SIGPIPE

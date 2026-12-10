@@ -1,0 +1,76 @@
+module M1
+  SHARED_CONST = :m1
+  def tag = :m1
+  def chain = "M1->" + super
+end
+
+module M3
+  def tag = :m3
+  def chain = "M3->" + super
+end
+
+class K
+  def chain = "K"
+end
+
+p K.new.chain
+p "ab".upcase
+
+include M1
+K.include(M1)
+K.prepend(M1)
+p tag
+p 1.tag
+p K.new.chain
+p SHARED_CONST
+
+require_relative "toplevel_include_lib"
+p tag
+p 1.tag
+p "x".lib_greet
+p K.new.lib_greet
+p K.new.chain
+p "ab".upcase
+p TOP_CONST
+p SHARED_CONST
+p Object.include?(LibTopMod)
+
+include M3
+K.include(M3)
+K.prepend(M3)
+p tag
+p 1.tag
+p K.new.chain
+p Object.include?(M1)
+p Object.include?(M3)
+
+# Reopening Object / String after earlier foreign mixins preserves exact load order
+# and keeps earlier String.prepend guarded ahead of its statement.
+module M4
+  def tag = :m4
+end
+class Object
+  include M4
+end
+class String
+  def str_helper = :ok
+end
+p tag
+p 1.tag
+p "ab".str_helper
+
+# Conditional include of a module wrapping Kernel or an unrelated inner mixin
+# must not falsely refuse unrelated bare Kernel calls.
+module WrapKernel
+  include Kernel
+end
+module InnerOther
+  def other_only = 1
+end
+module WrapDup
+  include InnerOther if ARGV.empty?
+  include InnerOther
+end
+include WrapKernel if ARGV.empty?
+include WrapDup if ARGV.empty?
+puts "wrap-ok"

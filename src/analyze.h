@@ -168,7 +168,6 @@ void prog_settle_files(Compiler *c);
 /* Is node in a required file prog_settle_files dropped, as no live require
    reaches it? */
 int prog_node_in_dropped_file(Compiler *c, int node);
-void prog_refuse_order(Compiler *c);
 int prog_is_top_scope(const Compiler *c, const Scope *s);
 int prog_is_root(const Compiler *c, int id);
 int prog_is_root_stmts(const Compiler *c, int st);
@@ -1137,7 +1136,7 @@ const LrOpen *elab_class_bodies(Compiler *c, int cls, int *n);
    in index order, then every other body in the order they run. A class's own bodies are in run order either way; the
    interleaving of classes orders only what the passes make. The caller
    frees the array. */
-typedef struct { int cls, body; } ElabBody;
+typedef struct { int cls, body, only_stmt; } ElabBody;
 ElabBody *elab_all_bodies(Compiler *c, int *n);
 int *elab_foreign_mixin_bodies(Compiler *c, int cls, int *n);   /* the singleton frames' lists of cls's record-taken mixins */
 int elab_foreign_mixin_open(Compiler *c, int cls, int body);   /* the frame of cls's mixins taken from another body's list body, -1 */

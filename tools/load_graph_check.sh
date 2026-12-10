@@ -14,9 +14,8 @@
 # when it compiles, unless a rescue its begin runs catches it), and a
 # --debug build reports a required file's frames as CRuby does
 # (`<top (required)>`, `Kernel#require_relative`). What graph mode does not
-# compile yet it refuses by name: an autoload, a load of the entry file, an END
-# block or a top-level include in a required file. A required file that
-# only defines things costs no C. A require whose path is computed when it
+# compile yet it refuses by name: an autoload or a load of the entry file.
+# A required file that only defines things costs no C. A require whose path is computed when it
 # runs names a set of files, or any file of the program, and loads the one
 # its path names (test/load_graph/computed_*).
 # The load record's points of a program with a .load-record are those it
@@ -694,9 +693,21 @@ if "$SPINEL" "$tmp/end/main.rb" -o "$tmp/end/bin" >"$tmp/end/out" 2>&1; then
 else
   fail "an END block in a required file did not compile"; sed -n 1,3p "$tmp/end/out"
 fi
+# A top-level include in a required file runs at its require as Object.include.
 printf 'include Helpers\n' > "$tmp/mixin/lib.rb"
 printf 'module Helpers\n  LEVEL = 1\nend\nrequire_relative "lib"\np LEVEL\n' > "$tmp/mixin/main.rb"
-refused mixin "a top-level include in a required file"
+if "$SPINEL" "$tmp/mixin/main.rb" -o "$tmp/mixin/bin" >"$tmp/mixin/out" 2>&1; then
+  "$tmp/mixin/bin" >"$tmp/mixin/run" 2>&1
+  printf '1\n' | cmp -s - "$tmp/mixin/run" || fail "a top-level include in a required file did not print 1"
+else
+  fail "a top-level include in a required file did not compile"; sed -n 1,3p "$tmp/mixin/out"
+fi
+# A top-level include in a conditionally required file still refuses bare calls
+# to its methods (CRF_MAIN_CHAIN), as a conditional top-level include in one file does.
+mkdir "$tmp/cond_mixin"
+printf 'module CondIncMod\n  def from_cond = :yes\nend\ninclude CondIncMod\n' > "$tmp/cond_mixin/lib.rb"
+printf 'require_relative "lib" if ARGV.empty?\np (from_cond rescue $!.class)\n' > "$tmp/cond_mixin/main.rb"
+refused cond_mixin "a call of a name that a mixin of main or Object defines"
 # an include in a required file after a call its module's method would
 # answer early: the call reaches what the class had then, as in one file
 # (the include's copies are guarded until its statement has run; the

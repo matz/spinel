@@ -2285,14 +2285,16 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
     }
     /* Top-level explicit-receiver mixin on a builtin class/module
        (`String.prepend(M)`, `::Math.singleton_class.prepend(M)`), or
-       entry-file bare top-level `include M` (Object.include): ensure the
-       builtin ClassInfo exists before the load record records the statement. */
-    if (w.slot && !dead && scope_idx == 0 && class_id < 0 &&
-        w.pos.file >= 0 && w.pos.list >= 0 && w.pos.list == prog_root_stmts(c, w.pos.file)) {
+       bare top-level `include M` (Object.include) in any unconditionally
+       loaded file: ensure the builtin ClassInfo exists before the load
+       record records the statement. */
+    if (w.slot && !dead && class_id < 0 && w.pos.file >= 0 && scope_idx == c->file_scope[w.pos.file] &&
+        w.pos.list >= 0 && w.pos.list == prog_root_stmts(c, w.pos.file)) {
       const char *bleaf = builtin_explicit_mixin_name(c->nt, id, NULL);
       if (bleaf) {
         elab_ensure_builtin_mixin_class(c, id, bleaf);
-      } else if (w.pos.file == 0 && toplevel_include_object_eligible(c, id)) {
+      } else if (!w.pos.may && !w.pos.partial && !prog_load_deferred(c, w.pos.file) &&
+                 toplevel_include_object_eligible(c, id)) {
         elab_ensure_builtin_mixin_class(c, id, "Object");
         nt_node_set_int((NodeTable *)c->nt, id, "toplevel_include_object", 1);
       }
@@ -9955,7 +9957,7 @@ static int rtm_singleton_reach(Compiler *c) {
    an extend of a module that prepends others brings those right after it,
    the front one last (`include M` where M prepends P acts as `include P, M`).
    *n of them; the caller frees the array. */
-static BodyMix *body_mixins(Compiler *c, int ci, int body, unsigned kinds, int *n) {
+static BodyMix *body_mixins(Compiler *c, int ci, int body, int only_stmt, unsigned kinds, int *n) {
   int nmx = 0, nb = 0, k = 0, cap = 0, open = -1;
   const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
   const LrOpen *ob = nmx ? elab_class_bodies(c, ci, &nb) : NULL;
@@ -9971,6 +9973,7 @@ static BodyMix *body_mixins(Compiler *c, int ci, int body, unsigned kinds, int *
   int string_prepend = kinds == (1u << LR_PREPEND) && ci >= 0 && ci == comp_core_class(c, CORE_STRING);
   for (int i = 0; i < nmx; i++) {
     if (!(kinds >> mx[i].kind & 1) || open < 0 || mx[i].open != open) continue;
+    if (only_stmt >= 0 && mx[i].node != only_stmt) continue;
     if (foreign && !nt_int(c->nt, mx[i].node, "mixin_by_record", 0)) continue;
     int mod = elab_mixin_module(c, &mx[i]), pre[64], np = 0;
     int list = body;
@@ -10076,7 +10079,7 @@ static int top_code_runs_between(Compiler *c, int lo, int hi) {
    known to run before it: that statement, from which its copies are
    guarded, as a reopening's are; -1 otherwise */
 static int body_stmt_calls(const NodeTable *nt, int node);
-static int foreign_late_stmt(Compiler *c, int ci, int body, const LrOpen *ob, int nb, unsigned kinds) {
+static int foreign_late_stmt(Compiler *c, int ci, int body, int only_stmt, const LrOpen *ob, int nb, unsigned kinds) {
   if (elab_foreign_mixin_open(c, ci, body) < 0) return -1;
   for (int k = 0; k < nb; k++) if (ob[k].body == body) return -1;
   /* the first of them in the list (the record's list of each statement,
@@ -10089,6 +10092,7 @@ static int foreign_late_stmt(Compiler *c, int ci, int body, const LrOpen *ob, in
   LoadPoint p0 = nb >= 1 ? elab_point_of(c, ob[0].node) : (LoadPoint){ -1, -1 };
   for (int j = 0; j < nmx; j++) {
     if (kinds && !((1u << mx[j].kind) & kinds)) continue;
+    if (only_stmt >= 0 && mx[j].node != only_stmt) continue;
     if (!nt_int(c->nt, mx[j].node, "mixin_by_record", 0) || elab_stmt_list(c, mx[j].node, NULL) != body) continue;
     int nd = mx[j].node;
     if (s < 0 || elab_sort_key(c, nd) < elab_sort_key(c, s)) s = nd;
@@ -10137,15 +10141,15 @@ static int foreign_late_stmt(Compiler *c, int ci, int body, const LrOpen *ob, in
       return f >= 0 ? s : -1;
     }
   }
-  return s_after;
+  return s_after >= 0 ? s_after : (c->classes[ci].is_builtin_const && p1.region >= 0 ? s : -1);
 }
-static int include_late_stmt(Compiler *c, int ci, int body, int *unplaced) {
+static int include_late_stmt(Compiler *c, int ci, int body, int only_stmt, int *unplaced) {
   const NodeTable *nt = c->nt;
   int nb = 0;
   *unplaced = 0;
   if (body < 0) return -1;
   const LrOpen *ob = elab_class_bodies(c, ci, &nb);
-  int fl = foreign_late_stmt(c, ci, body, ob, nb, 1u << LR_INCLUDE);
+  int fl = foreign_late_stmt(c, ci, body, only_stmt, ob, nb, 1u << LR_INCLUDE);
   if (fl >= 0) {
     if (nb < 1 || !comp_class_is_module(c, &c->classes[ci])) return fl;
     int f0, r0, f1, r1;
@@ -10387,7 +10391,7 @@ static int mod_in_root_ancestors(Compiler *c, int ci, const char *mod) {
   int rs = root ? builtin_core_class_slot(root) : -1, ms = builtin_core_class_slot(mod);
   return rs >= 0 && ms >= 0 && builtin_core_is_a(rs, ms);
 }
-void process_include_body(Compiler *c, int ci, int body_node) {
+void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
   const NodeTable *nt = c->nt;
   /* (a core class's or module's reopening keeps its includes as they were:
      the core's methods are not the program's copies a guard entry can
@@ -10396,14 +10400,14 @@ void process_include_body(Compiler *c, int ci, int body_node) {
      extends) */
   const char *cn = c->classes[ci].name;
   int core = is_builtin_reopen_name(cn) || is_builtin_module_name(cn) || sp_streq(cn, CLASS_REOPEN_NAME);
-  int unplaced = 0, late = core ? -1 : include_late_stmt(c, ci, body_node, &unplaced);
+  int unplaced = 0, late = core ? -1 : include_late_stmt(c, ci, body_node, only_stmt, &unplaced);
   int sc = class_def_super(nt, c->classes[ci].def_node);
   NodeKind sk = sc >= 0 ? nt_kind(nt, sc) : NK_NONE;
   if ((nt_is_const_ref_kind(sk)) &&
       is_comparable_builtin_name(key_name(c, sc)))
     c->classes[ci].cmp_inc_at = 1;
   int n = 0, cond_late = -2;
-  BodyMix *mx = body_mixins(c, ci, body_node, 1u << LR_INCLUDE | 1u << LR_PREPEND, &n);
+  BodyMix *mx = body_mixins(c, ci, body_node, only_stmt, 1u << LR_INCLUDE | 1u << LR_PREPEND, &n);
   for (int j = 0; j < n; j++) {
     int arg = mx[j].ref, mod_id = mx[j].mod;
     /* (a conditional prepend is the prepend pass's alone; a conditional
@@ -10677,7 +10681,7 @@ void register_includes(Compiler *c) {
     int *wait_body = NULL, *wait_next = NULL, nwait = 0, cwait = 0;
     for (int b = 0; b < nb; b++) {
       int n = 0;
-      BodyMix *mx = body_mixins(c, bo[b].cls, bo[b].body, 1u << LR_INCLUDE | 1u << LR_PREPEND, &n);
+      BodyMix *mx = body_mixins(c, bo[b].cls, bo[b].body, bo[b].only_stmt, 1u << LR_INCLUDE | 1u << LR_PREPEND, &n);
       for (int j = 0; j < n; j++) {
         int m = mx[j].mod;
         if (m < 0 || m >= nc || m == bo[b].cls || remaining[m] <= 0 || seen_mod[m] == b + 1) continue;
@@ -10722,7 +10726,7 @@ void register_includes(Compiler *c) {
         if (seen_empty[bo[b].cls]) skip_empty = 1;
         else seen_empty[bo[b].cls] = 1;
       }
-      if (!skip_empty) process_include_body(c, bo[b].cls, bo[b].body);
+      if (!skip_empty) process_include_body(c, bo[b].cls, bo[b].body, bo[b].only_stmt);
       done[b] = 1; left--;
       int cls = bo[b].cls;
       if (cls_next[b] >= 0 && !done[cls_next[b]] && --unmet[cls_next[b]] == 0) {
@@ -10812,7 +10816,7 @@ static void prepend_copy_name(Compiler *c, int mi) {
 static void specialize_cmethod_for(Compiler *c, int mi, const char *as, int def_cls, int ci, int cell, int behind);
 static void cmethod_copy_into(Compiler *c, int mi, const char *as, int def_cls, int ci, int cell, int behind);
 static const char *cm_call_next_name(Compiler *c, int id, int cls, int *it, int raw);
-static int prepend_late_stmt(Compiler *c, int ci, int body, int nested, int string_readers, unsigned kinds);
+static int prepend_late_stmt(Compiler *c, int ci, int body, int only_stmt, int nested, int string_readers, unsigned kinds);
 static int prepend_cell(Compiler *c, int *cell);
 static void prepend_cell_write(Compiler *c, int late, int list, int after, int cell);
 
@@ -11961,7 +11965,7 @@ void register_extends(Compiler *c) {
            record's where it runs: its copies need no guard, foreign_late_stmt) */
         if (!is_body && stmt_late == -2)
           stmt_late = jlate = (sprep || own_bi >= 0 || sclass_open) && body >= 0
-                              ? prepend_late_stmt(c, ci, body, 1, 0, (1u << LR_EXTEND) | (1u << LR_SG_PREPEND)) : -1;
+                              ? prepend_late_stmt(c, ci, body, -1, 1, 0, (1u << LR_EXTEND) | (1u << LR_SG_PREPEND)) : -1;
         int guard = jlate >= 0;
         int cond_ext = is_body || (guard && reopening_may_not_run(c, jlate));
         if (!cond_ext) uncond_seen[nuncond++] = mod_id;
@@ -13227,7 +13231,7 @@ static int body_stmt_calls(const NodeTable *nt, int node) {
 static int prepend_after_call(Compiler *c, int ci, int body) {
   const NodeTable *nt = c->nt;
   int n = 0, bn = 0;
-  BodyMix *mx = body_mixins(c, ci, body, 1u << LR_PREPEND | 1u << LR_SG_PREPEND, &n);
+  BodyMix *mx = body_mixins(c, ci, body, -1, 1u << LR_PREPEND | 1u << LR_SG_PREPEND, &n);
   int first = n ? mx[0].stmt : -1;
   for (int j = 1; j < n; j++) if (elab_sort_key(c, mx[j].stmt) < elab_sort_key(c, first)) first = mx[j].stmt;
   free(mx);
@@ -13235,12 +13239,12 @@ static int prepend_after_call(Compiler *c, int ci, int body) {
   for (int i = 0; i < bn && bb[i] != first; i++) if (body_stmt_calls(nt, bb[i])) return 1;
   return 0;
 }
-static int prepend_late_stmt(Compiler *c, int ci, int body, int nested, int string_readers, unsigned kinds) {
+static int prepend_late_stmt(Compiler *c, int ci, int body, int only_stmt, int nested, int string_readers, unsigned kinds) {
   const NodeTable *nt = c->nt;
   int nb = 0;
   if (body < 0) return -1;
   const LrOpen *ob = elab_class_bodies(c, ci, &nb);
-  int fl = foreign_late_stmt(c, ci, body, ob, nb, kinds);
+  int fl = foreign_late_stmt(c, ci, body, only_stmt, ob, nb, kinds);
   if (fl >= 0) return fl;
   /* String already exists before the first body that reopens it, even
      when the load record places that body inside a block. */
@@ -13382,18 +13386,18 @@ static int conditional_prepend_cell(Compiler *c, int ci, int mod, int placement)
   return cell;
 }
 
-static void process_prepend_body(Compiler *c, int ci, int body) {
+static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
   const NodeTable *nt = c->nt;
-  int ordinary_late = prepend_late_stmt(c, ci, body, 1, 0, 1u << LR_PREPEND);
+  int ordinary_late = prepend_late_stmt(c, ci, body, only_stmt, 1, 0, 1u << LR_PREPEND);
   int core_string = ci == comp_core_class(c, CORE_STRING);
-  int reader_late = core_string ? prepend_late_stmt(c, ci, body, 1, 1, 1u << LR_PREPEND) : ordinary_late;
+  int reader_late = core_string ? prepend_late_stmt(c, ci, body, only_stmt, 1, 1, 1u << LR_PREPEND) : ordinary_late;
   /* a module's prepend goes wherever the module is mixed in, which brings
      it in front of the module (body_mixins) */
   if (comp_class_is_module(c, &c->classes[ci])) return;
   {
     int n = 0;
     /* prepend A, B has A first in the ancestor chain: install B first. */
-    BodyMix *mx = body_mixins(c, ci, body, 1u << LR_PREPEND, &n);
+    BodyMix *mx = body_mixins(c, ci, body, only_stmt, 1u << LR_PREPEND, &n);
     for (int j = 0; j < n; j++) {
       int mod_id = mx[j].mod, cell = 0;
       if (mod_id < 0) continue;
@@ -13586,7 +13590,7 @@ void register_prepends(Compiler *c) {
       if (seen_empty[bo[b].cls]) continue;
       seen_empty[bo[b].cls] = 1;
     }
-    process_prepend_body(c, bo[b].cls, bo[b].body);
+    process_prepend_body(c, bo[b].cls, bo[b].body, bo[b].only_stmt);
   }
   free(bo); free(seen_empty);
   cell_writes_flush(c);

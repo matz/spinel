@@ -10734,8 +10734,36 @@ static void dsend_add_name(char ***names, int *n, int *cap, ANameHash *seen, con
    set every descendant's methods, readers, writers and aliases count too. */
 static const char *const object_methods[] = { "to_s", "inspect", "class", "hash", "frozen?", "nil?",
   "==", "!=", "equal?", "eql?", "respond_to?", "is_a?", "kind_of?", "instance_of?", "freeze", "dup",
-  "itself", "object_id", "instance_variables", "instance_variable_get",
+  "itself", "object_id", NULL };
+/* ...and the reflections on ivars, which a name the program computes reaches
+   only where it spells one (an_ivar_reflection_spelled): an arm of
+   instance_variable_set in every computed send would write any ivar of any
+   class, which no ivar's type or nil-ness would then survive. */
+static const char *const object_ivar_reflections[] = { "instance_variables", "instance_variable_get",
   "instance_variable_set", "instance_variable_defined?", NULL };
+static const char *const ivar_reflection_names[] = { "instance_variables", "instance_variable_get",
+  "instance_variable_set", "instance_variable_defined?", "remove_instance_variable", NULL };
+/* Does the program spell an ivar reflection's name, or a piece long enough to
+   begin one ("instance_variable_" + "set", "instance_#{x}")? A Symbol or
+   String literal is the only way a computed name gets those letters. */
+int an_ivar_reflection_spelled(Compiler *c) {
+  static const NodeTable *m_nt; static unsigned m_ver; static unsigned long m_edits; static int m_ans = -1;
+  const NodeTable *nt = c->nt;
+  if (m_ans >= 0 && m_nt == nt && m_ver == nt->version && m_edits == nt->edits) return m_ans;
+  int ans = 0;
+  static const NodeKind kinds[] = { NK_SymbolNode, NK_StringNode };
+  for (int q = 0; q < 2 && !ans; q++)
+    NT_FOREACH_KIND(nt, kinds[q], id) {
+      const char *v = nt_str(nt, id, q == 0 ? "value" : "content");
+      size_t l = v ? strlen(v) : 0;
+      if (l < 9) continue;   /* "instance_" */
+      for (int k = 0; ivar_reflection_names[k]; k++)
+        if (strncmp(ivar_reflection_names[k], v, l) == 0) { ans = 1; break; }
+      if (ans) break;
+    }
+  m_nt = nt; m_ver = nt->version; m_edits = nt->edits; m_ans = ans;
+  return ans;
+}
 /* While desugar_dynamic_send runs, each class's names are computed once:
    an untyped receiver's send asks every class, and every such send asked
    again (dsend_receiver_names_uncached walks each class's chain, and the
@@ -10995,6 +11023,8 @@ static int dsend_receiver_names_uncached(Compiler *c, int cls, int subclasses, c
   }
   if (cls >= 0) dsend_add_every_object_names(c, cls, in, nin, &names, &n, &cap, &seen);
   for (int k = 0; object_methods[k]; k++) dsend_add_name(&names, &n, &cap, &seen, object_methods[k]);
+  if (an_ivar_reflection_spelled(c))
+    for (int k = 0; object_ivar_reflections[k]; k++) dsend_add_name(&names, &n, &cap, &seen, object_ivar_reflections[k]);
   anh_free(&seen);
   if (owned) dsn_inames_free(in, nin);
   *out = names;
@@ -11726,6 +11756,8 @@ static void dsend_add_builtin_names(Compiler *c, const char *bcls, char ***own, 
   int nb = builtin_method_names(bcls, bnames, 512);
   for (int k = 0; k < nb; k++) dsend_add_name(own, nown, cap, seen, bnames[k]);
   for (int k = 0; object_methods[k]; k++) dsend_add_name(own, nown, cap, seen, object_methods[k]);
+  if (an_ivar_reflection_spelled(c))
+    for (int k = 0; object_ivar_reflections[k]; k++) dsend_add_name(own, nown, cap, seen, object_ivar_reflections[k]);
   const char *anc = core_class_ancestors(bcls);
   int is_enum = anc ? core_ancestry_contains(anc, "Enumerable") : 0;
   int is_num = anc ? core_ancestry_contains(anc, "Numeric") : is_numeric_class_name(bcls);
@@ -12307,6 +12339,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
             const char *bn[600];
             int nb = builtin_method_names("Class", bn, 512);
             for (int k = 0; object_methods[k]; k++) bn[nb++] = object_methods[k];
+            for (int k = 0; object_ivar_reflections[k]; k++) bn[nb++] = object_ivar_reflections[k];
             for (int k = 0; k < nb && shaped; k++) {
               const char *v = bn[k];
               size_t ol = strlen(v);
@@ -37182,6 +37215,7 @@ int object_instance_method_name(const char *n);
 /* Does every object answer nm without method_missing by a method CRuby gives it: Object's or Kernel's? */
 static int mm_object_builtin_answers(const char *nm) {
   for (int i = 0; object_methods[i]; i++) if (sp_streq(nm, object_methods[i])) return 1;
+  for (int i = 0; object_ivar_reflections[i]; i++) if (sp_streq(nm, object_ivar_reflections[i])) return 1;
   return object_instance_method_name(nm) || builtin_object_method_known(nm) || is_kernel_module_function(nm);
 }
 /* Does self (an instance of a class, a class value's side, or BARE_SELF_ANY for every object that reaches Object)

@@ -5947,19 +5947,9 @@ static void cf_collect_dyn(CF *f) {
       const char *sn = k1 == NK_SymbolNode ? nt_str(nt, v1[0], "value") : k1 == NK_StringNode ? nt_str(nt, v1[0], "content") : NULL;
       if (sn && (sp_streq(sn, "instance_variable_set") || sp_streq(sn, "instance_variable_get") || sp_streq(sn, "remove_instance_variable"))) f->all_ivars = 1;
       /* nor is a computed name that may be one: its arms are made after this
-         pass (desugar_dynamic_send), over the names the program spells */
+         pass (desugar_dynamic_send), where the program spells one (an_ivar_reflection_spelled) */
       if (!sn && n1 > 0 && !f->all_ivars) {
-        if (ivr_spelled < 0) {
-          ivr_spelled = 0;
-          NT_FOREACH_KIND(nt, NK_SymbolNode, sid) {
-            const char *sv = nt_str(nt, sid, "value");
-            if (sv && (sp_streq(sv, "instance_variable_set") || sp_streq(sv, "instance_variable_get") || sp_streq(sv, "remove_instance_variable"))) { ivr_spelled = 1; break; }
-          }
-          if (!ivr_spelled) NT_FOREACH_KIND(nt, NK_StringNode, sid) {
-            const char *sv = nt_str(nt, sid, "content");
-            if (sv && (sp_streq(sv, "instance_variable_set") || sp_streq(sv, "instance_variable_get") || sp_streq(sv, "remove_instance_variable"))) { ivr_spelled = 1; break; }
-          }
-        }
+        if (ivr_spelled < 0) ivr_spelled = an_ivar_reflection_spelled(f->c);
         if (ivr_spelled) f->all_ivars = 1;
       }
     }

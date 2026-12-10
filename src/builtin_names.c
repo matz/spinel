@@ -2494,7 +2494,7 @@ int is_kernel_module_function(const char *m) {
   static const char *const K[] = {
     "puts", "print", "p", "pp", "printf", "sprintf", "format", "putc",
     "raise", "fail", "exit", "exit!", "abort", "at_exit",
-    "rand", "srand", "sleep", "gets", "loop", "lambda", "proc",
+    "rand", "srand", "sleep", "gets", "readline", "loop", "lambda", "proc",
     "block_given?", "catch", "throw", "caller", "binding", "__method__",
     "require", "require_relative", "load", "warn", "system", "exec", "spawn", "fork",
     "select",
@@ -2509,7 +2509,7 @@ int is_kernel_module_function(const char *m) {
    ones IO answers itself, which the names table does not list: a File as
    self writes to the file) */
 int kernel_function_ignores_self(const char *m) {
-  static const char *const SELF[] = { "binding", "puts", "print", "printf", "gets", NULL };
+  static const char *const SELF[] = { "binding", "puts", "print", "printf", "gets", "readline", NULL };
   return is_kernel_module_function(m) && !builtin_name_in(m, SELF);
 }
 

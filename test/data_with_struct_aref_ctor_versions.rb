@@ -290,4 +290,26 @@ $d_mdef_log.clear
 dm2 = dm1.with(a: 2)
 p [dm2.a, $d_mdef_log, $d_mdef_res]
 
-
+# 17. Data#with explicit keyword evaluation order: out-of-order array-literal
+#     keywords run in source order before omitted defaults (even defaults
+#     declared earlier), with GC roots held across explicit args and defaults,
+#     duplicate keys (last wins), and ** splats.
+$d_kwo_log = []
+$d_kwo_defs = nil
+D_kwo = Data.define(:a, :b) do
+  def initialize(lead: (GC.start; $d_kwo_log << :lead; [self, 10]), a:, b:, tail: (GC.start; $d_kwo_log << :tail; [self, 20]))
+    $d_kwo_defs = [lead[0].equal?(self), lead[1], tail[0].equal?(self), tail[1]]
+    super(a: a, b: b)
+  end
+end
+dk0 = D_kwo.new(a: [1], b: [2])
+$d_kwo_log.clear
+dk1 = dk0.with(b: [($d_kwo_log << :b; GC.start; 3)], a: [($d_kwo_log << :a; GC.start; 2)])
+p [dk1.a, dk1.b, $d_kwo_log, $d_kwo_defs]
+$d_kwo_log.clear
+dk2 = dk0.with(b: [($d_kwo_log << :b1; 8)], a: [($d_kwo_log << :a; 4)], b: [($d_kwo_log << :b2; 5)])
+p [dk2.a, dk2.b, $d_kwo_log, $d_kwo_defs]
+$d_kwo_log.clear
+h_kwo = { a: [9] }
+dk3 = dk0.with(b: [($d_kwo_log << :b; 6)], **($d_kwo_log << :sp; h_kwo))
+p [dk3.a, dk3.b, $d_kwo_log, $d_kwo_defs]

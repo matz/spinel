@@ -5387,10 +5387,43 @@ static int ctor_init_unfit(Compiler *c, int id, int ci, int initm) {
   }
   return 0;
 }
+static CtorRun ctor_run_for(Compiler *c, int id, int ci, int initm, int table_initm) {
+  if (initm == table_initm) return ctor_init_unfit(c, id, ci, initm) ? CTOR_REFUSE : CTOR_NEW;
+  return initm < 0 ? CTOR_BASIC : CTOR_ALLOC;
+}
 /* See call_plan.h. */
 CtorRun cplan_ctor_run(Compiler *c, int id, int ci, int initm) {
-  if (initm == cplan_hook_target(c, -1, ci, "initialize", NULL)) return ctor_init_unfit(c, id, ci, initm) ? CTOR_REFUSE : CTOR_NEW;
-  return initm < 0 ? CTOR_BASIC : CTOR_ALLOC;
+  return ctor_run_for(c, id, ci, initm, cplan_hook_target(c, -1, ci, "initialize", NULL));
+}
+/* See call_plan.h. */
+CtorPlan cplan_ctor(Compiler *c, int id, int ci, int allow_reopen_builtin) {
+  CtorPlan cp;
+  memset(&cp, 0, sizeof cp);
+  cp.user_new = -1;
+  cp.initm = -1;
+  cp.table_initm = -1;
+  if (!c || ci < 0 || ci >= c->nclasses) return cp;
+  const ClassInfo *cl = &c->classes[ci];
+  cp.user_new = cplan_user_new(c, id, ci);
+  cp.is_value = (unsigned)(comp_ty_value_obj(c, ty_object(ci)) != 0);
+  cp.is_native = (unsigned)(cl->is_native_class != 0);
+  cp.is_struct = (unsigned)(cl->is_struct != 0);
+  cp.is_exc = (unsigned)(class_is_exc_subclass(c, ci) != 0);
+  cp.is_module = (unsigned)(comp_class_is_module(c, cl) != 0);
+  if (allow_reopen_builtin && class_is_builtin_or_standin(c, ci) && cp.user_new < 0) {
+    cp.kind = CK_REOPEN_BUILTIN;
+    return cp;
+  }
+  cp.initm = cplan_hook_target(c, id, ci, "initialize", NULL);
+  cp.table_initm = cplan_hook_target(c, -1, ci, "initialize", NULL);
+  cp.run = ctor_run_for(c, id, ci, cp.initm, cp.table_initm);
+  if (cp.is_struct && cp.user_new < 0) cp.kind = CK_RECORD;
+  else if (cp.is_exc && cp.user_new < 0) cp.kind = CK_EXC;
+  else if (cp.user_new >= 0) cp.kind = CK_USER_NEW;
+  else if (cl->nsub_root > 0 && cp.initm < 0) cp.kind = CK_NATIVE_SUB;
+  else if (cp.is_module) cp.kind = CK_MODULE;
+  else cp.kind = CK_OBJECT;
+  return cp;
 }
 /* See call_plan.h. */
 int cplan_init_poly_entry(Compiler *c, int ci) {

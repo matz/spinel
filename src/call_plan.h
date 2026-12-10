@@ -1063,6 +1063,33 @@ int cplan_hook_op_arity(const char *name);
    construction no entry was made for binds. */
 typedef enum { CTOR_NEW, CTOR_ALLOC, CTOR_BASIC, CTOR_REFUSE } CtorRun;
 CtorRun cplan_ctor_run(Compiler *c, int id, int ci, int initm);
+/* Settled Layer 1 constructor plan for building an instance of program class
+   `ci` at call site `id`. Consolidates the precedence between reopened
+   builtins, Struct/Data records, user exception subclasses, user `def self.new`,
+   native subclasses, modules (NoMethodError), and ordinary user classes. */
+typedef enum {
+  CK_NONE = 0,       /* invalid class id */
+  CK_REOPEN_BUILTIN, /* reopened builtin with no user self.new -> builtin ctor */
+  CK_RECORD,         /* Struct / Data class with no user self.new */
+  CK_EXC,            /* user exception subclass with no user self.new */
+  CK_USER_NEW,       /* user-defined def self.new (user_new >= 0) */
+  CK_NATIVE_SUB,     /* subclass of a native class with no site initialize */
+  CK_MODULE,         /* module: raises NoMethodError */
+  CK_OBJECT          /* ordinary user class (sp_<cn>_new or alloc+init) */
+} CtorKind;
+typedef struct {
+  CtorKind kind;
+  CtorRun run;          /* CTOR_NEW / CTOR_ALLOC / CTOR_BASIC / CTOR_REFUSE */
+  int user_new;         /* user `def self.new` scope id, or -1 */
+  int initm;            /* site `id` `initialize` scope id, or -1 */
+  int table_initm;      /* class table `initialize` scope id, or -1 */
+  unsigned is_value:1;  /* by-value user class */
+  unsigned is_native:1; /* native (C-backed) class */
+  unsigned is_struct:1; /* Struct / Data record class */
+  unsigned is_exc:1;    /* user exception subclass */
+  unsigned is_module:1; /* module (not instantiable via Class#new) */
+} CtorPlan;
+CtorPlan cplan_ctor(Compiler *c, int id, int ci, int allow_reopen_builtin);
 /* The ar = -1 (`*r, **k`) version entry for class ci's initialize, if one was
    built (used by boxed Data#with dispatch); -1 if none. */
 int cplan_init_poly_entry(Compiler *c, int ci);

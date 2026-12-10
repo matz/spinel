@@ -4985,6 +4985,10 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
   /* the path and the mode are the handle's now: a standard stream keeps
      them with no scan to mark them (sp_io_mark_static_stream) */
   sp_io_static_stream_rooted(f);
+  /* the barrier again: the opens above allocate, and a collection there
+     may have aged f and forgotten it, so an old handle would take a young
+     path (and mode) a minor collection never marks */
+  sp_gc_wb((void*)f);
   f->path = sp_str_retained(path);
   /* a mode given replaces the handle's, as CRuby's does: an earlier
      #binmode or #set_encoding no longer decides what a read answers */

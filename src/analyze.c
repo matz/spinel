@@ -32262,6 +32262,10 @@ static int ts_copyable(const Scope *src) {
       src->rest_idx >= 0 || src->kwrest_idx >= 0 || (src->blk_param && src->blk_param[0]) ||
       src->nparams < 1 || src->cs_synth)
     return 0;
+  /* (a builtin written in Ruby -- builtins/*.rb, desugared under a "__"
+     name -- is written for every representation of its receiver, an
+     Integer's Bignum among them: it keeps its one body) */
+  if (src->name[0] == '_' && src->name[1] == '_') return 0;
   if (!(isalpha((unsigned char)src->name[0]) || src->name[0] == '_') ||
       is_object_hook_name(src->name) || method_name_implicitly_invoked(src->name))
     return 0;

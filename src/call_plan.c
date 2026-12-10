@@ -17879,10 +17879,10 @@ int cplan_cmethod_arm(Compiler *c, int call, int k, const char *nm, MethodLookup
    or cs, cls_fact_node when the walk leaves it unbounded), a class whose
    class-value trial arm the call takes (it has no class method of the name): what of `kinds` the record leaves
    unsettled for it before the call into *un (elab_class_unsettled) */
-static int cpoly_cls_value_trial_class(Compiler *c, int id, const char *cvals, const ClsSet *cs, int k,
+static int cpoly_cls_value_trial_class(Compiler *c, int id, int recv, const char *cvals, int k,
                                        const char *name, int argc, unsigned kinds, unsigned *un) {
   int reaches = cvals ? cvals[k] != 0
-              : (cs && k < c->cls_fact_ncls && cls_set_has(cs, k + c->cls_fact_ncls));
+              : (comp_class_may_be_value(c, k) && !cls_fact_excludes_class_value(c, recv, k));
   if (!reaches || cls_sg_accessor_first(c, id, k, name, argc) || cplan_cmethod_arm(c, id, k, name, NULL, NULL, NULL) >= 0)
     return 0;
   int framed = elab_plan_enter(c, id);
@@ -17918,12 +17918,10 @@ static void cpoly_cls_value_trials(Compiler *c, int id, const char *name, int ar
   int recv = nt_ref(c->nt, id, "receiver");
   int refl = recv >= 0 && is_class_value_reflection(name);
   const char *cvals = refl ? poly_recv_class_values(c, id) : NULL;
-  const ClsSet *cs = refl && !cvals ? cls_fact_node(c, recv) : NULL;
-  if (cs && cs->all) cs = NULL;
   const unsigned all = ELAB_GAIN_METHODS | ELAB_GAIN_INHERITED | ELAB_GAIN_CONSTS | ELAB_GAIN_CVARS;
-  for (int k = 0; (cvals || cs) && k < c->nclasses; k++) {
+  for (int k = 0; refl && k < c->nclasses; k++) {
     unsigned unsettled = 0;
-    if (!cpoly_cls_value_trial_class(c, id, cvals, cs, k, name, argc, all, &unsettled)) continue;
+    if (!cpoly_cls_value_trial_class(c, id, recv, cvals, k, name, argc, all, &unsettled)) continue;
     int untold = cpoly_cls_value_untold(c, id, name, k, unsettled);
     if (unsettled == all && !untold) continue;
     cpoly_add(p, cap, PA_TRIAL, PA_KEY_CLASS_VALUE + k, -1, TY_UNKNOWN, 0);

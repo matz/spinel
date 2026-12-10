@@ -7889,11 +7889,13 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     if (!held && !reflect) { free(arms); free(armk); return 0; }
     if (!held) na = nbarm = time_arm = 0;
   }
+  int was_cls_split = nt_int(nt, id, "cvb_split", 0) == 2;
   /* a reflection's arm per program class whose Class object the value can
      be, a reopened builtin's aside (its arm is the builtin's) */
   for (int k = 0; reflect && k < c->nclasses; k++) {
     const char *kn = c->classes[k].name;
     if (!kn || !comp_class_may_be_value(c, k) || (rs && !rs->bc && k < c->cls_fact_ncls && !cls_set_has(rs, k + c->cls_fact_ncls))) continue;
+    if (was_cls_split && c->classes[k].is_builtin_const && c->classes[k].enclosing_class < 0) continue;
     int dup = 0;
     for (int i = 0; i < nbarm && !dup; i++) dup = sp_streq(arms[i], kn);
     if (dup) continue;
@@ -7906,8 +7908,10 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     armk[na] = k;
     arms[na++] = kn;
   }
-  int was_cls_split = nt_int(nt, id, "cvb_split", 0) == 2;
-  if (na == 0 && !(was_cls_split && const_own && !cvb_name_written(nt, nm))) { free(arms); free(armk); return 0; }
+  if (na == 0 && !(was_cls_split && const_own && !cvb_name_written(nt, nm))) {
+    if (was_cls_split) nt_node_set_int(nt, id, "cvb_split", 1);
+    free(arms); free(armk); return 0;
+  }
   int ntime0 = na;
   /* a Time subclass is no program class with the maker either: carry its class id on the synthetic read */
   for (int k = 0; time_arm && k < c->nclasses; k++) {

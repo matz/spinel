@@ -1322,6 +1322,12 @@ names its files with `require_relative`.
   each file that the program requires. The list comes from the requires
   and not from the calls, so it has a file that only an `eval` uses. The
   files of the libraries of spinel are not in the list.
+  - A symbolic link is a limit. The list has the real path of a file,
+    and not the path of a link to it. The binary thus has no file at the
+    path of the link, and a `require` of that path raises LoadError.
+  - A program that goes in a binary requires each file by its real path.
+    An executable of `xpin build --executables` has the same limit
+    (section 3.3.15).
 - **A file outside the binary.** The two binaries differ at a `load` or
   a `require` of a path that is not in the binary. A path from an
   argument is such a path.

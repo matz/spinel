@@ -37,3 +37,25 @@ begin
 rescue SystemCallError => e
   p e.class
 end
+
+# the pipe's descriptor given again, an access mode CRuby does not know, and
+# a redirect spawn refuses: ArgumentError, with nothing left open
+def popen_error
+  yield
+rescue ArgumentError => e
+  p e.message
+end
+a, b = IO.pipe
+a.close
+b.close
+before = Dir.children("/dev/fd").size
+popen_error { IO.popen("cat", "w", in: "/dev/null") { |io| io.puts 1 } }
+popen_error { IO.popen("cat", "w", 0 => "/dev/null") { |io| io.puts 1 } }
+popen_error { IO.popen("echo", "r", out: "/dev/null") { |io| io.read } }
+popen_error { IO.popen("cat", "wr") { |io| io.puts 1 } }
+popen_error { IO.popen("cat", "w", out: true) { |io| io.puts 1 } }
+p Dir.children("/dev/fd").size - before
+
+# an encoding suffix that takes the bytes as they are
+IO.popen("od -An -tx1", "w:UTF-8") { |io| io.write("é") }
+IO.popen(["printf", "ab"], "r:BINARY") { |io| p io.read.encoding }

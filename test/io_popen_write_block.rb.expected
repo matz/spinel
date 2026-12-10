@@ -12,3 +12,12 @@ sent
 "out"
 true
 Errno::ENOENT
+"fd 0 specified twice"
+"fd 0 specified twice"
+"fd 1 specified twice"
+"invalid access mode wr"
+"wrong exec redirect action"
+0
+           c3  a9                                                        
+
+#<Encoding:BINARY (ASCII-8BIT)>

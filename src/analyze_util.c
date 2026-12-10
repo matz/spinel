@@ -9840,7 +9840,8 @@ static int md_arg_may_match(const NodeTable *nt, int arg, const char *m, const c
 static int md_mutator_may_hit(const NodeTable *nt, const char *cn, const int *av, int ac,
                               const char *m, const char *base, const char *pred) {
   if (!cn) return 0;
-  if (is_mixin_call(cn)) return 1;
+  /* (not a call given keywords only, `Broadcasts.prepend(stream: …)`: include, extend and prepend take modules) */
+  if (is_mixin_call(cn)) return !(ac == 1 && nt_kind(nt, av[0]) == NK_KeywordHashNode);
   if (sp_streq(cn, "class_eval") || sp_streq(cn, "module_eval") || sp_streq(cn, "instance_eval") ||
       sp_streq(cn, "class_exec") || sp_streq(cn, "module_exec") || sp_streq(cn, "instance_exec"))
     return ac > 0;

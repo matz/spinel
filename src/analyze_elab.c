@@ -24698,6 +24698,20 @@ int elab_walk_strictly_after(Compiler *c, int node, LoadPoint before_p) {
       int shared = 0;
       for (int a = par[b]; a >= 0; a = par[a])
         if (a == cur) { shared = 1; break; }
+      /* `before_p` in another file, entered through a statement of this file's top level that is still running (a
+         `require`): a top-level statement after the last one the walk has visited has not run yet, nor has a def in
+         it (#14625) */
+      if (!shared && nt_kind(nt, cur) == NK_StatementsNode && par[cur] >= 0 && nt_kind(nt, par[cur]) == NK_ProgramNode) {
+        int child = -1;
+        for (int a = node; a >= 0 && a != cur; a = par[a]) child = a;
+        int bn = 0, ni = -1, last = -1;
+        const int *bb = nt_arr(nt, cur, "body", &bn);
+        for (int i = 0; bb && i < bn; i++) {
+          if (bb[i] == child) ni = i;
+          if (bb[i] < r->n && r->at[bb[i]] >= 0) last = i;
+        }
+        return last >= 0 && ni > last;
+      }
       if (!shared) return 0;
       for (int a = node, ap = -1; a >= 0; ap = a, a = par[a]) {
         if (nt_kind(nt, a) == NK_StatementsNode && ap >= 0) {

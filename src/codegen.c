@@ -18788,7 +18788,7 @@ static void emit_super_member_arg(Compiler *c, ClassInfo *cls, int a, int v, Buf
    that also takes nil boxes as its oint. */
 void emit_boxed_fwd_param(Compiler *c, Scope *s, int pi, Buf *b) {
   LocalVar *lv = scope_local(s, s->pnames[pi]);
-  Buf pn; memset(&pn, 0, sizeof pn); buf_printf(&pn, "lv_%s", rename_local(s->pnames[pi]));
+  Buf pn; memset(&pn, 0, sizeof pn); emit_scope_local_ref(c, s, s->pnames[pi], &pn);
   emit_zsuper_boxed(c, lv, lv && lv->type != TY_UNKNOWN ? lv->type : TY_POLY, pn.p, b);
   free(pn.p);
 }
@@ -19921,6 +19921,18 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
       int fwd = sk == NK_ForwardingSuperNode;
       int sargs = fwd ? -1 : nt_ref(c->nt, id, "arguments");
       int sargc = 0; const int *sargv = sargs >= 0 ? nt_arr(c->nt, sargs, "arguments", &sargc) : NULL;
+      int ngone = 0, nlive = 0;
+      for (int k = 0; k < c->nclasses; k++) {
+        int in_fam = 0;
+        for (int p2 = k; p2 >= 0; p2 = c->classes[p2].parent)
+          if (p2 == s->class_id) { in_fam = 1; break; }
+        if (!in_fam) continue;
+        int cu = cplan_undef_at(c, id, k, "<=>");
+        if (cu > 0 || (cu < 0 && cplan_undef_stops(c, id, k, "<=>"))) ngone++;
+        else nlive++;
+      }
+      int all_gone = ngone > 0 && nlive == 0;
+      int some_gone = ngone > 0 && nlive > 0;
       Buf rb = {0};
       buf_puts(&rb, "({ ");
       int ga = emit_super_gathered_args(c, id, s, 2, &rb);
@@ -19928,10 +19940,34 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
       buf_printf(&rb, "sp_RbVal _t%d = ", ts);
       emit_boxed_text(c, ty_object(s->class_id), g_self, &rb);
       buf_printf(&rb, "; SP_GC_ROOT_RBVAL(_t%d); ", ts);
+      int tcg = 0;
+      if (some_gone) {
+        tcg = ++g_tmp;
+        buf_printf(&rb, "sp_bool _t%d = (", tcg);
+        int em = 0;
+        for (int k = 0; k < c->nclasses; k++) {
+          int in_fam = 0;
+          for (int p2 = k; p2 >= 0; p2 = c->classes[p2].parent)
+            if (p2 == s->class_id) { in_fam = 1; break; }
+          if (!in_fam) continue;
+          int cu = cplan_undef_at(c, id, k, "<=>");
+          if (cu > 0 || (cu < 0 && cplan_undef_stops(c, id, k, "<=>")))
+            buf_printf(&rb, "%s_t%d.cls_id == %d", em++ ? " || " : "", ts, k);
+        }
+        buf_puts(&rb, "); ");
+      }
       if (barm == BSUP_COMP_CLAMP) {
         if (ga >= 0) {
-          buf_printf(&rb, "_t%d->len == 1 ? sp_poly_clamp_val(_t%d, _t%d->data[0]) : sp_poly_clamp(_t%d, _t%d->data[0], _t%d->data[1]); })",
-                     ga, ts, ga, ts, ga, ga);
+          if (all_gone)
+            buf_printf(&rb, "_t%d->len == 1 ? sp_obj_clamp_val_gone(_t%d, _t%d->data[0], \"<=>\") : sp_obj_clamp_gone(_t%d, _t%d->data[0], _t%d->data[1], \"<=>\"); })",
+                       ga, ts, ga, ts, ga, ga);
+          else if (some_gone)
+            buf_printf(&rb, "_t%d ? (_t%d->len == 1 ? sp_obj_clamp_val_gone(_t%d, _t%d->data[0], \"<=>\") : sp_obj_clamp_gone(_t%d, _t%d->data[0], _t%d->data[1], \"<=>\"))"
+                            " : (_t%d->len == 1 ? sp_poly_clamp_val(_t%d, _t%d->data[0]) : sp_poly_clamp(_t%d, _t%d->data[0], _t%d->data[1])); })",
+                       tcg, ga, ts, ga, ts, ga, ga, ga, ts, ga, ts, ga, ga);
+          else
+            buf_printf(&rb, "_t%d->len == 1 ? sp_poly_clamp_val(_t%d, _t%d->data[0]) : sp_poly_clamp(_t%d, _t%d->data[0], _t%d->data[1]); })",
+                       ga, ts, ga, ts, ga, ga);
         }
         else {
           int n = fwd ? (ga == -2 ? s->nparams - 1 : s->nparams) : sargc;
@@ -19942,7 +19978,9 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
           buf_printf(&rb, "; SP_GC_ROOT_RBVAL(_t%d); ", t0);
           if (n == 1) {
             if (ga == -1) emit_super_blockarg_effect(c, id, &rb);
-            buf_printf(&rb, "sp_poly_clamp_val(_t%d, _t%d); })", ts, t0);
+            if (all_gone) buf_printf(&rb, "sp_obj_clamp_val_gone(_t%d, _t%d, \"<=>\"); })", ts, t0);
+            else if (some_gone) buf_printf(&rb, "_t%d ? sp_obj_clamp_val_gone(_t%d, _t%d, \"<=>\") : sp_poly_clamp_val(_t%d, _t%d); })", tcg, ts, t0, ts, t0);
+            else buf_printf(&rb, "sp_poly_clamp_val(_t%d, _t%d); })", ts, t0);
           }
           else {
             int t1 = ++g_tmp;
@@ -19951,7 +19989,9 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
             else emit_boxed(c, sargv[1], &rb);
             buf_printf(&rb, "; SP_GC_ROOT_RBVAL(_t%d); ", t1);
             if (ga == -1) emit_super_blockarg_effect(c, id, &rb);
-            buf_printf(&rb, "sp_poly_clamp(_t%d, _t%d, _t%d); })", ts, t0, t1);
+            if (all_gone) buf_printf(&rb, "sp_obj_clamp_gone(_t%d, _t%d, _t%d, \"<=>\"); })", ts, t0, t1);
+            else if (some_gone) buf_printf(&rb, "_t%d ? sp_obj_clamp_gone(_t%d, _t%d, _t%d, \"<=>\") : sp_poly_clamp(_t%d, _t%d, _t%d); })", tcg, ts, t0, t1, ts, t0, t1);
+            else buf_printf(&rb, "sp_poly_clamp(_t%d, _t%d, _t%d); })", ts, t0, t1);
           }
         }
         if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, rb.p);
@@ -19969,7 +20009,13 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
         else emit_boxed(c, sargv[1], &rb);
         buf_printf(&rb, "; SP_GC_ROOT_RBVAL(_t%d); ", t1);
         if (ga == -1) emit_super_blockarg_effect(c, id, &rb);
-        buf_printf(&rb, "(sp_bool)(sp_poly_cmp_ck(_t%d, _t%d) >= 0 && sp_poly_cmp_ck(_t%d, _t%d) <= 0); })", ts, t0, ts, t1);
+        if (all_gone)
+          buf_printf(&rb, "(sp_raise_nomethod(sp_nomethod_msg(\"<=>\", _t%d)), (sp_bool)0); })", ts);
+        else if (some_gone)
+          buf_printf(&rb, "_t%d ? (sp_raise_nomethod(sp_nomethod_msg(\"<=>\", _t%d)), (sp_bool)0) : (sp_bool)(sp_poly_cmp_ck(_t%d, _t%d) >= 0 && sp_poly_cmp_ck(_t%d, _t%d) <= 0); })",
+                     tcg, ts, ts, t0, ts, t1);
+        else
+          buf_printf(&rb, "(sp_bool)(sp_poly_cmp_ck(_t%d, _t%d) >= 0 && sp_poly_cmp_ck(_t%d, _t%d) <= 0); })", ts, t0, ts, t1);
         if (repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, TY_BOOL, rb.p, b);
         else buf_puts(b, rb.p);
       }

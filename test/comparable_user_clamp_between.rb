@@ -170,3 +170,64 @@ p((SuperCompArity.new.clamp rescue $!.class))
 p((SuperCompArity.new.between?(1) rescue $!.class))
 p((SuperNoComp.new.clamp(1, 2) rescue $!.class))
 p((SuperNoComp.new.between?(1, 2) rescue $!.class))
+
+# Ancestor undef of clamp / between? must still raise NoMethodError on super
+class AncCompBase
+  include Comparable
+  def <=>(other) = 0
+end
+class AncCompUndef < AncCompBase
+  undef clamp
+  undef between?
+end
+class AncCompSub < AncCompUndef
+  def clamp(a, b) = super
+  def between?(a, b) = super
+end
+p((AncCompSub.new.clamp(nil, nil) rescue $!.class))
+p((AncCompSub.new.between?(1, 3) rescue $!.class))
+
+# Captured parameter reassigned before bare super must forward the updated cell
+class SuperCapturedParam
+  include Comparable
+  attr_reader :v
+  def initialize(v) = @v = v
+  def <=>(other) = @v <=> other
+  def between?(a, b)
+    pr = proc { a }
+    a = 6
+    pr.call
+    super
+  end
+  def clamp(a, b)
+    pr = proc { a }
+    a = 6
+    pr.call
+    super
+  end
+end
+p SuperCapturedParam.new(5).between?(1, 9)
+p SuperCapturedParam.new(5).clamp(1, 9)
+
+# undef_method :<=> on Comparable super must raise NoMethodError while keeping
+# clamp(nil, nil) / clamp(nil..nil) and bounds-order ArgumentError.
+class SuperUndefCmp
+  include Comparable
+  undef_method :<=>
+  def clamp(a, b) = super
+  def between?(a, b) = super
+end
+class SuperUndefCmpRange
+  include Comparable
+  undef_method :<=>
+  def clamp(r) = super
+end
+uc_s = SuperUndefCmp.new
+p uc_s.clamp(nil, nil).equal?(uc_s)
+p((uc_s.clamp(3, 1) rescue $!.class))
+p((uc_s.clamp(1, 3) rescue $!.class))
+p((uc_s.between?(1, 3) rescue $!.class))
+uc_r = SuperUndefCmpRange.new
+p uc_r.clamp(nil..nil).equal?(uc_r)
+p((uc_r.clamp(3..1) rescue $!.class))
+p((uc_r.clamp(1..3) rescue $!.class))

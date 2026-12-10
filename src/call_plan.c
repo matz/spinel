@@ -1947,7 +1947,10 @@ static BsuperArm cplan_super_instance_arm(Compiler *c, int id, const Scope *s, c
   default: break;
   }
   if (is_with_name(uname) && ci->is_struct && ci->is_data) return BSUP_DATA_WITH;
-  const char *comp_own = (!comp_class_is_module(c, ci) && !is_builtin_reopen(ci->name) &&
+  int comp_par = cplan_super_start(c, comp_super_site(c, s));
+  int comp_und = comp_par >= 0 ? cplan_undef_at(c, id, comp_par, uname) : 0;
+  int comp_undef = comp_par >= 0 && (comp_und > 0 || (comp_und < 0 && cplan_undef_stops(c, id, comp_par, uname)));
+  const char *comp_own = (!comp_undef && !comp_class_is_module(c, ci) && !is_builtin_reopen(ci->name) &&
                           comp_ary_root(c, cid) < 0 && class_is_comparable(c, cid)) ? "Comparable" : NULL;
   if (comp_own && (sp_streq(uname, "clamp") || sp_streq(uname, "between?"))) {
     if (cplan_super_count_fails(c, id, s, uname, comp_own, &exp) >= 0) return BSUP_ARITY;

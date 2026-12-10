@@ -20774,7 +20774,10 @@ static int fwd_module_super_shape(FwdCtx *fx, int holder, const char *name) {
       if (sh < 0) { shape = -1; break; }
       shape = shape < 0 ? sh : (shape | sh);
     }
-    return shape >= 0 && !m->opaque ? shape : def_shape_union_by_name(fx, name);
+    if (shape < 0 || m->opaque) shape = def_shape_union_by_name(fx, name);
+    /* (both channels whatever the reached defs take: the unread position's def may take the other, and an
+       empty channel costs its taker nothing) */
+    return shape < 0 ? shape : (shape | 3);
   }
   /* Neither shape is right for a position that reaches a builtin and another that reaches a def of the program's:
      the union breaks the builtin position (a super into a builtin with a splat has no arm), the __fwd_N model

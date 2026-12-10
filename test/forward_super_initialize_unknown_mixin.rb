@@ -37,3 +37,21 @@ class Person
 end
 pe = Person.new(name: "alice", age: 30)
 p pe.name, pe.age, pe.attributes, Person.new.name
+# the reached def takes keywords alone: the forward keeps the positional
+# channel too (the unread position's def may take one), and an empty channel
+# costs its taker nothing
+module KW
+  def initialize(k: 0) = (@k = k; super())
+end
+module Wrap
+  def initialize(...)
+    @w = :w
+    super
+  end
+end
+class Pos
+  include KW
+  include Wrap
+  attr_reader :k, :w
+end
+p Pos.new(k: 3).k, Pos.new.w

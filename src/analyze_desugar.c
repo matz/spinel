@@ -31251,9 +31251,33 @@ static const char *sa_const_last(const NodeTable *nt, int c) {
    self is? A singleton def is, and so is one in `class << x`, a module (a
    class may extend it), a block or a method body (whose self the run
    gives), the top level (Object's), and a class that is Module, Class,
-   Object or BasicObject or derives from Module or Class. An instance
+   Object or BasicObject or derives from Module or Class, by every header
+   of it and its ancestors (sa_class_reaches_modules). An instance
    method of any other class is its instances', which no class or module
    is: OrderedOptions' `def method_defined? = self[:method_defined?]`. */
+/* Does class N derive from Module or Class, or is it one of the roots, by
+   every header of the program that names it (a reopening names no
+   superclass: another header does) and their superclasses' headers in turn?
+   1 too where it cannot tell: a superclass a header computes, or a name no
+   header and no builtin class carries. A builtin other than those (Hash,
+   StandardError) ends the chain. */
+static int sa_class_reaches_modules(const NodeTable *nt, const char *n, int depth) {
+  static const char *const roots[] = { "Module", "Class", "Object", "BasicObject", NULL };
+  for (int i = 0; roots[i]; i++) if (sp_streq(n, roots[i])) return 1;
+  if (depth > 32) return 1;
+  int found = 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, h) {
+    const char *hn = sa_const_last(nt, nt_ref(nt, h, "constant_path"));
+    if (!hn || !sp_streq(hn, n)) continue;
+    found = 1;
+    int sc = nt_ref(nt, h, "superclass");
+    if (sc < 0) continue;
+    const char *sn = sa_const_last(nt, sc);
+    if (!sn) return 1;
+    if (!sp_streq(sn, n) && sa_class_reaches_modules(nt, sn, depth + 1)) return 1;
+  }
+  return found ? 0 : !is_builtin_class_name(n);
+}
 static int sa_def_reaches_modules(const NodeTable *nt, const int *par, int d) {
   if (nt_ref(nt, d, "receiver") >= 0) return 1;
   for (int p = par[d]; p >= 0; p = par[p]) {
@@ -31262,10 +31286,7 @@ static int sa_def_reaches_modules(const NodeTable *nt, const int *par, int d) {
       return 1;
     if (k == NK_ClassNode) {
       const char *cn = sa_const_last(nt, nt_ref(nt, p, "constant_path"));
-      const char *sn = sa_const_last(nt, nt_ref(nt, p, "superclass"));
-      static const char *const roots[] = { "Module", "Class", "Object", "BasicObject", NULL };
-      for (int i = 0; roots[i]; i++) if (cn && sp_streq(cn, roots[i])) return 1;
-      return sn && (sp_streq(sn, "Module") || sp_streq(sn, "Class"));
+      return !cn || sa_class_reaches_modules(nt, cn, 0);
     }
   }
   return 1;

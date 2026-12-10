@@ -1,0 +1,147 @@
+== insert ==
+[10, 20, 1, "b", 3]
+[10, 20, :mid1, :mid2, 1, "b", 3]
+[10, 20, :mid1, :mid2, 1, "b", 3, :end1, :end2]
+[10, 20, :mid1, :mid2, 1, "b", 3, :end1, :end2, nil, nil, :gap1, :gap2]
+[10, 20, :mid1, :mid2, 1, "b", 3, :end1, :end2, nil, nil, :gap1, :gap2, :tail1, :tail2]
+[:head1, :head2, 10, 20, :mid1, :mid2, 1, "b", 3, :end1, :end2, nil, nil, :gap1, :gap2, :tail1, :tail2]
+[:head1, :head2, 10, 20, :mid1, :mid2, 1, "b", 3, :end1, :end2, nil, nil, :gap1, :gap2, :tail1, :tail2]
+[:head1, :head2, 10, 20, :mid1, :mid2, 1, "b", 3, :end1, :end2, nil, nil, :gap1, :gap2, :tail1, :tail2]
+[:head1, :head2, 10, 20, :mid1, :mid2, 1, "b", 3, :end1, :end2, nil, nil, :gap1, :gap2, :tail1, :tail2]
+[:head1, :single, :head2, 10, 20, :mid1, :mid2, 1, "b", 3, :end1, :end2, nil, nil, :gap1, :gap2, :tail1, :tail2]
+[IndexError, "index -4 too small for array; minimum: -3"]
+[100, 101, 102, 4, 5, 6, 7, 8, 9, 10]
+[100, 101, 200, 201, 102, 4, 5, 6, 7, 8, 9, 10]
+[1, 1, "two", 3, "two", 3]
+[1, "two", 3, 1, "two", 3]
+[1, "two", 3, 1, "two", 3]
+[1, "two", 3, nil, nil, 1, "two", 3]
+84
+[2, 0, 79, 3, 5]
+[10, nil, 15, nil, 20]
+[10, nil, 15, nil, 20, nil, nil, 30, nil]
+[2.5, 10, 20.5, nil, 3.5]
+[2.5, 10, 20.5, nil, 3.5, nil, nil, nil, 99.0, nil]
+72
+[0.5, 0.25, 69.25, 1.5]
+["b", "x", nil, "y", "c", "d"]
+["b", "x", nil, "y", "c", "d", nil, nil, "z", nil]
+72
+["first", "s0", "s69", "last"]
+[Item(2,2), Item(10,10), nil, Item(11,11), Item(3,3)]
+[Item(2,2), Item(10,10), nil, Item(11,11), Item(3,3), nil, nil, Item(20,20), Item(21,21)]
+FrozenError
+FrozenError
+FrozenError
+== set ops ==
+[0, 0.0, 1, 1.0]
+[0, 0.0]
+[0, 0.0, 1, 2, 1.0]
+[0.0, 1]
+[Item(a,1), Item(b,2), Item(d,3)]
+[Item(a,1), Item(b,2), Item(d,3)]
+nil
+[1, "a", 2.0, :s]
+[1, "a", 2, 3]
+[1, "a", 2, 3]
+FrozenError
+FrozenError
+[]
+[150, 5, 10]
+[50, 10, 100]
+[0, 0.0, 1]
+[Item(s1,50), Item(s3,10)]
+[AsymA]
+[AsymSelf]
+196
+195
+184
+180
+[250]
+200
+[]
+42
+[Mut, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+[]
+[1, "a", 2, 3]
+120
+true
+false
+true
+false
+true
+false
+false
+== join ==
+""
+"42"
+"0,-1,123456789,-987654321,,abc,,def"
+"123"
+"123"
+"a\u0000b\u0000c\u0000d"
+[97, 0, 98, 0, 49, 50, 51, 0, 0, 99]
+"10,,-20,0,30"
+[49, 48, 0, 0, 45, 50, 48, 0, 48, 0, 51, 48]
+[[49, 255, 50], "ASCII-8BIT"]
+["1a2", false]
+["a1", false]
+[[255, 49], "ASCII-8BIT"]
+["a2", false]
+[[255, 50], "ASCII-8BIT"]
+"1-2-3-x-y-1.5-2.5--z"
+"SL:1:2:from_to_s:CS"
+TypeError
+"AxBxC"
+"AXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXB"
+[[65, 255, 66], "ASCII-8BIT"]
+"ABC"
+[ArgumentError, "recursive array join"]
+[ArgumentError, "recursive array join"]
+[ArgumentError, "recursive array join"]
+[[97, 255], "ASCII-8BIT"]
+[[97, 195, 169], "UTF-8"]
+[[195, 169, 97], "UTF-8"]
+[[255, 97], "ASCII-8BIT"]
+[[255], "ASCII-8BIT"]
+["a1", "ASCII-8BIT"]
+["1a", false]
+[602, "UTF-8"]
+[Encoding::CompatibilityError, "incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)"]
+[Encoding::CompatibilityError, "incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8"]
+[Encoding::CompatibilityError, "incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)"]
+== bulk builders ==
+[1, 2, 3, "x", 4, 5]
+[1, 2, 3, "x", 4, 5]
+nil
+[1, [2, [3]]]
+nil
+FrozenError
+[]
+[1, "a", nil]
+[1, "a", nil, 1, "a", nil]
+21
+150
+[]
+ArgumentError
+[[1, 2], [1, 3], ["a", 2], ["a", 3]]
+[[1, 3, "x"], [1, 4, "x"], [2, 3, "x"], [2, 4, "x"]]
+[]
+[[1, "p"], [1, "q"], [2, "p"], [2, "q"]]
+[[1, 10, :x], ["a", 20, nil], [3, nil, nil]]
+[]
+[[1, 3], [2, 4]]
+[1, "a", false]
+[]
+[1, "a", 2]
+[]
+["a", "b", "c", "d", "e", "f"]
+[]
+[]
+[10, 20, 30]
+FrozenError
+[1, "a", 2, "b"]
+[1, "a", 2, "b", 1, "a", 2, "b"]
+[1, "a", 2, "b", 1, "a", 2, "b"]
+FrozenError
+[[1, "a1"], [1, "a2"], [2, "b"], [3, "c"]]
+[]

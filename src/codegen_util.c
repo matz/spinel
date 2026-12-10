@@ -9888,6 +9888,9 @@ static void cp_drain_live_worklist(Compiler *c, const int *par, const int *write
 void cg_prune_unread_pure_consts(Compiler *c) {
   cg_prune_consts_reset();
   if (!c || c->nconsts <= 0 || !c->nt || c->nt->count <= 0) return;
+  /* Layer-1 extension builds (--ext-init) emit a host-callable library init
+     rather than a closed whole-program executable; keep top-level constants. */
+  if (g_ext_init_name) return;
   if (cp_program_has_const_reflection(c)) return;
   const NodeTable *nt = c->nt;
   int nc = c->nconsts, nn = nt->count;

@@ -36524,7 +36524,14 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
           int sm = struct_member_slot(c, ty_object_class(rt), cn, &sci);
           if (sm >= 0 && sci->ivar_nullable_int[sm]) return 1;
         }
-        if (ty_is_object(rt)) mi = call_target(c, v, ty_object_class(rt), cn, 0, NULL);
+        if (ty_is_object(rt)) {
+          mi = call_target(c, v, ty_object_class(rt), cn, 0, NULL);
+          /* a class with no method of the name while classes below it have
+             one: the call runs the boxed dispatch (#4023), and its answer is
+             typed by that dispatch's arms (an_subclass_dispatch_ret), so it
+             may be nil where an arm's may */
+          if (mi < 0 && cplan_subclass_dispatch(c, v, ty_object_class(rt), cn)) return poly_dispatch_nullable(c, v, cn);
+        }
         else if (nt_is_const_ref_kind(nt_kind(nt, rcv))) {
           int rci = const_node_class_index(c, rcv);
           if (rci >= 0) mi = call_target(c, v, rci, cn, CT_CMETHOD, NULL);

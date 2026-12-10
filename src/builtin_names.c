@@ -1675,6 +1675,14 @@ int is_index_assign(const char *n) {
   return sp_streq(n, "[]=");
 }
 
+/* A writer's name (`name=`, `[]=`), whose call in assignment form answers
+   the value assigned: one ending in `=` that is no comparison operator */
+int is_writer_name(const char *n) {
+  size_t l = n ? strlen(n) : 0;
+  return l > 0 && n[l - 1] == '=' && !sp_streq(n, "==") && !sp_streq(n, "!=") && !sp_streq(n, "<=") &&
+         !sp_streq(n, ">=") && !sp_streq(n, "===");
+}
+
 /* The typed-array adapter a Method of an Integer or a String array's n
    binds (`@ram.method(:[]=)`, emit_method_obj_target): "get" for [],
    "set" for []=, "push"; NULL for any other name */

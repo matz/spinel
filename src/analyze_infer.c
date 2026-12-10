@@ -3382,6 +3382,49 @@ static TyKind an_poly_concrete(Compiler *c, int id, const char *name, TyKind t) 
   return t;
 }
 
+/* See analyze_internal.h. */
+TyKind an_subclass_dispatch_ret(Compiler *c, int id, const char *name) {
+  const NodeTable *nt = c->nt;
+  /* (a name a builtin or Object answers has their arms in the dispatch too;
+     a block, a method_missing or a runtime name leaves the arms to more
+     than the methods' plain returns. A writer's call answers its argument,
+     not the method's return; a `&.` call's emitter reads an Integer or Float
+     answer through the boxed one's nil) */
+  if (an_builtin_only || !name || nt_ref(nt, id, "block") >= 0 ||
+      is_writer_name(name) || nt_safe_nav(nt, id) ||
+      core_method_name_any(name) || object_instance_method_name(name) ||
+      nt_str(nt, id, "dyn_name") || nt_int(nt, id, "dyn_arm", 0) ||
+      an_user_defines_or_reads(c, "method_missing")) return TY_POLY;
+  int npc = 0;
+  const PolyCand *pcs = comp_poly_candidates_at(c, id, name, &npc);
+  TyKind r = TY_UNKNOWN;
+  for (int pi = 0; pi < npc; pi++) {
+    int k = pcs[pi].cls;
+    if (!an_poly_class_live(c, k)) continue;
+    if (c->classes[k].is_native_class || pcs[pi].rdcls >= 0) return TY_POLY;
+    int mi = cplan_cand_target(c, id, name, &pcs[pi], 0);   /* (the method its arm calls) */
+    if (mi < 0 || mi >= c->nscopes) return TY_POLY;
+    const Scope *s = &c->scopes[mi];
+    TyKind kr = (TyKind)s->ret;
+    /* (an answer not typed yet waits while inference is optimistic. An
+       Integer that may be nil is the boxed dispatch's too: the call's slot
+       carries its nil, as nullable_int_value marks the call for it
+       (poly_dispatch_nullable), which is settled after these rounds) */
+    if (kr == TY_UNKNOWN) return g_infer_optimistic ? TY_UNKNOWN : TY_POLY;
+    if (s->yields || kr == TY_VOID || kr == TY_NIL) return TY_POLY;
+    /* (--int-overflow=promote widens an Integer return after these rounds,
+       so the answer is boxed there: an Integer typed here would go stale,
+       a block parameter fed by it kept Integer) */
+    if (kr == TY_INT && g_promote_mode) return TY_POLY;
+    /* (an Integer arm beside a Bignum one joins to the Bignum, and the
+       dispatch's arms store their answers as they are: the Integer's would
+       go into the Bignum slot unconverted) */
+    if (r != TY_UNKNOWN && r != kr && (r == TY_BIGINT || kr == TY_BIGINT)) return TY_POLY;
+    r = r == TY_UNKNOWN ? kr : ty_unify(r, kr);
+  }
+  return r == TY_UNKNOWN ? TY_POLY : r;
+}
+
 /* Class-value arms share the result slot with the instance and builtin
    arms, even when no instance method owns the name. Only this call's
    targets can widen it; unrelated class methods must not change the slot. */

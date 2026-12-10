@@ -362,6 +362,10 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
          method written out nearer in the chain overrides the reader */
       if (an2 == 0 && blk < 0 && mi < 0 && ml.kind == ML_ATTR)
         return reader_ivar_has_nilbit(c, cid, nm) || dispatch_answers_nil(c, node, cid, nm, -1);
+      /* a class with no method of the name while classes below it have one
+         (#4023): the boxed dispatch's answer, whose nil the analysis marks
+         (nullable_int_value, poly_dispatch_nullable) */
+      if (mi < 0 && cplan_subclass_dispatch(c, node, cid, nm)) return nullable_int_value(c, node);
     }
     else if (nt_is_const_ref_kind(nt_kind(nt, r))) {
       int rci = const_node_class_index(c, r);

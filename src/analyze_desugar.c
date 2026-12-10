@@ -7837,12 +7837,12 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
      ArgumentError, and a Kernel arm loses its receiver (desugar_kernel_recv) to a bare call no pass gives
      one again (desugar_bare_spawn) -- a program's own `rel.spawn` was refused */
   if (argc == 0 && (sp_streq(nm, "spawn") || sp_streq(nm, "exec"))) return 0;
-  const char *arms[64];
-  int armk[64];
-  int na = 0, time_arm = 0;
+  const char **arms = NULL;
+  int *armk = NULL;
+  int na = 0, cap = 0, time_arm = 0;
   const ClsSet *rs0 = cls_typed ? NULL : cls_fact_node(c, recv);
   if (rs0 && rs0->all) rs0 = NULL;
-  for (int i = 0; i < nb && na < 64; i++) {
+  for (int i = 0; i < nb; i++) {
     const BuiltinClass *row = builtin_class_at(bval[i]);
     const char *bn = row ? row->name : NULL;
     /* not Kernel.gets or Kernel.readline where none of Kernel's is compiled
@@ -7859,19 +7859,25 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
                (cvb_builtin_takes(bn, nm) &&
                 (nt_kind(nt, recv) == NK_LocalVariableReadNode || builtin_cmethod_takes_argc(bn, nm, argc) ||
                  cvb_may_hold_builtin_object(c, rs0, bn))))) {
+      if (na >= cap) {
+        int ncap = cap ? cap * 2 : 32;
+        arms = sp_xrealloc(arms, sizeof *arms * (size_t)ncap);
+        armk = sp_xrealloc(armk, sizeof *armk * (size_t)ncap);
+        cap = ncap;
+      }
       armk[na] = -1;
       arms[na++] = bn;
       time_arm |= sp_streq(bn, "Time");
     }
   }
-  if (na == 0 && !reflect) return 0;
+  if (na == 0 && !reflect) { free(arms); free(armk); return 0; }
   int nbarm = na;
   /* nor a value whose class set lists no builtin Class object (`bc`), nor
      the Class object of a builtin an arm names that the program reopens:
      the builtin part of `[Only].first` is the nil of an empty read, and an
      arm for `String.new` there refused the program's argument (#11154) */
-  const ClsSet *rs = cls_typed ? NULL : cls_fact_node(c, recv);
-  if (rs && rs->all) rs = NULL;
+  const ClsSet *rs = (cls_typed && !carg) ? NULL : cls_fact_node(c, recv);
+  if (rs && (rs->all || (rs->n == 0 && !rs->bv && !rs->os && !rs->bc && !cls_bk_any(rs)))) rs = NULL;
   if (rs) {
     int held = rs->bv && rs->bc;
     for (int i = 0; !held && i < nbarm; i++) {
@@ -7881,26 +7887,43 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
          c->nclasses past it) */
       held = k >= 0 && k < c->cls_fact_ncls && cls_set_has(rs, k + c->cls_fact_ncls);
     }
-    if (!held && !reflect) return 0;
+    if (!held && !reflect) { free(arms); free(armk); return 0; }
     if (!held) na = nbarm = time_arm = 0;
   }
+  int was_cls_split = nt_int(nt, id, "cvb_split", 0) == 2;
   /* a reflection's arm per program class whose Class object the value can
      be, a reopened builtin's aside (its arm is the builtin's) */
-  for (int k = 0; reflect && k < c->nclasses && na < 64; k++) {
+  for (int k = 0; reflect && k < c->nclasses; k++) {
     const char *kn = c->classes[k].name;
-    if (!kn || !comp_class_may_be_value(c, k) || (rs && (k >= c->cls_fact_ncls || !cls_set_has(rs, k + c->cls_fact_ncls)))) continue;
+    if (!kn || !comp_class_may_be_value(c, k) || (rs && !rs->bc && k < c->cls_fact_ncls && !cls_set_has(rs, k + c->cls_fact_ncls))) continue;
+    if (was_cls_split && c->classes[k].is_builtin_const && c->classes[k].enclosing_class < 0) continue;
     int dup = 0;
     for (int i = 0; i < nbarm && !dup; i++) dup = sp_streq(arms[i], kn);
     if (dup) continue;
+    if (na >= cap) {
+      int ncap = cap ? cap * 2 : 32;
+      arms = sp_xrealloc(arms, sizeof *arms * (size_t)ncap);
+      armk = sp_xrealloc(armk, sizeof *armk * (size_t)ncap);
+      cap = ncap;
+    }
     armk[na] = k;
     arms[na++] = kn;
   }
-  if (na == 0) return 0;
+  if (na == 0 && !(was_cls_split && const_own && !cvb_name_written(nt, nm))) {
+    if (was_cls_split) nt_node_set_int(nt, id, "cvb_split", 1);
+    free(arms); free(armk); return 0;
+  }
   int ntime0 = na;
   /* a Time subclass is no program class with the maker either: carry its class id on the synthetic read */
-  for (int k = 0; time_arm && k < c->nclasses && na < 64; k++) {
+  for (int k = 0; time_arm && k < c->nclasses; k++) {
     if (!comp_ary_is_time(c, k) || !c->classes[k].name || sp_streq(c->classes[k].name, "Time")) continue;
     if (call_target(c, id, k, nm, CT_CMETHOD, NULL) >= 0) continue;
+    if (na >= cap) {
+      int ncap = cap ? cap * 2 : 32;
+      arms = sp_xrealloc(arms, sizeof *arms * (size_t)ncap);
+      armk = sp_xrealloc(armk, sizeof *armk * (size_t)ncap);
+      cap = ncap;
+    }
     armk[na] = k;
     arms[na++] = c->classes[k].name;
   }
@@ -7927,7 +7950,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   if (nt_kind(nt, recv) == NK_CallNode || nt_kind(nt, recv) == NK_ParenthesesNode || (nt_kind(nt, recv) != NK_LocalVariableReadNode && !inplace)) {
     hoist = nt_new_node(nt, "LocalVariableWriteNode");
     int rd = nt_new_node(nt, "LocalVariableReadNode");
-    if (hoist < 0 || rd < 0) return 0;
+    if (hoist < 0 || rd < 0) { free(arms); free(armk); return 0; }
     nt_node_set_str(nt, hoist, "name", tname); nt_node_set_int(nt, hoist, "depth", 0);
     nt_node_set_ref(nt, hoist, "value", recv);
     nt_node_set_str(nt, rd, "name", tname); nt_node_set_int(nt, rd, "depth", 0);
@@ -7956,11 +7979,13 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   }
   else if (inplace) {
     keep = id;
-    nt_node_set_int(nt, keep, "cvb_split", 1);
+    /* A Class-typed split leaves program classes to the Class dispatch; if the
+       receiver widens to boxed later, revisit keep (cvb_split == 2) for them. */
+    nt_node_set_int(nt, keep, "cvb_split", cls_typed ? 2 : 1);
   }
   else {
     keep = nt_clone_subtree(nt, id);
-    nt_node_set_int(nt, keep, "cvb_split", 1);
+    nt_node_set_int(nt, keep, "cvb_split", cls_typed ? 2 : 1);
   }
   int tail = keep;
   for (int i = na - 1; i >= 0; i--) {
@@ -8027,6 +8052,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   for (int j = base; hoist >= 0 && j < nt->count; j++)
     if (nt_kind(nt, j) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, j, "name"), tname))
       cls_fact_same(c, j, held_recv);
+  free(arms); free(armk);
   return 1;
 }
 /* Is nm a class method of some builtin class its instances do not answer
@@ -8096,8 +8122,8 @@ static int cvr_unanswered(Compiler *c, int id, const char *nm) {
 }
 int desugar_class_value_builtin_cmethod(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int bval[32], nb = -1, changed = 0, n0 = nt->count;
-  const char *bnames[32];
+  int bval[CORE_N], nb = -1, changed = 0, n0 = nt->count;
+  const char *bnames[CORE_N];
   /* Collect the calls and defined? targets once so cvb_split edits do not
      rebuild the kind index or load record on every rewrite; per-pass memo
      filters names against this program's bval[0..nb-1] once per distinct name. */
@@ -8107,7 +8133,7 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
   memset(pm_nm, 0, sizeof pm_nm);
   int ncalls = 0, ccalls = 0, *calls = NULL;
   for (int id = comp_kind_first(c, NK_CallNode); id >= 0 && id < n0; id = comp_kind_next(c, id)) {
-    if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "cvb_split", 0)) continue;
+    if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "cvb_split", 0) == 1) continue;
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || recv < 0) continue;
@@ -8120,7 +8146,7 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
     }
     if (!cvb_recv_kind(nt_kind(nt, recv)) || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) continue;
     if (nb < 0) {
-      nb = cvb_value_builtins(c, bval, 32);
+      nb = cvb_value_builtins(c, bval, CORE_N);
       for (int bi = 0; bi < nb; bi++) {
         const BuiltinClass *row = builtin_class_at(bval[bi]);
         bnames[bi] = row ? row->name : NULL;
@@ -8167,20 +8193,23 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
   elab_hold(c, 1);
   for (int ci = 0; ci < ncalls; ci++) {
     int id = calls[ci];
-    if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "cvb_split", 0)) continue;
+    int sp = (int)nt_int(nt, id, "cvb_split", 0);
+    if (nt_kind(nt, id) != NK_CallNode || sp == 1) continue;
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || recv < 0) continue;
     TyKind rty = infer_type(c, recv);
     if (rty != TY_POLY && rty != TY_CLASS) continue;
-    if (nb == 0 && !cvb_reflect_name(nm, 0)) {
+    if (sp == 2 && rty != TY_POLY) continue;
+    int cnb = sp == 2 ? 0 : nb;
+    if (cnb == 0 && !cvb_reflect_name(nm, 0)) {
       int argc; const int *argv = nt_call_args(nt, id, &argc);
       if (!cvb_const_own(nt, nm, argc, argv, rty == TY_POLY)) continue;
     }
     int is_def = 0;
     for (int di = 0; di < ndef; di++) if (defv[di] == id) { is_def = 1; break; }
     if (is_def) continue;
-    if (cvb_split(c, id, nm, bval, nb)) changed = 1;
+    if (cvb_split(c, id, nm, bval, cnb)) changed = 1;
   }
   elab_hold(c, 0);
   free(calls);

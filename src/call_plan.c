@@ -18248,12 +18248,15 @@ int cplan_cmethod_arm(Compiler *c, int call, int k, const char *nm, MethodLookup
   return mi;
 }
 
-/* Is class k, one of the Class values call id's receiver may hold (cvals, poly_recv_class_values), a class whose
+/* Is class k, one of the Class values call id's receiver may hold (cvals, poly_recv_class_values,
+   or cs, cls_fact_node when the walk leaves it unbounded), a class whose
    class-value trial arm the call takes (it has no class method of the name): what of `kinds` the record leaves
    unsettled for it before the call into *un (elab_class_unsettled) */
-static int cpoly_cls_value_trial_class(Compiler *c, int id, const char *cvals, int k, const char *name, int argc,
-                                       unsigned kinds, unsigned *un) {
-  if (!cvals[k] || cls_sg_accessor_first(c, id, k, name, argc) || cplan_cmethod_arm(c, id, k, name, NULL, NULL, NULL) >= 0)
+static int cpoly_cls_value_trial_class(Compiler *c, int id, int recv, const char *cvals, int k,
+                                       const char *name, int argc, unsigned kinds, unsigned *un) {
+  int reaches = cvals ? cvals[k] != 0
+              : (comp_class_may_be_value(c, k) && !cls_fact_excludes_class_value(c, recv, k));
+  if (!reaches || cls_sg_accessor_first(c, id, k, name, argc) || cplan_cmethod_arm(c, id, k, name, NULL, NULL, NULL) >= 0)
     return 0;
   int framed = elab_plan_enter(c, id);
   *un = elab_class_unsettled(c, k, kinds, id, cplan_plain_ctx());
@@ -18275,21 +18278,23 @@ static int cpoly_cls_value_untold(Compiler *c, int id, const char *name, int k, 
   return (un & reads) && elab_chain_may_mixin(c, k, NULL, 0);
 }
 /* The class-value trial arms of call id's class-tag switch into p: a Class
-   value the receiver can hold (as far as the walk bounds them) whose class
-   has no method of the name, for a builtin Module / Class method that
-   answers from its receiver's class (is_class_value_reflection). Its answer
-   for that class only the emission can tell (a trial: kept where the Class
-   emitter answers from the class, and only from what the record proves
+   value the receiver can hold (as far as the walk or class facts bound them)
+   whose class has no method of the name, for a builtin Module / Class method
+   that answers from its receiver's class (is_class_value_reflection). Its
+   answer for that class only the emission can tell (a trial: kept where the
+   Class emitter answers from the class, and only from what the record proves
    settled before the call: the emitters answer as of the load's end). A
    class whose list is not told (cpoly_cls_value_untold) keeps its arm,
    marked, for the switch to raise NotImplementedError where the run holds
    that class. */
 static void cpoly_cls_value_trials(Compiler *c, int id, const char *name, int argc, PolyPlan *p, int *cap) {
-  const char *cvals = nt_ref(c->nt, id, "receiver") >= 0 && is_class_value_reflection(name) ? poly_recv_class_values(c, id) : NULL;
+  int recv = nt_ref(c->nt, id, "receiver");
+  int refl = recv >= 0 && is_class_value_reflection(name);
+  const char *cvals = refl ? poly_recv_class_values(c, id) : NULL;
   const unsigned all = ELAB_GAIN_METHODS | ELAB_GAIN_INHERITED | ELAB_GAIN_CONSTS | ELAB_GAIN_CVARS;
-  for (int k = 0; cvals && k < c->nclasses; k++) {
+  for (int k = 0; refl && k < c->nclasses; k++) {
     unsigned unsettled = 0;
-    if (!cpoly_cls_value_trial_class(c, id, cvals, k, name, argc, all, &unsettled)) continue;
+    if (!cpoly_cls_value_trial_class(c, id, recv, cvals, k, name, argc, all, &unsettled)) continue;
     int untold = cpoly_cls_value_untold(c, id, name, k, unsettled);
     if (unsettled == all && !untold) continue;
     cpoly_add(p, cap, PA_TRIAL, PA_KEY_CLASS_VALUE + k, -1, TY_UNKNOWN, 0);

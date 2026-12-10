@@ -9206,10 +9206,15 @@ static void engine_abs_ix_ensure(Compiler *c, EngineAbsIx *ix) {
   ani_sort(&ix->const_set_names);
   /* A mixin call passing a constant that is written by a value assignment
      (`M = Outer::Inner; Target.include(M)`) or `const_set` may alias any
-     module; record it as opaque so `engine_def_mixed_in_only` stays sound. */
-  for (int i = 0; i < ix->mix_calls.n; i++) {
-    if (engine_const_may_alias(nt, ix->mix_calls.e[i].name, ix))
-      engine_abs_ix_add_opaque_mix(ix, ix->mix_calls.e[i].v);
+     module; record it as opaque so `engine_def_mixed_in_only` stays sound.
+     `mix_calls` is sorted by name, so classify each distinct name once. */
+  for (int i = 0; i < ix->mix_calls.n; ) {
+    const char *mn = ix->mix_calls.e[i].name;
+    int j = i + 1;
+    while (j < ix->mix_calls.n && sp_streq(ix->mix_calls.e[j].name, mn)) j++;
+    if (engine_const_may_alias(nt, mn, ix))
+      for (int k = i; k < j; k++) engine_abs_ix_add_opaque_mix(ix, ix->mix_calls.e[k].v);
+    i = j;
   }
   for (int i = 0; i < ix->class_defs.n; i++) ix->class_defs.e[i].ord = ix->class_defs.e[i].v;
   ani_sort(&ix->class_defs);
@@ -9491,6 +9496,31 @@ static int engine_source_lib_defines(Compiler *c, const char *h, const char *x, 
   return first >= 0 && !(in >= 0 && nt_within(par, in, first)) && elab_order(c, first, in) == PROG_BEFORE;
 }
 
+/* Is `id` inside a guarded branch body (`statements` or `consequent`) of
+   conditional `cond`, and not in `cond`'s predicate (which executes before
+   or alongside the predicate query being folded)? */
+static int engine_inside_branch(const NodeTable *nt, int cond, int id, int depth) {
+  if (cond < 0 || id < 0 || id >= nt->count) return 0;
+  const int *par = nt_parents((NodeTable *)nt);
+  int stmts = nt_ref(nt, cond, "statements");
+  int cons = nt_ref(nt, cond, "consequent");
+  if ((stmts >= 0 && nt_within(par, id, stmts)) || (cons >= 0 && nt_within(par, id, cons))) return 1;
+  if (nt_nroots(nt) < 2 || depth > 8) return 0;
+  int root = id;
+  while (par[root] >= 0) root = par[root];
+  for (int f = 1; f < nt_nroots(nt); f++) {
+    if (nt_root(nt, f) != root) continue;
+    int sites = 0;
+    NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+      if (nt_int(nt, ld, "target_file", -1) != f) continue;
+      sites++;
+      if (!engine_inside_branch(nt, cond, ld, depth + 1)) return 0;
+    }
+    return sites > 0;
+  }
+  return 0;
+}
+
 /* Is definition `id` owned by a module (distinct from queried receiver `cls`)
    that only `in` mixes in anywhere (the guarded `Fiber.prepend(Fiber::Annotation)`
    of the module defined above it)? Such a method reaches no class unless `in` runs. */
@@ -9527,14 +9557,14 @@ static int engine_def_mixed_in_only(NodeTable *nt, int id, int in, const char *c
     int k = ix->opaque_mix_calls[i];
     const char *cn = nt_kind(nt, k) == NK_CallNode ? call_sent_name(nt, k, NULL) : NULL;
     if (!cn || (!sp_streq(cn, "include") && !sp_streq(cn, "prepend") && !sp_streq(cn, "extend"))) continue;
-    if (!engine_inside(nt, in, k, 0)) return 0;
+    if (!engine_inside_branch(nt, in, k, 0)) return 0;
   }
   int inside = 0;
   for (int i = ani_first(&ix->mix_calls, leaf); i < ix->mix_calls.n && sp_streq(ix->mix_calls.e[i].name, leaf); i++) {
     int k = ix->mix_calls.e[i].v;
     const char *cn = nt_kind(nt, k) == NK_CallNode ? call_sent_name(nt, k, NULL) : NULL;
     if (!cn || (!sp_streq(cn, "include") && !sp_streq(cn, "prepend") && !sp_streq(cn, "extend"))) continue;
-    if (!engine_inside(nt, in, k, 0)) return 0;
+    if (!engine_inside_branch(nt, in, k, 0)) return 0;
     inside = 1;
   }
   return inside;

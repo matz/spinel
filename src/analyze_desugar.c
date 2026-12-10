@@ -10988,9 +10988,12 @@ static const char *const object_ivar_reflections[] = { "instance_variables", "in
   "instance_variable_set", "instance_variable_defined?", NULL };
 static const char *const ivar_reflection_names[] = { "instance_variables", "instance_variable_get",
   "instance_variable_set", "instance_variable_defined?", "remove_instance_variable", NULL };
-/* Does the program spell an ivar reflection's name, or a piece long enough to
-   begin one ("instance_variable_" + "set", "instance_#{x}")? A Symbol or
-   String literal is the only way a computed name gets those letters. */
+/* Does the program spell an ivar reflection's name, or a piece of one at
+   least "instance_" long ("instance_variable_" + "set", "instance_#{x}",
+   "instance" + "_variable_get")? A Symbol or String literal is the only way a
+   computed name gets those letters. A shorter piece does not count: aasm
+   writes `private :instance`, and its every computed send would get the
+   arms back (#14576). */
 int an_ivar_reflection_spelled(Compiler *c) {
   static const NodeTable *m_nt; static unsigned m_ver; static unsigned long m_edits; static int m_ans = -1;
   const NodeTable *nt = c->nt;
@@ -11000,10 +11003,14 @@ int an_ivar_reflection_spelled(Compiler *c) {
   for (int q = 0; q < 2 && !ans; q++)
     NT_FOREACH_KIND(nt, kinds[q], id) {
       const char *v = nt_str(nt, id, q == 0 ? "value" : "content");
-      size_t l = v ? strlen(v) : 0;
-      if (l < 9) continue;   /* "instance_" */
-      for (int k = 0; ivar_reflection_names[k]; k++)
-        if (strncmp(ivar_reflection_names[k], v, l) == 0) { ans = 1; break; }
+      if (!v) continue;
+      while (*v && isspace((unsigned char)*v)) v++;
+      size_t l = strlen(v);
+      while (l > 0 && isspace((unsigned char)v[l - 1])) l--;   /* "instance_variable_get\n".chomp */
+      if (l < 9) continue;
+      for (int k = 0; ivar_reflection_names[k] && !ans; k++)
+        for (const char *p = ivar_reflection_names[k]; *p && !ans; p++)
+          if (strncmp(p, v, l) == 0) ans = 1;
       if (ans) break;
     }
   m_nt = nt; m_ver = nt->version; m_edits = nt->edits; m_ans = ans;

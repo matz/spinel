@@ -4363,6 +4363,8 @@ void scope_copy_method_shape(Scope *dst, Scope *src) {
   }
   dst->accessor_of = src->accessor_of;
   dst->super_of = src->super_of;
+  /* (a copy of a method the compiler wrote is one the program did not write either) */
+  dst->unwritten = src->unwritten;
   dst->alias_of = src->alias_of ? sp_xstrdup(src->alias_of) : NULL;
   /* A copied &block has the same Proc-or-NULL ABI as the original. It is
      outside pnames, so copying the positional/keyword locals does not
@@ -9431,6 +9433,7 @@ static int mixin_method_behind(Compiler *c, int ci, const char *name, int like, 
   { c->scopes[e].class_id = ci; comp_touch_scope_shape(c, c->scopes[e].idx); }
   { c->scopes[e].reachable = 1; comp_touch_scope(c->scopes[e].idx); }
   c->scopes[e].super_behind = builtin_arity < 0;
+  c->scopes[e].unwritten = 1;
   c->an.inc_did_clone = 1;
   return e;
 }
@@ -11159,6 +11162,7 @@ static int cmethod_super_behind(Compiler *c, int ci, const char *name, int like,
   c->scopes[e].reachable = 1;
   comp_touch_scope(c->scopes[e].idx);
   c->scopes[e].super_behind = !ivar;
+  c->scopes[e].unwritten = 1;
   return e;
 }
 /* An extend of module mod into class ci at statement `stmt` of list `list`,

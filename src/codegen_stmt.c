@@ -19476,7 +19476,7 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
             int hs = at == TY_STRING && repr_of(c, argv[0]).strbuf_src == RS_HANDLE;
             TyKind at_eff = (nil_rhs || unk_rhs) ? TY_POLY : at;
             int at_eff_h = (nil_rhs || unk_rhs) ? 0 : hs;
-            int tv = ++g_tmp, tval = ++g_tmp;
+            int tv = ++g_tmp, tval = ++g_tmp, rooted = 0;
             emit_indent(b, indent);
             Buf rv = {0}, valb = {0}, *sv_pre = g_pre;
             buf_puts(b, "{ ");
@@ -19509,8 +19509,10 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
               g_pre = sv_pre;
               buf_printf(b, "sp_String *_t%d = %s;", tval, valb.p ? valb.p : "NULL");
               NodeKind vk = nt_kind(nt, argv[0]);
-              if (!repr_var_read_kind(vk))
+              if (!repr_var_read_kind(vk)) {
                 buf_printf(b, " SP_GC_ROOT(_t%d);", tval);
+                rooted = 1;
+              }
             }
             else if (hs) {
               emit_strbuf_handle_of(c, argv[0], &valb);
@@ -19523,6 +19525,17 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
               emit_ctype(c, at, b); buf_printf(b, " _t%d = %s;", tval, valb.p ? valb.p : "0");
             }
             free(valb.p);
+            /* A builtin's setter of the name (Hash#default=) on any other
+               receiver (below): the call as it is written without the user's
+               writers, on the receiver and value already taken. The value is
+               bound only as the type it was taken as. The builtin arm turns a
+               boxed Hash into its general form, an allocation, before it
+               reads the value: a value a collection could take (a Proc, an
+               Array) is rooted from here until then. */
+            Repr avr = repr_of(c, argv[0]);
+            int bi_arm = an == 1 && !nil_rhs && !unk_rhs && at_eff == avr.as_ty && at_eff_h == (avr.strbuf_src == RS_HANDLE) &&
+                         ty_poly_face_owners(nm, 1, 0, 1, 1);
+            if (bi_arm && !rooted && ty_gc_rootable(c, at_eff)) { buf_puts(b, " "); emit_gc_root_tmp_h(c, at_eff, at_eff_h, tval, b); }
             /* A boxed NIL carries cls_id 0, which is a real user class id:
                switching on the field alone let a nil receiver take class 0's
                arm and write through its NULL pointer (#4048). Ask the tag,
@@ -19532,13 +19545,7 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
             char src[32]; snprintf(src, sizeof src, "_t%d", tval);
             char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);
             emit_boxed_writer_arms_h(c, base, nm, objp, src, at_eff, at_eff_h, argv[0], tv, tval, 0, 0, -1, b);
-            /* A builtin's setter of the name (Hash#default=) on any other
-               receiver: the call as it is written without the user's
-               writers, on the receiver and value already taken. The value
-               is bound only as the type it was taken as. */
-            Repr avr = repr_of(c, argv[0]);
-            if (an == 1 && !nil_rhs && !unk_rhs && at_eff == avr.as_ty && at_eff_h == (avr.strbuf_src == RS_HANDLE) &&
-                ty_poly_face_owners(nm, 1, 0, 1, 1)) {
+            if (bi_arm) {
               buf_puts(b, " default: {\n");
               int vb = view_bind(recv, "_t%d", tv);
               view_bind(argv[0], "_t%d", tval);

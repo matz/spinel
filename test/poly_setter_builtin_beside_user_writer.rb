@@ -26,3 +26,17 @@ begin
 rescue NoMethodError => e
   puts e.message
 end
+# a value a collection could take, held from its making until the Hash's
+# general form is built and the setter stores it
+def set_proc(x)
+  x.default = proc { |k| "miss #{k}" }
+  x
+end
+def set_arr(x)
+  x.default = [1, 2]
+  x
+end
+hp = set_proc({ a: 1 })
+3000.times { |i| "s#{i}" * 4 }
+p hp[:zz].call(:zz), set_arr({})[:q]
+p set_proc(Opt.new).default.call(1), set_arr(Opt.new).default

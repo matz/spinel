@@ -5,3 +5,7 @@
 {if: :x}
 :none
 undefined method 'default=' for an instance of Integer
+"miss zz"
+[1, 2]
+"miss 1"
+[1, 2]

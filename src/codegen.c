@@ -20066,6 +20066,33 @@ static int hook_op_scope(Compiler *c, int k, const char *op, int ar, int *defcls
 }
 static int user_dispatch_arg(Compiler *c, Scope *m, int pi, const char *v,
                              char *guard, size_t gsz, char *arg, size_t asz);
+/* Whether emit_obj_cmp_dispatch emits a case arm for class k. */
+static int class_has_obj_cmp_arm(Compiler *c, int k) {
+  int breopen = 0;
+  if (is_builtin_reopen(c->classes[k].name)) {
+    if (!is_range_or_time_class(c->classes[k].name)) return 0;
+    breopen = 1;
+  }
+  else if (!c->classes[k].instantiated || class_default_cmp(c, k) == BDC_BUILTIN) return 0;
+  int defcls = -1;
+  int mi = hook_op_scope(c, k, "<=>", 1, &defcls);
+  if (mi < 0) return !breopen && class_is_comparable(c, k);
+  if (breopen && defcls != k) return 0;
+  if (!c->scopes[mi].reachable || scope_is_shadowed(c, mi) || c->scopes[mi].is_transplanted_source) return 0;
+  mi = scope_unspliced_fn(c, mi);
+  if (mi < 0) return 0;
+  Scope *m = &c->scopes[mi];
+  if (m->nparams < 1) return 0;
+  int api = arm_arg_param(c, m);
+  TyKind pt = api >= 0 ? scope_param_type(c, m, api) : TY_POLY;
+  if (ty_is_object(pt) || pt == TY_POLY || pt == TY_INT || pt == TY_FLOAT ||
+      pt == TY_RATIONAL || pt == TY_COMPLEX || pt == TY_TIME) return 1;
+  if (ty_is_string(pt)) {
+    char sg[160], ab[160];
+    return user_dispatch_arg(c, m, api, "b", sg, sizeof sg, ab, sizeof ab);
+  }
+  return 0;
+}
 static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "static sp_int sp_obj_cmp_dispatch(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {\n");
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "a");
@@ -20095,7 +20122,7 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
       continue;
     }
     if (bcase && defcls != k) continue;
-    if (!c->scopes[mi].reachable) continue;   /* nothing calls it: reachability keeps a `<=>` that a sort, a max or a Comparable operator can reach */
+    if (!c->scopes[mi].reachable || scope_is_shadowed(c, mi) || c->scopes[mi].is_transplanted_source) continue;   /* nothing calls it: reachability keeps a `<=>` that a sort, a max or a Comparable operator can reach */
     /* (the function the call runs, with no block: a yielding one's clone) */
     mi = scope_unspliced_fn(c, mi);
     if (mi < 0) continue;
@@ -20386,6 +20413,9 @@ static int user_aset_scope(Compiler *c, int k, int *defcls) {
   if (mi < 0) return -1;
   m = &c->scopes[mi];
   if (m->yields || m->nparams != 2 || m->rest_idx >= 0) return -1;
+  char g0[96], a0[160], g1[96], a1[160];
+  if (!user_dispatch_arg(c, m, 0, "k", g0, sizeof g0, a0, sizeof a0) ||
+      !user_dispatch_arg(c, m, 1, "v", g1, sizeof g1, a1, sizeof a1)) return -1;
   return mi;
 }
 
@@ -20587,7 +20617,7 @@ static void emit_arysub_dup_dispatch(Compiler *c, Buf *b) {
    unboxes the operand per the method's bound parameter type; a mismatched
    operand leaves handled FALSE and the caller's TypeError stands. */
 static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const char *const *uops, int derive_eq);
-static void emit_user_binop_dispatch(Compiler *c, Buf *b) {
+static const char *const *user_binop_ops(void) {
   static const char *const uops[] = {
     "+", "-", "*", "/", "%", "**", "<<", ">>", "&", "|", "^",
     /* the comparisons too: a boxed receiver reached sp_poly_cmp, which knows
@@ -20600,7 +20630,10 @@ static void emit_user_binop_dispatch(Compiler *c, Buf *b) {
     "[]",
     /* and a pattern's own ===, which a boxed match asks (sp_poly_case_eq: any?(pat), grep, `when *arr`) */
     "===", NULL };
-  emit_user_op_dispatch(c, b, "sp_user_binop_dispatch", uops, 1);
+  return uops;
+}
+static void emit_user_binop_dispatch(Compiler *c, Buf *b) {
+  emit_user_op_dispatch(c, b, "sp_user_binop_dispatch", user_binop_ops(), 1);
 }
 /* Generate sp_user_eql_dispatch, the same table for eql? alone: uniq and the
    set operations ask it of any argument (sp_poly_eql_strict), where
@@ -20610,10 +20643,64 @@ static void emit_user_eql_dispatch(Compiler *c, Buf *b) {
   static const char *const eops[] = { "eql?", NULL };
   emit_user_op_dispatch(c, b, "sp_user_eql_dispatch", eops, 0);
 }
-/* 1 if a class the eql? table dispatches defines eql? */
+/* The emitted method scope for operator `op` on class k in emit_user_op_dispatch, or -1 if no arm is emitted. */
+static int user_op_arm_scope(Compiler *c, int k, const char *op, int bcase, int str_reopen, int *defcls_out) {
+  int defcls = -1;
+  int mi = hook_op_scope(c, k, op, 1, &defcls);
+  if (mi < 0) return -1;
+  if (bcase && defcls != k) return -1;   /* the reopening's own */
+  Scope *m = &c->scopes[mi];
+  /* only methods this TU actually emits: an unreachable / shadowed scope
+     has no C function to call */
+  if (!m->reachable || scope_is_shadowed(c, mi) || m->is_transplanted_source) return -1;
+  /* (the function the call runs, with no block: a yielding one's clone,
+     as a method whose `super` passes the block on is) */
+  mi = scope_unspliced_fn(c, mi);
+  if (mi < 0) return -1;
+  m = &c->scopes[mi];
+  if (!str_reopen && m->nparams < 1) return -1;
+  int api = arm_arg_param(c, m);
+  if (api >= 0) {
+    char argbuf[160], gb[96];
+    if (!user_dispatch_arg(c, m, api, "b", gb, sizeof gb, argbuf, sizeof argbuf)) return -1;
+  }
+  if (defcls_out) *defcls_out = defcls;
+  return mi;
+}
+/* The emitted `<=>` scope behind Comparable's derived `==` arm in emit_user_op_dispatch, or -1 if none. */
+static int user_op_derive_eq_scope(Compiler *c, int k, int *cmp_defcls_out, CplanCells *eq_live_out, int *eq_guarded_out) {
+  CplanCells eq_live;
+  int eq_has = hook_op_scope(c, k, "==", 1, NULL) >= 0;
+  int eq_guarded = eq_has && cplan_hook_live_cells(c, k, "==", 1, &eq_live);
+  if ((eq_has && !eq_guarded) || !class_is_comparable(c, k)) return -1;
+  int cmp_defcls = -1;
+  int cmp_mi = hook_op_scope(c, k, "<=>", 1, &cmp_defcls);
+  if (cmp_mi < 0 || !c->scopes[cmp_mi].reachable || scope_is_shadowed(c, cmp_mi) ||
+      c->scopes[cmp_mi].is_transplanted_source) return -1;
+  cmp_mi = scope_unspliced_fn(c, cmp_mi);
+  if (cmp_mi < 0) return -1;
+  Scope *cm2 = &c->scopes[cmp_mi];
+  if (cm2->yields || cm2->nparams != 1 || cm2->rest_idx >= 0) return -1;
+  LocalVar *cp2 = scope_local(cm2, cm2->pnames[0]);
+  TyKind cpt = (cp2 && cp2->type != TY_UNKNOWN) ? cp2->type : TY_POLY;
+  int cmp_ret_ok = (cm2->ret == TY_INT || cm2->ret == TY_FLOAT || cm2->ret == TY_BIGINT || cm2->ret == TY_POLY);
+  if (!cmp_ret_ok || !(ty_is_object(cpt) || cpt == TY_POLY)) return -1;
+  if (cmp_defcls_out) *cmp_defcls_out = cmp_defcls;
+  if (eq_live_out) *eq_live_out = eq_live;
+  if (eq_guarded_out) *eq_guarded_out = eq_guarded;
+  return cmp_mi;
+}
+/* 1 if a class the eql? table dispatches has an emitted eql? arm */
 static int program_has_user_eql(Compiler *c) {
-  for (int k = 0; k < c->nclasses; k++)
-    if (c->classes[k].instantiated && hook_op_scope(c, k, "eql?", 1, NULL) >= 0) return 1;
+  for (int k = 0; k < c->nclasses; k++) {
+    int bcase = 0;
+    if (is_builtin_reopen(c->classes[k].name)) {
+      if (!is_range_or_time_class(c->classes[k].name)) continue;
+      bcase = 1;
+    }
+    else if (!c->classes[k].instantiated) continue;
+    if (user_op_arm_scope(c, k, "eql?", bcase, 0, NULL) >= 0) return 1;
+  }
   return 0;
 }
 /* The operator table behind both: a cls_id switch, then each operator in
@@ -20639,8 +20726,9 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
     int any = 0;
     for (int u = 0; uops[u] && !any; u++) {
       if (str_reopen && !sp_streq(uops[u], "<<")) continue;
-      if (hook_op_scope(c, k, uops[u], 1, NULL) >= 0) any = 1;
+      if (user_op_arm_scope(c, k, uops[u], bcase != NULL, str_reopen, NULL) >= 0) any = 1;
     }
+    if (!any && derive_eq && !bcase && user_op_derive_eq_scope(c, k, NULL, NULL, NULL) >= 0) any = 1;
     if (!any) continue;
     int cid = k;
     if (bcase) buf_printf(b, "    case %s: {\n", bcase);
@@ -20648,26 +20736,16 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
     for (int u = 0; uops[u]; u++) {
       if (str_reopen && !sp_streq(uops[u], "<<")) continue;
       int defcls = -1;
-      int mi = hook_op_scope(c, k, uops[u], 1, &defcls);
+      int mi = user_op_arm_scope(c, k, uops[u], bcase != NULL, str_reopen, &defcls);
       if (mi < 0) continue;
-      if (bcase && defcls != k) continue;   /* the reopening's own */
       Scope *m = &c->scopes[mi];
-      /* only methods this TU actually emits: an unreachable / shadowed scope
-         has no C function to call */
-      if (!m->reachable || scope_is_shadowed(c, mi) || m->is_transplanted_source) continue;
-      /* (the function the call runs, with no block: a yielding one's clone,
-         as a method whose `super` passes the block on is) */
-      mi = scope_unspliced_fn(c, mi);
-      if (mi < 0) continue;
-      m = &c->scopes[mi];
-      if (!str_reopen && m->nparams < 1) continue;
       const char *dcn = c->classes[defcls].c_name;
       int self_vt = c->classes[defcls].is_value_type;
       char argbuf[160], gb[96];
       int api = arm_arg_param(c, m);
       /* no parameter takes the argument: the arm raises, whatever it holds */
       if (api < 0) { gb[0] = 0; snprintf(argbuf, sizeof argbuf, "b"); }
-      else if (!user_dispatch_arg(c, m, api, "b", gb, sizeof gb, argbuf, sizeof argbuf)) continue;
+      else user_dispatch_arg(c, m, api, "b", gb, sizeof gb, argbuf, sizeof argbuf);
       /* (a reopening of Object takes self boxed, whatever class the arm is for) */
       const int boxed_self = repr_self_boxed(c, mi);
       char armself[160];
@@ -20713,83 +20791,63 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
        for two equal values (#3501). Only with the module included: a class
        defining `<=>` alone compares by identity (class_is_comparable). */
     CplanCells eq_live;
-    int eq_has = hook_op_scope(c, k, "==", 1, NULL) >= 0;
-    int eq_guarded = eq_has && cplan_hook_live_cells(c, k, "==", 1, &eq_live);
-    if (derive_eq && !bcase && (!eq_has || eq_guarded) && class_is_comparable(c, k)) {
-      int cmp_defcls = -1;
-      int cmp_mi = hook_op_scope(c, k, "<=>", 1, &cmp_defcls);
-      if (cmp_mi >= 0 && c->scopes[cmp_mi].reachable && !scope_is_shadowed(c, cmp_mi) &&
-          !c->scopes[cmp_mi].is_transplanted_source)
-        cmp_mi = scope_unspliced_fn(c, cmp_mi);
-      else
-        cmp_mi = -1;
-      if (cmp_mi >= 0) {
-        Scope *cm2 = &c->scopes[cmp_mi];
-        if (!cm2->yields && cm2->nparams == 1 && cm2->rest_idx < 0) {
-          LocalVar *cp2 = scope_local(cm2, cm2->pnames[0]);
-          TyKind cpt = (cp2 && cp2->type != TY_UNKNOWN) ? cp2->type : TY_POLY;
-          const char *ccn = c->classes[cmp_defcls].c_name;
-          int cvt = c->classes[cmp_defcls].is_value_type;
-          /* the arm compares the spaceship's answer with 0, so that answer has
-             to BE a number -- an int, or a float as emit_obj_cmp_dispatch
-             already allows. A `<=>` that can return nil is typed poly (or has
-             no value at all), and `sp_X_cmp(...) == 0` on it is ill-typed C
-             -- reachable as soon as the class also defines #coerce. */
-          int cmp_ret_ok = (cm2->ret == TY_INT || cm2->ret == TY_FLOAT || cm2->ret == TY_BIGINT || cm2->ret == TY_POLY);
-          if (cmp_ret_ok && (ty_is_object(cpt) || cpt == TY_POLY)) {
-            char cargs[160];
-            const char *cguard = NULL;
-            static char cgb[64];
-            if (ty_is_object(cpt)) {
-              int pcls2 = ty_object_class(cpt);
-              snprintf(cgb, sizeof cgb, "b.tag == SP_TAG_OBJ && b.cls_id == %d",
-                       pcls2);
-              cguard = cgb;
-              snprintf(cargs, sizeof cargs, "%s(sp_%s *)b.v.p",
-                       c->classes[pcls2].is_value_type ? "*" : "", c->classes[pcls2].c_name);
-            }
-            else snprintf(cargs, sizeof cargs, "b");
-            CplanCells cmp_live;
-            int cmp_guarded = cplan_hook_live_cells(c, k, "<=>", 1, &cmp_live);
-            const char *cba = bridge_blk_arg(c, cmp_mi);
-            buf_puts(b, "      if (strcmp(op, \"==\") == 0");
-            if (eq_guarded) {
-              buf_puts(b, " && !(");
-              emit_cells_answer(c, &eq_live, b);
-              buf_puts(b, ")");
-            }
-            if (cmp_guarded) {
-              buf_puts(b, " && (");
-              emit_cells_answer(c, &cmp_live, b);
-              buf_puts(b, ")");
-            }
-            if (cguard) buf_printf(b, " && (%s)", cguard);
-            buf_puts(b, ") {\n");
-            /* the receiver itself is equal without calling `<=>`, as CRuby's
-               cmp_equal answers first */
-            /* a `<=>` answering its nil beside the value (sp_oint): equal
-               only when it answered 0 */
-            if (method_ret_is_oint(cm2))
-              buf_printf(b, "        *handled = TRUE; return sp_box_bool((b.tag == SP_TAG_OBJ && b.v.p == a.v.p) || "
-                            "({ sp_oint _c = %s(%s(sp_%s *)a.v.p, %s%s); !_c.nil && _c.v == 0; }));\n      }\n",
-                         mc_method(c, cm2), cvt ? "*" : "", ccn, cargs, cba);
-            /* a boxed answer (nil beside a Bignum) is read as cmp_equal reads it */
-            else if (cm2->ret == TY_POLY)
-              buf_printf(b, "        *handled = TRUE; return sp_box_bool((b.tag == SP_TAG_OBJ && b.v.p == a.v.p) || "
-                            "({ sp_RbVal _c = %s(%s(sp_%s *)a.v.p, %s%s); _c.tag != SP_TAG_NIL && sp_poly_eq(_c, sp_box_int(0)); }));\n      }\n",
-                         mc_method(c, cm2), cvt ? "*" : "", ccn, cargs, cba);
-            /* a Bignum answer is a pointer (NULL for nil), not a number to compare with 0 */
-            else if (cm2->ret == TY_BIGINT)
-              buf_printf(b, "        *handled = TRUE; return sp_box_bool((b.tag == SP_TAG_OBJ && b.v.p == a.v.p) || "
-                            "({ sp_Bigint *_c = %s(%s(sp_%s *)a.v.p, %s%s); _c && sp_bigint_sign(_c) == 0; }));\n      }\n",
-                         mc_method(c, cm2), cvt ? "*" : "", ccn, cargs, cba);
-            else
-            buf_printf(b, "        *handled = TRUE; return sp_box_bool((b.tag == SP_TAG_OBJ && b.v.p == a.v.p) || "
-                          "%s(%s(sp_%s *)a.v.p, %s%s) == 0);\n      }\n",
-                       mc_method(c, cm2), cvt ? "*" : "", ccn, cargs, cba);
-          }
-        }
+    int eq_guarded = 0, cmp_defcls = -1;
+    int cmp_mi = (derive_eq && !bcase) ? user_op_derive_eq_scope(c, k, &cmp_defcls, &eq_live, &eq_guarded) : -1;
+    if (cmp_mi >= 0) {
+      Scope *cm2 = &c->scopes[cmp_mi];
+      LocalVar *cp2 = scope_local(cm2, cm2->pnames[0]);
+      TyKind cpt = (cp2 && cp2->type != TY_UNKNOWN) ? cp2->type : TY_POLY;
+      const char *ccn = c->classes[cmp_defcls].c_name;
+      int cvt = c->classes[cmp_defcls].is_value_type;
+      char cargs[160], cgb[64];
+      const char *cguard = NULL;
+      if (ty_is_object(cpt)) {
+        int pcls2 = ty_object_class(cpt);
+        snprintf(cgb, sizeof cgb, "b.tag == SP_TAG_OBJ && b.cls_id == %d",
+                 pcls2);
+        cguard = cgb;
+        snprintf(cargs, sizeof cargs, "%s(sp_%s *)b.v.p",
+                 c->classes[pcls2].is_value_type ? "*" : "", c->classes[pcls2].c_name);
       }
+      else snprintf(cargs, sizeof cargs, "b");
+      CplanCells cmp_live;
+      int cmp_guarded = cplan_hook_live_cells(c, k, "<=>", 1, &cmp_live);
+      const char *cba = bridge_blk_arg(c, cmp_mi);
+      buf_puts(b, "      if (strcmp(op, \"==\") == 0");
+      if (eq_guarded) {
+        buf_puts(b, " && !(");
+        emit_cells_answer(c, &eq_live, b);
+        buf_puts(b, ")");
+      }
+      if (cmp_guarded) {
+        buf_puts(b, " && (");
+        emit_cells_answer(c, &cmp_live, b);
+        buf_puts(b, ")");
+      }
+      if (cguard) buf_printf(b, " && (%s)", cguard);
+      buf_puts(b, ") {\n");
+      /* the receiver itself is equal without calling `<=>`, as CRuby's
+         cmp_equal answers first */
+      /* a `<=>` answering its nil beside the value (sp_oint): equal
+         only when it answered 0 */
+      if (method_ret_is_oint(cm2))
+        buf_printf(b, "        *handled = TRUE; return sp_box_bool((b.tag == SP_TAG_OBJ && b.v.p == a.v.p) || "
+                      "({ sp_oint _c = %s(%s(sp_%s *)a.v.p, %s%s); !_c.nil && _c.v == 0; }));\n      }\n",
+                   mc_method(c, cm2), cvt ? "*" : "", ccn, cargs, cba);
+      /* a boxed answer (nil beside a Bignum) is read as cmp_equal reads it */
+      else if (cm2->ret == TY_POLY)
+        buf_printf(b, "        *handled = TRUE; return sp_box_bool((b.tag == SP_TAG_OBJ && b.v.p == a.v.p) || "
+                      "({ sp_RbVal _c = %s(%s(sp_%s *)a.v.p, %s%s); _c.tag != SP_TAG_NIL && sp_poly_eq(_c, sp_box_int(0)); }));\n      }\n",
+                   mc_method(c, cm2), cvt ? "*" : "", ccn, cargs, cba);
+      /* a Bignum answer is a pointer (NULL for nil), not a number to compare with 0 */
+      else if (cm2->ret == TY_BIGINT)
+        buf_printf(b, "        *handled = TRUE; return sp_box_bool((b.tag == SP_TAG_OBJ && b.v.p == a.v.p) || "
+                      "({ sp_Bigint *_c = %s(%s(sp_%s *)a.v.p, %s%s); _c && sp_bigint_sign(_c) == 0; }));\n      }\n",
+                   mc_method(c, cm2), cvt ? "*" : "", ccn, cargs, cba);
+      else
+        buf_printf(b, "        *handled = TRUE; return sp_box_bool((b.tag == SP_TAG_OBJ && b.v.p == a.v.p) || "
+                      "%s(%s(sp_%s *)a.v.p, %s%s) == 0);\n      }\n",
+                   mc_method(c, cm2), cvt ? "*" : "", ccn, cargs, cba);
     }
     buf_puts(b, "      break;\n    }\n");
   }
@@ -21055,16 +21113,27 @@ static void emit_user_write_dispatch(Compiler *c, Buf *b) {
    directly whenever the object's class is known at the call site, but an
    operand that only reads poly reached sp_poly_binop_bad and raised
    "can't be coerced" instead (#3960). */
+/* The emitted #coerce scope for class k in emit_user_coerce_dispatch, or -1 if none. */
+static int class_coerce_arm_scope(Compiler *c, int k, int *defcls_out) {
+  if (!c->classes[k].instantiated || !class_coerce_emittable(c, k)) return -1;
+  int defcls = -1;
+  int mi = hook_op_scope(c, k, "coerce", 1, &defcls);
+  if (mi < 0) return -1;
+  mi = scope_unspliced_fn(c, mi);
+  if (mi < 0) return -1;
+  TyKind pt = scope_param_type(c, &c->scopes[mi], 0);
+  if (pt != TY_POLY && pt != TY_INT && pt != TY_FLOAT) return -1;
+  if (defcls_out) *defcls_out = defcls;
+  return mi;
+}
+
 static void emit_user_coerce_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "static sp_RbVal sp_user_coerce_dispatch(const char *op, sp_RbVal recv, sp_RbVal obj, sp_bool *handled) {\n");
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "obj");
   buf_puts(b, "  *handled = FALSE;\n  sp_PolyArray *_pr = NULL;\n  switch (obj.cls_id) {\n");
   for (int k = 0; k < c->nclasses; k++) {
-    if (!c->classes[k].instantiated || !class_coerce_emittable(c, k)) continue;
     int defcls = -1;
-    int mi = hook_op_scope(c, k, "coerce", 1, &defcls);
-    if (mi < 0) continue;
-    mi = scope_unspliced_fn(c, mi);
+    int mi = class_coerce_arm_scope(c, k, &defcls);
     if (mi < 0) continue;
     Scope *cm = &c->scopes[mi];
     TyKind pt = scope_param_type(c, cm, 0);
@@ -21073,8 +21142,7 @@ static void emit_user_coerce_dispatch(Compiler *c, Buf *b) {
     const char *arg;
     if (pt == TY_POLY) arg = "recv";
     else if (pt == TY_INT) arg = "sp_poly_to_i(recv)";
-    else if (pt == TY_FLOAT) arg = "sp_poly_to_f(recv)";
-    else continue;
+    else arg = "sp_poly_to_f(recv)";
     const char *dcn = c->classes[defcls].c_name;
     char selfb[160];
     if (repr_self_boxed(c, mi)) snprintf(selfb, sizeof selfb, "obj");
@@ -21185,6 +21253,24 @@ static int class_is_valuekey(Compiler *c, int k) {
          hook_op_scope(c, k, "hash", 0, NULL) < 0;
 }
 
+/* Whether emit_obj_hashkey_dispatch emits at least one hash or eql? arm for class k. */
+static int class_has_obj_hashkey_arm(Compiler *c, int k) {
+  if (class_is_valuekey(c, k)) return 1;
+  int hk = class_is_hashkey(c, k);
+  if (hk || class_is_hashonly_key(c, k)) {
+    int h_mi = hook_op_scope(c, k, "hash", 0, NULL);
+    if (h_mi < 0) return 1;
+    if (c->scopes[h_mi].reachable && !scope_is_shadowed(c, h_mi) &&
+        !c->scopes[h_mi].is_transplanted_source && scope_unspliced_fn(c, h_mi) >= 0) return 1;
+  }
+  if (hk) {
+    int e_mi = hook_op_scope(c, k, "eql?", 1, NULL);
+    if (e_mi >= 0 && c->scopes[e_mi].reachable && !scope_is_shadowed(c, e_mi) &&
+        !c->scopes[e_mi].is_transplanted_source && scope_unspliced_fn(c, e_mi) >= 0) return 1;
+  }
+  return 0;
+}
+
 /* Field-wise Struct/Data hash, eql?, and == bodies shared between pure
    value classes and classes whose user override is guarded by version cells. */
 static void emit_struct_hash_body(Compiler *c, ClassInfo *ci, Buf *b) {
@@ -21268,7 +21354,7 @@ static void emit_obj_hashkey_dispatch(Compiler *c, Buf *b) {
       else buf_printf(b, "return %s;\n", fld);
       continue;
     }
-    if (!c->scopes[mi].reachable) continue;   /* no hash table op reaches it: the key hashes by identity */
+    if (!c->scopes[mi].reachable || scope_is_shadowed(c, mi) || c->scopes[mi].is_transplanted_source) continue;   /* no hash table op reaches it: the key hashes by identity */
     /* (the function the call runs, with no block: a yielding one's clone) */
     mi = scope_unspliced_fn(c, mi);
     if (mi < 0) continue;
@@ -21310,7 +21396,7 @@ static void emit_obj_hashkey_dispatch(Compiler *c, Buf *b) {
     if (!class_is_hashkey(c, k)) continue;
     int defcls = -1;
     int mi = hook_op_scope(c, k, "eql?", 1, &defcls);
-    if (mi < 0 || !c->scopes[mi].reachable) continue;   /* nothing compares two keys with it */
+    if (mi < 0 || !c->scopes[mi].reachable || scope_is_shadowed(c, mi) || c->scopes[mi].is_transplanted_source) continue;   /* nothing compares two keys with it */
     /* (the function the call runs, with no block: a yielding one's clone) */
     mi = scope_unspliced_fn(c, mi);
     if (mi < 0) continue;
@@ -21361,6 +21447,28 @@ static void emit_obj_hashkey_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "    default: break;\n  }\n  return a == b_;\n}\n");
 }
 
+/* The emitted user `==` scope for class k in emit_obj_valeq_dispatch, or -1 if none. */
+static int obj_valeq_user_scope(Compiler *c, int k, int *defcls_out, int *obj_param_out, TyKind *pt_out) {
+  if (!c->classes[k].instantiated) return -1;
+  int defcls = -1;
+  int mi = hook_op_scope(c, k, "==", 1, &defcls);
+  if (mi < 0 || !c->scopes[mi].reachable || scope_is_shadowed(c, mi) || c->scopes[mi].is_transplanted_source) return -1;
+  mi = scope_unspliced_fn(c, mi);
+  /* (a `==` that yields or forwards its block has no function of its own: its calls are inlined) */
+  if (mi < 0 || (c->scopes[mi].ret != TY_BOOL && c->scopes[mi].ret != TY_POLY) || !scope_has_callable_symbol(c, mi)) return -1;
+  Scope *m = &c->scopes[mi];
+  int api = arm_arg_param(c, m);
+  LocalVar *p = api >= 0 ? scope_local(m, m->pnames[api]) : NULL;
+  TyKind pt = p ? p->type : TY_POLY;
+  int poly_param = ty_is_untyped(pt);
+  int obj_param = ty_is_object(pt) && !comp_ty_value_obj(c, pt);
+  if (!poly_param && !obj_param) return -1;
+  if (defcls_out) *defcls_out = defcls;
+  if (obj_param_out) *obj_param_out = obj_param;
+  if (pt_out) *pt_out = pt;
+  return mi;
+}
+
 /* Generate sp_obj_eq_dispatch: a cls_id switch that compares two same-class
    Struct/Data instances field by field (each field via sp_poly_eq), so they
    compare by VALUE inside Array/Hash equality, include?/index/uniq, and as
@@ -21393,7 +21501,7 @@ static void emit_obj_valeq_dispatch(Compiler *c, Buf *b) {
     ClassInfo *ci = &c->classes[k];
     if (!ci->instantiated || ci->is_struct || ci->is_data || class_is_exc_subclass(c, k)) continue;
     if (!class_is_comparable(c, k) || class_default_cmp(c, k) == BDC_BUILTIN) continue;
-    if (hook_op_scope(c, k, "==", 1, NULL) >= 0 || hook_op_scope(c, k, "<=>", 1, NULL) < 0) continue;
+    if (hook_op_scope(c, k, "==", 1, NULL) >= 0 || hook_op_scope(c, k, "<=>", 1, NULL) < 0 || !class_has_obj_cmp_arm(c, k)) continue;
     buf_printf(b, "    case %d: { sp_bool _ok = FALSE; sp_int _c = sp_obj_cmp_dispatch(a, b, &_ok); return _ok && _c == 0; }\n", k);
   }
   /* A class with a reachable user-defined `==`: dispatch to it so Array#include?
@@ -21404,20 +21512,11 @@ static void emit_obj_valeq_dispatch(Compiler *c, Buf *b) {
      left to pointer identity (#2884). */
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
-    if (!ci->instantiated) continue;
-    int defcls = -1;
-    int mi = hook_op_scope(c, k, "==", 1, &defcls);
-    if (mi < 0 || !c->scopes[mi].reachable) continue;
-    mi = scope_unspliced_fn(c, mi);
-    /* (a `==` that yields or forwards its block has no function of its own: its calls are inlined) */
-    if (mi < 0 || (c->scopes[mi].ret != TY_BOOL && c->scopes[mi].ret != TY_POLY) || !scope_has_callable_symbol(c, mi)) continue;
+    int defcls = -1, obj_param = 0;
+    TyKind pt = TY_POLY;
+    int mi = obj_valeq_user_scope(c, k, &defcls, &obj_param, &pt);
+    if (mi < 0) continue;
     Scope *m = &c->scopes[mi];
-    int api = arm_arg_param(c, m);
-    LocalVar *p = api >= 0 ? scope_local(m, m->pnames[api]) : NULL;
-    TyKind pt = p ? p->type : TY_POLY;
-    int poly_param = (ty_is_untyped(pt));
-    int obj_param = ty_is_object(pt) && !comp_ty_value_obj(c, pt);
-    if (!poly_param && !obj_param) continue;
     const char *dcn = c->classes[defcls].c_name;
     const char *slf = c->classes[defcls].is_value_type ? "*" : "";
     char argb[160], armself[160];
@@ -21453,7 +21552,7 @@ static void emit_obj_valeq_dispatch(Compiler *c, Buf *b) {
       buf_puts(b, " } ");
       if (ci->is_struct || ci->is_data) emit_struct_valeq_body(c, ci, b);
       else if (class_is_exc_subclass(c, k)) buf_puts(b, "return sp_exc_eq((sp_Exception *)a.v.p, (sp_Exception *)b.v.p);");
-      else if (g_has_user_cmp && class_is_comparable(c, k) && class_default_cmp(c, k) != BDC_BUILTIN && hook_op_scope(c, k, "<=>", 1, NULL) >= 0)
+      else if (g_has_user_cmp && class_is_comparable(c, k) && class_default_cmp(c, k) != BDC_BUILTIN && hook_op_scope(c, k, "<=>", 1, NULL) >= 0 && class_has_obj_cmp_arm(c, k))
         buf_puts(b, "sp_bool _ok = FALSE; sp_int _c = sp_obj_cmp_dispatch(a, b, &_ok); return _ok && _c == 0;");
       else buf_puts(b, "return FALSE;");
     }
@@ -27973,7 +28072,7 @@ static void prepare_obj_cmp_dispatch(Compiler *c) {
     if (!c->classes[k].instantiated && !breopen) continue;
     if (!breopen && class_default_cmp(c, k) == BDC_BUILTIN) continue;
     if (!breopen && class_is_comparable(c, k)) c->gen_comparable = 1;
-    if (hook_op_scope(c, k, "<=>", 1, NULL) >= 0 || c->gen_comparable) g_has_user_cmp = 1;
+    if (class_has_obj_cmp_arm(c, k)) g_has_user_cmp = 1;
   }
 }
 
@@ -28203,49 +28302,33 @@ static void emit_toplevel_fns(Compiler *c, Buf *body) {
   ext_emit_method_tables(c, body);
 }
 
-/* Does class k define an operator a boxed value reaches through the dispatch table (sp_user_binop_dispatch's
-   switch: no call stands behind it, so the table is asked with no site)? */
+/* Does class k emit an arm in sp_user_binop_dispatch? */
 static int class_has_user_binop(Compiler *c, int k) {
-  static const char *const uops[] = {
-    "+", "-", "*", "/", "%", "**", "<<", ">>", "&", "|", "^", "==", "[]", "===", NULL };
-  /* A class that defines a #coerce needs the table for its COMPARISONS too:
-     the protocol routes `5 < obj` to the boxed entry, which reaches the
-     class through this hook. Only for such a class, though -- an ordinary
-     Comparable defines <=> and no coerce, is never reached this way, and
-     would only gain a dispatch table it has no use for. */
-  static const char *const cops[] = { "<", ">", "<=", ">=", "<=>", NULL };
-  /* a reopened Time or Range is instantiated by the runtime itself, and
+  /* a reopened Time, Range or String is instantiated by the runtime itself, and
      its operators reach boxed values through the table too */
   const char *kn = c->classes[k].name;
   if (kn && is_builtin_reopen(kn) && is_string_class_name(kn))
-    return hook_op_scope(c, k, "<<", 1, NULL) >= 0;
+    return user_op_arm_scope(c, k, "<<", 1, 1, NULL) >= 0;
   int breopen = kn && is_builtin_reopen(kn) && is_range_or_time_class(kn);
   if (!c->classes[k].instantiated && !breopen) return 0;
+  const char *const *uops = user_binop_ops();
   for (int u = 0; uops[u]; u++)
-    if (hook_op_scope(c, k, uops[u], 1, NULL) >= 0) return 1;
-  /* A class's own <, >, <= or >= reaches a boxed receiver through the
-     table even without coerce; sp_poly_cmp cannot supply its ordering. */
-  for (int u = 0; cops[u]; u++)
-    if (is_cmp_op(cops[u]) && hook_op_scope(c, k, cops[u], 1, NULL) >= 0) return 1;
-  /* a `<=>` with no `==` is Comparable's equality, which the table
-     derives: a boxed `m == n` (a block parameter, a hash value, a
-     `when FIVE`) reaches it only through the table */
-  if (hook_op_scope(c, k, "<=>", 1, NULL) >= 0 && hook_op_scope(c, k, "==", 1, NULL) < 0) return 1;
-  if (!class_has_coerce_shape(c, -1, -1, k)) return 0;
-  for (int u = 0; cops[u]; u++)
-    if (hook_op_scope(c, k, cops[u], 1, NULL) >= 0) return 1;
-  return 0;
+    if (user_op_arm_scope(c, k, uops[u], breopen, 0, NULL) >= 0) return 1;
+  return !breopen && user_op_derive_eq_scope(c, k, NULL, NULL, NULL) >= 0;
 }
 /* Does class k open the field-wise or user == the object dispatch (include?, index, uniq) must honor? */
 static int class_gen_valeq(Compiler *c, int k) {
-  if (!c->classes[k].instantiated) return 0;
+  ClassInfo *ci = &c->classes[k];
+  if (!ci->instantiated) return 0;
   /* Struct/Data auto field-wise == (no user override). */
   int mi = hook_op_scope(c, k, "==", 1, NULL);
-  if ((c->classes[k].is_struct || c->classes[k].is_data) && mi < 0) return 1;
-  if (mi < 0 && class_is_comparable(c, k) && class_default_cmp(c, k) != BDC_BUILTIN && hook_op_scope(c, k, "<=>", 1, NULL) >= 0) return 1;
+  if ((ci->is_struct || ci->is_data) && mi < 0) return 1;
+  if (mi < 0 && !ci->is_struct && !ci->is_data && !class_is_exc_subclass(c, k) &&
+      g_has_user_cmp && class_is_comparable(c, k) && class_default_cmp(c, k) != BDC_BUILTIN &&
+      hook_op_scope(c, k, "<=>", 1, NULL) >= 0 && class_has_obj_cmp_arm(c, k)) return 1;
   /* A reachable user == is dispatched so include?/index/uniq
      honor it (#2884). */
-  return mi >= 0 && c->scopes[mi].reachable && (c->scopes[mi].ret == TY_BOOL || c->scopes[mi].ret == TY_POLY);
+  return obj_valeq_user_scope(c, k, NULL, NULL, NULL) >= 0;
 }
 char *codegen_program(const NodeTable *nt) {
   char *isa_ext = NULL;  /* sp_poly_is_a's class-value arms, and where they go */
@@ -28749,10 +28832,8 @@ char *codegen_program(const NodeTable *nt) {
       for (int k = 0; k < c->nclasses && !g_has_user_init_copy; k++)
         if (user_init_copy_scope(c, k, 0, &dc) >= 0 || user_init_copy_scope(c, k, 1, &dc) >= 0) g_has_user_init_copy = 1;
   }
-  for (int k = 0; k < c->nclasses; k++) {
-    if (!c->classes[k].instantiated) continue;
-    if (class_coerce_emittable(c, k)) { g_has_user_coerce = 1; break; }
-  }
+  for (int k = 0; k < c->nclasses; k++)
+    if (class_coerce_arm_scope(c, k, NULL) >= 0) { g_has_user_coerce = 1; break; }
   for (int k = 0; k < c->nclasses && !g_has_user_to_io; k++) g_has_user_to_io = class_to_io_dispatched(c, -1, -1, k);
   /* (a stream the program assigns may hold an object whose write a bare puts reaches) */
   if (std_stream_assigned(c, "$stdout") || std_stream_assigned(c, "$stderr"))
@@ -28765,7 +28846,7 @@ char *codegen_program(const NodeTable *nt) {
   for (int k = 0; k < c->nclasses; k++)
     if (class_succ_dispatched(c, k) || class_range_linear(c, k)) { g_has_user_succ = 1; break; }
   for (int k = 0; k < c->nclasses; k++)
-    if (class_is_hashkey(c, k) || class_is_hashonly_key(c, k) || class_is_valuekey(c, k)) { g_gen_obj_hashkey = 1; break; }
+    if (class_has_obj_hashkey_arm(c, k)) { g_gen_obj_hashkey = 1; break; }
   for (int k = 0; k < c->nclasses && !g_gen_obj_valeq; k++) g_gen_obj_valeq = class_gen_valeq(c, k);
 
   /* sp_tu_init is worth emitting only if it would set at least one hook. */

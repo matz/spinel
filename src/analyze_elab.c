@@ -15898,11 +15898,14 @@ unsigned elab_class_unsettled(Compiler *c, int cls, unsigned kinds, int id, int 
    code the record cannot follow may add to it, which does not take a
    mixin it holds away or move it): what the record holds, it can still
    order. 0 where the window, the superclass chain or a mixin's module
-   is not known. */
+   is not known. A file the compiler did not read (g_require_unread: an
+   autoload, a load) can add a mixin as well, and takes none the record
+   holds away or moves it: it does not stop this ask, where it stops
+   elab_class_unsettled. */
 int elab_class_mixins_before(Compiler *c, int cls, int id) {
   LoadRecord *r = elab_fresh(c);
   ElabWindow w;
-  if (g_require_unread || !r->recorded || cls < 0 || cls >= c->nclasses || elab_call_window(c, id, &w) != ELAB_YES) return 0;
+  if (!r->recorded || cls < 0 || cls >= c->nclasses || elab_call_window(c, id, &w) != ELAB_YES) return 0;
   int seen[64], n = 0, a = cls;
   for (int d = 0; a >= LR_MAIN; a = lr_super(c, a), d++) {
     if (d >= 64 || n >= 64) return 0;

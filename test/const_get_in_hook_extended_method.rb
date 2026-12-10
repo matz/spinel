@@ -3,6 +3,9 @@
 # (it prints): the class's ancestry as a whole is then not known, but the
 # include it holds ran before any call of the method, so the included
 # module's constant is found, as CRuby finds it.
+# (the load path written: a file the compiler did not read may run, which stops
+# the record's other reflections but not the ordering of the mixins it holds)
+$LOAD_PATH << "lib"
 module Validations
   class PresenceValidator; def self.kind = :presence; end
   class LengthValidator; def self.kind = :length; end

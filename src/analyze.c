@@ -55810,7 +55810,7 @@ static void an_finalize_slots_pre_seal(Compiler *c) {
    (cplan_case_forward). A dispatch no call names afterwards is dead
    (Scope.case_forward_dead). 1 when a call was renamed. */
 static int an_case_forward_calls(Compiler *c) {
-  NodeTable *nt = c->nt;
+  NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n = nt->count;
   for (int id = 0; id < n; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;

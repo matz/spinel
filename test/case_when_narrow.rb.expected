@@ -13,3 +13,9 @@ no
 matched 42
 not #<Picky:0x>
 not "s"
+"Float"
+"else"
+"Float"
+"else"
+"Symbol"
+"else"

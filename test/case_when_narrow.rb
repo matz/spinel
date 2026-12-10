@@ -51,3 +51,37 @@ end
 [ "ab", :cd, 2.75, nil ].each { |v| puts mixed(v) }
 [ "x", 3 ].each { |v| puts in_block(v) }
 [ 42, Picky.new, "s" ].each { |v| puts picky(v).sub(/0x\h+/, "0x") }
+
+# a lambda or block that writes v can run inside the arm, after the test:
+# v keeps its box there, in a `when` arm and an is_a? arm alike
+def via_case(v)
+  set = -> { v = 1.5 }
+  case v
+  when String
+    set.call
+    v.class.to_s
+  else "else"
+  end
+end
+
+def via_isa(v)
+  set = -> { v = 2.5 }
+  if v.is_a?(String)
+    set.call
+    v.class.to_s
+  else "else"
+  end
+end
+
+def via_block(v)
+  case v
+  when String
+    [1].each { v = :changed }
+    v.class.to_s
+  else "else"
+  end
+end
+
+p via_case("a"), via_case(:s)
+p via_isa("a"), via_isa(:s)
+p via_block("a"), via_block(1.0)

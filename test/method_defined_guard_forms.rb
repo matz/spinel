@@ -212,6 +212,38 @@ module ModBeforeDef
   def later_m; :ok; end
 end
 
+# Class.class_eval def must be seen by Class.method_defined?
+Class.class_eval { def pr7_class_eval_probe; :ce_ok; end }
+if Class.method_defined?(:pr7_class_eval_probe)
+  CLASS_EVAL_PICK = :ce_yes
+else
+  CLASS_EVAL_PICK = :ce_no
+end
+
+# Reopened builtin: own remove_method hides core own method, and included private method stays behind core own public method
+module PrivSizeMod
+  private
+  def size; :priv_mod; end
+end
+class Array
+  include PrivSizeMod
+  if public_method_defined?(:size)
+    ARR_SIZE_PUB = :arr_size_pub
+  else
+    ARR_SIZE_PUB = :arr_size_priv
+  end
+end
+
+class String
+  def bytesize; 99; end
+  remove_method :bytesize
+  if method_defined?(:bytesize, false)
+    STR_RM_OWN = :still_own
+  else
+    STR_RM_OWN = :removed_own
+  end
+end
+
 s = VisSub.new
 p s.chk_pub_after_priv
 p s.chk_prot_inh
@@ -242,3 +274,6 @@ p MyArr.new.chk_enum
 p ObjOwnChk.new.chk_top_priv
 p TRAILING_NIL
 p ModBeforeDef::BEFORE_DEF
+p CLASS_EVAL_PICK
+p Array::ARR_SIZE_PUB
+p String::STR_RM_OWN

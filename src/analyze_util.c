@@ -9672,6 +9672,7 @@ int parse_md_guard(const NodeTable *nt, int st, MdGuardInfo *out) {
   if (!nt_is_cond_kind(sk)) return 0;
   int negated = (sk == NK_UnlessNode);
   int p = nt_ref(nt, st, "predicate");
+  int has_bang = 0;
   for (int depth = 0; p >= 0 && depth < 16; depth++) {
     NodeKind pk = nt_kind(nt, p);
     if (pk == NK_ParenthesesNode) {
@@ -9688,6 +9689,7 @@ int parse_md_guard(const NodeTable *nt, int st, MdGuardInfo *out) {
       int pr = nt_ref(nt, p, "receiver");
       if (nm && sp_streq(nm, "!") && ac == 0 && pr >= 0) {
         negated = !negated;
+        has_bang = 1;
         p = pr;
         continue;
       }
@@ -9730,6 +9732,7 @@ int parse_md_guard(const NodeTable *nt, int st, MdGuardInfo *out) {
   }
   if (out) {
     out->negated = negated;
+    out->has_bang = has_bang;
     out->pred_call = p;
     out->recv = pr;
     out->pred = pn;
@@ -9755,7 +9758,8 @@ static int md_in_deferred_body(const NodeTable *nt, const int *par, int n) {
         const char *crn = cr >= 0 && nt_kind(nt, cr) == NK_ConstantReadNode ? nt_str(nt, cr, "name") : NULL;
         if (cn && sp_streq(cn, "new") && crn && (sp_streq(crn, "Class") || sp_streq(crn, "Module"))) continue;
         if (cn && (sp_streq(cn, "class_eval") || sp_streq(cn, "module_eval")) &&
-            (cr < 0 || nt_kind(nt, cr) == NK_SelfNode || nt_is_const_ref_kind(nt_kind(nt, cr))))
+            (cr < 0 || nt_kind(nt, cr) == NK_SelfNode ||
+             (nt_is_const_ref_kind(nt_kind(nt, cr)) && !is_class_const(nt, cr))))
           continue;
       }
       return 1;
@@ -9851,7 +9855,7 @@ int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred) {
       if (ac < 1) return 1;
       const char *sn = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value")
                      : nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-      if (!sn) return 1;
+      if (!sn || is_send_family(sn)) return 1;
       if (md_mutator_may_hit(nt, sn, av + 1, ac - 1, m, base, pred)) return 1;
       continue;
     }
@@ -9886,14 +9890,17 @@ int md_pred_defined_in_ast(const NodeTable *nt, const char *pred) {
     const int *av = nt_call_args(nt, call, &ac);
     if (is_define_method_name(cn) || sp_streq(cn, "define_singleton_method") || is_alias_method_name(cn)) {
       if (ac >= 1 && md_arg_may_match(nt, av[0], pred, NULL, NULL)) return 1;
-    } else if (sp_streq(cn, "remove_method") || sp_streq(cn, "undef_method")) {
+    } else if (sp_streq(cn, "remove_method") || sp_streq(cn, "undef_method") ||
+               visibility_of_name(cn) > 0 || class_method_vis_of_name(cn) > 0) {
       for (int i = 0; i < ac; i++)
         if (md_arg_may_match(nt, av[i], pred, NULL, NULL)) return 1;
-    } else if (is_send_family(cn) && ac >= 2) {
+    } else if (is_send_family(cn) && ac >= 1) {
       const char *sn = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value")
                      : nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-      if (sn && (is_define_method_name(sn) || sp_streq(sn, "define_singleton_method") ||
-                 is_alias_method_name(sn) || sp_streq(sn, "remove_method") || sp_streq(sn, "undef_method"))) {
+      if (!sn || is_send_family(sn) || is_define_method_name(sn) || sp_streq(sn, "define_singleton_method") ||
+          is_alias_method_name(sn) || sp_streq(sn, "remove_method") || sp_streq(sn, "undef_method") ||
+          visibility_of_name(sn) > 0 || class_method_vis_of_name(sn) > 0) {
+        if (!sn) return 1;
         for (int i = 1; i < ac; i++)
           if (md_arg_may_match(nt, av[i], pred, NULL, NULL)) return 1;
       }

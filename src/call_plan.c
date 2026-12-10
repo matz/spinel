@@ -6951,9 +6951,9 @@ static void md_query_classes(Compiler *c, int id, int r, const char *rn, const c
     return;
   }
   /* Dynamic class value (local var, param, etc.): every class whose chain has versions of qm. */
-  ElabVersion vs[1];
+  ElabVersion vs[VER_MAX_ARMS];
   for (int k = 0; k < c->nclasses; k++)
-    if (elab_chain_versions(c, k, 0, qm, vs, 1) > 0) fn(c, id, qm, k, 0, arg);
+    if (elab_chain_versions(c, k, 0, qm, vs, VER_MAX_ARMS) > 0) fn(c, id, qm, k, 0, arg);
 }
 static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
   const NodeTable *nt = c->nt;
@@ -20034,7 +20034,7 @@ static void ver_entry_add(Compiler *c, const char *name, struct VerEntry e) {
    made after the last ask (VerNamed), so that a made entry's nodes
    rebuild no ask's parent map. */
 typedef struct {
-  int cls, sg, hcls, nv, ar, blk, els, espl, refl, atdef, bycount, last, vcall;   /* (espl: the else arm lets a spliced block through, ver_else_block; refl: ver_refl_named; atdef: ver_named_refuse_defs; bycount: ver_named_add; vcall: the face's raise kind, ver_face_raise: a variable-like call's entry, VF_VCALL, whose raise is NameError, and the reason a method_missing it calls is told) */
+  int cls, sg, hcls, nv, ar, blk, els, espl, refl, md_guard, atdef, bycount, last, vcall;   /* (espl: the else arm lets a spliced block through, ver_else_block; refl: ver_refl_named; md_guard: ver_in_md_guard; atdef: ver_named_refuse_defs; bycount: ver_named_add; vcall: the face's raise kind, ver_face_raise: a variable-like call's entry, VF_VCALL, whose raise is NameError, and the reason a method_missing it calls is told) */
   const char *name, *refuse;
   ElabVersion vs[VER_MAX_ARMS];
   int to[VER_MAX_ARMS];
@@ -20046,6 +20046,7 @@ typedef struct {
 typedef struct VerNamedAsks { Compiler *c; VerNamed *v; int n; const unsigned char *sup; int nsup; ANameHash vc, rn; int demand;
   int *mh, *mn, *mk, *seen, *cps, stamp; unsigned long long *bydef; int far, acc; } VerNamedAsks;   /* (acc: the history ver_named_kind asks of is held by an accessor, ver_cond_accessor) */   /* (ver_mixers_build: the mixins by module, a mark per class side, the scopes by def) */
 static int ver_named_else(Compiler *c, const VerNamed *w);
+static int ver_refuse_builtin_finds(Compiler *c, const VerNamed *w, int last);
 static int ver_cond_accessor(Compiler *c, const ElabVersion *v);
 /* (a name reflection does not answer: a private one is no public list's, feature_limit) */
 static void ver_refl_count(Compiler *c, int vis) {
@@ -20147,11 +20148,21 @@ static void ver_named_make(Compiler *c, const VerNamed *w) {
     }
   }
   int captured_builtin = guarded_history ? ver_capture_builtin(c, w) : -1;
+  int finds = -1;
+  if (!w->refuse) {
+    if (w->els != VK_CELL) finds = ver_else_finds(c, w->els, w->cls, w->sg, w->name, w->vs[0].v->vis, last);
+  } else if (!w->refl && w->md_guard) {
+    finds = ver_refuse_builtin_finds(c, w, last);
+    if (finds < 0) {
+      nt_node_set_int(nt, c->scopes[e].def_node, "cond_def_refl", 1);
+      ver_refl_count(c, w->vs[0].v->vis);
+    }
+  }
   /* (an includer's: under the module's instance side) */
   ver_entry_add(c, comp_scope_user_name(&c->scopes[e]), (struct VerEntry){ NULL, VER_ENTRY_HISTORY, w->hcls, w->hcls == w->cls ? w->sg : 0, w->ar, e,
                                       .behind = captured_builtin + 1,
                                       .vis = guarded_history ? VER_VIS_STRING_HISTORY : 0,
-                                      .finds = (w->refuse || w->els == VK_CELL) ? -1 : ver_else_finds(c, w->els, w->cls, w->sg, w->name, w->vs[0].v->vis, last) });
+                                      .finds = finds });
 }
 /* ...its else arm, as ver_named_kind decided: NoMethodError's message
    names the receiver's class by its Ruby name, read at run time when cls
@@ -20648,7 +20659,24 @@ static int ver_absent_else(Compiler *c, int els, int rcls, int sg, const char *n
 static int ver_else_finds(Compiler *c, int els, int cls, int sg, const char *name, int vis, int last) {
   switch (els) {
   case VK_NOMETHOD: case VK_MM: return VER_FINDS_NONE;
-  case VK_BUILTIN: case VK_TEXT: return VER_FINDS_PUBLIC;
+  case VK_TEXT: return VER_FINDS_PUBLIC;
+  case VK_BUILTIN:
+    if (cls >= 0) {
+      int bv = 0;
+      if (sg) {
+        const char *root = comp_class_is_module(c, &c->classes[cls]) ? "Module" : "Class";
+        bv = core_method_vis(root, name, 1, NULL);
+      } else {
+        const char *root = cu_class_root(c, cls);
+        if (!root) root = refl_builtin_root(c, cls);
+        if (root && *root) bv = core_method_vis(root, name, 1, NULL);
+        if (bv <= 0 && ver_kernel_row_behind(c, cls, name))
+          bv = core_method_vis("Kernel", name, 0, NULL);
+      }
+      int cv = bv > 0 ? core_vis_of_bit(bv) : -1;
+      if (cv >= 0) { vis = cv; break; }
+    }
+    return VER_FINDS_PUBLIC;
   case VK_CELL: case VK_NOOP: case VK_INIT: return VER_FINDS_PRIVATE;   /* (a Kernel row's, the core's hook, BasicObject's initialize: private, not found where the cell is clear either) */
   case VK_BASIC_MM:
     vis = elab_basic_mm_vis(c, cls, sg, NULL);
@@ -20665,6 +20693,32 @@ static int ver_else_finds(Compiler *c, int els, int cls, int sg, const char *nam
     break;
   default: break;
   }
+  return vis == SP_VIS_PUBLIC ? VER_FINDS_PUBLIC : vis == SP_VIS_PROTECTED ? VER_FINDS_PROTECTED : VER_FINDS_PRIVATE;
+}
+/* When a guarded def (ver_in_md_guard) has a refused entry because calls cannot
+   dispatch to an inherited builtin (e.g. Kernel#puts), presence readers still
+   need the exact visibility of the builtin behind it (or -1 to refuse reflection
+   rather than fall back to the static method table). */
+static int ver_refuse_builtin_finds(Compiler *c, const VerNamed *w, int last) {
+  if (w->els != VK_KEEP || w->sg || w->cls < 0 || comp_class_is_module(c, &c->classes[w->cls])) return -1;
+  if (root_reopen_holds(c, w->name)) return -1;
+  ElabVersion cv[VER_MAX_ARMS];
+  int nc = elab_chain_versions(c, w->cls, 0, w->name, cv, VER_MAX_ARMS);
+  if (nc <= 0 || nc >= VER_MAX_ARMS) return -1;
+  for (int i = 0; i < nc; i++) if (cv[i].hist != w->vs[0].hist) return -1;
+  if (ver_behind_target(c, w->cls, 0, w->name, last) >= 0) return -1;
+  int par = comp_super_parent(c, w->cls, 0);
+  if (par >= 0) {
+    mtab_enter(c);
+    int rd = comp_reader_in_chain(c, par, w->name, NULL);
+    mtab_leave(c);
+    if (rd) return -1;
+  }
+  int bv = refl_builtin_vis(c, w->cls, w->name, 1, 0, NULL);
+  if (bv <= 0 || elab_method_vis_varies(c, w->name)) return -1;
+  if (par >= 0 && refl_builtin_vis(c, par, w->name, 1, 1, NULL) != bv) return -1;
+  int vis = core_vis_of_bit(bv);
+  if (vis < 0) return -1;
   return vis == SP_VIS_PUBLIC ? VER_FINDS_PUBLIC : vis == SP_VIS_PROTECTED ? VER_FINDS_PROTECTED : VER_FINDS_PRIVATE;
 }
 /* Does define_method call `dm` take keyword parameters, which its scope
@@ -20786,7 +20840,7 @@ static void ver_named_add(VerNamedAsks *q, int cls, int sg, const char *name, co
   blk |= eb != 0;
   if (!(q->n & (q->n - 1))) q->v = sp_xrealloc(q->v, sizeof *q->v * (size_t)(q->n ? 2 * q->n : 1));
   VerNamed *w = &q->v[q->n++];
-  *w = (VerNamed){ cls, sg, hcls, nv, ar, blk, els, blk && eb != 1, !refuse && (held & 1), 0, bycount, last, 0, name, refuse, { { 0 } }, { 0 } };
+  *w = (VerNamed){ cls, sg, hcls, nv, ar, blk, els, blk && eb != 1, !refuse && (held & 1), (held & 4) != 0, 0, bycount, last, 0, name, refuse, { { 0 } }, { 0 } };
   memcpy(w->vs, vs, sizeof *vs * (size_t)nv);
   memcpy(w->to, to, sizeof *to * (size_t)nv);
 }

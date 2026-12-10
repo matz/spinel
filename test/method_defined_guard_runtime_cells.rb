@@ -175,6 +175,24 @@ class DynIncYes
   end
 end
 
+# Dynamic class query on a class with 2+ versions of the queried method
+class DynMultiVer
+  def self.a; define_method(:mv_m) { :a }; nil; end
+  def self.b; define_method(:mv_m) { :b }; nil; end
+end
+
+# Guarded override of private Kernel methods must keep private fallback visibility when guard is false
+class GuardKernelPriv
+  def self.add
+    def trig; end
+  end
+  if method_defined?(:trig)
+    def puts(x); x; end
+    def String(x); x; end
+  end
+end
+GuardKernelPriv.add if ARGV.size > 100
+
 p DynBareYes.new.m
 p DynBareNo.new.m
 p DynConstYes.new.m
@@ -194,3 +212,11 @@ p "x".pr7_str_dyn
 p DynIncYes.new.dyn_mix_m
 k = [DynBareYes, DynBareNo][ARGV.size]
 p k.method_defined?(:m)
+km = [DynMultiVer, DynBareNo][ARGV.size]
+p km.method_defined?(:mv_m)
+DynMultiVer.a
+p km.method_defined?(:mv_m)
+DynMultiVer.b
+p km.method_defined?(:mv_m)
+p [GuardKernelPriv.private_method_defined?(:puts), GuardKernelPriv.public_method_defined?(:puts), GuardKernelPriv.method_defined?(:puts)]
+p [GuardKernelPriv.private_method_defined?(:String), GuardKernelPriv.public_method_defined?(:String), GuardKernelPriv.method_defined?(:String)]

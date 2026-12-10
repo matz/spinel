@@ -23,3 +23,6 @@
 :top_priv_yes
 nil
 :absent_before_def
+:ce_yes
+:arr_size_pub
+:removed_own

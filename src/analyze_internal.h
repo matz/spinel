@@ -930,6 +930,7 @@ void desugar_class_reopen(Compiler *c);
 int is_class_const(const NodeTable *nt, int id);   /* a `Class` constant read */
 typedef struct {
   int negated;        /* 1 if effective polarity is inverted (UnlessNode XOR odd `!`) */
+  int has_bang;       /* 1 if a `!` call was stripped from the predicate */
   int pred_call;      /* CallNode for *_method_defined? */
   int recv;           /* receiver node (-1 bare, SelfNode, or const ref) */
   const char *pred;   /* predicate method name */

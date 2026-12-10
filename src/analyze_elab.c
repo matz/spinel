@@ -23196,6 +23196,8 @@ static int lr_md_step(Compiler *c, int cur, const char *m, int mask, LoadPoint p
   int o = lr_search_one(c, cur, 0, m, -1, p, 0, 0, &d, depth, &unsure, LR_MIXIN_STOPS | extra);
   if (o == ELAB_UNKNOWN || unsure) return -1;
   if (o == LR_STOP) return (!d || lr_may_not_have_run(c, d, p)) ? -1 : 0;
+  if (o == ELAB_NO && d && d->kind == LR_REMOVE)
+    return lr_may_not_have_run(c, d, p) ? -1 : 0;
   if (o == ELAB_YES) {
     if (!lr_md_def_sure(c, d, p)) return -1;
     if (*vis_over >= 0) return lr_md_vis_match(*vis_over, mask);
@@ -23250,13 +23252,17 @@ static int lr_md_main_includes(Compiler *c, const char *m, int mask, LoadPoint p
 }
 /* Check whether cls's singleton lookup for predicate `pn` (*_method_defined?)
    is completely untouched before p — returning 0 if any program def, alias,
-   undef (LR_STOP), or unknown entry stands in front of Module#*_method_defined?.
-   When cls < 0 (unreopened core class/module), checks the core tail only. */
+   undef (LR_STOP), visibility edit, or unknown entry stands in front of
+   Module#*_method_defined?. When cls < 0 (unreopened core class/module),
+   checks the core tail only. */
 static int lr_sg_pred_untouched(Compiler *c, int cls, const char *pn, LoadPoint p) {
   int cur = cls;
   for (int d = 0; cur >= 0 && d <= lr_chain_bound(c); d++) {
     int unsure = 0;
     int o = lr_search_one(c, cur, 1, pn, -1, p, 0, 0, NULL, d, &unsure, LR_MIXIN_STOPS);
+    if (o != ELAB_NO || unsure) return 0;
+    unsure = 0;
+    o = lr_search_one(c, cur, 1, pn, -1, p, 0, 1, NULL, d, &unsure, LR_MIXIN_STOPS);
     if (o != ELAB_NO || unsure) return 0;
     int sup = lr_super(c, cur);
     if (sup == LR_MAIN) break;
@@ -23270,8 +23276,57 @@ static int lr_sg_pred_untouched(Compiler *c, int cls, const char *pn, LoadPoint 
     int unsure = 0;
     int o = lr_search_one(c, t, 0, pn, -1, p, 0, 0, NULL, 0, &unsure, LR_MIXIN_STOPS);
     if (o != ELAB_NO || unsure) return 0;
+    unsure = 0;
+    o = lr_search_one(c, t, 0, pn, -1, p, 0, 1, NULL, 0, &unsure, LR_MIXIN_STOPS);
+    if (o != ELAB_NO || unsure) return 0;
   }
   return 1;
+}
+/* Check whether `!` on TrueClass / FalseClass (and their ancestors) is untouched before p. */
+static int lr_bang_untouched(Compiler *c, LoadPoint p) {
+  static const char *const names[5] = { "TrueClass", "FalseClass", "Object", "Kernel", "BasicObject" };
+  for (int i = 0; i < 5; i++) {
+    int slot = builtin_core_class_slot(names[i]);
+    int ci = slot >= 0 ? comp_core_class(c, slot) : -1;
+    if (ci < 0) continue;
+    int unsure = 0;
+    if (lr_search_one(c, ci, 0, "!", -1, p, 0, 0, NULL, 0, &unsure, LR_MIXIN_STOPS) != ELAB_NO || unsure) return 0;
+    unsure = 0;
+    if (lr_search_one(c, ci, 0, "!", -1, p, 0, 1, NULL, 0, &unsure, LR_MIXIN_STOPS) != ELAB_NO || unsure) return 0;
+  }
+  {
+    int unsure = 0;
+    if (lr_search_one(c, LR_MAIN, 0, "!", -1, p, 0, 0, NULL, 0, &unsure, LR_MIXIN_STOPS) != ELAB_NO || unsure) return 0;
+    unsure = 0;
+    if (lr_search_one(c, LR_MAIN, 0, "!", -1, p, 0, 1, NULL, 0, &unsure, LR_MIXIN_STOPS) != ELAB_NO || unsure) return 0;
+  }
+  return 1;
+}
+/* Step for a reopened core class/module `bname` (or LR_MAIN for Object):
+   searches prepends + own program table first (LR_SHADOW), then core own table
+   (unless the own program table removed `m`), then included modules.
+   Returns -2 to continue up the chain, -1 if uncertain, 0/1 for definite answer. */
+static int lr_md_core_step(Compiler *c, int cur, const char *bname, const char *m, int mask,
+                           LoadPoint p, int depth, unsigned extra, int *vis_over) {
+  int st = lr_md_step(c, cur, m, mask, p, depth, extra | LR_SHADOW, vis_over);
+  if (st != -2) return st;
+  int removed = 0;
+  {
+    const LrDef *od = NULL;
+    int ounsure = 0;
+    int oo = lr_search_own(c, cur, 0, m, p, 0, 0, &od, &ounsure, extra);
+    if (oo == ELAB_UNKNOWN || ounsure) return -1;
+    if (oo == ELAB_NO && od && od->kind == LR_REMOVE) {
+      if (lr_may_not_have_run(c, od, p)) return -1;
+      removed = 1;
+    }
+  }
+  if (!removed && bname) {
+    if (core_method_undefined(bname, m)) return *vis_over >= 0 ? -1 : 0;
+    int bv = core_method_vis(bname, m, 0, NULL);
+    if (bv > 0) return *vis_over >= 0 ? lr_md_vis_match(*vis_over, mask) : lr_md_core_match(bv, mask);
+  }
+  return lr_md_step(c, cur, m, mask, p, depth, extra, vis_over);
 }
 /* Own-table-only query (`inherit == false`), matching CRuby: excludes included/
    prepended modules and superclasses, while honoring own ZSUPER visibility
@@ -23284,6 +23339,8 @@ static int lr_md_own_query(Compiler *c, int cls, const char *m, int mask, LoadPo
   int o = lr_search_own(c, cls, 0, m, p, 0, 0, &d, &unsure, 0);
   if (o == ELAB_UNKNOWN || unsure) return -1;
   if (o == LR_STOP) return (!d || lr_may_not_have_run(c, d, p)) ? -1 : 0;
+  if (o == ELAB_NO && d && d->kind == LR_REMOVE)
+    return lr_may_not_have_run(c, d, p) ? -1 : 0;
   if (o == ELAB_YES) {
     if (!lr_md_def_sure(c, d, p)) return -1;
     const LrDef *vd = NULL;
@@ -23304,8 +23361,8 @@ static int lr_md_own_query(Compiler *c, int cls, const char *m, int mask, LoadPo
     return lr_md_vis_match(vd->vis, mask);
   }
   if (cls >= 0 && (c->classes[cls].is_native_class || c->classes[cls].nsub_root > 0 || lr_record_root(c, cls))) return -1;
-  if (cls >= 0 && lr_core_reopening(c, cls)) {
-    const char *bn = c->classes[cls].name;
+  if (cls >= 0 && (lr_core_reopening(c, cls) || cls == comp_core_class(c, CORE_CLASS_REOPEN))) {
+    const char *bn = cls == comp_core_class(c, CORE_CLASS_REOPEN) ? "Class" : c->classes[cls].name;
     if (!core_class_ancestors(bn)) return -1;
     if (core_method_undefined(bn, m)) return 0;
     return lr_md_core_match(core_method_vis(bn, m, 0, NULL), mask);
@@ -23330,16 +23387,19 @@ static int lr_md_core_ancestors(Compiler *c, const char *bname, const char *m, i
     cur[alen] = '\0';
     int slot = builtin_core_class_slot(cur);
     int aci = slot >= 0 ? comp_core_class(c, slot) : -1;
+    if (aci < 0 && slot == CORE_CLASS) aci = comp_core_class(c, CORE_CLASS_REOPEN);
     if (aci >= 0) {
-      int st = lr_md_step(c, aci, m, mask, p, 0, 0, vis_over);
+      int st = lr_md_core_step(c, aci, cur, m, mask, p, 0, 0, vis_over);
       if (st != -2) return st;
       if (slot == CORE_OBJECT) {
         st = lr_md_main_includes(c, m, mask, p, 0, vis_over);
         if (st != -2) return st;
       }
+      continue;
     } else if (slot == CORE_OBJECT) {
-      int st = lr_md_step(c, LR_MAIN, m, mask, p, 0, 0, vis_over);
+      int st = lr_md_core_step(c, LR_MAIN, cur, m, mask, p, 0, 0, vis_over);
       if (st != -2) return st;
+      continue;
     }
     if (core_method_undefined(cur, m)) return *vis_over >= 0 ? -1 : 0;
     int bv = core_method_vis(cur, m, 0, NULL);
@@ -23353,6 +23413,10 @@ static int lr_md_core_ancestors(Compiler *c, const char *bname, const char *m, i
 static int lr_md_query_core(Compiler *c, const char *bname, const char *m, int mask, int inherit, LoadPoint p) {
   if (!core_class_ancestors(bname)) return -1;
   if (!inherit) {
+    if (sp_streq(bname, "Class")) {
+      int rc = comp_core_class(c, CORE_CLASS_REOPEN);
+      if (rc >= 0) return lr_md_own_query(c, rc, m, mask, p);
+    }
     if (sp_streq(bname, "Object")) {
       if (lr_opaque_may_define_before(c, LR_MAIN, m, p)) return -1;
       const LrDef *d = NULL;
@@ -23360,6 +23424,8 @@ static int lr_md_query_core(Compiler *c, const char *bname, const char *m, int m
       int o = lr_search_own(c, LR_MAIN, 0, m, p, 0, 0, &d, &unsure, 0);
       if (o == ELAB_UNKNOWN || unsure) return -1;
       if (o == LR_STOP) return (!d || lr_may_not_have_run(c, d, p)) ? -1 : 0;
+      if (o == ELAB_NO && d && d->kind == LR_REMOVE)
+        return lr_may_not_have_run(c, d, p) ? -1 : 0;
       if (o == ELAB_YES) {
         if (!lr_md_def_sure(c, d, p)) return -1;
         const LrDef *vd = NULL;
@@ -23418,6 +23484,7 @@ static int lr_md_const_class(Compiler *c, int at, int ref, LoadPoint p, int *cor
     int slot = builtin_core_class_slot(nm);
     if (core) *core = slot;
     int ci = slot >= 0 ? comp_core_class(c, slot) : -1;
+    if (ci < 0 && slot == CORE_CLASS) ci = comp_core_class(c, CORE_CLASS_REOPEN);
     if (ci >= 0) return ci;
     if (lr_reopened(c->lrec, nm)) return LR_LATER;
   }
@@ -23431,42 +23498,80 @@ static int lr_md_query(Compiler *c, int cls, const char *m, int mask, int inheri
   for (int depth = 0;; depth++) {
     if (depth > lr_chain_bound(c) || cur < LR_MAIN) return -1;
     if (cur == oc) obj_seen = 1;
-    int st = lr_md_step(c, cur, m, mask, p, depth, 0, &vis_over);
-    if (st != -2) return st;
     if (cur == LR_MAIN || cur == oc) {
+      int st;
       if (cur == LR_MAIN) {
+        /* Check main's own table and Object's prepends/own before core Object,
+           then main's and Object's includes. */
+        st = lr_md_step(c, LR_MAIN, m, mask, p, depth, LR_SHADOW, &vis_over);
+        if (st != -2) return st;
+        int removed = 0;
+        {
+          const LrDef *od = NULL; int ounsure = 0;
+          int oo = lr_search_own(c, LR_MAIN, 0, m, p, 0, 0, &od, &ounsure, 0);
+          if (oo == ELAB_UNKNOWN || ounsure) return -1;
+          if (oo == ELAB_NO && od && od->kind == LR_REMOVE) {
+            if (lr_may_not_have_run(c, od, p)) return -1;
+            removed = 1;
+          }
+        }
+        if (oc >= 0 && !obj_seen) {
+          st = lr_md_step(c, oc, m, mask, p, depth, LR_AFTER_MAIN | LR_SHADOW, &vis_over);
+          if (st != -2) return st;
+          if (!removed) {
+            const LrDef *od = NULL; int ounsure = 0;
+            int oo = lr_search_own(c, oc, 0, m, p, 0, 0, &od, &ounsure, LR_AFTER_MAIN);
+            if (oo == ELAB_UNKNOWN || ounsure) return -1;
+            if (oo == ELAB_NO && od && od->kind == LR_REMOVE) {
+              if (lr_may_not_have_run(c, od, p)) return -1;
+              removed = 1;
+            }
+          }
+        }
+        if (!removed) {
+          if (core_method_undefined("Object", m)) return vis_over >= 0 ? -1 : 0;
+          int bv = core_method_vis("Object", m, 0, NULL);
+          if (bv > 0) return vis_over >= 0 ? lr_md_vis_match(vis_over, mask) : lr_md_core_match(bv, mask);
+        }
+        st = lr_md_step(c, LR_MAIN, m, mask, p, depth, 0, &vis_over);
+        if (st != -2) return st;
         if (oc >= 0 && !obj_seen) {
           st = lr_md_step(c, oc, m, mask, p, depth, LR_AFTER_MAIN, &vis_over);
           if (st != -2) return st;
         }
       } else {
+        st = lr_md_core_step(c, oc, "Object", m, mask, p, depth, 0, &vis_over);
+        if (st != -2) return st;
         st = lr_md_main_includes(c, m, mask, p, depth, &vis_over);
         if (st != -2) return st;
       }
-      if (core_method_undefined("Object", m)) return vis_over >= 0 ? -1 : 0;
-      int bv = core_method_vis("Object", m, 0, NULL);
-      if (bv > 0) return vis_over >= 0 ? lr_md_vis_match(vis_over, mask) : lr_md_core_match(bv, mask);
       return lr_md_core_ancestors(c, "Object", m, mask, p, 1, &vis_over);
     }
     if (cur == bc) {
-      int bv = core_method_vis("BasicObject", m, 0, NULL);
-      return bv > 0 && vis_over >= 0 ? lr_md_vis_match(vis_over, mask) : lr_md_core_match(bv, mask);
+      int st = lr_md_core_step(c, bc, "BasicObject", m, mask, p, depth, 0, &vis_over);
+      return st != -2 ? st : 0;
     }
     if (comp_class_is_module(c, &c->classes[cur])) {
-      if (lr_core_reopening(c, cur)) {
-        const char *bn = c->classes[cur].name;
+      if (lr_core_reopening(c, cur) || cur == comp_core_class(c, CORE_CLASS_REOPEN)) {
+        const char *bn = cur == comp_core_class(c, CORE_CLASS_REOPEN) ? "Class" : c->classes[cur].name;
         if (!core_class_ancestors(bn)) return -1;
-        if (core_method_undefined(bn, m)) return vis_over >= 0 ? -1 : 0;
-        int bv = core_method_vis(bn, m, 0, NULL);
-        if (bv > 0) return vis_over >= 0 ? lr_md_vis_match(vis_over, mask) : lr_md_core_match(bv, mask);
+        int st = lr_md_core_step(c, cur, bn, m, mask, p, depth, 0, &vis_over);
+        if (st != -2) return st;
         return lr_md_core_ancestors(c, bn, m, mask, p, 1, &vis_over);
       }
-      return 0;
+      int st = lr_md_step(c, cur, m, mask, p, depth, 0, &vis_over);
+      return st != -2 ? st : 0;
     }
-    if (c->classes[cur].is_native_class || c->classes[cur].nsub_root > 0) return -1;
+    if (c->classes[cur].is_native_class || c->classes[cur].nsub_root > 0) {
+      int st = lr_md_step(c, cur, m, mask, p, depth, 0, &vis_over);
+      if (st != -2) return st;
+      return -1;
+    }
     /* Struct/Data classes synthesize member accessors after the scope walk */
     const char *rroot = lr_record_root(c, cur);
     if (rroot) {
+      int st = lr_md_step(c, cur, m, mask, p, depth, 0, &vis_over);
+      if (st != -2) return st;
       const char *own = NULL;
       int bv = core_method_vis(rroot, m, 1, &own);
       if (bv > 0 && own && !sp_streq(own, "Object") && !sp_streq(own, "Kernel") && !sp_streq(own, "BasicObject"))
@@ -23476,11 +23581,12 @@ static int lr_md_query(Compiler *c, int cls, const char *m, int mask, int inheri
     if (lr_core_reopening(c, cur) && cur != kc) {
       const char *bn = c->classes[cur].name;
       if (!core_class_ancestors(bn)) return -1;
-      if (core_method_undefined(bn, m)) return vis_over >= 0 ? -1 : 0;
-      int bv = core_method_vis(bn, m, 0, NULL);
-      if (bv > 0) return vis_over >= 0 ? lr_md_vis_match(vis_over, mask) : lr_md_core_match(bv, mask);
+      int st = lr_md_core_step(c, cur, bn, m, mask, p, depth, 0, &vis_over);
+      if (st != -2) return st;
       return lr_md_core_ancestors(c, bn, m, mask, p, 1, &vis_over);
     }
+    int st = lr_md_step(c, cur, m, mask, p, depth, 0, &vis_over);
+    if (st != -2) return st;
     LrClass *k = lr_class(r, cur);
     if (k && k->has_sup) {
       int sup = lr_later(c, &k->sup, k->sup_ref);
@@ -23515,10 +23621,12 @@ int elab_fold_md_guard(Compiler *c, int id, int list, int j, int cls) {
     if (tcls < 0 && tcore < 0) return -1;
   }
   if (!lr_sg_pred_untouched(c, tcls >= 0 ? tcls : -1, md.pred, p)) return -1;
+  if (md.has_bang && !lr_bang_untouched(c, p)) return -1;
   if (md_has_pending_body_mutator(c, md.method, md.pred)) return -1;
   int ans = -1;
   if (tcls >= 0) {
     if (c->classes[tcls].core_slot >= 0 && c->classes[tcls].enclosing_class < 0 &&
+        tcls != comp_core_class(c, CORE_CLASS_REOPEN) &&
         !core_class_ancestors(c->classes[tcls].name))
       return -1;
     ans = lr_md_query(c, tcls, md.method, md.mask, md.inherit, p);

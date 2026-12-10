@@ -16,3 +16,8 @@ false
 :str_dyn
 :from_mix
 true
+false
+true
+true
+[true, false, false]
+[true, false, false]

@@ -45833,6 +45833,7 @@ int desugar_def_unless_method_defined(Compiler *c) {
         if (!cn) { dum_mark_defer_chain(nt, st); continue; }
         if (elab_point_of(c, st).region < 0 ||
             md_pred_defined_in_ast(nt, md.pred) ||
+            (md.has_bang && md_pred_defined_in_ast(nt, "!")) ||
             md_has_pending_body_mutator(c, md.method, md.pred)) {
           /* Guard inside a deferred body, or predicate/target mutated dynamically:
              defer to elab_fold_md_guard / runtime cells. */

@@ -11795,7 +11795,7 @@ static void emit_with_member_arg(Compiler *c, ClassInfo *sc, int i, int t, Scope
   char fld[300]; snprintf(fld, sizeof fld, "_t%d->iv_%s", t, iv_c(sc->ivars[i] + 1));
   LocalVar *p = scope_local(m, m->pnames[j]);
   Repr pr = p ? repr_of_slot(c, p) : (Repr){ .as_ty = TY_POLY };
-  TyKind pt = pr.as_ty, mt = sc->ivar_types[i];
+  TyKind pt = pr.as_ty == TY_UNKNOWN ? TY_POLY : pr.as_ty, mt = sc->ivar_types[i];
   int pt_h = pr.handle, mt_h = repr_ivar_is_handle(mt);
   if (pt == TY_POLY) {
     if (mt == TY_POLY) buf_puts(b, fld); else emit_member_box(c, sc, i, fld, b);
@@ -11995,22 +11995,75 @@ static void emit_data_with_init(Compiler *c, int id, int recv, ClassInfo *sc, in
     buf_printf(b, "); (sp_%s *)NULL; })", sc->c_name);
     return;
   }
-  /* When the keywords run in order (data_with_kw_in_order), every element
-     runs in source order after the receiver into a rooted boxed temp
-     (data_with_el_temp): a later element neither runs first nor changes an
-     earlier value, and an overridden value still runs. These temps, and
-     the receiver's, hold the values alone while the arguments run, a
-     keyword default among them. */
-  int all = data_with_kw_in_order(nt, els, en);
+  /* Evaluate the receiver first, then every keyword element once in keyword
+     source order into a GC-rooted temporary (with its hoists localized so
+     nothing runs ahead of the receiver or an earlier element). For duplicate
+     keys, earlier overridden elements still run for side effects in place and
+     the last element naming a key wins. Omitted defaults, copied members, and
+     runtime `**` lookups then run after the explicit values, in parameter
+     declaration order, into GC-rooted temporaries inside the allocation scope. */
   int t = ++g_tmp;
   Buf rb = expr_buf(c, recv);
   buf_printf(b, "({ sp_%s *_t%d = %s; SP_GC_ROOT(_t%d);", sc->c_name, t, rb.p ? rb.p : "", t); free(rb.p);
-  int *th = (int *)calloc((size_t)(en > 0 ? en : 1), sizeof(int));
-  if (!th) { perror("calloc"); exit(1); }
-  for (int e = 0; e < en && all; e++) {
+  int *agiven = m->nparams > 0 ? sp_xmalloc(sizeof(int) * (size_t)m->nparams) : NULL;
+  for (int j = 0; j < m->nparams; j++) {
+    const char *pn = m->pnames[j];
+    int given = -1;
+    for (int e = en - 1; e >= 0 && given < 0; e--) {
+      if (nt_kind(nt, els[e]) == NK_AssocSplatNode) continue;
+      int key = nt_ref(nt, els[e], "key");
+      if (key >= 0 && nt_kind(nt, key) == NK_SymbolNode && sp_streq(nt_str(nt, key, "value"), pn))
+        given = e;
+    }
+    agiven[j] = given;
+  }
+  int *eparam = sp_xmalloc(sizeof(int) * (size_t)(en > 0 ? en : 1));
+  for (int e = 0; e < en; e++) {
+    eparam[e] = -1;
+    if (nt_kind(nt, els[e]) == NK_AssocSplatNode) continue;
+    int key = nt_ref(nt, els[e], "key");
+    if (key < 0 || nt_kind(nt, key) != NK_SymbolNode) continue;
+    const char *kn = nt_str(nt, key, "value");
+    for (int j = 0; j < m->nparams; j++)
+      if (sp_streq(m->pnames[j], kn)) { eparam[e] = j; break; }
+  }
+  int *th = (int *)sp_xcalloc((size_t)(en > 0 ? en : 1), sizeof(int));
+  for (int e = 0; e < en; e++) {
     int v = nt_ref(nt, els[e], "value");
-    if (v < 0) unsupported_feature(c, id, "Data#with with an anonymous `**`");
-    th[e] = data_with_el_temp(c, v, b);
+    if (nt_kind(nt, els[e]) == NK_AssocSplatNode) {
+      if (v < 0) { unsupported_feature(c, id, "Data#with with an anonymous `**`"); continue; }
+      th[e] = data_with_el_temp(c, v, b);
+      continue;
+    }
+    int j = eparam[e];
+    if (j >= 0 && agiven[j] == e) {
+      LocalVar *p = scope_local(m, m->pnames[j]);
+      Repr pr = p ? repr_of_slot(c, p) : (Repr){ .as_ty = TY_POLY };
+      TyKind pt = pr.as_ty == TY_UNKNOWN ? TY_POLY : pr.as_ty;
+      int pt_h = pr.handle, pt_o = p && slot_is_oint(p);
+      int te = th[e] = ++g_tmp;
+      Buf dpre = {0}, dval = {0};
+      Buf *sv_pre = g_pre;
+      g_pre = &dpre;
+      emit_arg_or_default(c, m, j, v, &dval);
+      g_pre = sv_pre;
+      if (dpre.len) { buf_puts(b, " "); buf_puts(b, dpre.p); }
+      buf_puts(b, " ");
+      emit_res_ctype_h(c, pt, pt_h, pt_o, b);
+      buf_printf(b, " _t%d = %s; ", te, dval.p ? dval.p : (pt_h ? "NULL" : res_zero(c, pt, pt_o)));
+      char nm[24]; snprintf(nm, sizeof nm, "_t%d", te);
+      emit_gc_root_var_refs_h(c, pt, pt_h, nm, b);
+      free(dpre.p); free(dval.p);
+    } else if (v >= 0) {
+      Buf dpre = {0}, dval = {0};
+      Buf *sv_pre = g_pre;
+      g_pre = &dpre;
+      emit_expr_for_effect(c, v, &dval);
+      g_pre = sv_pre;
+      if (dpre.len) { buf_puts(b, " "); buf_puts(b, dpre.p); }
+      if (dval.len) buf_printf(b, " (void)(%s);", dval.p);
+      free(dpre.p); free(dval.p);
+    }
   }
   int all_splat = en > 0 && ds == en;
   int res = all_splat ? ++g_tmp : -1;
@@ -12030,100 +12083,69 @@ static void emit_data_with_init(Compiler *c, int id, int recv, ClassInfo *sc, in
     tn = ++g_tmp;
   }
   int *atmp = m->nparams > 0 ? sp_xcalloc((size_t)m->nparams, sizeof(int)) : NULL;
-  int *agiven = m->nparams > 0 ? sp_xmalloc(sizeof(int) * (size_t)m->nparams) : NULL;
   for (int j = 0; j < m->nparams; j++) {
-    const char *pn = m->pnames[j];
-    int given = -1;
-    for (int e = en - 1; e >= 0 && given < 0; e--) {
-      if (nt_kind(nt, els[e]) == NK_AssocSplatNode) continue;
-      int key = nt_ref(nt, els[e], "key");
-      if (key >= 0 && nt_kind(nt, key) == NK_SymbolNode && sp_streq(nt_str(nt, key, "value"), pn))
-        given = e;
+    int given = agiven[j];
+    int splats_after = 0;
+    for (int e = en - 1; e > given; e--)
+      if (nt_kind(nt, els[e]) == NK_AssocSplatNode) splats_after++;
+    if (given >= 0 && !splats_after) {
+      atmp[j] = th[given];
+      continue;
     }
-    agiven[j] = given;
-  }
-  /* Evaluate explicit non-hoisted call arguments first, then all remaining
-     parameters (copied members, `**h` lookups, and omitted defaults) in
-     declaration order into rooted temporaries inside the allocation scope.
-     This guarantees Ruby evaluation order across GCC/Clang and keeps GC roots
-     alive across multiple defaults until `initialize` starts. */
-  for (int pass = 0; pass < 2; pass++) {
-    for (int j = 0; j < m->nparams; j++) {
-      int is_direct_given = !all && agiven[j] >= 0;
-      if (pass == 0 ? !is_direct_given : is_direct_given) continue;
-      const char *pn = m->pnames[j];
-      LocalVar *p = scope_local(m, pn);
-      Repr pr = p ? repr_of_slot(c, p) : (Repr){ .as_ty = TY_POLY };
-      TyKind pt = pr.as_ty;
-      int pt_h = pr.handle, pt_o = p && slot_is_oint(p);
-      int aj = atmp[j] = ++g_tmp;
-      buf_puts(b, " ");
-      emit_res_ctype_h(c, pt, pt_h, pt_o, b);
-      buf_printf(b, " _t%d = %s; ", aj, res_zero(c, pt, pt_o));
-      emit_gc_root_tmp_h(c, pt, pt_h, aj, b);
-      /* the last element naming the keyword wins, as in a Hash: a `**hash`
-         that carries it at run time, else the next one back */
-      int opened = 0, given = -1;
-      for (int e = en - 1; e >= 0 && given < 0; e--) {
-        if (nt_kind(nt, els[e]) != NK_AssocSplatNode) {
-          int key = nt_ref(nt, els[e], "key");
-          if (key >= 0 && nt_kind(nt, key) == NK_SymbolNode && sp_streq(nt_str(nt, key, "value"), pn))
-            given = e;
-          continue;
-        }
-        int f = ++g_tmp;
-        buf_printf(b, " { sp_bool _f%d = 0; sp_RbVal _v%d = sp_poly_hash_get_pair_val(_t%d, "
-                      "sp_box_sym(sp_sym_intern(\"%s\")), &_f%d); if (_f%d) { _t%d = ", f, f, th[e], pn, f, f, aj);
-        char vn[32]; snprintf(vn, sizeof vn, "_v%d", f);
-        if (pt == TY_POLY) buf_puts(b, vn);
-        else if (pt_o) buf_printf(b, "%s(%s)", oint_unbox(pt), vn);
-        else emit_unbox_text_h(c, pt, pt_h, vn, b);
-        buf_puts(b, "; } else {");
-        opened++;
-      }
-      if (given >= 0 && all) {
-        char vn[32]; snprintf(vn, sizeof vn, "_t%d", th[given]);
+    const char *pn = m->pnames[j];
+    LocalVar *p = scope_local(m, pn);
+    Repr pr = p ? repr_of_slot(c, p) : (Repr){ .as_ty = TY_POLY };
+    TyKind pt = pr.as_ty == TY_UNKNOWN ? TY_POLY : pr.as_ty;
+    int pt_h = pr.handle, pt_o = p && slot_is_oint(p);
+    int aj = atmp[j] = ++g_tmp;
+    buf_puts(b, " ");
+    emit_res_ctype_h(c, pt, pt_h, pt_o, b);
+    buf_printf(b, " _t%d = %s; ", aj, pt_h ? "NULL" : res_zero(c, pt, pt_o));
+    {
+      char nm[24]; snprintf(nm, sizeof nm, "_t%d", aj);
+      emit_gc_root_var_refs_h(c, pt, pt_h, nm, b);
+    }
+    /* the last element naming the keyword wins, as in a Hash: a `**hash`
+       that carries it at run time, else the next one back */
+    int opened = 0;
+    for (int e = en - 1; e > given; e--) {
+      if (nt_kind(nt, els[e]) != NK_AssocSplatNode) continue;
+      int f = ++g_tmp;
+      buf_printf(b, " { sp_bool _f%d = 0; sp_RbVal _v%d = sp_poly_hash_get_pair_val(_t%d, "
+                    "sp_box_sym(sp_sym_intern(\"%s\")), &_f%d); if (_f%d) { _t%d = ", f, f, th[e], pn, f, f, aj);
+      char vn[32]; snprintf(vn, sizeof vn, "_v%d", f);
+      if (pt == TY_POLY) buf_puts(b, vn);
+      else if (pt_o) buf_printf(b, "%s(%s)", oint_unbox(pt), vn);
+      else emit_unbox_text_h(c, pt, pt_h, vn, b);
+      buf_puts(b, "; } else {");
+      opened++;
+    }
+    if (given >= 0) {
+      buf_printf(b, " _t%d = _t%d;", aj, th[given]);
+    } else {
+      char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", pn);
+      int i = comp_member_index(sc, ivn);
+      if (i < 0 && default_refs_earlier_param(c, m))
+        unsupported_feature(c, id, "Data#with on a Data whose initialize has a keyword default that reads another parameter");
+      if (i >= 0) {
         buf_printf(b, " _t%d = ", aj);
-        if (pt == TY_POLY) buf_puts(b, vn);
-        else if (pt_o) buf_printf(b, "%s(%s)", oint_unbox(pt), vn);
-        else emit_unbox_text_h(c, pt, pt_h, vn, b);
+        emit_with_member_arg(c, sc, i, t, m, j, b);
         buf_puts(b, ";");
-      }
-      else if (given >= 0) {
+      } else {
+        const char *sv_cs = g_ctor_self, *sv_csd = g_ctor_self_deref;
         Buf dpre = {0}, dval = {0};
         Buf *sv_pre = g_pre;
+        if (alloc) { g_ctor_self = self; g_ctor_self_deref = "->"; }
         g_pre = &dpre;
-        emit_arg_or_default(c, m, j, nt_ref(nt, els[given], "value"), &dval);
+        emit_arg_or_default(c, m, j, -1, &dval);
         g_pre = sv_pre;
+        g_ctor_self = sv_cs; g_ctor_self_deref = sv_csd;
         if (dpre.len) { buf_puts(b, " "); buf_puts(b, dpre.p); }
-        buf_printf(b, " _t%d = %s;", aj, dval.p ? dval.p : res_zero(c, pt, pt_o));
+        buf_printf(b, " _t%d = %s;", aj, dval.p ? dval.p : (pt_h ? "NULL" : res_zero(c, pt, pt_o)));
         free(dpre.p); free(dval.p);
       }
-      else {
-        char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", pn);
-        int i = comp_member_index(sc, ivn);
-        if (i < 0 && default_refs_earlier_param(c, m))
-          unsupported_feature(c, id, "Data#with on a Data whose initialize has a keyword default that reads another parameter");
-        if (i >= 0) {
-          buf_printf(b, " _t%d = ", aj);
-          emit_with_member_arg(c, sc, i, t, m, j, b);
-          buf_puts(b, ";");
-        } else {
-          const char *sv_cs = g_ctor_self, *sv_csd = g_ctor_self_deref;
-          Buf dpre = {0}, dval = {0};
-          Buf *sv_pre = g_pre;
-          if (alloc) { g_ctor_self = self; g_ctor_self_deref = "->"; }
-          g_pre = &dpre;
-          emit_arg_or_default(c, m, j, -1, &dval);
-          g_pre = sv_pre;
-          g_ctor_self = sv_cs; g_ctor_self_deref = sv_csd;
-          if (dpre.len) { buf_puts(b, " "); buf_puts(b, dpre.p); }
-          buf_printf(b, " _t%d = %s;", aj, dval.p ? dval.p : res_zero(c, pt, pt_o));
-          free(dpre.p); free(dval.p);
-        }
-      }
-      while (opened--) buf_puts(b, " } }");
     }
+    while (opened--) buf_puts(b, " } }");
   }
   if (alloc) buf_printf(b, " %s(%s", mc_method(c, m), self);
   else buf_printf(b, " sp_%s *_t%d = sp_%s_new(", sc->c_name, tn, sc->c_name);
@@ -12133,6 +12155,7 @@ static void emit_data_with_init(Compiler *c, int id, int recv, ClassInfo *sc, in
   }
   free(atmp);
   free(agiven);
+  free(eparam);
   free(th);
   free(self);
   if (alloc) buf_printf(b, "%s); sp_gc_freeze(_t%d);",

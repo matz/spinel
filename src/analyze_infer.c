@@ -3130,12 +3130,64 @@ int ostruct_keeps_method(const char *n) {
    a class it leaves out answers no call and its returns must not widen one
    (a Float `length` in a class nothing builds boxed every `poly.length` in
    the program). A module is outside the census: nothing constructs one,
-   and its methods answer through the classes that include it, so it keeps
-   its place in the union as before. */
-static int an_poly_class_live(Compiler *c, int k) {
+   so it can answer an instance call only when mixed into (included or
+   prepended by, directly or transitively) some live class or core module,
+   matching codegen's an_class_can_be_reached / user_defines_or_reads. */
+static int an_poly_class_live_base(Compiler *c, int k) {
   return c->classes[k].ctor_reachable ||
          (c->classes[k].core_slot >= 0 && builtin_class_id(c->classes[k].name) != 0) ||
-         class_is_prim_reopen(c, k) || comp_class_is_module(c, &c->classes[k]);
+         class_is_prim_reopen(c, k);
+}
+static int an_poly_mod_live(Compiler *c, int k) {
+  static const Compiler *pml_c;
+  static int pml_n = -1;
+  static unsigned pml_igen, pml_sgen, pml_mgen, pml_six;
+  static unsigned char *pml_live;
+  if (k < 0 || k >= c->nclasses) return 0;
+  unsigned igen = comp_instantiated_gen, sgen = comp_class_shape_gen();
+  unsigned mgen = c->mixin_gen, six = comp_scope_index_gen();
+  if (pml_c != c || pml_n != c->nclasses || pml_igen != igen || pml_sgen != sgen ||
+      pml_mgen != mgen || pml_six != six) {
+    int nc = c->nclasses ? c->nclasses : 1;
+    free(pml_live);
+    pml_live = sp_xcalloc((size_t)nc, 1);
+    int *work = sp_xmalloc(sizeof(int) * (size_t)nc);
+    int top = 0;
+    for (int j = 0; j < c->nclasses; j++) {
+      if (!an_poly_class_live_base(c, j)) continue;
+      for (int p = j, h = 0; p >= 0 && p < c->nclasses && h <= c->nclasses; p = c->classes[p].parent, h++) {
+        const ClassInfo *pi = &c->classes[p];
+        for (int i = 0; i < pi->nincluded_mods; i++) {
+          int m = pi->included_mods[i];
+          if (m >= 0 && m < c->nclasses && !pml_live[m]) { pml_live[m] = 1; work[top++] = m; }
+        }
+        for (int i = 0; i < pi->nprepended_mods; i++) {
+          int m = pi->prepended_mods[i];
+          if (m >= 0 && m < c->nclasses && !pml_live[m]) { pml_live[m] = 1; work[top++] = m; }
+        }
+      }
+    }
+    while (top > 0) {
+      int cur = work[--top];
+      const ClassInfo *mi = &c->classes[cur];
+      for (int i = 0; i < mi->nincluded_mods; i++) {
+        int m = mi->included_mods[i];
+        if (m >= 0 && m < c->nclasses && !pml_live[m]) { pml_live[m] = 1; work[top++] = m; }
+      }
+      for (int i = 0; i < mi->nprepended_mods; i++) {
+        int m = mi->prepended_mods[i];
+        if (m >= 0 && m < c->nclasses && !pml_live[m]) { pml_live[m] = 1; work[top++] = m; }
+      }
+    }
+    free(work);
+    pml_c = c; pml_n = c->nclasses; pml_igen = igen; pml_sgen = sgen;
+    pml_mgen = mgen; pml_six = six;
+  }
+  return pml_live[k];
+}
+static int an_poly_class_live(Compiler *c, int k) {
+  return an_poly_class_live_base(c, k) ||
+         (comp_class_is_module(c, &c->classes[k]) && an_poly_mod_live(c, k));
 }
 /* See analyze_internal.h. */
 int an_class_live(Compiler *c, int k) {

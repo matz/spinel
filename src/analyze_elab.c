@@ -2856,6 +2856,45 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
   }
   return LR_UNKNOWN_CLASS;
 }
+/* `Recv.__send__(:__spinel_cg_Name)`, or the private-constant twin
+   `__spinel_cgp_`: the marker scg (static const_get) leaves for a literal
+   `const_get(:Name)` or `self::Name`. A mixin lifecycle hook spliced into its
+   includer carries it with Recv resolved to the includer -- a now-concrete
+   constant -- so resolve the module it reads exactly as `Recv::Name` would,
+   the nested name picked by that concrete receiver. The marker is internal and
+   names no constant the program wrote. */
+static int lr_scg_const_arg(Compiler *c, int node, int *core) {
+  const NodeTable *nt = c->nt;
+  if (core) *core = -1;
+  if (node < 0 || nt_kind(nt, node) != NK_CallNode) return LR_UNKNOWN_CLASS;
+  const char *cn = nt_str(nt, node, "name");
+  if (!cn || !sp_streq(cn, "__send__")) return LR_UNKNOWN_CLASS;
+  int rcv = nt_ref(nt, node, "receiver");
+  if (rcv < 0 || !nt_is_const_ref_kind(nt_kind(nt, rcv))) return LR_UNKNOWN_CLASS;
+  int sc; const int *sv = nt_call_args(nt, node, &sc);
+  if (sc != 1 || nt_kind(nt, sv[0]) != NK_SymbolNode) return LR_UNKNOWN_CLASS;
+  const char *sym = nt_str(nt, sv[0], "value");
+  const char *name = !sym ? NULL
+                   : !strncmp(sym, "__spinel_cg_", 12) ? sym + 12
+                   : !strncmp(sym, "__spinel_cgp_", 13) ? sym + 13 : NULL;
+  if (!name || !*name) return LR_UNKNOWN_CLASS;
+  int pc = lr_class_ref_at(c, rcv, NULL);
+  if (pc < LR_MAIN) return LR_UNKNOWN_CLASS;
+  const LrDef *d = NULL;
+  LoadPoint p = elab_point_of(c, lr_anchor(c, node));
+  if (lr_const_in(c, pc, name, p, p.region < 0, pc == LR_MAIN, &d, 0, LR_KEY_CONST) == ELAB_YES)
+    return lr_class_of(c, d, core);
+  return LR_UNKNOWN_CLASS;
+}
+/* lr_class_ref_at for a mixin argument: the plain reference, or the scg
+   const_get marker a spliced hook leaves (lr_scg_const_arg) when that is
+   unknown. Leaves LR_LATER and the other special codes untouched. */
+static int lr_mix_arg_ref(Compiler *c, int node, int *core) {
+  int m = lr_class_ref_at(c, node, core);
+  if (m != LR_UNKNOWN_CLASS) return m;
+  int s = lr_scg_const_arg(c, node, core);
+  return s >= 0 ? s : m;
+}
 /* Asked once the record is made, outside the call plan's frame: answered
    in a frame of its own (elab_plan_enter), so that a pass that moved or
    appended the node since gets the answer at its source position, and the
@@ -7550,7 +7589,7 @@ static int lr_remove_shadowed(Compiler *c, int node, const char *nm, int cls, in
 static int lr_mix_names_class(Compiler *c, const int *av, int ac) {
   const NodeTable *nt = c->nt;
   for (int i = 0; i < ac; i++) {
-    int m = lr_class_ref_at(c, av[i], NULL);
+    int m = lr_mix_arg_ref(c, av[i], NULL);
     if (m >= 0 && m < c->nclasses) { if (!comp_class_is_module(c, &c->classes[m])) return 1; continue; }
     const char *nm = nt_kind(nt, av[i]) == NK_ConstantReadNode ? nt_str(nt, av[i], "name") : NULL;
     if (nm && m == LR_UNKNOWN_CLASS && is_builtin_class_name(nm) && !is_builtin_module_name(nm)) return 1;
@@ -7870,7 +7909,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
         if (!nested && !may && fs == LR_FS_NONE && !lr_autoload_defines_name(x->c, recv, nm)) {
           for (int j = 0; j < ac; j++) {
             int i = ac - 1 - j;
-            int m = lr_class_ref_at(x->c, av[i], NULL);
+            int m = lr_mix_arg_ref(x->c, av[i], NULL);
             if (m >= 0 && comp_class_is_module(x->c, &x->c->classes[m]))
               lr_mix_event(x, LR_UNKNOWN_CLASS, node, av[i], m, lr_mix_kind(nt, node, nm, 0));
           }
@@ -7917,7 +7956,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
      record cannot list, which the queries of a module's `super` take as not known */
   if (mix && cls < LR_MAIN)
     for (int i = 0; i < ac; i++) {
-      int m = lr_class_ref_at(x->c, av[i], NULL);
+      int m = lr_mix_arg_ref(x->c, av[i], NULL);
       LrClass *mk = m >= LR_MAIN ? lr_class(x->r, m) : NULL;
       if (mk) mk->unheld = 1;
     }
@@ -8027,7 +8066,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
          the module as a mixin) */
       int mod = nt_kind(nt, av[i]) == NK_SelfNode && self && !sg && cls == fc && fs == LR_FS_NONE &&
                 fnode >= 0 && class_def_is_module(nt, fnode) && is_extend_name(nm)
-                ? cls : lr_class_ref_at(x->c, av[i], NULL);
+                ? cls : lr_mix_arg_ref(x->c, av[i], NULL);
       /* a class among the arguments: TypeError where the statement runs
          (codegen reads the mark), and no mixin, not of the modules beside it */
       if (lr_mix_names_class(x->c, av, ac)) { foreign_all = 0; nt_node_set_int((NodeTable *)nt, node, "mixin_class_arg", 1); continue; }
@@ -8037,7 +8076,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
          so it is no mixin and defines nothing (codegen reads the mark) */
       int fail = -1, later = 0;
       for (int q = 0; q < ac && fail < 0; q++)
-        if (q == i ? mod < 0 : lr_class_ref_at(x->c, av[q], NULL) < 0) {
+        if (q == i ? mod < 0 : lr_mix_arg_ref(x->c, av[q], NULL) < 0) {
           if (q != i || mod != LR_LATER) fail = lr_const_path_fails(x->c, av[q]);
           /* (a statement written in the body the walk is in: one the
              walk made of a hook's body, on the class the hook was given,

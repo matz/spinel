@@ -883,8 +883,8 @@ no_gsub_enum:
               }
               else if (a0 == TY_NIL) {
                 /* nil is the one non-String `re =~ x` accepts: it answers nil
-                   rather than raising (#3633) */
-                buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), sp_box_nil())");
+                   rather than raising (#3633), and clears $~ as a miss does */
+                buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), sp_re_clear_last_match(), sp_box_nil())");
               }
               else {
                 /* a boxed operand, a Symbol, an object (#to_str), or a
@@ -904,7 +904,7 @@ no_gsub_enum:
                 buf_printf(b, "(sp_re_match(%s, ", rp.p); emit_expr(c, argv[0], b); buf_puts(b, ") < 0)");
               }
               else if (a0 == TY_NIL) {
-                buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), (sp_bool)1)");
+                buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), sp_re_clear_last_match(), (sp_bool)1)");
               }
               else {
                 /* a nil subject (NULL) does not match: true */

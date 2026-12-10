@@ -1218,6 +1218,7 @@ int cplan_has_targets(Compiler *c, int call);
    does not name, and CRuby's binding raises `unknown keyword` before its body runs: the call evaluates what BNF_EMPTY's
    does, then raises (rmi: that forward's scope). */
 enum { BNF_NONE, BNF_OWN, BNF_EMPTY, BNF_REFUSE, BNF_FILL, BNF_RAISE };
+int cplan_new_class(Compiler *c, int id, int *own);
 int cplan_builtin_new_form(Compiler *c, int id);
 /* ...and for BNF_FILL, BNF_EMPTY and BNF_RAISE those defaults, in the order CRuby runs them: parameter
    pi[k] of method scope mi[k], each the next positional argument. kwat: where a

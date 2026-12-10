@@ -3689,11 +3689,17 @@ int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b) {
       return 1;
     }
     if (an == 1 && nt_kind(nt, av[0]) == NK_KeywordHashNode) {
-      /* `capacity:` sizes nothing here, but its value is still evaluated */
+      /* `capacity:` sizes nothing here, but its value is still evaluated;
+         any other keyword or `**` falls through to emit_hash_new_arg_guard. */
       int en = 0; const int *el = nt_arr(nt, av[0], "elements", &en);
+      for (int i = 0; i < en; i++) {
+        int ek = nt_kind(nt, el[i]) == NK_AssocNode ? nt_ref(nt, el[i], "key") : -1;
+        const char *kn = ek >= 0 && nt_kind(nt, ek) == NK_SymbolNode ? nt_str(nt, ek, "value") : NULL;
+        if (!kn || !sp_streq(kn, "capacity")) return 0;
+      }
       buf_puts(b, "(");
       for (int i = 0; i < en; i++) {
-        int ev = nt_kind(nt, el[i]) == NK_AssocNode ? nt_ref(nt, el[i], "value") : el[i];
+        int ev = nt_ref(nt, el[i], "value");
         buf_puts(b, "(void)("); emit_expr_for_effect(c, ev, b); buf_puts(b, "), ");
       }
       buf_printf(b, "sp_%sHash_new())", hcn);

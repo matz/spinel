@@ -5392,7 +5392,7 @@ void new_inits_free(Compiler *c) {
    receiver may hold at run time; NEW_ANY_EXC, of any exception class. */
 struct NewSite { int id, ci, own; };
 enum { NEW_ANY = -1, NEW_ANY_EXC = -2 };
-static int cplan_new_class(Compiler *c, int id, int *own);
+int cplan_new_class(Compiler *c, int id, int *own);
 static int ct_raise_class(Compiler *c, int id, int *val);
 /* The census of the program's construction sites, beside compute_instantiated's
    walk: each `new` the builtin Class#new may answer (the class
@@ -13548,7 +13548,7 @@ CallPlan cplan_user_fresh(Compiler *c, int id) {
    `self.new` in a class method, `self.class.new` in an instance method).
    *own is set for the last kind, which a subclass receiving the method
    builds its own of. */
-static int cplan_new_class(Compiler *c, int id, int *own) {
+int cplan_new_class(Compiler *c, int id, int *own) {
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, id, "receiver");
   NodeKind k = r >= 0 ? nt_kind(nt, r) : NK_NONE;
@@ -15565,7 +15565,7 @@ static int ct_builtin_new_form(Compiler *c, int id, NewFills *f) {
   f->n = f->nk = f->rlate = 0, f->kwat = f->rmi = -1;
   /* (the empty value desugar_builtin_new_init_args builds once it has run the arguments is the builtin's own `new`) */
   if (id < 0 || id >= c->node_cap || nt_kind(c->nt, id) != NK_CallNode || !is_new_name(nt_str(c->nt, id, "name")) ||
-      cplan_builtin_call(c, id)) return BNF_NONE;
+      cplan_builtin_call(c, id) || nt_int(c->nt, id, "bcv_kept", 0)) return BNF_NONE;
   ci = cplan_new_class(c, id, &own);
   /* (a builtin exception's `new` runs the program's initialize itself: its emitter calls it; a program's `self.new` the call runs
      answers it, and calls initialize only where it says so) */

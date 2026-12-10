@@ -15252,12 +15252,265 @@ static int bni_unknown_keys(Compiler *c, int id, int rmi) {
    the keys it does not name after the held operands and ahead of the defaults (bni_unknown_keys), or for a BNF_EMPTY
    after them where the forwards ahead of that one fill each with an effect (NewFills.rlate). The call left is the builtin's own
    (nt_mark_builtin_call), which the plan does not answer again. */
+/* Builtin classes whose instances are heap-mutable in place by a lowered
+   prepended `initialize` (`replace` / `clear` / `default=` / `__sp_time_set`),
+   so `B.new(*args, &blk)` can allocate an empty instance and run the
+   program's `initialize` chain on it. */
+static int builtin_init_mutable(const char *name) {
+  return name && (sp_streq(name, "Array") || sp_streq(name, "Hash") ||
+                  sp_streq(name, "String") || sp_streq(name, "Time"));
+}
+
+/* Does `node` (within a prepended Time#initialize body) contain a `return`
+   outside nested scopes/lambdas that could exit before `super` runs? */
+static int bni_has_return(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_scope_owner_kind(k) || k == NK_LambdaNode) return 0;
+  if (k == NK_ReturnNode) return 1;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); )
+      if (bni_has_return(nt, _ch)) return 1; }
+  return 0;
+}
+
+/* Does `node` read/escape `self` (via `self`, an ivar, or an implicit-self
+   bare call) before `Time#initialize` has initialized it? */
+static int bni_touches_self(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_scope_owner_kind(k)) return 0;
+  if (k == NK_SelfNode || k == NK_InstanceVariableReadNode ||
+      k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
+      k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableOperatorWriteNode ||
+      k == NK_InstanceVariableTargetNode ||
+      (k == NK_CallNode && nt_ref(nt, node, "receiver") < 0))
+    return 1;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); )
+      if (bni_touches_self(nt, _ch)) return 1; }
+  return 0;
+}
+
+/* Does a literal block's body contain a `break` that targets that block
+   (not an inner loop, block, lambda, or scope owner)? */
+static int bni_block_has_break(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_scope_owner_kind(k) || k == NK_BlockNode || k == NK_LambdaNode ||
+      k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode)
+    return 0;
+  if (k == NK_BreakNode) return 1;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); )
+      if (bni_block_has_break(nt, _ch)) return 1; }
+  return 0;
+}
+
+/* Does `node` unconditionally reach `self.__sp_time_set(...)` (the lowered
+   builtin Time#initialize super) or a `super` into the next prepended
+   initialize, with no early `return` or `self` access ahead of it (or in
+   its arguments)? */
+static int bni_stmt_inits_time(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_SuperNode || k == NK_ForwardingSuperNode) {
+    int a = nt_ref(nt, node, "arguments"), b = nt_ref(nt, node, "block");
+    return !bni_has_return(nt, a) && !bni_has_return(nt, b) &&
+           !bni_touches_self(nt, a) && !bni_touches_self(nt, b);
+  }
+  if (k == NK_CallNode) {
+    int r = nt_ref(nt, node, "receiver");
+    const char *nm = nt_str(nt, node, "name");
+    if (r >= 0 && nt_kind(nt, r) == NK_SelfNode && nm && sp_streq(nm, "__sp_time_set")) {
+      int a = nt_ref(nt, node, "arguments"), b = nt_ref(nt, node, "block");
+      return !bni_has_return(nt, a) && !bni_has_return(nt, b) &&
+             !bni_touches_self(nt, a) && !bni_touches_self(nt, b);
+    }
+    return 0;
+  }
+  if (k == NK_ParenthesesNode) return bni_stmt_inits_time(nt, nt_ref(nt, node, "body"));
+  if (k == NK_BeginNode)
+    return nt_ref(nt, node, "rescue_clause") < 0 && bni_stmt_inits_time(nt, nt_ref(nt, node, "statements"));
+  if (k == NK_StatementsNode) {
+    int n = 0;
+    const int *v = nt_arr(nt, node, "body", &n);
+    for (int i = 0; i < n; i++) {
+      if (bni_stmt_inits_time(nt, v[i])) return 1;
+      if (bni_has_return(nt, v[i]) || bni_touches_self(nt, v[i])) return 0;
+    }
+  }
+  return 0;
+}
+
+/* Does any optional or keyword parameter default in `pn` read `self` or
+   return before `super` runs in a prepended `Time#initialize`? */
+static int bni_params_touch_self(const NodeTable *nt, int pn) {
+  if (pn < 0) return 0;
+  int on = 0, kn = 0;
+  const int *ov = nt_arr(nt, pn, "optionals", &on);
+  for (int i = 0; ov && i < on; i++) {
+    int v = nt_ref(nt, ov[i], "value");
+    if (bni_touches_self(nt, v) || bni_has_return(nt, v)) return 1;
+  }
+  const int *kv = nt_arr(nt, pn, "keywords", &kn);
+  for (int i = 0; kv && i < kn; i++) {
+    int v = nt_ref(nt, kv[i], "value");
+    if (bni_touches_self(nt, v) || bni_has_return(nt, v)) return 1;
+  }
+  return 0;
+}
+
+/* `Time.allocate` is uninitialized in CRuby (raising TypeError on use), so
+   lowering `Time.new` via `Time.at(0)` + `initialize` is sound only when
+   every `initialize` on Time is a prepended copy that unconditionally calls
+   `super` into Time#initialize before touching `self` or returning normally. */
+static int bni_time_inits_call_super(Compiler *c, int ci) {
+  int found = 0;
+  for (int si = 0; si < c->nscopes; si++) {
+    const Scope *sc = &c->scopes[si];
+    if (sc->class_id != ci || sc->is_cmethod || sc->entry == ENTRY_TABLE) continue;
+    const char *un = comp_scope_user_name(sc);
+    if (!un || !is_initialize_name(un)) continue;
+    if (!sc->is_prepend_copy || sc->def_node < 0) return 0;
+    if (bni_params_touch_self(c->nt, nt_ref(c->nt, sc->def_node, "parameters"))) return 0;
+    if (!bni_stmt_inits_time(c->nt, nt_ref(c->nt, sc->def_node, "body"))) return 0;
+    found = 1;
+  }
+  return found;
+}
+
+/* Is local variable `vn` unconditionally written before `id` in the same scope
+   (dominating `id` via an earlier sibling statement in an enclosing
+   StatementsNode, without crossing a rescue/ensure boundary)? */
+static int bni_local_definitely_bound(const NodeTable *nt, const int *par, int id, const char *vn) {
+  if (!vn || !par) return 0;
+  int cur = id;
+  for (int d = 0; cur >= 0 && par[cur] >= 0 && d < 256; d++) {
+    int p = par[cur];
+    NodeKind pk = nt_kind(nt, p);
+    if (nt_is_scope_owner_kind(pk) || pk == NK_BlockNode || pk == NK_LambdaNode) break;
+    if (pk == NK_StatementsNode) {
+      int bn = 0;
+      const int *bb = nt_arr(nt, p, "body", &bn);
+      for (int i = 0; bb && i < bn && bb[i] != cur; i++) {
+        if (nt_kind(nt, bb[i]) == NK_LocalVariableWriteNode) {
+          const char *wn = nt_str(nt, bb[i], "name");
+          if (wn && sp_streq(wn, vn)) return 1;
+        }
+      }
+    }
+    cur = p;
+  }
+  return 0;
+}
+
+/* Does builtin class `ci` have a `super_behind` stand-in for `initialize`
+   (a conditional prepend with no reopened `def initialize` behind it, whose
+   stand-in targets BasicObject#initialize instead of the builtin's)? */
+static int bni_has_init_super_behind(Compiler *c, int ci) {
+  for (int si = 0; si < c->nscopes; si++) {
+    const Scope *sc = &c->scopes[si];
+    if (sc->class_id != ci || sc->is_cmethod || !sc->super_behind) continue;
+    const char *un = comp_scope_user_name(sc);
+    if (un && is_initialize_name(un)) return 1;
+  }
+  return 0;
+}
+
+/* Lower a refused builtin `B.new(*args, &blk)` on a heap-mutable builtin
+   (Array, Hash, String, Time) to `(__bni = <alloc>; __bni.initialize(*args, &blk); __bni)`
+   so non-trivial prepended or reopened `initialize` chains (effects, multi-layer
+   keyword checks, guarded prepends, dropped keywords, kwsplat-as-positional)
+   run directly through the normal method call & version-cell dispatch. */
+static int bni_lower_alloc_init(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int own = 0, ci = cplan_new_class(c, id, &own);
+  if (ci < 0 || own) return 0;
+  const char *cn = c->classes[ci].name;
+  if (!builtin_init_mutable(cn)) return 0;
+  /* A conditional prepend with no reopened `def initialize` behind it builds
+     a BasicObject stand-in that cannot initialize the builtin when skipped. */
+  if (bni_has_init_super_behind(c, ci)) return 0;
+  /* String.new with a `**h` skips initialize iff h is non-empty (BC_KEYWORDS_NEW_OWN). */
+  int args = nt_ref(nt, id, "arguments"), an = 0;
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  if (builtin_keywords_new_own(cn) && nt_argv_kwh(nt, av, an) >= 0) return 0;
+  /* A literal block with `break val` would only break out of `__bni.initialize`
+     and discard `val` when `seq` returns `__bni`. */
+  int blk = nt_ref(nt, id, "block");
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && bni_block_has_break(nt, nt_ref(nt, blk, "body")))
+    return 0;
+  if (sp_streq(cn, "Time") && !bni_time_inits_call_super(c, ci)) return 0;
+  int *par = du_parent_map(nt);
+  if (!par || par[id] < 0) { free(par); return 0; }
+  int recv = nt_ref(nt, id, "receiver");
+  NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
+  if (rk != NK_ConstantReadNode && rk != NK_ConstantPathNode && rk != NK_SelfNode) {
+    if (rk != NK_LocalVariableReadNode || !bni_local_definitely_bound(nt, par, id, nt_str(nt, recv, "name"))) {
+      free(par);
+      return 0;
+    }
+  }
+  int par_id = par[id];
+  free(par);
+  Scope *sc = comp_scope_of(c, id);
+  if (!sc) return 0;
+  int eval_recv = recv >= 0 && subtree_has_side_effect(c, recv);
+  int base = nt->count;
+  char vn[128];
+  snprintf(vn, sizeof vn, "__bni%s", comp_node_tag(c, id));
+  scope_local_intern(sc, vn);
+  int seq_stmts[4], ns = 0;
+  if (eval_recv) seq_stmts[ns++] = recv;
+  int cread = ast_const_read(nt, cn);
+  int alloc = -1;
+  if (sp_streq(cn, "Time")) {
+    int zero = nt_new_node(nt, "IntegerNode");
+    nt_node_set_int(nt, zero, "value", 0);
+    alloc = ast_call(nt, cread, "at", ast_args(nt, &zero, 1));
+  }
+  else alloc = ast_call(nt, cread, "new", -1);
+  nt_node_set_ref(nt, alloc, "block", -1);
+  nt_mark_builtin_call(nt, alloc);
+  int wr = kwb_lv(nt, sc, vn, alloc);
+  int r1 = kwb_lv(nt, sc, vn, -1);
+  int r2 = kwb_lv(nt, sc, vn, -1);
+  int ic = nt_new_node(nt, "CallNode");
+  nt_node_set_str(nt, ic, "name", "initialize");
+  nt_node_set_ref(nt, ic, "receiver", r1);
+  /* Move existing args/blk subtrees directly (never clone) so nested scopes
+     (lambdas/blocks) keep their nscope/def_node and original line numbers. */
+  nt_node_set_ref(nt, ic, "arguments", args);
+  nt_node_set_ref(nt, ic, "block", blk);
+  nt_set_ignore_visibility(nt, ic, 1);
+  seq_stmts[ns++] = wr;
+  seq_stmts[ns++] = ic;
+  seq_stmts[ns++] = r2;
+  int stmts = nt_new_node(nt, "StatementsNode"), seq = nt_new_node(nt, "ParenthesesNode");
+  nt_node_set_arr(nt, stmts, "body", seq_stmts, ns);
+  nt_node_set_ref(nt, seq, "body", stmts);
+  for (int n = base; n < nt->count; n++) nt_copy_loc(nt, n, id);
+  /* Detach moved children from `id` and mark it builtin_only so later fixpoint
+     rounds skip it immediately. */
+  nt_node_set_ref(nt, id, "receiver", -1);
+  nt_node_set_ref(nt, id, "arguments", -1);
+  nt_node_set_ref(nt, id, "block", -1);
+  nt_mark_builtin_call(nt, id);
+  comp_stamp_nodes_from(c, base, id);
+  /* Pin `cread` to the builtin class `ci` so a nested `Box::Array` cannot shadow it. */
+  comp_node_set_class(c, cread, ci);
+  nt_replace_child(nt, par_id, id, seq);
+  return 1;
+}
+
 static int desugar_builtin_new_init_args(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
     if (nt_kind(nt, id) != NK_CallNode || id >= c->node_cap) continue;
     int form = cplan_builtin_new_form(c, id);
+    if (form == BNF_REFUSE) {
+      if (bni_lower_alloc_init(c, id)) changed = 1;
+      continue;
+    }
     NewFills fl = { .n = 0, .kwat = -1, .rmi = -1, .rlate = 0 };
     if (form == BNF_FILL || form == BNF_EMPTY || form == BNF_RAISE) cplan_builtin_new_fills(c, id, &fl);
     if (form != BNF_FILL && form != BNF_RAISE &&
@@ -41724,6 +41977,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     nt_node_set_int(nt, arm, "sdl_raise", 1);
     nt_node_set_int(nt, given_n, "sdl_given", 1);
   }
+  int is_bcall = cplan_builtin_call(c, id);
   if (variadic == 2) {
     /* any other count keeps the splat call (see splat_builtin_range) */
     int args[32];
@@ -41747,6 +42001,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     if (nt_str(nt, id, "vis_enforce")) nt_node_set_str(nt, arm, "vis_enforce", "1");
     if (nt_int(nt, id, "dyn_arm", 0) && nt_self_receiver_made(nt, id)) nt_node_set_int(nt, arm, "self_made", 1);   /* (a runtime-name send's arm on the self a receiverless send was given) */
     nt_node_set_int(nt, arm, "dyn_arm", nt_int(nt, id, "dyn_arm", 0));
+    if (is_bcall) nt_mark_builtin_call(nt, arm);
     nt_node_set_ref(nt, arm, "receiver", spl_recv_clone(c, nt, recv, frecv));
     nt_node_set_ref(nt, arm, "arguments", an);
     nt_node_set_ref(nt, arm, "block", odyn ? (bxh >= 0 ? nt_clone_subtree(nt, blk) : blk) : -1);
@@ -41780,6 +42035,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     if (nt_str(nt, id, "vis_enforce")) nt_node_set_str(nt, cl, "vis_enforce", "1");
     if (nt_int(nt, id, "dyn_arm", 0) && nt_self_receiver_made(nt, id)) nt_node_set_int(nt, cl, "self_made", 1);
     nt_node_set_int(nt, cl, "dyn_arm", nt_int(nt, id, "dyn_arm", 0));
+    if (is_bcall) nt_mark_builtin_call(nt, cl);
     /* a version pin the call carries binds each arm, not the dispatch's
        placeholder: pinned to its def, the rewritten call would resolve the
        `itself` readback to that def and emit it with no arguments (the
@@ -41823,6 +42079,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
       if (nt_str(nt, id, "send_blind")) nt_node_set_str(nt, bare, "send_blind", "1");
       if (nt_str(nt, id, "vis_enforce")) nt_node_set_str(nt, bare, "vis_enforce", "1");
       if (nt_int(nt, id, "dyn_arm", 0) && nt_self_receiver_made(nt, id)) nt_node_set_int(nt, bare, "self_made", 1);
+      if (is_bcall) nt_mark_builtin_call(nt, bare);
       if (cplan_pin_scope(c, id) >= 0) cplan_ver_pin(c, bare, cplan_pin_scope(c, id));
       nt_node_set_ref(nt, bare, "receiver", spl_recv_clone(c, nt, recv, frecv));
       nt_node_set_ref(nt, bare, "arguments", -1);
@@ -44938,7 +45195,11 @@ static int arysub_builtin_call(Compiler *c, int at, const char *bn, const char *
   int k = arysub_node(c, "ConstantReadNode", at);
   if (k < 0) return -1;
   nt_node_set_str((NodeTable *)c->nt, k, "name", bn);
-  return arysub_new_call(c, at, k, name, args, blk);
+  int core = builtin_core_class_slot(bn);
+  if (core >= 0) comp_node_set_class(c, k, comp_class_ref_from_core(c, core));
+  int call = arysub_new_call(c, at, k, name, args, blk);
+  if (call >= 0) nt_mark_builtin_call((NodeTable *)c->nt, call);
+  return call;
 }
 
 /* A read of the local `nm` for node `at`. */
@@ -45066,7 +45327,9 @@ static int hash_super_drop_capacity(Compiler *c, int at, int args, int *an, int 
 }
 static void arysub_super_into(Compiler *c, int at, int n, const char *mname, int init, int args, int blk, int kfn) {
   Scope *s = comp_scope_of(c, at);
-  const char *bn = s ? core_class_name(comp_arysub_builtin(c, s->class_id)) : "Array";
+  const char *bn = s && s->class_id >= 0 && is_builtin_reopen(c->classes[s->class_id].name)
+                   ? c->classes[s->class_id].name
+                   : s ? core_class_name(comp_arysub_builtin(c, s->class_id)) : "Array";
   int an = 0;
   if (args >= 0) nt_arr(c->nt, args, "arguments", &an);
   int self = arysub_node(c, "SelfNode", at);
@@ -45096,15 +45359,55 @@ static void arysub_super_into(Compiler *c, int at, int n, const char *mname, int
      of `Hash.new(args) { blk }`, which runs it. One argument that is a
      splat (`super(*args)`, the bare super of an initialize(*args)) is the
      same: it may spread to none or several, which Hash.new takes. */
-  else if (cap_kept || (init == 1 && sp_streq(bn, "Hash") && an == 1 &&
-                        nt_kind(c->nt, nt_arr(c->nt, args, "arguments", &an)[0]) == NK_SplatNode)) {
+  else if (cap_kept || (init == 1 && sp_streq(bn, "Hash") &&
+                        (an > 1 || (an == 1 && (nt_kind(c->nt, nt_arr(c->nt, args, "arguments", &an)[0]) == NK_SplatNode ||
+                                                nt_kind(c->nt, nt_arr(c->nt, args, "arguments", &an)[0]) == NK_KeywordHashNode ||
+                                                blk >= 0))))) {
     /* (an argument list of its own: the capacity desugar edits it in place,
        and the arm with the forwarded block and the one without share args) */
-    int keep[64];
+    int *keep = sp_xmalloc(sizeof(int) * (size_t)an);
     memcpy(keep, nt_arr(c->nt, args, "arguments", &an), sizeof(int) * (size_t)an);
     int made = arysub_builtin_call(c, at, bn, "new", arysub_args(c, at, keep, an), blk);
+    free(keep);
+    if (made >= 0 && blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && s) {
+      /* A runtime `&pr` may be nil (leaving `default` set and `default_proc`
+         nil) or a Proc (setting `default_proc`): copy whichever `made` holds. */
+      NodeTable *wnt = (NodeTable *)c->nt;
+      char hnm[128];
+      snprintf(hnm, sizeof hnm, "__hsm%s_%d", comp_node_tag(c, at), n);
+      scope_local_intern(s, hnm);
+      int wr = arysub_node(c, "LocalVariableWriteNode", at);
+      nt_node_set_str(wnt, wr, "name", hnm); nt_node_set_int(wnt, wr, "depth", 0);
+      nt_node_set_ref(wnt, wr, "value", made);
+      int r0 = zsuper_read(c, at, hnm), r1 = zsuper_read(c, at, hnm), r2 = zsuper_read(c, at, hnm);
+      int s1 = arysub_node(c, "SelfNode", at), s2 = arysub_node(c, "SelfNode", at);
+      int g0 = arysub_new_call(c, at, r0, "default_proc", -1, -1);
+      int g1 = arysub_new_call(c, at, r1, "default_proc", -1, -1);
+      int g2 = arysub_new_call(c, at, r2, "default", -1, -1);
+      int c1 = arysub_new_call(c, at, s1, "default_proc=", arysub_args(c, at, &g1, 1), -1);
+      int c2 = arysub_new_call(c, at, s2, "default=", arysub_args(c, at, &g2, 1), -1);
+      nt_mark_builtin_call(wnt, g0); nt_mark_builtin_call(wnt, g1); nt_mark_builtin_call(wnt, g2);
+      nt_mark_builtin_call(wnt, c1); nt_mark_builtin_call(wnt, c2);
+      nt_set_ignore_visibility(wnt, c1, 1); nt_set_ignore_visibility(wnt, c2, 1);
+      int st1 = arysub_node(c, "StatementsNode", at), st2 = arysub_node(c, "StatementsNode", at);
+      int els = arysub_node(c, "ElseNode", at), ifn = arysub_node(c, "IfNode", at);
+      int top = arysub_node(c, "StatementsNode", at);
+      nt_node_set_arr(wnt, st1, "body", &c1, 1);
+      nt_node_set_arr(wnt, st2, "body", &c2, 1);
+      nt_node_set_ref(wnt, els, "statements", st2);
+      nt_node_set_ref(wnt, ifn, "predicate", g0);
+      nt_node_set_ref(wnt, ifn, "statements", st1);
+      nt_node_set_ref(wnt, ifn, "subsequent", els);
+      int seq[2] = { wr, ifn };
+      nt_node_set_arr(wnt, top, "body", seq, 2);
+      nt_node_reset_keep_loc(wnt, n, "ParenthesesNode");
+      nt_node_set_ref(wnt, n, "body", top);
+      free(mn);
+      return;
+    }
     const char *get = blk >= 0 ? "default_proc" : "default";
     int dv = made >= 0 ? arysub_new_call(c, at, made, get, -1, -1) : -1;
+    if (dv >= 0) nt_mark_builtin_call((NodeTable *)c->nt, dv);
     if (dv >= 0) arysub_set_call(c, n, self, blk >= 0 ? "default_proc=" : "default=", arysub_args(c, at, &dv, 1), -1);
     /* (Hash#initialize's setter, never a subclass's override) */
     if (dv >= 0) nt_mark_builtin_call((NodeTable *)c->nt, n);
@@ -45118,7 +45421,9 @@ static void arysub_super_into(Compiler *c, int at, int n, const char *mname, int
   else if (init == 1 && sp_streq(bn, "Hash") && an == 0) {
     int made = arysub_builtin_call(c, at, bn, "new", -1, blk);
     int dp = made >= 0 ? arysub_new_call(c, at, made, "default_proc", -1, -1) : -1;
-    if (dp >= 0) { arysub_set_call(c, n, self, "default_proc=", arysub_args(c, at, &dp, 1), -1); nt_mark_builtin_call((NodeTable *)c->nt, n); }
+    if (dp >= 0) nt_mark_builtin_call((NodeTable *)c->nt, dp);
+    if (dp >= 0) arysub_set_call(c, n, self, "default_proc=", arysub_args(c, at, &dp, 1), -1);
+    if (dp >= 0) nt_mark_builtin_call((NodeTable *)c->nt, n);
   }
   /* (the builtin's clear and replace, never the subclass's own: CRuby's
      initialize sets the value without calling them, so a String subclass's
@@ -45446,8 +45751,11 @@ static void lower_builtin_supers(Compiler *c) {
        super's keywords go to a builtin whose parameters (BAP) list one, else they would reach a method with
        none, where CRuby passes a Hash or nothing (the spread, which master refused for a bare super). The plan
        asked an Object method's of its own (cplan_object_args_spelled). */
+    const char *rname = st->class_id >= 0 ? c->classes[st->class_id].name : NULL;
+    int prep_init = path == BSP_PREPENDED && is_initialize_name(mname) && builtin_init_mutable(rname);
+    if (path == BSP_PREPENDED && is_initialize_name(mname) && !prep_init) continue;
     if (kfn && ((sh & (SAS_SPLAT | SAS_KW)) || cplan_def_forwards(c, s))) continue;
-    if ((sh & SAS_KW) && bare && !builtin_method_hands_keywords(sp.bowner, mname)) {
+    if (!prep_init && (sh & SAS_KW) && bare && !builtin_method_hands_keywords(sp.bowner, mname)) {
       assert(path != BSP_OBJECT);
       if (path == BSP_ARRAY)
         unsupported_feature(c, id, "a bare `super` from a method with keyword or `**` parameters into a builtin whose keyword "
@@ -45461,7 +45769,9 @@ static void lower_builtin_supers(Compiler *c) {
     /* (an Object method that reads no block is handed none: the block a bare super passes reaches no one, and
        passing it would make the method a yielding one, spliced at each call) */
     int pre = nt->count;
-    lower_super_call(c, id, s, mn, 0, args, blk, kfn, path == BSP_PREPENDED || (path == BSP_OBJECT && !object_method_reads_block(mn)));
+    int own_blk_only = prep_init ? (sp_streq(rname, "Time") || sp_streq(rname, "String"))
+                                 : (path == BSP_PREPENDED || (path == BSP_OBJECT && !object_method_reads_block(mn)));
+    lower_super_call(c, id, s, mn, prep_init ? 1 : 0, args, blk, kfn, own_blk_only);
     c->scopes[st->idx].super_lowered = 1;
     if (elems && nt_kind(nt, id) == NK_CallNode) {
       int toa = an_interpose_recv_call(c, id, "to_a", -1);

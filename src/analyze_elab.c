@@ -15057,8 +15057,13 @@ static void lr_rta(Compiler *c) {
   LoadRecord *r = c->lrec;
   int np;
   const int *par = elab_node_parents(c, &np);   /* (the map's own parents: in a frame, a node appended since stands where it was linked) */
-  LrRta t = { .c = c, .r = r, .n = c->nt->count < r->n ? c->nt->count : r->n, .allreg = r->nregion < 2 };
-  int n = t.n, ncl = c->nclasses + 1, nk = r->nst + 2 * n;   /* (a unit for each def, and for each exit handler's block: n + the block) */
+  int rn = c->nt->count < r->n ? c->nt->count : r->n;
+  /* In a plan frame, scan all nodes including ones appended since the copy
+     (e.g. `X.allocate` from rewrite_array_subclass_new) without reallocating
+     `r->plan_par`, which callers above lr_rta may still hold via `par`. */
+  int n = r->plan_depth ? c->nt->count : rn;
+  LrRta t = { .c = c, .r = r, .n = n, .allreg = r->nregion < 2 };
+  int ncl = c->nclasses + 1, nk = r->nst + 2 * n;   /* (a unit for each def, and for each exit handler's block: n + the block) */
   t.key = sp_xmalloc(sizeof(int) * (size_t)(7 * n + r->nst + 2 + r->nhist + ncl + r->nregion));
   t.hreach = sp_xcalloc((size_t)(2 * r->nhist + r->nnames + 3 * ncl + 2 * n + r->nregion) + 1, 1);
   t.ustart = t.key + n; t.ulist = t.ustart + nk + 2; t.stack = t.ulist + n; t.hq = t.stack + 2 * n; t.hnext = t.hq + n; t.hfirst = t.hnext + r->nhist; t.pend = t.hfirst + ncl;
@@ -15067,9 +15072,9 @@ static void lr_rta(Compiler *c) {
   for (int i = 0; i < n && !r->post; i++)   /* (any handler, reached or not: code the record cannot follow may run it) */
     r->post = nt_kind(c->nt, i) == NK_PostExecutionNode || lr_handler_call(c, i);
   for (int i = 0; i < n; i++) {   /* each node's innermost def, or exit handler's block (n + it) (the def itself is its outer one's) */
-    int p = par[i], o;
-    while (p >= 0 && p < n && p > i && nt_kind(c->nt, p) != NK_DefNode && !lr_handler_body(c, par, n, p)) p = par[p];
-    t.key[i] = p < 0 || p >= n ? -1 : nt_kind(c->nt, p) == NK_DefNode ? p : lr_handler_body(c, par, n, p) ? n + p : t.key[p];
+    int p = i < np ? par[i] : -1, o;
+    while (p >= 0 && p < np && p > i && nt_kind(c->nt, p) != NK_DefNode && !lr_handler_body(c, par, np, p)) p = par[p];
+    t.key[i] = p < 0 || p >= np ? -1 : nt_kind(c->nt, p) == NK_DefNode ? p : lr_handler_body(c, par, np, p) ? n + p : t.key[p];
     /* (a node of a copy no file's root reaches, a method body a pass
        cloned: the def of the node it copies, where the frame places it,
        lr_plan_place) */
@@ -15084,16 +15089,16 @@ static void lr_rta(Compiler *c) {
     const int *tp = comp_parent_map(c);
     for (int i = 0; i < n; i++) {
       hang[i] = -1;
-      if (r->at[i] != -2 || t.key[i] >= 0) continue;
+      if ((i < rn && r->at[i] != -2) || t.key[i] >= 0) continue;
       int a = tp[i];
-      for (int d = 0; a >= 0 && a < n && r->at[a] == -2 && d < 4096; d++) a = tp[a];
-      if (a < 0 || a >= n || r->at[a] == -2) continue;
+      for (int d = 0; a >= 0 && a < n && (a >= rn || r->at[a] == -2) && d < 4096; d++) a = tp[a];
+      if (a < 0 || a >= rn || r->at[a] == -2) continue;
       hang[i] = a;
       t.key[i] = nt_kind(c->nt, a) == NK_DefNode ? a : t.key[a];
     }
   }
   for (int i = 0; i < n; i++)   /* grouped: a def's nodes; the others by their statement */
-    t.key[i] = t.key[i] >= 0 ? r->nst + t.key[i] : r->at[i] >= 0 ? r->at[i] : hang && hang[i] >= 0 && r->at[hang[i]] >= 0 ? r->at[hang[i]] : -1;
+    t.key[i] = t.key[i] >= 0 ? r->nst + t.key[i] : (i < rn && r->at[i] >= 0) ? r->at[i] : hang && hang[i] >= 0 && r->at[hang[i]] >= 0 ? r->at[hang[i]] : -1;
   free(hang);
   memset(t.ustart, 0, sizeof(int) * (size_t)(nk + 2));
   for (int i = 0; i < n; i++) if (t.key[i] >= 0) t.ustart[t.key[i] + 2]++;

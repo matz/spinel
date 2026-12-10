@@ -17892,31 +17892,94 @@ static TyKind hash_new_local_write_ty(Compiler *c, int id) {
   TyKind t = repr_of(c, p).as_ty;
   return ty_is_hash(t) ? t : TY_UNKNOWN;
 }
+static void emit_hash_new_kw_verify(int thw, Buf *b) {
+  int tf = ++g_tmp, tcv = ++g_tmp;
+  buf_printf(b, "sp_kwargs_verify(_t%d, (const char *const[]){\"capacity\", 0}, (const char *const[]){0}, (const char *const[]){0}, 1); ", thw);
+  buf_printf(b, "sp_bool _t%d = 0; sp_RbVal _t%d = sp_poly_hash_get_pair_val(_t%d, sp_box_sym(sp_sym_intern(\"capacity\")), &_t%d); "
+                "if (_t%d) (void)sp_poly_arg_int_chk(_t%d); ",
+             tf, tcv, thw, tf, tf, tcv);
+}
 static int emit_hash_new_block_arg(Compiler *c, int id, int argc, Buf *b) {
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, id, "block");
   if (blk < 0) return 0;
-  if (argc > 0 && nt_kind(nt, blk) != NK_BlockArgumentNode) {
+  if (argc > 0) {
     int an = 0; const int *av = call_args(nt, id, &an);
-    int pos = 0;
+    int pos = 0, arg0 = -1;
     for (int ai = 0; ai < an; ai++) {
       NodeKind ak = nt_kind(nt, av[ai]);
       if (ak == NK_SplatNode || ak == NK_ForwardingArgumentsNode) return 0;
-      if (ak != NK_KeywordHashNode) pos++;
+      if (ak != NK_KeywordHashNode) { if (pos == 0) arg0 = av[ai]; pos++; }
     }
-    if (pos > 0) {
+    if (pos > 0 && nt_kind(nt, blk) != NK_BlockArgumentNode) {
+      int hcap = nt_ref(nt, id, "hash_capacity"), thw = -1;
       buf_puts(b, "({ ");
       for (int ai = 0; ai < an; ai++) {
         Buf ab, ap; memset(&ab, 0, sizeof ab); memset(&ap, 0, sizeof ap);
         Buf *sp = g_pre; g_pre = &ap;
-        emit_expr_for_effect(c, av[ai], &ab);
+        if (nt_kind(nt, av[ai]) == NK_KeywordHashNode) emit_boxed(c, av[ai], &ab);
+        else emit_expr_for_effect(c, av[ai], &ab);
         g_pre = sp;
         if (ap.len) buf_puts(b, ap.p);
-        if (ab.len) { buf_puts(b, "(void)("); buf_puts(b, ab.p); buf_puts(b, "); "); }
+        if (nt_kind(nt, av[ai]) == NK_KeywordHashNode) {
+          thw = ++g_tmp;
+          buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", thw, ab.p ? ab.p : "sp_box_nil()", thw);
+        }
+        else if (ab.len) { buf_puts(b, "(void)("); buf_puts(b, ab.p); buf_puts(b, "); "); }
         free(ap.p); free(ab.p);
       }
+      if (thw >= 0) emit_hash_new_kw_verify(thw, b);
+      if (hcap >= 0) emit_hash_new_capacity_check(c, hcap, b);
       buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected 0)\"); (sp_PolyPolyHash *)NULL; })", pos);
       return 1;
+    }
+    if (pos > 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) {
+      int hcap = nt_ref(nt, id, "hash_capacity");
+      int fwd = resolve_forwarded_block(c, blk);
+      int ex = fwd == blk ? nt_ref(nt, blk, "expression") : -1;
+      Buf pb, pp; memset(&pb, 0, sizeof pb); memset(&pp, 0, sizeof pp);
+      Buf *sv_pre = g_pre; g_pre = &pp;
+      int ex_ok = fwd == blk && ex >= 0 && emit_block_arg_proc(c, ex, &pb);
+      g_pre = sv_pre;
+      if (ex_ok) {
+        int tp = ++g_tmp, tv = ++g_tmp, thw = -1;
+        buf_puts(b, "({ ");
+        /* Evaluate all positional and keyword operands in Ruby order before `&ex`. */
+        for (int ai = 0; ai < an; ai++) {
+          Buf ab, ap; memset(&ab, 0, sizeof ab); memset(&ap, 0, sizeof ap);
+          Buf *sp = g_pre; g_pre = &ap;
+          if (pos == 1 && av[ai] == arg0) emit_boxed(c, arg0, &ab);
+          else if (nt_kind(nt, av[ai]) == NK_KeywordHashNode) emit_boxed(c, av[ai], &ab);
+          else emit_expr_for_effect(c, av[ai], &ab);
+          g_pre = sp;
+          if (ap.len) buf_puts(b, ap.p);
+          if (pos == 1 && av[ai] == arg0)
+            buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", tv, ab.p ? ab.p : "sp_box_nil()", tv);
+          else if (nt_kind(nt, av[ai]) == NK_KeywordHashNode) {
+            thw = ++g_tmp;
+            buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", thw, ab.p ? ab.p : "sp_box_nil()", thw);
+          }
+          else if (ab.len) { buf_puts(b, "(void)("); buf_puts(b, ab.p); buf_puts(b, "); "); }
+          free(ap.p); free(ab.p);
+        }
+        if (pp.len) buf_puts(b, pp.p);
+        buf_printf(b, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", tp, pb.p, tp);
+        /* CRuby validates keywords (unknown keys, then capacity: Integer)
+           before raising default-beside-block ArgumentError. */
+        if (thw >= 0) emit_hash_new_kw_verify(thw, b);
+        if (pos == 1) {
+          buf_printf(b, "if (_t%d) { ", tp);
+          if (hcap >= 0) emit_hash_new_capacity_check(c, hcap, b);
+          buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 1, expected 0)\"); } sp_PolyPolyHash_new_with_default(_t%d); })", tv);
+        }
+        else {
+          if (hcap >= 0) emit_hash_new_capacity_check(c, hcap, b);
+          buf_printf(b, "sp_raise_cls(\"ArgumentError\", _t%d ? \"wrong number of arguments (given %d, expected 0)\" : \"wrong number of arguments (given %d, expected 0..1)\"); (sp_PolyPolyHash *)NULL; })", tp, pos, pos);
+        }
+        free(pb.p); free(pp.p);
+        return 1;
+      }
+      free(pb.p); free(pp.p);
     }
   }
   if (argc != 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
@@ -18242,14 +18305,15 @@ static int emit_static_local_new_call(Compiler *c, int id, int ci, int recv, int
 static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, int *out) {
   if (!(recv >= 0 && (is_hash_constructor(name)))) return 0;
   NodeKind rk = nt_kind(nt, recv);
+  int bcv_kept = nt_int(nt, id, "bcv_kept", 0);
   /* a local statically holding one class constant dispatches like the
      constant itself (k = Klass; k.new(...)) */
-  if (rk == NK_LocalVariableReadNode && class_var_static_ci(c, recv) >= 0 &&
+  if (!bcv_kept && rk == NK_LocalVariableReadNode && class_var_static_ci(c, recv) >= 0 &&
       emit_static_local_new_call(c, id, class_var_static_ci(c, recv), recv, argc, argv, b)) {
     *out = 1; return 1;
   }
   if (nt_is_const_ref_kind(rk) ||
-      (rk == NK_LocalVariableReadNode && class_var_static_ci(c, recv) >= 0) ||
+      (!bcv_kept && rk == NK_LocalVariableReadNode && class_var_static_ci(c, recv) >= 0) ||
       (rk == NK_CallNode && class_def_is_record_call(nt, recv))) {
     int ci = rk == NK_LocalVariableReadNode ? class_var_static_ci(c, recv)
            : rk == NK_CallNode ? anon_struct_ci_for_value(c, recv)
@@ -18554,14 +18618,60 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       /* `encoding:` does change the value: String.new(encoding: BINARY)
          is an ASCII-8BIT buffer, whose appended Integers are bytes
          (#5538). It tags the copy the way force_encoding would. */
-      int enc_kw = -1;
-      if (nt_argv_kwh(nt, argv, argc) >= 0) enc_kw = kwh_lookup(nt, argv[argc - 1], "encoding");
-      Buf nb; memset(&nb, 0, sizeof nb);
+      int kwh = nt_argv_kwh(nt, argv, argc);
+      int enc_kw = -1, cap_kw = -1, kw_dyn = 0, nbad = 0;
+      char bad_keys[200]; bad_keys[0] = 0;
+      if (kwh >= 0) {
+        int en = 0; const int *el = nt_arr(nt, argv[argc - 1], "elements", &en);
+        for (int e = 0; e < en; e++) {
+          int key = nt_kind(nt, el[e]) == NK_AssocNode ? nt_ref(nt, el[e], "key") : -1;
+          const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+          if (!kn) { kw_dyn = 1; break; }
+          if (sp_streq(kn, "encoding")) enc_kw = nt_ref(nt, el[e], "value");
+          else if (sp_streq(kn, "capacity")) cap_kw = nt_ref(nt, el[e], "value");
+          else {
+            char insp[128];
+            kw_key_inspect(kn, 1, insp, sizeof insp);
+            kw_names_add(bad_keys, sizeof bad_keys, &nbad, insp);
+          }
+        }
+      }
+      if (!kw_dyn && nbad > 0) {
+        int en = 0; const int *el = nt_arr(nt, argv[argc - 1], "elements", &en);
+        buf_puts(b, "({ ");
+        if (has_content) {
+          int a0 = a0k == NK_SplatNode ? nt_ref(nt, argv[0], "expression") : argv[0];
+          Buf eb, ep; memset(&eb, 0, sizeof eb); memset(&ep, 0, sizeof ep);
+          Buf *sp = g_pre; g_pre = &ep;
+          if (a0 >= 0) emit_expr_for_effect(c, a0, &eb);
+          g_pre = sp;
+          if (ep.len) buf_puts(b, ep.p);
+          if (eb.len) { buf_puts(b, "(void)("); buf_puts(b, eb.p); buf_puts(b, "); "); }
+          free(ep.p); free(eb.p);
+        }
+        for (int e = 0; e < en; e++) {
+          Buf eb, ep; memset(&eb, 0, sizeof eb); memset(&ep, 0, sizeof ep);
+          Buf *sp = g_pre; g_pre = &ep;
+          emit_expr_for_effect(c, nt_ref(nt, el[e], "value"), &eb);
+          g_pre = sp;
+          if (ep.len) buf_puts(b, ep.p);
+          if (eb.len) { buf_puts(b, "(void)("); buf_puts(b, eb.p); buf_puts(b, "); "); }
+          free(ep.p); free(eb.p);
+        }
+        char msg[256];
+        kw_error_message(msg, sizeof msg, "unknown", nbad, bad_keys);
+        emit_poly_arity_raise(b, msg);
+        buf_puts(b, " sp_str_empty_binary(); })");
+        { *out = 1; return 1; }
+      }
+      Buf nb, nbp; memset(&nb, 0, sizeof nb); memset(&nbp, 0, sizeof nbp);
+      Buf *nb_sv = g_pre;
+      if (kw_dyn || cap_kw >= 0) g_pre = &nbp;
       /* String.new(*a): the content is the splat's one element, none is
          the empty String, and more raise ArgumentError. Taken as the one
          argument it was, the splatted Array went to the String slot. */
       if (has_content && a0k == NK_SplatNode &&
-          (argc == 1 || (argc == 2 && enc_kw >= 0))) {
+          (argc == 1 || (argc == 2 && nt_kind(nt, argv[1]) == NK_KeywordHashNode))) {
         int ta = ++g_tmp;
         buf_printf(&nb, "({ sp_PolyArray *_t%d = sp_poly_to_poly_array(sp_splat_to_array(", ta);
         emit_boxed(c, nt_ref(nt, argv[0], "expression"), &nb);
@@ -18571,9 +18681,62 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       }
       else if (has_content) { buf_puts(&nb, "sp_str_dup("); emit_str_expr(c, argv[0], &nb); buf_puts(&nb, ")"); }
       else buf_puts(&nb, "sp_str_empty_binary()");
-      if (enc_kw >= 0) emit_str_force_encoding(c, "force_encoding", nb.p ? nb.p : "", &enc_kw, 1, b);
+      g_pre = nb_sv;
+      if (kw_dyn) {
+        /* Dynamic `**kw` or computed key: evaluate positional content first,
+           build the boxed keyword hash, validate against encoding:/capacity:,
+           check capacity: is an Integer, and apply encoding: if given. */
+        int ts = ++g_tmp, thw = ++g_tmp, tf = ++g_tmp, tv = ++g_tmp, tm = ++g_tmp;
+        Buf kb, kp; memset(&kb, 0, sizeof kb); memset(&kp, 0, sizeof kp);
+        Buf *sp = g_pre; g_pre = &kp;
+        emit_boxed(c, argv[argc - 1], &kb);
+        g_pre = sp;
+        buf_puts(b, "({ ");
+        if (nbp.len) buf_puts(b, nbp.p);
+        buf_printf(b, "const char *_t%d = %s; SP_GC_ROOT(_t%d); ", ts, nb.p ? nb.p : "sp_str_empty_binary()", ts);
+        if (kp.len) buf_puts(b, kp.p);
+        buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", thw, kb.p ? kb.p : "sp_box_nil()", thw);
+        buf_printf(b, "sp_kwargs_verify(_t%d, (const char *const[]){\"encoding\", \"capacity\", 0}, (const char *const[]){0}, (const char *const[]){0}, 1); ", thw);
+        buf_printf(b, "sp_bool _t%d = 0; sp_RbVal _t%d = sp_poly_hash_get_pair_val(_t%d, sp_box_sym(sp_sym_intern(\"capacity\")), &_t%d); "
+                      "if (_t%d) (void)sp_poly_arg_int_chk(_t%d); ", tf, tv, thw, tf, tf, tv);
+        buf_printf(b, "_t%d = 0; _t%d = sp_poly_hash_get_pair_val(_t%d, sp_box_sym(sp_sym_intern(\"encoding\")), &_t%d); "
+                      "if (_t%d) { int _t%d = sp_force_encoding_mode(_t%d); if (_t%d == 1) sp_str_as_binary(_t%d); else if (_t%d == 0) sp_str_as_text(_t%d); } "
+                      "_t%d; })", tf, tv, thw, tf, tf, tm, tv, tm, ts, tm, ts, ts);
+        free(kb.p); free(kp.p);
+      }
+      else if (cap_kw >= 0) {
+        /* Evaluate positional content, then every keyword value in Ruby source order,
+           then validate capacity: as Integer and apply encoding: if given. */
+        int ts = ++g_tmp, tc = -1, te = -1;
+        int en = 0; const int *el = nt_arr(nt, argv[argc - 1], "elements", &en);
+        buf_puts(b, "({ ");
+        if (nbp.len) buf_puts(b, nbp.p);
+        buf_printf(b, "const char *_t%d = %s; SP_GC_ROOT(_t%d); ", ts, nb.p ? nb.p : "sp_str_empty_binary()", ts);
+        for (int e = 0; e < en; e++) {
+          const char *kn = nt_str(nt, nt_ref(nt, el[e], "key"), "value");
+          int ev = nt_ref(nt, el[e], "value");
+          Buf eb, ep; memset(&eb, 0, sizeof eb); memset(&ep, 0, sizeof ep);
+          Buf *sp = g_pre; g_pre = &ep;
+          emit_boxed(c, ev, &eb);
+          g_pre = sp;
+          if (ep.len) buf_puts(b, ep.p);
+          int tv = ++g_tmp;
+          buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", tv, eb.p ? eb.p : "sp_box_nil()", tv);
+          if (kn && sp_streq(kn, "capacity")) tc = tv;
+          else if (kn && sp_streq(kn, "encoding")) te = tv;
+          free(ep.p); free(eb.p);
+        }
+        if (tc >= 0) buf_printf(b, "(void)sp_poly_arg_int_chk(_t%d); ", tc);
+        if (te >= 0) {
+          int tm = ++g_tmp;
+          buf_printf(b, "int _t%d = sp_force_encoding_mode(_t%d); if (_t%d == 1) sp_str_as_binary(_t%d); else if (_t%d == 0) sp_str_as_text(_t%d); ",
+                     tm, te, tm, ts, tm, ts);
+        }
+        buf_printf(b, "_t%d; })", ts);
+      }
+      else if (enc_kw >= 0) emit_str_force_encoding(c, "force_encoding", nb.p ? nb.p : "", &enc_kw, 1, b);
       else buf_puts(b, nb.p ? nb.p : "");
-      free(nb.p);
+      free(nb.p); free(nbp.p);
       { *out = 1; return 1; }
     }
     if (cn && sp_streq(cn, "Object") && argc == 0) {
@@ -18796,7 +18959,12 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          the code that wrote it, even a method of the same class, not the
          temporary) */
       Scope *dps = comp_scope_of(c, hblk);
-      int dp_self = (g_emitting_class_id >= 0 && g_self && g_self_deref && sp_streq(g_self_deref, "->") &&
+      int dp_reopen_ok = g_emitting_class_id >= 0 &&
+                         (!class_is_builtin_reopen(c, g_emitting_class_id) ||
+                          (c->classes[g_emitting_class_id].name &&
+                           (sp_streq(c->classes[g_emitting_class_id].name, "Time") ||
+                            sp_streq(c->classes[g_emitting_class_id].name, "Fiber"))));
+      int dp_self = (dp_reopen_ok && g_self && g_self_deref && sp_streq(g_self_deref, "->") &&
                      dproc_self_is_ident(g_self) && dps && !dps->is_cmethod &&
                      (dps->class_id == g_emitting_class_id || is_descendant(c, g_emitting_class_id, dps->class_id)) &&
                      (sp_streq(g_self, "self") || (dps->name && is_initialize_name(dps->name))));
@@ -25607,7 +25775,7 @@ int emit_hash_new_capacity_wrap(Compiler *c, int id, Buf *b, int boxed) {
    ArgumentError for an unknown keyword, then for a default beside a block.
    The arguments run first. Spinel took a keyword hash for the default, or
    dropped the default, and answered. */
-int emit_hash_new_arg_guard(Compiler *c, int id, Buf *b) {
+static int emit_hash_new_arg_guard_impl(Compiler *c, int id, Buf *b, int boxed) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
@@ -25633,10 +25801,14 @@ int emit_hash_new_arg_guard(Compiler *c, int id, Buf *b) {
     }
     if (nbad) snprintf(msg, sizeof msg, "unknown keyword%s: %s", nbad > 1 ? "s" : "", keys);
   }
+  int arity_err = 0;
   if (!msg[0] && npos >= 1 && nt_ref(nt, id, "block") >= 0 &&
-      nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode)
+      nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode) {
     snprintf(msg, sizeof msg, "wrong number of arguments (given %d, expected 0)", npos);
+    arity_err = 1;
+  }
   if (!msg[0]) return 0;
+  int hcap = arity_err ? nt_ref(nt, id, "hash_capacity") : -1;
   Repr rtyr = repr_of(c, id);
   TyKind rty = rtyr.as_ty;
   const char *hn = ty_hash_cname(rty), *dv = default_value_from_compiler(c, rty);
@@ -25649,6 +25821,7 @@ int emit_hash_new_arg_guard(Compiler *c, int id, Buf *b) {
     }
     buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[i], b); buf_puts(b, "); ");
   }
+  if (hcap >= 0) emit_hash_new_capacity_check(c, hcap, b);
   buf_puts(b, "sp_raise_cls(\"ArgumentError\", \"");
   for (const char *q = msg; *q; q++) {
     if (*q == '"' || *q == '\\') buf_printf(b, "\\%c", *q);
@@ -25656,10 +25829,18 @@ int emit_hash_new_arg_guard(Compiler *c, int id, Buf *b) {
     else buf_printf(b, "%c", *q);
   }
   buf_puts(b, "\"); ");
-  if (hn) buf_printf(b, "sp_%sHash_new(); })", hn);
-  else if (rtyr.kind == RK_BOXED || rty == TY_UNKNOWN || !dv) buf_puts(b, "sp_box_nil(); })");
+  if (boxed) buf_puts(b, "sp_box_nil(); })");
+  else if (hn) buf_printf(b, "sp_%sHash_new(); })", hn);
+  else if (rty == TY_UNKNOWN) buf_puts(b, "(void *)0; })");
+  else if (rtyr.kind == RK_BOXED || !dv) buf_puts(b, "sp_box_nil(); })");
   else buf_printf(b, "%s; })", dv);
   return 1;
+}
+int emit_hash_new_arg_guard(Compiler *c, int id, Buf *b) {
+  return emit_hash_new_arg_guard_impl(c, id, b, 0);
+}
+int emit_hash_new_arg_guard_boxed(Compiler *c, int id, Buf *b) {
+  return emit_hash_new_arg_guard_impl(c, id, b, 1);
 }
 
 /* The guards for an argument whose static class the method cannot take: raise

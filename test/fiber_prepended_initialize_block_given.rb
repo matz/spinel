@@ -1,6 +1,5 @@
-# A prepended Fiber#initialize that asks block_given? (or yields) is not run
-# as __spinel_init: that call has no block, so it would answer false where
-# CRuby answers true (#9433). Refused, not answered wrongly.
+# A prepended Fiber#initialize that asks `block_given?` (without yielding)
+# observes true when `Fiber.new` is called with a block.
 class Fiber
   module Given
     def initialize(**options, &block)

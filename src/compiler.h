@@ -60,6 +60,7 @@ enum { SP_VIS_PUBLIC = 0, SP_VIS_PRIVATE = 1, SP_VIS_PROTECTED = 2 };
 #define COMP_TOUCH_LOG_CAP (1 << 22)
 typedef struct {
   unsigned long ty_edits;
+  unsigned long view_ty_edits; /* subset of ty_edits from balanced view_open/view_close */
   unsigned long *scope_ver, *class_ver, global_ver;
   int scope_ver_cap, class_ver_cap;
   int *touch_count, *lv_touch_count;
@@ -71,6 +72,7 @@ typedef struct {
 } CompVerState;
 extern CompVerState g_cver;
 #define comp_ty_edits          (g_cver.ty_edits)
+#define comp_view_ty_edits     (g_cver.view_ty_edits)
 #define comp_scope_ver         (g_cver.scope_ver)
 #define comp_class_ver         (g_cver.class_ver)
 #define comp_global_ver        (g_cver.global_ver)
@@ -2316,6 +2318,8 @@ typedef struct {
   unsigned node_repr_epoch;     /* bumped whenever (comp_ty_edits, nt->edits) changes */
   unsigned long node_repr_ty_edits;
   unsigned long node_repr_nt_edits;
+  unsigned node_repr_ivs_gen;
+  unsigned char node_repr_hook;
   int node_repr_cap;
 } Compiler;
 /* A scope's shape moved: its name, its class, is_cmethod, its entry kind or the flags that say what copy it is and what it

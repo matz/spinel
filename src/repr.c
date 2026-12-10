@@ -91,6 +91,8 @@ int repr_cg_ctx_is_plain(int node) {
 }
 
 static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx);
+static int repr_cache_eligible(const Compiler *c, int node);
+static Repr repr_of_plain_cached(const Compiler *c, int node);
 static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx);
 static int node_has_oint_form_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
   return node >= 0 && (nt_kind(c->nt, node) == NK_NilNode || repr_of_ctx(c, node, ctx).kind == RK_OPT);
@@ -102,6 +104,11 @@ static int node_has_oint_form_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
    (an_pure_read_begin), so the derived type is not recorded over the
    view's. */
 int node_is_oint(Compiler *c, int node) {
+  if (node < 0) return 0;
+  if (nt_kind(c->nt, node) == NK_NilNode) return 1;
+  if (!oint_kind(comp_ntype(c, node))) return 0;
+  if (repr_cg_ctx_is_plain(node) && repr_cache_eligible(c, node))
+    return (int)repr_of_plain_cached(c, node).opt_producer;
   an_pure_read_begin();
   int r = node_is_oint_ctx(c, node, repr_ctx_codegen());
   an_pure_read_end();
@@ -1315,16 +1322,24 @@ static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx) {
 
 static int repr_cache_eligible(const Compiler *c, int node) {
   return c->repr_sealed && c->node_repr && node >= 0 && node < c->node_repr_cap &&
-         !sp_yield_site_type_hook && view_depth() == 0 && !imemo_dep_on &&
-         !ivs_in_flight() && comp_ty_edits != 0;
+         g_block_id < 0 && view_depth() == 0 && comp_scope_move_depth() == 0 &&
+         c->nt->nstr_swaps == 0 && c->nt->str_swap_overflow == 0 &&
+         !imemo_dep_on && !ivs_in_flight() && comp_ty_edits != 0;
 }
 
 static inline unsigned repr_cache_epoch(Compiler *c) {
+  unsigned long ty_edits = comp_ty_edits - comp_view_ty_edits;
+  unsigned ivs_gen = ivs_flush_gen();
+  unsigned char hook = (unsigned char)((sp_yield_site_type_hook != NULL) | (g_scopes_settled ? 2 : 0));
   if (c->node_repr_epoch == 0 ||
-      c->node_repr_ty_edits != comp_ty_edits ||
-      c->node_repr_nt_edits != c->nt->edits) {
-    c->node_repr_ty_edits = comp_ty_edits;
+      c->node_repr_ty_edits != ty_edits ||
+      c->node_repr_nt_edits != c->nt->edits ||
+      c->node_repr_ivs_gen != ivs_gen ||
+      c->node_repr_hook != hook) {
+    c->node_repr_ty_edits = ty_edits;
     c->node_repr_nt_edits = c->nt->edits;
+    c->node_repr_ivs_gen = ivs_gen;
+    c->node_repr_hook = hook;
     if (++c->node_repr_epoch == 0) {
       memset(c->node_repr_ver, 0, sizeof(*c->node_repr_ver) * (size_t)c->node_repr_cap);
       c->node_repr_epoch = 1;
@@ -1772,6 +1787,8 @@ void repr_seal(Compiler *c) {
   c->node_repr_epoch = 0;
   c->node_repr_ty_edits = 0;
   c->node_repr_nt_edits = 0;
+  c->node_repr_ivs_gen = 0;
+  c->node_repr_hook = 0;
   c->node_repr_cap = 0;
   if (n > 0) {
     c->node_repr = sp_xcalloc((size_t)n, sizeof *c->node_repr);

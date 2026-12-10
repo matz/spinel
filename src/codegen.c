@@ -23430,7 +23430,7 @@ static int program_needs_class_machinery(Compiler *c) {
   unsigned char *dsl = c->nclasses > 0 ? scan_dsl_arg_nodes(c) : NULL;
   if (c->nclasses > 0) {
     for (int i = 0; i < nt->count && i < c->node_cap; i++) {
-      if ((dsl && dsl[i]) || node_scope_unemitted(c, i)) continue;
+      if ((dsl && dsl[i]) || node_scope_unemitted(c, i) || cg_node_only_pruned_const_val(c, i)) continue;
       NodeKind ik = nt_kind(nt, i);
       /* a statement list's value is its last statement's, judged on its own
          (as scan_prologue_features reads it); `class << self`'s `self` is a
@@ -23462,7 +23462,7 @@ static int program_needs_class_machinery(Compiler *c) {
   for (int i = 0; i < nt->count && !need; i++) {
     const char *ty = nt_type(nt, i);
     NodeKind ty_k = nt_kind(nt, i);
-    if (!ty || (dsl && dsl[i]) || node_scope_unemitted(c, i)) continue;
+    if (!ty || (dsl && dsl[i]) || node_scope_unemitted(c, i) || cg_const_node_pruned(i)) continue;
     if (ty_k == NK_CallNode) {
       const char *nm = nt_str(nt, i, "name");
       if (nm && (sp_streq(nm, "class") || sp_streq(nm, "is_a?") ||
@@ -23868,7 +23868,7 @@ static void scan_prologue_features(Compiler *c) {
           "Refinements are not supported by AOT compilation: scope-keyed dispatch is "
           "incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)");
     }
-    if (node_scope_unemitted(c, i)) continue;
+    if (node_scope_unemitted(c, i) || cg_const_node_pruned(i)) continue;
     if (ty_k == NK_BackReferenceReadNode || ty_k == NK_NumberedReferenceReadNode)
       g_reads_match_regs = 1;
     /* An exception is in flight (sp_inflight_cause) only while the body of
@@ -23943,14 +23943,14 @@ static void scan_prologue_features(Compiler *c) {
      interns `ffi_func :f, [:int], :int`'s Symbols too) and no other Symbol
      node exists anywhere */
   if (!g_uses_symbols && c->nsymbols > 0) {
-    int dsl_only = dsl_args != NULL;
+    int dsl_only = dsl_args != NULL || cg_has_pruned_consts();
     /* the Symbol nodes' values, gathered and sorted once: each table entry
        is then a binary search, where a scan of every node per entry was
        quadratic in the program */
     const char **vals = NULL;
     int nv = 0, cap = 0;
     for (int i = comp_kind_first(c, NK_SymbolNode); i >= 0 && dsl_only; i = comp_kind_next(c, i)) {
-      if (!dsl_args[i]) { dsl_only = 0; break; }
+      if (!(dsl_args && dsl_args[i]) && !cg_const_node_pruned(i)) { dsl_only = 0; break; }
       const char *v = nt_str(nt, i, "value");
       if (!v) continue;
       SP_VEC_ENSURE(vals, cap, nv + 1, 16);
@@ -24068,7 +24068,7 @@ static void scan_prologue_features(Compiler *c) {
     const char **ffi_names = ffi_binding_names(c, &nffi);
     for (int i = 0; i < nt->count && i < c->node_cap; i++) {
       if (nt_kind(nt, i) == NK_DefNode && !an_def_value_used(nt, par, i)) continue;
-      if (dsl && dsl[i]) continue;
+      if ((dsl && dsl[i]) || cg_const_node_pruned(i)) continue;
       /* `M.f(...)` where f is one of M's ffi_func bindings: a direct C call,
          and M there is no Class value anything renders */
       if (par && nt_kind(nt, i) == NK_ConstantReadNode && ffi_binding_receiver(c, par, i, ffi_names, nffi)) continue;
@@ -28308,6 +28308,7 @@ static void emit_runtime_include(Compiler *c, Buf *b, int blank) {
    big Rational literal that are past sp_int themselves. */
 static void bigl_intern_program(Compiler *c) {
   for (int id = 0; id < c->nt->count; id++) {
+    if (cg_const_node_pruned(id)) continue;
     NodeKind k = nt_kind(c->nt, id);
     if (k == NK_IntegerNode) {
       const char *bv = nt_str(c->nt, id, "bigval");
@@ -28772,6 +28773,7 @@ char *codegen_program(const NodeTable *nt) {
      emissions are gated on them (a `puts "hello"` program gets none). */
   cg_prog_flags_reset();
   intern_super_respond_names(c);   /* names the symbol table must list */
+  cg_prune_unread_pure_consts(c);
   g_needs_class_machinery = program_needs_class_machinery(c);
   scan_prologue_features(c);
   refuse_syserr_errno_const(c);
@@ -29122,6 +29124,7 @@ char *codegen_program(const NodeTable *nt) {
     buf_puts(&b, "static inline sp_Bigint *sp_bigl_get(int i) { return sp_bigl[i]; }\n\n");
   }
   for (int i = 0; i < c->nconsts; i++) {
+    if (cg_const_pruned(c, i)) continue;
     LocalVar *lv = &c->consts[i];
     /* `NAME = nil` still needs a slot: the assignment and every read reference
        cst_NAME, so skipping the declaration left an undeclared identifier
@@ -29168,6 +29171,7 @@ char *codegen_program(const NodeTable *nt) {
       emit_global_mark_line(c, lr.as_ty, lr.handle, name, &mk);
     }
     for (int i = 0; i < c->nconsts; i++) {
+      if (cg_const_pruned(c, i)) continue;
       LocalVar *lv = &c->consts[i];
       if (!is_scalar_ret(lv->type)) continue;
       char name[512]; snprintf(name, sizeof name, "cst_%s", lv->name);
@@ -29246,8 +29250,9 @@ char *codegen_program(const NodeTable *nt) {
   g_exc_reinit_hook = exc_has_reopen_initialize(c);
   /* a Range with boxed ends (sp_range_new_box) may turn out a Range of objects */
   for (int i = 0; i < c->nt->count && !g_obj_range_used; i++)
-    if (repr_as_ty(c, i) == TY_OBJ_RANGE ||
-        (nt_kind(c->nt, i) == NK_RangeNode && repr_of(c, i).kind == RK_BOXED)) g_obj_range_used = 1;
+    if (!cg_const_node_pruned(i) &&
+        (repr_as_ty(c, i) == TY_OBJ_RANGE ||
+         (nt_kind(c->nt, i) == NK_RangeNode && repr_of(c, i).kind == RK_BOXED))) g_obj_range_used = 1;
   for (int k = 0; k < c->nclasses; k++)
     if (class_succ_dispatched(c, k) || class_range_linear(c, k)) { g_has_user_succ = 1; break; }
   for (int k = 0; k < c->nclasses; k++)

@@ -385,6 +385,8 @@ int struct_nil_fills(const ClassInfo *k);
 int collect_class_constants(Compiler *c, int ci, int inherit, const char **out, const char **shown,
                             int max, int n, int depth);
 void emit_class_id_is(Compiler *c, int cname, const char *expr, Buf *b);
+/* The test a reopened Class's or Module's method's arm takes (cls the class value; raise, a switch's NoMethodError):
+   0 for none (the caller's case label), 1 for the switch's default or a ternary's test, 2 for a case label it wrote */
 int emit_reopen_arm_test(Compiler *c, int kmi, const char *name, const char *cls, const char *raise, Buf *b);
 /* The ArgumentError text of Module#name / to_s / inspect given these
    arguments; 0 when there are none or only the run time knows the count */

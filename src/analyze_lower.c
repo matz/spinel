@@ -165,6 +165,8 @@ static const Lowering lowerings[LW__COUNT] = {
     desugar_encoding_queries_at, desugar_encoding_queries_left, "`Encoding.default_internal`, `Encoding.find(\"utf-8\")`" },
   [LW_ALIAS_METHOD_STRING_NAMES] = { "desugar_alias_method_string_names", 0, { NK_CallNode },
     desugar_alias_method_string_names_at, desugar_alias_method_string_names_left, "`alias_method \"a\", \"b\"`" },
+  [LW_ALIAS_METHOD_SELF] = { "desugar_alias_method_self", 0, { NK_CallNode },
+    desugar_alias_method_self_at, desugar_alias_method_self_left, "`alias_method m, m` of one local" },
   [LW_ALIAS_METHOD_VALUES] = { "desugar_alias_method_values", LF_STMT | LF_FRAMES, { NK_SingletonClassNode },
     desugar_alias_method_values_at, desugar_alias_method_values_left, "a value-used `alias_method` in a body" },
   [LW_BODY_INHERITED_ALIAS] = { "desugar_body_inherited_alias", LF_STMT | LF_FRAMES, { NK_NONE },

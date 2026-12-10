@@ -152,6 +152,28 @@ spinel: test/reject/alias_rebinds_after_class_body_call.rb:8: `a` is called in t
 spinel: test/reject/alias_runtime_name_hook.rb:5: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty7
 == test/reject/alias_runtime_name_hook.rb [promote] rc=1
 spinel: test/reject/alias_runtime_name_hook.rb:5: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty7
+== test/reject/alias_runtime_name_hook_folded.rb [default] rc=1
+spinel: test/reject/alias_runtime_name_hook_folded.rb:5: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty49
+spinel: 1 refusal, nothing written
+== test/reject/alias_runtime_name_hook_folded.rb [promote] rc=1
+spinel: test/reject/alias_runtime_name_hook_folded.rb:5: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty49
+spinel: 1 refusal, nothing written
+== test/reject/alias_runtime_name_hook_string.rb [default] rc=1
+spinel: test/reject/alias_runtime_name_hook_string.rb:5: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty7
+== test/reject/alias_runtime_name_hook_string.rb [promote] rc=1
+spinel: test/reject/alias_runtime_name_hook_string.rb:5: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty7
+== test/reject/alias_runtime_name_own_predicate.rb [default] rc=1
+spinel: test/reject/alias_runtime_name_own_predicate.rb:7: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty49
+spinel: 1 refusal, nothing written
+== test/reject/alias_runtime_name_own_predicate.rb [promote] rc=1
+spinel: test/reject/alias_runtime_name_own_predicate.rb:7: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty49
+spinel: 1 refusal, nothing written
+== test/reject/alias_runtime_name_own_raise.rb [default] rc=1
+spinel: test/reject/alias_runtime_name_own_raise.rb:8: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty49
+spinel: 1 refusal, nothing written
+== test/reject/alias_runtime_name_own_raise.rb [promote] rc=1
+spinel: test/reject/alias_runtime_name_own_raise.rb:8: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty49
+spinel: 1 refusal, nothing written
 == test/reject/alias_runtime_name_seen.rb [default] rc=1
 spinel: test/reject/alias_runtime_name_seen.rb:4: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty7
 == test/reject/alias_runtime_name_seen.rb [promote] rc=1

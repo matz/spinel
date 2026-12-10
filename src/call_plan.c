@@ -3821,8 +3821,15 @@ static int ver_call_arity(Compiler *c, int id, int rcls, int sg, const char *nam
      the else arm answers that count, as the lookup past the versions does
      (BasicObject's initialize takes none), where the entry of the
      versions' own count answered every count as theirs. */
-  int cn = !sg && is_initialize_name(name) ? ver_ctor_count(c, id) : -2;
-  if (cn != -2) return cn;
+  if (!sg && is_initialize_name(name)) {
+    int cn = ver_ctor_count(c, id);
+    if (cn != -2) return cn;
+    if (id >= 0) {
+      const char *cnm = nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
+      if (!cnm || is_initialize_name(cnm) || is_send_family(cnm) || is_method_object_maker(cnm))
+        return ver_call_n(c, id, name);
+    }
+  }
   ElabVersion vs[VER_MAX_ARMS];
   int to[VER_MAX_ARMS + 1], nto = 0, dc;
   int nv = elab_chain_versions(c, rcls, sg, name, vs, VER_MAX_ARMS);

@@ -15673,10 +15673,34 @@ static int struct_kw_splat_ok(Compiler *c, int id, int ci, int initm, int argc, 
   const NodeTable *nt = c->nt;
   ClassInfo *k = &c->classes[ci];
   int sole_kwh = argc == 1 && nt_kind(nt, argv[0]) == NK_KeywordHashNode;
-  return initm < 0 && (sole_splat >= 0 ? splat_operand_ok(c, sole_splat)
+  int plain_pos = sole_splat < 0 && kw_splat < 0 &&
+                  !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING | NT_ARG_BLOCK);
+  if (initm >= 0) return 0;
+  if (plain_pos) {
+    if (!dynamic_new_may_reach(c, id, ci)) return 0;
+    if ((k->is_data && argc != k->nmembers) || (!k->is_data && k->kw_init > 0 && argc > 0) ||
+        (!k->is_data && argc > k->nmembers))
+      return 1;
+    for (int a = 0; a < argc && a < k->nmembers; a++) {
+      TyKind ivt = k->ivar_types[a];
+      if (ty_is_untyped(ivt)) continue;
+      Repr ar = repr_of(c, argv[a]);
+      if (ar.kind == RK_BOXED || ar.as_ty == ivt) continue;
+      if ((nt_kind(nt, argv[a]) == NK_NilNode || ar.as_ty == TY_NIL) &&
+          (ty_is_int_or_float(ivt) || ty_null_is_nil(ivt) ||
+           (ty_is_object(ivt) && !c->classes[ty_object_class(ivt)].is_value_type))) continue;
+      if (ty_is_array(ivt) && !ty_is_obj_array(ivt) && nt_kind(nt, argv[a]) == NK_ArrayNode) {
+        int en = 0; nt_arr(nt, argv[a], "elements", &en);
+        if (en == 0) continue;
+      }
+      return 0;
+    }
+    return 1;
+  }
+  return sole_splat >= 0 ? splat_operand_ok(c, sole_splat)
            : (sole_kwh || (kw_splat >= 0 && splat_operand_ok(c, kw_splat))) && k->nreaders > 0 && dynamic_new_may_reach(c, id, ci) &&
              (k->is_data || k->kw_init >= 0 ||
-              struct_member_slot_type(k, k->readers[0]) == TY_POLY));
+              struct_member_slot_type(k, k->readers[0]) == TY_POLY);
 }
 
 int class_value_new_kw_handles_struct(Compiler *c, int id, int ci) {

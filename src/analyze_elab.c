@@ -6225,8 +6225,12 @@ static int lr_stored_code_one(Compiler *c, const int *par, int n, int direct, in
   if (k == NK_LambdaNode) return lr_node_defines(c, n, direct, depth + 1);
   if (k == NK_BlockNode) {
     int cl = par[n];
-    /* (not where the program has a method of the name, which may keep it) */
-    if (cl >= 0 && nt_kind(nt, cl) == NK_CallNode && elab_opens_frame(nt, cl) && !lr_named(c, nt_str(nt, cl, "name"))) return 0;
+    /* (an eval or exec form's only where the program has no method of the
+       name, which may keep the block and run it later) */
+    if (cl >= 0 && nt_kind(nt, cl) == NK_CallNode && elab_opens_frame(nt, cl)) {
+      const char *cm = nt_str(nt, cl, "name");
+      if (!(cm && is_eval_exec_family(cm)) || !lr_named(c, cm)) return 0;
+    }
     return lr_node_defines(c, n, direct, depth + 1);
   }
   if (k == NK_BlockArgumentNode) {

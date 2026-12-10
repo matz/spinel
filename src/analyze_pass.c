@@ -10582,30 +10582,34 @@ static void container_block_param_rows(Compiler *c, int n, const char *nm, Conta
    and the walks were most of the pass. A generation ends wherever the walk
    or the pass may write the analysis state (wbas_touch), so an answer kept
    is the one the walk would give again. The tree's version and edits are
-   part of the key, for a splice the generation does not see. */
+   part of the key, for a splice the generation does not see. The same
+   table keeps what a call's methods answer inside a walk
+   (container_call_answers), under the walk's hand-on levels; an outermost
+   ask is kept under levels -1. */
 typedef struct {
-  unsigned gen; int n, depth, builders, calls;
+  unsigned gen; int n, depth, levels, builders, calls;
   unsigned ver; unsigned long edits;
   int *items, count;
 } ClMemo;
 enum { CL_MEMO_SLOTS = 1 << 16, CL_MEMO_PROBE = 16 };
 static ClMemo *cl_memo;
 static int cl_walking;
-static unsigned cl_memo_hash(int n, int depth, int builders, int calls) {
-  return ((unsigned)n * 2654435761u ^ (unsigned)(depth * 4 + builders * 2 + calls) * 40503u) & (CL_MEMO_SLOTS - 1);
+static unsigned cl_memo_hash(int n, int depth, int levels, int builders, int calls) {
+  unsigned v = (unsigned)(((levels + 1) * 8 + depth) * 4 + builders * 2 + calls);
+  return ((unsigned)n * 2654435761u ^ v * 40503u) & (CL_MEMO_SLOTS - 1);
 }
-static ClMemo *cl_memo_find(const NodeTable *nt, unsigned gen, int n, int depth, int builders, int calls, int put) {
+static ClMemo *cl_memo_find(const NodeTable *nt, unsigned gen, int n, int depth, int levels, int builders, int calls, int put) {
   if (!cl_memo) cl_memo = sp_xcalloc(CL_MEMO_SLOTS, sizeof *cl_memo);
-  unsigned h = cl_memo_hash(n, depth, builders, calls);
+  unsigned h = cl_memo_hash(n, depth, levels, builders, calls);
   for (int i = 0; i < CL_MEMO_PROBE; i++, h = (h + 1) & (CL_MEMO_SLOTS - 1)) {
     ClMemo *e = &cl_memo[h];
     int live = e->gen == gen && e->ver == nt->version && e->edits == nt->edits;
-    if (live && e->n == n && e->depth == depth && e->builders == builders && e->calls == calls) return e;
+    if (live && e->n == n && e->depth == depth && e->levels == levels && e->builders == builders && e->calls == calls) return e;
     if (!live) {
       if (!put) return NULL;
       free(e->items);
       memset(e, 0, sizeof *e);
-      e->gen = gen; e->n = n; e->depth = depth; e->builders = builders; e->calls = calls;
+      e->gen = gen; e->n = n; e->depth = depth; e->levels = levels; e->builders = builders; e->calls = calls;
       e->ver = nt->version; e->edits = nt->edits;
       e->count = -1;
       return e;
@@ -10623,7 +10627,7 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
     cl_walking--;
     return;
   }
-  ClMemo *e = cl_memo_find(nt, gen, n, depth, out->builders, out->calls, 0);
+  ClMemo *e = cl_memo_find(nt, gen, n, depth, -1, out->builders, out->calls, 0);
   if (e && e->count >= 0) {
     for (int q = 0; q < e->count; q++) add_container_literal(out, e->items[q], nt->count);
     return;
@@ -10633,11 +10637,66 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
   cl_walking--;
   /* (the walk may have ended the generation: its answer is kept only under the one it began in) */
   if (wbas_shared_gen() != gen) return;
-  e = cl_memo_find(nt, gen, n, depth, out->builders, out->calls, 1);
+  e = cl_memo_find(nt, gen, n, depth, -1, out->builders, out->calls, 1);
   if (!e) return;
   e->items = out->count ? sp_xmalloc(sizeof *e->items * (size_t)out->count) : NULL;
   if (out->count) memcpy(e->items, out->items, sizeof *e->items * (size_t)out->count);
   e->count = out->count;
+}
+/* The values the methods a call reaches (targets) answer, each handed on
+   as an argument's is (container_literals_walk, a call of the program). */
+static void container_call_answers_walk(Compiler *c, int n, const int *targets, int ntg, ContainerLiterals *out, int depth) {
+  const NodeTable *nt = c->nt;
+  for (int t = 0; t < ntg; t++) {
+    int lv[16];
+    int nl = targets[t] >= 0 ? method_value_leaves_or_nil(c, targets[t], lv, 16) : 0;
+    for (int i = 0; i < nl; i++) {
+      if (lv[i] == n) continue;
+      /* a parameter the method only answers back is this call's own
+         argument, not what every caller passes there */
+      int l = value_node_or_self(nt, lv[i]), from = -1;
+      Scope *ts = &c->scopes[targets[t]];
+      const char *ln = l >= 0 && nt_kind(nt, l) == NK_LocalVariableReadNode ? nt_str(nt, l, "name") : NULL;
+      LocalVar *pv = ln && comp_scope_of(c, l) == ts ? scope_local(ts, ln) : NULL;
+      if (pv && pv->is_param && !pv->is_block_param && comp_lvw_first_valued(c, targets[t], ln) < 0) {
+        int pi = -1, can; const int *cav = nt_call_args(nt, n, &can);
+        for (int q = 0; q < ts->nparams && pi < 0; q++) if (ts->pnames[q] && sp_streq(ts->pnames[q], ln)) pi = q;
+        from = pi >= 0 ? cla_layout_arg(c, n, targets[t], ts, cav, can, pi) : -1;
+        if (from >= 0 && from < can) { container_hand_on(c, cav[from], NULL, NULL, out, depth); continue; }
+      }
+      container_hand_on(c, lv[i], NULL, NULL, out, depth);
+    }
+  }
+}
+/* ...kept per (call, depth, levels) while the generation of
+   infer_param_types' shared walks holds, as container_literals keeps an
+   outermost ask: each outermost ask that reached a call walked its answers
+   again. The kept answer is a fresh walk's from the call; vo_seen_2d prunes
+   only a visit an earlier one of no greater depth and levels dominates, and
+   the walk is cut only by depth, so the outer walk's own visits find the
+   same literals there, and each lands once through add_container_literal. */
+static void container_call_answers(Compiler *c, int n, const int *targets, int ntg, ContainerLiterals *out, int depth) {
+  const NodeTable *nt = c->nt;
+  /* (an ask that follows `h[k] ||= v` walks unkept, as container_literals') */
+  unsigned gen = !imemo_dep_on && !out->or_writes ? wbas_shared_gen() : 0;
+  if (!gen) {
+    container_call_answers_walk(c, n, targets, ntg, out, depth);
+    return;
+  }
+  ClMemo *e = cl_memo_find(nt, gen, n, depth, out->levels, out->builders, out->calls, 0);
+  if (e && e->count >= 0) {
+    for (int q = 0; q < e->count; q++) add_container_literal(out, e->items[q], nt->count);
+    return;
+  }
+  ContainerLiterals own = { .levels = out->levels, .builders = out->builders, .calls = out->calls };
+  container_call_answers_walk(c, n, targets, ntg, &own, depth);
+  for (int q = 0; q < own.count; q++) add_container_literal(out, own.items[q], nt->count);
+  if (wbas_shared_gen() == gen && (e = cl_memo_find(nt, gen, n, depth, out->levels, out->builders, out->calls, 1))) {
+    e->items = own.count ? sp_xmalloc(sizeof *e->items * (size_t)own.count) : NULL;
+    if (own.count) memcpy(e->items, own.items, sizeof *e->items * (size_t)own.count);
+    e->count = own.count;
+  }
+  free_container_literals(&own);
 }
 static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, int depth) {
   const NodeTable *nt = c->nt;
@@ -10718,26 +10777,7 @@ static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, 
            chain of methods answering calls was otherwise followed once
            per path to each call */
         if (vo_seen_2d(&out->seen, vo_key_call(n), depth, out->levels)) return;
-        for (int t = 0; t < ntg; t++) {
-          int lv[16];
-          int nl = targets[t] >= 0 ? method_value_leaves_or_nil(c, targets[t], lv, 16) : 0;
-          for (int i = 0; i < nl; i++) {
-            if (lv[i] == n) continue;
-            /* a parameter the method only answers back is this call's own
-               argument, not what every caller passes there */
-            int l = value_node_or_self(nt, lv[i]), from = -1;
-            Scope *ts = &c->scopes[targets[t]];
-            const char *ln = l >= 0 && nt_kind(nt, l) == NK_LocalVariableReadNode ? nt_str(nt, l, "name") : NULL;
-            LocalVar *pv = ln && comp_scope_of(c, l) == ts ? scope_local(ts, ln) : NULL;
-            if (pv && pv->is_param && !pv->is_block_param && comp_lvw_first_valued(c, targets[t], ln) < 0) {
-              int pi = -1, can; const int *cav = nt_call_args(nt, n, &can);
-              for (int q = 0; q < ts->nparams && pi < 0; q++) if (ts->pnames[q] && sp_streq(ts->pnames[q], ln)) pi = q;
-              from = pi >= 0 ? cla_layout_arg(c, n, targets[t], ts, cav, can, pi) : -1;
-              if (from >= 0 && from < can) { container_hand_on(c, cav[from], NULL, NULL, out, depth); continue; }
-            }
-            container_hand_on(c, lv[i], NULL, NULL, out, depth);
-          }
-        }
+        container_call_answers(c, n, targets, ntg, out, depth);
         return;
       }
     }

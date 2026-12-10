@@ -74,3 +74,21 @@ end
 include WrapKernel if ARGV.empty?
 include WrapDup if ARGV.empty?
 puts "wrap-ok"
+
+# Nested require_relative inside `class Object` whose file has top-level `include`
+# must interleave in exact CRuby order between the surrounding `Object` includes.
+module NestedA
+  def nested_chain = "A"
+end
+module NestedB
+  def nested_chain = "B" + super
+end
+module NestedC
+  def nested_chain = "C" + super
+end
+class Object
+  include NestedA
+  require_relative "toplevel_include_nested_lib"
+  include NestedC
+end
+puts Object.new.nested_chain

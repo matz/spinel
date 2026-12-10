@@ -22028,7 +22028,7 @@ ElabBody *elab_all_bodies(Compiler *c, int *n) {
        mixin on a builtin class runs ahead of its first own body (e.g. top-level
        `include M1` before `class Object; include M2; end`), place that body in
        `rest` so `qsort` orders both by exact load sequence. */
-    int nmx = 0, min_fseq = -1;
+    int nmx = 0, min_fseq = -1, max_fseq = -1;
     const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
     for (int i = 0; i < nmx; i++) {
       if (!nt_int(c->nt, mx[i].node, "mixin_by_record", 0) || (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND)) continue;
@@ -22036,12 +22036,54 @@ ElabBody *elab_all_bodies(Compiler *c, int *n) {
       for (int b = 0; b < no && !in_own; b++) in_own = o[b].body == fb;
       if (fb < 0 || in_own) continue;
       int fs = r->at[mx[i].node];
-      if (fs >= 0 && (min_fseq < 0 || fs < min_fseq)) min_fseq = fs;
+      if (fs >= 0) {
+        if (min_fseq < 0 || fs < min_fseq) min_fseq = fs;
+        if (fs > max_fseq) max_fseq = fs;
+      }
     }
     if (!own) v[k++] = (ElabBody){ ci, class_def_body(c->nt, dn), -1 };
     for (int i = 0; i < no; i++) {
-      if (i <= d && (min_fseq < 0 || r->at[o[i].node] <= min_fseq)) v[k++] = (ElabBody){ ci, o[i].body, -1 };
-      else { rest[nr][0] = r->at[o[i].node]; rest[nr][1] = ci; rest[nr][2] = o[i].body; rest[nr][3] = -1; nr++; }
+      int split = 0, s_hdr = r->at[o[i].node];
+      if (s_hdr >= 0 && (max_fseq > s_hdr || no > 1)) {
+        /* If another body or foreign mixin of ci runs after this own body opens
+           and before one of its own mixins (e.g. a nested `require_relative`
+           inside `class Object`), emit each own mixin statement at its own load
+           sequence so interleaved includes/prepends keep CRuby order. */
+        int max_own = -1;
+        for (int j = 0; j < nmx; j++) {
+          if (mx[j].open != o[i].node || (mx[j].kind != LR_INCLUDE && mx[j].kind != LR_PREPEND)) continue;
+          int os = r->at[mx[j].node];
+          if (os > max_own) max_own = os;
+        }
+        if (max_own > s_hdr) {
+          for (int b = 0; b < no && !split; b++) {
+            int os = b == i ? -1 : r->at[o[b].node];
+            if (os > s_hdr && os < max_own) split = 1;
+          }
+          for (int j = 0; j < nmx && !split && max_fseq > s_hdr; j++) {
+            if (!nt_int(c->nt, mx[j].node, "mixin_by_record", 0) || (mx[j].kind != LR_INCLUDE && mx[j].kind != LR_PREPEND)) continue;
+            int fb = lr_frame_body(c->nt, mx[j].open), in_own = 0;
+            for (int b = 0; b < no && !in_own; b++) in_own = o[b].body == fb;
+            if (fb < 0 || in_own) continue;
+            int fs = r->at[mx[j].node];
+            if (fs > s_hdr && fs < max_own) split = 1;
+          }
+        }
+      }
+      if (split) {
+        for (int j = 0; j < nmx; j++) {
+          if (mx[j].open != o[i].node || (mx[j].kind != LR_INCLUDE && mx[j].kind != LR_PREPEND)) continue;
+          if (elab_class_mixin_stmt_first(c, ci, mx[j].node) != j) continue;
+          int os = r->at[mx[j].node];
+          if (nr >= rcap) { rcap = rcap * 2 + 4; rest = sp_xrealloc(rest, sizeof *rest * (size_t)rcap); }
+          rest[nr][0] = os >= 0 ? os : s_hdr; rest[nr][1] = ci; rest[nr][2] = o[i].body; rest[nr][3] = mx[j].node; nr++;
+        }
+      } else if (i <= d && (min_fseq < 0 || s_hdr <= min_fseq)) {
+        v[k++] = (ElabBody){ ci, o[i].body, -1 };
+      } else {
+        if (nr >= rcap) { rcap = rcap * 2 + 4; rest = sp_xrealloc(rest, sizeof *rest * (size_t)rcap); }
+        rest[nr][0] = s_hdr; rest[nr][1] = ci; rest[nr][2] = o[i].body; rest[nr][3] = -1; nr++;
+      }
     }
     /* the frames whose `K.include M` or top-level `include M` the record takes
        as K's (a statement marked mixin_by_record), each statement once at its

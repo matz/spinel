@@ -177,6 +177,9 @@ static size_t sp_gc_sat_mul(size_t v, size_t k) {
    because that runs at the end of every collection. */
 static void sp_gc_stats_emit(void);
 static void sp_gc_stats_report(void) {
+#ifdef SP_NO_GC_PHASES
+  return;   /* no GC clock (FPU-less MCUs): the [gc] line is timing too, and its doubles stay out of the link */
+#endif
   static int on = -1;
   static double last = 0;
   if (on < 0) {

@@ -4736,8 +4736,15 @@ static int anon_struct_recv_ci(Compiler *c, int recv) {
    PolyArray _t<TA>, as Module#constants lists them. SKIP_ERRNO leaves out
    CRuby's errno names (ENOENT), which sp_errno_constants() pushed already. */
 static void emit_class_constants_push_from(Compiler *c, int ci, int inherit, int ta, int skip_errno, Buf *b) {
-  const char *names[128], *shown[128];
-  int n = collect_class_constants(c, ci, inherit, names, shown, 128, 0, 0);
+  /* (the list has no fixed size: a full buffer is read again at twice the size) */
+  int cap = 128, n;
+  const char **names = NULL, **shown = NULL;
+  for (;; cap *= 2) {
+    names = sp_xrealloc(names, sizeof *names * (size_t)cap);
+    shown = sp_xrealloc(shown, sizeof *shown * (size_t)cap);
+    n = collect_class_constants(c, ci, inherit, names, shown, cap);
+    if (n < cap) break;
+  }
   /* intern at runtime: a constant name is not otherwise a symbol in the
      program, so comp_sym_intern here would come too late for the
      generated name table and the symbol would render empty */
@@ -4749,6 +4756,7 @@ static void emit_class_constants_push_from(Compiler *c, int ci, int inherit, int
     emit_str_literal(b, shown[k]);
     buf_puts(b, ")));");
   }
+  free(names); free(shown);
 }
 static void emit_class_constants_push(Compiler *c, int ci, int inherit, int ta, Buf *b) {
   emit_class_constants_push_from(c, ci, inherit, ta, 0, b);

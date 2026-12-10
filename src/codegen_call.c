@@ -3132,31 +3132,35 @@ static int class_own_constants(Compiler *c, int ci, const char **out, const char
 }
 
 /* The user-class indices `ci` names in its body via `include` / `prepend`
-   (declaration order). Builtin modules carry no constants, so they are skipped. */
-static int class_module_refs(Compiler *c, int ci, const char *kw, int *out, int max) {
+   (declaration order). Builtin modules carry no constants, so they are skipped.
+   The caller frees the list. */
+static int *class_module_refs(Compiler *c, int ci, const char *kw, int *count) {
   const NodeTable *nt = c->nt;
-  int n = 0;
-  for (int id = 0; id < nt->count && n < max; id++) {
+  int n = 0, cap = 0, *out = NULL;
+  for (int id = 0; id < nt->count; id++) {
     if (!class_def_opens_frame(nt, id)) continue;
     if (elab_header_class(c, id, NULL, NULL) != ci) continue;
     int body = class_def_body(nt, id);
     int bn = 0; const int *stmts = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-    for (int k = 0; k < bn && n < max; k++) {
+    for (int k = 0; k < bn; k++) {
       NodeKind sk = nt_kind(nt, stmts[k]);
       if (sk != NK_CallNode) continue;
       const char *nm = nt_str(nt, stmts[k], "name");
       if (!nm || !sp_streq(nm, kw) || nt_ref(nt, stmts[k], "receiver") >= 0) continue;
       int ac; const int *av = nt_call_args(nt, stmts[k], &ac);
-      for (int j = 0; j < ac && n < max; j++) {
+      for (int j = 0; j < ac; j++) {
         NodeKind ak = nt_kind(nt, av[j]);
         const char *mn = (nt_is_const_ref_kind(ak))
                          ? nt_str(nt, av[j], "name") : NULL;
         int mi = mn ? const_node_class_index(c, av[j]) : -1;
-        if (mi >= 0) out[n++] = mi;
+        if (mi < 0) continue;
+        if (n == cap) out = sp_xrealloc(out, sizeof *out * (size_t)(cap = cap ? cap * 2 : 16));
+        out[n++] = mi;
       }
     }
   }
-  return n;
+  *count = n;
+  return out;
 }
 
 /* Module#constants: the receiver's own constants first, then the remaining
@@ -3166,17 +3170,27 @@ static int class_module_refs(Compiler *c, int ci, const char *kw, int *out, int 
    constants are the top-level ones, which CRuby does not report here.
    The order WITHIN one class is its declaration order; CRuby's comes out of an
    id table and is not specified, so only the grouping is meaningful. #2674 */
-int collect_class_constants(Compiler *c, int ci, int inherit, const char **out, const char **shown,
-                            int max, int n, int depth) {
-  if (ci < 0 || ci >= c->nclasses || depth > 32 || n >= max) return n;
+/* SEEN marks the classes walked: a module reached again, through a second
+   include path, adds no name, so it is walked once. */
+static int collect_constants_walk(Compiler *c, int ci, int inherit, const char **out, const char **shown,
+                                  int max, int n, unsigned char *seen) {
+  if (ci < 0 || ci >= c->nclasses || seen[ci] || n >= max) return n;
+  seen[ci] = 1;
   n = class_own_constants(c, ci, out, shown, max, n);
   if (!inherit) return n;
-  int mods[32], nm2;
-  nm2 = class_module_refs(c, ci, "prepend", mods, 32);
-  for (int q = nm2 - 1; q >= 0; q--) n = collect_class_constants(c, mods[q], 1, out, shown, max, n, depth + 1);
-  nm2 = class_module_refs(c, ci, "include", mods, 32);
-  for (int q = nm2 - 1; q >= 0; q--) n = collect_class_constants(c, mods[q], 1, out, shown, max, n, depth + 1);
-  return collect_class_constants(c, c->classes[ci].parent, 1, out, shown, max, n, depth + 1);
+  int nm2 = 0, *mods = class_module_refs(c, ci, "prepend", &nm2);
+  for (int q = nm2 - 1; q >= 0; q--) n = collect_constants_walk(c, mods[q], 1, out, shown, max, n, seen);
+  free(mods);
+  mods = class_module_refs(c, ci, "include", &nm2);
+  for (int q = nm2 - 1; q >= 0; q--) n = collect_constants_walk(c, mods[q], 1, out, shown, max, n, seen);
+  free(mods);
+  return collect_constants_walk(c, c->classes[ci].parent, 1, out, shown, max, n, seen);
+}
+int collect_class_constants(Compiler *c, int ci, int inherit, const char **out, const char **shown, int max) {
+  unsigned char *seen = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
+  int n = collect_constants_walk(c, ci, inherit, out, shown, max, 0, seen);
+  free(seen);
+  return n;
 }
 
 /* eval(string) / Kernel.eval(string) compiling an arbitrary runtime string is a

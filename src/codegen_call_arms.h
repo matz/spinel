@@ -392,7 +392,7 @@ int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, in
 int hoist_ctor_block(Compiler *c, int id, Buf *b);
 int struct_nil_fills(const ClassInfo *k);
 int collect_class_constants(Compiler *c, int ci, int inherit, const char **out, const char **shown,
-                            int max, int n, int depth);
+                            int max);
 void emit_class_id_is(Compiler *c, int cname, const char *expr, Buf *b);
 /* The test a reopened Class's or Module's method's arm takes (cls the class value; raise, a switch's NoMethodError):
    0 for none (the caller's case label), 1 for the switch's default or a ternary's test, 2 for a case label it wrote */

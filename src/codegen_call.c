@@ -2220,6 +2220,7 @@ static int poly_cmethod_collision(Compiler *c, int id, const char *name) {
   call_args(c->nt, id, &argc);
   Repr r = repr_of(c, id);
   return (!ty_is_untyped(r.as_ty)) ||
+         (argc == 0 && (is_name_reader(name) || poly_is_cls_reflect_name(name))) ||
          (!boxed_stat_name(name) &&
           bop_find(TY_IO, name, argc, nt_ref(c->nt, id, "block") >= 0));
 }
@@ -2251,7 +2252,7 @@ int poly_cls_value_cands(Compiler *c, int id, const char *name, int argc, const 
   int splat = -1;
   for (int k = 0; A->argv && k < argc; k++)
     if (nt_kind(nt, A->argv[k]) == NK_SplatNode) splat = k;
-  int sg_ok = !(kw && kw->kwh >= 0) && splat < 0;
+  int sg_ok = splat < 0 && !(kw && kw->kwh >= 0 && kw->kwall >= 0);
   *wants_blk = 0;
   for (int ki = 0; ki < ncc8; ki++) {
     int k = cc8[ki].cls;
@@ -2262,7 +2263,7 @@ int poly_cls_value_cands(Compiler *c, int id, const char *name, int argc, const 
        method's answer into a slot typed for the others. Asked of a
        candidate it can drop; the walk is memoized per call. */
     if (!poly_cls_value_reaches(c, id, k)) continue;
-    if (sg_ok && cls_sg_accessor_first(c, id, k, name, argc)) continue;
+    if (sg_ok && cls_sg_accessor_owns(c, id, k, name)) continue;
     /* the method the call runs on k (cplan_cand_target): for a name with
        versions or a later prepend's copy, the one the plan binds, as the
        analysis bound the call's arguments to it */
@@ -2337,20 +2338,25 @@ int poly_cls_value_cands(Compiler *c, int id, const char *name, int argc, const 
   return nc8;
 }
 
-/* The classes whose `class << self` accessor answers call `id`'s `name` at
-   plain positional count `argc` ahead of any class method. Writes into `csg`
-   when non-NULL and returns the count. */
+/* The classes whose `class << self` accessor owns call `id`'s `name` ahead
+   of any class method (including wrong-arity calls so the arm raises
+   ArgumentError rather than NoMethodError). Writes into `csg` when non-NULL
+   and returns the count. */
 int poly_cls_sg_cands(Compiler *c, int id, const char *name, int argc, const PolyArgs *A, int *csg) {
-  if (!name || !cls_value_sg_accessor_named(c, name, argc)) return 0;
-  if (A && A->kw && A->kw->kwh >= 0) return 0;
+  if (!name || !cls_value_sg_accessor_any(c, name)) return 0;
+  int has_kw = A && A->kw && A->kw->kwh >= 0;
+  if (has_kw && A->kw->kwall >= 0) return 0;
   if (A && A->argv) {
     for (int a = 0; a < argc; a++)
       if (nt_kind(c->nt, A->argv[a]) == NK_SplatNode) return 0;
   }
+  char base[256];
+  int given = argc + (has_kw ? 1 : 0);
+  if (setter_base_name(name, base, sizeof base) && given == 1 && has_kw) return 0;
   int n = 0;
   for (int k = 0; k < c->nclasses; k++) {
     if (!comp_cv_arm_class(c, k) || !poly_cls_value_reaches(c, id, k)) continue;
-    if (!cls_sg_accessor_first(c, id, k, name, argc)) continue;
+    if (!cls_sg_accessor_owns(c, id, k, name)) continue;
     if (csg) csg[n] = k;
     n++;
   }
@@ -2416,7 +2422,7 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
   int blk = nt_ref(nt, id, "block");
   int cls_ignores_blk = blk >= 0 && name && !object_method_reads_block(name) &&
                         !is_class_eval_family(name) && !is_define_method_name(name) &&
-                        !sp_streq(name, "new");
+                        !is_new_name(name);
   if (recv < 0 || !name || (blk >= 0 && !cls_ignores_blk)) return 0;
   if (g_pd_skip == id || g_n_argov + argc + 1 > MAX_ARG_OVERRIDE) return 0;
   if (argc > 0 && (!atmp || !atmp_ty)) return 0;
@@ -2688,9 +2694,11 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
   int nc8 = poly_cls_value_cands(c, id, name, argc, &pargs, 1, ccls8, cmi8, cexp8, &wants_blk);
   int nsg8 = 0;
   int *csg8 = NULL;
+  int sg_given8 = argc + (kw && kw->kwh >= 0 ? 1 : 0);
   { char sb[256];
     int is_set = setter_base_name(name, sb, sizeof sb);
-    if ((!is_set || atmp) && cls_value_sg_accessor_named(c, name, argc)) {
+    int has_kw = kw && kw->kwh >= 0;
+    if ((!is_set || sg_given8 != 1 || (!has_kw && atmp)) && cls_value_sg_accessor_any(c, name)) {
       csg8 = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
       nsg8 = poly_cls_sg_cands(c, id, name, argc, &pargs, csg8);
     } }
@@ -2806,7 +2814,7 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
   }
   free(glab8); free(gtext8);
   for (int i = 0; i < nsg8; i++)
-    emit_poly_cls_sg_case_arm(c, id, csg8[i], name, argc, atmp, atmp_ty, atmp_h, tr, ret, slot_o8, b);
+    emit_poly_cls_sg_case_arm(c, id, csg8[i], name, sg_given8, atmp, atmp_ty, atmp_h, tr, ret, slot_o8, b);
   free(csg8);
   /* a Struct or Data class with no `self.members` of its own answers its
      member names (the generated sp_cls_members), as emit_poly_call's arm
@@ -3262,9 +3270,7 @@ int cls_value_owns_name(Compiler *c, int id, const char *name) {
   if (!cplan_boxed_cmethod(c, id, name)) return 0;
   for (int k = 0; k < c->nclasses; k++)
     if (cplan_cmethod_arm(c, id, k, name, NULL, NULL, NULL) >= 0) return 1;
-  { int argc = 0;
-    call_args(c->nt, id, &argc);
-    if (cplan_boxed_sg_reaches(c, id, name, argc)) return 1; }
+  if (cplan_boxed_sg_reaches_any(c, id, name)) return 1;
   return 0;
 }
 
@@ -29243,8 +29249,9 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
            of any class method, an inherited one included: an arm each, after
            the methods' (emit_boxed_cls_sg_first_arms) */
         int nsg = 0;
+        int sg_ok_args = cls_sg_args_ok(nt, nm, argc, argv);
         for (int k = 0; k < c->nclasses; k++) {
-          if (cls_sg_accessor_first(c, id, k, nm, argc)) { nsg++; continue; }
+          if (sg_ok_args && cls_sg_accessor_owns(c, id, k, nm)) { nsg++; continue; }
           MethodLookup ml = { .def_class = -1 };
           int pfk = -1, vis = SP_VIS_PUBLIC;
           int mi = cplan_cmethod_arm(c, id, k, nm, &ml, &pfk, &vis);
@@ -29485,7 +29492,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
         { Buf sg; memset(&sg, 0, sizeof sg);
           int tv = -1, hn = 0, *hsv = NULL, *hty = NULL;
           char kt[64];
-          if (nc == 0 && cls_value_sg_accessor_named(c, nm, argc)) {
+          if (nc == 0 && cls_sg_args_ok(nt, nm, argc, argv) && cls_value_sg_accessor_any(c, nm)) {
             tv = hoist_boxed_rooted(c, recv);
             snprintf(kt, sizeof kt, "sp_unbox_class(_t%d)", tv);
             /* a setter's value runs once, ahead of the arms that store it */

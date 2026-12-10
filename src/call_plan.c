@@ -14517,20 +14517,30 @@ int cplan_boxed_sg_reaches(Compiler *c, int id, const char *name, int argc) {
   return 0;
 }
 
+int cplan_boxed_sg_reaches_any(Compiler *c, int id, const char *name) {
+  if (!name || !cls_value_sg_accessor_any(c, name)) return 0;
+  int an = 0;
+  const int *argv = call_args(c->nt, id, &an);
+  if (!cls_sg_args_ok(c->nt, name, an, argv)) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!comp_cv_arm_class(c, k) || !poly_cls_value_reaches(c, id, k)) continue;
+    if (cls_sg_accessor_owns(c, id, k, name)) return 1;
+  }
+  return 0;
+}
+
 int cplan_boxed_cmethod(Compiler *c, int id, const char *name) {
   int blk = nt_ref(c->nt, id, "block");
   if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode) return 0;
-  int argc = 0;
-  call_args(c->nt, id, &argc);
   int ncc = 0;
   comp_cmethod_candidates(c, name, &ncc);
-  int has_sg = cls_value_sg_accessor_named(c, name, argc);
+  int has_sg = cls_value_sg_accessor_any(c, name);
   if (!ncc && !has_sg) return 0;
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv < 0 || (comp_ntype(c, recv) != TY_POLY && repr_as_ty(c, recv) != TY_POLY)) return 0;
   int n = 0;
   if (poly_recv_classes(c, id, &n)) return 0;
-  if (has_sg && cplan_boxed_sg_reaches(c, id, name, argc)) return 1;
+  if (has_sg && cplan_boxed_sg_reaches_any(c, id, name)) return 1;
   if (!ncc) return 0;
   int targets[CPT_MAX];
   n = cplan_targets(c, id, targets, CPT_MAX);
@@ -14580,7 +14590,7 @@ int cplan_cls_value_arm(Compiler *c, int id) {
     if (nt_str(nt, id, "vis_enforce") && !cplan_cmethod_visible(c, id, k, name)) continue;
     return 1;
   }
-  if (cplan_boxed_sg_reaches(c, id, name, argc)) return 1;
+  if (cplan_boxed_sg_reaches_any(c, id, name)) return 1;
   return 0;
 }
 
@@ -18347,7 +18357,10 @@ static int cpoly_cls_value_trial_class(Compiler *c, int id, int recv, const char
               : (comp_class_may_be_value(c, k) && !cls_fact_excludes_class_value(c, recv, k)) ||
                 (comp_ntype(c, recv) == TY_POLY && !is_builtin_reopen(c->classes[k].name) && !c->classes[k].is_singleton_of &&
                  poly_cls_value_reaches(c, id, k));
-  if (!reaches || cls_sg_accessor_first(c, id, k, name, argc) || cplan_cmethod_arm(c, id, k, name, NULL, NULL, NULL) >= 0)
+  int an = 0;
+  const int *argv = call_args(c->nt, id, &an);
+  if (!reaches || (an == argc && cls_sg_args_ok(c->nt, name, an, argv) && cls_sg_accessor_owns(c, id, k, name)) ||
+      cplan_cmethod_arm(c, id, k, name, NULL, NULL, NULL) >= 0)
     return 0;
   int framed = elab_plan_enter(c, id);
   *un = elab_class_unsettled(c, k, kinds, id, cplan_plain_ctx());
@@ -18401,9 +18414,10 @@ PolyPlan cplan_poly_cmeth(Compiler *c, int id) {
   const char *name = nt_str(c->nt, id, "name");
   if (!name) return cpoly_keep(c, cp);
   int argc = 0;
-  call_args(c->nt, id, &argc);
+  const int *argv = call_args(c->nt, id, &argc);
+  int sg_ok = cls_sg_args_ok(c->nt, name, argc, argv);
   for (int k = 0; k < c->nclasses; k++) {
-    if (cls_sg_accessor_first(c, id, k, name, argc)) continue;
+    if (sg_ok && cls_sg_accessor_owns(c, id, k, name)) continue;
     int pf = -1, vis = SP_VIS_PUBLIC;
     int mi = cplan_cmethod_arm(c, id, k, name, NULL, &pf, &vis);
     if (mi < 0 || vis != SP_VIS_PUBLIC) continue;

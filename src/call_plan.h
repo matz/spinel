@@ -1361,6 +1361,9 @@ int cplan_boxed_cmethod(Compiler *c, int id, const char *name);
    at argument count `argc` (with plain positional arguments) ahead of any
    class method of `name`? */
 int cplan_boxed_sg_reaches(Compiler *c, int id, const char *name, int argc);
+/* The same regardless of argument count (any non-splat call, including wrong
+   arity so the dispatch raises ArgumentError instead of NoMethodError). */
+int cplan_boxed_sg_reaches_any(Compiler *c, int id, const char *name);
 /* Can call id's boxed receiver hold a Class value whose class method of the
    call's name the dispatch arms? The builtin shortcuts for a boxed receiver
    then stand aside for the dispatch, whose arm for any other value takes

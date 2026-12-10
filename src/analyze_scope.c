@@ -6482,29 +6482,35 @@ void register_undefs(Compiler *c) {
   ElabEntry *a = elab_entries(c, 1u << LR_UNDEF | 1u << LR_DEF | 1u << LR_DEFINE_METHOD |
                                  1u << LR_READER | 1u << LR_WRITER | 1u << LR_ALIAS, &n);
   for (int i = 0; i < n; i++) {
-    if (a[i].kind != LR_UNDEF || a[i].cls < 0 || a[i].sg) continue;
+    if (a[i].kind != LR_UNDEF || a[i].cls < 0) continue;
     int later = 0;
     for (int j = i + 1; j < n && !later; j++)
       later = a[j].kind != LR_UNDEF && a[j].cls == a[i].cls && a[j].sg == a[i].sg && sp_streq(a[j].name, a[i].name);
-    if (!later) comp_add_undef(&c->classes[a[i].cls], a[i].name);
+    if (!later) {
+      if (a[i].sg) comp_add_cm_undef(&c->classes[a[i].cls], a[i].name);
+      else comp_add_undef(&c->classes[a[i].cls], a[i].name);
+    }
   }
   free(a);
 }
 
 /* Each class's removes, from the load record, as register_undefs takes the
-   undefs: a remove_method of an instance method that no later definition of
-   the name on the class follows leaves the table without the class's own,
-   and a lookup goes on past the class (an undef stops it). */
+   undefs: a remove_method that no later definition of the name on the same
+   class side follows leaves the table without the class's own, and a lookup
+   goes on past the class (an undef stops it). */
 void register_removes(Compiler *c) {
   int n = 0;
   ElabEntry *a = elab_entries(c, 1u << LR_REMOVE | 1u << LR_DEF | 1u << LR_DEFINE_METHOD |
                                  1u << LR_READER | 1u << LR_WRITER | 1u << LR_ALIAS, &n);
   for (int i = 0; i < n; i++) {
-    if (a[i].kind != LR_REMOVE || a[i].cls < 0 || a[i].sg) continue;
+    if (a[i].kind != LR_REMOVE || a[i].cls < 0) continue;
     int later = 0;
     for (int j = i + 1; j < n && !later; j++)
       later = a[j].kind != LR_REMOVE && a[j].cls == a[i].cls && a[j].sg == a[i].sg && sp_streq(a[j].name, a[i].name);
-    if (!later) comp_add_remove(&c->classes[a[i].cls], a[i].name);
+    if (!later) {
+      if (a[i].sg) comp_add_cm_remove(&c->classes[a[i].cls], a[i].name);
+      else comp_add_remove(&c->classes[a[i].cls], a[i].name);
+    }
   }
   free(a);
 }
@@ -9097,14 +9103,44 @@ void resolve_parents(Compiler *c) {
      the subclass runs -- its own, or one inherited from any ancestor --
      naming `@x` reads the subclass's class-level ivar, so the inherited
      accessor shares that slot (sg_civ), as the declaring class's own does. */
+  /* Drop a class's own singleton accessors taken away by `undef_method` or
+     `remove_method` on its singleton class (unless versioned with defs). */
+  for (int i = 0; i < c->nclasses; i++) {
+    ClassInfo *ci = &c->classes[i];
+    if (!ci->ncm_undefs && !ci->ncm_removes) continue;
+    for (int j = ci->nsg_readers - 1; j >= 0; j--) {
+      const char *base = ci->sg_readers[j];
+      if ((comp_is_cm_undef(ci, base) || comp_is_cm_remove(ci, base)) &&
+          !elab_attr_replaced(c, i, 1, base))
+        comp_drop_sg_accessor(ci, base, 0);
+    }
+    for (int j = ci->nsg_writers - 1; j >= 0; j--) {
+      char wn[260];
+      const char *base = ci->sg_writers[j];
+      if (snprintf(wn, sizeof wn, "%s=", base) < (int)sizeof wn &&
+          (comp_is_cm_undef(ci, wn) || comp_is_cm_remove(ci, wn)) &&
+          !elab_attr_replaced(c, i, 1, wn))
+        comp_drop_sg_accessor(ci, base, 1);
+    }
+  }
   for (int i = 0; i < c->nclasses; i++) {
     for (int k = c->classes[i].parent, guard = 0; k >= 0 && guard < 256; k = c->classes[k].parent, guard++) {
       ClassInfo *pc = &c->classes[k];
       for (int j = 0; j < pc->nsg_readers + pc->nsg_writers; j++) {
-        const char *base = j < pc->nsg_readers ? pc->sg_readers[j] : pc->sg_writers[j - pc->nsg_readers];
-        int own = j < pc->nsg_readers ? comp_is_sg_reader(&c->classes[i], base)
-                                      : comp_is_sg_writer(&c->classes[i], base);
-        if (j < pc->nsg_readers) comp_add_sg_reader(&c->classes[i], base);
+        int is_w = j >= pc->nsg_readers;
+        const char *base = is_w ? pc->sg_writers[j - pc->nsg_readers] : pc->sg_readers[j];
+        int own = is_w ? comp_is_sg_writer(&c->classes[i], base)
+                       : comp_is_sg_reader(&c->classes[i], base);
+        char mname[260];
+        if (!own && snprintf(mname, sizeof mname, "%s%s", base, is_w ? "=" : "") < (int)sizeof mname) {
+          int blocked = 0;
+          for (int p = i, gp = 0; p >= 0 && p != k && gp < 256; p = c->classes[p].parent, gp++) {
+            if (comp_is_cm_undef(&c->classes[p], mname)) { blocked = 1; break; }
+            if (p == c->classes[p].parent) break;
+          }
+          if (blocked) continue;
+        }
+        if (!is_w) comp_add_sg_reader(&c->classes[i], base);
         else comp_add_sg_writer(&c->classes[i], base);
         if (!own) comp_add_sg_inh(&c->classes[i], base);
         if (comp_is_sg_civ(&c->classes[i], base)) continue;

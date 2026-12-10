@@ -732,6 +732,8 @@ static void comp_class_free(ClassInfo *ci) {
   free_str_vec(ci->writers, ci->nwriters); free(ci->writers_ix.slot);
   free_str_vec(ci->undefs, ci->nundefs);
   free_str_vec(ci->removes, ci->nremoves);
+  free_str_vec(ci->cm_undefs, ci->ncm_undefs);
+  free_str_vec(ci->cm_removes, ci->ncm_removes);
   free_str_vec(ci->vis_names, ci->nvis); free(ci->vis_kinds); free(ci->vis_ix);
   free_str_vec(ci->cm_vis_names, ci->ncm_vis); free(ci->cm_vis_kinds);
   free_str_vec(ci->xcm_vis_names, ci->nxcm_vis); free(ci->xcm_vis_kinds);
@@ -4456,6 +4458,41 @@ void comp_add_remove(ClassInfo *ci, const char *name) {
   comp_vis_gen++;
   name_add(&ci->removes, &ci->nremoves, &ci->cremoves, name);
   comp_class_shape_changed();   /* (every chain answer of the name may move past the class) */
+}
+void comp_add_cm_undef(ClassInfo *ci, const char *name) {
+  comp_vis_gen++;
+  name_add(&ci->cm_undefs, &ci->ncm_undefs, &ci->ccm_undefs, name);
+}
+void comp_add_cm_remove(ClassInfo *ci, const char *name) {
+  comp_vis_gen++;
+  name_add(&ci->cm_removes, &ci->ncm_removes, &ci->ccm_removes, name);
+}
+int comp_is_cm_undef(ClassInfo *ci, const char *name) {
+  return name_list_has(ci->cm_undefs, ci->ncm_undefs, name);
+}
+int comp_is_cm_remove(ClassInfo *ci, const char *name) {
+  return name_list_has(ci->cm_removes, ci->ncm_removes, name);
+}
+void comp_drop_sg_accessor(ClassInfo *ci, const char *base, int writer) {
+  char **list = writer ? ci->sg_writers : ci->sg_readers;
+  int *np = writer ? &ci->nsg_writers : &ci->nsg_readers;
+  for (int i = 0; i < *np; ) {
+    if (sp_streq(list[i], base)) {
+      free(list[i]);
+      list[i] = list[--(*np)];
+    } else i++;
+  }
+  char nm[260];
+  if (snprintf(nm, sizeof nm, "%s%s", base, writer ? "=" : "") < (int)sizeof nm) {
+    for (int i = 0; i < ci->nsg_decl; ) {
+      if (sp_streq(ci->sg_decl[i], nm)) {
+        free(ci->sg_decl[i]);
+        int last = --ci->nsg_decl;
+        ci->sg_decl[i] = ci->sg_decl[last];
+        if (ci->sg_decl_node) ci->sg_decl_node[i] = ci->sg_decl_node[last];
+      } else i++;
+    }
+  }
 }
 int comp_is_undeffed_in_chain(Compiler *c, int class_id, const char *name) {
   if (g_method_table_check) mtab_read(c, MT_IS_UNDEFFED_IN_CHAIN, class_id, MTS_INST, name);

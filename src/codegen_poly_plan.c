@@ -1166,6 +1166,10 @@ static const PolyNameArm *poly_cls_reflect_find(const char *s) {
   return POLY_NAME_FIND(k_poly_cls_reflect, s);
 }
 
+int poly_is_cls_reflect_name(const char *name) {
+  return poly_cls_reflect_find(name) != NULL;
+}
+
 int poly_class_reflect_arm(Compiler *c, int id, const char *name, int *cls_only) {
   const NodeTable *nt = c->nt;
   const PolyNameArm *r = poly_cls_reflect_find(name);

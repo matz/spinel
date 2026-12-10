@@ -1,0 +1,270 @@
+# Regression tests for singleton accessor dispatch edge cases in isolation:
+# 1. `def self.source` without any singleton attr_reader :source preserves Regexp#source.
+# 2. `class << self; attr_accessor :name` without any instance #name preserves
+#    Module#name (named & anonymous), Symbol#name, and Encoding#name.
+# 3. Wrong arity on singleton readers and writers raises ArgumentError (after visibility
+#    and after evaluating arguments).
+# 4. Singleton `undef_method` / `undef` / `remove_method` on base and subclasses.
+# 5. Protected singleton accessors work inside the class hierarchy and raise outside.
+
+# --- 1. def self.source vs Regexp#source ---
+class SrcOnly
+  def self.source
+    "SrcOnly"
+  end
+end
+
+def read_source(x)
+  x.source
+end
+
+p [:src_only, read_source(SrcOnly), read_source(/abc/)]
+src_arr = [SrcOnly, /xyz/]
+p [:src_nonlocal, src_arr[0].source, src_arr[1].source]
+
+# --- 2. class << self; attr_accessor :name vs Module#name / Symbol#name / Encoding#name ---
+class CustomNamed
+  class << self
+    attr_accessor :name
+  end
+  @name = "custom"
+end
+
+def read_name(x)
+  x.name
+end
+
+anon_cls = Class.new
+p [:name_poly, read_name(CustomNamed), read_name(String), read_name(anon_cls), read_name(:sym), read_name(Encoding::UTF_8)]
+p [:name_ty_cls, [CustomNamed, String, anon_cls].map { |k| k.name }]
+
+def read_name_bad_arity(x)
+  x.name(123)
+end
+
+[CustomNamed, String, :sym].each do |v|
+  begin
+    read_name_bad_arity(v)
+  rescue => e
+    tag = v.is_a?(Class) ? v.to_s : v.class.to_s
+    p [:name_arity, tag, e.class, e.message.include?("wrong number")]
+  end
+end
+
+# --- 3. Wrong arity on singleton readers and writers ---
+class AritySg
+  class << self
+    attr_accessor :lbl
+  end
+  @lbl = "hi"
+end
+
+class ArityPrivSg
+  class << self
+    attr_reader :lbl
+    private :lbl
+  end
+  @lbl = "priv"
+end
+
+class ArityInst
+  def lbl(x = 1)
+    x
+  end
+
+  def lbl=(v)
+    v
+  end
+end
+
+def call_lbl_1(x, v); x.lbl(v); end
+def call_lbl_kw(x); x.lbl(a: 1); end
+def call_lbl_w0(x); x.send(:lbl=); end
+def call_lbl_w2(x, a, b); x.send(:lbl=, a, b); end
+def call_lbl_w1(x, v); x.send(:lbl=, v); end
+
+ticks = 0
+begin
+  call_lbl_1([AritySg, ArityInst.new][0], (ticks += 1; 123))
+rescue => e
+  p [:arity_r1, e.class, e.message.include?("wrong number"), ticks]
+end
+p [:arity_r1_inst, call_lbl_1([AritySg, ArityInst.new][1], 99)]
+
+begin
+  call_lbl_kw([AritySg, ArityInst.new][0])
+rescue => e
+  p [:arity_rkw, e.class, e.message.include?("wrong number")]
+end
+
+begin
+  call_lbl_w0([AritySg, ArityInst.new][0])
+rescue => e
+  p [:arity_w0, e.class, e.message.include?("wrong number")]
+end
+
+wticks = 0
+begin
+  call_lbl_w2([AritySg, ArityInst.new][0], (wticks += 1; 1), (wticks += 1; 2))
+rescue => e
+  p [:arity_w2, e.class, e.message.include?("wrong number"), wticks]
+end
+p [:arity_w1_ok, call_lbl_w1([AritySg, ArityInst.new][0], "set"), AritySg.lbl]
+
+begin
+  call_lbl_1([ArityPrivSg, ArityInst.new][0], 123)
+rescue => e
+  p [:arity_priv_first, e.class, e.message.include?("private")]
+end
+
+# Subclass singleton attr_reader overrides inherited def self.arity_m(x) even at wrong arity
+class SuperMethod
+  def self.arity_m(x)
+    x * 2
+  end
+end
+
+class SubSgOverride < SuperMethod
+  class << self
+    attr_reader :arity_m
+  end
+  @arity_m = "sub"
+end
+
+def call_arity_m(x)
+  x.arity_m(5)
+end
+
+p [:arity_super, call_arity_m([SuperMethod, SubSgOverride][0])]
+begin
+  call_arity_m([SuperMethod, SubSgOverride][1])
+rescue => e
+  p [:arity_sub_override, e.class, e.message.include?("wrong number")]
+end
+
+# --- 4. Singleton undef_method, undef, and remove_method ---
+class TagBase
+  class << self
+    attr_accessor :tag
+  end
+  @tag = "b"
+end
+
+class TagSubUndef < TagBase
+  class << self
+    undef_method :tag
+  end
+  def self.peek_tag
+    @tag
+  end
+end
+
+class TagGrand < TagSubUndef
+end
+
+class TagReDecl < TagSubUndef
+  class << self
+    attr_reader :tag
+  end
+  @tag = "redecl"
+end
+
+class TagSubUndefKw < TagBase
+  class << self
+    undef tag
+  end
+end
+
+class TagSubUndefWriter < TagBase
+  class << self
+    undef_method :tag=
+  end
+  @tag = "ro"
+end
+
+class TagSubRemove < TagBase
+  class << self
+    attr_reader :tag
+    remove_method :tag
+  end
+  @tag = "rem_inh"
+end
+
+class TagBaseRemoved
+  class << self
+    attr_reader :tag
+    remove_method :tag
+  end
+  @tag = "gone"
+end
+
+def read_tag(x); x.tag; end
+def write_tag(x, v); x.tag = v; end
+
+p [:tag_ok, read_tag([TagBase, TagSubUndef, TagGrand, TagReDecl, TagSubUndefKw, TagSubUndefWriter, TagSubRemove, TagBaseRemoved][0]),
+   read_tag([TagBase, TagReDecl][1]),
+   read_tag([TagBase, TagSubUndefWriter][1]),
+   read_tag([TagBase, TagSubRemove][1])]
+
+[TagSubUndef, TagGrand, TagSubUndefKw, TagBaseRemoved].each do |k|
+  begin
+    read_tag([TagBase, k][1])
+  rescue => e
+    p [:tag_undef_err, k, e.class]
+  end
+end
+
+p [:tag_resp, TagBase.respond_to?(:tag), TagSubUndef.respond_to?(:tag), TagGrand.respond_to?(:tag),
+   TagReDecl.respond_to?(:tag), TagSubRemove.respond_to?(:tag), TagBaseRemoved.respond_to?(:tag)]
+
+# Writer still works when only reader was undeffed; writer raises when writer was undeffed
+p [:tag_wr_ok, write_tag([TagBase, TagSubUndef][1], "w_sub"), TagSubUndef.peek_tag]
+begin
+  write_tag([TagBase, TagSubUndefWriter][1], "nope")
+rescue => e
+  p [:tag_wr_undef, e.class]
+end
+
+# --- 5. Protected singleton accessors inside vs outside ---
+class ProtSg
+  class << self
+    attr_accessor :plbl
+    protected :plbl, :plbl=
+  end
+  @plbl = "prot"
+
+  def self.read_other(other)
+    other.plbl
+  end
+
+  def self.write_other(other, v)
+    other.plbl = v
+  end
+end
+
+class ProtSub < ProtSg
+  @plbl = "psub"
+end
+
+class ProtInst
+  def plbl; "inst"; end
+  def plbl=(v); v; end
+end
+
+def ext_plbl(x); x.plbl; end
+def ext_plbl_w(x, v); x.plbl = v; end
+
+begin
+  ext_plbl([ProtSg, ProtInst.new][0])
+rescue => e
+  p [:prot_ext_r, e.class]
+end
+begin
+  ext_plbl_w([ProtSg, ProtInst.new][0], "x")
+rescue => e
+  p [:prot_ext_w, e.class]
+end
+p [:prot_int, ProtSg.read_other([ProtSg, ProtInst.new][0]),
+   ProtSg.read_other([ProtSub, ProtInst.new][0]),
+   ProtSg.write_other([ProtSub, ProtInst.new][0], "updated"),
+   ProtSub.read_other(ProtSub)]

@@ -767,7 +767,9 @@ static int fx_lib_in(const char *name, const char *const *list) {
 }
 
 /* The file of require "name" in a directory of $LOAD_PATH (-I, or a push
-   of the program), as a new realpath; NULL for none. */
+   of the program), as a new realpath; NULL for none. A directory can be
+   one of the binary: an executable of xpin build has the directories of
+   its packages in the table. */
 static char *fx_load_path_find(const char *name) {
   sp_StrArray *lp = sp_get_load_path();
   size_t nl = strlen(name);
@@ -775,7 +777,7 @@ static char *fx_load_path_find(const char *name) {
   for (sp_int i = 0; i < lp->len; i++) {
     const char *dir = sp_StrArray_get(lp, i);
     if (!dir) continue;
-    char *real = realpath(sp_sprintf("%s/%s%s", dir, name, rb ? "" : ".rb"), NULL);
+    char *real = fx_real_path(sp_sprintf("%s/%s%s", dir, name, rb ? "" : ".rb"));
     if (real) return real;
   }
   return NULL;

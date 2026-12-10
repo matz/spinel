@@ -42,10 +42,11 @@ module Fluxpinel
 
       # The path in the binary of a file, or of a directory, of the
       # program. nil for a path that is not under the directory of the
-      # files.
+      # files. The directory of the files itself is /@fluxpinel/app.
       def path(file)
         return nil unless (file + "/").start_with?(@base)
-        "#{ROOT}/#{APP}/#{file.delete_prefix(@base)}"
+        rest = (file + "/").delete_prefix(@base).chomp("/")
+        rest.empty? ? "#{ROOT}/#{APP}" : "#{ROOT}/#{APP}/#{rest}"
       end
 
       # the path of the main file in the binary

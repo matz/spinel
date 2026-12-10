@@ -169,27 +169,38 @@ module Fluxpinel
           fills = File.join(@work, Fills::FILE)
           sh("FLUXPINEL_FILLS=1 #{File.join(@work, 'fluxpinel').shellescape} < /dev/null > #{fills.shellescape}")
         end
-        binary = File.join(@out, "fluxpinel")
-        File.rename(File.join(@work, "fluxpinel"), binary)
-        File.rename(File.join(@work, Fills::FILE), File.join(@out, Fills::FILE))
-        fills = Fills.read(@root)
-        say "#{fills.summary} (#{@prog} check lists them)" unless fills.empty?
         made = programs.map do |file|
-          name = "#{OUT}/#{BIN}/#{File.basename(file, '.rb')}"
-          step("the C compiler makes #{name}, with #{file} inside") { executable(file, kernel, sources, flags) }
+          name = File.basename(file, ".rb")
+          step("the C compiler makes #{OUT}/#{BIN}/#{name}, with #{file} inside") do
+            executable(file, name, kernel, sources, flags)
+          end
           name
         end
-        # an executable of an earlier build whose program is not there now
+        # Each output goes to its place after the last step, so a build
+        # that fails leaves the outputs of the build before it.
+        File.rename(File.join(@work, "fluxpinel"), File.join(@out, "fluxpinel"))
+        File.rename(File.join(@work, Fills::FILE), File.join(@out, Fills::FILE))
         unless made.empty?
-          old = Dir.children(File.join(@out, BIN)) - programs.map { |file| File.basename(file, ".rb") }
-          old.each { |name| File.delete(File.join(@out, BIN, name)) }
+          bin = File.join(@out, BIN)
+          FileUtils.mkdir_p(bin)
+          made.each { |name| File.rename(staged(name), File.join(bin, name)) }
+          # an executable of an earlier build whose program is not there now
+          (Dir.children(bin) - made).each { |name| File.delete(File.join(bin, name)) }
         end
+        fills = Fills.read(@root)
+        say "#{fills.summary} (#{@prog} check lists them)" unless fills.empty?
         took = now - start
         File.write(File.join(@out, "built"),
                    Record.text(stamp: @kit.stamp, native_root: settings.native_root, main: settings.main,
                                flags: flags.text, started: started, seconds: format("%.1f", took),
                                sources: [File.realpath(settings.path), *sources]))
-        say "built #{["#{OUT}/fluxpinel", *made].join(', ')} in #{seconds(took)}"
+        say "built #{["#{OUT}/fluxpinel", *made.map { |name| "#{OUT}/#{BIN}/#{name}" }].join(', ')} in #{seconds(took)}"
+      end
+
+      # the executable NAME in the work directory, before it goes to its
+      # place
+      def staged(name)
+        File.join(@work, "program", name, "binary")
       end
 
       # The executable of a program (bin/NAME.rb): the binary of the
@@ -199,8 +210,7 @@ module Fluxpinel
       # native file for the methods that it runs itself (fills.rb), and it
       # takes a require of such a file as done. The paths of the list of
       # native files are thus those of the table.
-      def executable(file, kernel, sources, flags)
-        name = File.basename(file, ".rb")
+      def executable(file, name, kernel, sources, flags)
         to = File.join("program", name)
         work = File.join(@work, to)
         FileUtils.mkdir_p(work)
@@ -212,11 +222,8 @@ module Fluxpinel
         native = inside(sources, flags).map { |f| program.path(f) }
         dirs = flags.dirs.select { |d| File.directory?(d) }.filter_map { |d| program.path(File.realpath(d)) }
         File.write(File.join(work, "sources.c"), sources_text(native, dirs))
-        binary = File.join(work, "binary")
         link(kernel, nil, [flags.links.shelljoin, kernel ? links_of(kernel) : ""].reject(&:empty?).join(" "),
-             out: binary, dir: work, defines: program.defines(file))
-        FileUtils.mkdir_p(File.join(@out, BIN))
-        File.rename(binary, File.join(@out, BIN, name))
+             out: staged(name), dir: work, defines: program.defines(file))
       end
 
       def now

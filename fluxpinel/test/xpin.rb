@@ -220,6 +220,13 @@ def section_packages(checks, root, prefix, sources)
           "(a package has C code, which the interpreter alone does not have)\n"
   checks << ["depaot: xpin run builds first, and the native part and the program use the package",
              st.success? && out == "meter=15\napp=11\ntrue\ntrue\n" && err.start_with?(first), out + err]
+  # the executable has the package inside: the require of it finds the
+  # file in a directory of the binary
+  out, err, st = run(XPIN, "build", "--executables", "--allow-native-build", dir: dir)
+  built = File.join(dir, "build/xpin/bin/app")
+  out, err, st = run(built, dir: root) if st.success?
+  checks << ["depaot: the executable has the package inside",
+             st.success? && out == "meter=15\napp=11\ntrue\ntrue\n" && err.empty?, out + err]
 end
 
 # a build in the background: xpin run does not wait for it
@@ -333,7 +340,7 @@ def section_executables(checks, root, _prefix, _sources)
   FileUtils.mkdir_p(File.join(dir, "plug"))
   File.write(File.join(dir, "plug/query.rb"), "p [:script, COUNT.total, COUNT.top]\n")
   want, = Open3.capture2("ruby", "bin/wordcount.rb", *args, chdir: dir)
-  want_total, = Open3.capture2("ruby", "bin/total.rb", "x", "y", chdir: dir)
+  want_total, = Open3.capture2("ruby", "-I", ".", "bin/total.rb", "x", "y", chdir: dir)
   # an executable of an earlier build, whose program is not there now
   FileUtils.mkdir_p(File.join(dir, "build/xpin/bin"))
   File.write(File.join(dir, "build/xpin/bin/old"), "")
@@ -346,6 +353,17 @@ def section_executables(checks, root, _prefix, _sources)
              out + err]
   out, err, st = run(File.join(dir, "build/xpin/fluxpinel"), "bin/wordcount.rb", *args, dir: dir)
   checks << ["executables: the binary of the project runs a program as a file", st.success? && out == want && err.empty?, out + err]
+  # a build that fails at an executable leaves each output of the build
+  # before it
+  outputs = %w[fluxpinel built bin/total bin/wordcount].map { |f| File.join(dir, "build/xpin", f) }
+  before = outputs.map { |f| File.file?(f) && [File.stat(f).ino, File.stat(f).mtime] }
+  File.write(File.join(dir, "bin/aa.rb"), "def broken(\nend\n")
+  out, err, st = run(XPIN, "build", "--executables", dir: dir)
+  checks << ["failure: a build that fails at an executable leaves the outputs of the build before it",
+             st.exitstatus == 1 && err.include?("xpin: the C compiler makes build/xpin/bin/aa, with bin/aa.rb inside\n") &&
+             before.all? && outputs.map { |f| File.file?(f) && [File.stat(f).ino, File.stat(f).mtime] } == before &&
+             !File.exist?(File.join(dir, "build/xpin/bin/aa")), out + err]
+  File.delete(File.join(dir, "bin/aa.rb"))
   away = File.join(root, "executables-away")
   FileUtils.mkdir_p(File.join(away, "plug"))
   %w[wordcount total].each do |name|

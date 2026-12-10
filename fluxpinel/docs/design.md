@@ -1072,8 +1072,9 @@ a project. The settings are in the section `[fluxpinel]` of `spin.toml`:
   part.
 - **A failure.** A failure that the user can repair prints one message
   and exits with status 1. A failed command shows the end of
-  `build/xpin/build.log`. The binary of an earlier build stays until a
-  build completes.
+  `build/xpin/build.log`. The binary and the executables of an earlier
+  build stay until a build completes: each output goes to its place
+  after the last step.
 - **The time.** A build takes about 35 seconds for a small native part.
   The C compiler takes most of it: Fluxpinel and the kernel are one TU.
   A build of a project with a record prints the time of the last build

@@ -13435,7 +13435,7 @@ static int cplan_handle_emitter(const BuiltinOp *op) {
   return op && bop_returns_handle(op) && (op->emit == BOPE_TEMPLATE || op->emit == BOPE_KERNEL_STRING);
 }
 
-const BuiltinOp *cplan_builtin_handle_row(Compiler *c, int id) {
+static const BuiltinOp *cplan_builtin_handle_row_ex(Compiler *c, int id, int fresh) {
   const NodeTable *nt = c->nt;
   if (id < 0) return NULL;
   NodeKind k = nt_kind(nt, id);
@@ -13466,7 +13466,15 @@ const BuiltinOp *cplan_builtin_handle_row(Compiler *c, int id) {
   if (!cplan_handle_emitter(op)) return NULL;
   if (cplan_pinned_builtin(c, id) || cplan_builtin_call(c, id) || (g_poly_builtin_arm && g_pd_skip == id)) return op;
   if (rt == TY_POLY && (an_user_defines_or_reads(c, name) || ostruct_member_read(c, id, rt))) return NULL;
-  return cplan_user(c, id).dispatch == CP_NONE ? op : NULL;
+  return (fresh ? cplan_user_fresh(c, id) : cplan_user(c, id)).dispatch == CP_NONE ? op : NULL;
+}
+
+const BuiltinOp *cplan_builtin_handle_row(Compiler *c, int id) {
+  return cplan_builtin_handle_row_ex(c, id, 0);
+}
+
+const BuiltinOp *cplan_builtin_handle_row_fresh(Compiler *c, int id) {
+  return cplan_builtin_handle_row_ex(c, id, 1);
 }
 
 const char *cplan_self_text(Compiler *c, int id, int ci, char *buf, size_t cap) {

@@ -612,6 +612,9 @@ int cplan_builtin_display_operand(Compiler *c, int id);
    handle directly. User dispatch and declinable builtin rows have their own
    result representations. */
 const struct BuiltinOp *cplan_builtin_handle_row(Compiler *c, int id);
+/* Fresh variant for inference: resolves user dispatch without writing to the
+   per-node call-plan memo. */
+const struct BuiltinOp *cplan_builtin_handle_row_fresh(Compiler *c, int id);
 /* The class-side row (bop_class_find) call id takes on builtin class cls,
    its constant receiver: NULL where none of cls's singleton chain has one,
    or where a class method the program gives a class of the chain, up to

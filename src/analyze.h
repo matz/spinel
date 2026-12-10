@@ -1247,6 +1247,9 @@ int elab_header_class(const Compiler *c, int node, int *owner, const char **leaf
    asked of the compiler: nt_key_name, where the readers move from the name
    the header was stamped with to the class it opened (#10793). */
 const char *key_name(const Compiler *c, int n);
+/* Does the program define `===` on Class or Module, which every `K === v`
+   with K a class calls (analyze_desugar.c)? */
+int class_case_eq_defined(Compiler *c, int pred);
 /* ...and the class a class builder's write opens (`X = Struct.new(:a) do`,
    `k = Data.define(:a) do`), -1 for a write no builder made a class at */
 int elab_builder_class(Compiler *c, int node);

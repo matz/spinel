@@ -25669,7 +25669,7 @@ static int fold_if_arm(Compiler *c, int id, int pred, int ans, Scope *s, unsigne
 /* Does the program define an instance method `===` on Class or Module (a
    `class Class` reopening, recorded as the Class reopening's own methods, or
    a Module one), which every `K === v` with K a class calls? */
-static int class_case_eq_defined(Compiler *c, int pred) {
+int class_case_eq_defined(Compiler *c, int pred) {
   int mod = comp_core_class(c, CORE_MODULE);
   return class_reopen_cmethod(c, pred, -1, "===") >= 0 ||
          (mod >= 0 && call_target(c, pred, mod, "===", 0, NULL) >= 0);

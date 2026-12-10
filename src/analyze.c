@@ -26846,13 +26846,52 @@ static int isa_node_diverges(Compiler *c, int node) {
   return 0;
 }
 
+/* `case v` on a poly local v of scope s, at the WhenNode wn: the type v is
+   narrowed to in the arm, or TY_UNKNOWN. Each test of the `when` is a bare
+   class constant (CRuby runs `K === v`, which for a class is v.is_a?(K)) and
+   all narrow to one type, as isa_narrow_type gives it for an is_a? guard. A
+   `===` the program defines on Class or Module, or on K itself, answers as
+   it says, so its arm is left boxed. */
+static TyKind isa_when_type(Compiler *c, int cs, int wn, Scope *s) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, wn) != NK_WhenNode) return TY_UNKNOWN;
+  int nc = 0; const int *cv = nt_arr(nt, wn, "conditions", &nc);
+  if (!cv || nc <= 0) return TY_UNKNOWN;
+  TyKind t = TY_UNKNOWN;
+  for (int j = 0; j < nc; j++) {
+    if (nt_kind(nt, cv[j]) != NK_ConstantReadNode) return TY_UNKNOWN;
+    int kci = const_node_class_index(c, cv[j]);
+    if (kci >= 0 && call_target(c, wn, kci, "===", CT_CMETHOD, NULL) >= 0) return TY_UNKNOWN;
+    TyKind tj = isa_narrow_type(c, cv[j], s);
+    if (tj == TY_UNKNOWN || (j > 0 && tj != t)) return TY_UNKNOWN;
+    t = tj;
+  }
+  if (class_case_eq_defined(c, cs)) return TY_UNKNOWN;
+  return t;
+}
+
 /* Walk statements; for each `if v.is_a?(K)` narrow reads of v in the then-arm
    (v provably IS K there) unless the arm rewrites v. Recurses so nested and
-   `elsif v.is_a?(K2)` chains each narrow their own arm. */
+   `elsif v.is_a?(K2)` chains each narrow their own arm. A `case v` narrows
+   each `when K` arm the same way (isa_when_type): the arm runs only where
+   `K === v` held. */
 static void isa_mark_guards(Compiler *c, int root, Scope *s) {
   if (root < 0) return;
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, root);
+  if (k == NK_CaseNode) {
+    int subj = nt_ref(nt, root, "predicate");
+    const char *pn = subj >= 0 && nt_kind(nt, subj) == NK_LocalVariableReadNode ? nt_str(nt, subj, "name") : NULL;
+    LocalVar *lv = pn && comp_scope_of(c, subj) == s ? scope_local(s, pn) : NULL;
+    if (lv && lv->type == TY_POLY) {   /* only a poly local narrows */
+      int nw = 0; const int *wv = nt_arr(nt, root, "conditions", &nw);
+      for (int w = 0; wv && w < nw; w++) {
+        TyKind t = isa_when_type(c, root, wv[w], s);
+        int branch = t != TY_UNKNOWN ? nt_ref(nt, wv[w], "statements") : -1;
+        if (branch >= 0 && !nng_has_write(c, branch, pn)) isa_mark_reads(c, branch, s, pn, t);
+      }
+    }
+  }
   if (k == NK_IfNode) {
     TyKind t = TY_UNKNOWN;
     const char *pn = isa_guard_local(c, nt_ref(nt, root, "predicate"), s, &t);

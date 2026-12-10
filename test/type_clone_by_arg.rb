@@ -105,3 +105,9 @@ module SR
   def self.below(n) = (n * 7919 + 13) % n
 end
 p SR.number(10), SR.number, SR.number(2.5), SR.number(5..7), SR.number(0.5..0.75), SR.number(3...3)
+
+# a method that hands its parameter on to the split one is split too
+module SR
+  def self.rand(n = nil) = number(n)
+end
+p SR.rand(3), SR.rand(1.5), SR.rand

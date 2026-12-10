@@ -32143,6 +32143,8 @@ static int ts_tests_class(const NodeTable *nt, int root, const char *pn, int *co
 /* The settled type the call `id` passes the method s's parameter pi, for a
    copy of s keyed by it, or TY_UNKNOWN. A parameter the call leaves to its
    `= nil` default is keyed TY_NIL. */
+int nullable_int_value(Compiler *c, int v);
+static int arg_reads_nil_default_param(Compiler *c, int a);
 static TyKind ts_site_type(Compiler *c, int id, const Scope *s, int pi) {
   const NodeTable *nt = c->nt;
   int an; const int *av = nt_call_args(nt, id, &an);
@@ -32154,7 +32156,14 @@ static TyKind ts_site_type(Compiler *c, int id, const Scope *s, int pi) {
   }
   TyKind t = comp_ntype(c, av[pi]);
   switch (t) {
-  case TY_INT: case TY_FLOAT: case TY_STRING: case TY_SYMBOL: case TY_NIL: case TY_BOOL:
+  /* An Integer or a Float that may hold nil at run time (an oint: `s =
+     cond ? 5 : nil`) is no value of that class alone: the copy would drop
+     the arm its nil takes, so such a call keeps the method. A String's nil
+     is decided only after the rounds (the nil facts), so a String is no
+     key; a Symbol and a Range that may be nil are boxed, never typed. */
+  case TY_INT: case TY_FLOAT:
+    return nullable_int_value(c, av[pi]) || arg_reads_nil_default_param(c, av[pi]) ? TY_UNKNOWN : t;
+  case TY_SYMBOL: case TY_NIL: case TY_BOOL:
   case TY_RANGE: case TY_FLOAT_RANGE: case TY_STR_RANGE:
     return t;
   default:
@@ -32172,6 +32181,38 @@ static int ts_alias_names(Compiler *c, const Scope *s) {
   }
   return 0;
 }
+/* Does the subtree pass the local pn, as itself, in argument position j of
+   a call the plan binds to a method whose class tests that parameter
+   (tested[m] == j)? Such a method forwards its parameter to a type split. */
+static int ts_forwards(Compiler *c, int root, const char *pn, const int *tested, int ntested, int *count) {
+  const NodeTable *nt = c->nt;
+  if (root < 0 || ++*count > TS_MAX_BODY) return 0;
+  if (nt_kind(nt, root) == NK_CallNode && nt_ref(nt, root, "block") < 0) {
+    int an; const int *av = nt_call_args(nt, root, &an);
+    for (int j = 0; av && j < an; j++) {
+      if (nt_kind(nt, av[j]) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, av[j], "name"), pn)) continue;
+      CallPlan p = cplan_user(c, root);
+      if (p.dispatch == CP_DIRECT && p.mi >= 0 && p.mi < ntested && tested[p.mi] == j) return 1;
+    }
+  }
+  int found = 0;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); !found && nt_child_next(nt, &_ci, &_ch); ) found = ts_forwards(c, _ch, pn, tested, ntested, count); }
+  return found;
+}
+/* May s be copied at all (make_type_clones's shape and name rules)? */
+static int ts_copyable(const Scope *src) {
+  if (src->body < 0 || !src->name || src->yields || src->is_proc_form || src->ts_source || src->pf_clone ||
+      src->versioned || src->replaced || src->entry || src->mixin_guarded || src->is_transplanted_source ||
+      src->rest_idx >= 0 || src->kwrest_idx >= 0 || (src->blk_param && src->blk_param[0]) ||
+      src->nparams < 1 || src->cs_synth)
+    return 0;
+  if (!(isalpha((unsigned char)src->name[0]) || src->name[0] == '_') ||
+      is_object_hook_name(src->name) || method_name_implicitly_invoked(src->name))
+    return 0;
+  static const char *const lifecycle[] = { "initialize", "method_missing", "respond_to_missing?", "inherited",
+                                           "included", "extended", "prepended", "method_added", NULL };
+  return !str_in(src->name, lifecycle);
+}
 int make_type_clones(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int made = 0, n0 = c->nscopes, nn = nt->count;
@@ -32180,29 +32221,38 @@ int make_type_clones(Compiler *c) {
     for (int i = c->ts_site_cap; i < nn; i++) c->ts_site[i] = 0;
     c->ts_site_cap = nn;
   }
-  for (int s = 1; s < n0; s++) {
+  /* The parameter each method's body asks the class of (poly after the
+     rounds so far), then the methods that forward a poly parameter to one
+     of those in that argument position: both are split by type. */
+  int *tested = sp_xmalloc(sizeof(int) * (size_t)(n0 > 0 ? n0 : 1));
+  for (int s = 0; s < n0; s++) {
+    tested[s] = -1;
     Scope *src = &c->scopes[s];
-    if (src->body < 0 || !src->name || src->yields || src->is_proc_form || src->ts_source || src->pf_clone ||
-        src->versioned || src->replaced || src->entry || src->mixin_guarded || src->is_transplanted_source ||
-        src->rest_idx >= 0 || src->kwrest_idx >= 0 || (src->blk_param && src->blk_param[0]) ||
-        src->nparams < 1 || src->cs_synth)
-      continue;
-    /* A method the runtime or a protocol calls by name (a sort's <=>, a hash
-       key's hash and eql?, ==, coerce, to_str, an operator, ...) is reached
-       where no call site of the program stands: it keeps its one body. */
-    if (!(isalpha((unsigned char)src->name[0]) || src->name[0] == '_') ||
-        is_object_hook_name(src->name) || method_name_implicitly_invoked(src->name))
-      continue;
-    static const char *const lifecycle[] = { "initialize", "method_missing", "respond_to_missing?", "inherited",
-                                             "included", "extended", "prepended", "method_added", NULL };
-    if (str_in(src->name, lifecycle)) continue;
-    /* the parameter the body asks the class of, poly after the first round */
-    int pi = -1;
-    for (int p = 0; p < src->nparams && pi < 0; p++) {
+    if (s == 0 || !ts_copyable(src)) continue;
+    for (int p = 0; p < src->nparams && tested[s] < 0; p++) {
       LocalVar *lv = src->pnames[p] ? scope_local(src, src->pnames[p]) : NULL;
       int count = 0;
-      if (lv && lv->type == TY_POLY && !lv->rbs_seeded && ts_tests_class(nt, src->body, src->pnames[p], &count)) pi = p;
+      if (lv && lv->type == TY_POLY && !lv->rbs_seeded && ts_tests_class(nt, src->body, src->pnames[p], &count)) tested[s] = p;
     }
+  }
+  int *fwd = sp_xmalloc(sizeof(int) * (size_t)(n0 > 0 ? n0 : 1));
+  for (int s = 0; s < n0; s++) {
+    fwd[s] = tested[s];
+    Scope *src = &c->scopes[s];
+    if (s == 0 || tested[s] >= 0 || !ts_copyable(src)) continue;
+    for (int p = 0; p < src->nparams && fwd[s] < 0; p++) {
+      LocalVar *lv = src->pnames[p] ? scope_local(src, src->pnames[p]) : NULL;
+      int count = 0;
+      /* (poly, or one a `= nil` default makes nilable: a copy for the calls
+         that pass it is the parameter without that nil) */
+      int nil_dflt = src->pdefault && src->pdefault[p] >= 0 && nt_kind(nt, src->pdefault[p]) == NK_NilNode;
+      if (lv && (lv->type == TY_POLY || nil_dflt) && !lv->rbs_seeded &&
+          ts_forwards(c, src->body, src->pnames[p], tested, n0, &count)) fwd[s] = p;
+    }
+  }
+  for (int s = 1; s < n0; s++) {
+    Scope *src = &c->scopes[s];
+    int pi = fwd[s];
     if (pi < 0) continue;
     /* group the calls the plan binds to s by the type they pass */
     TyKind keys[TS_MAX_CLONES]; int nkeys = 0;
@@ -32211,7 +32261,8 @@ int make_type_clones(Compiler *c) {
     NT_FOREACH_KIND(nt, NK_CallNode, id) {
       if (id >= nn) break;
       Scope *cs = comp_scope_of(c, id);
-      if (cs && (cs->ts_source || cs == src)) continue;   /* (not from a copy, nor recursion) */
+      if (cs && (cs == src || cs->ts_source == s + 1)) continue;   /* (not its own recursion, nor its copies') */
+      if (id < c->ts_site_cap && c->ts_site[id] > 0) continue;   /* (bound to a copy already) */
       CallPlan p = cplan_user(c, id);
       if (p.dispatch != CP_DIRECT || p.mi != s) continue;
       TyKind t = ts_site_type(c, id, src, pi);
@@ -32232,7 +32283,10 @@ int make_type_clones(Compiler *c) {
     NT_FOREACH_KIND(nt, NK_CallNode, id) {
       if (id >= nn || left) break;
       Scope *cs = comp_scope_of(c, id);
-      if (cs == src || (cs && !cs->reachable)) continue;   /* (a call in a method nothing names runs nowhere) */
+      /* (a call in a method nothing names, or whose every call goes to a
+         copy, runs nowhere) */
+      if (cs == src || (cs && (!cs->reachable || cs->ts_all_cloned))) continue;
+      if (id < c->ts_site_cap && c->ts_site[id] > 0) continue;   /* (bound to a copy) */
       CallPlan p = cplan_user(c, id);
       if (p.mi != s) continue;
       int q = 0;
@@ -32246,8 +32300,21 @@ int make_type_clones(Compiler *c) {
       if (an_calls_named_first(c, dyn[r]) >= 0) left = 1;
     if (!left && nkeys > 0 && !ts_alias_names(c, src)) src->ts_all_cloned = 1;
     for (int k = 0; k < nkeys; k++) {
+      /* (a copy an earlier round made for this type takes the new calls) */
+      int have = -1;
+      for (int d = n0 - 1; d > s && have < 0; d--)
+        if (c->scopes[d].ts_source == s + 1 && c->scopes[d].ts_key == (int)keys[k]) have = d;
+      if (have >= 0) {
+        for (int q = 0; q < nsites; q++)
+          if (site_key[q] == k) c->ts_site[sites[q]] = have + 1;
+        made = 1;
+        continue;
+      }
+      int ncopies = 0;
+      for (int d = s + 1; d < c->nscopes; d++) ncopies += c->scopes[d].ts_source == s + 1;
+      if (ncopies >= TS_MAX_CLONES) continue;
       char tname[192];
-      snprintf(tname, sizeof tname, "%s#ts%d", src->name, k);
+      snprintf(tname, sizeof tname, "%s#ts%d", src->name, ncopies);
       int nb = nt_clone_subtree(nt, src->body);
       if (nb < 0) continue;
       comp_scope_new(c, tname, src->def_node);
@@ -32263,6 +32330,7 @@ int make_type_clones(Compiler *c) {
       { dst->reachable = 1; comp_touch_scope(dst->idx); }
       scope_copy_method_shape(dst, src);
       dst->ts_source = s + 1;
+      dst->ts_key = (int)keys[k];
       walk_scope(c, nb, di, dst->class_id);
       scope_own_defaults(c, di);
       for (int q = 0; q < nsites; q++)
@@ -32272,6 +32340,8 @@ int make_type_clones(Compiler *c) {
     free(sites);
     free(site_key);
   }
+  free(tested);
+  free(fwd);
   if (made) {
     register_locals(c);
     for (int s = n0; s < c->nscopes; s++) {
@@ -37754,6 +37824,7 @@ int param_strict(Compiler *c, int mi, int k, const char **what, int *ord) {
   return ps->kind[k];
 }
 
+static int nil_default_maybe_taken(Compiler *c, Scope *sc, int i);
 /* Is argument `a` a read of a parameter whose default is nil (`port: nil`)?
    The value it hands on can be that nil. */
 static int arg_reads_nil_default_param(Compiler *c, int a) {
@@ -37763,7 +37834,9 @@ static int arg_reads_nil_default_param(Compiler *c, int a) {
   Scope *s = comp_scope_of(c, a);
   for (int k = 0; n && s && s->pdefault && k < s->nparams; k++)
     if (s->pnames[k] && sp_streq(s->pnames[k], n))
-      return s->pdefault[k] >= 0 && nt_kind(nt, s->pdefault[k]) == NK_NilNode;
+      return s->pdefault[k] >= 0 && nt_kind(nt, s->pdefault[k]) == NK_NilNode &&
+             /* (a type clone's default is taken only where one of its calls leaves it out) */
+             !(s->ts_source && !nil_default_maybe_taken(c, s, k));
   return 0;
 }
 /* Is argument a (-1: none) a nil an object parameter takes: a literal nil,
@@ -50780,11 +50853,14 @@ static void an_phase_infer_fixpoint(Compiler *c) {
      methods a poly dispatch will name needs settled receiver types, and the
      clones' own bodies then need inferring like any other. The second round is
      a no-op when nothing was cloned. (#3399) */
-  for (int pf_round = 0; pf_round < 2; pf_round++) {
-  if (pf_round == 1) {
+  for (int pf_round = 0; pf_round < 4; pf_round++) {
+  if (pf_round >= 1) {
     /* (the type clones too: which calls pass one settled type needs the
-       first round's types, and the copies are inferred in the second) */
-    int pf = AN_STEP("make_yield_proc_forms", make_yield_proc_forms(c));
+       first round's types, and the copies are inferred in the next. A
+       copy of a method that forwards its parameter holds a call whose
+       argument is typed only then, so the copies go on round by round
+       while a round makes one, up to the cap) */
+    int pf = pf_round == 1 && AN_STEP("make_yield_proc_forms", make_yield_proc_forms(c));
     int ts = AN_STEP("make_type_clones", make_type_clones(c));
     if (!pf && !ts) break;
   }

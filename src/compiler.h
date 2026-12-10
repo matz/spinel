@@ -575,6 +575,9 @@ typedef struct {
      longer runs, so its calls bind no parameter and its `= nil` default
      seeds nothing */
   int ts_all_cloned;
+  /* a type clone's key: the settled type its calls pass the parameter it
+     was copied for (make_type_clones reuses the copy for later calls) */
+  int ts_key;
   /* the copy of a method an alias is (register_alias_methods: an
      ancestor's, or an initialize, the class's own too): a method of its
      class, not an inherited copy, and the name of the method it is the

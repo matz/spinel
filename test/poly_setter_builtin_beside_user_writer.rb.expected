@@ -9,3 +9,5 @@ undefined method 'default=' for an instance of Integer
 [1, 2]
 "miss 1"
 [1, 2]
+"lit"
+"lit"

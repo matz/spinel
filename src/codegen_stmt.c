@@ -19531,11 +19531,13 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
                bound only as the type it was taken as. The builtin arm turns a
                boxed Hash into its general form, an allocation, before it
                reads the value: a value a collection could take (a Proc, an
-               Array) is rooted from here until then. */
+               Array, a by-value object's Strings) is rooted from here until
+               then (ty_gc_holds_refs). */
             Repr avr = repr_of(c, argv[0]);
             int bi_arm = an == 1 && !nil_rhs && !unk_rhs && at_eff == avr.as_ty && at_eff_h == (avr.strbuf_src == RS_HANDLE) &&
                          ty_poly_face_owners(nm, 1, 0, 1, 1);
-            if (bi_arm && !rooted && ty_gc_rootable(c, at_eff)) { buf_puts(b, " "); emit_gc_root_tmp_h(c, at_eff, at_eff_h, tval, b); }
+            if (bi_arm && !rooted && at_eff_h) { buf_puts(b, " "); emit_gc_root_tmp_h(c, at_eff, 1, tval, b); }
+            else if (bi_arm && !rooted && ty_gc_holds_refs(c, at_eff)) { buf_puts(b, " "); emit_gc_root_tmp_refs(c, at_eff, tval, b); }
             /* A boxed NIL carries cls_id 0, which is a real user class id:
                switching on the field alone let a nil receiver take class 0's
                arm and write through its NULL pointer (#4048). Ask the tag,

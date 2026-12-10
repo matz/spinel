@@ -40,3 +40,14 @@ hp = set_proc({ a: 1 })
 3000.times { |i| "s#{i}" * 4 }
 p hp[:zz].call(:zz), set_arr({})[:q]
 p set_proc(Opt.new).default.call(1), set_arr(Opt.new).default
+# a small immutable object with a String field (the by-value layout's
+# candidate; stored into a Hash, it keeps the pointer layout)
+class Tag
+  attr_reader :s
+  def initialize = @s = "lit"
+end
+def set_tag(x)
+  x.default = Tag.new
+  x
+end
+p set_tag({ a: 1 })[:zz].s, set_tag(Opt.new).default.s

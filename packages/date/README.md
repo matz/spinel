@@ -32,7 +32,13 @@ type and share what the code holds (to be offered upstream):
   DateTime defines for itself, and `Date - Date` is `ajd - other.ajd` for
   both (a DateTime's offset counts, as in the C extension). An alias a
   program takes of `+` in Date (activesupport's `plus_without_duration`) is
-  then the method a DateTime runs as well.
+  then the method a DateTime runs as well;
+- `sp_complete_frags` takes a boolean instead of checking `klass <= DateTime`,
+  so `Date.parse` / `Date._parse` no longer reference `DateTime`;
+- internal lookup tables (`zonetab.rb`, `constants.rb`) and private parse
+  regexes are lazily initialized or scoped to the methods that use them
+  (leaving CRuby's public `Date` constants unchanged), reducing startup work,
+  peak RSS, and binary size when only `Date` is used.
 
 The changes that fix that commit's answers, to be offered upstream:
 

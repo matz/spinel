@@ -16618,7 +16618,22 @@ static void emit_display_overrides(Compiler *c, Buf *b) {
       }
       if (c->scopes[mi].yields) {
         int pf = scope_unspliced_fn(c, mi);
-        if (pf < 0 || c->scopes[mi].nparams != 0) continue;
+        if (pf < 0 || c->scopes[mi].nparams != 0) {
+          /* (one that needs an argument raises CRuby's ArgumentError, as
+             the call with none does: emit_zero_arg_boxed_call's raise arm,
+             which never calls it) */
+          Buf pre = {0}, args = {0};
+          int builds = 0;
+          char raise[640];
+          int ok = emit_arm_args_text(c, mi, self, NULL, 0, &pre, &args, &builds, raise, sizeof raise);
+          free(pre.p); free(args.p);
+          if (!ok) {
+            buf_printf(b, "    case %d: *out = %s", k, ppu_open(c));
+            emit_zero_arg_boxed_call(c, mi, self, b);
+            buf_printf(b, "%s; return 1;\n", ppu_close(c));
+          }
+          continue;
+        }
         Buf call = {0};
         buf_printf(&call, "%s(%s, NULL)", mc_method(c, &c->scopes[pf]), self);
         buf_printf(b, "    case %d: *out = %s", k, ppu_open(c));

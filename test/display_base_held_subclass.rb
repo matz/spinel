@@ -163,3 +163,27 @@ end
 word = +"frog"
 crow = BirdBox.new(Crow.new(word)).b
 p "#{crow}#{chop_it(word)}".bytes
+
+# a subclass's to_s that yields and takes an argument raises CRuby's
+# ArgumentError too
+class Mug
+  def to_s = "mug"
+end
+class Stein < Mug
+  def to_s(x)
+    return yield if block_given?
+    "stein #{x}"
+  end
+end
+class MugBox
+  # @rbs @m: Mug
+
+  attr_reader :m
+
+  def initialize(m) = @m = m
+end
+begin
+  puts MugBox.new(Stein.new).m
+rescue ArgumentError => e
+  puts "ArgumentError #{e.message}"
+end

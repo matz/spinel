@@ -25,3 +25,4 @@ torch
 pen
 ArgumentError wrong number of arguments (given 0, expected 1)
 [102, 114, 111, 33]
+ArgumentError wrong number of arguments (given 0, expected 1)

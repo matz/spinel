@@ -125,6 +125,7 @@ module Psych
       yy, m, dd = date.match(/^(-?\d{4})-(\d{1,2})-(\d{1,2})/).captures.map { |x| x.to_i }
       md = time.match(/(\d+:\d+:\d+)(?:\.(\d*))?\s*(Z|[-+]\d+(:\d\d)?)?/)
       hh, mm, ss = md[1].split(":").map { |x| x.to_i }
+      return string if hh == 24 && (mm != 0 || ss != 0)
       fstr = md[2]
       nsec = fstr && !fstr.empty? ? fstr[0, 9].ljust(9, "0").to_i : 0
 

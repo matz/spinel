@@ -4665,19 +4665,20 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
     buf_puts(b, "; } ");
   }
   char am[96];
+  const char *els = first ? "" : "else ";
   if (argc == 0 && is_name_reader(name)) {
     if (is_class_name_name(name))
-      buf_printf(b, "else _t%d = sp_box_nullable_str_new(sp_str_frozen_name(sp_class_name_or_nil(_t%d))); _t%d; })",
-                 tr, tk, tr);
+      buf_printf(b, "%s_t%d = sp_box_nullable_str_new(sp_str_frozen_name(sp_class_name_or_nil(_t%d))); _t%d; })",
+                 els, tr, tk, tr);
     else
-      buf_printf(b, "else if (!sp_user_display_box(sp_box_class(_t%d), %d, &_t%d)) "
+      buf_printf(b, "%sif (!sp_user_display_box(sp_box_class(_t%d), %d, &_t%d)) "
                     "_t%d = SP_SEBOX(sp_String_from_cstr(%s(_t%d))); _t%d; })",
-                 tk, is_inspect_name(name), tr, tr, comp_class_reader_fn(c, name, 1), tk, tr);
+                 els, tk, is_inspect_name(name), tr, tr, comp_class_reader_fn(c, name, 1), tk, tr);
   } else if (is_name_reader(name) && class_name_reader_arity_msg(c, id, name, argc, argv, am, sizeof am)) {
-    buf_printf(b, "else sp_raise_cls(\"ArgumentError\", \"%s\"); _t%d; })", am, tr);
+    buf_printf(b, "%ssp_raise_cls(\"ArgumentError\", \"%s\"); _t%d; })", els, am, tr);
   } else {
-    buf_printf(b, "else sp_raise_cls(\"NoMethodError\", sp_str_concat3(\"undefined method '%s' for class \", "
-                  "sp_class_to_s(_t%d), \"\")); _t%d; })", name, tk, tr);
+    buf_printf(b, "%ssp_raise_cls(\"NoMethodError\", sp_str_concat3(\"undefined method '%s' for class \", "
+                  "sp_class_to_s(_t%d), \"\")); _t%d; })", els, name, tk, tr);
   }
   return 1;
 }
@@ -5885,6 +5886,7 @@ static void emit_cls_value_nomethod(Compiler *c, int id, int recv, const char *s
     }
     cls_value_eval_for_effect(c, a, b);
   }
+  emit_super_blockarg_effect(c, id, b);
   /* (sp_nomethod_msg stages the value for NoMethodError#receiver) */
   buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(\"%s\", sp_box_class(_t%d))); ", name, tk);
   TyKind rt = repr_as_ty(c, id);

@@ -34,3 +34,7 @@
 [:blk_sg_once, "y:10", 1, "sg_val", 2]
 [:blk_builtin_once, "y:ins", 3, "String", 4]
 [:kw_set, "base:42", {a: 42}, {a: 42}]
+[:early_win, "before_undef", "inst_ewin"]
+[:kw_poly_widen, {a: 9}, 7, {a: 9}]
+[:sole_rm_clsval, NoMethodError]
+[:sole_rm_blk, NoMethodError, 1]

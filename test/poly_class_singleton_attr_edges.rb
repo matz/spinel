@@ -390,3 +390,73 @@ def call_kw_set(k)
 end
 
 p [:kw_set, call_kw_set([KwSetBase, KwSetSub][0]), call_kw_set([KwSetBase, KwSetSub][1]), KwSetSub.kwlbl]
+
+# --- 9. Method-body call before singleton undef_method uses execution window ---
+class EarlyWinSg
+  class << self
+    attr_reader :ewin
+  end
+  @ewin = "before_undef"
+end
+
+class EarlyWinInst
+  def ewin
+    "inst_ewin"
+  end
+end
+
+def read_ewin(x)
+  x.ewin
+end
+
+p [:early_win, read_ewin([EarlyWinSg, EarlyWinInst.new][0]), read_ewin([EarlyWinSg, EarlyWinInst.new][1])]
+
+class << EarlyWinSg
+  undef_method :ewin
+end
+
+# --- 10. Keyword-hash setter widens boxed result to poly beside int-returning instance setter ---
+class KwPolySg
+  class << self
+    attr_accessor :kwp
+  end
+end
+
+class KwPolyInst
+  def kwp=(v)
+    7
+  end
+end
+
+def send_kwp(x)
+  x.send(:kwp=, a: 9)
+end
+
+p [:kw_poly_widen, send_kwp([KwPolySg, KwPolyInst.new][0]), send_kwp([KwPolySg, KwPolyInst.new][1]), KwPolySg.kwp]
+
+# --- 11. Removing the only singleton reader for a name emits valid C and raises NoMethodError ---
+class SoleRemovedSg
+  class << self
+    attr_reader :sole_rm
+  end
+  @sole_rm = "gone"
+end
+
+class << SoleRemovedSg
+  remove_method :sole_rm
+end
+
+sole_cls = [SoleRemovedSg, String][0]
+begin
+  sole_cls.sole_rm
+rescue => e
+  p [:sole_rm_clsval, e.class]
+end
+
+# --- 12. Removed singleton reader evaluates &block argument once before NoMethodError ---
+rm_blk_n = 0
+begin
+  SoleRemovedSg.sole_rm(&(rm_blk_n += 1; nil))
+rescue => e
+  p [:sole_rm_blk, e.class, rm_blk_n]
+end

@@ -6737,24 +6737,57 @@ int cplan_sg_cm_absent_at(Compiler *c, int id, int ci, const char *name, int own
   if (ci < 0 || ci >= c->nclasses || !name) return 0;
   if (own ? !c->classes[ci].has_cm_undef_remove : !class_chain_has_cm_rm_undef(c, ci)) return 0;
   int framed = id >= 0 ? elab_plan_enter(c, id) : 0;
-  LoadPoint p = id >= 0 && !elab_in_unplaced_block(c, id) ? elab_point_of(c, id) : (LoadPoint){ -1, -1, -1 };
-  const LrDef *d = NULL;
-  int o = own ? elab_own_cmethod_at(c, ci, name, p) : elab_method_at(c, ci, name, 1, p, &d);
+  int res = 0;
+  if (own || id < 0) {
+    LoadPoint p = id >= 0 && !elab_in_unplaced_block(c, id) ? elab_point_of(c, id) : (LoadPoint){ -1, -1, -1 };
+    const LrDef *d = NULL;
+    int o = own ? elab_own_cmethod_at(c, ci, name, p) : elab_method_at(c, ci, name, 1, p, &d);
+    if (o == ELAB_NO) res = (!own && d && d->kind == LR_UNDEF) ? 2 : 1;
+  } else {
+    const LrDef *ds[2];
+    ElabMeet m;
+    elab_call_meet(c, id, ci, name, 1, ct_meet_how(c, id), &m, ds, 2);
+    if (m.at == ELAB_NO)
+      res = (m.d && m.d->kind == LR_UNDEF) ? 2 : 1;
+    else if (m.at == ELAB_UNKNOWN && m.win == ELAB_YES && !m.w.never) {
+      if (m.n == 0 || (m.n == 1 && !ds[0])) {
+        const LrDef *d = NULL;
+        int o = elab_method_at(c, ci, name, 1, m.w.from, &d);
+        res = (o == ELAB_NO && d && d->kind == LR_UNDEF) ? 2 : 1;
+      } else if (m.n == 1 && ds[0] && (ds[0]->kind == LR_UNDEF || ds[0]->kind == LR_REMOVE)) {
+        res = ds[0]->kind == LR_UNDEF ? 2 : 1;
+      }
+    }
+  }
   if (framed) elab_plan_leave(c);
-  if (o != ELAB_NO) return 0;
-  return (!own && d && d->kind == LR_UNDEF) ? 2 : 1;
+  return res;
 }
 /* See call_plan.h. */
 int cplan_sg_accessor_gone_at(Compiler *c, int id, int ci, const char *name) {
   if (ci < 0 || ci >= c->nclasses || !name || !class_chain_has_cm_rm_undef(c, ci)) return 0;
   int framed = id >= 0 ? elab_plan_enter(c, id) : 0;
-  LoadPoint p = id >= 0 && !elab_in_unplaced_block(c, id) ? elab_point_of(c, id) : (LoadPoint){ -1, -1, -1 };
-  const LrDef *d = NULL;
-  int o = elab_method_at(c, ci, name, 1, p, &d);
+  int gone = 0;
+  if (id < 0) {
+    const LrDef *d = NULL;
+    int o = elab_method_at(c, ci, name, 1, (LoadPoint){ -1, -1, -1 }, &d);
+    if (o == ELAB_NO || (o == ELAB_YES && d && d->kind != LR_READER && d->kind != LR_WRITER && d->kind != LR_ALIAS))
+      gone = 1;
+  } else {
+    const LrDef *ds[2];
+    ElabMeet m;
+    elab_call_meet(c, id, ci, name, 1, ct_meet_how(c, id), &m, ds, 2);
+    if (m.at == ELAB_NO)
+      gone = 1;
+    else if (m.at == ELAB_YES)
+      gone = m.d && m.d->kind != LR_READER && m.d->kind != LR_WRITER && m.d->kind != LR_ALIAS;
+    else if (m.at == ELAB_UNKNOWN && m.win == ELAB_YES && !m.w.never) {
+      if (m.n == 0 || (m.n == 1 && !ds[0])) gone = 1;
+      else if (m.n == 1 && ds[0])
+        gone = ds[0]->kind != LR_READER && ds[0]->kind != LR_WRITER && ds[0]->kind != LR_ALIAS;
+    }
+  }
   if (framed) elab_plan_leave(c);
-  if (o == ELAB_NO) return 1;
-  if (o == ELAB_YES && d && d->kind != LR_READER && d->kind != LR_WRITER && d->kind != LR_ALIAS) return 1;
-  return 0;
+  return gone;
 }
 /* See call_plan.h. */
 int cplan_sg_accessor(Compiler *c, int id, int ci, const char *name, char *slot, size_t cap) {
@@ -14545,10 +14578,7 @@ int cplan_boxed_sg_reaches(Compiler *c, int id, const char *name, int argc) {
   int an = 0;
   const int *argv = call_args(c->nt, id, &an);
   if (an != argc) return 0;
-  for (int a = 0; a < an; a++) {
-    NodeKind ak = nt_kind(c->nt, argv[a]);
-    if (ak == NK_SplatNode || ak == NK_KeywordHashNode) return 0;
-  }
+  if (!cls_sg_args_ok(c->nt, name, an, argv)) return 0;
   for (int k = 0; k < c->nclasses; k++) {
     if (!comp_cv_arm_class(c, k) || !poly_cls_value_reaches(c, id, k)) continue;
     if (cls_sg_accessor_first(c, id, k, name, argc)) return 1;

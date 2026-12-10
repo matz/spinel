@@ -126,13 +126,14 @@ module Psych
       md = time.match(/(\d+:\d+:\d+)(?:\.(\d*))?\s*(Z|[-+]\d+(:\d\d)?)?/)
       hh, mm, ss = md[1].split(":").map { |x| x.to_i }
       fstr = md[2]
-      frac = fstr && !fstr.empty? ? Rational("0.#{fstr}") : Rational(0, 1)
-      us = frac * 1_000_000
+      nsec = fstr && !fstr.empty? ? fstr[0, 9].ljust(9, "0").to_i : 0
 
-      t = Time.utc(yy, m, dd, hh, mm, ss, us)
       zone = md[3]
-      return t if zone == "Z"
-      return Time.at(t.to_i, us) unless zone
+      if zone == "Z" || !zone
+        t = Time.utc(yy, m, dd, hh, mm, ss)
+        t = t + Rational(nsec, 1_000_000_000) if nsec > 0
+        return zone ? t : t.getlocal
+      end
 
       tz = zone.match(/^([+\-]?\d{1,2}):?(\d{1,2})?$/).captures.compact.map { |digit| Integer(digit, 10) }
       offset = tz[0] * 3600
@@ -142,7 +143,8 @@ module Psych
         offset += (tz[1] || 0) * 60
       end
 
-      Time.new(yy, m, dd, hh, mm, ss + frac, offset)
+      t = Time.new(yy, m, dd, hh, mm, ss, offset)
+      nsec > 0 ? t + Rational(nsec, 1_000_000_000) : t
     rescue ArgumentError
       string
     end

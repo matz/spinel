@@ -55,6 +55,9 @@ end
 [
   "t: 2025-01-06T10:00:00Z",
   "t: 2025-01-06t10:00:00Z",
+  "t: 2025-01-06 10:00:00Z",
+  "t: 2025-01-06  10:00:00Z",
+  "t: 2025-01-06\t10:00:00Z",
   "t: 2025-01-06 9:05:03 Z",
   "t: 2025-01-06T10:00:00+02:00",
   "t: 2025-01-06T10:00:00-05:30",
@@ -66,8 +69,10 @@ end
   "t: 2025-01-06T10:00:00.5Z",
   "t: 2025-01-06T10:00:00.123456Z",
   "t: 2025-01-06T10:00:00.123456789Z",
+  "t: 2025-01-06T10:00:00.000001001Z",
   "t: 2025-01-06T10:00:00.Z",
   "t: 2025-01-06T10:00:00.123456789+02:00",
+  "t: 2025-01-06T10:00:00.000001001+02:00",
   "t: 1969-12-31T23:59:59.5Z",
   "t: -0001-01-01T00:00:00Z",
   "t: 2025-02-30T10:00:00Z",
@@ -86,9 +91,19 @@ p Psych.safe_load("t: 2025-01-06T10:00:00Z", permitted_classes: ["Time"])
 p Psych.unsafe_load("t: 2025-01-06T10:00:00+02:00")
 
 # Naive timestamps (no zone): local Time at the same UTC epoch (checked TZ-independently)
-["2025-01-06 10:00:00", "2025-01-06 10:00:00.5", "1969-12-31 23:59:59.5"].each do |s|
+["2025-01-06 10:00:00", "2025-01-06 10:00:00.5", "2025-01-06 10:00:00.000001001", "1969-12-31 23:59:59.5"].each do |s|
   t = Psych.safe_load("t: #{s}", permitted_classes: [Time])["t"]
   p [s, t.class, t.utc?, t.to_i, t.subsec, t.getutc, t.utc_offset == Time.at(t.to_i).utc_offset]
+end
+
+# Sub-nanosecond fractions near 1s stay Time (exact nanosecond precision, no float rounding)
+[
+  "2025-01-06T10:00:00.99999999999999999Z",
+  "2025-01-06 10:00:00.99999999999999999",
+  "2025-01-06T10:00:00.99999999999999999+02:00"
+].each do |s|
+  t = Psych.safe_load("t: #{s}", permitted_classes: [Time])["t"]
+  p [s, t.class, t.utc?, t.to_i, t.nsec]
 end
 
 # Unpermitted Time (even invalid) still raises DisallowedClass

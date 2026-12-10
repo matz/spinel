@@ -7722,6 +7722,7 @@ static int exc_subclass_inherits_gated_acc(Compiler *c, int cid, const char *qm)
       if (sp_streq(builtin_ancestor_at(par, i), owners[o])) return 1;
   return 0;
 }
+static int cplan_body_word_vis(Compiler *c, int node, int ci, const char *m);
 int cplan_obj_responds(Compiler *c, int cid, const char *qm, int id) {
   if (name_is_synth_method(c, qm) || comp_method_is_private_helper(c, cid, qm)) return 0;
   if (is_initialize_copy_name(qm)) return 1;
@@ -7792,7 +7793,9 @@ int cplan_obj_responds(Compiler *c, int cid, const char *qm, int id) {
      reopening redefines is left as the chain reads it */
   if (!found) return (is_method_missing_method(qm) || (object_private_method_name(qm) && !class_is_blank_slate(c, cid))) &&
                      !root_reopen_defines(c, id, qm) ? 1 : 0;
-  return pr.vis == SP_VIS_PUBLIC ? 2 : 1;
+  /* (a class body's word after the def: the visibility the record has where the reader runs) */
+  int wv = cplan_body_word_vis(c, id, cid, qm);
+  return (wv >= 0 ? wv : pr.vis) == SP_VIS_PUBLIC ? 2 : 1;
 }
 
 /* Whether a slot typed as class cid may hold an instance of class k: cid's
@@ -11966,13 +11969,30 @@ int cplan_builtin_method_vis(Compiler *c, int node, int ci, const char *cls, con
    reflection call node runs, as presence_at asks it, elab_method_body_word; -1 where no body word names m or the
    record cannot tell there) */
 static int cplan_body_word_vis(Compiler *c, int node, int ci, const char *m) {
-  return node >= 0 && ci >= 0 && elab_method_body_word(c, m, 0) ? elab_method_vis_at(c, ci, m, 0, elab_point_of(c, node)) : -1;
+  if (node < 0 || ci < 0) return -1;
+  if (elab_method_body_word(c, m, 0)) return elab_method_vis_at(c, ci, m, 0, elab_point_of(c, node));
+  /* (...and a class body's word after the def, `private :a` in a reopening, that follows the reflection: where it
+     runs at its point of the load, the visibility the record has there; the table's, the last word's, where no
+     change follows) */
+  if (!elab_method_vis_varies(c, m) || elab_method_vis_unplaced(c, m) || elab_runs_later(c, node) || elab_in_kept_block(c, node))
+    return -1;
+  /* (asked of the class that declares it too: a mixin's word is no entry of the includer's superclass chain) */
+  int at = -1;
+  mtab_enter(c);
+  comp_method_vis_declared(c, ci, m, &at);
+  mtab_leave(c);
+  int framed = elab_plan_enter(c, node);
+  LoadPoint p = elab_point_of(c, node);
+  int held = elab_method_vis_held_from(c, ci, m, 0, p) >= 0 && (at < 0 || at == ci || elab_method_vis_held_from(c, at, m, 0, p) >= 0);
+  int v = held ? -1 : elab_method_vis_at(c, ci, m, 0, p);
+  if (framed) elab_plan_leave(c);
+  return v;
 }
 /* See call_plan.h. */
 int cplan_program_method_vis(Compiler *c, int node, int ci, const char *m, int inherit) {
   int v = cplan_object_entry_vis(c, node, ci, m);
   if (v >= 0) return v;
-  if (inherit && (v = cplan_body_word_vis(c, node, ci, m)) >= 0) return v;
+  if ((v = cplan_body_word_vis(c, node, ci, m)) >= 0) return v;
   mtab_enter(c);
   v = inherit ? comp_method_vis_in_chain(c, ci, m) : comp_method_vis(&c->classes[ci], m);
   mtab_leave(c);

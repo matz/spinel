@@ -22713,7 +22713,9 @@ static int refl_vis_mask(int pub, int prot, int priv) { return (!!pub) | ((!!pro
 static void refl_cand_note(void *ud, const char *nm, int vis) {
   ReflCand *n = ud;
   if (name_is_synth_method(n->c, nm)) return;
-  if (n->r->at && n->r->at_side == CT_OWN) vis = cplan_own_list_vis(n->c, n->r->at - 1, n->r->at_cls, nm, vis);
+  /* (the visibility where the list runs: its own class's, or for the inherited form the receiving class's as its
+     chain has it there) */
+  if (n->r->at && !(n->r->at_side & CT_CMETHOD)) vis = cplan_own_list_vis(n->c, n->r->at - 1, n->r->at_cls, nm, vis);
   refl_note(n->r, nm, refl_vis_wanted(vis, n->pub, n->prot, n->priv));
 }
 /* The instance methods class `ci` itself defines, as
@@ -22804,7 +22806,7 @@ void refl_class_instance_methods_vis(Compiler *c, int ci, int pub, int prot, int
    compiler's helpers). */
 static void refl_module_note(void *ud, const char *nm, int vis) {
   ReflCand *n = ud;
-  if (n->r->at && n->r->at_side == CT_OWN) vis = cplan_own_list_vis(n->c, n->r->at - 1, n->r->at_cls, nm, vis);
+  if (n->r->at && !(n->r->at_side & CT_CMETHOD)) vis = cplan_own_list_vis(n->c, n->r->at - 1, n->r->at_cls, nm, vis);
   refl_note(n->r, nm, refl_vis_wanted(vis, n->pub, n->prot, n->priv));
 }
 /* Mod.instance_methods / public_instance_methods with the inherited ones (no argument, or `true`): what the module
@@ -22949,8 +22951,8 @@ static void refl_object_own_methods(Compiler *c, int id, int cid, const char *na
     k = c->classes[cid].is_singleton_of - 1;
   }
   if (pub_only && k >= 0) {
-    refl_own_instance_methods(c, k, 1, 0, 0, 0, r);
     refl_at(r, id, k, CT_OWN);   /* (the class's own public methods ask the plan at the call, as a chain's list does) */
+    refl_own_instance_methods(c, k, 1, 0, 0, 0, r);
   }
   mtab_build_leave(c);
 }

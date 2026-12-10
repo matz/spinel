@@ -23268,6 +23268,43 @@ static int node_scope_unemitted(Compiler *c, int i) {
    any other expression. The nodes of a method codegen does not write out
    need nothing: a guarded copy's entry nothing calls holds its no-method
    arm's Array and NoMethodError, which no emitted code builds. */
+static int class_has_emitted_imethod(Compiler *c, int k) {
+  for (int s = 1; s < c->nscopes; s++)
+    if (c->scopes[s].class_id == k && !c->scopes[s].is_cmethod && iter_scope_emitted(c, s))
+      return 1;
+  return 0;
+}
+/* Does class/module ci have live instances or class-level state (class ivars,
+   class variables, or class << self accessors)? Instance ivars on a class
+   with no instances (`no_instance` / `!instantiated`) never exist at runtime. */
+static int class_has_live_state(const ClassInfo *ci) {
+  if (ci->instantiated || ci->ncvars > 0 || ci->nsg_readers > 0 || ci->nsg_writers > 0) return 1;
+  if (!ci->no_instance && (ci->nivars > 0 || ci->civars > 0)) return 1;
+  for (int j = 0; j < ci->nivars; j++)
+    if (comp_ivar_on(ci, j, IVS_CLASS)) return 1;
+  return 0;
+}
+/* Is constant ref i part of a `class C < S` or `module M` header name
+   (constant_path), or a class's superclass (superclass, *super_cls set to
+   the ClassNode when so)? Header names are compile-time declarations, never
+   evaluated as runtime Class values. */
+static int const_in_class_header(const NodeTable *nt, const int *par, int i, int *super_cls) {
+  if (super_cls) *super_cls = -1;
+  if (!par || i < 0 || i >= nt->count) return 0;
+  int cur = i;
+  for (int d = 0; d < 64 && par[cur] >= 0 && nt_kind(nt, par[cur]) == NK_ConstantPathNode; d++)
+    cur = par[cur];
+  int p = par[cur];
+  if (p < 0) return 0;
+  NodeKind pk = nt_kind(nt, p);
+  if (nt_is_class_or_mod_kind(pk) && nt_ref(nt, p, "constant_path") == cur) return 1;
+  if (pk == NK_ClassNode && nt_ref(nt, p, "superclass") == cur) {
+    if (super_cls) *super_cls = p;
+    return 1;
+  }
+  return 0;
+}
+
 static unsigned char *scan_dsl_arg_nodes(Compiler *c);
 static int program_needs_class_machinery(Compiler *c) {
   /* A user exception class is matched by rescue through the bank's
@@ -23281,13 +23318,20 @@ static int program_needs_class_machinery(Compiler *c) {
   if (refl_md_dynamic_used(c)) return 1;
   /* ...as does the run-time method table's miss, naming the receiver's class (emit_dsend_table) */
   if (dsend_table_on(c)) return 1;
-  for (int k = 0; k < c->nclasses; k++)
+  for (int k = 0; k < c->nclasses; k++) {
+    /* a reopened builtin exception can be raised by the runtime itself */
+    if (class_is_exc_reopen(c, k)) return 1;
     /* a singleton class's methods check the object's class on entry
        (sp_class_le): the object carries its parent's id until `def obj.m` */
-    if (c->classes[k].is_singleton_of ||
-        class_is_exc_subclass(c, k) || class_is_exc_reopen(c, k) ||
+    if (c->classes[k].is_singleton_of &&
+        (c->classes[k].instantiated || class_has_emitted_imethod(c, k))) return 1;
+    /* a class whose instance side is never opened has no instances and is
+       never read as a Class value, raised, or rescued (#10592) */
+    if (c->classes[k].no_instance) continue;
+    if (class_is_exc_subclass(c, k) ||
         c->classes[k].nincluded_mods > 0 || c->classes[k].nextended_mods > 0 ||
         c->classes[k].nincluded_mod_names > 0 || module_has_guarded_mixin(c, k)) return 1;
+  }
   /* a boxed value unboxed into a class's slot is checked against the class
      chain (sp_poly_unbox_cls): a class beside any poly, Array or Hash type
      keeps the bank */
@@ -23301,11 +23345,21 @@ static int program_needs_class_machinery(Compiler *c) {
      sp_class_lt3 and kin, is defined there) */
   int slotted = 0;
   for (int k = 0; k < c->nclasses && !slotted; k++)
-    if (c->classes[k].instantiated || c->classes[k].nivars > 0 || c->classes[k].civars > 0) slotted = 1;
+    if (class_has_live_state(&c->classes[k])) slotted = 1;
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  unsigned char *dsl = c->nclasses > 0 ? scan_dsl_arg_nodes(c) : NULL;
   if (c->nclasses > 0) {
-    unsigned char *dsl = scan_dsl_arg_nodes(c);
-    for (int i = 0; i < c->nt->count && i < c->node_cap; i++) {
+    for (int i = 0; i < nt->count && i < c->node_cap; i++) {
       if ((dsl && dsl[i]) || node_scope_unemitted(c, i)) continue;
+      NodeKind ik = nt_kind(nt, i);
+      /* a statement list's value is its last statement's, judged on its own
+         (as scan_prologue_features reads it); `class << self`'s `self` is a
+         syntactic header, never evaluated as a poly value */
+      if (ik == NK_StatementsNode) continue;
+      if (ik == NK_SelfNode && par && par[i] >= 0 &&
+          nt_kind(nt, par[i]) == NK_SingletonClassNode &&
+          nt_ref(nt, par[i], "expression") == i) continue;
       /* the settled type: the yield-site hook is installed by now, and
          comp_ntype reads an untyped call to a yielding method as poly.
          This scan decides what the whole program needs, and that reading
@@ -23314,9 +23368,7 @@ static int program_needs_class_machinery(Compiler *c) {
       if (!slotted && (ty_is_prim_array(t))) continue;
       if (t == TY_POLY || ty_is_array(t) || ty_is_hash(t)) { free(dsl); return 1; }
     }
-    free(dsl);
   }
-  const NodeTable *nt = c->nt;
   unsigned char *raised = sp_xcalloc((size_t)nt->count + 1, 1);
   for (int i = 0; raised && i < nt->count; i++) {
     if (nt_kind(nt, i) != NK_CallNode || nt_ref(nt, i, "receiver") >= 0) continue;
@@ -23331,12 +23383,12 @@ static int program_needs_class_machinery(Compiler *c) {
   for (int i = 0; i < nt->count && !need; i++) {
     const char *ty = nt_type(nt, i);
     NodeKind ty_k = nt_kind(nt, i);
-    if (!ty || node_scope_unemitted(c, i)) continue;
+    if (!ty || (dsl && dsl[i]) || node_scope_unemitted(c, i)) continue;
     if (ty_k == NK_CallNode) {
       const char *nm = nt_str(nt, i, "name");
       if (nm && (sp_streq(nm, "class") || sp_streq(nm, "is_a?") ||
                  sp_streq(nm, "kind_of?") || sp_streq(nm, "instance_of?") ||
-                 sp_streq(nm, "ancestors") || sp_streq(nm, "superclass") ||
+                 is_ancestry_list_name(nm) || sp_streq(nm, "superclass") ||
                  sp_streq(nm, "===")))
         need = 1;
       /* the guard of an instance_eval or instance_exec of a Proc checks the
@@ -23345,12 +23397,16 @@ static int program_needs_class_machinery(Compiler *c) {
       if (nm && (sp_streq(nm, "instance_eval") || sp_streq(nm, "instance_exec")))
         need = 1;
       int rc = nt_ref(nt, i, "receiver");
-      /* a Proc's call answers its value boxed, and one typed an object of a
-         class is unboxed into that class's slot through the bank's checked
-         unbox (sp_poly_unbox_cls), though no node is typed boxed */
-      if (rc >= 0 && rc < c->node_cap && comp_ntype_settled(c, rc) == TY_PROC &&
-          ty_is_object(comp_ntype_settled(c, i)))
-        need = 1;
+      /* a Proc, Method, Fiber, Thread, Queue, or Enumerator call answers its
+         value boxed, and one typed an object of a class is unboxed into that
+         class's slot through the bank's checked unbox (sp_poly_unbox_cls),
+         though no node is typed boxed */
+      if (rc >= 0 && rc < c->node_cap && ty_is_object(comp_ntype_settled(c, i))) {
+        TyKind rt = comp_ntype_settled(c, rc);
+        if (rt == TY_PROC || rt == TY_METHOD || rt == TY_FIBER || rt == TY_THREAD ||
+            rt == TY_QUEUE || rt == TY_ENUMERATOR)
+          need = 1;
+      }
       /* a class asked about a module or a class (`K.include?(M)`, `K < M`)
          walks the chain with the bank's sp_class_le, in a program where no
          class mixes a module in too */
@@ -23361,9 +23417,18 @@ static int program_needs_class_machinery(Compiler *c) {
     }
     else if (nt_is_const_ref_kind(ty_k)) {
       const char *nm = key_name(c, i);
-      if (nm && is_builtin_class_name(nm) && !(raised && raised[i])) need = 1;
+      if (nm && is_builtin_class_name(nm) && !(raised && raised[i])) {
+        int scls = -1;
+        if (const_in_class_header(nt, par, i, &scls)) {
+          if (scls < 0) continue;
+          int sci = const_node_class_index(c, nt_ref(nt, scls, "constant_path"));
+          if (sci >= 0 && c->classes[sci].no_instance) continue;
+        }
+        need = 1;
+      }
     }
   }
+  free(dsl);
   free(raised);
   return need;
 }
@@ -23381,7 +23446,7 @@ static int scope_types_unseen(Compiler *c, int si) {
   Scope *sc = &c->scopes[si];
   if (sc->def_node < 0 || !sc->name) return 0;
   if (strncmp(sc->name, "__enum_", 7) == 0) return 1;
-  return !sc->reachable && !sc->is_proc_form;
+  return !iter_scope_emitted(c, si);
 }
 static void scan_mark_subtree(const NodeTable *nt, int root, unsigned char *m, int depth) {
   if (root < 0 || root >= nt->count || depth > 200 || m[root]) return;
@@ -23394,12 +23459,53 @@ static void scan_mark_subtree(const NodeTable *nt, int root, unsigned char *m, i
 }
 /* ...nor do the arguments of the FFI and native-binding directives, which
    the analysis reads and no code evaluates (`ffi_func :f, [:int], :int`),
-   nor the array and keyword hash of a raise built out of line. */
+   nor compile-time class-body declarations (`attr_reader :a`, `private :m`,
+   `alias_method :n, :m`, `alias n m`, `undef m`, `include M`), nor the array
+   and keyword hash of a raise built out of line. */
+/* Is id a static constant reference (`Foo`, `::Foo`, `A::B`), with no dynamic
+   receiver expression on any ConstantPathNode parent (`get_mod()::Sub`)? */
+static int node_is_static_const_ref(const NodeTable *nt, int id) {
+  for (int d = 0; d < 64 && id >= 0; d++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_ConstantReadNode) return 1;
+    if (k != NK_ConstantPathNode) return 0;
+    int p = nt_ref(nt, id, "parent");
+    if (p < 0) return 1;
+    id = p;
+  }
+  return 0;
+}
+static int scan_body_decl_kind(const char *nm) {
+  if (is_mixin_call(nm)) return 2;
+  return is_class_declaration_call(nm) ? 1 : 0;
+}
 static unsigned char *scan_dsl_arg_nodes(Compiler *c) {
   const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
   unsigned char *m = NULL;
   static const char *const dsl[] = { "ffi_lib", "ffi_lib_flags", "ffi_convention", "attach_function",
                                      "attach_variable", "callback", "typedef", "bitmask", "layout", NULL };
+  /* `alias n m` and `undef m` carry SymbolNode children for their syntactic
+     names; neither evaluates to a Symbol at run time. Interpolated names
+     (InterpolatedSymbolNode) are left unmarked. */
+  for (int id = comp_kind_first(c, NK_AliasMethodNode); id >= 0; id = comp_kind_next(c, id)) {
+    int nn = nt_ref(nt, id, "new_name"), on = nt_ref(nt, id, "old_name");
+    if ((nn >= 0 && nt_kind(nt, nn) == NK_SymbolNode) || (on >= 0 && nt_kind(nt, on) == NK_SymbolNode)) {
+      if (!m) { m = (unsigned char *)calloc((size_t)nt->count + 1, 1); if (!m) return NULL; }
+      if (nn >= 0 && nt_kind(nt, nn) == NK_SymbolNode) m[nn] = 1;
+      if (on >= 0 && nt_kind(nt, on) == NK_SymbolNode) m[on] = 1;
+    }
+  }
+  for (int id = comp_kind_first(c, NK_UndefNode); id >= 0; id = comp_kind_next(c, id)) {
+    int nn = 0;
+    const int *names = nt_arr(nt, id, "names", &nn);
+    for (int j = 0; j < nn; j++) {
+      if (names[j] >= 0 && nt_kind(nt, names[j]) == NK_SymbolNode) {
+        if (!m) { m = (unsigned char *)calloc((size_t)nt->count + 1, 1); if (!m) return NULL; }
+        m[names[j]] = 1;
+      }
+    }
+  }
   for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
     /* the array and keyword hash of a dispatcher's raise that is built out of line are no values */
     if (nt_int(nt, id, "disp_nomethod", 0) && disp_nomethod_out_of_line(c, id)) {
@@ -23415,9 +23521,69 @@ static unsigned char *scan_dsl_arg_nodes(Compiler *c) {
     for (int k = 0; dsl[k] && !hit; k++) hit = sp_streq(nm, dsl[k]);
     /* a method the program defines under such a name evaluates its arguments
        (`def ffi_sink(x) = 0; ffi_sink(puts(:token))`): no directive */
-    if (!hit || an_user_method_kinds(c, nm)) continue;
+    if (hit && !an_user_method_kinds(c, nm)) {
+      if (!m) { m = (unsigned char *)calloc((size_t)nt->count + 1, 1); if (!m) return NULL; }
+      scan_mark_subtree(nt, nt_ref(nt, id, "arguments"), m, 0);
+      continue;
+    }
+    /* A pure Ruby class-body declaration skipped by emit_class_body_stmts /
+       emit_singleton_class (`attr_reader :a`, `private :m`, `alias_method :n, :m`,
+       `include M`): neither its literal arguments nor its return value are
+       evaluated at run time. Calls in value position (`x = private(:m)`),
+       calls overridden by a user/class method (`def self.attr_reader`), and
+       DefNode arguments (`private def m; ...; end`) are left untouched. */
+    int dk = scan_body_decl_kind(nm);
+    if (!dk || nt_ref(nt, id, "block") >= 0 || !par) continue;
+    int p = id < nt->count ? par[id] : -1;
+    if (p < 0 || nt_kind(nt, p) != NK_StatementsNode) continue;
+    int gp = par[p];
+    if (gp < 0 || !nt_is_module_body_kind(nt_kind(nt, gp)) || nt_ref(nt, gp, "body") != p) continue;
+    if (nt_int(nt, id, "attr_splat", 0) || nt_int(nt, id, "attr_name", 0) ||
+        nt_str(nt, id, "alias_absent")) continue;
+    if (dk == 2 && (c->nautoloads > 0 || nt_int(nt, id, "mixin_class_arg", 0) ||
+                    nt_int(nt, id, "mixin_const_later", 0))) continue;
+    int ci = c->node_cbody && id < c->node_cap ? c->node_cbody[id] : -1;
+    if (nt_kind(nt, gp) == NK_SingletonClassNode) {
+      int sx = nt_ref(nt, gp, "expression");
+      NodeKind sxk = sx >= 0 ? nt_kind(nt, sx) : NK_NilNode;
+      int named = nt_is_const_ref_kind(sxk) && const_node_class_index(c, sx) >= 0;
+      if (sxk != NK_SelfNode && !named) continue;
+      if (prog_sclass_call_executable(c, id)) continue;
+    }
+    if (prog_stmt_call_executable(c, id, ci)) continue;
+    int brc = -1, brs = 0;
+    if ((is_remove_method_name(nm) || is_undef_method_name(nm) || is_alias_method_name(nm)) &&
+        elab_body_call_version(c, id, &brc, &brs) >= 0) continue;
+    int ac = 0;
+    const int *av = call_args(nt, id, &ac);
+    int ok = 1;
+    for (int a = 0; a < ac && ok; a++) {
+      NodeKind ak = nt_kind(nt, av[a]);
+      if (dk == 2) {
+        if (!node_is_static_const_ref(nt, av[a])) ok = 0;
+        continue;
+      }
+      if (ak == NK_SymbolNode || ak == NK_StringNode ||
+          ak == NK_TrueNode || ak == NK_FalseNode || ak == NK_DefNode) continue;
+      if (ak == NK_ArrayNode) {
+        int en = 0; const int *ev = nt_arr(nt, av[a], "elements", &en);
+        for (int e = 0; e < en; e++) {
+          NodeKind ek = nt_kind(nt, ev[e]);
+          if (ek != NK_SymbolNode && ek != NK_StringNode) { ok = 0; break; }
+        }
+        continue;
+      }
+      ok = 0;
+    }
+    if (!ok) continue;
     if (!m) { m = (unsigned char *)calloc((size_t)nt->count + 1, 1); if (!m) return NULL; }
-    scan_mark_subtree(nt, nt_ref(nt, id, "arguments"), m, 0);
+    m[id] = 1;
+    int args = nt_ref(nt, id, "arguments");
+    if (args >= 0 && args < nt->count) m[args] = 1;
+    for (int a = 0; a < ac; a++) {
+      if (nt_kind(nt, av[a]) == NK_DefNode) continue;
+      scan_mark_subtree(nt, av[a], m, 0);
+    }
   }
   return m;
 }
@@ -23809,7 +23975,7 @@ static void scan_prologue_features(Compiler *c) {
      Class-typed slot (has_class). */
   g_emit_class_names = g_needs_class_machinery;
   for (int k = 0; k < c->nclasses && !g_emit_class_names; k++)
-    if (c->classes[k].instantiated || c->classes[k].nivars > 0 || c->classes[k].civars > 0)
+    if (class_has_live_state(&c->classes[k]))
       g_emit_class_names = 1;
   g_emit_obj_dispatch = program_has_obj_arm(c);
   {
@@ -23831,19 +23997,22 @@ static void scan_prologue_features(Compiler *c) {
          by the class's name (sp_raise_cls), as program_needs_class_machinery
          reads it too */
       if (par && nt_kind(nt, i) == NK_ConstantReadNode && raise_class_arg(c, par, i)) continue;
-      /* ...nor is the name a `module M` / `class C` line declares */
-      if (par && nt_kind(nt, i) == NK_ConstantReadNode && par[i] >= 0 &&
-          (nt_is_class_or_mod_kind(nt_kind(nt, par[i]))) &&
-          nt_ref(nt, par[i], "constant_path") == i) continue;
+      /* ...nor is the name or superclass a `module M` / `class C < S` line declares */
+      if (par && nt_is_const_ref_kind(nt_kind(nt, i)) &&
+          const_in_class_header(nt, par, i, NULL)) continue;
       int si = c->nscope[i];
       if (si > 0 && si < c->nscopes && scope_types_unseen(c, si)) continue;
       /* a value the program throws away (a loop's, a statement's, a
          DSL call's like attr_reader's) is never handed to a renderer */
       if (an_node_dropped(c, i)) continue;
       /* a statement list's value is its last statement's, judged on its
-         own; a loop with no valued break answers nil */
+         own; a loop with no valued break answers nil; `class << self`'s
+         `self` is a syntactic header, not a poly value */
       NodeKind ik = nt_kind(nt, i);
       if (ik == NK_StatementsNode || ((nt_is_while_or_until_kind(ik)) && !loop_value_live(c, i))) continue;
+      if (ik == NK_SelfNode && par && par[i] >= 0 &&
+          nt_kind(nt, par[i]) == NK_SingletonClassNode &&
+          nt_ref(nt, par[i], "expression") == i) continue;
       /* (the settled type, as program_needs_class_machinery reads it: the
          hook's poly for an untyped call to a yielding method would alone
          set polyish, and with it bring in the render banks) */
@@ -23871,12 +24040,16 @@ static void scan_prologue_features(Compiler *c) {
       for (int l = 0; l < c->scopes[sc].nlocals; l++) SP_TT(c->scopes[sc].locals[l].type);
     }
     for (int k = 0; k < c->nclasses; k++)
-      for (int j = 0; j < c->classes[k].nivars; j++) SP_TT(c->classes[k].ivar_types[j]);
+      for (int j = 0; j < c->classes[k].nivars; j++) {
+        if (c->classes[k].no_instance && !comp_ivar_on(&c->classes[k], j, IVS_CLASS)) continue;
+        SP_TT(c->classes[k].ivar_types[j]);
+      }
     /* an Array or Hash subclass instance is a container the renderers walk
        (`class A < Array; end; p A.new([1])`), though its slots are typed as
        the class */
     for (int k = 0; k < c->nclasses && !polyish; k++)
-      if (comp_ary_root(c, k) >= 0 && !comp_ary_is_str(c, k) && !comp_ary_is_time(c, k) && !comp_ary_is_range(c, k)) polyish = 1;
+      if (!c->classes[k].no_instance && comp_ary_root(c, k) >= 0 &&
+          !comp_ary_is_str(c, k) && !comp_ary_is_time(c, k) && !comp_ary_is_range(c, k)) polyish = 1;
 #undef SP_TT
     g_tu_poly_values = polyish;
     if (polyish) { g_emit_sym_rt = 1; g_emit_class_names = 1; }

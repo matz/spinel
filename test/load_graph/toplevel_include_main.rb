@@ -92,3 +92,37 @@ class Object
   include NestedC
 end
 puts Object.new.nested_chain
+
+# Split outer class body around a nested require_relative whose file reopens the
+# class (both with `< Object` becoming def_node and plain reopen): load order
+# must stay A -> B -> D (`DBA` chain, `D` wins over `B` over `A`).
+module SplitA
+  def split_chain = "A"
+  def split_ab = "A"
+  def split_winner = "A"
+end
+module SplitB
+  def split_chain = "B" + super
+  def split_ab = "B"
+  def split_winner = "B"
+end
+module SplitD
+  def split_chain = "D" + super
+  def split_winner = "D"
+end
+class SplitReopen
+  include SplitA
+  require_relative "toplevel_include_nested_reopen_lib"
+  include SplitD
+end
+class SplitPlain
+  include SplitA
+  require_relative "toplevel_include_nested_reopen_plain_lib"
+  include SplitD
+end
+puts SplitReopen.new.split_chain
+puts SplitReopen.new.split_ab
+puts SplitReopen.new.split_winner
+puts SplitPlain.new.split_chain
+puts SplitPlain.new.split_ab
+puts SplitPlain.new.split_winner

@@ -27,3 +27,5 @@ nil
 :arr_size_pub
 :removed_own
 [:sees_base, :removed_own]
+[[:ok, :ok, :ok, :ok, :ok], [:ok, :ok, :ok]]
+[[:ok, :ok, :ok], [:ok, :ok, :ok]]

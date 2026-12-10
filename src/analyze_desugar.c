@@ -46307,7 +46307,7 @@ static int dum_macro_def_kind(const NodeTable *nt, int n, const char *m) {
 }
 
 static void dum_vis_collect(const NodeTable *nt, int n, DumCollect *dc) {
-  if (n < 0 || n == dc->before) return;
+  if (n < 0 || (n == dc->before && !dc->unknown_order)) return;
   NodeKind k = nt_kind(nt, n);
   if (k == NK_DefNode) {
     const char *dn = nt_str(nt, n, "name");
@@ -46473,6 +46473,19 @@ static int dum_vis_matches(int mask, int vis) {
   return (bit & mask) != 0;
 }
 
+/* Can `node` execute more than once (inside a loop, block, def, lambda, or a
+   `begin` with `rescue` that may `retry`), matching elab_fold_md_guard? */
+static int dum_node_can_repeat(Compiler *c, const NodeTable *nt, const int *par, int node) {
+  if (elab_point_repeats(c, node)) return 1;
+  for (int a = par ? par[node] : -1; a >= 0; a = par[a]) {
+    NodeKind ak = nt_kind(nt, a);
+    if (nt_is_loop_kind(ak) || ak == NK_BlockNode || ak == NK_DefNode || ak == NK_LambdaNode ||
+        (ak == NK_BeginNode && nt_ref(nt, a, "rescue_clause") >= 0))
+      return 1;
+  }
+  return 0;
+}
+
 /* Replay all source edits targeting builtin `target` for method `m` before
    `before`. Returns DUM_OWN_DEF (with *vis_out), DUM_OWN_UNDEF, DUM_OWN_NONE
    (with *vis_override_out if a visibility word targeted an inherited/core def),
@@ -46484,6 +46497,7 @@ static int dum_replay_own(Compiler *c, const char *target, const char *m,
                           int *vis_out, int *vis_override_out, const char **super_out) {
   const NodeTable *nt = c->nt;
   int placed = elab_point_from(c, before).region >= 0;
+  int can_repeat = dum_node_can_repeat(c, nt, par, before);
   DumCollect dc = { c, par, gdec, n0, uniq_load, nfiles, m, before, placed, 0, 0, 0, 0, BVIS_PUBLIC, 0, NULL, 0, 0 };
   const char *super = NULL;
   int target_is_obj = sp_streq(target, "Object");
@@ -46518,7 +46532,7 @@ static int dum_replay_own(Compiler *c, const char *target, const char *m,
           (!par || elab_lexical_header(nt, par, n) < 0)) {
         const char *mcn = nt_str(nt, n, "name");
         if (mcn && (sp_streq(mcn, "include") || sp_streq(mcn, "prepend"))) {
-          if (elab_point_of(c, n).region < 0 || !placed ||
+          if (can_repeat || elab_point_of(c, n).region < 0 || !placed ||
               dum_order(c, uniq_load, nfiles, n, before) != PROG_AFTER)
             dc.region_uncertain = 1;
           continue;
@@ -46562,19 +46576,12 @@ static int dum_replay_own(Compiler *c, const char *target, const char *m,
             }
             if (match != 0) {
               if (placed && elab_point_of(c, n).region >= 0) {
-                /* A mutator strictly after `before`, or inside `before`'s own body
-                   (when `before` is not in a loop), cannot run before `before`'s
-                   predicate is evaluated. */
-                int in_loop = 0;
-                for (int a = par ? par[before] : -1; a >= 0; a = par[a]) {
-                  NodeKind ak = nt_kind(nt, a);
-                  if (nt_is_loop_kind(ak) || ak == NK_BlockNode || ak == NK_DefNode || ak == NK_LambdaNode) {
-                    in_loop = 1; break;
-                  }
-                }
-                if (!in_loop && nt_subtree_contains(nt, before, n)) continue;
+                /* A mutator strictly after `before`, or inside `before`'s own body,
+                   cannot run before `before`'s predicate is evaluated — only when
+                   `before` cannot repeat (no enclosing loop/block/def/lambda/rescue). */
+                if (!can_repeat && nt_subtree_contains(nt, before, n)) continue;
                 int ord = dum_order(c, uniq_load, nfiles, n, before);
-                if (ord == PROG_AFTER) continue;
+                if (!can_repeat && ord == PROG_AFTER) continue;
                 if (tgt != 2 && match > 0 && ord == PROG_BEFORE) {
                   int rmay = dum_node_may(c, nt, par, gdec, n0, n);
                   int kind = ev_vis ? DUM_VIS : (sp_streq(cn, "undef_method") ? DUM_UNDEF : DUM_REMOVE);
@@ -46596,13 +46603,13 @@ static int dum_replay_own(Compiler *c, const char *target, const char *m,
     if (!ln || !sp_streq(ln, target)) continue;
     int bd = nt_ref(nt, n, "body");
     int same = n == encl_cls || (bd >= 0 && nt_subtree_contains(nt, bd, before));
-    int unk_ord = 0;
+    int unk_ord = can_repeat;
     if (!same) {
       if (!placed || elab_point_of(c, n).region < 0) {
         unk_ord = 1;
       } else {
         int ord = dum_order(c, uniq_load, nfiles, n, before);
-        if (ord == PROG_AFTER) continue;
+        if (!can_repeat && ord == PROG_AFTER) continue;
         if (ord != PROG_BEFORE) unk_ord = 1;
       }
     }

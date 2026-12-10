@@ -23931,33 +23931,222 @@ static int lr_md_step(Compiler *c, int cur, const char *m, int mask, LoadPoint p
   }
   return -2;
 }
-/* Check only LR_MAIN's top-level `include` mixins (used after Object's own
-   table already consulted main's own entries via lr_table_twin, so a removal on
-   Object is never bypassed by restarting at LR_MAIN's own table). */
-static int lr_md_main_includes(Compiler *c, const char *m, int mask, LoadPoint p, int depth, int *vis_over) {
+typedef struct {
+  int *v;
+  int n, cap;
+} LrMdList;
+
+static int lr_md_list_has(const LrMdList *l, int cls) {
+  for (int i = 0; i < l->n; i++)
+    if (l->v[i] == cls) return 1;
+  return 0;
+}
+
+static int lr_md_list_append_dedup(LrMdList *dst, const int *seg, int nseg, int skip_cls, int lim) {
+  for (int i = 0; i < nseg; i++) {
+    int cls = seg[i];
+    if (cls == skip_cls || lr_md_list_has(dst, cls)) continue;
+    if (dst->n >= lim) return 0;
+    if (dst->n >= dst->cap) {
+      int ncap = dst->cap ? dst->cap * 2 : 16;
+      dst->v = sp_xrealloc(dst->v, sizeof(int) * (size_t)ncap);
+      dst->cap = ncap;
+    }
+    dst->v[dst->n++] = cls;
+  }
+  return 1;
+}
+
+/* Prepend elements of `seg[0..nseg-1]` not already in `dst` (or `skip_cls`) to
+   the front of `dst`, preserving their relative order — matching CRuby's
+   `Module#include` (`include_modules_at`). */
+static int lr_md_list_prepend_dedup(LrMdList *dst, const int *seg, int nseg, int skip_cls, int lim) {
+  int add[128], nadd = 0;
+  for (int i = 0; i < nseg; i++) {
+    int cls = seg[i];
+    if (cls == skip_cls || lr_md_list_has(dst, cls)) continue;
+    int dup = 0;
+    for (int j = 0; j < nadd; j++) if (add[j] == cls) { dup = 1; break; }
+    if (dup) continue;
+    if (nadd >= 128 || dst->n + nadd >= lim) return 0;
+    add[nadd++] = cls;
+  }
+  if (nadd == 0) return 1;
+  if (dst->n + nadd > dst->cap) {
+    int ncap = dst->cap ? dst->cap * 2 : 16;
+    while (ncap < dst->n + nadd) ncap *= 2;
+    dst->v = sp_xrealloc(dst->v, sizeof(int) * (size_t)ncap);
+    dst->cap = ncap;
+  }
+  if (dst->n > 0) memmove(dst->v + nadd, dst->v, sizeof(int) * (size_t)dst->n);
+  memcpy(dst->v, add, sizeof(int) * (size_t)nadd);
+  dst->n += nadd;
+  return 1;
+}
+
+/* Build module `mod`'s linearized ancestor segment (`prepends -> mod -> includes`)
+   at load point `p` in exact CRuby deduplication order. Returns 0 if any active
+   mixin is conditional, unresolved, post-inclusion, or too deep. */
+static int lr_md_collect_mod_chain(Compiler *c, int mod, LoadPoint p, int parent_mix_node,
+                                   int skip_cls, LrMdList *out, int depth) {
+  if (depth > 32) return 0;
+  if (mod < LR_MAIN) {
+    if (!lr_builtin_mod_id(mod)) return 0;
+    return lr_md_list_prepend_dedup(out, &mod, 1, skip_cls, 128);
+  }
+  LrClass *k = lr_class(c->lrec, mod);
+  LrMdList pre = {0}, inc = {0};
+  int ok = 1;
+  for (int i = 0; ok && k && i < k->nmix; i++) {
+    LrMixin *mx = &k->mix[i];
+    if (mx->kind != LR_PREPEND && mx->kind != LR_INCLUDE) continue;
+    int mb = lr_mixed_before(c, mx, p, 0, elab_mixin_may(c, mx));
+    if (mb == ELAB_NO) continue;
+    if (mb != ELAB_YES) { ok = 0; break; }
+    if (parent_mix_node >= 0 && elab_order(c, mx->node, parent_mix_node) != PROG_BEFORE) { ok = 0; break; }
+    int mc = lr_mixin_class(c, mx);
+    if (mc == LR_UNKNOWN_CLASS) { ok = 0; break; }
+    LrMdList sub = {0};
+    if (!lr_md_collect_mod_chain(c, mc, p, mx->node, skip_cls, &sub, depth + 1)) {
+      free(sub.v); ok = 0; break;
+    }
+    if (mx->kind == LR_PREPEND) {
+      if (!lr_md_list_prepend_dedup(&pre, sub.v, sub.n, mod, 128)) ok = 0;
+    } else {
+      if (!lr_md_list_prepend_dedup(&inc, sub.v, sub.n, mod, 128)) ok = 0;
+    }
+    free(sub.v);
+  }
+  if (ok) {
+    LrMdList comb = {0};
+    ok = lr_md_list_append_dedup(&comb, pre.v, pre.n, skip_cls, 128) &&
+         lr_md_list_append_dedup(&comb, &mod, 1, skip_cls, 128) &&
+         lr_md_list_append_dedup(&comb, inc.v, inc.n, skip_cls, 128) &&
+         lr_md_list_prepend_dedup(out, comb.v, comb.n, skip_cls, 128);
+    free(comb.v);
+  }
+  free(pre.v);
+  free(inc.v);
+  return ok;
+}
+
+/* Check Object's and LR_MAIN's `include` mixins merged in forward execution
+   order with CRuby first-insertion module deduplication, so shared transitive
+   modules (e.g. `class Object; include X; include A; end; include B` where `B`
+   includes `X`) preserve `X`'s position behind `A`. */
+static int lr_md_object_includes(Compiler *c, int oc, const char *m, int mask, LoadPoint p, int depth, int *vis_over) {
+  (void)depth;
   if (lr_opaque_may_define_before(c, LR_MAIN, m, p) || lr_md_mixins_opaque_before(c, LR_MAIN, m, p)) return -1;
+  if (oc >= 0 && (lr_opaque_may_define_before(c, oc, m, p) || lr_md_mixins_opaque_before(c, oc, m, p))) return -1;
+  LrClass *ko = oc >= 0 ? lr_class(c->lrec, oc) : NULL;
   LrClass *km = lr_class(c->lrec, LR_MAIN);
-  for (int i = km ? km->nmix - 1 : -1; i >= 0; i--) {
-    if (km->mix[i].kind != LR_INCLUDE) continue;
-    const LrDef *d = NULL;
-    int unsure = 0;
-    int o = lr_search_mix(c, LR_MAIN, 0, km, i, m, -1, p, 0, 0, &d, depth, &unsure, LR_MIXIN_STOPS);
-    if (o == ELAB_UNKNOWN || unsure) return -1;
-    if (o == LR_STOP) return (!d || lr_may_not_have_run(c, d, p)) ? -1 : 0;
-    if (o == ELAB_YES) {
-      if (!lr_md_def_sure(c, d, p)) return -1;
-      if (*vis_over >= 0) return lr_md_vis_match(*vis_over, mask);
-      const LrDef *vd = NULL;
-      int vunsure = 0;
-      int vo = lr_search_mix(c, LR_MAIN, 0, km, i, m, -1, p, 0, 1, &vd, depth, &vunsure, LR_MIXIN_STOPS);
-      if (vo != ELAB_YES || vunsure || !vd) return -1;
-      if (lr_word_gated(c, vd) || lr_may_not_have_run(c, vd, p)) {
-        if (vd != d || !lr_md_def_sure(c, vd, p)) return -1;
-      }
-      return lr_md_vis_match(vd->vis, mask);
+  typedef struct { LrMixin *mx; } ObjInc;
+  ObjInc incs[128];
+  int ninc = 0;
+  for (int side = 0; side < 2; side++) {
+    LrClass *ks = side == 0 ? ko : km;
+    for (int i = 0; ks && i < ks->nmix; i++) {
+      LrMixin *mx = &ks->mix[i];
+      if (mx->kind != LR_INCLUDE) continue;
+      int mb = lr_mixed_before(c, mx, p, 0, elab_mixin_may(c, mx));
+      if (mb == ELAB_NO) continue;
+      if (mb != ELAB_YES || ninc >= 128) return -1;
+      incs[ninc++].mx = mx;
     }
   }
-  return -2;
+  if (ninc == 0) return -2;
+  /* Sort active includes into forward execution order. */
+  for (int i = 1; i < ninc; i++) {
+    ObjInc cur = incs[i];
+    int j = i - 1;
+    while (j >= 0) {
+      int ord = elab_order(c, incs[j].mx->node, cur.mx->node);
+      if (ord == PROG_BEFORE) break;
+      if (ord != PROG_AFTER) return -1;
+      incs[j + 1] = incs[j];
+      j--;
+    }
+    incs[j + 1] = cur;
+  }
+  /* Replay includes in forward order with CRuby deduplication (Kernel is
+     already in Object's core ancestor tail and is skipped here). */
+  int kc = lr_core(c->lrec, CORE_KERNEL);
+  LrMdList anc = {0};
+  for (int i = 0; i < ninc; i++) {
+    int mc = lr_mixin_class(c, incs[i].mx);
+    if (mc == LR_UNKNOWN_CLASS ||
+        !lr_md_collect_mod_chain(c, mc, p, incs[i].mx->node, kc, &anc, 0)) {
+      free(anc.v);
+      return -1;
+    }
+  }
+  int res = -2;
+  for (int i = 0; i < anc.n; i++) {
+    int mc = anc.v[i];
+    if (mc < LR_MAIN) {
+      if (!lr_builtin_mixin_lacks(lr_builtin_mixin_name(mc), m)) { res = -1; break; }
+      continue;
+    }
+    if (lr_opaque_may_define_before(c, mc, m, p)) { res = -1; break; }
+    const LrDef *d = NULL;
+    int unsure = 0;
+    int o = lr_search_own(c, mc, 0, m, p, 0, 0, &d, &unsure, 0);
+    if (o == ELAB_UNKNOWN || unsure) { res = -1; break; }
+    if (o == LR_STOP) { res = (!d || lr_may_not_have_run(c, d, p)) ? -1 : 0; break; }
+    if (o == ELAB_NO && d && d->kind == LR_REMOVE && lr_may_not_have_run(c, d, p)) { res = -1; break; }
+    if (o == ELAB_YES) {
+      if (!lr_md_def_sure(c, d, p)) { res = -1; break; }
+      if (*vis_over >= 0) { res = lr_md_vis_match(*vis_over, mask); break; }
+      const LrDef *vd = NULL;
+      int vunsure = 0;
+      int vo = lr_search_own(c, mc, 0, m, p, 0, 1, &vd, &vunsure, 0);
+      if (vo != ELAB_YES || vunsure || !vd) { res = -1; break; }
+      if (lr_word_gated(c, vd) || lr_may_not_have_run(c, vd, p)) {
+        if (vd != d || !lr_md_def_sure(c, vd, p)) { res = -1; break; }
+      }
+      res = lr_md_vis_match(vd->vis, mask);
+      break;
+    }
+    if (*vis_over < 0) {
+      const LrDef *vd = NULL;
+      int vunsure = 0;
+      int vo = lr_search_own(c, mc, 0, m, p, 0, 1, &vd, &vunsure, 0);
+      if (vo == ELAB_UNKNOWN || vunsure) { res = -1; break; }
+      if (vo == ELAB_YES && vd && vd->kind == LR_VIS) {
+        if (lr_word_gated(c, vd) || lr_may_not_have_run(c, vd, p)) { res = -1; break; }
+        *vis_over = vd->vis;
+      }
+    }
+  }
+  free(anc.v);
+  return res;
+}
+/* Combined Object + LR_MAIN step: checks Object's prepends and combined own
+   table (oc merged with LR_MAIN via lr_table_twin), then core Object's own
+   table (unless removed), then Object's and LR_MAIN's includes merged in
+   reverse execution order. */
+static int lr_md_object_step(Compiler *c, int oc, const char *m, int mask, LoadPoint p, int depth, int *vis_over) {
+  if (lr_opaque_may_define_before(c, LR_MAIN, m, p)) return -1;
+  int owner = oc >= 0 ? oc : LR_MAIN;
+  int st = lr_md_step(c, owner, m, mask, p, depth, LR_SHADOW, vis_over);
+  if (st != -2) return st;
+  int removed = 0;
+  {
+    const LrDef *od = NULL;
+    int ounsure = 0;
+    int oo = lr_search_own(c, owner, 0, m, p, 0, 0, &od, &ounsure, 0);
+    if (oo == ELAB_UNKNOWN || ounsure) return -1;
+    if (oo == ELAB_NO && od && od->kind == LR_REMOVE) {
+      if (lr_may_not_have_run(c, od, p)) return -1;
+      removed = 1;
+    }
+  }
+  if (!removed) {
+    if (core_method_undefined("Object", m)) return *vis_over >= 0 ? -1 : 0;
+    int bv = core_method_vis("Object", m, 0, NULL);
+    if (bv > 0) return *vis_over >= 0 ? lr_md_vis_match(*vis_over, mask) : lr_md_core_match(bv, mask);
+  }
+  return lr_md_object_includes(c, oc, m, mask, p, depth, vis_over);
 }
 /* Check whether cls's singleton lookup for predicate `pn` (*_method_defined?)
    is completely untouched before p — returning 0 if any program def, alias,
@@ -24072,24 +24261,135 @@ static int lr_md_core_step(Compiler *c, int cur, const char *bname, const char *
   }
   return lr_md_step(c, cur, m, mask, p, depth, extra, vis_over);
 }
-/* Is the load record's registration walk currently running? */
-int elab_in_walk(const Compiler *c) {
-  return c && c->lrec && c->lrec->walk != NULL;
+/* Does the statement at `node` sit in a body that can repeat (loop, iterator
+   block, or begin with rescue/retry), matching elab_fold_md_guard? */
+int elab_point_repeats(Compiler *c, int node) {
+  LoadRecord *r = c && c->lrec ? c->lrec : NULL;
+  if (!r) return 0;
+  LoadPoint p = elab_point_of(c, node);
+  if (p.region < 0 || p.seq < 0 || p.seq >= r->nst) return 0;
+  return lr_stmt_repeats(r, c->nt, p);
+}
+/* During the registration walk (r->walk != NULL), is `node` definitely an
+   unvisited statement strictly after `before_p` in an already-entered file,
+   rather than a subexpression of an already-visited statement or a node in an
+   unentered/unplaced file (such as a file required from a method body)? */
+int elab_walk_strictly_after(Compiler *c, int node, LoadPoint before_p) {
+  LoadRecord *r = c && c->lrec ? c->lrec : NULL;
+  if (!r || !r->walk || node < 0) return 0;
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (!par) return 0;
+  for (int cur = node; cur >= 0; cur = par[cur]) {
+    if (cur < r->n && r->at[cur] >= 0) {
+      int e = r->at[cur];
+      if (e >= r->frontier) return 1;
+      /* `cur` was already visited before the frontier. `node` is strictly
+         after `before_p` only if they share an enclosing StatementsNode under
+         `cur` where `node`'s statement has a strictly larger index than
+         `before_p.node`'s statement (not e.g. in an enclosing `if` predicate). */
+      int b = before_p.node;
+      if (b < 0) return 0;
+      int shared = 0;
+      for (int a = par[b]; a >= 0; a = par[a])
+        if (a == cur) { shared = 1; break; }
+      if (!shared) return 0;
+      for (int a = node, ap = -1; a >= 0; ap = a, a = par[a]) {
+        if (nt_kind(nt, a) == NK_StatementsNode && ap >= 0) {
+          for (int ba = b, bap = -1; ba >= 0; bap = ba, ba = par[ba]) {
+            if (ba == a && bap >= 0) {
+              int bn = 0;
+              const int *bb = nt_arr(nt, a, "body", &bn);
+              int ni = -1, bi = -1;
+              for (int i = 0; bb && i < bn; i++) {
+                if (bb[i] == ap) ni = i;
+                if (bb[i] == bap) bi = i;
+              }
+              return ni > bi && bi >= 0;
+            }
+            if (ba == cur) break;
+          }
+        }
+        if (a == cur) break;
+      }
+      return 0;
+    }
+    if (nt_kind(nt, cur) == NK_ProgramNode) {
+      int nroots = nt_nroots(nt);
+      for (int f = 0; f < nroots; f++)
+        if (nt_root(nt, f) == cur)
+          return r->walk->entered[f] != 0;
+      return 0;
+    }
+  }
+  return 0;
+}
+/* During the registration walk (r->walk != NULL), does `node` live in a file
+   that has not been entered yet and whose load is deferred/unplaced (e.g. a
+   file required from a method body)? */
+int elab_node_in_unentered_deferred_file(Compiler *c, int node) {
+  LoadRecord *r = c && c->lrec ? c->lrec : NULL;
+  if (!r || !r->walk || node < 0) return 0;
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (!par) return 0;
+  for (int cur = node; cur >= 0; cur = par[cur]) {
+    if (nt_kind(nt, cur) == NK_ProgramNode) {
+      int nroots = nt_nroots(nt);
+      for (int f = 0; f < nroots; f++)
+        if (nt_root(nt, f) == cur)
+          return !r->walk->entered[f] && prog_load_deferred(c, f);
+      return 0;
+    }
+  }
+  return 0;
 }
 /* Unconditional explicit visibility word (`public :puts`, `private :foo`, etc.)
-   recorded on `cls` or its program superclasses for instance method `name`,
-   ignoring `def` entries themselves. Returns SP_VIS_* or -1 for none. */
-int elab_explicit_vis_for_builtin(Compiler *c, int cls, const char *name) {
+   recorded on `cls` (or its program superclasses when `!own`) for instance
+   method `name` in effect at load point `p` (or program-wide when `p.region < 0`),
+   ignoring guarded `def` entries themselves. Returns SP_VIS_* or -1 for none/uncertain. */
+int elab_explicit_vis_for_builtin_at(Compiler *c, int cls, const char *name, int own, LoadPoint p) {
   LoadRecord *r = c && c->lrec && c->lrec->recorded ? c->lrec : NULL;
   if (!r || cls < 0 || !name) return -1;
   for (int k = cls, d = 0; k >= 0 && d < 64; k = c->classes[k].parent, d++) {
     const LrHist *h = lr_hist(r, k, 0, name, 0);
     for (int i = h ? h->n - 1 : -1; i >= 0; i--) {
       const LrDef *v = &h->v[i];
+      if (v->absent) continue;
+      if (v->kind == LR_REMOVE || v->kind == LR_UNDEF) {
+        if (v->unplaced || v->body) return -1;
+        LoadPoint vp = elab_point_of(c, v->node);
+        if (vp.region < 0) return -1;
+        if (p.region >= 0 && elab_cmp(vp, p) == PROG_AFTER) continue;
+        if (p.region >= 0 && (elab_cmp(vp, p) != PROG_BEFORE || lr_may_not_have_run(c, v, p))) return -1;
+        if (p.region < 0 && v->may) return -1;
+        if (v->kind == LR_UNDEF) return -1;
+        break; /* remove_method clears earlier LR_VIS on this class; continue to parent */
+      }
+      if (v->kind == LR_DEF) {
+        if (!v->unplaced && !v->body && !v->may &&
+            !nt_int(c->nt, v->node, "cond_lone_disp", 0) &&
+            !nt_int(c->nt, v->node, "ver_in_md_guard", 0)) {
+          LoadPoint vp = elab_point_of(c, v->node);
+          if (vp.region >= 0 && (p.region < 0 || (elab_cmp(vp, p) == PROG_BEFORE && !lr_may_not_have_run(c, v, p))))
+            return -1; /* unconditional program def supersedes ancestor LR_VIS */
+        }
+        continue;
+      }
       if (v->kind != LR_VIS) continue;
-      if (lr_word_gated(c, v)) return -1;
+      if (v->unplaced || v->body || lr_word_gated(c, v)) return -1;
+      LoadPoint vp = elab_point_of(c, v->node);
+      if (vp.region < 0) return -1;
+      if (p.region >= 0) {
+        int ord = elab_cmp(vp, p);
+        if (ord == PROG_AFTER) continue;
+        if (ord != PROG_BEFORE || lr_may_not_have_run(c, v, p)) return -1;
+      } else {
+        if (v->may) return -1;
+      }
       return v->vis;
     }
+    if (own) break;
   }
   return -1;
 }
@@ -24153,16 +24453,13 @@ static int lr_md_core_ancestors(Compiler *c, const char *bname, const char *m, i
     int slot = builtin_core_class_slot(cur);
     int aci = slot >= 0 ? comp_core_class(c, slot) : -1;
     if (aci < 0 && slot == CORE_CLASS) aci = comp_core_class(c, CORE_CLASS_REOPEN);
+    if (slot == CORE_OBJECT) {
+      int st = lr_md_object_step(c, aci, m, mask, p, 0, vis_over);
+      if (st != -2) return st;
+      continue;
+    }
     if (aci >= 0) {
       int st = lr_md_core_step(c, aci, cur, m, mask, p, 0, 0, vis_over);
-      if (st != -2) return st;
-      if (slot == CORE_OBJECT) {
-        st = lr_md_main_includes(c, m, mask, p, 0, vis_over);
-        if (st != -2) return st;
-      }
-      continue;
-    } else if (slot == CORE_OBJECT) {
-      int st = lr_md_core_step(c, LR_MAIN, cur, m, mask, p, 0, 0, vis_over);
       if (st != -2) return st;
       continue;
     }
@@ -24264,52 +24561,8 @@ static int lr_md_query(Compiler *c, int cls, const char *m, int mask, int inheri
     if (depth > lr_chain_bound(c) || cur < LR_MAIN) return -1;
     if (cur == oc) obj_seen = 1;
     if (cur == LR_MAIN || cur == oc) {
-      int st;
-      if (cur == LR_MAIN) {
-        /* Check main's own table and Object's prepends/own before core Object,
-           then main's and Object's includes. */
-        st = lr_md_step(c, LR_MAIN, m, mask, p, depth, LR_SHADOW, &vis_over);
-        if (st != -2) return st;
-        int removed = 0;
-        {
-          const LrDef *od = NULL; int ounsure = 0;
-          int oo = lr_search_own(c, LR_MAIN, 0, m, p, 0, 0, &od, &ounsure, 0);
-          if (oo == ELAB_UNKNOWN || ounsure) return -1;
-          if (oo == ELAB_NO && od && od->kind == LR_REMOVE) {
-            if (lr_may_not_have_run(c, od, p)) return -1;
-            removed = 1;
-          }
-        }
-        if (oc >= 0 && !obj_seen) {
-          st = lr_md_step(c, oc, m, mask, p, depth, LR_AFTER_MAIN | LR_SHADOW, &vis_over);
-          if (st != -2) return st;
-          if (!removed) {
-            const LrDef *od = NULL; int ounsure = 0;
-            int oo = lr_search_own(c, oc, 0, m, p, 0, 0, &od, &ounsure, LR_AFTER_MAIN);
-            if (oo == ELAB_UNKNOWN || ounsure) return -1;
-            if (oo == ELAB_NO && od && od->kind == LR_REMOVE) {
-              if (lr_may_not_have_run(c, od, p)) return -1;
-              removed = 1;
-            }
-          }
-        }
-        if (!removed) {
-          if (core_method_undefined("Object", m)) return vis_over >= 0 ? -1 : 0;
-          int bv = core_method_vis("Object", m, 0, NULL);
-          if (bv > 0) return vis_over >= 0 ? lr_md_vis_match(vis_over, mask) : lr_md_core_match(bv, mask);
-        }
-        st = lr_md_step(c, LR_MAIN, m, mask, p, depth, 0, &vis_over);
-        if (st != -2) return st;
-        if (oc >= 0 && !obj_seen) {
-          st = lr_md_step(c, oc, m, mask, p, depth, LR_AFTER_MAIN, &vis_over);
-          if (st != -2) return st;
-        }
-      } else {
-        st = lr_md_core_step(c, oc, "Object", m, mask, p, depth, 0, &vis_over);
-        if (st != -2) return st;
-        st = lr_md_main_includes(c, m, mask, p, depth, &vis_over);
-        if (st != -2) return st;
-      }
+      int st = lr_md_object_step(c, oc, m, mask, p, depth, &vis_over);
+      if (st != -2) return st;
       return lr_md_core_ancestors(c, "Object", m, mask, p, 1, &vis_over);
     }
     if (cur == bc) {
@@ -24387,7 +24640,7 @@ int elab_fold_md_guard(Compiler *c, int id, int list, int j, int cls) {
   }
   const BuiltinClass *tbc = tcls < 0 && tcore >= 0 ? builtin_class_at(tcore) : NULL;
   if (!lr_sg_pred_untouched(c, tcls >= 0 ? tcls : -1, tbc ? tbc->name : NULL, md.pred, p)) return -1;
-  if (md.has_bang && !lr_bang_untouched(c, p)) return -1;
+  if (md.has_bang && (!lr_bang_untouched(c, p) || md_has_pending_body_mutator(c, "!", NULL, p))) return -1;
   if (md_has_pending_body_mutator(c, md.method, md.pred, p)) return -1;
   int ans = -1;
   if (tcls >= 0) {

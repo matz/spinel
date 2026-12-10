@@ -9774,8 +9774,9 @@ int parse_md_guard(const NodeTable *nt, int st, MdGuardInfo *out) {
 }
 
 static int md_deferred_owner(const NodeTable *nt, const int *par, int n) {
-  int outer = -1;
+  int outer = -1, root = n;
   for (int a = par[n]; a >= 0; a = par[a]) {
+    root = a;
     NodeKind k = nt_kind(nt, a);
     if (k == NK_DefNode || k == NK_LambdaNode || k == NK_PostExecutionNode) {
       outer = a;
@@ -9797,17 +9798,17 @@ static int md_deferred_owner(const NodeTable *nt, const int *par, int n) {
       outer = call;
     }
   }
-  return outer;
+  return nt_kind(nt, root) == NK_ProgramNode ? outer : -1;
 }
 
 static int md_in_deferred_body_before(Compiler *c, const NodeTable *nt, const int *par, int n, LoadPoint before_p) {
   int outer = md_deferred_owner(nt, par, n);
-  if (outer < 0) return 0;
+  if (outer < 0) return elab_node_in_unentered_deferred_file(c, n);
   /* A def, lambda, or block call whose own statement is strictly after
      `before_p` cannot have executed before the guard at `before_p`. */
   if (before_p.region >= 0 && nt_kind(nt, outer) != NK_PostExecutionNode) {
     LoadPoint op = elab_point_of(c, outer);
-    if (op.region < 0 && elab_in_walk(c)) return 0;
+    if (op.region < 0 && elab_walk_strictly_after(c, outer, before_p)) return 0;
     if (op.region >= 0 && elab_cmp(op, before_p) == PROG_AFTER) return 0;
   }
   return 1;

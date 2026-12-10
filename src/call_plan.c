@@ -7284,9 +7284,15 @@ static int presence_cells(Compiler *c, int id, int e, int cls, int sg, const cha
   int own_bmm = own && e >= 0 && nt_int(c->nt, c->scopes[e].def_node, "vk_basic_mm", 0);
   int bmm_decl = 0;
   if (own_bmm) elab_basic_mm_vis(c, cls, sg, &bmm_decl);
+  LoadPoint qp = id >= 0 ? elab_point_of(c, id) : (LoadPoint){ -1, -1, -1 };
+  if (qp.region < 0 && id >= 0) qp = elab_point_from(c, id);
   int finds;
   if (own && !bmm_decl && cls >= 0) {
-    if (!c->classes[cls].is_builtin_const) {
+    int ev = !sg && !elab_method_body_word(c, name, 0)
+             ? elab_explicit_vis_for_builtin_at(c, cls, name, 1, qp) : -1;
+    if (ev >= 0) {
+      finds = ev == SP_VIS_PUBLIC ? VER_FINDS_PUBLIC : ev == SP_VIS_PROTECTED ? VER_FINDS_PROTECTED : VER_FINDS_PRIVATE;
+    } else if (!c->classes[cls].is_builtin_const) {
       finds = VER_FINDS_NONE;
     } else if (!sg) {
       const char *bn = c->classes[cls].name;
@@ -7298,6 +7304,11 @@ static int presence_cells(Compiler *c, int id, int e, int cls, int sg, const cha
     }
   } else {
     finds = entry_end_finds(c, e);
+    if (finds >= 0 && finds != VER_FINDS_NONE && !sg && cls >= 0 && !elab_method_body_word(c, name, 0)) {
+      int ev = elab_explicit_vis_for_builtin_at(c, cls, name, 0, qp);
+      if (ev >= 0)
+        finds = ev == SP_VIS_PUBLIC ? VER_FINDS_PUBLIC : ev == SP_VIS_PROTECTED ? VER_FINDS_PROTECTED : VER_FINDS_PRIVATE;
+    }
   }
   if (finds < 0) return 0;
   if (own_bmm && !bmm_decl) finds = VER_FINDS_NONE;
@@ -21181,10 +21192,6 @@ static int ver_else_finds(Compiler *c, int els, int cls, int sg, const char *nam
         const char *root = comp_class_is_module(c, &c->classes[cls]) ? "Module" : "Class";
         bv = core_method_vis(root, name, 1, NULL);
       } else {
-        /* Honor explicit visibility edits (e.g. `public :puts`) ahead of the
-           core builtin's default visibility, without reading conditional defs. */
-        int ev = !elab_method_body_word(c, name, 0) ? elab_explicit_vis_for_builtin(c, cls, name) : -1;
-        if (ev >= 0) { vis = ev; break; }
         bv = refl_builtin_vis(c, cls, name, 1, 0, NULL);
         if (bv <= 0 && ver_kernel_row_behind(c, cls, name))
           bv = core_method_vis("Kernel", name, 0, NULL);
@@ -21234,8 +21241,7 @@ static int ver_refuse_builtin_finds(Compiler *c, const VerNamed *w, int last) {
   int bv = refl_builtin_vis(c, w->cls, w->name, 1, 0, NULL);
   if (bv < 0) return -1;
   if (bv == 0) return VER_FINDS_NONE;
-  int ev = elab_explicit_vis_for_builtin(c, w->cls, w->name);
-  int vis = ev >= 0 ? ev : core_vis_of_bit(bv);
+  int vis = core_vis_of_bit(bv);
   if (vis < 0) return -1;
   return vis == SP_VIS_PUBLIC ? VER_FINDS_PUBLIC : vis == SP_VIS_PROTECTED ? VER_FINDS_PROTECTED : VER_FINDS_PRIVATE;
 }

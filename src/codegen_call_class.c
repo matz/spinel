@@ -3727,6 +3727,14 @@ static void ctor_deferred_arm(int ci, const char *msg, Buf *b) {
   emit_c_escaped(b, msg);
   buf_puts(b, "\"); break;");
 }
+/* `case ci:` raising for the block the class's yielding initialize cannot take (ctor_block_arm_refused) */
+static void ctor_block_refused_arm(Compiler *c, int id, int ci, Buf *b) {
+  (void)id;
+  char msg[400];
+  const char *cn = class_ruby_name(c, ci);
+  snprintf(msg, sizeof msg, "new with a block on a class value only the run names: %s's initialize yields, and takes a block only as a literal spliced in", cn ? cn : c->classes[ci].name);
+  ctor_deferred_arm(ci, msg, b);
+}
 
 
 /* Emit one dynamic `.new(args)` switch arm body (shared by TY_CLASS and
@@ -3920,7 +3928,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
      whose constructor takes exactly these positional args, each argument
      hoisted once and coerced per arm. */
   if (recv >= 0 && sp_streq(name, "new") && repr_as_ty(c, recv) == TY_CLASS &&
-      argc > 0 && ctor_block_dispatchable(c, id) &&
+      argc > 0 &&
       (class_recv_is_dynamic(c, recv) ||
        /* `self.new(args)` in a class method: self is the RECEIVING class (a
           subclass inherits the method with self = itself), so the receiver
@@ -3961,6 +3969,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
     for (int ci = 0; ci < c->nclasses; ci++) {
       if (is_builtin_reopen(c->classes[ci].name) || c->classes[ci].is_native_class) continue;
       if (emit_new_vis_arm(c, id, ci, 0, b)) continue;
+      if (ctor_block_arm_refused(c, id, ci)) { ctor_block_refused_arm(c, id, ci, b); continue; }
       if (emit_user_new_arm(c, id, ci, argc, atmp, 1, rt2, kv, b)) continue;
       if (emit_cv_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
       if (emit_exc_sub_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
@@ -4144,7 +4153,8 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       g_poly_new_instance_pass = 2;   /* this emission: the constructor arms */
       int ok = emit_call_new_arms(c, id, b, nt, name, recv, argc, argv);
       g_poly_new_instance_pass = 0;
-      if (!ok) buf_puts(b, "sp_box_nil()");
+      /* (no arm could be written: a refusal, not a nil the program reads later) */
+      if (!ok) unsupported_feature(c, id, "new on a class value only the run names, in a program where a class defines an instance method `new`: no constructor arm could be written for it");
       buf_puts(b, " : ");
       g_poly_new_instance_pass = 1;   /* this one: declined here, the ordinary dispatch */
       emit_expr(c, id, b);
@@ -4154,8 +4164,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
     }
   }
   if (g_poly_new_instance_pass == 1 && sp_streq(name, "new")) return 0;
-  if (recv >= 0 && sp_streq(name, "new") && repr_of(c, recv).kind == RK_BOXED &&
-      ctor_block_dispatchable(c, id)) {
+  if (recv >= 0 && sp_streq(name, "new") && repr_of(c, recv).kind == RK_BOXED) {
     /* keyword arguments: laid out per class by name, as in the Class-valued
        form above (#4845) -- positionally they bound `k: v` to a parameter;
        likewise a `*splat`, which bound the whole array */
@@ -4190,6 +4199,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       const unsigned char *only = poly_new_only_for(id);
       if (only && !only[ci]) continue;
       if (emit_new_vis_arm(c, id, ci, 0, b)) continue;
+      if (ctor_block_arm_refused(c, id, ci)) { ctor_block_refused_arm(c, id, ci, b); continue; }
       /* a class built by its own `self.new` may never be instantiated at all */
       if (emit_user_new_arm(c, id, ci, argc, atmp, 1, rt2, kv, b)) continue;
       if (emit_cv_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;

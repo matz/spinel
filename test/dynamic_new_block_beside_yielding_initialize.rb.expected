@@ -1,0 +1,9 @@
+Validators::PresenceValidator
+presence K rec -
+Validators::LengthValidator
+length K rec
+Validators::PresenceValidator
+presence K rec blk
+cmd 1
+2
+"Point"

@@ -8244,6 +8244,46 @@ static int refl_md_kernel_module_rows(Compiler *c, int kci, char **names, int nn
   }
   return n;
 }
+/* main's defs (a top-level def, Object's own method) the family's callers name by a literal, with the visibility
+   main's record gives each where its callers run (in td's show), where they all agree on one */
+static void refl_md_top_defs(Compiler *c, ReflNames *td) {
+  const NodeTable *nt = c->nt;
+  memset(td, 0, sizeof *td);
+  ReflNames off = {0};   /* (names whose callers disagree, or that the record cannot tell) */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!method_defined_vis_mask(nm ? nm : "")) continue;
+    int an; const int *av = nt_call_args(nt, id, &an);
+    if (an < 1 || !av || nt_kind(nt, av[0]) != NK_SymbolNode) continue;
+    const char *qm = nt_str(nt, av[0], "value");
+    /* (a reopened Kernel's def, which desugar_kernel_reopen hoists to main, is Kernel's: its rows answer it) */
+    if (!qm || refl_names_has(&off, qm) || cplan_kernel_def(c, qm) || call_target(c, -1, -1, qm, CT_TOP, NULL) < 0) continue;
+    int v = elab_main_method_vis_at(c, id, qm);
+    int i = 0;
+    while (i < td->n && !sp_streq(td->v[i], qm)) i++;
+    if (v <= 0 || (i < td->n && td->show[i] != v)) {
+      refl_note(&off, qm, 0);
+      if (i < td->n) td->show[i] = 0;
+      continue;
+    }
+    if (i == td->n && refl_note(td, qm, 0)) td->show[td->n - 1] = (unsigned char)v;
+  }
+  refl_free(&off);
+}
+/* ...their rows: where yes, each inherited at its visibility (the tail every class below Object reaches); else
+   each false (a module's case, a blank slate's). The count of rows. */
+static int refl_md_top_def_rows(const ReflNames *td, int yes, Buf *rows) {
+  int n = 0;
+  for (int i = 0; i < td->n; i++) {
+    if (!td->show[i]) continue;
+    n++;
+    buf_puts(rows, yes ? "  if (inherit && !strcmp(name, \"" : "      if (!strcmp(name, \"");
+    emit_c_escaped(rows, td->v[i]);
+    if (yes) buf_printf(rows, "\")) return (%d & mask) != 0;\n", td->show[i]);
+    else buf_puts(rows, "\")) return 0;\n");
+  }
+  return n;
+}
 void emit_refl_method_defined(Compiler *c, Buf *b) {
   /* every name a method or attr accessor of any class carries; where every
      caller names its method by a literal, those names alone: a row of
@@ -8261,6 +8301,8 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
   buf_puts(b, dedit ? "static int sp_refl_method_defined_tab(" : "static int sp_refl_method_defined(");
   buf_puts(b, "sp_Class k, const char *name, int mask, int inherit) {\n  if (sp_class_sclass_p(k)) sp_raise_cls(\"NotImplementedError\", \"spinel: the methods of a singleton class held in a variable are not modeled\");\n");
   int kci = comp_core_class(c, CORE_KERNEL);
+  ReflNames td;
+  refl_md_top_defs(c, &td);
   MdChain mc;
   md_chain_index(&mc, names, nn);
   buf_puts(b, "  switch ("); emit_class_value_key(c, -1, "k", b); buf_puts(b, ") {\n");
@@ -8335,6 +8377,10 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
         }
       }
     }
+    /* (main's defs answer in the tail, as Object's own methods every class below it inherits: none of a module's,
+       nor of a class with no Object above it) */
+    if (k == comp_core_class(c, CORE_BASIC_OBJECT) || comp_class_is_module(c, &c->classes[k]) || class_is_blank_slate(c, k))
+      nrows += refl_md_top_def_rows(&td, 0, &rows);
     nrows += refl_md_kernel_rows(c, k, only ? &asked : NULL, &rows);
     if (k == kci) nrows += refl_md_kernel_module_rows(c, kci, names, nn, only ? &asked : NULL, &rows);
     if (nrows) {
@@ -8446,11 +8492,14 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
         kn++;
       }
     }
+    kn += refl_md_top_def_rows(&td, 0, &rows);
     if (kn)
       buf_printf(b, "    case %d:\n%s      break;\n", builtin_class_id("Kernel"), rows.p);
     free(rows.p);
   }
   buf_puts(b, "  }\n");
+  refl_md_top_def_rows(&td, 1, b);
+  refl_free(&td);
   buf_puts(b, "  if (inherit && (!strcmp(name, \"initialize\") || !strcmp(name, \"initialize_copy\") ||\n"
               "      !strcmp(name, \"initialize_clone\") || !strcmp(name, \"initialize_dup\"))) return (mask & 4) != 0;\n");
   buf_puts(b, "  if (inherit && (mask & 1)) {\n");

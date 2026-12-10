@@ -11950,7 +11950,8 @@ int cplan_builtin_method_vis(Compiler *c, int node, int ci, const char *cls, con
   /* (an alias in Object of a builtin's name, with main's entries of it) */
   int ov = cplan_object_entry_vis(c, node, ci, m);
   if (ov >= 0) return core_bit_of_vis(ov);
-  int bv = ki ? refl_builtin_vis(c, ci, m, inherit, own, NULL) : core_method_vis(cls, m, inherit, NULL);
+  const char *bo = NULL;
+  int bv = ki ? refl_builtin_vis(c, ci, m, inherit, own, &bo) : core_method_vis(cls, m, inherit, &bo);
   /* main's defs are Object's own methods, ahead of its and Kernel's rows */
   const char *on = ki ? (ki->is_builtin_const && ki->enclosing_class < 0 ? ki->name : NULL) : cls;
   /* (a reopened Kernel's def, which desugar_kernel_reopen hoists to main and copies into Object, is Kernel's own
@@ -11963,7 +11964,18 @@ int cplan_builtin_method_vis(Compiler *c, int node, int ci, const char *cls, con
     return core_bit_of_vis(kv >= 0 ? kv : cplan_program_method_vis(c, node, oc, m, 0));
   }
   int mv = bv >= 0 && on && is_object_class_name(on) ? elab_main_method_vis_at(c, node, m) : -1;
-  return mv > 0 ? mv : bv;
+  if (mv > 0) return mv;
+  /* ...and, inherited, of every class under Object: ahead of Kernel's and BasicObject's rows, and of none (a module,
+     and a blank slate, have no Object above them) */
+  if (inherit && bv >= 0 && (!bo || builtin_core_class_slot(bo) == CORE_OBJECT || builtin_core_class_slot(bo) == CORE_KERNEL ||
+                             builtin_core_class_slot(bo) == CORE_BASIC_OBJECT) &&
+      (ki ? !comp_class_is_module(c, (ClassInfo *)ki) && !class_is_blank_slate(c, ci) && ci != comp_core_class(c, CORE_BASIC_OBJECT)
+          : cls && !is_builtin_module_name(cls) && builtin_core_class_slot(cls) != CORE_BASIC_OBJECT)) {
+    mv = node >= 0 ? elab_main_method_vis_at(c, node, m) : -1;
+    if (mv < 0) { int tv = cplan_top_def_vis(c, node, m); mv = tv >= 0 ? core_bit_of_vis(tv) : -1; }
+    if (mv > 0) return mv;
+  }
+  return bv;
 }
 /* (a visibility word a method body runs gives the table no visibility: the one the record has for m on ci where
    reflection call node runs, as presence_at asks it, elab_method_body_word; -1 where no body word names m or the

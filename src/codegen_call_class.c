@@ -4858,7 +4858,7 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
         else emit_boxed_text_h(c, at, ah, src, b);
       } else if (ty_is_string(ivt) && ty_is_string(at)) {
         if (ivt_h && !ah) buf_printf(b, "sp_strface_h_bytes(%s)", src);
-        else if (!ivt_h && ah) buf_printf(b, "SP_STR_B(%s)", src);
+        else if (!ivt_h && ah) buf_printf(b, "sp_strbuf_read(%s)", src);
         else buf_puts(b, src);
       } else if (at == ivt && !ivt_h && !ah) {
         buf_puts(b, src);

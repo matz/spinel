@@ -752,7 +752,7 @@ typedef struct { const char *name, *call; int cls; int kind; int persist; } CrRe
 typedef struct {
   Compiler *c;
   int *queue, *qtail;
-  unsigned char *held_c, *held_i; /* per class: its class side, its instance side not open */
+  unsigned char *held_c, *held_i, *held_v; /* per class/module: class side, instance side, value escape not open */
   unsigned char *builds;        /* per class: a reached singleton method of it builds one */
   int *pend_c, *pend_i;         /* per class: the first scope held on a side */
   int *pend_next;               /* per scope: the next scope held on the same side */
@@ -784,9 +784,10 @@ static int cr_live_runtime_built(Compiler *c, int k) {
 }
 static int cr_live_gated(Compiler *c, int k) {
   const ClassInfo *ci = &c->classes[k];
-  return k != c->toplevel_class && class_def_is_class(c->nt, ci->def_node) &&
+  return k != c->toplevel_class && class_def_opens_frame(c->nt, ci->def_node) &&
          !ci->is_builtin_const && !ci->is_native_class && !ci->is_struct && !ci->is_data &&
-         !ci->is_anon_struct && !ci->cext_layout && !ci->cext_extension && !cr_live_runtime_built(c, k);
+         !ci->is_anon_struct && !ci->cext_layout && !ci->cext_extension && !cr_live_runtime_built(c, k) &&
+         !(ci->name && sp_streq(ci->name, CLASS_REOPEN_NAME));
 }
 
 /* is_descendant without its reading of a class an earlier pass left
@@ -1023,11 +1024,13 @@ static void cr_live_collect(CrLive *lv, int s, int id, int cls, int persist) {
       cr_live_collect(lv, s, p, cls, persist);
     return;
   }
-  /* a definition's body (a header's, a class builder's block) runs with
-     self the class it defines; a module's has no class side to open */
+  /* a definition's body (a header's, a class or module builder's block) runs
+     with self the class or module it defines */
   if (class_def_opens_frame(nt, id)) {
-    int cp = class_def_is_class(nt, id) ? class_def_path(nt, id) : -1;
-    cr_live_collect(lv, s, class_def_body(nt, id), cp >= 0 ? const_node_class_index(c, cp) : -1, 0);
+    int cp = class_def_path(nt, id);
+    int ck = cp >= 0 ? const_node_class_index(c, cp) : -1;
+    if (ck < 0) ck = comp_class_of_def(c, id);
+    cr_live_collect(lv, s, class_def_body(nt, id), ck, 0);
     return;
   }
   int skip = -1;
@@ -1038,11 +1041,12 @@ static void cr_live_collect(CrLive *lv, int s, int id, int cls, int persist) {
        own name runs too */
     const char *call = cr_live_call_name(nt, id), *own = nt_str(nt, id, "name");
     skip = cr_live_call_event(lv, s, id, call, cls, persist);
-    if (own && call != own && is_send_family(own)) cr_live_call_event(lv, s, id, own, cls, persist);
-    /* a Class.new the plan answers names its site class as a value, as the
-       constant read of a site evaluated once does (cplan_class_new) */
+    if (own && call != own) cr_live_call_event(lv, s, id, own, cls, persist);
+    /* a Class.new / Module.new the plan answers names its site class as a value,
+       as the constant read of a site evaluated once does (cplan_class_new) */
     int site;
-    if (cplan_class_new(c, id, &site) != CNEW_NONE) cr_live_add(lv, s, CR_VALUE, c->classes[site].name, NULL, -1, persist);
+    if (cplan_class_new(c, id, &site) != CNEW_NONE)
+      cr_live_add(lv, s, CR_VALUE, cr_live_segment(c->classes[site].name), NULL, -1, persist);
   }
   /* a call on a slot hands its arguments to it: their reads persist, the
      receiver's as it was */
@@ -1073,7 +1077,8 @@ static int cr_live_builds(Compiler *c, int id, const char *mname) {
     int r = nt_ref(nt, id, "receiver");
     const char *nm = nt_str(nt, id, "name");
     if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
-      if (nm && (sp_streq(nm, "new") || sp_streq(nm, "allocate"))) return 1;
+      if (nm && (sp_streq(nm, "new") || sp_streq(nm, "allocate") ||
+                 is_self_copy(nm) || is_tap_alias(nm) || is_singleton_class_name(nm))) return 1;
       skip = r;
     }
   }
@@ -1096,6 +1101,9 @@ static int cr_live_body_escapes(Compiler *c, int id) {
   if (nk == NK_SingletonClassNode) skip = nt_ref(nt, id, "expression");
   if (nk == NK_CallNode) {
     int r = nt_ref(nt, id, "receiver");
+    const char *nm = nt_str(nt, id, "name");
+    if ((r < 0 || nt_kind(nt, r) == NK_SelfNode) && nm &&
+        (is_itself_name(nm) || is_object_copy(nm) || is_tap_alias(nm) || is_singleton_class_name(nm))) return 1;
     if (r >= 0 && nt_kind(nt, r) == NK_SelfNode) skip = r;
   }
   int nr = nt_num_refs(nt, id);
@@ -1108,7 +1116,7 @@ static int cr_live_body_escapes(Compiler *c, int id) {
 static int cr_live_admitted(CrLive *lv, int k, const char *nm) {
   char key[512];
   snprintf(key, sizeof key, "%d:%s", k, nm);
-  return anh_has(lv->adm, key) || (!lv->held_c[k] && anh_has(lv->dyn, nm));
+  return anh_has(lv->adm, key) || (!lv->held_v[k] && anh_has(lv->dyn, nm));
 }
 
 /* Reach scope t, or hold it for its class: a singleton method until a call
@@ -1125,8 +1133,11 @@ static void cr_live_reach_as(CrLive *lv, int t, int bound) {
        compiler routes to it: it waits only for its class to be named */
     const char *nm = sc->name ? sc->name : "";
     if (sc->is_cmethod && (strchr(nm, ' ') || strchr(nm, '#'))) bound = 1;
-    int hold = sc->is_cmethod ? (bound ? lv->held_c[k] : !cr_live_admitted(lv, k, nm))
-                              : lv->held_i[k];
+    int hold;
+    if (!sc->is_cmethod) hold = lv->held_i[k];
+    else if (sc->is_module_function && !lv->held_v[k]) hold = 0;
+    else if (bound) hold = lv->held_c[k];
+    else hold = !cr_live_admitted(lv, k, nm);
     if (hold) {
       if (!lv->pend_mark[t]) {
         int *head = sc->is_cmethod ? &lv->pend_c[k] : &lv->pend_i[k];
@@ -1198,14 +1209,14 @@ static void cr_live_weak(CrLive *lv, int k, int cmethod) {
       const CrRead *r = &lv->reads[s][i];
       if (r->kind == CR_BODY_CALL && r->persist) {
         int d = r->cls;
-        if ((!r->call[0] || comp_cmethod_in_chain(c, d, r->call, NULL) < 0) && lv->held_i[d]) cr_live_instance(lv, d);
+        if ((!r->call[0] || comp_cmethod_in_chain(c, d, r->call, NULL) < 0) && (lv->held_i[d] || lv->held_v[d])) cr_live_instance(lv, d);
         continue;
       }
       if ((r->kind != CR_VALUE && r->kind != CR_CONST_CALL) || !r->persist) continue;
       int j = anh_find(&lv->seg, r->name);
       for (int d = j >= 0 ? lv->seg_first[j] : -1; d >= 0; d = lv->seg_next[d])
         if (r->kind == CR_VALUE || !r->call[0] || comp_cmethod_in_chain(c, d, r->call, NULL) < 0)
-          if (lv->held_i[d]) cr_live_instance(lv, d);
+          if (lv->held_i[d] || lv->held_v[d]) cr_live_instance(lv, d);
     }
   }
 }
@@ -1225,17 +1236,40 @@ static void cr_live_class(CrLive *lv, int k) {
   if (builds && lv->held_i[k0]) cr_live_instance(lv, k0);
 }
 
+/* Class or module k can be held as a runtime value (and its superclasses via
+   `k.superclass`): dynamic calls on unknown receivers can reach its singleton
+   methods. */
+static void cr_live_value(CrLive *lv, int k) {
+  Compiler *c = lv->c;
+  cr_live_class(lv, k);
+  for (int h = 0; k >= 0 && k < c->nclasses && h <= c->nclasses; k = c->classes[k].parent, h++) {
+    if (!lv->held_v[k]) continue;
+    lv->held_v[k] = 0;
+    cr_live_retry(lv, &lv->pend_c[k]);
+  }
+}
+
 /* A call of nm on class k: k is named, and k's singleton method nm, or the
    one it inherits, can run */
 static void cr_live_call(CrLive *lv, int k, const char *nm) {
   Compiler *c = lv->c;
   cr_live_class(lv, k);
+  int mi = nm && nm[0] ? call_target(c, -1, k, nm, CT_CMETHOD, NULL) : -1;
+  const char *tn = mi >= 0 && c->scopes[mi].name && !sp_streq(c->scopes[mi].name, nm) ? c->scopes[mi].name : NULL;
   for (int h = 0; k >= 0 && k < c->nclasses && h <= c->nclasses; k = c->classes[k].parent, h++) {
     char key[512];
     snprintf(key, sizeof key, "%d:%s", k, nm);
-    if (anh_has(lv->adm, key)) continue;
-    anh_add(lv->adm, sp_xstrdup(key));   /* the table keeps the pointer */
-    cr_live_retry(lv, &lv->pend_c[k]);
+    if (!anh_has(lv->adm, key)) {
+      anh_add(lv->adm, sp_xstrdup(key));   /* the table keeps the pointer */
+      cr_live_retry(lv, &lv->pend_c[k]);
+    }
+    if (tn) {
+      snprintf(key, sizeof key, "%d:%s", k, tn);
+      if (!anh_has(lv->adm, key)) {
+        anh_add(lv->adm, sp_xstrdup(key));
+        cr_live_retry(lv, &lv->pend_c[k]);
+      }
+    }
   }
 }
 
@@ -1246,7 +1280,7 @@ static void cr_live_instance(CrLive *lv, int k) {
   int k0 = k, top = -1;
   for (int h = 0; k >= 0 && k < c->nclasses && h <= c->nclasses; k = c->classes[k].parent, h++)
     if (lv->held_i[k]) { lv->held_i[k] = 0; lv->open_next[k] = top; top = k; }
-  cr_live_class(lv, k0);
+  cr_live_value(lv, k0);
   for (k = top; k >= 0; k = lv->open_next[k]) { cr_live_retry(lv, &lv->pend_i[k]); cr_live_weak(lv, k, 0); }
 }
 
@@ -1261,6 +1295,40 @@ static void cr_live_all(CrLive *lv) {
     if (lv->pend_mark[t]) { lv->pend_mark[t] = 0; cr_live_reach_as(lv, t, 1); }
 }
 
+/* Does a user/reopened method on Object, Kernel, BasicObject, Module,
+   Class__reopen, or top-level answer `nm`? A bare/self call to one inside a
+   singleton method or class/module body can hand `self` out. */
+static int cr_live_host_method(Compiler *c, const char *nm) {
+  if (!nm || !nm[0]) return 0;
+  for (int s = 1; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->is_cmethod || !sc->name || !sp_streq(sc->name, nm)) continue;
+    int k = sc->class_id;
+    if (k < 0) return 1;
+    const char *cn = c->classes[k].name;
+    if (cn && (is_builtin_method_host_name(cn) || sp_streq(cn, CLASS_REOPEN_NAME))) return 1;
+  }
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *cn = c->classes[k].name;
+    if (!cn || (!is_builtin_method_host_name(cn) && !sp_streq(cn, CLASS_REOPEN_NAME))) continue;
+    const ClassInfo *ci = &c->classes[k];
+    for (int i = 0; i < ci->naliases; i++)
+      if ((!ci->alias_sg || !ci->alias_sg[i]) && ci->alias_new[i] && sp_streq(ci->alias_new[i], nm)) return 1;
+  }
+  return 0;
+}
+
+static void cr_live_self_call_one(CrLive *lv, int d, const char *call, int im, int host_m) {
+  Compiler *c = lv->c;
+  if (!call[0]) { cr_live_instance(lv, d); return; }
+  cr_live_call(lv, d, call);
+  if (im) cr_live_instance(lv, d);
+  else if (call_target(c, -1, d, call, CT_CMETHOD, NULL) < 0) {
+    if (host_m) cr_live_value(lv, d);
+    if (call_target(c, -1, d, "method_missing", CT_CMETHOD, NULL) >= 0) cr_live_call(lv, d, "method_missing");
+  }
+}
+
 static void cr_live_event(CrLive *lv, const CrRead *r) {
   Compiler *c = lv->c;
   if (lv->all) return;
@@ -1270,16 +1338,18 @@ static void cr_live_event(CrLive *lv, const CrRead *r) {
        program may bind to any object: the instance side opens, the class's
        and each named subclass's, as `K.instance_method(:m)` opens K's) */
     int im = is_instance_method_name(r->call);
+    int host_m = cr_live_host_method(c, r->call);
     int nd = cr_live_desc(lv, r->cls);
     if (nd >= 0) {
       for (int i = 0; i < nd; i++) {
         int d = lv->desc[i];
-        if (d == r->cls || !lv->held_c[d]) { cr_live_call(lv, d, r->call); if (im) cr_live_instance(lv, d); }
+        if (d == r->cls || !lv->held_c[d]) cr_live_self_call_one(lv, d, r->call, im, host_m);
       }
       return;
     }
     for (int d = 0; d < c->nclasses; d++)
-      if (d == r->cls || (!lv->held_c[d] && cr_live_descends(c, d, r->cls))) { cr_live_call(lv, d, r->call); if (im) cr_live_instance(lv, d); }
+      if (d == r->cls || (!lv->held_c[d] && cr_live_descends(c, d, r->cls)))
+        cr_live_self_call_one(lv, d, r->call, im, host_m);
     return;
   }
   if (r->kind == CR_BODY_CALL) {
@@ -1291,7 +1361,7 @@ static void cr_live_event(CrLive *lv, const CrRead *r) {
   if (r->kind == CR_DYN_CALL) {
     if (!r->call[0] || anh_has(lv->dyn, r->call)) return;
     anh_add(lv->dyn, sp_xstrdup(r->call));
-    for (int k = 0; k < c->nclasses; k++) if (!lv->held_c[k] && lv->pend_c[k] >= 0) cr_live_retry(lv, &lv->pend_c[k]);
+    for (int k = 0; k < c->nclasses; k++) if (!lv->held_v[k] && lv->pend_c[k] >= 0) cr_live_retry(lv, &lv->pend_c[k]);
     return;
   }
   if (sp_streq(r->name, "Marshal") || sp_streq(r->name, "ObjectSpace")) { cr_live_all(lv); return; }
@@ -1391,6 +1461,7 @@ static void cr_live_begin(CrLive *lv, Compiler *c, int *queue, int *qtail) {
   int nc = c->nclasses ? c->nclasses : 1, ns = c->nscopes ? c->nscopes : 1;
   lv->held_c = sp_xcalloc((size_t)nc, 1);
   lv->held_i = sp_xcalloc((size_t)nc, 1);
+  lv->held_v = sp_xcalloc((size_t)nc, 1);
   lv->builds = sp_xcalloc((size_t)nc, 1);
   lv->kid_first = sp_xmalloc(sizeof(int) * (size_t)nc);
   lv->kid_next = sp_xmalloc(sizeof(int) * (size_t)nc);
@@ -1437,6 +1508,7 @@ static void cr_live_begin(CrLive *lv, Compiler *c, int *queue, int *qtail) {
     if (all || !cr_live_gated(c, k)) { lv->pend_c[k] = -2; continue; }
     lv->held_c[k] = !(c->classes[k].live_sides & 1);
     lv->held_i[k] = !(c->classes[k].live_sides & 2);
+    lv->held_v[k] = !(c->classes[k].live_sides & 4);
     const char *sg = cr_live_segment(c->classes[k].name);
     int i = anh_find(&lv->seg, sg);
     if (i < 0) {
@@ -1455,24 +1527,24 @@ static void cr_live_begin(CrLive *lv, Compiler *c, int *queue, int *qtail) {
     if (sc->name && sc->is_cmethod && sp_streq(sc->name, "inherited") && sc->class_id >= 0)
       for (int k = 0; k < c->nclasses; k++)
         if (k != sc->class_id && cr_live_descends(c, k, sc->class_id) && lv->pend_c[k] != -2) {
-          lv->held_c[k] = lv->held_i[k] = 0; lv->pend_c[k] = -2;
+          lv->held_c[k] = lv->held_i[k] = lv->held_v[k] = 0; lv->pend_c[k] = -2;
         }
     if ((sc->is_ext_entry || sc->is_ext_method) && sc->class_id >= 0 && lv->pend_c[sc->class_id] != -2) {
-      lv->held_c[sc->class_id] = lv->held_i[sc->class_id] = 0; lv->pend_c[sc->class_id] = -2;
+      lv->held_c[sc->class_id] = lv->held_i[sc->class_id] = lv->held_v[sc->class_id] = 0; lv->pend_c[sc->class_id] = -2;
     }
   }
   for (int id = 0; id < c->nt->count; id++) {
-    if (!class_def_is_class(c->nt, id)) continue;
+    if (!class_def_opens_frame(c->nt, id)) continue;
     const char *cn = class_def_key(c, id);
     int i = cn ? anh_find(&lv->seg, cn) : -1;
     if (i < 0 || !cr_live_body_escapes(c, class_def_body(c->nt, id))) continue;
-    for (int k = lv->seg_first[i]; k >= 0; k = lv->seg_next[k]) { lv->held_c[k] = lv->held_i[k] = 0; lv->pend_c[k] = -2; }
+    for (int k = lv->seg_first[i]; k >= 0; k = lv->seg_next[k]) { lv->held_c[k] = lv->held_i[k] = lv->held_v[k] = 0; lv->pend_c[k] = -2; }
   }
   /* a class open from the start opens its ancestors */
   for (int k = 0; k < c->nclasses; k++) {
     if (lv->pend_c[k] != -2) continue;
     for (int p = c->classes[k].parent, h = 0; p >= 0 && h <= c->nclasses; p = c->classes[p].parent, h++) {
-      lv->held_c[p] = lv->held_i[p] = 0; lv->pend_c[p] = -2;
+      lv->held_c[p] = lv->held_i[p] = lv->held_v[p] = 0; lv->pend_c[p] = -2;
     }
   }
 }
@@ -1495,9 +1567,11 @@ static void cr_live_start(CrLive *lv) {
 static void cr_live_end(CrLive *lv) {
   Compiler *c = lv->c;
   for (int k = 0; k < c->nclasses; k++) {
-    int u = !lv->all && lv->held_c[k] && lv->held_i[k];
-    int ni = !lv->all && lv->held_i[k];
-    int sides = c->classes[k].live_sides | (lv->all || !lv->held_c[k] ? 1 : 0) | (lv->all || !lv->held_i[k] ? 2 : 0);
+    int is_cls = class_def_is_class(c->nt, c->classes[k].def_node);
+    int u = is_cls && !lv->all && lv->held_c[k] && lv->held_i[k];
+    int ni = is_cls && !lv->all && lv->held_i[k];
+    int sides = c->classes[k].live_sides | (lv->all || !lv->held_c[k] ? 1 : 0) |
+                (lv->all || !lv->held_i[k] ? 2 : 0) | (lv->all || !lv->held_v[k] ? 4 : 0);
     if (c->classes[k].unreferenced != u || c->classes[k].no_instance != ni || c->classes[k].live_sides != sides) {
       c->classes[k].unreferenced = u; c->classes[k].no_instance = ni; c->classes[k].live_sides = sides;
       comp_touch_class(c->classes[k].idx);
@@ -1505,7 +1579,7 @@ static void cr_live_end(CrLive *lv) {
   }
   for (int s = 0; s < c->nscopes; s++) free(lv->reads[s]);
   free(lv->reads); free(lv->nreads); free(lv->creads); free(lv->rh_s); free(lv->rh_i);
-  free(lv->held_c); free(lv->held_i); free(lv->builds);
+  free(lv->held_c); free(lv->held_i); free(lv->held_v); free(lv->builds);
   free(lv->pend_c); free(lv->pend_i); free(lv->pend_next); free(lv->pend_mark);
   free(lv->open_next); free(lv->cls_first); free(lv->cls_next); free(lv->weak_done);
   free(lv->seg_first); free(lv->seg_next); anh_free(&lv->seg);
@@ -2060,13 +2134,14 @@ void compute_reachable(Compiler *c, int typed) {
     for (int ci = 0; ci < c->nclasses; ci++) {
       ClassInfo *cls = &c->classes[ci];
       for (int i = 0; i < cls->naliases; i++) {
+        int asg = cls->alias_sg && cls->alias_sg[i];
+        if (!lv.all && lv.pend_c[ci] != -2 && (asg ? lv.held_c[ci] : lv.held_i[ci])) continue;
         const char *an = cls->alias_new[i], *ao = cls->alias_old[i];
         int an_live = (an && cn_live(&cn_set, an)), ao_live = (ao && cn_live(&cn_set, ao));
         /* also check reachable scope names (covers scope-backed aliases), of
            the alias's side and class (cr_alias_side): a module_function
            copy of an instance alias, a class method of the module's own,
            does not keep the alias's target */
-        int asg = cls->alias_sg && cls->alias_sg[i];
         if (an) for (int t = SN_FIRST(an); t >= 0 && !an_live; t = sn_link[t]) if (c->scopes[t].reachable && cr_alias_side(c, t, ci, asg)) an_live = 1;
         if (ao) for (int t = SN_FIRST(ao); t >= 0 && !ao_live; t = sn_link[t]) if (c->scopes[t].reachable && cr_alias_side(c, t, ci, asg)) ao_live = 1;
         /* Marked whenever the counterpart is live, not only when no scope of

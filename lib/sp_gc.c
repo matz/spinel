@@ -553,46 +553,39 @@ void sp_gc_mark(void *obj) {
     if (sp_gc_root_phase && !h->old) h->aged = 1;
   }
   int was_young=0;
+  int is_slab=0;
 #ifdef SP_THREADS
   if(sp_gc_par_mark){
     /* Several threads mark at once: the stamp is claimed with an exchange
        on the flag word, so an object is counted and scanned by exactly one
        of them. Nothing else writes the word under the barrier. */
     unsigned *w=sp_gc_hdr_flags(h);unsigned o=SP_ATOMIC_LOAD(w,__ATOMIC_RELAXED);
+    if((o&SP_GC_FL_MARK_MASK)==sp_gc_mark_gen)return;
+    if(sp_gc_minor&&(o&SP_GC_FL_OLD))return;
+    is_slab=sp_slab_owns(h);
     for(;;){
+      unsigned nw=(o&~SP_GC_FL_MARK_MASK)|sp_gc_mark_gen;
+      if(!(o&SP_GC_FL_OLD)&&(sp_gc_conc_promote||is_slab))nw|=SP_GC_FL_OLD;
+      if(SP_ATOMIC_CAS(w,&o,nw,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))break;
       if((o&SP_GC_FL_MARK_MASK)==sp_gc_mark_gen)return;
       if(sp_gc_minor&&(o&SP_GC_FL_OLD))return;
-      unsigned nw=(o&~SP_GC_FL_MARK_MASK)|sp_gc_mark_gen;
-      if(sp_gc_conc_promote&&!(o&SP_GC_FL_OLD))nw|=SP_GC_FL_OLD;
-      if(SP_ATOMIC_CAS(w,&o,nw,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))break;
     }
     sp_gc_mkl_marked++;sp_gc_mkl_bytes+=h->size;if(!(o&SP_GC_FL_OLD)){sp_gc_mkl_young+=h->size;was_young=1;}
   }
   else
 #endif
-  {if(h->marked==sp_gc_mark_gen)return;if(sp_gc_minor&&h->old)return;h->marked=sp_gc_mark_gen;sp_gc_mkl_marked++;sp_gc_mkl_bytes+=h->size;if(!h->old){sp_gc_mkl_young+=h->size;was_young=1;if(sp_gc_conc_promote)h->old=1;/* promoted here, under the barrier: the concurrent sweep will not write the bit */}}
+  {if(h->marked==sp_gc_mark_gen)return;if(sp_gc_minor&&h->old)return;h->marked=sp_gc_mark_gen;sp_gc_mkl_marked++;sp_gc_mkl_bytes+=h->size;is_slab=sp_slab_owns(h);if(!h->old){sp_gc_mkl_young+=h->size;was_young=1;if(sp_gc_conc_promote||is_slab)h->old=1;/* promoted here, under the barrier: concurrent sweep and slab sweeps never write this bit */}}
   /* A slab object: its generation is a bit in its chunk, and the mark is what
-     promotes it -- the sweep reads the bitmaps and never this header. A
-     first-time survivor under aging stays young (the sweep carries it into
-     the next epoch) and is aged for the next time; the header's `old` bit
-     follows the promotion so the write barrier sees it. */
-  if(was_young&&sp_slab_owns(h)){
-    /* SPINEL_GC_AGE keeps a first-time survivor young on the lists; a slab
-       object promotes at once, since the remembered-set repair aging needs
-       (the young probe over what this cycle promoted) walks the old list */
-    int keep_young=0;
-    int wy;
-    sp_slab_mark(h,keep_young,&wy);
-    sp_gc_mkl_promo+=h->size;
-    if (!sp_gc_conc_promote) {
+     promotes it -- the sweep reads the bitmaps and never this header. The
+     header's `old` bit was already set above along with the mark stamp. */
+  if(is_slab){
+    if(was_young) sp_gc_mkl_promo+=h->size;
 #ifdef SP_THREADS
-      if(sp_gc_par_mark)SP_ATOMIC_FETCH_OR(sp_gc_hdr_flags(h),SP_GC_FL_OLD,__ATOMIC_RELAXED);
-      else
+    sp_slab_mark_claimed(h, was_young, sp_gc_par_mark);
+#else
+    sp_slab_mark_claimed(h, was_young, 0);
 #endif
-      h->old=1;
-    }
   }
-  else if(sp_slab_owns(h)){int wy;sp_slab_mark(h,0,&wy);}
   if(h->scan){if(sp_gc_mark_stack&&sp_gc_mark_top>=sp_gc_mark_cap){
 #ifdef SP_THREADS
     if(sp_gc_par_mark){sp_gc_mark_spill();}
@@ -800,11 +793,12 @@ void (*sp_gc_obj_retune_hook)(size_t before) = NULL;
    code rather than of a program's allocation sizes. */
 size_t sp_gc_ct_swept = 0, sp_gc_ct_marked = 0;
 static void sp_gc_sweep_young(sp_gc_hdr **pp){
-  size_t kept=0, promoted=0;
-  while(*pp){sp_gc_hdr*h=*pp;SP_GC_CTR_ADD(sp_gc_ct_swept,1);if(h->marked!=sp_gc_mark_gen){*pp=h->next;if(h->recycle){h->recycle(h);}
+  size_t swept=0, kept=0, promoted=0;
+  while(*pp){sp_gc_hdr*h=*pp;SP_PREFETCH(h->next);swept++;if(h->marked!=sp_gc_mark_gen){*pp=h->next;if(h->recycle){h->recycle(h);}
   else{if(h->finalize)h->finalize((char*)h+sizeof(sp_gc_hdr));sp_slab_free(h);}}
   else if(sp_gc_age_survivors&&!h->aged){h->aged=1;kept+=h->size;pp=&h->next;}   /* first survival: stays young */
   else{*pp=h->next;h->next=sp_gc_old_heap;sp_gc_old_heap=h;h->old=1;sp_gc_old_bytes+=h->size;sp_gc_bytes+=h->size;promoted++;}}
+  SP_GC_CTR_ADD(sp_gc_ct_swept, swept);
   sp_gc_young_kept_bytes+=kept;
   sp_gc_npromoted+=promoted;
 }
@@ -1447,8 +1441,15 @@ static int sp_ivt_key_live(const void *obj, int full) {
 /* After the mark's drain: the tables of the live objects, as ephemerons. */
 static void sp_ivt_mark(int full, void (*drain)(void)) {
   if (!sp_ivt_n) return;
-  unsigned char *done = (unsigned char *)calloc((size_t)sp_ivt_n, 1);
-  if (!done) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  unsigned char stack_done[256];
+  unsigned char *done;
+  if (sp_ivt_n <= (int)sizeof(stack_done)) {
+    memset(stack_done, 0, (size_t)sp_ivt_n);
+    done = stack_done;
+  } else {
+    done = (unsigned char *)calloc((size_t)sp_ivt_n, 1);
+    if (!done) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  }
   for (int more = 1; more; ) {
     more = 0;
     for (int e = 0; e < sp_ivt_n; e++)
@@ -1461,7 +1462,7 @@ static void sp_ivt_mark(int full, void (*drain)(void)) {
       }
     if (more) drain();
   }
-  free(done);
+  if (done != stack_done) free(done);
 }
 
 /* With the marks final, before any sweep: the entries of the objects this
@@ -1550,7 +1551,7 @@ void sp_gc_collect(void){
   int full=(sp_gc_cycle%sp_gc_full_interval==0);sp_gc_cycle++;
   /* GC.start asks for a full collection, as CRuby's does: an object promoted
      while it was live, then dropped, is old, and a minor cycle keeps it */
-  if(sp_gc_full_next){ full=1; sp_gc_full_next=0; }
+  if(SP_ATOMIC_EXCHANGE(&sp_gc_full_next, 0, __ATOMIC_RELAXED)) full=1;
   /* Forced by growth rather than by the schedule: the old generation has
      outgrown what the last full found live in it. */
   int forced_full=0;
@@ -1689,10 +1690,12 @@ void sp_gc_collect(void){
        every old object, which on a list benchmark was a tenth of the run */
     if(sp_gc_rem_overflow){ for(sp_gc_hdr*h=sp_gc_old_heap;h;h=h->next)h->dirty=0; sp_slab_each_object(0,1,sp_gc_clear_dirty_cb,NULL); }
     else for(int ri=0;ri<sp_gc_nremembered;ri++)((sp_gc_hdr*)sp_gc_remembered[ri]-1)->dirty=0;
+    size_t old_swept=0;
     sp_gc_hdr**pp=&sp_gc_old_heap;
-    while(*pp){sp_gc_hdr*h=*pp;SP_PREFETCH(h->next);SP_GC_CTR_ADD(sp_gc_ct_swept,1);if(h->marked!=sp_gc_mark_gen){*pp=h->next;if(h->recycle){h->recycle(h);}
+    while(*pp){sp_gc_hdr*h=*pp;SP_PREFETCH(h->next);old_swept++;if(h->marked!=sp_gc_mark_gen){*pp=h->next;if(h->recycle){h->recycle(h);}
     else{if(h->finalize)h->finalize((char*)h+sizeof(sp_gc_hdr));sp_slab_free(h);}}
     else{pp=&h->next;}}
+    SP_GC_CTR_ADD(sp_gc_ct_swept, old_swept);
     sp_gc_old_bytes=sp_gc_mk_bytes-sp_gc_mk_young_bytes;
     }
     /* Retune the cadence on what this sweep actually reclaimed. A heap the

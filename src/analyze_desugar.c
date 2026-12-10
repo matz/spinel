@@ -11200,6 +11200,7 @@ static int dsend_receiver_names(Compiler *c, int cls, int subclasses, char ***ou
    the pass on an application with a few thousand classes. The list is the
    walk's answer when no class is excluded; a site that excludes some
    walks as before. */
+static void dsn_class_side_into(Compiler *c, int k, ANameHash *into, char ***keys, int *nkeys, int *kcap);
 static int dsn_all_names(Compiler *c, char ***all, int *n, const ANameHash **seen, const ANameHash **any) {
   if (!c->dsn.on) return 0;
   dsn_memo_sync(c);
@@ -11217,6 +11218,11 @@ static int dsn_all_names(Compiler *c, char ***all, int *n, const ANameHash **see
       }
       free(kn);
     }
+    /* ...and the class side of each class, into the set the literals are picked by alone (*any): a Class value
+       held in such a box answers its class methods, which the instance side's names did not list. Not into the
+       arms (*all): the emitter writes a Class value's arms for each name a send keeps */
+    for (int k = 0; k < c->nclasses; k++)
+      if (!comp_class_is_module(c, &c->classes[k])) dsn_class_side_into(c, k, &c->dsn.all_any, &c->dsn.all_any_keys, &c->dsn.nall_any, &kcap);
     c->dsn.all_built = 1;
   }
   *all = c->dsn.all; *n = c->dsn.nall; *seen = &c->dsn.all_seen; *any = &c->dsn.all_any;
@@ -11233,6 +11239,24 @@ static void dsend_note_candidate(void *ud, const char *nm, int vis) {
   (void)vis;
   if (is_initialize_family(nm)) return;
   dsend_add_name(k->names, k->n, k->cap, k->seen, nm);
+}
+/* The class side of class k (cplan_list_candidates, what the respond_to? table lists), into the set of names a
+   receiver of no known kind answers: a Class value held in such a box answers its class methods. A send on it
+   past the literal cap keeps the literals the receiver answers first (desugar_dynamic_send_inner); the instance
+   side's names alone dropped a class method's (`record.class.try(:type_for_attribute, n)`), and the send raised
+   NoMethodError where the respond_to? beside it had said yes. The names added are the set's own; with keys, each
+   is listed there for the set's owner to free. */
+static void dsn_class_side_into(Compiler *c, int k, ANameHash *into, char ***keys, int *nkeys, int *kcap) {
+  char **kn = NULL; int nk = 0, cap = 0; ANameHash seen; memset(&seen, 0, sizeof seen);
+  DsendSink sink = { &kn, &nk, &cap, &seen };
+  cplan_list_candidates(c, k, CT_CMETHOD, dsend_note_candidate, &sink);
+  anh_free(&seen);
+  for (int j = 0; j < nk; j++) {
+    if (anh_has(into, kn[j])) { free(kn[j]); continue; }
+    anh_add(into, kn[j]);
+    if (keys) { SP_VEC_ENSURE(*keys, *kcap, *nkeys + 1, 256); (*keys)[(*nkeys)++] = kn[j]; }
+  }
+  free(kn);
 }
 static int dsend_class_names_uncached(Compiler *c, int cls, char ***out) {
   char **names = NULL; int n = 0, cap = 0;
@@ -12387,6 +12411,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
           char **rn = NULL; int nrn = dsend_receiver_names(c, d, 0, &rn);
           for (int k = 0; k < nrn; k++) { if (!anh_has(&answers, rn[k])) anh_add(&answers, rn[k]); else free(rn[k]); }
           free(rn);
+          dsn_class_side_into(c, d, &answers, NULL, NULL, NULL);   /* (a Class value in the box: its class side) */
         }
       for (int k = 0; k < nlit; k++)
         if (anh_has(&answers, lits[k]) || (all_any && anh_has(all_any, lits[k]))) picked[npick++] = lits[k];

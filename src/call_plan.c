@@ -6738,11 +6738,13 @@ int cplan_sg_cm_absent_at(Compiler *c, int id, int ci, const char *name, int own
   if (own ? !c->classes[ci].has_cm_undef_remove : !class_chain_has_cm_rm_undef(c, ci)) return 0;
   int framed = id >= 0 ? elab_plan_enter(c, id) : 0;
   int res = 0;
-  if (own || id < 0) {
-    LoadPoint p = id >= 0 && !elab_in_unplaced_block(c, id) ? elab_point_of(c, id) : (LoadPoint){ -1, -1, -1 };
+  if (own) {
+    if (elab_own_cmethod_absent_at(c, id, ci, name, id >= 0 && (ct_meet_how(c, id) & 1))) res = 1;
+  } else if (id < 0) {
+    LoadPoint p = (LoadPoint){ -1, -1, -1 };
     const LrDef *d = NULL;
-    int o = own ? elab_own_cmethod_at(c, ci, name, p) : elab_method_at(c, ci, name, 1, p, &d);
-    if (o == ELAB_NO) res = (!own && d && d->kind == LR_UNDEF) ? 2 : 1;
+    int o = elab_method_at(c, ci, name, 1, p, &d);
+    if (o == ELAB_NO) res = (d && d->kind == LR_UNDEF) ? 2 : 1;
   } else {
     const LrDef *ds[2];
     ElabMeet m;

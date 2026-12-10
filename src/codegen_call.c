@@ -2714,7 +2714,7 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
     sg_kw_tmp8 = ++g_tmp;
     buf_printf(b, "sp_RbVal _t%d = ", sg_kw_tmp8);
     emit_kwh_pos_hash(c, kw, 1, b);
-    buf_puts(b, "; ");
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", sg_kw_tmp8);
   }
   buf_puts(b, "switch (");
   emit_class_value_key(c, nt_ref(nt, id, "receiver"), tvn8, b); buf_puts(b, ") {");

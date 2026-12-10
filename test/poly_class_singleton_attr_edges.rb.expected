@@ -38,3 +38,6 @@
 [:kw_poly_widen, {a: 9}, 7, {a: 9}]
 [:sole_rm_clsval, NoMethodError]
 [:sole_rm_blk, NoMethodError, 1]
+[:probe_rm_before, true]
+[:probe_rm_after, false]
+[:kw_gc_root, {a: 1, b: "keep_me"}, {a: 1, b: "keep_me"}]

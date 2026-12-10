@@ -460,3 +460,45 @@ begin
 rescue => e
   p [:sole_rm_blk, e.class, rm_blk_n]
 end
+
+# --- 13. Method-body singleton_methods(false) before vs after later remove_method ---
+class ProbeRmSg
+  singleton_class.attr_reader :probe_lbl
+end
+
+def probe_rm_before
+  ProbeRmSg.singleton_methods(false).include?(:probe_lbl)
+end
+
+def probe_rm_after
+  ProbeRmSg.singleton_methods(false).include?(:probe_lbl)
+end
+
+p [:probe_rm_before, probe_rm_before]
+
+class ProbeRmSg
+  class << self
+    remove_method :probe_lbl
+  end
+end
+
+p [:probe_rm_after, probe_rm_after]
+
+# --- 14. Keyword hash temp for singleton setter stays GC-rooted across &block eval ---
+class KwGcSg
+  class << self
+    attr_accessor :kwgc
+  end
+end
+
+class KwGcInst
+  def kwgc=(v)
+    v
+  end
+end
+
+def send_kwgc(x)
+  x.send(:kwgc=, a: 1, b: "keep_me", &(GC.start; nil))
+end
+
+p [:kw_gc_root, send_kwgc([KwGcSg, KwGcInst.new][0]), KwGcSg.kwgc]

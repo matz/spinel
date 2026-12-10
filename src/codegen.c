@@ -23345,12 +23345,7 @@ static int gets_receiver_sets_lastline(Compiler *c, int id, int rv, const char *
 }
 static void reject_io_gets_last_line(Compiler *c) {
   const NodeTable *nt = c->nt;
-  int reads = 0;
-  NT_FOREACH_KIND(nt, NK_GlobalVariableReadNode, g) {
-    const char *gn = nt_str(nt, g, "name");
-    if (gn && (sp_streq(gn, "$_") || sp_streq(gn, "$LAST_READ_LINE"))) { reads = 1; break; }
-  }
-  if (!reads) return;
+  if (!comp_reads_lastline(c)) return;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *name = nt_str(nt, id, "name");
     if (!name || (!sp_streq(name, "gets") && !sp_streq(name, "readline"))) continue;

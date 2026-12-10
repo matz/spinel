@@ -14213,7 +14213,8 @@ int comp_frame_reads_lastline(Compiler *c, int node) {
     if (comp_scope_of(c, id) == frame && tilde_reads_lastline(c, id)) return 1;
   return 0;
 }
-static int lastline_reads(Compiler *c) {
+/* Does the program read $_ anywhere: by name, or by a ~ on a Regexp? */
+int comp_reads_lastline(Compiler *c) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_GlobalVariableReadNode, g) {
     const char *gn = nt_str(nt, g, "name");
@@ -14292,7 +14293,7 @@ int desugar_match_last_line(Compiler *c) {
 }
 int desugar_gets_sets_lastline(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (!lastline_reads(c)) return 0;
+  if (!comp_reads_lastline(c)) return 0;
   int changed = 0, n0 = nt->count, *parent = NULL;
   static const char *const calls_of[] = { "gets", "readline", NULL };
   int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);

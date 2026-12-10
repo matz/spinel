@@ -6333,8 +6333,9 @@ static int lr_anon_defines(Compiler *c, int direct, int depth) {
      `instance_method(:x)`, ...): a call of that name; of a name the source
      does not spell, anything;
    - a Proc made of a Symbol (`:x.to_proc`): a call of that name; a
-     `to_proc` of anything else, or a block argument the record cannot
-     read (a Symbol the program computes may name any method), anything;
+     `to_proc` of anything else, what any program method may
+     (lr_any_proc_defines); a block argument the record cannot read (a
+     Symbol the program computes may name any method), anything;
    - the value of a send of a computed name with an argument, which may be
      `method(x)`, where it is used (a statement whose value is dropped
      makes nothing that runs later): anything.
@@ -6352,6 +6353,26 @@ static int lr_name_makes_code(const char *name) {
     "curry", "proc", "lambda", "to_enum", "enum_for", "define_method", "define_singleton_method" };
   for (size_t i = 0; i < sizeof makers / sizeof *makers; i++) if (sp_streq(name, makers[i])) return 1;
   return is_send_family(name);
+}
+/* What may the Proc a `to_proc` of a value the record cannot read makes
+   do when it is called? The value is code of the set already (a Proc, a
+   Method a maker made), a program object whose to_proc hands back such
+   code, or a Symbol the program computes: a Proc of that name, which the
+   run-time send by name runs (desugar_dynamic_send). That send reaches
+   the program's methods and Object's reflective readers and writers
+   (instance_variable_set: a write), never a builtin that defines
+   (attr_*, define_method, const_set, alias_method, remove_method,
+   include, class_eval, ...: NoMethodError) or loads (require and load
+   are private). So: the most a program method may do, a method a
+   define_method of a computed name makes among them, and a write */
+static int lr_any_proc_defines(Compiler *c, int direct, int depth) {
+  const NodeTable *nt = c->nt;
+  int o = LR_OPAQUE_WRITES, dn = 0;
+  if (depth > LR_DEFINES_DEPTH) return LR_OPAQUE_DEFINES;
+  const int *dv = nt_nodes_of_kind(nt, NK_DefNode, &dn);
+  for (int i = 0; i < dn && o != LR_OPAQUE_DEFINES; i++) o = lr_most(o, lr_body_defines(c, dv[i], direct, depth + 1));
+  if (o != LR_OPAQUE_DEFINES) o = lr_most(o, lr_anon_defines(c, direct, depth + 1));
+  return o;
 }
 static int lr_stored_code_one(Compiler *c, const int *par, int n, int direct, int depth) {
   const NodeTable *nt = c->nt;
@@ -6387,7 +6408,8 @@ static int lr_stored_code_one(Compiler *c, const int *par, int n, int direct, in
   }
   if (sp_streq(sent, "to_proc")) {
     int rv = nt_ref(nt, n, "receiver");
-    return rv >= 0 && nt_kind(nt, rv) == NK_SymbolNode ? lr_call_defines(c, nt_str(nt, rv, "value"), direct, depth, 0) : LR_OPAQUE_DEFINES;
+    return rv >= 0 && nt_kind(nt, rv) == NK_SymbolNode ? lr_call_defines(c, nt_str(nt, rv, "value"), direct, depth, 0) :
+           lr_any_proc_defines(c, direct, depth);
   }
   static const char *const makers[] = { "method", "public_method", "instance_method", "public_instance_method", "singleton_method" };
   for (size_t i = 0; i < sizeof makers / sizeof *makers; i++)

@@ -603,6 +603,11 @@ int elab_method_replaced(Compiler *c, const char *name);
    do the methods its versions give have more than one visibility (a
    module's private one and a class's public one)? */
 int elab_method_vis_varies(Compiler *c, const char *name);
+/* ...is every entry of `name` a def or a visibility word that runs whenever
+   the program does (on a straight-line path, under no condition, not cut
+   short by a raise, in no body), so that the record's answer at a point is
+   the visibility there? */
+int elab_method_vis_words_sure(Compiler *c, const char *name);
 /* ...does a visibility word of `name` stand under a condition the run decides, with a write that keeps the name's
    visibility cell (lr_vis_cellable), so that a call and a reader read that cell? The name's one def is versioned for
    it alone: a face entry over the def, whose arm tests the cell. Of the instance side's histories: a class method's

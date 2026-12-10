@@ -1,0 +1,13 @@
+1
+2
+3
+NoMethodError: private method 'a' called for an instance of C
+NoMethodError: protected method 'b' called for an instance of C
+NoMethodError: private method 'c' called for an instance of C
+1
+1
+2
+4
+NoMethodError: private method 'd' called for an instance of D
+5
+NoMethodError: private method 'e' called for an instance of E

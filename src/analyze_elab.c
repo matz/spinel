@@ -11440,6 +11440,21 @@ int elab_method_vis_varies(Compiler *c, const char *name) {
 }
 
 /* See analyze.h. */
+int elab_method_vis_words_sure(Compiler *c, const char *name) {
+  LoadRecord *r = c->lrec;
+  const LrVers *x = r && r->recorded && name ? lr_vers(r, name) : NULL;
+  if (!x) return 0;
+  for (int i = x->first; i >= 0; i = r->hist[i].nlink)
+    for (int j = 0; j < r->hist[i].n; j++) {
+      const LrDef *v = &r->hist[i].v[j];
+      if ((v->kind != LR_DEF && v->kind != LR_VIS) || v->may || v->unplaced || v->body || v->cut || v->gate || v->absent ||
+          v->node < 0 || v->node >= c->node_cap || !lr_path_sure(c, v->node))
+        return 0;
+    }
+  return 1;
+}
+
+/* See analyze.h. */
 int elab_method_may_be_protected(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
   if (!r || !r->recorded) return 1;

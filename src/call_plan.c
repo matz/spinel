@@ -18344,7 +18344,11 @@ int cplan_method_vis(Compiler *c, int id, int ci, const char *name, int flags, i
   int sg = (flags & CPV_CMETHOD) != 0, root = (flags & CPV_ROOT) != 0, here = -1, asked = 0;
   mtab_enter(c);   /* (the question's own reads: the tables', the record's and the binding's) */
   int vis = sg ? comp_cmethod_vis_declared(c, ci, name, at) : comp_method_vis_declared(c, ci, name, at);
-  if (ci >= 0 && name && (root || (ct_version_named(c, name) && elab_method_vis_varies(c, name)))) {
+  /* (a name of one def whose visibility a later word changes, `private :m` in
+     a reopening, is asked too where every entry of it runs whenever the
+     program does: a call the record places before the word meets the def as
+     it was there, public, where the table holds the last word) */
+  if (ci >= 0 && name && (root || (elab_method_vis_varies(c, name) && (ct_version_named(c, name) || elab_method_vis_words_sure(c, name))))) {
     int framed = elab_plan_enter(c, id);
     LoadPoint p = elab_point_of(c, id);
     asked = 1;
@@ -24588,7 +24592,11 @@ int method_vis_for_caller(Compiler *c, int id, int vcid, const char *vnm) {
     int caller = cplan_protected_caller(c, id, scope);
     if (caller == CPLAN_SELF_UNKNOWN) {
       caller = scope;
-      vis = cplan_method_vis(c, -1, vcid, vnm, 0, &owner);
+      /* (a name of one def keeps the answer at the call's point: what the
+         self does not tell is who calls, not when, and a word after the
+         call has not made it protected yet) */
+      if (ct_version_named(c, vnm) || !elab_method_vis_varies(c, vnm) || !elab_method_vis_words_sure(c, vnm))
+        vis = cplan_method_vis(c, -1, vcid, vnm, 0, &owner);
     }
     int singleton = caller == scope && cs && cs->is_cmethod;
     if (cplan_protected_owner_open(c, singleton ? cs->class_id : caller, singleton, owner))

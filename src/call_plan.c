@@ -23184,8 +23184,9 @@ static int ver_stmt_runs_no_code(const NodeTable *nt, int st) {
 }
 /* ...and beside each copy of a method body's version (VerWrite.body): a
    module's method cloned into each class that includes, prepends or
-   extends it (nt_clone_subtree) holds a copy of a def its body makes
-   (LrDef.body), which writes the same cell where the copy runs. Only those:
+   extends it, or a class method specialized for a class (nt_clone_subtree),
+   holds a copy of a def or a definer call (attr_*, define_method) its body
+   makes (LrDef.body), which writes the same cell where the copy runs. Only those:
    a version at a point writes its cell at its own statement. A copy names
    the node it copies (nt_clone_source), along a chain of up to 64 copies;
    only the writes made now are copied, since a copy made after an earlier
@@ -23198,7 +23199,8 @@ static void ver_copy_writes(Compiler *c, const int *par, VerCellsAt *cells, VerW
      the next of the same node, and a clone takes each, once per cell) */
   for (int k = nw0 - 1; k >= 0; k--)
     if ((*wp)[k].node >= 0 && (*wp)[k].body) { nx[k] = of[(*wp)[k].node]; of[(*wp)[k].node] = k + 1; }
-  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+  for (int d = 0; d < nt->count; d++) {
+    if (nt_kind(nt, d) != NK_DefNode && nt_kind(nt, d) != NK_CallNode) continue;
     int o = d, k = 0, st;
     for (int depth = 0; depth < 64 && !k; depth++) {
       if ((o = nt_clone_source(nt, o)) < 0 || o >= nt->count) break;

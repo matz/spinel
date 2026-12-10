@@ -1112,7 +1112,10 @@ static void emit_poly_index_cases(TyKind ret, int tr, int tv, const char *idxref
 static int recv_user_cdefines(Compiler *c, int id, const char *name) {
   if (g_poly_builtin_arm) return 0;
   for (int uk = 0; uk < c->nclasses; uk++)
-    if (call_target(c, id, uk, name, CT_CMETHOD, NULL) >= 0 && poly_cls_value_reaches(c, id, uk)) return 1;
+    if ((call_target(c, id, uk, name, CT_CMETHOD, NULL) >= 0 ||
+         cls_sg_accessor_first(c, id, uk, name, 0)) &&
+        poly_cls_value_reaches(c, id, uk))
+      return 1;
   return 0;
 }
 
@@ -1161,6 +1164,10 @@ static const PolyNameArm *poly_cls_reflect_find(const char *s) {
     {"keyword_init?", 0, "sp_cls_keyword_init_p", PCR_GEN_ANS | PCR_BOXED | PCR_REC_TEST},
   };
   return POLY_NAME_FIND(k_poly_cls_reflect, s);
+}
+
+int poly_is_cls_reflect_name(const char *name) {
+  return poly_cls_reflect_find(name) != NULL;
 }
 
 int poly_class_reflect_arm(Compiler *c, int id, const char *name, int *cls_only) {

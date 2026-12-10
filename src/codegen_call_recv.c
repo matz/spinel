@@ -21709,9 +21709,11 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
        methods with the instance methods, also for a receiver the walk leaves
        unbounded (cplan_boxed_cmethod): the Regexp's arm alone raised
        NoMethodError for the class) */
-    if (want_rx && !native_owns && !poly_recv_cls_method_owns(c, id, name) &&
+    int cls_owns = !g_poly_builtin_arm && g_cls_tag_skip != id && poly_recv_cls_method_owns(c, id, name);
+    if (want_rx && !native_owns && !cls_owns &&
+        !g_poly_builtin_arm && g_cls_tag_skip != id &&
         cplan_boxed_own_arm(c, name, argc) && cplan_boxed_cmethod(c, id, name)) want_rx = 0;
-    if (want_rx && (native_owns || poly_recv_cls_method_owns(c, id, name))) {
+    if (want_rx && (native_owns || cls_owns)) {
       want_rx = 0;
       if (nt_kind(nt, recv) == NK_LocalVariableReadNode && repr_of(c, id).kind == RK_BOXED) {
         int trx = ++g_tmp;

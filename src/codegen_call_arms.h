@@ -303,9 +303,17 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
 /* Does a value of class k answer call `call`'s `name` by a `class << self`
    accessor ahead of any class method of the name? And the arms of those
    classes in the class-tag ternary over the boxed value in _t<tv>. */
+int cls_sg_accessor_owns(Compiler *c, int call, int k, const char *name);
 int cls_sg_accessor_first(Compiler *c, int call, int k, const char *name, int argc);
 void emit_boxed_cls_sg_first_arms(Compiler *c, int id, const char *name, int argc, const int *argv, int tv, Buf *b);
+/* One switch case arm for class k's `class << self` accessor inside
+   emit_poly_cls_value_prearm, reading/writing from hoisted argument temps. */
+void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int argc,
+                               const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h,
+                               int blk_tmp, int tr, TyKind ret, int slot_o, Buf *b);
+int cls_value_sg_accessor_any(Compiler *c, const char *name);
 int cls_value_sg_accessor_named(Compiler *c, const char *name, int argc);
+int cls_sg_args_ok(const NodeTable *nt, const char *name, int argc, const int *argv);
 int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *ktext, const char *name, int argc,
                                   const int *argv, Buf *b);
 void ffi_check_buffer_bounds(Compiler *c, int id, int arg, const char *kind, int off, const char *dir);

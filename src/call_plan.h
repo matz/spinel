@@ -1348,6 +1348,8 @@ int cplan_cls_value_arms(Compiler *c, int id, const char *name, int argc, int **
 int cplan_class_value_possible(Compiler *c, int k);
 /* Does class k answer call `call`'s `name` by a `class << self` accessor, not a class method? */
 int cplan_cls_own_sg_answers(Compiler *c, int call, int k, const char *name, int argc);
+/* Is class method mi of class p a per-subclass copy of an ancestor's method? */
+int cplan_cmethod_is_inherited_copy(Compiler *c, int mi, int p);
 /* Is call id a class body's call on self (receiverless or `self.`) that
    the plan binds to one method of the body's class (UC_CMETH, CP_DIRECT)?
    That binding is the one method the call runs, so reachability follows it
@@ -1355,6 +1357,13 @@ int cplan_cls_own_sg_answers(Compiler *c, int call, int k, const char *name, int
    there (a module method a singleton def shadows) is no target of it. */
 int cplan_cbody_direct(Compiler *c, int id);
 int cplan_boxed_cmethod(Compiler *c, int id, const char *name);
+/* Does call id on a boxed receiver reach a `class << self` accessor of `name`
+   at argument count `argc` (with plain positional arguments) ahead of any
+   class method of `name`? */
+int cplan_boxed_sg_reaches(Compiler *c, int id, const char *name, int argc);
+/* The same regardless of argument count (any non-splat call, including wrong
+   arity so the dispatch raises ArgumentError instead of NoMethodError). */
+int cplan_boxed_sg_reaches_any(Compiler *c, int id, const char *name);
 /* Can call id's boxed receiver hold a Class value whose class method of the
    call's name the dispatch arms? The builtin shortcuts for a boxed receiver
    then stand aside for the dispatch, whose arm for any other value takes
@@ -2550,6 +2559,13 @@ void cplan_accessor_met(Compiler *c, int id, int cls, const char *name, CplanAcc
    accessor no def follows has no method: its calls take the slot). */
 enum { CP_SG_NONE, CP_SG_SLOT, CP_SG_METHOD, CP_SG_UNTOLD };
 int cplan_sg_accessor(Compiler *c, int id, int ci, const char *name, char *slot, size_t cap);
+/* Is singleton method `name` on class ci absent at call site id because of a
+   class-side `remove_method` (1) or `undef_method` (2), or present/unknown (0)? */
+int cplan_sg_cm_absent_at(Compiler *c, int id, int ci, const char *name, int own);
+/* Does class ci's singleton accessor `name` NOT answer at call site id
+   (removed/undeffed with no accessor behind it, or removed so lookup falls
+   through to an inherited non-accessor method)? */
+int cplan_sg_accessor_gone_at(Compiler *c, int id, int ci, const char *name);
 /* For call node id of `name` on class ci, where a later def replaces ci's
    class-side accessor of the name (elab_attr_replaced): CP_SG_SLOT where
    the call binds to the accessor's own version, CP_SG_METHOD where it binds

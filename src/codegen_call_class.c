@@ -4563,17 +4563,21 @@ static int emit_class_instance_methods_all(Compiler *c, int id, Buf *b, const No
   free(ks);
   return done;
 }
+static int sg_civ_ivar_index(ClassInfo *cls, const char *base, char *ivn, size_t cap) {
+  snprintf(ivn, cap, "@%s", base);
+  return comp_ivar_index(cls, ivn);
+}
+
 /* The value class k's `class << self` accessor slot for `base` holds, boxed:
    the civ_ static a class-level @ivar backs it with, or its own sg_ slot. */
 static void sg_slot_boxed(Compiler *c, int k, const char *base, Buf *b) {
   ClassInfo *cls = &c->classes[k];
   if (!comp_is_sg_civ(cls, base)) { buf_printf(b, "sg_%s_%s", cls->name, base); return; }
   char ivn[256], ref[600];
-  snprintf(ivn, sizeof ivn, "@%s", base);
   snprintf(ref, sizeof ref, "civ_%s_%s", cls->name, iv_c(base));
-  int ivi = comp_ivar_index(cls, ivn);
+  int ivi = sg_civ_ivar_index(cls, base, ivn, sizeof ivn);
   TyKind t = ivi >= 0 ? cls->ivar_types[ivi] : TY_POLY;
-  if (ivi >= 0 && civ_is_oint(c, k, ivi)) buf_printf(b, "sp_box_oint(%s)", ref);
+  if (ivi >= 0 && civ_is_oint(c, k, ivi)) buf_printf(b, "%s(%s)", oint_box(t), ref);
   else if (ty_is_untyped(t)) buf_puts(b, ref);
   else emit_boxed_text(c, t, ref, b);
 }
@@ -4585,12 +4589,12 @@ static void sg_slot_boxed(Compiler *c, int k, const char *base, Buf *b) {
    boxed; a setter answers what it stored. NoMethodError for a class without
    it. 0 when no class has the accessor. The class is the sp_Class `ktext`,
    or the receiver's value when that is NULL. */
-/* Does some class have a `class << self` accessor `name` (`x`, or `x=` with
-   one argument)? */
-int cls_value_sg_accessor_named(Compiler *c, const char *name, int argc) {
+/* Does some class have a `class << self` accessor `name` (`x`, or `x=`),
+   regardless of argument count? */
+int cls_value_sg_accessor_any(Compiler *c, const char *name) {
+  if (!name) return 0;
   char base[256];
   int setter = setter_base_name(name, base, sizeof base);
-  if (setter ? argc != 1 : argc != 0) return 0;
   for (int k = 0; k < c->nclasses; k++) {
     if (is_builtin_reopen(c->classes[k].name)) continue;
     const char *rn = comp_resolve_cm_alias_at(c, k, name, NULL);
@@ -4599,16 +4603,42 @@ int cls_value_sg_accessor_named(Compiler *c, const char *name, int argc) {
   }
   return 0;
 }
+/* Does some class have a `class << self` accessor `name` (`x`, or `x=`) at
+   exact argument count `argc`? */
+int cls_value_sg_accessor_named(Compiler *c, const char *name, int argc) {
+  if (!name) return 0;
+  char base[256];
+  int setter = setter_base_name(name, base, sizeof base);
+  if (setter ? argc != 1 : argc != 0) return 0;
+  return cls_value_sg_accessor_any(c, name);
+}
+int cls_sg_args_ok(const NodeTable *nt, const char *name, int argc, const int *argv) {
+  (void)name;
+  for (int a = 0; argv && a < argc; a++) {
+    NodeKind ak = nt_kind(nt, argv[a]);
+    if (ak == NK_SplatNode) return 0;
+    if (ak == NK_KeywordHashNode) {
+      int en = 0;
+      const int *el = nt_arr(nt, argv[a], "elements", &en);
+      for (int e = 0; e < en; e++)
+        if (nt_kind(nt, el[e]) != NK_AssocNode) return 0;
+    }
+  }
+  return 1;
+}
 int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *ktext, const char *name, int argc,
                                   const int *argv, Buf *b) {
   char base[256];
   int setter = setter_base_name(name, base, sizeof base);
-  if (!cls_value_sg_accessor_named(c, name, argc)) return 0;
+  int expected = setter ? 1 : 0;
+  if (!cls_value_sg_accessor_any(c, name)) return 0;
+  if (!cls_sg_args_ok(c->nt, name, argc, argv)) return 0;
   int tk = ++g_tmp, tr = ++g_tmp;
   buf_printf(b, "({ sp_Class _t%d = ", tk);
   if (ktext) buf_puts(b, ktext);
   else emit_expr(c, recv, b);
   buf_printf(b, "; sp_RbVal _t%d = sp_box_nil(); ", tr);
+  emit_super_blockarg_effect(c, id, b);
   int first = 1;
   for (int k = 0; k < c->nclasses; k++) {
     if (is_builtin_reopen(c->classes[k].name)) continue;
@@ -4617,9 +4647,23 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
     const char *rn = comp_resolve_cm_alias_at(c, k, name, NULL);
     if (!rn) rn = name;
     if (setter ? !comp_sg_writer_reached(c, k, name, base, sizeof base) : !comp_is_sg_reader(cls, rn)) continue;
+    if (cplan_sg_accessor_gone_at(c, id, k, name)) continue;
     char tkn[24], key[64]; snprintf(tkn, sizeof tkn, "_t%d", tk);
     buf_printf(b, "%sif (%s == %d) { ", first ? "" : "else ", class_value_key(c, -1, tkn, key, sizeof key), k);
     first = 0;
+    if (!cplan_cmethod_visible(c, id, k, name)) {
+      int vis = cplan_method_vis(c, id, k, name, CPV_CMETHOD, NULL);
+      const char *cn = class_ruby_name(c, k) ? class_ruby_name(c, k) : cls->name;
+      const char *ck = comp_class_is_module(c, cls) ? "module" : "class";
+      buf_printf(b, "sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s' called for %s %s\")[1])); } ",
+                 vis == SP_VIS_PRIVATE ? "private" : "protected", name, ck, cn ? cn : "?");
+      continue;
+    }
+    if (argc != expected) {
+      buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %d)\"); } ",
+                 argc, expected);
+      continue;
+    }
     if (setter) {
       buf_puts(b, "(void)");
       emit_sg_accessor(c, id, k, cls->name, name, argc, argv, b);
@@ -4629,8 +4673,22 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
     sg_slot_boxed(c, k, setter ? base : rn, b);
     buf_puts(b, "; } ");
   }
-  buf_printf(b, "else sp_raise_cls(\"NoMethodError\", sp_str_concat3(\"undefined method '%s' for class \", "
-                "sp_class_to_s(_t%d), \"\")); _t%d; })", name, tk, tr);
+  char am[96];
+  const char *els = first ? "" : "else ";
+  if (argc == 0 && is_name_reader(name)) {
+    if (is_class_name_name(name))
+      buf_printf(b, "%s_t%d = sp_box_nullable_str_new(sp_str_frozen_name(sp_class_name_or_nil(_t%d))); _t%d; })",
+                 els, tr, tk, tr);
+    else
+      buf_printf(b, "%sif (!sp_user_display_box(sp_box_class(_t%d), %d, &_t%d)) "
+                    "_t%d = SP_SEBOX(sp_String_from_cstr(%s(_t%d))); _t%d; })",
+                 els, tk, is_inspect_name(name), tr, tr, comp_class_reader_fn(c, name, 1), tk, tr);
+  } else if (is_name_reader(name) && class_name_reader_arity_msg(c, id, name, argc, argv, am, sizeof am)) {
+    buf_printf(b, "%ssp_raise_cls(\"ArgumentError\", \"%s\"); _t%d; })", els, am, tr);
+  } else {
+    buf_printf(b, "%ssp_raise_cls(\"NoMethodError\", sp_str_concat3(\"undefined method '%s' for class \", "
+                  "sp_class_to_s(_t%d), \"\")); _t%d; })", els, name, tk, tr);
+  }
   return 1;
 }
 static int emit_cls_value_sg_accessor(Compiler *c, int id, int recv, const char *name, int argc, const int *argv,
@@ -4645,14 +4703,15 @@ static int emit_cls_value_sg_accessor(Compiler *c, int id, int recv, const char 
    one defined below the accessor's class is ahead of it. Within one class
    the later of the two answers, as the later definition replaces the
    earlier. */
-int cls_sg_accessor_first(Compiler *c, int call, int k, const char *name, int argc) {
+int cls_sg_accessor_owns(Compiler *c, int call, int k, const char *name) {
+  if (!name || is_builtin_reopen(c->classes[k].name)) return 0;
   char base[256];
   int setter = setter_base_name(name, base, sizeof base);
-  if ((setter ? argc != 1 : argc != 0) || is_builtin_reopen(c->classes[k].name)) return 0;
   const char *rn = comp_resolve_cm_alias_at(c, k, name, NULL);
   if (!rn) rn = name;
   if (setter ? !comp_sg_writer_reached(c, k, name, base, sizeof base) : !comp_is_sg_reader(&c->classes[k], rn))
     return 0;
+  if (cplan_sg_accessor_gone_at(c, call, k, name)) return 0;
   /* where a later def replaces the accessor, the plan's answer: the slot
      where the call binds to the accessor's own version, the def or entry
      where it binds to one (cplan_sg_version) */
@@ -4660,6 +4719,7 @@ int cls_sg_accessor_first(Compiler *c, int call, int k, const char *name, int ar
   if (v == CP_SG_SLOT || v == CP_SG_METHOD) return v == CP_SG_SLOT;
   for (int p = k, guard = 0; p >= 0 && guard < 256; p = c->classes[p].parent, guard++) {
     int pmi = call_target(c, call, p, name, CT_OWN | CT_CMETHOD, NULL);
+    if (pmi >= 0 && cplan_cmethod_is_inherited_copy(c, pmi, p)) pmi = -1;
     int own = comp_sg_accessor_own(c, p, name) || comp_sg_accessor_own(c, p, rn);
     if (pmi >= 0 && own) {
       int dn = comp_sg_accessor_decl_node(c, p, name), dr = comp_sg_accessor_decl_node(c, p, rn);
@@ -4672,22 +4732,44 @@ int cls_sg_accessor_first(Compiler *c, int call, int k, const char *name, int ar
   }
   return call_target(c, call, k, name, CT_CMETHOD, NULL) < 0;
 }
+int cls_sg_accessor_first(Compiler *c, int call, int k, const char *name, int argc) {
+  if (!name) return 0;
+  char base[256];
+  int setter = setter_base_name(name, base, sizeof base);
+  if (setter ? argc != 1 : argc != 0) return 0;
+  return cls_sg_accessor_owns(c, call, k, name);
+}
 
 /* See codegen_call_arms.h. Each arm reads, or writes and reads, the class's
    own slot, boxed, as `Name.label` does. */
 void emit_boxed_cls_sg_first_arms(Compiler *c, int id, const char *name, int argc, const int *argv, int tv, Buf *b) {
   char base[256];
   int setter = setter_base_name(name, base, sizeof base);
+  int expected = setter ? 1 : 0;
   for (int k = 0; k < c->nclasses; k++) {
-    if (!cls_sg_accessor_first(c, id, k, name, argc)) continue;
+    if (!cls_sg_accessor_owns(c, id, k, name)) continue;
+    ClassInfo *cls = &c->classes[k];
     const char *rn = comp_resolve_cm_alias_at(c, k, name, NULL);
-    const char *crn = class_ruby_name(c, k) ? class_ruby_name(c, k) : c->classes[k].name;
+    const char *crn = class_ruby_name(c, k) ? class_ruby_name(c, k) : cls->name;
     char tvn[24], key[64]; snprintf(tvn, sizeof tvn, "_t%d", tv);
     buf_printf(b, "(%s == %d || (_t%d.cls_id == SP_CLASS_BY_NAME && _t%d.v.s && "
                   "strcmp(_t%d.v.s, \"%s\") == 0)) ? ({ ", class_value_key(c, -1, tvn, key, sizeof key), k, tv, tv, tv, crn);
+    emit_super_blockarg_effect(c, id, b);
+    if (!cplan_cmethod_visible(c, id, k, name)) {
+      int vis = cplan_method_vis(c, id, k, name, CPV_CMETHOD, NULL);
+      const char *ck = comp_class_is_module(c, cls) ? "module" : "class";
+      buf_printf(b, "sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s' called for %s %s\")[1])); sp_box_nil(); }) : ",
+                 vis == SP_VIS_PRIVATE ? "private" : "protected", name, ck, crn ? crn : "?");
+      continue;
+    }
+    if (argc != expected) {
+      buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %d)\"); sp_box_nil(); }) : ",
+                 argc, expected);
+      continue;
+    }
     if (setter) {
       buf_puts(b, "(void)");
-      emit_sg_accessor(c, id, k, c->classes[k].name, name, argc, argv, b);
+      emit_sg_accessor(c, id, k, cls->name, name, argc, argv, b);
       buf_puts(b, "; ");
       /* the slot the writer reached, through an alias (`other=` for `label=`) */
       comp_sg_writer_reached(c, k, name, base, sizeof base);
@@ -4695,6 +4777,114 @@ void emit_boxed_cls_sg_first_arms(Compiler *c, int id, const char *name, int arg
     sg_slot_boxed(c, k, setter ? base : (rn ? rn : name), b);
     buf_puts(b, "; }) : ");
   }
+}
+
+/* See codegen_call_arms.h. */
+void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int argc,
+                               const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h,
+                               int blk_tmp, int tr, TyKind ret, int slot_o, Buf *b) {
+  char base[256];
+  int setter = setter_base_name(name, base, sizeof base);
+  int expected = setter ? 1 : 0;
+  ClassInfo *cls = &c->classes[k];
+  const char *rn = NULL;
+  if (setter) {
+    comp_sg_writer_reached(c, k, name, base, sizeof base);
+    rn = base;
+  } else {
+    rn = comp_resolve_cm_alias_at(c, k, name, NULL);
+    if (!rn) rn = name;
+  }
+  buf_printf(b, " case %d: ", k);
+  if (blk_tmp < 0) emit_super_blockarg_effect(c, id, b);
+  if (!cplan_cmethod_visible(c, id, k, name)) {
+    int vis = cplan_method_vis(c, id, k, name, CPV_CMETHOD, NULL);
+    const char *cn = class_ruby_name(c, k) ? class_ruby_name(c, k) : cls->name;
+    const char *ck = comp_class_is_module(c, cls) ? "module" : "class";
+    buf_printf(b, "sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s' called for %s %s\")[1])); break;",
+               vis == SP_VIS_PRIVATE ? "private" : "protected", name, ck, cn ? cn : "?");
+    return;
+  }
+  if (argc != expected) {
+    buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %d)\"); break;",
+               argc, expected);
+    return;
+  }
+  if (setter && atmp) {
+    const char *fk = comp_class_is_module(c, cls) ? "Module" : "Class";
+    const char *fn = class_ruby_name(c, k) ? class_ruby_name(c, k) : cls->name;
+    buf_printf(b, "if (sp_class_frozen_id(%d)) sp_raise_cls(\"FrozenError\", \"can't modify frozen %s: %s\"); ",
+               k, fk, fn ? fn : "?");
+    char src[32];
+    snprintf(src, sizeof src, "_t%d", atmp[0]);
+    TyKind at = atmp_ty ? atmp_ty[0] : TY_POLY;
+    int ah = atmp_h ? atmp_h[0] : 0;
+    if (!comp_is_sg_civ(cls, base)) {
+      buf_printf(b, "sg_%s_%s = ", cls->name, base);
+      if (at == TY_POLY) buf_puts(b, src);
+      else emit_boxed_text(c, at, src, b);
+      buf_puts(b, "; ");
+    } else {
+      char ivn[260];
+      int ivi = sg_civ_ivar_index(cls, base, ivn, sizeof ivn);
+      TyKind ivt = ivi >= 0 ? cls->ivar_types[ivi] : TY_POLY;
+      int ivt_h = ivi >= 0 && repr_ivar_is_handle(ivt);
+      int so = ivi >= 0 && oint_kind(ivt) && civ_is_oint(c, k, ivi);
+      buf_printf(b, "civ_%s_%s = ", cls->name, iv_c(base));
+      if (so) {
+        if (at == TY_POLY) buf_printf(b, "%s(%s)", oint_unbox(ivt), src);
+        else if (at == ivt) buf_printf(b, "%s(%s)", oint_of(ivt), src);
+        else {
+          Buf bx = {0}; emit_boxed_text(c, at, src, &bx);
+          buf_printf(b, "%s(%s)", oint_unbox(ivt), bx.p ? bx.p : "sp_box_nil()");
+          free(bx.p);
+        }
+      } else if (ivt == TY_POLY) {
+        if (at == TY_POLY) buf_puts(b, src);
+        else emit_boxed_text(c, at, src, b);
+      } else if (ty_is_string(ivt) && ty_is_string(at)) {
+        if (ivt_h && !ah) buf_printf(b, "SP_STR_HDL(%s)", src);
+        else if (!ivt_h && ah) buf_printf(b, "SP_STR_B(%s)", src);
+        else buf_puts(b, src);
+      } else if (at == ivt && !ivt_h && !ah) {
+        buf_puts(b, src);
+      } else {
+        Buf bx = {0};
+        if (at == TY_POLY) buf_puts(&bx, src);
+        else emit_boxed_text(c, at, src, &bx);
+        const char *bxs = bx.p ? bx.p : "sp_box_nil()";
+        if (nil_value(ivt)) {
+          buf_printf(b, "(%s.tag == SP_TAG_NIL ? %s : ", bxs, nil_value(ivt));
+          if (ivt == TY_STRING && ivt_h) buf_printf(b, "sp_poly_as_strbuf(%s)", bxs);
+          else emit_unbox_text(c, ivt, bxs, b);
+          buf_puts(b, ")");
+        } else {
+          if (ivt == TY_STRING && ivt_h) buf_printf(b, "sp_poly_as_strbuf(%s)", bxs);
+          else emit_unbox_text(c, ivt, bxs, b);
+        }
+        free(bx.p);
+      }
+      buf_puts(b, "; ");
+      if (civ_defined_probed(c, ivn))
+        buf_printf(b, "civ_%s_%s__set = 1; ", cls->name, iv_c(base));
+    }
+  }
+  if (tr >= 0) {
+    buf_printf(b, "_t%d = ", tr);
+    if (ret == TY_POLY) sg_slot_boxed(c, k, rn, b);
+    else if (slot_o) {
+      buf_printf(b, "%s(", oint_unbox(ret));
+      sg_slot_boxed(c, k, rn, b);
+      buf_puts(b, ")");
+    } else {
+      Buf sb = {0};
+      sg_slot_boxed(c, k, rn, &sb);
+      emit_unbox_text(c, ret, sb.p ? sb.p : "sp_box_nil()", b);
+      free(sb.p);
+    }
+    buf_puts(b, "; ");
+  }
+  buf_puts(b, "break;");
 }
 
 
@@ -5713,6 +5903,7 @@ static void emit_cls_value_nomethod(Compiler *c, int id, int recv, const char *s
     }
     cls_value_eval_for_effect(c, a, b);
   }
+  emit_super_blockarg_effect(c, id, b);
   /* (sp_nomethod_msg stages the value for NoMethodError#receiver) */
   buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(\"%s\", sp_box_class(_t%d))); ", name, tk);
   TyKind rt = repr_as_ty(c, id);
@@ -5819,7 +6010,7 @@ int emit_call_const_cmethod_unanswered(Compiler *c, int id, Buf *b) {
     const char *kn = c->classes[j].name;
     if (kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module")) && cplan_has_method(c, id, j, name, 0)) return 0;
   }
-  if (const_cmethod_may_be_made_at_run(c, name)) return 0;
+  if (!cplan_sg_cm_absent_at(c, id, k, name, 0) && const_cmethod_may_be_made_at_run(c, name)) return 0;
   emit_cls_value_nomethod(c, id, recv, self_cls, name, argc, argv, b);
   return 1;
 }
@@ -6801,7 +6992,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       /* a `class << self` accessor on such a value: an arm per class that
          has it, on its own slot */
       free(arm_k9); free(arm_mi9);
-      if (ncand9 == 0 && emit_cls_value_sg_accessor(c, id, recv, name, argc, argv, b)) return 1;
+      if (!g_poly_builtin_arm && ncand9 == 0 && emit_cls_value_sg_accessor(c, id, recv, name, argc, argv, b)) return 1;
       skip_cls_cmethod9:;
       int ie_rci9 = nt_kind(nt, recv) == NK_SelfNode ? ie_class_eval_target(c, recv) : -1;
       int ie_rec_ok9 = ie_rci9 >= 0 && !cplan_has_method(c, id, ie_rci9, name, CT_CMETHOD);

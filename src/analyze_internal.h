@@ -225,6 +225,7 @@ TyKind an_class_concrete(Compiler *c, int id, const char *name, TyKind t);
    method or may answer nil; TY_UNKNOWN while an arm is untyped and
    inference is optimistic */
 TyKind an_subclass_dispatch_ret(Compiler *c, int id, const char *name);
+void an_record_poly_builtin_ty(Compiler *c, int id, TyKind t);
 int an_ty_holds_nil(TyKind t);
 int gvar_seeded_before_read(Compiler *c, const char *gname);
 int an_empty_container_kind(Compiler *c, int b);

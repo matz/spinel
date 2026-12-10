@@ -1019,6 +1019,7 @@ typedef struct {
                           with no later def (register_removes): the table answers the chain
                           past the class for them */
   int nremoves, cremoves;
+  unsigned char has_cm_undef_remove; /* class side has any `undef_method` / `undef` / `remove_method` */
   /* Method visibility: parallel name/kind arrays (SP_VIS_*). Covers both
      def-defined methods and attr readers/writers (writers stored as "x=").
      A name absent here is public; an explicit entry records private/protected

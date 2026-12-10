@@ -14219,6 +14219,13 @@ int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   if (o == ELAB_YES && lr_may_not_have_run(c, v, p)) return ELAB_UNKNOWN;
   return unsure ? ELAB_UNKNOWN : o == LR_STOP ? ELAB_YES : o;
 }
+int elab_own_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+  if (!lr_ready(c, p) || !name) return ELAB_UNKNOWN;
+  const LrDef *v = NULL;
+  int unsure = 0, o = lr_search_one(c, cls, 1, name, -1, p, p.region < 0, 0, &v, 0, &unsure, LR_SHADOW);
+  if (o == ELAB_YES && lr_may_not_have_run(c, v, p)) return ELAB_UNKNOWN;
+  return unsure ? ELAB_UNKNOWN : o == LR_STOP ? ELAB_NO : o;
+}
 int elab_method_made_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   const LrDef *v = NULL;
   int o = elab_method_at(c, cls, name, 0, p, &v);
@@ -16879,6 +16886,39 @@ int elab_call_span(Compiler *c, int id, int cls, const char *name, int sg, int o
   if (elab_call_window(c, id, w) != ELAB_YES) return ELAB_SPAN_NO_WINDOW;
   if (open) elab_window_open(c, w);
   return lr_span(c, cls, name, sg, w, out, cap, NULL, 0);
+}
+int elab_own_cmethod_absent_at(Compiler *c, int id, int cls, const char *name, int after) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || !name || cls < LR_MAIN) return 0;
+  LoadPoint p = id >= 0 ? elab_point_of(c, id) : (LoadPoint){ -1, -1, -1 };
+  if (id < 0 || (p.region >= 0 && !after))
+    return elab_own_cmethod_at(c, cls, name, p) == ELAB_NO;
+  ElabWindow w;
+  if (elab_call_window(c, id, &w) != ELAB_YES || w.never) return 0;
+  if (after) elab_window_open(c, &w);
+  LoadPoint p0 = w.from, p1 = w.to;
+  if (p0.region < 0 || elab_cmp(p0, p1) != PROG_BEFORE) return 0;
+  int bl = lr_live_from(c, cls, 1, p0.region);
+  if (bl >= p1.seq) bl = p1.seq - 1;
+  if (p0.seq < bl && bl < p1.seq) p0.seq = bl;
+  LrSpanAcc acc = { 0, 0, 0, NULL };
+  const LrHist *h = lr_hist(r, cls, 1, name, 0);
+  if (h) lr_span_take(c, h, cls, 1, p0, p1, w.post, &acc);
+  if (acc.any) { free(acc.cp); return 0; }
+  int m = acc.m, *cp = acc.cp, obs0 = 0;
+  for (int i = 0; i <= m; i++) {
+    if (i && i < m && cp[i] == cp[i - 1]) continue;
+    int lo = i ? cp[i - 1] : p0.seq, hi = i < m ? cp[i] : p1.seq;
+    int obs = lr_runs_in(r, lo, i < m ? hi + 1 : hi) > 0;
+    if (!i) obs0 = obs;
+    if (!(obs || !m || (i == m && (!w.closed || (w.wraps && obs0))))) continue;
+    if (elab_own_cmethod_at(c, cls, name, (LoadPoint){ p0.region, hi, -1 }) != ELAB_NO) {
+      free(cp);
+      return 0;
+    }
+  }
+  free(cp);
+  return 1;
 }
 
 /* ---- the readers of a version (elab_version_met) ----

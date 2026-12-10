@@ -6724,9 +6724,77 @@ static int sg_accessor_shadowed(Compiler *c, int id, int ci, const char *name) {
   }
   return 0;
 }
+/* Does ci or any ancestor have a class-side `undef_method` / `remove_method`? */
+static int class_chain_has_cm_rm_undef(Compiler *c, int ci) {
+  for (int k = ci, g = 0; k >= 0 && k < c->nclasses && g < 256; k = c->classes[k].parent, g++) {
+    if (c->classes[k].has_cm_undef_remove) return 1;
+    if (k == c->classes[k].parent) break;
+  }
+  return 0;
+}
+/* See call_plan.h. */
+int cplan_sg_cm_absent_at(Compiler *c, int id, int ci, const char *name, int own) {
+  if (ci < 0 || ci >= c->nclasses || !name) return 0;
+  if (own ? !c->classes[ci].has_cm_undef_remove : !class_chain_has_cm_rm_undef(c, ci)) return 0;
+  int framed = id >= 0 ? elab_plan_enter(c, id) : 0;
+  int res = 0;
+  if (own) {
+    if (elab_own_cmethod_absent_at(c, id, ci, name, id >= 0 && (ct_meet_how(c, id) & 1))) res = 1;
+  } else if (id < 0) {
+    LoadPoint p = (LoadPoint){ -1, -1, -1 };
+    const LrDef *d = NULL;
+    int o = elab_method_at(c, ci, name, 1, p, &d);
+    if (o == ELAB_NO) res = (d && d->kind == LR_UNDEF) ? 2 : 1;
+  } else {
+    const LrDef *ds[2];
+    ElabMeet m;
+    elab_call_meet(c, id, ci, name, 1, ct_meet_how(c, id), &m, ds, 2);
+    if (m.at == ELAB_NO)
+      res = (m.d && m.d->kind == LR_UNDEF) ? 2 : 1;
+    else if (m.at == ELAB_UNKNOWN && m.win == ELAB_YES && !m.w.never) {
+      if (m.n == 0 || (m.n == 1 && !ds[0])) {
+        const LrDef *d = NULL;
+        int o = elab_method_at(c, ci, name, 1, m.w.from, &d);
+        res = (o == ELAB_NO && d && d->kind == LR_UNDEF) ? 2 : 1;
+      } else if (m.n == 1 && ds[0] && (ds[0]->kind == LR_UNDEF || ds[0]->kind == LR_REMOVE)) {
+        res = ds[0]->kind == LR_UNDEF ? 2 : 1;
+      }
+    }
+  }
+  if (framed) elab_plan_leave(c);
+  return res;
+}
+/* See call_plan.h. */
+int cplan_sg_accessor_gone_at(Compiler *c, int id, int ci, const char *name) {
+  if (ci < 0 || ci >= c->nclasses || !name || !class_chain_has_cm_rm_undef(c, ci)) return 0;
+  int framed = id >= 0 ? elab_plan_enter(c, id) : 0;
+  int gone = 0;
+  if (id < 0) {
+    const LrDef *d = NULL;
+    int o = elab_method_at(c, ci, name, 1, (LoadPoint){ -1, -1, -1 }, &d);
+    if (o == ELAB_NO || (o == ELAB_YES && d && d->kind != LR_READER && d->kind != LR_WRITER && d->kind != LR_ALIAS))
+      gone = 1;
+  } else {
+    const LrDef *ds[2];
+    ElabMeet m;
+    elab_call_meet(c, id, ci, name, 1, ct_meet_how(c, id), &m, ds, 2);
+    if (m.at == ELAB_NO)
+      gone = 1;
+    else if (m.at == ELAB_YES)
+      gone = m.d && m.d->kind != LR_READER && m.d->kind != LR_WRITER && m.d->kind != LR_ALIAS;
+    else if (m.at == ELAB_UNKNOWN && m.win == ELAB_YES && !m.w.never) {
+      if (m.n == 0 || (m.n == 1 && !ds[0])) gone = 1;
+      else if (m.n == 1 && ds[0])
+        gone = ds[0]->kind != LR_READER && ds[0]->kind != LR_WRITER && ds[0]->kind != LR_ALIAS;
+    }
+  }
+  if (framed) elab_plan_leave(c);
+  return gone;
+}
 /* See call_plan.h. */
 int cplan_sg_accessor(Compiler *c, int id, int ci, const char *name, char *slot, size_t cap) {
   if (sg_accessor_shadowed(c, id, ci, name)) return CP_SG_NONE;
+  if (cplan_sg_accessor_gone_at(c, id, ci, name)) return CP_SG_NONE;
   if (name_is_plain_setter(name)) {
     if (!comp_sg_writer_reached(c, ci, name, slot, cap)) return CP_SG_NONE;
   }
@@ -8020,7 +8088,9 @@ int cplan_class_builtin_responds(Compiler *c, int ci, const char *qm) {
 }
 /* See call_plan.h. */
 int cplan_class_responds(Compiler *c, int ci, const char *qm, int id) {
-  if (!cplan_cmethod_later(c, id, ci, qm)) {
+  int abs = cplan_sg_cm_absent_at(c, id, ci, qm, 0);
+  if (abs == 2) return 0;
+  if (!abs && !cplan_cmethod_later(c, id, ci, qm)) {
     CplanPresence pr;
     cplan_table_presence(c, ci, CT_CMETHOD, qm, &pr);
     if (pr.table) return 1;
@@ -9425,6 +9495,9 @@ PresenceKind cplan_presence(Compiler *c, int id, int cls, unsigned side, const c
         return PR_CELLS;
     }
   }
+  if (ml.kind != ML_ENTRY && (side & CT_CMETHOD) && out->table && cls >= 0 && cls < c->nclasses &&
+      cplan_sg_cm_absent_at(c, id, cls, name, (side & CT_OWN) != 0))
+    return PR_ABSENT;
   if (ml.kind == ML_TABLE || ml.kind == ML_ENTRY) return PR_TABLE;
   if (ml.kind == ML_NONE && ml.why == MLW_RECORD) return PR_ABSENT;   /* (the record's none) */
   /* (an own-only ask where a body remove_method left lookup falling through to an ancestor) */
@@ -14105,7 +14178,7 @@ TyKind cplan_poly_operator_ret(Compiler *c, int id) {
    specialize_inherited_cls_new) rather than a method p's own body defines?
    The copy keeps the original's def node, which an ancestor of p holds: the
    original itself shares the node with the copies its subclasses get. */
-static int cmethod_is_inherited_copy(Compiler *c, int mi, int p) {
+int cplan_cmethod_is_inherited_copy(Compiler *c, int mi, int p) {
   for (int o = 1; o < c->nscopes; o++) {
     int oc = c->scopes[o].class_id;
     if (o != mi && c->scopes[o].is_cmethod && c->scopes[o].def_node == c->scopes[mi].def_node &&
@@ -14135,13 +14208,14 @@ int cplan_cls_own_sg_answers(Compiler *c, int call, int k, const char *name, int
   const char *rn = setter ? base : comp_resolve_cm_alias_at(c, k, name, NULL);
   if (!rn) rn = name;
   if (setter ? !comp_is_sg_writer(cls, base) : !comp_is_sg_reader(cls, rn)) return 0;
+  if (cplan_sg_accessor_gone_at(c, call, k, name)) return 0;
   char wn[260];
   /* (base is written for a setter only) */
   if (setter) snprintf(wn, sizeof wn, "%s=", base);
   for (int p = k, guard = 0; p >= 0 && guard < 256; p = c->classes[p].parent, guard++) {
     ClassInfo *pc = &c->classes[p];
     int pmi = call_target(c, call, p, name, CT_OWN | CT_CMETHOD, NULL);
-    if (pmi >= 0 && !cmethod_is_inherited_copy(c, pmi, p)) return 0;
+    if (pmi >= 0 && !cplan_cmethod_is_inherited_copy(c, pmi, p)) return 0;
     if ((setter ? comp_is_sg_writer(pc, base) : comp_is_sg_reader(pc, rn)) &&
         comp_sg_accessor_own(c, p, setter ? wn : rn)) return 1;
     if (p == pc->parent) break;
@@ -14513,16 +14587,44 @@ int cplan_emitted_targets(Compiler *c, int id, int *out, int cap) {
    A call with a literal block is not one: its builtin iteration arm types
    the result, and joining a class method's return made it poly, which that
    arm does not build, so an Array's `map { }` raised NoMethodError. */
+int cplan_boxed_sg_reaches(Compiler *c, int id, const char *name, int argc) {
+  if (!name || !cls_value_sg_accessor_named(c, name, argc)) return 0;
+  int an = 0;
+  const int *argv = call_args(c->nt, id, &an);
+  if (an != argc) return 0;
+  if (!cls_sg_args_ok(c->nt, name, an, argv)) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!comp_cv_arm_class(c, k) || !poly_cls_value_reaches(c, id, k)) continue;
+    if (cls_sg_accessor_first(c, id, k, name, argc)) return 1;
+  }
+  return 0;
+}
+
+int cplan_boxed_sg_reaches_any(Compiler *c, int id, const char *name) {
+  if (!name || !cls_value_sg_accessor_any(c, name)) return 0;
+  int an = 0;
+  const int *argv = call_args(c->nt, id, &an);
+  if (!cls_sg_args_ok(c->nt, name, an, argv)) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!comp_cv_arm_class(c, k) || !poly_cls_value_reaches(c, id, k)) continue;
+    if (cls_sg_accessor_owns(c, id, k, name)) return 1;
+  }
+  return 0;
+}
+
 int cplan_boxed_cmethod(Compiler *c, int id, const char *name) {
   int blk = nt_ref(c->nt, id, "block");
   if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode) return 0;
   int ncc = 0;
   comp_cmethod_candidates(c, name, &ncc);
-  if (!ncc) return 0;
+  int has_sg = cls_value_sg_accessor_any(c, name);
+  if (!ncc && !has_sg) return 0;
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv < 0 || (comp_ntype(c, recv) != TY_POLY && repr_as_ty(c, recv) != TY_POLY)) return 0;
   int n = 0;
   if (poly_recv_classes(c, id, &n)) return 0;
+  if (has_sg && cplan_boxed_sg_reaches_any(c, id, name)) return 1;
+  if (!ncc) return 0;
   int targets[CPT_MAX];
   n = cplan_targets(c, id, targets, CPT_MAX);
   if (n == CPT_UNKNOWN) return 1;
@@ -14571,6 +14673,7 @@ int cplan_cls_value_arm(Compiler *c, int id) {
     if (nt_str(nt, id, "vis_enforce") && !cplan_cmethod_visible(c, id, k, name)) continue;
     return 1;
   }
+  if (cplan_boxed_sg_reaches_any(c, id, name)) return 1;
   return 0;
 }
 
@@ -17649,7 +17752,7 @@ static int cpoly_cls_value_arms(Compiler *c, int id, const char *name, int argc,
     }
   }
   free(ccls); free(cmi); free(cexp);
-  return n;
+  return n + poly_cls_sg_cands(c, id, name, argc, A, NULL);
 }
 
 /* The pre-arms emit_poly_prearms0_blk writes: a builtin container or a
@@ -18337,7 +18440,10 @@ static int cpoly_cls_value_trial_class(Compiler *c, int id, int recv, const char
               : (comp_class_may_be_value(c, k) && !cls_fact_excludes_class_value(c, recv, k)) ||
                 (comp_ntype(c, recv) == TY_POLY && !is_builtin_reopen(c->classes[k].name) && !c->classes[k].is_singleton_of &&
                  poly_cls_value_reaches(c, id, k));
-  if (!reaches || cls_sg_accessor_first(c, id, k, name, argc) || cplan_cmethod_arm(c, id, k, name, NULL, NULL, NULL) >= 0)
+  int an = 0;
+  const int *argv = call_args(c->nt, id, &an);
+  if (!reaches || (an == argc && cls_sg_args_ok(c->nt, name, an, argv) && cls_sg_accessor_owns(c, id, k, name)) ||
+      cplan_cmethod_arm(c, id, k, name, NULL, NULL, NULL) >= 0)
     return 0;
   int framed = elab_plan_enter(c, id);
   *un = elab_class_unsettled(c, k, kinds, id, cplan_plain_ctx());
@@ -18391,9 +18497,10 @@ PolyPlan cplan_poly_cmeth(Compiler *c, int id) {
   const char *name = nt_str(c->nt, id, "name");
   if (!name) return cpoly_keep(c, cp);
   int argc = 0;
-  call_args(c->nt, id, &argc);
+  const int *argv = call_args(c->nt, id, &argc);
+  int sg_ok = cls_sg_args_ok(c->nt, name, argc, argv);
   for (int k = 0; k < c->nclasses; k++) {
-    if (cls_sg_accessor_first(c, id, k, name, argc)) continue;
+    if (sg_ok && cls_sg_accessor_owns(c, id, k, name)) continue;
     int pf = -1, vis = SP_VIS_PUBLIC;
     int mi = cplan_cmethod_arm(c, id, k, name, NULL, &pf, &vis);
     if (mi < 0 || vis != SP_VIS_PUBLIC) continue;

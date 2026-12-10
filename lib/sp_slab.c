@@ -875,6 +875,9 @@ void *sp_gc_alloc_born(size_t sz) {
    the finalizer test goes, and the zeroing is that many stores with no jump
    into them. Whatever sp_gc_alloc hands to the full form, this does too. */
 static SP_INLINE void *sp_gc_alloc_lean(size_t need, void (*scn)(void *), unsigned csize) {
+#ifdef SP_NO_SLAB
+  (void)csize; return sp_gc_alloc_full(need - sizeof(sp_gc_hdr), NULL, scn);
+#endif
   int cls = (int)(csize - 32) >> 4;
   if (SP_EXPECT(!SP_GC_CTR_GET(sp_gc_alloc_fast_ok), 0)) return sp_gc_alloc_full(need - sizeof(sp_gc_hdr), NULL, scn);
   if (SP_EXPECT(SP_GC_CTR_GET(sp_gc_bytes) > SP_GC_CTR_GET(sp_gc_threshold), 0)) return sp_gc_alloc_full(need - sizeof(sp_gc_hdr), NULL, scn);

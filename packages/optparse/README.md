@@ -24,13 +24,16 @@ with the reason:
 | `Completion.candidate` and its three callers | the table's `&method(:each)` as a block, called with a block | the table as an argument, iterated with `#each` | a Method given as such a block raises NoMethodError |
 | `RequiredArgument#parse`, `parse_in_order` | `&method(:raise)`, `{\|*exc\| raise(*exc)}` | `{ \|klass, word\| raise klass, word }` | a splatted `raise` raises TypeError |
 | `List#accept`, `make_switch` | `pattern.method(:convert).to_proc` | `->(*a) { pattern.convert(*a) }` | refused on a pattern of several classes |
+| `List#search`, `List#complete`, `List#get_candidates` | `__send__(id)` | a `case` dispatching `:short`, `:long`, `:atype` | dynamic `__send__` widens whole-program reachability and disables dead-code pruning |
+| `List#summarize`, `List#compsys`, internal `visit` callers | `*args` splats and central `visit(id, *args)` dispatch | explicit parameters, `&cb` forwarding, and direct `@stack.reverse_each` | avoids splat-dispatch bloat and stops unrelated helpers from pulling in `visit`'s other arms |
+| `make_switch`, `complete` | `(style \|\| default_style).new`, `not_style.new`, `exc.new` | `new_switch` and `if ambiguous ... else ...` on constant classes | `.new` on a runtime Class value disables whole-program dead-class pruning |
 | `visit` | `el.__send__(id, *args, &block)` | a `case` calling each method by name | the block did not arrive |
 | pager of `--help` | a branch under `if ... and false` with `Process.exec(..., in: f)` | removed | `exec` with options is refused, even dead |
 | pager of `--help` | `IO.popen(*args, &print)` | `Process.spawn` of the pager reading an `IO.pipe` | `IO.popen` with a write mode is not supported; through the splat it raised ArgumentError on a terminal with `PAGER` set |
 | `--version` | `--version=pkg` loads `optparse/version` | the package name is ignored | that file finds versions by constant names at run time |
 | `warn`, `abort` | `super("#{program_name}: #{mesg}")` | write the line to `$stderr`; `abort` then raises `SystemExit` | `super` did not reach `Kernel#warn` and `Kernel#abort` (NoMethodError) |
 | long switches in `parse_in_order` | `sw.parse(rest, argv)` | `sw.parse(rest ? rest : nil, argv)` | a nil `rest` crashed a switch with an optional value |
-| top of the file | nothing: CRuby loads did_you_mean before the program | `require 'did_you_mean'` | an invalid or ambiguous option names the switches it could have meant |
+| `additional_message` | nothing: CRuby loads did_you_mean before the program | `require 'did_you_mean'` inside `additional_message` | an invalid or ambiguous option names the switches it could have meant, without eagerly loading `did_you_mean` at top level |
 | end of the file | `ARGV.extend(OptionParser::Arguable)` | removed | `extend` on one object is refused |
 
 So `ARGV.options`, `ARGV.parse!` and `ARGV.getopts` are not available,

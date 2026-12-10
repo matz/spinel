@@ -1,0 +1,46 @@
+["*-completion-bash", "*-completion-zsh", "help", "version"]
+Proc
+true
+true
+true
+--- help ---
+Usage: app [options]
+    -v, --verbose                    Top verbose
+    -q, --quiet                      Quiet mode
+    -n, --name=NAME                  User name
+--- compsys ---
+#compdef app
+
+typeset -A opt_args
+local context state line
+
+_arguments -s -S \
+  "-v[Top verbose]" \
+  "--verbose[Top verbose]" \
+  "-q[Quiet mode]" \
+  "--quiet[Quiet mode]" \
+  "-n[User name]" \
+  "--name[User name]" \
+  '*:file:_files' && return 0
+--- candidate ---
+["--verbose", "--verbose"]
+["alice"]
+["-q"]
+--- list dispatch ---
+"verbose"
+"quiet"
+"verbose"
+"quiet"
+nil
+"verb"
+"qui"
+["quiet", "verbose"]
+["q", "v"]
+[:search_err, NoMethodError]
+[:search_err, NoMethodError]
+[:complete_err, NoMethodError]
+[:candidates_err, NoMethodError]
+--- environment ---
+"alice"
+--- pp ---
+true

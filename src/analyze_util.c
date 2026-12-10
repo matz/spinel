@@ -6824,6 +6824,12 @@ static int dm_names_scope(Compiler *c, int si, const char *m) {
 }
 int name_is_synth_method(Compiler *c, const char *m) {
   if (!m) return 0;
+  /* the compiler's spaced names below (`__noarg to_s`, `__bind x`, `__smiv
+     x=`, ...): no `def` can spell one, a define_method can, and the method
+     that call makes is the program's (dm_names_scope) */
+  if (strchr(m, ' '))
+    for (int si = an_scopes_named_first(c, m); si >= 0; si = an_scopes_named_next(c, m, si))
+      if (dm_names_scope(c, si, m)) return 0;
   if (comp_name_is_private_helper(c, m)) return 1;
   if (sp_streq(m, "__enum_to_a")) return 1;
   /* a class's copy of its initialize as a method, for its own calls of it

@@ -16194,6 +16194,8 @@ int nil_param_read(Compiler *c, int node) {
 void seed_unsupplied_nil_defaults(Compiler *c) {
   for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
+    /* (a dispatch no call reaches any more: its default reaches no arm) */
+    if (sc->case_forward_dead) continue;
     for (int i = 0; i < sc->nparams; i++) {
       if (sc->pdefault[i] < 0 || nt_kind(c->nt, sc->pdefault[i]) != NK_NilNode) continue;
       LocalVar *p = scope_local(sc, sc->pnames[i]);
@@ -18742,6 +18744,10 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
     int id = ids ? ids[k] : k;
     NodeKind ty_k = nt_kind(nt, id);
     if (ty_k == NK_NONE) continue;
+    /* (a call in a class dispatch every call of which was renamed to an
+       arm's target: that body no longer runs, so it types no parameter --
+       its `= nil` default would join nil into every arm's target) */
+    { Scope *cs = comp_scope_of(c, id); if (cs && cs->case_forward_dead) continue; }
     /* Rebind only widened inputs after backstops have boxed unbound params. */
     if (before && ty_k == NK_CallNode && !binding_inputs_changed(c, id, before)) continue;
     if (nt_is_super_kind(ty_k)) {

@@ -14,9 +14,9 @@
 # the kernel.
 #
 # Subset. Present: random_bytes/bytes, hex, base64, urlsafe_base64, uuid
-# (and its uuid_v4 alias), uuid_v7, alphanumeric (with `chars:`), and `random_number` for a
-# positive Integer bound. Not modelled: `random_number`'s Float forms (no argument,
-# a bound below 1, a Float or a Range), `base36` and `choose` -- all of which are
+# (and its uuid_v4 alias), uuid_v7, alphanumeric (with `chars:`), and
+# `random_number`/`rand` with an Integer or Float bound, a Range, or none (an
+# Integer bound below 1 is not modelled). Not modelled: `base36` and `choose` -- all of which are
 # renderings a program can write for itself over `random_bytes`, which the
 # absent ones here are not.
 #
@@ -187,7 +187,7 @@ module SecureRandom
   # while `alphanumeric(-1)` does not is the sort of asymmetry a port
   # invents by being tidier than the original. Measured, not assumed.
   # `chars:` draws from the given Array instead, each element by
-  # random_number (unbiased for any size), and nil for n is 16, as in
+  # random_int, random_number's Integer arm (unbiased for any size), and nil for n is 16, as in
   # CRuby; ActiveSupport's base58, base36 and base32 call it so. As in
   # CRuby, chars: nil and a String raise NoMethodError, and a Float n
   # draws floor(n) characters.
@@ -203,7 +203,7 @@ module SecureRandom
       i = 0
       while i < cnt
         # (values_at and join, as CRuby's choose: a String chars raises)
-        out << chars.values_at(SecureRandom.random_number(m)).join("")
+        out << chars.values_at(SecureRandom.random_int(m)).join("")
         i += 1
       end
       return out
@@ -222,6 +222,45 @@ module SecureRandom
     out
   end
 
+  # SecureRandom.random_number and rand, CRuby's Random::Formatter forms:
+  #
+  # * a positive Integer n: an Integer in 0...n (random_int below)
+  # * a Float f: a Float in 0.0...f, or in 0.0...1.0 for f <= 0
+  # * a Range: a value in it, an Integer for Integer ends, else a Float
+  # * no argument or nil: a Float in 0.0...1.0
+  # * anything else: ArgumentError
+  #
+  # The body is one `case` on the argument whose arms each forward it to
+  # one method: where a call's argument has a static class, the compiler
+  # binds that arm's method at the call (cplan_case_forward), so
+  # `random_number(10**6)` is an Integer and a program that passes no Float
+  # links no Float code. Only a call whose argument is known at run time
+  # alone takes this case and its boxed answer.
+  #
+  # An Integer bound below 1, where CRuby answers a Float in 0.0...1.0, is
+  # not modelled: the Integer arm answers only Integers (NotImplementedError).
+  def self.random_number(n = nil)
+    case n
+    when Integer then SecureRandom.random_int(n)
+    when Float then SecureRandom.random_float_below(n)
+    when Range then SecureRandom.random_in_range(n)
+    when nil then SecureRandom.random_unit(n)
+    else raise ArgumentError, "invalid argument - #{n}"
+    end
+  end
+
+  # rand is random_number under its Random::Formatter name, written as the
+  # same dispatch so its calls bind statically too
+  def self.rand(n = nil)
+    case n
+    when Integer then SecureRandom.random_int(n)
+    when Float then SecureRandom.random_float_below(n)
+    when Range then SecureRandom.random_in_range(n)
+    when nil then SecureRandom.random_unit(n)
+    else raise ArgumentError, "invalid argument - #{n}"
+    end
+  end
+
   # A uniform Integer in 0...n, for a positive Integer n (a one-time code:
   # `random_number(10**6)`). UNBIASED, which `bytes % n` alone is not: the
   # draw takes just enough bytes for n - 1, masks the top byte down to its
@@ -232,11 +271,8 @@ module SecureRandom
   # Integer on a 32-bit target too; a Bignum bound is served under
   # --int-overflow=promote, as any Bignum arithmetic is, and raises
   # RangeError under raise.
-  # CRuby's Float forms (no argument, 0 or a negative bound, a Float, a
-  # Range) are not modelled; a bound below 1 raises NotImplementedError
-  # rather than answer an Integer where CRuby answers a Float.
-  def self.random_number(n)
-    raise NotImplementedError, "SecureRandom.random_number answers a Float for a bound below 1, which is not modelled" if n < 1
+  def self.random_int(n)
+    raise NotImplementedError, "SecureRandom.random_number answers a Float for an Integer bound below 1, which is not modelled" if n < 1
     bits = (n - 1).bit_length
     size = (bits + 7) / 8
     top_mask = (1 << (bits - 8 * (size - 1))) - 1
@@ -258,11 +294,48 @@ module SecureRandom
     end
   end
 
-  # Random::Formatter's other names: rand is random_number (an Integer bound;
-  # the Float forms are not modelled, as for random_number), gen_random is
-  # random_bytes
-  def self.rand(n = 0)
-    random_number(n)
+  # A uniform Float in 0.0...1.0 with all 53 bits of the mantissa random,
+  # built as CRuby's genrand_res53 builds it from 27 and 26 random bits, so
+  # no Integer wider than 27 bits is formed (a 32-bit target included).
+  def self.random_float
+    bytes = SecureRandom.random_bytes(7)
+    a = (bytes.getbyte(0) << 19) | (bytes.getbyte(1) << 11) | (bytes.getbyte(2) << 3) | (bytes.getbyte(3) >> 5)
+    b = ((bytes.getbyte(3) & 0x1f) << 21) | (bytes.getbyte(4) << 13) | (bytes.getbyte(5) << 5) | (bytes.getbyte(6) >> 3)
+    (a * 67108864.0 + b) * (1.0 / 9007199254740992.0)
+  end
+
+  # random_number(nil) and random_number(): a Float in 0.0...1.0
+  def self.random_unit(_n = nil)
+    SecureRandom.random_float
+  end
+
+  # random_number(f) for a Float f: a Float in 0.0...f, or in 0.0...1.0
+  # when f is not positive
+  def self.random_float_below(f)
+    f > 0.0 ? SecureRandom.random_float * f : SecureRandom.random_float
+  end
+
+  # random_number over a Range, as CRuby's rand_range: Integer ends give an
+  # Integer (the end excluded or not), other numeric ends a Float between
+  # them, and an empty Range a Float in 0.0...1.0. (Both kinds of Range
+  # take this one arm, so its answer is boxed.)
+  def self.random_in_range(range)
+    first = range.begin
+    last = range.end
+    if first.is_a?(Integer) && last.is_a?(Integer)
+      span = last - first
+      span += 1 unless range.exclude_end?
+      # (an empty Range answers a Float in 0.0...1.0, as CRuby's does)
+      return SecureRandom.random_float if span <= 0
+      return first + SecureRandom.random_int(span)
+    end
+    if first.is_a?(Numeric) && last.is_a?(Numeric)
+      lo = first.to_f
+      hi = last.to_f
+      return SecureRandom.random_float if hi < lo || (range.exclude_end? && hi == lo)
+      return lo + SecureRandom.random_float * (hi - lo)
+    end
+    raise ArgumentError, "invalid argument - #{range}"
   end
 
   def self.gen_random(n)

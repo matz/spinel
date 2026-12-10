@@ -725,6 +725,10 @@ typedef struct {
   char **pnames;    /* parameter names, in order (requireds then optionals) */
   int *pdefault;    /* per-param default-value node id, or -1 if required */
   int nparams;
+  int case_forward_dead; /* a static class dispatch every call of which
+                         an_case_forward_calls renamed to an arm's target: its
+                         body no longer runs, so its calls bind no parameter
+                         and its `= nil` default seeds nothing */
   int pcap;         /* allocated length of pnames and pdefault (scope_reserve_param grows it) */
   int nrequired;    /* index past the LAST required param, not a count:
                        scope_add_param sets it to nparams on every required

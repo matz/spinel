@@ -8843,6 +8843,127 @@ int cplan_object_include_method(Compiler *c, const char *name) {
 int cplan_removed_at(Compiler *c, int id, int cls, unsigned side, const char *name) {
   return ct_removed_at(c, id, cls, name, side);
 }
+/* ---- static dispatch through a class case (proof of concept) ----------------
+   A class method whose whole body is
+
+     case <its first parameter>
+     when Integer then target_a(<its parameters>)
+     when Float   then target_b(<its parameters>)
+     when nil     then target_c(<its parameters>)
+     ...
+     end
+
+   is a dispatch on the class of that argument. Where a call's argument has a
+   settled static type whose class one `when` is the first to match, the
+   case's answer at that call is decided before the program runs: the call is
+   renamed to that arm's target (an_case_forward_calls, after the fixpoint,
+   which then runs again), so its value is the target's type and the other arms'
+   types do not join into it. SecureRandom.random_number(10) is then an
+   Integer, not the boxed union of every form random_number answers, and a
+   program that never passes a Float links no Float arm.
+
+   Nothing else changes meaning: an argument whose type is poly, unknown or
+   not a class the case names, a `when` that is not a class constant or nil,
+   an arm that is not one forwarding call, a target that cannot take the
+   call's arguments -- each leaves the call on the method as written. */
+static const char *ccf_class_of(TyKind t) {
+  switch (t) {
+  case TY_INT: return "Integer";
+  case TY_FLOAT: return "Float";
+  case TY_NIL: return "NilClass";
+  case TY_STRING: return "String";
+  case TY_SYMBOL: return "Symbol";
+  case TY_RANGE: case TY_FLOAT_RANGE: case TY_STR_RANGE: return "Range";
+  default: return NULL;
+  }
+}
+/* Does `when K` match a value of builtin class `cls` (K is cls or an ancestor)? */
+static int ccf_matches(const char *cls, const char *k) {
+  static const char *const anc[][6] = {
+    { "Integer", "Numeric", "Comparable", "Object", "Kernel", "BasicObject" },
+    { "Float", "Numeric", "Comparable", "Object", "Kernel", "BasicObject" },
+    { "NilClass", "Object", "Kernel", "BasicObject", NULL, NULL },
+    { "String", "Comparable", "Object", "Kernel", "BasicObject", NULL },
+    { "Symbol", "Comparable", "Object", "Kernel", "BasicObject", NULL },
+    { "Range", "Enumerable", "Object", "Kernel", "BasicObject", NULL },
+  };
+  for (size_t i = 0; i < sizeof anc / sizeof anc[0]; i++) {
+    if (!sp_streq(anc[i][0], cls)) continue;
+    for (int j = 0; j < 6 && anc[i][j]; j++)
+      if (sp_streq(anc[i][j], k)) return 1;
+    return 0;
+  }
+  return 0;
+}
+/* Is `call` one call forwarding s's parameters, in order, to a class method
+   of the same receiver? Its target, or -1. */
+static int ccf_forward_target(Compiler *c, const Scope *s, int call) {
+  const NodeTable *nt = c->nt;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") >= 0) return -1;
+  int recv = nt_ref(nt, call, "receiver");
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode &&
+      !(nt_kind(nt, recv) == NK_ConstantReadNode && s->class_id >= 0 &&
+        sp_streq(nt_str(nt, recv, "name"), c->classes[s->class_id].name)))
+    return -1;
+  int an = nt_ref(nt, call, "arguments"), n = 0;
+  const int *args = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
+  if (n != s->nparams) return -1;
+  for (int i = 0; i < n; i++)
+    if (nt_kind(nt, args[i]) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, args[i], "name"), s->pnames[i])) return -1;
+  CallPlan p = cplan_user(c, call);
+  if (p.dispatch != CP_DIRECT || p.mi < 0 || !c->scopes[p.mi].is_cmethod) return -1;
+  return p.mi;
+}
+static int g_ccf_depth;
+/* See call_plan.h. */
+int cplan_case_forward(Compiler *c, int id, int mi) {
+  const NodeTable *nt = c->nt;
+  const Scope *s = &c->scopes[mi];
+  if (g_ccf_depth || !s->is_cmethod || s->def_node < 0 || s->nparams < 1 || s->rest_idx >= 0 || s->kwrest_idx >= 0 ||
+      nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0)
+    return mi;
+  int body = nt_ref(nt, s->def_node, "body"), nb = 0;
+  const int *stmts = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &nb) : NULL;
+  if (nb != 1 || nt_kind(nt, stmts[0]) != NK_CaseNode) return mi;
+  int cs = stmts[0], pred = nt_ref(nt, cs, "predicate");
+  if (pred < 0 || nt_kind(nt, pred) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, pred, "name"), s->pnames[0])) return mi;
+  /* the call's first argument, or the parameter's default where it passes none */
+  int an = nt_ref(nt, id, "arguments"), n = 0;
+  const int *args = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
+  if (n > s->nparams || n < s->nrequired) return mi;
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, args[i]);
+    if (k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode) return mi;
+  }
+  const char *cls;
+  if (n > 0) cls = ccf_class_of(comp_ntype(c, args[0]));
+  else cls = s->pdefault[0] >= 0 && nt_kind(nt, s->pdefault[0]) == NK_NilNode ? "NilClass" : NULL;
+  if (!cls) return mi;
+  int nw = 0;
+  const int *whens = nt_arr(nt, cs, "conditions", &nw);
+  for (int w = 0; w < nw; w++) {
+    int nc = 0, hit = 0;
+    const int *conds = nt_arr(nt, whens[w], "conditions", &nc);
+    for (int i = 0; i < nc; i++) {
+      NodeKind k = nt_kind(nt, conds[i]);
+      if (k == NK_NilNode) hit |= sp_streq(cls, "NilClass");
+      else if (k == NK_ConstantReadNode) hit |= ccf_matches(cls, nt_str(nt, conds[i], "name"));
+      else return mi;   /* a `when` decided only at run time: the case runs */
+    }
+    if (!hit) continue;
+    int st = nt_ref(nt, whens[w], "statements"), ns = 0;
+    const int *arm = st >= 0 ? nt_arr(nt, st, "body", &ns) : NULL;
+    if (ns != 1) return mi;
+    g_ccf_depth++;
+    int t = ccf_forward_target(c, s, arm[0]);
+    g_ccf_depth--;
+    if (t < 0 || t == mi) return mi;
+    const Scope *ts = &c->scopes[t];
+    if (ts->rest_idx >= 0 || ts->kwrest_idx >= 0 || n > ts->nparams || n < ts->nrequired) return mi;
+    return t;
+  }
+  return mi;
+}
 int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *out) {
   MethodLookup own = { .def_class = -1 }, *ml = out ? out : &own;
   int dc0 = ml->def_class, mi = -1, pin, r;

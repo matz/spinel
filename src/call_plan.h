@@ -311,6 +311,10 @@ int cplan_arm_fn(Compiler *c, int t);
 CallPlan cplan_send_arm(Compiler *c, int id);
 CallPlan cplan_exception_render(Compiler *c, int id, int ci);
 CallPlan cplan_user(Compiler *c, int id);
+/* The class method a call `id` of class method mi is a static dispatch to,
+   through mi's body being one `case` on its first parameter whose arms each
+   forward the parameters to one class method (call_plan.c), or mi. */
+int cplan_case_forward(Compiler *c, int id, int mi);
 /* The program's def a builtin's wrapper, method mi, stands for in place of
    the builtin where its Method is made (a reopen's def of the name), -1
    where it stands for the builtin, -2 where the record cannot tell */

@@ -55805,6 +55805,38 @@ static void an_finalize_slots_pre_seal(Compiler *c) {
   }
 }
 
+/* Each call of a class method whose body is a static class dispatch, on an
+   argument whose settled type picks one arm, renamed to that arm's target
+   (cplan_case_forward). A dispatch no call names afterwards is dead
+   (Scope.case_forward_dead). 1 when a call was renamed. */
+static int an_case_forward_calls(Compiler *c) {
+  NodeTable *nt = c->nt;
+  int changed = 0, n = nt->count;
+  for (int id = 0; id < n; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    Scope *sc = comp_scope_of(c, id);
+    if (sc && !sc->reachable) continue;
+    CallPlan p = cplan_user(c, id);
+    if (p.dispatch != CP_DIRECT || p.mi < 0) continue;
+    int t = cplan_case_forward(c, id, p.mi);
+    if (t == p.mi) continue;
+    nt_node_set_str(nt, id, "name", c->scopes[t].name);
+    c->scopes[p.mi].case_forward_dead = 1;   /* (until a call below still names it) */
+    changed = 1;
+  }
+  if (!changed) return 0;
+  /* (a call the rename left -- an argument no arm decides -- keeps the
+     dispatch alive; by name, so another method of its name keeps it too) */
+  for (int id = 0; id < n; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    for (int s = 0; nm && s < c->nscopes; s++)
+      if (c->scopes[s].case_forward_dead && sp_streq(c->scopes[s].name, nm)) c->scopes[s].case_forward_dead = 0;
+  }
+  comp_touch_global();
+  return 1;
+}
+
 void analyze_program(Compiler *c) {
   c->parsed_nodes = c->nt->count;
   /* Lower `&:name` -> `{ |_spx| _spx.name }` and `def m(...)` with bare
@@ -55837,6 +55869,8 @@ void analyze_program(Compiler *c) {
   /* (`n.x ||= v` on a receiver that settled nil) */
   int nil_cow = desugar_call_op_write(c, 1);
   nil_cow |= desugar_call_or_write_reopen(c, 1);
+  /* (a call whose settled argument decides a class case's arm: cplan_case_forward) */
+  nil_cow |= an_case_forward_calls(c);
   if (nil_cow) AN_STEP_V("an_phase_infer_fixpoint", an_phase_infer_fixpoint(c));
   refuse_self_singleton_calls(c);   /* (on the settled receiver types, #11157) */
   refuse_bigint_values(c);   /* --no-bigint, on the settled types */

@@ -14353,9 +14353,9 @@ int desugar_gets_sets_lastline(Compiler *c) {
 
 /* $_ is a method frame's own, as CRuby keeps it in the frame: a method's
    gets sets its $_ and not its caller's, and a method starts with none.
-   $_ is one global here, so a method that reads or writes it saves its
-   caller's, starts at nil, and puts the caller's back as it leaves, by an
-   exception too:
+   $_ is one global here, so a method that reads or writes it (by name, or
+   by a ~ on a Regexp) saves its caller's, starts at nil, and puts the
+   caller's back as it leaves, by an exception too:
      def m; __ll = $_; $_ = nil; begin <body> ensure $_ = __ll end; end
    The def is marked (lastline_frame), so it is wrapped once. */
 static int ll_names_lastline(const NodeTable *nt, int g) {
@@ -14370,21 +14370,32 @@ static Scope *ll_method_frame(Compiler *c, int node) {
 int desugar_lastline_frame_local(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count, nd = 0, cap = 0, *defs = NULL;
+  /* the nodes that read or write $_: by name, or a ~ on a Regexp */
+  int nr = 0, rcap = 0, *reads = NULL;
   static const NodeKind kinds[] = { NK_GlobalVariableReadNode, NK_GlobalVariableWriteNode };
   for (int ki = 0; ki < 2; ki++) {
     int ng = 0; const int *gs = nt_nodes_of_kind(nt, kinds[ki], &ng);
-    for (int i = 0; i < ng; i++) {
-      int g = gs[i];
-      if (g >= n0 || !ll_names_lastline(nt, g)) continue;
-      Scope *fr = ll_method_frame(c, g);
-      if (!fr || !fr->reachable || nt_int(nt, fr->def_node, "lastline_frame", 0)) continue;
-      int seen = 0;
-      for (int k = 0; k < nd && !seen; k++) seen = defs[k] == fr->def_node;
-      if (seen) continue;
-      if (nd == cap) { cap = cap ? cap * 2 : 8; defs = sp_xrealloc(defs, sizeof(int) * (size_t)cap); }
-      defs[nd++] = fr->def_node;
-    }
+    for (int i = 0; i < ng; i++)
+      if (gs[i] < n0 && ll_names_lastline(nt, gs[i])) {
+        if (nr == rcap) { rcap = rcap ? rcap * 2 : 8; reads = sp_xrealloc(reads, sizeof(int) * (size_t)rcap); }
+        reads[nr++] = gs[i];
+      }
   }
+  for (int id = an_calls_named_first(c, "~"); id >= 0; id = an_calls_named_next(id))
+    if (id < n0 && tilde_reads_lastline(c, id)) {
+      if (nr == rcap) { rcap = rcap ? rcap * 2 : 8; reads = sp_xrealloc(reads, sizeof(int) * (size_t)rcap); }
+      reads[nr++] = id;
+    }
+  for (int i = 0; i < nr; i++) {
+    Scope *fr = ll_method_frame(c, reads[i]);
+    if (!fr || !fr->reachable || nt_int(nt, fr->def_node, "lastline_frame", 0)) continue;
+    int seen = 0;
+    for (int k = 0; k < nd && !seen; k++) seen = defs[k] == fr->def_node;
+    if (seen) continue;
+    if (nd == cap) { cap = cap ? cap * 2 : 8; defs = sp_xrealloc(defs, sizeof(int) * (size_t)cap); }
+    defs[nd++] = fr->def_node;
+  }
+  free(reads);
   for (int k = 0; k < nd; k++) {
     int d = defs[k], body = nt_ref(nt, d, "body");
     if (body < 0) continue;

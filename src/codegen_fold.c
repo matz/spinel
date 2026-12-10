@@ -14474,6 +14474,17 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
         dpl = &dpc;
         if (g_plan_check) cplan_served("dispatch");
       }
+      /* ...and where no plan delegates to it (the call is pinned to a version
+         entry's else arm, the builtin whose answer the condition reads through
+         the class's own method: Kernel's `===` through `==`), the base method is
+         the class's own, as the arms below find it; with none the dispatch is
+         typed void, its int temp discarded into, while the condition reads a
+         boxed value */
+      else if (mi < 0) {
+        MethodLookup bl = { .def_class = -1 };
+        mi = call_target(c, g_nd_call_id, cid, name, 0, &bl);
+        if (mi >= 0 && bl.def_class >= 0) defcls = bl.def_class;
+      }
     }
   }
   Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;

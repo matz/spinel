@@ -646,6 +646,18 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_method_of_to_proc_called.rb [promote] rc=1
 spinel: test/reject/class_macro_after_a_method_of_to_proc_called.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_program_require_that_defines.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_program_require_that_defines.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_program_require_that_defines.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_program_require_that_defines.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_require_of_a_symbol_on_kernel.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_require_of_a_symbol_on_kernel.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_require_of_a_symbol_on_kernel.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_require_of_a_symbol_on_kernel.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_stored_define_singleton_method.rb [default] rc=1
 spinel: test/reject/class_macro_after_a_stored_define_singleton_method.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written

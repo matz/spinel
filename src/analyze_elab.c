@@ -7054,11 +7054,55 @@ static int lr_own_file_load(Compiler *c, int n) {
 }
 /* ...how lr_call_defines takes call n: 1 Marshal.load (lr_marshal_load),
    2 a load or require that reaches no Kernel method (lr_private_file_load,
-   lr_own_file_load), or a mixin given a literal (lr_mixin_of_literal), 0 as
-   its name says */
+   lr_own_file_load) or gives it a Symbol (lr_file_load_of_symbol), or a
+   mixin given a literal (lr_mixin_of_literal), 0 as its name says */
 static int lr_mixin_of_literal(const NodeTable *nt, int n);
+static int lr_file_load_of_symbol(Compiler *c, int n);
 static int lr_call_plain(Compiler *c, int n) {
-  return lr_marshal_load(c, n) ? 1 : lr_private_file_load(c, n) || lr_own_file_load(c, n) || lr_mixin_of_literal(c->nt, n) ? 2 : 0;
+  return lr_marshal_load(c, n) ? 1 :
+         lr_private_file_load(c, n) || lr_own_file_load(c, n) || lr_file_load_of_symbol(c, n) || lr_mixin_of_literal(c->nt, n) ? 2 : 0;
+}
+/* May a Symbol answer `name`: does the program make a method of it where a
+   Symbol finds one (at the top level, in a module, in Symbol or a builtin
+   class, in a block, which may run under any self), or in another way than
+   by a def or an alias? A class of the program's is not above Symbol. */
+static int lr_symbol_may_answer(Compiler *c, const char *name) {
+  const NodeTable *nt = c->nt;
+  LoadRecord *r = c->lrec;
+  if (r->names_any) return 1;
+  if (!lr_defines(r, name)) return 0;
+  int nn = 0, nd = 0, nl = 0;
+  lr_name_range(r->names, r->nnames, sizeof *r->names, name, &nn);
+  const LrSite *d = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, name, &nd);
+  const LrSite *al = lr_name_range(r->als, r->nals, sizeof *r->als, name, &nl);
+  if (nd + nl < nn) return 1;
+  const int *par = comp_parent_map(c);
+  for (int i = 0; i < nd + nl; i++) {
+    int p = par[i < nd ? d[i].node : al[i - nd].node];
+    while (p >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, p)) && nt_kind(nt, p) != NK_BlockNode && nt_kind(nt, p) != NK_LambdaNode) p = par[p];
+    if (p < 0 || nt_kind(nt, p) != NK_ClassNode) return 1;
+    int cp = nt_ref(nt, p, "constant_path"), ref = cp >= 0 ? const_node_class_ref(c, cp) : CLASS_REF_NONE;
+    if (!CLASS_REF_IS_PROG(ref) || c->classes[ref].core_slot >= 0) return 1;
+  }
+  return 0;
+}
+/* Is call n a load or require of one Symbol literal on a receiver other
+   than self or a constant (`params.require(:todo)`)? Kernel's are private,
+   so the call runs a program's method of the name, or the method_missing
+   that answers it. Where it does reach Kernel's (the receiver is Kernel, or
+   they were made public) that raises TypeError and loads nothing, as a
+   Symbol is no path: not where the program may give Symbol a to_path or a
+   to_str, or a method_missing that answers them. (One it gives Symbol under
+   a computed name, beside such a call that reaches Kernel's, is not seen.) */
+static int lr_file_load_of_symbol(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, n, "name");
+  int ac = 0, rv = nt_ref(nt, n, "receiver");
+  if (!nm || !(is_load_name(nm) || is_require_name(nm)) || rv < 0) return 0;
+  if (nt_kind(nt, rv) == NK_SelfNode || nt_is_const_ref_kind(nt_kind(nt, rv))) return 0;
+  const int *av = nt_call_args(nt, n, &ac);
+  if (!av || ac != 1 || nt_kind(nt, av[0]) != NK_SymbolNode) return 0;
+  return !lr_symbol_may_answer(c, "to_path") && !lr_symbol_may_answer(c, "to_str") && !lr_symbol_may_answer(c, "method_missing");
 }
 /* Is call n include, prepend or extend given literals alone
    (`@plurals.prepend([rule, replacement])`)? Module#include, #prepend and

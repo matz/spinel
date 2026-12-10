@@ -5364,6 +5364,11 @@ sp_RbVal sp_poly_set_poly(sp_RbVal v, sp_RbVal key, sp_RbVal val) {
      #to_int, and anything else is the TypeError the static path raises rather
      than a write to drop on the floor (#3926). */
   if (sp_poly_is_array_kind(v.cls_id)) {
+    /* a Range index, held boxed: the splice over its span */
+    if (key.tag == SP_TAG_OBJ && key.cls_id == SP_BUILTIN_RANGE) {
+      (void)sp_poly_splice_range(v, *(sp_Range *)key.v.p, val);
+      return val;
+    }
     if (key.tag == SP_TAG_FLT) sp_float_arg_check(key.v.f);
     if (key.tag == SP_TAG_FLT) key = sp_box_int((sp_int)key.v.f);
     else if (key.tag != SP_TAG_INT)

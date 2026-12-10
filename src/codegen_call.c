@@ -21183,9 +21183,51 @@ TyKind emit_splice_to_ary_src(Compiler *c, int id, int rhs_node, TyKind rhs_ty,
    matching element type (mismatch -> clean reject); a poly receiver accepts any
    RHS and fills nil gaps. An object RHS with to_ary splices the coerced array
    while the object stays the expression value (CRuby rb_ary_to_ary). */
+/* The index operands of a splice that run code, ahead of a value that
+   does: Ruby runs the receiver, the index and then the value, and the
+   splice builds the value before its bounds (emit_splice_bounds). Each is
+   run into a temp right after the receiver's binding and bound to it, so
+   the bounds read the temp. */
+static int g_splice_hold;   /* the splice's index runs ahead of its value */
+static void splice_hold_index(Compiler *c, int node, Buf *b) {
+  if (node < 0 || arg_ran_first(node, 0) || !subtree_has_side_effect(c, node)) return;
+  TyKind t = repr_of(c, node).as_ty;
+  if (ty_is_nil_void_or_unknown(t)) return;
+  int tr = ++g_tmp;
+  if (oint_kind(t) && node_is_oint(c, node)) {
+    buf_printf(b, "%s _t%d = ", oint_ctype(t), tr); emit_oint_expr(c, node, t, b); buf_puts(b, "; ");
+    view_bind_temp_o(node, tr);
+    return;
+  }
+  emit_ctype(c, t, b); buf_printf(b, " _t%d = ", tr); emit_expr(c, node, b); buf_puts(b, "; ");
+  emit_gc_root_tmp(c, t, tr, b); buf_puts(b, " ");
+  view_bind_temp(node, tr);
+}
+static void splice_hold_indices(Compiler *c, int start_node, int len_node, int range_node, Buf *b) {
+  if (!g_splice_hold) return;
+  g_splice_hold = 0;
+  splice_hold_index(c, range_node, b);
+  splice_hold_index(c, start_node, b);
+  splice_hold_index(c, len_node, b);
+}
+static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
+                                int start_node, int len_node, int range_node,
+                                int rhs_node, Buf *b);
 void emit_array_splice(Compiler *c, int id, int recv, TyKind rt,
                        int start_node, int len_node, int range_node,
                        int rhs_node, Buf *b) {
+  int sv = g_n_argov, held = g_splice_hold;
+  g_splice_hold = subtree_has_side_effect(c, rhs_node) && !arg_ran_first(rhs_node, 0) &&
+                  ((range_node >= 0 && subtree_has_side_effect(c, range_node)) ||
+                   (start_node >= 0 && subtree_has_side_effect(c, start_node)) ||
+                   (len_node >= 0 && subtree_has_side_effect(c, len_node)));
+  emit_array_splice_1(c, id, recv, rt, start_node, len_node, range_node, rhs_node, b);
+  g_splice_hold = held;
+  view_unbind(sv);
+}
+static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
+                                int start_node, int len_node, int range_node,
+                                int rhs_node, Buf *b) {
   Repr rhsr = repr_of(c, rhs_node);
   TyKind rhs_ty = rhsr.as_ty;
   int rhs_is_arr = ty_is_array(rhs_ty);
@@ -21206,6 +21248,7 @@ void emit_array_splice(Compiler *c, int id, int recv, TyKind rt,
   if (rt == TY_POLY_ARRAY) {
     buf_printf(b, "({ sp_PolyArray *_t%d = ", ta); emit_expr(c, recv, b); buf_puts(b, "; ");
     emit_index_recv_root(c, rt, id, recv, splice_ops, 4, ta, 1, b);
+    splice_hold_indices(c, start_node, len_node, range_node, b);
     if (tam >= 0) {
       /* object RHS with to_ary: splice the coercion, yield the object */
       Buf call; memset(&call, 0, sizeof call);
@@ -21249,6 +21292,7 @@ void emit_array_splice(Compiler *c, int id, int recv, TyKind rt,
   int voint = 0;     /* the value is the oint _t<ts>, answered as the consumer takes it */
   buf_printf(b, "({ sp_%sArray *_t%d = ", k, ta); emit_expr(c, recv, b); buf_puts(b, "; ");
   emit_index_recv_root(c, rt, id, recv, splice_ops, 4, ta, 1, b);
+  splice_hold_indices(c, start_node, len_node, range_node, b);
   buf_printf(b, "%s_src%d; sp_int _srcn%d; ", srcty, ta, ta);
 
   if (rhs_empty) {

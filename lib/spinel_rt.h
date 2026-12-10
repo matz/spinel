@@ -10564,6 +10564,10 @@ static SP_UNUSED sp_RbVal sp_poly_aset_back(sp_RbVal v, sp_RbVal key, sp_RbVal v
   if (key.tag == SP_TAG_INT && v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id))
     return sp_poly_arr_widen_and_set(v, key.v.i, val);
   if (sp_rbval_is_string(v)) return sp_poly_str_aset_key(v, key, val);
+  /* a Range index, held boxed: the splice over its span, as a typed one
+     makes it (the receiver it answers is the one the splice widened to) */
+  if (key.tag == SP_TAG_OBJ && key.cls_id == SP_BUILTIN_RANGE && v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id))
+    return sp_poly_splice_range(v, *(sp_Range *)key.v.p, val);
   sp_poly_set_poly(v, key, val);
   return v;
 }

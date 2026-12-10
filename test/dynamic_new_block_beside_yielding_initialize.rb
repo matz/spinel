@@ -47,5 +47,13 @@ Validators.validates(:presence) { "blk" }
 puts Command.new.new(1)
 pt = Point.new(1) { |o| o.x = 2 }
 p pt.x
-types = [Point, Array]
+class Wrapped
+  def initialize(x) = (@x = x; yield self)
+  def self.new(x, &pr) = "custom #{x} #{pr ? pr.call : "-"}"
+end
+types = [Point, Array, Wrapped]
 p types.first.name
+kinds = { point: Point, wrapped: Wrapped }
+blk = proc { "pr" }
+pick = ->(k) { kinds[k] }
+p pick.(:wrapped).new(4, &blk)                # (the class's own self.new takes the block)

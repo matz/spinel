@@ -14977,8 +14977,14 @@ static int ctor_block_by_proc(Compiler *c, int id, int ci) {
 }
 
 int ctor_block_arm_refused(Compiler *c, int id, int ci) {
-  if (nt_ref(c->nt, id, "block") < 0 || ctor_block_spliceable(c, id)) return 0;
+  int blk = nt_ref(c->nt, id, "block");
+  if (blk < 0 || ctor_block_spliceable(c, id)) return 0;
+  /* (`&nil` passes no block, as ctor_block_inline_entry reads it) */
+  if (nt_kind(c->nt, blk) == NK_BlockArgumentNode && nt_ref(c->nt, blk, "expression") >= 0 &&
+      nt_kind(c->nt, nt_ref(c->nt, blk, "expression")) == NK_NilNode) return 0;
   if (comp_class_is_module(c, &c->classes[ci])) return 0;
+  /* (a class whose own `self.new` the call reaches takes the block there: its arm is the user dispatch's) */
+  if (cplan_user_new(c, id, ci) >= 0) return 0;
   int im = cplan_new_arm_initialize(c, id, ci);
   return im >= 0 && c->scopes[im].yields && !ctor_block_by_proc(c, id, ci);
 }

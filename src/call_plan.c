@@ -8914,12 +8914,11 @@ static int ccf_forward_target(Compiler *c, const Scope *s, int call) {
   if (p.dispatch != CP_DIRECT || p.mi < 0 || !c->scopes[p.mi].is_cmethod) return -1;
   return p.mi;
 }
-static int g_ccf_depth;
 /* See call_plan.h. */
 int cplan_case_forward(Compiler *c, int id, int mi) {
   const NodeTable *nt = c->nt;
   const Scope *s = &c->scopes[mi];
-  if (g_ccf_depth || !s->is_cmethod || s->def_node < 0 || s->nparams < 1 || s->rest_idx >= 0 || s->kwrest_idx >= 0 ||
+  if (!s->is_cmethod || s->def_node < 0 || s->nparams < 1 || s->rest_idx >= 0 || s->kwrest_idx >= 0 ||
       nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0)
     return mi;
   int body = nt_ref(nt, s->def_node, "body"), nb = 0;
@@ -8954,9 +8953,7 @@ int cplan_case_forward(Compiler *c, int id, int mi) {
     int st = nt_ref(nt, whens[w], "statements"), ns = 0;
     const int *arm = st >= 0 ? nt_arr(nt, st, "body", &ns) : NULL;
     if (ns != 1) return mi;
-    g_ccf_depth++;
     int t = ccf_forward_target(c, s, arm[0]);
-    g_ccf_depth--;
     if (t < 0 || t == mi) return mi;
     const Scope *ts = &c->scopes[t];
     if (ts->rest_idx >= 0 || ts->kwrest_idx >= 0 || n > ts->nparams || n < ts->nrequired) return mi;

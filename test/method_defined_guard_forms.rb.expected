@@ -28,3 +28,4 @@ nil
 :removed_own
 [:sees_base, :removed_own]
 [[:ok, :ok, :ok, :ok, :ok], [:ok, :ok, :ok]]
+[[:ok, :ok, :ok], [:ok, :ok, :ok]]

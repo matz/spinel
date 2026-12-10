@@ -285,3 +285,25 @@ while li < 2
   li += 1
 end
 p $loop_log
+
+# Negated guard must not fold when a pending lambda reopens TrueClass#!
+$bang_log = []
+change_bang = -> { class TrueClass; def !; true; end; end }
+class BangProbeBefore
+  def m; end
+  if !method_defined?(:m)
+    $bang_log << :changed
+  else
+    $bang_log << :builtin
+  end
+end
+change_bang.call
+class BangProbeAfter
+  def m; end
+  if !method_defined?(:m)
+    $bang_log << :changed
+  else
+    $bang_log << :builtin
+  end
+end
+p $bang_log

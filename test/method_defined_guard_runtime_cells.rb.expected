@@ -28,3 +28,4 @@ true
 [true, false, true]
 [:def, :yes]
 [:missing]
+[:builtin, :changed]

@@ -335,6 +335,53 @@ else
   OBJ_MERGE2 << :bad
 end
 
+# Shared transitive module preserves first-insertion position when merging Object and main includes
+module ObjSharedX1; def pr7_obj_shared1; :pub; end; end
+module ObjSharedA1; private; def pr7_obj_shared1; :priv; end; end
+module ObjSharedB1; include ObjSharedX1; def self.included(base); end; end
+class Object; include ObjSharedX1; include ObjSharedA1; end
+include ObjSharedB1
+
+OBJ_SHARED1 = []
+if Object.public_method_defined?(:pr7_obj_shared1)
+  OBJ_SHARED1 << :bad
+else
+  OBJ_SHARED1 << :ok
+end
+if String.public_method_defined?(:pr7_obj_shared1)
+  OBJ_SHARED1 << :bad
+else
+  OBJ_SHARED1 << :ok
+end
+if ObjIncSub.public_method_defined?(:pr7_obj_shared1)
+  OBJ_SHARED1 << :bad
+else
+  OBJ_SHARED1 << :ok
+end
+
+module ObjSharedX2; def pr7_obj_shared2; :pub; end; end
+module ObjSharedA2; private; def pr7_obj_shared2; :priv; end; end
+module ObjSharedB2; include ObjSharedX2; def self.included(base); end; end
+class Object; include ObjSharedA2; end
+include ObjSharedB2
+
+OBJ_SHARED2 = []
+if Object.public_method_defined?(:pr7_obj_shared2)
+  OBJ_SHARED2 << :ok
+else
+  OBJ_SHARED2 << :bad
+end
+if String.public_method_defined?(:pr7_obj_shared2)
+  OBJ_SHARED2 << :ok
+else
+  OBJ_SHARED2 << :bad
+end
+if ObjIncSub.public_method_defined?(:pr7_obj_shared2)
+  OBJ_SHARED2 << :ok
+else
+  OBJ_SHARED2 << :bad
+end
+
 s = VisSub.new
 p s.chk_pub_after_priv
 p s.chk_prot_inh
@@ -370,3 +417,4 @@ p Array::ARR_SIZE_PUB
 p String::STR_RM_OWN
 p [RmChild::RM_INH, RmChild::RM_OWN]
 p [OBJ_MERGE1, OBJ_MERGE2]
+p [OBJ_SHARED1, OBJ_SHARED2]

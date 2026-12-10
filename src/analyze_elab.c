@@ -14219,6 +14219,13 @@ int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   if (o == ELAB_YES && lr_may_not_have_run(c, v, p)) return ELAB_UNKNOWN;
   return unsure ? ELAB_UNKNOWN : o == LR_STOP ? ELAB_YES : o;
 }
+int elab_own_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+  if (!lr_ready(c, p) || !name) return ELAB_UNKNOWN;
+  const LrDef *v = NULL;
+  int unsure = 0, o = lr_search_one(c, cls, 1, name, -1, p, p.region < 0, 0, &v, 0, &unsure, LR_SHADOW);
+  if (o == ELAB_YES && lr_may_not_have_run(c, v, p)) return ELAB_UNKNOWN;
+  return unsure ? ELAB_UNKNOWN : o == LR_STOP ? ELAB_NO : o;
+}
 int elab_method_made_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   const LrDef *v = NULL;
   int o = elab_method_at(c, cls, name, 0, p, &v);

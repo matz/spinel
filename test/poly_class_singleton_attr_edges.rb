@@ -268,3 +268,125 @@ p [:prot_int, ProtSg.read_other([ProtSg, ProtInst.new][0]),
    ProtSg.read_other([ProtSub, ProtInst.new][0]),
    ProtSg.write_other([ProtSub, ProtInst.new][0], "updated"),
    ProtSub.read_other(ProtSub)]
+
+# --- 6. Calls before vs after singleton remove_method / undef_method ---
+class LaterRemoved
+  class << self
+    attr_reader :val
+  end
+  @val = "alive"
+end
+
+class LaterPeer
+  class << self
+    attr_reader :val
+  end
+  @val = "peer"
+end
+
+p [:before_rm, LaterRemoved.val, LaterRemoved.respond_to?(:val), [LaterRemoved, LaterPeer][0].val]
+
+class << LaterRemoved
+  remove_method :val
+end
+
+begin
+  LaterRemoved.val
+rescue => e
+  p [:after_rm_direct, e.class, LaterRemoved.respond_to?(:val)]
+end
+
+begin
+  [LaterRemoved, LaterPeer][0].val
+rescue => e
+  p [:after_rm_poly, e.class]
+end
+
+class LaterSubUndef < LaterPeer
+  @val = "sub_alive"
+end
+
+p [:before_undef, LaterSubUndef.val, LaterSubUndef.respond_to?(:val)]
+
+class << LaterSubUndef
+  undef_method :val
+end
+
+begin
+  LaterSubUndef.val
+rescue => e
+  p [:after_undef, e.class, LaterSubUndef.respond_to?(:val)]
+end
+
+# Removing a subclass singleton attr_reader exposes an inherited `def self.m`
+class BaseDefTag
+  def self.dtag
+    "base_def"
+  end
+end
+
+class SubRmAttrToDef < BaseDefTag
+  class << self
+    attr_reader :dtag
+    remove_method :dtag
+  end
+  @dtag = "sub_attr"
+end
+
+def read_dtag(x); x.dtag; end
+p [:rm_to_def, SubRmAttrToDef.dtag, read_dtag([BaseDefTag, SubRmAttrToDef][1])]
+
+# --- 7. Staged &block side effect evaluated once on sg accessor and builtin Class default ---
+class BlkYielder
+  def self.blk_op
+    yield 10
+  end
+end
+
+class BlkSgAttr
+  class << self
+    attr_reader :blk_op
+  end
+  @blk_op = "sg_val"
+end
+
+class BlkInspectYielder
+  def self.inspect
+    yield "ins"
+  end
+end
+
+blk_ticks = 0
+make_blk = -> { blk_ticks += 1; ->(v) { "y:#{v}" } }
+
+def call_blk_op(k, mk)
+  k.blk_op(&mk.call)
+end
+
+def call_blk_inspect(k, mk)
+  k.inspect(&mk.call)
+end
+
+p [:blk_sg_once, call_blk_op([BlkYielder, BlkSgAttr][0], make_blk), blk_ticks,
+   call_blk_op([BlkYielder, BlkSgAttr][1], make_blk), blk_ticks]
+p [:blk_builtin_once, call_blk_inspect([BlkInspectYielder, String][0], make_blk), blk_ticks,
+   call_blk_inspect([BlkInspectYielder, String][1], make_blk), blk_ticks]
+
+# --- 8. 1-keyword setter call on singleton attr_writer vs inherited def self.kwlbl= ---
+class KwSetBase
+  def self.kwlbl=(a:)
+    "base:#{a}"
+  end
+end
+
+class KwSetSub < KwSetBase
+  class << self
+    attr_accessor :kwlbl
+  end
+end
+
+def call_kw_set(k)
+  k.send(:kwlbl=, a: 42)
+end
+
+p [:kw_set, call_kw_set([KwSetBase, KwSetSub][0]), call_kw_set([KwSetBase, KwSetSub][1]), KwSetSub.kwlbl]

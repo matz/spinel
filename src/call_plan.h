@@ -2559,6 +2559,13 @@ void cplan_accessor_met(Compiler *c, int id, int cls, const char *name, CplanAcc
    accessor no def follows has no method: its calls take the slot). */
 enum { CP_SG_NONE, CP_SG_SLOT, CP_SG_METHOD, CP_SG_UNTOLD };
 int cplan_sg_accessor(Compiler *c, int id, int ci, const char *name, char *slot, size_t cap);
+/* Is singleton method `name` on class ci absent at call site id because of a
+   class-side `remove_method` (1) or `undef_method` (2), or present/unknown (0)? */
+int cplan_sg_cm_absent_at(Compiler *c, int id, int ci, const char *name, int own);
+/* Does class ci's singleton accessor `name` NOT answer at call site id
+   (removed/undeffed with no accessor behind it, or removed so lookup falls
+   through to an inherited non-accessor method)? */
+int cplan_sg_accessor_gone_at(Compiler *c, int id, int ci, const char *name);
 /* For call node id of `name` on class ci, where a later def replaces ci's
    class-side accessor of the name (elab_attr_replaced): CP_SG_SLOT where
    the call binds to the accessor's own version, CP_SG_METHOD where it binds

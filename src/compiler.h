@@ -1019,10 +1019,7 @@ typedef struct {
                           with no later def (register_removes): the table answers the chain
                           past the class for them */
   int nremoves, cremoves;
-  char **cm_undefs;    /* singleton method names removed via `class << self; undef_method` */
-  int ncm_undefs, ccm_undefs;
-  char **cm_removes;   /* singleton method names removed via `class << self; remove_method` */
-  int ncm_removes, ccm_removes;
+  unsigned char has_cm_undef_remove; /* class side has any `undef_method` / `undef` / `remove_method` */
   /* Method visibility: parallel name/kind arrays (SP_VIS_*). Covers both
      def-defined methods and attr readers/writers (writers stored as "x=").
      A name absent here is public; an explicit entry records private/protected
@@ -3286,11 +3283,6 @@ char      *name_dup(const char *name);
 char      *setter_name_of(const char *attr);
 void       comp_add_undef(ClassInfo *ci, const char *name);
 void       comp_add_remove(ClassInfo *ci, const char *name);
-void       comp_add_cm_undef(ClassInfo *ci, const char *name);
-void       comp_add_cm_remove(ClassInfo *ci, const char *name);
-int        comp_is_cm_undef(ClassInfo *ci, const char *name);
-int        comp_is_cm_remove(ClassInfo *ci, const char *name);
-void       comp_drop_sg_accessor(ClassInfo *ci, const char *base, int writer);
 int        comp_is_undeffed_in_chain(Compiler *c, int class_id, const char *name);
 void       comp_add_sg_reader(ClassInfo *ci, const char *name);
 void       comp_add_sg_writer(ClassInfo *ci, const char *name);

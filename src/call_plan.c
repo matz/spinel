@@ -6724,9 +6724,42 @@ static int sg_accessor_shadowed(Compiler *c, int id, int ci, const char *name) {
   }
   return 0;
 }
+/* Does ci or any ancestor have a class-side `undef_method` / `remove_method`? */
+static int class_chain_has_cm_rm_undef(Compiler *c, int ci) {
+  for (int k = ci, g = 0; k >= 0 && k < c->nclasses && g < 256; k = c->classes[k].parent, g++) {
+    if (c->classes[k].has_cm_undef_remove) return 1;
+    if (k == c->classes[k].parent) break;
+  }
+  return 0;
+}
+/* See call_plan.h. */
+int cplan_sg_cm_absent_at(Compiler *c, int id, int ci, const char *name, int own) {
+  if (ci < 0 || ci >= c->nclasses || !name) return 0;
+  if (own ? !c->classes[ci].has_cm_undef_remove : !class_chain_has_cm_rm_undef(c, ci)) return 0;
+  int framed = id >= 0 ? elab_plan_enter(c, id) : 0;
+  LoadPoint p = id >= 0 && !elab_in_unplaced_block(c, id) ? elab_point_of(c, id) : (LoadPoint){ -1, -1, -1 };
+  const LrDef *d = NULL;
+  int o = own ? elab_own_cmethod_at(c, ci, name, p) : elab_method_at(c, ci, name, 1, p, &d);
+  if (framed) elab_plan_leave(c);
+  if (o != ELAB_NO) return 0;
+  return (!own && d && d->kind == LR_UNDEF) ? 2 : 1;
+}
+/* See call_plan.h. */
+int cplan_sg_accessor_gone_at(Compiler *c, int id, int ci, const char *name) {
+  if (ci < 0 || ci >= c->nclasses || !name || !class_chain_has_cm_rm_undef(c, ci)) return 0;
+  int framed = id >= 0 ? elab_plan_enter(c, id) : 0;
+  LoadPoint p = id >= 0 && !elab_in_unplaced_block(c, id) ? elab_point_of(c, id) : (LoadPoint){ -1, -1, -1 };
+  const LrDef *d = NULL;
+  int o = elab_method_at(c, ci, name, 1, p, &d);
+  if (framed) elab_plan_leave(c);
+  if (o == ELAB_NO) return 1;
+  if (o == ELAB_YES && d && d->kind != LR_READER && d->kind != LR_WRITER && d->kind != LR_ALIAS) return 1;
+  return 0;
+}
 /* See call_plan.h. */
 int cplan_sg_accessor(Compiler *c, int id, int ci, const char *name, char *slot, size_t cap) {
   if (sg_accessor_shadowed(c, id, ci, name)) return CP_SG_NONE;
+  if (cplan_sg_accessor_gone_at(c, id, ci, name)) return CP_SG_NONE;
   if (name_is_plain_setter(name)) {
     if (!comp_sg_writer_reached(c, ci, name, slot, cap)) return CP_SG_NONE;
   }
@@ -8020,7 +8053,9 @@ int cplan_class_builtin_responds(Compiler *c, int ci, const char *qm) {
 }
 /* See call_plan.h. */
 int cplan_class_responds(Compiler *c, int ci, const char *qm, int id) {
-  if (!cplan_cmethod_later(c, id, ci, qm)) {
+  int abs = cplan_sg_cm_absent_at(c, id, ci, qm, 0);
+  if (abs == 2) return 0;
+  if (!abs && !cplan_cmethod_later(c, id, ci, qm)) {
     CplanPresence pr;
     cplan_table_presence(c, ci, CT_CMETHOD, qm, &pr);
     if (pr.table) return 1;
@@ -9414,6 +9449,9 @@ PresenceKind cplan_presence(Compiler *c, int id, int cls, unsigned side, const c
         return PR_CELLS;
     }
   }
+  if (ml.kind != ML_ENTRY && (side & CT_CMETHOD) && out->table && cls >= 0 && cls < c->nclasses &&
+      cplan_sg_cm_absent_at(c, id, cls, name, (side & CT_OWN) != 0))
+    return PR_ABSENT;
   if (ml.kind == ML_TABLE || ml.kind == ML_ENTRY) return PR_TABLE;
   if (ml.kind == ML_NONE && ml.why == MLW_RECORD) return PR_ABSENT;   /* (the record's none) */
   /* (an own-only ask where a body remove_method left lookup falling through to an ancestor) */
@@ -14124,6 +14162,7 @@ int cplan_cls_own_sg_answers(Compiler *c, int call, int k, const char *name, int
   const char *rn = setter ? base : comp_resolve_cm_alias_at(c, k, name, NULL);
   if (!rn) rn = name;
   if (setter ? !comp_is_sg_writer(cls, base) : !comp_is_sg_reader(cls, rn)) return 0;
+  if (cplan_sg_accessor_gone_at(c, call, k, name)) return 0;
   char wn[260];
   /* (base is written for a setter only) */
   if (setter) snprintf(wn, sizeof wn, "%s=", base);

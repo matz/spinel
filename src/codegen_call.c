@@ -2252,7 +2252,8 @@ int poly_cls_value_cands(Compiler *c, int id, const char *name, int argc, const 
   int splat = -1;
   for (int k = 0; A->argv && k < argc; k++)
     if (nt_kind(nt, A->argv[k]) == NK_SplatNode) splat = k;
-  int sg_ok = splat < 0 && !(kw && kw->kwh >= 0 && kw->kwall >= 0);
+  int has_kw = kw && kw->kwh >= 0;
+  int sg_ok = splat < 0 && !(has_kw && kw->kwall >= 0);
   *wants_blk = 0;
   for (int ki = 0; ki < ncc8; ki++) {
     int k = cc8[ki].cls;
@@ -2350,9 +2351,6 @@ int poly_cls_sg_cands(Compiler *c, int id, const char *name, int argc, const Pol
     for (int a = 0; a < argc; a++)
       if (nt_kind(c->nt, A->argv[a]) == NK_SplatNode) return 0;
   }
-  char base[256];
-  int given = argc + (has_kw ? 1 : 0);
-  if (setter_base_name(name, base, sizeof base) && given == 1 && has_kw) return 0;
   int n = 0;
   for (int k = 0; k < c->nclasses; k++) {
     if (!comp_cv_arm_class(c, k) || !poly_cls_value_reaches(c, id, k)) continue;
@@ -2416,7 +2414,7 @@ static int poly_arm_reads_arg_temp(Compiler *c, int id, int v) {
 }
 static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, int argc,
                                        const int *argv, const int *atmp, const TyKind *atmp_ty,
-                                       TyKind ret, int tv, int tr, Buf *b) {
+                                       int blk_tmp, TyKind ret, int tv, int tr, Buf *b) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
   int blk = nt_ref(nt, id, "block");
@@ -2486,7 +2484,7 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
     return 0;
   }
   buf_puts(b, " default:");
-  int bex = comp_super_blockarg_effect(nt, id);
+  int bex = blk_tmp < 0 ? comp_super_blockarg_effect(nt, id) : -1;
   int wrap_d = arm_pre != NULL || bex >= 0;
   if (wrap_d) buf_puts(b, " {");
   if (bex >= 0) { buf_puts(b, " (void)("); emit_expr_for_effect(c, bex, b); buf_puts(b, ");"); }
@@ -2696,18 +2694,29 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
   int nc8 = poly_cls_value_cands(c, id, name, argc, &pargs, 1, ccls8, cmi8, cexp8, &wants_blk);
   int nsg8 = 0;
   int *csg8 = NULL;
-  int sg_given8 = argc + (kw && kw->kwh >= 0 ? 1 : 0);
-  { char sb[256];
-    int is_set = setter_base_name(name, sb, sizeof sb);
-    int has_kw = kw && kw->kwh >= 0;
-    if ((!is_set || sg_given8 != 1 || (!has_kw && atmp)) && cls_value_sg_accessor_any(c, name)) {
-      csg8 = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
-      nsg8 = poly_cls_sg_cands(c, id, name, argc, &pargs, csg8);
-    } }
+  int sg_has_kw8 = kw && kw->kwh >= 0;
+  int sg_given8 = argc + (sg_has_kw8 ? 1 : 0);
+  char sb8[256];
+  int sg_is_set8 = setter_base_name(name, sb8, sizeof sb8);
+  if ((!sg_is_set8 || sg_given8 != 1 || atmp || (sg_has_kw8 && kw->kwall < 0)) &&
+      cls_value_sg_accessor_any(c, name)) {
+    csg8 = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+    nsg8 = poly_cls_sg_cands(c, id, name, argc, &pargs, csg8);
+  }
   if (nc8 == 0 && nsg8 == 0) { free(ccls8); free(cmi8); free(cexp8); free(csg8); return 0; }
   if (wants_blk && blk_tmp < 0) blk_tmp = hoist_call_block_proc(c, id);
+  int sg_kw_tmp8 = -1;
+  TyKind sg_kw_ty8 = TY_POLY;
+  unsigned char sg_kw_h8 = 0;
   char tvn8[24]; snprintf(tvn8, sizeof tvn8, "_t%d", tv);
-  buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) { switch (", tv);
+  buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) { ", tv);
+  if (nsg8 > 0 && sg_is_set8 && sg_given8 == 1 && sg_has_kw8) {
+    sg_kw_tmp8 = ++g_tmp;
+    buf_printf(b, "sp_RbVal _t%d = ", sg_kw_tmp8);
+    emit_kwh_pos_hash(c, kw, 1, b);
+    buf_puts(b, "; ");
+  }
+  buf_puts(b, "switch (");
   emit_class_value_key(c, nt_ref(nt, id, "receiver"), tvn8, b); buf_puts(b, ") {");
   char rcls8[48], rraise8[256];
   snprintf(rcls8, sizeof rcls8, "sp_unbox_class(_t%d)", tv);
@@ -2816,7 +2825,11 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
   }
   free(glab8); free(gtext8);
   for (int i = 0; i < nsg8; i++)
-    emit_poly_cls_sg_case_arm(c, id, csg8[i], name, sg_given8, atmp, atmp_ty, atmp_h, tr, ret, slot_o8, b);
+    emit_poly_cls_sg_case_arm(c, id, csg8[i], name, sg_given8,
+                              sg_kw_tmp8 >= 0 ? &sg_kw_tmp8 : atmp,
+                              sg_kw_tmp8 >= 0 ? &sg_kw_ty8 : atmp_ty,
+                              sg_kw_tmp8 >= 0 ? &sg_kw_h8 : atmp_h,
+                              blk_tmp, tr, ret, slot_o8, b);
   free(csg8);
   /* a Struct or Data class with no `self.members` of its own answers its
      member names (the generated sp_cls_members), as emit_poly_call's arm
@@ -2847,7 +2860,7 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
      NoMethodError from `k.inspect` (minitest's mu_pp). The re-entry
      declines where the builtin has no such method, keeping the raise. */
   else if (!rdef8 && !(kw && kw->kwh >= 0) && argc == an &&
-           emit_poly_cls_value_builtin(c, id, name, argc, argv, atmp, atmp_ty, ret, tv, tr, b))
+           emit_poly_cls_value_builtin(c, id, name, argc, argv, atmp, atmp_ty, blk_tmp, ret, tv, tr, b))
     ;
   else if (!rdef8) buf_printf(b, " default: %s; break;", rraise8);
   buf_puts(b, " } }\nelse ");
@@ -25040,7 +25053,8 @@ static int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n
       /* a `class << self` reader is the class object's own and sits in no
          chain; a writer's name has no row to meet */
       if (call_target(c, id, uc, name, CT_CMETHOD, NULL) >= 0 ||
-          comp_is_sg_reader(&c->classes[uc], name) || singleton_def_of(c, cn, name) ||
+          (comp_is_sg_reader(&c->classes[uc], name) && !cplan_sg_accessor_gone_at(c, id, uc, name)) ||
+          singleton_def_of(c, cn, name) ||
           (mod && singleton_def_of(c, cn, "extend self") &&
            (call_answers(c, id, uc, name, 0, NULL))))
         return 0;

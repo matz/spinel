@@ -4604,20 +4604,18 @@ int cls_value_sg_accessor_named(Compiler *c, const char *name, int argc) {
   return cls_value_sg_accessor_any(c, name);
 }
 int cls_sg_args_ok(const NodeTable *nt, const char *name, int argc, const int *argv) {
-  int has_kw = 0;
+  (void)name;
   for (int a = 0; argv && a < argc; a++) {
     NodeKind ak = nt_kind(nt, argv[a]);
     if (ak == NK_SplatNode) return 0;
     if (ak == NK_KeywordHashNode) {
-      has_kw = 1;
       int en = 0;
       const int *el = nt_arr(nt, argv[a], "elements", &en);
       for (int e = 0; e < en; e++)
         if (nt_kind(nt, el[e]) != NK_AssocNode) return 0;
     }
   }
-  char base[256];
-  return !(name && setter_base_name(name, base, sizeof base) && argc == 1 && has_kw);
+  return 1;
 }
 int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *ktext, const char *name, int argc,
                                   const int *argv, Buf *b) {
@@ -4640,6 +4638,7 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
     const char *rn = comp_resolve_cm_alias_at(c, k, name, NULL);
     if (!rn) rn = name;
     if (setter ? !comp_sg_writer_reached(c, k, name, base, sizeof base) : !comp_is_sg_reader(cls, rn)) continue;
+    if (cplan_sg_accessor_gone_at(c, id, k, name)) continue;
     char tkn[24], key[64]; snprintf(tkn, sizeof tkn, "_t%d", tk);
     buf_printf(b, "%sif (%s == %d) { ", first ? "" : "else ", class_value_key(c, -1, tkn, key, sizeof key), k);
     first = 0;
@@ -4702,6 +4701,7 @@ int cls_sg_accessor_owns(Compiler *c, int call, int k, const char *name) {
   if (!rn) rn = name;
   if (setter ? !comp_sg_writer_reached(c, k, name, base, sizeof base) : !comp_is_sg_reader(&c->classes[k], rn))
     return 0;
+  if (cplan_sg_accessor_gone_at(c, call, k, name)) return 0;
   /* where a later def replaces the accessor, the plan's answer: the slot
      where the call binds to the accessor's own version, the def or entry
      where it binds to one (cplan_sg_version) */
@@ -4772,7 +4772,7 @@ void emit_boxed_cls_sg_first_arms(Compiler *c, int id, const char *name, int arg
 /* See codegen_call_arms.h. */
 void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int argc,
                                const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h,
-                               int tr, TyKind ret, int slot_o, Buf *b) {
+                               int blk_tmp, int tr, TyKind ret, int slot_o, Buf *b) {
   char base[256];
   int setter = setter_base_name(name, base, sizeof base);
   int expected = setter ? 1 : 0;
@@ -4786,7 +4786,7 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
     if (!rn) rn = name;
   }
   buf_printf(b, " case %d: ", k);
-  emit_super_blockarg_effect(c, id, b);
+  if (blk_tmp < 0) emit_super_blockarg_effect(c, id, b);
   if (!cplan_cmethod_visible(c, id, k, name)) {
     int vis = cplan_method_vis(c, id, k, name, CPV_CMETHOD, NULL);
     const char *cn = class_ruby_name(c, k) ? class_ruby_name(c, k) : cls->name;
@@ -5991,7 +5991,7 @@ int emit_call_const_cmethod_unanswered(Compiler *c, int id, Buf *b) {
     const char *kn = c->classes[j].name;
     if (kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module")) && cplan_has_method(c, id, j, name, 0)) return 0;
   }
-  if (const_cmethod_may_be_made_at_run(c, name)) return 0;
+  if (!cplan_sg_cm_absent_at(c, id, k, name, 0) && const_cmethod_may_be_made_at_run(c, name)) return 0;
   emit_cls_value_nomethod(c, id, recv, self_cls, name, argc, argv, b);
   return 1;
 }

@@ -21005,14 +21005,14 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
 /* Emit `sp_int _s<ta> = ...; sp_int _l<ta> = ...;` for a splice, from either
    the (start,len) pair or a range computed against the receiver's length. The
    receiver temp `_t<ta>` must already be bound; `tg` names the range temp. */
-static void emit_splice_bounds(Compiler *c, int ta, int tg,
+static void emit_splice_bounds(Compiler *c, TyKind rt, int ta, int tg,
                                int start_node, int len_node, int range_node, Buf *b) {
   if (range_node >= 0) {
     buf_printf(b, "sp_Range _t%d = sp_range_ix(", tg); emit_expr(c, range_node, b); buf_puts(b, ")");
     buf_printf(b, "; sp_int _al%d = _t%d->len;", tg, ta);
     /* frozen precedes any range validation (CRuby's modify-check order),
        and a range beginning before -len is a RangeError, not IndexError */
-    buf_printf(b, " if(_t%d->frozen)sp_raise_frozen_array();", ta);
+    buf_printf(b, " if(_t%d->frozen)sp_raise_frozen_array_at(_t%d, %s);", ta, ta, array_frozen_cls(rt));
     buf_printf(b, " if(!_t%d.nobeg&&_t%d.first<-_al%d)"
                   "sp_raise_cls(\"RangeError\",sp_sprintf(\"%%s out of range\",sp_range_str(_t%d)));",
                tg, tg, tg, tg);
@@ -21257,7 +21257,7 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
       emit_boxed_text(c, cty, call.p ? call.p : "", b);
       buf_puts(b, "; ");
       free(call.p);
-      emit_splice_bounds(c, ta, tg, start_node, len_node, range_node, b);
+      emit_splice_bounds(c, rt, ta, tg, start_node, len_node, range_node, b);
       buf_printf(b, "sp_PolyArray_splice(_t%d, _s%d, _l%d, _t%d); sp_box_obj(_tq%d, %d); })",
                  ta, ta, ta, ts, ta, ty_object_class(rhs_ty));
       return;
@@ -21266,7 +21266,7 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
     if (rhs_empty) buf_puts(b, "sp_box_poly_array(sp_PolyArray_new())");
     else emit_boxed(c, rhs_node, b);
     buf_puts(b, "; ");
-    emit_splice_bounds(c, ta, tg, start_node, len_node, range_node, b);
+    emit_splice_bounds(c, rt, ta, tg, start_node, len_node, range_node, b);
     buf_printf(b, "sp_PolyArray_splice(_t%d, _s%d, _l%d, _t%d); _t%d; })", ta, ta, ta, ts, ts);
     return;
   }
@@ -21315,7 +21315,7 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
       if (elem == TY_INT) buf_printf(b, "_ca%d->data + _ca%d->start", ta, ta);
       else buf_printf(b, "_ca%d->data", ta);
       buf_printf(b, "; _srcn%d = _ca%d->len; ", ta, ta);
-      emit_splice_bounds(c, ta, tg, start_node, len_node, range_node, b);
+      emit_splice_bounds(c, rt, ta, tg, start_node, len_node, range_node, b);
       /* an Integer or Float element that was nil keeps its nil (splice_o) */
       if (ty_is_int_or_float(elem))
         buf_printf(b, "sp_%sArray_splice_o(_t%d, _s%d, _l%d, _ca%d); _t%d; })", k, ta, ta, ta, ta, ts);
@@ -21439,7 +21439,7 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
     buf_printf(b, "_src%d = &_t%d; _srcn%d = 1; ", ta, ts, ta);
   }
 
-  emit_splice_bounds(c, ta, tg, start_node, len_node, range_node, b);
+  emit_splice_bounds(c, rt, ta, tg, start_node, len_node, range_node, b);
   /* the spliced-in values carry their nils: an Integer or Float source
      array goes through splice_o, which takes its bits along (and is the
      plain splice when it has none) */

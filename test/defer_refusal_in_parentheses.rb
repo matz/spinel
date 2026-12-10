@@ -28,7 +28,7 @@ p Person.tail(:"t#{"x"}")
 def fmt(n, code)
   case sprintf("%d", n)
   when "1" then 10
-  when "2" then eval(code); 20
+  when "2" then send(code, 2); 20
   else 30
   end
 end

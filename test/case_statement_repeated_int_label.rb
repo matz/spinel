@@ -14,7 +14,7 @@ end
 def tail(n, code)
   case n
   when 1 then 10
-  when 1 then eval(code); 20
+  when 1 then send(code, 1); 20
   else 30
   end
 end

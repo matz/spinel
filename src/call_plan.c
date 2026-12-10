@@ -9013,7 +9013,7 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
     ml->kind = ML_BUILTIN;
     r = -1;
   }
-  else if (id >= 0 && ct_pin_for(c, id, name) == CT_PIN_BUILTIN) {
+  else if (id >= 0 && nt_int(c->nt, id, "index_ctor", 0) && ct_pin_for(c, id, name) == CT_PIN_BUILTIN) {
     ml->kind = ML_NONE;
     r = -1;
   }

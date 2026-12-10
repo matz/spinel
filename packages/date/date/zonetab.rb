@@ -11,9 +11,9 @@ class Date
     end
 
     def sp_zone_table
-      @sp_zone_table ||= begin
-        h = {}
-        data = <<~'ZONETAB'
+      return @sp_zone_table if @sp_zone_table
+      h = {}
+      data = <<~'ZONETAB'
           a=3600
           acdt=37800
           acst=34200
@@ -330,19 +330,20 @@ class Date
           zp4=14400
           zp5=18000
           zp6=21600
-        ZONETAB
-        pos = 0
-        len = data.bytesize
-        while pos < len
-          nl = data.index("\n", pos) || len
-          eq = data.index("=", pos)
-          if eq && eq < nl
-            h[data.byteslice(pos, eq - pos)] = data.byteslice(eq + 1, nl - eq - 1).to_i
-          end
-          pos = nl + 1
+      ZONETAB
+      pos = 0
+      len = data.bytesize
+      while pos < len
+        nl = data.index("\n", pos) || len
+        eq = data.index("=", pos)
+        if eq && eq < nl
+          h[data.byteslice(pos, eq - pos)] = data.byteslice(eq + 1, nl - eq - 1).to_i
         end
-        h.freeze
+        pos = nl + 1
       end
+      h.freeze
+      @sp_zone_table = h unless frozen?
+      h
     end
   end
 end

@@ -63,48 +63,72 @@ class Date
     # Key = (byte0_lower << 16) | (byte1_lower << 8) | byte2_lower
     # Value = [index, full_name_length]
     def sp_abbr_day_3key
-      @sp_abbr_day_3key ||= ABBR_DAYNAMES.each_with_index.to_h { |n, i|
+      return @sp_abbr_day_3key if @sp_abbr_day_3key
+      tbl = ABBR_DAYNAMES.each_with_index.to_h { |n, i|
         [compute_3key(n), [i, DAYNAMES[i].length].freeze]
       }.freeze
+      @sp_abbr_day_3key = tbl unless frozen?
+      tbl
     end
 
     def sp_abbr_month_3key
-      @sp_abbr_month_3key ||= ABBR_MONTHNAMES.each_with_index.each_with_object({}) { |(n, i), h|
+      return @sp_abbr_month_3key if @sp_abbr_month_3key
+      tbl = ABBR_MONTHNAMES.each_with_index.each_with_object({}) { |(n, i), h|
         next if n.nil?
         h[compute_3key(n)] = [i, MONTHNAMES[i].length].freeze
       }.freeze
+      @sp_abbr_month_3key = tbl unless frozen?
+      tbl
     end
 
     # Case-insensitive abbreviated month name -> month number (1-12)
     def sp_abbr_month_num
-      @sp_abbr_month_num ||= ABBR_MONTHNAMES.each_with_index.each_with_object({}) { |(n, i), h|
+      return @sp_abbr_month_num if @sp_abbr_month_num
+      tbl = ABBR_MONTHNAMES.each_with_index.each_with_object({}) { |(n, i), h|
         next if n.nil?
         h[n.downcase] = i
       }.freeze
+      @sp_abbr_month_num = tbl unless frozen?
+      tbl
     end
 
     # Case-insensitive abbreviated day name -> wday number (0-6)
     def sp_abbr_day_num
-      @sp_abbr_day_num ||= ABBR_DAYNAMES.each_with_index.to_h { |n, i| [n.downcase, i] }.freeze
+      return @sp_abbr_day_num if @sp_abbr_day_num
+      tbl = ABBR_DAYNAMES.each_with_index.to_h { |n, i| [n.downcase, i] }.freeze
+      @sp_abbr_day_num = tbl unless frozen?
+      tbl
     end
 
     # Lowercase full name strings for StringScanner-based head matching
     def sp_day_lower_strs
-      @sp_day_lower_strs ||= DAYNAMES.map { |n| n.downcase.freeze }.freeze
+      return @sp_day_lower_strs if @sp_day_lower_strs
+      tbl = DAYNAMES.map { |n| n.downcase.freeze }.freeze
+      @sp_day_lower_strs = tbl unless frozen?
+      tbl
     end
 
     def sp_month_lower_strs
-      @sp_month_lower_strs ||= MONTHNAMES.map { |n| n&.downcase&.freeze }.freeze
+      return @sp_month_lower_strs if @sp_month_lower_strs
+      tbl = MONTHNAMES.map { |n| n&.downcase&.freeze }.freeze
+      @sp_month_lower_strs = tbl unless frozen?
+      tbl
     end
 
     # Wday lookup from full day name (lowercase key).
     def sp_httpdate_full_wday
-      @sp_httpdate_full_wday ||= DAYNAMES.each_with_index.to_h { |n, i| [n.downcase, i] }.freeze
+      return @sp_httpdate_full_wday if @sp_httpdate_full_wday
+      tbl = DAYNAMES.each_with_index.to_h { |n, i| [n.downcase, i] }.freeze
+      @sp_httpdate_full_wday = tbl unless frozen?
+      tbl
     end
 
     # Pre-computed 2-digit zero-padded strings for 0..99, lazily initialized.
     def sp_pad2
-      @sp_pad2 ||= (0..99).map { |n| format('%02d', n).freeze }.freeze
+      return @sp_pad2 if @sp_pad2
+      tbl = (0..99).map { |n| format('%02d', n).freeze }.freeze
+      @sp_pad2 = tbl unless frozen?
+      tbl
     end
 
     # Era base year for JIS X 0301 era letters.
@@ -121,7 +145,8 @@ class Date
 
     # Priority table for completing partial date fragments (same order as C)
     def sp_complete_frags_tab
-      @sp_complete_frags_tab ||= [
+      return @sp_complete_frags_tab if @sp_complete_frags_tab
+      tbl = [
         [:time,       [:hour, :min, :sec]],
         [nil,         [:jd]],
         [:ordinal,    [:year, :yday, :hour, :min, :sec]],
@@ -134,6 +159,8 @@ class Date
         [nil,         [:year, :wnum0, :cwday, :hour, :min, :sec]],
         [nil,         [:year, :wnum1, :cwday, :hour, :min, :sec]],
       ].freeze
+      @sp_complete_frags_tab = tbl unless frozen?
+      tbl
     end
   end
 end

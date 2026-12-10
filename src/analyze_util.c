@@ -9674,3 +9674,263 @@ void analyze_util_caches_free(const Compiler *c) {
   sp_strset_free_owned(&udm_aliased_set);
   udm_sets_stale = 1;
 }
+
+int parse_md_guard(const NodeTable *nt, int st, MdGuardInfo *out) {
+  if (!nt || st < 0) return 0;
+  NodeKind sk = nt_kind(nt, st);
+  if (!nt_is_cond_kind(sk)) return 0;
+  int negated = (sk == NK_UnlessNode);
+  int p = nt_ref(nt, st, "predicate");
+  int has_bang = 0;
+  for (int depth = 0; p >= 0 && depth < 16; depth++) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_ParenthesesNode) {
+      int body = nt_ref(nt, p, "body"), bn = 0;
+      const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+      if (bn != 1) return 0;
+      p = bb[0];
+      continue;
+    }
+    if (pk == NK_CallNode && nt_ref(nt, p, "block") < 0 && !nt_safe_nav(nt, p)) {
+      const char *nm = nt_str(nt, p, "name");
+      int ac = 0;
+      nt_call_args(nt, p, &ac);
+      int pr = nt_ref(nt, p, "receiver");
+      if (nm && sp_streq(nm, "!") && ac == 0 && pr >= 0) {
+        negated = !negated;
+        has_bang = 1;
+        p = pr;
+        continue;
+      }
+    }
+    break;
+  }
+  if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "block") >= 0 || nt_safe_nav(nt, p)) return 0;
+  const char *pn = nt_str(nt, p, "name");
+  int mask = pn ? method_defined_vis_mask(pn) : 0;
+  if (!mask) return 0;
+  int pr = nt_ref(nt, p, "receiver");
+  if (pr >= 0) {
+    NodeKind rk = nt_kind(nt, pr);
+    if (rk != NK_SelfNode && !nt_is_const_ref_kind(rk)) return 0;
+  }
+  int an = 0;
+  const int *av = nt_call_args(nt, p, &an);
+  if ((an != 1 && an != 2) || !av) return 0;
+  NodeKind ak = nt_kind(nt, av[0]);
+  const char *m = ak == NK_SymbolNode ? nt_str(nt, av[0], "value")
+                : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+  if (!m) return 0;
+  int inherit = 1;
+  if (an == 2) {
+    NodeKind ik = nt_kind(nt, av[1]);
+    if (ik == NK_FalseNode || ik == NK_NilNode) inherit = 0;
+    else if (ik != NK_TrueNode) return 0;
+  }
+  int arm = nt_ref(nt, st, "statements");
+  if (arm >= 0 && nt_kind(nt, arm) != NK_StatementsNode) return 0;
+  int ec = nt_ref(nt, st, sk == NK_UnlessNode ? "else_clause" : "subsequent");
+  if (ec >= 0) {
+    NodeKind ek = nt_kind(nt, ec);
+    if (ek == NK_ElseNode) {
+      int eb = nt_ref(nt, ec, "statements");
+      if (eb >= 0 && nt_kind(nt, eb) != NK_StatementsNode) return 0;
+    } else if (!(sk == NK_IfNode && ek == NK_IfNode)) {
+      return 0;
+    }
+  }
+  if (out) {
+    out->negated = negated;
+    out->has_bang = has_bang;
+    out->pred_call = p;
+    out->recv = pr;
+    out->pred = pn;
+    out->method = m;
+    out->mask = mask;
+    out->inherit = inherit;
+    out->then_body = arm;
+    out->else_clause = ec;
+  }
+  return 1;
+}
+
+static int md_deferred_owner(const NodeTable *nt, const int *par, int n) {
+  int outer = -1;
+  for (int a = par[n]; a >= 0; a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (k == NK_DefNode || k == NK_LambdaNode || k == NK_PostExecutionNode) {
+      outer = a;
+      continue;
+    }
+    if (k == NK_BlockNode && par[a] >= 0 && nt_ref(nt, par[a], "block") == a) {
+      int call = par[a];
+      if (nt_kind(nt, call) == NK_CallNode && class_def_is_record_call(nt, call)) continue;
+      if (nt_kind(nt, call) == NK_CallNode) {
+        const char *cn = nt_str(nt, call, "name");
+        int cr = nt_ref(nt, call, "receiver");
+        const char *crn = cr >= 0 && nt_kind(nt, cr) == NK_ConstantReadNode ? nt_str(nt, cr, "name") : NULL;
+        if (cn && sp_streq(cn, "new") && crn && (sp_streq(crn, "Class") || sp_streq(crn, "Module"))) continue;
+        if (cn && (sp_streq(cn, "class_eval") || sp_streq(cn, "module_eval")) &&
+            (cr < 0 || nt_kind(nt, cr) == NK_SelfNode ||
+             (nt_is_const_ref_kind(nt_kind(nt, cr)) && !is_class_const(nt, cr))))
+          continue;
+      }
+      outer = call;
+    }
+  }
+  return outer;
+}
+
+static int md_in_deferred_body_before(Compiler *c, const NodeTable *nt, const int *par, int n, LoadPoint before_p) {
+  int outer = md_deferred_owner(nt, par, n);
+  if (outer < 0) return 0;
+  /* A def, lambda, or block call whose own statement is strictly after
+     `before_p` cannot have executed before the guard at `before_p`. */
+  if (before_p.region >= 0 && nt_kind(nt, outer) != NK_PostExecutionNode) {
+    LoadPoint op = elab_point_of(c, outer);
+    if (op.region < 0 && elab_in_walk(c)) return 0;
+    if (op.region >= 0 && elab_cmp(op, before_p) == PROG_AFTER) return 0;
+  }
+  return 1;
+}
+
+static int md_arg_may_match(const NodeTable *nt, int arg, const char *m, const char *base, const char *pred) {
+  int ec = 0;
+  const int *el = nt_kind(nt, arg) == NK_ArrayNode ? nt_arr(nt, arg, "elements", &ec) : NULL;
+  for (int e = 0; e < (el ? ec : 1); e++) {
+    int item = el ? el[e] : arg;
+    NodeKind ik = nt_kind(nt, item);
+    if (ik == NK_DefNode) {
+      const char *dn = nt_str(nt, item, "name");
+      if (dn && ((nt_ref(nt, item, "receiver") < 0 && sp_streq(dn, m)) || (pred && sp_streq(dn, pred)))) return 1;
+      continue;
+    }
+    const char *nm = ik == NK_SymbolNode ? nt_str(nt, item, "value")
+                   : ik == NK_StringNode ? nt_str(nt, item, "content") : NULL;
+    if (!nm) return 1; /* non-literal or splat: may name target at runtime */
+    if (sp_streq(nm, m) || (base && sp_streq(nm, base)) || (pred && sp_streq(nm, pred))) return 1;
+  }
+  return 0;
+}
+
+static int md_mutator_may_hit(const NodeTable *nt, const char *cn, const int *av, int ac,
+                              const char *m, const char *base, const char *pred) {
+  if (!cn) return 0;
+  if (is_mixin_call(cn)) return 1;
+  if (sp_streq(cn, "class_eval") || sp_streq(cn, "module_eval") || sp_streq(cn, "instance_eval") ||
+      sp_streq(cn, "class_exec") || sp_streq(cn, "module_exec") || sp_streq(cn, "instance_exec"))
+    return ac > 0;
+  if (sp_streq(cn, "define_singleton_method"))
+    return pred && ac >= 1 && md_arg_may_match(nt, av[0], pred, NULL, NULL);
+  if (is_define_method_name(cn) || is_alias_method_name(cn))
+    return ac >= 1 && md_arg_may_match(nt, av[0], m, NULL, pred);
+  if (sp_streq(cn, "remove_method") || sp_streq(cn, "undef_method")) {
+    for (int i = 0; i < ac; i++)
+      if (md_arg_may_match(nt, av[i], m, NULL, pred)) return 1;
+    return 0;
+  }
+  if (visibility_of_name(cn) > 0) {
+    for (int i = 0; i < ac; i++)
+      if (md_arg_may_match(nt, av[i], m, NULL, pred)) return 1;
+    return 0;
+  }
+  if (is_attr_name(cn)) {
+    for (int i = 0; i < ac; i++)
+      if (md_arg_may_match(nt, av[i], m, base, pred)) return 1;
+    return 0;
+  }
+  return 0;
+}
+
+int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred, LoadPoint before_p) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  char base_buf[256];
+  const char *base = setter_base_name(m, base_buf, sizeof base_buf) ? base_buf : NULL;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (!dn) continue;
+    int hit = (nt_ref(nt, d, "receiver") < 0 && sp_streq(dn, m)) || (pred && sp_streq(dn, pred));
+    if (hit && md_in_deferred_body_before(c, nt, par, d, before_p)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) {
+    if (!md_in_deferred_body_before(c, nt, par, u, before_p)) continue;
+    int un = 0;
+    const int *uv = nt_arr(nt, u, "names", &un);
+    for (int i = 0; i < un; i++) {
+      const char *nm = nt_str(nt, uv[i], "value");
+      if (!nm || sp_streq(nm, m) || (pred && sp_streq(nm, pred))) return 1;
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, al) {
+    if (!md_in_deferred_body_before(c, nt, par, al, before_p)) continue;
+    int nn = nt_ref(nt, al, "new_name");
+    const char *nm = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
+    if (!nm || sp_streq(nm, m) || (pred && sp_streq(nm, pred))) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, call) {
+    const char *cn = nt_str(nt, call, "name");
+    if (!cn || !md_in_deferred_body_before(c, nt, par, call, before_p)) continue;
+    int ac = 0;
+    const int *av = nt_call_args(nt, call, &ac);
+    if ((sp_streq(cn, "class_eval") || sp_streq(cn, "module_eval") || sp_streq(cn, "instance_eval") ||
+         sp_streq(cn, "class_exec") || sp_streq(cn, "module_exec") || sp_streq(cn, "instance_exec")) &&
+        nt_ref(nt, call, "block") >= 0 && nt_kind(nt, nt_ref(nt, call, "block")) == NK_BlockArgumentNode)
+      return 1;
+    if (is_send_family(cn)) {
+      if (ac < 1) return 1;
+      const char *sn = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value")
+                     : nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+      if (!sn || is_send_family(sn)) return 1;
+      if (md_mutator_may_hit(nt, sn, av + 1, ac - 1, m, base, pred)) return 1;
+      continue;
+    }
+    if (md_mutator_may_hit(nt, cn, av, ac, m, base, pred)) return 1;
+  }
+  return 0;
+}
+
+int md_pred_defined_in_ast(const NodeTable *nt, const char *pred) {
+  if (!nt || !pred) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (dn && sp_streq(dn, pred)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, al) {
+    int nn = nt_ref(nt, al, "new_name");
+    const char *nm = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
+    if (!nm || sp_streq(nm, pred)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) {
+    int un = 0;
+    const int *uv = nt_arr(nt, u, "names", &un);
+    for (int i = 0; i < un; i++) {
+      const char *nm = nt_str(nt, uv[i], "value");
+      if (!nm || sp_streq(nm, pred)) return 1;
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, call) {
+    const char *cn = nt_str(nt, call, "name");
+    if (!cn) continue;
+    int ac = 0;
+    const int *av = nt_call_args(nt, call, &ac);
+    if (is_define_method_name(cn) || sp_streq(cn, "define_singleton_method") || is_alias_method_name(cn)) {
+      if (ac >= 1 && md_arg_may_match(nt, av[0], pred, NULL, NULL)) return 1;
+    } else if (sp_streq(cn, "remove_method") || sp_streq(cn, "undef_method") ||
+               visibility_of_name(cn) > 0 || class_method_vis_of_name(cn) > 0) {
+      for (int i = 0; i < ac; i++)
+        if (md_arg_may_match(nt, av[i], pred, NULL, NULL)) return 1;
+    } else if (is_send_family(cn) && ac >= 1) {
+      const char *sn = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value")
+                     : nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+      if (!sn || is_send_family(sn) || is_define_method_name(sn) || sp_streq(sn, "define_singleton_method") ||
+          is_alias_method_name(sn) || sp_streq(sn, "remove_method") || sp_streq(sn, "undef_method") ||
+          visibility_of_name(sn) > 0 || class_method_vis_of_name(sn) > 0) {
+        if (!sn) return 1;
+        for (int i = 1; i < ac; i++)
+          if (md_arg_may_match(nt, av[i], pred, NULL, NULL)) return 1;
+      }
+    }
+  }
+  return 0;
+}

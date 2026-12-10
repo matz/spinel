@@ -9352,18 +9352,35 @@ static int engine_absent(Compiler *c, int e, int in) {
     int ok = ac == 1 || own || (ac == 2 && nt_kind(nt, av[1]) == NK_TrueNode);
     const char *m = !ok ? NULL : nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") :
                     nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-    /* Class/module body `unless method_defined?(:m)` / `unless
-       public_method_defined?(:m)` guards are handled by
+    /* Class/module body and top-level *_method_defined? guards are handled by
        desugar_def_unless_method_defined (in execution order for builtins, or
-       deferred to elab_fold_md_guard for user classes/modules). */
-    if (nt_kind(nt, in) == NK_UnlessNode && nt_int(nt, in, "defer_md_guard", 0))
+       deferred to elab_fold_md_guard for user classes/modules). Top-level
+       Struct.new / Data.define record guards stay on me_record_defines here
+       because Struct/Data synthesize member accessors after the scope walk. */
+    if (nt_is_cond_kind(nt_kind(nt, in)) && nt_int(nt, in, "defer_md_guard", 0))
       return -1;
-    if (bcls >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, bcls)) && cls &&
-        (sp_streq(en, "method_defined?") || sp_streq(en, "public_method_defined?")) &&
-        ac == 1 && m && nt_kind(nt, in) == NK_UnlessNode && nt_ref(nt, in, "predicate") == e &&
-        nt_ref(nt, in, "else_clause") < 0 &&
-        nt_ref(nt, in, "statements") >= 0 && nt_kind(nt, nt_ref(nt, in, "statements")) == NK_StatementsNode)
+    if (m && (md_pred_defined_in_ast(nt, en) || md_has_pending_body_mutator(c, m, en, (LoadPoint){ -1, -1 })))
       return -1;
+    {
+      MdGuardInfo md;
+      if (parse_md_guard(nt, in, &md) && md.pred_call == e) {
+        const int *par = comp_parent_map(c);
+        int root = in;
+        while (par && root >= 0 && par[root] >= 0 && nt_kind(nt, par[root]) == NK_IfNode &&
+               nt_ref(nt, par[root], "subsequent") == root)
+          root = par[root];
+        int stmts = par && root >= 0 ? par[root] : -1;
+        int owner = stmts >= 0 && nt_kind(nt, stmts) == NK_StatementsNode ? par[stmts] : -1;
+        NodeKind ok = owner >= 0 ? nt_kind(nt, owner) : NK_NONE;
+        if (nt_is_class_or_mod_kind(ok))
+          return -1;
+        if (ok == NK_ProgramNode && md.recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, md.recv))) {
+          int rdata = -1;
+          if (!cls || !m || (me_record_defines(c, cls, m, in, &rdata), rdata < 0))
+            return -1;
+        }
+      }
+    }
     int a = !cls || !m ? -1 : own ? engine_method_own_absent(c, cls, m, in) :
             builtin_object_method_known(m) ? 0 : engine_method_absent(c, cls, m, in, 0);
     /* (a def elsewhere could reach the class through a mixin; not asked of the own bodies alone) */
@@ -9807,7 +9824,7 @@ static int mdfold_call(const Compiler *c, NodeTable *nt, const int *parent, int 
                     rk == NK_SelfNode ? mdfold_body_class(c, nt, parent, e) : NULL;
   if (!m || !cls || !(is_builtin_class_name(cls) || is_builtin_module_name(cls))) return 0;
   int v = core_method_vis(cls, m, ik == NK_TrueNode, NULL);
-  if (v <= 0 || !(v & mask) || !mdfold_answer_sure(nt, parent, m, cond)) return 0;
+  if (v <= 0 || !(v & mask) || !mdfold_answer_sure(nt, parent, m, cond) || md_pred_defined_in_ast(nt, nm)) return 0;
   nt_node_reset(nt, e, "TrueNode");
   return 1;
 }
@@ -22416,10 +22433,10 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefQ
     break;
   }
   case NK_IfNode: case NK_UnlessNode: case NK_ElseNode: {
-    /* a class-body `unless method_defined?` guard deferred to the scope walk
+    /* a *_method_defined? guard deferred to the scope walk
        (desugar_def_unless_method_defined) is answered there, after macros and
        mixins ahead of it have run, or left to version cells if still dynamic */
-    if (k == NK_UnlessNode && nt_int(nt, id, "defer_md_guard", 0)) break;
+    if (nt_is_cond_kind(k) && nt_int(nt, id, "defer_md_guard", 0)) break;
     /* a literal true, false or nil decides nothing at run time; an else
        goes with its if */
     NodeKind pk = k == NK_ElseNode ? NK_ElseNode : nt_kind(nt, nt_ref(nt, id, "predicate"));
@@ -45445,11 +45462,27 @@ static int dum_node_may(Compiler *c, const NodeTable *nt, const int *par, const 
   while (cur >= 0 && cur < n0) {
     int p = par[cur];
     if (p < 0 || p >= n0) break;
-    if (gdec[p] == 1 && nt_kind(nt, p) == NK_UnlessNode && cur == nt_ref(nt, p, "statements")) {
+    if (gdec[p] == 1 && nt_is_cond_kind(nt_kind(nt, p)) && cur == nt_ref(nt, p, "statements")) {
       if (saw_cond) return 1;
       via_kept = p;
       cur = p;
       continue;
+    }
+    if (gdec[p] == 2 && nt_kind(nt, p) == NK_IfNode && cur == nt_ref(nt, p, "subsequent")) {
+      if (saw_cond) return 1;
+      via_kept = p;
+      cur = p;
+      continue;
+    }
+    if (nt_kind(nt, p) == NK_ElseNode) {
+      int gp = par[p];
+      if (gp >= 0 && gp < n0 && gdec[gp] == 2 && nt_is_cond_kind(nt_kind(nt, gp)) &&
+          p == nt_ref(nt, gp, nt_kind(nt, gp) == NK_UnlessNode ? "else_clause" : "subsequent")) {
+        if (saw_cond) return 1;
+        via_kept = gp;
+        cur = gp;
+        continue;
+      }
     }
     if (dum_is_cond_node(nt, p)) saw_cond = 1;
     cur = p;
@@ -45858,8 +45891,14 @@ static void dum_vis_collect(const NodeTable *nt, int n, DumCollect *dc) {
       }
     }
   }
-  if (k == NK_UnlessNode && dc->gdec && n < dc->n0 && dc->gdec[n] == 1) {
-    dum_vis_collect(nt, nt_ref(nt, n, "statements"), dc);
+  if (nt_is_cond_kind(k) && dc->gdec && n < dc->n0 && dc->gdec[n]) {
+    if (dc->gdec[n] == 1) {
+      dum_vis_collect(nt, nt_ref(nt, n, "statements"), dc);
+    } else if (dc->gdec[n] == 2) {
+      int ec = nt_ref(nt, n, k == NK_UnlessNode ? "else_clause" : "subsequent");
+      if (ec >= 0 && nt_kind(nt, ec) == NK_ElseNode) dum_vis_collect(nt, nt_ref(nt, ec, "statements"), dc);
+      else if (ec >= 0) dum_vis_collect(nt, ec, dc);
+    }
     return;
   }
   int vis = dum_vis_word(nt, n);
@@ -45920,9 +45959,9 @@ enum {
   DUM_OWN_UNDEF = 2
 };
 
-static int dum_vis_matches(int pub, int vis) {
-  if (pub == 2) return 1;
-  return pub ? (vis == BVIS_PUBLIC) : (vis != BVIS_PRIVATE);
+static int dum_vis_matches(int mask, int vis) {
+  int bit = vis == BVIS_PUBLIC ? 1 : vis == BVIS_PROTECTED ? 2 : vis == BVIS_PRIVATE ? 4 : 0;
+  return (bit & mask) != 0;
 }
 
 /* Replay all source edits targeting builtin `target` for method `m` before
@@ -45938,18 +45977,46 @@ static int dum_replay_own(Compiler *c, const char *target, const char *m,
   int placed = elab_point_from(c, before).region >= 0;
   DumCollect dc = { c, par, gdec, n0, uniq_load, nfiles, m, before, placed, 0, 0, 0, 0, BVIS_PUBLIC, 0, NULL, 0, 0 };
   const char *super = NULL;
+  int target_is_obj = sp_streq(target, "Object");
   for (int n = 0; n < nt->count; n++) {
     NodeKind k = nt_kind(nt, n);
+    /* Top-level def/undef/alias/visibility/mutator on main targets Object's own table:
+       defer to elab_fold_md_guard which resolves Object + LR_MAIN accurately. */
+    if (target_is_obj && (!par || elab_lexical_header(nt, par, n) < 0)) {
+      if (k == NK_DefNode && nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), m)) {
+        dc.region_uncertain = 1;
+        continue;
+      }
+      if (k == NK_UndefNode) {
+        int un = 0; const int *uv = nt_arr(nt, n, "names", &un);
+        for (int q = 0; q < un; q++) {
+          const char *unm = nt_str(nt, uv[q], "value");
+          if (!unm || sp_streq(unm, m)) { dc.region_uncertain = 1; break; }
+        }
+        continue;
+      }
+      if (k == NK_AliasMethodNode) {
+        int nn = nt_ref(nt, n, "new_name");
+        const char *nnm = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
+        if (!nnm || sp_streq(nnm, m)) dc.region_uncertain = 1;
+        continue;
+      }
+    }
     if (k == NK_CallNode) {
       int recv = nt_ref(nt, n, "receiver");
-      /* Top-level receiverless `include M` / `prepend M` on main mixes into Object. */
-      if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && sp_streq(target, "Object") &&
+      /* Top-level receiverless calls on main target Object. */
+      if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && target_is_obj &&
           (!par || elab_lexical_header(nt, par, n) < 0)) {
         const char *mcn = nt_str(nt, n, "name");
         if (mcn && (sp_streq(mcn, "include") || sp_streq(mcn, "prepend"))) {
           if (elab_point_of(c, n).region < 0 || !placed ||
               dum_order(c, uniq_load, nfiles, n, before) != PROG_AFTER)
             dc.region_uncertain = 1;
+          continue;
+        }
+        if (mcn && (visibility_of_name(mcn) > 0 || sp_streq(mcn, "undef_method") || sp_streq(mcn, "remove_method") ||
+                    is_define_method_name(mcn) || is_alias_method_name(mcn) || is_attr_name(mcn) || is_send_family(mcn))) {
+          dc.region_uncertain = 1;
           continue;
         }
       }
@@ -45960,12 +46027,21 @@ static int dum_replay_own(Compiler *c, const char *target, const char *m,
         if (ev_vis == BVIS_MODULE_FUNCTION) ev_vis = BVIS_PRIVATE;
         int is_mix = sp_streq(cn, "include") || sp_streq(cn, "prepend");
         int is_mac = is_attr_name(cn) || is_define_method_name(cn) || is_alias_method_name(cn);
-        if (is_ur || ev_vis || is_mix || is_mac) {
+        int is_snd = is_send_family(cn);
+        if (is_ur || ev_vis || is_mix || is_mac || is_snd) {
           int tgt = dum_recv_matches_builtin(nt, par, n, recv, target);
           if (tgt > 0) {
             int match = 0;
             if (is_mix) {
               match = -1;   /* mixin may define or hide `m` */
+            } else if (is_snd) {
+              int an = 0; const int *av = nt_call_args(nt, n, &an);
+              const char *sn = an >= 1 ? vis_arg_name(nt, av[0]) : NULL;
+              if (!sn || sp_streq(sn, "include") || sp_streq(sn, "prepend") ||
+                  sp_streq(sn, "undef_method") || sp_streq(sn, "remove_method") ||
+                  visibility_of_name(sn) > 0 || is_attr_name(sn) ||
+                  is_define_method_name(sn) || is_alias_method_name(sn))
+                match = -1;
             } else if (is_mac) {
               match = dum_macro_def_kind(nt, n, m) != 0 ? -1 : 0;
             } else {
@@ -45976,20 +46052,30 @@ static int dum_replay_own(Compiler *c, const char *target, const char *m,
               }
             }
             if (match != 0) {
-              if (elab_point_of(c, n).region < 0 || tgt == 2 || match < 0 || !placed) {
-                dc.region_uncertain = 1;
-              } else {
+              if (placed && elab_point_of(c, n).region >= 0) {
+                /* A mutator strictly after `before`, or inside `before`'s own body
+                   (when `before` is not in a loop), cannot run before `before`'s
+                   predicate is evaluated. */
+                int in_loop = 0;
+                for (int a = par ? par[before] : -1; a >= 0; a = par[a]) {
+                  NodeKind ak = nt_kind(nt, a);
+                  if (nt_is_loop_kind(ak) || ak == NK_BlockNode || ak == NK_DefNode || ak == NK_LambdaNode) {
+                    in_loop = 1; break;
+                  }
+                }
+                if (!in_loop && nt_subtree_contains(nt, before, n)) continue;
                 int ord = dum_order(c, uniq_load, nfiles, n, before);
-                if (ord == PROG_BEFORE) {
+                if (ord == PROG_AFTER) continue;
+                if (tgt != 2 && match > 0 && ord == PROG_BEFORE) {
                   int rmay = dum_node_may(c, nt, par, gdec, n0, n);
                   int kind = ev_vis ? DUM_VIS : (sp_streq(cn, "undef_method") ? DUM_UNDEF : DUM_REMOVE);
                   dc.unknown_order = 0;
                   dc.same_body = 0;
                   dum_push_ev(&dc, n, ev_vis, kind, rmay);
-                } else if (ord != PROG_AFTER) {
-                  dc.region_uncertain = 1;
+                  continue;
                 }
               }
+              dc.region_uncertain = 1;
             }
           }
         }
@@ -46073,14 +46159,27 @@ static int dum_replay_own(Compiler *c, const char *target, const char *m,
 
 /* Returns 1 if definitely defined before `before`, 0 if definitely not defined,
    -1 if uncertain (conditional definition, visibility change, or cross-region order).
-   `pub`: 0 = method_defined? (public/protected), 1 = public_method_defined?,
-   2 = any visibility (used internally when an unlisted child overrides visibility). */
-static int dum_defined_before(Compiler *c, const char *cls, const char *m, int pub,
+   `mask`: bitmask of matching visibilities (1=public, 2=protected, 4=private,
+   3=method_defined?, 7=any visibility for internal ancestor lookup under vis_override). */
+static int dum_defined_before(Compiler *c, const char *cls, const char *m, int mask, int inherit,
                               int encl_cls, int before, const int *par,
                               const signed char *gdec, int n0,
                               const int *uniq_load, int nfiles, int depth) {
   if (!cls || depth > 16) return 0;
   const char *anc = core_class_ancestors(cls);
+  if (!inherit) {
+    int own_vis = BVIS_PUBLIC, own_vo = 0;
+    int own = dum_replay_own(c, cls, m, encl_cls, before, par, gdec, n0,
+                             uniq_load, nfiles, &own_vis, &own_vo, NULL);
+    if (own == DUM_OWN_UNCERTAIN) return -1;
+    if (own == DUM_OWN_UNDEF) return 0;
+    if (own == DUM_OWN_DEF) return dum_vis_matches(mask, own_vis);
+    if (own_vo) return dum_vis_matches(mask, own_vo);
+    if (!anc) return -1;
+    if (core_method_undefined(cls, m)) return 0;
+    int bv = core_method_vis(cls, m, 0, NULL);
+    return bv > 0 ? ((bv & mask) != 0) : 0;
+  }
   if (anc) {
     int vis_override = 0;
     size_t alen = 0;
@@ -46096,14 +46195,13 @@ static int dum_defined_before(Compiler *c, const char *cls, const char *m, int p
       if (own == DUM_OWN_UNCERTAIN) return -1;
       if (own == DUM_OWN_UNDEF) return vis_override ? -1 : 0;
       if (own == DUM_OWN_DEF)
-        return dum_vis_matches(pub, vis_override ? vis_override : own_vis);
+        return dum_vis_matches(mask, vis_override ? vis_override : own_vis);
       if (!vis_override && own_vo) vis_override = own_vo;
       if (core_method_undefined(cur, m)) return vis_override ? -1 : 0;
       int bv = core_method_vis(cur, m, 0, NULL);
       if (bv > 0) {
-        if (vis_override) return dum_vis_matches(pub, vis_override);
-        if (pub == 2) return 1;
-        return pub ? ((bv & 1) != 0) : ((bv & 3) != 0);
+        if (vis_override) return dum_vis_matches(mask, vis_override);
+        return (bv & mask) != 0;
       }
     }
     return 0;
@@ -46116,141 +46214,224 @@ static int dum_defined_before(Compiler *c, const char *cls, const char *m, int p
                            uniq_load, nfiles, &own_vis, &vis_override, &super);
   if (own == DUM_OWN_UNCERTAIN) return -1;
   if (own == DUM_OWN_UNDEF) return 0;
-  if (own == DUM_OWN_DEF) return dum_vis_matches(pub, own_vis);
+  if (own == DUM_OWN_DEF) return dum_vis_matches(mask, own_vis);
   if (super) {
-    int sr = dum_defined_before(c, super, m, vis_override ? 2 : pub, encl_cls, before, par, gdec, n0, uniq_load, nfiles, depth + 1);
+    int sr = dum_defined_before(c, super, m, vis_override ? 7 : mask, 1, encl_cls, before, par, gdec, n0, uniq_load, nfiles, depth + 1);
     if (sr < 0) return -1;
-    if (sr > 0) return vis_override ? dum_vis_matches(pub, vis_override) : 1;
+    if (sr > 0) return vis_override ? dum_vis_matches(mask, vis_override) : 1;
   }
-  if (builtin_method_known(cls, m))
-    return vis_override ? dum_vis_matches(pub, vis_override) : 1;
+  if (builtin_method_known(cls, m)) {
+    if (vis_override) return dum_vis_matches(mask, vis_override);
+    return (mask & 1) ? 1 : -1;
+  }
   if (is_builtin_class_name(cls)) {
-    int or_ = dum_defined_before(c, "Object", m, vis_override ? 2 : pub, encl_cls, before, par, gdec, n0, uniq_load, nfiles, depth + 1);
+    int or_ = dum_defined_before(c, "Object", m, vis_override ? 7 : mask, 1, encl_cls, before, par, gdec, n0, uniq_load, nfiles, depth + 1);
     if (or_ < 0) return -1;
-    if (or_ > 0) return vis_override ? dum_vis_matches(pub, vis_override) : 1;
-    if (builtin_object_method_known(m))
-      return vis_override ? dum_vis_matches(pub, vis_override) : 1;
+    if (or_ > 0) return vis_override ? dum_vis_matches(mask, vis_override) : 1;
+    if (builtin_object_method_known(m)) {
+      if (vis_override) return dum_vis_matches(mask, vis_override);
+      return (mask & 1) ? 1 : -1;
+    }
   }
-  if (builtin_method_known(cls, NULL)) return 0;
+  if (builtin_method_known(cls, NULL)) return (mask & 6) ? -1 : 0;
   return -1;
 }
-static const char *dum_guard_name(const NodeTable *nt, int st, int *arm_out, int *pub_out) {
-  int pred = nt_kind(nt, st) == NK_UnlessNode ? nt_ref(nt, st, "predicate") : -1;
-  const char *pn = pred >= 0 && nt_kind(nt, pred) == NK_CallNode ? nt_str(nt, pred, "name") : NULL;
-  int pr = pred >= 0 ? nt_ref(nt, pred, "receiver") : -1;
-  int an = 0; const int *av = pn ? nt_call_args(nt, pred, &an) : NULL;
-  const char *m = an == 1 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value")
-                : an == 1 && nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-  int arm = pn ? nt_ref(nt, st, "statements") : -1;
-  int pub = pn && sp_streq(pn, "public_method_defined?");
-  if (!pn || (!pub && !sp_streq(pn, "method_defined?")) ||
-      (pr >= 0 && nt_kind(nt, pr) != NK_SelfNode) || !m || nt_ref(nt, pred, "block") >= 0 ||
-      nt_ref(nt, st, "else_clause") >= 0 || arm < 0 || nt_kind(nt, arm) != NK_StatementsNode)
-    return NULL;
-  if (arm_out) *arm_out = arm;
-  if (pub_out) *pub_out = pub;
-  return m;
+static void dum_mark_defer_chain(NodeTable *nt, int st) {
+  for (int cur = st, depth = 0; cur >= 0 && depth < nt->count; depth++) {
+    MdGuardInfo md;
+    if (!parse_md_guard(nt, cur, &md)) break;
+    nt_node_set_int(nt, cur, "defer_md_guard", 1);
+    if (md.else_clause >= 0 && nt_kind(nt, md.else_clause) == NK_IfNode) cur = md.else_clause;
+    else break;
+  }
+}
+static const char *dum_guard_builtin_target(Compiler *c, const NodeTable *nt, const int *par, int cls, const MdGuardInfo *md) {
+  const char *cn = NULL;
+  if (md->recv < 0 || nt_kind(nt, md->recv) == NK_SelfNode) {
+    if (cls < 0) return NULL;
+    cn = dum_top_builtin_name(nt, par, cls);
+  } else {
+    NodeKind rk = nt_kind(nt, md->recv);
+    const char *rn = NULL;
+    if (rk == NK_ConstantReadNode && cls < 0) rn = nt_str(nt, md->recv, "name");
+    else if (rk == NK_ConstantPathNode && nt_ref(nt, md->recv, "parent") < 0) rn = nt_str(nt, md->recv, "name");
+    if (rn && (is_builtin_class_name(rn) || is_builtin_module_name(rn))) cn = rn;
+  }
+  if (cn && (elab_source_values_const(c, cn) || elab_source_values_const(c, "Object"))) cn = NULL;
+  return cn;
 }
 typedef struct {
-  int cls;
+  int cls;  /* enclosing ClassNode/ModuleNode, or -1 for top-level ProgramNode */
+  int body; /* StatementsNode containing `st` */
   int st;
 } DumGuard;
 int desugar_def_unless_method_defined(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0, n0 = nt->count;
-  const int *par = NULL;
-  DumGuard *guards = NULL; int nguards = 0, gcap = 0;
-  /* Non-builtin classes and modules defer folding to the scope walk
-     (elab_fold_md_guard) -- order-independent, so mark them directly without
-     triggering an eager elab_points_walk on programs with no builtin guards. */
-  for (int cls = 0; cls < n0; cls++) {
-    if (!nt_is_class_or_mod_kind(nt_kind(nt, cls))) continue;
-    int body = nt_ref(nt, cls, "body");
-    if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
-    int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
-    int has_guard = 0;
-    for (int i = 0; i < bn; i++) if (dum_guard_name(nt, bs[i], NULL, NULL)) { has_guard = 1; break; }
-    if (!has_guard) continue;
-    if (!par) par = comp_parent_map(c);
-    const char *cn = dum_top_builtin_name(nt, par, cls);
-    if (cn && (elab_source_values_const(c, cn) || elab_source_values_const(c, "Object"))) cn = NULL;
-    for (int i = 0; i < bn; i++) {
-      if (!dum_guard_name(nt, bs[i], NULL, NULL)) continue;
-      if (!cn) nt_node_set_int(nt, bs[i], "defer_md_guard", 1);
-      else {
-        SP_VEC_ENSURE(guards, gcap, nguards + 1, 8);
-        guards[nguards++] = (DumGuard){ cls, bs[i] };
-      }
-    }
-  }
-  if (nguards > 0) {
-    int nfiles = 0;
-    int *uniq_load = dum_build_uniq_loads(c, &nfiles);
-    int *gidx = sp_xmalloc(sizeof(int) * (size_t)nguards);
-    int *gnod = sp_xmalloc(sizeof(int) * (size_t)nguards);
-    for (int i = 0; i < nguards; i++) { gidx[i] = i; gnod[i] = guards[i].st; }
-    if (nguards > 1) dum_sort_by_order(c, uniq_load, nfiles, gidx, nguards, gnod);
-    signed char *gdec = sp_xcalloc((size_t)n0, 1);
-    unsigned char *dirty = sp_xcalloc((size_t)n0, 1);
-    /* Hold the load map while folding guards so blanking dropped guard arms
-       immediately removes detached reopenings without rebuilding per guard. */
-    elab_hold(c, 1);
-    for (int gi = 0; gi < nguards; gi++) {
-      int cls = guards[gidx[gi]].cls, st = guards[gidx[gi]].st;
-      if (nt_kind(nt, cls) == NK_NilNode || nt_kind(nt, st) != NK_UnlessNode) continue;
-      const char *cn = dum_top_builtin_name(nt, par, cls);
-      if (cn && (elab_source_values_const(c, cn) || elab_source_values_const(c, "Object"))) cn = NULL;
-      int body = nt_ref(nt, cls, "body"), arm = -1, pub = 0;
-      const char *m = cn ? dum_guard_name(nt, st, &arm, &pub) : NULL;
-      if (!m || body < 0 || body >= n0) continue;
-      if (elab_point_of(c, st).region < 0) {
-        /* Guard inside a lambda/deferred block or method body: defer rather
-           than folding against the enclosing creation statement. */
-        nt_node_set_int(nt, st, "defer_md_guard", 1);
-        continue;
-      }
-      int ans = dum_defined_before(c, cn, m, pub, cls, st, par, gdec, n0, uniq_load, nfiles, 0);
-      if (ans < 0) {
-        /* uncertain: defer past desugar_engine_branches so runtime method_defined? decides */
-        nt_node_set_int(nt, st, "defer_md_guard", 1);
-        continue;
-      }
-      changed = 1;
-      comp_def_asked_add(c, m);
-      if (ans) {
-        gdec[st] = -1;
-        nt_subtree_blank(nt, st);
-      } else {
-        gdec[st] = 1;
-      }
-      dirty[body] = 1;
-    }
-    elab_hold(c, 0);
-    /* Publish each modified class body once. */
-    for (int body = 0; body < n0; body++) {
-      if (!dirty[body] || nt_kind(nt, body) != NK_StatementsNode) continue;
+  int changed = 0, spliced_elsif = 0, pass = 0;
+  do {
+    spliced_elsif = 0;
+    int n0 = nt->count;
+    const int *par = NULL;
+    DumGuard *guards = NULL; int nguards = 0, gcap = 0;
+    /* Non-builtin classes/modules and non-root constant receivers defer folding
+       to the scope walk (elab_fold_md_guard) -- order-independent, so mark them
+       directly without triggering an eager elab_points_walk on programs with no
+       builtin guards. */
+    for (int owner = 0; owner < n0; owner++) {
+      NodeKind ok = nt_kind(nt, owner);
+      int is_cls = nt_is_class_or_mod_kind(ok);
+      if (!is_cls && ok != NK_ProgramNode) continue;
+      int body = nt_ref(nt, owner, is_cls ? "body" : "statements");
+      if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
       int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
-      int cap = bn + 8, no = 0;
-      int *out = sp_xmalloc(sizeof(int) * (size_t)cap);
+      int has_guard = 0;
       for (int i = 0; i < bn; i++) {
-        int s = bs[i];
-        if (s >= 0 && s < n0 && gdec[s] == -1) continue;
-        if (s >= 0 && s < n0 && gdec[s] == 1) {
-          int arm = nt_ref(nt, s, "statements");
-          int sn = 0; const int *ss = arm >= 0 ? nt_arr(nt, arm, "body", &sn) : NULL;
-          SP_VEC_ENSURE(out, cap, no + sn, 8);
-          for (int q = 0; q < sn; q++) out[no++] = ss[q];
+        MdGuardInfo md;
+        if (parse_md_guard(nt, bs[i], &md) && (is_cls || (md.recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, md.recv))))) {
+          has_guard = 1;
+          break;
+        }
+      }
+      if (!has_guard) continue;
+      if (!par) par = comp_parent_map(c);
+      int cls = is_cls ? owner : -1;
+      for (int i = 0; i < bn; i++) {
+        MdGuardInfo md;
+        if (!parse_md_guard(nt, bs[i], &md)) continue;
+        if (!is_cls && (md.recv < 0 || nt_kind(nt, md.recv) == NK_SelfNode)) continue;
+        const char *cn = dum_guard_builtin_target(c, nt, par, cls, &md);
+        if (!cn) dum_mark_defer_chain(nt, bs[i]);
+        else {
+          SP_VEC_ENSURE(guards, gcap, nguards + 1, 8);
+          guards[nguards++] = (DumGuard){ cls, body, bs[i] };
+        }
+      }
+    }
+    if (nguards > 0) {
+      int nfiles = 0;
+      int *uniq_load = dum_build_uniq_loads(c, &nfiles);
+      int *gidx = sp_xmalloc(sizeof(int) * (size_t)nguards);
+      int *gnod = sp_xmalloc(sizeof(int) * (size_t)nguards);
+      for (int i = 0; i < nguards; i++) { gidx[i] = i; gnod[i] = guards[i].st; }
+      if (nguards > 1) dum_sort_by_order(c, uniq_load, nfiles, gidx, nguards, gnod);
+      signed char *gdec = sp_xcalloc((size_t)n0, 1);
+      unsigned char *dirty = sp_xcalloc((size_t)n0, 1);
+      /* Hold the load map while folding guards so blanking dropped guard arms
+         immediately removes detached reopenings without rebuilding per guard. */
+      elab_hold(c, 1);
+      for (int gi = 0; gi < nguards; gi++) {
+        int cls = guards[gidx[gi]].cls, body = guards[gidx[gi]].body, st = guards[gidx[gi]].st;
+        if ((cls >= 0 && nt_kind(nt, cls) == NK_NilNode) || !nt_is_cond_kind(nt_kind(nt, st))) continue;
+        MdGuardInfo md;
+        if (!parse_md_guard(nt, st, &md) || body < 0 || body >= n0) continue;
+        const char *cn = dum_guard_builtin_target(c, nt, par, cls, &md);
+        if (!cn) { dum_mark_defer_chain(nt, st); continue; }
+        LoadPoint sp = elab_point_of(c, st);
+        if (sp.region < 0 ||
+            md_pred_defined_in_ast(nt, md.pred) ||
+            (md.has_bang && md_pred_defined_in_ast(nt, "!")) ||
+            md_has_pending_body_mutator(c, md.method, md.pred, sp)) {
+          /* Guard inside a deferred body, or predicate/target mutated dynamically:
+             defer to elab_fold_md_guard / runtime cells. */
+          dum_mark_defer_chain(nt, st);
           continue;
         }
-        SP_VEC_ENSURE(out, cap, no + 1, 8);
-        out[no++] = s;
+        int ans = dum_defined_before(c, cn, md.method, md.mask, md.inherit, cls, st, par, gdec, n0, uniq_load, nfiles, 0);
+        if (ans < 0) {
+          /* uncertain: defer past desugar_engine_branches so elab or runtime decides */
+          dum_mark_defer_chain(nt, st);
+          continue;
+        }
+        changed = 1;
+        comp_def_asked_add(c, md.method);
+        int take_then = md.negated ? (ans == 0) : (ans != 0);
+        if (take_then) {
+          int sn = 0;
+          if (md.then_body >= 0) nt_arr(nt, md.then_body, "body", &sn);
+          if (sn > 0) {
+            gdec[st] = 1;
+            if (md.else_clause >= 0) nt_subtree_blank(nt, md.else_clause);
+          } else {
+            gdec[st] = -1;
+            nt_subtree_blank(nt, st);
+          }
+        } else if (md.else_clause < 0) {
+          gdec[st] = -1;
+          nt_subtree_blank(nt, st);
+        } else if (nt_kind(nt, md.else_clause) == NK_ElseNode) {
+          int eb = nt_ref(nt, md.else_clause, "statements"), sn = 0;
+          if (eb >= 0) nt_arr(nt, eb, "body", &sn);
+          if (sn > 0) {
+            gdec[st] = 2;
+            if (md.then_body >= 0) nt_subtree_blank(nt, md.then_body);
+          } else {
+            gdec[st] = -1;
+            nt_subtree_blank(nt, st);
+          }
+        } else {
+          /* elsif IfNode */
+          gdec[st] = 2;
+          spliced_elsif = 1;
+          if (md.then_body >= 0) nt_subtree_blank(nt, md.then_body);
+        }
+        dirty[body] = 1;
       }
-      nt_node_set_arr(nt, body, "body", out, no);
-      free(out);
+      elab_hold(c, 0);
+      /* Publish each modified statement list once. */
+      for (int body = 0; body < n0; body++) {
+        if (!dirty[body] || nt_kind(nt, body) != NK_StatementsNode) continue;
+        int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
+        int cap = bn + 8, no = 0;
+        int *out = sp_xmalloc(sizeof(int) * (size_t)cap);
+        for (int i = 0; i < bn; i++) {
+          int s = bs[i];
+          if (s >= 0 && s < n0 && gdec[s] == -1) {
+            /* Keep the blanked NilNode in place so the return value of a
+               trailing guard (nil) is preserved. */
+            SP_VEC_ENSURE(out, cap, no + 1, 8);
+            out[no++] = s;
+            continue;
+          }
+          if (s >= 0 && s < n0 && gdec[s] == 1) {
+            int arm = nt_ref(nt, s, "statements");
+            int sn = 0; const int *ss = arm >= 0 ? nt_arr(nt, arm, "body", &sn) : NULL;
+            SP_VEC_ENSURE(out, cap, no + sn, 8);
+            for (int q = 0; q < sn; q++) out[no++] = ss[q];
+            nt_node_set_ref(nt, s, "statements", -1);
+            if (arm >= 0) nt_node_set_arr(nt, arm, "body", NULL, 0);
+            nt_subtree_blank(nt, s);
+            continue;
+          }
+          if (s >= 0 && s < n0 && gdec[s] == 2) {
+            NodeKind sk = nt_kind(nt, s);
+            int ec = nt_ref(nt, s, sk == NK_UnlessNode ? "else_clause" : "subsequent");
+            if (ec >= 0 && nt_kind(nt, ec) == NK_ElseNode) {
+              int eb = nt_ref(nt, ec, "statements");
+              int sn = 0; const int *ss = eb >= 0 ? nt_arr(nt, eb, "body", &sn) : NULL;
+              SP_VEC_ENSURE(out, cap, no + sn, 8);
+              for (int q = 0; q < sn; q++) out[no++] = ss[q];
+              nt_node_set_ref(nt, ec, "statements", -1);
+              if (eb >= 0) nt_node_set_arr(nt, eb, "body", NULL, 0);
+              nt_subtree_blank(nt, s);
+            } else if (ec >= 0) {
+              nt_node_set_ref(nt, s, "subsequent", -1);
+              nt_subtree_blank(nt, s);
+              if (pass + 1 >= 16) dum_mark_defer_chain(nt, ec);
+              SP_VEC_ENSURE(out, cap, no + 1, 8);
+              out[no++] = ec;
+            }
+            continue;
+          }
+          SP_VEC_ENSURE(out, cap, no + 1, 8);
+          out[no++] = s;
+        }
+        nt_node_set_arr(nt, body, "body", out, no);
+        free(out);
+      }
+      free(dirty); free(gdec); free(gidx); free(gnod); free(uniq_load);
     }
-    free(dirty); free(gdec); free(gidx); free(gnod); free(uniq_load);
-  }
-  free(guards);
+    free(guards);
+  } while (spliced_elsif && ++pass < 16);
   return changed;
 }
 

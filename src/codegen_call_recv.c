@@ -14969,7 +14969,7 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
     /* a relational comparison against a non-Time operand: CRuby's Comparable
        raises ArgumentError (its <=> returned nil). Evaluate the operand first. */
     else if (is_cmp_op(name) && argc == 1) {
-      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b);
+      buf_printf(b, "({ (void)(%s); (void)(", r); emit_expr_for_effect(c, argv[0], b);
       buf_puts(b, "); sp_raise_cls(\"ArgumentError\", \"comparison of Time with an incompatible value failed\"); 0; })");
     }
     else if (sp_streq(name, "<=>") && argc == 1 && repr_of(c, argv[0]).as_ty == TY_TIME) {
@@ -14989,7 +14989,7 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
                       "sp_box_int(sp_time_cmp(_t%d, (sp_Time *)_t%d.v.p)) : sp_box_nil(); })",
                    tu, tu, tt, tu);
       }
-      else { buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), sp_box_nil())"); }
+      else { buf_printf(b, "((void)(%s), (void)(", r); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), sp_box_nil())"); }
     }
     else done = 0;
     if (frz) buf_puts(b, "; })");
@@ -15302,7 +15302,9 @@ static int emit_str_range_call(Compiler *c, int id, const NodeTable *nt, const c
                       " %s(_t%d, sp_rbval_string_bytes(_a%d))); })", tr, fn, tr, tr);
         return 1;
       }
-      buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), 0)"); return 1;
+      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
+      buf_puts(b, "); (void)("); emit_expr_for_effect(c, argv[0], b);
+      buf_puts(b, "); 0; })"); return 1;
     }
     case SR_NIL_P:
       /* nil? is false for every Range */

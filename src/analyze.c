@@ -11302,11 +11302,12 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
         int pred = ast_call_args(nt, ast_lvar_read(nt, kn), "==", &zary, 1);
         int ifn = minmax_if(nt, pred, none, ta);
         nt_node_set_ref(nt, top, "receiver", ast_paren(nt, ast_stmts(nt, &ifn, 1)));
-        /* (under &., the receiver both branches read, and its nil test) */
+        /* (evaluate the receiver before the splat, as CRuby evaluates a call's
+           receiver before its arguments; under &., also test nil before splat) */
         int rhold = -1, isnil = -1;
+        int rr = nt_ref(nt, ta, "receiver");
+        NodeKind rrk = nt_kind(nt, rr);
         if (nt_safe_nav(nt, id)) {
-          int rr = nt_ref(nt, ta, "receiver");
-          NodeKind rrk = nt_kind(nt, rr);
           if (nt_is_lvar_or_ivar_read_kind(rrk) || rrk == NK_SelfNode) {
             isnil = ast_call(nt, nt_clone_subtree(nt, rr), "nil?", -1);
           }
@@ -11316,6 +11317,11 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
             nt_node_set_ref(nt, nt_ref(nt, none, "receiver"), "receiver", ast_lvar_read(nt, rn));
             isnil = ast_call(nt, ast_lvar_read(nt, rn), "nil?", -1);
           }
+        }
+        else if (rrk != NK_SelfNode) {
+          rhold = ast_lvar_write(nt, rn, rr);
+          nt_node_set_ref(nt, ta, "receiver", ast_lvar_read(nt, rn));
+          nt_node_set_ref(nt, nt_ref(nt, none, "receiver"), "receiver", ast_lvar_read(nt, rn));
         }
         if (!ismin && an_interpose_recv_call(c, id, "reverse", -1) < 0) return;
         int ks = nt_new_node(nt, "SplatNode");
@@ -11327,8 +11333,13 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
         nt_node_set_ref(nt, fin, "block", -1);
         nt_set_ignore_visibility(nt, fin, nt_ignore_visibility(nt, id));
         if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, fin, 1);
-        int body[3] = { hold, unnil, fin };
-        int run = ast_stmts(nt, body, 3);
+        int body[4];
+        int nb = 0;
+        if (isnil < 0 && rhold >= 0) body[nb++] = rhold;
+        body[nb++] = hold;
+        body[nb++] = unnil;
+        body[nb++] = fin;
+        int run = ast_stmts(nt, body, nb);
         nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
         if (isnil < 0) nt_node_set_ref(nt, id, "body", run);
         else {

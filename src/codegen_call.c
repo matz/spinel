@@ -2378,6 +2378,15 @@ static void cls_value_probe_fn(Compiler *c, int id, void *ctx, Buf *nb) {
       (oint_kind(got) && repr_opt_producer(c, id))) return;
   pr->got = got;
   emit_call(c, id, nb);
+  /* cls_reader_box_open boxes Module#name/to_s/inspect into sp_RbVal when
+     cls_reader_is_boxed(c, id) (and not a handle), even when infer_type
+     under the TY_CLASS face narrowed `got` to TY_STRING. */
+  const char *nm = nt_str(c->nt, id, "name");
+  int ac = 0; call_args(c->nt, id, &ac);
+  if (pr->ret == TY_POLY && cls_reader_is_boxed(c, id) && ac == 0 && nm &&
+      (is_class_name_name(nm) || is_to_s_name(nm) || is_inspect_name(nm)) &&
+      !native_handle_wanted(c, id))
+    pr->got = TY_POLY;
 }
 /* Is a Class value's answer, as the emitter wrote it, one that raises or
    can raise NoMethodError: a raise, or the Class emitter's own
@@ -2471,16 +2480,13 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
   view_unbind(slot);
   const char *t = ok && nb->p ? nb->p : NULL;
   /* A class reader (Module#name, to_s, inspect: emit_class_reader, the
-     class's name as bytes, NULL for an anonymous class's name) answers
-     bytes under the Class face whatever the call's own type says: the
-     probe asked the call, whose type is the join of every arm's (poly where
-     a class method of the name in the program answers nothing, as a stub
-     that raises does), and the arm handed the bytes to the boxed slot. */
-  /* ...and with arguments the reader raises the arity ArgumentError after
-     reading them (emit_class_name_reader_arity), a statement expression
-     whose value is the bytes' NULL: bytes too, boxed below */
+     class's name as bytes, NULL for an anonymous class's name) already boxes
+     its String/nil answer when cls_reader_is_boxed(c, id) (cls_reader_box_open);
+     otherwise (non-poly node type, or argument-arity error returning NULL
+     bytes via emit_class_name_reader_arity) it answers raw bytes to box below. */
   if (got == TY_POLY && (is_class_name_name(name) || is_to_s_name(name) || is_inspect_name(name)) &&
-      (argc == 0 || class_name_reader_argc_raises(c, id, name, argc, argv)))
+      ((argc == 0 && !cls_reader_is_boxed(c, id)) ||
+       (argc > 0 && class_name_reader_argc_raises(c, id, name, argc, argv))))
     got = TY_STRING;
   /* an answer that can itself raise NoMethodError is the Class emitter's
      own class-method switch (the program's methods of the name, then the

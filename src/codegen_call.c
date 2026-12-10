@@ -17503,13 +17503,18 @@ static int subtree_reads_local_nm(const NodeTable *nt, int id, const char *nm) {
    a conditional first write). A block whose every local is first written by
    a plain top-level assignment is left as it was -- a reset there is a dead
    store. */
-static int subtree_targets_local_nm(const NodeTable *nt, int id, const char *nm) {
+static int masgn_targets_local_nm(const NodeTable *nt, int id, const char *nm) {
   if (id < 0) return 0;
-  if (nt_kind(nt, id) == NK_LocalVariableTargetNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), nm)) return 1;
-  int ch;
-  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
-    if (subtree_targets_local_nm(nt, ch, nm)) return 1;
-  return 0;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_LocalVariableTargetNode) return nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), nm);
+  if (k == NK_SplatNode) return masgn_targets_local_nm(nt, nt_ref(nt, id, "expression"), nm);
+  if (k != NK_MultiWriteNode && k != NK_MultiTargetNode) return 0;
+  static const char *const sides[] = { "lefts", "rights" };
+  for (int s = 0; s < 2; s++) {
+    int n = 0; const int *ts = nt_arr(nt, id, sides[s], &n);
+    for (int i = 0; i < n; i++) if (masgn_targets_local_nm(nt, ts[i], nm)) return 1;
+  }
+  return masgn_targets_local_nm(nt, nt_ref(nt, id, "rest"), nm);
 }
 int stmts_read_local_first(const NodeTable *nt, int stmts, const char *nm) {
   int bn = 0; const int *bb = stmts >= 0 ? nt_arr(nt, stmts, "body", &bn) : NULL;
@@ -17518,7 +17523,7 @@ int stmts_read_local_first(const NodeTable *nt, int stmts, const char *nm) {
         sp_streq(nt_str(nt, bb[j], "name"), nm) &&
         !subtree_reads_local_nm(nt, nt_ref(nt, bb[j], "value"), nm))
       return 0;
-    if (nt_kind(nt, bb[j]) == NK_MultiWriteNode && subtree_targets_local_nm(nt, bb[j], nm) &&
+    if (nt_kind(nt, bb[j]) == NK_MultiWriteNode && masgn_targets_local_nm(nt, bb[j], nm) &&
         !subtree_reads_local_nm(nt, bb[j], nm))
       return 0;
     if (nt_kind(nt, bb[j]) == NK_BeginNode && nt_ref(nt, bb[j], "rescue_clause") < 0 &&

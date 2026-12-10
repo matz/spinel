@@ -20,6 +20,7 @@ def rev_each; r = []; (..3).reverse_each { |x| r << keep { x }; break if x <= 1 
 def rev_each_local; r = []; (..3).reverse_each { |x; y| y = x; r << keep { y }; break if x <= 1 }; r.map(&:call); end
 def rev_each_masgn_index; g = {}; (..2).reverse_each { |i| b, g[b] = i, i * 10; break if i <= 0 }; g; end
 def array_new_masgn_index; h = {}; Array.new(3) { |i| a, h[a] = i, i * 10 }; h; end
+def array_new_masgn_rhs = Array.new(2) { |i; x| a, b = (if i == 99; x, y = 7, 8; end), 0; x ||= i + 1; x }
 def scan_rows(s); r = []; s.scan(/(\d)(.)/) { |a, b| r << keep { [a, b] } }; r.map(&:call); end
 def scan_row(s); r = []; s.scan(/(\d)(.)/) { |m| r << keep { m } }; r.map(&:call); end
 def poly_scan(s); r = []; pick(s).scan(/\d/) { |m| r << keep { m } }; r.map(&:call); end
@@ -58,7 +59,8 @@ def merge_bang_poly_kept; r = []; a = { "a" => 1, "b" => "s" }; a.merge!({ "a" =
 def merge_bang_poly_local; r = []; a = { "a" => 1, "b" => "s" }; a.merge!({ "a" => 10, "b" => 20 }) { |k, o, n; y| y = k; r << keep { y }; n }; [a, r.map(&:call)]; end
 def merge_poly_hash_kept; r = []; h = { 1 => 1, "b" => 2 }.merge({ 1 => 10, "b" => 20 }) { |k, o, n| r << keep { k }; o + n }; [h, r.map(&:call)]; end
 def merge_poly_hash_local; r = []; h = { 1 => 1, "b" => 2 }.merge({ 1 => 10, "b" => 20 }) { |k, o, n; y| y = k; r << keep { y }; o + n }; [h, r.map(&:call)]; end
-def hash_fetch_kept; h = { "a" => 1 }; %w[x y].map { |n| h.fetch(n) { |k| keep { k } } }.map(&:call); end
+def merge_poly_hash_tail; h = { a: 1, b: 1, "c" => :c }; m = h.merge({ a: 2, b: 3 }) { |k, o, n| x = n; -> { x } }; [m[:a].call, m[:b].call]; end
+def hash_fetch_kept;h = { "a" => 1 }; %w[x y].map { |n| h.fetch(n) { |k| keep { k } } }.map(&:call); end
 def hash_fetch_local; h = { "a" => 1 }; %w[x y].map { |n| h.fetch(n) { |k; w| w = k + "1"; keep { w } } }.map(&:call); end
 def hash_fetch_int_kept; h = { 1 => 10 }; [5, 6].map { |n| h.fetch(n) { |k| keep { k } } }.map(&:call); end
 def hash_delete_kept; h = { "a" => 1 }; %w[x y].map { |n| h.delete(n) { |k| keep { k } } }.map(&:call); end
@@ -106,7 +108,7 @@ def when_lambda_param; r = []; [1, 2].each { |i| case i when ->(x) { r << keep {
 def when_lambda_local; r = []; [1, 2].each { |i| case i when ->(x; y) { y = x; r << keep { y }; true } then 1 end }; r.map(&:call); end
 def when_lambda_body_local; r = []; ["a", "b"].each { |i| case i when ->(x) { z = x; r << keep { z }; true } then 1 end }; r.map(&:call); end
 
-p rev_each, rev_each_local, rev_each_masgn_index, array_new_masgn_index
+p rev_each, rev_each_local, rev_each_masgn_index, array_new_masgn_index, array_new_masgn_rhs
 p scan_rows("1a2b"), scan_row("1a2b")
 p poly_scan("a1b2"), poly_scan_string("a1b1"), poly_scan_rows("1a2b"), poly_scan_local("a1b2")
 p transform_values_kept({ a: 1, b: 2 }), transform_keys_kept({ a: 1, b: 2 })
@@ -124,7 +126,7 @@ p poly_map_bang_local([1, 2, 3]), poly_map_bang_local(MapBangBag.new([4, 5]))
 a, b = { "a" => 1, "b" => 2 }, { "a" => 10, "b" => 20 }
 p merge_boxed_kept(a, b), merge_boxed_local(a, b), merge_boxed_or_assign(a, b)
 p merge_bang_kept, merge_bang_local, merge_bang_poly_kept, merge_bang_poly_local
-p merge_poly_hash_kept, merge_poly_hash_local
+p merge_poly_hash_kept, merge_poly_hash_local, merge_poly_hash_tail
 p hash_fetch_kept, hash_fetch_local, hash_fetch_int_kept, hash_delete_kept, hash_delete_local
 p catch_tag_kept, catch_fresh_tag_kept, catch_local, catch_body_local
 p env_delete_kept, env_delete_local, env_delete_lambda

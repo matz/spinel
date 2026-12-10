@@ -8195,7 +8195,7 @@ else {
              (#3100 follow-up). */
           Buf lpre = {0}, lval = {0};
           Buf *saved_pre = g_pre; g_pre = &lpre;
-          emit_block_lead(c, bbody, bn - 1, &lval, 0);
+          emit_block_lead(c, bbody, bn - 1, &lpre, 0);
           if (bval >= 0) {
             if (repr_of(c, bval).kind != RK_BOXED) emit_boxed(c, bval, &lval);
             else emit_expr(c, bval, &lval);

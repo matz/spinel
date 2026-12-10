@@ -15,6 +15,7 @@
 #include "analyze.h"
 #include "decide.h"
 #include "holder.h"
+#include "repr.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1067,7 +1068,6 @@ extern CgFaceLive g_face_live;
    the value in g_method_pr_var; a returning proc's body longjmps to the home
    frame named by g_proc_return_home (a C expr reading the proc's capture). */
 int cmethod_takes_self_cls(Compiler *c, const Scope *s);
-int scope_takes_self_by_value(const Compiler *c, const Scope *s);
 /* self, boxed, in method scope s of class s->class_id: a builtin's reopening holds it as the builtin's own value */
 void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b);
 const char *emit_cmethod_self_cls_arg(Compiler *c, int mi, int recv_cls, const char *recv_val, Buf *b);
@@ -1643,7 +1643,6 @@ void emit_boxed_writer_arms(Compiler *c, const char *base, const char *nm,
 /* is String value v held as its handle for those arms
    (a field of theirs holds it), -1 when not, else the field's sharing. */
 int  boxed_writer_holds_handle(Compiler *c, const char *base, int v);
-int  method_is_void(Scope *s);
 void emit_index_op_write(Compiler *c, int id, Buf *b, int indent);
 void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or);
 void emit_boxed(Compiler *c, int node, Buf *b);
@@ -3890,7 +3889,6 @@ void emit_local_ctype(Compiler *c, TyKind ty, int vol, Buf *b);
 void emit_local_ctype_h(Compiler *c, TyKind ty, int handle, int vol, Buf *b);
 void emit_scope_decls(Compiler *c, Scope *s, Buf *b);
 void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends);
-int method_is_void(Scope *s);
 void emit_poly_iter_obj_normalize(Compiler *c, int site, int tv, Buf *b);
 void emit_poly_iter_obj_reject(Compiler *c, int call, int tv, const char *name, Buf *b);
 /* a boxed quantifier's element walk over _t<ta> (codegen_call_operator.c) */
@@ -4126,7 +4124,6 @@ void emit_elem_store_value(Compiler *c, const char *k, int node, Buf *b);
 /* a method's Integer / Float return that can be nil is an sp_oint /
    sp_ofloat (codegen.c): the C return type, the dead value where control
    never arrives, and a C call of it boxed */
-int method_ret_is_oint(const Scope *s);
 void emit_method_ret_ctype(Compiler *c, const Scope *s, Buf *b);
 const char *method_ret_zero(Compiler *c, const Scope *s);
 void emit_boxed_ret_call(Compiler *c, const Scope *s, const char *call, Buf *b);

@@ -35954,16 +35954,10 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
                       const TrampSrc *src, int self_cls, int *out_min, int *out_max) {
   const NodeTable *nt = c->nt;
   int np = tm->nparams;
-  TyKind tret = (TyKind)tm->ret;
-  int scalar_ret = is_scalar_ret(tret);
+  ScopeAbi tm_abi = repr_scope_abi(c, (int)(tm - c->scopes));
   /* (a target whose C function answers nothing, `initialize`, is called as
      one: the direct-send entry may name it where a Method does not) */
-  if (scalar_ret && !src->channel) {
-    Buf rt = {0};
-    emit_method_ret_ctype(c, tm, &rt);
-    if (rt.p && strcmp(rt.p, "void") == 0) scalar_ret = 0;
-    free(rt.p);
-  }
+  int scalar_ret = src->channel ? is_scalar_ret((TyKind)tm->ret) : !tm_abi.ret_void;
   if (out_min) *out_min = 0;
   if (out_max) *out_max = 0;
   /* A proc call hands over whatever count its site has, so the binding is
@@ -36062,7 +36056,7 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
      out, the callee read an unset register as its block and crashed calling
      it. Read first, before a default or the arity raise below can enter
      another proc and set the channel for that call. */
-  int takes_blk = tm->blk_param && tm->blk_param[0] && !tm->yields;
+  int takes_blk = tm_abi.has_blk_param;
   if (takes_blk) {
     if (src->channel) buf_printf(pb, "  sp_Proc *_blk = %s; %s = NULL;\n", src->blk, src->blk);
     else buf_printf(pb, "  sp_Proc *_blk = %s;\n", src->blk);
@@ -36080,7 +36074,7 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
      keywords, a block reached the next `&b` proc. */
   if (src->channel) {
     buf_printf(pb, "  int _sp_kwpos = %s; %s = 0; (void)_sp_kwpos;\n", src->kwpos, src->kwpos);
-    if (!(tm->blk_param && tm->blk_param[0] && !tm->yields)) buf_printf(pb, "  %s = NULL;\n", src->blk);
+    if (!takes_blk) buf_printf(pb, "  %s = NULL;\n", src->blk);
   }
   else {
     buf_printf(pb, "  int _sp_kwpos = %s; (void)_sp_kwpos;\n", src->kwpos);
@@ -36272,8 +36266,8 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
            method names no receiver but binds the enclosing self, so its
            ivar-reading default still has to read `_m->self`. A class
            method and a top-level def have no self to read. */
-        if (tm->class_id >= 0 && !tm->is_cmethod) {
-          if (repr_self_boxed(c, (int)(tm - c->scopes))) snprintf(sb, sizeof sb, "%s", src->self_boxed);
+        if (tm_abi.takes_self) {
+          if (tm_abi.self_kind == SA_SELF_BOXED) snprintf(sb, sizeof sb, "%s", src->self_boxed);
           else {
             /* (self as the method's signature types it: a reopened
                builtin's is the builtin's own pointer, sp_Random for
@@ -36286,7 +36280,7 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
             else snprintf(sb, sizeof sb, "((sp_%s *)%s)", c->classes[tm->class_id].c_name, src->self_raw);
             free(st.p);
           }
-          (void)cg_self_bind(sb, comp_ty_value_obj(c, ty_object(tm->class_id)) ? "." : "->", tm->class_id);
+          (void)cg_self_bind(sb, tm_abi.self_deref, tm->class_id);
         }
         emit_arg_or_default(c, tm, k, -1, &dexpr);
         cg_pre_leave(sv_pre2);
@@ -37259,16 +37253,17 @@ int method_node_recv_class(Compiler *c, int recv, int dflt) {
    Method's self; the Method is evaluated first, ahead of the arguments. */
 void emit_bound_method_call(Compiler *c, int id, int recv, int target, Buf *b) {
   Scope *tm = &c->scopes[target];
-  int self_ful = tm->class_id >= 0 && !tm->is_cmethod;
+  ScopeAbi tm_abi = repr_scope_abi(c, target);
+  int self_ful = tm_abi.takes_self;
   int tr = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb);
   emit_expr(c, recv, &rb);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "sp_BoundMethod *_t%d = %s; SP_GC_ROOT(_t%d);\n", tr, rb.p ? rb.p : "NULL", tr);
   free(rb.p);
-  TyKind tret = repr_method_ret_ty(tm);
-  int tret_h = repr_method_ret_is_handle(tm);
-  int is_void = method_is_void(tm);
+  TyKind tret = tm_abi.ret_ty;
+  int tret_h = tm_abi.ret_handle;
+  int is_void = tm_abi.ret_void;
   /* A default that WRITES a method-scope local the body READS cannot be
      answered from the call site (default_writes_body_local), nor one reading
      a parameter past the rename table's last entry
@@ -37282,7 +37277,7 @@ void emit_bound_method_call(Compiler *c, int id, int recv, int target, Buf *b) {
   /* a default reading self or an ivar reads the bound receiver */
   char selfp[96] = "";
   /* (a reopening of Object takes self boxed: its raw slot is boxed by what it holds) */
-  const int boxed_self = self_ful && repr_self_boxed(c, target);
+  const int boxed_self = self_ful && tm_abi.self_kind == SA_SELF_BOXED;
   if (boxed_self) snprintf(selfp, sizeof selfp, "sp_bm_self_boxed(_t%d)", tr);
   else if (self_ful) snprintf(selfp, sizeof selfp, "((sp_%s *)_t%d->self)", c->classes[tm->class_id].c_name, tr);
   Buf args; memset(&args, 0, sizeof args);
@@ -37307,20 +37302,20 @@ void emit_bound_method_call(Compiler *c, int id, int recv, int target, Buf *b) {
   buf_puts(&cast, "((");
   /* a target answering an oint (method_ret_is_oint) is called as one, and
      the call answers it (node_is_oint answers the target's form here) */
-  int ret_o = !is_void && oint_kind(tret) && method_ret_is_oint(tm);
+  int ret_o = tm_abi.ret_oint;
   if (is_void) buf_puts(&cast, "void");
   else emit_method_ret_ctype(c, tm, &cast);
   buf_puts(&cast, " (*)(");
   int np = 0;
   if (self_ful) { buf_puts(&cast, boxed_self ? "sp_RbVal" : "void *"); np++; }
-  else if (cmethod_takes_self_cls(c, tm)) { buf_puts(&cast, "sp_Class"); np++; }
+  else if (tm_abi.takes_self_cls) { buf_puts(&cast, "sp_Class"); np++; }
   for (int k = 0; k < tm->nparams; k++) {
     if (np++) buf_puts(&cast, ", ");
     LocalVar *pp = tm->pnames[k] ? scope_local(tm, tm->pnames[k]) : NULL;
     if (pp) emit_slot_ctype(c, pp, &cast);   /* a param holding its nil is an oint */
     else emit_ctype(c, TY_POLY, &cast);
   }
-  if (tm->blk_param && tm->blk_param[0] && !tm->yields) buf_puts(&cast, np++ ? ", sp_Proc *" : "sp_Proc *");
+  if (tm_abi.has_blk_param) buf_puts(&cast, np++ ? ", sp_Proc *" : "sp_Proc *");
   if (!np) buf_puts(&cast, "void");
   buf_printf(&cast, "))(uintptr_t)_t%d->fn)", tr);
   /* An unresolved target binds a NULL fn: raise as the other Method routes
@@ -37514,11 +37509,12 @@ void emit_bind_call(Compiler *c, int id, int target, const int *argv, int argc, 
     buf_puts(b, dv ? dv : "0");
     return;
   }
+  ScopeAbi tm_abi = repr_scope_abi(c, target);
   if (cid < 0) {
     Buf args; memset(&args, 0, sizeof args);
     emit_args_filled_argv(c, target, argv, argc, nt_ref(c->nt, id, "arguments"), "", &args);
     emit_method_call_block(c, id, tm, 1, &args);
-    int is_void = method_is_void(tm);
+    int is_void = tm_abi.ret_void;
     if (is_void) buf_puts(b, "(");
     buf_puts(b, mc_method(c, tm));
     buf_printf(b, "(%s)", args.p ? args.p : "");
@@ -37528,7 +37524,7 @@ void emit_bind_call(Compiler *c, int id, int target, const int *argv, int argc, 
   }
   int value = c->classes[cid].is_value_type;
   /* (a reopening of Object takes self boxed: any value binds to it) */
-  const int boxed_self = repr_self_boxed(c, target);
+  const int boxed_self = tm_abi.self_kind == SA_SELF_BOXED;
   int to = ++g_tmp;
   Buf ob; memset(&ob, 0, sizeof ob);
   if (boxed_self) emit_boxed(c, argv[0], &ob);
@@ -37551,7 +37547,7 @@ void emit_bind_call(Compiler *c, int id, int target, const int *argv, int argc, 
   emit_args_filled_argv(c, target, argv + 1, argc - 1, nt_ref(c->nt, id, "arguments"), ", ", &args);
   arm_dflt_leave(sv_arm);
   emit_method_call_block(c, id, tm, 1, &args);
-  int is_void = method_is_void(tm);
+  int is_void = tm_abi.ret_void;
   if (is_void) buf_puts(b, "(");
   buf_puts(b, mc_method(c, tm));
   buf_printf(b, "(%s)", args.p ? args.p : "");
@@ -37567,11 +37563,12 @@ void emit_bind_call(Compiler *c, int id, int target, const int *argv, int argc, 
 static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv, int argc,
                                int to, int tr, TyKind slot, int slot_h, const char *kv, Buf *b) {
   Scope *tm = &c->scopes[target];
+  ScopeAbi tm_abi = repr_scope_abi(c, target);
   int cid = tm->class_id;
   const char *cn = c->classes[cid].name;
   /* (a reopening of Object takes self boxed: every value is an instance but
      an object of a class under BasicObject only) */
-  const int boxed_self = repr_self_boxed(c, target);
+  const int boxed_self = tm_abi.self_kind == SA_SELF_BOXED;
   if (boxed_self) {
     int any = 0;
     for (int k = 0; k < c->nclasses; k++) {
@@ -37610,9 +37607,9 @@ static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv,
   arm_dflt_leave(sv_arm);
   buf_puts(&call, ")");
   if (apre.p && apre.p[0]) buf_puts(b, apre.p);
-  TyKind kr = repr_method_ret_ty(tm);
-  int kr_h = repr_method_ret_is_handle(tm);
-  if (method_is_void(tm))
+  TyKind kr = tm_abi.ret_ty;
+  int kr_h = tm_abi.ret_handle;
+  if (tm_abi.ret_void)
     buf_printf(b, "%s; _t%d = %s;", call.p, tr, slot == TY_POLY ? "sp_box_nil()" : slot_h ? "NULL" : default_value_from_compiler(c, slot));
   else {
     buf_printf(b, "_t%d = ", tr);

@@ -1113,7 +1113,7 @@ int repr_boxed_to_s_operand(Compiler *c, int v) {
    String its instance keeps (#9258), and self there is the object, never a
    String slot. */
 static int scope_self_is_string(const Compiler *c, int scope) {
-  if (scope < 0) return 0;
+  if (scope < 0 || scope >= c->nscopes) return 0;
   const Scope *s = &c->scopes[scope];
   return !s->is_cmethod && s->class_id >= 0 && s->class_id == comp_core_class(c, CORE_STRING);
 }
@@ -1128,18 +1128,22 @@ int repr_self_string_object(const Compiler *c, int scope) {
   return !s->is_cmethod && s->class_id >= 0 && comp_ary_is_str((Compiler *)c, s->class_id);
 }
 
+static int repr_class_is_boxed_self(const Compiler *c, int cls_id) {
+  if (cls_id < 0 || cls_id >= c->nclasses) return 0;
+  static const int cores[] = { CORE_OBJECT, CORE_NUMERIC, CORE_ARRAY, CORE_HASH };
+  for (size_t i = 0; i < sizeof cores / sizeof cores[0]; i++)
+    if (cls_id == comp_core_class(c, cores[i])) return 1;
+  /* (a Range's too, where a Range of another kind reaches the reopening's methods: g_range_self_boxed) */
+  return g_range_self_boxed && cls_id == comp_core_class(c, CORE_RANGE);
+}
+
 /* Is self of instance method `scope` a boxed value (sp_RbVal)? It is in a
    reopening of Object, Numeric, Array or Hash: any value of the builtin, or
    an instance of a program class below it, is the receiver. */
 int repr_self_boxed(const Compiler *c, int scope) {
-  if (scope < 0) return 0;
+  if (scope < 0 || scope >= c->nscopes) return 0;
   const Scope *s = &c->scopes[scope];
-  if (s->is_cmethod || s->class_id < 0) return 0;
-  static const int cores[] = { CORE_OBJECT, CORE_NUMERIC, CORE_ARRAY, CORE_HASH };
-  for (size_t i = 0; i < sizeof cores / sizeof cores[0]; i++)
-    if (s->class_id == comp_core_class(c, cores[i])) return 1;
-  /* (a Range's too, where a Range of another kind reaches the reopening's methods: g_range_self_boxed) */
-  return g_range_self_boxed && s->class_id == comp_core_class(c, CORE_RANGE);
+  return !s->is_cmethod && repr_class_is_boxed_self(c, s->class_id);
 }
 
 int repr_self_shared(const Compiler *c, int node) {
@@ -1971,6 +1975,82 @@ TyKind repr_method_ret_ty(const Scope *sc) {
 
 int repr_method_ret_is_handle(const Scope *sc) {
   return repr_method_ret_ty(sc) == TY_STRING;
+}
+
+int method_is_void(const Scope *s) {
+  return !is_scalar_ret(repr_method_ret_ty(s));
+}
+
+/* A method's Integer or Float return that can be nil (the analysis's
+   ret_nullable_int, an RBS `Integer?`) is an sp_oint / sp_ofloat. */
+int method_ret_is_oint(const Scope *s) {
+  return s && (s->ret_nullable_int || s->ret_rbs_nilable) && oint_kind(repr_method_ret_ty(s));
+}
+
+static int class_method_self_by_value(const Compiler *c, int cls_id, int mi) {
+  if (cls_id < 0 || cls_id >= c->nclasses || !c->classes[cls_id].is_value_type) return 0;
+  if (mi < 0) return 1;
+  if (mi >= c->nscopes) return 0;
+  const Scope *s = &c->scopes[mi];
+  return s->name && !is_initialize_name(s->name);
+}
+
+/* Does instance method s of a by-value class take self by value: every one but
+   an initialize, which keeps a pointer to populate the fields during
+   construction (its version entry, which forwards to the versions, too). */
+int scope_takes_self_by_value(const Compiler *c, const Scope *s) {
+  if (!s || s->is_cmethod || s->class_id < 0) return 0;
+  return class_method_self_by_value(c, s->class_id, (int)(s - c->scopes));
+}
+
+ScopeSelfKind repr_self_kind_for(const Compiler *c, int cls_id, int mi) {
+  if (cls_id < 0 || cls_id >= c->nclasses) return SA_SELF_NONE;
+  const char *cn = c->classes[cls_id].c_name;
+  const char *rn = c->classes[cls_id].name;
+  if (cls_id == comp_core_class(c, CORE_STRING)) return SA_SELF_STRBUF;
+  if (cn && is_string_class_name(cn)) return SA_SELF_STR_BYTES;
+  if (cn && sp_streq(cn, "Integer")) return SA_SELF_INT;
+  if (cn && sp_streq(cn, "Float")) return SA_SELF_FLOAT;
+  if (cn && sp_streq(cn, "Symbol")) return SA_SELF_SYM;
+  if (cn && sp_streq(cn, "NilClass")) return SA_SELF_NIL;
+  if (cn && is_boolean_class_name(cn)) return SA_SELF_BOOL;
+  if (repr_class_is_boxed_self(c, cls_id)) return SA_SELF_BOXED;
+  if (cn && sp_streq(cn, "Range")) return SA_SELF_RANGE;
+  if (cn && sp_streq(cn, "Time")) return SA_SELF_TIME;
+  if (cn && sp_streq(cn, "Thread")) return SA_SELF_THREAD;
+  if (cn && sp_streq(cn, "Fiber")) return SA_SELF_FIBER;
+  if (rn && sp_streq(rn, "Random")) return SA_SELF_RANDOM;
+  if (rn && is_exc_name(rn)) return SA_SELF_EXC;
+  if (io_family_class((Compiler *)c, cls_id)) return SA_SELF_IO;
+  if (cn && sp_streq(cn, "Class")) return SA_SELF_CLASS;
+  if (class_method_self_by_value(c, cls_id, mi)) return SA_SELF_VOBJ;
+  return SA_SELF_PTR;
+}
+
+ScopeAbi repr_scope_abi(Compiler *c, int si) {
+  ScopeAbi abi;
+  memset(&abi, 0, sizeof abi);
+  abi.ret_ty = TY_UNKNOWN;
+  if (!c || si < 0 || si >= c->nscopes) return abi;
+  Scope *s = &c->scopes[si];
+  abi.ret_ty = repr_method_ret_ty(s);
+  abi.ret_void = (unsigned)(!is_scalar_ret(abi.ret_ty));
+  abi.ret_oint = (unsigned)(!abi.ret_void && method_ret_is_oint(s));
+  abi.ret_handle = (unsigned)(!abi.ret_void && abi.ret_ty == TY_STRING);
+  abi.has_blk_param = (unsigned)(s->blk_param && s->blk_param[0] && !s->yields);
+  if (s->is_cmethod) {
+    if (cmethod_takes_self_cls(c, s)) {
+      abi.takes_self_cls = 1;
+      abi.self_kind = SA_SELF_CLS;
+    }
+    return abi;
+  }
+  if (s->class_id >= 0) {
+    abi.takes_self = 1;
+    abi.self_kind = repr_self_kind_for(c, s->class_id, si);
+    abi.self_deref = abi.self_kind == SA_SELF_VOBJ ? "." : "->";
+  }
+  return abi;
 }
 
 /* a method's value: its nilable scalar (ret_nullable_int, or an RBS

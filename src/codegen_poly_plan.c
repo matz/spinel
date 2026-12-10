@@ -5,7 +5,6 @@
 
 #include "codegen_internal.h"
 #include "codegen_poly.h"
-#include "repr.h"
 #include "call_plan.h"
 #include "codegen_call_arms.h"
 
@@ -34,14 +33,6 @@ static int poly_name_in(const char *const *tbl, size_t n, const char *s) {
 #define POLY_NAME_FIND(tbl, s) poly_name_arm_find((tbl), sizeof(tbl) / sizeof((tbl)[0]), (s))
 #define POLY_NAME_IN(tbl, s)   poly_name_in((tbl), sizeof(tbl) / sizeof((tbl)[0]), (s))
 
-/* The name the C struct of class k's self goes by in a dispatch arm (sp_<name>):
-   its C name, but the runtime's own Random for a reopening of Random, whose
-   methods take an sp_Random * (emit_method_self_ctype) where its C name,
-   u_Random, names no type. */
-static const char *poly_arm_struct_name(Compiler *c, int k) {
-  return sp_streq(c->classes[k].name, "Random") ? "Random" : c->classes[k].c_name;
-}
-
 /* Format the receiver expression for a poly user-class arm calling method `mi`
    defined on `defcls` with boxed receiver temp `_t<tv>`:
    - `call_self` is passed as the first C argument to the callee.
@@ -52,61 +43,50 @@ static void poly_arm_format_self(Compiler *c, int id, int defcls, int mi, int tv
                                  char *call_self, size_t call_sz,
                                  char *default_self, size_t def_sz,
                                  const char **deref_out) {
-  const char *dcn = poly_arm_struct_name(c, defcls);
+  const char *dcn = c->classes[defcls].c_name;
   const char *deref = NULL;
-  if (sp_streq(dcn, "Integer"))
-    snprintf(call_self, call_sz, "_t%d.v.i", tv);
-  /* a Numeric reopen takes self BOXED (it serves Integer and Float alike), not the int payload */
-  else if (sp_streq(dcn, "Numeric"))
-    snprintf(call_self, call_sz, "_t%d", tv);
-  else if (sp_streq(dcn, "Float"))
-    snprintf(call_self, call_sz, "_t%d.v.f", tv);
-  /* a plain string box or a mutable handle: deref answers the live text for
-     the handle and is the identity for the plain box */
-  else if (repr_self_handle(c, mi))
-    snprintf(call_self, call_sz, "sp_poly_as_strbuf(_t%d)", tv);
-  else if (sp_streq(dcn, "String"))
-    snprintf(call_self, call_sz, "sp_rbval_string_bytes(_t%d)", tv);
-  else if (sp_streq(dcn, "Symbol"))
-    snprintf(call_self, call_sz, "(sp_sym)_t%d.v.i", tv);
-  else if (sp_streq(dcn, "NilClass"))
-    snprintf(call_self, call_sz, "0");
-  else if (is_boolean_class_name(dcn))
-    snprintf(call_self, call_sz, "(int)_t%d.v.b", tv);
-  /* Object's (and Array/Hash's) methods take self boxed */
-  else if (is_array_hash_or_object_class(dcn))
-    snprintf(call_self, call_sz, "_t%d", tv);
-  /* a boxed Time / Range points at the value; the reopen takes it by value (Time by pointer) */
-  else if (sp_streq(dcn, "Range") && repr_self_boxed(c, mi))
-    snprintf(call_self, call_sz, "_t%d", tv);
-  else if (is_range_or_time_class(dcn))
-    snprintf(call_self, call_sz, sp_streq(dcn, "Time") ? "(sp_%s *)_t%d.v.p" : "*(sp_%s *)_t%d.v.p", dcn, tv);
-  /* a boxed thread is the runtime's sp_thread handle (not an sp_Thread struct) */
-  else if (sp_streq(dcn, "Thread")) {
-    snprintf(call_self, call_sz, "((sp_thread *)_t%d.v.p)", tv);
-    deref = "->";
-  }
-  /* a boxed IO or socket is the runtime's sp_File handle */
-  else if (io_family_class(c, defcls)) {
-    /* a block-taking IO reopening has no standalone function (as typed) */
-    if (c->scopes[mi].yields || (c->scopes[mi].blk_param && c->scopes[mi].blk_param[0]))
-      unsupported(c, id, "call");
-    snprintf(call_self, call_sz, "((sp_File *)_t%d.v.p)", tv);
-    deref = "->";
-  }
-  /* a boxed exception is the runtime's sp_Exception, whatever its class */
-  else if (class_has_exc_name(c, defcls)) {
-    snprintf(call_self, call_sz, "((sp_Exception *)_t%d.v.p)", tv);
-    deref = "->";
-  }
-  /* a by-value (value-type) class method takes self by value (#2441, #4091) */
-  else if (c->classes[defcls].is_value_type) {
-    snprintf(call_self, call_sz, "*(sp_%s *)_t%d.v.p", dcn, tv);
-    deref = ".";
-  }
-  else {
-    snprintf(call_self, call_sz, "((sp_%s *)_t%d.v.p)", dcn, tv);
-    deref = "->";
+  switch (repr_self_kind_for(c, defcls, mi)) {
+    case SA_SELF_INT:       snprintf(call_self, call_sz, "_t%d.v.i", tv); break;
+    case SA_SELF_BOXED:     snprintf(call_self, call_sz, "_t%d", tv); break;
+    case SA_SELF_FLOAT:     snprintf(call_self, call_sz, "_t%d.v.f", tv); break;
+    case SA_SELF_STRBUF:    snprintf(call_self, call_sz, "sp_poly_as_strbuf(_t%d)", tv); break;
+    case SA_SELF_STR_BYTES: snprintf(call_self, call_sz, "sp_rbval_string_bytes(_t%d)", tv); break;
+    case SA_SELF_SYM:       snprintf(call_self, call_sz, "(sp_sym)_t%d.v.i", tv); break;
+    case SA_SELF_NIL:       snprintf(call_self, call_sz, "0"); break;
+    case SA_SELF_BOOL:      snprintf(call_self, call_sz, "(int)_t%d.v.b", tv); break;
+    case SA_SELF_RANGE:     snprintf(call_self, call_sz, "*(sp_Range *)_t%d.v.p", tv); break;
+    case SA_SELF_TIME:      snprintf(call_self, call_sz, "(sp_Time *)_t%d.v.p", tv); break;
+    case SA_SELF_THREAD:
+      snprintf(call_self, call_sz, "((sp_thread *)_t%d.v.p)", tv);
+      deref = "->";
+      break;
+    case SA_SELF_IO:
+      /* a block-taking IO reopening has no standalone function (as typed) */
+      if (c->scopes[mi].yields || (c->scopes[mi].blk_param && c->scopes[mi].blk_param[0]))
+        unsupported(c, id, "call");
+      snprintf(call_self, call_sz, "((sp_File *)_t%d.v.p)", tv);
+      deref = "->";
+      break;
+    case SA_SELF_EXC:
+      snprintf(call_self, call_sz, "((sp_Exception *)_t%d.v.p)", tv);
+      deref = "->";
+      break;
+    case SA_SELF_RANDOM:
+      snprintf(call_self, call_sz, "((sp_Random *)_t%d.v.p)", tv);
+      deref = "->";
+      break;
+    case SA_SELF_FIBER:
+      snprintf(call_self, call_sz, "((sp_Fiber *)_t%d.v.p)", tv);
+      deref = "->";
+      break;
+    case SA_SELF_VOBJ:
+      snprintf(call_self, call_sz, "*(sp_%s *)_t%d.v.p", dcn, tv);
+      deref = ".";
+      break;
+    default:
+      snprintf(call_self, call_sz, "((sp_%s *)_t%d.v.p)", dcn, tv);
+      deref = "->";
+      break;
   }
   if (default_self) {
     if (deref && deref[0] == '.')

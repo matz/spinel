@@ -15925,7 +15925,23 @@ int elab_class_mixins_before(Compiler *c, int cls, int id) {
       struct LrCallSt *cs = k >= 0 ? &r->cfirst_cs[k] : NULL;
       if (cs && !cs->poison && cs->n > 0) {
         if (!cs->sorted) { qsort(cs->st, (size_t)cs->n, sizeof(int), lr_int_cmp); cs->sorted = 1; }
-        if (from.region == 0 && cs->st[0] > from.seq && cs->st[0] <= w.to.seq) from.seq = cs->st[0];
+        int bound = cs->st[0];
+        /* ...and a call of the name in a method body (one the scan leaves out) runs when that body does: the
+           bound comes no later than where such a body may first run (a wrapper called before the include),
+           unless the body never runs */
+        const char *nm = nt_str(c->nt, d, "name");
+        for (int k = 0; k < r->n && bound > from.seq; k++) {
+          if (nt_kind(c->nt, k) != NK_CallNode || !(r->bits[k] & LR_LATE)) continue;
+          const char *cn[2];
+          int nn = call_node_names(c, k, cn), hit = 0;
+          for (int q = 0; q < nn && !hit; q++) hit = cn[q] && sp_streq(cn[q], nm);
+          if (!hit) continue;
+          ElabWindow wc;
+          if (elab_call_window(c, k, &wc) != ELAB_YES) { bound = from.seq; break; }
+          if (wc.never) continue;
+          if (wc.from.region != 0 || wc.from.seq < bound) bound = wc.from.region == 0 && wc.from.seq > from.seq ? wc.from.seq : from.seq;
+        }
+        if (from.region == 0 && bound > from.seq && bound <= w.to.seq) from.seq = bound;
       }
     }
   }

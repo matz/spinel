@@ -15906,6 +15906,29 @@ int elab_class_mixins_before(Compiler *c, int cls, int id) {
   LoadRecord *r = elab_fresh(c);
   ElabWindow w;
   if (!r->recorded || cls < 0 || cls >= c->nclasses || elab_call_window(c, id, &w) != ELAB_YES) return 0;
+  /* A call in a method body is ordered from where the body may first run,
+     which the record bounds no better than the def itself where code it
+     cannot follow may call the method. The first statement of the load
+     that calls the def's name outside a method body (lr_calls_scan) is a
+     bound the body's own runs cannot pass: a mixin placed before it ran
+     before every such call. Not where a call of the name stands outside
+     the load (poison), or where the id is no method body's. */
+  LoadPoint from = w.from;
+  {
+    int np;
+    const int *par = elab_node_parents(c, &np);
+    int d = id;
+    while (d >= 0 && d < r->n && elab_point_of(c, d).region < 0) d = lr_climb_up(c, par, d);
+    if (d >= 0 && d != id && nt_kind(c->nt, d) == NK_DefNode && nt_str(c->nt, d, "name")) {
+      lr_calls_scan(c, r);
+      int k = anh_find(&r->cfirst, nt_str(c->nt, d, "name"));
+      struct LrCallSt *cs = k >= 0 ? &r->cfirst_cs[k] : NULL;
+      if (cs && !cs->poison && cs->n > 0) {
+        if (!cs->sorted) { qsort(cs->st, (size_t)cs->n, sizeof(int), lr_int_cmp); cs->sorted = 1; }
+        if (from.region == 0 && cs->st[0] > from.seq && cs->st[0] <= w.to.seq) from.seq = cs->st[0];
+      }
+    }
+  }
   int seen[64], n = 0, a = cls;
   for (int d = 0; a >= LR_MAIN; a = lr_super(c, a), d++) {
     if (d >= 64 || n >= 64) return 0;
@@ -15917,7 +15940,7 @@ int elab_class_mixins_before(Compiler *c, int cls, int id) {
   for (int i = 0; i < n; i++) {
     const LrClass *kc = lr_class(r, seen[i]);
     for (int j = 0; kc && j < kc->nmix; j++) {
-      if (!lr_settled(c, kc->mix[j].node, w.from)) return 0;
+      if (!lr_settled(c, kc->mix[j].node, from)) return 0;
       int m = lr_mixin_class(c, &kc->mix[j]), have = 0;
       if (m < LR_MAIN) { if (!lr_builtin_mod_id(m)) return 0; continue; }
       for (int k = 0; k < n && !have; k++) have = seen[k] == m;

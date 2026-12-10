@@ -65,3 +65,38 @@ def only_writes
   r.gets
 end
 p only_writes
+
+# a local of the program's own named like the method's $_ is no read of it
+def own_local
+  __ll_user = 1
+  __ll_user
+  r = [StringIO.new(+"s\n"), Feed.new].first
+  r.gets
+end
+p own_local
+
+def defined_lastline = defined?($_)
+p defined_lastline
+
+# compound writes are the method's too
+$_ = "outer"
+def compound
+  $_ = "a"
+  $_ += "b"
+  $_ ||= "z"
+  $_
+end
+p compound, $_
+def and_write
+  $_ &&= "c"
+  $_
+end
+p and_write, $_
+
+# every default of a method whose defaults name $_ runs in it, in order
+def read_default(x = $_) = [x, $_]
+p read_default, read_default(1)
+def two_kw(x: ($_ = "x"), y: ($_ = "y")) = $_
+p two_kw(y: "given"), two_kw, two_kw(x: 1)
+def ordered(x = ($_ = (puts("first"); "v")), y = puts("second")) = $_
+p ordered

@@ -14723,16 +14723,17 @@ static int ll_names_lastline(const NodeTable *nt, int g) {
   return gn && (sp_streq(gn, "$_") || sp_streq(gn, "$LAST_READ_LINE"));
 }
 int ll_is_frame_local(const NodeTable *nt, int node) {
-  const char *n = nt_str(nt, node, "name");
-  return n && strncmp(n, "__ll_", 5) == 0;
+  return nt_int(nt, node, "ll_local", 0) != 0;   /* (the pass's own, not a name a program may spell) */
 }
 /* The method whose $_ node is: the def it is in, *depth the blocks between,
    or -1 at the top level or in a class body. *in_params: the node is in the
    def's parameters (a default) */
 static int ll_enclosing_def(const NodeTable *nt, const int *parent, int node, int *depth, int *in_params) {
   *depth = 0; *in_params = 0;
-  for (int p = parent[node]; p >= 0; p = parent[p]) {
+  for (int prev = node, p = parent[node]; p >= 0; prev = p, p = parent[p]) {
     NodeKind k = nt_kind(nt, p);
+    /* (a singleton def's receiver, `def $_.m`, is read where the def is) */
+    if (k == NK_DefNode && nt_ref(nt, p, "receiver") == prev) continue;
     if (k == NK_DefNode) return p;
     if (k == NK_ParametersNode) *in_params = 1;
     if (k == NK_BlockNode || k == NK_LambdaNode) { (*depth)++; *in_params = 0; }
@@ -14741,6 +14742,7 @@ static int ll_enclosing_def(const NodeTable *nt, const int *parent, int node, in
   return -1;
 }
 static int rd_params(const NodeTable *nt, int def, int *out, int cap);
+static int ll_move_defaults(NodeTable *nt, int def, const char *loc);
 static int ll_cmp_desc(const void *a, const void *b) {
   int x = *(const int *)a, y = *(const int *)b;
   return (x < y) - (x > y);
@@ -14748,8 +14750,9 @@ static int ll_cmp_desc(const void *a, const void *b) {
 int desugar_lastline_frame_local(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count, nr = 0, rcap = 0, *reads = NULL;
-  static const NodeKind kinds[] = { NK_GlobalVariableReadNode, NK_GlobalVariableWriteNode };
-  for (int ki = 0; ki < 2; ki++) {
+  static const NodeKind kinds[] = { NK_GlobalVariableReadNode, NK_GlobalVariableWriteNode, NK_GlobalVariableOperatorWriteNode,
+                                     NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode };
+  for (int ki = 0; ki < 5; ki++) {
     int ng = 0; const int *gs = nt_nodes_of_kind(nt, kinds[ki], &ng);
     for (int i = 0; i < ng; i++)
       if (gs[i] < n0 && ll_names_lastline(nt, gs[i])) {
@@ -14796,32 +14799,53 @@ int desugar_lastline_frame_local(Compiler *c) {
       nt_node_set_ref(nt, with, "receiver", nt_ref(nt, g, "receiver"));
       nt_node_set_ref(nt, with, "arguments", args);
       nt_node_set_ref(nt, with, "block", -1);
-    } else if (nt_kind(nt, g) == NK_GlobalVariableReadNode) {
-      with = fwd_new_node_like(nt, g, "LocalVariableReadNode");
-      nt_node_set_str(nt, with, "name", loc);
-      nt_node_set_int(nt, with, "depth", depth);
+      nt_node_set_int(nt, lr, "ll_local", 1);
+    } else if (nt_kind(nt, g) == NK_GlobalVariableReadNode && nt_kind(nt, parent[g]) == NK_DefinedNode) {
+      /* defined?($_) is the global's answer, whatever holds it */
+      int sn = fwd_new_node_like(nt, g, "StringNode");
+      nt_node_set_str(nt, sn, "content", "global-variable");
+      int dn = parent[g];
+      if (parent[dn] < 0) continue;
+      nt_replace_child(nt, parent[dn], dn, sn);
+      comp_stamp_scope_from(c, mark, g);
+      changed = 1;
+      continue;
     } else {
-      with = fwd_new_node_like(nt, g, "LocalVariableWriteNode");
+      /* a read, a write, an op-write (its operator), ||= and &&= (their
+         short circuit): the local's own form of each */
+      static const struct { NodeKind from; const char *to; } forms[] = {
+        { NK_GlobalVariableReadNode, "LocalVariableReadNode" }, { NK_GlobalVariableWriteNode, "LocalVariableWriteNode" },
+        { NK_GlobalVariableOperatorWriteNode, "LocalVariableOperatorWriteNode" },
+        { NK_GlobalVariableOrWriteNode, "LocalVariableOrWriteNode" }, { NK_GlobalVariableAndWriteNode, "LocalVariableAndWriteNode" },
+      };
+      const char *to = NULL;
+      for (size_t f = 0; f < sizeof forms / sizeof forms[0] && !to; f++) if (nt_kind(nt, g) == forms[f].from) to = forms[f].to;
+      if (!to) continue;
+      with = fwd_new_node_like(nt, g, to);
       nt_node_set_str(nt, with, "name", loc);
       nt_node_set_int(nt, with, "depth", depth);
-      nt_node_set_ref(nt, with, "value", nt_ref(nt, g, "value"));
+      if (nt_kind(nt, g) != NK_GlobalVariableReadNode) nt_node_set_ref(nt, with, "value", nt_ref(nt, g, "value"));
+      if (nt_str(nt, g, "binary_operator")) nt_node_set_str(nt, with, "binary_operator", nt_str(nt, g, "binary_operator"));
+      if (nt_str(nt, g, "operator")) nt_node_set_str(nt, with, "operator", nt_str(nt, g, "operator"));
+      nt_node_set_int(nt, with, "ll_local", 1);
     }
     nt_replace_child(nt, parent[g], g, with);
     comp_stamp_scope_from(c, mark, g);
     changed = 1;
   }
-  /* A default runs at the call site, so one that now writes the method's
-     local is moved into the method (desugar_param_default_assigns_local_at,
-     the lowering's own form, which ran before the local existed) */
+  /* A default runs at the call site, so a method whose defaults name $_
+     has them all run in it, in their order (ll_move_defaults) */
   for (int k = 0; k < ns; k++) {
     int d = pdefs[k], dup = 0;
     for (int j = 0; j < k && !dup; j++) dup = pdefs[j] == d;
     Scope *fr = NULL;
     for (int si = 0; si < c->nscopes && !fr; si++)
       if (c->scopes[si].def_node == d) fr = &c->scopes[si];
-    if (dup || !fr) continue;
+    if (dup || !fr || nt_int(nt, d, "ll_defaults_moved", 0)) continue;
     int base = nt->count;
-    if (!desugar_param_default_assigns_local_at(c, NULL, d)) continue;
+    char loc[64]; snprintf(loc, sizeof loc, "__ll_%s", comp_node_tag(c, d));
+    if (!ll_move_defaults(nt, d, loc)) continue;
+    nt_node_set_int(nt, d, "ll_defaults_moved", 1);
     /* (the scope's record of each default follows the parameter's new one) */
     int ps[256], np = rd_params(nt, d, ps, 256);
     for (int j = 0; j < np; j++) {
@@ -44778,6 +44802,48 @@ static int pdl_body_reads(const NodeTable *nt, int id, const char **names, int n
     for (int k2 = 0; k2 < _an; k2++) if (pdl_body_reads(nt, _ids[k2], names, n)) return 1;
   }
   return 0;
+}
+/* desugar_lastline_frame_local's form of the above for a method whose
+   defaults name $_ (now its local, loc): every optional parameter's default
+   runs in the method, in the parameters' order, so a default that writes $_
+   keeps its place beside the others, and loc is nil once before them:
+     def m(x = ($_ = a), y = b)
+       -> def m(x = :__sp_absent, y = :__sp_absent)
+            loc = nil
+            x = ($_ = a) if x == :__sp_absent
+            y = b if y == :__sp_absent */
+static int ll_move_defaults(NodeTable *nt, int def, const char *loc) {
+  int ps[256]; int np = rd_params(nt, def, ps, 256);
+  int pro[128]; int npro = 0;
+  BsB b = { nt, 1, def };
+  int init = bs_write(&b, loc, bs_new(&b, "NilNode"));
+  if (init < 0) return 0;
+  pro[npro++] = init;
+  for (int i = 0; i < np && npro < 120; i++) {
+    if (nt_kind(nt, ps[i]) != NK_OptionalParameterNode &&
+        nt_kind(nt, ps[i]) != NK_OptionalKeywordParameterNode) continue;
+    int v = nt_ref(nt, ps[i], "value");
+    const char *pname = nt_str(nt, ps[i], "name");
+    if (v < 0 || !pname) continue;
+    long long line = nt_int(nt, ps[i], "node_line", 0);
+    int sym = bs_new(&b, "SymbolNode");
+    if (sym >= 0) nt_node_set_str(nt, sym, "value", "__sp_absent");
+    int sym2 = bs_new(&b, "SymbolNode");
+    if (sym2 >= 0) nt_node_set_str(nt, sym2, "value", "__sp_absent");
+    int pred = bs_call(&b, bs_read(&b, pname), "==", &sym2, 1);
+    int bind = bs_write(&b, pname, v);
+    int guard = bs_if(&b, pred, &bind, 1, NULL, 0);
+    if (!b.ok || sym < 0 || pred < 0 || bind < 0 || guard < 0) return 0;
+    nt_node_set_int(nt, pred, "node_line", line);
+    nt_node_set_int(nt, bind, "node_line", line);
+    nt_node_set_int(nt, guard, "node_line", line);
+    pro[npro++] = guard;
+    nt_node_set_ref(nt, ps[i], "value", sym);
+  }
+  int nbody = bs_prepend(&b, def, pro, npro);
+  if (nbody < 0 || !b.ok) return 0;
+  nt_node_set_ref(nt, def, "body", nbody);
+  return 1;
 }
 int desugar_param_default_assigns_local_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;

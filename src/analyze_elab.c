@@ -22844,6 +22844,7 @@ static const char *lr_record_root(Compiler *c, int cls) {
   return call < 0 ? NULL : class_def_record_is_data(c->nt, call) ? "Data" : "Struct";
 }
 
+static const char *lr_builtin_module_ref(Compiler *c, int ref, char *buf, size_t n);
 /* Who mixes each module in, once per record state: for module m, the positions (class + 1) * 2 + singleton whose own mixins
    name it, in mby[mby_at[m + 1] .. mby_at[m + 2]); mby_unknown when some mixin names a module the record cannot */
 static void lr_mixed_by(Compiler *c) {
@@ -22862,8 +22863,8 @@ static void lr_mixed_by(Compiler *c) {
       for (int i = 0; kc && i < kc->nmix; i++) {
         int m = lr_later(c, &kc->mix[i].mod, kc->mix[i].ref);
         if (m < LR_MAIN) {
-          const char *bn = nt_kind_is_constant(nt_kind(c->nt, kc->mix[i].ref)) ? lr_written_name(c->nt, kc->mix[i].ref) : NULL;
-          if (!(bn && is_builtin_module_name(bn))) r->mby_unknown = 1;
+          char qb[256];
+          if (!lr_builtin_module_ref(c, kc->mix[i].ref, qb, sizeof qb)) r->mby_unknown = 1;
           continue;
         }
         if (!pass) cnt[m + 1]++;
@@ -22954,11 +22955,31 @@ static int lr_sup_own_step(void *ud, int cls, int sg) {
   }
   return s->seen && lr_sup_own(s, cls, sg) ? LR_W_STOP : 0;
 }
-static int lr_sup_mixin_step(void *ud, int cls, int ref) {   /* a builtin module (Enumerable), or one the record does not know */
+/* The builtin module a mixin's reference names, by its own name (Comparable, Enumerable) or by its path under a
+   builtin class (IO::WaitReadable, as openssl's SSLErrorWaitReadable includes it), written into buf; NULL for
+   any other reference. Read by its last name alone, a path named no builtin module, and the mixin passed for
+   one the record cannot resolve. */
+static const char *lr_builtin_module_ref(Compiler *c, int ref, char *buf, size_t n) {
+  const NodeTable *nt = c->nt;
+  if (ref < 0 || !nt_kind_is_constant(nt_kind(nt, ref))) return NULL;
+  const char *nm = lr_written_name(nt, ref);
+  if (!nm) return NULL;
+  int par = nt_kind(nt, ref) == NK_ConstantPathNode ? nt_ref(nt, ref, "parent") : -1;
+  if (par < 0) return is_builtin_module_name(nm) ? nm : NULL;
+  int pcore = -1;
+  (void)lr_class_ref_at(c, par, &pcore);
+  const BuiltinClass *pbc = pcore >= 0 ? builtin_class_at(pcore) : NULL;
+  if (!pbc) return NULL;
+  snprintf(buf, n, "%s::%s", pbc->name, nm);
+  return is_builtin_module_name(buf) ? buf : NULL;
+}
+
+static int lr_sup_mixin_step(void *ud, int cls, int ref) {   /* a builtin module (Enumerable, IO::WaitReadable), or one the record does not know */
   LrSup *s = ud;
-  const char *bn = nt_kind_is_constant(nt_kind(s->c->nt, ref)) ? lr_written_name(s->c->nt, ref) : NULL;
+  char qb[256];
+  const char *bn = lr_builtin_module_ref(s->c, ref, qb, sizeof qb);
   (void)cls;
-  if (bn && is_builtin_module_name(bn)) {
+  if (bn) {
     if (s->seen && lr_sup_builtin(s, bn, 0) == MX_BUILTIN) { s->ans = MX_BUILTIN; return LR_W_STOP; }
   }
   else if (s->seen) { s->ans = MX_UNKNOWN; return LR_W_STOP; }

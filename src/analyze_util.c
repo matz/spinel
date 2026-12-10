@@ -9866,6 +9866,19 @@ static int md_mutator_may_hit(const NodeTable *nt, const char *cn, const int *av
   return 0;
 }
 
+/* Is name node n one built at run time whose text ends in a literal `=` (`"#{name}="`)? No definer, include or
+   visibility word is spelled with one, so a send of it calls a writer and defines nothing. */
+static int md_name_ends_with_eq(const NodeTable *nt, int n) {
+  NodeKind k = nt_kind(nt, n);
+  if (k != NK_InterpolatedStringNode && k != NK_InterpolatedSymbolNode) return 0;
+  int pn = 0;
+  const int *pv = nt_arr(nt, n, "parts", &pn);
+  if (pn < 1 || !pv || nt_kind(nt, pv[pn - 1]) != NK_StringNode) return 0;
+  const char *tail = nt_str(nt, pv[pn - 1], "content");
+  size_t len = tail ? strlen(tail) : 0;
+  return len > 0 && tail[len - 1] == '=';
+}
+
 int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred, LoadPoint before_p) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
@@ -9905,6 +9918,7 @@ int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred, Lo
       if (ac < 1) return 1;
       const char *sn = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value")
                      : nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+      if (!sn && md_name_ends_with_eq(nt, av[0])) continue;
       if (!sn || is_send_family(sn)) return 1;
       if (md_mutator_may_hit(nt, sn, av + 1, ac - 1, m, base, pred)) return 1;
       continue;

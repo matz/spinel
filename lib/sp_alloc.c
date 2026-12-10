@@ -646,9 +646,9 @@ void sp_alloc_report_tag(void *scan, const char *name) {
    backtrace_symbols reads only the DYNAMIC symbol table, and user methods are
    `static` C functions, so on its own it names nothing the user wrote: every
    site came out as `./app(+0x1bf67) [0x55..]`. The executable's full symbol
-   table (.symtab) does carry the static functions whenever the binary was not
-   stripped -- which --profile and -g builds guarantee and the default build
-   leaves in place -- so on ELF the dump reads it from /proc/self/exe, once,
+   table (.symtab) carries the static functions whenever the binary was not
+   stripped -- which `--profile` and `-g` builds keep (default release builds
+   strip local/debug symbols) -- so on ELF the dump reads it from /proc/self/exe, once,
    and names the function containing the return address. When `--profile`
    also wrote `<exe>.symbols.json` beside the binary, that C name is turned
    into the Ruby name it was emitted for (`sp_Foo_bar` -> `Foo#bar`).

@@ -960,17 +960,19 @@ static int define_opt(int argc, char **argv, int *i) {
 /* Probe target pointer width, i386 flag, and RUBY_PLATFORM (matching
    lib/spinel_rt.h's SP_RUBY_ARCH "-" SP_RUBY_OS) before sp_parse_file runs. */
 static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
-                                         int *target_int_bits, int *target_i386) {
+                                         int *target_int_bits, int *target_i386, int *target_apple) {
   if (target_wasi) {
     *target_int_bits = 32;
+    *target_apple = 0;
     sp_pre_set_target_platform("wasm32-wasi");
     return "";
   }
   const char *cc_width_flag = "";
   const char *arch = NULL, *os = NULL;
+  int apple = 0;
   if (!sp_streq(cc_cmd, "cc") || sizeof(void *) == 4) {
     int x64 = 0, arm64 = 0, is_i386 = 0, arm = 0, wasm32 = 0;
-    int wasi = 0, lin = 0, apple = 0, fbsd = 0, obsd = 0, nbsd = 0, win32 = 0;
+    int wasi = 0, lin = 0, fbsd = 0, obsd = 0, nbsd = 0, win32 = 0;
     char ccq[1024];
 #ifdef _WIN32
     snprintf(ccq, sizeof ccq, "%s -E -dM -x c NUL 2>NUL", cc_cmd);
@@ -978,9 +980,11 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
     snprintf(ccq, sizeof ccq, "%s -E -dM -x c /dev/null 2>/dev/null", cc_cmd);
 #endif
     FILE *fp = popen(ccq, "r");
+    int probed = 0;
     if (fp) {
       char line[512];
       while (fgets(line, sizeof line, fp)) {
+        probed = 1;
         static const char k[] = "#define __SIZEOF_POINTER__ ";
         if (!strncmp(line, k, sizeof k - 1)) { int b = atoi(line + sizeof k - 1) * 8; if (b == 32 || b == 64) *target_int_bits = b; }
         else if (!strncmp(line, "#define __x86_64__ ", 19) || !strncmp(line, "#define _M_X64 ", 15)) x64 = 1;
@@ -997,6 +1001,11 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
         else if (!strncmp(line, "#define _WIN32 ", 15)) win32 = 1;
       }
       pclose(fp);
+    }
+    if (!probed) {
+#if defined(__APPLE__)
+      apple = 1;
+#endif
     }
     if (sp_streq(cc_cmd, "cc") && *target_int_bits == 64) {
       cc_width_flag = "-m32 ";
@@ -1034,6 +1043,7 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
     os = "linux";
 #elif defined(__APPLE__)
     os = "darwin";
+    apple = 1;
 #elif defined(__FreeBSD__)
     os = "freebsd";
 #elif defined(__OpenBSD__)
@@ -1046,6 +1056,7 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
     os = "unknown";
 #endif
   }
+  *target_apple = apple;
   char plat[64];
   snprintf(plat, sizeof plat, "%s-%s", arch, os);
   sp_pre_set_target_platform(plat);
@@ -1484,8 +1495,51 @@ static int probe_newlib(const char *cc_cmd) {
    the caller refuses the build naming it and the make target that builds it. */
 static char g_wasm_missing_obj[4096];
 
+static int cc_has_debug_or_san_flag(const char *cc_cmd) {
+  if (!cc_cmd) return 0;
+  const char *p = cc_cmd;
+  while (*p) {
+    while (*p == ' ' || *p == '\t' || *p == '\n') p++;
+    if (!*p) break;
+    char tok[64];
+    size_t len = 0;
+    int trunc = 0;
+    char q = 0;
+    while (*p && (q || (*p != ' ' && *p != '\t' && *p != '\n'))) {
+      char ch = *p++;
+      if (q) {
+        if (ch == q) { q = 0; continue; }
+        if (q == '"' && ch == '\\') {
+          if (*p == '\n') { p++; continue; }
+          if (*p == '"' || *p == '\\' || *p == '$' || *p == '`') ch = *p++;
+        }
+      } else {
+        if (ch == '\'' || ch == '"') { q = ch; continue; }
+        if (ch == '\\') {
+          if (*p == '\n') { p++; continue; }
+          if (*p) ch = *p++;
+        }
+      }
+      if (len < sizeof(tok) - 1) tok[len++] = ch;
+      else trunc = 1;
+    }
+    tok[len] = '\0';
+    if (!trunc && len >= 2 && tok[0] == '-' && tok[1] == 'g' &&
+        (len == 2 || (len == 3 && tok[2] >= '1' && tok[2] <= '3') ||
+         (len >= 7 && memcmp(tok + 2, "dwarf", 5) == 0) ||
+         (len >= 5 && memcmp(tok + 2, "gdb", 3) == 0) ||
+         strcmp(tok, "-gline-tables-only") == 0 ||
+         strcmp(tok, "-glldb") == 0 ||
+         strcmp(tok, "-gsplit-dwarf") == 0))
+      return 1;
+    if (len > 11 && memcmp(tok, "-fsanitize=", 11) == 0) return 1;
+  }
+  return 0;
+}
+
 static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *rt_lib,
-                             const char *ov_define, const char *cc_width_flag, int target_i386, int cc_newlib,
+                             const char *ov_define, const char *cc_width_flag, int target_i386,
+                             int target_apple, int cc_newlib,
                              const char *c_path, const char *bin_path,
                              int uses_threads, int uses_cext, int gc_none, int uses_crypt,
                              int fiber_frame_guard, const Str *ffi_cflags, const Str *ffi_links,
@@ -1844,12 +1898,23 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
   /* The section GC flag is the LINKER's, not the host's: a wasm module is
      linked by wasm-ld whatever the host, and lld takes --gc-sections only
      (ld64's -dead_strip is an unknown argument to it, #4519). */
-#if defined(__APPLE__)
-  if (o->target_wasi) s_add(cmd, "-Wl,--gc-sections ");
-  else s_add(cmd, "-Wl,-dead_strip ");
-#else
-  s_add(cmd, "-Wl,--gc-sections ");
-#endif
+  if (target_apple) s_add(cmd, "-Wl,-dead_strip ");
+  else s_add(cmd, "-Wl,--gc-sections ");
+  /* Release builds strip local/debug symbols; --debug, -g, --profile, and
+     explicit -g / -fsanitize= flags in --cc keep them unstripped for
+     debuggers, backtraces, sanitizers, and sampling profilers. Skip wasm and
+     bare-metal newlib targets whose linkers/toolsets manage their own
+     stripping. On Darwin targets, ld64 deprecates -s and -no_exported_symbols
+     would break Fiddle.dlopen(nil) / dynamic_lookup plugins / -exported_symbol;
+     -S -x strips debug info and local symbols inside ld before arm64 ad-hoc
+     code signing while keeping exported symbols intact. On ELF/PE linkers, -s
+     strips .symtab while preserving .dynsym. */
+  if (!o->debug && !o->want_g && !o->profile && !o->target_wasi && !cc_newlib &&
+      !cc_has_debug_or_san_flag(o->cc_cmd) &&
+      !cc_has_debug_or_san_flag(ffi_cflags ? ffi_cflags->p : NULL)) {
+    if (target_apple) s_add(cmd, "-Wl,-S -Wl,-x ");
+    else s_add(cmd, "-Wl,-s ");
+  }
   s_add(cmd, "-o ");
   s_add_arg(cmd, bin_path);
 }
@@ -1871,8 +1936,8 @@ static int paths_refer_same_file(const char *a, const char *b) {
 }
 
 static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_define,
-                          const char *cc_width_flag, int target_i386, const char *basename,
-                          const char *c_path, int c_is_temp, char *csrc) {
+                          const char *cc_width_flag, int target_i386, int target_apple,
+                          const char *basename, const char *c_path, int c_is_temp, char *csrc) {
   char lib_dir[4096];
   resolve_lib_dir(argv0, lib_dir, sizeof lib_dir);
 
@@ -1958,7 +2023,7 @@ ready_to_link:;
      puts the flag on the command line. */
   Str bi = {0};
   size_t cc_src_at = 0, cc_src_end = 0;
-  build_cc_command(o, lib_dir, rt_lib, ov_define, cc_width_flag, target_i386, cc_newlib,
+  build_cc_command(o, lib_dir, rt_lib, ov_define, cc_width_flag, target_i386, target_apple, cc_newlib,
                    c_path, bin_path, uses_threads, uses_cext, gc_none, uses_crypt,
                    fiber_frame_guard, &ffi_cflags, &ffi_links, &native_objs,
                    &cmd, &bi, &cc_src_at, &cc_src_end);
@@ -2159,7 +2224,8 @@ int main(int argc, char **argv) {
       return 1;
     }
   }
-  const char *cc_width_flag = probe_target_platform(o.cc_cmd, o.target_wasi, &sp_target_int_bits, &target_i386);
+  int target_apple = 0;
+  const char *cc_width_flag = probe_target_platform(o.cc_cmd, o.target_wasi, &sp_target_int_bits, &target_i386, &target_apple);
   double tm_front = sp_timing_now();
   NodeTable *nt = sp_parse_file(o.source, argv[0]);
   cleanup_eval_temp();
@@ -2277,6 +2343,6 @@ int main(int argc, char **argv) {
     return 0;
   }
 
-  return build_and_link(&o, argv[0], ov_define, cc_width_flag, target_i386,
+  return build_and_link(&o, argv[0], ov_define, cc_width_flag, target_i386, target_apple,
                         basename, c_path, c_is_temp, csrc);
 }

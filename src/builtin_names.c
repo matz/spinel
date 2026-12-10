@@ -2745,6 +2745,7 @@ int method_list_vis_mask(const char *n) {
     { "public_methods",             1 << SP_VIS_PUBLIC },
     { "protected_instance_methods", 1 << SP_VIS_PROTECTED },
     { "private_instance_methods",   1 << SP_VIS_PRIVATE },
+    { "private_methods",            1 << SP_VIS_PRIVATE },
   };
   BnTraits t = bn_traits(n);
   if (!BN_TEST(t, BN_METHOD_PRESENCE_LISTS) && !BN_TEST(t, BN_METHOD_PRESENCE_CHAIN_LISTS)) return 0;
@@ -5264,6 +5265,13 @@ void core_own_methods_each(const char *cls, size_t cl, void (*f)(void *, const c
     if (strlen(core_cls_methods[i].cls) == cl && !strncmp(core_cls_methods[i].cls, cls, cl) &&
         core_cls_methods[i].vis != CORE_VIS_UNDEF)
       f(ud, core_cls_methods[i].m, core_cls_methods[i].vis);
+}
+
+/* ...and its undefs too, each with vis 0 (an undef ends the lookup of the name there) */
+void core_own_methods_each_undef(const char *cls, size_t cl, void (*f)(void *, const char *, int), void *ud) {
+  for (int i = 0; core_cls_methods[i].cls; i++)
+    if (strlen(core_cls_methods[i].cls) == cl && !strncmp(core_cls_methods[i].cls, cls, cl))
+      f(ud, core_cls_methods[i].m, core_cls_methods[i].vis == CORE_VIS_UNDEF ? 0 : core_cls_methods[i].vis);
 }
 
 /* Is `m` an instance method, of any visibility, of some core class or

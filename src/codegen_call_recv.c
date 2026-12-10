@@ -14121,7 +14121,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
       }
     }
     if (ty_is_object(rt) &&
-        (sp_streq(name, "methods") || sp_streq(name, "public_methods") ||
+        (sp_streq(name, "methods") || sp_streq(name, "public_methods") || sp_streq(name, "private_methods") ||
          sp_streq(name, "singleton_methods")) &&
         an_object_methods_all_arg(c, ty_object_class(rt), argc, argv) >= 0 &&
         emit_object_methods_reflection(c, id, recv, ty_object_class(rt), name,
@@ -20419,6 +20419,7 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
     { "compare_by_identity", PPF_COMPARE_BY_ID, 0, -1, NULL,                  0 },
     { "methods",             PPF_METHODS_REFL,  0,  1, NULL,                  0 },
     { "public_methods",      PPF_METHODS_REFL,  0,  1, NULL,                  0 },
+    { "private_methods",     PPF_METHODS_REFL,  0,  1, NULL,                  0 },
     { "singleton_methods",   PPF_METHODS_REFL,  0,  1, NULL,                  0 },
     { "constants",           PPF_CONSTANTS,     0,  1, NULL,                  0 },
     { "class_variables",     PPF_CLASS_VARS,    0,  0, NULL,                  0 },
@@ -20464,7 +20465,7 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
       unsupported(c, id, "Hash#compare_by_identity (identity-keyed hashing)");
       break;
     case PPF_METHODS_REFL:
-      /* obj.methods / public_methods / singleton_methods on a boxed receiver: the
+      /* obj.methods / public_methods / private_methods / singleton_methods on a boxed receiver: the
          list of whichever class of the program it is an instance of
          (emit_poly_object_methods_reflection); anything else is the
          NoMethodError CRuby raises */

@@ -4488,9 +4488,35 @@ static void refl_inherited_list(Compiler *c, int k, int vm, ReflNames *r) {
   } else if (mod) refl_module_instance_methods_vis(c, k, pub, prot, priv, r);
   else refl_class_instance_methods_vis(c, k, pub, prot, priv, r);
 }
+/* `String.instance_methods(false)` and its kin on a constant naming a builtin class or module the program does not
+   reopen as a class of its own: CRuby's names (refl_core_instance_methods), own with `false` or `nil`, inherited
+   with no argument or `true`. 0, emitting nothing, for any other call. */
+static int emit_core_class_method_list(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
+  int vm = is_instance_method_list(name) ? method_list_vis_mask(name) : 0;
+  if (!vm || recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode || argc > 1) return 0;
+  NodeKind ak = argc == 1 ? nt_kind(nt, argv[0]) : NK_TrueNode;
+  if (ak != NK_TrueNode && ak != NK_FalseNode && ak != NK_NilNode) return 0;
+  const char *cn = nt_str(nt, recv, "name");
+  if (!cn || !core_class_ancestors(cn)) return 0;
+  /* (a reopening's class: its methods ahead of CRuby's rows, each asking the plan at the call) */
+  int uk = comp_builtin_class_named(c, cn), ck = const_node_class_index(c, recv);
+  if (uk >= 0 && (!c->classes[uk].is_builtin_const || c->classes[uk].enclosing_class >= 0)) return 0;
+  if (ck >= 0 && ck != uk) return 0;
+  int inherit = ak == NK_TrueNode;
+  ReflNames r = {0};
+  if (uk >= 0) refl_at(&r, id, uk, inherit ? 0 : CT_OWN);
+  refl_core_instance_methods(c, cn, vm, inherit, &r);
+  /* (boxed, as the class lists are: a poly array the chained reads iterate) */
+  buf_puts(b, "sp_box_poly_array(");
+  refl_emit_sym_array(c, uk, &r, b);
+  buf_puts(b, ")");
+  refl_free(&r);
+  return 1;
+}
 static int emit_class_instance_methods_list(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, int *ks) {
   int vm = is_instance_method_list(name) ? method_list_vis_mask(name) : 0;
   if (!vm) return 0;
+  if (emit_core_class_method_list(c, id, b, nt, name, recv, argc, argv)) return 1;
   if (argc > 1 || (argc == 1 && nt_kind(nt, argv[0]) != NK_TrueNode)) return 0;
   /* a constant's class, a class body's self's, or a class-tag arm's receiver's (the call plan's, cplan_class_receiver) */
   int ci = recv >= 0 ? cplan_class_receiver(c, recv, ELAB_GAIN_METHODS | ELAB_GAIN_INHERITED) : -1, dyn = 0, nks = 0;
@@ -5433,6 +5459,7 @@ static void own_list_versioned_note(void *ud, const char *nm, int vis) {
 static int emit_class_own_instance_methods(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   int vm = is_instance_method_list(name) ? method_list_vis_mask(name) : 0;
   int im_pub = (vm >> SP_VIS_PUBLIC) & 1, im_prot = (vm >> SP_VIS_PROTECTED) & 1, im_priv = (vm >> SP_VIS_PRIVATE) & 1;
+  if (vm && emit_core_class_method_list(c, id, b, nt, name, recv, argc, argv)) return 1;
   if (!vm || argc != 1 || nt_kind(nt, argv[0]) != NK_FalseNode) return 0;
   /* (a constant's, a class body's self's or a class-tag arm's class, cplan_class_receiver) */
   int ci2 = cplan_class_receiver(c, recv, ELAB_GAIN_METHODS);

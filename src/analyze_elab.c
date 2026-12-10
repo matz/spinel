@@ -16651,16 +16651,17 @@ int elab_class_mixins_before(Compiler *c, int cls, int id) {
           const char *cn[2];
           int nn = call_node_names(c, k, cn), hit = 0;
           for (int q = 0; q < nn && !hit; q++) hit = cn[q] && sp_streq(cn[q], nm);
-          /* (a send of a name the run gives may be a call of this one: counted where its receiver can be the
-             class -- a constant, self in a class method's body, any explicit receiver -- and not where it is
-             an instance's self, which reaches no class method) */
+          /* (a send of a name the run gives may be a call of this one: counted where its receiver may be the
+             class, as the send's own lowering reaches a class method (dsend_class_recv) -- a constant, self in
+             a class method's body, a receiver typed Class -- and not an instance's self or a receiver of another
+             type, which reach none: a dispatcher's `target.send(m)` run early is no call of it) */
           if (!hit) {
             const char *sn = nt_str(c->nt, k, "name");
             int used;
             if (sn && is_send_family(sn) && !call_sent_name(c->nt, k, &used)) {
               int rv = nt_ref(c->nt, k, "receiver");
-              if (rv >= 0 && nt_kind(c->nt, rv) != NK_SelfNode) hit = 1;
-              else { Scope *ks = comp_scope_of(c, k); hit = ks && ks->is_cmethod; }
+              if (rv < 0 || nt_kind(c->nt, rv) == NK_SelfNode) { Scope *ks = comp_scope_of(c, k); hit = ks && ks->is_cmethod; }
+              else hit = nt_is_const_ref_kind(nt_kind(c->nt, rv)) || infer_type(c, rv) == TY_CLASS;
             }
           }
           if (!hit) continue;

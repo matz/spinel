@@ -3121,7 +3121,72 @@ static MethodObjOp lookup_method_obj_op(const char *s) {
   return MOBJ_OP_NONE;
 }
 
+/* `k.instance_method(:m)` on a boxed receiver (a local that holds nil or a class, one a block writes): a switch on
+   the class id over every class of the program the value may be (poly_cls_value_reaches), each binding its own `m`
+   as a constant's capture does; CRuby's NameError for a class of the program without it, NotImplementedError for
+   a builtin class (and for public_instance_method, which no class value takes), and NoMethodError for a value
+   that is no class. 0 for a receiver that is not boxed, one the walk bounds (the class-value paths answer it), or
+   a name that is not a literal. */
+static int emit_boxed_class_instance_method(Compiler *c, int id, const char *name, int recv, Buf *b) {
+  int pub = sp_streq(name, "public_instance_method");
+  const char *sym = method_sym_arg(c, id);
+  if ((!pub && !sp_streq(name, "instance_method")) || recv < 0 || !sym || comp_ntype(c, recv) != TY_POLY ||
+      an_user_defines_method(c, name) || poly_recv_class_values(c, id))
+    return 0;
+  int tv = ++g_tmp, tc = ++g_tmp, tr = ++g_tmp;
+  char clv[24]; snprintf(clv, sizeof clv, "_cl%d", tc);
+  buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b);
+  /* (public_instance_method is no capture the program's classes make: its own gap, said where it runs) */
+  if (pub) {
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_BoundMethod *_t%d = NULL; if (_t%d.tag == SP_TAG_CLASS) "
+                  "sp_raise_cls(\"NotImplementedError\", \"spinel: public_instance_method on a class held in a variable is not modeled\");", tv, tr, tv);
+  } else {
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_BoundMethod *_t%d = NULL; if (_t%d.tag == SP_TAG_CLASS) { sp_Class _cl%d = sp_unbox_class(_t%d); "
+                  "if (sp_class_sclass_p(_cl%d)) sp_raise_cls(\"NotImplementedError\", \"spinel: the methods of a singleton class held in a variable are not modeled\"); switch (",
+               tv, tr, tv, tc, tv, tc);
+    emit_class_value_key(c, recv, clv, b);
+    buf_puts(b, ") {");
+    for (int k = 0; k < c->nclasses; k++) {
+      ClassInfo *ki = &c->classes[k];
+      if (is_builtin_reopen(ki->name) || ki->is_singleton_of) continue;
+      MethodLookup ml = { .def_class = -1 };
+      int mi = poly_cls_value_reaches(c, id, k) ? call_target(c, elab_in_kept_block(c, id) ? -1 : id, k, sym, CT_CAPTURE, &ml) : -1;
+      if (mi < 0 || comp_scope_is_private_helper(c, mi)) {
+        buf_printf(b, " case %d: sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%%s' for %s '%%s'\", \"",
+                   k, comp_class_is_module(c, ki) ? "module" : "class");
+        emit_c_escaped(b, sym);
+        buf_printf(b, "\", sp_class_val_display(sp_box_class(_cl%d)))); break;", tc);
+        continue;
+      }
+      /* (an entry that tells the versions apart at run time: no one method to bind) */
+      if (ml.kind == ML_ENTRY) {
+        buf_printf(b, " case %d: sp_raise_cls(\"NotImplementedError\", \"spinel: %s of a method whose version the run picks, on a class held in a variable, is not modeled\"); break;", k, name);
+        continue;
+      }
+      int pf = scope_proc_form_of(c, mi);
+      buf_printf(b, " case %d: _t%d = ", k, tr);
+      emit_unbound_capture(c, id, pf >= 0 ? pf : mi, b);
+      buf_puts(b, ";");
+      /* (a class's own method: its owner is the class the value holds, one a Class.new made at run time included) */
+      if (ml.def_class == k) buf_printf(b, " _t%d->owner = _cl%d;", tr, tc);
+      buf_puts(b, " break;");
+    }
+    buf_printf(b, " default: sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"spinel: %s of the builtin class %%s held in a variable is not modeled\", "
+                  "sp_class_val_name(sp_box_class(_cl%d)))); } }", name, tc);
+  }
+  buf_printf(b, " else sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, 1, (sp_RbVal[]){", name, tv);
+  emit_boxed(c, nt_call_args(c->nt, id, &(int){0})[0], b);
+  buf_puts(b, "})); ");
+  if (repr_of(c, id).kind == RK_BOXED) {
+    char tt[24]; snprintf(tt, sizeof tt, "_t%d", tr);
+    emit_boxed_text(c, TY_METHOD, tt, b);
+  } else buf_printf(b, "_t%d", tr);
+  buf_puts(b, "; })");
+  return 1;
+}
+
 static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, int capture, const char *captured_name) {
+  if (capture < 0 && emit_boxed_class_instance_method(c, id, name, recv, b)) return 1;
   MethodObjOp mop = lookup_method_obj_op(name);
   /* Klass.instance_method(:sym) -> the unbound object (emit_unbound_capture) */
   if (mop == MOBJ_OP_INSTANCE_METHOD && method_sym_arg(c, id) != NULL) {

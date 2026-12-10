@@ -1,0 +1,24 @@
+"undefined method 'instance_methods' for nil"
+"undefined method 'instance_method' for nil"
+[:z, :hello, :base_pub]
+[:z]
+[:y]
+[:base_prot]
+[:y]
+true
+true
+true
+:z
+true
+0
+Base
+NameError
+[:hello, :mz]
+[:my]
+:mz
+[:base_pub, :base_prot]
+[:base_prot]
+NoMethodError
+[:z]
+[:y]
+true

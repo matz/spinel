@@ -18286,8 +18286,12 @@ int cplan_cmethod_arm(Compiler *c, int call, int k, const char *nm, MethodLookup
    unsettled for it before the call into *un (elab_class_unsettled) */
 static int cpoly_cls_value_trial_class(Compiler *c, int id, int recv, const char *cvals, int k,
                                        const char *name, int argc, unsigned kinds, unsigned *un) {
+  /* (...and, unbounded, a class the class facts let a boxed receiver hold: a local a block writes a Class.new
+     class into) */
   int reaches = cvals ? cvals[k] != 0
-              : (comp_class_may_be_value(c, k) && !cls_fact_excludes_class_value(c, recv, k));
+              : (comp_class_may_be_value(c, k) && !cls_fact_excludes_class_value(c, recv, k)) ||
+                (comp_ntype(c, recv) == TY_POLY && !is_builtin_reopen(c->classes[k].name) && !c->classes[k].is_singleton_of &&
+                 poly_cls_value_reaches(c, id, k));
   if (!reaches || cls_sg_accessor_first(c, id, k, name, argc) || cplan_cmethod_arm(c, id, k, name, NULL, NULL, NULL) >= 0)
     return 0;
   int framed = elab_plan_enter(c, id);

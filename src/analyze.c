@@ -1000,8 +1000,17 @@ static int cr_live_call_event(CrLive *lv, int s, int id, const char *call, int c
   else if (rk == NK_CallNode && !sc->is_cmethod && sc->class_id >= 0 && sp_streq(nt_str(nt, r, "name"), "class") &&
            nt_ref(nt, r, "receiver") >= 0 && nt_kind(nt, nt_ref(nt, r, "receiver")) == NK_SelfNode)
     cr_live_add(lv, s, CR_SELF_CALL, NULL, call, sc->class_id, 0);
-  else if ((r >= 0 || s == 0 || cplan_root_scope(c, s)) && !cr_live_recv_instance(lv, id, call))
+  else if ((r >= 0 || s == 0 || cplan_root_scope(c, s)) && !cr_live_recv_instance(lv, id, call)) {
     cr_live_add(lv, s, CR_DYN_CALL, NULL, call, -1, 0);
+    /* (`k.instance_method(:m)` on a value: each class with an instance method m may be the one it captures from,
+       whose instance side opens as `K.instance_method(:m)` opens K's) */
+    const char *sym = r >= 0 && is_instance_method_name(call) ? method_sym_arg(c, id) : NULL;
+    for (int t = 1; sym && t < c->nscopes; t++) {
+      const Scope *ts = &c->scopes[t];
+      if (!ts->is_cmethod && ts->class_id >= 0 && ts->name && sp_streq(ts->name, sym))
+        cr_live_add(lv, s, CR_BODY_CALL, NULL, "", ts->class_id, persist);
+    }
+  }
   return skip;
 }
 

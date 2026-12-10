@@ -10643,6 +10643,13 @@ static void unbound_module_methods_away(Compiler *c) {
         else if ((!es || !es->name) && c->node_cbody && id < c->node_cap) k = c->node_cbody[id];
       }
       if (k >= 0 && k < c->nclasses) bound[k] = 1;
+      /* (on a value, any module with an instance method of the name may be the one it captures from) */
+      const char *sym = k < 0 && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode ? method_sym_arg(c, id) : NULL;
+      for (int t = 1; sym && t < c->nscopes; t++) {
+        const Scope *ts = &c->scopes[t];
+        if (!ts->is_cmethod && ts->class_id >= 0 && ts->class_id < c->nclasses && ts->name && sp_streq(ts->name, sym))
+          bound[ts->class_id] = 1;
+      }
       continue;
     }
     /* a mixin the walk does not record (one under a condition, `extend M

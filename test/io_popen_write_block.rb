@@ -54,8 +54,11 @@ popen_error { IO.popen("cat", "w", 0 => "/dev/null") { |io| io.puts 1 } }
 popen_error { IO.popen("echo", "r", out: "/dev/null") { |io| io.read } }
 popen_error { IO.popen("cat", "wr") { |io| io.puts 1 } }
 popen_error { IO.popen("cat", "w", out: true) { |io| io.puts 1 } }
+popen_error { IO.popen("cat", "w", err: :bogus) { |io| io.puts 1 } }
+popen_error { Process.spawn("true", out: :bogus) }
 p Dir.children("/dev/fd").size - before
 
 # an encoding suffix that takes the bytes as they are
-IO.popen("od -An -tx1", "w:UTF-8") { |io| io.write("é") }
+# (od's columns differ between platforms: the bytes alone)
+IO.popen("od -An -tx1 | tr -d ' \\n'; echo", "w:UTF-8") { |io| io.write("é") }
 IO.popen(["printf", "ab"], "r:BINARY") { |io| p io.read.encoding }

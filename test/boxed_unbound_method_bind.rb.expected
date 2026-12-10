@@ -1,0 +1,13 @@
+[:z, B, 4]
+A
+B
+:z
+-1
+[TypeError, "bind argument must be an instance of A"]
+[NoMethodError, "undefined method 'bind' for an instance of Integer"]
+"hi bo from B"
+51
+103
+[3, 6]
+[-1, -2]
+["1", "2"]

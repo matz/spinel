@@ -8981,6 +8981,10 @@ static int infer_method_proc_call(Compiler *c, int id, const NodeTable *nt, cons
   if (recv >= 0 && argc >= 1 && sp_streq(name, "bind_call") &&
       class_value_instance_method_sym(c, recv))
     { *out = TY_POLY; return 1; }
+  /* ...and its bind (emit_bind_held): a Method, boxed (no one target to type it by) */
+  if (recv >= 0 && argc == 1 && rt == TY_POLY && sp_streq(name, "bind") && an_program_builds_methods(c) &&
+      !an_user_defines_method(c, name))
+    { *out = TY_POLY; return 1; }
   /* ...and on a boxed UnboundMethod (emit_bind_call_held): whichever method it holds answers, boxed */
   if (recv >= 0 && argc >= 1 && rt == TY_POLY && sp_streq(name, "bind_call") && an_program_builds_methods(c) &&
       !an_user_defines_method(c, name))

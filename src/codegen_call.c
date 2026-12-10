@@ -37557,6 +37557,8 @@ static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv,
   Buf apre; memset(&apre, 0, sizeof apre);
   Buf *sv_pre = g_pre; g_pre = &apre;
   emit_args_filled_argv(c, target, argv + 1, argc - 1, nt_ref(c->nt, id, "arguments"), ", ", &call);
+  /* (the call's block, to a method that takes one by its proc form, as emit_bind_call passes it) */
+  emit_method_call_block(c, id, tm, 1, &call);
   g_pre = sv_pre;
   arm_dflt_leave(sv_arm);
   buf_puts(&call, ")");
@@ -37652,8 +37654,8 @@ void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *s
 
 /* The instance methods an UnboundMethod of the program may hold: each target of an `instance_method` capture (by
    the functions its versions take, cplan_method_held), an instance method of a class of the program. Into out
-   (cap slots); the count. */
-static int bind_call_held_targets(Compiler *c, int *out, int cap) {
+   (cap slots), with the capture that takes each into caps where given; the count. */
+int bind_call_held_targets(Compiler *c, int *out, int *caps, int cap) {
   const NodeTable *nt = c->nt;
   int n = 0, to[2 * (VER_MAX_ARMS + 1)];
   NT_FOREACH_KIND(nt, NK_CallNode, cid) {
@@ -37664,11 +37666,10 @@ static int bind_call_held_targets(Compiler *c, int *out, int cap) {
     int h = cplan_method_held(c, mi, cid, to);
     for (int i = 0; i < h; i++) {
       int t = to[i];
-      /* (a method that takes a block, by its proc form, has no arm: emit_bind_call_arm passes none) */
-      if (t < 0 || c->scopes[t].class_id < 0 || c->scopes[t].is_cmethod || c->scopes[t].entry || c->scopes[t].is_proc_form) continue;
+      if (t < 0 || c->scopes[t].class_id < 0 || c->scopes[t].is_cmethod || c->scopes[t].entry) continue;
       int dup = 0;
       for (int j = 0; j < n && !dup; j++) dup = out[j] == t;
-      if (!dup && n < cap) out[n++] = t;
+      if (!dup && n < cap) { if (caps) caps[n] = cid; out[n++] = t; }
     }
   }
   return n;
@@ -37676,12 +37677,12 @@ static int bind_call_held_targets(Compiler *c, int *out, int cap) {
 /* `um.bind_call(obj, args...)` on a boxed receiver (an UnboundMethod read out of an Array, `[A.instance_method(:z),
    1][i]`): a value that is no UnboundMethod has no bind_call (CRuby's NoMethodError); else the method it holds,
    told by its function among those the program's captures make (bind_call_held_targets), runs with obj as self
-   as emit_bind_call_arm binds it, obj checked against its owner. A Method whose function is none of them (a
-   builtin's) raises NotImplementedError. 0, emitting nothing, for a receiver that is not boxed. */
+   as emit_bind_call_arm binds it (the call's block too), obj checked against its owner. A Method whose function
+   is none of them (a builtin's) raises NotImplementedError. 0, emitting nothing, for a receiver that is not boxed. */
 int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc, Buf *b) {
   if (recv < 0 || argc < 1 || repr_of(c, recv).kind != RK_BOXED || nt_kind(c->nt, argv[0]) == NK_SplatNode ||
       an_user_defines_method(c, "bind_call")) return 0;
-  int ts[64], nt_ = bind_call_held_targets(c, ts, 64);
+  int ts[64], nt_ = bind_call_held_targets(c, ts, NULL, 64);
   if (!nt_) return 0;
   TyKind slot = repr_of(c, id).as_ty;
   int slot_h = repr_native_call_handle(c, id) && slot == TY_STRING;
@@ -37710,7 +37711,7 @@ int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc
     emit_bind_call_arm(c, id, ts[i], argv, argc, to, tr, slot, slot_h, NULL, b);
     buf_puts(b, " }\nelse ");
   }
-  buf_puts(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: bind_call of an UnboundMethod held in a variable, of a builtin method or of one that takes a block, is not modeled\"); ");
+  buf_puts(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: bind_call of an UnboundMethod held in a variable, of a builtin method, is not modeled\"); ");
   buf_printf(b, "_t%d; })", tr);
   unhoist_dispatch_args(c, hn, hsv, hty);
   return 1;

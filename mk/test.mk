@@ -552,7 +552,17 @@ test-corpus: test-pch-flags-check lib/spinel_rt_responds_generated.h $(SPINEL_TI
 	+@$(MAKE) --no-print-directory clean-test-results
 	+@$(MAKE) $(TEST_JOBS) --no-print-directory test-corpus-summary
 .PHONY: test-corpus-results
-test-corpus-results: $(TEST_TARGETS) $(PKG_TEST_TARGETS)
+# The tests that took TEST_HEAVY_SECS or more the last time they ran start
+# first, so that none of them is still running alone after the rest are
+# done: each run writes its seconds under TEST_TIME_DIR (not when the result
+# came from the cache), which clean-test-results leaves alone.
+TEST_TIME_DIR ?= build/test-times
+TEST_HEAVY_SECS ?= 15
+TEST_HEAVY := $(patsubst $(TEST_TIME_DIR)/%,$(TEST_RESULT_DIR)/%,$(shell [ -d $(TEST_TIME_DIR) ] && \
+  grep -rlE '^([0-9]{3,}|[0-9]{2})$$' $(TEST_TIME_DIR) 2>/dev/null | \
+  while read -r f; do [ "$$(cat "$$f")" -ge $(TEST_HEAVY_SECS) ] && echo "$$f"; done))
+TEST_ALL_TARGETS := $(TEST_TARGETS) $(PKG_TEST_TARGETS)
+test-corpus-results: $(filter $(TEST_HEAVY),$(TEST_ALL_TARGETS)) $(filter-out $(TEST_HEAVY),$(TEST_ALL_TARGETS))
 # Batch the paths because absolute names for every stamp can exceed ARG_MAX.
 # Count one matching line per file so newlines in a name cannot add to the count.
 test-corpus-summary: test-corpus-results
@@ -3397,6 +3407,7 @@ if [ -f "$<.args" ]; then args=$$(cat "$<.args"); fi; \
 stdinf=/dev/null; \
 if [ -f "$<.stdin" ]; then stdinf="$<.stdin"; fi; \
 rm -f "$@.diff" "$@.cached" "$@.plan" "$@.err"; \
+t0=$$(date +%s); \
 noexp=""; \
 case "$<" in test/*/*) ;; test/*) if [ ! -f "$<.expected" ]; then \
   noexp="$<: no $<.expected"; \
@@ -3514,6 +3525,7 @@ else \
   if [ -t 1 ]; then printf E; fi; \
 fi; \
 if [ $$own = 1 ]; then tools/result_cache.sh release "$$ckey"; fi; \
+if [ $$hit = 0 ]; then mkdir -p $(TEST_TIME_DIR) && echo $$(($$(date +%s) - t0)) > $(TEST_TIME_DIR)/$(notdir $@); fi; \
 rm -f "$$cfile" "$$cfile.o"; \
 rm -rf "$$tmpdir"
 endef

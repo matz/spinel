@@ -238,6 +238,12 @@ int repr_dyn_cls(const Compiler *c, TyKind t);
 /* the flag readers that decide it (old names: box_nullable_arg, the local
    arm of call_returns_nullable_int) */
 int repr_box_nullable_arg(Compiler *c, int v);
+/* Receiver type for method dispatch, coercing untyped empty literals
+   (`[].m` -> poly array, `{}.m` -> str-keyed poly hash). */
+TyKind comp_recv_type(Compiler *c, int recv);
+/* Is v a String-element read/removal on a String Array or String-valued Hash
+   that answers the container's handle directly? */
+int one_str_elem_call(Compiler *c, int v, TyKind rt);
 
 /* R1 (--repr-check): the form a boxer gave a value, recorded at each of
    emit_boxed's and emit_boxed_text's returns, and the form repr_of predicts

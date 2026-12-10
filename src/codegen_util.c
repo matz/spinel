@@ -3755,7 +3755,7 @@ int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b) {
     }
     if (an == 1 && nt_kind(nt, av[0]) == NK_NilNode) an = 0;
     if (an == 0) { buf_printf(b, "sp_%sHash_new()", hcn); return 1; }
-    TyKind hv = ty_hash_val(slot), dt = comp_ntype(c, av[0]);
+    TyKind hv = ty_hash_val(slot), dt = repr_of(c, av[0]).as_ty;
     if (hv != TY_POLY && dt != TY_UNKNOWN && dt != hv && !(hv == TY_FLOAT && dt == TY_INT))
       unsupported(c, v, "a Hash.new default of another type than the typed hash slot's values");
     emit_hash_new_with_default(c, slot, av[0], b);
@@ -4036,31 +4036,6 @@ void one_face_mark(int t, int node) {
   g_one_face_node[t] = node + 1;
 }
 int one_face_is(int t, int node) { return t >= 0 && t < g_one_face_cap && g_one_face_node[t] == node + 1; }
-int one_str_elem_call(Compiler *c, int v, TyKind rt) {
-  const NodeTable *nt = c->nt;
-  if (v < 0) return 0;
-  /* (a parenthesized sequence is its last statement) */
-  while (v >= 0 && nt_kind(nt, v) == NK_ParenthesesNode) {
-    int body = nt_ref(nt, v, "body"), n = 0;
-    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
-    v = n >= 1 ? st[n - 1] : -1;
-  }
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
-  /* (a read whose emitter answers a box, a fetch with a default or a poly
-     index's, is no handle source) */
-  { TyKind vt0 = comp_ntype(c, v); if (!ty_is_string(vt0)) return 0; }
-  int recv0 = nt_ref(nt, v, "receiver");
-  if (rt == TY_UNKNOWN && recv0 >= 0) rt = comp_ntype(c, recv0);
-  /* (an Array's reads and removals of one element, which the runtime
-     answers as the element, are the builtin's unless the program gives
-     Array a method of the name: strh_call_op) */
-  if (rt == TY_STR_ARRAY) return strh_call_op(c, v, TY_STR_ARRAY) != STRH_NONE;
-  if (rt != TY_STR_STR_HASH && rt != TY_INT_STR_HASH) return 0;
-  const char *nm = nt_str(nt, v, "name");
-  int argc; const int *av = nt_call_args(nt, v, &argc);
-  if (!nm || nt_ref(nt, v, "block") >= 0 || nt_argv_has(nt, av, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return 0;
-  return argc == 1 && (sp_streq(nm, "[]") || sp_streq(nm, "fetch") || sp_streq(nm, "delete"));
-}
 /* Is v an element read of a String Array of handles that reads like a
    variable's slot: a variable's Array at an index that is an Integer literal
    or a local's read, so its handle text
@@ -5312,9 +5287,10 @@ void emit_coerce_h(Compiler *c, int node, TyKind slot, int slot_h, int how, cons
        The unresolved-call gate's token is coerced here, not only by the
        statement writes before they call this: a value-position write
        (`f = @h = a.undefined_call`) reaches this arm with it. */
+    Repr fit_r = repr_of(c, node);
     if (!ty_is_untyped(slot) &&
-        (comp_ntype(c, node) == TY_UNKNOWN ||
-         (nt_kind(c->nt, node) == NK_CallNode && repr_of(c, node).kind == RK_BOXED))) {
+        (fit_r.as_ty == TY_UNKNOWN ||
+         (fit_k == NK_CallNode && fit_r.kind == RK_BOXED))) {
       Buf t; memset(&t, 0, sizeof t);
       emit_expr(c, node, &t);
       const char *tx = t.p ? t.p : "";

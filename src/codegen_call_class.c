@@ -5716,7 +5716,7 @@ static int cls_reader_handle_open(Compiler *c, int id, const char *name, Buf *b)
    types the call poly, as #8102's sub did: the reader's String, or the nil
    name answers, is boxed for that slot. Closed by as many ")" as it answers. */
 static int cls_reader_box_open(Compiler *c, int id, const char *name, int hdl, Buf *b) {
-  if (hdl || comp_ntype(c, id) != TY_POLY) return 0;
+  if (hdl || repr_of(c, id).as_ty != TY_POLY) return 0;
   /* (Module#name's String is frozen, as the handle form's sp_str_frozen_name makes it; to_s and inspect are not) */
   if (is_class_name_name(name)) { buf_puts(b, "sp_box_nullable_str_new(sp_str_frozen_name("); return 2; }
   buf_puts(b, "sp_box_str_new(");

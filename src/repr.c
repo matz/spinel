@@ -1170,6 +1170,51 @@ static int repr_user_answers_self(Compiler *c, int v) {
   }
   return 1;
 }
+/* Receiver type for method dispatch, coercing untyped empty literals
+   (`[].m` -> poly array, `{}.m` -> str-keyed poly hash, the same C type the
+   emitters build for the bare literals). */
+TyKind comp_recv_type(Compiler *c, int recv) {
+  TyKind t = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;
+  if (t != TY_UNKNOWN || recv < 0) return t;
+  NodeKind k = nt_kind(c->nt, recv);
+  int en = 0;
+  if (k == NK_ArrayNode) {
+    nt_arr(c->nt, recv, "elements", &en);
+    if (en == 0) return TY_POLY_ARRAY;
+  }
+  else if (nt_is_hash_kind(k)) {
+    nt_arr(c->nt, recv, "elements", &en);
+    if (en == 0) return TY_STR_POLY_HASH;
+  }
+  return t;
+}
+
+int one_str_elem_call(Compiler *c, int v, TyKind rt) {
+  const NodeTable *nt = c->nt;
+  if (v < 0) return 0;
+  /* (a parenthesized sequence is its last statement) */
+  while (v >= 0 && nt_kind(nt, v) == NK_ParenthesesNode) {
+    int body = nt_ref(nt, v, "body"), n = 0;
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    v = n >= 1 ? st[n - 1] : -1;
+  }
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
+  /* (a read whose emitter answers a box, a fetch with a default or a poly
+     index's, is no handle source) */
+  { TyKind vt0 = comp_ntype(c, v); if (!ty_is_string(vt0)) return 0; }
+  int recv0 = nt_ref(nt, v, "receiver");
+  if (rt == TY_UNKNOWN && recv0 >= 0) rt = comp_ntype(c, recv0);
+  /* (an Array's reads and removals of one element, which the runtime
+     answers as the element, are the builtin's unless the program gives
+     Array a method of the name: strh_call_op) */
+  if (rt == TY_STR_ARRAY) return strh_call_op(c, v, TY_STR_ARRAY) != STRH_NONE;
+  if (rt != TY_STR_STR_HASH && rt != TY_INT_STR_HASH) return 0;
+  const char *nm = nt_str(nt, v, "name");
+  int argc; const int *av = nt_call_args(nt, v, &argc);
+  if (!nm || nt_ref(nt, v, "block") >= 0 || nt_argv_has(nt, av, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return 0;
+  return argc == 1 && (sp_streq(nm, "[]") || sp_streq(nm, "fetch") || sp_streq(nm, "delete"));
+}
+
 /* A builtin receiver conversion on a String keeps its handle, and so does
    a reopening's conversion that answers self. The seal, the route emitter
    and boxed-form prediction use the same fact. */

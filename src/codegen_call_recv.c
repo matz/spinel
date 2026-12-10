@@ -116,28 +116,8 @@ static void emit_strbuf_encode_bang(Compiler *c, const char *ref, int hr, const 
 /* Object's identity protocol, text form (defined with its node form at the end of this file). */
 static void emit_native_object_protocol_text(Compiler *c, const char *name, TyKind rt, const char *r, TyKind at, const char *a, Buf *b);
 
-/* Receiver type with the empty-container-literal coercion the inference
-   layer applies (`[].m` -> poly array, `{}.m` -> str-keyed poly hash, the
-   same C type the emitters build for the bare literals): comp_ntype answers
-   UNKNOWN for them, which stranded direct calls like `{}.size`. */
 /* The node whose poly receiver is being re-dispatched as a poly array. */
 static int g_poly_redispatch_id = -1;
-
-TyKind comp_recv_type(Compiler *c, int recv) {
-  TyKind t = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;
-  if (t != TY_UNKNOWN || recv < 0) return t;
-  NodeKind k = nt_kind(c->nt, recv);
-  int en = 0;
-  if (k == NK_ArrayNode) {
-    nt_arr(c->nt, recv, "elements", &en);
-    if (en == 0) return TY_POLY_ARRAY;
-  }
-  else if (nt_is_hash_kind(k)) {
-    nt_arr(c->nt, recv, "elements", &en);
-    if (en == 0) return TY_STR_POLY_HASH;
-  }
-  return t;
-}
 
 /* Boxing function that lifts an array of kind `kk` ("Int"/"Str"/"Float"/"Poly")
    into a poly sp_RbVal. */

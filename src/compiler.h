@@ -1198,6 +1198,8 @@ typedef struct {
   int no_instance;     /* such a class whose instance side no reached code
                           opens: its singleton methods may run, but nothing
                           builds one, and its instance methods stay unreached */
+  int no_class_value;  /* a gated class or module that never escapes as a
+                          runtime value (compute_reachable held_v) */
   int inst_below;      /* some proper descendant of this class is instantiated
                           (compute_instantiated): the class has no objects of
                           its own, but the methods that descendant inherits

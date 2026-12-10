@@ -1399,6 +1399,30 @@ static void cr_live_typed(CrLive *lv, int id) {
 
 /* A reached scope: the classes it names, the calls it makes, whether it
    builds its class, and its calls that find classes by name */
+static int cr_live_has_super(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0) return 0;
+  NodeKind nk = nt_kind(nt, id);
+  if (nk == NK_DefNode || nt_is_class_mod_def_kind(nk)) return 0;
+  if (nt_is_super_kind(nk)) return 1;
+  int nr = nt_num_refs(nt, id);
+  for (int i = 0; i < nr; i++) if (cr_live_has_super(c, nt_ref_at(nt, id, i))) return 1;
+  int na = nt_num_arrs(nt, id);
+  for (int i = 0; i < na; i++) { int nn = 0; const int *ids = nt_arr_at(nt, id, i, &nn); for (int j = 0; j < nn; j++) if (cr_live_has_super(c, ids[j])) return 1; }
+  return 0;
+}
+
+static void cr_live_super_class_escape(CrLive *lv, int d) {
+  Compiler *c = lv->c;
+  cr_live_value(lv, d);
+  cr_live_call(lv, d, "name");
+  cr_live_call(lv, d, "inspect");
+  int nmi = call_target(c, -1, d, "name", CT_CMETHOD, NULL);
+  if (nmi >= 0) cr_live_reach(lv, nmi);
+  int imi = call_target(c, -1, d, "inspect", CT_CMETHOD, NULL);
+  if (imi >= 0) cr_live_reach(lv, imi);
+}
+
 static void cr_live_scope(CrLive *lv, int s, char **calls, int ncalls) {
   Compiler *c = lv->c;
   if (lv->all) return;
@@ -1412,6 +1436,21 @@ static void cr_live_scope(CrLive *lv, int s, char **calls, int ncalls) {
     if (calls[i] && calls[i][0] == '\x02') cr_live_event(lv, &(CrRead){ NULL, calls[i] + 1, -1, CR_DYN_CALL, 0 });
   const Scope *sc = &c->scopes[s];
   int k = sc->class_id;
+  if (sc->is_cmethod && k >= 0 && k < c->nclasses &&
+      (cr_live_has_super(c, sc->body) ||
+       (sc->def_node >= 0 && cr_live_has_super(c, nt_ref(c->nt, sc->def_node, "parameters"))))) {
+    /* A super in a singleton method that reaches no superclass method raises
+       NoMethodError with self as receiver and builds its message via
+       self.name / self.inspect (sp_super_nomethod_text). */
+    int nd = cr_live_desc(lv, k);
+    if (nd >= 0) {
+      for (int i = 0; i < nd; i++)
+        if (lv->desc[i] == k || !lv->held_c[lv->desc[i]]) cr_live_super_class_escape(lv, lv->desc[i]);
+    }
+    else
+      for (int d = 0; d < c->nclasses; d++)
+        if ((d == k || !lv->held_c[d]) && cr_live_descends(c, d, k)) cr_live_super_class_escape(lv, d);
+  }
   if (sc->is_cmethod && k >= 0 && k < c->nclasses && !lv->builds[k] &&
       (cr_live_builds(c, sc->body, sc->name) ||
        (sc->def_node >= 0 && cr_live_builds(c, nt_ref(c->nt, sc->def_node, "parameters"), sc->name)))) {
@@ -1575,10 +1614,13 @@ static void cr_live_end(CrLive *lv) {
     int is_cls = class_def_is_class(c->nt, c->classes[k].def_node);
     int u = is_cls && !lv->all && lv->held_c[k] && lv->held_i[k];
     int ni = is_cls && !lv->all && lv->held_i[k];
+    int nv = !lv->all && lv->held_v[k];
     int sides = c->classes[k].live_sides | (lv->all || !lv->held_c[k] ? 1 : 0) |
                 (lv->all || !lv->held_i[k] ? 2 : 0) | (lv->all || !lv->held_v[k] ? 4 : 0);
-    if (c->classes[k].unreferenced != u || c->classes[k].no_instance != ni || c->classes[k].live_sides != sides) {
-      c->classes[k].unreferenced = u; c->classes[k].no_instance = ni; c->classes[k].live_sides = sides;
+    if (c->classes[k].unreferenced != u || c->classes[k].no_instance != ni ||
+        c->classes[k].no_class_value != nv || c->classes[k].live_sides != sides) {
+      c->classes[k].unreferenced = u; c->classes[k].no_instance = ni;
+      c->classes[k].no_class_value = nv; c->classes[k].live_sides = sides;
       comp_touch_class(c->classes[k].idx);
     }
   }

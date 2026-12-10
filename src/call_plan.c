@@ -14075,9 +14075,10 @@ int cplan_cls_own_sg_answers(Compiler *c, int call, int k, const char *name, int
 /* Whether a class can be a run-time class value: it is named by reached
    code, or it is an ancestor of one that is (`superclass` reaches it). */
 int cplan_class_value_possible(Compiler *c, int k) {
-  if (k < 0 || !c->classes[k].unreferenced) return 1;
+  if (k < 0) return 1;
+  if (!c->classes[k].unreferenced && !c->classes[k].no_class_value) return 1;
   for (int j = 0; j < c->nclasses; j++) {
-    if (c->classes[j].unreferenced) continue;
+    if (c->classes[j].unreferenced || c->classes[j].no_class_value) continue;
     for (int x = c->classes[j].parent; x >= 0; x = c->classes[x].parent)
       if (x == k) return 1;
   }

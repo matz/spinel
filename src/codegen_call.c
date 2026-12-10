@@ -1491,10 +1491,17 @@ int sn_guard_pending(Compiler *c, int id) {
 }
 
 
+static int g_subdispatch_id = -1;   /* the call currently re-entered as poly (#4023) */
+/* ...and whether its box was held unrooted (emit_call_reboxed): the dispatch
+   it re-enters then holds the box unrooted too */
+static int g_subdispatch_unrooted = 0;
+/* Does the dispatch of call id hold its boxed receiver unrooted? The
+   re-entry's box wraps the pointer a rooted local holds, which nothing in
+   the statement rebinds, so the object stays reachable through the arms */
+static int poly_recv_held_unrooted(int id) { return g_subdispatch_id == id && g_subdispatch_unrooted; }
+/* g_cls_value_recv lives in g_cg.arm (codegen_internal.h) */
 /* Neither class is the other, nor an ancestor of the other. Such a pair has no
    conversion: their structs share no prefix by construction. */
-static int g_subdispatch_id = -1;   /* the call currently re-entered as poly (#4023) */
-/* g_cls_value_recv lives in g_cg.arm (codegen_internal.h) */
 int obj_class_unrelated(Compiler *c, int a, int b) {
   if (a < 0 || b < 0 || a == b) return 0;
   for (int k = c->classes[a].parent; k >= 0; k = c->classes[k].parent) if (k == b) return 0;
@@ -12339,7 +12346,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
       const PolyPlan pform = cplan_poly_arms(c, id);
       unsigned form = pform.flags & ~PPF_SEEN;
       if (g_plan_check) cplan_served("poly-form0");
-      int root_recv = (form & PPF_ROOT) != 0;
+      int root_recv = (form & PPF_ROOT) != 0 && !poly_recv_held_unrooted(id);
       buf_printf(b, "({ sp_RbVal _t%d = ", tv);
       emit_expr(c, recv, b);
       buf_puts(b, "; ");
@@ -12490,7 +12497,8 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
          an arm's callee may allocate and collect the otherwise-unreferenced
          receiver out from under itself (#3476). */
       buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_poly_str_aset_recv(c, recv, &ps, argv, b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
+      buf_printf(b, "; ");
+      if (!poly_recv_held_unrooted(id)) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tv);
       /* something with an effect has run: a later argument's prelude is held
          in its place (emit_poly_arg_temp) */
       int ran = subtree_has_side_effect(c, recv);
@@ -28475,7 +28483,12 @@ static int emit_unrouted_gap(Compiler *c, int id, Buf *b) {
    value's class. */
 static void emit_call_reboxed(Compiler *c, int id, int recv, Buf *b) {
   int tsd = ++g_tmp;
-  tsd = hold_operand_pre(c, recv, TY_POLY, 1, tsd, 1);
+  /* (a read of a local whose own slot is rooted, which nothing in the
+     statement rebinds, keeps the object the box wraps: the box needs no
+     root of its own, which held it in the frame's slots and cost a store
+     and a reload at every call) */
+  int root = !(read_unbound_in_stmt(c, recv) || read_of_fixed_param(c, recv));
+  tsd = hold_operand_pre(c, recv, TY_POLY, 1, tsd, root);
   view_bind_temp(recv, tsd);
   if (g_plan_check) {   /* the re-entry, held against the plan before the view */
     int pa_frame = pa_begin(id);
@@ -28483,9 +28496,10 @@ static void emit_call_reboxed(Compiler *c, int id, int recv, Buf *b) {
     pa_end(c, pa_frame, cplan_poly_sub(c, id));
   }
   int vw = view_push(c, recv, TY_POLY);
-  int svid = g_subdispatch_id; g_subdispatch_id = id;
+  int svid = g_subdispatch_id, svur = g_subdispatch_unrooted;
+  g_subdispatch_id = id; g_subdispatch_unrooted = !root;
   emit_call(c, id, b);
-  g_subdispatch_id = svid;
+  g_subdispatch_id = svid; g_subdispatch_unrooted = svur;
   view_pop(c, vw);
   view_unbind(g_n_argov - 1);
 }

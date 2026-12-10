@@ -1182,8 +1182,11 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	  : > "$$tmp/ccwrap.args"; \
 	  $(SPINEL) "$$f" --cc="$$tmp/ccwrap" "$$tmp/hello.rb" -o "$$tmp/unstrip" >"$$tmp/rel.out" 2>&1 || \
 	    { echo "cli-opts-test: FAIL ($$f build failed)"; sed -n 1,3p "$$tmp/rel.out"; ok=0; continue; }; \
-	  grep -qF -- "$$strip_flag" "$$tmp/ccwrap.args" && \
-	    { echo "cli-opts-test: FAIL ($$f build should stay unstripped)"; cat "$$tmp/ccwrap.args"; ok=0; }; \
+	  for sf in $$strip_flag; do \
+	    if tr ' ' '\n' < "$$tmp/ccwrap.args" | grep -qxF -- "$$sf"; then \
+	      echo "cli-opts-test: FAIL ($$f build should stay unstripped: found $$sf)"; cat "$$tmp/ccwrap.args"; ok=0; break; \
+	    fi; \
+	  done; \
 	done; \
 	if $(SPINEL) "$$tmp/hello.rb" --print-build 2>&1 | grep -qE -- '-Wl,-(s|x|S|no_exported_symbols)'; then \
 	  echo "cli-opts-test: FAIL (--print-build leaked host strip flags)"; ok=0; fi; \

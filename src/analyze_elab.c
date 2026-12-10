@@ -16552,6 +16552,94 @@ unsigned elab_class_unsettled(Compiler *c, int cls, unsigned kinds, int id, int 
                                : lr_unsettled_of(c, cls, owners, n, kinds, id, w.from);
 }
 
+/* Did every mixin the record holds of cls -- its own, its superclasses'
+   and those modules' own -- run for sure before call id's window starts?
+   Asked where the ancestry as a whole is not known (lr_ancestry_owners:
+   code the record cannot follow may add to it, which does not take a
+   mixin it holds away or move it): what the record holds, it can still
+   order. 0 where the window, the superclass chain or a mixin's module
+   is not known. A file the compiler did not read (g_require_unread: an
+   autoload, a load) can add a mixin as well, and takes none the record
+   holds away or moves it: it does not stop this ask, where it stops
+   elab_class_unsettled. */
+int elab_class_mixins_before(Compiler *c, int cls, int id) {
+  LoadRecord *r = elab_fresh(c);
+  ElabWindow w;
+  if (!r->recorded || cls < 0 || cls >= c->nclasses || elab_call_window(c, id, &w) != ELAB_YES) return 0;
+  /* A call in a method body is ordered from where the body may first run,
+     which the record bounds no better than the def itself where code it
+     cannot follow may call the method. The first statement of the load
+     that calls the def's name outside a method body (lr_calls_scan) is a
+     bound the body's own runs cannot pass: a mixin placed before it ran
+     before every such call. Not where a call of the name stands outside
+     the load (poison), or where the id is no method body's. */
+  LoadPoint from = w.from;
+  {
+    int np;
+    const int *par = elab_node_parents(c, &np);
+    int d = id;
+    while (d >= 0 && d < r->n && elab_point_of(c, d).region < 0) d = lr_climb_up(c, par, d);
+    if (d >= 0 && d != id && nt_kind(c->nt, d) == NK_DefNode && nt_str(c->nt, d, "name")) {
+      lr_calls_scan(c, r);
+      int k = anh_find(&r->cfirst, nt_str(c->nt, d, "name"));
+      struct LrCallSt *cs = k >= 0 ? &r->cfirst_cs[k] : NULL;
+      if (cs && !cs->poison && cs->n > 0) {
+        if (!cs->sorted) { qsort(cs->st, (size_t)cs->n, sizeof(int), lr_int_cmp); cs->sorted = 1; }
+        int bound = cs->st[0];
+        /* ...and a call of the name in a method body (one the scan leaves out) runs when that body does: the
+           bound comes no later than where such a body may first run (a wrapper called before the include),
+           unless the body never runs */
+        const char *nm = nt_str(c->nt, d, "name");
+        for (int k = 0; k < r->n && bound > from.seq; k++) {
+          if (nt_kind(c->nt, k) != NK_CallNode || !(r->bits[k] & LR_LATE)) continue;
+          const char *cn[2];
+          int nn = call_node_names(c, k, cn), hit = 0;
+          for (int q = 0; q < nn && !hit; q++) hit = cn[q] && sp_streq(cn[q], nm);
+          /* (a send of a name the run gives may be a call of this one: counted where its receiver can be the
+             class -- a constant, self in a class method's body, any explicit receiver -- and not where it is
+             an instance's self, which reaches no class method) */
+          if (!hit) {
+            const char *sn = nt_str(c->nt, k, "name");
+            int used;
+            if (sn && is_send_family(sn) && !call_sent_name(c->nt, k, &used)) {
+              int rv = nt_ref(c->nt, k, "receiver");
+              if (rv >= 0 && nt_kind(c->nt, rv) != NK_SelfNode) hit = 1;
+              else { Scope *ks = comp_scope_of(c, k); hit = ks && ks->is_cmethod; }
+            }
+          }
+          if (!hit) continue;
+          ElabWindow wc;
+          if (elab_call_window(c, k, &wc) != ELAB_YES) { bound = from.seq; break; }
+          if (wc.never) continue;
+          if (wc.from.region != 0 || wc.from.seq < bound) bound = wc.from.region == 0 && wc.from.seq > from.seq ? wc.from.seq : from.seq;
+        }
+        if (from.region == 0 && bound > from.seq && bound <= w.to.seq) from.seq = bound;
+      }
+    }
+  }
+  int seen[64], n = 0, a = cls;
+  for (int d = 0; a >= LR_MAIN; a = lr_super(c, a), d++) {
+    if (d >= 64 || n >= 64) return 0;
+    seen[n++] = a;
+  }
+  int mod = comp_class_is_module(c, &c->classes[cls]);
+  if (mod && n == 1 && a == LR_UNKNOWN_CLASS) seen[n++] = LR_MAIN;
+  if (a != LR_UNKNOWN_CLASS || seen[n - 1] != LR_MAIN) return 0;
+  for (int i = 0; i < n; i++) {
+    const LrClass *kc = lr_class(r, seen[i]);
+    for (int j = 0; kc && j < kc->nmix; j++) {
+      if (!lr_settled(c, kc->mix[j].node, from)) return 0;
+      int m = lr_mixin_class(c, &kc->mix[j]), have = 0;
+      if (m < LR_MAIN) { if (!lr_builtin_mod_id(m)) return 0; continue; }
+      for (int k = 0; k < n && !have; k++) have = seen[k] == m;
+      if (have) continue;
+      if (n >= 64) return 0;
+      seen[n++] = m;
+    }
+  }
+  return 1;
+}
+
 typedef struct { int m, nh, any, *cp; } LrSpanAcc;
 /* history h's versions inside the window (p0, p1), when it is one of cls's ancestors' */
 static void lr_span_take(Compiler *c, const LrHist *h, int cls, int sg, LoadPoint p0, LoadPoint p1, int post, LrSpanAcc *s) {

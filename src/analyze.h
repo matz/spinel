@@ -573,6 +573,8 @@ int elab_module_on_class_singleton_chain(Compiler *c, int host, int mod);
    window), while none of the epochs of what it reads has moved. */
 enum { ELAB_GAIN_METHODS = 1, ELAB_GAIN_INHERITED = 2, ELAB_GAIN_CONSTS = 4, ELAB_GAIN_CVARS = 8 };
 unsigned elab_class_unsettled(Compiler *c, int cls, unsigned kinds, int id, int keep);
+/* every mixin the record holds of cls and its ancestors ran for sure before call id's window (analyze_elab.c) */
+int elab_class_mixins_before(Compiler *c, int cls, int id);
 /* the class whose body is node's lexical scope (cref), which owns a
    constant node writes: a class or module body's; a class builder's block
    keeps the scope it is written in. -1 for main's top level; -2 in a

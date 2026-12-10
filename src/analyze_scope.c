@@ -11939,7 +11939,6 @@ void register_extends(Compiler *c) {
           uncond_seen = sp_xrealloc(uncond_seen, sizeof(int) * (size_t)capseen);
         }
         seen[nseen++] = mod_id;
-        if (!is_body) uncond_seen[nuncond++] = mod_id;
         if (sprep) {
           if (nseen_prep == capseen_prep) {
             capseen_prep *= 2;
@@ -11962,12 +11961,14 @@ void register_extends(Compiler *c) {
            record's where it runs: its copies need no guard, foreign_late_stmt) */
         if (!is_body && stmt_late == -2)
           stmt_late = jlate = (sprep || own_bi >= 0 || sclass_open) && body >= 0
-                              ? prepend_late_stmt(c, ci, body, 0, 0, (1u << LR_EXTEND) | (1u << LR_SG_PREPEND)) : -1;
+                              ? prepend_late_stmt(c, ci, body, 1, 0, (1u << LR_EXTEND) | (1u << LR_SG_PREPEND)) : -1;
         int guard = jlate >= 0;
+        int cond_ext = is_body || (guard && reopening_may_not_run(c, jlate));
+        if (!cond_ext) uncond_seen[nuncond++] = mod_id;
         int plain = !guard && !is_body && own_bi > 0 && reopening_may_not_run(c, ob[own_bi].node);
         if (guard && !cells) cells = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), sizeof(int));
         int s0 = c->nscopes;
-        did_clone |= extend_class_with(c, ci, mod_id, inherited, sprep, plain, guard ? cells : NULL, is_body);
+        did_clone |= extend_class_with(c, ci, mod_id, inherited, sprep, plain, guard ? cells : NULL, cond_ext);
         if (is_body && guard) body_stmt_guarded = 1;
         for (int k = s0; plain && k < c->nscopes; k++)
           if (c->scopes[k].class_id == ci && c->scopes[k].is_cmethod) { c->scopes[k].mixin_unversioned = 1; comp_touch_scope_shape(c, k); }
@@ -11975,7 +11976,7 @@ void register_extends(Compiler *c) {
         /* A repeat extend (either another method-body extend or a later
            class-body extend after an earlier method-body extend) sets the
            per-module guard cells of only the modules brought by mod_id. */
-        if (!is_body && !uncond_again) {
+        if (!is_body && !uncond_again && !elab_point_may(c, s) && !elab_point_partial(c, s)) {
           if (nuncond == capseen) {
             capseen *= 2;
             seen = sp_xrealloc(seen, sizeof(int) * (size_t)capseen);

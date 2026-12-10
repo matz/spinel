@@ -121,7 +121,7 @@ enum { LR_LATE = 1, LR_BODY = 2 };   /* runs later: in a method body, a lambda o
 /* A placed statement's frame facts of a body in a value (LrNbody.f, lr_form_stmt): the body runs whole once it opens
    (the blocks around its statement surely run it); the statement may not run where its statement does, or may run
    partly (after a statement of the body, or behind a part of its statement, that may raise in a rescued begin) */
-enum { LR_NF_OPENS = 1, LR_NF_MAY = 2, LR_NF_PARTIAL = 4 };
+enum { LR_NF_OPENS = 1, LR_NF_MAY = 2, LR_NF_PARTIAL = 4, LR_NF_COND = 8 };
 
 /* A method the walk has recorded a version of that CRuby tells its class
    (sg: its singleton's) the hook of: recorded as the statement it stands in
@@ -201,7 +201,7 @@ struct LoadRecord {
      unplaced body is, kept when the record is made again), and the histories of the versions it recorded placed (h:
      the last in nbh, a list through next, -1 for none, each with its body), the names lr_nested_hold asks; f, nf:
      the frame facts of its placed statements (nbf[f..f+nf), LR_NF_*, lr_form_stmt) */
-  struct LrNbody { int node, placed, h, f, nf; unsigned char vs, held; } *nb; int nnb, cnb, *nb_of, nnb_of;
+  struct LrNbody { int node, placed, h, f, nf; unsigned char vs, held, cond; } *nb; int nnb, cnb, *nb_of, nnb_of;
   struct LrNbodyH { int hist, body, next; } *nbh; int nnbh, cnbh;
   unsigned char *nbf; int nnbf, cnbf;
   struct HostStep *host;     /* ...and the host a walk-time form splices through (elab_walk_host) */
@@ -1565,6 +1565,7 @@ static const LrStmt *lr_form_facts(Compiler *c, int node, const LrStmt *s, LrStm
   *buf = *s;
   if (f & LR_NF_OPENS) buf->fpartial = buf->blk = 0;
   if (f & LR_NF_PARTIAL) buf->partial = 1;
+  if (f & LR_NF_COND) buf->may = 1;
   return buf;
 }
 /* ...of node's statement in the record as it stands (lr_stmt_of) */
@@ -1633,7 +1634,12 @@ int elab_in_method_body(Compiler *c, int node) {
 int elab_point_may(Compiler *c, int node) {
   LoadRecord *r = elab_fresh(c);
   int e = node >= 0 && node < r->n ? r->at[node] : -1;
-  return e >= 0 && r->st[e].may;
+  if (e < 0) return 0;
+  if (r->st[e].may) return 1;
+  const struct LrNbody *b = lr_nbody(r, node, 0);
+  if (b && b->cond) return 1;
+  LrStmt f;
+  return lr_form_facts(c, node, &r->st[e], &f)->may;
 }
 int elab_mixin_may(Compiler *c, const LrMixin *m) {
   return m->may || elab_point_may(c, m->node);
@@ -1873,7 +1879,7 @@ static struct LrNbody *lr_nbody(LoadRecord *r, int node, int make) {
     r->nnb_of = n;
   }
   r->nb = lr_grow(r->nb, &r->cnb, r->nnb, sizeof *r->nb);
-  r->nb[r->nnb] = (struct LrNbody){ node, 0, -1, 0, 0, BVIS_PUBLIC, 0 };
+  r->nb[r->nnb] = (struct LrNbody){ node, 0, -1, 0, 0, BVIS_PUBLIC, 0, 0 };
   r->nb_of[node] = ++r->nnb;
   return &r->nb[r->nnb - 1];
 }
@@ -3428,10 +3434,12 @@ static int lr_original_vis(Compiler *c, int cls, const char *name, int node);
    kin)? */
 static int lr_kin_name(const char *name, int sg) { return !sg && name && is_implicitly_private_name(name); }
 /* ...and one that bars a body's def of it from being a version (lr_body_def_version, lr_bform_bars): a kin name
-   but respond_to_missing?, which no `new` runs and nothing reaches but a call that names it (CRuby's respond_to?,
-   desugar_respond_to_missing's rewrite, ignoring visibility): its body version holds its private visibility
-   (lr_body_def_vis), as each version of another visibility does */
-static int lr_kin_barred(const char *name, int sg) { return lr_kin_name(name, sg) && !sp_streq(name, RESPOND_TO_MISSING_NAME); }
+   but respond_to_missing? (which no `new` runs and nothing reaches but a call that names it) and initialize
+   (which `cplan_hook_target` dispatches through `VER_ENTRY_CHAIN` with `VK_INIT`/`VK_SUPER` else arms): their
+   body versions hold their private visibility (lr_body_def_vis), as each version of another visibility does */
+static int lr_kin_barred(const char *name, int sg) {
+  return lr_kin_name(name, sg) && !sp_streq(name, RESPOND_TO_MISSING_NAME) && !is_initialize_name(name);
+}
 static int lr_body_def_version(Compiler *c, const int *par, int n, int d, int sg);
 static void lr_method(ElabRec *x, int cls, int sg, const char *name, int node, LrKind kind, int bvis, int may, const char *target) {
   /* (a class ivar's accessor is the compiler's, no Ruby method: it has no history) */
@@ -3467,7 +3475,9 @@ static void lr_method(ElabRec *x, int cls, int sg, const char *name, int node, L
   int pl = kind == LR_DEF ? nt_ref(x->c->nt, node, "parameters") : -1;
   int core_new = sg && kind == LR_DEF && is_new_name(name) && (pl < 0 || nt_ref(x->c->nt, pl, "block") < 0) &&
                  lr_chain_core_rooted(x->c, cls);
-  if (body && !core_new && lr_chain_open(x->c, cls)) return;
+  int exc_init = !sg && kind == LR_DEF && is_initialize_name(name) && cls >= 0 &&
+                 (class_is_exc_subclass(x->c, cls) || class_is_exc_reopen(x->c, cls));
+  if (body && !core_new && !exc_init && lr_chain_open(x->c, cls)) return;
   int sc = kind == LR_DEF || kind == LR_DEFINE_METHOD ? lr_def_scope(x->r, node) : 0;
   lr_version(x->r, cls, sg, name, (LrDef){ node, (unsigned char)kind, (unsigned char)vis, (unsigned char)may, 0, target, .unplaced = body ? 0 : x->unplaced, .scope = sc, .body = body,
                                                        .arm1 = kind == LR_DEF ? nt_int(x->c->nt, node, "cond_first_arm", 0) : 0, .cut = x->cut, .multi = x->multi });
@@ -8168,8 +8178,9 @@ static int lr_header_builtin(LoadRecord *r, int node);
 static void lr_body_stmt_forms(ElabRec *x, int ci, int fnode, const int *st, int from, int to, unsigned char *vs, int nested, int may);
 static const int *lr_body_stmts(const NodeTable *nt, int body, int *n, int *one);
 static int lr_runs_up_to(const NodeTable *nt, const int *par, int n, int node, int top);
+static int lr_nested_up_to(const NodeTable *nt, const int *par, int n, int node, int top, int *cond);
 static int lr_jumps(const NodeTable *nt, int node);
-static void lr_nested_header(ElabRec *x, int node, int e) {
+static void lr_nested_header(ElabRec *x, int node, int e, int qmay) {
   const NodeTable *nt = x->c->nt;
   LoadRecord *r = x->r;
   int owner, ci = elab_header_class(x->c, node, &owner, NULL), cp = nt_ref(nt, node, "constant_path");
@@ -8177,10 +8188,9 @@ static void lr_nested_header(ElabRec *x, int node, int e) {
   if (!kc || kc->nopen || kc->vconst || cp < 0 || lr_header_builtin(r, node)) return;
   owner = owner >= LR_MAIN ? lr_const_owner(owner) : nt_kind(nt, cp) == NK_ConstantReadNode ?
     lr_const_scope_owner(x->c, e) : lr_const_owner(x->c->classes[ci].enclosing_class);
-  lr_write(r, ELAB_CONST, owner, lr_written_name(nt, cp), node, 0, r->st[e].may);
-  /* (not an opening of the class: its body's definitions stay unplaced,
-     as no statement of the load phase runs them) */
-  kc->vconst = 1;
+  int may = qmay ? LR_MAY_IN : r->st[e].may;
+  lr_write(r, ELAB_CONST, owner, lr_written_name(nt, cp), node, 0, may);
+  if (!may) kc->vconst = 1;
 }
 /* May body statement st leave its class body early: a jump, or a bare raise or fail statement? (a raise under a
    modifier or a condition is no such statement) */
@@ -8210,26 +8220,30 @@ static int lr_quiet_ahead(const NodeTable *nt, const int *par, int node, int top
   }
   return 1;
 }
-/* A class or module body in a value (`z = [(class K; def m = 1; end; 0)]`) runs where its statement does, as a
-   top-level body's statements do: where it surely runs whenever the statement runs (lr_runs_up_to: no condition,
-   rescue, block, lambda or safe navigation between), its forms are recorded placed at the statement, in the order
-   lr_run_order gives against the calls the statement holds, up to the first that may leave the body early (the rest
-   stays unplaced, lr_body_defs: LrNbody.placed counts the recorded, LrNbody.vs is the visibility they left). A body
-   held (lr_nested_hold: LrNbody.held) and any other keeps all its forms unplaced, as before.
+/* A class or module body in a value (`z = [(class K; def m = 1; end; 0)]`, `f && (class K; def m = 1; end; 0)`)
+   runs where its statement does, as a top-level body's statements do: where every enclosing edge within the
+   statement is a value expression (lr_nested_up_to: no block, lambda, def, defined? or begin between), its forms
+   are recorded placed at the statement, in the order lr_run_order gives against the calls the statement holds, up
+   to the first that may leave the body early (the rest stays unplaced, lr_body_defs: LrNbody.placed counts the
+   recorded, LrNbody.vs is the visibility they left). A body held (lr_nested_hold: LrNbody.held) and any other
+   keeps all its forms unplaced, as before.
    Each placed statement keeps the frame facts a top-level body's statement has (LrNbody.f, lr_form_stmt): the body
-   opened runs whole, where the blocks around its statement surely run it (LrStmt.skip, unsure), and in a rescued
-   begin a statement of it after one that may raise may not run where its statement does (prog_rescue_sure), nor any
-   where a part of the statement ahead of the body may raise (lr_quiet_ahead): its versions are may ones of LR_MAY_IN,
-   as a bare def's behind `&&` there are (lr_nested_part), and its mixins carry the may (LrMixin.may). */
-static void lr_nested_body(LrNested *n, int node, int e) {
+   opened runs whole, where it is unconditional and the blocks around its statement surely run it (LrStmt.skip,
+   unsure), while a conditional value edge (`&&`, `||`, `?:`, `&.`), a rescued-begin statement after one that may
+   raise (prog_rescue_sure), or one behind a part of the statement that may raise (lr_quiet_ahead) marks its
+   versions as LR_MAY_IN (and its mixins with LrMixin.may). */
+static void lr_nested_body(LrNested *n, int node, int e, int qmay) {
   ElabRec *x = n->x;
   const NodeTable *nt = x->c->nt;
-  int ci = elab_header_class(x->c, node, NULL, NULL), body = class_def_body(nt, node), cnt = 0, upto = 0;
+  int ci = elab_header_class(x->c, node, NULL, NULL), body = class_def_body(nt, node), cnt = 0, upto = 0, cond = 0;
   LrClass *kc = ci >= 0 ? lr_class(x->r, ci) : NULL;
   const int *par = comp_parent_map(x->c);
   int b = (int)(lr_nbody(x->r, node, 1) - x->r->nb);   /* (an index: the forms may make another body's entry) */
-  x->r->nb[b].placed = x->r->nb[b].nf = 0; x->r->nb[b].h = -1;
-  if (!kc || body < 0 || !par || x->r->nb[b].held || !lr_runs_up_to(nt, par, nt->count, node, x->r->st[e].node)) return;
+  x->r->nb[b].placed = x->r->nb[b].nf = 0; x->r->nb[b].h = -1; x->r->nb[b].cond = 0;
+  if (!par || !lr_nested_up_to(nt, par, nt->count, node, x->r->st[e].node, &cond)) return;
+  int cnd = qmay || cond;
+  x->r->nb[b].cond = (unsigned char)(cnd != 0);
+  if (!kc || x->r->nb[b].held || body < 0) return;
   int one;
   const int *st = lr_body_stmts(nt, body, &cnt, &one);
   while (upto < cnt && !lr_body_leaves(nt, st[upto])) upto++;
@@ -8245,16 +8259,17 @@ static void lr_nested_body(LrNested *n, int node, int e) {
   /* (the facts first: the forms read them as they are recorded) */
   const LrStmt *s = &x->r->st[e];
   int rescued = nt_int(nt, s->node, "rescue_sure", 0) == PROG_RS_STARTS + 1;
-  int opens = !s->skip && !s->unsure ? LR_NF_OPENS : 0, cut = rescued && !lr_quiet_ahead(nt, par, node, s->node);
+  int opens = !cnd && !s->skip && !s->unsure ? LR_NF_OPENS : 0, cut = rescued && !lr_quiet_ahead(nt, par, node, s->node);
   x->r->nb[b].f = x->r->nnbf;
   for (int i = 0; i < upto; i++) {
-    int rs = cut ? PROG_RS_MAY : rescued ? prog_rescue_sure(nt, st[i]) : PROG_RS_SURE;
+    int rs = cnd || cut ? PROG_RS_MAY : rescued ? prog_rescue_sure(nt, st[i]) : PROG_RS_SURE;
     x->r->nbf = lr_grow(x->r->nbf, &x->r->cnbf, x->r->nnbf, 1);
-    x->r->nbf[x->r->nnbf++] = (unsigned char)(opens | (rs != PROG_RS_SURE ? LR_NF_PARTIAL : 0) | (rs == PROG_RS_MAY ? LR_NF_MAY : 0));
+    x->r->nbf[x->r->nnbf++] = (unsigned char)(opens | (rs != PROG_RS_SURE ? LR_NF_PARTIAL : 0) |
+                                              (rs == PROG_RS_MAY ? LR_NF_MAY : 0) | (cnd ? LR_NF_COND : 0));
   }
   x->r->nb[b].nf = upto;
   for (int i = 0; i < upto; i++) {
-    int in = !lr_alias_form(nt, st[i]) && (x->r->nbf[x->r->nb[b].f + i] & LR_NF_MAY);
+    int in = (cnd || !lr_alias_form(nt, st[i])) && (x->r->nbf[x->r->nb[b].f + i] & LR_NF_MAY);
     lr_body_stmt_forms(&y, ci, node, st, i, i + 1, &vs, 0, in ? LR_MAY_IN : x->r->st[e].may);
   }
   x->r->nb[b].placed = upto;
@@ -8265,9 +8280,17 @@ static int lr_nested_part(void *ud, int ch, ElabPos *q) {
   const NodeTable *nt = n->x->c->nt;
   NodeKind k = nt_kind(nt, ch);
   if (q->kind == EP_LIST || q->kind == EP_NEW || (q->bits & LR_LATE) || q->defer) return 0;
-  /* a header in a value (`p((class K; 1; end))`): its class's first opening
-     defines the constant, as a header statement's does (lr_record_stmt) */
-  if ((nt_is_class_or_mod_kind(k)) && !q->may) { lr_nested_header(n->x, ch, q->e); lr_nested_body(n, ch, q->e); }
+  /* a header in a value (`p((class K; 1; end))`, `f && (class K; ...; end)`):
+     its class's first opening defines the constant, as a header statement's
+     does (lr_record_stmt), and its body is placed when every enclosing value
+     edge runs within the statement (lr_nested_up_to). */
+  if (nt_is_class_or_mod_kind(k)) {
+    const int *par = comp_parent_map(n->x->c);
+    int cond = 0, up = par && lr_nested_up_to(nt, par, nt->count, ch, n->x->r->st[q->e].node, &cond);
+    if (!q->may || up)
+      lr_nested_header(n->x, ch, q->e, q->may || cond);
+    lr_nested_body(n, ch, q->e, q->may);
+  }
   if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_BlockNode ||
       k == NK_LambdaNode || k == NK_DefinedNode) return 0;
   /* q->may is a condition inside the statement (lr_record_stmt starts the
@@ -10656,14 +10679,15 @@ static int lr_chains_may_meet(Compiler *c, int a, int b, int sg) {
   LoadPoint none = { -1, -1, -1 };
   return lr_chain_may_hold(c, a, sg, b, none) || lr_chain_may_hold(c, b, sg, a, none);
 }
-/* Is a version of `name` a body in a value placed on class cls's side sg one it must hold: a kin of initialize, or a
-   name the record holds an unplaced def of on its side in a class that may share cls's chain? */
+/* Is a version of `name` a body in a value placed on class cls's side sg one it must hold: a barred kin name
+   (initialize_copy/dup/clone), or a name the record holds an unplaced def of on its side in a class that may share
+   cls's chain? */
 static int lr_unplaced_def(const LrDef *v);
 static int lr_vers_unordered(Compiler *c, LrVers *x);
 static int lr_name_held(Compiler *c, int cls, int sg, const char *name) {
   LoadRecord *r = c->lrec;
   if (!name) return 0;
-  if (lr_kin_name(name, sg)) return 1;
+  if (lr_kin_barred(name, sg)) return 1;
   LrVers *x = lr_vers(r, name);
   for (int i = x && lr_vers_unordered(c, x) ? x->first : -1; i >= 0; i = r->hist[i].nlink) {   /* (no history of the name holds one: one test per name, not a walk of its histories) */
     const LrHist *h = &r->hist[i];
@@ -10673,12 +10697,12 @@ static int lr_name_held(Compiler *c, int cls, int sg, const char *name) {
   return 0;
 }
 /* The bodies in a value the record placed (lr_nested_body) that it must keep unplaced, as it records every other body
-   it does not place (lr_body_defs): a body that recorded a version of `initialize` or a kin of it, which the plan
-   answers no body's version of, or of a name that has an unplaced def on its side in a class that may share the
-   version's class's chain. The versions are the body's own entries in the record (LrNbody.h: every form that makes a
-   method, a def, an alias, an attr, a definer call or a copy, with each name it defines), not a list of forms. An
-   unplaced def (the `initialize` or private def a lambda makes) may have run before the call, and the supply rule
-   (lr_unordered_supply) lets it show only where no placed def of the name is on the chain, which this body's would
+   it does not place (lr_body_defs): a body that recorded a version of a barred kin name (initialize_copy/dup/clone),
+   which the plan answers no body's version of, or of a name that has an unplaced def on its side in a class that may
+   share the version's class's chain. The versions are the body's own entries in the record (LrNbody.h: every form that
+   makes a method, a def, an alias, an attr, a definer call or a copy, with each name it defines), not a list of forms.
+   An unplaced def (the `initialize_copy` or private def a lambda makes) may have run before the call, and the supply
+   rule (lr_unordered_supply) lets it show only where no placed def of the name is on the chain, which this body's would
    now be. A body held makes unplaced defs of its own, its versions', so the holds close over them here
    (lr_nested_hold_close) rather than one record made again per body a hold reaches. Marks each such body
    (LrNbody.held) and says whether one is new: the record is made again without them (elab_program) and asked again,
@@ -10945,6 +10969,7 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) 
              (!comp_class_is_module(c, &c->classes[h->a]) &&
               (core_class_value_answers("Class#", x->name) || builtin_class_id_answers(class_builtin_parent(c, h->a), x->name, 1))));
   if (h->a >= 0 && !comp_class_is_module(c, &c->classes[h->a])) {
+    if (is_initialize_name(x->name) && lr_hist_unsure_version(h)) return 1;
     const ClassInfo *ci = &c->classes[h->a];
     int plain = !ci->is_builtin_const && !ci->is_native_class && !ci->is_struct && !ci->is_data &&
                 class_builtin_parent(c, h->a) == -116 &&
@@ -11084,7 +11109,8 @@ static void lr_late_make(Compiler *c) {
       /* (a held Kernel-row name's: its condition may not have run, and its entry's else arm is the row, whichever builtin answers the name) */
       if (lr_first_version(y) && elab_version_held_row(lr_first_version(y), x->name, y->b)) { y->late = x->late = 2; continue; }
       if (y->late == 3) continue;
-      if (lr_version_extent(c, y, lr_first_version(y)) || lr_body_word_of(y)) y->late = x->late = 2;   /* (a method body's, or a region's: before its extent opens, lr_version_order; a body's word: lr_body_word_of) */
+      if (lr_version_extent(c, y, lr_first_version(y)) || lr_body_word_of(y) ||
+          (!y->b && is_initialize_name(x->name) && lr_version_may_lack(c, y, lr_first_version(y)))) y->late = x->late = 2;   /* (a method body's, or a region's: before its extent opens, lr_version_order; a body's word: lr_body_word_of; an unsure initialize: explicit send/call may reach it absent) */
       else { x->pend++; if (x->late == 3) x->late = 1; }
     }
   }
@@ -12091,14 +12117,41 @@ static int lr_child_first(const NodeTable *nt, int p, int x, int y) {
    partial and kept. */
 /* ...climbing from node to top, the statement's node, in the parents par (n nodes) */
 static int lr_runs_up_to(const NodeTable *nt, const int *par, int n, int node, int top) {
+  int cond = 0;
+  return lr_nested_up_to(nt, par, n, node, top, &cond) && !cond;
+}
+/* Like lr_runs_up_to, but also accepts conditional value edges inside statement
+   `top` (short-circuit `&&`/`||`, ternary/value `if`/`unless`/`case`, op-write
+   values, safe-navigation arguments, `rescue` modifiers, string interpolation),
+   setting `*cond = 1` whenever an edge may skip `node`. Still rejects blocks,
+   lambdas, defs, `defined?`, and `begin` expressions. */
+static int lr_nested_up_to(const NodeTable *nt, const int *par, int n, int node, int top, int *cond) {
+  *cond = 0;
   for (int v = node; v != top; v = par[v]) {
     if (v < 0 || v >= n || par[v] < 0) return 0;
     int pv = par[v];
     NodeKind k = nt_kind(nt, pv);
-    if (k == NK_CallNode && (nt_ref(nt, pv, "block") == v || (nt_safe_nav(nt, pv) && nt_ref(nt, pv, "receiver") != v))) return 0;
-    if (k != NK_CallNode && k != NK_ArgumentsNode && k != NK_ParenthesesNode && k != NK_StatementsNode && k != NK_MultiWriteNode &&
-        k != NK_LocalVariableWriteNode && k != NK_InstanceVariableWriteNode && k != NK_ConstantWriteNode &&
-        k != NK_ArrayNode && k != NK_HashNode && k != NK_KeywordHashNode && k != NK_AssocNode) return 0;
+    if (k == NK_CallNode) {
+      if (nt_ref(nt, pv, "block") == v) return 0;
+      if (nt_safe_nav(nt, pv) && nt_ref(nt, pv, "receiver") != v) *cond = 1;
+      continue;
+    }
+    if (k == NK_ArgumentsNode || k == NK_ParenthesesNode || k == NK_StatementsNode || k == NK_MultiWriteNode ||
+        k == NK_LocalVariableWriteNode || k == NK_InstanceVariableWriteNode || k == NK_ConstantWriteNode ||
+        k == NK_ArrayNode || k == NK_HashNode || k == NK_KeywordHashNode || k == NK_AssocNode) continue;
+    /* Any other write kind (e.g. `||=`, `&&=`, `$g =`, `M::C =`) is conservatively
+       treated as conditional so lr_runs_up_to keeps its exact unconditional allowlist. */
+    if (elab_write_value_kind(k, &(int){0})) {
+      *cond = 1;
+      continue;
+    }
+    if (k == NK_AndNode || k == NK_OrNode || k == NK_IfNode || k == NK_UnlessNode || k == NK_ElseNode ||
+        k == NK_CaseNode || k == NK_CaseMatchNode || k == NK_WhenNode || k == NK_InNode ||
+        k == NK_RescueModifierNode || k == NK_EmbeddedStatementsNode || k == NK_InterpolatedStringNode) {
+      *cond = 1;
+      continue;
+    }
+    return 0;
   }
   return 1;
 }

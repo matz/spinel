@@ -7161,6 +7161,7 @@ int self_is_main(Compiler *c, int node) {
 int self_is_main_raw(Compiler *c, int node) {
   /* (a split on self names main itself: desugar_bare_main_split) */
   if (nt_int(c->nt, node, "main_self", 0)) return 1;
+  if (sclass_self_target(c, node) >= 0) return 0;
   Scope *s = comp_scope_of(c, node);
   return s && s->class_id < 0 && an_ie_class_id < 0 && ie_class_of(c, node) == -1 &&
          self_class_body(c, node) < 0;
@@ -7178,6 +7179,30 @@ int self_class_body(Compiler *c, int node) {
   if (an_ie_class_id >= 0 || ie_class_of(c, node) != -1 || ie_rebound_node(c, node) ||
       ie_nonobj_node(c, node) || ie_pending_node(c, node)) return -1;
   return c->node_cbody[node];
+}
+
+/* The target class of `self` inside a `class << X` body (marked with
+   NT_PF_SCLASS_VALUE by desugar_singleton_body_self). For a static constant
+   target (`class << K` or `class << M::D`), resolves the enclosing singleton
+   node's expression directly so it works inside methods as well as class and
+   top-level bodies; for `class << self`, falls back to self_class_body. */
+int sclass_self_target(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || !nt_pass_flag(nt, node, NT_PF_SCLASS_VALUE)) return -1;
+  const int *par = comp_parent_map(c);
+  if (par) {
+    for (int p = par[node], hops = 0; p >= 0 && hops < nt->count; p = par[p], hops++) {
+      NodeKind k = nt_kind(nt, p);
+      if (k == NK_SingletonClassNode) {
+        int sexpr = nt_ref(nt, p, "expression");
+        if (sexpr >= 0 && nt_is_static_const_ref(nt, sexpr))
+          return const_node_class_index(c, sexpr);
+        break;
+      }
+      if (k == NK_DefNode || class_def_opens_frame(nt, p)) return -1;
+    }
+  }
+  return self_class_body(c, node);
 }
 
 /* A receiver-less private / protected / public / module_function in a class

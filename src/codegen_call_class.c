@@ -5424,6 +5424,7 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
        Exception: TrueClass/FalseClass use int self; keep TY_BOOL for ternary. */
     if (g_emitting_class_id >= 0 &&
         nt_kind(nt, recv) == NK_SelfNode &&
+        !nt_pass_flag(nt, recv, NT_PF_SCLASS_VALUE) &&
         is_builtin_reopen(c->classes[g_emitting_class_id].name)) {
       const char *ecn = c->classes[g_emitting_class_id].name;
       /* an IO reopening's self is the sp_File handle, an Enumerator's the sp_Enumerator */
@@ -6609,6 +6610,10 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           if (!uret_set9) { uret9 = rty9; uret_set9 = 1; }
           else if (uret9 != rty9) uret9 = TY_POLY;
         }
+        if (!splat9 && nt_ref(nt, id, "block") < 0 && sp_streq(name, "respond_to?") && argc >= 1 && argc <= 2) {
+          if (!uret_set9) { uret9 = TY_BOOL; uret_set9 = 1; }
+          else if (uret9 != TY_BOOL) uret9 = TY_POLY;
+        }
       }
       /* the plan's answer for the call: its arms, and whether it is lowered as the switch of
          them or by the proc-form dispatch (cplan_cls_value_arms) */
@@ -6814,12 +6819,30 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           else if (!rdef9 && !splat9 && sp_streq(name, "respond_to?") && argc >= 1 && argc <= 2 &&
                    (slot9 == TY_BOOL || slot9 == TY_POLY)) {
             int sv_vr = view_bind_temp(recv, tk9);
-            int rbox = repr_of(c, id).kind == RK_BOXED;
+            NodeKind ak9 = nt_kind(nt, argv[0]);
+            const char *qm9 = ak9 == NK_SymbolNode ? nt_str(nt, argv[0], "value")
+                            : ak9 == NK_StringNode ? (nt_str(nt, argv[0], "content") ? nt_str(nt, argv[0], "content") : nt_str(nt, argv[0], "unescaped"))
+                            : NULL;
             buf_printf(b, " default: _t%d = ", tr9);
-            if (slot9 == TY_POLY && !rbox) buf_puts(b, "sp_box_bool(");
-            else if (slot9 == TY_BOOL && rbox) buf_puts(b, "sp_poly_truthy(");
-            emit_respond_to_runtime_name(c, id, b, recv, argc, argv, NULL);
-            if ((slot9 == TY_POLY && !rbox) || (slot9 == TY_BOOL && rbox)) buf_puts(b, ")");
+            if (qm9) {
+              CplanPresList cvl9;
+              int cv9 = -1, cls_arm9 = class_value_arms(c, id, qm9, &cvl9, &cv9);
+              int tv9 = ++g_tmp;
+              if (slot9 == TY_POLY) buf_puts(b, "sp_box_bool(");
+              buf_printf(b, "({ sp_RbVal _t%d = sp_box_class(_t%d); sp_poly_responds_builtin(_t%d, \"", tv9, tk9, tv9);
+              emit_c_escaped(b, qm9);
+              buf_puts(b, "\")");
+              if (cls_arm9) { class_value_responds(c, &cvl9, tv9, b); cplan_presence_list_free(&cvl9); }
+              buf_puts(b, "; })");
+              if (slot9 == TY_POLY) buf_puts(b, ")");
+            }
+            else {
+              int rbox = repr_of(c, id).kind == RK_BOXED;
+              if (slot9 == TY_POLY && !rbox) buf_puts(b, "sp_box_bool(");
+              else if (slot9 == TY_BOOL && rbox) buf_puts(b, "sp_poly_truthy(");
+              emit_respond_to_runtime_name(c, id, b, recv, argc, argv, NULL);
+              if ((slot9 == TY_POLY && !rbox) || (slot9 == TY_BOOL && rbox)) buf_puts(b, ")");
+            }
             buf_puts(b, "; break;");
             view_unbind(sv_vr);
           }

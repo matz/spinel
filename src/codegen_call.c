@@ -23343,7 +23343,7 @@ int respond_to_user_defined(Compiler *c, int id, int recv) {
     int rci = nt_is_static_const_ref(c->nt, recv) ? const_node_class_index(c, recv) : -1;
     if (rci >= 0)
       return obj_own || call_target(c, id, rci, RESPOND_TO_NAME, CT_CMETHOD, NULL) >= 0;
-    if (nt_kind(c->nt, recv) == NK_SelfNode) {
+    if (nt_kind(c->nt, recv) == NK_SelfNode && !nt_pass_flag(c->nt, recv, NT_PF_SCLASS_VALUE)) {
       Scope *s = comp_scope_of(c, id);
       if (s && s->is_cmethod)
         return obj_own || (s->class_id >= 0 && call_target(c, id, s->class_id, RESPOND_TO_NAME, CT_CMETHOD, NULL) >= 0);
@@ -23353,7 +23353,7 @@ int respond_to_user_defined(Compiler *c, int id, int recv) {
     if (ty_is_object(t)) k = ty_object_class(t);
     else if (t == TY_CLASS) return obj_own || any_cm;   /* (a class is an Object and may carry a class-side override) */
     else if (tr.kind == RK_BOXED) {
-      if (obj_own || any_cm) return 1;   /* (every value reaches Object's; a boxed value may hold a class) */
+      if (obj_own || cplan_boxed_cmethod(c, id, RESPOND_TO_NAME)) return 1;   /* (every value reaches Object's; a boxed value may hold a class with an override) */
       for (int j = 0; j < c->nclasses; j++)
         if (c->classes[j].instantiated && call_target(c, id, j, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0) return 1;
       return 0;

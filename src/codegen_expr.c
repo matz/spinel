@@ -6678,10 +6678,11 @@ static void emit_self_expr(Compiler *c, int id, Buf *b) {
     free(tb.p);
     return;
   }
+  /* in a `class << X` body: X's singleton class */
+  { int sc = sclass_self_target(c, id);
+    if (sc >= 0) { buf_printf(b, "((sp_Class){sp_sclass_id(%d)})", sc); return; } }
   /* a statement of a class or module body: the class object itself */
   { int cb = self_class_body(c, id);
-    /* in a `class << X` body: X's singleton class */
-    if (cb >= 0 && nt_pass_flag(c->nt, id, NT_PF_SCLASS_VALUE)) { buf_printf(b, "((sp_Class){sp_sclass_id(%d)})", cb); return; }
     if (cb >= 0) { buf_printf(b, "((sp_Class){%d})", cb); return; } }
   /* top-level self is main, which no C scope holds (#4926) */
   if (self_is_main_raw(c, id)) { buf_puts(b, "sp_main_self()"); return; }

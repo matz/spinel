@@ -37595,7 +37595,7 @@ int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc
   /* (CRuby's message names the receiver alone) */
   buf_printf(b, "if (!(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD && _t%d.v.p && ((sp_BoundMethod *)_t%d.v.p)->unbound)) "
                 "sp_raise_nomethod(sp_nomethod_msg(\"bind_call\", _t%d)); ", tu, tu, tu, tu, tu);
-  emit_ctype_h(c, slot, slot_h, b);
+  { if (slot_h) emit_ctype(c, slot, b); else emit_bytes_ctype(c, slot, b); }
   buf_printf(b, " _t%d = %s; ", tr, slot == TY_POLY ? "sp_box_nil()" : slot_h ? "NULL" : default_value_from_compiler(c, slot));
   for (int i = 0; i < nt_; i++) {
     buf_printf(b, "if (((sp_BoundMethod *)_t%d.v.p)->fn == (sp_int)(uintptr_t)&%s) { ", tu, mc_method(c, &c->scopes[ts[i]]));

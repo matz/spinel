@@ -85,11 +85,16 @@ module Gem
     end
 
     def self.all = []
+    def self.all_names = []
     def self.dirs = []
     def self.each(&blk)
       return [].each unless block_given?
       []
     end
+    def self.latest_specs(prerelease = false) = []
+    def self.latest_spec_for(name) = nil
+    def self.stubs = []
+    def self.stubs_for(name) = []
     def self.find_all_by_name(name, *requirements) = []
     def self.find_by_name(name, *requirements)
       raise MissingSpecError.new("Could not find '#{name}'", name: name)

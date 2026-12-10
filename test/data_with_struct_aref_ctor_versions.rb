@@ -265,3 +265,29 @@ dt1 = D_tag.new(a: 1)
 dt2 = dt1.with(a: 2)
 p [dt2.a, $d_tag_seen]
 
+# 15. Boxed Struct#[] with `**h` forwarding as positional Hash to initialize(x).
+S_kwpos = Struct.new(:a) do
+  def initialize(x)
+    super(x)
+  end
+end
+S_kwpos.new(1)
+k_kwpos = [S_kwpos, 0][0]
+h_kwpos = { a: "x" }
+p k_kwpos[**h_kwpos].a
+
+# 16. Data#with multiple omitted defaults: strict declaration order and GC root lifetime across defaults.
+$d_mdef_log = []
+$d_mdef_res = nil
+D_mdef = Data.define(:a) do
+  def initialize(a:, tag: (GC.start; [self, ($d_mdef_log << :tag; 0)]), extra: (GC.start; [self, ($d_mdef_log << :extra; 1)]))
+    $d_mdef_res = [tag[0].equal?(self), tag[1], extra[0].equal?(self), extra[1]]
+    super(a: a)
+  end
+end
+dm1 = D_mdef.new(a: 1)
+$d_mdef_log.clear
+dm2 = dm1.with(a: 2)
+p [dm2.a, $d_mdef_log, $d_mdef_res]
+
+

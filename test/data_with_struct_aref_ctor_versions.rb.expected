@@ -41,3 +41,5 @@ m-unk: unknown keywords: :b, :z
 [true, 2, 1]
 [true, 2, 1]
 [2, [true, 0]]
+{a: "x"}
+[2, [:tag, :extra], [true, 0, true, 1]]

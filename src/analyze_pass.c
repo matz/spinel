@@ -9804,8 +9804,9 @@ int dynamic_new_may_reach(Compiler *c, int call_id, int cid) {
    `K.new(a, b)` would give them. */
 static int wbas_shared;
 static void wbas_touch(void);
-/* The positionals of such a call, and whether it has literal keywords
-   with no `**` among them. */
+/* The positionals of such a call, and its keyword hash kind:
+   0 = none, 1 = literal keywords (no `**`), 2 = contains `**` splat
+   (which may supply either 0 or 1 positional Hash when the callee takes no keywords). */
 static void dynamic_new_arg_counts(Compiler *c, int call_id, int *npos, int *kwh) {
   const NodeTable *nt = c->nt;
   int argc; const int *av = nt_call_args(nt, call_id, &argc);
@@ -9814,8 +9815,11 @@ static void dynamic_new_arg_counts(Compiler *c, int call_id, int *npos, int *kwh
     NodeKind ak = nt_kind(nt, av[k]);
     if (ak == NK_KeywordHashNode) {
       int ne = 0; const int *els = nt_arr(nt, av[k], "elements", &ne);
-      *kwh = ne > 0;
-      for (int e = 0; e < ne; e++) if (nt_kind(nt, els[e]) == NK_AssocSplatNode) *kwh = 0;
+      if (ne > 0) {
+        int has_splat = 0;
+        for (int e = 0; e < ne; e++) if (nt_kind(nt, els[e]) == NK_AssocSplatNode) has_splat = 1;
+        *kwh = has_splat ? 2 : 1;
+      }
     }
     else if (ak != NK_BlockArgumentNode) (*npos)++;
   }
@@ -9862,8 +9866,11 @@ static int dynamic_new_fits_initialize(Compiler *c, int imi, int npos, int kwh) 
     e->valid = 1;
   }
   /* an initialize taking no keywords takes literal ones as one more
-     positional */
-  int n = npos + (kwh && e->nkw == 0 && !e->kwrest);
+     positional; a `**h` splat may pass 0 (empty) or 1 (non-empty) positional Hash */
+  if (kwh == 2 && e->nkw == 0 && !e->kwrest)
+    return (npos >= e->nreq && (e->rest || npos <= e->nreq + e->nopt)) ||
+           (npos + 1 >= e->nreq && (e->rest || npos + 1 <= e->nreq + e->nopt));
+  int n = npos + (kwh == 1 && e->nkw == 0 && !e->kwrest);
   return n >= e->nreq && (e->rest || n <= e->nreq + e->nopt);
 }
 /* See compiler.h. */
@@ -9927,7 +9934,7 @@ static int bind_dynamic_new_initializers(Compiler *c, int call_id) {
        member's type. A keyword_init: false Struct takes the Hash as its
        first member. */
     ClassInfo *sk = &c->classes[k];
-    if (imi < 0 && sk->is_struct && kwh && npos == 0) {
+    if (imi < 0 && sk->is_struct && kwh == 1 && npos == 0) {
       int kh = -1;
       for (int a = 0; a < argc; a++) if (nt_kind(nt, av[a]) == NK_KeywordHashNode) kh = av[a];
       int ne = 0; const int *els = nt_arr(nt, kh, "elements", &ne);

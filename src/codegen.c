@@ -2709,8 +2709,9 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
        the raise never executes there; the boxed nil keeps the comma expression
        well-typed for the value position. */
     refuse_yield_lost_block(c, node);
-    buf_puts(b, "(sp_exc_stage_key(sp_box_sym(sp_sym_intern(\"noreason\"))), "
-                "sp_raise_cls(\"LocalJumpError\", \"no block given (yield)\"), sp_box_nil())");
+    buf_puts(b, "(");
+    emit_yield_no_block_key(c, node, b);
+    buf_puts(b, ", sp_raise_cls(\"LocalJumpError\", \"no block given (yield)\"), sp_box_nil())");
     RC(RF_SPECIAL, RW_YIELD);
     return;
   }

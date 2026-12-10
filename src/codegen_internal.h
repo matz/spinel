@@ -993,6 +993,7 @@ void emit_state_release(Compiler *c, EmitUnitState *s, int rollback);
    block this proc body is (-1 for none): a `yield` of that method in here
    cannot reach the caller's block. */
 void refuse_yield_lost_block(Compiler *c, int id);
+void emit_yield_no_block_key(Compiler *c, int id, Buf *b);
 void refuse_conv_hook_at(Compiler *c, int site, int val, const char *hook);   /* analyze_desugar.c: an implicit conversion a reopening's hook would not answer */
 /* Entering the body of a proc made from a literal block of scope `bs`, with
    `outer_block` the block the enclosing emission splices for its yields:

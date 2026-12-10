@@ -1,0 +1,18 @@
+arg 1
+arg 2
+LocalJumpError: no block given (yield)
+ZeroDivisionError: divided by 0
+LocalJumpError: no block given (yield)
+arg "tail"
+LocalJumpError: no block given (yield)
+arg [3, 4]
+LocalJumpError: no block given (yield)
+arg 5
+arg 6
+arg 7
+LocalJumpError: no block given (yield)
+guarded
+arg 9
+18
+arg 10
+LocalJumpError: no block given (yield)

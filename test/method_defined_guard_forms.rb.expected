@@ -26,3 +26,4 @@ nil
 :ce_yes
 :arr_size_pub
 :removed_own
+[:sees_base, :removed_own]

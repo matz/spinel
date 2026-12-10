@@ -9745,10 +9745,14 @@ int parse_md_guard(const NodeTable *nt, int st, MdGuardInfo *out) {
   return 1;
 }
 
-static int md_in_deferred_body(const NodeTable *nt, const int *par, int n) {
+static int md_deferred_owner(const NodeTable *nt, const int *par, int n) {
+  int outer = -1;
   for (int a = par[n]; a >= 0; a = par[a]) {
     NodeKind k = nt_kind(nt, a);
-    if (k == NK_DefNode || k == NK_LambdaNode || k == NK_PostExecutionNode) return 1;
+    if (k == NK_DefNode || k == NK_LambdaNode || k == NK_PostExecutionNode) {
+      outer = a;
+      continue;
+    }
     if (k == NK_BlockNode && par[a] >= 0 && nt_ref(nt, par[a], "block") == a) {
       int call = par[a];
       if (nt_kind(nt, call) == NK_CallNode && class_def_is_record_call(nt, call)) continue;
@@ -9762,10 +9766,23 @@ static int md_in_deferred_body(const NodeTable *nt, const int *par, int n) {
              (nt_is_const_ref_kind(nt_kind(nt, cr)) && !is_class_const(nt, cr))))
           continue;
       }
-      return 1;
+      outer = call;
     }
   }
-  return 0;
+  return outer;
+}
+
+static int md_in_deferred_body_before(Compiler *c, const NodeTable *nt, const int *par, int n, LoadPoint before_p) {
+  int outer = md_deferred_owner(nt, par, n);
+  if (outer < 0) return 0;
+  /* A def, lambda, or block call whose own statement is strictly after
+     `before_p` cannot have executed before the guard at `before_p`. */
+  if (before_p.region >= 0 && nt_kind(nt, outer) != NK_PostExecutionNode) {
+    LoadPoint op = elab_point_of(c, outer);
+    if (op.region < 0 && elab_in_walk(c)) return 0;
+    if (op.region >= 0 && elab_cmp(op, before_p) == PROG_AFTER) return 0;
+  }
+  return 1;
 }
 
 static int md_arg_may_match(const NodeTable *nt, int arg, const char *m, const char *base, const char *pred) {
@@ -9816,7 +9833,7 @@ static int md_mutator_may_hit(const NodeTable *nt, const char *cn, const int *av
   return 0;
 }
 
-int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred) {
+int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred, LoadPoint before_p) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   char base_buf[256];
@@ -9825,10 +9842,10 @@ int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred) {
     const char *dn = nt_str(nt, d, "name");
     if (!dn) continue;
     int hit = (nt_ref(nt, d, "receiver") < 0 && sp_streq(dn, m)) || (pred && sp_streq(dn, pred));
-    if (hit && md_in_deferred_body(nt, par, d)) return 1;
+    if (hit && md_in_deferred_body_before(c, nt, par, d, before_p)) return 1;
   }
   NT_FOREACH_KIND(nt, NK_UndefNode, u) {
-    if (!md_in_deferred_body(nt, par, u)) continue;
+    if (!md_in_deferred_body_before(c, nt, par, u, before_p)) continue;
     int un = 0;
     const int *uv = nt_arr(nt, u, "names", &un);
     for (int i = 0; i < un; i++) {
@@ -9837,14 +9854,14 @@ int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred) {
     }
   }
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, al) {
-    if (!md_in_deferred_body(nt, par, al)) continue;
+    if (!md_in_deferred_body_before(c, nt, par, al, before_p)) continue;
     int nn = nt_ref(nt, al, "new_name");
     const char *nm = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
     if (!nm || sp_streq(nm, m) || (pred && sp_streq(nm, pred))) return 1;
   }
   NT_FOREACH_KIND(nt, NK_CallNode, call) {
     const char *cn = nt_str(nt, call, "name");
-    if (!cn || !md_in_deferred_body(nt, par, call)) continue;
+    if (!cn || !md_in_deferred_body_before(c, nt, par, call, before_p)) continue;
     int ac = 0;
     const int *av = nt_call_args(nt, call, &ac);
     if ((sp_streq(cn, "class_eval") || sp_streq(cn, "module_eval") || sp_streq(cn, "instance_eval") ||

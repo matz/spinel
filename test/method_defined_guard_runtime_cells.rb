@@ -193,6 +193,17 @@ class GuardKernelPriv
 end
 GuardKernelPriv.add if ARGV.size > 100
 
+class GuardKernelPubExplicit
+  public :puts
+  def self.add
+    def trig; end
+  end
+  if method_defined?(:trig)
+    def puts(x); x; end
+  end
+end
+GuardKernelPubExplicit.add if ARGV.size > 100
+
 p DynBareYes.new.m
 p DynBareNo.new.m
 p DynConstYes.new.m
@@ -220,3 +231,4 @@ DynMultiVer.b
 p km.method_defined?(:mv_m)
 p [GuardKernelPriv.private_method_defined?(:puts), GuardKernelPriv.public_method_defined?(:puts), GuardKernelPriv.method_defined?(:puts)]
 p [GuardKernelPriv.private_method_defined?(:String), GuardKernelPriv.public_method_defined?(:String), GuardKernelPriv.method_defined?(:String)]
+p [GuardKernelPubExplicit.private_method_defined?(:puts), GuardKernelPubExplicit.public_method_defined?(:puts), GuardKernelPubExplicit.method_defined?(:puts)]

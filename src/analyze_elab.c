@@ -23196,8 +23196,9 @@ static int lr_md_step(Compiler *c, int cur, const char *m, int mask, LoadPoint p
   int o = lr_search_one(c, cur, 0, m, -1, p, 0, 0, &d, depth, &unsure, LR_MIXIN_STOPS | extra);
   if (o == ELAB_UNKNOWN || unsure) return -1;
   if (o == LR_STOP) return (!d || lr_may_not_have_run(c, d, p)) ? -1 : 0;
-  if (o == ELAB_NO && d && d->kind == LR_REMOVE)
-    return lr_may_not_have_run(c, d, p) ? -1 : 0;
+  /* remove_method only clears this owner's table; inherited lookup continues up
+     the ancestor chain unless the removal itself is uncertain. */
+  if (o == ELAB_NO && d && d->kind == LR_REMOVE && lr_may_not_have_run(c, d, p)) return -1;
   if (o == ELAB_YES) {
     if (!lr_md_def_sure(c, d, p)) return -1;
     if (*vis_over >= 0) return lr_md_vis_match(*vis_over, mask);
@@ -23254,9 +23255,11 @@ static int lr_md_main_includes(Compiler *c, const char *m, int mask, LoadPoint p
    is completely untouched before p — returning 0 if any program def, alias,
    undef (LR_STOP), visibility edit, or unknown entry stands in front of
    Module#*_method_defined?. When cls < 0 (unreopened core class/module),
-   checks the core tail only. */
-static int lr_sg_pred_untouched(Compiler *c, int cls, const char *pn, LoadPoint p) {
+   checks the core class's singleton ancestor chain (`core_name`) and the core
+   tail. */
+static int lr_sg_pred_untouched(Compiler *c, int cls, const char *core_name, const char *pn, LoadPoint p) {
   int cur = cls;
+  const char *sg_core = cls < 0 ? core_name : NULL;
   for (int d = 0; cur >= 0 && d <= lr_chain_bound(c); d++) {
     int unsure = 0;
     int o = lr_search_one(c, cur, 1, pn, -1, p, 0, 0, NULL, d, &unsure, LR_MIXIN_STOPS);
@@ -23264,9 +23267,42 @@ static int lr_sg_pred_untouched(Compiler *c, int cls, const char *pn, LoadPoint 
     unsure = 0;
     o = lr_search_one(c, cur, 1, pn, -1, p, 0, 1, NULL, d, &unsure, LR_MIXIN_STOPS);
     if (o != ELAB_NO || unsure) return 0;
+    if (lr_core_reopening(c, cur)) {
+      if (!comp_class_is_module(c, &c->classes[cur])) sg_core = c->classes[cur].name;
+      break;
+    }
     int sup = lr_super(c, cur);
-    if (sup == LR_MAIN) break;
+    if (sup == LR_MAIN) {
+      if (!comp_class_is_module(c, &c->classes[cur])) {
+        const char *bsup = lr_builtin_super(c, cur);
+        sg_core = bsup ? bsup : "Object";
+      }
+      break;
+    }
     cur = sup;
+  }
+  /* Walk singleton classes of reopened core superclasses in `sg_core`'s chain
+     (e.g. `class Object; def self.method_defined?; ...; end; end` reached by
+     `String.method_defined?(:size)`). */
+  if (sg_core && !is_builtin_module_name(sg_core)) {
+    const char *anc = core_class_ancestors(sg_core);
+    size_t alen = 0;
+    for (const char *ap = anc && *anc ? anc : NULL, *nx; ap; ap = nx) {
+      nx = core_ancestor_step(ap, &alen);
+      if (alen == 0 || alen >= 128) return 0;
+      char an[128];
+      memcpy(an, ap, alen);
+      an[alen] = '\0';
+      if (is_builtin_module_name(an)) continue;
+      int slot = builtin_core_class_slot(an);
+      int aci = slot >= 0 ? comp_core_class(c, slot) : -1;
+      if (aci < 0 && slot == CORE_CLASS) aci = comp_core_class(c, CORE_CLASS_REOPEN);
+      if (aci < 0) continue;
+      int unsure = 0;
+      if (lr_search_one(c, aci, 1, pn, -1, p, 0, 0, NULL, 0, &unsure, LR_MIXIN_STOPS) != ELAB_NO || unsure) return 0;
+      unsure = 0;
+      if (lr_search_one(c, aci, 1, pn, -1, p, 0, 1, NULL, 0, &unsure, LR_MIXIN_STOPS) != ELAB_NO || unsure) return 0;
+    }
   }
   int tail[LR_TAIL_N];
   int tcls = cls >= 0 ? cls : LR_UNKNOWN_CLASS;
@@ -23327,6 +23363,27 @@ static int lr_md_core_step(Compiler *c, int cur, const char *bname, const char *
     if (bv > 0) return *vis_over >= 0 ? lr_md_vis_match(*vis_over, mask) : lr_md_core_match(bv, mask);
   }
   return lr_md_step(c, cur, m, mask, p, depth, extra, vis_over);
+}
+/* Is the load record's registration walk currently running? */
+int elab_in_walk(const Compiler *c) {
+  return c && c->lrec && c->lrec->walk != NULL;
+}
+/* Unconditional explicit visibility word (`public :puts`, `private :foo`, etc.)
+   recorded on `cls` or its program superclasses for instance method `name`,
+   ignoring `def` entries themselves. Returns SP_VIS_* or -1 for none. */
+int elab_explicit_vis_for_builtin(Compiler *c, int cls, const char *name) {
+  LoadRecord *r = c && c->lrec && c->lrec->recorded ? c->lrec : NULL;
+  if (!r || cls < 0 || !name) return -1;
+  for (int k = cls, d = 0; k >= 0 && d < 64; k = c->classes[k].parent, d++) {
+    const LrHist *h = lr_hist(r, k, 0, name, 0);
+    for (int i = h ? h->n - 1 : -1; i >= 0; i--) {
+      const LrDef *v = &h->v[i];
+      if (v->kind != LR_VIS) continue;
+      if (lr_word_gated(c, v)) return -1;
+      return v->vis;
+    }
+  }
+  return -1;
 }
 /* Own-table-only query (`inherit == false`), matching CRuby: excludes included/
    prepended modules and superclasses, while honoring own ZSUPER visibility
@@ -23620,9 +23677,10 @@ int elab_fold_md_guard(Compiler *c, int id, int list, int j, int cls) {
     tcls = lr_md_const_class(c, id, md.recv, p, &tcore, 0);
     if (tcls < 0 && tcore < 0) return -1;
   }
-  if (!lr_sg_pred_untouched(c, tcls >= 0 ? tcls : -1, md.pred, p)) return -1;
+  const BuiltinClass *tbc = tcls < 0 && tcore >= 0 ? builtin_class_at(tcore) : NULL;
+  if (!lr_sg_pred_untouched(c, tcls >= 0 ? tcls : -1, tbc ? tbc->name : NULL, md.pred, p)) return -1;
   if (md.has_bang && !lr_bang_untouched(c, p)) return -1;
-  if (md_has_pending_body_mutator(c, md.method, md.pred)) return -1;
+  if (md_has_pending_body_mutator(c, md.method, md.pred, p)) return -1;
   int ans = -1;
   if (tcls >= 0) {
     if (c->classes[tcls].core_slot >= 0 && c->classes[tcls].enclosing_class < 0 &&

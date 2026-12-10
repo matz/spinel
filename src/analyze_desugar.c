@@ -9336,7 +9336,7 @@ static int engine_absent(Compiler *c, int e, int in) {
        because Struct/Data synthesize member accessors after the scope walk. */
     if (nt_is_cond_kind(nt_kind(nt, in)) && nt_int(nt, in, "defer_md_guard", 0))
       return -1;
-    if (m && (md_pred_defined_in_ast(nt, en) || md_has_pending_body_mutator(c, m, en)))
+    if (m && (md_pred_defined_in_ast(nt, en) || md_has_pending_body_mutator(c, m, en, (LoadPoint){ -1, -1 })))
       return -1;
     {
       MdGuardInfo md;
@@ -45567,20 +45567,30 @@ static int dum_replay_own(Compiler *c, const char *target, const char *m,
               }
             }
             if (match != 0) {
-              if (elab_point_of(c, n).region < 0 || tgt == 2 || match < 0 || !placed) {
-                dc.region_uncertain = 1;
-              } else {
+              if (placed && elab_point_of(c, n).region >= 0) {
+                /* A mutator strictly after `before`, or inside `before`'s own body
+                   (when `before` is not in a loop), cannot run before `before`'s
+                   predicate is evaluated. */
+                int in_loop = 0;
+                for (int a = par ? par[before] : -1; a >= 0; a = par[a]) {
+                  NodeKind ak = nt_kind(nt, a);
+                  if (nt_is_loop_kind(ak) || ak == NK_BlockNode || ak == NK_DefNode || ak == NK_LambdaNode) {
+                    in_loop = 1; break;
+                  }
+                }
+                if (!in_loop && nt_subtree_contains(nt, before, n)) continue;
                 int ord = dum_order(c, uniq_load, nfiles, n, before);
-                if (ord == PROG_BEFORE) {
+                if (ord == PROG_AFTER) continue;
+                if (tgt != 2 && match > 0 && ord == PROG_BEFORE) {
                   int rmay = dum_node_may(c, nt, par, gdec, n0, n);
                   int kind = ev_vis ? DUM_VIS : (sp_streq(cn, "undef_method") ? DUM_UNDEF : DUM_REMOVE);
                   dc.unknown_order = 0;
                   dc.same_body = 0;
                   dum_push_ev(&dc, n, ev_vis, kind, rmay);
-                } else if (ord != PROG_AFTER) {
-                  dc.region_uncertain = 1;
+                  continue;
                 }
               }
+              dc.region_uncertain = 1;
             }
           }
         }
@@ -45831,10 +45841,11 @@ int desugar_def_unless_method_defined(Compiler *c) {
         if (!parse_md_guard(nt, st, &md) || body < 0 || body >= n0) continue;
         const char *cn = dum_guard_builtin_target(c, nt, par, cls, &md);
         if (!cn) { dum_mark_defer_chain(nt, st); continue; }
-        if (elab_point_of(c, st).region < 0 ||
+        LoadPoint sp = elab_point_of(c, st);
+        if (sp.region < 0 ||
             md_pred_defined_in_ast(nt, md.pred) ||
             (md.has_bang && md_pred_defined_in_ast(nt, "!")) ||
-            md_has_pending_body_mutator(c, md.method, md.pred)) {
+            md_has_pending_body_mutator(c, md.method, md.pred, sp)) {
           /* Guard inside a deferred body, or predicate/target mutated dynamically:
              defer to elab_fold_md_guard / runtime cells. */
           dum_mark_defer_chain(nt, st);

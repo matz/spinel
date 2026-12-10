@@ -941,7 +941,9 @@ typedef struct {
   int else_clause;    /* ElseNode or elsif IfNode (-1 if none) */
 } MdGuardInfo;
 int parse_md_guard(const NodeTable *nt, int st, MdGuardInfo *out);
-int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred);
+int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred, LoadPoint before_p);
+int elab_in_walk(const Compiler *c);
+int elab_explicit_vis_for_builtin(Compiler *c, int cls, const char *name);
 int md_pred_defined_in_ast(const NodeTable *nt, const char *pred);
 int desugar_def_unless_method_defined(Compiler *c);
 int desugar_builtins(Compiler *c);

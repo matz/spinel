@@ -244,6 +244,25 @@ class String
   end
 end
 
+# Subclass remove_method clears own def but inherited lookup still sees Base
+class RmBase
+  def rm_m; :base; end
+end
+class RmChild < RmBase
+  def rm_m; :child; end
+  remove_method :rm_m
+  if method_defined?(:rm_m)
+    RM_INH = :sees_base
+  else
+    RM_INH = :missed_base
+  end
+  if method_defined?(:rm_m, false)
+    RM_OWN = :still_own
+  else
+    RM_OWN = :removed_own
+  end
+end
+
 s = VisSub.new
 p s.chk_pub_after_priv
 p s.chk_prot_inh
@@ -277,3 +296,4 @@ p ModBeforeDef::BEFORE_DEF
 p CLASS_EVAL_PICK
 p Array::ARR_SIZE_PUB
 p String::STR_RM_OWN
+p [RmChild::RM_INH, RmChild::RM_OWN]

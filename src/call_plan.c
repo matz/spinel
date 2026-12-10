@@ -20667,9 +20667,11 @@ static int ver_else_finds(Compiler *c, int els, int cls, int sg, const char *nam
         const char *root = comp_class_is_module(c, &c->classes[cls]) ? "Module" : "Class";
         bv = core_method_vis(root, name, 1, NULL);
       } else {
-        const char *root = cu_class_root(c, cls);
-        if (!root) root = refl_builtin_root(c, cls);
-        if (root && *root) bv = core_method_vis(root, name, 1, NULL);
+        /* Honor explicit visibility edits (e.g. `public :puts`) ahead of the
+           core builtin's default visibility, without reading conditional defs. */
+        int ev = !elab_method_body_word(c, name, 0) ? elab_explicit_vis_for_builtin(c, cls, name) : -1;
+        if (ev >= 0) { vis = ev; break; }
+        bv = refl_builtin_vis(c, cls, name, 1, 0, NULL);
         if (bv <= 0 && ver_kernel_row_behind(c, cls, name))
           bv = core_method_vis("Kernel", name, 0, NULL);
       }
@@ -20714,10 +20716,12 @@ static int ver_refuse_builtin_finds(Compiler *c, const VerNamed *w, int last) {
     mtab_leave(c);
     if (rd) return -1;
   }
+  if (elab_method_body_word(c, w->name, 0)) return -1;
   int bv = refl_builtin_vis(c, w->cls, w->name, 1, 0, NULL);
-  if (bv <= 0 || elab_method_vis_varies(c, w->name)) return -1;
-  if (par >= 0 && refl_builtin_vis(c, par, w->name, 1, 1, NULL) != bv) return -1;
-  int vis = core_vis_of_bit(bv);
+  if (bv < 0) return -1;
+  if (bv == 0) return VER_FINDS_NONE;
+  int ev = elab_explicit_vis_for_builtin(c, w->cls, w->name);
+  int vis = ev >= 0 ? ev : core_vis_of_bit(bv);
   if (vis < 0) return -1;
   return vis == SP_VIS_PUBLIC ? VER_FINDS_PUBLIC : vis == SP_VIS_PROTECTED ? VER_FINDS_PROTECTED : VER_FINDS_PRIVATE;
 }

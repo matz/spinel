@@ -3599,9 +3599,11 @@ int const_get_value_guard(Compiler *c, int recv, int rk, const char *cgn, const 
 }
 /* const_get_resolve for the call id: R's mixins come before its superclass
    only where the record proves each ran before the call (no
-   ELAB_GAIN_INHERITED left unsettled). Else, where the two walks part, the
-   superclass walk's answer is kept: an include written after the call has
-   not run when it does. */
+   ELAB_GAIN_INHERITED left unsettled, or, where the ancestry as a whole is
+   not known because code the record cannot follow runs on R, every mixin
+   it holds placed before the call: elab_class_mixins_before). Else, where
+   the two walks part, the superclass walk's answer is kept: an include
+   written after the call has not run when it does. */
 const char *const_get_resolve_at(Compiler *c, int id, int rk, const char *cgn, int *cls) {
   const char *k = const_get_resolve(c, rk, cgn, cls);
   if (id < 0 || rk < 0 || rk >= c->nclasses || !cgn || strstr(cgn, "::")) return k;
@@ -3611,6 +3613,7 @@ const char *const_get_resolve_at(Compiler *c, int id, int rk, const char *cgn, i
   g_cgr_superclass_only = 0;
   if (ocls == *cls && (ok == k || (ok && k && sp_streq(ok, k)))) return k;
   if (!(elab_class_unsettled(c, rk, ELAB_GAIN_INHERITED, id, 0) & ELAB_GAIN_INHERITED)) return k;
+  if (elab_class_mixins_before(c, rk, id)) return k;
   *cls = ocls;
   return ok;
 }

@@ -15892,6 +15892,40 @@ unsigned elab_class_unsettled(Compiler *c, int cls, unsigned kinds, int id, int 
                                : lr_unsettled_of(c, cls, owners, n, kinds, id, w.from);
 }
 
+/* Did every mixin the record holds of cls -- its own, its superclasses'
+   and those modules' own -- run for sure before call id's window starts?
+   Asked where the ancestry as a whole is not known (lr_ancestry_owners:
+   code the record cannot follow may add to it, which does not take a
+   mixin it holds away or move it): what the record holds, it can still
+   order. 0 where the window, the superclass chain or a mixin's module
+   is not known. */
+int elab_class_mixins_before(Compiler *c, int cls, int id) {
+  LoadRecord *r = elab_fresh(c);
+  ElabWindow w;
+  if (g_require_unread || !r->recorded || cls < 0 || cls >= c->nclasses || elab_call_window(c, id, &w) != ELAB_YES) return 0;
+  int seen[64], n = 0, a = cls;
+  for (int d = 0; a >= LR_MAIN; a = lr_super(c, a), d++) {
+    if (d >= 64 || n >= 64) return 0;
+    seen[n++] = a;
+  }
+  int mod = comp_class_is_module(c, &c->classes[cls]);
+  if (mod && n == 1 && a == LR_UNKNOWN_CLASS) seen[n++] = LR_MAIN;
+  if (a != LR_UNKNOWN_CLASS || seen[n - 1] != LR_MAIN) return 0;
+  for (int i = 0; i < n; i++) {
+    const LrClass *kc = lr_class(r, seen[i]);
+    for (int j = 0; kc && j < kc->nmix; j++) {
+      if (!lr_settled(c, kc->mix[j].node, w.from)) return 0;
+      int m = lr_mixin_class(c, &kc->mix[j]), have = 0;
+      if (m < LR_MAIN) { if (!lr_builtin_mod_id(m)) return 0; continue; }
+      for (int k = 0; k < n && !have; k++) have = seen[k] == m;
+      if (have) continue;
+      if (n >= 64) return 0;
+      seen[n++] = m;
+    }
+  }
+  return 1;
+}
+
 typedef struct { int m, nh, any, *cp; } LrSpanAcc;
 /* history h's versions inside the window (p0, p1), when it is one of cls's ancestors' */
 static void lr_span_take(Compiler *c, const LrHist *h, int cls, int sg, LoadPoint p0, LoadPoint p1, int post, LrSpanAcc *s) {

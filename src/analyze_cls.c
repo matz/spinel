@@ -148,7 +148,8 @@ typedef struct CF {
   int rvis;                   /* (directed) every value the runtime may see: what it may hand a callback */
   int **lv_el; int *nlv;                /* per scope, per local index */
   int *ret_el, *yval_el, *self_el, **yarg_el;
-  int *def_mi;                          /* DefNode -> scope */
+  int *ret_n, **ret_pos;                /* per scope: the arity every return of it has, 0 if none, -1 if they differ (cf_ret_arity); the values at each position */
+  int *def_mi;                         /* DefNode -> scope */
   CFEntry *ent; int ent_cap, ent_n;     /* (key, name) slots */
   int *own, *desc, *fam;                /* per class: {k + its singleton classes}, its subtree, its family key */
   unsigned char *mod;                   /* per class: a module */
@@ -159,7 +160,7 @@ typedef struct CF {
   ANameHash dyn_names;                  /* ...as a set: each method asks its name of them, and a scan per ask grew as the names times the methods */
   int dyn_all, all_ivars, has_mm;
   unsigned char *ivr_cls;               /* per class: a computed ivar reflection on self in an instance method of it */
-  int *dsend, ndsend, cdsend;   /* (closed) the sends of a computed name, whose receivers' methods they reach (cf_dsend_wake) */
+  int *dsend, ndsend, cdsend;   /* (directed) the sends of a computed name, whose receivers' methods they reach (cf_dsend_wake) */
   int *dsend_pend, ndsend_pend, cdsend_pend;   /* the methods only such a send calls, not yet reached by one */
   int exc_set;                          /* every user exception class */
   int fiber_ch;                         /* what a Fiber.yield answers: a resume's arguments */
@@ -1867,10 +1868,44 @@ static void cf_target_write(CF *f, int t, int val) {
   if (pidx == CF_ALL) cf_call_any_at(f, t, nm, argv, argc, -1, __LINE__);
   else cf_call_known(f, t, pidx, r, nm, argv, argc, -1);
 }
+static int cf_in_exec_block(CF *f, int v);
+static int cf_ret_arity(CF *f, int mi);
 /* the local targets of a multiple assignment node mw (lefts, rights, a
    splat rest, a nested MultiTargetNode), bound from val (cf_masgn_targets);
-   depth bounds the nesting */
-static void cf_masgn_targets(CF *f, int mw, int val, int depth) {
+   depth bounds the nesting. With pv (cf_masgn_positions: only lefts, one per
+   value of an Array of known arity), left i takes pv[i] itself. */
+/* is v, through parentheses, an assignment through a writer (`K.x = v`,
+   `r[i] = v`), whose value is its argument? */
+static int cf_attr_write_value(CF *f, int v) {
+  const NodeTable *nt = f->nt;
+  /* (a value that is no node, an element a nested target is bound from, is
+     asked through its parent: cf_masgn_targets) */
+  if (v >= f->nnodes) return 0;
+  for (int d = 0; v >= 0 && d < 16 && nt_kind(nt, v) == NK_ParenthesesNode; d++) v = cf_tail(f, nt_ref(nt, v, "body"));
+  return v >= 0 && v < f->nnodes && nt_kind(nt, v) == NK_CallNode && nt_attr_write(nt, v);
+}
+/* every ivar target under the multiple-assignment node mw, at any depth,
+   takes anything */
+static void cf_masgn_ivars_all(CF *f, int mw);
+static void cf_masgn_ivar_all(CF *f, int t) {
+  const NodeTable *nt = f->nt;
+  if (t < 0) return;
+  if (nt_kind(nt, t) == NK_InstanceVariableTargetNode) {
+    int els[64]; int n = cf_ivar_els(f, t, nt_str(nt, t, "name"), els, 64);
+    for (int j = 0; j < n; j++) cf_all(f, els[j]);
+  } else if (nt_kind(nt, t) == NK_MultiTargetNode) cf_masgn_ivars_all(f, t);
+}
+static void cf_masgn_ivars_all(CF *f, int mw) {
+  const NodeTable *nt = f->nt;
+  static const char *const parts[] = { "lefts", "rights" };
+  for (int a = 0; a < 2; a++) {
+    int n = 0; const int *xs = nt_arr(nt, mw, parts[a], &n);
+    for (int i = 0; i < n; i++) cf_masgn_ivar_all(f, xs[i]);
+  }
+  int r = nt_ref(nt, mw, "rest");
+  if (r >= 0 && nt_kind(nt, r) == NK_SplatNode) cf_masgn_ivar_all(f, nt_ref(nt, r, "expression"));
+}
+static void cf_masgn_targets(CF *f, int mw, int val, int depth, const int *pv) {
   const NodeTable *nt = f->nt;
   static const char *const parts[] = { "lefts", "rights" };
   for (int a = 0; a < 2; a++) {
@@ -1878,6 +1913,17 @@ static void cf_masgn_targets(CF *f, int mw, int val, int depth) {
     for (int i = 0; i < ln; i++) {
       int t = ps[i];
       NodeKind k = nt_kind(nt, t);
+      if (pv) {
+        int src = pv[i];
+        if (k == NK_LocalVariableTargetNode) { int lq = cf_lv(f, t, nt_str(nt, t, "name")); if (lq >= 0) cf_flow(f, src, lq); }
+        else if (k == NK_InstanceVariableTargetNode) {
+          int els[64]; int n = cf_ivar_els(f, t, nt_str(nt, t, "name"), els, 64);
+          for (int j = 0; j < n; j++) if (cf_in_exec_block(f, t)) cf_all(f, els[j]); else cf_flow(f, src, els[j]);
+        }
+        else if (k == NK_CallTargetNode || k == NK_IndexTargetNode) { cf_target_any(f, t); cf_target_write(f, t, src); }
+        else if (k == NK_MultiTargetNode) cf_masgn_targets(f, t, src, depth + 1, NULL);
+        continue;
+      }
       if (k == NK_LocalVariableTargetNode) {
         int lq = cf_lv(f, t, nt_str(nt, t, "name"));
         if (lq < 0) continue;
@@ -1887,21 +1933,80 @@ static void cf_masgn_targets(CF *f, int mw, int val, int depth) {
         CFByName *b = cf_byname(f, "to_ary");
         for (int j = 0; j < b->n; j++) if (!cf_prelude_scope(f, b->mi[j])) cf_load(f, f->ret_el[b->mi[j]], lq);
       }
+      else if (k == NK_InstanceVariableTargetNode) {
+        /* the ivar's slots take what a local in its place would; not while
+           to_ary has versions (a redefinition, a removal, ...), whose
+           earlier bodies the by-name list does not hold, nor while a
+           method_missing may answer to_ary, nor from an assignment
+           `K.x = v`, whose call takes the writer's returns, not v. A local
+           target misses these (the same before) */
+        int els[64]; int n = cf_ivar_els(f, t, nt_str(nt, t, "name"), els, 64);
+        CFByName *b = cf_byname(f, "to_ary");
+        if (val < 0 || cf_in_exec_block(f, t) || b->versioned || f->has_mm || cf_attr_write_value(f, val)) { for (int j = 0; j < n; j++) cf_all(f, els[j]); continue; }
+        int e = cf_entry(f, -(t + 2), "#iv");
+        cf_flow(f, val, e);
+        cf_load(f, val, e);
+        for (int j = 0; j < b->n; j++) if (!cf_prelude_scope(f, b->mi[j])) cf_load(f, f->ret_el[b->mi[j]], e);
+        for (int j = 0; j < n; j++) cf_flow(f, e, els[j]);
+      }
       else if (k == NK_CallTargetNode || k == NK_IndexTargetNode) { cf_target_any(f, t); cf_target_write(f, t, val); }
       else if (k == NK_MultiTargetNode && depth < 8) {
         /* an element of the value, destructured again */
         int e = -1;
         if (val >= 0) { e = cf_entry(f, -(t + 2), "#mt"); cf_flow(f, val, e); cf_load(f, val, e); }
-        cf_masgn_targets(f, t, e, depth + 1);
+        cf_masgn_targets(f, t, e, depth + 1, NULL);
+        /* (an assignment's value is not what its call takes: the ivars
+           under it take anything, as an ivar target of it does above) */
+        if (cf_attr_write_value(f, val)) cf_masgn_ivars_all(f, t);
       }
+      /* (past the bound, the ivars under it take anything, as cf_node
+         leaves them to this walk: cf_masgn_target) */
+      else if (k == NK_MultiTargetNode) cf_masgn_ivars_all(f, t);
     }
   }
   int r = nt_ref(nt, mw, "rest");
   if (r >= 0 && nt_kind(nt, r) == NK_SplatNode) {
     int e = nt_ref(nt, r, "expression");
     if (e >= 0 && nt_kind(nt, e) == NK_LocalVariableTargetNode) cf_all(f, cf_lv(f, e, nt_str(nt, e, "name")));
+    else if (e >= 0 && nt_kind(nt, e) == NK_InstanceVariableTargetNode) {
+      int els[64]; int n = cf_ivar_els(f, e, nt_str(nt, e, "name"), els, 64);
+      for (int j = 0; j < n; j++) cf_all(f, els[j]);
+    }
     else if (e >= 0 && (nt_kind(nt, e) == NK_CallTargetNode || nt_kind(nt, e) == NK_IndexTargetNode)) { cf_target_any(f, e); cf_target_write(f, e, -1); }
   }
+}
+/* `a, @b = K.m(...)`, where K names a class of the program's and the call
+   reaches its class method m, every return of which is `return x, y` of
+   the arity of the lefts (cf_ret_arity), with no splat and nothing to the
+   right of one: each target takes its own position's values, not every
+   value m hands back. NULL otherwise. */
+static const int *cf_masgn_positions(CF *f, int mw, int val) {
+  const NodeTable *nt = f->nt;
+  Compiler *c = f->c;
+  /* (an assignment's value is its argument, whatever the writer returns;
+     a block's break hands the call another value) */
+  if (val < 0 || nt_kind(nt, val) != NK_CallNode || nt_attr_write(nt, val) || nt_ref(nt, val, "block") >= 0) return NULL;
+  int ln = 0, rn = 0;
+  nt_arr(nt, mw, "lefts", &ln);
+  nt_arr(nt, mw, "rights", &rn);
+  if (ln < 2 || rn > 0 || nt_ref(nt, mw, "rest") >= 0) return NULL;
+  int r = nt_ref(nt, val, "receiver");
+  const char *nm = nt_str(nt, val, "name");
+  if (r < 0 || !nm || (nt_kind(nt, r) != NK_ConstantReadNode && nt_kind(nt, r) != NK_ConstantPathNode)) return NULL;
+  if (cf_opaque_name(nm)) return NULL;
+  int kc = const_node_class_index(c, r);
+  if (kc < 0) return NULL;
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, val, kc, nm, CT_CMETHOD, &ml);
+  /* (the method the call runs, as the record proves it: a computed send
+     that may also call it, or the runtime calling a protocol method, hands
+     it other arguments, which reach its returns as any argument does; a
+     host's method answers what its C returns) */
+  Scope *s = &c->scopes[mi];
+  if (mi <= 0 || ml.kind != ML_METHOD || f->dead[mi] || s->is_ext_entry || s->is_ext_method ||
+      (c->n_cext_extensions && s->def_node >= 0 && nt_int(nt, s->def_node, "cext_stub", 0)) ||
+      cf_ret_arity(f, mi) != ln) return NULL;
+  return f->ret_pos[mi];
 }
 /* is target node v a local a multiple assignment binds (cf_masgn_targets)? */
 static int cf_masgn_target(CF *f, int v) {
@@ -1999,6 +2104,38 @@ static int cf_owner_block(CF *f, int v, int loop_stop) {
     if (nt_is_class_mod_def_kind(k)) return -1;
   }
   return -1;
+}
+/* The arity n every value of method mi has, when each is a `return a, b,
+   ...` of the same n (n >= 2) values, none a splat, and the body's tail is
+   one of them: the method answers an n-element Array, and a multiple
+   assignment from it takes the value at position i from f->ret_pos[mi][i]
+   alone. 0 or -1 otherwise. */
+static int cf_ret_arity(CF *f, int mi) {
+  const NodeTable *nt = f->nt;
+  Compiler *c = f->c;
+  if (!f->ret_n) {
+    f->ret_n = sp_xcalloc((size_t)c->nscopes + 1, sizeof *f->ret_n);
+    f->ret_pos = sp_xcalloc((size_t)c->nscopes + 1, sizeof *f->ret_pos);
+    for (int v = 0; v < nt->count; v++) {
+      if (nt_kind(nt, v) != NK_ReturnNode) continue;
+      int lam = -1, m = cf_owner_def(f, v, 1, &lam);
+      if (m <= 0 || lam >= 0 || f->ret_n[m] < 0) continue;
+      int a = nt_ref(nt, v, "arguments"), an = 0;
+      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+      int n = an >= 2 && !nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK) ? an : -1;
+      f->ret_n[m] = f->ret_n[m] == 0 || f->ret_n[m] == n ? n : -1;
+    }
+    for (int m = 1; m < c->nscopes; m++) {
+      Scope *s = &c->scopes[m];
+      int t = s->def_node >= 0 && s->body >= 0 ? cf_tail(f, s->body) : -1;
+      if (f->ret_n[m] > 0 && (t < 0 || nt_kind(nt, t) != NK_ReturnNode)) f->ret_n[m] = -1;
+      if (f->ret_n[m] > 0) {
+        f->ret_pos[m] = sp_xmalloc(sizeof(int) * (size_t)f->ret_n[m]);
+        for (int i = 0; i < f->ret_n[m]; i++) f->ret_pos[m][i] = cf_new_el(f);
+      }
+    }
+  }
+  return mi > 0 && mi < c->nscopes ? f->ret_n[mi] : -1;
 }
 
 static int cf_in_exec_block(CF *f, int v);
@@ -4425,9 +4562,17 @@ static int cf_dsend_wake(CF *f) {
   int *rs = sp_xmalloc(sizeof(int) * ((size_t)f->ndsend + 1));
   for (int i = 0; i < f->ndsend; i++) {
     int v = f->dsend[i], r = nt_ref(f->nt, v, "receiver");
-    /* (a class method's self is its Class object, which no self element holds) */
+    /* (a class method's self is its Class object, which no self element
+       holds; a block's self is its scope's unless the block may run under
+       another self, as for any bare call in a block: cf_collect_exec; then
+       the runner's receiver, when the walk knows it and the runner is no
+       program method that may call the block on another self:
+       cf_exec_self_recv_ex) */
     int si = cf_scope_of(f, v);
-    int re = r >= 0 ? r : c->scopes[si].is_cmethod || cf_owner_block(f, v, 0) >= 0 ? -1 : cf_self_recv(f, v, si, nt_str(f->nt, v, "name"));
+    int other_self = cf_owner_block(f, v, 0) >= 0 && cf_in_exec_block(f, v);
+    int own_exec = 0, er = r < 0 && other_self ? cf_exec_self_recv_ex(f, v, &own_exec) : -1;
+    int re = r >= 0 ? r : other_self ? (own_exec ? -1 : er) :
+             c->scopes[si].is_cmethod ? -1 : cf_self_recv(f, v, si, nt_str(f->nt, v, "name"));
     rs[i] = re >= 0 ? cf_set_of(f, re) : CF_ALL;
     if (rs[i] == CF_ALL) all = 1;
   }
@@ -5550,6 +5695,7 @@ static void cf_node(CF *f, int v) {
   case NK_InstanceVariableTargetNode: {
     int p = f->par ? f->par[v] : -1;
     if (p >= 0 && nt_kind(nt, p) == NK_RescueNode) return;
+    if (cf_masgn_target(f, v)) return;               /* bound by its multiple assignment */
     int els[64]; int n = cf_ivar_els(f, v, nt_str(nt, v, "name"), els, 64);
     for (int i = 0; i < n; i++) cf_all(f, els[i]);
     return;
@@ -5672,7 +5818,7 @@ static void cf_node(CF *f, int v) {
        what a to_ary of the program's answers; the rest takes an Array */
     int val = nt_ref(nt, v, "value");
     cf_flow(f, val, v);
-    cf_masgn_targets(f, v, val, 0);
+    cf_masgn_targets(f, v, val, 0, cf_masgn_positions(f, v, val));
     return;
   }
   case NK_MultiTargetNode: return;
@@ -5701,6 +5847,9 @@ static void cf_node(CF *f, int v) {
     int to = lam >= 0 ? lam : mi >= 0 ? f->ret_el[mi] : -1;
     if (to < 0) return;
     for (int i = 0; i < an; i++) cf_flow(f, nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : av[i], to);
+    /* (and each value at its position, for a method every return of which has its arity) */
+    if (lam < 0 && cf_ret_arity(f, mi) == an)
+      for (int i = 0; i < an; i++) cf_flow(f, av[i], f->ret_pos[mi][i]);
     return;
   }
   case NK_NextNode: case NK_BreakNode: {
@@ -6002,9 +6151,9 @@ static void cf_collect_dyn(CF *f) {
       any = 1;
     }
     if (!any && !sp_streq(cn, "respond_to?") && !sp_streq(cn, "method_defined?")) {
-      /* (closed) a send, or a Method it makes, reaches the methods its
+      /* (directed) a send, or a Method it makes, reaches the methods its
          receiver's classes have: one with no receiver, its self's */
-      if ((is_send || sp_streq(cn, "method") || sp_streq(cn, "public_method")) && CF_CLOSED(f)) cf_push_int(&f->dsend, &f->ndsend, &f->cdsend, id);
+      if ((is_send || sp_streq(cn, "method") || sp_streq(cn, "public_method")) && f->directed) cf_push_int(&f->dsend, &f->ndsend, &f->cdsend, id);
       else f->dyn_all = 1;
     }
   }
@@ -7064,6 +7213,8 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
   free(f.sw); free(f.swi);
   for (int mi = 0; mi < c->nscopes; mi++) { free(f.lv_el[mi]); free(f.yarg_el[mi]); free(f.pm[mi].kw); free(f.pm[mi].el); }
   free(f.pm);
+  if (f.ret_pos) for (int mi = 0; mi <= c->nscopes; mi++) free(f.ret_pos[mi]);
+  free(f.ret_n); free(f.ret_pos);
   free(f.lv_el); free(f.nlv); free(f.ret_el); free(f.yval_el); free(f.yarg_el); free(f.has_super); free(f.protocol); free(f.dead); free(f.byname); free(f.proto_pend); free(f.dsend); free(f.dsend_pend); free(f.bn_names);
   for (int q = 0; q < CF_PRN; q++) if (f.pr_built) { free(f.pr_mi[q]); free(f.pr_disp[q]); }
   sp_strint_free_owned(&f.okey);

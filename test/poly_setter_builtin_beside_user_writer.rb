@@ -51,3 +51,8 @@ def set_tag(x)
   x
 end
 p set_tag({ a: 1 })[:zz].s, set_tag(Opt.new).default.s
+# a Hash with a default proc: the setter replaces it, so a miss answers the value
+hp = Hash.new { |hh, k| "proc #{k}" }
+hp[:a] = 1
+set(hp, :none)
+p hp[:zz], hp.default_proc

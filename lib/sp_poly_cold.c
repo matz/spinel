@@ -2580,7 +2580,8 @@ sp_RbVal sp_poly_hash_slice(sp_RbVal v, int n, sp_RbVal *keys)
 }
 
 /* (the typed hash may be an old object: a default that holds a reference is stored behind the
-   barrier, as each entry is by its _set; a result left empty stores the default alone) */
+   barrier, as each entry is by its _set; a result left empty stores the default alone. The
+   barrier follows the conversion of a String default, which allocates) */
 void sp_poly_hash_writeback_ex(sp_RbVal orig, sp_PolyPolyHash *work, int with_default)
 {
   if (orig.tag != SP_TAG_OBJ || !work || !orig.v.p) return;
@@ -2634,7 +2635,7 @@ void sp_poly_hash_writeback_ex(sp_RbVal orig, sp_PolyPolyHash *work, int with_de
     case SP_BUILTIN_STR_STR_HASH: {
       sp_StrStrHash *h = (sp_StrStrHash *)orig.v.p;
       sp_StrStrHash_clear(h);
-      if (with_default) { sp_gc_wb((void *)h); h->default_v = sp_String_new_shared(sp_poly_to_s_or_nil(work->default_v)); }
+      if (with_default) { sp_String *d = sp_String_new_shared(sp_poly_to_s_or_nil(work->default_v)); sp_gc_wb((void *)h); h->default_v = d; }
       for (sp_int i = 0; i < work->len; i++) {
         sp_int j = work->order[i];
         sp_StrStrHash_set_e(h, sp_poly_to_s(work->keys[j]), sp_String_new_shared(sp_poly_to_s_or_nil(work->vals[j])));
@@ -2644,7 +2645,7 @@ void sp_poly_hash_writeback_ex(sp_RbVal orig, sp_PolyPolyHash *work, int with_de
     case SP_BUILTIN_INT_STR_HASH: {
       sp_IntStrHash *h = (sp_IntStrHash *)orig.v.p;
       sp_IntStrHash_clear(h);
-      if (with_default) { sp_gc_wb((void *)h); h->default_v = sp_String_new_shared(sp_poly_to_s_or_nil(work->default_v)); }
+      if (with_default) { sp_String *d = sp_String_new_shared(sp_poly_to_s_or_nil(work->default_v)); sp_gc_wb((void *)h); h->default_v = d; }
       for (sp_int i = 0; i < work->len; i++) {
         sp_int j = work->order[i];
         sp_IntStrHash_set_e(h, sp_poly_to_i(work->keys[j]), sp_String_new_shared(sp_poly_to_s_or_nil(work->vals[j])));
@@ -2664,7 +2665,11 @@ void sp_poly_hash_writeback_ex(sp_RbVal orig, sp_PolyPolyHash *work, int with_de
     case SP_BUILTIN_STR_POLY_HASH: {
       sp_StrPolyHash *h = (sp_StrPolyHash *)orig.v.p;
       sp_StrPolyHash_clear(h);
-      if (with_default) { sp_gc_wb((void *)h); h->default_v = work->default_v; }
+      if (with_default) {
+        /* (the setter took the proc off the copy: a bridge is the original's own, left as it is) */
+        if (!work->dproc) { h->dproc = NULL; h->dproc_self = NULL; }
+        sp_gc_wb((void *)h); h->default_v = work->default_v;
+      }
       for (sp_int i = 0; i < work->len; i++) {
         sp_int j = work->order[i];
         sp_StrPolyHash_set(h, sp_poly_to_s(work->keys[j]), work->vals[j]);
@@ -2674,7 +2679,11 @@ void sp_poly_hash_writeback_ex(sp_RbVal orig, sp_PolyPolyHash *work, int with_de
     case SP_BUILTIN_SYM_POLY_HASH: {
       sp_SymPolyHash *h = (sp_SymPolyHash *)orig.v.p;
       sp_SymPolyHash_clear(h);
-      if (with_default) { sp_gc_wb((void *)h); h->default_v = work->default_v; }
+      if (with_default) {
+        /* (the setter took the proc off the copy: a bridge is the original's own, left as it is) */
+        if (!work->dproc) { h->dproc = NULL; h->dproc_self = NULL; }
+        sp_gc_wb((void *)h); h->default_v = work->default_v;
+      }
       for (sp_int i = 0; i < work->len; i++) {
         sp_int j = work->order[i];
         sp_SymPolyHash_set(h, (sp_sym)work->keys[j].v.i, work->vals[j]);

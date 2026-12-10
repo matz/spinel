@@ -11,3 +11,5 @@ undefined method 'default=' for an instance of Integer
 [1, 2]
 "lit"
 "lit"
+:none
+nil

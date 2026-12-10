@@ -4995,17 +4995,37 @@ static int ver_ctor_note_wanted(Compiler *c, int id, int ci, const char *name, i
    (emit_ctor_yield_inline), run it; a raise has no block to give and takes
    the window's answer instead */
 static int ver_entry_spliced_only(Compiler *c, int id, int es) {
-  if (id < 0 || !c->scopes[es].yields) return 0;
+  if (!c->scopes[es].yields) return 0;
+  if (id < 0) return 1;
   return nt_kind(c->nt, id) != NK_CallNode || !is_new_name(nt_str(c->nt, id, "name"));
 }
 /* (the window's part: may construction id of class ci run where no initialize of the program's is made yet) */
 static int new_init_meets_none(Compiler *c, int id, int ci) {
   const LrDef *ds[VER_MAX_ARMS];
-  int framed = elab_plan_enter(c, id), at = elab_call_method(c, id, ci, "initialize", 0, 0), none = at == ELAB_NO;
-  if (at == ELAB_UNKNOWN) {
-    int n = elab_call_span(c, id, ci, "initialize", 0, ct_after_point(c, id), NULL, ds, VER_MAX_ARMS);
-    none = n == ELAB_SPAN_ANY;
-    for (int k = 0; k < n && k < VER_MAX_ARMS; k++) none |= !ds[k];
+  int framed = elab_plan_enter(c, id), none = 0;
+  int live = elab_class_live_at(c, ci, 1, elab_point_of(c, id));
+  ElabWindow w;
+  if (live && elab_call_window(c, id, &w) == ELAB_YES && !w.never) {
+    if (ct_after_point(c, id)) elab_window_open(c, &w);
+    live = w.from.region != w.to.region || elab_class_live_at(c, ci, 1, (LoadPoint){ w.to.region, w.to.seq - 1, -1 });
+  }
+  if (live) {
+    int at = elab_call_method(c, id, ci, "initialize", 0, 0);
+    none = at == ELAB_NO;
+    if (at == ELAB_UNKNOWN) {
+      int n = elab_call_span(c, id, ci, "initialize", 0, ct_after_point(c, id), NULL, ds, VER_MAX_ARMS);
+      none = n == ELAB_SPAN_ANY;
+      for (int k = 0; k < n && k < VER_MAX_ARMS; k++) none |= !ds[k];
+      if (!none && n == ELAB_SPAN_NO_WINDOW) {
+        ElabVersion vs[VER_MAX_ARMS];
+        int nv = elab_chain_versions(c, ci, 0, "initialize", vs, VER_MAX_ARMS), sure = 0, removed = 0;
+        for (int k = 0; k < nv; k++) {
+          if (vs[k].v->kind == LR_UNDEF || vs[k].v->kind == LR_REMOVE) removed = 1;
+          else if (!vs[k].v->body && !vs[k].v->may && !vs[k].v->unplaced && vs[k].v->early) sure = 1;
+        }
+        if (nv > 0 && (!sure || removed)) none = 1;
+      }
+    }
   }
   if (framed) elab_plan_leave(c);
   return none;
@@ -5117,31 +5137,33 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
      no version of the table's method, nv 0, as for a def a method body
      makes: it may be made before the site runs) */
   int vi = -1, unplaced = elab_in_unplaced_block(c, id), absent = !unplaced && nv != 0 && new_init_absent(c, id, ci, name);
+  int meets_none = !absent && nv >= 1 && is_initialize_name(name) && new_init_meets_none(c, id, ci);
   if (absent) {
     *m = (MethodLookup){ .kind = ML_NONE, .def_class = -1 };
     hook_none_held(c, ci, name, m);
   }
-  else if (nv == 1) vi = tm;
+  else if (nv == 1 && !body && !meets_none) vi = tm;
   else if (unplaced) *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_UNPLACED, .def_class = dc };
   else vi = ct_implied_at(c, id, ci, name, m);
   if (!absent && (vi < 0 || m->kind != ML_METHOD)) {
     if (m->kind != ML_TABLE) *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_MANY, .def_class = dc };
     vi = tm;
-    if (g_method_table_check && nv != 1) mtab_table(c, id, ci, 0, name, m->why);
+    if (g_method_table_check && (nv != 1 || body || meets_none)) mtab_table(c, id, ci, 0, name, m->why);
     /* (a construction the entries' build did not ask, one a pass spells
        after it, as `E.exception` and `E.send(:new)` become `new`, whose
-       window spans versions asks the entry of its count, as such a call
-       does (call_target): one whose else arm answers for none where it may
-       run before any version, new_init_none_note); not for an arm of a
-       class the construction never builds, whose entry nothing reaches,
-       nor where the site meets fewer than two versions, where the build
-       asks none either (ver_ctor_note_wanted) */
-    const Scope *in = m->why == MLW_MANY && nv >= 2 && c->ver_built ? comp_scope_of(c, id) : NULL;
+       window spans versions, or meets a body/conditional initialize that may
+       be absent, asks the entry of its count, as such a call does
+       (call_target): one whose else arm answers for none where it may run
+       before any version, new_init_none_note); not for an arm of a class the
+       construction never builds, whose entry nothing reaches */
+    int need_entry = (m->why == MLW_MANY && nv >= 2 && ver_ctor_note_wanted(c, id, ci, name, tm)) ||
+                     ((m->why == MLW_MANY || m->why == MLW_UNPLACED) && nv >= 1 && (body || meets_none));
+    const Scope *in = need_entry && c->ver_built ? comp_scope_of(c, id) : NULL;
     if (in && comp_scope_may_run(c, (int)(in - c->scopes)) && is_initialize_name(name) && ver_ctor_count(c, id) != -2 &&
-        ver_ctor_may_build(c, id, ci) && ver_ctor_note_wanted(c, id, ci, name, tm)) {
+        ver_ctor_may_build(c, id, ci)) {
       int ar = ver_call_arity(c, id, ci, 0, name, tm);
       if (ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, name, ar, VF_NONE) < 0)
-        ver_absent_note(c, ci, 0, name, tm, ar, 0, !new_init_meets_none(c, id, ci), VF_NONE);
+        ver_absent_note(c, ci, 0, name, tm, ar, 0, !(meets_none || (unplaced && body)), VF_NONE);
     }
   }
   /* (the class that holds the method the answer is: the table's, or the version's own) */
@@ -21237,7 +21259,14 @@ static void ver_named_one(void *arg, int cls, int sg, const char *name) {
   else if (!held && !can) return;
   if (bad) refuse = "cond_def_override";
   nv = na;
-  if (held && (!na || is_initialize_name(name))) { ver_named_refuse_at(q, cls, sg, name); return; }
+  if (held && !na) { ver_named_refuse_at(q, cls, sg, name); return; }
+  if (held && is_initialize_name(name)) {
+    if (bad || sg || cls < 0 || mod) { ver_named_refuse_at(q, cls, sg, name); return; }
+    int last = -1, nc = elab_chain_versions(c, cls, 0, name, cv, VER_MAX_ARMS);
+    for (int j = 0; j < nc; j++) if (cv[j].hist == vs[na - 1].hist) last = j;
+    if (ver_init_else_kind(c, cls, to, na, last < nc - 1) == VK_KEEP) ver_named_refuse_at(q, cls, sg, name);
+    return;
+  }
   if (!mod) { ver_named_add(q, cls, sg, name, vs, to, nv, refuse, cls, held); return; }
   /* (a module's: asked of every includer first, armed only when no held includer fails) */
   int fail = 0, n0 = q->n, hn = elab_history_versions(c, cls, 0, name, cv, VER_MAX_ARMS), nk = 1, wide = 0, *ks;

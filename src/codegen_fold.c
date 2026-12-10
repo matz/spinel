@@ -14743,6 +14743,20 @@ else {
                    : !pm ? (k < pos_argc_d ? argv[k] : -1)
                    : from == ARG_NODE ? argv[L.arg[k]]
                    : from == ARG_KWH ? kwh_d : -1;
+      Buf dself_b = {0};
+      const char *dself = selfptr;
+      if (pm && pm->class_id >= 0 && pm->class_id != cid && !comp_ty_value_obj(c, ty_object(cid)) &&
+          !comp_class_is_module(c, &c->classes[pm->class_id]) &&
+          !repr_self_boxed(c, (int)(pm - c->scopes)) && !scope_takes_self_by_value(c, pm)) {
+        if (class_is_exc_reopen(c, pm->class_id)) {
+          buf_printf(&dself_b, "((sp_Exception *)%s)", selfptr);
+          dself = dself_b.p;
+        }
+        else if (!is_builtin_reopen(c->classes[pm->class_id].name) && c->classes[pm->class_id].c_name) {
+          buf_printf(&dself_b, "((sp_%s *)%s)", c->classes[pm->class_id].c_name, selfptr);
+          dself = dself_b.p;
+        }
+      }
       if (pm && pm->kwrest_idx >= 0 && k == pm->kwrest_idx) {
         /* `**kwrest` callee param: collect the call's unbound keywords --
            the caller's expressions, so with no parameter renames */
@@ -14765,7 +14779,7 @@ else {
            default a missing key falls back to reads the callee's self, as
            the defaults below do: `def m(k1: @d)` called `C.new.m(**h)` read
            the caller's @d, and at the top level named no self at all. */
-        CgSelfBind sv_sb = cg_self_bind(selfptr, arm_default_self_deref(c, cid, pm), pm->class_id);
+        CgSelfBind sv_sb = cg_self_bind(dself, arm_default_self_deref(c, cid, pm), pm->class_id);
         emit_ds_param_extract(c, pm, k, ds_tmp_d, ds_type_d, &ab);
         cg_self_unbind(sv_sb);
       }
@@ -14773,7 +14787,7 @@ else {
         /* from the gather or the splat spread in place; a default past its
            end reads the callee's self, as the defaults below do: `def m(a =
            @x, c)` read the caller's */
-        CgSelfBind sv_sb = cg_self_bind(selfptr, arm_default_self_deref(c, cid, pm), pm->class_id);
+        CgSelfBind sv_sb = cg_self_bind(dself, arm_default_self_deref(c, cid, pm), pm->class_id);
         if (from == ARG_GATHERED) emit_gathered_param(c, pm, k, splat_tmp_d, &ab);
         /* the dispatch binds each argument to a rooted temp of its own:
            an element's handle is held there, with no second root */
@@ -14786,7 +14800,7 @@ else {
            type receiver is a by-value struct, so its ivars dereference with `.`,
            not `->` (without this, `def m(r = @r)` emits `selfval->iv_r`). */
         CgSelfBind sv_sb = provided < 0
-          ? cg_self_bind(selfptr, arm_default_self_deref(c, cid, pm), pm ? pm->class_id : g_emitting_class_id)
+          ? cg_self_bind(dself, arm_default_self_deref(c, cid, pm), pm ? pm->class_id : g_emitting_class_id)
           : (CgSelfBind){ g_self, g_self_deref, g_emitting_class_id };
         /* a provided argument is the caller's expression: a caller local that
            happens to share a parameter's name must not resolve to the temp */
@@ -14805,6 +14819,7 @@ else {
         if (provided >= 0) ren_unhide(&pd_h);
         cg_self_unbind(sv_sb);
       }
+      free(dself_b.p);
       Repr pr = p ? repr_of_slot(c, p) : repr_of(c, k < argc ? argv[k] : -1);
       TyKind att = pr.as_ty; int att_h = p ? pr.handle : 0;
       if (p && att == TY_UNKNOWN) { att = TY_POLY; att_h = 0; }  /* poly in the callee signature */

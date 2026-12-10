@@ -22,7 +22,17 @@ module M4; attr :v; end
 z = [(class K4; include M4; def initialize; @v = :ivar; end; def v = :def; end; 0)]
 p K4.new.v
 
-# a chain: the first body is held by its initialize, each later one by a name the one before it defines
+# a chain: the first body is held by its initialize_copy, each later one by a name the one before it defines
+class K6; def a0 = 0; end
+z = [(class K6; def initialize_copy(o); end; def b1 = 1; end; 0)]
+z = [(class K6; def b1 = 2; attr_reader :b2; end; 0)]
+z = [(class K6; def b2 = 3; define_method(:b3) { 4 }; end; 0)]
+z = [(class K6; def b3 = 5; alias_method :b4, :b3; end; 0)]
+z = [(class K6; def b4 = 6; end; 0)]
+k6 = K6.new
+p [k6.b1, k6.b2, k6.b3, k6.b4]
+
+# a chain with initialize (now placed, not held)
 class K5; def a0 = 0; end
 z = [(class K5; def initialize; end; def a1 = 1; end; 0)]
 z = [(class K5; def a1 = 2; attr_reader :a2; end; 0)]

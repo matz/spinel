@@ -13932,11 +13932,13 @@ TyKind infer_uncached(Compiler *c, int id) {
     if (!clamp_arg && ((lt == TY_TIME && ht == TY_POLY) || (lt == TY_POLY && ht == TY_TIME)))
       return TY_POLY;
     /* (d1..d2): ends of one class of the program's that defines <=> (a Date)
-       make a Range of objects, its ends boxed */
+       make a Range of objects, its ends boxed; open ranges ((d..), (..d))
+       never compare their endpoints, so they need no <=> */
     {
       TyKind ot = ty_is_object(lt) ? lt : ty_is_object(ht) ? ht : TY_UNKNOWN;
       if (!clamp_arg && ot != TY_UNKNOWN && (lo < 0 || lt == ot || lt == TY_NIL) && (hi < 0 || ht == ot || ht == TY_NIL) &&
-          cplan_implied_target(c, id, ty_is_object(lt) ? lo : hi, ty_object_class(ot), "<=>", 0, NULL) >= 0)
+          (lo < 0 || hi < 0 || lt == TY_NIL || ht == TY_NIL ||
+           cplan_implied_target(c, id, ty_is_object(lt) ? lo : hi, ty_object_class(ot), "<=>", 0, NULL) >= 0))
         return TY_OBJ_RANGE;
     }
     /* (1.0..3.0): a BOUNDED range with both endpoints float lowers to the

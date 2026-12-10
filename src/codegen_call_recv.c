@@ -13923,7 +13923,8 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
      receiver's class only when both bounds are statically that class (the
      inference arm matches); otherwise it stays boxed. */
   if (recv >= 0 && ty_is_object(rt) && sp_streq(name, "clamp") && argc == 2 &&
-      class_is_comparable(c, ty_object_class(rt))) {
+      class_is_comparable(c, ty_object_class(rt)) &&
+      !call_answers(c, id, ty_object_class(rt), name, 0, NULL)) {
     TyKind clo = repr_of(c, argv[0]).as_ty, chi = repr_of(c, argv[1]).as_ty;
     int same_cls = (clo == rt || clo == TY_NIL) && (chi == rt || chi == TY_NIL);
     /* a by-value receiver class unboxes by dereferencing the heap copy the
@@ -13939,7 +13940,8 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
      range: unfold to the two-argument object clamp (an sp_Range cannot carry
      the endpoints' class, so the range helper would compare raw pointers). */
   if (recv >= 0 && ty_is_object(rt) && sp_streq(name, "clamp") && argc == 1 &&
-      class_is_comparable(c, ty_object_class(rt))) {
+      class_is_comparable(c, ty_object_class(rt)) &&
+      !call_answers(c, id, ty_object_class(rt), name, 0, NULL)) {
     int rn2 = nt_paren_single(c->nt, argv[0]);
     if (rn2 >= 0 && nt_kind(nt, rn2) == NK_RangeNode) {
       int rlo = nt_ref(nt, rn2, "left"), rhi = nt_ref(nt, rn2, "right");
@@ -13984,7 +13986,8 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
      itself, so the value stays boxed (inference: TY_POLY). */
   if (recv >= 0 && ty_is_object(rt) && sp_streq(name, "clamp") && argc == 1 &&
       repr_range_value(c, argv[0]) &&
-      class_is_comparable(c, ty_object_class(rt))) {
+      class_is_comparable(c, ty_object_class(rt)) &&
+      !call_answers(c, id, ty_object_class(rt), name, 0, NULL)) {
     buf_puts(b, "sp_obj_clamp_range(");
     emit_boxed(c, recv, b); buf_puts(b, ", ");
     emit_expr(c, argv[0], b);

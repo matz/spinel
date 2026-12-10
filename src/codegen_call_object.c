@@ -338,7 +338,7 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     }
     /* Comparable: user type with <=> method, the module included
        (class_is_comparable) */
-    if (ty_is_object(rt)) {
+    if (ty_is_object(rt) && !call_answers(c, id, ty_object_class(rt), name, 0, NULL)) {
       int cid_b = ty_object_class(rt);
       MethodLookup ml_b = { .def_class = -1 };
       int mi_b = class_is_comparable(c, cid_b) ? cplan_implied_target(c, id, recv, cid_b, "<=>", 0, &ml_b) : -1;

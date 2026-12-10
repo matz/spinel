@@ -2168,7 +2168,9 @@ void emit_path_expr(Compiler *c, int node, Buf *b) {
                cn ? cn : "Object", cn ? cn : "Object");
       unsupported_feature(c, node, msg);
     }
-    if (cplan_implied_target(c, ic_operand_host(c, node), node, cid, "to_str", 0, NULL) < 0) {
+    MethodLookup sml = { .def_class = -1 };
+    if (cplan_implied_target(c, ic_operand_host(c, node), node, cid, "to_str", 0, &sml) < 0 &&
+        sml.why != MLW_RECORD) {
       const char *cn = class_ruby_name(c, cid);
       /* not refused in an arm the boxed dispatch made for a builtin class the
          receiver may be (cvb_split: `proxy.new(store)` as `File.new(store)`

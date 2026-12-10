@@ -980,9 +980,11 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
     snprintf(ccq, sizeof ccq, "%s -E -dM -x c /dev/null 2>/dev/null", cc_cmd);
 #endif
     FILE *fp = popen(ccq, "r");
+    int probed = 0;
     if (fp) {
       char line[512];
       while (fgets(line, sizeof line, fp)) {
+        probed = 1;
         static const char k[] = "#define __SIZEOF_POINTER__ ";
         if (!strncmp(line, k, sizeof k - 1)) { int b = atoi(line + sizeof k - 1) * 8; if (b == 32 || b == 64) *target_int_bits = b; }
         else if (!strncmp(line, "#define __x86_64__ ", 19) || !strncmp(line, "#define _M_X64 ", 15)) x64 = 1;
@@ -999,6 +1001,11 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
         else if (!strncmp(line, "#define _WIN32 ", 15)) win32 = 1;
       }
       pclose(fp);
+    }
+    if (!probed) {
+#if defined(__APPLE__)
+      apple = 1;
+#endif
     }
     if (sp_streq(cc_cmd, "cc") && *target_int_bits == 64) {
       cc_width_flag = "-m32 ";
@@ -1488,6 +1495,25 @@ static int probe_newlib(const char *cc_cmd) {
    the caller refuses the build naming it and the make target that builds it. */
 static char g_wasm_missing_obj[4096];
 
+static int cc_has_debug_or_san_flag(const char *cc_cmd) {
+  if (!cc_cmd) return 0;
+  const char *p = cc_cmd;
+  while (*p) {
+    while (*p == ' ' || *p == '\t') p++;
+    if (!*p) break;
+    const char *s = p;
+    while (*p && *p != ' ' && *p != '\t') p++;
+    size_t len = (size_t)(p - s);
+    if (len >= 2 && s[0] == '-' && s[1] == 'g' &&
+        (len == 2 || (len == 3 && s[2] >= '1' && s[2] <= '3') ||
+         (len >= 7 && memcmp(s + 2, "dwarf", 5) == 0) ||
+         (len >= 5 && memcmp(s + 2, "gdb", 3) == 0)))
+      return 1;
+    if (len > 11 && memcmp(s, "-fsanitize=", 11) == 0) return 1;
+  }
+  return 0;
+}
+
 static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *rt_lib,
                              const char *ov_define, const char *cc_width_flag, int target_i386,
                              int target_apple, int cc_newlib,
@@ -1849,21 +1875,19 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
   /* The section GC flag is the LINKER's, not the host's: a wasm module is
      linked by wasm-ld whatever the host, and lld takes --gc-sections only
      (ld64's -dead_strip is an unknown argument to it, #4519). */
-#if defined(__APPLE__)
-  if (o->target_wasi) s_add(cmd, "-Wl,--gc-sections ");
-  else s_add(cmd, "-Wl,-dead_strip ");
-#else
-  s_add(cmd, "-Wl,--gc-sections ");
-#endif
-  /* Release builds strip local/debug symbols; --debug, -g and --profile keep
-     them unstripped for debuggers, backtraces and sampling profilers. Skip
-     wasm and bare-metal newlib targets whose linkers/toolsets manage their own
+  if (target_apple) s_add(cmd, "-Wl,-dead_strip ");
+  else s_add(cmd, "-Wl,--gc-sections ");
+  /* Release builds strip local/debug symbols; --debug, -g, --profile, and
+     explicit -g / -fsanitize= flags in --cc keep them unstripped for
+     debuggers, backtraces, sanitizers, and sampling profilers. Skip wasm and
+     bare-metal newlib targets whose linkers/toolsets manage their own
      stripping. On Darwin targets, ld64 deprecates -s and -no_exported_symbols
      would break Fiddle.dlopen(nil) / dynamic_lookup plugins / -exported_symbol;
      -S -x strips debug info and local symbols inside ld before arm64 ad-hoc
      code signing while keeping exported symbols intact. On ELF/PE linkers, -s
      strips .symtab while preserving .dynsym. */
-  if (!o->debug && !o->want_g && !o->profile && !o->target_wasi && !cc_newlib) {
+  if (!o->debug && !o->want_g && !o->profile && !o->target_wasi && !cc_newlib &&
+      !cc_has_debug_or_san_flag(o->cc_cmd)) {
     if (target_apple) s_add(cmd, "-Wl,-S -Wl,-x ");
     else s_add(cmd, "-Wl,-s ");
   }

@@ -1652,8 +1652,12 @@ static BsuperArm cplan_super_class_arm(Compiler *c, int id, const Scope *s, cons
                                        int *unread) {
   if (comp_super_is_class_new(c, id)) return BSUP_CLASS_NEW;
   if (allocate_super_reaches_class(c, id)) return BSUP_ALLOCATE;
-  /* Kernel#respond_to_missing?, which a class object reaches as any object does: its row's false over the operands */
-  if (sp_streq(uname, RESPOND_TO_MISSING_NAME) && comp_super_kernel_row(c, s, uname, id)) return BSUP_KERNEL_ROW;
+  /* Kernel#respond_to_missing?, which a class object reaches as any object does: its row's false over the operands.
+     Not where the program defines its own on Object, Kernel or BasicObject, or at the top level: the super reaches
+     that one first, which this arm does not run, so the call keeps its refusal */
+  if (sp_streq(uname, RESPOND_TO_MISSING_NAME) && comp_super_kernel_row(c, s, uname, id) &&
+      !root_reopen_defines(c, id, uname) && !cplan_kernel_def(c, uname))
+    return BSUP_KERNEL_ROW;
   if (bowner) return BSUP_CORE_HOOK;
   /* (Class's method, or Module's from a module, whose counts the facts give: a count they do not take is CRuby's
      ArgumentError, one the run gives the arm gathers, cplan_super_arm_takes; a name Module lacks, superclass or

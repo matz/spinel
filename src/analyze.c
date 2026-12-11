@@ -46017,7 +46017,9 @@ static void rewrite_array_subclass_new(Compiler *c, int id) {
     if (s && s->is_cmethod) k = s->class_id;
   }
   /* `self.class.at(...)` in an instance method of a Time subclass nothing
-     inherits (tzinfo's TimeWithOffset#round): self.class is that class */
+     inherits (tzinfo's TimeWithOffset#round), or `self.class.new(...)` in
+     one of any builtin's subclass nothing inherits: self.class is that
+     class */
   else if (nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "class") &&
            nt_ref(nt, recv, "arguments") < 0 && nt_ref(nt, recv, "block") < 0) {
     int sr = nt_ref(nt, recv, "receiver");
@@ -46025,8 +46027,9 @@ static void rewrite_array_subclass_new(Compiler *c, int id) {
     int nd = 0;
     /* (a `class` the program defines answers what it says, not self's
        class; ie_class_of is not built yet, as this runs before the fixpoint) */
-    if (time_maker && (sr < 0 || nt_kind(nt, sr) == NK_SelfNode) && s && !s->is_cmethod && s->class_id >= 0 &&
-        comp_ary_is_time(c, s->class_id) && (comp_descendants(c, s->class_id, &nd), nd == 0) &&
+    if ((time_maker || sp_streq(nm, "new")) && (sr < 0 || nt_kind(nt, sr) == NK_SelfNode) && s && !s->is_cmethod && s->class_id >= 0 &&
+        comp_ary_root(c, s->class_id) >= 0 && (!time_maker || comp_ary_is_time(c, s->class_id)) &&
+        (comp_descendants(c, s->class_id, &nd), nd == 0) &&
         call_target(c, id, s->class_id, "class", CT_METHODS, NULL) < 0 && !self_rebound_at(c, id)) {
       int kc = arysub_node(c, "ConstantReadNode", id);
       if (kc >= 0) {

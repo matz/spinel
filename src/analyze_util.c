@@ -2379,7 +2379,7 @@ int node_is_empty_container(Compiler *c, int node) {
 }
 
 /* If `node` (through parentheses) is a plain zero-argument, blockless
-   `.freeze` / `.dup` / `.clone` on an empty container (`[]`, `{}`, bare
+   `.freeze` / `.dup` / `.clone` / `.itself` on an empty container (`[]`, `{}`, bare
    `Array.new` / `Hash.new`) with no user override replacing the builtin,
    return the unwrapped receiver node and set *frozen_out (when non-NULL) to 1
    for `freeze` and 0 otherwise; else return -1. */
@@ -2392,7 +2392,7 @@ int empty_container_copy_recv(Compiler *c, int node, int *frozen_out) {
   const char *nm = nt_str(nt, u, "name");
   int args = nt_ref(nt, u, "arguments"), an = 0;
   if (args >= 0) nt_arr(nt, args, "arguments", &an);
-  if (an != 0 || !nm || (!sp_streq(nm, "freeze") && !is_object_copy(nm))) return -1;
+  if (an != 0 || !nm || !is_self_copy(nm)) return -1;
   CallPlan cp = cplan_user(c, u);
   if (cp.mi >= 0 || cp.dispatch != CP_NONE) return -1;
   int r = nt_paren_single(nt, recv);

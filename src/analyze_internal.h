@@ -464,7 +464,7 @@ int pivs_enum_iter(const char *name, char *buf, size_t n);
 int subtree_has_side_effect(Compiler *c, int id);   /* codegen_util.c */
 /* Can evaluating subtree id raise, or run the program's code, where
    subtree_has_side_effect sees no effect: a constant read that does not find
-   its constant at compile time (comp_const_read_resolves: CRuby's NameError,
+   its constant at compile time (an_const_read_may_raise: CRuby's NameError,
    or a const_missing), a class variable read (NameError while unset), a call
    CRuby makes that the program does not name (nt_implied_calls: an
    interpolation's to_s, a Hash key's hash, a splat's to_a), a range literal

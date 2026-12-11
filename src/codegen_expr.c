@@ -4699,8 +4699,7 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
     else if (vk == NK_ConstantPathNode && const_path_is_private(c, v)) {
       /* a private constant is not defined to a read through its scope: nil */
     }
-    else if (vk == NK_ConstantPathNode && nt_kind(nt, nt_ref(nt, v, "parent")) == NK_ConstantReadNode &&
-             sp_streq(nt_str(nt, nt_ref(nt, v, "parent"), "name"), "Socket") && sp_feature_required("socket")) {
+    else if (socket_table_path(c, v)) {
       /* Socket's constants are the system's: the run time asks its table */
       buf_printf(b, "(sp_sock_const(\"%s\") >= 0 ? ", nt_str(nt, v, "name"));
       emit_defined_label(b, "constant"); buf_puts(b, " : NULL)");

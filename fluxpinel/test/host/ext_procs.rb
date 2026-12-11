@@ -45,6 +45,11 @@ p c.apply_break(->(x, &b) { [1, 2].each { |i| b.call(i + x) }; :not_reached }, 2
 # the block of the script, which the kernel hands to the Proc
 p c.apply_with(->(x, &b) { b.call(x, x + 1) }, 2) { |i, j| [i, j] }
 p c.apply_with(->(x, &b) { b }, 2)
+# a dup of a Proc that the kernel makes: the kernel calls it, and gives it
+# as the block of another Proc
+p c.apply_dup(->(x) { x * 7 }, 3), c.apply_dup(proc { |x, y| [x, y] }, 3)
+p c.apply_dup_block(->(x, &b) { b.call(x) + 1 }, ->(y) { y * 2 }, 3)
+p c.apply_dup_block(->(x, &b) { [b.lambda?, b.call(x, 9)] }, proc { |y| y }, 3)
 # a count of arguments up to and past the slots of the runtime
 many = ->(*xs) { [xs.size, xs.first, xs.last] }
 p c.apply_many(many, 0), c.apply_many(many, 64), c.apply_many(many, 65), c.apply_many(many, 200)

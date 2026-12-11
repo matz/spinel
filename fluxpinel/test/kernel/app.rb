@@ -52,6 +52,12 @@ module FxKernel
 
     def apply_many(pr, k) = pr.call(*Array.new(k) { |i| i })
 
+    # a dup of a Proc of the script, which the kernel calls and gives as
+    # the block
+    def apply_dup(pr, v) = pr.dup.call(v)
+
+    def apply_dup_block(pr, blk, v) = pr.call(v, &blk.dup)
+
     # a yield under an ensure clause, which a jump out of the block runs
     def guarded
       yield @n

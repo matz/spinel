@@ -1171,7 +1171,9 @@ static sp_int fx_proc_fn(void *cap, sp_int argc, sp_int *args) {
     }
   }
   FxBlock cb = { .cfn = fx_native_block_step, .ctx = nblk, .lambda = nblk && nblk->lambda_p };
-  const FxBlock *blk = !nblk ? NULL : nblk->fn == (void *)fx_proc_fn ? &((FxProc *)nblk)->b : &cb;
+  /* the Proc of Fluxpinel is the cap: a dup that the runtime makes
+     (sp_proc_dup) has the fn and the cap of its origin, and no block */
+  const FxBlock *blk = !nblk ? NULL : nblk->fn == (void *)fx_proc_fn ? &((FxProc *)nblk->cap)->b : &cb;
   sp_RbVal r = sp_box_nil();
   SP_GC_ROOT_RBVAL(r);
   FxCtl ctl = FX_CTL_NONE;

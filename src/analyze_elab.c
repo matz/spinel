@@ -219,6 +219,7 @@ struct LoadRecord {
   unsigned char callbacks;              /* lr_callbacks_define's memo: 1 + what they may do (LR_OPAQUE_*) */
   unsigned char evhooks;                /* lr_event_hooks' memo: 1 no, 2 yes */
   unsigned char marshal_builtin;        /* lr_marshal_load's memo: 1 `Marshal` is the builtin module's, 2 it may not be */
+  unsigned char mixin_builtin[2];       /* lr_mixes_no_file_load's: the same for `Comparable` and `Enumerable` */
   unsigned char file_load_public;       /* lr_private_file_load's memo: 1 nothing may make Kernel's load / require public, nor give a constant a value by a name the source does not spell; 2 something may */
   char **reopens; int nreopens, creopens;   /* the builtin classes and modules a header of the program reopens, sorted (lr_reopens_take) */
   char **refl; int nrefl, crefl;        /* the names a reflection reader of the source names, sorted (lr_refl_take) */
@@ -6735,6 +6736,56 @@ static int lr_variable_write(NodeKind k) {
   }
 }
 
+/* Does the tree, as it is now, write constant `name` other than by a class
+   or module header? A pass lowers a literal const_set to a write,
+   `Todo.const_set(:Store, Kernel)` to `Todo::Store = Kernel`, which the
+   source's writes, taken before any pass, do not hold. */
+static int lr_tree_writes_const(const NodeTable *nt, const char *name) {
+  int nk = 0;
+  const NodeKind *wk = elab_const_write_kinds(&nk);
+  for (int k = 0; k < nk; k++) {
+    if (nt_is_class_or_mod_kind(wk[k])) continue;
+    int wn = 0;
+    const int *wv = nt_nodes_of_kind(nt, wk[k], &wn);
+    for (int i = 0; i < wn; i++) {
+      const char *w = lr_const_written(nt, wv[i]);
+      if (w && sp_streq(w, name)) return 1;
+    }
+  }
+  return 0;
+}
+/* Does every read of constant `name` that finds one find the builtin's? (One
+   that finds none, from a BasicObject's scope or after a remove_const, runs
+   const_missing, which the caller asks.) Not where the source writes or
+   opens one anywhere (a nested one is found
+   first from its scope), nor where something may write one by a name the
+   source does not spell: a const_set of such a name, a send of a name it
+   computes with the two arguments a const_set takes, or an eval of a
+   String. `memo` keeps the answer (1 yes, 2 no). */
+static int lr_const_stays_builtin(Compiler *c, const char *name, unsigned char *memo) {
+  const NodeTable *nt = c->nt;
+  if (*memo) return *memo == 1;
+  int ok = !elab_source_writes_const(c, name, 0) && !lr_tree_writes_const(nt, name), cn = 0;
+  const int *cv = nt_nodes_of_kind(nt, NK_CallNode, &cn);
+  for (int i = 0; ok && i < cn; i++) {
+    int u = 0, an = 0;
+    const char *m = call_sent_name(nt, cv[i], &u);
+    const int *xv = call_args(nt, cv[i], &an);
+    if (!m) {
+      ok = an - u < 2;
+      /* (a splat or `...` may pass any number) */
+      for (int j = u; ok && j < an; j++)
+        ok = nt_kind(nt, xv[j]) != NK_SplatNode && nt_kind(nt, xv[j]) != NK_ForwardingArgumentsNode;
+    }
+    else if (is_const_set_name(m)) {
+      const char *k = an > u ? vis_arg_name(nt, xv[u]) : NULL;
+      ok = k && !sp_streq(k, name);
+    } else ok = !(is_code_eval_name(m) && an > 0);
+  }
+  *memo = (unsigned char)(ok ? 1 : 2);
+  return ok;
+}
+
 /* Is call n `Marshal.load(s)` (`::Marshal`; `Marshal.restore` is one by
    then), the builtin module's, which loads no file? Its `load` is
    Marshal's own singleton method, found before Kernel#load. What it runs
@@ -6744,11 +6795,7 @@ static int lr_variable_write(NodeKind k) {
    (Spinel's own loader calls back none but to_str, but the record answers
    for CRuby's), and a const_missing where `Marshal` is read; lr_call_defines
    asks those (with `plain`) in place of the load effect. Only where the constant is
-   the builtin's: no source writes or opens a `Marshal` anywhere (a nested
-   one is found first from its scope), and nothing may write one by a name
-   it does not spell: a const_set of such a name, a send of a name it
-   computes with the two arguments a const_set takes, or an eval of a
-   String. Only one plain argument: a proc as the second runs on each
+   the builtin's (lr_const_stays_builtin). Only one plain argument: a proc as the second runs on each
    object loaded */
 static int lr_marshal_load(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
@@ -6764,28 +6811,7 @@ static int lr_marshal_load(Compiler *c, int n) {
   if (ac != 1) return 0;
   NodeKind ak = nt_kind(nt, av[0]);
   if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode || ak == NK_ForwardingArgumentsNode) return 0;
-  LoadRecord *r = c->lrec;
-  if (!r->marshal_builtin) {
-    int ok = !elab_source_writes_const(c, "Marshal", 0), cn = 0;
-    const int *cv = nt_nodes_of_kind(nt, NK_CallNode, &cn);
-    for (int i = 0; ok && i < cn; i++) {
-      int u = 0, an = 0;
-      const char *m = call_sent_name(nt, cv[i], &u);
-      const int *xv = call_args(nt, cv[i], &an);
-      if (!m) {
-        ok = an - u < 2;
-        /* (a splat or `...` may pass any number) */
-        for (int j = u; ok && j < an; j++)
-          ok = nt_kind(nt, xv[j]) != NK_SplatNode && nt_kind(nt, xv[j]) != NK_ForwardingArgumentsNode;
-      }
-      else if (is_const_set_name(m)) {
-        const char *k = an > u ? vis_arg_name(nt, xv[u]) : NULL;
-        ok = k && !sp_streq(k, "Marshal");
-      } else ok = !(is_code_eval_name(m) && an > 0);
-    }
-    r->marshal_builtin = (unsigned char)(ok ? 1 : 2);
-  }
-  return r->marshal_builtin == 1;
+  return lr_const_stays_builtin(c, "Marshal", &c->lrec->marshal_builtin);
 }
 
 /* Is call n `X.load(f)`, `X.require(f)` or `X.require_relative(f)` with X
@@ -6838,20 +6864,7 @@ static int lr_private_file_load(Compiler *c, int n) {
   for (int i = lr_srcw_next(r, nt, xn, -1, 0); i >= 0; i = lr_srcw_next(r, nt, xn, i, 0))
     if (!nt_is_class_or_mod_kind(nt_kind(nt, r->srcw[i].node))) return 0;
   if (lr_call_writes_const_in_tree(r, nt, NULL, xn, 0)) return 0;
-  /* (and as the tree has it now: a pass lowers a literal const_set to a
-     write, `Todo.const_set(:Store, Kernel)` to `Todo::Store = Kernel`,
-     which the source's writes, taken before any pass, do not hold) */
-  int nk = 0;
-  const NodeKind *wk = elab_const_write_kinds(&nk);
-  for (int k = 0; k < nk; k++) {
-    if (wk[k] == NK_ClassNode || wk[k] == NK_ModuleNode) continue;
-    int wn = 0;
-    const int *wv = nt_nodes_of_kind(nt, wk[k], &wn);
-    for (int i = 0; i < wn; i++) {
-      const char *w = lr_const_written(nt, wv[i]);
-      if (w && sp_streq(w, xn)) return 0;
-    }
-  }
+  if (lr_tree_writes_const(nt, xn)) return 0;
   if (!r->file_load_public) {
     int ok = 1, cn = 0;
     const int *cv = nt_nodes_of_kind(nt, NK_CallNode, &cn);
@@ -6903,6 +6916,28 @@ static int lr_private_file_load(Compiler *c, int n) {
   }
   return r->file_load_public == 1;
 }
+/* May a mixin call mix in another module than the one its argument names: a
+   const_missing hands one back (the constant not found from a BasicObject's
+   scope, or removed), or the program has its own include, prepend, extend or
+   what they call (`def Comparable.prepend_features(k)`)? */
+static int lr_mixin_may_take_another(Compiler *c) {
+  static const char *const names[] = { "const_missing", "include", "prepend", "extend", "append_features", "prepend_features",
+                                       "extend_object" };
+  if (c->lrec->names_any) return 1;
+  for (size_t i = 0; i < sizeof names / sizeof *names; i++) if (lr_defines(c->lrec, names[i])) return 1;
+  return 0;
+}
+/* Is node n the constant of a builtin module whose mixin puts no method `nm`
+   (load, require) ahead of a class's own: Comparable or Enumerable, the two
+   a program mixes in? Kernel's holds one. */
+static int lr_mixes_no_file_load(Compiler *c, int n, const char *nm) {
+  static const char *const mods[] = { "Comparable", "Enumerable" };
+  const char *w = nt_kind(c->nt, n) == NK_ConstantReadNode ? nt_str(c->nt, n, "name") : NULL;
+  for (int i = 0; w && i < 2; i++)
+    if (sp_streq(w, mods[i]))
+      return core_method_vis(w, nm, 1, NULL) == 0 && lr_const_stays_builtin(c, w, &c->lrec->mixin_builtin[i]);
+  return 0;
+}
 /* Is call n a `load(f)`, `require(f)` or `require_relative(f)`, without a
    receiver or on self, in a method of a class whose body defines that name
    itself? Then the method its self finds is the program's, never Kernel's
@@ -6927,9 +6962,12 @@ static int lr_private_file_load(Compiler *c, int n) {
      alias of the name, no define_method, alias_method, remove_method,
      undef_method or attr form naming it or a name the source does not
      spell, no include, prepend, extend or import_methods of anything but a
-     constant naming a module of the program's, no Method of one of these
-     forms or a send, or of a name the source does not spell, no eval of a
-     String and no send of a computed name with an argument or a splat */
+     constant naming a module of the program's, or Comparable or Enumerable,
+     which have no method of the name (lr_mixes_no_file_load), nor any where
+     it may mix in another (lr_mixin_may_take_another), no Method of
+     one of these forms or a send, or of a name the source does not spell, no
+     eval of a String and no send of a computed name with an argument or a
+     splat */
 static int lr_own_file_load(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   int used = 0;
@@ -7003,9 +7041,11 @@ static int lr_own_file_load(Compiler *c, int n) {
         const char *a = ak == NK_DefNode ? nt_str(nt, xv[j], "name") : vis_arg_name(nt, xv[j]);
         if (!a || sp_streq(a, nm)) return 0;
       }
+    if ((is_mixin_call(m) || sp_streq(m, "import_methods")) && lr_mixin_may_take_another(c)) return 0;
     if (is_mixin_call(m) || sp_streq(m, "import_methods"))
       for (int j = u; j < an; j++) {
         if (!nt_is_const_ref_kind(nt_kind(nt, xv[j]))) return 0;
+        if (lr_mixes_no_file_load(c, xv[j], nm)) continue;
         int ref = const_node_class_ref(c, xv[j]);
         if (!CLASS_REF_IS_PROG(ref) || c->classes[ref].core_slot >= 0) return 0;
       }

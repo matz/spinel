@@ -876,6 +876,8 @@ int ivar_order(Compiler *c, int cid) {
 }
 int ivar_set_kind(Compiler *c, int cid, const char *ivn) {
   int kind = ivs_kind(c, cid, ivn);
-  if (kind == 3 || cid < 0 || cid >= c->nclasses || comp_inst_ivar_index(&c->classes[cid], ivn) < 0) return kind;
-  return ivar_order(c, cid) == IVAR_ORD_RANKS ? 3 : kind;
+  if (kind == 3 || !c->pres.seen || cid < 0 || cid >= c->nclasses || c->classes[cid].presence_family <= 0 ||
+      comp_inst_ivar_index(&c->classes[cid], ivn) < 0) return kind;
+  /* (the family's cached answer: the class's own proof is the listing's) */
+  return ivs_order_family(c, c->classes[cid].presence_family) == IVAR_ORD_RANKS ? 3 : kind;
 }

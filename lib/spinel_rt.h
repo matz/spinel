@@ -12609,6 +12609,7 @@ static void sp_raise(const char *msg) { sp_raise_cls("RuntimeError", msg); }
 /* Unwrap a boxed Proc -- one read out of a container (#3655). */
 static sp_Proc *sp_curry_to_proc(sp_Curry *cy);   /* with the curry machinery below */
 sp_Proc *sp_poly_to_proc(sp_RbVal v);
+sp_Proc *sp_poly_hash_to_proc(sp_RbVal h);
 sp_Proc *sp_poly_default_proc_arg(sp_RbVal v);
 /* The same conversion for a `&callable` ARGUMENT, where nil is not an error:
    `m(&nil)` is CRuby's way of passing no block at all, and a program whose
@@ -12620,16 +12621,17 @@ static sp_Proc *sp_poly_to_block(sp_RbVal v) {
   /* a value that is no Proc, curried Proc or Method: CRuby's `&x` says
      the conversion it tried (`m(&7)`) */
   if (!(v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_PROC || v.cls_id == SP_BUILTIN_CURRY ||
-                                v.cls_id == SP_BUILTIN_METHOD)))
+                                v.cls_id == SP_BUILTIN_METHOD || sp_poly_is_hash_kind(v.cls_id))))
     sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Proc", sp_poly_class_name(v)));
+  if (sp_poly_is_hash_kind(v.cls_id)) return sp_poly_hash_to_proc(v);
   return sp_poly_to_proc(v);
 }
 
 /* A `&` operand converted ahead of its call (__blk_conv), as CRuby converts
    a block operand: nil, a Proc, a curried Proc and a Method as they are (the
-   call turns them into its block, sp_poly_to_block); a Symbol and a Hash as
-   they are too, for the call to convert; a program object through its
-   #to_proc, found at run time (the generated bridge's row 6,
+   call turns them into its block, sp_poly_to_block); a Symbol as it is too,
+   for the call to convert; a Hash through Hash#to_proc; a program object
+   through its #to_proc, found at run time (the generated bridge's row 6,
    Compiler.uses_blk_conv), whatever the method's visibility, and an answer
    that is no Proc is CRuby's TypeError naming both classes. A program
    object with no #to_proc passes as it is only when `user_ok` (some class

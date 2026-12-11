@@ -43957,6 +43957,7 @@ static int bo_reads_local(const NodeTable *nt, int e) {
    the parentheses that run the copy as their last statement, so the copy
    runs where the call stood, in its frame, once: node_in_place says so to
    the load record (lr_unplaced), which places it there. */
+static int g_an_src_nodes;   /* (below: an_written_call) */
 int bo_shallow_copy(NodeTable *nt, int id) {
   int nc = nt_new_node(nt, nt_kind(nt, id) == NK_SuperNode ? "SuperNode" : "CallNode");
   if (nc < 0) return -1;
@@ -43976,6 +43977,8 @@ int bo_shallow_copy(NodeTable *nt, int id) {
   nd = &nt->nodes[id];
   nt_copy_refs(nt, nc, id);
   nt_copy_arrs(nt, nc, id);
+  /* (a copy of a call the program wrote stands for it: an_written_call) */
+  if (g_an_src_nodes >= 0 && id < g_an_src_nodes) nt_node_set_int(nt, nc, "stands_written", 1);
   return nc;
 }
 /* The statements that hold a call's operands in temps while its block operand
@@ -44521,9 +44524,9 @@ static int desugar_mutator_recv_rebind(Compiler *c) {
    follows on a guess (see there), where no dyn is set; the parameters
    followed there take room of their own (nguess), so they do not fill
    the record a certain call's parameter is cut at, and so do the
-   literals found there (nvguess) in v. */
+   literals found there (nvguess) in v. hash: a Hash literal reaches it. */
 typedef struct { int scope, pos, elems, depth, guess; } PsbParam;
-typedef struct { const char *v[2 * PSB_MAX]; int n; int dyn; PsbParam pv[2 * PSB_PARAMS]; int npv; int nguess; int spec; int nvguess; } PsbSyms;
+typedef struct { const char *v[2 * PSB_MAX]; int n; int dyn; PsbParam pv[2 * PSB_PARAMS]; int npv; int nguess; int spec; int nvguess; int hash; } PsbSyms;
 
 /* The names the `&:name` shorthand lowers (see spinel_parse.c): an
    identifier with an optional `?` or `!`, and the unary operators, whose
@@ -44544,8 +44547,9 @@ static void psb_add(PsbSyms *s, const char *v) {
 /* The Symbol literals `node` can evaluate to -- or, with `elems`, that the
    Array it evaluates to can hold: a literal, an element read out of an Array
    literal, a local's or a constant's assignments, the first parameter of an
-   iterator's block, and the arms of a conditional. `depth` counts the reads
-   and calls followed, which bounds a local assigned from itself. */
+   iterator's block, a program method's answers, and the arms of a
+   conditional. `depth` counts the reads and calls followed, which bounds a
+   local assigned from itself. */
 typedef struct {
   Compiler *c;
   int elems;
@@ -44682,6 +44686,7 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
       for (int e = 0; e < en; e++)
         if (nt_kind(nt, els[e]) == NK_AssocNode) psb_collect(c, nt_ref(nt, els[e], "value"), 0, s, depth + 1);
     }
+    else s->hash = 1;
     return;
   case NK_InterpolatedSymbolNode:
     if (!elems && !s->spec) s->dyn = 1;
@@ -44693,6 +44698,13 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     if (!elems && nm && (sp_streq(nm, "[]") || sp_streq(nm, "first") || sp_streq(nm, "last") ||
                          sp_streq(nm, "sample") || sp_streq(nm, "fetch") || sp_streq(nm, "at")))
       psb_collect(c, nt_ref(nt, node, "receiver"), 1, s, depth + 1);
+    /* a program method's answers: `def ident(v) = v` answers what its
+       calls pass (`ident(:upcase)`) */
+    int tg[CPT_MAX], ntg = cplan_targets(c, node, tg, CPT_MAX);
+    for (int t = 0; t < ntg; t++) {
+      int lv[64], nl = method_value_leaves_or_nil(c, tg[t], lv, 64);
+      for (int l = 0; l < nl; l++) psb_collect(c, lv[l], elems, s, depth + 1);
+    }
     return;
   }
   case NK_LocalVariableReadNode: {
@@ -44735,9 +44747,15 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
 /* A new local read or write of `name`. */
 /* Can `node` evaluate to a Symbol: a literal, or one made at run time? */
 static int psb_may_be_symbol(Compiler *c, int node) {
-  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.nvguess = 0;
+  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.nvguess = 0; syms.hash = 0;
   psb_collect(c, node, 0, &syms, 0);
   return syms.n > 0 || syms.dyn;
+}
+/* ...and to a Hash literal? */
+int psb_may_be_hash(Compiler *c, int node) {
+  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.nvguess = 0; syms.hash = 0;
+  psb_collect(c, node, 0, &syms, 0);
+  return syms.hash;
 }
 
 static int psb_local(NodeTable *nt, const char *type, const char *name) {
@@ -44825,6 +44843,18 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     if (k == NK_CallNode && psb_block_unused(c, id)) continue;
     int ex = nt_ref(nt, ba, "expression");
     if (ex < 0) continue;
+    /* a super's arguments run ahead of a block expression that acts: they
+       are held in temps ahead of it (desugar_block_arg_order holds no
+       super's operands) where all are positional */
+    int an = 0, hold = 0, av[16];
+    const int *av0 = k == NK_SuperNode && bo_may_act(c, ex) ? call_args(nt, id, &an) : NULL;
+    if (an > 16) an = 0;
+    for (int j = 0; j < an; j++) {
+      av[j] = av0[j];
+      hold |= bo_may_act(c, av[j]);
+      if (nt_is_nonpos_arg_kind(nt_kind(nt, av[j])) || nt_kind(nt, av[j]) == NK_SplatNode) hold = -1;
+    }
+    if (hold <= 0) an = 0;
     /* A Symbol-typed value too: a local is desugar_symbol_var_block_arg's
        and a literal `&:+` the operator lowerings', but anything else had no
        arm at the sites and ran the method without its block. */
@@ -44832,7 +44862,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     NodeKind ek = nt_kind(nt, ex);
     if (et != TY_POLY &&
         (et != TY_SYMBOL || ek == NK_LocalVariableReadNode || ek == NK_SymbolNode)) continue;
-    PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.nvguess = 0;
+    PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.nvguess = 0; syms.hash = 0;
     psb_collect(c, ex, 0, &syms, 0);
     /* (a Symbol made at run time beside another kind: sent by its name in
        the last arm; one only ever a Symbol is the Symbol local's) */
@@ -44851,7 +44881,19 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     char vn[128], bn[128];
     snprintf(vn, sizeof vn, "__psym_%s", comp_node_tag(c, id));
     snprintf(bn, sizeof bn, "__psblk_%s", comp_node_tag(c, id));
-    int stm[3], ns = 0;
+    int stm[3 + 16], ns = 0;
+    if (an > 0) {
+      int rd[16];
+      for (int j = 0; j < an; j++) {
+        char hn[128];
+        snprintf(hn, sizeof hn, "__psa_%s_%d", comp_node_tag(c, id), j);
+        lv_set_type(scope_local_intern(sc, hn), infer_type(c, av[j]));
+        stm[ns] = psb_local(nt, "LocalVariableWriteNode", hn);
+        nt_node_set_ref(nt, stm[ns++], "value", av[j]);
+        rd[j] = psb_local(nt, "LocalVariableReadNode", hn);
+      }
+      nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", rd, an);
+    }
     int w1 = psb_local(nt, "LocalVariableWriteNode", vn);
     nt_node_set_ref(nt, w1, "value", ex);
     stm[ns++] = w1;

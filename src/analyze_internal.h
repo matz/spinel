@@ -377,6 +377,9 @@ int yield_value_diverges(Compiler *c, int mi);
 int node_is_scope_tail(Compiler *c, int mi, int id);
 TyKind yield_aware_elem_ty(Compiler *c, int node);
 int an_user_defines_method(Compiler *c, const char *name);
+/* Can the value of `node` be a Hash literal (a local's, a parameter's, a
+   program method's, followed as a block argument's Symbols are)? */
+int psb_may_be_hash(Compiler *c, int node);
 /* Does the program define a method of this name that a Class value may
    run: any def but an instance method of a program class whose instances
    are no classes (a class method, a module's, a singleton's, Object's,

@@ -13266,8 +13266,9 @@ sp_PolyArray *sp_poly_values(sp_RbVal v) {
 sp_RbVal sp_poly_blk_conv(sp_RbVal v, int user_ok) {
   if (v.tag == SP_TAG_NIL || v.tag == SP_TAG_SYM ||
       (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_PROC || v.cls_id == SP_BUILTIN_CURRY ||
-                               v.cls_id == SP_BUILTIN_METHOD || sp_poly_is_hash_kind(v.cls_id))))
+                               v.cls_id == SP_BUILTIN_METHOD)))
     return v;
+  if (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id)) return sp_box_obj(sp_poly_hash_to_proc(v), SP_BUILTIN_PROC);
   if (sp_poly_is_user_obj(v)) {
     sp_RbVal a = sp_box_nil();
     SP_GC_ROOT_RBVAL(v);
@@ -16663,6 +16664,23 @@ void sp_poly_hash_pair(sp_RbVal v, sp_int i, sp_RbVal *k, sp_RbVal *out) {
     case SP_BUILTIN_POLY_POLY_HASH: { sp_PolyPolyHash *h=(sp_PolyPolyHash*)v.v.p; sp_int oi=h->order[i]; *k=h->keys[oi]; *out=h->vals[oi]; break; }
     default: break;
   }
+}
+
+/* Hash#to_proc of a boxed Hash: a lambda of one key answering h[key], the
+   Hash held in a cell the proc closes over */
+static sp_int sp_poly_hash_proc_fn(void *cap, sp_int argc, sp_int *args) {
+  (void)args;
+  if (argc != 1)
+    sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %lld, expected 1)", (long long)argc));
+  _sp_proc_poly_ret = sp_poly_index_poly(*(sp_RbVal *)cap, _sp_proc_poly_args[0]);
+  return 0;
+}
+sp_Proc *sp_poly_hash_to_proc(sp_RbVal h) {
+  SP_GC_ROOT_RBVAL(h);
+  sp_RbVal *cell = (sp_RbVal *)sp_gc_alloc(sizeof(sp_RbVal), NULL, sp_cell_scan_rbval);
+  *cell = h;
+  SP_GC_ROOT(cell);
+  return sp_proc_new_meta((void *)sp_poly_hash_proc_fn, cell, sp_hashproc_cap_scan, 1, TRUE, 1, NULL, NULL);
 }
 
 sp_Proc *sp_poly_to_proc(sp_RbVal v) {

@@ -968,19 +968,16 @@ static int brk_iter_returns_self(const char *name) {
          sp_streq(name, "reverse_each");
 }
 
+static int lazy_src_constant(const NodeTable *nt, int n);
+
 /* A receiver safe to evaluate twice (once by the iterator's loop, once as the
-   break wrapper's no-break result): a read with no side effects. A CallNode or
-   anything else falls through, so a side-effecting receiver is not duplicated. */
+   break wrapper's no-break result): one that answers the same when evaluated
+   again. A variable read is not one -- the block can rebind the variable --
+   and a literal is one only when its parts are, so the spill below takes
+   `(p(1)..p(2)).each { break if c }` and `x.each { x = y; break if c }`. */
 static int brk_recv_is_pure(Compiler *c, int recv) {
   if (recv < 0) return 0;
-  NodeKind k = nt_kind(c->nt, recv);
-  if (k == NK_NONE) return 0;
-  return nt_is_lvar_or_ivar_read_kind(k) ||
-  k == NK_ClassVariableReadNode || k == NK_GlobalVariableReadNode ||
-  nt_is_const_ref_kind(k) ||
-  k == NK_SelfNode || k == NK_ArrayNode || k == NK_HashNode ||
-  k == NK_RangeNode || k == NK_IntegerNode || k == NK_FloatNode ||
-  nt_is_str_or_sym_kind(k);
+  return nt_kind(c->nt, recv) == NK_SelfNode || lazy_src_constant(c->nt, recv);
 }
 
 /* Unify the value type of every splice-bound break/next in `node` (same
@@ -22499,8 +22496,9 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent);
     /* a receiver with no value of its own (a call that raises: a wrong
        count) runs for its effect into a nil temp; declared as its own
-       type, the temp was void and did not build */
-    if (!c_type_name(normal_ty))
+       type, the temp was void and did not build. An object (a Range
+       subclass) has no c_type_name but a type of its own. */
+    if (!c_type_name(normal_ty) && !ty_is_object(normal_ty))
       buf_printf(g_pre, "sp_RbVal _t%d = ((void)(%s), sp_box_nil());", spill, rb.p ? rb.p : "0");
     else {
       emit_ctype(c, normal_ty, g_pre);

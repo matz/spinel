@@ -586,9 +586,10 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     `read`, `binread`, `readlines` and `foreach`. A directory is a path
     with a file of the table below it. `writable?` answers false.
     `readlines` and `foreach` take a separator and `chomp:`, and no
-    limit. An empty file has no line, also with a nil separator. A
-    `read` with a length answers a binary String, as a read of the disk
-    does.
+    limit. An empty file has no line, also with a nil separator. The
+    paragraph mode leaves the newlines at the start of the file out. A
+    `read` with a length answers a binary String, and so does `foreach`
+    with a binary `mode:`. A read of the disk gives the same answers.
   - The table has no open file and no listing. `File.open`, `File.stat`
     and `Dir.glob` ask the disk, which has no such path.
   - The libraries of IRB (`--irb`, `--irb-port`, section 4.2) and each

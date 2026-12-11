@@ -88,21 +88,29 @@ static const char *fx_embed_text(const char *path) {
    NULL for a path that fx_embed_text does not answer. sep and limit are
    the arguments after the path, as sp_io_line_args converts them: a NULL
    sep is nil, which makes one record of the text. An empty file has no
-   record, also with a nil sep, as a read of an open File answers. A limit
-   needs an open File, which a file in the binary does not have. */
-static sp_StrArray *fx_embed_lines(const char *path, const char *sep, sp_int limit, int chomp, const char *name) {
+   record, also with a nil sep, as a read of an open File answers. An
+   empty sep is the paragraph mode: the newlines at the start of the text
+   are in no record, as a File reads them (String#lines keeps them). bin
+   is a binary mode: each record is a binary String. A limit needs an open
+   File, which a file in the binary does not have. */
+static sp_StrArray *fx_embed_lines(const char *path, const char *sep, sp_int limit, int chomp, int bin,
+                                   const char *name) {
   const char *text = fx_embed_text(path);
   if (!text) return NULL;
   SP_GC_ROOT_STR(text);
   if (limit) fx_gap(sp_sprintf("File.%s with a limit, on a file in the binary", name));
   sp_StrArray *lines = sp_StrArray_new();
   SP_GC_ROOT(lines);
-  if (!sp_str_byte_len(text)) return lines;
+  size_t len = sp_str_byte_len(text);
+  if (!len) return lines;
+  if (bin) sp_str_mark_binary((char *)text);   /* the records take the encoding of the text */
   if (!sep) {
     fx_strs_push(lines, text);
     return lines;
   }
   size_t offset = 0;
+  if (!sp_str_byte_len(sep))
+    while (offset < len && text[offset] == '\n') offset++;
   for (sp_String *line; (line = sp_str_line_next(text, sep, &offset, chomp));) sp_StrArray_push_e(lines, line);
   return lines;
 }
@@ -180,7 +188,7 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     SP_GC_ROOT_STR(sep);
     const char *path = sp_poly_arg_path(argv[0]);
     SP_GC_ROOT_STR(path);
-    sp_StrArray *lines = fx_embed_lines(path, sep, limit, chomp, "readlines");
+    sp_StrArray *lines = fx_embed_lines(path, sep, limit, chomp, 0, "readlines");
     if (lines) {
       *out = sp_box_nullable_obj((void *)lines, SP_BUILTIN_STR_ARRAY);
       return 1;
@@ -490,8 +498,10 @@ static int fx_file_foreach(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVa
   const char *path = sp_poly_arg_path(argv[0]);
   SP_GC_ROOT_STR(path);
   /* a file in the binary: its lines are there before the first call of
-     the block */
-  sp_StrArray *lines = fx_embed_lines(path, sep, limit, chomp, "foreach");
+     the block. A mode with "b" makes them binary, as the open of a file
+     of the disk in that mode does. */
+  int bin = fx_is_string(mode) && strchr(sp_poly_arg_str_chk(mode), 'b');
+  sp_StrArray *lines = fx_embed_lines(path, sep, limit, chomp, bin, "foreach");
   if (lines) {
     SP_GC_ROOT(lines);
     sp_RbVal each = sp_box_nil();

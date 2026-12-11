@@ -42,6 +42,13 @@ nil
 #<Encoding:BINARY (ASCII-8BIT)>
 #<Encoding:UTF-8>
 #<Encoding:UTF-8>
+["# a\n\n", "# b\n# c\n"]
+["# a", "# b\n# c\n"]
+"# a\n\n"
+"# b\n# c\n"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
 Errno::ENOENT: No such file or directory @ rb_sysopen - /@fluxpinel/app/absent.rb
 Errno::ENOENT: No such file or directory @ rb_sysopen - /@fluxpinel/app/absent.rb
 ArgumentError: negative length -1 given

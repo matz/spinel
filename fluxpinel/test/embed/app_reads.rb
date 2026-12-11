@@ -24,6 +24,15 @@ p File.readlines(empty), File.readlines(empty, nil)
 File.foreach(empty, nil) { |line| p line }
 # a read with a length is bytes
 p File.read(helper, 6).encoding, File.read(helper, nil, 7).encoding, File.read(helper).encoding
+# the paragraph mode leaves the newlines at the start of the file out, as
+# a File reads them
+para = "/@fluxpinel/app/sub/para.rb"
+p File.readlines(para, ""), File.readlines(para, "", chomp: true)
+File.foreach(para, "") { |record| p record }
+# a binary mode makes each line a binary String
+File.foreach(helper, mode: "rb") { |line| break p(line.encoding) }
+File.foreach(helper, nil, mode: "rb") { |text| p text.encoding }
+File.foreach(helper) { |line| break p(line.encoding) }
 [-> { File.read("/@fluxpinel/app/absent.rb") }, -> { File.readlines("/@fluxpinel/app/absent.rb") },
  -> { File.read(helper, -1) }, -> { File.read(helper, 1, -1) }].each do |read|
   read.call

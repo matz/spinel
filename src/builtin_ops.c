@@ -3755,21 +3755,20 @@ BuiltinSingletonAt bop_builtin_singleton_at(const char *cls, const char *name, i
       r.answer = BSA_YES, r.facts |= BSF_KERNEL_FN | (fits1 && (blk || brow->block == BF_REQUIRED) ? BSF_BLOCK : 0) | (arg_value ? BSF_ARG_VALUE : 0);
     return r;
   }
-  if (!is_kernel_module_name(cls) && builtin_cmethod_known(cls, name)) {
-    int lo, hi;
-    const char *le, *he;
+  /* (a class method, its row the one of the class on its singleton chain that has it: File.foreach is IO's) */
+  const SpAritySpec *row = is_kernel_module_name(cls) ? NULL : builtin_cmethod_row(cls, name);
+  if (row) {
     if (t.certain) {
       char cnt[64] = "";
-      if (!builtin_cmethod_takes_argc(cls, name, argc)) {
+      if (!builtin_cmethod_takes_argc(row->cls, name, argc)) {
         /* (a count it does not take is told only where the arity table words CRuby's ArgumentError) */
-        if (!builtin_arity_spec_row(cls, name, 1, 0, argc, cnt, sizeof cnt) || !cnt[0]) return r;
+        if (!builtin_arity_spec_row(row->cls, name, 1, 0, argc, cnt, sizeof cnt) || !cnt[0]) return r;
         r.facts |= BSF_BAD_COUNT;
       }
-      /* (a block the row does not record the builtin takes is not told: the else arm would drop it) */
-      int takes_blk = builtin_class_arity_spec_blk(cls, name, &lo, &hi, &le, &he);
-      if (blk && !takes_blk) return r;
+      /* (a block some call passes is told only where the row says the builtin ignores it, without a word: the
+         else arm calls it blockless) */
+      if (blk && builtin_cmethod_block_use(cls, name, NULL, NULL) != BU_IGNORES) return r;
       r.answer = BSA_YES;
-      if (takes_blk) r.facts |= BSF_BLOCK;
     }
     return r;
   }

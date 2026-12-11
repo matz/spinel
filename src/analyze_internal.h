@@ -338,6 +338,7 @@ int scope_calls_super(Compiler *c, int s);   /* analyze.c */
 enum { VL_NIL = 1 };
 int comp_method_leaves(Compiler *c, int mi, int *out, int cap, int opts, int *has_nil_out);
 int method_value_leaves(Compiler *c, int mi, int *out, int cap);
+int method_returns_node(Compiler *c, int mi, int id);
 int method_value_leaves_or_nil(Compiler *c, int mi, int *out, int cap);
 int cmethod_receiver_class(Compiler *c, int mi, int ci);
 int block_given_tail_then_last(Compiler *c, int last);

@@ -3637,15 +3637,13 @@ static int an_to_a_result_mutated(Compiler *c, int id) {
    Array.wrap's `object.to_ary || [object]` hands that object back to its caller. (A receiver of another kind, a lazy
    chain held in a local, has its own emitter.) */
 static int an_to_a_result_returned(Compiler *c, int id) {
-  int sc = id < c->nt->count ? c->nscope[id] : -1, leaves[64], recv = nt_ref(c->nt, id, "receiver");
+  int sc = id < c->nt->count ? c->nscope[id] : -1, recv = nt_ref(c->nt, id, "receiver");
   if (sc < 0 || sc >= c->nscopes || c->scopes[sc].def_node < 0) return 0;
   if (recv < 0 || nt_kind(c->nt, recv) != NK_LocalVariableReadNode || comp_scope_of(c, recv) != &c->scopes[sc]) return 0;
   const char *rn = nt_str(c->nt, recv, "name");
   LocalVar *lv = rn ? scope_local(&c->scopes[sc], rn) : NULL;
   if (!lv || !lv->is_param) return 0;
-  int n = method_value_leaves_or_nil(c, sc, leaves, 64);
-  for (int i = 0; i < n; i++) if (leaves[i] == id) return 1;
-  return 0;
+  return method_returns_node(c, sc, id);
 }
 /* The answer the poly-receiver section reaches, filtered through the question
    above. Every concrete type that section returns becomes the C type of the ONE

@@ -11502,6 +11502,13 @@ static const struct MethodLeavesEntry *comp_method_leaves_entry(Compiler *c, int
   return e;
 }
 
+int method_returns_node(Compiler *c, int mi, int id) {
+  const struct MethodLeavesEntry *e = comp_method_leaves_entry(c, mi);
+  if (!e || e->failed) return 0;
+  for (int i = 0; i < e->n; i++) if (e->leaves[i] == id) return 1;
+  return 0;
+}
+
 int comp_method_leaves(Compiler *c, int mi, int *out, int cap, int opts, int *has_nil_out) {
   const struct MethodLeavesEntry *e = comp_method_leaves_entry(c, mi);
   if (!e) return -1;

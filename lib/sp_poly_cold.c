@@ -3588,6 +3588,7 @@ sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) 
     volatile struct sp_Exception_s *ve = (volatile struct sp_Exception_s *)v.v.p;
     if (strcmp(m, "key") == 0)
       return sp_exc_is_a(ve, "KeyError") || sp_exc_is_a(ve, "NoMatchingPatternKeyError");
+    if (strcmp(m, "matchee") == 0) return sp_exc_is_a(ve, "NoMatchingPatternKeyError");
     if (strcmp(m, "receiver") == 0)
       return sp_exc_is_a(ve, "NameError") || sp_exc_is_a(ve, "FrozenError") || sp_exc_is_a(ve, "KeyError");
     if (strcmp(m, "name") == 0) return sp_exc_is_a(ve, "NameError");
@@ -7997,6 +7998,7 @@ sp_RbVal sp_poly_exc_acc(sp_RbVal v, const char *which) {
   if (!strcmp(which, "column"))  return sp_exc_parse_column_acc(e);
   if (!strcmp(which, "key"))     return sp_exc_key_acc(e);
   if (!strcmp(which, "receiver")) return sp_exc_receiver_acc(e);
+  if (!strcmp(which, "matchee")) return sp_exc_matchee_acc(e);
   if (!strcmp(which, "name"))    return sp_exc_name_acc(e);
   if (!strcmp(which, "path"))    return sp_exc_path_acc(e);
   if (!strcmp(which, "status"))  return sp_box_int(sp_exc_status_acc(e));

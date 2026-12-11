@@ -1,0 +1,10 @@
+[:b, {a: 1}, "{a: 1}: key not found: :b"]
+[:b, {a: 1}, "{x: {a: 1}}: key not found: :b"]
+[:s, {"s" => 1, a: 2}, "{\"s\" => 1, a: 2}: key not found: :s"]
+[:c, {a: 1, b: 2}, "{a: 1, b: 2}: key not found: :c"]
+[NoMatchingPatternError, false, false]
+[NoMatchingPatternKeyError, true, true]
+:z
+[:q, {q: 1}, "m"]
+"no key is available"
+"no matchee is available"

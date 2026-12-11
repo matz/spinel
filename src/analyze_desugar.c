@@ -15200,6 +15200,31 @@ int desugar_print_last_line(Compiler *c) {
   }
   return changed;
 }
+/* With a NilClass override, the unmatched arm of $~.to_s is a Ruby
+   call whose return type and side effects belong to the method. */
+int desugar_match_nil_to_s(Compiler *c) {
+  int nil_cls = comp_core_class(c, CORE_NILCLASS);
+  if (nil_cls < 0 || call_target(c, -1, nil_cls, "to_s", 0, NULL) < 0) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_GlobalVariableReadNode, recv) {
+    if (!sp_streq(nt_str(nt, recv, "name"), "$~")) continue;
+    int id = nt_parents(nt)[recv];
+    if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") != recv ||
+        !is_to_s_name(nt_str(nt, id, "name")) || nt_safe_nav(nt, id) ||
+        nt_ref(nt, id, "arguments") >= 0 || nt_ref(nt, id, "block") >= 0) continue;
+    int mark = nt->count;
+    int match = fwd_new_node_like(nt, recv, "BackReferenceReadNode");
+    nt_node_set_str(nt, match, "name", "$&");
+    int fallback = ast_call(nt, fwd_new_node_like(nt, recv, "NilNode"), "to_s", -1);
+    nt_node_reset(nt, id, "OrNode");
+    nt_node_set_ref(nt, id, "left", match);
+    nt_node_set_ref(nt, id, "right", fallback);
+    comp_stamp_scope_from(c, mark, id);
+    changed = 1;
+  }
+  return changed;
+}
 /* A regexp literal as a condition (`if /re/`) matches $_: `/re/ =~ $_`. The
    parser marks the literal (last_line); the mark moves to the call's receiver
    as cleared, so the literal is wrapped once. */

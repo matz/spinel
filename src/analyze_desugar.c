@@ -6279,7 +6279,8 @@ int desugar_hash_iter_with_index(Compiler *c) {
     TyKind st = infer_type(c, src);
     int pair = ty_is_hash(st) &&
                (sp_streq(m, "select") || sp_streq(m, "filter") || sp_streq(m, "reject") ||
-                sp_streq(m, "filter_map") || sp_streq(m, "each") || sp_streq(m, "each_pair"));
+                sp_streq(m, "find_all") || sp_streq(m, "filter_map") || sp_streq(m, "each") ||
+                sp_streq(m, "each_pair"));
     /* (a boxed receiver too: a Hash at run time, since no method of the
        program can take the name; not through `&.`) */
     int transform = sp_streq(m, "transform_values") || sp_streq(m, "transform_keys");

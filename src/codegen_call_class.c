@@ -4878,7 +4878,7 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
     if (!comp_is_sg_civ(cls, base)) {
       buf_printf(b, "sg_%s_%s = ", cls->name, base);
       if (at == TY_POLY) buf_puts(b, src);
-      else emit_boxed_text(c, at, src, b);
+      else emit_boxed_text_h(c, at, ah, src, b);
       buf_puts(b, "; ");
     } else {
       char ivn[260];
@@ -4891,13 +4891,13 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
         if (at == TY_POLY) buf_printf(b, "%s(%s)", oint_unbox(ivt), src);
         else if (at == ivt) buf_printf(b, "%s(%s)", oint_of(ivt), src);
         else {
-          Buf bx = {0}; emit_boxed_text(c, at, src, &bx);
+          Buf bx = {0}; emit_boxed_text_h(c, at, ah, src, &bx);
           buf_printf(b, "%s(%s)", oint_unbox(ivt), bx.p ? bx.p : "sp_box_nil()");
           free(bx.p);
         }
       } else if (ivt == TY_POLY) {
         if (at == TY_POLY) buf_puts(b, src);
-        else emit_boxed_text(c, at, src, b);
+        else emit_boxed_text_h(c, at, ah, src, b);
       } else if (ty_is_string(ivt) && ty_is_string(at)) {
         if (ivt_h && !ah) buf_printf(b, "SP_STR_HDL(%s)", src);
         else if (!ivt_h && ah) buf_printf(b, "SP_STR_B(%s)", src);
@@ -4907,7 +4907,7 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
       } else {
         Buf bx = {0};
         if (at == TY_POLY) buf_puts(&bx, src);
-        else emit_boxed_text(c, at, src, &bx);
+        else emit_boxed_text_h(c, at, ah, src, &bx);
         const char *bxs = bx.p ? bx.p : "sp_box_nil()";
         if (nil_value(ivt)) {
           buf_printf(b, "(%s.tag == SP_TAG_NIL ? %s : ", bxs, nil_value(ivt));
@@ -8101,7 +8101,7 @@ int emit_call_implicit_self_arms(Compiler *c, int id, Buf *b, const NodeTable *n
             if (g_plan_check) ucall_observe(c, id, omi, oc, 0);
             buf_printf(b, "%s(", mc_method(c, &c->scopes[omi]));
             if (ty_is_object(st)) { buf_printf(b, "sp_box_obj(%s, ", g_self); arysub_box_id(c, st, b); buf_puts(b, ")"); }
-            else emit_boxed_text(c, st, g_self, b);
+            else emit_boxed_text_h(c, st, st == TY_STRING && repr_self_kind_for(c, dispatch_cid, (int)(self - c->scopes)) == SA_SELF_STRBUF, g_self, b);
             emit_args_filled(c, omi, nt_ref(nt, id, "arguments"), ", ", b);
             buf_puts(b, ")");
             return 1;

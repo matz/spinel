@@ -2428,6 +2428,7 @@ static int poly_arm_reads_arg_temp(Compiler *c, int id, int v) {
 }
 static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, int argc,
                                        const int *argv, const int *atmp, const TyKind *atmp_ty,
+                                       const unsigned char *atmp_h,
                                        int blk_tmp, TyKind ret, int tv, int tr, Buf *b) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
@@ -2456,7 +2457,10 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
   int slot_o = oint_kind(ret) && repr_opt_producer(c, id);
   int slot = view_bind_temp_read(recv, "sp_unbox_class", tv);
   for (int a = 0; a < argc; a++)
-    if (poly_arm_reads_arg_temp(c, id, argv[a])) view_bind_temp(argv[a], atmp[a]);
+    if (poly_arm_reads_arg_temp(c, id, argv[a])) {
+      if (atmp_h && atmp_h[a]) ran_first_bind_read(argv[a], atmp[a]);
+      else view_bind_temp(argv[a], atmp[a]);
+    }
   int va = view_push_arm(id, g_prbd_skip, 1);
   if (ret == TY_POLY) g_arm.native_handle_node = -1;
   /* the call's own gap is a raise too (ArmCtx.gap_watch) */
@@ -2873,7 +2877,7 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
      NoMethodError from `k.inspect` (minitest's mu_pp). The re-entry
      declines where the builtin has no such method, keeping the raise. */
   else if (!rdef8 && !(kw && kw->kwh >= 0) && argc == an &&
-           emit_poly_cls_value_builtin(c, id, name, argc, argv, atmp, atmp_ty, blk_tmp, ret, tv, tr, b))
+           emit_poly_cls_value_builtin(c, id, name, argc, argv, atmp, atmp_ty, atmp_h, blk_tmp, ret, tv, tr, b))
     ;
   else if (!rdef8) buf_printf(b, " default: %s; break;", rraise8);
   buf_puts(b, " } }\nelse ");

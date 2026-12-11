@@ -371,12 +371,12 @@ static void plan_put_plain(int so, TyKind ret, const char *text, Buf *b) { if (s
 /* A setsockopt level, option name or value in temp t of type ty: an Integer as
    given, another type boxed through conv (sp_sock_level_arg(,
    sp_sock_optname_arg(level, or sp_sock_optval( ) */
-static void plan_sockopt_name(Compiler *c, TyKind ty, int t, const char *conv, Buf *b) {
+static void plan_sockopt_name(Compiler *c, TyKind ty, int h, int t, const char *conv, Buf *b) {
   char tn[24];
   snprintf(tn, sizeof tn, "_t%d", t);
   if (ty == TY_INT) { buf_printf(b, "(sp_int)%s", tn); return; }
   buf_puts(b, conv);
-  if (ty == TY_POLY) buf_puts(b, tn); else emit_boxed_text(c, ty, tn, b);
+  if (ty == TY_POLY) buf_puts(b, tn); else emit_boxed_text_h(c, ty, h, tn, b);
   buf_puts(b, ")");
 }
 static void plan_put_boxed(Compiler *c, int so, TyKind slotty, const char *text, Buf *b) { if (so) buf_printf(b, "%s(%s)", oint_unbox(slotty), text); else emit_unbox_text(c, slotty, text, b); }
@@ -3908,13 +3908,13 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_IO_SETSOCKOPT, -1, TY_UNKNOWN, PC_SAME);
       int tl = ++g_tmp;
       buf_printf(b, " case SP_BUILTIN_IO: { sp_int _t%d = ", tl);
-      plan_sockopt_name(c, atmp_ty[0], atmp[0], "sp_sock_level_arg(", b);
+      plan_sockopt_name(c, atmp_ty[0], T->atmp_h && T->atmp_h[0], atmp[0], "sp_sock_level_arg(", b);
       buf_printf(b, "; sp_sock_setsockopt((sp_File *)_t%d.v.p, _t%d, ", tv, tl);
       char conv[48];
       snprintf(conv, sizeof conv, "sp_sock_optname_arg(_t%d, ", tl);
-      plan_sockopt_name(c, atmp_ty[1], atmp[1], conv, b);
+      plan_sockopt_name(c, atmp_ty[1], T->atmp_h && T->atmp_h[1], atmp[1], conv, b);
       buf_puts(b, ", ");
-      plan_sockopt_name(c, atmp_ty[2], atmp[2], "sp_sock_optval(", b);
+      plan_sockopt_name(c, atmp_ty[2], T->atmp_h && T->atmp_h[2], atmp[2], "sp_sock_optval(", b);
       buf_printf(b, "); _t%d = ", tr);
       if (ret == TY_POLY) buf_puts(b, "sp_box_int(0)");
       else if (ret == TY_INT) buf_puts(b, "0");

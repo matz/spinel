@@ -19325,7 +19325,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     emit_super_blockarg_effect(c, id, b);
     int ts = ++g_tmp;
     buf_printf(b, " extern const char *sp_json_object_text(sp_RbVal); const char *_t%d = sp_json_object_text(", ts);
-    if (is_builtin_reopen(c->classes[cid].name)) emit_boxed_text(c, infer_builtin_self(c, cid), g_self, b);
+    if (is_builtin_reopen(c->classes[cid].name)) emit_reopen_self_boxed(c, s, b);
     else emit_boxed_text(c, ty_object(cid), g_self, b);
     buf_printf(b, "); SP_GC_ROOT_STR(_t%d); ", ts);
     if (ct >= 0) {

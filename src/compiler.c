@@ -815,6 +815,7 @@ void comp_free(Compiler *c) {
   c->hash_default_arg_memo = NULL;
   free(c->blk_body_map);
   free_str_vec(c->pres.names, c->pres.n);
+  ivs_index_free(c);
   free(c->pres.flags); free(c->pres.dyn); free(c->pres.obs); free(c->pres.memo); free(c->pres.rank);
   c->pres.obs = NULL; c->pres.obs_n = 0; c->pres.memo = NULL; c->pres.memo_n = 0;
   c->pres.rank = NULL; c->pres.rank_n = 0;

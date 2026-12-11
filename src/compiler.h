@@ -2057,6 +2057,12 @@ typedef struct {
     int noinit;
     int **ord;
     int ord_n;
+    /* ivs_kind's cycle state: the depth of asks in flight, whether one met a
+       cycle, and the generation bumped when the memo is dropped; the indexes
+       of the program's ivar writes and attribute op-writes by name */
+    int ivs_depth, ivs_cycled;
+    unsigned ivs_gen;
+    struct KnIdx *kn_writes, *kn_callwrites;
   } pres;
   /* the cells of the later prepends whose copies a guard entry chooses
      (Scope.mixin_guarded, ver_prepend_cell_name): 1 .. n_prepend_cells */
@@ -2459,6 +2465,19 @@ int comp_ivar_owner(Compiler *c, int node);
 /* The PRES_* facts of an ivar name (Compiler.pres_names), and adding one */
 int comp_pres_flags(const Compiler *c, const char *ivn);
 void comp_pres_note(Compiler *c, const char *ivn, int flag);
+/* Is an object's ivar set: 0 always, 1 when not nil, 2 cannot tell, 3 explicit flag (analyze_presence.c) */
+int ivar_set_kind(Compiler *c, int cid, const char *ivn);
+/* ...before a rank replaces the flag (ivar_set_kind answers 3 then) */
+int ivs_kind(Compiler *c, int cid, const char *ivn);
+/* Whether the family keeps the rank of each ivar's first assignment in place of the flag */
+int ivar_ranked(Compiler *c, int cid);
+/* The order class cid lists its ivars in from initialize's, ord[0..n); 0 when it has none */
+int ivs_static_order(Compiler *c, int cid, int *ord);
+/* Is an ivar_set_kind ask in flight (an answer derived then is provisional), and the generation
+   that changes when the memo is dropped (repr.c keys its cache on both) */
+int ivs_in_flight(const Compiler *c);
+unsigned ivs_flush_gen(const Compiler *c);
+void ivs_index_free(Compiler *c);
 typedef enum { VS_READ, VS_WRITE, VS_MUT, VS_RECV, VS_STORE, VS_NKINDS } VsKind;
 /* Variable-site chains (compiler.c, see vsite_build): the entries of one
    site kind of the variable named by read kind `kind`

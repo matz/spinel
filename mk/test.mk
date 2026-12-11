@@ -1303,6 +1303,11 @@ reject-test: string-minus-reject-test $(SPINEL)
 	  echo "reject-test: FAIL (a singleton def no call could reach compiled)"; ok=0; \
 	else n=$$(grep -c "singleton method on a receiver spinel cannot trace to one" "$$tmp/r.out"); [ "$$n" -eq 16 ] || \
 	  { echo "reject-test: FAIL (refused $$n of 16 untraced singleton defs)"; sed -n 1,9p "$$tmp/r.out"; ok=0; }; fi; \
+	t=test/reject/lastline_singleton_uncalled_method_write.rb; \
+	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/r.c" >"$$tmp/r.out" 2>&1; then \
+	  echo "reject-test: FAIL (a def \$$_.m beside an uncalled method's \$$_ write compiled)"; ok=0; \
+	else grep -q "singleton method on a receiver spinel cannot trace to one" "$$tmp/r.out" || \
+	  { echo "reject-test: FAIL (rejected without saying why)"; sed -n 1,5p "$$tmp/r.out"; ok=0; }; fi; \
 	t=test/reject/new_receiver_class_method_still_reached.rb; \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/nrc.c" >"$$tmp/nrc.out" 2>&1; then \
 	  echo "reject-test: FAIL (a called class method's provable NoMethodError compiled)"; ok=0; \

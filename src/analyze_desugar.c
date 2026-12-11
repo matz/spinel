@@ -14954,9 +14954,10 @@ static int ll_names_lastline(const NodeTable *nt, int g) {
 int ll_is_frame_local(const NodeTable *nt, int node) {
   return nt_int(nt, node, "ll_local", 0) != 0;   /* (the pass's own, not a name a program may spell) */
 }
-/* The method whose $_ node is: the def it is in, *depth the blocks between,
-   or -1 at the top level or in a class body. *in_params: the node is in the
-   def's parameters (a default) */
+/* The frame whose $_ node is: the def it is in, or the class, module or
+   `class << x` body (each its own frame, as a method is), *depth the blocks
+   between, or -1 at the top level. *in_params: the node is in the def's
+   parameters (a default) */
 static int ll_enclosing_def(const NodeTable *nt, const int *parent, int node, int *depth, int *in_params) {
   *depth = 0; *in_params = 0;
   for (int prev = node, p = parent[node]; p >= 0; prev = p, p = parent[p]) {
@@ -14966,12 +14967,21 @@ static int ll_enclosing_def(const NodeTable *nt, const int *parent, int node, in
     if (k == NK_DefNode) return p;
     if (k == NK_ParametersNode) *in_params = 1;
     if (k == NK_BlockNode || k == NK_LambdaNode) { (*depth)++; *in_params = 0; }
-    else if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_ProgramNode) return -1;
+    else if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) {
+      /* (a class's name and superclass, a `class << x`'s x, are read
+         where the class statement is) */
+      int body = nt_ref(nt, p, "body");
+      if (body >= 0 && body == prev) return p;
+      if (nt_ref(nt, p, "constant_path") == prev || nt_ref(nt, p, "superclass") == prev ||
+          nt_ref(nt, p, "expression") == prev) continue;
+      return p;
+    }
+    else if (k == NK_ProgramNode) return -1;
   }
   return -1;
 }
-/* The method frame whose $_ a node reads or writes: the def it is in, or
-   -1 at the top level and in a class body (parent: an_parent_map) */
+/* The frame whose $_ a node reads or writes: the def or class body it is
+   in, or -1 at the top level (parent: an_parent_map) */
 int ll_frame_def(const NodeTable *nt, const int *parent, int node) {
   int depth, in_params;
   return parent[node] >= 0 ? ll_enclosing_def(nt, parent, node, &depth, &in_params) : -1;
@@ -15016,9 +15026,16 @@ int desugar_lastline_frame_local(Compiler *c) {
     int d = ll_enclosing_def(nt, parent, g, &depth, &inp);
     if (d < 0) continue;
     Scope *fr = NULL;
+    if (nt_kind(nt, d) != NK_DefNode) {
+      /* a class body: its locals' scope */
+      int body = nt_ref(nt, d, "body");
+      fr = body >= 0 ? comp_scope_of(c, body) : NULL;
+    }
     for (int si = 0; si < c->nscopes && !fr; si++)
       if (c->scopes[si].def_node == d) fr = &c->scopes[si];
-    if (!fr || !fr->reachable) continue;
+    /* (a method no call reaches too: its $_ is its own all the same, and a
+       write left to the global would type the global for nothing) */
+    if (!fr) continue;
     char loc[64]; snprintf(loc, sizeof loc, "__ll_%s", comp_node_tag(c, d));
     scope_local_intern(fr, loc);
     int mark = nt->count, with;
@@ -15075,6 +15092,11 @@ int desugar_lastline_frame_local(Compiler *c) {
     int d = pdefs[k], dup = 0;
     for (int j = 0; j < k && !dup; j++) dup = pdefs[j] == d;
     Scope *fr = NULL;
+    if (nt_kind(nt, d) != NK_DefNode) {
+      /* a class body: its locals' scope */
+      int body = nt_ref(nt, d, "body");
+      fr = body >= 0 ? comp_scope_of(c, body) : NULL;
+    }
     for (int si = 0; si < c->nscopes && !fr; si++)
       if (c->scopes[si].def_node == d) fr = &c->scopes[si];
     if (dup || !fr || nt_int(nt, d, "ll_defaults_moved", 0)) continue;

@@ -11046,6 +11046,8 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
        rows (builtin_ops.c) */
     else if (emit_builtin_op_text(c, id, recv, rt, name, r, b)) ;
     else if (is_round_family(name)) {
+      char opc = sp_streq(name, "truncate") ? 't' : name[0];
+      int md = !half_fn ? -1 : sp_streq(half_fn, "sp_round_half_even") ? 0 : sp_streq(half_fn, "sp_round_half_down") ? 2 : -1;
       if (nonlit) {
         /* The class depends on the runtime ndigits: Float when n > 0, Integer
            when n <= 0 (CRuby). Choose at runtime and return a boxed poly. */
@@ -11053,10 +11055,7 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         buf_printf(b, "({ sp_int _t%d = ", tn); emit_int_expr(c, argv[0], b);
         buf_printf(b, "; double _t%d = (%s); (_t%d > 0)", tv, r, tn);
         buf_printf(b, " ? sp_box_float(sp_float_prec_op(_t%d, _t%d, %s))", tv, tn, precop);
-        buf_printf(b, " : ({ if (isinf(_t%d)) sp_raise_cls(\"FloatDomainError\", _t%d > 0 ? \"Infinity\" : \"-Infinity\");"
-                      " if (isnan(_t%d)) sp_raise_cls(\"FloatDomainError\", \"NaN\");"
-                      " double _f = pow(10, (double)(-_t%d)); sp_box_int(isinf(_f) ? 0 : sp_float_fit_i(%s(_t%d / _f) * _f)); }); })",
-                   tv, tv, tv, tn, cfn, tv);
+        buf_printf(b, " : sp_float_round_digits_v('%c', _t%d, _t%d, %d); })", opc, tv, tn, md);
       }
       /* round takes the tie-break mode as the others do (#3647). A nonzero
          value that rounds to zero is +0.0 where CRuby's underflow guard
@@ -11066,12 +11065,9 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       else if (ndig > 0)
         buf_printf(b, "sp_float_prec_op((%s), %d, %s)", r, ndig, precop);
       else if (ndig < 0) {  /* round to a power of ten left of the decimal -> Integer */
-        int tg = ++g_tmp;
-        buf_printf(b, "({ double _t%d = (%s);"
-                      " if (isinf(_t%d)) sp_raise_cls(\"FloatDomainError\", _t%d > 0 ? \"Infinity\" : \"-Infinity\");"
-                      " if (isnan(_t%d)) sp_raise_cls(\"FloatDomainError\", \"NaN\");"
-                      " double _f = pow(10, %d); sp_float_fit_i(%s(_t%d / _f) * _f); })",
-                   tg, r, tg, tg, tg, -ndig, cfn, tg);
+        buf_printf(b, "%s('%c', (%s), %d, %d)",
+                   repr_of(c, id).kind == RK_BOXED ? "sp_float_round_digits_v" : "sp_float_round_digits_i",
+                   opc, r, ndig, md);
       }
       else {
         int tg = ++g_tmp;

@@ -5746,6 +5746,39 @@ static SP_INLINE sp_int sp_poly_ndigits_f(sp_RbVal v, sp_float f) {
    then a Bignum. The multiple is q, q + 1 or q - 1 times 10**-nd, q the
    truncated quotient. */
 sp_RbVal sp_int_round_digits_v(int op, sp_int v, sp_int nd);
+/* Float#round/floor/ceil/truncate at a digit count <= 0 (op 'r', 'f',
+   'c', 't'; md the round's 0 even / 1 up / 2 down tie, -1 for none), as
+   CRuby answers it: the Integer the Float rounds to -- truncated for round
+   -- rounded as an Integer. Dividing by 10**-nd in double lost the low
+   digits of a value past 2**53. A Float past the word keeps the double
+   arithmetic, and its Bignum. */
+static sp_RbVal sp_float_round_digits_v(int op, double x, sp_int nd, int md) {
+  sp_poly_flo_domain_ck(x);
+  double t = op == 'f' ? floor(x) : op == 'c' ? ceil(x) : op == 't' || nd < 0 ? trunc(x)
+           : md == 0 ? sp_round_half_even(x) : md == 2 ? sp_round_half_down(x) : round(x);
+  if (t < -(sp_float)INTPTR_MIN && t >= (sp_float)INTPTR_MIN) {
+    sp_int v = (sp_int)t, p = -nd;
+    /* a tie (v ends in 5 followed by p - 1 zeros) goes toward zero for
+       half: :down, and for half: :even when the digit above it is even */
+    if (op == 'r' && (md == 0 || md == 2) && p >= 1 && p <= (sp_int)(sizeof(sp_int) >= 8 ? 19 : 10)) {
+      sp_int g = sp_ipow10(p - 1), d = v / g;
+      if (v % g == 0 && (d % 10 == 5 || d % 10 == -5) && (md == 2 || (d / 10) % 2 == 0)) op = 't';
+    }
+    return sp_int_round_digits_v(op, v, nd);
+  }
+  double f = pow(10, (double)(-nd));
+  if (isinf(f)) return sp_box_int(0);
+  double q = x / f;
+  q = op == 'f' ? floor(q) : op == 'c' ? ceil(q) : op == 't' ? trunc(q)
+    : md == 0 ? sp_round_half_even(q) : md == 2 ? sp_round_half_down(q) : round(q);
+  return sp_box_f_to_int(q * f);
+}
+/* the same into an sp_int slot: past the word is sp_float_fit_i's RangeError */
+static sp_int sp_float_round_digits_i(int op, double x, sp_int nd, int md) {
+  sp_RbVal v = sp_float_round_digits_v(op, x, nd, md);
+  if (v.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "float out of Integer range (Bignum promotion pending)");
+  return v.v.i;
+}
 /* Numeric#round(ndigits): a Float stays Float when n > 0 (rounded to n decimal
    places) and becomes Integer when n <= 0; an Integer is unchanged for n >= 0
    and rounded to a power of ten for n < 0. Mirrors the scalar Float#round(n)
@@ -5758,9 +5791,7 @@ static sp_RbVal sp_poly_round_n(sp_RbVal v, sp_int n) {
     /* the typed Float#round(n)'s own rounding, which corrects a tie the
        scaled product fell short of (1.005 * 100 is 100.49999999999999) */
     if (n > 0) return sp_box_float(sp_float_prec_op(x, n, SP_PREC_ROUND));
-    sp_poly_flo_domain_ck(x);
-    double f = pow(10, (double)(-n));
-    return isinf(f) ? sp_box_int(0) : sp_box_f_to_int(round(x / f) * f);
+    return sp_float_round_digits_v('r', x, n, -1);
   }
   /* exact, as the typed Integer#round(n) answers: a Double quotient lost
      the low digits of a value past 2**53 */
@@ -12682,12 +12713,10 @@ static sp_RbVal sp_poly_round_half(sp_RbVal v, sp_int n, sp_RbVal mode) {
      value rather than off the scaled product, exact past DBL_DIG digits */
   if (n > 0) return sp_box_float(sp_float_prec_op(x, n, md == 0 ? SP_PREC_HALF_EVEN
                                                     : md == 2 ? SP_PREC_HALF_DOWN : SP_PREC_ROUND));
-  sp_poly_flo_domain_ck(x);
-  double f = pow(10, (double)(-n));
-  /* sp_box_f_to_int, not sp_float_fit_i: the keyword-less sp_poly_round_n
+  /* the boxed answer, not sp_int's: the keyword-less sp_poly_round_n
      answers a Bignum past the machine word (#4688), and the tie-break mode
      cannot be what decides whether the same value is representable. */
-  return isinf(f) ? sp_box_int(0) : sp_box_f_to_int(sp_round_half_c(x / f, md) * f);
+  return sp_float_round_digits_v('r', x, n, md);
 }
 /* The value of the Symbol key `name` in the keyword Hash h, nil when h has
    no such key. Another key raises CRuby's ArgumentError, unknown keyword,
@@ -12720,8 +12749,7 @@ static sp_int sp_float_round_half_i(double x, sp_int nd, sp_RbVal mode) {
   if (isinf(x)) sp_raise_cls("FloatDomainError", x > 0 ? "Infinity" : "-Infinity");
   if (isnan(x)) sp_raise_cls("FloatDomainError", "NaN");
   if (nd == 0) return sp_float_fit_i(sp_round_half_c(x, md));
-  double f = pow(10, (double)(-nd));
-  return isinf(f) ? 0 : sp_float_fit_i(sp_round_half_c(x / f, md) * f);
+  return sp_float_round_digits_i('r', x, nd, md);
 }
 /* promote mode's answer for the no-digits form: an Integer too wide for the
    machine word widens to a Bignum rather than failing, exactly as the

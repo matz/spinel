@@ -307,8 +307,8 @@ static int fx_num_prec(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
     double x = r.v.f, v = sp_float_prec_op(x, n, SP_PREC_ROUND);
     *out = sp_box_float(x != 0.0 && v == 0.0 ? 0.0 : v);
   } else if (r.tag == SP_TAG_INT && has_half) {
-    sp_int_round_check_ndigits(n);
-    *out = sp_box_int(sp_int_round_half_v(r.v.i, n, half));
+    /* a boxed answer: it is a Bignum past the word */
+    *out = sp_int_round_half_v(r.v.i, n, half);
   } else if (r.tag == SP_TAG_INT) {
     *out = sp_int_round_digits_v('r', r.v.i, n);
   } else {

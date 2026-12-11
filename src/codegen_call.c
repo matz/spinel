@@ -20049,13 +20049,21 @@ static int poly_nil_eq_is_users(Compiler *c, int id, int eq) {
 }
 /* The hook answers for a program object whose method takes nil: `!=` its
    own, else the negation of its `==`. Any other value is nil only when it
-   is nil. A call typed boxed keeps the method's answer. */
-static void emit_poly_nil_eq_user(Compiler *c, int id, int recv, int eq, Buf *b) {
+   is nil. A call typed boxed keeps the method's answer. `arg`, where it is
+   no literal nil (-1 for one), is a call typed nil, run after the receiver
+   for its effect (`x == none`). */
+static void emit_poly_nil_eq_user(Compiler *c, int id, int recv, int arg, int eq, Buf *b) {
   int tv = ++g_tmp, tu = ++g_tmp;
   int boxed = repr_of(c, id).kind == RK_BOXED;
   buf_printf(b, "({ sp_RbVal _t%d = ", tv);
   emit_boxed(c, recv, b);
-  buf_printf(b, "; sp_RbVal _t%d; ", tu);
+  buf_puts(b, "; ");
+  /* (the receiver held while the argument's call allocates) */
+  if (arg >= 0) {
+    buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); (void)(", tv);
+    emit_expr_for_effect(c, arg, b); buf_puts(b, "); ");
+  }
+  buf_printf(b, "sp_RbVal _t%d; ", tu);
   if (!eq)
     buf_printf(b, "sp_poly_user_cmp(\"!=\", _t%d, sp_box_nil(), &_t%d) ? %s_t%d%s : ",
                tv, tu, boxed ? "" : "sp_poly_truthy(", tu, boxed ? "" : ")");
@@ -20388,8 +20396,8 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
       /* The nil-typed operand's evaluation. As the RECEIVER it runs before the
          test, which a comma expresses; as the ARGUMENT it runs after the
          receiver, which needs the test's value held while it runs. */
-      if (a_nil && ot == TY_POLY && poly_nil_eq_is_users(c, id, eq)) {
-        emit_poly_nil_eq_user(c, id, recv, eq, b);
+      if ((a_nil || a_niltyped) && ot == TY_POLY && poly_nil_eq_is_users(c, id, eq)) {
+        emit_poly_nil_eq_user(c, id, recv, a_nil ? -1 : argv[0], eq, b);
         return 1;
       }
       int nt_tmp = 0;

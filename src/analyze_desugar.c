@@ -1707,6 +1707,23 @@ static int yic_is_closure_call(const NodeTable *nt, int node) {
 static int yic_names_block_given(const char *nm) {
   return nm && (sp_streq(nm, "block_given?") || sp_streq(nm, "iterator?"));
 }
+/* The name node n gives a method, a Symbol or a String literal's, or NULL */
+static const char *yic_literal_name(const NodeTable *nt, int n) {
+  if (n < 0) return NULL;
+  NodeKind k = nt_kind(nt, n);
+  return k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
+}
+/* Does node id define a method of either name: a def, an alias, or a
+   define_method / alias_method (lowered to defs only after this pass)? */
+static int yic_defines_block_given(const NodeTable *nt, int id) {
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode) return yic_names_block_given(nt_str(nt, id, "name"));
+  if (k == NK_AliasMethodNode) return yic_names_block_given(yic_literal_name(nt, nt_ref(nt, id, "new_name")));
+  const char *cn = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  if (!cn || (!is_define_method_name(cn) && !is_alias_method_name(cn))) return 0;
+  int an = 0; const int *av = nt_call_args(nt, id, &an);
+  return an > 0 && yic_names_block_given(yic_literal_name(nt, av[0]));
+}
 /* Does the program define a method of either name? Then a bare call may be
    that method's (emit_kernel_fn asks the self chain), so no closure's call
    is rewritten and each is left to codegen as before. */
@@ -1716,7 +1733,7 @@ static int yic_program_defines_block_given(const NodeTable *nt) {
   if (seen == nt) return answer;
   seen = nt; answer = 0;
   for (int id = 0; id < nt->count && !answer; id++)
-    if (nt_kind(nt, id) == NK_DefNode && yic_names_block_given(nt_str(nt, id, "name"))) answer = 1;
+    if (yic_defines_block_given(nt, id)) answer = 1;
   return answer;
 }
 static int yic_is_block_given(const NodeTable *nt, int node) {

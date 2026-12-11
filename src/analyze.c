@@ -49785,11 +49785,17 @@ static void widen_late_nil_params(Compiler *c, const NodeTypes *before) {
   do {
     changed = 0;
     infer_memo_boundary();
-    NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+    for (int id = 0; id < c->nt->count; id++) {
+      NodeKind kind = nt_kind(c->nt, id);
+      if (kind != NK_CallNode && kind != NK_SuperNode) continue;
       if (nt_ref(c->nt, id, "arguments") < 0) continue;
       Scope *caller = comp_scope_of(c, id);
       if (caller && !caller->reachable) continue;
-      int entries[CPT_MAX], n = cplan_entries(c, id, entries, CPT_MAX);
+      int entries[CPT_MAX], n;
+      if (kind == NK_SuperNode) {
+        entries[0] = cplan_super_target(c, id, caller, NULL);
+        n = 1;
+      } else n = cplan_entries(c, id, entries, CPT_MAX);
       for (int j = 0; j < n; j++) {
         if (entries[j] < 0) continue;
         Scope *m = &c->scopes[entries[j]];
@@ -49806,6 +49812,48 @@ static void widen_late_nil_params(Compiler *c, const NodeTypes *before) {
       }
     }
   } while (changed);
+}
+
+static void lift_late_nil_returns(Compiler *c, const NodeTypes *before) {
+  /* A method whose body tail is one of the locals just declared poly still
+     carries an UNKNOWN return, which emits a `void` C function -- the value
+     is then dropped at every call site (#3337: `def txn; r = yield; r; end`
+     called with a block whose own tail is a local read; `r` only settles in
+     the backstop above, after the last return pass). Lift ONLY returns that
+     are still UNKNOWN: widening an established return here is what
+     c->an.ret_no_new_poly deliberately prevents. Iterated so a caller whose tail
+     is such a call picks the type up too. The top level (scope 0) has no
+     value, as infer_return_types has it. */
+  for (int iter = 0; before || iter < 8; iter++) {
+    int lifted = 0;
+    /* A NIL return was read off a local the loop above just made poly:
+       `h = nil; h ||= {}; h` is nil through the fixpoint, because the
+       element-less `{}` stays UNKNOWN, and the method then dropped the hash
+       it built. Its tail or one of its returns now reads poly. */
+    NT_FOREACH_KIND(c->nt, NK_ReturnNode, rid) {
+      Scope *rs = comp_scope_of(c, rid);
+      if (rs && rs->ret == TY_NIL && return_node_type(c, rid) == TY_POLY &&
+          !rs->ret_rbs_seeded && !rs->ret_specialized && !rs->cs_synth &&
+          !rs->is_lowered_yield) { scope_set_ret(rs, TY_POLY); lifted = 1; }
+    }
+    for (int s = 1; s < c->nscopes; s++) {
+      Scope *sc = &c->scopes[s];
+      if (sc->body < 0) continue;
+      if (sc->ret == TY_NIL && !sc->ret_rbs_seeded && !sc->ret_specialized &&
+          !sc->cs_synth && !sc->is_lowered_yield) {
+        /* (or a call on it whose own type is not nil: `h&.size`, which
+           answers nil or the Integer, so the method returns either) */
+        TyKind bt = infer_type(c, sc->body);
+        if (bt == TY_POLY || (!ty_is_unknown_or_void(bt) && bt != TY_NIL)) { scope_set_ret(sc, TY_POLY); lifted = 1; }
+        continue;
+      }
+      if (sc->ret != TY_UNKNOWN) continue;
+      TyKind rl = infer_type(c, sc->body);
+      if (!ty_is_unknown_or_void(rl)) { scope_set_ret(sc, rl); lifted = 1; }
+    }
+    if (!lifted) break;
+    if (before) widen_late_nil_params(c, before);
+  }
 }
 
 static void an_phase_late_widen(Compiler *c, NodeTypes *promote_before) {
@@ -49836,65 +49884,35 @@ static void an_phase_late_widen(Compiler *c, NodeTypes *promote_before) {
     if (nnn == nncap) { nncap = nncap ? nncap * 2 : 16; nonnil = sp_xrealloc(nonnil, (size_t)nncap * sizeof *nonnil); }
     nonnil[nnn++] = wl;
   }
+  NodeTypes before = { NULL, 0 };
   if (nnn) {
-    NodeTypes before;
     node_types_take(c, &before);
     for (int k = 0; k < nnn; k++)
       if (!nonnil[k]->rbs_seeded) lv_set_type(nonnil[k], TY_POLY);
     /* Bind the widened arguments before marking the remaining slots nil-only. */
     widen_late_nil_params(c, &before);
-    free(before.ty);
   }
   for (int s = 0; s < c->nscopes; s++)
     for (int i = 0; i < c->scopes[s].nlocals; i++) {
       LocalVar *blv = &c->scopes[s].locals[i];
       if (!blv->is_param && blv->type == TY_UNKNOWN) lv_set_type(blv, TY_POLY);
+    }
+  free(nonnil);
+
+  /* Propagate a producer's widened return before nil-only slots acquire
+     the same boxed representation. */
+  if (before.ty) lift_late_nil_returns(c, &before);
+  free(before.ty);
+  for (int s = 0; s < c->nscopes; s++)
+    for (int i = 0; i < c->scopes[s].nlocals; i++) {
+      LocalVar *blv = &c->scopes[s].locals[i];
       /* A slot left at TY_NIL only ever saw nil (it never narrowed against an
          object). It has no object class, so represent it as a boxed-nil poly.
          Applies to params too (a purely-nil param). An --rbs-seeded slot keeps
          its pinned type. */
       if (blv->type == TY_NIL && !blv->rbs_seeded) { lv_set_type(blv, TY_POLY); blv->nil_only = 1; }
     }
-  free(nonnil);
-
-  /* A method whose body tail is one of the locals just declared poly still
-     carries an UNKNOWN return, which emits a `void` C function -- the value
-     is then dropped at every call site (#3337: `def txn; r = yield; r; end`
-     called with a block whose own tail is a local read; `r` only settles in
-     the backstop above, after the last return pass). Lift ONLY returns that
-     are still UNKNOWN: widening an established return here is what
-     c->an.ret_no_new_poly deliberately prevents. Iterated so a caller whose tail
-     is such a call picks the type up too. The top level (scope 0) has no
-     value, as infer_return_types has it. */
-  for (int iter = 0; iter < 8; iter++) {
-    int lifted = 0;
-    /* A NIL return was read off a local the loop above just made poly:
-       `h = nil; h ||= {}; h` is nil through the fixpoint, because the
-       element-less `{}` stays UNKNOWN, and the method then dropped the hash
-       it built. Its tail or one of its returns now reads poly. */
-    NT_FOREACH_KIND(c->nt, NK_ReturnNode, rid) {
-      Scope *rs = comp_scope_of(c, rid);
-      if (rs && rs->ret == TY_NIL && return_node_type(c, rid) == TY_POLY &&
-          !rs->ret_rbs_seeded && !rs->ret_specialized && !rs->cs_synth &&
-          !rs->is_lowered_yield) { scope_set_ret(rs, TY_POLY); lifted = 1; }
-    }
-    for (int s = 1; s < c->nscopes; s++) {
-      Scope *sc = &c->scopes[s];
-      if (sc->body < 0) continue;
-      if (sc->ret == TY_NIL && !sc->ret_rbs_seeded && !sc->ret_specialized &&
-          !sc->cs_synth && !sc->is_lowered_yield) {
-        /* (or a call on it whose own type is not nil: `h&.size`, which
-           answers nil or the Integer, so the method returns either) */
-        TyKind bt = infer_type(c, sc->body);
-        if (bt == TY_POLY || (!ty_is_unknown_or_void(bt) && bt != TY_NIL)) { scope_set_ret(sc, TY_POLY); lifted = 1; }
-        continue;
-      }
-      if (sc->ret != TY_UNKNOWN) continue;
-      TyKind rl = infer_type(c, sc->body);
-      if (!ty_is_unknown_or_void(rl)) { scope_set_ret(sc, rl); lifted = 1; }
-    }
-    if (!lifted) break;
-  }
+  lift_late_nil_returns(c, NULL);
 
   /* Re-merge inherited ivar NAMES into subclasses now that the fixpoint has
      registered every ivar -- including ones a parent only gained from an

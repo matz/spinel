@@ -3799,9 +3799,15 @@ static int static_nil_reader_cond(Compiler *c, int pred) {
   if (rk != NK_InstanceVariableReadNode &&
       rk != NK_LocalVariableReadNode &&
       rk != NK_SelfNode) return -1;
-  if (!ty_is_object(repr_of(c, recv).as_ty)) return -1;  /* a real getter receiver */
+  TyKind rt = repr_of(c, recv).as_ty;
+  if (!ty_is_object(rt)) return -1;
+  int cid = ty_object_class(rt);
+  if (cplan_user(c, pred).dispatch != CP_NONE) return -1;
+  if (!call_attr_target(c, pred, cid, cn, 0, NULL)) return -1;
+  if (!comp_ty_value_obj(c, rt) && reader_override_ty(c, pred, cid, cn) != TY_UNKNOWN) return -1;
+  const char *rn = comp_resolve_alias(c, cid, cn);
   char nm[256];
-  snprintf(nm, sizeof nm, "@%s", cn);
+  snprintf(nm, sizeof nm, "@%s", rn);
   return ivar_all_writes_nil(c, nm);
 }
 

@@ -562,8 +562,8 @@ static int ivs_base_kind(Compiler *c, int cid, const char *ivn) {
 /* Can an instance_variable_set of a computed name (Compiler.pres_dyn) reach
    a write no emitter marks? A computed set into a class of the program's
    marks the ivar it names (ivar_set_mark, by name at run time); a method of
-   the program's of that name may write anything, so a program that has one
-   leaves every class unmarked. */
+   the program's of that name that such a call can reach may write anything,
+   so a program with one leaves every class unmarked. */
 static int ivs_dyn_set_user(Compiler *c) {
   for (int i = 0; i < c->pres.ndyn; i++) {
     int u = c->pres.dyn[i];

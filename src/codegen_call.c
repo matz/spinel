@@ -28505,6 +28505,36 @@ static int emit_unrouted_gap(Compiler *c, int id, Buf *b) {
    call plan's cplan_poly_sub): the poly dispatch picks the method by the
    value's class. */
 static void emit_call_reboxed(Compiler *c, int id, int recv, Buf *b) {
+  /* A read of a rooted local the call's own arguments and block leave
+     bound is boxed where the dispatch takes its receiver, inside the
+     call's own expression (read_unbound_by_call): the local keeps the
+     object the box wraps, so neither the box nor the dispatch's copy of it
+     is rooted. A box held in the statement's prelude instead had other
+     operands' code run before the call, and was rooted wherever that
+     prelude was not the statement's own. */
+  if (read_unbound_by_call(c, recv, id)) {
+    Buf bx; memset(&bx, 0, sizeof bx);
+    emit_boxed(c, recv, &bx);
+    if (bx.p && strlen(bx.p) < ARGOV_TEXT_LEN) {
+      int vs = view_bind(recv, "%s", bx.p);
+      (void)vs;
+      free(bx.p);
+      if (g_plan_check) {
+        int pa_frame = pa_begin(id);
+        pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_SUBDISPATCH, -1, TY_UNKNOWN, PC_SAME);
+        pa_end(c, pa_frame, cplan_poly_sub(c, id));
+      }
+      int vw = view_push(c, recv, TY_POLY);
+      int svid = g_subdispatch_id, svur = g_subdispatch_unrooted;
+      g_subdispatch_id = id; g_subdispatch_unrooted = 1;
+      emit_call(c, id, b);
+      g_subdispatch_id = svid; g_subdispatch_unrooted = svur;
+      view_pop(c, vw);
+      view_unbind(g_n_argov - 1);
+      return;
+    }
+    free(bx.p);
+  }
   int tsd = ++g_tmp;
   /* (a read of a local whose own slot is rooted, which nothing in the
      statement rebinds, keeps the object the box wraps: the box needs no

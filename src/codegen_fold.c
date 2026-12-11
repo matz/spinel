@@ -14388,6 +14388,20 @@ int read_unbound_in_stmt(Compiler *c, int node) {
   return !stmt_may_rebind_local(c, st, node, nt_str(c->nt, node, "name"));
 }
 
+/* A read of a local whose own slot is rooted, which the call's own arguments
+   and block do not rebind. Read where the call's own expression starts, it
+   holds the local's object until the call returns: what runs in between is
+   those arguments' code and the callee's, and a callee cannot assign a
+   non-captured local of this frame. */
+int read_unbound_by_call(Compiler *c, int node, int call) {
+  Scope *s = NULL;
+  if (!read_of_rooted_local(c, node, &s)) return 0;
+  const char *nm = nt_str(c->nt, node, "name");
+  int args = nt_ref(c->nt, call, "arguments"), blk = nt_ref(c->nt, call, "block");
+  return !(args >= 0 && subtree_writes_var(c, args, nm, VW_LOCAL)) &&
+         !(blk >= 0 && subtree_writes_var(c, blk, nm, VW_LOCAL));
+}
+
 static int reopen_takes_boxed_self(Compiler *c, int cid) {
   const char *cn = cid >= 0 ? c->classes[cid].c_name : NULL;
   return cn && (sp_streq(cn, "Object") || sp_streq(cn, "Array") ||

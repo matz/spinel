@@ -75,7 +75,15 @@ const char *builtin_name_kw_taken(const char *name, int npos);
    or a BALK of a library the program requires.
    The `**` split's gate. */
 int builtin_name_kwless(const char *name);
-/* Accepted positional counts projected from builtin_arity.inc (builtin_names.c). */
+/* What a builtin method does with a block, as CRuby 4.0 was seen to (builtin_arity.inc's class-side rows):
+   unproved (no row, or the probe could not tell), ignores it (and warns), runs it during the call (with self
+   rebound, class_eval-style), or keeps it (the answer reaches it). */
+typedef enum { BU_UNPROVED, BU_IGNORES, BU_IGNORES_WARNS, BU_RUNS, BU_RUNS_SELF, BU_KEEPS } BlockUse;
+/* The minimum of a class-side row that records only the block use of a method taking any count (Dir.[]): the
+   readers of counts, and of the names a class answers, skip it */
+enum { SP_ARITY_BLOCK_ONLY = -2 };
+/* Accepted positional counts projected from builtin_arity.inc (builtin_names.c); a class-side row's block use,
+   and for BU_RUNS the values a step yields (-1: they differ) and the first one's class (NULL: it differs). */
 typedef struct {
   const char *cls;
   const char *m;
@@ -87,6 +95,9 @@ typedef struct {
   int blk_max;
   const char *blk_lo_exp;
   const char *blk_hi_exp;
+  BlockUse blk_use;
+  int blk_nyield;
+  const char *blk_ycls;
   const char *feature;
 } SpAritySpec;
 int builtin_method_arity(const char *cls, const char *m, int *out);
@@ -110,6 +121,13 @@ int builtin_cmethod_takes_argc(const char *cls, const char *name, int argc);
 int builtin_cmethod_known_any(const char *name);
 int builtin_cmethod_name_any(const char *name);
 int builtin_cmethod_span(const char *cls, const char *name, int *lo, int *hi);
+/* The class-side row (builtin_arity.inc) of builtin class cls's own class method `name`, found on its singleton
+   chain as CRuby looks it up (File.foreach is IO's), of the core or a library the program has: NULL for none. */
+const SpAritySpec *builtin_cmethod_row(const char *cls, const char *name);
+/* What that method does with a block, as its row says: BU_UNPROVED where there is no row, or the probe could not
+   tell. For BU_RUNS, *nyield the values a step yields (-1: they differ) and *ycls the first one's class (NULL: it
+   differs); either may be NULL. */
+BlockUse builtin_cmethod_block_use(const char *cls, const char *name, int *nyield, const char **ycls);
 int builtin_kernel_fn_span(const char *name, int with_block, int *lo, int *hi);
 int builtin_super_cmethod_known(const char *cls, const char *name);
 void builtin_cmethod_each(const char *cls, void (*fn)(void *, const char *), void *ud);

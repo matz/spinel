@@ -1,4 +1,5 @@
 #include "codegen_internal.h"
+#include <ctype.h>
 
 /* Does class k, or a class below it, hold a slot for ivar nm? A method of
    k runs on a subclass's instance too, whose slot it then reads. */
@@ -5056,6 +5057,113 @@ static int lit_table(Compiler *c, int id, int is_hash) {
   return lt;
 }
 
+enum { LC_NONE, LC_INT, LC_FLT, LC_SYM, LC_ADDR, LC_STR_B, LC_BOXED };
+/* (a typed literal's rows are cheap calls: the loop pays only past a few hundred) */
+enum { LIT_LOOP_MIN_ROWS = 256 };
+
+/* (a frozen literal's address: a static constant, the same object at every row) */
+static int lit_fzl_addr(const char *t) {
+  static const char *const forms[][2] = { { "((char *)_fzl_", ".d)" }, { "(&_fzl_", "_o.s)" } };
+  size_t tl = strlen(t);
+  for (size_t f = 0; f < sizeof forms / sizeof forms[0]; f++) {
+    size_t pl = strlen(forms[f][0]), sl = strlen(forms[f][1]);
+    if (tl <= pl + sl || strncmp(t, forms[f][0], pl) != 0 || strcmp(t + tl - sl, forms[f][1]) != 0) continue;
+    size_t i = pl;
+    while (i < tl - sl && (isalnum((unsigned char)t[i]) || t[i] == '_')) i++;
+    if (i == tl - sl) return 1;
+  }
+  return 0;
+}
+
+/* One argument of a row as a static table's row, by its emitted text (lit_leaf_row's reading) */
+static int lit_col_kind(const char *t, Buf *row) {
+  static const char sb[] = "SP_STR_B(";
+  size_t tl = strlen(t);
+  if (lit_leaf_row(t, row)) return LC_BOXED;
+  if (lit_fzl_addr(t)) { buf_printf(row, "%s,", t); return LC_ADDR; }
+  if (tl > sizeof sb && strncmp(t, sb, sizeof sb - 1) == 0 && t[tl - 1] == ')') {
+    char *in = strndup(t + sizeof sb - 1, tl - sizeof sb);
+    int ok = lit_fzl_addr(in);
+    if (ok) buf_printf(row, "%s,", in);
+    free(in);
+    return ok ? LC_STR_B : LC_NONE;
+  }
+  const char *p = t;
+  int sym = strncmp(p, "((sp_sym)", 9) == 0;
+  if (sym) p += 9;
+  if (!*p) return LC_NONE;
+  for (const char *q = p; *q; q++)
+    if (!strchr("0123456789abcdefABCDEFxXL.+-() ", *q)) return LC_NONE;
+  int kind = sym ? LC_SYM : tl > 2 && strcmp(t + tl - 2, "LL") == 0 ? LC_INT :
+             strchr(t, '.') && !strpbrk(t, "xXfFL") ? LC_FLT : LC_NONE;
+  if (kind) buf_printf(row, "%s,", t);
+  return kind;
+}
+
+/* A typed literal's rows from `from` on, each `f(_t<t>, a[, b]);` of constant arguments, become one loop over
+   static tables (lit_table's reason); any other row leaves them as they are */
+static void lit_rows_as_loop(int t, size_t from) {
+  enum { MAX_COLS = 2 };
+  Buf rows[MAX_COLS]; memset(rows, 0, sizeof rows);
+  int kind[MAX_COLS] = { 0 }, ncol = -1, nrows = 0, ok = 1;
+  char *fn = NULL;
+  char head[32]; snprintf(head, sizeof head, "(_t%d, ", t);
+  const char *p = g_pre->p + from, *end = g_pre->p + g_pre->len;
+  while (ok && p < end) {
+    while (p < end && *p == ' ') p++;
+    const char *nm = p;
+    while (p < end && (isalnum((unsigned char)*p) || *p == '_')) p++;
+    size_t hl = strlen(head);
+    if (p == nm || (size_t)(end - p) < hl || strncmp(p, head, hl) != 0) { ok = 0; break; }
+    if (!fn) fn = strndup(nm, (size_t)(p - nm));
+    else if (strlen(fn) != (size_t)(p - nm) || strncmp(fn, nm, (size_t)(p - nm)) != 0) { ok = 0; break; }
+    p += hl;
+    int col = 0, depth = 0;
+    const char *a = p;
+    for (; ok && p < end; p++) {
+      if (*p == '(') depth++;
+      else if (*p == ')' && depth > 0) depth--;
+      else if ((*p == ',' && depth == 0) || *p == ')') {
+        char *arg = strndup(a, (size_t)(p - a));
+        int k = col < MAX_COLS ? lit_col_kind(arg, &rows[col]) : LC_NONE;
+        if (k == LC_NONE || (kind[col] && kind[col] != k)) ok = 0;
+        else kind[col] = k;
+        free(arg);
+        col++;
+        if (*p == ')') break;
+        a = p + 2;
+        if (a > end || p[1] != ' ') ok = 0;
+        else p++;
+      }
+    }
+    if (!ok || p >= end || strncmp(p, ");\n", 3) != 0 || (ncol >= 0 && col != ncol)) { ok = 0; break; }
+    ncol = col; nrows++;
+    p += 3;
+  }
+  if (ok && nrows > 0) {
+    Buf out; memset(&out, 0, sizeof out);
+    int lc = ++g_tmp;
+    for (int i = 0; i < ncol; i++) {
+      emit_indent(&out, g_indent);
+      if (kind[i] == LC_ADDR || kind[i] == LC_STR_B)
+        buf_printf(&out, "static __typeof__(%.*s) const", (int)strcspn(rows[i].p, ","), rows[i].p);
+      else buf_printf(&out, "static const %s", kind[i] == LC_INT ? "long long" : kind[i] == LC_FLT ? "double" :
+                                               kind[i] == LC_SYM ? "sp_sym" : "sp_RbVal");
+      buf_printf(&out, " _lc%d_%d[] = { %s };\n", lc, i, rows[i].p);
+    }
+    emit_indent(&out, g_indent);
+    buf_printf(&out, "for (sp_int _li%d = 0; _li%d < %d; _li%d++) %s(_t%d", lc, lc, nrows, lc, fn, t);
+    for (int i = 0; i < ncol; i++)
+      buf_printf(&out, kind[i] == LC_STR_B ? ", SP_STR_B(_lc%d_%d[_li%d])" : ", _lc%d_%d[_li%d]", lc, i, lc);
+    buf_puts(&out, ");\n");
+    g_pre->len = from; g_pre->p[from] = 0;
+    buf_puts(g_pre, out.p);
+    free(out.p);
+  }
+  for (int i = 0; i < MAX_COLS; i++) free(rows[i].p);
+  free(fn);
+}
+
 /* An Array or Hash literal ([...], {...}, a keyword hash) (emit_expr_node's arms, in their order) */
 static int emit_array_hash_literal_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
   if (ty_k == NK_ArrayNode) {
@@ -5199,6 +5307,7 @@ static int emit_array_hash_literal_expr(Compiler *c, int id, Buf *b, const NodeT
     else buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new();\n", k, t, k);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", t);
+    size_t rows_from = g_pre->len;
     if (sp_streq(k, "Str") && str_lit_reads_late(c, els, n)) {
       emit_str_lit_late(c, els, n, t);
       buf_printf(b, "_t%d", t);
@@ -5281,6 +5390,7 @@ else {
         free(el.p);
       }
     }
+    if (lit_rows_at_least(nt, id, LIT_LOOP_MIN_ROWS) >= LIT_LOOP_MIN_ROWS) lit_rows_as_loop(t, rows_from);
     buf_printf(b, "_t%d", t);
     return 1;
   }
@@ -5315,6 +5425,7 @@ else {
     else buf_printf(g_pre, "sp_%sHash *_t%d = sp_%sHash_new();\n", hn, t, hn);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", t);
+    size_t rows_from = g_pre->len;
     int sym_poly = (repr_hash_is(hr, TY_SYMBOL, TY_POLY) || repr_hash_is(hr, TY_STRING, TY_POLY));
     int poly_poly = (repr_hash_is(hr, TY_POLY, TY_POLY));
     for (int j = 0; j < n; j++) {
@@ -5452,6 +5563,7 @@ else {
       buf_puts(g_pre, (tk >= 0 || tv >= 0) ? "); }\n" : ");\n");
       free(kb.p); free(vb.p);
     }
+    if (lit_rows_at_least(nt, id, LIT_LOOP_MIN_ROWS) >= LIT_LOOP_MIN_ROWS) lit_rows_as_loop(t, rows_from);
     buf_printf(b, "_t%d", t);
     return 1;
   }

@@ -4997,6 +4997,13 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
      alone, `URI::HTTP.build` returned an object into another class's nil
      slot (#4930). */
   if (found && !an_builtin_only) {
+    /* A boxed receiver's `new` goes first to emit_call_new_arms (a constructor
+       switch over SP_TAG_CLASS, or an SP_TAG_CLASS ? ctor : instance split when
+       repr_of(id) is boxed), which always yields sp_RbVal. Leaving the type at
+       an instance-`new` return (e.g. TY_STRING when Command#new and Wrapped.new
+       both return String) collides sp_RbVal with const char * and suppresses
+       the SP_TAG_CLASS instance split. */
+    if (sp_streq(name, "new")) { *out = TY_POLY; return 1; }
     int ncc = 0;
     const PolyCand *ccs = comp_cmethod_candidates_at(c, id, name, &ncc);
     for (int ki = 0; ki < ncc; ki++) {

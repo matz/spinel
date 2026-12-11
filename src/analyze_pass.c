@@ -1608,7 +1608,7 @@ int widen_arrays_from_map_bang(Compiler *c) {
     int body = blockless ? -1 : nt_ref(nt, blk, "body");
     int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
     if (bn <= 0 && !blockless) continue;
-    TyKind tt = blockless ? TY_POLY : infer_type(c, bb[bn - 1]);
+    TyKind tt = blockless ? TY_POLY : block_value_join_ty(c, body, infer_type(c, bb[bn - 1]));
     if (tt == TY_UNKNOWN) continue;
     int recv = wi_arr >= 0 ? wi_arr : nt_ref(nt, id, "receiver");
     if (recv >= 0) recv = mutated_array(c, recv);

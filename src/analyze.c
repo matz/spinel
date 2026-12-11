@@ -30809,7 +30809,7 @@ static int desugar_fresh_array_map_bang(Compiler *c) {
     int body = nt_ref(nt, blk, "body");
     int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
     if (bn <= 0 || !is_fresh_array(c, recv)) continue;
-    TyKind rt = infer_type(c, recv), tt = infer_type(c, bb[bn - 1]);
+    TyKind rt = infer_type(c, recv), tt = block_value_join_ty(c, body, infer_type(c, bb[bn - 1]));
     if (tt == TY_UNKNOWN || !ty_is_array(rt) || rt == TY_POLY_ARRAY || tt == ty_array_elem(rt)) continue;
     nt_set_str(nt, w, "name", sp_streq(nm, "map!") ? "map" : "collect");
     changed = 1;

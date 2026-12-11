@@ -4169,9 +4169,19 @@ static int cdefer_names_non_ascii(void) {
   return 0;
 }
 
+/* Set while cdefer_finish places one round of a group's cells (below): the
+   parameters mark stays for the rounds and the pass after them. */
+static int g_cd_keep_pe;
+/* The group cells in name order, each name's in the order they were made:
+   a cell's place among its name's (cdefer_finish's rounds). */
+static int cd_grp_cmp(const void *a, const void *b) {
+  int x = *(const int *)a, y = *(const int *)b;
+  int r = strcmp(g_cdefer_v[x].name, g_cdefer_v[y].name);
+  return r ? r : (x > y) - (x < y);
+}
 static void cdefer_finish(Buf *b, size_t from) {
   if (!b->p || from > b->len) return;
-  if (cdefer_names_non_ascii()) { cdefer_finish_seq(b, from, NULL, 0); return; }
+  if (cdefer_names_non_ascii()) { cdefer_finish_seq(b, from, NULL, g_cd_keep_pe); return; }
   /* (the proc-return frame's landing, `setjmp(_h.jb)`, only returns
      `_h.val`: nothing past it reads a cell) */
   int sj = 0;
@@ -4260,16 +4270,37 @@ static void cdefer_finish(Buf *b, size_t from) {
   free(tv);
   if (ngrp) {
     free(eat); free(ecnt); free(skip);
-    cdefer_finish_seq(b, from, grp, 1);
-    /* (the others: the cell list without the group's, for the one scan) */
+    /* The group's cells in rounds: round r places the r-th cell of each
+       name, in one scan, its names all different; each name's cells go in
+       the order they were made, the order one cell after another took them.
+       A scan per round, not per cell: a name's cells read one another's
+       edits, other names' never (see above). */
     CDeferCell *all = g_cdefer_v; int nall = g_cdefer_n;
-    CDeferCell *rest = sp_xmalloc(sizeof *rest * (size_t)nall);
+    int *gi = sp_xmalloc(sizeof(int) * (size_t)ngrp), ng = 0;
+    for (int k = 0; k < nall; k++) if (grp[k]) gi[ng++] = k;
+    qsort(gi, (size_t)ng, sizeof *gi, cd_grp_cmp);
+    int *rank = sp_xcalloc((size_t)nall, sizeof(int)), nround = 0;
+    for (int i = 0; i < ng; i++) {
+      rank[gi[i]] = i > 0 && !strcmp(all[gi[i]].name, all[gi[i - 1]].name) ? rank[gi[i - 1]] + 1 : 0;
+      if (rank[gi[i]] + 1 > nround) nround = rank[gi[i]] + 1;
+    }
+    CDeferCell *sub = sp_xmalloc(sizeof *sub * (size_t)nall);
+    int sv_keep = g_cd_keep_pe;
+    g_cd_keep_pe = 1;
+    for (int r = 0; r < nround; r++) {
+      int n = 0;
+      for (int k = 0; k < nall; k++) if (grp[k] && rank[k] == r) sub[n++] = all[k];
+      g_cdefer_v = sub; g_cdefer_n = n;
+      cdefer_finish(b, from);
+    }
+    g_cd_keep_pe = sv_keep;
+    /* (the others: the cell list without the group's, for the one scan) */
     int nr = 0;
-    for (int k = 0; k < nall; k++) if (!grp[k]) rest[nr++] = all[k];
-    g_cdefer_v = rest; g_cdefer_n = nr;
+    for (int k = 0; k < nall; k++) if (!grp[k]) sub[nr++] = all[k];
+    g_cdefer_v = sub; g_cdefer_n = nr;
     cdefer_finish(b, from);
     g_cdefer_v = all; g_cdefer_n = nall;
-    free(rest); free(grp);
+    free(sub); free(rank); free(gi); free(grp);
     return;
   }
   Swap *sw = NULL; int nsw = 0, capsw = 0;
@@ -4281,8 +4312,12 @@ static void cdefer_finish(Buf *b, size_t from) {
   if (nsw > 1) qsort(sw, (size_t)nsw, sizeof *sw, cd_swap_cmp);
   /* (two declarations over one stretch of the C: not expected either) */
   for (int i = 1; i < nsw && !seq; i++) seq = sw[i].at < sw[i-1].at + sw[i-1].len;
+  /* (an inlined cell whose declaration is not in this C exactly once places nothing, as cdefer_finish_seq passes it
+     over: in a round, another cell of its name may have a declaration here, which is that cell's, not this one's --
+     a Method#to_proc trampoline's cell writes its own declaration into a buffer of its own) */
+  for (int k = 0; k < g_cdefer_n; k++) if (g_cdefer_v[k].eager && ecnt[k] != 1) skip[k] = 1;
   free(eat); free(ecnt);
-  if (seq) { free(sw); free(skip); cdefer_finish_seq(b, from, NULL, 0); return; }
+  if (seq) { free(sw); free(skip); cdefer_finish_seq(b, from, NULL, g_cd_keep_pe); return; }
   if (nsw) {
     /* (the method's own C: what the buffer holds ahead of it stays put) */
     Buf nb; memset(&nb, 0, sizeof nb);
@@ -4487,7 +4522,9 @@ static void cdefer_finish(Buf *b, size_t from) {
       for (int j = hf; j < hf + hc; j++) {
         size_t h = hv[j].pos;
         if (h < from + 1 || P[h-1] != '*' || h + 7 + nl + 8 > L || strncmp(P + h + 7 + nl, " = NULL;", 8)) continue;
-        CD_INS(h + 7 + nl + 8, 1, k, sp_xstrdup(CDEFER_TAG));
+        /* (tagged once: a round before this one, a cell of the same name, put it there) */
+        size_t tl = strlen(CDEFER_TAG), te = h + 7 + nl + 8;
+        if (!(te + tl <= L && !strncmp(P + te, CDEFER_TAG, tl))) CD_INS(te, 1, k, sp_xstrdup(CDEFER_TAG));
         break;
       }
     }
@@ -4497,6 +4534,7 @@ static void cdefer_finish(Buf *b, size_t from) {
   for (int l = 1; l < lg; l++) free(rmq[l]);
   free(rmq); free(gmin); free(ov); free(sv); free(hv);
 
+  if (g_cd_keep_pe) pe = NULL;   /* (a round's pass: the mark stays) */
   if (nins || pe) {
     if (nins > 1) qsort(ins, (size_t)nins, sizeof *ins, cd_ins_cmp);
     size_t extra = 0;

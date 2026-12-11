@@ -19138,11 +19138,18 @@ static const LowerRow *popen_block_site(const NodeTable *nt, int id) {
   if (!r) return NULL;
   /* only a read or a write: the mode, when given, is a literal "r", "wb", ...
      A mode of both ("r+") or one known only at run time keeps the compile-time
-     refusal (#7199) rather than a NotImplementedError when it runs. */
+     refusal (#7199) rather than a NotImplementedError when it runs. So does an
+     encoding suffix the pipe would have to convert to (`"w:UTF-16LE"`): only
+     one that takes the bytes as they are (UTF-8, BINARY / ASCII-8BIT, the
+     second binmode) is read or written. An access mode it does not know is
+     the shim's ArgumentError. */
   int an; const int *av = nt_call_args(nt, id, &an);
   if (an >= 2 && nt_kind(nt, av[1]) != NK_KeywordHashNode) {
     const char *mode = nt_kind(nt, av[1]) == NK_StringNode ? nt_str(nt, av[1], "content") : NULL;
     if (!mode || (mode[0] != 'r' && mode[0] != 'w') || strchr(mode, '+')) return NULL;
+    const char *enc = strchr(mode, ':');
+    if (enc && strcasecmp(enc + 1, "UTF-8") != 0 && strcasecmp(enc + 1, "BINARY") != 0 &&
+        strcasecmp(enc + 1, "ASCII-8BIT") != 0) return NULL;
   }
   return r;
 }

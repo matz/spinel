@@ -7603,6 +7603,9 @@ static ANameHash g_sga_names, g_sga_aliases;
    loaded), so the sets and the answers go with any of them. */
 static ANameHash g_sga_asked;
 static signed char *g_sga_ans; static int g_sga_ans_cap;
+/* ... and codegen's any-count ask (cls_value_sg_accessor_any), which the analysis makes per boxed call too */
+static ANameHash g_sga_any_asked;
+static signed char *g_sga_any_ans; static int g_sga_any_ans_cap;
 static const Compiler *g_sga_c; static const NodeTable *g_sga_nt;   /* the asked names are its strings */
 static unsigned g_sga_gen, g_sga_shape;
 static long g_sga_n = -1; static int g_sga_socket = -1;
@@ -7617,6 +7620,7 @@ static void sga_index(Compiler *c) {
   anh_free(&g_sga_names); memset(&g_sga_names, 0, sizeof g_sga_names);
   anh_free(&g_sga_aliases); memset(&g_sga_aliases, 0, sizeof g_sga_aliases);
   anh_free(&g_sga_asked); memset(&g_sga_asked, 0, sizeof g_sga_asked);
+  anh_free(&g_sga_any_asked); memset(&g_sga_any_asked, 0, sizeof g_sga_any_asked);
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
     for (int j = 0; j < ci->nsg_readers; j++) if (!anh_has(&g_sga_names, ci->sg_readers[j])) anh_add(&g_sga_names, ci->sg_readers[j]);
@@ -7625,6 +7629,29 @@ static void sga_index(Compiler *c) {
   }
   g_sga_c = c; g_sga_nt = c->nt; g_sga_gen = comp_table_gen; g_sga_n = n;
   g_sga_shape = comp_class_shape_gen(); g_sga_socket = sock;
+}
+/* May some class have a `class << self` accessor `name` (`x`, or `x=`)?
+   0 when no class holds the name, nor an alias that may stand for one. */
+int cls_sg_accessor_name_held(Compiler *c, const char *name) {
+  char base[256];
+  int setter = setter_base_name(name, base, sizeof base);
+  sga_index(c);
+  return anh_has(&g_sga_names, setter ? base : name) || anh_has(&g_sga_aliases, name);
+}
+/* The kept answer of cls_value_sg_accessor_any for `name`, or -1: valid while the index holds, which
+   cls_sg_accessor_name_held, asked first, checks. */
+int cls_sg_accessor_any_kept(const char *name) {
+  int e = anh_find(&g_sga_any_asked, name);
+  return e >= 0 ? g_sga_any_ans[e] : -1;
+}
+void cls_sg_accessor_any_keep(const char *name, int ans) {
+  anh_add(&g_sga_any_asked, name);
+  int e = anh_find(&g_sga_any_asked, name);
+  if (e >= g_sga_any_ans_cap) {
+    g_sga_any_ans_cap = e + 256;
+    g_sga_any_ans = sp_xrealloc(g_sga_any_ans, (size_t)g_sga_any_ans_cap);
+  }
+  g_sga_any_ans[e] = (signed char)ans;
 }
 /* Does some class have a `class << self` accessor `name` (`x`, or `x=` with
    one argument)? */
@@ -15758,6 +15785,8 @@ void analyze_infer_caches_free(const Compiler *c) {
     anh_free(&g_sga_aliases); memset(&g_sga_aliases, 0, sizeof g_sga_aliases);
     anh_free(&g_sga_asked); memset(&g_sga_asked, 0, sizeof g_sga_asked);
     free(g_sga_ans); g_sga_ans = NULL; g_sga_ans_cap = 0;
+    anh_free(&g_sga_any_asked); memset(&g_sga_any_asked, 0, sizeof g_sga_any_asked);
+    free(g_sga_any_ans); g_sga_any_ans = NULL; g_sga_any_ans_cap = 0;
     g_sga_c = NULL; g_sga_nt = NULL; g_sga_gen = g_sga_shape = 0; g_sga_n = -1; g_sga_socket = -1;
   }
   if (g_yu_nt == c->nt) {

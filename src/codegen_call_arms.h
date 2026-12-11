@@ -299,6 +299,9 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
                                const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h,
                                int blk_tmp, int tr, TyKind ret, int slot_o, Buf *b);
 int cls_value_sg_accessor_any(Compiler *c, const char *name);
+int cls_sg_accessor_name_held(Compiler *c, const char *name);
+int cls_sg_accessor_any_kept(const char *name);
+void cls_sg_accessor_any_keep(const char *name, int ans);
 int cls_value_sg_accessor_named(Compiler *c, const char *name, int argc);
 int cls_sg_args_ok(const NodeTable *nt, const char *name, int argc, const int *argv);
 int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *ktext, const char *name, int argc,

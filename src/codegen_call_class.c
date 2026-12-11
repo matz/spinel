@@ -4601,15 +4601,22 @@ static void sg_slot_boxed(Compiler *c, int k, const char *base, Buf *b) {
    regardless of argument count? */
 int cls_value_sg_accessor_any(Compiler *c, const char *name) {
   if (!name) return 0;
+  /* (not a walk of the classes per ask: the analysis asks this of every boxed call, so the answer is kept by
+     name while the analysis's accessor index holds, as its own argc-checked ask keeps it) */
+  if (!cls_sg_accessor_name_held(c, name)) return 0;
+  int kept = cls_sg_accessor_any_kept(name);
+  if (kept >= 0) return kept;
   char base[256];
   int setter = setter_base_name(name, base, sizeof base);
-  for (int k = 0; k < c->nclasses; k++) {
+  int ans = 0;
+  for (int k = 0; k < c->nclasses && !ans; k++) {
     if (is_builtin_reopen(c->classes[k].name)) continue;
     const char *rn = comp_resolve_cm_alias_at(c, k, name, NULL);
     if (setter ? comp_sg_writer_reached(c, k, name, base, sizeof base) : comp_is_sg_reader(&c->classes[k], rn ? rn : name))
-      return 1;
+      ans = 1;
   }
-  return 0;
+  cls_sg_accessor_any_keep(name, ans);
+  return ans;
 }
 /* Does some class have a `class << self` accessor `name` (`x`, or `x=`) at
    exact argument count `argc`? */

@@ -3538,6 +3538,17 @@ const BuiltinClassOp *bop_class_find(const char *cls, const char *name, int argc
   return NULL;
 }
 
+/* Does a class-side row of cls's class method name decline a call of argc arguments with a block: the name has
+   rows (IO's pipe, for_fd, new) and none fits that call with an emitter (IO.pipe's block form is a library
+   method's, LR_PIPE_BLOCK's, renamed where the call binds the builtin, which a version entry's else arm does
+   not). A name with no row (IO.open, File's and Dir's class methods) is lowered by its class's own emitters,
+   which this does not ask: they take the block as the call written without a later def does. */
+int bop_class_row_declines_block(const char *cls, const char *name, int argc) {
+  if (!bop_class_owner(cls, name)) return 0;
+  const BuiltinClassOp *r = bop_class_find(cls, name, argc, 1);
+  return !r || r->op.emit == BOPE_NONE;
+}
+
 int bop_class_row_count(void) { return BOP_NCLASS; }
 const BuiltinClassOp *bop_class_row(int i) { return i >= 0 && i < bop_class_row_count() ? &bop_class_rows[i] : NULL; }
 
@@ -3768,10 +3779,14 @@ BuiltinSingletonAt bop_builtin_singleton_at(const char *cls, const char *name, i
         if (!builtin_arity_spec_row(row->cls, name, 1, 0, argc, cnt, sizeof cnt) || !cnt[0]) return r;
         r.facts |= BSF_BAD_COUNT;
       }
-      /* (a block some call passes is told only where the row says the builtin ignores it, without a word: the
-         else arm calls it blockless) */
-      if (blk && builtin_cmethod_block_use(cls, name, NULL, NULL) != BU_IGNORES) return r;
+      /* (a block some call passes is told only where the row says what the builtin does with it: one it ignores
+         without a word, which the else arm calls blockless, or one it runs, which the else arm hands on to the
+         builtin's call, lowered as the call written without the def is, unless a class-side row declines it,
+         bop_class_row_declines_block) */
+      BlockUse use = blk ? builtin_cmethod_block_use(cls, name, NULL, NULL) : BU_IGNORES;
+      if (use != BU_IGNORES && (use != BU_RUNS || bop_class_row_declines_block(cls, name, argc))) return r;
       r.answer = BSA_YES;
+      if (use == BU_RUNS) r.facts |= BSF_BLOCK;
     }
     return r;
   }

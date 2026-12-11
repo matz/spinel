@@ -56541,7 +56541,8 @@ static void an_finalize_slots_pre_seal(Compiler *c) {
 /* `PTY.spawn(...) { }` is the package's own method for it, __spawn_block: the
    two forms answer an Array and nil, and one method answering either would
    box every caller's reader and writer (packages/pty/pty.rb). Only the
-   bundled package's PTY (its __spawn_block is defined in packages/pty/pty.rb),
+   bundled package's PTY (its __spawn_block is defined in packages/pty/pty.rb,
+   the file require "pty" reached as a pre-installed package),
    and only a call whose receiver names that module -- through parentheses
    or a constant alias (`P = PTY`), as the constant resolves; another PTY,
    or one the program writes itself, is left alone. The call is renamed, so
@@ -56553,9 +56554,13 @@ static int lower_pty_spawn_block(Compiler *c) {
     Scope *sc = &c->scopes[si];
     int d = sc->def_node;
     if (d < 0 || nt_kind(nt, d) != NK_DefNode || !nt_str(nt, d, "name") || !sp_streq(nt_str(nt, d, "name"), "__spawn_block")) continue;
-    const char *fp = nt_file_path(nt, (int)nt_int(nt, d, "node_file", -1));
+    /* the file the resolver found as the pre-installed package, not one of
+       the program's own whose path ends the same way */
+    int fid = (int)nt_int(nt, d, "node_file", -1);
+    const char *fp = nt_file_path(nt, fid);
     size_t fl = fp ? strlen(fp) : 0;
-    if (fl >= 19 && sp_streq(fp + fl - 19, "packages/pty/pty.rb") && sc->class_id >= 0) pty = sc->class_id;
+    if (nt_file_tier(nt, fid) == SP_LIB_PACKAGE && fl >= 20 && sp_streq(fp + fl - 20, "/packages/pty/pty.rb") &&
+        sc->class_id >= 0) pty = sc->class_id;
   }
   if (pty < 0) return 0;
   int changed = 0;

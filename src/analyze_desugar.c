@@ -19837,7 +19837,7 @@ static int enum_via_to_a_name(const char *n) {
   static const char *always[] = {
     "chunk_while", "slice_when",
     "slice_before", "slice_after", "sort", "minmax", "zip",
-    "find_index", "uniq", NULL
+    "find_index", "uniq", "compact", NULL
   };
   static const char *with_block[] = {
     "each_slice", "each_cons", "each_entry", "cycle", NULL
@@ -19866,6 +19866,8 @@ int desugar_enumerable_via_to_a(Compiler *c) {
     if (rnm && sp_streq(rnm, "to_a")) continue;
     TyKind rt = comp_ntype(c, recv);
     if (!ty_is_hash(rt) && rt != TY_RANGE) continue;
+    /* Hash#compact is the Hash's own: it drops the nil values */
+    if (ty_is_hash(rt) && sp_streq(nm, "compact")) continue;
     /* A blockless `.each` receiver is an Enumerator, whatever the chain rules
        type it as; the with-block group answers that Enumerator, and routing it
        through to_a answered the elements instead (#3857). */

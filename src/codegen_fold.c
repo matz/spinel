@@ -7087,7 +7087,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
        falsy only when NULL (nil). Mirrors emit_cond. */
     if (cond_poly)         buf_printf(g_pre, "if (%ssp_poly_truthy(_t%d)) ", is_rej ? "!" : "", tv);
     else if (ty_is_int_or_float(cty)) buf_printf(g_pre, "if (%s1) ", is_rej ? "!" : "");
-    else                   buf_printf(g_pre, "if (%s(_t%d)) ", is_rej ? "!" : "", tv);
+    else { buf_printf(g_pre, "if (%s", is_rej ? "!" : ""); emit_slot_truthy(cty, tvbuf, g_pre); buf_puts(g_pre, ") "); }
     if (te_split >= 0) {
       char pv[32]; snprintf(pv, sizeof pv, "_t%d", te_split);
       emit_kind_push(c, g_pre, rk, tres, pv); buf_puts(g_pre, ";\n");

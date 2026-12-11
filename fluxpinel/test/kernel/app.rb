@@ -35,6 +35,29 @@ module FxKernel
 
     def with_n(k = 1, &blk) = blk.call(@n + k)
 
+    # a Proc that a script passes as a plain argument: the kernel calls it
+    def apply(pr, v) = pr.call(v)
+
+    # the same with a block of the kernel, with the block of the script,
+    # and with k arguments
+    def apply_block(pr, v) = pr.call(v) { |x| x + @n }
+
+    # a break in the block of the kernel ends the call of the Proc
+    def apply_break(pr, v)
+      r = pr.call(v) { |x| break x * 100 }
+      [r, @n]
+    end
+
+    def apply_with(pr, v, &blk) = pr.call(v, &blk)
+
+    def apply_many(pr, k) = pr.call(*Array.new(k) { |i| i })
+
+    # a dup of a Proc of the script, which the kernel calls and gives as
+    # the block
+    def apply_dup(pr, v) = pr.dup.call(v)
+
+    def apply_dup_block(pr, blk, v) = pr.call(v, &blk.dup)
+
     # a yield under an ensure clause, which a jump out of the block runs
     def guarded
       yield @n

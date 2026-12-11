@@ -183,8 +183,9 @@ typedef struct FxBlock {
 } FxBlock;
 
 /* A Proc value. It starts with a spinel sp_Proc, so that the runtime reads
-   the fields that it knows (lambda?, frozen?). The runtime cannot call it:
-   fn is NULL, and Fluxpinel answers every call of a Proc itself. */
+   the fields that it knows (lambda?, frozen?). Fluxpinel answers a call of
+   a Proc in a script itself. The runtime and native code call the Proc
+   through fn, which comes back into the walker (fx_proc_fn of walk.c). */
 typedef struct {
   sp_Proc p;
   FxBlock b;

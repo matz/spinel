@@ -1722,6 +1722,22 @@ by name. `make host` passes `KERNEL_EXT_CLASS`, which is `all` by default.
   - A block that the kernel keeps can run after the call. A `break` in
     it then raises `LocalJumpError`, as in CRuby.
   - A method that takes no block does not use the block.
+- **A Proc as a plain argument.** A script passes a Proc to a method of
+  the kernel, and the kernel calls it. Each Proc of Fluxpinel has the
+  `fn` of a Proc of the runtime (`fx_proc_fn`, `src/walk.c`). The
+  function reads the arguments of the call from the boxed channel of
+  the runtime, runs the Proc under the walker lock, and gives the answer
+  back in the channel.
+  - A call with more arguments than the slots of the channel passes them
+    all: the function reads the wide store of the call.
+  - The kernel can call the Proc with a block (`pr.call(v) { }`). The
+    block is the block of the Proc: a block of C that calls the Proc of
+    the runtime with the walker lock given up (`fx_native_block_step`).
+  - A raise and a `throw` in the Proc pass the kernel.
+  - A `break` or a `return` of a Proc that is no lambda raises
+    `LocalJumpError`: the call has no break scope. CRuby raises the same
+    for the `break`. For the `return`, CRuby ends the method that made
+    the Proc while that method runs.
 
 ### 3.6.4 The state that both sides share
 

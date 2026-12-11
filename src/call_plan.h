@@ -3037,4 +3037,31 @@ void cplan_call_vis(Compiler *c, int id, int flags, CplanVisRefusal *out);
    as the def's or the body's)? */
 int call_in_def_body(const NodeTable *nt, int id);
 
+/* Static `respond_to?` resolution plan (call_plan.c):
+   `ans` is 0 or 1 when folded statically, or -1 when runtime dispatch is
+   needed. When `ans < 0`, `by_cls >= 0` selects per-subclass dispatch under
+   class id `by_cls` and `exc` selects per-exception-class dispatch. When
+   `ans >= 0` or `by_cls >= 0`, `nil_obj` marks a nullable heap/String slot
+   whose nil value answers nil's own surface. */
+typedef struct {
+  int ans;
+  int nil_obj;
+  int by_cls;
+  int exc;
+} CplanRespondTo;
+
+int cplan_respond_to_user_defined(Compiler *c, int id, int recv);
+int cplan_respond_to_runtime_reaches(Compiler *c, int id, TyKind rt);
+int cplan_respond_to_guard_class(Compiler *c, TyKind rt, int cls);
+int cplan_respond_to_guard_reaches(Compiler *c, TyKind rt, const char *name);
+int cplan_respond_to_exact_class(Compiler *c, int cid, const char *qm, int include_all, int foldable, int id);
+int cplan_respond_to_bool_sides(Compiler *c, int id, const char *qm, int include_all, int foldable, int *ta, int *fa);
+int cplan_builtin_class_lacks_cmethod(Compiler *c, int k, const char *qm);
+int cplan_builtin_ancestor_def_ran(Compiler *c, int id, int k, const char *qm);
+int cplan_is_enum_cursor_name(const char *n);
+CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt, const char *qm,
+                                       int argc, const int *argv, int force_ia);
+int cplan_nil_responds_static(Compiler *c, int id, const char *qm, int argc, const int *argv, int *prog);
+int cplan_static_respond_to_cond(Compiler *c, int pred);
+
 #endif

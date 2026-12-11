@@ -220,16 +220,6 @@ static int cm_ret_wants_oint(Compiler *c, int id, const Scope *s) {
   return repr_opt_producer(c, id) || (method_ret_is_oint(s) && view_discarded(c, id));
 }
 
-/* Does the run-time respond_to? (emit_respond_to_runtime_name) answer call
-   id on a receiver of type rt? An override answers only for its own class's
-   objects (and a boxed value, which dispatches); the builtin's own call
-   (builtin_only: a super's, lowered) is answered whatever overrides it. */
-int respond_to_runtime_reaches(Compiler *c, int id, TyKind rt) {
-  return !any_class_defines(c, "respond_to?") || g_poly_builtin_arm || cplan_builtin_call(c, id) ||
-         !(rt == TY_POLY ||
-           (ty_is_object(rt) && call_target(c, -1, ty_object_class(rt), RESPOND_TO_NAME, CT_METHODS, NULL) >= 0));
-}
-
 /* One name of a root reopening for class k: into pub or priv when k's chain
    does not answer it, by the visibility the first root that holds it gives. */
 static void object_reopen_responds_name(Compiler *c, int k, const char *nm, const char *bcls, Buf *pub, Buf *priv) {
@@ -355,19 +345,6 @@ static char **rtr_omitted(Compiler *c, int id, int *n) {
   }
   return v;
 }
-static int respond_to_guard_class(Compiler *c, TyKind rt, int cls) {
-  int str = comp_core_class(c, CORE_STRING);
-  if (str < 0 || !is_descendant(c, cls, str)) return 0;
-  if (ty_is_string(rt)) return cls == str;
-  return ty_is_untyped(rt) ||
-         (ty_is_object(rt) && is_descendant(c, cls, ty_object_class(rt)));
-}
-int respond_to_guard_reaches(Compiler *c, TyKind rt, const char *name) {
-  if (!c->n_prepend_cells) return 0;
-  for (int k = 0; k < c->nclasses; k++)
-    if (respond_to_guard_class(c, rt, k) && cplan_guarded_presence(c, k, name, 0, NULL)) return 1;
-  return 0;
-}
 typedef struct { Compiler *c; Buf *b; int cls, tmp, literal; } RespondGuard;
 static void emit_respond_guard(void *ud, const char *name) {
   RespondGuard *g = ud;
@@ -412,7 +389,7 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
   if (c->n_prepend_cells) {
     TyKind rt = repr_as_ty(c, recv);
     for (int k = 0; k < c->nclasses; k++) {
-      if (!respond_to_guard_class(c, rt, k)) continue;
+      if (!cplan_respond_to_guard_class(c, rt, k)) continue;
       RespondGuard guard = { c, &guarded, k, tv, literal != NULL };
       if (literal) emit_respond_guard(&guard, literal);
       else cplan_chain_names(c, k, emit_respond_guard, &guard);
@@ -705,28 +682,6 @@ static int obj_defines_own(Compiler *c, int id, int recv, const char *name) {
    Enumerable) into `out` (NULL-ended, at most 8): those for which k is
    the first of the value's class, Numeric and the module that defines
    or undefines qm. 0 when k is no such reopening. */
-/* Has the def of qm in class or module k run where call id runs, as the
-   load record places it? A call in a method body runs once that method's
-   def has run, so the def's own place stands for it. 0 where the record
-   cannot place either. */
-int builtin_ancestor_def_ran(Compiler *c, int id, int k, const char *qm) {
-  LoadPoint up = elab_point_of(c, id);
-  if (up.region < 0) {
-    const int *par = comp_parent_map(c);
-    int d = id;
-    while (d >= 0 && nt_kind(c->nt, d) != NK_DefNode) d = par[d];
-    if (d < 0) return 0;
-    up = elab_point_of(c, d);
-    if (up.region < 0) return 0;
-  }
-  return elab_method_at(c, k, qm, 0, up, NULL) == ELAB_YES;
-}
-/* Does class or module k's chain hold an attr reader or writer of qm? */
-int builtin_ancestor_accessor(Compiler *c, int k, const char *qm) {
-  char wbase[256]; wbase[0] = '\0';
-  int is_wr = setter_base_name(qm, wbase, sizeof wbase);
-  return call_attr_target(c, -1, k, qm, CT_ATTR, NULL) || (is_wr && call_attr_target(c, -1, k, wbase, CT_ATTR | CT_WRITER, NULL));
-}
 static int builtin_ancestor_holders(Compiler *c, int k, const char *qm, const char **out) {
   static const struct { const char *cls, *mid, *mod; } rows[] = {
     { "Integer", "Numeric", "Comparable" }, { "Float", "Numeric", "Comparable" },
@@ -833,7 +788,7 @@ static int root_method_vis(Compiler *c, int id, const char *qm) {
 /* Is qm a name only the program's Object, Kernel or BasicObject defines,
    with no class or module of its own defining or undefining it and no
    respond_to_missing? anywhere? Then a builtin value's answer to each flag
-   is Object's visibility, which respond_to_static_answer reads. Not when
+   is Object's visibility, which cplan_respond_to_static reads. Not when
    the program can hold a method the table does not show (an alias, a
    visibility word with a name, define_method). */
 /* Does a class or module other than Object, Kernel or BasicObject (or a
@@ -886,7 +841,7 @@ static int flag_split_root_only(Compiler *c, const char *qm) {
 /* the answer nil gives in a nil-able slot's nil arm: `_ia<ia>` the
    run-time include_all, 0 for none */
 static void emit_nil_side_answer(Compiler *c, int id, const char *qm, int argc, const int *argv, int ia, Buf *b) {
-  int nil_prog, nil_too = nil_responds_static(c, id, qm, argc, argv, &nil_prog);
+  int nil_prog, nil_too = cplan_nil_responds_static(c, id, qm, argc, argv, &nil_prog);
   if (ia && nil_too == 2) buf_printf(b, "_ia%d", ia);
   else if (nil_prog) buf_printf(b, "%d", nil_too);
   else {
@@ -904,15 +859,12 @@ static int emit_respond_to_flag_split(Compiler *c, int id, int recv, TyKind rt, 
   if (ty_is_object(rt) || rt == TY_CLASS || rt == TY_POLY || rt == TY_UNKNOWN || rt == TY_VOID ||
       !flag_split_root_only(c, qm))
     return 0;
-  int s_nil = g_rto_nil_obj, s_cls = g_rto_by_cls, s_exc = g_rto_exc;
   int an[2], ok = 1;
   for (int ia = 0; ia < 2; ia++) {
-    g_rto_force_ia = ia;
-    an[ia] = respond_to_static_answer(c, id, recv, rt, qm, argc, argv);
-    if (an[ia] < 0 || g_rto_nil_obj || g_rto_by_cls >= 0 || g_rto_exc) ok = 0;
+    CplanRespondTo rto = cplan_respond_to_static(c, id, recv, rt, qm, argc, argv, ia);
+    an[ia] = rto.ans;
+    if (rto.ans < 0 || rto.nil_obj || rto.by_cls >= 0 || rto.exc) ok = 0;
   }
-  g_rto_force_ia = -1;
-  g_rto_nil_obj = s_nil; g_rto_by_cls = s_cls; g_rto_exc = s_exc;
   if (!ok) return 0;
   int num = (ty_is_int_or_float(rt)) && repr_has_opt(c, recv), str = 0;
   if (!num) {
@@ -1203,7 +1155,7 @@ static void emit_const_get_own_miss(Compiler *c, int recv, const char *qm, Buf *
   buf_puts(b, "), sp_box_nil())");
 }
 int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
-  if (sp_streq(name, "respond_to?") && argc >= 1 && !respond_to_user_defined(c, id, recv)) {
+  if (sp_streq(name, "respond_to?") && argc >= 1 && !cplan_respond_to_user_defined(c, id, recv)) {
     NodeKind ak = nt_kind(nt, argv[0]);
     const char *qm = NULL;
     if (ak == NK_SymbolNode) qm = nt_str(nt, argv[0], "value");
@@ -1211,7 +1163,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       qm = nt_str(nt, argv[0], "content");
       if (!qm) qm = nt_str(nt, argv[0], "unescaped");
     }
-    if (qm && recv >= 0 && argc <= 2 && respond_to_guard_reaches(c, rt, qm)) {
+    if (qm && recv >= 0 && argc <= 2 && cplan_respond_to_guard_reaches(c, rt, qm)) {
       emit_respond_to_runtime_name(c, id, b, recv, argc, argv, qm);
       return 1;
     }
@@ -1258,8 +1210,8 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
        value picks its class's answer */
     int bta, bfa, bia = argc >= 2 && nt_kind(nt, argv[1]) == NK_TrueNode,
         bfo = argc < 2 || nt_kind(nt, argv[1]) == NK_TrueNode || nt_kind(nt, argv[1]) == NK_FalseNode;
-    if (qm && recv >= 0 && rt == TY_BOOL && bool_side_responds(c, id, qm, bia, bfo, &bta, &bfa) &&
-        respond_to_static_answer(c, id, recv, rt, qm, argc, argv) < 0) {
+    if (qm && recv >= 0 && rt == TY_BOOL && cplan_respond_to_bool_sides(c, id, qm, bia, bfo, &bta, &bfa) &&
+        cplan_respond_to_static(c, id, recv, rt, qm, argc, argv, -1).ans < 0) {
       int tv = ++g_tmp, boxed = repr_of(c, id).kind == RK_BOXED;
       if (boxed) buf_puts(b, "sp_box_bool(");
       buf_printf(b, "({ int _t%d = ", tv);
@@ -1282,12 +1234,13 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       return 1;
     }
     if (qm) {
-      int ans = respond_to_static_answer(c, id, recv, rt, qm, argc, argv);
-      int nil_prog, nil_too = nil_responds_static(c, id, qm, argc, argv, &nil_prog);
+      CplanRespondTo rto = cplan_respond_to_static(c, id, recv, rt, qm, argc, argv, -1);
+      int ans = rto.ans;
+      int nil_prog, nil_too = cplan_nil_responds_static(c, id, qm, argc, argv, &nil_prog);
       /* (a String slot that may hold nil holds it as NULL, as an object's) */
-      int nil_str = ans >= 0 && !g_rto_nil_obj && recv >= 0 && nil_prog &&
+      int nil_str = ans >= 0 && !rto.nil_obj && recv >= 0 && nil_prog &&
                     (ty_is_string(rt)) && repr_of(c, recv).may_nil;
-      if (ans >= 0 && (g_rto_nil_obj || nil_str)) {
+      if (ans >= 0 && (rto.nil_obj || nil_str)) {
         /* (nil's answer is the include_all, read after the receiver) */
         if (nil_too == 2) {
           int st = ++g_tmp;
@@ -1347,20 +1300,20 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           (nt_kind(nt, argv[1]) == NK_TrueNode ? object_private_method_name(qm)
                                                : ty_is_object(rt) && nt_kind(nt, argv[1]) != NK_FalseNode &&
                                                  nt_kind(nt, argv[1]) != NK_NilNode) &&
-          respond_to_runtime_reaches(c, id, rt)) {
+          cplan_respond_to_runtime_reaches(c, id, rt)) {
         emit_respond_to_runtime_name(c, id, b, recv, argc, argv, qm);
         return 1;
       }
       /* a subclass instance the receiver may hold answers by its own class */
-      if (g_rto_by_cls >= 0) {
+      if (rto.by_cls >= 0) {
         int boxed = repr_of(c, id).kind == RK_BOXED;
         if (boxed) buf_puts(b, "sp_box_bool(");
-        emit_respond_to_by_cls(c, id, recv, qm, argc, argv, b);
+        emit_respond_to_by_cls(c, id, recv, rto.by_cls, rto.nil_obj, qm, argc, argv, b);
         if (boxed) buf_puts(b, ")");
         return 1;
       }
       /* an exception whose class may be one that defines the name */
-      if (g_rto_exc) {
+      if (rto.exc) {
         int boxed = repr_of(c, id).kind == RK_BOXED;
         if (boxed) buf_puts(b, "sp_box_bool(");
         emit_respond_to_exc_cls(c, recv, qm, argc, argv, b);
@@ -1371,10 +1324,10 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          no reading for it, #3619), an IO (the handle knows its kind), and a
          poly receiver */
       /* an Enumerator's next, peek, next_values, peek_values and feed
-         (respond_to_static_answer): a chain or a product has none of them */
+         (cplan_respond_to_static): a chain or a product has none of them */
       /* (only those names: any other the answer above leaves open is the
          run time's; an include_all that acts runs once, after the receiver) */
-      if (recv >= 0 && rt == TY_ENUMERATOR && is_enum_cursor_name(qm)) {
+      if (recv >= 0 && rt == TY_ENUMERATOR && cplan_is_enum_cursor_name(qm)) {
         int tv = ++g_tmp;
         buf_printf(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_bool(({ sp_Enumerator *_t%d = " : "({ sp_Enumerator *_t%d = ", tv);
         emit_expr(c, recv, b);
@@ -1419,7 +1372,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
                  ((ty_is_untyped(rt)) && !any_class_responds(c, qm))) {
           /* a nil the poly value holds answers by the program's NilClass
              (Object, Kernel) where it defines, undefines or hides the name */
-          int nil_prog = 0, nil_ans = rt == TY_CLASS ? 0 : nil_responds_static(c, id, qm, argc, argv, &nil_prog);
+          int nil_prog = 0, nil_ans = rt == TY_CLASS ? 0 : cplan_nil_responds_static(c, id, qm, argc, argv, &nil_prog);
           /* (an include_all only the run time knows, which a private name
              of the program's NilClass, Object or Kernel answers by: read once) */
           NodeKind iak = argc >= 2 ? nt_kind(nt, argv[1]) : NK_TrueNode;
@@ -1476,7 +1429,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           /* a nil the value holds answers by the program's NilClass (Object,
              Kernel) where it defines, undefines or hides the name: the
              builtin surface below does not know a private or undefined one */
-          { int nil_prog = 0, nil_ans = nil_responds_static(c, id, qm, argc, argv, &nil_prog);
+          { int nil_prog = 0, nil_ans = cplan_nil_responds_static(c, id, qm, argc, argv, &nil_prog);
             if (nil_prog && (nil_ans != 2 || ia_once)) {
               buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (sp_bool)(", tv);
               emit_nil_side_answer(c, id, qm, argc, argv, ia_once ? tv : 0, b);
@@ -1525,7 +1478,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
             if (has && builtin_ancestor_holders(c, k, qm, holders)) {
               /* asked where the load record places the call, the def must
                  have run by then */
-              if (!builtin_ancestor_def_ran(c, id, k, qm)) continue;
+              if (!cplan_builtin_ancestor_def_ran(c, id, k, qm)) continue;
               if (!holders[0]) continue;
               buf_printf(b, "%s(sp_str_in_list(sp_poly_class_name(_t%d), (const char *const[]){", first ? "" : " || ", tv);
               for (int h = 0; holders[h]; h++) buf_printf(b, "\"%s\", ", holders[h]);
@@ -1621,7 +1574,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
               buf_printf(b, " && _cl%d.cls_id != %d", tk, br->id);
           /* (a program's reopening of one, unless it defines the name) */
           for (int k = 0; k < c->nclasses; k++)
-            if (builtin_class_lacks_cmethod(c, k, qm)) buf_printf(b, " && _cl%d.cls_id != %d", tk, k);
+            if (cplan_builtin_class_lacks_cmethod(c, k, qm)) buf_printf(b, " && _cl%d.cls_id != %d", tk, k);
           buf_puts(b, "; })");
           return 1;
         }
@@ -1631,7 +1584,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
        the key guard keeps it out of the classes' arms, and sp_class_value_responds
        answers its own methods and the Class/Module surface) */
     else if (recv >= 0 && nt_kind(nt, argv[0]) != NK_SplatNode &&
-             respond_to_runtime_reaches(c, id, rt)) {
+             cplan_respond_to_runtime_reaches(c, id, rt)) {
       emit_respond_to_runtime_name(c, id, b, recv, argc, argv, NULL);
       return 1;
     }

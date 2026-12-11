@@ -160,30 +160,21 @@ void emit_poly_dispatch_key(Compiler *c, int tv, int cls0_cand, int prim_cand, i
 void emit_poly_plan_key(Compiler *c, int id, unsigned form, int tv, const char *name, Buf *b);
 void emit_responds_name(Compiler *c, int k, const char *nm, Buf *pub, Buf *priv);
 extern const char *const enumerable_names[];
-int emit_respond_to_by_cls(Compiler *c, int id, int recv, const char *qm, int argc, const int *argv, Buf *b);
+int emit_respond_to_by_cls(Compiler *c, int id, int recv, int cid, int nil_obj, const char *qm, int argc, const int *argv, Buf *b);
 int emit_respond_to_exc_cls(Compiler *c, int recv, const char *qm, int argc, const int *argv, Buf *b);
 int method_hidden_from_reflection(Compiler *c, int cid, const char *m);
 int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m);
-int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const char *qm, int argc, const int *argv);
-/* Is program class k a reopening of a builtin class that undefines class method qm on its own side (Integer.new)
-   and defines none of the name itself? */
-int builtin_class_lacks_cmethod(Compiler *c, int k, const char *qm);
-int respond_to_guard_reaches(Compiler *c, TyKind rt, const char *name);
 struct CplanCells;
 void emit_guarded_presence(Compiler *c, const struct CplanCells *cells, Buf *b);
 /* The test ahead of public_method capture id (CallPlan.closed CP_CLOSED_RUN) of ci's method mn (on side sg): CRuby's
    NameError, naming class cn (or its singleton class when sg), where the cells there say no version is public, of the
    visibility they say, or none live (a statement) */
 void emit_capture_closed_cells(Compiler *c, int id, const char *mn, int ci, int sg, const char *cn, Buf *b);
-int is_enum_cursor_name(const char *n);
-/* nil's static answer to respond_to?(qm, ...); *prog: by a method of the program's */
-int nil_responds_static(Compiler *c, int id, const char *qm, int argc, const int *argv, int *prog);
 /* respond_to? call id (its argc arguments argv, asking qm) of a class's own
    class method whose answer the version cells hold (cplan_cmethod_presence),
    or of an instance (recv, of type rt) whose class's are (cplan_presence_cells):
    one of the versions' cells, or what the class answers with none of them,
-   written to b. 0, writing nothing, for a call the plan does not answer
-   so; with b NULL, only asked. */
+   written to b. 0, writing nothing, for a call the plan does not answer so. */
 int emit_respond_to_cells(Compiler *c, int id, int recv, TyKind rt, const char *qm, int argc, const int *argv, Buf *b);
 /* The answer version cells cs give (cplan_presence_cells), the else arm's
    with none live, as one parenthesized C expression to b: 0, writing
@@ -232,17 +223,13 @@ int emit_vis_word_absent(Compiler *c, int id, int decl, Buf *b);
    write for a versioned method-body remove_method, undef_method, or `undef`.
    Returns 1 if handled, 0 otherwise. */
 int emit_body_remove_undef(Compiler *c, int id, Buf *b, int indent, int expr);
-int respond_to_user_defined(Compiler *c, int id, int recv);
 extern const char *const respond_universal[];
 extern const char *const respond_universal_all[]; /* public and private */
 int object_private_method_name(const char *qm);
 const char *const *object_private_method_names(void); /* NULL-terminated */
-int respond_to_runtime_reaches(Compiler *c, int id, TyKind rt);
 /* 1 when the program's reopen of the builtin class or module `cls` (its
    chain) defines `name`, as call_target answers call id (-1: no call asks) */
 int reopened_owns(Compiler *c, int id, const char *cls, const char *name);
-int bool_side_responds(Compiler *c, int id, const char *qm, int include_all, int foldable, int *ta, int *fa);
-int private_answer_overridden(Compiler *c, const char *qm, TyKind rt);
 int refl_md_dynamic_used(Compiler *c);
 /* An undef_method or remove_method a class method runs on self with a name the run gives (codegen_call_class.c):
    the call (1 an undef, 2 a remove), whether the program has one, the run's side (the edit log and the

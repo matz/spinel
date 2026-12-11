@@ -456,7 +456,14 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
     case SP_TAG_BOOL: sp_mar_b(b, v.v.b ? 'T' : 'F'); break;
     case SP_TAG_INT:  sp_mar_w_int(b, v.v.i); break;
     case SP_TAG_FLT: {
-      if (sp_mar_seen(b, NULL)) break;
+      /* a Float CRuby keeps as a flonum (its bits' 62..60 field 3 or 4, or
+         +0.0) is one object per value, so a repeat of it is a link; any other
+         Float is its own heap object. +0.0 keys as the one pattern in that
+         range that is no flonum. */
+      uint64_t fb; double fd = (double)v.v.f; memcpy(&fb, &fd, sizeof fb);
+      unsigned fe = (unsigned)(fb >> 60) & 7;
+      int flonum = fb == 0 || ((fe == 3 || fe == 4) && fb != 0x3000000000000000ull);
+      if (sp_mar_seen(b, flonum ? (void *)(uintptr_t)(fb ? fb : 0x3000000000000000ull) : NULL)) break;
       sp_mar_b(b, 'f');
       char fbuf[64];
       size_t flen = sp_mar_float_str((double)v.v.f, fbuf);

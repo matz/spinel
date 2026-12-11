@@ -702,7 +702,7 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       }
       case FOP_READLINES: {
         /* File.readlines(path[, sep][, chomp: true]) (#2820) */
-        int csep = -1;
+        int csep = -1, pos[2], np = 0;
         Buf chomp; memset(&chomp, 0, sizeof chomp);
         for (int ki = 1; ki < argc; ki++) {
           NodeKind kk = nt_kind(nt, argv[ki]);
@@ -710,7 +710,12 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             int cv = struct_kwarg_value(c, argv[ki], "chomp");
             emit_kw_flag(c, cv, &chomp);
           }
-          else csep = argv[ki];
+          else { csep = argv[ki]; if (np < 2) pos[np++] = argv[ki]; }
+        }
+        /* a limit, a nil separator or a boxed argument is read as IO#readlines reads it */
+        if (np == 2 || (np == 1 && (!ty_is_string(repr_as_ty(c, csep)) || repr_of(c, csep).kind == RK_BOXED))) {
+          emit_io_readlines_args(c, NULL, argv[0], pos, np, chomp.p ? chomp.p : "0", b);
+          free(chomp.p); return 1;
         }
         /* a flag decided at run time takes the separator form, which carries it */
         if (csep >= 0 || (chomp.p && !sp_streq(chomp.p, "0") && !sp_streq(chomp.p, "1"))) {

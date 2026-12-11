@@ -870,7 +870,12 @@ static void cplan_root_reopen(Compiler *c, int call, const char *name, const cha
   int in_clo = cplan_root_keeps_builtin(c, call, cls, name);
   int rci = comp_core_class(c, root);
   int mi = rci >= 0 ? call_target(c, call, rci, name, 0, NULL) : -1;
-  if (mi >= 0 && in_clo) return;
+  /* (...but not where the record proves the root's def, or an alias of a method to the name, the one version the call
+     meets wherever it runs (cplan_window_version): a closure made once it has run, which nothing removes, runs after
+     it. A def of
+     the builtins/ prelude implements the builtin's method (comp_scope_is_prelude): the builtin answers alike) */
+  if (mi >= 0 && in_clo &&
+      (comp_scope_is_prelude(c, mi) || cplan_window_version(c, call, c->scopes[mi].class_id, name, 0, 1) < 0)) return;
   /* Where the builtin has the name, the program's def answers only if the
      load record has it live at the call: a def under any condition, one that
      runs or not, keeps the builtin's. */

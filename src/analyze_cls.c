@@ -1134,7 +1134,7 @@ static int cf_entry_has(CF *f, int cls, const char *name) {
 static int cf_prelude_scope(CF *f, int mi) {
   Scope *s = &f->c->scopes[mi];
   if (s->def_node < 0) return 0;
-  return nt_int(f->nt, s->def_node, "node_bi", 0) != 0 || nt_int(f->nt, s->def_node, "node_line", 0) == 0;
+  return comp_scope_is_prelude(f->c, mi) || nt_int(f->nt, s->def_node, "node_line", 0) == 0;
 }
 /* does class k carry native bindings (ffi_func, a Fiddle extern): a call
    on it the program's own methods do not answer may be one of those, whose

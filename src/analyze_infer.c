@@ -7209,6 +7209,20 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
       long long pb;
       if (!(infer_const_int_node(nt, argv[0], &pb) && pb != -1)) { *out = TY_POLY_ARRAY; return 1; }
     }
+    /* and -x, x.abs2 and x.div(-1), as `0 - x`, `x * x` and `x / -1` do */
+    if (g_promote_mode && argc == 0 && (sp_streq(name, "-@") || sp_streq(name, "abs2"))) {
+      long long pr, sq;
+      int exact = infer_const_int_node(nt, recv, &pr) &&
+                  (sp_streq(name, "-@") ? pr != (long long)INTPTR_MIN
+                                        : !__builtin_mul_overflow(pr, pr, &sq) && !infer_int_past_word(sq));
+      if (!exact) { *out = TY_POLY; return 1; }
+    }
+    if (g_promote_mode && is_div_name(name) && argc == 1 && infer_type(c, argv[0]) == TY_INT) {
+      long long pa, pb;
+      if (!(infer_const_int_node(nt, argv[0], &pb) &&
+            (pb != -1 || (infer_const_int_node(nt, recv, &pa) && pa != (long long)INTPTR_MIN))))
+        { *out = TY_POLY; return 1; }
+    }
     {
       const BuiltinOp *op = an_bop_find(c, id, rt, name, argc, nt_ref(nt, id, "block") >= 0);
       if (op && op->result != TY_UNKNOWN) { *out = an_bop_result(c, op, rt, id, argc, argv); return 1; }

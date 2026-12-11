@@ -2315,8 +2315,14 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
         }
         else {
           Buf vb; memset(&vb, 0, sizeof vb);
-          emit_iter_step_tail(c, &st, &vb);
-          emit_typed_sink_text(c, bb[bn - 1], et, vb.p ? vb.p : "0", &sv2);
+          /* a framed body whose `next` value is boxed (`next -q` under
+             promote) answers its step slot boxed: checked against the
+             element's kind, as fill's is */
+          if (emit_iter_step_tail(c, &st, &vb) == TY_POLY && (et == TY_INT || et == TY_FLOAT)) {
+            buf_printf(&sv2, "sp_poly_elem_%s(%s)", et == TY_FLOAT ? "f" : "i", vb.p ? vb.p : "sp_box_nil()");
+            msfx = "_nilable";
+          }
+          else emit_typed_sink_text(c, bb[bn - 1], et, vb.p ? vb.p : "0", &sv2);
           free(vb.p);
         }
         g_indent = sv;
@@ -9949,6 +9955,11 @@ static int int_arms_boxed(Compiler *c, int id, Buf *b, const char *name, int arg
   if (argc == 0 && is_succ_alias(name)) { buf_printf(b, "sp_poly_succ_m(sp_box_int(%s), 0)", r); return 1; }
   if (argc == 0 && is_pred_name(name)) { buf_printf(b, "sp_poly_int_pred(sp_box_int(%s))", r); return 1; }
   if (argc == 0 && is_abs_name(name)) { buf_printf(b, "sp_poly_abs(sp_box_int(%s))", r); return 1; }
+  if (argc == 0 && sp_streq(name, "abs2")) { buf_printf(b, "sp_poly_abs2(sp_box_int(%s))", r); return 1; }
+  if (argc == 1 && is_div_name(name) && repr_as_ty(c, argv[0]) == TY_INT) {
+    /* (boxed with its nil: nil is sp_poly_div's own TypeError, as `/`'s) */
+    buf_printf(b, "sp_poly_div(sp_box_int(%s), ", r); emit_boxed(c, argv[0], b); buf_puts(b, ")"); return 1;
+  }
   return 0;
 }
 

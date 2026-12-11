@@ -2057,6 +2057,8 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       /* +@ is the receiver itself: a value that can be nil passes through
          as its oint where the call's consumer takes one (unwrapped, nil's
          TypeError, otherwise) */
+      /* (promote: -(-2**63) is the Bignum where the analysis typed it boxed) */
+      int boxneg = rt == TY_INT && repr_of(c, id).kind == RK_BOXED;
       if (name[0] == '+' && (ty_is_int_or_float(rt)) && repr_has_opt(c, recv)) {
         oint_unwrap_open(c, id, rt, b); emit_oint_expr(c, recv, rt, b); oint_unwrap_close(c, id, b);
       }
@@ -2064,7 +2066,8 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       /* an Integer's -@ is the mode's checked negation: -(-2**63) leaves
          the word (RangeError in raise mode) */
       else if (name[0] == '-' && rt == TY_INT && cmp_operand_may_be_nil(c, recv)) {
-        buf_puts(b, "sp_int_neg("); emit_scalar_operand_op(c, recv, name, b); buf_puts(b, ")");
+        buf_puts(b, boxneg ? "sp_poly_neg(sp_box_int(" : "sp_int_neg("); emit_scalar_operand_op(c, recv, name, b);
+        buf_puts(b, boxneg ? "))" : ")");
       }
       else if (name[0] == '-' && rt == TY_FLOAT && cmp_operand_may_be_nil(c, recv)) {
         buf_printf(b, "(%c", name[0]); emit_scalar_operand_op(c, recv, name, b); buf_puts(b, ")");
@@ -2077,7 +2080,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       else {
         Buf ub; memset(&ub, 0, sizeof ub); emit_expr(c, recv, &ub);
         const char *ut = ub.p ? ub.p : "";
-        if (name[0] == '-' && rt == TY_INT) buf_printf(b, "sp_int_neg(%s)", ut);
+        if (name[0] == '-' && rt == TY_INT) buf_printf(b, boxneg ? "sp_poly_neg(sp_box_int(%s))" : "sp_int_neg(%s)", ut);
         else buf_printf(b, "(%c%s%s)", name[0], ut[0] == name[0] ? " " : "", ut);
         free(ub.p);
       } }

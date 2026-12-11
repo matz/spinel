@@ -7852,7 +7852,7 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
        so answer the value itself and 1 rather than raising (#3011). */
     if (crt == TY_FLOAT && argc == 0 &&
         (sp_streq(name, "numerator") || sp_streq(name, "denominator"))) {
-      buf_printf(b, "sp_float_%s(", name); emit_expr(c, recv, b); buf_puts(b, ")");
+      buf_printf(b, "sp_float_%s%s(", name, g_promote_mode ? "_v" : ""); emit_expr(c, recv, b); buf_puts(b, ")");
       return 1;
     }
     /* Rational: builtin-op rows (builtin_ops.c) */

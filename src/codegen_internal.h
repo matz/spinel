@@ -379,7 +379,7 @@ typedef struct {
   int         oint;
 } CgResultState;
 
-typedef struct {
+typedef struct CgLoopState {
   int         exc_base;
   int         rescue_base;
   int         ensure_base;
@@ -396,6 +396,10 @@ typedef struct {
   int         brk_exc_base;
   int         brk_rescue_base;
   int         brk_skip_id;
+  /* while a break wrapper emits its call: the call, and the loop state
+     around it, which a break in the call's receiver or arguments takes */
+  int         brk_call;
+  const struct CgLoopState *brk_outer;
   int         enum_item_empty_tmp;
 } CgLoopState;
 
@@ -1044,7 +1048,6 @@ extern CgRedoState g_redo;
 #define g_redo_pending (g_redo.pending)
 int redo_label_push(int owner);
 void emit_redo_transfer(Buf *b);
-int subtree_owns_redo(const NodeTable *nt, int body, int redo);
 int block_of_body(Compiler *c, int body);
 int block_param_rebind_len(const NodeTable *nt, int body);
 
@@ -1423,7 +1426,6 @@ const char *rename_local(const char *nm);
 
 void emit_expr(Compiler *c, int id, Buf *b);
 void emit_expr_for_effect(Compiler *c, int node, Buf *b);
-int subtree_has_loop_break(Compiler *c, int root);
 /* Can evaluating `node` run none of the program's own code (codegen_call.c)?
    It may allocate, but writes no variable and calls no method of the
    program's, implicitly or explicitly. A constant that autoloads, or may be
@@ -1595,9 +1597,6 @@ void emit_range_step_stride(Compiler *c, int argc, const int *argv, int as_float
 int  emit_iteration_stmt(Compiler *c, int id, Buf *b, int indent);
 void emit_loop_body(Compiler *c, int body, Buf *b, int indent);
 int  emit_loop_polls(Compiler *c, int body, Buf *b, int indent, int uncounted, int nest, int latch);
-int  subtree_has_own_redo(const NodeTable *nt, int id);
-int  subtree_has_own_next(const NodeTable *nt, int id);
-int  subtree_owns_next(const NodeTable *nt, int body, int next);
 int  next_is_block_value(Compiler *c, int next);
 int  subtree_reads_local(const NodeTable *nt, int id, const char *name);
 int  emit_inline_call(Compiler *c, int id, Buf *b, int indent);
@@ -2628,7 +2627,6 @@ int emit_native_share_keeps(Compiler *c, int id, int recv, const NativeMethod *m
 void emit_block_value_into(Compiler *c, int block, const char *dest,
                            int want_poly, int indent);
 int emit_block_cond_next(Compiler *c, int block, int indent, Buf *out);
-int fold_body_has_next(Compiler *c, int node);  /* a `next` of the body's own, not a nested block's */
 int iter_step_needs_frame(Compiler *c, int block);
 int emit_iter_step_stmts(Compiler *c, int body, Buf *b, int indent, const char *sep);
 /* Drop a dispatch's builtin-arm reading (g_poly_builtin_arm) for a block
@@ -2907,6 +2905,8 @@ const struct BuiltinOp *poly_scalar_row(TyKind k, const char *name, int argc, in
 TyKind reduce_empty_seed_kind(Compiler *c, int id);   /* analyze_infer_recv.c: an empty `[]` reduce seed's Array kind */
 int an_user_defines_method(Compiler *c, const char *name);
 int an_complex_operand_no_number(Compiler *c, TyKind t);   /* a Kernel#Complex operand that is no number (analyze_infer.c) */
+int an_rational_conv_maybe(Compiler *c);   /* the program may give an object a to_r or to_int Kernel#Rational calls (analyze_infer.c) */
+int an_rational_operand_no_number(Compiler *c, TyKind t);   /* a Kernel#Rational operand that is no number (analyze_infer.c) */
 int an_aliases_name(Compiler *c, const char *a, const char *b);
 int an_enum_own_find_index(Compiler *c, int id);
 /* Can no method of the program take `name`: no def of it or of method_missing, and no alias, define_method, attr_* or Struct / Data member that names it (or names a method only the run time knows)? */
@@ -3698,7 +3698,6 @@ void emit_yield_proc_call(Compiler *c, int site, TyKind result_ty, Buf *b, int i
 void emit_yield_proc_call_h(Compiler *c, int site, TyKind result_ty, int result_h, Buf *b, int indent, int as_expr);
 int emit_inline_expr(Compiler *c, int id, Buf *b);
 void emit_iter_param_assign(Compiler *c, int block, const char *p0_orig, const char *p0_ren, TyKind src_type, const char *src_expr, Buf *b, int indent);
-int subtree_has_own_redo(const NodeTable *nt, int id);
 void emit_loop_body(Compiler *c, int body, Buf *b, int indent);
 int emit_iteration_stmt(Compiler *c, int id, Buf *b, int indent);
 int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const char *name,
@@ -3936,7 +3935,6 @@ int proc_slot_is_direct(TyKind t);
 int proc_slot_is_ptr(TyKind t);
 int proc_body_has_yield(Compiler *c, int id);
 int proc_body_calls_block(Compiler *c, int id);   /* a yield, or a call of the method's own &blk */
-int proc_body_has_return(Compiler *c, int id);
 int scope_creates_returning_proc(Compiler *c, int si);
 int fiber_body_uses_self(Compiler *c, int id);
 /* Does the visibility check a call of a guarded name writes read self as the caller's class (dedit_caller)? */
@@ -4011,10 +4009,10 @@ void emit_int_lit(Buf *b, long long v);
 /* a value emitted only for its effects: a nil read there is no unwrap (codegen_util.c) */
 #define g_value_discarded (g_cg.fn.value_discarded)
 /* the caller declared emit_block_value_into's `dest` as its oint (codegen_fold.c) */
-/* can a `next` of this block body (not a nested block's) hand the slot a
-   nil: a bare `next`, `next nil`, a value that can be nil (codegen_call.c) */
-int block_next_may_be_nil(Compiler *c, int id);
-int block_break_may_be_nil(Compiler *c, int id);
+/* can a `next` (kind VJ_NEXT) or a `break` (VJ_BREAK) that leaves this
+   block body hand the slot a nil: a bare one, one of nil, a value that can be
+   nil (codegen_call.c) */
+int block_jump_may_be_nil(Compiler *c, int body, unsigned kind);
 /* Struct.new / Data.new of class ci with call id's arguments: the members,
    and the nil bits of members left nil (codegen_call.c) */
 int emit_struct_new_call(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b);

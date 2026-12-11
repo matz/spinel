@@ -9,6 +9,7 @@
 #include "builtin_ops.h"
 #include "call_plan.h"
 #include "codegen_call_arms.h"
+#include "value_pos.h"
 
 /* Table-driven module / class-method arm dispatch. Each table entry binds a
    Ruby method name and arity range [min_argc, max_argc] (max_argc < 0 for
@@ -813,7 +814,7 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         buf_printf(b, "sp_File *lv_%s = _t%d; ", frn, tf);
         emit_param_cell_publish(c, block, fp, b, 0);
       }
-      int wrap = ie_body_has_break_next(c, bbody);
+      int wrap = vp_first_jump(c->nt, bbody, VJ_BREAK | VJ_NEXT) >= 0;
       CgLoopState sv_loop = g_cg.loop;
       CgPre sv_pre = { g_pre, g_indent };
       char result[32];

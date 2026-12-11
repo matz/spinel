@@ -11726,7 +11726,7 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
     /* and a String that is no variable: the (walk; s) form below cannot
        read it again, and the walk alone answered the pieces (the shape is
        LR_STR_WALK's row) */
-    if (swr && (block_body_breaks(nt, nt_ref(nt, wblk, "body")) || !wvar) && ecw_helper_spliced(nt, swr->target)) {
+    if (swr && (vp_first_jump(nt, nt_ref(nt, wblk, "body"), VJ_BREAK) >= 0 || !wvar) && ecw_helper_spliced(nt, swr->target)) {
       int nargs = nt_new_node(nt, "ArgumentsNode");
       if (nargs < 0) return;
       int na[2] = { wsrc, wan ? wav[0] : -1 };
@@ -14654,7 +14654,7 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
             nt_ref(nt, call, "arguments") < 0)
           /* (a block that breaks answers what the break carries, and nil
              when the walk runs out: emit_brk_wrapped_call's mark) */
-          nt_node_set_int(nt, call, block_has_top_break(c, nt_ref(nt, lblk, "body")) ? "foreach_nil_result" : "lazy_nil_result", 1);
+          nt_node_set_int(nt, call, vp_first_jump(c->nt, nt_ref(nt, lblk, "body"), VJ_BREAK) >= 0 ? "foreach_nil_result" : "lazy_nil_result", 1);
         break;
       }
       int call = -1;
@@ -15582,18 +15582,6 @@ static int builtin_init_mutable(const char *name) {
                   sp_streq(name, "String") || sp_streq(name, "Time"));
 }
 
-/* Does `node` (within a prepended Time#initialize body) contain a `return`
-   outside nested scopes/lambdas that could exit before `super` runs? */
-static int bni_has_return(const NodeTable *nt, int node) {
-  if (node < 0) return 0;
-  NodeKind k = nt_kind(nt, node);
-  if (nt_is_scope_owner_kind(k) || k == NK_LambdaNode) return 0;
-  if (k == NK_ReturnNode) return 1;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); )
-      if (bni_has_return(nt, _ch)) return 1; }
-  return 0;
-}
-
 /* Does `node` read/escape `self` (via `self`, an ivar, or an implicit-self
    bare call) before `Time#initialize` has initialized it? */
 static int bni_touches_self(const NodeTable *nt, int node) {
@@ -15611,30 +15599,16 @@ static int bni_touches_self(const NodeTable *nt, int node) {
   return 0;
 }
 
-/* Does a literal block's body contain a `break` that targets that block
-   (not an inner loop, block, lambda, or scope owner)? */
-static int bni_block_has_break(const NodeTable *nt, int node) {
-  if (node < 0) return 0;
-  NodeKind k = nt_kind(nt, node);
-  if (nt_is_scope_owner_kind(k) || k == NK_BlockNode || k == NK_LambdaNode ||
-      k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode)
-    return 0;
-  if (k == NK_BreakNode) return 1;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); )
-      if (bni_block_has_break(nt, _ch)) return 1; }
-  return 0;
-}
-
 /* Does `node` unconditionally reach `self.__sp_time_set(...)` (the lowered
    builtin Time#initialize super) or a `super` into the next prepended
    initialize, with no early `return` or `self` access ahead of it (or in
-   its arguments)? */
-static int bni_stmt_inits_time(const NodeTable *nt, int node) {
+   its arguments)? rj: the kinds a walk for `return` asks (elab_return_jumps). */
+static int bni_stmt_inits_time(const NodeTable *nt, int node, unsigned rj) {
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_SuperNode || k == NK_ForwardingSuperNode) {
     int a = nt_ref(nt, node, "arguments"), b = nt_ref(nt, node, "block");
-    return !bni_has_return(nt, a) && !bni_has_return(nt, b) &&
+    return vp_first_jump(nt, a, rj) < 0 && vp_first_jump(nt, b, rj) < 0 &&
            !bni_touches_self(nt, a) && !bni_touches_self(nt, b);
   }
   if (k == NK_CallNode) {
@@ -15642,39 +15616,40 @@ static int bni_stmt_inits_time(const NodeTable *nt, int node) {
     const char *nm = nt_str(nt, node, "name");
     if (r >= 0 && nt_kind(nt, r) == NK_SelfNode && nm && sp_streq(nm, "__sp_time_set")) {
       int a = nt_ref(nt, node, "arguments"), b = nt_ref(nt, node, "block");
-      return !bni_has_return(nt, a) && !bni_has_return(nt, b) &&
+      return vp_first_jump(nt, a, rj) < 0 && vp_first_jump(nt, b, rj) < 0 &&
              !bni_touches_self(nt, a) && !bni_touches_self(nt, b);
     }
     return 0;
   }
-  if (k == NK_ParenthesesNode) return bni_stmt_inits_time(nt, nt_ref(nt, node, "body"));
+  if (k == NK_ParenthesesNode) return bni_stmt_inits_time(nt, nt_ref(nt, node, "body"), rj);
   if (k == NK_BeginNode)
-    return nt_ref(nt, node, "rescue_clause") < 0 && bni_stmt_inits_time(nt, nt_ref(nt, node, "statements"));
+    return nt_ref(nt, node, "rescue_clause") < 0 && bni_stmt_inits_time(nt, nt_ref(nt, node, "statements"), rj);
   if (k == NK_StatementsNode) {
     int n = 0;
     const int *v = nt_arr(nt, node, "body", &n);
     for (int i = 0; i < n; i++) {
-      if (bni_stmt_inits_time(nt, v[i])) return 1;
-      if (bni_has_return(nt, v[i]) || bni_touches_self(nt, v[i])) return 0;
+      if (bni_stmt_inits_time(nt, v[i], rj)) return 1;
+      if (vp_first_exit(nt, v[i], rj) >= 0 || bni_touches_self(nt, v[i])) return 0;
     }
   }
   return 0;
 }
 
 /* Does any optional or keyword parameter default in `pn` read `self` or
-   return before `super` runs in a prepended `Time#initialize`? */
-static int bni_params_touch_self(const NodeTable *nt, int pn) {
+   return before `super` runs in a prepended `Time#initialize`? rj: as
+   bni_stmt_inits_time's. */
+static int bni_params_touch_self(const NodeTable *nt, int pn, unsigned rj) {
   if (pn < 0) return 0;
   int on = 0, kn = 0;
   const int *ov = nt_arr(nt, pn, "optionals", &on);
   for (int i = 0; ov && i < on; i++) {
     int v = nt_ref(nt, ov[i], "value");
-    if (bni_touches_self(nt, v) || bni_has_return(nt, v)) return 1;
+    if (bni_touches_self(nt, v) || vp_first_exit(nt, v, rj) >= 0) return 1;
   }
   const int *kv = nt_arr(nt, pn, "keywords", &kn);
   for (int i = 0; kv && i < kn; i++) {
     int v = nt_ref(nt, kv[i], "value");
-    if (bni_touches_self(nt, v) || bni_has_return(nt, v)) return 1;
+    if (bni_touches_self(nt, v) || vp_first_exit(nt, v, rj) >= 0) return 1;
   }
   return 0;
 }
@@ -15685,14 +15660,15 @@ static int bni_params_touch_self(const NodeTable *nt, int pn) {
    `super` into Time#initialize before touching `self` or returning normally. */
 static int bni_time_inits_call_super(Compiler *c, int ci) {
   int found = 0;
+  unsigned rj = elab_return_jumps(c);
   for (int si = 0; si < c->nscopes; si++) {
     const Scope *sc = &c->scopes[si];
     if (sc->class_id != ci || sc->is_cmethod || sc->entry == ENTRY_TABLE) continue;
     const char *un = comp_scope_user_name(sc);
     if (!un || !is_initialize_name(un)) continue;
     if (!sc->is_prepend_copy || sc->def_node < 0) return 0;
-    if (bni_params_touch_self(c->nt, nt_ref(c->nt, sc->def_node, "parameters"))) return 0;
-    if (!bni_stmt_inits_time(c->nt, nt_ref(c->nt, sc->def_node, "body"))) return 0;
+    if (bni_params_touch_self(c->nt, nt_ref(c->nt, sc->def_node, "parameters"), rj)) return 0;
+    if (!bni_stmt_inits_time(c->nt, nt_ref(c->nt, sc->def_node, "body"), rj)) return 0;
     found = 1;
   }
   return found;
@@ -15757,7 +15733,7 @@ static int bni_lower_alloc_init(Compiler *c, int id) {
   /* A literal block with `break val` would only break out of `__bni.initialize`
      and discard `val` when `seq` returns `__bni`. */
   int blk = nt_ref(nt, id, "block");
-  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && bni_block_has_break(nt, nt_ref(nt, blk, "body")))
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && vp_first_jump(nt, nt_ref(nt, blk, "body"), VJ_BREAK) >= 0)
     return 0;
   if (sp_streq(cn, "Time") && !bni_time_inits_call_super(c, ci)) return 0;
   int *par = du_parent_map(nt);
@@ -17674,7 +17650,7 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
          mapped copy would break out of the map and sum what it gave (#4918) */
       int sblk = nt_ref(nt, id, "block");
       int sbreaks = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode &&
-                    block_has_top_break(c, nt_ref(nt, sblk, "body"));
+                    vp_first_jump(c->nt, nt_ref(nt, sblk, "body"), VJ_BREAK) >= 0;
       if (srecv >= 0 && sac == 0 && !sbreaks && demr_recv_ty(c, rty) == TY_POLY_ARRAY) {
         int mapc = an_interpose_recv_call(c, id, "map", -1);
         if (mapc < 0) return 0;
@@ -19021,10 +18997,16 @@ int desugar_socket_open_gate(Compiler *c, LowerCtx *lc) {
     if (dn && nt_ref(nt, id, "receiver") >= 0 && sp_streq(dn, "open")) own = 1;
   }
   if (!own) return 1;
+  const int *par = comp_parent_map(c);
   for (int id = 0; id < lc->n0; id++) {
     if (nt_kind(nt, id) != NK_ClassNode) continue;
     int cp = nt_ref(nt, id, "constant_path");
-    if (cp >= 0 && is_socket_constructor_class(key_name(c, cp))) return 0;
+    if (cp < 0 || !is_socket_constructor_class(key_name(c, cp))) continue;
+    /* (not a class of that name under another, `module Cable; class Socket`: it is not the builtin's reopening) */
+    int nested = nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") >= 0;
+    for (int p = par ? par[id] : -1; p >= 0 && !nested; p = par[p])
+      if (nt_is_class_or_mod_kind(nt_kind(nt, p))) nested = 1;
+    if (!nested) return 0;
   }
   return 1;
 }
@@ -19867,17 +19849,6 @@ static int te_pure_block_guard_return(const NodeTable *nt, int body, int call) {
   return 0;
 }
 
-/* Does `node` hold a next, break or redo that leaves the block it is in
-   (none under a nested block, lambda or def counts)? */
-static int se_leaves_block(const NodeTable *nt, int node) {
-  if (node < 0) return 0;
-  NodeKind k = nt_kind(nt, node);
-  if (k == NK_NextNode || k == NK_BreakNode || k == NK_RedoNode) return 1;
-  if (nt_is_callable_kind(k)) return 0;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (se_leaves_block(nt, _ch)) return 1; }
-  return 0;
-}
-
 /* Are the parameters of block `blk` none, or plain requireds alone? */
 static int se_plain_block_params(const NodeTable *nt, int blk) {
   int bp = nt_ref(nt, blk, "parameters");
@@ -19910,7 +19881,7 @@ static int desugar_scan_enum_consumer(Compiler *c, int te) {
   int blk = nt_ref(nt, par, "block");
   if (pa || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !se_plain_block_params(nt, blk)) return 0;
   int body = nt_ref(nt, blk, "body");
-  if (se_leaves_block(nt, body)) return 0;
+  if (vp_first_jump(nt, body, VJ_LOOP) >= 0) return 0;
   int recv = nt_ref(nt, te, "receiver");
   int ac = 0; const int *av = nt_call_args(nt, te, &ac);
   if (recv < 0 || ac != 2) return 0;
@@ -23670,7 +23641,7 @@ static int oa_read_is_param(Compiler *c, int node) {
    Nor is a block that breaks: the map then answers the break's value, not
    a table. */
 static int oa_map_row_evidence(Compiler *c, int block, int tail) {
-  if (tail < 0 || block_body_breaks(c->nt, nt_ref(c->nt, block, "body"))) return -1;
+  if (tail < 0 || vp_first_jump(c->nt, nt_ref(c->nt, block, "body"), VJ_BREAK) >= 0) return -1;
   TyKind et = infer_map_block_elem_ty(c, block);
   int ec = oa_obj_class_of(c, tail);
   if (!OA_CLS_IS_NESTED(ec) || et != (ec == OA_CLS_IA ? TY_INT_ARRAY : TY_FLOAT_ARRAY)) return -1;
@@ -23683,8 +23654,7 @@ static int oa_map_row_evidence(Compiler *c, int block, int tail) {
 static int oa_map_obj_evidence(Compiler *c, OAS *sl, int S, int block, int tail, const int *read_slot) {
   const NodeTable *nt = c->nt;
   int body = nt_ref(nt, block, "body");
-  int nx[1];
-  if (tail < 0 || body < 0 || block_body_breaks(nt, body) || an_block_nexts(nt, body, nx, 1) != 0 ||
+  if (tail < 0 || body < 0 || vp_first_jump(nt, body, VJ_BREAK | VJ_NEXT) >= 0 ||
       !ty_is_object(infer_type(c, tail)))
     return -1;
   int ec = oa_elem_evidence(c, sl, S, tail, read_slot);
@@ -23778,7 +23748,7 @@ static void oa_classify_value(Compiler *c, OAS *sl, int n, const int *read_slot,
        is not known to be the receiver: both stay boxed. */
     else if (cn && is_each_walk_or_with_index(cn) && can == 0 && crecv >= 0 && read_slot[crecv] >= 0 &&
              nt_ref(nt, v, "block") >= 0 && nt_kind(nt, nt_ref(nt, v, "block")) == NK_BlockNode &&
-             !block_body_breaks(nt, nt_ref(nt, nt_ref(nt, v, "block"), "body"))) {
+             vp_first_jump(nt, nt_ref(nt, nt_ref(nt, v, "block"), "body"), VJ_BREAK) < 0) {
       claimed[crecv] = 1;
       if (cplan_builtin_overridden(c, "Array", cn)) sl[read_slot[crecv]].alive = sl[S].alive = 0;
       else oa_uf_union(sl, S, read_slot[crecv]);
@@ -23810,11 +23780,10 @@ static void oa_classify_value(Compiler *c, OAS *sl, int n, const int *read_slot,
          the emitted `next` storing it as it is -- and so does such a tail
          beside it, which the join would otherwise give the `next`'s class.
          A bare `next` is a nil element, one with several values or a splat
-         an Array element; more than 32, or a walk too deep to see them all,
-         keeps it boxed. */
+         an Array element; more than 32 keeps it boxed. */
       int nx[32];
       int nn = gbody >= 0 ? an_block_nexts(nt, gbody, nx, 32) : 0;
-      if (nn < 0 || nn >= 32) ec = -2;
+      if (nn >= 32) ec = -2;
       for (int q = 0; q < nn && q < 32; q++) {
         int ac; const int *av = nt_call_args(nt, nx[q], &ac);
         if (ac == 0) continue;
@@ -33381,7 +33350,7 @@ static int map_next_may_be_nil(Compiler *c, int call) {
   enum { NX_READ = 32 };
   int nx[NX_READ + 1];
   int nn = an_block_nexts(nt, body, nx, NX_READ + 1);
-  if (nn < 0 || nn > NX_READ) return 1;
+  if (nn > NX_READ) return 1;
   for (int k = 0; k < nn; k++) {
     int an; const int *av = nt_call_args(nt, nx[k], &an);
     if (an == 0 || (an == 1 && nullable_int_value(c, av[0]))) return 1;
@@ -36260,6 +36229,20 @@ static int mark_int_pow_signed(Compiler *c) {
    one frame, since a ladder nests one IfNode per arm. Each arm's facts are
    met into acc as they come, which equals the nested meet, as nn_meet is an
    intersection. Out of line, so nn_visit's own frame stays as small. */
+/* The if or unless an else holds as its only statement, through parentheses (`a ? b : (c ? d : e)`), or -1 */
+static int nn_else_sole_if(const NodeTable *nt, int els) {
+  int at = els >= 0 && els < nn_cap && nt_kind(nt, els) == NK_ElseNode ? nt_ref(nt, els, "statements") : -1;
+  for (int hops = 0; at >= 0 && at < nn_cap && hops < 8; hops++) {
+    NodeKind k = nt_kind(nt, at);
+    if (k == NK_IfNode || k == NK_UnlessNode) return at;
+    if (k == NK_ParenthesesNode) { at = nt_ref(nt, at, "body"); continue; }
+    if (k != NK_StatementsNode) return -1;
+    int n = 0; const int *st = nt_arr(nt, at, "body", &n);
+    if (n != 1) return -1;
+    at = st[0];
+  }
+  return -1;
+}
 __attribute__((noinline)) static void nn_visit_if_chain(Compiler *c, int id, NNF *f, int ctx) {
   const NodeTable *nt = c->nt;
   NNF t, e, acc, in = *f;
@@ -36272,6 +36255,9 @@ __attribute__((noinline)) static void nn_visit_if_chain(Compiler *c, int id, NNF
     nn_meet(&acc, &t);
     int sub = nt_ref(nt, cur, ck == NK_IfNode ? "subsequent" : "else_clause");
     if (ck == NK_IfNode && sub >= 0 && sub < nn_cap && nt_kind(nt, sub) == NK_IfNode) { in = e; cur = sub; continue; }
+    /* (not left to nn_visit, a frame per arm: a class-value split nests one else-if per class; nor an unreachable else's, walked with no facts) */
+    int nested = e.bot ? -1 : nn_else_sole_if(nt, sub);
+    if (nested >= 0) { in = e; cur = nested; continue; }
     nn_visit(c, sub, &e, ctx);
     nn_meet(&acc, &e);
     break;
@@ -42434,6 +42420,10 @@ static int diverging_args_keep(Compiler *c, int a) {
 static void desugar_diverging_args(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
+  /* (each rewrite takes away a call and operands that never run: the facts
+     the plan's answer to cplan_kernel_diverges reads stand for the pass,
+     where gathering them again after each one walked the whole program) */
+  cplan_hold_self_only_facts(c, 1);
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) continue;
     int an = nt_ref(nt, id, "arguments"), n = 0, k = -1;
@@ -42462,6 +42452,7 @@ static void desugar_diverging_args(Compiler *c) {
     comp_grow_node_arrays(c);
     c->nscope[s] = c->nscope[id];
   }
+  cplan_hold_self_only_facts(c, 0);
 }
 
 /* A read of the splat operand local `anm`. Where the local itself is the

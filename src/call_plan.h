@@ -573,14 +573,23 @@ int cplan_kernel_def(Compiler *c, const char *name);   /* a version of the name'
    `(eff; throw :t)`, the form desugar_diverging_args builds, too) a call
    to a Kernel function that never returns: a receiverless raise, fail,
    throw, exit, exit! or abort that no method of the program answers (a
-   class's own `exit`, a top-level def: cplan_kernel_shadowed)? The row's flag (is_diverging_call) names the
-   functions; iec and emc are the classes the call is read in, -1 for the
+   class's own `exit`, a top-level def: cplan_kernel_shadowed; a
+   descendant's, which the plan binds: cplan_user_in's CPX_BOUND)? The row's flag
+   (is_diverging_call) names the functions; iec and emc are the classes the call is read in, -1 for the
    tree's own. The owner of "this call never returns" for inference, the
    plan and the emitters; only the load record (analyze_elab.c lr_stmt_leaves and
    lr_body_leaves, built before any plan exists) reads the row flag alone. */
 int cplan_kernel_diverges(Compiler *c, int id, int iec, int emc);
 /* ...of those, a raise or fail */
 int cplan_kernel_raise(Compiler *c, int id, int iec, int emc);
+/* Keep (on) the whole program's facts cplan_scope_runs_only_inherited reads
+   as first gathered, or gather them again at the next edit (off), for a pass
+   whose edits only take away code that never runs (desugar_diverging_args):
+   every fact is a name or form that may be there, so facts gathered before
+   such an edit still hold, and answer no narrowing the program lost. The
+   pass's edits leave the table marked, so the first ask after it gathers
+   them again. */
+void cplan_hold_self_only_facts(Compiler *c, int on);
 /* Does the Class row for call id, named name, on the class value recv answer
    the call? Not where a class method of the program's does (the plan binds
    it a target), nor where the row is a private method's and the call names
@@ -1433,9 +1442,12 @@ const char *cplan_remove_method_why(void);
    descendant overrides it); a miss is no plan, except under CPX_IE, where
    the call resolves as its own (the instance_exec receiver is asked first).
    It is computed afresh and never kept: only cplan_user memoizes. A
-   self_ci < 0 is the node's own context, cplan_user. */
-/* CPX_TARGET reads only the direct chain target under its name view, respecting builtin-only aliases. */
-enum { CPX_IE = 1, CPX_EMIT = 2, CPX_ARM = 4, CPX_TARGET = 8 };
+   self_ci < 0 is the node's own context, cplan_user (afresh under CPX_BOUND). */
+/* CPX_TARGET reads only the direct chain target under its name view, respecting builtin-only aliases.
+   CPX_BOUND, with a self_ci < 0: the node's own plan (cplan_user_fresh's), asked only for the method it
+   binds: its target, owner and way are the full plan's, its dispatch form is no answer (a switch over
+   the descendants, whose form walks every one, is left CP_SWITCH, a chain call CP_DIRECT). */
+enum { CPX_IE = 1, CPX_EMIT = 2, CPX_ARM = 4, CPX_TARGET = 8, CPX_BOUND = 16 };
 CallPlan cplan_user_in(Compiler *c, int id, int self_ci, int flags);
 /* Is the node codegen is at read as itself: no view, no instance_exec scope
    move or class, no inline splice? Only there may a memo per node answer

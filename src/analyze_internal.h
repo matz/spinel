@@ -75,6 +75,7 @@ int local_sole_range_shape(Compiler *c, int recv);
 int local_sole_range_scoped(Compiler *c, int recv);  /* ...passing over same-name locals of scopes that cannot reach it */
 int const_array_elems_all_int_array(Compiler *c, const char *cname);
 int *an_parent_map(const NodeTable *nt);
+int ll_frame_def(const NodeTable *nt, const int *parent, int node);   /* the def whose $_ node reaches, -1 for the top level (analyze_desugar.c) */
 /* (borrowed: an edit that changes the table's version or count, followed by
    another ask, frees it; see analyze_util.c) */
 const int *comp_parent_map(Compiler *c);
@@ -354,10 +355,10 @@ TyKind scan_throw_type(Compiler *c, const char *tag);
 TyKind yield_value_type(Compiler *c, int mi);
 /* Tail expressions of the blocks reaching `mi`'s yield (see analyze_util.c). */
 int yield_block_tails(Compiler *c, int mi, int *out, int max);
-/* The NextNode ids of a block body that leave that block (a nested block's,
-   lambda's, def's or loop's own `next` excluded), at most max; answers how
-   many, or -1 when the walk stopped at its depth cap and may have missed one.
-   A `next v` hands v out as the block's value. */
+/* The NextNode ids of a block body that leave that block (vp_each_jump: a
+   nested block's, lambda's, def's or loop's own `next` excluded), and its
+   BreakNodes too while yield_block_tails_next is 2, at most max; answers how
+   many. A `next v` hands v out as the block's value. */
 int an_block_nexts(const NodeTable *nt, int body, int *out, int max);
 /* The calls whose literal block reaches `mi`'s yield, or -1 when not all
    are known (see analyze_util.c). */
@@ -378,6 +379,8 @@ int node_is_scope_tail(Compiler *c, int mi, int id);
 TyKind yield_aware_elem_ty(Compiler *c, int node);
 int an_user_defines_method(Compiler *c, const char *name);
 int an_complex_operand_no_number(Compiler *c, TyKind t);   /* a Kernel#Complex operand that is no number (analyze_infer.c) */
+int an_rational_conv_maybe(Compiler *c);   /* the program may give an object a to_r or to_int Kernel#Rational calls (analyze_infer.c) */
+int an_rational_operand_no_number(Compiler *c, TyKind t);   /* a Kernel#Rational operand that is no number (analyze_infer.c) */
 /* Does the program define a method of this name that a Class value may
    run: any def but an instance method of a program class whose instances
    are no classes (a class method, a module's, a singleton's, Object's,
@@ -1045,7 +1048,6 @@ int ie_block_self_class_of(Compiler *c, int id);
 int desugar_self_class_eval_blocks(Compiler *c);
 int desugar_self_eval_block_args(Compiler *c);
 int enumerator_own_with_object(Compiler *c, int id);
-int block_body_breaks(const NodeTable *nt, int node);   /* a break that leaves this block */
 const LowerRow *lower_row_nt(const NodeTable *nt, int id, int family);   /* the family's row call id's shape matches */
 int desugar_builtin_class_eval(Compiler *c);
 int desugar_kernel_reopen(Compiler *c);

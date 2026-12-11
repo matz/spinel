@@ -3328,7 +3328,7 @@ static int is_stopiter_loop(Compiler *c, int id) {
    function) needs none of this. */
 static int is_heavy_brk_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") < 0) return 0;
+  if ((nt_kind(nt, id) != NK_CallNode && !nt_is_super_kind(nt_kind(nt, id))) || nt_ref(nt, id, "block") < 0) return 0;
   return call_breaks(c, id) && !brk_wrapper_surely_light(c, id);
 }
 
@@ -9938,37 +9938,6 @@ int proc_body_calls_block(Compiler *c, int id) {
   return 0;
 }
 
-/* When walking a proc body for a `return`, recurse from `id` into child `ch`?
-   Descend into an INLINED iteration block (a BlockNode owned by an ordinary
-   method call) so a `return` there is seen as non-local to the home method --
-   but NOT into a nested proc/lambda literal (whose `return` is its own). A
-   BlockNode is only ever the `block` ref of its owner, so `id` is that owner;
-   skip the block when the owner is a proc/lambda literal. LambdaNode/DefNode
-   children are stopped by proc_body_has_return's own type checks. */
-static int proc_return_descend(Compiler *c, int id, int ch) {
-  NodeKind k = nt_kind(c->nt, ch);
-  if (k == NK_NONE) return 0;
-  if (k == NK_BlockNode) return !is_proc_literal(c, id);
-  return 1;
-}
-
-/* True if the proc body subtree contains a `return` that belongs to this proc:
-   its own returns, plus returns inside inlined iteration blocks (those are also
-   non-local to the home method). Does not descend into a nested proc/lambda
-   literal or a def, whose returns are their own. */
-int proc_body_has_return(Compiler *c, int id) {
-  if (id < 0) return 0;
-  NodeKind ty_k = nt_kind(c->nt, id);
-  if (ty_k == NK_NONE) return 0;
-  if (ty_k == NK_ReturnNode) return 1;
-  if (ty_k == NK_DefNode || ty_k == NK_LambdaNode) return 0;
-  int nr = nt_num_refs(c->nt, id);
-  for (int i = 0; i < nr; i++) { int ch = nt_ref_at(c->nt, id, i); if (ch >= 0 && proc_return_descend(c, id, ch) && proc_body_has_return(c, ch)) return 1; }
-  int na = nt_num_arrs(c->nt, id);
-  for (int i = 0; i < na; i++) { int n = 0; const int *ids = nt_arr_at(c->nt, id, i, &n); for (int k = 0; k < n; k++) if (ids[k] >= 0 && proc_return_descend(c, id, ids[k]) && proc_body_has_return(c, ids[k])) return 1; }
-  return 0;
-}
-
 /* A `proc {}` / `Proc.new {}` literal (non-lambda) whose body does a `return`:
    that `return` must return from the method that created the proc, so the proc
    longjmps to the home method's proc-return frame instead of returning locally.
@@ -9984,6 +9953,7 @@ static int proc_does_nonlocal_return(Compiler *c, int create) {
   if (ck != NK_CallNode) return 0;          /* proc/Proc.new are calls */
   const char *cn = nt_str(c->nt, create, "name");
   if (!cn) return 0;
+  unsigned rj = elab_return_jumps(c);   /* a program's own lambda or define_method: its block a proc's */
   /* A plain block that is LIFTED to a proc (its call keeps a real &block, or a
      poly receiver's dispatch materializes it) leaves the home frame just like
      an explicit proc literal, so a `return` in it is non-local too. An inlined
@@ -10001,13 +9971,13 @@ static int proc_does_nonlocal_return(Compiler *c, int create) {
       an_pure_read_end();
     }
     if (lifted)
-      return proc_body_has_return(c, nt_ref(c->nt, lblk, "body"));
+      return vp_first_jump(c->nt, nt_ref(c->nt, lblk, "body"), rj) >= 0;
     /* So does a boxed receiver's `each { }` whose block also runs as a proc
        beside its inline walk, for a collector's Enumerator the value may be
        (an_block_in_collector_arm): a `return` in that proc leaves for the
        method around the call, as the inline walk's does. */
     if (lbk == NK_BlockNode && an_block_in_collector_arm(c, create))
-      return proc_body_has_return(c, nt_ref(c->nt, lblk, "body")); }
+      return vp_first_jump(c->nt, nt_ref(c->nt, lblk, "body"), rj) >= 0; }
   /* So does the block of a Class value's `new` (`[Array, K].first.new(3)
      { }`, the receiver a Class or a boxed value), which the dispatch hoists into a proc for the builtin arms
      (hoist_ctor_block): Array.new and Hash.new run it as a proc, and its
@@ -10019,11 +9989,11 @@ static int proc_does_nonlocal_return(Compiler *c, int create) {
         (repr_as_ty(c, nrecv) == TY_CLASS || repr_as_ty(c, nrecv) == TY_POLY) &&
         (!nt_is_const_ref_kind(nt_kind(c->nt, nrecv)) || class_recv_is_dynamic(c, nrecv)) &&
         class_var_static_ci(c, nrecv) < 0 && self_class_static_ci(c, nrecv) < 0)
-      return proc_body_has_return(c, nt_ref(c->nt, nblk, "body")); }
+      return vp_first_jump(c->nt, nt_ref(c->nt, nblk, "body"), rj) >= 0; }
   /* A Hash.new default block lowered to a proc runs when a key is missing,
      under whatever reads the hash: its `return` leaves the home frame too. */
   if (hash_new_block_is_proc(c, create))
-    return proc_body_has_return(c, nt_ref(c->nt, nt_ref(c->nt, create, "block"), "body"));
+    return vp_first_jump(c->nt, nt_ref(c->nt, nt_ref(c->nt, create, "block"), "body"), rj) >= 0;
   int recv = nt_ref(c->nt, create, "receiver");
   int is_proc = (recv < 0 && sp_streq(cn, "proc"));
   int is_proc_new = (sp_streq(cn, "new") && recv >= 0 &&
@@ -10031,7 +10001,7 @@ static int proc_does_nonlocal_return(Compiler *c, int create) {
                      key_name(c, recv) && sp_streq(key_name(c, recv), "Proc"));
   if (!is_proc && !is_proc_new) return 0;
   if (nt_ref(c->nt, create, "block") < 0) return 0;
-  return proc_body_has_return(c, proc_body_node(c, create));
+  return vp_first_jump(c->nt, proc_body_node(c, create), rj) >= 0;
 }
 
 /* True if scope `si` (a method) lexically creates a returning proc, so the
@@ -11074,38 +11044,25 @@ static int block_stored_in_ivar(Compiler *c, int id, const char *bp) {
 }
 
 /* The unified value type of every `return <expr>` that returns from a lambda
-   whose body is `id`: the lambda's own body plus any lexically nested
-   (non-lambda, non-def) block, since a block's `return` is a non-local return
-   from the enclosing lambda. TY_UNKNOWN when the lambda has no such return.
-   Used to widen the lambda's C return type so an early boxed return does not
-   disagree with a scalar-typed fall-through tail (#3241). */
+   whose body is `id`: the lambda's own body plus any block or proc nested in
+   it (vp_each_jump: not a nested lambda or def), since a block's `return` is
+   a non-local return from the enclosing lambda. TY_UNKNOWN when the lambda
+   has no such return. Used to widen the lambda's C return type so an early
+   boxed return does not disagree with a scalar-typed fall-through tail
+   (#3241). */
+typedef struct { Compiler *c; TyKind ty; } LambdaReturnTy;
+static int lambda_return_ty_add(const NodeTable *nt, int jump, void *ud) {
+  LambdaReturnTy *lr = ud;
+  int a = nt_ref(nt, jump, "arguments"), an = 0;
+  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  TyKind s = an == 1 ? repr_as_ty(lr->c, av[0]) : TY_NIL;
+  if (s != TY_UNKNOWN) lr->ty = lr->ty == TY_UNKNOWN ? s : ty_unify(lr->ty, s);
+  return 0;
+}
 static TyKind lambda_nonlocal_return_ty(Compiler *c, int id) {
-  NodeKind ty_k = nt_kind(c->nt, id);
-  if (ty_k == NK_NONE) return TY_UNKNOWN;
-  if (ty_k == NK_ReturnNode) {
-    int a = nt_ref(c->nt, id, "arguments"); int an = 0;
-    const int *av = a >= 0 ? nt_arr(c->nt, a, "arguments", &an) : NULL;
-    return (an == 1) ? repr_as_ty(c, av[0]) : TY_NIL;
-  }
-  if (ty_k == NK_DefNode || ty_k == NK_LambdaNode) return TY_UNKNOWN;
-  TyKind r = TY_UNKNOWN;
-  int nr = nt_num_refs(c->nt, id);
-  for (int i = 0; i < nr; i++) {
-    int ch = nt_ref_at(c->nt, id, i);
-    if (ch < 0 || !proc_return_descend(c, id, ch)) continue;
-    TyKind s = lambda_nonlocal_return_ty(c, ch);
-    if (s != TY_UNKNOWN) r = (r == TY_UNKNOWN) ? s : ty_unify(r, s);
-  }
-  int na = nt_num_arrs(c->nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(c->nt, id, i, &n);
-    for (int k = 0; k < n; k++) {
-      if (ids[k] < 0 || !proc_return_descend(c, id, ids[k])) continue;
-      TyKind s = lambda_nonlocal_return_ty(c, ids[k]);
-      if (s != TY_UNKNOWN) r = (r == TY_UNKNOWN) ? s : ty_unify(r, s);
-    }
-  }
-  return r;
+  LambdaReturnTy lr = { c, TY_UNKNOWN };
+  vp_each_jump(c->nt, id, elab_return_jumps(c), lambda_return_ty_add, &lr);
+  return lr.ty;
 }
 /* The symbol Proc#parameters reports for parameter node p: the name the
    program wrote (nt_wname), `anon` for one with no name, CRuby's
@@ -12197,7 +12154,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      top-level-breaks raises LocalJumpError "break from proc-closure" when
      called -- CRuby 4 delivers a break only for a block-converted proc, never
      an explicitly created one. A lambda's break is a return from the lambda. */
-  int brk_proc = !is_lambda && !is_block_node && block_has_top_break(c, body);
+  int brk_proc = !is_lambda && !is_block_node && vp_first_jump(c->nt, body, VJ_BREAK) >= 0;
   /* A BLOCK lifted into a proc (the block of a boxed receiver's `each`
      whose class list carries a Ruby each, say) keeps the break its writer
      meant: the call site's break scope (g_brk_ser_var) is captured, and a
@@ -12209,9 +12166,9 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      and the block's breaks address the call site's, which it keeps) */
   const char *brk_home_var = g_brk_ser_var ? g_brk_ser_var
                            : is_block_node && create == g_block_id ? g_block_brk_var : NULL;
-  int brk_blk = !is_lambda && is_block_node && brk_home_var != NULL && block_has_top_break(c, body);
+  int brk_blk = !is_lambda && is_block_node && brk_home_var != NULL && vp_first_jump(c->nt, body, VJ_BREAK) >= 0;
   /* a lambda whose body can top-level-break returns that value: box the ret */
-  if (is_lambda && block_has_top_break(c, body)) ret = TY_POLY;
+  if (is_lambda && vp_first_jump(c->nt, body, VJ_BREAK) >= 0) ret = TY_POLY;
   /* A lambda with an early `return <e>` (possibly non-local, inside a nested
      block) whose type diverges from the fall-through tail must publish the
      wider (boxed) type: otherwise the early boxed return disagrees with the

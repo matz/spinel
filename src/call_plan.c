@@ -1320,8 +1320,16 @@ int cplan_kernel_diverges(Compiler *c, int id, int iec, int emc) {
     const char *rn = nt_kind(nt, recv) == NK_ConstantReadNode ? key_name(c, recv) : NULL;
     return is_kernel_module_name(rn) && is_kernel_module_function(nm) && cplan_const_user(c, last, recv, 1).mi < 0;
   }
+  /* (nor where the plan binds the call a method of the program's that self's
+     own chain lacks: a descendant's own `raise`, which self may be an
+     instance of, cplan_descendant_call. The plan is asked only where the
+     program defines a method of the name at all: its resolve reads facts of
+     the whole program, which desugar_diverging_args holds for its pass,
+     cplan_hold_self_only_facts, and only for the method it binds, CPX_BOUND:
+     the form of a switch over the descendants walks every one of them) */
   MtabMark mt_was = mtab_push_in(c, last);   /* (the call's question, asked under its parent's frame) */
-  int diverges = !cplan_kernel_shadowed(c, last, nm, iec, emc);
+  int diverges = !cplan_kernel_shadowed(c, last, nm, iec, emc) &&
+                 (an_scopes_named_first(c, nm) < 0 || cplan_user_in(c, last, -1, CPX_BOUND).mi < 0);
   mtab_pop(c, mt_was);
   return diverges;
 }
@@ -2396,8 +2404,9 @@ static void cplan_resolve_poly(Compiler *c, int call, const char *name, CallPlan
 }
 
 /* A missing base implementation still dispatches to the existing descendants:
-   the method call `call` runs on each. */
-static void cplan_descendant_call(Compiler *c, int call, int cid, const char *name, int cmeth, CallPlan *p) {
+   the method call `call` runs on each. (Under CPX_BOUND the switch's form,
+   a walk of every descendant's lookup, is left unasked.) */
+static void cplan_descendant_call(Compiler *c, int call, int cid, const char *name, int cmeth, CallPlan *p, int flags) {
   int nd = 0;
   const int *ds = comp_descendants(c, cid, &nd);
   int reader = !cmeth && call_attr_target(c, -1, cid, name, CT_ATTR, NULL);
@@ -2405,7 +2414,7 @@ static void cplan_descendant_call(Compiler *c, int call, int cid, const char *na
     int mi = call_target(c, call, ds[i], name, reader ? 0 : CT_OWN | (cmeth ? CT_CMETHOD : 0), NULL);
     if (mi < 0) continue;
     cplan_set(p, mi, cid, cmeth ? UC_CMETH : UC_INST,
-              cmeth || reader ? CP_SWITCH : cplan_dispatch_form(c, call, cid, name, 0));
+              cmeth || reader || (flags & CPX_BOUND) ? CP_SWITCH : cplan_dispatch_form(c, call, cid, name, 0));
     return;
   }
 }
@@ -2433,7 +2442,7 @@ int cplan_native_block_possible(Compiler *c, int id, const PolyCand *pc, int n) 
   return 0;
 }
 
-static void cplan_resolve_call(Compiler *c, int id, CallPlan *p) {
+static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
   const NodeTable *nt = c->nt;
   if (cplan_builtin_call(c, id)) return;
   const char *name = nt_str(nt, id, "name");
@@ -2508,8 +2517,9 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p) {
         return;
       }
       int scls = self ? self->class_id : m->class_id;
-      int form = m->is_cmethod ? (scls >= 0 && cplan_overridden(c, scls, name, 1) ? CP_SWITCH : CP_DIRECT)
-               : scls >= 0 ? cplan_dispatch_form(c, id, scls, name, 1) : CP_DIRECT;
+      int form = (flags & CPX_BOUND) || scls < 0 ? CP_DIRECT
+               : m->is_cmethod ? (cplan_overridden(c, scls, name, 1) ? CP_SWITCH : CP_DIRECT)
+               : cplan_dispatch_form(c, id, scls, name, 1);
       cplan_set(p, mi, scls, m->is_cmethod ? UC_CMETH : UC_INST, form);
       /* an instance method comp_self_call_mi took from the self class's chain */
       p->chain = !m->is_cmethod && self && self->class_id >= 0;
@@ -2536,7 +2546,7 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p) {
        cmethod_needs_specialization; the copy for any other raises
        NoMethodError, emit_cmethod_self_nomethod) */
     if (p->mi < 0 && self && self->class_id >= 0 && !self->is_cmethod)
-      cplan_descendant_call(c, id, self->class_id, name, 0, p);
+      cplan_descendant_call(c, id, self->class_id, name, 0, p, flags);
     return;
   }
   NodeKind rk = nt_kind(nt, recv);
@@ -2662,7 +2672,7 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p) {
       }
     }
     if (p->mi < 0 && !reader && !c->classes[cid].is_native_class)
-      cplan_descendant_call(c, id, cid, name, 0, p);
+      cplan_descendant_call(c, id, cid, name, 0, p, flags);
     return;
   }
   if (rt == TY_POLY) {
@@ -2763,13 +2773,13 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p) {
     cplan_root_reopen(c, id, name, bn, CORE_OBJECT, p);
 }
 
-static void cplan_resolve(Compiler *c, int id, CallPlan *p) {
+static void cplan_resolve(Compiler *c, int id, CallPlan *p, int flags) {
   cplan_set(p, -1, -1, UC_NONE, CP_NONE);
   NodeKind k = nt_kind(c->nt, id);
   if (nt_is_super_kind(k)) cplan_resolve_super(c, id, p);   /* (its reads stay the super family's to convert) */
   else if (k == NK_CallNode) {
     MtabMark mt_was = mtab_push_in(c, id);   /* (what the resolution asks of the tables is the call's) */
-    cplan_resolve_call(c, id, p);
+    cplan_resolve_call(c, id, p, flags);
     p->answers_receiver = p->via == UC_CMETH && cmethod_receiver_class(c, p->mi, p->owner_ci) >= 0;
     int recv = nt_ref(c->nt, id, "receiver");
     const char *name = nt_str(c->nt, id, "name");
@@ -3767,12 +3777,12 @@ static int ver_held_row(Compiler *c, const Scope *s) {
   return s->def_node >= 0 && !s->is_cmethod && nt_int(c->nt, s->def_node, "cond_lone", 0) && ver_kernel_row_behind(c, s->class_id, s->name);
 }
 static int ver_arity(Compiler *c, int id, const int *to, int nto) {
-  int n = ver_call_n(c, id, nto > 0 && to[0] >= 0 ? comp_scope_user_name(&c->scopes[to[0]]) : NULL);
+  int n = ver_call_n(c, id, nto > 0 ? comp_scope_user_name(&c->scopes[to[0]]) : NULL);
   int a = nt_ref(c->nt, id, "arguments"), ac = 0;
   const int *av = a >= 0 ? nt_arr(c->nt, a, "arguments", &ac) : NULL;
   /* not the versions' required ones: a boxed receiver's arm cannot gather a splat into __cond0.. (arg_layout_gathers) */
   if (nt_argv_has(c->nt, av, ac, NT_ARG_SPLAT)) return -1;
-  int ar = ver_plain_arity(c, to[0], 0), fits = 1, held = 0;
+  int ar = nto > 0 ? ver_plain_arity(c, to[0], 0) : -1, fits = 1, held = 0;
   for (int i = 0; i < nto; i++) {
     if (ver_plain_arity(c, to[i], 0) != ar) ar = -1;
     fits &= ver_takes(c, to[i], n);
@@ -3876,8 +3886,9 @@ static int ver_ctor_count(Compiler *c, int id) {
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
   return nt_argv_has(nt, av, ac, NT_ARG_SPLAT | NT_ARG_KEYWORDS) ? -1 : ac > 1;
 }
-/* ...for a version entry of `name` on rcls (mi, the table's answer): the
-   versions an entry arms (ver_entry_make) */
+/* ...for a version entry of `name` on rcls (mi, the table's answer, -1 where
+   the ask has none, cplan_cmethod_later's): the versions an entry arms
+   (ver_entry_make); with no scope among them, the call's own count */
 static int ver_call_arity(Compiler *c, int id, int rcls, int sg, const char *name, int mi) {
   /* Kernel.String's argument belongs to the outer call. Both conversion
      callbacks receive zero arguments, even if their versions take others. */
@@ -3904,7 +3915,7 @@ static int ver_call_arity(Compiler *c, int id, int rcls, int sg, const char *nam
   ElabVersion vs[VER_MAX_ARMS];
   int to[VER_MAX_ARMS + 1], nto = 0, dc;
   int nv = elab_chain_versions(c, rcls, sg, name, vs, VER_MAX_ARMS);
-  to[nto++] = mi;
+  if (mi >= 0) to[nto++] = mi;
   for (int i = 0; i < nv; i++) {
     /* (an undef's arm raises for any arguments, a remove has none) */
     int s = vs[i].v->kind == LR_REMOVE || vs[i].v->kind == LR_UNDEF ? -1 : ct_def_version(c, rcls, name, sg, vs[i].v, &dc);
@@ -4074,7 +4085,7 @@ static int guard_vis_runs(Compiler *c, const int *to, int n) {
   return 0;
 }
 static int guard_arity(Compiler *c, int id, const int *to, int n) {
-  const char *name = n > 0 && to[0] >= 0 ? comp_scope_user_name(&c->scopes[to[0]]) : NULL;
+  const char *name = n > 0 ? comp_scope_user_name(&c->scopes[to[0]]) : NULL;
   return guard_is_conditional(c, to, n) ? ver_call_n(c, id, name) : ver_count_arity(c, id, name, ver_arity(c, id, to, n));
 }
 enum { VER_VIS_PRESENT = 1, VER_VIS_STRING_HISTORY = 2 };
@@ -7807,8 +7818,11 @@ int cplan_list_cells(Compiler *c, int id, int cls, unsigned side, const char *na
   if (!ok || out->n <= 0) return 0;
   /* (where no version has run a list leaves the name out, whatever a call there finds: its else; the keep,
      ver_obj_presence_keep, and the list's read ask the same cells) */
-  /* (a builtin's own singleton method is listed before a def of it too) */
-  if (list) out->els = cm && cls >= 0 && c->classes[cls].is_builtin_const && builtin_singleton(c->classes[cls].name, name, BSG_CERTAIN).certain;
+  /* (a builtin's singleton method is listed before a def of it too, as the list lists it: cls's own, or a
+     superclass's too; not Class's or Module's instance methods, which are no singleton methods) */
+  if (list)
+    out->els = cm && cls >= 0 && c->classes[cls].is_builtin_const &&
+               builtin_singleton(c->classes[cls].name, name, BSG_CHAIN | (own ? BSG_OWN : 0)).owner != NULL;
   return 1;
 }
 /* What class cls holds of qm on its instance side where call id runs, as the call plan answers it (side: CT_REACH to
@@ -12640,7 +12654,18 @@ static int sof_reach_up_name(const char *s) {
 static int sof_reads_name(const char *s) {
   return !s || is_method_relocating_call(s) || is_method_object_maker(s) || sof_reach_up_name(s);
 }
+static const SelfOnlyFacts *self_only_gather(Compiler *c);
 static const SelfOnlyFacts *self_only_facts(Compiler *c) {
+  if (c->self_only_hold == 2) return c->self_only;
+  const SelfOnlyFacts *f = self_only_gather(c);
+  if (c->self_only_hold) c->self_only_hold = 2;
+  return f;
+}
+/* See call_plan.h. */
+void cplan_hold_self_only_facts(Compiler *c, int on) {
+  c->self_only_hold = on ? 1 : 0;
+}
+static const SelfOnlyFacts *self_only_gather(Compiler *c) {
   if (!c->self_only) c->self_only = sp_xcalloc(1, sizeof *c->self_only);
   SelfOnlyFacts *fp = c->self_only;
   const NodeTable *nt = c->nt;
@@ -13918,11 +13943,17 @@ const char *cplan_self_text(Compiler *c, int id, int ci, char *buf, size_t cap) 
 }
 
 CallPlan cplan_user_in(Compiler *c, int id, int self_ci, int flags) {
-  if (self_ci < 0) return cplan_user(c, id);
+  if (self_ci < 0 && !(flags & CPX_BOUND)) return cplan_user(c, id);
   CallPlan ctx;
   cplan_set(&ctx, -1, -1, UC_NONE, CP_NONE);
   if (id < 0 || id >= c->node_cap || self_ci >= c->nclasses || nt_kind(c->nt, id) != NK_CallNode)
     return ctx;
+  /* (the node's own plan, its form unasked: resolved afresh and never kept,
+     so no ask of the full plan, cplan_user's memo, reads it) */
+  if (self_ci < 0) {
+    cplan_resolve(c, id, &ctx, CPX_BOUND);
+    return cplan_dep(ctx);
+  }
   const char *name = flags & CPX_TARGET ? view_call_name(c, id) : nt_str(c->nt, id, "name");
   const char *own = nt_str(c->nt, id, "name");
   if ((flags & CPX_TARGET) && cplan_builtin_call(c, id) && own && name && sp_streq(own, name)) return ctx;
@@ -13945,7 +13976,7 @@ CallPlan cplan_user_in(Compiler *c, int id, int self_ci, int flags) {
 #ifndef NDEBUG
     int tmp0 = g_tmp;
 #endif
-    cplan_resolve(c, id, &ctx);
+    cplan_resolve(c, id, &ctx, 0);
 #ifndef NDEBUG
     assert(g_tmp == tmp0);
 #endif
@@ -13964,7 +13995,7 @@ CallPlan cplan_user(Compiler *c, int id) {
 #ifndef NDEBUG
   int tmp0 = g_tmp;
 #endif
-  cplan_resolve(c, id, &res);
+  cplan_resolve(c, id, &res, 0);
 #ifndef NDEBUG
   assert(g_tmp == tmp0);   /* resolving emits nothing */
 #endif
@@ -13978,7 +14009,7 @@ CallPlan cplan_user_fresh(Compiler *c, int id) {
   CallPlan res;
   cplan_set(&res, -1, -1, UC_NONE, CP_NONE);
   if (id < 0 || id >= c->node_cap) return res;
-  cplan_resolve(c, id, &res);
+  cplan_resolve(c, id, &res, 0);
   return cplan_dep(res);
 }
 

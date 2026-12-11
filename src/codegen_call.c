@@ -938,25 +938,6 @@ static int emit_strchar_cmp(Compiler *c, int recv, int arg, int eq, Buf *b) {
   return 1;
 }
 
-/* Does `node` (an instance_exec body subtree) contain a break/next that binds
-   to the splice itself -- i.e. not consumed by a nested loop or block? */
-int ie_body_has_break_next(Compiler *c, int node) {
-  const NodeTable *nt = c->nt;
-  if (node < 0) return 0;
-  NodeKind ty_k = nt_kind(nt, node);
-  if (ty_k == NK_NONE) return 0;
-  if (ty_k == NK_BreakNode || ty_k == NK_NextNode) return 1;
-  /* constructs that bind their own break/next */
-  if (nt_is_loop_kind(ty_k) ||
-      nt_is_callable_kind(ty_k) ||
-      nt_is_class_or_mod_kind(ty_k)) return 0;
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) if (ie_body_has_break_next(c, nt_ref_at(nt, node, i))) return 1;
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) { int n = 0; const int *ids = nt_arr_at(nt, node, i, &n); for (int k = 0; k < n; k++) if (ie_body_has_break_next(c, ids[k])) return 1; }
-  return 0;
-}
-
 /* Iterators whose normal return value is the receiver (Ruby returns self) and
    that have no value-producing emitter -- the valued-break wrapper emits these
    as a statement and uses the receiver as the no-break result. */
@@ -983,27 +964,25 @@ static int brk_recv_is_pure(Compiler *c, int recv) {
   nt_is_str_or_sym_kind(k);
 }
 
-/* Unify the value type of every splice-bound break/next in `node` (same
-   binding rules as ie_body_has_break_next). TY_UNKNOWN if none carry a value.
-   Sizes the splice result temp so a `next <poly>` (e.g. an int ivar widened in
-   promote mode) is not dropped into a narrower sp_int slot. */
+/* Unify the value type of every break/next that leaves the spliced body
+   `node` (vp_each_jump: one of a nested loop or block binds there).
+   TY_UNKNOWN if none carry a value. Sizes the splice result temp so a `next
+   <poly>` (e.g. an int ivar widened in promote mode) is not dropped into a
+   narrower sp_int slot. */
+typedef struct { Compiler *c; TyKind ty; } SpliceTy;
+static int splice_jump_ty(const NodeTable *nt, int jump, void *ud) {
+  SpliceTy *st = ud;
+  int a = nt_ref(nt, jump, "arguments"), an = 0;
+  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  /* keep in step with ie_block_break_next_ty */
+  TyKind s = an > 0 ? repr_as_ty(st->c, av[0]) : nt_kind(nt, jump) == NK_NextNode ? TY_NIL : TY_UNKNOWN;
+  if (s != TY_UNKNOWN) st->ty = st->ty == TY_UNKNOWN ? s : ty_unify(st->ty, s);
+  return 0;
+}
 TyKind ie_splice_value_ty(Compiler *c, int node) {
-  const NodeTable *nt = c->nt;
-  if (node < 0) return TY_UNKNOWN;
-  NodeKind ty_k = nt_kind(nt, node);
-  if (ty_k == NK_NONE) return TY_UNKNOWN;
-  if (ty_k == NK_BreakNode || ty_k == NK_NextNode) {
-    int a = nt_ref(nt, node, "arguments"); int an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-    if (an > 0) return repr_as_ty(c, av[0]);
-    return ty_k == NK_NextNode ? TY_NIL : TY_UNKNOWN;   /* keep in step with ie_block_break_next_ty */
-  }
-  if (nt_is_loop_kind(ty_k) ||
-      nt_is_callable_kind(ty_k) ||
-      nt_is_class_or_mod_kind(ty_k)) return TY_UNKNOWN;
-  TyKind r = TY_UNKNOWN;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) { TyKind s = ie_splice_value_ty(c, _ch); if (s != TY_UNKNOWN) r = (r == TY_UNKNOWN) ? s : ty_unify(r, s); } }
-  return r;
+  SpliceTy st = { c, TY_UNKNOWN };
+  vp_each_jump(c->nt, node, VJ_BREAK | VJ_NEXT, splice_jump_ty, &st);
+  return st.ty;
 }
 
 /* Emit a valid assignment rvalue for an instance_exec block param the caller
@@ -6844,6 +6823,7 @@ static int emit_nullable_numeric_convert(Compiler *c, int id, const int *argv, i
   if (nt_kind(c->nt, argv[1]) != NK_KeywordHashNode || repr_of(c, id).kind != RK_BOXED ||
       !(at == TY_NIL || at == TY_POLY ||
         ((at == TY_BOOL || an_complex_operand_no_number(c, at)) && sp_streq(klass, "Complex")) ||
+        (sp_streq(klass, "Rational") && an_rational_operand_no_number(c, at)) ||
         ((ty_is_int_or_float(at)) && nullable_int_value(c, argv[0]))))
     return 0;
   int arg = argv[0];
@@ -6871,6 +6851,19 @@ static int emit_nullable_numeric_convert(Compiler *c, int id, const int *argv, i
                   " sp_Complex _c = sp_str_to_c_strict(sp_rbval_string_bytes(_t%d) ? sp_rbval_string_bytes(_t%d) : sp_str_empty);"
                   " sp_convert_soft = 0; _out = sp_convert_failed ? sp_box_nil() : sp_box_complex(_c); }\n",
                te, tv, te, tv, tv, tv);
+  /* Rational: a value it has no conversion for answers nil when the flag is
+     false (unless the program may convert it itself), and a String reads
+     softly, as a String of known type does: text that is no number, or
+     divides by zero, answers nil */
+  if (sp_streq(klass, "Rational")) {
+    if (!an_rational_conv_maybe(c))
+      buf_printf(b, "else if (!_t%d.v.b && sp_poly_no_rational(_t%d)) _out = sp_box_nil();\n", te, tv);
+    buf_printf(b, "else if (!_t%d.v.b && sp_rbval_is_string(_t%d)) {"
+                  " sp_convert_soft = 1; sp_convert_failed = 0;"
+                  " sp_RbVal _r = SP_STR_TO_R_STRICT_BOXED(sp_rbval_string_bytes(_t%d) ? sp_rbval_string_bytes(_t%d) : sp_str_empty);"
+                  " sp_convert_soft = 0; _out = sp_convert_failed ? sp_box_nil() : _r; }\n",
+               te, tv, tv, tv);
+  }
   buf_puts(b, "else { _out = ");
   /* Preserve the existing non-nil single-argument conversion paths. */
   if (sp_streq(klass, "Rational"))
@@ -6944,21 +6937,12 @@ static void emit_curry_apply_chain(Compiler *c, int recv, const int *argv, int a
   if (realize) buf_printf(b, " %s_t%d); })", rfn, t);
   else buf_printf(b, " _t%d; })", t);
 }
-/* The program may give some object a to_r or to_int that Kernel#Rational
-   would call: it defines either (or method_missing), names either (an
-   attr_reader, a Struct or Data member), or has a Numeric subclass, whose
-   Numeric#to_int calls its own to_i. */
-static int rational_conv_maybe(Compiler *c) {
-  if (an_user_defines_method(c, "to_r") || an_user_defines_method(c, "to_int") ||
-      an_user_defines_method(c, "method_missing") ||
-      an_prog_names_method("to_r") || an_prog_names_method("to_int")) return 1;
-  int ndk = 0; const NodeKind *dk = class_def_kinds(&ndk);
-  for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(c->nt, dk[dh], cid) {
-    int sup = class_def_is_class(c->nt, cid) ? class_def_super(c->nt, cid) : -1;
-    const char *sn = sup >= 0 ? nt_str(c->nt, sup, "name") : NULL;
-    if (sn && sp_streq(sn, "Numeric")) return 1;
-  }
-  return 0;
+/* A Kernel#Rational operand of known type that is no number Rational takes
+   and that no conversion of the program's could answer: a Symbol, an Array,
+   a Range, true, one of the program's objects (an_rational_operand_no_number) */
+static int rat_operand_no_number(Compiler *c, int node) {
+  return repr_of(c, node).kind != RK_BOXED && !repr_of(c, node).big &&
+         an_rational_operand_no_number(c, repr_as_ty(c, node));
 }
 
 /* Kernel#Complex and Kernel#Rational (BOPE_KERNEL_NUMERIC, stage 3) */
@@ -7182,7 +7166,26 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
         }
         else emit_boxed(c, argv[k], b);
       }
-      buf_printf(b, ", %d, %d)", argc, argc == 1 && !rational_conv_maybe(c));
+      buf_printf(b, ", %d, %d)", argc, !an_rational_conv_maybe(c));
+      return 1;
+    }
+    /* Two operands, one of which is boxed or is no number Rational takes:
+       both go boxed to the runtime's reader (sp_poly_kernel_rational_v),
+       which raises CRuby's TypeError "not an integer" for such a one after
+       nil and a String have been read. A Symbol read as the integer 0 (a
+       ZeroDivisionError as the denominator), an Array as its address, and a
+       Range did not compile. Each operand is held, in source order. Not
+       beside a Complex of known type, which has its own arm, nor in a
+       program that may convert such an operand itself. */
+    if (!soft_convert_r && argc == 2 && !an_rational_conv_maybe(c) &&
+        repr_as_ty(c, argv[0]) != TY_COMPLEX && repr_as_ty(c, argv[1]) != TY_COMPLEX &&
+        (rat_operand_no_number(c, argv[0]) || rat_operand_no_number(c, argv[1]) ||
+         repr_of(c, argv[0]).kind == RK_BOXED || repr_of(c, argv[1]).kind == RK_BOXED)) {
+      int ta = ++g_tmp, tb = ++g_tmp, boxed = repr_of(c, id).kind == RK_BOXED;
+      buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ta, tb); emit_boxed(c, argv[1], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); %ssp_poly_kernel_rational_v(_t%d, _t%d, 2, 1)%s; })",
+                 tb, boxed ? "" : "sp_poly_kernel_rational(", ta, tb, boxed ? "" : ")");
       return 1;
     }
     /* Rational(String): parse "n", "n/d", or "n.d" like String#to_r rather than
@@ -7282,9 +7285,9 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
     /* One argument that has no conversion to Rational (sp_poly_no_rational),
        typed or boxed: the TypeError CRuby raises, where a typed one was cast
        to an integer. Not in a program that may answer to_r or to_int itself
-       (rational_conv_maybe), which CRuby would call, nor with an exception:
+       (an_rational_conv_maybe), which CRuby would call, nor with an exception:
        keyword. */
-    if (argc == 1 && !soft_convert_r && !rational_conv_maybe(c)) {
+    if (argc == 1 && !soft_convert_r && !an_rational_conv_maybe(c)) {
       TyKind t0 = repr_as_ty(c, argv[0]);
       if (repr_of(c, argv[0]).kind == RK_BOXED ||
           (t0 != TY_INT && t0 != TY_BIGINT && t0 != TY_FLOAT && t0 != TY_RATIONAL && t0 != TY_COMPLEX &&
@@ -7933,55 +7936,19 @@ int obj_cmp_by_identity(TyKind t) {
   }
 }
 
-/* Can a `next v` of this block body (not one of a nested block, lambda,
-   def or loop, which `next` leaves instead) hand the slot a nil: a bare
-   `next`, `next nil`, or a value that can be nil. A `break` where jk asks
-   for one: it leaves the call the block was given to, with its value. The
-   walk keeps its own stack, so a body nested to any depth costs one visit
-   per node. */
-static int block_jump_may_be_nil(Compiler *c, int root, NodeKind jk) {
-  const NodeTable *nt = c->nt;
-  int local[64], *st = local, cap = 64, n = 0, found = 0;
-  st[n++] = root;
-  while (n > 0 && !found) {
-    int id = st[--n];
-    if (id < 0) continue;
-    NodeKind k = nt_kind(nt, id);
-    if (k == jk) {
-      int a = nt_ref(nt, id, "arguments"), an = 0;
-      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-      found = an == 0 || (an == 1 && node_may_be_nil(c, av[0]));
-      continue;
-    }
-    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_WhileNode ||
-        k == NK_UntilNode || k == NK_LambdaNode || k == NK_ForNode) continue;
-    /* a nested block's `next` is its own; its receiver and arguments are this body's */
-    int own_block = k == NK_CallNode && nt_ref(nt, id, "block") >= 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode;
-    int nr = nt_num_refs(nt, id), na = nt_num_arrs(nt, id), kids = nr;
-    for (int i = 0; i < na; i++) { int m = 0; nt_arr_at(nt, id, i, &m); kids += m; }
-    if (n + kids > cap) {
-      while (n + kids > cap) cap *= 2;
-      int *g = (int *)(st == local ? sp_xmalloc(sizeof(int) * (size_t)cap) : sp_xrealloc(st, sizeof(int) * (size_t)cap));
-      if (!g) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-      if (st == local) memcpy(g, local, sizeof(int) * (size_t)n);
-      st = g;
-    }
-    if (own_block) {
-      st[n++] = nt_ref(nt, id, "receiver");
-      st[n++] = nt_ref(nt, id, "arguments");
-      continue;
-    }
-    for (int i = 0; i < nr; i++) st[n++] = nt_ref_at(nt, id, i);
-    for (int i = 0; i < na; i++) {
-      int m = 0; const int *ids = nt_arr_at(nt, id, i, &m);
-      for (int j = 0; j < m; j++) st[n++] = ids[j];
-    }
-  }
-  if (st != local) free(st);
-  return found;
+/* Can a jump of `kind` (VJ_NEXT or VJ_BREAK) that leaves this block body
+   (vp_each_jump: not one of a nested block, lambda, def or loop) hand the
+   slot a nil: a bare one, one of nil, or a value that can be nil? A `next`
+   gives the block's value; a `break` leaves the call the block was given
+   to, with its value. */
+static int jump_may_be_nil(const NodeTable *nt, int jump, void *ud) {
+  int a = nt_ref(nt, jump, "arguments"), an = 0;
+  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  return an == 0 || (an == 1 && node_may_be_nil((Compiler *)ud, av[0]));
 }
-int block_next_may_be_nil(Compiler *c, int id) { return block_jump_may_be_nil(c, id, NK_NextNode); }
-int block_break_may_be_nil(Compiler *c, int id) { return block_jump_may_be_nil(c, id, NK_BreakNode); }
+int block_jump_may_be_nil(Compiler *c, int body, unsigned kind) {
+  return vp_each_jump(c->nt, body, kind, jump_may_be_nil, c);
+}
 
 /* Does the program define `<=>` on Object itself? Every class that has none of
    its own then answers it. */
@@ -13747,18 +13714,6 @@ static void emit_reopen_recv(Compiler *c, int mi, int recv, int boxed, const cha
   else if (boxed) emit_boxed(c, recv, b);
   else emit_expr(c, recv, b);
 }
-static int body_has_return(const NodeTable *nt, int id) {
-  if (id < 0) return 0;
-  if (nt_kind(nt, id) == NK_ReturnNode) return 1;
-  int nr = nt_num_refs(nt, id), na = nt_num_arrs(nt, id);
-  for (int i = 0; i < nr; i++) if (body_has_return(nt, nt_ref_at(nt, id, i))) return 1;
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) if (body_has_return(nt, ids[j])) return 1;
-  }
-  return 0;
-}
 /* Does CRuby make a new String for the interpolation `n`? Proved where a
    plain String literal that is not empty stands among its parts, or where
    it has one part and that part is embedded: `"#{s}#{""}"` answers s
@@ -13804,7 +13759,7 @@ static int recv_new_string(Compiler *c, int n, int depth) {
     return made && an_prog_never_gives(nm, 0);
   }
   if (depth >= 3 || pl.dispatch != CP_DIRECT || nt_attr_write(nt, n) ||
-      body_has_return(nt, c->scopes[pl.mi].body)) return 0;
+      vp_first_jump(nt, c->scopes[pl.mi].body, elab_return_jumps(c)) >= 0) return 0;
   return recv_new_string(c, scope_body_last(c, pl.mi), depth + 1) && an_prog_never_gives(nm, 1);
 }
 /* Does evaluating `n` run none of the program's code and store nothing? A
@@ -19252,7 +19207,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       int bn = 0; const int *bb = hbody >= 0 ? nt_arr(nt, hbody, "body", &bn) : NULL;
       /* a `next <v>` answers the missing key: the body writes a slot the
          function returns, where a bare `continue` had no loop to leave */
-      if (bn > 0 && fold_body_has_next(c, hbody)) {
+      if (bn > 0 && vp_first_jump(c->nt, hbody, VJ_NEXT) >= 0) {
         int vtmp = ++g_tmp;
         char dst[32]; snprintf(dst, sizeof dst, "_t%d", vtmp);
         emit_indent(pb, 1); buf_printf(pb, "sp_RbVal %s = sp_box_nil();\n", dst);
@@ -19382,8 +19337,8 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          `break` of the block is no C break (it would leave the inner loop
          only), so a block with one appends as before */
       int fresh = bn > 0 && bb && is_numeric_literal_tag(k) && !*nil_store_sfx(c, k, bb[bn - 1]) &&
-                  !(subtree_has_own_next(nt, bbody) && block_next_may_be_nil(c, bbody)) &&
-                  !subtree_has_loop_break(c, bbody);
+                  !(vp_first_jump(nt, bbody, VJ_NEXT) >= 0 && block_jump_may_be_nil(c, bbody, VJ_NEXT)) &&
+                  vp_first_jump(c->nt, bbody, VJ_BREAK) < 0;
       emit_indent(g_pre, g_indent);
       int trun = fresh ? ++g_tmp : -1, tend = fresh ? ++g_tmp : -1;
       if (fresh) buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new_fresh(_t%d < SP_FRESH_CAP ? _t%d : SP_FRESH_CAP);\n", k, tr, k, tn, tn);
@@ -19399,13 +19354,13 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          push reads, as the yielding iterators route it */
       /* (a narrowed pointer array holds unboxed element pointers: its slot
          is a `void *`, which every element pointer and a nil converts to) */
-      int an_next = bn > 0 && bb && subtree_has_own_next(nt, bbody);
+      int an_next = bn > 0 && bb && vp_first_jump(nt, bbody, VJ_NEXT) >= 0;
       CgLoopState sv_loop = g_cg.loop;
       char anbuf[32]; int anv = 0;
       /* an Integer or Float tail that can be nil is pushed with its nil: the
          slot (and the `next` slot) is its oint */
       int tail_o = bn > 0 && bb && (sp_streq(k, "Int") || sp_streq(k, "Float")) &&
-                   (nil_store_sfx(c, k, bb[bn - 1])[0] || (an_next && block_next_may_be_nil(c, bbody)));
+                   (nil_store_sfx(c, k, bb[bn - 1])[0] || (an_next && block_jump_may_be_nil(c, bbody, VJ_NEXT)));
       if (an_next) {
         anv = ++g_tmp;
         snprintf(anbuf, sizeof anbuf, "_t%d", anv);
@@ -22573,6 +22528,8 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
      differ only in the preamble, the landing, and the name the breaks
      address, which is rewritten in the text. */
   int vw = view_push(c, id, normal_ty);
+  CgLoopState around = g_cg.loop;
+  g_cg.loop.brk_call = id; g_cg.loop.brk_outer = &around;
   char servar[24]; snprintf(servar, sizeof servar, light ? "_brklt%d" : "_brkser%d", tS);
   const char *sv_ser = g_brk_ser_var; g_brk_ser_var = servar;
   int sv_ebase = g_brk_ensure_base; g_brk_ensure_base = g_ensure_depth;
@@ -22598,7 +22555,9 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
     }
   }
   else {
-    emit_call(c, id, &inner);   /* emits the loop into g_pre, result expr into inner */
+    /* emits the loop into g_pre, result expr into inner */
+    if (nt_kind(nt, id) == NK_CallNode) emit_call(c, id, &inner);
+    else if (!emit_super_inline(c, id, &inner, 0, 1)) emit_super(c, id, &inner);
   }
   Buf boxed; memset(&boxed, 0, sizeof boxed);
   /* A desugared block-form foreach (desugar_dir_surface) answers its break
@@ -22619,6 +22578,7 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
   g_indent--;
   g_pre = sv_pre;
   g_brk_ser_var = sv_ser; g_brk_ensure_base = sv_ebase; g_brk_exc_base = sv_bexc; g_brk_rescue_base = sv_bres; g_brk_skip_id = sv_skip;
+  g_cg.loop.brk_call = around.brk_call; g_cg.loop.brk_outer = around.brk_outer;
   view_pop(c, vw);
   if (spilled_argov) view_unbind(g_n_argov - 1);
   free(inner.p); free(boxed.p);
@@ -23074,14 +23034,15 @@ void refl_emit_sym_array(Compiler *c, int cid, ReflNames *r, Buf *b) {
     }
     if (cells) {
       /* (where no version answers for the visibilities the list shows, the plan fixes that answer, its else that
-         no version has run: the name is not listed, or always, a builtin's own singleton method) */
+         no version has run: the name is not listed, or always, a builtin's own singleton method; the else is the
+         test's last operand too, where a version a cell tells answers otherwise) */
       if (cplan_cells_fixed(&cs)) {
         if (!cs.els) continue;
       }
       else {
         buf_puts(b, "if (");
-        int open = emit_cells_test(c, &cs, 0, b);
-        buf_puts(b, "0");
+        int open = emit_cells_test(c, &cs, cs.els, b);
+        buf_printf(b, "%d", cs.els);
         while (open-- > 0) buf_puts(b, ")");
         buf_printf(b, ") sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
         emit_str_literal(b, r->v[i]);
@@ -38533,12 +38494,12 @@ int emit_reopen_block_call(Compiler *c, int id, int recv, int mi, const char *bo
   /* (an Integer's is a new route: a Float's, Symbol's, Range's and Time's
      keep the lambda's `return` they have always lost) */
   if (c->scopes[mi].class_id == comp_core_class(c, CORE_INTEGER) &&
-      return_in_lambda(c, id) && proc_body_has_return(c, nt_ref(nt, id, "block")))
+      return_in_lambda(c, id) && vp_first_jump(c->nt, nt_ref(nt, id, "block"), elab_return_jumps(c)) >= 0)
     unsupported_feature(c, id, "a `return` in a block given to an Integer's yielding method, inside a lambda, is not supported by AOT compilation");
   /* (a TrueClass's or FalseClass's is a new route too) */
   if ((c->scopes[mi].class_id == comp_core_class(c, CORE_TRUECLASS) ||
        c->scopes[mi].class_id == comp_core_class(c, CORE_FALSECLASS)) &&
-      return_in_lambda(c, id) && proc_body_has_return(c, nt_ref(nt, id, "block")))
+      return_in_lambda(c, id) && vp_first_jump(c->nt, nt_ref(nt, id, "block"), elab_return_jumps(c)) >= 0)
     unsupported_feature(c, id, "a `return` in a block given to a TrueClass's or FalseClass's yielding method, inside a lambda, is not supported by AOT compilation");
   /* A Random's, Float's, Symbol's, Range's, Time's or NilClass's method
      that yields a container is not called: a block that widens the

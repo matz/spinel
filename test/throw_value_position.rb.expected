@@ -118,6 +118,13 @@ e
 e
 :body
 [:outer, "later"]
+x
+nil
+7
+1
+7
+[nil, 7]
+0
 range raised first
 range sym raised first
 range ok later

@@ -750,14 +750,15 @@ char *builtin_method_class_canon_map(const char *name, int (*skip)(void *, const
    superclass's: Array.new, File.open, IO's; Class.constants, Module's; a module's own: Kernel.global_variables), NULL
    where none holds it there. undefines, likewise: a class (or a superclass) undefines the name ahead of Class's
    instance methods (Integer.new, Rational.allocate), so its class object does not answer the Class method of the
-   name. Each is 0 unless its bit is in want. */
+   name. BSG_OWN narrows the chain owner and undefines read to cls's own singleton methods, a superclass's left out
+   (what singleton_methods(false) lists). Each is 0 unless its bit is in want. */
 typedef struct {
   int certain;
   int any;
   const char *owner;
   int undefines;
 } BuiltinSingleton;
-enum { BSG_CHAIN = 1, BSG_CERTAIN = 2, BSG_ANY = 4 };
+enum { BSG_CHAIN = 1, BSG_CERTAIN = 2, BSG_ANY = 4, BSG_OWN = 8 };
 BuiltinSingleton builtin_singleton(const char *cls, const char *name, unsigned want);
 /* Does a builtin answer `name` on a self of the kind: main (Kernel's,
    Object's and main's own methods), a module (also Module's) or a class
@@ -779,6 +780,9 @@ extern const char RT_BODY_METHOD_NAME[];  /* the class method a run-time site's 
 extern const char ORPHANED_CALL_NAME[];   /* the name a desugar gives a call node it leaves out of the tree: one no pass
                                             matches (is_compiler_call_name) */
 int is_define_singleton_method_name(const char *n); /* define_singleton_method */
+extern const char *const block_return_binder_names[];   /* lambda define_method define_singleton_method: a builtin's
+                                                          literal block's `return` leaves only the block, NULL-terminated */
+int is_block_return_binder_name(const char *n);   /* a name in block_return_binder_names */
 int is_singleton_class_name(const char *n); /* singleton_class */
 int is_reopen_self_name(const char *n);       /* __self: the receiver of a method a builtin's reopening defines */
 int is_math_fn_name(const char *n);         /* sqrt sin log ...: Math's module functions */

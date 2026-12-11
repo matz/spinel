@@ -7506,28 +7506,6 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
 }
 
 /* case/when -> an if / else-if chain. Statement form. */
-/* True if the subtree contains a `break` that targets the ENCLOSING loop
-   (i.e. not captured by a nested loop or block-bearing iterator). Used to
-   decide whether a `case` may lower to a C `switch`: a Ruby `break` inside a
-   `when` must break the loop, but a C `break` inside a `switch` only exits the
-   switch -- so a case whose when-bodies break the loop must use the if-else
-   form instead, where C `break` correctly targets the loop. */
-int subtree_has_loop_break(Compiler *c, int root) {
-  if (root < 0) return 0;
-  const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, root);
-  NodeKind k = nt_kind(nt, root);
-  if (ty) {
-    if (k == NK_BreakNode) return 1;
-    /* nested loops / block-bearing iterators capture their own break/next */
-    if (nt_is_loop_kind(k))
-      return 0;
-    if (k == NK_CallNode && nt_ref(nt, root, "block") >= 0)
-      return 0;
-  }
-  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (subtree_has_loop_break(c, _ch)) return 1; }
-  return 0;
-}
 
 /* `when <string-range>` with a String scrutinee: Range#=== is cover?, i.e.
    lexicographic <=> against both endpoints (byte order, like String#<=>).
@@ -8557,9 +8535,9 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
     /* A C switch can't host a Ruby `break` that targets the enclosing loop
        (C break exits the switch, not the loop). If any arm breaks the loop,
        fall through to the if-else form below where break works correctly. */
-    int has_lbreak = (else_clause >= 0) && subtree_has_loop_break(c, nt_ref(nt, else_clause, "statements"));
+    int has_lbreak = (else_clause >= 0) && vp_first_jump(c->nt, nt_ref(nt, else_clause, "statements"), VJ_BREAK) >= 0;
     for (int w = 0; w < nw && !has_lbreak; w++)
-      if (subtree_has_loop_break(c, nt_ref(nt, whens[w], "statements"))) has_lbreak = 1;
+      if (vp_first_jump(c->nt, nt_ref(nt, whens[w], "statements"), VJ_BREAK) >= 0) has_lbreak = 1;
     if (all_int && !has_lbreak) {
       emit_indent(b, indent);
       if (pt == TY_POLY) {
@@ -11398,7 +11376,7 @@ static int chunk_writes_ivar(Compiler *c, int n, const char *nm) {
 static long long chunk_counted_step(Compiler *c, int pred, int body) {
   const NodeTable *nt = c->nt;
   int w;
-  if (subtree_has_own_next(nt, body) || !poll_while_counted_step(c, pred, body, &w, 1)) return 0;
+  if (vp_first_jump(nt, body, VJ_NEXT) >= 0 || !poll_while_counted_step(c, pred, body, &w, 1)) return 0;
   int ac; const int *av = nt_call_args(nt, pred, &ac);
   int bd = ac == 1 ? av[0] : -1;
   if (bd < 0 || comp_ntype_settled(c, bd) != TY_INT) return 0;
@@ -11445,7 +11423,7 @@ static void emit_chunk_run_test(Buf *b, int k, const char *op, const char *cv) {
 static int emit_while_chunked(Compiler *c, int id, Buf *b, int indent, int is_until) {
   const NodeTable *nt = c->nt;
   int pred = nt_ref(nt, id, "predicate"), body = nt_ref(nt, id, "statements");
-  if (subtree_has_loop_break(c, body)) return 0;   /* it would leave the inner loop only */
+  if (vp_first_jump(c->nt, body, VJ_BREAK) >= 0) return 0;   /* it would leave the inner loop only */
   long long step = is_until ? 0 : chunk_counted_step(c, pred, body);
   if (step > (1 << 20)) step = 0;   /* the run's span stays an Integer of any width */
   if (!step && !poll_pred_quiet(c, pred)) return 0;
@@ -11700,8 +11678,8 @@ static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_unti
        whose pass costs what a String or a number holds (hc_subtree_slow):
        1024 of them would hold a collection or a signal for that long. */
     int chunkable = pr && !is_until && (g_uses_threads || g_uses_finalizers || sig_polls()) &&
-                    !subtree_has_own_next(nt, body) && !subtree_has_own_redo(nt, body) &&
-                    !subtree_has_loop_break(c, body) && !hc_subtree_loops(nt, body) && !proc_body_has_yield(c, body) &&
+                    vp_first_jump(nt, body, VJ_LOOP) < 0 &&
+                    !hc_subtree_loops(nt, body) && !proc_body_has_yield(c, body) &&
                     !hc_subtree_slow(c, body);
     long long cstep = 0;
     Buf cv = {0}, cb = {0};
@@ -12020,7 +11998,7 @@ static void cp_chunk_loops(const char *t, int plain, Buf *out) {
    own, and no pass whose cost grows with what it holds (hc_subtree_slow);
    an empty body can */
 static int cp_body_runs(Compiler *c, int body) {
-  return body < 0 || (!subtree_has_loop_break(c, body) && !subtree_has_own_redo(c->nt, body) &&
+  return body < 0 || (vp_first_jump(c->nt, body, VJ_BREAK | VJ_REDO) < 0 &&
                       !hc_subtree_loops(c->nt, body) && !hc_subtree_slow(c, body));
 }
 /* `keep`: the loop was emitted (else what it wrote is dropped, as the
@@ -13772,23 +13750,6 @@ void emit_retry_unwind(Buf *b) {
   if (pops > 0) buf_printf(b, "sp_exc_top -= %d; ", pops);
 }
 
-/* Return 1 if the subtree at id contains a RetryNode (not crossing DefNode). */
-static int subtree_has_retry(const NodeTable *nt, int id) {
-  if (id < 0) return 0;
-  NodeKind ty_k = nt_kind(nt, id);
-  if (ty_k == NK_NONE) return 0;
-  if (ty_k == NK_DefNode) return 0;
-  if (ty_k == NK_RetryNode) return 1;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) { int ch = nt_ref_at(nt, id, i); if (subtree_has_retry(nt, ch)) return 1; }
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int k = 0; k < n; k++) if (subtree_has_retry(nt, ids[k])) return 1;
-  }
-  return 0;
-}
-
 /* Emit one rescue clause (and its `subsequent` chain) inside the handler
    branch. Frame counter `fr` makes the saved cls/msg vars unique. */
 void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *resultvar) {
@@ -14559,7 +14520,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
     /* retry in the rescue restarts the body; the ensure runs only when the
        begin finally exits (matching CRuby, where an aborted attempt does not
        run it). Same label mechanism as the no-ensure path below. */
-    int ens_has_retry = (rescue >= 0) && subtree_has_retry(c->nt, rescue);
+    int ens_has_retry = (rescue >= 0) && vp_first_jump(c->nt, rescue, VJ_RETRY) >= 0;
     char ens_retry_label[32]; ens_retry_label[0] = 0;
     const char *ens_saved_retry = g_retry_label;
     if (ens_has_retry) {
@@ -14810,7 +14771,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
   /* No ensure (or ensure depth limit reached): original structure.
      When the rescue handler contains `retry`, wrap with a goto label so retry
      can restart the body. */
-  int has_retry = (rescue >= 0) && subtree_has_retry(c->nt, rescue);
+  int has_retry = (rescue >= 0) && vp_first_jump(c->nt, rescue, VJ_RETRY) >= 0;
   int rl = has_retry ? ++g_tmp : -1;
   char retry_label[32]; retry_label[0] = 0;
   if (has_retry) snprintf(retry_label, sizeof retry_label, "_retry_%d", rl);
@@ -17179,7 +17140,7 @@ static void emit_break_value(Compiler *c, int id, Buf *b) {
    A Fiber.new, Thread.new or Enumerator.new block is `static void
    _fiber_body_N(sp_Fiber *)` and its value is what the body leaves in
    _fb->yielded_value, so a `next` the block owns stores its value there and
-   returns. Ownership is by the source (subtree_owns_next), not by the C loop
+   returns. Ownership is by the source (vp_jump_leaves), not by the C loop
    depth: a `next` in a `while` or in an iterator's block inside the body is
    that loop's. An `ensure` between the `next` and the body runs first,
    through the deferred-return chain, whose tail in a void function is a bare
@@ -17194,7 +17155,7 @@ static void emit_break_value(Compiler *c, int id, Buf *b) {
    value computed while the frame is still live. */
 static int emit_next_leaving_body(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
-  if (g_fiber_body >= 0 && subtree_owns_next(nt, g_fiber_body, id)) {
+  if (g_fiber_body >= 0 && vp_jump_leaves(nt, g_fiber_body, id)) {
     emit_indent(b, indent); buf_puts(b, "{ _fb->yielded_value = ");
     int fn; const int *fv = nt_call_args(nt, id, &fn);
     if (fn == 1) emit_boxed(c, fv[0], b);
@@ -22148,7 +22109,8 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     return;
   }
   if (nt_is_super_kind(ty_k)) {
-    if (!emit_super_inline(c, id, b, indent, 0)) {
+    if (id != g_brk_skip_id && call_breaks(c, id)) emit_brk_wrapped_call(c, id, NULL);
+    else if (!emit_super_inline(c, id, b, indent, 0)) {
       emit_indent(b, indent); emit_super(c, id, b); buf_puts(b, ";\n");
     }
     return;
@@ -22163,6 +22125,17 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     return;
   }
   if (ty_k == NK_BreakNode) {
+    /* A break in the receiver or the arguments of a call a break wrapper
+       is emitting leaves the call (vp_jump_leaves): it is the loop or
+       block's around the call, so it is emitted under the state there. */
+    const CgLoopState *around = g_cg.loop.brk_outer;
+    if (g_brk_ser_var && around && vp_jump_leaves(nt, g_cg.loop.brk_call, id)) {
+      CgLoopState in = g_cg.loop;
+      g_cg.loop = *around;
+      emit_stmt_node(c, id, b, indent);
+      g_cg.loop = in;
+      return;
+    }
     /* A break in a fiber/thread body with no block wrapper and no C loop in
        scope has no target: CRuby's LocalJumpError. sp_brk_throw's not-found
        tail is that raise, and it stages the value as #exit_value. */
@@ -22378,7 +22351,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
        an iterator whose emitter places none has no way to re-run its body
        (a `continue` there left the block as `next` does, or re-ran an
        enclosing loop instead) */
-    if (g_redo_depth > 0 && subtree_owns_redo(nt, g_redo_owner[g_redo_depth - 1], id)) {
+    if (g_redo_depth > 0 && vp_jump_leaves(nt, g_redo_owner[g_redo_depth - 1], id)) {
       emit_redo_transfer(b);
       buf_puts(b, "\n");
     }

@@ -43,6 +43,7 @@ end
  -> { IO.popen("cat", "w", out: true) { |w| w.puts 1 } },
  -> { IO.popen("cat", "w", err: :bogus) { |w| w.puts 1 } },
  -> { Process.spawn("true", out: :bogus) },
+ -> { Process.spawn("true", out: "a\0b".to_sym) },
  -> { Process.spawn("true", out: 1.5) }].each do |l|
   l.call
 rescue ArgumentError => e

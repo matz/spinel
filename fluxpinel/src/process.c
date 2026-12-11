@@ -389,10 +389,13 @@ static sp_RbVal fx_spawn_fd(sp_RbVal opts, sp_PolyArray *slots, int slot, int *o
   }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_ARRAY)
     sp_process_spawn_fail(owned, "ArgumentError", "bad child-array shape");
-  /* a Symbol names itself, as the message of CRuby does */
+  /* a Symbol names itself, as the message of CRuby does; a name with a NUL
+     is the error of CRuby for such a String */
+  const char *sym = v.tag == SP_TAG_SYM ? sp_sym_name_str((sp_sym)v.v.i) : NULL;
   sp_process_spawn_fail(owned, "ArgumentError",
-                        v.tag == SP_TAG_SYM ? sp_sprintf("wrong exec redirect symbol: %s", sp_sym_to_s((sp_sym)v.v.i))
-                                            : "wrong exec redirect action");
+                        !sym ? "wrong exec redirect action"
+                        : sp_str_byte_len(sym) != strlen(sym) ? "string contains null byte"
+                        : sp_sprintf("wrong exec redirect symbol: %s", sym));
 }
 
 /* The value of one standard slot, made once: a slot that names this one

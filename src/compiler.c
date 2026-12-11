@@ -4185,17 +4185,20 @@ int comp_const_undefined(Compiler *c, int v) {
   return 0;
 }
 
-/* Do the segments of the constant / constant path under defined? node `pred`
-   all resolve at compile time? Those with a presence flag (a segment whose
-   assignment a read can precede, LocalVar.const_early, is defined only once
-   it has run) have their keys put in early (at most cap), in the order the
-   path is walked, and are counted in the answer; -1 when a segment does not
-   resolve, more have a flag than fit, or the path is no plain one. */
-static int defined_path_keys(Compiler *c, int pred, const char **early, int cap, int *reads) {
+/* The operand of defined? node pred, -1 for no defined? */
+static int defined_operand(const NodeTable *nt, int pred) {
+  return pred >= 0 && nt_kind(nt, pred) == NK_DefinedNode ? nt_ref(nt, pred, "value") : -1;
+}
+
+/* Do the segments of constant / constant path node v all resolve at compile
+   time? Those with a presence flag (a segment whose assignment a read can
+   precede, LocalVar.const_early, is defined only once it has run) have their
+   keys put in early (at most cap), in the order the path is walked, and are
+   counted in the answer; -1 when a segment does not resolve, more have a flag
+   than fit, or the path is no plain one. */
+static int const_path_keys(Compiler *c, int v, const char **early, int cap, int *reads) {
   const NodeTable *nt = c->nt;
   int ne = 0;
-  if (pred < 0 || nt_kind(nt, pred) != NK_DefinedNode) return -1;
-  int v = nt_ref(nt, pred, "value");
   if (v < 0) return -1;
   NodeKind vk = nt_kind(nt, v);
   if (!nt_is_const_ref_kind(vk)) return -1;
@@ -4268,17 +4271,23 @@ int process_platform_path(Compiler *c, int v) {
    is static. */
 int comp_defined_guard_true(Compiler *c, int pred) {
   const char *early[1];
-  return defined_path_keys(c, pred, early, 0, NULL) == 0;
+  return const_path_keys(c, defined_operand(c->nt, pred), early, 0, NULL) == 0;
+}
+
+/* See compiler.h. */
+int comp_const_read_resolves(Compiler *c, int v) {
+  const char *early[1];
+  return const_path_keys(c, v, early, 0, NULL) == 0 && !const_path_is_private(c, v) && !const_path_misses_toplevel(c, v);
 }
 
 /* The constants a statically resolved defined? path holds a presence flag
    for, whose flags say whether it is defined now (the count, their keys in
    early); -1 when the path is not one that resolves at compile time. */
 int comp_defined_early(Compiler *c, int pred, const char **early, int cap) {
-  return defined_path_keys(c, pred, early, cap, NULL);
+  return const_path_keys(c, defined_operand(c->nt, pred), early, cap, NULL);
 }
 int comp_defined_reads(Compiler *c, int pred, int *reads, int cap) {
-  return defined_path_keys(c, pred, NULL, cap, reads);
+  return const_path_keys(c, defined_operand(c->nt, pred), NULL, cap, reads);
 }
 
 /* A literal ArrayNode that is built as an sp_IntArray: one element at least,

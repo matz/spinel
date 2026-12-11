@@ -1082,6 +1082,12 @@ static inline int nt_param_repeated(const NodeTable *nt, int id) {
 static inline int nt_range_excl(const NodeTable *nt, int id) {
   return nt_kind(nt, id) == NK_RangeNode && (nt_int(nt, id, "flags", 0) & NT_RANGE_EXCLUDE_END) != 0;
 }
+/* Does range literal id build without raising: an end absent or nil, or
+   both ends literals of one family that compares (two numbers, two Strings,
+   two Symbols)? Any other pair makes Range.new ask `<=>`, and an answer of
+   nil raises ArgumentError (`1.."a"`); an end that is no literal makes the
+   call nt_implied_calls lists. */
+int nt_range_lit_builds(const NodeTable *nt, int id);
 /* A range a desugar builds says whether it excludes its end the way the
    parser does. */
 static inline void nt_range_set_excl(NodeTable *nt, int id, int excl) {

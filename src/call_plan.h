@@ -569,9 +569,18 @@ int cplan_super_names_class(Compiler *c, int id);
 /* Is super node id, in a class method, the call of a definition hook (`inherited`, `method_added`) that only a builtin's no-op answers? */
 int cplan_core_hook(Compiler *c, int id);
 int cplan_kernel_def(Compiler *c, const char *name);   /* a version of the name's top-level history is a program Kernel def */
-/* Does call id run Kernel's raise: a receiverless `raise` or `fail` that no
-   method of the program answers (a class's own `raise`, a top-level def)? */
-int cplan_kernel_raise(Compiler *c, int id);
+/* Is the one value of id (past parentheses and statement lists, vp_one:
+   `(eff; throw :t)`, the form desugar_diverging_args builds, too) a call
+   to a Kernel function that never returns: a receiverless raise, fail,
+   throw, exit, exit! or abort that no method of the program answers (a
+   class's own `exit`, a top-level def: cplan_kernel_shadowed)? The row's flag (is_diverging_call) names the
+   functions; iec and emc are the classes the call is read in, -1 for the
+   tree's own. The owner of "this call never returns" for inference, the
+   plan and the emitters; only the load record (analyze_elab.c lr_stmt_leaves and
+   lr_body_leaves, built before any plan exists) reads the row flag alone. */
+int cplan_kernel_diverges(Compiler *c, int id, int iec, int emc);
+/* ...of those, a raise or fail */
+int cplan_kernel_raise(Compiler *c, int id, int iec, int emc);
 /* Does the Class row for call id, named name, on the class value recv answer
    the call? Not where a class method of the program's does (the plan binds
    it a target), nor where the row is a private method's and the call names

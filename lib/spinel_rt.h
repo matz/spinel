@@ -7919,6 +7919,8 @@ sp_RbVal sp_poly_fill(sp_RbVal recv, sp_RbVal v, int argc, sp_oint start, sp_oin
 void sp_poly_arr_live_set(sp_RbVal a, sp_int i, sp_RbVal v);
 /* ...and the length the filter cuts the original to at the end */
 void sp_poly_arr_live_truncate(sp_RbVal a, sp_int n);
+/* ...and the length a fill grows it to first, the new slots nil */
+void sp_poly_arr_live_grow(sp_RbVal a, sp_int n);
 /* The receiver of an Enumerable method reached through a boxed value: its
    elements (a hash's pairs, a range's members) as a poly array, and for a
    value that is no collection at all -- an Integer, a String, nil --

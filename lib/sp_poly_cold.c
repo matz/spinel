@@ -15659,6 +15659,18 @@ void sp_poly_arr_live_truncate(sp_RbVal a, sp_int n) {
   }
 }
 
+void sp_poly_arr_live_grow(sp_RbVal a, sp_int n) {
+  if (a.tag != SP_TAG_OBJ || !a.v.p || n <= sp_poly_arr_len(a)) return;
+  switch (a.cls_id) {
+    case SP_BUILTIN_INT_ARRAY:
+    case SP_BUILTIN_SYM_ARRAY:  sp_IntArray_set_nil((sp_IntArray *)a.v.p, n - 1); return;
+    case SP_BUILTIN_FLT_ARRAY:  sp_FloatArray_set_nil((sp_FloatArray *)a.v.p, n - 1); return;
+    case SP_BUILTIN_STR_ARRAY:  sp_StrArray_set_e((sp_StrArray *)a.v.p, n - 1, NULL); return;
+    case SP_BUILTIN_POLY_ARRAY: sp_PolyArray_set((sp_PolyArray *)a.v.p, n - 1, sp_box_nil()); return;
+    case SP_BUILTIN_PTR_ARRAY:  sp_PtrArray_set_grow((sp_PtrArray *)a.v.p, n - 1, NULL); return;
+  }
+}
+
 sp_int sp_poly_arr_misfit(sp_RbVal orig, const sp_PolyArray *work) {
   for (sp_int i = 0; i < work->len; i++) {
     sp_RbVal e = work->data[i];

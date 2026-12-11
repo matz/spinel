@@ -2750,6 +2750,34 @@ spinel: 1 refusal, nothing written
 == test/reject/recursive_default_reads_block.rb [promote] rc=1
 spinel: test/reject/recursive_default_reads_block.rb:5: unsupported default of `m`'s parameter `y` that calls `m` again with that argument omitted (one reading the caller's block or `super` cannot be moved into a method of its own): node N (ParenthesesNode)
 spinel: 1 refusal, nothing written
+== test/reject/recursive_mixin_extended_hook.rb [default] rc=1
+spinel: test/reject/recursive_mixin_extended_hook.rb:4: recursive mixin hook
+== test/reject/recursive_mixin_extended_hook.rb [promote] rc=1
+spinel: test/reject/recursive_mixin_extended_hook.rb:4: recursive mixin hook
+== test/reject/recursive_mixin_hook_class_eval.rb [default] rc=1
+spinel: test/reject/recursive_mixin_hook_class_eval.rb:4: recursive mixin hook
+== test/reject/recursive_mixin_hook_class_eval.rb [promote] rc=1
+spinel: test/reject/recursive_mixin_hook_class_eval.rb:4: recursive mixin hook
+== test/reject/recursive_mixin_hook_mutual.rb [default] rc=1
+spinel: test/reject/recursive_mixin_hook_mutual.rb:9: recursive mixin hook
+== test/reject/recursive_mixin_hook_mutual.rb [promote] rc=1
+spinel: test/reject/recursive_mixin_hook_mutual.rb:9: recursive mixin hook
+== test/reject/recursive_mixin_hook_nested_module.rb [default] rc=1
+spinel: test/reject/recursive_mixin_hook_nested_module.rb:4: recursive mixin hook
+== test/reject/recursive_mixin_hook_nested_module.rb [promote] rc=1
+spinel: test/reject/recursive_mixin_hook_nested_module.rb:4: recursive mixin hook
+== test/reject/recursive_mixin_hook_send.rb [default] rc=1
+spinel: test/reject/recursive_mixin_hook_send.rb:4: recursive mixin hook
+== test/reject/recursive_mixin_hook_send.rb [promote] rc=1
+spinel: test/reject/recursive_mixin_hook_send.rb:4: recursive mixin hook
+== test/reject/recursive_mixin_included_hook.rb [default] rc=1
+spinel: test/reject/recursive_mixin_included_hook.rb:4: recursive mixin hook
+== test/reject/recursive_mixin_included_hook.rb [promote] rc=1
+spinel: test/reject/recursive_mixin_included_hook.rb:4: recursive mixin hook
+== test/reject/recursive_mixin_prepended_hook.rb [default] rc=1
+spinel: test/reject/recursive_mixin_prepended_hook.rb:4: recursive mixin hook
+== test/reject/recursive_mixin_prepended_hook.rb [promote] rc=1
+spinel: test/reject/recursive_mixin_prepended_hook.rb:4: recursive mixin hook
 == test/reject/redo_unlabeled_iterator.rb [default] rc=1
 spinel: test/reject/redo_unlabeled_iterator.rb:9: redo in this block (its iterator cannot re-run the body)
 spinel: 1 refusal, nothing written

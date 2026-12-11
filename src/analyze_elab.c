@@ -375,6 +375,7 @@ struct LoadRecord {
   struct { const NodeTable *nt; unsigned base_ver; int cnt, open; ANameHash roots; } lrc;         /* lr_const_root_undefined / lr_const_names_open cache */
   struct { int mod, cls, hdr, note; LoadPoint p; int copies, spliced, anc_dirty, const_dirty, fold_fail; const char *param, *biv; int bstate, blit, bframe; } feat;           /* feature-hook splicing scratch state */
   struct LrFeatDep { int cls, dep, node, append_node; char *iv; unsigned char front, unknown; } *fdep; int nfdep, cfdep;                               /* feature-hook dependency notes (lr_feat_dep_note) */
+  struct LrMixHook { int parent, def, mod; } *mhooks; int nmhooks, cmhooks;                                                                            /* spliced non-feature mixin hook chain (lr_fire_mixin) */
   struct {
     const NodeTable *nt;
     int count, kn[5];
@@ -19697,12 +19698,12 @@ static int lr_hook_plain_extend(Compiler *c, int s, const char *param, int cls, 
    one ahead of every included hook), are answered; the ones after such a
    statement stay conditions, as do the guards of a hook a statement fires
    among other modules' (`include A, B`: B's hook runs first). */
-static void lr_hook_guard_fold_stmt(Compiler *c, int s, const char *param, int cls, int mod, LoadPoint p) {
+static int lr_hook_guard_fold_stmt(Compiler *c, int s, const char *param, int cls, int mod, LoadPoint p) {
   NodeTable *nt = (NodeTable *)c->nt;
   NodeKind k = nt_kind(nt, s);
-  if (!nt_is_cond_kind(k)) return;
+  if (!nt_is_cond_kind(k)) return 0;
   int e = nt_ref(nt, s, "predicate");
-  if (e < 0 || nt_kind(nt, e) != NK_CallNode || nt_ref(nt, e, "block") >= 0) return;
+  if (e < 0 || nt_kind(nt, e) != NK_CallNode || nt_ref(nt, e, "block") >= 0) return 0;
   const char *nm = nt_str(nt, e, "name");
   /* `const_defined?(:LITERAL)` on self (the hook's own module, mod): the module
      either declares the nested constant or not, decided here from the record.
@@ -19717,12 +19718,12 @@ static void lr_hook_guard_fold_stmt(Compiler *c, int s, const char *param, int c
      real hook uses are a separate constant-resolution limit, left as is). */
   if (nm && sp_streq(nm, "const_defined?")) {
     int cr = nt_ref(nt, e, "receiver");
-    if (cr >= 0 && nt_kind(nt, cr) != NK_SelfNode) return;
+    if (cr >= 0 && nt_kind(nt, cr) != NK_SelfNode) return 0;
     int cac; const int *cav = nt_call_args(nt, e, &cac);
-    if (!cav || cac < 1 || cac > 2 || (cac == 2 && nt_kind(nt, cav[1]) != NK_TrueNode)) return;
+    if (!cav || cac < 1 || cac > 2 || (cac == 2 && nt_kind(nt, cav[1]) != NK_TrueNode)) return 0;
     const char *cn = nt_kind(nt, cav[0]) == NK_SymbolNode ? nt_str(nt, cav[0], "value") :
                      nt_kind(nt, cav[0]) == NK_StringNode ? nt_str(nt, cav[0], "content") : NULL;
-    if (!cn || mod < 0 || mod >= c->nclasses) return;
+    if (!cn || mod < 0 || mod >= c->nclasses) return 0;
     /* the module directly declares the name as a nested class/module: a class
        enclosed by mod whose Ruby name's last segment is the constant. A
        non-class constant, or one only an ancestor holds, is not read here and
@@ -19733,47 +19734,49 @@ static void lr_hook_guard_fold_stmt(Compiler *c, int s, const char *param, int c
       if (!rn) continue;
       const char *leaf = strrchr(rn, ':');
       leaf = leaf ? leaf + 1 : rn;
-      if (sp_streq(leaf, cn)) { nt_node_reset(nt, e, "TrueNode"); break; }
+      if (sp_streq(leaf, cn)) { nt_node_reset(nt, e, "TrueNode"); return 1; }
     }
-    return;
+    return 0;
   }
   int pub = nm && sp_streq(nm, "public_method_defined?");
-  if (!nm || (!pub && !sp_streq(nm, "method_defined?"))) return;
+  if (!nm || (!pub && !sp_streq(nm, "method_defined?"))) return 0;
   int r = nt_ref(nt, e, "receiver");
   if (r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode || !nt_str(nt, r, "name") ||
-      !sp_streq(nt_str(nt, r, "name"), param)) return;
+      !sp_streq(nt_str(nt, r, "name"), param)) return 0;
   int ac; const int *av = nt_call_args(nt, e, &ac);
-  if (!av || ac < 1 || ac > 2 || (ac == 2 && nt_kind(nt, av[1]) != NK_TrueNode)) return;
+  if (!av || ac < 1 || ac > 2 || (ac == 2 && nt_kind(nt, av[1]) != NK_TrueNode)) return 0;
   const char *m = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") :
                   nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-  if (!m || builtin_object_method_known(m)) return;
+  if (!m || builtin_object_method_known(m)) return 0;
   /* (a class that defines the predicate itself answers it itself) */
-  if (elab_method_at(c, cls, nm, 1, p, NULL) != ELAB_NO) return;
+  if (elab_method_at(c, cls, nm, 1, p, NULL) != ELAB_NO) return 0;
   int o = elab_method_at(c, cls, m, 0, p, NULL), ans;
   if (o == ELAB_NO) ans = 0;
   else if (o == ELAB_YES) {
     int vis = elab_method_vis_at(c, cls, m, 0, p);
-    if (vis < 0) return;
+    if (vis < 0) return 0;
     ans = pub ? vis == SP_VIS_PUBLIC : vis != SP_VIS_PRIVATE;
   }
-  else return;
+  else return 0;
   comp_def_asked_add(c, m);
   nt_node_reset(nt, e, ans ? "TrueNode" : "FalseNode");
+  return 1;
 }
 
-static void lr_hook_guard_fold(Compiler *c, int body, const char *param, int cls, int mod, LoadPoint p) {
+static int lr_hook_guard_fold(Compiler *c, int body, const char *param, int cls, int mod, LoadPoint p) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n = 0, one = body;
+  int n = 0, one = body, folded = 0;
   const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
   if (!st) { st = &one; n = body >= 0; }
   for (int i = 0; i < n; i++) {
-    lr_hook_guard_fold_stmt(c, st[i], param, cls, mod, p);
+    folded |= lr_hook_guard_fold_stmt(c, st[i], param, cls, mod, p);
     /* (a statement that calls anything may have changed the class's table:
        the guards after it ask of a class the record does not show; an
        extend of modules whose extended hook is not live has not) */
     if ((nt_subtree_has_kind(nt, st[i], NK_CallNode) && !lr_hook_plain_extend(c, st[i], param, cls, p)) ||
         lr_node_has_super(nt, st[i])) break;
   }
+  return folded;
 }
 
 /* The hook a mixin event v fires, after the mixin statement node in the body
@@ -22089,6 +22092,38 @@ int lr_hook_body_copies(const NodeTable *nt, int dn, int hb, const char *param, 
 }
 /* ...and whether a hook's body hb holds a super, live or not */
 int lr_hook_has_super(const NodeTable *nt, int hb) { return lr_node_has_super(nt, hb); }
+static int lr_mix_hook_push(LoadRecord *r, int parent, int def, int mod) {
+  if (r->nmhooks >= r->cmhooks) {
+    int nc = r->cmhooks ? r->cmhooks * 2 : 16;
+    r->mhooks = sp_xrealloc(r->mhooks, sizeof *r->mhooks * (size_t)nc);
+    r->cmhooks = nc;
+  }
+  int id = r->nmhooks++;
+  r->mhooks[id] = (struct LrMixHook){ .parent = parent, .def = def, .mod = mod };
+  return id;
+}
+
+void elab_tag_mixin_hook_frame(NodeTable *nt, int id, int frame) {
+  if (id < 0 || frame < 0) return;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, id, "name");
+    if (cn && (is_mixin_call(cn) || is_class_eval_text_name(cn) || is_send_family(cn)))
+      nt_node_set_int(nt, id, "mixin_hook_frame", frame);
+  }
+  int skip = -1;
+  if (k == NK_DefNode) skip = nt_ref(nt, id, "body");
+  else if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, id, "name");
+    int blk = nt_ref(nt, id, "block");
+    if (cn && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
+        (is_define_method_name(cn) || is_define_singleton_method_name(cn)))
+      skip = blk;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
+    if (ch != skip) elab_tag_mixin_hook_frame(nt, ch, frame);
+}
 
 static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -22212,6 +22247,15 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
       return 0;
     }
   }
+  int hparent = (int)nt_int(nt, node, "mixin_hook_frame", -1);
+  int hseen = 0;
+  if (!feat && hparent >= 0) {
+    for (int a = hparent; a >= 0 && a < r->nmhooks; a = r->mhooks[a].parent)
+      if (r->mhooks[a].def == dn && r->mhooks[a].mod == v->mod)
+        hseen++;
+    if (hseen >= 2)
+      unsupported_feature(c, node, "recursive mixin hook");
+  }
   int clone = nt_clone_subtree(nt, hb);
   if (clone < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   /* (a statement that mixes in several modules fires their hooks in turn,
@@ -22221,8 +22265,11 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   int mn; const int *mv = nt_call_args(nt, node, &mn);
   /* (the guards of a hook that follows a feature hook's body ask of a class
      that body has changed since p: left as conditions) */
+  int folded = 0;
   if (!feat && !r->feat.spliced && target_cls >= 0 && mv && mn == 1 && nt_kind(nt, mv[0]) != NK_SplatNode)
-    lr_hook_guard_fold(c, clone, param, target_cls, v->mod, p);
+    folded = lr_hook_guard_fold(c, clone, param, target_cls, v->mod, p);
+  if (!feat && hseen > 0 && !folded)
+    unsupported_feature(c, node, "recursive mixin hook");
   if (feat) {
     if (nt_kind(nt, clone) != NK_StatementsNode) {   /* (a lone expression: a list of it) */
       int l = lr_made(nt, clone, "StatementsNode");
@@ -22257,6 +22304,11 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   if (feat) {
     lr_feat_supers(nt, clone, node, 1);
     lr_feat_blk_put(c, clone);
+    if (hparent >= 0) elab_tag_mixin_hook_frame(nt, clone, hparent);
+  }
+  else {
+    int hf = lr_mix_hook_push(r, hparent, dn, v->mod);
+    elab_tag_mixin_hook_frame(nt, clone, hf);
   }
   const char *hl = nt_str(nt, dn, "locals");
   char *fr = sp_xstrdup(hl ? hl : "");   /* the hook's frame, then the blocks' it unwraps */
@@ -25004,6 +25056,7 @@ void elab_free(Compiler *c) {
   for (int i = 0; i < r->nfdep; i++) free(r->fdep[i].iv);
   free(r->fdep);
   free(r->ivw.node); free(r->ivw.next); free(r->ivw.head);
+  free(r->mhooks);
   anh_free(&r->prov.names);
   for (int i = 0; i < r->prov.n; i++) free(r->prov.name[i]);
   free(r->prov.cls); free(r->prov.np); free(r->prov.hdr); free(r->prov.owner);

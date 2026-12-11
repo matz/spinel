@@ -481,7 +481,7 @@ int emit_op_hash_fetch(Compiler *c, const BopCtx *x, Buf *b) {
   TyKind vt = ty_hash_val(rt);
   /* a hash whose values may be nil (DESIGN.md D3b-ii) answers the hit with
      its nil, as an oint */
-  int vo = oint_kind(vt) && node_is_oint(c, x->id);
+  int vo = oint_kind(vt) && repr_opt_producer(c, x->id);
   /* (a String value is read as the Hash holds it, the handle: its miss
      arm is the handle's NULL, so the conditional keeps the handle's type) */
   const char *miss_v = vo ? "sp_oint_nil()" : vt == TY_POLY ? "sp_box_nil()" :
@@ -744,7 +744,7 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
   int held = !is_nil && (ty_is_object(at) || c_type_name(at));
   /* an Integer or a Float that may be nil (sp_oint, sp_ofloat) is held with
      its nil, for a hash that keeps a nil default: unwrapped, a nil raised */
-  int ohold = held && (ty_is_int_or_float(at)) && node_is_oint(c, argv[0]) &&
+  int ohold = held && (ty_is_int_or_float(at)) && repr_opt_producer(c, argv[0]) &&
               (rt == TY_SYM_POLY_HASH || rt == TY_STR_POLY_HASH || rt == TY_POLY_POLY_HASH ||
                (at == TY_INT && (rt == TY_STR_INT_HASH || rt == TY_INT_INT_HASH)));
   int t = ++g_tmp, tv = ++g_tmp;
@@ -830,7 +830,7 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
   buf_puts(b, " ");
   if (str_default && repr_as_ty(c, x->id) == TY_STRING) buf_printf(b, "sp_strbuf_read(%s)", av);
   /* (the setter's value: the argument as the call's own slot holds it) */
-  else if (ohold && !node_is_oint(c, x->id)) buf_printf(b, "%s(%s)", at == TY_FLOAT ? "sp_ofloat_arg" : "sp_oint_arg", av);
+  else if (ohold && !repr_opt_producer(c, x->id)) buf_printf(b, "%s(%s)", at == TY_FLOAT ? "sp_ofloat_arg" : "sp_oint_arg", av);
   else if (held || is_nil) buf_puts(b, av); else emit_expr(c, argv[0], b);
   buf_puts(b, "; })"); return 1;
 }
@@ -1062,7 +1062,7 @@ int emit_op_hash_nil_recv(Compiler *c, const BopCtx *x, Buf *b) {
   if (!hn) return 0;
   int empty = sp_streq(x->name, "empty?");
   /* a length where the call's slot holds its nil is lifted, as the template did */
-  int lift = !empty && node_is_oint(c, x->id);
+  int lift = !empty && repr_opt_producer(c, x->id);
   if (lift) buf_printf(b, "%s(", oint_of(TY_INT));
   if (empty) buf_puts(b, "(");
   buf_printf(b, "sp_%sHash_length(", hn);

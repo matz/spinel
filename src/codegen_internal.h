@@ -4037,19 +4037,14 @@ void emit_int_count_walk_head(Buf *b, int indent, const char *count, const char 
 int gvar_is_oint(Compiler *c, const LocalVar *g);
 int civ_is_oint(Compiler *c, int cid, int iv);
 int cvar_is_oint(Compiler *c, int cid, int idx);
-/* The node's natural C expression is an sp_oint / sp_ofloat (an Integer or
-   Float node only): a nullable read no guard narrowed, a call answering an
-   oint, a nil literal, a conditional with a nullable arm. */
-int node_is_oint(Compiler *c, int node);
-static inline void oint_open(Compiler *c, int id, TyKind t, Buf *b) { if (!node_is_oint(c, id)) buf_printf(b, "%s(", oint_arg(t)); }
-static inline void oint_close(Compiler *c, int id, Buf *b) { if (!node_is_oint(c, id)) buf_puts(b, ")"); }
-static inline void oint_lift_open(Compiler *c, int id, TyKind t, Buf *b) { if (node_is_oint(c, id)) buf_printf(b, "%s(", oint_of(t)); }
-static inline void oint_lift_close(Compiler *c, int id, Buf *b) { if (node_is_oint(c, id)) buf_puts(b, ")"); }
+/* Wrap an sp_oint / sp_ofloat emitter to unwrap when id is not an opt producer
+   (oint_open/close) or lift a plain scalar when id is one (oint_lift_open/close). */
+static inline void oint_open(Compiler *c, int id, TyKind t, Buf *b) { if (!repr_opt_producer(c, id)) buf_printf(b, "%s(", oint_arg(t)); }
+static inline void oint_close(Compiler *c, int id, Buf *b) { if (!repr_opt_producer(c, id)) buf_puts(b, ")"); }
+static inline void oint_lift_open(Compiler *c, int id, TyKind t, Buf *b) { if (repr_opt_producer(c, id)) buf_printf(b, "%s(", oint_of(t)); }
+static inline void oint_lift_close(Compiler *c, int id, Buf *b) { if (repr_opt_producer(c, id)) buf_puts(b, ")"); }
 /* `obj.class.name`'s dispatch switch has an arm answering an sp_oint / sp_ofloat */
 int class_switch_arm_oint(Compiler *c, int call, int cid, const char *name);
-/* node_is_oint, or a leaf read of a slot that is an oint (a nil guard may
-   have narrowed the read): emit_oint_expr yields the bare oint for it, and
-   its box reads the nil */
 /* node as an sp_oint / sp_ofloat: the bare producer, a plain value wrapped
    in sp_oint_of, nil as sp_oint_nil(); a slot read as its slot's own oint */
 void emit_oint_expr(Compiler *c, int node, TyKind t, Buf *b);

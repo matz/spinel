@@ -15598,7 +15598,7 @@ int poly_writer_attr_arms(Compiler *c, int id, const char *name, int argc, int p
      the call's oint result */
   int ret_fits = ret == TY_POLY ||
                  (pos_argc == 1 && ret != TY_UNKNOWN && is_scalar_ret(ret) &&
-                  (ret == val_ty || (val_ty == TY_POLY && oint_kind(ret) && node_is_oint(c, id))));
+                  (ret == val_ty || (val_ty == TY_POLY && oint_kind(ret) && repr_opt_producer(c, id))));
   if (is_setter_val || argc != 1 || !(pos_argc == 1 || wr_kw) || splat_a >= 0 || !(kwh < 0 || wr_kw) ||
       !ret_fits || nt_ref(c->nt, id, "block") >= 0 || !name_is_plain_setter(name) ||
       !setter_base_name(name, wbase, cap))
@@ -19505,7 +19505,7 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
             int unk_rhs = at == TY_UNKNOWN;
             /* an Integer or a Float that may be nil goes boxed, nil and all,
                as the value form's does (#8769) */
-            if (!nil_rhs && !unk_rhs && (ty_is_int_or_float(at)) && node_is_oint(c, argv[0])) unk_rhs = 1;
+            if (!nil_rhs && !unk_rhs && (ty_is_int_or_float(at)) && repr_opt_producer(c, argv[0])) unk_rhs = 1;
             /* a String argument that is a handle is held as
                it, and each arm stores it (the value form's rule,
                emit_poly_index_call) */
@@ -22938,7 +22938,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
         int slot_o8 = g_result_var ? g_result_oint : g_ret_oint;
         int want_poly8 = g_result_var ? g_result_poly : ((g_result_var ? g_result_ty : g_ret_type) == TY_POLY);
         if (plain9 && oint_kind(it9) && (want_poly8 || slot_o8) && ivar_has_nilbit(c, icls9, iidx9) &&
-            node_is_oint(c, id)) {
+            repr_opt_producer(c, id)) {
           char pfx8[128], bt8[160];
           Buf f8; memset(&f8, 0, sizeof f8);
           snprintf(pfx8, sizeof pfx8, "%s%s", g_self, g_self_deref);

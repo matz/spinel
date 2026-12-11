@@ -460,7 +460,7 @@ int emit_call_synchronize_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     /* result temp is declared before the setjmp so it survives the block scope;
        the body assigns into it. */
     /* (the block's tail can be nil: the result is its oint, node_is_oint) */
-    int sync_ro = scalar && oint_kind(res) && node_is_oint(c, id);
+    int sync_ro = scalar && oint_kind(res) && repr_opt_producer(c, id);
     if (sync_ro) { emit_res_ctype(c, res, 1, b); buf_printf(b, " _t%d = %s; ", rv, oint_nil(res)); }
     else if (scalar) { emit_ctype(c, res, b); buf_printf(b, " _t%d = %s; ", rv, default_value_from_compiler(c, res)); }
     if (is_mx) {

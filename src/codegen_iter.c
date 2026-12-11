@@ -1079,7 +1079,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     int rtag = ++g_tmp;
     char rvbuf[32]; snprintf(rvbuf, sizeof rvbuf, "_t%d", rtag);
     /* the callee's nullable Integer / Float answer is its oint */
-    int ro = oint_kind(rt) && (method_ret_is_oint(m) || node_is_oint(c, id));
+    int ro = oint_kind(rt) && (method_ret_is_oint(m) || repr_opt_producer(c, id));
     emit_indent(b, din); emit_res_ctype_h(c, rt, rt_h, ro, b);
     /* a value-type object is a struct, whose zero is `{0}`, not NULL */
     buf_printf(b, " _t%d = %s;\n", rtag, ro ? oint_nil(rt) : comp_ty_value_obj(c, rt) ? "{0}" : default_value_from_compiler(c, rt));
@@ -1117,7 +1117,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     g_result_var = sv_rv; g_result_poly = sp; g_result_ty = sv_rty; g_result_handle = sv_rh; g_result_oint = sv_ro; g_ret_oint = sv_rro;
     /* the frame answers in the call's form (node_is_oint), whatever form
        the callee's slot took */
-    int co = oint_kind(rt) && node_is_oint(c, id);
+    int co = oint_kind(rt) && repr_opt_producer(c, id);
     emit_indent(b, din);
     if (ro && !co) buf_printf(b, "%s(_t%d);\n", oint_arg(rt), rtag);
     else if (!ro && co) buf_printf(b, "%s(_t%d);\n", oint_of(rt), rtag);
@@ -4246,7 +4246,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
   /* a receiver that can be nil is held as its oint: the parameter gets
      the nil (`x = nil; x.then { |y| y.nil? }`), and unwrapping it here
      raised before the block ran */
-  int ro = !empty_arr_adopt && !et_h && !et_nil && !et_void && oint_kind(et) && node_is_oint(c, recv);
+  int ro = !empty_arr_adopt && !et_h && !et_nil && !et_void && oint_kind(et) && repr_opt_producer(c, recv);
   if (empty_arr_adopt || et_h) ;
   else if (et_void) {
     Buf vb; memset(&vb, 0, sizeof vb);
@@ -4283,7 +4283,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
     tres = ++g_tmp;
     /* a number the block can answer nil for (a `next`, a nil tail): the
        slot is its oint, the substrate stores that form (g_oint.bv_dest_oint) */
-    tres_o = oint_kind(rett) && node_is_oint(c, id);
+    tres_o = oint_kind(rett) && repr_opt_producer(c, id);
     emit_indent(g_pre, g_indent);
     if (tres_o) buf_puts(g_pre, oint_ctype(rett)); else emit_ctype_h(c, rett, rett_h, g_pre);
     buf_printf(g_pre, " _t%d = %s;\n", tres, tres_o ? oint_nil(rett) : default_value_from_compiler(c, rett));
@@ -4405,7 +4405,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
       !native_handle_wanted(c, id))
     buf_printf(b, "sp_strbuf_read(_t%d)", tr);
   /* tap's value is the receiver's oint, unwrapped for a plain reader */
-  else if (is_tap && ro && !node_is_oint(c, id)) buf_printf(b, "%s(_t%d)", oint_arg(et), tr);
+  else if (is_tap && ro && !repr_opt_producer(c, id)) buf_printf(b, "%s(_t%d)", oint_arg(et), tr);
   /* (one representation: a then the mode collected as the handle answers
      its bytes face where the node is a String) */
   else if (!is_tap && !native_handle_wanted(c, id) && repr_as_ty(c, id) == TY_STRING) buf_printf(b, "SP_STR_B(_t%d)", tres);
@@ -5647,7 +5647,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     int tr = ++g_tmp;
     /* a receiver that can be nil is held as its oint, the parameter's nil
        (emit_tap_then_expr) */
-    int ro = oint_kind(et) && node_is_oint(c, recv);
+    int ro = oint_kind(et) && repr_opt_producer(c, recv);
     Buf rb; memset(&rb, 0, sizeof rb);
     if (no_value) {
       emit_expr(c, recv, &rb);

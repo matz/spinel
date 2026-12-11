@@ -2765,7 +2765,7 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
        including a nullable result or an early next. */
     /* (and so can an Integer tail that may be nil, where the yield's own
        slot, another site's, holds no nil: `{ |x| n += x if x > 5 }`) */
-    if (ty_is_string(bt) || (oint_kind(bt) && ttail >= 0 && node_is_oint(c, ttail) && !node_is_oint(c, node))) {
+    if (ty_is_string(bt) || (oint_kind(bt) && ttail >= 0 && repr_opt_producer(c, ttail) && !repr_opt_producer(c, node))) {
       emit_block_invoke(c, node, b, 0, 1, TY_POLY);
       RC(RF_YIELD, RW_YIELD);
       return;
@@ -18598,7 +18598,7 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     char rvbuf[32]; snprintf(rvbuf, sizeof rvbuf, "_t%d", rtag);
     /* the super's own form: its oint where it answers one (a block that
        can answer nil) */
-    int ro = oint_kind(rt) && node_is_oint(c, id);
+    int ro = oint_kind(rt) && repr_opt_producer(c, id);
     /* the proc's answer stays boxed for the tail to read with its nil */
     if (ro && yslot) { g_yield_slot_ty = TY_POLY; g_yield_slot_handle = 0; }
     emit_indent(b, din); emit_res_ctype_h(c, rt, rt_h, ro, b);

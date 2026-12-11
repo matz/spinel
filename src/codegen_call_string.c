@@ -187,7 +187,7 @@ int emit_call_regexp_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
   size_t mark = g_pre->len;
   int t0 = g_tmp, sv = g_n_argov, tr = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb);
-  if (oint_kind(rt) && node_is_oint(c, recv)) {
+  if (oint_kind(rt) && repr_opt_producer(c, recv)) {
     emit_oint_expr(c, recv, rt, &rb);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(rt), tr, rb.p ? rb.p : "0");

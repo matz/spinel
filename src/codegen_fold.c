@@ -45,7 +45,7 @@ static int inject_value_leaves_seed_slot(TyKind acc_ty, Repr br) {
 }
 static int oint_kept(Compiler *c, int id, TyKind t) {
   if (id == g_face_oint_id) { if (t != TY_UNKNOWN) g_face_oint_got = t; return 1; }
-  return node_is_oint(c, id);
+  return repr_opt_producer(c, id);
 }
 static void oint_kept_open(Compiler *c, int id, TyKind t, Buf *b) { if (!oint_kept(c, id, t)) buf_printf(b, "%s(", oint_arg(t)); }
 static void oint_kept_close(Compiler *c, int id, Buf *b) { if (!oint_kept(c, id, TY_UNKNOWN)) buf_puts(b, ")"); }
@@ -62,7 +62,7 @@ static int bv_value_may_be_nil(Compiler *c, int block, TyKind t) {
   int body = nt_ref(c->nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(c->nt, body, "body", &bn) : NULL;
   if (body >= 0 && block_next_may_be_nil(c, body)) return 1;
-  return bn > 0 && (node_is_oint(c, bb[bn - 1]) || repr_as_ty(c, bb[bn - 1]) == TY_NIL);
+  return bn > 0 && (repr_opt_producer(c, bb[bn - 1]) || repr_as_ty(c, bb[bn - 1]) == TY_NIL);
 }
 /* Does an `ensure` run inside block body n (not inside a method, class or
    lambda written there)? A value the block answers through one sits in its
@@ -4054,7 +4054,7 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
    seeded fold (`et` TY_UNKNOWN), answers the accumulator. */
 static void emit_seedless_fold_answer(Compiler *c, int id, TyKind et, int tn, int tacc, Buf *b) {
   if (!oint_kind(et)) { buf_printf(b, "_t%d", tacc); return; }
-  if (node_is_oint(c, id))
+  if (repr_opt_producer(c, id))
     buf_printf(b, "(_t%d > 0 ? %s(_t%d) : %s)", tn, oint_of(et), tacc, oint_nil(et));
   else
     buf_printf(b, "(_t%d > 0 ? _t%d : %s(%s))", tn, tacc, oint_arg(et), oint_nil(et));
@@ -4474,7 +4474,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
     else if (acc_ty == TY_POLY && !rb_boxed && ty_is_string(rbt))
       emit_boxed(c, bb[bn - 1], &tail);
     /* an Integer or Float value that can be nil boxes its nil as nil */
-    else if (acc_ty == TY_POLY && !rb_boxed && oint_kind(rbt) && node_is_oint(c, bb[bn - 1]))
+    else if (acc_ty == TY_POLY && !rb_boxed && oint_kind(rbt) && repr_opt_producer(c, bb[bn - 1]))
       emit_boxed(c, bb[bn - 1], &tail);
     /* The mirror: a concretely typed block value going back into a boxed
        accumulator has to be boxed. Without this a fold with no init over
@@ -4517,14 +4517,14 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
     free(bx.p);
   }
   else if (seedless_num) {
-    if (node_is_oint(c, id))
+    if (repr_opt_producer(c, id))
       buf_printf(b, "(sp_%sArray_length(_t%d) > 0 ? %s(_t%d) : %s); })", k, ta, oint_of(acc_ty), tacc, oint_nil(acc_ty));
     else
       buf_printf(b, "(sp_%sArray_length(_t%d) > 0 ? _t%d : %s(%s)); })", k, ta, tacc, oint_arg(acc_ty), oint_nil(acc_ty));
   }
   /* a seeded Integer or Float fold never answers nil: lifted where the
      call's slot holds its nil (a block value that is a Proc call's) */
-  else if (oint_kind(acc_ty) && node_is_oint(c, id)) buf_printf(b, "%s(_t%d); })", oint_of(acc_ty), tacc);
+  else if (oint_kind(acc_ty) && repr_opt_producer(c, id)) buf_printf(b, "%s(_t%d); })", oint_of(acc_ty), tacc);
   /* ...and a boxed accumulator (a seedless fold whose block answers another kind) into the call's own slot */
   else if (acc_ty == TY_POLY && repr_of(c, id).kind != RK_BOXED && repr_as_ty(c, id) != TY_UNKNOWN) {
     char accn[24]; snprintf(accn, sizeof accn, "_t%d", tacc);
@@ -6032,7 +6032,7 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
   g_indent = save;
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   free(ect.p);
-  if (ono) buf_printf(b, node_is_oint(c, id) ? "%s_t%d" : "%s(_t%d)", node_is_oint(c, id) ? "" : oint_arg(et), tacc);
+  if (ono) buf_printf(b, repr_opt_producer(c, id) ? "%s_t%d" : "%s(_t%d)", repr_opt_producer(c, id) ? "" : oint_arg(et), tacc);
   else if (hold && !native_handle_wanted(c, id)) buf_printf(b, "SP_STR_B(_t%d)", tacc);
   else emit_seedless_fold_answer(c, id, oint_kind(et) ? et : TY_UNKNOWN, tn, tacc, b);
   return 1;
@@ -10211,7 +10211,7 @@ static void emit_arg_temp(Compiler *c, int v) {
   Buf hb; memset(&hb, 0, sizeof hb);
   /* an Integer / Float producer whose nil rides beside the value keeps it
      in the temp (view_bind_o below): `a[i] = xs.max` stores the nil */
-  int to = !wshare && oint_kind(at) && node_is_oint(c, v);
+  int to = !wshare && oint_kind(at) && repr_opt_producer(c, v);
   if (wshare) {
     char thr[24]; snprintf(thr, sizeof thr, "_t%d", th);
     emit_strbuf_node_read(c, v, thr, &hb);
@@ -14134,7 +14134,7 @@ int reader_override_arms(Compiler *c, int id, int cid, const char *name, TyKind 
   int copy = ret == TY_STRING && !ret_h && reader_h;
   if (ret != reader_ty && ret != TY_POLY && !copy) return 0;
   /* (an Integer / Float read that can be nil takes an arm answering nil) */
-  int ro = oint_kind(ret) && node_is_oint(c, id);
+  int ro = oint_kind(ret) && repr_opt_producer(c, id);
   for (int k = 0; k < c->nclasses; k++) {
     if (k == cid || !is_descendant(c, k, cid)) continue;
     int kmi = call_target(c, id, k, name, 0, NULL);
@@ -14202,7 +14202,7 @@ int emit_reader_override_dispatch(Compiler *c, int id, int cid, const char *name
   /* a read that can be nil (an override answering nil, a field with a nil
      bit, whose read the caller passes as the oint) holds the oint */
   int sv_disp_ro = g_disp_ro;
-  g_disp_ro = oint_kind(ret) && node_is_oint(c, id);
+  g_disp_ro = oint_kind(ret) && repr_opt_producer(c, id);
   buf_puts(b, "({ ");
   if (g_disp_ro) buf_puts(b, oint_ctype(ret)); else emit_ctype_h(c, ret, ret_h, b);
   buf_printf(b, " _t%d; switch (", rtmp);
@@ -14572,7 +14572,7 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
   if (!virtual && m) nd_callee(c, g_nd_call_id, mi, defcls, 0);
   g_disp_ro = virtual && oint_kind(disp_ret) && g_nd_call_id >= 0 &&
               nt_str(nt, g_nd_call_id, "name") && sp_streq(nt_str(nt, g_nd_call_id, "name"), name) &&
-              node_is_oint(c, g_nd_call_id);
+              repr_opt_producer(c, g_nd_call_id);
   if (virtual && form == CP_PER_ARM) {
     emit_dispatch_per_arm(c, cid, miss_id, name, selfptr, argsNode, blk_node, mi, defcls, ret, disp_ret, disp_h, b);
     return;
@@ -14600,14 +14600,14 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
     const char *dv;
     if (!ret_is_void) {
       if (oint_kind(ret) && (g_disp_ro || (!virtual && m && method_ret_is_oint(m)) ||
-                             (!virtual && g_nd_call_id >= 0 && node_is_oint(c, g_nd_call_id))))
+                             (!virtual && g_nd_call_id >= 0 && repr_opt_producer(c, g_nd_call_id))))
         dv = oint_nil(ret);
       else dv = disp_h ? "NULL" : default_value_from_compiler(c, disp_ret);
     }
     else if (g_nd_call_id >= 0) {
       Repr rp = repr_of(c, g_nd_call_id);
       if (rp.kind == RK_BOXED) dv = "sp_box_nil()";
-      else if (oint_kind(rp.as_ty) && (rp.kind == RK_OPT || node_is_oint(c, g_nd_call_id))) dv = oint_nil(rp.as_ty);
+      else if (oint_kind(rp.as_ty) && (rp.kind == RK_OPT || repr_opt_producer(c, g_nd_call_id))) dv = oint_nil(rp.as_ty);
       else if (rp.as_ty == TY_STRING) dv = "NULL";
       else if (ty_is_nil_void_or_unknown(rp.as_ty)) dv = "0";
       else dv = default_value_from_compiler(c, rp.as_ty);
@@ -15012,7 +15012,7 @@ else {
        receiver's class is known and the callee answers plain) */
     int lift_o = pf_d < 0 && !wrap_o && !ret_is_void && oint_kind(ret) && m && !method_ret_is_oint(m) &&
                  (TyKind)m->ret == ret &&   /* (a plain answer of the slot's own kind: a boxed one, under promote, has its own conversion) */
-                 g_nd_call_id >= 0 && node_is_oint(c, g_nd_call_id);
+                 g_nd_call_id >= 0 && repr_opt_producer(c, g_nd_call_id);
     if (lift_o) buf_printf(b, "%s(", oint_of(ret));
     /* a value-type receiver is passed by value (no pointer cast); so is
        the self of an Object / Array / Hash / Numeric reopening, which its

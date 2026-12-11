@@ -155,7 +155,7 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
      can call a C helper that answers the oint itself (IO#getbyte), which
      its text does not show. */
   int tlift = x->op->result == TY_INT && x->op->name &&
-              (is_len_alias(x->op->name) || sp_streq(x->op->name, "count")) && node_is_oint(c, x->id) &&
+              (is_len_alias(x->op->name) || sp_streq(x->op->name, "count")) && repr_opt_producer(c, x->id) &&
               !strstr(tmpl, "$[") && !strstr(tmpl, "$<") && !strstr(tmpl, "$O") && !strstr(tmpl, "$N") &&
               !strstr(tmpl, "oint") && !strstr(tmpl, "_o(") && !strstr(tmpl, "_opt");
   if (tlift) buf_printf(b, "%s(", oint_of(x->op->result));
@@ -254,7 +254,7 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
          the oint boxed: not a row answered boxed by a dispatch that boxes
          the row's own answer, emit_builtin_op_arm_boxed) */
       if (oint_kind(rk) && op_row_boxed(c, x)) buf_printf(b, p[1] == '<' ? "%s(" : ")", oint_box(rk));
-      else if (oint_kind(rk) && !node_is_oint(c, x->id)) buf_printf(b, p[1] == '<' ? "%s(" : ")", oint_arg(rk));
+      else if (oint_kind(rk) && !repr_opt_producer(c, x->id)) buf_printf(b, p[1] == '<' ? "%s(" : ")", oint_arg(rk));
       /* a String Array's element is its handle: the node's text where it
          is the raw read, else the bytes */
       else if (typed_elem_is_handle(x->rt) && !typed_elem_read_raw(x->rt, x->id))
@@ -266,7 +266,7 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
     else if (p[0] == '$' && (p[1] == '[' || p[1] == ']')) {
       TyKind rk = bop_native_result(x->op, x->rt);
       if (!oint_kind(rk)) rk = repr_as_ty(c, x->id);
-      if (oint_kind(rk) && node_is_oint(c, x->id)) buf_printf(b, p[1] == '[' ? "%s(" : ")", oint_of(rk));
+      if (oint_kind(rk) && repr_opt_producer(c, x->id)) buf_printf(b, p[1] == '[' ? "%s(" : ")", oint_of(rk));
       p++;
     }
     else if (p[0] == '$' && p[1] == 'K') {
@@ -325,9 +325,9 @@ static int emit_op_array_first(Compiler *c, const BopCtx *x, Buf *b) {
   const char *ak = x->rt == TY_POLY_ARRAY ? "Poly" : array_kind(x->rt);
   TyKind et = ty_array_elem(x->rt);
   if (oint_kind(et)) {
-    if (!node_is_oint(c, x->id)) buf_printf(b, "%s(", oint_arg(et));
+    if (!repr_opt_producer(c, x->id)) buf_printf(b, "%s(", oint_arg(et));
     buf_printf(b, "sp_%sArray_oget(%s, 0)", ak ? ak : "", r);
-    if (!node_is_oint(c, x->id)) buf_puts(b, ")");
+    if (!repr_opt_producer(c, x->id)) buf_puts(b, ")");
   }
   else {
     int rd = typed_elem_read_open(x->rt, x->id, b);
@@ -349,9 +349,9 @@ static int emit_op_array_pop_shift(Compiler *c, const BopCtx *x, Buf *b) {
   const char *ak = x->rt == TY_POLY_ARRAY ? "Poly" : array_kind(x->rt);
   TyKind et = ty_array_elem(x->rt);
   if (oint_kind(et)) {
-    if (!node_is_oint(c, x->id)) buf_printf(b, "%s(", oint_arg(et));
+    if (!repr_opt_producer(c, x->id)) buf_printf(b, "%s(", oint_arg(et));
     buf_printf(b, "sp_%sArray_%s_o(%s)", ak ? ak : "", x->name, r);
-    if (!node_is_oint(c, x->id)) buf_puts(b, ")");
+    if (!repr_opt_producer(c, x->id)) buf_puts(b, ")");
   }
   else {
     int rd = typed_elem_read_open(x->rt, x->id, b);

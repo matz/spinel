@@ -14250,14 +14250,15 @@ static int interp_part_of_core(TyKind t, int cn) {
        keeps its own conversion */
     case CORE_RANGE: return ty_range_reopened(t);
     case CORE_NILCLASS: return t == TY_NIL;
+    case CORE_MATCHDATA: return t == TY_MATCHDATA;
   }
   return 0;
 }
 /* true and false: either class's own to_s makes the part a call, which
-   picks the side by value (cplan_bool_sides). An Array, a Hash, a Range
-   and nil convert by their class's to_s too (`class Array; def to_s`). */
+   picks the side by value (cplan_bool_sides). An Array, a Hash, a Range,
+   MatchData and nil convert by their class's to_s too (`class Array; def to_s`). */
 static const int interp_names[] = { CORE_INTEGER, CORE_FLOAT, CORE_SYMBOL, CORE_TRUECLASS, CORE_FALSECLASS,
-                                    CORE_ARRAY, CORE_HASH, CORE_RANGE, CORE_NILCLASS };
+                                    CORE_ARRAY, CORE_HASH, CORE_RANGE, CORE_NILCLASS, CORE_MATCHDATA };
 enum { NOWN = (int)(sizeof interp_names / sizeof *interp_names) };
 /* Which of interp_names the program reopens with its own to_s; any at all? */
 static int interp_reopened_to_s_owners(Compiler *c, int *own) {
@@ -41696,7 +41697,7 @@ int object_instance_method_name(const char *n) {
 
 static int rbself_builtin(const char *cn) {
   static const char *const B[] = { "String", "Integer", "Float", "Symbol", "TrueClass",
-    "FalseClass", "NilClass", "Array", "Hash", "Time", "Numeric", "Range", "Regexp", "Random", "Enumerator", NULL };
+    "FalseClass", "NilClass", "Array", "Hash", "Time", "Numeric", "Range", "Regexp", "Random", "Enumerator", "MatchData", NULL };
   return str_in(cn, B);
 }
 

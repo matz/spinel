@@ -129,6 +129,22 @@ static inline void sp_poly_recur_drop_kind(int kind) {
 /* a Hash an each / select! loop is walking (sp_hash_iter_check_add,
    lib/sp_hash.h): a new key stored into it raises before it is stored */
 #define SP_POLY_RECUR_HASH_ITER   13
+/* a reopened builtin operator hook (Time, Range, MatchData) in flight:
+   stored on the unwind-restored walk stack so a raise, throw, break or
+   non-local return restores it automatically */
+#define SP_POLY_RECUR_BHOOK       14
+static inline const void *sp_bhook_cls_key(int cls_id) {
+  return (const void *)(uintptr_t)((unsigned)cls_id << 4);
+}
+static inline const void *sp_bhook_op_key(const char *op) {
+  if (!op || !op[0]) return NULL;
+  uintptr_t k = (unsigned char)op[0];
+  if (op[1]) {
+    k |= (uintptr_t)(unsigned char)op[1] << 8;
+    if (op[2]) k |= (uintptr_t)(unsigned char)op[2] << 16;
+  }
+  return (const void *)(k << 4);
+}
 sp_int sp_poly_recur_enter_inspect(sp_RbVal set);
 sp_int sp_poly_recur_enter_eq(sp_RbVal set, sp_RbVal other);
 sp_int sp_poly_recur_enter_flatten(sp_RbVal set);

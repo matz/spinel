@@ -20701,7 +20701,7 @@ static int user_dispatch_arg(Compiler *c, Scope *m, int pi, const char *v,
 static int class_has_obj_cmp_arm(Compiler *c, int k) {
   int breopen = 0;
   if (is_builtin_reopen(c->classes[k].name)) {
-    if (!is_range_or_time_class(c->classes[k].name)) return 0;
+    if (!is_range_or_time_class(c->classes[k].name) && !sp_streq(c->classes[k].name, "MatchData")) return 0;
     breopen = 1;
   }
   else if (!c->classes[k].instantiated || class_default_cmp(c, k) == BDC_BUILTIN) return 0;
@@ -20717,7 +20717,7 @@ static int class_has_obj_cmp_arm(Compiler *c, int k) {
   int api = arm_arg_param(c, m);
   TyKind pt = api >= 0 ? scope_param_type(c, m, api) : TY_POLY;
   if (ty_is_object(pt) || pt == TY_POLY || pt == TY_INT || pt == TY_FLOAT ||
-      pt == TY_RATIONAL || pt == TY_COMPLEX || pt == TY_TIME) return 1;
+      pt == TY_RATIONAL || pt == TY_COMPLEX || pt == TY_TIME || pt == TY_MATCHDATA) return 1;
   if (ty_is_string(pt)) {
     char sg[160], ab[160];
     return user_dispatch_arg(c, m, api, "b", sg, sizeof sg, ab, sizeof ab);
@@ -20736,6 +20736,7 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
     if (is_builtin_reopen(c->classes[k].name)) {
       if (sp_streq(c->classes[k].name, "Time")) { bcase = "SP_BUILTIN_TIME"; bself = "(sp_Time *)a.v.p"; }
       else if (sp_streq(c->classes[k].name, "Range")) { bcase = "SP_BUILTIN_RANGE"; bself = g_range_self_boxed ? "a" : "*(sp_Range *)a.v.p"; }
+      else if (sp_streq(c->classes[k].name, "MatchData")) { bcase = "SP_BUILTIN_MATCHDATA"; bself = "(sp_MatchData *)a.v.p"; }
       else continue;
     }
     else if (!c->classes[k].instantiated ||
@@ -20816,6 +20817,9 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
     else if (pt == TY_TIME) {
       builtin_guard = "SP_BUILTIN_TIME";
       snprintf(argbuf, sizeof argbuf, "(sp_Time *)b.v.p");
+    }
+    else if (pt == TY_MATCHDATA) {
+      if (!user_dispatch_arg(c, m, api, "b", str_guard, sizeof str_guard, argbuf, sizeof argbuf)) continue;
     }
     /* a String operand param (`def <=>(o) = Rational(@n - o.size, 3)`
        compared with "ab"): the boxed String, as user_dispatch_arg takes it */
@@ -20995,6 +20999,10 @@ static int user_dispatch_arg(Compiler *c, Scope *m, int pi, const char *v,
   else if (pt == TY_SYMBOL) { snprintf(guard, gsz, "%s.tag == SP_TAG_SYM", v); snprintf(arg, asz, "(sp_sym)%s.v.i", v); }
   else if (pt == TY_BOOL) { snprintf(guard, gsz, "%s.tag == SP_TAG_BOOL", v); snprintf(arg, asz, "%s.v.b", v); }
   else if (pt == TY_CLASS) { snprintf(guard, gsz, "%s.tag == SP_TAG_CLASS", v); snprintf(arg, asz, "sp_unbox_class(%s)", v); }
+  else if (pt == TY_MATCHDATA) {
+    snprintf(guard, gsz, "(%s.tag == SP_TAG_NIL || (%s.tag == SP_TAG_OBJ && %s.cls_id == SP_BUILTIN_MATCHDATA))", v, v, v);
+    snprintf(arg, asz, "(%s.tag == SP_TAG_NIL ? NULL : (sp_MatchData *)%s.v.p)", v, v);
+  }
   else return 0;
   return 1;
 }
@@ -21289,7 +21297,7 @@ static int user_op_arm_scope(Compiler *c, int k, const char *op, int bcase, int 
   mi = scope_unspliced_fn(c, mi);
   if (mi < 0) return -1;
   m = &c->scopes[mi];
-  if (!str_reopen && m->nparams < 1) return -1;
+  if (!str_reopen && !(bcase && sp_streq(c->classes[k].name, "MatchData")) && m->nparams < 1) return -1;
   int api = arm_arg_param(c, m);
   if (api >= 0) {
     char argbuf[160], gb[96];
@@ -21326,7 +21334,7 @@ static int program_has_user_eql(Compiler *c) {
   for (int k = 0; k < c->nclasses; k++) {
     int bcase = 0;
     if (is_builtin_reopen(c->classes[k].name)) {
-      if (!is_range_or_time_class(c->classes[k].name)) continue;
+      if (!is_range_or_time_class(c->classes[k].name) && !sp_streq(c->classes[k].name, "MatchData")) continue;
       bcase = 1;
     }
     else if (!c->classes[k].instantiated) continue;
@@ -21350,6 +21358,7 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
     if (is_builtin_reopen(c->classes[k].name)) {
       if (sp_streq(c->classes[k].name, "Time")) { bcase = "SP_BUILTIN_TIME"; bself = "(sp_Time *)a.v.p"; }
       else if (sp_streq(c->classes[k].name, "Range")) { bcase = "SP_BUILTIN_RANGE"; bself = g_range_self_boxed ? "a" : "*(sp_Range *)a.v.p"; }
+      else if (sp_streq(c->classes[k].name, "MatchData")) { bcase = "SP_BUILTIN_MATCHDATA"; bself = "(sp_MatchData *)a.v.p"; }
       else if (is_string_class_name(c->classes[k].name)) { bcase = "SP_BUILTIN_STRBUF"; bself = "(sp_String *)a.v.p"; str_reopen = 1; }
       else continue;
     }
@@ -21396,7 +21405,7 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
         emit_cells_answer(c, &op_live, b);
         buf_puts(b, ")");
       }
-      if (guard) buf_printf(b, " && (%s)", guard);
+      if (guard && calls) buf_printf(b, " && (%s)", guard);
       buf_puts(b, ") {\n");
       if (!calls) {
         buf_printf(b, "        *handled = TRUE; %s\n      }\n", raise);
@@ -28947,9 +28956,9 @@ static void prepare_obj_cmp_dispatch(Compiler *c) {
      is itself never instantiated. */
   c->gen_comparable = 0;
   for (int k = 0; k < c->nclasses; k++) {
-    /* a reopened Time or Range is instantiated by the runtime itself */
+    /* a reopened Time, Range or MatchData is instantiated by the runtime itself */
     const char *kn = c->classes[k].name;
-    int breopen = kn && is_builtin_reopen(kn) && is_range_or_time_class(kn);
+    int breopen = kn && is_builtin_reopen(kn) && (is_range_or_time_class(kn) || sp_streq(kn, "MatchData"));
     if (!c->classes[k].instantiated && !breopen) continue;
     if (!breopen && class_default_cmp(c, k) == BDC_BUILTIN) continue;
     if (!breopen && class_is_comparable(c, k)) c->gen_comparable = 1;
@@ -29190,7 +29199,7 @@ static int class_has_user_binop(Compiler *c, int k) {
   const char *kn = c->classes[k].name;
   if (kn && is_builtin_reopen(kn) && is_string_class_name(kn))
     return user_op_arm_scope(c, k, "<<", 1, 1, NULL) >= 0;
-  int breopen = kn && is_builtin_reopen(kn) && is_range_or_time_class(kn);
+  int breopen = kn && is_builtin_reopen(kn) && (is_range_or_time_class(kn) || sp_streq(kn, "MatchData"));
   if (!c->classes[k].instantiated && !breopen) return 0;
   const char *const *uops = user_binop_ops();
   for (int u = 0; uops[u]; u++)

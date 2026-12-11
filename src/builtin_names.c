@@ -4823,7 +4823,7 @@ int builtin_boxed_by_tag(int slot) {
 int core_reopen_calls_proc_form(int core) {
   return core == CORE_STRING || core == CORE_INTEGER || core == CORE_FLOAT || core == CORE_SYMBOL ||
          core == CORE_RANDOM || core == CORE_FIBER || core == CORE_THREAD || core == CORE_RANGE ||
-         core == CORE_TIME;
+         core == CORE_TIME || core == CORE_MATCHDATA;
 }
 /* The core class of a receiver kind; each reader keeps its own kind filter. */
 int core_of_type(TyKind t) {

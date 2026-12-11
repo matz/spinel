@@ -6594,21 +6594,21 @@ sp_RbVal sp_poly_pack_buffer(sp_RbVal recv, sp_RbVal format, sp_RbVal buffer) {
 /* ---- Additional cold boxed-value helpers (moved from spinel_rt.h) ---- */
 
 sp_RbVal sp_poly_binop_bad(const char *op, sp_RbVal recv, sp_RbVal arg) {
-  /* a program object, or a Time or Range whose reopening defines the
-     operator (activesupport's Time#- taking a Duration) */
-  if (recv.tag == SP_TAG_OBJ && sp_user_binop_hook && recv.cls_id >= 0) {
+  /* a program object, or a reopened MatchData */
+  if (recv.tag == SP_TAG_OBJ && sp_user_binop_hook && (recv.cls_id >= 0 || recv.cls_id == SP_BUILTIN_MATCHDATA)) {
     sp_bool _h = FALSE;
     sp_RbVal _r = sp_user_binop_hook(op, recv, arg, &_h);
     if (_h) return _r;
   }
-  /* a Time or Range whose reopening defines the operator, once: the builtin
-     it captured runs inside and comes back here (see sp_builtin_hook_depth) */
-  if (recv.tag == SP_TAG_OBJ && sp_user_binop_hook && !sp_builtin_hook_depth &&
-      (recv.cls_id == SP_BUILTIN_TIME || recv.cls_id == SP_BUILTIN_RANGE)) {
+  /* a Time or Range whose reopening defines the operator, once:
+     the builtin it captured runs inside and comes back here (SP_POLY_RECUR_BHOOK) */
+  if (recv.tag == SP_TAG_OBJ && sp_user_binop_hook &&
+      (recv.cls_id == SP_BUILTIN_TIME || recv.cls_id == SP_BUILTIN_RANGE) &&
+      !sp_poly_recur_seen(SP_POLY_RECUR_BHOOK, sp_bhook_cls_key(recv.cls_id), sp_bhook_op_key(op))) {
+    int _bm = sp_poly_recur_push(SP_POLY_RECUR_BHOOK, sp_bhook_cls_key(recv.cls_id), sp_bhook_op_key(op));
     sp_bool _h = FALSE;
-    sp_builtin_hook_depth++;
     sp_RbVal _r = sp_user_binop_hook(op, recv, arg, &_h);
-    sp_builtin_hook_depth--;
+    sp_poly_recur_pop(_bm);
     if (_h) return _r;
   }
   /* and only a NUMBER asks: String#+ and Array#+ raise for an operand they

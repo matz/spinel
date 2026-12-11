@@ -19784,7 +19784,29 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       int bci = bc >= 0 && (bc == CORE_RANDOM || bc == CORE_STRING || builtin_class_of_type(rt) || ty_range_reopened(rt))
                 ? comp_core_class(c, bc) : -1;
       int bmi = bci >= 0 ? call_target(c, id, bci, name, 0, NULL) : -1;
+      if (bmi < 0 && bc == CORE_MATCHDATA && bci >= 0 && (sp_streq(name, "!=") || sp_streq(name, "==="))) {
+        bmi = call_target(c, id, bci, "==", 0, NULL);
+        if (bmi >= 0) {
+          int pix = arm_arg_param(c, &c->scopes[bmi]);
+          LocalVar *plv = pix >= 0 && pix != c->scopes[bmi].rest_idx && c->scopes[bmi].pnames[pix]
+                          ? scope_local(&c->scopes[bmi], c->scopes[bmi].pnames[pix]) : NULL;
+          if (plv && !plv->rbs_seeded && plv->type != TY_POLY) changed |= lv_widen(plv, TY_POLY);
+          changed |= bind_delegated_params(c, id, bmi);
+          continue;
+        }
+      }
       if (bmi >= 0) {
+        if (bc == CORE_MATCHDATA && cplan_matchdata_reopen_boxed_rt(c, id, name, recv, rt)) {
+          static const char *const md_ops[] = {
+            "==", "!=", "===", "<=>", "<", "<=", ">", ">=",
+            "+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", NULL };
+          if (str_in(name, md_ops)) {
+            int pix = arm_arg_param(c, &c->scopes[bmi]);
+            LocalVar *plv = pix >= 0 && pix != c->scopes[bmi].rest_idx && c->scopes[bmi].pnames[pix]
+                            ? scope_local(&c->scopes[bmi], c->scopes[bmi].pnames[pix]) : NULL;
+            if (plv && !plv->rbs_seeded && plv->type != TY_POLY) changed |= lv_widen(plv, TY_POLY);
+          }
+        }
         changed |= widen_self_replaced_recv(c, recv, rt, bmi);
         changed |= bind_call_params(c, id, bmi);
         continue;
@@ -19835,6 +19857,19 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
             /* (a builtin's wrapper takes it boxed: the boxed call reaches a
                wrapper through its poly ABI, which a pointer slot has not) */
             if (p0 && !p0->rbs_seeded && p0->type != TY_METHOD && lv_widen(p0, shift ? TY_POLY : at)) changed = 1;
+          }
+          continue;
+        }
+        if (ct == TY_MATCHDATA) {
+          int mci = comp_core_class(c, CORE_MATCHDATA);
+          int tmi = mci >= 0 ? call_target(c, cs, mci, "===", 0, NULL) : -1;
+          if (tmi < 0 && mci >= 0) tmi = call_target(c, cs, mci, "==", 0, NULL);
+          if (tmi >= 0) {
+            int pix = arm_arg_param(c, &c->scopes[tmi]);
+            LocalVar *plv = pix >= 0 && pix != c->scopes[tmi].rest_idx && c->scopes[tmi].pnames[pix]
+                            ? scope_local(&c->scopes[tmi], c->scopes[tmi].pnames[pix]) : NULL;
+            if (plv && !plv->rbs_seeded && plv->type != TY_POLY) changed |= lv_widen(plv, TY_POLY);
+            changed |= bind_args_params(c, cs, tmi, &pred, 1);
           }
           continue;
         }

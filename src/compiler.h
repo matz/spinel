@@ -2212,8 +2212,10 @@ typedef struct {
      instance history. Their version cells are written once, as an entry's;
      vis: a module's own presence reader reads its versions' visibility cells
      too (pres_module_cells), written as a face entry's are; chain: a runtime
-     hook guard reads the class's chain version cells (cplan_hook_live_cells) */
-  struct VerGuard { char *name; int cls, cells, vis, chain; } *ver_guards;
+     hook guard reads the class's chain version cells (cplan_hook_live_cells);
+     sg: a builtin's class side, whose presence readers read its chain's cells
+     with vis (ver_cside_reads) */
+  struct VerGuard { char *name; int cls, cells, vis, chain, sg; } *ver_guards;
   int nver_guards;
   /* the entries are made (ver_entries_build): the versions the calls get
      are kept, and a call that reaches a later prepend's copy binds its

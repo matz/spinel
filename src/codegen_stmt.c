@@ -22414,6 +22414,8 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
       buf_printf(b, "if (!_t%d->cause) { sp_gc_wb((void *)_t%d); _t%d->cause = (sp_Exception *)sp_pending_cause; } sp_pending_cause = NULL;\n", tce, tce, tce);
       emit_indent(b, indent + 1);
       buf_printf(b, "sp_rescue_push((void *)_t%d);\n", tce);
+      emit_indent(b, indent + 1);
+      buf_printf(b, "sp_exc_take_backtrace(_t%d);\n", tce);
     }
     /* the fallback runs with the exception pushed: a return, break or
        retry out of it pops it as one out of a rescue clause does (#8273) */

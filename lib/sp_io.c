@@ -3515,7 +3515,7 @@ static sp_int sp_sock_opt_int(sp_RbVal v) {
   extern const char *sp_poly_class_name(sp_RbVal v);
   const char *what = v.tag == SP_TAG_SYM ? "Symbol"
                    : v.tag == SP_TAG_BOOL ? (v.v.i ? "true" : "false")
-                   : v.tag == SP_TAG_OBJ ? sp_poly_class_name(v) : "Object";
+                   : sp_poly_class_name(v);
   sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", what));
   return 0;
 }

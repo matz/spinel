@@ -1278,6 +1278,7 @@ sp_Bigint *sp_bigint_new_int(int64_t v);
 sp_Bigint *sp_bigint_new_double(double d);
 int64_t sp_bigint_to_int(sp_Bigint *b);
 intptr_t sp_bigint_bit_length(sp_Bigint *b);
+int sp_bigint_even_p(sp_Bigint *b);
 sp_Bigint *sp_bigint_gcd(sp_Bigint *a, sp_Bigint *b);
 sp_Bigint *sp_bigint_div(sp_Bigint *a, sp_Bigint *b);
 sp_Bigint *sp_bigint_add(sp_Bigint *a, sp_Bigint *b);

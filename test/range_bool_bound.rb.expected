@@ -1,0 +1,24 @@
+false..
+false
+nil
+false
+false
+..true
+nil
+true
+"..true"
+"..true"
+false..false
+false
+false
+true
+true...
+nil
+false..
+false
+..true
+true
+#<ArgumentError: bad value for range>
+#<ArgumentError: bad value for range>
+false..
+false

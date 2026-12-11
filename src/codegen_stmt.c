@@ -6267,11 +6267,14 @@ static void emit_pm_diag_bail_obj(PmDiag *d, const char *v, int ind, Buf *b) {
   buf_printf(b, "if ((%s).tag == SP_TAG_OBJ && (%s).cls_id >= 0) goto _pmb_%d;\n", v, v, d->bail);
 }
 
-/* `if (!(cond)) { _tM = msg; goto _pmd_L; }`, a missing key also setting the
-   NoMatchingPatternKeyError flag */
-static void emit_pm_diag_fail(PmDiag *d, const char *cond, const char *msg, int key, int ind, Buf *b) {
+/* `if (!(cond)) { _tM = msg; goto _pmd_L; }`, a missing key also staging
+   its #key and #matchee (`key`) and setting the NoMatchingPatternKeyError
+   flag */
+static void emit_pm_diag_fail(PmDiag *d, const char *cond, const char *msg, const char *key, int ind, Buf *b) {
   emit_indent(b, ind);
-  buf_printf(b, "if (!(%s)) { _t%d = %s; ", cond, d->msg, msg);
+  buf_printf(b, "if (!(%s)) { ", cond);
+  if (key) buf_printf(b, "%s ", key);
+  buf_printf(b, "_t%d = %s; ", d->msg, msg);
   if (key) buf_printf(b, "_t%d = 1; ", d->key);
   buf_printf(b, "goto _pmd_%d; }\n", d->lbl);
 }
@@ -6304,7 +6307,7 @@ static void emit_pm_diag(Compiler *c, int pat, const char *v, PmDiag *d, int ind
       buf_puts(&mb, "sp_pm_eqq_msg(");
       emit_pm_diag_pat_s(c, pat, &mb);
       buf_printf(&mb, ", %s)", v);
-      emit_pm_diag_fail(d, cb.p, mb.p, 0, ind, b);
+      emit_pm_diag_fail(d, cb.p, mb.p, NULL, ind, b);
       free(mb.p);
     }
     free(cb.p);
@@ -6323,7 +6326,7 @@ static void emit_pm_diag(Compiler *c, int pat, const char *v, PmDiag *d, int ind
     buf_printf(b, "sp_RbVal _t%d = sp_poly_pat_keyed(%s); SP_GC_ROOT_RBVAL(_t%d);\n", th, v, th);
     snprintf(cond, sizeof cond, "_t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id)", th, th);
     snprintf(msg, sizeof msg, "sp_pm_inspect_msg(\"%%s does not respond to #deconstruct_keys\", %s)", v);
-    emit_pm_diag_fail(d, cond, msg, 0, ind, b);
+    emit_pm_diag_fail(d, cond, msg, NULL, ind, b);
     int en = 0, listed = 0;
     const int *elms = nt_arr(nt, pat, "elements", &en);
     for (int i = 0; i < en; i++) {
@@ -6338,8 +6341,10 @@ static void emit_pm_diag(Compiler *c, int pat, const char *v, PmDiag *d, int ind
       snprintf(cond, sizeof cond, "_t%d", tf);
       Buf mb; memset(&mb, 0, sizeof mb);
       buf_printf(&mb, "sp_pm_inspect_msg(\"key not found: %%s\", %s)", kb.p);
-      emit_pm_diag_fail(d, cond, mb.p, 1, ind, b);
-      free(mb.p); free(kb.p);
+      Buf sk; memset(&sk, 0, sizeof sk);
+      buf_printf(&sk, "sp_exc_stage_key(%s); sp_exc_stage_recv(_t%d);", kb.p, th);
+      emit_pm_diag_fail(d, cond, mb.p, sk.p, ind, b);
+      free(sk.p); free(mb.p); free(kb.p);
       char ve[24]; snprintf(ve, sizeof ve, "_t%d", tv);
       emit_pm_diag(c, nt_ref(nt, elms[i], "value"), ve, d, ind, b);
     }
@@ -6347,7 +6352,7 @@ static void emit_pm_diag(Compiler *c, int pat, const char *v, PmDiag *d, int ind
       snprintf(cond, sizeof cond, "sp_poly_length(_t%d) == %dLL", th, listed);
       if (en == 0 && nt_ref(nt, pat, "rest") < 0) {
         snprintf(msg, sizeof msg, "sp_pm_inspect_msg(\"%%s is not empty\", _t%d)", th);
-        emit_pm_diag_fail(d, cond, msg, 0, ind, b);
+        emit_pm_diag_fail(d, cond, msg, NULL, ind, b);
       }
       else {
         /* `**nil`: what is left once the listed keys are taken out */
@@ -6376,20 +6381,20 @@ static void emit_pm_diag(Compiler *c, int pat, const char *v, PmDiag *d, int ind
     free(db.p);
     snprintf(cond, sizeof cond, "_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)", ta, ta);
     snprintf(msg, sizeof msg, "sp_pm_inspect_msg(\"%%s does not respond to #deconstruct\", %s)", v);
-    emit_pm_diag_fail(d, cond, msg, 0, ind, b);
+    emit_pm_diag_fail(d, cond, msg, NULL, ind, b);
     int rn = 0, pn = 0;
     const int *reqs = nt_arr(nt, pat, "requireds", &rn);
     const int *posts = is_arr ? nt_arr(nt, pat, "posts", &pn) : NULL;
     int rest = is_find ? 1 : nt_ref(nt, pat, "rest") >= 0;
     snprintf(cond, sizeof cond, "sp_poly_length(_t%d) %s %dLL", ta, rest ? ">=" : "==", rn + pn);
     snprintf(msg, sizeof msg, "sp_pm_len_msg(_t%d, %dLL, %d)", ta, rn + pn, rest);
-    emit_pm_diag_fail(d, cond, msg, 0, ind, b);
+    emit_pm_diag_fail(d, cond, msg, NULL, ind, b);
     if (is_find) {
       char an[24]; snprintf(an, sizeof an, "_t%d", ta);
       Buf fb; memset(&fb, 0, sizeof fb);
       emit_pm_find_cond_poly(c, pat, an, &fb);
       snprintf(msg, sizeof msg, "sp_pm_inspect_msg(\"%%s does not match to find pattern\", _t%d)", ta);
-      emit_pm_diag_fail(d, fb.p ? fb.p : "1", msg, 0, ind, b);
+      emit_pm_diag_fail(d, fb.p ? fb.p : "1", msg, NULL, ind, b);
       free(fb.p);
     }
     else {

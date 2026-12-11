@@ -7251,6 +7251,8 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
   if (recv >= 0 && rt == TY_FLOAT) {
     /* --int-overflow=promote: to_r may be a Bignum's Rational (sp_float_to_r_v) */
     if (g_promote_mode && sp_streq(name, "to_r") && argc == 0 && !nullable_int_value(c, recv)) { *out = TY_POLY; return 1; }
+    /* ...and so may its denominator (sp_float_denominator_v) */
+    if (g_promote_mode && sp_streq(name, "denominator") && argc == 0) { *out = TY_POLY; return 1; }
     /* promote mode promises that an integer result too wide for a machine
        word widens instead of failing, and a Float conversion asks the same
        question: (2.0**70).floor is a Bignum in CRuby, where raise mode
@@ -7269,12 +7271,9 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
       if (!pv_kw || pv_round_kw) {
         int pv_argc = argc - (pv_round_kw ? 1 : 0);
         if ((is_to_integer(name)) && argc == 0) { *out = TY_POLY; return 1; }
-        /* No argument, or a literal 0 -- both reach the same emitter and are
-           exact. A NEGATIVE literal does not: it rounds to a power of ten by
-           dividing and multiplying in double, which loses bits past 2**53, so
-           (2.0**70).floor(-1) came out ...424 where CRuby says ...420.
-           Widening that would trade a RangeError for a wrong answer, so it
-           keeps raising until the rounding itself is done in Bignum. */
+        /* No argument or a literal digit count <= 0: an Integer, exact past
+           the word (a negative count rounds the Float's Bignum,
+           sp_float_round_digits_v), so 0.1.ceil(-20) is 10**20. */
         /* Float#div is (self / other).floor, the same Integer */
         if (is_div_name(name) && pv_argc == 1) { *out = TY_POLY; return 1; }
         if (is_round_family(name)) {
@@ -7282,7 +7281,7 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
           if (pv_argc == 1) {
             NodeKind pv_ak = nt_kind(nt, argv[0]);
             if (pv_ak == NK_IntegerNode &&
-                nt_int(nt, argv[0], "value", 0) == 0) { *out = TY_POLY; return 1; }
+                nt_int(nt, argv[0], "value", 0) <= 0) { *out = TY_POLY; return 1; }
           }
         }
       }
@@ -12679,6 +12678,12 @@ int an_or_empty_hash_fallback(Compiler *c, int node) {
   return (lt == TY_NIL || lt == TY_UNKNOWN) ? r : -1;
 }
 
+/* an_empty_container_kind of b, or of the empty container b is a plain
+   freeze / dup / clone / itself of (empty_container_copy_recv) */
+int an_empty_operand_kind(Compiler *c, int b) {
+  int r = empty_container_copy_recv(c, b, NULL);
+  return an_empty_container_kind(c, r >= 0 ? r : b);
+}
 /* the other arm's (or the slot's other writes') settled type is not the
    empty literal's kind of container */
 int an_empty_container_disagrees(int kind, TyKind other) {
@@ -14205,6 +14210,10 @@ TyKind infer_uncached(Compiler *c, int id) {
          sp_range_new_box builds as a String Range of their names (sym); a
          Symbol beside anything but a Symbol or nil is its ArgumentError. */
       if (lt == TY_SYMBOL || ht == TY_SYMBOL) return TY_POLY;
+      /* (false..), (..true), (x..y) of booleans: a Range of objects
+         (sp_range_new_box), where the Integer representation read them
+         as 0 and 1; true beside false is its ArgumentError. */
+      if (lt == TY_BOOL || ht == TY_BOOL) return TY_POLY;
       if (((lt == TY_POLY && (hi_open || ht == TY_POLY)) || (ht == TY_POLY && lo_open)) &&
           (!g_promote_mode || range_end_reads_poly_elem(c, lo) || range_end_reads_poly_elem(c, hi) ||
            range_end_no_number(c, lo) || range_end_no_number(c, hi)) &&
@@ -14825,7 +14834,8 @@ TyKind infer_uncached(Compiler *c, int id) {
         nt_arr(nt, rnd, "elements", &rn);
         if (rn == 0) rt = TY_STR_POLY_HASH;
       }
-      if (rt != TY_UNKNOWN && (lt == TY_NIL || lt == TY_UNKNOWN)) return rt;
+      if (rt != TY_UNKNOWN && (lt == TY_NIL || lt == TY_UNKNOWN))
+        return lt == TY_UNKNOWN && an_empty_container_disagrees(an_empty_operand_kind(c, lnd), rt) ? TY_POLY : rt;
       /* `Array.new` / `Hash.new` are as untyped as the literals: the nil-guard
          fallback of `||` is the container, and beside a left of another kind
          the answer boxes */
@@ -14840,6 +14850,15 @@ TyKind infer_uncached(Compiler *c, int id) {
         }
         if (an_empty_container_disagrees(ek, lt)) return TY_POLY;
       }
+    }
+    /* The same literal on the left (`[] || 1`, `{}.itself || K.new`) was
+       dropped the same way: the answer took the right's type, and the
+       container was emitted into its slot */
+    if (lt == TY_UNKNOWN && lnd >= 0) {
+      int l = empty_container_copy_recv(c, lnd, NULL);
+      int lk = an_empty_operand_kind(c, lnd);
+      if (an_empty_array_takes(c, l >= 0 ? l : lnd, rt)) return rt;
+      if (an_empty_container_disagrees(lk, rt) || (lk && rt == TY_NIL)) return TY_POLY;
     }
     return ty_unify(lt, rt);  /* value form: a || b -> common type */
   }

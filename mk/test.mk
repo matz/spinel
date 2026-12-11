@@ -3455,6 +3455,9 @@ $(RESULT_KEY): tools/result_key.c
 # it, on every 20th program (RESULT_KEY_TEST_PROGS names others).
 RESULT_KEY_TEST_ALL = $(sort $(wildcard test/*.rb test/share/*.rb packages/*/test/*.rb))
 RESULT_KEY_TEST_PROGS ?= $(foreach i,$(shell seq 1 20 $(words $(RESULT_KEY_TEST_ALL))),$(word $(i),$(RESULT_KEY_TEST_ALL)))
+# A gate leg: the C key decides which cached passes a corpus run skips, so a
+# drift from the shell's key would pass a program the tree no longer runs.
+gate-props: result-key-test
 .PHONY: result-key-test
 result-key-test: $(RESULT_KEY)
 	@if [ -z "$(RESULT_KEY)" ]; then echo "result-key-test: skipped (the shell answers on this host)"; else \

@@ -8146,13 +8146,23 @@ sp_Enumerator *sp_srange_stepped_enum(sp_RbVal src, sp_int n, const char *label,
 const char *sp_float_opt_inspect(sp_ofloat v) { return v.nil ? "nil" : sp_float_to_s(v.v); }
 const char *sp_float_opt_to_s(sp_ofloat v)    { return v.nil ? "" : sp_float_to_s(v.v); }
 /* Float#numerator / #denominator. A non-finite Float has no rational form, so
-   CRuby answers the value itself and 1 rather than converting (#3011). */
+   CRuby answers the value itself and 1 rather than converting (#3011).
+   Each part is read on its own: a whole Float's denominator is 1 however
+   large its numerator, and a fraction's numerator is its odd mantissa
+   however small its denominator ((-1e-20).numerator fits; its Rational
+   does not). */
 sp_int sp_float_denominator(sp_float f) {
-  if (isnan(f) || isinf(f)) return 1;
+  if (isnan(f) || isinf(f) || f == floor(f)) return 1;
   return sp_float_to_rational(f).den;
 }
 sp_RbVal sp_float_numerator(sp_float f) {
   if (isnan(f) || isinf(f)) return sp_box_float(f);
+  if (f != floor(f)) {
+    int e;
+    double m = frexp((double)f, &e);
+    while (m != floor(m)) m *= 2.0;
+    if (fabs(m) <= (double)INTPTR_MAX) return sp_box_int((sp_int)m);
+  }
   return sp_box_int(sp_float_to_rational(f).num);
 }
 /* Float#to_i whose integer value escapes int64: CRuby promotes to Bignum;

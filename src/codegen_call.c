@@ -6701,7 +6701,7 @@ void emit_syserr_call(Compiler *c, int id, const char *fn, const char *lead,
    subclass read the same way. NULL for any other name. */
 const char *exc_gated_acc_fn(const char *name) {
   static const char *const T[][2] = {
-    {"key", "sp_exc_key_acc"}, {"receiver", "sp_exc_receiver_acc"},
+    {"key", "sp_exc_key_acc"}, {"receiver", "sp_exc_receiver_acc"}, {"matchee", "sp_exc_matchee_acc"},
     {"args", "sp_exc_args_acc"}, {"reason", "sp_exc_reason_acc"},
     {"exit_value", "sp_exc_exit_value_acc"}, {"tag", "sp_exc_tag_acc"},
     {"value", "sp_exc_throw_value_acc"}, {"private_call?", "sp_exc_private_call_acc"},
@@ -7853,7 +7853,7 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
        so answer the value itself and 1 rather than raising (#3011). */
     if (crt == TY_FLOAT && argc == 0 &&
         (sp_streq(name, "numerator") || sp_streq(name, "denominator"))) {
-      buf_printf(b, "sp_float_%s(", name); emit_expr(c, recv, b); buf_puts(b, ")");
+      buf_printf(b, "sp_float_%s%s(", name, g_promote_mode ? "_v" : ""); emit_expr(c, recv, b); buf_puts(b, ")");
       return 1;
     }
     /* Rational: builtin-op rows (builtin_ops.c) */
@@ -15126,13 +15126,19 @@ void emit_ctor_block_slot(Compiler *c, int id, int initm, const char *lead, Buf 
    the arm builds for (emit_ctor_rt_arg). */
 int emit_ctor_splice_arm(Compiler *c, int id, int ci, int rt2, const char *rtid, Buf *b) {
   int initm = cplan_new_arm_initialize(c, id, ci);
-  if (initm < 0 || initm != cplan_hook_target(c, id, ci, "initialize", NULL) || !c->scopes[initm].yields || c->classes[ci].is_struct ||
+  if (initm < 0 || initm != cplan_hook_target(c, id, ci, "initialize", NULL) || !c->scopes[initm].yields ||
       comp_class_is_module(c, &c->classes[ci])) return 0;
   /* a proc known only at run time (`k.new(x, &pr)`, the `&` a `...`
      forward passes) goes to the initialize's proc form, as at a static site;
      a yielding version entry has no emitted C function at all, so a blockless
      or `&nil` call splices it inline via emit_ctor_yield_inline. */
-  int by_proc = !ctor_block_spliceable(c, id) && !ctor_block_inline_entry(c, id, initm);
+  /* A Struct's (or Data's) constructor only allocates: its members are set by the spliced body alone, so a
+     blockless or `&nil` call splices it too, where the yield never runs. A block it would run is the site's, typed
+     for every class the arms build, not for this one's members: no arm, as before. */
+  int sblock = nt_ref(c->nt, id, "block"), sbx = sblock >= 0 && nt_kind(c->nt, sblock) == NK_BlockArgumentNode ? nt_ref(c->nt, sblock, "expression") : -1;
+  int snone = sblock < 0 || (sbx >= 0 && nt_kind(c->nt, sbx) == NK_NilNode);
+  if (c->classes[ci].is_struct && !snone) return 0;
+  int by_proc = !ctor_block_spliceable(c, id) && !ctor_block_inline_entry(c, id, initm) && !c->classes[ci].is_struct;
   if (by_proc && !ctor_block_by_proc(c, id, ci)) return 0;
   Buf apre = {0}, yb = {0};
   Buf *sv_pre = g_pre; g_pre = &apre;
@@ -15937,7 +15943,8 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
        `k.new(**h)` raised NoMethodError. A splat of no array form, and keywords
        into a class the call cannot reach (whose members were not typed from
        them), have no arm. One with its own initialize is laid out below; a
-       yielding one is spliced at static sites only, and gets no arm. */
+       yielding one is spliced into its arm, as at a static site. */
+    if (c->classes[ci].is_struct && initm >= 0 && c->scopes[initm].yields && emit_ctor_splice_arm(c, id, ci, rt2, rtid, b)) continue;
     if (c->classes[ci].is_struct && (initm < 0 || c->scopes[initm].yields)) {
       if (!struct_kw_splat_ok(c, id, ci, initm, argc, argv, sole_splat, kw_splat)) continue;
       Buf apre = {0}, val = {0};
@@ -18691,7 +18698,9 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       }
       /* trailing `key:`/`receiver:` keywords (KeyError.new(msg, key:,
          receiver:), NameError.new(msg, receiver:)): carry them for the
-         introspection accessors (#2753, #2754) */
+         introspection accessors (#2753, #2754). NoMatchingPatternKeyError
+         takes key: and matchee:, kept where the receiver is. */
+      int pm_key = sp_streq(cn, "NoMatchingPatternKeyError");
       if (nt_argv_kwh(nt, argv, argc) >= 0) {
         int kn2 = 0;
         const int *kel2 = nt_arr(nt, argv[argc - 1], "elements", &kn2);
@@ -18702,7 +18711,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           const char *knm = (kk2 >= 0 && nt_kind(nt, kk2) == NK_SymbolNode)
                               ? nt_str(nt, kk2, "value") : NULL;
           if (knm && sp_streq(knm, "key")) key_v = nt_ref(nt, kel2[ke], "value");
-          else if (knm && sp_streq(knm, "receiver")) recv_v = nt_ref(nt, kel2[ke], "value");
+          else if (knm && sp_streq(knm, pm_key ? "matchee" : "receiver")) recv_v = nt_ref(nt, kel2[ke], "value");
           else other = 1;
         }
         if (!other && key_v < 0 && recv_v >= 0 && is_name_error_class(cn)) {
@@ -18718,7 +18727,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
             buf_printf(b, " _t%d->xkey = ", te3);
             emit_boxed(c, key_v, b); buf_puts(b, ";");
           }
-          else if (sp_streq(cn, "KeyError")) buf_printf(b, " _t%d->has_key = 0;", te3);
+          else if (sp_streq(cn, "KeyError") || pm_key) buf_printf(b, " _t%d->has_key = 0;", te3);
           if (recv_v < 0) buf_printf(b, " _t%d->has_recv = 0;", te3);
           if (recv_v >= 0) {
             buf_printf(b, " _t%d->xrecv = ", te3);
@@ -18766,8 +18775,8 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          a non-String coerces via to_s (#2741). Built this way it recorded
          neither a key nor a receiver, and the accessors for those raise
          rather than answering nil (#3030). */
-      int clr_recv = is_exc_receiver_kw_class(cn);
-      int clr_key = sp_streq(cn, "KeyError");
+      int clr_recv = is_exc_receiver_kw_class(cn) || pm_key;
+      int clr_key = sp_streq(cn, "KeyError") || pm_key;
       int tex = clr_recv || clr_key ? ++g_tmp : 0;
       if (tex) buf_printf(b, "({ sp_Exception *_t%d = ", tex);
       Buf mh; memset(&mh, 0, sizeof mh);

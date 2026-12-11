@@ -11007,6 +11007,7 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
                      : eff_argc == 0 ? "sp_float_round_half_i"
                      : !ndl          ? "sp_float_round_half_v"
                      : nd_lit > 0    ? "sp_float_round_half_f"
+                     : nd_lit < 0 && g_promote_mode ? "sp_float_round_half_v"
                                      : "sp_float_round_half_i";
       buf_printf(b, "%s(_t%d", fn, tv);
       if (!pv_wide) {

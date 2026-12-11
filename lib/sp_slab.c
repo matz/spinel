@@ -1277,7 +1277,7 @@ void sp_slab_free_raw(void *p) {
    is realloc'd, which for the largest is an mremap with no copy. */
 void *sp_pl_realloc(void *p, size_t newn) {
   if (!p) return sp_slab_alloc_raw(newn);
-  if (!sp_slab_owns(p)) {
+  if (!SP_SLAB_LIVE || !sp_slab_owns(p)) {   /* SP_NO_SLAB: every block is a malloc */
     void *q = realloc(p, newn);
     if (!q) sp_oom_die();
     return q;

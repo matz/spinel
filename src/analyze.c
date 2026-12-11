@@ -56606,6 +56606,7 @@ void analyze_program(Compiler *c) {
   refuse_self_singleton_calls(c);   /* (on the settled receiver types, #11157) */
   refuse_bigint_values(c);   /* --no-bigint, on the settled types */
   refuse_conv_hook_sites(c);   /* (on the settled types) */
+  refuse_reopened_to_s_writers(c);   /* (on the settled types) */
   { char ex[64]; snprintf(ex, sizeof ex, " rounds=%d%s", g_fixpoint_rounds, g_fixpoint_capped ? " capped=1" : ""); sp_timing_end(tm_fp, "analysis_fixpoint", ex); }
   an_pass_report();
   an_shadow_report();

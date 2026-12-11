@@ -14217,21 +14217,58 @@ static int interp_part_of_core(TyKind t, int cn) {
   }
   return 0;
 }
-int desugar_interp_reopened_to_s(Compiler *c) {
-  if (g_infer_optimistic) return 0;
-  /* true and false: either class's own to_s makes the part a call, which
-     picks the side by value (cplan_bool_sides). An Array, a Hash, a Range
-     and nil convert by their class's to_s too (`class Array; def to_s`). */
-  static const int names[] = { CORE_INTEGER, CORE_FLOAT, CORE_SYMBOL, CORE_TRUECLASS, CORE_FALSECLASS,
-                               CORE_ARRAY, CORE_HASH, CORE_RANGE, CORE_NILCLASS };
-  enum { NOWN = (int)(sizeof names / sizeof *names) };
-  int own[NOWN], any = 0;
+/* true and false: either class's own to_s makes the part a call, which
+   picks the side by value (cplan_bool_sides). An Array, a Hash, a Range
+   and nil convert by their class's to_s too (`class Array; def to_s`). */
+static const int interp_names[] = { CORE_INTEGER, CORE_FLOAT, CORE_SYMBOL, CORE_TRUECLASS, CORE_FALSECLASS,
+                                    CORE_ARRAY, CORE_HASH, CORE_RANGE, CORE_NILCLASS };
+enum { NOWN = (int)(sizeof interp_names / sizeof *interp_names) };
+/* Which of interp_names the program reopens with its own to_s; any at all? */
+static int interp_reopened_to_s_owners(Compiler *c, int *own) {
+  int any = 0;
   for (int k = 0; k < NOWN; k++) {
-    int ci = comp_core_class(c, names[k]);
+    int ci = comp_core_class(c, interp_names[k]);
     own[k] = ci >= 0 && call_target(c, -1, ci, "to_s", CT_METHODS | CT_SHARED, NULL) >= 0;
     any |= own[k];
   }
-  if (!any) return 0;
+  return any;
+}
+/* Is a value of static type t one whose class's reopened to_s converts it?
+   An Array only where `arr` (puts writes an Array's elements, not its to_s). */
+static int interp_owned_type(const int *own, TyKind t, int arr) {
+  for (int j = 0; j < NOWN; j++)
+    if (own[j] && (arr || interp_names[j] != CORE_ARRAY) && interp_part_of_core(t, interp_names[j])) return 1;
+  return 0;
+}
+/* Is call id a writer that converts its arguments by to_s: Kernel's puts or
+   print (not one of the program's), or puts, print, write or << on an IO
+   ($stdout, STDERR)? 2 for puts. */
+static int interp_to_s_writer(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (!nm || nt_ref(nt, id, "block") >= 0) return 0;
+  int put = sp_streq(nm, "puts");
+  if (!put && !sp_streq(nm, "print") && (recv < 0 || (!sp_streq(nm, "write") && !sp_streq(nm, "<<")))) return 0;
+  if (recv < 0 ? std_stream_bare_call_own(c, id, nm) : infer_type(c, recv) != TY_IO) return 0;
+  return put ? 2 : 1;
+}
+/* `<expr>.to_s`, a new call in expr's scope */
+static int interp_to_s_of(Compiler *c, NodeTable *nt, int expr) {
+  int tsc = nt_new_node(nt, "CallNode");
+  if (tsc < 0) return -1;
+  nt_node_set_str(nt, tsc, "name", "to_s");
+  nt_node_set_ref(nt, tsc, "receiver", expr);
+  nt_node_set_ref(nt, tsc, "arguments", -1);
+  nt_node_set_ref(nt, tsc, "block", -1);
+  comp_grow_node_arrays(c);
+  c->nscope[tsc] = c->nscope[expr];
+  return tsc;
+}
+int desugar_interp_reopened_to_s(Compiler *c) {
+  if (g_infer_optimistic) return 0;
+  int own[NOWN];
+  if (!interp_reopened_to_s_owners(c, own)) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   NT_FOREACH_KIND(nt, NK_InterpolatedStringNode, id) {
@@ -14244,18 +14281,9 @@ int desugar_interp_reopened_to_s(Compiler *c) {
       const int *body = st >= 0 ? nt_arr(nt, st, "body", &bn) : NULL;
       int expr = bn > 0 ? body[bn - 1] : -1;
       if (expr < 0) continue;
-      TyKind t = infer_type(c, expr);
-      int hit = 0;
-      for (int j = 0; j < NOWN; j++) if (own[j] && interp_part_of_core(t, names[j])) hit = 1;
-      if (!hit) continue;
-      int tsc = nt_new_node(nt, "CallNode");
+      if (!interp_owned_type(own, infer_type(c, expr), 1)) continue;
+      int tsc = interp_to_s_of(c, nt, expr);
       if (tsc < 0) continue;
-      nt_node_set_str(nt, tsc, "name", "to_s");
-      nt_node_set_ref(nt, tsc, "receiver", expr);
-      nt_node_set_ref(nt, tsc, "arguments", -1);
-      nt_node_set_ref(nt, tsc, "block", -1);
-      comp_grow_node_arrays(c);
-      c->nscope[tsc] = c->nscope[expr];
       int *nb = sp_xmalloc(sizeof *nb * (size_t)bn);
       memcpy(nb, body, sizeof *nb * (size_t)bn);
       nb[bn - 1] = tsc;
@@ -14264,7 +14292,63 @@ int desugar_interp_reopened_to_s(Compiler *c) {
       changed = 1;
     }
   }
+  /* puts, print, IO#write and IO#<< convert an argument by its to_s the
+     same way: such an argument becomes `<arg>.to_s` (an Array argument of
+     puts is not one: puts writes its elements) */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int w = interp_to_s_writer(c, id), args = nt_ref(nt, id, "arguments");
+    if (!w || args < 0) continue;
+    int an = 0;
+    const int *av = nt_arr(nt, args, "arguments", &an);
+    int *na = NULL;
+    for (int a = 0; a < an; a++) {
+      NodeKind ak = nt_kind(nt, av[a]);
+      if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) continue;
+      if (!interp_owned_type(own, infer_type(c, av[a]), w == 1)) continue;
+      int tsc = interp_to_s_of(c, nt, av[a]);
+      if (tsc < 0) continue;
+      if (!na) { na = sp_xmalloc(sizeof *na * (size_t)an); memcpy(na, av, sizeof *na * (size_t)an); }
+      na[a] = tsc;
+    }
+    if (!na) continue;
+    nt_node_set_arr(nt, args, "arguments", na, an);
+    free(na);
+    changed = 1;
+  }
   return changed;
+}
+/* An argument of puts, or the receiver of a join, that is an Array whose
+   elements puts writes or join converts, where an element is of a builtin
+   class whose to_s the program reopens. Refused: the conversion would not
+   call the reopening's to_s. */
+void refuse_reopened_to_s_writers(Compiler *c) {
+  int own[NOWN];
+  if (!interp_reopened_to_s_owners(c, own)) return;
+  const NodeTable *nt = c->nt;
+  int cnt = 0;
+  const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &cnt);
+  for (int i = 0; i < cnt; i++) {
+    int id = ids[i], w = interp_to_s_writer(c, id), recv = nt_ref(nt, id, "receiver");
+    const char *nm = nt_str(nt, id, "name");
+    int join = !w && nm && sp_streq(nm, "join") && recv >= 0 && nt_ref(nt, id, "block") < 0;
+    if (w != 2 && !join) continue;
+    int an = 1;
+    const int *av = join ? &recv : nt_call_args(nt, id, &an);
+    for (int a = 0; a < an; a++) {
+      TyKind t = comp_ntype(c, av[a]);
+      if (t == TY_UNKNOWN) t = infer_type(c, av[a]);
+      TyKind e = t;
+      for (int d = 0; d < 8 && (ty_is_array(e) || ty_is_obj_array(e)); d++) e = ty_array_elem(e);
+      if (e == t || !interp_owned_type(own, e, 0)) continue;
+      const char *cn = builtin_class_of_type(e);
+      char msg[512];
+      snprintf(msg, sizeof msg, "%s of an Array of %s values, where the program reopens %s#to_s, is not supported: "
+               "it would not call the reopening's to_s; call to_s explicitly here (see docs/limitations.md)",
+               nm, cn ? cn : "builtin", cn ? cn : "their class's");
+      unsupported_feature_collect(c, av[a], msg);
+      break;
+    }
+  }
 }
 
 /* Is part p of an interpolation a literal with no text: an empty String

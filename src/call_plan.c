@@ -6702,20 +6702,11 @@ static int ct_builtin_reopen_undefined_at(Compiler *c, int id, int cls, const ch
 static int ct_core_hook(Compiler *c, int id, const char *name, unsigned flags) {
   return id >= 0 && (flags & CT_CMETHOD) && !cplan_call_enforces_vis(c, id) && is_definition_hook_name(name) && bop_find(TY_CLASS, name, 1, 0);
 }
-/* Does builtin class or module cls's own singleton answer `name` at ar arguments, as the program's own def of it, run
-   after the call, finds it past its versions: the builtin's call (BCS_YES), not at all (BCS_NO: NoMethodError), or
-   not told (BCS_UNKNOWN)? Kernel's module functions its rows take at ar, and a class method the arity tables hold, are
-   yes; a name CRuby's method tables, which hold the builtin, do not have on its singleton chain is no. Not told: a
-   builtin the tables lack, a library's name they leave out, a Kernel function with no row at ar (`open`), Module's rows
-   (bop_class_answers, ver_named_kind's own arm), a `new` (its constructor's), Object and BasicObject. A stated gap:
-   File's and IO's singleton methods are yes only where an arity table holds them. */
-enum { BCS_UNKNOWN = -1, BCS_NO, BCS_YES };
-static int ver_builtin_cside(Compiler *c, int cls, const char *name, int ar, int blk) {
-  const char *bn = cls >= 0 && c->classes[cls].is_builtin_const ? c->classes[cls].name : NULL;
-  if (!bn || ar < 0 || is_object_base_name(bn) || is_new_name(name) || bop_class_answers(name, ar, blk)) return BCS_UNKNOWN;
-  if (is_kernel_module_name(bn) && is_kernel_module_function(name)) return bop_kernel_fn(name, ar, blk, -1) ? BCS_YES : BCS_UNKNOWN;
-  if (builtin_cmethod_known(bn, name)) return builtin_cmethod_takes_argc(bn, name, ar) ? BCS_YES : BCS_UNKNOWN;
-  return builtin_method_table_has(bn) && !builtin_singleton(bn, name, BSG_ANY).any ? BCS_NO : BCS_UNKNOWN;
+/* What builtin class or module cls's own singleton does for `name` at ar arguments where a program's def of it runs
+   after the call (bop_builtin_singleton_at): unknown for any class of the program, a subclass of a builtin among them. */
+static BuiltinSingletonAt ver_builtin_cside(Compiler *c, int cls, const char *name, int ar) {
+  return cls >= 0 && c->classes[cls].is_builtin_const ? bop_builtin_singleton_at(c->classes[cls].name, name, ar)
+                                                      : (BuiltinSingletonAt){ BSA_UNKNOWN, 0 };
 }
 /* ct_undefined_at's ask of the record, once the chain it asks on (rcls) is known: the side of the call's own receiver
    and the builtin self methods apart from it (self_known: builtin_self_method_known of the name, -1 to ask it here;
@@ -6735,7 +6726,8 @@ static int ct_undefined_in(Compiler *c, int id, int cls, int rcls, const char *n
   return none && !(nt_ref(c->nt, id, "receiver") >= 0 && !nt_int(c->nt, id, "self_call", 0) &&
                    (self_known >= 0 ? self_known : builtin_self_method_known(name, cm_self_kind(c, flags & CT_TOP ? -1 : cls))) &&
                    !((flags & CT_CMETHOD) && elab_record_cmethod(c, cls, name)) &&
-                   !(sg && ver_builtin_cside(c, cls, name, ver_call_arity(c, id, rcls, sg, name, mi), nt_ref(c->nt, id, "block") >= 0) == BCS_YES));
+                   !(sg && sp_streq(nt_str(c->nt, id, "name"), name) &&
+                     ver_builtin_cside(c, cls, name, ver_call_arity(c, id, rcls, sg, name, mi)).answer == BSA_YES));
 }
 static int ct_undefined_at(Compiler *c, int id, int cls, const char *name, unsigned flags, int mi) {
   if (ct_builtin_reopen_undefined_at(c, id, cls, name, flags)) return 1;
@@ -7767,6 +7759,8 @@ int cplan_presence_cells(Compiler *c, int id, int cls, unsigned side, const char
 /* See call_plan.h. */
 int cplan_list_cells(Compiler *c, int id, int cls, unsigned side, const char *name, int mask, CplanCells *out) {
   int own = (side & CT_OWN) != 0, cm = (side & CT_CMETHOD) != 0;
+  /* (a builtin's own singleton list is the keep's, cplan_list_class, none: its names are listed whatever a def of one has run) */
+  if (cm && cls >= 0 && c->classes[cls].is_builtin_const) return 0;
   const char *ln = !cm && id >= 0 ? nt_str(c->nt, id, "name") : NULL;
   int chain = ln && method_list_vis_mask(ln) && !(own && is_instance_method_list(ln)), list = cm || (ln && method_list_vis_mask(ln));
   /* (a list reads them in the shape its asks were made for, presence_asks: a class's own instance methods', or a
@@ -19671,7 +19665,7 @@ static int ver_entry_emit(Compiler *c, int rcls, int sg, const char *name, int a
    the receiver's class by its Ruby name, read at run time when cls has
    subclasses, is a module or is a Class.new class (which may have no name,
    or take one only at run time) */
-static int ver_no_method_raise(Compiler *c, int cls, int sg, const char *name, int ar, int vcall) {
+static int ver_no_method_node(Compiler *c, int cls, int sg, const char *name, int ar, int vcall) {
   char msg[512];
   int super = vcall == 2, priv = vcall == 3, prot = vcall == 4;   /* (2: super reaching no method; 3: private method called; 4: protected method called) */
   const char *what = prot ? "protected method" : priv ? "private method" : super ? "super: no superclass method" : vcall ? "undefined local variable or method" : "undefined method";
@@ -19693,6 +19687,14 @@ static int ver_no_method_raise(Compiler *c, int cls, int sg, const char *name, i
   else if (sg) snprintf(msg, sizeof msg, "%s '%s'%s for %s %s", what, name, verb, mod ? "module" : "class", class_ruby_name(c, cls));
   else snprintf(msg, sizeof msg, "%s '%s'%s for an instance of %s", what, name, verb, class_ruby_name(c, cls));
   return disp_raise_no_method(c, name, msg, ar, vcall);
+}
+/* The raise of the NoMethodError (or NameError) of cls's side sg for `name`. On a builtin's own singleton, where the
+   program may define `Kernel.raise` itself, it is the builtin's raise, as `Kernel.raise` written so is once
+   desugar_kernel_recv has dropped its receiver. */
+static int ver_no_method_raise(Compiler *c, int cls, int sg, const char *name, int ar, int vcall) {
+  int r = ver_no_method_node(c, cls, sg, name, ar, vcall);
+  if (sg && cls >= 0 && c->classes[cls].is_builtin_const && nt_kind(c->nt, r) == NK_CallNode) nt_set_kernel_fn_call((NodeTable *)c->nt, r);
+  return r;
 }
 /* What an open history's entry runs when no version has run yet, decided
    for every history before any entry is made (ver_named_kind):
@@ -19717,7 +19719,7 @@ static int ver_else_finds(Compiler *c, int els, int cls, int sg, const char *nam
    than Object (a reopened one, a builtin superclass)? Its methods are not
    all in the builtin tables (IO's on File, a socket's), so what a call
    meeting no version of the program's runs there is not known: its entry
-   keeps the table's answer, unless ver_builtin_cside tells it. Except a class-side name a public row of the
+   keeps the table's answer, unless the builtin's singleton tells it (ver_builtin_cside). Except a class-side name a public row of the
    builtin-op table gives every class (bop_class_answers; elab asks only the
    readers name, to_s and inspect): the lookup finds Module's text whatever
    the chain holds. A Struct or Data class has an inspect of its own, but it
@@ -19766,19 +19768,6 @@ static int ver_symbol_conversion_callback(Compiler *c, int cls, int sg, const ch
   for (int i = 0; i < n; i++)
     if ((callbacks[i].roles & BCR_ARG) && sp_streq(callbacks[i].name, name)) return 1;
   return 0;
-}
-/* The else arm els of a builtin's singleton name (BCS_YES): Kernel's module function bare, as desugar_kernel_recv leaves
-   `Kernel.puts x`, any other builtin's the call on its constant, which the builtin's emitter lowers. */
-static void ver_builtin_cside_call(Compiler *c, int els, int rcls) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  if (is_kernel_module_name(c->classes[rcls].name)) {
-    nt_set_kernel_fn_call(nt, els);
-    return;
-  }
-  int recv = nt_new_node(nt, "ConstantReadNode");
-  nt_node_set_str(nt, recv, "name", c->classes[rcls].name);
-  nt_node_set_ref(nt, els, "receiver", recv);
-  nt_mark_builtin_call(nt, els);
 }
 /* The version entry of name on rcls's chain (side sg) for ar arguments:
    an arm per version, nearest history first, each testing its version's
@@ -19830,7 +19819,7 @@ static void ver_else_core_ctor(Compiler *c, int cls, int sg, const char *name, i
   an_rewrite_array_subclass_new(c, els);
 }
 static int ver_descendant_has_mm(Compiler *c, int cls, int sg);
-static int ver_else_block(Compiler *c, int cls, int sg, int last, int els, const char *name);
+static int ver_else_block(Compiler *c, int cls, int sg, int last, int els, const char *name, int ar);
 static int ver_end_mm_arms(Compiler *c, int cls, int sg, const char *name, int ar, int *blk, int *spliced, int end_here, int els_to, int last,
                            int els, int why);
 /* Mark closed face arms (dynamic visibility cells and statically closed arms)
@@ -19851,7 +19840,7 @@ static int ver_wire_face_mm(Compiler *c, int cls, int sg, const char *name,
     if (to[k] >= 0 && (avis[k].cell_face || avis[k].raise)) need = 1;
   if (!need) return 0;
   if (own_mm) {
-    int eb = ver_else_block(c, cls, sg, dto[nd - 1], VK_MM, name);
+    int eb = ver_else_block(c, cls, sg, dto[nd - 1], VK_MM, name, -1);
     *blk |= eb != 0;
     *spliced &= eb != 1;
   } else {
@@ -19935,7 +19924,7 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
   if (late && nd && (vis || !ct_versioned_string_reader(c, rcls, sg, name)) &&
       (!ver_builtin_chain(c, rcls, sg, name, ar, blk) || (!sg && is_initialize_name(name)) ||
        (sg && is_new_name(name) && rcls >= 0 && !comp_class_is_module(c, &c->classes[rcls])) ||
-       (sg && ver_builtin_cside(c, rcls, name, ar, blk) != BCS_UNKNOWN) ||
+       (sg && ver_builtin_cside(c, rcls, name, ar).answer != BSA_UNKNOWN) ||
        (!sg && (vs[nd - 1].v->may || vs[nd - 1].v->body) && !builtin_object_method_known(name) && !builtin_instance_name_known(name)) ||
        (!sg && is_method_missing_method(name) && class_is_blank_slate(c, rcls))))
     kind = ver_named_kind(c, NULL, rcls, sg, name, dto, nd, vs[nd - 1].hist, vis ? vs[0].v->vis : -1, ar, blk, mm);
@@ -19961,8 +19950,6 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
   if (anyform) *anyform = forms;
   if (late && ver_face_raise(face) && forms) return -2;
   if (kind != VK_KEEP) els = ver_absent_else(c, kind, rcls, sg, name, dto, nd, ar, priv_else ? priv_else : ver_face_raise(face), &blk, &spliced);
-  if (kind == VK_BUILTIN && els >= 0 && sg && nd && ver_builtin_cside(c, rcls, name, ar, blk) == BCS_YES && nt_kind(c->nt, els) == NK_CallNode)
-    ver_builtin_cside_call(c, els, rcls);
   if (absent) *absent = els >= 0;
   *finds = ver_else_finds(c, priv_else ? VK_BASIC_MM : kind, rcls, sg, name, nd > 0 ? vs[0].v->vis : SP_VIS_PUBLIC, nd ? dto[nd - 1] : -1);
   int cellv = 0;   /* (a face arm that reads a visibility cell: an entry for one version too) */
@@ -21315,6 +21302,18 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
                                                     : disp_forward_call(nt, name, w->ar, w->blk);
     if (rec_aref) nt_node_set_int(nt, call, "index_ctor", w->cls + 1);
     if (str_reader) nt_mark_builtin_call(nt, call);
+    /* (a builtin's own singleton method, which a program's def of the name runs after: Kernel's module function bare, as
+       desugar_kernel_recv leaves `Kernel.puts x`, any other builtin's the call on its constant, which its emitter lowers) */
+    BuiltinSingletonAt own_sg = sg && w->ar >= 0 ? ver_builtin_cside(c, cls, name, w->ar) : (BuiltinSingletonAt){ BSA_UNKNOWN, 0 };
+    if (own_sg.answer == BSA_YES) {
+      if (own_sg.facts & BSF_KERNEL_FN) nt_set_kernel_fn_call(nt, call);
+      else {
+        int recv = nt_new_node(nt, "ConstantReadNode");
+        nt_node_set_str(nt, recv, "name", c->classes[cls].name);
+        nt_node_set_ref(nt, call, "receiver", recv);
+        nt_mark_builtin_call(nt, call);
+      }
+    }
     ver_pin(c, call, CT_PIN_BUILTIN, 0);
     return bare ? disp_when_fixed_arity(c, call, ar, str_reader && ar > 0) : call;
   }
@@ -21598,7 +21597,7 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
     return VK_BASIC_MM;
   /* (a record class's own builtin takes `*r, **k` passed on too: ar -1) */
   if (sg && cls >= 0 && ((ar >= 0 && bop_class_answers(name, ar, blk)) || elab_record_cmethod(c, cls, name) ||
-                         ver_builtin_cside(c, cls, name, ar, blk) == BCS_YES)) return VK_BUILTIN;
+                         ver_builtin_cside(c, cls, name, ar).answer == BSA_YES)) return VK_BUILTIN;
   /* (a class's `new`, asked late only where a def of it may not have run, lr_late_asked: with no version run, the
      class's constructor, at any count) */
   if (sg && cls >= 0 && is_new_name(name) && !comp_class_is_module(c, &c->classes[cls])) return VK_BUILTIN;
@@ -21640,8 +21639,10 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
 /* Does the method the else arm els calls (super's target, method_missing)
    take a block, which the entry then passes on (1), and is it spliced, a
    block it is given flowing in like a yield (2)? */
-static int ver_else_block(Compiler *c, int cls, int sg, int last, int els, const char *name) {
+static int ver_else_block(Compiler *c, int cls, int sg, int last, int els, const char *name, int ar) {
   int t = -1;
+  /* (a builtin singleton method that takes a block: the entry hands the caller's on) */
+  if (els == VK_BUILTIN && sg && (ver_builtin_cside(c, cls, name, ar).facts & BSF_BLOCK)) return 1;
   if (els == VK_BUILTIN && !sg && cls >= 0 && name && is_tap_alias(name)) return 1;
   if (els == VK_SUPER) t = ver_behind_target(c, cls, sg, name, last);
   else if (els == VK_MM) t = cplan_mm_method(c, -1, cls, sg);
@@ -21660,7 +21661,7 @@ static int ver_else_block(Compiler *c, int cls, int sg, int last, int els, const
    (ver_else_block). */
 static int ver_absent_else(Compiler *c, int els, int rcls, int sg, const char *name, const int *to, int na, int ar, int vcall, int *blk, int *spliced) {
   static const char *const at[] = { "node_line", "node_file", "node_col" };
-  int eb = ver_else_block(c, rcls, sg, to[na - 1], els, name), like = c->scopes[to[na - 1]].def_node;
+  int eb = ver_else_block(c, rcls, sg, to[na - 1], els, name, ar), like = c->scopes[to[na - 1]].def_node;
   *blk |= eb != 0;
   *spliced &= eb != 1;
   VerNamed w = { .cls = rcls, .sg = sg, .ar = ar, .blk = *blk, .els = els, .vcall = vcall, .name = name };
@@ -21853,9 +21854,9 @@ static void ver_named_add(VerNamedAsks *q, int cls, int sg, const char *name, co
   q->acc = 0;
   if (els == VK_KEEP && !held) return;
   if (els == VK_KEEP) refuse = "cond_def_override";
-  eb = refuse ? 0 : ver_else_block(c, cls, sg, last, els, name);
+  eb = refuse ? 0 : ver_else_block(c, cls, sg, last, els, name, ar);
   if (undef && !refuse) {
-    int mb = ver_else_block(c, cls, sg, last, VK_MM, name);
+    int mb = ver_else_block(c, cls, sg, last, VK_MM, name, -1);
     if (mb) blk = 1;
   }
   blk |= eb != 0;

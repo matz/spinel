@@ -3731,6 +3731,39 @@ int bop_class_answers(const char *name, int argc, int has_block) {
   return r && !(r->flags & BOPF_PRIVATE);
 }
 
+/* See builtin_ops.h. */
+BuiltinSingletonAt bop_builtin_singleton_at(const char *cls, const char *name, int argc) {
+  BuiltinSingletonAt r = { BSA_UNKNOWN, 0 };
+  if (!cls || !name || argc < 0 || is_object_base_name(cls) || is_new_name(name) || bop_class_answers(name, argc, 0) ||
+      bop_class_answers(name, argc, 1))
+    return r;
+  BuiltinSingleton t = builtin_singleton(cls, name, BSG_CERTAIN | BSG_ANY);
+  if (is_kernel_module_name(cls) && is_kernel_module_function(name)) {
+    const BuiltinOp *bare = bop_kernel_fn(name, argc, 0, -1), *blk = bop_kernel_fn(name, argc, 1, -1);
+    int fits0 = bare && bop_row_fits(bare, argc, 0), fits1 = blk && bop_row_fits(blk, argc, 1);
+    const BuiltinOp *row = fits0 ? bare : fits1 ? blk : NULL;
+    if (is_frame_reading_function(name)) r.facts |= BSF_FRAME;
+    /* (the else arm is the call as a value, and its block a parameter: not a function whose value is its argument (p), a
+       value type the entry's result cannot hold with a version's (Rational, Complex, putc's), nor a flow function that
+       runs a literal block (loop, catch)) */
+    else if (t.certain && row && !is_inspect_print(name) && row->result != TY_RATIONAL && row->result != TY_COMPLEX &&
+             row->result != BOPR_ARG0 && !(row->emit == BOPE_KERNEL_FLOW && !(row->flags & BOPF_DIVERGES)))
+      r.answer = BSA_YES, r.facts |= BSF_KERNEL_FN | (fits1 && blk->block == BF_REQUIRED ? BSF_BLOCK : 0);
+    return r;
+  }
+  if (!is_kernel_module_name(cls) && builtin_cmethod_known(cls, name)) {
+    int lo, hi;
+    const char *le, *he;
+    if (t.certain) {
+      r.answer = BSA_YES;
+      if (builtin_class_arity_spec_blk(cls, name, &lo, &hi, &le, &he)) r.facts |= BSF_BLOCK;
+    }
+    return r;
+  }
+  if (builtin_method_table_has(cls) && !t.any) r.answer = BSA_NO;
+  return r;
+}
+
 const BuiltinOp *bop_find_arg(TyKind rt, const char *name, int argc, int has_block,
                               BopArgKind arg_of, const void *ud) {
   return bop_find_stage(rt, name, argc, has_block, 0, arg_of, ud, -1);
